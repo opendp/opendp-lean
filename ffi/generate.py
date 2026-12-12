@@ -1,0 +1,115 @@
+"""Generate the mechanical C ABI and ctypes declarations from Lean's exported declaration types.
+
+Only bulk memory conversion and runtime initialization need handwritten C.
+No mathematical dispatch or type checks live in this generator.
+"""
+from pathlib import Path
+import sys
+
+def operations(out):
+    # Read types checked by Lean, not a parallel signature table.
+    rows = {}
+    for line in (out / "exports.tsv").read_text().splitlines():
+        symbol, result, args = line.split("\t")
+        name = symbol.removeprefix("odp_lean_")
+        if name in rows:
+            raise ValueError(f"duplicate export: {name}")
+        rows[name] = (result, args)
+    # Bulk conversion is the only custom data path.
+    assert rows.pop("value_array") == ("V", "array")
+    assert rows.pop("value_as_array") == ("?array", "V")
+    for name, (result, args) in sorted(rows.items()):
+        if args == "unit":
+            args = ""
+        if result == "?u64":
+            result = "status"
+        if result.lstrip("?") not in {"T", "M", "V", "status"}:
+            raise ValueError(f"unsupported return: {name}: {result}")
+        if any(t not in {"T", "M", "V", "u64", "u8"} for t in args.split()):
+            raise ValueError(f"unsupported argument: {name}: {args}")
+        yield name, result, args
+
+HANDLES = {"T": "odp_dynamic", "M": "odp_measurement", "V": "odp_value"}
+CTYPES = {"u64": "c.c_uint64", "u8": "c.c_uint8", "status": "c.c_int",
+          "size": "c.c_size_t", "out64": "c.POINTER(c.c_uint64)",
+          "buffer": "c.POINTER(c.c_double)", "void": "None"}
+
+def ctype(t, arg=False):
+    if t in HANDLES:
+        return ("const " if arg else "") + HANDLES[t] + " *"
+    return {"u64": "uint64_t", "u8": "uint8_t", "status": "int", "size": "size_t",
+            "out64": "uint64_t *", "buffer": "double *", "void": "void"}[t]
+
+def pytype(t):
+    return HANDLES[t] if t in HANDLES else CTYPES[t]
+
+def main(out):
+    out.mkdir(parents=True, exist_ok=True)
+    header = []
+    wrappers = []
+    signatures = []
+
+    def declare(name, ret, args, declaration=None):
+        params = ", ".join(ctype(t, True) + " " + n for t, n in args) or "void"
+        signature = declaration or f"{ctype(ret)} odp_{name}({params})"
+        header.append(signature + ";")
+        signatures.append((name, ret, [t for t, _ in args]))
+        return signature
+
+    for name, result, argstr in operations(out):
+        args = [(t, f"a{i}") for i,t in enumerate(argstr.split())]
+        ret = result.lstrip("?")
+        cargs = args + ([("out64", "out")] if ret == "status" else [])
+        signature = declare(name, ret, cargs)
+        leanargs = ["lean_obj_arg" if t in HANDLES else ctype(t) for t,_ in args]
+        wrappers.append(f"extern lean_obj_res odp_lean_{name}({', '.join(leanargs) or 'lean_obj_arg'});")
+        body = []
+        checks = [f"!{n}" for t,n in cargs if t in HANDLES or t == "out64"]
+        if checks:
+            body.append(f"if ({' || '.join(checks)}) return {'2' if ret == 'status' else 'NULL'};")
+        body.extend(f"lean_inc((lean_object *){n});" for t,n in args if t in HANDLES)
+        callargs = ", ".join(f"(lean_object *){n}" if t in HANDLES else n for t,n in args) or "lean_box(0)"
+        call = f"odp_lean_{name}({callargs})"
+        if ret == "status":
+            body.append(f"return read_option({call}, out);")
+        else:
+            if result.startswith("?"):
+                call = f"take_some({call})"
+            body.append(f"return ({ctype(ret)})publish({call});")
+        wrappers.append("LEAN_EXPORT " + signature + " {\n    " + "\n    ".join(body) + "\n}")
+
+    for kind, prefix in [("T", "dyn"), ("M", "measure"), ("V", "value")]:
+        sig = declare(prefix + "_retain", kind, [(kind, "p")])
+        wrappers.append(f"LEAN_EXPORT {sig} {{ if (p) lean_inc((lean_object *)p); return ({ctype(kind)})p; }}")
+        sig = declare(prefix + "_free", "void", [(kind, "p")])
+        wrappers.append(f"LEAN_EXPORT {sig} {{ if (p) lean_dec((lean_object *)p); }}")
+
+    declare("init", "status", [])
+    declare("thread_attach", "void", [])
+    declare("thread_detach", "void", [])
+    declare("value_array", "V", [("buffer","data"),("size","n")],
+            "odp_value *odp_value_array(const double *data, size_t n)")
+    declare("value_copy_array", "status", [("V","v"),("buffer","out"),("size","n")])
+    (out / "opendp.h").write_text(
+        "#ifndef OPENDP_H\n#define OPENDP_H\n#include <stdint.h>\n#include <stddef.h>\n"
+        "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+        "/* Init once before concurrent use. Attach each foreign thread before calling,\n"
+        " * detach on exit. Returned handles are owned; inputs borrowed. Retain before\n"
+        " * sharing ownership. Do not free the last reference during an invocation.\n"
+        " * Valid buffers and correct handle kinds are required. No runtime unloading.\n"
+        " * measure_seeded is TEST ONLY; caller-controlled entropy is not private. */\n"
+        + "".join(f"typedef struct {v} {v};\n" for v in HANDLES.values())
+        + "\n".join(header) + "\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
+    (out / "wrappers.inc").write_text("\n\n".join(wrappers) + "\n")
+    lines = ["import ctypes as c", ""]
+    for v in HANDLES.values():
+        lines.extend([f"class {v}(c.c_void_p):", "    pass", ""])
+    lines.append("def configure(lib):")
+    for name, ret, args in signatures:
+        lines.extend([f"    lib.odp_{name}.argtypes = [{', '.join(map(pytype,args))}]",
+                      f"    lib.odp_{name}.restype = {pytype(ret)}"])
+    lines.append("    return lib")
+    (out / "bindings.py").write_text("\n".join(lines) + "\n")
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]))

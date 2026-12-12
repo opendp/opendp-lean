@@ -2,67 +2,6 @@ import Std
 
 set_option warningAsError true
 
-namespace OpenDP
-
-/-- On natural numbers, bounding both directions of the inequality bounds
-    absolute distance. This formulation avoids truncated subtraction. -/
-structure Transformation where
-  eval : Nat → Nat
-  map : Nat → Nat
-  stable : ∀ x y d : Nat, x ≤ y + d → eval x ≤ eval y + map d
-
-def shift (k : Nat) : Transformation where
-  eval x := x + k
-  map d := d
-  stable := by
-    intro x y d h
-    omega
-
-def clamp (k : Nat) : Transformation where
-  eval x := min x k
-  map d := d
-  stable := by
-    intro x y d h
-    omega
-
-def chain (first second : Transformation) : Transformation where
-  eval x := second.eval (first.eval x)
-  map d := second.map (first.map d)
-  stable x y d h := second.stable _ _ _ (first.stable x y d h)
-
-theorem chain_abs_stable (first second : Transformation) (x y d : Nat)
-    (h₁ : x ≤ y + d) (h₂ : y ≤ x + d) :
-    (chain first second).eval x ≤ (chain first second).eval y + (chain first second).map d ∧
-    (chain first second).eval y ≤ (chain first second).eval x + (chain first second).map d :=
-  ⟨(chain first second).stable x y d h₁, (chain first second).stable y x d h₂⟩
-
-/-- Keep the logical natural-number semantics; reject narrowing overflow. -/
-def checkedUInt64 (n : Nat) : Option UInt64 :=
-  if n < 2^64 then some n.toUInt64 else none
-
-@[export odp_lean_shift]
-def ffiShift (k : UInt64) : Transformation := shift k.toNat
-
-@[export odp_lean_clamp]
-def ffiClamp (k : UInt64) : Transformation := clamp k.toNat
-
-@[export odp_lean_chain]
-def ffiChain (first second : Transformation) : Transformation := chain first second
-
-@[export odp_lean_eval]
-def ffiEval (t : Transformation) (x : UInt64) : Option UInt64 :=
-  checkedUInt64 (t.eval x.toNat)
-
-@[export odp_lean_map]
-def ffiMap (t : Transformation) (d : UInt64) : Option UInt64 :=
-  checkedUInt64 (t.map d.toNat)
-
-#print axioms shift
-#print axioms clamp
-#print axioms chain_abs_stable
-
-end OpenDP
-
 namespace OpenDP.Dynamic
 
 /-- Reified interchange types; no registry or Cartesian product of types. -/
@@ -126,35 +65,54 @@ def identity (s : Space) : Transformation s s where
   valid _ h := h
   stable _ _ _ _ _ h := h
 
-/-- Illustrative spaces: length distance, directional natural bounds,
-    and the discrete Boolean metric. The three distance types differ. -/
-inductive Spec where
-  | nat (upper : Option Nat)
-  | f64Array
-  | bool
+/-- Domains and metrics are independently selectable, indexed by carrier.
+    No invalid carrier/metric combination can inhabit Spec. -/
+inductive DomainSpec : Code → Type where
+  | nat (upper : Option Nat) : DomainSpec .nat
+  | array : DomainSpec .f64Array
+  | bool : DomainSpec .bool
   deriving DecidableEq
 
-abbrev Spec.code : Spec → Code
-  | .nat _ => .nat
-  | .f64Array => .f64Array
-  | .bool => .bool
+inductive MetricSpec : Code → Type where
+  | absolute : MetricSpec .nat
+  | directional : MetricSpec .nat
+  | length : MetricSpec .f64Array
+  | discrete : MetricSpec .bool
+  deriving DecidableEq
 
-abbrev Spec.distance : Spec → Code
-  | .nat _ => .pair .nat .nat
-  | .f64Array => .nat
-  | .bool => .bool
+def DomainSpec.member : {c : Code} → DomainSpec c → c.denote → Bool
+  | _, .nat none, _ => true
+  | _, .nat (some k), x => decide (x ≤ k)
+  | _, .array, _ => true
+  | _, .bool, _ => true
 
-def Spec.member : (s : Spec) → s.code.denote → Bool
-  | .nat none, _ => true
-  | .nat (some k), x => decide (x ≤ k)
-  | .f64Array, _ => true
-  | .bool, _ => true
+abbrev MetricSpec.distance : {c : Code} → MetricSpec c → Code
+  | _, .absolute => .nat
+  | _, .directional => .pair .nat .nat
+  | _, .length => .nat
+  | _, .discrete => .bool
 
-def Spec.close : (s : Spec) → s.code.denote → s.code.denote →
-    s.distance.denote → Prop
-  | .nat _, x, y, (a,b) => x ≤ y+a ∧ y ≤ x+b
-  | .f64Array, x, y, d => x.size ≤ y.size+d ∧ y.size ≤ x.size+d
-  | .bool, x, y, d => d = true ∨ x = y
+def MetricSpec.close : {c : Code} → (m : MetricSpec c) →
+    c.denote → c.denote → m.distance.denote → Prop
+  | _, .absolute, x, y, d => x ≤ y+d ∧ y ≤ x+d
+  | _, .directional, x, y, (a,b) => x ≤ y+a ∧ y ≤ x+b
+  | _, .length, x, y, d => x.size ≤ y.size+d ∧ y.size ≤ x.size+d
+  | _, .discrete, x, y, d => d = true ∨ x = y
+
+structure Spec where
+  code : Code
+  domain : DomainSpec code
+  metric : MetricSpec code
+  deriving DecidableEq
+
+abbrev Spec.nat (upper : Option Nat) : Spec := ⟨.nat, .nat upper, .directional⟩
+abbrev Spec.absolute (upper : Option Nat) : Spec := ⟨.nat, .nat upper, .absolute⟩
+abbrev Spec.f64Array : Spec := ⟨.f64Array, .array, .length⟩
+abbrev Spec.bool : Spec := ⟨.bool, .bool, .discrete⟩
+
+abbrev Spec.distance (s : Spec) : Code := s.metric.distance
+abbrev Spec.member (s : Spec) := s.domain.member
+abbrev Spec.close (s : Spec) := s.metric.close
 
 abbrev Spec.denote (s : Spec) : Space :=
   ⟨s.code.denote, s.distance.denote, s.member, s.close⟩
@@ -171,9 +129,9 @@ def clamp (k : Nat) : Transformation (Spec.nat none).denote (Spec.nat (some k)).
   valid x _ := by
     change decide (min (x : Nat) k ≤ k) = true
     exact decide_eq_true (Nat.min_le_right _ _)
-  stable x y d _ _ h :=
-    ⟨(OpenDP.clamp k).stable x y d.1 h.1,
-      (OpenDP.clamp k).stable y x d.2 h.2⟩
+  stable x y d _ _ h := by
+    have bound (a b e : Nat) (h : a ≤ b+e) : min a k ≤ min b k+e := by omega
+    exact ⟨bound x y d.1 h.1, bound y x d.2 h.2⟩
 
 def nonzero (upper : Option Nat) :
     Transformation (Spec.nat upper).denote Spec.bool.denote where
@@ -324,8 +282,13 @@ def ffiIdentityOutput (p : Packed) : Packed :=
 @[export odp_lean_dyn_nonzero]
 def ffiNonzero (p : Packed) : Option Packed :=
   match p.output with
-  | .nat k => some ⟨.nat k, .bool, nonzero k⟩
+  | ⟨.nat, .nat k, .directional⟩ => some ⟨.nat k, .bool, nonzero k⟩
   | _ => none
+
+@[export odp_lean_dyn_absolute_identity]
+def ffiAbsoluteIdentity (k : UInt64) : Packed :=
+  ⟨Spec.absolute (some k.toNat), Spec.absolute (some k.toNat),
+    identity (Spec.absolute (some k.toNat)).denote⟩
 
 @[export odp_lean_dyn_chain]
 def ffiChain (p q : Packed) : Option Packed := p.chain q
@@ -374,7 +337,7 @@ def ffiArray (xs : FloatArray) : Value := ⟨.f64Array, xs⟩
 @[export odp_lean_value_as_nat]
 def ffiAsNat (v : Value) : Option UInt64 := do
   let n ← v.as .nat
-  OpenDP.checkedUInt64 n
+  if n < 2^64 then some n.toUInt64 else none
 
 @[export odp_lean_value_as_bool]
 def ffiAsBool (v : Value) : Option UInt64 := do

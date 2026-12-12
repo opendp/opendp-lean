@@ -28,4 +28,3 @@ jobs:
           path: |
             build/*
             .lake/build/ir/OpenDP.c
-            ffi/opendp.h

@@ -3,6 +3,8 @@ set -euo pipefail
 
 mkdir -p build
 lake build +OpenDP:c
+lake env lean ffi/Describe.lean
+python3 ffi/generate.py build
 generated=.lake/build/ir/OpenDP.c
 test -f "$generated"
 # Print actual emitted composition functions for inspection (no per-type dispatch).
@@ -21,7 +23,7 @@ case "$(uname -s)" in
 esac
 # Keep the toolchain's shared runtime next to the library.
 cp -L "$runtime"/*."$suffix" build/
-lake env leanc -O2 -shared -fPIC -DLEAN_EXPORTING "-Wl,-rpath,$rpath" "$generated" ffi/opendp.c "${platform[@]}" -o "build/libopendp.$suffix"
+lake env leanc -O2 -shared -fPIC -DLEAN_EXPORTING "-Wl,-rpath,$rpath" -I.lake/build/ir -Ibuild ffi/opendp.c "${platform[@]}" -o "build/libopendp.$suffix"
 if [ "$suffix" = so ]; then
     ldd build/libopendp.so
     nm -D build/libopendp.so | grep ' odp_init$'

@@ -1,30 +1,40 @@
-# Typed FFI experiment
+# FFI architecture
 
-The mathematical core is parameterized by spaces carrying arbitrary carrier
-and distance types, not by the FFI universe. A packed transformation retains
-its typed evaluator and stability map. Composition checks the intermediate
-space specification once, and transports along the resulting equality proof.
-Both transformation chaining and transformation-to-measurement chaining use
-one generic implementation; the compiler erases type and proof arguments.
-The build prints emitted C bodies for inspection.
+The core's Space carries arbitrary carrier and distance types.
+The boundary Spec independently selects a carrier-indexed DomainSpec and
+MetricSpec, so invalid combinations cannot be represented. DecidableEq on
+the dependent record checks the entire intermediate space. The equality
+proof authorizes transport and is erased at runtime. The compiler emits
+one shared generic chain and thenMeasurement implementation, not a product
+of monomorphizations.
 
-The example composes FloatArray/length-distance (Nat), natural numbers with
-directional distance bounds (Nat × Nat), and Bool/discrete-distance (Bool).
-The runtime constructor for nonzero matches only a natural-number space;
-identity works for any reified space. Dynamic distance values use the same
-recursive type codes as data values. No intermediate downcast or table of
-carrier/distance combinations is needed.
+ffi/Describe.lean reads the actual types of Lean's odp_lean_ exports.
+ffi/generate.py turns this manifest into a C header, wrappers, and typed
+ctypes declarations. Unsupported ABI shapes fail the build. The shim
+includes Lean's emitted C in the same translation unit to check the
+low-level signatures as well. The mapping of Lean types to C handle
+kinds is explicit in Describe.lean; no per-function table remains.
+Bulk arrays and initialization remain handwritten.
+The old homogeneous experimental ABI is removed on this branch.
 
-The measurement experiment uses finite uniform laws over four seeds, with an
-event-wise multiplicative privacy bound, and proves randomized response
-before composing it with the transformations. The caller-supplied seed
-entry point is TEST ONLY, not a private release API. Production must use
-hidden independent uniform randomness, and model failures and side channels.
-The length-only and directional metrics are illustrative, not a complete
-relational adjacency model. The general probability sampler is not integrated.
+Ownership: initialize once on one thread before concurrent use; attach
+each foreign thread, detach when finished. Each returned handle is
+owned, each input is borrowed. Retain before transferring an independent
+ownership reference. Never release the last reference while a call is
+in flight. Publish marks the reachable Lean object graph multi-threaded
+before it can be shared; this assumes immutable objects or properly
+synchronized mutable ones. The tests share immutable handles across four
+foreign threads and exercise concurrent invocation and destruction.
+No unloading or process reinitialization. The C memory boundary requires
+valid pointers, lengths, and handle kinds; Python's generated ctypes
+classes distinguish kinds. This is not a malicious-native-caller sandbox.
+No claim about arbitrary foreign callbacks, Lean tasks or fork safety.
 
-The C shim remains a trusted memory/ownership boundary; handles and buffers
-must be valid, and the original single-thread/no-unload contract holds.
-Bulk f64 input/output uses packed FloatArray with a copy in each direction.
-This experiment does not solve binding generation, thread safety, portable
-runtime packaging or arbitrary backend equivalence.
+FloatArray uses one packed double copy per direction. No zero-copy
+mutable foreign input is supported. The 100k-double identity benchmark
+measures conversion, allocation and invocation rather than analytics.
+
+Measurement still uses the verified four-seed finite-law experiment;
+seeded invocation is TEST ONLY, not a private API. Integration with
+a general normalized sampler and internal entropy remains outstanding.
+No production wheel, Windows port, R bindings or complete error taxonomy.

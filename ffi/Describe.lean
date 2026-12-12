@@ -1,0 +1,39 @@
+import Lean
+import OpenDP
+
+open Lean Elab Command
+
+/-- Only the explicit, narrow ABI shapes are supported. Reject everything
+    else instead of guessing a representation or ownership convention. -/
+def abiType : Expr → Except String String
+  | .const n _ =>
+    if n == ``OpenDP.Dynamic.Packed then .ok "T"
+    else if n == ``OpenDP.Dynamic.PackedMeasurement then .ok "M"
+    else if n == ``OpenDP.Dynamic.Value then .ok "V"
+    else if n == ``UInt64 then .ok "u64"
+    else if n == ``UInt8 then .ok "u8"
+    else if n == ``Unit then .ok "unit"
+    else if n == ``FloatArray then .ok "array"
+    else .error s!"unsupported ABI type {n}"
+  | .app (.const ``Option _) t => ("?" ++ ·) <$> abiType t
+  | _ => .error "unsupported ABI type expression"
+
+def signature : Expr → Except String (List String × String)
+  | .forallE _ t body _ => do
+    let arg ← abiType t
+    let (args, result) ← signature body
+    return (arg :: args, result)
+  | t => do return ([], ← abiType t)
+
+run_cmd do
+  let env ← getEnv
+  let mut rows : Array String := #[]
+  for (name, info) in env.constants.toList do
+    if let some symbol := Lean.getExportNameFor? env name then
+      if symbol.toString.startsWith "odp_lean_" then
+        match signature info.type with
+        | .ok (args, result) =>
+          rows := rows.push s!"{symbol}\t{result}\t{String.intercalate " " args}"
+        | .error err => throwError "{name}: {err}"
+  if rows.isEmpty then throwError "no OpenDP exports found"
+  liftIO (IO.FS.writeFile "build/exports.tsv" (String.intercalate "\n" rows.toList ++ "\n"))
