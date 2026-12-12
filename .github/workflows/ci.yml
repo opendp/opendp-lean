@@ -26,7 +26,9 @@ jobs:
       - name: Check proofs, compile native library, and call from Python
         run: bash scripts/build-native.sh
       - name: Verify compact cursor refinement
-        run: lake env lean CompactTape.lean
+        run: lake build CompactTape
+      - name: Check compact-primary semantics
+        run: lake env lean CompactPrimary.lean
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.os }}
