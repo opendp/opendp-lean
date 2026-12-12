@@ -4,3 +4,14 @@ defaultTargets = ["OpenDP"]
 
 [[lean_lib]]
 name = "OpenDP"
+
+[[lean_lib]]
+name = "SamplerMachine"
+
+[[lean_exe]]
+name = "machine_test"
+root = "SamplerMachineTest"
+
+[[lean_exe]]
+name = "sampler_compare"
+root = "SamplerComparison"

@@ -22,6 +22,10 @@ jobs:
           lint: false
       - name: Check proofs, compile native library, and call from Python
         run: bash scripts/build-native.sh
+      - name: Check sampler machine proofs and execute native tests
+        run: |
+          lake exe machine_test
+          lake exe sampler_compare
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.os }}
