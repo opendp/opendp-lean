@@ -376,7 +376,354 @@ end Sampler
 
 end Sampling
 
-open Sampling (Sampler)
+namespace Compact
+open Sampling (Byte Sampler)
+
+structure Cursor where
+  bytes : ByteArray
+  pos : Nat
+  valid : pos ≤ bytes.size
+
+def Cursor.view (c : Cursor) : List Byte :=
+  (c.bytes.data.toList.drop c.pos).map fun b => ⟨b.toNat, b.toNat_lt⟩
+
+def Cursor.read (c : Cursor) : Option (Byte × Cursor) :=
+  if h : c.pos < c.bytes.size then
+    let b := c.bytes[c.pos]
+    some (⟨b.toNat,b.toNat_lt⟩, ⟨c.bytes,c.pos+1,h⟩)
+  else none
+
+def viewResult (r : Option (A × Cursor)) : Option (A × List Byte) :=
+  r.map fun (a,c) => (a,c.view)
+
+theorem read_refines (c : Cursor) :
+    viewResult (c.read) = Sampling.readByte c.view := by
+  unfold Cursor.read
+  split
+  next h =>
+    have hl : c.pos < c.bytes.data.toList.length := by simpa [ByteArray.size_data] using h
+    have he := List.drop_eq_getElem_cons hl
+    unfold Cursor.view
+    simp only [viewResult, Option.map_some, he, List.map_cons, Sampling.readByte]
+    congr 2
+  next h =>
+    have hl : c.bytes.data.toList.length ≤ c.pos := by
+      simpa [ByteArray.size_data] using Nat.le_of_not_gt h
+    simp [viewResult, Cursor.view, List.drop_of_length_le hl, Sampling.readByte]
+
+/-- A compact implementation of a logical sampler. The logical function is
+    an index, used only by the refinement proof, not by run. This is an
+    experiment in retaining existing list-level proofs without maintaining
+    two executable algorithms in the runtime. -/
+structure Impl (p : Sampler A) where
+  run : Cursor → Option (A × Cursor)
+  refines : ∀ c, viewResult (run c) = p.run c.view
+  preserves : ∀ c a d, run c = some (a,d) → d.bytes = c.bytes ∧ c.pos ≤ d.pos
+
+def Impl.pure (a : A) : Impl (Sampler.pure a) where
+  run c := some (a,c)
+  refines _ := rfl
+  preserves c a d h := by
+    cases h
+    exact ⟨rfl, Nat.le_refl _⟩
+
+def Impl.byte : Impl Sampler.byte where
+  run := Cursor.read
+  refines := read_refines
+  preserves c a d h := by
+    unfold Cursor.read at h
+    split at h
+    · cases h
+      exact ⟨rfl, Nat.le_succ _⟩
+    · contradiction
+
+def Impl.bind {p : Sampler A} {f : A → Sampler B}
+    (ip : Impl p) (ig : ∀ a, Impl (f a)) : Impl (p.bind f) where
+  run c := do
+    let (a,d) ← ip.run c
+    (ig a).run d
+  refines c := by
+    have hp := ip.refines c
+    change viewResult (ip.run c >>= fun (a,d) => (ig a).run d) =
+      (p.run c.view >>= fun (a,s) => (f a).run s)
+    cases h : ip.run c with
+    | none =>
+      simp [h, viewResult] at hp
+      rw [← hp]
+      rfl
+    | some r =>
+      obtain ⟨a,d⟩ := r
+      simp only [h, viewResult, Option.map_some] at hp
+      rw [← hp]
+      exact (ig a).refines d
+  preserves c b e h := by
+    change (ip.run c >>= fun (a,d) => (ig a).run d) = some (b,e) at h
+    cases hp : ip.run c with
+    | none => simp [hp] at h
+    | some r =>
+      obtain ⟨a,d⟩ := r
+      have hg : (ig a).run d = some (b,e) := by simpa [hp] using h
+      have h₁ := ip.preserves c a d hp
+      have h₂ := (ig a).preserves d b e hg
+      exact ⟨h₂.1.trans h₁.1, Nat.le_trans h₁.2 h₂.2⟩
+
+theorem Cursor.view_length (c : Cursor) :
+    c.view.length = c.bytes.size - c.pos := by
+  simp [Cursor.view, ByteArray.size_data]
+
+theorem continuation_progress {body : S → Sampler (Sum A S)}
+    (hb : Sampler.Progress body) (impl : ∀ s, Impl (body s))
+    (s : S) (c d : Cursor) (t : S)
+    (h : (impl s).run c = some (.inr t,d)) :
+    d.view.length < c.view.length := by
+  have hr := (impl s).refines c
+  rw [h] at hr
+  exact hb s c.view t d.view hr.symm
+
+def loopRun {body : S → Sampler (Sum A S)}
+    (hb : Sampler.Progress body) (impl : ∀ s, Impl (body s))
+    (s : S) (c : Cursor) : Option (A × Cursor) :=
+  match _h : (impl s).run c with
+  | none => none
+  | some (.inl a,d) => some (a,d)
+  | some (.inr t,d) => loopRun hb impl t d
+termination_by c.view.length
+decreasing_by exact continuation_progress hb impl s c d t _h
+
+theorem loop_refines {body : S → Sampler (Sum A S)}
+    (hb : Sampler.Progress body) (impl : ∀ s, Impl (body s))
+    (s : S) (c : Cursor) :
+    viewResult (loopRun hb impl s c) = Sampler.loopRun body hb s c.view := by
+  have hr := (impl s).refines c
+  rw [loopRun, Sampler.loopRun]
+  cases h : (impl s).run c with
+  | none =>
+    rw [h] at hr
+    change none = (body s).run c.view at hr
+    rw [← hr]
+    rfl
+  | some r =>
+    obtain ⟨v,d⟩ := r
+    rw [h] at hr
+    change some (v,d.view) = (body s).run c.view at hr
+    rw [← hr]
+    cases v with
+    | inl a => rfl
+    | inr t => exact loop_refines hb impl t d
+termination_by c.view.length
+decreasing_by exact continuation_progress hb impl s c _ _ (by assumption)
+
+theorem loop_preserves {body : S → Sampler (Sum A S)}
+    (hb : Sampler.Progress body) (impl : ∀ s, Impl (body s))
+    (s : S) (c e : Cursor) (a : A)
+    (he : loopRun hb impl s c = some (a,e)) :
+    e.bytes = c.bytes ∧ c.pos ≤ e.pos := by
+  rw [loopRun] at he
+  split at he
+  next => contradiction
+  next b d h =>
+    cases he
+    exact (impl s).preserves c (.inl a) e h
+  next t d h =>
+    have hd := (impl s).preserves c (.inr t) d h
+    have hf := loop_preserves hb impl t d e a he
+    exact ⟨hf.1.trans hd.1, Nat.le_trans hd.2 hf.2⟩
+termination_by c.view.length
+decreasing_by exact continuation_progress hb impl s c _ _ (by assumption)
+
+def Impl.loop {body : S → Sampler (Sum A S)}
+    (hb : Sampler.Progress body) (impl : ∀ s, Impl (body s)) (s : S) :
+    Impl (Sampler.loop body hb s) where
+  run := loopRun hb impl s
+  refines c := loop_refines hb impl s c
+  preserves c a d h := loop_preserves hb impl s c d a h
+
+/-- A runtime driver retains unused entropy in a compact cursor. The prefix
+    grows geometrically between retries, while individual OS reads are
+    bounded. Environmental IO failures are not part of the ideal tape law. -/
+def runBuffered {p : Sampler A} (ip : Impl p) (h : IO.FS.Handle)
+    (initial : Cursor) : IO (A × Cursor) := do
+  let mut c := initial
+  repeat
+    if let some r := ip.run c then return r
+    let mut bytes := c.bytes.extract c.pos c.bytes.size
+    let mut remaining := max 4096 bytes.size
+    while remaining > 0 do
+      let more ← h.read (USize.ofNat (min remaining 1048576))
+      if more.isEmpty then throw (IO.userError "entropy source exhausted")
+      bytes := bytes ++ more
+      remaining := remaining - more.size
+    c := ⟨bytes,0,Nat.zero_le _⟩
+
+/-- A refill model which retains the remaining suffix and all unread
+    chunks on success, not only the returned value. -/
+def replay (p : Sampler A) (xs : List Byte) :
+    List (List Byte) → Option (A × List Byte)
+  | [] => p.run xs
+  | chunk :: chunks =>
+    match p.run xs with
+    | some (a,rest) => some (a,rest ++ (chunk :: chunks).flatten)
+    | none => replay p (xs ++ chunk) chunks
+
+theorem replay_eq (p : Sampler A) (xs : List Byte) (chunks : List (List Byte)) :
+    replay p xs chunks = p.run (xs ++ chunks.flatten) := by
+  induction chunks generalizing xs with
+  | nil => simp [replay]
+  | cons chunk chunks ih =>
+    cases h : p.run xs with
+    | none => simp [replay, h, ih, List.append_assoc]
+    | some r =>
+      obtain ⟨a,rest⟩ := r
+      rw [replay,h,p.extend h]
+
+/-- The finite replay model permits committing a completed draw before
+    running the continuation. Both the result and remaining entropy agree
+    with the original monadic composition. -/
+theorem replay_bind_eq (p : Sampling.Sampler A) (f : A → Sampling.Sampler B)
+    (xs : List Byte) (chunks : List (List Byte)) :
+    (do
+      let (a,rest) ← replay p xs chunks
+      replay (f a) rest []) = (p.bind f).run (xs ++ chunks.flatten) := by
+  rw [replay_eq]
+  rfl
+
+#print axioms replay_bind_eq
+#print axioms read_refines
+#print axioms Impl.bind
+#print axioms Impl.loop
+#print axioms loop_refines
+#print axioms replay_eq
+end Compact
+
+namespace CompactPrimary
+open Sampling (Byte)
+open Compact (Cursor viewResult)
+
+def cursor (xs : List Byte) : Cursor :=
+  ⟨⟨(xs.map fun b => UInt8.ofNatLT b.val b.isLt).toArray⟩, 0, Nat.zero_le _⟩
+
+@[simp] theorem view_cursor (xs : List Byte) : (cursor xs).view = xs := by
+  simp [cursor, Cursor.view, List.map_map, Function.comp_def]
+
+/-- The executable cursor function is the only computational field.
+    The list interpretation is an erased existence proof. -/
+structure Sampler (A : Type) where
+  run : Cursor → Option (A × Cursor)
+  sound : ∃ p : Sampling.Sampler A, ∀ c, viewResult (run c) = p.run c.view
+  preserves : ∀ c a d, run c = some (a,d) → d.bytes = c.bytes ∧ c.pos ≤ d.pos
+
+namespace Sampler
+
+/-- Derive the logical interpretation from the actual executable function
+    by running on a canonical cursor. No separate logical implementation. -/
+def logical (p : Sampler A) : Sampling.Tape A :=
+  fun xs => viewResult (p.run (cursor xs))
+
+theorem logical_eq (p : Sampler A) (q : Sampling.Sampler A)
+    (h : ∀ c, viewResult (p.run c) = q.run c.view) : p.logical = q.run := by
+  funext xs
+  simp [logical, h]
+
+theorem refines (p : Sampler A) (c : Cursor) :
+    viewResult (p.run c) = p.logical c.view := by
+  obtain ⟨q,hq⟩ := p.sound
+  rw [p.logical_eq q hq]
+  exact hq c
+
+def asLogical (p : Sampler A) : Sampling.Sampler A :=
+  ⟨p.logical, by
+    obtain ⟨q,hq⟩ := p.sound
+    rw [p.logical_eq q hq]
+    exact q.causal⟩
+
+/-- The existing compact refinement constructors become proof lemmas.
+    Their logical sampler indices occur only in erased fields. -/
+def ofImpl {p : Sampling.Sampler A} (i : Compact.Impl p) : Sampler A :=
+  ⟨i.run, ⟨p,i.refines⟩, i.preserves⟩
+
+def toImpl (p : Sampler A) : Compact.Impl p.asLogical :=
+  ⟨p.run, p.refines, p.preserves⟩
+
+def pure (a : A) : Sampler A := ofImpl (Compact.Impl.pure a)
+def byte : Sampler Byte := ofImpl Compact.Impl.byte
+
+def bind (p : Sampler A) (f : A → Sampler B) : Sampler B :=
+  ofImpl (p.toImpl.bind fun a => (f a).toImpl)
+
+instance : Monad Sampler where
+  pure := pure
+  bind := bind
+
+theorem logical_bind (p : Sampler A) (f : A → Sampler B) :
+    (p.bind f).logical = p.logical >>= fun a => (f a).logical := by
+  exact logical_eq (p.bind f) (p.asLogical.bind fun a => (f a).asLogical)
+    (p.toImpl.bind fun a => (f a).toImpl).refines
+
+noncomputable def law (p : Sampler A) : A → ℝ≥0∞ :=
+  Sampling.denote p.logical
+
+theorem law_bind (p : Sampler A) (f : A → Sampler B) (b : B) :
+    (p.bind f).law b = ∑' a, p.law a * (f a).law b := by
+  unfold law
+  rw [logical_bind]
+  exact Sampling.denote_bind p.logical (fun a => (f a).logical) p.asLogical.causal b
+
+/-- Progress can be stated directly on the executable cursor. -/
+def Progress (body : S → Sampler (Sum A S)) : Prop :=
+  ∀ s c t d, (body s).run c = some (.inr t,d) →
+    d.view.length < c.view.length
+
+theorem logical_progress (body : S → Sampler (Sum A S)) (h : Progress body) :
+    Sampling.Sampler.Progress (fun s => (body s).asLogical) := by
+  intro s xs t rest he
+  change viewResult ((body s).run (cursor xs)) = some (.inr t,rest) at he
+  cases hr : (body s).run (cursor xs) with
+  | none => simp [hr, viewResult] at he
+  | some r =>
+    obtain ⟨a,d⟩ := r
+    simp only [hr, viewResult, Option.map_some, Option.some.injEq, Prod.mk.injEq] at he
+    obtain ⟨rfl,rfl⟩ := he
+    simpa using h s (cursor xs) t d hr
+
+def loop (body : S → Sampler (Sum A S)) (h : Progress body) (s : S) : Sampler A :=
+  ofImpl (Compact.Impl.loop (logical_progress body h) (fun t => (body t).toImpl) s)
+
+theorem law_pure [DecidableEq A] (a b : A) :
+    (pure a).law b = if b = a then 1 else 0 := by
+  unfold law
+  rw [logical_eq (pure a) (Sampling.Sampler.pure a) (Compact.Impl.pure a).refines]
+  exact Sampling.denote_pure a b
+
+theorem law_byte (b : Byte) : byte.law b = 1 / 256 := by
+  unfold law
+  rw [logical_eq byte Sampling.Sampler.byte Compact.Impl.byte.refines]
+  exact Sampling.denote_readByte b
+
+abbrev Normalized (p : Sampler A) : Prop := p.asLogical.Normalized
+
+theorem subprobability (p : Sampler A) : (∑' a, p.law a) ≤ 1 :=
+  p.asLogical.subprobability
+
+theorem normalized_bind (p : Sampler A) (f : A → Sampler B)
+    (hp : p.Normalized) (hf : ∀ a, (f a).Normalized) :
+    (p.bind f).Normalized := by
+  change (∑' b, (p.bind f).law b) = 1
+  simp only [law_bind]
+  rw [ENNReal.tsum_comm]
+  simp only [ENNReal.tsum_mul_left, show ∀ a, (∑' b, (f a).law b) = 1 from hf, mul_one]
+  exact hp
+
+def runBuffered (p : Sampler A) (h : IO.FS.Handle) (c : Cursor) :
+    IO (A × Cursor) := Compact.runBuffered p.toImpl h c
+
+#print axioms law_bind
+#print axioms subprobability
+#print axioms normalized_bind
+#print axioms loop
+end Sampler
+end CompactPrimary
+
+open CompactPrimary (Sampler)
 
 abbrev Law (A : Type) := A → ℝ≥0∞
 
@@ -564,22 +911,22 @@ abbrev ratioMeasure : Measure :=
 def rrEval (x : Bool) (b : Sampling.Byte) : Bool := if b.val < 64 then !x else x
 
 def rrSampler (x : Bool) : Sampler Bool :=
-  Sampler.byte >>= fun b => pure (rrEval x b)
+  Sampler.byte.bind fun b => Sampler.pure (rrEval x b)
 
 set_option maxRecDepth 4096 in
 theorem rr_point (x y : Bool) :
-    Sampling.denote (rrSampler x).run y =
+    (rrSampler x).law y =
       ((if x = y then 192 else 64 : Nat) : ℝ≥0∞) * (1 / 256) := by
-  change Sampling.denote (Sampling.readByte >>= fun b => pure (rrEval x b)) y = _
-  rw [Sampling.denote_bind _ _ Sampling.byte_causal]
-  simp only [Sampling.denote_readByte, Sampling.denote_pure, tsum_fintype, mul_ite, mul_one, mul_zero]
+  unfold rrSampler
+  rw [Sampler.law_bind]
+  simp only [Sampler.law_byte, Sampler.law_pure, tsum_fintype, mul_ite, mul_one, mul_zero]
   rw [Finset.sum_ite, Finset.sum_const_zero, add_zero, Finset.sum_const, nsmul_eq_mul]
   have hc : (Finset.univ.filter fun b : Sampling.Byte => y = rrEval x b).card =
       (if x = y then 192 else 64) := by cases x <;> cases y <;> decide
   rw [hc]
 
 theorem rr_normalized (x : Bool) : (rrSampler x).Normalized := by
-  unfold Sampler.Normalized Sampler.law
+  change (∑' a, (rrSampler x).law a) = 1
   rw [tsum_fintype, Fintype.sum_bool]
   simp only [rr_point]
   rw [← add_mul, ← Nat.cast_add]
@@ -592,7 +939,6 @@ theorem rr_bound (x y d : Bool) (h : d = true ∨ x = y) (event : Bool → Bool)
     Law.mass (rrSampler x).law event ≤ ((if d then 3 else 1 : Nat) : ℝ≥0∞) * Law.mass (rrSampler y).law event := by
   apply Law.mass_le_mul _ _ _ _ event
   intro a
-  unfold Sampler.law
   rw [rr_point, rr_point, ← mul_assoc]
   apply mul_le_mul' ?_ le_rfl
   have hc : (if x = a then 192 else 64 : Nat) ≤
@@ -633,7 +979,7 @@ def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) :
 def PackedMeasurement.prepare (p : PackedMeasurement) (v : Value) :
     Option (Sampler Value) := do
   let x ← v.as p.input.code
-  return (p.value.eval x).bind (fun a => pure ⟨p.output, a⟩)
+  return (p.value.eval x).bind (fun a => Sampler.pure ⟨p.output, a⟩)
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Option Value := do
   let d ← d.as p.input.distance
@@ -683,18 +1029,11 @@ def ffiRR : Unit → PackedMeasurement := fun _ =>
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) : Option PackedMeasurement :=
   p.thenMeasurement q
 
-/-- Prepare the typed sampler once, and retry with growing prefixes of the
-    SAME independent random tape. Never redraw a failed prefix.
-    IO errors propagate rather than substitute biased entropy. -/
+/-- All measurement invocation now runs the packed cursor implementation.
+    The list interpreter is used only in its correctness proof. -/
 def runSampler (p : Sampler α) (h : IO.FS.Handle) : IO α := do
-  let mut tape : List Sampling.Byte := []
-  let mut size : Nat := 256
-  repeat
-    if let some (a, _) := p.run tape then return a
-    let bytes ← h.read (USize.ofNat size)
-    if bytes.isEmpty then throw (IO.userError "entropy source exhausted")
-    tape := tape ++ bytes.data.toList.map (fun b => ⟨b.toNat, b.toNat_lt⟩)
-    size := min (size*2) 1048576
+  let (a, _) ← p.runBuffered h ⟨ByteArray.empty,0,Nat.zero_le _⟩
+  return a
 
 @[export odp_lean_measure_invoke]
 def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : IO (Option Value) := do

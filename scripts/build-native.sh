@@ -31,4 +31,15 @@ else
     otool -L build/libopendp.dylib
     nm -gU build/libopendp.dylib | grep ' _odp_init$'
 fi
+# Inspect the linked symbols without assuming Lean's internal mangling is stable.
+echo "Logical tape and compact runtime symbols (if retained):"
+nm "build/libopendp.$suffix" | grep -E 'CompactPrimary.*(logical|asLogical|cursor)|Compact.*runBuffered|Sampling.*(loopRun|readByte)' || true
 python3 tests/ffi.py "$(pwd)/build/libopendp.$suffix"
+
+# Build only the benchmark's generated C and use the runtime initializer.
+# A normal Lake executable link also builds proof-time native dependencies.
+for module in "$@"; do
+    lake build "+$module:c"
+    lake env leanc -O2 -fvisibility=hidden -ffunction-sections -fdata-sections "-Wl,-rpath,$rpath" "$generated" ".lake/build/ir/$module.c" "${platform[@]}" -o "build/$module"
+    "build/$module"
+done
