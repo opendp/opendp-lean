@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mkdir -p build
+lake build +OpenDP:c
+generated=.lake/build/ir/OpenDP.c
+test -f "$generated"
+runtime="$(lean --print-prefix)/lib/lean"
+case "$(uname -s)" in
+    Linux)
+        suffix=so; rpath='$ORIGIN'
+        platform=(-L "$runtime" -Wl,--no-as-needed -lInit_shared -lleanshared_2 -lleanshared_1 -lleanshared -Wl,-z,defs)
+        ;;
+    Darwin)
+        suffix=dylib; rpath='@loader_path'
+        platform=(-mmacosx-version-min=13.0)
+        ;;
+    *) echo "Unsupported platform" >&2; exit 1 ;;
+esac
+# Keep the toolchain's shared runtime next to the library.
+cp -L "$runtime"/*."$suffix" build/
+lake env leanc -O2 -shared -fPIC -DLEAN_EXPORTING "-Wl,-rpath,$rpath" "$generated" ffi/opendp.c "${platform[@]}" -o "build/libopendp.$suffix"
+if [ "$suffix" = so ]; then
+    ldd build/libopendp.so
+    nm -D build/libopendp.so | grep ' odp_init$'
+else
+    otool -L build/libopendp.dylib
+    nm -gU build/libopendp.dylib | grep ' _odp_init$'
+fi
+python3 tests/ffi.py "$(pwd)/build/libopendp.$suffix"

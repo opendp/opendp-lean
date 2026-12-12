@@ -1,0 +1,6 @@
+name = "opendp"
+version = "0.1.0"
+defaultTargets = ["OpenDP"]
+
+[[lean_lib]]
+name = "OpenDP"
