@@ -21,3 +21,7 @@ name = "ChunkedSampler"
 
 [[lean_lib]]
 name = "ByteSampler"
+
+[[lean_exe]]
+name = "compact_compare"
+root = "CompactComparison"
