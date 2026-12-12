@@ -51,6 +51,8 @@ assert composed
 assert not chain(cap, cap)  # same carrier, different domain
 absolute = lib.odp_dyn_absolute_identity(2)
 assert not chain(cap, absolute)  # same carrier AND domain, different metric
+invalid = pack_nat(3)
+assert not invoke(absolute, invalid)  # bounded input, correct carrier
 free_t(absolute)
 assert not chain(cap, count)  # different carrier
 free_t(count)
@@ -93,8 +95,14 @@ full = chain(composed, tail)
 assert full
 m = then_measure(full, rr)
 assert m
+# Invalid domain values must also be rejected before randomized execution.
+bounded = then_measure(nz, rr)
 for t in (composed, nz, id_bool, tail, full, identity):
     free_t(t)
+assert bounded and not lib.odp_measure_pair(m, bounded)
+assert not measure_invoke(bounded, invalid)
+free_v(invalid)
+free_m(bounded)
 free_m(rr)
 
 # Hidden OS randomness: only test successful invocation and range.
@@ -105,6 +113,18 @@ for n in (0, 4):
     for _ in range(8):
         assert unpack(measure_invoke(m, v), as_bool) in (0, 1)
     free_v(v)
+# Compose actual measurements, not just their accounting maps.
+joint = lib.odp_measure_pair(m, m)
+assert joint
+assert unpack(measure_map(joint, d), as_nat) == 9
+v = pack_array(data, 4)
+release = measure_invoke(joint, v)
+assert release
+assert unpack(first(release), as_bool) in (0, 1)
+assert unpack(second(release), as_bool) in (0, 1)
+free_v(release)
+free_v(v)
+free_m(joint)
 assert unpack(measure_map(m, d), as_nat) == 3
 free_v(d)
 zero = pack_nat(0)

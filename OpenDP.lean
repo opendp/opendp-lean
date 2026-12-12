@@ -668,6 +668,38 @@ theorem normalized_bind (p : Sampler A) (f : A → Sampler B)
   simp only [ENNReal.tsum_mul_left, show ∀ a, (∑' b, (f a).law b) = 1 from hf, mul_one]
   exact hp
 
+theorem pure_normalized (a : A) : (pure a).Normalized := by
+  classical
+  change (∑' b, (pure a).law b) = 1
+  simp only [law_pure]
+  rw [tsum_eq_single a]
+  · simp
+  · intro b hb
+    simp [hb]
+
+/-- Independent product uses the same entropy stream, consuming disjoint prefixes. -/
+def pair (p : Sampler A) (q : Sampler B) : Sampler (A × B) :=
+  p.bind fun a => q.bind fun b => pure (a,b)
+
+theorem pair_normalized (p : Sampler A) (q : Sampler B)
+    (hp : p.Normalized) (hq : q.Normalized) : (pair p q).Normalized :=
+  normalized_bind _ _ hp fun _ =>
+    normalized_bind _ _ hq fun _ => pure_normalized _
+
+theorem pair_law (p : Sampler A) (q : Sampler B) (a : A) (b : B) :
+    (pair p q).law (a,b) = p.law a * q.law b := by
+  classical
+  unfold pair
+  rw [law_bind]
+  rw [tsum_eq_single a]
+  · rw [law_bind, tsum_eq_single b]
+    · simp [law_pure]
+    · intro b' hb
+      simp [law_pure, Ne.symm hb]
+  · intro a' ha
+    rw [law_bind]
+    simp [law_pure, Ne.symm ha]
+
 def runBuffered (p : Sampler A) (h : IO.FS.Handle) (c : Cursor) :
     IO (A × Cursor) := Compact.runBuffered p.run h c
 
@@ -696,6 +728,19 @@ theorem Law.mass_le_mul (p q : Law A) (m : ℝ≥0∞)
   cases event a
   · simp
   · simpa using h a
+
+/-- The event formulation includes all singleton events. -/
+theorem Law.point_le_mul (p q : Law A) (m : ℝ≥0∞)
+    (h : ∀ event, p.mass event ≤ m * q.mass event) (a : A) :
+    p a ≤ m * q a := by
+  classical
+  have singleton (r : Law A) : r.mass (fun b => decide (b = a)) = r a := by
+    unfold Law.mass
+    rw [tsum_eq_single a]
+    · simp
+    · intro b hb
+      simp [hb]
+  simpa only [singleton] using h (fun b => decide (b = a))
 
 /-- The mathematical core does not depend on runtime type codes. -/
 structure Space where
@@ -746,6 +791,15 @@ def DomainSpec.member : {c : Code} → DomainSpec c → c.denote → Prop
   | _, .nat (some k), x => x ≤ k
   | _, .array, _ => True
   | _, .bool, _ => True
+
+/-- Runtime validation is derived from the same membership predicate used
+    by the proofs. Native typed code need not check valid intermediate values. -/
+def DomainSpec.memberDecidable : {c : Code} → (d : DomainSpec c) →
+    (x : c.denote) → Decidable (d.member x)
+  | _, .nat none, _ => isTrue True.intro
+  | _, .nat (some k), x => inferInstanceAs (Decidable (x ≤ k))
+  | _, .array, _ => isTrue True.intro
+  | _, .bool, _ => isTrue True.intro
 
 abbrev MetricSpec.distance : {c : Code} → MetricSpec c → Code
   | _, .absolute => .nat
@@ -824,7 +878,8 @@ def Packed.chain (p q : Packed) : Option Packed :=
 
 def Packed.invoke (p : Packed) (v : Value) : Option Value := do
   let x ← v.as p.input.code
-  return ⟨p.output.code, p.value.eval x⟩
+  letI := p.input.domain.memberDecidable x
+  if p.input.member x then some ⟨p.output.code, p.value.eval x⟩ else none
 
 def Packed.map (p : Packed) (d : Value) : Option Value := do
   let d ← d.as p.input.distance
@@ -835,7 +890,7 @@ theorem invoke_member (p : Packed) (v : Value) (x : p.input.code.denote)
     p.invoke v = some ⟨p.output.code, p.value.eval x⟩ ∧
       p.output.member (p.value.eval x) := by
   constructor
-  · simp [Packed.invoke, hx]
+  · simp [Packed.invoke, hx, hm]
   · exact p.value.valid x hm
 
 /-- Measures compare mathematical laws of executable samplers. -/
@@ -862,6 +917,27 @@ def thenMeasurement (f : Transformation X Y) (g : Measurement Y A M) :
 /-- Multiplicative pure-DP budget m, requiring the bound for every event. -/
 abbrev ratioMeasure : Measure :=
   ⟨Nat, fun {_} p q m => ∀ event, p.mass event ≤ (m : ℝ≥0∞) * q.mass event⟩
+
+/-- Nonadaptive composition on the same input. The budget product is
+    exact in multiplicative pure-DP coordinates (addition in log space). -/
+def pairMeasurement (f : Measurement X A ratioMeasure)
+    (g : Measurement X B ratioMeasure) : Measurement X (A × B) ratioMeasure where
+  eval x := Sampler.pair (f.eval x) (g.eval x)
+  map d := f.map d * g.map d
+  normalized x hx := Sampler.pair_normalized _ _ (f.normalized x hx) (g.normalized x hx)
+  private' x y d hx hy hd := by
+    intro event
+    apply Law.mass_le_mul _ _ _ _ event
+    intro ab
+    obtain ⟨a,b⟩ := ab
+    rw [Sampler.pair_law, Sampler.pair_law]
+    have hf := Law.point_le_mul _ _ _ (f.private' x y d hx hy hd) a
+    have hg := Law.point_le_mul _ _ _ (g.private' x y d hx hy hd) b
+    calc
+      (f.eval x).law a * (g.eval x).law b ≤
+          ((f.map d : ℝ≥0∞) * (f.eval y).law a) *
+          ((g.map d : ℝ≥0∞) * (g.eval y).law b) := mul_le_mul' hf hg
+      _ = _ := by rw [Nat.cast_mul]; ac_rfl
 
 def rrEval (x : Bool) (b : Sampling.Byte) : Bool := if b.val < 64 then !x else x
 
@@ -931,10 +1007,20 @@ def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) :
     some ⟨p.input, q.output, q.measure, OpenDP.Dynamic.thenMeasurement (h ▸ p.value) q.value⟩
   else none
 
+def PackedMeasurement.pair (p q : PackedMeasurement) : Option PackedMeasurement :=
+  match p, q with
+  | ⟨i, a, .ratio, f⟩, ⟨j, b, .ratio, g⟩ =>
+    if h : i = j then
+      some ⟨j, .pair a b, .ratio, pairMeasurement (h ▸ f) g⟩
+    else none
+
 def PackedMeasurement.prepare (p : PackedMeasurement) (v : Value) :
     Option (Sampler Value) := do
   let x ← v.as p.input.code
-  return (p.value.eval x).bind (fun a => Sampler.pure ⟨p.output, a⟩)
+  letI := p.input.domain.memberDecidable x
+  if p.input.member x then
+    some ((p.value.eval x).bind (fun a => Sampler.pure ⟨p.output, a⟩))
+  else none
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Option Value := do
   let d ← d.as p.input.distance
@@ -983,6 +1069,9 @@ def ffiRR : Unit → PackedMeasurement := fun _ =>
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) : Option PackedMeasurement :=
   p.thenMeasurement q
+
+@[export odp_lean_measure_pair]
+def ffiMeasurePair (p q : PackedMeasurement) : Option PackedMeasurement := p.pair q
 
 /-- All measurement invocation now runs the packed cursor implementation.
     The list interpreter is used only in its correctness proof. -/
@@ -1045,4 +1134,5 @@ def ffiAsArray (v : Value) : Option FloatArray := v.as .f64Array
 #print axioms rr_normalized
 #print axioms rr_bound
 #print axioms Packed.thenMeasurement
+#print axioms pairMeasurement
 end OpenDP.Dynamic
