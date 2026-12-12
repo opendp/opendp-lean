@@ -1,4 +1,6 @@
 import SamplerMachine
+import ChunkedSampler
+import ByteSampler
 
 set_option warningAsError true
 
@@ -136,7 +138,58 @@ def benchBuffered (name : String) (sample : Reservoir → Option (Int × Reservo
   let elapsed := (← IO.monoNanosNow) - start
   IO.println s!"{name}: {elapsed / 1000} us"
 
+def chunkGeom : OpenDP.Chunked.Sampler Nat :=
+  OpenDP.Chunked.Sampler.loop geomStep 0
+
+def chunkLaplace : OpenDP.Chunked.Sampler Int := do
+  let x ← chunkGeom
+  let y ← chunkGeom
+  return (x : Int) - (y : Int)
+
+def chunkSample (p : OpenDP.Chunked.Sampler Int) :
+    Nat → p.State → Reservoir → Option (Int × Reservoir)
+  | 0, _, _ => none
+  | fuel+1, s, r =>
+    match p.run s r.1 with
+    | .done a rest => some (a, (rest, r.2))
+    | .blocked t =>
+      if r.2.isEmpty then none
+      else chunkSample p fuel t (refill 64 ([], r.2))
+
+def byteGeom : OpenDP.ByteSampler.Sampler Nat :=
+  OpenDP.ByteSampler.Sampler.scan geomStep 0
+
+def byteLaplace : OpenDP.Chunked.Sampler Int :=
+  OpenDP.ByteSampler.Sampler.toChunked (do
+    let x ← byteGeom
+    let y ← byteGeom
+    return (x : Int) - (y : Int))
+
+/-- Multi-byte rejection example with a generic monadic loop. Draw a uniform
+    integer in [0,32769) by rejecting the upper part of a two-byte word. -/
+def uniformBody (_ : Unit) : OpenDP.ByteSampler.Sampler (Sum Nat Unit) := do
+  let hi ← OpenDP.ByteSampler.Sampler.byte
+  let lo ← OpenDP.ByteSampler.Sampler.byte
+  let n := hi.toNat * 256 + lo.toNat
+  return if n < 32769 then .inl n else .inr ()
+
+def uniformWord : OpenDP.Chunked.Sampler Nat :=
+  (OpenDP.ByteSampler.Sampler.iterate uniformBody (by
+    intro s t h
+    contradiction) ()).toChunked
+
+def checkUniform : IO Unit := do
+  -- Split both rejected and accepted words across chunk boundaries.
+  let p := uniformWord
+  let r := OpenDP.Chunked.runChunks p (p.run p.init []) [[255], [255,128], [0,42]]
+  match r with
+  | .done a rest =>
+    unless a == 32768 && rest == [42] do
+      throw (IO.userError "wrong uniform result or remaining bytes")
+  | .blocked _ => throw (IO.userError "uniform sampler failed to finish")
+
 def main : IO Unit := do
+  checkUniform
   -- Fixed scripted tape, not a statistical test. Vary rejection length and
   -- compare identical outputs and entropy consumption. No entropy IO timed.
   for rejections in [0, 4, 64, 512] do
@@ -150,5 +203,7 @@ def main : IO Unit := do
     bench "generic machine" (machineTape machineLaplace) n xs
     benchBuffered "buffered replay" (replay tapeLaplace 64 64) n xs
     benchBuffered "buffered direct machine" (resumeSample directLaplace 100000 directLaplace.init) n xs
+    benchBuffered "buffered chunked monad" (chunkSample chunkLaplace 100000 chunkLaplace.init) n xs
+    benchBuffered "buffered byte transducer" (chunkSample byteLaplace 100000 byteLaplace.init) n xs
 
 #print axioms tapeLoop_causal
