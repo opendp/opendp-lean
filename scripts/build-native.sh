@@ -4,6 +4,7 @@ set -euo pipefail
 mkdir -p build
 lake build +OpenDP:c
 lake env lean ffi/Describe.lean
+python3 tests/ffi_shapes.py
 python3 ffi/generate.py build
 generated=.lake/build/ir/OpenDP.c
 test -f "$generated"

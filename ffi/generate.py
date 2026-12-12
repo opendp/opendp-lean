@@ -21,10 +21,10 @@ def operations(out):
     for name, (result, args) in sorted(rows.items()):
         if args == "unit":
             args = ""
+        if result not in {"T", "M", "V", "?T", "?M", "?V", "?u64", "io:?V"}:
+            raise ValueError(f"unsupported return: {name}: {result}")
         if result == "?u64":
             result = "status"
-        if result != "io:?V" and result.lstrip("?") not in {"T", "M", "V", "status"}:
-            raise ValueError(f"unsupported return: {name}: {result}")
         if any(t not in {"T", "M", "V", "u64", "u8"} for t in args.split()):
             raise ValueError(f"unsupported argument: {name}: {args}")
         yield name, result, args
