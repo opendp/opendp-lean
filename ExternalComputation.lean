@@ -87,6 +87,86 @@ theorem external_aggregate_bound (row : R → V) (C E : ℝ) (hC : 0 ≤ C)
   error_transfer (aggregate row C) impl E C xs ys
     (err xs) (err ys) (aggregate_bound row C hC xs ys h)
 
+/-- Privacy needs a fixed bounded row contribution, not correctness of
+    differentiation or exact Euclidean projection. -/
+theorem bounded_row_sum (row : R → V) (C : ℝ)
+    (bound : ∀ r, ‖row r‖ ≤ C)
+    (xs ys : List R) (h : Adjacent xs ys) :
+    dist (xs.map row).sum (ys.map row).sum ≤ C := by
+  have insert (pre post : List R) (r : R) :
+      dist ((pre ++ r :: post).map row).sum ((pre ++ post).map row).sum ≤ C := by
+    rw [dist_eq_norm]
+    have eq : ((pre ++ r :: post).map row).sum - ((pre ++ post).map row).sum =
+        row r := by
+      simp only [List.map_append, List.sum_append, List.map_cons, List.sum_cons]
+      abel
+    rw [eq]
+    exact bound r
+  rcases h with ⟨pre,post,r,rfl,rfl⟩ | ⟨pre,post,r,rfl,rfl⟩
+  · exact insert pre post r
+  · rw [dist_comm]
+    exact insert pre post r
+
+/-- A summation schedule with bounded local addition error. The second
+    conclusion certifies the accumulator bound needed by the next step.
+    The backend must establish the local arithmetic contract and schedule. -/
+theorem foldr_error (add : V → V → V) (C e : ℝ) (N : Nat)
+    (hC : 0 ≤ C) (he : 0 ≤ e)
+    (step : ∀ a b, ‖a‖ ≤ C → ‖b‖ ≤ (N : ℝ) * (C + e) →
+      dist (add a b) (a + b) ≤ e)
+    (xs : List V) (hlen : xs.length ≤ N)
+    (rows : ∀ a ∈ xs, ‖a‖ ≤ C) :
+    dist (xs.foldr add 0) xs.sum ≤ (xs.length : ℝ) * e ∧
+      ‖xs.foldr add 0‖ ≤ (xs.length : ℝ) * (C + e) := by
+  induction xs with
+  | nil => simp
+  | cons a xs ih =>
+    have hn : xs.length ≤ N := by
+      simp only [List.length_cons] at hlen
+      omega
+    have ha : ‖a‖ ≤ C := rows a (by simp)
+    have ht : ∀ v ∈ xs, ‖v‖ ≤ C := fun v hv => rows v (by simp [hv])
+    obtain ⟨herr, hnorm⟩ := ih hn ht
+    let b := xs.foldr add 0
+    have hn' : (xs.length : ℝ) ≤ (N : ℝ) := by exact_mod_cast hn
+    have hb : ‖b‖ ≤ (N : ℝ) * (C + e) :=
+      le_trans hnorm (mul_le_mul_of_nonneg_right hn' (add_nonneg hC he))
+    have hs := step a b ha hb
+    have hd : dist (a + b) (a + xs.sum) = dist b xs.sum := by
+      simp only [dist_eq_norm]
+      congr 1
+      abel
+    have hd' := dist_triangle (add a b) (a + b) (a + xs.sum)
+    rw [hd] at hd'
+    have hnorm' : ‖add a b‖ ≤ e + (‖a‖ + ‖b‖) := by
+      calc
+        ‖add a b‖ = dist (add a b) 0 := by simp [dist_eq_norm]
+        _ ≤ dist (add a b) (a + b) + dist (a + b) 0 := dist_triangle _ _ _
+        _ ≤ e + (‖a‖ + ‖b‖) :=
+          add_le_add hs (by simpa [dist_eq_norm] using norm_add_le a b)
+    change dist (add a b) (a + xs.sum) ≤ ((a :: xs).length : ℝ) * e ∧
+      ‖add a b‖ ≤ ((a :: xs).length : ℝ) * (C + e)
+    simp only [List.length_cons, Nat.cast_add, Nat.cast_one, add_mul, one_mul]
+    constructor
+    · change dist b xs.sum ≤ (xs.length : ℝ) * e at herr
+      linarith
+    · change ‖b‖ ≤ (xs.length : ℝ) * (C + e) at hnorm
+      linarith
+
+/-- Bounded row semantics plus a numerical aggregation contract suffice
+    for sensitivity. Error is only required on the two valid inputs. -/
+theorem bounded_external_sum (row : R → V) (C E : ℝ)
+    (bound : ∀ r, ‖row r‖ ≤ C) (impl : List R → V)
+    (xs ys : List R) (h : Adjacent xs ys)
+    (hx : dist (impl xs) (xs.map row).sum ≤ E)
+    (hy : dist (impl ys) (ys.map row).sum ≤ E) :
+    dist (impl xs) (impl ys) ≤ C + 2*E :=
+  error_transfer (fun zs => (zs.map row).sum) impl E C xs ys hx hy
+    (bounded_row_sum row C bound xs ys h)
+
+#print axioms bounded_external_sum
+#print axioms foldr_error
+
 #print axioms refine
 #print axioms clip_bound
 #print axioms external_aggregate_bound
