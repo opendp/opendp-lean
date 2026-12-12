@@ -3,6 +3,7 @@ module
 public import Std
 public meta import Mathlib.Topology.Algebra.InfiniteSum.ENNReal
 public meta import Mathlib.Tactic.NormNum
+public meta import Mathlib.InformationTheory.Coding.Kraft
 
 @[expose] public section
 
@@ -303,6 +304,64 @@ noncomputable def law (p : Sampler α) : α → ℝ≥0∞ := denote p.run
     program has total successful trace mass one. -/
 def Normalized (p : Sampler α) : Prop := ∑' a, p.law a = 1
 
+/-- Each minimal successful input has a unique output; across all outputs
+    minimal successful inputs form a prefix-free code. -/
+def Successful (p : Sampler α) : Set (List Byte) :=
+  {xs | ∃ a, p.run xs = some (a, [])}
+
+theorem successful_prefixFree (p : Sampler α) :
+    InformationTheory.IsPrefixFree p.Successful := by
+  intro u hu v hv huv
+  obtain ⟨a, ha⟩ := hu
+  obtain ⟨b, hb⟩ := hv
+  obtain ⟨tail, ht⟩ := huv
+  have he := trace_extend p.causal (⟨u, ha⟩ : Trace p.run a) tail
+  rw [ht, hb] at he
+  have hnil : tail = [] := (congrArg Prod.snd (Option.some.inj he)).symm
+  subst tail
+  simpa using ht
+
+noncomputable def successfulEquiv (p : Sampler α) :
+    (Σ a, Trace p.run a) ≃ p.Successful := by
+  refine Equiv.ofBijective (fun t => ⟨t.2.val, t.1, t.2.property⟩) ⟨?_, ?_⟩
+  · rintro ⟨a,u⟩ ⟨b,v⟩ h
+    have he : u.val = v.val := congrArg Subtype.val h
+    have hab : a = b := by
+      have hpair : (a, ([] : List Byte)) = (b, []) := by
+        apply Option.some.inj
+        rw [← u.property, ← v.property, he]
+      exact congrArg Prod.fst hpair
+    subst b
+    have huv : u = v := Subtype.ext he
+    cases huv
+    rfl
+  · intro u
+    obtain ⟨a, ha⟩ := u.property
+    exact ⟨⟨a, ⟨u.val, ha⟩⟩, rfl⟩
+
+/-- Causality alone makes every sampler a subprobability distribution.
+    Apply the existing Kraft inequality to all successful traces, not
+    separately to the traces for each output. -/
+theorem subprobability (p : Sampler α) : (∑' a, p.law a) ≤ 1 := by
+  let e := p.successfulEquiv
+  have hk := p.successful_prefixFree.tsum_one_div_card_pow_length_le_one
+  have hs := p.successful_prefixFree.summable_one_div_card_pow_length
+  calc
+    (∑' a, p.law a) = ∑' t : Σ a, Trace p.run a, weight t.2.val := by
+      rw [ENNReal.tsum_sigma']
+      rfl
+    _ = ∑' u : p.Successful, weight u.val := e.tsum_eq (fun u : p.Successful => weight u.val)
+    _ = ENNReal.ofReal (∑' u : p.Successful,
+          (1 / (Fintype.card Byte : ℝ)) ^ u.val.length) := by
+      rw [ENNReal.ofReal_tsum_of_nonneg (fun _ => by positivity) hs]
+      apply tsum_congr
+      intro u
+      have hcard : (Fintype.card Byte : ℝ) = 256 := by norm_num [Byte]
+      rw [hcard, ENNReal.ofReal_pow (by norm_num), ENNReal.ofReal_div_of_pos (by norm_num)]
+      simp [weight]
+    _ ≤ 1 := by
+      simpa using ENNReal.ofReal_le_ofReal hk
+
 theorem normalized_bind (p : Sampler α) (f : α → Sampler β)
     (hp : p.Normalized) (hf : ∀ a, (f a).Normalized) :
     (p.bind f).Normalized := by
@@ -340,14 +399,14 @@ theorem Law.mass_le_mul (p q : Law A) (m : ℝ≥0∞)
 structure Space where
   Carrier : Type
   Distance : Type
-  member : Carrier → Bool
+  member : Carrier → Prop
   close : Carrier → Carrier → Distance → Prop
 
 structure Transformation (X Y : Space) where
   eval : X.Carrier → Y.Carrier
   map : X.Distance → Y.Distance
-  valid : ∀ x, X.member x = true → Y.member (eval x) = true
-  stable : ∀ x y d, X.member x = true → X.member y = true →
+  valid : ∀ x, X.member x → Y.member (eval x)
+  stable : ∀ x y d, X.member x → X.member y →
     X.close x y d → Y.close (eval x) (eval y) (map d)
 
 @[noinline]
@@ -380,11 +439,11 @@ inductive MetricSpec : Code → Type where
   | discrete : MetricSpec .bool
   deriving DecidableEq
 
-def DomainSpec.member : {c : Code} → DomainSpec c → c.denote → Bool
-  | _, .nat none, _ => true
-  | _, .nat (some k), x => decide (x ≤ k)
-  | _, .array, _ => true
-  | _, .bool, _ => true
+def DomainSpec.member : {c : Code} → DomainSpec c → c.denote → Prop
+  | _, .nat none, _ => True
+  | _, .nat (some k), x => x ≤ k
+  | _, .array, _ => True
+  | _, .bool, _ => True
 
 abbrev MetricSpec.distance : {c : Code} → MetricSpec c → Code
   | _, .absolute => .nat
@@ -420,15 +479,13 @@ abbrev Spec.denote (s : Spec) : Space :=
 def count : Transformation Spec.f64Array.denote (Spec.nat none).denote where
   eval xs := xs.size
   map d := (d,d)
-  valid _ _ := rfl
+  valid _ _ := True.intro
   stable _ _ _ _ _ h := h
 
 def clamp (k : Nat) : Transformation (Spec.nat none).denote (Spec.nat (some k)).denote where
   eval x := min x k
   map d := d
-  valid x _ := by
-    change decide (min (x : Nat) k ≤ k) = true
-    exact decide_eq_true (Nat.min_le_right _ _)
+  valid x _ := Nat.min_le_right _ _
   stable x y d _ _ h := by
     have bound (a b e : Nat) (h : a ≤ b+e) : min a k ≤ min b k+e := by omega
     exact ⟨bound x y d.1 h.1, bound y x d.2 h.2⟩
@@ -437,7 +494,7 @@ def nonzero (upper : Option Nat) :
     Transformation (Spec.nat upper).denote Spec.bool.denote where
   eval x := x != 0
   map d := d.1 != 0 || d.2 != 0
-  valid _ _ := rfl
+  valid _ _ := True.intro
   stable x y d _ _ h := by
     change x ≤ y+d.1 ∧ y ≤ x+d.2 at h
     change (d.1 != 0 || d.2 != 0) = true ∨ (x != 0) = (y != 0)
@@ -465,32 +522,30 @@ def Packed.chain (p q : Packed) : Option Packed :=
 
 def Packed.invoke (p : Packed) (v : Value) : Option Value := do
   let x ← v.as p.input.code
-  if p.input.member x then
-    return ⟨p.output.code, p.value.eval x⟩
-  else none
+  return ⟨p.output.code, p.value.eval x⟩
 
 def Packed.map (p : Packed) (d : Value) : Option Value := do
   let d ← d.as p.input.distance
   return ⟨p.output.distance, p.value.map d⟩
 
 theorem invoke_member (p : Packed) (v : Value) (x : p.input.code.denote)
-    (hx : v.as p.input.code = some x) (hm : p.input.member x = true) :
+    (hx : v.as p.input.code = some x) (hm : p.input.member x) :
     p.invoke v = some ⟨p.output.code, p.value.eval x⟩ ∧
-      p.output.member (p.value.eval x) = true := by
+      p.output.member (p.value.eval x) := by
   constructor
-  · simp [Packed.invoke, hx, hm]
+  · simp [Packed.invoke, hx]
   · exact p.value.valid x hm
 
 /-- Measures compare mathematical laws of executable samplers. -/
-structure Measure (A : Type) where
+structure Measure where
   Budget : Type
-  close : Law A → Law A → Budget → Prop
+  close : {A : Type} → Law A → Law A → Budget → Prop
 
-structure Measurement (X : Space) (A : Type) (M : Measure A) where
+structure Measurement (X : Space) (A : Type) (M : Measure) where
   eval : X.Carrier → Sampler A
   map : X.Distance → M.Budget
-  normalized : ∀ x, X.member x = true → (eval x).Normalized
-  private' : ∀ x y d, X.member x = true → X.member y = true →
+  normalized : ∀ x, X.member x → (eval x).Normalized
+  private' : ∀ x y d, X.member x → X.member y →
     X.close x y d → M.close (eval x).law (eval y).law (map d)
 
 @[noinline]
@@ -503,8 +558,8 @@ def thenMeasurement (f : Transformation X Y) (g : Measurement Y A M) :
     g.private' _ _ _ (f.valid x hx) (f.valid y hy) (f.stable x y d hx hy hd)
 
 /-- Multiplicative pure-DP budget m, requiring the bound for every event. -/
-abbrev ratioMeasure (A : Type) : Measure A :=
-  ⟨Nat, fun p q m => ∀ event, p.mass event ≤ (m : ℝ≥0∞) * q.mass event⟩
+abbrev ratioMeasure : Measure :=
+  ⟨Nat, fun {_} p q m => ∀ event, p.mass event ≤ (m : ℝ≥0∞) * q.mass event⟩
 
 def rrEval (x : Bool) (b : Sampling.Byte) : Bool := if b.val < 64 then !x else x
 
@@ -545,7 +600,7 @@ theorem rr_bound (x y d : Bool) (h : d = true ∨ x = y) (event : Bool → Bool)
     cases x <;> cases y <;> cases d <;> cases a <;> simp_all
   exact_mod_cast hc
 
-def randomizedResponse : Measurement Spec.bool.denote Bool (ratioMeasure Bool) where
+def randomizedResponse : Measurement Spec.bool.denote Bool ratioMeasure where
   eval := rrSampler
   map d := if d then 3 else 1
   normalized x _ := rr_normalized x
@@ -560,15 +615,14 @@ inductive MeasureCode where
 abbrev MeasureCode.budget : MeasureCode → Code
   | .ratio => .nat
 
-abbrev MeasureCode.denote (m : MeasureCode) (a : Code) : Measure a.denote :=
-  match m with
-  | .ratio => ratioMeasure a.denote
+abbrev MeasureCode.denote : MeasureCode → Measure
+  | .ratio => ratioMeasure
 
 structure PackedMeasurement where
   input : Spec
   output : Code
   measure : MeasureCode
-  value : Measurement input.denote output.denote (measure.denote output)
+  value : Measurement input.denote output.denote measure.denote
 
 def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) :
     Option PackedMeasurement :=
@@ -579,9 +633,7 @@ def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) :
 def PackedMeasurement.prepare (p : PackedMeasurement) (v : Value) :
     Option (Sampler Value) := do
   let x ← v.as p.input.code
-  if p.input.member x then
-    return (p.value.eval x).bind (fun a => pure ⟨p.output, a⟩)
-  else none
+  return (p.value.eval x).bind (fun a => pure ⟨p.output, a⟩)
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Option Value := do
   let d ← d.as p.input.distance
@@ -693,6 +745,7 @@ def ffiAsArray (v : Value) : Option FloatArray := v.as .f64Array
 #print axioms Sampling.Sampler.loop_causal
 #print axioms Sampling.Sampler.replayChunks_eq
 #print axioms Sampling.Sampler.normalized_bind
+#print axioms Sampling.Sampler.subprobability
 #print axioms Sampling.denote_bind
 #print axioms Law.mass_le_mul
 #print axioms rr_normalized
