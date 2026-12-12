@@ -25,6 +25,8 @@ jobs:
         run: lake exe cache get Mathlib.Topology.Algebra.InfiniteSum.ENNReal Mathlib.Tactic.NormNum Mathlib.InformationTheory.Coding.Kraft
       - name: Check proofs, compile native library, and call from Python
         run: bash scripts/build-native.sh
+      - name: Check MultiDP semantic experiment
+        run: lake env lean MultiDP.lean
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.os }}
