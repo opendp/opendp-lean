@@ -214,115 +214,25 @@ theorem denote_readByte (a : Byte) : denote readByte a = 1 / 256 := by
 
 
 
-structure Sampler (α : Type) where
-  run : Tape α
-  causal : Causal run
-
-namespace Sampler
-
-def pure (a : α) : Sampler α := ⟨Pure.pure a, pure_causal a⟩
-def byte : Sampler Byte := ⟨readByte, byte_causal⟩
-def bind (p : Sampler α) (f : α → Sampler β) : Sampler β :=
-  ⟨p.run >>= fun a => (f a).run, bind_causal p.run (fun a => (f a).run) p.causal
-    (fun a => (f a).causal)⟩
-
-instance : Monad Sampler where
-  pure := Sampler.pure
-  bind := Sampler.bind
-
-/-- A successful continuing iteration must consume at least one byte.
-    All finite inputs are processed by total recursion. -/
-def Progress (body : σ → Sampler (Sum α σ)) : Prop :=
-  ∀ s xs t rest, (body s).run xs = some (.inr t, rest) → rest.length < xs.length
-
-def loopRun (body : σ → Sampler (Sum α σ)) (h : Progress body) (s : σ)
-    (xs : List Byte) : Option (α × List Byte) :=
-  match _he : (body s).run xs with
-  | none => none
-  | some (.inl a, rest) => some (a, rest)
-  | some (.inr t, rest) => loopRun body h t rest
-termination_by xs.length
-decreasing_by exact h s xs t rest _he
-
-theorem loop_causal (body : σ → Sampler (Sum α σ)) (h : Progress body)
-    (s : σ) (xs : List Byte) (a : α) (rest : List Byte)
-    (he : loopRun body h s xs = some (a, rest)) :
-    ∃ used, xs = used ++ rest ∧ ∀ tail, loopRun body h s (used ++ tail) = some (a, tail) := by
-  rw [loopRun] at he
-  split at he
-  next => contradiction
-  next b rem hb =>
-    cases he
-    obtain ⟨u, hu, hs⟩ := (body s).causal xs (.inl a) rest hb
-    exact ⟨u, hu, fun tail => by rw [loopRun, hs tail]⟩
-  next t rem hb =>
-    obtain ⟨u, hu, hs⟩ := (body s).causal xs (.inr t) rem hb
-    obtain ⟨v, hv, ht⟩ := loop_causal body h t rem a rest he
-    refine ⟨u ++ v, by rw [hu, hv, List.append_assoc], ?_⟩
-    intro tail
-    rw [List.append_assoc, loopRun, hs (v ++ tail)]
-    exact ht tail
-termination_by xs.length
-decreasing_by exact h _ _ _ _ (by assumption)
-
-def loop (body : σ → Sampler (Sum α σ)) (h : Progress body) (s : σ) : Sampler α :=
-  ⟨loopRun body h s, fun xs a rest he => loop_causal body h s xs a rest he⟩
-
-/-- Successful execution is invariant under extending the available tape. -/
-theorem extend (p : Sampler α) {xs rest : List Byte} {a : α}
-    (h : p.run xs = some (a, rest)) (tail : List Byte) :
-    p.run (xs ++ tail) = some (a, rest ++ tail) := by
-  obtain ⟨used, hu, hs⟩ := p.causal xs a rest h
-  rw [hu, List.append_assoc]
-  exact hs _
-
-/-- Pure model of the driver: keep the same prefix on each refill. -/
-def replayChunks (p : Sampler α) (xs : List Byte) :
-    List (List Byte) → Option α
-  | [] => (p.run xs).map Prod.fst
-  | chunk :: chunks =>
-    match p.run xs with
-    | some (a, _) => some a
-    | none => replayChunks p (xs ++ chunk) chunks
-
-theorem replayChunks_eq (p : Sampler α) (xs : List Byte) (chunks : List (List Byte)) :
-    p.replayChunks xs chunks = (p.run (xs ++ chunks.flatten)).map Prod.fst := by
-  induction chunks generalizing xs with
-  | nil => simp [replayChunks]
-  | cons chunk chunks ih =>
-    cases h : p.run xs with
-    | none =>
-      simp [replayChunks, h, ih, List.append_assoc]
-    | some r =>
-      obtain ⟨a, rest⟩ := r
-      rw [replayChunks, h, p.extend h]
-      rfl
-
-noncomputable def law (p : Sampler α) : α → ℝ≥0∞ := denote p.run
-
-/-- Normalize separately from causality: an almost-surely terminating
-    program has total successful trace mass one. -/
-def Normalized (p : Sampler α) : Prop := ∑' a, p.law a = 1
-
 /-- Each minimal successful input has a unique output; across all outputs
     minimal successful inputs form a prefix-free code. -/
-def Successful (p : Sampler α) : Set (List Byte) :=
-  {xs | ∃ a, p.run xs = some (a, [])}
+def Successful (p : Tape α) : Set (List Byte) :=
+  {xs | ∃ a, p xs = some (a, [])}
 
-theorem successful_prefixFree (p : Sampler α) :
-    InformationTheory.IsPrefixFree p.Successful := by
+theorem successful_prefixFree (p : Tape α) (hp : Causal p) :
+    InformationTheory.IsPrefixFree (Successful p) := by
   intro u hu v hv huv
   obtain ⟨a, ha⟩ := hu
   obtain ⟨b, hb⟩ := hv
   obtain ⟨tail, ht⟩ := huv
-  have he := trace_extend p.causal (⟨u, ha⟩ : Trace p.run a) tail
+  have he := trace_extend hp (⟨u, ha⟩ : Trace p a) tail
   rw [ht, hb] at he
   have hnil : tail = [] := (congrArg Prod.snd (Option.some.inj he)).symm
   subst tail
   simpa using ht
 
-noncomputable def successfulEquiv (p : Sampler α) :
-    (Σ a, Trace p.run a) ≃ p.Successful := by
+noncomputable def successfulEquiv (p : Tape α) :
+    (Σ a, Trace p a) ≃ Successful p := by
   refine Equiv.ofBijective (fun t => ⟨t.2.val, t.1, t.2.property⟩) ⟨?_, ?_⟩
   · rintro ⟨a,u⟩ ⟨b,v⟩ h
     have he : u.val = v.val := congrArg Subtype.val h
@@ -342,16 +252,16 @@ noncomputable def successfulEquiv (p : Sampler α) :
 /-- Causality alone makes every sampler a subprobability distribution.
     Apply the existing Kraft inequality to all successful traces, not
     separately to the traces for each output. -/
-theorem subprobability (p : Sampler α) : (∑' a, p.law a) ≤ 1 := by
-  let e := p.successfulEquiv
-  have hk := p.successful_prefixFree.tsum_one_div_card_pow_length_le_one
-  have hs := p.successful_prefixFree.summable_one_div_card_pow_length
+theorem subprobability (p : Tape α) (hp : Causal p) : (∑' a, denote p a) ≤ 1 := by
+  let e := successfulEquiv p
+  have hk := (successful_prefixFree p hp).tsum_one_div_card_pow_length_le_one
+  have hs := (successful_prefixFree p hp).summable_one_div_card_pow_length
   calc
-    (∑' a, p.law a) = ∑' t : Σ a, Trace p.run a, weight t.2.val := by
+    (∑' a, denote p a) = ∑' t : Σ a, Trace p a, weight t.2.val := by
       rw [ENNReal.tsum_sigma']
       rfl
-    _ = ∑' u : p.Successful, weight u.val := e.tsum_eq (fun u : p.Successful => weight u.val)
-    _ = ENNReal.ofReal (∑' u : p.Successful,
+    _ = ∑' u : Successful p, weight u.val := e.tsum_eq (fun u : Successful p => weight u.val)
+    _ = ENNReal.ofReal (∑' u : Successful p,
           (1 / (Fintype.card Byte : ℝ)) ^ u.val.length) := by
       rw [ENNReal.ofReal_tsum_of_nonneg (fun _ => by positivity) hs]
       apply tsum_congr
@@ -362,22 +272,10 @@ theorem subprobability (p : Sampler α) : (∑' a, p.law a) ≤ 1 := by
     _ ≤ 1 := by
       simpa using ENNReal.ofReal_le_ofReal hk
 
-theorem normalized_bind (p : Sampler α) (f : α → Sampler β)
-    (hp : p.Normalized) (hf : ∀ a, (f a).Normalized) :
-    (p.bind f).Normalized := by
-  change (∑' b, denote (p.run >>= fun a => (f a).run) b) = 1
-  simp only [denote_bind _ _ p.causal]
-  rw [ENNReal.tsum_comm]
-  simp only [ENNReal.tsum_mul_left, show ∀ a, (∑' b, denote (f a).run b) = 1 from hf, mul_one]
-  exact hp
-
-
-end Sampler
-
 end Sampling
 
 namespace Compact
-open Sampling (Byte Sampler)
+open Sampling (Byte)
 
 structure Cursor where
   bytes : ByteArray
@@ -432,127 +330,111 @@ def runBuffered (run : Cursor → Option (A × Cursor)) (h : IO.FS.Handle)
       remaining := remaining - more.size
     c := ⟨bytes,0,Nat.zero_le _⟩
 
-/-- A refill model which retains the remaining suffix and all unread
-    chunks on success, not only the returned value. -/
-def replay (p : Sampler A) (xs : List Byte) :
-    List (List Byte) → Option (A × List Byte)
-  | [] => p.run xs
-  | chunk :: chunks =>
-    match p.run xs with
-    | some (a,rest) => some (a,rest ++ (chunk :: chunks).flatten)
-    | none => replay p (xs ++ chunk) chunks
 
-theorem replay_eq (p : Sampler A) (xs : List Byte) (chunks : List (List Byte)) :
-    replay p xs chunks = p.run (xs ++ chunks.flatten) := by
-  induction chunks generalizing xs with
-  | nil => simp [replay]
-  | cons chunk chunks ih =>
-    cases h : p.run xs with
-    | none => simp [replay, h, ih, List.append_assoc]
-    | some r =>
-      obtain ⟨a,rest⟩ := r
-      rw [replay,h,p.extend h]
-
-#print axioms read_refines
-#print axioms replay_eq
-end Compact
-
-namespace CompactPrimary
-open Sampling (Byte)
-open Compact (Cursor viewResult)
-
+/-- A canonical representation of a finite tape, used only to define its law. -/
 def cursor (xs : List Byte) : Cursor :=
   ⟨⟨(xs.map fun b => UInt8.ofNatLT b.val b.isLt).toArray⟩, 0, Nat.zero_le _⟩
 
 @[simp] theorem view_cursor (xs : List Byte) : (cursor xs).view = xs := by
   simp [cursor, Cursor.view, List.map_map, Function.comp_def]
 
-/-- The executable cursor function is the only computational field.
-    The list interpretation is an erased existence proof. -/
+/-- A successful compact execution consumes a prefix. The same prefix
+    yields the same result on any cursor with any remaining suffix.
+    This also makes execution independent of the buffer representation. -/
+def Causal (run : Cursor → Option (A × Cursor)) : Prop :=
+  ∀ c a d, run c = some (a,d) →
+    ∃ used, c.view = used ++ d.view ∧
+      ∀ e tail, e.view = used ++ tail →
+        ∃ f, run e = some (a,f) ∧ f.view = tail
+
 structure Sampler (A : Type) where
   run : Cursor → Option (A × Cursor)
-  sound : ∃ p : Sampling.Sampler A, ∀ c, viewResult (run c) = p.run c.view
-  preserves : ∀ c a d, run c = some (a,d) → d.bytes = c.bytes ∧ c.pos ≤ d.pos
+  causal : Causal run
 
 namespace Sampler
 
-/-- Derive the logical interpretation from the actual executable function
-    by running on a canonical cursor. No separate logical implementation. -/
+/-- The logical tape is an observation of execution, not a second program. -/
 def logical (p : Sampler A) : Sampling.Tape A :=
   fun xs => viewResult (p.run (cursor xs))
 
-theorem logical_eq (p : Sampler A) (q : Sampling.Sampler A)
-    (h : ∀ c, viewResult (p.run c) = q.run c.view) : p.logical = q.run := by
-  funext xs
-  simp [logical, h]
+theorem logical_causal (p : Sampler A) : Sampling.Causal p.logical := by
+  intro xs a rest h
+  change viewResult (p.run (cursor xs)) = some (a,rest) at h
+  cases hr : p.run (cursor xs) with
+  | none => simp [hr, viewResult] at h
+  | some r =>
+    obtain ⟨b,d⟩ := r
+    simp only [hr, viewResult, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨hab,hrest⟩ := h
+    subst a
+    subst rest
+    obtain ⟨used,hu,ht⟩ := p.causal (cursor xs) b d hr
+    refine ⟨used, by simpa using hu, ?_⟩
+    intro tail
+    obtain ⟨f,hf,hv⟩ := ht (cursor (used ++ tail)) tail (by simp)
+    simp [logical, viewResult, hf, hv]
 
 theorem refines (p : Sampler A) (c : Cursor) :
     viewResult (p.run c) = p.logical c.view := by
-  obtain ⟨q,hq⟩ := p.sound
-  rw [p.logical_eq q hq]
-  exact hq c
-
-def asLogical (p : Sampler A) : Sampling.Sampler A :=
-  ⟨p.logical, by
-    obtain ⟨q,hq⟩ := p.sound
-    rw [p.logical_eq q hq]
-    exact q.causal⟩
-
-/-- The logical program is used only to justify the executable function.
-    It is not stored in the resulting sampler. -/
-def ofRun (run : Cursor → Option (A × Cursor)) (p : Sampling.Sampler A)
-    (h : ∀ c, viewResult (run c) = p.run c.view)
-    (hp : ∀ c a d, run c = some (a,d) → d.bytes = c.bytes ∧ c.pos ≤ d.pos) :
-    Sampler A :=
-  ⟨run, ⟨p,h⟩, hp⟩
-
-def pure (a : A) : Sampler A :=
-  ofRun (fun c => some (a,c)) (Sampling.Sampler.pure a)
-    (fun _ => rfl) (by
-      intro c b d h
-      cases h
-      exact ⟨rfl, Nat.le_refl _⟩)
-
-def byte : Sampler Byte :=
-  ofRun Cursor.read Sampling.Sampler.byte Compact.read_refines (by
-    intro c a d h
-    unfold Cursor.read at h
-    split at h
-    · cases h
-      exact ⟨rfl, Nat.le_succ _⟩
-    · contradiction)
-
-theorem bind_refines (p : Sampler A) (f : A → Sampler B) (c : Cursor) :
-    viewResult (p.run c >>= fun (a,d) => (f a).run d) =
-      (p.asLogical.bind fun a => (f a).asLogical).run c.view := by
-  have hp := p.refines c
-  change viewResult (p.run c >>= fun (a,d) => (f a).run d) =
-    (p.logical c.view >>= fun (a,s) => (f a).logical s)
-  cases h : p.run c with
+  change viewResult (p.run c) = viewResult (p.run (cursor c.view))
+  cases hc : p.run c with
   | none =>
-    simp [h, viewResult] at hp
-    rw [← hp]
-    rfl
+    cases hd : p.run (cursor c.view) with
+    | none => rfl
+    | some r =>
+      obtain ⟨a,d⟩ := r
+      obtain ⟨used,hu,ht⟩ := p.causal (cursor c.view) a d hd
+      obtain ⟨f,hf,_⟩ := ht c d.view (by simpa using hu)
+      rw [hc] at hf
+      contradiction
   | some r =>
     obtain ⟨a,d⟩ := r
-    simp only [h, viewResult, Option.map_some] at hp
-    rw [← hp]
-    exact (f a).refines d
+    obtain ⟨used,hu,ht⟩ := p.causal c a d hc
+    obtain ⟨f,hf,hv⟩ := ht (cursor c.view) d.view (by simpa using hu)
+    simp [viewResult, hf, hv]
+
+/-- Pure and byte consume zero and one byte, respectively. -/
+def pure (a : A) : Sampler A :=
+  ⟨fun c => some (a,c), by
+    intro c b d h
+    cases h
+    exact ⟨[], rfl, fun e tail ht => ⟨e,rfl,by simpa using ht⟩⟩⟩
+
+def byte : Sampler Byte :=
+  ⟨Cursor.read, by
+    intro c a d h
+    have hr := read_refines c
+    rw [h] at hr
+    have he : Sampling.readByte c.view = some (a,d.view) := hr.symm
+    obtain ⟨u,hu,ht⟩ := Sampling.byte_causal c.view a d.view he
+    refine ⟨u,hu,?_⟩
+    intro e tail hv
+    have hread := read_refines e
+    rw [hv, ht tail] at hread
+    cases he' : e.read with
+    | none => simp [he', viewResult] at hread
+    | some r =>
+      obtain ⟨b,f⟩ := r
+      simp only [he', viewResult, Option.map_some, Option.some.injEq, Prod.mk.injEq] at hread
+      obtain ⟨rfl,hv'⟩ := hread
+      exact ⟨f,rfl,hv'⟩⟩
 
 def bind (p : Sampler A) (f : A → Sampler B) : Sampler B :=
-  ofRun (fun c => do let (a,d) ← p.run c; (f a).run d)
-    (p.asLogical.bind fun a => (f a).asLogical) (bind_refines p f) (by
-      intro c b e h
-      change (p.run c >>= fun (a,d) => (f a).run d) = some (b,e) at h
-      cases hp : p.run c with
-      | none => simp [hp] at h
-      | some r =>
-        obtain ⟨a,d⟩ := r
-        have hg : (f a).run d = some (b,e) := by simpa [hp] using h
-        have h₁ := p.preserves c a d hp
-        have h₂ := (f a).preserves d b e hg
-        exact ⟨h₂.1.trans h₁.1, Nat.le_trans h₁.2 h₂.2⟩)
-
+  ⟨fun c => do let (a,d) ← p.run c; (f a).run d, by
+    intro c b e h
+    change (p.run c >>= fun (a,d) => (f a).run d) = some (b,e) at h
+    cases hp : p.run c with
+    | none => simp [hp] at h
+    | some r =>
+      obtain ⟨a,d⟩ := r
+      have hg : (f a).run d = some (b,e) := by simpa [hp] using h
+      obtain ⟨u,hu,ht⟩ := p.causal c a d hp
+      obtain ⟨v,hv,hs⟩ := (f a).causal d b e hg
+      refine ⟨u ++ v, by rw [hu,hv,List.append_assoc], ?_⟩
+      intro c' tail hc
+      obtain ⟨d',hd',hview⟩ := ht c' (v ++ tail) (by simpa [List.append_assoc] using hc)
+      obtain ⟨e',he',hv'⟩ := hs d' tail hview
+      exact ⟨e',by simp [hd',he'],hv'⟩⟩
 
 instance : Monad Sampler where
   pure := pure
@@ -560,7 +442,22 @@ instance : Monad Sampler where
 
 theorem logical_bind (p : Sampler A) (f : A → Sampler B) :
     (p.bind f).logical = p.logical >>= fun a => (f a).logical := by
-  exact logical_eq (p.bind f) (p.asLogical.bind fun a => (f a).asLogical) (bind_refines p f)
+  funext xs
+  let c := cursor xs
+  change viewResult (p.run c >>= fun (a,d) => (f a).run d) =
+    (p.logical xs >>= fun (a,s) => (f a).logical s)
+  have hp := p.refines c
+  rw [show c.view = xs from view_cursor xs] at hp
+  cases h : p.run c with
+  | none =>
+    simp [h,viewResult] at hp
+    rw [← hp]
+    rfl
+  | some r =>
+    obtain ⟨a,d⟩ := r
+    simp only [h,viewResult,Option.map_some] at hp
+    rw [← hp]
+    exact (f a).refines d
 
 noncomputable def law (p : Sampler A) : A → ℝ≥0∞ :=
   Sampling.denote p.logical
@@ -569,24 +466,12 @@ theorem law_bind (p : Sampler A) (f : A → Sampler B) (b : B) :
     (p.bind f).law b = ∑' a, p.law a * (f a).law b := by
   unfold law
   rw [logical_bind]
-  exact Sampling.denote_bind p.logical (fun a => (f a).logical) p.asLogical.causal b
+  exact Sampling.denote_bind p.logical (fun a => (f a).logical) p.logical_causal b
 
-/-- Progress can be stated directly on the executable cursor. -/
+/-- Continuing iterations must consume entropy, so finite execution is total. -/
 def Progress (body : S → Sampler (Sum A S)) : Prop :=
   ∀ s c t d, (body s).run c = some (.inr t,d) →
     d.view.length < c.view.length
-
-theorem logical_progress (body : S → Sampler (Sum A S)) (h : Progress body) :
-    Sampling.Sampler.Progress (fun s => (body s).asLogical) := by
-  intro s xs t rest he
-  change viewResult ((body s).run (cursor xs)) = some (.inr t,rest) at he
-  cases hr : (body s).run (cursor xs) with
-  | none => simp [hr, viewResult] at he
-  | some r =>
-    obtain ⟨a,d⟩ := r
-    simp only [hr, viewResult, Option.map_some, Option.some.injEq, Prod.mk.injEq] at he
-    obtain ⟨rfl,rfl⟩ := he
-    simpa using h s (cursor xs) t d hr
 
 def loopRun (body : S → Sampler (Sum A S)) (h : Progress body)
     (s : S) (c : Cursor) : Option (A × Cursor) :=
@@ -597,67 +482,86 @@ def loopRun (body : S → Sampler (Sum A S)) (h : Progress body)
 termination_by c.view.length
 decreasing_by exact h s c t d _h
 
-theorem loop_refines (body : S → Sampler (Sum A S)) (h : Progress body)
-    (s : S) (c : Cursor) :
-    viewResult (loopRun body h s c) =
-      Sampling.Sampler.loopRun (fun t => (body t).asLogical) (logical_progress body h) s c.view := by
-  have hr := (body s).refines c
-  rw [loopRun, Sampling.Sampler.loopRun]
-  cases he : (body s).run c with
-  | none =>
-    rw [he] at hr
-    change none = (body s).asLogical.run c.view at hr
-    change viewResult none = _
-    rw [← hr]
-    rfl
-  | some r =>
-    obtain ⟨v,d⟩ := r
-    rw [he] at hr
-    change some (v,d.view) = (body s).asLogical.run c.view at hr
-    rw [← hr]
-    cases v with
-    | inl a => rfl
-    | inr t => exact loop_refines body h t d
-termination_by c.view.length
-decreasing_by exact h s c _ _ (by assumption)
-
-theorem loop_preserves (body : S → Sampler (Sum A S)) (h : Progress body)
-    (s : S) (c e : Cursor) (a : A)
+theorem loop_causal (body : S → Sampler (Sum A S)) (h : Progress body)
+    (s : S) (c : Cursor) (a : A) (e : Cursor)
     (he : loopRun body h s c = some (a,e)) :
-    e.bytes = c.bytes ∧ c.pos ≤ e.pos := by
+    ∃ used, c.view = used ++ e.view ∧
+      ∀ c' tail, c'.view = used ++ tail →
+        ∃ e', loopRun body h s c' = some (a,e') ∧ e'.view = tail := by
   rw [loopRun] at he
   split at he
   next => contradiction
   next b d hb =>
     cases he
-    exact (body s).preserves c (.inl a) e hb
+    obtain ⟨u,hu,ht⟩ := (body s).causal c (.inl a) e hb
+    refine ⟨u,hu,?_⟩
+    intro c' tail hc
+    obtain ⟨e',he',hv⟩ := ht c' tail hc
+    exact ⟨e',by rw [loopRun,he'],hv⟩
   next t d hb =>
-    have hd := (body s).preserves c (.inr t) d hb
-    have hf := loop_preserves body h t d e a he
-    exact ⟨hf.1.trans hd.1, Nat.le_trans hd.2 hf.2⟩
+    obtain ⟨u,hu,ht⟩ := (body s).causal c (.inr t) d hb
+    obtain ⟨v,hv,hs⟩ := loop_causal body h t d a e he
+    refine ⟨u ++ v,by rw [hu,hv,List.append_assoc],?_⟩
+    intro c' tail hc
+    obtain ⟨d',hd',hview⟩ := ht c' (v ++ tail) (by simpa [List.append_assoc] using hc)
+    obtain ⟨e',he',hv'⟩ := hs d' tail hview
+    exact ⟨e',by rw [loopRun,hd']; exact he',hv'⟩
 termination_by c.view.length
 decreasing_by exact h s c _ _ (by assumption)
 
 def loop (body : S → Sampler (Sum A S)) (h : Progress body) (s : S) : Sampler A :=
-  ofRun (loopRun body h s)
-    (Sampling.Sampler.loop (fun t => (body t).asLogical) (logical_progress body h) s)
-    (loop_refines body h s) (fun c a d he => loop_preserves body h s c d a he)
+  ⟨loopRun body h s, fun c a e he => loop_causal body h s c a e he⟩
 
 theorem law_pure [DecidableEq A] (a b : A) :
     (pure a).law b = if b = a then 1 else 0 := by
+  have he : (pure a).logical = (Pure.pure a : Sampling.Tape A) := by
+    funext xs
+    change some (a,(cursor xs).view) = some (a,xs)
+    rw [view_cursor]
   unfold law
-  rw [logical_eq (pure a) (Sampling.Sampler.pure a) (fun _ => rfl)]
+  rw [he]
   exact Sampling.denote_pure a b
 
 theorem law_byte (b : Byte) : byte.law b = 1 / 256 := by
+  have he : byte.logical = Sampling.readByte := by
+    funext xs
+    change viewResult ((cursor xs).read) = _
+    rw [read_refines,view_cursor]
   unfold law
-  rw [logical_eq byte Sampling.Sampler.byte Compact.read_refines]
+  rw [he]
   exact Sampling.denote_readByte b
 
-abbrev Normalized (p : Sampler A) : Prop := p.asLogical.Normalized
+def Normalized (p : Sampler A) : Prop := ∑' a, p.law a = 1
 
 theorem subprobability (p : Sampler A) : (∑' a, p.law a) ≤ 1 :=
-  p.asLogical.subprobability
+  Sampling.subprobability p.logical p.logical_causal
+
+/-- Finite refill retains the unused suffix and all later unread chunks. -/
+def replay (p : Sampler A) (xs : List Byte) :
+    List (List Byte) → Option (A × List Byte)
+  | [] => p.logical xs
+  | chunk :: chunks =>
+    match p.logical xs with
+    | some (a,rest) => some (a,rest ++ (chunk :: chunks).flatten)
+    | none => replay p (xs ++ chunk) chunks
+
+theorem extend (p : Sampler A) {xs rest : List Byte} {a : A}
+    (h : p.logical xs = some (a,rest)) (tail : List Byte) :
+    p.logical (xs ++ tail) = some (a,rest ++ tail) := by
+  obtain ⟨used,hu,hs⟩ := p.logical_causal xs a rest h
+  rw [hu,List.append_assoc]
+  exact hs _
+
+theorem replay_eq (p : Sampler A) (xs : List Byte) (chunks : List (List Byte)) :
+    replay p xs chunks = p.logical (xs ++ chunks.flatten) := by
+  induction chunks generalizing xs with
+  | nil => simp [replay]
+  | cons chunk chunks ih =>
+    cases h : p.logical xs with
+    | none => simp [replay,h,ih,List.append_assoc]
+    | some r =>
+      obtain ⟨a,rest⟩ := r
+      rw [replay,h,p.extend h]
 
 theorem normalized_bind (p : Sampler A) (f : A → Sampler B)
     (hp : p.Normalized) (hf : ∀ a, (f a).Normalized) :
@@ -708,9 +612,9 @@ def runBuffered (p : Sampler A) (h : IO.FS.Handle) (c : Cursor) :
 #print axioms normalized_bind
 #print axioms loop
 end Sampler
-end CompactPrimary
+end Compact
 
-open CompactPrimary (Sampler)
+open Compact (Sampler)
 
 abbrev Law (A : Type) := A → ℝ≥0∞
 
@@ -1125,10 +1029,10 @@ def ffiAsArray (v : Value) : Option FloatArray := v.as .f64Array
 #print axioms invoke_member
 #print axioms clamp
 #print axioms nonzero
-#print axioms Sampling.Sampler.loop_causal
-#print axioms Sampling.Sampler.replayChunks_eq
-#print axioms Sampling.Sampler.normalized_bind
-#print axioms Sampling.Sampler.subprobability
+#print axioms Compact.Sampler.loop_causal
+#print axioms Compact.Sampler.replay_eq
+#print axioms Compact.Sampler.normalized_bind
+#print axioms Compact.Sampler.subprobability
 #print axioms Sampling.denote_bind
 #print axioms Law.mass_le_mul
 #print axioms rr_normalized
