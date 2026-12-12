@@ -1,4 +1,12 @@
-import Std
+module
+
+public import Std
+public meta import Mathlib.Topology.Algebra.InfiniteSum.ENNReal
+public meta import Mathlib.Tactic.NormNum
+
+@[expose] public section
+
+open scoped ENNReal
 
 set_option warningAsError true
 
@@ -35,6 +43,298 @@ def Value.first : Value → Option Value
 def Value.second : Value → Option Value
   | ⟨.pair _ b, (_, y)⟩ => some ⟨b, y⟩
   | _ => none
+
+namespace Sampling
+
+abbrev Byte := Fin 256
+abbrev Tape := StateT (List Byte) Option
+
+def readByte : Tape Byte
+  | [] => none
+  | b :: rest => some (b, rest)
+
+/-- Every successful tape evaluation has a consumed prefix, and its result
+    depends only on that prefix. In particular no unconsumed byte is read. -/
+def Causal (p : Tape α) : Prop :=
+  ∀ xs a rest, p xs = some (a, rest) →
+    ∃ used, xs = used ++ rest ∧ ∀ tail, p (used ++ tail) = some (a, tail)
+
+theorem byte_causal : Causal readByte := by
+  intro xs a rest h
+  cases xs with
+  | nil => simp [readByte] at h
+  | cons b xs =>
+    change some (b, xs) = some (a, rest) at h
+    cases h
+    exact ⟨[a], rfl, fun _ => rfl⟩
+
+theorem pure_causal (a : α) : Causal (pure a : Tape α) := by
+  intro xs b rest h
+  change some (a, xs) = some (b, rest) at h
+  cases h
+  exact ⟨[], rfl, fun _ => rfl⟩
+
+theorem bind_causal (p : Tape α) (f : α → Tape β)
+    (hp : Causal p) (hf : ∀ a, Causal (f a)) : Causal (p >>= f) := by
+  intro xs b rest h
+  change (p xs >>= fun (a, s) => f a s) = some (b, rest) at h
+  cases h₁ : p xs with
+  | none => simp [h₁] at h
+  | some pair =>
+    obtain ⟨a, s⟩ := pair
+    have h₂ : f a s = some (b, rest) := by simpa [h₁] using h
+    obtain ⟨u, hu, hpu⟩ := hp xs a s h₁
+    obtain ⟨v, hv, hfv⟩ := hf a s b rest h₂
+    refine ⟨u ++ v, by rw [hu, hv, List.append_assoc], ?_⟩
+    intro tail
+    change (p ((u ++ v) ++ tail) >>= fun (a, s) => f a s) = some (b, tail)
+    rw [List.append_assoc, hpu]
+    exact hfv tail
+
+
+/-- A minimal successful trace consumes exactly all of its input. -/
+def Trace (p : Tape α) (a : α) := { u : List Byte // p u = some (a, []) }
+
+theorem trace_extend (hp : Causal p) (u : Trace p a) (v : List Byte) :
+    p (u.val ++ v) = some (a, v) := by
+  obtain ⟨w, hw, h⟩ := hp u.val a [] u.property
+  have he : u.val = w := by simpa using hw
+  rw [he]
+  exact h v
+
+/-- Successful sequential execution is exactly concatenation of successful
+    traces, with a unique intermediate result and split point. -/
+noncomputable def traceBindEquiv (p : Tape α) (f : α → Tape β) (b : β)
+    (hp : Causal p) : (Σ a, Trace p a × Trace (f a) b) ≃ Trace (p >>= f) b := by
+  let concat : (Σ a, Trace p a × Trace (f a) b) → Trace (p >>= f) b :=
+    fun ⟨a, u, v⟩ => ⟨u.val ++ v.val, by
+      change (p (u.val ++ v.val) >>= fun (a, s) => f a s) = _
+      rw [trace_extend hp u v.val]
+      exact v.property⟩
+  refine Equiv.ofBijective concat ⟨?_, ?_⟩
+  · rintro ⟨a, u, v⟩ ⟨a', u', v'⟩ h
+    have he : u.val ++ v.val = u'.val ++ v'.val := congrArg Subtype.val h
+    have hpair : (a, v.val) = (a', v'.val) := by
+      apply Option.some.inj
+      rw [← trace_extend hp u v.val, ← trace_extend hp u' v'.val, he]
+    have ha : a = a' := congrArg Prod.fst hpair
+    have hv : v.val = v'.val := congrArg Prod.snd hpair
+    have he' : u.val ++ v'.val = u'.val ++ v'.val :=
+      (congrArg (fun tail => u.val ++ tail) hv.symm).trans he
+    have hu : u.val = u'.val := List.append_cancel_right he'
+    subst a'
+    have eu : u = u' := Subtype.ext hu
+    have ev : v = v' := Subtype.ext hv
+    cases eu
+    cases ev
+    rfl
+  · intro w
+    have hw := w.property
+    change (p w.val >>= fun (a, s) => f a s) = some (b, []) at hw
+    cases h : p w.val with
+    | none => simp [h] at hw
+    | some pair =>
+      obtain ⟨a, s⟩ := pair
+      have hv : f a s = some (b, []) := by simpa [h] using hw
+      obtain ⟨u, hu, hs⟩ := hp w.val a s h
+      have ht : p u = some (a, []) := by simpa using hs []
+      exact ⟨⟨a, ⟨u, ht⟩, ⟨s, hv⟩⟩, Subtype.ext hu.symm⟩
+
+noncomputable def weight (u : List Byte) : ℝ≥0∞ := (1 / 256) ^ u.length
+
+theorem weight_append (u v : List Byte) : weight (u ++ v) = weight u * weight v := by
+  simp [weight, List.length_append, pow_add]
+
+/-- The SLang-compatible mass function. No normalization assumption. -/
+noncomputable def denote (p : Tape α) (a : α) : ℝ≥0∞ :=
+  ∑' u : Trace p a, weight u.val
+
+theorem denote_bind (p : Tape α) (f : α → Tape β) (hp : Causal p) (b : β) :
+    denote (p >>= f) b = ∑' a, denote p a * denote (f a) b := by
+  let e := traceBindEquiv p f b hp
+  calc
+    _ = ∑' t : Σ a, Trace p a × Trace (f a) b, weight (e t).val :=
+      (e.tsum_eq (fun t => weight t.val)).symm
+    _ = ∑' t : Σ a, Trace p a × Trace (f a) b, weight t.2.1.val * weight t.2.2.val := by
+      apply tsum_congr
+      rintro ⟨a, u, v⟩
+      exact weight_append u.val v.val
+    _ = _ := by
+      rw [ENNReal.tsum_sigma']
+      apply tsum_congr
+      intro a
+      rw [ENNReal.tsum_prod']
+      simp only [denote, ENNReal.tsum_mul_left, ENNReal.tsum_mul_right]
+
+theorem denote_pure [DecidableEq α] (a b : α) :
+    denote (pure a : Tape α) b = if b = a then 1 else 0 := by
+  classical
+  by_cases h : b = a
+  · subst b
+    rw [ite_eq_left rfl, denote]
+    let u : Trace (pure a : Tape α) a := ⟨[], rfl⟩
+    rw [tsum_eq_single u]
+    · simp [u, weight]
+    · intro v hv
+      exfalso
+      apply hv
+      apply Subtype.ext
+      have he := v.property
+      change some (a, v.val) = some (a, []) at he
+      exact congrArg Prod.snd (Option.some.inj he)
+  · rw [ite_eq_right h, denote]
+    apply ENNReal.tsum_eq_zero.mpr
+    intro u
+    exfalso
+    apply h
+    have he := u.property
+    change some (a, u.val) = some (b, []) at he
+    exact (congrArg Prod.fst (Option.some.inj he)).symm
+
+theorem denote_readByte (a : Byte) : denote readByte a = 1 / 256 := by
+  classical
+  let u : Trace readByte a := ⟨[a], rfl⟩
+  rw [denote, tsum_eq_single u]
+  · simp [u, weight]
+  · intro v hv
+    exfalso
+    apply hv
+    apply Subtype.ext
+    have he := v.property
+    cases h : v.val with
+    | nil => simp [h, readByte] at he
+    | cons b xs =>
+      rw [h] at he
+      change some (b, xs) = some (a, []) at he
+      have hp := Option.some.inj he
+      have hb : b = a := congrArg Prod.fst hp
+      have hx : xs = [] := congrArg Prod.snd hp
+      simp [u, hb, hx]
+
+
+
+structure Sampler (α : Type) where
+  run : Tape α
+  causal : Causal run
+
+namespace Sampler
+
+def pure (a : α) : Sampler α := ⟨Pure.pure a, pure_causal a⟩
+def byte : Sampler Byte := ⟨readByte, byte_causal⟩
+def bind (p : Sampler α) (f : α → Sampler β) : Sampler β :=
+  ⟨p.run >>= fun a => (f a).run, bind_causal p.run (fun a => (f a).run) p.causal
+    (fun a => (f a).causal)⟩
+
+instance : Monad Sampler where
+  pure := Sampler.pure
+  bind := Sampler.bind
+
+/-- A successful continuing iteration must consume at least one byte.
+    All finite inputs are processed by total recursion. -/
+def Progress (body : σ → Sampler (Sum α σ)) : Prop :=
+  ∀ s xs t rest, (body s).run xs = some (.inr t, rest) → rest.length < xs.length
+
+def loopRun (body : σ → Sampler (Sum α σ)) (h : Progress body) (s : σ)
+    (xs : List Byte) : Option (α × List Byte) :=
+  match _he : (body s).run xs with
+  | none => none
+  | some (.inl a, rest) => some (a, rest)
+  | some (.inr t, rest) => loopRun body h t rest
+termination_by xs.length
+decreasing_by exact h s xs t rest _he
+
+theorem loop_causal (body : σ → Sampler (Sum α σ)) (h : Progress body)
+    (s : σ) (xs : List Byte) (a : α) (rest : List Byte)
+    (he : loopRun body h s xs = some (a, rest)) :
+    ∃ used, xs = used ++ rest ∧ ∀ tail, loopRun body h s (used ++ tail) = some (a, tail) := by
+  rw [loopRun] at he
+  split at he
+  next => contradiction
+  next b rem hb =>
+    cases he
+    obtain ⟨u, hu, hs⟩ := (body s).causal xs (.inl a) rest hb
+    exact ⟨u, hu, fun tail => by rw [loopRun, hs tail]⟩
+  next t rem hb =>
+    obtain ⟨u, hu, hs⟩ := (body s).causal xs (.inr t) rem hb
+    obtain ⟨v, hv, ht⟩ := loop_causal body h t rem a rest he
+    refine ⟨u ++ v, by rw [hu, hv, List.append_assoc], ?_⟩
+    intro tail
+    rw [List.append_assoc, loopRun, hs (v ++ tail)]
+    exact ht tail
+termination_by xs.length
+decreasing_by exact h _ _ _ _ (by assumption)
+
+def loop (body : σ → Sampler (Sum α σ)) (h : Progress body) (s : σ) : Sampler α :=
+  ⟨loopRun body h s, fun xs a rest he => loop_causal body h s xs a rest he⟩
+
+/-- Successful execution is invariant under extending the available tape. -/
+theorem extend (p : Sampler α) {xs rest : List Byte} {a : α}
+    (h : p.run xs = some (a, rest)) (tail : List Byte) :
+    p.run (xs ++ tail) = some (a, rest ++ tail) := by
+  obtain ⟨used, hu, hs⟩ := p.causal xs a rest h
+  rw [hu, List.append_assoc]
+  exact hs _
+
+/-- Pure model of the driver: keep the same prefix on each refill. -/
+def replayChunks (p : Sampler α) (xs : List Byte) :
+    List (List Byte) → Option α
+  | [] => (p.run xs).map Prod.fst
+  | chunk :: chunks =>
+    match p.run xs with
+    | some (a, _) => some a
+    | none => replayChunks p (xs ++ chunk) chunks
+
+theorem replayChunks_eq (p : Sampler α) (xs : List Byte) (chunks : List (List Byte)) :
+    p.replayChunks xs chunks = (p.run (xs ++ chunks.flatten)).map Prod.fst := by
+  induction chunks generalizing xs with
+  | nil => simp [replayChunks]
+  | cons chunk chunks ih =>
+    cases h : p.run xs with
+    | none =>
+      simp [replayChunks, h, ih, List.append_assoc]
+    | some r =>
+      obtain ⟨a, rest⟩ := r
+      rw [replayChunks, h, p.extend h]
+      rfl
+
+noncomputable def law (p : Sampler α) : α → ℝ≥0∞ := denote p.run
+
+/-- Normalize separately from causality: an almost-surely terminating
+    program has total successful trace mass one. -/
+def Normalized (p : Sampler α) : Prop := ∑' a, p.law a = 1
+
+theorem normalized_bind (p : Sampler α) (f : α → Sampler β)
+    (hp : p.Normalized) (hf : ∀ a, (f a).Normalized) :
+    (p.bind f).Normalized := by
+  change (∑' b, denote (p.run >>= fun a => (f a).run) b) = 1
+  simp only [denote_bind _ _ p.causal]
+  rw [ENNReal.tsum_comm]
+  simp only [ENNReal.tsum_mul_left, show ∀ a, (∑' b, denote (f a).run b) = 1 from hf, mul_one]
+  exact hp
+
+
+end Sampler
+
+end Sampling
+
+open Sampling (Sampler)
+
+abbrev Law (A : Type) := A → ℝ≥0∞
+
+noncomputable def Law.mass (p : Law A) (event : A → Bool) : ℝ≥0∞ :=
+  ∑' a, if event a then p a else 0
+
+/-- Pointwise domination of discrete laws implies domination of every event. -/
+theorem Law.mass_le_mul (p q : Law A) (m : ℝ≥0∞)
+    (h : ∀ a, p a ≤ m * q a) (event : A → Bool) :
+    p.mass event ≤ m * q.mass event := by
+  unfold Law.mass
+  rw [← ENNReal.tsum_mul_left]
+  apply ENNReal.tsum_le_tsum
+  intro a
+  cases event a
+  · simp
+  · simpa using h a
 
 /-- The mathematical core does not depend on runtime type codes. -/
 structure Space where
@@ -181,50 +481,74 @@ theorem invoke_member (p : Packed) (v : Value) (x : p.input.code.denote)
   · simp [Packed.invoke, hx, hm]
   · exact p.value.valid x hm
 
-/-- Finite uniform randomness is intentionally restricted to four seeds.
-    This isolates the composition experiment from the general sampler work.
-    A measure is a relation between executable finite laws and a budget. -/
-abbrev Law (A : Type) := Fin 4 → A
-
+/-- Measures compare mathematical laws of executable samplers. -/
 structure Measure (A : Type) where
   Budget : Type
   close : Law A → Law A → Budget → Prop
 
 structure Measurement (X : Space) (A : Type) (M : Measure A) where
-  eval : X.Carrier → Law A
+  eval : X.Carrier → Sampler A
   map : X.Distance → M.Budget
+  normalized : ∀ x, X.member x = true → (eval x).Normalized
   private' : ∀ x y d, X.member x = true → X.member y = true →
-    X.close x y d → M.close (eval x) (eval y) (map d)
+    X.close x y d → M.close (eval x).law (eval y).law (map d)
 
 @[noinline]
 def thenMeasurement (f : Transformation X Y) (g : Measurement Y A M) :
     Measurement X A M where
   eval x := g.eval (f.eval x)
   map d := g.map (f.map d)
+  normalized x hx := g.normalized _ (f.valid x hx)
   private' x y d hx hy hd :=
     g.private' _ _ _ (f.valid x hx) (f.valid y hy) (f.stable x y d hx hy hd)
 
-/-- Count each event under a uniform four-element source. -/
-def mass (p : Law A) (event : A → Bool) : Nat :=
-  ([p 0, p 1, p 2, p 3].filter event).length
-
-/-- Multiplicative pure-DP budget: m means exp(epsilon) ≤ m.
-    Here privacy is required for every Boolean event, not only point masses. -/
+/-- Multiplicative pure-DP budget m, requiring the bound for every event. -/
 abbrev ratioMeasure (A : Type) : Measure A :=
-  ⟨Nat, fun p q m => ∀ event, mass p event ≤ m * mass q event⟩
+  ⟨Nat, fun p q m => ∀ event, p.mass event ≤ (m : ℝ≥0∞) * q.mass event⟩
 
-def rrEval (x : Bool) (r : Fin 4) : Bool := if r.val == 0 then !x else x
+def rrEval (x : Bool) (b : Sampling.Byte) : Bool := if b.val < 64 then !x else x
+
+def rrSampler (x : Bool) : Sampler Bool :=
+  Sampler.byte >>= fun b => pure (rrEval x b)
+
+set_option maxRecDepth 4096 in
+theorem rr_point (x y : Bool) :
+    Sampling.denote (rrSampler x).run y =
+      ((if x = y then 192 else 64 : Nat) : ℝ≥0∞) * (1 / 256) := by
+  change Sampling.denote (Sampling.readByte >>= fun b => pure (rrEval x b)) y = _
+  rw [Sampling.denote_bind _ _ Sampling.byte_causal]
+  simp only [Sampling.denote_readByte, Sampling.denote_pure, tsum_fintype, mul_ite, mul_one, mul_zero]
+  rw [Finset.sum_ite, Finset.sum_const_zero, add_zero, Finset.sum_const, nsmul_eq_mul]
+  have hc : (Finset.univ.filter fun b : Sampling.Byte => y = rrEval x b).card =
+      (if x = y then 192 else 64) := by cases x <;> cases y <;> decide
+  rw [hc]
+
+theorem rr_normalized (x : Bool) : (rrSampler x).Normalized := by
+  unfold Sampler.Normalized Sampler.law
+  rw [tsum_fintype, Fintype.sum_bool]
+  simp only [rr_point]
+  rw [← add_mul, ← Nat.cast_add]
+  have h : (if x = true then 192 else 64 : Nat) +
+      (if x = false then 192 else 64 : Nat) = 256 := by cases x <;> decide
+  rw [h]
+  simpa [one_div] using (ENNReal.mul_inv_cancel (a := (256 : ℝ≥0∞)) (by simp) (by simp))
 
 theorem rr_bound (x y d : Bool) (h : d = true ∨ x = y) (event : Bool → Bool) :
-    mass (rrEval x) event ≤ (if d then 3 else 1) * mass (rrEval y) event := by
-  cases x <;> cases y <;> cases d <;>
-    simp_all [mass, rrEval] <;>
-    cases h₀ : event false <;> cases h₁ : event true <;>
-    simp_all
+    Law.mass (rrSampler x).law event ≤ ((if d then 3 else 1 : Nat) : ℝ≥0∞) * Law.mass (rrSampler y).law event := by
+  apply Law.mass_le_mul _ _ _ _ event
+  intro a
+  unfold Sampler.law
+  rw [rr_point, rr_point, ← mul_assoc]
+  apply mul_le_mul' ?_ le_rfl
+  have hc : (if x = a then 192 else 64 : Nat) ≤
+      (if d then 3 else 1 : Nat) * (if y = a then 192 else 64 : Nat) := by
+    cases x <;> cases y <;> cases d <;> cases a <;> simp_all
+  exact_mod_cast hc
 
 def randomizedResponse : Measurement Spec.bool.denote Bool (ratioMeasure Bool) where
-  eval := rrEval
+  eval := rrSampler
   map d := if d then 3 else 1
+  normalized x _ := rr_normalized x
   private' x y d _ _ h := rr_bound x y d h
 
 /-- Measure descriptors are separate from carrier and metric descriptors.
@@ -252,11 +576,11 @@ def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) :
     some ⟨p.input, q.output, q.measure, OpenDP.Dynamic.thenMeasurement (h ▸ p.value) q.value⟩
   else none
 
-def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) (seed : Fin 4) :
-    Option Value := do
+def PackedMeasurement.prepare (p : PackedMeasurement) (v : Value) :
+    Option (Sampler Value) := do
   let x ← v.as p.input.code
   if p.input.member x then
-    return ⟨p.output, p.value.eval x seed⟩
+    return (p.value.eval x).bind (fun a => pure ⟨p.output, a⟩)
   else none
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Option Value := do
@@ -307,11 +631,26 @@ def ffiRR : Unit → PackedMeasurement := fun _ =>
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) : Option PackedMeasurement :=
   p.thenMeasurement q
 
-/-- Test-only entry point: caller-chosen seeds are NOT a private API.
-    Production must obtain a hidden, independent uniform seed internally. -/
-@[export odp_lean_measure_seeded]
-def ffiMeasureSeeded (p : PackedMeasurement) (v : Value) (seed : UInt8) : Option Value :=
-  if h : seed.toNat < 4 then p.invoke v ⟨seed.toNat,h⟩ else none
+/-- Prepare the typed sampler once, and retry with growing prefixes of the
+    SAME independent random tape. Never redraw a failed prefix.
+    IO errors propagate rather than substitute biased entropy. -/
+def runSampler (p : Sampler α) (h : IO.FS.Handle) : IO α := do
+  let mut tape : List Sampling.Byte := []
+  let mut size : Nat := 256
+  repeat
+    if let some (a, _) := p.run tape then return a
+    let bytes ← h.read (USize.ofNat size)
+    if bytes.isEmpty then throw (IO.userError "entropy source exhausted")
+    tape := tape ++ bytes.data.toList.map (fun b => ⟨b.toNat, b.toNat_lt⟩)
+    size := min (size*2) 1048576
+
+@[export odp_lean_measure_invoke]
+def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : IO (Option Value) := do
+  match p.prepare v with
+  | none => pure none
+  | some sampler =>
+    let h ← IO.FS.Handle.mk "/dev/urandom" .read
+    return some (← runSampler sampler h)
 
 @[export odp_lean_measure_map]
 def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Option Value := p.map d
@@ -337,7 +676,7 @@ def ffiArray (xs : FloatArray) : Value := ⟨.f64Array, xs⟩
 @[export odp_lean_value_as_nat]
 def ffiAsNat (v : Value) : Option UInt64 := do
   let n ← v.as .nat
-  if n < 2^64 then some n.toUInt64 else none
+  if n < 18446744073709551616 then some n.toUInt64 else none
 
 @[export odp_lean_value_as_bool]
 def ffiAsBool (v : Value) : Option UInt64 := do
@@ -351,6 +690,12 @@ def ffiAsArray (v : Value) : Option FloatArray := v.as .f64Array
 #print axioms invoke_member
 #print axioms clamp
 #print axioms nonzero
+#print axioms Sampling.Sampler.loop_causal
+#print axioms Sampling.Sampler.replayChunks_eq
+#print axioms Sampling.Sampler.normalized_bind
+#print axioms Sampling.denote_bind
+#print axioms Law.mass_le_mul
+#print axioms rr_normalized
 #print axioms rr_bound
 #print axioms Packed.thenMeasurement
 end OpenDP.Dynamic

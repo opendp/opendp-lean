@@ -16,6 +16,7 @@ def abiType : Expr → Except String String
     else if n == ``FloatArray then .ok "array"
     else .error s!"unsupported ABI type {n}"
   | .app (.const ``Option _) t => ("?" ++ ·) <$> abiType t
+  | .app (.const ``IO _) t => ("io:" ++ ·) <$> abiType t
   | _ => .error "unsupported ABI type expression"
 
 def signature : Expr → Except String (List String × String)

@@ -36,7 +36,7 @@ identity_output = lib.odp_dyn_identity_output
 nonzero = lib.odp_dyn_nonzero
 rr = lib.odp_rr()
 then_measure = lib.odp_then_measurement
-measure_seeded = lib.odp_measure_seeded
+measure_invoke = lib.odp_measure_invoke
 measure_map = lib.odp_measure_map
 free_m = lib.odp_measure_free
 
@@ -97,14 +97,13 @@ for t in (composed, nz, id_bool, tail, full, identity):
     free_t(t)
 free_m(rr)
 
-# The finite law is randomized response under a hidden uniform seed.
-# Here enumerate all seeds explicitly as a deterministic integration test.
+# Hidden OS randomness: only test successful invocation and range.
+# Distribution is checked by the Lean theorem, not a flaky statistical test.
 for n in (0, 4):
     v = pack_array(data, n)
     assert v
-    outcomes = [unpack(measure_seeded(m, v, i), as_bool) for i in range(4)]
-    assert sum(outcomes) == (1 if n == 0 else 3)
-    assert not measure_seeded(m, v, 4)
+    for _ in range(8):
+        assert unpack(measure_invoke(m, v), as_bool) in (0, 1)
     free_v(v)
 assert unpack(measure_map(m, d), as_nat) == 3
 free_v(d)

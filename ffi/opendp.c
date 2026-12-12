@@ -3,8 +3,11 @@
 /* Compile the generated definitions and the wrappers together so the C
  * compiler rejects incompatible exported signatures. */
 #include "../.lake/build/ir/OpenDP.c"
+/* Only the C API is public; proof-time initialization is not linked. */
+#undef LEAN_EXPORT
+#define LEAN_EXPORT __attribute__((visibility("default")))
 
-extern lean_object *initialize_opendp_OpenDP(uint8_t builtin);
+extern lean_object *runtime_initialize_opendp_OpenDP(uint8_t builtin);
 extern void lean_io_mark_end_initialization(void);
 extern void lean_initialize_thread(void);
 extern void lean_finalize_thread(void);
@@ -14,7 +17,7 @@ extern lean_obj_res odp_lean_value_as_array(lean_obj_arg);
 /* The caller serializes initialization before starting other threads. */
 LEAN_EXPORT int odp_init(void) {
     lean_initialize_thread();
-    lean_object *result = initialize_opendp_OpenDP(1);
+    lean_object *result = runtime_initialize_opendp_OpenDP(1);
     int ok = lean_io_result_is_ok(result);
     if (!ok) lean_io_result_show_error(result);
     lean_dec(result);
@@ -44,6 +47,18 @@ static int read_option(lean_object *result, uint64_t *out) {
     *out = lean_unbox_uint64(lean_ctor_get(result, 0));
     lean_dec(result);
     return 0;
+}
+
+/* Current Lean IO exports take no world argument (checked by C compilation). */
+static lean_object *take_io_some(lean_object *result) {
+    if (!lean_io_result_is_ok(result)) {
+        lean_dec(result);
+        return NULL;
+    }
+    lean_object *option = lean_io_result_get_value(result);
+    lean_inc(option);
+    lean_dec(result);
+    return take_some(option);
 }
 
 #include "wrappers.inc"

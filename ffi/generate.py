@@ -23,7 +23,7 @@ def operations(out):
             args = ""
         if result == "?u64":
             result = "status"
-        if result.lstrip("?") not in {"T", "M", "V", "status"}:
+        if result != "io:?V" and result.lstrip("?") not in {"T", "M", "V", "status"}:
             raise ValueError(f"unsupported return: {name}: {result}")
         if any(t not in {"T", "M", "V", "u64", "u8"} for t in args.split()):
             raise ValueError(f"unsupported argument: {name}: {args}")
@@ -58,7 +58,8 @@ def main(out):
 
     for name, result, argstr in operations(out):
         args = [(t, f"a{i}") for i,t in enumerate(argstr.split())]
-        ret = result.lstrip("?")
+        effectful = result == "io:?V"
+        ret = "V" if effectful else result.lstrip("?")
         cargs = args + ([("out64", "out")] if ret == "status" else [])
         signature = declare(name, ret, cargs)
         leanargs = ["lean_obj_arg" if t in HANDLES else ctype(t) for t,_ in args]
@@ -73,7 +74,9 @@ def main(out):
         if ret == "status":
             body.append(f"return read_option({call}, out);")
         else:
-            if result.startswith("?"):
+            if effectful:
+                call = f"take_io_some({call})"
+            elif result.startswith("?"):
                 call = f"take_some({call})"
             body.append(f"return ({ctype(ret)})publish({call});")
         wrappers.append("LEAN_EXPORT " + signature + " {\n    " + "\n    ".join(body) + "\n}")
@@ -97,7 +100,7 @@ def main(out):
         " * detach on exit. Returned handles are owned; inputs borrowed. Retain before\n"
         " * sharing ownership. Do not free the last reference during an invocation.\n"
         " * Valid buffers and correct handle kinds are required. No runtime unloading.\n"
-        " * measure_seeded is TEST ONLY; caller-controlled entropy is not private. */\n"
+        " * Entropy failures return NULL; no caller-supplied seed. */\n"
         + "".join(f"typedef struct {v} {v};\n" for v in HANDLES.values())
         + "\n".join(header) + "\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
     (out / "wrappers.inc").write_text("\n\n".join(wrappers) + "\n")
