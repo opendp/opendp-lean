@@ -264,4 +264,3 @@ def main : IO Unit := do
 
 end OpenDP.Compact
 
-def main : IO Unit := OpenDP.Compact.main

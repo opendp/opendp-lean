@@ -27,6 +27,7 @@ jobs:
           lake exe machine_test
           lake exe sampler_compare
           lake exe compact_compare
+          lake exe cks20_compare
       - name: Install OpenDP comparison baseline
         run: python3 -m pip install opendp==0.16.0 numpy
       - name: Benchmark OpenDP vector mechanisms

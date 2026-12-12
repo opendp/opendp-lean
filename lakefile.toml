@@ -24,4 +24,11 @@ name = "ByteSampler"
 
 [[lean_exe]]
 name = "compact_compare"
-root = "CompactComparison"
+root = "CompactMain"
+
+[[lean_lib]]
+name = "CompactComparison"
+
+[[lean_exe]]
+name = "cks20_compare"
+root = "CKS20Comparison"
