@@ -22,9 +22,11 @@ jobs:
           lint: false
           use-mathlib-cache: false
       - name: Cache proof dependencies
-        run: lake exe cache get Mathlib.Topology.Algebra.InfiniteSum.ENNReal Mathlib.Tactic.NormNum Mathlib.InformationTheory.Coding.Kraft
+        run: lake exe cache get Mathlib.Topology.Algebra.InfiniteSum.ENNReal Mathlib.Tactic.NormNum Mathlib.InformationTheory.Coding.Kraft Mathlib.Analysis.Normed.Group.Basic Mathlib.Analysis.Normed.Module.Basic Mathlib.Tactic.Abel Mathlib.Tactic.Linarith
       - name: Check proofs, compile native library, and call from Python
         run: bash scripts/build-native.sh
+      - name: Check external computation contracts
+        run: lake env lean ExternalComputation.lean
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.os }}
