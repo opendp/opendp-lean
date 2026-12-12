@@ -5,6 +5,8 @@ mkdir -p build
 lake build +OpenDP:c
 generated=.lake/build/ir/OpenDP.c
 test -f "$generated"
+# Print actual emitted composition functions for inspection (no per-type dispatch).
+python3 scripts/inspect-composition.py "$generated"
 runtime="$(lean --print-prefix)/lib/lean"
 case "$(uname -s)" in
     Linux)
