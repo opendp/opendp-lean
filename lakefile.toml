@@ -4,3 +4,19 @@ defaultTargets = ["OpenDP"]
 
 [[lean_lib]]
 name = "OpenDP"
+
+[[lean_lib]]
+name = "RandomStream"
+
+[[lean_exe]]
+name = "random_test"
+root = "RandomStreamTest"
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "v4.34.1"
+
+[[lean_lib]]
+name = "RandomStreamSemantics"

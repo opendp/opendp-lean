@@ -20,8 +20,16 @@ jobs:
           build: false
           test: false
           lint: false
+          use-mathlib-cache: false
       - name: Check proofs, compile native library, and call from Python
         run: bash scripts/build-native.sh
+      - name: Check random tape proofs and execute native sampler
+        run: lake exe random_test
+      - name: Verify trace probability semantics
+        if: runner.os == 'Linux'
+        run: |
+          lake exe cache get Mathlib.Topology.Algebra.InfiniteSum.ENNReal
+          lake build RandomStreamSemantics
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.os }}
