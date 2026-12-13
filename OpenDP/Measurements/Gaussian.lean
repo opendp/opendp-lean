@@ -174,6 +174,54 @@ theorem gaussianTail_geometric (rate : ℝ) (hr : 0 ≤ rate) (k step : Nat) :
     ← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
   exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr he)
 
+/-- Bounding a block of h consecutive weights by its two endpoint
+    weights gives a scale-independent summation grid. -/
+theorem gaussianTail_blocks (rate : ℝ) (hr : 0 ≤ rate) (k h : Nat) (hh : 0 < h) :
+    let weight (n : Nat) := ENNReal.ofReal (Real.exp (-rate*(n : ℝ)^2))
+    (h : ℝ≥0∞)*(∑' j : Nat,weight (k+j*h+h-1)) ≤
+      (∑' n : Nat,weight (k+n)) ∧
+    (∑' n : Nat,weight (k+n)) ≤ (h : ℝ≥0∞)*(∑' j : Nat,weight (k+j*h)) := by
+  dsimp only
+  let w (n : Nat) := ENNReal.ofReal (Real.exp (-rate*(n : ℝ)^2))
+  have hm (a b : Nat) (hab : a ≤ b) : w b ≤ w a := by
+    apply ENNReal.ofReal_le_ofReal
+    apply Real.exp_le_exp.mpr
+    exact mul_le_mul_of_nonpos_left
+      (sq_le_sq.mpr (by simpa only [abs_of_nonneg (Nat.cast_nonneg _)] using
+        (show (a : ℝ) ≤ (b : ℝ) by exact_mod_cast hab))) (neg_nonpos.mpr hr)
+  let e : Nat × Fin h ≃ Nat :=
+    { toFun := fun x => x.1*h+x.2.val
+      invFun := fun n => (n/h,⟨n%h,Nat.mod_lt _ hh⟩)
+      left_inv := by
+        rintro ⟨j,r⟩
+        have hr := r.isLt
+        apply Prod.ext
+        · change (j*h+r.val)/h = j
+          rw [Nat.mul_comm j h,Nat.mul_add_div hh,Nat.div_eq_of_lt hr,add_zero]
+        · apply Fin.ext
+          change (j*h+r.val)%h = r.val
+          rw [Nat.mul_comm j h,Nat.mul_add_mod,Nat.mod_eq_of_lt hr]
+      right_inv := by
+        intro n
+        change n/h*h+n%h = n
+        rw [Nat.mul_comm,add_comm,Nat.mod_add_div] }
+  have hs : (∑' n : Nat,w (k+n)) = ∑' j : Nat,∑' r : Fin h,w (k+j*h+r.val) := by
+    rw [← e.tsum_eq,ENNReal.tsum_prod]
+    rfl
+  have hc (f : Nat → ℝ≥0∞) : (h : ℝ≥0∞)*(∑' j : Nat,f j) =
+      ∑' j : Nat,∑' _r : Fin h,f j := by
+    rw [ENNReal.tsum_mul_left]
+    apply tsum_congr
+    intro j
+    simp [tsum_fintype,Finset.sum_const,nsmul_eq_mul]
+  change (h : ℝ≥0∞)*(∑' j : Nat,w (k+j*h+h-1)) ≤
+      (∑' n : Nat,w (k+n)) ∧
+    (∑' n : Nat,w (k+n)) ≤ (h : ℝ≥0∞)*(∑' j : Nat,w (k+j*h))
+  rw [hs,hc,hc]
+  constructor <;> apply tsum_le_tsum <;> intro j <;> apply tsum_le_tsum <;> intro r
+  · exact hm _ _ (by have := r.isLt; omega)
+  · exact hm _ _ (by omega)
+
 /-- Integer location shifts preserve normalization. -/
 theorem gaussianAt_normalized (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (x : Int) : (gaussianAt num den hn hd x).Normalized :=
