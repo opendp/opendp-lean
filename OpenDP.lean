@@ -24,6 +24,7 @@ inductive Code where
   | natList
   | intList
   | guarantee
+  | accountant
   | pair (left right : Code)
   deriving DecidableEq
 
@@ -35,6 +36,7 @@ abbrev Code.denote : Code → Type
   | .natList => List Nat
   | .intList => List Int
   | .guarantee => PrivacyGuarantee
+  | .accountant => Σ orders : Array Numerics.Binary64, MultiDPAccountant orders
   | .pair a b => a.denote × b.denote
 
 structure Value where
@@ -368,6 +370,32 @@ def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : IO (Option Value) := 
 @[export odp_lean_measure_map]
 def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Option Value := p.map d
 
+/-- Initialize an independent-composition accountant on a public order grid.
+    All subsequent updates use this same grid. -/
+@[export odp_lean_accountant_new]
+def ffiAccountantNew (v grid : Value) : Option Value := do
+  let g ← v.as .guarantee
+  let xs ← grid.as .f64Array
+  let orders := xs.data.map Numerics.ofFloat
+  if orders.isEmpty || !(orders.all fun x =>
+    match FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? x with
+    | some a => decide (1 < a)
+    | none => false) then none
+  else some ⟨.accountant, ⟨orders,g.accountant orders⟩⟩
+
+/-- Functional update; the previous accountant remains available. -/
+@[export odp_lean_accountant_add]
+def ffiAccountantAdd (state v : Value) : Option Value := do
+  let ⟨orders,a⟩ ← state.as .accountant
+  let g ← v.as .guarantee
+  return ⟨.accountant,⟨orders,a.add g⟩⟩
+
+/-- A snapshot uses the ordinary guarantee reporting ABI. -/
+@[export odp_lean_accountant_guarantee]
+def ffiAccountantGuarantee (state : Value) : Option Value := do
+  let ⟨_,a⟩ ← state.as .accountant
+  return ⟨.guarantee,a.representation⟩
+
 /-- The epsilon budget is supplied as its exact binary64 bits, and slack
     as a public rational numerator and denominator. -/
 @[export odp_lean_guarantee_allows]
@@ -375,7 +403,7 @@ def ffiGuaranteeAllows (v : Value) (eps num den : UInt64) : Option UInt64 := do
   let g ← v.as .guarantee
   if den == 0 then none else
     let b : ApproxDP := ⟨Numerics.ofFloat (Float.ofBits eps), (num.toNat : Rat) / (den.toNat : Rat)⟩
-    some (if b.allowsCertified g then 1 else 0)
+    some (if g.allows b then 1 else 0)
 
 @[export odp_lean_guarantee_log_delta_batch]
 def ffiGuaranteeLogDeltaBatch (v eps : Value) : Option Value := do

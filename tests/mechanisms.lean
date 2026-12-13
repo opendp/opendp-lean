@@ -14,7 +14,7 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 -- Extract the single approximate-DP fact emitted by this mechanism.
 def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
-  match g.approxDP with
+  match g.forward.approxDP with
   | some b => b.epsilon
   | _ => Model.posInf FloatFormat.binary64
 
@@ -122,23 +122,103 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
       q.logical [1,1,1,0,2,42] == some (Sum.inl 1,[42]) do
     throw (IO.userError "Gaussian sign, retry, or acceptance replay")
 
+-- Independent approximate-DP composition multiplies the retained good mass.
+#eval show IO Unit from do
+  let a : DirectionalGuarantee := { approxDP := some ⟨Numerics.ofFloat 0.25,1/10⟩ }
+  let b : DirectionalGuarantee := { approxDP := some ⟨Numerics.ofFloat 0.5,1/5⟩ }
+  let some c := (a.product b).approxDP
+    | throw (IO.userError "approximate-DP composition lost certificate")
+  unless c.delta == 7/25 && Numerics.toFloat c.epsilon == 0.75 &&
+      ((a.product { approxDP := some ⟨Numerics.ofFloat 1,1⟩ }).approxDP.map (·.delta)) == some 1 do
+    throw (IO.userError "approximate-DP composition slack")
+
+-- Mixture slack is the probability that at least one good draw fails.
+#eval show IO Unit from do
+  let g : DirectionalGuarantee := { zcdp := some ⟨1/3,1/10⟩ }
+  let h : DirectionalGuarantee := { zcdp := some ⟨1/7,1/5⟩ }
+  let some z := (g.product h).zcdp | throw (IO.userError "mixture composition lost zCDP")
+  unless z.rho == 10/21 && z.delta == 7/25 && (g.product h).renyi.isNone do
+    throw (IO.userError "zCDP product mixture")
+  let mixed := g.product { renyi := some ⟨linearRenyi 1 0,1/5,none⟩ }
+  let some b := mixed.renyi | throw (IO.userError "mixture composition lost RDP")
+  let some ys := b.curve #[Numerics.ofFloat 3] | throw (IO.userError "mixture curve rejected")
+  unless b.delta == 7/25 && Numerics.toFloat ys[0]! == 2 do
+    throw (IO.userError "heterogeneous product mixture")
+
+-- Exact certificates can be intersected even when one callback rejects a batch.
+#eval show IO Unit from do
+  let g : DirectionalGuarantee := {
+    approxDP := some ⟨Numerics.ofFloat 1,0⟩
+    zcdp := some ⟨1/8,0⟩
+    renyi := some ⟨fun _ => none,0,none⟩ }
+  let some c := g.exactRenyi | throw (IO.userError "exact RDP intersection missing")
+  let some ys := c (#[2.0,16.0].map Numerics.ofFloat)
+    | throw (IO.userError "exact RDP intersection rejected")
+  unless Numerics.toFloat ys[0]! == 0.25 && Numerics.toFloat ys[1]! == 1 do
+    throw (IO.userError "exact RDP intersection")
+
 -- Common certificates compose independently without numerical rounding of rho.
 #eval show IO Unit from do
-  let g : PrivacyGuarantee := { zcdp := some ⟨1/3,0⟩, approxDP := some ⟨Numerics.ofFloat 1,0⟩ }
-  let h := PrivacyGuarantee.zCDP (1/7)
+  let g : DirectionalGuarantee := { zcdp := some ⟨1/3,0⟩, approxDP := some ⟨Numerics.ofFloat 1,0⟩ }
+  let h := DirectionalGuarantee.zCDP (1/7)
   unless (g.product h).zCDPBound == some (10/21) &&
       (g.product h).pureBound.isNone &&
-      (h.product (PrivacyGuarantee.pureDP (Numerics.ofFloat 1))).zcdp.isNone do
+      (h.product (DirectionalGuarantee.pureDP (Numerics.ofFloat 1))).zcdp.isNone do
     throw (IO.userError "zCDP accounting selected an invalid certificate")
+  let mixed := h.product (DirectionalGuarantee.pureDP (Numerics.ofFloat 1))
+  let some b := mixed.renyi | throw (IO.userError "mixed composition lost its RDP bound")
+  let some ys := b.curve (#[2.0,8.0].map Numerics.ofFloat)
+    | throw (IO.userError "mixed RDP curve rejected")
+  unless b.delta == 0 && Numerics.toFloat ys[0]! ≥ 9.0/7 &&
+      Numerics.toFloat ys[0]! < 1.286 && Numerics.toFloat ys[1]! ≥ 15.0/7 &&
+      Numerics.toFloat ys[1]! < 2.143 do
+    throw (IO.userError "mixed RDP composition")
+  let both := PrivacyGuarantee.symmetric mixed
+  unless both.allows ⟨Numerics.ofFloat 4,1/1000⟩ &&
+      !(both.allows ⟨Numerics.ofFloat 4,0⟩) do
+    throw (IO.userError "mixed RDP budget enforcement")
+
+-- A profile-only certificate must participate in the public budget check.
+#eval show IO Unit from do
+  let g := PrivacyGuarantee.symmetric {
+    profile := some ⟨fun xs => some (Vector.ofFn fun _ => Numerics.ofFloat (-10)),0⟩ }
+  unless g.allows ⟨Numerics.ofFloat 0,1/1000⟩ &&
+      !(g.allows ⟨Numerics.ofFloat 0,1/100000⟩) do
+    throw (IO.userError "profile budget enforcement")
+  let g := PrivacyGuarantee.symmetric {
+    profile := some ⟨fun xs => some (Vector.ofFn fun _ => Numerics.ofFloat (-10)),1/1000⟩ }
+  unless g.allows ⟨Numerics.ofFloat 0,1/900⟩ &&
+      !(g.allows ⟨Numerics.ofFloat 0,1/1000⟩) do
+    throw (IO.userError "additive profile slack")
+  let g := PrivacyGuarantee.symmetric {
+    profile := some ⟨fun xs => some (Vector.ofFn fun _ => Numerics.ofFloat (-Float.inf)),1/1000⟩ }
+  unless g.allows ⟨Numerics.ofFloat 0,1/900⟩ &&
+      !(g.allows ⟨Numerics.ofFloat 0,1/1100⟩) do
+    throw (IO.userError "negative-infinite core profile")
 
 #eval show IO Unit from do
   let some m := makeDiscreteGaussianFloat 3
     | throw (IO.userError "Gaussian scale rejected")
-  unless (m.map (1 : Nat)).zCDPBound == some (1/18) &&
-      (m.map (3 : Nat)).zCDPBound == some (1/2) &&
+  unless (m.map (1 : Nat)).forward.zCDPBound == some (1/18) &&
+      (m.map (3 : Nat)).forward.zCDPBound == some (1/2) &&
       (m.map (0 : Nat)).allowsZCDP 0 && !(m.map (1 : Nat)).allowsZCDP 0 &&
       (makeDiscreteGaussianFloat 0).isNone && (makeDiscreteGaussianFloat Float.inf).isNone do
     throw (IO.userError "Gaussian privacy map or scale validation")
+
+-- Directional composition retains opposing asymmetries until reporting.
+#eval show IO Unit from do
+  let a : PrivacyGuarantee := ⟨DirectionalGuarantee.pureDP (Numerics.ofFloat 1),
+    DirectionalGuarantee.pureDP (Numerics.ofFloat 0.125)⟩
+  let b : PrivacyGuarantee := ⟨a.reverse,a.forward⟩
+  let c := a.product b
+  unless c.forward.pureBound == some (9/8) && c.reverse.pureBound == some (9/8) do
+    throw (IO.userError "directional composition symmetrized prematurely")
+  unless a.allows ⟨Numerics.ofFloat 1,0⟩ && !(a.allows ⟨Numerics.ofFloat 0.125,0⟩) do
+    throw (IO.userError "symmetric budget check ignored a direction")
+  let some ys := a.epsilonBatch #[Numerics.ofFloat (-1000)]
+    | throw (IO.userError "symmetric inverse batch rejected")
+  unless Numerics.toFloat ys[0]! == 1 do
+    throw (IO.userError "symmetric reporting ignored a direction")
 
 -- The sharp correction matters: at order 50 the elementary moment
 -- bound is exp(-24.5) > 1e-12, but the corrected bound is < 1e-12.
@@ -152,7 +232,7 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- The chosen order is certified, including at a log delta too small
 -- to be materialized as a positive binary64 probability.
 #eval show IO Unit from do
-  let g := PrivacyGuarantee.zCDP (1/100)
+  let g := DirectionalGuarantee.zCDP (1/100)
   let some ys := g.logDeltaBatch (#[0.0,1.0,10.0].map Numerics.ofFloat)
     | throw (IO.userError "valid log-delta batch rejected")
   let y := ys.toArray.map Numerics.toFloat
@@ -166,7 +246,7 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- Direct inversion of a deep log budget remains finite and does not
 -- round through an ordinary probability.
 #eval show IO Unit from do
-  let g := PrivacyGuarantee.zCDP (1/20)
+  let g := DirectionalGuarantee.zCDP (1/20)
   let some ys := g.epsilonBatch (#[0.0,-5.0,-1000.0].map Numerics.ofFloat)
     | throw (IO.userError "inverse batch rejected")
   let e := ys.toArray.map Numerics.toFloat
@@ -178,7 +258,7 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- A positive mixture floor survives a deep log-delta query; inversion
 -- rejects budgets below that floor rather than losing slack to underflow.
 #eval show IO Unit from do
-  let g : PrivacyGuarantee := { zcdp := some ⟨1/100,1/1000⟩ }
+  let g : DirectionalGuarantee := { zcdp := some ⟨1/100,1/1000⟩ }
   let some logs := g.logDeltaBatch (#[1.0,100.0].map Numerics.ofFloat)
     | throw (IO.userError "mixture batch rejected")
   let some eps := g.epsilonBatch (#[-6.0,-7.0,-1000.0].map Numerics.ofFloat)
@@ -195,8 +275,8 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- One batched curve callback supplies all candidate orders. Use a constant
 -- RDP bound and verify reporting improves at the large-order pure-DP limit.
 #eval show IO Unit from do
-  let g : PrivacyGuarantee := { renyi := some ⟨fun xs =>
-    some (Vector.ofFn fun _ => Numerics.ofFloat 0.5),0⟩ }
+  let g : DirectionalGuarantee := { renyi := some ⟨fun xs =>
+    some (Vector.ofFn fun _ => Numerics.ofFloat 0.5),0,none⟩ }
   let some logs := g.logDeltaBatch (#[0.0,0.25,1.0].map Numerics.ofFloat)
     | throw (IO.userError "RDP batch rejected")
   let l := logs.toArray.map Numerics.toFloat
@@ -211,9 +291,9 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- The RDP search recovers the independently optimized zCDP curve
 -- between coarse-grid orders without requesting an enormous initial batch.
 #eval show IO Unit from do
-  let g : PrivacyGuarantee := { renyi := some ⟨fun xs =>
+  let g : DirectionalGuarantee := { renyi := some ⟨fun xs =>
     if xs.size > 50 then none else some (Vector.ofFn fun i =>
-      Numerics.roundUp ((1/20)*((Model.toRat? xs[i.val]).getD 0))),0⟩ }
+      Numerics.roundUp ((1/20)*((Model.toRat? xs[i.val]).getD 0))),0,none⟩ }
   let some logs := g.logDeltaBatch (#[0.0,0.1,0.5,1.0,4.0].map Numerics.ofFloat)
     | throw (IO.userError "refined RDP batch rejected")
   let expected : Array Float := #[-1.6596119467953165,-1.9532831441902743,-3.7708838493803984,
@@ -233,11 +313,11 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- BC selects 17 (log delta ≈ -4.6032), whereas Asoodeh selects 2
 -- (log delta ≈ -5.3482). Inversion has the same competing candidates.
 #eval show IO Unit from do
-  let g : PrivacyGuarantee := { renyi := some ⟨fun xs => some (Vector.ofFn fun i =>
+  let g : DirectionalGuarantee := { renyi := some ⟨fun xs => some (Vector.ofFn fun i =>
     let a := Numerics.toFloat xs[i.val]
     if a == 2 then Numerics.roundUp (1/1000)
     else if a == 17 then Numerics.roundUp (1/20)
-    else Numerics.ofFloat Float.inf),0⟩ }
+    else Numerics.ofFloat Float.inf),0,none⟩ }
   let some ys := g.logDeltaBatch #[Numerics.ofFloat 0.1]
     | throw (IO.userError "Asoodeh reporting rejected")
   unless (Numerics.toFloat ys[0]! - (-5.348233956831326)).abs < 1e-9 do
@@ -246,6 +326,44 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
     | throw (IO.userError "Asoodeh inverse rejected")
   unless Numerics.toFloat es[0]! < 0.08 do
     throw (IO.userError "Asoodeh inverse order selection")
+
+
+-- The accumulator retains only the original batch. Nonlinear, asymmetric
+-- bounds and mixture slack survive repeated independent composition.
+#eval show IO Unit from do
+  let orders := (#[2.0,4.0,8.0] : Array Float).map Numerics.ofFloat
+  let g : PrivacyGuarantee := ⟨
+    { renyi := some ⟨fun xs => if xs.size != 3 then none else
+      some (Vector.ofFn fun i => let a := (Model.toRat? xs[i.val]).getD 0
+                                Numerics.roundUp (a*a/64)),1/10,none⟩ },
+    DirectionalGuarantee.zCDP (1/16)⟩
+  let a := g.accountant orders
+  let b := a.add g
+  let some f := b.forward.renyi | throw (IO.userError "RDP accumulator lost")
+  unless f.delta == 19/100 &&
+      b.reverse.zcdp.map (·.rho) == some (1/8) && b.reverse.renyi.isNone &&
+      f.values.toArray.map Numerics.toFloat == #[0.125,0.5,2.0] &&
+      b.allows ⟨Numerics.ofFloat 4,1/4⟩ &&
+      !(b.allows ⟨Numerics.ofFloat 4,1/10⟩) do
+    throw (IO.userError "MultiDP accumulator or reporting")
+  let some logs := b.logDeltaBatch #[Numerics.ofFloat 4]
+    | throw (IO.userError "accountant log reporting")
+  let some es := b.epsilonBatch #[Numerics.ofFloat (-1.4)]
+    | throw (IO.userError "accountant epsilon reporting")
+  unless Numerics.toFloat logs[0]! < -1.4 && Numerics.toFloat es[0]! < 4 do
+    throw (IO.userError "accountant reporting grid")
+  -- Heterogeneous composition activates the grid only in the direction
+  -- that needs it. A missing callback leaves the direct certificate intact.
+  let c := (PrivacyGuarantee.zCDP (1/16)).accountant orders
+  let d := c.add (PrivacyGuarantee.pureDP (Numerics.ofFloat 1))
+  let some f := d.forward.renyi | throw (IO.userError "heterogeneous accumulator")
+  unless f.values.toArray.map Numerics.toFloat == #[1.125,1.25,1.5] do
+    throw (IO.userError "heterogeneous grid")
+  let g := { DirectionalGuarantee.zCDP (1/16) with renyi := some ⟨fun _ => none,0,none⟩ }
+  let a := (PrivacyGuarantee.symmetric g).accountant orders
+  unless a.forward.renyi.isNone && a.forward.zcdp.map (·.rho) == some (1/16) do
+    throw (IO.userError "missing callback discarded direct certificate")
+
 
 -- Audit the entire imported OpenDP mechanism implementation, including
 -- the transitive FloatLib proof dependencies of its certificates.
@@ -265,8 +383,8 @@ run_cmd do
   unless coordinateDistance 1 [3,0] [0,4] == 7 &&
       coordinateDistance 2 [3,0] [0,4] == 25 &&
       (epsilon (l.map (7 : Nat))).toNatBits == 0x400c000000000000 &&
-      (g.map (25 : Nat)).zcdp.map (·.rho) == some (25/8 : Rat) &&
-      (g.map (2 : Nat)).zcdp.map (·.rho) == some (1/4 : Rat) do
+      (g.map (25 : Nat)).forward.zcdp.map (·.rho) == some (25/8 : Rat) &&
+      (g.map (2 : Nat)).forward.zcdp.map (·.rho) == some (1/4 : Rat) do
     throw (IO.userError "joint vector privacy geometry")
   unless (vectorNoise (fun x : Int => Sampler.pure (x+1)) [3,4]).logical [42] ==
       some ([4,5],[42]) do

@@ -214,6 +214,33 @@ assert copy_array(eps, eps_out, 2) == 0
 assert 0 < eps_out[0] < 3 and 15 < eps_out[1] < 22
 free_v(eps)
 free_v(logs)
+
+# Retain a fixed-grid state across independent additions, without changing
+# the existing guarantee reporting or ownership convention.
+orders = pack_array((c.c_double * 4)(2, 4, 8, 16), 4)
+single = measure_map(gaussian, d)
+state = lib.odp_accountant_new(single, orders)
+assert state and not lib.odp_accountant_new(orders, orders)
+updated = lib.odp_accountant_add(state, single)
+assert updated
+snapshot = lib.odp_accountant_guarantee(updated)
+assert snapshot and lib.odp_guarantee_allows_zcdp(snapshot, 1, 9, c.byref(out)) == 0 and out.value == 1
+assert lib.odp_guarantee_allows_zcdp(snapshot, 1, 10, c.byref(out)) == 0 and out.value == 0
+free_v(snapshot)
+free_v(updated)
+
+laplace = lib.odp_make_discrete_laplace(bits(3.0))
+pure = measure_map(laplace, d)
+mixed = lib.odp_accountant_add(state, pure)
+snapshot = lib.odp_accountant_guarantee(mixed)
+assert allows(snapshot, 4, 1, 1000) and not allows(snapshot, 4)
+free_v(snapshot)
+free_v(mixed)
+free_v(pure)
+free_m(laplace)
+free_v(state)
+free_v(single)
+free_v(orders)
 free_v(g)
 free_v(d)
 v = pack_int(0)

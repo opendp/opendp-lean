@@ -123,7 +123,9 @@ def makeRandomizedResponse64 (num : Nat) (hlo : bernoulliGrid ≤ 2*num)
     eval := rrExact num
     map := fun (d : Bool) => PrivacyGuarantee.pureDP (if d then eps else Model.posZero FloatFormat.binary64)
     normalized := fun x _ => rrExact_normalized num x
-    private' := fun x y d _ _ h => PrivacyGuarantee.pureDP_sound _ _ _ (rrPrivacy num hlo hhi x y d h) }
+    private' := fun x y d _ _ h => PrivacyGuarantee.pureDP_sound _ _ _
+      (rrPrivacy num hlo hhi x y d h)
+      (rrPrivacy num hlo hhi y x d (h.imp id Eq.symm)) }
 
 /-- Decode the public probability exactly; reject invalid inputs and
     check grid representability, rather than relying on floating arithmetic.

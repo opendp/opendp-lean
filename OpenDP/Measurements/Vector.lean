@@ -43,6 +43,19 @@ private theorem vectorNoise_cons_output (p : Int → Sampler Int) (x : Int) (xs 
       exact h (Prod.ext he.1.symm he.2.symm)
     simp [Sampler.law_pure,he]
 
+private theorem coordinateDistance_comm (power : Nat) (x y : List Int) :
+    coordinateDistance power x y = coordinateDistance power y x := by
+  induction x generalizing y with
+  | nil => cases y <;> rfl
+  | cons a xs ih =>
+    cases y with
+    | nil => rfl
+    | cons b ys =>
+      have hab : (a-b).natAbs = (b-a).natAbs := by omega
+      simp only [coordinateDistance,List.zipWith,List.sum_cons]
+      rw [hab]
+      exact congrArg ((b-a).natAbs ^ power + ·) (ih ys)
+
 private theorem coordinate_bound (x y : Int) :
     x ≤ y+((x-y).natAbs : Int) ∧ y ≤ x+((x-y).natAbs : Int) := by
   omega
@@ -160,19 +173,26 @@ def makeVectorLaplace (size num den : Nat) (hn : 0 < num) (hd : 0 < den) :
   map d := PrivacyGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
   normalized x _ := vectorNoise_normalized _ (laplaceAt_normalized num den hn hd) x
   private' x y d _ _ h := by
-    apply PrivacyGuarantee.pureDP_sound
-    apply MaxDivergence.of_exp_bound
-    · positivity
-    · intro event
-      apply Law.mass_le_mul
-      intro z
-      apply (vectorLaplace_point num den hn hd x y h.1 z).trans
-      apply mul_le_mul' _ le_rfl
-      apply ENNReal.ofReal_le_ofReal
-      apply Real.exp_le_exp.mpr
-      push_cast
-      exact div_le_div_of_nonneg_right
-        (mul_le_mul_of_nonneg_left (by exact_mod_cast h.2) (by positivity)) (by positivity)
+    have bound (u v : List Int) (hlen : u.length = v.length)
+        (hdist : coordinateDistance 1 u v ≤ d) :
+        MaxDivergence.Holds (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
+          (vectorNoise (laplaceAt num den hn hd) u).law
+          (vectorNoise (laplaceAt num den hn hd) v).law := by
+      apply MaxDivergence.of_exp_bound
+      · positivity
+      · intro event
+        apply Law.mass_le_mul
+        intro z
+        apply (vectorLaplace_point num den hn hd u v hlen z).trans
+        apply mul_le_mul' _ le_rfl
+        apply ENNReal.ofReal_le_ofReal
+        apply Real.exp_le_exp.mpr
+        push_cast
+        exact div_le_div_of_nonneg_right
+          (mul_le_mul_of_nonneg_left (by exact_mod_cast hdist) (by positivity)) (by positivity)
+    exact PrivacyGuarantee.pureDP_sound _ _ _ (bound x y h.1 h.2)
+      (bound y x h.1.symm (by rw [coordinateDistance_comm 1 y x]; exact h.2))
+
 
 def makeVectorGaussian (size num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     Measurement (VectorDomain (IntDomain Int)) SquaredL2Distance (List Int) where
@@ -184,12 +204,19 @@ def makeVectorGaussian (size num den : Nat) (hn : 0 < num) (hd : 0 < den) :
   normalized x _ := vectorNoise_normalized _ (fun a =>
     Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized num den hn hd)) x
   private' x y d _ _ h := by
-    apply PrivacyGuarantee.zCDP_sound
-    apply ZCDP.weaken _ _ _ _ (vectorGaussian_zCDP num den hn hd x y h.1)
-    have hh : (coordinateDistance 2 x y : Rat) ≤ (d : Rat) := by exact_mod_cast h.2
-    exact div_le_div_of_nonneg_right
-      (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hh (by positivity)) (by positivity))
-      (by positivity)
+    have bound (u v : List Int) (hlen : u.length = v.length)
+        (hdist : coordinateDistance 2 u v ≤ d) :
+        ZCDP.Holds (((d : Rat)*den*den/(2*(num : Rat)*num)))
+          (vectorNoise (gaussianAt num den hn hd) u).law
+          (vectorNoise (gaussianAt num den hn hd) v).law := by
+      apply ZCDP.weaken _ _ _ _ (vectorGaussian_zCDP num den hn hd u v hlen)
+      have hh : (coordinateDistance 2 u v : Rat) ≤ (d : Rat) := by exact_mod_cast hdist
+      exact div_le_div_of_nonneg_right
+        (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hh (by positivity)) (by positivity))
+        (by positivity)
+    exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y h.1 h.2)
+      (bound y x h.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2))
+
 
 def makeVectorLaplaceFloat (size : Nat) (scale : Float) :
     Option (Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int)) := do
