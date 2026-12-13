@@ -34,3 +34,4 @@ else
     nm -gU build/libopendp.dylib | grep ' _odp_init$'
 fi
 python3 tests/ffi.py "$(pwd)/build/libopendp.$suffix"
+python3 tests/python_api.py "$(pwd)/build/libopendp.$suffix"
