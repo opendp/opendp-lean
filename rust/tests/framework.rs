@@ -6,10 +6,13 @@ fn vector_noise() -> Fallible<()> {
     let g = then_gaussian(2.).fix(domain.clone(), L2Distance::default())?;
     assert_eq!(g.input_space()?, (domain.clone(), L2Distance::default()));
     assert!(make_laplace(domain, L2Distance::default(), 2.).is_err());
-    let joint = g.pair(&g)?;
+    let identity = make_identity(g.input_space()?.0, L2Distance::default())?;
+    let length = make_chain_mt(&g.postprocess(|v| v.len())?, &identity)?;
+    let joint = length.pair(&make_chain_pm(|v| v.into_boxed_slice(), &g)?)?;
+    drop((g, length, identity));
     assert!(joint.map(&2.)?.allows_zcdp((1, 1))?);
     let (a, b) = joint.invoke(&vec![-4, 4])?;
-    assert_eq!((a.len(), b.len()), (2, 2));
+    assert_eq!((a, b.len()), (2, 2));
     Ok(())
 }
 

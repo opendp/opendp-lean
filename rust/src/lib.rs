@@ -1,7 +1,7 @@
 //! Typed framework handles over the checked native Lean backend.
 //! Handles remain thread-local at this boundary; native computations are immutable.
 
-use std::{marker::PhantomData, ptr::NonNull, sync::OnceLock};
+use std::{marker::PhantomData, ptr::NonNull, rc::Rc, sync::OnceLock};
 
 #[allow(dead_code, non_camel_case_types)]
 mod ffi { include!(concat!(env!("OUT_DIR"), "/bindings.rs")); }
@@ -65,7 +65,7 @@ fn value(f: impl FnOnce() -> *mut odp_value) -> Result<Value> {
 mod sealed { pub trait Sealed {} }
 
 /// Supported lossless fixed-width interchange types. Not user-extensible.
-pub trait Carrier: sealed::Sealed + Sized {
+pub trait Carrier: sealed::Sealed + Sized + 'static {
     #[doc(hidden)] fn pack(&self) -> Result<Value>;
     #[doc(hidden)] fn unpack(v: &Value) -> Result<Self>;
 }
@@ -424,23 +424,35 @@ impl<DI: Domain, MI: Metric, DO: Domain, MO: Metric> Transformation<DI, MI, DO, 
         -> Result<Transformation<DI, MI, D, M>> {
         Transformation::from_raw(native(|| unsafe { odp_dyn_chain(self.0.ptr(), next.0.ptr()) })?)
     }
-    pub fn then_measurement<T: Carrier>(&self, next: &Measurement<DO, MO, T>)
+    pub fn then_measurement<T: 'static>(&self, next: &Measurement<DO, MO, T>)
         -> Result<Measurement<DI, MI, T>> {
-        Measurement::from_raw(native(|| unsafe { odp_then_measurement(self.0.ptr(), next.0.ptr()) })?)
+        Measurement::from_parts(
+            native(|| unsafe { odp_then_measurement(self.0.ptr(), next.0.ptr()) })?,
+            next.1.clone())
     }
 }
 
-pub struct Measurement<D: Domain, M: Metric, T: Carrier>(
-    NativeMeasurement, PhantomData<(D, M, T)>);
+// A decoder consumes only the native private release. Arbitrary public
+// postprocessing need not introduce a new native carrier or callback.
+type ReleaseDecoder<T> = Rc<dyn Fn(&Value) -> Result<T>>;
+pub struct Measurement<D: Domain, M: Metric, T>(
+    NativeMeasurement, ReleaseDecoder<T>, PhantomData<(D, M)>);
 impl<D: Domain, M: Metric, T: Carrier> Measurement<D, M, T> {
-    fn from_raw(p: *mut odp_measurement) -> Result<Self> { Ok(Self(NativeMeasurement::new(p)?, PhantomData)) }
+    fn from_raw(p: *mut odp_measurement) -> Result<Self> {
+        Self::from_parts(p, Rc::new(T::unpack))
+    }
+}
+impl<D: Domain, M: Metric, T: 'static> Measurement<D, M, T> {
+    fn from_parts(p: *mut odp_measurement, decode: ReleaseDecoder<T>) -> Result<Self> {
+        Ok(Self(NativeMeasurement::new(p)?, decode, PhantomData))
+    }
     pub fn input_space(&self) -> Fallible<(D, M)> {
         let s = Space::<D, M>::from_raw(native(|| unsafe { odp_measure_input_space(self.0.ptr()) })?)?;
         Ok((s.domain()?, s.metric()))
     }
     pub fn invoke(&self, arg: &D::Carrier) -> Result<T> {
         let arg = arg.pack()?;
-        T::unpack(&value(|| unsafe { odp_measure_invoke(self.0.ptr(), arg.ptr()) })?)
+        (self.1)(&value(|| unsafe { odp_measure_invoke(self.0.ptr(), arg.ptr()) })?)
     }
     pub fn map(&self, d: &M::Distance) -> Result<PrivacyGuarantee> {
         let d = d.pack()?;
@@ -449,9 +461,23 @@ impl<D: Domain, M: Metric, T: Carrier> Measurement<D, M, T> {
     pub fn check(&self, d_in: &M::Distance, epsilon: f64, delta: (u64, u64)) -> Fallible<bool> {
         self.map(d_in)?.allows(epsilon, delta)
     }
-    pub fn pair<U: Carrier>(&self, other: &Measurement<D, M, U>)
+    /// The function must use only the private release and public state.
+    pub fn postprocess<U: 'static>(&self, function: impl Fn(T) -> U + 'static)
+        -> Result<Measurement<D, M, U>> {
+        let decode = self.1.clone();
+        Measurement::from_parts(native(|| unsafe { odp_measure_retain(self.0.ptr()) })?,
+            Rc::new(move |v| Ok(function(decode(v)?))))
+    }
+    pub fn pair<U: 'static>(&self, other: &Measurement<D, M, U>)
         -> Result<Measurement<D, M, (T, U)>> {
-        Measurement::from_raw(native(|| unsafe { odp_measure_pair(self.0.ptr(), other.0.ptr()) })?)
+        let (left, right) = (self.1.clone(), other.1.clone());
+        Measurement::from_parts(
+            native(|| unsafe { odp_measure_pair(self.0.ptr(), other.0.ptr()) })?,
+            Rc::new(move |v| {
+                let a = value(|| unsafe { odp_value_first(v.ptr()) })?;
+                let b = value(|| unsafe { odp_value_second(v.ptr()) })?;
+                Ok((left(&a)?, right(&b)?))
+            }))
     }
 }
 pub struct PrivacyGuarantee(Value);
@@ -494,9 +520,9 @@ impl<DI: Domain, MI: Metric, DO: Domain, MO: Metric> PartialTransformation<DI, M
         (self.0)(input_domain, input_metric)
     }
 }
-pub struct PartialMeasurement<D: Domain, M: Metric, T: Carrier>(
+pub struct PartialMeasurement<D: Domain, M: Metric, T>(
     Box<dyn FnOnce(D, M) -> Fallible<Measurement<D, M, T>>>);
-impl<D: Domain, M: Metric, T: Carrier> PartialMeasurement<D, M, T> {
+impl<D: Domain, M: Metric, T: 'static> PartialMeasurement<D, M, T> {
     pub fn new(f: impl FnOnce(D, M) -> Fallible<Measurement<D, M, T>> + 'static) -> Self {
         Self(Box::new(f))
     }
@@ -523,11 +549,17 @@ pub fn make_chain_tt<DI: Domain, MI: Metric, DX: Domain, MX: Metric, DO: Domain,
 ) -> Fallible<Transformation<DI, MI, DO, MO>> {
     transformation0.then(transformation1)
 }
-pub fn make_chain_mt<DI: Domain, MI: Metric, DX: Domain, MX: Metric, TO: Carrier>(
+pub fn make_chain_mt<DI: Domain, MI: Metric, DX: Domain, MX: Metric, TO: 'static>(
     measurement1: &Measurement<DX, MX, TO>,
     transformation0: &Transformation<DI, MI, DX, MX>,
 ) -> Fallible<Measurement<DI, MI, TO>> {
     transformation0.then_measurement(measurement1)
+}
+
+pub fn make_chain_pm<D: Domain, M: Metric, T: 'static, U: 'static>(
+    function: impl Fn(T) -> U + 'static, measurement: &Measurement<D, M, T>,
+) -> Fallible<Measurement<D, M, U>> {
+    measurement.postprocess(function)
 }
 
 pub mod core {
@@ -546,7 +578,7 @@ pub mod measurements {
     pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian};
 }
 pub mod combinators {
-    pub use crate::{make_chain_tt, make_chain_mt};
+    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm};
 }
 pub mod error {
     pub use crate::{Error, Fallible};

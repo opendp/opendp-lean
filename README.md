@@ -63,6 +63,13 @@ input-space-based scalar and vector noise, and randomized response. Tests
 cover descriptor compatibility, membership, accounting, ownership, concurrent
 invocation, and bulk integer and packed floating-point interchange.
 
+The language adapters also support postprocessing of a released value
+with a host-language function. The function runs only after native
+sampling, and must depend only on the release and public state.
+Chaining and pairing still compose the native measurements and their
+privacy maps; release decoding applies the user function afterward.
+No foreign callback is passed into Lean.
+
 Typed computations store their actual domain and metric descriptors and erased correctness proofs. Native checked combinators compare intermediate descriptors; dynamic dispatch reifies only the supported descriptor type pairs and delegates to the same combinators. All runtime measurements use MultiDP, so there is
 no separate measure descriptor or generic measure parameter. The generated C and ctypes declarations
 come from the Lean exports, and unsupported ABI shapes fail the build.

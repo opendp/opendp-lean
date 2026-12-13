@@ -27,10 +27,13 @@ space = (domain, dp.l2_distance())
 g = space >> dp.m.then_gaussian(scale=2)
 assert g.input_metric == dp.l2_distance() and g.input_domain == domain
 assert g.map(2.).allows_zcdp(0.5)
-joint = g.pair(g)
+identity = space >> dp.t.then_identity()
+length = identity >> (g >> len)
+joint = length.pair(dp.c.make_chain_pm(tuple, g))
+del length, g, identity
 assert joint.map(2.).allows_zcdp(1)
 a, b = joint([-4, 4])
-assert len(a) == len(b) == 2 and all(type(x) is int for x in a + b)
+assert a == len(b) == 2 and type(b) is tuple and all(type(x) is int for x in b)
 
 # Overflow must fail, never silently truncate before the backend.
 for bad in ([1, 2**64], [1, -1]):

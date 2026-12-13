@@ -486,17 +486,46 @@ class Transformation(_Computation):
         if isinstance(other, Transformation):
             return Transformation(_call("dyn_chain", self._h, other._h))
         if isinstance(other, Measurement):
-            return Measurement(_call("then_measurement", self._h, other._h))
+            return Measurement(_call("then_measurement", self._h, other._h), other._finish)
         return NotImplemented
 
 
 class Measurement(_Computation):
     _prefix = "measure"
 
+    def __init__(self, handle, finish=None):
+        super().__init__(handle)
+        self._finish = finish
+
+    def invoke(self, data):
+        release = super().invoke(data)
+        return release if self._finish is None else self._finish(release)
+
+    __call__ = invoke
+
+    def postprocess(self, function):
+        """Apply a function of the release and public state only."""
+        if not callable(function):
+            raise TypeError("expected a callable")
+        previous = self._finish
+        finish = function if previous is None else lambda value: function(previous(value))
+        return Measurement(_call("measure_retain", self._h), finish)
+
+    def __rshift__(self, function):
+        if not callable(function):
+            return NotImplemented
+        return self.postprocess(function)
+
     def pair(self, other):
         if not isinstance(other, Measurement):
             raise TypeError("expected Measurement")
-        return Measurement(_call("measure_pair", self._h, other._h))
+        left, right = self._finish, other._finish
+        finish = None
+        if left is not None or right is not None:
+            def finish(values):
+                a, b = values
+                return (a if left is None else left(a), b if right is None else right(b))
+        return Measurement(_call("measure_pair", self._h, other._h), finish)
 
     def check(self, d_in, d_out, *, debug=False):
         try:
@@ -605,3 +634,7 @@ def make_chain_tt(transformation1, transformation0):
 
 def make_chain_mt(measurement1, transformation0):
     return transformation0 >> measurement1
+
+
+def make_chain_pm(function, measurement):
+    return measurement.postprocess(function)
