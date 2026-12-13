@@ -1,0 +1,246 @@
+module
+
+public import OpenDP.Samplers.ContinuousRounding
+public meta import Mathlib.MeasureTheory.Integral.Lebesgue.Map
+
+@[expose] public section
+
+open scoped ENNReal
+open MeasureTheory
+
+namespace OpenDP.Compact.Sampler
+
+open OpenDP.Numerics
+open FloatLib.Floats.Formats.BinaryInterchange
+
+set_option warningAsError true
+
+/-- A symmetric unnormalized density. The extra constant in the Gaussian
+    exponent comes from the geometric rejection proposal and cancels
+    in every likelihood ratio. -/
+noncomputable def noiseWeight (gaussian : Bool) (z : ℝ) : ℝ≥0∞ :=
+  ENNReal.ofReal (Real.exp (if gaussian then -z^2/2-1/2 else -|z|))
+
+theorem noiseWeight_measurable (gaussian : Bool) : Measurable (noiseWeight gaussian) := by
+  cases gaussian
+  · change Measurable (fun z : ℝ => ENNReal.ofReal (Real.exp (-|z|)))
+    fun_prop
+  · change Measurable (fun z : ℝ => ENNReal.ofReal (Real.exp (-z^2/2-1/2)))
+    fun_prop
+
+theorem noiseWeight_neg (gaussian : Bool) (z : ℝ) :
+    noiseWeight gaussian (-z) = noiseWeight gaussian z := by
+  simp [noiseWeight,abs_neg]
+
+noncomputable def noiseConstant (gaussian : Bool) : ℝ≥0∞ :=
+  (1/2 : ℝ≥0∞) * ((expCoin 1 1 (by decide)).law false /
+    ENNReal.ofReal (magnitudeAcceptance gaussian))
+
+/-- Unit cells partition the nonnegative half-line. -/
+private theorem unitCells :
+    (⋃ k : Nat, Set.Ico (k : ℝ) ((k : ℝ)+1)) = Set.Ici 0 := by
+  ext x
+  constructor
+  · intro hx
+    obtain ⟨k,hk⟩ := Set.mem_iUnion.mp hx
+    exact (Nat.cast_nonneg k).trans hk.1
+  · intro hx
+    exact Set.mem_iUnion.mpr ⟨⌊x⌋₊,Nat.floor_le hx,Nat.lt_floor_add_one x⟩
+
+private theorem unitCells_disjoint :
+    Pairwise (fun i j : Nat => Disjoint (Set.Ico (i : ℝ) ((i : ℝ)+1)) (Set.Ico (j : ℝ) ((j : ℝ)+1))) := by
+  intro i j hij
+  apply Set.disjoint_left.mpr
+  intro x hi hj
+  have hne : i < j ∨ j < i := lt_or_gt_of_ne hij
+  rcases hne with h | h
+  · have h' : (i : ℝ)+1 ≤ j := by exact_mod_cast h
+    exact (not_lt_of_ge (h'.trans hj.1)) hi.2
+  · have h' : (j : ℝ)+1 ≤ i := by exact_mod_cast h
+    exact (not_lt_of_ge (h'.trans hi.1)) hj.2
+
+/-- The density on each proposal cell is the same global weight.
+    Translating each interval then summing removes the implementation's
+    integer/fraction split from the mathematical specification. -/
+private theorem halfLine_integral (gaussian : Bool) (g : ℝ → ℝ≥0∞)
+    (hg : Measurable g) :
+    (∑' k : Nat, (1/2 : ℝ≥0∞) *
+      lintegral volume (fun w => magnitudeCellDensity gaussian k w*g ((k : ℝ)+w))) =
+      noiseConstant gaussian * lintegral (volume.restrict (Set.Ici 0))
+        (fun z => noiseWeight gaussian z*g z) := by
+  let C := (expCoin 1 1 (by decide)).law false /
+    ENNReal.ofReal (magnitudeAcceptance gaussian)
+  let f (z : ℝ) := noiseWeight gaussian z*g z
+  have hf : Measurable f := (noiseWeight_measurable gaussian).mul hg
+  have hcell (k : Nat) :
+      lintegral volume (fun w => magnitudeCellDensity gaussian k w*g ((k : ℝ)+w)) =
+        C * lintegral (volume.restrict (Set.Ico (k : ℝ) ((k : ℝ)+1))) f := by
+    have he (w : ℝ) :
+        magnitudeCellDensity gaussian k w*g ((k : ℝ)+w) =
+          C * Set.indicator (Set.Ico (0 : ℝ) 1) (fun w => f ((k : ℝ)+w)) w := by
+      by_cases hw : w ∈ Set.Ico (0 : ℝ) 1
+      · rw [magnitudeCellDensity,Set.indicator_of_mem hw,Set.indicator_of_mem hw]
+        have hn : 0 ≤ (k : ℝ)+w := add_nonneg (Nat.cast_nonneg k) hw.1
+        simp only [f,noiseWeight,abs_of_nonneg hn,C,mul_assoc]
+      · rw [magnitudeCellDensity,Set.indicator_of_notMem hw,Set.indicator_of_notMem hw,
+          zero_mul,mul_zero]
+    simp_rw [he]
+    have hm : Measurable (fun w : ℝ => f ((k : ℝ)+w)) := hf.comp (by fun_prop)
+    rw [lintegral_const_mul C (hm.indicator measurableSet_Ico),
+      lintegral_indicator measurableSet_Ico]
+    congr 1
+    let shift (w : ℝ) := (k : ℝ)+w
+    have hshift : MeasurePreserving shift volume volume := measurePreserving_add_left volume _
+    have hpre : shift ⁻¹' Set.Ico (k : ℝ) ((k : ℝ)+1) = Set.Ico (0 : ℝ) 1 := by
+      ext w
+      simp only [Set.mem_preimage,Set.mem_Ico,shift]
+      constructor <;> intro h <;> constructor <;> linarith [h.1,h.2]
+    rw [← hpre]
+    exact hshift.setLIntegral_comp_preimage measurableSet_Ico hf
+  simp_rw [hcell,← mul_assoc]
+  rw [ENNReal.tsum_mul_left,← lintegral_iUnion (fun _ => measurableSet_Ico)
+    unitCells_disjoint f,unitCells]
+  rfl
+
+/-- Reflection uses the same positive-half-line density. The common
+    endpoint zero is a null singleton. -/
+private theorem reflectHalf (f : ℝ → ℝ≥0∞) (hf : Measurable f) :
+    lintegral (volume.restrict (Set.Ici (0 : ℝ))) (fun z => f (-z)) =
+      lintegral (volume.restrict (Set.Iio (0 : ℝ))) f := by
+  have hn : MeasurePreserving (fun x : ℝ => -x) volume volume :=
+    Measure.measurePreserving_neg volume
+  have he : (fun x : ℝ => -x) ⁻¹' Set.Iic (0 : ℝ) = Set.Ici 0 := by
+    ext x
+    simp
+  rw [← he,hn.setLIntegral_comp_preimage measurableSet_Iic hf,
+    Measure.restrict_congr_set Iio_ae_eq_Iic]
+
+/-- The rounded continuous law has no dependence on proposal cells,
+    prefix length, or rejection decisions. -/
+theorem continuousRelease_integral (gaussian : Bool) (location scale : Rat)
+    (hs : scale ≠ 0) (g : ℝ → ℝ≥0∞) (hg : Measurable g) :
+    (∑' r : Binary64, (continuousRelease gaussian location scale).law r*g (Model.toReal r)) =
+      noiseConstant gaussian * lintegral volume (fun z =>
+        noiseWeight gaussian z*g (releaseReal ((location : ℝ)+(scale : ℝ)*z))) := by
+  let h (z : ℝ) := g (releaseReal ((location : ℝ)+(scale : ℝ)*z))
+  have hh : Measurable h := hg.comp (releaseReal_mono.measurable.comp (by fun_prop))
+  have hhneg : Measurable (fun z : ℝ => h (-z)) := hh.comp measurable_neg
+  rw [continuousRelease_expectation gaussian location scale hs g hg]
+  simp_rw [tsum_fintype,Fintype.sum_bool]
+  rw [tsum_add]
+  have he (k : Nat) (w : ℝ) :
+      g (releaseReal ((location : ℝ)+ -(scale : ℝ)*((k : ℝ)+w))) = h (-((k : ℝ)+w)) := by
+    unfold h
+    congr 2
+    ring
+  simp only [Bool.false_eq_true,ite_false]
+  change ((∑' k : Nat, (1/2 : ℝ≥0∞)*lintegral volume (fun w => magnitudeCellDensity gaussian k w*g (releaseReal ((location : ℝ)+ -(scale : ℝ)*((k : ℝ)+w))))) + (∑' k : Nat, (1/2 : ℝ≥0∞)*lintegral volume (fun w => magnitudeCellDensity gaussian k w*h ((k : ℝ)+w)))) = _
+  simp_rw [he]
+  rw [halfLine_integral gaussian _ hhneg,halfLine_integral gaussian _ hh,← mul_add]
+  congr 1
+  let f (z : ℝ) := noiseWeight gaussian z*h z
+  have hf : Measurable f := (noiseWeight_measurable gaussian).mul hh
+  have hneg : (fun z : ℝ => noiseWeight gaussian z*h (-z)) = fun z => f (-z) := by
+    funext z
+    simp [f,noiseWeight_neg]
+  rw [hneg,reflectHalf f hf,add_comm]
+  change lintegral (volume.restrict (Set.Ici (0 : ℝ))) f + lintegral (volume.restrict (Set.Iio (0 : ℝ))) f = lintegral volume f
+  simpa only [Set.compl_Ici] using (lintegral_add_compl (μ := (volume : Measure ℝ)) f (measurableSet_Ici (a := (0 : ℝ))))
+
+/-- The normalizing constant is justified by the sampler rather than
+    evaluated by the implementation. -/
+theorem noiseWeight_normalized (gaussian : Bool) :
+    noiseConstant gaussian * lintegral volume (noiseWeight gaussian) = 1 := by
+  have h := continuousRelease_integral gaussian 0 1 (by norm_num)
+    (fun _ => 1) measurable_const
+  simp only [mul_one] at h
+  rw [continuousRelease_normalized gaussian 0 1 (by norm_num)] at h
+  exact h.symm
+
+/-- Recenter the continuous law at a second input without changing the
+    released event. The same shift identity serves both mechanisms. -/
+theorem continuousRelease_shift (gaussian : Bool) (x y scale : Rat)
+    (hs : scale ≠ 0) (g : ℝ → ℝ≥0∞) (hg : Measurable g) :
+    (∑' r : Binary64, (continuousRelease gaussian y scale).law r*g (Model.toReal r)) =
+      noiseConstant gaussian * lintegral volume (fun z =>
+        noiseWeight gaussian (z+((x : ℝ)-(y : ℝ))/(scale : ℝ)) *
+        g (releaseReal ((x : ℝ)+(scale : ℝ)*z))) := by
+  let d : ℝ := ((x : ℝ)-(y : ℝ))/(scale : ℝ)
+  let f (z : ℝ) := noiseWeight gaussian z*g (releaseReal ((y : ℝ)+(scale : ℝ)*z))
+  have hf : Measurable f :=
+    (noiseWeight_measurable gaussian).mul
+      (hg.comp (releaseReal_mono.measurable.comp (by fun_prop)))
+  have hm : MeasurePreserving (fun z : ℝ => z+d) volume volume :=
+    measurePreserving_add_right volume d
+  have hn : (scale : ℝ) ≠ 0 := by exact_mod_cast hs
+  rw [continuousRelease_integral gaussian y scale hs g hg]
+  change noiseConstant gaussian * lintegral volume f = _
+  rw [← hm.lintegral_comp hf]
+  congr 1
+  apply lintegral_congr
+  intro z
+  have he : (y : ℝ)+(scale : ℝ)*(z+d) = (x : ℝ)+(scale : ℝ)*z := by
+    dsimp [d]
+    field_simp
+    ring
+  simp only [f,he,d]
+
+theorem laplaceWeight_bound (z d : ℝ) :
+    noiseWeight false z ≤ ENNReal.ofReal (Real.exp |d|)*noiseWeight false (z+d) := by
+  simp only [noiseWeight,Bool.false_eq_true,ite_false]
+  rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+  apply ENNReal.ofReal_le_ofReal
+  apply Real.exp_le_exp.mpr
+  linarith [abs_add_le z d]
+
+/-- Rounded Laplace satisfies the ordinary continuous likelihood-ratio
+    bound, for every nonnegative measurable observation. -/
+theorem continuousLaplace_expect_bound (x y scale : Rat) (hs : scale ≠ 0)
+    (g : ℝ → ℝ≥0∞) (hg : Measurable g) :
+    (∑' r : Binary64, (continuousRelease false x scale).law r*g (Model.toReal r)) ≤
+      ENNReal.ofReal (Real.exp |((x : ℝ)-(y : ℝ))/(scale : ℝ)|) *
+        (∑' r : Binary64, (continuousRelease false y scale).law r*g (Model.toReal r)) := by
+  rw [continuousRelease_integral false x scale hs g hg,
+    continuousRelease_shift false x y scale hs g hg]
+  let d : ℝ := ((x : ℝ)-(y : ℝ))/(scale : ℝ)
+  let c := ENNReal.ofReal (Real.exp |d|)
+  let f (z : ℝ) := g (releaseReal ((x : ℝ)+(scale : ℝ)*z))
+  have hf : Measurable f := hg.comp (releaseReal_mono.measurable.comp (by fun_prop))
+  change noiseConstant false * lintegral volume (fun z => noiseWeight false z*f z) ≤
+    c*(noiseConstant false * lintegral volume (fun z => noiseWeight false (z+d)*f z))
+  have hm : Measurable (fun z : ℝ => noiseWeight false (z+d)*f z) :=
+    ((noiseWeight_measurable false).comp (by fun_prop)).mul hf
+  rw [← mul_assoc,mul_comm c, mul_assoc,← lintegral_const_mul c hm]
+  apply mul_le_mul' le_rfl
+  apply lintegral_mono
+  intro z
+  change noiseWeight false z * f z ≤ c * (noiseWeight false (z+d) * f z)
+  rw [← mul_assoc]
+  exact mul_le_mul' (laplaceWeight_bound z d) le_rfl
+
+/-- Pointwise privacy includes the exact binary64 representation, since
+    the sampler cannot return a noncanonical encoding. -/
+theorem continuousLaplace_point (x y scale : Rat) (hs : scale ≠ 0) (r : Binary64) :
+    (continuousRelease false x scale).law r ≤
+      ENNReal.ofReal (Real.exp |((x : ℝ)-(y : ℝ))/(scale : ℝ)|) *
+        (continuousRelease false y scale).law r := by
+  classical
+  by_cases hr : r ∈ Set.range roundRelease
+  · let g : ℝ → ℝ≥0∞ := Set.indicator {Model.toReal r} (fun _ => 1)
+    have hg : Measurable g := measurable_const.indicator (measurableSet_singleton _)
+    have he (a : Rat) :
+        (∑' b : Binary64, (continuousRelease false a scale).law b*g (Model.toReal b)) =
+          (continuousRelease false a scale).law r := by
+      rw [tsum_eq_single r]
+      · simp [g]
+      · intro b hb
+        by_cases h : b ∈ Set.range roundRelease
+        · have hn : Model.toReal b ≠ Model.toReal r :=
+            fun he => hb (release_range_injOn h hr he)
+          simp [g,hn]
+        · rw [continuousRelease_outside false a scale b h,zero_mul]
+    simpa only [he] using continuousLaplace_expect_bound x y scale hs g hg
+  · rw [continuousRelease_outside false x scale r hr]
+    exact bot_le
+
+end OpenDP.Compact.Sampler
