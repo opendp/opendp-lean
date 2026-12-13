@@ -131,6 +131,58 @@ end
 
 
 
+/-- Retain certificates whose deterministic data-processing rules have been
+    established. Rényi, zCDP and GDP certificates are not yet retained. -/
+def DirectionalGuarantee.postprocess (g : DirectionalGuarantee) : DirectionalGuarantee :=
+  { approxDP := g.approxDP, profile := g.profile }
+
+theorem DirectionalGuarantee.postprocess_sound (g : DirectionalGuarantee)
+    (p q : Sampler A) (f : A → B) (hg : g.Holds p.law q.law) :
+    g.postprocess.Holds (Sampler.map f p).law (Sampler.map f q).law := by
+  refine ⟨?_,?_,?_,?_,?_⟩
+  · intro b hb
+    have h := hg.1 b hb
+    refine ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,?_⟩
+    intro e he event
+    simpa only [Sampler.map,mass_bind_pure] using h.2.2.2.2 e he (event ∘ f)
+  · intro b hb
+    have h := hg.2.1 b hb
+    refine ⟨h.1,h.2.1,?_⟩
+    intro xs ys hy i hx hnonneg
+    have hh := h.2.2 xs ys hy i hx hnonneg
+    refine ⟨hh.1,hh.2.1,?_⟩
+    intro l hl
+    have hcert := hh.2.2 l hl
+    constructor
+    · intro e he event
+      simpa only [Sampler.map,mass_bind_pure] using hcert.1 e he (event ∘ f)
+    · intro event he
+      have hz : Law.mass q.law (event ∘ f) = 0 := by
+        simpa only [Sampler.map,mass_bind_pure] using he
+      simpa only [Sampler.map,mass_bind_pure] using hcert.2 (event ∘ f) hz
+  all_goals intro b hb; contradiction
+
+def PrivacyGuarantee.postprocess (g : PrivacyGuarantee) : PrivacyGuarantee :=
+  ⟨g.forward.postprocess,g.reverse.postprocess⟩
+
+theorem PrivacyGuarantee.postprocess_sound (g : PrivacyGuarantee)
+    (p q : Sampler A) (f : A → B) (hg : g.Holds p.law q.law) :
+    g.postprocess.Holds (Sampler.map f p).law (Sampler.map f q).law :=
+  ⟨g.forward.postprocess_sound p q f hg.1,g.reverse.postprocess_sound q p f hg.2⟩
+
+/-- A deterministic release transformation preserves the input space and
+    requires no independent privacy proof from its caller. -/
+def Measurement.postprocess [Domain D] [Metric K] [MetricSpace D K]
+    (m : Measurement D K A) (f : A → B) : Measurement D K B where
+  inputDomain := m.inputDomain
+  inputMetric := m.inputMetric
+  inputCompatible := m.inputCompatible
+  eval x := Sampler.map f (m.eval x)
+  map d := (m.map d).postprocess
+  normalized x hx := Sampler.map_normalized _ _ (m.normalized x hx)
+  private' x y d hx hy hxy :=
+    (m.map d).postprocess_sound (m.eval x) (m.eval y) f (m.private' x y d hx hy hxy)
+
 /-- Independent composition uses the single MultiDP accounting rule. -/
 def pairMeasurementCompatible [Domain D] [Metric K] [MetricSpace D K]
     (f : Measurement D K A) (g : Measurement D K B)

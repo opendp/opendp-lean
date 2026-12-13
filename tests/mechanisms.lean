@@ -383,6 +383,20 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
     throw (IO.userError "missing callback discarded direct certificate")
 
 
+-- A many-to-one deterministic release retains the pure-DP map and
+-- consumes exactly the entropy of the original randomized response.
+#eval show IO Unit from do
+  let some m := makeRandomizedResponseBool 0.75
+    | throw (IO.userError "postprocessing source")
+  let b := m.postprocess (fun _ => ())
+  unless (epsilon (b.map true)).toNatBits == (epsilon (m.map true)).toNatBits do
+    throw (IO.userError "postprocessing changed pure-DP certificate")
+  let tape : List Byte := [0,0,0,0,0,0,0,0,42]
+  let original := (m.eval true).logical tape
+  unless original.isSome && (b.eval true).logical tape ==
+      original.map (fun (_,c) => ((),c)) do
+    throw (IO.userError "postprocessing changed entropy consumption")
+
 -- Audit the entire imported OpenDP mechanism implementation, including
 -- the transitive FloatLib proof dependencies of its certificates.
 run_cmd do
