@@ -75,7 +75,8 @@ def acceptsInt [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
     (d : IntDomain A) (x : A) : Bool :=
   @decide (Domain.member d x) (IntDomain.memberDecidable d x)
 
-def acceptsIntList (d : VectorDomain (IntDomain Int)) (xs : List Int) : Bool :=
+def acceptsIntList [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
+    (d : VectorDomain (IntDomain A)) (xs : List A) : Bool :=
   (match d.size with | none => true | some n => xs.length == n) &&
     xs.all (acceptsInt d.elementDomain)
 
@@ -102,8 +103,8 @@ abbrev registerSpace (D M : Type) [di : Domain D] [mi : Metric M]
     (accepts : D → Domain.Carrier D → Bool) : SpaceSpec :=
   ⟨D,M,di,mi,si,de,me,code,distance,hc,hd,accepts⟩
 
-/-- One registration per supported pair. The unconditional validators
-    retain the existing invocation precondition for those carriers. -/
+/-- One registration per supported pair. The packed float array currently
+    uses only its default descriptor at the foreign boundary. -/
 abbrev Kind.spec : Kind → SpaceSpec
   | .natDirectional => registerSpace (IntDomain Nat) DirectionalDistance .nat (.pair .nat .nat)
       rfl rfl acceptsInt
@@ -114,7 +115,7 @@ abbrev Kind.spec : Kind → SpaceSpec
   | .f64ArrayLength => registerSpace FloatArrayDomain LengthDistance .f64Array .nat
       rfl rfl (fun _ _ => true)
   | .natListEdits => registerSpace (VectorDomain (IntDomain Nat)) InsertDeleteDistance .natList .nat
-      rfl rfl (fun _ _ => true)
+      rfl rfl acceptsIntList
   | .intListL1 => registerSpace (VectorDomain (IntDomain Int)) L1Distance .intList .nat
       rfl rfl acceptsIntList
   | .intListSquaredL2 => registerSpace (VectorDomain (IntDomain Int)) SquaredL2Distance .intList .nat
@@ -153,6 +154,24 @@ def Kind.accepts (k : Kind) (d : k.D) (x : @Domain.Carrier k.D k.domainInst) : B
 local instance (k : Kind) : Domain k.D := k.domainInst
 local instance (k : Kind) : Metric k.M := k.metricInst
 local instance (k : Kind) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
+
+/-- A runtime space carries the actual descriptors and their compatibility,
+    independently of any transformation or measurement. -/
+structure PackedSpace where
+  kind : Kind
+  domain : kind.D
+  metric : kind.M
+  compatible : MetricSpace.compatible domain metric
+
+def PackedSpace.identity (s : PackedSpace) : s.kind.Trans s.kind :=
+  OpenDP.identity s.domain s.metric s.compatible
+
+def PackedSpace.same (s t : PackedSpace) : Bool :=
+  if h : s.kind = t.kind then
+    letI := t.kind.domainEq
+    letI := t.kind.metricEq
+    decide ((h ▸ s.domain) = t.domain ∧ (h ▸ s.metric) = t.metric)
+  else false
 
 structure Packed where
   input : Kind
@@ -212,8 +231,35 @@ def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Option Value := 
   let raw ← d.as p.input.distance
   return ⟨.guarantee, p.value.map (cast p.input.distance_eq.symm raw)⟩
 
-def Packed.identityOutput (p : Packed) : Packed :=
-  ⟨p.output,p.output, identity p.value.outputDomain p.value.outputMetric p.value.outputCompatible⟩
+def Packed.inputSpace (p : Packed) : PackedSpace :=
+  ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
+
+def Packed.outputSpace (p : Packed) : PackedSpace :=
+  ⟨p.output,p.value.outputDomain,p.value.outputMetric,p.value.outputCompatible⟩
+
+def PackedMeasurement.inputSpace (p : PackedMeasurement) : PackedSpace :=
+  ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
+
+def PackedSpace.packIdentity (s : PackedSpace) : Packed :=
+  ⟨s.kind,s.kind,s.identity⟩
+
+def Packed.identityOutput (p : Packed) : Packed := p.outputSpace.packIdentity
+
+@[export odp_lean_dyn_input_space]
+def ffiDynInputSpace (p : Packed) : PackedSpace := p.inputSpace
+
+@[export odp_lean_dyn_output_space]
+def ffiDynOutputSpace (p : Packed) : PackedSpace := p.outputSpace
+
+@[export odp_lean_measure_input_space]
+def ffiMeasureInputSpace (p : PackedMeasurement) : PackedSpace := p.inputSpace
+
+@[export odp_lean_space_identity]
+def ffiSpaceIdentity (s : PackedSpace) : Packed := s.packIdentity
+
+@[export odp_lean_space_equal]
+def ffiSpaceEqual (s t : PackedSpace) : Option UInt64 :=
+  some (if s.same t then 1 else 0)
 
 def Packed.nonzero (p : Packed) : Option Packed :=
   match h : p.output with
@@ -397,6 +443,52 @@ def ffiNat (n : UInt64) : Value := ⟨.nat, n.toNat⟩
 def intOfBits (bits : UInt64) : Int :=
   let n : Int := Int.ofNat bits.toNat
   if n < 9223372036854775808 then n else n - 18446744073709551616
+
+ /-- Public flags: bit 0 denotes a lower bound, bit 1 an upper bound.
+    Vector constructors additionally use bit 2 for a known length. -/
+def publicBounds [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
+    (flags : Nat) (lo hi : A) : Option (Bounds A) :=
+  if flags % 4 = 3 ∧ ¬ lo ≤ hi then none
+  else some ⟨if flags % 2 = 1 then some lo else none,
+             if flags / 2 % 2 = 1 then some hi else none⟩
+
+@[export odp_lean_space_nat]
+def ffiSpaceNat (directional flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
+  if flags.toNat ≥ 4 then none else
+  let b ← publicBounds flags.toNat lo.toNat hi.toNat
+  match directional with
+  | 0 => some ⟨.natAbsolute,⟨b⟩,.unit,True.intro⟩
+  | 1 => some ⟨.natDirectional,⟨b⟩,.unit,True.intro⟩
+  | _ => none
+
+@[export odp_lean_space_int]
+def ffiSpaceInt (flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
+  if flags.toNat ≥ 4 then none else
+  let b ← publicBounds flags.toNat (intOfBits lo) (intOfBits hi)
+  some ⟨.intAbsolute,⟨b⟩,.unit,True.intro⟩
+
+@[export odp_lean_space_nat_vector]
+def ffiSpaceNatVector (flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
+  if flags.toNat ≥ 8 then none else
+  let b ← publicBounds flags.toNat lo.toNat hi.toNat
+  some ⟨.natListEdits,⟨⟨b⟩,if flags.toNat ≥ 4 then some size.toNat else none⟩,.unit,True.intro⟩
+
+@[export odp_lean_space_int_vector]
+def ffiSpaceIntVector (squared flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
+  if flags.toNat ≥ 8 then none else
+  let b ← publicBounds flags.toNat (intOfBits lo) (intOfBits hi)
+  let d : VectorDomain (IntDomain Int) :=
+    ⟨⟨b⟩,if flags.toNat ≥ 4 then some size.toNat else none⟩
+  match squared with
+  | 0 => some ⟨.intListL1,d,.unit,True.intro⟩
+  | 1 => some ⟨.intListSquaredL2,d,.unit,True.intro⟩
+  | _ => none
+
+@[export odp_lean_space_bool]
+def ffiSpaceBool : Unit → PackedSpace := fun _ => ⟨.boolDiscrete,.all,.unit,True.intro⟩
+
+@[export odp_lean_space_f64_array]
+def ffiSpaceFloatArray : Unit → PackedSpace := fun _ => ⟨.f64ArrayLength,{},.unit,True.intro⟩
 
 @[export odp_lean_value_int64_bits]
 def ffiInt64Bits (bits : UInt64) : Value := ⟨.int, intOfBits bits⟩

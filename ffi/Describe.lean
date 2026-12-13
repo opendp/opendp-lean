@@ -9,6 +9,7 @@ def abiType : Expr → Except String String
   | .const n _ =>
     if n == ``OpenDP.Dynamic.Packed then .ok "T"
     else if n == ``OpenDP.Dynamic.PackedMeasurement then .ok "M"
+    else if n == ``OpenDP.Dynamic.PackedSpace then .ok "S"
     else if n == ``OpenDP.Dynamic.Value then .ok "V"
     else if n == ``UInt64 then .ok "u64"
     else if n == ``UInt8 then .ok "u8"

@@ -24,15 +24,15 @@ def operations(out):
     for name, (result, args) in sorted(rows.items()):
         if args == "unit":
             args = ""
-        if result not in {"T", "M", "V", "?T", "?M", "?V", "?u64", "io:?V"}:
+        if result not in {"T", "M", "V", "S", "?T", "?M", "?V", "?S", "?u64", "io:?V"}:
             raise ValueError(f"unsupported return: {name}: {result}")
         if result == "?u64":
             result = "status"
-        if any(t not in {"T", "M", "V", "u64", "u8"} for t in args.split()):
+        if any(t not in {"T", "M", "V", "S", "u64", "u8"} for t in args.split()):
             raise ValueError(f"unsupported argument: {name}: {args}")
         yield name, result, args
 
-HANDLES = {"T": "odp_dynamic", "M": "odp_measurement", "V": "odp_value"}
+HANDLES = {"T": "odp_dynamic", "M": "odp_measurement", "V": "odp_value", "S": "odp_space"}
 CTYPES = {"u64": "c.c_uint64", "u8": "c.c_uint8", "status": "c.c_int",
           "size": "c.c_size_t", "out64": "c.POINTER(c.c_uint64)",
           "buffer": "c.POINTER(c.c_double)", "words": "c.POINTER(c.c_uint64)", "void": "None"}
@@ -84,7 +84,7 @@ def main(out):
             body.append(f"return ({ctype(ret)})publish({call});")
         wrappers.append("LEAN_EXPORT " + signature + " {\n    " + "\n    ".join(body) + "\n}")
 
-    for kind, prefix in [("T", "dyn"), ("M", "measure"), ("V", "value")]:
+    for kind, prefix in [("T", "dyn"), ("M", "measure"), ("V", "value"), ("S", "space")]:
         sig = declare(prefix + "_retain", kind, [(kind, "p")])
         wrappers.append(f"LEAN_EXPORT {sig} {{ if (p) lean_inc((lean_object *)p); return ({ctype(kind)})p; }}")
         sig = declare(prefix + "_free", "void", [(kind, "p")])
