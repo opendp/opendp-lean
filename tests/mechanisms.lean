@@ -357,8 +357,17 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
   let c := (PrivacyGuarantee.zCDP (1/16)).accountant orders
   let d := c.add (PrivacyGuarantee.pureDP (Numerics.ofFloat 1))
   let some f := d.forward.renyi | throw (IO.userError "heterogeneous accumulator")
-  unless f.values.toArray.map Numerics.toFloat == #[1.125,1.25,1.5] do
+  unless f.values.toArray.map Numerics.toFloat == #[1.125,1.25,1.5] &&
+      d.forward.zcdp.map (·.rho) == some (9/16) do
     throw (IO.userError "heterogeneous grid")
+  let asymmetric : PrivacyGuarantee :=
+    ⟨DirectionalGuarantee.pureDP (Numerics.ofFloat 0.125),
+      DirectionalGuarantee.pureDP (Numerics.ofFloat 0.25)⟩
+  let a := asymmetric.accountant orders
+  unless a.forward.zcdp.map (·.rho) == some (1/32) &&
+      a.reverse.zcdp.map (·.rho) == some (1/32) &&
+      (({ asymmetric with reverse := {} }).accountant orders).forward.zcdp.isNone do
+    throw (IO.userError "two-sided pure-DP conversion")
   let g := { DirectionalGuarantee.zCDP (1/16) with renyi := some ⟨fun _ => none,0,none⟩ }
   let a := (PrivacyGuarantee.symmetric g).accountant orders
   unless a.forward.renyi.isNone && a.forward.zcdp.map (·.rho) == some (1/16) do

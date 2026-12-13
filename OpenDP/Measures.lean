@@ -4,6 +4,9 @@ public import OpenDP.Samplers
 public import OpenDP.Numerics
 public meta import Mathlib.Analysis.SpecialFunctions.Pow.NNReal
 public meta import Mathlib.Probability.Distributions.Gaussian.Real
+public meta import Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
+public meta import Mathlib.Analysis.SpecialFunctions.Log.Deriv
+public meta import Mathlib.Analysis.Convex.SpecificFunctions.Basic
 
 @[expose] public section
 
@@ -673,6 +676,180 @@ theorem pureRenyiMoment (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbabili
     _ ≤ ∑' x, ENNReal.ofReal (Real.exp ((a-1)*(e : ℝ)))*p x := tsum_le_tsum hpoint
     _ = _ := by rw [ENNReal.tsum_mul_left,hp,mul_one]
 
+
+/-- The logarithm of the cosh ratio is bounded by the corresponding
+    quadratic difference. -/
+private theorem coshRatio_le (a b : ℝ) (ha : 0 ≤ a) (hab : a ≤ b) :
+    Real.cosh b / Real.cosh a ≤ Real.exp ((b^2-a^2)/2) := by
+  let f (x : ℝ) := x * Real.cosh x - Real.sinh x
+  have hf (x : ℝ) : HasDerivAt f (x * Real.sinh x) x := by
+    convert ((hasDerivAt_id x).mul (Real.hasDerivAt_cosh x)).sub
+      (Real.hasDerivAt_sinh x) using 1
+    all_goals first | rfl | (change x * Real.sinh x = 1 * Real.cosh x + x * Real.sinh x - Real.cosh x; ring)
+  have hm : MonotoneOn f (Set.Ici 0) :=
+    monotoneOn_of_hasDerivWithinAt_nonneg (convex_Ici 0)
+      (fun x _ => (hf x).continuousAt.continuousWithinAt)
+      (fun x _ => (hf x).hasDerivWithinAt)
+      (fun x hx => mul_nonneg (Set.mem_Ici.mp (interior_subset hx))
+        (Real.sinh_nonneg_iff.mpr (Set.mem_Ici.mp (interior_subset hx))))
+  have hnonneg (x : ℝ) (hx : 0 ≤ x) : Real.sinh x ≤ x*Real.cosh x := by
+    have h := hm (show (0 : ℝ) ∈ Set.Ici 0 from le_rfl) hx hx
+    simpa [f,sub_nonneg] using h
+  let g (x : ℝ) := x^2/2 - Real.log (Real.cosh x)
+  have hg (x : ℝ) : HasDerivAt g (x-Real.sinh x/Real.cosh x) x := by
+    convert (((hasDerivAt_id x).pow 2).div_const 2).sub
+      ((Real.hasDerivAt_cosh x).log (Real.cosh_pos x).ne') using 1
+    all_goals first | rfl | (change x - Real.sinh x / Real.cosh x = (2 : ℝ) * x ^ (2 - 1 : Nat) * 1 / 2 - Real.sinh x / Real.cosh x; norm_num <;> ring)
+  have hmono : MonotoneOn g (Set.Ici 0) :=
+    monotoneOn_of_hasDerivWithinAt_nonneg (convex_Ici 0)
+      (fun x _ => (hg x).continuousAt.continuousWithinAt)
+      (fun x _ => (hg x).hasDerivWithinAt)
+      (fun x hx => sub_nonneg.mpr ((div_le_iff₀ (Real.cosh_pos x)).mpr
+        (hnonneg x (Set.mem_Ici.mp (interior_subset hx)))))
+  have h := hmono ha (ha.trans hab) hab
+  change a^2/2-Real.log (Real.cosh a) ≤ b^2/2-Real.log (Real.cosh b) at h
+  have hl : Real.log (Real.cosh b / Real.cosh a) ≤ (b^2-a^2)/2 := by
+    rw [Real.log_div (Real.cosh_pos b).ne' (Real.cosh_pos a).ne']
+    linarith
+  rw [← Real.exp_log (div_pos (Real.cosh_pos b) (Real.cosh_pos a))]
+  exact Real.exp_le_exp.mpr hl
+
+/-- A two-sided pure-DP certificate implies zCDP with rho = epsilon²/2.
+    Convexity of the power function bounds the moment by the two-point
+    likelihood ratio with endpoints exp(-epsilon) and exp(epsilon). -/
+theorem pureDP_zCDP (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (e : Rat) (he : 0 ≤ e)
+    (h : ∀ event, p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event)
+    (hr : ∀ event, q.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*p.mass event) :
+    ZCDP.Holds (e^2/2) p q := by
+  refine ⟨by positivity,fun x => ⟨p.point_ne_top hp x,q.point_ne_top hq x⟩,?_⟩
+  intro a ha
+  by_cases hz : e = 0
+  · simpa [hz] using pureRenyiMoment p q hp hq e h a ha
+  have he' : 0 < (e : ℝ) := by exact_mod_cast lt_of_le_of_ne he (Ne.symm hz)
+  let c := Real.exp (e : ℝ)
+  let l := Real.exp (-(e : ℝ))
+  let u := Real.exp ((e : ℝ)*a)
+  let v := Real.exp (-(e : ℝ)*a)
+  let d := (u-v)/(c-l)
+  let k := l*d-v
+  have hc : 0 < c := Real.exp_pos _
+  have hl : 0 < l := Real.exp_pos _
+  have hcl : c*l = 1 := by dsimp [c,l]; rw [← Real.exp_add,add_neg_cancel,Real.exp_zero]
+  have hdif : 0 < c-l := sub_pos.mpr (Real.exp_lt_exp.mpr (by linarith))
+  have huc : c^a = u := by
+    dsimp [c,u]
+    rw [Real.rpow_def_of_pos (Real.exp_pos _),Real.log_exp]
+  have hvl : l^a = v := by
+    dsimp [l,v]
+    rw [Real.rpow_def_of_pos (Real.exp_pos _),Real.log_exp]
+  have hd : 0 ≤ d := by
+    apply div_nonneg _ hdif.le
+    exact sub_nonneg.mpr (Real.exp_le_exp.mpr (by nlinarith [he',ha]))
+  have hk : 0 ≤ k := by
+    have hmul : c*v ≤ l*u := by
+      dsimp [c,v,l,u]
+      rw [← Real.exp_add,← Real.exp_add]
+      exact Real.exp_le_exp.mpr (by nlinarith [he',ha])
+    dsimp [k,d]
+    rw [← mul_div_assoc,sub_nonneg,le_div_iff₀ hdif]
+    nlinarith only [hmul]
+  have secant (r : ℝ) (hlo : l ≤ r) (hhi : r ≤ c) : r^a+k ≤ d*r := by
+    let w := (c-r)/(c-l)
+    let z := (r-l)/(c-l)
+    have hw : 0 ≤ w := div_nonneg (sub_nonneg.mpr hhi) hdif.le
+    have hz' : 0 ≤ z := div_nonneg (sub_nonneg.mpr hlo) hdif.le
+    have hsum : w+z = 1 := by dsimp [w,z]; field_simp; ring
+    have hmix : w*l+z*c = r := by dsimp [w,z]; field_simp; ring
+    have hcv := (convexOn_rpow ha.le).2
+      (show l ∈ Set.Ici 0 from hl.le) (show c ∈ Set.Ici 0 from hc.le) hw hz' hsum
+    change (w*l+z*c)^a ≤ w*l^a+z*c^a at hcv
+    rw [hmix,hvl,huc] at hcv
+    have hline : w*v+z*u = d*r-k := by
+      dsimp [w,z,d,k]
+      field_simp
+      ring
+    linarith only [hcv,hline]
+  have hpoint (x : A) : p x^a*q x^(1-a)+ENNReal.ofReal k*q x ≤ ENNReal.ofReal d*p x := by
+    have hpfin := p.point_ne_top hp x
+    have hqfin := q.point_ne_top hq x
+    have hpq := Law.point_le_mul p q (ENNReal.ofReal c) h x
+    have hqp := Law.point_le_mul q p (ENNReal.ofReal c) hr x
+    by_cases hq0 : q x = 0
+    · have hp0 : p x = 0 := by
+        rw [hq0,mul_zero] at hpq
+        exact le_antisymm hpq bot_le
+      simp [hp0,hq0,ENNReal.zero_rpow_of_pos (show 0 < a by linarith)]
+    have hp0 : p x ≠ 0 := by
+      intro hz'
+      rw [hz',mul_zero] at hqp
+      exact hq0 (le_antisymm hqp bot_le)
+    have hp' := ENNReal.toReal_pos hp0 hpfin
+    have hq' := ENNReal.toReal_pos hq0 hqfin
+    have hpq' : (p x).toReal ≤ c*(q x).toReal := by
+      simpa [ENNReal.toReal_mul,ENNReal.toReal_ofReal hc.le] using
+        ENNReal.toReal_mono (ENNReal.mul_ne_top (by simp) hqfin) hpq
+    have hqp' : (q x).toReal ≤ c*(p x).toReal := by
+      simpa [ENNReal.toReal_mul,ENNReal.toReal_ofReal hc.le] using
+        ENNReal.toReal_mono (ENNReal.mul_ne_top (by simp) hpfin) hqp
+    let r := (p x).toReal/(q x).toReal
+    have hlo : l ≤ r := (le_div_iff₀ hq').mpr (by
+      calc
+        _ ≤ l*(c*(p x).toReal) := mul_le_mul_of_nonneg_left hqp' hl.le
+        _ = _ := by rw [← mul_assoc,mul_comm l c,hcl,one_mul])
+    have hhi : r ≤ c := (div_le_iff₀ hq').mpr hpq'
+    have hreal := mul_le_mul_of_nonneg_right (secant r hlo hhi) hq'.le
+    have hmoment : r^a*(q x).toReal = (p x).toReal^a*(q x).toReal^(1-a) := by
+      dsimp [r]
+      rw [Real.div_rpow hp'.le hq'.le,Real.rpow_sub hq',Real.rpow_one]
+      ring
+    have hrq : r*(q x).toReal = (p x).toReal := by dsimp [r]; field_simp
+    rw [add_mul,hmoment,mul_assoc d r,hrq] at hreal
+    have hh := ENNReal.ofReal_le_ofReal hreal
+    rw [ENNReal.ofReal_add (by positivity) (by positivity),
+      ENNReal.ofReal_mul (by positivity : 0 ≤ (p x).toReal^a),
+      ← ENNReal.ofReal_rpow_of_pos hp',← ENNReal.ofReal_rpow_of_pos hq',
+      ENNReal.ofReal_toReal hpfin,ENNReal.ofReal_toReal hqfin,
+      ENNReal.ofReal_mul hk,ENNReal.ofReal_toReal hqfin,
+      ENNReal.ofReal_mul hd,ENNReal.ofReal_toReal hpfin] at hh
+    exact hh
+  have hsum : (∑' x, p x^a*q x^(1-a))+ENNReal.ofReal k ≤ ENNReal.ofReal d := by
+    calc
+      _ = ∑' x, (p x^a*q x^(1-a)+ENNReal.ofReal k*q x) := by
+        rw [tsum_add,ENNReal.tsum_mul_left,hq,mul_one]
+      _ ≤ ∑' x, ENNReal.ofReal d*p x := tsum_le_tsum hpoint
+      _ = _ := by rw [ENNReal.tsum_mul_left,hp,mul_one]
+  have hratio : d-k = (u+c*v)/(c+1) := by
+    apply (eq_div_iff (show c+1 ≠ 0 by positivity)).2
+    have hrel : (1-l)*(c+1) = c-l := by nlinarith only [hcl]
+    have hdc : d*(c-l) = u-v := div_mul_cancel₀ _ hdif.ne'
+    calc
+      _ = d*((1-l)*(c+1))+v*(c+1) := by dsimp [k]; ring
+      _ = _ := by rw [hrel,hdc]; ring
+  let z := Real.exp ((e : ℝ)/2)
+  have hzpos : 0 < z := Real.exp_pos _
+  have hcz : c = z*z := by
+    dsimp [c,z]; rw [← Real.exp_add]; congr 1 <;> ring
+  have huz : u = Real.exp ((a-1/2)*(e : ℝ))*z := by
+    dsimp [u,z]; rw [← Real.exp_add]; congr 1 <;> ring
+  have hvz : c*v = Real.exp (-((a-1/2)*(e : ℝ)))*z := by
+    dsimp [c,v,z]; rw [← Real.exp_add,← Real.exp_add]; congr 1 <;> ring
+  have hcRatio : (u+c*v)/(c+1) =
+      Real.cosh ((a-1/2)*(e : ℝ))/Real.cosh ((e : ℝ)/2) := by
+    rw [huz,hvz,hcz,Real.cosh_eq,Real.cosh_eq,Real.exp_neg,Real.exp_neg]
+    change _ = (_+_)/2 / ((z+z⁻¹)/2)
+    field_simp [hzpos.ne',show z+z⁻¹ ≠ 0 by positivity,show z*z+1 ≠ 0 by positivity] <;> ring
+  have hbound : d-k ≤ Real.exp (((e^2/2 : Rat) : ℝ)*a*(a-1)) := by
+    rw [hratio,hcRatio]
+    have hb := coshRatio_le ((e : ℝ)/2) ((a-1/2)*(e : ℝ))
+      (by positivity) (by nlinarith)
+    convert hb using 2 <;> push_cast <;> ring
+  have hD : ENNReal.ofReal d ≤
+      ENNReal.ofReal (Real.exp (((e^2/2 : Rat) : ℝ)*a*(a-1)))+ENNReal.ofReal k := by
+    rw [← ENNReal.ofReal_add (Real.exp_nonneg _) hk]
+    exact ENNReal.ofReal_le_ofReal (by linarith)
+  exact (ENNReal.add_le_add_iff_right (by simp)).mp (hsum.trans hD)
+
 /-- The same exact arithmetic is used to embed constant pure-DP and
     linear zCDP bounds into the batched Rényi interface. -/
 def linearRenyi (intercept slope : Rat) : Curve := fun xs =>
@@ -1223,6 +1400,57 @@ theorem PrivacyGuarantee.zCDP_sound (rho : Rat) (p q : Law A)
     (PrivacyGuarantee.zCDP rho).Holds p q :=
   ⟨DirectionalGuarantee.zCDP_sound _ _ _ h,DirectionalGuarantee.zCDP_sound _ _ _ hr⟩
 
+/-- Convert only when both ordered pure-DP bounds are finite.
+    Keep existing zCDP certificates, which may concern different mixtures. -/
+def PrivacyGuarantee.withPureZCDP (g : PrivacyGuarantee) : PrivacyGuarantee :=
+  match g.forward.pureBound,g.reverse.pureBound with
+  | some e,some f =>
+    let z : ZCDPRepresentation := ⟨(max e f)^2/2,0⟩
+    ⟨{ g.forward with zcdp := g.forward.zcdp.orElse (fun _ => some z) },
+      { g.reverse with zcdp := g.reverse.zcdp.orElse (fun _ => some z) }⟩
+  | _,_ => g
+
+theorem PrivacyGuarantee.withPureZCDP_sound (g : PrivacyGuarantee) (p q : Law A)
+    (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability) :
+    g.withPureZCDP.Holds p q := by
+  cases hf : g.forward.pureBound with
+  | none => simpa [PrivacyGuarantee.withPureZCDP,hf] using hg
+  | some e =>
+    cases hr : g.reverse.pureBound with
+    | none => simpa [PrivacyGuarantee.withPureZCDP,hf,hr] using hg
+    | some f =>
+      obtain ⟨he,hevent⟩ := g.forward.pureBound_sound p q hg.1 e hf
+      obtain ⟨hf0,hrevent⟩ := g.reverse.pureBound_sound q p hg.2 f hr
+      let r := max e f
+      have hr0 : 0 ≤ r := he.trans (le_max_left _ _)
+      have h1 (event : A → Bool) :
+          p.mass event ≤ ENNReal.ofReal (Real.exp (r : ℝ))*q.mass event :=
+        (hevent event).trans (mul_le_mul' (ENNReal.ofReal_le_ofReal
+          (Real.exp_le_exp.mpr (by exact_mod_cast le_max_left e f))) le_rfl)
+      have h2 (event : A → Bool) :
+          q.mass event ≤ ENNReal.ofReal (Real.exp (r : ℝ))*p.mass event :=
+        (hrevent event).trans (mul_le_mul' (ENNReal.ofReal_le_ofReal
+          (Real.exp_le_exp.mpr (by exact_mod_cast le_max_right e f))) le_rfl)
+      have hfz := pureDP_zCDP p q hp hq r hr0 h1 h2
+      have hrz := pureDP_zCDP q p hq hp r hr0 h2 h1
+      have addCert (d : DirectionalGuarantee) (u v : Law A)
+          (hd : d.Holds u v) (hz : ZCDP.Holds (r^2/2) u v) :
+          ({ d with zcdp := d.zcdp.orElse (fun _ => some ⟨r^2/2,0⟩) } :
+            DirectionalGuarantee).Holds u v := by
+        cases h : d.zcdp with
+        | some z =>
+          refine ⟨hd.1,hd.2.1,hd.2.2.1,?_,hd.2.2.2.2⟩
+          intro b hb
+          exact hd.2.2.2.1 b (by simpa [h] using hb)
+        | none =>
+          refine ⟨hd.1,hd.2.1,hd.2.2.1,?_,hd.2.2.2.2⟩
+          intro b hb
+          have hb' : (⟨r^2/2,0⟩ : ZCDPRepresentation) = b := by simpa [h] using hb
+          subst b
+          exact (DirectionalGuarantee.zCDP_sound _ _ _ hz).2.2.2.1 _ rfl
+      simpa [PrivacyGuarantee.withPureZCDP,hf,hr,PrivacyGuarantee.Holds,r] using
+        And.intro (addCert g.forward p q hg.1 hfz) (addCert g.reverse q p hg.2 hrz)
+
 def PrivacyGuarantee.product (g h : PrivacyGuarantee) : PrivacyGuarantee :=
   ⟨g.forward.product h.forward,g.reverse.product h.reverse⟩
 
@@ -1363,15 +1591,20 @@ def MultiDPAccountant.Holds {orders : Array Numerics.Binary64}
 
 def PrivacyGuarantee.accountant (g : PrivacyGuarantee)
     (orders : Array Numerics.Binary64) : MultiDPAccountant orders :=
+  let g := g.withPureZCDP
   ⟨g.forward.accountant orders,g.reverse.accountant orders⟩
 
 theorem PrivacyGuarantee.accountant_sound (g : PrivacyGuarantee)
-    (orders : Array Numerics.Binary64) (p q : Law A) (hg : g.Holds p q) :
+    (orders : Array Numerics.Binary64) (p q : Law A) (hg : g.Holds p q)
+    (hp : p.IsProbability) (hq : q.IsProbability) :
     (g.accountant orders).Holds p q :=
-  ⟨g.forward.accountant_sound orders p q hg.1,g.reverse.accountant_sound orders q p hg.2⟩
+  let h := g.withPureZCDP_sound p q hg hp hq
+  ⟨g.withPureZCDP.forward.accountant_sound orders p q h.1,
+    g.withPureZCDP.reverse.accountant_sound orders q p h.2⟩
 
 def MultiDPAccountant.add {orders : Array Numerics.Binary64}
     (a : MultiDPAccountant orders) (g : PrivacyGuarantee) : MultiDPAccountant orders :=
+  let g := g.withPureZCDP
   ⟨a.forward.add g.forward,a.reverse.add g.reverse⟩
 
 theorem MultiDPAccountant.add_sound {orders : Array Numerics.Binary64}
@@ -1380,8 +1613,9 @@ theorem MultiDPAccountant.add_sound {orders : Array Numerics.Binary64}
     (hp : p.IsProbability) (hq : q.IsProbability)
     (hr : r.IsProbability) (hs : s.IsProbability) :
     (a.add g).Holds (p.product r) (q.product s) :=
-  ⟨a.forward.add_sound g.forward p q r s ha.1 hg.1 hp hq hr hs,
-    a.reverse.add_sound g.reverse q p s r ha.2 hg.2 hq hp hs hr⟩
+  let h := g.withPureZCDP_sound r s hg hr hs
+  ⟨a.forward.add_sound g.withPureZCDP.forward p q r s ha.1 h.1 hp hq hr hs,
+    a.reverse.add_sound g.withPureZCDP.reverse q p s r ha.2 h.2 hq hp hs hr⟩
 
 def MultiDPAccountant.representation {orders : Array Numerics.Binary64}
     (a : MultiDPAccountant orders) : PrivacyGuarantee :=
