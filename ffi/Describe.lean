@@ -30,7 +30,7 @@ run_cmd do
   let env ← getEnv
   let mut rows : Array String := #[]
   for (name, info) in env.constants.toList do
-    if name.toString.startsWith "OpenDP.Dynamic." then
+    if name.toString.startsWith "OpenDP." then
       for ax in ← Lean.collectAxioms name do
         unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
           throwError "{name}: unapproved axiom {ax}"
