@@ -1451,13 +1451,19 @@ theorem PrivacyGuarantee.withPureZCDP_sound (g : PrivacyGuarantee) (p q : Law A)
       simpa [PrivacyGuarantee.withPureZCDP,hf,hr,PrivacyGuarantee.Holds,r] using
         And.intro (addCert g.forward p q hg.1 hfz) (addCert g.reverse q p hg.2 hrz)
 
+/-- Ordinary products and stateful accounting derive the same certificates
+    before composition. The accountant only changes the Rényi storage strategy. -/
 def PrivacyGuarantee.product (g h : PrivacyGuarantee) : PrivacyGuarantee :=
+  let g := g.withPureZCDP
+  let h := h.withPureZCDP
   ⟨g.forward.product h.forward,g.reverse.product h.reverse⟩
 
 theorem PrivacyGuarantee.product_sound (p q : Law A) (r s : Law B)
     (g h : PrivacyGuarantee) (hg : g.Holds p q) (hh : h.Holds r s)
     (hp : p.IsProbability) (hq : q.IsProbability) (hr : r.IsProbability) (hs : s.IsProbability) :
     (g.product h).Holds (p.product r) (q.product s) :=
+  let hg := g.withPureZCDP_sound p q hg hp hq
+  let hh := h.withPureZCDP_sound r s hh hr hs
   ⟨DirectionalGuarantee.product_sound p q r s _ _ hg.1 hh.1 hp hq hr hs,
     DirectionalGuarantee.product_sound q p s r _ _ hg.2 hh.2 hq hp hs hr⟩
 
