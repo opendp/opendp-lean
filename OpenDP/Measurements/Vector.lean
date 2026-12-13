@@ -164,59 +164,70 @@ private theorem vectorGaussian_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den
       rw [he,hr]
       exact hp.2.2 alpha ha
 
+/-- The canonical release map depends only on the machine carrier. -/
+def vectorReleaseFinish (domain : VectorDomain (IntDomain Int)) : List Int → List Int :=
+  if domain.elementDomain.carrierBounds = {} then id
+  else List.map domain.elementDomain.carrierBounds.saturate
+
 def makeVectorLaplace (domain : VectorDomain (IntDomain Int)) (metric : L1Distance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int) where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := True.intro
-  eval := vectorNoise (laplaceAt num den hn hd)
-  map d := PrivacyGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
-  normalized x _ := vectorNoise_normalized _ (laplaceAt_normalized num den hn hd) x
-  private' x y d _ _ h := by
-    have bound (u v : List Int) (hlen : u.length = v.length)
-        (hdist : coordinateDistance 1 u v ≤ d) :
-        MaxDivergence.Holds (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
-          (vectorNoise (laplaceAt num den hn hd) u).law
-          (vectorNoise (laplaceAt num den hn hd) v).law := by
-      apply MaxDivergence.of_exp_bound
-      · positivity
-      · intro event
-        apply Law.mass_le_mul
-        intro z
-        apply (vectorLaplace_point num den hn hd u v hlen z).trans
-        apply mul_le_mul' _ le_rfl
-        apply ENNReal.ofReal_le_ofReal
-        apply Real.exp_le_exp.mpr
-        push_cast
-        exact div_le_div_of_nonneg_right
-          (mul_le_mul_of_nonneg_left (by exact_mod_cast hdist) (by positivity)) (by positivity)
-    exact PrivacyGuarantee.pureDP_sound _ _ _ (bound x y h.1 h.2)
-      (bound y x h.1.symm (by rw [coordinateDistance_comm 1 y x]; exact h.2))
+    Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int) :=
+  let m : Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int) := {
+    inputDomain := domain
+    inputMetric := metric
+    inputCompatible := True.intro
+    eval := vectorNoise (laplaceAt num den hn hd)
+    map d := PrivacyGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
+    normalized x _ := vectorNoise_normalized _ (laplaceAt_normalized num den hn hd) x
+    private' x y d _ _ h := by
+      have bound (u v : List Int) (hlen : u.length = v.length)
+          (hdist : coordinateDistance 1 u v ≤ d) :
+          MaxDivergence.Holds (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
+            (vectorNoise (laplaceAt num den hn hd) u).law
+            (vectorNoise (laplaceAt num den hn hd) v).law := by
+        apply MaxDivergence.of_exp_bound
+        · positivity
+        · intro event
+          apply Law.mass_le_mul
+          intro z
+          apply (vectorLaplace_point num den hn hd u v hlen z).trans
+          apply mul_le_mul' _ le_rfl
+          apply ENNReal.ofReal_le_ofReal
+          apply Real.exp_le_exp.mpr
+          push_cast
+          exact div_le_div_of_nonneg_right
+            (mul_le_mul_of_nonneg_left (by exact_mod_cast hdist) (by positivity)) (by positivity)
+      exact PrivacyGuarantee.pureDP_sound _ _ _ (bound x y h.1 h.2)
+        (bound y x h.1.symm (by rw [coordinateDistance_comm 1 y x]; exact h.2))
+  }
+  m.postprocess (vectorReleaseFinish domain)
 
 
 def makeVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : L2Distance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain Int)) L2Distance (List Int) where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := True.intro
-  eval := vectorNoise (gaussianAt num den hn hd)
-  map (d : Rat) := PrivacyGuarantee.zCDP (d*d*den*den/(2*(num : Rat)*num))
-  normalized x _ := vectorNoise_normalized _ (fun a =>
-    Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized num den hn hd)) x
-  private' x y (d : Rat) _ _ h := by
-    have bound (u v : List Int) (hlen : u.length = v.length)
-        (hdist : (coordinateDistance 2 u v : Rat) ≤ d*d) :
-        ZCDP.Holds (d*d*den*den/(2*(num : Rat)*num))
-          (vectorNoise (gaussianAt num den hn hd) u).law
-          (vectorNoise (gaussianAt num den hn hd) v).law := by
-      apply ZCDP.weaken _ _ _ _ (vectorGaussian_zCDP num den hn hd u v hlen)
-      exact div_le_div_of_nonneg_right
-        (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hdist (by positivity)) (by positivity))
-        (by positivity)
-    exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y h.2.1 h.2.2)
-      (bound y x h.2.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2.2))
+    Measurement (VectorDomain (IntDomain Int)) L2Distance (List Int) :=
+  let m : Measurement (VectorDomain (IntDomain Int)) L2Distance (List Int) := {
+    inputDomain := domain
+    inputMetric := metric
+    inputCompatible := True.intro
+    eval := vectorNoise (gaussianAt num den hn hd)
+    map (d : Rat) := PrivacyGuarantee.zCDP (d*d*den*den/(2*(num : Rat)*num))
+    normalized x _ := vectorNoise_normalized _ (fun a =>
+      Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized num den hn hd)) x
+    private' x y (d : Rat) _ _ h := by
+      have bound (u v : List Int) (hlen : u.length = v.length)
+          (hdist : (coordinateDistance 2 u v : Rat) ≤ d*d) :
+          ZCDP.Holds (d*d*den*den/(2*(num : Rat)*num))
+            (vectorNoise (gaussianAt num den hn hd) u).law
+            (vectorNoise (gaussianAt num den hn hd) v).law := by
+        apply ZCDP.weaken _ _ _ _ (vectorGaussian_zCDP num den hn hd u v hlen)
+        exact div_le_div_of_nonneg_right
+          (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hdist (by positivity)) (by positivity))
+          (by positivity)
+      exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y h.2.1 h.2.2)
+        (bound y x h.2.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2.2))
+  }
+  m.postprocess (vectorReleaseFinish domain)
 
 
 def makeVectorLaplaceFloat (domain : VectorDomain (IntDomain Int)) (metric : L1Distance)

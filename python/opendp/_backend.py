@@ -57,6 +57,7 @@ class _Code(IntEnum):
     ACCOUNTANT = 7
     PAIR = 8
     RADIUS = 9
+    FLOAT = 10
 
 
 class Metric(IntEnum):
@@ -70,14 +71,44 @@ class Metric(IntEnum):
 
 
 class Domain:
-    """A descriptor; only supported spaces can construct native computations."""
+    """A descriptor; membership uses the native registered domain semantics."""
+
+    def member(self, value):
+        if isinstance(self, FloatDomain):
+            # The packed float space supports the same element-domain predicate.
+            return VectorDomain(self, 1).member([value])
+        if isinstance(self, VectorDomain):
+            metric = Metric.LENGTH if isinstance(self.element_domain, FloatDomain) else Metric.SYMMETRIC
+        elif isinstance(self, BoolDomain):
+            metric = Metric.DISCRETE
+        elif isinstance(self, IntDomain):
+            metric = Metric.ABSOLUTE
+        else:
+            raise TypeError("unsupported domain")
+        space = make_space(self, metric)
+        try:
+            encoded = _encode(space._carrier, value)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return bool(_status("space_member", space._h, encoded._h))
 
 
 @dataclass(frozen=True)
-class AtomDomain(Domain):
+class IntDomain(Domain):
     T: type | str
     bounds: tuple | None = None
+
+
+@dataclass(frozen=True)
+class FloatDomain(Domain):
+    T: type = float
+    bounds: tuple | None = None
     nan: bool = False
+
+
+@dataclass(frozen=True)
+class BoolDomain(Domain):
+    pass
 
 
 @dataclass(frozen=True)
@@ -86,12 +117,33 @@ class VectorDomain(Domain):
     size: int | None = None
 
 
-def atom_domain(T=int, *, bounds=None, nan=False):
+def int_domain(T=int, *, bounds=None):
     if T is int:
         T = "i32"
-    if T not in (Nat, bool, float) and T not in _SIGNED_WIDTH:
-        raise TypeError("unsupported atom carrier")
-    return AtomDomain(T, None if bounds is None else tuple(bounds), nan)
+    if T is not Nat and T not in _SIGNED_WIDTH:
+        raise TypeError("unsupported integer carrier")
+    return IntDomain(T, None if bounds is None else tuple(bounds))
+
+
+def float_domain(T=float, *, bounds=None, nan=False):
+    if T is not float:
+        raise TypeError("only binary64 floats are currently supported")
+    if type(nan) is not bool:
+        raise TypeError("nan must be Boolean")
+    return FloatDomain(T, None if bounds is None else tuple(bounds), nan)
+
+
+def bool_domain():
+    return BoolDomain()
+
+
+def atom_domain(T=int, *, bounds=None, nan=False):
+    """Deprecated compatibility constructor; returns a canonical domain."""
+    if T is float:
+        return float_domain(T, bounds=bounds, nan=nan)
+    if nan or (T is bool and bounds is not None):
+        raise TypeError("unsupported atom parameters")
+    return bool_domain() if T is bool else int_domain(T, bounds=bounds)
 
 
 def vector_domain(element_domain, *, size=None):
@@ -252,8 +304,9 @@ def _decode(value):
         except OpenDPError as exc:
             raise OverflowError("integer release outside supported 64-bit interchange range") from exc
         return word if code == _Code.NAT else _signed(word)
-    if code == _Code.RADIUS:
-        return struct.unpack("=d", struct.pack("=Q", _status("value_as_radius", h)))[0]
+    if code in (_Code.RADIUS, _Code.FLOAT):
+        getter = "value_as_radius" if code == _Code.RADIUS else "value_as_float_bits"
+        return struct.unpack("=d", struct.pack("=Q", _status(getter, h)))[0]
     if code == _Code.BOOL:
         return bool(_status("value_as_bool", h))
     if code == _Code.F64_ARRAY:
@@ -300,17 +353,20 @@ class Space(_Owned):
     @property
     def domain(self):
         code = self._carrier
-        if code in (_Code.INT, _Code.INT_LIST):
-            width = _status("space_integer_width", self._h)
-            T = f"i{width}"
-            if T not in _SIGNED_WIDTH:
-                raise OpenDPError("unsupported signed carrier width")
-        else:
-            T = {_Code.NAT: Nat, _Code.BOOL: bool, _Code.NAT_LIST: Nat, _Code.F64_ARRAY: float}[code]
         lo = _optional_value("space_lower", self._h)
         hi = _optional_value("space_upper", self._h)
-        element = AtomDomain(T, None if lo is None and hi is None else (lo, hi),
-                             bool(_status("space_nan", self._h)))
+        bounds = None if lo is None and hi is None else (lo, hi)
+        if code in (_Code.INT, _Code.INT_LIST):
+            width = _status("space_integer_width", self._h)
+            element = int_domain(f"i{width}", bounds=bounds)
+        elif code in (_Code.NAT, _Code.NAT_LIST):
+            element = int_domain(Nat, bounds=bounds)
+        elif code == _Code.F64_ARRAY:
+            element = float_domain(bounds=bounds, nan=bool(_status("space_nan", self._h)))
+        elif code == _Code.BOOL:
+            element = bool_domain()
+        else:
+            raise OpenDPError("unsupported domain carrier")
         if code in (_Code.NAT_LIST, _Code.INT_LIST, _Code.F64_ARRAY):
             return VectorDomain(element, _optional_value("space_size", self._h))
         return element
@@ -326,21 +382,20 @@ def make_space(domain, metric):
         raise TypeError("expected metric descriptor")
     vector = isinstance(domain, VectorDomain)
     atom = domain.element_domain if vector else domain
-    if not isinstance(atom, AtomDomain):
-        raise TypeError("expected atom or vector domain")
+    if not vector and isinstance(atom, BoolDomain) and metric == Metric.DISCRETE:
+        return Space(_call("space_bool"))
+    if not isinstance(atom, (IntDomain, FloatDomain)):
+        raise OpenDPError("unsupported domain/metric pair")
     lo, hi = atom.bounds if atom.bounds is not None else (None, None)
     size = domain.size if vector else None
     flags = int(lo is not None) + 2 * int(hi is not None) + 4 * int(size is not None)
-    if vector and atom.T is float and metric == Metric.LENGTH:
-        if flags or not atom.nan:
-            raise OpenDPError("only unrestricted packed float arrays are supported")
-        return Space(_call("space_f64_array"))
-    if not vector and atom.T is bool and metric == Metric.DISCRETE:
-        if flags or atom.nan:
-            raise OpenDPError("only unrestricted Boolean domains are supported")
-        return Space(_call("space_bool"))
-    if (atom.T is not Nat and atom.T not in _SIGNED_WIDTH) or atom.nan:
-        raise OpenDPError("unsupported domain/metric pair")
+    if isinstance(atom, FloatDomain):
+        if not vector or metric != Metric.LENGTH or atom.T is not float:
+            raise OpenDPError("only packed binary64 vectors with length distance are supported")
+        a, b = (_bits(0. if x is None else x) for x in (lo, hi))
+        return Space(_call("space_f64_array", flags, atom.nan, a, b, _word(0 if size is None else size)))
+    if atom.T is not Nat and atom.T not in _SIGNED_WIDTH:
+        raise OpenDPError("unsupported integer carrier")
     signed = atom.T is not Nat
     width = _signed_width(atom.T) if signed else 0
     a, b = (_word(0 if x is None else x, signed) for x in (lo, hi))
@@ -417,12 +472,9 @@ class Transformation(_Computation):
 
     def check(self, d_in, d_out, *, debug=False):
         try:
-            actual = self.map(d_in)
-            # Validate the budget's interchange type, including unsigned range.
-            bound = _decode(_encode(self._output_space._distance, d_out))
-            if isinstance(actual, tuple):
-                return all(a <= b for a, b in zip(actual, bound))
-            return actual <= bound
+            actual = _encode(self._input_space._distance, d_in)
+            bound = _encode(self._output_space._distance, d_out)
+            return bool(_status("dyn_check", self._h, actual._h, bound._h))
         except (OpenDPException, OverflowError, TypeError, ValueError):
             if debug:
                 raise

@@ -69,6 +69,15 @@ assert lib.odp_space_equal(space, bounded_space, c.byref(out)) == 0 and out.valu
 assert lib.odp_space_equal(space, wrong_metric, c.byref(out)) == 0 and out.value == 0
 assert not lib.odp_space_nat(1, 3, 3, 2)
 id_bounded = lib.odp_space_identity(space)
+a, b, c1 = pack_nat(6), pack_nat(7), pack_nat(5)
+d_in = pair(a, a)
+yes = pair(a, b)
+no = pair(b, c1)
+assert lib.odp_dyn_check(id_bounded, d_in, yes, c.byref(out)) == 0 and out.value == 1
+assert lib.odp_dyn_check(id_bounded, d_in, no, c.byref(out)) == 0 and out.value == 0
+assert lib.odp_dyn_check(id_bounded, d_in, a, c.byref(out)) != 0
+for h in (a, b, c1, d_in, yes, no):
+    free_v(h)
 for p in (space, bounded_space, wrong_metric):
     lib.odp_space_free(p)
 bad = pack_nat(3)
@@ -165,8 +174,17 @@ assert not measure_invoke(private, v)
 free_v(v)
 free_m(private)
 
+# Packed float descriptors use the same verified predicate for membership.
+s = lib.odp_space_f64_array(7, 0, bits(-1.0), bits(1.0), 2)
+assert s and unpack(lib.odp_space_lower(s), lib.odp_value_as_float_bits) == bits(-1.0)
+for xs, ok in (([-1., 1.], True), ([0., math.nan], False), ([0.], False), ([0., 2.], False)):
+    v = pack_array((c.c_double * len(xs))(*xs), len(xs))
+    assert lib.odp_space_member(s, v, c.byref(out)) == 0 and bool(out.value) == ok
+    free_v(v)
+lib.odp_space_free(s)
+
 # Packed float-array ownership and copy semantics.
-s = lib.odp_space_f64_array()
+s = lib.odp_space_f64_array(0, 1, 0, 0, 0)
 identity = lib.odp_space_identity(s)
 lib.odp_space_free(s)
 data = (c.c_double * 4)(0.5, -2.0, 3.0, 8.0)

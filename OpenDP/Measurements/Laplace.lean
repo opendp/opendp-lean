@@ -792,39 +792,43 @@ theorem discreteLaplaceProfile_sound (num den : Nat) (hn : 0 < num) (hd : 0 < de
     outward rounding of the exact sensitivity/scale quotient. -/
 def makeDiscreteLaplace (domain : IntDomain Int) (metric : AbsoluteDistance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (IntDomain Int) AbsoluteDistance Int where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := True.intro
-  eval := laplaceAt num den hn hd
-  map d := PrivacyGuarantee.symmetric
-    { DirectionalGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num)) with
-      profile := some (discreteLaplaceProfile num den d) }
-  normalized x _ := laplaceAt_normalized num den hn hd x
-  private' x y d _ _ h := by
-    have pure (u v : Int) (hu : u ≤ v+(d : Int)) (hv : v ≤ u+(d : Int)) :
-        (DirectionalGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))).Holds
-          (laplaceAt num den hn hd u).law (laplaceAt num den hn hd v).law := by
-      apply DirectionalGuarantee.pureDP_sound
-      apply MaxDivergence.of_exp_bound
-      · positivity
-      · intro event
-        have hb := laplaceAt_bound num den hn hd u v d hu hv event
-        push_cast
-        exact hb
-    constructor
-    · have hp := pure x y h.1 h.2
-      refine ⟨hp.1,?_,hp.2.2⟩
-      intro b hb
-      have he : b = discreteLaplaceProfile num den d := (Option.some.inj hb).symm
-      subst b
-      exact discreteLaplaceProfile_sound num den hn hd d x y h.1 h.2
-    · have hp := pure y x h.2 h.1
-      refine ⟨hp.1,?_,hp.2.2⟩
-      intro b hb
-      have he : b = discreteLaplaceProfile num den d := (Option.some.inj hb).symm
-      subst b
-      exact discreteLaplaceProfile_sound num den hn hd d y x h.2 h.1
+    Measurement (IntDomain Int) AbsoluteDistance Int :=
+  let m : Measurement (IntDomain Int) AbsoluteDistance Int := {
+    inputDomain := domain
+    inputMetric := metric
+    inputCompatible := True.intro
+    eval := laplaceAt num den hn hd
+    map d := PrivacyGuarantee.symmetric
+      { DirectionalGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num)) with
+        profile := some (discreteLaplaceProfile num den d) }
+    normalized x _ := laplaceAt_normalized num den hn hd x
+    private' x y d _ _ h := by
+      have pure (u v : Int) (hu : u ≤ v+(d : Int)) (hv : v ≤ u+(d : Int)) :
+          (DirectionalGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))).Holds
+            (laplaceAt num den hn hd u).law (laplaceAt num den hn hd v).law := by
+        apply DirectionalGuarantee.pureDP_sound
+        apply MaxDivergence.of_exp_bound
+        · positivity
+        · intro event
+          have hb := laplaceAt_bound num den hn hd u v d hu hv event
+          push_cast
+          exact hb
+      constructor
+      · have hp := pure x y h.1 h.2
+        refine ⟨hp.1,?_,hp.2.2⟩
+        intro b hb
+        have he : b = discreteLaplaceProfile num den d := (Option.some.inj hb).symm
+        subst b
+        exact discreteLaplaceProfile_sound num den hn hd d x y h.1 h.2
+      · have hp := pure y x h.2 h.1
+        refine ⟨hp.1,?_,hp.2.2⟩
+        intro b hb
+        have he : b = discreteLaplaceProfile num den d := (Option.some.inj hb).symm
+        subst b
+        exact discreteLaplaceProfile_sound num den hn hd d y x h.2 h.1
+  }
+  if domain.carrierBounds = {} then m
+  else m.postprocess (domain.carrierBounds.saturate)
 
 /-- A finite positive binary64 scale is an exact positive rational.
     The denominator invariant is supplied by Rat, not a second runtime check.

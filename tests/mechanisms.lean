@@ -487,10 +487,15 @@ run_cmd do
       some ([4,5],[42]) do
     throw (IO.userError "vector sampler order or cursor")
 
--- Saturation is a proved postprocessing operation and does not alter the privacy map.
-def saturatedLaplace :=
-  (makeDiscreteLaplace {} .unit 1 1 (by decide) (by decide)).postprocess
-    (signedCarrierBounds 8).saturate
-
-example (d : Nat) : saturatedLaplace.map d =
-    (makeDiscreteLaplace {} .unit 1 1 (by decide) (by decide)).map d := rfl
+-- A deterministic entropy replay crosses the carrier endpoint. Analyst
+-- bounds restrict inputs, not the release.
+#eval show IO Unit from do
+  let domain : IntDomain Int :=
+    { bounds := {lower := some (-128), upper := some (-128)}
+      carrierBounds := signedCarrierBounds 8 }
+  let m := makeDiscreteLaplace domain .unit 1 1 (by decide) (by decide)
+  unless (m.eval (-128 : Int)).logical [1,1,1,0,1,1,0,2,42] == some (-128, [42]) do
+    throw (IO.userError "integer release saturation")
+  let raw := makeDiscreteLaplace {bounds := domain.bounds} .unit 1 1 (by decide) (by decide)
+  unless (raw.eval (-128 : Int)).logical [1,1,1,0,1,1,0,2,42] == some (-129, [42]) do
+    throw (IO.userError "analyst bounds incorrectly saturated release")
