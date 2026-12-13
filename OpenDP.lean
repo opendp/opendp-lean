@@ -88,10 +88,9 @@ def acceptsInt [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
     (d : IntDomain A) (x : A) : Bool :=
   @decide (Domain.member d x) (IntDomain.memberDecidable d x)
 
-def acceptsIntList [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
-    (d : VectorDomain (IntDomain A)) (xs : List A) : Bool :=
-  (match d.size with | none => true | some n => xs.length == n) &&
-    xs.all (acceptsInt d.elementDomain)
+def intListMemberDecidable [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
+    (d : VectorDomain (IntDomain A)) (xs : List A) : Decidable (Domain.member d xs) :=
+  d.memberDecidable (IntDomain.memberDecidable d.elementDomain) xs
 
 structure DomainInfo where
   lower : Option Value := none
@@ -135,7 +134,8 @@ structure SpaceSpec where
   distance : Code
   carrier_eq : @Domain.Carrier D domainInst = code.denote
   distance_eq : @Metric.Distance M metricInst = distance.denote
-  accepts : D → @Domain.Carrier D domainInst → Bool
+  memberDecidable : (d : D) → (x : @Domain.Carrier D domainInst) →
+    Decidable (@Domain.member D domainInst d x)
   metricTag : UInt64
   info : D → DomainInfo
 
@@ -143,31 +143,31 @@ abbrev registerSpace (D M : Type) [di : Domain D] [mi : Metric M]
     [si : MetricSpace D M] [de : DecidableEq D] [me : DecidableEq M]
     (code distance : Code)
     (hc : Domain.Carrier D = code.denote) (hd : Metric.Distance M = distance.denote)
-    (accepts : D → Domain.Carrier D → Bool)
+    (memberDecidable : (d : D) → (x : Domain.Carrier D) → Decidable (Domain.member d x))
     (metricTag : UInt64) (info : D → DomainInfo) : SpaceSpec :=
-  ⟨D,M,di,mi,si,de,me,code,distance,hc,hd,accepts,metricTag,info⟩
+  ⟨D,M,di,mi,si,de,me,code,distance,hc,hd,memberDecidable,metricTag,info⟩
 
 /-- One registration per supported pair. The packed float array currently
     uses only its default descriptor at the foreign boundary. -/
 abbrev Kind.spec : Kind → SpaceSpec
   | .natDirectional => registerSpace (IntDomain Nat) DirectionalDistance .nat (.pair .nat .nat)
-      rfl rfl acceptsInt 1 (integerInfo .nat)
+      rfl rfl IntDomain.memberDecidable 1 (integerInfo .nat)
   | .natAbsolute => registerSpace (IntDomain Nat) AbsoluteDistance .nat .nat
-      rfl rfl acceptsInt 0 (integerInfo .nat)
+      rfl rfl IntDomain.memberDecidable 0 (integerInfo .nat)
   | .intAbsolute => registerSpace (IntDomain Int) AbsoluteDistance .int .nat
-      rfl rfl acceptsInt 0 signedInfo
+      rfl rfl IntDomain.memberDecidable 0 signedInfo
   | .f64ArrayLength => registerSpace FloatArrayDomain LengthDistance .f64Array .nat
-      rfl rfl (fun _ _ => true) 2 (fun d => {size := d.size, nan := d.elementDomain.nan})
+      rfl rfl FloatArrayDomain.memberDecidable 2 (fun d => {size := d.size, nan := d.elementDomain.nan})
   | .natListSymmetric => registerSpace (VectorDomain (IntDomain Nat)) SymmetricDistance .natList .nat
-      rfl rfl acceptsIntList 7 (integerVectorInfo .nat)
+      rfl rfl intListMemberDecidable 7 (integerVectorInfo .nat)
   | .intListSymmetric => registerSpace (VectorDomain (IntDomain Int)) SymmetricDistance .intList .nat
-      rfl rfl acceptsIntList 7 signedVectorInfo
+      rfl rfl intListMemberDecidable 7 signedVectorInfo
   | .intListL1 => registerSpace (VectorDomain (IntDomain Int)) L1Distance .intList .nat
-      rfl rfl acceptsIntList 4 signedVectorInfo
+      rfl rfl intListMemberDecidable 4 signedVectorInfo
   | .intListSquaredL2 => registerSpace (VectorDomain (IntDomain Int)) SquaredL2Distance .intList .nat
-      rfl rfl acceptsIntList 5 signedVectorInfo
+      rfl rfl intListMemberDecidable 5 signedVectorInfo
   | .boolDiscrete => registerSpace BoolDomain DiscreteDistance .bool .bool
-      rfl rfl (fun _ _ => true) 6 (fun _ => {})
+      rfl rfl (fun _ _ => isTrue True.intro) 6 (fun _ => {})
 
 abbrev Kind.D (k : Kind) : Type := k.spec.D
 abbrev Kind.M (k : Kind) : Type := k.spec.M
@@ -193,7 +193,7 @@ abbrev Kind.Meas (i : Kind) (a : Type) :=
   @Measurement i.D i.M a i.domainInst i.metricInst i.spaceInst
 
 def Kind.accepts (k : Kind) (d : k.D) (x : @Domain.Carrier k.D k.domainInst) : Bool :=
-  k.spec.accepts d x
+  @decide (@Domain.member k.D k.domainInst d x) (k.spec.memberDecidable d x)
 
 /-- The type indices carry the selected instances, including when a
     concrete Kind is only known at runtime. Keep this dispatch local. -/
@@ -210,6 +210,11 @@ structure PackedSpace where
   compatible : MetricSpace.compatible domain metric
 
 def PackedSpace.info (s : PackedSpace) : DomainInfo := s.kind.spec.info s.domain
+
+@[export odp_lean_space_member]
+def ffiSpaceMember (s : PackedSpace) (v : Value) : Option UInt64 := do
+  let raw ← v.as s.kind.code
+  return if s.kind.accepts s.domain (cast s.kind.carrier_eq.symm raw) then 1 else 0
 
 @[export odp_lean_space_carrier_tag]
 def ffiSpaceCarrierTag (s : PackedSpace) : Option UInt64 := some s.kind.code.tag

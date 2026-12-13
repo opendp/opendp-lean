@@ -88,14 +88,15 @@ free_t(id_bounded)
 
 rows = lib.odp_space_nat_vector(7, 1, 4, 2)
 row_id = lib.odp_space_identity(rows)
-lib.odp_space_free(rows)
 for xs, ok in (([1, 4], True), ([1, 5], False), ([1], False)):
     v = lib.odp_value_nat64_array((u64 * len(xs))(*xs), len(xs))
+    assert lib.odp_space_member(rows, v, c.byref(out)) == 0 and bool(out.value) == ok
     w = invoke(row_id, v)
     assert bool(w) == ok
     if w:
         free_v(w)
     free_v(v)
+lib.odp_space_free(rows)
 free_t(row_id)
 
 # Metadata comes from the native descriptor, not foreign cached parameters.
