@@ -2262,15 +2262,15 @@ private theorem tradeoffLine_sound (p q : Law A) (hp : p.IsProbability)
 
 /-- One profile sample supplies a supporting line. All arithmetic is
     rational except for certified upper bounds on the two exponentials. -/
-def tradeoffLine (alpha : Rat) (forward : Bool) (e l : Numerics.Binary64) : Rat :=
+def tradeoffLine (forward : Bool) (e l : Numerics.Binary64) : Rat → Rat :=
   match Model.toRat? e,profileCoreUpper 1 l with
   | some eps,some ld =>
     if 0 ≤ eps ∧ eps ≤ 64 ∧ ld ≤ 0 then
       let c := Numerics.shiftedExpUpper eps
       let d := Numerics.shiftedExpUpper ld
-      if forward then (1-alpha-d)/c else 1-c*alpha-d
-    else 0
-  | _,_ => 0
+      fun alpha => if forward then (1-alpha-d)/c else 1-c*alpha-d
+    else fun _ => 0
+  | _,_ => fun _ => 0
 
 theorem tradeoffLine_bound (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
     (a eps : Rat) (forward : Bool) (e l : Numerics.Binary64)
@@ -2278,7 +2278,7 @@ theorem tradeoffLine_bound (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbab
     (h : LogDeltaHolds eps l (if forward then p else q) (if forward then q else p))
     (test : A → ℝ≥0∞) (ht : ∀ x, test x ≤ 1)
     (ha : (p.testMass test).toReal ≤ (a : ℝ)) :
-    ((tradeoffLine a forward e l : Rat) : ℝ) ≤ (q.testMass (fun x => 1-test x)).toReal := by
+    ((tradeoffLine forward e l a : Rat) : ℝ) ≤ (q.testMass (fun x => 1-test x)).toReal := by
   cases hl : profileCoreUpper 1 l with
   | none => simp [tradeoffLine,he,hl,ENNReal.toReal_nonneg]
   | some ld =>
@@ -2306,10 +2306,12 @@ def tradeoffGrid (g : PrivacyGuarantee) : Array Numerics.Binary64 :=
       if 0 ≤ e ∧ e ≤ 64 then some b.epsilon else none).toArray
 
 def tradeoffLower (xs : Array Numerics.Binary64)
-    (u v : Vector Numerics.Binary64 xs.size) (alpha : Rat) : Rat :=
-  ((List.finRange xs.size).map fun i =>
-    max (tradeoffLine alpha true xs[i.val] u[i.val])
-      (tradeoffLine alpha false xs[i.val] v[i.val])).foldr max 0
+    (u v : Vector Numerics.Binary64 xs.size) : Rat → Rat :=
+  let lines := (List.finRange xs.size).map fun i =>
+    let f := tradeoffLine true xs[i.val] u[i.val]
+    let r := tradeoffLine false xs[i.val] v[i.val]
+    fun alpha => max (f alpha) (r alpha)
+  fun alpha => (lines.map (· alpha)).foldr max 0
 
 private theorem foldMax_le (xs : List Rat) (r : ℝ) (hr : 0 ≤ r)
     (h : ∀ x ∈ xs, (x : ℝ) ≤ r) : ((xs.foldr max 0 : Rat) : ℝ) ≤ r := by
@@ -2326,8 +2328,9 @@ def PrivacyGuarantee.profileTradeoffBatch (g : PrivacyGuarantee) : Curve := fun 
   if alphas.all (fun x => match Model.toRat? x with
       | some a => decide (0 ≤ a ∧ a ≤ 1)
       | none => false) then
+    let lower := tradeoffLower xs u v
     return Vector.ofFn fun i => Model.ofRat FloatFormat.binary64
-      (tradeoffLower xs u v ((Model.toRat? alphas[i.val]).getD 0)) (mode := .down)
+      (lower ((Model.toRat? alphas[i.val]).getD 0)) (mode := .down)
   else none
 
 set_option maxHeartbeats 1000000 in
@@ -2364,11 +2367,12 @@ theorem PrivacyGuarantee.profileTradeoffBatch_sound (g : PrivacyGuarantee) (p q 
         intro test ht hat
         apply (Model.toEReal_ofRat_down_le _ _ (by decide)).trans
         apply EReal.coe_le_coe_iff.mpr
+        simp only [tradeoffLower,List.map_map,Function.comp_def]
         apply foldMax_le _ _ ENNReal.toReal_nonneg
         intro x hx
         obtain ⟨j,_,rfl⟩ := List.mem_map.mp hx
         have bound (forward : Bool) :
-            ((tradeoffLine alpha forward xs[j.val] (if forward then u[j.val] else v[j.val]) : Rat) : ℝ) ≤
+            ((tradeoffLine forward xs[j.val] (if forward then u[j.val] else v[j.val]) alpha : Rat) : ℝ) ≤
               (q.testMass (fun x => 1-test x)).toReal := by
           cases he : Model.toRat? xs[j.val] with
           | none => simp [tradeoffLine,he,ENNReal.toReal_nonneg]
@@ -2379,12 +2383,9 @@ theorem PrivacyGuarantee.profileTradeoffBatch_sound (g : PrivacyGuarantee) (p q 
                   (g.reverse.logDeltaBatch_sound q p hg.2 hq hp xs v hv j eps he he0) test ht hat
               · exact tradeoffLine_bound p q hp hq alpha eps true _ _ he
                   (g.forward.logDeltaBatch_sound p q hg.1 hp hq xs u hu j eps he he0) test ht hat
-            · have hz (v : Numerics.Binary64) : tradeoffLine alpha forward xs[j.val] v = 0 := by
-                unfold tradeoffLine
-                rw [he]
-                cases profileCoreUpper 1 v with
-                | none => rfl
-                | some ld => exact ite_eq_right (fun h => he0 h.1)
+            · have hz (v : Numerics.Binary64) : tradeoffLine forward xs[j.val] v alpha = 0 := by
+                cases hl : profileCoreUpper 1 v <;>
+                  simp [tradeoffLine,he,hl,he0]
               rw [hz]
               simp
         rw [Rat.cast_max]
