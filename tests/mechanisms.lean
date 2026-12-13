@@ -465,3 +465,12 @@ run_cmd do
   unless (vectorNoise (fun x : Int => Sampler.pure (x+1)) [3,4]).logical [42] ==
       some ([4,5],[42]) do
     throw (IO.userError "vector sampler order or cursor")
+
+-- The raw mechanism is unchanged; saturation is a proved postprocessing
+-- operation on its unbounded release. The privacy map remains identical.
+def saturatedLaplace :=
+  (makeDiscreteLaplace {} .unit 1 1 (by decide) (by decide)).postprocess
+    (signedCarrierBounds 8).saturate
+
+example (d : Nat) : saturatedLaplace.map d =
+    (makeDiscreteLaplace {} .unit 1 1 (by decide) (by decide)).map d := rfl

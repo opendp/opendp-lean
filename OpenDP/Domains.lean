@@ -19,21 +19,62 @@ def Bounds.member [LE A] (b : Bounds A) (x : A) : Prop :=
   (match b.lower with | none => True | some lo => lo ≤ x) ∧
   (match b.upper with | none => True | some hi => x ≤ hi)
 
+/-- The optional carrier range is distinct from restrictions imposed by
+    the analyst. Internal mathematical integers need no carrier range. -/
 structure IntDomain (A : Type) where
   bounds : Bounds A := {}
+  carrierBounds : Bounds A := {}
   deriving DecidableEq
 
 @[reducible]
 instance [LE A] : Domain (IntDomain A) where
   Carrier := A
-  member d x := d.bounds.member x
+  member d x := d.bounds.member x ∧ d.carrierBounds.member x
 
 def IntDomain.memberDecidable [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
     (d : IntDomain A) (x : A) :
     Decidable (Domain.member d x) := by
-  change Decidable (d.bounds.member x)
-  unfold Bounds.member
-  cases d.bounds.lower <;> cases d.bounds.upper <;> infer_instance
+  change Decidable (d.bounds.member x ∧ d.carrierBounds.member x)
+  have decidableBounds (b : Bounds A) : Decidable (b.member x) := by
+    unfold Bounds.member
+    cases b.lower <;> cases b.upper <;> infer_instance
+  letI := decidableBounds d.bounds
+  letI := decidableBounds d.carrierBounds
+  infer_instance
+
+/-- Saturation to an integer carrier, not to the analyst's data bounds. -/
+def Bounds.saturate (b : Bounds Int) (x : Int) : Int :=
+  let y := match b.lower with | none => x | some lo => max lo x
+  match b.upper with | none => y | some hi => min hi y
+
+def Bounds.consistent [LE A] (b : Bounds A) : Prop :=
+  match b.lower, b.upper with
+  | some lo, some hi => lo ≤ hi
+  | _, _ => True
+
+theorem Bounds.saturate_member (b : Bounds Int) (h : b.consistent) (x : Int) :
+    b.member (b.saturate x) := by
+  cases b with
+  | mk lo hi =>
+    cases lo <;> cases hi <;> simp [Bounds.saturate,Bounds.member,Bounds.consistent] at * <;> omega
+
+theorem Bounds.saturate_le_add (b : Bounds Int) (x y : Int) (d : Nat)
+    (h : x ≤ y + (d : Int)) :
+    b.saturate x ≤ b.saturate y + (d : Int) := by
+  cases b with
+  | mk lo hi =>
+    cases lo <;> cases hi <;> simp [Bounds.saturate] <;> omega
+
+/-- The same exact interval describes every supported signed machine width. -/
+def signedCarrierBounds (width : Nat) : Bounds Int :=
+  let half : Int := (2 : Int) ^ (width - 1)
+  { lower := some (-half), upper := some (half-1) }
+
+theorem signedCarrierBounds_consistent (width : Nat) :
+    (signedCarrierBounds width).consistent := by
+  have h : 0 < (2 : Int) ^ (width - 1) := by positivity
+  simp only [signedCarrierBounds, Bounds.consistent]
+  omega
 
 structure FloatDomain (A : Type) where
   bounds : Bounds A := {}

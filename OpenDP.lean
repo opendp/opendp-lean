@@ -558,28 +558,28 @@ def ffiSpaceNat (directional flags : UInt8) (lo hi : UInt64) : Option PackedSpac
   if flags.toNat ≥ 4 then none else
   let b ← publicBounds flags.toNat lo.toNat hi.toNat
   match directional with
-  | 0 => some ⟨.natAbsolute,⟨b⟩,.unit,True.intro⟩
-  | 1 => some ⟨.natDirectional,⟨b⟩,.unit,True.intro⟩
+  | 0 => some ⟨.natAbsolute,{bounds := b},.unit,True.intro⟩
+  | 1 => some ⟨.natDirectional,{bounds := b},.unit,True.intro⟩
   | _ => none
 
 @[export odp_lean_space_int]
 def ffiSpaceInt (flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 4 then none else
   let b ← publicBounds flags.toNat (intOfBits lo) (intOfBits hi)
-  some ⟨.intAbsolute,⟨b⟩,.unit,True.intro⟩
+  some ⟨.intAbsolute,{bounds := b},.unit,True.intro⟩
 
 @[export odp_lean_space_nat_vector]
 def ffiSpaceNatVector (flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 8 then none else
   let b ← publicBounds flags.toNat lo.toNat hi.toNat
-  some ⟨.natListSymmetric,⟨⟨b⟩,if flags.toNat ≥ 4 then some size.toNat else none⟩,.unit,True.intro⟩
+  some ⟨.natListSymmetric,⟨{bounds := b},if flags.toNat ≥ 4 then some size.toNat else none⟩,.unit,True.intro⟩
 
 @[export odp_lean_space_int_vector]
 def ffiSpaceIntVector (metric flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 8 then none else
   let b ← publicBounds flags.toNat (intOfBits lo) (intOfBits hi)
   let d : VectorDomain (IntDomain Int) :=
-    ⟨⟨b⟩,if flags.toNat ≥ 4 then some size.toNat else none⟩
+    ⟨{bounds := b},if flags.toNat ≥ 4 then some size.toNat else none⟩
   match metric with
   | 0 => some ⟨.intListL1,d,.unit,True.intro⟩
   | 1 => some ⟨.intListSquaredL2,d,.unit,True.intro⟩
