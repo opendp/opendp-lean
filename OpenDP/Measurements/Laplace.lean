@@ -24,6 +24,154 @@ theorem laplaceAt_normalized (num den : Nat) (hn : 0 < num) (hd : 0 < den) (x : 
     (laplaceAt num den hn hd x).Normalized :=
   Sampler.map_normalized _ _ (Sampler.discreteLaplace_normalized _ _ _ _)
 
+/-- The executable location shift is a bijection of the integer carrier. -/
+theorem laplaceAt_law (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x z : Int) :
+    (laplaceAt num den hn hd x).law z =
+      (Sampler.discreteLaplace num den hn hd).law (z-x) := by
+  let e : Int ≃ Int :=
+    { toFun := fun u => x+u
+      invFun := fun u => u-x
+      left_inv := fun u => by dsimp; omega
+      right_inv := fun u => by dsimp; omega }
+  exact Sampler.map_equiv_law e _ z
+
+/-- Split the release law at an integer threshold. The positive side
+    starts at the threshold and the negative side ends one below it. -/
+theorem laplaceAt_upper_tail (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x : Int) (k : Nat) :
+    Law.mass (laplaceAt num den hn hd x).law (fun z => decide (x+(k : Int) ≤ z)) =
+      (ENNReal.ofReal (Real.exp (-(den : ℝ)/num)))^k /
+        (1+ENNReal.ofReal (Real.exp (-(den : ℝ)/num))) := by
+  classical
+  let e : Nat ⊕ Nat ≃ Int :=
+    Sampler.intSignEquiv.trans
+      { toFun := fun u => x+(k : Int)+u
+        invFun := fun u => u-(x+(k : Int))
+        left_inv := fun u => by dsimp; omega
+        right_inv := fun u => by dsimp; omega }
+  unfold Law.mass
+  rw [← e.tsum_eq, Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable]
+  have hpos (n : Nat) : e (.inl n) = x+((n+k : Nat) : Int) := by
+    change x+(k : Int)+(n : Int) = _
+    push_cast
+    omega
+  have hneg (n : Nat) : e (.inr n) = x+(k : Int)-((n+1 : Nat) : Int) := by
+    change x+(k : Int)+Int.negSucc n = _
+    omega
+  simp only [hpos,hneg]
+  have h1 (n : Nat) : x+(k : Int) ≤ x+((n+k : Nat) : Int) := by omega
+  have h2 (n : Nat) : ¬ x+(k : Int) ≤ x+(k : Int)-((n+1 : Nat) : Int) := by omega
+  simp only [h1,h2,decide_true,decide_false,ite_true,Bool.false_eq_true,ite_false,tsum_zero,add_zero,laplaceAt_law]
+  have hs (n : Nat) : x+((n+k : Nat) : Int)-x = ((n+k : Nat) : Int) := by omega
+  simp only [hs]
+  exact Sampler.discreteLaplace_tail num den hn hd k
+
+theorem laplaceAt_lower_tail (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x : Int) (k : Nat) :
+    Law.mass (laplaceAt num den hn hd x).law (fun z => decide (z ≤ x-(k : Int))) =
+      (ENNReal.ofReal (Real.exp (-(den : ℝ)/num)))^k /
+        (1+ENNReal.ofReal (Real.exp (-(den : ℝ)/num))) := by
+  classical
+  let e : Int ≃ Int :=
+    { toFun := fun z => 2*x-z
+      invFun := fun z => 2*x-z
+      left_inv := fun z => by dsimp; omega
+      right_inv := fun z => by dsimp; omega }
+  unfold Law.mass
+  rw [← e.tsum_eq]
+  calc
+    _ = Law.mass (laplaceAt num den hn hd x).law (fun z => decide (x+(k : Int) ≤ z)) := by
+      unfold Law.mass
+      apply tsum_congr
+      intro z
+      have he : e z ≤ x-(k : Int) ↔ x+(k : Int) ≤ z := by
+        change 2*x-z ≤ x-(k : Int) ↔ _
+        omega
+      have hsym : (laplaceAt num den hn hd x).law (e z) =
+          (laplaceAt num den hn hd x).law z := by
+        rw [laplaceAt_law,laplaceAt_law]
+        have h : e z-x = -(z-x) := by change 2*x-z-x = _; omega
+        rw [h,Sampler.discreteLaplace_neg]
+      by_cases h : x+(k : Int) ≤ z
+      · simp [h,he.mpr h,hsym]
+      · simp [h,show ¬ e z ≤ x-(k : Int) from fun hh => h (he.mp hh)]
+    _ = _ := laplaceAt_upper_tail num den hn hd x k
+
+/-- The privacy-loss cutoff for two integer locations. A threshold m
+    between the locations has loss rate(k-2m); the next integer is below it.
+    These inequalities are the only floor-arithmetic facts needed to
+    identify the maximizing half-line. -/
+theorem laplaceCutoff (k m : Nat) (e rate : ℝ)
+    (hrate : 0 < rate) (hm : m ≤ k)
+    (he : 0 ≤ e)
+    (hlo : e ≤ rate*((k : ℝ)-2*(m : ℝ)))
+    (hhi : rate*((k : ℝ)-2*((m : ℝ)+1)) ≤ e)
+    (z : Int) :
+    ((z ≤ (m : Int)) →
+      e ≤ rate*(((z-(k : Int)).natAbs : ℝ)-(z.natAbs : ℝ))) ∧
+    (((m : Int) < z) →
+      rate*(((z-(k : Int)).natAbs : ℝ)-(z.natAbs : ℝ)) ≤ e) := by
+  constructor
+  · intro hz
+    by_cases hz0 : z ≤ 0
+    · have h1 : (z-(k : Int)).natAbs = ((k : Int)-z).toNat := by omega
+      have h2 : z.natAbs = (-z).toNat := by omega
+      rw [h1,h2]
+      have hc : (((k : Int)-z).toNat : ℝ) = (k : ℝ)-(z : ℝ) := by
+        have hi : (((k : Int)-z).toNat : Int) = (k : Int)-z := by omega
+        exact_mod_cast hi
+      have hz' : ((-z).toNat : ℝ) = -(z : ℝ) := by
+        have hi : ((-z).toNat : Int) = -z := by omega
+        exact_mod_cast hi
+      rw [hc,hz']
+      have hm0 : (0 : ℝ) ≤ (m : ℝ) := by positivity
+      nlinarith
+    · have hzk : z ≤ (k : Int) := by omega
+      have h1 : ((z-(k : Int)).natAbs : Int) = (k : Int)-z := by omega
+      have h2 : (z.natAbs : Int) = z := by omega
+      have h1' : ((z-(k : Int)).natAbs : ℝ) = (k : ℝ)-(z : ℝ) := by
+        have hcast := congrArg (fun t : Int => (t : ℝ)) h1
+        simp only [Int.cast_natCast,Int.cast_sub] at hcast
+        exact hcast
+      have h2' : (z.natAbs : ℝ) = (z : ℝ) := by
+        have hcast := congrArg (fun t : Int => (t : ℝ)) h2
+        simp only [Int.cast_natCast,Int.cast_sub] at hcast
+        exact hcast
+      rw [h1',h2']
+      have hz' : (z : ℝ) ≤ (m : ℝ) := by exact_mod_cast hz
+      nlinarith
+  · intro hz
+    by_cases hzk : (k : Int) ≤ z
+    · have h1 : ((z-(k : Int)).natAbs : Int) = z-(k : Int) := by omega
+      have h2 : (z.natAbs : Int) = z := by omega
+      have h1' : ((z-(k : Int)).natAbs : ℝ) = (z : ℝ)-(k : ℝ) := by
+        have hcast := congrArg (fun t : Int => (t : ℝ)) h1
+        simp only [Int.cast_natCast,Int.cast_sub] at hcast
+        exact hcast
+      have h2' : (z.natAbs : ℝ) = (z : ℝ) := by
+        have hcast := congrArg (fun t : Int => (t : ℝ)) h2
+        simp only [Int.cast_natCast,Int.cast_sub] at hcast
+        exact hcast
+      rw [h1',h2']
+      have hk0 : (0 : ℝ) ≤ (k : ℝ) := by positivity
+      nlinarith
+    · have h1 : ((z-(k : Int)).natAbs : Int) = (k : Int)-z := by omega
+      have h2 : (z.natAbs : Int) = z := by omega
+      have h1' : ((z-(k : Int)).natAbs : ℝ) = (k : ℝ)-(z : ℝ) := by
+        have hcast := congrArg (fun t : Int => (t : ℝ)) h1
+        simp only [Int.cast_natCast,Int.cast_sub] at hcast
+        exact hcast
+      have h2' : (z.natAbs : ℝ) = (z : ℝ) := by
+        have hcast := congrArg (fun t : Int => (t : ℝ)) h2
+        simp only [Int.cast_natCast,Int.cast_sub] at hcast
+        exact hcast
+      rw [h1',h2']
+      have hz' : (m : ℝ)+1 ≤ (z : ℝ) := by
+        have hi : (m : Int)+1 ≤ z := by omega
+        exact_mod_cast hi
+      nlinarith
+
 noncomputable def laplaceMass (p : Sampler Nat) (x : Int)
     (event : Int → Bool) (ab : Nat × Nat) : ℝ≥0∞ :=
   if event (x + ((ab.1 : Int)-(ab.2 : Int))) then p.law ab.1 * p.law ab.2 else 0
