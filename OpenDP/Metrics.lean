@@ -12,7 +12,7 @@ namespace OpenDP
 inductive AbsoluteDistance where | unit deriving DecidableEq
 inductive DirectionalDistance where | unit deriving DecidableEq
 inductive LengthDistance where | unit deriving DecidableEq
-inductive InsertDeleteDistance where | unit deriving DecidableEq
+inductive SymmetricDistance where | unit deriving DecidableEq
 inductive DiscreteDistance where | unit deriving DecidableEq
 
 @[reducible]
@@ -22,7 +22,7 @@ instance : Metric DirectionalDistance := ⟨Nat × Nat⟩
 @[reducible]
 instance : Metric LengthDistance := ⟨Nat⟩
 @[reducible]
-instance : Metric InsertDeleteDistance := ⟨Nat⟩
+instance : Metric SymmetricDistance := ⟨Nat⟩
 @[reducible]
 instance : Metric DiscreteDistance := ⟨Bool⟩
 
@@ -38,17 +38,13 @@ instance : MetricSpace (IntDomain Nat) DirectionalDistance where
 instance : MetricSpace FloatArrayDomain LengthDistance where
   close _ _ (x : FloatArray) (y : FloatArray) (d : Nat) := x.size ≤ y.size+d ∧ y.size ≤ x.size+d
 
-/-- At most d insertions/deletions, preserving the order of unchanged rows.
-    Unlike length distance, this relation constrains the row contents. -/
-inductive Edits {A : Type} : List A → List A → Nat → Prop where
-  | nil (d : Nat) : Edits [] [] d
-  | keep (a : A) : Edits xs ys d → Edits (a :: xs) (a :: ys) d
-  | left (a : A) : Edits xs ys d → Edits (a :: xs) ys (d+1)
-  | right (a : A) : Edits xs ys d → Edits xs (a :: ys) (d+1)
+/-- Unordered insertion/deletion adjacency. Common records cancel with
+    multiplicity; no equality test or ordering on the carrier is required. -/
+def SymmetricClose (x y : List A) (d : Nat) : Prop :=
+  ∃ c a b : List A, x.Perm (c ++ a) ∧ y.Perm (c ++ b) ∧ a.length + b.length ≤ d
 
-
-instance [Domain D] : MetricSpace (VectorDomain D) InsertDeleteDistance where
-  close _ _ x y d := Edits x y d
+instance [Domain D] : MetricSpace (VectorDomain D) SymmetricDistance where
+  close _ _ x y d := SymmetricClose x y d
 
 instance : MetricSpace BoolDomain DiscreteDistance where
   close _ _ (x : Bool) (y : Bool) (d : Bool) := d = true ∨ x = y

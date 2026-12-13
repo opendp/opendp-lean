@@ -4,7 +4,7 @@ use opendp::{core::Domain, domains::*, metrics::*, transformations::*, measureme
 fn heterogeneous_pipeline() -> Fallible<()> {
     let domain = VectorDomain::new(AtomDomain::new_closed((1_u64, 5))?).with_size(2);
     assert!(domain.member(&vec![2, 5])? && !domain.member(&vec![0, 5])?);
-    let sum = make_bounded_sum(domain.clone(), InsertDeleteDistance, 3)?;
+    let sum = make_bounded_sum(domain.clone(), SymmetricDistance, 3)?;
     assert_eq!(sum.invoke(&vec![2, 5])?, 5);
     assert_eq!(sum.map(&2)?, (6, 6));
     assert!(!sum.check(&2, &(7, 5))?);
@@ -34,5 +34,17 @@ fn vector_noise() -> Fallible<()> {
     assert!(joint.map(&4)?.allows_zcdp((1, 1))?);
     let (a, b) = joint.invoke(&vec![-4, 4])?;
     assert_eq!((a.len(), b.len()), (2, 2));
+    Ok(())
+}
+
+#[test]
+fn count_laplace() -> Fallible<()> {
+    let domain = VectorDomain::new(AtomDomain::<i64>::new_non_nan());
+    let count = make_count(domain, SymmetricDistance)?;
+    assert_eq!(count.invoke(&vec![-1, 2, 2])?, 3);
+    assert!(count.check(&1, &1)?);
+    let (d, m) = count.output_space()?;
+    let private = make_chain_mt(&make_laplace(d, m, 2.)?, &count)?;
+    assert!(private.map(&1)?.allows(0.5, (0, 1))?);
     Ok(())
 }
