@@ -78,6 +78,21 @@ theorem signedCarrierBounds_consistent (width : Nat) :
   simp only [signedCarrierBounds, Bounds.consistent]
   omega
 
+/-- Exact rational locations permit bounded sums to retain their exact
+    dyadic values until the noise and release rounding have been applied. -/
+structure RatDomain where
+  bounds : Bounds Rat := {}
+  deriving DecidableEq
+
+@[reducible]
+instance : Domain RatDomain where
+  Carrier := Rat
+  member d x := d.bounds.member x
+
+def RatDomain.memberDecidable (d : RatDomain) (x : Rat) :
+    Decidable (Domain.member d x) :=
+  d.bounds.memberDecidable x
+
 structure FloatDomain (A : Type) where
   bounds : Bounds A := {}
   nan : Bool := false
