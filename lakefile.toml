@@ -7,6 +7,15 @@ name = "OpenDP"
 
 [[require]]
 name = "mathlib"
-scope = "leanprover-community"
 git = "https://github.com/leanprover-community/mathlib4"
-rev = "v4.34.1"
+rev = "v4.36.0"
+
+[[require]]
+name = "floatlib"
+git = "https://github.com/lean-dojo/FloatLib"
+rev = "b8cb1416a39d903b42bdef15e0e85a195c1129d9"
+
+[[lean_exe]]
+name = "numericsBench"
+root = "NumericsBench"
+srcDir = "experiments"

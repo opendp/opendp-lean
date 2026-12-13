@@ -22,7 +22,12 @@ jobs:
           lint: false
           use-mathlib-cache: false
       - name: Cache proof dependencies
-        run: lake exe cache get Mathlib.Topology.Algebra.InfiniteSum.ENNReal Mathlib.Tactic.NormNum Mathlib.InformationTheory.Coding.Kraft Mathlib.Analysis.SpecificLimits.Basic
+        run: lake exe cache get
+      - name: Numerical experiment
+        run: |
+          lake build numericsBench
+          lake exe numericsBench
+          lake env lean experiments/NumericsAxioms.lean
       - name: Check proofs, compile native library, and call from Python
         run: bash scripts/build-native.sh
       - uses: actions/upload-artifact@v4
