@@ -9,7 +9,7 @@ import opendp.prelude as dp
 
 # A typed, backend-composed heterogeneous pipeline with native metadata.
 domain = dp.vector_domain(dp.atom_domain(T=dp.Nat, bounds=(1, 5)), size=2)
-space = (domain, dp.insert_delete_distance())
+space = (domain, dp.symmetric_distance())
 sum_t = space >> dp.t.then_bounded_sum(upper=3)
 assert sum_t.input_space == space
 assert sum_t.invoke([2, 5]) == 5 and sum_t.map(2) == (6, 6)
@@ -37,8 +37,17 @@ assert len(a) == len(b) == 2 and all(type(x) is int for x in a + b)
 for bad in ([1, 2**64], [1, -1]):
     try:
         dp.t.make_identity(dp.vector_domain(dp.atom_domain(T=dp.Nat)),
-                           dp.insert_delete_distance())(bad)
+                           dp.symmetric_distance())(bad)
     except OverflowError:
         pass
     else:
         raise AssertionError("unsigned interchange silently truncated")
+
+# Existing framework syntax, with the new MultiDP check convention.
+space = (dp.vector_domain(dp.atom_domain(T=int)), dp.symmetric_distance())
+count = space >> dp.t.then_count()
+assert count.invoke([1, -2, 1]) == 3
+assert count.check(1, 1)
+private = count >> dp.m.then_laplace(scale=2.)
+assert private.check(1, (0.5, 0))
+assert not private.check(1, (0.49, 0))

@@ -219,7 +219,7 @@ impl Metric for DirectionalDistance {
     }
 }
 metric!(LengthDistance, u64);
-metric!(InsertDeleteDistance, u64);
+metric!(SymmetricDistance, u64);
 numeric_metric!(L1Distance);
 metric!(SquaredL2Distance, u64);
 metric!(DiscreteDistance, bool);
@@ -261,8 +261,8 @@ impl SupportedSpace<AbsoluteDistance> for AtomDomain<i64> {
         })?)
     }
 }
-impl SupportedSpace<InsertDeleteDistance> for VectorDomain<AtomDomain<u64>> {
-    fn into_native_space(self, _: InsertDeleteDistance) -> Result<NativeSpace> {
+impl SupportedSpace<SymmetricDistance> for VectorDomain<AtomDomain<u64>> {
+    fn into_native_space(self, _: SymmetricDistance) -> Result<NativeSpace> {
         let d = self.element_domain;
         NativeSpace::new(native(|| unsafe {
             odp_space_nat_vector(flags(&d) + 4 * u8::from(self.size.is_some()),
@@ -285,6 +285,7 @@ macro_rules! int_vector_space {
 }
 int_vector_space!(L1Distance, 0);
 int_vector_space!(SquaredL2Distance, 1);
+int_vector_space!(SymmetricDistance, 2);
 impl SupportedSpace<DiscreteDistance> for AtomDomain<bool> {
     fn into_native_space(self, _: DiscreteDistance) -> Result<NativeSpace> {
         if self.lower.is_some() || self.upper.is_some() { return Err(Error); }
@@ -367,13 +368,13 @@ pub fn make_identity<D: Domain + SupportedSpace<M>, M: Metric>(input_domain: D, 
     let space = Space::new(input_domain, input_metric)?;
     Transformation::from_raw(native(|| unsafe { odp_space_identity(space.0.ptr()) })?)
 }
-pub fn make_count<D: Domain + SupportedSpace<M>, M: Metric>(input_domain: D, input_metric: M)
-    -> Fallible<Transformation<D, M, AtomDomain<u64>, DirectionalDistance>> {
+pub fn make_count<D: Domain + SupportedSpace<SymmetricDistance>>(input_domain: D, input_metric: SymmetricDistance)
+    -> Fallible<Transformation<D, SymmetricDistance, AtomDomain<i64>, AbsoluteDistance>> {
     let space = Space::new(input_domain, input_metric)?;
     Transformation::from_raw(native(|| unsafe { odp_make_count(space.0.ptr()) })?)
 }
-pub fn make_bounded_sum(input_domain: VectorDomain<AtomDomain<u64>>, input_metric: InsertDeleteDistance, upper: u64)
-    -> Fallible<Transformation<VectorDomain<AtomDomain<u64>>, InsertDeleteDistance, AtomDomain<u64>, DirectionalDistance>> {
+pub fn make_bounded_sum(input_domain: VectorDomain<AtomDomain<u64>>, input_metric: SymmetricDistance, upper: u64)
+    -> Fallible<Transformation<VectorDomain<AtomDomain<u64>>, SymmetricDistance, AtomDomain<u64>, DirectionalDistance>> {
     let space = Space::new(input_domain, input_metric)?;
     Transformation::from_raw(native(|| unsafe { odp_make_bounded_sum(space.0.ptr(), upper) })?)
 }
@@ -422,8 +423,8 @@ impl<D: Domain, M: Metric, T: Carrier> PartialMeasurement<D, M, T> {
         (self.0)(input_domain, input_metric)
     }
 }
-pub fn then_count<D: Domain + SupportedSpace<M> + 'static, M: Metric + 'static>()
-    -> PartialTransformation<D, M, AtomDomain<u64>, DirectionalDistance> {
+pub fn then_count<D: Domain + SupportedSpace<SymmetricDistance> + 'static>()
+    -> PartialTransformation<D, SymmetricDistance, AtomDomain<i64>, AbsoluteDistance> {
     PartialTransformation::new(make_count)
 }
 pub fn then_gaussian<D: Domain + SupportedSpace<M> + 'static, M: Metric + 'static>(scale: f64)
@@ -455,7 +456,7 @@ pub mod domains {
     pub use crate::{AtomDomain, VectorDomain, FloatArrayDomain};
 }
 pub mod metrics {
-    pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, InsertDeleteDistance, L1Distance, SquaredL2Distance, DiscreteDistance};
+    pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, SymmetricDistance, L1Distance, SquaredL2Distance, DiscreteDistance};
 }
 pub mod transformations {
     pub use crate::{make_identity, make_count, make_clamp, make_bounded_sum, make_nonzero, then_count};

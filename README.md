@@ -61,7 +61,7 @@ fixture uses the same constructor and accounting interface. The parameterized bi
 
 The FFI supports runtime-composed transformations and measurements.
 The numerical example clips each natural-number row at a public bound
-and accumulates exactly, under insertion/deletion distance. Count and
+and accumulates exactly, under symmetric distance. Count and
 bounded sum compose with a fixed-scale discrete Laplace measurement:
 two independent geometric draws (mass 2^(-k-1)), subtraction and
 clamping the release at zero. The proof bounds the likelihood ratio by 2^d; the map converts this bound to a certified epsilon.

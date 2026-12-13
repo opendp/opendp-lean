@@ -49,7 +49,7 @@ class Metric(IntEnum):
     ABSOLUTE = 0
     DIRECTIONAL = 1
     LENGTH = 2
-    INSERT_DELETE = 3
+    SYMMETRIC = 7
     L1 = 4
     SQUARED_L2 = 5
     DISCRETE = 6
@@ -96,8 +96,8 @@ def length_distance():
     return Metric.LENGTH
 
 
-def insert_delete_distance():
-    return Metric.INSERT_DELETE
+def symmetric_distance():
+    return Metric.SYMMETRIC
 
 
 def l1_distance():
@@ -317,10 +317,11 @@ def make_space(domain, metric):
     a, b = (_word(0 if x is None else x, signed) for x in (lo, hi))
     if vector:
         n = _word(0 if size is None else size)
-        if not signed and metric == Metric.INSERT_DELETE:
+        if not signed and metric == Metric.SYMMETRIC:
             return Space(_call("space_nat_vector", flags, a, b, n))
-        if signed and metric in (Metric.L1, Metric.SQUARED_L2):
-            return Space(_call("space_int_vector", metric == Metric.SQUARED_L2, flags, a, b, n))
+        if signed and metric in (Metric.L1, Metric.SQUARED_L2, Metric.SYMMETRIC):
+            family = {Metric.L1: 0, Metric.SQUARED_L2: 1, Metric.SYMMETRIC: 2}[metric]
+            return Space(_call("space_int_vector", family, flags, a, b, n))
     elif not signed and metric in (Metric.ABSOLUTE, Metric.DIRECTIONAL):
         return Space(_call("space_nat", metric == Metric.DIRECTIONAL, flags, a, b))
     elif signed and metric == Metric.ABSOLUTE:

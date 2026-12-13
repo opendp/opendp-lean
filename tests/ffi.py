@@ -110,13 +110,10 @@ lib.odp_space_free(space)
 
 # Construct a heterogeneous private pipeline from independent space handles.
 rows = lib.odp_space_nat_vector(7, 1, 4, 2)
-t = lib.odp_make_count(rows)
+t = lib.odp_make_bounded_sum(rows, 3)
 assert t and not lib.odp_make_clamp(rows, 2)
-sum_t = lib.odp_make_bounded_sum(rows, 3)
-assert sum_t
 v = lib.odp_value_nat64_array((u64 * 2)(2, 4), 2)
-assert unpack(invoke(sum_t, v), as_nat) == 5
-free_t(sum_t)
+assert unpack(invoke(t, v), as_nat) == 5
 s = lib.odp_dyn_output_space(t)
 clipped = lib.odp_make_clamp(s, 1)
 lib.odp_space_free(s)
@@ -151,6 +148,29 @@ for make, space in (
 space = lib.odp_space_int_vector(0, 0, 0, 0, 0)
 assert not lib.odp_make_gaussian(space, bits(2.0))
 lib.odp_space_free(space)
+
+# The same signed count and Laplace constructors compose without a fixture.
+rows = lib.odp_space_int_vector(2, 0, 0, 0, 0)
+t = lib.odp_make_count(rows)
+lib.odp_space_free(rows)
+assert t
+s = lib.odp_dyn_output_space(t)
+m = lib.odp_make_laplace(s, bits(2.0))
+lib.odp_space_free(s)
+p = then_measure(t, m)
+assert p
+v = lib.odp_value_int64_array((u64 * 3)(2, 2**64-1, 2), 3)
+assert unpack(invoke(t, v), lib.odp_value_as_int64_bits) == 3
+d = pack_nat(1)
+g = measure_map(p, d)
+assert allows(g, 0.5) and not allows(g, 0.49)
+free_v(g)
+free_v(d)
+free_t(t)
+free_m(m)
+unpack(measure_invoke(p, v), lib.odp_value_as_int64_bits)
+free_v(v)
+free_m(p)
 
 composed = chain(count, cap)
 assert composed

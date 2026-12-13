@@ -77,10 +77,11 @@ inductive Kind where
   | natAbsolute
   | intAbsolute
   | f64ArrayLength
-  | natListEdits
+  | natListSymmetric
   | intListL1
   | intListSquaredL2
   | boolDiscrete
+  | intListSymmetric
   deriving DecidableEq
 
 def acceptsInt [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
@@ -142,8 +143,10 @@ abbrev Kind.spec : Kind → SpaceSpec
       rfl rfl acceptsInt 0 (integerInfo .int)
   | .f64ArrayLength => registerSpace FloatArrayDomain LengthDistance .f64Array .nat
       rfl rfl (fun _ _ => true) 2 (fun d => {size := d.size, nan := d.elementDomain.nan})
-  | .natListEdits => registerSpace (VectorDomain (IntDomain Nat)) InsertDeleteDistance .natList .nat
-      rfl rfl acceptsIntList 3 (integerVectorInfo .nat)
+  | .natListSymmetric => registerSpace (VectorDomain (IntDomain Nat)) SymmetricDistance .natList .nat
+      rfl rfl acceptsIntList 7 (integerVectorInfo .nat)
+  | .intListSymmetric => registerSpace (VectorDomain (IntDomain Int)) SymmetricDistance .intList .nat
+      rfl rfl acceptsIntList 7 (integerVectorInfo .int)
   | .intListL1 => registerSpace (VectorDomain (IntDomain Int)) L1Distance .intList .nat
       rfl rfl acceptsIntList 4 (integerVectorInfo .int)
   | .intListSquaredL2 => registerSpace (VectorDomain (IntDomain Int)) SquaredL2Distance .intList .nat
@@ -324,10 +327,10 @@ def Packed.nonzero (p : Packed) : Option Packed :=
 
 @[export odp_lean_make_count]
 def ffiMakeCount : PackedSpace → Option Packed
-  | ⟨.natListEdits,d,m,_⟩ =>
-    some ⟨.natListEdits,.natDirectional,makeCount d m⟩
-  | ⟨.f64ArrayLength,d,m,_⟩ =>
-    some ⟨.f64ArrayLength,.natDirectional,makeFloatArrayCount d m⟩
+  | ⟨.natListSymmetric,d,m,_⟩ =>
+    some ⟨.natListSymmetric,.intAbsolute,makeCount d m⟩
+  | ⟨.intListSymmetric,d,m,_⟩ =>
+    some ⟨.intListSymmetric,.intAbsolute,makeCount d m⟩
   | _ => none
 
 @[export odp_lean_make_clamp]
@@ -340,13 +343,13 @@ def ffiMakeClamp (s : PackedSpace) (k : UInt64) : Option Packed :=
 @[export odp_lean_make_bounded_sum]
 def ffiMakeBoundedSum (s : PackedSpace) (k : UInt64) : Option Packed :=
   match s with
-  | ⟨.natListEdits,d,m,_⟩ =>
-    some ⟨.natListEdits,.natDirectional,makeBoundedSum d m k.toNat⟩
+  | ⟨.natListSymmetric,d,m,_⟩ =>
+    some ⟨.natListSymmetric,.natDirectional,makeBoundedSum d m k.toNat⟩
   | _ => none
 
 @[export odp_lean_dyn_bounded_sum]
 def ffiBoundedSum (k : UInt64) : Packed :=
-  ⟨.natListEdits, .natDirectional, makeBoundedSum ⟨{},none⟩ .unit k.toNat⟩
+  ⟨.natListSymmetric, .natDirectional, makeBoundedSum ⟨{},none⟩ .unit k.toNat⟩
 
 @[export odp_lean_value_nat_list_empty]
 def ffiNatListEmpty : Unit → Value := fun _ => ⟨.natList, []⟩
@@ -569,17 +572,18 @@ def ffiSpaceInt (flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
 def ffiSpaceNatVector (flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 8 then none else
   let b ← publicBounds flags.toNat lo.toNat hi.toNat
-  some ⟨.natListEdits,⟨⟨b⟩,if flags.toNat ≥ 4 then some size.toNat else none⟩,.unit,True.intro⟩
+  some ⟨.natListSymmetric,⟨⟨b⟩,if flags.toNat ≥ 4 then some size.toNat else none⟩,.unit,True.intro⟩
 
 @[export odp_lean_space_int_vector]
-def ffiSpaceIntVector (squared flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
+def ffiSpaceIntVector (metric flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 8 then none else
   let b ← publicBounds flags.toNat (intOfBits lo) (intOfBits hi)
   let d : VectorDomain (IntDomain Int) :=
     ⟨⟨b⟩,if flags.toNat ≥ 4 then some size.toNat else none⟩
-  match squared with
+  match metric with
   | 0 => some ⟨.intListL1,d,.unit,True.intro⟩
   | 1 => some ⟨.intListSquaredL2,d,.unit,True.intro⟩
+  | 2 => some ⟨.intListSymmetric,d,.unit,True.intro⟩
   | _ => none
 
 @[export odp_lean_space_bool]
