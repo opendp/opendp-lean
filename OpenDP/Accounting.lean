@@ -1377,11 +1377,141 @@ def validLogDelta (l : Numerics.Binary64) : Bool :=
   | some r => decide (r ≤ 0)
   | none => false
 
-/-- Finite log budgets only. Pure-DP budget checks remain available through
-    the direct certificate interface. -/
+/-- Compare a certified log bound to an exact rational threshold.
+    A non-finite result is useful only when it is negative infinity. -/
+def logBoundLe (v : Numerics.Binary64) (l : Rat) : Bool :=
+  match Model.toRat? v with
+  | some r => decide (r ≤ l)
+  | none => decide (v = Model.negInf FloatFormat.binary64)
+
+theorem logBoundLe_sound (v : Numerics.Binary64) (l : Rat)
+    (h : logBoundLe v l = true) : Model.toEReal v ≤ ((l : ℝ) : EReal) := by
+  cases hv : Model.toRat? v with
+  | none =>
+    have he : v = Model.negInf FloatFormat.binary64 := by
+      simpa [logBoundLe,hv] using h
+    rw [he,Model.toEReal_negInf _ (by decide)]
+    exact bot_le
+  | some r =>
+    have hr : r ≤ l := by simpa [logBoundLe,hv] using h
+    rw [decode_epsilon _ _ hv]
+    exact_mod_cast hr
+
+/-- An inverse-profile candidate retains its actual successful batch.
+    The search policy has no soundness obligations. -/
+structure ProfileInverseCandidate (g : DirectionalGuarantee) (l : Rat) where
+  orders : Array Numerics.Binary64
+  values : Vector Numerics.Binary64 orders.size
+  evaluated : g.profileLogBatch orders = some values
+  index : Fin orders.size
+  valid : validEpsilon orders[index.val] = true
+  fits : logBoundLe values[index.val] l = true
+
+def ProfileInverseCandidate.epsilon {g : DirectionalGuarantee} {l : Rat}
+    (c : ProfileInverseCandidate g l) : Numerics.Binary64 :=
+  c.orders[c.index.val]
+
+theorem ProfileInverseCandidate.sound {g : DirectionalGuarantee} {l : Rat}
+    (c : ProfileInverseCandidate g l) (p q : Law A) (hg : g.Holds p q) :
+    EpsilonHolds l c.epsilon p q := by
+  have hv := c.valid
+  change validEpsilon c.epsilon = true at hv
+  cases he : Model.toRat? c.epsilon with
+  | none => simp [validEpsilon,he] at hv
+  | some eps =>
+    have he0 : 0 ≤ eps := by simpa [validEpsilon,he] using hv
+    have hreal := decode_epsilon _ _ he
+    have hb := g.profileLogBatch_sound p q hg c.orders c.values c.evaluated c.index eps he he0
+    refine ⟨Model.isNaN_eq_false_of_isFinite_eq_true _
+      (Model.Algebraic.isFinite_of_toRat?_eq_some he),?_,?_⟩
+    · rw [hreal]
+      exact_mod_cast he0
+    · intro e hE event
+      have hle : (eps : ℝ) ≤ e := by rw [hreal] at hE; exact_mod_cast hE
+      exact (hb.2 (l : ℝ) (logBoundLe_sound _ l c.fits) event).trans
+        (add_le_add (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hle)) le_rfl) le_rfl)
+
+/-- A failed search or callback yields no candidate, never an uncertified
+    inverse. Ascending grid order is only an efficiency choice. -/
+def selectProfileInverse (g : DirectionalGuarantee) (l : Rat)
+    (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (hy : g.profileLogBatch xs = some ys) : Option (ProfileInverseCandidate g l) := do
+  let i ← (List.finRange xs.size).find? (fun i =>
+    validEpsilon xs[i.val] && logBoundLe ys[i.val] l)
+  if h : validEpsilon xs[i.val] = true ∧ logBoundLe ys[i.val] l = true then
+    some ⟨xs,ys,hy,i,h.1,h.2⟩
+  else none
+
+def sampleProfileInverse (g : DirectionalGuarantee) (l : Rat)
+    (xs : Array Numerics.Binary64) : Option (ProfileInverseCandidate g l) :=
+  match h : g.profileLogBatch xs with
+  | none => none
+  | some ys => selectProfileInverse g l xs ys h
+
+/-- Bisection is only a heuristic for improving an existing certificate.
+    Failure raises the search lower endpoint, not the certified upper one. -/
+def refineProfileInverse {g : DirectionalGuarantee} {l : Rat} :
+    Nat → Float → ProfileInverseCandidate g l → ProfileInverseCandidate g l
+  | 0, _, c => c
+  | n+1, lo, c =>
+    let hi := Numerics.toFloat c.epsilon
+    let mid := lo+(hi-lo)/2
+    if lo < mid && mid < hi then
+      match sampleProfileInverse g l #[Numerics.ofFloat mid] with
+      | some d => refineProfileInverse n lo d
+      | none => refineProfileInverse n mid c
+    else c
+
+def profileInverseGrid : Array Numerics.Binary64 :=
+  #[Numerics.ofFloat 0] ++ (Array.range 61).map
+    (fun i => Numerics.ofFloat (Float.exp2 (-24+Nat.toFloat i)))
+
+def DirectionalGuarantee.profileInverse (g : DirectionalGuarantee) (l : Rat)
+    (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (hy : g.profileLogBatch xs = some ys) : Numerics.Binary64 :=
+  match selectProfileInverse g l xs ys hy with
+  | none => Model.posInf FloatFormat.binary64
+  | some c => (refineProfileInverse 48 0 c).epsilon
+
+theorem DirectionalGuarantee.profileInverse_sound (g : DirectionalGuarantee) (l : Rat)
+    (p q : Law A) (hg : g.Holds p q)
+    (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (hy : g.profileLogBatch xs = some ys) :
+    EpsilonHolds l (g.profileInverse l xs ys hy) p q := by
+  unfold DirectionalGuarantee.profileInverse
+  split
+  · exact epsilonInf_sound l p q
+  · exact ProfileInverseCandidate.sound _ p q hg
+
+def DirectionalGuarantee.profileEpsilonBatch (g : DirectionalGuarantee) : Curve := fun xs =>
+  match h : g.profileLogBatch profileInverseGrid with
+  | none => none
+  | some ys => some (Vector.ofFn fun i =>
+      g.profileInverse ((Model.toRat? xs[i.val]).getD 0) profileInverseGrid ys h)
+
+theorem DirectionalGuarantee.profileEpsilonBatch_sound (g : DirectionalGuarantee)
+    (p q : Law A) (hg : g.Holds p q)
+    (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (hy : g.profileEpsilonBatch xs = some ys) (i : Fin xs.size) (l : Rat)
+    (he : Model.toRat? xs[i.val] = some l) : EpsilonHolds l ys[i.val] p q := by
+  unfold DirectionalGuarantee.profileEpsilonBatch at hy
+  split at hy
+  next => contradiction
+  next vs hv =>
+    have hh := Option.some.inj hy
+    subst ys
+    simp only [Vector.getElem_ofFn,he,Option.getD_some]
+    exact g.profileInverse_sound l p q hg profileInverseGrid vs hv
+
+/-- Finite log budgets only. Retain the strongest available certificate. -/
 def DirectionalGuarantee.directEpsilonBatch (g : DirectionalGuarantee) : Curve := fun xs =>
   if xs.all validLogDelta then
-    some (Vector.ofFn fun i => g.epsilonAtLog ((Model.toRat? xs[i.val]).getD 0))
+    let profile := g.profileEpsilonBatch xs
+    some (Vector.ofFn fun i =>
+      let e := g.epsilonAtLog ((Model.toRat? xs[i.val]).getD 0)
+      match profile with
+      | none => e
+      | some ys => tighterBound e ys[i.val])
   else none
 
 theorem DirectionalGuarantee.directEpsilonBatch_sound (g : DirectionalGuarantee) (p q : Law A)
@@ -1394,10 +1524,12 @@ theorem DirectionalGuarantee.directEpsilonBatch_sound (g : DirectionalGuarantee)
   next =>
     have h := Option.some.inj hy
     subst ys
-    simp only [Vector.getElem_ofFn]
-    rw [he]
-    simp only [Option.getD_some]
-    exact g.epsilonAtLog_sound l p q hg hp
+    simp only [Vector.getElem_ofFn,he,Option.getD_some]
+    cases hb : g.profileEpsilonBatch xs with
+    | none => exact g.epsilonAtLog_sound l p q hg hp
+    | some v =>
+      exact tighterEpsilon_sound l _ _ p q (g.epsilonAtLog_sound l p q hg hp)
+        (g.profileEpsilonBatch_sound p q hg xs v hb i l he)
   next => simp at hy
 
 def renyiEpsilonSamples (b : RenyiRepresentation) (xs : Array Numerics.Binary64) :
@@ -1527,26 +1659,6 @@ theorem PrivacyGuarantee.epsilonBatch_sound (g : PrivacyGuarantee) (p q : Law A)
     rw [hm]; exact le_max_right _ _
   exact ⟨⟨hn,hf.2.1.trans hleft,fun e he => hf.2.2 e (hleft.trans he)⟩,
     ⟨hn,hr.2.1.trans hright,fun e he => hr.2.2 e (hright.trans he)⟩⟩
-
-/-- Compare a certified log bound to an exact rational threshold.
-    A non-finite result is useful only when it is negative infinity. -/
-def logBoundLe (v : Numerics.Binary64) (l : Rat) : Bool :=
-  match Model.toRat? v with
-  | some r => decide (r ≤ l)
-  | none => decide (v = Model.negInf FloatFormat.binary64)
-
-private theorem logBoundLe_sound (v : Numerics.Binary64) (l : Rat)
-    (h : logBoundLe v l = true) : Model.toEReal v ≤ ((l : ℝ) : EReal) := by
-  cases hv : Model.toRat? v with
-  | none =>
-    have he : v = Model.negInf FloatFormat.binary64 := by
-      simpa [logBoundLe,hv] using h
-    rw [he,Model.toEReal_negInf _ (by decide)]
-    exact bot_le
-  | some r =>
-    have hr : r ≤ l := by simpa [logBoundLe,hv] using h
-    rw [decode_epsilon _ _ hv]
-    exact_mod_cast hr
 
 /-- Reuse certified reporting for positive approximate-DP budgets, without
     rounding the requested probability to binary64. -/

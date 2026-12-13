@@ -409,6 +409,18 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
       vals[2]! > 0.18 && vals[2]! < 0.185 && vals[3]! == 0 do
     throw (IO.userError "directional tradeoff bounds")
 
+-- Inversion retains a certified upper endpoint even at a discontinuity
+-- and reports infinity when no sampled epsilon meets the budget.
+#eval show IO Unit from do
+  let g : DirectionalGuarantee := {
+    profile := some ⟨fun xs => some (Vector.ofFn fun i =>
+      Numerics.ofFloat (if Numerics.toFloat xs[i.val] < 1.3 then -5 else -20)),0⟩ }
+  let some ys := g.epsilonBatch (#[(-10 : Float),-30].map Numerics.ofFloat)
+    | throw (IO.userError "profile inverse rejected")
+  unless 1.3 ≤ Numerics.toFloat ys[0]! && Numerics.toFloat ys[0]! < 1.300000001 &&
+      Numerics.toFloat ys[1]! == Float.inf do
+    throw (IO.userError "certified profile inverse")
+
 -- Audit the entire imported OpenDP mechanism implementation, including
 -- the transitive FloatLib proof dependencies of its certificates.
 run_cmd do
