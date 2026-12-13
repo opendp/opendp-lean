@@ -12,6 +12,7 @@ domain = dp.vector_domain(dp.atom_domain(T=dp.Nat, bounds=(1, 5)), size=2)
 space = (domain, dp.symmetric_distance())
 sum_t = space >> dp.t.then_bounded_sum(upper=3)
 assert sum_t.input_space == space
+assert domain.member([2, 5]) and not domain.member([0, 5]) and not domain.member([2])
 assert sum_t.invoke([2, 5]) == 5 and sum_t.map(2) == (6, 6)
 assert sum_t.check(2, iter((6, 7))) and not sum_t.check(2, iter((7, 5)))
 clamped = space >> (dp.t.then_bounded_sum(upper=3) >> dp.t.then_clamp(upper=4))
@@ -47,6 +48,8 @@ for bad in ([1, 2**64], [1, -1]):
 space = (dp.vector_domain(dp.atom_domain(T=int)), dp.symmetric_distance())
 count = space >> dp.t.then_count(TO=dp.i8)
 assert count.output_domain == dp.atom_domain(T=dp.i8)
+assert count.output_domain.member(-128) and not count.output_domain.member(128)
+assert not count.output_domain.member(1.5)
 assert count.invoke([1, -2, 1]) == 3
 assert count.invoke([0] * 130) == 127
 assert not count.output_space == (dp.atom_domain(T=dp.i16), dp.absolute_distance())

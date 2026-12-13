@@ -72,6 +72,23 @@ class Metric(IntEnum):
 class Domain:
     """A descriptor; only supported spaces can construct native computations."""
 
+    def member(self, value):
+        # Choose an existing space registration for the domain; membership
+        # itself is independent of the chosen metric.
+        if isinstance(self, VectorDomain):
+            atom = self.element_domain
+            metric = Metric.LENGTH if isinstance(atom, AtomDomain) and atom.T is float else Metric.SYMMETRIC
+        elif isinstance(self, AtomDomain):
+            metric = Metric.DISCRETE if self.T is bool else Metric.ABSOLUTE
+        else:
+            raise TypeError("unsupported domain")
+        space = make_space(self, metric)
+        try:
+            encoded = _encode(space._carrier, value)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return bool(_status("space_member", space._h, encoded._h))
+
 
 @dataclass(frozen=True)
 class AtomDomain(Domain):
