@@ -44,3 +44,18 @@ example : SymmetricClose ([1,2,1] : List Nat) [1,3,1] 2 := by
   refine ⟨[1,1], [2], [3], ?_, ?_, by decide⟩
   · exact List.Perm.cons 1 (List.Perm.swap 1 2 [])
   · exact List.Perm.cons 1 (List.Perm.swap 1 3 [])
+
+-- Carrier restrictions are independent of analyst bounds. Saturation
+-- is stable across both endpoints and the resulting descriptor is exact.
+def narrow := makeSaturateInt {} .unit (signedCarrierBounds 8) (signedCarrierBounds_consistent 8)
+example : narrow.eval (-129 : Int) = (-128 : Int) := by
+  change (signedCarrierBounds 8).saturate (-129) = -128
+  decide
+example : narrow.eval (128 : Int) = (127 : Int) := by
+  change (signedCarrierBounds 8).saturate 128 = 127
+  decide
+example : ¬ Domain.member narrow.outputDomain (128 : Int) := by
+  intro h
+  have hu : (128 : Int) ≤ 127 := h.2.2
+  omega
+example : narrow.outputDomain.bounds = {} := rfl

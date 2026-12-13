@@ -26,7 +26,7 @@ fn heterogeneous_pipeline() -> Fallible<()> {
 
 #[test]
 fn vector_noise() -> Fallible<()> {
-    let domain = VectorDomain::new(AtomDomain::new_closed((-4_i64, 4))?).with_size(2);
+    let domain = VectorDomain::new(AtomDomain::new_closed((-4_i16, 4))?).with_size(2);
     let g = then_gaussian(2.).fix(domain.clone(), SquaredL2Distance)?;
     assert_eq!(g.input_space()?, (domain.clone(), SquaredL2Distance));
     assert!(make_laplace(domain, SquaredL2Distance, 2.).is_err());
@@ -40,8 +40,9 @@ fn vector_noise() -> Fallible<()> {
 #[test]
 fn count_laplace() -> Fallible<()> {
     let domain = VectorDomain::new(AtomDomain::<i64>::new_non_nan());
-    let count = make_count(domain, SymmetricDistance)?;
+    let count = make_count::<_, i8>(domain, SymmetricDistance)?;
     assert_eq!(count.invoke(&vec![-1, 2, 2])?, 3);
+    assert_eq!(count.invoke(&vec![0; 130])?, i8::MAX);
     assert!(count.check(&1, &1)?);
     let (d, m) = count.output_space()?;
     let private = make_chain_mt(&make_laplace(d, m, 2.)?, &count)?;

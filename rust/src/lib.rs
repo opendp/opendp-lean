@@ -81,7 +81,33 @@ macro_rules! scalar {
     };
 }
 scalar!(u64, odp_value_nat, odp_value_as_nat, |x: u64| x, |x: u64| x);
-scalar!(i64, odp_value_int64_bits, odp_value_as_int64_bits, |x: i64| x as u64, |x: u64| x as i64);
+/// The supported signed machine carriers share the same native Int encoding.
+pub trait SignedCarrier: Carrier + Copy + Default + PartialOrd + std::fmt::Debug + 'static {
+    #[doc(hidden)] const WIDTH: u8;
+    #[doc(hidden)] fn word(self) -> u64;
+}
+macro_rules! signed_scalar {
+    ($ty:ty, $width:expr) => {
+        impl sealed::Sealed for $ty {}
+        impl SignedCarrier for $ty {
+            const WIDTH: u8 = $width;
+            fn word(self) -> u64 { self as i64 as u64 }
+        }
+        impl Carrier for $ty {
+            fn pack(&self) -> Result<Value> {
+                value(|| unsafe { odp_value_int64_bits(self.word()) })
+            }
+            fn unpack(v: &Value) -> Result<Self> {
+                let word = status(|out| unsafe { odp_value_as_int64_bits(v.ptr(), out) })?;
+                <$ty>::try_from(word as i64).map_err(|_| Error)
+            }
+        }
+    };
+}
+signed_scalar!(i8, 8);
+signed_scalar!(i16, 16);
+signed_scalar!(i32, 32);
+signed_scalar!(i64, 64);
 scalar!(bool, odp_value_bool, odp_value_as_bool, |x: bool| x as u8, |x: u64| x != 0);
 
 macro_rules! vector {
@@ -104,6 +130,24 @@ macro_rules! vector {
 }
 vector!(u64, u64, odp_value_nat64_array, odp_value_copy_nat64_array, odp_value_integer_list_len);
 vector!(i64, u64, odp_value_int64_array, odp_value_copy_int64_array, odp_value_integer_list_len);
+macro_rules! signed_vector {
+    ($ty:ty) => {
+        impl sealed::Sealed for Vec<$ty> {}
+        impl Carrier for Vec<$ty> {
+            fn pack(&self) -> Result<Value> {
+                let words: Vec<u64> = self.iter().map(|x| x.word()).collect();
+                value(|| unsafe { odp_value_int64_array(words.as_ptr(), words.len()) })
+            }
+            fn unpack(v: &Value) -> Result<Self> {
+                let words = Vec::<i64>::unpack(v)?;
+                words.into_iter().map(|x| <$ty>::try_from(x).map_err(|_| Error)).collect()
+            }
+        }
+    };
+}
+signed_vector!(i8);
+signed_vector!(i16);
+signed_vector!(i32);
 vector!(f64, f64, odp_value_array, odp_value_copy_array, odp_value_array_len);
 impl<A: Carrier, B: Carrier> sealed::Sealed for (A, B) {}
 impl<A: Carrier, B: Carrier> Carrier for (A, B) {
@@ -254,10 +298,11 @@ macro_rules! nat_space {
 }
 nat_space!(AbsoluteDistance, 0);
 nat_space!(DirectionalDistance, 1);
-impl SupportedSpace<AbsoluteDistance> for AtomDomain<i64> {
+impl<T: SignedCarrier> SupportedSpace<AbsoluteDistance> for AtomDomain<T> {
     fn into_native_space(self, _: AbsoluteDistance) -> Result<NativeSpace> {
         NativeSpace::new(native(|| unsafe {
-            odp_space_int(flags(&self), self.lower.unwrap_or(0) as u64, self.upper.unwrap_or(0) as u64)
+            odp_space_int(T::WIDTH, flags(&self), self.lower.unwrap_or_default().word(),
+                self.upper.unwrap_or_default().word())
         })?)
     }
 }
@@ -272,12 +317,14 @@ impl SupportedSpace<SymmetricDistance> for VectorDomain<AtomDomain<u64>> {
 }
 macro_rules! int_vector_space {
     ($metric:ty, $squared:expr) => {
-        impl SupportedSpace<$metric> for VectorDomain<AtomDomain<i64>> {
+        impl<T: SignedCarrier> SupportedSpace<$metric> for VectorDomain<AtomDomain<T>>
+        where Vec<T>: Carrier {
             fn into_native_space(self, _: $metric) -> Result<NativeSpace> {
                 let d = self.element_domain;
                 NativeSpace::new(native(|| unsafe {
-                    odp_space_int_vector($squared, flags(&d) + 4 * u8::from(self.size.is_some()),
-                        d.lower.unwrap_or(0) as u64, d.upper.unwrap_or(0) as u64, self.size.unwrap_or(0) as u64)
+                    odp_space_int_vector($squared, T::WIDTH, flags(&d) + 4 * u8::from(self.size.is_some()),
+                        d.lower.unwrap_or_default().word(), d.upper.unwrap_or_default().word(),
+                        self.size.unwrap_or(0) as u64)
                 })?)
             }
         }
@@ -368,10 +415,15 @@ pub fn make_identity<D: Domain + SupportedSpace<M>, M: Metric>(input_domain: D, 
     let space = Space::new(input_domain, input_metric)?;
     Transformation::from_raw(native(|| unsafe { odp_space_identity(space.0.ptr()) })?)
 }
-pub fn make_count<D: Domain + SupportedSpace<SymmetricDistance>>(input_domain: D, input_metric: SymmetricDistance)
-    -> Fallible<Transformation<D, SymmetricDistance, AtomDomain<i64>, AbsoluteDistance>> {
+pub fn make_count<TIA, TO>(input_domain: VectorDomain<AtomDomain<TIA>>, input_metric: SymmetricDistance)
+    -> Fallible<Transformation<VectorDomain<AtomDomain<TIA>>, SymmetricDistance, AtomDomain<TO>, AbsoluteDistance>>
+where
+    TIA: Carrier + PartialOrd + Clone + std::fmt::Debug,
+    TO: SignedCarrier,
+    VectorDomain<AtomDomain<TIA>>: SupportedSpace<SymmetricDistance>,
+{
     let space = Space::new(input_domain, input_metric)?;
-    Transformation::from_raw(native(|| unsafe { odp_make_count(space.0.ptr()) })?)
+    Transformation::from_raw(native(|| unsafe { odp_make_count(space.0.ptr(), TO::WIDTH) })?)
 }
 pub fn make_bounded_sum(input_domain: VectorDomain<AtomDomain<u64>>, input_metric: SymmetricDistance, upper: u64)
     -> Fallible<Transformation<VectorDomain<AtomDomain<u64>>, SymmetricDistance, AtomDomain<u64>, DirectionalDistance>> {
@@ -423,8 +475,13 @@ impl<D: Domain, M: Metric, T: Carrier> PartialMeasurement<D, M, T> {
         (self.0)(input_domain, input_metric)
     }
 }
-pub fn then_count<D: Domain + SupportedSpace<SymmetricDistance> + 'static>()
-    -> PartialTransformation<D, SymmetricDistance, AtomDomain<i64>, AbsoluteDistance> {
+pub fn then_count<TIA, TO>()
+    -> PartialTransformation<VectorDomain<AtomDomain<TIA>>, SymmetricDistance, AtomDomain<TO>, AbsoluteDistance>
+where
+    TIA: Carrier + PartialOrd + Clone + std::fmt::Debug + 'static,
+    TO: SignedCarrier,
+    VectorDomain<AtomDomain<TIA>>: SupportedSpace<SymmetricDistance>,
+{
     PartialTransformation::new(make_count)
 }
 pub fn then_gaussian<D: Domain + SupportedSpace<M> + 'static, M: Metric + 'static>(scale: f64)

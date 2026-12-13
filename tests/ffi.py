@@ -99,7 +99,7 @@ for xs, ok in (([1, 4], True), ([1, 5], False), ([1], False)):
 free_t(row_id)
 
 # Metadata comes from the native descriptor, not foreign cached parameters.
-space = lib.odp_space_int_vector(1, 7, 2**64 - 4, 4, 2)
+space = lib.odp_space_int_vector(1, 64, 7, 2**64 - 4, 4, 2)
 assert lib.odp_space_carrier_tag(space, c.byref(out)) == 0 and out.value == 5
 assert lib.odp_space_metric_tag(space, c.byref(out)) == 0 and out.value == 5
 assert lib.odp_space_distance_tag(space, c.byref(out)) == 0 and out.value == 0
@@ -134,9 +134,9 @@ free_m(m)
 # The same public noise constructor dispatches by input space, retaining
 # exact bounds, optional size and the appropriate distance semantics.
 for make, space in (
-    (lib.odp_make_laplace, lib.odp_space_int(3, 2**64 - 4, 4)),
-    (lib.odp_make_laplace, lib.odp_space_int_vector(0, 3, 2**64 - 4, 4, 0)),
-    (lib.odp_make_gaussian, lib.odp_space_int_vector(1, 7, 2**64 - 4, 4, 2)),
+    (lib.odp_make_laplace, lib.odp_space_int(64, 3, 2**64 - 4, 4)),
+    (lib.odp_make_laplace, lib.odp_space_int_vector(0, 64, 3, 2**64 - 4, 4, 0)),
+    (lib.odp_make_gaussian, lib.odp_space_int_vector(1, 64, 7, 2**64 - 4, 4, 2)),
 ):
     m = make(space, bits(2.0))
     assert m and not make(space, bits(0.0))
@@ -145,13 +145,28 @@ for make, space in (
     for obj in (space, inp):
         lib.odp_space_free(obj)
     free_m(m)
-space = lib.odp_space_int_vector(0, 0, 0, 0, 0)
+space = lib.odp_space_int_vector(0, 64, 0, 0, 0, 0)
 assert not lib.odp_make_gaussian(space, bits(2.0))
 lib.odp_space_free(space)
 
+# Different carrier widths are different spaces even with equal user bounds.
+small = lib.odp_space_int(8, 0, 0, 0)
+wide = lib.odp_space_int(16, 0, 0, 0)
+assert lib.odp_space_integer_width(small, c.byref(out)) == 0 and out.value == 8
+assert lib.odp_space_equal(small, wide, c.byref(out)) == 0 and out.value == 0
+assert not lib.odp_space_int(8, 2, 0, 128)
+assert not lib.odp_space_int(7, 0, 0, 0)
+m = lib.odp_make_laplace(small, bits(2.0))
+v = lib.odp_value_int64_bits(128)
+assert not measure_invoke(m, v)
+free_v(v)
+free_m(m)
+lib.odp_space_free(small)
+lib.odp_space_free(wide)
+
 # The same signed count and Laplace constructors compose without a fixture.
-rows = lib.odp_space_int_vector(2, 0, 0, 0, 0)
-t = lib.odp_make_count(rows)
+rows = lib.odp_space_int_vector(2, 64, 0, 0, 0, 0)
+t = lib.odp_make_count(rows, 64)
 lib.odp_space_free(rows)
 assert t
 s = lib.odp_dyn_output_space(t)

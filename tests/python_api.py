@@ -45,8 +45,11 @@ for bad in ([1, 2**64], [1, -1]):
 
 # Existing framework syntax, with the new MultiDP check convention.
 space = (dp.vector_domain(dp.atom_domain(T=int)), dp.symmetric_distance())
-count = space >> dp.t.then_count()
+count = space >> dp.t.then_count(TO=dp.i8)
+assert count.output_domain == dp.atom_domain(T=dp.i8)
 assert count.invoke([1, -2, 1]) == 3
+assert count.invoke([0] * 130) == 127
+assert not count.output_space == (dp.atom_domain(T=dp.i16), dp.absolute_distance())
 assert count.check(1, 1)
 private = count >> dp.m.then_laplace(scale=2.)
 assert private.check(1, (0.5, 0))

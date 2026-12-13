@@ -98,6 +98,7 @@ structure DomainInfo where
   upper : Option Value := none
   size : Option Nat := none
   nan : Bool := false
+  integerWidth : UInt64 := 0
 
 def integerInfo (c : Code) (d : IntDomain c.denote) : DomainInfo :=
   { lower := d.bounds.lower.map (fun x => ⟨c,x⟩)
@@ -105,6 +106,20 @@ def integerInfo (c : Code) (d : IntDomain c.denote) : DomainInfo :=
 
 def integerVectorInfo (c : Code) (d : VectorDomain (IntDomain c.denote)) : DomainInfo :=
   { integerInfo c d.elementDomain with size := d.size }
+
+def signedInfo (d : IntDomain Int) : DomainInfo :=
+  { integerInfo .int d with integerWidth :=
+    if d.carrierBounds = signedCarrierBounds 8 then 8
+    else if d.carrierBounds = signedCarrierBounds 16 then 16
+    else if d.carrierBounds = signedCarrierBounds 32 then 32
+    else if d.carrierBounds = signedCarrierBounds 64 then 64
+    else 0 }
+
+def signedVectorInfo (d : VectorDomain (IntDomain Int)) : DomainInfo :=
+  { signedInfo d.elementDomain with size := d.size }
+
+def supportedSignedWidth (width : UInt8) : Bool :=
+  width == 8 || width == 16 || width == 32 || width == 64
 
 /-- All dynamic information for one typed metric space. The equality
     witnesses connect interchange types to the actual typed instances. -/
@@ -140,17 +155,17 @@ abbrev Kind.spec : Kind → SpaceSpec
   | .natAbsolute => registerSpace (IntDomain Nat) AbsoluteDistance .nat .nat
       rfl rfl acceptsInt 0 (integerInfo .nat)
   | .intAbsolute => registerSpace (IntDomain Int) AbsoluteDistance .int .nat
-      rfl rfl acceptsInt 0 (integerInfo .int)
+      rfl rfl acceptsInt 0 signedInfo
   | .f64ArrayLength => registerSpace FloatArrayDomain LengthDistance .f64Array .nat
       rfl rfl (fun _ _ => true) 2 (fun d => {size := d.size, nan := d.elementDomain.nan})
   | .natListSymmetric => registerSpace (VectorDomain (IntDomain Nat)) SymmetricDistance .natList .nat
       rfl rfl acceptsIntList 7 (integerVectorInfo .nat)
   | .intListSymmetric => registerSpace (VectorDomain (IntDomain Int)) SymmetricDistance .intList .nat
-      rfl rfl acceptsIntList 7 (integerVectorInfo .int)
+      rfl rfl acceptsIntList 7 signedVectorInfo
   | .intListL1 => registerSpace (VectorDomain (IntDomain Int)) L1Distance .intList .nat
-      rfl rfl acceptsIntList 4 (integerVectorInfo .int)
+      rfl rfl acceptsIntList 4 signedVectorInfo
   | .intListSquaredL2 => registerSpace (VectorDomain (IntDomain Int)) SquaredL2Distance .intList .nat
-      rfl rfl acceptsIntList 5 (integerVectorInfo .int)
+      rfl rfl acceptsIntList 5 signedVectorInfo
   | .boolDiscrete => registerSpace BoolDomain DiscreteDistance .bool .bool
       rfl rfl (fun _ _ => true) 6 (fun _ => {})
 
@@ -214,6 +229,9 @@ def ffiSpaceUpper (s : PackedSpace) : Option Value := s.info.upper
 @[export odp_lean_space_size]
 def ffiSpaceSize (s : PackedSpace) : Option Value :=
   s.info.size.map (fun n => ⟨.nat,n⟩)
+
+@[export odp_lean_space_integer_width]
+def ffiSpaceIntegerWidth (s : PackedSpace) : Option UInt64 := some s.info.integerWidth
 
 @[export odp_lean_space_nan]
 def ffiSpaceNan (s : PackedSpace) : Option UInt64 := some (if s.info.nan then 1 else 0)
@@ -326,11 +344,13 @@ def Packed.nonzero (p : Packed) : Option Packed :=
   ffiMakeNonzero p.outputSpace
 
 @[export odp_lean_make_count]
-def ffiMakeCount : PackedSpace → Option Packed
+def ffiMakeCount (s : PackedSpace) (width : UInt8) : Option Packed :=
+  if !supportedSignedWidth width then none else
+  match s with
   | ⟨.natListSymmetric,d,m,_⟩ =>
-    some ⟨.natListSymmetric,.intAbsolute,makeCount d m⟩
+    some ⟨.natListSymmetric,.intAbsolute,makeSignedCount d m width.toNat⟩
   | ⟨.intListSymmetric,d,m,_⟩ =>
-    some ⟨.intListSymmetric,.intAbsolute,makeCount d m⟩
+    some ⟨.intListSymmetric,.intAbsolute,makeSignedCount d m width.toNat⟩
   | _ => none
 
 @[export odp_lean_make_clamp]
@@ -408,10 +428,10 @@ def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement 
   match s with
   | ⟨.intAbsolute,d,m,_⟩ => do
     let p ← makeDiscreteLaplaceFloat d m (Float.ofBits bits)
-    return ⟨.intAbsolute,.int,p⟩
+    return ⟨.intAbsolute,.int,p.postprocess (d.carrierBounds.saturate)⟩
   | ⟨.intListL1,d,m,_⟩ => do
     let p ← makeVectorLaplaceFloat d m (Float.ofBits bits)
-    return ⟨.intListL1,.intList,p⟩
+    return ⟨.intListL1,.intList,p.postprocess (List.map d.elementDomain.carrierBounds.saturate)⟩
   | _ => none
 
 @[export odp_lean_make_gaussian]
@@ -419,10 +439,10 @@ def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement
   match s with
   | ⟨.intAbsolute,d,m,_⟩ => do
     let p ← makeDiscreteGaussianFloat d m (Float.ofBits bits)
-    return ⟨.intAbsolute,.int,p⟩
+    return ⟨.intAbsolute,.int,p.postprocess (d.carrierBounds.saturate)⟩
   | ⟨.intListSquaredL2,d,m,_⟩ => do
     let p ← makeVectorGaussianFloat d m (Float.ofBits bits)
-    return ⟨.intListSquaredL2,.intList,p⟩
+    return ⟨.intListSquaredL2,.intList,p.postprocess (List.map d.elementDomain.carrierBounds.saturate)⟩
   | _ => none
 
 @[export odp_lean_make_discrete_laplace]
@@ -558,28 +578,38 @@ def ffiSpaceNat (directional flags : UInt8) (lo hi : UInt64) : Option PackedSpac
   if flags.toNat ≥ 4 then none else
   let b ← publicBounds flags.toNat lo.toNat hi.toNat
   match directional with
-  | 0 => some ⟨.natAbsolute,⟨b⟩,.unit,True.intro⟩
-  | 1 => some ⟨.natDirectional,⟨b⟩,.unit,True.intro⟩
+  | 0 => some ⟨.natAbsolute,{bounds := b},.unit,True.intro⟩
+  | 1 => some ⟨.natDirectional,{bounds := b},.unit,True.intro⟩
   | _ => none
 
+def publicSignedDomain (width : UInt8) (flags : Nat) (lo hi : UInt64) :
+    Option (IntDomain Int) := do
+  if !supportedSignedWidth width then none else
+  let b ← publicBounds flags (intOfBits lo) (intOfBits hi)
+  let d : IntDomain Int := {carrierBounds := signedCarrierBounds width.toNat}
+  if (match b.lower with | none => true | some x => acceptsInt d x) &&
+      (match b.upper with | none => true | some x => acceptsInt d x) then
+    some {d with bounds := b}
+  else none
+
 @[export odp_lean_space_int]
-def ffiSpaceInt (flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
+def ffiSpaceInt (width flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 4 then none else
-  let b ← publicBounds flags.toNat (intOfBits lo) (intOfBits hi)
-  some ⟨.intAbsolute,⟨b⟩,.unit,True.intro⟩
+  let d ← publicSignedDomain width flags.toNat lo hi
+  some ⟨.intAbsolute,d,.unit,True.intro⟩
 
 @[export odp_lean_space_nat_vector]
 def ffiSpaceNatVector (flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 8 then none else
   let b ← publicBounds flags.toNat lo.toNat hi.toNat
-  some ⟨.natListSymmetric,⟨⟨b⟩,if flags.toNat ≥ 4 then some size.toNat else none⟩,.unit,True.intro⟩
+  some ⟨.natListSymmetric,⟨{bounds := b},if flags.toNat ≥ 4 then some size.toNat else none⟩,.unit,True.intro⟩
 
 @[export odp_lean_space_int_vector]
-def ffiSpaceIntVector (metric flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
+def ffiSpaceIntVector (metric width flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 8 then none else
-  let b ← publicBounds flags.toNat (intOfBits lo) (intOfBits hi)
+  let element ← publicSignedDomain width flags.toNat lo hi
   let d : VectorDomain (IntDomain Int) :=
-    ⟨⟨b⟩,if flags.toNat ≥ 4 then some size.toNat else none⟩
+    ⟨element,if flags.toNat ≥ 4 then some size.toNat else none⟩
   match metric with
   | 0 => some ⟨.intListL1,d,.unit,True.intro⟩
   | 1 => some ⟨.intListSquaredL2,d,.unit,True.intro⟩

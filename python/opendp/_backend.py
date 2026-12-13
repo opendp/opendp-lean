@@ -34,6 +34,18 @@ class Nat(int):
     """Marker for the mathematical natural-number carrier."""
 
 
+_SIGNED_WIDTH = {"i8": 8, "i16": 16, "i32": 32, "i64": 64}
+
+
+def _signed_width(T):
+    if T is int:
+        T = "i32"
+    try:
+        return _SIGNED_WIDTH[T]
+    except KeyError as exc:
+        raise TypeError("expected a supported signed integer type") from exc
+
+
 class _Code(IntEnum):
     NAT = 0
     INT = 1
@@ -62,7 +74,7 @@ class Domain:
 
 @dataclass(frozen=True)
 class AtomDomain(Domain):
-    T: type
+    T: type | str
     bounds: tuple | None = None
     nan: bool = False
 
@@ -74,7 +86,9 @@ class VectorDomain(Domain):
 
 
 def atom_domain(T=int, *, bounds=None, nan=False):
-    if T not in (Nat, int, bool, float):
+    if T is int:
+        T = "i32"
+    if T not in (Nat, bool, float) and T not in _SIGNED_WIDTH:
         raise TypeError("unsupported atom carrier")
     return AtomDomain(T, None if bounds is None else tuple(bounds), nan)
 
@@ -278,8 +292,13 @@ class Space(_Owned):
     @property
     def domain(self):
         code = self._carrier
-        T = { _Code.NAT: Nat, _Code.INT: int, _Code.BOOL: bool,
-              _Code.NAT_LIST: Nat, _Code.INT_LIST: int, _Code.F64_ARRAY: float }[code]
+        if code in (_Code.INT, _Code.INT_LIST):
+            width = _status("space_integer_width", self._h)
+            T = f"i{width}"
+            if T not in _SIGNED_WIDTH:
+                raise OpenDPError("unsupported signed carrier width")
+        else:
+            T = {_Code.NAT: Nat, _Code.BOOL: bool, _Code.NAT_LIST: Nat, _Code.F64_ARRAY: float}[code]
         lo = _optional_value("space_lower", self._h)
         hi = _optional_value("space_upper", self._h)
         element = AtomDomain(T, None if lo is None and hi is None else (lo, hi),
@@ -312,9 +331,10 @@ def make_space(domain, metric):
         if flags or atom.nan:
             raise OpenDPError("only unrestricted Boolean domains are supported")
         return Space(_call("space_bool"))
-    if atom.T not in (Nat, int) or atom.nan:
+    if (atom.T is not Nat and atom.T not in _SIGNED_WIDTH) or atom.nan:
         raise OpenDPError("unsupported domain/metric pair")
-    signed = atom.T is int
+    signed = atom.T is not Nat
+    width = _signed_width(atom.T) if signed else 0
     a, b = (_word(0 if x is None else x, signed) for x in (lo, hi))
     if vector:
         n = _word(0 if size is None else size)
@@ -322,11 +342,11 @@ def make_space(domain, metric):
             return Space(_call("space_nat_vector", flags, a, b, n))
         if signed and metric in (Metric.L1, Metric.SQUARED_L2, Metric.SYMMETRIC):
             family = {Metric.L1: 0, Metric.SQUARED_L2: 1, Metric.SYMMETRIC: 2}[metric]
-            return Space(_call("space_int_vector", family, flags, a, b, n))
+            return Space(_call("space_int_vector", family, width, flags, a, b, n))
     elif not signed and metric in (Metric.ABSOLUTE, Metric.DIRECTIONAL):
         return Space(_call("space_nat", metric == Metric.DIRECTIONAL, flags, a, b))
     elif signed and metric == Metric.ABSOLUTE:
-        return Space(_call("space_int", flags, a, b))
+        return Space(_call("space_int", width, flags, a, b))
     raise OpenDPError("unsupported domain/metric pair")
 
 
@@ -495,8 +515,8 @@ def make_identity(input_domain, input_metric=None):
     return _construct(Transformation, "space_identity", input_domain, input_metric)
 
 
-def make_count(input_domain, input_metric=None):
-    return _construct(Transformation, "make_count", input_domain, input_metric)
+def make_count(input_domain, input_metric=None, *, TO=int):
+    return _construct(Transformation, "make_count", input_domain, input_metric, _signed_width(TO))
 
 
 def make_clamp(input_domain, input_metric=None, *, upper):
@@ -527,8 +547,8 @@ def then_identity():
     return _Partial(make_identity)
 
 
-def then_count():
-    return _Partial(make_count)
+def then_count(*, TO=int):
+    return _Partial(make_count, TO=TO)
 
 
 def then_clamp(*, upper):

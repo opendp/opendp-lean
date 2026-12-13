@@ -19,7 +19,7 @@ def makeCount [Domain D] (domain : VectorDomain D) (metric : SymmetricDistance) 
   outputCompatible := True.intro
   eval xs := Int.ofNat xs.length
   map (d : Nat) := d
-  valid _ _ := ⟨True.intro, True.intro⟩
+  valid _ _ := ⟨⟨True.intro, True.intro⟩, ⟨True.intro, True.intro⟩⟩
   stable x y d _ _ h := by
     change SymmetricClose x y d at h
     obtain ⟨c,a,b,hx,hy,hd⟩ := h
@@ -32,6 +32,31 @@ def makeCount [Domain D] (domain : VectorDomain D) (metric : SymmetricDistance) 
       ((y.length : Int) ≤ (x.length : Int) + (d : Int))
     exact ⟨by exact_mod_cast h₁, by exact_mod_cast h₂⟩
 
+/-- Saturating a count to a machine carrier is a verified, 1-stable cast.
+    The resulting space retains the carrier interval independently of
+    analyst-specified bounds. -/
+def makeSaturateInt (domain : IntDomain Int) (metric : AbsoluteDistance)
+    (range : Bounds Int) (h : range.consistent) :
+    Transformation (IntDomain Int) AbsoluteDistance (IntDomain Int) AbsoluteDistance where
+  inputDomain := domain
+  inputMetric := metric
+  outputDomain := {carrierBounds := range}
+  outputMetric := metric
+  inputCompatible := True.intro
+  outputCompatible := True.intro
+  eval := range.saturate
+  map d := d
+  valid x _ := ⟨⟨True.intro,True.intro⟩, range.saturate_member h x⟩
+  stable x y d _ _ hxy :=
+    ⟨range.saturate_le_add x y d hxy.1, range.saturate_le_add y x d hxy.2⟩
+
+def makeSignedCount [Domain D] (domain : VectorDomain D) (metric : SymmetricDistance)
+    (width : Nat) :
+    Transformation (VectorDomain D) SymmetricDistance (IntDomain Int) AbsoluteDistance :=
+  chainCompatible (makeCount domain metric)
+    (makeSaturateInt {} .unit (signedCarrierBounds width) (signedCarrierBounds_consistent width))
+    rfl rfl
+
 /-- Packed-array count under the weaker length-only metric. -/
 def makeFloatArrayCount (domain : FloatArrayDomain) (metric : LengthDistance) :
     Transformation FloatArrayDomain LengthDistance (IntDomain Nat) DirectionalDistance where
@@ -43,7 +68,7 @@ def makeFloatArrayCount (domain : FloatArrayDomain) (metric : LengthDistance) :
   outputCompatible := True.intro
   eval (xs : FloatArray) := xs.size
   map (d : Nat) := (d,d)
-  valid _ _ := ⟨True.intro, True.intro⟩
+  valid _ _ := ⟨⟨True.intro, True.intro⟩, ⟨True.intro, True.intro⟩⟩
   stable _ _ _ _ _ h := h
 
 /-- Exact bounded sum on nonnegative integer records. Clipping is fused
@@ -106,7 +131,7 @@ def makeBoundedSum (domain : VectorDomain (IntDomain Nat)) (metric : SymmetricDi
   outputCompatible := True.intro
   eval := boundedSumEval k
   map (d : Nat) := (k*d,k*d)
-  valid _ _ := ⟨True.intro, True.intro⟩
+  valid _ _ := ⟨⟨True.intro, True.intro⟩, ⟨True.intro, True.intro⟩⟩
   stable _ _ _ _ _ h := boundedSum_stable k h
 
 def makeClamp (domain : IntDomain Nat) (metric : DirectionalDistance) (k : Nat) :
@@ -119,7 +144,7 @@ def makeClamp (domain : IntDomain Nat) (metric : DirectionalDistance) (k : Nat) 
   outputCompatible := True.intro
   eval x := Nat.min x k
   map d := d
-  valid x _ := ⟨True.intro, Nat.min_le_right _ _⟩
+  valid x _ := ⟨⟨True.intro, Nat.min_le_right _ _⟩, ⟨True.intro, True.intro⟩⟩
   stable (x : Nat) (y : Nat) (d : Nat × Nat) _ _ h := by
     have bound (a b e : Nat) (h : a ≤ b+e) : min a k ≤ min b k+e := by omega
     exact ⟨bound x y d.1 h.1, bound y x d.2 h.2⟩
