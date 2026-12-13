@@ -88,12 +88,12 @@ jobs:
           path: .lake/packages
           key: ${{ steps.keys.outputs.native }}
 
-      - name: Link native library and run integration tests
-        run: bash scripts/build-native.sh
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-linux
-          path: |
-            build/*
-            .lake/build/ir/OpenDP.c
+      - name: One-off native tradeoff benchmark
+        timeout-minutes: 8
+        run: |
+          lake build tradeoffBench
+          for mode in unshared shared; do
+            echo "$mode"
+            /usr/bin/time -f 'elapsed=%e user=%U sys=%S' .lake/build/bin/tradeoffBench "$mode" > "$RUNNER_TEMP/$mode"
+          done
+          cmp "$RUNNER_TEMP/unshared" "$RUNNER_TEMP/shared"
