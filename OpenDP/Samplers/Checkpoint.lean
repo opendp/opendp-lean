@@ -143,36 +143,34 @@ theorem ofSpec_logical (initial : S) (reference : S → Sampler A)
     rw [waiting s (cursor xs) t d he] at h
     exact h.symm
 
-private theorem success_extend (p : Sampler A) (c d : Cursor) (a : A)
-    (h : p.run c = some (a,d)) (tail : List Byte) :
-    p.logical (c.view ++ tail) = some (a,d.view ++ tail) := by
-  apply p.extend
-  rw [← p.refines c,h]
-  rfl
+/-- Atomic operations keep their entire input on exhaustion. -/
+def atomicStep (run : Cursor → Option (A × Cursor)) (_ : Unit) (c : Cursor) :
+    Chunk A Unit :=
+  match run c with
+  | some z => .inl z
+  | none => .inr ((),c)
 
-/-- Arbitrary existing cursor samplers can serve as atomic chunks. No
-    continuation is allocated during a successful atomic execution. -/
-def atomic (p : Sampler A) : Checkpoint A :=
-  ofSpec () (fun _ => p)
-    (fun _ c => match p.run c with
-      | some (a,d) => .inl (a,d)
-      | none => .inr ((),c))
-    (by
-      intro _ c tail
-      cases h : p.run c with
-      | none => rfl
-      | some z =>
-        obtain ⟨a,d⟩ := z
-        exact success_extend p c d a h tail)
-    (by
-      intro _ c _ d h
-      cases hr : p.run c with
-      | none =>
-        have he : c = d := congrArg Prod.snd (Sum.inr.inj (by simpa only [hr] using h))
-        subst d
-        rw [← p.refines c,hr]
-        rfl
-      | some z => simp [hr] at h)
+theorem atomicStep_result (run : Cursor → Option (A × Cursor)) (u : Unit) (c : Cursor) :
+    (atomicStep run u c).result = run c := by
+  unfold atomicStep
+  cases run c <;> rfl
+
+def atomic (p : Sampler A) : Checkpoint A where
+  State := Unit
+  initial := ()
+  step := atomicStep p.run
+  causal := by
+    intro u
+    simpa only [atomicStep_result] using p.causal
+  resume := by
+    intro u c t d h tail
+    have hd : c = d := by
+      unfold atomicStep at h
+      split at h
+      next => contradiction
+      next => exact congrArg Prod.snd (Sum.inr.inj h)
+    subst d
+    simp only [atomicStep_result]
 
 /-- The residual after a bind either remains in the left computation or
     contains the right state. Neither a finished left computation nor
@@ -265,83 +263,223 @@ def bind (p : Checkpoint A) (f : A → Checkpoint B) : Checkpoint B :=
             subst d
             exact hw)
 
-/-- Checkpoint a loop at completed iterations, leaving only the
-    unfinished body to replay. Termination of the chunk follows from
-    the original consuming-iteration invariant. -/
-def loopStep (body : S → Sampler (Sum A S)) (h : Sampler.Progress body)
-    (s : S) (c : Cursor) : Chunk A S :=
-  match _he : (body s).run c with
-  | none => .inr (s,c)
-  | some (.inl a,d) => .inl (a,d)
-  | some (.inr t,d) => loopStep body h t d
+/-- Cursor equations expose the familiar finite execution interface to
+    mechanism proofs without requiring them to unfold residual states. -/
+theorem run_atomic (p : Sampler A) (c : Cursor) :
+    (atomic p).run c = p.run c :=
+  atomicStep_result p.run () c
+
+theorem run_bind (p : Checkpoint A) (f : A → Checkpoint B) (c : Cursor) :
+    (p.bind f).run c = (p.run c >>= fun (a,d) => (f a).run d) := by
+  change (bindStep p f (.inl p.initial) c).result =
+    ((p.step p.initial c).result >>= fun (a,d) => ((f a).step (f a).initial d).result)
+  rw [bindStep]
+  cases he : p.step p.initial c with
+  | inr z => cases z; rfl
+  | inl z =>
+    obtain ⟨a,d⟩ := z
+    change (rightStep p f a (f a).initial d).result =
+      ((f a).step (f a).initial d).result
+    unfold rightStep
+    cases hf : (f a).step (f a).initial d with
+    | inl z => rfl
+    | inr z => cases z; rfl
+
+/-- A suspended iteration retains its index and the dependent body state.
+    This keeps the state in Type, avoiding a universe increase per nested loop. -/
+abbrev LoopState (body : S → Checkpoint (Sum A S)) := Σ s : S, (body s).State
+
+abbrev initialBody (body : S → Checkpoint (Sum A S)) (s : S) :=
+  (body s).spec (body s).initial
+
+def loopNext (body : S → Checkpoint (Sum A S))
+    (h : Sampler.Progress (initialBody body)) : Sum A S → Sampler A
+  | .inl a => Sampler.pure a
+  | .inr t => Sampler.loop (initialBody body) h t
+
+def loopSpec (body : S → Checkpoint (Sum A S))
+    (h : Sampler.Progress (initialBody body)) (s : LoopState body) : Sampler A :=
+  ((body s.1).spec s.2).bind (loopNext body h)
+
+theorem loopSpec_initial (body : S → Checkpoint (Sum A S))
+    (h : Sampler.Progress (initialBody body)) (s : S) :
+    (loopSpec body h ⟨s,(body s).initial⟩).logical =
+      (Sampler.loop (initialBody body) h s).logical := by
+  funext xs
+  change viewResult ((initialBody body s).run (cursor xs) >>= fun (z,d) =>
+    (loopNext body h z).run d) =
+      viewResult (Sampler.loopRun (initialBody body) h s (cursor xs))
+  rw [Sampler.loopRun]
+  split
+  next he => rw [he]; rfl
+  next a d he => rw [he]; rfl
+  next t d he => rw [he]; rfl
+
+/-- Only fresh iterations recurse. Their complete continuing executions
+    consume entropy, exactly as in the original finite-tape semantics. -/
+def freshStep (body : S → Checkpoint (Sum A S))
+    (h : Sampler.Progress (initialBody body)) (s : S)
+    (c : Cursor) : Chunk A (LoopState body) :=
+  match _he : (body s).step (body s).initial c with
+  | .inr (u,d) => .inr (⟨s,u⟩,d)
+  | .inl (.inl a,d) => .inl (a,d)
+  | .inl (.inr t,d) => freshStep body h t d
 termination_by c.view.length
-decreasing_by exact h s c t d _he
+decreasing_by
+  apply h s c t d
+  change ((body s).step (body s).initial c).result = _
+  rw [_he]
+  rfl
 
-/-- Nondependent equation for use in correspondence proofs. -/
-theorem loopStep_eq (body : S → Sampler (Sum A S)) (h : Sampler.Progress body)
-    (s : S) (c : Cursor) :
-    loopStep body h s c =
-      match (body s).run c with
-      | none => .inr (s,c)
-      | some (.inl a,d) => .inl (a,d)
-      | some (.inr t,d) => loopStep body h t d := by
-  rw [loopStep]
-  split <;> rename_i he <;> simp_all
+theorem freshStep_eq (body : S → Checkpoint (Sum A S))
+    (h : Sampler.Progress (initialBody body)) (s : S) (c : Cursor) :
+    freshStep body h s c =
+      match (body s).step (body s).initial c with
+      | .inr (u,d) => .inr (⟨s,u⟩,d)
+      | .inl (.inl a,d) => .inl (a,d)
+      | .inl (.inr t,d) => freshStep body h t d := by
+  rw [freshStep]
+  split <;> simp_all
 
-theorem loopStep_correct (body : S → Sampler (Sum A S)) (h : Sampler.Progress body)
-    (s : S) (c : Cursor) (tail : List Byte) :
-    (Sampler.loop body h s).logical (c.view ++ tail) =
-      match loopStep body h s c with
+/-- A resumed body runs once without a progress requirement. Subsequent
+    fresh iterations use the decreasing entropy length measure. -/
+def nestedStep (body : S → Checkpoint (Sum A S))
+    (h : Sampler.Progress (initialBody body)) (s : LoopState body)
+    (c : Cursor) : Chunk A (LoopState body) :=
+  match (body s.1).step s.2 c with
+  | .inr (u,d) => .inr (⟨s.1,u⟩,d)
+  | .inl (.inl a,d) => .inl (a,d)
+  | .inl (.inr t,d) => freshStep body h t d
+
+theorem freshStep_correct (body : S → Checkpoint (Sum A S))
+    (h : Sampler.Progress (initialBody body)) (s : S) (c : Cursor)
+    (tail : List Byte) :
+    (Sampler.loop (initialBody body) h s).logical (c.view ++ tail) =
+      match freshStep body h s c with
       | .inl (a,d) => some (a,d.view ++ tail)
-      | .inr (t,d) => (Sampler.loop body h t).logical (d.view ++ tail) := by
-  rw [loopStep_eq]
-  cases he : (body s).run c with
-  | none => rfl
-  | some z =>
-    obtain ⟨z,d⟩ := z
-    obtain ⟨used,hu,hc⟩ := (body s).causal c z d he
-    let e := cursor (c.view ++ tail)
-    obtain ⟨f,hf,hview⟩ := hc e (d.view ++ tail) (by simp [e,hu,List.append_assoc])
-    change viewResult (Sampler.loopRun body h s e) = _
-    rw [Sampler.loopRun,hf]
-    cases z with
-    | inl a => simp [viewResult,hview]
-    | inr t =>
-      change viewResult (Sampler.loopRun body h t f) = _
-      have ih := loopStep_correct body h t d tail
-      rw [← ih,← hview,← (Sampler.loop body h t).refines f]
-      rfl
-termination_by c.view.length
-decreasing_by exact h s c _ _ he
-
-theorem loopStep_waiting (body : S → Sampler (Sum A S)) (h : Sampler.Progress body)
-    (s : S) (c : Cursor) (t : S) (d : Cursor)
-    (he : loopStep body h s c = .inr (t,d)) :
-    (Sampler.loop body h t).logical d.view = none := by
-  rw [loopStep_eq] at he
-  cases hr : (body s).run c with
-  | none =>
-    rw [hr] at he
-    have heq : (s,c) = (t,d) := Sum.inr.inj he
-    cases heq
-    rw [← (Sampler.loop body h s).refines c]
-    change viewResult (Sampler.loopRun body h s c) = none
-    rw [Sampler.loopRun,hr]
+      | .inr (u,d) => (loopSpec body h u).logical (d.view ++ tail) := by
+  rw [← loopSpec_initial body h s, freshStep_eq]
+  unfold loopSpec
+  rw [Sampler.logical_bind]
+  change ((initialBody body s).logical (c.view ++ tail) >>= fun (z,rest) =>
+    (loopNext body h z).logical rest) = _
+  rw [(body s).correct (body s).initial c tail]
+  cases he : (body s).step (body s).initial c with
+  | inr z =>
+    obtain ⟨u,d⟩ := z
+    simp only [Sampler.logical_bind]
     rfl
-  | some z =>
+  | inl z =>
+    obtain ⟨z,d⟩ := z
+    cases z with
+    | inl a =>
+      change (Sampler.pure a).logical (d.view ++ tail) = some (a,d.view ++ tail)
+      simp [Sampler.logical,Sampler.pure,viewResult]
+    | inr t =>
+      change (Sampler.loop (initialBody body) h t).logical (d.view ++ tail) = _
+      exact freshStep_correct body h t d tail
+termination_by c.view.length
+decreasing_by
+  apply h s c t d
+  change ((body s).step (body s).initial c).result = _
+  rw [he]
+  rfl
+
+theorem freshStep_waiting (body : S → Checkpoint (Sum A S))
+    (h : Sampler.Progress (initialBody body)) (s : S) (c : Cursor)
+    (u : LoopState body) (d : Cursor)
+    (he : freshStep body h s c = .inr (u,d)) :
+    (loopSpec body h u).logical d.view = none := by
+  rw [freshStep_eq] at he
+  cases hr : (body s).step (body s).initial c with
+  | inr z =>
+    obtain ⟨v,e⟩ := z
+    rw [hr] at he
+    have eq : (⟨s,v⟩,e) = (u,d) := Sum.inr.inj he
+    have hw := (body s).waiting (body s).initial c v e hr
+    obtain ⟨hu,hd⟩ := Prod.mk.inj eq
+    subst u
+    subst d
+    unfold loopSpec
+    rw [Sampler.logical_bind]
+    change ((body s).spec v).logical e.view >>= _ = none
+    rw [hw]
+    rfl
+  | inl z =>
     obtain ⟨z,e⟩ := z
     rw [hr] at he
     cases z with
     | inl a => contradiction
-    | inr u =>
-      exact loopStep_waiting body h u e t d he
+    | inr t =>
+      exact freshStep_waiting body h t e u d he
 termination_by c.view.length
-decreasing_by exact h s c _ _ hr
+decreasing_by
+  apply h s c t e
+  change ((body s).step (body s).initial c).result = _
+  rw [hr]
+  rfl
 
-def loop (body : S → Sampler (Sum A S)) (h : Sampler.Progress body)
-    (s : S) : Checkpoint A :=
-  ofSpec s (Sampler.loop body h) (loopStep body h)
-    (loopStep_correct body h) (loopStep_waiting body h)
+def loop (body : S → Checkpoint (Sum A S))
+    (h : Sampler.Progress (initialBody body)) (s : S) : Checkpoint A :=
+  ofSpec ⟨s,(body s).initial⟩ (loopSpec body h) (nestedStep body h)
+    (by
+      intro u c tail
+      obtain ⟨s,v⟩ := u
+      let p := body s
+      unfold loopSpec
+      rw [Sampler.logical_bind]
+      change ((p.spec v).logical (c.view ++ tail) >>= fun (z,rest) =>
+        (loopNext body h z).logical rest) = _
+      rw [p.correct v c tail]
+      unfold nestedStep
+      cases he : p.step v c with
+      | inr z =>
+        obtain ⟨w,d⟩ := z
+        simp only [Sampler.logical_bind]
+        rfl
+      | inl z =>
+        obtain ⟨z,d⟩ := z
+        cases z with
+        | inl a =>
+          change (Sampler.pure a).logical (d.view ++ tail) = some (a,d.view ++ tail)
+          simp [Sampler.logical,Sampler.pure,viewResult]
+        | inr t =>
+          change (Sampler.loop (initialBody body) h t).logical (d.view ++ tail) = _
+          have hc := freshStep_correct body h t d tail
+          dsimp only
+          cases hf : freshStep body h t d with
+          | inl z =>
+            obtain ⟨a,e⟩ := z
+            simpa only [hf] using hc
+          | inr z =>
+            obtain ⟨u,e⟩ := z
+            simpa only [hf,loopSpec] using hc)
+    (by
+      intro u c v d he
+      obtain ⟨s,u⟩ := u
+      let p := body s
+      unfold nestedStep at he
+      cases hr : p.step u c with
+      | inr z =>
+        obtain ⟨w,e⟩ := z
+        rw [hr] at he
+        have eq : (⟨s,w⟩,e) = (v,d) := Sum.inr.inj he
+        have hw := p.waiting u c w e hr
+        obtain ⟨hv,hd⟩ := Prod.mk.inj eq
+        subst v
+        subst d
+        unfold loopSpec
+        rw [Sampler.logical_bind]
+        change (p.spec w).logical e.view >>= _ = none
+        rw [hw]
+        rfl
+      | inl z =>
+        obtain ⟨z,e⟩ := z
+        rw [hr] at he
+        cases z with
+        | inl a => contradiction
+        | inr t =>
+          exact freshStep_waiting body h t e v d he)
 
 /-- Arbitrary finite refill schedules have exactly the original tape
     semantics, including the unused suffix. This also covers schedules
