@@ -390,10 +390,10 @@ class Transformation(_Computation):
         try:
             actual = self.map(d_in)
             # Validate the budget's interchange type, including unsigned range.
-            _encode(self._output_space._distance, d_out)
+            bound = _decode(_encode(self._output_space._distance, d_out))
             if isinstance(actual, tuple):
-                return all(a <= b for a, b in zip(actual, d_out))
-            return actual <= d_out
+                return all(a <= b for a, b in zip(actual, bound))
+            return actual <= bound
         except (OpenDPException, OverflowError, TypeError, ValueError):
             if debug:
                 raise

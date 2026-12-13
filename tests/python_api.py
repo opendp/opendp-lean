@@ -13,7 +13,7 @@ space = (domain, dp.symmetric_distance())
 sum_t = space >> dp.t.then_bounded_sum(upper=3)
 assert sum_t.input_space == space
 assert sum_t.invoke([2, 5]) == 5 and sum_t.map(2) == (6, 6)
-assert sum_t.check(2, (6, 7)) and not sum_t.check(2, (7, 5))
+assert sum_t.check(2, iter((6, 7))) and not sum_t.check(2, iter((7, 5)))
 clamped = space >> (dp.t.then_bounded_sum(upper=3) >> dp.t.then_clamp(upper=4))
 assert clamped.output_domain == dp.atom_domain(T=dp.Nat, bounds=(None, 4))
 m = clamped >> dp.t.then_nonzero() >> dp.m.make_randomized_response_bool(0.5)
