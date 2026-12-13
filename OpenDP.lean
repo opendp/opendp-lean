@@ -1,0 +1,410 @@
+module
+
+public import OpenDP.Transformations
+public import OpenDP.Measurements
+public import OpenDP.Measurements.Laplace
+public import OpenDP.Measurements.Gaussian
+public import OpenDP.Accounting
+
+@[expose] public section
+
+set_option warningAsError true
+
+namespace OpenDP.Dynamic
+
+open Compact (Sampler)
+
+/-- Reified interchange types; no registry or Cartesian product of types. -/
+inductive Code where
+  | nat
+  | int
+  | bool
+  | f64Array
+  | natList
+  | guarantee
+  | pair (left right : Code)
+  deriving DecidableEq
+
+abbrev Code.denote : Code → Type
+  | .nat => Nat
+  | .int => Int
+  | .bool => Bool
+  | .f64Array => FloatArray
+  | .natList => List Nat
+  | .guarantee => PrivacyGuarantee
+  | .pair a b => a.denote × b.denote
+
+structure Value where
+  code : Code
+  data : code.denote
+
+def Value.as (v : Value) (c : Code) : Option c.denote :=
+  if h : v.code = c then some (h ▸ v.data) else none
+
+def Value.pair (a b : Value) : Value :=
+  ⟨.pair a.code b.code, (a.data, b.data)⟩
+
+def Value.first : Value → Option Value
+  | ⟨.pair a _, (x, _)⟩ => some ⟨a, x⟩
+  | _ => none
+
+def Value.second : Value → Option Value
+  | ⟨.pair _ b, (_, y)⟩ => some ⟨b, y⟩
+  | _ => none
+
+
+/-- A closed dispatch table of supported descriptor TYPE pairs, not a
+    second representation of their values or semantics. -/
+inductive Kind where
+  | natDirectional
+  | natAbsolute
+  | intAbsolute
+  | f64ArrayLength
+  | natListEdits
+  | boolDiscrete
+  deriving DecidableEq
+
+abbrev Kind.D : Kind → Type
+  | .natDirectional => IntDomain Nat
+  | .natAbsolute => IntDomain Nat
+  | .intAbsolute => IntDomain Int
+  | .f64ArrayLength => FloatArrayDomain
+  | .natListEdits => VectorDomain (IntDomain Nat)
+  | .boolDiscrete => BoolDomain
+
+abbrev Kind.M : Kind → Type
+  | .natDirectional => DirectionalDistance
+  | .natAbsolute => AbsoluteDistance
+  | .intAbsolute => AbsoluteDistance
+  | .f64ArrayLength => LengthDistance
+  | .natListEdits => InsertDeleteDistance
+  | .boolDiscrete => DiscreteDistance
+
+abbrev Kind.domainInst (k : Kind) : Domain k.D :=
+  match k with
+  | .natDirectional => inferInstance
+  | .natAbsolute => inferInstance
+  | .intAbsolute => inferInstance
+  | .f64ArrayLength => inferInstance
+  | .natListEdits => inferInstance
+  | .boolDiscrete => inferInstance
+
+abbrev Kind.metricInst (k : Kind) : Metric k.M :=
+  match k with
+  | .natDirectional => inferInstance
+  | .natAbsolute => inferInstance
+  | .intAbsolute => inferInstance
+  | .f64ArrayLength => inferInstance
+  | .natListEdits => inferInstance
+  | .boolDiscrete => inferInstance
+
+abbrev Kind.spaceInst (k : Kind) : @MetricSpace k.D k.M k.domainInst k.metricInst :=
+  match k with
+  | .natDirectional => inferInstance
+  | .natAbsolute => inferInstance
+  | .intAbsolute => inferInstance
+  | .f64ArrayLength => inferInstance
+  | .natListEdits => inferInstance
+  | .boolDiscrete => inferInstance
+
+def Kind.domainEq (k : Kind) : DecidableEq k.D :=
+  match k with
+  | .natDirectional => inferInstance
+  | .natAbsolute => inferInstance
+  | .intAbsolute => inferInstance
+  | .f64ArrayLength => inferInstance
+  | .natListEdits => inferInstance
+  | .boolDiscrete => inferInstance
+
+def Kind.metricEq (k : Kind) : DecidableEq k.M :=
+  match k with
+  | .natDirectional => inferInstance
+  | .natAbsolute => inferInstance
+  | .intAbsolute => inferInstance
+  | .f64ArrayLength => inferInstance
+  | .natListEdits => inferInstance
+  | .boolDiscrete => inferInstance
+
+abbrev Kind.code : Kind → Code
+  | .natDirectional => .nat
+  | .natAbsolute => .nat
+  | .intAbsolute => .int
+  | .f64ArrayLength => .f64Array
+  | .natListEdits => .natList
+  | .boolDiscrete => .bool
+
+abbrev Kind.distance : Kind → Code
+  | .natDirectional => .pair .nat .nat
+  | .natAbsolute => .nat
+  | .intAbsolute => .nat
+  | .f64ArrayLength => .nat
+  | .natListEdits => .nat
+  | .boolDiscrete => .bool
+
+theorem Kind.carrier_eq (k : Kind) :
+    @Domain.Carrier k.D k.domainInst = k.code.denote := by cases k <;> rfl
+
+theorem Kind.distance_eq (k : Kind) :
+    @Metric.Distance k.M k.metricInst = k.distance.denote := by cases k <;> rfl
+
+abbrev Kind.Trans (i o : Kind) :=
+  @Transformation i.D i.M o.D o.M i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst
+
+abbrev Kind.Meas (i : Kind) (a : Type) :=
+  @Measurement i.D i.M a i.domainInst i.metricInst i.spaceInst
+
+/-- For bounded scalar inputs, retain the cheap validation used by the
+    experiment. Other domain membership remains an invocation precondition. -/
+def Kind.accepts (k : Kind) (d : k.D) (x : @Domain.Carrier k.D k.domainInst) : Bool :=
+  match k with
+  | .natDirectional => @decide (Domain.member d x) (IntDomain.memberDecidable d x)
+  | .natAbsolute => @decide (Domain.member d x) (IntDomain.memberDecidable d x)
+  | .intAbsolute => @decide (Domain.member d x) (IntDomain.memberDecidable d x)
+  | _ => true
+
+/-- The type indices carry the selected instances, including when a
+    concrete Kind is only known at runtime. Keep this dispatch local. -/
+local instance (k : Kind) : Domain k.D := k.domainInst
+local instance (k : Kind) : Metric k.M := k.metricInst
+local instance (k : Kind) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
+
+structure Packed where
+  input : Kind
+  output : Kind
+  value : input.Trans output
+
+def Packed.chain (p q : Packed) : Option Packed :=
+  if h : p.output = q.input then
+    letI := q.input.domainEq
+    letI := q.input.metricEq
+    let f : p.input.Trans q.input := h ▸ p.value
+    (OpenDP.chain f q.value).map fun v => ⟨p.input,q.output,v⟩
+  else none
+
+def Packed.invoke (p : Packed) (v : Value) : Option Value := do
+  let raw ← v.as p.input.code
+  let x := cast p.input.carrier_eq.symm raw
+  if p.input.accepts p.value.inputDomain x then
+    some ⟨p.output.code, cast p.output.carrier_eq (p.value.eval x)⟩
+  else none
+
+def Packed.map (p : Packed) (d : Value) : Option Value := do
+  let raw ← d.as p.input.distance
+  return ⟨p.output.distance, cast p.output.distance_eq (p.value.map (cast p.input.distance_eq.symm raw))⟩
+
+structure PackedMeasurement where
+  input : Kind
+  output : Code
+  value : input.Meas output.denote
+
+def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Option PackedMeasurement :=
+  if h : p.output = q.input then
+    letI := q.input.domainEq
+    letI := q.input.metricEq
+    let f : p.input.Trans q.input := h ▸ p.value
+    (OpenDP.thenMeasurement f q.value).map fun v => ⟨p.input,q.output,v⟩
+  else none
+
+def PackedMeasurement.pair (p q : PackedMeasurement) : Option PackedMeasurement :=
+  if h : p.input = q.input then
+    letI := q.input.domainEq
+    letI := q.input.metricEq
+    let f : q.input.Meas p.output.denote := h ▸ p.value
+    (pairMeasurement f q.value).map
+      fun v => ⟨q.input,.pair p.output q.output,v⟩
+  else none
+
+def PackedMeasurement.prepare (p : PackedMeasurement) (v : Value) :
+    Option (Sampler Value) := do
+  let raw ← v.as p.input.code
+  let x := cast p.input.carrier_eq.symm raw
+  if p.input.accepts p.value.inputDomain x then
+    some ((p.value.eval x).bind (fun a => Sampler.pure ⟨p.output, a⟩))
+  else none
+
+def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Option Value := do
+  let raw ← d.as p.input.distance
+  return ⟨.guarantee, p.value.map (cast p.input.distance_eq.symm raw)⟩
+
+def Packed.identityOutput (p : Packed) : Packed :=
+  ⟨p.output,p.output, identity p.value.outputDomain p.value.outputMetric p.value.outputCompatible⟩
+
+def Packed.nonzero (p : Packed) : Option Packed :=
+  match h : p.output with
+  | .natDirectional =>
+    let f : p.input.Trans .natDirectional := h ▸ p.value
+    some ⟨.natDirectional,.boolDiscrete,OpenDP.nonzero f.outputDomain⟩
+  | _ => none
+
+@[export odp_lean_dyn_bounded_sum]
+def ffiBoundedSum (k : UInt64) : Packed :=
+  ⟨.natListEdits, .natDirectional, boundedSum k.toNat⟩
+
+@[export odp_lean_value_nat_list_empty]
+def ffiNatListEmpty : Unit → Value := fun _ => ⟨.natList, []⟩
+
+@[export odp_lean_value_nat_list_cons]
+def ffiNatListCons (x : UInt64) (xs : Value) : Option Value := do
+  let data ← xs.as .natList
+  return ⟨.natList,x.toNat :: data⟩
+
+@[export odp_lean_dyn_count]
+def ffiCount : Unit → Packed := fun _ => ⟨.f64ArrayLength, .natDirectional, count⟩
+
+@[export odp_lean_dyn_clamp]
+def ffiClamp (k : UInt64) : Packed :=
+  ⟨.natDirectional, .natDirectional, clamp k.toNat⟩
+
+@[export odp_lean_dyn_identity_array]
+def ffiIdentityArray : Unit → Packed := fun _ => ⟨.f64ArrayLength, .f64ArrayLength, identity ({} : FloatArrayDomain) LengthDistance.unit True.intro⟩
+
+/-- A runtime-selected identity uses one generic constructor. -/
+@[export odp_lean_dyn_identity_output]
+def ffiIdentityOutput (p : Packed) : Packed :=
+  p.identityOutput
+
+/-- Runtime constructor dispatch matches only the input family required. -/
+@[export odp_lean_dyn_nonzero]
+def ffiNonzero (p : Packed) : Option Packed :=
+  p.nonzero
+
+@[export odp_lean_dyn_absolute_identity]
+def ffiAbsoluteIdentity (k : UInt64) : Packed :=
+  ⟨.natAbsolute, .natAbsolute,
+    identity ({bounds := {upper := some k.toNat}} : IntDomain Nat) AbsoluteDistance.unit True.intro⟩
+
+@[export odp_lean_dyn_chain]
+def ffiChain (p q : Packed) : Option Packed := p.chain q
+
+@[export odp_lean_dyn_invoke]
+def ffiInvoke (p : Packed) (v : Value) : Option Value := p.invoke v
+
+@[export odp_lean_dyn_map]
+def ffiMap (p : Packed) (d : Value) : Option Value := p.map d
+
+@[export odp_lean_rr]
+def ffiRR : Unit → PackedMeasurement := fun _ =>
+  ⟨.boolDiscrete, .bool, randomizedResponse⟩
+
+/-- Public binary64 parameters enter through their exact bit patterns. -/
+@[export odp_lean_make_rr]
+def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
+  let m ← makeRandomizedResponseBool (Float.ofBits bits)
+  return ⟨.boolDiscrete, .bool, m⟩
+
+@[export odp_lean_make_discrete_laplace]
+def ffiMakeDiscreteLaplace (bits : UInt64) : Option PackedMeasurement := do
+  let m ← makeDiscreteLaplaceFloat (Float.ofBits bits)
+  return ⟨.intAbsolute, .int, m⟩
+
+@[export odp_lean_make_discrete_gaussian]
+def ffiMakeDiscreteGaussian (bits : UInt64) : Option PackedMeasurement := do
+  let m ← makeDiscreteGaussianFloat (Float.ofBits bits)
+  return ⟨.intAbsolute, .int, m⟩
+
+@[export odp_lean_discrete_laplace_count]
+def ffiDiscreteLaplaceCount : Unit → PackedMeasurement := fun _ =>
+  ⟨.natDirectional, .nat, discreteLaplaceCount⟩
+
+@[export odp_lean_then_measurement]
+def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) : Option PackedMeasurement :=
+  p.thenMeasurement q
+
+@[export odp_lean_measure_pair]
+def ffiMeasurePair (p q : PackedMeasurement) : Option PackedMeasurement := p.pair q
+
+/-- All measurement invocation now runs the packed cursor implementation.
+    The list interpreter is used only in its correctness proof. -/
+def runSampler (p : Sampler α) (h : IO.FS.Handle) : IO α := do
+  let (a, _) ← p.runBuffered h ⟨ByteArray.empty,0,Nat.zero_le _⟩
+  return a
+
+@[export odp_lean_measure_invoke]
+def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : IO (Option Value) := do
+  match p.prepare v with
+  | none => pure none
+  | some sampler =>
+    let h ← IO.FS.Handle.mk "/dev/urandom" .read
+    return some (← runSampler sampler h)
+
+@[export odp_lean_measure_map]
+def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Option Value := p.map d
+
+/-- The epsilon budget is supplied as its exact binary64 bits, and slack
+    as a public rational numerator and denominator. -/
+@[export odp_lean_guarantee_allows]
+def ffiGuaranteeAllows (v : Value) (eps num den : UInt64) : Option UInt64 := do
+  let g ← v.as .guarantee
+  if den == 0 then none else
+    let b : ApproxDP := ⟨Numerics.ofFloat (Float.ofBits eps), (num.toNat : Rat) / (den.toNat : Rat)⟩
+    some (if b.allowsCertified g then 1 else 0)
+
+@[export odp_lean_guarantee_log_delta_batch]
+def ffiGuaranteeLogDeltaBatch (v eps : Value) : Option Value := do
+  let g ← v.as .guarantee
+  let xs ← eps.as .f64Array
+  let ys ← g.logDeltaBatch (xs.data.map Numerics.ofFloat)
+  return ⟨.f64Array, ⟨ys.toArray.map Numerics.toFloat⟩⟩
+
+@[export odp_lean_guarantee_epsilon_batch]
+def ffiGuaranteeEpsilonBatch (v logs : Value) : Option Value := do
+  let g ← v.as .guarantee
+  let xs ← logs.as .f64Array
+  let ys ← g.epsilonBatch (xs.data.map Numerics.ofFloat)
+  return ⟨.f64Array, ⟨ys.toArray.map Numerics.toFloat⟩⟩
+
+@[export odp_lean_guarantee_allows_zcdp]
+def ffiGuaranteeAllowsZCDP (v : Value) (num den : UInt64) : Option UInt64 := do
+  let g ← v.as .guarantee
+  if den == 0 then none else
+    some (if g.allowsZCDP ((num.toNat : Rat)/(den.toNat : Rat)) then 1 else 0)
+
+@[export odp_lean_value_nat]
+def ffiNat (n : UInt64) : Value := ⟨.nat, n.toNat⟩
+
+/-- Signed 64-bit interchange is two's-complement in a UInt64 word.
+    The internal carrier remains an unbounded mathematical Int. -/
+@[export odp_lean_value_int64_bits]
+def ffiInt64Bits (bits : UInt64) : Value :=
+  let n : Int := Int.ofNat bits.toNat
+  ⟨.int, if n < 9223372036854775808 then n else n - 18446744073709551616⟩
+
+@[export odp_lean_value_bool]
+def ffiBool (n : UInt8) : Value := ⟨.bool, n != 0⟩
+
+@[export odp_lean_value_pair]
+def ffiPair (a b : Value) : Value := a.pair b
+
+@[export odp_lean_value_first]
+def ffiFirst (v : Value) : Option Value := v.first
+
+@[export odp_lean_value_second]
+def ffiSecond (v : Value) : Option Value := v.second
+
+@[export odp_lean_value_array]
+def ffiArray (xs : FloatArray) : Value := ⟨.f64Array, xs⟩
+
+@[export odp_lean_value_as_nat]
+def ffiAsNat (v : Value) : Option UInt64 := do
+  let n ← v.as .nat
+  if n < 18446744073709551616 then some n.toUInt64 else none
+
+/-- Failure means the already-computed value does not fit signed 64 bits;
+    neither sampling nor the privacy map is restricted to that range. -/
+@[export odp_lean_value_as_int64_bits]
+def ffiAsInt64Bits (v : Value) : Option UInt64 := do
+  let n ← v.as .int
+  if -9223372036854775808 ≤ n ∧ n < 9223372036854775808 then
+    some ((if n < 0 then n + 18446744073709551616 else n).toNat.toUInt64)
+  else none
+
+@[export odp_lean_value_as_bool]
+def ffiAsBool (v : Value) : Option UInt64 := do
+  let b ← v.as .bool
+  return if b then 1 else 0
+
+@[export odp_lean_value_as_array]
+def ffiAsArray (v : Value) : Option FloatArray := v.as .f64Array
+
+
+end OpenDP.Dynamic

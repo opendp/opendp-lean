@@ -1,0 +1,96 @@
+name: Native viability
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-mathlib-cache: false
+          use-github-cache: false
+
+      - name: Dependency cache identity
+        id: keys
+        env:
+          BASE: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}
+        run: |
+          # Reuse dependency artifacts across proof edits. New imports can extend
+          # an older cache with the same dependency pins.
+          imports="$(git grep -h -E '^[[:space:]]*(public |private |meta )*import ' -- '*.lean' |
+            LC_ALL=C sort -u | shasum -a 256 | cut -d ' ' -f 1)"
+          prefix="lean-deps-v1-$BASE-${ImageOS:-unknown}"
+          echo "native=$prefix-native-$imports" >> "$GITHUB_OUTPUT"
+          echo "proof=$prefix-proof-$imports" >> "$GITHUB_OUTPUT"
+          echo "native-prefix=$prefix-native-" >> "$GITHUB_OUTPUT"
+          echo "proof-prefix=$prefix-proof-" >> "$GITHUB_OUTPUT"
+
+      - name: Restore dependency artifacts
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .lake/packages
+          key: ${{ steps.keys.outputs.native }}
+          restore-keys: |
+            ${{ steps.keys.outputs.proof }}
+            ${{ steps.keys.outputs.native-prefix }}
+            ${{ steps.keys.outputs.proof-prefix }}
+
+      - name: Prepare proof dependencies
+        if: steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != steps.keys.outputs.proof
+        run: |
+          lake query +OpenDP:transImports +OpenDP.Measurements.Laplace:transImports +OpenDP.Measurements.Gaussian:transImports |
+            grep -E '^Mathlib(\.|$)' | LC_ALL=C sort -u > "$RUNNER_TEMP/mathlib-imports"
+          mapfile -t imports < "$RUNNER_TEMP/mathlib-imports"
+          lake exe cache get "${imports[@]}"
+          lake build +FloatLib.Floats.Formats.BinaryInterchange.DirectedSemantics.Rational.Conversion \
+            +FloatLib.Numerics.Enclosure.Elementary.Image \
+            +FloatLib.Numerics.Enclosure.Special.Erfcx
+
+      # Preserve dependency work even when a new OpenDP proof fails.
+      - name: Save proof dependencies
+        if: steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != steps.keys.outputs.proof
+        uses: actions/cache/save@v4
+        with:
+          path: .lake/packages
+          key: ${{ steps.keys.outputs.proof }}
+
+      - name: Check proofs, mechanism tests, and numerical axioms
+        run: |
+          lake build OpenDP
+          lake env lean tests/mechanisms.lean
+          lake env lean experiments/NumericsAxioms.lean
+
+      - name: Compile native dependency closure
+        run: lake build nativeLinkInfo
+
+      - name: Save native dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .lake/packages
+          key: ${{ steps.keys.outputs.native }}
+
+      - name: Link native library and run integration tests
+        run: bash scripts/build-native.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-linux
+          path: |
+            build/*
+            .lake/build/ir/OpenDP.c

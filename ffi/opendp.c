@@ -1,0 +1,81 @@
+#include "opendp.h"
+#include <lean/lean.h>
+/* Compile the generated definitions and the wrappers together so the C
+ * compiler rejects incompatible exported signatures. */
+#include "../.lake/build/ir/OpenDP.c"
+/* Only the C API is public; proof-time initialization is not linked. */
+#undef LEAN_EXPORT
+#define LEAN_EXPORT __attribute__((visibility("default")))
+
+extern lean_object *runtime_initialize_opendp_OpenDP(uint8_t builtin);
+extern void lean_io_mark_end_initialization(void);
+extern void lean_initialize_thread(void);
+extern void lean_finalize_thread(void);
+extern lean_obj_res odp_lean_value_array(lean_obj_arg);
+extern lean_obj_res odp_lean_value_as_array(lean_obj_arg);
+
+/* The caller serializes initialization before starting other threads. */
+LEAN_EXPORT int odp_init(void) {
+    lean_initialize_thread();
+    lean_object *result = runtime_initialize_opendp_OpenDP(1);
+    int ok = lean_io_result_is_ok(result);
+    if (!ok) lean_io_result_show_error(result);
+    lean_dec(result);
+    if (ok) lean_io_mark_end_initialization();
+    return ok ? 0 : 1;
+}
+LEAN_EXPORT void odp_thread_attach(void) { lean_initialize_thread(); }
+LEAN_EXPORT void odp_thread_detach(void) { lean_finalize_thread(); }
+
+/* Mark the complete object graph before handing it to foreign callers.
+ * Any previously shared descendants already have atomic reference counts. */
+static lean_object *publish(lean_object *p) {
+    if (p) lean_mark_mt(p);
+    return p;
+}
+
+static lean_object *take_some(lean_object *option) {
+    if (lean_is_scalar(option)) return NULL;
+    lean_object *value = lean_ctor_get(option, 0);
+    lean_inc(value);
+    lean_dec(option);
+    return value;
+}
+
+static int read_option(lean_object *result, uint64_t *out) {
+    if (lean_is_scalar(result)) return 1;
+    *out = lean_unbox_uint64(lean_ctor_get(result, 0));
+    lean_dec(result);
+    return 0;
+}
+
+/* Current Lean IO exports take no world argument (checked by C compilation). */
+static lean_object *take_io_some(lean_object *result) {
+    if (!lean_io_result_is_ok(result)) {
+        lean_dec(result);
+        return NULL;
+    }
+    lean_object *option = lean_io_result_get_value(result);
+    lean_inc(option);
+    lean_dec(result);
+    return take_some(option);
+}
+
+#include "wrappers.inc"
+
+LEAN_EXPORT odp_value *odp_value_array(const double *data, size_t n) {
+    if ((n && !data) || lean_alloc_sarray_would_overflow(sizeof(double), n)) return NULL;
+    lean_object *array = lean_alloc_sarray(sizeof(double), n, n);
+    if (n) __builtin_memcpy(lean_float_array_cptr(array), data, n * sizeof(double));
+    return (odp_value *)publish(odp_lean_value_array(array));
+}
+LEAN_EXPORT int odp_value_copy_array(const odp_value *v, double *out, size_t n) {
+    if (!v || (n && !out)) return 2;
+    lean_inc((lean_object *)v);
+    lean_object *array = take_some(odp_lean_value_as_array((lean_object *)v));
+    if (!array) return 1;
+    int ok = lean_sarray_size(array) == n;
+    if (ok && n) __builtin_memcpy(out, lean_float_array_cptr(array), n * sizeof(double));
+    lean_dec(array);
+    return ok ? 0 : 1;
+}

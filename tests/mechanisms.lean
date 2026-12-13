@@ -1,0 +1,233 @@
+import Lean
+import OpenDP.Measurements.RandomizedResponse
+import OpenDP.Measurements.Laplace
+import OpenDP.Measurements.Gaussian
+import OpenDP.Accounting
+
+open Lean Elab Command
+open OpenDP
+open OpenDP.Sampling (Byte)
+open OpenDP.Compact (Sampler)
+open OpenDP.Compact.Sampler (bernoulli64 bernoulliGrid uniformBelow bernoulli expUnit expCoin discreteLaplace)
+open FloatLib.Floats.Formats.BinaryInterchange
+
+-- Extract the single approximate-DP fact emitted by this mechanism.
+def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
+  match g.approxDP with
+  | some b => b.epsilon
+  | _ => Model.posInf FloatFormat.binary64
+
+-- Replay at the exact threshold and immediately below it. Both paths
+-- consume precisely eight bytes and leave the sentinel untouched.
+#eval show IO Unit from do
+  let below : List Byte := [127,255,255,255,255,255,255,255,42]
+  let atThreshold : List Byte := [128,0,0,0,0,0,0,0,42]
+  let p := bernoulli64 (bernoulliGrid / 2)
+  unless p.logical below == some (true,[42]) &&
+      p.logical atThreshold == some (false,[42]) &&
+      p.logical [128,0,0,0,0,0,0] == none do
+    throw (IO.userError "fixed-width threshold or cursor mismatch")
+  unless (uniformBelow 3 (by decide)).logical [255,254,42] ==
+      some ((⟨2,by decide⟩ : Fin 3),[42]) do
+    throw (IO.userError "uniform retry did not preserve the suffix")
+  unless (uniformBelow 1 (by decide)).logical [] == some ((⟨0,by decide⟩ : Fin 1),[]) &&
+      (bernoulli 0 3 (by decide) (by decide)).logical [] == some (false,[]) &&
+      (bernoulli 3 3 (by decide) (by decide)).logical [] == some (true,[]) do
+    throw (IO.userError "degenerate sampling consumed entropy")
+
+-- The unit exponential coin skips its certain initial success. The next
+-- two trial outcomes have different parity; no statistical assertion.
+#eval show IO Unit from do
+  unless (expCoin 0 3 (by decide)).logical [] == some (true,[]) &&
+      (expUnit 1 1 (by decide) (by decide)).logical [1,42] == some (false,[42]) &&
+      (expUnit 1 1 (by decide) (by decide)).logical [0,2,42] == some (true,[42]) &&
+      (expCoin 2 1 (by decide)).logical [1,42] == some (false,[42]) do
+    throw (IO.userError "exponential coin parity or short circuit")
+
+-- Rejected residue, accepted positive residue, and independent block coins.
+#eval show IO Unit from do
+  let p := discreteLaplace 1 1 (by decide) (by decide)
+  unless p.logical [1,1,1,0,1,1,0,2,42] == some (-1, [42]) do
+    throw (IO.userError "Laplace block/residue replay")
+
+-- Public conversion: exact zero, finite loss immediately below one, and
+-- infinity at one. Invalid probabilities must fail at construction.
+#eval show IO Unit from do
+  let some fair := makeRandomizedResponseBool 0.5
+    | throw (IO.userError "half probability rejected")
+  let some certain := makeRandomizedResponseBool 1
+    | throw (IO.userError "unit probability rejected")
+  let some almost := makeRandomizedResponseBool (Float.ofBits 0x3fefffffffffffff)
+    | throw (IO.userError "near-unit probability rejected")
+  unless (epsilon (fair.map true)).toNatBits == 0 &&
+      (epsilon (certain.map true)).toNatBits == 0x7ff0000000000000 &&
+      (epsilon (certain.map false)).toNatBits == 0 &&
+      (epsilon (almost.map true)).toNatBits < 0x7ff0000000000000 &&
+      (epsilon (almost.map true)).toNatBits > 0 do
+    throw (IO.userError "randomized response privacy boundary")
+  unless (makeRandomizedResponseBool 0.49).isNone &&
+      (makeRandomizedResponseBool (Float.ofBits 0x7ff8000000000000)).isNone do
+    throw (IO.userError "invalid probability accepted")
+
+-- The scale is decoded exactly, and the map is rounded upward.
+-- The smallest positive subnormal is accepted; only its epsilon
+-- overflows to infinity, not the scale or the sampler.
+#eval show IO Unit from do
+  let some p := makeDiscreteLaplaceFloat 3
+    | throw (IO.userError "positive scale rejected")
+  let some tiny := makeDiscreteLaplaceFloat (Float.ofBits 1)
+    | throw (IO.userError "positive subnormal scale rejected")
+  unless (epsilon (p.map (1 : Nat))).toNatBits == 0x3fd5555555555556 &&
+      (epsilon (tiny.map (1 : Nat))).toNatBits == 0x7ff0000000000000 do
+    throw (IO.userError "Laplace privacy map rounding or overflow")
+  unless (makeDiscreteLaplaceFloat 0).isNone &&
+      (makeDiscreteLaplaceFloat (-1)).isNone &&
+      (makeDiscreteLaplaceFloat Float.inf).isNone &&
+      (makeDiscreteLaplaceFloat (Float.ofBits 0x7ff8000000000000)).isNone do
+    throw (IO.userError "invalid Laplace scale accepted")
+
+-- At sigma=1/2, a negative zero proposal is rejected and the next
+-- zero is accepted. At sigma=1 and proposal scale 1, magnitude one
+-- has acceptance probability one, so no extra byte is consumed.
+#eval show IO Unit from do
+  let p := OpenDP.Compact.Sampler.discreteGaussian 1 2 (by decide) (by decide)
+  let q := OpenDP.Compact.Sampler.gaussianProposal 1 1 1 (by decide) (by decide) (by decide)
+  unless p.logical [0,1,0,1,1,1,0,1,42] == some (0,[42]) &&
+      q.logical [0,1,1,0,2,42] == some (Sum.inl (-1),[42]) &&
+      q.logical [1,1,1,0,2,42] == some (Sum.inl 1,[42]) do
+    throw (IO.userError "Gaussian sign, retry, or acceptance replay")
+
+-- Common certificates compose independently without numerical rounding of rho.
+#eval show IO Unit from do
+  let g : PrivacyGuarantee := { zcdp := some ⟨1/3,0⟩, approxDP := some ⟨Numerics.ofFloat 1,0⟩ }
+  let h := PrivacyGuarantee.zCDP (1/7)
+  unless (g.product h).zCDPBound == some (10/21) &&
+      (g.product h).pureBound.isNone &&
+      (h.product (PrivacyGuarantee.pureDP (Numerics.ofFloat 1))).zcdp.isNone do
+    throw (IO.userError "zCDP accounting selected an invalid certificate")
+
+#eval show IO Unit from do
+  let some m := makeDiscreteGaussianFloat 3
+    | throw (IO.userError "Gaussian scale rejected")
+  unless (m.map (1 : Nat)).zCDPBound == some (1/18) &&
+      (m.map (3 : Nat)).zCDPBound == some (1/2) &&
+      (m.map (0 : Nat)).allowsZCDP 0 && !(m.map (1 : Nat)).allowsZCDP 0 &&
+      (makeDiscreteGaussianFloat 0).isNone && (makeDiscreteGaussianFloat Float.inf).isNone do
+    throw (IO.userError "Gaussian privacy map or scale validation")
+
+-- The sharp correction matters: at order 50 the elementary moment
+-- bound is exp(-24.5) > 1e-12, but the corrected bound is < 1e-12.
+#eval show IO Unit from do
+  unless zCDPAllowsAt (1/100) 1 (1/1000000000000) 50 &&
+      !(zCDPAllowsAt (1/100) 1 (1/1000000000000000) 50) &&
+      !(zCDPAllowsAt (1/100) 1 0 50) &&
+      !(zCDPAllowsAt (1/100) 1 (1/1000000000000) 1) do
+    throw (IO.userError "fixed-order zCDP conversion")
+
+-- The chosen order is certified, including at a log delta too small
+-- to be materialized as a positive binary64 probability.
+#eval show IO Unit from do
+  let g := PrivacyGuarantee.zCDP (1/100)
+  let some ys := g.logDeltaBatch (#[0.0,1.0,10.0].map Numerics.ofFloat)
+    | throw (IO.userError "valid log-delta batch rejected")
+  let y := ys.toArray.map Numerics.toFloat
+  unless y[0]! ≤ 0 && y[1]! < -27 && y[2]! < -2000 &&
+      (g.logDeltaBatch #[Numerics.ofFloat (-1)]).isNone do
+    throw (IO.userError "log-delta reporting")
+  let b : ApproxDP := ⟨Numerics.ofFloat 1,1/1000000000000⟩
+  unless b.allowsCertified g && !({ b with delta := 1/1000000000000000 }).allowsCertified g do
+    throw (IO.userError "optimized zCDP budget certification")
+
+-- Direct inversion of a deep log budget remains finite and does not
+-- round through an ordinary probability.
+#eval show IO Unit from do
+  let g := PrivacyGuarantee.zCDP (1/20)
+  let some ys := g.epsilonBatch (#[0.0,-5.0,-1000.0].map Numerics.ofFloat)
+    | throw (IO.userError "inverse batch rejected")
+  let e := ys.toArray.map Numerics.toFloat
+  unless e[0]! == 0 && 0.0 < e[1]! && e[1]! < 1 &&
+      10.0 < e[2]! && e[2]! < 15 &&
+      (g.epsilonBatch #[Numerics.ofFloat 1]).isNone do
+    throw (IO.userError "direct epsilon inversion")
+
+-- A positive mixture floor survives a deep log-delta query; inversion
+-- rejects budgets below that floor rather than losing slack to underflow.
+#eval show IO Unit from do
+  let g : PrivacyGuarantee := { zcdp := some ⟨1/100,1/1000⟩ }
+  let some logs := g.logDeltaBatch (#[1.0,100.0].map Numerics.ofFloat)
+    | throw (IO.userError "mixture batch rejected")
+  let some eps := g.epsilonBatch (#[-6.0,-7.0,-1000.0].map Numerics.ofFloat)
+    | throw (IO.userError "mixture inverse batch rejected")
+  let l := logs.toArray.map Numerics.toFloat
+  let e := eps.toArray.map Numerics.toFloat
+  let b : ApproxDP := ⟨Numerics.ofFloat 1,1/500⟩
+  unless b.allowsCertified g && !({ b with delta := 1/1000 }).allowsCertified g do
+    throw (IO.userError "mixture budget check")
+  unless (-6.908 : Float) < l[1]! && l[1]! < -6.907 &&
+      l[0]! ≥ l[1]! && e[0]! < 1 && e[1]! == Float.inf && e[2]! == Float.inf do
+    throw (IO.userError "mixture slack conversion")
+
+-- One batched curve callback supplies all candidate orders. Use a constant
+-- RDP bound and verify reporting improves at the large-order pure-DP limit.
+#eval show IO Unit from do
+  let g : PrivacyGuarantee := { renyi := some ⟨fun xs =>
+    some (Vector.ofFn fun _ => Numerics.ofFloat 0.5),0⟩ }
+  let some logs := g.logDeltaBatch (#[0.0,0.25,1.0].map Numerics.ofFloat)
+    | throw (IO.userError "RDP batch rejected")
+  let l := logs.toArray.map Numerics.toFloat
+  unless l[0]! < 0 && l[1]! ≤ l[0]! && l[2]! < -1000 do
+    throw (IO.userError "RDP batch conversion")
+  let some es := g.epsilonBatch (#[-2.0,-1000.0].map Numerics.ofFloat)
+    | throw (IO.userError "RDP inverse batch rejected")
+  let e := es.toArray.map Numerics.toFloat
+  unless e[0]! ≤ e[1]! && e[1]! ≤ 0.500000000000001 do
+    throw (IO.userError "RDP batch inversion")
+
+-- The RDP search recovers the independently optimized zCDP curve
+-- between coarse-grid orders without requesting an enormous initial batch.
+#eval show IO Unit from do
+  let g : PrivacyGuarantee := { renyi := some ⟨fun xs =>
+    if xs.size > 50 then none else some (Vector.ofFn fun i =>
+      Numerics.roundUp ((1/20)*((Model.toRat? xs[i.val]).getD 0))),0⟩ }
+  let some logs := g.logDeltaBatch (#[0.0,0.1,0.5,1.0,4.0].map Numerics.ofFloat)
+    | throw (IO.userError "refined RDP batch rejected")
+  let expected : Array Float := #[-1.6596119467953165,-1.9532831441902743,-3.7708838493803984,
+    -7.860426934296489,-82.70445940135605]
+  for i in List.finRange expected.size do
+    unless (Numerics.toFloat logs[i.val]! - expected[i.val]).abs < 1e-8 do
+      throw (IO.userError "refined RDP log-delta tightness")
+  let some eps := g.epsilonBatch (#[-1000.0,-100.0,-20.0,-5.0].map Numerics.ofFloat)
+    | throw (IO.userError "refined RDP inverse rejected")
+  let expected : Array Float := #[14.149981943532737,4.413717799180481,1.84286910872799,
+    0.6811384705716178]
+  for i in List.finRange expected.size do
+    unless (Numerics.toFloat eps[i.val]! - expected[i.val]).abs < 1e-8 do
+      throw (IO.userError "refined RDP inverse tightness")
+
+-- The complementary bounds prefer different orders. At epsilon 0.1,
+-- BC selects 17 (log delta ≈ -4.6032), whereas Asoodeh selects 2
+-- (log delta ≈ -5.3482). Inversion has the same competing candidates.
+#eval show IO Unit from do
+  let g : PrivacyGuarantee := { renyi := some ⟨fun xs => some (Vector.ofFn fun i =>
+    let a := Numerics.toFloat xs[i.val]
+    if a == 2 then Numerics.roundUp (1/1000)
+    else if a == 17 then Numerics.roundUp (1/20)
+    else Numerics.ofFloat Float.inf),0⟩ }
+  let some ys := g.logDeltaBatch #[Numerics.ofFloat 0.1]
+    | throw (IO.userError "Asoodeh reporting rejected")
+  unless (Numerics.toFloat ys[0]! - (-5.348233956831326)).abs < 1e-9 do
+    throw (IO.userError "Asoodeh order selection")
+  let some es := g.epsilonBatch #[Numerics.ofFloat (-5)]
+    | throw (IO.userError "Asoodeh inverse rejected")
+  unless Numerics.toFloat es[0]! < 0.08 do
+    throw (IO.userError "Asoodeh inverse order selection")
+
+-- Audit the entire imported OpenDP mechanism implementation, including
+-- the transitive FloatLib proof dependencies of its certificates.
+run_cmd do
+  let env ← getEnv
+  for (name, _) in env.constants.toList do
+    if name.toString.startsWith "OpenDP." then
+      for ax in ← Lean.collectAxioms name do
+        unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+          throwError "{name}: unapproved axiom {ax}"

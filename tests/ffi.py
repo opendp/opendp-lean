@@ -1,0 +1,325 @@
+"""Exercise the generated ABI with native Lean code."""
+import ctypes as c
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+from bindings import configure
+
+lib = configure(c.CDLL(sys.argv[1]))
+assert lib.odp_init() == 0
+u64 = c.c_uint64
+out = u64(123)
+
+# Dynamic invocation with a different input and output carrier, and full
+# space-compatibility checks even when carrier codes coincide.
+import statistics
+import time
+import math
+import struct
+
+count = lib.odp_dyn_count()
+cap = lib.odp_dyn_clamp(2)
+identity = lib.odp_dyn_identity_array()
+chain = lib.odp_dyn_chain
+invoke = lib.odp_dyn_invoke
+free_t = lib.odp_dyn_free
+free_v = lib.odp_value_free
+pack_nat = lib.odp_value_nat
+pack_array = lib.odp_value_array
+as_nat = lib.odp_value_as_nat
+copy_array = lib.odp_value_copy_array
+map_distance = lib.odp_dyn_map
+pair = lib.odp_value_pair
+first = lib.odp_value_first
+second = lib.odp_value_second
+pack_bool = lib.odp_value_bool
+as_bool = lib.odp_value_as_bool
+identity_output = lib.odp_dyn_identity_output
+nonzero = lib.odp_dyn_nonzero
+rr = lib.odp_rr()
+then_measure = lib.odp_then_measurement
+measure_invoke = lib.odp_measure_invoke
+measure_map = lib.odp_measure_map
+free_m = lib.odp_measure_free
+
+def bits(x):
+    return struct.unpack('=Q', struct.pack('=d', x))[0]
+
+def allows(g, epsilon, num=0, den=1):
+    assert g and lib.odp_guarantee_allows(g, bits(epsilon), num, den, c.byref(out)) == 0
+    return bool(out.value)
+
+def unpack(v, getter):
+    assert v and getter(v, c.byref(out)) == 0
+    x = out.value
+    free_v(v)
+    return x
+
+composed = chain(count, cap)
+assert composed
+assert not chain(cap, cap)  # same carrier, different domain
+absolute = lib.odp_dyn_absolute_identity(2)
+assert not chain(cap, absolute)  # same carrier AND domain, different metric
+invalid = pack_nat(3)
+assert not invoke(absolute, invalid)  # bounded input, correct carrier
+free_t(absolute)
+assert not chain(cap, count)  # different carrier
+free_t(count)
+free_t(cap)
+
+data = (c.c_double * 4)(0.5, -2.0, 3.0, 8.0)
+v = pack_array(data, len(data))
+w = invoke(identity, v)
+assert v and w
+data[0] = 99.0  # must not mutate Lean-owned input
+free_v(v)
+out_arr = (c.c_double * 4)()
+assert copy_array(w, out_arr, 4) == 0
+assert list(out_arr) == [0.5, -2.0, 3.0, 8.0]
+assert copy_array(w, out_arr, 3) != 0
+assert as_nat(w, c.byref(out)) != 0
+r = invoke(composed, w)
+free_v(w)
+assert r and as_nat(r, c.byref(out)) == 0 and out.value == 2
+assert copy_array(r, out_arr, 4) != 0
+assert not invoke(composed, r)
+free_v(r)
+d = pack_nat(7)
+bound = map_distance(composed, d)
+assert bound
+assert unpack(first(bound), as_nat) == 7
+assert unpack(second(bound), as_nat) == 7
+assert not map_distance(composed, bound)
+free_v(bound)
+
+# Three carrier types, three distance types, and a distinct measure budget.
+# Construct the chain at runtime and release every constituent before invoking.
+nz = nonzero(composed)
+assert nz and not nonzero(identity)
+assert not then_measure(composed, rr)
+id_bool = identity_output(nz)
+tail = chain(nz, id_bool)
+assert tail
+full = chain(composed, tail)
+assert full
+m = then_measure(full, rr)
+assert m
+# Invalid domain values must also be rejected before randomized execution.
+bounded = then_measure(nz, rr)
+for t in (composed, nz, id_bool, tail, full, identity):
+    free_t(t)
+assert bounded and not lib.odp_measure_pair(m, bounded)
+assert not measure_invoke(bounded, invalid)
+free_v(invalid)
+free_m(bounded)
+free_m(rr)
+
+# Hidden OS randomness: only test successful invocation and range.
+# Distribution is checked by the Lean theorem, not a flaky statistical test.
+for n in (0, 4):
+    v = pack_array(data, n)
+    assert v
+    for _ in range(8):
+        assert unpack(measure_invoke(m, v), as_bool) in (0, 1)
+    free_v(v)
+# Compose actual measurements, not just their accounting maps.
+joint = lib.odp_measure_pair(m, m)
+assert joint
+g = measure_map(joint, d)
+assert allows(g, math.log(9) + 1e-12) and not allows(g, math.log(8))
+assert allows(g, math.log(9) + 1e-12, 1, 10) and not allows(g, -1)
+assert lib.odp_guarantee_allows(g, bits(3.0), 0, 0, c.byref(out)) != 0
+free_v(g)
+v = pack_array(data, 4)
+release = measure_invoke(joint, v)
+assert release
+assert unpack(first(release), as_bool) in (0, 1)
+assert unpack(second(release), as_bool) in (0, 1)
+free_v(release)
+free_v(v)
+free_m(joint)
+g = measure_map(m, d)
+assert allows(g, math.log(3) + 1e-12) and not allows(g, math.log(2))
+free_v(g)
+free_v(d)
+zero = pack_nat(0)
+g = measure_map(m, zero)
+assert allows(g, 0)
+free_v(g)
+free_v(zero)
+wrong = pack_bool(1)
+assert not measure_map(m, wrong)
+free_v(wrong)
+free_m(m)
+
+# Parameterized mechanisms use the same packed measurement and guarantee ABI.
+# Signed interchange is distinct from Nat even for positive values.
+pack_int = lib.odp_value_int64_bits
+as_int = lib.odp_value_as_int64_bits
+for word in (0, 1, (1 << 63) - 1, 1 << 63, (1 << 64) - 1):
+    v = pack_int(word)
+    assert as_nat(v, c.byref(out)) != 0
+    assert unpack(v, as_int) == word
+
+for invalid_scale in (0.0, -1.0, math.inf, math.nan):
+    assert not lib.odp_make_discrete_laplace(bits(invalid_scale))
+noise = lib.odp_make_discrete_laplace(bits(3.0))
+assert noise
+d = pack_nat(1)
+g = measure_map(noise, d)
+assert allows(g, math.nextafter(1 / 3, math.inf)) and not allows(g, 1 / 3)
+free_v(g)
+assert not measure_invoke(noise, d)
+free_v(d)
+v = pack_int((1 << 64) - 7)
+release = measure_invoke(noise, v)
+assert release and as_nat(release, c.byref(out)) != 0
+free_v(release)
+free_v(v)
+free_m(noise)
+
+assert not lib.odp_make_rr(bits(0.49))
+certain = lib.odp_make_rr(bits(1.0))
+assert certain
+v = pack_bool(1)
+assert unpack(measure_invoke(certain, v), as_bool) == 1
+free_v(v)
+free_m(certain)
+
+# Gaussian releases and exact rational zCDP accounting, including composition.
+assert not lib.odp_make_discrete_gaussian(bits(0.0))
+gaussian = lib.odp_make_discrete_gaussian(bits(3.0))
+joint = lib.odp_measure_pair(gaussian, gaussian)
+assert gaussian and joint
+d = pack_nat(1)
+g = measure_map(joint, d)
+assert lib.odp_guarantee_allows_zcdp(g, 1, 9, c.byref(out)) == 0 and out.value == 1
+assert lib.odp_guarantee_allows_zcdp(g, 1, 10, c.byref(out)) == 0 and out.value == 0
+assert not allows(g, 100)  # positive rho does not certify pure DP
+assert allows(g, 4, 1, 1000000)
+assert not allows(g, 0, 1, 1000000)
+eps = pack_array((c.c_double * 3)(0, 4, 100), 3)
+logs = lib.odp_guarantee_log_delta_batch(g, eps)
+assert logs
+log_out = (c.c_double * 3)()
+assert copy_array(logs, log_out, 3) == 0
+assert log_out[0] <= 0 and log_out[1] < math.log(1e-6) and log_out[2] < -1000
+free_v(logs)
+free_v(eps)
+logs = pack_array((c.c_double * 2)(-10, -1000), 2)
+eps = lib.odp_guarantee_epsilon_batch(g, logs)
+assert eps
+eps_out = (c.c_double * 2)()
+assert copy_array(eps, eps_out, 2) == 0
+assert 0 < eps_out[0] < 3 and 15 < eps_out[1] < 22
+free_v(eps)
+free_v(logs)
+free_v(g)
+free_v(d)
+v = pack_int(0)
+release = measure_invoke(joint, v)
+assert release
+a, b = first(release), second(release)
+assert a and b
+free_v(a)
+free_v(b)
+free_v(release)
+free_v(v)
+free_m(joint)
+free_m(gaussian)
+
+# Exact discrete Laplace count: unlike randomized response, this is a
+# numerical statistic with an unbounded, almost surely terminating sampler.
+count = lib.odp_dyn_count()
+noise = lib.odp_discrete_laplace_count()
+private_count = then_measure(count, noise)
+assert private_count
+free_t(count)
+free_m(noise)
+d = pack_nat(1)
+g = measure_map(private_count, d)
+assert allows(g, math.log(2) + 1e-12) and not allows(g, 0)
+free_v(g)
+free_v(d)
+v = pack_array(data, 4)
+for _ in range(8):
+    assert unpack(measure_invoke(private_count, v), as_nat) >= 0
+free_v(v)
+free_m(private_count)
+
+# Content-sensitive bounded aggregation, including an above-bound record,
+# exact directional stability, and a private release on the same input.
+xs = lib.odp_value_nat_list_empty()
+for x in (2, 9, 1):
+    ys = lib.odp_value_nat_list_cons(x, xs)
+    assert ys
+    free_v(xs)
+    xs = ys
+sum_t = lib.odp_dyn_bounded_sum(3)
+assert unpack(invoke(sum_t, xs), as_nat) == 6
+d = pack_nat(1)
+bound = map_distance(sum_t, d)
+assert unpack(first(bound), as_nat) == 3
+assert unpack(second(bound), as_nat) == 3
+free_v(bound)
+noise = lib.odp_discrete_laplace_count()
+private_sum = then_measure(sum_t, noise)
+assert private_sum
+free_t(sum_t)
+free_m(noise)
+g = measure_map(private_sum, d)
+assert allows(g, math.log(8) + 1e-12) and not allows(g, math.log(7))
+free_v(g)
+free_v(d)
+assert unpack(measure_invoke(private_sum, xs), as_nat) >= 0
+free_v(xs)
+free_m(private_sum)
+
+# Measure only bulk copies and an O(1) identity invocation, not analytics.
+n = 100_000
+data = (c.c_double * n)()
+dest = (c.c_double * n)()
+identity = lib.odp_dyn_identity_array()
+times = []
+for _ in range(50):
+    start = time.perf_counter_ns()
+    v = pack_array(data, n)
+    w = invoke(identity, v)
+    assert copy_array(w, dest, n) == 0
+    free_v(w)
+    free_v(v)
+    times.append(time.perf_counter_ns() - start)
+free_t(identity)
+print(f"Dynamic bulk f64 roundtrip: median {statistics.median(times)/1e6:.3f} ms for {n} elements")
+print("Typed dynamic FFI checks passed")
+
+# Publish once, then invoke concurrently from foreign threads. Each worker
+# owns independent retained references; main frees its own after submission.
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+barrier = Barrier(4)
+t = lib.odp_dyn_count()
+v = lib.odp_value_array(data, n)
+
+def worker(t, v):
+    lib.odp_thread_attach()
+    try:
+        barrier.wait(timeout=10)
+        local = u64()
+        for _ in range(1000):
+            result = lib.odp_dyn_invoke(t, v)
+            assert result and lib.odp_value_as_nat(result, c.byref(local)) == 0
+            assert local.value == n
+            lib.odp_value_free(result)
+    finally:
+        lib.odp_value_free(v)
+        lib.odp_dyn_free(t)
+        lib.odp_thread_detach()
+
+with ThreadPoolExecutor(max_workers=4) as pool:
+    jobs = [pool.submit(worker, lib.odp_dyn_retain(t), lib.odp_value_retain(v)) for _ in range(4)]
+    lib.odp_dyn_free(t)
+    lib.odp_value_free(v)
+    for job in jobs:
+        job.result()
+print("Shared-handle foreign thread checks passed")
