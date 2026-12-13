@@ -10,6 +10,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from operator import index
 from pathlib import Path
 import ctypes as c
+import math
 import os
 import struct
 import threading
@@ -438,7 +439,15 @@ class PrivacyGuarantee:
         # For a denominator outside the ABI, round the *budget* downward.
         if d.denominator >= 1 << 64:
             d = Fraction(d.numerator * (1 << 63) // d.denominator, 1 << 63)
-        return bool(_status("guarantee_allows", self._value._h, _bits(epsilon),
+        # Convert non-binary64 budgets conservatively, never upward.
+        e = float(epsilon)
+        if not isinstance(epsilon, float):
+            exact = Fraction(epsilon)
+            if not math.isfinite(e):
+                raise ValueError("epsilon outside binary64 range")
+            if Fraction(e) > exact:
+                e = math.nextafter(e, -math.inf)
+        return bool(_status("guarantee_allows", self._value._h, _bits(e),
                             _word(d.numerator), _word(d.denominator)))
 
     def allows_zcdp(self, rho):

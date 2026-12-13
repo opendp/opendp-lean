@@ -50,4 +50,5 @@ assert count.invoke([1, -2, 1]) == 3
 assert count.check(1, 1)
 private = count >> dp.m.then_laplace(scale=2.)
 assert private.check(1, (0.5, 0))
-assert not private.check(1, (0.49, 0))
+from fractions import Fraction
+assert not private.check(1, (Fraction(1, 2) - Fraction(1, 2**60), 0))
