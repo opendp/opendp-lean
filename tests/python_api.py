@@ -11,13 +11,14 @@ import opendp.prelude as dp
 domain = dp.vector_domain(dp.atom_domain(T=dp.Nat, bounds=(1, 5)), size=2)
 space = (domain, dp.insert_delete_distance())
 sum_t = space >> dp.t.then_bounded_sum(upper=3)
-assert sum_t.input_domain == domain
-assert sum_t([2, 5]) == 5 and sum_t.map(2) == (6, 6)
-clamped = sum_t >> dp.t.then_clamp(upper=4)
+assert sum_t.input_space == space
+assert sum_t.invoke([2, 5]) == 5 and sum_t.map(2) == (6, 6)
+assert sum_t.check(2, (6, 7)) and not sum_t.check(2, (7, 5))
+clamped = space >> (dp.t.then_bounded_sum(upper=3) >> dp.t.then_clamp(upper=4))
 assert clamped.output_domain == dp.atom_domain(T=dp.Nat, bounds=(None, 4))
 m = clamped >> dp.t.then_nonzero() >> dp.m.make_randomized_response_bool(0.5)
 del clamped, sum_t
-assert m.input_domain == domain and m.check(1, 0)
+assert m.input_domain == domain and m.check(1, (0, 0))
 assert type(m([2, 5])) is bool
 
 # Signed vector values and a pair of private releases use native bulk
@@ -35,7 +36,6 @@ assert len(a) == len(b) == 2 and all(type(x) is int for x in a + b)
 # Overflow must fail, never silently truncate before the backend.
 for bad in ([1, 2**64], [1, -1]):
     try:
-        (dp.vector_domain(dp.atom_domain(T=dp.Nat)), dp.insert_delete_distance()) >> dp.t.then_identity()
         dp.t.make_identity(dp.vector_domain(dp.atom_domain(T=dp.Nat)),
                            dp.insert_delete_distance())(bad)
     except OverflowError:
