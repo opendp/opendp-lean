@@ -44,9 +44,7 @@ theorem gaussianProposal_progress (num den t : Nat) (hn : 0 < num) (hd : 0 < den
 
 theorem gaussianProposal_normalized (num den t : Nat) (hn : 0 < num) (hd : 0 < den)
     (ht : 0 < t) : (gaussianProposal num den t hn hd ht).Normalized := by
-  have hs : (expTrial 1 2 (by decide) 0).Normalized := by
-    unfold expTrial threshold
-    exact map_normalized _ _ (uniformBelowRetry_normalized _ _)
+  have hs := expTrial_normalized 1 2 (by decide) (by decide) 0
   unfold gaussianProposal
   exact normalized_bind _ _ hs fun _ =>
     normalized_bind _ _ (laplaceMagnitude_normalized t 1 ht (by decide)) fun _ => by

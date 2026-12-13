@@ -16,25 +16,21 @@ namespace OpenDP.Compact.Sampler
 set_option warningAsError true
 
 /-- Algorithm 1 of CKS20, in exact natural-number coordinates. The k-th
-    trial succeeds with probability (num/den)/(k+1). Use the consuming
-    uniform primitive inside the loop, including at degenerate parameters,
-    to keep its finite-tape recursion proof independent of the state. -/
+    trial succeeds with probability (num/den)/(k+1). Use a consuming
+    Bernoulli primitive inside the loop to ensure finite-tape progress. -/
 def expTrial (num den : Nat) (hden : 0 < den) (k : Nat) : Sampler Bool :=
-  threshold num (uniformBelowRetry (den*(k+1)) (by positivity))
+  bernoulliConsuming num (den*(k+1)) (by positivity)
 
 theorem expTrial_consumes (num den : Nat) (hden : 0 < den) (k : Nat)
     (c : Cursor) (b : Bool) (d : Cursor)
     (h : (expTrial num den hden k).run c = some (b,d)) :
-    d.view.length < c.view.length := by
-  unfold expTrial threshold map bind pure at h
-  cases hr : (uniformBelowRetry (den*(k+1)) (by positivity)).run c with
-  | none => simp [hr] at h
-  | some r =>
-    obtain ⟨a,e⟩ := r
-    have hd : e = d := (show decide (a.val < num) = b ∧ e = d from by
-      simpa [hr] using h).2
-    subst d
-    exact uniformBelowRetry_consumes _ _ c a e hr
+    d.view.length < c.view.length :=
+  bernoulliConsuming_consumes _ _ _ c b d h
+
+theorem expTrial_normalized (num den : Nat) (hden : 0 < den) (hnum : num ≤ den)
+    (k : Nat) : (expTrial num den hden k).Normalized :=
+  bernoulliConsuming_normalized _ _ _ (hnum.trans (by
+    simpa using Nat.mul_le_mul_left den (show 1 ≤ k+1 by omega)))
 
 theorem expTrial_true (num den : Nat) (hden : 0 < den) (hnum : num ≤ den)
     (k : Nat) :
@@ -42,7 +38,7 @@ theorem expTrial_true (num den : Nat) (hden : 0 < den) (hnum : num ≤ den)
       (num : ℝ≥0∞) / ((den*(k+1) : Nat) : ℝ≥0∞) := by
   have hk : num ≤ den*(k+1) := hnum.trans (by
     simpa using Nat.mul_le_mul_left den (show 1 ≤ k+1 by omega))
-  exact threshold_true _ _ _ hk (uniformBelowRetry_law _ _)
+  exact bernoulliConsuming_true _ _ _ hk
 
 theorem expTrial_false (num den : Nat) (hden : 0 < den) (hnum : num ≤ den)
     (k : Nat) :
@@ -50,8 +46,7 @@ theorem expTrial_false (num den : Nat) (hden : 0 < den) (hnum : num ≤ den)
       ((den*(k+1)-num : Nat) : ℝ≥0∞) / ((den*(k+1) : Nat) : ℝ≥0∞) := by
   have hk : num ≤ den*(k+1) := hnum.trans (by
     simpa using Nat.mul_le_mul_left den (show 1 ≤ k+1 by omega))
-  exact threshold_false _ _ _ (by positivity) hk
-    (uniformBelowRetry_law _ _) (uniformBelowRetry_normalized _ _)
+  exact bernoulliConsuming_false _ _ _ hk
 
 def expUnitBody (num den : Nat) (hden : 0 < den) (k : Nat) :
     Sampler (Sum Bool Nat) :=
@@ -369,7 +364,7 @@ theorem repeatCoin_true (p q : Sampler Bool) (n : Nat) :
 /-- CKS20 exponential Bernoulli for arbitrary nonnegative rational
     parameters. Integer trials are short-circuited on failure. -/
 def expCoin (num den : Nat) (hd : 0 < den) : Sampler Bool :=
-  repeatCoin (expUnit den den hd (Nat.le_refl _))
+  repeatCoin (expUnit 1 1 (by decide) (by decide))
     (expUnit (num%den) den hd (Nat.mod_lt _ hd).le) (num/den)
 
 theorem expCoin_normalized (num den : Nat) (hd : 0 < den) :
@@ -390,9 +385,10 @@ theorem expCoin_true (num den : Nat) (hd : 0 < den) :
     (expCoin num den hd).law true =
       ENNReal.ofReal (Real.exp (-(num : ℝ) / (den : ℝ))) := by
   have hden : (den : ℝ) ≠ 0 := by positivity
-  have hunit : -(den : ℝ) / den = -1 := by rw [neg_div, div_self hden]
   unfold expCoin
-  rw [repeatCoin_true,expUnit_true,expUnit_true,hunit,exp_one_pow,
+  rw [repeatCoin_true,expUnit_true,expUnit_true]
+  simp only [Nat.cast_one,div_one]
+  rw [exp_one_pow,
     ← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
   congr 2
   have h := congrArg (fun n : Nat => (n : ℝ)) (Nat.mod_add_div num den)
@@ -423,6 +419,6 @@ theorem expCoin_consumes (num den : Nat) (hd : 0 < den) (hp : 0 < num)
   | succ n =>
     rw [he,repeatCoin] at h
     exact bind_left_consumes _ _
-      (expUnit_consumes den den hd le_rfl hd) c b d h
+      (expUnit_consumes 1 1 (by decide) (by decide) (by decide)) c b d h
 
 end OpenDP.Compact.Sampler

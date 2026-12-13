@@ -3,6 +3,7 @@ module
 public import OpenDP.Measurements.RandomizedResponse
 public meta import Mathlib.Topology.Algebra.InfiniteSum.ENNReal
 public meta import Mathlib.Tactic.NormNum
+public meta import Mathlib.Tactic.Linarith
 public meta import Mathlib.InformationTheory.Coding.Kraft
 public meta import Mathlib.Analysis.SpecificLimits.Basic
 
@@ -131,15 +132,30 @@ def discreteLaplaceCount : Measurement (IntDomain Nat) DirectionalDistance Nat w
   inputCompatible := True.intro
   eval := noisyCount
   map (d : Nat × Nat) := PrivacyGuarantee.pureDP
-    (epsilonOfRatio ((Nat.pow 2 (max d.1 d.2) : Nat) : Rat))
+    (Numerics.roundUp ((max d.1 d.2 : Nat) * Numerics.logUpper 2))
   normalized x _ := Sampler.normalized_bind _ _
     (Sampler.pair_normalized _ _ Sampler.geom_normalized Sampler.geom_normalized)
     fun _ => Sampler.pure_normalized _
   private' (x : Nat) (y : Nat) (d : Nat × Nat) _ _ h := by
     apply PrivacyGuarantee.pureDP_sound
-    apply MaxDivergence.of_ratio
-    · exact_mod_cast (show 1 ≤ (2 : Nat) ^ max d.1 d.2 from Nat.pow_pos (by decide))
+    have hlog : (2 : ℝ) ≤ Real.exp (Numerics.logUpper 2 : ℝ) := by
+      simpa using Numerics.logUpper_sound 2 (by decide)
+    have hnonneg : 0 ≤ Numerics.logUpper 2 := by
+      have he : Real.exp 0 ≤ Real.exp (Numerics.logUpper 2 : ℝ) := by
+        rw [Real.exp_zero]
+        linarith
+      exact_mod_cast Real.exp_le_exp.mp he
+    apply MaxDivergence.of_exp_bound
+    · positivity
     · intro event
-      simpa using noisyCount_bound x y d.1 d.2 h.1 h.2 event
+      refine (noisyCount_bound x y d.1 d.2 h.1 h.2 event).trans (mul_le_mul' ?_ le_rfl)
+      have hc : (2 : ℝ≥0∞) ≤ ENNReal.ofReal (Real.exp (Numerics.logUpper 2 : ℝ)) := by
+        simpa using ENNReal.ofReal_le_ofReal hlog
+      let k := max d.1 d.2
+      change ((2^k : Nat) : ℝ≥0∞) ≤
+        ENNReal.ofReal (Real.exp (((k : Rat)*Numerics.logUpper 2 : Rat) : ℝ))
+      push_cast
+      rw [Real.exp_nat_mul, ENNReal.ofReal_pow (Real.exp_nonneg _)]
+      exact pow_le_pow_left' hc _
 
 end OpenDP

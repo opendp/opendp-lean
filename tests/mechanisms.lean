@@ -1,5 +1,5 @@
 import Lean
-import OpenDP.Measurements.RandomizedResponse
+import OpenDP.Measurements
 import OpenDP.Measurements.Laplace
 import OpenDP.Measurements.Gaussian
 import OpenDP.Accounting
@@ -35,6 +35,15 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
       (bernoulli 3 3 (by decide) (by decide)).logical [] == some (true,[]) do
     throw (IO.userError "degenerate sampling consumed entropy")
 
+-- A large denominator uses the binary expansion, not a wide uniform draw.
+-- 1/3 starts with binary digits 0,1; the first byte selects the digit.
+#eval show IO Unit from do
+  let p := bernoulli (2^80) (3*2^80) (by decide) (by decide)
+  unless p.logical [128,42] == some (false,[42]) &&
+      p.logical [0,128,42] == some (true,[42]) &&
+      p.logical [0] == none do
+    throw (IO.userError "lazy rational coin or cursor mismatch")
+
 -- The unit exponential coin skips its certain initial success. The next
 -- two trial outcomes have different parity; no statistical assertion.
 #eval show IO Unit from do
@@ -44,8 +53,23 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
       (expCoin 2 1 (by decide)).logical [1,42] == some (false,[42]) do
     throw (IO.userError "exponential coin parity or short circuit")
 
+-- Integer exponents must not draw from the denominator's range.
+#eval show IO Unit from do
+  unless (expCoin (2^100) (2^100) (by decide)).logical [1,42] == some (false,[42]) do
+    throw (IO.userError "unit exponential coin depends on denominator")
+
+-- Large directional distance must not materialize a likelihood ratio.
+#eval show IO Unit from do
+  let e := Numerics.toFloat (epsilon (discreteLaplaceCount.map (1000000000,0)))
+  unless 693147180.0 < e && e < 693147181.0 &&
+      (epsilon (discreteLaplaceCount.map (0,0))).toNatBits == 0 do
+    throw (IO.userError "noisy count privacy map")
+
 -- Rejected residue, accepted positive residue, and independent block coins.
 #eval show IO Unit from do
+  unless (OpenDP.Compact.Sampler.laplaceResidue 1 1 2 (by decide) (by decide)).logical [] ==
+      some ((0 : Fin 1),[]) do
+    throw (IO.userError "singleton Laplace residue consumed entropy")
   let p := discreteLaplace 1 1 (by decide) (by decide)
   unless p.logical [1,1,1,0,1,1,0,2,42] == some (-1, [42]) do
     throw (IO.userError "Laplace block/residue replay")

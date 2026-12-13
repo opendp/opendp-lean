@@ -17,7 +17,7 @@ set_option warningAsError true
 def laplaceBlockWidth (num den : Nat) : Nat := num/den+1
 
 /-- A uniformly drawn residue is accepted with probability exp(-den*u/num).
-    Force entropy consumption for retries even when width is one. -/
+    The retry primitive requires entropy consumption on rejection. -/
 def residueProposal (width num den : Nat) (hw : 0 < width) (hn : 0 < num) :
     Sampler (Sum (Fin width) Unit) :=
   (uniformBelowRetry width hw).bind fun u =>
@@ -77,12 +77,16 @@ theorem residueProposal_reject_lt (width num den : Nat) (hw : 0 < width) (hn : 0
 
 def laplaceResidue (width num den : Nat) (hw : 0 < width) (hn : 0 < num) :
     Sampler (Fin width) :=
-  retry (residueProposal width num den hw hn) (residueProposal_progress width num den hw hn)
+  if width = 1 then pure ⟨0,hw⟩
+  else retry (residueProposal width num den hw hn) (residueProposal_progress width num den hw hn)
 
 theorem laplaceResidue_normalized (width num den : Nat) (hw : 0 < width) (hn : 0 < num) :
-    (laplaceResidue width num den hw hn).Normalized :=
-  retry_normalized _ _ (residueProposal_normalized _ _ _ _ _)
-    (residueProposal_reject_lt _ _ _ _ _)
+    (laplaceResidue width num den hw hn).Normalized := by
+  unfold laplaceResidue
+  split
+  · exact pure_normalized _
+  · exact retry_normalized _ _ (residueProposal_normalized _ _ _ _ _)
+      (residueProposal_reject_lt _ _ _ _ _)
 
 /-- The rejection normalizer is the same for every residue. Taking the
     zero-residue probability as the constant avoids evaluating a finite
@@ -92,8 +96,13 @@ theorem laplaceResidue_law (width num den : Nat) (hw : 0 < width) (hn : 0 < num)
     (laplaceResidue width num den hw hn).law u =
       (laplaceResidue width num den hw hn).law ⟨0,hw⟩ *
         ENNReal.ofReal (Real.exp (-(den : ℝ)*(u.val : ℝ)/num)) := by
+  by_cases h : width = 1
+  · have hu : u = ⟨0,hw⟩ := Fin.ext (by have hv := u.isLt; omega)
+    subst u
+    simp
+  simp only [laplaceResidue,ite_eq_right h]
   let p := residueProposal width num den hw hn
-  let q := laplaceResidue width num den hw hn
+  let q := retry p (residueProposal_progress width num den hw hn)
   let z : Fin width := ⟨0,hw⟩
   have hu := retry_law p (residueProposal_progress width num den hw hn)
     (residueProposal_reject_lt width num den hw hn) u
