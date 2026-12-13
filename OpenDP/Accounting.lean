@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Measures
+public import FloatLib.Floats.Formats.BinaryInterchange.Operations.Compare.EReal
 public import Mathlib.Analysis.Convex.SpecificFunctions.Basic
 public meta import Mathlib.Analysis.MeanInequalities
 
@@ -647,15 +648,15 @@ theorem ApproxDP.logDeltaAt_sound (b : ApproxDP) (eps : Rat) (l : Numerics.Binar
         exact (hpriv event).trans (add_le_add le_rfl (ENNReal.ofReal_le_ofReal hδ))
     · simp [he,hle] at hl
 
-def PrivacyGuarantee.logDeltaAt (g : PrivacyGuarantee) (eps : Rat) : Numerics.Binary64 :=
+def DirectionalGuarantee.logDeltaAt (g : DirectionalGuarantee) (eps : Rat) : Numerics.Binary64 :=
   tighterBound
     ((g.approxDP.bind fun b => b.logDeltaAt eps).getD (Model.posZero FloatFormat.binary64))
     ((g.zcdp.bind fun b => b.logDeltaAt eps).getD (Model.posZero FloatFormat.binary64))
 
-theorem PrivacyGuarantee.logDeltaAt_sound (g : PrivacyGuarantee) (eps : Rat) (p q : Law A)
+theorem DirectionalGuarantee.logDeltaAt_sound (g : DirectionalGuarantee) (eps : Rat) (p q : Law A)
     (hg : g.Holds p q) (hp : ∀ event, p.mass event ≤ 1) :
     LogDeltaHolds eps (g.logDeltaAt eps) p q := by
-  unfold PrivacyGuarantee.logDeltaAt
+  unfold DirectionalGuarantee.logDeltaAt
   apply tighterLog_sound
   · cases h : g.approxDP with
     | none => simpa [h] using logDeltaTrivial_sound eps p q hp
@@ -670,32 +671,96 @@ theorem PrivacyGuarantee.logDeltaAt_sound (g : PrivacyGuarantee) (eps : Rat) (p 
       | none => simpa [h,hb] using logDeltaTrivial_sound eps p q hp
       | some l => simpa [h,hb] using b.logDeltaAt_sound eps l p q (hg.2.2.2.1 b h) hp hb
 
-/-- Evaluate the analytical profile once for the entire batch. Initially
-    use zero-slack profiles; positive slack and conditioned RDP require
-    their own certified conversions. -/
-def PrivacyGuarantee.profileLogBatch (g : PrivacyGuarantee) : Curve := fun xs => do
-  let b ← g.profile
-  if b.deltaSlack = 0 then b.logDelta xs else none
+/-- Convert a profile's core log bound to a finite upper bound. At negative
+    infinity use a bound relative to the positive additive slack. -/
+def profileCoreUpper (d : Rat) (v : Numerics.Binary64) : Option Rat :=
+  match Model.toRat? v with
+  | some r => some r
+  | none =>
+    if v = Model.negInf FloatFormat.binary64 then some (Numerics.logUpper d-80)
+    else none
 
-theorem PrivacyGuarantee.profileLogBatch_sound (g : PrivacyGuarantee) (p q : Law A)
+private theorem profileCoreUpper_sound (d : Rat) (v : Numerics.Binary64) (r : Rat)
+    (h : profileCoreUpper d v = some r) :
+    Model.toEReal v ≤ ((r : ℝ) : EReal) := by
+  cases hv : Model.toRat? v with
+  | some x =>
+    have he : x = r := by simpa [profileCoreUpper,hv] using h
+    subst r
+    exact (decode_epsilon _ _ hv).le
+  | none =>
+    by_cases hn : v = Model.negInf FloatFormat.binary64
+    · rw [hn,Model.toEReal_negInf _ (by decide)]
+      exact bot_le
+    · simp [profileCoreUpper,hv,hn] at h
+
+/-- Profile slack is additive, not a mixture weight. -/
+def addProfileSlack (d : Rat) (v : Numerics.Binary64) : Numerics.Binary64 :=
+  if d = 0 then v
+  else match profileCoreUpper d v with
+    | some r => Numerics.roundUp (Numerics.logAddUpper (Numerics.logUpper d) r)
+    | none => Model.posInf FloatFormat.binary64
+
+theorem addProfileSlack_sound (eps d : Rat) (v : Numerics.Binary64) (p q : Law A)
+    (hd : 0 ≤ d) (hn : Model.isNaN v = false)
+    (h : ∀ l : ℝ, Model.toEReal v ≤ (l : EReal) → ∀ event,
+      p.mass event ≤ ENNReal.ofReal (Real.exp (eps : ℝ))*q.mass event +
+        (slack d+ENNReal.ofReal (Real.exp l))) :
+    LogDeltaHolds eps (addProfileSlack d v) p q := by
+  unfold addProfileSlack
+  by_cases hz : d = 0
+  · rw [ite_eq_left hz]
+    refine ⟨hn,?_⟩
+    intro l hl event
+    simpa [hz,slack] using h l hl event
+  · rw [ite_eq_right hz]
+    cases hr : profileCoreUpper d v with
+    | none =>
+      refine ⟨Model.isNaN_posInf _,?_⟩
+      intro l hl
+      rw [Model.toEReal_posInf _ (by decide)] at hl
+      simp at hl
+    | some r =>
+      refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),?_⟩
+      intro l hl event
+      have hl' : (Numerics.logAddUpper (Numerics.logUpper d) r : ℝ) ≤ l := by
+        exact_mod_cast (Numerics.roundUp_sound _).trans hl
+      have hd' : 0 < d := lt_of_le_of_ne hd (Ne.symm hz)
+      have hsum := (add_le_add (Numerics.logUpper_sound d hd') (le_refl (Real.exp (r : ℝ)))).trans
+        ((Numerics.logAddUpper_sound (Numerics.logUpper d) r).trans (Real.exp_le_exp.mpr hl'))
+      have hh := ENNReal.ofReal_le_ofReal hsum
+      rw [ENNReal.ofReal_add (by exact_mod_cast hd) (Real.exp_nonneg _)] at hh
+      exact (h r (profileCoreUpper_sound d v r hr) event).trans (add_le_add le_rfl hh)
+
+/-- Evaluate the analytical profile once for the entire batch. -/
+def DirectionalGuarantee.profileLogBatch (g : DirectionalGuarantee) : Curve := fun xs => do
+  let b ← g.profile
+  let ys ← b.logDelta xs
+  return Vector.ofFn fun i => addProfileSlack b.deltaSlack ys[i.val]
+
+theorem DirectionalGuarantee.profileLogBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.profileLogBatch xs = some ys) (i : Fin xs.size) (eps : Rat)
     (he : Model.toRat? xs[i] = some eps) (he0 : 0 ≤ eps) :
     LogDeltaHolds eps ys[i] p q := by
   cases h : g.profile with
-  | none => simp [PrivacyGuarantee.profileLogBatch,h] at hy
+  | none => simp [DirectionalGuarantee.profileLogBatch,h] at hy
   | some b =>
-    by_cases hd : b.deltaSlack = 0
-    · have hb : b.logDelta xs = some ys := by simpa [PrivacyGuarantee.profileLogBatch,h,hd] using hy
+    cases hb : b.logDelta xs with
+    | none => simp [DirectionalGuarantee.profileLogBatch,h,hb] at hy
+    | some vs =>
+      have hys : Vector.ofFn (fun j : Fin xs.size => addProfileSlack b.deltaSlack vs[j.val]) = ys := by
+        simpa [DirectionalGuarantee.profileLogBatch,h,hb] using hy
+      change LogDeltaHolds eps ys[i.val] p q
+      rw [← hys,Vector.getElem_ofFn]
       have heReal := decode_epsilon _ _ he
       have hn : Model.isNaN xs[i] = false :=
         Model.isNaN_eq_false_of_isFinite_eq_true _ (Model.Algebraic.isFinite_of_toRat?_eq_some he)
       have heNonneg : 0 ≤ Model.toEReal xs[i] := by rw [heReal]; exact_mod_cast he0
-      have hbound := (hg.2.1 b h).2.2 xs ys hb i hn heNonneg
-      refine ⟨hbound.1,?_⟩
-      intro l hl event
-      simpa [hd,slack] using (hbound.2.2 l hl).1 (eps : ℝ) heReal.le event
-    · simp [PrivacyGuarantee.profileLogBatch,h,hd] at hy
+      have hprofile := hg.2.1 b h
+      have hbound := hprofile.2.2 xs vs hb i hn heNonneg
+      exact addProfileSlack_sound eps b.deltaSlack _ p q hprofile.1 hbound.1
+        (fun l hl => (hbound.2.2 l hl).1 (eps : ℝ) heReal.le)
 
 /-- Sample a prefix of the octave grid, expanding only when a query
     has not yet bracketed a useful order. -/
@@ -855,20 +920,40 @@ def renyiLogSamples (b : RenyiRepresentation) (xs : Array Numerics.Binary64) :
     let e := (Model.toRat? x).getD 0
     #[renyiLogScore e,asoodehLogScore e])
 
-def PrivacyGuarantee.renyiLogBatch (g : PrivacyGuarantee) : Curve := fun xs => do
-  let b ← g.renyi
+/-- A native Rényi certificate takes precedence for reporting. A zCDP-only
+    guarantee can supply its linear curve on demand, without retaining
+    redundant callbacks through composition. -/
+def DirectionalGuarantee.reportingRenyi (g : DirectionalGuarantee) : Option RenyiRepresentation :=
+  g.renyi.orElse (fun _ => if g.zcdp.isSome then g.compositionRenyi else none)
+
+theorem DirectionalGuarantee.reportingRenyi_sound (g : DirectionalGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (b : RenyiRepresentation) (hb : g.reportingRenyi = some b) : b.Holds p q := by
+  cases hr : g.renyi with
+  | some c =>
+    have he : c = b := by simpa [DirectionalGuarantee.reportingRenyi,hr] using hb
+    subst b
+    exact hg.2.2.1 c hr
+  | none =>
+    by_cases hz : g.zcdp.isSome = true
+    · exact g.compositionRenyi_sound p q hg hp hq b
+        (by simpa [DirectionalGuarantee.reportingRenyi,hr,hz] using hb)
+    · simp [DirectionalGuarantee.reportingRenyi,hr,hz] at hb
+
+def DirectionalGuarantee.renyiLogBatch (g : DirectionalGuarantee) : Curve := fun xs => do
+  let b ← g.reportingRenyi
   let samples := renyiLogSamples b xs
   return Vector.ofFn fun i =>
     (b.logDeltaAtSamples samples ((Model.toRat? xs[i.val]).getD 0)).getD
       (Model.posZero FloatFormat.binary64)
 
-theorem PrivacyGuarantee.renyiLogBatch_sound (g : PrivacyGuarantee) (p q : Law A)
+theorem DirectionalGuarantee.renyiLogBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.renyiLogBatch xs = some ys) (i : Fin xs.size) (eps : Rat)
     (he : Model.toRat? xs[i.val] = some eps) : LogDeltaHolds eps ys[i.val] p q := by
-  unfold PrivacyGuarantee.renyiLogBatch at hy
-  cases hb : g.renyi with
+  unfold DirectionalGuarantee.renyiLogBatch at hy
+  cases hb : g.reportingRenyi with
   | none => simp [hb] at hy
   | some b =>
     have hys : Vector.ofFn (fun j : Fin xs.size =>
@@ -878,7 +963,7 @@ theorem PrivacyGuarantee.renyiLogBatch_sound (g : PrivacyGuarantee) (p q : Law A
     simp only [he,Option.getD_some]
     cases hv : b.logDeltaAtSamples (renyiLogSamples b xs) eps with
     | none => simpa [hv] using logDeltaTrivial_sound eps p q (p.mass_le_one_of_probability hp)
-    | some v => simpa [hv] using b.logDeltaAtSamples_sound (renyiLogSamples b xs) eps v p q (hg.2.2.1 b hb) hp hq hv
+    | some v => simpa [hv] using b.logDeltaAtSamples_sound (renyiLogSamples b xs) eps v p q (g.reportingRenyi_sound p q hg hp hq b hb) hp hq hv
 
 def validEpsilon (e : Numerics.Binary64) : Bool :=
   match Model.toRat? e with
@@ -887,7 +972,7 @@ def validEpsilon (e : Numerics.Binary64) : Bool :=
 
 /-- Batched reporting, with one result per query. Bounds from different
     representations are intersected pointwise, not composed. -/
-def PrivacyGuarantee.directLogBatch (g : PrivacyGuarantee) : Curve := fun xs =>
+def DirectionalGuarantee.directLogBatch (g : DirectionalGuarantee) : Curve := fun xs =>
   if xs.all validEpsilon then
     let profile := g.profileLogBatch xs
     some (Vector.ofFn fun i =>
@@ -897,13 +982,13 @@ def PrivacyGuarantee.directLogBatch (g : PrivacyGuarantee) : Curve := fun xs =>
       | some ys => tighterBound l ys[i.val])
   else none
 
-theorem PrivacyGuarantee.directLogBatch_sound (g : PrivacyGuarantee) (p q : Law A)
+theorem DirectionalGuarantee.directLogBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : ∀ event, p.mass event ≤ 1)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.directLogBatch xs = some ys) (i : Fin xs.size) (eps : Rat)
     (he : Model.toRat? xs[i.val] = some eps) (he0 : 0 ≤ eps) :
     LogDeltaHolds eps ys[i.val] p q := by
-  unfold PrivacyGuarantee.directLogBatch at hy
+  unfold DirectionalGuarantee.directLogBatch at hy
   split at hy
   next =>
     have h := Option.some.inj hy
@@ -918,19 +1003,19 @@ theorem PrivacyGuarantee.directLogBatch_sound (g : PrivacyGuarantee) (p q : Law 
         (g.profileLogBatch_sound p q hg xs v hb i eps he he0)
   next => simp at hy
 
-def PrivacyGuarantee.logDeltaBatch (g : PrivacyGuarantee) : Curve := fun xs => do
+def DirectionalGuarantee.logDeltaBatch (g : DirectionalGuarantee) : Curve := fun xs => do
   let ds ← g.directLogBatch xs
   match g.renyiLogBatch xs with
   | none => some ds
   | some rs => some (Vector.ofFn fun i => tighterBound ds[i.val] rs[i.val])
 
-theorem PrivacyGuarantee.logDeltaBatch_sound (g : PrivacyGuarantee) (p q : Law A)
+theorem DirectionalGuarantee.logDeltaBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.logDeltaBatch xs = some ys) (i : Fin xs.size) (eps : Rat)
     (he : Model.toRat? xs[i.val] = some eps) (he0 : 0 ≤ eps) :
     LogDeltaHolds eps ys[i.val] p q := by
-  unfold PrivacyGuarantee.logDeltaBatch at hy
+  unfold DirectionalGuarantee.logDeltaBatch at hy
   cases hd : g.directLogBatch xs with
   | none => simp [hd] at hy
   | some ds =>
@@ -949,7 +1034,7 @@ theorem PrivacyGuarantee.logDeltaBatch_sound (g : PrivacyGuarantee) (p q : Law A
 
 /-- Budget validation uses the exact rational residual probability.
     There is no need to exponentiate or invert the reported log bound. -/
-def ApproxDP.allowsCertified (b : ApproxDP) (g : PrivacyGuarantee) : Bool :=
+def ApproxDP.allowsDirect (b : ApproxDP) (g : DirectionalGuarantee) : Bool :=
   b.allows g ||
     match Model.toRat? b.epsilon, g.zcdp with
     | some e, some z =>
@@ -960,10 +1045,10 @@ def ApproxDP.allowsCertified (b : ApproxDP) (g : PrivacyGuarantee) : Bool :=
       else false
     | _, _ => false
 
-theorem ApproxDP.allowsCertified_sound (b : ApproxDP) (g : PrivacyGuarantee)
+theorem ApproxDP.allowsDirect_sound (b : ApproxDP) (g : DirectionalGuarantee)
     (p q : Law A) (hg : g.Holds p q) (hp : ∀ event, p.mass event ≤ 1)
-    (h : b.allowsCertified g = true) : b.Holds p q := by
-  unfold ApproxDP.allowsCertified at h
+    (h : b.allowsDirect g = true) : b.Holds p q := by
+  unfold ApproxDP.allowsDirect at h
   rcases Bool.or_eq_true_iff.mp h with h | h
   · exact b.allows_sound g p q hg h
   · cases he : Model.toRat? b.epsilon with
@@ -1250,16 +1335,16 @@ theorem ApproxDP.epsilonAtLog_sound (b : ApproxDP) (l : Rat) (v : Numerics.Binar
     exact ⟨h.1,h.2.1,fun e he event => (h.2.2.2.2 e he event).trans (add_le_add le_rfl hδ)⟩
   next => simp at hv
 
-def PrivacyGuarantee.epsilonAtLog (g : PrivacyGuarantee) (l : Rat) : Numerics.Binary64 :=
+def DirectionalGuarantee.epsilonAtLog (g : DirectionalGuarantee) (l : Rat) : Numerics.Binary64 :=
   if l = 0 then Numerics.roundUp 0 else
     tighterBound
       ((g.approxDP.bind fun b => b.epsilonAtLog l).getD (Model.posInf FloatFormat.binary64))
       ((g.zcdp.bind fun b => b.epsilonAtLog l).getD (Model.posInf FloatFormat.binary64))
 
-theorem PrivacyGuarantee.epsilonAtLog_sound (g : PrivacyGuarantee) (l : Rat) (p q : Law A)
+theorem DirectionalGuarantee.epsilonAtLog_sound (g : DirectionalGuarantee) (l : Rat) (p q : Law A)
     (hg : g.Holds p q) (hp : ∀ event, p.mass event ≤ 1) :
     EpsilonHolds l (g.epsilonAtLog l) p q := by
-  unfold PrivacyGuarantee.epsilonAtLog
+  unfold DirectionalGuarantee.epsilonAtLog
   split
   next h => subst l; exact epsilonZero_sound p q hp
   next =>
@@ -1291,17 +1376,17 @@ def validLogDelta (l : Numerics.Binary64) : Bool :=
 
 /-- Finite log budgets only. Pure-DP budget checks remain available through
     the direct certificate interface. -/
-def PrivacyGuarantee.directEpsilonBatch (g : PrivacyGuarantee) : Curve := fun xs =>
+def DirectionalGuarantee.directEpsilonBatch (g : DirectionalGuarantee) : Curve := fun xs =>
   if xs.all validLogDelta then
     some (Vector.ofFn fun i => g.epsilonAtLog ((Model.toRat? xs[i.val]).getD 0))
   else none
 
-theorem PrivacyGuarantee.directEpsilonBatch_sound (g : PrivacyGuarantee) (p q : Law A)
+theorem DirectionalGuarantee.directEpsilonBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : ∀ event, p.mass event ≤ 1)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.directEpsilonBatch xs = some ys) (i : Fin xs.size) (l : Rat)
     (he : Model.toRat? xs[i.val] = some l) : EpsilonHolds l ys[i.val] p q := by
-  unfold PrivacyGuarantee.directEpsilonBatch at hy
+  unfold DirectionalGuarantee.directEpsilonBatch at hy
   split at hy
   next =>
     have h := Option.some.inj hy
@@ -1319,20 +1404,20 @@ def renyiEpsilonSamples (b : RenyiRepresentation) (xs : Array Numerics.Binary64)
     Numerics.mixtureCoreLogLower b.delta l).flatMap fun core =>
       #[renyiEpsilonScore core,asoodehEpsilonScore core])
 
-def PrivacyGuarantee.renyiEpsilonBatch (g : PrivacyGuarantee) : Curve := fun xs => do
-  let b ← g.renyi
+def DirectionalGuarantee.renyiEpsilonBatch (g : DirectionalGuarantee) : Curve := fun xs => do
+  let b ← g.reportingRenyi
   let samples := renyiEpsilonSamples b xs
   return Vector.ofFn fun i =>
     (b.epsilonAtSamples samples ((Model.toRat? xs[i.val]).getD 0)).getD
       (Model.posInf FloatFormat.binary64)
 
-theorem PrivacyGuarantee.renyiEpsilonBatch_sound (g : PrivacyGuarantee) (p q : Law A)
+theorem DirectionalGuarantee.renyiEpsilonBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.renyiEpsilonBatch xs = some ys) (i : Fin xs.size) (l : Rat)
     (he : Model.toRat? xs[i.val] = some l) : EpsilonHolds l ys[i.val] p q := by
-  unfold PrivacyGuarantee.renyiEpsilonBatch at hy
-  cases hb : g.renyi with
+  unfold DirectionalGuarantee.renyiEpsilonBatch at hy
+  cases hb : g.reportingRenyi with
   | none => simp [hb] at hy
   | some b =>
     have hys : Vector.ofFn (fun j : Fin xs.size =>
@@ -1342,20 +1427,20 @@ theorem PrivacyGuarantee.renyiEpsilonBatch_sound (g : PrivacyGuarantee) (p q : L
     simp only [he,Option.getD_some]
     cases hv : b.epsilonAtSamples (renyiEpsilonSamples b xs) l with
     | none => simpa [hv] using epsilonInf_sound l p q
-    | some v => simpa [hv] using b.epsilonAtSamples_sound (renyiEpsilonSamples b xs) l v p q (hg.2.2.1 b hb) hp hq hv
+    | some v => simpa [hv] using b.epsilonAtSamples_sound (renyiEpsilonSamples b xs) l v p q (g.reportingRenyi_sound p q hg hp hq b hb) hp hq hv
 
-def PrivacyGuarantee.epsilonBatch (g : PrivacyGuarantee) : Curve := fun xs => do
+def DirectionalGuarantee.epsilonBatch (g : DirectionalGuarantee) : Curve := fun xs => do
   let ds ← g.directEpsilonBatch xs
   match g.renyiEpsilonBatch xs with
   | none => some ds
   | some rs => some (Vector.ofFn fun i => tighterBound ds[i.val] rs[i.val])
 
-theorem PrivacyGuarantee.epsilonBatch_sound (g : PrivacyGuarantee) (p q : Law A)
+theorem DirectionalGuarantee.epsilonBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.epsilonBatch xs = some ys) (i : Fin xs.size) (l : Rat)
     (he : Model.toRat? xs[i.val] = some l) : EpsilonHolds l ys[i.val] p q := by
-  unfold PrivacyGuarantee.epsilonBatch at hy
+  unfold DirectionalGuarantee.epsilonBatch at hy
   cases hd : g.directEpsilonBatch xs with
   | none => simp [hd] at hy
   | some ds =>
@@ -1372,5 +1457,153 @@ theorem PrivacyGuarantee.epsilonBatch_sound (g : PrivacyGuarantee) (p q : Law A)
       split
       · exact g.directEpsilonBatch_sound p q hg (p.mass_le_one_of_probability hp) xs ds hd i l he
       · exact g.renyiEpsilonBatch_sound p q hg hp hq xs rs hr i l he
+
+/-- Symmetric reporting takes the maximum after all directional accounting.
+    Both callbacks must succeed; a missing direction is not a certificate. -/
+def symmetricBatch (f g : Curve) : Curve := fun xs => do
+  let u ← f xs
+  let v ← g xs
+  return Vector.ofFn fun i => Model.maximum u[i.val] v[i.val]
+
+theorem symmetricBatch_values (f g : Curve) (xs : Array Numerics.Binary64)
+    (ys : Vector Numerics.Binary64 xs.size) (h : symmetricBatch f g xs = some ys)
+    (i : Fin xs.size) :
+    ∃ u v : Vector Numerics.Binary64 xs.size, f xs = some u ∧ g xs = some v ∧
+      ys[i.val] = Model.maximum u[i.val] v[i.val] := by
+  unfold symmetricBatch at h
+  cases hf : f xs with
+  | none => simp [hf] at h
+  | some u =>
+    cases hg : g xs with
+    | none => simp [hf,hg] at h
+    | some v =>
+      have hy : (Vector.ofFn fun j : Fin xs.size => Model.maximum u[j.val] v[j.val]) = ys := by
+        simpa [hf,hg] using h
+      exact ⟨u,v,rfl,rfl,by rw [← hy,Vector.getElem_ofFn]⟩
+
+def PrivacyGuarantee.logDeltaBatch (g : PrivacyGuarantee) : Curve :=
+  symmetricBatch g.forward.logDeltaBatch g.reverse.logDeltaBatch
+
+theorem PrivacyGuarantee.logDeltaBatch_sound (g : PrivacyGuarantee) (p q : Law A)
+    (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (hy : g.logDeltaBatch xs = some ys) (i : Fin xs.size) (eps : Rat)
+    (he : Model.toRat? xs[i.val] = some eps) (he0 : 0 ≤ eps) :
+    LogDeltaHolds eps ys[i.val] p q ∧ LogDeltaHolds eps ys[i.val] q p := by
+  obtain ⟨u,v,hu,hv,hi⟩ := symmetricBatch_values _ _ xs ys hy i
+  have hf := g.forward.logDeltaBatch_sound p q hg.1 hp hq xs u hu i eps he he0
+  have hr := g.reverse.logDeltaBatch_sound q p hg.2 hq hp xs v hv i eps he he0
+  rw [hi]
+  have hn := Model.isNaN_maximum_eq_false_of_isNaN_eq_false _ _ hf.1 hr.1
+  have hm := Model.toEReal_maximum_eq_max _ _ hf.1 hr.1
+  have hleft : Model.toEReal u[i.val] ≤ Model.toEReal (Model.maximum u[i.val] v[i.val]) := by
+    rw [hm]; exact le_max_left _ _
+  have hright : Model.toEReal v[i.val] ≤ Model.toEReal (Model.maximum u[i.val] v[i.val]) := by
+    rw [hm]; exact le_max_right _ _
+  exact ⟨⟨hn,fun l hl => hf.2 l (hleft.trans hl)⟩,
+    ⟨hn,fun l hl => hr.2 l (hright.trans hl)⟩⟩
+
+def PrivacyGuarantee.epsilonBatch (g : PrivacyGuarantee) : Curve :=
+  symmetricBatch g.forward.epsilonBatch g.reverse.epsilonBatch
+
+theorem PrivacyGuarantee.epsilonBatch_sound (g : PrivacyGuarantee) (p q : Law A)
+    (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (hy : g.epsilonBatch xs = some ys) (i : Fin xs.size) (l : Rat)
+    (he : Model.toRat? xs[i.val] = some l) :
+    EpsilonHolds l ys[i.val] p q ∧ EpsilonHolds l ys[i.val] q p := by
+  obtain ⟨u,v,hu,hv,hi⟩ := symmetricBatch_values _ _ xs ys hy i
+  have hf := g.forward.epsilonBatch_sound p q hg.1 hp hq xs u hu i l he
+  have hr := g.reverse.epsilonBatch_sound q p hg.2 hq hp xs v hv i l he
+  rw [hi]
+  have hn := Model.isNaN_maximum_eq_false_of_isNaN_eq_false _ _ hf.1 hr.1
+  have hm := Model.toEReal_maximum_eq_max _ _ hf.1 hr.1
+  have hleft : Model.toEReal u[i.val] ≤ Model.toEReal (Model.maximum u[i.val] v[i.val]) := by
+    rw [hm]; exact le_max_left _ _
+  have hright : Model.toEReal v[i.val] ≤ Model.toEReal (Model.maximum u[i.val] v[i.val]) := by
+    rw [hm]; exact le_max_right _ _
+  exact ⟨⟨hn,hf.2.1.trans hleft,fun e he => hf.2.2 e (hleft.trans he)⟩,
+    ⟨hn,hr.2.1.trans hright,fun e he => hr.2.2 e (hright.trans he)⟩⟩
+
+/-- Compare a certified log bound to an exact rational threshold.
+    A non-finite result is useful only when it is negative infinity. -/
+def logBoundLe (v : Numerics.Binary64) (l : Rat) : Bool :=
+  match Model.toRat? v with
+  | some r => decide (r ≤ l)
+  | none => decide (v = Model.negInf FloatFormat.binary64)
+
+private theorem logBoundLe_sound (v : Numerics.Binary64) (l : Rat)
+    (h : logBoundLe v l = true) : Model.toEReal v ≤ ((l : ℝ) : EReal) := by
+  cases hv : Model.toRat? v with
+  | none =>
+    have he : v = Model.negInf FloatFormat.binary64 := by
+      simpa [logBoundLe,hv] using h
+    rw [he,Model.toEReal_negInf _ (by decide)]
+    exact bot_le
+  | some r =>
+    have hr : r ≤ l := by simpa [logBoundLe,hv] using h
+    rw [decode_epsilon _ _ hv]
+    exact_mod_cast hr
+
+/-- Reuse certified reporting for positive approximate-DP budgets, without
+    rounding the requested probability to binary64. -/
+def ApproxDP.allowsReported (b : ApproxDP) (g : DirectionalGuarantee) : Bool :=
+  match Model.toRat? b.epsilon with
+  | some e =>
+    if 0 ≤ e ∧ 0 < b.delta ∧ b.delta ≤ 1 then
+      match g.logDeltaBatch #[b.epsilon] with
+      | some ys => logBoundLe ys[0] (Numerics.logLower b.delta)
+      | none => false
+    else false
+  | none => false
+
+theorem ApproxDP.allowsReported_sound (b : ApproxDP) (g : DirectionalGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (h : b.allowsReported g = true) : b.Holds p q := by
+  cases he : Model.toRat? b.epsilon with
+  | none => simp [ApproxDP.allowsReported,he] at h
+  | some e =>
+    by_cases hv : 0 ≤ e ∧ 0 < b.delta ∧ b.delta ≤ 1
+    · cases hy : g.logDeltaBatch #[b.epsilon] with
+      | none => simp [ApproxDP.allowsReported,he,hv,hy] at h
+      | some ys =>
+        have hc : logBoundLe ys[0] (Numerics.logLower b.delta) = true := by
+          simpa [ApproxDP.allowsReported,he,hv,hy] using h
+        have hb := g.logDeltaBatch_sound p q hg hp hq #[b.epsilon] ys hy
+          (⟨0,by decide⟩ : Fin 1) e (by exact he) hv.1
+        have hbound := hb.2 (Numerics.logLower b.delta : ℝ)
+          (logBoundLe_sound _ _ hc)
+        have hreal := decode_epsilon _ _ he
+        refine ⟨Model.isNaN_eq_false_of_isFinite_eq_true _
+          (Model.Algebraic.isFinite_of_toRat?_eq_some he),
+          by rw [hreal]; exact_mod_cast hv.1,hv.2.1.le,hv.2.2,?_⟩
+        intro eps hE event
+        have hle : (e : ℝ) ≤ eps := by rw [hreal] at hE; exact_mod_cast hE
+        exact (hbound event).trans (add_le_add
+          (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hle)) le_rfl)
+          (ENNReal.ofReal_le_ofReal (Numerics.logLower_sound _ hv.2.1)))
+    · simp [ApproxDP.allowsReported,he,hv] at h
+
+def ApproxDP.allowsCertified (b : ApproxDP) (g : DirectionalGuarantee) : Bool :=
+  b.allowsDirect g || b.allowsReported g
+
+theorem ApproxDP.allowsCertified_sound (b : ApproxDP) (g : DirectionalGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (h : b.allowsCertified g = true) : b.Holds p q := by
+  rcases Bool.or_eq_true_iff.mp h with h | h
+  · exact b.allowsDirect_sound g p q hg (p.mass_le_one_of_probability hp) h
+  · exact b.allowsReported_sound g p q hg hp hq h
+
+def PrivacyGuarantee.allows (g : PrivacyGuarantee) (b : ApproxDP) : Bool :=
+  b.allowsCertified g.forward && b.allowsCertified g.reverse
+
+theorem PrivacyGuarantee.allows_sound (g : PrivacyGuarantee) (b : ApproxDP)
+    (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (h : g.allows b = true) : b.Holds p q ∧ b.Holds q p := by
+  have h' : b.allowsCertified g.forward = true ∧ b.allowsCertified g.reverse = true := by
+    simpa [PrivacyGuarantee.allows] using h
+  obtain ⟨hf,hr⟩ := h'
+  exact ⟨b.allowsCertified_sound _ p q hg.1 hp hq hf,
+    b.allowsCertified_sound _ q p hg.2 hq hp hr⟩
 
 end OpenDP

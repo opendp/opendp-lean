@@ -337,7 +337,7 @@ def ffiGuaranteeAllows (v : Value) (eps num den : UInt64) : Option UInt64 := do
   let g ← v.as .guarantee
   if den == 0 then none else
     let b : ApproxDP := ⟨Numerics.ofFloat (Float.ofBits eps), (num.toNat : Rat) / (den.toNat : Rat)⟩
-    some (if b.allowsCertified g then 1 else 0)
+    some (if g.allows b then 1 else 0)
 
 @[export odp_lean_guarantee_log_delta_batch]
 def ffiGuaranteeLogDeltaBatch (v eps : Value) : Option Value := do

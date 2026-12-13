@@ -155,6 +155,7 @@ def pairMeasurementCompatible [Domain D] [Metric K] [MetricSpace D K]
     rw [hd,hm] at hg
     exact PrivacyGuarantee.product_sound _ _ _ _ _ _ (f.private' x y d hx hy hxy)
       (g.private' x y d (hd ▸ hx) (hd ▸ hy) hg)
+      (f.normalized x hx) (f.normalized y hy) (g.normalized x (hd ▸ hx)) (g.normalized y (hd ▸ hy))
 
 def pairMeasurement [Domain D] [Metric K] [MetricSpace D K]
     [DecidableEq D] [DecidableEq K]

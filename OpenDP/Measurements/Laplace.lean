@@ -138,12 +138,18 @@ def makeDiscreteLaplace (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
   normalized x _ := laplaceAt_normalized num den hn hd x
   private' x y d _ _ h := by
     apply PrivacyGuarantee.pureDP_sound
-    apply MaxDivergence.of_exp_bound
-    · positivity
-    · intro event
-      have hb := laplaceAt_bound num den hn hd x y d h.1 h.2 event
-      push_cast
-      exact hb
+    · apply MaxDivergence.of_exp_bound
+      · positivity
+      · intro event
+        have hb := laplaceAt_bound num den hn hd x y d h.1 h.2 event
+        push_cast
+        exact hb
+    · apply MaxDivergence.of_exp_bound
+      · positivity
+      · intro event
+        have hb := laplaceAt_bound num den hn hd y x d h.2 h.1 event
+        push_cast
+        exact hb
 
 /-- A finite positive binary64 scale is an exact positive rational.
     The denominator invariant is supplied by Rat, not a second runtime check.
