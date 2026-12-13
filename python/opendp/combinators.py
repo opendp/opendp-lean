@@ -1,1 +1,1 @@
-from ._backend import make_chain_tt, make_chain_mt
+from ._backend import make_chain_tt, make_chain_mt, make_chain_pm
