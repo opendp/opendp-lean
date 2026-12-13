@@ -328,6 +328,14 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
     throw (IO.userError "Asoodeh inverse order selection")
 
 
+-- One ULP of upward rounding, plus the nonfinite fallback.
+#eval show IO Unit from do
+  let x := Numerics.ofFloat 1
+  let y := Numerics.ofFloat (Float.exp2 (-54))
+  unless (addRenyi x y).toNatBits == 0x3ff0000000000001 &&
+      (addRenyi (Numerics.ofFloat Float.inf) x).toNatBits == 0x7ff0000000000000 do
+    throw (IO.userError "directed Rényi addition")
+
 -- The accumulator retains only the original batch. Nonlinear, asymmetric
 -- bounds and mixture slack survive repeated independent composition.
 #eval show IO Unit from do

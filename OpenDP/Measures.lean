@@ -1,5 +1,6 @@
 module
 
+public import FloatLib.Floats.Formats.BinaryInterchange.DirectedSemantics.Addition
 public import OpenDP.Samplers
 public import OpenDP.Numerics
 public meta import Mathlib.Analysis.SpecialFunctions.Pow.NNReal
@@ -998,12 +999,34 @@ theorem DirectionalGuarantee.exactRenyi_sound (g : DirectionalGuarantee) (p q : 
               rw [show (a-1)*((rho : ℝ)*a) = (rho : ℝ)*a*(a-1) by ring]
               exact hz.2.2 a ha)
 
-/-- Add two nonnegative finite certified values, or report a vacuous
-    bound on overflow or an unavailable finite value. -/
+/-- Directed binary64 addition uses FloatLib's executable dyadic kernel.
+    Nonfinite inputs and any NaN result conservatively return infinity. -/
 def addRenyi (x y : Numerics.Binary64) : Numerics.Binary64 :=
-  match Model.toRat? x, Model.toRat? y with
-  | some e, some f => Numerics.roundUp (e+f)
-  | _, _ => Model.posInf FloatFormat.binary64
+  if Model.isFinite x && Model.isFinite y then
+    let z := Model.add x y (mode := .up)
+    if Model.isNaN z then Model.posInf FloatFormat.binary64 else z
+  else Model.posInf FloatFormat.binary64
+
+private theorem addRenyi_finite (x y : Numerics.Binary64)
+    (hx : Model.isFinite x = true) (hy : Model.isFinite y = true) :
+    ((Model.toReal x+Model.toReal y : ℝ) : EReal) ≤ Model.toEReal (addRenyi x y) := by
+  unfold addRenyi
+  simp only [hx,hy,Bool.and_self,ite_true]
+  split
+  · rw [Model.toEReal_posInf _ (by decide)]
+    exact le_top
+  · exact Model.le_toEReal_add_up x y (by decide) hx hy
+
+private theorem addRenyi_notNaN (x y : Numerics.Binary64) :
+    Model.isNaN (addRenyi x y) = false := by
+  unfold addRenyi
+  split
+  · dsimp only
+    split
+    · exact Model.isNaN_posInf _
+    · rename_i h
+      simpa using h
+  · exact Model.isNaN_posInf _
 
 def productRenyi (f g : Curve) : Curve := fun xs => do
   let u ← f xs
@@ -1031,54 +1054,47 @@ theorem productRenyi_sound (f g : Curve) (p q : Law A) (r s : Law B)
       rw [hyi]
       have h1 := hf.2 xs u hu i a ha ha1
       have h2 := hg.2 xs v hv i a ha ha1
-      unfold addRenyi
-      cases he : Model.toRat? u[i.val] with
-      | none =>
+      by_cases hfin : Model.isFinite u[i.val] = true ∧ Model.isFinite v[i.val] = true
+      · obtain ⟨he,hd⟩ := hfin
+        have hE := Model.toEReal_eq_coe_toReal_of_isFinite _ he
+        have hD := Model.toEReal_eq_coe_toReal_of_isFinite _ hd
+        have he0 : 0 ≤ Model.toReal u[i.val] := by
+          have hh := h1.2.1
+          rw [hE] at hh
+          exact_mod_cast hh
+        have hd0 : 0 ≤ Model.toReal v[i.val] := by
+          have hh := h2.2.1
+          rw [hD] at hh
+          exact_mod_cast hh
+        have hsum := addRenyi_finite u[i.val] v[i.val] he hd
+        refine ⟨addRenyi_notNaN _ _,
+          (show (0 : EReal) ≤ ((Model.toReal u[i.val]+Model.toReal v[i.val] : ℝ) : EReal) by
+            exact_mod_cast add_nonneg he0 hd0).trans hsum,?_⟩
+        intro b hb
+        have hle : Model.toReal u[i.val]+Model.toReal v[i.val] ≤ b := by
+          exact_mod_cast hsum.trans hb
+        have ha' : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1
+        rw [renyiMoment_product p q r s a hf.1 hg.1]
+        calc
+          _ ≤ ENNReal.ofReal (Real.exp (((a : ℝ)-1)*Model.toReal u[i.val])) *
+              ENNReal.ofReal (Real.exp (((a : ℝ)-1)*Model.toReal v[i.val])) :=
+            mul_le_mul' (h1.2.2 _ hE.le) (h2.2.2 _ hD.le)
+          _ = ENNReal.ofReal (Real.exp (((a : ℝ)-1)*
+              (Model.toReal u[i.val]+Model.toReal v[i.val]))) := by
+            rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+            congr 2
+            ring
+          _ ≤ _ := ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
+            (mul_le_mul_of_nonneg_left hle (sub_nonneg.mpr ha'.le)))
+      · have hbad : (Model.isFinite u[i.val] && Model.isFinite v[i.val]) = false := by
+          cases hu : Model.isFinite u[i.val] <;> cases hv : Model.isFinite v[i.val] <;> simp_all
+        simp only [addRenyi,hbad,ite_false,Bool.false_eq_true]
         refine ⟨Model.isNaN_posInf _,?_ ,?_⟩
         · rw [Model.toEReal_posInf _ (by decide)]
           exact le_top
         · intro b hb
           rw [Model.toEReal_posInf _ (by decide)] at hb
           simp at hb
-      | some e =>
-        cases hd : Model.toRat? v[i.val] with
-        | none =>
-          refine ⟨Model.isNaN_posInf _,?_ ,?_⟩
-          · rw [Model.toEReal_posInf _ (by decide)]
-            exact le_top
-          · intro b hb
-            rw [Model.toEReal_posInf _ (by decide)] at hb
-            simp at hb
-        | some d =>
-          have hE := decode_epsilon _ _ he
-          have hD := decode_epsilon _ _ hd
-          have he0 : 0 ≤ e := by
-            have hh := h1.2.1
-            rw [hE] at hh
-            exact_mod_cast hh
-          have hd0 : 0 ≤ d := by
-            have hh := h2.2.1
-            rw [hD] at hh
-            exact_mod_cast hh
-          refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),
-            (show (0 : EReal) ≤ (((e+d : Rat) : ℝ) : EReal) by
-              exact_mod_cast add_nonneg he0 hd0).trans (Numerics.roundUp_sound _),?_⟩
-          intro b hb
-          have hle : ((e+d : Rat) : ℝ) ≤ b := by
-            exact_mod_cast (Numerics.roundUp_sound (e+d)).trans hb
-          have ha' : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1
-          rw [renyiMoment_product p q r s a hf.1 hg.1]
-          calc
-            _ ≤ ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(e : ℝ))) *
-                ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(d : ℝ))) :=
-              mul_le_mul' (h1.2.2 e hE.le) (h2.2.2 d hD.le)
-            _ = ENNReal.ofReal (Real.exp (((a : ℝ)-1)*((e+d : Rat) : ℝ))) := by
-              rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-              congr 2
-              push_cast
-              ring
-            _ ≤ _ := ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
-              (mul_le_mul_of_nonneg_left hle (sub_nonneg.mpr ha'.le)))
 
 /-- The total positive part of the signed likelihood-ratio difference is
     bounded by the approximate-DP slack, by choosing its positive support. -/
