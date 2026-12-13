@@ -19,6 +19,11 @@ def Bounds.member [LE A] (b : Bounds A) (x : A) : Prop :=
   (match b.lower with | none => True | some lo => lo ≤ x) ∧
   (match b.upper with | none => True | some hi => x ≤ hi)
 
+def Bounds.memberDecidable [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
+    (b : Bounds A) (x : A) : Decidable (b.member x) := by
+  unfold Bounds.member
+  cases b.lower <;> cases b.upper <;> infer_instance
+
 /-- The optional carrier range is distinct from restrictions imposed by
     the analyst. Internal mathematical integers need no carrier range. -/
 structure IntDomain (A : Type) where
@@ -35,11 +40,8 @@ def IntDomain.memberDecidable [LE A] [DecidableRel ((· ≤ ·) : A → A → Pr
     (d : IntDomain A) (x : A) :
     Decidable (Domain.member d x) := by
   change Decidable (d.bounds.member x ∧ d.carrierBounds.member x)
-  have decidableBounds (b : Bounds A) : Decidable (b.member x) := by
-    unfold Bounds.member
-    cases b.lower <;> cases b.upper <;> infer_instance
-  letI := decidableBounds d.bounds
-  letI := decidableBounds d.carrierBounds
+  letI := d.bounds.memberDecidable x
+  letI := d.carrierBounds.memberDecidable x
   infer_instance
 
 /-- Saturation to an integer carrier, not to the analyst's data bounds. -/
@@ -84,6 +86,13 @@ structure FloatDomain (A : Type) where
 def FloatDomain.member [LE A] (isNaN : A → Bool) (d : FloatDomain A) (x : A) : Prop :=
   if isNaN x then d.nan = true else d.bounds.member x
 
+def FloatDomain.memberDecidable [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
+    (isNaN : A → Bool) (d : FloatDomain A) (x : A) :
+    Decidable (d.member isNaN x) := by
+  unfold FloatDomain.member
+  letI := d.bounds.memberDecidable x
+  infer_instance
+
 @[reducible]
 instance : Domain (FloatDomain Float) where
   Carrier := Float
@@ -106,6 +115,16 @@ instance [Domain D] : Domain (VectorDomain D) where
     (match d.size with | none => True | some n => xs.length = n) ∧
     ∀ x ∈ xs, Domain.member d.elementDomain x
 
+def VectorDomain.memberDecidable [Domain D] (d : VectorDomain D)
+    (dec : DecidablePred (Domain.member d.elementDomain)) (xs : List (Domain.Carrier D)) :
+    Decidable (Domain.member d xs) := by
+  change Decidable ((match d.size with | none => True | some n => xs.length = n) ∧
+    ∀ x ∈ xs, Domain.member d.elementDomain x)
+  letI : DecidablePred (Domain.member d.elementDomain) := dec
+  letI : Decidable (match d.size with | none => True | some n => xs.length = n) := by
+    cases d.size <;> infer_instance
+  infer_instance
+
 /-- Packed binary64 vectors retain their element and size descriptors. -/
 structure FloatArrayDomain where
   elementDomain : FloatDomain Float := { nan := true }
@@ -118,6 +137,24 @@ instance : Domain FloatArrayDomain where
   member d xs :=
     (match d.size with | none => True | some n => xs.size = n) ∧
     ∀ i : Fin xs.size, Domain.member d.elementDomain (xs[i.val]'i.isLt)
+
+def FloatArrayDomain.memberDecidable (d : FloatArrayDomain) (xs : FloatArray) :
+    Decidable (Domain.member d xs) := by
+  -- Preserve constant-time validation of the unrestricted packed domain.
+  if h : d = {} then
+    exact isTrue (by
+      subst d
+      refine ⟨True.intro, fun _ => ?_⟩
+      unfold Domain.member
+      simp [FloatDomain.member, Bounds.member])
+  else
+    change Decidable ((match d.size with | none => True | some n => xs.size = n) ∧
+      ∀ i : Fin xs.size, Domain.member d.elementDomain (xs[i.val]'i.isLt))
+    letI : Decidable (match d.size with | none => True | some n => xs.size = n) := by
+      cases d.size <;> infer_instance
+    letI (i : Fin xs.size) : Decidable (Domain.member d.elementDomain (xs[i.val]'i.isLt)) :=
+      d.elementDomain.memberDecidable Float.isNaN _
+    infer_instance
 
 inductive BoolDomain where
   | all
