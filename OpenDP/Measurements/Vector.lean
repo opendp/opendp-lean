@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
+public import OpenDP.Samplers.Bulk
 
 @[expose] public section
 
@@ -15,9 +16,8 @@ open FloatLib.Floats.Formats.BinaryInterchange
 set_option warningAsError true
 
 /-- Independent coordinate sampling, preserving the order and length. -/
-def vectorNoise (p : Int → Sampler Int) : List Int → Sampler (List Int)
-  | [] => Sampler.pure []
-  | x :: xs => Sampler.map (fun (a,b) => a :: b) (Sampler.pair (p x) (vectorNoise p xs))
+abbrev vectorNoise (p : Int → Sampler Int) : List Int → Sampler (List Int) :=
+  Sampler.traverse p
 
 theorem vectorNoise_normalized (p : Int → Sampler Int) (hp : ∀ x, (p x).Normalized)
     (x : List Int) : (vectorNoise p x).Normalized := by
@@ -27,13 +27,13 @@ theorem vectorNoise_normalized (p : Int → Sampler Int) (hp : ∀ x, (p x).Norm
 
 private theorem vectorNoise_nil_output (p : Int → Sampler Int) (x : Int) (xs : List Int) :
     (vectorNoise p (x::xs)).law [] = 0 := by
-  simp only [vectorNoise,Sampler.map,Sampler.law_bind,Sampler.law_pure]
+  simp only [vectorNoise,Sampler.traverse,Sampler.map,Sampler.law_bind,Sampler.law_pure]
   simp
 
 private theorem vectorNoise_cons_output (p : Int → Sampler Int) (x : Int) (xs : List Int)
     (z : Int) (zs : List Int) :
     (vectorNoise p (x::xs)).law (z::zs) = (p x).law z * (vectorNoise p xs).law zs := by
-  simp only [vectorNoise,Sampler.map,Sampler.law_bind]
+  simp only [vectorNoise,Sampler.traverse,Sampler.map,Sampler.law_bind]
   rw [tsum_eq_single (z,zs)]
   · rw [Sampler.law_pure,ite_eq_left rfl,mul_one,Sampler.pair_law]
   · rintro ⟨a,b⟩ h
@@ -68,7 +68,7 @@ private theorem vectorLaplace_point (num den : Nat) (hn : 0 < num) (hd : 0 < den
   induction x generalizing y z with
   | nil =>
     cases y with
-    | nil => simp [vectorNoise,coordinateDistance]
+    | nil => simp [vectorNoise,Sampler.traverse,coordinateDistance]
     | cons b ys => simp at h
   | cons a xs ih =>
     cases y with
