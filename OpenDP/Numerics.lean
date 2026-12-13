@@ -190,6 +190,51 @@ theorem shiftedExpUpper_sound (x : Rat) :
   exact (Real.exp_le_exp.mpr h).trans
     ((FloatLib.Numerics.Enclosure.converges_expGrid (max x (-80))).contains 80).2
 
+/-- Lower exponential bound for nonpositive arguments. Avoid evaluating
+    far-tail exponentials whose contribution is negligible at this precision. -/
+def shiftedExpLower (x : Rat) : Rat :=
+  if -80 ≤ x ∧ x ≤ 0 then
+    max 0 (FloatLib.Numerics.Enclosure.expGrid x 80).lo
+  else 0
+
+theorem shiftedExpLower_sound (x : Rat) :
+    (shiftedExpLower x : ℝ) ≤ Real.exp (x : ℝ) := by
+  unfold shiftedExpLower
+  split
+  · rw [Rat.cast_max,Rat.cast_zero]
+    exact max_le (Real.exp_nonneg _) 
+      ((FloatLib.Numerics.Enclosure.converges_expGrid x).contains 80).1
+  · simpa only [Rat.cast_zero] using Real.exp_nonneg (x : ℝ)
+
+/-- Certified upper bound on the discrete Laplace profile expression.
+    All three exponent arguments are nonpositive at a valid cutoff.
+    Work with the difference before taking its logarithm. -/
+def laplaceDeltaUpper (a b r : Rat) : Rat :=
+  max 0 (1-(shiftedExpLower a+shiftedExpLower b)/(1+shiftedExpUpper r))
+
+theorem laplaceDeltaUpper_sound (a b r : Rat) :
+    1-(Real.exp (a : ℝ)+Real.exp (b : ℝ))/(1+Real.exp (r : ℝ)) ≤
+      (laplaceDeltaUpper a b r : ℝ) := by
+  have ha := shiftedExpLower_sound a
+  have hb := shiftedExpLower_sound b
+  have hr := shiftedExpUpper_sound r
+  have hnonneg (x : Rat) : 0 ≤ (shiftedExpLower x : ℝ) := by
+    unfold shiftedExpLower
+    split
+    · rw [Rat.cast_max,Rat.cast_zero]
+      exact le_max_left _ _
+    · simp
+  have hd : 0 < 1+Real.exp (r : ℝ) := by positivity
+  have hfrac :
+      ((shiftedExpLower a : ℝ)+(shiftedExpLower b : ℝ))/(1+(shiftedExpUpper r : ℝ)) ≤
+        (Real.exp (a : ℝ)+Real.exp (b : ℝ))/(1+Real.exp (r : ℝ)) :=
+    (div_le_div_of_nonneg_left (add_nonneg (hnonneg a) (hnonneg b)) hd
+      (add_le_add_right hr 1)).trans
+      (div_le_div_of_nonneg_right (add_le_add ha hb) hd.le)
+  unfold laplaceDeltaUpper
+  push_cast
+  exact (sub_le_sub_left hfrac 1).trans (le_max_right _ _)
+
 def logUpper (x : Rat) : Rat :=
   (FloatLib.Numerics.Enclosure.logInterval (RationalInterval.point x) 80).hi
 
