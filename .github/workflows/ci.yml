@@ -22,7 +22,7 @@ jobs:
           lint: false
           use-mathlib-cache: false
       - name: Cache proof dependencies
-        run: lake exe cache get Mathlib.Topology.Algebra.InfiniteSum.ENNReal Mathlib.Tactic.NormNum Mathlib.InformationTheory.Coding.Kraft
+        run: lake exe cache get Mathlib.Topology.Algebra.InfiniteSum.ENNReal Mathlib.Tactic.NormNum Mathlib.InformationTheory.Coding.Kraft Mathlib.Analysis.SpecificLimits.Basic
       - name: Check proofs, compile native library, and call from Python
         run: bash scripts/build-native.sh
       - uses: actions/upload-artifact@v4

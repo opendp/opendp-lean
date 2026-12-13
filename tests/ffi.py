@@ -40,6 +40,10 @@ measure_invoke = lib.odp_measure_invoke
 measure_map = lib.odp_measure_map
 free_m = lib.odp_measure_free
 
+def allows(g, ratio, num=0, den=1):
+    assert g and lib.odp_guarantee_allows(g, ratio, num, den, c.byref(out)) == 0
+    return bool(out.value)
+
 def unpack(v, getter):
     assert v and getter(v, c.byref(out)) == 0
     x = out.value
@@ -51,6 +55,8 @@ assert composed
 assert not chain(cap, cap)  # same carrier, different domain
 absolute = lib.odp_dyn_absolute_identity(2)
 assert not chain(cap, absolute)  # same carrier AND domain, different metric
+invalid = pack_nat(3)
+assert not invoke(absolute, invalid)  # bounded input, correct carrier
 free_t(absolute)
 assert not chain(cap, count)  # different carrier
 free_t(count)
@@ -93,8 +99,14 @@ full = chain(composed, tail)
 assert full
 m = then_measure(full, rr)
 assert m
+# Invalid domain values must also be rejected before randomized execution.
+bounded = then_measure(nz, rr)
 for t in (composed, nz, id_bool, tail, full, identity):
     free_t(t)
+assert bounded and not lib.odp_measure_pair(m, bounded)
+assert not measure_invoke(bounded, invalid)
+free_v(invalid)
+free_m(bounded)
 free_m(rr)
 
 # Hidden OS randomness: only test successful invocation and range.
@@ -105,15 +117,82 @@ for n in (0, 4):
     for _ in range(8):
         assert unpack(measure_invoke(m, v), as_bool) in (0, 1)
     free_v(v)
-assert unpack(measure_map(m, d), as_nat) == 3
+# Compose actual measurements, not just their accounting maps.
+joint = lib.odp_measure_pair(m, m)
+assert joint
+g = measure_map(joint, d)
+assert allows(g, 9) and not allows(g, 8)
+assert allows(g, 9, 1, 10) and not allows(g, 0)
+assert lib.odp_guarantee_allows(g, 9, 0, 0, c.byref(out)) != 0
+free_v(g)
+v = pack_array(data, 4)
+release = measure_invoke(joint, v)
+assert release
+assert unpack(first(release), as_bool) in (0, 1)
+assert unpack(second(release), as_bool) in (0, 1)
+free_v(release)
+free_v(v)
+free_m(joint)
+g = measure_map(m, d)
+assert allows(g, 3) and not allows(g, 2)
+free_v(g)
 free_v(d)
 zero = pack_nat(0)
-assert unpack(measure_map(m, zero), as_nat) == 1
+g = measure_map(m, zero)
+assert allows(g, 1)
+free_v(g)
 free_v(zero)
 wrong = pack_bool(1)
 assert not measure_map(m, wrong)
 free_v(wrong)
 free_m(m)
+
+# Exact discrete Laplace count: unlike randomized response, this is a
+# numerical statistic with an unbounded, almost surely terminating sampler.
+count = lib.odp_dyn_count()
+noise = lib.odp_discrete_laplace_count()
+private_count = then_measure(count, noise)
+assert private_count
+free_t(count)
+free_m(noise)
+d = pack_nat(1)
+g = measure_map(private_count, d)
+assert allows(g, 2) and not allows(g, 1)
+free_v(g)
+free_v(d)
+v = pack_array(data, 4)
+for _ in range(8):
+    assert unpack(measure_invoke(private_count, v), as_nat) >= 0
+free_v(v)
+free_m(private_count)
+
+# Content-sensitive bounded aggregation, including an above-bound record,
+# exact directional stability, and a private release on the same input.
+xs = lib.odp_value_nat_list_empty()
+for x in (2, 9, 1):
+    ys = lib.odp_value_nat_list_cons(x, xs)
+    assert ys
+    free_v(xs)
+    xs = ys
+sum_t = lib.odp_dyn_bounded_sum(3)
+assert unpack(invoke(sum_t, xs), as_nat) == 6
+d = pack_nat(1)
+bound = map_distance(sum_t, d)
+assert unpack(first(bound), as_nat) == 3
+assert unpack(second(bound), as_nat) == 3
+free_v(bound)
+noise = lib.odp_discrete_laplace_count()
+private_sum = then_measure(sum_t, noise)
+assert private_sum
+free_t(sum_t)
+free_m(noise)
+g = measure_map(private_sum, d)
+assert allows(g, 8) and not allows(g, 7)
+free_v(g)
+free_v(d)
+assert unpack(measure_invoke(private_sum, xs), as_nat) >= 0
+free_v(xs)
+free_m(private_sum)
 
 # Measure only bulk copies and an O(1) identity invocation, not analytics.
 n = 100_000
