@@ -451,6 +451,21 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
       vals[2]! == -Float.inf do
     throw (IO.userError s!"incorrect Laplace profile: {vals}")
 
+-- At order two, the Bernoulli moment is 1+(p-q)^2/(q*(1-q)).
+-- For the reverse direction q=1/4 and budget log(7/3), the root is p=3/4.
+-- A positive mixture slack scales the same core tradeoff.
+#eval show IO Unit from do
+  let b : RenyiRepresentation := ⟨linearRenyi (8472978604/10000000000) 0,1/5,
+    some #[Numerics.ofFloat 2]⟩
+  let g : PrivacyGuarantee := ⟨{}, {renyi := some b}⟩
+  let v := renyiTradeoffAt (1/5) 2 (8472978604/10000000000) (1/5) false
+  unless 199999/1000000 < v && v ≤ 1/5 do
+    throw (IO.userError s!"incorrect mixture tradeoff {v}")
+  let some ys := g.tradeoffBatch #[Numerics.ofFloat 0.2]
+    | throw (IO.userError "direct Rényi tradeoff missing")
+  unless 0.199999 < Numerics.toFloat ys[0]! && Numerics.toFloat ys[0]! ≤ 0.2 do
+    throw (IO.userError "direct Rényi tradeoff not reported")
+
 -- Audit the entire imported OpenDP mechanism implementation, including
 -- the transitive FloatLib proof dependencies of its certificates.
 run_cmd do

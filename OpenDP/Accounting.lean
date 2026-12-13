@@ -2045,6 +2045,167 @@ theorem WithMixture.tradeoff_lower (d : Rat) (p q : Law A)
   push_cast
   exact (mul_le_mul_of_nonneg_left hcore hdp.le).trans hql
 
+/-- Approximate search policy only. The returned point is never trusted
+    without a strict rational-enclosure exclusion certificate. -/
+def bernoulliSearch (a g u : Float) (forward : Bool) : Float := Id.run do
+  if !(0 < u && u < 1 && 1 < a) then return 1
+  let mut lo := u
+  let mut hi := 1.0
+  for _ in [:40] do
+    let v := (lo+hi)/2
+    let p := if forward then u else v
+    let q := if forward then v else u
+    let x := a*Float.log p+(1-a)*Float.log q-(a-1)*g
+    let y := a*Float.log (1-p)+(1-a)*Float.log (1-q)-(a-1)*g
+    if Float.exp x+Float.exp y > 1 then hi := v else lo := v
+  -- Leave a small margin to avoid certifying a numerically ambiguous root.
+  return min 1 (hi+1e-10)
+
+def renyiTradeoffAt (d a g alpha : Rat) (forward : Bool) : Rat :=
+  if 0 ≤ d ∧ d < 1 ∧ 0 ≤ alpha ∧ alpha < 1-d ∧ 1 < a then
+    let u := max (1/1099511627776) (alpha/(1-d))
+    let v := bernoulliSearch (Numerics.toFloat (Numerics.roundUp a))
+      (Numerics.toFloat (Numerics.roundUp g))
+      (Numerics.toFloat (Numerics.roundUp u)) forward
+    match Model.toRat? (Numerics.ofFloat v) with
+    | some w =>
+      if u < w ∧ w < 1 ∧ Numerics.bernoulliExceeds a g
+        (if forward then u else w) (if forward then w else u) then
+        (1-d)*(1-w)
+      else 0
+    | none => 0
+  else 0
+
+/-- Reverse the ordered latent pair, without asserting that the forward
+    and reverse certificates share witnesses. -/
+theorem WithMixture.flip (d : Rat) (p q : Law A) (H : Law A → Law A → Prop)
+    (h : WithMixture d q p H) : WithMixture d p q (fun u v => H v u) := by
+  refine ⟨h.1,h.2.1,?_⟩
+  by_cases hz : d = 0
+  · simpa [hz] using h.2.2
+  by_cases ho : d = 1
+  · simp [ho]
+  · obtain ⟨qg,pg,qb,pb,hqg,hpg,hqb,hpb,hq',hp',hg⟩ :
+      ∃ (qg pg qb pb : Law A),
+        qg.IsProbability ∧ pg.IsProbability ∧ qb.IsProbability ∧ pb.IsProbability ∧
+        q = Law.mixture d qg qb ∧ p = Law.mixture d pg pb ∧ H qg pg := by
+          simpa [hz,ho] using h.2.2
+    simp only [hz,ho,ite_false]
+    exact ⟨pg,qg,pb,qb,hpg,hqg,hpb,hqb,hp',hq',hg⟩
+
+theorem renyiTradeoffAt_sound (d a g alpha : Rat) (forward : Bool)
+    (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (h : WithMixture d p q (fun pg qg =>
+      (∑' x,(if forward then pg else qg) x^(a : ℝ)*
+        (if forward then qg else pg) x^(1-(a : ℝ))) ≤
+          ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(g : ℝ)))))
+    (test : A → ℝ≥0∞) (ht : ∀ x,test x ≤ 1)
+    (hat : (p.testMass test).toReal ≤ (alpha : ℝ)) :
+    (renyiTradeoffAt d a g alpha forward : ℝ) ≤
+      (q.testMass (fun x => 1-test x)).toReal := by
+  unfold renyiTradeoffAt
+  split
+  next hv =>
+    obtain ⟨hd,hd1,ha0,ha1,ha⟩ := hv
+    let u := max (1/1099511627776 : Rat) (alpha/(1-d))
+    let v := bernoulliSearch (Numerics.toFloat (Numerics.roundUp a))
+      (Numerics.toFloat (Numerics.roundUp g))
+      (Numerics.toFloat (Numerics.roundUp u)) forward
+    change ((show Rat from
+      match Model.toRat? (Numerics.ofFloat v) with
+      | some w => if u < w ∧ w < 1 ∧ Numerics.bernoulliExceeds a g
+          (if forward then u else w) (if forward then w else u) then (1-d)*(1-w) else 0
+      | none => 0) : ℝ) ≤ _
+    cases hw : Model.toRat? (Numerics.ofFloat v) with
+    | none =>
+      simp only [Rat.cast_zero]
+      exact ENNReal.toReal_nonneg
+    | some w =>
+      dsimp only
+      by_cases hcert : u < w ∧ w < 1 ∧ Numerics.bernoulliExceeds a g
+          (if forward then u else w) (if forward then w else u) = true
+      · rw [ite_eq_left hcert]
+        have hu : alpha ≤ (1-d)*u := by
+          have hpos : 0 < 1-d := sub_pos.mpr hd1
+          calc
+            _ = (1-d)*(alpha/(1-d)) := by field_simp
+            _ ≤ _ := mul_le_mul_of_nonneg_left (le_max_right _ _) hpos.le
+        apply WithMixture.tradeoff_lower d p q _ h u (1-w) alpha hu hd1 _ hp hq test ht hat
+        intro pg qg hpg hqg hmoment f hf huf
+        have hqf := renyiTest_excluded pg qg hpg hqg a g u w ha hcert.1 forward
+          hmoment hcert.2.2 f hf huf
+        have hfin (w : A → ℝ≥0∞) (hw : ∀ x,w x ≤ 1) : qg.testMass w ≠ ∞ :=
+          ne_top_of_le_ne_top (by simp) (qg.testMass_le_one hqg w hw)
+        have hh := congrArg ENNReal.toReal (qg.testMass_compl hqg f hf)
+        rw [ENNReal.toReal_add (hfin f hf) (hfin _ (fun _ => tsub_le_self)),ENNReal.toReal_one] at hh
+        push_cast
+        linarith
+      · rw [ite_eq_right hcert]
+        simp only [Rat.cast_zero]
+        exact ENNReal.toReal_nonneg
+  next =>
+    simp only [Rat.cast_zero]
+    exact ENNReal.toReal_nonneg
+
+/-- Reuse the existing batched order search. Only the winning order
+    needs the more expensive rational certificate. -/
+def renyiTradeoffScore (d alpha : Rat) (forward : Bool) : Float → Float → Float :=
+  let u := Numerics.toFloat (Numerics.roundUp (max (1/1099511627776) (alpha/(1-d))))
+  fun a g => bernoulliSearch a g u forward
+
+def RenyiRepresentation.tradeoffAtSamples (b : RenyiRepresentation)
+    (samples : Array (RenyiSample b)) (alpha : Rat) (forward : Bool) : Rat :=
+  match bestRenyiCandidate samples (renyiTradeoffScore b.delta alpha forward) with
+  | none => 0
+  | some c =>
+    match Model.toRat? c.sample.orders[c.index.val], Model.toRat? c.sample.values[c.index.val] with
+    | some a, some g => renyiTradeoffAt b.delta a g alpha forward
+    | _, _ => 0
+
+theorem RenyiRepresentation.tradeoffAtSamples_sound (b : RenyiRepresentation)
+    (samples : Array (RenyiSample b)) (alpha : Rat) (forward : Bool)
+    (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (h : b.Holds (if forward then p else q) (if forward then q else p))
+    (test : A → ℝ≥0∞) (ht : ∀ x,test x ≤ 1)
+    (hat : (p.testMass test).toReal ≤ (alpha : ℝ)) :
+    (b.tradeoffAtSamples samples alpha forward : ℝ) ≤
+      (q.testMass (fun x => 1-test x)).toReal := by
+  unfold RenyiRepresentation.tradeoffAtSamples
+  cases hc : bestRenyiCandidate samples (renyiTradeoffScore b.delta alpha forward) with
+  | none =>
+    simp only [Rat.cast_zero]
+    exact ENNReal.toReal_nonneg
+  | some c =>
+    dsimp only
+    cases ha : Model.toRat? c.sample.orders[c.index.val] with
+    | none =>
+      simp only [Rat.cast_zero]
+      exact ENNReal.toReal_nonneg
+    | some a =>
+      cases hg : Model.toRat? c.sample.values[c.index.val] with
+      | none =>
+        simp only [Rat.cast_zero]
+        exact ENNReal.toReal_nonneg
+      | some g =>
+        dsimp only
+        by_cases ha1 : 1 < a
+        · have hm : WithMixture b.delta (if forward then p else q) (if forward then q else p)
+              (fun pg qg => (∑' x,pg x^(a : ℝ)*qg x^(1-(a : ℝ))) ≤
+                ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(g : ℝ)))) := by
+            apply WithMixture.imp b.delta _ _ _ _ h
+            intro pg qg hgood
+            exact (hgood.2 c.sample.orders c.sample.values c.sample.evaluated c.index a ha ha1).2.2
+              (g : ℝ) (decode_epsilon _ _ hg).le
+          apply renyiTradeoffAt_sound b.delta a g alpha forward p q hp hq _ test ht hat
+          cases forward
+          · simp only [Bool.false_eq_true,ite_false] at hm ⊢
+            exact WithMixture.flip _ _ _ _ hm
+          · exact hm
+        · unfold renyiTradeoffAt
+          rw [ite_eq_right (fun h => ha1 h.2.2.2.2)]
+          simp only [Rat.cast_zero]
+          exact ENNReal.toReal_nonneg
+
 /-- Bound the type-II error of every randomized test with type-I error
     at most alpha. This is directional: P is the null law. -/
 def TradeoffHolds (alpha : Rat) (b : Numerics.Binary64) (p q : Law A) : Prop :=
@@ -2158,7 +2319,7 @@ private theorem foldMax_le (xs : List Rat) (r : ℝ) (hr : 0 ≤ r)
     simp only [List.foldr_cons,Rat.cast_max]
     exact max_le (h x (by simp)) (ih (fun y hy => h y (by simp [hy])))
 
-def PrivacyGuarantee.tradeoffBatch (g : PrivacyGuarantee) : Curve := fun alphas => do
+def PrivacyGuarantee.profileTradeoffBatch (g : PrivacyGuarantee) : Curve := fun alphas => do
   let xs := tradeoffGrid g
   let u ← g.forward.logDeltaBatch xs
   let v ← g.reverse.logDeltaBatch xs
@@ -2170,13 +2331,13 @@ def PrivacyGuarantee.tradeoffBatch (g : PrivacyGuarantee) : Curve := fun alphas 
   else none
 
 set_option maxHeartbeats 1000000 in
-theorem PrivacyGuarantee.tradeoffBatch_sound (g : PrivacyGuarantee) (p q : Law A)
+theorem PrivacyGuarantee.profileTradeoffBatch_sound (g : PrivacyGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (alphas : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 alphas.size)
-    (hy : g.tradeoffBatch alphas = some ys) (i : Fin alphas.size) (alpha : Rat)
+    (hy : g.profileTradeoffBatch alphas = some ys) (i : Fin alphas.size) (alpha : Rat)
     (ha : Model.toRat? alphas[i.val] = some alpha) :
     TradeoffHolds alpha ys[i.val] p q := by
-  unfold PrivacyGuarantee.tradeoffBatch at hy
+  unfold PrivacyGuarantee.profileTradeoffBatch at hy
   let xs := tradeoffGrid g
   change (do
     let u ← g.forward.logDeltaBatch xs
@@ -2230,5 +2391,73 @@ theorem PrivacyGuarantee.tradeoffBatch_sound (g : PrivacyGuarantee) (p q : Law A
         exact max_le (bound true) (bound false)
       next => simp at hy
 
+
+/-- Evaluate a direction's Rényi curve in batches and retain its sampled
+    order certificates. A missing representation contributes zero. -/
+def DirectionalGuarantee.renyiTradeoffBatch (g : DirectionalGuarantee)
+    (alphas : Array Numerics.Binary64) (forward : Bool) : Vector Rat alphas.size :=
+  match g.reportingRenyi with
+  | none => Vector.ofFn fun _ => 0
+  | some b =>
+    let samples := searchRenyi b (alphas.map fun x =>
+      renyiTradeoffScore b.delta ((Model.toRat? x).getD 0) forward)
+    Vector.ofFn fun i =>
+      b.tradeoffAtSamples samples ((Model.toRat? alphas[i.val]).getD 0) forward
+
+theorem DirectionalGuarantee.renyiTradeoffBatch_sound (g : DirectionalGuarantee)
+    (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (forward : Bool)
+    (h : g.Holds (if forward then p else q) (if forward then q else p))
+    (alphas : Array Numerics.Binary64) (i : Fin alphas.size) (alpha : Rat)
+    (ha : Model.toRat? alphas[i.val] = some alpha)
+    (test : A → ℝ≥0∞) (ht : ∀ x,test x ≤ 1)
+    (hat : (p.testMass test).toReal ≤ (alpha : ℝ)) :
+    ((g.renyiTradeoffBatch alphas forward)[i.val] : ℝ) ≤
+      (q.testMass (fun x => 1-test x)).toReal := by
+  unfold DirectionalGuarantee.renyiTradeoffBatch
+  cases hb : g.reportingRenyi with
+  | none => simp [ENNReal.toReal_nonneg]
+  | some b =>
+    simp only [Vector.getElem_ofFn,ha,Option.getD_some]
+    have hh : b.Holds (if forward then p else q) (if forward then q else p) := by
+      cases forward
+      · exact g.reportingRenyi_sound q p h hq hp b hb
+      · exact g.reportingRenyi_sound p q h hp hq b hb
+    exact b.tradeoffAtSamples_sound _ alpha forward p q hp hq hh test ht hat
+
+/-- Direct Rényi inversion and profile-derived testing lines are
+    independent certificates: intersect them at the reporting boundary. -/
+def PrivacyGuarantee.tradeoffBatch (g : PrivacyGuarantee) : Curve := fun alphas => do
+  let ps ← g.profileTradeoffBatch alphas
+  let u := g.forward.renyiTradeoffBatch alphas true
+  let v := g.reverse.renyiTradeoffBatch alphas false
+  return Vector.ofFn fun i =>
+    let r := Model.ofRat FloatFormat.binary64 (max u[i.val] v[i.val]) (mode := .down)
+    if Numerics.toFloat ps[i.val] < Numerics.toFloat r then r else ps[i.val]
+
+theorem PrivacyGuarantee.tradeoffBatch_sound (g : PrivacyGuarantee) (p q : Law A)
+    (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (alphas : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 alphas.size)
+    (hy : g.tradeoffBatch alphas = some ys) (i : Fin alphas.size) (alpha : Rat)
+    (ha : Model.toRat? alphas[i.val] = some alpha) :
+    TradeoffHolds alpha ys[i.val] p q := by
+  unfold PrivacyGuarantee.tradeoffBatch at hy
+  cases hs : g.profileTradeoffBatch alphas with
+  | none => simp [hs] at hy
+  | some ps =>
+    simp only [hs] at hy
+    have he := Option.some.inj hy
+    subst ys
+    simp only [Vector.getElem_ofFn]
+    split
+    · refine ⟨Model.isNaN_ofRat_down_eq_false _ _ (by decide),?_⟩
+      intro test ht hat
+      apply (Model.toEReal_ofRat_down_le _ _ (by decide)).trans
+      apply EReal.coe_le_coe_iff.mpr
+      rw [Rat.cast_max]
+      exact max_le
+        (g.forward.renyiTradeoffBatch_sound p q hp hq true hg.1 alphas i alpha ha test ht hat)
+        (g.reverse.renyiTradeoffBatch_sound p q hp hq false hg.2 alphas i alpha ha test ht hat)
+    · exact g.profileTradeoffBatch_sound p q hg hp hq alphas ps hs i alpha ha
 
 end OpenDP
