@@ -141,6 +141,39 @@ theorem gaussianAt_law (num den : Nat) (hn : 0 < num) (hd : 0 < den) (x z : Int)
   congr 3
   ring
 
+/-- A Gaussian tail sampled on a positive lattice step is bounded by
+    the geometric series of its first successive ratio. Keeping the
+    step explicit also permits coarse-grid tail enclosures. -/
+theorem gaussianTail_geometric (rate : ℝ) (hr : 0 ≤ rate) (k step : Nat) :
+    (∑' n : Nat, ENNReal.ofReal
+      (Real.exp (-rate*((k : ℝ)+(n : ℝ)*step)^2))) ≤
+      ENNReal.ofReal (Real.exp (-rate*(k : ℝ)^2)) *
+        (1-ENNReal.ofReal (Real.exp (-rate*(step : ℝ)*(2*(k : ℝ)+step))))⁻¹ := by
+  let a := ENNReal.ofReal (Real.exp (-rate*(k : ℝ)^2))
+  let r := ENNReal.ofReal (Real.exp (-rate*(step : ℝ)*(2*(k : ℝ)+step)))
+  change _ ≤ a*(1-r)⁻¹
+  rw [← ENNReal.tsum_geometric,← ENNReal.tsum_mul_left]
+  apply tsum_le_tsum
+  intro n
+  have hn : (n : ℝ) ≤ (n : ℝ)^2 := by
+    cases n with
+    | zero => simp
+    | succ n =>
+      push_cast
+      nlinarith [sq_nonneg (n : ℝ),Nat.cast_nonneg (α := ℝ) n]
+  have hs : 0 ≤ rate*(step : ℝ)^2 := by positivity
+  have h := mul_le_mul_of_nonneg_left hn hs
+  have he : -rate*((k : ℝ)+(n : ℝ)*step)^2 ≤
+      -rate*(k : ℝ)^2+(n : ℝ)*(-rate*(step : ℝ)*(2*(k : ℝ)+step)) := by
+    calc
+      _ = -rate*(k : ℝ)^2+(n : ℝ)*(-rate*(step : ℝ)*(2*(k : ℝ)+step))+
+        (rate*(step : ℝ)^2*(n : ℝ)-rate*(step : ℝ)^2*(n : ℝ)^2) := by ring
+      _ ≤ _ := by linarith only [h]
+  dsimp [a,r]
+  rw [← ENNReal.ofReal_pow (Real.exp_nonneg _) ,← Real.exp_nat_mul,
+    ← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+  exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr he)
+
 /-- Integer location shifts preserve normalization. -/
 theorem gaussianAt_normalized (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (x : Int) : (gaussianAt num den hn hd x).Normalized :=
