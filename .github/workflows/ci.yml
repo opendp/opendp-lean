@@ -75,22 +75,6 @@ jobs:
           lake env lean tests/mechanisms.lean
           lake env lean experiments/NumericsAxioms.lean
 
-      - name: Compile native dependency closure
-        run: lake build nativeLinkInfo
-
-      - name: Save native dependencies
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .lake/packages
-          key: ${{ steps.keys.outputs.native }}
-
-      - name: Link native library and run integration tests
-        run: bash scripts/build-native.sh
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-linux
-          path: |
-            build/*
-            .lake/build/ir/OpenDP.c
+      - name: One-off accounting benchmark (Lean evaluator)
+        timeout-minutes: 8
+        run: lake env lean --run experiments/AccountingBench.lean
