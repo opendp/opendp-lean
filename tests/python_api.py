@@ -24,12 +24,12 @@ assert type(m([2, 5])) is bool
 # Signed vector values and a pair of private releases use native bulk
 # interchange, composition and exact descriptor checking.
 domain = dp.vector_domain(dp.atom_domain(T=int, bounds=(-4, 4)), size=2)
-space = (domain, dp.squared_l2_distance())
+space = (domain, dp.l2_distance())
 g = space >> dp.m.then_gaussian(scale=2)
-assert g.input_metric == dp.squared_l2_distance() and g.input_domain == domain
-assert g.map(4).allows_zcdp(0.5)
+assert g.input_metric == dp.l2_distance() and g.input_domain == domain
+assert g.map(2.).allows_zcdp(0.5)
 joint = g.pair(g)
-assert joint.map(4).allows_zcdp(1)
+assert joint.map(2.).allows_zcdp(1)
 a, b = joint([-4, 4])
 assert len(a) == len(b) == 2 and all(type(x) is int for x in a + b)
 

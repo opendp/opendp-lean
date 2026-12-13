@@ -51,13 +51,13 @@ instance : MetricSpace BoolDomain DiscreteDistance where
 
 /-- Coordinate distances on equal-length integer vectors. -/
 inductive L1Distance where | unit deriving DecidableEq
-/-- The distance parameter is the squared L2 radius, not its square root. -/
-inductive SquaredL2Distance where | unit deriving DecidableEq
+/-- Euclidean distance with an exact rational radius. -/
+inductive L2Distance where | unit deriving DecidableEq
 
 @[reducible]
 instance : Metric L1Distance := ⟨Nat⟩
 @[reducible]
-instance : Metric SquaredL2Distance := ⟨Nat⟩
+instance : Metric L2Distance := ⟨Rat⟩
 
 def coordinateDistance (power : Nat) (x y : List Int) : Nat :=
   (List.zipWith (fun a b => (a-b).natAbs ^ power) x y).sum
@@ -65,7 +65,7 @@ def coordinateDistance (power : Nat) (x y : List Int) : Nat :=
 instance : MetricSpace (VectorDomain (IntDomain Int)) L1Distance where
   close _ _ x y d := x.length = y.length ∧ coordinateDistance 1 x y ≤ d
 
-instance : MetricSpace (VectorDomain (IntDomain Int)) SquaredL2Distance where
-  close _ _ x y d := x.length = y.length ∧ coordinateDistance 2 x y ≤ d
+instance : MetricSpace (VectorDomain (IntDomain Int)) L2Distance where
+  close _ _ x y (d : Rat) := 0 ≤ d ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ d*d
 
 end OpenDP

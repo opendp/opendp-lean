@@ -56,6 +56,7 @@ class _Code(IntEnum):
     GUARANTEE = 6
     ACCOUNTANT = 7
     PAIR = 8
+    RADIUS = 9
 
 
 class Metric(IntEnum):
@@ -64,7 +65,7 @@ class Metric(IntEnum):
     LENGTH = 2
     SYMMETRIC = 7
     L1 = 4
-    SQUARED_L2 = 5
+    L2 = 5
     DISCRETE = 6
 
 
@@ -119,8 +120,8 @@ def l1_distance():
     return Metric.L1
 
 
-def squared_l2_distance():
-    return Metric.SQUARED_L2
+def l2_distance():
+    return Metric.L2
 
 
 def discrete_distance():
@@ -212,6 +213,11 @@ def _bits(x):
 
 
 def _encode(code, value):
+    if code == _Code.RADIUS:
+        radius = float(value)
+        if not math.isfinite(radius) or radius < 0 or Fraction(radius) != Fraction(value):
+            raise ValueError("L2 radius must be a nonnegative finite binary64 value")
+        return _Value(_call("value_radius", _bits(radius)))
     if code == _Code.NAT:
         return _Value(_call("value_nat", _word(value)))
     if code == _Code.INT:
@@ -246,6 +252,8 @@ def _decode(value):
         except OpenDPError as exc:
             raise OverflowError("integer release outside supported 64-bit interchange range") from exc
         return word if code == _Code.NAT else _signed(word)
+    if code == _Code.RADIUS:
+        return struct.unpack("=d", struct.pack("=Q", _status("value_as_radius", h)))[0]
     if code == _Code.BOOL:
         return bool(_status("value_as_bool", h))
     if code == _Code.F64_ARRAY:
@@ -340,8 +348,8 @@ def make_space(domain, metric):
         n = _word(0 if size is None else size)
         if not signed and metric == Metric.SYMMETRIC:
             return Space(_call("space_nat_vector", flags, a, b, n))
-        if signed and metric in (Metric.L1, Metric.SQUARED_L2, Metric.SYMMETRIC):
-            family = {Metric.L1: 0, Metric.SQUARED_L2: 1, Metric.SYMMETRIC: 2}[metric]
+        if signed and metric in (Metric.L1, Metric.L2, Metric.SYMMETRIC):
+            family = {Metric.L1: 0, Metric.L2: 1, Metric.SYMMETRIC: 2}[metric]
             return Space(_call("space_int_vector", family, width, flags, a, b, n))
     elif not signed and metric in (Metric.ABSOLUTE, Metric.DIRECTIONAL):
         return Space(_call("space_nat", metric == Metric.DIRECTIONAL, flags, a, b))

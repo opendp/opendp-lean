@@ -26,6 +26,7 @@ inductive Code where
   | guarantee
   | accountant
   | pair (left right : Code)
+  | radius
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -38,6 +39,7 @@ abbrev Code.denote : Code → Type
   | .guarantee => PrivacyGuarantee
   | .accountant => Σ orders : Array Numerics.Binary64, MultiDPAccountant orders
   | .pair a b => a.denote × b.denote
+  | .radius => Rat
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -50,6 +52,7 @@ def Code.tag : Code → UInt64
   | .guarantee => 6
   | .accountant => 7
   | .pair _ _ => 8
+  | .radius => 9
 
 structure Value where
   code : Code
@@ -79,7 +82,7 @@ inductive Kind where
   | f64ArrayLength
   | natListSymmetric
   | intListL1
-  | intListSquaredL2
+  | intListL2
   | boolDiscrete
   | intListSymmetric
   deriving DecidableEq
@@ -164,7 +167,7 @@ abbrev Kind.spec : Kind → SpaceSpec
       rfl rfl acceptsIntList 7 signedVectorInfo
   | .intListL1 => registerSpace (VectorDomain (IntDomain Int)) L1Distance .intList .nat
       rfl rfl acceptsIntList 4 signedVectorInfo
-  | .intListSquaredL2 => registerSpace (VectorDomain (IntDomain Int)) SquaredL2Distance .intList .nat
+  | .intListL2 => registerSpace (VectorDomain (IntDomain Int)) L2Distance .intList .radius
       rfl rfl acceptsIntList 5 signedVectorInfo
   | .boolDiscrete => registerSpace BoolDomain DiscreteDistance .bool .bool
       rfl rfl (fun _ _ => true) 6 (fun _ => {})
@@ -440,9 +443,9 @@ def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement
   | ⟨.intAbsolute,d,m,_⟩ => do
     let p ← makeDiscreteGaussianFloat d m (Float.ofBits bits)
     return ⟨.intAbsolute,.int,p.postprocess (d.carrierBounds.saturate)⟩
-  | ⟨.intListSquaredL2,d,m,_⟩ => do
+  | ⟨.intListL2,d,m,_⟩ => do
     let p ← makeVectorGaussianFloat d m (Float.ofBits bits)
-    return ⟨.intListSquaredL2,.intList,p.postprocess (List.map d.elementDomain.carrierBounds.saturate)⟩
+    return ⟨.intListL2,.intList,p.postprocess (List.map d.elementDomain.carrierBounds.saturate)⟩
   | _ => none
 
 @[export odp_lean_make_discrete_laplace]
@@ -460,11 +463,11 @@ def ffiMakeVectorLaplace (size bits : UInt64) : Option PackedMeasurement := do
   let m ← makeVectorLaplaceFloat ⟨{},some size.toNat⟩ .unit (Float.ofBits bits)
   return ⟨.intListL1, .intList, m⟩
 
-/-- The distance is the squared L2 radius in integer lattice units. -/
+/-- The distance is the L2 radius in integer lattice units. -/
 @[export odp_lean_make_vector_gaussian]
 def ffiMakeVectorGaussian (size bits : UInt64) : Option PackedMeasurement := do
   let m ← makeVectorGaussianFloat ⟨{},some size.toNat⟩ .unit (Float.ofBits bits)
-  return ⟨.intListSquaredL2, .intList, m⟩
+  return ⟨.intListL2, .intList, m⟩
 
 @[export odp_lean_discrete_laplace_count]
 def ffiDiscreteLaplaceCount : Unit → PackedMeasurement := fun _ =>
@@ -612,7 +615,7 @@ def ffiSpaceIntVector (metric width flags : UInt8) (lo hi size : UInt64) : Optio
     ⟨element,if flags.toNat ≥ 4 then some size.toNat else none⟩
   match metric with
   | 0 => some ⟨.intListL1,d,.unit,True.intro⟩
-  | 1 => some ⟨.intListSquaredL2,d,.unit,True.intro⟩
+  | 1 => some ⟨.intListL2,d,.unit,True.intro⟩
   | 2 => some ⟨.intListSymmetric,d,.unit,True.intro⟩
   | _ => none
 
@@ -669,6 +672,22 @@ def ffiSecond (v : Value) : Option Value := v.second
 
 @[export odp_lean_value_array]
 def ffiArray (xs : FloatArray) : Value := ⟨.f64Array, xs⟩
+
+/-- Binary64 radius interchange is exact, including subnormals.
+    Reject nonfinite and negative radii rather than silently changing the budget. -/
+@[export odp_lean_value_radius]
+def ffiRadius (bits : UInt64) : Option Value := do
+  let q ← FloatLib.Floats.Formats.BinaryInterchange.Model.toRat?
+    (Numerics.ofFloat (Float.ofBits bits))
+  if 0 ≤ q then some ⟨.radius,q⟩ else none
+
+@[export odp_lean_value_as_radius]
+def ffiAsRadius (v : Value) : Option UInt64 := do
+  let q ← v.as .radius
+  let x := Numerics.roundUp q
+  if 0 ≤ q ∧ FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? x = some q then
+    some x.toNatBits.toUInt64
+  else none
 
 @[export odp_lean_value_as_nat]
 def ffiAsNat (v : Value) : Option UInt64 := do

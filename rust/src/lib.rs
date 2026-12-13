@@ -109,6 +109,7 @@ signed_scalar!(i16, 16);
 signed_scalar!(i32, 32);
 signed_scalar!(i64, 64);
 scalar!(bool, odp_value_bool, odp_value_as_bool, |x: bool| x as u8, |x: u64| x != 0);
+scalar!(f64, odp_value_radius, odp_value_as_radius, f64::to_bits, f64::from_bits);
 
 macro_rules! vector {
     ($ty:ty, $word:ty, $pack:ident, $copy:ident, $len:ident) => {
@@ -265,7 +266,15 @@ impl Metric for DirectionalDistance {
 metric!(LengthDistance, u64);
 metric!(SymmetricDistance, u64);
 numeric_metric!(L1Distance);
-metric!(SquaredL2Distance, u64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct L2Distance<Q = f64>(PhantomData<fn() -> Q>);
+impl<Q> sealed::Sealed for L2Distance<Q> {}
+impl Metric for L2Distance<f64> {
+    type Distance = f64;
+    fn allows(actual: &f64, bound: &f64) -> bool {
+        bound.is_finite() && *bound >= 0. && actual <= bound
+    }
+}
 metric!(DiscreteDistance, bool);
 
 struct Space<D: Domain, M: Metric>(NativeSpace, PhantomData<(D, M)>);
@@ -331,7 +340,7 @@ macro_rules! int_vector_space {
     };
 }
 int_vector_space!(L1Distance, 0);
-int_vector_space!(SquaredL2Distance, 1);
+int_vector_space!(L2Distance, 1);
 int_vector_space!(SymmetricDistance, 2);
 impl SupportedSpace<DiscreteDistance> for AtomDomain<bool> {
     fn into_native_space(self, _: DiscreteDistance) -> Result<NativeSpace> {
@@ -513,7 +522,7 @@ pub mod domains {
     pub use crate::{AtomDomain, VectorDomain, FloatArrayDomain};
 }
 pub mod metrics {
-    pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, SymmetricDistance, L1Distance, SquaredL2Distance, DiscreteDistance};
+    pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, SymmetricDistance, L1Distance, L2Distance, DiscreteDistance};
 }
 pub mod transformations {
     pub use crate::{make_identity, make_count, make_clamp, make_bounded_sum, make_nonzero, then_count};

@@ -461,7 +461,7 @@ run_cmd do
         unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
           throwError "{name}: unapproved axiom {ax}"
 
--- Joint geometry: squared L2 distance 25 for changes of 3 and 4.
+-- Joint geometry: L2 radius 5 for changes of 3 and 4.
 -- Use a non-unit scale so the privacy maps exercise their exact quotient.
 #eval show IO Unit from do
   let domain : VectorDomain (IntDomain Int) :=
@@ -472,8 +472,8 @@ run_cmd do
       coordinateDistance 1 [3,0] [0,4] == 7 &&
       coordinateDistance 2 [3,0] [0,4] == 25 &&
       (epsilon (l.map (7 : Nat))).toNatBits == 0x400c000000000000 &&
-      (g.map (25 : Nat)).forward.zcdp.map (·.rho) == some (25/8 : Rat) &&
-      (g.map (2 : Nat)).forward.zcdp.map (·.rho) == some (1/4 : Rat) do
+      (g.map (5 : Rat)).forward.zcdp.map (·.rho) == some (25/8 : Rat) &&
+      (g.map (3/2 : Rat)).forward.zcdp.map (·.rho) == some (9/32 : Rat) do
     throw (IO.userError "joint vector privacy geometry")
   unless (vectorNoise (fun x : Int => Sampler.pure (x+1)) [3,4]).logical [42] ==
       some ([4,5],[42]) do
