@@ -412,6 +412,13 @@ def ffiGuaranteeLogDeltaBatch (v eps : Value) : Option Value := do
   let ys ← g.logDeltaBatch (xs.data.map Numerics.ofFloat)
   return ⟨.f64Array, ⟨ys.toArray.map Numerics.toFloat⟩⟩
 
+@[export odp_lean_guarantee_tradeoff_batch]
+def ffiGuaranteeTradeoffBatch (v alphas : Value) : Option Value := do
+  let g ← v.as .guarantee
+  let xs ← alphas.as .f64Array
+  let ys ← g.tradeoffBatch (xs.data.map Numerics.ofFloat)
+  return ⟨.f64Array, ⟨ys.toArray.map Numerics.toFloat⟩⟩
+
 @[export odp_lean_guarantee_epsilon_batch]
 def ffiGuaranteeEpsilonBatch (v logs : Value) : Option Value := do
   let g ← v.as .guarantee

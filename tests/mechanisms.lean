@@ -397,6 +397,18 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
       original.map (fun (_,c) => ((),c)) do
     throw (IO.userError "postprocessing changed entropy consumption")
 
+-- Directional tradeoff reporting: the reverse bound controls the
+-- small-alpha supporting line and the forward bound the other line.
+#eval show IO Unit from do
+  let g : PrivacyGuarantee := ⟨DirectionalGuarantee.pureDP (Numerics.ofFloat 1),
+    DirectionalGuarantee.pureDP (Numerics.ofFloat 2)⟩
+  let some ys := g.tradeoffBatch (#[0.0,0.01,0.5,1.0].map Numerics.ofFloat)
+    | throw (IO.userError "tradeoff report")
+  let vals := ys.toArray.map Numerics.toFloat
+  unless vals[0]! > 0.999999 && vals[1]! > 0.92 && vals[1]! ≤ 0.927 &&
+      vals[2]! > 0.18 && vals[2]! < 0.185 && vals[3]! == 0 do
+    throw (IO.userError "directional tradeoff bounds")
+
 -- Audit the entire imported OpenDP mechanism implementation, including
 -- the transitive FloatLib proof dependencies of its certificates.
 run_cmd do

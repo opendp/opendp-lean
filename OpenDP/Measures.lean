@@ -1098,7 +1098,7 @@ theorem productRenyi_sound (f g : Curve) (p q : Law A) (r s : Law B)
 
 /-- The total positive part of the signed likelihood-ratio difference is
     bounded by the approximate-DP slack, by choosing its positive support. -/
-private theorem hockeyStick_le (p q : Law A) (hq : q.IsProbability)
+theorem hockeyStick_le (p q : Law A) (hq : q.IsProbability)
     (c k : ℝ≥0∞) (hc : c ≠ ∞)
     (h : ∀ event, p.mass event ≤ c*q.mass event+k) :
     (∑' x, (p x-c*q x)) ≤ k := by

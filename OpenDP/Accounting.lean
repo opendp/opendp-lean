@@ -1648,4 +1648,236 @@ theorem MultiDPAccountant.allows_sound {orders : Array Numerics.Binary64}
     (h : a.allows b = true) : b.Holds p q ∧ b.Holds q p :=
   a.representation.allows_sound b p q ha hp hq h
 
+
+/-- Reuse the event-level hockey-stick certificate for randomized tests. -/
+noncomputable def Law.testMass (p : Law A) (test : A → ℝ≥0∞) : ℝ≥0∞ :=
+  ∑' x, p x * test x
+
+theorem Law.testMass_le_one (p : Law A) (hp : p.IsProbability)
+    (test : A → ℝ≥0∞) (ht : ∀ x, test x ≤ 1) : p.testMass test ≤ 1 := by
+  calc
+    _ ≤ ∑' x, p x := tsum_le_tsum (fun x => by simpa using mul_le_mul' (le_refl (p x)) (ht x))
+    _ = 1 := hp
+
+theorem Law.testMass_compl (p : Law A) (hp : p.IsProbability)
+    (test : A → ℝ≥0∞) (ht : ∀ x, test x ≤ 1) :
+    p.testMass test + p.testMass (fun x => 1-test x) = 1 := by
+  unfold Law.testMass
+  rw [← tsum_add]
+  calc
+    _ = ∑' x, p x := by
+      apply tsum_congr
+      intro x
+      rw [← mul_add,add_comm (test x),tsub_add_cancel_of_le (ht x),mul_one]
+    _ = 1 := hp
+
+theorem Law.testMass_bound (p q : Law A) (hq : q.IsProbability)
+    (c d : ℝ≥0∞) (hc : c ≠ ∞)
+    (h : ∀ event, p.mass event ≤ c*q.mass event+d)
+    (test : A → ℝ≥0∞) (ht : ∀ x, test x ≤ 1) :
+    p.testMass test ≤ c*q.testMass test+d := by
+  have hpoint (x : A) : p x*test x ≤ c*(q x*test x)+(p x-c*q x) := by
+    by_cases hx : p x ≤ c*q x
+    · exact (mul_le_mul' hx le_rfl).trans (by rw [mul_assoc]; exact le_self_add)
+    · have he : p x = (p x-c*q x)+c*q x :=
+        (tsub_add_cancel_of_le (le_of_not_ge hx)).symm
+      calc
+        _ = ((p x-c*q x)+c*q x)*test x := by rw [← he]
+        _ ≤ (p x-c*q x)+c*(q x*test x) := by
+          rw [add_mul,mul_assoc]
+          exact add_le_add (by simpa using mul_le_mul' (le_refl (p x-c*q x)) (ht x)) le_rfl
+        _ = _ := add_comm _ _
+  unfold Law.testMass
+  calc
+    _ ≤ ∑' x, (c*(q x*test x)+(p x-c*q x)) := tsum_le_tsum hpoint
+    _ = c*(∑' x, q x*test x)+(∑' x, (p x-c*q x)) := by
+      rw [tsum_add,ENNReal.tsum_mul_left]
+    _ ≤ _ := add_le_add le_rfl (hockeyStick_le p q hq c d hc h)
+
+/-- Bound the type-II error of every randomized test with type-I error
+    at most alpha. This is directional: P is the null law. -/
+def TradeoffHolds (alpha : Rat) (b : Numerics.Binary64) (p q : Law A) : Prop :=
+  Model.isNaN b = false ∧
+  ∀ test : A → ℝ≥0∞, (∀ x, test x ≤ 1) →
+    (p.testMass test).toReal ≤ (alpha : ℝ) →
+    Model.toEReal b ≤ ((q.testMass (fun x => 1-test x)).toReal : EReal)
+
+private theorem tradeoffLine_sound (p q : Law A) (hp : p.IsProbability)
+    (hq : q.IsProbability) (a c d : Rat) (hc : 0 < c) (hd : 0 ≤ d)
+    (forward : Bool)
+    (h : ∀ event, (if forward then p else q).mass event ≤
+      ENNReal.ofReal (c : ℝ)*(if forward then q else p).mass event+slack d)
+    (test : A → ℝ≥0∞) (ht : ∀ x, test x ≤ 1)
+    (ha : (p.testMass test).toReal ≤ (a : ℝ)) :
+    ((if forward then (1-a-d)/c else 1-c*a-d : Rat) : ℝ) ≤
+      (q.testMass (fun x => 1-test x)).toReal := by
+  have ht' (x : A) : 1-test x ≤ 1 := tsub_le_self
+  have fin (r : Law A) (hr : r.IsProbability) (t : A → ℝ≥0∞)
+      (ht : ∀ x, t x ≤ 1) : r.testMass t ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) (r.testMass_le_one hr t ht)
+  have pc := p.testMass_compl hp test ht
+  have qc := q.testMass_compl hq test ht
+  have pfin := fin p hp test ht
+  have qfin := fin q hq test ht
+  have pcfin := fin p hp _ ht'
+  have qcfin := fin q hq _ ht'
+  have pc' := congrArg ENNReal.toReal pc
+  have qc' := congrArg ENNReal.toReal qc
+  rw [ENNReal.toReal_add pfin pcfin,ENNReal.toReal_one] at pc'
+  rw [ENNReal.toReal_add qfin qcfin,ENNReal.toReal_one] at qc'
+  have hc' : 0 < (c : ℝ) := by exact_mod_cast hc
+  have hd' : 0 ≤ (d : ℝ) := by exact_mod_cast hd
+  cases forward
+  · simp only [Bool.false_eq_true,ite_false] at h ⊢
+    have hh := Law.testMass_bound q p hp (ENNReal.ofReal (c : ℝ)) (slack d) (by simp) h test ht
+    have hr := ENNReal.toReal_mono (ENNReal.add_ne_top.mpr
+      ⟨ENNReal.mul_ne_top (by simp) pfin,by simp [slack]⟩) hh
+    rw [ENNReal.toReal_add (ENNReal.mul_ne_top (by simp) pfin) (by simp [slack]),
+      ENNReal.toReal_mul,ENNReal.toReal_ofReal hc'.le] at hr
+    simp only [slack,ENNReal.toReal_ofReal hd'] at hr
+    push_cast
+    nlinarith [mul_le_mul_of_nonneg_left ha hc'.le]
+  · simp only [ite_true] at h ⊢
+    have hh := Law.testMass_bound p q hq (ENNReal.ofReal (c : ℝ)) (slack d) (by simp) h _ ht'
+    have hr := ENNReal.toReal_mono (ENNReal.add_ne_top.mpr
+      ⟨ENNReal.mul_ne_top (by simp) qcfin,by simp [slack]⟩) hh
+    rw [ENNReal.toReal_add (ENNReal.mul_ne_top (by simp) qcfin) (by simp [slack]),
+      ENNReal.toReal_mul,ENNReal.toReal_ofReal hc'.le] at hr
+    simp only [slack,ENNReal.toReal_ofReal hd'] at hr
+    push_cast
+    apply (div_le_iff₀ hc').mpr
+    nlinarith
+
+/-- One profile sample supplies a supporting line. All arithmetic is
+    rational except for certified upper bounds on the two exponentials. -/
+def tradeoffLine (alpha : Rat) (forward : Bool) (e l : Numerics.Binary64) : Rat :=
+  match Model.toRat? e,profileCoreUpper 1 l with
+  | some eps,some ld =>
+    if 0 ≤ eps ∧ eps ≤ 64 ∧ ld ≤ 0 then
+      let c := Numerics.shiftedExpUpper eps
+      let d := Numerics.shiftedExpUpper ld
+      if forward then (1-alpha-d)/c else 1-c*alpha-d
+    else 0
+  | _,_ => 0
+
+theorem tradeoffLine_bound (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (a eps : Rat) (forward : Bool) (e l : Numerics.Binary64)
+    (he : Model.toRat? e = some eps)
+    (h : LogDeltaHolds eps l (if forward then p else q) (if forward then q else p))
+    (test : A → ℝ≥0∞) (ht : ∀ x, test x ≤ 1)
+    (ha : (p.testMass test).toReal ≤ (a : ℝ)) :
+    ((tradeoffLine a forward e l : Rat) : ℝ) ≤ (q.testMass (fun x => 1-test x)).toReal := by
+  cases hl : profileCoreUpper 1 l with
+  | none => simp [tradeoffLine,he,hl,ENNReal.toReal_nonneg]
+  | some ld =>
+    by_cases hv : 0 ≤ eps ∧ eps ≤ 64 ∧ ld ≤ 0
+    · let c := Numerics.shiftedExpUpper eps
+      let d := Numerics.shiftedExpUpper ld
+      have hc : 0 < c := by exact_mod_cast (Real.exp_pos (eps : ℝ)).trans_le (Numerics.shiftedExpUpper_sound eps)
+      have hd : 0 ≤ d := by exact_mod_cast (Real.exp_pos (ld : ℝ)).le.trans (Numerics.shiftedExpUpper_sound ld)
+      have hb := h.2 (ld : ℝ) (profileCoreUpper_sound 1 l ld hl)
+      have hh (event : A → Bool) := (hb event).trans (add_le_add
+        (mul_le_mul' (ENNReal.ofReal_le_ofReal (Numerics.shiftedExpUpper_sound eps)) le_rfl)
+        (ENNReal.ofReal_le_ofReal (Numerics.shiftedExpUpper_sound ld)))
+      simpa [tradeoffLine,he,hl,hv,c,d] using
+        tradeoffLine_sound p q hp hq a c d hc hd forward hh test ht ha
+    · simp [tradeoffLine,he,hl,hv,ENNReal.toReal_nonneg]
+
+/-- This deliberately finite candidate set is an optimization policy, not
+    part of the soundness argument. Include the exact pure-DP thresholds. -/
+def tradeoffGrid (g : PrivacyGuarantee) : Array Numerics.Binary64 :=
+  #[Numerics.ofFloat 0] ++
+    (Array.range 25).map (fun i => Numerics.ofFloat (Float.exp2 (-18+Nat.toFloat i))) ++
+    ([g.forward,g.reverse].filterMap fun d => do
+      let b ← d.approxDP
+      let e ← Model.toRat? b.epsilon
+      if 0 ≤ e ∧ e ≤ 64 then some b.epsilon else none).toArray
+
+def tradeoffLower (xs : Array Numerics.Binary64)
+    (u v : Vector Numerics.Binary64 xs.size) (alpha : Rat) : Rat :=
+  ((List.finRange xs.size).map fun i =>
+    max (tradeoffLine alpha true xs[i.val] u[i.val])
+      (tradeoffLine alpha false xs[i.val] v[i.val])).foldr max 0
+
+private theorem foldMax_le (xs : List Rat) (r : ℝ) (hr : 0 ≤ r)
+    (h : ∀ x ∈ xs, (x : ℝ) ≤ r) : ((xs.foldr max 0 : Rat) : ℝ) ≤ r := by
+  induction xs with
+  | nil => simpa using hr
+  | cons x xs ih =>
+    simp only [List.foldr_cons,Rat.cast_max]
+    exact max_le (h x (by simp)) (ih (fun y hy => h y (by simp [hy])))
+
+def PrivacyGuarantee.tradeoffBatch (g : PrivacyGuarantee) : Curve := fun alphas => do
+  let xs := tradeoffGrid g
+  let u ← g.forward.logDeltaBatch xs
+  let v ← g.reverse.logDeltaBatch xs
+  if alphas.all (fun x => match Model.toRat? x with
+      | some a => decide (0 ≤ a ∧ a ≤ 1)
+      | none => false) then
+    return Vector.ofFn fun i => Model.ofRat FloatFormat.binary64
+      (tradeoffLower xs u v ((Model.toRat? alphas[i.val]).getD 0)) (mode := .down)
+  else none
+
+set_option maxHeartbeats 1000000 in
+theorem PrivacyGuarantee.tradeoffBatch_sound (g : PrivacyGuarantee) (p q : Law A)
+    (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (alphas : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 alphas.size)
+    (hy : g.tradeoffBatch alphas = some ys) (i : Fin alphas.size) (alpha : Rat)
+    (ha : Model.toRat? alphas[i.val] = some alpha) :
+    TradeoffHolds alpha ys[i.val] p q := by
+  unfold PrivacyGuarantee.tradeoffBatch at hy
+  let xs := tradeoffGrid g
+  change (do
+    let u ← g.forward.logDeltaBatch xs
+    let v ← g.reverse.logDeltaBatch xs
+    if alphas.all (fun x => match Model.toRat? x with
+      | some a => decide (0 ≤ a ∧ a ≤ 1)
+      | none => false) then
+      some (Vector.ofFn fun j => Model.ofRat FloatFormat.binary64
+        (tradeoffLower xs u v ((Model.toRat? alphas[j.val]).getD 0)) (mode := .down))
+    else none) = some ys at hy
+  cases hu : g.forward.logDeltaBatch xs with
+  | none => simp [hu] at hy
+  | some u =>
+    cases hv : g.reverse.logDeltaBatch xs with
+    | none => simp [hu,hv] at hy
+    | some v =>
+      simp only [hu,hv] at hy
+      split at hy
+      next =>
+        have hh := Option.some.inj hy
+        subst ys
+        simp only [Vector.getElem_ofFn,ha,Option.getD_some]
+        refine ⟨Model.isNaN_ofRat_down_eq_false _ _ (by decide),?_⟩
+        intro test ht hat
+        apply (Model.toEReal_ofRat_down_le _ _ (by decide)).trans
+        apply EReal.coe_le_coe_iff.mpr
+        apply foldMax_le _ _ ENNReal.toReal_nonneg
+        intro x hx
+        obtain ⟨j,_,rfl⟩ := List.mem_map.mp hx
+        have bound (forward : Bool) :
+            ((tradeoffLine alpha forward xs[j.val] (if forward then u[j.val] else v[j.val]) : Rat) : ℝ) ≤
+              (q.testMass (fun x => 1-test x)).toReal := by
+          cases he : Model.toRat? xs[j.val] with
+          | none => simp [tradeoffLine,he,ENNReal.toReal_nonneg]
+          | some eps =>
+            by_cases he0 : 0 ≤ eps
+            · cases forward
+              · exact tradeoffLine_bound p q hp hq alpha eps false _ _ he
+                  (g.reverse.logDeltaBatch_sound q p hg.2 hq hp xs v hv j eps he he0) test ht hat
+              · exact tradeoffLine_bound p q hp hq alpha eps true _ _ he
+                  (g.forward.logDeltaBatch_sound p q hg.1 hp hq xs u hu j eps he he0) test ht hat
+            · have hz (v : Numerics.Binary64) : tradeoffLine alpha forward xs[j.val] v = 0 := by
+                unfold tradeoffLine
+                rw [he]
+                cases profileCoreUpper 1 v with
+                | none => rfl
+                | some ld => exact ite_eq_right (fun h => he0 h.1)
+              rw [hz]
+              simp
+        rw [Rat.cast_max]
+        exact max_le (bound true) (bound false)
+      next => simp at hy
+
+
 end OpenDP
