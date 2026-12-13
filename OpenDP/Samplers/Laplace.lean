@@ -225,4 +225,89 @@ theorem discreteLaplace_normalized (num den : Nat) (hn : 0 < num) (hd : 0 < den)
   map_normalized _ _ (pair_normalized _ _
     (laplaceMagnitude_normalized _ _ _ _) (laplaceMagnitude_normalized _ _ _ _))
 
+
+/-- Evaluate a single fiber of the difference of independent magnitudes.
+    The two signs use the same sum, via exchanging the magnitudes. -/
+theorem discreteLaplace_fiber (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (z : Int) :
+    (discreteLaplace num den hn hd).law z =
+      ∑' ab : Nat × Nat, if (ab.1 : Int)-(ab.2 : Int) = z then
+        (laplaceMagnitude num den hn hd).law ab.1 *
+          (laplaceMagnitude num den hn hd).law ab.2 else 0 := by
+  unfold discreteLaplace map
+  rw [law_bind]
+  apply tsum_congr
+  rintro ⟨a,b⟩
+  rw [pair_law,law_pure]
+  by_cases h : (a : Int)-(b : Int) = z <;> simp [h,Ne.symm]
+
+theorem discreteLaplace_neg (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (z : Int) :
+    (discreteLaplace num den hn hd).law (-z) =
+      (discreteLaplace num den hn hd).law z := by
+  rw [discreteLaplace_fiber,discreteLaplace_fiber]
+  let e : Nat × Nat ≃ Nat × Nat := Equiv.prodComm Nat Nat
+  rw [← e.tsum_eq]
+  apply tsum_congr
+  rintro ⟨a,b⟩
+  change (if (b : Int)-(a : Int) = -z then _ else _) =
+    (if (a : Int)-(b : Int) = z then _ else _)
+  have he : (b : Int)-(a : Int) = -z ↔ (a : Int)-(b : Int) = z := by omega
+  by_cases h : (a : Int)-(b : Int) = z
+  · rw [ite_eq_left (he.mpr h),ite_eq_left h]
+    change (laplaceMagnitude num den hn hd).law b * (laplaceMagnitude num den hn hd).law a = _
+    exact mul_comm _ _
+  · rw [ite_eq_right (fun h' => h (he.mp h')),ite_eq_right h]
+
+private theorem discreteLaplace_negative_fiber (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (k : Nat) :
+    (discreteLaplace num den hn hd).law (-(k : Int)) =
+      ∑' a : Nat, (laplaceMagnitude num den hn hd).law a *
+        (laplaceMagnitude num den hn hd).law (a+k) := by
+  rw [discreteLaplace_fiber,tsum_prod']
+  apply tsum_congr
+  intro a
+  rw [tsum_eq_single (a+k)]
+  · simp
+  · intro b hb
+    have he : (a : Int)-(b : Int) ≠ -(k : Int) := by omega
+    simp [he]
+
+/-- Exact relative point mass, with the zero mass as normalizer.
+    No transcendental arithmetic is executed by this theorem. -/
+theorem discreteLaplace_law_relative (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (z : Int) :
+    (discreteLaplace num den hn hd).law z =
+      (discreteLaplace num den hn hd).law 0 *
+        ENNReal.ofReal (Real.exp (-(den : ℝ)*(z.natAbs : ℝ)/num)) := by
+  have hneg (k : Nat) :
+      (discreteLaplace num den hn hd).law (-(k : Int)) =
+        (discreteLaplace num den hn hd).law 0 *
+          ENNReal.ofReal (Real.exp (-(den : ℝ)*(k : ℝ)/num)) := by
+    let p := laplaceMagnitude num den hn hd
+    let r := ENNReal.ofReal (Real.exp (-(den : ℝ)*(k : ℝ)/num))
+    have hz := discreteLaplace_negative_fiber num den hn hd 0
+    simp only [Nat.cast_zero,neg_zero,Nat.add_zero] at hz
+    rw [discreteLaplace_negative_fiber,hz,← ENNReal.tsum_mul_right]
+    apply tsum_congr
+    intro a
+    have hshift : p.law (a+k) = p.law a*r := by
+      dsimp [p,r]
+      rw [laplaceMagnitude_law num den hn hd (a+k),laplaceMagnitude_law num den hn hd a]
+      rw [mul_assoc,← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+      congr 2
+      push_cast
+      ring
+    rw [hshift,mul_assoc]
+  cases z with
+  | ofNat k =>
+    change (discreteLaplace num den hn hd).law (k : Int) = _
+    exact (discreteLaplace_neg num den hn hd (k : Int)).symm.trans (hneg k)
+  | negSucc k =>
+    change (discreteLaplace num den hn hd).law (-((k+1 : Nat) : Int)) =
+      (discreteLaplace num den hn hd).law 0 *
+        ENNReal.ofReal (Real.exp (-(den : ℝ)*((k+1 : Nat) : ℝ)/num))
+    exact hneg (k+1)
+
+
 end OpenDP.Compact.Sampler
