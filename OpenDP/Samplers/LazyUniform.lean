@@ -53,7 +53,7 @@ theorem refine_normalized (p : UniformPrefix) : p.refine.Normalized := by
 theorem refine_consumes (p : UniformPrefix) (c : Cursor) (q : UniformPrefix) (d : Cursor)
     (h : p.refine.run c = some (q,d)) : d.view.length < c.view.length :=
   bind_left_consumes byte (fun b => pure (p.append b))
-    (fun _ _ _ h => Cursor.read_progress h) c q d h
+    (fun _ _ _ h => Cursor.read_progress (by simpa only [run_byte] using h)) c q d h
 
 /-- Half-open cells give a unique interpretation even at dyadic boundaries.
     This predicate is proof-only; the executable comparisons use exact
@@ -201,15 +201,16 @@ def lazyTrialBody (m : Nat) (square : Bool) (s : TrialState) :
 theorem lazyTrialProgress (m : Nat) (square : Bool) :
     Progress (lazyTrialBody m square) := by
   intro s c t d h
+  change (lazyTrialBody m square s).run c = some (.inr t,d) at h
   cases he : lazyTrialDecision m square s.1 s.2 with
-  | some b => simp [lazyTrialBody,he,pure] at h
+  | some b => simp [lazyTrialBody,he] at h
   | none =>
     simp only [lazyTrialBody,he] at h
     exact bind_left_consumes (pair byte byte)
       (fun z => pure (Sum.inr (s.1.append z.1,s.2.append z.2) : Sum (Bool × TrialState) TrialState))
       (fun c z d h => bind_left_consumes byte
         (fun a => byte.bind fun b => pure (a,b))
-        (fun _ _ _ h => Cursor.read_progress h) c z d h)
+        (fun _ _ _ h => Cursor.read_progress (by simpa only [run_byte] using h)) c z d h)
       c (Sum.inr t) d h
 
 /-- Return both updated prefixes, not just the Boolean: future trials must
@@ -234,10 +235,11 @@ theorem lazyTrial_step (m : Nat) (square : Bool) (s : TrialState) (xs : List Byt
       ((lazyTrialBody m square s).bind next).logical := by
     funext tape
     unfold logical
+    rw [run_bind]
     change viewResult (loopRun (lazyTrialBody m square) (lazyTrialProgress m square) s
       (cursor tape)) = viewResult ((lazyTrialBody m square s).run (cursor tape) >>= fun (z,d) =>
         (next z).run d)
-    rw [loopRun]
+    rw [loopRun_eq]
     cases hr : (lazyTrialBody m square s).run (cursor tape) with
     | none => rfl
     | some r =>
@@ -249,8 +251,8 @@ theorem lazyTrial_step (m : Nat) (square : Bool) (s : TrialState) (xs : List Byt
     rw [view_cursor]
   have hbyte : byte.logical = Sampling.readByte := by
     funext tape
-    change viewResult ((cursor tape).read) = _
-    rw [read_refines,view_cursor]
+    unfold logical
+    rw [run_byte,read_refines,view_cursor]
   rw [he,logical_bind]
   cases hd : lazyTrialDecision m square s.1 s.2 with
   | some b =>

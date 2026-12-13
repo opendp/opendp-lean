@@ -80,11 +80,12 @@ theorem expUnitFrom_run (num den : Nat) (hden : 0 < den) (k : Nat) (c : Cursor) 
         if b then (expUnitFrom num den hden (k+1)).run d
         else some (k % 2 == 0,d)) := by
   change loopRun _ (expUnitProgress num den hden) k c = _
-  rw [loopRun]
+  rw [loopRun_eq]
   cases hr : (expTrial num den hden k).run c with
   | none =>
     have hb : (expUnitBody num den hden k).run c = none := by
-      unfold expUnitBody map bind pure
+      unfold expUnitBody map
+      simp only [run_bind,run_pure]
       simp [hr]
     rw [hb]
     rfl
@@ -92,7 +93,8 @@ theorem expUnitFrom_run (num den : Nat) (hden : 0 < den) (k : Nat) (c : Cursor) 
     obtain ⟨b,d⟩ := r
     have hb : (expUnitBody num den hden k).run c =
         some ((if b then Sum.inr (k+1) else Sum.inl (k % 2 == 0)),d) := by
-      unfold expUnitBody map bind pure
+      unfold expUnitBody map
+      simp only [run_bind,run_pure]
       simp [hr]
     cases b <;> rw [hb] <;> rfl
 
@@ -108,7 +110,7 @@ theorem expUnitFrom_step (num den : Nat) (hden : 0 < den) (k : Nat) (a : Bool) :
   have he : (expUnitFrom num den hden k).logical = (p.bind next).logical := by
     funext xs
     unfold logical
-    rw [expUnitFrom_run]
+    rw [expUnitFrom_run,run_bind]
     change viewResult (p.run (cursor xs) >>= fun (b,d) =>
       if b then (expUnitFrom num den hden (k+1)).run d else some (k % 2 == 0,d)) =
       viewResult (p.run (cursor xs) >>= fun (b,d) => (next b).run d)
@@ -116,7 +118,7 @@ theorem expUnitFrom_step (num den : Nat) (hden : 0 < den) (k : Nat) (a : Bool) :
     | none => rfl
     | some r =>
       obtain ⟨b,d⟩ := r
-      cases b <;> rfl
+      cases b <;> simp [next]
   have hl : (expUnitFrom num den hden k).law a = (p.bind next).law a := by
     unfold law
     rw [he]
