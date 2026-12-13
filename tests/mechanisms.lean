@@ -59,13 +59,6 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
   unless (expCoin (2^100) (2^100) (by decide)).logical [1,42] == some (false,[42]) do
     throw (IO.userError "unit exponential coin depends on denominator")
 
--- Large directional distance must not materialize a likelihood ratio.
-#eval show IO Unit from do
-  let e := Numerics.toFloat (epsilon (discreteLaplaceCount.map (1000000000,0)))
-  unless 693147180.0 < e && e < 693147181.0 &&
-      (epsilon (discreteLaplaceCount.map (0,0))).toNatBits == 0 do
-    throw (IO.userError "noisy count privacy map")
-
 -- Rejected residue, accepted positive residue, and independent block coins.
 #eval show IO Unit from do
   unless (OpenDP.Compact.Sampler.laplaceResidue 1 1 2 (by decide) (by decide)).logical [] ==

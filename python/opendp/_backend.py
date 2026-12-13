@@ -523,22 +523,6 @@ def make_identity(input_domain, input_metric=None):
     return _construct(Transformation, "space_identity", input_domain, input_metric)
 
 
-def make_count(input_domain, input_metric=None, *, TO=int):
-    return _construct(Transformation, "make_count", input_domain, input_metric, _signed_width(TO))
-
-
-def make_clamp(input_domain, input_metric=None, *, upper):
-    return _construct(Transformation, "make_clamp", input_domain, input_metric, _word(upper))
-
-
-def make_bounded_sum(input_domain, input_metric=None, *, upper):
-    return _construct(Transformation, "make_bounded_sum", input_domain, input_metric, _word(upper))
-
-
-def make_nonzero(input_domain, input_metric=None):
-    return _construct(Transformation, "make_nonzero", input_domain, input_metric)
-
-
 def make_laplace(input_domain, input_metric=None, *, scale):
     return _construct(Measurement, "make_laplace", input_domain, input_metric, _bits(scale))
 
@@ -553,22 +537,6 @@ def make_randomized_response_bool(prob):
 
 def then_identity():
     return _Partial(make_identity)
-
-
-def then_count(*, TO=int):
-    return _Partial(make_count, TO=TO)
-
-
-def then_clamp(*, upper):
-    return _Partial(make_clamp, upper=upper)
-
-
-def then_bounded_sum(*, upper):
-    return _Partial(make_bounded_sum, upper=upper)
-
-
-def then_nonzero():
-    return _Partial(make_nonzero)
 
 
 def then_laplace(*, scale):

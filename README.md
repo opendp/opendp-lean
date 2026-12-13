@@ -46,28 +46,22 @@ larger domain.
 
 ## Mechanism development
 
-The existing count, clamp and bounded sum are regression fixtures, not the
-target aggregation architecture. New mechanism work first establishes reusable
+Numerical aggregation is reserved for the numerical and relational workstreams.
+New mechanism work first establishes reusable
 probability lemmas: deterministic maps, independent repeated samples, loop
 unfolding, and restart normalization. The arbitrary-width uniform and rational
 Bernoulli implementations in `OpenDP/Samplers/Uniform.lean` are the first
 clients of these lemmas. A parameterized randomized-response constructor in
 `OpenDP/Measurements/RandomizedResponse.lean` follows Rust PR #3329: one
 fixed eight-byte Bernoulli block, an exact grid threshold decoded from the
-public binary64 parameter, and precomputed epsilon. Its likelihood-ratio proof produces a zero-slack MultiDP fact. The native
-fixture uses the same constructor and accounting interface. The parameterized binary64 constructor is exported alongside the fixed fixture.
+public binary64 parameter, and precomputed epsilon. Its likelihood-ratio proof produces a zero-slack MultiDP fact. The parameterized binary64 constructor is exposed through the native interface.
 
 ## Native slice
 
-The FFI supports runtime-composed transformations and measurements.
-The numerical example clips each natural-number row at a public bound
-and accumulates exactly, under symmetric distance. Count and
-bounded sum compose with a fixed-scale discrete Laplace measurement:
-two independent geometric draws (mass 2^(-k-1)), subtraction and
-clamping the release at zero. The proof bounds the likelihood ratio by 2^d; the map converts this bound to a certified epsilon.
-Randomized response exercises heterogeneous carriers and paired releases.
-The tests also check compatibility, domain errors, budget checks,
-ownership, concurrent foreign invocation, and packed f64 array copies.
+The FFI supports checked composition of transformations and measurements,
+input-space-based scalar and vector noise, and randomized response. Tests
+cover descriptor compatibility, membership, accounting, ownership, concurrent
+invocation, and bulk integer and packed floating-point interchange.
 
 Typed computations store their actual domain and metric descriptors and erased correctness proofs. Native checked combinators compare intermediate descriptors; dynamic dispatch reifies only the supported descriptor type pairs and delegates to the same combinators. All runtime measurements use MultiDP, so there is
 no separate measure descriptor or generic measure parameter. The generated C and ctypes declarations
@@ -92,9 +86,7 @@ kernel, compiler, native runtime and C shim are trusted. The mathematical
 finite-tape law assumes independent uniform bytes; the driver has a
 finite refill correspondence result, not a verification of OS entropy,
 resource failure or side-channel behavior. No caller-selected seed is
-exposed. The current list input ABI is a correctness slice, not bulk
-integer ingestion. The fixed-scale count fixture still constructs an integer likelihood ratio
-that grows exponentially with the privacy parameter.
+exposed. Machine-width integer interchange is separate from exact internal arithmetic.
 Floating-point stability, foreign execution, Rényi/interactive accounting,
 R and Windows support remain outstanding.
 
@@ -110,7 +102,7 @@ measurement privacy theorem are in the sampler and measurement modules.
 The constructor has an exact-rational scale and conservatively rounded epsilon.
 The dynamic constructor accepts binary64 scale bits and uses signed integers
 with absolute distance. The signed 64-bit interchange uses two's-complement
-bits; unpacking rejects out-of-range releases without constraining the sampler.
+bits; public machine-carrier constructors saturate releases without constraining the sampler.
 
 For native sampler throughput, run `lake exe noiseBench`. This measures actual
 Laplace draws at four scales with amortized entropy reads, not Python FFI overhead.

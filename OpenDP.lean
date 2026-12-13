@@ -324,8 +324,6 @@ def PackedMeasurement.inputSpace (p : PackedMeasurement) : PackedSpace :=
 def PackedSpace.packIdentity (s : PackedSpace) : Packed :=
   ⟨s.kind,s.kind,s.identity⟩
 
-def Packed.identityOutput (p : Packed) : Packed := p.outputSpace.packIdentity
-
 @[export odp_lean_dyn_input_space]
 def ffiDynInputSpace (p : Packed) : PackedSpace := p.inputSpace
 
@@ -342,76 +340,6 @@ def ffiSpaceIdentity (s : PackedSpace) : Packed := s.packIdentity
 def ffiSpaceEqual (s t : PackedSpace) : Option UInt64 :=
   some (if s.same t then 1 else 0)
 
-@[export odp_lean_make_nonzero]
-def ffiMakeNonzero : PackedSpace → Option Packed
-  | ⟨.natDirectional,d,_,_⟩ =>
-    some ⟨.natDirectional,.boolDiscrete,OpenDP.nonzero d⟩
-  | _ => none
-
-def Packed.nonzero (p : Packed) : Option Packed :=
-  ffiMakeNonzero p.outputSpace
-
-@[export odp_lean_make_count]
-def ffiMakeCount (s : PackedSpace) (width : UInt8) : Option Packed :=
-  if !supportedSignedWidth width then none else
-  match s with
-  | ⟨.natListSymmetric,d,m,_⟩ =>
-    some ⟨.natListSymmetric,.intAbsolute,makeSignedCount d m width.toNat⟩
-  | ⟨.intListSymmetric,d,m,_⟩ =>
-    some ⟨.intListSymmetric,.intAbsolute,makeSignedCount d m width.toNat⟩
-  | _ => none
-
-@[export odp_lean_make_clamp]
-def ffiMakeClamp (s : PackedSpace) (k : UInt64) : Option Packed :=
-  match s with
-  | ⟨.natDirectional,d,m,_⟩ =>
-    some ⟨.natDirectional,.natDirectional,makeClamp d m k.toNat⟩
-  | _ => none
-
-@[export odp_lean_make_bounded_sum]
-def ffiMakeBoundedSum (s : PackedSpace) (k : UInt64) : Option Packed :=
-  match s with
-  | ⟨.natListSymmetric,d,m,_⟩ =>
-    some ⟨.natListSymmetric,.natDirectional,makeBoundedSum d m k.toNat⟩
-  | _ => none
-
-@[export odp_lean_dyn_bounded_sum]
-def ffiBoundedSum (k : UInt64) : Packed :=
-  ⟨.natListSymmetric, .natDirectional, makeBoundedSum ⟨{},none⟩ .unit k.toNat⟩
-
-@[export odp_lean_value_nat_list_empty]
-def ffiNatListEmpty : Unit → Value := fun _ => ⟨.natList, []⟩
-
-@[export odp_lean_value_nat_list_cons]
-def ffiNatListCons (x : UInt64) (xs : Value) : Option Value := do
-  let data ← xs.as .natList
-  return ⟨.natList,x.toNat :: data⟩
-
-@[export odp_lean_dyn_count]
-def ffiCount : Unit → Packed := fun _ => ⟨.f64ArrayLength, .natDirectional, makeFloatArrayCount {} .unit⟩
-
-@[export odp_lean_dyn_clamp]
-def ffiClamp (k : UInt64) : Packed :=
-  ⟨.natDirectional, .natDirectional, makeClamp {} .unit k.toNat⟩
-
-@[export odp_lean_dyn_identity_array]
-def ffiIdentityArray : Unit → Packed := fun _ => ⟨.f64ArrayLength, .f64ArrayLength, identity ({} : FloatArrayDomain) LengthDistance.unit True.intro⟩
-
-/-- A runtime-selected identity uses one generic constructor. -/
-@[export odp_lean_dyn_identity_output]
-def ffiIdentityOutput (p : Packed) : Packed :=
-  p.identityOutput
-
-/-- Runtime constructor dispatch matches only the input family required. -/
-@[export odp_lean_dyn_nonzero]
-def ffiNonzero (p : Packed) : Option Packed :=
-  p.nonzero
-
-@[export odp_lean_dyn_absolute_identity]
-def ffiAbsoluteIdentity (k : UInt64) : Packed :=
-  ⟨.natAbsolute, .natAbsolute,
-    identity ({bounds := {upper := some k.toNat}} : IntDomain Nat) AbsoluteDistance.unit True.intro⟩
-
 @[export odp_lean_dyn_chain]
 def ffiChain (p q : Packed) : Option Packed := p.chain q
 
@@ -420,10 +348,6 @@ def ffiInvoke (p : Packed) (v : Value) : Option Value := p.invoke v
 
 @[export odp_lean_dyn_map]
 def ffiMap (p : Packed) (d : Value) : Option Value := p.map d
-
-@[export odp_lean_rr]
-def ffiRR : Unit → PackedMeasurement := fun _ =>
-  ⟨.boolDiscrete, .bool, randomizedResponse⟩
 
 /-- Public binary64 parameters enter through their exact bit patterns. -/
 @[export odp_lean_make_rr]
@@ -452,31 +376,6 @@ def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement
     let p ← makeVectorGaussianFloat d m (Float.ofBits bits)
     return ⟨.intListL2,.intList,p.postprocess (List.map d.elementDomain.carrierBounds.saturate)⟩
   | _ => none
-
-@[export odp_lean_make_discrete_laplace]
-def ffiMakeDiscreteLaplace (bits : UInt64) : Option PackedMeasurement := do
-  let m ← makeDiscreteLaplaceFloat {} .unit (Float.ofBits bits)
-  return ⟨.intAbsolute, .int, m⟩
-
-@[export odp_lean_make_discrete_gaussian]
-def ffiMakeDiscreteGaussian (bits : UInt64) : Option PackedMeasurement := do
-  let m ← makeDiscreteGaussianFloat {} .unit (Float.ofBits bits)
-  return ⟨.intAbsolute, .int, m⟩
-
-@[export odp_lean_make_vector_laplace]
-def ffiMakeVectorLaplace (size bits : UInt64) : Option PackedMeasurement := do
-  let m ← makeVectorLaplaceFloat ⟨{},some size.toNat⟩ .unit (Float.ofBits bits)
-  return ⟨.intListL1, .intList, m⟩
-
-/-- The distance is the L2 radius in integer lattice units. -/
-@[export odp_lean_make_vector_gaussian]
-def ffiMakeVectorGaussian (size bits : UInt64) : Option PackedMeasurement := do
-  let m ← makeVectorGaussianFloat ⟨{},some size.toNat⟩ .unit (Float.ofBits bits)
-  return ⟨.intListL2, .intList, m⟩
-
-@[export odp_lean_discrete_laplace_count]
-def ffiDiscreteLaplaceCount : Unit → PackedMeasurement := fun _ =>
-  ⟨.natDirectional, .nat, discreteLaplaceCount⟩
 
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) : Option PackedMeasurement :=
@@ -641,27 +540,6 @@ def ffiInt64Array (xs : Array UInt64) : Value :=
 @[export odp_lean_value_nat64_array]
 def ffiNat64Array (xs : Array UInt64) : Value :=
   ⟨.natList, xs.toList.map UInt64.toNat⟩
-
-@[export odp_lean_value_int_list_empty]
-def ffiIntListEmpty : Unit → Value := fun _ => ⟨.intList, []⟩
-
-@[export odp_lean_value_int_list_cons]
-def ffiIntListCons (x xs : Value) : Option Value := do
-  let a ← x.as .int
-  let tail ← xs.as .intList
-  return ⟨.intList, a :: tail⟩
-
-@[export odp_lean_value_int_list_head]
-def ffiIntListHead (xs : Value) : Option Value := do
-  let a ← xs.as .intList
-  return ⟨.int, ← a.head?⟩
-
-@[export odp_lean_value_int_list_tail]
-def ffiIntListTail (xs : Value) : Option Value := do
-  let a ← xs.as .intList
-  match a with
-  | [] => none
-  | _ :: tail => some ⟨.intList, tail⟩
 
 @[export odp_lean_value_bool]
 def ffiBool (n : UInt8) : Value := ⟨.bool, n != 0⟩

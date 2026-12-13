@@ -1,28 +1,4 @@
-use opendp::{core::Domain, domains::*, metrics::*, transformations::*, measurements::*, combinators::*, error::Fallible};
-
-#[test]
-fn heterogeneous_pipeline() -> Fallible<()> {
-    let domain = VectorDomain::new(AtomDomain::new_closed((1_u64, 5))?).with_size(2);
-    assert!(domain.member(&vec![2, 5])? && !domain.member(&vec![0, 5])?);
-    let sum = make_bounded_sum(domain.clone(), SymmetricDistance, 3)?;
-    assert_eq!(sum.invoke(&vec![2, 5])?, 5);
-    assert_eq!(sum.map(&2)?, (6, 6));
-    assert!(!sum.check(&2, &(7, 5))?);
-    let (d, m) = sum.output_space()?;
-    let clamp = make_clamp(d, m, 4)?;
-    let capped = make_chain_tt(&clamp, &sum)?;
-    let (d, m) = capped.output_space()?;
-    assert_eq!(d.upper, Some(4));
-    assert!(make_chain_tt(&clamp, &capped).is_err());
-    let nz = make_nonzero(d, m)?;
-    let private = make_chain_mt(&make_randomized_response_bool(0.5)?, &make_chain_tt(&nz, &capped)?)?;
-    drop(sum);
-    assert_eq!(private.input_space()?.0, domain);
-    assert!(private.map(&1)?.allows(0., (0, 1))?);
-    private.invoke(&vec![2, 5])?;
-    assert!(private.invoke(&vec![0, 5]).is_err());
-    Ok(())
-}
+use opendp::{domains::*, metrics::*, transformations::*, measurements::*, combinators::*, error::Fallible};
 
 #[test]
 fn vector_noise() -> Fallible<()> {
@@ -38,14 +14,17 @@ fn vector_noise() -> Fallible<()> {
 }
 
 #[test]
-fn count_laplace() -> Fallible<()> {
-    let domain = VectorDomain::new(AtomDomain::<i64>::new_non_nan());
-    let count = make_count::<_, i8>(domain, SymmetricDistance)?;
-    assert_eq!(count.invoke(&vec![-1, 2, 2])?, 3);
-    assert_eq!(count.invoke(&vec![0; 130])?, i8::MAX);
-    assert!(count.check(&1, &1)?);
-    let (d, m) = count.output_space()?;
-    let private = make_chain_mt(&make_laplace(d, m, 2.)?, &count)?;
+fn scalar_pipeline() -> Fallible<()> {
+    let domain = AtomDomain::new_closed((-4_i8, 4))?;
+    let identity = then_identity().fix(domain.clone(), AbsoluteDistance::default())?;
+    let twice = make_chain_tt(&identity, &identity)?;
+    assert_eq!(twice.invoke(&-4)?, -4);
+    assert!(twice.check(&2, &2)? && !twice.check(&2, &1)?);
+    let (d, m) = twice.output_space()?;
+    assert_eq!(d, domain);
+    let private = make_chain_mt(&make_laplace(d, m, 2.)?, &twice)?;
     assert!(private.map(&1)?.allows(0.5, (0, 1))?);
+    assert!(private.invoke(&5).is_err());
+    private.invoke(&-4)?;
     Ok(())
 }

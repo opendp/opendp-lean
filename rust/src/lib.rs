@@ -424,31 +424,6 @@ pub fn make_identity<D: Domain + SupportedSpace<M>, M: Metric>(input_domain: D, 
     let space = Space::new(input_domain, input_metric)?;
     Transformation::from_raw(native(|| unsafe { odp_space_identity(space.0.ptr()) })?)
 }
-pub fn make_count<TIA, TO>(input_domain: VectorDomain<AtomDomain<TIA>>, input_metric: SymmetricDistance)
-    -> Fallible<Transformation<VectorDomain<AtomDomain<TIA>>, SymmetricDistance, AtomDomain<TO>, AbsoluteDistance>>
-where
-    TIA: Carrier + PartialOrd + Clone + std::fmt::Debug,
-    TO: SignedCarrier,
-    VectorDomain<AtomDomain<TIA>>: SupportedSpace<SymmetricDistance>,
-{
-    let space = Space::new(input_domain, input_metric)?;
-    Transformation::from_raw(native(|| unsafe { odp_make_count(space.0.ptr(), TO::WIDTH) })?)
-}
-pub fn make_bounded_sum(input_domain: VectorDomain<AtomDomain<u64>>, input_metric: SymmetricDistance, upper: u64)
-    -> Fallible<Transformation<VectorDomain<AtomDomain<u64>>, SymmetricDistance, AtomDomain<u64>, DirectionalDistance>> {
-    let space = Space::new(input_domain, input_metric)?;
-    Transformation::from_raw(native(|| unsafe { odp_make_bounded_sum(space.0.ptr(), upper) })?)
-}
-pub fn make_clamp(input_domain: AtomDomain<u64>, input_metric: DirectionalDistance, upper: u64)
-    -> Fallible<Transformation<AtomDomain<u64>, DirectionalDistance, AtomDomain<u64>, DirectionalDistance>> {
-    let space = Space::new(input_domain, input_metric)?;
-    Transformation::from_raw(native(|| unsafe { odp_make_clamp(space.0.ptr(), upper) })?)
-}
-pub fn make_nonzero(input_domain: AtomDomain<u64>, input_metric: DirectionalDistance)
-    -> Fallible<Transformation<AtomDomain<u64>, DirectionalDistance, AtomDomain<bool>, DiscreteDistance>> {
-    let space = Space::new(input_domain, input_metric)?;
-    Transformation::from_raw(native(|| unsafe { odp_make_nonzero(space.0.ptr()) })?)
-}
 pub fn make_laplace<D: Domain + SupportedSpace<M>, M: Metric>(input_domain: D, input_metric: M, scale: f64)
     -> Fallible<Measurement<D, M, D::Carrier>> {
     let space = Space::new(input_domain, input_metric)?;
@@ -484,14 +459,9 @@ impl<D: Domain, M: Metric, T: Carrier> PartialMeasurement<D, M, T> {
         (self.0)(input_domain, input_metric)
     }
 }
-pub fn then_count<TIA, TO>()
-    -> PartialTransformation<VectorDomain<AtomDomain<TIA>>, SymmetricDistance, AtomDomain<TO>, AbsoluteDistance>
-where
-    TIA: Carrier + PartialOrd + Clone + std::fmt::Debug + 'static,
-    TO: SignedCarrier,
-    VectorDomain<AtomDomain<TIA>>: SupportedSpace<SymmetricDistance>,
-{
-    PartialTransformation::new(make_count)
+pub fn then_identity<D: Domain + SupportedSpace<M> + 'static, M: Metric + 'static>()
+    -> PartialTransformation<D, M, D, M> {
+    PartialTransformation::new(make_identity)
 }
 pub fn then_gaussian<D: Domain + SupportedSpace<M> + 'static, M: Metric + 'static>(scale: f64)
     -> PartialMeasurement<D, M, D::Carrier> {
@@ -525,7 +495,7 @@ pub mod metrics {
     pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, SymmetricDistance, L1Distance, L2Distance, DiscreteDistance};
 }
 pub mod transformations {
-    pub use crate::{make_identity, make_count, make_clamp, make_bounded_sum, make_nonzero, then_count};
+    pub use crate::{make_identity, then_identity};
 }
 pub mod measurements {
     pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian};
