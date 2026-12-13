@@ -71,103 +71,73 @@ inductive Kind where
   | boolDiscrete
   deriving DecidableEq
 
-abbrev Kind.D : Kind → Type
-  | .natDirectional => IntDomain Nat
-  | .natAbsolute => IntDomain Nat
-  | .intAbsolute => IntDomain Int
-  | .f64ArrayLength => FloatArrayDomain
-  | .natListEdits => VectorDomain (IntDomain Nat)
-  | .intListL1 | .intListSquaredL2 => VectorDomain (IntDomain Int)
-  | .boolDiscrete => BoolDomain
+def acceptsInt [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
+    (d : IntDomain A) (x : A) : Bool :=
+  @decide (Domain.member d x) (IntDomain.memberDecidable d x)
 
-abbrev Kind.M : Kind → Type
-  | .natDirectional => DirectionalDistance
-  | .natAbsolute => AbsoluteDistance
-  | .intAbsolute => AbsoluteDistance
-  | .f64ArrayLength => LengthDistance
-  | .natListEdits => InsertDeleteDistance
-  | .intListL1 => L1Distance
-  | .intListSquaredL2 => SquaredL2Distance
-  | .boolDiscrete => DiscreteDistance
+def acceptsIntList (d : VectorDomain (IntDomain Int)) (xs : List Int) : Bool :=
+  (match d.size with | none => true | some n => xs.length == n) &&
+    xs.all (acceptsInt d.elementDomain)
 
-abbrev Kind.domainInst (k : Kind) : Domain k.D :=
-  match k with
-  | .natDirectional => inferInstance
-  | .natAbsolute => inferInstance
-  | .intAbsolute => inferInstance
-  | .f64ArrayLength => inferInstance
-  | .natListEdits => inferInstance
-  | .intListL1 => inferInstance
-  | .intListSquaredL2 => inferInstance
-  | .boolDiscrete => inferInstance
+/-- All dynamic information for one typed metric space. The equality
+    witnesses connect interchange types to the actual typed instances. -/
+structure SpaceSpec where
+  D : Type
+  M : Type
+  domainInst : Domain D
+  metricInst : Metric M
+  spaceInst : @MetricSpace D M domainInst metricInst
+  domainEq : DecidableEq D
+  metricEq : DecidableEq M
+  code : Code
+  distance : Code
+  carrier_eq : @Domain.Carrier D domainInst = code.denote
+  distance_eq : @Metric.Distance M metricInst = distance.denote
+  accepts : D → @Domain.Carrier D domainInst → Bool
 
-abbrev Kind.metricInst (k : Kind) : Metric k.M :=
-  match k with
-  | .natDirectional => inferInstance
-  | .natAbsolute => inferInstance
-  | .intAbsolute => inferInstance
-  | .f64ArrayLength => inferInstance
-  | .natListEdits => inferInstance
-  | .intListL1 => inferInstance
-  | .intListSquaredL2 => inferInstance
-  | .boolDiscrete => inferInstance
+abbrev registerSpace (D M : Type) [di : Domain D] [mi : Metric M]
+    [si : MetricSpace D M] [de : DecidableEq D] [me : DecidableEq M]
+    (code distance : Code)
+    (hc : Domain.Carrier D = code.denote) (hd : Metric.Distance M = distance.denote)
+    (accepts : D → Domain.Carrier D → Bool) : SpaceSpec :=
+  ⟨D,M,di,mi,si,de,me,code,distance,hc,hd,accepts⟩
 
+/-- One registration per supported pair. The unconditional validators
+    retain the existing invocation precondition for those carriers. -/
+abbrev Kind.spec : Kind → SpaceSpec
+  | .natDirectional => registerSpace (IntDomain Nat) DirectionalDistance .nat (.pair .nat .nat)
+      rfl rfl acceptsInt
+  | .natAbsolute => registerSpace (IntDomain Nat) AbsoluteDistance .nat .nat
+      rfl rfl acceptsInt
+  | .intAbsolute => registerSpace (IntDomain Int) AbsoluteDistance .int .nat
+      rfl rfl acceptsInt
+  | .f64ArrayLength => registerSpace FloatArrayDomain LengthDistance .f64Array .nat
+      rfl rfl (fun _ _ => true)
+  | .natListEdits => registerSpace (VectorDomain (IntDomain Nat)) InsertDeleteDistance .natList .nat
+      rfl rfl (fun _ _ => true)
+  | .intListL1 => registerSpace (VectorDomain (IntDomain Int)) L1Distance .intList .nat
+      rfl rfl acceptsIntList
+  | .intListSquaredL2 => registerSpace (VectorDomain (IntDomain Int)) SquaredL2Distance .intList .nat
+      rfl rfl acceptsIntList
+  | .boolDiscrete => registerSpace BoolDomain DiscreteDistance .bool .bool
+      rfl rfl (fun _ _ => true)
+
+abbrev Kind.D (k : Kind) : Type := k.spec.D
+abbrev Kind.M (k : Kind) : Type := k.spec.M
+abbrev Kind.domainInst (k : Kind) : Domain k.D := k.spec.domainInst
+abbrev Kind.metricInst (k : Kind) : Metric k.M := k.spec.metricInst
 abbrev Kind.spaceInst (k : Kind) : @MetricSpace k.D k.M k.domainInst k.metricInst :=
-  match k with
-  | .natDirectional => inferInstance
-  | .natAbsolute => inferInstance
-  | .intAbsolute => inferInstance
-  | .f64ArrayLength => inferInstance
-  | .natListEdits => inferInstance
-  | .intListL1 => inferInstance
-  | .intListSquaredL2 => inferInstance
-  | .boolDiscrete => inferInstance
-
-def Kind.domainEq (k : Kind) : DecidableEq k.D :=
-  match k with
-  | .natDirectional => inferInstance
-  | .natAbsolute => inferInstance
-  | .intAbsolute => inferInstance
-  | .f64ArrayLength => inferInstance
-  | .natListEdits => inferInstance
-  | .intListL1 => inferInstance
-  | .intListSquaredL2 => inferInstance
-  | .boolDiscrete => inferInstance
-
-def Kind.metricEq (k : Kind) : DecidableEq k.M :=
-  match k with
-  | .natDirectional => inferInstance
-  | .natAbsolute => inferInstance
-  | .intAbsolute => inferInstance
-  | .f64ArrayLength => inferInstance
-  | .natListEdits => inferInstance
-  | .intListL1 => inferInstance
-  | .intListSquaredL2 => inferInstance
-  | .boolDiscrete => inferInstance
-
-abbrev Kind.code : Kind → Code
-  | .natDirectional => .nat
-  | .natAbsolute => .nat
-  | .intAbsolute => .int
-  | .f64ArrayLength => .f64Array
-  | .natListEdits => .natList
-  | .intListL1 | .intListSquaredL2 => .intList
-  | .boolDiscrete => .bool
-
-abbrev Kind.distance : Kind → Code
-  | .natDirectional => .pair .nat .nat
-  | .natAbsolute => .nat
-  | .intAbsolute => .nat
-  | .f64ArrayLength => .nat
-  | .natListEdits => .nat
-  | .intListL1 | .intListSquaredL2 => .nat
-  | .boolDiscrete => .bool
+  k.spec.spaceInst
+def Kind.domainEq (k : Kind) : DecidableEq k.D := k.spec.domainEq
+def Kind.metricEq (k : Kind) : DecidableEq k.M := k.spec.metricEq
+abbrev Kind.code (k : Kind) : Code := k.spec.code
+abbrev Kind.distance (k : Kind) : Code := k.spec.distance
 
 theorem Kind.carrier_eq (k : Kind) :
-    @Domain.Carrier k.D k.domainInst = k.code.denote := by cases k <;> rfl
+    @Domain.Carrier k.D k.domainInst = k.code.denote := k.spec.carrier_eq
 
 theorem Kind.distance_eq (k : Kind) :
-    @Metric.Distance k.M k.metricInst = k.distance.denote := by cases k <;> rfl
+    @Metric.Distance k.M k.metricInst = k.distance.denote := k.spec.distance_eq
 
 abbrev Kind.Trans (i o : Kind) :=
   @Transformation i.D i.M o.D o.M i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst
@@ -175,21 +145,8 @@ abbrev Kind.Trans (i o : Kind) :=
 abbrev Kind.Meas (i : Kind) (a : Type) :=
   @Measurement i.D i.M a i.domainInst i.metricInst i.spaceInst
 
-def acceptsIntList (d : VectorDomain (IntDomain Int)) (xs : List Int) : Bool :=
-  (match d.size with | none => true | some n => xs.length == n) &&
-    xs.all (fun x => @decide (Domain.member d.elementDomain x)
-      (IntDomain.memberDecidable d.elementDomain x))
-
-/-- For bounded scalar inputs, retain the cheap validation used by the
-    experiment. Other domain membership remains an invocation precondition. -/
 def Kind.accepts (k : Kind) (d : k.D) (x : @Domain.Carrier k.D k.domainInst) : Bool :=
-  match k with
-  | .natDirectional => @decide (Domain.member d x) (IntDomain.memberDecidable d x)
-  | .natAbsolute => @decide (Domain.member d x) (IntDomain.memberDecidable d x)
-  | .intAbsolute => @decide (Domain.member d x) (IntDomain.memberDecidable d x)
-  | .intListL1 => acceptsIntList d x
-  | .intListSquaredL2 => acceptsIntList d x
-  | _ => true
+  k.spec.accepts d x
 
 /-- The type indices carry the selected instances, including when a
     concrete Kind is only known at runtime. Keep this dispatch local. -/
