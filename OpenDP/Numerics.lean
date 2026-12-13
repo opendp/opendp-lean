@@ -253,6 +253,86 @@ theorem logLower_sound (x : Rat) (h : 0 < x) :
     _ ≤ Real.exp (Real.log (x : ℝ)) := Real.exp_le_exp.mpr (log_sound x h 80).1
     _ = _ := Real.exp_log (by exact_mod_cast h)
 
+/-- Lower bound on a Bernoulli log-moment summand, after subtracting
+    the certified log-moment budget. The coefficient of log q is negative. -/
+def bernoulliTermLower (a g p q : Rat) : Rat :=
+  a*logLower p+(1-a)*logUpper q-(a-1)*g
+
+theorem bernoulliTermLower_sound (a g p q : Rat) (ha : 1 < a)
+    (hp : 0 < p) (hq : 0 < q) :
+    (bernoulliTermLower a g p q : ℝ) ≤
+      (a : ℝ)*Real.log (p : ℝ)+(1-(a : ℝ))*Real.log (q : ℝ)-
+        ((a : ℝ)-1)*(g : ℝ) := by
+  have hp' : 0 < (p : ℝ) := by exact_mod_cast hp
+  have hq' : 0 < (q : ℝ) := by exact_mod_cast hq
+  have ha' : 1 < (a : ℝ) := by exact_mod_cast ha
+  have hl := Real.exp_le_exp.mp ((logLower_sound p hp).trans_eq (Real.exp_log hp').symm)
+  have hu := Real.exp_le_exp.mp ((Real.exp_log hq').trans_le (logUpper_sound q hq))
+  unfold bernoulliTermLower
+  push_cast
+  exact sub_le_sub_right (add_le_add
+    (mul_le_mul_of_nonneg_left hl (by linarith))
+    (mul_le_mul_of_nonpos_left hu (by linarith))) _
+
+/-- A strict certificate that the Bernoulli pair exceeds an RDP budget.
+    Only exponentials of nonpositive arguments are evaluated, and a
+    positive normalized log summand already suffices for exclusion.
+    Endpoints are left to the caller's conservative fallback. -/
+def bernoulliExceeds (a g p q : Rat) : Bool :=
+  if 1 < a ∧ 0 < p ∧ p < 1 ∧ 0 < q ∧ q < 1 then
+    let x := bernoulliTermLower a g p q
+    let y := bernoulliTermLower a g (1-p) (1-q)
+    decide (0 < x ∨ 0 < y ∨ 1 < shiftedExpLower x+shiftedExpLower y)
+  else false
+
+theorem bernoulliExceeds_sound (a g p q : Rat)
+    (h : bernoulliExceeds a g p q = true) :
+    Real.exp (((a : ℝ)-1)*(g : ℝ)) <
+      (p : ℝ)^(a : ℝ)*(q : ℝ)^(1-(a : ℝ))+
+        (1-(p : ℝ))^(a : ℝ)*(1-(q : ℝ))^(1-(a : ℝ)) := by
+  unfold bernoulliExceeds at h
+  split at h
+  next hv =>
+    obtain ⟨ha,hp,hp1,hq,hq1⟩ := hv
+    let x := bernoulliTermLower a g p q
+    let y := bernoulliTermLower a g (1-p) (1-q)
+    let b := ((a : ℝ)-1)*(g : ℝ)
+    have hcert : 0 < x ∨ 0 < y ∨ 1 < shiftedExpLower x+shiftedExpLower y := by
+      exact of_decide_eq_true h
+    have hp' : 0 < (p : ℝ) := by exact_mod_cast hp
+    have hq' : 0 < (q : ℝ) := by exact_mod_cast hq
+    have hp1' : 0 < 1-(p : ℝ) := sub_pos.mpr (by exact_mod_cast hp1)
+    have hq1' : 0 < 1-(q : ℝ) := sub_pos.mpr (by exact_mod_cast hq1)
+    have hx := bernoulliTermLower_sound a g p q ha hp hq
+    have hy := bernoulliTermLower_sound a g (1-p) (1-q) ha
+      (sub_pos.mpr hp1) (sub_pos.mpr hq1)
+    push_cast at hy
+    have hterm (u v : ℝ) (hu : 0 < u) (hv : 0 < v) :
+        Real.exp ((a : ℝ)*Real.log u+(1-(a : ℝ))*Real.log v-b) =
+          u^(a : ℝ)*v^(1-(a : ℝ))/Real.exp b := by
+      rw [Real.exp_sub,Real.exp_add,Real.rpow_def_of_pos hu,Real.rpow_def_of_pos hv]
+      ring
+    have hxl := (Real.exp_le_exp.mpr hx).trans_eq (hterm _ _ hp' hq')
+    have hyl := (Real.exp_le_exp.mpr hy).trans_eq (hterm _ _ hp1' hq1')
+    have hsum : 1 < Real.exp (x : ℝ)+Real.exp (y : ℝ) := by
+      rcases hcert with hx0 | hy0 | hsum
+      · have hpos : (0 : ℝ) < (x : ℝ) := by exact_mod_cast hx0
+        have hh := Real.exp_lt_exp.mpr hpos
+        rw [Real.exp_zero] at hh
+        linarith [Real.exp_pos (y : ℝ)]
+      · have hpos : (0 : ℝ) < (y : ℝ) := by exact_mod_cast hy0
+        have hh := Real.exp_lt_exp.mpr hpos
+        rw [Real.exp_zero] at hh
+        linarith [Real.exp_pos (x : ℝ)]
+      · have hh : (1 : ℝ) < ((shiftedExpLower x : Rat) : ℝ)+((shiftedExpLower y : Rat) : ℝ) := by
+          exact_mod_cast hsum
+        exact hh.trans_le (add_le_add (shiftedExpLower_sound x) (shiftedExpLower_sound y))
+    have hh := hsum.trans_le (add_le_add hxl hyl)
+    rw [← add_div] at hh
+    have hh' := (lt_div_iff₀ (Real.exp_pos b)).mp hh
+    simpa only [one_mul,b] using hh'
+  next => contradiction
+
 /-- Upper bound on log(exp a + exp b), shifted by the larger argument.
     Only exponentials in [-80,0] are evaluated. -/
 def logAddUpper (a b : Rat) : Rat :=
