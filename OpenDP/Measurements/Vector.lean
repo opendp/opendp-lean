@@ -164,10 +164,11 @@ private theorem vectorGaussian_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den
       rw [he,hr]
       exact hp.2.2 alpha ha
 
-def makeVectorLaplace (size num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+def makeVectorLaplace (domain : VectorDomain (IntDomain Int)) (metric : L1Distance)
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int) where
-  inputDomain := ⟨{},some size⟩
-  inputMetric := .unit
+  inputDomain := domain
+  inputMetric := metric
   inputCompatible := True.intro
   eval := vectorNoise (laplaceAt num den hn hd)
   map d := PrivacyGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
@@ -194,10 +195,11 @@ def makeVectorLaplace (size num den : Nat) (hn : 0 < num) (hd : 0 < den) :
       (bound y x h.1.symm (by rw [coordinateDistance_comm 1 y x]; exact h.2))
 
 
-def makeVectorGaussian (size num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+def makeVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : SquaredL2Distance)
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     Measurement (VectorDomain (IntDomain Int)) SquaredL2Distance (List Int) where
-  inputDomain := ⟨{},some size⟩
-  inputMetric := .unit
+  inputDomain := domain
+  inputMetric := metric
   inputCompatible := True.intro
   eval := vectorNoise (gaussianAt num den hn hd)
   map d := PrivacyGuarantee.zCDP ((d : Rat)*den*den/(2*(num : Rat)*num))
@@ -218,18 +220,20 @@ def makeVectorGaussian (size num den : Nat) (hn : 0 < num) (hd : 0 < den) :
       (bound y x h.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2))
 
 
-def makeVectorLaplaceFloat (size : Nat) (scale : Float) :
+def makeVectorLaplaceFloat (domain : VectorDomain (IntDomain Int)) (metric : L1Distance)
+    (scale : Float) :
     Option (Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int)) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s.num.toNat then
-    some (makeVectorLaplace size s.num.toNat s.den h s.den_pos)
+    some (makeVectorLaplace domain metric s.num.toNat s.den h s.den_pos)
   else none
 
-def makeVectorGaussianFloat (size : Nat) (scale : Float) :
+def makeVectorGaussianFloat (domain : VectorDomain (IntDomain Int)) (metric : SquaredL2Distance)
+    (scale : Float) :
     Option (Measurement (VectorDomain (IntDomain Int)) SquaredL2Distance (List Int)) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s.num.toNat then
-    some (makeVectorGaussian size s.num.toNat s.den h s.den_pos)
+    some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)
   else none
 
 end OpenDP

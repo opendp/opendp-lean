@@ -267,7 +267,7 @@ def Packed.nonzero (p : Packed) : Option Packed :=
 
 @[export odp_lean_dyn_bounded_sum]
 def ffiBoundedSum (k : UInt64) : Packed :=
-  ⟨.natListEdits, .natDirectional, boundedSum k.toNat⟩
+  ⟨.natListEdits, .natDirectional, makeBoundedSum ⟨{},none⟩ .unit k.toNat⟩
 
 @[export odp_lean_value_nat_list_empty]
 def ffiNatListEmpty : Unit → Value := fun _ => ⟨.natList, []⟩
@@ -278,11 +278,11 @@ def ffiNatListCons (x : UInt64) (xs : Value) : Option Value := do
   return ⟨.natList,x.toNat :: data⟩
 
 @[export odp_lean_dyn_count]
-def ffiCount : Unit → Packed := fun _ => ⟨.f64ArrayLength, .natDirectional, count⟩
+def ffiCount : Unit → Packed := fun _ => ⟨.f64ArrayLength, .natDirectional, makeFloatArrayCount {} .unit⟩
 
 @[export odp_lean_dyn_clamp]
 def ffiClamp (k : UInt64) : Packed :=
-  ⟨.natDirectional, .natDirectional, clamp k.toNat⟩
+  ⟨.natDirectional, .natDirectional, makeClamp {} .unit k.toNat⟩
 
 @[export odp_lean_dyn_identity_array]
 def ffiIdentityArray : Unit → Packed := fun _ => ⟨.f64ArrayLength, .f64ArrayLength, identity ({} : FloatArrayDomain) LengthDistance.unit True.intro⟩
@@ -323,23 +323,23 @@ def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
 
 @[export odp_lean_make_discrete_laplace]
 def ffiMakeDiscreteLaplace (bits : UInt64) : Option PackedMeasurement := do
-  let m ← makeDiscreteLaplaceFloat (Float.ofBits bits)
+  let m ← makeDiscreteLaplaceFloat {} .unit (Float.ofBits bits)
   return ⟨.intAbsolute, .int, m⟩
 
 @[export odp_lean_make_discrete_gaussian]
 def ffiMakeDiscreteGaussian (bits : UInt64) : Option PackedMeasurement := do
-  let m ← makeDiscreteGaussianFloat (Float.ofBits bits)
+  let m ← makeDiscreteGaussianFloat {} .unit (Float.ofBits bits)
   return ⟨.intAbsolute, .int, m⟩
 
 @[export odp_lean_make_vector_laplace]
 def ffiMakeVectorLaplace (size bits : UInt64) : Option PackedMeasurement := do
-  let m ← makeVectorLaplaceFloat size.toNat (Float.ofBits bits)
+  let m ← makeVectorLaplaceFloat ⟨{},some size.toNat⟩ .unit (Float.ofBits bits)
   return ⟨.intListL1, .intList, m⟩
 
 /-- The distance is the squared L2 radius in integer lattice units. -/
 @[export odp_lean_make_vector_gaussian]
 def ffiMakeVectorGaussian (size bits : UInt64) : Option PackedMeasurement := do
-  let m ← makeVectorGaussianFloat size.toNat (Float.ofBits bits)
+  let m ← makeVectorGaussianFloat ⟨{},some size.toNat⟩ .unit (Float.ofBits bits)
   return ⟨.intListSquaredL2, .intList, m⟩
 
 @[export odp_lean_discrete_laplace_count]
