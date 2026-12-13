@@ -357,6 +357,34 @@ free_v(release)
 free_v(v)
 free_m(m)
 
+# Continuous releases use exact locations and the ordinary noise constructors.
+space = lib.odp_space_rat()
+x = lib.odp_value_rat_from_f64_bits(bits(-0.75))
+radius = lib.odp_value_radius(bits(0.5))
+assert space and x and radius
+assert lib.odp_space_member(space, x, c.byref(out)) == 0 and out.value == 1
+for invalid in (math.inf, -math.inf, math.nan):
+    assert not lib.odp_value_rat_from_f64_bits(bits(invalid))
+for make in (lib.odp_make_laplace, lib.odp_make_gaussian):
+    for invalid in (0.0, -1.0, math.inf, math.nan):
+        assert not make(space, bits(invalid))
+    m = make(space, bits(2.0))
+    assert m
+    cert = measure_map(m, radius)
+    if make == lib.odp_make_laplace:
+        assert allows(cert, 0.25) and not allows(cert, 0.249)
+    else:
+        assert lib.odp_guarantee_allows_zcdp(cert, 1, 32, c.byref(out)) == 0 and out.value == 1
+        assert lib.odp_guarantee_allows_zcdp(cert, 1, 33, c.byref(out)) == 0 and out.value == 0
+    free_v(cert)
+    release = measure_invoke(m, x)
+    word = unpack(release, lib.odp_value_as_float_bits)
+    assert math.isfinite(struct.unpack('=d', struct.pack('=Q', word))[0])
+    free_m(m)
+free_v(x)
+free_v(radius)
+lib.odp_space_free(space)
+
 # Publish once, then invoke concurrently from foreign threads. Each worker
 # owns independent retained references; main frees its own after submission.
 from concurrent.futures import ThreadPoolExecutor

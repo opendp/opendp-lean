@@ -5,6 +5,7 @@ public import OpenDP.Measurements
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
+public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
 
 @[expose] public section
@@ -28,6 +29,7 @@ inductive Code where
   | pair (left right : Code)
   | radius
   | float
+  | rat
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -42,6 +44,7 @@ abbrev Code.denote : Code → Type
   | .pair a b => a.denote × b.denote
   | .radius => Rat
   | .float => Float
+  | .rat => Rat
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -56,6 +59,7 @@ def Code.tag : Code → UInt64
   | .pair _ _ => 8
   | .radius => 9
   | .float => 10
+  | .rat => 11
 
 structure Value where
   code : Code
@@ -88,6 +92,7 @@ inductive Kind where
   | intListL2
   | boolDiscrete
   | intListSymmetric
+  | ratAbsolute
   deriving DecidableEq
 
 def acceptsInt [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
@@ -179,6 +184,10 @@ abbrev Kind.spec : Kind → SpaceSpec
       rfl rfl intListMemberDecidable 5 signedVectorInfo
   | .boolDiscrete => registerSpace BoolDomain DiscreteDistance .bool .bool
       rfl rfl (fun _ _ => isTrue True.intro) 6 (fun _ => {})
+  | .ratAbsolute => registerSpace RatDomain RatAbsoluteDistance .rat .radius
+      rfl rfl RatDomain.memberDecidable 0 (fun d => {
+        lower := d.bounds.lower.map (fun q => ⟨.rat,q⟩)
+        upper := d.bounds.upper.map (fun q => ⟨.rat,q⟩) })
 
 abbrev Kind.D (k : Kind) : Type := k.spec.D
 abbrev Kind.M (k : Kind) : Type := k.spec.M
@@ -440,6 +449,9 @@ def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement 
     return ⟨.intAbsolute,.int,p,none⟩
   | ⟨.intListL1,d,m,_⟩ =>
     packVectorLaplace d m (Float.ofBits bits)
+  | ⟨.ratAbsolute,d,m,_⟩ => do
+    let p ← makeContinuousLaplaceFloat d m (Float.ofBits bits)
+    return ⟨.ratAbsolute,.float,p.postprocess (fun x => Float.ofBits x.toNatBits.toUInt64),none⟩
   | _ => none
 
 @[export odp_lean_make_gaussian]
@@ -450,6 +462,9 @@ def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement
     return ⟨.intAbsolute,.int,p,none⟩
   | ⟨.intListL2,d,m,_⟩ =>
     packVectorGaussian d m (Float.ofBits bits)
+  | ⟨.ratAbsolute,d,m,_⟩ => do
+    let p ← makeContinuousGaussianFloat d m (Float.ofBits bits)
+    return ⟨.ratAbsolute,.float,p.postprocess (fun x => Float.ofBits x.toNatBits.toUInt64),none⟩
   | _ => none
 
 @[export odp_lean_then_measurement]
@@ -597,6 +612,16 @@ def ffiSpaceIntVector (metric width flags : UInt8) (lo hi size : UInt64) : Optio
   | 1 => some ⟨.intListL2,d,.unit,True.intro⟩
   | 2 => some ⟨.intListSymmetric,d,.unit,True.intro⟩
   | _ => none
+
+/-- Exact-rational intermediate space for noise addition. -/
+@[export odp_lean_space_rat]
+def ffiSpaceRat : Unit → PackedSpace := fun _ =>
+  ⟨.ratAbsolute,{},.unit,True.intro⟩
+
+@[export odp_lean_value_rat_from_f64_bits]
+def ffiRatFromF64Bits (bits : UInt64) : Option Value := do
+  let q ← Model.toRat? (Numerics.ofFloat (Float.ofBits bits))
+  return ⟨.rat,q⟩
 
 @[export odp_lean_space_bool]
 def ffiSpaceBool : Unit → PackedSpace := fun _ => ⟨.boolDiscrete,.all,.unit,True.intro⟩
