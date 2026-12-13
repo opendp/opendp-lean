@@ -10,6 +10,8 @@ with TemporaryDirectory() as directory:
     out = Path(directory)
     manifest = out / "exports.tsv"
     bulk = "odp_lean_value_array\tV\tarray\nodp_lean_value_as_array\t?array\tV\n"
+    for kind in ("int64", "nat64"):
+        bulk += f"odp_lean_value_{kind}_array\tV\twords\nodp_lean_value_as_{kind}_array\t?words\tV\n"
     for shape in ("??V", "??u64", "?status", "status", "io:??V", "io:V"):
         manifest.write_text(bulk + f"odp_lean_test\t{shape}\tV\n")
         try:

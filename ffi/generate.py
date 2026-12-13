@@ -18,6 +18,9 @@ def operations(out):
     # Bulk conversion is the only custom data path.
     assert rows.pop("value_array") == ("V", "array")
     assert rows.pop("value_as_array") == ("?array", "V")
+    for kind in ("int64", "nat64"):
+        assert rows.pop(f"value_{kind}_array") == ("V", "words")
+        assert rows.pop(f"value_as_{kind}_array") == ("?words", "V")
     for name, (result, args) in sorted(rows.items()):
         if args == "unit":
             args = ""
@@ -32,13 +35,13 @@ def operations(out):
 HANDLES = {"T": "odp_dynamic", "M": "odp_measurement", "V": "odp_value"}
 CTYPES = {"u64": "c.c_uint64", "u8": "c.c_uint8", "status": "c.c_int",
           "size": "c.c_size_t", "out64": "c.POINTER(c.c_uint64)",
-          "buffer": "c.POINTER(c.c_double)", "void": "None"}
+          "buffer": "c.POINTER(c.c_double)", "words": "c.POINTER(c.c_uint64)", "void": "None"}
 
 def ctype(t, arg=False):
     if t in HANDLES:
         return ("const " if arg else "") + HANDLES[t] + " *"
     return {"u64": "uint64_t", "u8": "uint8_t", "status": "int", "size": "size_t",
-            "out64": "uint64_t *", "buffer": "double *", "void": "void"}[t]
+            "out64": "uint64_t *", "buffer": "double *", "words": "uint64_t *", "void": "void"}[t]
 
 def pytype(t):
     return HANDLES[t] if t in HANDLES else CTYPES[t]
@@ -93,6 +96,10 @@ def main(out):
     declare("value_array", "V", [("buffer","data"),("size","n")],
             "odp_value *odp_value_array(const double *data, size_t n)")
     declare("value_copy_array", "status", [("V","v"),("buffer","out"),("size","n")])
+    for kind in ("int64", "nat64"):
+        declare(f"value_{kind}_array", "V", [("words", "data"), ("size", "n")],
+                f"odp_value *odp_value_{kind}_array(const uint64_t *data, size_t n)")
+        declare(f"value_copy_{kind}_array", "status", [("V", "v"), ("words", "out"), ("size", "n")])
     (out / "opendp.h").write_text(
         "#ifndef OPENDP_H\n#define OPENDP_H\n#include <stdint.h>\n#include <stddef.h>\n"
         "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
