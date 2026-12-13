@@ -2262,15 +2262,21 @@ private theorem tradeoffLine_sound (p q : Law A) (hp : p.IsProbability)
 
 /-- One profile sample supplies a supporting line. All arithmetic is
     rational except for certified upper bounds on the two exponentials. -/
-def tradeoffLine (forward : Bool) (e l : Numerics.Binary64) : Rat → Rat :=
+def tradeoffCoefficients (e l : Numerics.Binary64) : Option (Rat × Rat) :=
   match Model.toRat? e,profileCoreUpper 1 l with
   | some eps,some ld =>
     if 0 ≤ eps ∧ eps ≤ 64 ∧ ld ≤ 0 then
-      let c := Numerics.shiftedExpUpper eps
-      let d := Numerics.shiftedExpUpper ld
-      fun alpha => if forward then (1-alpha-d)/c else 1-c*alpha-d
-    else fun _ => 0
-  | _,_ => fun _ => 0
+      some (Numerics.shiftedExpUpper eps,Numerics.shiftedExpUpper ld)
+    else none
+  | _,_ => none
+
+def evalTradeoffLine (forward : Bool) (coeff : Option (Rat × Rat)) (alpha : Rat) : Rat :=
+  match coeff with
+  | some (c,d) => if forward then (1-alpha-d)/c else 1-c*alpha-d
+  | none => 0
+
+def tradeoffLine (forward : Bool) (e l : Numerics.Binary64) (alpha : Rat) : Rat :=
+  evalTradeoffLine forward (tradeoffCoefficients e l) alpha
 
 theorem tradeoffLine_bound (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
     (a eps : Rat) (forward : Bool) (e l : Numerics.Binary64)
@@ -2280,7 +2286,7 @@ theorem tradeoffLine_bound (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbab
     (ha : (p.testMass test).toReal ≤ (a : ℝ)) :
     ((tradeoffLine forward e l a : Rat) : ℝ) ≤ (q.testMass (fun x => 1-test x)).toReal := by
   cases hl : profileCoreUpper 1 l with
-  | none => simp [tradeoffLine,he,hl,ENNReal.toReal_nonneg]
+  | none => simp [tradeoffLine,tradeoffCoefficients,evalTradeoffLine,he,hl,ENNReal.toReal_nonneg]
   | some ld =>
     by_cases hv : 0 ≤ eps ∧ eps ≤ 64 ∧ ld ≤ 0
     · let c := Numerics.shiftedExpUpper eps
@@ -2291,9 +2297,9 @@ theorem tradeoffLine_bound (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbab
       have hh (event : A → Bool) := (hb event).trans (add_le_add
         (mul_le_mul' (ENNReal.ofReal_le_ofReal (Numerics.shiftedExpUpper_sound eps)) le_rfl)
         (ENNReal.ofReal_le_ofReal (Numerics.shiftedExpUpper_sound ld)))
-      simpa [tradeoffLine,he,hl,hv,c,d] using
+      simpa [tradeoffLine,tradeoffCoefficients,evalTradeoffLine,he,hl,hv,c,d] using
         tradeoffLine_sound p q hp hq a c d hc hd forward hh test ht ha
-    · simp [tradeoffLine,he,hl,hv,ENNReal.toReal_nonneg]
+    · simp [tradeoffLine,tradeoffCoefficients,evalTradeoffLine,he,hl,hv,ENNReal.toReal_nonneg]
 
 /-- This deliberately finite candidate set is an optimization policy, not
     part of the soundness argument. Include the exact pure-DP thresholds. -/
@@ -2308,10 +2314,9 @@ def tradeoffGrid (g : PrivacyGuarantee) : Array Numerics.Binary64 :=
 def tradeoffLower (xs : Array Numerics.Binary64)
     (u v : Vector Numerics.Binary64 xs.size) : Rat → Rat :=
   let lines := (List.finRange xs.size).map fun i =>
-    let f := tradeoffLine true xs[i.val] u[i.val]
-    let r := tradeoffLine false xs[i.val] v[i.val]
-    fun alpha => max (f alpha) (r alpha)
-  fun alpha => (lines.map (· alpha)).foldr max 0
+    (tradeoffCoefficients xs[i.val] u[i.val],tradeoffCoefficients xs[i.val] v[i.val])
+  fun alpha => (lines.map fun (f,r) =>
+    max (evalTradeoffLine true f alpha) (evalTradeoffLine false r alpha)).foldr max 0
 
 private theorem foldMax_le (xs : List Rat) (r : ℝ) (hr : 0 ≤ r)
     (h : ∀ x ∈ xs, (x : ℝ) ≤ r) : ((xs.foldr max 0 : Rat) : ℝ) ≤ r := by
@@ -2375,7 +2380,7 @@ theorem PrivacyGuarantee.profileTradeoffBatch_sound (g : PrivacyGuarantee) (p q 
             ((tradeoffLine forward xs[j.val] (if forward then u[j.val] else v[j.val]) alpha : Rat) : ℝ) ≤
               (q.testMass (fun x => 1-test x)).toReal := by
           cases he : Model.toRat? xs[j.val] with
-          | none => simp [tradeoffLine,he,ENNReal.toReal_nonneg]
+          | none => simp [tradeoffLine,tradeoffCoefficients,evalTradeoffLine,he,ENNReal.toReal_nonneg]
           | some eps =>
             by_cases he0 : 0 ≤ eps
             · cases forward
@@ -2385,7 +2390,7 @@ theorem PrivacyGuarantee.profileTradeoffBatch_sound (g : PrivacyGuarantee) (p q 
                   (g.forward.logDeltaBatch_sound p q hg.1 hp hq xs u hu j eps he he0) test ht hat
             · have hz (v : Numerics.Binary64) : tradeoffLine forward xs[j.val] v alpha = 0 := by
                 cases hl : profileCoreUpper 1 v <;>
-                  simp [tradeoffLine,he,hl,he0]
+                  simp [tradeoffLine,tradeoffCoefficients,evalTradeoffLine,he,hl,he0]
               rw [hz]
               simp
         rw [Rat.cast_max]
