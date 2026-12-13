@@ -310,4 +310,103 @@ theorem discreteLaplace_law_relative (num den : Nat) (hn : 0 < num) (hd : 0 < de
     exact hneg (k+1)
 
 
+
+/-- Split the integer carrier into nonnegative and strictly negative
+    integers, without duplicating zero in the normalization sum. -/
+noncomputable def intSignEquiv : Nat ⊕ Nat ≃ Int where
+  toFun := fun z => match z with
+    | .inl n => Int.ofNat n
+    | .inr n => Int.negSucc n
+  invFun := fun z => match z with
+    | .ofNat n => .inl n
+    | .negSucc n => .inr n
+  left_inv := fun z => by cases z <;> rfl
+  right_inv := fun z => by cases z <;> rfl
+
+theorem discreteLaplace_law_pow (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (z : Int) :
+    (discreteLaplace num den hn hd).law z =
+      (discreteLaplace num den hn hd).law 0 *
+        (ENNReal.ofReal (Real.exp (-(den : ℝ)/num)))^z.natAbs := by
+  rw [discreteLaplace_law_relative,← ENNReal.ofReal_pow (Real.exp_nonneg _),
+    ← Real.exp_nat_mul]
+  congr 2
+  ring
+
+/-- Normalization gives the familiar geometric normalizer. Express the
+    identity without division by a potentially zero ENNReal quantity. -/
+theorem discreteLaplace_zero_mul (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    let r := ENNReal.ofReal (Real.exp (-(den : ℝ)/num))
+    (discreteLaplace num den hn hd).law 0 * (1+r) = 1-r := by
+  dsimp only
+  let p := discreteLaplace num den hn hd
+  let r := ENNReal.ofReal (Real.exp (-(den : ℝ)/num))
+  have hr : r < 1 := by
+    dsimp [r]
+    rw [← ENNReal.ofReal_one]
+    apply (ENNReal.ofReal_lt_ofReal_iff (by norm_num : (0 : ℝ) < 1)).mpr
+    rw [← Real.exp_zero]
+    apply Real.exp_lt_exp.mpr
+    exact div_neg_of_neg_of_pos (neg_neg_of_pos (by exact_mod_cast hd)) (by positivity)
+  have hsum : (∑' z : Int,p.law z) = 1 :=
+    discreteLaplace_normalized num den hn hd
+  have hsplit : (∑' z : Nat ⊕ Nat,p.law (intSignEquiv z)) = 1 := by
+    rw [intSignEquiv.tsum_eq]
+    exact hsum
+  rw [Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable] at hsplit
+  have hpos (n : Nat) : p.law (intSignEquiv (.inl n)) = p.law 0*r^n :=
+    discreteLaplace_law_pow num den hn hd (Int.ofNat n)
+  have hneg (n : Nat) : p.law (intSignEquiv (.inr n)) = p.law 0*r^(n+1) :=
+    discreteLaplace_law_pow num den hn hd (Int.negSucc n)
+  simp only [hpos,hneg,ENNReal.tsum_mul_left,ENNReal.tsum_geometric,
+    ENNReal.tsum_geometric_add_one] at hsplit
+  have hsub : 1-r ≠ 0 := ne_of_gt (tsub_pos_of_lt hr)
+  have hfin : 1-r ≠ ∞ := ENNReal.sub_ne_top (by simp)
+  have hm := congrArg (fun x : ℝ≥0∞ => x*(1-r)) hsplit
+  rw [add_mul, mul_assoc, ENNReal.inv_mul_cancel hsub hfin, mul_one] at hm
+  have hh : (p.law 0*(r*(1-r)⁻¹))*(1-r) = p.law 0*r := by
+    rw [mul_assoc,mul_assoc,ENNReal.inv_mul_cancel hsub hfin,mul_one]
+  rw [hh,one_mul] at hm
+  simpa only [mul_add,mul_one] using hm
+
+/-- The two one-sided geometric tails share the same closed form. -/
+theorem discreteLaplace_tail (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (k : Nat) :
+    let r := ENNReal.ofReal (Real.exp (-(den : ℝ)/num))
+    (∑' n : Nat,(discreteLaplace num den hn hd).law ((n+k : Nat) : Int)) =
+      r^k/(1+r) := by
+  dsimp only
+  let p := discreteLaplace num den hn hd
+  let r := ENNReal.ofReal (Real.exp (-(den : ℝ)/num))
+  have hr : r < 1 := by
+    dsimp [r]
+    rw [← ENNReal.ofReal_one]
+    apply (ENNReal.ofReal_lt_ofReal_iff (by norm_num : (0 : ℝ) < 1)).mpr
+    rw [← Real.exp_zero]
+    apply Real.exp_lt_exp.mpr
+    exact div_neg_of_neg_of_pos (neg_neg_of_pos (by exact_mod_cast hd)) (by positivity)
+  have hz : p.law 0*(1+r) = 1-r := discreteLaplace_zero_mul num den hn hd
+  have hsub : 1-r ≠ 0 := ne_of_gt (tsub_pos_of_lt hr)
+  have hfin : 1-r ≠ ∞ := ENNReal.sub_ne_top (by simp)
+  have hadd : 1+r ≠ ∞ := ENNReal.add_ne_top.mpr ⟨by simp,ne_top_of_le_ne_top (by simp) hr.le⟩
+  have hnz : 1+r ≠ 0 := by simp
+  have hnormal : p.law 0*(1-r)⁻¹ = (1+r)⁻¹ := by
+    calc
+      _ = p.law 0*((1+r)*(1+r)⁻¹)*(1-r)⁻¹ := by
+        rw [ENNReal.mul_inv_cancel hnz hadd,mul_one]
+      _ = (1+r)⁻¹*((p.law 0*(1+r))*(1-r)⁻¹) := by ac_rfl
+      _ = _ := by rw [hz,ENNReal.mul_inv_cancel hsub hfin,mul_one]
+  have hpoint (n : Nat) : p.law ((n+k : Nat) : Int) = (p.law 0*r^k)*r^n := by
+    rw [discreteLaplace_law_pow]
+    change p.law 0*r^(n+k) = _
+    rw [pow_add]
+    ac_rfl
+  change (∑' n : Nat,p.law ((n+k : Nat) : Int)) = _
+  simp only [hpoint,ENNReal.tsum_mul_left,ENNReal.tsum_geometric]
+  change (p.law 0*r^k)*(1-r)⁻¹ = r^k/(1+r)
+  calc
+    _ = r^k*(p.law 0*(1-r)⁻¹) := by ac_rfl
+    _ = _ := by rw [hnormal,div_eq_mul_inv]
+
+
 end OpenDP.Compact.Sampler
