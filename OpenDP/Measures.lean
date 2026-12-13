@@ -1,6 +1,7 @@
 module
 
 public import FloatLib.Floats.Formats.BinaryInterchange.DirectedSemantics.Addition
+public import Mathlib.Analysis.MeanInequalities
 public import OpenDP.Samplers
 public import OpenDP.Numerics
 public meta import Mathlib.Analysis.SpecialFunctions.Pow.NNReal
@@ -211,6 +212,181 @@ def WithMixture (delta : Rat) (p q : Law A) (holds : Law A → Law A → Prop) :
      else ∃ (pg qg pb qb : Law A),
        pg.IsProbability ∧ qg.IsProbability ∧ pb.IsProbability ∧ qb.IsProbability ∧
        p = Law.mixture delta pg pb ∧ q = Law.mixture delta qg qb ∧ holds pg qg)
+
+/-- Hölder on a fiber of a deterministic map. Extended nonnegative reals
+    handle singular likelihood ratios without dividing by zero. -/
+theorem renyiMoment_coarsen (p q : Law A) (a : ℝ) (ha : 1 < a)
+    (hq : (∑' x,q x) ≠ ∞) :
+    (∑' x,p x)^a*(∑' x,q x)^(1-a) ≤ ∑' x,p x^a*q x^(1-a) := by
+  let Q := ∑' x,q x
+  let M := ∑' x,p x^a*q x^(1-a)
+  change (∑' x,p x)^a*Q^(1-a) ≤ M
+  by_cases hm : M = ∞
+  · rw [hm]
+    exact le_top
+  have ha0 : 0 < a := by linarith
+  have ha1 : 1-a < 0 := by linarith
+  have habs (x : A) (hx : q x = 0) : p x = 0 := by
+    by_contra hp
+    have hn : p x^a ≠ 0 := by
+      intro hz
+      rcases ENNReal.rpow_eq_zero_iff.mp hz with h | h
+      · exact hp h.1
+      · linarith [h.2]
+    have hh : p x^a*q x^(1-a) = ∞ := by
+      rw [hx,ENNReal.zero_rpow_of_neg ha1]
+      simp [hn]
+    exact hm (top_unique (hh ▸ (le_tsum (fun x => p x^a*q x^(1-a)) x)))
+  by_cases hz : Q = 0
+  · have hzero (x : A) : p x = 0 :=
+      habs x (tsum_eq_zero_iff.mp hz x)
+    simp [hzero,ENNReal.zero_rpow_of_pos ha0]
+  let b : ℝ := a/(a-1)
+  have hab : a.HolderConjugate b := .conjExponent ha
+  let u (x : A) := (p x^a*q x^(1-a))^(1/a)
+  let v (x : A) := q x^(1/b)
+  have hpoint (x : A) : p x = u x*v x := by
+    by_cases hqz : q x = 0
+    · have hpz := habs x hqz
+      simp [u,v,hqz,hpz,ha0]
+    · have hqf : q x ≠ ∞ := ne_top_of_le_ne_top hq (le_tsum q x)
+      have hpf : p x^a ≠ ∞ := by
+        intro hp
+        have hqpow : q x^(1-a) ≠ 0 := by
+          intro he
+          rcases ENNReal.rpow_eq_zero_iff.mp he with h | h
+          · linarith [h.2]
+          · exact hqf h.1
+        have hh : p x^a*q x^(1-a) = ∞ := by rw [hp]; simp [hqpow]
+        exact hm (top_unique (hh ▸ (le_tsum (fun x => p x^a*q x^(1-a)) x)))
+      dsimp [u,v]
+      rw [ENNReal.mul_rpow_of_ne_top hpf (ENNReal.rpow_ne_top_of_ne_zero hqz hqf),
+        ← ENNReal.rpow_mul,← ENNReal.rpow_mul,
+        show a*(1/a) = 1 by field_simp,
+        ENNReal.rpow_one,mul_assoc,← ENNReal.rpow_add _ _ hqz hqf,
+        show (1-a)*(1/a)+1/b = 0 by dsimp [b]; field_simp; ring,
+        ENNReal.rpow_zero,mul_one]
+  have hu (x : A) : u x^a = p x^a*q x^(1-a) := by
+    dsimp [u]
+    rw [← ENNReal.rpow_mul,one_div_mul_cancel (ne_of_gt ha0),ENNReal.rpow_one]
+  have hv (x : A) : v x^b = q x := by
+    dsimp [v]
+    rw [← ENNReal.rpow_mul,one_div_mul_cancel hab.symm.ne_zero,ENNReal.rpow_one]
+  have hsum : (∑' x,p x) ≤ M^(1/a)*Q^(1/b) := by
+    rw [tsum_eq_iSup_sum]
+    apply iSup_le
+    intro t
+    calc
+      _ = ∑ x ∈ t,u x*v x := Finset.sum_congr rfl (fun x _ => hpoint x)
+      _ ≤ (∑ x ∈ t,u x^a)^(1/a)*(∑ x ∈ t,v x^b)^(1/b) :=
+        ENNReal.inner_le_Lp_mul_Lq t u v hab
+      _ ≤ _ := by
+        simp only [hu,hv]
+        exact mul_le_mul' (ENNReal.rpow_le_rpow (sum_le_tsum t) (by positivity))
+          (ENNReal.rpow_le_rpow (sum_le_tsum t) (by positivity : 0 ≤ 1/b))
+  have hh := ENNReal.rpow_le_rpow hsum ha0.le
+  rw [ENNReal.mul_rpow_of_ne_top
+    (ENNReal.rpow_ne_top_of_nonneg (by positivity) hm)
+    (ENNReal.rpow_ne_top_of_nonneg (by positivity) hq),
+    ← ENNReal.rpow_mul,← ENNReal.rpow_mul,
+    one_div_mul_cancel (ne_of_gt ha0),ENNReal.rpow_one,
+    show (1/b)*a = a-1 by dsimp [b]; field_simp] at hh
+  calc
+    _ ≤ (M*Q^(a-1))*Q^(1-a) := mul_le_mul' hh le_rfl
+    _ = M := by
+      rw [mul_assoc,← ENNReal.rpow_add _ _ hz hq,show a-1+(1-a)=0 by ring,
+        ENNReal.rpow_zero,mul_one]
+
+
+/-- Pushforward is defined on mathematical laws, including mixture witnesses
+    that need not have executable samplers. -/
+noncomputable def Law.push (p : Law A) (f : A → B) : Law B :=
+  fun b => by
+    classical
+    exact ∑' x, if f x = b then p x else 0
+
+theorem Law.push_expectation (p : Law A) (f : A → B) (w : B → ℝ≥0∞) :
+    (∑' b, p.push f b*w b) = ∑' x,p x*w (f x) := by
+  classical
+  unfold Law.push
+  simp only [← ENNReal.tsum_mul_right]
+  rw [tsum_comm]
+  apply tsum_congr
+  intro x
+  rw [tsum_eq_single (f x)]
+  · simp
+  · intro b hb
+    simp [Ne.symm hb]
+
+theorem Law.push_probability (p : Law A) (hp : p.IsProbability) (f : A → B) :
+    (p.push f).IsProbability := by
+  simpa only [Law.IsProbability,mul_one] using
+    (p.push_expectation f (fun _ => 1)).trans (by simpa only [mul_one] using (show (∑' x,p x) = 1 from hp))
+
+theorem Law.push_mixture (d : Rat) (p q : Law A) (f : A → B) :
+    (Law.mixture d p q).push f = Law.mixture d (p.push f) (q.push f) := by
+  classical
+  funext b
+  unfold Law.push Law.mixture
+  rw [← ENNReal.tsum_mul_left,← ENNReal.tsum_mul_left,← tsum_add]
+  apply tsum_congr
+  intro x
+  by_cases h : f x = b <;> simp [h]
+
+theorem Law.push_mass_le_one (p : Law A) (hp : p.IsProbability) (f : A → B) (b : B) :
+    p.push f b ≤ 1 :=
+  (le_tsum (p.push f) b).trans (p.push_probability hp f).le
+
+theorem renyiMoment_push (p q : Law A) (_hp : p.IsProbability) (hq : q.IsProbability)
+    (f : A → B) (a : ℝ) (ha : 1 < a) :
+    (∑' b, p.push f b^a*q.push f b^(1-a)) ≤ ∑' x,p x^a*q x^(1-a) := by
+  classical
+  have hfiber (b : B) :
+      p.push f b^a*q.push f b^(1-a) ≤
+        ∑' x, if f x = b then p x^a*q x^(1-a) else 0 := by
+    let u : Law A := fun x => if f x = b then p x else 0
+    let v : Law A := fun x => if f x = b then q x else 0
+    have hv : (∑' x,v x) ≠ ∞ :=
+      ne_top_of_le_ne_top (by simp : (1 : ℝ≥0∞) ≠ ∞)
+        ((tsum_le_tsum (fun x => by dsimp [v]; split <;> simp)).trans hq.le)
+    have he (x : A) : u x^a*v x^(1-a) =
+        if f x = b then p x^a*q x^(1-a) else 0 := by
+      by_cases h : f x = b <;> simp [u,v,h,show 0 < a by linarith]
+    change (∑' x,u x)^a*(∑' x,v x)^(1-a) ≤ _
+    simpa only [he] using renyiMoment_coarsen u v a ha hv
+  calc
+    _ ≤ ∑' b, ∑' x, if f x = b then p x^a*q x^(1-a) else 0 := tsum_le_tsum hfiber
+    _ = _ := by
+      rw [tsum_comm]
+      apply tsum_congr
+      intro x
+      rw [tsum_eq_single (f x)]
+      · simp
+      · intro b hb
+        simp [Ne.symm hb]
+
+theorem WithMixture.push (d : Rat) (p q : Law A) (f : A → B)
+    (H : Law A → Law A → Prop) (K : Law B → Law B → Prop)
+    (h : WithMixture d p q H) (hp : p.IsProbability) (hq : q.IsProbability)
+    (hpush : ∀ u v, u.IsProbability → v.IsProbability → H u v → K (u.push f) (v.push f)) :
+    WithMixture d (p.push f) (q.push f) K := by
+  refine ⟨h.1,h.2.1,?_⟩
+  by_cases hz : d = 0
+  · simp only [hz,ite_true] at h ⊢
+    exact hpush p q hp hq h.2.2
+  by_cases ho : d = 1
+  · simp [hz,ho]
+  · obtain ⟨pg,qg,pb,qb,hpg,hqg,hpb,hqb,hp',hq',hg⟩ :
+      ∃ (pg qg pb qb : Law A),
+        pg.IsProbability ∧ qg.IsProbability ∧ pb.IsProbability ∧ qb.IsProbability ∧
+        p = Law.mixture d pg pb ∧ q = Law.mixture d qg qb ∧ H pg qg := by
+          simpa [hz,ho] using h.2.2
+    simp only [hz,ho,ite_false]
+    exact ⟨pg.push f,qg.push f,pb.push f,qb.push f,
+      pg.push_probability hpg f,qg.push_probability hqg f,
+      pb.push_probability hpb f,qb.push_probability hqb f,
+      by rw [hp',Law.push_mixture],by rw [hq',Law.push_mixture],
+      hpush pg qg hpg hqg hg⟩
 
 /-- Mixture weights distribute through event mass. -/
 theorem Law.mixture_mass (delta : Rat) (good bad : Law A) (event : A → Bool) :
@@ -472,6 +648,49 @@ def GDP.Holds (mu : Rat) (p q : Law A) : Prop :=
   0 ≤ mu ∧ ∀ test : A → ℝ≥0∞, (∀ x, test x ≤ 1) → ∀ t : ℝ,
     (∑' x, p x * test x) ≤ normalCDF t →
     normalCDF (-t-(mu : ℝ)) ≤ ∑' x, q x * (1-test x)
+
+
+theorem RenyiRepresentation.push (b : RenyiRepresentation) (p q : Law A)
+    (hp : p.IsProbability) (hq : q.IsProbability) (f : A → B) (h : b.Holds p q) :
+    b.Holds (p.push f) (q.push f) := by
+  apply WithMixture.push b.delta p q f _ _ h hp hq
+  intro u v hu hv hc
+  refine ⟨fun z => ⟨ne_top_of_le_ne_top (by simp) (u.push_mass_le_one hu f z),
+    ne_top_of_le_ne_top (by simp) (v.push_mass_le_one hv f z)⟩,?_⟩
+  intro xs ys hy i a ha ha1
+  have hh := hc.2 xs ys hy i a ha ha1
+  refine ⟨hh.1,hh.2.1,?_⟩
+  intro g hg
+  exact (renyiMoment_push u v hu hv f (a : ℝ) (by exact_mod_cast ha1)).trans (hh.2.2 g hg)
+
+theorem ZCDPRepresentation.push (b : ZCDPRepresentation) (p q : Law A)
+    (hp : p.IsProbability) (hq : q.IsProbability) (f : A → B) (h : b.Holds p q) :
+    b.Holds (p.push f) (q.push f) := by
+  refine ⟨h.1,?_⟩
+  apply WithMixture.push b.delta p q f _ _ h.2 hp hq
+  intro u v hu hv hc
+  refine ⟨hc.1,fun z => ⟨ne_top_of_le_ne_top (by simp) (u.push_mass_le_one hu f z),
+    ne_top_of_le_ne_top (by simp) (v.push_mass_le_one hv f z)⟩,?_⟩
+  intro a ha
+  exact (renyiMoment_push u v hu hv f a ha).trans (hc.2.2 a ha)
+
+theorem GDP.push (mu : Rat) (p q : Law A) (f : A → B) (h : GDP.Holds mu p q) :
+    GDP.Holds mu (p.push f) (q.push f) := by
+  refine ⟨h.1,?_⟩
+  intro test ht t hp
+  rw [Law.push_expectation] at hp ⊢
+  exact h.2 (test ∘ f) (fun x => ht (f x)) t hp
+
+theorem Compact.Sampler.map_law_push (p : Compact.Sampler A) (f : A → B) :
+    (Compact.Sampler.map f p).law = Law.push p.law f := by
+  classical
+  funext b
+  rw [Compact.Sampler.map,Compact.Sampler.law_bind]
+  unfold Law.push
+  apply tsum_congr
+  intro x
+  rw [Compact.Sampler.law_pure]
+  by_cases h : f x = b <;> simp [h,Ne.symm]
 
 /-- Each present representation is a simultaneous certified upper bound.
     A missing field provides no information. -/

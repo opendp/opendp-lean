@@ -423,6 +423,14 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
       Numerics.toFloat ys[1]! == Float.inf do
     throw (IO.userError "certified profile inverse")
 
+-- Postprocessing a Gaussian release retains its native zCDP certificate.
+#eval show IO Unit from do
+  let some m := makeDiscreteGaussianFloat {} .unit 3
+    | throw (IO.userError "Gaussian postprocessing source")
+  let b := m.postprocess (fun _ => ())
+  unless (b.map (3 : Nat)).forward.zCDPBound == some (1/2) do
+    throw (IO.userError "postprocessing discarded zCDP")
+
 -- Audit the entire imported OpenDP mechanism implementation, including
 -- the transitive FloatLib proof dependencies of its certificates.
 run_cmd do
