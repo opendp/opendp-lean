@@ -81,15 +81,19 @@ macro_rules! scalar {
     };
 }
 scalar!(u64, odp_value_nat, odp_value_as_nat, |x: u64| x, |x: u64| x);
-/// The supported signed machine carriers share the same native Int encoding.
-pub trait SignedCarrier: Carrier + Copy + Default + PartialOrd + std::fmt::Debug + 'static {
+/// Integers use exact native Nat or Int interchange; width zero denotes Nat.
+pub trait IntegerCarrier: Carrier + Copy + Default + PartialOrd + std::fmt::Debug + 'static {
     #[doc(hidden)] const WIDTH: u8;
     #[doc(hidden)] fn word(self) -> u64;
+}
+impl IntegerCarrier for u64 {
+    const WIDTH: u8 = 0;
+    fn word(self) -> u64 { self }
 }
 macro_rules! signed_scalar {
     ($ty:ty, $width:expr) => {
         impl sealed::Sealed for $ty {}
-        impl SignedCarrier for $ty {
+        impl IntegerCarrier for $ty {
             const WIDTH: u8 = $width;
             fn word(self) -> u64 { self as i64 as u64 }
         }
@@ -171,7 +175,15 @@ pub trait Domain: sealed::Sealed + Clone + PartialEq + std::fmt::Debug + Sized {
     #[doc(hidden)] fn read(s: &NativeSpace) -> Result<Self>;
 }
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct AtomDomain<T> { pub lower: Option<T>, pub upper: Option<T> }
+pub struct IntDomain<T> { pub lower: Option<T>, pub upper: Option<T> }
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FloatDomain {
+    pub lower: Option<f64>,
+    pub upper: Option<f64>,
+    pub nan: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BoolDomain;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VectorDomain<D: Domain> { pub element_domain: D, pub size: Option<usize> }
 impl<D: Domain> VectorDomain<D> {
@@ -179,57 +191,122 @@ impl<D: Domain> VectorDomain<D> {
     pub fn with_size(mut self, size: usize) -> Self { self.size = Some(size); self }
     pub fn without_size(mut self) -> Self { self.size = None; self }
 }
-impl<T: PartialOrd> AtomDomain<T> {
-    pub fn new_non_nan() -> Self { Self { lower: None, upper: None } }
+impl<T: IntegerCarrier> IntDomain<T> {
     pub fn new_closed((lower, upper): (T, T)) -> Fallible<Self> {
         if !(lower <= upper) { return Err(Error); }
         Ok(Self { lower: Some(lower), upper: Some(upper) })
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct FloatArrayDomain;
+impl FloatDomain {
+    pub fn new(bounds: Option<(f64, f64)>, nan: bool) -> Fallible<Self> {
+        match bounds {
+            Some((lo, hi)) if lo <= hi => Ok(Self { lower: Some(lo), upper: Some(hi), nan }),
+            None => Ok(Self { lower: None, upper: None, nan }),
+            _ => Err(Error),
+        }
+    }
+}
+pub type FloatArrayDomain = VectorDomain<FloatDomain>;
 
 fn optional<T: Carrier>(f: impl FnOnce() -> *mut odp_value) -> Result<Option<T>> {
     let p = native(f)?;
     if p.is_null() { Ok(None) } else { Ok(Some(T::unpack(&Value::new(p)?)?)) }
 }
-impl<T: Carrier> sealed::Sealed for AtomDomain<T> {}
-impl<T: Carrier + PartialOrd + Clone + std::fmt::Debug> Domain for AtomDomain<T> {
+fn optional_float(f: impl FnOnce() -> *mut odp_value) -> Result<Option<f64>> {
+    let p = native(f)?;
+    if p.is_null() { return Ok(None); }
+    let v = Value::new(p)?;
+    Ok(Some(f64::from_bits(status(|out| unsafe { odp_value_as_float_bits(v.ptr(), out) })?)))
+}
+fn space_member<T: Carrier>(s: NativeSpace, x: &T) -> Result<bool> {
+    let v = x.pack()?;
+    Ok(status(|out| unsafe { odp_space_member(s.ptr(), v.ptr(), out) })? != 0)
+}
+fn bound_flags<T>(lower: &Option<T>, upper: &Option<T>) -> u8 {
+    u8::from(lower.is_some()) + 2 * u8::from(upper.is_some())
+}
+fn scalar_int_space<T: IntegerCarrier>(d: &IntDomain<T>, directional: bool) -> Result<NativeSpace> {
+    let flags = bound_flags(&d.lower, &d.upper);
+    let (lo, hi) = (d.lower.unwrap_or_default().word(), d.upper.unwrap_or_default().word());
+    if T::WIDTH == 0 {
+        NativeSpace::new(native(|| unsafe { odp_space_nat(directional as u8, flags, lo, hi) })?)
+    } else if !directional {
+        NativeSpace::new(native(|| unsafe { odp_space_int(T::WIDTH, flags, lo, hi) })?)
+    } else { Err(Error) }
+}
+fn vector_int_space<T: IntegerCarrier>(d: &VectorDomain<IntDomain<T>>, metric: u8) -> Result<NativeSpace> {
+    let a = &d.element_domain;
+    let flags = bound_flags(&a.lower, &a.upper) + 4 * u8::from(d.size.is_some());
+    let (lo, hi) = (a.lower.unwrap_or_default().word(), a.upper.unwrap_or_default().word());
+    let size = d.size.unwrap_or(0) as u64;
+    if T::WIDTH == 0 {
+        if metric != 2 { return Err(Error); }
+        NativeSpace::new(native(|| unsafe { odp_space_nat_vector(flags, lo, hi, size) })?)
+    } else {
+        NativeSpace::new(native(|| unsafe { odp_space_int_vector(metric, T::WIDTH, flags, lo, hi, size) })?)
+    }
+}
+fn float_array_space(d: &FloatDomain, size: Option<usize>) -> Result<NativeSpace> {
+    let flags = bound_flags(&d.lower, &d.upper) + 4 * u8::from(size.is_some());
+    NativeSpace::new(native(|| unsafe { odp_space_f64_array(
+        flags, d.nan as u8, d.lower.unwrap_or(0.).to_bits(), d.upper.unwrap_or(0.).to_bits(),
+        size.unwrap_or(0) as u64) })?)
+}
+fn bool_space() -> Result<NativeSpace> {
+    NativeSpace::new(native(|| unsafe { odp_space_bool() })?)
+}
+impl<T: IntegerCarrier> sealed::Sealed for IntDomain<T> {}
+impl<T: IntegerCarrier> Domain for IntDomain<T> {
     type Carrier = T;
     fn member(&self, value: &T) -> Fallible<bool> {
-        Ok(self.lower.as_ref().map_or(true, |lo| lo <= value) && self.upper.as_ref().map_or(true, |hi| value <= hi))
+        space_member(scalar_int_space(self, false)?, value)
     }
     fn read(s: &NativeSpace) -> Result<Self> {
         Ok(Self { lower: optional(|| unsafe { odp_space_lower(s.ptr()) })?,
                   upper: optional(|| unsafe { odp_space_upper(s.ptr()) })? })
     }
 }
-impl<D: Domain> sealed::Sealed for VectorDomain<D> {}
-impl<D: Domain> Domain for VectorDomain<D> where Vec<D::Carrier>: Carrier {
-    type Carrier = Vec<D::Carrier>;
-    fn member(&self, value: &Self::Carrier) -> Fallible<bool> {
-        if self.size.is_some_and(|n| n != value.len()) { return Ok(false); }
-        for x in value {
-            if !self.element_domain.member(x)? { return Ok(false); }
-        }
-        Ok(true)
+impl sealed::Sealed for FloatDomain {}
+impl Domain for FloatDomain {
+    type Carrier = f64;
+    fn member(&self, value: &f64) -> Fallible<bool> {
+        space_member(float_array_space(self, Some(1))?, &vec![*value])
     }
     fn read(s: &NativeSpace) -> Result<Self> {
-        let size: Option<u64> = optional(|| unsafe { odp_space_size(s.ptr()) })?;
-        Ok(Self { element_domain: D::read(s)?,
-                  size: size.map(usize::try_from).transpose().map_err(|_| Error)? })
+        Ok(Self { lower: optional_float(|| unsafe { odp_space_lower(s.ptr()) })?,
+                  upper: optional_float(|| unsafe { odp_space_upper(s.ptr()) })?,
+                  nan: status(|out| unsafe { odp_space_nan(s.ptr(), out) })? != 0 })
     }
 }
-impl sealed::Sealed for FloatArrayDomain {}
-impl Domain for FloatArrayDomain {
-    type Carrier = Vec<f64>;
-    fn member(&self, _: &Vec<f64>) -> Fallible<bool> { Ok(true) }
+impl sealed::Sealed for BoolDomain {}
+impl Domain for BoolDomain {
+    type Carrier = bool;
+    fn member(&self, value: &bool) -> Fallible<bool> { space_member(bool_space()?, value) }
     fn read(_: &NativeSpace) -> Result<Self> { Ok(Self) }
+}
+impl<D: Domain> sealed::Sealed for VectorDomain<D> {}
+fn read_vector<D: Domain>(s: &NativeSpace) -> Result<VectorDomain<D>> {
+    let size: Option<u64> = optional(|| unsafe { odp_space_size(s.ptr()) })?;
+    Ok(VectorDomain { element_domain: D::read(s)?,
+        size: size.map(usize::try_from).transpose().map_err(|_| Error)? })
+}
+impl<T: IntegerCarrier> Domain for VectorDomain<IntDomain<T>> where Vec<T>: Carrier {
+    type Carrier = Vec<T>;
+    fn member(&self, value: &Vec<T>) -> Fallible<bool> {
+        space_member(vector_int_space(self, 2)?, value)
+    }
+    fn read(s: &NativeSpace) -> Result<Self> { read_vector(s) }
+}
+impl Domain for VectorDomain<FloatDomain> {
+    type Carrier = Vec<f64>;
+    fn member(&self, value: &Vec<f64>) -> Fallible<bool> {
+        space_member(float_array_space(&self.element_domain, self.size)?, value)
+    }
+    fn read(s: &NativeSpace) -> Result<Self> { read_vector(s) }
 }
 
 pub trait Metric: sealed::Sealed + Default + Clone + PartialEq + std::fmt::Debug {
     type Distance: Carrier;
-    #[doc(hidden)] fn allows(actual: &Self::Distance, bound: &Self::Distance) -> bool;
 }
 macro_rules! metric {
     ($name:ident, $distance:ty) => {
@@ -238,7 +315,6 @@ macro_rules! metric {
         impl sealed::Sealed for $name {}
         impl Metric for $name {
             type Distance = $distance;
-            fn allows(actual: &Self::Distance, bound: &Self::Distance) -> bool { actual <= bound }
         }
     }
 }
@@ -249,7 +325,6 @@ macro_rules! numeric_metric {
         impl<Q> sealed::Sealed for $name<Q> {}
         impl Metric for $name<u64> {
             type Distance = u64;
-            fn allows(actual: &u64, bound: &u64) -> bool { actual <= bound }
         }
     };
 }
@@ -259,9 +334,6 @@ pub struct DirectionalDistance;
 impl sealed::Sealed for DirectionalDistance {}
 impl Metric for DirectionalDistance {
     type Distance = (u64, u64);
-    fn allows(actual: &Self::Distance, bound: &Self::Distance) -> bool {
-        actual.0 <= bound.0 && actual.1 <= bound.1
-    }
 }
 metric!(LengthDistance, u64);
 metric!(SymmetricDistance, u64);
@@ -271,9 +343,6 @@ pub struct L2Distance<Q = f64>(PhantomData<fn() -> Q>);
 impl<Q> sealed::Sealed for L2Distance<Q> {}
 impl Metric for L2Distance<f64> {
     type Distance = f64;
-    fn allows(actual: &f64, bound: &f64) -> bool {
-        bound.is_finite() && *bound >= 0. && actual <= bound
-    }
 }
 metric!(DiscreteDistance, bool);
 
@@ -291,50 +360,22 @@ impl<D: Domain, M: Metric> Space<D, M> {
 pub trait SupportedSpace<M: Metric>: Domain {
     #[doc(hidden)] fn into_native_space(self, metric: M) -> Result<NativeSpace>;
 }
-fn flags<T>(d: &AtomDomain<T>) -> u8 {
-    u8::from(d.lower.is_some()) + 2 * u8::from(d.upper.is_some())
-}
-macro_rules! nat_space {
-    ($metric:ty, $directional:expr) => {
-        impl SupportedSpace<$metric> for AtomDomain<u64> {
-            fn into_native_space(self, _: $metric) -> Result<NativeSpace> {
-                NativeSpace::new(native(|| unsafe {
-                    odp_space_nat($directional, flags(&self), self.lower.unwrap_or(0), self.upper.unwrap_or(0))
-                })?)
-            }
-        }
-    };
-}
-nat_space!(AbsoluteDistance, 0);
-nat_space!(DirectionalDistance, 1);
-impl<T: SignedCarrier> SupportedSpace<AbsoluteDistance> for AtomDomain<T> {
+impl<T: IntegerCarrier> SupportedSpace<AbsoluteDistance> for IntDomain<T> {
     fn into_native_space(self, _: AbsoluteDistance) -> Result<NativeSpace> {
-        NativeSpace::new(native(|| unsafe {
-            odp_space_int(T::WIDTH, flags(&self), self.lower.unwrap_or_default().word(),
-                self.upper.unwrap_or_default().word())
-        })?)
+        scalar_int_space(&self, false)
     }
 }
-impl SupportedSpace<SymmetricDistance> for VectorDomain<AtomDomain<u64>> {
-    fn into_native_space(self, _: SymmetricDistance) -> Result<NativeSpace> {
-        let d = self.element_domain;
-        NativeSpace::new(native(|| unsafe {
-            odp_space_nat_vector(flags(&d) + 4 * u8::from(self.size.is_some()),
-                d.lower.unwrap_or(0), d.upper.unwrap_or(0), self.size.unwrap_or(0) as u64)
-        })?)
+impl SupportedSpace<DirectionalDistance> for IntDomain<u64> {
+    fn into_native_space(self, _: DirectionalDistance) -> Result<NativeSpace> {
+        scalar_int_space(&self, true)
     }
 }
 macro_rules! int_vector_space {
-    ($metric:ty, $squared:expr) => {
-        impl<T: SignedCarrier> SupportedSpace<$metric> for VectorDomain<AtomDomain<T>>
+    ($metric:ty, $selector:expr) => {
+        impl<T: IntegerCarrier> SupportedSpace<$metric> for VectorDomain<IntDomain<T>>
         where Vec<T>: Carrier {
             fn into_native_space(self, _: $metric) -> Result<NativeSpace> {
-                let d = self.element_domain;
-                NativeSpace::new(native(|| unsafe {
-                    odp_space_int_vector($squared, T::WIDTH, flags(&d) + 4 * u8::from(self.size.is_some()),
-                        d.lower.unwrap_or_default().word(), d.upper.unwrap_or_default().word(),
-                        self.size.unwrap_or(0) as u64)
-                })?)
+                vector_int_space(&self, $selector)
             }
         }
     };
@@ -342,15 +383,12 @@ macro_rules! int_vector_space {
 int_vector_space!(L1Distance, 0);
 int_vector_space!(L2Distance, 1);
 int_vector_space!(SymmetricDistance, 2);
-impl SupportedSpace<DiscreteDistance> for AtomDomain<bool> {
-    fn into_native_space(self, _: DiscreteDistance) -> Result<NativeSpace> {
-        if self.lower.is_some() || self.upper.is_some() { return Err(Error); }
-        NativeSpace::new(native(|| unsafe { odp_space_bool() })?)
-    }
+impl SupportedSpace<DiscreteDistance> for BoolDomain {
+    fn into_native_space(self, _: DiscreteDistance) -> Result<NativeSpace> { bool_space() }
 }
 impl SupportedSpace<LengthDistance> for FloatArrayDomain {
     fn into_native_space(self, _: LengthDistance) -> Result<NativeSpace> {
-        NativeSpace::new(native(|| unsafe { odp_space_f64_array() })?)
+        float_array_space(&self.element_domain, self.size)
     }
 }
 
@@ -368,7 +406,11 @@ impl<DI: Domain, MI: Metric, DO: Domain, MO: Metric> Transformation<DI, MI, DO, 
         Ok((s.domain()?, s.metric()))
     }
     pub fn check(&self, d_in: &MI::Distance, d_out: &MO::Distance) -> Fallible<bool> {
-        Ok(MO::allows(&self.map(d_in)?, d_out))
+        let d_in = d_in.pack()?;
+        let d_out = d_out.pack()?;
+        Ok(status(|out| unsafe {
+            odp_dyn_check(self.0.ptr(), d_in.ptr(), d_out.ptr(), out)
+        })? != 0)
     }
     pub fn invoke(&self, arg: &DI::Carrier) -> Result<DO::Carrier> {
         let arg = arg.pack()?;
@@ -404,6 +446,9 @@ impl<D: Domain, M: Metric, T: Carrier> Measurement<D, M, T> {
         let d = d.pack()?;
         Ok(PrivacyGuarantee(value(|| unsafe { odp_measure_map(self.0.ptr(), d.ptr()) })?))
     }
+    pub fn check(&self, d_in: &M::Distance, epsilon: f64, delta: (u64, u64)) -> Fallible<bool> {
+        self.map(d_in)?.allows(epsilon, delta)
+    }
     pub fn pair<U: Carrier>(&self, other: &Measurement<D, M, U>)
         -> Result<Measurement<D, M, (T, U)>> {
         Measurement::from_raw(native(|| unsafe { odp_measure_pair(self.0.ptr(), other.0.ptr()) })?)
@@ -435,7 +480,7 @@ pub fn make_gaussian<D: Domain + SupportedSpace<M>, M: Metric>(input_domain: D, 
     Measurement::from_raw(native(|| unsafe { odp_make_gaussian(space.0.ptr(), scale.to_bits()) })?)
 }
 pub fn make_randomized_response_bool(prob: f64)
-    -> Fallible<Measurement<AtomDomain<bool>, DiscreteDistance, bool>> {
+    -> Fallible<Measurement<BoolDomain, DiscreteDistance, bool>> {
     Measurement::from_raw(native(|| unsafe { odp_make_rr(prob.to_bits()) })?)
 }
 
@@ -489,7 +534,7 @@ pub mod core {
     pub use crate::{Domain, Metric, Transformation, Measurement, PartialTransformation, PartialMeasurement};
 }
 pub mod domains {
-    pub use crate::{AtomDomain, VectorDomain, FloatArrayDomain};
+    pub use crate::{IntDomain, FloatDomain, BoolDomain, VectorDomain, FloatArrayDomain};
 }
 pub mod metrics {
     pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, SymmetricDistance, L1Distance, L2Distance, DiscreteDistance};

@@ -27,6 +27,7 @@ inductive Code where
   | accountant
   | pair (left right : Code)
   | radius
+  | float
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -40,6 +41,7 @@ abbrev Code.denote : Code → Type
   | .accountant => Σ orders : Array Numerics.Binary64, MultiDPAccountant orders
   | .pair a b => a.denote × b.denote
   | .radius => Rat
+  | .float => Float
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -53,6 +55,7 @@ def Code.tag : Code → UInt64
   | .accountant => 7
   | .pair _ _ => 8
   | .radius => 9
+  | .float => 10
 
 structure Value where
   code : Code
@@ -120,6 +123,12 @@ def signedInfo (d : IntDomain Int) : DomainInfo :=
 def signedVectorInfo (d : VectorDomain (IntDomain Int)) : DomainInfo :=
   { signedInfo d.elementDomain with size := d.size }
 
+def floatArrayInfo (d : FloatArrayDomain) : DomainInfo :=
+  { lower := d.elementDomain.bounds.lower.map (fun x => ⟨.float,x⟩)
+    upper := d.elementDomain.bounds.upper.map (fun x => ⟨.float,x⟩)
+    size := d.size
+    nan := d.elementDomain.nan }
+
 def supportedSignedWidth (width : UInt8) : Bool :=
   width == 8 || width == 16 || width == 32 || width == 64
 
@@ -150,8 +159,7 @@ abbrev registerSpace (D M : Type) [di : Domain D] [mi : Metric M]
     (metricTag : UInt64) (info : D → DomainInfo) : SpaceSpec :=
   ⟨D,M,di,mi,si,de,me,code,distance,hc,hd,memberDecidable,metricTag,info⟩
 
-/-- One registration per supported pair. The packed float array currently
-    uses only its default descriptor at the foreign boundary. -/
+/-- One registration per supported descriptor type pair. -/
 abbrev Kind.spec : Kind → SpaceSpec
   | .natDirectional => registerSpace (IntDomain Nat) DirectionalDistance .nat (.pair .nat .nat)
       rfl rfl IntDomain.memberDecidable 1 (integerInfo .nat)
@@ -160,7 +168,7 @@ abbrev Kind.spec : Kind → SpaceSpec
   | .intAbsolute => registerSpace (IntDomain Int) AbsoluteDistance .int .nat
       rfl rfl IntDomain.memberDecidable 0 signedInfo
   | .f64ArrayLength => registerSpace FloatArrayDomain LengthDistance .f64Array .nat
-      rfl rfl FloatArrayDomain.memberDecidable 2 (fun d => {size := d.size, nan := d.elementDomain.nan})
+      rfl rfl FloatArrayDomain.memberDecidable 2 floatArrayInfo
   | .natListSymmetric => registerSpace (VectorDomain (IntDomain Nat)) SymmetricDistance .natList .nat
       rfl rfl intListMemberDecidable 7 (integerVectorInfo .nat)
   | .intListSymmetric => registerSpace (VectorDomain (IntDomain Int)) SymmetricDistance .intList .nat
@@ -278,6 +286,15 @@ def Packed.map (p : Packed) (d : Value) : Option Value := do
   let raw ← d.as p.input.distance
   return ⟨p.output.distance, cast p.output.distance_eq (p.value.map (cast p.input.distance_eq.symm raw))⟩
 
+def Value.distanceLE (a b : Value) : Option Bool :=
+  match a with
+  | ⟨.nat,x⟩ => (b.as .nat).map (fun y => decide (x ≤ y))
+  | ⟨.bool,x⟩ => (b.as .bool).map (fun y => !x || y)
+  | ⟨.radius,x⟩ => (b.as .radius).map (fun y => decide (0 ≤ x ∧ x ≤ y))
+  | ⟨.pair .nat .nat,x⟩ =>
+    (b.as (.pair .nat .nat)).map (fun y => decide (x.1 ≤ y.1 ∧ x.2 ≤ y.2))
+  | _ => none
+
 /-- A homogeneous vector release uses the verified bulk traversal.
     The final deterministic map accounts for release saturation. This
     optimization stays at the native boundary: scalar samplers and
@@ -336,13 +353,11 @@ def PackedMeasurement.prepare (p : PackedMeasurement) (v : Value) :
     sampler whose law is used by the measurement's privacy proof. -/
 def packVector (k : Kind) (m : k.Meas (List Int))
     (draw : Int → Sampler Int) (xs : Domain.Carrier k.D → List Int)
-    (he : ∀ x, m.eval x = Sampler.traverse draw (xs x))
-    (finish : List Int → List Int) : PackedMeasurement :=
-  { input := k, output := .intList, value := m.postprocess finish
-    bulk := some ⟨fun x => ⟨draw,xs x,finish⟩, fun x => by
-      change Sampler.map finish (Sampler.traverse draw (xs x)) =
-        Sampler.map finish (m.eval x)
-      rw [he x]⟩ }
+    (finish : List Int → List Int)
+    (he : ∀ x, m.eval x = Sampler.map finish (Sampler.traverse draw (xs x))) :
+    PackedMeasurement :=
+  { input := k, output := .intList, value := m
+    bulk := some ⟨fun x => ⟨draw,xs x,finish⟩, fun x => (he x).symm⟩ }
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Option Value := do
   let raw ← d.as p.input.distance
@@ -385,6 +400,12 @@ def ffiInvoke (p : Packed) (v : Value) : Option Value := p.invoke v
 @[export odp_lean_dyn_map]
 def ffiMap (p : Packed) (d : Value) : Option Value := p.map d
 
+@[export odp_lean_dyn_check]
+def ffiCheck (p : Packed) (dIn dOut : Value) : Option UInt64 := do
+  let actual ← p.map dIn
+  let ok ← actual.distanceLE dOut
+  return if ok then 1 else 0
+
 /-- Public binary64 parameters enter through their exact bit patterns. -/
 @[export odp_lean_make_rr]
 def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
@@ -394,21 +415,21 @@ def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
 open FloatLib.Floats.Formats.BinaryInterchange
 
 def packVectorLaplace (d : VectorDomain (IntDomain Int)) (m : L1Distance)
-    (scale : Float) (finish : List Int → List Int) : Option PackedMeasurement := do
+    (scale : Float) : Option PackedMeasurement := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if hn : 0 < s.num.toNat then
     let p := makeVectorLaplace d m s.num.toNat s.den hn s.den_pos
     some (packVector .intListL1 p (laplaceAt s.num.toNat s.den hn s.den_pos)
-      id (fun _ => rfl) finish)
+      id (vectorReleaseFinish d) (fun _ => rfl))
   else none
 
 def packVectorGaussian (d : VectorDomain (IntDomain Int)) (m : L2Distance)
-    (scale : Float) (finish : List Int → List Int) : Option PackedMeasurement := do
+    (scale : Float) : Option PackedMeasurement := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if hn : 0 < s.num.toNat then
     let p := makeVectorGaussian d m s.num.toNat s.den hn s.den_pos
     some (packVector .intListL2 p (gaussianAt s.num.toNat s.den hn s.den_pos)
-      id (fun _ => rfl) finish)
+      id (vectorReleaseFinish d) (fun _ => rfl))
   else none
 
 @[export odp_lean_make_laplace]
@@ -416,9 +437,9 @@ def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement 
   match s with
   | ⟨.intAbsolute,d,m,_⟩ => do
     let p ← makeDiscreteLaplaceFloat d m (Float.ofBits bits)
-    return ⟨.intAbsolute,.int,p.postprocess (d.carrierBounds.saturate),none⟩
+    return ⟨.intAbsolute,.int,p,none⟩
   | ⟨.intListL1,d,m,_⟩ =>
-    packVectorLaplace d m (Float.ofBits bits) (List.map d.elementDomain.carrierBounds.saturate)
+    packVectorLaplace d m (Float.ofBits bits)
   | _ => none
 
 @[export odp_lean_make_gaussian]
@@ -426,9 +447,9 @@ def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement
   match s with
   | ⟨.intAbsolute,d,m,_⟩ => do
     let p ← makeDiscreteGaussianFloat d m (Float.ofBits bits)
-    return ⟨.intAbsolute,.int,p.postprocess (d.carrierBounds.saturate),none⟩
+    return ⟨.intAbsolute,.int,p,none⟩
   | ⟨.intListL2,d,m,_⟩ =>
-    packVectorGaussian d m (Float.ofBits bits) (List.map d.elementDomain.carrierBounds.saturate)
+    packVectorGaussian d m (Float.ofBits bits)
   | _ => none
 
 @[export odp_lean_then_measurement]
@@ -581,7 +602,18 @@ def ffiSpaceIntVector (metric width flags : UInt8) (lo hi size : UInt64) : Optio
 def ffiSpaceBool : Unit → PackedSpace := fun _ => ⟨.boolDiscrete,.all,.unit,True.intro⟩
 
 @[export odp_lean_space_f64_array]
-def ffiSpaceFloatArray : Unit → PackedSpace := fun _ => ⟨.f64ArrayLength,{},.unit,True.intro⟩
+def ffiSpaceFloatArray (flags nan : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
+  if flags.toNat ≥ 8 || nan > 1 then none else
+  let l := Float.ofBits lo
+  let u := Float.ofBits hi
+  if (flags.toNat % 2 = 1 && l.isNaN) || (flags.toNat / 2 % 2 = 1 && u.isNaN) then none else
+  let b ← publicBounds flags.toNat l u
+  let d : FloatArrayDomain := ⟨⟨b, nan == 1⟩, if flags.toNat ≥ 4 then some size.toNat else none⟩
+  some ⟨.f64ArrayLength,d,.unit,True.intro⟩
+
+@[export odp_lean_value_as_float_bits]
+def ffiAsFloatBits (v : Value) : Option UInt64 := do
+  return (← v.as .float).toBits
 
 @[export odp_lean_value_int64_bits]
 def ffiInt64Bits (bits : UInt64) : Value := ⟨.int, intOfBits bits⟩

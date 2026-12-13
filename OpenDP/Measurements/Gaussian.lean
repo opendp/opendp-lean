@@ -236,16 +236,20 @@ theorem gaussianAt_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den)
 
 def makeDiscreteGaussian (domain : IntDomain Int) (metric : AbsoluteDistance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (IntDomain Int) AbsoluteDistance Int where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := True.intro
-  eval := gaussianAt num den hn hd
-  map d := PrivacyGuarantee.zCDP (gaussianRho num den d)
-  normalized x _ := Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
-  private' x y d _ _ h := by
-    exact PrivacyGuarantee.zCDP_sound _ _ _ (gaussianAt_zCDP num den hn hd x y d h.1 h.2)
-      (gaussianAt_zCDP num den hn hd y x d h.2 h.1)
+    Measurement (IntDomain Int) AbsoluteDistance Int :=
+  let m : Measurement (IntDomain Int) AbsoluteDistance Int := {
+    inputDomain := domain
+    inputMetric := metric
+    inputCompatible := True.intro
+    eval := gaussianAt num den hn hd
+    map d := PrivacyGuarantee.zCDP (gaussianRho num den d)
+    normalized x _ := Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
+    private' x y d _ _ h := by
+      exact PrivacyGuarantee.zCDP_sound _ _ _ (gaussianAt_zCDP num den hn hd x y d h.1 h.2)
+        (gaussianAt_zCDP num den hn hd y x d h.2 h.1)
+  }
+  if domain.carrierBounds = {} then m
+  else m.postprocess (domain.carrierBounds.saturate)
 
 def makeDiscreteGaussianFloat (domain : IntDomain Int) (metric : AbsoluteDistance) (scale : Float) :
     Option (Measurement (IntDomain Int) AbsoluteDistance Int) := do
