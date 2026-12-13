@@ -137,7 +137,6 @@ def discreteLaplaceCount : Measurement (IntDomain Nat) DirectionalDistance Nat w
     (Sampler.pair_normalized _ _ Sampler.geom_normalized Sampler.geom_normalized)
     fun _ => Sampler.pure_normalized _
   private' (x : Nat) (y : Nat) (d : Nat × Nat) _ _ h := by
-    apply PrivacyGuarantee.pureDP_sound
     have hlog : (2 : ℝ) ≤ Real.exp (Numerics.logUpper 2 : ℝ) := by
       simpa using Numerics.logUpper_sound 2 (by decide)
     have hnonneg : 0 ≤ Numerics.logUpper 2 := by
@@ -145,17 +144,24 @@ def discreteLaplaceCount : Measurement (IntDomain Nat) DirectionalDistance Nat w
         rw [Real.exp_zero]
         linarith
       exact_mod_cast Real.exp_le_exp.mp he
-    apply MaxDivergence.of_exp_bound
-    · positivity
-    · intro event
-      refine (noisyCount_bound x y d.1 d.2 h.1 h.2 event).trans (mul_le_mul' ?_ le_rfl)
-      have hc : (2 : ℝ≥0∞) ≤ ENNReal.ofReal (Real.exp (Numerics.logUpper 2 : ℝ)) := by
-        simpa using ENNReal.ofReal_le_ofReal hlog
-      let k := max d.1 d.2
-      change ((2^k : Nat) : ℝ≥0∞) ≤
-        ENNReal.ofReal (Real.exp (((k : Rat)*Numerics.logUpper 2 : Rat) : ℝ))
+    have hc : (2 : ℝ≥0∞) ≤ ENNReal.ofReal (Real.exp (Numerics.logUpper 2 : ℝ)) := by
+      simpa using ENNReal.ofReal_le_ofReal hlog
+    let k := max d.1 d.2
+    have hk : ((2^k : Nat) : ℝ≥0∞) ≤
+        ENNReal.ofReal (Real.exp (((k : Rat)*Numerics.logUpper 2 : Rat) : ℝ)) := by
       push_cast
       rw [Real.exp_nat_mul, ENNReal.ofReal_pow (Real.exp_nonneg _)]
       exact pow_le_pow_left' hc _
+    apply PrivacyGuarantee.pureDP_sound
+    · apply MaxDivergence.of_exp_bound
+      · positivity
+      · intro event
+        exact (noisyCount_bound x y d.1 d.2 h.1 h.2 event).trans (mul_le_mul' hk le_rfl)
+    · apply MaxDivergence.of_exp_bound
+      · positivity
+      · intro event
+        have hb := noisyCount_bound y x d.2 d.1 h.2 h.1 event
+        rw [max_comm d.2 d.1] at hb
+        exact hb.trans (mul_le_mul' hk le_rfl)
 
 end OpenDP
