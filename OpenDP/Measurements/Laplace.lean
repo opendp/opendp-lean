@@ -356,6 +356,122 @@ theorem laplaceAt_bound (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     rw [← he] at hb
     exact hb.trans (mul_le_mul' (hcoef k hk) le_rfl)
 
+/-- Intermediate locations are never farther from a point than both
+    endpoints. Hence their hockey-stick divergences from the first
+    endpoint are dominated pointwise by the endpoint divergence. -/
+theorem laplaceAt_hockeyStick_mono (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (k d : Nat) (hk : k ≤ d) (c : ℝ≥0∞) (hc : 1 ≤ c) (z : Int) :
+    ((laplaceAt num den hn hd 0).law z-c*(laplaceAt num den hn hd (k : Int)).law z) ≤
+      ((laplaceAt num den hn hd 0).law z-c*(laplaceAt num den hn hd (d : Int)).law z) := by
+  let p := Sampler.discreteLaplace num den hn hd
+  have hmono (u v : Int) (h : u.natAbs ≤ v.natAbs) : p.law v ≤ p.law u := by
+    dsimp [p]
+    rw [Sampler.discreteLaplace_law_relative num den hn hd v,
+      Sampler.discreteLaplace_law_relative num den hn hd u]
+    apply mul_le_mul' le_rfl
+    apply ENNReal.ofReal_le_ofReal
+    apply Real.exp_le_exp.mpr
+    have hr : 0 ≤ (den : ℝ) / num := by positivity
+    have h' : (u.natAbs : ℝ) ≤ (v.natAbs : ℝ) := by exact_mod_cast h
+    calc
+      _ = -((den : ℝ)/num)*(v.natAbs : ℝ) := by ring
+      _ ≤ -((den : ℝ)/num)*(u.natAbs : ℝ) :=
+        mul_le_mul_of_nonpos_left h' (neg_nonpos.mpr hr)
+      _ = _ := by ring
+  simp only [laplaceAt_law,sub_zero]
+  by_cases hz : z ≤ (k : Int)
+  · have h : (z-(k : Int)).natAbs ≤ (z-(d : Int)).natAbs := by omega
+    exact tsub_le_tsub_left (mul_le_mul' le_rfl (hmono _ _ h)) _
+  · have h : (z-(k : Int)).natAbs ≤ z.natAbs := by omega
+    have hp : p.law z ≤ c*p.law (z-(k : Int)) := by
+      calc
+        _ ≤ p.law (z-(k : Int)) := hmono _ _ h
+        _ = 1*p.law (z-(k : Int)) := (one_mul _).symm
+        _ ≤ _ := mul_le_mul' hc le_rfl
+    change p.law z-c*p.law (z-(k : Int)) ≤ _
+    rw [tsub_eq_zero_of_le hp]
+    exact bot_le
+
+theorem laplaceAt_bound_of_endpoint (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (k d : Nat) (hk : k ≤ d) (c delta : ℝ≥0∞) (hc : 1 ≤ c) (hf : c ≠ ∞)
+    (h : ∀ event, Law.mass (laplaceAt num den hn hd 0).law event ≤
+      c*Law.mass (laplaceAt num den hn hd (d : Int)).law event+delta)
+    (event : Int → Bool) :
+    Law.mass (laplaceAt num den hn hd 0).law event ≤
+      c*Law.mass (laplaceAt num den hn hd (k : Int)).law event+delta := by
+  let p : Law Int := (laplaceAt num den hn hd 0).law
+  let q : Law Int := (laplaceAt num den hn hd (k : Int)).law
+  let r : Law Int := (laplaceAt num den hn hd (d : Int)).law
+  have hres : (∑' z,(p z-c*q z)) ≤ delta :=
+    (tsum_le_tsum (laplaceAt_hockeyStick_mono num den hn hd k d hk c hc)).trans
+      (hockeyStick_le p r (laplaceAt_normalized num den hn hd _) c delta hf h)
+  change p.mass event ≤ c*q.mass event+delta
+  calc
+    _ ≤ c*q.mass event+(∑' z,(p z-c*q z)) := by
+      unfold Law.mass
+      rw [← ENNReal.tsum_mul_left,← tsum_add]
+      apply tsum_le_tsum
+      intro z
+      cases event z
+      · simp
+      · simp only [ite_true]
+        exact le_add_tsub
+    _ ≤ _ := add_le_add le_rfl hres
+
+/-- Translation and reflection transport the entire event inequality,
+    without changing the probability of any release. -/
+theorem laplaceAt_isometry_mass (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x y : Int) (rev : Bool) (event : Int → Bool) :
+    Law.mass (laplaceAt num den hn hd (x+(if rev then -y else y))).law event =
+      Law.mass (laplaceAt num den hn hd y).law
+        (fun z => event (x+(if rev then -z else z))) := by
+  let f (z : Int) := x+(if rev then -z else z)
+  let e : Int ≃ Int :=
+    { toFun := f
+      invFun := fun z => if rev then x-z else z-x
+      left_inv := fun z => by cases rev <;> dsimp [f] <;> omega
+      right_inv := fun z => by cases rev <;> dsimp [f] <;> omega }
+  unfold Law.mass
+  rw [← e.tsum_eq]
+  apply tsum_congr
+  intro z
+  have h : (laplaceAt num den hn hd (f y)).law (f z) =
+      (laplaceAt num den hn hd y).law z := by
+    rw [laplaceAt_law,laplaceAt_law]
+    cases rev
+    · have he : f z-f y = z-y := by dsimp [f]; omega
+      rw [he]
+    · have he : f z-f y = -(z-y) := by dsimp [f]; omega
+      rw [he,Sampler.discreteLaplace_neg]
+  change (if event (f z) then (laplaceAt num den hn hd (f y)).law (f z) else 0) = _
+  rw [h]
+
+theorem laplaceAt_profile_bound (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x y : Int) (d : Nat) (h₁ : x ≤ y+(d : Int)) (h₂ : y ≤ x+(d : Int))
+    (c delta : ℝ≥0∞) (hc : 1 ≤ c) (hf : c ≠ ∞)
+    (h : ∀ event, Law.mass (laplaceAt num den hn hd 0).law event ≤
+      c*Law.mass (laplaceAt num den hn hd (d : Int)).law event+delta)
+    (event : Int → Bool) :
+    Law.mass (laplaceAt num den hn hd x).law event ≤
+      c*Law.mass (laplaceAt num den hn hd y).law event+delta := by
+  let k := (y-x).natAbs
+  let rev := decide (y < x)
+  have hk : k ≤ d := by dsimp [k]; omega
+  have hy : y = x+(if rev then -(k : Int) else (k : Int)) := by
+    by_cases h : y < x
+    · simp only [rev,k,decide_true h,ite_true]
+      omega
+    · simp only [rev,k,decide_false h,Bool.false_eq_true,ite_false]
+      omega
+  have hp := laplaceAt_isometry_mass num den hn hd x 0 rev event
+  have hq := laplaceAt_isometry_mass num den hn hd x (k : Int) rev event
+  rw [← hy] at hq
+  have hzero : x+(if rev then -(0 : Int) else 0) = x := by
+    cases rev <;> simp
+  rw [hzero] at hp
+  rw [hp,hq]
+  exact laplaceAt_bound_of_endpoint num den hn hd k d hk c delta hc hf h _
+
 /-- Positive rational scale, unbounded integer carrier, and a single
     outward rounding of the exact sensitivity/scale quotient. -/
 def makeDiscreteLaplace (domain : IntDomain Int) (metric : AbsoluteDistance)
