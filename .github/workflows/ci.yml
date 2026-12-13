@@ -53,7 +53,7 @@ jobs:
       - name: Prepare proof dependencies
         if: steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != steps.keys.outputs.proof
         run: |
-          lake query +OpenDP:transImports +OpenDP.Measurements.Laplace:transImports +OpenDP.Measurements.Gaussian:transImports +OpenDP.Samplers.ContinuousRounding:transImports +OpenDP.Numerics.ReleaseRounding:transImports +OpenDP.Samplers.Bulk:transImports |
+          lake query +OpenDP:transImports +OpenDP.Measurements.Laplace:transImports +OpenDP.Measurements.Gaussian:transImports +OpenDP.Samplers.ContinuousRounding:transImports +OpenDP.Numerics.ReleaseRounding:transImports +OpenDP.Samplers.Bulk:transImports +OpenDP.Samplers.Checkpoint:transImports |
             grep -E '^Mathlib(\.|$)' | LC_ALL=C sort -u > "$RUNNER_TEMP/mathlib-imports"
           mapfile -t imports < "$RUNNER_TEMP/mathlib-imports"
           lake exe cache get "${imports[@]}"
@@ -71,10 +71,11 @@ jobs:
 
       - name: Check proofs, mechanism tests, and numerical axioms
         run: |
-          lake build OpenDP +OpenDP.Samplers.ContinuousRounding +OpenDP.Numerics.ReleaseRounding +OpenDP.Samplers.Bulk
+          lake build OpenDP +OpenDP.Samplers.ContinuousRounding +OpenDP.Numerics.ReleaseRounding +OpenDP.Samplers.Bulk +OpenDP.Samplers.Checkpoint
           lake env lean tests/mechanisms.lean
           lake env lean tests/lazy_uniform.lean
           lake env lean tests/bulk.lean
+          lake env lean tests/checkpoint.lean
           lake env lean tests/continuous_rounding.lean
           lake env lean experiments/NumericsAxioms.lean
 
