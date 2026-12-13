@@ -1975,6 +1975,76 @@ theorem renyiTest_excluded (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbab
     rw [hp',hq'] at hh
     exact (not_lt_of_ge hh) (Numerics.bernoulliExceeds_sound a g u v hex)
 
+/-- The good component's weighted test probability is bounded by
+    the probability of the same test on the mixture. -/
+theorem Law.testMass_mixture_lower (d : Rat) (hd : 0 ≤ d) (hd1 : d ≤ 1)
+    (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (test : A → ℝ≥0∞) (ht : ∀ x, test x ≤ 1) :
+    (1-(d : ℝ))*(p.testMass test).toReal ≤
+      ((Law.mixture d p q).testMass test).toReal := by
+  have he : (Law.mixture d p q).testMass test =
+      (1-slack d)*p.testMass test+slack d*q.testMass test := by
+    unfold Law.testMass Law.mixture
+    simp only [add_mul,mul_assoc,tsum_add,ENNReal.tsum_mul_left]
+  have hdf : slack d ≠ ∞ := by simp [slack]
+  have hd' : 0 ≤ (d : ℝ) := by exact_mod_cast hd
+  have hd1' : (d : ℝ) ≤ 1 := by exact_mod_cast hd1
+  have hcf : 1-slack d ≠ ∞ := ne_top_of_le_ne_top (by simp) tsub_le_self
+  have hpf : p.testMass test ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) (p.testMass_le_one hp test ht)
+  have hqf : q.testMass test ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) (q.testMass_le_one hq test ht)
+  rw [he,ENNReal.toReal_add (ENNReal.mul_ne_top hcf hpf) (ENNReal.mul_ne_top hdf hqf),
+    ENNReal.toReal_mul,ENNReal.toReal_mul]
+  have hc : (1-slack d).toReal = 1-(d : ℝ) := by
+    have hs : slack d ≤ 1 := by
+      rw [slack,← ENNReal.ofReal_one]
+      exact ENNReal.ofReal_le_ofReal hd1'
+    rw [ENNReal.toReal_sub_of_le hs (by simp),ENNReal.toReal_one]
+    simp only [slack,ENNReal.toReal_ofReal hd']
+  rw [hc]
+  exact le_add_of_nonneg_right (mul_nonneg ENNReal.toReal_nonneg ENNReal.toReal_nonneg)
+
+/-- A bound for a good pair transfers to the original pair by scaling
+    both testing budgets, without requiring a common mixture across orders. -/
+theorem WithMixture.tradeoff_lower (d : Rat) (p q : Law A)
+    (H : Law A → Law A → Prop) (h : WithMixture d p q H)
+    (u v alpha : Rat) (hu : alpha ≤ (1-d)*u) (hd : d < 1)
+    (core : ∀ pg qg, pg.IsProbability → qg.IsProbability → H pg qg →
+      ∀ test : A → ℝ≥0∞, (∀ x,test x ≤ 1) →
+        (pg.testMass test).toReal ≤ (u : ℝ) →
+        (v : ℝ) ≤ (qg.testMass (fun x => 1-test x)).toReal)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (test : A → ℝ≥0∞) (ht : ∀ x,test x ≤ 1)
+    (ha : (p.testMass test).toReal ≤ (alpha : ℝ)) :
+    (((1-d)*v : Rat) : ℝ) ≤ (q.testMass (fun x => 1-test x)).toReal := by
+  by_cases hz : d = 0
+  · subst d
+    have hh : H p q := by simpa using h.2.2
+    have hau : alpha ≤ u := by simpa using hu
+    simpa using core p q hp hq hh test ht (ha.trans (by exact_mod_cast hau))
+  have ho : d ≠ 1 := ne_of_lt hd
+  obtain ⟨pg,qg,pb,qb,hpg,hqg,hpb,hqb,hp',hq',hg⟩ :
+      ∃ (pg qg pb qb : Law A),
+        pg.IsProbability ∧ qg.IsProbability ∧ pb.IsProbability ∧ qb.IsProbability ∧
+        p = Law.mixture d pg pb ∧ q = Law.mixture d qg qb ∧ H pg qg := by
+    simpa [hz,ho] using h.2.2
+  have hdp : 0 < 1-(d : ℝ) := sub_pos.mpr (by exact_mod_cast hd)
+  have hpl := Law.testMass_mixture_lower d h.1 h.2.1 pg pb hpg hpb test ht
+  rw [← hp'] at hpl
+  have huu : (alpha : ℝ) ≤ (1-(d : ℝ))*(u : ℝ) := by
+    have hh := (Rat.cast_le (K := ℝ)).2 hu
+    push_cast at hh
+    exact hh
+  have hag : (pg.testMass test).toReal ≤ (u : ℝ) :=
+    le_of_mul_le_mul_left ((hpl.trans ha).trans huu) hdp
+  have hcore := core pg qg hpg hqg hg test ht hag
+  have hql := Law.testMass_mixture_lower d h.1 h.2.1 qg qb hqg hqb
+    (fun x => 1-test x) (fun _ => tsub_le_self)
+  rw [← hq'] at hql
+  push_cast
+  exact (mul_le_mul_of_nonneg_left hcore hdp.le).trans hql
+
 /-- Bound the type-II error of every randomized test with type-I error
     at most alpha. This is directional: P is the null law. -/
 def TradeoffHolds (alpha : Rat) (b : Numerics.Binary64) (p q : Law A) : Prop :=
