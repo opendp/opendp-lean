@@ -53,4 +53,23 @@ instance [Domain D] : MetricSpace (VectorDomain D) InsertDeleteDistance where
 instance : MetricSpace BoolDomain DiscreteDistance where
   close _ _ (x : Bool) (y : Bool) (d : Bool) := d = true ∨ x = y
 
+/-- Coordinate distances on equal-length integer vectors. -/
+inductive L1Distance where | unit deriving DecidableEq
+/-- The distance parameter is the squared L2 radius, not its square root. -/
+inductive SquaredL2Distance where | unit deriving DecidableEq
+
+@[reducible]
+instance : Metric L1Distance := ⟨Nat⟩
+@[reducible]
+instance : Metric SquaredL2Distance := ⟨Nat⟩
+
+def coordinateDistance (power : Nat) (x y : List Int) : Nat :=
+  (List.zipWith (fun a b => (a-b).natAbs ^ power) x y).sum
+
+instance : MetricSpace (VectorDomain (IntDomain Int)) L1Distance where
+  close _ _ x y d := x.length = y.length ∧ coordinateDistance 1 x y ≤ d
+
+instance : MetricSpace (VectorDomain (IntDomain Int)) SquaredL2Distance where
+  close _ _ x y d := x.length = y.length ∧ coordinateDistance 2 x y ≤ d
+
 end OpenDP

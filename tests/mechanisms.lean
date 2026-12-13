@@ -2,6 +2,7 @@ import Lean
 import OpenDP.Measurements
 import OpenDP.Measurements.Laplace
 import OpenDP.Measurements.Gaussian
+import OpenDP.Measurements.Vector
 import OpenDP.Accounting
 
 open Lean Elab Command
@@ -255,3 +256,18 @@ run_cmd do
       for ax in ← Lean.collectAxioms name do
         unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
           throwError "{name}: unapproved axiom {ax}"
+
+-- Joint geometry: squared L2 distance 25 for changes of 3 and 4.
+-- Use a non-unit scale so the privacy maps exercise their exact quotient.
+#eval show IO Unit from do
+  let l := makeVectorLaplace 2 2 1 (by decide) (by decide)
+  let g := makeVectorGaussian 2 2 1 (by decide) (by decide)
+  unless coordinateDistance 1 [3,0] [0,4] == 7 &&
+      coordinateDistance 2 [3,0] [0,4] == 25 &&
+      (epsilon (l.map (7 : Nat))).toNatBits == 0x400c000000000000 &&
+      (g.map (25 : Nat)).zcdp.map (·.rho) == some (25/8 : Rat) &&
+      (g.map (2 : Nat)).zcdp.map (·.rho) == some (1/4 : Rat) do
+    throw (IO.userError "joint vector privacy geometry")
+  unless (vectorNoise (fun x : Int => Sampler.pure (x+1)) [3,4]).logical [42] ==
+      some ([4,5],[42]) do
+    throw (IO.userError "vector sampler order or cursor")

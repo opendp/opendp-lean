@@ -4,6 +4,7 @@ public import OpenDP.Transformations
 public import OpenDP.Measurements
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
+public import OpenDP.Measurements.Vector
 public import OpenDP.Accounting
 
 @[expose] public section
@@ -21,6 +22,7 @@ inductive Code where
   | bool
   | f64Array
   | natList
+  | intList
   | guarantee
   | pair (left right : Code)
   deriving DecidableEq
@@ -31,6 +33,7 @@ abbrev Code.denote : Code → Type
   | .bool => Bool
   | .f64Array => FloatArray
   | .natList => List Nat
+  | .intList => List Int
   | .guarantee => PrivacyGuarantee
   | .pair a b => a.denote × b.denote
 
@@ -61,6 +64,8 @@ inductive Kind where
   | intAbsolute
   | f64ArrayLength
   | natListEdits
+  | intListL1
+  | intListSquaredL2
   | boolDiscrete
   deriving DecidableEq
 
@@ -70,6 +75,7 @@ abbrev Kind.D : Kind → Type
   | .intAbsolute => IntDomain Int
   | .f64ArrayLength => FloatArrayDomain
   | .natListEdits => VectorDomain (IntDomain Nat)
+  | .intListL1 | .intListSquaredL2 => VectorDomain (IntDomain Int)
   | .boolDiscrete => BoolDomain
 
 abbrev Kind.M : Kind → Type
@@ -78,6 +84,8 @@ abbrev Kind.M : Kind → Type
   | .intAbsolute => AbsoluteDistance
   | .f64ArrayLength => LengthDistance
   | .natListEdits => InsertDeleteDistance
+  | .intListL1 => L1Distance
+  | .intListSquaredL2 => SquaredL2Distance
   | .boolDiscrete => DiscreteDistance
 
 abbrev Kind.domainInst (k : Kind) : Domain k.D :=
@@ -87,6 +95,8 @@ abbrev Kind.domainInst (k : Kind) : Domain k.D :=
   | .intAbsolute => inferInstance
   | .f64ArrayLength => inferInstance
   | .natListEdits => inferInstance
+  | .intListL1 => inferInstance
+  | .intListSquaredL2 => inferInstance
   | .boolDiscrete => inferInstance
 
 abbrev Kind.metricInst (k : Kind) : Metric k.M :=
@@ -96,6 +106,8 @@ abbrev Kind.metricInst (k : Kind) : Metric k.M :=
   | .intAbsolute => inferInstance
   | .f64ArrayLength => inferInstance
   | .natListEdits => inferInstance
+  | .intListL1 => inferInstance
+  | .intListSquaredL2 => inferInstance
   | .boolDiscrete => inferInstance
 
 abbrev Kind.spaceInst (k : Kind) : @MetricSpace k.D k.M k.domainInst k.metricInst :=
@@ -105,6 +117,8 @@ abbrev Kind.spaceInst (k : Kind) : @MetricSpace k.D k.M k.domainInst k.metricIns
   | .intAbsolute => inferInstance
   | .f64ArrayLength => inferInstance
   | .natListEdits => inferInstance
+  | .intListL1 => inferInstance
+  | .intListSquaredL2 => inferInstance
   | .boolDiscrete => inferInstance
 
 def Kind.domainEq (k : Kind) : DecidableEq k.D :=
@@ -114,6 +128,8 @@ def Kind.domainEq (k : Kind) : DecidableEq k.D :=
   | .intAbsolute => inferInstance
   | .f64ArrayLength => inferInstance
   | .natListEdits => inferInstance
+  | .intListL1 => inferInstance
+  | .intListSquaredL2 => inferInstance
   | .boolDiscrete => inferInstance
 
 def Kind.metricEq (k : Kind) : DecidableEq k.M :=
@@ -123,6 +139,8 @@ def Kind.metricEq (k : Kind) : DecidableEq k.M :=
   | .intAbsolute => inferInstance
   | .f64ArrayLength => inferInstance
   | .natListEdits => inferInstance
+  | .intListL1 => inferInstance
+  | .intListSquaredL2 => inferInstance
   | .boolDiscrete => inferInstance
 
 abbrev Kind.code : Kind → Code
@@ -131,6 +149,7 @@ abbrev Kind.code : Kind → Code
   | .intAbsolute => .int
   | .f64ArrayLength => .f64Array
   | .natListEdits => .natList
+  | .intListL1 | .intListSquaredL2 => .intList
   | .boolDiscrete => .bool
 
 abbrev Kind.distance : Kind → Code
@@ -139,6 +158,7 @@ abbrev Kind.distance : Kind → Code
   | .intAbsolute => .nat
   | .f64ArrayLength => .nat
   | .natListEdits => .nat
+  | .intListL1 | .intListSquaredL2 => .nat
   | .boolDiscrete => .bool
 
 theorem Kind.carrier_eq (k : Kind) :
@@ -153,6 +173,11 @@ abbrev Kind.Trans (i o : Kind) :=
 abbrev Kind.Meas (i : Kind) (a : Type) :=
   @Measurement i.D i.M a i.domainInst i.metricInst i.spaceInst
 
+def acceptsIntList (d : VectorDomain (IntDomain Int)) (xs : List Int) : Bool :=
+  (match d.size with | none => true | some n => xs.length == n) &&
+    xs.all (fun x => @decide (Domain.member d.elementDomain x)
+      (IntDomain.memberDecidable d.elementDomain x))
+
 /-- For bounded scalar inputs, retain the cheap validation used by the
     experiment. Other domain membership remains an invocation precondition. -/
 def Kind.accepts (k : Kind) (d : k.D) (x : @Domain.Carrier k.D k.domainInst) : Bool :=
@@ -160,6 +185,8 @@ def Kind.accepts (k : Kind) (d : k.D) (x : @Domain.Carrier k.D k.domainInst) : B
   | .natDirectional => @decide (Domain.member d x) (IntDomain.memberDecidable d x)
   | .natAbsolute => @decide (Domain.member d x) (IntDomain.memberDecidable d x)
   | .intAbsolute => @decide (Domain.member d x) (IntDomain.memberDecidable d x)
+  | .intListL1 => acceptsIntList d x
+  | .intListSquaredL2 => acceptsIntList d x
   | _ => true
 
 /-- The type indices carry the selected instances, including when a
@@ -302,6 +329,17 @@ def ffiMakeDiscreteGaussian (bits : UInt64) : Option PackedMeasurement := do
   let m ← makeDiscreteGaussianFloat (Float.ofBits bits)
   return ⟨.intAbsolute, .int, m⟩
 
+@[export odp_lean_make_vector_laplace]
+def ffiMakeVectorLaplace (size bits : UInt64) : Option PackedMeasurement := do
+  let m ← makeVectorLaplaceFloat size.toNat (Float.ofBits bits)
+  return ⟨.intListL1, .intList, m⟩
+
+/-- The distance is the squared L2 radius in integer lattice units. -/
+@[export odp_lean_make_vector_gaussian]
+def ffiMakeVectorGaussian (size bits : UInt64) : Option PackedMeasurement := do
+  let m ← makeVectorGaussianFloat size.toNat (Float.ofBits bits)
+  return ⟨.intListSquaredL2, .intList, m⟩
+
 @[export odp_lean_discrete_laplace_count]
 def ffiDiscreteLaplaceCount : Unit → PackedMeasurement := fun _ =>
   ⟨.natDirectional, .nat, discreteLaplaceCount⟩
@@ -368,6 +406,27 @@ def ffiNat (n : UInt64) : Value := ⟨.nat, n.toNat⟩
 def ffiInt64Bits (bits : UInt64) : Value :=
   let n : Int := Int.ofNat bits.toNat
   ⟨.int, if n < 9223372036854775808 then n else n - 18446744073709551616⟩
+
+@[export odp_lean_value_int_list_empty]
+def ffiIntListEmpty : Unit → Value := fun _ => ⟨.intList, []⟩
+
+@[export odp_lean_value_int_list_cons]
+def ffiIntListCons (x xs : Value) : Option Value := do
+  let a ← x.as .int
+  let tail ← xs.as .intList
+  return ⟨.intList, a :: tail⟩
+
+@[export odp_lean_value_int_list_head]
+def ffiIntListHead (xs : Value) : Option Value := do
+  let a ← xs.as .intList
+  return ⟨.int, ← a.head?⟩
+
+@[export odp_lean_value_int_list_tail]
+def ffiIntListTail (xs : Value) : Option Value := do
+  let a ← xs.as .intList
+  match a with
+  | [] => none
+  | _ :: tail => some ⟨.intList, tail⟩
 
 @[export odp_lean_value_bool]
 def ffiBool (n : UInt8) : Value := ⟨.bool, n != 0⟩

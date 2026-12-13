@@ -228,6 +228,36 @@ free_v(v)
 free_m(joint)
 free_m(gaussian)
 
+# Joint vector mechanisms: shape is checked before sampling, and their
+# different metrics must not be composed merely because the carrier agrees.
+l = lib.odp_make_vector_laplace(2, bits(2.0))
+g = lib.odp_make_vector_gaussian(2, bits(2.0))
+assert l and g and not lib.odp_measure_pair(l, g)
+assert not lib.odp_make_vector_gaussian(2, bits(0.0))
+xs = lib.odp_value_int_list_empty()
+assert not measure_invoke(l, xs)
+for x in (4, (1 << 64) - 3):
+    a = pack_int(x)
+    ys = lib.odp_value_int_list_cons(a, xs)
+    free_v(a)
+    free_v(xs)
+    xs = ys
+assert xs
+for m in (l, g):
+    release = measure_invoke(m, xs)
+    assert release
+    for _ in range(2):
+        head = lib.odp_value_int_list_head(release)
+        tail = lib.odp_value_int_list_tail(release)
+        assert head and tail
+        free_v(head)
+        free_v(release)
+        release = tail
+    assert not lib.odp_value_int_list_head(release)
+    free_v(release)
+    free_m(m)
+free_v(xs)
+
 # Exact discrete Laplace count: unlike randomized response, this is a
 # numerical statistic with an unbounded, almost surely terminating sampler.
 count = lib.odp_dyn_count()
