@@ -278,17 +278,43 @@ def Packed.map (p : Packed) (d : Value) : Option Value := do
   let raw ← d.as p.input.distance
   return ⟨p.output.distance, cast p.output.distance_eq (p.value.map (cast p.input.distance_eq.symm raw))⟩
 
+/-- A homogeneous vector release uses the verified bulk traversal.
+    The final deterministic map accounts for release saturation. This
+    optimization stays at the native boundary: scalar samplers and
+    typed measurements retain their original representations. -/
+structure BulkRelease (A : Type) where
+  draw : Int → Sampler Int
+  xs : List Int
+  finish : List Int → A
+
+def BulkRelease.eval (p : BulkRelease A) : Sampler A :=
+  Sampler.map p.finish (Sampler.traverse p.draw p.xs)
+
+def BulkRelease.runBuffered (p : BulkRelease A) (h : IO.FS.Handle)
+    (c : Compact.Cursor) : IO (A × Compact.Cursor) := do
+  let (xs,d) ← Sampler.runBufferedTraverse p.draw p.xs h c
+  return (p.finish xs,d)
+
 structure PackedMeasurement where
   input : Kind
   output : Code
   value : input.Meas output.denote
+  bulk : Option {plan : Domain.Carrier input.D → BulkRelease output.denote //
+    ∀ x, (plan x).eval = value.eval x} := none
 
 def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Option PackedMeasurement :=
   if h : p.output = q.input then
     letI := q.input.domainEq
     letI := q.input.metricEq
     let f : p.input.Trans q.input := h ▸ p.value
-    (OpenDP.thenMeasurement f q.value).map fun v => ⟨p.input,q.output,v⟩
+    match hv : OpenDP.thenMeasurement f q.value with
+    | none => none
+    | some v =>
+      some { input := p.input, output := q.output, value := v
+             bulk := q.bulk.map fun b =>
+               ⟨fun x => b.val (f.eval x), fun x =>
+                 (b.property (f.eval x)).trans
+                   (thenMeasurement_eval f q.value v hv x).symm⟩ }
   else none
 
 def PackedMeasurement.pair (p q : PackedMeasurement) : Option PackedMeasurement :=
@@ -297,16 +323,26 @@ def PackedMeasurement.pair (p q : PackedMeasurement) : Option PackedMeasurement 
     letI := q.input.metricEq
     let f : q.input.Meas p.output.denote := h ▸ p.value
     (pairMeasurement f q.value).map
-      fun v => ⟨q.input,.pair p.output q.output,v⟩
+      fun v => { input := q.input, output := .pair p.output q.output, value := v }
   else none
 
 def PackedMeasurement.prepare (p : PackedMeasurement) (v : Value) :
-    Option (Sampler Value) := do
+    Option (Domain.Carrier p.input.D) := do
   let raw ← v.as p.input.code
   let x := cast p.input.carrier_eq.symm raw
-  if p.input.accepts p.value.inputDomain x then
-    some ((p.value.eval x).bind (fun a => Sampler.pure ⟨p.output, a⟩))
-  else none
+  if p.input.accepts p.value.inputDomain x then some x else none
+
+/-- The equality witness ensures the optimized execution cannot change the
+    sampler whose law is used by the measurement's privacy proof. -/
+def packVector (k : Kind) (m : k.Meas (List Int))
+    (draw : Int → Sampler Int) (xs : Domain.Carrier k.D → List Int)
+    (he : ∀ x, m.eval x = Sampler.traverse draw (xs x))
+    (finish : List Int → List Int) : PackedMeasurement :=
+  { input := k, output := .intList, value := m.postprocess finish
+    bulk := some ⟨fun x => ⟨draw,xs x,finish⟩, fun x => by
+      change Sampler.map finish (Sampler.traverse draw (xs x)) =
+        Sampler.map finish (m.eval x)
+      rw [he x]⟩ }
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Option Value := do
   let raw ← d.as p.input.distance
@@ -423,23 +459,42 @@ def ffiMap (p : Packed) (d : Value) : Option Value := p.map d
 
 @[export odp_lean_rr]
 def ffiRR : Unit → PackedMeasurement := fun _ =>
-  ⟨.boolDiscrete, .bool, randomizedResponse⟩
+  ⟨.boolDiscrete, .bool, randomizedResponse, none⟩
 
 /-- Public binary64 parameters enter through their exact bit patterns. -/
 @[export odp_lean_make_rr]
 def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
   let m ← makeRandomizedResponseBool (Float.ofBits bits)
-  return ⟨.boolDiscrete, .bool, m⟩
+  return ⟨.boolDiscrete, .bool, m, none⟩
+
+open FloatLib.Floats.Formats.BinaryInterchange
+
+def packVectorLaplace (d : VectorDomain (IntDomain Int)) (m : L1Distance)
+    (scale : Float) (finish : List Int → List Int) : Option PackedMeasurement := do
+  let s ← Model.toRat? (Numerics.ofFloat scale)
+  if hn : 0 < s.num.toNat then
+    let p := makeVectorLaplace d m s.num.toNat s.den hn s.den_pos
+    some (packVector .intListL1 p (laplaceAt s.num.toNat s.den hn s.den_pos)
+      id (fun _ => rfl) finish)
+  else none
+
+def packVectorGaussian (d : VectorDomain (IntDomain Int)) (m : L2Distance)
+    (scale : Float) (finish : List Int → List Int) : Option PackedMeasurement := do
+  let s ← Model.toRat? (Numerics.ofFloat scale)
+  if hn : 0 < s.num.toNat then
+    let p := makeVectorGaussian d m s.num.toNat s.den hn s.den_pos
+    some (packVector .intListL2 p (gaussianAt s.num.toNat s.den hn s.den_pos)
+      id (fun _ => rfl) finish)
+  else none
 
 @[export odp_lean_make_laplace]
 def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
   match s with
   | ⟨.intAbsolute,d,m,_⟩ => do
     let p ← makeDiscreteLaplaceFloat d m (Float.ofBits bits)
-    return ⟨.intAbsolute,.int,p.postprocess (d.carrierBounds.saturate)⟩
-  | ⟨.intListL1,d,m,_⟩ => do
-    let p ← makeVectorLaplaceFloat d m (Float.ofBits bits)
-    return ⟨.intListL1,.intList,p.postprocess (List.map d.elementDomain.carrierBounds.saturate)⟩
+    return ⟨.intAbsolute,.int,p.postprocess (d.carrierBounds.saturate),none⟩
+  | ⟨.intListL1,d,m,_⟩ =>
+    packVectorLaplace d m (Float.ofBits bits) (List.map d.elementDomain.carrierBounds.saturate)
   | _ => none
 
 @[export odp_lean_make_gaussian]
@@ -447,36 +502,33 @@ def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement
   match s with
   | ⟨.intAbsolute,d,m,_⟩ => do
     let p ← makeDiscreteGaussianFloat d m (Float.ofBits bits)
-    return ⟨.intAbsolute,.int,p.postprocess (d.carrierBounds.saturate)⟩
-  | ⟨.intListL2,d,m,_⟩ => do
-    let p ← makeVectorGaussianFloat d m (Float.ofBits bits)
-    return ⟨.intListL2,.intList,p.postprocess (List.map d.elementDomain.carrierBounds.saturate)⟩
+    return ⟨.intAbsolute,.int,p.postprocess (d.carrierBounds.saturate),none⟩
+  | ⟨.intListL2,d,m,_⟩ =>
+    packVectorGaussian d m (Float.ofBits bits) (List.map d.elementDomain.carrierBounds.saturate)
   | _ => none
 
 @[export odp_lean_make_discrete_laplace]
 def ffiMakeDiscreteLaplace (bits : UInt64) : Option PackedMeasurement := do
   let m ← makeDiscreteLaplaceFloat {} .unit (Float.ofBits bits)
-  return ⟨.intAbsolute, .int, m⟩
+  return ⟨.intAbsolute, .int, m, none⟩
 
 @[export odp_lean_make_discrete_gaussian]
 def ffiMakeDiscreteGaussian (bits : UInt64) : Option PackedMeasurement := do
   let m ← makeDiscreteGaussianFloat {} .unit (Float.ofBits bits)
-  return ⟨.intAbsolute, .int, m⟩
+  return ⟨.intAbsolute, .int, m, none⟩
 
 @[export odp_lean_make_vector_laplace]
-def ffiMakeVectorLaplace (size bits : UInt64) : Option PackedMeasurement := do
-  let m ← makeVectorLaplaceFloat ⟨{},some size.toNat⟩ .unit (Float.ofBits bits)
-  return ⟨.intListL1, .intList, m⟩
+def ffiMakeVectorLaplace (size bits : UInt64) : Option PackedMeasurement :=
+  packVectorLaplace ⟨{},some size.toNat⟩ .unit (Float.ofBits bits) id
 
 /-- The distance is the L2 radius in integer lattice units. -/
 @[export odp_lean_make_vector_gaussian]
-def ffiMakeVectorGaussian (size bits : UInt64) : Option PackedMeasurement := do
-  let m ← makeVectorGaussianFloat ⟨{},some size.toNat⟩ .unit (Float.ofBits bits)
-  return ⟨.intListL2, .intList, m⟩
+def ffiMakeVectorGaussian (size bits : UInt64) : Option PackedMeasurement :=
+  packVectorGaussian ⟨{},some size.toNat⟩ .unit (Float.ofBits bits) id
 
 @[export odp_lean_discrete_laplace_count]
 def ffiDiscreteLaplaceCount : Unit → PackedMeasurement := fun _ =>
-  ⟨.natDirectional, .nat, discreteLaplaceCount⟩
+  ⟨.natDirectional, .nat, discreteLaplaceCount, none⟩
 
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) : Option PackedMeasurement :=
@@ -485,19 +537,19 @@ def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) : Option PackedMeasu
 @[export odp_lean_measure_pair]
 def ffiMeasurePair (p q : PackedMeasurement) : Option PackedMeasurement := p.pair q
 
-/-- All measurement invocation now runs the packed cursor implementation.
-    The list interpreter is used only in its correctness proof. -/
-def runSampler (p : Sampler α) (h : IO.FS.Handle) : IO α := do
-  let (a, _) ← p.runBuffered h ⟨ByteArray.empty,0,Nat.zero_le _⟩
-  return a
-
+/-- Both paths use the same cursor semantics; bulk releases commit each
+    completed coordinate before refilling for the next. -/
 @[export odp_lean_measure_invoke]
 def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : IO (Option Value) := do
   match p.prepare v with
   | none => pure none
-  | some sampler =>
+  | some x =>
     let h ← IO.FS.Handle.mk "/dev/urandom" .read
-    return some (← runSampler sampler h)
+    let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
+    let (a,_) ← match p.bulk with
+      | none => (p.value.eval x).runBuffered h c
+      | some b => (b.val x).runBuffered h c
+    return some ⟨p.output,a⟩
 
 @[export odp_lean_measure_map]
 def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Option Value := p.map d

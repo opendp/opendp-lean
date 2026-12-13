@@ -126,6 +126,20 @@ def thenMeasurement [DecidableEq DX] [DecidableEq MX]
     if hm : f.outputMetric = g.inputMetric then some (thenMeasurementCompatible f g hd hm)
     else none
   else none
+
+/-- Successful checked chaining evaluates the same typed composition. -/
+theorem thenMeasurement_eval [DecidableEq DX] [DecidableEq MX]
+    (f : Transformation DI MI DX MX) (g : Measurement DX MX A)
+    (m : Measurement DI MI A) (h : thenMeasurement f g = some m)
+    (x : Domain.Carrier DI) : m.eval x = g.eval (f.eval x) := by
+  unfold thenMeasurement at h
+  split at h
+  next hd =>
+    split at h
+    next hm => cases h; rfl
+    next => contradiction
+  next => contradiction
+
 end
 
 

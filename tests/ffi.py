@@ -428,6 +428,33 @@ for m in (l, g):
     free_m(m)
 free_v(xs)
 
+# Bulk vector releases retain saturation through checked transformation
+# chaining. Use a vector large enough to exercise entropy refills.
+n = 2048
+space = lib.odp_space_int_vector(1, 8, 4, 0, 0, n)
+t = lib.odp_space_identity(space)
+g = lib.odp_make_gaussian(space, bits(2.0))
+m = then_measure(t, g)
+assert m
+free_t(t)
+free_m(g)
+lib.odp_space_free(space)
+v = lib.odp_value_int64_array((u64 * n)(*([127] * n)), n)
+release = measure_invoke(m, v)
+assert release
+for _ in range(n):
+    head = lib.odp_value_int_list_head(release)
+    tail = lib.odp_value_int_list_tail(release)
+    assert head and tail
+    word = unpack(head, lib.odp_value_as_int64_bits)
+    assert word <= 127 or word >= 2**64 - 128
+    free_v(release)
+    release = tail
+assert not lib.odp_value_int_list_head(release)
+free_v(release)
+free_v(v)
+free_m(m)
+
 # Exact discrete Laplace count: unlike randomized response, this is a
 # numerical statistic with an unbounded, almost surely terminating sampler.
 count = lib.odp_dyn_count()
