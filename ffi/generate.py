@@ -120,6 +120,23 @@ def main(out):
                       f"    lib.odp_{name}.restype = {pytype(ret)}"])
     lines.append("    return lib")
     (out / "bindings.py").write_text("\n".join(lines) + "\n")
+    def rusttype(t, arg=False):
+        if t in HANDLES:
+            return ("*const " if arg else "*mut ") + HANDLES[t]
+        return {"u64": "u64", "u8": "u8", "size": "usize", "status": "i32",
+                "out64": "*mut u64", "words": "*mut u64", "buffer": "*mut f64",
+                "void": "()"}[t]
+
+    rust = ["#[repr(C)] pub struct " + v + " { _opaque: [u8; 0] }"
+            for v in HANDLES.values()]
+    rust.append('extern "C" {')
+    for name, ret, args in signatures:
+        params = [f"a{i}: {rusttype(t, True)}" for i, t in enumerate(args)]
+        if name in ("value_array", "value_int64_array", "value_nat64_array"):
+            params[0] = params[0].replace("*mut", "*const")
+        rust.append(f"    pub fn odp_{name}({', '.join(params)}) -> {rusttype(ret)};")
+    rust.append("}")
+    (out / "bindings.rs").write_text("\n".join(rust) + "\n")
 
 if __name__ == "__main__":
     main(Path(sys.argv[1]))

@@ -35,3 +35,6 @@ else
 fi
 python3 tests/ffi.py "$(pwd)/build/libopendp.$suffix"
 python3 tests/python_api.py "$(pwd)/build/libopendp.$suffix"
+if [ "$suffix" = so ]; then
+    LD_LIBRARY_PATH="$(pwd)/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" cargo test --manifest-path rust/Cargo.toml
+fi
