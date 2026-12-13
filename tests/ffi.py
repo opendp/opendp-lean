@@ -319,6 +319,26 @@ for m in (l, g):
     free_m(m)
 free_v(xs)
 
+# Bulk vector release through checked chaining, including saturation
+# and entropy refills. Use the existing packed-copy ABI.
+n = 2048
+space = lib.odp_space_int_vector(1, 8, 4, 0, 0, n)
+t = lib.odp_space_identity(space)
+g = lib.odp_make_gaussian(space, bits(2.0))
+m = then_measure(t, g)
+assert m
+free_t(t)
+free_m(g)
+lib.odp_space_free(space)
+v = lib.odp_value_int64_array((u64 * n)(*([127] * n)), n)
+release = measure_invoke(m, v)
+buf = (u64 * n)()
+assert release and lib.odp_value_copy_int64_array(release, buf, n) == 0
+assert all(word <= 127 or word >= 2**64 - 128 for word in buf)
+free_v(release)
+free_v(v)
+free_m(m)
+
 # Publish once, then invoke concurrently from foreign threads. Each worker
 # owns independent retained references; main frees its own after submission.
 from concurrent.futures import ThreadPoolExecutor
