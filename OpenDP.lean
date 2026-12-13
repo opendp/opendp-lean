@@ -39,6 +39,18 @@ abbrev Code.denote : Code → Type
   | .accountant => Σ orders : Array Numerics.Binary64, MultiDPAccountant orders
   | .pair a b => a.denote × b.denote
 
+/-- Stable public interchange tags, independent of Lean's constructor layout. -/
+def Code.tag : Code → UInt64
+  | .nat => 0
+  | .int => 1
+  | .bool => 2
+  | .f64Array => 3
+  | .natList => 4
+  | .intList => 5
+  | .guarantee => 6
+  | .accountant => 7
+  | .pair _ _ => 8
+
 structure Value where
   code : Code
   data : code.denote
@@ -80,6 +92,19 @@ def acceptsIntList [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
   (match d.size with | none => true | some n => xs.length == n) &&
     xs.all (acceptsInt d.elementDomain)
 
+structure DomainInfo where
+  lower : Option Value := none
+  upper : Option Value := none
+  size : Option Nat := none
+  nan : Bool := false
+
+def integerInfo (c : Code) (d : IntDomain c.denote) : DomainInfo :=
+  { lower := d.bounds.lower.map (fun x => ⟨c,x⟩)
+    upper := d.bounds.upper.map (fun x => ⟨c,x⟩) }
+
+def integerVectorInfo (c : Code) (d : VectorDomain (IntDomain c.denote)) : DomainInfo :=
+  { integerInfo c d.elementDomain with size := d.size }
+
 /-- All dynamic information for one typed metric space. The equality
     witnesses connect interchange types to the actual typed instances. -/
 structure SpaceSpec where
@@ -95,33 +120,36 @@ structure SpaceSpec where
   carrier_eq : @Domain.Carrier D domainInst = code.denote
   distance_eq : @Metric.Distance M metricInst = distance.denote
   accepts : D → @Domain.Carrier D domainInst → Bool
+  metricTag : UInt64
+  info : D → DomainInfo
 
 abbrev registerSpace (D M : Type) [di : Domain D] [mi : Metric M]
     [si : MetricSpace D M] [de : DecidableEq D] [me : DecidableEq M]
     (code distance : Code)
     (hc : Domain.Carrier D = code.denote) (hd : Metric.Distance M = distance.denote)
-    (accepts : D → Domain.Carrier D → Bool) : SpaceSpec :=
-  ⟨D,M,di,mi,si,de,me,code,distance,hc,hd,accepts⟩
+    (accepts : D → Domain.Carrier D → Bool)
+    (metricTag : UInt64) (info : D → DomainInfo) : SpaceSpec :=
+  ⟨D,M,di,mi,si,de,me,code,distance,hc,hd,accepts,metricTag,info⟩
 
 /-- One registration per supported pair. The packed float array currently
     uses only its default descriptor at the foreign boundary. -/
 abbrev Kind.spec : Kind → SpaceSpec
   | .natDirectional => registerSpace (IntDomain Nat) DirectionalDistance .nat (.pair .nat .nat)
-      rfl rfl acceptsInt
+      rfl rfl acceptsInt 1 (integerInfo .nat)
   | .natAbsolute => registerSpace (IntDomain Nat) AbsoluteDistance .nat .nat
-      rfl rfl acceptsInt
+      rfl rfl acceptsInt 0 (integerInfo .nat)
   | .intAbsolute => registerSpace (IntDomain Int) AbsoluteDistance .int .nat
-      rfl rfl acceptsInt
+      rfl rfl acceptsInt 0 (integerInfo .int)
   | .f64ArrayLength => registerSpace FloatArrayDomain LengthDistance .f64Array .nat
-      rfl rfl (fun _ _ => true)
+      rfl rfl (fun _ _ => true) 2 (fun d => {size := d.size, nan := d.elementDomain.nan})
   | .natListEdits => registerSpace (VectorDomain (IntDomain Nat)) InsertDeleteDistance .natList .nat
-      rfl rfl acceptsIntList
+      rfl rfl acceptsIntList 3 (integerVectorInfo .nat)
   | .intListL1 => registerSpace (VectorDomain (IntDomain Int)) L1Distance .intList .nat
-      rfl rfl acceptsIntList
+      rfl rfl acceptsIntList 4 (integerVectorInfo .int)
   | .intListSquaredL2 => registerSpace (VectorDomain (IntDomain Int)) SquaredL2Distance .intList .nat
-      rfl rfl acceptsIntList
+      rfl rfl acceptsIntList 5 (integerVectorInfo .int)
   | .boolDiscrete => registerSpace BoolDomain DiscreteDistance .bool .bool
-      rfl rfl (fun _ _ => true)
+      rfl rfl (fun _ _ => true) 6 (fun _ => {})
 
 abbrev Kind.D (k : Kind) : Type := k.spec.D
 abbrev Kind.M (k : Kind) : Type := k.spec.M
@@ -162,6 +190,30 @@ structure PackedSpace where
   domain : kind.D
   metric : kind.M
   compatible : MetricSpace.compatible domain metric
+
+def PackedSpace.info (s : PackedSpace) : DomainInfo := s.kind.spec.info s.domain
+
+@[export odp_lean_space_carrier_tag]
+def ffiSpaceCarrierTag (s : PackedSpace) : Option UInt64 := some s.kind.code.tag
+
+@[export odp_lean_space_distance_tag]
+def ffiSpaceDistanceTag (s : PackedSpace) : Option UInt64 := some s.kind.distance.tag
+
+@[export odp_lean_space_metric_tag]
+def ffiSpaceMetricTag (s : PackedSpace) : Option UInt64 := some s.kind.spec.metricTag
+
+@[export odp_lean_space_lower]
+def ffiSpaceLower (s : PackedSpace) : Option Value := s.info.lower
+
+@[export odp_lean_space_upper]
+def ffiSpaceUpper (s : PackedSpace) : Option Value := s.info.upper
+
+@[export odp_lean_space_size]
+def ffiSpaceSize (s : PackedSpace) : Option Value :=
+  s.info.size.map (fun n => ⟨.nat,n⟩)
+
+@[export odp_lean_space_nan]
+def ffiSpaceNan (s : PackedSpace) : Option UInt64 := some (if s.info.nan then 1 else 0)
 
 def PackedSpace.identity (s : PackedSpace) : s.kind.Trans s.kind :=
   OpenDP.identity s.domain s.metric s.compatible
@@ -490,7 +542,7 @@ def intOfBits (bits : UInt64) : Int :=
   let n : Int := Int.ofNat bits.toNat
   if n < 9223372036854775808 then n else n - 18446744073709551616
 
- /-- Public flags: bit 0 denotes a lower bound, bit 1 an upper bound.
+/-- Public flags: bit 0 denotes a lower bound, bit 1 an upper bound.
     Vector constructors additionally use bit 2 for a known length. -/
 def publicBounds [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
     (flags : Nat) (lo hi : A) : Option (Bounds A) :=
@@ -610,6 +662,14 @@ def ffiAsNat64Array (v : Value) : Option (Array UInt64) := do
   let xs ← v.as .natList
   return (← xs.mapM (fun n =>
     if n < 18446744073709551616 then some n.toUInt64 else none)).toArray
+
+@[export odp_lean_value_tag]
+def ffiValueTag (v : Value) : Option UInt64 := some v.code.tag
+
+@[export odp_lean_value_array_len]
+def ffiValueArrayLen (v : Value) : Option UInt64 := do
+  let xs ← v.as .f64Array
+  if xs.size < 18446744073709551616 then some xs.size.toUInt64 else none
 
 @[export odp_lean_value_integer_list_len]
 def ffiIntegerListLen (v : Value) : Option UInt64 := do

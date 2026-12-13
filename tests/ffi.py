@@ -98,6 +98,16 @@ for xs, ok in (([1, 4], True), ([1, 5], False), ([1], False)):
     free_v(v)
 free_t(row_id)
 
+# Metadata comes from the native descriptor, not foreign cached parameters.
+space = lib.odp_space_int_vector(1, 7, 2**64 - 4, 4, 2)
+assert lib.odp_space_carrier_tag(space, c.byref(out)) == 0 and out.value == 5
+assert lib.odp_space_metric_tag(space, c.byref(out)) == 0 and out.value == 5
+assert lib.odp_space_distance_tag(space, c.byref(out)) == 0 and out.value == 0
+assert unpack(lib.odp_space_lower(space), lib.odp_value_as_int64_bits) == 2**64 - 4
+assert unpack(lib.odp_space_upper(space), lib.odp_value_as_int64_bits) == 4
+assert unpack(lib.odp_space_size(space), as_nat) == 2
+lib.odp_space_free(space)
+
 # Construct a heterogeneous private pipeline from independent space handles.
 rows = lib.odp_space_nat_vector(7, 1, 4, 2)
 t = lib.odp_make_count(rows)
