@@ -141,6 +141,66 @@ theorem gaussianAt_law (num den : Nat) (hn : 0 < num) (hd : 0 < den) (x z : Int)
   congr 3
   ring
 
+/-- Integer location shifts preserve normalization. -/
+theorem gaussianAt_normalized (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x : Int) : (gaussianAt num den hn hd x).Normalized :=
+  Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
+
+/-- The discrete Gaussian privacy loss is affine in the release. An integer
+    cutoff bracketing epsilon therefore gives the maximizing hockey-stick event. -/
+theorem gaussianAt_hockeyStick (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (k : Nat) (m : Int) (e : ℝ)
+    (hlo : e ≤ ((den : ℝ)^2/(2*(num : ℝ)^2))*(k : ℝ)*((k : ℝ)-2*(m : ℝ)))
+    (hhi : ((den : ℝ)^2/(2*(num : ℝ)^2))*(k : ℝ)*((k : ℝ)-2*((m : ℝ)+1)) ≤ e)
+    (event : Int → Bool) :
+    let p : Law Int := (gaussianAt num den hn hd 0).law
+    let q : Law Int := (gaussianAt num den hn hd (k : Int)).law
+    let c := ENNReal.ofReal (Real.exp e)
+    let cut : Int → Bool := fun z => decide (z ≤ m)
+    p.mass event ≤ c*q.mass event+(p.mass cut-c*q.mass cut) := by
+  dsimp only
+  let rate : ℝ := (den : ℝ)^2/(2*(num : ℝ)^2)
+  let p : Law Int := (gaussianAt num den hn hd 0).law
+  let q : Law Int := (gaussianAt num den hn hd (k : Int)).law
+  let c := ENNReal.ofReal (Real.exp e)
+  let C := (Sampler.discreteGaussian num den hn hd).law 0
+  have hr : 0 ≤ rate*(k : ℝ) := by dsimp [rate]; positivity
+  have hp (z : Int) : p z = C*ENNReal.ofReal (Real.exp (-rate*(z : ℝ)^2)) := by
+    dsimp [p]
+    rw [gaussianAt_law]
+    simp [gaussianWeight,rate,C]
+  have hq (z : Int) : c*q z =
+      C*ENNReal.ofReal (Real.exp (e-rate*((z : ℝ)-(k : ℝ))^2)) := by
+    dsimp [q]
+    rw [gaussianAt_law]
+    change ENNReal.ofReal (Real.exp e)*(C*ENNReal.ofReal
+      (Real.exp (-rate*((z : ℝ)-((k : Int) : ℝ))^2))) = _
+    rw [Int.cast_natCast,show e-rate*((z : ℝ)-(k : ℝ))^2 =
+        e+(-rate*((z : ℝ)-(k : ℝ))^2) by ring,
+      Real.exp_add,ENNReal.ofReal_mul (Real.exp_nonneg _)]
+    ac_rfl
+  change p.mass event ≤ c*q.mass event+
+    (p.mass (fun z => decide (z ≤ m))-c*q.mass (fun z => decide (z ≤ m)))
+  apply Law.mass_maximizer p q (gaussianAt_normalized num den hn hd _) c (by simp [c])
+  · intro z hz
+    have hz' : (z : ℝ) ≤ (m : ℝ) := by exact_mod_cast (of_decide_eq_true hz : z ≤ m)
+    have h := hlo.trans (mul_le_mul_of_nonneg_left
+      (show (k : ℝ)-2*(m : ℝ) ≤ (k : ℝ)-2*(z : ℝ) by linarith) hr)
+    change e ≤ rate*(k : ℝ)*((k : ℝ)-2*(z : ℝ)) at h
+    rw [hq,hp]
+    have hpoly : rate*(k : ℝ)*((k : ℝ)-2*(z : ℝ)) =
+        rate*((z : ℝ)-(k : ℝ))^2-rate*(z : ℝ)^2 := by ring
+    exact mul_le_mul' le_rfl (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by linarith only [h,hpoly])))
+  · intro z hz
+    have hi : m+1 ≤ z := by have h : ¬ z ≤ m := of_decide_eq_false hz; omega
+    have hz' : (m : ℝ)+1 ≤ (z : ℝ) := by exact_mod_cast hi
+    have h := (mul_le_mul_of_nonneg_left
+      (show (k : ℝ)-2*(z : ℝ) ≤ (k : ℝ)-2*((m : ℝ)+1) by linarith) hr).trans hhi
+    rw [hq,hp]
+    have hpoly : rate*(k : ℝ)*((k : ℝ)-2*(z : ℝ)) =
+        rate*((z : ℝ)-(k : ℝ))^2-rate*(z : ℝ)^2 := by ring
+    exact mul_le_mul' le_rfl (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by linarith only [h,hpoly])))
+
 /-- The Renyi integrand is a Gaussian with a shifted real center times
     exp(c*alpha*(alpha-1)*(x-y)^2). -/
 private theorem gaussianMoment (C : ℝ≥0∞) (hC0 : C ≠ 0) (hCt : C ≠ ∞)

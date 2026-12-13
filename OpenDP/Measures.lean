@@ -1315,6 +1315,38 @@ theorem productRenyi_sound (f g : Curve) (p q : Law A) (r s : Law B)
           rw [Model.toEReal_posInf _ (by decide)] at hb
           simp at hb
 
+/-- A sign-separated event realizes the hockey-stick bound. This statement
+    also handles ties at the cutoff without requiring a strict inequality. -/
+theorem Law.mass_maximizer (p q : Law A) (hq : q.IsProbability)
+    (c : ℝ≥0∞) (hc : c ≠ ∞) (cut event : A → Bool)
+    (hpos : ∀ z, cut z = true → c*q z ≤ p z)
+    (hneg : ∀ z, cut z = false → p z ≤ c*q z) :
+    p.mass event ≤ c*q.mass event+(p.mass cut-c*q.mass cut) := by
+  have hsum : p.mass cut = (∑' z, (p z-c*q z))+c*q.mass cut := by
+    unfold Law.mass
+    rw [← ENNReal.tsum_mul_left,← tsum_add]
+    apply tsum_congr
+    intro z
+    cases hz : cut z
+    · simp [tsub_eq_zero_of_le (hneg z hz)]
+    · simp only [ite_true]
+      exact (tsub_add_cancel_of_le (hpos z hz)).symm
+  have hfin : c*q.mass cut ≠ ∞ :=
+    ENNReal.mul_ne_top hc (ne_top_of_le_ne_top (by simp) (q.mass_le_one_of_probability hq cut))
+  have hres : (∑' z, (p z-c*q z)) = p.mass cut-c*q.mass cut :=
+    ENNReal.eq_sub_of_add_eq hfin hsum.symm
+  rw [← hres]
+  unfold Law.mass
+  rw [← ENNReal.tsum_mul_left,← tsum_add]
+  apply tsum_le_tsum
+  intro z
+  cases hz : event z
+  · simp [hz]
+  · simp only [hz,ite_true]
+    rcases le_total (p z) (c*q z) with h | h
+    · exact h.trans le_self_add
+    · rw [add_comm,tsub_add_cancel_of_le h]
+
 /-- The total positive part of the signed likelihood-ratio difference is
     bounded by the approximate-DP slack, by choosing its positive support. -/
 theorem hockeyStick_le (p q : Law A) (hq : q.IsProbability)
