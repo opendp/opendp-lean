@@ -438,6 +438,19 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
       !Numerics.bernoulliExceeds 2 0 0 1 do
     throw (IO.userError "Bernoulli moment certificate")
 
+-- The discrete Laplace profile is strictly sharper than its pure-DP bound
+-- inside the support of the privacy loss, and is zero at the threshold.
+#eval show IO Unit from do
+  let m := makeDiscreteLaplace {} .unit 1 1 (by decide) (by decide)
+  let some ys := (m.map (2 : Nat)).logDeltaBatch (#[0.0,1.0,2.0].map Numerics.ofFloat)
+    | throw (IO.userError "Laplace profile missing")
+  let vals := ys.toArray.map Numerics.toFloat
+  -- delta(0) = 1-exp(-1); delta(1) = 1-2/(exp(1)+1).
+  unless -0.459 < vals[0]! && vals[0]! < -0.458 &&
+      -0.772 < vals[1]! && vals[1]! < -0.771 &&
+      vals[2]! == -Float.inf do
+    throw (IO.userError s!"incorrect Laplace profile: {vals}")
+
 -- Audit the entire imported OpenDP mechanism implementation, including
 -- the transitive FloatLib proof dependencies of its certificates.
 run_cmd do
