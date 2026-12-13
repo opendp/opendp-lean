@@ -55,6 +55,20 @@ def unpack(v, getter):
     free_v(v)
     return x
 
+# Bulk integer conversion preserves all word patterns and rejects the wrong carrier.
+words = (u64 * 4)(0, 1, 2**63, 2**64 - 1)
+for kind, other in (("int64", "nat64"), ("nat64", "int64")):
+    pack = getattr(lib, f"odp_value_{kind}_array")
+    copy = getattr(lib, f"odp_value_copy_{kind}_array")
+    v = pack(words, 4)
+    buf = (u64 * 4)()
+    assert v and lib.odp_value_integer_list_len(v, c.byref(out)) == 0 and out.value == 4
+    assert copy(v, buf, 4) == 0 and list(buf) == list(words)
+    assert copy(v, buf, 3) != 0
+    assert getattr(lib, f"odp_value_copy_{other}_array")(v, buf, 4) != 0
+    assert list(buf) == list(words)
+    free_v(v)
+
 composed = chain(count, cap)
 assert composed
 assert not chain(cap, cap)  # same carrier, different domain

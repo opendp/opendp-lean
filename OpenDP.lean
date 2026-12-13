@@ -437,10 +437,21 @@ def ffiNat (n : UInt64) : Value := ⟨.nat, n.toNat⟩
 
 /-- Signed 64-bit interchange is two's-complement in a UInt64 word.
     The internal carrier remains an unbounded mathematical Int. -/
-@[export odp_lean_value_int64_bits]
-def ffiInt64Bits (bits : UInt64) : Value :=
+def intOfBits (bits : UInt64) : Int :=
   let n : Int := Int.ofNat bits.toNat
-  ⟨.int, if n < 9223372036854775808 then n else n - 18446744073709551616⟩
+  if n < 9223372036854775808 then n else n - 18446744073709551616
+
+@[export odp_lean_value_int64_bits]
+def ffiInt64Bits (bits : UInt64) : Value := ⟨.int, intOfBits bits⟩
+
+/-- Bulk interchange uses words, while the internal carrier is mathematical Int. -/
+@[export odp_lean_value_int64_array]
+def ffiInt64Array (xs : Array UInt64) : Value :=
+  ⟨.intList, xs.toList.map intOfBits⟩
+
+@[export odp_lean_value_nat64_array]
+def ffiNat64Array (xs : Array UInt64) : Value :=
+  ⟨.natList, xs.toList.map UInt64.toNat⟩
 
 @[export odp_lean_value_int_list_empty]
 def ffiIntListEmpty : Unit → Value := fun _ => ⟨.intList, []⟩
@@ -485,12 +496,33 @@ def ffiAsNat (v : Value) : Option UInt64 := do
 
 /-- Failure means the already-computed value does not fit signed 64 bits;
     neither sampling nor the privacy map is restricted to that range. -/
-@[export odp_lean_value_as_int64_bits]
-def ffiAsInt64Bits (v : Value) : Option UInt64 := do
-  let n ← v.as .int
+def intToBits (n : Int) : Option UInt64 :=
   if -9223372036854775808 ≤ n ∧ n < 9223372036854775808 then
     some ((if n < 0 then n + 18446744073709551616 else n).toNat.toUInt64)
   else none
+
+@[export odp_lean_value_as_int64_bits]
+def ffiAsInt64Bits (v : Value) : Option UInt64 := do
+  intToBits (← v.as .int)
+
+@[export odp_lean_value_as_int64_array]
+def ffiAsInt64Array (v : Value) : Option (Array UInt64) := do
+  let xs ← v.as .intList
+  return (← xs.mapM intToBits).toArray
+
+@[export odp_lean_value_as_nat64_array]
+def ffiAsNat64Array (v : Value) : Option (Array UInt64) := do
+  let xs ← v.as .natList
+  return (← xs.mapM (fun n =>
+    if n < 18446744073709551616 then some n.toUInt64 else none)).toArray
+
+@[export odp_lean_value_integer_list_len]
+def ffiIntegerListLen (v : Value) : Option UInt64 := do
+  let n ← match v with
+    | ⟨.natList, xs⟩ => some xs.length
+    | ⟨.intList, xs⟩ => some xs.length
+    | _ => none
+  if n < 18446744073709551616 then some n.toUInt64 else none
 
 @[export odp_lean_value_as_bool]
 def ffiAsBool (v : Value) : Option UInt64 := do

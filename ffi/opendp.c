@@ -79,3 +79,42 @@ LEAN_EXPORT int odp_value_copy_array(const odp_value *v, double *out, size_t n) 
     lean_dec(array);
     return ok ? 0 : 1;
 }
+
+// Only the interchange buffer is fixed width. Lean validates all output words
+// before the caller's buffer is touched.
+static odp_value *pack_words(const uint64_t *data, size_t n,
+                             lean_object *(*pack)(lean_object *)) {
+    if ((n && !data) || n > (SIZE_MAX - sizeof(lean_array_object)) / sizeof(lean_object *))
+        return NULL;
+    lean_object *array = lean_alloc_array(n, n);
+    for (size_t i = 0; i < n; ++i)
+        lean_array_set_core(array, i, lean_box_uint64(data[i]));
+    return (odp_value *)publish(pack(array));
+}
+
+static int copy_words(const odp_value *v, uint64_t *out, size_t n,
+                      lean_object *(*convert)(lean_object *)) {
+    if (!v || (n && !out)) return 2;
+    lean_inc((lean_object *)v);
+    lean_object *array = take_some(convert((lean_object *)v));
+    if (!array) return 1;
+    int ok = lean_array_size(array) == n;
+    if (ok)
+        for (size_t i = 0; i < n; ++i)
+            out[i] = lean_unbox_uint64(lean_array_cptr(array)[i]);
+    lean_dec(array);
+    return ok ? 0 : 1;
+}
+
+LEAN_EXPORT odp_value *odp_value_int64_array(const uint64_t *data, size_t n) {
+    return pack_words(data, n, odp_lean_value_int64_array);
+}
+LEAN_EXPORT odp_value *odp_value_nat64_array(const uint64_t *data, size_t n) {
+    return pack_words(data, n, odp_lean_value_nat64_array);
+}
+LEAN_EXPORT int odp_value_copy_int64_array(const odp_value *v, uint64_t *out, size_t n) {
+    return copy_words(v, out, n, odp_lean_value_as_int64_array);
+}
+LEAN_EXPORT int odp_value_copy_nat64_array(const odp_value *v, uint64_t *out, size_t n) {
+    return copy_words(v, out, n, odp_lean_value_as_nat64_array);
+}
