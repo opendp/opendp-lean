@@ -261,11 +261,35 @@ def ffiSpaceIdentity (s : PackedSpace) : Packed := s.packIdentity
 def ffiSpaceEqual (s t : PackedSpace) : Option UInt64 :=
   some (if s.same t then 1 else 0)
 
+@[export odp_lean_make_nonzero]
+def ffiMakeNonzero : PackedSpace → Option Packed
+  | ⟨.natDirectional,d,_,_⟩ =>
+    some ⟨.natDirectional,.boolDiscrete,OpenDP.nonzero d⟩
+  | _ => none
+
 def Packed.nonzero (p : Packed) : Option Packed :=
-  match h : p.output with
-  | .natDirectional =>
-    let f : p.input.Trans .natDirectional := h ▸ p.value
-    some ⟨.natDirectional,.boolDiscrete,OpenDP.nonzero f.outputDomain⟩
+  ffiMakeNonzero p.outputSpace
+
+@[export odp_lean_make_count]
+def ffiMakeCount : PackedSpace → Option Packed
+  | ⟨.natListEdits,d,m,_⟩ =>
+    some ⟨.natListEdits,.natDirectional,makeCount d m⟩
+  | ⟨.f64ArrayLength,d,m,_⟩ =>
+    some ⟨.f64ArrayLength,.natDirectional,makeFloatArrayCount d m⟩
+  | _ => none
+
+@[export odp_lean_make_clamp]
+def ffiMakeClamp (s : PackedSpace) (k : UInt64) : Option Packed :=
+  match s with
+  | ⟨.natDirectional,d,m,_⟩ =>
+    some ⟨.natDirectional,.natDirectional,makeClamp d m k.toNat⟩
+  | _ => none
+
+@[export odp_lean_make_bounded_sum]
+def ffiMakeBoundedSum (s : PackedSpace) (k : UInt64) : Option Packed :=
+  match s with
+  | ⟨.natListEdits,d,m,_⟩ =>
+    some ⟨.natListEdits,.natDirectional,makeBoundedSum d m k.toNat⟩
   | _ => none
 
 @[export odp_lean_dyn_bounded_sum]
@@ -323,6 +347,28 @@ def ffiRR : Unit → PackedMeasurement := fun _ =>
 def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
   let m ← makeRandomizedResponseBool (Float.ofBits bits)
   return ⟨.boolDiscrete, .bool, m⟩
+
+@[export odp_lean_make_laplace]
+def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
+  match s with
+  | ⟨.intAbsolute,d,m,_⟩ => do
+    let p ← makeDiscreteLaplaceFloat d m (Float.ofBits bits)
+    return ⟨.intAbsolute,.int,p⟩
+  | ⟨.intListL1,d,m,_⟩ => do
+    let p ← makeVectorLaplaceFloat d m (Float.ofBits bits)
+    return ⟨.intListL1,.intList,p⟩
+  | _ => none
+
+@[export odp_lean_make_gaussian]
+def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
+  match s with
+  | ⟨.intAbsolute,d,m,_⟩ => do
+    let p ← makeDiscreteGaussianFloat d m (Float.ofBits bits)
+    return ⟨.intAbsolute,.int,p⟩
+  | ⟨.intListSquaredL2,d,m,_⟩ => do
+    let p ← makeVectorGaussianFloat d m (Float.ofBits bits)
+    return ⟨.intListSquaredL2,.intList,p⟩
+  | _ => none
 
 @[export odp_lean_make_discrete_laplace]
 def ffiMakeDiscreteLaplace (bits : UInt64) : Option PackedMeasurement := do

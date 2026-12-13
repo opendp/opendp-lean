@@ -98,6 +98,50 @@ for xs, ok in (([1, 4], True), ([1, 5], False), ([1], False)):
     free_v(v)
 free_t(row_id)
 
+# Construct a heterogeneous private pipeline from independent space handles.
+rows = lib.odp_space_nat_vector(7, 1, 4, 2)
+t = lib.odp_make_count(rows)
+assert t and not lib.odp_make_clamp(rows, 2)
+sum_t = lib.odp_make_bounded_sum(rows, 3)
+assert sum_t
+v = lib.odp_value_nat64_array((u64 * 2)(2, 4), 2)
+assert unpack(invoke(sum_t, v), as_nat) == 5
+free_t(sum_t)
+s = lib.odp_dyn_output_space(t)
+clipped = lib.odp_make_clamp(s, 1)
+lib.odp_space_free(s)
+s = lib.odp_dyn_output_space(clipped)
+nonzero_t = lib.odp_make_nonzero(s)
+lib.odp_space_free(s)
+p = chain(t, clipped)
+q = chain(p, nonzero_t)
+m = then_measure(q, rr)
+assert m
+for obj in (t, clipped, nonzero_t, p, q):
+    free_t(obj)
+lib.odp_space_free(rows)
+assert unpack(measure_invoke(m, v), as_bool) in (0, 1)
+free_v(v)
+free_m(m)
+
+# The same public noise constructor dispatches by input space, retaining
+# exact bounds, optional size and the appropriate distance semantics.
+for make, space in (
+    (lib.odp_make_laplace, lib.odp_space_int(3, 2**64 - 4, 4)),
+    (lib.odp_make_laplace, lib.odp_space_int_vector(0, 3, 2**64 - 4, 4, 0)),
+    (lib.odp_make_gaussian, lib.odp_space_int_vector(1, 7, 2**64 - 4, 4, 2)),
+):
+    m = make(space, bits(2.0))
+    assert m and not make(space, bits(0.0))
+    inp = lib.odp_measure_input_space(m)
+    assert lib.odp_space_equal(space, inp, c.byref(out)) == 0 and out.value == 1
+    for obj in (space, inp):
+        lib.odp_space_free(obj)
+    free_m(m)
+space = lib.odp_space_int_vector(0, 0, 0, 0, 0)
+assert not lib.odp_make_gaussian(space, bits(2.0))
+lib.odp_space_free(space)
+
 composed = chain(count, cap)
 assert composed
 assert not chain(cap, cap)  # same carrier, different domain
