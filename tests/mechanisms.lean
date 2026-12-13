@@ -138,7 +138,7 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
   let some z := (g.product h).zcdp | throw (IO.userError "mixture composition lost zCDP")
   unless z.rho == 10/21 && z.delta == 7/25 && (g.product h).renyi.isNone do
     throw (IO.userError "zCDP product mixture")
-  let mixed := g.product { renyi := some ⟨linearRenyi 1 0,1/5⟩ }
+  let mixed := g.product { renyi := some ⟨.affine 1 0,1/5⟩ }
   let some b := mixed.renyi | throw (IO.userError "mixture composition lost RDP")
   let some ys := b.curve #[Numerics.ofFloat 3] | throw (IO.userError "mixture curve rejected")
   unless b.delta == 7/25 && Numerics.toFloat ys[0]! == 2 do
@@ -149,9 +149,9 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
   let g : DirectionalGuarantee := {
     approxDP := some ⟨Numerics.ofFloat 1,0⟩
     zcdp := some ⟨1/8,0⟩
-    renyi := some ⟨fun _ => none,0⟩ }
+    renyi := some ⟨.callback (fun _ => none),0⟩ }
   let some c := g.exactRenyi | throw (IO.userError "exact RDP intersection missing")
-  let some ys := c (#[2.0,16.0].map Numerics.ofFloat)
+  let some ys := c.curve (#[2.0,16.0].map Numerics.ofFloat)
     | throw (IO.userError "exact RDP intersection rejected")
   unless Numerics.toFloat ys[0]! == 0.25 && Numerics.toFloat ys[1]! == 1 do
     throw (IO.userError "exact RDP intersection")
@@ -172,6 +172,12 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
       Numerics.toFloat ys[0]! < 1.286 && Numerics.toFloat ys[1]! ≥ 15.0/7 &&
       Numerics.toFloat ys[1]! < 2.143 do
     throw (IO.userError "mixed RDP composition")
+  let twice := mixed.product mixed
+  let some c := twice.renyi | throw (IO.userError "affine composition lost")
+  match c.bound with
+  | .affine e r =>
+    unless e == 2 && r == 2/7 do throw (IO.userError "affine coefficients")
+  | .callback _ => throw (IO.userError "affine composition retained nested callbacks")
   let both := PrivacyGuarantee.symmetric mixed
   unless both.allows ⟨Numerics.ofFloat 4,1/1000⟩ &&
       !(both.allows ⟨Numerics.ofFloat 4,0⟩) do
@@ -274,8 +280,8 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- One batched curve callback supplies all candidate orders. Use a constant
 -- RDP bound and verify reporting improves at the large-order pure-DP limit.
 #eval show IO Unit from do
-  let g : DirectionalGuarantee := { renyi := some ⟨fun xs =>
-    some (Vector.ofFn fun _ => Numerics.ofFloat 0.5),0⟩ }
+  let g : DirectionalGuarantee := { renyi := some ⟨.callback (fun xs =>
+    some (Vector.ofFn fun _ => Numerics.ofFloat 0.5)),0⟩ }
   let some logs := g.logDeltaBatch (#[0.0,0.25,1.0].map Numerics.ofFloat)
     | throw (IO.userError "RDP batch rejected")
   let l := logs.toArray.map Numerics.toFloat
@@ -290,9 +296,9 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- The RDP search recovers the independently optimized zCDP curve
 -- between coarse-grid orders without requesting an enormous initial batch.
 #eval show IO Unit from do
-  let g : DirectionalGuarantee := { renyi := some ⟨fun xs =>
+  let g : DirectionalGuarantee := { renyi := some ⟨.callback (fun xs =>
     if xs.size > 50 then none else some (Vector.ofFn fun i =>
-      Numerics.roundUp ((1/20)*((Model.toRat? xs[i.val]).getD 0))),0⟩ }
+      Numerics.roundUp ((1/20)*((Model.toRat? xs[i.val]).getD 0)))),0⟩ }
   let some logs := g.logDeltaBatch (#[0.0,0.1,0.5,1.0,4.0].map Numerics.ofFloat)
     | throw (IO.userError "refined RDP batch rejected")
   let expected : Array Float := #[-1.6596119467953165,-1.9532831441902743,-3.7708838493803984,
@@ -312,11 +318,11 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- BC selects 17 (log delta ≈ -4.6032), whereas Asoodeh selects 2
 -- (log delta ≈ -5.3482). Inversion has the same competing candidates.
 #eval show IO Unit from do
-  let g : DirectionalGuarantee := { renyi := some ⟨fun xs => some (Vector.ofFn fun i =>
+  let g : DirectionalGuarantee := { renyi := some ⟨.callback (fun xs => some (Vector.ofFn fun i =>
     let a := Numerics.toFloat xs[i.val]
     if a == 2 then Numerics.roundUp (1/1000)
     else if a == 17 then Numerics.roundUp (1/20)
-    else Numerics.ofFloat Float.inf),0⟩ }
+    else Numerics.ofFloat Float.inf)),0⟩ }
   let some ys := g.logDeltaBatch #[Numerics.ofFloat 0.1]
     | throw (IO.userError "Asoodeh reporting rejected")
   unless (Numerics.toFloat ys[0]! - (-5.348233956831326)).abs < 1e-9 do

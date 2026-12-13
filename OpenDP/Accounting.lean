@@ -124,7 +124,7 @@ theorem RenyiRepresentation.event_bound (b : RenyiRepresentation) (p q : Law A)
     p.mass event ≤ ENNReal.ofReal (Real.exp eps)*q.mass event +
       ((1-slack b.delta)*ENNReal.ofReal
         (Real.exp (((a : ℝ)-1)*(g : ℝ)+renyiLogFactor a eps))+slack b.delta) := by
-  apply WithMixture.event_bound b.delta p q _ h hp _ _ ?_ event
+  apply WithMixture.event_bound b.delta p q _ (b.curve_sound p q h) hp _ _ ?_ event
   intro pg qg hgood event
   have hreal : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1
   have hg' := decode_epsilon _ _ hg
@@ -297,7 +297,7 @@ theorem RenyiRepresentation.asoodeh_bound (b : RenyiRepresentation) (p q : Law A
       ((1-slack b.delta)*ENNReal.ofReal
         ((Real.exp (((a : ℝ)-1)*(g : ℝ))-1)/
           ((a : ℝ)*(Real.exp (((a : ℝ)-1)*eps)-1)))+slack b.delta) := by
-  have hm := WithMixture.withProbability b.delta p q _ h hp hq
+  have hm := WithMixture.withProbability b.delta p q _ (b.curve_sound p q h) hp hq
   apply WithMixture.event_bound b.delta p q _ hm (p.mass_le_one_of_probability hp) _ _ ?_ event
   intro pg qg hgood event
   have hreal : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1

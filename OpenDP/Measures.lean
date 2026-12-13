@@ -178,8 +178,13 @@ structure Profile where
   logDelta : Curve
   deltaSlack : Rat
 
+/-- Exact affine bounds retain their coefficients under composition. -/
+inductive RenyiCurve where
+  | affine (intercept slope : Rat)
+  | callback (eval : Curve)
+
 structure RenyiRepresentation where
-  curve : Curve
+  bound : RenyiCurve
   delta : Rat
 
 structure ZCDPRepresentation where
@@ -437,8 +442,16 @@ def RenyiCoreHolds (curve : Curve) (p q : Law A) : Prop :=
       (∑' x, p x ^ (a : ℝ) * q x ^ (1-(a : ℝ))) ≤
         ENNReal.ofReal (Real.exp (((a : ℝ)-1)*g))
 
+def RenyiCurve.Holds (c : RenyiCurve) (p q : Law A) : Prop :=
+  match c with
+  | .callback f => RenyiCoreHolds f p q
+  | .affine e r => 0 ≤ e ∧ 0 ≤ r ∧ (∀ x, p x ≠ ∞ ∧ q x ≠ ∞) ∧
+      ∀ a : ℝ, 1 < a →
+        (∑' x, p x^a*q x^(1-a)) ≤
+          ENNReal.ofReal (Real.exp ((a-1)*((e : ℝ)+(r : ℝ)*a)))
+
 def RenyiRepresentation.Holds (b : RenyiRepresentation) (p q : Law A) : Prop :=
-  WithMixture b.delta p q (RenyiCoreHolds b.curve)
+  WithMixture b.delta p q (fun pg qg => b.bound.Holds pg qg)
 
 /-- Profile slack is additive, unlike approximate Rényi mixture slack.
     A negative-infinite log bound is interpreted through all finite upper
@@ -708,6 +721,18 @@ theorem linearRenyi_sound (p q : Law A) (intercept slope : Rat)
   exact (h a ha').trans (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
     (mul_le_mul_of_nonneg_left hle (sub_nonneg.mpr ha'.le))))
 
+def RenyiCurve.curve : RenyiCurve → Curve
+  | .affine e r => linearRenyi e r
+  | .callback f => f
+
+def RenyiRepresentation.curve (b : RenyiRepresentation) : Curve := b.bound.curve
+
+theorem RenyiCurve.curve_sound (c : RenyiCurve) (p q : Law A)
+    (h : c.Holds p q) : RenyiCoreHolds c.curve p q := by
+  cases c with
+  | callback f => exact h
+  | affine e r => exact linearRenyi_sound p q e r h.1 h.2.1 h.2.2.1 h.2.2.2
+
 /-- Intersect certificates about the same laws, retaining a successful
     callback when the other cannot evaluate the batch. -/
 def intersectRenyi (f g : Curve) : Curve := fun xs =>
@@ -746,16 +771,16 @@ theorem intersectRenyi_sound (f g : Curve) (p q : Law A)
       · exact hf.2 xs u hu i a ha ha1
       · exact hg.2 xs v hv i a ha ha1
 
-def intersectOptionalRenyi (f g : Option Curve) : Option Curve :=
+def intersectOptionalRenyi (f g : Option RenyiCurve) : Option RenyiCurve :=
   match f,g with
-  | some c,some d => some (intersectRenyi c d)
+  | some c,some d => some (.callback (intersectRenyi c.curve d.curve))
   | some c,none => some c
   | none,g => g
 
-theorem intersectOptionalRenyi_sound (f g : Option Curve) (p q : Law A)
-    (hf : ∀ c, f = some c → RenyiCoreHolds c p q)
-    (hg : ∀ c, g = some c → RenyiCoreHolds c p q)
-    (c : Curve) (hc : intersectOptionalRenyi f g = some c) : RenyiCoreHolds c p q := by
+theorem intersectOptionalRenyi_sound (f g : Option RenyiCurve) (p q : Law A)
+    (hf : ∀ c, f = some c → c.Holds p q)
+    (hg : ∀ c, g = some c → c.Holds p q)
+    (c : RenyiCurve) (hc : intersectOptionalRenyi f g = some c) : c.Holds p q := by
   cases f with
   | none => exact hg c (by simpa [intersectOptionalRenyi] using hc)
   | some u =>
@@ -765,28 +790,30 @@ theorem intersectOptionalRenyi_sound (f g : Option Curve) (p q : Law A)
       subst c
       exact hf u rfl
     | some v =>
-      have he : intersectRenyi u v = c := by simpa [intersectOptionalRenyi] using hc
+      have he : RenyiCurve.callback (intersectRenyi u.curve v.curve) = c := by
+        simpa [intersectOptionalRenyi] using hc
       subst c
-      exact intersectRenyi_sound u v p q (hf u rfl) (hg v rfl)
+      exact intersectRenyi_sound u.curve v.curve p q
+        (u.curve_sound p q (hf u rfl)) (v.curve_sound p q (hg v rfl))
 
 /-- Intersect the exact curves only: approximate certificates may
     concern different pairs of good distributions. -/
-def DirectionalGuarantee.exactRenyi (g : DirectionalGuarantee) : Option Curve :=
+def DirectionalGuarantee.exactRenyi (g : DirectionalGuarantee) : Option RenyiCurve :=
   intersectOptionalRenyi
-    (g.renyi.bind fun b => if b.delta = 0 then some b.curve else none)
-    (intersectOptionalRenyi (g.pureBound.map fun e => linearRenyi e 0)
-      (g.zCDPBound.map (linearRenyi 0)))
+    (g.renyi.bind fun b => if b.delta = 0 then some b.bound else none)
+    (intersectOptionalRenyi (g.pureBound.map fun e => .affine e 0)
+      (g.zCDPBound.map (.affine 0)))
 
 theorem DirectionalGuarantee.exactRenyi_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
-    (c : Curve) (hc : g.exactRenyi = some c) : RenyiCoreHolds c p q := by
+    (c : RenyiCurve) (hc : g.exactRenyi = some c) : c.Holds p q := by
   apply intersectOptionalRenyi_sound _ _ p q ?_ ?_ c hc
   · intro u hu
     cases hr : g.renyi with
     | none => simp [hr] at hu
     | some b =>
       by_cases hd : b.delta = 0
-      · have he : b.curve = u := by simpa [hr,hd] using hu
+      · have he : b.bound = u := by simpa [hr,hd] using hu
         subst u
         simpa [RenyiRepresentation.Holds,WithMixture,hd] using hg.2.2.1 b hr
       · simp [hr,hd] at hu
@@ -796,21 +823,20 @@ theorem DirectionalGuarantee.exactRenyi_sound (g : DirectionalGuarantee) (p q : 
       cases he : g.pureBound with
       | none => simp [he] at hv
       | some e =>
-        have hh : linearRenyi e 0 = v := by simpa [he] using hv
+        have hh : RenyiCurve.affine e 0 = v := by simpa [he] using hv
         subst v
         obtain ⟨he0,hevent⟩ := g.pureBound_sound p q hg e he
-        apply linearRenyi_sound p q e 0 he0 le_rfl
-          (fun x => ⟨p.point_ne_top hp x,q.point_ne_top hq x⟩)
+        refine ⟨he0,le_rfl,fun x => ⟨p.point_ne_top hp x,q.point_ne_top hq x⟩,?_⟩
         intro a ha
         simpa using pureRenyiMoment p q hp hq e hevent a ha
     · intro v hv
       cases hr : g.zCDPBound with
       | none => simp [hr] at hv
       | some rho =>
-        have hh : linearRenyi 0 rho = v := by simpa [hr] using hv
+        have hh : RenyiCurve.affine 0 rho = v := by simpa [hr] using hv
         subst v
         have hz := g.zCDPBound_sound p q hg rho hr
-        apply linearRenyi_sound p q 0 rho le_rfl hz.1 hz.2.1
+        refine ⟨le_rfl,hz.1,hz.2.1,?_⟩
         intro a ha
         simpa only [Rat.cast_zero,zero_add] using
           (show (∑' x, p x^a*q x^(1-a)) ≤
@@ -899,6 +925,41 @@ theorem productRenyi_sound (f g : Curve) (p q : Law A) (r s : Law B)
               ring
             _ ≤ _ := ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
               (mul_le_mul_of_nonneg_left hle (sub_nonneg.mpr ha'.le)))
+
+def RenyiCurve.product (f g : RenyiCurve) : RenyiCurve :=
+  match f,g with
+  | .affine e r,.affine f s => .affine (e+f) (r+s)
+  | f,g => .callback (productRenyi f.curve g.curve)
+
+theorem RenyiCurve.product_sound (f g : RenyiCurve) (p q : Law A) (r s : Law B)
+    (hf : f.Holds p q) (hg : g.Holds r s) :
+    (f.product g).Holds (p.product r) (q.product s) := by
+  cases f with
+  | callback f =>
+    cases g with
+    | callback g => exact productRenyi_sound f g p q r s hf hg
+    | affine e t => exact productRenyi_sound f (linearRenyi e t) p q r s hf
+        ((RenyiCurve.affine e t).curve_sound r s hg)
+  | affine e t =>
+    cases g with
+    | callback g => exact productRenyi_sound (linearRenyi e t) g p q r s
+        ((RenyiCurve.affine e t).curve_sound p q hf) hg
+    | affine f u =>
+      refine ⟨add_nonneg hf.1 hg.1,add_nonneg hf.2.1 hg.2.1,?_,?_⟩
+      · intro ab
+        exact ⟨ENNReal.mul_ne_top (hf.2.2.1 ab.1).1 (hg.2.2.1 ab.2).1,
+          ENNReal.mul_ne_top (hf.2.2.1 ab.1).2 (hg.2.2.1 ab.2).2⟩
+      · intro a ha
+        rw [renyiMoment_product p q r s a hf.2.2.1 hg.2.2.1]
+        calc
+          _ ≤ ENNReal.ofReal (Real.exp ((a-1)*((e : ℝ)+(t : ℝ)*a))) *
+              ENNReal.ofReal (Real.exp ((a-1)*((f : ℝ)+(u : ℝ)*a))) :=
+            mul_le_mul' (hf.2.2.2 a ha) (hg.2.2.2 a ha)
+          _ = _ := by
+            rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+            congr 2
+            push_cast
+            ring
 
 /-- The total positive part of the signed likelihood-ratio difference is
     bounded by the approximate-DP slack, by choosing its positive support. -/
@@ -1086,12 +1147,16 @@ theorem WithMixture.imp (d : Rat) (p q : Law A)
     simp only [hz,ho,ite_false]
     exact ⟨pg,qg,pb,qb,hpg,hqg,hpb,hqb,hp,hq,hk pg qg hH⟩
 
+theorem RenyiRepresentation.curve_sound (b : RenyiRepresentation) (p q : Law A)
+    (h : b.Holds p q) : WithMixture b.delta p q (RenyiCoreHolds b.curve) :=
+  WithMixture.imp _ _ _ _ _ h (fun pg qg hg => b.bound.curve_sound pg qg hg)
+
 /-- Reuse an exact representation when present, then native approximate
     Rényi or a linear curve with the same zCDP mixture slack. -/
 def DirectionalGuarantee.compositionRenyi (g : DirectionalGuarantee) : Option RenyiRepresentation :=
   match g.exactRenyi with
   | some c => some ⟨c,0⟩
-  | none => g.renyi.orElse (fun _ => g.zcdp.map fun z => ⟨linearRenyi 0 z.rho,z.delta⟩)
+  | none => g.renyi.orElse (fun _ => g.zcdp.map fun z => ⟨.affine 0 z.rho,z.delta⟩)
 
 theorem DirectionalGuarantee.compositionRenyi_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
@@ -1101,7 +1166,7 @@ theorem DirectionalGuarantee.compositionRenyi_sound (g : DirectionalGuarantee) (
   | some c =>
     have hh : b = ⟨c,0⟩ := by simpa [he] using hb.symm
     subst b
-    change WithMixture 0 p q (RenyiCoreHolds c)
+    change WithMixture 0 p q (fun pg qg => c.Holds pg qg)
     exact ⟨le_rfl,by decide,by simpa using g.exactRenyi_sound p q hg hp hq c he⟩
   | none =>
     cases hr : g.renyi with
@@ -1113,12 +1178,12 @@ theorem DirectionalGuarantee.compositionRenyi_sound (g : DirectionalGuarantee) (
       cases hz : g.zcdp with
       | none => simp [he,hr,hz] at hb
       | some z =>
-        have hh : b = ⟨linearRenyi 0 z.rho,z.delta⟩ := by simpa [he,hr,hz] using hb.symm
+        have hh : b = ⟨.affine 0 z.rho,z.delta⟩ := by simpa [he,hr,hz] using hb.symm
         subst b
         have h := hg.2.2.2.1 z hz
         apply WithMixture.imp z.delta p q (ZCDP.Holds z.rho) _ h.2
         intro pg qg hz
-        apply linearRenyi_sound pg qg 0 z.rho le_rfl hz.1 hz.2.1
+        refine ⟨le_rfl,hz.1,hz.2.1,?_⟩
         intro a ha
         simpa only [Rat.cast_zero,zero_add] using
           (show (∑' x, pg x^a*qg x^(1-a)) ≤
@@ -1140,7 +1205,7 @@ def DirectionalGuarantee.product (g h : DirectionalGuarantee) : DirectionalGuara
       else do
         let f ← g.compositionRenyi
         let k ← h.compositionRenyi
-        some ⟨productRenyi f.curve k.curve,productSlack f.delta k.delta⟩
+        some ⟨f.bound.product k.bound,productSlack f.delta k.delta⟩
     zcdp := do
       let a ← g.zcdp
       let b ← h.zcdp
@@ -1170,13 +1235,13 @@ theorem DirectionalGuarantee.product_sound (p q : Law A) (r s : Law B)
         cases hk : h.compositionRenyi with
         | none => simp [DirectionalGuarantee.product,hredundant,hf,hk] at hb
         | some k =>
-          have he : b = ⟨productRenyi f.curve k.curve,productSlack f.delta k.delta⟩ := by
+          have he : b = ⟨f.bound.product k.bound,productSlack f.delta k.delta⟩ := by
             simpa [DirectionalGuarantee.product,hredundant,hf,hk] using hb.symm
           subst b
           exact WithMixture.product _ _ p q r s _ _ _
             (g.compositionRenyi_sound p q hg hp hq f hf)
             (h.compositionRenyi_sound r s hh hr hs k hk) hp hq hr hs
-            (fun pg qg rg sg h1 h2 => productRenyi_sound f.curve k.curve pg qg rg sg h1 h2)
+            (fun pg qg rg sg h1 h2 => f.bound.product_sound k.bound pg qg rg sg h1 h2)
   · intro b hb
     cases he : g.zcdp with
     | none => simp [DirectionalGuarantee.product,he] at hb
