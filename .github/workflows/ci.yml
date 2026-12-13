@@ -1,4 +1,4 @@
-name: Native viability
+name: One-off sampler comparison
 on:
   push:
   workflow_dispatch:
@@ -69,28 +69,20 @@ jobs:
           path: .lake/packages
           key: ${{ steps.keys.outputs.proof }}
 
-      - name: Check proofs, mechanism tests, and numerical axioms
+      - name: Benchmark cleanup
         run: |
-          lake build OpenDP
-          lake env lean tests/mechanisms.lean
-          lake env lean experiments/NumericsAxioms.lean
+          lake build noiseBench
+          for i in 1 2 3; do
+            echo "cleanup trial $i"
+            /usr/bin/time -f 'peak RSS %M KiB' .lake/build/bin/noiseBench
+          done
 
-      - name: Compile native dependency closure
-        run: lake build nativeLinkInfo
-
-      - name: Save native dependencies
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .lake/packages
-          key: ${{ steps.keys.outputs.native }}
-
-      - name: Link native library and run integration tests
-        run: bash scripts/build-native.sh
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-linux
-          path: |
-            build/*
-            .lake/build/ir/OpenDP.c
+      - name: Benchmark original sampler implementation
+        run: |
+          git fetch --depth=1 origin a9398df729eaf355f9ed26c9f8fcefac3fe19f9b
+          git restore --source=a9398df729eaf355f9ed26c9f8fcefac3fe19f9b -- OpenDP/Samplers
+          lake build noiseBench
+          for i in 1 2 3; do
+            echo "baseline trial $i"
+            /usr/bin/time -f 'peak RSS %M KiB' .lake/build/bin/noiseBench
+          done

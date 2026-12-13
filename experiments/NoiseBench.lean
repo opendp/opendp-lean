@@ -1,4 +1,4 @@
-import OpenDP.Measurements.Gaussian
+import OpenDP.Samplers.Gaussian
 
 open OpenDP.Compact
 open OpenDP.Compact.Sampler
@@ -27,3 +27,5 @@ def main : IO Unit := do
   benchScale 1000 1 (by decide) (by decide)
   benchScale (2^40) 1 (by decide) (by decide)
   benchScale (2^100+1) (2^60) (by decide) (by decide)
+  bench "Laplace lattice 2^1074" (discreteLaplace (2^1074) 1 (Nat.pow_pos (by decide)) (by decide)) 1000
+  bench "Gaussian lattice 2^1074" (discreteGaussian (2^1074) 1 (Nat.pow_pos (by decide)) (by decide)) 1000
