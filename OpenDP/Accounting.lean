@@ -1851,6 +1851,130 @@ theorem renyiMoment_test (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbabil
       intro x
       rw [← mul_add,add_comm (test x),tsub_add_cancel_of_le (ht x),mul_one]
 
+/-- Affine randomized postprocessing of a binary test. -/
+theorem Law.testMass_affine (p : Law A) (hp : p.IsProbability)
+    (test : A → ℝ≥0∞) (ht : ∀ x, test x ≤ 1)
+    (t b : ℝ) (ht0 : 0 ≤ t) (hb0 : 0 ≤ b) :
+    (p.testMass (fun x => ENNReal.ofReal t*test x+ENNReal.ofReal b)).toReal =
+      t*(p.testMass test).toReal+b := by
+  have he : p.testMass (fun x => ENNReal.ofReal t*test x+ENNReal.ofReal b) =
+      ENNReal.ofReal t*p.testMass test+ENNReal.ofReal b := by
+    unfold Law.testMass
+    calc
+      _ = ∑' x, (ENNReal.ofReal t*(p x*test x)+p x*ENNReal.ofReal b) := by
+        apply tsum_congr
+        intro x
+        rw [mul_add]
+        ac_rfl
+      _ = _ := by rw [tsum_add,ENNReal.tsum_mul_left,ENNReal.tsum_mul_right,hp,one_mul]
+  have hf : p.testMass test ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) (p.testMass_le_one hp test ht)
+  rw [he,ENNReal.toReal_add (ENNReal.mul_ne_top (by simp) hf) (by simp),
+    ENNReal.toReal_mul,ENNReal.toReal_ofReal ht0,ENNReal.toReal_ofReal hb0]
+
+/-- Any point strictly inside the rectangle between a test's two
+    error probabilities and the diagonal is itself a randomized test.
+    This avoids a separate calculus proof of Bernoulli monotonicity. -/
+theorem Law.testMass_corner (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (test : A → ℝ≥0∞) (ht : ∀ x, test x ≤ 1)
+    (u v : ℝ) (huv : u < v)
+    (hu : (p.testMass test).toReal ≤ u) (hv : v ≤ (q.testMass test).toReal) :
+    ∃ w : A → ℝ≥0∞, (∀ x, w x ≤ 1) ∧
+      (p.testMass w).toReal = u ∧ (q.testMass w).toReal = v := by
+  let P := (p.testMass test).toReal
+  let Q := (q.testMass test).toReal
+  have hP : 0 ≤ P := ENNReal.toReal_nonneg
+  have hQ : Q ≤ 1 := by
+    simpa [Q] using ENNReal.toReal_mono (by simp : (1 : ℝ≥0∞) ≠ ∞)
+      (q.testMass_le_one hq test ht)
+  have hd : 0 < Q-P := by dsimp [P,Q] at *; linarith
+  let t := (v-u)/(Q-P)
+  let b := u-t*P
+  have ht0 : 0 ≤ t := div_nonneg (sub_nonneg.mpr huv.le) hd.le
+  have htu : t ≤ 1 := by
+    apply (div_le_iff₀ hd).2
+    dsimp [P,Q] at *
+    linarith
+  have htp : t*P ≤ P := by
+    simpa only [one_mul] using mul_le_mul_of_nonneg_right htu hP
+  have hb0 : 0 ≤ b := by dsimp [b,P] at *; linarith
+  have hdiff : t*(Q-P) = v-u := by
+    dsimp [t]
+    exact div_mul_cancel₀ _ hd.ne'
+  have hp' : t*P+b = u := by dsimp [b]; ring
+  have hq' : t*Q+b = v := by dsimp [b]; nlinarith only [hdiff]
+  have htotal : t+b ≤ 1 := by
+    have hh : t*(1-Q) ≤ 1-Q := by
+      simpa only [one_mul] using mul_le_mul_of_nonneg_right htu (sub_nonneg.mpr hQ)
+    change v ≤ Q at hv
+    nlinarith only [hh,hq',hv]
+  let w : A → ℝ≥0∞ := fun x => ENNReal.ofReal t*test x+ENNReal.ofReal b
+  refine ⟨w,?_,?_,?_⟩
+  · intro x
+    change ENNReal.ofReal t*test x+ENNReal.ofReal b ≤ 1
+    calc
+      _ ≤ ENNReal.ofReal t*1+ENNReal.ofReal b :=
+        add_le_add (mul_le_mul' le_rfl (ht x)) le_rfl
+      _ ≤ 1 := by
+        rw [mul_one,← ENNReal.ofReal_add ht0 hb0,← ENNReal.ofReal_one]
+        exact ENNReal.ofReal_le_ofReal htotal
+  · exact (p.testMass_affine hp test ht t b ht0 hb0).trans hp'
+  · exact (q.testMass_affine hq test ht t b ht0 hb0).trans hq'
+
+/-- A certified excluded interior point bounds an entire testing
+    rectangle, in either orientation of the Rényi certificate. -/
+theorem renyiTest_excluded (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (a g u v : Rat) (ha : 1 < a) (huv : u < v)
+    (forward : Bool)
+    (h : (∑' x, (if forward then p else q) x^(a : ℝ)*
+        (if forward then q else p) x^(1-(a : ℝ))) ≤
+      ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(g : ℝ))))
+    (hex : Numerics.bernoulliExceeds a g (if forward then u else v)
+      (if forward then v else u) = true)
+    (test : A → ℝ≥0∞) (ht : ∀ x, test x ≤ 1)
+    (hu : (p.testMass test).toReal ≤ (u : ℝ)) :
+    (q.testMass test).toReal < (v : ℝ) := by
+  by_contra! hv
+  obtain ⟨w,hw,hp',hq'⟩ := Law.testMass_corner p q hp hq test ht
+    (u : ℝ) (v : ℝ) (by exact_mod_cast huv) hu hv
+  have fin (r : Law A) (hr : r.IsProbability) (f : A → ℝ≥0∞) (hf : ∀ x,f x ≤ 1) :
+      r.testMass f ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) (r.testMass_le_one hr f hf)
+  have hcompl (r : Law A) (hr : r.IsProbability) :
+      (r.testMass (fun x => 1-w x)).toReal = 1-(r.testMass w).toReal := by
+    have hh := congrArg ENNReal.toReal (r.testMass_compl hr w hw)
+    rw [ENNReal.toReal_add (fin r hr w hw) (fin r hr _ (fun _ => tsub_le_self)),
+      ENNReal.toReal_one] at hh
+    linarith
+  have hmoment (r s : Law A) (hr : r.IsProbability) (hs : s.IsProbability)
+      (hm : (∑' x,r x^(a : ℝ)*s x^(1-(a : ℝ))) ≤
+        ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(g : ℝ)))) :
+      ((r.testMass w).toReal)^(a : ℝ)*((s.testMass w).toReal)^(1-(a : ℝ))+
+      (1-(r.testMass w).toReal)^(a : ℝ)*(1-(s.testMass w).toReal)^(1-(a : ℝ)) ≤
+        Real.exp (((a : ℝ)-1)*(g : ℝ)) := by
+    have hh := (renyiMoment_test r s hr hs w hw (a : ℝ) (by exact_mod_cast ha)).trans hm
+    -- Every summand is finite because the total is bounded.
+    have h1 : (r.testMass w)^(a : ℝ)*(s.testMass w)^(1-(a : ℝ)) ≠ ∞ :=
+      ne_top_of_le_ne_top (by simp) (le_self_add.trans hh)
+    have h2 : (r.testMass (fun x => 1-w x))^(a : ℝ)*
+        (s.testMass (fun x => 1-w x))^(1-(a : ℝ)) ≠ ∞ :=
+      ne_top_of_le_ne_top (by simp) ((le_add_left le_rfl).trans hh)
+    have hh' := ENNReal.toReal_mono (by simp) hh
+    rw [ENNReal.toReal_add h1 h2,ENNReal.toReal_mul,ENNReal.toReal_mul,
+      ← ENNReal.toReal_rpow,← ENNReal.toReal_rpow,
+      ← ENNReal.toReal_rpow,← ENNReal.toReal_rpow,
+      hcompl r hr,hcompl s hs,ENNReal.toReal_ofReal (Real.exp_nonneg _)] at hh'
+    exact hh'
+  cases forward
+  · simp only [Bool.false_eq_true,ite_false] at h hex
+    have hh := hmoment q p hq hp h
+    rw [hq',hp'] at hh
+    exact (not_lt_of_ge hh) (Numerics.bernoulliExceeds_sound a g v u hex)
+  · simp only [ite_true] at h hex
+    have hh := hmoment p q hp hq h
+    rw [hp',hq'] at hh
+    exact (not_lt_of_ge hh) (Numerics.bernoulliExceeds_sound a g u v hex)
+
 /-- Bound the type-II error of every randomized test with type-I error
     at most alpha. This is directional: P is the null law. -/
 def TradeoffHolds (alpha : Rat) (b : Numerics.Binary64) (p q : Law A) : Prop :=
