@@ -98,17 +98,19 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- The smallest positive subnormal is accepted; only its epsilon
 -- overflows to infinity, not the scale or the sampler.
 #eval show IO Unit from do
-  let some p := makeDiscreteLaplaceFloat 3
+  let domain : IntDomain Int := {bounds := {lower := some (-5), upper := some 5}}
+  let some p := makeDiscreteLaplaceFloat domain .unit 3
     | throw (IO.userError "positive scale rejected")
-  let some tiny := makeDiscreteLaplaceFloat (Float.ofBits 1)
+  let some tiny := makeDiscreteLaplaceFloat {} .unit (Float.ofBits 1)
     | throw (IO.userError "positive subnormal scale rejected")
-  unless (epsilon (p.map (1 : Nat))).toNatBits == 0x3fd5555555555556 &&
+  unless (thenMeasurement (identity domain AbsoluteDistance.unit True.intro) p).isSome &&
+      (epsilon (p.map (1 : Nat))).toNatBits == 0x3fd5555555555556 &&
       (epsilon (tiny.map (1 : Nat))).toNatBits == 0x7ff0000000000000 do
     throw (IO.userError "Laplace privacy map rounding or overflow")
-  unless (makeDiscreteLaplaceFloat 0).isNone &&
-      (makeDiscreteLaplaceFloat (-1)).isNone &&
-      (makeDiscreteLaplaceFloat Float.inf).isNone &&
-      (makeDiscreteLaplaceFloat (Float.ofBits 0x7ff8000000000000)).isNone do
+  unless (makeDiscreteLaplaceFloat {} .unit 0).isNone &&
+      (makeDiscreteLaplaceFloat {} .unit (-1)).isNone &&
+      (makeDiscreteLaplaceFloat {} .unit Float.inf).isNone &&
+      (makeDiscreteLaplaceFloat {} .unit (Float.ofBits 0x7ff8000000000000)).isNone do
     throw (IO.userError "invalid Laplace scale accepted")
 
 -- At sigma=1/2, a negative zero proposal is rejected and the next
@@ -197,12 +199,12 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
     throw (IO.userError "negative-infinite core profile")
 
 #eval show IO Unit from do
-  let some m := makeDiscreteGaussianFloat 3
+  let some m := makeDiscreteGaussianFloat {} .unit 3
     | throw (IO.userError "Gaussian scale rejected")
   unless (m.map (1 : Nat)).forward.zCDPBound == some (1/18) &&
       (m.map (3 : Nat)).forward.zCDPBound == some (1/2) &&
       (m.map (0 : Nat)).allowsZCDP 0 && !(m.map (1 : Nat)).allowsZCDP 0 &&
-      (makeDiscreteGaussianFloat 0).isNone && (makeDiscreteGaussianFloat Float.inf).isNone do
+      (makeDiscreteGaussianFloat {} .unit 0).isNone && (makeDiscreteGaussianFloat {} .unit Float.inf).isNone do
     throw (IO.userError "Gaussian privacy map or scale validation")
 
 -- Directional composition retains opposing asymmetries until reporting.
@@ -434,9 +436,12 @@ run_cmd do
 -- Joint geometry: squared L2 distance 25 for changes of 3 and 4.
 -- Use a non-unit scale so the privacy maps exercise their exact quotient.
 #eval show IO Unit from do
-  let l := makeVectorLaplace 2 2 1 (by decide) (by decide)
-  let g := makeVectorGaussian 2 2 1 (by decide) (by decide)
-  unless coordinateDistance 1 [3,0] [0,4] == 7 &&
+  let domain : VectorDomain (IntDomain Int) :=
+    ⟨{bounds := {lower := some (-4), upper := some 4}}, none⟩
+  let l := makeVectorLaplace domain .unit 2 1 (by decide) (by decide)
+  let g := makeVectorGaussian domain .unit 2 1 (by decide) (by decide)
+  unless decide (l.inputDomain = domain ∧ g.inputDomain = domain) &&
+      coordinateDistance 1 [3,0] [0,4] == 7 &&
       coordinateDistance 2 [3,0] [0,4] == 25 &&
       (epsilon (l.map (7 : Nat))).toNatBits == 0x400c000000000000 &&
       (g.map (25 : Nat)).forward.zcdp.map (·.rho) == some (25/8 : Rat) &&

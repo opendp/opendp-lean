@@ -9,9 +9,32 @@ set_option warningAsError true
 namespace OpenDP
 
 
-def count : Transformation FloatArrayDomain LengthDistance (IntDomain Nat) DirectionalDistance where
-  inputDomain := {}
-  inputMetric := .unit
+theorem edits_length (h : Edits xs ys d) :
+    xs.length ≤ ys.length + d ∧ ys.length ≤ xs.length + d := by
+  induction h with
+  | nil d => simp
+  | keep a h ih => simp only [List.length_cons] at *; omega
+  | left a h ih => simp only [List.length_cons] at *; omega
+  | right a h ih => simp only [List.length_cons] at *; omega
+
+def makeCount [Domain D] (domain : VectorDomain D) (metric : InsertDeleteDistance) :
+    Transformation (VectorDomain D) InsertDeleteDistance (IntDomain Nat) DirectionalDistance where
+  inputDomain := domain
+  inputMetric := metric
+  outputDomain := {}
+  outputMetric := .unit
+  inputCompatible := True.intro
+  outputCompatible := True.intro
+  eval xs := xs.length
+  map (d : Nat) := (d,d)
+  valid _ _ := ⟨True.intro, True.intro⟩
+  stable _ _ _ _ _ h := edits_length h
+
+/-- Packed-array count under the weaker length-only metric. -/
+def makeFloatArrayCount (domain : FloatArrayDomain) (metric : LengthDistance) :
+    Transformation FloatArrayDomain LengthDistance (IntDomain Nat) DirectionalDistance where
+  inputDomain := domain
+  inputMetric := metric
   outputDomain := {}
   outputMetric := .unit
   inputCompatible := True.intro
@@ -55,9 +78,11 @@ theorem boundedSum_stable (k : Nat) (h : Edits xs ys d) :
     simp only [boundedSumEval_cons,Nat.mul_succ] at *
     omega
 
-def boundedSum (k : Nat) : Transformation (VectorDomain (IntDomain Nat)) InsertDeleteDistance (IntDomain Nat) DirectionalDistance where
-  inputDomain := ⟨{},none⟩
-  inputMetric := .unit
+def makeBoundedSum (domain : VectorDomain (IntDomain Nat)) (metric : InsertDeleteDistance)
+    (k : Nat) :
+    Transformation (VectorDomain (IntDomain Nat)) InsertDeleteDistance (IntDomain Nat) DirectionalDistance where
+  inputDomain := domain
+  inputMetric := metric
   outputDomain := {}
   outputMetric := .unit
   inputCompatible := True.intro
@@ -67,9 +92,10 @@ def boundedSum (k : Nat) : Transformation (VectorDomain (IntDomain Nat)) InsertD
   valid _ _ := ⟨True.intro, True.intro⟩
   stable _ _ _ _ _ h := boundedSum_stable k h
 
-def clamp (k : Nat) : Transformation (IntDomain Nat) DirectionalDistance (IntDomain Nat) DirectionalDistance where
-  inputDomain := {}
-  inputMetric := .unit
+def makeClamp (domain : IntDomain Nat) (metric : DirectionalDistance) (k : Nat) :
+    Transformation (IntDomain Nat) DirectionalDistance (IntDomain Nat) DirectionalDistance where
+  inputDomain := domain
+  inputMetric := metric
   outputDomain := {bounds := {upper := some k}}
   outputMetric := .unit
   inputCompatible := True.intro

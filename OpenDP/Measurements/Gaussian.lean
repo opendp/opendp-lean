@@ -234,10 +234,11 @@ theorem gaussianAt_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den)
         _ ≤ _ := mul_le_mul_of_nonneg_right
           (mul_le_mul_of_nonneg_right hR (by linarith)) (by linarith)
 
-def makeDiscreteGaussian (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+def makeDiscreteGaussian (domain : IntDomain Int) (metric : AbsoluteDistance)
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     Measurement (IntDomain Int) AbsoluteDistance Int where
-  inputDomain := {}
-  inputMetric := .unit
+  inputDomain := domain
+  inputMetric := metric
   inputCompatible := True.intro
   eval := gaussianAt num den hn hd
   map d := PrivacyGuarantee.zCDP (gaussianRho num den d)
@@ -246,11 +247,11 @@ def makeDiscreteGaussian (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     exact PrivacyGuarantee.zCDP_sound _ _ _ (gaussianAt_zCDP num den hn hd x y d h.1 h.2)
       (gaussianAt_zCDP num den hn hd y x d h.2 h.1)
 
-def makeDiscreteGaussianFloat (scale : Float) :
+def makeDiscreteGaussianFloat (domain : IntDomain Int) (metric : AbsoluteDistance) (scale : Float) :
     Option (Measurement (IntDomain Int) AbsoluteDistance Int) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s.num.toNat then
-    some (makeDiscreteGaussian s.num.toNat s.den h s.den_pos)
+    some (makeDiscreteGaussian domain metric s.num.toNat s.den h s.den_pos)
   else none
 
 end OpenDP

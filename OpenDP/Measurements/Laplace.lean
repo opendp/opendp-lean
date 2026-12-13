@@ -128,10 +128,11 @@ theorem laplaceAt_bound (num den : Nat) (hn : 0 < num) (hd : 0 < den)
 
 /-- Positive rational scale, unbounded integer carrier, and a single
     outward rounding of the exact sensitivity/scale quotient. -/
-def makeDiscreteLaplace (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+def makeDiscreteLaplace (domain : IntDomain Int) (metric : AbsoluteDistance)
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     Measurement (IntDomain Int) AbsoluteDistance Int where
-  inputDomain := {}
-  inputMetric := .unit
+  inputDomain := domain
+  inputMetric := metric
   inputCompatible := True.intro
   eval := laplaceAt num den hn hd
   map d := PrivacyGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
@@ -154,11 +155,11 @@ def makeDiscreteLaplace (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
 /-- A finite positive binary64 scale is an exact positive rational.
     The denominator invariant is supplied by Rat, not a second runtime check.
     Reject zero, negative scales, infinities and NaNs. -/
-def makeDiscreteLaplaceFloat (scale : Float) :
+def makeDiscreteLaplaceFloat (domain : IntDomain Int) (metric : AbsoluteDistance) (scale : Float) :
     Option (Measurement (IntDomain Int) AbsoluteDistance Int) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s.num.toNat then
-    some (makeDiscreteLaplace s.num.toNat s.den h s.den_pos)
+    some (makeDiscreteLaplace domain metric s.num.toNat s.den h s.den_pos)
   else none
 
 end OpenDP
