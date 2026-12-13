@@ -102,7 +102,7 @@ free_t(row_id)
 space = lib.odp_space_int_vector(1, 64, 7, 2**64 - 4, 4, 2)
 assert lib.odp_space_carrier_tag(space, c.byref(out)) == 0 and out.value == 5
 assert lib.odp_space_metric_tag(space, c.byref(out)) == 0 and out.value == 5
-assert lib.odp_space_distance_tag(space, c.byref(out)) == 0 and out.value == 0
+assert lib.odp_space_distance_tag(space, c.byref(out)) == 0 and out.value == 9
 assert unpack(lib.odp_space_lower(space), lib.odp_value_as_int64_bits) == 2**64 - 4
 assert unpack(lib.odp_space_upper(space), lib.odp_value_as_int64_bits) == 4
 assert unpack(lib.odp_space_size(space), as_nat) == 2
@@ -393,6 +393,16 @@ l = lib.odp_make_vector_laplace(2, bits(2.0))
 g = lib.odp_make_vector_gaussian(2, bits(2.0))
 assert l and g and not lib.odp_measure_pair(l, g)
 assert not lib.odp_make_vector_gaussian(2, bits(0.0))
+# The radius is not its square. Fractional binary64 radii are decoded exactly.
+radius = lib.odp_value_radius(bits(1.5))
+assert radius and lib.odp_value_as_radius(radius, c.byref(out)) == 0 and out.value == bits(1.5)
+certificate = measure_map(g, radius)
+assert lib.odp_guarantee_allows_zcdp(certificate, 9, 32, c.byref(out)) == 0 and out.value == 1
+assert lib.odp_guarantee_allows_zcdp(certificate, 1, 4, c.byref(out)) == 0 and out.value == 0
+free_v(certificate)
+free_v(radius)
+for invalid in (-1.0, math.inf, math.nan):
+    assert not lib.odp_value_radius(bits(invalid))
 xs = lib.odp_value_int_list_empty()
 assert not measure_invoke(l, xs)
 for x in (4, (1 << 64) - 3):

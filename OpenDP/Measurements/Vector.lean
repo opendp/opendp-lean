@@ -195,29 +195,28 @@ def makeVectorLaplace (domain : VectorDomain (IntDomain Int)) (metric : L1Distan
       (bound y x h.1.symm (by rw [coordinateDistance_comm 1 y x]; exact h.2))
 
 
-def makeVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : SquaredL2Distance)
+def makeVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : L2Distance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain Int)) SquaredL2Distance (List Int) where
+    Measurement (VectorDomain (IntDomain Int)) L2Distance (List Int) where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := True.intro
   eval := vectorNoise (gaussianAt num den hn hd)
-  map d := PrivacyGuarantee.zCDP ((d : Rat)*den*den/(2*(num : Rat)*num))
+  map (d : Rat) := PrivacyGuarantee.zCDP (d*d*den*den/(2*(num : Rat)*num))
   normalized x _ := vectorNoise_normalized _ (fun a =>
     Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized num den hn hd)) x
-  private' x y d _ _ h := by
+  private' x y (d : Rat) _ _ h := by
     have bound (u v : List Int) (hlen : u.length = v.length)
-        (hdist : coordinateDistance 2 u v ≤ d) :
-        ZCDP.Holds (((d : Rat)*den*den/(2*(num : Rat)*num)))
+        (hdist : (coordinateDistance 2 u v : Rat) ≤ d*d) :
+        ZCDP.Holds (d*d*den*den/(2*(num : Rat)*num))
           (vectorNoise (gaussianAt num den hn hd) u).law
           (vectorNoise (gaussianAt num den hn hd) v).law := by
       apply ZCDP.weaken _ _ _ _ (vectorGaussian_zCDP num den hn hd u v hlen)
-      have hh : (coordinateDistance 2 u v : Rat) ≤ (d : Rat) := by exact_mod_cast hdist
       exact div_le_div_of_nonneg_right
-        (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hh (by positivity)) (by positivity))
+        (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hdist (by positivity)) (by positivity))
         (by positivity)
-    exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y h.1 h.2)
-      (bound y x h.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2))
+    exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y h.2.1 h.2.2)
+      (bound y x h.2.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2.2))
 
 
 def makeVectorLaplaceFloat (domain : VectorDomain (IntDomain Int)) (metric : L1Distance)
@@ -228,9 +227,9 @@ def makeVectorLaplaceFloat (domain : VectorDomain (IntDomain Int)) (metric : L1D
     some (makeVectorLaplace domain metric s.num.toNat s.den h s.den_pos)
   else none
 
-def makeVectorGaussianFloat (domain : VectorDomain (IntDomain Int)) (metric : SquaredL2Distance)
+def makeVectorGaussianFloat (domain : VectorDomain (IntDomain Int)) (metric : L2Distance)
     (scale : Float) :
-    Option (Measurement (VectorDomain (IntDomain Int)) SquaredL2Distance (List Int)) := do
+    Option (Measurement (VectorDomain (IntDomain Int)) L2Distance (List Int)) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s.num.toNat then
     some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)
