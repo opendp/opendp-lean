@@ -172,6 +172,88 @@ theorem laplaceCutoff (k m : Nat) (e rate : ℝ)
         exact_mod_cast hi
       nlinarith
 
+/-- A sign-separated event realizes the hockey-stick bound. This statement
+    also handles ties at the cutoff without requiring a strict inequality. -/
+theorem Law.mass_maximizer (p q : Law A) (hq : q.IsProbability)
+    (c : ℝ≥0∞) (hc : c ≠ ∞) (cut event : A → Bool)
+    (hpos : ∀ z, cut z = true → c*q z ≤ p z)
+    (hneg : ∀ z, cut z = false → p z ≤ c*q z) :
+    p.mass event ≤ c*q.mass event+(p.mass cut-c*q.mass cut) := by
+  have hsum : p.mass cut = (∑' z, (p z-c*q z))+c*q.mass cut := by
+    unfold Law.mass
+    rw [← ENNReal.tsum_mul_left,← tsum_add]
+    apply tsum_congr
+    intro z
+    cases hz : cut z
+    · simp [tsub_eq_zero_of_le (hneg z hz)]
+    · simp only [ite_true]
+      exact (tsub_add_cancel_of_le (hpos z hz)).symm
+  have hfin : c*q.mass cut ≠ ∞ :=
+    ENNReal.mul_ne_top hc (ne_top_of_le_ne_top (by simp) (q.mass_le_one_of_probability hq cut))
+  have hres : (∑' z, (p z-c*q z)) = p.mass cut-c*q.mass cut :=
+    ENNReal.eq_sub_of_add_eq hfin hsum.symm
+  rw [← hres]
+  unfold Law.mass
+  rw [← ENNReal.tsum_mul_left,← tsum_add]
+  apply tsum_le_tsum
+  intro z
+  cases hz : event z
+  · simp [hz]
+  · simp only [hz,ite_true]
+    rcases le_total (p z) (c*q z) with h | h
+    · exact h.trans le_self_add
+    · rw [add_comm,tsub_add_cancel_of_le h]
+
+/-- The maximizing event for a pair at distance k, when m brackets
+    the privacy-loss threshold. -/
+theorem laplaceAt_hockeyStick (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (k m : Nat) (e : ℝ) (hm : m ≤ k) (he : 0 ≤ e)
+    (hlo : e ≤ ((den : ℝ)/num)*((k : ℝ)-2*(m : ℝ)))
+    (hhi : ((den : ℝ)/num)*((k : ℝ)-2*((m : ℝ)+1)) ≤ e)
+    (event : Int → Bool) :
+    let p : Law Int := (laplaceAt num den hn hd 0).law
+    let q : Law Int := (laplaceAt num den hn hd (k : Int)).law
+    let c := ENNReal.ofReal (Real.exp e)
+    let cut : Int → Bool := fun z => decide (z ≤ (m : Int))
+    p.mass event ≤ c*q.mass event+(p.mass cut-c*q.mass cut) := by
+  dsimp only
+  let rate : ℝ := (den : ℝ)/num
+  have hr : 0 < rate := by dsimp [rate]; positivity
+  let p : Law Int := (laplaceAt num den hn hd 0).law
+  let q : Law Int := (laplaceAt num den hn hd (k : Int)).law
+  let c := ENNReal.ofReal (Real.exp e)
+  let C := (Sampler.discreteLaplace num den hn hd).law 0
+  have hp (z : Int) : p z = C*ENNReal.ofReal (Real.exp (-rate*(z.natAbs : ℝ))) := by
+    dsimp [p]
+    rw [laplaceAt_law,sub_zero,Sampler.discreteLaplace_law_relative]
+    change C*ENNReal.ofReal (Real.exp (-(den : ℝ)*(z.natAbs : ℝ)/num)) = _
+    congr 2
+    dsimp [rate]
+    ring
+  have hq (z : Int) : c*q z =
+      C*ENNReal.ofReal (Real.exp (e-rate*((z-(k : Int)).natAbs : ℝ))) := by
+    dsimp [q]
+    rw [laplaceAt_law,Sampler.discreteLaplace_law_relative]
+    change ENNReal.ofReal (Real.exp e)*(C*ENNReal.ofReal
+      (Real.exp (-(den : ℝ)*((z-(k : Int)).natAbs : ℝ)/num))) = _
+    rw [show e-rate*((z-(k : Int)).natAbs : ℝ) =
+        e+(-(den : ℝ)*((z-(k : Int)).natAbs : ℝ)/num) by dsimp [rate]; ring,
+      Real.exp_add,ENNReal.ofReal_mul (Real.exp_nonneg _)]
+    ac_rfl
+  change p.mass event ≤ c*q.mass event+
+    (p.mass (fun z => decide (z ≤ (m : Int)))-c*q.mass (fun z => decide (z ≤ (m : Int))))
+  apply Law.mass_maximizer p q (laplaceAt_normalized num den hn hd _) c (by simp [c])
+  · intro z hz
+    have hz' : z ≤ (m : Int) := of_decide_eq_true hz
+    have h := (laplaceCutoff k m e rate hr hm he hlo hhi z).1 hz'
+    rw [hq,hp]
+    exact mul_le_mul' le_rfl (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by linarith)))
+  · intro z hz
+    have hz' : (m : Int) < z := lt_of_not_ge (of_decide_eq_false hz)
+    have h := (laplaceCutoff k m e rate hr hm he hlo hhi z).2 hz'
+    rw [hq,hp]
+    exact mul_le_mul' le_rfl (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by linarith)))
+
 noncomputable def laplaceMass (p : Sampler Nat) (x : Int)
     (event : Int → Bool) (ab : Nat × Nat) : ℝ≥0∞ :=
   if event (x + ((ab.1 : Int)-(ab.2 : Int))) then p.law ab.1 * p.law ab.2 else 0
