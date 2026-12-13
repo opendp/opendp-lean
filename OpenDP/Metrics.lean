@@ -9,6 +9,16 @@ set_option warningAsError true
 namespace OpenDP
 
 
+inductive RatAbsoluteDistance where
+  | unit
+  deriving DecidableEq
+
+@[reducible]
+instance : Metric RatAbsoluteDistance := ⟨Rat⟩
+
+instance : MetricSpace RatDomain RatAbsoluteDistance where
+  close _ _ (x : Rat) (y : Rat) (d : Rat) := |x-y| ≤ d
+
 inductive AbsoluteDistance where | unit deriving DecidableEq
 inductive DirectionalDistance where | unit deriving DecidableEq
 inductive LengthDistance where | unit deriving DecidableEq
