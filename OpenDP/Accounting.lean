@@ -1806,6 +1806,51 @@ theorem Law.testMass_bound (p q : Law A) (hq : q.IsProbability)
       rw [tsum_add,ENNReal.tsum_mul_left]
     _ ≤ _ := add_le_add le_rfl (hockeyStick_le p q hq c d hc h)
 
+/-- Multiplying both laws by the same test weight multiplies the
+    Rényi moment integrand by that weight, including at zero weight. -/
+private theorem weightedRenyiMoment (p q w : ℝ≥0∞) (a : ℝ) (ha : 1 < a)
+    (hp : p ≠ ∞) (hq : q ≠ ∞) (hw : w ≤ 1) :
+    (p*w)^a*(q*w)^(1-a) = (p^a*q^(1-a))*w := by
+  have hwf : w ≠ ∞ := ne_top_of_le_ne_top (by simp) hw
+  have ha0 : 0 < a := by linarith
+  by_cases hz : w = 0
+  · simp [hz,ENNReal.zero_rpow_of_pos ha0]
+  · rw [ENNReal.mul_rpow_of_ne_top hp hwf,ENNReal.mul_rpow_of_ne_top hq hwf]
+    calc
+      _ = (p^a*q^(1-a))*(w^a*w^(1-a)) := by ac_rfl
+      _ = _ := by rw [← ENNReal.rpow_add _ _ hz hwf,show a+(1-a)=1 by ring,ENNReal.rpow_one]
+
+/-- Data processing to a randomized binary test. Unlike a one-event
+    Rényi bound, the two outcomes are retained in the same inequality. -/
+theorem renyiMoment_test (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (test : A → ℝ≥0∞) (ht : ∀ x, test x ≤ 1) (a : ℝ) (ha : 1 < a) :
+    (p.testMass test)^a*(q.testMass test)^(1-a)+
+      (p.testMass (fun x => 1-test x))^a*(q.testMass (fun x => 1-test x))^(1-a) ≤
+        ∑' x,p x^a*q x^(1-a) := by
+  have hf (r : Law A) (hr : r.IsProbability) (x : A) : r x ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp : (1 : ℝ≥0∞) ≠ ∞)
+      ((le_tsum r x).trans hr.le)
+  have hterm (w : A → ℝ≥0∞) (hw : ∀ x,w x ≤ 1) :
+      (p.testMass w)^a*(q.testMass w)^(1-a) ≤ ∑' x,(p x^a*q x^(1-a))*w x := by
+    let u : Law A := fun x => p x*w x
+    let v : Law A := fun x => q x*w x
+    have hv : (∑' x,v x) ≠ ∞ :=
+      ne_top_of_le_ne_top (by simp) (q.testMass_le_one hq w hw)
+    have h := renyiMoment_coarsen u v a ha hv
+    change (p.testMass w)^a*(q.testMass w)^(1-a) ≤ ∑' x,(u x)^a*(v x)^(1-a) at h
+    have he (x : A) : (u x)^a*(v x)^(1-a) = (p x^a*q x^(1-a))*w x :=
+      weightedRenyiMoment (p x) (q x) (w x) a ha (hf p hp x) (hf q hq x) (hw x)
+    simpa only [he] using h
+  calc
+    _ ≤ (∑' x,(p x^a*q x^(1-a))*test x)+
+        (∑' x,(p x^a*q x^(1-a))*(1-test x)) :=
+      add_le_add (hterm test ht) (hterm (fun x => 1-test x) (fun _ => tsub_le_self))
+    _ = _ := by
+      rw [← tsum_add]
+      apply tsum_congr
+      intro x
+      rw [← mul_add,add_comm (test x),tsub_add_cancel_of_le (ht x),mul_one]
+
 /-- Bound the type-II error of every randomized test with type-I error
     at most alpha. This is directional: P is the null law. -/
 def TradeoffHolds (alpha : Rat) (b : Numerics.Binary64) (p q : Law A) : Prop :=
