@@ -17,14 +17,14 @@ set_option warningAsError true
 private theorem continuousLaplace_bound (scale : Rat) (hs : 0 < scale)
     (x y d : Rat) (hd : |x-y| ≤ d) :
     MaxDivergence.Holds (Numerics.roundUp (d/scale))
-      (Sampler.continuousRelease false x scale).law
-      (Sampler.continuousRelease false y scale).law := by
+      (Sampler.continuousRelease Numerics.release64 false x scale).law
+      (Sampler.continuousRelease Numerics.release64 false y scale).law := by
   have hd0 : 0 ≤ d := (abs_nonneg _).trans hd
   apply MaxDivergence.of_exp_bound (d/scale) (div_nonneg hd0 hs.le)
   intro event
   apply Law.mass_le_mul
   intro r
-  apply (Sampler.continuousLaplace_point x y scale (ne_of_gt hs) r).trans
+  apply (Sampler.continuousLaplace_point Numerics.release64 x y scale (ne_of_gt hs) r).trans
   apply mul_le_mul' _ le_rfl
   apply ENNReal.ofReal_le_ofReal
   apply Real.exp_le_exp.mpr
@@ -41,9 +41,9 @@ def makeContinuousLaplace (domain : RatDomain) (metric : RatAbsoluteDistance) (s
   inputDomain := domain
   inputMetric := metric
   inputCompatible := True.intro
-  eval x := Sampler.continuousRelease false x scale
+  eval x := Sampler.continuousRelease Numerics.release64 false x scale
   map (d : Rat) := PrivacyGuarantee.pureDP (Numerics.roundUp (d/scale))
-  normalized x _ := Sampler.continuousRelease_normalized false x scale (ne_of_gt hs)
+  normalized x _ := Sampler.continuousRelease_normalized Numerics.release64 false x scale (ne_of_gt hs)
   private' (x : Rat) (y : Rat) (d : Rat) _ _ h := by
     change |x-y| ≤ d at h
     apply PrivacyGuarantee.pureDP_sound
@@ -53,9 +53,9 @@ def makeContinuousLaplace (domain : RatDomain) (metric : RatAbsoluteDistance) (s
 private theorem continuousGaussian_bound (scale : Rat) (hs : 0 < scale)
     (x y d : Rat) (hd : |x-y| ≤ d) :
     ZCDP.Holds (d^2/(2*scale^2))
-      (Sampler.continuousRelease true x scale).law
-      (Sampler.continuousRelease true y scale).law := by
-  apply ZCDP.weaken _ _ _ _ (Sampler.continuousGaussian_zCDP x y scale (ne_of_gt hs))
+      (Sampler.continuousRelease Numerics.release64 true x scale).law
+      (Sampler.continuousRelease Numerics.release64 true y scale).law := by
+  apply ZCDP.weaken _ _ _ _ (Sampler.continuousGaussian_zCDP Numerics.release64 x y scale (ne_of_gt hs))
   apply div_le_div_of_nonneg_right _ (by positivity)
   apply sq_le_sq.mpr
   rw [abs_of_nonneg ((abs_nonneg _).trans hd)]
@@ -67,9 +67,9 @@ def makeContinuousGaussian (domain : RatDomain) (metric : RatAbsoluteDistance) (
   inputDomain := domain
   inputMetric := metric
   inputCompatible := True.intro
-  eval x := Sampler.continuousRelease true x scale
+  eval x := Sampler.continuousRelease Numerics.release64 true x scale
   map (d : Rat) := PrivacyGuarantee.zCDP (d^2/(2*scale^2))
-  normalized x _ := Sampler.continuousRelease_normalized true x scale (ne_of_gt hs)
+  normalized x _ := Sampler.continuousRelease_normalized Numerics.release64 true x scale (ne_of_gt hs)
   private' (x : Rat) (y : Rat) (d : Rat) _ _ h := by
     change |x-y| ≤ d at h
     apply PrivacyGuarantee.zCDP_sound
@@ -90,14 +90,14 @@ def makeContinuousGaussianFloat (domain : RatDomain) (metric : RatAbsoluteDistan
     locations. Infinities remain fixed under additive noise. -/
 def floatRelease (gaussian : Bool) (scale : Rat) (x : Float) : Sampler Numerics.Binary64 :=
   match decodeFloat x with
-  | some a => Sampler.continuousRelease gaussian a scale
+  | some a => Sampler.continuousRelease Numerics.release64 gaussian a scale
   | none => Sampler.pure (Numerics.ofFloat x)
 
 theorem floatRelease_normalized (gaussian : Bool) (scale : Rat)
     (hs : 0 < scale) (x : Float) : (floatRelease gaussian scale x).Normalized := by
   unfold floatRelease
   split
-  · exact Sampler.continuousRelease_normalized _ _ _ (ne_of_gt hs)
+  · exact Sampler.continuousRelease_normalized Numerics.release64 _ _ _ (ne_of_gt hs)
   · exact Sampler.pure_normalized _
 
 def continuousFloatMap (gaussian : Bool) (scale : Rat) (d : Float) :
@@ -145,7 +145,7 @@ theorem floatCoordinate_point (scale : Rat) (hs : 0 < scale)
   · simp [ha,hb] at h
   · simp [ha,hb] at h
   · rename_i x y
-    have hp := Sampler.continuousLaplace_point x y scale (ne_of_gt hs) z
+    have hp := Sampler.continuousLaplace_point Numerics.release64 x y scale (ne_of_gt hs) z
     have hs' : 0 < (scale : ℝ) := by exact_mod_cast hs
     simp only [floatRelease,ha,hb,floatCoordinateCost,floatCoordinateRadius,Option.getD_some]
     push_cast
@@ -172,7 +172,7 @@ theorem floatCoordinate_zCDP (scale : Rat) (hs : 0 < scale)
   · simp [ha,hb] at h
   · rename_i x y
     simp only [floatRelease,ha,hb,floatCoordinateCost,floatCoordinateRadius,Option.getD_some, sq_abs]
-    exact Sampler.continuousGaussian_zCDP x y scale (ne_of_gt hs)
+    exact Sampler.continuousGaussian_zCDP Numerics.release64 x y scale (ne_of_gt hs)
 
 /-- Scalar and vector mechanisms use the same exact coordinate bounds. -/
 theorem continuousFloatMap_sound (gaussian : Bool) (scale : Rat)
