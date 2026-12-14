@@ -263,6 +263,43 @@ def Protocol.TranscriptPrivate (p : Protocol X Q A) (x y : X)
     (g : PrivacyGuarantee) : Prop :=
   ∀ analyst n, g.Holds (p.view x analyst n) (p.view y analyst n)
 
+/-- A single good and bad protocol for the neighboring pair, shared by
+    every analyst and every finite horizon. The core relation may require
+    both directions and all orders simultaneously. -/
+def Protocol.StrongMixture (p : Protocol X Q A) (x y : X) (delta : Rat)
+    (core : Law (History Q A) → Law (History Q A) → Prop) : Prop :=
+  0 ≤ delta ∧ delta < 1 ∧
+    ∃ v w : Protocol Bool Q A, ∀ analyst n,
+      p.view x analyst n = Law.mixture delta (v.view false analyst n) (w.view false analyst n) ∧
+      p.view y analyst n = Law.mixture delta (v.view true analyst n) (w.view true analyst n) ∧
+      core (v.view false analyst n) (v.view true analyst n)
+
+/-- Mechanism-level mixtures imply ordinary view-level mixtures. The
+    converse is not assumed for interactive mechanisms. -/
+theorem Protocol.StrongMixture.view (p : Protocol X Q A) (x y : X) (delta : Rat)
+    (core : Law (History Q A) → Law (History Q A) → Prop)
+    (h : p.StrongMixture x y delta core) (analyst : Analyst Q A) (n : Nat) :
+    WithMixture delta (p.view x analyst n) (p.view y analyst n) core := by
+  obtain ⟨hd,hd1,v,w,hvw⟩ := h
+  obtain ⟨hx,hy,hcore⟩ := hvw analyst n
+  refine ⟨hd,hd1.le,?_⟩
+  by_cases hz : delta = 0
+  · have hx' : p.view x analyst n = v.view false analyst n := by
+      rw [hx]
+      funext out
+      simp [Law.mixture,hz,slack]
+    have hy' : p.view y analyst n = v.view true analyst n := by
+      rw [hy]
+      funext out
+      simp [Law.mixture,hz,slack]
+    simpa [hz,hx',hy'] using hcore
+  have ho : delta ≠ 1 := ne_of_lt hd1
+  simp only [hz,ho,ite_false]
+  exact ⟨v.view false analyst n,v.view true analyst n,
+    w.view false analyst n,w.view true analyst n,
+    v.view_probability false analyst n,v.view_probability true analyst n,
+    w.view_probability false analyst n,w.view_probability true analyst n,hx,hy,hcore⟩
+
 /-- Embed executable, normalized transitions in the mathematical semantics. -/
 noncomputable def Protocol.ofSampler (init : X → Sampler S)
     (step : X → S → Q → Sampler (S × A))
