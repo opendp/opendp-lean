@@ -1186,3 +1186,14 @@ mixed = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
 assert mixed([[[1., 1.], [.5], [0., 1.]]]) == [
     .5, .5, .5*off, .5, 0., 0., 0., .5, .5*off, .5]
 assert mixed.map(1) == mixed.map(0) and mixed.map(2) < 8.2
+
+# Trace precision is one additional coordinate, not a private Python
+# callback. The deficit preserves the ideal addition budget.
+domain = dp.moments_domain([(2, 1.)], max_rows=1, fixed=False)
+off = 1.414213562373095
+trace = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., (0,), off, 1., -1.)])
+rows = [[[.5, .5]]]
+assert trace(rows) == [.25, .25*off, .25, -.5]
+assert trace.map(1) < Fraction(101, 100)
+assert len((trace >> dp.m.then_gaussian(scale=1.))(rows)) == 4

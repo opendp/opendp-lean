@@ -1292,11 +1292,13 @@ def make_user_measurement(input_domain, input_metric, function, privacy_map, *, 
 
 def _moment_blocks(blocks):
     result = []
-    for scale, fields, *off in blocks:
+    for scale, fields, *params in blocks:
         fields = tuple(fields)
-        if len(off) > 1 or (off and not fields):
-            raise ValueError("compact Gram blocks require a final field and one off-diagonal scale")
-        result.append((scale, fields, *off))
+        if len(params) not in (0, 1, 3) or (params and not fields):
+            raise ValueError("expected a product, compact Gram, or compact Gram with trace")
+        if len(params) == 3 and len(fields) != 1:
+            raise ValueError("trace precision currently requires an unprefixed Gram")
+        result.append((scale, fields, *params))
     return tuple(result)
 
 
@@ -1308,16 +1310,23 @@ def make_field_moments(input_domain, input_metric=None, *, blocks):
     Gram of the last field, multiplied by the ordered prefix fields.
     Each prefix coordinate has one upper-triangular row-major block.
     The off-diagonal scale's square must not exceed twice the diagonal scale's square.
+    A (scale, (field,), off_scale, trace_scale, offset) block appends
+    one scalar trace_scale * sum(row**2) + offset per row to the Gram.
+    The trace scale's magnitude may not exceed the diagonal scale's.
+    The exact deficit offset -trace_scale * radius**2 preserves the
+    ideal addition and replacement bounds of the original Gram.
     An empty field sequence is a scaled count. All blocks share one L2 map.
     """
     blocks = _moment_blocks(blocks)
     scales = _encode(_Code.F64_ARRAY, [b[0] for b in blocks])
     lengths = _encode(_Code.NAT_LIST, [len(b[1]) for b in blocks])
     indices = _encode(_Code.NAT_LIST, [i for b in blocks for i in b[1]])
-    kinds = _encode(_Code.NAT_LIST, [int(len(b) == 3) for b in blocks])
-    off = _encode(_Code.F64_ARRAY, [b[2] if len(b) == 3 else 0. for b in blocks])
+    kinds = _encode(_Code.NAT_LIST, [0 if len(b) == 2 else 1 if len(b) == 3 else 2 for b in blocks])
+    off = _encode(_Code.F64_ARRAY, [b[2] if len(b) >= 3 else 0. for b in blocks])
+    trace = _encode(_Code.F64_ARRAY, [b[3] if len(b) == 5 else 0. for b in blocks])
+    offset = _encode(_Code.F64_ARRAY, [b[4] if len(b) == 5 else 0. for b in blocks])
     return _construct(Transformation, "make_field_moments", input_domain, input_metric,
-                      scales._h, lengths._h, indices._h, kinds._h, off._h)
+                      scales._h, lengths._h, indices._h, kinds._h, off._h, trace._h, offset._h)
 
 
 def then_field_moments(*, blocks):
