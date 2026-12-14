@@ -491,6 +491,56 @@ theorem majorizingCost_bound (g : Nat → ℝ) (xs : List Nat) (b : Nat)
         exact add_le_add_right htail _
       _ ≤ _ := majorizingCost_superadditive g b a xs.sum hg hb hconv
 
+/-- At fixed positive support size, reserve one unit per coordinate,
+    then majorize the excess. The cost at zero need not be continuous
+    with the costs on positive coordinates. -/
+theorem majorizingPositiveCost_bound (h : Nat → ℝ) (xs : List Nat) (b s : Nat)
+    (hb : 1 < b) (hpos : ∀ a ∈ xs, 0 < a ∧ a ≤ b)
+    (hs : xs.sum ≤ s)
+    (hmono : ∀ a, 1 ≤ a → a ≤ b → h 1 ≤ h a)
+    (hconv : ∀ i j, 1 ≤ i → i ≤ j → j < b →
+      h (i+1)-h i ≤ h (j+1)-h j) :
+    (xs.map h).sum ≤ (xs.length : ℝ)*h 1+
+      majorizingCost (fun a => h (a+1)-h 1) (b-1) (s-xs.length) := by
+  let g (a : Nat) : ℝ := h (a+1)-h 1
+  let ys := xs.map (fun a => a-1)
+  have hg : g 0 = 0 := by simp [g]
+  have hc : ∀ i j : Nat, i ≤ j → j < b-1 → g (i+1)-g i ≤ g (j+1)-g j := by
+    intro i j hij hj
+    have hh := hconv (i+1) (j+1) (by omega) (by omega) (by omega)
+    dsimp [g]
+    linarith
+  have hn : ∀ a : Nat, a ≤ b-1 → 0 ≤ g a := by
+    intro a ha
+    exact sub_nonneg.mpr (hmono (a+1) (by omega) (by omega))
+  have hcap : ∀ a ∈ ys, a ≤ b-1 := by
+    intro a ha
+    obtain ⟨v,hv,rfl⟩ := List.mem_map.mp ha
+    have hh := hpos v hv
+    omega
+  have he (zs : List Nat) (hz : ∀ a ∈ zs, 0 < a) :
+      (zs.map (fun a => a-1)).sum+zs.length = zs.sum ∧
+      (zs.map h).sum = (zs.length : ℝ)*h 1+
+        ((zs.map (fun a => a-1)).map g).sum := by
+    induction zs with
+    | nil => simp
+    | cons a zs ih =>
+      have ha := hz a (by simp)
+      have hi := ih (fun v hv => hz v (List.mem_cons_of_mem _ hv))
+      simp only [List.map_cons,List.sum_cons,List.length_cons,Nat.cast_add,Nat.cast_one]
+      refine ⟨by omega,?_⟩
+      have hh : a-1+1 = a := by omega
+      simp only [g,hh,hi.2]
+      ring
+  have hall := he xs (fun a ha => (hpos a ha).1)
+  have hsum : ys.sum ≤ s-xs.length := by
+    have hs' : ys.sum+xs.length = xs.sum := hall.1
+    omega
+  rw [hall.2]
+  apply add_le_add_right
+  exact (majorizingCost_bound g ys (b-1) hg (by omega) hc hcap).trans
+    (majorizingCost_mono g (b-1) ys.sum (s-xs.length) hg (by omega) hc hn hsum)
+
 /-- Exact squared L2 bound, without a square root or numerical enclosure. -/
 def majorizingSquare (b s : Nat) : Nat := (s/b)*b^2+(s%b)^2
 
