@@ -1645,6 +1645,123 @@ theorem thresholdMapLaplace_bound [LinearOrder K] [IntegerCarrier A]
     intro c
     simp [noise,integerThresholdAt,Sampler.run_pure]) xs ys hx hy g hg
 
+/-- Gaussian accounting uses the integer sum of squared coordinate
+    differences, not the square of a rounded-down L2 radius. -/
+def gaussianSquaredCost (num den sq : Nat) : Rat :=
+  (sq : Rat)*den*den/(2*(num : Rat)*num)
+
+theorem thresholdMapGaussian_bound [LinearOrder K] [IntegerCarrier A]
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den) (threshold : Int)
+    (xs ys : List (K × A))
+    (hx : xs.Pairwise (fun a b => a.1 ≠ b.1))
+    (hy : ys.Pairwise (fun a b => a.1 ≠ b.1))
+    (l0 sq linf : Nat) (ht : linf ≤ threshold.natAbs)
+    (hcost : ((mapKeys xs ys).sort.map
+      (fun k => (integerMapValue xs k-integerMapValue ys k).natAbs^2)).sum ≤ sq)
+    (hcount : ((mapKeys xs ys).sort.filter
+      (fun k => decide (integerMapValue xs k ≠ integerMapValue ys k))).length ≤ l0)
+    (hcap : ∀ k ∈ (mapKeys xs ys).sort,
+      (integerMapValue xs k-integerMapValue ys k).natAbs ≤ linf) :
+    let noise := integerThresholdAt (gaussianAt num den hn hd) threshold
+    let g := PrivacyGuarantee.symmetric { zcdp := some ⟨gaussianSquaredCost num den sq,
+        discreteGaussianThresholdSlack num den threshold.natAbs l0 linf⟩ }
+    g.Holds (thresholdMap (noise ∘ IntegerCarrier.embed) xs).law
+      (thresholdMap (noise ∘ IntegerCarrier.embed) ys).law := by
+  classical
+  let keys := (mapKeys xs ys).sort
+  let left := integerMapValue xs
+  let right := integerMapValue ys
+  let noise := integerThresholdAt (gaussianAt num den hn hd) threshold
+  let rho := gaussianSquaredCost num den sq
+  let d := discreteGaussianThresholdSlack num den threshold.natAbs l0 linf
+  let g := PrivacyGuarantee.symmetric { zcdp := some ⟨rho,d⟩ }
+  have hsum (ks : List K) :
+      (ks.map (fun k => gaussianRho num den (left k-right k).natAbs)).sum =
+        gaussianSquaredCost num den (ks.map (fun k => (left k-right k).natAbs^2)).sum := by
+    induction ks with
+    | nil => simp [gaussianSquaredCost]
+    | cons k ks ih =>
+      simp only [List.map_cons,List.sum_cons]
+      rw [ih]
+      unfold gaussianRho gaussianSquaredCost
+      push_cast
+      ring
+  have hc : (keys.map (fun k => gaussianRho num den (left k-right k).natAbs)).sum ≤ rho := by
+    rw [hsum]
+    unfold gaussianSquaredCost rho
+    exact div_le_div_of_nonneg_right
+      (mul_le_mul_of_nonneg_right
+        (mul_le_mul_of_nonneg_right (by exact_mod_cast hcost) (by positivity)) (by positivity))
+      (by positivity)
+  have hdist (k : K) : (right k-left k).natAbs = (left k-right k).natAbs := by omega
+  have hm := thresholdAlignedGaussian_mixture num den hn hd threshold keys left right
+    l0 linf rho ht hc hcount hcap
+  have hm' := thresholdAlignedGaussian_mixture num den hn hd threshold keys right left
+    l0 linf rho ht (by simpa only [hdist] using hc)
+    (by simpa [ne_comm] using hcount) (fun k hk => by simpa only [hdist] using hcap k hk)
+  have hcert (u v : Law (List (Option Int))) (h : WithMixture d u v (ZCDP.Holds rho)) :
+      g.forward.Holds u v := by
+    refine ⟨?_,?_,?_,?_,?_⟩
+    · intro b hb; contradiction
+    · intro b hb; contradiction
+    · intro b hb; contradiction
+    · intro b hb
+      have he : b = ⟨rho,d⟩ := (Option.some.inj hb).symm
+      subst b
+      exact ⟨by unfold rho gaussianSquaredCost; positivity,h⟩
+    · intro b hb; contradiction
+  exact thresholdMap_aligned_bound noise
+    (fun _ => integerThresholdAt_normalized _ (fun _ =>
+      Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)) _ _)
+    (by intro c; simp [noise,integerThresholdAt,Sampler.run_pure])
+    xs ys hx hy g ⟨hcert _ _ hm,hcert _ _ hm'⟩
+
+/-- Positive-scale discrete Gaussian thresholding with joint L02Inf
+    sensitivity and exact rational approximate-zCDP accounting. -/
+def makeIntegerGaussianThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
+    [LE A] [IntegerCarrier A] [ExactRatCast Q]
+    (domain : MapDomain K (IntDomain A)) (metric : L02InfDistance (AbsoluteDistance Q))
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den) (threshold : Int) :
+    VerifiedMeasurement (MapDomain K (IntDomain A))
+      (L02InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+  let noise := integerThresholdAt (gaussianAt num den hn hd) threshold
+  let m : VerifiedMeasurement (MapDomain K (IntDomain A))
+      (L02InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × Int)) := {
+    inputDomain := domain
+    inputMetric := metric
+    inputCompatible := show 0 < (2 : Nat) from by decide
+    eval := thresholdMap (noise ∘ IntegerCarrier.embed)
+    map d :=
+      match ExactRatCast.toRat? d.2.1,ExactRatCast.toRat? d.2.2 with
+      | some l2,some linf =>
+        if ⌊linf⌋₊ ≤ threshold.natAbs then
+          .symmetric { zcdp := some ⟨gaussianSquaredCost num den ⌊l2^2⌋₊,
+            discreteGaussianThresholdSlack num den threshold.natAbs d.1 ⌊linf⌋₊⟩ }
+        else .symmetric {}
+      | _,_ => .symmetric {}
+    normalized x _ := thresholdMap_normalized _ (fun _ =>
+      integerThresholdAt_normalized _ (fun _ =>
+        Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)) _ _) x
+    private' x y d hx hy h := by
+      have hclose : integerMapClose 2 x y d := by
+        have hc : (letI : DecidableEq (Domain.Carrier K) := Classical.decEq _;
+            integerMapClose 2 x y d) := h
+        have he : Classical.decEq (Domain.Carrier K) = (inferInstance : DecidableEq (Domain.Carrier K)) :=
+          Subsingleton.elim _ _
+        rwa [he] at hc
+      split
+      next l2 linf h2 hi =>
+        split
+        next ht =>
+          have hb := integerMapClose_alignedPower 2 x y d l2 linf h2 hi hclose
+          exact thresholdMapGaussian_bound num den hn hd threshold x y hx.1 hy.1
+            d.1 ⌊l2^2⌋₊ ⌊linf⌋₊ ht hb.1 hb.2.1 hb.2.2
+        next _ =>
+          constructor <;> repeat' first | constructor | intro b hb; contradiction
+      constructor <;> repeat' first | constructor | intro b hb; contradiction
+  }
+  m.postprocess (List.map (fun kv => (kv.1,IntegerCarrier.release domain.valueDomain.carrierBounds kv.2)))
+
 /-- Positive-scale thresholded Laplace on integer maps. Unsupported
     sensitivity bounds return no certificate, consistent with the
     other MultiDP measurement constructors. -/
