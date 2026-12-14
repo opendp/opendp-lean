@@ -920,3 +920,21 @@ for constructor, metric, budget in (
 # already supplies a tighter per-coordinate bound.
 assert private_threshold.map((2, 2, 100)).allows(1., 0.5)
 assert continuous_gaussian.map((2, 1.5, 100.)).allows(dp.PrivacyBudget(zCDP=(0.28125, 0.1)))
+
+# The staircase maps group distance in units of the public width, including
+# fractional distance for the continuous kernel.
+for metric in (dp.l1_distance(T=int), dp.linf_distance(T=int)):
+    space = (dp.vector_domain(dp.int_domain(T=int), size=2), metric)
+    staircase = space >> dp.m.then_k_norm_staircase(epsilon=0.5, delta=2., r=1.)
+    assert staircase.map(0).allows(0., 0.)
+    assert staircase.map(2).allows(0.5, 0.)
+    assert not staircase.map(3).allows(0.5, 0.)
+    assert staircase.map(3).allows(1., 0.)
+    assert len(staircase([0, 0])) == 2
+for dtype in (float, "f32"):
+    space = (dp.vector_domain(dp.float_domain(T=dtype), size=2), dp.linf_distance(T=float))
+    staircase = space >> dp.m.then_k_norm_staircase(epsilon=0.5, delta=0.5, r=0.25)
+    assert staircase.map(0.5).allows(0.5, 0.)
+    assert not staircase.map(0.75).allows(0.5, 0.)
+    assert staircase.map(0.75).allows(1., 0.)
+    assert len(staircase([0., 0.])) == 2

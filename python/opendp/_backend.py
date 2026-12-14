@@ -1161,6 +1161,16 @@ def make_laplace(input_domain, input_metric=None, scale=None):
     return _construct(Measurement, "make_laplace", input_domain, input_metric, _bits(scale))
 
 
+def make_k_norm_staircase(input_domain, input_metric=None, *, epsilon, delta, r):
+    """Exact k-norm staircase noise with shell width delta and first radius r."""
+    return _construct(Measurement, "make_k_norm_staircase", input_domain, input_metric,
+                      _bits(epsilon), _bits(delta), _bits(r))
+
+
+def then_k_norm_staircase(*, epsilon, delta, r):
+    return _Partial(make_k_norm_staircase, epsilon=epsilon, delta=delta, r=r)
+
+
 def _make_threshold(name, input_domain, input_metric, scale, threshold):
     space = _space(input_domain, input_metric)
     code = space._carrier
