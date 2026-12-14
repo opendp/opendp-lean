@@ -223,6 +223,16 @@ theorem MomentProductBlock.replacement_energy_le (b : MomentProductBlock d)
     next _ => exact hgeneral
   next _ => exact hgeneral
 
+private theorem blockSum_le {B T : Type} (bs : List B) (terms : B → List T)
+    (energy : T → Rat) (bound : B → Rat)
+    (hb : ∀ b, ((terms b).map energy).sum ≤ bound b) :
+    ((bs.flatMap terms).map energy).sum ≤ (bs.map bound).sum := by
+  induction bs with
+  | nil => simp
+  | cons b bs ih =>
+    simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons]
+    exact add_le_add (hb b) ih
+
 /-- The complete joint block workload uses one bound and one numerical
     reduction. Its flattened terms are the same kernel used for sparse
     selected-coordinate workloads. -/
@@ -234,38 +244,45 @@ def makeFieldBlockMoments? (domain : MomentFieldDomain) (n : Nat)
     let ts := (blocks.flatMap MomentProductBlock.terms).toArray
     let terms (i : Fin ts.size) := ts[i.val]'i.isLt
     let C2 := (blocks.map MomentProductBlock.sqBound).sum
-    have hbound (xs : Array FloatArray) (hx : Domain.member domain xs) :
-        (List.ofFn (fun i => ((terms i).exact
-          (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0))^2)).sum ≤ C2 := by
-      let energy (t : MomentTerm (MomentFieldIndex domain)) : Rat :=
-        (t.exact (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0))^2
-      change (List.ofFn (fun i => energy (ts[i.val]'i.isLt))).sum ≤ C2
-      have hts : List.ofFn (fun i : Fin ts.size => ts[i.val]'i.isLt) = ts.toList := by
-        apply List.ext_getElem
-        · simp
-        · intro i hi hj
-          simp
+    let D2 := (blocks.map MomentProductBlock.replacementSqBound).sum
+    have hts : List.ofFn (fun i : Fin ts.size => ts[i.val]'i.isLt) = ts.toList := by
+      apply List.ext_getElem
+      · simp
+      · intro i hi hj
+        simp
+    have blockSum (energy : MomentTerm (MomentFieldIndex domain) → Rat)
+        (bound : MomentProductBlock domain → Rat)
+        (hb : ∀ b, (b.terms.map energy).sum ≤ bound b) :
+        (List.ofFn (fun i => energy (terms i))).sum ≤ (blocks.map bound).sum := by
       have hm := congrArg (List.map energy) hts
       rw [List.map_ofFn] at hm
       change List.ofFn (fun i : Fin ts.size => energy (ts[i.val]'i.isLt)) =
         ts.toList.map energy at hm
+      change (List.ofFn (fun i => energy (ts[i.val]'i.isLt))).sum ≤ _
       rw [hm]
-      change ((blocks.flatMap MomentProductBlock.terms).map energy).sum ≤
-        (blocks.map MomentProductBlock.sqBound).sum
-      have hs (bs : List (MomentProductBlock domain)) :
-          ((bs.flatMap MomentProductBlock.terms).map energy).sum ≤
-            (bs.map MomentProductBlock.sqBound).sum := by
-        induction bs with
-        | nil => simp
-        | cons b bs ih =>
-          simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons]
-          exact add_le_add (b.energy_le xs hx) ih
-      exact hs blocks
+      change ((blocks.flatMap MomentProductBlock.terms).map energy).sum ≤ _
+      exact blockSum_le blocks MomentProductBlock.terms energy bound hb
+    have hbound (xs : Array FloatArray) (hx : Domain.member domain xs) :
+        (List.ofFn (fun i => ((terms i).exact
+          (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0))^2)).sum ≤ C2 :=
+      blockSum (fun t => (t.exact
+        (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0))^2)
+        MomentProductBlock.sqBound (fun b => b.energy_le xs hx)
+    have hdiam (xs ys : Array FloatArray) (hx : Domain.member domain xs)
+        (hy : Domain.member domain ys) :
+        (List.ofFn (fun i => ((terms i).exact
+          (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0) -
+          (terms i).exact (fun j => (decodeFloat (momentFieldCoordinate domain ys j)).getD 0))^2)).sum
+          ≤ D2 :=
+      blockSum (fun t => (t.exact
+        (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0) -
+        t.exact (fun j => (decodeFloat (momentFieldCoordinate domain ys j)).getD 0))^2)
+        MomentProductBlock.replacementSqBound (fun b => b.replacement_energy_le xs ys hx hy)
     makeCoordinateMoments? (D := MomentFieldDomain) (I := MomentFieldIndex domain)
       domain n fixed (momentFieldCoordinate domain)
       (momentFieldMagnitude domain) (fun i => hr i.1)
       (fun xs hx i => momentRow_decode (domain.fields[i.1.val]'i.1.isLt)
-        (momentField xs i.1.val) (hx.2 i.1) i.2) terms (some ⟨C2,hbound⟩)
+        (momentField xs i.1.val) (hx.2 i.1) i.2) terms (some ⟨C2,hbound⟩) (some ⟨D2,hdiam⟩)
   else none
 
 end OpenDP

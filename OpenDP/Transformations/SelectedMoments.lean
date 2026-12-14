@@ -96,12 +96,22 @@ def makeCoordinateMoments {D I : Type} [Domain D] {k : Nat}
     (hCbudget : ∀ xs, Domain.member domain xs →
       (List.ofFn (fun i => ((terms i).exact
         (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ C^2)
-    (hEbudget : (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum ≤ E^2) :
+    (hEbudget : (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum ≤ E^2)
+    (diameter : Option {R : Rat // 0 ≤ R ∧
+      ∀ xs ys, Domain.member domain xs → Domain.member domain ys →
+        (List.ofFn (fun i => ((terms i).exact
+        (fun j => (decodeFloat (coordinate xs j)).getD 0) -
+        (terms i).exact (fun j => (decodeFloat (coordinate ys j)).getD 0))^2)).sum ≤ R^2}) :
     VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat) :=
+  let Dmax := diameter.map Subtype.val |>.getD (2*C)
+  have hD : 0 ≤ Dmax := by
+    cases hd : diameter with
+    | none => simpa [Dmax,hd] using (mul_nonneg (by decide : (0 : Rat) ≤ 2) hC)
+    | some r => simpa [Dmax,hd] using r.property.1
   makeCertifiedMoments (momentDatasetDomain domain n fixed)
     (fun xs i => (terms i).eval (coordinate xs))
-    C (2*C) E hC (by positivity) hE (by
+    C Dmax E hC hD hE (by
       let ideal (xs : Domain.Carrier D) : EuclideanSpace ℝ (Fin k) :=
         WithLp.toLp 2 (fun i => ((terms i).exact (fun j => (decodeFloat (coordinate xs j)).getD 0) : ℝ))
       have rowcert (xs : Domain.Carrier D) (hx : Domain.member domain xs) (i : Fin k) :=
@@ -119,10 +129,23 @@ def makeCoordinateMoments {D I : Type} [Domain D] {k : Nat}
         exact_mod_cast hs
       refine ⟨ideal,hnorm,?_,?_⟩
       · intro x y hx hy
-        have h := (norm_sub_le (ideal x) (ideal y)).trans
-          (add_le_add (hnorm x hx) (hnorm y hy))
-        push_cast
-        linarith
+        cases hd : diameter with
+        | none =>
+          have h := (norm_sub_le (ideal x) (ideal y)).trans
+            (add_le_add (hnorm x hx) (hnorm y hy))
+          simpa [Dmax,hd,two_mul] using h
+        | some r =>
+          have hs := r.property.2 x y hx hy
+          rw [List.sum_ofFn] at hs
+          have hr : ‖ideal x - ideal y‖ ≤ (r.val : ℝ) := by
+            apply (sq_le_sq₀ (norm_nonneg _) (by exact_mod_cast r.property.1)).mp
+            rw [EuclideanSpace.real_norm_sq_eq]
+            change (∑ i, (((terms i).exact
+              (fun j => (decodeFloat (coordinate x j)).getD 0) : ℝ) -
+              ((terms i).exact (fun j => (decodeFloat (coordinate y j)).getD 0) : ℝ))^2)
+              ≤ (r.val : ℝ)^2
+            exact_mod_cast hs
+          simpa [Dmax,hd] using hr
       · intro xs hx
         have hlen : xs.length ≤ n := hx.2
         have hsmall' : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1 := by
@@ -167,7 +190,12 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
     (terms : Fin k → MomentTerm I)
     (normBound : Option {Q : Rat // ∀ xs, Domain.member domain xs →
       (List.ofFn (fun i => ((terms i).exact
-        (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ Q} := none) :
+        (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ Q} := none)
+    (diameterBound : Option {Q : Rat // ∀ xs ys,
+      Domain.member domain xs → Domain.member domain ys →
+        (List.ofFn (fun i => ((terms i).exact
+        (fun j => (decodeFloat (coordinate xs j)).getD 0) -
+        (terms i).exact (fun j => (decodeFloat (coordinate ys j)).getD 0))^2)).sum ≤ Q} := none) :
     Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) := do
   let bs (i : Fin k) := (terms i).bounds? mag
@@ -200,9 +228,17 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
         (∀ i, 0 ≤ (b i).rounded) ∧ (∀ i, 0 ≤ (b i).error) ∧
         momentReductionFactor n ≤ 1 ∧
         (∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite) then
-      some (makeCoordinateMoments domain n fixed coordinate mag hm hdecode terms b C E h.1 h.2.1 hb
+      let construct := makeCoordinateMoments domain n fixed coordinate mag hm hdecode terms b C E h.1 h.2.1 hb
         h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1 h.2.2.2.2.2.2.2
-        (fun xs hx => (hC2 xs hx).trans h.2.2.1) h.2.2.2.1)
+        (fun xs hx => (hC2 xs hx).trans h.2.2.1) h.2.2.2.1
+      match diameterBound with
+      | none => some (construct none)
+      | some bound =>
+        let R := momentSqrtUpper bound.val
+        if hr : 0 ≤ R ∧ bound.val ≤ R^2 then
+          some (construct (some ⟨R,hr.1,fun xs ys hx hy =>
+            (bound.property xs ys hx hy).trans hr.2⟩))
+        else none
     else none
   else none
 

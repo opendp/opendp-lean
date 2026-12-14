@@ -947,7 +947,7 @@ example (lo hi : Float) (a b : Rat)
   let xs : List (Array FloatArray) := [#[⟨#[1,1]⟩,⟨#[0.5]⟩]]
   let result : List Float := (t.eval xs).data.toList
   let radius : Rat := t.map (2 : Nat)
-  unless result == [1,1,1,1,1,1,0.5,0.5] && decide (radius < 10) do
+  unless result == [1,1,1,1,1,1,0.5,0.5] && decide (radius < 9) do
     throw (IO.userError "joint field block or dimension-independent radius mismatch")
 
 -- A public upper bound need not disclose the actual row count. In the
@@ -971,13 +971,9 @@ example (lo hi : Float) (a b : Rat)
 
 -- The certified transformation's actual carrier and descriptors match the
 -- existing native Gaussian without an unverified conversion.
-example {k : Nat} (domain : L2FloatRowDomain) (n : Nat)
-    (terms : Fin k → MomentTerm (Fin domain.width)) :
-    Option (VerifiedMeasurement (MomentDatasetDomain L2FloatRowDomain)
-      SymmetricDistance FloatArray) := do
-  let t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
-      SymmetricDistance FloatArrayDomain (L2Distance Rat) ← makeSelectedMoments? domain n terms
-  if hc : t.outputDomain.elementDomain.nan = false then
-    some (thenMeasurementCompatible t
-      (makeFloatVectorGaussian (Q := Rat) t.outputDomain t.outputMetric hc 1 (by decide)) rfl rfl)
-  else none
+example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
+    SymmetricDistance FloatArrayDomain (L2Distance Rat)) :
+    VerifiedMeasurement (MomentDatasetDomain L2FloatRowDomain) SymmetricDistance FloatArray :=
+  thenMeasurementCompatible t
+    (makeFloatVectorGaussian (Q := Rat) t.outputDomain t.outputMetric t.outputCompatible 1 (by decide))
+    rfl rfl
