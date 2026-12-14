@@ -200,4 +200,92 @@ theorem poissonMomentInteger_reverse_point (q p r : ℝ) (k : Nat)
       add_le_add (add_le_add hscaled le_rfl) le_rfl
     _ = _ := by field_simp [ne_of_gt hp]; ring
 
+private theorem integerMoment_div (p r : ℝ≥0∞) (k : Nat) :
+    p^((k+1 : Nat) : ℝ)*r^(1-((k+1 : Nat) : ℝ)) = p^(k+1)/r^k := by
+  rw [ENNReal.rpow_natCast,show 1-((k+1 : Nat) : ℝ) = -(k : ℝ) by push_cast; ring,
+    ENNReal.rpow_neg,ENNReal.rpow_natCast,div_eq_mul_inv]
+
+/-- Sum the nonnegative pointwise inequalities and cancel the public
+    linear terms using normalization. The reverse direction only needs
+    the forward child moment at order two. -/
+theorem poissonMomentInteger_reverse (q : Rat) (k : Nat) (p r : Law B)
+    (hq : 0 ≤ q) (hq1 : q < 1)
+    (hp : p.IsProbability) (hr : r.IsProbability)
+    (M : ℝ) (hM : 1 ≤ M)
+    (hm : (∑' y, r y^(2 : ℝ)*p y^(1-(2 : ℝ))) ≤ ENNReal.ofReal M) :
+    let K := (k : ℝ)^2*(q : ℝ)^2/(1-(q : ℝ))^k
+    let w := Law.mixture q p r
+    (∑' y, p y^((k+1 : Nat) : ℝ)*w y^(1-((k+1 : Nat) : ℝ))) ≤
+      ENNReal.ofReal (1+K*(M-1)) := by
+  dsimp only
+  let t : ℝ := q
+  let K := (k : ℝ)^2*t^2/(1-t)^k
+  let w := Law.mixture q p r
+  have ht : 0 ≤ t := by dsimp [t]; exact_mod_cast hq
+  have ht1 : t < 1 := by dsimp [t]; exact_mod_cast hq1
+  have ht' : 0 < 1-t := sub_pos.mpr ht1
+  have hK : 0 ≤ K := div_nonneg (mul_nonneg (sq_nonneg _) (sq_nonneg _))
+    (pow_nonneg ht'.le _)
+  have hm' : (∑' y, r y^2/p y) ≤ ENNReal.ofReal M := by
+    simpa only [ENNReal.rpow_two,show (1-(2 : ℝ)) = -1 by norm_num,
+      ENNReal.rpow_neg_one,div_eq_mul_inv] using hm
+  have hmoment (y : B) : r y^2/p y ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) ((le_tsum (fun y => r y^2/p y) y).trans hm')
+  have habs (y : B) (hy : p y = 0) : r y = 0 := by
+    by_contra hz
+    have h := hmoment y
+    rw [hy,div_eq_mul_inv,ENNReal.inv_zero] at h
+    simp [hz] at h
+  have hwt (y : B) :
+      w y = ENNReal.ofReal ((1-t)*(p y).toReal+t*(r y).toReal) := by
+    unfold w Law.mixture slack
+    change (1-ENNReal.ofReal t)*p y+ENNReal.ofReal t*r y = _
+    rw [← ENNReal.ofReal_one,← ENNReal.ofReal_sub _ ht,
+      ENNReal.ofReal_add (mul_nonneg ht'.le ENNReal.toReal_nonneg)
+        (mul_nonneg ht ENNReal.toReal_nonneg),
+      ENNReal.ofReal_mul ht'.le,ENNReal.ofReal_mul ht,
+      ENNReal.ofReal_toReal (p.point_ne_top hp y),ENNReal.ofReal_toReal (r.point_ne_top hr y)]
+  have point (y : B) :
+      p y^(k+1)/w y^k+ENNReal.ofReal ((k : ℝ)*t+2*K)*r y ≤
+        ENNReal.ofReal (1+(k : ℝ)*t+K)*p y+ENNReal.ofReal K*(r y^2/p y) := by
+    by_cases hy : p y = 0
+    · simp [hy,habs y hy,w,Law.mixture]
+    have hp' : 0 < (p y).toReal := ENNReal.toReal_pos hy (p.point_ne_top hp y)
+    have hw' : 0 < (1-t)*(p y).toReal+t*(r y).toReal :=
+      add_pos_of_pos_of_nonneg (mul_pos ht' hp') (mul_nonneg ht ENNReal.toReal_nonneg)
+    have h := ENNReal.ofReal_le_ofReal
+      (poissonMomentInteger_reverse_point t _ (r y).toReal k ht ht1 hp' ENNReal.toReal_nonneg)
+    change ENNReal.ofReal ((p y).toReal^(k+1)/((1-t)*(p y).toReal+t*(r y).toReal)^k+
+      ((k : ℝ)*t+2*K)*(r y).toReal) ≤ ENNReal.ofReal ((1+(k : ℝ)*t+K)*(p y).toReal+
+        K*((r y).toReal^2/(p y).toReal)) at h
+    rw [ENNReal.ofReal_add (by positivity) (by positivity),
+      ENNReal.ofReal_div_of_pos (pow_pos hw' _),ENNReal.ofReal_pow ENNReal.toReal_nonneg,
+      ENNReal.ofReal_pow hw'.le,← hwt,
+      ENNReal.ofReal_mul (by positivity : 0 ≤ (k : ℝ)*t+2*K),
+      ENNReal.ofReal_add (by positivity : 0 ≤ (1+(k : ℝ)*t+K)*(p y).toReal)
+        (mul_nonneg hK (by positivity : 0 ≤ (r y).toReal^2/(p y).toReal)),
+      ENNReal.ofReal_mul (by positivity : 0 ≤ 1+(k : ℝ)*t+K),ENNReal.ofReal_mul hK,
+      ENNReal.ofReal_div_of_pos hp',ENNReal.ofReal_pow ENNReal.toReal_nonneg,
+      ENNReal.ofReal_toReal (p.point_ne_top hp y),ENNReal.ofReal_toReal (r.point_ne_top hr y)] at h
+    exact h
+  simp only [integerMoment_div]
+  apply (ENNReal.add_le_add_iff_right
+    (by simp : ENNReal.ofReal ((k : ℝ)*t+2*K) ≠ ∞)).mp
+  calc
+    _ = ∑' y, (p y^(k+1)/w y^k+ENNReal.ofReal ((k : ℝ)*t+2*K)*r y) := by
+      rw [tsum_add,ENNReal.tsum_mul_left,show (∑' y,r y)=1 from hr,mul_one]
+    _ ≤ ∑' y, (ENNReal.ofReal (1+(k : ℝ)*t+K)*p y+ENNReal.ofReal K*(r y^2/p y)) :=
+      tsum_le_tsum point
+    _ ≤ ENNReal.ofReal (1+(k : ℝ)*t+K)+ENNReal.ofReal K*ENNReal.ofReal M := by
+      simp only [tsum_add,ENNReal.tsum_mul_left]
+      rw [show (∑' y,p y)=1 from hp,mul_one]
+      exact add_le_add le_rfl (mul_le_mul' le_rfl hm')
+    _ = _ := by
+      rw [← ENNReal.ofReal_mul hK,← ENNReal.ofReal_add
+        (by positivity : 0 ≤ 1+(k : ℝ)*t+K) (mul_nonneg hK (by linarith : 0 ≤ M)),
+        ← ENNReal.ofReal_add (by positivity : 0 ≤ 1+K*(M-1))
+          (by positivity : 0 ≤ (k : ℝ)*t+2*K)]
+      congr 1
+      ring
+
 end OpenDP
