@@ -18,9 +18,14 @@ def result(fn, *args):
     assert fn(*args, c.byref(dst)) == 0
     return dst
 
+def expect_error(fn, code, *args):
+    dst = fn.argtypes[-1]._type_()
+    assert fn(*args, c.byref(dst)) == code and not dst
+
 def chain(*args):
     return result(lib.odp_dyn_chain, *args)
-invoke = lib.odp_dyn_invoke
+def invoke(*args):
+    return result(lib.odp_dyn_invoke, *args)
 free_t = lib.odp_dyn_free
 free_v = lib.odp_value_free
 pack_nat = lib.odp_value_nat
@@ -36,7 +41,8 @@ pack_bool = lib.odp_value_bool
 as_bool = lib.odp_value_as_bool
 def then_measure(*args):
     return result(lib.odp_then_measurement, *args)
-measure_invoke = lib.odp_measure_invoke
+def measure_invoke(*args):
+    return result(lib.odp_measure_invoke, *args)
 def measure_map(*args):
     return result(lib.odp_measure_map, *args)
 free_m = lib.odp_measure_free
@@ -96,7 +102,7 @@ for h in (a, b, c1, d_in, yes, no):
 for p in (space, bounded_space, wrong_metric):
     lib.odp_space_free(p)
 bad = pack_nat(3)
-assert not invoke(id_bounded, bad)
+expect_error(lib.odp_dyn_invoke, 12, id_bounded, bad)
 free_v(bad)
 free_t(id_bounded)
 
@@ -105,10 +111,10 @@ row_id = lib.odp_space_identity(rows)
 for xs, ok in (([1, 4], True), ([1, 5], False), ([1], False)):
     v = lib.odp_value_nat64_array((u64 * len(xs))(*xs), len(xs))
     assert lib.odp_space_member(rows, v, c.byref(out)) == 0 and bool(out.value) == ok
-    w = invoke(row_id, v)
-    assert bool(w) == ok
-    if w:
-        free_v(w)
+    if ok:
+        free_v(invoke(row_id, v))
+    else:
+        expect_error(lib.odp_dyn_invoke, 12, row_id, v)
     free_v(v)
 lib.odp_space_free(rows)
 free_t(row_id)
@@ -150,7 +156,7 @@ assert not lib.odp_space_int(0, 8, 2, 0, 128)
 assert not lib.odp_space_int(0, 7, 0, 0, 0)
 m = lib.odp_make_laplace(small, bits(2.0))
 v = lib.odp_value_int64_bits(128)
-assert not measure_invoke(m, v)
+expect_error(lib.odp_measure_invoke, 12, m, v)
 free_v(v)
 free_m(m)
 lib.odp_space_free(small)
@@ -187,7 +193,7 @@ release = unpack(measure_invoke(private, v), lib.odp_value_as_int64_bits)
 assert release < 128 or release >= 2**64 - 128
 free_v(v)
 v = lib.odp_value_int64_bits(5)
-assert not measure_invoke(private, v)
+expect_error(lib.odp_measure_invoke, 12, private, v)
 free_v(v)
 free_m(private)
 
@@ -235,7 +241,7 @@ d = pack_nat(1)
 g = measure_map(noise, d)
 assert allows(g, math.nextafter(1 / 3, math.inf)) and not allows(g, 1 / 3)
 free_v(g)
-assert not measure_invoke(noise, d)
+expect_error(lib.odp_measure_invoke, 6, noise, d)
 free_v(d)
 v = pack_int((1 << 64) - 7)
 release = measure_invoke(noise, v)
@@ -346,7 +352,7 @@ free_v(radius)
 for invalid in (-1.0, math.inf, math.nan):
     assert not lib.odp_value_radius(bits(invalid))
 xs = lib.odp_value_int64_array((u64 * 1)(4), 1)
-assert not measure_invoke(l, xs)
+expect_error(lib.odp_measure_invoke, 12, l, xs)
 free_v(xs)
 xs = lib.odp_value_int64_array((u64 * 2)(4, 2**64 - 3), 2)
 for m in (l, g):
@@ -421,7 +427,7 @@ def worker(t, v):
         barrier.wait(timeout=10)
         local = u64()
         for _ in range(100):
-            result = lib.odp_dyn_invoke(t, v)
+            result = invoke(t, v)
             assert result and lib.odp_value_as_int64_bits(result, c.byref(local)) == 0
             assert local.value == 42
             lib.odp_value_free(result)

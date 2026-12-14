@@ -16,6 +16,10 @@ pub enum Error {
     Type,
     NumericError,
     Overflow,
+    Callback,
+    FailedFunction,
+    Entropy,
+    Interrupted,
 }
 impl Error {
     fn from_status(status: i32) -> Self {
@@ -26,6 +30,10 @@ impl Error {
             6 => Self::Type,
             7 => Self::NumericError,
             8 => Self::Overflow,
+            9 => Self::Callback,
+            12 => Self::FailedFunction,
+            13 => Self::Entropy,
+            14 => Self::Interrupted,
             _ => Self::FFI,
         }
     }
@@ -503,7 +511,7 @@ impl<DI: Domain, MI: Metric, DO: Domain, MO: Metric> Transformation<DI, MI, DO, 
     }
     pub fn invoke(&self, arg: &DI::Carrier) -> Result<DO::Carrier> {
         let arg = arg.pack()?;
-        DO::Carrier::unpack(&value(|| unsafe { odp_dyn_invoke(self.0.ptr(), arg.ptr()) })?)
+        DO::Carrier::unpack(&Value::new(result(|out| unsafe { odp_dyn_invoke(self.0.ptr(), arg.ptr(), out) })?)?)
     }
     pub fn map(&self, d: &MI::Distance) -> Result<MO::Distance> {
         let d = d.pack()?;
@@ -541,7 +549,7 @@ impl<D: Domain, M: Metric, T: 'static> Measurement<D, M, T> {
     }
     pub fn invoke(&self, arg: &D::Carrier) -> Result<T> {
         let arg = arg.pack()?;
-        (self.1)(&value(|| unsafe { odp_measure_invoke(self.0.ptr(), arg.ptr()) })?)
+        (self.1)(&Value::new(result(|out| unsafe { odp_measure_invoke(self.0.ptr(), arg.ptr(), out) })?)?)
     }
     pub fn map(&self, d: &M::Distance) -> Result<PrivacyGuarantee> {
         let d = d.pack()?;

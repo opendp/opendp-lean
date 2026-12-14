@@ -7,8 +7,8 @@ open Lean Elab Command
     else instead of guessing a representation or ownership convention. -/
 def abiType : Expr → Except String String
   | .const n _ =>
-    if n == ``OpenDP.Dynamic.RuntimeTransformation then .ok "T"
-    else if n == ``OpenDP.Dynamic.RuntimeMeasurement then .ok "M"
+    if n == ``OpenDP.Dynamic.Packed then .ok "T"
+    else if n == ``OpenDP.Dynamic.PackedMeasurement then .ok "M"
     else if n == ``OpenDP.Dynamic.PackedSpace then .ok "S"
     else if n == ``OpenDP.Dynamic.Value then .ok "V"
     else if n == ``OpenDP.Dynamic.ForeignCallback then .ok "callback"
@@ -20,7 +20,7 @@ def abiType : Expr → Except String String
   | .app (.const ``Array _) (.const ``UInt64 _) => .ok "words"
   | .app (.app (.const ``Except _) (.const ``UInt64 _)) t => ("!" ++ ·) <$> abiType t
   | .app (.const ``Option _) t => ("?" ++ ·) <$> abiType t
-  | .app (.const ``IO _) t => ("io:" ++ ·) <$> abiType t
+  | .app (.app (.const ``EIO _) (.const ``UInt64 _)) t => ("eio:" ++ ·) <$> abiType t
   | _ => .error "unsupported ABI type expression"
 
 def signature : Expr → Except String (List String × String)

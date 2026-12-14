@@ -30,6 +30,9 @@ inductive Error where
   | numericError
   | overflow
   | callback
+  | failedFunction
+  | entropy
+  | interrupted
   deriving DecidableEq
 
 /-- Stable ABI status codes; 1 and 2 remain reserved for legacy failures. -/
@@ -41,6 +44,9 @@ def Error.code : Error → UInt64
   | .numericError => 7
   | .overflow => 8
   | .callback => 9
+  | .failedFunction => 12
+  | .entropy => 13
+  | .interrupted => 14
 
 
 /-- Reified interchange types; no registry or Cartesian product of types. -/
@@ -320,11 +326,31 @@ theorem SpaceKey.carrier_eq (k : SpaceKey) :
 theorem SpaceKey.distance_eq (k : SpaceKey) :
     @Metric.Distance k.M k.metricInst = k.distance.denote := k.metric.spec.distance_eq
 
-abbrev SpaceKey.Trans (i o : SpaceKey) :=
+/-- A completed release commits its unused cursor. Foreign execution is
+    outside the replayable finite-tape sampler. -/
+abbrev Release (A : Type) := IO.FS.Handle → Compact.Cursor → EIO Error (A × Compact.Cursor)
+
+instance : Monad Release where
+  pure a := fun _ c => pure (a,c)
+  bind p f := fun h c => do
+    let (a,next) ← p h c
+    f a h next
+
+def Error.ofEntropyError : IO.Error → Error
+  | .interrupted .. => .interrupted
+  | _ => .entropy
+
+abbrev SpaceKey.VerifiedTrans (i o : SpaceKey) :=
   @VerifiedTransformation i.D i.M o.D o.M i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst
 
-abbrev SpaceKey.Meas (i : SpaceKey) (a : Type) :=
+abbrev SpaceKey.VerifiedMeas (i : SpaceKey) (a : Type) :=
   @VerifiedMeasurement i.D i.M a i.domainInst i.metricInst i.spaceInst
+
+abbrev SpaceKey.Trans (i o : SpaceKey) :=
+  @Transformation i.D i.M o.D o.M (Except Error) i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst
+
+abbrev SpaceKey.Meas (i : SpaceKey) (a : Type) :=
+  @Measurement i.D i.M a (Except Error) Release i.domainInst i.metricInst i.spaceInst
 
 def SpaceKey.accepts (k : SpaceKey) (d : k.D) (x : @Domain.Carrier k.D k.domainInst) : Bool :=
   @decide (@Domain.member k.D k.domainInst d x) (k.domain.spec.memberDecidable d x)
@@ -397,7 +423,7 @@ def ffiSpaceIntegerWidth (s : PackedSpace) : Option UInt64 := some s.info.intege
 @[export odp_lean_space_nan]
 def ffiSpaceNan (s : PackedSpace) : Option UInt64 := some (if s.info.nan then 1 else 0)
 
-def PackedSpace.identity (s : PackedSpace) : s.kind.Trans s.kind :=
+def PackedSpace.identity (s : PackedSpace) : s.kind.VerifiedTrans s.kind :=
   OpenDP.identity s.domain s.metric s.compatible
 
 def PackedSpace.same (s t : PackedSpace) : Bool :=
@@ -411,6 +437,13 @@ structure Packed where
   input : SpaceKey
   output : SpaceKey
   value : input.Trans output
+  trust : UInt64 := 0
+
+def packTransformation (i o : SpaceKey) (t : i.VerifiedTrans o) : Packed :=
+  ⟨i,o,{ inputDomain := t.inputDomain, inputMetric := t.inputMetric,
+         outputDomain := t.outputDomain, outputMetric := t.outputMetric,
+         eval := fun x => .ok (t.eval x), map := fun d => .ok (t.map d),
+         inputCompatible := t.inputCompatible, outputCompatible := t.outputCompatible },0⟩
 
 def SpaceKey.mismatch (a b : SpaceKey) : Error :=
   if a.domain = b.domain then .metricMismatch else .domainMismatch
@@ -422,17 +455,27 @@ def Packed.chain (p q : Packed) : Except Error Packed :=
     let f : p.input.Trans q.input := h ▸ p.value
     if hd : f.outputDomain = q.value.inputDomain then
       if hm : f.outputMetric = q.value.inputMetric then
-        .ok ⟨p.input,q.output,chainCompatible f q.value hd hm⟩
+        .ok ⟨p.input,q.output,f.chain q.value hd hm,p.trust ||| q.trust⟩
       else .error .metricMismatch
     else .error .domainMismatch
   else .error (p.output.mismatch q.input)
 
-def Packed.invoke (p : Packed) (v : Value) : Option Value := do
-  let raw ← v.as p.input.code
-  let x := cast p.input.carrier_eq.symm raw
-  if p.input.accepts p.value.inputDomain x then
-    some ⟨p.output.code, cast p.output.carrier_eq (p.value.eval x)⟩
-  else none
+def PackedSpace.readMember (s : PackedSpace) (v : Value) : Except Error (Domain.Carrier s.kind.D) := do
+  let raw ← v.read s.kind.code
+  let x := cast s.kind.carrier_eq.symm raw
+  if !s.kind.accepts s.domain x then throw .failedFunction
+  return x
+
+def Packed.inputSpace (p : Packed) : PackedSpace :=
+  ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
+
+def Packed.outputSpace (p : Packed) : PackedSpace :=
+  ⟨p.output,p.value.outputDomain,p.value.outputMetric,p.value.outputCompatible⟩
+
+def Packed.invoke (p : Packed) (v : Value) : Except Error Value := do
+  let x ← p.inputSpace.readMember v
+  let y ← p.value.eval x
+  return ⟨p.output.code,cast p.output.carrier_eq y⟩
 
 def Value.validDistance : Value → Bool
   | ⟨.float,x⟩ => decide (0 ≤ x)
@@ -446,8 +489,8 @@ def Value.readDistance (d : Value) (code : Code) : Except Error code.denote := d
 
 def Packed.map (p : Packed) (d : Value) : Except Error Value := do
   let raw ← d.readDistance p.input.distance
-  let result : Value := ⟨p.output.distance,
-    cast p.output.distance_eq (p.value.map (cast p.input.distance_eq.symm raw))⟩
+  let y ← p.value.map (cast p.input.distance_eq.symm raw)
+  let result : Value := ⟨p.output.distance,cast p.output.distance_eq y⟩
   if !result.validDistance then throw .numericError
   return result
 
@@ -461,45 +504,20 @@ def Value.distanceLE (a b : Value) : Option Bool :=
     (b.as (.pair .nat .nat)).map (fun y => decide (x.1 ≤ y.1 ∧ x.2 ≤ y.2))
   | _ => none
 
-/-- Internal coordinate types, including the exact binary64 release model.
-    Reification keeps the bulk plan in Type rather than Type 1. -/
-inductive BulkCarrier where
-  | nat
-  | int
-  | float
-  | binary64
-  | float32
-  | binary32
-
-abbrev BulkCarrier.denote : BulkCarrier → Type
-  | .nat => Nat
-  | .int => Int
-  | .float => Float
-  | .binary64 => Numerics.Binary64
-  | .float32 => Float32
-  | .binary32 => FloatLib.Floats.Formats.BinaryInterchange.Model Numerics.release32.val
-
-structure BulkRelease (A : Type) where
-  X : BulkCarrier
-  Y : BulkCarrier
-  draw : X.denote → Sampler Y.denote
-  xs : List X.denote
-  finish : List Y.denote → A
-
-def BulkRelease.eval (p : BulkRelease A) : Sampler A :=
-  Sampler.map p.finish (Sampler.traverse p.draw p.xs)
-
-def BulkRelease.runBuffered (p : BulkRelease A) (h : IO.FS.Handle)
-    (c : Compact.Cursor) : IO (A × Compact.Cursor) := do
-  let (xs,d) ← Sampler.runBufferedTraverse p.draw p.xs h c
-  return (p.finish xs,d)
-
 structure PackedMeasurement where
   input : SpaceKey
   output : Code
   value : input.Meas output.denote
-  bulk : Option {plan : Domain.Carrier input.D → BulkRelease output.denote //
-    ∀ x, (plan x).eval = value.eval x} := none
+  trust : UInt64 := 0
+
+/-- Lower a verified leaf once. All subsequent composition uses the same
+    executable computation type as a trusted foreign leaf. -/
+def packMeasurement (k : SpaceKey) (out : Code) (m : k.VerifiedMeas out.denote) :
+    PackedMeasurement :=
+  ⟨k,out,{ inputDomain := m.inputDomain, inputMetric := m.inputMetric,
+           inputCompatible := m.inputCompatible,
+           map := fun d => .ok (m.map d),
+           eval := fun x h c => IO.toEIO Error.ofEntropyError ((m.eval x).runBuffered h c) },0⟩
 
 def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error PackedMeasurement :=
   if h : p.output = q.input then
@@ -508,10 +526,8 @@ def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error P
     let f : p.input.Trans q.input := h ▸ p.value
     if hd : f.outputDomain = q.value.inputDomain then
       if hm : f.outputMetric = q.value.inputMetric then
-        .ok { input := p.input, output := q.output,
-              value := thenMeasurementCompatible f q.value hd hm
-              bulk := q.bulk.map fun b =>
-                ⟨fun x => b.val (f.eval x), fun x => b.property (f.eval x)⟩ }
+        .ok ⟨p.input,q.output,f.thenMeasurement q.value
+          (fun r k h c => do let x ← EIO.ofExcept r; k x h c) hd hm,p.trust ||| q.trust⟩
       else .error .metricMismatch
     else .error .domainMismatch
   else .error (p.output.mismatch q.input)
@@ -523,177 +539,106 @@ def PackedMeasurement.pair (p q : PackedMeasurement) : Except Error PackedMeasur
     let f : q.input.Meas p.output.denote := h ▸ p.value
     if hd : f.inputDomain = q.value.inputDomain then
       if hm : f.inputMetric = q.value.inputMetric then
-        .ok { input := q.input, output := .pair p.output q.output,
-              value := pairMeasurementCompatible f q.value hd hm }
+        .ok ⟨q.input,.pair p.output q.output,f.pair q.value hd hm,p.trust ||| q.trust⟩
       else .error .metricMismatch
     else .error .domainMismatch
   else .error (p.input.mismatch q.input)
 
-def PackedMeasurement.prepare (p : PackedMeasurement) (v : Value) :
-    Option (Domain.Carrier p.input.D) := do
-  let raw ← v.as p.input.code
-  let x := cast p.input.carrier_eq.symm raw
-  if p.input.accepts p.value.inputDomain x then some x else none
-
-/-- The equality witness ensures the optimized execution cannot change the
-    sampler whose law is used by the measurement's privacy proof. -/
-def packVector (k : SpaceKey) (out : Code) (X Y : BulkCarrier)
-    (m : k.Meas out.denote) (draw : X.denote → Sampler Y.denote)
-    (xs : Domain.Carrier k.D → List X.denote)
-    (finish : List Y.denote → out.denote)
-    (he : ∀ x, m.eval x = Sampler.map finish (Sampler.traverse draw (xs x))) :
+/-- The optimized leaf must be the same sampler whose law appears in the
+    verified measurement. Later composition does not discard this plan. -/
+def packVector {X Y : Type} (k : SpaceKey) (out : Code)
+    (m : k.VerifiedMeas out.denote) (draw : X → Sampler Y)
+    (xs : Domain.Carrier k.D → List X)
+    (finish : List Y → out.denote)
+    (_he : ∀ x, m.eval x = Sampler.map finish (Sampler.traverse draw (xs x))) :
     PackedMeasurement :=
-  { input := k, output := out, value := m
-    bulk := some ⟨fun x => ⟨X,Y,draw,xs x,finish⟩, fun x => (he x).symm⟩ }
+  let p := packMeasurement k out m
+  {p with value := {p.value with eval := fun x h c => IO.toEIO Error.ofEntropyError do
+    let (ys,next) ← Sampler.runBufferedTraverse draw (xs x) h c
+    return (finish ys,next)}}
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Except Error Value := do
   let raw ← d.readDistance p.input.distance
-  return ⟨.guarantee, p.value.map (cast p.input.distance_eq.symm raw)⟩
-
-def Packed.inputSpace (p : Packed) : PackedSpace :=
-  ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
-
-def Packed.outputSpace (p : Packed) : PackedSpace :=
-  ⟨p.output,p.value.outputDomain,p.value.outputMetric,p.value.outputCompatible⟩
+  let g ← p.value.map (cast p.input.distance_eq.symm raw)
+  return ⟨.guarantee,g⟩
 
 def PackedMeasurement.inputSpace (p : PackedMeasurement) : PackedSpace :=
   ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
 
 def PackedSpace.packIdentity (s : PackedSpace) : Packed :=
-  ⟨s.kind,s.kind,s.identity⟩
+  packTransformation s.kind s.kind s.identity
 
-/-- A foreign deterministic callback returns an asserted value, not a proof. -/
+/-- Foreign code supplies an asserted function and map at construction.
+    The executable composition rules do not inspect this provenance. -/
 abbrev ForeignCallback := Value → Option Value
 
-/-- Dynamic execution has an explicit extrinsic case. The verified case still
-    uses the original dependent, proof-carrying representation. -/
-inductive RuntimeTransformation where
-  | verified (p : Packed)
-  | extrinsic (input output : PackedSpace) (eval : ForeignCallback)
-      (map : Value → Except Error Value) (trust : UInt64)
-
-def RuntimeTransformation.inputSpace : RuntimeTransformation → PackedSpace
-  | .verified p => p.inputSpace
-  | .extrinsic s _ _ _ _ => s
-
-def RuntimeTransformation.outputSpace : RuntimeTransformation → PackedSpace
-  | .verified p => p.outputSpace
-  | .extrinsic _ s _ _ _ => s
-
-def RuntimeTransformation.trust : RuntimeTransformation → UInt64
-  | .verified _ => 0
-  | .extrinsic _ _ _ _ t => t
-
-def RuntimeTransformation.invoke : RuntimeTransformation → ForeignCallback
-  | .verified p => p.invoke
-  | .extrinsic _ _ f _ _ => f
-
-def RuntimeTransformation.map : RuntimeTransformation → Value → Except Error Value
-  | .verified p => p.map
-  | .extrinsic _ _ _ f _ => f
-
-def PackedSpace.checkCompatible (s t : PackedSpace) : Except Error Unit :=
-  if h : s.kind = t.kind then
-    letI := t.kind.domainEq
-    letI := t.kind.metricEq
-    if (h ▸ s.domain) = t.domain then
-      if (h ▸ s.metric) = t.metric then .ok () else .error .metricMismatch
-    else .error .domainMismatch
-  else .error (s.kind.mismatch t.kind)
-
-def RuntimeTransformation.chain (p q : RuntimeTransformation) : Except Error RuntimeTransformation :=
-  match p,q with
-  | .verified a,.verified b => RuntimeTransformation.verified <$> a.chain b
-  | _,_ => do
-    p.outputSpace.checkCompatible q.inputSpace
-    return .extrinsic p.inputSpace q.outputSpace
-      (fun x => (p.invoke x).bind q.invoke)
-      (fun d => (p.map d).bind q.map)
-      (p.trust ||| q.trust)
-
-def RuntimeTransformation.check (p : RuntimeTransformation) (dIn dOut : Value) : Except Error UInt64 := do
-  let _ ← dOut.readDistance p.outputSpace.kind.distance
+def Packed.check (p : Packed) (dIn dOut : Value) : Except Error UInt64 := do
+  let _ ← dOut.readDistance p.output.distance
   let actual ← p.map dIn
   let some ok := actual.distanceLE dOut | throw .type
   return if ok then 1 else 0
 
 @[export odp_lean_make_extrinsic_transformation]
 def ffiMakeExtrinsicTransformation (input output : PackedSpace)
-    (eval map : ForeignCallback) (trust : UInt64) : Option RuntimeTransformation :=
+    (eval map : ForeignCallback) (trust : UInt64) : Option Packed :=
   if trust == 1 || trust == 2 then
-    some (.extrinsic input output
-      (fun x => do
-        if (ffiSpaceMember input x) != some 1 then none else
-        let y ← eval x
-        if (ffiSpaceMember output y) == some 1 then some y else none)
-      (fun d => do
-        let _ ← d.readDistance input.kind.distance
-        let some r := map d | throw .callback
-        let _ ← r.readDistance output.kind.distance
-        return r)
-      trust)
+    some ⟨input.kind,output.kind,{
+      inputDomain := input.domain, inputMetric := input.metric,
+      outputDomain := output.domain, outputMetric := output.metric,
+      inputCompatible := input.compatible, outputCompatible := output.compatible,
+      eval := fun x => do
+        let some y := eval ⟨input.kind.code,cast input.kind.carrier_eq x⟩ | throw .callback
+        output.readMember y,
+      map := fun d => do
+        let x : Value := ⟨input.kind.distance,cast input.kind.distance_eq d⟩
+        if !x.validDistance then throw .invalidDistance
+        let some r := map x | throw .callback
+        let y ← r.readDistance output.kind.distance
+        return cast output.kind.distance_eq.symm y
+      },trust⟩
   else none
 
-/-- Foreign preprocessing may precede a verified measurement. Its map and
-    execution are composed without manufacturing a proof for the result. -/
-inductive RuntimeMeasurement where
-  | verified (p : PackedMeasurement)
-  | extrinsic (input : PackedSpace) (eval : Value → IO (Option Value))
-      (map : Value → Except Error Value) (trust : UInt64)
-
-def RuntimeMeasurement.inputSpace : RuntimeMeasurement → PackedSpace
-  | .verified p => p.inputSpace
-  | .extrinsic s _ _ _ => s
-
-def RuntimeMeasurement.trust : RuntimeMeasurement → UInt64
-  | .verified _ => 0
-  | .extrinsic _ _ _ t => t
-
-def RuntimeMeasurement.map : RuntimeMeasurement → Value → Except Error Value
-  | .verified p => p.map
-  | .extrinsic _ _ f _ => f
-
 @[export odp_lean_dyn_input_space]
-def ffiDynInputSpace (p : RuntimeTransformation) : PackedSpace := p.inputSpace
+def ffiDynInputSpace (p : Packed) : PackedSpace := p.inputSpace
 
 @[export odp_lean_dyn_output_space]
-def ffiDynOutputSpace (p : RuntimeTransformation) : PackedSpace := p.outputSpace
+def ffiDynOutputSpace (p : Packed) : PackedSpace := p.outputSpace
 
 @[export odp_lean_measure_input_space]
-def ffiMeasureInputSpace (p : RuntimeMeasurement) : PackedSpace := p.inputSpace
+def ffiMeasureInputSpace (p : PackedMeasurement) : PackedSpace := p.inputSpace
 
 @[export odp_lean_dyn_trust]
-def ffiDynTrust (p : RuntimeTransformation) : Option UInt64 := some p.trust
+def ffiDynTrust (p : Packed) : Option UInt64 := some p.trust
 
 @[export odp_lean_measure_trust]
-def ffiMeasureTrust (p : RuntimeMeasurement) : Option UInt64 := some p.trust
+def ffiMeasureTrust (p : PackedMeasurement) : Option UInt64 := some p.trust
 
 @[export odp_lean_space_identity]
-def ffiSpaceIdentity (s : PackedSpace) : RuntimeTransformation := .verified s.packIdentity
+def ffiSpaceIdentity (s : PackedSpace) : Packed := s.packIdentity
 
 @[export odp_lean_space_equal]
 def ffiSpaceEqual (s t : PackedSpace) : Option UInt64 :=
   some (if s.same t then 1 else 0)
 
 @[export odp_lean_dyn_chain]
-def ffiChain (p q : RuntimeTransformation) : Except UInt64 RuntimeTransformation :=
+def ffiChain (p q : Packed) : Except UInt64 Packed :=
   (p.chain q).mapError Error.code
 
 @[export odp_lean_dyn_invoke]
-def ffiInvoke (p : RuntimeTransformation) (v : Value) : Option Value := p.invoke v
+def ffiInvoke (p : Packed) (v : Value) : Except UInt64 Value := (p.invoke v).mapError Error.code
 
 @[export odp_lean_dyn_map]
-def ffiMap (p : RuntimeTransformation) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
+def ffiMap (p : Packed) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
 
 @[export odp_lean_dyn_check]
-def ffiCheck (p : RuntimeTransformation) (dIn dOut : Value) : Except UInt64 UInt64 :=
+def ffiCheck (p : Packed) (dIn dOut : Value) : Except UInt64 UInt64 :=
   (p.check dIn dOut).mapError Error.code
 
 /-- Public binary64 parameters enter through their exact bit patterns. -/
 @[export odp_lean_make_rr]
-def ffiMakeRR (bits : UInt64) : Option RuntimeMeasurement := do
+def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
   let m ← makeRandomizedResponseBool (Float.ofBits bits)
-  return .verified ⟨⟨.bool,.discrete⟩, .bool, m, none⟩
+  return packMeasurement ⟨.bool,.discrete⟩ .bool m
 
 open FloatLib.Floats.Formats.BinaryInterchange
 
@@ -713,155 +658,113 @@ def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
     let gau := gaussianAt num den hn hd
     match s with
     | ⟨⟨.nat,.absoluteNat⟩,d,m,_⟩ =>
-      some ⟨⟨.nat,.absoluteNat⟩,.nat,
-        if gaussian then makeDiscreteGaussian d m num den hn hd
-        else makeDiscreteLaplace d m num den hn hd,none⟩
+      some (packMeasurement ⟨.nat,.absoluteNat⟩ .nat (if gaussian then makeDiscreteGaussian d m num den hn hd
+        else makeDiscreteLaplace d m num den hn hd))
     | ⟨⟨.int,.absoluteNat⟩,d,m,_⟩ =>
-      some ⟨⟨.int,.absoluteNat⟩,.int,
-        if gaussian then makeDiscreteGaussian d m num den hn hd
-        else makeDiscreteLaplace d m num den hn hd,none⟩
+      some (packMeasurement ⟨.int,.absoluteNat⟩ .int (if gaussian then makeDiscreteGaussian d m num den hn hd
+        else makeDiscreteLaplace d m num den hn hd))
     | ⟨⟨.nat,.absoluteFloat⟩,d,m,_⟩ =>
       let p := if gaussian then makeDiscreteGaussian d .unit num den hn hd
                else makeDiscreteLaplace d .unit num den hn hd
-      some ⟨⟨.nat,.absoluteFloat⟩,.nat,
-        p.withDistance m integralFloatRadius True.intro
-          (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h),none⟩
+      some (packMeasurement ⟨.nat,.absoluteFloat⟩ .nat (p.withDistance m integralFloatRadius True.intro
+          (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h)))
     | ⟨⟨.int,.absoluteFloat⟩,d,m,_⟩ =>
       let p := if gaussian then makeDiscreteGaussian d .unit num den hn hd
                else makeDiscreteLaplace d .unit num den hn hd
-      some ⟨⟨.int,.absoluteFloat⟩,.int,
-        p.withDistance m integralFloatRadius True.intro
-          (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h),none⟩
+      some (packMeasurement ⟨.int,.absoluteFloat⟩ .int (p.withDistance m integralFloatRadius True.intro
+          (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h)))
     | ⟨⟨.natList,.l1Nat⟩,d,m,_⟩ =>
       if gaussian then none else
-        some (packVector ⟨.natList,.l1Nat⟩ .natList .nat .int
+        some (packVector ⟨.natList,.l1Nat⟩ .natList
           (makeVectorLaplace d m num den hn hd) (fun a => lap (Int.ofNat a))
           id (vectorReleaseFinish d) (fun _ => rfl))
     | ⟨⟨.intList,.l1Nat⟩,d,m,_⟩ =>
       if gaussian then none else
-        some (packVector ⟨.intList,.l1Nat⟩ .intList .int .int
+        some (packVector ⟨.intList,.l1Nat⟩ .intList
           (makeVectorLaplace d m num den hn hd) lap
           id (vectorReleaseFinish d) (fun _ => rfl))
     | ⟨⟨.natList,.l1Float⟩,d,m,_⟩ =>
       if gaussian then none else
-        some (packVector ⟨.natList,.l1Float⟩ .natList .nat .int
+        some (packVector ⟨.natList,.l1Float⟩ .natList
           (makeVectorLaplaceFloatDistance d m num den hn hd) (fun a => lap (Int.ofNat a))
           id (vectorReleaseFinish d) (fun _ => rfl))
     | ⟨⟨.intList,.l1Float⟩,d,m,_⟩ =>
       if gaussian then none else
-        some (packVector ⟨.intList,.l1Float⟩ .intList .int .int
+        some (packVector ⟨.intList,.l1Float⟩ .intList
           (makeVectorLaplaceFloatDistance d m num den hn hd) lap
           id (vectorReleaseFinish d) (fun _ => rfl))
     | ⟨⟨.natList,.l2Float⟩,d,m,_⟩ =>
       if !gaussian then none else
-        some (packVector ⟨.natList,.l2Float⟩ .natList .nat .int
+        some (packVector ⟨.natList,.l2Float⟩ .natList
           (makeVectorGaussian d m num den hn hd) (fun a => gau (Int.ofNat a))
           id (vectorReleaseFinish d) (fun _ => rfl))
     | ⟨⟨.intList,.l2Float⟩,d,m,_⟩ =>
       if !gaussian then none else
-        some (packVector ⟨.intList,.l2Float⟩ .intList .int .int
+        some (packVector ⟨.intList,.l2Float⟩ .intList
           (makeVectorGaussian d m num den hn hd) gau
           id (vectorReleaseFinish d) (fun _ => rfl))
     | ⟨⟨.f64Array,.l1Float⟩,d,m,hc⟩ =>
       if gaussian then none else
-        some (packVector ⟨.f64Array,.l1Float⟩ .f64Array .float .binary64
+        some (packVector ⟨.f64Array,.l1Float⟩ .f64Array
           (makeFloatVectorLaplace d m hc scale hs) (floatRelease false scale)
           (fun x => x.data.toList) (fun zs => (zs.map Numerics.toFloat).toFloatArray)
           (fun _ => rfl))
     | ⟨⟨.f64Array,.l2Float⟩,d,m,hc⟩ =>
       if !gaussian then none else
-        some (packVector ⟨.f64Array,.l2Float⟩ .f64Array .float .binary64
+        some (packVector ⟨.f64Array,.l2Float⟩ .f64Array
           (makeFloatVectorGaussian d m hc scale hs) (floatRelease true scale)
           (fun x => x.data.toList) (fun zs => (zs.map Numerics.toFloat).toFloatArray)
           (fun _ => rfl))
     | ⟨⟨.rat,.absoluteRat⟩,d,m,_⟩ =>
       let p := if gaussian then makeContinuousGaussian d m scale hs
                else makeContinuousLaplace d m scale hs
-      some ⟨⟨.rat,.absoluteRat⟩,.float,p.postprocess Numerics.toFloat,none⟩
+      some (packMeasurement ⟨.rat,.absoluteRat⟩ .float (p.postprocess Numerics.toFloat))
     | ⟨⟨.float,.absoluteFloat⟩,d,m,hc⟩ =>
-      some ⟨⟨.float,.absoluteFloat⟩,.float,
-        makeFloatNoise gaussian d m hc scale hs,none⟩
+      some (packMeasurement ⟨.float,.absoluteFloat⟩ .float (makeFloatNoise gaussian d m hc scale hs))
     | ⟨⟨.float32,.absoluteFloat⟩,d,m,hc⟩ =>
-      some ⟨⟨.float32,.absoluteFloat⟩,.float32,
-        makeFloatNoise gaussian d m hc scale hs,none⟩
+      some (packMeasurement ⟨.float32,.absoluteFloat⟩ .float32 (makeFloatNoise gaussian d m hc scale hs))
     | ⟨⟨.f32List,.l1Float⟩,d,m,hc⟩ =>
       if gaussian then none else
-        some (packVector ⟨.f32List,.l1Float⟩ .f32List .float32 .binary32
-          (makeFloatListLaplace d m hc scale hs) (floatRelease false scale)
+        some (packVector ⟨.f32List,.l1Float⟩ .f32List
+          (makeFloatListLaplace d m hc scale hs) (floatRelease (A := Float32) false scale)
           id (List.map (FloatCarrier.decode (A := Float32))) (fun _ => rfl))
     | ⟨⟨.f32List,.l2Float⟩,d,m,hc⟩ =>
       if !gaussian then none else
-        some (packVector ⟨.f32List,.l2Float⟩ .f32List .float32 .binary32
-          (makeFloatListGaussian d m hc scale hs) (floatRelease true scale)
+        some (packVector ⟨.f32List,.l2Float⟩ .f32List
+          (makeFloatListGaussian d m hc scale hs) (floatRelease (A := Float32) true scale)
           id (List.map (FloatCarrier.decode (A := Float32))) (fun _ => rfl))
     | _ => none
   else none
 
 @[export odp_lean_make_laplace]
-def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option RuntimeMeasurement :=
-  RuntimeMeasurement.verified <$> ffiMakeNoise false s bits
+def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
+  ffiMakeNoise false s bits
 
 @[export odp_lean_make_gaussian]
-def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option RuntimeMeasurement :=
-  RuntimeMeasurement.verified <$> ffiMakeNoise true s bits
+def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
+  ffiMakeNoise true s bits
 
-/-- Both verified execution paths retain their original cursor semantics. -/
-def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : IO (Option Value) := do
-  match p.prepare v with
-  | none => pure none
-  | some x =>
-    let h ← IO.FS.Handle.mk "/dev/urandom" .read
-    let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
-    let (a,_) ← match p.bulk with
-      | none => (p.value.eval x).runBuffered h c
-      | some b => (b.val x).runBuffered h c
-    return some ⟨p.output,a⟩
-
-def RuntimeMeasurement.invoke : RuntimeMeasurement → Value → IO (Option Value)
-  | .verified p => p.invoke
-  | .extrinsic _ f _ _ => f
-
-def RuntimeTransformation.thenMeasurement (p : RuntimeTransformation) (q : RuntimeMeasurement) :
-    Except Error RuntimeMeasurement :=
-  match p,q with
-  | .verified a,.verified b => RuntimeMeasurement.verified <$> a.thenMeasurement b
-  | _,_ => do
-    p.outputSpace.checkCompatible q.inputSpace
-    return .extrinsic p.inputSpace (fun x => do
-      match p.invoke x with
-      | none => pure none
-      | some y => q.invoke y)
-      (fun d => (p.map d).bind q.map) (p.trust ||| q.trust)
-
-def RuntimeMeasurement.pair (p q : RuntimeMeasurement) : Except Error RuntimeMeasurement :=
-  match p,q with
-  | .verified a,.verified b => RuntimeMeasurement.verified <$> a.pair b
-  | _,_ => do
-    p.inputSpace.checkCompatible q.inputSpace
-    return .extrinsic p.inputSpace (fun x => do
-      let some a ← p.invoke x | pure none
-      let some b ← q.invoke x | pure none
-      return some (a.pair b))
-      (fun d => do
-        let a ← p.map d
-        let b ← q.map d
-        let ga ← a.read .guarantee
-        let gb ← b.read .guarantee
-        return ⟨.guarantee, ga.product gb⟩) (p.trust ||| q.trust)
+def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Value := do
+  let x ← EIO.ofExcept (p.inputSpace.readMember v)
+  let h ← IO.toEIO Error.ofEntropyError (IO.FS.Handle.mk "/dev/urandom" .read)
+  let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
+  let (a,_) ← p.value.eval x h c
+  return ⟨p.output,a⟩
 
 @[export odp_lean_then_measurement]
-def ffiThenMeasurement (p : RuntimeTransformation) (q : RuntimeMeasurement) :
-    Except UInt64 RuntimeMeasurement := (p.thenMeasurement q).mapError Error.code
+def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :
+    Except UInt64 PackedMeasurement := (p.thenMeasurement q).mapError Error.code
 
 @[export odp_lean_measure_pair]
-def ffiMeasurePair (p q : RuntimeMeasurement) : Except UInt64 RuntimeMeasurement :=
+def ffiMeasurePair (p q : PackedMeasurement) : Except UInt64 PackedMeasurement :=
   (p.pair q).mapError Error.code
 
 @[export odp_lean_measure_invoke]
-def ffiMeasureInvoke (p : RuntimeMeasurement) (v : Value) : IO (Option Value) := p.invoke v
+def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : EIO UInt64 Value :=
+  EIO.adapt Error.code (p.invoke v)
 
 @[export odp_lean_measure_map]
-def ffiMeasureMap (p : RuntimeMeasurement) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
+def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
 
 /-- Initialize an independent-composition accountant on a public order grid.
     All subsequent updates use this same grid. -/

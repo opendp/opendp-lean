@@ -79,11 +79,14 @@ during interpreter shutdown. No verified measurement constructor accepts
 these extrinsic assertions.
 
 User-defined deterministic transformations share the callback transport.
-The dynamic runtime keeps an explicit extrinsic execution case, with
-separate trust bits for library-maintained and user-supplied code.
-Verified-only chains retain their proof-backed composition; mixed chains
-check descriptor compatibility and compose execution and maps without
-constructing Lean proofs. The public user constructor requires
+Verified constructors establish their contracts in Lean; trusted constructors
+assert them explicitly. Both lower to the same typed executable transformation
+and measurement representation. The core composition functions are shared
+between the verified and fallible execution effects. Trust bits record
+the required assumptions and compose by union. Native sampler leaves
+retain their finite-tape proofs and the buffered driver commits each
+completed release before invoking the next computation. Foreign callbacks
+are not replayed by entropy refills. The public user constructor requires
 honest-but-curious; the internal constructor requires unproven.
 Foreign randomized measurement constructors are not yet implemented.
 

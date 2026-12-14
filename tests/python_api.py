@@ -132,6 +132,8 @@ assert -128 <= release(1) <= 127
 joint_plugin = release.pair(dp.m.make_laplace(d, m, scale=2.))
 assert joint_plugin.required_features == plugin.required_features
 assert joint_plugin.check(1, (1., 0.))
+a, b = joint_plugin(1)
+assert -128 <= a <= 127 and -128 <= b <= 127
 
 # Probability and log-probability reporting have distinct arguments.
 pure = private.map(1)

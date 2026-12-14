@@ -85,15 +85,17 @@ static int read_option(lean_object *result, uint64_t *out) {
 }
 
 /* Current Lean IO exports take no world argument (checked by C compilation). */
-static lean_object *take_io_some(lean_object *result) {
+static lean_object *take_eio(lean_object *result, int *status) {
     if (!lean_io_result_is_ok(result)) {
+        *status = (int)lean_unbox_uint64(lean_io_result_get_error(result));
         lean_dec(result);
         return NULL;
     }
-    lean_object *option = lean_io_result_get_value(result);
-    lean_inc(option);
+    *status = 0;
+    lean_object *value = lean_io_result_get_value(result);
+    lean_inc(value);
     lean_dec(result);
-    return take_some(option);
+    return value;
 }
 
 /* Lean calls the closure with owned references to its context and input.

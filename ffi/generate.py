@@ -24,7 +24,7 @@ def operations(out):
     for name, (result, args) in sorted(rows.items()):
         if args == "unit":
             args = ""
-        if result not in {"T", "M", "V", "S", "?T", "?M", "?V", "?S", "?u64", "io:?V", "!T", "!M", "!V", "!u64"}:
+        if result not in {"T", "M", "V", "S", "?T", "?M", "?V", "?S", "?u64", "eio:V", "!T", "!M", "!V", "!u64"}:
             raise ValueError(f"unsupported return: {name}: {result}")
         if result == "?u64":
             result = "status"
@@ -69,10 +69,10 @@ def main(out):
 
     for name, result, argstr in operations(out):
         args = [(t, f"a{i}") for i,t in enumerate(argstr.split())]
-        effectful = result == "io:?V"
-        fallible = result.startswith("!")
-        payload = result[1:] if fallible else None
-        ret = "status" if fallible else "V" if effectful else result.lstrip("?")
+        effectful = result.startswith("eio:")
+        fallible = effectful or result.startswith("!")
+        payload = result[4:] if effectful else result[1:] if fallible else None
+        ret = "status" if fallible else result.lstrip("?")
         cargs = args + ([("out:" + payload, "out")] if fallible else
                         [("out64", "out")] if ret == "status" else [])
         signature = declare(name, ret, cargs)
@@ -92,7 +92,8 @@ def main(out):
                              f"cb_{n}" if t == "callback" else n for t,n in args) or "lean_box(0)"
         call = f"odp_lean_{name}({callargs})"
         if fallible:
-            body.extend(["int status;", f"lean_object *value = take_except({call}, &status);",
+            take = "take_eio" if effectful else "take_except"
+            body.extend(["int status;", f"lean_object *value = {take}({call}, &status);",
                          "if (status) return status;"])
             if payload == "u64":
                 body.extend(["*out = lean_unbox_uint64(value);", "lean_dec(value);"])
@@ -102,9 +103,7 @@ def main(out):
         elif ret == "status":
             body.append(f"return read_option({call}, out);")
         else:
-            if effectful:
-                call = f"take_io_some({call})"
-            elif result.startswith("?"):
+            if result.startswith("?"):
                 call = f"take_some({call})"
             body.append(f"return ({ctype(ret)})publish({call});")
         wrappers.append("LEAN_EXPORT " + signature + " {\n    " + "\n    ".join(body) + "\n}")
@@ -132,7 +131,7 @@ def main(out):
         " * detach on exit. Returned handles are owned; inputs borrowed. Retain before\n"
         " * sharing ownership. Do not free the last reference during an invocation.\n"
         " * Valid buffers and correct handle kinds are required. No runtime unloading.\n"
-        " * Entropy failures return NULL; no caller-supplied seed. */\n"
+        " * Entropy failures return a typed status; no caller-supplied seed. */\n"
         + "".join(f"typedef struct {v} {v};\n" for v in HANDLES.values())
         + "/* Borrowed input, owned result or NULL. The runtime retains context once\n"
           " * per closure and releases it when its final reference is dropped. */\n"
