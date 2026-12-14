@@ -1064,6 +1064,17 @@ run_cmd do
       for ax in ← Lean.collectAxioms name do
         unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
           throwError "{name}: unapproved axiom {ax}"
+-- The sampler retains both genuine affine segments but discards an
+-- inactive constraint. Quantiles at the crossing and both tails agree.
+#eval show IO Unit from do
+  let s : Canonical.Constraints := ⟨⟨3,0⟩,[⟨1,1/10⟩,⟨20,1/2⟩]⟩
+  let t := Canonical.prune s
+  unless t.tail.length == 1 && t.fixed == s.fixed do
+    throw (IO.userError "canonical constraint pruning")
+  for u in ([1/100,1/20,3/10,7/8,99/100] : List Rat) do
+    unless Canonical.quantile t u == Canonical.quantile s u do
+      throw (IO.userError "canonical pruned quantile")
+
 -- Canonical reference quantiles exercise both affine tails and a flat
 -- drift, including the crossing where a unit step lands in the center.
 #eval show IO Unit from do

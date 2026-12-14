@@ -112,6 +112,77 @@ theorem compile_cover (s : Constraints) (hc : 0 < s.fixed)
   compileFrom_cover s 0 v _ hv hvc hc
     (Nat.lt_succ_of_le (slopeRank_le_length _ _))
 
+/-- Retain just the lines that define nonempty segments of the lower
+    envelope. The original constraints remain the reference semantics. -/
+def prune (s : Constraints) : Constraints :=
+  match (compile s).map Segment.line with
+  | [] => s
+  | l :: ls => ⟨l,ls⟩
+
+theorem compileFrom_line_mem (s : Constraints) (u : Rat) (n : Nat) :
+    ∀ seg ∈ compileFrom s u n, seg.line ∈ s.head :: s.tail := by
+  induction n generalizing u with
+  | zero => simp [compileFrom]
+  | succ n ih =>
+    by_cases h : u < s.fixed
+    · rw [compileFrom,ite_eq_left h]
+      intro seg hm
+      rcases List.mem_cons.mp hm with he | he
+      · subst seg
+        exact s.active_mem u
+      · exact ih _ seg he
+    · simp [compileFrom,h]
+
+theorem prune_lines (s : Constraints) (hc : 0 < s.fixed) :
+    (prune s).head :: (prune s).tail = (compile s).map Segment.line := by
+  obtain ⟨seg,hm,_,_⟩ := compile_cover s hc 0 le_rfl hc.le
+  have hn : (compile s).map Segment.line ≠ [] := by
+    intro he
+    have hm' : seg.line ∈ (compile s).map Segment.line :=
+      List.mem_map.mpr ⟨seg,hm,rfl⟩
+    rw [he] at hm'
+    simp at hm'
+  unfold prune
+  cases he : (compile s).map Segment.line with
+  | nil => exact (hn he).elim
+  | cons l ls => rfl
+
+theorem prune_mem (s : Constraints) (hc : 0 < s.fixed) (l : Line)
+    (hm : l ∈ (prune s).head :: (prune s).tail) :
+    l ∈ s.head :: s.tail := by
+  rw [prune_lines s hc] at hm
+  obtain ⟨seg,hseg,rfl⟩ := List.mem_map.mp hm
+  exact compileFrom_line_mem s 0 _ seg hseg
+
+theorem prune_valid (s : Constraints) (hs : s.Valid) (hc : 0 < s.fixed) :
+    (prune s).Valid :=
+  fun l hm => hs l (prune_mem s hc l hm)
+
+theorem prune_drift (s : Constraints) (hc : 0 < s.fixed)
+    (u : Rat) (hu : 0 ≤ u) (huc : u ≤ s.fixed) :
+    (prune s).drift u = s.drift u := by
+  apply le_antisymm
+  · obtain ⟨seg,hm,hl,hr⟩ := compile_cover s hc u hu huc
+    have hmem : seg.line ∈ (prune s).head :: (prune s).tail := by
+      rw [prune_lines s hc]
+      exact List.mem_map.mpr ⟨seg,hm,rfl⟩
+    rw [(compile_sound s seg hm).2.2.2 u hl hr]
+    exact (prune s).drift_le u seg.line hmem
+  · exact (prune s).le_drift u _ (fun l hm => s.drift_le u l (prune_mem s hc l hm))
+
+theorem prune_fixed (s : Constraints) (hs : s.Valid) (hc : 0 < s.fixed) :
+    (prune s).fixed = s.fixed := by
+  obtain ⟨l,hm,he⟩ := crossing_attained (prune s).head (prune s).tail
+  have hle : (prune s).fixed ≤ s.fixed := by
+    change (prune s).fixed = l.cross at he
+    rw [he]
+    exact cross_le_crossing s.head s.tail l (prune_mem s hc l hm)
+  have h := (prune s).drift_mono (prune_valid s hs hc) hle
+  rw [(prune s).drift_fixed (prune_valid s hs hc),prune_drift s hc _ hc.le le_rfl,
+    s.drift_fixed hs] at h
+  unfold Constraints.width at h
+  exact le_antisymm hle (by linarith)
+
 def objective (s : Constraints) (a u : Rat) : Rat :=
   s.drift u - a*u
 
