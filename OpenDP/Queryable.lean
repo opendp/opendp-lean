@@ -20,15 +20,19 @@ variable [Domain D] [Metric K] [MetricSpace D K] [DecidableEq D] [DecidableEq K]
 def reserveBudgetQuery (state : Std.Mutex (Option R))
     (charge : R → C → Option R)
     (g : C) : BaseIO (Option (BaseIO Unit)) := do
-  let authorized ← state.atomically (m := BaseIO) do
+  let current ← state.atomically (m := BaseIO) do
     let current : Option R ← get
-    match current.bind (fun r => charge r g) with
-    | none => return none
-    | some next =>
-      set (none : Option R)
-      return some next
-  return authorized.map fun next =>
-    state.atomically (m := BaseIO) (set (some next))
+    set (none : Option R)
+    return current
+  let some r := current | return none
+  -- Admission may evaluate a foreign privacy curve. Keep the state
+  -- reserved, but do not hold the mutex across user code.
+  match charge r g with
+  | none =>
+    state.atomically (m := BaseIO) (set (some r))
+    return none
+  | some next =>
+    return some (state.atomically (m := BaseIO) (set (some next)))
 
 /-- Execute only after successful public admission. The reservation
     closes over the accounting type; the execution effect need not know it. -/

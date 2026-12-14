@@ -583,15 +583,36 @@ assert len(mix_calls) == 3
 
 # A native approximate RDP curve is admissible at a fixed public order.
 dp.enable_features("honest-but-curious")
-rdp_cost = dp.PrivacyGuarantee().with_renyiDP(lambda orders: [0.5 for _ in orders], 0.125)
+# Admission itself may call a foreign curve. A nested submission must
+# reject without blocking, and a failed admission must restore its slot.
+admission_rejections = []
+def admission_curve(orders):
+    try:
+        q(cheap)
+    except dp.OpenDPException as exc:
+        admission_rejections.append(exc.variant)
+    else:
+        admission_rejections.append(None)
+    return [0.5 for _ in orders]
+
+rdp_cost = dp.PrivacyGuarantee().with_renyiDP(admission_curve, 0.125)
 rdp_child = dp.m.make_user_measurement(domain, metric, lambda _: 0, lambda _: rdp_cost, TO=int)
+large_cost = dp.PrivacyGuarantee().with_renyiDP(lambda orders: [1. for _ in orders], 0.125)
+large_child = dp.m.make_user_measurement(domain, metric, lambda _: 0, lambda _: large_cost, TO=int)
 dp.disable_features("honest-but-curious")
 rdp_slot = dp.PrivacyBudget(renyiDP=(4., 0.5, 0.125))
 rdp_slots = dp.c.make_adaptive_composition(domain, metric, 1, [rdp_slot, rdp_slot])
 assert rdp_slots.map(1).allows(dp.PrivacyBudget(renyiDP=(4., 1., 15/64)))
 assert not rdp_slots.map(1).allows(dp.PrivacyBudget(renyiDP=(4., 1., 14/64)))
 q = rdp_slots(-4)
+try:
+    q(large_child)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("oversized RDP query admitted")
 assert q(rdp_child) == q(rdp_child) == 0
+assert admission_rejections and set(admission_rejections) == {"FailedFunction"}
 
 
 
