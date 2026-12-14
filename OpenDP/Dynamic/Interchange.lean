@@ -180,6 +180,29 @@ def ffiAsRadius (v : Value) : Option UInt64 := do
     some x.toNatBits.toUInt64
   else none
 
+/-- Nonnegative arbitrary precision radii use little-endian 64-bit limbs.
+    This preserves exact public stability maps at the foreign boundary. -/
+def radiusLimbs (n : Nat) : List Nat :=
+  (List.range (n.log2 / 64 + 1)).map (fun i => (n >>> (64*i)) % 2^64)
+
+def radiusFromLimbs (xs : List Nat) : Option Nat :=
+  if xs.all (fun x => x < 2^64) then
+    some (xs.foldr (fun x acc => x + 2^64*acc) 0)
+  else none
+
+@[export odp_lean_value_radius_parts]
+def ffiRadiusParts (v : Value) : Option Value := do
+  let q ← v.as .radius
+  if q < 0 then none else
+  return (.mk (.pair .natList .natList) (radiusLimbs q.num.natAbs,radiusLimbs q.den))
+
+@[export odp_lean_value_radius_from_parts]
+def ffiRadiusFromParts (num den : Value) : Option Value := do
+  let a ← radiusFromLimbs (← num.as .natList)
+  let b ← radiusFromLimbs (← den.as .natList)
+  if b = 0 then none else
+    some (.mk .radius ((a : Rat) / (b : Rat)))
+
 /-- The mathematical value is retained until lossless foreign interchange. -/
 def natToBits (n : Nat) : Except Error UInt64 :=
   if n < 18446744073709551616 then .ok n.toUInt64 else .error .overflow

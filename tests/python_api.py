@@ -696,3 +696,15 @@ except dp.OpenDPException:
     pass
 else:
     raise AssertionError("out-of-range selection sensitivity accepted")
+
+# A public rational L2 radius must survive native map/check interchange,
+# including numerator and denominator values larger than a machine word.
+domain = dp.vector_domain(dp.float_domain(), size=2)
+space = (domain, dp.l2_distance(T=Fraction))
+radius = Fraction(2**79 + 17, 2**81 + 9)
+identity = dp.t.make_identity(*space)
+assert identity.map(radius) == radius and identity.check(radius, radius)
+assert not identity.check(radius, radius - Fraction(1, 2**160))
+g = identity >> dp.m.then_gaussian(scale=1.)
+assert g.map(radius).allows_zcdp(radius**2 / 2 + Fraction(1, 2**40))
+assert not g.map(radius).allows_zcdp(radius**2 / 2 - Fraction(1, 2**40))

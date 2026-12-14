@@ -216,6 +216,8 @@ def l1_distance(T=None):
 
 
 def l2_distance(T=None):
+    if T is Fraction:
+        return Metric.L2_RAT
     if T is None or T is float or T == "f64":
         return Metric.L2
     if T == "f32":
@@ -446,10 +448,14 @@ def _encode(code, value):
     if code == _Code.FLOAT:
         return _Value(_call("value_float_bits", _bits(_exact_f64(value))))
     if code == _Code.RADIUS:
-        radius = float(value)
-        if not math.isfinite(radius) or radius < 0 or Fraction(radius) != Fraction(value):
-            raise ValueError("L2 radius must be a nonnegative finite binary64 value")
-        return _Value(_call("value_radius", _bits(radius)))
+        radius = Fraction(value)
+        if radius < 0:
+            raise ValueError("L2 radius must be nonnegative")
+        def limbs(n):
+            return [(n >> i) & (2**64 - 1) for i in range(0, max(1, n.bit_length()), 64)]
+        num = _encode(_Code.NAT_LIST, limbs(radius.numerator))
+        den = _encode(_Code.NAT_LIST, limbs(radius.denominator))
+        return _Value(_call("value_radius_from_parts", num._h, den._h))
     if code == _Code.NAT:
         return _Value(_call("value_nat", _word(value)))
     if code == _Code.INT:
@@ -490,9 +496,13 @@ def _decode(value):
         if status:
             _raise_status("value_copy_f32_array", status)
         return [_f32_value(x) for x in buf]
-    if code in (_Code.RADIUS, _Code.FLOAT):
-        getter = "value_as_radius" if code == _Code.RADIUS else "value_as_float_bits"
-        return struct.unpack("=d", struct.pack("=Q", _status(getter, h)))[0]
+    if code == _Code.RADIUS:
+        num, den = _decode(_Value(_call("value_radius_parts", h)))
+        def integer(words):
+            return sum(word << (64 * i) for i, word in enumerate(words))
+        return Fraction(integer(num), integer(den))
+    if code == _Code.FLOAT:
+        return struct.unpack("=d", struct.pack("=Q", _status("value_as_float_bits", h)))[0]
     if code == _Code.BOOL:
         return bool(_status("value_as_bool", h))
     if code == _Code.F64_ARRAY:
