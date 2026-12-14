@@ -91,6 +91,18 @@ q <- invoke(filter, -4)
 query(q, verified)
 stopifnot(fails(query(q, cheap)), fits(privacy_loss(q, 1), .5))
 
+# A pure-DP child filter can enter a Rényi filter via the certified
+# pure-DP to zCDP conversion. The returned child retains its R loss reporter.
+rdp_cap <- privacy_budget(renyiDP = c(4, .5, 0))
+parent <- invoke(make_privacy_filter(odo, 1, rdp_cap), -4)
+child <- query(parent, filter)
+stopifnot(fits(privacy_loss(parent, 1), rdp_cap),
+          !fits(privacy_loss(parent, 1), privacy_budget(renyiDP = c(4, .49, 0))),
+          fails(query(parent, filter)), fits(privacy_loss(child, 1), 0))
+rm(parent); gc()
+stopifnot(is.numeric(query(child, verified)), fits(privacy_loss(child, 1), .5))
+
+
 # Maps, thresholding, and Poisson sampling use native rather than R dispatch.
 threshold <- make_laplace_threshold(map_domain(int_domain(), int_domain()),
                                    l01inf_distance(), scale = 0, threshold = 3)
