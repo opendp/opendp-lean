@@ -850,7 +850,89 @@ noncomputable def makeExactRDPFilter (domain : D) (metric : K)
 
 end
 
-/-- Exact fixed-order RDP slots use the existing certified budget check. -/
+/-- Scalar mixture allocations add their cost and multiply their good weights. -/
+def scalarMixtureTotal : List (Rat × Rat) → Rat × Rat
+  | [] => (0,0)
+  | b::rest =>
+    let t := scalarMixtureTotal rest
+    (b.1+t.1,productSlack b.2 t.2)
+
+theorem scalarMixtureTotal_valid (slots : List (Rat × Rat))
+    (h : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1) :
+    0 ≤ (scalarMixtureTotal slots).1 ∧
+      0 ≤ (scalarMixtureTotal slots).2 ∧ (scalarMixtureTotal slots).2 ≤ 1 := by
+  induction slots with
+  | nil => exact ⟨le_rfl,le_rfl,by decide⟩
+  | cons b rest ih =>
+    have hb := h b (by simp)
+    have ht := ih (fun c hc => h c (by simp [hc]))
+    refine ⟨add_nonneg hb.1 ht.1,?_,?_⟩
+    · change 0 ≤ productSlack b.2 (scalarMixtureTotal rest).2
+      unfold productSlack
+      nlinarith [mul_nonneg hb.2.1 (sub_nonneg.mpr ht.2.2)]
+    · change productSlack b.2 (scalarMixtureTotal rest).2 ≤ 1
+      unfold productSlack
+      nlinarith [mul_nonneg (sub_nonneg.mpr hb.2.2) (sub_nonneg.mpr ht.2.2)]
+
+def fixedApproxRenyiAllows (order : Numerics.Binary64) (b : Rat × Rat)
+    (g : PrivacyGuarantee) : Bool :=
+  let g := g.withPureZCDP
+  g.forward.allowsRenyiAt order b.1 b.2 && g.reverse.allowsRenyiAt order b.1 b.2
+
+def fixedApproxRenyiMap (order : Numerics.Binary64) (covers : T → Bool)
+    (slots : List (Rat × Rat)) (d : T) : Option PrivacyGuarantee :=
+  let b := scalarMixtureTotal slots
+  let t := { renyiCapTable #[order] ⟨#[b.1],rfl⟩ with delta := b.2 }
+  if covers d then some (.symmetric {renyi := some t.representation}) else none
+
+/-- At a single public order, the shared moment-mixture theorem needs only
+    one exponent coordinate. Each slot uses its declared mixture slack. -/
+theorem fixedApproxRenyi_run (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (admit : (Rat × Rat) → Q → Bool) (slots : List (Rat × Rat))
+    (alpha : Rat) (ha : 1 < alpha) (x y : X)
+    (hcost : ∀ b q, admit b q = true →
+      WithMixture b.2 (reply x q) (reply y q) (RenyiAt alpha b.1))
+    (analyst : Analyst Q (Option A)) (n : Nat) (r : List (Rat × Rat))
+    (hr : ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
+    (history : History Q (Option A)) :
+    WithMixture (scalarMixtureTotal r).2
+      ((fixedSlotProtocol reply hreply admit slots).run x analyst n r history)
+      ((fixedSlotProtocol reply hreply admit slots).run y analyst n r history)
+      (RenyiAt alpha (scalarMixtureTotal r).1) := by
+  have ha' : (1 : ℝ) < (alpha : ℝ) := by exact_mod_cast ha
+  have h := budgetProtocol_run_mixture reply hreply (fixedSlotCharge admit) slots
+    (fun a => a = (alpha : ℝ)) (fun a h => by subst a; exact ha')
+    (fun r a => (a-1)*((scalarMixtureTotal r).1 : ℝ)) (fun r => (scalarMixtureTotal r).2)
+    (fun r => ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
+    (fun r h => by
+      have ht := scalarMixtureTotal_valid r h
+      refine ⟨?_,ht.2⟩
+      intro a he
+      subst a
+      exact mul_nonneg (sub_nonneg.mpr ha'.le) (by exact_mod_cast ht.1))
+    x y (by
+      intro r q next hr h
+      cases r with
+      | nil => simp [fixedSlotCharge] at h
+      | cons b rest =>
+        by_cases hb : admit b q = true
+        · have hn : rest = next := by simpa [fixedSlotCharge,hb] using h
+          subst next
+          refine ⟨fun a => (a-1)*(b.1 : ℝ),b.2,
+            fun c hc => hr c (by simp [hc]),?_,?_,le_rfl⟩
+          · exact WithMixture.imp _ _ _ _ _ (hcost b q hb)
+              (fun pg qg hm a he => by subst a; exact hm)
+          · intro a _
+            change (a-1)*(b.1 : ℝ)+(a-1)*((scalarMixtureTotal rest).1 : ℝ) ≤
+              (a-1)*((b.1+(scalarMixtureTotal rest).1 : Rat) : ℝ)
+            rw [Rat.cast_add]
+            ring_nf
+            exact le_rfl
+        · simp [fixedSlotCharge,hb] at h)
+    analyst n r hr history
+  exact WithMixture.imp _ _ _ _ _ h (fun pg qg hm => hm (alpha : ℝ) rfl)
+
 def fixedRenyiAllows (order : Numerics.Binary64) (cap : Rat) (g : PrivacyGuarantee) : Bool :=
   let g := g.withPureZCDP
   g.forward.allowsRenyiAt order cap 0 && g.reverse.allowsRenyiAt order cap 0
@@ -1041,31 +1123,17 @@ theorem approxZCDPFilter_run (reply : X → Q → Law A)
     have hn := approxZCDPCharge_sound r c next hs
     exact ⟨c,hn.1,hcost q c hc,hn.2.1.le,hn.2.2.le⟩
 
-/-- A fixed slot spends its entire declared allocation, even when a
-    child's cost is smaller. Both coordinates use exact arithmetic. -/
-def ZCDPRepresentation.compose (b c : ZCDPRepresentation) : ZCDPRepresentation :=
-  ⟨b.rho+c.rho,productSlack b.delta c.delta⟩
-
-theorem ZCDPRepresentation.compose_valid (b c : ZCDPRepresentation)
-    (hb : b.Valid) (hc : c.Valid) : (b.compose c).Valid := by
-  refine ⟨add_nonneg hb.1 hc.1,?_,?_⟩
-  · change 0 ≤ productSlack b.delta c.delta
-    unfold productSlack
-    nlinarith [hb.2.1,hc.2.1,mul_nonneg hb.2.1 (sub_nonneg.mpr hc.2.2)]
-  · change productSlack b.delta c.delta ≤ 1
-    unfold productSlack
-    nlinarith [mul_nonneg (sub_nonneg.mpr hb.2.2) (sub_nonneg.mpr hc.2.2)]
-
-def composeZCDPSlots : List ZCDPRepresentation → ZCDPRepresentation
-  | [] => ⟨0,0⟩
-  | b::rest => b.compose (composeZCDPSlots rest)
+/-- The zCDP slot total uses the same scalar mixture arithmetic as RDP. -/
+def composeZCDPSlots (slots : List ZCDPRepresentation) : ZCDPRepresentation :=
+  let b := scalarMixtureTotal (slots.map fun z => (z.rho,z.delta))
+  ⟨b.1,b.2⟩
 
 theorem composeZCDPSlots_valid (slots : List ZCDPRepresentation)
     (h : ∀ b ∈ slots, b.Valid) : (composeZCDPSlots slots).Valid := by
-  induction slots with
-  | nil => exact ⟨le_rfl,le_rfl,by decide⟩
-  | cons b rest ih =>
-    exact b.compose_valid _ (h b (by simp)) (ih (fun c hc => h c (by simp [hc])))
+  apply scalarMixtureTotal_valid
+  intro b hb
+  obtain ⟨z,hz,rfl⟩ := List.mem_map.mp hb
+  exact h z hz
 
 def approxZCDPSlotAllows (b : ZCDPRepresentation) (cost : Option ZCDPRepresentation) : Bool :=
   match cost with

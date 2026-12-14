@@ -581,6 +581,19 @@ else:
     raise AssertionError("unused slot capacity was transferred")
 assert len(mix_calls) == 3
 
+# A native approximate RDP curve is admissible at a fixed public order.
+dp.enable_features("honest-but-curious")
+rdp_cost = dp.PrivacyGuarantee().with_renyiDP(lambda orders: [0.5 for _ in orders], 0.125)
+rdp_child = dp.m.make_user_measurement(domain, metric, lambda _: 0, lambda _: rdp_cost, TO=int)
+dp.disable_features("honest-but-curious")
+rdp_slot = dp.PrivacyBudget(renyiDP=(4., 0.5, 0.125))
+rdp_slots = dp.c.make_adaptive_composition(domain, metric, 1, [rdp_slot, rdp_slot])
+assert rdp_slots.map(1).allows(dp.PrivacyBudget(renyiDP=(4., 1., 15/64)))
+assert not rdp_slots.map(1).allows(dp.PrivacyBudget(renyiDP=(4., 1., 14/64)))
+q = rdp_slots(-4)
+assert q(rdp_child) == q(rdp_child) == 0
+
+
 
 # A selection measurement round-trips its stateful metric and exposes both
 # certified bounds, independent of the chosen accounting representation.
