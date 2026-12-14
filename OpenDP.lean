@@ -170,6 +170,33 @@ def ffiMakeLaplaceThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :
       (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.intIntMap,.l01Inf q⟩ (.map .int .int))
   | _ => none
 
+/-- Thresholds are exact integers, not binary64 parameters. -/
+@[export odp_lean_make_gaussian_threshold]
+def ffiMakeGaussianThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :
+    Option PackedMeasurement := do
+  let threshold ← match t.as .int with
+    | some x => some x
+    | none => (t.as .nat).map Int.ofNat
+  let scale := Float.ofBits bits
+  match s with
+  | ⟨⟨.natNatMap,.l02Inf q⟩,d,m,_⟩ =>
+    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+    (makeIntegerGaussianThresholdFloat (K := IntDomain Nat) (A := Nat)
+      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.natNatMap,.l02Inf q⟩ (.map .nat .nat))
+  | ⟨⟨.natIntMap,.l02Inf q⟩,d,m,_⟩ =>
+    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+    (makeIntegerGaussianThresholdFloat (K := IntDomain Nat) (A := Int)
+      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.natIntMap,.l02Inf q⟩ (.map .nat .int))
+  | ⟨⟨.intNatMap,.l02Inf q⟩,d,m,_⟩ =>
+    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+    (makeIntegerGaussianThresholdFloat (K := IntDomain Int) (A := Nat)
+      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.intNatMap,.l02Inf q⟩ (.map .int .nat))
+  | ⟨⟨.intIntMap,.l02Inf q⟩,d,m,_⟩ =>
+    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+    (makeIntegerGaussianThresholdFloat (K := IntDomain Int) (A := Int)
+      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.intIntMap,.l02Inf q⟩ (.map .int .int))
+  | _ => none
+
 /-- Selection uses an explicit algorithm, independent of privacy reporting. -/
 @[export odp_lean_make_noisy_max]
 def ffiMakeNoisyMax (s : PackedSpace) (bits : UInt64) (negate algorithm : UInt8) :

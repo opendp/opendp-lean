@@ -213,3 +213,18 @@ fn typed_thresholded_map() -> Fallible<()> {
     assert!(private.invoke(&BTreeMap::new())?.is_empty());
     Ok(())
 }
+
+#[test]
+fn typed_gaussian_threshold() -> Fallible<()> {
+    use opendp::measures::PrivacyBudget::ZCDP;
+    use std::collections::BTreeMap;
+    let domain = MapDomain::new(IntDomain::<u16>::default(), IntDomain::<i8>::default());
+    let metric = L02InfDistance::<f64>::default();
+    let zero = then_gaussian_threshold(0., -3_i8).fix(domain.clone(), metric)?;
+    assert_eq!(zero.invoke(&BTreeMap::from([(1, -4), (2, -3), (3, 4)]))?,
+        BTreeMap::from([(1, -4)]));
+    let g = make_gaussian_threshold(domain, metric, 2., 5_i8)?;
+    assert!(ZCDP(0.25, 0.1).allows(&g.map(&(2, 1.5, 1.))?)?);
+    assert!(g.invoke(&BTreeMap::new())?.is_empty());
+    Ok(())
+}
