@@ -6,6 +6,7 @@ public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
 public import OpenDP.Measurements.Staircase
+public import OpenDP.Samplers.StaircaseRadius
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
 public import OpenDP.Protocols
