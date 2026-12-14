@@ -575,6 +575,143 @@ theorem Protocol.view_linear (p : Protocol X Q A) (x : X)
       c*v.view y analyst n out+d*w.view z analyst n out :=
   p.prefixRun_linear x v y w z c d he analyst n [] out
 
+/-- The public condition that a prescribed transcript is a leaf of an
+    analyst's finite interaction tree. It does not depend on the input or
+    the mechanism. -/
+def transcriptLeaf (analyst : Analyst Q A) :
+    Nat → History Q A → History Q A → Prop
+  | 0, h, out => out = h
+  | n+1, h, out =>
+    match analyst h with
+    | none => out = h
+    | some q => ∃ a, transcriptLeaf analyst n ((q,a)::h) out
+
+theorem transcriptLeaf_suffix (analyst : Analyst Q A) (n : Nat)
+    (h out : History Q A) (he : transcriptLeaf analyst n h out) :
+    ∃ rest, out = rest ++ h := by
+  induction n generalizing h with
+  | zero => exact ⟨[],he⟩
+  | succ n ih =>
+    rw [transcriptLeaf] at he
+    cases ha : analyst h with
+    | none => exact ⟨[],by simpa only [ha,List.nil_append] using he⟩
+    | some q =>
+      rw [ha] at he
+      obtain ⟨a,ha'⟩ := he
+      obtain ⟨rest,hr⟩ := ih ((q,a)::h) ha'
+      exact ⟨rest ++ [(q,a)],by simpa only [List.append_assoc,List.singleton_append] using hr⟩
+
+theorem transcriptLeaf_answer_unique (analyst : Analyst Q A)
+    (n : Nat) (h out : History Q A) (q : Q) (a b : A)
+    (ha : transcriptLeaf analyst n ((q,a)::h) out)
+    (hb : transcriptLeaf analyst n ((q,b)::h) out) : a = b := by
+  obtain ⟨r,hr⟩ := transcriptLeaf_suffix analyst n ((q,a)::h) out ha
+  obtain ⟨s,hs⟩ := transcriptLeaf_suffix analyst n ((q,b)::h) out hb
+  have he := hr.symm.trans hs
+  have hl : r.length = s.length := by
+    have hlen := congrArg List.length he
+    simp only [List.length_append,List.length_cons] at hlen
+    omega
+  have hc := List.append_inj_right he hl
+  exact congrArg Prod.snd (List.cons.inj hc).1
+
+/-- A reachable leaf has exactly its prescribed prefix mass, and every
+    other history has zero mass. This transfers pointwise Rényi factors
+    to the public interaction tree. -/
+theorem Protocol.prefixRun_leaf (p : Protocol X Q A) (x : X)
+    (analyst : Analyst Q A) (n : Nat) (h out : History Q A) :
+    p.prefixRun x analyst n h out =
+      (by classical exact if transcriptLeaf analyst n h out then p.prefixWeight x out else 0) := by
+  classical
+  induction n generalizing h with
+  | zero =>
+    rw [p.prefixRun_zero]
+    by_cases he : out = h
+    · subst out; simp [transcriptLeaf,Law.dirac]
+    · simp [transcriptLeaf,Law.dirac,he]
+  | succ n ih =>
+    cases hq : analyst h with
+    | none =>
+      rw [p.prefixRun_stop x analyst n h out hq]
+      by_cases he : out = h
+      · subst out; simp [transcriptLeaf,hq,Law.dirac]
+      · simp [transcriptLeaf,hq,Law.dirac,he]
+    | some q =>
+      rw [p.prefixRun_step x analyst n h out q hq]
+      by_cases he : ∃ a, transcriptLeaf analyst n ((q,a)::h) out
+      · obtain ⟨a,ha⟩ := he
+        rw [tsum_eq_single a]
+        · rw [ih ((q,a)::h)]
+          have hleaf : transcriptLeaf analyst (n+1) h out := by
+            rw [transcriptLeaf,hq]
+            exact ⟨a,ha⟩
+          rw [ite_eq_left ha,ite_eq_left hleaf]
+        · intro b hb
+          have hn : ¬ transcriptLeaf analyst n ((q,b)::h) out :=
+            fun h => hb (transcriptLeaf_answer_unique analyst n _ out q b a h ha)
+          rw [ih ((q,b)::h),ite_eq_right hn]
+      · simp only [transcriptLeaf,hq,he,ite_false]
+        apply tsum_eq_zero_iff.mpr
+        intro a
+        rw [ih ((q,a)::h)]
+        exact ite_eq_right (fun ha => he ⟨a,ha⟩)
+
+theorem transcriptLeaf_congr_suffix (analyst other : Analyst Q A) (n : Nat)
+    (h out : History Q A)
+    (he : ∀ k, (∃ rest, k = rest ++ h) → analyst k = other k) :
+    transcriptLeaf analyst n h out ↔ transcriptLeaf other n h out := by
+  induction n generalizing h with
+  | zero => rfl
+  | succ n ih =>
+    have hh := he h ⟨[],rfl⟩
+    simp only [transcriptLeaf,hh]
+    cases other h with
+    | none => rfl
+    | some q =>
+      apply exists_congr
+      intro a
+      apply ih
+      intro k hk
+      obtain ⟨rest,hr⟩ := hk
+      exact he k ⟨rest ++ [(q,a)],by simpa only [List.append_assoc,List.singleton_append] using hr⟩
+
+theorem transcriptLeaf_congr (analyst other : Analyst Q A) (n : Nat)
+    (h out : History Q A)
+    (he : ∀ k, h.length ≤ k.length → analyst k = other k) :
+    transcriptLeaf analyst n h out ↔ transcriptLeaf other n h out :=
+  transcriptLeaf_congr_suffix analyst other n h out (by
+    intro k hk
+    obtain ⟨rest,rfl⟩ := hk
+    apply he
+    simp)
+
+/-- Every prescribed prefix is a leaf for some deterministic analyst.
+    The analyst is free to behave arbitrarily off the prescribed path. -/
+theorem transcriptLeaf_exists (h rest : History Q A) :
+    ∃ analyst : Analyst Q A, transcriptLeaf analyst rest.length h (rest.reverse ++ h) := by
+  induction rest generalizing h with
+  | nil => exact ⟨fun _ => none,rfl⟩
+  | cons qa rest ih =>
+    obtain ⟨q,a⟩ := qa
+    obtain ⟨analyst,ha⟩ := ih ((q,a)::h)
+    let other : Analyst Q A := fun k => if k.length = h.length then some q else analyst k
+    have hq : other h = some q := by simp [other]
+    have he : transcriptLeaf other rest.length ((q,a)::h) (rest.reverse ++ ((q,a)::h)) := by
+      apply (transcriptLeaf_congr analyst other rest.length _ _ ?_).mp ha
+      intro k hk
+      have hn : k.length ≠ h.length := by simp only [List.length_cons] at hk; omega
+      simp [other,hn]
+    refine ⟨other,?_⟩
+    simp only [List.length_cons,transcriptLeaf,hq,List.reverse_cons,List.append_assoc,List.singleton_append]
+    exact ⟨a,he⟩
+
+theorem Protocol.view_at_prefix (p : Protocol X Q A) (x : X)
+    (analyst : Analyst Q A) (n : Nat) (h : History Q A)
+    (he : transcriptLeaf analyst n [] h) :
+    p.view x analyst n h = p.prefixWeight x h := by
+  change p.prefixRun x analyst n [] h = _
+  rw [p.prefixRun_leaf,ite_eq_left he]
+
 /-- Ordinary finite-transcript privacy for every deterministic adaptive
     analyst. This does not assert common mechanism-level mixture witnesses. -/
 def Protocol.TranscriptPrivate (p : Protocol X Q A) (x y : X)
@@ -617,6 +754,38 @@ theorem Protocol.StrongMixture.view (p : Protocol X Q A) (x y : X) (delta : Rat)
     w.view false analyst n,w.view true analyst n,
     v.view_probability false analyst n,v.view_probability true analyst n,
     w.view_probability false analyst n,w.view_probability true analyst n,hx,hy,hcore⟩
+
+/-- Mechanism-level mixture witnesses dominate every prescribed prefix,
+    not just the views of any particular analyst. -/
+theorem Protocol.StrongMixture.prefixDomination (p : Protocol X Q A) (x y : X)
+    (delta : Rat) (core : Law (History Q A) → Law (History Q A) → Prop)
+    (h : p.StrongMixture x y delta core) :
+    ∃ v : Protocol Bool Q A,
+      (∀ h, (1-slack delta)*v.prefixWeight false h ≤ p.prefixWeight x h) ∧
+      (∀ h, (1-slack delta)*v.prefixWeight true h ≤ p.prefixWeight y h) ∧
+      (∀ analyst n, core (v.view false analyst n) (v.view true analyst n)) := by
+  obtain ⟨_,_,v,w,hvw⟩ := h
+  refine ⟨v,?_,?_,fun analyst n => (hvw analyst n).2.2⟩
+  · intro h
+    obtain ⟨analyst,ha⟩ := transcriptLeaf_exists ([] : History Q A) h.reverse
+    have hl : transcriptLeaf analyst h.length [] h := by simpa using ha
+    have he := congrFun (hvw analyst h.length).1 h
+    rw [p.view_at_prefix x analyst h.length h hl,
+      show Law.mixture delta (v.view false analyst h.length) (w.view false analyst h.length) h =
+        (1-slack delta)*v.view false analyst h.length h+slack delta*w.view false analyst h.length h from rfl,
+      v.view_at_prefix false analyst h.length h hl] at he
+    rw [he]
+    exact le_add_right le_rfl
+  · intro h
+    obtain ⟨analyst,ha⟩ := transcriptLeaf_exists ([] : History Q A) h.reverse
+    have hl : transcriptLeaf analyst h.length [] h := by simpa using ha
+    have he := congrFun (hvw analyst h.length).2.1 h
+    rw [p.view_at_prefix y analyst h.length h hl,
+      show Law.mixture delta (v.view true analyst h.length) (w.view true analyst h.length) h =
+        (1-slack delta)*v.view true analyst h.length h+slack delta*w.view true analyst h.length h from rfl,
+      v.view_at_prefix true analyst h.length h hl] at he
+    rw [he]
+    exact le_add_right le_rfl
 
 /-- Dominated normalized protocols have identical prefix weights. This
     handles zero slack without dividing by zero. -/
