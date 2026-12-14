@@ -514,9 +514,19 @@ def _encode(code, value):
     raise TypeError("unsupported input interchange code")
 
 
+def _encode_scored_candidate(value):
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        raise TypeError("expected a (score, candidate) pair")
+    score = _encode(_Code.FLOAT, _exact_f64(value[0]))
+    candidate = _encode(_Code.HOST, value[1])
+    return _Value(_call("value_pair", score._h, candidate._h))
+
+
 def _decode(value):
     h = value._h
     code = _Code(_status("value_tag", h))
+    if code == _Code.OPTIONAL:
+        return _optional_value("value_option_get", h)
     if code == _Code.HOST_QUERYABLE:
         return UserQueryable(value)
     if code == _Code.HOST:
@@ -880,6 +890,14 @@ class Measurement(_Computation):
         finish = function if previous is None else lambda value: function(previous(value))
         return Measurement(_call("measure_retain", self._h), finish)
 
+    def _materialized(self, encode=_encode_scored_candidate):
+        """Move deferred postprocessing inside the native release effect."""
+        if self._finish is None:
+            return self
+        finish = self._finish
+        with _callback(lambda v: encode(finish(_decode(v)))) as callback:
+            return Measurement(_result("measure_postprocess", self._h, callback))
+
     def __rshift__(self, function):
         if not callable(function):
             return NotImplemented
@@ -1209,7 +1227,8 @@ def _make_extrinsic_measurement(input_domain, input_metric, function, privacy_ma
     name = ("make_extrinsic_queryable_measurement" if TO is UserQueryable
             else "make_extrinsic_measurement")
     with _callback(evaluate) as ev, _callback(mapping) as mp:
-        return Measurement(_call(name, space._h, ev, mp))
+        return Measurement(_call(name, space._h, ev, mp),
+                           (lambda value: value) if code == _Code.HOST else None)
 
 
 def _make_user_measurement(input_domain, input_metric, function, privacy_map, *, TO):
@@ -1292,6 +1311,60 @@ def make_poisson(measurement, sampling_probability):
         raise TypeError("expected Measurement")
     return Measurement(_result("make_poisson", measurement._h, _bits(sampling_probability)),
                        measurement._finish)
+
+
+def _select_private_candidate(measurement, mean_repetitions, min_score, distribution, eta):
+    if not isinstance(measurement, Measurement):
+        raise TypeError("expected Measurement")
+    mean = _exact_f64(mean_repetitions)
+    if not math.isfinite(mean) or mean < 1:
+        raise ValueError("expected finite mean >= 1")
+    if distribution == "negative_binomial":
+        dist = 0
+        eta = 1.0 if eta is None else _exact_f64(eta)
+        if not -1 < eta <= 1:
+            raise ValueError("expected -1 < eta <= 1")
+    elif distribution == "poisson":
+        dist = 1
+        if eta is not None:
+            raise ValueError("eta must be omitted for Poisson repetitions")
+        eta = 0.0
+    else:
+        raise ValueError("unsupported repetition distribution")
+    child = measurement._materialized(_encode_scored_candidate)
+    if min_score is None:
+        return Measurement(_result("make_select_private_candidate_best", child._h,
+                                   _bits(mean), _bits(eta), dist))
+    threshold = _exact_f64(min_score)
+    if not math.isfinite(threshold):
+        raise ValueError("expected finite minimum score")
+    return Measurement(_result("make_select_private_candidate_at_least", child._h,
+                               _bits(mean), _bits(threshold), _bits(eta), dist))
+
+
+def make_select_private_candidate_best(measurement, mean_repetitions,
+                                     distribution="negative_binomial", eta=None):
+    """Return the highest-scoring private release, keeping the latest tie.
+
+    Each invocation must release a (binary64 score, candidate) pair.
+    NaN scores are discarded. Return None if there is no eligible release.
+    The expected repetition count is bounded by mean_repetitions.
+    Use distribution='poisson' without eta for Poisson repetitions.
+    Only the selected output is accounted for, not timing or failures.
+    """
+    return _select_private_candidate(measurement, mean_repetitions, None, distribution, eta)
+
+
+def make_select_private_candidate_at_least(measurement, mean_repetitions, min_score,
+                                         distribution="negative_binomial", eta=None):
+    """Return the first private release with score >= min_score, or None.
+
+    The repetition count is independent of the data. Rejected releases
+    and the count are not disclosed. Use distribution='poisson' without eta
+    for Poisson repetitions. Timing and failures are not accounted for.
+    """
+    return _select_private_candidate(measurement, mean_repetitions, _exact_f64(min_score),
+                                     distribution, eta)
 
 
 def make_composition(measurements):

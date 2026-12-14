@@ -910,6 +910,99 @@ assert float_map_identity.input_domain == float_map
 assert float_map_identity({1: -2.5, 9: 0.5}) == {1: -2.5, 9: 0.5}
 assert not float_map.member({1: 6.})
 
+def test_private_candidate_selection(gaussian):
+    # Materialized postprocessing preserves arbitrary host-owned releases.
+    class HostCandidate:
+        pass
+
+    owned = []
+    def create_scored(_):
+        candidate = HostCandidate()
+        owned.append(weakref.ref(candidate))
+        return (2., candidate)
+
+    domain = dp.int_domain(T=dp.i8, bounds=(-4, 4))
+    metric = dp.absolute_distance()
+    host_base = dp.m.make_laplace(domain, metric, scale=2.)
+    dp.enable_features("honest-but-curious")
+    host = dp.m.make_user_measurement(domain, metric, create_scored, host_base.map, TO=dp.ExtrinsicObject)
+    dp.disable_features("honest-but-curious")
+    result = host(0)
+    assert result[0] == 2. and result[1] is owned[-1]()
+    del result
+    gc.collect()
+    assert owned[-1]() is None
+    materialized = (host_base >> create_scored)._materialized()
+    assert materialized.map(1).allows(0.5, 0.)
+    result = materialized(0)
+    assert result[0] == 2. and result[1] is owned[-1]()
+    del result
+    gc.collect()
+    assert owned[-1]() is None
+
+    assert dp.c.make_select_private_candidate_best(host, 1.)(0)[0] == 2.
+
+    # Selection invokes materialized postprocessing on each release and owns only
+    # the winning candidate. Public test instrumentation is independent of data.
+    owned.clear()
+    scored = host_base >> create_scored
+    best = dp.c.make_select_private_candidate_best(scored, 3.)
+    assert best.map(1).allows(1.5, 0.)
+    result = best(0)
+    assert result[0] == 2. and result[1] is owned[-1]()
+    assert all(ref() is None for ref in owned[:-1])
+    del result
+    gc.collect()
+    assert owned[-1]() is None
+
+    owned.clear()
+    first = dp.c.make_select_private_candidate_at_least(scored, 3., 2.)
+    assert first.map(1).allows(1., 0.)
+    assert first(0)[0] == 2. and len(owned) == 1
+    once = dp.c.make_select_private_candidate_best(scored, 1.)
+    assert once.map(1).allows(.5, 0.)
+    assert once(0)[0] == 2.
+    assert dp.c.make_select_private_candidate_best(host_base >> (lambda x: (float("nan"), x)), 1.)(0) is None
+    assert dp.c.make_select_private_candidate_at_least(scored, 1., 3.)(0) is None
+
+    # A native two-element composition is also a scored pair. Integer
+    # scores convert exactly and the output has the ordinary pair shape.
+    composed = dp.c.make_select_private_candidate_best(
+        dp.c.make_composition([host_base, host_base]), 1.)
+    score, candidate = composed(0)
+    assert isinstance(score, float) and isinstance(candidate, int)
+    assert composed.check(1, 1.)
+
+    # Poisson at mean one is not a fixed single repetition. Its privacy map
+    # accounts for the independent count via its generating function.
+    poisson_scored = gaussian >> (lambda x: (2., x))
+    # Exercise the non-geometric rate certificate and reverse-order
+    # accounting together on a child without a pure-DP bound.
+    negative = dp.c.make_select_private_candidate_best(poisson_scored, 3., eta=-0.5)
+    assert negative.check(1, dp.PrivacyBudget(renyiDP=(2., 2.5, 0.)))
+    assert negative([1, 2])[0] == 2.
+    # Zero-zCDP remains zero after repetition, as required by subsampling.
+    assert dp.c.make_poisson(negative, 0.5).check(0, 0.)
+
+    poisson_best = dp.c.make_select_private_candidate_best(poisson_scored, 1., distribution="poisson")
+    poisson_first = dp.c.make_select_private_candidate_at_least(poisson_scored, 1., 3., distribution="poisson")
+    cap = math.expm1(0.25)
+    for selection in (poisson_best, poisson_first):
+        assert selection.check(1, dp.PrivacyBudget(renyiDP=(2., cap + 1e-10, 0.)))
+        assert not selection.check(1, dp.PrivacyBudget(renyiDP=(2., 0.25, 0.)))
+    assert poisson_first([1, 2]) is None
+    assert poisson_best.check(0, 0.)
+    assert dp.c.make_select_private_candidate_at_least(poisson_scored, 3., 2.).check(0, 0.)
+
+    # The directional maximum bound improves independent-count composition at
+    # larger means. This budget is strictly between the two analytic bounds.
+    poisson_large = dp.c.make_select_private_candidate_best(poisson_scored, 100., distribution="poisson")
+    assert poisson_large.check(1, dp.PrivacyBudget(renyiDP=(2., 22., 0.)))
+    assert not poisson_large.check(1, dp.PrivacyBudget(renyiDP=(2., 20., 0.)))
+
+
+test_private_candidate_selection(gaussian)
+
 # A count disclosed with probability 1/2 and otherwise suppressed has
 # a common (0,1/2)-approximate zCDP witness. Subsampling scales the
 # latent bad-event weight, not merely a reported hockey-stick bound.
