@@ -447,4 +447,96 @@ theorem poissonProfile_sound [Domain D]
     · intro event hr
       simpa [hr,slack] using h.2.2 l hl event
 
+/-- Preserve an exact zero-distance certificate for chaining and accounting. -/
+def poissonProfileMap (g : DirectionalGuarantee) (q : Rat) (n : Nat) : PrivacyGuarantee :=
+  if n = 0 then PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+  else PrivacyGuarantee.symmetric { profile := some (poissonProfile g q n) }
+
+theorem poissonRelease_zero [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0)
+    (xs ys : List (Domain.Carrier D))
+    (hx : Domain.member m.inputDomain xs) (hxy : SymmetricClose xs ys 0) :
+    ((poissonSample num den hd hn xs).bind m.eval).law =
+      ((poissonSample num den hd hn ys).bind m.eval).law := by
+  obtain ⟨s,a,b,ha,hb,hn'⟩ := hxy
+  have ha0 : a = [] := List.length_eq_zero_iff.mp (by omega)
+  have hb0 : b = [] := List.length_eq_zero_iff.mp (by omega)
+  have hp : xs.Perm ys := by
+    have h₁ : xs.Perm s := by simpa [ha0] using ha
+    have h₂ : ys.Perm s := by simpa [hb0] using hb
+    exact h₁.trans h₂.symm
+  exact poissonRelease_perm_member _ hsize _ _ hd hn xs ys hx hp m.eval
+    (m.perm_law hzero hsize)
+
+theorem poissonProfileMap_sound [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0)
+    (xs ys : List (Domain.Carrier D)) (n : Nat)
+    (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
+    (hxy : SymmetricClose xs ys n) :
+    (poissonProfileMap (m.map (1 : Nat)).forward ((num : Rat)/den) n).Holds
+      ((poissonSample num den hd hn xs).bind m.eval).law
+      ((poissonSample num den hd hn ys).bind m.eval).law := by
+  unfold poissonProfileMap
+  by_cases hz : n = 0
+  · rw [ite_eq_left hz]
+    subst n
+    rw [poissonRelease_zero m hsize num den hd hn hzero xs ys hx hxy]
+    have hE : Model.toEReal (Model.posZero FloatFormat.binary64) = 0 := by
+      rw [Model.toEReal_eq_coe_toReal_of_isFinite _ (Model.isFinite_posZero _),Model.toReal_posZero]
+      rfl
+    apply PrivacyGuarantee.pureDP_sound <;>
+      refine ⟨by decide, by rw [hE], ?_⟩
+    all_goals
+      intro e he event
+      rw [hE] at he
+      have h : 1 ≤ ENNReal.ofReal (Real.exp e) := by
+        rw [← ENNReal.ofReal_one,← Real.exp_zero]
+        exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by exact_mod_cast he))
+      simpa using mul_le_mul' h (le_rfl : Law.mass
+        ((poissonSample num den hd hn ys).bind m.eval).law event ≤
+        Law.mass ((poissonSample num den hd hn ys).bind m.eval).law event)
+  rw [ite_eq_right hz]
+  have hrev : SymmetricClose ys xs n := by
+    obtain ⟨c,a,b,ha,hb,h⟩ := hxy
+    exact ⟨c,b,a,hb,ha,by simpa [Nat.add_comm] using h⟩
+  constructor
+  · refine ⟨?_,?_,?_,?_,?_⟩
+    · intro b hb; contradiction
+    · intro b hb
+      have he := Option.some.inj hb
+      rw [← he]
+      exact poissonProfile_sound m hsize num den hd hn hzero xs ys n hx hy hxy
+    all_goals intro b hb; contradiction
+  · refine ⟨?_,?_,?_,?_,?_⟩
+    · intro b hb; contradiction
+    · intro b hb
+      have he := Option.some.inj hb
+      rw [← he]
+      exact poissonProfile_sound m hsize num den hd hn hzero ys xs n hy hx hrev
+    all_goals intro b hb; contradiction
+
+/-- Profile amplification uses the same executable sampler as fixed-budget
+    amplification, with the existing MultiDP reporting curve as its map. -/
+def makePoissonProfileExact [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0) :
+    VerifiedMeasurement (VectorDomain D) SymmetricDistance B where
+  inputDomain := m.inputDomain
+  inputMetric := m.inputMetric
+  inputCompatible := m.inputCompatible
+  eval xs := (poissonSample num den hd hn xs).bind m.eval
+  map n := poissonProfileMap (m.map (1 : Nat)).forward ((num : Rat)/den) n
+  normalized xs hx :=
+    poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hx m.normalized
+  private' xs ys n hx hy hxy :=
+    poissonProfileMap_sound m hsize num den hd hn hzero xs ys n hx hy hxy
+
 end OpenDP
