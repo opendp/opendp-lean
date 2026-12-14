@@ -69,7 +69,7 @@ theorem continuousThresholdKeep_real (fmt : ReleaseFormat) (threshold : Rat)
       simp only [h,hr,decide_false]
 
 def continuousThresholdTailUpper (gaussian : Bool) (scale gap : Rat) : Rat :=
-  min 1 (max 0 (shiftedExpUpper (if gaussian then -(gap/scale)^2/2 else -(gap/scale))))
+  min 1 (max 0 (shiftedExpUpper (if gaussian then -(gap/scale)^2/2 else -(gap/scale))/2))
 
 theorem continuousThresholdAt_suppression (fmt : ReleaseFormat) (gaussian : Bool)
     (scale threshold x a : Rat) (hs : 0 < scale) (hx : |x| ≤ a)
@@ -140,23 +140,33 @@ theorem continuousThresholdAt_suppression (fmt : ReleaseFormat) (gaussian : Bool
       simpa using Law.mass_le_one_of_probability p.law
         (Sampler.continuousRelease_normalized fmt gaussian x scale (ne_of_gt hs)) _
     · apply hmass.trans
+      rw [← ENNReal.ofReal_mul (Real.exp_nonneg _)]
       apply ENNReal.ofReal_le_ofReal
       apply le_trans _ (le_max_right _ _)
-      apply le_trans _ (shiftedExpUpper_sound _)
-      apply Real.exp_le_exp.mpr
-      push_cast at hreal
-      cases gaussian
-      · simp only [Bool.false_eq_true,ite_false]
-        push_cast
-        linarith
-      · simp only [ite_true]
-        push_cast
-        have hh : 0 ≤ ((|threshold|-a : Rat) : ℝ)/(scale : ℝ) :=
-          div_nonneg (by exact_mod_cast hgap) (by positivity)
-        push_cast at hh
-        have hsq := pow_le_pow_left₀ hh hreal 2
-        rw [sq_abs] at hsq
-        linarith
+      let e : Rat := if gaussian then -((|threshold|-a)/scale)^2/2 else -((|threshold|-a)/scale)
+      have hexp : Real.exp (if gaussian then -(((x : ℝ)-(threshold : ℝ))/(scale : ℝ))^2/2
+          else -|((x : ℝ)-(threshold : ℝ))/(scale : ℝ)|) ≤ Real.exp (e : ℝ) := by
+        apply Real.exp_le_exp.mpr
+        push_cast at hreal
+        cases gaussian
+        · simp only [e,Bool.false_eq_true,ite_false]
+          push_cast
+          linarith
+        · simp only [e,ite_true]
+          push_cast
+          have hh : 0 ≤ ((|threshold|-a : Rat) : ℝ)/(scale : ℝ) :=
+            div_nonneg (by exact_mod_cast hgap) (by positivity)
+          push_cast at hh
+          have hsq := pow_le_pow_left₀ hh hreal 2
+          rw [sq_abs] at hsq
+          linarith
+      calc
+        _ ≤ (shiftedExpUpper e : ℝ)*(1/2) :=
+          mul_le_mul_of_nonneg_right (hexp.trans (shiftedExpUpper_sound e)) (by norm_num)
+        _ = _ := by
+          change (shiftedExpUpper e : ℝ)*(1/2) = ((shiftedExpUpper e / 2 : Rat) : ℝ)
+          push_cast
+          ring
   unfold continuousThresholdAt
   split
   · simp only [Sampler.law_pure,ite_true]

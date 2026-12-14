@@ -905,3 +905,13 @@ assert continuous_gaussian({}) == {}
 released = continuous_gaussian({1: 100., 2: 0., 3: float("inf")})
 assert released[3] == float("inf") and released.keys() <= {1, 3}
 assert all(value > 8. for value in released.values())
+
+# At an admissible threshold exactly equal to the exclusive contribution
+# bound, continuous symmetry still certifies a nontrivial delta.
+float64_map = dp.map_domain(dp.int_domain(T=dp.i32), dp.float_domain())
+for constructor, metric, budget in (
+    (dp.m.make_laplace_threshold, dp.l01inf_distance(T=float), dp.PrivacyBudget(approx_dp=(1., 0.51))),
+    (dp.m.make_gaussian_threshold, dp.l02inf_distance(), dp.PrivacyBudget(zCDP=(0.5, 0.51))),
+):
+    m = constructor(float64_map, metric, scale=1., threshold=1.)
+    assert m.map((1, 1., 1.)).allows(budget)
