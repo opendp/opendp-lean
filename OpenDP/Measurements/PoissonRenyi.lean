@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Measurements.PoissonPrivacy
+public import OpenDP.Measurements.AmplificationNumerics
 public meta import Mathlib.Tactic.Ring
 public meta import Mathlib.Tactic.Linarith
 
@@ -11,6 +12,7 @@ open scoped ENNReal
 namespace OpenDP
 
 open Compact (Sampler)
+open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
@@ -322,5 +324,52 @@ theorem poissonRelease_unit_moment [Domain D]
     simp only [List.append_nil]
     rw [perm (c++[b]) (b::c) hmem (by exact List.perm_append_comm.trans (List.Perm.refl _))]
     exact (poissonRelease_neighbor_moment m hsize num den hd hn a ha M hM b c hb hc).1
+
+/-- Reuse the scalar amplification kernel on the log moment, not on
+    the Rényi divergence. The only floating-point rounding is at the
+    output boundary. -/
+def poissonRenyiUpper (q a g : Rat) : Rat :=
+  poissonEpsilonUpper q ((a-1)*g)/(a-1)
+
+theorem poissonRenyiUpper_sound (q a g : Rat) (hq : 0 ≤ q)
+    (hq1 : q ≤ 1) (ha : 1 < a) (hg : 0 ≤ g) :
+    0 ≤ poissonRenyiUpper q a g ∧
+      1-slack q+slack q*ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(g : ℝ))) ≤
+        ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(poissonRenyiUpper q a g : ℝ))) := by
+  have hpos : 0 < a-1 := sub_pos.mpr ha
+  have h := poissonEpsilonUpper_sound q ((a-1)*g) hq hq1
+    (mul_nonneg hpos.le hg)
+  refine ⟨div_nonneg h.1 hpos.le,?_⟩
+  have hq' : 0 ≤ (q : ℝ) := by exact_mod_cast hq
+  have hq1' : (q : ℝ) ≤ 1 := by exact_mod_cast hq1
+  have hpos' : 0 < (a : ℝ)-1 := by exact_mod_cast hpos
+  have he : ((a : ℝ)-1)*(poissonRenyiUpper q a g : ℝ) =
+      (poissonEpsilonUpper q ((a-1)*g) : ℝ) := by
+    unfold poissonRenyiUpper
+    push_cast
+    field_simp
+  rw [he]
+  unfold slack
+  rw [← ENNReal.ofReal_one,← ENNReal.ofReal_sub _ hq',
+    ← ENNReal.ofReal_mul hq',← ENNReal.ofReal_add (sub_nonneg.mpr hq1')
+      (mul_nonneg hq' (Real.exp_nonneg _))]
+  apply ENNReal.ofReal_le_ofReal
+  push_cast at h
+  linarith [h.2]
+
+/-- Transform an exact Rényi curve pointwise. Invalid orders and
+    unavailable child bounds produce infinity, not a finite claim. -/
+def poissonRenyiPoint (q a : Rat) (v : Numerics.Binary64) : Numerics.Binary64 :=
+  match Model.toRat? v with
+  | some g => if 1 < a ∧ 0 ≤ g then Numerics.roundUp (poissonRenyiUpper q a g)
+      else Model.posInf FloatFormat.binary64
+  | none => Model.posInf FloatFormat.binary64
+
+def poissonRenyiCurve (q : Rat) (c : Curve) : Curve := fun xs => do
+  let ys ← c xs
+  return Vector.ofFn fun i =>
+    match Model.toRat? xs[i.val] with
+    | some a => poissonRenyiPoint q a ys[i.val]
+    | none => Model.posInf FloatFormat.binary64
 
 end OpenDP
