@@ -1,7 +1,7 @@
 //! Typed framework handles over the checked native Lean backend.
 //! Handles remain thread-local at this boundary; native computations are immutable.
 
-use std::{collections::BTreeMap, marker::PhantomData, ptr::NonNull, rc::Rc, sync::OnceLock};
+use std::{cell::{Cell, RefCell}, collections::BTreeMap, marker::PhantomData, ptr::NonNull, rc::Rc, sync::OnceLock};
 
 #[allow(dead_code, non_camel_case_types)]
 mod ffi { include!(concat!(env!("OUT_DIR"), "/bindings.rs")); }
@@ -17,6 +17,8 @@ impl std::error::Error for Error {}
 pub type Fallible<T> = std::result::Result<T, Error>;
 pub type Result<T> = Fallible<T>;
 
+thread_local! { static NATIVE_DEPTH: Cell<usize> = const { Cell::new(0) }; }
+
 fn native<T>(f: impl FnOnce() -> T) -> Result<T> {
     static INIT: OnceLock<bool> = OnceLock::new();
     if !*INIT.get_or_init(|| unsafe {
@@ -26,9 +28,19 @@ fn native<T>(f: impl FnOnce() -> T) -> Result<T> {
     }) { return Err(Error::FFI); }
     struct Attached;
     impl Drop for Attached {
-        fn drop(&mut self) { unsafe { odp_thread_detach() } }
+        fn drop(&mut self) {
+            NATIVE_DEPTH.with(|depth| {
+                depth.set(depth.get() - 1);
+                if depth.get() == 0 { unsafe { odp_thread_detach() } }
+            });
+        }
     }
-    unsafe { odp_thread_attach() };
+    // A native release can invoke a Rust decoder, which itself calls the
+    // interchange API. Keep the native thread attached until the outer call ends.
+    NATIVE_DEPTH.with(|depth| {
+        if depth.get() == 0 { unsafe { odp_thread_attach() } }
+        depth.set(depth.get() + 1);
+    });
     let _attached = Attached;
     Ok(f())
 }
@@ -907,7 +919,7 @@ pub mod measurements {
     pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm, make_laplace_threshold, then_laplace_threshold, make_gaussian_threshold, then_gaussian_threshold};
 }
 pub mod combinators {
-    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter, make_poisson};
+    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter, make_poisson, make_select_private_candidate_best, make_select_private_candidate_at_least, Repetitions};
 }
 pub mod error {
     pub use crate::{Error, Fallible};
@@ -928,6 +940,126 @@ where Vec<D::Carrier>: Carrier {
         })?,
         measurement.1.clone(),
     )
+}
+
+/// Public repetition law. Negative binomial with eta=1 is geometric.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Repetitions {
+    NegativeBinomial { eta: f64 },
+    Poisson,
+}
+
+impl Repetitions {
+    fn native_parameters(self) -> (u8, u64) {
+        match self {
+            Self::NegativeBinomial { eta } => (0, eta.to_bits()),
+            Self::Poisson => (1, 0),
+        }
+    }
+}
+
+// The native handles and their foreign contexts are thread-local in Rust.
+// C retains a context when it creates a closure and releases it on drop.
+unsafe extern "C" fn retain_context<T>(p: *mut std::ffi::c_void) {
+    Rc::increment_strong_count(p.cast::<T>());
+}
+unsafe extern "C" fn release_context<T>(p: *mut std::ffi::c_void) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Rc::decrement_strong_count(p.cast::<T>());
+    }));
+}
+
+fn callback<T>(context: &Rc<T>,
+    invoke: unsafe extern "C" fn(*mut std::ffi::c_void, *const odp_value) -> *mut odp_value,
+) -> odp_callback {
+    odp_callback {
+        context: Rc::as_ptr(context).cast_mut().cast(),
+        invoke: Some(invoke),
+        retain: Some(retain_context::<T>),
+        release: Some(release_context::<T>),
+    }
+}
+
+// The host token owns the candidate without serializing it or requiring Clone.
+type Candidate<T> = RefCell<Option<T>>;
+unsafe extern "C" fn unused_host_callback(_: *mut std::ffi::c_void, _: *const odp_value)
+    -> *mut odp_value {
+    std::ptr::null_mut()
+}
+
+unsafe extern "C" fn materialize_candidate<T: 'static>(
+    context: *mut std::ffi::c_void, raw: *const odp_value,
+) -> *mut odp_value {
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value> {
+        let decode = &*context.cast::<ReleaseDecoder<(f64, T)>>();
+        // C owns this input for the entire callback.
+        let input = std::mem::ManuallyDrop::new(Value::new(raw.cast_mut())?);
+        let (score, candidate) = decode(&input)?;
+        let owner = Rc::new(RefCell::new(Some(candidate)));
+        let host = value(|| odp_value_host(&callback(&owner, unused_host_callback)))?;
+        let score = score.pack()?;
+        value(|| odp_value_pair(score.ptr(), host.ptr()))
+    }));
+    match out {
+        Ok(Ok(v)) => {
+            let raw = v.0.as_ptr();
+            std::mem::forget(v); // transfer ownership to Lean
+            raw
+        }
+        _ => std::ptr::null_mut(),
+    }
+}
+
+fn select_private_candidate<D: Domain, M: Metric, T: 'static>(
+    measurement: &Measurement<D, M, (f64, T)>, mean: f64,
+    threshold: Option<f64>, repetitions: Repetitions,
+) -> Result<Measurement<D, M, Option<(f64, T)>>> {
+    let decode = Rc::new(measurement.1.clone());
+    let materialized = NativeMeasurement::new(result(|out| unsafe {
+        odp_measure_postprocess(measurement.0.ptr(),
+            &callback(&decode, materialize_candidate::<T>), out)
+    })?)?;
+    let (dist, eta) = repetitions.native_parameters();
+    let selected = result(|out| unsafe {
+        match threshold {
+            None => odp_make_select_private_candidate_best(materialized.ptr(), mean.to_bits(), eta, dist, out),
+            Some(t) => odp_make_select_private_candidate_at_least(
+                materialized.ptr(), mean.to_bits(), t.to_bits(), eta, dist, out),
+        }
+    })?;
+    Measurement::from_parts(selected, Rc::new(|v| {
+        let raw = native(|| unsafe { odp_value_option_get(v.ptr()) })?;
+        if raw.is_null() { return Ok(None); }
+        let pair = Value::new(raw)?;
+        let score = value(|| unsafe { odp_value_first(pair.ptr()) })?;
+        let host = value(|| unsafe { odp_value_second(pair.ptr()) })?;
+        let token = status(|out| unsafe { odp_value_host_token(host.ptr(), out) })?;
+        // Only materialize_candidate<T> creates the host values in this
+        // measurement. The live host handle retains the context until we
+        // finish moving out the selected candidate.
+        let owner = unsafe { &*(token as usize as *const Candidate<T>) };
+        let score = f64::unpack(&score)?;
+        let candidate = owner.borrow_mut().take().ok_or(Error::FFI)?;
+        Ok(Some((score, candidate)))
+    }))
+}
+
+/// Select the highest score, retaining the latest tied candidate.
+/// The count and discarded releases are not returned. Timing and failures
+/// are outside the privacy guarantee.
+pub fn make_select_private_candidate_best<D: Domain, M: Metric, T: 'static>(
+    measurement: &Measurement<D, M, (f64, T)>, mean_repetitions: f64,
+    repetitions: Repetitions,
+) -> Result<Measurement<D, M, Option<(f64, T)>>> {
+    select_private_candidate(measurement, mean_repetitions, None, repetitions)
+}
+
+/// Return the first passing release, with no further child invocations.
+pub fn make_select_private_candidate_at_least<D: Domain, M: Metric, T: 'static>(
+    measurement: &Measurement<D, M, (f64, T)>, mean_repetitions: f64,
+    min_score: f64, repetitions: Repetitions,
+) -> Result<Measurement<D, M, Option<(f64, T)>>> {
+    select_private_candidate(measurement, mean_repetitions, Some(min_score), repetitions)
 }
 
 /// Independent composition of measurements with a common typed release.
