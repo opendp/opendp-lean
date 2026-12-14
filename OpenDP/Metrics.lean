@@ -891,6 +891,61 @@ theorem majorizingSquare_bound (xs : List Nat) (b s : Nat) (hb : 0 < b)
   rw [← he,← hm] at h
   exact_mod_cast h
 
+/-- Rational contributions pack at the cap with one remainder whenever
+    moving mass toward the cap cannot decrease the additive cost. The two
+    exchange inequalities cover the cases without and with a saturated
+    coordinate. Zero-valued padding does not contribute to this cost. -/
+theorem rationalMajorizingCost_bound (g : Rat → ℝ) (xs : List Rat) (b s : Rat)
+    (hb : 0 < b) (hs : 0 ≤ s)
+    (hg : ∀ a, 0 ≤ a → a ≤ b → 0 ≤ g a)
+    (hmerge : ∀ a r, 0 ≤ a → a ≤ r → r ≤ b →
+      g a+g (r-a) ≤ g r)
+    (hfill : ∀ a r, 0 ≤ r → r ≤ a → a ≤ b →
+      g a+g (r+b-a) ≤ g b+g r)
+    (hcap : ∀ a ∈ xs, 0 ≤ a ∧ a ≤ b) (hsum : xs.sum ≤ s) :
+    (xs.map g).sum ≤ (⌊s/b⌋ : ℤ)*g b+g (s-(⌊s/b⌋ : ℤ)*b) := by
+  have hnonneg (ys : List Rat) (hy : ∀ a ∈ ys, 0 ≤ a ∧ a ≤ b) : 0 ≤ ys.sum := by
+    apply List.sum_nonneg
+    exact fun a ha => (hy a ha).1
+  have packed (ys : List Rat) (q : Int) (r : Rat)
+      (hq : 0 ≤ q) (hr : 0 ≤ r) (hrb : r < b)
+      (hy : ∀ a ∈ ys, 0 ≤ a ∧ a ≤ b)
+      (ht : ys.sum ≤ (q : Rat)*b+r) :
+      (ys.map g).sum ≤ (q : ℝ)*g b+g r := by
+    induction ys generalizing q r with
+    | nil =>
+      simp only [List.map_nil,List.sum_nil]
+      exact add_nonneg (mul_nonneg (by exact_mod_cast hq) (hg b hb.le le_rfl))
+        (hg r hr hrb.le)
+    | cons a ys ih =>
+      obtain ⟨ha,hab⟩ := hy a (by simp)
+      have hy' (x : Rat) (hx : x ∈ ys) := hy x (List.mem_cons_of_mem _ hx)
+      simp only [List.sum_cons] at ht
+      simp only [List.map_cons,List.sum_cons]
+      by_cases h : a ≤ r
+      · have hh := ih q (r-a) hq (sub_nonneg.mpr h) (by linarith)
+          hy' (by linarith)
+        linarith only [hh,hmerge a r ha h hrb.le]
+      · have hq' : 0 < q := by
+          by_contra! hq'
+          have he : q = 0 := le_antisymm hq' hq
+          subst q
+          simp at ht
+          linarith [hnonneg ys hy']
+        have hh := ih (q-1) (r+b-a) (by omega) (by linarith) (by linarith)
+          hy' (by push_cast; linarith)
+        push_cast at hh
+        linarith only [hh,hfill a r hr (le_of_lt (lt_of_not_ge h)) hab]
+  let q := ⌊s/b⌋
+  let r := s-(q : Rat)*b
+  have hq : 0 ≤ q := Int.le_floor.mpr (by simpa using div_nonneg hs hb.le)
+  have hr : 0 ≤ r := sub_nonneg.mpr ((le_div_iff₀ hb).mp (Int.floor_le (s/b)))
+  have hrb : r < b := by
+    have h := (div_lt_iff₀ hb).mp (Int.lt_floor_add_one (s/b))
+    dsimp [r,q]
+    nlinarith
+  exact packed xs q r hq hr hrb hcap (by dsimp [r]; linarith)
+
 /-- Exact squared L2 bound under nonnegative L1 and coordinate-cap
     constraints. The quotient and remainder are in rational units. -/
 def rationalMajorizingSquare (b s : Rat) : Rat :=
@@ -918,50 +973,36 @@ theorem rationalMajorizingSquare_sound (xs : List Rat) (b s : Rat)
         · exact fun x hx => hcap x (List.mem_cons_of_mem _ hx)
       simpa using hh
   · have hb' : 0 < b := lt_of_le_of_ne hb (Ne.symm hb0)
-    have hnonneg (ys : List Rat) (hy : ∀ a ∈ ys, 0 ≤ a ∧ a ≤ b) : 0 ≤ ys.sum := by
+    let g (a : Rat) : ℝ := (a : ℝ)^2
+    have h := rationalMajorizingCost_bound g xs b s hb' hs
+      (fun _ _ _ => sq_nonneg _)
+      (by
+        intro a r ha har hr
+        dsimp [g]
+        push_cast
+        have ha' : 0 ≤ (a : ℝ) := by exact_mod_cast ha
+        have har' : (a : ℝ) ≤ r := by exact_mod_cast har
+        nlinarith only [mul_nonneg ha' (sub_nonneg.mpr har')])
+      (by
+        intro a r hr hra hab
+        dsimp [g]
+        push_cast
+        have hra' : (r : ℝ) ≤ a := by exact_mod_cast hra
+        have hab' : (a : ℝ) ≤ b := by exact_mod_cast hab
+        nlinarith only [mul_nonneg (sub_nonneg.mpr hab') (sub_nonneg.mpr hra')])
+      hcap hsum
+    have hcast (ys : List Rat) :
+        (((ys.map (fun a : Rat => a^2)).sum : Rat) : ℝ) = (ys.map g).sum := by
       induction ys with
       | nil => simp
       | cons a ys ih =>
-        exact add_nonneg (hy a (by simp)).1 (ih (fun x hx => hy x (List.mem_cons_of_mem _ hx)))
-    have packed (ys : List Rat) (q : Int) (r : Rat)
-        (hq : 0 ≤ q) (hr : 0 ≤ r) (hrb : r < b)
-        (hy : ∀ a ∈ ys, 0 ≤ a ∧ a ≤ b)
-        (ht : ys.sum ≤ (q : Rat)*b+r) :
-        (ys.map (fun a => a^2)).sum ≤ (q : Rat)*b^2+r^2 := by
-      induction ys generalizing q r with
-      | nil =>
-        simp only [List.map_nil,List.sum_nil]
-        exact add_nonneg (mul_nonneg (by exact_mod_cast hq) (sq_nonneg _)) (sq_nonneg _)
-      | cons a ys ih =>
-        obtain ⟨ha,hab⟩ := hy a (by simp)
-        have hy' (x : Rat) (hx : x ∈ ys) := hy x (List.mem_cons_of_mem _ hx)
-        simp only [List.sum_cons] at ht
-        simp only [List.map_cons,List.sum_cons]
-        by_cases h : a ≤ r
-        · have hh := ih q (r-a) hq (sub_nonneg.mpr h) (by linarith)
-            hy' (by linarith)
-          nlinarith only [hh,mul_nonneg ha (sub_nonneg.mpr h)]
-        · have hq' : 0 < q := by
-            by_contra! hq'
-            have he : q = 0 := le_antisymm hq' hq
-            subst q
-            simp at ht
-            linarith [hnonneg ys hy']
-          have hh := ih (q-1) (r+b-a) (by omega) (by linarith) (by linarith)
-            hy' (by push_cast; linarith)
-          push_cast at hh
-          nlinarith only [hh,mul_nonneg (sub_nonneg.mpr hab)
-            (sub_nonneg.mpr (le_of_lt (lt_of_not_ge h)))]
-    let q := ⌊s/b⌋
-    let r := s-(q : Rat)*b
-    have hq : 0 ≤ q := Int.le_floor.mpr (by simpa using div_nonneg hs hb)
-    have hr : 0 ≤ r := sub_nonneg.mpr ((le_div_iff₀ hb').mp (Int.floor_le (s/b)))
-    have hrb : r < b := by
-      have h := (div_lt_iff₀ hb').mp (Int.lt_floor_add_one (s/b))
-      dsimp [r,q]
-      nlinarith
+        simp only [List.map_cons,List.sum_cons,Rat.cast_add,Rat.cast_pow,g,ih]
     simp only [rationalMajorizingSquare,hb0,ite_false]
-    exact packed xs q r hq hr hrb hcap (by dsimp [r]; linarith)
+    apply (Rat.cast_le (K := ℝ)).mp
+    rw [hcast]
+    refine h.trans_eq ?_
+    dsimp [g]
+    push_cast
 
 /-- Joint integer contribution bounds in the units needed by linear
     query and threshold calibration. L1 to squared L2 uses the exact
