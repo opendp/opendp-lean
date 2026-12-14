@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Measurements.CanonicalPrivacy
+public import OpenDP.Samplers.CanonicalFast
 public import OpenDP.Measurements.CanonicalSpecification
 public import OpenDP.Measurements.ZeroScale
 
@@ -91,11 +92,11 @@ def makeCanonicalPositive [LE A] [FloatCarrier A] [ExactRatCast Q]
     { inputDomain := domain
       inputMetric := metric
       inputCompatible := hn
-      eval x := Sampler.canonicalRelease fmt s (canonicalLocation x) scale
+      eval x := Sampler.fastCanonicalRelease fmt s (canonicalLocation x) scale
       map d := match ExactRatCast.toRat? d with
         | some q => canonicalMap profile scale q
         | none => .symmetric {}
-      normalized x _ := Sampler.canonicalRelease_normalized fmt s hs hc _ scale hscale
+      normalized x _ := Sampler.fastCanonicalRelease_normalized fmt s hs hc _ scale hscale
       private' x y d _ _ h := by
         change floatAbsoluteClose x y d at h
         cases hd : ExactRatCast.toRat? d with
@@ -104,6 +105,8 @@ def makeCanonicalPositive [LE A] [FloatCarrier A] [ExactRatCast Q]
           constructor <;> repeat' first | constructor | intro b hb; contradiction
         | some q =>
           simp only [hd]
+          rw [Sampler.fastCanonicalRelease_law fmt s hs hc _ scale hscale,
+            Sampler.fastCanonicalRelease_law fmt s hs hc _ scale hscale]
           exact canonicalMap_sound fmt s hs hc0 hc scale hscale _ _ q
             (canonicalLocation_close x y d q hd h) }
   m.postprocess FloatCarrier.decode

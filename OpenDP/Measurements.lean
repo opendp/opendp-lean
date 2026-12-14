@@ -30,3 +30,5 @@ public import OpenDP.Measurements.CanonicalMeasureShift
 public import OpenDP.Samplers.CanonicalLaw
 public import OpenDP.Measurements.CanonicalEventBound
 public import OpenDP.Measurements.Canonical
+
+public import OpenDP.Samplers.CanonicalFast

@@ -1095,3 +1095,21 @@ run_cmd do
       for ax in ← Lean.collectAxioms name do
         unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
           throwError "{name}: unapproved axiom {ax}"
+
+
+-- A tiny slope is deliberately beyond the practical reach of the
+-- step-by-step reference recurrence. The directed jump must still give
+-- a tight, correctly ordered enclosure without a huge denominator.
+#eval show IO Unit from do
+  let s : Canonical.Constraints := ⟨⟨1/1000000000000,0⟩,[]⟩
+  let u : Rat := 1/4
+  let l := Canonical.directedQuantile s u false 8
+  let h := Canonical.directedQuantile s u true 8
+  unless l ≤ h && h-l < 1/1000 && h < -100000000000 do
+    throw (IO.userError "canonical tiny-slope quantile enclosure")
+  let ordinary : Canonical.Constraints := ⟨⟨1,0⟩,[]⟩
+  for u in ([1/100,1/8,1/3,1/2,7/8,99/100] : List Rat) do
+    let q := Canonical.quantile ordinary u
+    unless Canonical.directedQuantile ordinary u false 8 ≤ q &&
+        q ≤ Canonical.directedQuantile ordinary u true 8 do
+      throw (IO.userError "canonical directed quantile disagrees with reference")

@@ -42,7 +42,7 @@ theorem noiseMeasure_shift_bound (s : Constraints Rat) (hs : s.Valid)
     let r : ℝ≥0 := ⟨1+(a : ℝ),add_nonneg zero_le_one ha'⟩
     change noiseMeasure t ((fun z : ℝ => z-b) ⁻¹' S) ≤
       (r : ℝ≥0∞)*noiseMeasure t S+ENNReal.ofReal (profile s a : ℝ) at h
-    have hr : ENNReal.ofReal (1+(a : ℝ)) = (r : ℝ≥0∞) := ENNReal.ofReal_coe_nnreal r
+    have hr : ENNReal.ofReal (1+(a : ℝ)) = (r : ℝ≥0∞) := ENNReal.ofReal_coe_nnreal
     rw [hr]
     exact h
   by_cases h : 0 ≤ d

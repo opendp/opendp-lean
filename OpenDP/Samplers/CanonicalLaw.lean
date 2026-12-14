@@ -30,33 +30,48 @@ theorem canonicalDecision_range (fmt : ReleaseFormat) (s : Constraints Rat)
     · contradiction
   · contradiction
 
-theorem canonicalPrefix_range (fmt : ReleaseFormat) (s : Constraints Rat)
-    (location scale : Rat) (p q : UniformPrefix) (xs : List OpenDP.Sampling.Byte)
+theorem refinePrefix_range (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
+    (rangeSound : ∀ p r, decideAt p = some r → r ∈ range (roundRelease fmt)) (p q : UniformPrefix) (xs : List OpenDP.Sampling.Byte)
     (r : Model fmt.val)
-    (hr : (refinePrefix fmt (canonicalDecision fmt s location scale) p).logical xs =
+    (hr : (refinePrefix fmt decideAt p).logical xs =
       some ((r,q),[])) : r ∈ range (roundRelease fmt) := by
-  cases hd : canonicalDecision fmt s location scale p with
+  cases hd : decideAt p with
   | some a =>
     rw [refinePrefix_step,hd] at hr
     have ha : a = r := congrArg (fun z => z.1.1) (Option.some.inj hr)
     subst a
-    exact canonicalDecision_range fmt s location scale p r hd
+    exact rangeSound p r hd
   | none =>
     rw [refinePrefix_step,hd] at hr
     cases xs with
     | nil => contradiction
     | cons b rest =>
-      exact canonicalPrefix_range fmt s location scale (p.append b) q rest r hr
+      exact refinePrefix_range fmt decideAt rangeSound (p.append b) q rest r hr
 termination_by xs.length
+
+theorem refinePrefix_outside (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
+    (rangeSound : ∀ p r, decideAt p = some r → r ∈ range (roundRelease fmt)) (r : Model fmt.val) (q : UniformPrefix)
+    (hr : r ∉ range (roundRelease fmt)) :
+    (refinePrefix fmt decideAt UniformPrefix.empty).law (r,q) = 0 := by
+  unfold law Sampling.denote
+  apply tsum_eq_zero_iff.mpr
+  intro t
+  exact (hr (refinePrefix_range fmt decideAt rangeSound _ q t.val r t.property)).elim
+
+theorem canonicalPrefix_range (fmt : ReleaseFormat) (s : Constraints Rat)
+    (location scale : Rat) (p q : UniformPrefix) (xs : List OpenDP.Sampling.Byte)
+    (r : Model fmt.val)
+    (hr : (refinePrefix fmt (canonicalDecision fmt s location scale) p).logical xs =
+      some ((r,q),[])) : r ∈ range (roundRelease fmt) :=
+  refinePrefix_range fmt (canonicalDecision fmt s location scale)
+    (canonicalDecision_range fmt s location scale) p q xs r hr
 
 theorem canonicalPrefix_outside (fmt : ReleaseFormat) (s : Constraints Rat)
     (location scale : Rat) (r : Model fmt.val) (q : UniformPrefix)
     (hr : r ∉ range (roundRelease fmt)) :
-    (canonicalPrefix fmt s location scale).law (r,q) = 0 := by
-  unfold law Sampling.denote
-  apply tsum_eq_zero_iff.mpr
-  intro t
-  exact (hr (canonicalPrefix_range fmt s location scale _ q t.val r t.property)).elim
+    (canonicalPrefix fmt s location scale).law (r,q) = 0 :=
+  refinePrefix_outside fmt (canonicalDecision fmt s location scale)
+    (canonicalDecision_range fmt s location scale) r q hr
 
 /-- Restrict the event to actual canonical words, then interpret it in
     the real release space. In particular noncanonical NaNs and negative
@@ -79,10 +94,15 @@ theorem canonicalRealEvent_iff (fmt : ReleaseFormat) (event : Model fmt.val → 
   · intro he
     exact ⟨r,⟨hr,he⟩,rfl⟩
 
-theorem canonicalRelease_mass (fmt : ReleaseFormat) (s : Constraints Rat)
-    (hs : s.Valid) (hc : s.fixed < 1/2) (location scale : Rat) (hscale : 0 < scale)
+theorem canonicalRefinement_mass (fmt : ReleaseFormat) (s : Constraints Rat)
+    (hs : s.Valid) (hc : s.fixed < 1/2) (location scale : Rat)
+    (decideAt : UniformPrefix → Option (Model fmt.val))
+    (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = canonicalTarget fmt s location scale w)
+    (eventual : ∀ᵐ w : ℝ ∂(volume : Measure ℝ), ∃ n : Nat, ∀ p : UniformPrefix,
+      p.contains w → n ≤ p.length → decideAt p ≠ none)
+    (rangeSound : ∀ p r, decideAt p = some r → r ∈ range (roundRelease fmt))
     (event : Model fmt.val → Bool) :
-    Law.mass (canonicalRelease fmt s location scale).law event =
+    Law.mass (map Prod.fst (refinePrefix fmt decideAt UniformPrefix.empty)).law event =
       noiseMeasure s.toReal ((fun z : ℝ =>
         releaseReal fmt ((location : ℝ)+(scale : ℝ)*z)) ⁻¹'
           canonicalRealEvent fmt event) := by
@@ -92,13 +112,13 @@ theorem canonicalRelease_mass (fmt : ReleaseFormat) (s : Constraints Rat)
   let g : ℝ → ℝ≥0∞ := E.indicator (fun _ => 1)
   let f : ℝ → ℝ := fun z => releaseReal fmt ((location : ℝ)+(scale : ℝ)*z)
   have hf : Measurable f := (releaseReal_mono fmt).measurable.comp (by fun_prop)
-  unfold canonicalRelease map
+  unfold map
   rw [OpenDP.mass_bind_pure]
   unfold Law.mass
   have he : (∑' z : Model fmt.val × UniformPrefix,
-      if event z.1 then (canonicalPrefix fmt s location scale).law z else 0) =
+      if event z.1 then (refinePrefix fmt decideAt UniformPrefix.empty).law z else 0) =
       ∑' z : Model fmt.val × UniformPrefix,
-        (canonicalPrefix fmt s location scale).law z*g (Model.toReal z.1) := by
+        (refinePrefix fmt decideAt UniformPrefix.empty).law z*g (Model.toReal z.1) := by
     apply tsum_congr
     intro z
     by_cases hz : z.1 ∈ range (roundRelease fmt)
@@ -112,11 +132,11 @@ theorem canonicalRelease_mass (fmt : ReleaseFormat) (s : Constraints Rat)
       · have hm : Model.toReal z.1 ∈ E := h.mpr hh
         simp [g,Set.indicator_of_mem hm]
     · obtain ⟨r,q⟩ := z
-      rw [canonicalPrefix_outside fmt s location scale r q hz]
+      rw [refinePrefix_outside fmt decideAt rangeSound r q hz]
       cases event r <;> simp
   change (∑' z : Model fmt.val × UniformPrefix,
-      if event z.1 then (canonicalPrefix fmt s location scale).law z else 0) = _
-  rw [he,canonicalPrefix_integral fmt s hs hc location scale hscale]
+      if event z.1 then (refinePrefix fmt decideAt UniformPrefix.empty).law z else 0) = _
+  rw [he,refinePrefix_integral fmt decideAt (canonicalTarget fmt s location scale) sound eventual]
   change (∫⁻ w, UniformPrefix.empty.density w*g (f (quantile s.toReal w))) =
     noiseMeasure s.toReal (f ⁻¹' E)
   have hcell : UniformPrefix.empty.density = fun v =>
@@ -144,5 +164,17 @@ theorem canonicalRelease_mass (fmt : ReleaseFormat) (s : Constraints Rat)
     funext z
     simp [g,Set.indicator_apply]]
   rw [lintegral_indicator_const (hE.preimage hf),one_mul]
+
+theorem canonicalRelease_mass (fmt : ReleaseFormat) (s : Constraints Rat)
+    (hs : s.Valid) (hc : s.fixed < 1/2) (location scale : Rat) (hscale : 0 < scale)
+    (event : Model fmt.val → Bool) :
+    Law.mass (canonicalRelease fmt s location scale).law event =
+      noiseMeasure s.toReal ((fun z : ℝ =>
+        releaseReal fmt ((location : ℝ)+(scale : ℝ)*z)) ⁻¹'
+          canonicalRealEvent fmt event) :=
+  canonicalRefinement_mass fmt s hs hc location scale (canonicalDecision fmt s location scale)
+    (canonicalDecision_sound fmt s hs hc location scale hscale)
+    (canonicalDecision_ae fmt s hs hc location scale hscale)
+    (canonicalDecision_range fmt s location scale) event
 
 end OpenDP.Compact.Sampler
