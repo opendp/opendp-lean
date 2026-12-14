@@ -243,17 +243,22 @@ private theorem sortedMapKeys [LinearOrder K] (xs : List (K × A))
   rw [List.pairwise_map]
   exact (hle.and hp).imp (fun h => lt_of_le_of_ne h.1 h.2)
 
+/-- The embedded value of a coordinate, with a designated missing value. -/
+def alignedMapValue [DecidableEq K] (embed : A → C) (missing : C)
+    (xs : List (K × A)) (k : K) : C :=
+  ((mapLookup xs k).map embed).getD missing
+
 /-- Align a unique-key map to a finite superset of its keys. The finite
     set is a proof-side index, not part of mechanism execution. -/
-noncomputable def alignedIntegerEntries [LinearOrder K] (keys : Finset K)
-    (embed : A → Int) (xs : List (K × A)) : List (K × Int) :=
-  keys.sort.map (fun k => (k,((mapLookup xs k).map embed).getD 0))
+noncomputable def alignedEntries [LinearOrder K] (keys : Finset K)
+    (embed : A → C) (missing : C) (xs : List (K × A)) : List (K × C) :=
+  keys.sort.map (fun k => (k,((mapLookup xs k).map embed).getD missing))
 
-theorem alignedIntegerEntries_filter [LinearOrder K] (keys : Finset K)
-    (embed : A → Int) (xs : List (K × A))
+theorem alignedEntries_filter [LinearOrder K] (keys : Finset K)
+    (embed : A → C) (missing : C) (xs : List (K × A))
     (hu : xs.Pairwise (fun a b => a.1 ≠ b.1))
     (hk : ∀ k ∈ xs.map Prod.fst, k ∈ keys) :
-    (alignedIntegerEntries keys embed xs).filter (fun kv => decide (kv.1 ∈ xs.map Prod.fst)) =
+    (alignedEntries keys embed missing xs).filter (fun kv => decide (kv.1 ∈ xs.map Prod.fst)) =
       (xs.mergeSort (fun a b => decide (a.1 ≤ b.1))).map
         (fun kv => (kv.1,embed kv.2)) := by
   let ys := xs.mergeSort (fun a b => decide (a.1 ≤ b.1))
@@ -270,10 +275,10 @@ theorem alignedIntegerEntries_filter [LinearOrder K] (keys : Finset K)
     · rintro ⟨kv,hkv,rfl⟩
       have hx := List.mem_mergeSort.mp hkv
       exact ⟨hk _ (List.mem_map.mpr ⟨kv,hx,rfl⟩),kv,hx,rfl⟩
-  unfold alignedIntegerEntries
+  unfold alignedEntries
   rw [List.filter_map]
   change ((keys.sort.filter (fun k => decide (k ∈ xs.map Prod.fst))).map
-    (fun k => (k,((mapLookup xs k).map embed).getD 0))) = _
+    (fun k => (k,((mapLookup xs k).map embed).getD missing))) = _
   rw [hkeys,List.map_map]
   apply List.map_congr_left
   intro kv hkv
@@ -282,13 +287,13 @@ theorem alignedIntegerEntries_filter [LinearOrder K] (keys : Finset K)
 
 /-- Integer-valued lookup, with zero at missing coordinates. -/
 def integerMapValue [DecidableEq K] [IntegerCarrier A] (xs : List (K × A)) (k : K) : Int :=
-  ((mapLookup xs k).map IntegerCarrier.embed).getD 0
+  alignedMapValue IntegerCarrier.embed 0 xs k
 
 theorem integerMapValue_cast [DecidableEq K] [IntegerCarrier A]
     (xs : List (K × A)) (k : K) :
     (integerMapValue xs k : Rat) =
       mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k := by
-  unfold integerMapValue mapValue
+  unfold integerMapValue alignedMapValue mapValue
   cases mapLookup xs k <;> rfl
 
 /-- Convert finite map adjacency into the three integer contribution
@@ -374,36 +379,36 @@ theorem thresholdMap_normalized [LE K] [DecidableRel ((· ≤ ·) : K → K → 
 
 /-- Padding a map with zero-valued entries at missing keys preserves its
     executable release, including the remaining entropy cursor. -/
-theorem alignedIntegerEntries_run [LinearOrder K] (keys : Finset K)
-    (embed : A → Int) (xs : List (K × A))
+theorem alignedEntries_run [LinearOrder K] (keys : Finset K)
+    (embed : A → C) (missing : C) (xs : List (K × A))
     (hu : xs.Pairwise (fun a b => a.1 ≠ b.1))
     (hk : ∀ k ∈ xs.map Prod.fst, k ∈ keys)
-    (noise : Int → Sampler (Option B)) (hz : ∀ c, (noise 0).run c = some (none,c))
+    (noise : C → Sampler (Option B)) (hz : ∀ c, (noise missing).run c = some (none,c))
     (c : Compact.Cursor) :
-    (thresholdEntries noise (alignedIntegerEntries keys embed xs)).run c =
+    (thresholdEntries noise (alignedEntries keys embed missing xs)).run c =
       (thresholdMap (noise ∘ embed) xs).run c := by
   have h := thresholdEntries_filter_run_of noise
-    (fun kv : K × Int => decide (kv.1 ∈ xs.map Prod.fst))
-    (alignedIntegerEntries keys embed xs) (by
+    (fun kv : K × C => decide (kv.1 ∈ xs.map Prod.fst))
+    (alignedEntries keys embed missing xs) (by
       intro kv hkv hn c
       obtain ⟨k,_,rfl⟩ := List.mem_map.mp hkv
       have hnone : mapLookup xs k = none := mapLookup_none xs k (by simpa using hn)
       simpa [hnone] using hz c) c
-  rw [alignedIntegerEntries_filter keys embed xs hu hk] at h
+  rw [alignedEntries_filter keys embed missing xs hu hk] at h
   exact h.trans (thresholdEntries_map_run noise embed _ c)
 
-theorem alignedIntegerEntries_law [LinearOrder K] (keys : Finset K)
-    (embed : A → Int) (xs : List (K × A))
+theorem alignedEntries_law [LinearOrder K] (keys : Finset K)
+    (embed : A → C) (missing : C) (xs : List (K × A))
     (hu : xs.Pairwise (fun a b => a.1 ≠ b.1))
     (hk : ∀ k ∈ xs.map Prod.fst, k ∈ keys)
-    (noise : Int → Sampler (Option B)) (hz : ∀ c, (noise 0).run c = some (none,c)) :
-    (thresholdEntries noise (alignedIntegerEntries keys embed xs)).law =
+    (noise : C → Sampler (Option B)) (hz : ∀ c, (noise missing).run c = some (none,c)) :
+    (thresholdEntries noise (alignedEntries keys embed missing xs)).law =
       (thresholdMap (noise ∘ embed) xs).law := by
   unfold Sampler.law
   congr 1
   funext tape
   unfold Sampler.logical
-  rw [alignedIntegerEntries_run keys embed xs hu hk noise hz]
+  rw [alignedEntries_run keys embed missing xs hu hk noise hz]
 
 /-- Saturate only retained values, using the output carrier's bounds,
     not the input value domain's clipping bounds. -/
@@ -1532,23 +1537,24 @@ theorem thresholdAlignedGaussian_mixture (num den : Nat) (hn : 0 < num) (hd : 0 
 
 /-- Transfer a guarantee on zero-padded coordinates to the canonical
     sparse release. The aligned list is used only in the proof. -/
-theorem thresholdMap_aligned_bound [LinearOrder K] [IntegerCarrier A]
-    (noise : Int → Sampler (Option B)) (hnorm : ∀ z, (noise z).Normalized)
-    (hzero : ∀ c : Compact.Cursor, (noise 0).run c = some (none,c))
+theorem thresholdMap_aligned_bound [LinearOrder K]
+    (embed : A → C) (missing : C)
+    (noise : C → Sampler (Option B)) (hnorm : ∀ z, (noise z).Normalized)
+    (hzero : ∀ c : Compact.Cursor, (noise missing).run c = some (none,c))
     (xs ys : List (K × A))
     (hx : xs.Pairwise (fun a b => a.1 ≠ b.1))
     (hy : ys.Pairwise (fun a b => a.1 ≠ b.1))
     (g : PrivacyGuarantee)
     (hg : g.Holds
-      (vectorNoise (noise ∘ integerMapValue xs) (mapKeys xs ys).sort).law
-      (vectorNoise (noise ∘ integerMapValue ys) (mapKeys xs ys).sort).law) :
-    g.Holds (thresholdMap (noise ∘ IntegerCarrier.embed) xs).law
-      (thresholdMap (noise ∘ IntegerCarrier.embed) ys).law := by
+      (vectorNoise (noise ∘ alignedMapValue embed missing xs) (mapKeys xs ys).sort).law
+      (vectorNoise (noise ∘ alignedMapValue embed missing ys) (mapKeys xs ys).sort).law) :
+    g.Holds (thresholdMap (noise ∘ embed) xs).law
+      (thresholdMap (noise ∘ embed) ys).law := by
   classical
   let S := mapKeys xs ys
   let keys := S.sort
-  let p := vectorNoise (noise ∘ integerMapValue xs) keys
-  let q := vectorNoise (noise ∘ integerMapValue ys) keys
+  let p := vectorNoise (noise ∘ alignedMapValue embed missing xs) keys
+  let q := vectorNoise (noise ∘ alignedMapValue embed missing ys) keys
   have hp : p.Normalized := vectorNoise_normalized _ (fun _ => hnorm _) _
   have hq : q.Normalized := vectorNoise_normalized _ (fun _ => hnorm _) _
   have hpost := g.postprocess_sound p q (thresholdAttach keys) hg hp hq
@@ -1561,12 +1567,12 @@ theorem thresholdMap_aligned_bound [LinearOrder K] [IntegerCarrier A]
   have hlaw (us : List (K × A)) (hu : us.Pairwise (fun a b => a.1 ≠ b.1))
       (hk : ∀ k ∈ us.map Prod.fst, k ∈ S) :
       (Sampler.map (thresholdAttach keys)
-        (vectorNoise (noise ∘ integerMapValue us) keys)).law =
-        (thresholdMap (noise ∘ IntegerCarrier.embed) us).law := by
+        (vectorNoise (noise ∘ alignedMapValue embed missing us) keys)).law =
+        (thresholdMap (noise ∘ embed) us).law := by
     rw [Sampler.map_law_push,← thresholdEntries_attach_law]
-    exact alignedIntegerEntries_law S IntegerCarrier.embed us hu hk noise hzero
-  change g.Holds (thresholdMap (noise ∘ IntegerCarrier.embed) xs).law
-    (thresholdMap (noise ∘ IntegerCarrier.embed) ys).law
+    exact alignedEntries_law S embed missing us hu hk noise hzero
+  change g.Holds (thresholdMap (noise ∘ embed) xs).law
+    (thresholdMap (noise ∘ embed) ys).law
   simpa only [p,q,hlaw xs hx hleft,hlaw ys hy hright] using hpost
 
 /-- Lift the aligned Laplace privacy theorem to the actual sparse
@@ -1641,7 +1647,7 @@ theorem thresholdMapLaplace_bound [LinearOrder K] [IntegerCarrier A]
       exact hle
     all_goals intro b hb; contradiction
   have hg : g.Holds p.law q.law := ⟨hcert p q hp hmix,hcert q p hq hmix'⟩
-  exact thresholdMap_aligned_bound noise hnorm (by
+  exact thresholdMap_aligned_bound IntegerCarrier.embed 0 noise hnorm (by
     intro c
     simp [noise,integerThresholdAt,Sampler.run_pure]) xs ys hx hy g hg
 
@@ -1710,7 +1716,7 @@ theorem thresholdMapGaussian_bound [LinearOrder K] [IntegerCarrier A]
       subst b
       exact ⟨by unfold rho gaussianSquaredCost; positivity,h⟩
     · intro b hb; contradiction
-  exact thresholdMap_aligned_bound noise
+  exact thresholdMap_aligned_bound IntegerCarrier.embed 0 noise
     (fun _ => integerThresholdAt_normalized _ (fun _ =>
       Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)) _ _)
     (by intro c; simp [noise,integerThresholdAt,Sampler.run_pure])
@@ -1884,14 +1890,14 @@ theorem thresholdMap_law_eq_of_values [LinearOrder K] [IntegerCarrier A]
   have hright : ∀ k ∈ ys.map Prod.fst, k ∈ S := by
     intro k hk
     simp [S,mapKeys,hk]
-  have ha : alignedIntegerEntries S IntegerCarrier.embed xs =
-      alignedIntegerEntries S IntegerCarrier.embed ys := by
-    unfold alignedIntegerEntries
+  have ha : alignedEntries S IntegerCarrier.embed 0 xs =
+      alignedEntries S IntegerCarrier.embed 0 ys := by
+    unfold alignedEntries
     apply List.map_congr_left
     intro k hk
     exact congrArg (fun z : Int => (k,z)) (he k ((by simpa using hk)))
-  rw [← alignedIntegerEntries_law S IntegerCarrier.embed xs hx hleft noise hz,
-    ← alignedIntegerEntries_law S IntegerCarrier.embed ys hy hright noise hz,ha]
+  rw [← alignedEntries_law S IntegerCarrier.embed 0 xs hx hleft noise hz,
+    ← alignedEntries_law S IntegerCarrier.embed 0 ys hy hright noise hz,ha]
 
 /-- Zero scale retains only the deterministic thresholded values. -/
 def makeZeroIntegerLaplaceThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
