@@ -105,38 +105,4 @@ theorem poissonRelease_neighbor_bound [Domain D]
   rw [poissonRelease_cons_mixture]
   simpa only [q,p,r] using h
 
-
-/-- The forward sample-level certificate applies in both directions
-    because insertion/deletion adjacency is symmetric. -/
-theorem poissonRelease_neighbor [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
-    (hsize : m.inputDomain.size = none)
-    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (b : ApproxDP) (hb : (m.map (1 : Nat)).forward.approxDP = some b)
-    (e : Rat) (he : Model.toRat? b.epsilon = some e)
-    (x : Domain.Carrier D) (xs : List (Domain.Carrier D))
-    (hx : Domain.member m.inputDomain.elementDomain x)
-    (hxs : Domain.member m.inputDomain xs) (event : B → Bool) :
-    let q : Rat := (num : Rat)/den
-    let c := ENNReal.ofReal (1+(q : ℝ)*(Real.exp (e : ℝ)-1))
-    let d := slack (q*b.delta)
-    let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
-    let r : Law B := ((poissonSample num den hd hn (x::xs)).bind m.eval).law
-    r.mass event ≤ c*p.mass event+d ∧ p.mass event ≤ c*r.mass event+d := by
-  have hself : SymmetricClose xs xs 1 := ⟨xs,[],[],by simp,by simp,by simp⟩
-  have hv := (m.private' xs xs (1 : Nat) hxs hxs hself).1.1 b hb
-  have he0 : 0 ≤ e := by
-    have hh := hv.2.1
-    rw [decode_epsilon _ _ he] at hh
-    exact_mod_cast hh
-  have hd0 : 0 ≤ (b.delta : ℝ) := by exact_mod_cast hv.2.2.1
-  have hbound (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
-      (hv : Domain.member m.inputDomain v) (hc : SymmetricClose u v 1) (ev : B → Bool) :
-      Law.mass (m.eval u).law ev ≤ ENNReal.ofReal (Real.exp (e : ℝ)) *
-        Law.mass (m.eval v).law ev+ENNReal.ofReal (b.delta : ℝ) :=
-    ((m.private' u v (1 : Nat) hu hv hc).1.1 b hb).2.2.2.2 _
-      (by rw [decode_epsilon _ _ he]) ev
-  simpa only [slack,Rat.cast_mul] using
-    poissonRelease_neighbor_bound m hsize num den hd hn e (b.delta : ℝ) he0 hd0 hbound x xs hx hxs event
-
 end OpenDP
