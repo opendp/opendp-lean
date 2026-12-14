@@ -1009,7 +1009,7 @@ assert continuous_gaussian.map((2, float("inf"), 1.)).allows(dp.PrivacyBudget(zC
 # The L1 Gaussian path uses the packed squared norm, not the square of L1.
 majorized_gaussian = threshold_space >> dp.m.then_gaussian_threshold(scale=2., threshold=8)
 assert majorized_gaussian.input_space == threshold_space
-assert majorized_gaussian.map((4, 5, 2)).allows(dp.PrivacyBudget(zCDP=(1.125, 0.1)))
+assert majorized_gaussian.map((4, 5, 2)).allows(dp.PrivacyBudget(zCDP=(1.125, 0.0035)))
 assert not majorized_gaussian.map((4, 5, 2)).allows(dp.PrivacyBudget(zCDP=(1., 0.1)))
 
 # Fractional L1 Gaussian sensitivity packs the remainder into one coordinate.

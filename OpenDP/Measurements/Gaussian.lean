@@ -283,6 +283,33 @@ theorem gaussianAt_upper_tail (num den : Nat) (hn : 0 < num) (hd : 0 < den)
   congr 3
   ring
 
+/-- Moving the cutoff further into the tail reduces each lattice term
+    by at least the tangent exponential factor at the original cutoff. -/
+theorem gaussianAt_upper_tail_shift (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x : Int) (k r : Nat) :
+    Law.mass (gaussianAt num den hn hd x).law (fun z => decide (x+((k+r : Nat) : Int) ≤ z)) ≤
+      ENNReal.ofReal (Real.exp (-(2*((den : ℝ)^2/(2*(num : ℝ)^2))*(k : ℝ)*(r : ℝ)))) *
+        Law.mass (gaussianAt num den hn hd x).law (fun z => decide (x+(k : Int) ≤ z)) := by
+  let c : ℝ := (den : ℝ)^2/(2*(num : ℝ)^2)
+  let C := (Sampler.discreteGaussian num den hn hd).law 0
+  let w := ENNReal.ofReal (Real.exp (-(2*c*(k : ℝ)*(r : ℝ))))
+  rw [gaussianAt_upper_tail,gaussianAt_upper_tail]
+  change C * (∑' n : Nat, ENNReal.ofReal (Real.exp (-c*((n+(k+r) : Nat) : ℝ)^2))) ≤
+    w*(C*(∑' n : Nat, ENNReal.ofReal (Real.exp (-c*((n+k : Nat) : ℝ)^2))))
+  rw [← mul_assoc,mul_comm w C,mul_assoc]
+  apply mul_le_mul' le_rfl
+  rw [← ENNReal.tsum_mul_left]
+  apply tsum_le_tsum
+  intro n
+  dsimp [w]
+  rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+  apply ENNReal.ofReal_le_ofReal
+  apply Real.exp_le_exp.mpr
+  push_cast
+  have hc : 0 ≤ c := by dsimp [c]; positivity
+  have h : 0 ≤ 2*(n : ℝ)*r+(r : ℝ)^2 := by positivity
+  nlinarith only [mul_nonneg hc h]
+
 theorem gaussianAt_lower_tail (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (x : Int) (k : Nat) :
     Law.mass (gaussianAt num den hn hd x).law (fun z => decide (z ≤ x-(k : Int))) =
