@@ -197,20 +197,21 @@ theorem State.ofCertifiedSamples_certificate (g : Grid) (samples : Array Rat) (a
 /-- The checked candidate dominates the source pair, regardless of the
     numerical method that selected its hull. The only trusted inputs are
     the certified upper bounds at the requested grid thresholds. -/
-theorem State.Certifies.sound {g : Grid} (a : State g) (samples : Array Rat)
-    (ha : a.Certifies samples) (p q : Law A) (hp : p.IsProbability)
-    (hs : ∀ i : Fin g.size,
-      (∑' x,(p x-slack (g.ratio i.val)*q x)) ≤ slack samples[i.val]!) :
+theorem State.dominates_of_grid {g : Grid} (a : State g)
+    (ha : a.Valid) (p q : Law A) (hp : p.IsProbability)
+    (hs : ∀ i : Fin g.size, a.masses[i.val]! ≠ 0 →
+      (∑' x,(p x-slack (g.ratio i.val)*q x)) ≤
+        ∑' y,((a.law false) y-slack (g.ratio i.val)*(a.law true) y)) :
     Law.HockeyStickLE p q (a.law false) (a.law true) := by
   apply dominates_of_knots p q (a.law false) (a.law true) hp
-    (a.law_probability ha.1 false) (a.law_probability ha.1 true)
+    (a.law_probability ha false) (a.law_probability ha true)
   intro y hy
   have hz : ∀ y : Fin g.size ⊕ Bool, (a.law false) y = 0 →
       (∑' x,(p x-((a.law false) y/(a.law true) y)*q x)) ≤
         ∑' z,((a.law false) z-((a.law false) y/(a.law true) y)*(a.law true) z) := by
     intro y h
     simp only [h,ENNReal.zero_div,zero_mul,tsub_zero]
-    exact hp.le.trans_eq (a.law_probability ha.1 false).symm
+    exact hp.le.trans_eq (a.law_probability ha false).symm
   cases y with
   | inl i =>
     have hm : a.masses[i.val]! ≠ 0 := by
@@ -233,27 +234,37 @@ theorem State.Certifies.sound {g : Grid} (a : State g) (samples : Array Rat)
       have ht' : (t : ℝ) ≠ 0 := ne_of_gt (by exact_mod_cast ht)
       field_simp
     rw [hrat]
-    have hdelta := State.deltaAt_sound a ha.1 false t ht.le
-    change (∑' x : Fin g.size ⊕ Bool, ((a.law false) x-slack t*(a.law true) x)) = _ at hdelta
-    rw [hdelta]
-    have hb := ha.2.2 i hm
-    have hd : (∑' x,(p x-slack t*q x)) ≤ 1 := by
-      rw [← hp]
-      exact tsum_le_tsum fun _ => tsub_le_self
-    have hc : slack (min 1 samples[i.val]!) = min 1 (slack samples[i.val]!) := by
-      unfold slack
-      rw [Rat.cast_min,Rat.cast_one]
-      rcases le_total (samples[i.val]! : ℝ) 1 with h | h
-      · rw [min_eq_right h,min_eq_right (by simpa using ENNReal.ofReal_le_ofReal h)]
-      · rw [min_eq_left h,min_eq_left (by simpa using ENNReal.ofReal_le_ofReal h),ENNReal.ofReal_one]
-    apply (le_min hd (hs i)).trans
-    rw [← hc]
-    exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hb)
+    exact hs i hm
   | inr b =>
     cases b
     · exact False.elim (hy (by simp [State.law]))
     · exact hz _ (by simp [State.law])
 
+theorem State.Certifies.sound {g : Grid} (a : State g) (samples : Array Rat)
+    (ha : a.Certifies samples) (p q : Law A) (hp : p.IsProbability)
+    (hs : ∀ i : Fin g.size,
+      (∑' x,(p x-slack (g.ratio i.val)*q x)) ≤ slack samples[i.val]!) :
+    Law.HockeyStickLE p q (a.law false) (a.law true) := by
+  apply a.dominates_of_grid ha.1 p q hp
+  intro i hm
+  let t := g.ratio i.val
+  have ht : 0 < t := g.ratio_pos _
+  have hdelta := State.deltaAt_sound a ha.1 false t ht.le
+  change (∑' x : Fin g.size ⊕ Bool, ((a.law false) x-slack t*(a.law true) x)) = _ at hdelta
+  rw [hdelta]
+  have hb := ha.2.2 i hm
+  have hd : (∑' x,(p x-slack t*q x)) ≤ 1 := by
+    rw [← hp]
+    exact tsum_le_tsum fun _ => tsub_le_self
+  have hc : slack (min 1 samples[i.val]!) = min 1 (slack samples[i.val]!) := by
+    unfold slack
+    rw [Rat.cast_min,Rat.cast_one]
+    rcases le_total (samples[i.val]! : ℝ) 1 with h | h
+    · rw [min_eq_right h,min_eq_right (by simpa using ENNReal.ofReal_le_ofReal h)]
+    · rw [min_eq_left h,min_eq_left (by simpa using ENNReal.ofReal_le_ofReal h),ENNReal.ofReal_one]
+  apply (le_min hd (hs i)).trans
+  rw [← hc]
+  exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hb)
 theorem State.ofCertifiedSamples_sound {g : Grid} (samples : Array Rat) (a : State g)
     (ha : State.ofCertifiedSamples g samples = some a)
     (p q : Law A) (hp : p.IsProbability)
@@ -261,5 +272,95 @@ theorem State.ofCertifiedSamples_sound {g : Grid} (samples : Array Rat) (a : Sta
       (∑' x,(p x-slack (g.ratio i.val)*q x)) ≤ slack samples[i.val]!) :
     Law.HockeyStickLE p q (a.law false) (a.law true) :=
   State.Certifies.sound a samples (State.ofCertifiedSamples_certificate g samples a ha) p q hp hs
+
+/-- The rational and extended-real overlap operations agree on
+    nonnegative masses. -/
+theorem slack_mul (x y : Rat) (hx : 0 ≤ x) :
+    slack (x*y) = slack x*slack y := by
+  unfold slack
+  rw [Rat.cast_mul,ENNReal.ofReal_mul (by exact_mod_cast hx)]
+
+theorem slack_min (x y : Rat) : slack (min x y) = min (slack x) (slack y) := by
+  have mono (a b : Rat) (h : a ≤ b) : slack a ≤ slack b :=
+    ENNReal.ofReal_le_ofReal (by exact_mod_cast h)
+  rcases le_total x y with h | h
+  · rw [min_eq_left h,min_eq_left (mono _ _ h)]
+  · rw [min_eq_right h,min_eq_right (mono _ _ h)]
+
+theorem slack_sum {I : Type} [Fintype I] (f : I → Rat) (hf : ∀ i, 0 ≤ f i) :
+    (∑ i,slack (f i)) = slack (∑ i,f i) := by
+  unfold slack
+  push_cast
+  rw [ENNReal.ofReal_sum_of_nonneg]
+  intro i _
+  exact_mod_cast hf i
+
+/-- Interpret a product pair's overlap using only its nonsingular bins.
+    All discarded mass lies on mutually singular atoms. -/
+theorem State.product_overlap {g : Grid} (a b : State g) (t : Rat) (ht : 0 ≤ t) :
+    overlap ((a.law false).product (b.law false)) ((a.law true).product (b.law true)) (slack t) =
+      slack (∑ i : Fin g.size,∑ j : Fin g.size,
+        min (a.finiteMass false i*b.finiteMass false j)
+          (t*(a.finiteMass true i*b.finiteMass true j))) := by
+  let f (i j : Fin g.size) : Rat :=
+    min (a.finiteMass false i*b.finiteMass false j) (t*(a.finiteMass true i*b.finiteMass true j))
+  have hf (i j : Fin g.size) : 0 ≤ f i j :=
+    le_min (mul_nonneg (a.finiteMass_nonneg _ _) (b.finiteMass_nonneg _ _))
+      (mul_nonneg ht (mul_nonneg (a.finiteMass_nonneg _ _) (b.finiteMass_nonneg _ _)))
+  have hpoint (i j : Fin g.size) :
+      min (slack (a.finiteMass false i)*slack (b.finiteMass false j))
+        (slack t*(slack (a.finiteMass true i)*slack (b.finiteMass true j))) = slack (f i j) := by
+    unfold f
+    rw [slack_min,slack_mul _ _ (a.finiteMass_nonneg false i),slack_mul _ _ ht,
+      slack_mul _ _ (a.finiteMass_nonneg true i)]
+  let term (x y : Fin g.size ⊕ Bool) :=
+    min ((a.law false) x*(b.law false) y) (slack t*((a.law true) x*(b.law true) y))
+  have hright (x : Fin g.size ⊕ Bool) (y : Bool) : term x (.inr y) = 0 := by
+    cases y <;> simp [term,State.law]
+  have hleft (x : Bool) (y : Fin g.size ⊕ Bool) : term (.inr x) y = 0 := by
+    cases x <;> simp [term,State.law]
+  have hfinite (i j : Fin g.size) : term (.inl i) (.inl j) = slack (f i j) := hpoint i j
+  unfold overlap Law.product
+  rw [tsum_prod']
+  simp only [tsum_fintype]
+  change (∑ x : Fin g.size ⊕ Bool,∑ y : Fin g.size ⊕ Bool,term x y) = _
+  simp only [Fintype.sum_sum_type,Function.comp_def,hright,hleft,Finset.sum_const_zero,
+    add_zero,hfinite]
+  simp_rw [slack_sum (f _) (hf _)]
+  rw [slack_sum _ (fun i => Finset.sum_nonneg fun j _ => hf i j)]
+
+/-- Composition of two valid states dominates their independent product.
+    Exact integer convolution is followed only by deletion of common mass. -/
+theorem State.compose_sound {g : Grid} (a b : State g) (ha : a.Valid) (hb : b.Valid) :
+    Law.HockeyStickLE ((a.law false).product (b.law false))
+      ((a.law true).product (b.law true)) ((a.compose b).law false) ((a.compose b).law true) := by
+  have hp := Law.product_probability _ _ (a.law_probability ha false) (b.law_probability hb false)
+  have hc := a.compose_valid b ha hb
+  apply (a.compose b).dominates_of_grid hc _ _ hp
+  intro i _
+  let t := g.ratio i.val
+  have ht := (g.ratio_pos i.val).le
+  rw [hockeyStick_eq_overlap _ _ hp,hockeyStick_eq_overlap _ _ ((a.compose b).law_probability hc false)]
+  apply tsub_le_tsub_left
+  change overlap ((a.compose b).law false) ((a.compose b).law true) (slack t) ≤
+    overlap ((a.law false).product (b.law false)) ((a.law true).product (b.law true)) (slack t)
+  rw [State.product_overlap a b t ht]
+  have hbound := a.compose_overlap_le b t ht
+  have hleft : overlap ((a.compose b).law false) ((a.compose b).law true) (slack t) =
+      slack (∑ i : Fin g.size,min ((a.compose b).finiteMass false i) (t*(a.compose b).finiteMass true i)) := by
+    unfold overlap
+    rw [tsum_fintype,Fintype.sum_sum_type]
+    simp only [Function.comp_def,State.law,Fintype.sum_bool]
+    simp only [Bool.true_eq_false,Bool.false_eq_true,ite_false,ite_true,
+      mul_zero,zero_add,add_zero]
+    simp only [min_eq_left (show (0 : ℝ≥0∞) ≤ _ from bot_le),
+      min_eq_right (show (0 : ℝ≥0∞) ≤ _ from bot_le),zero_add,add_zero]
+    rw [← slack_sum _ (fun j => le_min ((a.compose b).finiteMass_nonneg false j)
+      (mul_nonneg ht ((a.compose b).finiteMass_nonneg true j)))]
+    apply Finset.sum_congr rfl
+    intro j _
+    rw [slack_min,slack_mul _ _ ht]
+  rw [hleft]
+  exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hbound)
 
 end OpenDP.PLD
