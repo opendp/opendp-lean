@@ -74,6 +74,8 @@ jobs:
           lake build OpenDP +OpenDP.Measurements.Continuous +OpenDP.Numerics.ReleaseRounding +OpenDP.Samplers.Bulk
           lake env lean tests/mechanisms.lean
           lake env lean tests/lazy_uniform.lean
+          lake build +OpenDP.Samplers.DirectCheckpoint
+          lake env lean tests/direct_checkpoint.lean
           lake env lean tests/bulk.lean
           lake env lean tests/continuous_rounding.lean
           lake env lean experiments/NumericsAxioms.lean
