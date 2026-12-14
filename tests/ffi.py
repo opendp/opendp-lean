@@ -443,6 +443,32 @@ for obj in (filter_m, cheap, expensive):
     free_m(obj)
 lib.odp_space_free(space)
 
+# Scalar privacy filters charge actual cost rather than reserving a fixed slot.
+space = lib.odp_space_int(0, 64, 0, 0, 0)
+radius, v = pack_nat(1), pack_int(0)
+for concentrated, make, cap, scales in (
+    (0, lib.odp_make_laplace, 0.75, (4.0, 2.0)),
+    (1, lib.odp_make_gaussian, 0.625, (2.0, 1.0)),
+):
+    m = result(lib.odp_make_scalar_privacy_filter, space, radius, bits(cap), concentrated)
+    q = measure_invoke(m, v)
+    cheap, expensive = (make(space, bits(scale)) for scale in scales)
+    free_v(result(lib.odp_queryable_eval, q, cheap))
+    free_v(result(lib.odp_queryable_eval, q, expensive))
+    expect_error(lib.odp_queryable_eval, 12, q, cheap)
+    g = measure_map(m, radius)
+    if concentrated:
+        assert lib.odp_guarantee_allows_zcdp(g, 5, 8, c.byref(out)) == 0 and out.value == 1
+    else:
+        assert allows(g, cap)
+    for obj in (g, q):
+        free_v(obj)
+    for obj in (m, cheap, expensive):
+        free_m(obj)
+free_v(radius)
+free_v(v)
+lib.odp_space_free(space)
+
 # Publish once, then invoke concurrently from foreign threads. Each worker
 # owns independent retained references; main frees its own after submission.
 from concurrent.futures import ThreadPoolExecutor
