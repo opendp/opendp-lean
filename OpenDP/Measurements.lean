@@ -32,3 +32,4 @@ public import OpenDP.Measurements.CanonicalEventBound
 public import OpenDP.Measurements.CanonicalJump
 public import OpenDP.Measurements.CanonicalDirected
 public import OpenDP.Measurements.CanonicalSpecification
+public import OpenDP.Samplers.CanonicalFast
