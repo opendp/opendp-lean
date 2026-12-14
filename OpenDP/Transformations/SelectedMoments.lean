@@ -315,16 +315,22 @@ def momentFieldCoordinate (d : MomentFieldDomain) (xs : Array FloatArray)
 def momentFieldMagnitude (d : MomentFieldDomain) (i : MomentFieldIndex d) : Rat :=
   (d.fields[i.1.val]'i.1.isLt).radius
 
-def makeFieldMoments? {k : Nat} (domain : MomentFieldDomain) (n : Nat)
-    (terms : Fin k → MomentTerm (MomentFieldIndex domain)) (fixed : Bool := true) :
+def makeFieldPolynomialMoments? {k : Nat} (domain : MomentFieldDomain) (n : Nat)
+    (terms : Fin k → MomentCoordinate (MomentFieldIndex domain)) (fixed : Bool := true) :
     Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) :=
   if hr : ∀ i : Fin domain.fields.size, 0 ≤ (domain.fields[i.val]'i.isLt).radius then
-    makeCoordinateMoments? (D := MomentFieldDomain) (I := MomentFieldIndex domain)
+    makePolynomialMoments? (D := MomentFieldDomain) (I := MomentFieldIndex domain)
       domain n fixed (momentFieldCoordinate domain)
       (momentFieldMagnitude domain) (fun i => hr i.1)
       (fun xs hx i => momentRow_decode (domain.fields[i.1.val]'i.1.isLt)
         (momentField xs i.1.val) (hx.2 i.1) i.2) terms
   else none
+
+def makeFieldMoments? {k : Nat} (domain : MomentFieldDomain) (n : Nat)
+    (terms : Fin k → MomentTerm (MomentFieldIndex domain)) (fixed : Bool := true) :
+    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat)) :=
+  makeFieldPolynomialMoments? domain n (fun i => .term (terms i)) fixed
 
 end OpenDP

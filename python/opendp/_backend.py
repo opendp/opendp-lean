@@ -1362,6 +1362,30 @@ def then_field_moments(*, blocks):
 
 
 
+def make_polynomial_moments(input_domain, input_metric=None, *, coordinates):
+    """Joint sparse polynomial moments of bounded, aligned fields.
+
+    Each output coordinate is a sequence of (scale, factors) monomials.
+    Each factor is (field_index, coordinate_index). The empty monomial
+    is constant and the empty polynomial is zero. Coefficients are
+    interpreted exactly as binary64; the native constructor derives
+    its own conservative energy and numerical error bounds.
+    """
+    coordinates = tuple(tuple(poly) for poly in coordinates)
+    terms = [(scale, tuple(factors)) for poly in coordinates for scale, factors in poly]
+    counts = _encode(_Code.NAT_LIST, [len(poly) for poly in coordinates])
+    scales = _encode(_Code.F64_ARRAY, [scale for scale, _ in terms])
+    lengths = _encode(_Code.NAT_LIST, [len(factors) for _, factors in terms])
+    indices = _encode(_Code.NAT_LIST, [i for _, factors in terms for a, b in factors for i in (a, b)])
+    return _construct(Transformation, "make_polynomial_moments", input_domain, input_metric,
+                      counts._h, scales._h, lengths._h, indices._h)
+
+
+def then_polynomial_moments(*, coordinates):
+    return _Partial(make_polynomial_moments,
+                    coordinates=tuple(tuple((s, tuple(fs)) for s, fs in p) for p in coordinates))
+
+
 def _make_threshold(name, input_domain, input_metric, scale, threshold):
     space = _space(input_domain, input_metric)
     code = space._carrier
