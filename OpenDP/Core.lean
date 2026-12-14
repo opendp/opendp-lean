@@ -556,7 +556,7 @@ def Measurement.compose [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad
     (ms : List X) (get : X → Measurement D K A F S)
     (_h : ∀ m ∈ ms, domain = (get m).inputDomain ∧ metric = (get m).inputMetric)
     (config : Option CompositionAccounting := none)
-    (traverse : (X → S A) → List X → S (List A) := Sampler.traverseM) : Measurement D K (List A) F S where
+    (traverse : (X → S A) → List X → S (List A) := fun p xs => xs.mapM p) : Measurement D K (List A) F S where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
