@@ -951,6 +951,12 @@ def ffiMakeNoisyMax (s : PackedSpace) (bits : UInt64) (negate algorithm : UInt8)
   | ⟨⟨.natList,.lInfFloat b⟩,d,m,_⟩ =>
     let p ← makeNatNoisyMaxFloatDistance d m scale neg alg
     return packMeasurement ⟨.natList,.lInfFloat b⟩ .nat p
+  | ⟨⟨.f64Array,.lInfFloat b⟩,d,m,_⟩ =>
+    let p ← makeFloatArrayNoisyMax d m scale neg alg
+    return packMeasurement ⟨.f64Array,.lInfFloat b⟩ .nat p
+  | ⟨⟨.f32List,.lInfFloat b⟩,d,m,_⟩ =>
+    let p ← makeFloat32NoisyMax d m scale neg alg
+    return packMeasurement ⟨.f32List,.lInfFloat b⟩ .nat p
   | _ => none
 
 /-- A foreign leaf shares the executable measurement and composition
@@ -995,6 +1001,12 @@ def ffiMakeNoisyTopK (s : PackedSpace) (bits k : UInt64) (negate algorithm : UIn
   | ⟨⟨.natList,.lInfFloat b⟩,d,m,_⟩ =>
     let p ← makeNatNoisyTopKFloatDistance d m scale k.toNat neg alg
     return packMeasurement ⟨.natList,.lInfFloat b⟩ .natList p
+  | ⟨⟨.f64Array,.lInfFloat b⟩,d,m,_⟩ =>
+    let p ← makeFloatArrayNoisyTopK d m scale k.toNat neg alg
+    return packMeasurement ⟨.f64Array,.lInfFloat b⟩ .natList p
+  | ⟨⟨.f32List,.lInfFloat b⟩,d,m,_⟩ =>
+    let p ← makeFloat32NoisyTopK d m scale k.toNat neg alg
+    return packMeasurement ⟨.f32List,.lInfFloat b⟩ .natList p
   | _ => none
 
 @[export odp_lean_then_measurement]

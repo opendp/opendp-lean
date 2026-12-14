@@ -1,6 +1,8 @@
 module
 
 public import OpenDP.Metrics
+public import OpenDP.Numerics.ScoreUnits
+import all Init.Data.FloatArray.Basic
 public import OpenDP.Samplers.Selection
 public import OpenDP.Samplers.PermuteAndFlipLaw
 public import OpenDP.Samplers.Peeling
@@ -635,6 +637,282 @@ def makeNatNoisyTopKFloatDistance (domain : VectorDomain (IntDomain Nat))
           n k hk hs s.num.toNat s.den hp negate algorithm
         some (m.withDistance metric integralFloatRadius True.intro
           (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h))
+      else none
+    else none
+
+/-- Decode finite scores exactly; saturate infinities to the carrier's
+    finite extrema. NaNs are excluded by the selection metric. -/
+def floatScoreUnits [FloatCarrier A] (x : A) : Int :=
+  let v := FloatCarrier.encode x
+  (Numerics.modelScoreUnits v).getD
+    (let hi := (Numerics.modelScoreUnits
+        (FloatLib.Floats.Formats.BinaryInterchange.Model.posMaxFinite
+          (FloatCarrier.format (A := A)).val)).getD 0
+     if FloatLib.Floats.Formats.BinaryInterchange.Model.signBit v then -hi else hi)
+
+open FloatLib.Floats.Formats.BinaryInterchange in
+theorem floatScoreChange_units [FloatCarrier A]
+    (hs : -1074 ≤ FloatFormat.ieeeMinSubnormalExponent (FloatCarrier.format (A := A)).val)
+    (ho : FloatFormat.ieeeNormalMantissaExpOffset (FloatCarrier.format (A := A)).val ≤ 1075)
+    (x y : A) (h : (floatCoordinateRadius x y).isSome = true) :
+    ((floatScoreUnits x : Rat)-(floatScoreUnits y : Rat))*Numerics.scoreUnit =
+      floatScoreChange x y := by
+  have hx := Numerics.modelScoreUnits_exact (FloatCarrier.encode x)
+    (FloatCarrier.format (A := A)).property hs ho
+  have hy := Numerics.modelScoreUnits_exact (FloatCarrier.encode y)
+    (FloatCarrier.format (A := A)).property hs ho
+  change _ = decodeLocation x at hx
+  change _ = decodeLocation y at hy
+  cases ex : Numerics.modelScoreUnits (FloatCarrier.encode x) with
+  | none =>
+    cases ey : Numerics.modelScoreUnits (FloatCarrier.encode y) with
+    | none =>
+      simp only [ex,ey] at hx hy
+      change none = decodeLocation x at hx
+      change none = decodeLocation y at hy
+      have he : FloatCarrier.encode x = FloatCarrier.encode y := by
+        simpa [floatCoordinateRadius,← hx,← hy] using h
+      simp [floatScoreUnits,he,floatScoreChange,← hx,← hy]
+    | some v =>
+      simp only [ex,ey] at hx hy
+      change none = decodeLocation x at hx
+      change some ((v : Rat)*Numerics.scoreUnit) = decodeLocation y at hy
+      simp [floatCoordinateRadius,← hx,← hy] at h
+  | some u =>
+    cases ey : Numerics.modelScoreUnits (FloatCarrier.encode y) with
+    | none =>
+      simp only [ex,ey] at hx hy
+      change some ((u : Rat)*Numerics.scoreUnit) = decodeLocation x at hx
+      change none = decodeLocation y at hy
+      simp [floatCoordinateRadius,← hx,← hy] at h
+    | some v =>
+      simp only [ex,ey] at hx hy
+      change some ((u : Rat)*Numerics.scoreUnit) = decodeLocation x at hx
+      change some ((v : Rat)*Numerics.scoreUnit) = decodeLocation y at hy
+      simp only [floatScoreUnits,ex,ey,Option.getD_some,floatScoreChange,← hx,← hy]
+      ring
+
+/-- Finite public radii use the same unit as the scores. Infinity
+    returns no finite certificate. -/
+def floatScoreRadius (d : Float) : Option Nat :=
+  (Numerics.modelScoreUnits (Numerics.ofFloat d)).map Int.toNat
+
+theorem floatScoreRadius_exact {d : Float} {r : Nat}
+    (hr : floatScoreRadius d = some r) :
+    ∃ q : Rat, decodeFloat d = some q ∧ (0 ≤ q → (r : Rat)*Numerics.scoreUnit = q) := by
+  have h := Numerics.binary64ScoreUnits_exact (Numerics.ofFloat d)
+  change _ = decodeFloat d at h
+  cases he : Numerics.modelScoreUnits (Numerics.ofFloat d) with
+  | none => simp [floatScoreRadius,he] at hr
+  | some z =>
+    simp only [floatScoreRadius,he,Option.map_some,Option.some.injEq] at hr
+    subst r
+    simp only [he] at h
+    refine ⟨(z : Rat)*Numerics.scoreUnit,h.symm,?_⟩
+    intro hz
+    have hzn : (0 : Rat) ≤ z := nonneg_of_mul_nonneg_left hz Numerics.scoreUnit_pos
+    have hzi : 0 ≤ z := by exact_mod_cast hzn
+    rw [← Int.cast_natCast,Int.toNat_of_nonneg hzi]
+
+open FloatLib.Floats.Formats.BinaryInterchange in
+theorem floatLInfClose_units [FloatCarrier A]
+    (hs : -1074 ≤ FloatFormat.ieeeMinSubnormalExponent (FloatCarrier.format (A := A)).val)
+    (ho : FloatFormat.ieeeNormalMantissaExpOffset (FloatCarrier.format (A := A)).val ≤ 1075)
+    (metric : LInfDistance Float) (x y : List A) (d : Float) (r : Nat)
+    (hr : floatScoreRadius d = some r) (h : floatLInfClose metric x y d) :
+    integerLInfClose metric (x.map floatScoreUnits) (y.map floatScoreUnits) r := by
+  obtain ⟨q,hq,he⟩ := floatScoreRadius_exact hr
+  rw [floatLInfClose,hq] at h
+  have hrad := he h.1
+  have hunit := Numerics.scoreUnit_pos
+  have pairs (a b : A) (hm : (a,b) ∈ x.zip y) :
+      ((floatScoreUnits a : Rat)-(floatScoreUnits b : Rat))*Numerics.scoreUnit =
+        floatScoreChange a b :=
+    floatScoreChange_units hs ho a b (h.2.2.1 a b hm)
+  refine ⟨by simpa only [List.length_map] using h.2.1,?_,?_⟩
+  · intro p hp
+    rw [List.zip_map] at hp
+    obtain ⟨⟨a,b⟩,hab,rfl⟩ := List.mem_map.mp hp
+    have hpair := pairs a b hab
+    have hb := h.2.2.2.1 (a,b) hab
+    change -q ≤ floatScoreChange a b ∧ floatScoreChange a b ≤ q at hb
+    constructor
+    · have hh : -(r : Rat) ≤ (floatScoreUnits a : Rat)-(floatScoreUnits b : Rat) := by
+        apply le_of_mul_le_mul_right _ hunit
+        rw [hpair,neg_mul,hrad]
+        exact hb.1
+      exact_mod_cast hh
+    · have hh : (floatScoreUnits a : Rat)-(floatScoreUnits b : Rat) ≤ (r : Rat) := by
+        apply le_of_mul_le_mul_right _ hunit
+        rw [hpair,hrad]
+        exact hb.2
+      exact_mod_cast hh
+  · intro hm
+    rcases h.2.2.2.2 hm with hneg | hpos
+    · left
+      intro p hp
+      rw [List.zip_map] at hp
+      obtain ⟨⟨a,b⟩,hab,rfl⟩ := List.mem_map.mp hp
+      have hh : (floatScoreUnits a : Rat)-(floatScoreUnits b : Rat) ≤ 0 := by
+        apply le_of_mul_le_mul_right _ hunit
+        rw [pairs a b hab,zero_mul]
+        exact hneg (a,b) hab
+      exact_mod_cast sub_nonpos.mp hh
+    · right
+      intro p hp
+      rw [List.zip_map] at hp
+      obtain ⟨⟨a,b⟩,hab,rfl⟩ := List.mem_map.mp hp
+      have hh : 0 ≤ (floatScoreUnits a : Rat)-(floatScoreUnits b : Rat) := by
+        apply le_of_mul_le_mul_right _ hunit
+        rw [pairs a b hab,zero_mul]
+        exact hpos (a,b) hab
+      exact_mod_cast sub_nonneg.mp hh
+
+/-- Lift either integer selection measurement through a stable exact
+    score conversion. Infinite radii give no finite certificate. -/
+def liftFloatSelection [Domain D] [MetricSpace D (LInfDistance Float)]
+    (domain : D) (metric : LInfDistance Float)
+    (hc : MetricSpace.compatible domain metric)
+    (encode : Domain.Carrier D → List Int)
+    (m : VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) B)
+    (valid : ∀ x, Domain.member domain x → Domain.member m.inputDomain (encode x))
+    (stable : ∀ x y d r, floatScoreRadius d = some r →
+      MetricSpace.close domain metric x y d →
+      MetricSpace.close m.inputDomain m.inputMetric (encode x) (encode y) r) :
+    VerifiedMeasurement D (LInfDistance Float) B where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  eval x := m.eval (encode x)
+  map d := match floatScoreRadius d with
+    | some r => m.map r
+    | none => .symmetric {}
+  normalized x hx := m.normalized _ (valid x hx)
+  private' x y d hx hy h := by
+    cases hr : floatScoreRadius d with
+    | none =>
+      simp only
+      constructor <;> repeat' first | constructor | intro b hb; contradiction
+    | some r =>
+      simp only
+      exact m.private' _ _ r (valid x hx) (valid y hy) (stable x y d r hr h)
+
+open FloatLib.Floats.Formats.BinaryInterchange in
+/-- The same public size and metric are used by max and top-k. -/
+def makeFloatSelection [FloatCarrier A] [Domain D] [MetricSpace D (LInfDistance Float)]
+    (domain : D) (metric : LInfDistance Float)
+    (hc : MetricSpace.compatible domain metric)
+    (scores : Domain.Carrier D → List A) (n : Nat)
+    (hlen : ∀ x, Domain.member domain x → (scores x).length = n)
+    (hclose : ∀ x y d, MetricSpace.close domain metric x y d →
+      floatLInfClose metric (scores x) (scores y) d)
+    (hs : -1074 ≤ FloatFormat.ieeeMinSubnormalExponent (FloatCarrier.format (A := A)).val)
+    (ho : FloatFormat.ieeeNormalMantissaExpOffset (FloatCarrier.format (A := A)).val ≤ 1075)
+    (m : VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) B)
+    (hd : m.inputDomain = {size := some n, elementDomain := {}})
+    (hm : m.inputMetric = {monotonic := metric.monotonic}) :
+    VerifiedMeasurement D (LInfDistance Float) B :=
+  liftFloatSelection domain metric hc (fun x => (scores x).map floatScoreUnits) m
+    (by
+      intro x hx
+      rw [hd]
+      exact ⟨by simpa only [List.length_map] using hlen x hx,
+        fun _ _ => ⟨⟨True.intro,True.intro⟩,⟨True.intro,True.intro⟩⟩⟩)
+    (by
+      intro x y d r hr h
+      rw [hm]
+      exact floatLInfClose_units hs ho metric (scores x) (scores y) d r hr (hclose x y d h))
+
+/-- A public float scale is expressed in the same exact units as the scores. -/
+def floatSelectionScale (scale : Float) : Option Nat := floatScoreRadius scale
+
+private theorem floatArray_length (x : FloatArray) :
+    x.data.toList.length = x.size := by
+  cases x
+  rw [Array.length_toList]
+  rfl
+
+def makeFloatArrayNoisyMax (domain : FloatArrayDomain) (metric : LInfDistance Float)
+    (scale : Float) (negate : Bool) (algorithm : SelectionAlgorithm) :
+    Option (VerifiedMeasurement FloatArrayDomain (LInfDistance Float) Nat) := do
+  let num ← floatSelectionScale scale
+  match hs : domain.size with
+  | none => none
+  | some n =>
+    if hn : 0 < n then
+      if hp : 0 < num then
+        if hc : domain.elementDomain.nan = false then
+          let m := makeIntegerNoisyMax {size := some n, elementDomain := {}}
+            {monotonic := metric.monotonic} n hn rfl num 1 hp negate algorithm
+          some (makeFloatSelection domain metric hc (fun x => x.data.toList) n
+            (by
+              intro x hx
+              have hsize : x.size = n := by simpa only [hs] using hx.1
+              exact (floatArray_length x).trans hsize)
+            (fun _ _ _ h => h) (by decide) (by decide) m rfl rfl)
+        else none
+      else none
+    else none
+
+def makeFloatArrayNoisyTopK (domain : FloatArrayDomain) (metric : LInfDistance Float)
+    (scale : Float) (k : Nat) (negate : Bool) (algorithm : SelectionAlgorithm) :
+    Option (VerifiedMeasurement FloatArrayDomain (LInfDistance Float) (List Nat)) := do
+  let num ← floatSelectionScale scale
+  match hs : domain.size with
+  | none => none
+  | some n =>
+    if hk : k ≤ n then
+      if hp : 0 < num then
+        if hc : domain.elementDomain.nan = false then
+          let m := makeIntegerNoisyTopK {size := some n, elementDomain := {}}
+            {monotonic := metric.monotonic} n k hk rfl num 1 hp negate algorithm
+          some (makeFloatSelection domain metric hc (fun x => x.data.toList) n
+            (by
+              intro x hx
+              have hsize : x.size = n := by simpa only [hs] using hx.1
+              exact (floatArray_length x).trans hsize)
+            (fun _ _ _ h => h) (by decide) (by decide) m rfl rfl)
+        else none
+      else none
+    else none
+
+def makeFloat32NoisyMax (domain : VectorDomain (FloatDomain Float32))
+    (metric : LInfDistance Float) (scale : Float) (negate : Bool)
+    (algorithm : SelectionAlgorithm) :
+    Option (VerifiedMeasurement (VectorDomain (FloatDomain Float32)) (LInfDistance Float) Nat) := do
+  let num ← floatSelectionScale scale
+  match hs : domain.size with
+  | none => none
+  | some n =>
+    if hn : 0 < n then
+      if hp : 0 < num then
+        if hc : domain.elementDomain.nan = false then
+          let m := makeIntegerNoisyMax {size := some n, elementDomain := {}}
+            {monotonic := metric.monotonic} n hn rfl num 1 hp negate algorithm
+          some (makeFloatSelection (A := Float32) domain metric hc (fun x => x) n
+            (by intro x hx; simpa only [hs] using hx.1)
+            (fun _ _ _ h => h) (by decide) (by decide) m rfl rfl)
+        else none
+      else none
+    else none
+
+def makeFloat32NoisyTopK (domain : VectorDomain (FloatDomain Float32))
+    (metric : LInfDistance Float) (scale : Float) (k : Nat) (negate : Bool)
+    (algorithm : SelectionAlgorithm) :
+    Option (VerifiedMeasurement (VectorDomain (FloatDomain Float32)) (LInfDistance Float) (List Nat)) := do
+  let num ← floatSelectionScale scale
+  match hs : domain.size with
+  | none => none
+  | some n =>
+    if hk : k ≤ n then
+      if hp : 0 < num then
+        if hc : domain.elementDomain.nan = false then
+          let m := makeIntegerNoisyTopK {size := some n, elementDomain := {}}
+            {monotonic := metric.monotonic} n k hk rfl num 1 hp negate algorithm
+          some (makeFloatSelection (A := Float32) domain metric hc (fun x => x) n
+            (by intro x hx; simpa only [hs] using hx.1)
+            (fun _ _ _ h => h) (by decide) (by decide) m rfl rfl)
+        else none
       else none
     else none
 

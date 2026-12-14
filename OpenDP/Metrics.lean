@@ -258,4 +258,28 @@ instance : MetricSpace (VectorDomain (IntDomain Nat)) (LInfDistance Float) where
   close _ m x y d := floatIntegralClose d
     (integerLInfClose m (x.map Int.ofNat) (y.map Int.ofNat))
 
+/-- Signed coordinate change is exact for finite floating values.
+    Equal exceptional encodings have zero change, as in L1/L2. -/
+def floatScoreChange [FloatCarrier A] (x y : A) : Rat :=
+  match decodeLocation x, decodeLocation y with
+  | some a, some b => a-b
+  | _, _ => 0
+
+def floatLInfClose [FloatCarrier A] (m : LInfDistance Float) (x y : List A) (d : Float) : Prop :=
+  match decodeFloat d with
+  | none => d.toBits = 0x7ff0000000000000
+  | some q => 0 ≤ q ∧ x.length = y.length ∧ floatVectorCompatible x y ∧
+      (∀ p ∈ x.zip y, -q ≤ floatScoreChange p.1 p.2 ∧ floatScoreChange p.1 p.2 ≤ q) ∧
+      (m.monotonic = true →
+        (∀ p ∈ x.zip y, floatScoreChange p.1 p.2 ≤ 0) ∨
+        (∀ p ∈ x.zip y, 0 ≤ floatScoreChange p.1 p.2))
+
+instance : MetricSpace FloatArrayDomain (LInfDistance Float) where
+  compatible d _ := d.elementDomain.nan = false
+  close _ m x y := floatLInfClose m x.data.toList y.data.toList
+
+instance [LE A] [FloatCarrier A] : MetricSpace (VectorDomain (FloatDomain A)) (LInfDistance Float) where
+  compatible d _ := d.elementDomain.nan = false
+  close _ m := floatLInfClose m
+
 end OpenDP

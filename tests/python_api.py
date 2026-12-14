@@ -418,3 +418,19 @@ assert l([1, -2]) == [1, -2]
 exp_top = (scores, metric) >> dp.m.then_noisy_top_k(scale=1., k=2, algorithm="exponential")
 assert exp_top.map(1.5).allows_zcdp(0.25)
 assert not exp_top.map(1.5).allows_zcdp(0.249)
+
+
+
+# Float scores use exact subnormal units; the metric radius stays binary64.
+scores = dp.vector_domain(dp.float_domain(T=float), size=2)
+metric = dp.linf_distance(T=float, monotonic=True)
+select = (scores, metric) >> dp.m.then_noisy_max(scale=0.5, algorithm="exponential")
+assert select.input_space == (scores, metric)
+assert select.map(0.25).allows(0.5, 0.) and select.map(0.25).allows_zcdp(0.03125)
+assert not select.map(0.25).allows(0.49, 0.)
+assert select([float("inf"), 0.]) in (0, 1)
+scores = dp.vector_domain(dp.float_domain(T="f32"), size=3)
+top = (scores, metric) >> dp.m.then_noisy_top_k(scale=0.5, k=2, algorithm="permute_and_flip", negate=True)
+assert top.map(0.25).allows(1., 0.)
+assert not top.map(0.25).allows(0.99, 0.)
+assert len(set(top([0.5, -0.25, 0.]))) == 2
