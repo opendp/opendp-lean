@@ -744,3 +744,10 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
   unless (← query biased).isNone && (← query fair).isSome &&
       (← query biased).isSome && (← query fair).isNone do
     throw (IO.userError "fixed allocation semantics")
+
+-- Draw from the shrinking set, retaining original indices. With equal
+-- scores every coin succeeds, so replay isolates the removal and cursor.
+#eval show IO Unit from do
+  let p := integerTopK .permuteAndFlip 3 2 1 1 (by decide) false [7,7,7]
+  unless p.logical [0,0,42] == some ([0,2],[42]) do
+    throw (IO.userError "top-k did not retain original indices or cursor")

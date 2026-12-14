@@ -826,6 +826,31 @@ def ffiMakeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
       g.read .guarantee
     }⟩
 
+/-- Peeling retains the original indices of selected candidates. -/
+@[export odp_lean_make_noisy_top_k]
+def ffiMakeNoisyTopK (s : PackedSpace) (bits k : UInt64) (negate algorithm : UInt8) :
+    Option PackedMeasurement := do
+  let scale := Float.ofBits bits
+  let neg := negate != 0
+  let alg ← match algorithm with
+    | 0 => some SelectionAlgorithm.exponential
+    | 1 => some SelectionAlgorithm.permuteAndFlip
+    | _ => none
+  match s with
+  | ⟨⟨.intList,.lInfNat b⟩,d,m,_⟩ =>
+    let p ← makeNoisyTopK d m scale k.toNat neg alg
+    return packMeasurement ⟨.intList,.lInfNat b⟩ .natList p
+  | ⟨⟨.intList,.lInfFloat b⟩,d,m,_⟩ =>
+    let p ← makeNoisyTopKFloatDistance d m scale k.toNat neg alg
+    return packMeasurement ⟨.intList,.lInfFloat b⟩ .natList p
+  | ⟨⟨.natList,.lInfNat b⟩,d,m,_⟩ =>
+    let p ← makeNatNoisyTopK d m scale k.toNat neg alg
+    return packMeasurement ⟨.natList,.lInfNat b⟩ .natList p
+  | ⟨⟨.natList,.lInfFloat b⟩,d,m,_⟩ =>
+    let p ← makeNatNoisyTopKFloatDistance d m scale k.toNat neg alg
+    return packMeasurement ⟨.natList,.lInfFloat b⟩ .natList p
+  | _ => none
+
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :
     Except UInt64 PackedMeasurement := (p.thenMeasurement q).mapError Error.code

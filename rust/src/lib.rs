@@ -691,6 +691,21 @@ pub fn then_noisy_max<D: Domain + 'static, M: Metric + 'static>(
     PartialMeasurement::new(move |d, m| make_noisy_max(d, m, scale, negate, algorithm))
 }
 
+pub fn make_noisy_top_k<D: Domain, M: Metric>(
+    input_domain: D, input_metric: M, scale: f64, k: u64, negate: bool, algorithm: SelectionAlgorithm,
+) -> Fallible<Measurement<D, M, Vec<u64>>> {
+    let space = Space::new(input_domain, input_metric)?;
+    Measurement::from_raw(native(|| unsafe {
+        odp_make_noisy_top_k(space.0.ptr(), scale.to_bits(), k, u8::from(negate), algorithm as u8)
+    })?)
+}
+
+pub fn then_noisy_top_k<D: Domain + 'static, M: Metric + 'static>(
+    scale: f64, k: u64, negate: bool, algorithm: SelectionAlgorithm,
+) -> PartialMeasurement<D, M, Vec<u64>> {
+    PartialMeasurement::new(move |d, m| make_noisy_top_k(d, m, scale, k, negate, algorithm))
+}
+
 pub fn then_laplace<D: Domain + 'static, M: Metric + 'static>(scale: f64)
     -> PartialMeasurement<D, M, D::Carrier> {
     PartialMeasurement::new(move |d, m| make_laplace(d, m, scale))
@@ -728,7 +743,7 @@ pub mod transformations {
     pub use crate::{make_identity, then_identity};
 }
 pub mod measurements {
-    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, SelectionAlgorithm};
+    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm};
 }
 pub mod combinators {
     pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition};

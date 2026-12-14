@@ -344,3 +344,9 @@ flip = (scores, metric) >> dp.m.then_noisy_max(scale=1., algorithm="permute_and_
 assert flip.map(1.5).allows(1., 0.)
 assert not flip.map(1.5).allows_zcdp(0.125)
 assert flip([2**64-1, 2**64-2]) in (0, 1)
+
+
+top = (scores, metric) >> dp.m.then_noisy_top_k(scale=1., k=2, algorithm="permute_and_flip")
+assert top.map(1.5).allows(2., 0.)
+assert not top.map(1.5).allows(1., 0.)
+assert sorted(top([2**64-1, 2**64-2])) == [0, 1]

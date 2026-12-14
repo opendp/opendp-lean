@@ -1044,12 +1044,23 @@ def make_gaussian(input_domain, input_metric=None, *, scale):
     return _construct(Measurement, "make_gaussian", input_domain, input_metric, _bits(scale))
 
 
-def make_noisy_max(input_domain, input_metric=None, *, scale, algorithm, negate=False):
+def _selection_algorithm(algorithm):
     algorithms = {"exponential": 0, "permute_and_flip": 1}
     if algorithm not in algorithms:
         raise ValueError("unknown selection algorithm")
+    return algorithms[algorithm]
+
+
+def make_noisy_max(input_domain, input_metric=None, *, scale, algorithm, negate=False):
     return _construct(Measurement, "make_noisy_max", input_domain, input_metric,
-                      _bits(scale), int(bool(negate)), algorithms[algorithm])
+                      _bits(scale), int(bool(negate)), _selection_algorithm(algorithm))
+
+
+def make_noisy_top_k(input_domain, input_metric=None, *, scale, k, algorithm, negate=False):
+    if not isinstance(k, int) or not 0 <= k < 2**64:
+        raise ValueError("k must be a nonnegative integer representable as u64")
+    return _construct(Measurement, "make_noisy_top_k", input_domain, input_metric,
+                      _bits(scale), k, int(bool(negate)), _selection_algorithm(algorithm))
 
 
 def make_randomized_response_bool(prob):
@@ -1066,6 +1077,10 @@ def then_laplace(*, scale):
 
 def then_noisy_max(*, scale, algorithm, negate=False):
     return _Partial(make_noisy_max, scale=scale, algorithm=algorithm, negate=negate)
+
+
+def then_noisy_top_k(*, scale, k, algorithm, negate=False):
+    return _Partial(make_noisy_top_k, scale=scale, k=k, algorithm=algorithm, negate=negate)
 
 
 def then_gaussian(*, scale):
