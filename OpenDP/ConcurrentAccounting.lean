@@ -117,4 +117,152 @@ theorem concurrent_zCDPFilter (child : I → Protocol X Q A) (x y : X)
     (fun a => mul_nonneg (by linarith [a.property]) (by linarith [a.property]))
     cost budget hb (fun i => by simpa only [mul_assoc] using hcost i)
 
+/-- A one-shot release can be represented as an interactive protocol
+    that samples once and only repeats that sample. -/
+noncomputable def revealProtocol (Q : Type) (reply : X → Law A)
+    (hreply : ∀ x, (reply x).IsProbability) : Protocol X Q A where
+  State := A
+  init := reply
+  step _ a _ := Law.dirac (a,a)
+  init_probability := hreply
+  step_probability _ _ _ := Law.dirac_probability _
+
+def revealTrace (a : A) (analyst : Analyst Q A) :
+    Nat → History Q A → History Q A
+  | 0,h => h
+  | n+1,h =>
+    match analyst h with
+    | none => h
+    | some q => revealTrace a analyst n ((q,a)::h)
+
+theorem revealProtocol_run (Q : Type) (reply : X → Law A)
+    (hreply : ∀ x, (reply x).IsProbability) (x : X)
+    (a : A) (analyst : Analyst Q A) (n : Nat) (h : History Q A) :
+    (revealProtocol Q reply hreply).run x analyst n a h =
+      Law.dirac (revealTrace a analyst n h) := by
+  induction n generalizing h with
+  | zero => rfl
+  | succ n ih =>
+    change (match analyst h with
+      | none => Law.dirac h
+      | some q => (Law.dirac (a,a)).bind (fun v =>
+        (revealProtocol Q reply hreply).run x analyst n v.1 ((q,v.2)::h))) =
+      Law.dirac (revealTrace a analyst (n+1) h)
+    rw [revealTrace]
+    cases analyst h with
+    | none => rfl
+    | some q =>
+      change (Law.dirac (a,a)).bind (fun v =>
+        (revealProtocol Q reply hreply).run x analyst n v.1 ((q,v.2)::h)) =
+        Law.dirac (revealTrace a analyst n ((q,a)::h))
+      rw [Law.dirac_bind]
+      exact ih ((q,a)::h)
+
+theorem revealProtocol_view (Q : Type) (reply : X → Law A)
+    (hreply : ∀ x, (reply x).IsProbability) (x : X)
+    (analyst : Analyst Q A) (n : Nat) :
+    (revealProtocol Q reply hreply).view x analyst n =
+      (reply x).push (fun a => revealTrace a analyst n []) := by
+  classical
+  funext out
+  change (∑' a, reply x a * (revealProtocol Q reply hreply).run x analyst n a [] out) =
+    (reply x).push (fun a => revealTrace a analyst n []) out
+  unfold Law.push
+  apply tsum_congr
+  intro a
+  rw [revealProtocol_run]
+  by_cases he : revealTrace a analyst n [] = out
+  · subst out
+    simp [Law.dirac]
+  · have hn : out ≠ revealTrace a analyst n [] := Ne.symm he
+    simp [Law.dirac,he,hn]
+
+private theorem revealProtocol_mixture (Q : Type) (reply : X → Law A)
+    (hreply : ∀ x, (reply x).IsProbability) (x y : X) (delta : Rat)
+    (g b : Bool → Law A) (hg : ∀ j, (g j).IsProbability)
+    (hb : ∀ j, (b j).IsProbability)
+    (hx : reply x = Law.mixture delta (g false) (b false))
+    (hy : reply y = Law.mixture delta (g true) (b true))
+    (core : Law (History Q A) → Law (History Q A) → Prop)
+    (hd : 0 ≤ delta) (hd1 : delta < 1)
+    (hcore : ∀ f : A → History Q A, core ((g false).push f) ((g true).push f)) :
+    (revealProtocol Q reply hreply).StrongMixture x y delta core := by
+  refine ⟨hd,hd1,revealProtocol Q g hg,revealProtocol Q b hb,?_⟩
+  intro analyst n
+  simp only [revealProtocol_view]
+  exact ⟨by rw [hx,Law.push_mixture],by rw [hy,Law.push_mixture],hcore _⟩
+
+/-- Lift a noninteractive approximate certificate to a common
+    mechanism-level mixture. This is the noninteractive converse in the
+    strong definition, with the same slack. -/
+theorem revealProtocol_strongMixture (Q : Type) (reply : X → Law A)
+    (hreply : ∀ x, (reply x).IsProbability) (x y : X) (delta : Rat)
+    (H : Law A → Law A → Prop)
+    (core : Law (History Q A) → Law (History Q A) → Prop)
+    (h : WithMixture delta (reply x) (reply y) H) (hd1 : delta < 1)
+    (hpost : ∀ p q, p.IsProbability → q.IsProbability → H p q →
+      ∀ f : A → History Q A, core (p.push f) (q.push f)) :
+    (revealProtocol Q reply hreply).StrongMixture x y delta core := by
+  have hd := h.1
+  by_cases hz : delta = 0
+  · have hcore : H (reply x) (reply y) := by simpa [hz] using h.2.2
+    let g : Bool → Law A := fun b => if b then reply y else reply x
+    have hg : ∀ b, (g b).IsProbability := by
+      intro b
+      cases b
+      · exact hreply x
+      · exact hreply y
+    refine revealProtocol_mixture Q reply hreply x y delta g g hg hg ?_ ?_ core hd hd1 ?_
+    · funext a
+      simp [g,Law.mixture,hz,slack]
+    · funext a
+      simp [g,Law.mixture,hz,slack]
+    · exact hpost (reply x) (reply y) (hreply x) (hreply y) hcore
+  obtain ⟨pg,qg,pb,qb,hpg,hqg,hpb,hqb,hx,hy,hH⟩ :
+    ∃ (pg qg pb qb : Law A),
+      pg.IsProbability ∧ qg.IsProbability ∧ pb.IsProbability ∧ qb.IsProbability ∧
+      reply x = Law.mixture delta pg pb ∧ reply y = Law.mixture delta qg qb ∧ H pg qg := by
+    simpa [hz,ne_of_lt hd1] using h.2.2
+  let g : Bool → Law A := fun b => if b then qg else pg
+  let b : Bool → Law A := fun b => if b then qb else pb
+  have hg : ∀ b, (g b).IsProbability := by
+    intro j
+    cases j
+    · exact hpg
+    · exact hqg
+  have hb : ∀ j, (b j).IsProbability := by
+    intro j
+    cases j
+    · exact hpb
+    · exact hqb
+  exact revealProtocol_mixture Q reply hreply x y delta g b hg hb hx hy core hd hd1
+    (hpost pg qg hpg hqg hH)
+
+theorem IndexedRenyiBound.push (order : J → ℝ) (reverse : J → Bool)
+    (bound : J → ℝ≥0∞) (ha : ∀ j, 1 < order j) (p q : Law A)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (h : IndexedRenyiBound order reverse bound p q) (f : A → B) :
+    IndexedRenyiBound order reverse bound (p.push f) (q.push f) := by
+  intro j
+  have hj := h j
+  cases he : reverse j with
+  | false =>
+    simpa [he] using (renyiMoment_push p q hp hq f (order j) (ha j)).trans
+      (by simpa [he] using hj)
+  | true =>
+    simpa [he] using (renyiMoment_push q p hq hp f (order j) (ha j)).trans
+      (by simpa [he] using hj)
+
+/-- All existing one-shot approximate Rényi mixture certificates can
+    enter the concurrent filter without spending additional slack. -/
+theorem revealProtocol_strongRenyi (Q : Type) (reply : X → Law A)
+    (hreply : ∀ x, (reply x).IsProbability) (x y : X) (delta : Rat)
+    (order : J → ℝ) (reverse : J → Bool) (bound : J → ℝ≥0∞) (ha : ∀ j, 1 < order j)
+    (h : WithMixture delta (reply x) (reply y) (IndexedRenyiBound order reverse bound))
+    (hd1 : delta < 1) :
+    (revealProtocol Q reply hreply).StrongMixture x y delta
+      (IndexedRenyiBound order reverse bound) :=
+  revealProtocol_strongMixture Q reply hreply x y delta _ _ h hd1
+    (fun p q hp hq h f => IndexedRenyiBound.push order reverse bound ha p q hp hq h f)
+
 end OpenDP
