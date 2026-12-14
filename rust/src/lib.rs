@@ -520,6 +520,28 @@ impl PrivacyGuarantee {
     }
 }
 
+/// Stateful independent composition, with an optional likelihood-ratio grid.
+pub struct PrivacyAccountant(Value);
+impl PrivacyAccountant {
+    pub fn new(guarantee: &PrivacyGuarantee, orders: &[f64]) -> Result<Self> {
+        let grid = value(|| unsafe { odp_value_array(orders.as_ptr(), orders.len()) })?;
+        Ok(Self(value(|| unsafe { odp_accountant_new(guarantee.0.ptr(), grid.ptr()) })?))
+    }
+    /// Uses likelihood ratios base^i for -radius <= i <= radius.
+    /// If PLD certification fails, other MultiDP bounds are retained.
+    pub fn with_pld(guarantee: &PrivacyGuarantee, orders: &[f64], base: f64, radius: u64) -> Result<Self> {
+        let grid = value(|| unsafe { odp_value_array(orders.as_ptr(), orders.len()) })?;
+        Ok(Self(value(|| unsafe { odp_accountant_new_pld(guarantee.0.ptr(), grid.ptr(), base.to_bits(), radius) })?))
+    }
+    pub fn add(&mut self, guarantee: &PrivacyGuarantee) -> Result<()> {
+        self.0 = value(|| unsafe { odp_accountant_add(self.0.ptr(), guarantee.0.ptr()) })?;
+        Ok(())
+    }
+    pub fn guarantee(&self) -> Result<PrivacyGuarantee> {
+        Ok(PrivacyGuarantee(value(|| unsafe { odp_accountant_guarantee(self.0.ptr()) })?))
+    }
+}
+
 pub fn make_identity<D: Domain, M: Metric>(input_domain: D, input_metric: M)
     -> Fallible<Transformation<D, M, D, M>> {
     let space = Space::new(input_domain, input_metric)?;

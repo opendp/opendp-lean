@@ -644,18 +644,30 @@ def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : IO (Option Value) := 
 @[export odp_lean_measure_map]
 def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Option Value := p.map d
 
-/-- Initialize an independent-composition accountant on a public order grid.
-    All subsequent updates use this same grid. -/
-@[export odp_lean_accountant_new]
-def ffiAccountantNew (v grid : Value) : Option Value := do
+/-- Public independent-composition grids. The existing order-only
+    entry point and the opt-in PLD entry point use the same accountant. -/
+def accountantNew (v grid : Value) (pld : Option PLD.Grid) : Option Value := do
   let g ← v.as .guarantee
   let xs ← grid.as .f64Array
   let orders := xs.data.map Numerics.ofFloat
   if orders.isEmpty || !(orders.all fun x =>
-    match FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? x with
+    match Model.toRat? x with
     | some a => decide (1 < a)
     | none => false) then none
-  else some ⟨.accountant, ⟨orders,g.accountant orders⟩⟩
+  else some ⟨.accountant, ⟨orders,g.accountant orders pld⟩⟩
+
+@[export odp_lean_accountant_new]
+def ffiAccountantNew (v grid : Value) : Option Value :=
+  accountantNew v grid none
+
+/-- The PLD likelihood-ratio base is the exact binary64 value supplied
+    by the caller. Each bin uses a fixed 64-bit probability denominator. -/
+@[export odp_lean_accountant_new_pld]
+def ffiAccountantNewPLD (v orders : Value) (baseBits radius : UInt64) : Option Value := do
+  let base ← Model.toRat? (Numerics.ofFloat (Float.ofBits baseBits))
+  if h : 1 < base then
+    accountantNew v orders (some ⟨base,radius.toNat,2^64,h,by decide⟩)
+  else none
 
 /-- Functional update; the previous accountant remains available. -/
 @[export odp_lean_accountant_add]

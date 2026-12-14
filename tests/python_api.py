@@ -68,6 +68,14 @@ accountant.add(g.map(2.))
 assert snapshot.allows(dp.PrivacyBudget(zCDP=(0.5, 0.)))
 assert accountant.guarantee().allows(dp.PrivacyBudget(zCDP=(1., 0.)))
 assert not accountant.guarantee().allows(dp.PrivacyBudget(zCDP=(0.5, 0.)))
+# A TV-only guarantee has a common mass of at least 7/8. Composition
+# retains at least (7/8)^2, strictly improving additive delta accounting.
+tv = dp.PrivacyGuarantee().with_approx_dp(0., 0.125)
+pld = dp.PrivacyAccountant(tv, orders=[2.], pld_grid=(2., 3))
+pld.add(tv)
+assert pld.guarantee().allows(0., 0.24)
+assert not pld.guarantee().allows(0., 0.23)
+
 import math
 report = g.map(2.)
 e = report.epsilon(delta=1e-6)

@@ -704,14 +704,25 @@ class PrivacyAccountant:
     """Independent composition on a fixed public Rényi order grid.
 
     Updates replace the native state; previously extracted guarantees remain
-    unchanged. Profiles not represented by the accountant are discarded.
+    unchanged. Optional pld_grid=(base, radius) uses likelihood ratios base**i
+    for -radius <= i <= radius. The native base is a binary64 value.
+    If PLD certification fails, the remaining MultiDP bounds are retained.
     """
 
-    def __init__(self, guarantee, *, orders):
+    def __init__(self, guarantee, *, orders, pld_grid=None):
         if not isinstance(guarantee, PrivacyGuarantee):
             raise TypeError("expected PrivacyGuarantee")
         grid = _encode(_Code.F64_ARRAY, orders)
-        self._value = _Value(_call("accountant_new", guarantee._value._h, grid._h))
+        if pld_grid is None:
+            handle = _call("accountant_new", guarantee._value._h, grid._h)
+        else:
+            base, radius = pld_grid
+            base = float(base)
+            if not math.isfinite(base) or base <= 1:
+                raise ValueError("PLD base must be finite and greater than one")
+            handle = _call("accountant_new_pld", guarantee._value._h, grid._h,
+                           _bits(base), _word(radius))
+        self._value = _Value(handle)
 
     def add(self, guarantee):
         if not isinstance(guarantee, PrivacyGuarantee):

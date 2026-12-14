@@ -28,6 +28,10 @@ fn scalar_pipeline() -> Fallible<()> {
     assert!(d.member(&-4)? && !d.member(&5)?);
     let private = make_chain_mt(&make_laplace(d, m, 2.)?, &twice)?;
     assert!(private.check(&1, 0.5, (0, 1))?);
+    let guarantee = private.map(&1)?;
+    let mut accountant = opendp::PrivacyAccountant::with_pld(&guarantee, &[2.], 2., 3)?;
+    accountant.add(&guarantee)?;
+    assert!(accountant.guarantee()?.allows(1., (0, 1))?);
     assert!(private.invoke(&5).is_err());
     private.invoke(&-4)?;
     Ok(())
