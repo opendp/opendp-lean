@@ -28,158 +28,6 @@ theorem momentFieldEnergy_bounds (d : MomentFieldDomain) (i : Fin d.fields.size)
     rw [momentFieldChoices,List.map_ofFn]
     exact (hx.2 i).2.2.2.1
 
-/-- The additional scalar is an affine function of the Gram trace.
-    The constant is per row; at fixed size it is public. -/
-def traceMomentCoordinate (d : MomentFieldDomain) (i : Fin d.fields.size)
-    (scale offset : Float) : MomentCoordinate (MomentFieldIndex d) :=
-  MomentCoordinate.sum (⟨offset,[]⟩ ::
-    (momentFieldChoices d i).map (fun j => ⟨scale,[j,j]⟩))
-
-theorem traceMomentCoordinate_exact (d : MomentFieldDomain) (i : Fin d.fields.size)
-    (scale offset : Float) (x : MomentFieldIndex d → Rat) :
-    (traceMomentCoordinate d i scale offset).exact x =
-      (decodeFloat offset).getD 0 + (decodeFloat scale).getD 0 * momentFieldEnergy d i x := by
-  unfold traceMomentCoordinate
-  rw [MomentCoordinate.sum_exact]
-  simp only [List.map_cons,List.sum_cons,List.map_map,Function.comp_def,MomentTerm.exact,List.foldl_nil]
-  unfold momentFieldEnergy
-  rw [← List.sum_map_mul_left]
-  congr 1
-  apply congrArg List.sum
-  apply List.map_congr_left
-  intro j _
-  simp only [List.foldl_cons,List.foldl_nil]
-  ring
-
-private theorem gram_energy_eq (p : MomentProductBlock d) (i : Fin d.fields.size)
-    (hp : p.fields = [i,i]) (x : MomentFieldIndex d → Rat) :
-    (p.terms.map (fun t => (t.exact x)^2)).sum =
-      ((decodeFloat p.scale).getD 0)^2 * (momentFieldEnergy d i x)^2 := by
-  have h := p.inner_eq x x
-  rw [hp] at h
-  simp only [List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one] at h
-  unfold momentFieldEnergy
-  simpa only [pow_two] using h
-
-private theorem gram_replacement_radial_le (p : MomentProductBlock d) (i : Fin d.fields.size)
-    (hp : p.fields = [i,i]) (x y : MomentFieldIndex d → Rat) :
-    (p.terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤
-      ((decodeFloat p.scale).getD 0)^2 *
-        ((momentFieldEnergy d i x)^2+(momentFieldEnergy d i y)^2) := by
-  have h (ts : List (MomentTerm (MomentFieldIndex d))) :
-      (ts.map (fun t => (t.exact x-t.exact y)^2)).sum =
-        (ts.map (fun t => (t.exact x)^2)).sum +
-        (ts.map (fun t => (t.exact y)^2)).sum -
-        2*(ts.map (fun t => t.exact x*t.exact y)).sum := by
-    induction ts with
-    | nil => simp
-    | cons t ts ih =>
-      simp only [List.map_cons,List.sum_cons,ih]
-      ring
-  rw [h,gram_energy_eq p i hp x,gram_energy_eq p i hp y,p.inner_eq,hp]
-  simp only [List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one]
-  have hn := mul_nonneg (sq_nonneg ((decodeFloat p.scale).getD 0))
-    (mul_self_nonneg (((momentFieldChoices d i).map (fun j => x j*y j)).sum))
-  linarith only [hn]
-
-/-- The exact deficit offset uses the radial slack of the Gram. For
-    other public offsets use the ordinary absolute magnitude bound. -/
-def traceGramNormSq (g s c B : Rat) : Rat :=
-  if c = -s*B then g*B^2 else g*B^2+(|c|+|s| * B)^2
-
-theorem traceGramNormSq_le (g s c B u : Rat) (hg : 0 ≤ g) (hs : s^2 ≤ g)
-    (hu : 0 ≤ u) (huB : u ≤ B) :
-    g*u^2+(c+s*u)^2 ≤ traceGramNormSq g s c B := by
-  unfold traceGramNormSq
-  split
-  next h =>
-    rw [h]
-    have h1 : u^2+(u-B)^2 ≤ B^2 := by
-      nlinarith only [mul_nonneg hu (sub_nonneg.mpr huB)]
-    have h2 := mul_le_mul_of_nonneg_right hs (sq_nonneg (u-B))
-    have h3 := mul_le_mul_of_nonneg_left h1 hg
-    nlinarith only [h2,h3]
-  next _ =>
-    have h1 := mul_le_mul_of_nonneg_left (pow_le_pow_left₀ hu huB 2) hg
-    have h2 : |c+s*u| ≤ |c|+|s| * B := by
-      apply (abs_add_le _ _).trans
-      rw [abs_mul,abs_of_nonneg hu]
-      exact add_le_add (le_refl _) (mul_le_mul_of_nonneg_left huB (abs_nonneg s))
-    have h3 := pow_le_pow_left₀ (abs_nonneg _) h2 2
-    rw [sq_abs] at h3
-    linarith only [h1,h3]
-
-theorem traceGramReplacementSq_le (g s B u v : Rat) (hg : 0 ≤ g) (hs : s^2 ≤ g)
-    (hu : 0 ≤ u) (huB : u ≤ B) (hv : 0 ≤ v) (hvB : v ≤ B) :
-    g*(u^2+v^2)+s^2*(u-v)^2 ≤ 2*g*B^2 := by
-  have h : u^2+v^2+(u-v)^2 ≤ 2*B^2 := by
-    rcases le_total u v with huv | hvu
-    · have h1 := mul_nonneg hu (sub_nonneg.mpr huv)
-      have h2 := pow_le_pow_left₀ hv hvB 2
-      nlinarith only [h1,h2]
-    · have h1 := mul_nonneg hv (sub_nonneg.mpr hvu)
-      have h2 := pow_le_pow_left₀ hu huB 2
-      nlinarith only [h1,h2]
-  have h1 := mul_le_mul_of_nonneg_right hs (sq_nonneg (u-v))
-  have h2 := mul_le_mul_of_nonneg_left h hg
-  nlinarith only [h1,h2]
-
-/-- Append one scalar trace-precision coordinate without increasing the
-    ideal replacement bound of a Gram. The normalized deficit also
-    preserves its addition bound. Full and compact Gram encodings share
-    this proof. All coefficients are the actual decoded binary64 values. -/
-def makeTraceGramBlock? (d : MomentFieldDomain) (i : Fin d.fields.size)
-    (e : MomentProductEncoding d) (scale offset : Float) : Option (CertifiedMomentBlock d) :=
-  if hp : e.full.fields = [i,i] then
-    if !(decodeFloat scale).isSome || !(decodeFloat offset).isSome ||
-        !(decodeFloat e.full.scale).isSome then none
-    else
-      let g := ((decodeFloat e.full.scale).getD 0)^2
-      let s := (decodeFloat scale).getD 0
-      let c := (decodeFloat offset).getD 0
-      let B := (d.fields[i.val]'i.isLt).radius^2
-      if hs : s^2 ≤ g then
-        let trace := traceMomentCoordinate d i scale offset
-        some ⟨e.terms.map MomentCoordinate.term ++ [trace],
-          traceGramNormSq g s c B,2*g*B^2,
-          (fun xs hx => by
-            let x (j : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs j)).getD 0
-            let u := momentFieldEnergy d i x
-            have hu : 0 ≤ u ∧ u ≤ B := momentFieldEnergy_bounds d i xs hx
-            have he := (e.energy_le x).trans_eq (gram_energy_eq e.full i hp x)
-            change (((e.terms.map MomentCoordinate.term ++ [trace]).map (fun t => (t.exact x)^2)).sum) ≤ _
-            simp only [List.map_append,List.sum_append,List.map_map,Function.comp_def,
-              MomentCoordinate.exact,List.map_cons,List.map_nil,List.sum_cons,List.sum_nil,add_zero]
-            have ht : trace.exact x = c+s*u := traceMomentCoordinate_exact d i scale offset x
-            rw [ht]
-            change (e.terms.map (fun t => (t.exact x)^2)).sum ≤ g*u^2 at he
-            exact (add_le_add he (le_refl ((c+s*u)^2))).trans
-              (traceGramNormSq_le g s c B u (sq_nonneg _) hs hu.1 hu.2)),
-          (fun xs ys hx hy => by
-            let x (j : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs j)).getD 0
-            let y (j : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d ys j)).getD 0
-            let u := momentFieldEnergy d i x
-            let v := momentFieldEnergy d i y
-            have hu : 0 ≤ u ∧ u ≤ B := momentFieldEnergy_bounds d i xs hx
-            have hv : 0 ≤ v ∧ v ≤ B := momentFieldEnergy_bounds d i ys hy
-            have he := (e.replacement_energy_le x y).trans (gram_replacement_radial_le e.full i hp x y)
-            change (((e.terms.map MomentCoordinate.term ++ [trace]).map
-              (fun t => (t.exact x-t.exact y)^2)).sum) ≤ _
-            simp only [List.map_append,List.sum_append,List.map_map,Function.comp_def,
-              MomentCoordinate.exact,List.map_cons,List.map_nil,List.sum_cons,List.sum_nil,add_zero]
-            have htx : trace.exact x = c+s*u := traceMomentCoordinate_exact d i scale offset x
-            have hty : trace.exact y = c+s*v := traceMomentCoordinate_exact d i scale offset y
-            rw [htx,hty]
-            have h := traceGramReplacementSq_le g s B u v (sq_nonneg _) hs hu.1 hu.2 hv.1 hv.2
-            change (e.terms.map (fun t => (t.exact x-t.exact y)^2)).sum +
-              (c+s*u-(c+s*v))^2 ≤ _
-            rw [show (c+s*u-(c+s*v))^2 = s^2*(u-v)^2 by ring]
-            change (e.terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤ g*(u^2+v^2) at he
-            exact (add_le_add he (le_refl (s^2*(u-v)^2))).trans h)⟩
-      else none
-  else none
-
-
 /-- The row's inner product in a prefix tensor is the product of its
     constituent field inner products. No prefix tensor is materialized. -/
 def momentPrefixInner (d : MomentFieldDomain) (fs : List (Fin d.fields.size))
@@ -295,122 +143,211 @@ theorem prefixedTrace_energy_eq (d : MomentFieldDomain) (i : Fin d.fields.size)
       momentPrefixInner d fs x x := by
   simpa only [pow_two] using prefixedTrace_inner_eq d i scale offset fs x x
 
-theorem prefixedGram_inner_eq (e : MomentProductEncoding d) (i : Fin d.fields.size)
-    (fs : List (Fin d.fields.size)) (hp : e.full.fields = fs++[i,i])
-    (x y : MomentFieldIndex d → Rat) :
-    (e.full.terms.map (fun t => t.exact x*t.exact y)).sum =
-      ((decodeFloat e.full.scale).getD 0)^2 * momentPrefixInner d fs x y *
-        (((momentFieldChoices d i).map (fun j => x j*y j)).sum)^2 := by
-  rw [e.full.inner_eq,hp]
-  unfold momentPrefixInner
-  simp only [List.map_append,List.prod_append,List.map_cons,List.map_nil,List.prod_cons,
-    List.prod_nil,mul_one,pow_two]
-  ring
+theorem momentNormalizedDot_self_nonneg (d : MomentFieldDomain) (xs : Array FloatArray)
+    (i : Fin d.fields.size) : 0 ≤ momentNormalizedDot d xs xs i := by
+  unfold momentNormalizedDot momentFieldDot
+  apply div_nonneg _ (sq_nonneg _)
+  apply List.sum_nonneg
+  intro q hq
+  obtain ⟨j,_,rfl⟩ := List.mem_map.mp hq
+  exact mul_self_nonneg _
 
-theorem prefixedGram_energy_eq (e : MomentProductEncoding d) (i : Fin d.fields.size)
-    (fs : List (Fin d.fields.size)) (hp : e.full.fields = fs++[i,i])
+theorem momentProduct_le_member {I : Type} (fs : List I) (v : I → Rat)
+    (hv : ∀ i, 0 ≤ v i ∧ v i ≤ 1) (i : I) (hi : i ∈ fs) :
+    (fs.map v).prod ≤ v i := by
+  induction fs with
+  | nil => simp at hi
+  | cons j fs ih =>
+    simp only [List.map_cons,List.prod_cons]
+    have h0 : 0 ≤ (fs.map v).prod := by
+      apply List.prod_nonneg
+      intro q hq
+      obtain ⟨k,_,rfl⟩ := List.mem_map.mp hq
+      exact (hv k).1
+    rcases List.mem_cons.mp hi with rfl | hi
+    · have h1 : (fs.map v).prod ≤ 1 := by
+        simpa using momentProduct_le fs v (fun _ => 1)
+          (fun k _ => (hv k).1) (fun k _ => (hv k).2)
+      simpa using mul_le_mul_of_nonneg_left h1 (hv i).1
+    · exact (mul_le_mul_of_nonneg_right (hv j).2 h0).trans (by simpa using ih hi)
+
+theorem productEnergy_radial_le (p : MomentProductBlock d)
+    (i : Fin d.fields.size) (hi : i ∈ p.fields) (xs : Array FloatArray) (hx : Domain.member d xs) :
+    (p.terms.map (fun t => (t.exact
+      (fun j => (decodeFloat (momentFieldCoordinate d xs j)).getD 0))^2)).sum ≤
+      p.sqBound * momentNormalizedDot d xs xs i := by
+  have he := p.inner_normalized xs xs hx hx
+  have hv (j : Fin d.fields.size) :
+      0 ≤ momentNormalizedDot d xs xs j ∧ momentNormalizedDot d xs xs j ≤ 1 :=
+    ⟨momentNormalizedDot_self_nonneg d xs j,
+      (le_abs_self _).trans (momentNormalizedDot_spec d xs xs hx hx j).1⟩
+  have h := mul_le_mul_of_nonneg_left
+    (momentProduct_le_member p.fields (momentNormalizedDot d xs xs) hv i hi) (momentBlockSq_nonneg p)
+  simpa only [pow_two] using he.trans_le h
+
+theorem momentProduct_abs_le_one {I : Type} (fs : List I) (v : I → Rat)
+    (hv : ∀ i, |v i| ≤ 1) : |(fs.map v).prod| ≤ 1 := by
+  induction fs with
+  | nil => simp
+  | cons i fs ih =>
+    rw [List.map_cons,List.prod_cons,abs_mul]
+    simpa using mul_le_mul (hv i) ih (abs_nonneg _) (by decide : (0 : Rat) ≤ 1)
+
+
+theorem momentFieldEnergy_normalized (d : MomentFieldDomain) (i : Fin d.fields.size)
+    (xs : Array FloatArray) (hx : Domain.member d xs) :
+    momentFieldEnergy d i (fun j => (decodeFloat (momentFieldCoordinate d xs j)).getD 0) =
+      (d.fields[i.val]'i.isLt).radius^2 * momentNormalizedDot d xs xs i := by
+  simpa only [momentFieldEnergy,momentFieldDot,pow_two] using
+    (momentNormalizedDot_spec d xs xs hx hx i).2
+
+theorem prefixedProduct_energy_eq (e : MomentProductEncoding d)
+    (fs tail : List (Fin d.fields.size)) (hp : e.full.fields = fs++tail)
     (x : MomentFieldIndex d → Rat) :
     (e.full.terms.map (fun t => (t.exact x)^2)).sum =
-      ((decodeFloat e.full.scale).getD 0)^2 * momentPrefixInner d fs x x *
-        (momentFieldEnergy d i x)^2 := by
-  simpa only [momentFieldEnergy,pow_two] using prefixedGram_inner_eq e i fs hp x x
+      momentPrefixInner d fs x x *
+        ((⟨e.full.scale,tail⟩ : MomentProductBlock d).terms.map (fun t => (t.exact x)^2)).sum := by
+  simp only [pow_two,MomentProductBlock.inner_eq,hp,List.map_append,List.prod_append,
+    momentPrefixInner]
+  ring
 
-/-- Generic expansion for a squared difference of a selected vector. -/
-theorem momentDifferenceEnergy_le {T : Type} (ts : List T) (x y : T → Rat)
-    (hn : 0 ≤ (ts.map (fun t => x t*y t)).sum) :
-    (ts.map (fun t => (x t-y t)^2)).sum ≤
-      (ts.map (fun t => (x t)^2)).sum + (ts.map (fun t => (y t)^2)).sum := by
-  have h : (ts.map (fun t => (x t-y t)^2)).sum =
+theorem momentDifferenceEnergy_eq {T : Type} (ts : List T) (x y : T → Rat) :
+    (ts.map (fun t => (x t-y t)^2)).sum =
       (ts.map (fun t => (x t)^2)).sum + (ts.map (fun t => (y t)^2)).sum -
       2*(ts.map (fun t => x t*y t)).sum := by
-    clear hn
-    induction ts with
-    | nil => simp
-    | cons t ts ih =>
-      simp only [List.map_cons,List.sum_cons,ih]
-      ring
-  rw [h]
-  linarith only [hn]
+  induction ts with
+  | nil => simp
+  | cons t ts ih =>
+    simp only [List.map_cons,List.sum_cons,ih]
+    ring
 
-/-- A nonnegative prefix (e.g. weight or one-hot membership) preserves
-    the radial Gram deficit certificate. The extra coordinates are
-    weighted deficits, not separately released unweighted traces. -/
-def makePrefixedTraceGramBlock? (d : MomentFieldDomain) (i : Fin d.fields.size)
-    (fs : List (Fin d.fields.size)) (e : MomentProductEncoding d)
-    (scale offset : Float) : Option (CertifiedMomentBlock d) :=
-  if hp : e.full.fields = fs++[i,i] then
-    if hn : ∀ j ∈ fs, (d.fields[j.val]'j.isLt).nonnegative = true then
-      if !(decodeFloat scale).isSome || !(decodeFloat offset).isSome ||
-          !(decodeFloat e.full.scale).isSome then none
-      else
-        let g := ((decodeFloat e.full.scale).getD 0)^2
-        let s := (decodeFloat scale).getD 0
-        let c := (decodeFloat offset).getD 0
-        let B := (d.fields[i.val]'i.isLt).radius^2
-        let P := momentPrefixBound d fs
-        if hs : s^2 ≤ g then
-          if hc : c = -s*B then
-            let tr := prefixedTraceCoordinates d i scale offset fs
-            let xval (xs : Array FloatArray) (j : MomentFieldIndex d) :=
-              (decodeFloat (momentFieldCoordinate d xs j)).getD 0
-            let fullEnergy (xs : Array FloatArray) :=
-              (e.full.terms.map (fun t => (t.exact (xval xs))^2)).sum
-            let traceEnergy (xs : Array FloatArray) :=
-              (tr.map (fun t => (t.exact (xval xs))^2)).sum
-            have hg : 0 ≤ g := sq_nonneg _
-            have hbound (xs : Array FloatArray) (hx : Domain.member d xs) :
-                fullEnergy xs + traceEnergy xs ≤ P*(g*B^2) := by
-              let u := momentFieldEnergy d i (xval xs)
-              let p := momentPrefixInner d fs (xval xs) (xval xs)
-              have hu : 0 ≤ u ∧ u ≤ B := momentFieldEnergy_bounds d i xs hx
-              have hp' : 0 ≤ p ∧ p ≤ P := momentPrefixInner_self d fs xs hx
-              have h := traceGramNormSq_le g s c B u hg hs hu.1 hu.2
-              rw [traceGramNormSq,ite_eq_left hc] at h
-              have h1 := mul_le_mul_of_nonneg_left h hp'.1
-              have h2 := mul_le_mul_of_nonneg_right hp'.2 (mul_nonneg hg (sq_nonneg B))
-              unfold fullEnergy traceEnergy
-              rw [prefixedGram_energy_eq e i fs hp,prefixedTrace_energy_eq]
-              change g*p*u^2+(c+s*u)^2*p ≤ _
-              linarith only [h1,h2]
-            some ⟨e.terms.map MomentCoordinate.term ++ tr,P*(g*B^2),2*(P*(g*B^2)),
-              (fun xs hx => by
-                change (((e.terms.map MomentCoordinate.term ++ tr).map
-                  (fun t => (t.exact (xval xs))^2)).sum) ≤ _
-                simp only [List.map_append,List.sum_append,List.map_map,Function.comp_def,MomentCoordinate.exact]
-                exact (add_le_add (e.energy_le _) (le_refl (traceEnergy xs))).trans (hbound xs hx)),
-              (fun xs ys hx hy => by
+/-- Nonnegative prefix factors, including the empty prefix, multiply
+    both the product and its deficit. Their combined energy retains
+    the original bound and the deficit inner product is nonnegative,
+    so the original angular polynomial remains valid. -/
+def makeAngularTraceBlock? (e : MomentProductEncoding d) (i : Fin d.fields.size)
+    (scale offset : Float) (fs : List (Fin d.fields.size) := []) :
+    Option (AngularMomentBlock d) :=
+  let tail := e.full.fields.drop fs.length
+  if hp : e.full.fields = fs++tail then
+    if hi : i ∈ tail then
+      if hn : ∀ j ∈ fs, (d.fields[j.val]'j.isLt).nonnegative = true then
+        if !(decodeFloat scale).isSome || !(decodeFloat offset).isSome ||
+            !(decodeFloat e.full.scale).isSome then none
+        else
+          let p : MomentProductBlock d := ⟨e.full.scale,tail⟩
+          let B := (d.fields[i.val]'i.isLt).radius^2
+          let s := (decodeFloat scale).getD 0
+          let C := e.full.sqBound
+          let G := p.sqBound
+          let P := momentPrefixBound d fs
+          if hc : (decodeFloat offset).getD 0 = -s*B then
+            if hs : (s*B)^2 ≤ G then
+              let tr := prefixedTraceCoordinates d i scale offset fs
+              let ts := e.terms.map MomentCoordinate.term ++ tr
+              let xval (xs : Array FloatArray) (j : MomentFieldIndex d) :=
+                (decodeFloat (momentFieldCoordinate d xs j)).getD 0
+              let u (xs : Array FloatArray) := momentNormalizedDot d xs xs i
+              let fullEnergy (xs : Array FloatArray) :=
+                (e.full.terms.map (fun t => (t.exact (xval xs))^2)).sum
+              let traceEnergy (xs : Array FloatArray) :=
+                (tr.map (fun t => (t.exact (xval xs))^2)).sum
+              have hC : 0 ≤ C := momentBlockSq_nonneg e.full
+              have hG : 0 ≤ G := momentBlockSq_nonneg p
+              have hCP : C = P*G := by
+                dsimp [C,P,G,p,MomentProductBlock.sqBound,momentPrefixBound]
+                rw [hp,List.map_append,List.prod_append]
+                ring
+              have hu (xs : Array FloatArray) (hx : Domain.member d xs) :
+                  0 ≤ u xs ∧ u xs ≤ 1 :=
+                ⟨momentNormalizedDot_self_nonneg d xs i,
+                  (le_abs_self _).trans (momentNormalizedDot_spec d xs xs hx hx i).1⟩
+              have hval (xs : Array FloatArray) (hx : Domain.member d xs) :
+                  (decodeFloat offset).getD 0+s*momentFieldEnergy d i (xval xs) =
+                    s*B*(u xs-1) := by
+                rw [hc,momentFieldEnergy_normalized d i xs hx]
+                change -s*B+s*(B*u xs) = _
+                ring
+              have hbound (xs : Array FloatArray) (hx : Domain.member d xs) :
+                  fullEnergy xs+traceEnergy xs ≤ C := by
+                let a := momentPrefixInner d fs (xval xs) (xval xs)
+                have ha : 0 ≤ a ∧ a ≤ P := momentPrefixInner_self d fs xs hx
+                have he := productEnergy_radial_le p i hi xs hx
+                change (p.terms.map (fun t => (t.exact (xval xs))^2)).sum ≤ G*u xs at he
+                have h1 := mul_le_mul_of_nonneg_left he ha.1
+                have h2 := mul_le_mul_of_nonneg_right
+                  (mul_le_mul_of_nonneg_right hs (sq_nonneg (u xs-1))) ha.1
+                have hrad : u xs+(u xs-1)^2 ≤ 1 := by
+                  nlinarith only [mul_nonneg (hu xs hx).1 (sub_nonneg.mpr (hu xs hx).2)]
+                have h3 := mul_le_mul_of_nonneg_left hrad (mul_nonneg ha.1 hG)
+                have h4 := mul_le_mul_of_nonneg_right ha.2 hG
+                unfold fullEnergy traceEnergy tr
+                rw [prefixedProduct_energy_eq e fs tail hp,prefixedTrace_energy_eq]
+                change a*(p.terms.map (fun t => (t.exact (xval xs))^2)).sum +
+                  ((decodeFloat offset).getD 0+s*momentFieldEnergy d i (xval xs))^2*a ≤ C
+                rw [hval xs hx]
+                nlinarith only [h1,h2,h3,h4,hCP]
+              have hnorm (xs : Array FloatArray) (hx : Domain.member d xs) :
+                  (ts.map (fun t => (t.exact (xval xs))^2)).sum ≤ C := by
+                unfold ts
+                simp only [List.map_append,List.sum_append,List.map_map,Function.comp_def,
+                  MomentCoordinate.exact]
+                exact (add_le_add (e.energy_le _) (le_refl (traceEnergy xs))).trans (hbound xs hx)
+              have hpair (xs ys : Array FloatArray) (hx : Domain.member d xs) (hy : Domain.member d ys) :
+                  (ts.map (fun t => (t.exact (xval xs)-t.exact (xval ys))^2)).sum ≤
+                    2*C-2*C*(e.full.fields.map (momentNormalizedDot d xs ys)).prod := by
                 let x := xval xs
                 let y := xval ys
-                let u := momentFieldEnergy d i x
-                let v := momentFieldEnergy d i y
-                have hu : 0 ≤ u ∧ u ≤ B := momentFieldEnergy_bounds d i xs hx
-                have hv : 0 ≤ v ∧ v ≤ B := momentFieldEnergy_bounds d i ys hy
-                have hP : 0 ≤ momentPrefixInner d fs x y := momentPrefixInner_nonneg d fs hn xs ys hx hy
-                have hgram : 0 ≤ (e.full.terms.map (fun t => t.exact x*t.exact y)).sum := by
-                  rw [prefixedGram_inner_eq e i fs hp]
-                  exact mul_nonneg (mul_nonneg hg hP) (sq_nonneg _)
-                have ht : 0 ≤ (c+s*u)*(c+s*v) := by
-                  rw [hc,show -s*B+s*u = s*(u-B) by ring,show -s*B+s*v = s*(v-B) by ring]
-                  have h := mul_nonneg (sub_nonneg.mpr hu.2) (sub_nonneg.mpr hv.2)
-                  have h' := mul_nonneg (sq_nonneg s) h
-                  nlinarith only [h']
-                have htrace : 0 ≤ (tr.map (fun t => t.exact x*t.exact y)).sum := by
+                have ht : 0 ≤ (tr.map (fun t => t.exact x*t.exact y)).sum := by
                   unfold tr
                   rw [prefixedTrace_inner_eq]
-                  exact mul_nonneg ht hP
-                have h1 := (e.replacement_energy_le x y).trans
-                  (momentDifferenceEnergy_le e.full.terms (fun t => t.exact x)
-                    (fun t => t.exact y) hgram)
-                have h2 := momentDifferenceEnergy_le tr (fun t => t.exact x)
-                    (fun t => t.exact y) htrace
-                change (((e.terms.map MomentCoordinate.term ++ tr).map
-                  (fun t => (t.exact x-t.exact y)^2)).sum) ≤ _
-                simp only [List.map_append,List.sum_append,List.map_map,Function.comp_def,MomentCoordinate.exact]
-                change _ ≤ fullEnergy xs+fullEnergy ys at h1
-                change _ ≤ traceEnergy xs+traceEnergy ys at h2
-                linarith only [h1,h2,hbound xs hx,hbound ys hy])⟩
+                  change 0 ≤ ((decodeFloat offset).getD 0+s*momentFieldEnergy d i (xval xs))*
+                    ((decodeFloat offset).getD 0+s*momentFieldEnergy d i (xval ys))*
+                    momentPrefixInner d fs x y
+                  rw [hval xs hx,hval ys hy]
+                  have h := mul_nonneg (sub_nonneg.mpr (hu xs hx).2)
+                    (sub_nonneg.mpr (hu ys hy).2)
+                  have h' := mul_nonneg (sq_nonneg (s*B)) h
+                  have hh : 0 ≤ (s*B*(u xs-1))*(s*B*(u ys-1)) := by
+                    nlinarith only [h']
+                  exact mul_nonneg hh (momentPrefixInner_nonneg d fs hn xs ys hx hy)
+                have h1 := e.replacement_energy_le x y
+                rw [momentDifferenceEnergy_eq e.full.terms (fun t => t.exact x) (fun t => t.exact y)] at h1
+                have hin := e.full.inner_normalized xs ys hx hy
+                change (e.full.terms.map (fun t => t.exact x*t.exact y)).sum =
+                  C*(e.full.fields.map (momentNormalizedDot d xs ys)).prod at hin
+                rw [hin] at h1
+                have h2 := momentDifferenceEnergy_eq tr (fun t => t.exact x) (fun t => t.exact y)
+                change _ = traceEnergy xs+traceEnergy ys-2*(tr.map (fun t => t.exact x*t.exact y)).sum at h2
+                change _ ≤ fullEnergy xs+fullEnergy ys-
+                  2*(C*(e.full.fields.map (momentNormalizedDot d xs ys)).prod) at h1
+                unfold ts
+                simp only [List.map_append,List.sum_append,List.map_map,Function.comp_def,
+                  MomentCoordinate.exact]
+                linarith only [h1,h2,ht,hbound xs hx,hbound ys hy]
+              let block : CertifiedMomentBlock d :=
+                ⟨ts,C,e.full.replacementSqBound,hnorm,fun xs ys hx hy => by
+                  have h := hpair xs ys hx hy
+                  unfold MomentProductBlock.replacementSqBound
+                  have hne : e.full.fields ≠ [] := by
+                    intro hz
+                    simp [tail,hz] at hi
+                  rw [ite_eq_right hne]
+                  split
+                  next hp =>
+                    have hp' := e.full.inner_nonnegative xs ys hx hy hp
+                    rw [e.full.inner_normalized xs ys hx hy] at hp'
+                    change 0 ≤ C*(e.full.fields.map (momentNormalizedDot d xs ys)).prod at hp'
+                    linarith only [h,hp']
+                  next _ =>
+                    have hp := momentProduct_abs_le_one e.full.fields (momentNormalizedDot d xs ys)
+                      (fun j => (momentNormalizedDot_spec d xs ys hx hy j).1)
+                    have hprod := mul_le_mul_of_nonneg_left (abs_le.mp hp).1 hC
+                    linarith only [h,hprod]⟩
+              some ⟨e.full,block,hpair⟩
+            else none
           else none
-        else none
+      else none
     else none
   else none
 

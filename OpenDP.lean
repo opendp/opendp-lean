@@ -465,7 +465,7 @@ def ffiMakeFieldMoments (s : PackedSpace)
     if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
     let domain := d.vector.elementDomain
     let mut rest := ids
-    let mut blocks : Array (Sum (AngularMomentBlock domain) (CertifiedMomentBlock domain)) := #[]
+    let mut blocks : Array (AngularMomentBlock domain) := #[]
     let specs := ((sc.data.toList.zip ls).zip ks).zip os.data.toList
     for ((((scale,len),kind),off),(trace,offset)) in specs.zip (ts.data.toList.zip cs.data.toList) do
       if !(decodeFloat scale).isSome then none else
@@ -473,34 +473,23 @@ def ffiMakeFieldMoments (s : PackedSpace)
         if h : i < domain.fields.size then some ⟨i,h⟩ else none
       rest := rest.drop len
       let block ← if kind == 0 then
-          some (.inl (MomentProductBlock.encoding ⟨scale,fields⟩).angular)
+          some (MomentProductBlock.encoding ⟨scale,fields⟩).angular
         else if kind == 3 then
           match fields with
           | i :: product =>
-            (makeAngularTraceBlock? (MomentProductBlock.encoding ⟨scale,product⟩)
-              i trace offset).map Sum.inl
+            makeAngularTraceBlock? (MomentProductBlock.encoding ⟨scale,product⟩)
+              i trace offset
           | [] => none
         else if kind == 1 || kind == 2 then
           match fields.reverse with
           | i :: preFields => do
             let e ← makeCompactGramEncoding? domain i scale off preFields.reverse
-            if kind == 2 then
-              if preFields.isEmpty then
-                match makeAngularTraceBlock? e i trace offset with
-                | some b => some (.inl b)
-                | none => (makeTraceGramBlock? domain i e trace offset).map Sum.inr
-              else (makePrefixedTraceGramBlock? domain i preFields.reverse e trace offset).map Sum.inr
-            else some (.inl e.angular)
+            if kind == 2 then makeAngularTraceBlock? e i trace offset preFields.reverse
+            else some e.angular
           | [] => none
         else none
       blocks := blocks.push block
-    let ordinary : Option (List (AngularMomentBlock domain)) :=
-      blocks.toList.mapM (fun b => match b with | .inl e => some e | .inr _ => none)
-    let certified := match ordinary with
-      | some es => certifyJointAngularMomentProducts domain es
-      | none => blocks.toList.map (fun b => match b with
-          | .inl e => e.block
-          | .inr c => c)
+    let certified := certifyJointAngularMomentProducts domain blocks.toList
     let t ← makeCertifiedFieldBlocks? domain d.maxRows certified d.vector.size.isSome
     return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none

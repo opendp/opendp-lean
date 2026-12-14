@@ -1332,10 +1332,9 @@ def make_field_moments(input_domain, input_metric=None, *, blocks):
     The off-diagonal scale's square must not exceed twice the diagonal scale's square.
     A (scale, (*prefix, field), off_scale, trace_scale, offset) block
     appends one trace deficit per prefix coordinate after the Gram.
-    A nonempty prefix requires nonnegative fields and the exact deficit offset.
-    The trace scale's magnitude may not exceed the diagonal scale's.
-    The exact deficit offset -trace_scale * radius**2 preserves the
-    ideal addition and replacement bounds of the original Gram.
+    Prefix fields must be nonnegative. The exact deficit offset is
+    -trace_scale * radius**2, and the trace scale's magnitude may not
+    exceed the diagonal scale's. Both ideal bounds are preserved.
     A (scale, fields, (field, trace_scale, offset)) block allocates the
     radial slack of a full product to a scalar deficit of a participating
     field. The exact offset and squared scale budget are checked natively.
