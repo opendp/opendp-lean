@@ -112,3 +112,28 @@ example : MetricSpace.compatible counts partitionMetric := by
   decide
 example : OpenDP.MetricSpace (MapDomain (IntDomain Nat) (IntDomain Int))
     (L02InfDistance (AbsoluteDistance Float32)) := inferInstance
+
+
+-- Filter, project, and clip a duplicated bag before a certified sum.
+open OpenDP.Relational in
+#eval show IO Unit from do
+  let d : RelationDomain 1 := {elementDomain := ⟨fun _ => {}⟩}
+  let p : Plan 1 1 := .seq (.filter (.literal 0) (.column 0))
+    (.project #v[.clip (.column 0) (-3) 5 (by decide)])
+  let t := p.certify d
+  let some s := (Aggregate.sum (.column 0)).certify t.outputDomain
+    | throw (IO.userError "bounded sum rejected")
+  let f := chainCompatible t s rfl rfl
+  let xs : List (Fin 1 → Int) := [fun _ => -4, fun _ => 8, fun _ => 8, fun _ => 2]
+  unless f.eval xs == 12 && f.eval [] == 0 && f.map 3 == 15 do
+    throw (IO.userError "relational aggregate or sensitivity mismatch")
+  unless ((Aggregate.sum (.column 0)).certify d).isNone do
+    throw (IO.userError "unbounded sum accepted")
+  let some c := (Aggregate.count : Aggregate 1).certify t.outputDomain
+    | throw (IO.userError "count rejected")
+  unless c.eval (t.eval xs) == 3 && c.map 3 == 3 do
+    throw (IO.userError "count or sensitivity mismatch")
+  let m := thenMeasurementCompatible f
+    (makeDiscreteLaplace f.outputDomain f.outputMetric 2 1 (by decide) (by decide)) rfl rfl
+  unless (m.map 1).forward.approxDP.isSome do
+    throw (IO.userError "composed measurement missing privacy guarantee")

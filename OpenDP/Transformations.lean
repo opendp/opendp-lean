@@ -1,3 +1,3 @@
 module
 
-public import OpenDP.Relational
+public import OpenDP.Relational.Aggregate
