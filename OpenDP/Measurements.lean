@@ -15,3 +15,5 @@ public import OpenDP.Samplers.PoissonCount
 public import OpenDP.Samplers.Repeat
 
 public import OpenDP.Measurements.PrivateCandidateCountMoment
+
+public import OpenDP.Measurements.PrivateCandidatePoisson
