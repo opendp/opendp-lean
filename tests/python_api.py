@@ -120,17 +120,20 @@ plugin = dp.t.make_user_transformation(*args)
 native = dp.t.make_identity(d, m)
 assert plugin(-3) == 3 and plugin.check(2, 2)
 assert (native >> plugin >> native)(-3) == 3
-assert not native.required_features and plugin.required_features == {"honest-but-curious"}
+try:
+    dp.t._make_user_transformation(*args)
+except dp.OpenDPException as exc:
+    assert exc.variant == "Feature"
+else:
+    raise AssertionError("internal plugin requires unproven opt-in")
 dp.enable_features("unproven")
 internal = dp.t._make_user_transformation(*args)
-assert (plugin >> internal).required_features == {"honest-but-curious", "unproven"}
 dp.disable_features("unproven", "honest-but-curious")
+assert (plugin >> internal)(-3) == -3
 release = plugin >> dp.m.make_laplace(d, m, scale=2.)
-assert release.required_features == plugin.required_features
 assert release.check(1, (0.5, 0))
 assert -128 <= release(1) <= 127
 joint_plugin = release.pair(dp.m.make_laplace(d, m, scale=2.))
-assert joint_plugin.required_features == plugin.required_features
 assert joint_plugin.check(1, (1., 0.))
 a, b = joint_plugin(1)
 assert -128 <= a <= 127 and -128 <= b <= 127

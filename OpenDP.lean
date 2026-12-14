@@ -454,13 +454,12 @@ structure Packed where
   input : SpaceKey
   output : SpaceKey
   value : input.Trans output
-  trust : UInt64 := 0
 
 @[no_expose] def packTransformation (i o : SpaceKey) (t : i.VerifiedTrans o) : Packed :=
   ⟨i,o,{ inputDomain := t.inputDomain, inputMetric := t.inputMetric,
          outputDomain := t.outputDomain, outputMetric := t.outputMetric,
          eval := fun x => .ok (t.eval x), map := fun d => .ok (t.map d),
-         inputCompatible := t.inputCompatible, outputCompatible := t.outputCompatible },0⟩
+         inputCompatible := t.inputCompatible, outputCompatible := t.outputCompatible }⟩
 
 def SpaceKey.mismatch (a b : SpaceKey) : Error :=
   if a.domain = b.domain then .metricMismatch else .domainMismatch
@@ -472,7 +471,7 @@ def SpaceKey.mismatch (a b : SpaceKey) : Error :=
     let f : p.input.Trans q.input := h ▸ p.value
     if hd : f.outputDomain = q.value.inputDomain then
       if hm : f.outputMetric = q.value.inputMetric then
-        .ok ⟨p.input,q.output,f.chain q.value hd hm,p.trust ||| q.trust⟩
+        .ok ⟨p.input,q.output,f.chain q.value hd hm⟩
       else .error .metricMismatch
     else .error .domainMismatch
   else .error (p.output.mismatch q.input)
@@ -525,7 +524,6 @@ structure PackedMeasurement where
   private mk ::
   input : SpaceKey
   value : input.Meas Value
-  trust : UInt64 := 0
 
 /-- Lower a verified leaf once. All subsequent composition uses the same
     executable computation type as a trusted foreign leaf. -/
@@ -536,7 +534,7 @@ structure PackedMeasurement where
            map := fun d => .ok (m.map d),
            eval := fun x h c => IO.toEIO Error.ofEntropyError do
              let (a,next) ← (m.eval x).runBuffered h c
-             return (.mk out a,next) },0⟩
+             return (.mk out a,next) }⟩
 
 @[no_expose] def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error PackedMeasurement :=
   if h : p.output = q.input then
@@ -546,7 +544,7 @@ structure PackedMeasurement where
     if hd : f.outputDomain = q.value.inputDomain then
       if hm : f.outputMetric = q.value.inputMetric then
         .ok ⟨p.input,f.thenMeasurement q.value
-          (fun r k h c => do let x ← EIO.ofExcept r; k x h c) hd hm,p.trust ||| q.trust⟩
+          (fun r k h c => do let x ← EIO.ofExcept r; k x h c) hd hm⟩
       else .error .metricMismatch
     else .error .domainMismatch
   else .error (p.output.mismatch q.input)
@@ -558,7 +556,7 @@ structure PackedMeasurement where
     let f : q.input.Meas Value := h ▸ p.value
     if hd : f.inputDomain = q.value.inputDomain then
       if hm : f.inputMetric = q.value.inputMetric then
-        .ok ⟨q.input,(f.pair q.value hd hm).postprocess (fun (a,b) => a.pair b),p.trust ||| q.trust⟩
+        .ok ⟨q.input,(f.pair q.value hd hm).postprocess (fun (a,b) => a.pair b)⟩
       else .error .metricMismatch
     else .error .domainMismatch
   else .error (p.input.mismatch q.input)
@@ -577,7 +575,7 @@ structure PackedMeasurement where
     return (.mk out (finish ys),next)}}
 
 /-- A flat composition in the same effect as the constituent releases.
-    Their optimized execution plans and trust provenance are preserved. -/
+    Their optimized execution plans are preserved. -/
 @[no_expose] def PackedMeasurement.compose (ps : List PackedMeasurement) :
     Except Error PackedMeasurement := do
   let some first := ps.head? | throw .type
@@ -592,7 +590,7 @@ structure PackedMeasurement where
      if hm : ∀ m ∈ ms, first.value.inputMetric = m.inputMetric then
        .ok ⟨k,(Measurement.compose first.value.inputDomain first.value.inputMetric
          first.value.inputCompatible ms id (fun m h => ⟨hd m h,hm m h⟩)).postprocess
-           (fun xs => Value.list xs.toArray),ps.foldl (fun t p => t ||| p.trust) 0⟩
+           (fun xs => Value.list xs.toArray)⟩
      else .error .metricMismatch
    else .error .domainMismatch)
 
@@ -607,8 +605,7 @@ def PackedMeasurement.inputSpace (p : PackedMeasurement) : PackedSpace :=
 def PackedSpace.packIdentity (s : PackedSpace) : Packed :=
   packTransformation s.kind s.kind s.identity
 
-/-- Foreign code supplies an asserted function and map at construction.
-    The executable composition rules do not inspect this provenance. -/
+/-- Foreign code supplies an asserted function and map at construction. -/
 abbrev ForeignCallback := Value → Option Value
 
 def Packed.check (p : Packed) (dIn dOut : Value) : Except Error UInt64 := do
@@ -619,9 +616,8 @@ def Packed.check (p : Packed) (dIn dOut : Value) : Except Error UInt64 := do
 
 @[no_expose, export odp_lean_make_extrinsic_transformation]
 def ffiMakeExtrinsicTransformation (input output : PackedSpace)
-    (eval map : ForeignCallback) (trust : UInt64) : Option Packed :=
-  if trust == 1 || trust == 2 then
-    some ⟨input.kind,output.kind,{
+    (eval map : ForeignCallback) : Packed :=
+  ⟨input.kind,output.kind,{
       inputDomain := input.domain, inputMetric := input.metric,
       outputDomain := output.domain, outputMetric := output.metric,
       inputCompatible := input.compatible, outputCompatible := output.compatible,
@@ -634,8 +630,7 @@ def ffiMakeExtrinsicTransformation (input output : PackedSpace)
         let some r := map x | throw .callback
         let y ← r.readDistance output.kind.distance
         return cast output.kind.distance_eq.symm y
-      },trust⟩
-  else none
+      }⟩
 
 @[export odp_lean_dyn_input_space]
 def ffiDynInputSpace (p : Packed) : PackedSpace := p.inputSpace
@@ -645,12 +640,6 @@ def ffiDynOutputSpace (p : Packed) : PackedSpace := p.outputSpace
 
 @[export odp_lean_measure_input_space]
 def ffiMeasureInputSpace (p : PackedMeasurement) : PackedSpace := p.inputSpace
-
-@[export odp_lean_dyn_trust]
-def ffiDynTrust (p : Packed) : Option UInt64 := some p.trust
-
-@[export odp_lean_measure_trust]
-def ffiMeasureTrust (p : PackedMeasurement) : Option UInt64 := some p.trust
 
 @[export odp_lean_space_identity]
 def ffiSpaceIdentity (s : PackedSpace) : Packed := s.packIdentity
