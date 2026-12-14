@@ -246,6 +246,135 @@ theorem gaussianTailUpper_sound (r : Rat) (hr : 0 ≤ r) :
     exact hm.trans (he.le.trans (mul_le_mul hE (hB.trans (le_max_right _ _)) hpos
       ((Real.exp_nonneg _).trans hE)))
 
+/-- The translated discrete Gaussian tail is an ordinary nonnegative
+    lattice sum, with its original normalizer. -/
+theorem gaussianAt_upper_tail (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x : Int) (k : Nat) :
+    Law.mass (gaussianAt num den hn hd x).law (fun z => decide (x+(k : Int) ≤ z)) =
+      (Sampler.discreteGaussian num den hn hd).law 0 *
+        ∑' n : Nat, ENNReal.ofReal (Real.exp (-((den : ℝ)^2/(2*(num : ℝ)^2))*
+          ((n+k : Nat) : ℝ)^2)) := by
+  classical
+  let e : Nat ⊕ Nat ≃ Int :=
+    Sampler.intSignEquiv.trans
+      { toFun := fun u => x+(k : Int)+u
+        invFun := fun u => u-(x+(k : Int))
+        left_inv := fun u => by dsimp; omega
+        right_inv := fun u => by dsimp; omega }
+  unfold Law.mass
+  rw [← e.tsum_eq, Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable]
+  have hpos (n : Nat) : e (.inl n) = x+((n+k : Nat) : Int) := by
+    change x+(k : Int)+(n : Int) = _
+    push_cast
+    omega
+  have hneg (n : Nat) : e (.inr n) = x+(k : Int)-((n+1 : Nat) : Int) := by
+    change x+(k : Int)+Int.negSucc n = _
+    omega
+  simp only [hpos,hneg]
+  have h1 (n : Nat) : x+(k : Int) ≤ x+((n+k : Nat) : Int) := by omega
+  have h2 (n : Nat) : ¬ x+(k : Int) ≤ x+(k : Int)-((n+1 : Nat) : Int) := by omega
+  simp only [h1,h2,decide_true,decide_false,ite_true,Bool.false_eq_true,ite_false,tsum_zero,add_zero]
+  rw [← ENNReal.tsum_mul_left]
+  apply tsum_congr
+  intro n
+  rw [gaussianAt_law]
+  unfold gaussianWeight
+  push_cast
+  congr 3
+  ring
+
+theorem gaussianAt_lower_tail (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x : Int) (k : Nat) :
+    Law.mass (gaussianAt num den hn hd x).law (fun z => decide (z ≤ x-(k : Int))) =
+      Law.mass (gaussianAt num den hn hd x).law (fun z => decide (x+(k : Int) ≤ z)) := by
+  classical
+  let e : Int ≃ Int :=
+    { toFun := fun z => 2*x-z
+      invFun := fun z => 2*x-z
+      left_inv := fun z => by dsimp; omega
+      right_inv := fun z => by dsimp; omega }
+  unfold Law.mass
+  rw [← e.tsum_eq]
+  apply tsum_congr
+  intro z
+  have he : e z ≤ x-(k : Int) ↔ x+(k : Int) ≤ z := by
+    change 2*x-z ≤ x-(k : Int) ↔ _
+    omega
+  have hsym : (gaussianAt num den hn hd x).law (e z) =
+      (gaussianAt num den hn hd x).law z := by
+    rw [gaussianAt_law,gaussianAt_law]
+    unfold gaussianWeight
+    change _ * ENNReal.ofReal (Real.exp (-_ * (((2*x-z : Int) : ℝ)-(x : ℝ))^2)) = _
+    push_cast
+    congr 3
+    ring
+  by_cases h : x+(k : Int) ≤ z
+  · simp [h,he.mpr h,hsym]
+  · simp [h,show ¬ e z ≤ x-(k : Int) from fun hh => h (he.mp hh)]
+
+theorem gaussianPartition_normalized (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    (Sampler.discreteGaussian num den hn hd).law 0 *
+      gaussianPartition ((den : ℝ)^2/(2*(num : ℝ)^2)) 0 = 1 := by
+  let c : ℝ := (den : ℝ)^2/(2*(num : ℝ)^2)
+  let p := gaussianAt num den hn hd 0
+  have hp : p.Normalized := Sampler.map_normalized _ _
+    (Sampler.discreteGaussian_normalized num den hn hd)
+  rw [gaussianPartition,← ENNReal.tsum_mul_left]
+  calc
+    _ = ∑' z : Int, p.law z := by
+      apply tsum_congr
+      intro z
+      simpa only [Int.cast_zero] using (gaussianAt_law num den hn hd 0 z).symm
+    _ = 1 := hp
+
+open MeasureTheory in
+/-- Integral comparison and the zero-frequency lower bound on the
+    normalizer give the continuous Gaussian upper bound at k-1. -/
+theorem gaussianAt_upper_tail_integral (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x : Int) (k : Nat) :
+    Law.mass (gaussianAt num den hn hd x).law (fun z => decide (x+((k+1 : Nat) : Int) ≤ z)) ≤
+      ENNReal.ofReal (FloatLib.Numerics.erfc
+        (Real.sqrt ((den : ℝ)^2/(2*(num : ℝ)^2))*(k : ℝ))/2) := by
+  let c : ℝ := (den : ℝ)^2/(2*(num : ℝ)^2)
+  let C := (Sampler.discreteGaussian num den hn hd).law 0
+  let f (z : ℝ) := Real.exp (-c*z^2)
+  have hc : 0 < c := by dsimp [c]; positivity
+  have hanti : AntitoneOn f (Set.Ici (k : ℝ)) := by
+    intro a ha b hb hab
+    apply Real.exp_le_exp.mpr
+    have ha0 : 0 ≤ a := (Nat.cast_nonneg k).trans ha
+    have h := pow_le_pow_left₀ ha0 hab 2
+    exact mul_le_mul_of_nonpos_left h (neg_nonpos.mpr hc.le)
+  have hint : IntegrableOn f (Set.Ioi (k : ℝ)) :=
+    (integrable_exp_neg_mul_sq hc).integrableOn
+  have hs := hanti.tsum_comp_add_le_integral k hint (fun z _ => Real.exp_nonneg _)
+  have hsum : Summable (fun n : Nat => f ((n+(k+1) : Nat) : ℝ)) := by
+    have h := gaussianWeight_summable c hc 0
+    have hinj : Function.Injective (fun n : Nat => ((n+(k+1) : Nat) : Int)) := by
+      intro a b h
+      exact Nat.add_right_cancel (Int.ofNat.inj h)
+    simpa [gaussianWeight,f,Function.comp_def] using h.comp_injective hinj
+  have hI : (∑' n : Nat, f ((n+(k+1) : Nat) : ℝ)) ≤
+      Real.sqrt (Real.pi/c)*(FloatLib.Numerics.erfc (Real.sqrt c*k)/2) := by
+    rw [← gaussianTailIntegral c k hc]
+    simpa only [Nat.add_assoc] using hs
+  have hZ : C * ENNReal.ofReal (Real.sqrt (Real.pi/c)) ≤ 1 := by
+    exact (mul_le_mul' le_rfl (gaussianPartition_lower c hc)).trans
+      (gaussianPartition_normalized num den hn hd).le
+  rw [gaussianAt_upper_tail]
+  change C * (∑' n : Nat, ENNReal.ofReal (f ((n+(k+1) : Nat) : ℝ))) ≤ _
+  rw [← ENNReal.ofReal_tsum_of_nonneg (fun n => Real.exp_nonneg _) hsum]
+  calc
+    _ ≤ C * ENNReal.ofReal (Real.sqrt (Real.pi/c)*
+          (FloatLib.Numerics.erfc (Real.sqrt c*k)/2)) :=
+      mul_le_mul' le_rfl (ENNReal.ofReal_le_ofReal hI)
+    _ = (C * ENNReal.ofReal (Real.sqrt (Real.pi/c))) *
+          ENNReal.ofReal (FloatLib.Numerics.erfc (Real.sqrt c*k)/2) := by
+      rw [ENNReal.ofReal_mul (Real.sqrt_nonneg _),mul_assoc]
+    _ ≤ _ := by
+      simpa only [one_mul] using mul_le_mul' hZ
+        (le_refl (ENNReal.ofReal (FloatLib.Numerics.erfc (Real.sqrt c*k)/2)))
+
 /-- The Renyi integrand is a Gaussian with a shifted real center times
     exp(c*alpha*(alpha-1)*(x-y)^2). -/
 private theorem gaussianMoment (C : ℝ≥0∞) (hC0 : C ≠ 0) (hCt : C ≠ ∞)
@@ -281,22 +410,7 @@ theorem gaussianAt_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den)
   let C := p.law 0
   let c : ℝ := (den : ℝ)^2/(2*(num : ℝ)^2)
   have hc : 0 < c := by dsimp [c]; positivity
-  have hnorm := Sampler.discreteGaussian_normalized num den hn hd
-  change (∑' z, p.law z) = 1 at hnorm
-  have hweight : C * gaussianPartition c 0 = 1 := by
-    calc
-      _ = ∑' z : Int, C * ENNReal.ofReal (gaussianWeight c 0 z) := by
-        rw [gaussianPartition,ENNReal.tsum_mul_left]
-      _ = ∑' z, p.law z := by
-        apply tsum_congr
-        intro z
-        change _ = (Sampler.discreteGaussian num den hn hd).law z
-        rw [Sampler.discreteGaussian_law]
-        dsimp [gaussianWeight,c,C,p]
-        rw [sub_zero]
-        congr 3
-        ring
-      _ = 1 := hnorm
+  have hweight : C * gaussianPartition c 0 = 1 := gaussianPartition_normalized num den hn hd
   have hC0 : C ≠ 0 := by
     intro h
     rw [h,zero_mul] at hweight
