@@ -1042,11 +1042,12 @@ assert zero_threshold({1: -3., 2: -2.5, 3: -0., 4: -float("inf"), 5: float("inf"
 assert zero_threshold.map((2, 0., float("inf"))).allows(0., 0.)
 assert not zero_threshold.map((2, 0.25, 0.25)).allows(0., 0.)
 continuous_laplace = float_l1 >> dp.m.then_laplace_threshold(scale=2., threshold=8.)
-assert continuous_laplace.map((2, 1.5, 1.)).allows(0.75, 0.1)
+assert continuous_laplace.map((2, 1.5, 1.)).allows(0.75, 0.027)
 assert not continuous_laplace.map((2, 1.5, 1.)).allows(0.5, 0.)
 continuous_gaussian = float_l2 >> dp.m.then_gaussian_threshold(scale=2., threshold=8.)
 assert continuous_gaussian.input_space == float_l2
 assert continuous_gaussian.map((2, 1.5, 1.)).allows(dp.PrivacyBudget(zCDP=(0.25, 0.01)))
+assert continuous_gaussian.map((4, 2., 2.)).allows(dp.PrivacyBudget(zCDP=(0.5, 0.003)))
 assert not continuous_gaussian.map((2, 1.5, 1.)).allows(dp.PrivacyBudget(zCDP=(0.249, 0.01)))
 assert continuous_gaussian({}) == {}
 released = continuous_gaussian({1: 100., 2: 0., 3: float("inf")})
@@ -1136,7 +1137,7 @@ assert not majorized_gaussian.map((4, 5, 2)).allows(dp.PrivacyBudget(zCDP=(1., 0
 
 # Fractional L1 Gaussian sensitivity packs the remainder into one coordinate.
 float_majorized = float_l1 >> dp.m.then_gaussian_threshold(scale=2., threshold=8.)
-assert float_majorized.map((4, 4.5, 2.)).allows(dp.PrivacyBudget(zCDP=(1.03125, 0.1)))
+assert float_majorized.map((4, 4.5, 2.)).allows(dp.PrivacyBudget(zCDP=(1.03125, 0.0031)))
 assert not float_majorized.map((4, 4.5, 2.)).allows(dp.PrivacyBudget(zCDP=(1.031, 0.1)))
 
 # A user transition is stateful, effectful, and distinct from a native
