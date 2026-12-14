@@ -1109,22 +1109,37 @@ def make_identity(input_domain, input_metric=None):
     return _construct(Transformation, "space_identity", input_domain, input_metric)
 
 
-def make_field_moments(input_domain, input_metric=None, *, blocks):
-    """Each (scale, field indices) block requests the full ordered field product.
+def _moment_blocks(blocks):
+    result = []
+    for scale, fields, *off in blocks:
+        fields = tuple(fields)
+        if len(off) > 1 or (off and len(fields) != 1):
+            raise ValueError("compact Gram blocks specify one field and one off-diagonal scale")
+        result.append((scale, fields, *off))
+    return tuple(result)
 
-    An empty index sequence is a scaled count. Repeated indices request a
-    Gram block. Every block is concatenated into one L2-calibrated vector.
+
+def make_field_moments(input_domain, input_metric=None, *, blocks):
+    """Joint field products and compact symmetric moments.
+
+    A (scale, fields) block requests the full ordered field product.
+    A (scale, (field,), off_scale) block requests the compact Gram of
+    that field, with upper-triangular row-major order. The off-diagonal
+    scale must have squared magnitude at most twice the diagonal scale.
+    An empty field sequence is a scaled count. All blocks share one L2 map.
     """
-    blocks = [(scale, tuple(fields)) for scale, fields in blocks]
-    scales = _encode(_Code.F64_ARRAY, (scale for scale, _ in blocks))
-    lengths = _encode(_Code.NAT_LIST, (len(fields) for _, fields in blocks))
-    indices = _encode(_Code.NAT_LIST, (i for _, fields in blocks for i in fields))
+    blocks = _moment_blocks(blocks)
+    scales = _encode(_Code.F64_ARRAY, [b[0] for b in blocks])
+    lengths = _encode(_Code.NAT_LIST, [len(b[1]) for b in blocks])
+    indices = _encode(_Code.NAT_LIST, [i for b in blocks for i in b[1]])
+    kinds = _encode(_Code.NAT_LIST, [int(len(b) == 3) for b in blocks])
+    off = _encode(_Code.F64_ARRAY, [b[2] if len(b) == 3 else 0. for b in blocks])
     return _construct(Transformation, "make_field_moments", input_domain, input_metric,
-                      scales._h, lengths._h, indices._h)
+                      scales._h, lengths._h, indices._h, kinds._h, off._h)
 
 
 def then_field_moments(*, blocks):
-    return _Partial(make_field_moments, blocks=tuple((s, tuple(f)) for s, f in blocks))
+    return _Partial(make_field_moments, blocks=_moment_blocks(blocks))
 
 
 def make_laplace(input_domain, input_metric=None, scale=None):
