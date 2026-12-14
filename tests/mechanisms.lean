@@ -995,3 +995,27 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       Model.toRat? (epsilon (q.map (2 : Nat))) == some (3/2) &&
       Model.toRat? (epsilon (q.map (3 : Nat))) == some 3 do
     throw (IO.userError "staircase privacy map group boundary")
+
+-- ALP rounding must draw exactly one fractional coin, and none at either cap.
+#eval show IO Unit from do
+  let p : ALP.Parameters := ⟨4,2,by decide,by decide⟩
+  unless (ALP.roundCount p 3 5).logical [0,42] == some (3,[42]) &&
+      (ALP.roundCount p 3 5).logical [1,42] == some (2,[42]) &&
+      (ALP.roundCount p 3 100).logical [42] == some (3,[42]) &&
+      (ALP.roundCount p 3 (-5)).logical [42] == some (0,[42]) do
+    throw (IO.userError "ALP capped exact rounding or entropy mismatch")
+  let hs : List (Nat → Nat) := [fun _ => 0,fun _ => 0,fun _ => 1]
+  unless (ALP.project p 2 hs [(0,4),(1,4)] [false,false]).logical [42] ==
+      some ([true,false],[42]) do
+    throw (IO.userError "ALP OR projection collision mismatch")
+  unless ALP.estimateUnary [true,false,true] == 2 &&
+      ALP.estimateUnary [] == 0 && ALP.hash 0 ⟨1,0⟩ 0 == 0 do
+    throw (IO.userError "ALP unary tie estimator or singleton projection mismatch")
+
+run_cmd do
+  let env ← getEnv
+  for (name, _) in env.constants.toList do
+    if name.toString.startsWith "OpenDP.ALP." then
+      for ax in ← Lean.collectAxioms name do
+        unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+          throwError "{name}: unapproved axiom {ax}"
