@@ -15,7 +15,7 @@ open FloatLib.Floats.Formats.BinaryInterchange (Model)
 
 /-- Packed fold correspondence, adapted from TorchLean/Tensor/Storage.lean
     (MIT, TorchLean Team). No boxed array is constructed at runtime. -/
-private theorem packedFold {B : Type} (f : B → Float → B) (init : B) (xs : FloatArray) :
+theorem packedFold {B : Type} (f : B → Float → B) (init : B) (xs : FloatArray) :
     xs.foldl f init = xs.data.foldl f init := by
   have loop (bound : Nat) (h₁ : bound ≤ xs.size) (h₂ : bound ≤ xs.data.size)
       (i j : Nat) (b : B) :

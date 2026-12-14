@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Transformations.FloatReduction
 public import OpenDP.Transformations.FloatBounds
+public import OpenDP.Transformations.BoundedFloatSum
 import FloatLib.Floats.Formats.IEEE754.Native.CanonicalArithmetic
 
 @[expose] public section
@@ -40,5 +41,31 @@ theorem nativeReduction_eq (t : ReductionTree Float) :
   | leaf x => rfl
   | node a b ha hb =>
     simp only [ReductionTree.eval, ReductionTree.map, nativeFloatAdd, ha, hb]
+
+/-- The native packed fold executes one binary64 addition per input. -/
+def nativeLeftSum (xs : FloatArray) : Float :=
+  xs.foldl (· + ·) 0
+
+theorem nativeLeftSum_schedule (xs : FloatArray) :
+    Numerics.ofFloat (nativeLeftSum xs) =
+      ((ReductionTree.leftChain 0 xs.data.toList).map Numerics.ofFloat).eval
+        Model.add id := by
+  rw [← nativeReduction_eq, ReductionTree.eval_leftChain, nativeLeftSum,
+    packedFold, ← Array.foldl_toList]
+  rfl
+
+/-- Bound the absolute-input budget directly from the leaf count. -/
+theorem reductionSumAbs_le {fmt : FloatFormat} (t : ReductionTree (Model fmt))
+    (C : ℝ) (h : ∀ x ∈ t.leaves, |Model.toReal x| ≤ C) :
+    t.sumAbs Model.toReal ≤ (t.leaves.length : ℝ) * C := by
+  rw [ReductionTree.sumAbs, ReductionTree.eval_add_eq_sum]
+  generalize t.leaves = xs at *
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    have hx := h x (by simp)
+    have ht := ih (fun y hy => h y (by simp [hy]))
+    simp only [List.map_cons, List.sum_cons, List.length_cons, Nat.cast_add, Nat.cast_one]
+    linarith
 
 end OpenDP
