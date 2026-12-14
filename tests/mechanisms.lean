@@ -965,3 +965,14 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
     unless (epsilon (m.map ((2,0.5,Float.inf) : Nat × Float × Float))).toNatBits == 0 &&
         (m.map ((1,1,1) : Nat × Float × Float)).forward.approxDP.isNone do
       throw (IO.userError "zero Gaussian threshold sensitivity")
+
+-- Traverse a genuine breakpoint between two affine tails. The central
+-- boundary and reflection must use the same exact reference quantile.
+#eval show IO Unit from do
+  let s : OpenDP.Canonical.Constraints := ⟨⟨3,0⟩,[⟨1,1/10⟩]⟩
+  unless s.fixed == 3/10 &&
+      OpenDP.Canonical.quantile s (1/100) == -16/5 &&
+      OpenDP.Canonical.quantile s (1/20) == -2 &&
+      OpenDP.Canonical.quantile s (3/10) == -1/2 &&
+      OpenDP.Canonical.quantile s (99/100) == 16/5 do
+    throw (IO.userError "canonical reference quantile at a breakpoint")
