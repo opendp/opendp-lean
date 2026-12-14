@@ -308,6 +308,64 @@ theorem Protocol.prefixWeight_le_one (p : Protocol X Q A) (x : X)
       _ = p.prefixWeight x h := p.prefixWeight_sum x h q
       _ ≤ 1 := ih
 
+/-- The residual mass after subtracting a dominated good protocol, before
+    dividing by the positive mixture weight. -/
+noncomputable def Protocol.residualWeight (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y) (delta : Rat) (h : History Q A) : ℝ≥0∞ :=
+  p.prefixWeight x h - (1-slack delta)*v.prefixWeight y h
+
+/-- Subtraction preserves prefix consistency under pointwise domination.
+    This works for infinite discrete response spaces by cancellation of
+    finite nonnegative mass, rather than subtraction of infinite sums. -/
+theorem Protocol.residualWeight_sum (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y) (delta : Rat)
+    (hdom : ∀ h, (1-slack delta)*v.prefixWeight y h ≤ p.prefixWeight x h)
+    (h : History Q A) (q : Q) :
+    (∑' a, p.residualWeight x v y delta ((q,a)::h)) =
+      p.residualWeight x v y delta h := by
+  let c := 1-slack delta
+  have hf : c*v.prefixWeight y h ≠ ∞ :=
+    ne_top_of_le_ne_top (ne_top_of_le_ne_top (by simp) (p.prefixWeight_le_one x h)) (hdom h)
+  have he :
+      c*v.prefixWeight y h + (∑' a, p.residualWeight x v y delta ((q,a)::h)) =
+      p.prefixWeight x h := by
+    calc
+      _ = ∑' a, (c*v.prefixWeight y ((q,a)::h) +
+          p.residualWeight x v y delta ((q,a)::h)) := by
+        rw [tsum_add,ENNReal.tsum_mul_left,v.prefixWeight_sum]
+      _ = ∑' a, p.prefixWeight x ((q,a)::h) := by
+        apply tsum_congr
+        intro a
+        change c*v.prefixWeight y ((q,a)::h) +
+          (p.prefixWeight x ((q,a)::h)-c*v.prefixWeight y ((q,a)::h)) =
+            p.prefixWeight x ((q,a)::h)
+        rw [add_comm]
+        exact tsub_add_cancel_of_le (hdom ((q,a)::h))
+      _ = _ := p.prefixWeight_sum x h q
+  have hh : c*v.prefixWeight y h + p.residualWeight x v y delta h =
+      p.prefixWeight x h := by
+    change c*v.prefixWeight y h +
+      (p.prefixWeight x h-c*v.prefixWeight y h) = p.prefixWeight x h
+    rw [add_comm]
+    exact tsub_add_cancel_of_le (hdom h)
+  exact (ENNReal.add_right_inj hf).mp (he.trans hh.symm)
+
+/-- Normalize residual weights using the original mixture probability. -/
+theorem Protocol.residualWeight_nil (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y) (delta : Rat) (hd1 : delta ≤ 1) :
+    p.residualWeight x v y delta [] = slack delta := by
+  have hs : slack delta ≤ 1 := by
+    unfold slack
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hd1)
+  have hfin : 1-slack delta ≠ ∞ := ne_top_of_le_ne_top (by simp) tsub_le_self
+  have hsum : (1-slack delta)+slack delta = 1 := tsub_add_cancel_of_le hs
+  have hsum' : (1-slack delta)+(1-(1-slack delta)) = 1 := by
+    rw [add_comm]
+    exact tsub_add_cancel_of_le tsub_le_self
+  have he := (ENNReal.add_right_inj hfin).mp (hsum'.trans hsum.symm)
+  simpa [Protocol.residualWeight,p.prefixWeight_nil,v.prefixWeight_nil] using he
+
 /-- Ordinary finite-transcript privacy for every deterministic adaptive
     analyst. This does not assert common mechanism-level mixture witnesses. -/
 def Protocol.TranscriptPrivate (p : Protocol X Q A) (x y : X)
