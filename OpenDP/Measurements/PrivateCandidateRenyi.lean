@@ -447,19 +447,25 @@ def makeGeometricCandidate [Domain D] [Metric M] [MetricSpace D M]
 
 open FloatLib.Floats.Formats.BinaryInterchange
 
+/-- Resolve the exact geometric stop probability from a rational mean. -/
+def makeGeometricCandidateAtMean [Domain D] [Metric M] [MetricSpace D M]
+    (m : VerifiedMeasurement D M A) (keep : A → Bool) (mean : Rat) :
+    Option (VerifiedMeasurement D M (Option A)) :=
+  if mean < 1 then none else
+    if h : 0 < mean.num.toNat ∧ 0 < mean.den ∧ mean.den ≤ mean.num.toNat then
+      some (makeGeometricCandidate m keep mean.den mean.num.toNat h.1 h.2)
+    else none
+
+def candidatePasses (minScore score : Float) : Bool :=
+  !score.isNaN && decide (minScore ≤ score)
+
 /-- Geometric threshold selection for scored, otherwise arbitrary releases.
     The mean is an upper bound, never a deterministic invocation cap. -/
 def makeSelectPrivateCandidateAtLeast [Domain D] [Metric M] [MetricSpace D M]
     (m : VerifiedMeasurement D M (Float × A)) (mean minScore : Float) :
     Option (VerifiedMeasurement D M (Option (Float × A))) :=
   match Model.toRat? (Numerics.ofFloat mean), Model.toRat? (Numerics.ofFloat minScore) with
-  | some r,some _ =>
-    if r < 1 then none else
-      if h : 0 < r.num.toNat ∧ 0 < r.den ∧ r.den ≤ r.num.toNat then
-        some (makeGeometricCandidate m (fun a => !a.1.isNaN && decide (minScore ≤ a.1))
-          r.den r.num.toNat h.1 h.2)
-      else none
+  | some r,some _ => makeGeometricCandidateAtMean m (fun a => candidatePasses minScore a.1) r
   | _,_ => none
-
 
 end OpenDP

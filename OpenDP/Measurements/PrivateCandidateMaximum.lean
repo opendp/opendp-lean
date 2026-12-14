@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Samplers
+public import Mathlib.Order.TypeTags
 
 @[expose] public section
 
@@ -15,6 +16,26 @@ set_option warningAsError true
 /-- Only the score is ordered. Equal scores retain the later candidate. -/
 def latestMaximum [LE S] [DecidableLE S] (score : A → S) (a b : A) : A :=
   if score a ≤ score b then b else a
+
+/-- Discard invalid scores, but otherwise use the same latest-maximum
+    decision in finite-tape and effectful evaluation. -/
+def latestValidMaximum [LE S] [DecidableLE S] (score : A → S)
+    (valid : A → Bool) (best : Option A) (next : A) : Option A :=
+  if valid next then some (best.elim next (fun a => latestMaximum score a next))
+  else best
+
+/-- Invalid scores are a bottom rank, not a conditioning event. -/
+def candidateRank (score : A → S) (valid : A → Bool) (a : A) : WithBot S :=
+  if valid a then (score a : WithBot S) else ⊥
+
+theorem latestValidMaximum_filter [LinearOrder S] (score : A → S)
+    (valid : A → Bool) (a b : A) :
+    (some (latestMaximum (candidateRank score valid) a b)).filter valid =
+      latestValidMaximum score valid ((some a).filter valid) b := by
+  cases ha : valid a <;> cases hb : valid b <;>
+    simp [latestValidMaximum,latestMaximum,candidateRank,ha,hb,Option.filter]
+  split <;> simp_all
+
 
 def independentMaximum [LE S] [DecidableLE S] (p q : Sampler A)
     (score : A → S) : Sampler A :=

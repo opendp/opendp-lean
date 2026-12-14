@@ -4,6 +4,7 @@ public import OpenDP.Queryable
 public import OpenDP.Dynamic.Registry
 public import OpenDP.Measurements.PoissonFloatArray
 import OpenDP.Measurements.PrivateCandidateRenyi
+import OpenDP.Measurements.PrivateCandidateMaximum
 import OpenDP.Measurements.PrivateCandidateGuarantee
 import OpenDP.Measurements.PrivateCandidatePoissonTightAccounting
 
@@ -811,12 +812,11 @@ private def countedCandidateRelease (draw : Release Value) (count : Compact.Samp
     let (a,next) ← draw h cursor
     cursor := next
     let score ← EIO.ofExcept (candidateScore a)
-    if !score.isNaN then
-      match threshold with
-      | some t => if t ≤ score then return (some a,cursor)
-      | none =>
-        if best.isNone || best.any (fun b => decide (b.1 ≤ score)) then
-          best := some (score,a)
+    match threshold with
+    | some t => if candidatePasses t score then return (some a,cursor)
+    | none =>
+      best := latestValidMaximum (fun b : Float × Value => b.1)
+        (fun b => !b.1.isNaN) best (score,a)
   return (best.map Prod.snd,cursor)
 
 /-- A geometric threshold search need not sample its entire count. The public
@@ -826,9 +826,9 @@ private partial def geometricCandidateRelease (draw : Release Value) (stop : Com
   let (done,c) ← IO.toEIO Error.ofEntropyError (stop.runBuffered h c)
   let (a,c) ← draw h c
   let score ← EIO.ofExcept (candidateScore a)
-  if !score.isNaN && decide (threshold ≤ score) then return (some a,c)
-  if done then return (none,c)
-  geometricCandidateRelease draw stop threshold h c
+  match candidateTrial (fun _ => candidatePasses threshold score) done a with
+  | .inl result => return (result,c)
+  | .inr () => geometricCandidateRelease draw stop threshold h c
 
 private def packCandidate (p : PackedMeasurement)
     (select : Release Value → Release (Option Value))

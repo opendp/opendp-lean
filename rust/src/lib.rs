@@ -962,7 +962,16 @@ pub enum Repetitions {
     Poisson,
 }
 
+impl Default for Repetitions {
+    fn default() -> Self { Self::Geometric }
+}
+
 impl Repetitions {
+    #[allow(non_upper_case_globals)]
+    pub const Geometric: Self = Self::NegativeBinomial { eta: 1.0 };
+    #[allow(non_upper_case_globals)]
+    pub const Logarithmic: Self = Self::NegativeBinomial { eta: 0.0 };
+
     fn native_parameters(self) -> (u8, u64) {
         match self {
             Self::NegativeBinomial { eta } => (0, eta.to_bits()),

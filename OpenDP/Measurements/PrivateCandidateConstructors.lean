@@ -179,6 +179,7 @@ def makeNegativeBinomialCandidateAtLeast [Domain D] [Metric M] [MetricSpace D M]
     Option (VerifiedMeasurement D M (Option A)) := do
   if mean < 1 || eta ≤ -1 || 1 < eta then return ← none
   if mean = 1 then return m.postprocess (fun a => if keep a then some a else none)
+  if eta = 1 then return ← makeGeometricCandidateAtMean m keep mean
   if hm : 0 < mean then
     if he : -1 < eta ∧ eta ≤ 1 then
       match h : Sampler.certifyNegativeBinomialRate mean eta with
