@@ -97,6 +97,24 @@
 \alias{binary_search}
 \alias{binary_search_param}
 \alias{binary_search_chain}
+\alias{laplacian_scale_to_accuracy}
+\alias{accuracy_to_laplacian_scale}
+\alias{gaussian_scale_to_accuracy}
+\alias{accuracy_to_gaussian_scale}
+\alias{discrete_laplacian_scale_to_accuracy}
+\alias{accuracy_to_discrete_laplacian_scale}
+\alias{i8}
+\alias{i16}
+\alias{i32}
+\alias{i64}
+\alias{u8}
+\alias{u16}
+\alias{u32}
+\alias{u64}
+\alias{f32}
+\alias{f64}
+\alias{bool}
+\alias{infer_atom_type}
 \title{OpenDP Lean framework}
 \description{
   Native interfaces for constructing domains, metrics, transformations,
@@ -118,6 +136,13 @@
   public constructor parameters using only certified checks.
   Integer search supports R's non-missing integer range; float search uses
   binary64. Supply explicit bounds for predicates with a restricted domain.
+
+  Type constants such as \code{i32} and \code{f64} are native dtype names.
+  \code{infer_atom_type()} infers a supported atomic dtype from a public example.
+  The scale/accuracy functions estimate ideal additive noise tolerances,
+  not privacy certificates or floating-point release rounding error.
+  Discrete Laplace tolerances can be floored, and their inverse searches
+  for the largest scale satisfying the real-valued tolerance.
 
   Integer inputs may be unclassed numeric vectors in the safe integer
   range or decimal strings representing exact 64-bit values. A release
