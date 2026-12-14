@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Samplers.PermuteAndFlip
+public import OpenDP.AdaptiveRenyi
 
 @[expose] public section
 
@@ -68,5 +69,61 @@ theorem peel_point_bound
             (c^k * (map (List.cons xs[i.val]) (peel q k n (removeCandidate xs i))).law z) :=
           mul_le_mul' (h n xs i) hcont
         _ = _ := by rw [pow_succ]; ac_rfl
+
+/-- Compose conditional concentrated privacy bounds along the public
+    sequence of selected positions, using the existing bind theorem. -/
+theorem peel_zCDP
+    (p q : (n : Nat) → Vector A (n+1) → Sampler (Fin (n+1)))
+    (hp : ∀ n xs, (p n xs).Normalized) (hq : ∀ n xs, (q n xs).Normalized)
+    (rho : Rat) (hr : 0 ≤ rho)
+    (h : ∀ n xs, ZCDP.Holds rho (p n xs).law (q n xs).law)
+    (k n : Nat) (xs : Vector A n) (hk : k ≤ n) :
+    ZCDP.Holds ((k : Rat)*rho) (peel p k n xs).law (peel q k n xs).law := by
+  classical
+  induction k generalizing n with
+  | zero =>
+    refine ⟨by simp,fun z => ⟨(Law.point_ne_top _ (peel_normalized p hp 0 n xs) z),
+      (Law.point_ne_top _ (peel_normalized q hq 0 n xs) z)⟩,?_⟩
+    intro a ha
+    simp only [peel, Nat.cast_zero, zero_mul]
+    rw [tsum_eq_single ([] : List A)]
+    · simp [law_pure]
+    · intro z hz
+      simp [law_pure,hz,ENNReal.zero_rpow_of_pos (by linarith : 0 < a)]
+  | succ k ih =>
+    cases n with
+    | zero => omega
+    | succ n =>
+      have hn : k ≤ n := Nat.le_of_succ_le_succ hk
+      refine ⟨by positivity,fun z => ⟨(Law.point_ne_top _ (peel_normalized p hp _ _ xs) z),
+        (Law.point_ne_top _ (peel_normalized q hq _ _ xs) z)⟩,?_⟩
+      intro a ha
+      let f (i : Fin (n+1)) := map (List.cons xs[i.val]) (peel p k n (removeCandidate xs i))
+      let g (i : Fin (n+1)) := map (List.cons xs[i.val]) (peel q k n (removeCandidate xs i))
+      have hf (i : Fin (n+1)) : (f i).Normalized :=
+        map_normalized _ _ (peel_normalized p hp _ _ _)
+      have hg (i : Fin (n+1)) : (g i).Normalized :=
+        map_normalized _ _ (peel_normalized q hq _ _ _)
+      have hc (i : Fin (n+1)) :
+          (∑' z, (f i).law z^a*(g i).law z^(1-a)) ≤
+            ENNReal.ofReal (Real.exp ((((k : Rat)*rho : Rat) : ℝ)*a*(a-1))) := by
+        dsimp only [f,g]
+        rw [map_law_push,map_law_push]
+        exact (renyiMoment_push _ _ (peel_normalized p hp _ _ _)
+          (peel_normalized q hq _ _ _) _ a ha).trans
+          ((ih n (removeCandidate xs i) hn).2.2 a ha)
+      have hb := renyiMoment_bind_le (p n xs).law (q n xs).law
+        (fun i => (f i).law) (fun i => (g i).law) (hp n xs) (hq n xs) hf hg
+        a ha _ _ ((h n xs).2.2 a ha) hc
+      rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add] at hb
+      simp only [peel,law_bind]
+      change (∑' z, (Law.bind (p n xs).law fun i => (f i).law) z^a *
+        (Law.bind (q n xs).law fun i => (g i).law) z^(1-a)) ≤ _
+      have he : (rho : ℝ)*a*(a-1) + (((k : Rat)*rho : Rat) : ℝ)*a*(a-1) =
+          ((((k+1 : Nat) : Rat)*rho : Rat) : ℝ)*a*(a-1) := by
+        push_cast
+        ring
+      rw [he] at hb
+      exact hb
 
 end OpenDP.Compact.Sampler

@@ -476,7 +476,40 @@ theorem integerTopK_bound (algorithm : SelectionAlgorithm) (n k : Nat)
     simp only [scoreAt_candidates]
     exact hRange xs[a.val] xs[b.val]
 
-/-- Pure-DP certificate for adaptive peeling. Both orientations and
+
+theorem integerTopK_zCDP (n k : Nat) (hk : k ≤ n)
+    (num den : Nat) (hp : 0 < num) (negate : Bool) (x y : List Int) (D : Nat)
+    (hRange : ∀ i j : Fin n,
+      (scoreAt x.toArray i-scoreAt y.toArray i) -
+      (scoreAt x.toArray j-scoreAt y.toArray j) ≤ (D : Int)) :
+    ZCDP.Holds ((k : Rat)*(((den : Rat)*(D : Rat)/num)^2/8))
+      (integerTopK .exponential n k num den hp negate x).law
+      (integerTopK .exponential n k num den hp negate y).law := by
+  unfold integerTopK
+  apply Sampler.peel_zCDP
+  · intro j xs
+    exact integerSelectionChoice_normalized _ _ _ _ _ _ _ _
+  · intro j xs
+    exact integerSelectionChoice_normalized _ _ _ _ _ _ _ _
+  · positivity
+  · intro j xs
+    unfold integerSelectionDraw integerSelectionChoice
+    apply integerExponentialChoice_zCDP
+    · simp
+    · simp
+    · intro a b
+      simp only [scoreAt_candidates]
+      exact hRange xs[a.val] xs[b.val]
+  · exact hk
+
+def topKGuarantee (algorithm : SelectionAlgorithm) (k : Nat) (e : Rat) :
+    DirectionalGuarantee :=
+  match algorithm with
+  | .exponential => { DirectionalGuarantee.pureDP (Numerics.roundUp ((k : Rat)*e)) with
+      zcdp := some ⟨(k : Rat)*(e^2/8),0⟩ }
+  | .permuteAndFlip => DirectionalGuarantee.pureDP (Numerics.roundUp ((k : Rat)*e))
+
+/-- Privacy certificate for adaptive peeling. Both orientations and
     both algorithms use the same range-sensitive per-round bound. -/
 def makeIntegerNoisyTopK (domain : VectorDomain (IntDomain Int))
     (metric : LInfDistance Nat) (n k : Nat) (hk : k ≤ n)
@@ -488,8 +521,8 @@ def makeIntegerNoisyTopK (domain : VectorDomain (IntDomain Int))
     inputMetric := metric
     inputCompatible := True.intro
     eval := integerTopK algorithm n k num den hp negate
-    map d := PrivacyGuarantee.symmetric (DirectionalGuarantee.pureDP
-      (Numerics.roundUp ((k : Rat)*(den : Rat)*(metric.rangeBound d : Rat)/num)))
+    map d := PrivacyGuarantee.symmetric
+      (topKGuarantee algorithm k ((den : Rat)*(metric.rangeBound d : Rat)/num))
     normalized x _ := integerTopK_normalized algorithm n k num den hp negate x
     private' x y d hx hy h := by
       have hx' : x.length = n := by simpa only [hsize] using hx.1
@@ -502,22 +535,30 @@ def makeIntegerNoisyTopK (domain : VectorDomain (IntDomain Int))
           (hr : ∀ i j : Fin n,
             (scoreAt u.toArray i - scoreAt v.toArray i) -
             (scoreAt u.toArray j - scoreAt v.toArray j) ≤ (metric.rangeBound d : Int)) :
-          (DirectionalGuarantee.pureDP
-            (Numerics.roundUp ((k : Rat)*(den : Rat)*(metric.rangeBound d : Rat)/num))).Holds
+          (topKGuarantee algorithm k ((den : Rat)*(metric.rangeBound d : Rat)/num)).Holds
             (integerTopK algorithm n k num den hp negate u).law
             (integerTopK algorithm n k num den hp negate v).law := by
-        apply DirectionalGuarantee.pureDP_sound
-        apply MaxDivergence.of_exp_bound
-        · positivity
-        · intro event
-          push_cast
-          have he : (ENNReal.ofReal (Real.exp ((den : ℝ)*(metric.rangeBound d : ℝ)/num)))^k =
-              ENNReal.ofReal (Real.exp ((k : ℝ)*(den : ℝ)*(metric.rangeBound d : ℝ)/num)) := by
-            rw [← ENNReal.ofReal_pow (Real.exp_nonneg _), ← Real.exp_nat_mul]
-            congr 2
-            ring
-          rw [← he]
-          exact integerTopK_bound algorithm n k hk num den hp negate u v _ hr event
+        let e := (den : Rat)*(metric.rangeBound d : Rat)/num
+        have pure : (DirectionalGuarantee.pureDP (Numerics.roundUp ((k : Rat)*e))).Holds
+            (integerTopK algorithm n k num den hp negate u).law
+            (integerTopK algorithm n k num den hp negate v).law := by
+          apply DirectionalGuarantee.pureDP_sound
+          apply MaxDivergence.of_exp_bound
+          · dsimp [e]; positivity
+          · intro event
+            dsimp [e]
+            push_cast
+            have he : (ENNReal.ofReal (Real.exp ((den : ℝ)*(metric.rangeBound d : ℝ)/num)))^k =
+                ENNReal.ofReal (Real.exp ((k : ℝ)*((den : ℝ)*(metric.rangeBound d : ℝ)/num))) := by
+              rw [← ENNReal.ofReal_pow (Real.exp_nonneg _), ← Real.exp_nat_mul]
+            rw [← he]
+            exact integerTopK_bound algorithm n k hk num den hp negate u v _ hr event
+        cases algorithm with
+        | permuteAndFlip => exact pure
+        | exponential =>
+          have z := DirectionalGuarantee.zCDP_sound ((k : Rat)*(e^2/8)) _ _
+            (integerTopK_zCDP n k hk num den hp negate u v _ hr)
+          exact ⟨pure.1,pure.2.1,pure.2.2.1,z.2.2.2.1,pure.2.2.2.2⟩
       constructor
       · exact sound x y hR
       · apply sound y x

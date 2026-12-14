@@ -361,3 +361,8 @@ space = (dp.vector_domain(dp.int_domain(T=int), size=2), dp.l1_distance(T=float)
 l = space >> dp.m.then_laplace(scale=0.)
 assert l.check(0.5, (0., 0.)) and not l.check(1., (100., 0.))
 assert l([1, -2]) == [1, -2]
+
+
+exp_top = (scores, metric) >> dp.m.then_noisy_top_k(scale=1., k=2, algorithm="exponential")
+assert exp_top.map(1.5).allows_zcdp(0.25)
+assert not exp_top.map(1.5).allows_zcdp(0.249)
