@@ -16,6 +16,9 @@ pub enum Error {
     Type,
     NumericError,
     Overflow,
+    MakeMeasurement,
+    MetricSpace,
+    MakeDomain,
 }
 impl Error {
     fn from_status(status: i32) -> Self {
@@ -26,6 +29,9 @@ impl Error {
             6 => Self::Type,
             7 => Self::NumericError,
             8 => Self::Overflow,
+            9 => Self::MakeMeasurement,
+            10 => Self::MetricSpace,
+            11 => Self::MakeDomain,
             _ => Self::FFI,
         }
     }
@@ -299,9 +305,9 @@ fn scalar_int_space<T: IntegerCarrier>(d: &IntDomain<T>, metric: u8) -> Result<N
     let flags = bound_flags(&d.lower, &d.upper);
     let (lo, hi) = (d.lower.unwrap_or_default().word(), d.upper.unwrap_or_default().word());
     if !T::SIGNED {
-        NativeSpace::new(native(|| unsafe { odp_space_nat(metric, T::WIDTH, flags, lo, hi) })?)
+        NativeSpace::new(result(|out| unsafe { odp_space_nat(metric, T::WIDTH, flags, lo, hi, out) })?)
     } else {
-        NativeSpace::new(native(|| unsafe { odp_space_int(metric, T::WIDTH, flags, lo, hi) })?)
+        NativeSpace::new(result(|out| unsafe { odp_space_int(metric, T::WIDTH, flags, lo, hi, out) })?)
     }
 }
 fn vector_int_space<T: IntegerCarrier>(d: &VectorDomain<IntDomain<T>>, metric: u8) -> Result<NativeSpace> {
@@ -310,19 +316,19 @@ fn vector_int_space<T: IntegerCarrier>(d: &VectorDomain<IntDomain<T>>, metric: u
     let (lo, hi) = (a.lower.unwrap_or_default().word(), a.upper.unwrap_or_default().word());
     let size = d.size.unwrap_or(0) as u64;
     if !T::SIGNED {
-        NativeSpace::new(native(|| unsafe { odp_space_nat_vector(metric, T::WIDTH, flags, lo, hi, size) })?)
+        NativeSpace::new(result(|out| unsafe { odp_space_nat_vector(metric, T::WIDTH, flags, lo, hi, size, out) })?)
     } else {
-        NativeSpace::new(native(|| unsafe { odp_space_int_vector(metric, T::WIDTH, flags, lo, hi, size) })?)
+        NativeSpace::new(result(|out| unsafe { odp_space_int_vector(metric, T::WIDTH, flags, lo, hi, size, out) })?)
     }
 }
 fn float_array_space(d: &FloatDomain, size: Option<usize>, metric: u8) -> Result<NativeSpace> {
     let flags = bound_flags(&d.lower, &d.upper) + 4 * u8::from(size.is_some());
-    NativeSpace::new(native(|| unsafe { odp_space_f64_array(
+    NativeSpace::new(result(|out| unsafe { odp_space_f64_array(
         metric, flags, d.nan as u8, d.lower.unwrap_or(0.).to_bits(), d.upper.unwrap_or(0.).to_bits(),
-        size.unwrap_or(0) as u64) })?)
+        size.unwrap_or(0) as u64, out) })?)
 }
 fn bool_space(metric: u8) -> Result<NativeSpace> {
-    NativeSpace::new(native(|| unsafe { odp_space_bool(metric) })?)
+    NativeSpace::new(result(|out| unsafe { odp_space_bool(metric, out) })?)
 }
 impl<T: IntegerCarrier> sealed::Sealed for IntDomain<T> {}
 impl<T: IntegerCarrier> Domain for IntDomain<T> {
@@ -341,9 +347,9 @@ impl Domain for FloatDomain {
     type Carrier = f64;
     fn into_native_space(self, metric: u8) -> Result<NativeSpace> {
         let flags = bound_flags(&self.lower, &self.upper);
-        NativeSpace::new(native(|| unsafe { odp_space_float(
+        NativeSpace::new(result(|out| unsafe { odp_space_float(
             metric, flags, self.nan as u8, self.lower.unwrap_or(0.).to_bits(),
-            self.upper.unwrap_or(0.).to_bits()) })?)
+            self.upper.unwrap_or(0.).to_bits(), out) })?)
     }
     fn member(&self, value: &f64) -> Fallible<bool> {
         space_member(float_array_space(self, Some(1), LengthDistance::SELECTOR)?, &vec![*value])
@@ -556,16 +562,16 @@ pub fn make_identity<D: Domain, M: Metric>(input_domain: D, input_metric: M)
 pub fn make_laplace<D: Domain, M: Metric>(input_domain: D, input_metric: M, scale: f64)
     -> Fallible<Measurement<D, M, D::Carrier>> {
     let space = Space::new(input_domain, input_metric)?;
-    Measurement::from_raw(native(|| unsafe { odp_make_laplace(space.0.ptr(), scale.to_bits()) })?)
+    Measurement::from_raw(result(|out| unsafe { odp_make_laplace(space.0.ptr(), scale.to_bits(), out) })?)
 }
 pub fn make_gaussian<D: Domain, M: Metric>(input_domain: D, input_metric: M, scale: f64)
     -> Fallible<Measurement<D, M, D::Carrier>> {
     let space = Space::new(input_domain, input_metric)?;
-    Measurement::from_raw(native(|| unsafe { odp_make_gaussian(space.0.ptr(), scale.to_bits()) })?)
+    Measurement::from_raw(result(|out| unsafe { odp_make_gaussian(space.0.ptr(), scale.to_bits(), out) })?)
 }
 pub fn make_randomized_response_bool(prob: f64)
     -> Fallible<Measurement<BoolDomain, DiscreteDistance, bool>> {
-    Measurement::from_raw(native(|| unsafe { odp_make_rr(prob.to_bits()) })?)
+    Measurement::from_raw(result(|out| unsafe { odp_make_rr(prob.to_bits(), out) })?)
 }
 
 pub struct PartialTransformation<DI: Domain, MI: Metric, DO: Domain, MO: Metric>(

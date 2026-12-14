@@ -358,7 +358,8 @@ def _with_callback(name, value, function, *args):
 
 def _raise_status(name, status):
     variant = {3: "DomainMismatch", 4: "MetricMismatch", 5: "InvalidDistance",
-               6: "Type", 7: "NumericError", 8: "Overflow", 9: "Callback"}.get(status, "FFI")
+               6: "Type", 7: "NumericError", 8: "Overflow", 9: "MakeMeasurement", 10: "MetricSpace",
+               11: "MakeDomain", 15: "Callback"}.get(status, "FFI")
     raise OpenDPException(variant, f"{name} failed")
 
 
@@ -521,7 +522,7 @@ def make_space(domain, metric):
     vector = isinstance(domain, VectorDomain)
     atom = domain.element_domain if vector else domain
     if not vector and isinstance(atom, BoolDomain):
-        return Space(_call("space_bool", metric))
+        return Space(_result("space_bool", metric))
     if not isinstance(atom, (IntDomain, FloatDomain)):
         raise OpenDPError("unsupported domain")
     lo, hi = atom.bounds if atom.bounds is not None else (None, None)
@@ -533,8 +534,8 @@ def make_space(domain, metric):
             raise OpenDPError("unsupported floating-point carrier")
         a, b = (_bits(0. if x is None else x) for x in (lo, hi))
         if vector:
-            return Space(_call("space_f64_array", metric, flags, atom.nan, a, b, n))
-        return Space(_call("space_float", metric, flags, atom.nan, a, b))
+            return Space(_result("space_f64_array", metric, flags, atom.nan, a, b, n))
+        return Space(_result("space_float", metric, flags, atom.nan, a, b))
     if atom.T is not Nat and atom.T not in _SIGNED_WIDTH and atom.T not in _UNSIGNED_WIDTH:
         raise OpenDPError("unsupported integer carrier")
     signed = atom.T in _SIGNED_WIDTH
@@ -542,8 +543,8 @@ def make_space(domain, metric):
     a, b = (_word(0 if x is None else x, signed) for x in (lo, hi))
     family = "space_int" if signed else "space_nat"
     if vector:
-        return Space(_call(family + "_vector", metric, width, flags, a, b, n))
-    return Space(_call(family, metric, width, flags, a, b))
+        return Space(_result(family + "_vector", metric, width, flags, a, b, n))
+    return Space(_result(family, metric, width, flags, a, b))
 
 
 def _space(domain, metric=None):
@@ -894,7 +895,8 @@ class _Partial:
 
 def _construct(cls, name, input_domain, input_metric, *args):
     space = _space(input_domain, input_metric)
-    return cls(_call(name, space._h, *args))
+    call = _result if cls is Measurement else _call
+    return cls(call(name, space._h, *args))
 
 
 def _make_extrinsic_transformation(input_domain, input_metric, output_domain, output_metric,
@@ -943,7 +945,7 @@ def make_gaussian(input_domain, input_metric=None, *, scale):
 
 
 def make_randomized_response_bool(prob):
-    return Measurement(_call("make_rr", _bits(prob)))
+    return Measurement(_result("make_rr", _bits(prob)))
 
 
 def then_identity():

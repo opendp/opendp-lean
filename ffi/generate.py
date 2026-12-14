@@ -24,7 +24,7 @@ def operations(out):
     for name, (result, args) in sorted(rows.items()):
         if args == "unit":
             args = ""
-        if result not in {"T", "M", "V", "S", "?T", "?M", "?V", "?S", "?u64", "io:?V", "!T", "!M", "!V", "!u64"}:
+        if result not in {"T", "M", "V", "S", "?T", "?M", "?V", "?S", "?u64", "io:?V", "!T", "!M", "!V", "!S", "!u64"}:
             raise ValueError(f"unsupported return: {name}: {result}")
         if result == "?u64":
             result = "status"
