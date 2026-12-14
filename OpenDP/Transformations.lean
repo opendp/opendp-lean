@@ -1,3 +1,3 @@
 module
 
-public import OpenDP.Relational.Backend
+public import OpenDP.Relational.Private
