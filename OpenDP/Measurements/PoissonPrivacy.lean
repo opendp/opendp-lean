@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Core
+public import OpenDP.Reporting
 public import OpenDP.Metrics
 public import OpenDP.Measurements.PoissonRelease
 
@@ -15,11 +16,11 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
-/-- A zero pure-DP certificate on a symmetric metric implies invariance
+/-- An exact zero-privacy certificate on a symmetric metric implies invariance
     under reordering, on the declared input domain. -/
 theorem VerifiedMeasurement.perm_law [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
-    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
     (hsize : m.inputDomain.size = none)
     (u v : List (Domain.Carrier D)) (h : u.Perm v)
     (hu : Domain.member m.inputDomain u) : (m.eval u).law = (m.eval v).law := by
@@ -31,33 +32,38 @@ theorem VerifiedMeasurement.perm_law [Domain D]
     ⟨u,[],[],by simp,by simpa using h.symm,by simp⟩
   have hclose' : SymmetricClose v u 0 :=
     ⟨u,[],[],by simpa using h.symm,by simp,by simp⟩
-  have hf := (m.map (0 : Nat)).forward.pureBound_sound _ _
-    (m.private' u v (0 : Nat) hu hv hclose).1 0 hzero
-  have hr := (m.map (0 : Nat)).forward.pureBound_sound _ _
-    (m.private' v u (0 : Nat) hv hu hclose').1 0 hzero
+  have hf := (m.map (0 : Nat)).forward.zeroBound_sound _ _
+    (m.normalized u hu) (m.normalized v hv)
+    (m.private' u v (0 : Nat) hu hv hclose).1 hzero
+  have hr := (m.map (0 : Nat)).forward.zeroBound_sound _ _
+    (m.normalized v hv) (m.normalized u hu)
+    (m.private' v u (0 : Nat) hv hu hclose').1 hzero
   funext z
   apply le_antisymm
   · have he := Law.point_le_mul (m.eval u).law (m.eval v).law
-      (ENNReal.ofReal (Real.exp ((0 : Rat) : ℝ))) hf.2 z
+      1 (by simpa using hf) z
     simpa using he
   · have he := Law.point_le_mul (m.eval v).law (m.eval u).law
-      (ENNReal.ofReal (Real.exp ((0 : Rat) : ℝ))) hr.2 z
+      1 (by simpa using hr) z
     simpa using he
 
-/-- The forward sample-level certificate applies in both directions
-    because insertion/deletion adjacency is symmetric. -/
-theorem poissonRelease_neighbor [Domain D]
+/-- Amplify any uniform neighboring event bound, independently of the
+    representation used to certify it. -/
+theorem poissonRelease_neighbor_bound [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (b : ApproxDP) (hb : (m.map (1 : Nat)).forward.approxDP = some b)
-    (e : Rat) (he : Model.toRat? b.epsilon = some e)
+    (e : Rat) (d : ℝ) (he : 0 ≤ e) (hdelta : 0 ≤ d)
+    (hbound : ∀ u v, Domain.member m.inputDomain u → Domain.member m.inputDomain v →
+      SymmetricClose u v 1 → ∀ event,
+      Law.mass (m.eval u).law event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*
+        Law.mass (m.eval v).law event+ENNReal.ofReal d)
     (x : Domain.Carrier D) (xs : List (Domain.Carrier D))
     (hx : Domain.member m.inputDomain.elementDomain x)
     (hxs : Domain.member m.inputDomain xs) (event : B → Bool) :
     let q : Rat := (num : Rat)/den
     let c := ENNReal.ofReal (1+(q : ℝ)*(Real.exp (e : ℝ)-1))
-    let d := slack (q*b.delta)
+    let d := ENNReal.ofReal ((q : ℝ)*d)
     let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
     let r : Law B := ((poissonSample num den hd hn (x::xs)).bind m.eval).law
     r.mass event ≤ c*p.mass event+d ∧ p.mass event ≤ c*r.mass event+d := by
@@ -72,22 +78,7 @@ theorem poissonRelease_neighbor [Domain D]
     rcases List.mem_cons.mp ha with h | h
     · simpa [h] using hx
     · exact hu.2 a h
-  have hforward (u : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u) :
-      b.Holds (m.eval (x::u)).law (m.eval u).law := by
-    have hc : SymmetricClose (x::u) u 1 :=
-      ⟨u,[x],[],by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp,by simp⟩
-    exact (m.private' (x::u) u (1 : Nat) (hcons u hu) hu hc).1.1 b hb
-  have hreverse (u : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u) :
-      b.Holds (m.eval u).law (m.eval (x::u)).law := by
-    have hc : SymmetricClose u (x::u) 1 :=
-      ⟨u,[],[x],by simp,by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp⟩
-    exact (m.private' u (x::u) (1 : Nat) hu (hcons u hu) hc).1.1 b hb
-  have hv := hforward xs hxs
-  have he' : 0 ≤ (e : ℝ) := by
-    have hh := hv.2.1
-    rw [decode_epsilon _ _ he] at hh
-    exact_mod_cast hh
-  have hd' : 0 ≤ (b.delta : ℝ) := by exact_mod_cast hv.2.2.1
+  have he' : 0 ≤ (e : ℝ) := by exact_mod_cast he
   let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
   let r : Law B := ((poissonSample num den hd hn xs).bind (fun u => m.eval (x::u))).law
   have hp : p.IsProbability :=
@@ -95,19 +86,23 @@ theorem poissonRelease_neighbor [Domain D]
   have hr : r.IsProbability :=
     poissonRelease_normalized m.inputDomain hsize num den hd hn xs
       (fun u => m.eval (x::u)) hxs (fun u hu => m.normalized _ (hcons u hu))
-  have hrp : r.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*p.mass event+slack b.delta := by
+  have hrp : r.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*p.mass event+ENNReal.ofReal d := by
     apply poissonRelease_bound
     intro u hu
-    exact (hforward u (poissonSample_member _ hsize _ _ hd hn xs u hxs hu)).2.2.2.2 _
-      (by rw [decode_epsilon _ _ he]) event
-  have hpr : p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*r.mass event+slack b.delta := by
+    have hm := poissonSample_member _ hsize _ _ hd hn xs u hxs hu
+    have hc : SymmetricClose (x::u) u 1 :=
+      ⟨u,[x],[],by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp,by simp⟩
+    exact hbound _ _ (hcons u hm) hm hc event
+  have hpr : p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*r.mass event+ENNReal.ofReal d := by
     apply poissonRelease_bound
     intro u hu
-    exact (hreverse u (poissonSample_member _ hsize _ _ hd hn xs u hxs hu)).2.2.2.2 _
-      (by rw [decode_epsilon _ _ he]) event
-  have h := Law.poissonAmplify q (Real.exp (e : ℝ)) (b.delta : ℝ) p r
-    hq hq1 (by simpa using Real.exp_le_exp.mpr he') hd' hp hr event hrp hpr
+    have hm := poissonSample_member _ hsize _ _ hd hn xs u hxs hu
+    have hc : SymmetricClose u (x::u) 1 :=
+      ⟨u,[],[x],by simp,by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp⟩
+    exact hbound _ _ hm (hcons u hm) hc event
+  have h := Law.poissonAmplify q (Real.exp (e : ℝ)) d p r
+    hq hq1 (by simpa using Real.exp_le_exp.mpr he') hdelta hp hr event hrp hpr
   rw [poissonRelease_cons_mixture]
-  simpa only [q,p,r,slack,Rat.cast_mul] using h
+  simpa only [q,p,r] using h
 
 end OpenDP
