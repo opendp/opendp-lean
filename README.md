@@ -138,8 +138,8 @@ and reinitialization are unsupported.
 The native fixed-budget queryable shares its remaining allocation across
 copies, reserves an allocation before release, and does not refund it on
 execution failure. Postprocessing exceptions occur after the private
-release. A mutable host-language accountant is a separate object; callers
-must serialize its updates.
+release. The mutable Python accountant rejects overlapping updates and
+returns snapshots of completed accounting states.
 
 Linux is the routine verification target. Production side-channel
 hardening, broader language/platform support (including R and Windows),

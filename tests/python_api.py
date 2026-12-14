@@ -205,6 +205,30 @@ accountant.add(g.map(2.))
 assert snapshot.allows(dp.PrivacyBudget(zCDP=(0.5, 0.)))
 assert accountant.guarantee().allows(dp.PrivacyBudget(zCDP=(1., 0.)))
 assert not accountant.guarantee().allows(dp.PrivacyBudget(zCDP=(0.5, 0.)))
+
+# A curve can reenter the mutable adapter during native tabulation.
+# Reject the nested update rather than deadlocking or silently losing it.
+dp.enable_features("honest-but-curious")
+base = dp.PrivacyGuarantee().with_renyiDP(lambda orders: [a * 0.125 for a in orders])
+accountant = dp.PrivacyAccountant(base, orders=[2., 4., 8.])
+rejected = []
+def reentrant_curve(orders):
+    try:
+        accountant.add(base)
+    except dp.OpenDPException as exc:
+        rejected.append(exc.variant)
+    else:
+        rejected.append(None)
+    return [a * 0.125 for a in orders]
+
+incoming = dp.PrivacyGuarantee().with_renyiDP(reentrant_curve)
+dp.disable_features("honest-but-curious")
+accountant.add(incoming)
+assert rejected and set(rejected) == {"FailedFunction"}
+assert accountant.guarantee().allows(dp.PrivacyBudget(renyiDP=(4., 1., 0.)))
+assert not accountant.guarantee().allows(dp.PrivacyBudget(renyiDP=(4., 0.99, 0.)))
+accountant.add(base)
+assert accountant.guarantee().allows(dp.PrivacyBudget(renyiDP=(4., 1.5, 0.)))
 import math
 report = g.map(2.)
 e = report.epsilon(delta=1e-6)

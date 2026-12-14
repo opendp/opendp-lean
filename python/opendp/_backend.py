@@ -993,7 +993,8 @@ class PrivacyAccountant:
     """Independent composition on a fixed public Rényi order grid.
 
     Updates replace the native state; previously extracted guarantees remain
-    unchanged. Profiles not represented by the accountant are discarded.
+    unchanged. Concurrent and reentrant updates are rejected. Profiles not
+    represented by the accountant are discarded.
     """
 
     def __init__(self, guarantee, *, orders):
@@ -1001,14 +1002,23 @@ class PrivacyAccountant:
             raise TypeError("expected PrivacyGuarantee")
         grid = _encode(_Code.F64_ARRAY, orders)
         self._value = _Value(_call("accountant_new", guarantee._value._h, grid._h))
+        self._updating = threading.Lock()
 
     def add(self, guarantee):
         if not isinstance(guarantee, PrivacyGuarantee):
             raise TypeError("expected PrivacyGuarantee")
-        self._value = _Value(_call("accountant_add", self._value._h, guarantee._value._h))
+        # A native update may call a foreign curve. Do not wait on a lock
+        # held by that callback's caller or allow it to overwrite an update.
+        if not self._updating.acquire(blocking=False):
+            raise OpenDPException("FailedFunction", "accountant update already in progress")
+        try:
+            self._value = _Value(_call("accountant_add", self._value._h, guarantee._value._h))
+        finally:
+            self._updating.release()
 
     def guarantee(self):
-        return _decode(_Value(_call("accountant_guarantee", self._value._h)))
+        state = self._value
+        return _decode(_Value(_call("accountant_guarantee", state._h)))
 
 
 class _Partial:
