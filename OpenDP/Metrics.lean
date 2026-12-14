@@ -712,6 +712,146 @@ theorem majorizingPositiveCost_bound (h : Nat → ℝ) (xs : List Nat) (b s : Na
   exact (majorizingCost_bound g ys (b-1) hg (by omega) hc hcap).trans
     (majorizingCost_mono g (b-1) ys.sum (s-xs.length) hg (by omega) hc hn hsum)
 
+/-- All four clamped candidates lie in the feasible interval. -/
+theorem majorizingCandidates_mem (b a z w : Nat) (hb : 0 < b) (haz : a ≤ z)
+    (hw : w ∈ majorizingCandidates b a z) : a ≤ w ∧ w ≤ z := by
+  have hceil : a ≤ (a/b+(if a%b = 0 then 0 else 1))*b := by
+    have hd : a/b*b+a%b = a := by
+      simpa [Nat.mul_comm] using Nat.div_add_mod a b
+    have hm := Nat.mod_lt a hb
+    by_cases hr : a%b = 0
+    · simp [hr] at hd ⊢
+      omega
+    · simp only [hr,ite_false,Nat.add_mul,Nat.one_mul]
+      omega
+  have hfloor := Nat.div_mul_le_self z b
+  simp only [majorizingCandidates,List.mem_cons,List.not_mem_nil,or_false] at hw
+  rcases hw with rfl | rfl | rfl | rfl
+  · exact ⟨le_rfl,haz⟩
+  · exact ⟨haz,le_rfl⟩
+  · exact ⟨le_min haz hceil,min_le_left _ _⟩
+  · exact ⟨le_max_left _ _,max_le haz hfloor⟩
+
+/-- Any positive integer allocation within the joint bounds is dominated
+    by one of the four concentrated candidates. If its support is too
+    small to spend the full budget, pad it with positive unit entries
+    before applying the fixed-support theorem. -/
+theorem majorizingPositiveCost_candidates (h : Nat → ℝ) (xs : List Nat)
+    (b s n : Nat) (hb : 1 < b) (hsn : s ≤ n*b)
+    (hpos : ∀ a ∈ xs, 0 < a ∧ a ≤ b)
+    (hs : xs.sum ≤ s) (hn : xs.length ≤ n)
+    (h1 : 0 ≤ h 1)
+    (hmono : ∀ a, 1 ≤ a → a ≤ b → h 1 ≤ h a)
+    (hconv : ∀ i j, 1 ≤ i → i ≤ j → j < b →
+      h (i+1)-h i ≤ h (j+1)-h j) :
+    let lo := (s+b-1)/b
+    let hi := min n s
+    ∃ v ∈ majorizingCandidates (b-1) (s-hi) (s-lo),
+      s ≤ (s-v)*b ∧
+      (xs.map h).sum ≤ ((s-v : Nat) : ℝ)*h 1+
+        majorizingCost (fun a => h (a+1)-h 1) (b-1) v := by
+  let lo := (s+b-1)/b
+  let hi := min n s
+  have hbp : 0 < b := by omega
+  have hdiv : lo*b+(s+b-1)%b = s+b-1 := by
+    simpa [lo,Nat.mul_comm] using Nat.div_add_mod (s+b-1) b
+  have hrem := Nat.mod_lt (s+b-1) hbp
+  have hslo : s ≤ lo*b := by omega
+  have hlo_le (k : Nat) (hk : s ≤ k*b) : lo ≤ k := by
+    have hlt : s+b-1 < (k+1)*b := by
+      rw [Nat.add_mul,Nat.one_mul]
+      omega
+    have hd := (Nat.div_lt_iff_lt_mul hbp).2 hlt
+    change lo < k+1 at hd
+    omega
+  have hlo_n := hlo_le n hsn
+  have hsb : s ≤ s*b := by
+    simpa using Nat.mul_le_mul_left s (show 1 ≤ b by omega)
+  have hlo_s := hlo_le s hsb
+  have hsumBounds (ys : List Nat) (hy : ∀ a ∈ ys, 0 < a ∧ a ≤ b) :
+      ys.length ≤ ys.sum ∧ ys.sum ≤ ys.length*b := by
+    induction ys with
+    | nil => simp
+    | cons a ys ih =>
+      have ha := hy a (by simp)
+      have ht := ih (fun v hv => hy v (List.mem_cons_of_mem _ hv))
+      simp only [List.length_cons,List.sum_cons,Nat.add_mul,Nat.one_mul]
+      omega
+  have hxs := hsumBounds xs hpos
+  let m := max lo xs.length
+  have hmlo : lo ≤ m := le_max_left _ _
+  have hmxs : xs.length ≤ m := le_max_right _ _
+  have hmhi : m ≤ hi := by
+    exact le_min (max_le hlo_n hn) (max_le hlo_s (hxs.1.trans hs))
+  have hbudget : xs.sum+(m-xs.length) ≤ s := by
+    by_cases hl : lo ≤ xs.length
+    · simp [m,max_eq_right hl,hs]
+    · have hlt : xs.length < lo := by omega
+      have hx : xs.length*b < s := by
+        by_contra hnot
+        have hh := hlo_le xs.length (by omega)
+        omega
+      have hmul : (lo-1)*b = lo*b-b := by
+        rw [Nat.sub_mul,Nat.one_mul]
+      have hprev : (lo-1)*b < s := by
+        have hlo_pos : 0 < lo := by omega
+        have hh := Nat.mul_le_mul_right b (show 1 ≤ lo by omega)
+        simp only [Nat.one_mul] at hh
+        omega
+      have hle : xs.length ≤ lo-1 := by omega
+      have he : (lo-1-xs.length)*b+xs.length*b = (lo-1)*b := by
+        rw [← Nat.add_mul,Nat.sub_add_cancel hle]
+      have hle' : lo-1-xs.length ≤ (lo-1-xs.length)*b := by
+        simpa using Nat.mul_le_mul_left (lo-1-xs.length) (show 1 ≤ b by omega)
+      have hm_eq : m = lo := max_eq_left (by omega)
+      omega
+  let ys := xs ++ List.replicate (m-xs.length) 1
+  have hylen : ys.length = m := by
+    simp [ys,Nat.add_sub_of_le hmxs]
+  have hysum : ys.sum ≤ s := by
+    simpa [ys,List.sum_append,List.sum_replicate] using hbudget
+  have hypos : ∀ a ∈ ys, 0 < a ∧ a ≤ b := by
+    intro a ha
+    rcases List.mem_append.mp ha with hx | hr
+    · exact hpos a hx
+    · have he : a = 1 := List.eq_of_mem_replicate hr
+      omega
+  have hcost (k : Nat) : ((List.replicate k 1).map h).sum = (k : ℝ)*h 1 := by
+    induction k with
+    | zero => simp
+    | succ k ih =>
+      simp only [List.replicate_succ,List.map_cons,List.sum_cons,ih,Nat.cast_succ]
+      ring
+  have hpad : (xs.map h).sum ≤ (ys.map h).sum := by
+    simp only [ys,List.map_append,List.sum_append,hcost]
+    exact le_add_of_nonneg_right (mul_nonneg (by positivity) h1)
+  have hfixed := majorizingPositiveCost_bound h ys b s hb hypos hysum hmono hconv
+  rw [hylen] at hfixed
+  let g (a : Nat) := h (a+1)-h 1
+  have hg : g 0 = 0 := by simp [g]
+  have hc : ∀ i j : Nat, i ≤ j → j < b-1 → g (i+1)-g i ≤ g (j+1)-g j := by
+    intro i j hij hj
+    have hh := hconv (i+1) (j+1) (by omega) (by omega) (by omega)
+    dsimp [g]
+    linarith
+  obtain ⟨v,hv,hdom⟩ := majorizingCost_candidates g (h 1) (b-1)
+    (s-hi) (s-m) (s-lo) hg (by omega) hc (by omega) (by omega)
+  have hinterval := majorizingCandidates_mem (b-1) (s-hi) (s-lo) v
+    (by omega) (by omega) hv
+  have hms : m ≤ s := hmhi.trans (min_le_right _ _)
+  have hvs : v ≤ s := hinterval.2.trans (Nat.sub_le _ _)
+  have hmv : lo ≤ s-v := by omega
+  have hbudget' : s ≤ (s-v)*b := hslo.trans (Nat.mul_le_mul_right b hmv)
+  have hcastm : ((s-m : Nat) : ℝ) = (s : ℝ)-m := by rw [Nat.cast_sub hms]
+  have hcastv : ((s-v : Nat) : ℝ) = (s : ℝ)-v := by rw [Nat.cast_sub hvs]
+  rw [hcastm] at hdom
+  refine ⟨v,hv,hbudget',?_⟩
+  apply hpad.trans
+  apply hfixed.trans
+  change (m : ℝ)*h 1+majorizingCost g (b-1) (s-m) ≤ _
+  rw [hcastv]
+  linarith only [hdom]
+
 /-- Exact squared L2 bound, without a square root or numerical enclosure. -/
 def majorizingSquare (b s : Nat) : Nat := (s/b)*b^2+(s%b)^2
 
