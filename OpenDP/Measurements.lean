@@ -24,3 +24,4 @@ public import OpenDP.Measurements.CanonicalCDF
 public import OpenDP.Measurements.CanonicalMeasure
 public import OpenDP.Measurements.CanonicalProfileReal
 public import OpenDP.Measurements.CanonicalCDFTransport
+public import OpenDP.Measurements.CanonicalVariation
