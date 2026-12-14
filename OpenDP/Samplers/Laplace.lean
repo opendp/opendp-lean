@@ -28,7 +28,7 @@ theorem residueProposal_progress (width num den : Nat) (hw : 0 < width) (hn : 0 
   fun _ c t d h => bind_left_consumes (uniformBelowRetry width hw)
     (fun u => map (fun (b : Bool) => (if b then Sum.inl u else Sum.inr () : Sum (Fin width) Unit))
       (expCoin (den*u.val) num hn))
-    (uniformBelowRetry_consumes width hw) c (Sum.inr t) d (by simpa only [residueProposal] using h)
+    (uniformBelowRetry_consumes width hw) c (Sum.inr t) d (by change (residueProposal width num den hw hn).run c = some (.inr t,d) at h; simpa only [residueProposal] using h)
 
 theorem residueProposal_normalized (width num den : Nat) (hw : 0 < width) (hn : 0 < num) :
     (residueProposal width num den hw hn).Normalized :=

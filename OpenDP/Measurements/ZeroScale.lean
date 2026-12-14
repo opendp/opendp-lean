@@ -12,12 +12,12 @@ open FloatLib.Floats.Formats.BinaryInterchange
 set_option warningAsError true
 
 /-- Select the deterministic release before constructing a positive-scale sampler. -/
-def noiseAtScale {B : Type} (scale : Rat) (zero : Unit → B)
+def noiseAtScale {B : Type u} (scale : Rat) (zero : Unit → B)
     (positive : 0 < scale → B) : Option B :=
   if h : 0 < scale then some (positive h)
   else if scale = 0 then some (zero ()) else none
 
-def integerNoiseAtScale {B : Type} (scale : Rat) (zero : Unit → B)
+def integerNoiseAtScale {B : Type u} (scale : Rat) (zero : Unit → B)
     (positive : (num den : Nat) → 0 < num → 0 < den → B) : Option B :=
   noiseAtScale scale zero (fun hs =>
     have hn : 0 < scale.num.toNat := by

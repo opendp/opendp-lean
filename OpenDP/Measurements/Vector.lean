@@ -18,10 +18,13 @@ set_option warningAsError true
 
 /-- Independent coordinate sampling, preserving the order and length. -/
 abbrev vectorNoise (p : A → Sampler B) : List A → Sampler (List B) :=
-  Sampler.traverse p
+  Sampler.traverseFold p
 
 theorem vectorNoise_normalized (p : A → Sampler B) (hp : ∀ x, (p x).Normalized)
     (x : List A) : (vectorNoise p x).Normalized := by
+  unfold Sampler.Normalized
+  rw [vectorNoise,Sampler.traverseFold_law]
+  change (Sampler.traverse p x).Normalized
   induction x with
   | nil => exact Sampler.pure_normalized _
   | cons a xs ih => exact Sampler.map_normalized _ _ (Sampler.pair_normalized _ _ (hp a) ih)
@@ -29,14 +32,14 @@ theorem vectorNoise_normalized (p : A → Sampler B) (hp : ∀ x, (p x).Normaliz
 private theorem vectorNoise_nil_output (p : A → Sampler B) (x : A) (xs : List A) :
     (vectorNoise p (x::xs)).law [] = 0 := by
   classical
-  simp only [vectorNoise,Sampler.traverse,Sampler.map,Sampler.law_bind,Sampler.law_pure]
+  simp only [vectorNoise,Sampler.traverseFold_law,Sampler.traverse,Sampler.map,Sampler.law_bind,Sampler.law_pure]
   simp
 
 private theorem vectorNoise_cons_output (p : A → Sampler B) (x : A) (xs : List A)
     (z : B) (zs : List B) :
     (vectorNoise p (x::xs)).law (z::zs) = (p x).law z * (vectorNoise p xs).law zs := by
   classical
-  simp only [vectorNoise,Sampler.traverse,Sampler.map,Sampler.law_bind]
+  simp only [vectorNoise,Sampler.traverseFold_law,Sampler.traverse,Sampler.map,Sampler.law_bind]
   rw [tsum_eq_single (z,zs)]
   · rw [Sampler.law_pure,ite_eq_left rfl,mul_one,Sampler.pair_law]
   · rintro ⟨a,b⟩ h
@@ -77,7 +80,7 @@ theorem vectorPointBound (p : A → Sampler B) (cost : A → A → ℝ)
   induction x generalizing y z with
   | nil =>
     cases y with
-    | nil => simp [vectorNoise,Sampler.traverse]
+    | nil => simp [vectorNoise,Sampler.traverseFold_law,Sampler.traverse]
     | cons b ys => simp at h
   | cons a xs ih =>
     cases y with
@@ -153,6 +156,7 @@ theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
         ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
         ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
       intro alpha ha
+      simp only [vectorNoise,Sampler.traverseFold_law,Sampler.traverse]
       change (∑' z, (Sampler.pure ([] : List B)).law z ^ alpha *
           (Sampler.pure ([] : List B)).law z ^ (1-alpha)) ≤ _
       rw [tsum_eq_single ([] : List B)]
@@ -287,17 +291,21 @@ def makeVectorGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : Vect
 
 def makeVectorLaplaceFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A))
     (metric : L1Distance Q) (scale : Float) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Q) (List A)) := do
-  let s ← decodeFloat scale
-  integerNoiseAtScale s (fun _ => makeZeroVectorLaplace domain metric)
-    (makeVectorLaplace domain metric)
+    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Q) (List A)) :=
+  match decodeFloat scale with
+  | none => none
+  | some s =>
+    integerNoiseAtScale s (fun _ => makeZeroVectorLaplace domain metric)
+      (makeVectorLaplace domain metric)
 
 def makeVectorGaussianFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A)) (metric : L2Distance Q)
     (scale : Float) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Q) (List A)) := do
-  let s ← decodeFloat scale
-  integerNoiseAtScale s (fun _ => makeZeroVectorGaussian domain metric)
-    (makeVectorGaussian domain metric)
+    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Q) (List A)) :=
+  match decodeFloat scale with
+  | none => none
+  | some s =>
+    integerNoiseAtScale s (fun _ => makeZeroVectorGaussian domain metric)
+      (makeVectorGaussian domain metric)
 
 private theorem vectorFloatLaplace_bound [FloatCarrier A] (scale : Rat) (hs : 0 < scale)
     (x y : List A) (d : Rat) (hd : 0 ≤ d)

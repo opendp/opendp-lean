@@ -58,8 +58,9 @@ def affineBody (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix) 
 
 theorem affineProgress (fmt : ReleaseFormat) (location scale : Rat) : Progress (affineBody fmt location scale) := by
   intro p c q d h
+  change (affineBody fmt location scale p).run c = some (.inr q,d) at h
   cases hd : affineDecision fmt location scale p with
-  | some r => simp [affineBody,hd,pure] at h
+  | some r => simp [affineBody,hd] at h
   | none =>
     simp only [affineBody,hd] at h
     exact bind_left_consumes p.refine
@@ -87,10 +88,11 @@ theorem affinePrefix_step (fmt : ReleaseFormat) (location scale : Rat) (p : Unif
       ((affineBody fmt location scale p).bind next).logical := by
     funext tape
     unfold logical
+    rw [run_bind]
     change viewResult (loopRun (affineBody fmt location scale) (affineProgress fmt location scale) p
       (cursor tape)) = viewResult ((affineBody fmt location scale p).run (cursor tape) >>= fun (z,d) =>
         (next z).run d)
-    rw [loopRun]
+    rw [loopRun_eq]
     cases hr : (affineBody fmt location scale p).run (cursor tape) with
     | none => rfl
     | some r =>
@@ -102,8 +104,8 @@ theorem affinePrefix_step (fmt : ReleaseFormat) (location scale : Rat) (p : Unif
     rw [view_cursor]
   have hbyte : byte.logical = Sampling.readByte := by
     funext tape
-    change viewResult ((cursor tape).read) = _
-    rw [read_refines,view_cursor]
+    unfold logical
+    rw [run_byte,read_refines,view_cursor]
   rw [he,logical_bind]
   cases hd : affineDecision fmt location scale p with
   | some r =>

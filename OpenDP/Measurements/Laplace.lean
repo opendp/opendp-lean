@@ -707,9 +707,11 @@ def makeDiscreteLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : Int
     Reject negative scales, infinities and NaNs. -/
 def makeDiscreteLaplaceFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
     (metric : AbsoluteDistance Q) (scale : Float) :
-    Option (VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A) := do
-  let s ← decodeFloat scale
-  integerNoiseAtScale s (fun _ => makeZeroInteger domain metric)
-    (makeDiscreteLaplace domain metric)
+    Option (VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A) :=
+  match decodeFloat scale with
+  | none => none
+  | some s =>
+    integerNoiseAtScale s (fun _ => makeZeroInteger domain metric)
+      (makeDiscreteLaplace domain metric)
 
 end OpenDP

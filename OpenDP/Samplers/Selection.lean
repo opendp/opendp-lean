@@ -26,7 +26,7 @@ theorem exponentialProposal_progress (n : Nat) (hn : 0 < n)
     (fun i => map (fun b => if b then Sum.inl i else Sum.inr ())
       (expCoin (num i) (den i) (hd i)))
     (uniformBelowRetry_consumes n hn) c (Sum.inr t : Sum (Fin n) Unit) d
-    (by simpa only [exponentialProposal] using h)
+    (by change (exponentialProposal n hn num den hd).run c = some (.inr t,d) at h; simpa only [exponentialProposal] using h)
 
 theorem exponentialProposal_normalized (n : Nat) (hn : 0 < n)
     (num den : Fin n → Nat) (hd : ∀ i, 0 < den i) :
