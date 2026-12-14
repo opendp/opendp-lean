@@ -192,3 +192,23 @@ LEAN_EXPORT int odp_value_copy_int64_array(const odp_value *v, uint64_t *out, si
 LEAN_EXPORT int odp_value_copy_nat64_array(const odp_value *v, uint64_t *out, size_t n) {
     return copy_words(v, out, n, odp_lean_value_as_nat64_array);
 }
+
+/* Convert borrowed measurement handles to an owned Lean array. */
+extern lean_obj_res odp_lean_measure_compose(lean_obj_arg);
+LEAN_EXPORT int odp_measure_compose(const odp_measurement *const *data, size_t n, odp_measurement **out) {
+    if (!out || (n && !data) || n > (SIZE_MAX - sizeof(lean_array_object)) / sizeof(lean_object *))
+        return 2;
+    for (size_t i = 0; i < n; ++i)
+        if (!data[i]) return 2;
+    lean_object *array = lean_alloc_array(n, n);
+    for (size_t i = 0; i < n; ++i) {
+        lean_object *m = (lean_object *)data[i];
+        lean_inc(m);
+        lean_array_set_core(array, i, m);
+    }
+    int status;
+    lean_object *result = take_except(odp_lean_measure_compose(array), &status);
+    if (status) return status;
+    *out = (odp_measurement *)publish(result);
+    return 0;
+}

@@ -54,11 +54,11 @@ example (s : PackedSpace) (h : s.kind = ⟨.bool,.l2Float⟩) : False := by
 -- Reporting a single ordered bound must not silently use the other direction.
 open OpenDP.Dynamic in
 #eval show IO Unit from do
-  let g : Value := ⟨.guarantee, ⟨DirectionalGuarantee.pureDP (Numerics.ofFloat 1),
-    DirectionalGuarantee.pureDP (Numerics.ofFloat 2)⟩⟩
-  let eps : Value := ⟨.f64Array, ⟨#[1.0]⟩⟩
-  let deltas : Value := ⟨.f64Array, ⟨#[0.0]⟩⟩
-  let alphas : Value := ⟨.f64Array, ⟨#[0.01]⟩⟩
+  let g : Value := .mk .guarantee ⟨DirectionalGuarantee.pureDP (Numerics.ofFloat 1),
+    DirectionalGuarantee.pureDP (Numerics.ofFloat 2)⟩
+  let eps : Value := .mk .f64Array ⟨#[1.0]⟩
+  let deltas : Value := .mk .f64Array ⟨#[0.0]⟩
+  let alphas : Value := .mk .f64Array ⟨#[0.01]⟩
   let read (v : Option Value) : IO Float := do
     let some a := v.bind (·.as .f64Array)
       | throw (IO.userError "directional report failed")
@@ -88,9 +88,9 @@ open OpenDP.Dynamic in
     | .error code => unless code == expected do
         throw (IO.userError "wrong integer interchange error")
     | .ok _ => throw (IO.userError "unexpected integer interchange success")
-  check (ffiAsNat ⟨.nat, 18446744073709551616⟩) 8
-  check (ffiAsNat ⟨.int, 1⟩) 6
-  check (ffiAsInt64Array ⟨.intList, [1, -9223372036854775809]⟩) 8
+  check (ffiAsNat (.mk .nat 18446744073709551616)) 8
+  check (ffiAsNat (.mk .int 1)) 6
+  check (ffiAsInt64Array (.mk .intList [1, -9223372036854775809])) 8
 
 -- Only the trusted construction boundary may assign native provenance.
 #check_failure (fun (p : OpenDP.Dynamic.Packed) => {p with trust := 0})

@@ -176,6 +176,23 @@ assert report.delta(epsilon=100.) == math.ulp(0.)
 identity = space >> dp.t.then_identity()
 length = identity >> (g >> len)
 joint = length.pair(dp.c.make_chain_pm(tuple, g))
+# The native list contains scalar/vector and pair release types; host
+# postprocessing still applies to each constituent after private execution.
+composed = dp.c.make_composition([length, joint, g])
+assert composed.input_space == space and composed.map(2.).allows_zcdp(2)
+assert not composed.map(2.).allows_zcdp(Fraction(199, 100))
+a, (b, c), d = composed([-4, 4])
+assert a == b == len(c) == len(d) == 2
+assert type(c) is tuple and type(d) is list
+nested = dp.c.make_composition([composed, length])
+assert nested([-4, 4])[1] == 2
+try:
+    dp.c.make_composition([g, (dp.vector_domain(space[0].element_domain, size=3), space[1])
+                              >> dp.m.then_gaussian(scale=2.)])
+except dp.OpenDPException as exc:
+    assert exc.variant == "DomainMismatch"
+else:
+    raise AssertionError("composition accepted mismatched domain sizes")
 del length, g, identity
 assert joint.map(2.).allows_zcdp(1)
 a, b = joint([-4, 4])

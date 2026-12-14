@@ -89,6 +89,7 @@ class _Code(IntEnum):
     FLOAT = 10
     FLOAT32 = 12
     F32_LIST = 13
+    LIST = 14
 
 
 class Metric(IntEnum):
@@ -497,6 +498,9 @@ def _decode(value):
         return [_signed(x) for x in buf] if signed else list(buf)
     if code == _Code.PAIR:
         return tuple(_decode(_Value(_call(name, h))) for name in ("value_first", "value_second"))
+    if code == _Code.LIST:
+        return [_decode(_Value(_call("value_list_get", h, i)))
+                for i in range(_status("value_list_len", h))]
     if code == _Code.GUARANTEE:
         return PrivacyGuarantee(value)
     raise TypeError("unsupported output interchange code")
@@ -1009,3 +1013,16 @@ def make_chain_mt(measurement1, transformation0):
 
 def make_chain_pm(function, measurement):
     return measurement.postprocess(function)
+
+
+def make_composition(measurements):
+    measurements = list(measurements)
+    if not measurements or not all(isinstance(m, Measurement) for m in measurements):
+        raise TypeError("expected a nonempty sequence of measurements")
+    handle_type = type(measurements[0]._h)
+    handles = (handle_type * len(measurements))(*(m._h for m in measurements))
+    finishes = [m._finish for m in measurements]
+    def finish(values):
+        return [value if f is None else f(value) for f, value in zip(finishes, values)]
+    return Measurement(_result("measure_compose", handles, len(handles)),
+                       finish if any(f is not None for f in finishes) else None)

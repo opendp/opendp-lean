@@ -101,12 +101,17 @@ def Code.tag : Code → UInt64
   | .float32 => 12
   | .f32List => 13
 
-structure Value where
-  code : Code
-  data : code.denote
+/-- Typed data and heterogeneous releases. Input carrier codes do not
+    need to describe the shape of every composite release. -/
+inductive Value where
+  | mk (code : Code) (data : code.denote)
+  | list (values : Array Value)
+  | product (left right : Value)
 
 def Value.as (v : Value) (c : Code) : Option c.denote :=
-  if h : v.code = c then some (h ▸ v.data) else none
+  match v with
+  | .mk k x => if h : k = c then some (h ▸ x) else none
+  | _ => none
 
 def Value.read (v : Value) (c : Code) : Except Error c.denote :=
   match v.as c with
@@ -114,16 +119,24 @@ def Value.read (v : Value) (c : Code) : Except Error c.denote :=
   | none => .error .type
 
 def Value.pair (a b : Value) : Value :=
-  ⟨.pair a.code b.code, (a.data, b.data)⟩
+  match a,b with
+  | .mk ca x,.mk cb y => .mk (.pair ca cb) (x,y)
+  | _,_ => .product a b
 
 def Value.first : Value → Option Value
-  | ⟨.pair a _, (x, _)⟩ => some ⟨a, x⟩
+  | .mk (.pair a _) (x, _) => some (.mk a x)
+  | .product a _ => some a
   | _ => none
 
 def Value.second : Value → Option Value
-  | ⟨.pair _ b, (_, y)⟩ => some ⟨b, y⟩
+  | .mk (.pair _ b) (_, y) => some (.mk b y)
+  | .product _ b => some b
   | _ => none
 
+def Value.tag : Value → UInt64
+  | .mk c _ => c.tag
+  | .product _ _ => 8
+  | .list _ => 14
 
 /-- Domain and metric type identities are independent. -/
 inductive DomainKey where
@@ -173,8 +186,8 @@ structure DomainInfo where
   integerWidth : UInt64 := 0
 
 def integerInfo (c : Code) (d : IntDomain c.denote) : DomainInfo :=
-  { lower := d.bounds.lower.map (fun x => ⟨c,x⟩)
-    upper := d.bounds.upper.map (fun x => ⟨c,x⟩) }
+  { lower := d.bounds.lower.map (fun x => (.mk c x))
+    upper := d.bounds.upper.map (fun x => (.mk c x)) }
 
 def integerVectorInfo (c : Code) (d : VectorDomain (IntDomain c.denote)) : DomainInfo :=
   { integerInfo c d.elementDomain with size := d.size }
@@ -202,8 +215,8 @@ def signedVectorInfo (d : VectorDomain (IntDomain Int)) : DomainInfo :=
   { signedInfo d.elementDomain with size := d.size }
 
 def floatArrayInfo (d : FloatArrayDomain) : DomainInfo :=
-  { lower := d.elementDomain.bounds.lower.map (fun x => ⟨.float,x⟩)
-    upper := d.elementDomain.bounds.upper.map (fun x => ⟨.float,x⟩)
+  { lower := d.elementDomain.bounds.lower.map (fun x => (.mk .float x))
+    upper := d.elementDomain.bounds.upper.map (fun x => (.mk .float x))
     size := d.size
     nan := d.elementDomain.nan }
 
@@ -238,25 +251,25 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
       rfl FloatArrayDomain.memberDecidable floatArrayInfo
   | .bool => registerDomain BoolDomain .bool rfl (fun _ _ => isTrue True.intro) (fun _ => {})
   | .rat => registerDomain RatDomain .rat rfl RatDomain.memberDecidable (fun d => {
-      lower := d.bounds.lower.map (fun q => ⟨.rat,q⟩)
-      upper := d.bounds.upper.map (fun q => ⟨.rat,q⟩) })
+      lower := d.bounds.lower.map (fun q => (.mk .rat q))
+      upper := d.bounds.upper.map (fun q => (.mk .rat q)) })
   | .float => registerDomain (FloatDomain Float) .float
       rfl (FloatDomain.memberDecidable Float.isNaN · ·) (fun d => {
-        lower := d.bounds.lower.map (fun x => ⟨.float,x⟩)
-        upper := d.bounds.upper.map (fun x => ⟨.float,x⟩)
+        lower := d.bounds.lower.map (fun x => (.mk .float x))
+        upper := d.bounds.upper.map (fun x => (.mk .float x))
         nan := d.nan })
 
   | .float32 => registerDomain (FloatDomain Float32) .float32
       rfl (FloatDomain.memberDecidable Float32.isNaN · ·) (fun d => {
-        lower := d.bounds.lower.map (fun x => ⟨.float32,x⟩)
-        upper := d.bounds.upper.map (fun x => ⟨.float32,x⟩)
+        lower := d.bounds.lower.map (fun x => (.mk .float32 x))
+        upper := d.bounds.upper.map (fun x => (.mk .float32 x))
         nan := d.nan })
   | .f32List => registerDomain (VectorDomain (FloatDomain Float32)) .f32List rfl
       (fun d xs => d.memberDecidable
         (FloatDomain.memberDecidable Float32.isNaN d.elementDomain) xs)
       (fun d => {
-        lower := d.elementDomain.bounds.lower.map (fun x => ⟨.float32,x⟩)
-        upper := d.elementDomain.bounds.upper.map (fun x => ⟨.float32,x⟩)
+        lower := d.elementDomain.bounds.lower.map (fun x => (.mk .float32 x))
+        upper := d.elementDomain.bounds.upper.map (fun x => (.mk .float32 x))
         nan := d.elementDomain.nan
         size := d.size })
 
@@ -410,7 +423,7 @@ def ffiSpaceUpper (s : PackedSpace) : Option Value := s.info.upper
 
 @[export odp_lean_space_size]
 def ffiSpaceSize (s : PackedSpace) : Option Value :=
-  s.info.size.map (fun n => ⟨.nat,n⟩)
+  s.info.size.map (fun n => (.mk .nat n))
 
 @[export odp_lean_space_integer_width]
 def ffiSpaceIntegerWidth (s : PackedSpace) : Option UInt64 := some s.info.integerWidth
@@ -471,11 +484,11 @@ def Packed.outputSpace (p : Packed) : PackedSpace :=
 def Packed.invoke (p : Packed) (v : Value) : Except Error Value := do
   let x ← p.inputSpace.readMember v
   let y ← p.value.eval x
-  return ⟨p.output.code,cast p.output.carrier_eq y⟩
+  return .mk p.output.code (cast p.output.carrier_eq y)
 
 def Value.validDistance : Value → Bool
-  | ⟨.float,x⟩ => decide (0 ≤ x)
-  | ⟨.radius,x⟩ => decide (0 ≤ x)
+  | .mk .float x => decide (0 ≤ x)
+  | .mk .radius x => decide (0 ≤ x)
   | _ => true
 
 def Value.readDistance (d : Value) (code : Code) : Except Error code.denote := do
@@ -486,35 +499,36 @@ def Value.readDistance (d : Value) (code : Code) : Except Error code.denote := d
 def Packed.map (p : Packed) (d : Value) : Except Error Value := do
   let raw ← d.readDistance p.input.distance
   let y ← p.value.map (cast p.input.distance_eq.symm raw)
-  let result : Value := ⟨p.output.distance,cast p.output.distance_eq y⟩
+  let result : Value := .mk p.output.distance (cast p.output.distance_eq y)
   if !result.validDistance then throw .numericError
   return result
 
 def Value.distanceLE (a b : Value) : Option Bool :=
   match a with
-  | ⟨.nat,x⟩ => (b.as .nat).map (fun y => decide (x ≤ y))
-  | ⟨.bool,x⟩ => (b.as .bool).map (fun y => !x || y)
-  | ⟨.radius,x⟩ => (b.as .radius).map (fun y => decide (0 ≤ x ∧ x ≤ y))
-  | ⟨.float,x⟩ => (b.as .float).map (fun y => decide (0 ≤ x ∧ x ≤ y))
-  | ⟨.pair .nat .nat,x⟩ =>
+  | .mk .nat x => (b.as .nat).map (fun y => decide (x ≤ y))
+  | .mk .bool x => (b.as .bool).map (fun y => !x || y)
+  | .mk .radius x => (b.as .radius).map (fun y => decide (0 ≤ x ∧ x ≤ y))
+  | .mk .float x => (b.as .float).map (fun y => decide (0 ≤ x ∧ x ≤ y))
+  | .mk (.pair .nat .nat) x =>
     (b.as (.pair .nat .nat)).map (fun y => decide (x.1 ≤ y.1 ∧ x.2 ≤ y.2))
   | _ => none
 
 structure PackedMeasurement where
   private mk ::
   input : SpaceKey
-  output : Code
-  value : input.Meas output.denote
+  value : input.Meas Value
   trust : UInt64 := 0
 
 /-- Lower a verified leaf once. All subsequent composition uses the same
     executable computation type as a trusted foreign leaf. -/
 @[no_expose] def packMeasurement (k : SpaceKey) (out : Code) (m : k.VerifiedMeas out.denote) :
     PackedMeasurement :=
-  ⟨k,out,{ inputDomain := m.inputDomain, inputMetric := m.inputMetric,
+  ⟨k,{ inputDomain := m.inputDomain, inputMetric := m.inputMetric,
            inputCompatible := m.inputCompatible,
            map := fun d => .ok (m.map d),
-           eval := fun x h c => IO.toEIO Error.ofEntropyError ((m.eval x).runBuffered h c) },0⟩
+           eval := fun x h c => IO.toEIO Error.ofEntropyError do
+             let (a,next) ← (m.eval x).runBuffered h c
+             return (.mk out a,next) },0⟩
 
 @[no_expose] def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error PackedMeasurement :=
   if h : p.output = q.input then
@@ -523,7 +537,7 @@ structure PackedMeasurement where
     let f : p.input.Trans q.input := h ▸ p.value
     if hd : f.outputDomain = q.value.inputDomain then
       if hm : f.outputMetric = q.value.inputMetric then
-        .ok ⟨p.input,q.output,f.thenMeasurement q.value
+        .ok ⟨p.input,f.thenMeasurement q.value
           (fun r k h c => do let x ← EIO.ofExcept r; k x h c) hd hm,p.trust ||| q.trust⟩
       else .error .metricMismatch
     else .error .domainMismatch
@@ -533,10 +547,10 @@ structure PackedMeasurement where
   if h : p.input = q.input then
     letI := q.input.domainEq
     letI := q.input.metricEq
-    let f : q.input.Meas p.output.denote := h ▸ p.value
+    let f : q.input.Meas Value := h ▸ p.value
     if hd : f.inputDomain = q.value.inputDomain then
       if hm : f.inputMetric = q.value.inputMetric then
-        .ok ⟨q.input,.pair p.output q.output,f.pair q.value hd hm,p.trust ||| q.trust⟩
+        .ok ⟨q.input,(f.pair q.value hd hm).postprocess (fun (a,b) => a.pair b),p.trust ||| q.trust⟩
       else .error .metricMismatch
     else .error .domainMismatch
   else .error (p.input.mismatch q.input)
@@ -552,12 +566,32 @@ structure PackedMeasurement where
   let p := packMeasurement k out m
   {p with value := {p.value with eval := fun x h c => IO.toEIO Error.ofEntropyError do
     let (ys,next) ← Sampler.runBufferedTraverse draw (xs x) h c
-    return (finish ys,next)}}
+    return (.mk out (finish ys),next)}}
+
+/-- A flat composition in the same effect as the constituent releases.
+    Their optimized execution plans and trust provenance are preserved. -/
+@[no_expose] def PackedMeasurement.compose (ps : List PackedMeasurement) :
+    Except Error PackedMeasurement := do
+  let some first := ps.head? | throw .type
+  let k := first.input
+  let ms ← ps.mapM fun p =>
+    if h : p.input = k then
+      .ok (show k.Meas Value from h ▸ p.value)
+    else .error (p.input.mismatch k)
+  (letI := k.domainEq
+   letI := k.metricEq
+   if hd : ∀ m ∈ ms, first.value.inputDomain = m.inputDomain then
+     if hm : ∀ m ∈ ms, first.value.inputMetric = m.inputMetric then
+       .ok ⟨k,(Measurement.compose first.value.inputDomain first.value.inputMetric
+         first.value.inputCompatible ms id (fun m h => ⟨hd m h,hm m h⟩)).postprocess
+           (fun xs => Value.list xs.toArray),ps.foldl (fun t p => t ||| p.trust) 0⟩
+     else .error .metricMismatch
+   else .error .domainMismatch)
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Except Error Value := do
   let raw ← d.readDistance p.input.distance
   let g ← p.value.map (cast p.input.distance_eq.symm raw)
-  return ⟨.guarantee,g⟩
+  return .mk .guarantee g
 
 def PackedMeasurement.inputSpace (p : PackedMeasurement) : PackedSpace :=
   ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
@@ -584,10 +618,10 @@ def ffiMakeExtrinsicTransformation (input output : PackedSpace)
       outputDomain := output.domain, outputMetric := output.metric,
       inputCompatible := input.compatible, outputCompatible := output.compatible,
       eval := fun x => do
-        let some y := eval ⟨input.kind.code,cast input.kind.carrier_eq x⟩ | throw .callback
+        let some y := eval (.mk input.kind.code (cast input.kind.carrier_eq x)) | throw .callback
         output.readMember y,
       map := fun d => do
-        let x : Value := ⟨input.kind.distance,cast input.kind.distance_eq d⟩
+        let x : Value := .mk input.kind.distance (cast input.kind.distance_eq d)
         if !x.validDistance then throw .invalidDistance
         let some r := map x | throw .callback
         let y ← r.readDistance output.kind.distance
@@ -746,11 +780,15 @@ def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Val
   let h ← IO.toEIO Error.ofEntropyError (IO.FS.Handle.mk "/dev/urandom" .read)
   let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
   let (a,_) ← p.value.eval x h c
-  return ⟨p.output,a⟩
+  return a
 
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :
     Except UInt64 PackedMeasurement := (p.thenMeasurement q).mapError Error.code
+
+@[export odp_lean_measure_compose]
+def ffiMeasureCompose (ps : Array PackedMeasurement) : Except UInt64 PackedMeasurement :=
+  (PackedMeasurement.compose ps.toList).mapError Error.code
 
 @[export odp_lean_measure_pair]
 def ffiMeasurePair (p q : PackedMeasurement) : Except UInt64 PackedMeasurement :=
@@ -774,20 +812,20 @@ def ffiAccountantNew (v grid : Value) : Option Value := do
     match FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? x with
     | some a => decide (1 < a)
     | none => false) then none
-  else some ⟨.accountant, ⟨orders,g.accountant orders⟩⟩
+  else some (.mk .accountant ⟨orders,g.accountant orders⟩)
 
 /-- Functional update; the previous accountant remains available. -/
 @[export odp_lean_accountant_add]
 def ffiAccountantAdd (state v : Value) : Option Value := do
   let ⟨orders,a⟩ ← state.as .accountant
   let g ← v.as .guarantee
-  return ⟨.accountant,⟨orders,a.add g⟩⟩
+  return .mk .accountant ⟨orders,a.add g⟩
 
 /-- A snapshot uses the ordinary guarantee reporting ABI. -/
 @[export odp_lean_accountant_guarantee]
 def ffiAccountantGuarantee (state : Value) : Option Value := do
   let ⟨_,a⟩ ← state.as .accountant
-  return ⟨.guarantee,a.representation⟩
+  return .mk .guarantee a.representation
 
 /-- Validate the interchange before constructing the dependent curve result. -/
 def foreignCurve (callback : ForeignCallback) (profile : Bool) : Curve := fun xs => do
@@ -796,7 +834,7 @@ def foreignCurve (callback : ForeignCallback) (profile : Bool) : Curve := fun xs
     else match Model.toRat? x with
       | some a => decide (1 < a)
       | none => false) then none else
-  let v ← callback ⟨.f64Array, ⟨xs.map Numerics.toFloat⟩⟩
+  let v ← callback (.mk .f64Array ⟨xs.map Numerics.toFloat⟩)
   let a ← v.as .f64Array
   let ys := a.data.map Numerics.ofFloat
   if h : ys.size = xs.size then
@@ -818,17 +856,17 @@ def ffiGuaranteeWithCurve (v : Value) (callback : ForeignCallback)
   match profile with
   | 0 =>
     let b : RenyiRepresentation := ⟨foreignCurve callback false,d,none⟩
-    some ⟨.guarantee, ⟨{ g.forward with renyi := some b }, { g.reverse with renyi := some b }⟩⟩
+    some (.mk .guarantee ⟨{ g.forward with renyi := some b }, { g.reverse with renyi := some b }⟩)
   | 1 =>
     let b : Profile := ⟨foreignCurve callback true,d⟩
-    some ⟨.guarantee, ⟨{ g.forward with profile := some b }, { g.reverse with profile := some b }⟩⟩
+    some (.mk .guarantee ⟨{ g.forward with profile := some b }, { g.reverse with profile := some b }⟩)
   | _ => none
 
 /-- Standalone asserted bounds. These values are not measurement constructors:
     they cannot construct a verified measurement. -/
 @[export odp_lean_guarantee_new]
 def ffiGuaranteeNew (_ : Unit) : Value :=
-  ⟨.guarantee, PrivacyGuarantee.symmetric {}⟩
+  .mk .guarantee (PrivacyGuarantee.symmetric {})
 
 @[export odp_lean_guarantee_with_approx_dp]
 def ffiGuaranteeWithApproxDP (v : Value) (epsilon delta : UInt64) : Option Value := do
@@ -838,8 +876,8 @@ def ffiGuaranteeWithApproxDP (v : Value) (epsilon delta : UInt64) : Option Value
   let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
   if e < 0 ∨ d < 0 ∨ 1 < d then none else
     let b : ApproxDP := ⟨eps,d⟩
-    return ⟨.guarantee, ⟨{ g.forward with approxDP := some b },
-      { g.reverse with approxDP := some b }⟩⟩
+    return .mk .guarantee ⟨{ g.forward with approxDP := some b },
+      { g.reverse with approxDP := some b }⟩
 
 @[export odp_lean_guarantee_with_zcdp]
 def ffiGuaranteeWithZCDP (v : Value) (rho delta : UInt64) : Option Value := do
@@ -848,8 +886,8 @@ def ffiGuaranteeWithZCDP (v : Value) (rho delta : UInt64) : Option Value := do
   let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
   if r < 0 ∨ d < 0 ∨ 1 < d then none else
     let b : ZCDPRepresentation := ⟨r,d⟩
-    return ⟨.guarantee, ⟨{ g.forward with zcdp := some b },
-      { g.reverse with zcdp := some b }⟩⟩
+    return .mk .guarantee ⟨{ g.forward with zcdp := some b },
+      { g.reverse with zcdp := some b }⟩
 
 /-- The epsilon budget is supplied as its exact binary64 bits, and slack
     as a public rational numerator and denominator. -/
@@ -883,7 +921,7 @@ def ffiGuaranteeLogDeltaBatch (v eps : Value) (direction : UInt8) : Option Value
   let xs ← eps.as .f64Array
   let curve ← reportCurve g direction DirectionalGuarantee.logDeltaBatch
   let ys ← curve (xs.data.map Numerics.ofFloat)
-  return ⟨.f64Array, ⟨ys.toArray.map Numerics.toFloat⟩⟩
+  return .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩
 
 @[export odp_lean_guarantee_tradeoff_batch]
 def ffiGuaranteeTradeoffBatch (v alphas : Value) (direction : UInt8) : Option Value := do
@@ -899,7 +937,7 @@ def ffiGuaranteeTradeoffBatch (v alphas : Value) (direction : UInt8) : Option Va
     | 1 => g.tradeoffBatch inputs
     | 2 => reverse.tradeoffBatch inputs
     | _ => none
-  return ⟨.f64Array, ⟨ys.toArray.map Numerics.toFloat⟩⟩
+  return .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩
 
 @[export odp_lean_guarantee_epsilon_batch]
 def ffiGuaranteeEpsilonBatch (v logs : Value) (direction : UInt8) : Option Value := do
@@ -918,8 +956,8 @@ def ffiGuaranteeEpsilonBatch (v logs : Value) (direction : UInt8) : Option Value
   let inputs := xs.data.map Numerics.ofFloat
   let ys ← curve (inputs.map fun l =>
     if l = negInf then Model.posZero FloatFormat.binary64 else l)
-  return ⟨.f64Array, ⟨(inputs.zip ys.toArray).map fun (l, e) =>
-    Numerics.toFloat (if l = negInf then pureEpsilon else e)⟩⟩
+  return .mk .f64Array ⟨(inputs.zip ys.toArray).map fun (l, e) =>
+    Numerics.toFloat (if l = negInf then pureEpsilon else e)⟩
 
 @[export odp_lean_guarantee_epsilon_probability_batch]
 def ffiGuaranteeEpsilonProbabilityBatch (v deltas : Value) (direction : UInt8) : Option Value := do
@@ -930,7 +968,7 @@ def ffiGuaranteeEpsilonProbabilityBatch (v deltas : Value) (direction : UInt8) :
     if d < 0 ∨ 1 < d then none
     else some (Numerics.toFloat (if d = 0 then Model.negInf FloatFormat.binary64
       else if d = 1 then Model.posZero FloatFormat.binary64 else Numerics.probabilityLogLower d))
-  let result ← ffiGuaranteeEpsilonBatch v ⟨.f64Array, ⟨logs⟩⟩ direction
+  let result ← ffiGuaranteeEpsilonBatch v (.mk .f64Array ⟨logs⟩) direction
   let ys ← result.as .f64Array
   let bounds ← (xs.data.zip ys.data).mapM fun (x, y) => do
     let d ← Model.toRat? (Numerics.ofFloat x)
@@ -943,7 +981,7 @@ def ffiGuaranteeEpsilonProbabilityBatch (v deltas : Value) (direction : UInt8) :
         return Model.maximum a b
     return Numerics.toFloat (tighterBound (Numerics.ofFloat y)
       (direct.getD (Model.posInf FloatFormat.binary64)))
-  return ⟨.f64Array, ⟨bounds⟩⟩
+  return .mk .f64Array ⟨bounds⟩
 
 @[export odp_lean_guarantee_delta_batch]
 def ffiGuaranteeDeltaBatch (v eps : Value) (direction : UInt8) : Option Value := do
@@ -955,7 +993,7 @@ def ffiGuaranteeDeltaBatch (v eps : Value) (direction : UInt8) : Option Value :=
     else
       let q ← Model.toRat? l
       return if 0 ≤ q then 1.0 else Numerics.toFloat (Numerics.probabilityUpper q)
-  return ⟨.f64Array, ⟨ys⟩⟩
+  return .mk .f64Array ⟨ys⟩
 
 @[export odp_lean_guarantee_allows_zcdp]
 def ffiGuaranteeAllowsZCDP (v : Value) (num den : UInt64) : Option UInt64 := do
@@ -981,7 +1019,7 @@ def ffiGuaranteeAllowsRenyi (v : Value) (order eps delta : UInt64) : Option UInt
     return if g.forward.allowsRenyiAt a e d && g.reverse.allowsRenyiAt a e d then 1 else 0
 
 @[export odp_lean_value_nat]
-def ffiNat (n : UInt64) : Value := ⟨.nat, n.toNat⟩
+def ffiNat (n : UInt64) : Value := .mk .nat n.toNat
 
 /-- Signed 64-bit interchange is two's-complement in a UInt64 word.
     The internal carrier remains an unbounded mathematical Int. -/
@@ -1051,7 +1089,7 @@ def ffiSpaceRat (metric : UInt8) : Option PackedSpace := makeSpace .rat {} metri
 @[export odp_lean_value_rat_from_f64_bits]
 def ffiRatFromF64Bits (bits : UInt64) : Option Value := do
   let q ← Model.toRat? (Numerics.ofFloat (Float.ofBits bits))
-  return ⟨.rat,q⟩
+  return (.mk .rat q)
 
 @[export odp_lean_space_bool]
 def ffiSpaceBool (metric : UInt8) : Option PackedSpace := makeSpace .bool .all metric
@@ -1098,7 +1136,7 @@ def ffiSpaceF32List (metric flags nan : UInt8) (lo hi size : UInt64) : Option Pa
 
 @[export odp_lean_value_float32_bits]
 def ffiFloat32Bits (bits : UInt64) : Option Value :=
-  if bits > 0xffffffff then none else some ⟨.float32,Float32.ofBits bits.toUInt32⟩
+  if bits > 0xffffffff then none else some (.mk .float32 (Float32.ofBits bits.toUInt32))
 
 @[export odp_lean_value_as_float32_bits]
 def ffiAsFloat32Bits (v : Value) : Option UInt64 := do
@@ -1107,7 +1145,7 @@ def ffiAsFloat32Bits (v : Value) : Option UInt64 := do
 @[export odp_lean_value_f32_array]
 def ffiF32List (xs : Array UInt64) : Option Value :=
   if xs.any (· > 0xffffffff) then none
-  else some ⟨.f32List,xs.toList.map (fun x => Float32.ofBits x.toUInt32)⟩
+  else some (.mk .f32List (xs.toList.map (fun x => Float32.ofBits x.toUInt32)))
 
 @[export odp_lean_value_as_f32_array]
 def ffiAsF32List (v : Value) : Except UInt64 (Array UInt64) := do
@@ -1120,26 +1158,26 @@ def ffiF32ArrayLen (v : Value) : Option UInt64 := do
   if xs.length < 18446744073709551616 then some xs.length.toUInt64 else none
 
 @[export odp_lean_value_float_bits]
-def ffiFloatBits (bits : UInt64) : Value := ⟨.float,Float.ofBits bits⟩
+def ffiFloatBits (bits : UInt64) : Value := .mk .float (Float.ofBits bits)
 
 @[export odp_lean_value_as_float_bits]
 def ffiAsFloatBits (v : Value) : Option UInt64 := do
   return (← v.as .float).toBits
 
 @[export odp_lean_value_int64_bits]
-def ffiInt64Bits (bits : UInt64) : Value := ⟨.int, intOfBits bits⟩
+def ffiInt64Bits (bits : UInt64) : Value := .mk .int (intOfBits bits)
 
 /-- Bulk interchange uses words, while the internal carrier is mathematical Int. -/
 @[export odp_lean_value_int64_array]
 def ffiInt64Array (xs : Array UInt64) : Value :=
-  ⟨.intList, xs.toList.map intOfBits⟩
+  .mk .intList (xs.toList.map intOfBits)
 
 @[export odp_lean_value_nat64_array]
 def ffiNat64Array (xs : Array UInt64) : Value :=
-  ⟨.natList, xs.toList.map UInt64.toNat⟩
+  .mk .natList (xs.toList.map UInt64.toNat)
 
 @[export odp_lean_value_bool]
-def ffiBool (n : UInt8) : Value := ⟨.bool, n != 0⟩
+def ffiBool (n : UInt8) : Value := .mk .bool (n != 0)
 
 @[export odp_lean_value_pair]
 def ffiPair (a b : Value) : Value := a.pair b
@@ -1151,7 +1189,7 @@ def ffiFirst (v : Value) : Option Value := v.first
 def ffiSecond (v : Value) : Option Value := v.second
 
 @[export odp_lean_value_array]
-def ffiArray (xs : FloatArray) : Value := ⟨.f64Array, xs⟩
+def ffiArray (xs : FloatArray) : Value := .mk .f64Array xs
 
 /-- Binary64 radius interchange is exact, including subnormals.
     Reject nonfinite and negative radii rather than silently changing the budget. -/
@@ -1159,7 +1197,7 @@ def ffiArray (xs : FloatArray) : Value := ⟨.f64Array, xs⟩
 def ffiRadius (bits : UInt64) : Option Value := do
   let q ← FloatLib.Floats.Formats.BinaryInterchange.Model.toRat?
     (Numerics.ofFloat (Float.ofBits bits))
-  if 0 ≤ q then some ⟨.radius,q⟩ else none
+  if 0 ≤ q then some (.mk .radius q) else none
 
 @[export odp_lean_value_as_radius]
 def ffiAsRadius (v : Value) : Option UInt64 := do
@@ -1196,8 +1234,19 @@ def ffiAsInt64Array (v : Value) : Except UInt64 (Array UInt64) :=
 def ffiAsNat64Array (v : Value) : Except UInt64 (Array UInt64) :=
   (v.read .natList >>= fun xs => List.toArray <$> xs.mapM natToBits).mapError Error.code
 
+@[export odp_lean_value_list_len]
+def ffiValueListLen : Value → Option UInt64
+  | .list xs => some xs.size.toUInt64
+  | _ => none
+
+@[export odp_lean_value_list_get]
+def ffiValueListGet (v : Value) (i : UInt64) : Option Value :=
+  match v with
+  | .list xs => xs[i.toNat]?
+  | _ => none
+
 @[export odp_lean_value_tag]
-def ffiValueTag (v : Value) : Option UInt64 := some v.code.tag
+def ffiValueTag (v : Value) : Option UInt64 := some v.tag
 
 @[export odp_lean_value_array_len]
 def ffiValueArrayLen (v : Value) : Option UInt64 := do
@@ -1207,8 +1256,8 @@ def ffiValueArrayLen (v : Value) : Option UInt64 := do
 @[export odp_lean_value_integer_list_len]
 def ffiIntegerListLen (v : Value) : Option UInt64 := do
   let n ← match v with
-    | ⟨.natList, xs⟩ => some xs.length
-    | ⟨.intList, xs⟩ => some xs.length
+    | .mk .natList xs => some xs.length
+    | .mk .intList xs => some xs.length
     | _ => none
   if n < 18446744073709551616 then some n.toUInt64 else none
 

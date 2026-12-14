@@ -13,6 +13,7 @@ with TemporaryDirectory() as directory:
     for kind in ("int64", "nat64"):
         bulk += f"odp_lean_value_{kind}_array\tV\twords\nodp_lean_value_as_{kind}_array\t!words\tV\n"
     bulk += "odp_lean_value_f32_array\t?V\twords\nodp_lean_value_as_f32_array\t!words\tV\n"
+    bulk += "odp_lean_measure_compose\t!M\tmeasurements\n"
     for shape in ("??V", "??u64", "?status", "status", "io:??V", "io:V", "io:?V", "eio:?V", "eio:T", "!S", "!!V", "!?V", "!array"):
         manifest.write_text(bulk + f"odp_lean_test\t{shape}\tV\n")
         try:

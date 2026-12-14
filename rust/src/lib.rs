@@ -675,8 +675,27 @@ pub mod measurements {
     pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian};
 }
 pub mod combinators {
-    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm};
+    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition};
 }
 pub mod error {
     pub use crate::{Error, Fallible};
+}
+
+
+/// Independent composition of measurements with a common typed release.
+/// The native constructor checks the actual input space descriptors.
+pub fn make_composition<D: Domain, M: Metric, T: 'static>(
+    measurements: &[Measurement<D, M, T>],
+) -> Result<Measurement<D, M, Vec<T>>> {
+    let handles: Vec<_> = measurements.iter().map(|m| m.0.ptr()).collect();
+    let decoders: Vec<_> = measurements.iter().map(|m| m.1.clone()).collect();
+    Measurement::from_parts(
+        result(|out| unsafe { odp_measure_compose(handles.as_ptr(), handles.len(), out) })?,
+        Rc::new(move |v| {
+            decoders.iter().enumerate().map(|(i, decode)| {
+                let item = value(|| unsafe { odp_value_list_get(v.ptr(), i as u64) })?;
+                decode(&item)
+            }).collect()
+        }),
+    )
 }

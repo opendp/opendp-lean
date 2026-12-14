@@ -9,7 +9,9 @@ fn vector_noise() -> Fallible<()> {
     let identity = make_identity(g.input_space()?.0, L2Distance::default())?;
     let length = make_chain_mt(&g.postprocess(|v| v.len())?, &identity)?;
     let joint = length.pair(&make_chain_pm(|v| v.into_boxed_slice(), &g)?)?;
-    drop((g, length, identity));
+    let composed = make_composition(&[length, g.postprocess(|v| v.len())?])?;
+    drop((g, identity));
+    assert_eq!(composed.invoke(&vec![-4, 4])?, vec![2, 2]);
     assert!(joint.map(&2.)?.allows_zcdp((1, 1))?);
     let (a, b) = joint.invoke(&vec![-4, 4])?;
     assert_eq!((a, b.len()), (2, 2));

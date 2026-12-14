@@ -21,6 +21,7 @@ def operations(out):
     for kind in ("int64", "nat64", "f32"):
         assert rows.pop(f"value_{kind}_array") == ("?V" if kind == "f32" else "V", "words")
         assert rows.pop(f"value_as_{kind}_array") == ("!words", "V")
+    assert rows.pop("measure_compose") == ("!M", "measurements")
     for name, (result, args) in sorted(rows.items()):
         if args == "unit":
             args = ""
@@ -35,7 +36,8 @@ def operations(out):
 HANDLES = {"T": "odp_dynamic", "M": "odp_measurement", "V": "odp_value", "S": "odp_space"}
 CTYPES = {"u64": "c.c_uint64", "u8": "c.c_uint8", "status": "c.c_int",
           "size": "c.c_size_t", "out64": "c.POINTER(c.c_uint64)",
-          "buffer": "c.POINTER(c.c_double)", "words": "c.POINTER(c.c_uint64)", "void": "None"}
+          "buffer": "c.POINTER(c.c_double)", "words": "c.POINTER(c.c_uint64)",
+          "measurements": "c.POINTER(odp_measurement)", "void": "None"}
 
 def ctype(t, arg=False):
     if t.startswith("out:"):
@@ -45,7 +47,8 @@ def ctype(t, arg=False):
     if t == "callback":
         return "const odp_callback *"
     return {"u64": "uint64_t", "u8": "uint8_t", "status": "int", "size": "size_t",
-            "out64": "uint64_t *", "buffer": "double *", "words": "uint64_t *", "void": "void"}[t]
+            "out64": "uint64_t *", "buffer": "double *", "words": "uint64_t *",
+            "measurements": "const odp_measurement *const *", "void": "void"}[t]
 
 def pytype(t):
     if t.startswith("out:"):
@@ -114,6 +117,7 @@ def main(out):
         sig = declare(prefix + "_free", "void", [(kind, "p")])
         wrappers.append(f"LEAN_EXPORT {sig} {{ if (p) lean_dec((lean_object *)p); }}")
 
+    declare("measure_compose", "status", [("measurements", "data"), ("size", "n"), ("out:M", "out")])
     declare("init", "status", [])
     declare("thread_attach", "void", [])
     declare("thread_detach", "void", [])
@@ -168,7 +172,7 @@ def main(out):
             return "*const odp_callback"
         return {"u64": "u64", "u8": "u8", "size": "usize", "status": "i32",
                 "out64": "*mut u64", "words": "*mut u64", "buffer": "*mut f64",
-                "void": "()"}[t]
+                "measurements": "*const *const odp_measurement", "void": "()"}[t]
 
     rust = ["#[repr(C)] pub struct " + v + " { _opaque: [u8; 0] }"
             for v in HANDLES.values()]

@@ -18,6 +18,7 @@ def abiType : Expr → Except String String
     else if n == ``FloatArray then .ok "array"
     else .error s!"unsupported ABI type {n}"
   | .app (.const ``Array _) (.const ``UInt64 _) => .ok "words"
+  | .app (.const ``Array _) (.const ``OpenDP.Dynamic.PackedMeasurement _) => .ok "measurements"
   | .app (.app (.const ``Except _) (.const ``UInt64 _)) t => ("!" ++ ·) <$> abiType t
   | .app (.const ``Option _) t => ("?" ++ ·) <$> abiType t
   | .app (.app (.const ``EIO _) (.const ``UInt64 _)) t => ("eio:" ++ ·) <$> abiType t
