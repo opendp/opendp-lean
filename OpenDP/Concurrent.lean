@@ -285,6 +285,237 @@ theorem registryPrefixLaw_expectation_congr (child : I → Protocol X Q A) (x : 
     rw [ih (fun ss => f (⟨i,s⟩::ss)) (fun ss => g (⟨i,s⟩::ss))
       (fun ss hs => he _ (by simp only [List.map_cons,hs]))]
 
+/-- A fixed-response expectation of a pushed joint law can be computed
+    before the push. This is valid also for subprobability laws. -/
+theorem Law.push_response_expectation (p : Law B) (g : B → S × A)
+    (a : A) (f : S → ℝ≥0∞) :
+    (∑' s, p.push g (s,a) * f s) =
+      ∑' b, p b * (by classical exact if (g b).2 = a then f (g b).1 else 0) := by
+  classical
+  let w : S × A → ℝ≥0∞ := fun v => if v.2 = a then f v.1 else 0
+  calc
+    _ = ∑' v : S × A, p.push g v * w v := by
+      rw [tsum_prod']
+      apply tsum_congr
+      intro s
+      rw [tsum_eq_single a]
+      · simp [w]
+      · intro b hb
+        simp [w,hb]
+    _ = _ := p.push_expectation g w
+
+/-- Extend the fixed prefix by one prescribed query and response,
+    integrating any function of the new hidden state. -/
+theorem Protocol.prefixState_expectation_cons (p : Protocol X Q A) (x : X)
+    (h : History Q A) (q : Q) (a : A) (f : p.State → ℝ≥0∞) :
+    (∑' t, p.prefixState x ((q,a)::h) t * f t) =
+      ∑' s, p.prefixState x h s * ∑' t, p.step x s q (t,a) * f t := by
+  change (∑' t, (∑' s, p.prefixState x h s * p.step x s q (t,a)) * f t) = _
+  simp only [← ENNReal.tsum_mul_right]
+  rw [tsum_comm]
+  apply tsum_congr
+  intro s
+  simp only [mul_assoc,ENNReal.tsum_mul_left]
+
+private theorem dirac_response_expectation (s : S) (b a : A) (f : S → ℝ≥0∞) :
+    (∑' t, Law.dirac (s,b) (t,a) * f t) =
+      (by classical exact if a = b then f s else 0) := by
+  classical
+  by_cases he : a = b
+  · subst a
+    simp [Law.dirac]
+  · simp [Law.dirac,he]
+
+/-- Integrate the independent registry associated with a valid replay,
+    or the zero law for an impossible public transcript. -/
+noncomputable def replayExpectation (child : I → Protocol X Q A) (x : X)
+    (s : Option (ConcurrentReplayState I Q A R))
+    (f : ConcurrentState child R → ℝ≥0∞) : ℝ≥0∞ :=
+  match s with
+  | none => 0
+  | some (r,hs) => ∑' ss, registryPrefixLaw child x hs ss * f (r,ss)
+
+private theorem registry_length_of_shape (child : I → Protocol X Q A)
+    (ss : List ((i : I) × (child i).State)) (hs : List (I × History Q A))
+    (he : ss.map Sigma.fst = hs.map Prod.fst) : ss.length = hs.length := by
+  simpa only [List.length_map] using congrArg List.length he
+
+private theorem registry_handle_of_shape (child : I → Protocol X Q A)
+    (ss : List ((i : I) × (child i).State)) (hs : List (I × History Q A))
+    (he : ss.map Sigma.fst = hs.map Prod.fst) (k : Nat) :
+    (ss[k]?).isSome = (hs[k]?).isSome := by
+  have h := congrArg (fun l : List I => l[k]?) he
+  simp only [List.getElem?_map] at h
+  cases hss : ss[k]? <;> cases hhs : hs[k]? <;> simp_all
+
+/-- A response-conditioned transition acts on the independent registry
+    exactly as public replay does. Invalid routing contributes zero. -/
+theorem concurrentReplayStep_expectation (child : I → Protocol X Q A)
+    (admit : R → I → Option R) (initial : R) (x : X)
+    (s : ConcurrentReplayState I Q A R)
+    (q : ConcurrentQuery I Q) (a : ConcurrentAnswer A)
+    (f : ConcurrentState child R → ℝ≥0∞) :
+    replayExpectation child x (concurrentReplayStep admit s q a) f =
+      replayExpectation child x (some s) (fun t =>
+        ∑' u, (concurrentProtocol child admit initial).step x t q (u,a) * f u) := by
+  classical
+  obtain ⟨r,hs⟩ := s
+  cases q with
+  | inl i =>
+    cases he : admit r i with
+    | none =>
+      cases a with
+      | none =>
+        simp only [concurrentReplayStep,he,replayExpectation]
+        apply tsum_congr
+        intro ss
+        rw [show (concurrentProtocol child admit initial).step x (r,ss) (.inl i) =
+          Law.dirac ((r,ss),none) by simp [concurrentProtocol,he]]
+        change _ = registryPrefixLaw child x hs ss *
+          (∑' u : ConcurrentState child R, Law.dirac ((r,ss),(none : ConcurrentAnswer A)) (u,none) * f u)
+        rw [dirac_response_expectation]
+        simp
+      | some a =>
+        simp only [concurrentReplayStep,he,replayExpectation]
+        symm
+        apply tsum_eq_zero_iff.mpr
+        intro ss
+        rw [show (concurrentProtocol child admit initial).step x (r,ss) (.inl i) =
+          Law.dirac ((r,ss),none) by simp [concurrentProtocol,he]]
+        change registryPrefixLaw child x hs ss *
+          (∑' u : ConcurrentState child R, Law.dirac ((r,ss),(none : ConcurrentAnswer A)) (u,some a) * f u) = 0
+        rw [dirac_response_expectation]
+        simp
+    | some next =>
+      have step (ss : List ((j : I) × (child j).State)) :
+          (concurrentProtocol child admit initial).step x (r,ss) (.inl i) =
+            ((child i).init x).push (fun t =>
+              ((next,ss ++ [⟨i,t⟩]),some (.inl ss.length))) := by
+        simp [concurrentProtocol,he]
+      have hr :
+          replayExpectation child x (some (r,hs)) (fun t =>
+            ∑' u, (concurrentProtocol child admit initial).step x t (.inl i) (u,a) * f u) =
+          ∑' ss, registryPrefixLaw child x hs ss *
+            (if some (Sum.inl hs.length) = a then
+              ∑' t : (child i).State, (child i).init x t * f (next,ss ++ [⟨i,t⟩])
+            else 0) := by
+        change (∑' ss, registryPrefixLaw child x hs ss *
+          ∑' u, (concurrentProtocol child admit initial).step x (r,ss) (.inl i) (u,a) * f u) = _
+        apply registryPrefixLaw_expectation_congr
+        intro ss hshape
+        rw [step ss]
+        change (∑' u : ConcurrentState child R, ((child i).init x).push
+          (fun t => ((next,ss ++ [⟨i,t⟩]),some (.inl ss.length))) (u,a) * f u) = _
+        rw [Law.push_response_expectation]
+        have hl := registry_length_of_shape child ss hs hshape
+        rw [hl]
+        split <;> simp_all
+      rw [hr]
+      cases a with
+      | none => simp [concurrentReplayStep,he,replayExpectation]
+      | some a =>
+        cases a with
+        | inl k =>
+          by_cases hk : k = hs.length
+          · subst k
+            simp only [concurrentReplayStep,he,replayExpectation]
+            exact registryPrefixLaw_expectation_append child x hs i [] (fun ss => f (next,ss))
+          · simp [concurrentReplayStep,he,hk,Ne.symm hk,replayExpectation]
+        | inr a => simp [concurrentReplayStep,he,replayExpectation]
+  | inr kq =>
+    obtain ⟨k,q⟩ := kq
+    cases hk : hs[k]? with
+    | none =>
+      have hr :
+          replayExpectation child x (some (r,hs)) (fun t =>
+            ∑' u, (concurrentProtocol child admit initial).step x t (.inr (k,q)) (u,a) * f u) =
+          ∑' ss, registryPrefixLaw child x hs ss *
+            (if a = none then f (r,ss) else 0) := by
+        change (∑' ss, registryPrefixLaw child x hs ss *
+          ∑' u, (concurrentProtocol child admit initial).step x (r,ss) (.inr (k,q)) (u,a) * f u) = _
+        apply registryPrefixLaw_expectation_congr
+        intro ss hshape
+        have hvalid := registry_handle_of_shape child ss hs hshape k
+        have hnone : ss[k]? = none := by
+          cases he : ss[k]? <;> simp_all
+        rw [show (concurrentProtocol child admit initial).step x (r,ss) (.inr (k,q)) =
+          Law.dirac ((r,ss),none) by simp [concurrentProtocol,hnone]]
+        change (∑' u : ConcurrentState child R, Law.dirac ((r,ss),(none : ConcurrentAnswer A)) (u,a) * f u) = _
+        rw [dirac_response_expectation]
+        by_cases he : a = none <;> simp [he]
+      rw [hr]
+      cases a <;> simp [concurrentReplayStep,hk,replayExpectation]
+    | some entry =>
+      obtain ⟨i,h⟩ := entry
+      have hr :
+          replayExpectation child x (some (r,hs)) (fun t =>
+            ∑' u, (concurrentProtocol child admit initial).step x t (.inr (k,q)) (u,a) * f u) =
+          ∑' ss, registryPrefixLaw child x hs ss *
+            (match a with
+             | some (.inr b) => registryQueryExpectation child x ss k q b (fun us => f (r,us))
+             | _ => 0) := by
+        change (∑' ss, registryPrefixLaw child x hs ss *
+          ∑' u, (concurrentProtocol child admit initial).step x (r,ss) (.inr (k,q)) (u,a) * f u) = _
+        apply registryPrefixLaw_expectation_congr
+        intro ss hshape
+        have hvalid := registry_handle_of_shape child ss hs hshape k
+        cases hss : ss[k]? with
+        | none => simp [hss,hk] at hvalid
+        | some entry =>
+          obtain ⟨j,t⟩ := entry
+          rw [show (concurrentProtocol child admit initial).step x (r,ss) (.inr (k,q)) =
+            ((child j).step x t q).push (fun (u,b) =>
+              ((r,ss.set k ⟨j,u⟩),some (.inr b))) by simp [concurrentProtocol,hss]]
+          change (∑' u : ConcurrentState child R, ((child j).step x t q).push
+            (fun (v,b) => ((r,ss.set k ⟨j,v⟩),some (.inr b))) (u,a) * f u) = _
+          rw [Law.push_response_expectation]
+          cases a with
+          | none => simp
+          | some a =>
+            cases a with
+            | inl k => simp
+            | inr b =>
+              rw [tsum_prod']
+              simp only [registryQueryExpectation,hss]
+              apply tsum_congr
+              intro u
+              rw [tsum_eq_single b]
+              · simp
+              · intro c hc
+                simp [hc]
+      rw [hr]
+      cases a with
+      | none => simp [concurrentReplayStep,hk,replayExpectation]
+      | some a =>
+        cases a with
+        | inl k => simp [concurrentReplayStep,hk,replayExpectation]
+        | inr b =>
+          simp only [concurrentReplayStep,hk,replayExpectation]
+          exact registryPrefixLaw_expectation_set child x hs k i h hk q b (fun ss => f (r,ss))
+
+/-- Every prefix of the actual hidden-state execution has the independent
+    registry law obtained by public replay. -/
+theorem concurrent_prefix_expectation (child : I → Protocol X Q A)
+    (admit : R → I → Option R) (initial : R) (x : X)
+    (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
+    (f : ConcurrentState child R → ℝ≥0∞) :
+    (∑' s, (concurrentProtocol child admit initial).prefixState x h s * f s) =
+      replayExpectation child x (concurrentReplay admit initial h) f := by
+  induction h generalizing f with
+  | nil =>
+    change (∑' s, Law.dirac (initial,[]) s * f s) =
+      ∑' ss, Law.dirac [] ss * f (initial,ss)
+    rw [dirac_expectation,dirac_expectation]
+  | cons qa h ih =>
+    obtain ⟨q,a⟩ := qa
+    rw [Protocol.prefixState_expectation_cons (concurrentProtocol child admit initial) x h q a f]
+    rw [ih (fun s => ∑' t, (concurrentProtocol child admit initial).step x s q (t,a) * f t)]
+    rw [concurrentReplay]
+    cases concurrentReplay admit initial h with
+    | none => rfl
+    | some s =>
+      exact (concurrentReplayStep_expectation child admit initial x s q a f).symm
+
 /-- Candidate marginal prefix probability. The factorization theorem
     must identify this with the independently initialized hidden-state
     protocol's prefixWeight, not merely assume their equality. -/
@@ -294,6 +525,24 @@ noncomputable def concurrentPrefixProduct (child : I → Protocol X Q A)
   match concurrentReplay admit initial h with
   | none => 0
   | some s => (s.2.map fun e => (child e.1).prefixWeight x e.2).prod
+
+/-- Factorization for the actual concurrent protocol, including zero
+    mass for impossible public routing histories. -/
+theorem concurrent_prefixWeight_eq (child : I → Protocol X Q A)
+    (admit : R → I → Option R) (initial : R) (x : X)
+    (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) :
+    (concurrentProtocol child admit initial).prefixWeight x h =
+      concurrentPrefixProduct child admit initial x h := by
+  have he := concurrent_prefix_expectation child admit initial x h (fun _ => 1)
+  simp only [mul_one] at he
+  rw [show (concurrentProtocol child admit initial).prefixWeight x h =
+    replayExpectation child x (concurrentReplay admit initial h) (fun _ => 1) from he]
+  cases hr : concurrentReplay admit initial h with
+  | none => simp [replayExpectation,concurrentPrefixProduct,hr]
+  | some s =>
+    obtain ⟨r,hs⟩ := s
+    simpa only [replayExpectation,concurrentPrefixProduct,hr,mul_one] using
+      registryPrefixLaw_mass child x hs
 
 /-- The contribution of a fixed public routing history is a product of
     its individual child-prefix weights. This inequality is the all-good
