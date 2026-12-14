@@ -119,6 +119,11 @@ jobs:
           path: .lake/build
           key: ${{ steps.keys.outputs.project }}
 
+      - name: Compare direct and indexed traversal
+        run: |
+          lake build noiseBench
+          .lake/build/bin/noiseBench
+
       - uses: actions/upload-artifact@v4
         with:
           name: native-linux
