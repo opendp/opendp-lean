@@ -44,4 +44,45 @@ theorem reductionCertificate {fmt : FloatFormat}
     (t.sumAbs_nonneg Model.toReal)).trans
     (mul_le_mul_of_nonneg_left ha hfactor)
 
+/-- A linear bound avoids constructing a potentially enormous rational
+    power when the public depth is large. -/
+private theorem reductionGrowth_le (u : ℝ) (D : Nat) (hu : 0 ≤ u)
+    (hD : 2 * (D : ℝ) * u ≤ 1) :
+    (1 + u)^D ≤ 1 + 2 * (D : ℝ) * u := by
+  induction D with
+  | zero => simp
+  | succ n ih =>
+    have hn : 2 * (n : ℝ) * u ≤ 1 := by
+      push_cast at hD
+      nlinarith
+    have hstep : (1 + 2 * (n : ℝ) * u) * (1 + u) ≤
+        1 + 2 * ((n : ℝ) + 1) * u := by
+      have h := mul_le_mul_of_nonneg_right hn hu
+      nlinarith
+    rw [pow_succ, Nat.cast_succ]
+    exact (mul_le_mul_of_nonneg_right (ih hn) (by positivity)).trans hstep
+
+/-- The cheaper public certificate uses only multiplication and comparison.
+    This is particularly useful for long sequential or blocked reductions. -/
+theorem reductionLinearCertificate {fmt : FloatFormat}
+    (t : ReductionTree (Model fmt)) (D : Nat) (A : ℝ)
+    (hf : fmt.isIEEE = true)
+    (hleaf : ∀ x ∈ t.leaves, Model.isFinite x = true)
+    (hd : t.depth ≤ D) (ha : t.sumAbs Model.toReal ≤ A)
+    (hsmall : 2 * (D : ℝ) * Model.unitRoundoffIn fmt .nearest ≤ 1)
+    (hlimit : (1 + 2 * (D : ℝ) * Model.unitRoundoffIn fmt .nearest) * A ≤
+      (Model.posMaxFinite fmt).toReal) :
+    Model.ReductionTree.InRange .nearest t ∧
+    |Model.toReal (t.eval (fun x y => Model.add x y (mode := .nearest)) id) -
+      (t.leaves.map Model.toReal).sum| ≤
+      2 * (D : ℝ) * Model.unitRoundoffIn fmt .nearest * A := by
+  let u := Model.unitRoundoffIn fmt .nearest
+  have hA : 0 ≤ A := (t.sumAbs_nonneg Model.toReal).trans ha
+  have hg := reductionGrowth_le u D (Model.unitRoundoffIn_pos fmt .nearest).le hsmall
+  obtain ⟨hr,he⟩ := reductionCertificate t D A hf hleaf hd ha
+    ((mul_le_mul_of_nonneg_right hg hA).trans hlimit)
+  refine ⟨hr, he.trans ?_⟩
+  change ((1 + u)^D - 1) * A ≤ 2 * (D : ℝ) * u * A
+  exact mul_le_mul_of_nonneg_right (by linarith) hA
+
 end OpenDP
