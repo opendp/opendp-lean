@@ -16,3 +16,4 @@ public import OpenDP.Measurements.CanonicalReporting
 public import OpenDP.Measurements.CanonicalShift
 public import OpenDP.Measurements.PoissonMixture
 public import OpenDP.Measurements.ALP
+public import OpenDP.Measurements.CanonicalCDFTransport
