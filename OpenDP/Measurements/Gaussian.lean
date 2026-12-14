@@ -201,6 +201,43 @@ theorem gaussianAt_hockeyStick (num den : Nat) (hn : 0 < num) (hd : 0 < den)
         rate*((z : ℝ)-(k : ℝ))^2-rate*(z : ℝ)^2 := by ring
     exact mul_le_mul' le_rfl (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by linarith only [h,hpoly])))
 
+theorem gaussianAt_profile_bound (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x y : Int) (d : Nat) (h₁ : x ≤ y+(d : Int)) (h₂ : y ≤ x+(d : Int))
+    (c delta : ℝ≥0∞) (hc : 1 ≤ c) (hf : c ≠ ∞)
+    (h : ∀ event, Law.mass (gaussianAt num den hn hd 0).law event ≤
+      c*Law.mass (gaussianAt num den hn hd (d : Int)).law event+delta)
+    (event : Int → Bool) :
+    Law.mass (gaussianAt num den hn hd x).law event ≤
+      c*Law.mass (gaussianAt num den hn hd y).law event+delta := by
+  apply Law.locationProfile_bound (fun a => (gaussianAt num den hn hd a).law) _ _
+    (fun a => gaussianAt_normalized num den hn hd a) x y d h₁ h₂ c delta hc hf h event
+  · intro a z
+    rw [gaussianAt_law,gaussianAt_law]
+    unfold gaussianWeight
+    push_cast
+    rw [sub_zero]
+  · intro u v huv
+    rw [gaussianAt_law,gaussianAt_law]
+    apply mul_le_mul' le_rfl
+    apply ENNReal.ofReal_le_ofReal
+    apply Real.exp_le_exp.mpr
+    simp only [Int.cast_zero,sub_zero]
+    have hsquare (z : Int) : (z.natAbs : ℝ)^2 = (z : ℝ)^2 := by
+      by_cases h : 0 ≤ z
+      · have h' : (z.natAbs : Int) = z := by omega
+        have hc := congrArg (fun t : Int => (t : ℝ)) h'
+        simp only [Int.cast_natCast] at hc
+        rw [hc]
+      · have h' : (z.natAbs : Int) = -z := by omega
+        have hc := congrArg (fun t : Int => (t : ℝ)) h'
+        simp only [Int.cast_natCast,Int.cast_neg] at hc
+        rw [hc,neg_sq]
+    have hle : (u.natAbs : ℝ) ≤ (v.natAbs : ℝ) := by exact_mod_cast huv
+    have hs : (u : ℝ)^2 ≤ (v : ℝ)^2 := by
+      rw [← hsquare u,← hsquare v]
+      nlinarith [Nat.cast_nonneg (α := ℝ) u.natAbs]
+    exact mul_le_mul_of_nonpos_left hs (neg_nonpos.mpr (by positivity))
+
 /-- The Renyi integrand is a Gaussian with a shifted real center times
     exp(c*alpha*(alpha-1)*(x-y)^2). -/
 private theorem gaussianMoment (C : ℝ≥0∞) (hC0 : C ≠ 0) (hCt : C ≠ ∞)
