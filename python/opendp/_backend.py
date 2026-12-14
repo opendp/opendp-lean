@@ -235,6 +235,7 @@ class _Runtime:
         spec = spec_from_file_location("_opendp_lean_bindings", path.parent / "bindings.py")
         module = module_from_spec(spec)
         spec.loader.exec_module(module)
+        self.error_variants = module.ERROR_VARIANTS
         self.lib = module.configure(c.CDLL(str(path)))
         if self.lib.odp_init():
             raise OpenDPError("Lean runtime initialization failed")
@@ -364,9 +365,7 @@ def _with_callback(name, value, function, *args):
 
 
 def _raise_status(name, status):
-    variant = {3: "DomainMismatch", 4: "MetricMismatch", 5: "InvalidDistance",
-               6: "Type", 7: "NumericError", 8: "Overflow", 9: "Callback", 12: "FailedFunction", 13: "Entropy",
-               14: "Interrupted"}.get(status, "FFI")
+    variant = _rt().error_variants.get(status, "FFI")
     raise OpenDPException(variant, f"{name} failed")
 
 

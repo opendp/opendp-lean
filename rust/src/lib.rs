@@ -7,37 +7,7 @@ use std::{marker::PhantomData, ptr::NonNull, rc::Rc, sync::OnceLock};
 mod ffi { include!(concat!(env!("OUT_DIR"), "/bindings.rs")); }
 use ffi::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
-    FFI,
-    DomainMismatch,
-    MetricMismatch,
-    InvalidDistance,
-    Type,
-    NumericError,
-    Overflow,
-    Callback,
-    FailedFunction,
-    Entropy,
-    Interrupted,
-}
-impl Error {
-    fn from_status(status: i32) -> Self {
-        match status {
-            3 => Self::DomainMismatch,
-            4 => Self::MetricMismatch,
-            5 => Self::InvalidDistance,
-            6 => Self::Type,
-            7 => Self::NumericError,
-            8 => Self::Overflow,
-            9 => Self::Callback,
-            12 => Self::FailedFunction,
-            13 => Self::Entropy,
-            14 => Self::Interrupted,
-            _ => Self::FFI,
-        }
-    }
-}
+pub use ffi::Error;
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self:?}")

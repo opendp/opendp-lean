@@ -49,3 +49,10 @@ run_cmd do
         | .error err => throwError "{name}: {err}"
   if rows.isEmpty then throwError "no OpenDP exports found"
   liftIO (IO.FS.writeFile "build/exports.tsv" (String.intercalate "\n" rows.toList ++ "\n"))
+  let errors ← liftTermElabM do
+    let info ← getConstInfoInduct ``OpenDP.Dynamic.Error
+    info.ctors.mapM fun ctor => do
+      let value ← Meta.whnf (mkApp (mkConst ``OpenDP.Dynamic.Error.codeNat) (mkConst ctor))
+      let some code ← Meta.getNatValue? value | throwError "nonliteral ABI error code: {ctor}"
+      return s!"{ctor.getString!}\t{code}"
+  liftIO (IO.FS.writeFile "build/errors.tsv" (String.intercalate "\n" errors ++ "\n"))

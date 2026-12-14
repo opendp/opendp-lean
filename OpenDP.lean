@@ -38,7 +38,7 @@ inductive Error where
   deriving DecidableEq
 
 /-- Stable ABI status codes; 1 and 2 remain reserved for legacy failures. -/
-def Error.code : Error → UInt64
+def Error.codeNat : Error → Nat
   | .domainMismatch => 3
   | .metricMismatch => 4
   | .invalidDistance => 5
@@ -49,6 +49,8 @@ def Error.code : Error → UInt64
   | .failedFunction => 12
   | .entropy => 13
   | .interrupted => 14
+
+def Error.code (e : Error) : UInt64 := e.codeNat.toUInt64
 
 
 /-- Reified interchange types; no registry or Cartesian product of types. -/

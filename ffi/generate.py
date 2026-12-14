@@ -59,6 +59,13 @@ def pytype(t):
 
 def main(out):
     out.mkdir(parents=True, exist_ok=True)
+    errors = {}
+    for line in (out / "errors.tsv").read_text().splitlines():
+        name, code = line.split("\t")
+        code = int(code)
+        if code in errors or not 3 <= code < 2**31:
+            raise ValueError(f"invalid or duplicate ABI error code: {code}")
+        errors[code] = name[0].upper() + name[1:]
     header = []
     wrappers = []
     signatures = []
@@ -146,7 +153,7 @@ def main(out):
           "} odp_callback;\n"
         + "\n".join(header) + "\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
     (out / "wrappers.inc").write_text("\n\n".join(wrappers) + "\n")
-    lines = ["import ctypes as c", ""]
+    lines = ["import ctypes as c", "", f"ERROR_VARIANTS = {errors!r}", ""]
     for v in HANDLES.values():
         lines.extend([f"class {v}(c.c_void_p):", "    pass", ""])
     lines.extend([
@@ -174,8 +181,14 @@ def main(out):
                 "out64": "*mut u64", "words": "*mut u64", "buffer": "*mut f64",
                 "measurements": "*const *const odp_measurement", "void": "()"}[t]
 
-    rust = ["#[repr(C)] pub struct " + v + " { _opaque: [u8; 0] }"
-            for v in HANDLES.values()]
+    rust = ["#[derive(Debug, Clone, Copy, PartialEq, Eq)]", "pub enum Error {", "    FFI,"]
+    rust.extend(f"    {name}," for name in errors.values())
+    rust.extend(["}", "impl Error {", "    pub(super) fn from_status(status: i32) -> Self {",
+                 "        match status {"])
+    rust.extend(f"            {code} => Self::{name}," for code, name in errors.items())
+    rust.extend(["            _ => Self::FFI,", "        }", "    }", "}"])
+    rust.extend("#[repr(C)] pub struct " + v + " { _opaque: [u8; 0] }"
+                for v in HANDLES.values())
     rust.extend([
         "#[repr(C)] pub struct odp_callback {",
         "    pub context: *mut ::core::ffi::c_void,",
