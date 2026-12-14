@@ -392,35 +392,61 @@ theorem floatThresholdAligned_mixture (fmt : ReleaseFormat) (gaussian : Bool)
       simpa only [Function.comp_apply,k,cost,hc,Option.getD_some] using
         floatThresholdAt_zCDP fmt scale threshold hs (left a) (right a) hl hr c hc
 
-def floatThresholdCalibration (gaussian : Bool) (scale threshold : Rat)
+/-- Convert the normalized metric to the powered norm used by the noise law. -/
+def floatThresholdPowered (gaussian : Bool) (power : Nat) (b : PartitionBounds) : Rat :=
+  if gaussian && power == 1 then rationalMajorizingSquare b.cap b.powered
+  else b.powered
+
+def floatThresholdCalibration (gaussian : Bool) (power : Nat) (scale threshold : Rat)
     (l0 : Nat) (b : PartitionBounds) : Option (Rat × Rat) :=
   if scale = 0 then none
   else if b.cap ≤ |threshold| then
-    some (if gaussian then b.powered/(2*scale^2) else b.powered/scale,
+    some (if gaussian then floatThresholdPowered gaussian power b/(2*scale^2) else b.powered/scale,
       repeatedSlackUpper (continuousThresholdTailUpper gaussian scale (|threshold|-b.cap)) l0)
   else none
 
-theorem floatThresholdCalibration_sound (fmt : ReleaseFormat) (gaussian : Bool)
+theorem floatThresholdCalibration_sound (fmt : ReleaseFormat) (gaussian : Bool) (power : Nat)
+    (hpower : power = 1 ∨ (gaussian = true ∧ power = 2))
     (scale threshold : Rat) (hs : 0 ≤ scale) (keys : List K)
     (left right : K → FloatMapLocation fmt) (n : Nat) (b : PartitionBounds) (e delta : Rat)
-    (hp : 0 ≤ b.powered)
-    (he : floatThresholdCalibration gaussian scale threshold n b = some (e,delta))
+    (hp : 0 ≤ b.powered) (hb : 0 ≤ b.cap)
+    (he : floatThresholdCalibration gaussian power scale threshold n b = some (e,delta))
     (hcount : (keys.filter (fun k => decide (left k ≠ right k))).length ≤ n)
     (hcost : (keys.map (fun k => (floatMapLocationDistance (left k) (right k)).getD 0 ^
-      (if gaussian then 2 else 1 : Nat))).sum ≤ b.powered)
+      power)).sum ≤ b.powered)
     (hcap : ∀ k ∈ keys, ∃ v, floatMapLocationDistance (left k) (right k) = some v ∧ v ≤ b.cap) :
     let noise := floatThresholdAt fmt gaussian scale threshold
     0 ≤ e ∧ WithMixture delta (vectorNoise (noise ∘ left) keys).law
       (vectorNoise (noise ∘ right) keys).law (thresholdCore gaussian e) := by
+  let cost (k : K) := (floatMapLocationDistance (left k) (right k)).getD 0
+  let powered := floatThresholdPowered gaussian power b
+  have hc (k : K) (hk : k ∈ keys) : 0 ≤ cost k ∧ cost k ≤ b.cap := by
+    obtain ⟨v,hv,hvle⟩ := hcap k hk
+    exact ⟨floatMapLocationDistance_nonneg _ _,by simpa only [cost,hv,Option.getD_some] using hvle⟩
+  have hcost' : (keys.map (fun k => cost k^(if gaussian then 2 else 1 : Nat))).sum ≤ powered := by
+    rcases hpower with rfl | ⟨rfl,rfl⟩
+    · cases gaussian
+      · simpa only [powered,floatThresholdPowered,Bool.false_and,ite_false,Bool.false_eq_true,pow_one,cost] using hcost
+      · have h := rationalMajorizingSquare_sound (keys.map cost) b.cap b.powered hb hp
+          (fun a ha => by obtain ⟨k,hk,rfl⟩ := List.mem_map.mp ha; exact hc k hk)
+          (by simpa only [pow_one,cost] using hcost)
+        simpa [powered,floatThresholdPowered,List.map_map,Function.comp_def] using h
+    · exact hcost
+  have hp' : 0 ≤ powered := by
+    apply le_trans _ hcost'
+    apply List.sum_nonneg
+    intro a ha
+    obtain ⟨k,_,rfl⟩ := List.mem_map.mp ha
+    exact pow_nonneg (floatMapLocationDistance_nonneg _ _) _
   by_cases hs0 : scale = 0
   · simp [floatThresholdCalibration,hs0] at he
   · have hs' : 0 < scale := lt_of_le_of_ne hs (Ne.symm hs0)
     by_cases ht : b.cap ≤ |threshold|
     · have heq := Option.some.inj (show some
-          (if gaussian then b.powered/(2*scale^2) else b.powered/scale,
+          (if gaussian then powered/(2*scale^2) else b.powered/scale,
             repeatedSlackUpper (continuousThresholdTailUpper gaussian scale (|threshold|-b.cap)) n) =
-          some (e,delta) from by simpa [floatThresholdCalibration,hs0,ht] using he)
-      have he' : e = (if gaussian then b.powered/(2*scale^2) else b.powered/scale) :=
+          some (e,delta) from by simpa [floatThresholdCalibration,hs0,ht,powered] using he)
+      have he' : e = (if gaussian then powered/(2*scale^2) else b.powered/scale) :=
         (congrArg Prod.fst heq).symm
       have hd' : delta = repeatedSlackUpper
           (continuousThresholdTailUpper gaussian scale (|threshold|-b.cap)) n :=
@@ -428,27 +454,29 @@ theorem floatThresholdCalibration_sound (fmt : ReleaseFormat) (gaussian : Bool)
       subst e
       subst delta
       have hm := floatThresholdAligned_mixture fmt gaussian scale threshold hs' keys left right
-        n b.powered b.cap ht hcost hcount hcap
+        n powered b.cap ht hcost' hcount hcap
       cases gaussian
       · exact ⟨div_nonneg hp hs,hm⟩
-      · exact ⟨div_nonneg hp (by positivity),hm⟩
+      · exact ⟨div_nonneg hp' (by positivity),hm⟩
     · simp [floatThresholdCalibration,hs0,ht] at he
 
 /-- Native continuous thresholding uses the common sparse-measurement
     constructor with exact floating locations and canonical releases. -/
 def makeFloatThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
     [LE A] [FloatCarrier A] [ExactRatCast Q]
-    (gaussian : Bool) (domain : MapDomain K (FloatDomain A))
-    (metric : L0PInfDistance (if gaussian then 2 else 1) (AbsoluteDistance Q))
+    (gaussian : Bool) {power : Nat} (hpower : power = 1 ∨ (gaussian = true ∧ power = 2))
+    (domain : MapDomain K (FloatDomain A))
+    (metric : L0PInfDistance power (AbsoluteDistance Q))
     (hc : domain.valueDomain.nan = false) (scale threshold : Rat) (hs : 0 ≤ scale) :
     VerifiedMeasurement (MapDomain K (FloatDomain A))
-      (L0PInfDistance (if gaussian then 2 else 1) (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
   let fmt := FloatCarrier.format (A := A)
   let noise := floatThresholdAt fmt gaussian scale threshold
-  let m := makeThresholdMap (power := if gaussian then 2 else 1)
-    (by cases gaussian <;> decide) gaussian false domain metric
-    (show 0 < (if gaussian then 2 else 1 : Nat) ∧ domain.valueDomain.nan = false from
-      ⟨by cases gaussian <;> decide,hc⟩)
+  let hp : power = 1 ∨ power = 2 := hpower.imp id And.right
+  let m := makeThresholdMap (power := power)
+    hp gaussian false domain metric
+    (show 0 < power ∧ domain.valueDomain.nan = false from
+      ⟨by rcases hp with rfl | rfl <;> decide,hc⟩)
     floatMapEmbed noise
     (floatThresholdAt_normalized fmt gaussian scale threshold hs)
     (by intro c; simp [noise,floatThresholdAt,Sampler.run_pure])
@@ -456,7 +484,6 @@ def makeFloatThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
     floatMapLocationDistance_comm (by intro h; contradiction)
     (by
       intro x y d h
-      let power := if gaussian then 2 else 1
       have h' : (letI : DecidableEq (Domain.Carrier K) := Classical.decEq _;
           floatMapClose power x y d) := h
       have he : Classical.decEq (Domain.Carrier K) =
@@ -470,24 +497,25 @@ def makeFloatThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
         funext k
         exact (floatMapLocationDistance_agrees _ _).symm
       rwa [hcost] at h')
-    (floatThresholdCalibration gaussian scale threshold)
-    (fun keys left right n b e delta hp _ he hcnt hsum hcap =>
-      floatThresholdCalibration_sound fmt gaussian scale threshold hs keys left right n b e delta
-        hp he hcnt hsum hcap)
+    (floatThresholdCalibration gaussian power scale threshold)
+    (fun keys left right n b e delta htotal hcap0 he hcnt hsum hcap =>
+      floatThresholdCalibration_sound fmt gaussian power hpower scale threshold hs keys left right n b e delta
+        htotal hcap0 he hcnt hsum hcap)
   m.postprocess (List.map (fun kv => (kv.1,FloatCarrier.decode kv.2)))
 
 def makeFloatThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
     [LE A] [FloatCarrier A] [ExactRatCast Q]
-    (gaussian : Bool) (domain : MapDomain K (FloatDomain A))
-    (metric : L0PInfDistance (if gaussian then 2 else 1) (AbsoluteDistance Q))
+    (gaussian : Bool) {power : Nat} (hpower : power = 1 ∨ (gaussian = true ∧ power = 2))
+    (domain : MapDomain K (FloatDomain A))
+    (metric : L0PInfDistance power (AbsoluteDistance Q))
     (scale : Float) (threshold : Rat) :
     Option (VerifiedMeasurement (MapDomain K (FloatDomain A))
-      (L0PInfDistance (if gaussian then 2 else 1) (AbsoluteDistance Q)) (List (Domain.Carrier K × A))) :=
+      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × A))) :=
   match decodeFloat scale with
   | none => none
   | some s =>
     if hc : domain.valueDomain.nan = false then
-      if hs : 0 ≤ s then some (makeFloatThreshold gaussian domain metric hc s threshold hs)
+      if hs : 0 ≤ s then some (makeFloatThreshold gaussian hpower domain metric hc s threshold hs)
       else none
     else none
 
