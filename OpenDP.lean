@@ -466,7 +466,7 @@ def ffiMakeFieldMoments (s : PackedSpace)
     if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
     let domain := d.vector.elementDomain
     let mut rest := ids
-    let mut blocks : Array (Sum (AngularMomentBlock domain) (CertifiedMomentBlock domain)) := #[]
+    let mut blocks : Array (AngularMomentBlock domain) := #[]
     let specs := ((sc.data.toList.zip ls).zip ks).zip os.data.toList
     for ((((scale,len),kind),off),(trace,offset)) in specs.zip (ts.data.toList.zip cs.data.toList) do
       if !(decodeFloat scale).isSome then none else
@@ -474,37 +474,67 @@ def ffiMakeFieldMoments (s : PackedSpace)
         if h : i < domain.fields.size then some ⟨i,h⟩ else none
       rest := rest.drop len
       let block ← if kind == 0 then
-          some (.inl (MomentProductBlock.encoding ⟨scale,fields⟩).angular)
+          some (MomentProductBlock.encoding ⟨scale,fields⟩).angular
         else if kind == 3 then
           match fields with
           | i :: product =>
-            (makeAngularTraceBlock? (MomentProductBlock.encoding ⟨scale,product⟩)
-              i trace offset).map Sum.inl
+            makeAngularTraceBlock? (MomentProductBlock.encoding ⟨scale,product⟩)
+              i trace offset
           | [] => none
         else if kind == 1 || kind == 2 then
           match fields.reverse with
           | i :: preFields => do
             let e ← makeCompactGramEncoding? domain i scale off preFields.reverse
-            if kind == 2 then
-              if preFields.isEmpty then
-                match makeAngularTraceBlock? e i trace offset with
-                | some b => some (.inl b)
-                | none => (makeTraceGramBlock? domain i e trace offset).map Sum.inr
-              else (makePrefixedTraceGramBlock? domain i preFields.reverse e trace offset).map Sum.inr
-            else some (.inl e.angular)
+            if kind == 2 then makeAngularTraceBlock? e i trace offset preFields.reverse
+            else some e.angular
           | [] => none
         else none
       blocks := blocks.push block
-    let ordinary : Option (List (AngularMomentBlock domain)) :=
-      blocks.toList.mapM (fun b => match b with | .inl e => some e | .inr _ => none)
-    let certified := match ordinary with
-      | some es => certifyJointAngularMomentProducts domain es
-      | none => blocks.toList.map (fun b => match b with
-          | .inl e => e.block
-          | .inr c => c)
+    let certified := certifyJointAngularMomentProducts domain blocks.toList
     let t ← makeCertifiedFieldBlocks? domain d.maxRows certified d.vector.size.isSome
     return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none
 
+
+/-- Public sparse polynomials in bounded aligned fields. Each output is
+    a sum of public monomials. The common constructor derives its own
+    conservative ideal energy and floating-point error certificates. -/
+@[export odp_lean_make_polynomial_moments]
+def ffiMakePolynomialMoments (s : PackedSpace)
+    (counts scales lengths indices : Value) : Option Packed := do
+  match s with
+  | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
+    let cs ← counts.as .natList
+    let sc ← scales.as .f64Array
+    let ls ← lengths.as .natList
+    let ids ← indices.as .natList
+    if cs.sum != sc.size || sc.size != ls.length || ids.length != 2*ls.sum then none else
+    if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
+    let domain := d.vector.elementDomain
+    let mut rest := ids
+    let mut terms : Array (MomentTerm (MomentFieldIndex domain)) := #[]
+    for (scale,len) in sc.data.toList.zip ls do
+      if !(decodeFloat scale).isSome then none else
+      let mut factors : Array (MomentFieldIndex domain) := #[]
+      for _ in [:len] do
+        match rest with
+        | a :: b :: tail =>
+          if ha : a < domain.fields.size then
+            if hb : b < (domain.fields[a]'ha).width then
+              factors := factors.push ⟨⟨a,ha⟩,⟨b,hb⟩⟩
+              rest := tail
+            else none
+          else none
+        | _ => none
+      terms := terms.push ⟨scale,factors.toList⟩
+    let mut remaining := terms.toList
+    let mut polys : Array (MomentCoordinate (MomentFieldIndex domain)) := #[]
+    for count in cs do
+      polys := polys.push (MomentCoordinate.sum (remaining.take count))
+      remaining := remaining.drop count
+    let t ← makeFieldPolynomialMoments? domain d.maxRows
+      (fun i : Fin polys.size => polys[i.val]'i.isLt) d.vector.size.isSome
+    return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
+  | _ => none
 
 end OpenDP.Dynamic

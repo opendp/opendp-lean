@@ -1332,10 +1332,9 @@ def make_field_moments(input_domain, input_metric=None, *, blocks):
     The off-diagonal scale's square must not exceed twice the diagonal scale's square.
     A (scale, (*prefix, field), off_scale, trace_scale, offset) block
     appends one trace deficit per prefix coordinate after the Gram.
-    A nonempty prefix requires nonnegative fields and the exact deficit offset.
-    The trace scale's magnitude may not exceed the diagonal scale's.
-    The exact deficit offset -trace_scale * radius**2 preserves the
-    ideal addition and replacement bounds of the original Gram.
+    Prefix fields must be nonnegative. The exact deficit offset is
+    -trace_scale * radius**2, and the trace scale's magnitude may not
+    exceed the diagonal scale's. Both ideal bounds are preserved.
     A (scale, fields, (field, trace_scale, offset)) block allocates the
     radial slack of a full product to a scalar deficit of a participating
     field. The exact offset and squared scale budget are checked natively.
@@ -1361,6 +1360,30 @@ def make_field_moments(input_domain, input_metric=None, *, blocks):
 def then_field_moments(*, blocks):
     return _Partial(make_field_moments, blocks=_moment_blocks(blocks))
 
+
+
+def make_polynomial_moments(input_domain, input_metric=None, *, coordinates):
+    """Joint sparse polynomial moments of bounded, aligned fields.
+
+    Each output coordinate is a sequence of (scale, factors) monomials.
+    Each factor is (field_index, coordinate_index). The empty monomial
+    is constant and the empty polynomial is zero. Coefficients are
+    interpreted exactly as binary64; the native constructor derives
+    its own conservative energy and numerical error bounds.
+    """
+    coordinates = tuple(tuple(poly) for poly in coordinates)
+    terms = [(scale, tuple(factors)) for poly in coordinates for scale, factors in poly]
+    counts = _encode(_Code.NAT_LIST, [len(poly) for poly in coordinates])
+    scales = _encode(_Code.F64_ARRAY, [scale for scale, _ in terms])
+    lengths = _encode(_Code.NAT_LIST, [len(factors) for _, factors in terms])
+    indices = _encode(_Code.NAT_LIST, [i for _, factors in terms for a, b in factors for i in (a, b)])
+    return _construct(Transformation, "make_polynomial_moments", input_domain, input_metric,
+                      counts._h, scales._h, lengths._h, indices._h)
+
+
+def then_polynomial_moments(*, coordinates):
+    return _Partial(make_polynomial_moments,
+                    coordinates=tuple(tuple((s, tuple(fs)) for s, fs in p) for p in coordinates))
 
 
 def _make_threshold(name, input_domain, input_metric, scale, threshold):
