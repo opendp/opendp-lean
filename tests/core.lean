@@ -45,3 +45,14 @@ example (s : PackedSpace) (h : s.kind = ⟨.bool,.l2Float⟩) : False := by
     change k = ⟨.bool,.l2Float⟩ at h
     subst k
     exact hc
+
+-- A different descriptor over the same carrier inherits its unrestricted metric.
+structure NonnegativeInt where
+  deriving DecidableEq
+instance : Domain NonnegativeInt where
+  Carrier := Int
+  member _ x := 0 ≤ x
+
+example : MetricSpace NonnegativeInt (AbsoluteDistance Nat) := inferInstance
+example : MetricSpace (VectorDomain NonnegativeInt) SymmetricDistance := inferInstance
+example : MetricSpace (VectorDomain NonnegativeInt) (L2Distance Float) := inferInstance

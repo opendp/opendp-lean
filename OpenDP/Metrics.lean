@@ -18,8 +18,8 @@ instance {Q : Type} : Metric (AbsoluteDistance Q) := ⟨Q⟩
 
 abbrev RatAbsoluteDistance := AbsoluteDistance Rat
 
-instance : MetricSpace RatDomain RatAbsoluteDistance where
-  close _ _ (x : Rat) (y : Rat) (d : Rat) := |x-y| ≤ d
+instance : MetricOn Rat RatAbsoluteDistance where
+  close _ (x : Rat) (y : Rat) (d : Rat) := |x-y| ≤ d
 
 /-- Binary64 inputs and radii are interpreted exactly, without doing
     floating-point subtraction. A finite radius cannot join a finite
@@ -70,32 +70,32 @@ instance : Metric SymmetricDistance := ⟨Nat⟩
 @[reducible]
 instance : Metric DiscreteDistance := ⟨Bool⟩
 
-instance : MetricSpace (IntDomain Nat) AbsoluteDistance where
-  close _ _ (x : Nat) (y : Nat) (d : Nat) := x ≤ y+d ∧ y ≤ x+d
+instance : MetricOn Nat AbsoluteDistance where
+  close _ (x : Nat) (y : Nat) (d : Nat) := x ≤ y+d ∧ y ≤ x+d
 
-instance : MetricSpace (IntDomain Int) AbsoluteDistance where
-  close _ _ (x : Int) (y : Int) (d : Nat) := x ≤ y+(d : Int) ∧ y ≤ x+(d : Int)
+instance : MetricOn Int AbsoluteDistance where
+  close _ (x : Int) (y : Int) (d : Nat) := x ≤ y+(d : Int) ∧ y ≤ x+(d : Int)
 
-instance : MetricSpace (IntDomain Int) (AbsoluteDistance Float) where
-  close _ _ (x : Int) (y : Int) (d : Float) :=
+instance : MetricOn Int (AbsoluteDistance Float) where
+  close _ (x : Int) (y : Int) (d : Float) :=
     floatIntegralClose d (fun r => x ≤ y+(r : Int) ∧ y ≤ x+(r : Int))
 
-instance : MetricSpace (IntDomain Nat) DirectionalDistance where
-  close _ _ (x : Nat) (y : Nat) (d : Nat × Nat) := x ≤ y+d.1 ∧ y ≤ x+d.2
+instance : MetricOn Nat DirectionalDistance where
+  close _ (x : Nat) (y : Nat) (d : Nat × Nat) := x ≤ y+d.1 ∧ y ≤ x+d.2
 
-instance : MetricSpace FloatArrayDomain LengthDistance where
-  close _ _ (x : FloatArray) (y : FloatArray) (d : Nat) := x.size ≤ y.size+d ∧ y.size ≤ x.size+d
+instance : MetricOn FloatArray LengthDistance where
+  close _ (x : FloatArray) (y : FloatArray) (d : Nat) := x.size ≤ y.size+d ∧ y.size ≤ x.size+d
 
 /-- Unordered insertion/deletion adjacency. Common records cancel with
     multiplicity; no equality test or ordering on the carrier is required. -/
 def SymmetricClose (x y : List A) (d : Nat) : Prop :=
   ∃ c a b : List A, x.Perm (c ++ a) ∧ y.Perm (c ++ b) ∧ a.length + b.length ≤ d
 
-instance [Domain D] : MetricSpace (VectorDomain D) SymmetricDistance where
-  close _ _ x y d := SymmetricClose x y d
+instance : MetricOn (List A) SymmetricDistance where
+  close _ x y d := SymmetricClose x y d
 
-instance : MetricSpace BoolDomain DiscreteDistance where
-  close _ _ (x : Bool) (y : Bool) (d : Bool) := d = true ∨ x = y
+instance : MetricOn Bool DiscreteDistance where
+  close _ (x : Bool) (y : Bool) (d : Bool) := d = true ∨ x = y
 
 /-- Coordinate distances on equal-length integer vectors. -/
 inductive L1Distance (Q : Type := Nat) where | unit deriving DecidableEq
@@ -110,19 +110,19 @@ instance {Q : Type} : Metric (L2Distance Q) := ⟨Q⟩
 def coordinateDistance (power : Nat) (x y : List Int) : Nat :=
   (List.zipWith (fun a b => (a-b).natAbs ^ power) x y).sum
 
-instance : MetricSpace (VectorDomain (IntDomain Int)) L1Distance where
-  close _ _ x y d := x.length = y.length ∧ coordinateDistance 1 x y ≤ d
+instance : MetricOn (List Int) L1Distance where
+  close _ x y d := x.length = y.length ∧ coordinateDistance 1 x y ≤ d
 
-instance : MetricSpace (VectorDomain (IntDomain Int)) (L1Distance Float) where
-  close _ _ x y d :=
+instance : MetricOn (List Int) (L1Distance Float) where
+  close _ x y d :=
     floatIntegralClose d (fun r => x.length = y.length ∧ coordinateDistance 1 x y ≤ r)
 
-instance : MetricSpace (VectorDomain (IntDomain Int)) (L2Distance Rat) where
-  close _ _ x y (d : Rat) := 0 ≤ d ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ d*d
+instance : MetricOn (List Int) (L2Distance Rat) where
+  close _ x y (d : Rat) := 0 ≤ d ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ d*d
 
 /-- Binary64 is a public radius type, independent of the integer carrier. -/
-instance : MetricSpace (VectorDomain (IntDomain Int)) (L2Distance Float) where
-  close _ _ x y (d : Float) :=
+instance : MetricOn (List Int) (L2Distance Float) where
+  close _ x y (d : Float) :=
     match decodeFloat d with
     | none => d.toBits = 0x7ff0000000000000
     | some q => 0 ≤ q ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ q*q

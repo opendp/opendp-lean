@@ -23,6 +23,15 @@ class MetricSpace (D M : Type) [Domain D] [Metric M] where
   compatible : D → M → Prop := fun _ _ => True
   close : D → M → Domain.Carrier D → Domain.Carrier D → Metric.Distance M → Prop
 
+/-- A relation applicable to every domain over the given carrier.
+    Domain-restricted metrics instead define their MetricSpace directly. -/
+class MetricOn (A M : Type) [Metric M] where
+  close : M → A → A → Metric.Distance M → Prop
+
+instance (priority := low) [Domain D] [Metric M] [MetricOn (Domain.Carrier D) M] :
+    MetricSpace D M where
+  close _ := MetricOn.close
+
 structure Transformation (DI MI DO MO : Type)
     [Domain DI] [Metric MI] [MetricSpace DI MI]
     [Domain DO] [Metric MO] [MetricSpace DO MO] where
