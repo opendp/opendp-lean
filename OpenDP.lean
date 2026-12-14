@@ -7,6 +7,7 @@ public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
 public import OpenDP.Measurements.StaircaseLInf
 public import OpenDP.Measurements.StaircaseContinuousLInf
+public import OpenDP.Samplers.JointDensity
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
 public import OpenDP.Protocols
