@@ -28,3 +28,4 @@ public import OpenDP.Measurements.CanonicalVariation
 public import OpenDP.Measurements.CanonicalCDFShift
 public import OpenDP.Measurements.CanonicalJump
 public import OpenDP.Measurements.CanonicalDirected
+public import OpenDP.Samplers.CanonicalFast
