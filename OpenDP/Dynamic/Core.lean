@@ -67,6 +67,7 @@ structure PackedQueryable where
   private reserve : (Metric.Distance input.kind.M → Except Error PrivacyGuarantee) →
     EIO Error (Option (BaseIO Unit))
   private privacyLoss : Option (Metric.Distance input.kind.M → EIO Error RealizedPrivacyLoss) := none
+  private allowInteractive : Bool := false
 
 /-- An odometer is not a measurement: it has no fixed transcript guarantee.
     The optional radius restricts subsequent accounting queries. -/
@@ -472,7 +473,7 @@ def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Val
       let reserve := fun map => do
         let g ← EIO.ofExcept (map dIn)
         reserveBudgetQuery state charge g
-      return (.queryable ⟨s,x,reserve,none⟩,cursor)
+      return (.queryable ⟨s,x,reserve,none,true⟩,cursor)
     },true⟩
 
 /-- Fixed approximate DP or zCDP allocations. -/
@@ -524,7 +525,9 @@ def ffiMakeAdaptiveRenyi (s : PackedSpace) (d budgets deltas : Value) (orderBits
 
 @[no_expose] def PackedQueryable.submit (q : PackedQueryable) (p : PackedMeasurement) :
     EIO Error Value := do
-  if p.interactive then throw .type
+  -- Capped queryables reserve the entire declared child guarantee at
+  -- spawn. The returned child owns its independent accounting state.
+  if p.interactive && !q.allowInteractive then throw .type
   if hk : p.input = q.input.kind then
     letI := q.input.kind.domainEq
     letI := q.input.kind.metricEq
@@ -564,7 +567,7 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
 @[no_expose] def PackedOdometer.spawn (o : PackedOdometer)
     (x : Domain.Carrier o.input.kind.D) (initial : R)
     (prepare : (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee) → Except Error C)
-    (charge : R → C → Option R) : EIO Error PackedQueryable := do
+    (charge : R → C → Option R) (allowInteractive : Bool := false) : EIO Error PackedQueryable := do
   let s := o.input
   let state ← Std.Mutex.new (some (initial,
     ([] : List (Metric.Distance s.kind.M → Except Error PrivacyGuarantee))))
@@ -579,7 +582,7 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
     let some (_,maps) := current | throw .failedFunction
     let gs ← EIO.ofExcept (maps.reverse.mapM fun m => m d)
     return realizedCosts gs
-  return ⟨s,x,reserve,some report⟩
+  return ⟨s,x,reserve,some report,allowInteractive⟩
 
 @[no_expose] def PackedOdometer.invoke (o : PackedOdometer) (v : Value) : EIO Error Value := do
   let x ← EIO.ofExcept (o.input.readMember v)
@@ -624,7 +627,7 @@ def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.c
       | none => .error .invalidDistance,
     eval := fun x _ cursor => do
       if !s.kind.accepts s.domain x then throw .domainMismatch
-      let q ← ({o with distance := some dIn}).spawn x initial (fun m => m dIn) charge
+      let q ← ({o with distance := some dIn}).spawn x initial (fun m => m dIn) charge true
       return (.queryable q,cursor)
     },true⟩
 

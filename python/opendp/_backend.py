@@ -1297,8 +1297,9 @@ def make_adaptive_composition(input_domain, input_metric, d_in, d_mids):
     """Return a measurement with fixed per-query privacy allocations.
 
     Supports homogeneous approximate DP, approximate zCDP, or approximate RDP allocations at
-    one Rényi order, and one-shot children. The privacy map is defined at
-    input distances no greater than d_in.
+    one Rényi order. An accepted interactive child spends its entire declared
+    privacy cap at creation; children may subsequently be queried in any order.
+    The privacy map is defined at input distances no greater than d_in.
     """
     space = _space(input_domain, input_metric)
     distance = _encode(space._distance, d_in)
@@ -1402,7 +1403,7 @@ class RealizedPrivacyLoss:
 
 
 class OdometerQueryable(Queryable):
-    """One-shot adaptive releases with realized privacy-loss accounting."""
+    """Adaptive releases with realized privacy-loss accounting."""
     def __init__(self, value, space):
         super().__init__(value)
         self._space = space
@@ -1422,8 +1423,9 @@ class OdometerQueryable(Queryable):
 def make_fully_adaptive_composition(input_domain, input_metric, d_in=None):
     """Construct an odometer, optionally limiting its accounting radius.
 
-    The loss reporter sums exact pure-DP, zCDP and RDP costs. Children must be one-shot
-    measurements. Each invocation is recorded before private execution.
+    The loss reporter accounts for approximate DP, zCDP and RDP certificates.
+    Uncapped odometers accept only one-shot children. Each invocation is
+    recorded before private execution.
     """
     space = _space(input_domain, input_metric)
     if d_in is None:
@@ -1439,7 +1441,9 @@ def make_privacy_filter(odometer, d_in, d_out):
 
     Supports approximate DP, approximate zCDP and approximate fixed-order RDP budgets (delta < 1).
     Admission precedes private execution; rejected queries do not spend
-    budget. The resulting queryable retains realized loss reporting.
+    budget. Accepted interactive children spend their full declared cap at
+    creation and may be queried independently. The resulting queryable retains
+    realized loss reporting.
     """
     if not isinstance(odometer, Odometer):
         raise TypeError("expected Odometer")
