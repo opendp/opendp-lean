@@ -977,3 +977,22 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   thenMeasurementCompatible t
     (makeFloatVectorGaussian (Q := Rat) t.outputDomain t.outputMetric t.outputCompatible 1 (by decide))
     rfl rfl
+
+-- Compact and ordinary blocks share one joint constructor. The public
+-- off-diagonal scale is checked against the full Gram energy.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨2,2⟩]⟩
+  let off : Float := 1.414213562373095
+  let gram : MomentGramBlock domain := ⟨0,1,off⟩
+  let some block := gram.certified?
+    | throw (IO.userError "valid compact Gram rejected")
+  let count : MomentProductBlock domain := ⟨1,[]⟩
+  let some t := makeCertifiedBlockMoments? domain 1 [count.certified,block]
+    | throw (IO.userError "joint compact moments rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[1,1]⟩]]
+  let actual : List Float := (t.eval xs).data.toList
+  let radius : Rat := t.map (2 : Nat)
+  unless actual == [1,1,off,1] && decide (radius < 6) do
+    throw (IO.userError "compact Gram coordinate order or sensitivity")
+  unless ({gram with offDiagonalScale := 1.5}).certified?.isNone do
+    throw (IO.userError "overweight compact Gram accepted")
