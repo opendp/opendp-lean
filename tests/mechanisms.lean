@@ -4,6 +4,7 @@ import OpenDP.Measurements
 import OpenDP.Measurements.Laplace
 import OpenDP.Measurements.Gaussian
 import OpenDP.Measurements.Vector
+import OpenDP.Measurements.Staircase
 import OpenDP.Accounting
 import OpenDP.Queryable
 
@@ -965,3 +966,21 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
     unless (epsilon (m.map ((2,0.5,Float.inf) : Nat × Float × Float))).toNatBits == 0 &&
         (m.map ((1,1,1) : Nat × Float × Float)).forward.approxDP.isNone do
       throw (IO.userError "zero Gaussian threshold sensitivity")
+
+-- Width one is exactly the product Laplace law, so the accepted draw
+-- must not consume another byte. Check the location shift and public
+-- staircase-group map through the verified measurement constructor.
+#eval show IO Unit from do
+  let domain : VectorDomain (IntDomain Int) := ⟨{},some 1⟩
+  let p := makeVectorL1Staircase (Q := Nat) domain .unit 1 1 1 1
+    (by decide) (by decide) (by decide) (by decide)
+  unless (p.eval ([2] : List Int)).logical [1,1,1,0,1,1,0,2,42] ==
+      some ([1],[42]) do
+    throw (IO.userError "width-one staircase release or cursor mismatch")
+  let q := makeVectorL1Staircase (Q := Nat) domain .unit 2 1 3 2
+    (by decide) (by decide) (by decide) (by decide)
+  unless Model.toRat? (epsilon (q.map (0 : Nat))) == some 0 &&
+      Model.toRat? (epsilon (q.map (1 : Nat))) == some (3/2) &&
+      Model.toRat? (epsilon (q.map (2 : Nat))) == some (3/2) &&
+      Model.toRat? (epsilon (q.map (3 : Nat))) == some 3 do
+    throw (IO.userError "staircase privacy map group boundary")
