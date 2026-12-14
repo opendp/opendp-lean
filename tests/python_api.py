@@ -871,3 +871,17 @@ float_map_identity = dp.t.make_identity(float_map, dp.l02inf_distance())
 assert float_map_identity.input_domain == float_map
 assert float_map_identity({1: -2.5, 9: 0.5}) == {1: -2.5, 9: 0.5}
 assert not float_map.member({1: 6.})
+
+# A count disclosed with probability 1/2 and otherwise suppressed has
+# a common (0,1/2)-approximate zCDP witness. Subsampling scales the
+# latent bad-event weight, not merely a reported hockey-stick bound.
+import secrets
+dp.enable_features("honest-but-curious")
+mixture_cost = dp.PrivacyGuarantee().with_zCDP(0., 0.5)
+mixture_count = dp.m.make_user_measurement(population, metric,
+    lambda xs: len(xs) if secrets.randbits(1) else -1,
+    lambda d: zero if d == 0 else mixture_cost, TO=int)
+dp.disable_features("honest-but-curious")
+amplified_mixture = dp.c.make_poisson(mixture_count, 0.25).map(1)
+assert amplified_mixture.allows(dp.PrivacyBudget(renyiDP=(4., 0., 0.125)))
+assert not amplified_mixture.allows(dp.PrivacyBudget(renyiDP=(4., 0., 0.0625)))

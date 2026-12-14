@@ -12,3 +12,4 @@ public import OpenDP.Measurements.PoissonFloatArray
 public import OpenDP.Measurements.PoissonProfile
 public import OpenDP.Measurements.PoissonRenyi
 public import OpenDP.Measurements.CanonicalAlgebra
+public import OpenDP.Measurements.PoissonMixture

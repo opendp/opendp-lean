@@ -1,7 +1,7 @@
 module
 
 public import OpenDP.Measurements.Poisson
-public import OpenDP.Measurements.PoissonRenyi
+public import OpenDP.Measurements.PoissonMixture
 public import OpenDP.Measurements.AmplificationNumerics
 public import OpenDP.Reporting
 public meta import Mathlib.Tactic.Ring
@@ -422,7 +422,14 @@ def poissonDirectCertificate (g : DirectionalGuarantee) (q : Rat) (n : Nat) :
     The profile remains available at every symmetric distance. -/
 def poissonRenyiCertificate (g : DirectionalGuarantee) (q : Rat) (n : Nat) :
     Option RenyiRepresentation :=
-  if n = 1 then g.exactRenyi.map (fun c => ⟨poissonRenyiCurve q c,0,none⟩)
+  if n = 1 then
+    match g.exactRenyi with
+    | some c => some ⟨poissonRenyiCurve q c,0,none⟩
+    | none => do
+      let b ← g.compositionRenyi
+      if 0 ≤ b.delta ∧ b.delta < 1 then
+        some ⟨poissonRenyiCurveWithRate (fun _ => poissonGoodRate q b.delta) b.curve,q*b.delta,none⟩
+      else none
   else none
 
 /-- Share the executable privacy map across the typed and runtime constructors. -/
@@ -491,7 +498,18 @@ theorem poissonMap_sound [Domain D]
       b.Holds (release u).law (release v).law := by
     by_cases hunit : n = 1
     · cases hc : g.exactRenyi with
-      | none => simp [poissonRenyiCertificate,hunit,hc] at hb
+      | none =>
+        cases hb' : g.compositionRenyi with
+        | none => simp [poissonRenyiCertificate,hunit,hc,hb'] at hb
+        | some base =>
+          by_cases hvalid : 0 ≤ base.delta ∧ base.delta < 1
+          · have he : (⟨poissonRenyiCurveWithRate (fun _ => poissonGoodRate q base.delta) base.curve,
+                q*base.delta,none⟩ : RenyiRepresentation) = b := by
+              simpa [poissonRenyiCertificate,hunit,hc,hb',hvalid] using hb
+            rw [← he]
+            exact poissonRelease_approxRenyi m hsize num den hd hn hzero base hb'
+              hvalid.1 hvalid.2 u v hu hv (hunit ▸ hdist)
+          · simp [poissonRenyiCertificate,hunit,hc,hb',hvalid] at hb
       | some c =>
         have he : (⟨poissonRenyiCurve q c,0,none⟩ : RenyiRepresentation) = b := by
           simpa [poissonRenyiCertificate,hunit,hc] using hb
