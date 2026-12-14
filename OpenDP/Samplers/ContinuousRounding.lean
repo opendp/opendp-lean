@@ -16,24 +16,24 @@ open FloatLib.Floats.Formats.BinaryInterchange
 set_option warningAsError true
 
 /-- Apply the signed affine transformation to the existing latent prefix. -/
-def roundDeviate (location scale : Rat) (z : LazyDeviate) : Sampler Binary64 :=
+def roundDeviate (fmt : ReleaseFormat) (location scale : Rat) (z : LazyDeviate) : Sampler (Model fmt.val) :=
   let signedScale := if z.negative then -scale else scale
-  map Prod.fst (affinePrefix (location+signedScale*z.magnitude.1) signedScale z.magnitude.2)
+  map Prod.fst (affinePrefix fmt (location+signedScale*z.magnitude.1) signedScale z.magnitude.2)
 
-def continuousRelease (gaussian : Bool) (location scale : Rat) : Sampler Binary64 :=
-  (continuousDeviate gaussian).bind (roundDeviate location scale)
+def continuousRelease (fmt : ReleaseFormat) (gaussian : Bool) (location scale : Rat) : Sampler (Model fmt.val) :=
+  (continuousDeviate gaussian).bind (roundDeviate fmt location scale)
 
-theorem roundDeviate_normalized (location scale : Rat) (hs : scale ≠ 0)
-    (z : LazyDeviate) : (roundDeviate location scale z).Normalized := by
+theorem roundDeviate_normalized (fmt : ReleaseFormat) (location scale : Rat) (hs : scale ≠ 0)
+    (z : LazyDeviate) : (roundDeviate fmt location scale z).Normalized := by
   unfold roundDeviate
   apply map_normalized
   apply affinePrefix_normalized
   split <;> simp_all
 
-theorem continuousRelease_normalized (gaussian : Bool) (location scale : Rat) (hs : scale ≠ 0) :
-    (continuousRelease gaussian location scale).Normalized :=
+theorem continuousRelease_normalized (fmt : ReleaseFormat) (gaussian : Bool) (location scale : Rat) (hs : scale ≠ 0) :
+    (continuousRelease fmt gaussian location scale).Normalized :=
   normalized_bind _ _ (continuousDeviate_normalized gaussian)
-    (roundDeviate_normalized location scale hs)
+    (roundDeviate_normalized fmt location scale hs)
 
 private theorem expect_bind {A B : Type} (p : Sampler A) (f : A → Sampler B)
     (g : B → ℝ≥0∞) :
@@ -115,14 +115,14 @@ theorem magnitudeCell_integral (gaussian : Bool) (k : Nat)
       simp_rw [← mul_assoc]
       rw [ENNReal.tsum_mul_right,magnitudeCellDensity_eq]
 
-private theorem roundDeviate_expectation (location scale : Rat) (hs : scale ≠ 0)
+private theorem roundDeviate_expectation (fmt : ReleaseFormat) (location scale : Rat) (hs : scale ≠ 0)
     (z : LazyDeviate) (g : ℝ → ℝ≥0∞) :
-    (∑' r : Binary64, (roundDeviate location scale z).law r*g (Model.toReal r)) =
+    (∑' r : (Model fmt.val), (roundDeviate fmt location scale z).law r*g (Model.toReal r)) =
       lintegral volume (fun w => z.magnitude.2.density w *
-        g (releaseReal ((location : ℝ)+(if z.negative then -(scale : ℝ) else scale) *
+        g (releaseReal fmt ((location : ℝ)+(if z.negative then -(scale : ℝ) else scale) *
           ((z.magnitude.1 : ℝ)+w)))) := by
   unfold roundDeviate
-  rw [expect_map,affinePrefix_integral _ _ (by split <;> simp_all)]
+  rw [expect_map,affinePrefix_integral fmt _ _ (by split <;> simp_all)]
   apply lintegral_congr
   intro w
   have he : ((location + (if z.negative then -scale else scale)*z.magnitude.1 : Rat) : ℝ) +
@@ -142,19 +142,19 @@ private theorem roundDeviate_expectation (location scale : Rat) (hs : scale ≠ 
     observation, without any further claims about the entropy trace.
     The remaining analytic step is to combine the translated unit
     integrals into the standard continuous Laplace/Gaussian integral. -/
-theorem continuousRelease_expectation (gaussian : Bool) (location scale : Rat)
+theorem continuousRelease_expectation (fmt : ReleaseFormat) (gaussian : Bool) (location scale : Rat)
     (hs : scale ≠ 0) (g : ℝ → ℝ≥0∞) (hg : Measurable g) :
-    (∑' r : Binary64, (continuousRelease gaussian location scale).law r*g (Model.toReal r)) =
+    (∑' r : (Model fmt.val), (continuousRelease fmt gaussian location scale).law r*g (Model.toReal r)) =
       ∑' k : Nat, ∑' b : Bool, (1/2 : ℝ≥0∞) *
         lintegral volume (fun w => magnitudeCellDensity gaussian k w *
-          g (releaseReal ((location : ℝ)+(if b then -(scale : ℝ) else scale)*((k : ℝ)+w)))) := by
+          g (releaseReal fmt ((location : ℝ)+(if b then -(scale : ℝ) else scale)*((k : ℝ)+w)))) := by
   let f (k : Nat) (b : Bool) (w : ℝ) :=
-    g (releaseReal ((location : ℝ)+(if b then -(scale : ℝ) else scale)*((k : ℝ)+w)))
+    g (releaseReal fmt ((location : ℝ)+(if b then -(scale : ℝ) else scale)*((k : ℝ)+w)))
   have hf (k : Nat) (b : Bool) : Measurable (f k b) :=
-    hg.comp (releaseReal_mono.measurable.comp (by fun_prop))
+    hg.comp ((releaseReal_mono fmt).measurable.comp (by fun_prop))
   unfold continuousRelease continuousDeviate
   rw [expect_bind,expect_bind]
-  simp_rw [expect_map,roundDeviate_expectation location scale hs,sign_law]
+  simp_rw [expect_map,roundDeviate_expectation fmt location scale hs,sign_law]
   rw [tsum_prod']
   apply tsum_congr
   intro k
@@ -176,19 +176,19 @@ theorem continuousRelease_expectation (gaussian : Bool) (location scale : Rat)
 /-- Every successful finite trace returns a word in the range of the
     canonical rounding function. This rules out NaNs, infinities and
     the alternate zero encoding, not merely their real interpretations. -/
-private theorem affinePrefix_range (location scale : Rat) (p q : UniformPrefix)
-    (xs : List OpenDP.Sampling.Byte) (r : Binary64)
-    (hr : (affinePrefix location scale p).logical xs = some ((r,q),[])) :
-    r ∈ Set.range roundRelease := by
-  cases hd : affineDecision location scale p with
+private theorem affinePrefix_range (fmt : ReleaseFormat) (location scale : Rat) (p q : UniformPrefix)
+    (xs : List OpenDP.Sampling.Byte) (r : (Model fmt.val))
+    (hr : (affinePrefix fmt location scale p).logical xs = some ((r,q),[])) :
+    r ∈ Set.range (roundRelease fmt) := by
+  cases hd : affineDecision fmt location scale p with
   | some a =>
     rw [affinePrefix_step,hd] at hr
     have ha : a = r := congrArg (fun z => z.1.1) (Option.some.inj hr)
     subst a
     unfold affineDecision roundReleaseInterval at hd
-    change (if roundRelease (affineLower location scale p) =
-      roundRelease (affineUpper location scale p) then
-      some (roundRelease (affineLower location scale p)) else none) = some r at hd
+    change (if roundRelease fmt (affineLower location scale p) =
+      roundRelease fmt (affineUpper location scale p) then
+      some (roundRelease fmt (affineLower location scale p)) else none) = some r at hd
     split at hd
     · exact ⟨_,Option.some.inj hd⟩
     · contradiction
@@ -197,64 +197,64 @@ private theorem affinePrefix_range (location scale : Rat) (p q : UniformPrefix)
     cases xs with
     | nil => contradiction
     | cons b rest =>
-      exact affinePrefix_range location scale (p.append b) q rest r hr
+      exact affinePrefix_range fmt location scale (p.append b) q rest r hr
 termination_by xs.length
 
-private theorem affinePrefix_outside (location scale : Rat) (p q : UniformPrefix)
-    (r : Binary64) (hr : r ∉ Set.range roundRelease) :
-    (affinePrefix location scale p).law (r,q) = 0 := by
+private theorem affinePrefix_outside (fmt : ReleaseFormat) (location scale : Rat) (p q : UniformPrefix)
+    (r : (Model fmt.val)) (hr : r ∉ Set.range (roundRelease fmt)) :
+    (affinePrefix fmt location scale p).law (r,q) = 0 := by
   unfold law Sampling.denote
   apply tsum_eq_zero_iff.mpr
   intro t
-  exact (hr (affinePrefix_range location scale p q t.val r t.property)).elim
+  exact (hr (affinePrefix_range fmt location scale p q t.val r t.property)).elim
 
-theorem continuousRelease_outside (gaussian : Bool) (location scale : Rat)
-    (r : Binary64) (hr : r ∉ Set.range roundRelease) :
-    (continuousRelease gaussian location scale).law r = 0 := by
+theorem continuousRelease_outside (fmt : ReleaseFormat) (gaussian : Bool) (location scale : Rat)
+    (r : (Model fmt.val)) (hr : r ∉ Set.range (roundRelease fmt)) :
+    (continuousRelease fmt gaussian location scale).law r = 0 := by
   classical
   unfold continuousRelease roundDeviate map
   rw [law_bind]
   apply tsum_eq_zero_iff.mpr
   intro z
   rw [law_bind]
-  have hz (a : Binary64 × UniformPrefix) :
-      (affinePrefix (location+(if z.negative then -scale else scale)*z.magnitude.1)
+  have hz (a : (Model fmt.val) × UniformPrefix) :
+      (affinePrefix fmt (location+(if z.negative then -scale else scale)*z.magnitude.1)
         (if z.negative then -scale else scale) z.magnitude.2).law a *
         (pure a.1).law r = 0 := by
     by_cases he : r = a.1
     · subst r
       obtain ⟨b,p⟩ := a
-      rw [affinePrefix_outside _ _ _ _ _ hr,zero_mul]
+      rw [affinePrefix_outside fmt _ _ _ _ _ hr,zero_mul]
     · simp [law_pure,he]
   simp only [hz,tsum_zero,mul_zero]
 
 /-- The real interpretation is injective on the released words.
     Privacy of the real interpretation therefore suffices for privacy
     of the actual output bits. -/
-theorem release_range_injOn : Set.InjOn Model.toReal (Set.range roundRelease) := by
+theorem release_range_injOn (fmt : ReleaseFormat) : Set.InjOn Model.toReal (Set.range (roundRelease fmt)) := by
   rintro _ ⟨a,rfl⟩ _ ⟨b,rfl⟩ h
-  apply roundRelease_eq_of_real_eq
+  apply roundRelease_eq_of_real_eq fmt
   simpa only [roundRelease_real] using h
 
-theorem continuousRelease_word_law (gaussian : Bool) (location scale : Rat)
-    (hs : scale ≠ 0) (r : Binary64) (hr : r ∈ Set.range roundRelease) :
-    (continuousRelease gaussian location scale).law r =
+theorem continuousRelease_word_law (fmt : ReleaseFormat) (gaussian : Bool) (location scale : Rat)
+    (hs : scale ≠ 0) (r : (Model fmt.val)) (hr : r ∈ Set.range (roundRelease fmt)) :
+    (continuousRelease fmt gaussian location scale).law r =
       ∑' k : Nat, ∑' b : Bool, (1/2 : ℝ≥0∞) *
         lintegral volume (fun w => magnitudeCellDensity gaussian k w *
           (Set.indicator {Model.toReal r} (fun _ : ℝ => (1 : ℝ≥0∞)))
-            (releaseReal ((location : ℝ)+(if b then -(scale : ℝ) else scale)*((k : ℝ)+w)))) := by
+            (releaseReal fmt ((location : ℝ)+(if b then -(scale : ℝ) else scale)*((k : ℝ)+w)))) := by
   classical
   let g : ℝ → ℝ≥0∞ := Set.indicator {Model.toReal r} (fun _ => 1)
   have hg : Measurable g := measurable_const.indicator (measurableSet_singleton _)
-  rw [← continuousRelease_expectation gaussian location scale hs g hg]
+  rw [← continuousRelease_expectation fmt gaussian location scale hs g hg]
   symm
   rw [tsum_eq_single r]
   · simp [g]
   · intro y hy
-    by_cases h : y ∈ Set.range roundRelease
+    by_cases h : y ∈ Set.range (roundRelease fmt)
     · have hn : Model.toReal y ≠ Model.toReal r :=
-        fun he => hy (release_range_injOn h hr he)
+        fun he => hy (release_range_injOn fmt h hr he)
       simp [g,hn]
-    · rw [continuousRelease_outside gaussian location scale y h,zero_mul]
+    · rw [continuousRelease_outside fmt gaussian location scale y h,zero_mul]
 
 end OpenDP.Compact.Sampler

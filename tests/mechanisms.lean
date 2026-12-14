@@ -556,3 +556,21 @@ run_cmd do
   unless 1/3 ≤ a.deltaAt false 1 && a.deltaAt false 1 < 0.34 &&
       1/3 ≤ a.deltaAt true 1 && a.deltaAt true 1 < 0.34 do
     throw (IO.userError s!"profile-to-PLD {a.deltaAt false 1}, {a.deltaAt true 1}")
+
+-- A Float32 measurement keeps the caller's sensitivity representation and
+-- returns native Float32, including exact preservation of shared infinities.
+#eval show IO Unit from do
+  let d : FloatDomain Float32 := {}
+  let m := makeFloatNoise false d .unit rfl 1 (by decide)
+  let inf := Float32.ofBits 0x7f800000
+  unless (m.eval inf).logical [42] == some (inf,[42]) &&
+      (m.map (2 : Float)).forward.pureBound == some 2 do
+    throw (IO.userError "binary32 carrier or sensitivity adaptation")
+
+#eval show IO Unit from do
+  let d : VectorDomain (FloatDomain Float32) := ⟨{},some 2⟩
+  let m := makeFloatListGaussian d .unit rfl 1 (by decide)
+  let xs : List Float32 := [Float32.ofBits 0x7f800000, Float32.ofBits 0xff800000]
+  unless (m.eval xs).logical [42] == some (xs,[42]) &&
+      (m.map (1.5 : Float)).forward.zcdp.map (·.rho) == some (9/8 : Rat) do
+    throw (IO.userError "binary32 vector Gaussian release or map")
