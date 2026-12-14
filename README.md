@@ -107,9 +107,35 @@ authoritative for descriptor compatibility, membership, stability and
 privacy accounting. Language adapters handle public constructor syntax,
 value interchange and release decoding.
 
+### R adapter (experimental)
+
+With R and its development headers installed, run `bash scripts/build-r.sh`
+after the native build, then `source("r/opendp.R")` from the repository root.
+Set `OPENDP_LEAN_BUILD` before sourcing to use a different build directory.
+
+```r
+d <- int_domain("i32", bounds = c(-10, 10))
+s <- make_space(d, absolute_distance())
+m <- chain(make_identity(s), then_laplace(scale = 2))
+check(m, 1, privacy_budget(approx_dp = c(1, 0)))
+invoke(m, 4)
+```
+
+R exposes native domains, metrics, spaces, transformations, measurements,
+composition, postprocessing, privacy reports and adaptive accounting. Exact
+64-bit integers outside the safe R numeric range use decimal strings;
+integer vectors containing such values are returned as character vectors.
+Map values are lists of key/value pairs, and noisy selection returns native
+zero-based indices. Missing values (NA) are rejected; NaN is separate.
+The adapter is single-threaded and must not be unloaded or mixed with a
+separately initialized binding in the same process. Foreign R callbacks
+require the same feature opt-ins and mathematical contracts as Python. Callback errors produce native failures; do not create
+reference cycles through captured native handles. R callbacks must run on
+the interpreter thread.
+
 ## Extrinsic computations
 
-The Python feature flags are independent, disabled by default, and checked
+The Python and R feature flags are independent, disabled by default, and checked
 at construction time only:
 
 - `honest-but-curious` permits user-asserted computation contracts and
@@ -162,5 +188,5 @@ release. The mutable Python accountant rejects overlapping updates and
 returns snapshots of completed accounting states.
 
 Linux is the routine verification target. Production side-channel
-hardening, broader language/platform support (including R and Windows),
+hardening, broader language/platform support (including Windows),
 and full OpenDP API parity remain future work.

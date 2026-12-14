@@ -1,0 +1,116 @@
+source("r/opendp.R")
+fails <- function(expr) inherits(tryCatch(force(expr), error = identity), "error")
+
+# Exact interchange, including values R cannot represent in a double.
+d <- int_domain("i64")
+t <- make_identity(d, absolute_distance())
+stopifnot(identical(invoke(t, "-9223372036854775808"), "-9223372036854775808"),
+          identical(invoke(t, "9223372036854775807"), "9223372036854775807"),
+          fails(invoke(t, "9223372036854775808")),
+          fails(invoke(t, NA_real_)),
+          !member(d, 1.5), member(d, "-9223372036854775808"))
+u <- make_identity(vector_domain(int_domain("u64"), size = 2), l1_distance())
+stopifnot(identical(invoke(u, c("0", "18446744073709551615")), c("0", "18446744073709551615")),
+          fails(invoke(u, c("0", "18446744073709551616"))))
+d <- int_domain(bounds = c(-5, 5))
+s <- make_space(d, absolute_distance())
+t <- make_identity(s)
+stopifnot(member(d, 5), !member(d, 6), identical(invoke(t, 3), 3),
+          identical(map(t, 2), 2), check(t, 2, 2), !check(t, 2, 1),
+          space_equal(s, input_space(t)), fails(invoke(t, 6)))
+m <- chain(t, then_laplace(2))
+stopifnot(check(m, 1, 1), !check(m, 1, .1),
+          is.numeric(invoke(m, 2)), allows(map(m, 1), 1),
+          is.numeric(delta(map(m, 1), c(1, 2))))
+stopifnot(fails(chain(t, make_identity(int_domain(), absolute_distance()))))
+rr <- make_randomized_response_bool(.75)
+stopifnot(is.logical(invoke(rr, TRUE)), check(rr, TRUE, 2), !check(rr, TRUE, .1), check(rr, FALSE, 0))
+p <- make_composition(list(postprocess(rr, as.integer), rr))
+release <- invoke(p, TRUE)
+stopifnot(length(release) == 2L, is.integer(release[[1L]]), is.logical(release[[2L]]))
+# Reference lifetime through composition and collection.
+rm(t, rr, p); gc()
+stopifnot(check(m, 1, 1), is.numeric(invoke(m, 2)))
+
+f <- float_domain("f32")
+ft <- make_identity(vector_domain(f), l1_distance("f32"))
+stopifnot(identical(invoke(ft, c(.5, 1.25)), c(.5, 1.25)), fails(invoke(ft, .1)))
+stopifnot(fails(with_approx_dp(privacy_guarantee(), 1, 0)))
+enable_features("honest-but-curious")
+g <- with_zCDP(privacy_guarantee(), .5)
+stopifnot(allows_zcdp(g, 1), !allows_zcdp(g, .1))
+disable_features("honest-but-curious")
+
+# The mutable accountant shares updates across aliases; snapshots are immutable.
+gaussian <- make_gaussian(float_domain(), absolute_distance("f64"), 2)
+g <- map(gaussian, 2)
+a <- privacy_accountant(g, c(2, 4, 8))
+snapshot <- accountant_guarantee(a)
+alias <- a
+accountant_add(alias, g)
+stopifnot(allows_zcdp(snapshot, .5), allows_zcdp(accountant_guarantee(a), 1),
+          !allows_zcdp(accountant_guarantee(a), .5), is.finite(invoke(gaussian, 0)))
+# Staircase scale, shell width, and initial radius are separate ABI arguments.
+stair <- chain(make_space(vector_domain(int_domain(), size = 2), linf_distance()),
+               then_k_norm_staircase(.5, 2, 1))
+stopifnot(check(stair, 2, .5), !check(stair, 3, .5),
+          check(stair, 3, 1), length(invoke(stair, c(0, 0))) == 2L)
+
+# Trusted callbacks survive garbage collection and propagate failure safely.
+d <- int_domain("i8", c(-4, 4))
+metric <- absolute_distance()
+stopifnot(fails(make_user_transformation(d, metric, d, metric, function(x) -x, identity)))
+enable_features("honest-but-curious")
+plugin <- make_user_transformation(d, metric, d, metric, function(x) -x, identity)
+verified <- make_laplace(d, metric, 2)
+external <- make_user_measurement(d, metric, function(x) invoke(verified, x),
+                                  function(s) map(verified, s), "int")
+broken <- make_user_transformation(d, metric, d, metric, function(x) stop("callback failure"), identity)
+bad_map <- make_user_measurement(d, metric, identity, function(s) .5, "int")
+curve <- with_renyiDP(privacy_guarantee(), function(a) a / 2)
+disable_features("honest-but-curious")
+composed <- chain(plugin, external)
+rm(plugin, external); gc()
+stopifnot(check(composed, 1, .5), is.numeric(invoke(composed, 3)),
+          fails(invoke(broken, 0)), fails(map(bad_map, 1)),
+          allows(curve, privacy_budget(renyiDP = c(4, 2, 0))))
+# Native state is shared across R aliases and survives postprocessing failure.
+cheap <- make_laplace(d, metric, 4)
+comp <- make_adaptive_composition(d, metric, 1, list(.25, .5))
+q <- invoke(comp, -4)
+alias <- q
+stopifnot(fails(query(q, verified)), is.numeric(query(alias, cheap)),
+          is.numeric(query(q, verified)), fails(query(alias, cheap)))
+odo <- make_fully_adaptive_composition(d, metric)
+q <- invoke(odo, -4)
+stopifnot(fails(query(q, postprocess(verified, function(x) stop("postprocess failure")))))
+query(q, cheap)
+stopifnot(fits(privacy_loss(q, 1), .75), !fits(privacy_loss(q, 1), .74))
+filter <- make_privacy_filter(odo, 1, .5)
+q <- invoke(filter, -4)
+query(q, verified)
+stopifnot(fails(query(q, cheap)), fits(privacy_loss(q, 1), .5))
+
+# Maps, thresholding, and Poisson sampling use native rather than R dispatch.
+threshold <- make_laplace_threshold(map_domain(int_domain(), int_domain()),
+                                   l01inf_distance(), scale = 0, threshold = 3)
+stopifnot(identical(invoke(threshold, list(list(9, 3), list(1, 4))), list(list(1, 4))))
+# Binary32 map thresholds and binary64 partition distances are independent.
+fd <- map_domain(int_domain("u16"), float_domain("f32"))
+fl <- make_laplace_threshold(fd, l01inf_distance("f64"), 0, -2.5)
+stopifnot(identical(invoke(fl, list(list(1, -3), list(2, -2.5), list(3, 0))),
+                    list(list(1, -3))))
+fg <- make_gaussian_threshold(fd, l02inf_distance(), 2, 8)
+stopifnot(check(fg, c(2, 1.5, 1), privacy_budget(zCDP = c(.28125, .01))),
+          !check(fg, c(2, 1.5, 1), privacy_budget(zCDP = c(.25, .01))),
+          identical(invoke(fg, list()), list()))
+enable_features("honest-but-curious")
+zero <- with_approx_dp(privacy_guarantee(), 0, 0)
+unit <- with_approx_dp(privacy_guarantee(), 0, 1)
+count <- make_user_measurement(vector_domain(d), symmetric_distance(), length,
+    function(distance) if (distance == 0) zero else unit, "int")
+disable_features("honest-but-curious")
+stopifnot(invoke(make_poisson(count, 0), c(1, 1, 2)) == 0,
+          invoke(make_poisson(count, 1), c(1, 1, 2)) == 3,
+          check(make_poisson(count, .25), 1, c(0, .25)))
+cat("R framework integration tests passed\n")
