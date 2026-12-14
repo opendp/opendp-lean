@@ -457,6 +457,49 @@ private theorem Law.mixture_of_dominated (p g : Law A) (d : Rat)
     rw [ENNReal.mul_inv_cancel_left hd0 hdf,add_comm]
     exact (tsub_add_cancel_of_le (h x)).symm
 
+/-- Pointwise domination of probability laws with equal total mass is equality. -/
+private theorem Law.eq_of_dominated (p g : Law A) (hp : p.IsProbability)
+    (hg : g.IsProbability) (h : ∀ x, g x ≤ p x) : p = g := by
+  have hs : 1 + (∑' x, (p x-g x)) = 1 := by
+    calc
+      _ = ∑' x, (g x+(p x-g x)) := by rw [tsum_add, hg]
+      _ = ∑' x, p x := by
+        apply tsum_congr
+        intro x
+        rw [add_comm]
+        exact tsub_add_cancel_of_le (h x)
+      _ = 1 := hp
+  have hz : (∑' x, (p x-g x)) = 0 :=
+    (ENNReal.add_right_inj (by simp : (1 : ℝ≥0∞) ≠ ∞)).mp
+      (hs.trans (add_zero 1).symm)
+  funext x
+  have hx := tsub_add_cancel_of_le (h x)
+  rw [tsum_eq_zero_iff.mp hz x, zero_add] at hx
+  exact hx.symm
+
+/-- A common-weight mixture follows from pointwise lower bounds on the
+    mass of two normalized good laws. This includes zero and unit slack. -/
+theorem WithMixture.of_dominated (d : Rat) (p q pg qg : Law A)
+    (H : Law A → Law A → Prop)
+    (hd : 0 ≤ d) (hd1 : d ≤ 1)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (hpg : pg.IsProbability) (hqg : qg.IsProbability)
+    (hp' : ∀ x, (1-slack d)*pg x ≤ p x)
+    (hq' : ∀ x, (1-slack d)*qg x ≤ q x)
+    (hH : H pg qg) : WithMixture d p q H := by
+  refine ⟨hd,hd1,?_⟩
+  by_cases hz : d = 0
+  · have he := Law.eq_of_dominated p pg hp hpg (by simpa [hz,slack] using hp')
+    have hf := Law.eq_of_dominated q qg hq hqg (by simpa [hz,slack] using hq')
+    simpa [hz,he,hf] using hH
+  by_cases ho : d = 1
+  · simp [hz,ho]
+  have hdpos := lt_of_le_of_ne hd (Ne.symm hz)
+  obtain ⟨pb,hpb,hp''⟩ := Law.mixture_of_dominated p pg d hp hpg hdpos hd1 hp'
+  obtain ⟨qb,hqb,hq''⟩ := Law.mixture_of_dominated q qg d hq hqg hdpos hd1 hq'
+  simp only [hz,ho,ite_false]
+  exact ⟨pg,qg,pb,qb,hpg,hqg,hpb,hqb,hp'',hq'',hH⟩
+
 /-- A nonvacuous mixture exposes a common pair of normalized good laws. -/
 private theorem WithMixture.good (d : Rat) (p q : Law A)
     (H : Law A → Law A → Prop) (h : WithMixture d p q H)
