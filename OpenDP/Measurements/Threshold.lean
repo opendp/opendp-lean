@@ -983,6 +983,47 @@ theorem thresholdSharedLaplace_bound (num den : Nat) (hn : 0 < num) (hd : 0 < de
   exact div_le_div_of_nonneg_right
     (mul_le_mul_of_nonneg_left (by exact_mod_cast hcost) (by positivity)) (by positivity)
 
+/-- Compose shared-coordinate zCDP costs; excluded coordinates release
+    a constant. The coordinate sampler and cost need not be integer-valued. -/
+theorem thresholdSharedZCDP_bound (p q : A → Sampler (Option B))
+    (shared : A → Bool) (xs : List A) (cost : A → Rat) (rho : Rat)
+    (hc : ∀ a ∈ xs, 0 ≤ cost a)
+    (hcost : (xs.map cost).sum ≤ rho)
+    (hpoint : ∀ a ∈ xs, shared a = true →
+      ZCDP.Holds (cost a) (p a).law (q a).law) :
+    ZCDP.Holds rho
+      (vectorNoise (fun a => if shared a then p a else Sampler.pure none) xs).law
+      (vectorNoise (fun a => if shared a then q a else Sampler.pure none) xs).law := by
+  classical
+  have hzip (ys : List A) (a b : A) (h : (a,b) ∈ ys.zip ys) : a = b ∧ a ∈ ys := by
+    induction ys with
+    | nil => simp at h
+    | cons c ys ih =>
+      simp only [List.zip_cons_cons,List.mem_cons,Prod.mk.injEq] at h
+      rcases h with ⟨ha,hb⟩ | h
+      · exact ⟨ha.trans hb.symm,by simp [ha]⟩
+      · obtain ⟨he,hm⟩ := ih h
+        exact ⟨he,List.mem_cons_of_mem _ hm⟩
+  have hsum (ys : List A) : (List.zipWith (fun a _ => cost a) ys ys).sum =
+      (ys.map cost).sum := by
+    induction ys with
+    | nil => rfl
+    | cons a ys ih => simp only [List.zipWith,List.map_cons,List.sum_cons,ih]
+  refine ZCDP.weaken ((List.zipWith (fun a _ => cost a) xs xs).sum) rho _ _ ?_
+    (by rw [hsum]; exact hcost)
+  refine vectorZCDPWith (fun a => if shared a then p a else Sampler.pure none)
+    (fun a => if shared a then q a else Sampler.pure none) (fun a _ => cost a)
+    (fun u v => (List.zipWith (fun a _ => cost a) u v).sum) rfl (fun _ _ _ _ => rfl)
+    xs xs rfl ?_
+  intro a b hab
+  obtain ⟨he,hm⟩ := hzip xs a b hab
+  subst b
+  cases hs : shared a with
+  | false =>
+    simpa only [hs,Bool.false_eq_true,ite_false] using
+      (same_pure_zCDP (none : Option B) (cost a) (hc a hm))
+  | true => simpa only [hs,ite_true] using hpoint a hm hs
+
 /-- Shared-support Gaussian releases spend the sum of the coordinate
     zCDP costs; suppression is ordinary postprocessing on shared keys. -/
 theorem thresholdSharedGaussian_bound (num den : Nat) (hn : 0 < num) (hd : 0 < den)
@@ -995,60 +1036,25 @@ theorem thresholdSharedGaussian_bound (num den : Nat) (hn : 0 < num) (hd : 0 < d
     ZCDP.Holds rho (vectorNoise (good left) xs).law (vectorNoise (good right) xs).law := by
   classical
   let shared (a : A) := decide (left a ≠ 0 ∧ right a ≠ 0)
-  let good (f : A → Int) (a : A) :=
-    if shared a then integerThresholdAt (gaussianAt num den hn hd) threshold (f a)
-    else Sampler.pure none
-  let cost (a : A) (_ : A) := gaussianRho num den (left a-right a).natAbs
-  have hzip (ys : List A) (a b : A) (h : (a,b) ∈ ys.zip ys) : a = b := by
-    induction ys with
-    | nil => simp at h
-    | cons c ys ih =>
-      simp only [List.zip_cons_cons,List.mem_cons,Prod.mk.injEq] at h
-      rcases h with ⟨ha,hb⟩ | h
-      · exact ha.trans hb.symm
-      · exact ih h
-  have hsum (ys : List A) :
-      (List.zipWith cost ys ys).sum =
-        (ys.map (fun a => gaussianRho num den (left a-right a).natAbs)).sum := by
-    induction ys with
-    | nil => rfl
-    | cons a ys ih => simp only [List.zipWith,List.map_cons,List.sum_cons,ih,cost]
-  refine ZCDP.weaken ((List.zipWith cost xs xs).sum) rho _ _ ?_ (by rw [hsum]; exact hcost)
-  refine vectorZCDPWith (good left) (good right) cost
-    (fun u v => (List.zipWith cost u v).sum) rfl (fun _ _ _ _ => rfl)
-    xs xs rfl ?_
-  intro a b hab
-  have he := hzip xs a b hab
-  subst b
-  by_cases h : shared a = true
-  · obtain ⟨hl,hr⟩ : left a ≠ 0 ∧ right a ≠ 0 := of_decide_eq_true h
-    let p := gaussianAt num den hn hd (left a)
-    let q := gaussianAt num den hn hd (right a)
-    let f := thresholdOutput (integerThresholdKeep threshold)
-    have hp : p.Normalized := Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
-    have hq : q.Normalized := Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
-    have hz := gaussianAt_zCDP num den hn hd (left a) (right a)
-      (left a-right a).natAbs (by omega) (by omega)
-    simp only [good,h,ite_true,integerThresholdAt,hl,hr,ite_false,Sampler.map_law_push]
-    refine ⟨hz.1,fun z => ⟨ne_top_of_le_ne_top (by simp) (Law.push_mass_le_one p.law hp f z),
-      ne_top_of_le_ne_top (by simp) (Law.push_mass_le_one q.law hq f z)⟩,?_⟩
-    intro alpha ha
-    exact (renyiMoment_push p.law q.law hp hq f alpha ha).trans (hz.2.2 alpha ha)
-  · have hf : shared a = false := by cases he : shared a <;> simp_all
-    simp only [good,hf,Bool.false_eq_true,ite_false]
-    refine ⟨by unfold cost gaussianRho; positivity,fun z => ⟨
-      ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
-      ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
-    intro alpha ha
-    rw [tsum_eq_single (none : Option Int)]
-    · simp only [Sampler.law_pure,ite_true,ENNReal.one_rpow,mul_one]
-      rw [← ENNReal.ofReal_one]
-      apply ENNReal.ofReal_le_ofReal
-      apply Real.one_le_exp
-      have hc : 0 ≤ cost a a := by unfold cost gaussianRho; positivity
-      exact mul_nonneg (mul_nonneg (by exact_mod_cast hc) (by linarith)) (by linarith)
-    · intro z hz
-      simp [Sampler.law_pure,hz,ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
+  let p (a : A) := integerThresholdAt (gaussianAt num den hn hd) threshold (left a)
+  let q (a : A) := integerThresholdAt (gaussianAt num den hn hd) threshold (right a)
+  refine thresholdSharedZCDP_bound p q shared xs
+    (fun a => gaussianRho num den (left a-right a).natAbs) rho
+    (fun a _ => by unfold gaussianRho; positivity) hcost ?_
+  intro a _ h
+  obtain ⟨hl,hr⟩ : left a ≠ 0 ∧ right a ≠ 0 := of_decide_eq_true h
+  let u := gaussianAt num den hn hd (left a)
+  let v := gaussianAt num den hn hd (right a)
+  let f := thresholdOutput (integerThresholdKeep threshold)
+  have hu : u.Normalized := Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
+  have hv : v.Normalized := Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
+  have hz := gaussianAt_zCDP num den hn hd (left a) (right a)
+    (left a-right a).natAbs (by omega) (by omega)
+  simp only [p,q,integerThresholdAt,hl,hr,ite_false,Sampler.map_law_push]
+  refine ⟨hz.1,fun z => ⟨ne_top_of_le_ne_top (by simp) (Law.push_mass_le_one u.law hu f z),
+    ne_top_of_le_ne_top (by simp) (Law.push_mass_le_one v.law hv f z)⟩,?_⟩
+  intro alpha ha
+  exact (renyiMoment_push u.law v.law hu hv f alpha ha).trans (hz.2.2 alpha ha)
 
 /-- Worst-case suppression at contribution magnitude a. Above the
     admissible threshold range the proof-side function is extended
