@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Measurements.Poisson
+public import OpenDP.Measurements.PoissonRenyi
 public import OpenDP.Measurements.AmplificationNumerics
 public import OpenDP.Reporting
 public meta import Mathlib.Tactic.Ring
@@ -459,13 +460,20 @@ def poissonDirectCertificate (g : DirectionalGuarantee) (q : Rat) (n : Nat) :
     some (poissonGroupCertificate q e b.delta n)
   else none
 
-/-- The shared typed and runtime map. Direct certificates coexist with
-    the amplified profile; neither is converted through the other. -/
+/-- Direct Rényi amplification currently certifies unit distance only.
+    The profile remains available at every symmetric distance. -/
+def poissonRenyiCertificate (g : DirectionalGuarantee) (q : Rat) (n : Nat) :
+    Option RenyiRepresentation :=
+  if n = 1 then g.exactRenyi.map (fun c => ⟨poissonRenyiCurve q c,0,none⟩)
+  else none
+
+/-- Share the executable privacy map across the typed and runtime constructors. -/
 def poissonMap (g : DirectionalGuarantee) (q : Rat) (n : Nat) : PrivacyGuarantee :=
   if n = 0 then PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
   else PrivacyGuarantee.symmetric {
     approxDP := poissonDirectCertificate g q n
-    profile := some (poissonProfile g q n) }
+    profile := some (poissonProfile g q n)
+    renyi := poissonRenyiCertificate g q n }
 
 theorem poissonMap_sound [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
@@ -508,13 +516,29 @@ theorem poissonMap_sound [Domain D]
           exact poissonDirect_sound m hsize num den hd hn hzero c hbase e he
             hvalid.1 hvalid.2.1 u v n hu hv hc
         · simp [hbase,he,hvalid] at hb
+  have renyi (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
+      (hv : Domain.member m.inputDomain v) (hdist : SymmetricClose u v n)
+      (b : RenyiRepresentation) (hb : poissonRenyiCertificate g q n = some b) :
+      b.Holds (release u).law (release v).law := by
+    by_cases hunit : n = 1
+    · cases hc : g.exactRenyi with
+      | none => simp [poissonRenyiCertificate,hunit,hc] at hb
+      | some c =>
+        have he : (⟨poissonRenyiCurve q c,0,none⟩ : RenyiRepresentation) = b := by
+          simpa [poissonRenyiCertificate,hunit,hc] using hb
+        rw [← he]
+        have hd' : SymmetricClose u v 1 := hunit ▸ hdist
+        have hs := poissonRenyiCurve_sound m hsize num den hd hn hzero c hc u v hu hv hd'
+        refine ⟨le_rfl,by change (0 : Rat) ≤ 1; decide,?_⟩
+        simpa [RenyiRepresentation.Holds,WithMixture] using hs
+    · simp [poissonRenyiCertificate,hunit] at hb
   have hrev : SymmetricClose ys xs n := by
     obtain ⟨c,a,b,ha,hb,h⟩ := hxy
     exact ⟨c,b,a,hb,ha,by simpa [Nat.add_comm] using h⟩
   constructor
-  · refine ⟨direct xs ys hx hy hxy,hp.1.2.1,?_,?_,?_⟩
+  · refine ⟨direct xs ys hx hy hxy,hp.1.2.1,renyi xs ys hx hy hxy,?_,?_⟩
     all_goals intro b hb; contradiction
-  · refine ⟨direct ys xs hy hx hrev,hp.2.2.1,?_,?_,?_⟩
+  · refine ⟨direct ys xs hy hx hrev,hp.2.2.1,renyi ys xs hy hx hrev,?_,?_⟩
     all_goals intro b hb; contradiction
 
 def makePoissonExact [Domain D]

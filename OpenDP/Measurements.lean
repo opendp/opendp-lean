@@ -8,3 +8,4 @@ public import OpenDP.Measurements.Threshold
 public import OpenDP.Measurements.Poisson
 public import OpenDP.Measurements.PoissonFloatArray
 public import OpenDP.Measurements.PoissonProfile
+public import OpenDP.Measurements.PoissonRenyi

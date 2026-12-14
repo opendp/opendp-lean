@@ -1,0 +1,462 @@
+module
+
+public import OpenDP.Measurements.PoissonPrivacy
+public import OpenDP.Measurements.AmplificationNumerics
+public meta import Mathlib.Tactic.Ring
+public meta import Mathlib.Tactic.Linarith
+
+@[expose] public section
+
+open scoped ENNReal
+
+namespace OpenDP
+
+open Compact (Sampler)
+open FloatLib.Floats.Formats.BinaryInterchange
+
+set_option warningAsError true
+
+/-- Coarsening a shared latent draw bounds the output moment by the
+    expectation of the conditional moments. Only reachable latent
+    values need normalized conditional laws. Keeping the expectation,
+    rather than its supremum, retains the sampling probabilities. -/
+theorem renyiMoment_commonWeights (w : Law A) (f g : A → Law B)
+    (hw : w.IsProbability)
+    (hf : ∀ x, w x ≠ 0 → (f x).IsProbability)
+    (hg : ∀ x, w x ≠ 0 → (g x).IsProbability)
+    (a : ℝ) (ha : 1 < a) :
+    (∑' y, (∑' x, w x*f x y)^a*(∑' x, w x*g x y)^(1-a)) ≤
+      ∑' x, w x*(∑' y, f x y^a*g x y^(1-a)) := by
+  let q : Law B := fun y => ∑' x, w x*g x y
+  have hq : q.IsProbability := by
+    change (∑' y, ∑' x, w x*g x y) = 1
+    rw [tsum_comm]
+    simp only [ENNReal.tsum_mul_left]
+    calc
+      _ = ∑' x, w x := by
+        apply tsum_congr
+        intro x
+        by_cases hx : w x = 0
+        · simp [hx]
+        · rw [show (∑' y, g x y) = 1 from hg x hx,mul_one]
+      _ = 1 := hw
+  calc
+    _ ≤ ∑' y, ∑' x, (w x*f x y)^a*(w x*g x y)^(1-a) := by
+      apply tsum_le_tsum
+      intro y
+      exact renyiMoment_coarsen (fun x => w x*f x y) (fun x => w x*g x y)
+        a ha (q.point_ne_top hq y)
+    _ = _ := by
+      rw [tsum_comm]
+      apply tsum_congr
+      intro x
+      rw [← ENNReal.tsum_mul_left]
+      apply tsum_congr
+      intro y
+      by_cases hx : w x = 0
+      · simp [hx,ENNReal.zero_rpow_of_pos (by linarith : 0 < a)]
+      · have hwf := w.point_ne_top hw x
+        rw [ENNReal.mul_rpow_of_ne_top hwf ((f x).point_ne_top (hf x hx) y),
+          ENNReal.mul_rpow_of_ne_top hwf ((g x).point_ne_top (hg x hx) y)]
+        calc
+          _ = (w x^a*w x^(1-a))*(f x y^a*g x y^(1-a)) := by ac_rfl
+          _ = _ := by
+            rw [← ENNReal.rpow_add _ _ hx hwf,show a+(1-a)=1 by ring,ENNReal.rpow_one]
+
+/-- Specialize the shared latent draw to a sample from a common
+    population. This inequality is valid for both orientations. -/
+theorem poissonRelease_moment (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (xs : List A) (f g : List A → Sampler B)
+    (hf : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (f u).Normalized)
+    (hg : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (g u).Normalized)
+    (a : ℝ) (ha : 1 < a) :
+    (∑' y, ((poissonSample num den hd hn xs).bind f).law y^a*
+      ((poissonSample num den hd hn xs).bind g).law y^(1-a)) ≤
+      poissonExpectation num den hd hn xs
+        (fun u => ∑' y, (f u).law y^a*(g u).law y^(1-a)) := by
+  simp only [Sampler.law_bind,poissonExpectation]
+  exact renyiMoment_commonWeights (poissonSample num den hd hn xs).law
+    (fun u => (f u).law) (fun u => (g u).law)
+    (poissonSample_normalized num den hd hn xs) hf hg a ha
+
+/-- Joint convexity of the exponentiated Rényi divergence, with the
+    same mixture weights in both laws. -/
+theorem renyiMoment_mixture (rate : Rat) (p r q s : Law B)
+    (_hrate : 0 ≤ rate) (hrate1 : rate ≤ 1)
+    (hp : p.IsProbability) (hr : r.IsProbability)
+    (hq : q.IsProbability) (hs : s.IsProbability)
+    (a : ℝ) (ha : 1 < a) :
+    (∑' y, (Law.mixture rate p r) y^a*(Law.mixture rate q s) y^(1-a)) ≤
+      (1-slack rate)*(∑' y, p y^a*q y^(1-a))+
+        slack rate*(∑' y, r y^a*s y^(1-a)) := by
+  let w : Law Bool := fun b => if b then slack rate else 1-slack rate
+  have hle : slack rate ≤ 1 := by
+    unfold slack
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hrate1)
+  have hw : w.IsProbability := by
+    unfold Law.IsProbability
+    rw [tsum_fintype,Fintype.sum_bool]
+    simp only [w,ite_true,Bool.false_eq_true,ite_false]
+    simpa only [add_comm] using tsub_add_cancel_of_le hle
+  have h := renyiMoment_commonWeights w
+    (fun b => if b then r else p) (fun b => if b then s else q) hw
+    (fun b _ => by cases b <;> simp [hp,hr])
+    (fun b _ => by cases b <;> simp [hq,hs]) a ha
+  have hf (y : B) : (∑' b, w b*(if b then r else p) y) = Law.mixture rate p r y := by
+    rw [tsum_fintype,Fintype.sum_bool]
+    simp [w,Law.mixture,add_comm]
+  have hg (y : B) : (∑' b, w b*(if b then s else q) y) = Law.mixture rate q s y := by
+    rw [tsum_fintype,Fintype.sum_bool]
+    simp [w,Law.mixture,add_comm]
+  rw [show (∑' y, (∑' b, w b*(if b then r else p) y)^a*
+      (∑' b, w b*(if b then s else q) y)^(1-a)) =
+      ∑' y, (Law.mixture rate p r) y^a*(Law.mixture rate q s) y^(1-a)
+    from tsum_congr (fun y => by rw [hf,hg])] at h
+  have hsum : (∑' b : Bool, w b*(∑' y, (if b then r else p) y^a*
+      (if b then s else q) y^(1-a))) =
+      (1-slack rate)*(∑' y, p y^a*q y^(1-a))+
+        slack rate*(∑' y, r y^a*s y^(1-a)) := by
+    rw [tsum_fintype,Fintype.sum_bool]
+    simp [w,add_comm]
+  rw [hsum] at h
+  exact h
+
+/-- A normalized law has unit moment against itself, including its
+    zero-mass points. -/
+theorem poissonMoment_refl (p : Law B) (hp : p.IsProbability)
+    (a : ℝ) (ha : 1 < a) : (∑' y, p y^a*p y^(1-a)) = 1 := by
+  calc
+    _ = ∑' y, p y := by
+      apply tsum_congr
+      intro y
+      by_cases hy : p y = 0
+      · simp [hy,ENNReal.zero_rpow_of_pos (by linarith : 0 < a)]
+      · rw [← ENNReal.rpow_add _ _ hy (p.point_ne_top hp y),
+          show a+(1-a)=1 by ring,ENNReal.rpow_one]
+    _ = 1 := hp
+
+/-- A first, all-real-order amplification bound. The two ordered
+    moments are distinct; neither is inferred from the other. This
+    convexity bound does not claim the tighter integer-order formula. -/
+theorem renyiMoment_poisson (rate : Rat) (p r : Law B)
+    (hrate : 0 ≤ rate) (hrate1 : rate ≤ 1)
+    (hp : p.IsProbability) (hr : r.IsProbability)
+    (a : ℝ) (ha : 1 < a) :
+    (∑' y, (Law.mixture rate p r) y^a*p y^(1-a)) ≤
+      1-slack rate+slack rate*(∑' y, r y^a*p y^(1-a)) ∧
+    (∑' y, p y^a*(Law.mixture rate p r) y^(1-a)) ≤
+      1-slack rate+slack rate*(∑' y, p y^a*r y^(1-a)) := by
+  have he : Law.mixture rate p p = p := by
+    have hle : slack rate ≤ 1 := by
+      unfold slack
+      rw [← ENNReal.ofReal_one]
+      exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hrate1)
+    funext y
+    unfold Law.mixture
+    rw [← add_mul,tsub_add_cancel_of_le hle,one_mul]
+  have hf := renyiMoment_mixture rate p r p p hrate hrate1 hp hr hp hp a ha
+  have hb := renyiMoment_mixture rate p p p r hrate hrate1 hp hp hp hr a ha
+  rw [he,poissonMoment_refl p hp a ha,mul_one] at hf hb
+  exact ⟨hf,hb⟩
+
+/-- A uniform conditional moment bound also holds after forgetting
+    the shared sample. -/
+theorem poissonRelease_moment_le (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (xs : List A) (f g : List A → Sampler B)
+    (hf : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (f u).Normalized)
+    (hg : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (g u).Normalized)
+    (a : ℝ) (ha : 1 < a) (M : ℝ≥0∞)
+    (hM : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 →
+      (∑' y, (f u).law y^a*(g u).law y^(1-a)) ≤ M) :
+    (∑' y, ((poissonSample num den hd hn xs).bind f).law y^a*
+      ((poissonSample num den hd hn xs).bind g).law y^(1-a)) ≤ M := by
+  apply (poissonRelease_moment num den hd hn xs f g hf hg a ha).trans
+  unfold poissonExpectation
+  calc
+    _ ≤ ∑' u, (poissonSample num den hd hn xs).law u*M := by
+      apply tsum_le_tsum
+      intro u
+      by_cases hu : (poissonSample num den hd hn xs).law u = 0
+      · simp [hu]
+      · exact mul_le_mul' le_rfl (hM u hu)
+    _ = M := by rw [ENNReal.tsum_mul_right,poissonSample_normalized num den hd hn xs,one_mul]
+
+/-- Ordered moments of the two actual releases on a population and
+    its extension by one record. Uniform child certificates are only
+    used on valid sampled populations. -/
+theorem poissonRelease_neighbor_moment [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (a : ℝ) (ha : 1 < a) (M : ℝ≥0∞)
+    (hM : ∀ u v, Domain.member m.inputDomain u → Domain.member m.inputDomain v →
+      SymmetricClose u v 1 → (∑' y, (m.eval u).law y^a*(m.eval v).law y^(1-a)) ≤ M)
+    (x : Domain.Carrier D) (xs : List (Domain.Carrier D))
+    (hx : Domain.member m.inputDomain.elementDomain x)
+    (hxs : Domain.member m.inputDomain xs) :
+    let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
+    let r : Law B := ((poissonSample num den hd hn (x::xs)).bind m.eval).law
+    let q := slack ((num : Rat)/den)
+    (∑' y, r y^a*p y^(1-a)) ≤ 1-q+q*M ∧
+      (∑' y, p y^a*r y^(1-a)) ≤ 1-q+q*M := by
+  dsimp only
+  let rate : Rat := (num : Rat)/den
+  have hq : 0 ≤ rate := div_nonneg (by positivity) (by positivity)
+  have hq1 : rate ≤ 1 :=
+    (div_le_one (by exact_mod_cast hd : (0 : Rat) < den)).mpr (by exact_mod_cast hn)
+  have hcons (u : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u) :
+      Domain.member m.inputDomain (x::u) := by
+    refine ⟨by simp [hsize],?_⟩
+    intro y hy
+    rcases List.mem_cons.mp hy with h | h
+    · simpa [h] using hx
+    · exact hu.2 y h
+  let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
+  let r : Law B := ((poissonSample num den hd hn xs).bind (fun u => m.eval (x::u))).law
+  have hp : p.IsProbability :=
+    poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hxs m.normalized
+  have hr : r.IsProbability :=
+    poissonRelease_normalized m.inputDomain hsize num den hd hn xs
+      (fun u => m.eval (x::u)) hxs (fun u hu => m.normalized _ (hcons u hu))
+  have hbase (u : List (Domain.Carrier D))
+      (hu : (poissonSample num den hd hn xs).law u ≠ 0) : Domain.member m.inputDomain u :=
+    poissonSample_member _ hsize _ _ hd hn xs u hxs hu
+  have hnorm (u : List (Domain.Carrier D))
+      (hu : (poissonSample num den hd hn xs).law u ≠ 0) : (m.eval u).Normalized :=
+    m.normalized _ (hbase u hu)
+  have hnorm' (u : List (Domain.Carrier D))
+      (hu : (poissonSample num den hd hn xs).law u ≠ 0) : (m.eval (x::u)).Normalized :=
+    m.normalized _ (hcons u (hbase u hu))
+  have hrp : (∑' y, r y^a*p y^(1-a)) ≤ M := by
+    apply poissonRelease_moment_le num den hd hn xs (fun u => m.eval (x::u)) m.eval
+      hnorm' hnorm a ha M
+    intro u hu
+    have hc : SymmetricClose (x::u) u 1 :=
+      ⟨u,[x],[],by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp,by simp⟩
+    exact hM _ _ (hcons u (hbase u hu)) (hbase u hu) hc
+  have hpr : (∑' y, p y^a*r y^(1-a)) ≤ M := by
+    apply poissonRelease_moment_le num den hd hn xs m.eval (fun u => m.eval (x::u))
+      hnorm hnorm' a ha M
+    intro u hu
+    have hc : SymmetricClose u (x::u) 1 :=
+      ⟨u,[],[x],by simp,by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp⟩
+    exact hM _ _ (hbase u hu) (hcons u (hbase u hu)) hc
+  rw [poissonRelease_cons_mixture]
+  change (∑' y, (Law.mixture rate p r) y^a*p y^(1-a)) ≤ 1-slack rate+slack rate*M ∧
+    (∑' y, p y^a*(Law.mixture rate p r) y^(1-a)) ≤ 1-slack rate+slack rate*M
+  have h := renyiMoment_poisson rate p r hq hq1 hp hr a ha
+  exact ⟨h.1.trans (add_le_add le_rfl (mul_le_mul' le_rfl hrp)),
+    h.2.trans (add_le_add le_rfl (mul_le_mul' le_rfl hpr))⟩
+
+/-- All pairs at unit symmetric distance are permutations of a common
+    population and at most one inserted record. The equal-population
+    case has moment one. -/
+theorem poissonRelease_unit_moment [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
+    (a : ℝ) (ha : 1 < a) (M : ℝ≥0∞) (hM1 : 1 ≤ M)
+    (hM : ∀ u v, Domain.member m.inputDomain u → Domain.member m.inputDomain v →
+      SymmetricClose u v 1 → (∑' y, (m.eval u).law y^a*(m.eval v).law y^(1-a)) ≤ M)
+    (xs ys : List (Domain.Carrier D))
+    (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
+    (hxy : SymmetricClose xs ys 1) :
+    let q := slack ((num : Rat)/den)
+    (∑' z, ((poissonSample num den hd hn xs).bind m.eval).law z^a*
+      ((poissonSample num den hd hn ys).bind m.eval).law z^(1-a)) ≤ 1-q+q*M := by
+  dsimp only
+  let q := slack ((num : Rat)/den)
+  have hq : q ≤ 1 := by
+    unfold q slack
+    rw [← ENNReal.ofReal_one]
+    apply ENNReal.ofReal_le_ofReal
+    exact_mod_cast (div_le_one (by exact_mod_cast hd : (0 : Rat) < den)).mpr
+      (by exact_mod_cast hn : (num : Rat) ≤ den)
+  have h1 : 1 ≤ 1-q+q*M := by
+    calc
+      _ = 1-q+q := (tsub_add_cancel_of_le hq).symm
+      _ ≤ _ := add_le_add le_rfl (by simpa using mul_le_mul' (le_rfl : q ≤ q) hM1)
+  let release (u : List (Domain.Carrier D)) : Law B :=
+    ((poissonSample num den hd hn u).bind m.eval).law
+  have perm (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
+      (h : u.Perm v) : release u = release v :=
+    poissonRelease_perm_member _ hsize _ _ hd hn u v hu h m.eval (m.perm_law hzero hsize)
+  obtain ⟨c,u,v,hxu,hyv,hlen⟩ := hxy
+  have hc : Domain.member m.inputDomain c := by
+    refine ⟨by simp [hsize],?_⟩
+    intro z hz
+    exact hx.2 z (hxu.mem_iff.mpr (List.mem_append_left _ hz))
+  change (∑' z, release xs z^a*release ys z^(1-a)) ≤ 1-q+q*M
+  rw [perm xs (c++u) hx hxu,perm ys (c++v) hy hyv]
+  cases u with
+  | nil =>
+    cases v with
+    | nil =>
+      simp only [List.append_nil]
+      rw [poissonMoment_refl (release c)
+        (poissonRelease_normalized _ hsize _ _ hd hn c m.eval hc m.normalized) a ha]
+      exact h1
+    | cons b bs =>
+      have hbs : bs = [] := List.length_eq_zero_iff.mp (by change 0 + (bs.length+1) ≤ 1 at hlen; omega)
+      subst bs
+      have hb : Domain.member m.inputDomain.elementDomain b :=
+        hy.2 b (hyv.mem_iff.mpr (by simp))
+      have hmem : Domain.member m.inputDomain (c++[b]) := by
+        refine ⟨by simp [hsize],?_⟩
+        intro z hz
+        exact hy.2 z (hyv.mem_iff.mpr hz)
+      simp only [List.append_nil]
+      rw [perm (c++[b]) (b::c) hmem (by exact List.perm_append_comm.trans (List.Perm.refl _))]
+      exact (poissonRelease_neighbor_moment m hsize num den hd hn a ha M hM b c hb hc).2
+  | cons b bs =>
+    have hbs : bs = [] := List.length_eq_zero_iff.mp (by change bs.length+1+v.length ≤ 1 at hlen; omega)
+    have hv : v = [] := List.length_eq_zero_iff.mp (by change bs.length+1+v.length ≤ 1 at hlen; omega)
+    subst bs
+    subst v
+    have hb : Domain.member m.inputDomain.elementDomain b :=
+      hx.2 b (hxu.mem_iff.mpr (by simp))
+    have hmem : Domain.member m.inputDomain (c++[b]) := by
+      refine ⟨by simp [hsize],?_⟩
+      intro z hz
+      exact hx.2 z (hxu.mem_iff.mpr hz)
+    simp only [List.append_nil]
+    rw [perm (c++[b]) (b::c) hmem (by exact List.perm_append_comm.trans (List.Perm.refl _))]
+    exact (poissonRelease_neighbor_moment m hsize num den hd hn a ha M hM b c hb hc).1
+
+/-- Reuse the scalar amplification kernel on the log moment, not on
+    the Rényi divergence. The only floating-point rounding is at the
+    output boundary. -/
+def poissonRenyiUpper (q a g : Rat) : Rat :=
+  poissonEpsilonUpper q ((a-1)*g)/(a-1)
+
+theorem poissonRenyiUpper_sound (q a g : Rat) (hq : 0 ≤ q)
+    (hq1 : q ≤ 1) (ha : 1 < a) (hg : 0 ≤ g) :
+    0 ≤ poissonRenyiUpper q a g ∧
+      1-slack q+slack q*ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(g : ℝ))) ≤
+        ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(poissonRenyiUpper q a g : ℝ))) := by
+  have hpos : 0 < a-1 := sub_pos.mpr ha
+  have h := poissonEpsilonUpper_sound q ((a-1)*g) hq hq1
+    (mul_nonneg hpos.le hg)
+  refine ⟨div_nonneg h.1 hpos.le,?_⟩
+  have hq' : 0 ≤ (q : ℝ) := by exact_mod_cast hq
+  have hq1' : (q : ℝ) ≤ 1 := by exact_mod_cast hq1
+  have hpos' : 0 < (a : ℝ)-1 := by exact_mod_cast hpos
+  have he : ((a : ℝ)-1)*(poissonRenyiUpper q a g : ℝ) =
+      (poissonEpsilonUpper q ((a-1)*g) : ℝ) := by
+    unfold poissonRenyiUpper
+    push_cast
+    field_simp
+  rw [he]
+  unfold slack
+  rw [← ENNReal.ofReal_one,← ENNReal.ofReal_sub _ hq',
+    ← ENNReal.ofReal_mul hq',← ENNReal.ofReal_add (sub_nonneg.mpr hq1')
+      (mul_nonneg hq' (Real.exp_nonneg _))]
+  apply ENNReal.ofReal_le_ofReal
+  push_cast at h
+  linarith [h.2]
+
+/-- Transform an exact Rényi curve pointwise. Invalid orders and
+    unavailable child bounds produce infinity, not a finite claim. -/
+def poissonRenyiPoint (q a : Rat) (v : Numerics.Binary64) : Numerics.Binary64 :=
+  match Model.toRat? v with
+  | some g => if 1 < a ∧ 0 ≤ g then Numerics.roundUp (poissonRenyiUpper q a g)
+      else Model.posInf FloatFormat.binary64
+  | none => Model.posInf FloatFormat.binary64
+
+def poissonRenyiCurve (q : Rat) (c : Curve) : Curve := fun xs => do
+  let ys ← c xs
+  return Vector.ofFn fun i =>
+    match Model.toRat? xs[i.val] with
+    | some a => poissonRenyiPoint q a ys[i.val]
+    | none => Model.posInf FloatFormat.binary64
+
+/-- A finite reported child moment is transferred to every unit-distance
+    pair of sampled releases. Infinite child bounds remain vacuous. -/
+theorem poissonRenyiCurve_sound [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
+    (c : Curve) (hc : (m.map (1 : Nat)).forward.exactRenyi = some c)
+    (xs ys : List (Domain.Carrier D))
+    (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
+    (hxy : SymmetricClose xs ys 1) :
+    RenyiCoreHolds (poissonRenyiCurve ((num : Rat)/den) c)
+      ((poissonSample num den hd hn xs).bind m.eval).law
+      ((poissonSample num den hd hn ys).bind m.eval).law := by
+  let q : Rat := (num : Rat)/den
+  let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
+  let r : Law B := ((poissonSample num den hd hn ys).bind m.eval).law
+  have hp : p.IsProbability :=
+    poissonRelease_normalized _ hsize _ _ hd hn xs m.eval hx m.normalized
+  have hr : r.IsProbability :=
+    poissonRelease_normalized _ hsize _ _ hd hn ys m.eval hy m.normalized
+  have hq : 0 ≤ q := div_nonneg (by positivity) (by positivity)
+  have hq1 : q ≤ 1 :=
+    (div_le_one (by exact_mod_cast hd : (0 : Rat) < den)).mpr (by exact_mod_cast hn)
+  change RenyiCoreHolds (poissonRenyiCurve q c) p r
+  refine ⟨fun z => ⟨p.point_ne_top hp z,r.point_ne_top hr z⟩,?_⟩
+  intro inputs outputs hout i a ha ha1
+  unfold poissonRenyiCurve at hout
+  cases hv : c inputs with
+  | none => simp [hv] at hout
+  | some vs =>
+    have he : (Vector.ofFn fun j : Fin inputs.size =>
+        match Model.toRat? inputs[j.val] with
+        | some b => poissonRenyiPoint q b vs[j.val]
+        | none => Model.posInf FloatFormat.binary64) = outputs := by
+      simpa [hv] using hout
+    have hi : outputs[i.val] = poissonRenyiPoint q a vs[i.val] := by
+      rw [← he,Vector.getElem_ofFn,show Model.toRat? inputs[i.val] = some a from ha]
+    dsimp only
+    rw [hi]
+    have hinf : Model.isNaN (Model.posInf FloatFormat.binary64) = false ∧
+        0 ≤ Model.toEReal (Model.posInf FloatFormat.binary64) ∧
+        ∀ g : ℝ, Model.toEReal (Model.posInf FloatFormat.binary64) ≤ (g : EReal) →
+          (∑' z, p z^(a : ℝ)*r z^(1-(a : ℝ))) ≤
+            ENNReal.ofReal (Real.exp (((a : ℝ)-1)*g)) := by
+      refine ⟨Model.isNaN_posInf _,?_,?_⟩
+      · rw [Model.toEReal_posInf _ (by decide)]
+        exact le_top
+      · intro g hg
+        rw [Model.toEReal_posInf _ (by decide)] at hg
+        simp at hg
+    unfold poissonRenyiPoint
+    cases hg : Model.toRat? vs[i.val] with
+    | none => exact hinf
+    | some g =>
+      by_cases hg0 : 0 ≤ g
+      · simp only [ha1,hg0,and_self,ite_true]
+        have hnum := poissonRenyiUpper_sound q a g hq hq1 ha1 hg0
+        refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),?_,?_⟩
+        · exact (show (0 : EReal) ≤ ((poissonRenyiUpper q a g : ℝ) : EReal) by
+            exact_mod_cast hnum.1).trans (Numerics.roundUp_sound _)
+        intro b hb
+        have ha' : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1
+        have hg' : (0 : ℝ) ≤ (g : ℝ) := by exact_mod_cast hg0
+        have hM : 1 ≤ ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(g : ℝ))) := by
+          calc
+            1 = ENNReal.ofReal (Real.exp 0) := by simp
+            _ ≤ _ := ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
+              (mul_nonneg (sub_nonneg.mpr ha'.le) hg'))
+        have hbase (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
+            (hv' : Domain.member m.inputDomain v) (huv : SymmetricClose u v 1) :
+            (∑' z, (m.eval u).law z^(a : ℝ)*(m.eval v).law z^(1-(a : ℝ))) ≤
+              ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(g : ℝ))) := by
+          have h := (m.map (1 : Nat)).forward.exactRenyi_sound _ _
+            (m.private' u v (1 : Nat) hu hv' huv).1
+            (m.normalized u hu) (m.normalized v hv') c hc
+          exact (h.2 inputs vs hv i a ha ha1).2.2 (g : ℝ)
+            (decode_epsilon _ _ hg).le
+        have hunit := poissonRelease_unit_moment m hsize num den hd hn hzero
+          (a : ℝ) ha' _ hM hbase xs ys hx hy hxy
+        have hb' : (poissonRenyiUpper q a g : ℝ) ≤ b := by
+          exact_mod_cast (Numerics.roundUp_sound (poissonRenyiUpper q a g)).trans hb
+        exact (hunit.trans hnum.2).trans (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
+          (mul_le_mul_of_nonneg_left hb' (sub_nonneg.mpr ha'.le))))
+      · simp only [hg0,and_false,ite_false]
+        exact hinf
+
+end OpenDP

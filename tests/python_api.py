@@ -838,3 +838,12 @@ base_log = gaussian.map(1).log_delta(epsilon=1.)
 sample_log = sampled.map(1).log_delta(epsilon=1.)
 assert -math.inf < sample_log <= base_log + math.log(0.25) + 1e-10
 assert dp.c.make_poisson(gaussian, 0.).map(3).log_delta(epsilon=0.) == -math.inf
+
+# The sampled Gaussian also exposes a composable, exact Rényi curve.
+# Cover an integer and a noninteger order, without requiring tightness
+# of the current conservative joint-convexity bound.
+for order in (1.5, 4.):
+    cap = math.log1p(0.25 * math.expm1((order - 1.) * order / 8.)) / (order - 1.)
+    assert sampled.check(1, dp.PrivacyBudget(renyiDP=(order, cap + 1e-10, 0.)))
+    assert not sampled.check(1, dp.PrivacyBudget(renyiDP=(order, 0., 0.)))
+assert dp.c.make_poisson(gaussian, 0.).check(1, dp.PrivacyBudget(renyiDP=(4., 0., 0.)))
