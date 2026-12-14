@@ -100,6 +100,61 @@ theorem concurrent_scalarRenyiFilter (child : I → Protocol X Q A) (x y : X)
       have he : ((cost i).1 : ℝ)+(next.1 : ℝ) = (r.1 : ℝ) := by exact_mod_cast hn.2.1
       rw [← add_mul,he]
 
+/-- Fixed scalar allocations pay the declared slot, not the actual
+    child cost. The public admission predicate may reject a request
+    without consuming the slot. -/
+theorem concurrent_fixedScalarRenyi (child : I → Protocol X Q A) (x y : X)
+    (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
+    (ha : ∀ j, 1 < order j) (hw : ∀ j, 0 ≤ weight j)
+    (cost : I → Rat × Rat) (slots : List (Rat × Rat))
+    (admit : (Rat × Rat) → I → Bool)
+    (hv : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
+    (hD : (scalarMixtureTotal slots).2 < 1)
+    (hfit : ∀ b i, admit b i = true → (cost i).1 ≤ b.1 ∧ (cost i).2 ≤ b.2)
+    (hcost : ∀ i, (child i).StrongMixture x y (cost i).2
+      (IndexedRenyiBound order reverse
+        (fun j => ENNReal.ofReal (Real.exp (((cost i).1 : ℝ)*weight j))))) :
+    (concurrentProtocol child (fixedSlotCharge admit) slots).StrongMixture x y
+      (scalarMixtureTotal slots).2 (IndexedRenyiBound order reverse
+        (fun j => ENNReal.ofReal (Real.exp (((scalarMixtureTotal slots).1 : ℝ)*weight j)))) := by
+  let valid : List (Rat × Rat) → Prop := fun r => ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1
+  apply concurrent_strongRenyi child x y order reverse ha
+    (fun i j => ENNReal.ofReal (Real.exp (((cost i).1 : ℝ)*weight j)))
+    (fun r j => ENNReal.ofReal (Real.exp (((scalarMixtureTotal r).1 : ℝ)*weight j)))
+    (fun i => (cost i).2) (fun r => 1-slack (scalarMixtureTotal r).2)
+    (fixedSlotCharge admit) slots valid _ (scalarMixtureTotal_valid slots hv).2.1 hD
+    hv le_rfl (fun _ _ => tsub_le_self) ?_ ?_ hcost
+  · intro r hr j
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr
+      (mul_nonneg (by exact_mod_cast (scalarMixtureTotal_valid r hr).1) (hw j)))
+  · intro r i next hr h
+    cases r with
+    | nil => simp [fixedSlotCharge] at h
+    | cons b rest =>
+      by_cases hb : admit b i = true
+      · have hn : rest = next := by simpa [fixedSlotCharge,hb] using h
+        subst next
+        have hbv := hr b (by simp)
+        have hrest : valid rest := fun c hc => hr c (by simp [hc])
+        have ht := scalarMixtureTotal_valid rest hrest
+        have hf := hfit b i hb
+        refine ⟨hrest,?_,?_⟩
+        · change 1-slack (productSlack b.2 (scalarMixtureTotal rest).2) ≤ _
+          rw [productSlack_weight _ _ hbv.2.1 hbv.2.2 ht.2.1 ht.2.2]
+          exact mul_le_mul' (tsub_le_tsub_left
+            (ENNReal.ofReal_le_ofReal (by exact_mod_cast hf.2)) _) le_rfl
+        · intro j
+          rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+          apply ENNReal.ofReal_le_ofReal
+          apply Real.exp_le_exp.mpr
+          change ((cost i).1 : ℝ)*weight j + ((scalarMixtureTotal rest).1 : ℝ)*weight j ≤
+            ((b.1+(scalarMixtureTotal rest).1 : Rat) : ℝ)*weight j
+          rw [Rat.cast_add,add_mul]
+          have hf' : ((cost i).1 : ℝ) ≤ (b.1 : ℝ) := by exact_mod_cast hf.1
+          exact add_le_add (mul_le_mul_of_nonneg_right hf' (hw j)) le_rfl
+      · simp [fixedSlotCharge,hb] at h
+
 /-- Full zCDP order family. The same witness must satisfy every
     directional moment in the requested family. -/
 theorem concurrent_zCDPFilter (child : I → Protocol X Q A) (x y : X)
