@@ -22,3 +22,4 @@ public import OpenDP.Samplers.Canonical
 public import OpenDP.Measurements.CanonicalShape
 public import OpenDP.Measurements.CanonicalCDF
 public import OpenDP.Measurements.CanonicalMeasure
+public import OpenDP.Measurements.CanonicalProfileReal
