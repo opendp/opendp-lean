@@ -9,6 +9,8 @@ open scoped ENNReal
 
 namespace OpenDP
 
+open FloatLib.Floats.Formats.BinaryInterchange
+
 set_option warningAsError true
 
 /-- A family of directional Rényi-power bounds, all on the same pair
@@ -319,5 +321,107 @@ theorem revealProtocol_strongRenyi (Q : Type) (reply : X → Law A)
       (IndexedRenyiBound order reverse bound) :=
   revealProtocol_strongMixture Q reply hreply x y delta _ _ h hd1
     (fun p q hp hq h f => IndexedRenyiBound.push order reverse bound ha p q hp hq h f)
+
+/-- Concurrent closure for the existing finite-grid accountant. The
+    directional table of each child supplies one common witness at
+    every requested order. Both directional tables are still charged
+    atomically by the original admission rule. -/
+theorem concurrent_accountantRenyiFilter {orders : Array Numerics.Binary64}
+    (caps : Vector Rat orders.size) (delta : Rat) (hd0 : 0 ≤ delta) (hd : delta < 1)
+    (hsize : 0 < orders.size)
+    (child : I → Protocol X Q A) (x y : X) (reverse : Bool)
+    (guarantee : I → PrivacyGuarantee) (cost : I → RenyiTable orders)
+    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
+      t.fits caps delta = true)
+    (hcostTable : ∀ i, (if reverse then (guarantee i).withPureZCDP.reverse
+      else (guarantee i).withPureZCDP.forward).mixtureTable orders = some (cost i))
+    (hcost : ∀ i, (child i).StrongMixture x y (cost i).delta
+      (IndexedRenyiBound
+        (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
+          (j.val.2 : ℝ)) (fun _ => false)
+        (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
+          Model.toReal (cost i).values[j.val.1.val]))))) :
+    (concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
+      (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
+      (IndexedRenyiBound
+        (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
+          (j.val.2 : ℝ)) (fun _ => false)
+        (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
+          (caps[j.val.1.val] : ℝ))))) := by
+  let J := {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2}
+  let alpha (i : J) : ℝ := (i.val.2 : ℝ)
+  have ha (i : J) : 1 < alpha i := by
+    change (1 : ℝ) < (i.val.2 : ℝ)
+    exact_mod_cast i.property.2
+  let i0 : Fin orders.size := ⟨0,hsize⟩
+  let initial := MultiDPAccountant.exactRDPZero orders
+  let admit (s : MultiDPAccountant orders) (i : I) := s.addRDPWithin (guarantee i) caps delta
+  let valid (s : MultiDPAccountant orders) :=
+    ∃ t, s.directionTable reverse = some t ∧ t.fits caps delta = true
+  let potential (s : MultiDPAccountant orders) (i : J) : ℝ :=
+    match s.directionTable reverse with
+    | some t => (alpha i-1)*((caps[i.val.1.val] : ℝ)-Model.toReal t.values[i.val.1.val])
+    | none => 0
+  let slackLeft (s : MultiDPAccountant orders) : Rat :=
+    match s.directionTable reverse with
+    | some t => remainingMixtureSlack delta t.delta
+    | none => 0
+  have hv : valid initial := by
+    let t : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
+    have ht : initial.directionTable reverse = some t := by cases reverse <;> rfl
+    exact ⟨t,ht,hinit t ht⟩
+  have hzero (i : J) : potential initial i = (alpha i-1)*(caps[i.val.1.val] : ℝ) := by
+    cases reverse <;> simp [potential,initial,MultiDPAccountant.exactRDPZero,
+      MultiDPAccountant.directionTable,Model.toReal_posZero]
+  have hz : slackLeft initial = delta := by
+    cases reverse <;> simp [slackLeft,initial,MultiDPAccountant.exactRDPZero,
+      MultiDPAccountant.directionTable,remainingMixtureSlack]
+  have hvalid (s : MultiDPAccountant orders) (hs : valid s) :
+      (∀ i, 0 ≤ potential s i) ∧ 0 ≤ slackLeft s ∧ slackLeft s ≤ 1 := by
+    obtain ⟨t,ht,hfit⟩ := hs
+    have hsl := (t.fits_mixture_coordinate caps delta hfit i0).1
+    refine ⟨?_,by simpa [slackLeft,ht] using remainingMixtureSlack_valid delta t.delta hsl.2 hd⟩
+    intro i
+    have hcoord := t.fits_mixture_coordinate caps delta hfit i.val.1
+    simpa [potential,ht] using mul_nonneg (sub_nonneg.mpr (ha i).le)
+      (sub_nonneg.mpr hcoord.2.2.2)
+  have h := concurrent_strongRenyi child x y alpha (fun _ => false) ha
+    (fun i j => ENNReal.ofReal (Real.exp ((alpha j-1)*Model.toReal (cost i).values[j.val.1.val])))
+    (fun s j => ENNReal.ofReal (Real.exp (potential s j)))
+    (fun i => (cost i).delta) (fun s => 1-slack (slackLeft s))
+    admit initial valid delta hd0 hd hv (by rw [hz])
+    (fun _ _ => tsub_le_self) (fun s hs j => by
+      rw [← ENNReal.ofReal_one]
+      exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr ((hvalid s hs).1 j)))
+    (by
+      intro s i next hs hadmit
+      obtain ⟨spent,c,out,hspent,hc,hadd,hout⟩ :=
+        s.addRDPWithin_step next (guarantee i) caps delta hadmit reverse
+      have he : c = cost i := Option.some.inj (hc.symm.trans (hcostTable i))
+      subst c
+      obtain ⟨t,ht,hfit⟩ := hs
+      have he : t = spent := Option.some.inj (ht.symm.trans hspent)
+      subst t
+      obtain ⟨hn,hcδ,hdelta,_,_⟩ := spent.addWithin_mixture_coordinate (cost i) out caps delta hadd i0
+      have hvnext : valid next := ⟨out,hout,hn⟩
+      refine ⟨hvnext,?_,?_⟩
+      · have hs' := (spent.fits_mixture_coordinate caps delta hfit i0).1
+        have ho := (out.fits_mixture_coordinate caps delta hn i0).1
+        have hcharge := remainingMixtureSlack_charge delta spent.delta (cost i).delta hs'.2
+          (hdelta ▸ ho.2) hd
+        have hnext := (hvalid next hvnext).2
+        simp only [slackLeft,hspent,hout] at hnext ⊢
+        rw [hdelta] at hnext ⊢
+        rw [← hcharge,productSlack_weight _ _ hcδ.1 (hcδ.2.trans hd.le) hnext.1 hnext.2]
+      · intro j
+        have hb := (spent.addWithin_mixture_coordinate (cost i) out caps delta hadd j.val.1).2.2.2.2
+        rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+        apply ENNReal.ofReal_le_ofReal
+        apply Real.exp_le_exp.mpr
+        simp only [potential,hspent,hout]
+        rw [← mul_add]
+        exact mul_le_mul_of_nonneg_left hb (sub_nonneg.mpr (ha j).le))
+    hcost
+  simpa only [hzero] using h
 
 end OpenDP
