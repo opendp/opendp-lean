@@ -4,6 +4,7 @@ import OpenDP.Measurements.Laplace
 import OpenDP.Measurements.Gaussian
 import OpenDP.Measurements.Vector
 import OpenDP.Accounting
+import OpenDP.Queryable
 import OpenDP.PLD.Profiles
 
 open Lean Elab Command
@@ -578,3 +579,18 @@ run_cmd do
     | throw (IO.userError "unbounded Laplace rejected")
   unless (composeMeasurements [p,q]).isNone do
     throw (IO.userError "incompatible composition accepted")
+
+-- The same budget is shared by every alias. A second positive-cost query
+-- is rejected, but a zero-cost query is still authorized.
+#eval show IO Unit from do
+  let some m := makeRandomizedResponseBool 0.75
+    | throw (IO.userError "randomized response rejected")
+  let some fair := makeRandomizedResponseBool 0.5
+    | throw (IO.userError "fair response rejected")
+  let some budget := (m.map true).finitePureCost
+    | throw (IO.userError "missing pure-DP certificate")
+  let query ← newPureDPQueryable BoolDomain.all DiscreteDistance.unit true
+    ⟨true,True.intro⟩ budget
+  let other := query
+  unless (← query m).isSome && (← other m).isNone && (← other fair).isSome do
+    throw (IO.userError "queryable did not enforce its shared budget")
