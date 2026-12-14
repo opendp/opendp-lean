@@ -27,11 +27,13 @@ theorem roundRelease_eq_between (fmt : ReleaseFormat) (l x r : Rat)
 def quantileFuel (s : Constraints Rat) (u : Rat) : Nat :=
   requiredFuel s (min u (1-u))
 
-/-- Use the exact evaluator when its recurrence fits the prefix-local
-    work budget, otherwise try directed rounding and refine if necessary. -/
+/-- Start with seven bytes (56 bits), avoiding inverse evaluations on
+    coarse prefixes. The exact evaluator is permitted only within the
+    prefix-local work budget; otherwise use directed rounding. -/
 def fastCanonicalDecision (fmt : ReleaseFormat) (s : Constraints Rat)
     (location scale : Rat) (p : UniformPrefix) : Option (Model fmt.val) :=
-  if 0 < p.lower ∧ p.upper < 1 then
+  if p.length < 7 then none
+  else if 0 < p.lower ∧ p.upper < 1 then
     if quantileFuel s p.lower ≤ p.length+64 ∧ quantileFuel s p.upper ≤ p.length+64 then
       canonicalDecision fmt s location scale p
     else
@@ -46,6 +48,8 @@ theorem fastCanonicalDecision_refines (fmt : ReleaseFormat) (s : Constraints Rat
     (hw : fastCanonicalDecision fmt s location scale p = some w) :
     canonicalDecision fmt s location scale p = some w := by
   unfold fastCanonicalDecision at hw
+  split at hw
+  · contradiction
   split at hw
   next hp =>
     split at hw
@@ -123,7 +127,7 @@ theorem fastCanonicalDecision_eventual (fmt : ReleaseFormat) (s : Constraints Ra
     (by linarith [hb1.trans_le (min_le_right w (1-w))])
   obtain ⟨m,hm⟩ := prefix_width_eventually e he
   let N := Nat.ceil (1/(2*b*s.width))
-  refine ⟨n+m+N,fun p hp hlen hnone => ?_⟩
+  refine ⟨n+m+N+7,fun p hp hlen hnone => ?_⟩
   have h := (p.contains_bounds w).mp hp
   have hwidth := hm p (by omega)
   have hl : (b : ℝ) ≤ p.lower := by
@@ -143,7 +147,7 @@ theorem fastCanonicalDecision_eventual (fmt : ReleaseFormat) (s : Constraints Ra
     change quantileFuel s p.upper ≤ N at hf2
     exact ⟨by omega,by omega⟩
   unfold fastCanonicalDecision at hnone
-  rw [ite_eq_left hp',ite_eq_left hbudget] at hnone
+  rw [ite_eq_right (show ¬ p.length < 7 by omega),ite_eq_left hp',ite_eq_left hbudget] at hnone
   exact hn p hp (by omega) hnone
 
 theorem fastCanonicalDecision_ae (fmt : ReleaseFormat) (s : Constraints Rat)
@@ -205,5 +209,23 @@ theorem fastCanonicalRelease_law (fmt : ReleaseFormat) (s : Constraints Rat)
       simp [hb]
   simpa only [singleton] using
     fastCanonicalRelease_mass fmt s hs hc location scale hscale (fun b => decide (b = a))
+
+/-- Pruning changes neither endpoint quantile of the reference decision,
+    hence not even its reference entropy trace. -/
+theorem canonicalRelease_prune (fmt : ReleaseFormat) (s : Constraints Rat)
+    (hs : s.Valid) (hc0 : 0 < s.fixed) (hc : s.fixed < 1/2) (location scale : Rat) :
+    canonicalRelease fmt (prune s) location scale = canonicalRelease fmt s location scale := by
+  have he : canonicalDecision fmt (prune s) location scale =
+      canonicalDecision fmt s location scale := by
+    funext p
+    unfold canonicalDecision
+    by_cases h : 0 < p.lower ∧ p.upper < 1
+    · have hle : p.lower ≤ p.upper := by
+        unfold UniformPrefix.lower UniformPrefix.upper
+        exact div_le_div_of_nonneg_right (by linarith) (by positivity)
+      rw [ite_eq_left h,ite_eq_left h,prune_quantile s hs hc0 hc _ h.1 (hle.trans_lt h.2),
+        prune_quantile s hs hc0 hc _ (h.1.trans_le hle) h.2]
+    · simp [h]
+  simp only [canonicalRelease,canonicalPrefix,he]
 
 end OpenDP.Compact.Sampler

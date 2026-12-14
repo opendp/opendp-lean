@@ -88,23 +88,28 @@ def makeCanonicalPositive [LE A] [FloatCarrier A] [ExactRatCast Q]
     VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A :=
   let fmt := FloatCarrier.format (A := A)
   let profile := compiledProfile s
+  let t := prune s
+  have ht := prune_valid s hs hc0
+  have htc : t.fixed < 1/2 := by simpa only [t,prune_fixed s hs hc0] using hc
   let m : VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) (Model fmt.val) :=
     { inputDomain := domain
       inputMetric := metric
       inputCompatible := hn
-      eval x := Sampler.fastCanonicalRelease fmt s (canonicalLocation x) scale
+      eval x := Sampler.fastCanonicalRelease fmt t (canonicalLocation x) scale
       map d := match ExactRatCast.toRat? d with
         | some q => canonicalMap profile scale q
         | none => .symmetric {}
-      normalized x _ := Sampler.fastCanonicalRelease_normalized fmt s hs hc _ scale hscale
+      normalized x _ := Sampler.fastCanonicalRelease_normalized fmt t ht htc _ scale hscale
       private' x y d _ _ h := by
         change floatAbsoluteClose x y d at h
         cases hd : ExactRatCast.toRat? d with
         | none =>
           constructor <;> repeat' first | constructor | intro b hb; contradiction
         | some q =>
-          rw [Sampler.fastCanonicalRelease_law fmt s hs hc _ scale hscale,
-            Sampler.fastCanonicalRelease_law fmt s hs hc _ scale hscale]
+          rw [Sampler.fastCanonicalRelease_law fmt t ht htc _ scale hscale,
+            Sampler.fastCanonicalRelease_law fmt t ht htc _ scale hscale,
+            Sampler.canonicalRelease_prune fmt s hs hc0 hc,
+            Sampler.canonicalRelease_prune fmt s hs hc0 hc]
           exact canonicalMap_sound fmt s hs hc0 hc scale hscale _ _ q
             (canonicalLocation_close x y d q hd h) }
   m.postprocess FloatCarrier.decode

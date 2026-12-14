@@ -2,6 +2,11 @@ name: Native viability
 on:
   push:
   workflow_dispatch:
+    inputs:
+      benchmark_canonical:
+        description: Compare canonical noise against the pinned Rust reference
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -129,3 +134,18 @@ jobs:
           path: |
             build/*
             .lake/build/ir/OpenDP.c
+
+      - name: Compare canonical noise with pinned Rust reference
+        if: inputs.benchmark_canonical || github.ref_name == 'canonical-performance'
+        timeout-minutes: 25
+        run: |
+          echo "Lean framework benchmark"
+          LD_LIBRARY_PATH="$PWD/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" cargo run --release --manifest-path rust/Cargo.toml --example canonical_bench
+          git init "$RUNNER_TEMP/opendp-reference"
+          git -C "$RUNNER_TEMP/opendp-reference" remote add origin https://github.com/opendp/opendp.git
+          git -C "$RUNNER_TEMP/opendp-reference" fetch --depth=1 origin 85c8778093c314ab6ff80ff4bed2ea840f573312
+          git -C "$RUNNER_TEMP/opendp-reference" checkout --detach FETCH_HEAD
+          mkdir -p "$RUNNER_TEMP/opendp-reference/rust/examples"
+          cp experiments/canonical_reference_bench.rs "$RUNNER_TEMP/opendp-reference/rust/examples/canonical_bench.rs"
+          echo "Rust framework benchmark"
+          cargo run --release --manifest-path "$RUNNER_TEMP/opendp-reference/rust/Cargo.toml" --features contrib --example canonical_bench

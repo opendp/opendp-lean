@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Measurements.CanonicalJump
+public import OpenDP.Measurements.CanonicalProfile
 
 @[expose] public section
 
@@ -225,5 +226,41 @@ theorem directedQuantile_sound (s : Constraints) (hs : s.Valid) (hc : s.fixed < 
     have hb := lowerBoundAt_sound s hs hc (quantileGrid s (1-u) refinements)
       (by unfold quantileGrid; positivity) (!upper) (requiredFuel s (1-u)) (1-u) (by linarith)
     cases upper <;> exact neg_le_neg hb
+
+/-- The pruned constraints follow exactly the same reference recurrence
+    at positive probabilities, including the final central step. -/
+theorem prune_advance (s : Constraints) (hs : s.Valid) (hc0 : 0 < s.fixed)
+    (hc : s.fixed < 1/2) (n : Nat) (u : Rat) (hu : 0 < u) :
+    advance (prune s) n u = advance s n u := by
+  have hf := prune_fixed s hs hc0
+  induction n generalizing u with
+  | zero => rfl
+  | succ n ih =>
+    by_cases h : u < s.fixed
+    · have ht : u < (prune s).fixed := by rwa [hf]
+      have he : (prune s).step u = s.step u := by
+        unfold Constraints.step
+        rw [prune_drift s hc0 u hu.le h.le]
+      have hp : 0 < s.step u := by
+        unfold Constraints.step
+        linarith [s.drift_pos hs hc u hu h.le]
+      simp only [advance,ite_eq_left ht,ite_eq_left h,he,ih _ hp]
+    · have ht : ¬ u < (prune s).fixed := by rwa [hf]
+      simp [advance,h,ht]
+
+theorem prune_lowerQuantile (s : Constraints) (hs : s.Valid) (hc0 : 0 < s.fixed)
+    (hc : s.fixed < 1/2) (u : Rat) (hu : 0 < u) :
+    lowerQuantile (prune s) u = lowerQuantile s u := by
+  have hf := prune_fixed s hs hc0
+  have hw : (prune s).width = s.width := by simp [Constraints.width,hf]
+  unfold lowerQuantile quantileAt requiredFuel centralQuantile
+  rw [hf,hw,prune_advance s hs hc0 hc _ u hu]
+
+theorem prune_quantile (s : Constraints) (hs : s.Valid) (hc0 : 0 < s.fixed)
+    (hc : s.fixed < 1/2) (u : Rat) (hu : 0 < u) (hu1 : u < 1) :
+    quantile (prune s) u = quantile s u := by
+  by_cases h : u ≤ 1/2
+  · simp only [quantile,ite_eq_left h,prune_lowerQuantile s hs hc0 hc u hu]
+  · simp only [quantile,ite_eq_right h,prune_lowerQuantile s hs hc0 hc (1-u) (by linarith)]
 
 end OpenDP.Canonical
