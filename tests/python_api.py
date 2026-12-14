@@ -711,3 +711,23 @@ except dp.OpenDPException:
     pass
 else:
     raise AssertionError("out-of-range selection sensitivity accepted")
+
+# A deterministic count has (0,1)-DP at nonzero distance and (0,0)-DP
+# at zero. Its sampled version exposes the exact amplified slack and
+# makes the endpoint sampling behavior observable without statistical tests.
+population = dp.vector_domain(dp.int_domain(T=dp.i8, bounds=(-4, 4)))
+metric = dp.symmetric_distance()
+dp.enable_features("honest-but-curious")
+zero = dp.PrivacyGuarantee().with_approx_dp(0., 0.)
+unit = dp.PrivacyGuarantee().with_approx_dp(0., 1.)
+count = dp.m.make_user_measurement(population, metric, len,
+    lambda d: zero if d == 0 else unit, TO=int)
+dp.disable_features("honest-but-curious")
+empty = dp.c.make_poisson(count >> str, 0.)
+full = dp.c.make_poisson(count >> str, 1.)
+quarter = dp.c.make_poisson(count, 0.25)
+assert empty.input_space == (population, metric)
+assert empty([1, 1, 2]) == "0" and full([1, 1, 2]) == "3"
+assert empty.check(3, (0., 0.)) and quarter.check(1, (0., 0.25))
+assert not quarter.check(1, (0., 0.125))
+assert quarter.check(2, (0., 0.5)) and not quarter.check(2, (0., 0.25))
