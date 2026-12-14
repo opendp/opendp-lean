@@ -275,16 +275,22 @@ def makeVectorGaussianRat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntD
 
 /-- Binary64 sensitivity is an exact conversion to the rational kernel.
     Non-finite distances retain the vacuous guarantee. -/
-def makeVectorGaussian [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
-    (metric : L2Distance Float) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+def integerVectorGaussianFloatDistance [LE A] [IntegerCarrier A]
+    (m : VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Rat) (List A))
+    (metric : L2Distance Float) :
     VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A) :=
-  (makeVectorGaussianRat domain .unit num den hn hd).withDistance metric decodeFloat
+  m.withDistance metric decodeFloat
     True.intro (by
       intro x y d q hr h
       change (match decodeFloat d with
         | none => d.toBits = 0x7ff0000000000000
         | some r => 0 ≤ r ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ r*r) at h
       rwa [hr] at h)
+
+def makeVectorGaussian [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
+    (metric : L2Distance Float) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A) :=
+  integerVectorGaussianFloatDistance (makeVectorGaussianRat domain .unit num den hn hd) metric
 
 def makeVectorLaplaceFloatDistance [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
     (metric : L1Distance Float) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
@@ -297,7 +303,8 @@ def makeVectorLaplaceFloat [LE A] [IntegerCarrier A] (domain : VectorDomain (Int
     (scale : Float) :
     Option (VerifiedMeasurement (VectorDomain (IntDomain A)) L1Distance (List A)) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
-  if h : 0 < s.num.toNat then
+  if s = 0 then some (makeZeroVectorLaplace domain metric)
+  else if h : 0 < s.num.toNat then
     some (makeVectorLaplace domain metric s.num.toNat s.den h s.den_pos)
   else none
 
@@ -305,7 +312,8 @@ def makeVectorGaussianFloat [LE A] [IntegerCarrier A] (domain : VectorDomain (In
     (scale : Float) :
     Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A)) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
-  if h : 0 < s.num.toNat then
+  if s = 0 then some (integerVectorGaussianFloatDistance (makeZeroVectorGaussian domain .unit) metric)
+  else if h : 0 < s.num.toNat then
     some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)
   else none
 
