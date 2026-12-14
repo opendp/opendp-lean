@@ -30,7 +30,7 @@ private theorem vectorNoise_nil_output (p : A → Sampler B) (x : A) (xs : List 
   simp only [vectorNoise,Sampler.traverse_cons,Sampler.map,Sampler.law_bind,Sampler.law_pure]
   simp
 
-private theorem vectorNoise_cons_output (p : A → Sampler B) (x : A) (xs : List A)
+theorem vectorNoise_cons_output (p : A → Sampler B) (x : A) (xs : List A)
     (z : B) (zs : List B) :
     (vectorNoise p (x::xs)).law (z::zs) = (p x).law z * (vectorNoise p xs).law zs := by
   classical
