@@ -215,4 +215,115 @@ theorem poissonRelease_group_bound [Domain D]
   rw [groupEventBound_affine,hpow] at hgroup
   exact hgroup.trans (add_le_add le_rfl hs')
 
+set_option maxHeartbeats 1000000 in
+/-- Every finite epsilon query of the sampled profile is valid at the
+    actual symmetric input distance, not just at neighboring datasets. -/
+theorem poissonProfilePoint_sound [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0)
+    (xs ys : List (Domain.Carrier D)) (n : Nat)
+    (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
+    (hxy : SymmetricClose xs ys n) (e : Rat) (he : 0 ≤ e) :
+    LogDeltaHolds e (poissonProfilePoint (m.map (1 : Nat)).forward ((num : Rat)/den) n e)
+      ((poissonSample num den hd hn xs).bind m.eval).law
+      ((poissonSample num den hd hn ys).bind m.eval).law := by
+  let q : Rat := (num : Rat)/den
+  let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
+  let r : Law B := ((poissonSample num den hd hn ys).bind m.eval).law
+  have hq : 0 ≤ q := div_nonneg (by positivity) (by positivity)
+  have hq1 : q ≤ 1 := (div_le_one (by exact_mod_cast hd : (0 : Rat) < den)).mpr (by exact_mod_cast hn)
+  have hp : p.IsProbability :=
+    poissonRelease_normalized _ hsize _ _ hd hn xs m.eval hx m.normalized
+  have htriv (l : ℝ) (hl : 0 ≤ l) (event : B → Bool) :
+      p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*r.mass event+
+        ENNReal.ofReal (Real.exp l) := by
+    have h : 1 ≤ ENNReal.ofReal (Real.exp l) := by
+      rw [← ENNReal.ofReal_one,← Real.exp_zero]
+      exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hl)
+    exact (p.mass_le_one_of_probability hp event).trans (h.trans le_add_self)
+  have hzeroLog : Model.toEReal (Model.posZero FloatFormat.binary64) = 0 := by
+    rw [Model.toEReal_eq_coe_toReal_of_isFinite _ (Model.isFinite_posZero _),Model.toReal_posZero]
+    rfl
+  have hzeroCase : LogDeltaHolds e (Model.posZero FloatFormat.binary64) p r := by
+    refine ⟨by decide,?_⟩
+    intro l hl event
+    rw [hzeroLog] at hl
+    exact htriv l (by exact_mod_cast hl) event
+  change LogDeltaHolds e (poissonProfilePoint (m.map (1 : Nat)).forward q n e) p r
+  unfold poissonProfilePoint
+  by_cases hz : n = 0 ∨ q = 0
+  · rw [ite_eq_left hz]
+    refine ⟨by decide,?_⟩
+    intro l _ event
+    have hb (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
+        (_ : Domain.member m.inputDomain v) (_ : SymmetricClose u v 1) (ev : B → Bool) :
+        Law.mass (m.eval u).law ev ≤ ENNReal.ofReal (Real.exp ((0 : Rat) : ℝ)) *
+          Law.mass (m.eval v).law ev+ENNReal.ofReal (1 : ℝ) := by
+      exact (Law.mass_le_one_of_probability _ (m.normalized u hu) ev).trans
+        (by simp)
+    have hh := poissonRelease_group_bound m hsize num den hd hn hzero 0 0
+      (by decide) (by decide) 1 (by norm_num) (by simp) hb xs ys n hx hy hxy event
+    have hpure : p.mass event ≤ r.mass event := by
+      rcases hz with h | h
+      · simpa [p,r,h] using hh
+      · change (num : Rat)/den = 0 at h
+        simpa [p,r,← Rat.cast_div,h] using hh
+    have hmult : 1 ≤ ENNReal.ofReal (Real.exp (e : ℝ)) := by
+      rw [← ENNReal.ofReal_one,← Real.exp_zero]
+      exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by exact_mod_cast he))
+    have hweak : r.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*r.mass event := by
+      simpa using mul_le_mul' hmult (le_rfl : r.mass event ≤ r.mass event)
+    exact hpure.trans (hweak.trans le_self_add)
+  rw [ite_eq_right hz]
+  have hn' : 0 < n := Nat.pos_of_ne_zero (fun h => hz (Or.inl h))
+  have hq' : 0 < q := lt_of_le_of_ne hq (Ne.symm (fun h => hz (Or.inr h)))
+  let step : Rat := e/n
+  have hstep : 0 ≤ step := div_nonneg he (by positivity)
+  change LogDeltaHolds e (match poissonProfileCutoff q step with
+    | none => Model.posZero FloatFormat.binary64
+    | some (x,_) => match (m.map (1 : Nat)).forward.logDeltaBatch #[x] with
+      | none => Model.posZero FloatFormat.binary64
+      | some vs => poissonProfileLogSlack q step n vs[0]) p r
+  cases hc : poissonProfileCutoff q step with
+  | none => exact hzeroCase
+  | some cut =>
+    obtain ⟨x,a⟩ := cut
+    have hcut := poissonProfileCutoff_sound q step hq hq1 x a hc
+    change LogDeltaHolds e (match (m.map (1 : Nat)).forward.logDeltaBatch #[x] with
+      | none => Model.posZero FloatFormat.binary64
+      | some vs => poissonProfileLogSlack q step n vs[0]) p r
+    cases hv : (m.map (1 : Nat)).forward.logDeltaBatch #[x] with
+    | none => exact hzeroCase
+    | some vs =>
+      change LogDeltaHolds e (poissonProfileLogSlack q step n vs[0]) p r
+      refine ⟨?_,?_⟩
+      · unfold poissonProfileLogSlack
+        split
+        · decide
+        split
+        · decide
+        · exact Model.isNaN_ofRat_up_eq_false _ _ (by decide)
+      intro l hl event
+      rcases poissonProfileLogSlack_sound q step n vs[0] hq' hn' l hl with hl0 | ⟨t,ht,hs⟩
+      · exact htriv l hl0 event
+      have hb (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
+          (hv' : Domain.member m.inputDomain v) (hclose : SymmetricClose u v 1) (ev : B → Bool) :
+          Law.mass (m.eval u).law ev ≤ ENNReal.ofReal (Real.exp (a : ℝ)) *
+            Law.mass (m.eval v).law ev+ENNReal.ofReal (Real.exp t) := by
+        have hreport := (m.map (1 : Nat)).forward.logDeltaBatch_sound
+          (m.eval u).law (m.eval v).law (m.private' u v (1 : Nat) hu hv' hclose).1
+          (m.normalized u hu) (m.normalized v hv') #[x] vs hv ⟨0,by simp⟩ a
+          hcut.1 hcut.2.1
+        exact hreport.2 t ht ev
+      have hh := poissonRelease_group_bound m hsize num den hd hn hzero a step
+        hcut.2.1 hstep (Real.exp t) (Real.exp_nonneg _) hcut.2.2 hb xs ys n hx hy hxy event
+      have hmul : (n : ℝ)*(step : ℝ) = (e : ℝ) := by
+        dsimp [step]
+        push_cast
+        field_simp [show (n : ℝ) ≠ 0 by exact_mod_cast Nat.ne_of_gt hn']
+      rw [hmul] at hh
+      exact hh.trans (add_le_add le_rfl (ENNReal.ofReal_le_ofReal hs))
+
 end OpenDP
