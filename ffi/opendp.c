@@ -114,15 +114,27 @@ static lean_obj_res callback_apply_io(lean_obj_arg context, lean_obj_arg input, 
     return lean_io_result_mk_ok(callback_apply(context, input));
 }
 
+/* The same owned context also stores opaque host releases. No host
+ * code is executed when retrieving the public token. */
+static lean_obj_res callback_host_token(lean_obj_arg context, lean_obj_arg unit) {
+    odp_callback *callback = lean_get_external_data(context);
+    uint64_t token = (uint64_t)(uintptr_t)callback->context;
+    lean_dec(unit);
+    lean_dec(context);
+    return lean_box_uint64(token);
+}
+
 static lean_object *make_callback(const odp_callback *callback, int effectful) {
     if (!callback || !callback->invoke || !callback->retain || !callback->release) return NULL;
     odp_callback *copy = malloc(sizeof(*copy));
     if (!copy) return NULL;
     *copy = *callback;
     copy->retain(copy->context);
-    lean_object *closure = effectful
-        ? lean_alloc_closure((void *)callback_apply_io, 3, 1)
-        : lean_alloc_closure((void *)callback_apply, 2, 1);
+    lean_object *closure = effectful == 2
+        ? lean_alloc_closure((void *)callback_host_token, 2, 1)
+        : effectful == 1
+            ? lean_alloc_closure((void *)callback_apply_io, 3, 1)
+            : lean_alloc_closure((void *)callback_apply, 2, 1);
     lean_closure_set(closure, 0, lean_alloc_external(callback_class, copy));
     return closure;
 }

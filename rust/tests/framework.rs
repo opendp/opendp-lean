@@ -242,6 +242,29 @@ fn typed_float_map_interchange() -> Fallible<()> {
 }
 
 #[test]
+fn typed_private_candidate_selection() -> Fallible<()> {
+    use std::{cell::Cell, rc::Rc};
+    let calls = Rc::new(Cell::new(0));
+    let observed = calls.clone();
+    let base = make_laplace(IntDomain::<i64>::default(), AbsoluteDistance::<u64>::default(), 2.)?;
+    let scored = base.postprocess(move |x| {
+        observed.set(observed.get() + 1);
+        (2., Box::new(x.to_string()))
+    })?;
+    let selected = make_select_private_candidate_at_least(
+        &scored, 3., 2., Repetitions::NegativeBinomial { eta: 1. })?;
+    assert!(selected.check(&1, 1., (0, 1))?);
+    assert_eq!(selected.invoke(&0)?.unwrap().0, 2.);
+    assert_eq!(calls.get(), 1);
+    let best = make_select_private_candidate_best(
+        &scored, 1., Repetitions::NegativeBinomial { eta: 1. })?;
+    assert!(best.check(&1, 0.5, (0, 1))?);
+    assert_eq!(best.invoke(&0)?.unwrap().0, 2.);
+    assert_eq!(calls.get(), 2);
+    Ok(())
+}
+
+#[test]
 fn typed_continuous_threshold() -> Fallible<()> {
     use opendp::measures::PrivacyBudget::ZCDP;
     use std::collections::BTreeMap;
