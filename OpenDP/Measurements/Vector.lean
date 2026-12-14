@@ -16,23 +16,25 @@ open FloatLib.Floats.Formats.BinaryInterchange
 set_option warningAsError true
 
 /-- Independent coordinate sampling, preserving the order and length. -/
-abbrev vectorNoise (p : Int → Sampler Int) : List Int → Sampler (List Int) :=
+abbrev vectorNoise (p : A → Sampler B) : List A → Sampler (List B) :=
   Sampler.traverse p
 
-theorem vectorNoise_normalized (p : Int → Sampler Int) (hp : ∀ x, (p x).Normalized)
-    (x : List Int) : (vectorNoise p x).Normalized := by
+theorem vectorNoise_normalized (p : A → Sampler B) (hp : ∀ x, (p x).Normalized)
+    (x : List A) : (vectorNoise p x).Normalized := by
   induction x with
   | nil => exact Sampler.pure_normalized _
   | cons a xs ih => exact Sampler.map_normalized _ _ (Sampler.pair_normalized _ _ (hp a) ih)
 
-private theorem vectorNoise_nil_output (p : Int → Sampler Int) (x : Int) (xs : List Int) :
+private theorem vectorNoise_nil_output (p : A → Sampler B) (x : A) (xs : List A) :
     (vectorNoise p (x::xs)).law [] = 0 := by
+  classical
   simp only [vectorNoise,Sampler.traverse,Sampler.map,Sampler.law_bind,Sampler.law_pure]
   simp
 
-private theorem vectorNoise_cons_output (p : Int → Sampler Int) (x : Int) (xs : List Int)
-    (z : Int) (zs : List Int) :
+private theorem vectorNoise_cons_output (p : A → Sampler B) (x : A) (xs : List A)
+    (z : B) (zs : List B) :
     (vectorNoise p (x::xs)).law (z::zs) = (p x).law z * (vectorNoise p xs).law zs := by
+  classical
   simp only [vectorNoise,Sampler.traverse,Sampler.map,Sampler.law_bind]
   rw [tsum_eq_single (z,zs)]
   · rw [Sampler.law_pure,ite_eq_left rfl,mul_one,Sampler.pair_law]
@@ -60,15 +62,20 @@ private theorem coordinate_bound (x y : Int) :
     x ≤ y+((x-y).natAbs : Int) ∧ y ≤ x+((x-y).natAbs : Int) := by
   omega
 
-private theorem vectorLaplace_point (num den : Nat) (hn : 0 < num) (hd : 0 < den)
-    (x y : List Int) (h : x.length = y.length) (z : List Int) :
-    (vectorNoise (laplaceAt num den hn hd) x).law z ≤
-      ENNReal.ofReal (Real.exp ((den : ℝ)*(coordinateDistance 1 x y : ℝ)/num)) *
-        (vectorNoise (laplaceAt num den hn hd) y).law z := by
+/-- Independent releases add their exact pointwise log-likelihood bounds.
+    The coordinate cost may depend on any input carrier. -/
+theorem vectorPointBound (p : A → Sampler B) (cost : A → A → ℝ)
+    (x y : List A) (h : x.length = y.length)
+    (bound : ∀ a b, (a,b) ∈ x.zip y → ∀ z, (p a).law z ≤
+      ENNReal.ofReal (Real.exp (cost a b)) * (p b).law z) (z : List B) :
+    (vectorNoise p x).law z ≤
+      ENNReal.ofReal (Real.exp (List.zipWith cost x y).sum) *
+        (vectorNoise p y).law z := by
+  classical
   induction x generalizing y z with
   | nil =>
     cases y with
-    | nil => simp [vectorNoise,Sampler.traverse,coordinateDistance]
+    | nil => simp [vectorNoise,Sampler.traverse]
     | cons b ys => simp at h
   | cons a xs ih =>
     cases y with
@@ -79,21 +86,42 @@ private theorem vectorLaplace_point (num den : Nat) (hn : 0 < num) (hd : 0 < den
       | nil => simp [vectorNoise_nil_output]
       | cons c zs =>
         rw [vectorNoise_cons_output,vectorNoise_cons_output]
-        have hb := coordinate_bound a b
-        have ha := Law.point_le_mul _ _ _
-          (laplaceAt_bound num den hn hd a b (a-b).natAbs hb.1 hb.2) c
         calc
-          _ ≤ (ENNReal.ofReal (Real.exp ((den : ℝ)*((a-b).natAbs : ℝ)/num)) *
-                (laplaceAt num den hn hd b).law c) *
-              (ENNReal.ofReal (Real.exp ((den : ℝ)*(coordinateDistance 1 xs ys : ℝ)/num)) *
-                (vectorNoise (laplaceAt num den hn hd) ys).law zs) :=
-            mul_le_mul' ha (ih ys hlen zs)
+          _ ≤ (ENNReal.ofReal (Real.exp (cost a b)) * (p b).law c) *
+              (ENNReal.ofReal (Real.exp (List.zipWith cost xs ys).sum) *
+                (vectorNoise p ys).law zs) :=
+            mul_le_mul' (bound a b (by simp) c)
+              (ih ys hlen (fun a b hab => bound a b (List.mem_cons_of_mem _ hab)) zs)
           _ = _ := by
-            rw [show coordinateDistance 1 (a::xs) (b::ys) =
-                (a-b).natAbs + coordinateDistance 1 xs ys by simp [coordinateDistance],
-              Nat.cast_add,mul_add,add_div,Real.exp_add,
+            rw [List.zipWith,List.sum_cons,Real.exp_add,
               ENNReal.ofReal_mul (Real.exp_nonneg _)]
             ac_rfl
+
+private theorem vectorLaplace_point (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x y : List Int) (h : x.length = y.length) (z : List Int) :
+    (vectorNoise (laplaceAt num den hn hd) x).law z ≤
+      ENNReal.ofReal (Real.exp ((den : ℝ)*(coordinateDistance 1 x y : ℝ)/num)) *
+        (vectorNoise (laplaceAt num den hn hd) y).law z := by
+  let cost (a b : Int) : ℝ := (den : ℝ)*((a-b).natAbs : ℝ)/num
+  have he (u v : List Int) : (List.zipWith cost u v).sum =
+      (den : ℝ)*(coordinateDistance 1 u v : ℝ)/num := by
+    induction u generalizing v with
+    | nil => simp [coordinateDistance]
+    | cons a us ih =>
+      cases v with
+      | nil => simp [coordinateDistance]
+      | cons b vs =>
+        rw [show coordinateDistance 1 (a::us) (b::vs) =
+            (a-b).natAbs + coordinateDistance 1 us vs by simp [coordinateDistance],
+          List.zipWith,List.sum_cons,ih vs,Nat.cast_add]
+        dsimp [cost]
+        ring
+  rw [← he x y]
+  refine vectorPointBound (laplaceAt num den hn hd) cost x y h ?_ z
+  intro a b _ c
+  have hb := coordinate_bound a b
+  exact Law.point_le_mul _ _ _
+    (laplaceAt_bound num den hn hd a b (a-b).natAbs hb.1 hb.2) c
 
 /-- List output is the disjoint union of the empty list and head/tail pairs. -/
 private def listSplit : List A ≃ Unit ⊕ (A × List A) where
@@ -106,27 +134,27 @@ private def listSplit : List A ≃ Unit ⊕ (A × List A) where
   left_inv xs := by cases xs <;> rfl
   right_inv s := by rcases s with ⟨⟩ | ⟨a,as⟩ <;> rfl
 
-private theorem vectorGaussian_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den)
-    (x y : List Int) (h : x.length = y.length) :
-    ZCDP.Holds ((coordinateDistance 2 x y : Rat)*den*den/(2*(num : Rat)*num))
-      (vectorNoise (gaussianAt num den hn hd) x).law
-      (vectorNoise (gaussianAt num den hn hd) y).law := by
-  let p := gaussianAt num den hn hd
-  let r (x y : List Int) : Rat :=
-    (coordinateDistance 2 x y : Rat)*den*den/(2*(num : Rat)*num)
-  change ZCDP.Holds (r x y) (vectorNoise p x).law (vectorNoise p y).law
+/-- The Rényi moment of independent coordinate releases factors,
+    so coordinate zCDP costs add for any input and output carrier. -/
+theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
+    (r : List A → List A → Rat) (zero : r [] [] = 0)
+    (add : ∀ a b xs ys, r (a::xs) (b::ys) = cost a b + r xs ys)
+    (x y : List A) (h : x.length = y.length)
+    (bound : ∀ a b, (a,b) ∈ x.zip y → ZCDP.Holds (cost a b) (p a).law (p b).law) :
+    ZCDP.Holds (r x y) (vectorNoise p x).law (vectorNoise p y).law := by
+  classical
   induction x generalizing y with
   | nil =>
     cases y with
     | nil =>
-      refine ⟨by simp [r,coordinateDistance],fun z => ⟨
+      refine ⟨by rw [zero],fun z => ⟨
         ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
         ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
       intro alpha ha
-      change (∑' z, (Sampler.pure ([] : List Int)).law z ^ alpha *
-          (Sampler.pure ([] : List Int)).law z ^ (1-alpha)) ≤ _
-      rw [tsum_eq_single ([] : List Int)]
-      · simp [Sampler.law_pure,r,coordinateDistance]
+      change (∑' z, (Sampler.pure ([] : List B)).law z ^ alpha *
+          (Sampler.pure ([] : List B)).law z ^ (1-alpha)) ≤ _
+      rw [tsum_eq_single ([] : List B)]
+      · simp [Sampler.law_pure,zero]
       · intro z hz
         simp [Sampler.law_pure,hz,ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
     | cons b ys => simp at h
@@ -135,25 +163,23 @@ private theorem vectorGaussian_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den
     | nil => simp at h
     | cons b ys =>
       have hlen : xs.length = ys.length := by simpa using h
-      have hb := coordinate_bound a b
-      have hc := gaussianAt_zCDP num den hn hd a b (a-b).natAbs hb.1 hb.2
-      have hp := ZCDP.product _ _ _ _ _ _ hc (ih ys hlen)
-      have hr : r (a::xs) (b::ys) = gaussianRho num den (a-b).natAbs + r xs ys := by
-        simp only [r,coordinateDistance,List.zipWith,List.sum_cons,gaussianRho,Nat.cast_add,Nat.cast_pow]
-        ring
+      have hc := bound a b (by simp)
+      have hp := ZCDP.product _ _ _ _ _ _ hc
+        (ih ys hlen (fun a b hab => bound a b (List.mem_cons_of_mem _ hab)))
+      have hr := add a b xs ys
       refine ⟨by rw [hr]; exact hp.1,fun z => ⟨
         ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
         ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
       intro alpha ha
-      let f (z : List Int) := (vectorNoise p (a::xs)).law z ^ alpha *
+      let f (z : List B) := (vectorNoise p (a::xs)).law z ^ alpha *
         (vectorNoise p (b::ys)).law z ^ (1-alpha)
       change (∑' z, f z) ≤ _
       have he : (∑' z, f z) =
-          ∑' ab : Int × List Int, (Law.product (p a).law (vectorNoise p xs).law ab)^alpha *
+          ∑' ab : B × List B, (Law.product (p a).law (vectorNoise p xs).law ab)^alpha *
             (Law.product (p b).law (vectorNoise p ys).law ab)^(1-alpha) := by
-        rw [← (listSplit.symm : (Unit ⊕ (Int × List Int)) ≃ List Int).tsum_eq f,
+        rw [← (listSplit.symm : (Unit ⊕ (B × List B)) ≃ List B).tsum_eq f,
           Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable]
-        change (∑' _ : Unit, f []) + (∑' ab : Int × List Int, f (ab.1::ab.2)) = _
+        change (∑' _ : Unit, f []) + (∑' ab : B × List B, f (ab.1::ab.2)) = _
         have hz : f [] = 0 := by
           simp [f,vectorNoise_nil_output,ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
         rw [hz]
@@ -163,6 +189,22 @@ private theorem vectorGaussian_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den
         simp only [f,vectorNoise_cons_output,Law.product]
       rw [he,hr]
       exact hp.2.2 alpha ha
+
+private theorem vectorGaussian_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x y : List Int) (h : x.length = y.length) :
+    ZCDP.Holds ((coordinateDistance 2 x y : Rat)*den*den/(2*(num : Rat)*num))
+      (vectorNoise (gaussianAt num den hn hd) x).law
+      (vectorNoise (gaussianAt num den hn hd) y).law := by
+  refine vectorZCDP (gaussianAt num den hn hd)
+    (fun a b => gaussianRho num den (a-b).natAbs)
+    (fun u v => (coordinateDistance 2 u v : Rat)*den*den/(2*(num : Rat)*num)) ?_ ?_ x y h ?_
+  · simp [coordinateDistance]
+  · intro a b xs ys
+    simp only [coordinateDistance,List.zipWith,List.sum_cons,gaussianRho,Nat.cast_add,Nat.cast_pow]
+    ring
+  · intro a b _
+    have hb := coordinate_bound a b
+    exact gaussianAt_zCDP num den hn hd a b (a-b).natAbs hb.1 hb.2
 
 /-- The canonical release map depends only on the machine carrier. -/
 def vectorReleaseFinish (domain : VectorDomain (IntDomain Int)) : List Int → List Int :=
