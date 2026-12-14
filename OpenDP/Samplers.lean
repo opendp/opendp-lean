@@ -1572,18 +1572,6 @@ theorem retry_normalized (p : Sampler (Sum A Unit))
   change total = 1
   rw [← ENNReal.ofReal_toReal ht, heq, ENNReal.ofReal_one]
 
-/-- Independent homogeneous samples, with fixed public length. -/
-def iid (p : Sampler A) : Nat → Sampler (List A)
-  | 0 => pure []
-  | n+1 => p.bind fun a => (iid p n).bind fun xs => pure (a :: xs)
-
-theorem iid_normalized (p : Sampler A) (hp : p.Normalized) (n : Nat) :
-    (iid p n).Normalized := by
-  induction n with
-  | zero => exact pure_normalized _
-  | succ n ih => exact normalized_bind _ _ hp fun _ =>
-      normalized_bind _ _ ih fun _ => pure_normalized _
-
 #print axioms law_bind
 #print axioms subprobability
 #print axioms normalized_bind
