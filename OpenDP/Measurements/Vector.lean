@@ -309,8 +309,8 @@ def makeVectorGaussianFloat [LE A] [IntegerCarrier A] (domain : VectorDomain (In
     some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)
   else none
 
-private theorem vectorFloatLaplace_bound (scale : Rat) (hs : 0 < scale)
-    (x y : List Float) (d : Rat) (hd : 0 ≤ d)
+private theorem vectorFloatLaplace_bound [FloatCarrier A] (scale : Rat) (hs : 0 < scale)
+    (x y : List A) (d : Rat) (hd : 0 ≤ d)
     (hlen : x.length = y.length) (hc : floatVectorCompatible x y)
     (h : floatVectorCost 1 x y ≤ d) :
     MaxDivergence.Holds (Numerics.roundUp (d/scale))
@@ -320,8 +320,8 @@ private theorem vectorFloatLaplace_bound (scale : Rat) (hs : 0 < scale)
   intro event
   apply Law.mass_le_mul
   intro z
-  let cost (a b : Float) : ℝ := ((floatCoordinateCost a b / scale : Rat) : ℝ)
-  have he (u v : List Float) : (List.zipWith cost u v).sum =
+  let cost (a b : A) : ℝ := ((floatCoordinateCost a b / scale : Rat) : ℝ)
+  have he (u v : List A) : (List.zipWith cost u v).sum =
       ((floatVectorCost 1 u v / scale : Rat) : ℝ) := by
     induction u generalizing v with
     | nil => simp [floatVectorCost]
@@ -343,8 +343,8 @@ private theorem vectorFloatLaplace_bound (scale : Rat) (hs : 0 < scale)
   apply Real.exp_le_exp.mpr
   exact_mod_cast (div_le_div_of_nonneg_right h hs.le)
 
-private theorem vectorFloatGaussian_bound (scale : Rat) (hs : 0 < scale)
-    (x y : List Float) (d : Rat) (hlen : x.length = y.length)
+private theorem vectorFloatGaussian_bound [FloatCarrier A] (scale : Rat) (hs : 0 < scale)
+    (x y : List A) (d : Rat) (hlen : x.length = y.length)
     (hc : floatVectorCompatible x y) (h : floatVectorCost 2 x y ≤ d*d) :
     ZCDP.Holds (d^2/(2*scale^2))
       (vectorNoise (floatRelease true scale) x).law
@@ -370,34 +370,78 @@ theorem floatVectorRelease_normalized (gaussian : Bool) (scale : Rat)
     (hs : 0 < scale) (x : FloatArray) : (floatVectorRelease gaussian scale x).Normalized :=
   Sampler.map_normalized _ _ (vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _)
 
-theorem floatVectorMap_sound (gaussian : Bool) (scale : Rat) (hs : 0 < scale)
-    (x y : FloatArray) (d : Float)
+theorem floatVectorKernel_sound [FloatCarrier A] (gaussian : Bool) (scale : Rat) (hs : 0 < scale)
+    (x y : List A) (d : Float)
     (h : floatVectorClose (if gaussian then 2 else 1) x y d) :
     (continuousFloatMap gaussian scale d).Holds
-      (floatVectorRelease gaussian scale x).law (floatVectorRelease gaussian scale y).law := by
+      (vectorNoise (floatRelease gaussian scale) x).law
+      (vectorNoise (floatRelease gaussian scale) y).law := by
+  cases hd : decodeFloat d with
+  | none =>
+    simp only [continuousFloatMap,hd]
+    constructor <;> repeat' first | constructor | intro b hb; contradiction
+  | some q =>
+    rw [floatVectorClose,hd] at h
+    obtain ⟨hq,hlen,hc,hcost⟩ := h
+    cases gaussian
+    · simp only [Bool.false_eq_true,ite_false,pow_one] at hcost
+      simp only [continuousFloatMap,hd,Bool.false_eq_true,ite_false]
+      exact PrivacyGuarantee.pureDP_sound _ _ _
+        (vectorFloatLaplace_bound scale hs _ _ q hq hlen hc hcost)
+        (vectorFloatLaplace_bound scale hs _ _ q hq hlen.symm
+          (floatVectorCompatible_comm hc) (by rwa [floatVectorCost_comm]))
+    · simp only [ite_true,pow_two] at hcost
+      simp only [continuousFloatMap,hd,ite_true]
+      exact PrivacyGuarantee.zCDP_sound _ _ _
+        (vectorFloatGaussian_bound scale hs _ _ q hlen hc hcost)
+        (vectorFloatGaussian_bound scale hs _ _ q hlen.symm
+          (floatVectorCompatible_comm hc) (by rwa [floatVectorCost_comm]))
+
+theorem floatVectorMap_sound [FloatCarrier A] (gaussian : Bool) (scale : Rat) (hs : 0 < scale)
+    (finish : List (FloatLib.Floats.Formats.BinaryInterchange.Model
+      (FloatCarrier.format (A := A)).val) → B)
+    (x y : List A) (d : Float)
+    (h : floatVectorClose (if gaussian then 2 else 1) x y d) :
+    (continuousFloatMap gaussian scale d).Holds
+      (Sampler.map finish (vectorNoise (floatRelease gaussian scale) x)).law
+      (Sampler.map finish (vectorNoise (floatRelease gaussian scale) y)).law := by
   apply PrivacyGuarantee.postprocess_sound
-  · cases hd : decodeFloat d with
-    | none =>
-      simp only [continuousFloatMap,hd]
-      constructor <;> repeat' first | constructor | intro b hb; contradiction
-    | some q =>
-      rw [floatVectorClose,hd] at h
-      obtain ⟨hq,hlen,hc,hcost⟩ := h
-      cases gaussian
-      · simp only [Bool.false_eq_true,ite_false,pow_one] at hcost
-        simp only [continuousFloatMap,hd,Bool.false_eq_true,ite_false]
-        exact PrivacyGuarantee.pureDP_sound _ _ _
-          (vectorFloatLaplace_bound scale hs _ _ q hq hlen hc hcost)
-          (vectorFloatLaplace_bound scale hs _ _ q hq hlen.symm
-            (floatVectorCompatible_comm hc) (by rwa [floatVectorCost_comm]))
-      · simp only [ite_true,pow_two] at hcost
-        simp only [continuousFloatMap,hd,ite_true]
-        exact PrivacyGuarantee.zCDP_sound _ _ _
-          (vectorFloatGaussian_bound scale hs _ _ q hlen hc hcost)
-          (vectorFloatGaussian_bound scale hs _ _ q hlen.symm
-            (floatVectorCompatible_comm hc) (by rwa [floatVectorCost_comm]))
+  · exact floatVectorKernel_sound gaussian scale hs _ _ d h
   · exact vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _
   · exact vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _
+
+/-- List carriers share the same verified coordinate kernel as packed binary64. -/
+def floatListRelease [FloatCarrier A] (gaussian : Bool) (scale : Rat) (xs : List A) :
+    Sampler (List A) :=
+  Sampler.map (List.map FloatCarrier.decode) (vectorNoise (floatRelease gaussian scale) xs)
+
+theorem floatListRelease_normalized [FloatCarrier A] (gaussian : Bool) (scale : Rat)
+    (hs : 0 < scale) (xs : List A) : (floatListRelease gaussian scale xs).Normalized :=
+  Sampler.map_normalized _ _ (vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _)
+
+def makeFloatListLaplace [LE A] [FloatCarrier A] (domain : VectorDomain (FloatDomain A))
+    (metric : L1Distance Float) (hc : domain.elementDomain.nan = false)
+    (scale : Rat) (hs : 0 < scale) :
+    Measurement (VectorDomain (FloatDomain A)) (L1Distance Float) (List A) where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  eval := floatListRelease false scale
+  map := continuousFloatMap false scale
+  normalized x _ := floatListRelease_normalized false scale hs x
+  private' x y d _ _ h := floatVectorMap_sound false scale hs _ x y d h
+
+def makeFloatListGaussian [LE A] [FloatCarrier A] (domain : VectorDomain (FloatDomain A))
+    (metric : L2Distance Float) (hc : domain.elementDomain.nan = false)
+    (scale : Rat) (hs : 0 < scale) :
+    Measurement (VectorDomain (FloatDomain A)) (L2Distance Float) (List A) where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  eval := floatListRelease true scale
+  map := continuousFloatMap true scale
+  normalized x _ := floatListRelease_normalized true scale hs x
+  private' x y d _ _ h := floatVectorMap_sound true scale hs _ x y d h
 
 def makeFloatVectorLaplace (domain : FloatArrayDomain) (metric : L1Distance Float)
     (hc : domain.elementDomain.nan = false) (scale : Rat) (hs : 0 < scale) :
@@ -408,7 +452,7 @@ def makeFloatVectorLaplace (domain : FloatArrayDomain) (metric : L1Distance Floa
   eval := floatVectorRelease false scale
   map := continuousFloatMap false scale
   normalized x _ := floatVectorRelease_normalized false scale hs x
-  private' x y d _ _ h := floatVectorMap_sound false scale hs x y d h
+  private' x y d _ _ h := floatVectorMap_sound false scale hs _ x.data.toList y.data.toList d h
 
 def makeFloatVectorGaussian (domain : FloatArrayDomain) (metric : L2Distance Float)
     (hc : domain.elementDomain.nan = false) (scale : Rat) (hs : 0 < scale) :
@@ -419,7 +463,7 @@ def makeFloatVectorGaussian (domain : FloatArrayDomain) (metric : L2Distance Flo
   eval := floatVectorRelease true scale
   map := continuousFloatMap true scale
   normalized x _ := floatVectorRelease_normalized true scale hs x
-  private' x y d _ _ h := floatVectorMap_sound true scale hs x y d h
+  private' x y d _ _ h := floatVectorMap_sound true scale hs _ x.data.toList y.data.toList d h
 
 end OpenDP
 

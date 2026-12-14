@@ -117,24 +117,24 @@ private theorem reflectHalf (f : ℝ → ℝ≥0∞) (hf : Measurable f) :
 
 /-- The rounded continuous law has no dependence on proposal cells,
     prefix length, or rejection decisions. -/
-theorem continuousRelease_integral (gaussian : Bool) (location scale : Rat)
+theorem continuousRelease_integral (fmt : ReleaseFormat) (gaussian : Bool) (location scale : Rat)
     (hs : scale ≠ 0) (g : ℝ → ℝ≥0∞) (hg : Measurable g) :
-    (∑' r : Binary64, (continuousRelease gaussian location scale).law r*g (Model.toReal r)) =
+    (∑' r : (Model fmt.val), (continuousRelease fmt gaussian location scale).law r*g (Model.toReal r)) =
       noiseConstant gaussian * lintegral volume (fun z =>
-        noiseWeight gaussian z*g (releaseReal ((location : ℝ)+(scale : ℝ)*z))) := by
-  let h (z : ℝ) := g (releaseReal ((location : ℝ)+(scale : ℝ)*z))
-  have hh : Measurable h := hg.comp (releaseReal_mono.measurable.comp (by fun_prop))
+        noiseWeight gaussian z*g (releaseReal fmt ((location : ℝ)+(scale : ℝ)*z))) := by
+  let h (z : ℝ) := g (releaseReal fmt ((location : ℝ)+(scale : ℝ)*z))
+  have hh : Measurable h := hg.comp ((releaseReal_mono fmt).measurable.comp (by fun_prop))
   have hhneg : Measurable (fun z : ℝ => h (-z)) := hh.comp measurable_neg
-  rw [continuousRelease_expectation gaussian location scale hs g hg]
+  rw [continuousRelease_expectation fmt gaussian location scale hs g hg]
   simp_rw [tsum_fintype,Fintype.sum_bool]
   rw [tsum_add]
   have he (k : Nat) (w : ℝ) :
-      g (releaseReal ((location : ℝ)+ -(scale : ℝ)*((k : ℝ)+w))) = h (-((k : ℝ)+w)) := by
+      g (releaseReal fmt ((location : ℝ)+ -(scale : ℝ)*((k : ℝ)+w))) = h (-((k : ℝ)+w)) := by
     unfold h
     congr 2
     ring
   simp only [Bool.false_eq_true,ite_false]
-  change ((∑' k : Nat, (1/2 : ℝ≥0∞)*lintegral volume (fun w => magnitudeCellDensity gaussian k w*g (releaseReal ((location : ℝ)+ -(scale : ℝ)*((k : ℝ)+w))))) + (∑' k : Nat, (1/2 : ℝ≥0∞)*lintegral volume (fun w => magnitudeCellDensity gaussian k w*h ((k : ℝ)+w)))) = _
+  change ((∑' k : Nat, (1/2 : ℝ≥0∞)*lintegral volume (fun w => magnitudeCellDensity gaussian k w*g (releaseReal fmt ((location : ℝ)+ -(scale : ℝ)*((k : ℝ)+w))))) + (∑' k : Nat, (1/2 : ℝ≥0∞)*lintegral volume (fun w => magnitudeCellDensity gaussian k w*h ((k : ℝ)+w)))) = _
   simp_rw [he]
   rw [halfLine_integral gaussian _ hhneg,halfLine_integral gaussian _ hh,← mul_add]
   congr 1
@@ -151,29 +151,29 @@ theorem continuousRelease_integral (gaussian : Bool) (location scale : Rat)
     evaluated by the implementation. -/
 theorem noiseWeight_normalized (gaussian : Bool) :
     noiseConstant gaussian * lintegral volume (noiseWeight gaussian) = 1 := by
-  have h := continuousRelease_integral gaussian 0 1 (by norm_num)
+  have h := continuousRelease_integral release64 gaussian 0 1 (by norm_num)
     (fun _ => 1) measurable_const
   simp only [mul_one] at h
-  rw [continuousRelease_normalized gaussian 0 1 (by norm_num)] at h
+  rw [continuousRelease_normalized release64 gaussian 0 1 (by norm_num)] at h
   exact h.symm
 
 /-- Recenter the continuous law at a second input without changing the
     released event. The same shift identity serves both mechanisms. -/
-theorem continuousRelease_shift (gaussian : Bool) (x y scale : Rat)
+theorem continuousRelease_shift (fmt : ReleaseFormat) (gaussian : Bool) (x y scale : Rat)
     (hs : scale ≠ 0) (g : ℝ → ℝ≥0∞) (hg : Measurable g) :
-    (∑' r : Binary64, (continuousRelease gaussian y scale).law r*g (Model.toReal r)) =
+    (∑' r : (Model fmt.val), (continuousRelease fmt gaussian y scale).law r*g (Model.toReal r)) =
       noiseConstant gaussian * lintegral volume (fun z =>
         noiseWeight gaussian (z+((x : ℝ)-(y : ℝ))/(scale : ℝ)) *
-        g (releaseReal ((x : ℝ)+(scale : ℝ)*z))) := by
+        g (releaseReal fmt ((x : ℝ)+(scale : ℝ)*z))) := by
   let d : ℝ := ((x : ℝ)-(y : ℝ))/(scale : ℝ)
-  let f (z : ℝ) := noiseWeight gaussian z*g (releaseReal ((y : ℝ)+(scale : ℝ)*z))
+  let f (z : ℝ) := noiseWeight gaussian z*g (releaseReal fmt ((y : ℝ)+(scale : ℝ)*z))
   have hf : Measurable f :=
     (noiseWeight_measurable gaussian).mul
-      (hg.comp (releaseReal_mono.measurable.comp (by fun_prop)))
+      (hg.comp ((releaseReal_mono fmt).measurable.comp (by fun_prop)))
   have hm : MeasurePreserving (fun z : ℝ => z+d) volume volume :=
     measurePreserving_add_right volume d
   have hn : (scale : ℝ) ≠ 0 := by exact_mod_cast hs
-  rw [continuousRelease_integral gaussian y scale hs g hg]
+  rw [continuousRelease_integral fmt gaussian y scale hs g hg]
   change noiseConstant gaussian * lintegral volume f = _
   rw [← hm.lintegral_comp hf]
   congr 1
@@ -195,17 +195,17 @@ theorem laplaceWeight_bound (z d : ℝ) :
 
 /-- Rounded Laplace satisfies the ordinary continuous likelihood-ratio
     bound, for every nonnegative measurable observation. -/
-theorem continuousLaplace_expect_bound (x y scale : Rat) (hs : scale ≠ 0)
+theorem continuousLaplace_expect_bound (fmt : ReleaseFormat) (x y scale : Rat) (hs : scale ≠ 0)
     (g : ℝ → ℝ≥0∞) (hg : Measurable g) :
-    (∑' r : Binary64, (continuousRelease false x scale).law r*g (Model.toReal r)) ≤
+    (∑' r : (Model fmt.val), (continuousRelease fmt false x scale).law r*g (Model.toReal r)) ≤
       ENNReal.ofReal (Real.exp |((x : ℝ)-(y : ℝ))/(scale : ℝ)|) *
-        (∑' r : Binary64, (continuousRelease false y scale).law r*g (Model.toReal r)) := by
-  rw [continuousRelease_integral false x scale hs g hg,
-    continuousRelease_shift false x y scale hs g hg]
+        (∑' r : (Model fmt.val), (continuousRelease fmt false y scale).law r*g (Model.toReal r)) := by
+  rw [continuousRelease_integral fmt false x scale hs g hg,
+    continuousRelease_shift fmt false x y scale hs g hg]
   let d : ℝ := ((x : ℝ)-(y : ℝ))/(scale : ℝ)
   let c := ENNReal.ofReal (Real.exp |d|)
-  let f (z : ℝ) := g (releaseReal ((x : ℝ)+(scale : ℝ)*z))
-  have hf : Measurable f := hg.comp (releaseReal_mono.measurable.comp (by fun_prop))
+  let f (z : ℝ) := g (releaseReal fmt ((x : ℝ)+(scale : ℝ)*z))
+  have hf : Measurable f := hg.comp ((releaseReal_mono fmt).measurable.comp (by fun_prop))
   change noiseConstant false * lintegral volume (fun z => noiseWeight false z*f z) ≤
     c*(noiseConstant false * lintegral volume (fun z => noiseWeight false (z+d)*f z))
   have hm : Measurable (fun z : ℝ => noiseWeight false (z+d)*f z) :=
@@ -218,29 +218,29 @@ theorem continuousLaplace_expect_bound (x y scale : Rat) (hs : scale ≠ 0)
   rw [← mul_assoc]
   exact mul_le_mul' (laplaceWeight_bound z d) le_rfl
 
-/-- Pointwise privacy includes the exact binary64 representation, since
+/-- Pointwise privacy includes the exact floating-point representation, since
     the sampler cannot return a noncanonical encoding. -/
-theorem continuousLaplace_point (x y scale : Rat) (hs : scale ≠ 0) (r : Binary64) :
-    (continuousRelease false x scale).law r ≤
+theorem continuousLaplace_point (fmt : ReleaseFormat) (x y scale : Rat) (hs : scale ≠ 0) (r : (Model fmt.val)) :
+    (continuousRelease fmt false x scale).law r ≤
       ENNReal.ofReal (Real.exp |((x : ℝ)-(y : ℝ))/(scale : ℝ)|) *
-        (continuousRelease false y scale).law r := by
+        (continuousRelease fmt false y scale).law r := by
   classical
-  by_cases hr : r ∈ Set.range roundRelease
+  by_cases hr : r ∈ Set.range (roundRelease fmt)
   · let g : ℝ → ℝ≥0∞ := Set.indicator {Model.toReal r} (fun _ => 1)
     have hg : Measurable g := measurable_const.indicator (measurableSet_singleton _)
     have he (a : Rat) :
-        (∑' b : Binary64, (continuousRelease false a scale).law b*g (Model.toReal b)) =
-          (continuousRelease false a scale).law r := by
+        (∑' b : (Model fmt.val), (continuousRelease fmt false a scale).law b*g (Model.toReal b)) =
+          (continuousRelease fmt false a scale).law r := by
       rw [tsum_eq_single r]
       · simp [g]
       · intro b hb
-        by_cases h : b ∈ Set.range roundRelease
+        by_cases h : b ∈ Set.range (roundRelease fmt)
         · have hn : Model.toReal b ≠ Model.toReal r :=
-            fun he => hb (release_range_injOn h hr he)
+            fun he => hb (release_range_injOn fmt h hr he)
           simp [g,hn]
-        · rw [continuousRelease_outside false a scale b h,zero_mul]
-    simpa only [he] using continuousLaplace_expect_bound x y scale hs g hg
-  · rw [continuousRelease_outside false x scale r hr]
+        · rw [continuousRelease_outside fmt false a scale b h,zero_mul]
+    simpa only [he] using continuousLaplace_expect_bound fmt x y scale hs g hg
+  · rw [continuousRelease_outside fmt false x scale r hr]
     exact bot_le
 
 end OpenDP.Compact.Sampler
