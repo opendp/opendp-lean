@@ -1170,23 +1170,24 @@ theorem PrivacyGuarantee.finiteZCDPCost_sound (g : PrivacyGuarantee)
 def ZCDPRepresentation.Valid (b : ZCDPRepresentation) : Prop :=
   0 ≤ b.rho ∧ 0 ≤ b.delta ∧ b.delta ≤ 1
 
-/-- Solve productSlack cost.delta next.delta = remaining.delta.
-    Unit slack is deliberately unsupported by the filter: it certifies
-    no privacy and would make the division undefined. -/
-def approxZCDPCharge (r c : ZCDPRepresentation) : Option ZCDPRepresentation :=
-  if 0 ≤ c.rho ∧ c.rho ≤ r.rho ∧ 0 ≤ c.delta ∧ c.delta ≤ r.delta ∧ r.delta < 1 then
-    some ⟨r.rho-c.rho,(r.delta-c.delta)/(1-c.delta)⟩
+/-- Shared scalar admission arithmetic for ordinary approximate DP and
+    approximate zCDP. Unit slack is unsupported because the remaining
+    slack would require division by zero. -/
+def scalarBudgetCharge (r c : Rat × Rat) : Option (Rat × Rat) :=
+  if 0 ≤ c.1 ∧ c.1 ≤ r.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ r.2 ∧ r.2 < 1 then
+    some (r.1-c.1,(r.2-c.2)/(1-c.2))
   else none
 
-theorem approxZCDPCharge_sound (r c next : ZCDPRepresentation)
-    (h : approxZCDPCharge r c = some next) :
-    next.Valid ∧ c.rho+next.rho = r.rho ∧ productSlack c.delta next.delta = r.delta := by
-  unfold approxZCDPCharge at h
+theorem scalarBudgetCharge_sound (r c next : Rat × Rat)
+    (h : scalarBudgetCharge r c = some next) :
+    (0 ≤ next.1 ∧ 0 ≤ next.2 ∧ next.2 ≤ 1) ∧
+      c.1+next.1 = r.1 ∧ productSlack c.2 next.2 = r.2 := by
+  unfold scalarBudgetCharge at h
   split at h
   next hc =>
     have he := Option.some.inj h
     subst next
-    have hp : 0 < 1-c.delta := by linarith [hc.2.2.2.1,hc.2.2.2.2]
+    have hp : 0 < 1-c.2 := by linarith [hc.2.2.2.1,hc.2.2.2.2]
     refine ⟨⟨sub_nonneg.mpr hc.2.1,
       div_nonneg (sub_nonneg.mpr hc.2.2.2.1) hp.le,?_⟩,?_,?_⟩
     · apply (div_le_iff₀ hp).mpr
@@ -1196,6 +1197,48 @@ theorem approxZCDPCharge_sound (r c next : ZCDPRepresentation)
     · dsimp [productSlack]
       field_simp [ne_of_gt hp]; ring
   next => contradiction
+
+def approxZCDPCharge (r c : ZCDPRepresentation) : Option ZCDPRepresentation := do
+  let b ← scalarBudgetCharge (r.rho,r.delta) (c.rho,c.delta)
+  return ⟨b.1,b.2⟩
+
+theorem approxZCDPCharge_sound (r c next : ZCDPRepresentation)
+    (h : approxZCDPCharge r c = some next) :
+    next.Valid ∧ c.rho+next.rho = r.rho ∧ productSlack c.delta next.delta = r.delta := by
+  cases hb : scalarBudgetCharge (r.rho,r.delta) (c.rho,c.delta) with
+  | none => simp [approxZCDPCharge,hb] at h
+  | some b =>
+    have he : (⟨b.1,b.2⟩ : ZCDPRepresentation) = next := by
+      simpa [approxZCDPCharge,hb] using h
+    subst next
+    exact scalarBudgetCharge_sound _ _ _ hb
+
+/-- Adaptive ordinary approximate DP uses the same exact scalar charge,
+    but its transcript theorem is a hockey-stick bound. -/
+theorem approxDPFilter_run (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option (Rat × Rat)) (budget : Rat × Rat) (x y : X)
+    (hcost : ∀ q c, cost q = some c →
+      (0 ≤ c.2 ∧ c.2 ≤ 1) ∧ ApproxDPBound c.1 c.2 (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : Rat × Rat) (hr : 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1)
+    (history : History Q (Option A)) :
+    ApproxDPBound r.1 r.2
+      ((budgetProtocol reply hreply (fun r q => (cost q).bind (scalarBudgetCharge r)) budget).run
+        x analyst n r history)
+      ((budgetProtocol reply hreply (fun r q => (cost q).bind (scalarBudgetCharge r)) budget).run
+        y analyst n r history) := by
+  apply budgetProtocol_run_approxDP reply hreply
+    (fun r q => (cost q).bind (scalarBudgetCharge r)) budget Prod.fst Prod.snd
+    (fun r => 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1) (fun _ h => h) x y _ analyst n r hr history
+  intro r q next _ h
+  cases hc : cost q with
+  | none => simp [hc] at h
+  | some c =>
+    have hs : scalarBudgetCharge r c = some next := by simpa [hc] using h
+    have hn := scalarBudgetCharge_sound r c next hs
+    have hb := hcost q c hc
+    exact ⟨c.1,c.2,hn.1,hb.1.1,hb.1.2,hb.2,hn.2.1.le,hn.2.2.le⟩
 
 /-- The public remaining-budget transition suffices for both directions.
     All costs are extracted from certified query maps. -/
