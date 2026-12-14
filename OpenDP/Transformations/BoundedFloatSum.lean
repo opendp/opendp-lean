@@ -64,6 +64,22 @@ theorem exactFloatSum_eq (xs : FloatArray) :
   rw [show FloatLib.Numerics.Dyadic.zero.toRat = 0 from
     FloatLib.Numerics.Dyadic.toRat_mk_zero false 0, zero_add]
 
+/-- Bounded packed domain members have finite rational coordinates. -/
+theorem boundedFloatArray_decode (lo hi : Float) (a b : Rat)
+    (ha : decodeFloat lo = some a) (hb : decodeFloat hi = some b)
+    {size : Option Nat} (zs : FloatArray)
+    (hz : Domain.member (⟨{bounds := ⟨some lo,some hi⟩},size⟩ : FloatArrayDomain) zs)
+    (x : Float) (hm : x ∈ zs.data.toList) :
+    ∃ q : Rat, decodeFloat x = some q ∧ |q| ≤ max |a| |b| := by
+  have hm' : x ∈ zs.data := by simpa using hm
+  obtain ⟨i,hi',rfl⟩ := Array.mem_iff_getElem.mp hm'
+  have h := hz.2 ⟨i,by simpa [FloatArray.size] using hi'⟩
+  obtain ⟨q,hq,hl,hu⟩ := boundedFloat_decode lo hi _ a b ha hb h
+  refine ⟨q,hq,abs_le.mpr ⟨?_,?_⟩⟩
+  · have hh : |a| ≤ max |a| |b| := le_max_left _ _
+    linarith [neg_abs_le a]
+  · exact hu.trans ((le_abs_self b).trans (le_max_right _ _))
+
 /-- Finite endpoint decodes are public construction certificates. -/
 def makeBoundedFloatSum (lo hi : Float) (a b : Rat)
     (ha : decodeFloat lo = some a) (hb : decodeFloat hi = some b)
@@ -81,24 +97,15 @@ def makeBoundedFloatSum (lo hi : Float) (a b : Rat)
   stable (xs : FloatArray) (ys : FloatArray) (d : Nat) hx hy hxy := by
     let C := max |a| |b|
     have hC : 0 ≤ C := (abs_nonneg a).trans (le_max_left _ _)
-    have bound (zs : FloatArray) (hz : ∀ i : Fin zs.size,
-        Domain.member ({bounds := ⟨some lo,some hi⟩} : FloatDomain Float) (zs[i.val]'i.isLt))
+    have bound (zs : FloatArray) (hz : Domain.member
+        (⟨{bounds := ⟨some lo,some hi⟩},size⟩ : FloatArrayDomain) zs)
         (x : Float) (hm : x ∈ zs.data.toList) : |(decodeFloat x).getD 0| ≤ C := by
-      have hm' : x ∈ zs.data := by simpa using hm
-      obtain ⟨i,hi',rfl⟩ := Array.mem_iff_getElem.mp hm'
-      have h := hz ⟨i,by simpa [FloatArray.size] using hi'⟩
-      obtain ⟨q,hq,hl,hu⟩ := boundedFloat_decode lo hi _ a b ha hb h
-      change |(decodeFloat (zs[i]'(by simpa [FloatArray.size] using hi'))).getD 0| ≤ C
+      obtain ⟨q,hq,hbq⟩ := boundedFloatArray_decode lo hi a b ha hb zs hz x hm
       rw [hq]
-      change |q| ≤ C
-      apply abs_le.mpr
-      constructor
-      · have hh : |a| ≤ C := le_max_left _ _
-        linarith [neg_abs_le a]
-      · exact hu.trans ((le_abs_self b).trans (le_max_right _ _))
+      exact hbq
     change |exactFloatSum xs-exactFloatSum ys| ≤ (d : Rat)*C
     rw [exactFloatSum_eq,exactFloatSum_eq]
     exact boundedRowSum (fun x => (decodeFloat x).getD 0) C hC
-      xs.data.toList ys.data.toList d (bound xs hx.2) (bound ys hy.2) hxy
+      xs.data.toList ys.data.toList d (bound xs hx) (bound ys hy) hxy
 
 end OpenDP

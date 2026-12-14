@@ -162,4 +162,47 @@ theorem nativeLeftSum_error (xs : FloatArray) (n : Nat) (C : Rat)
   rw [hsum, ← nativeLeftSum_schedule, hqr] at he
   simpa only [mul_assoc] using he
 
+/-- Native sum with a public roundoff allowance. Fixed size reuses the
+    existing domain descriptor; no data-dependent error is exposed. -/
+def makeNativeFloatSum (lo hi : Float) (a b : Rat)
+    (ha : decodeFloat lo = some a) (hb : decodeFloat hi = some b)
+    (n : Nat) (E : Rat)
+    (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
+    (hlimit : (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
+      ((n : ℝ) + 1) * (↑(max |a| |b|) : ℝ) ≤
+      (Model.posMaxFinite FloatFormat.binary64).toReal)
+    (hE : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
+      ((n : ℝ) + 1) * (↑(max |a| |b|) : ℝ) ≤ (E : ℝ)) :
+    VerifiedTransformation FloatArrayDomain SymmetricDistance RatDomain RatAbsoluteDistance where
+  inputDomain := ⟨{bounds := ⟨some lo,some hi⟩},some n⟩
+  inputMetric := .unit
+  outputDomain := {}
+  outputMetric := .unit
+  eval xs := (decodeFloat (nativeLeftSum xs)).getD 0
+  map (d : Nat) := (d : Rat) * max |a| |b| + 2 * E
+  inputCompatible := True.intro
+  outputCompatible := True.intro
+  valid _ _ := ⟨True.intro,True.intro⟩
+  stable (xs : FloatArray) (ys : FloatArray) (d : Nat) hx hy hxy := by
+    let C := max |a| |b|
+    have hC : 0 ≤ C := (abs_nonneg a).trans (le_max_left _ _)
+    let exactSum := makeBoundedFloatSum lo hi a b ha hb (some n)
+    have err (zs : FloatArray) (hz : Domain.member exactSum.inputDomain zs) :
+        |(decodeFloat (nativeLeftSum zs)).getD 0 - exactFloatSum zs| ≤ E := by
+      have hsize : zs.size = n := hz.1
+      obtain ⟨r,hr,he⟩ := nativeLeftSum_error zs n C hC hsize.le
+        (boundedFloatArray_decode lo hi a b ha hb zs hz) hsmall hlimit
+      rw [exactFloatSum_eq,hr]
+      change |r - (zs.data.toList.map (fun x => (decodeFloat x).getD 0)).sum| ≤ E
+      exact_mod_cast he.trans hE
+    have h := exactSum.stable xs ys d hx hy hxy
+    change |exactFloatSum xs - exactFloatSum ys| ≤ (d : Rat) * C at h
+    change |(decodeFloat (nativeLeftSum xs)).getD 0 -
+      (decodeFloat (nativeLeftSum ys)).getD 0| ≤ (d : Rat) * C + 2 * E
+    have hx' := abs_le.mp (err xs hx)
+    have hy' := abs_le.mp (err ys hy)
+    have h' := abs_le.mp h
+    apply abs_le.mpr
+    constructor <;> linarith
+
 end OpenDP
