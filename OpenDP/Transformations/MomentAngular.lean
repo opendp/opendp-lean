@@ -261,7 +261,7 @@ def makeStarMomentBlock? (d : MomentFieldDomain) (center : Fin d.fields.size)
     intro q hq
     obtain ⟨c,_,rfl⟩ := List.mem_map.mp hq
     exact c.hb
-  return ⟨ts,C,momentStarDiameterSq g b,
+  return certifyMomentTerms ts C (momentStarDiameterSq g b)
     (fun xs hx => by
       let x (i : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs i)).getD 0
       change (ts.map (fun t => (t.exact x)^2)).sum ≤ C
@@ -273,7 +273,7 @@ def makeStarMomentBlock? (d : MomentFieldDomain) (center : Fin d.fields.size)
         | cons c ls ih =>
           simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons]
           exact add_le_add ((c.encoding.energy_le x).trans (c.encoding.full.energy_le xs hx)) ih
-      exact h cs),
+      exact h cs)
     (fun xs ys hx hy => by
       let x (i : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs i)).getD 0
       let y (i : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d ys i)).getD 0
@@ -291,7 +291,7 @@ def makeStarMomentBlock? (d : MomentFieldDomain) (center : Fin d.fields.size)
           unfold starPolynomial at hc ih ⊢
           nlinarith only [hc,ih]
       exact (h cs).trans (momentStarDiameterSq_le g b a hg hb (abs_nonneg _)
-        (momentNormalizedDot_spec d xs ys hx hy center).1))⟩
+        (momentNormalizedDot_spec d xs ys hx hy center).1))
 
 /-- Select the joint star certificate only when it improves the ordinary
     product certificate. Non-star workloads retain their existing bounds. -/

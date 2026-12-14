@@ -257,12 +257,12 @@ def makeTwoFieldMomentBlock? (d : MomentFieldDomain) (i j : Fin d.fields.size)
       let t := boxWeight es [j]
       let C := (es.map (fun e => e.full.sqBound)).sum
       let D := 2*(a+b+c+s+t-momentBoxMinimum a b c s t)
-      some ⟨es.flatMap MomentProductEncoding.terms,C,D,
+      some (certifyMomentTerms (es.flatMap MomentProductEncoding.terms) C D
         (fun xs hx => by
           let x (k : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs k)).getD 0
           exact blockSum_le es MomentProductEncoding.terms
             (fun term => (term.exact x)^2) (fun e => e.full.sqBound)
-            (fun e _ => (e.energy_le x).trans (e.full.energy_le xs hx))),
+            (fun e _ => (e.energy_le x).trans (e.full.energy_le xs hx)))
         (fun xs ys hx hy => by
           let x (k : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs k)).getD 0
           let y (k : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d ys k)).getD 0
@@ -285,7 +285,7 @@ def makeTwoFieldMomentBlock? (d : MomentFieldDomain) (i j : Fin d.fields.size)
           change 2*(a*(1-u^2)+b*(1-v^2)+c*(1-u*v)+s*(1-u)+t*(1-v)) ≤ D
           unfold momentBoxQuadratic at h
           dsimp [D]
-          linarith only [h])⟩
+          linarith only [h]))
     else none
   else none
 

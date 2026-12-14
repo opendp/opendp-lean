@@ -243,7 +243,7 @@ theorem MomentProductBlock.replacement_energy_le (b : MomentProductBlock d)
 /-- A block's public description and its proved ideal energy budgets.
     All proofs are erased; the runtime still evaluates the selected terms. -/
 structure CertifiedMomentBlock (d : MomentFieldDomain) where
-  terms : List (MomentTerm (MomentFieldIndex d))
+  terms : List (MomentCoordinate (MomentFieldIndex d))
   sqBound : Rat
   replacementSqBound : Rat
   energy_le : ∀ xs, Domain.member d xs →
@@ -254,6 +254,23 @@ structure CertifiedMomentBlock (d : MomentFieldDomain) where
       (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) -
       t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2)).sum
       ≤ replacementSqBound
+
+/-- A monomial certificate lifts without any change in runtime operations
+    or in its exact energy bounds. -/
+def certifyMomentTerms (terms : List (MomentTerm (MomentFieldIndex d))) (C D : Rat)
+    (hC : ∀ xs, Domain.member d xs →
+      (terms.map (fun t => (t.exact
+        (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0))^2)).sum ≤ C)
+    (hD : ∀ xs ys, Domain.member d xs → Domain.member d ys →
+      (terms.map (fun t => (t.exact
+        (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) -
+        t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2)).sum ≤ D) :
+    CertifiedMomentBlock d :=
+  ⟨terms.map MomentCoordinate.term,C,D,
+    fun xs hx => by
+      simpa only [List.map_map,Function.comp_def,MomentCoordinate.exact] using hC xs hx,
+    fun xs ys hx hy => by
+      simpa only [List.map_map,Function.comp_def,MomentCoordinate.exact] using hD xs ys hx hy⟩
 
 /-- An ordered encoding contracts the ideal energy of one full product,
     both for a single row and for a replacement. The full product is
@@ -272,9 +289,9 @@ def MomentProductBlock.encoding (b : MomentProductBlock d) : MomentProductEncodi
   ⟨b,b.terms,fun _ => le_rfl,fun _ _ => le_rfl⟩
 
 def MomentProductEncoding.certify (e : MomentProductEncoding d) : CertifiedMomentBlock d :=
-  ⟨e.terms,e.full.sqBound,e.full.replacementSqBound,
-    fun xs hx => (e.energy_le _).trans (e.full.energy_le xs hx),
-    fun xs ys hx hy => (e.replacement_energy_le _ _).trans (e.full.replacement_energy_le xs ys hx hy)⟩
+  certifyMomentTerms e.terms e.full.sqBound e.full.replacementSqBound
+    (fun xs hx => (e.energy_le _).trans (e.full.energy_le xs hx))
+    (fun xs ys hx hy => (e.replacement_energy_le _ _).trans (e.full.replacement_energy_le xs ys hx hy))
 
 def MomentProductBlock.certify (b : MomentProductBlock d) : CertifiedMomentBlock d :=
   b.encoding.certify
@@ -306,7 +323,7 @@ def makeCertifiedFieldBlocks? (domain : MomentFieldDomain) (n : Nat)
       · simp
       · intro i hi hj
         simp
-    have blockSum (energy : MomentTerm (MomentFieldIndex domain) → Rat)
+    have blockSum (energy : MomentCoordinate (MomentFieldIndex domain) → Rat)
         (bound : CertifiedMomentBlock domain → Rat)
         (hb : ∀ b, (b.terms.map energy).sum ≤ bound b) :
         (List.ofFn (fun i => energy (terms i))).sum ≤ (blocks.map bound).sum := by
@@ -334,7 +351,7 @@ def makeCertifiedFieldBlocks? (domain : MomentFieldDomain) (n : Nat)
         (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0) -
         t.exact (fun j => (decodeFloat (momentFieldCoordinate domain ys j)).getD 0))^2)
         CertifiedMomentBlock.replacementSqBound (fun b => b.replacement_energy_le xs ys hx hy)
-    makeCoordinateMoments? (D := MomentFieldDomain) (I := MomentFieldIndex domain)
+    makePolynomialMoments? (D := MomentFieldDomain) (I := MomentFieldIndex domain)
       domain n fixed (momentFieldCoordinate domain)
       (momentFieldMagnitude domain) (fun i => hr i.1)
       (fun xs hx i => momentRow_decode (domain.fields[i.1.val]'i.1.isLt)
