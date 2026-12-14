@@ -68,4 +68,23 @@ theorem reductionSumAbs_le {fmt : FloatFormat} (t : ReductionTree (Model fmt))
     simp only [List.map_cons, List.sum_cons, List.length_cons, Nat.cast_add, Nat.cast_one]
     linarith
 
+/-- Lift the rational decoder to the real interpretation used by error
+    analysis. In particular, no finite result is silently replaced by zero. -/
+theorem nativeFloat_decode_real (x : Float) (q : Rat)
+    (h : decodeFloat x = some q) :
+    (Numerics.ofFloat x).isFinite = true ∧
+      (Numerics.ofFloat x).toReal = (q : ℝ) := by
+  change (Numerics.ofFloat x).toRat? = some q at h
+  exact ⟨Model.Algebraic.isFinite_of_toRat?_eq_some h,
+    Model.Algebraic.toReal_of_toRat?_eq_some h⟩
+
+/-- A finite native reduction result has an exact rational coordinate,
+    suitable for the existing continuous-noise constructors. -/
+theorem nativeFloat_decode_of_finite (x : Float)
+    (h : (Numerics.ofFloat x).isFinite = true) :
+    ∃ q : Rat, decodeFloat x = some q ∧
+      (Numerics.ofFloat x).toReal = (q : ℝ) := by
+  obtain ⟨q,hq,hr⟩ := Model.Algebraic.exists_toRat?_of_isFinite h
+  exact ⟨q,hq,hr⟩
+
 end OpenDP
