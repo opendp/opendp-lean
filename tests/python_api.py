@@ -173,3 +173,20 @@ domain = dp.vector_domain(dp.int_domain(T=dp.u64), size=2)
 g = (domain, dp.l2_distance(T=float)) >> dp.m.then_gaussian(scale=2.)
 assert g.input_domain == domain and g.map(2.).allows_zcdp(Fraction(1, 2))
 assert all(0 <= x < 2**64 for x in g([0, 2**64 - 1]))
+
+# Binary32 is a data carrier, not a restriction on the sensitivity dtype.
+import struct
+fd = dp.float_domain(T="f32", bounds=(-4., 4.))
+assert fd.member(0.5) and not fd.member(0.1)
+space = (fd, dp.absolute_distance(T=float))
+l = space >> dp.m.then_laplace(scale=2.)
+assert l.input_space == space and l.check(0.5, (0.25, 0))
+vd = dp.vector_domain(fd, size=2)
+space = (vd, dp.l2_distance(T=float))
+g = space >> dp.m.then_gaussian(scale=2.)
+assert g.input_space == space and g.map(1.5).allows_zcdp(Fraction(9, 32))
+assert not g.map(1.5).allows_zcdp(Fraction(9, 33))
+release = g([3., -4.])
+assert len(release) == 2
+for x in [l(0.5), *release]:
+    assert math.isfinite(x) and struct.unpack("=f", struct.pack("=f", x))[0] == x
