@@ -141,6 +141,39 @@ theorem gaussianAt_law (num den : Nat) (hn : 0 < num) (hd : 0 < den) (x z : Int)
   congr 3
   ring
 
+/-- A Gaussian tail sampled on a positive lattice step is bounded by
+    the geometric series of its first successive ratio. Keeping the
+    step explicit also permits coarse-grid tail enclosures. -/
+theorem gaussianTail_geometric (rate : ℝ) (hr : 0 ≤ rate) (k step : Nat) :
+    (∑' n : Nat, ENNReal.ofReal
+      (Real.exp (-rate*((k : ℝ)+(n : ℝ)*step)^2))) ≤
+      ENNReal.ofReal (Real.exp (-rate*(k : ℝ)^2)) *
+        (1-ENNReal.ofReal (Real.exp (-rate*(step : ℝ)*(2*(k : ℝ)+step))))⁻¹ := by
+  let a := ENNReal.ofReal (Real.exp (-rate*(k : ℝ)^2))
+  let r := ENNReal.ofReal (Real.exp (-rate*(step : ℝ)*(2*(k : ℝ)+step)))
+  change _ ≤ a*(1-r)⁻¹
+  rw [← ENNReal.tsum_geometric,← ENNReal.tsum_mul_left]
+  apply tsum_le_tsum
+  intro n
+  have hn : (n : ℝ) ≤ (n : ℝ)^2 := by
+    cases n with
+    | zero => simp
+    | succ n =>
+      push_cast
+      nlinarith [sq_nonneg (n : ℝ),Nat.cast_nonneg (α := ℝ) n]
+  have hs : 0 ≤ rate*(step : ℝ)^2 := by positivity
+  have h := mul_le_mul_of_nonneg_left hn hs
+  have he : -rate*((k : ℝ)+(n : ℝ)*step)^2 ≤
+      -rate*(k : ℝ)^2+(n : ℝ)*(-rate*(step : ℝ)*(2*(k : ℝ)+step)) := by
+    calc
+      _ = -rate*(k : ℝ)^2+(n : ℝ)*(-rate*(step : ℝ)*(2*(k : ℝ)+step))+
+        (rate*(step : ℝ)^2*(n : ℝ)-rate*(step : ℝ)^2*(n : ℝ)^2) := by ring
+      _ ≤ _ := by linarith only [h]
+  dsimp [a,r]
+  rw [← ENNReal.ofReal_pow (Real.exp_nonneg _) ,← Real.exp_nat_mul,
+    ← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+  exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr he)
+
 /-- Integer location shifts preserve normalization. -/
 theorem gaussianAt_normalized (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (x : Int) : (gaussianAt num den hn hd x).Normalized :=
@@ -237,6 +270,253 @@ theorem gaussianAt_profile_bound (num den : Nat) (hn : 0 < num) (hd : 0 < den)
       rw [← hsquare u,← hsquare v]
       nlinarith [Nat.cast_nonneg (α := ℝ) u.natAbs]
     exact mul_le_mul_of_nonpos_left hs (neg_nonpos.mpr (by positivity))
+
+/-- The unnormalized positive part of the likelihood-ratio difference.
+    Discard points outside its support using exact rational comparisons. -/
+def gaussianLossUpper (r e : Rat) (d : Nat) (z : Int) : Rat :=
+  let a := -r*(z : Rat)^2
+  let b := e-r*((z : Rat)-d)^2
+  if a ≤ b then 0 else max 0 (Numerics.shiftedExpUpper a-Numerics.shiftedExpLower b)
+
+private theorem gaussianLossUpper_nonneg (r e : Rat) (d : Nat) (z : Int) :
+    0 ≤ gaussianLossUpper r e d z := by
+  unfold gaussianLossUpper
+  dsimp only
+  split
+  · exact le_rfl
+  · exact le_max_left _ _
+
+private theorem gaussianLossUpper_sound (r e : Rat) (d : Nat) (z : Int) :
+    ENNReal.ofReal (Real.exp (-(r : ℝ)*(z : ℝ)^2)) -
+      ENNReal.ofReal (Real.exp ((e : ℝ)-(r : ℝ)*((z : ℝ)-d)^2)) ≤
+      slack (gaussianLossUpper r e d z) := by
+  unfold gaussianLossUpper
+  dsimp only
+  split
+  · rename_i h
+    have h' := (Rat.cast_le (K := ℝ)).2 h
+    push_cast at h'
+    rw [tsub_eq_zero_of_le (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr h'))]
+    exact bot_le
+  · have ha := Numerics.shiftedExpUpper_sound (-r*(z : Rat)^2)
+    have hb := Numerics.shiftedExpLower_sound (e-r*((z : Rat)-d)^2)
+    rw [← ENNReal.ofReal_sub _ (Real.exp_nonneg _)]
+    apply ENNReal.ofReal_le_ofReal
+    push_cast at ha hb ⊢
+    exact (sub_le_sub ha hb).trans (le_max_right _ _)
+
+private theorem gaussianExpLower_nonneg (x : Rat) : 0 ≤ Numerics.shiftedExpLower x := by
+  unfold Numerics.shiftedExpLower
+  split
+  · exact le_max_left _ _
+  · exact le_rfl
+
+/-- Finite interval [-n,n-1], represented by the same sign enumeration
+    used by the integer sampler. -/
+def gaussianPrefix (f : Int → Rat) (n : Nat) : Rat :=
+  ∑ j ∈ Finset.range n, (f (j : Int)+f (Int.negSucc j))
+
+private theorem gaussianPrefix_slack (f : Int → Rat) (hf : ∀ z, 0 ≤ f z) (n : Nat) :
+    slack (gaussianPrefix f n) =
+      ∑ j ∈ Finset.range n, (slack (f (j : Int))+slack (f (Int.negSucc j))) := by
+  unfold gaussianPrefix slack
+  push_cast
+  rw [ENNReal.ofReal_sum_of_nonneg]
+  · apply Finset.sum_congr rfl
+    intro j _
+    rw [ENNReal.ofReal_add (by exact_mod_cast hf (j : Int))
+      (by exact_mod_cast hf (Int.negSucc j))]
+  · intro j _
+    exact add_nonneg (by exact_mod_cast hf (j : Int)) (by exact_mod_cast hf (Int.negSucc j))
+
+private theorem gaussianIntSum (f : Int → ℝ≥0∞) :
+    (∑' z : Int,f z) = ∑' j : Nat,(f (j : Int)+f (Int.negSucc j)) := by
+  rw [← Sampler.intSignEquiv.tsum_eq,
+    Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable,← tsum_add]
+  rfl
+
+/-- Geometric upper bound with a rational, certified ratio. -/
+private theorem gaussianRemainder_sound (r : Rat) (hr : 0 ≤ r) (n : Nat)
+    (h : Numerics.shiftedExpUpper (-r*(2*(n : Rat)+1)) < 1) :
+    (∑' j : Nat,ENNReal.ofReal (Real.exp (-(r : ℝ)*((n : ℝ)+(j : ℝ))^2))) ≤
+      slack (Numerics.shiftedExpUpper (-r*(n : Rat)^2) /
+        (1-Numerics.shiftedExpUpper (-r*(2*(n : Rat)+1)))) := by
+  let a := Numerics.shiftedExpUpper (-r*(n : Rat)^2)
+  let b := Numerics.shiftedExpUpper (-r*(2*(n : Rat)+1))
+  have ha := Numerics.shiftedExpUpper_sound (-r*(n : Rat)^2)
+  have hb := Numerics.shiftedExpUpper_sound (-r*(2*(n : Rat)+1))
+  change Real.exp ((-r*(n : Rat)^2 : Rat) : ℝ) ≤ (a : ℝ) at ha
+  change Real.exp ((-r*(2*(n : Rat)+1) : Rat) : ℝ) ≤ (b : ℝ) at hb
+  push_cast at ha hb
+  have hb0 : 0 ≤ (b : ℝ) := (Real.exp_nonneg _).trans hb
+  have hb' : b < 1 := h
+  have hb1 : 0 < 1-(b : ℝ) := sub_pos.mpr (by exact_mod_cast hb')
+  have hd : slack (1-b) ≤ 1-ENNReal.ofReal (Real.exp (-(r : ℝ)*(2*(n : ℝ)+1))) := by
+    unfold slack
+    push_cast
+    rw [ENNReal.ofReal_sub _ hb0,ENNReal.ofReal_one]
+    exact tsub_le_tsub_left (ENNReal.ofReal_le_ofReal hb) _
+  have hg := gaussianTail_geometric (r : ℝ) (by exact_mod_cast hr) n 1
+  simp only [Nat.cast_one,mul_one] at hg
+  calc
+    _ ≤ ENNReal.ofReal (Real.exp (-(r : ℝ)*(n : ℝ)^2)) *
+        (1-ENNReal.ofReal (Real.exp (-(r : ℝ)*(2*(n : ℝ)+1))))⁻¹ := hg
+    _ ≤ slack a * (slack (1-b))⁻¹ :=
+      mul_le_mul' (ENNReal.ofReal_le_ofReal ha) (ENNReal.inv_le_inv.mpr hd)
+    _ = _ := by
+      change slack a * (slack (1-b))⁻¹ = slack (a/(1-b))
+      unfold slack
+      push_cast
+      rw [ENNReal.ofReal_div_of_pos hb1,div_eq_mul_inv]
+
+/-- Bounded work: at most 256 terms on either side of zero. For larger
+    scales use the independent zCDP certificate instead. -/
+def gaussianDeltaBound (num den d : Nat) (e : Rat) : Rat :=
+  let r : Rat := (den : Rat)^2/(2*(num : Rat)^2)
+  let n := 8*(num/den+1)
+  if n ≤ 256 then
+    let lo := gaussianPrefix (fun z => Numerics.shiftedExpLower (-r*(z : Rat)^2)) n
+    let b := Numerics.shiftedExpUpper (-r*(2*(n : Rat)+1))
+    if 0 < lo ∧ b < 1 then
+      let hi := gaussianPrefix (gaussianLossUpper r e d) n
+      let rem := Numerics.shiftedExpUpper (-r*(n : Rat)^2)/(1-b)
+      (hi+2*rem)/lo
+    else 1
+  else 1
+
+set_option maxHeartbeats 2000000 in
+theorem gaussianDeltaBound_endpoint (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (d : Nat) (e : Rat) (event : Int → Bool) :
+    Law.mass (gaussianAt num den hn hd 0).law event ≤
+      ENNReal.ofReal (Real.exp (e : ℝ))*Law.mass (gaussianAt num den hn hd (d : Int)).law event+
+        slack (gaussianDeltaBound num den d e) := by
+  let p : Law Int := (gaussianAt num den hn hd 0).law
+  let q : Law Int := (gaussianAt num den hn hd (d : Int)).law
+  let c := ENNReal.ofReal (Real.exp (e : ℝ))
+  let C := (Sampler.discreteGaussian num den hn hd).law 0
+  let r : Rat := (den : Rat)^2/(2*(num : Rat)^2)
+  let n := 8*(num/den+1)
+  let w (z : Int) := ENNReal.ofReal (Real.exp (-(r : ℝ)*(z : ℝ)^2))
+  let v (z : Int) := ENNReal.ofReal (Real.exp ((e : ℝ)-(r : ℝ)*((z : ℝ)-d)^2))
+  let f (z : Int) := w z-v z
+  have hp : p.IsProbability := gaussianAt_normalized num den hn hd 0
+  have hC : C ≠ ∞ := ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)
+  have hr : 0 ≤ r := by dsimp [r]; positivity
+  have hpz (z : Int) : p z = C*w z := by
+    dsimp [p,w,C,r]
+    rw [gaussianAt_law]
+    simp [gaussianWeight]
+  have hqz (z : Int) : c*q z = C*v z := by
+    dsimp [q]
+    rw [gaussianAt_law]
+    let rate : ℝ := (den : ℝ)^2/(2*(num : ℝ)^2)
+    have hr' : (r : ℝ) = rate := by dsimp [r,rate]; push_cast; rfl
+    change ENNReal.ofReal (Real.exp (e : ℝ))*(C*ENNReal.ofReal
+      (Real.exp (-rate*((z : ℝ)-((d : Int) : ℝ))^2))) =
+      C*ENNReal.ofReal (Real.exp ((e : ℝ)-(r : ℝ)*((z : ℝ)-d)^2))
+    rw [Int.cast_natCast,hr',show (e : ℝ)-rate*((z : ℝ)-(d : ℝ))^2 =
+        (e : ℝ)+(-rate*((z : ℝ)-(d : ℝ))^2) by ring,
+      Real.exp_add,ENNReal.ofReal_mul (Real.exp_nonneg _)]
+    ac_rfl
+  change p.mass event ≤ c*q.mass event+slack (gaussianDeltaBound num den d e)
+  unfold gaussianDeltaBound
+  dsimp only
+  split
+  · split
+    · rename_i h
+      let lo := gaussianPrefix (fun z => Numerics.shiftedExpLower (-r*(z : Rat)^2)) n
+      let hi := gaussianPrefix (gaussianLossUpper r e d) n
+      let b := Numerics.shiftedExpUpper (-r*(2*(n : Rat)+1))
+      let rem := Numerics.shiftedExpUpper (-r*(n : Rat)^2)/(1-b)
+      have hvalid : 0 < lo ∧ b < 1 := h
+      have hlo : slack lo ≤ ∑' z : Int,w z := by
+        rw [gaussianIntSum]
+        unfold lo
+        rw [gaussianPrefix_slack _ (fun _ => gaussianExpLower_nonneg _) n]
+        refine (Finset.sum_le_sum ?_).trans (sum_le_tsum (Finset.range n))
+        intro j _
+        apply add_le_add <;> apply ENNReal.ofReal_le_ofReal <;>
+          simpa only [Rat.cast_mul,Rat.cast_neg,Rat.cast_pow,Rat.cast_intCast] using
+            Numerics.shiftedExpLower_sound _
+      have hnorm : C*(∑' z : Int,w z) = 1 := by
+        rw [← ENNReal.tsum_mul_left]
+        calc
+          _ = ∑' z,p z := tsum_congr fun z => (hpz z).symm
+          _ = 1 := hp
+      have hClo : C*slack lo ≤ 1 := (mul_le_mul' le_rfl hlo).trans_eq hnorm
+      have hCbound : C ≤ (slack lo)⁻¹ := ENNReal.le_inv_iff_mul_le.mpr hClo
+      have hprefix : (∑ j ∈ Finset.range n,(f (j : Int)+f (Int.negSucc j))) ≤ slack hi := by
+        unfold hi
+        rw [gaussianPrefix_slack _ (gaussianLossUpper_nonneg r e d) n]
+        apply Finset.sum_le_sum
+        intro j _
+        exact add_le_add (gaussianLossUpper_sound r e d _) (gaussianLossUpper_sound r e d _)
+      have htail : (∑' j : Nat,(f ((j+n : Nat) : Int)+f (Int.negSucc (j+n)))) ≤
+          2*slack rem := by
+        have hrem := gaussianRemainder_sound r hr n hvalid.2
+        calc
+          _ ≤ ∑' j : Nat, 2*ENNReal.ofReal (Real.exp (-(r : ℝ)*((n : ℝ)+(j : ℝ))^2)) := by
+            apply tsum_le_tsum
+            intro j
+            rw [two_mul]
+            apply add_le_add
+            · exact (tsub_le_self : f ((j+n : Nat) : Int) ≤ w ((j+n : Nat) : Int)).trans
+                (by dsimp [w]; push_cast; rw [add_comm (j : ℝ)])
+            · apply (tsub_le_self : f (Int.negSucc (j+n)) ≤ w (Int.negSucc (j+n))).trans
+              apply ENNReal.ofReal_le_ofReal
+              apply Real.exp_le_exp.mpr
+              have hsq : ((n : ℝ)+(j : ℝ))^2 ≤ ((Int.negSucc (j+n) : Int) : ℝ)^2 := by
+                push_cast
+                nlinarith [Nat.cast_nonneg (α := ℝ) n,Nat.cast_nonneg (α := ℝ) j]
+              exact mul_le_mul_of_nonpos_left hsq (neg_nonpos.mpr (by exact_mod_cast hr))
+          _ ≤ _ := by rw [ENNReal.tsum_mul_left]; exact mul_le_mul' le_rfl hrem
+      have hsplit :
+          (∑' z : Int,f z) =
+            (∑ j ∈ Finset.range n,(f (j : Int)+f (Int.negSucc j)))+
+              ∑' j : Nat,(f ((j+n : Nat) : Int)+f (Int.negSucc (j+n))) := by
+        rw [gaussianIntSum]
+        exact (CompleteLattice.summable.sum_add_tsum_nat_add' (k := n)).symm
+      have hsum : (∑' z : Int,f z) ≤ slack hi+2*slack rem :=
+        hsplit.le.trans (add_le_add hprefix htail)
+      have hdiff : (∑' z : Int,(p z-c*q z)) = C*(∑' z : Int,f z) := by
+        rw [← ENNReal.tsum_mul_left]
+        apply tsum_congr
+        intro z
+        rw [hpz,hqz,ENNReal.mul_sub (fun _ _ => hC)]
+      have hhi0 : 0 ≤ hi := Finset.sum_nonneg fun _ _ =>
+        add_nonneg (gaussianLossUpper_nonneg _ _ _ _) (gaussianLossUpper_nonneg _ _ _ _)
+      have hrem0 : 0 ≤ rem := by
+        dsimp [rem]
+        apply div_nonneg
+        · exact_mod_cast (Real.exp_nonneg _).trans (Numerics.shiftedExpUpper_sound (-r*(n : Rat)^2))
+        · exact sub_nonneg.mpr hvalid.2.le
+      have hnum : slack hi+2*slack rem = slack (hi+2*rem) := by
+        unfold slack
+        push_cast
+        rw [ENNReal.ofReal_add (by exact_mod_cast hhi0) (by positivity),
+          ENNReal.ofReal_mul (by norm_num : (0 : ℝ) ≤ 2),ENNReal.ofReal_ofNat]
+      have hres : (∑' z : Int,(p z-c*q z)) ≤ slack ((hi+2*rem)/lo) := by
+        rw [hdiff]
+        rw [hnum] at hsum
+        calc
+          _ ≤ (slack lo)⁻¹*slack (hi+2*rem) := mul_le_mul' hCbound hsum
+          _ = _ := by
+            unfold slack
+            push_cast
+            rw [ENNReal.ofReal_div_of_pos (by exact_mod_cast hvalid.1),div_eq_mul_inv,mul_comm]
+      calc
+        _ ≤ c*q.mass event+(∑' z : Int,(p z-c*q z)) := by
+          unfold Law.mass
+          rw [← ENNReal.tsum_mul_left,← tsum_add]
+          apply tsum_le_tsum
+          intro z
+          cases hz : event z
+          · simp [hz]
+          · simp only [hz,ite_true]
+            exact le_add_tsub
+        _ ≤ _ := add_le_add le_rfl hres
+    · exact (p.mass_le_one_of_probability hp event).trans (by simp [slack])
+  · exact (p.mass_le_one_of_probability hp event).trans (by simp [slack])
 
 /-- The Renyi integrand is a Gaussian with a shifted real center times
     exp(c*alpha*(alpha-1)*(x-y)^2). -/
