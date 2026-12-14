@@ -87,7 +87,14 @@ retain their finite-tape proofs and the buffered driver commits each
 completed release before invoking the next computation. Foreign callbacks
 are not replayed by entropy refills. The public user constructor requires
 honest-but-curious; the internal constructor requires unproven.
-Foreign randomized measurement constructors are not yet implemented.
+Foreign measurements use an effectful callback and leave the shared native
+entropy cursor unchanged. Pairing and preprocessing use the existing
+executable combinators. The caller is responsible for fresh independent
+randomness, valid privacy maps and absence of private side effects.
+Release types are limited to native scalar and vector carriers.
+Internal library privacy maps can use private bound builders under
+their constructor's unproven opt-in; public asserted-bound builders
+require honest-but-curious at each new bound construction.
 
 Python's `enable_features` follows the OpenDP opt-in convention.
 `honest-but-curious` authorizes user-supplied guarantees; the standalone

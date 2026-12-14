@@ -138,6 +138,39 @@ assert joint_plugin.check(1, (1., 0.))
 a, b = joint_plugin(1)
 assert -128 <= a <= 127 and -128 <= b <= 127
 
+# A foreign randomized release is executed independently each time.
+# The counter instruments execution; the actual mechanism is native.
+calls = []
+verified = dp.m.make_laplace(d, m, scale=2.)
+def sample(x):
+    calls.append(None)
+    return verified(x)
+try:
+    dp.m.make_user_measurement(d, m, sample, verified.map, TO=int)
+except dp.OpenDPException as exc:
+    assert exc.variant == "Feature"
+else:
+    raise AssertionError("measurement plugin requires opt-in")
+dp.enable_features("honest-but-curious")
+external = dp.m.make_user_measurement(d, m, sample, verified.map, TO=int)
+dp.disable_features("honest-but-curious")
+joint = (native >> external).pair(external)
+assert joint.check(1, (1., 0.))
+assert len(joint(0)) == 2 and len(calls) == 2
+assert len(joint(0)) == 2 and len(calls) == 4
+dp.enable_features("unproven")
+internal_measurement = dp.m._make_user_measurement(
+    d, m, verified.invoke, lambda s: dp.PrivacyGuarantee()._with_approx_dp(s / 2, 0.), TO=int)
+bad_map = dp.m._make_user_measurement(d, m, verified.invoke, lambda _: 0.5, TO=int)
+dp.disable_features("unproven")
+assert internal_measurement.check(1, (0.5, 0.))
+try:
+    bad_map.map(1)
+except dp.OpenDPException as exc:
+    assert exc.variant == "Callback"
+else:
+    raise AssertionError("invalid privacy map accepted")
+
 # Probability and log-probability reporting have distinct arguments.
 pure = private.map(1)
 assert pure.epsilon(delta=0.) == 0.5

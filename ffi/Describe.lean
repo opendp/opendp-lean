@@ -12,6 +12,7 @@ def abiType : Expr → Except String String
     else if n == ``OpenDP.Dynamic.PackedSpace then .ok "S"
     else if n == ``OpenDP.Dynamic.Value then .ok "V"
     else if n == ``OpenDP.Dynamic.ForeignCallback then .ok "callback"
+    else if n == ``OpenDP.Dynamic.ForeignIOCallback then .ok "callback_io"
     else if n == ``UInt64 then .ok "u64"
     else if n == ``UInt8 then .ok "u8"
     else if n == ``Unit then .ok "unit"

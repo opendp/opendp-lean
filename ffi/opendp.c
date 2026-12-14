@@ -111,13 +111,21 @@ static lean_obj_res callback_apply(lean_obj_arg context, lean_obj_arg input) {
     return some;
 }
 
-static lean_object *make_callback(const odp_callback *callback) {
+/* A first-class IO closure takes a boxed world argument. */
+static lean_obj_res callback_apply_io(lean_obj_arg context, lean_obj_arg input, lean_obj_arg world) {
+    lean_dec(world);
+    return lean_io_result_mk_ok(callback_apply(context, input));
+}
+
+static lean_object *make_callback(const odp_callback *callback, int effectful) {
     if (!callback || !callback->invoke || !callback->retain || !callback->release) return NULL;
     odp_callback *copy = malloc(sizeof(*copy));
     if (!copy) return NULL;
     *copy = *callback;
     copy->retain(copy->context);
-    lean_object *closure = lean_alloc_closure((void *)callback_apply, 2, 1);
+    lean_object *closure = effectful
+        ? lean_alloc_closure((void *)callback_apply_io, 3, 1)
+        : lean_alloc_closure((void *)callback_apply, 2, 1);
     lean_closure_set(closure, 0, lean_alloc_external(callback_class, copy));
     return closure;
 }
