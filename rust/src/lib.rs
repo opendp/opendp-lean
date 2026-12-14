@@ -807,7 +807,7 @@ pub fn make_adaptive_composition<D: Domain + 'static, M: Metric + 'static>(
     let first = d_mids.first().copied().unwrap_or(ApproxDP(0., 0.));
     let (costs, slacks): (Vec<f64>, Vec<f64>) = d_mids.into_iter()
         .map(|budget| match (first, budget) {
-            (ApproxDP(..), ApproxDP(e, 0.)) => Ok((e, 0.)),
+            (ApproxDP(..), ApproxDP(e, delta)) => Ok((e, delta)),
             (ZCDP(..), ZCDP(e, delta)) => Ok((e, delta)),
             (RenyiDP(a, ..), RenyiDP(b, e, delta)) if a == b => Ok((e, delta)),
             _ => Err(Error::InvalidDistance),
@@ -857,23 +857,33 @@ impl RealizedPrivacyLoss {
     /// Realized pure-DP cost, rounded upward; infinity if unavailable.
     pub fn pure_dp(&self) -> Result<f64> { self.cost(0, 0.) }
 
+    /// Realized (epsilon, delta), rounded upward; infinities if unavailable.
+    pub fn approx_dp(&self) -> Result<(f64, f64)> { Ok((self.cost(3, 0.)?, self.cost(4, 0.)?)) }
+
     /// Realized zCDP cost, rounded upward; infinity if unavailable.
     pub fn zcdp(&self) -> Result<f64> { self.cost(1, 0.) }
 
-    /// Realized RDP cost at one order, bounding both directions.
+    /// Realized (rho, delta), rounded upward; infinities if unavailable.
+    pub fn approx_zcdp(&self) -> Result<(f64, f64)> { Ok((self.cost(5, 0.)?, self.cost(6, 0.)?)) }
+
+    /// Realized zero-slack RDP cost at one order, infinity if unavailable.
     pub fn renyi_dp(&self, order: f64) -> Result<f64> { self.cost(2, order) }
 
-    /// Compare only a raw exact cost. Orders for compensated moments must
+    /// Realized (epsilon, delta) at one order, bounding both directions.
+    pub fn approx_renyi_dp(&self, order: f64) -> Result<(f64, f64)> {
+        Ok((self.cost(7, order)?, self.cost(8, 0.)?))
+    }
+
+    /// Compare only accounting parameters. Orders for compensated moments must
     /// be selected independently of the private transcript.
     pub fn fits(&self, budget: PrivacyBudget) -> Result<bool> {
-        let (kind, order, bound) = match budget {
-            PrivacyBudget::ApproxDP(e, 0.) => (0, 0., e),
-            PrivacyBudget::ZCDP(r, 0.) => (1, 0., r),
-            PrivacyBudget::RenyiDP(a, e, 0.) => (2, a, e),
-            _ => return Err(Error::InvalidDistance),
+        let (kind, order, bound, delta) = match budget {
+            PrivacyBudget::ApproxDP(e, d) => (0, 0., e, d),
+            PrivacyBudget::ZCDP(r, d) => (1, 0., r, d),
+            PrivacyBudget::RenyiDP(a, e, d) => (2, a, e, d),
         };
         Ok(status(|out| unsafe {
-            odp_realized_loss_fits(self.0.ptr(), kind, order.to_bits(), bound.to_bits(), out)
+            odp_realized_loss_fits(self.0.ptr(), kind, order.to_bits(), bound.to_bits(), delta.to_bits(), out)
         })? != 0)
     }
 }
@@ -883,7 +893,7 @@ impl<D: Domain, M: Metric> OdometerQueryable<D, M> {
         self.0.eval(measurement)
     }
 
-    /// Realized sums of exact privacy parameters, not a fixed
+    /// Realized accumulated privacy parameters, not a fixed
     /// guarantee over the entire transcript law. The distance used in a
     /// privacy-loss argument must be fixed independently of the transcript.
     pub fn privacy_loss(&self, d_in: &M::Distance) -> Result<RealizedPrivacyLoss> {
@@ -911,20 +921,16 @@ pub fn make_fully_adaptive_composition<D: Domain, M: Metric>(
     Ok(Odometer(v, PhantomData))
 }
 
-/// Constrain an odometer with a fixed total exact privacy budget.
+/// Constrain an odometer with a fixed total privacy budget.
 pub fn make_privacy_filter<D: Domain + 'static, M: Metric + 'static>(
     odometer: Odometer<D, M>, d_in: M::Distance, d_out: PrivacyBudget,
 ) -> Result<Measurement<D, M, OdometerQueryable<D, M>>> {
     use PrivacyBudget::*;
     let d = d_in.pack()?;
     let ptr = match d_out {
-        ApproxDP(e, 0.) | ZCDP(e, 0.) => result(|out| unsafe {
+        ApproxDP(e, delta) | ZCDP(e, delta) => result(|out| unsafe {
             odp_make_scalar_privacy_filter(odometer.0.ptr(), d.ptr(), e.to_bits(),
-                0, u8::from(matches!(d_out, ZCDP(..))), out)
-        })?,
-        ZCDP(e, delta) => result(|out| unsafe {
-            odp_make_scalar_privacy_filter(odometer.0.ptr(), d.ptr(), e.to_bits(),
-                delta.to_bits(), 1, out)
+                delta.to_bits(), u8::from(matches!(d_out, ZCDP(..))), out)
         })?,
         RenyiDP(order, e, delta) => {
             let grid = vec![order].pack()?;
@@ -933,7 +939,6 @@ pub fn make_privacy_filter<D: Domain + 'static, M: Metric + 'static>(
                 odp_make_exact_rdp_filter(odometer.0.ptr(), d.ptr(), grid.ptr(), cap.ptr(), delta.to_bits(), out)
             })?
         }
-        _ => return Err(Error::InvalidDistance),
     };
     Measurement::from_parts(ptr, Rc::new(|v| Ok(OdometerQueryable(Queryable::unpack(v)?))))
 }

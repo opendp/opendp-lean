@@ -1153,7 +1153,7 @@ class Queryable:
 def make_adaptive_composition(input_domain, input_metric, d_in, d_mids):
     """Return a measurement with fixed per-query privacy allocations.
 
-    Supports homogeneous pure-DP, approximate zCDP, or approximate RDP allocations at
+    Supports homogeneous approximate DP, approximate zCDP, or approximate RDP allocations at
     one Rényi order, and one-shot children. The privacy map is defined at
     input distances no greater than d_in.
     """
@@ -1163,9 +1163,8 @@ def make_adaptive_composition(input_domain, input_metric, d_in, d_mids):
     if not all(isinstance(budget, PrivacyBudget) for budget in d_mids):
         raise TypeError("expected PrivacyBudget")
     kind = d_mids[0]._kind if d_mids else "approx_dp"
-    if any(budget._kind != kind or (kind == "approx_dp" and budget._parameters[-1] != 0)
-           for budget in d_mids):
-        raise NotImplementedError("expected homogeneous budgets; positive slack requires zCDP or RDP")
+    if any(budget._kind != kind for budget in d_mids):
+        raise NotImplementedError("expected homogeneous budgets")
     budgets = _encode(_Code.F64_ARRAY, [_budget_float(budget._parameters[-2]) for budget in d_mids])
     deltas = _encode(_Code.F64_ARRAY, [_budget_float(budget._parameters[-1]) for budget in d_mids])
     if kind == "renyiDP":
@@ -1203,7 +1202,7 @@ class Odometer:
 
 
 class RealizedPrivacyLoss:
-    """Realized exact costs, not a privacy guarantee for a transcript law.
+    """Realized accounting costs, not a privacy guarantee for a transcript law.
 
     Compare raw accounting parameters only. A Rényi order used in a
     compensated-moment argument must be chosen independently of the transcript.
@@ -1219,29 +1218,44 @@ class RealizedPrivacyLoss:
         """Realized pure-DP cost, rounded upward; infinity if unavailable."""
         return self._cost(0)
 
+    def approx_dp(self):
+        """Realized (epsilon, delta), rounded upward; infinities if unavailable."""
+        return self._cost(3), self._cost(4)
+
     def zcdp(self):
         """Realized zCDP cost, rounded upward; infinity if unavailable."""
         return self._cost(1)
 
-    def renyi_dp(self, order):
-        """Realized RDP cost at one order, bounding both directions."""
+    def approx_zcdp(self):
+        """Realized (rho, delta), rounded upward; infinities if unavailable."""
+        return self._cost(5), self._cost(6)
+
+    @staticmethod
+    def _renyi_order(order):
         exact = Fraction(order)
         a = float(exact)
         if exact <= 1 or not math.isfinite(a) or Fraction(a) != exact:
             raise ValueError("Rényi order must be a finite binary64 value greater than one")
-        return self._cost(2, a)
+        return a
+
+    def renyi_dp(self, order):
+        """Realized zero-slack RDP cost at one order, infinity if unavailable."""
+        return self._cost(2, self._renyi_order(order))
+
+    def approx_renyi_dp(self, order):
+        """Realized (epsilon, delta) at one order, bounding both directions."""
+        return self._cost(7, self._renyi_order(order)), self._cost(8)
 
     def fits(self, budget):
-        """Compare the realized cost to a zero-slack budget."""
+        """Compare accounting parameters to a budget, not transcript privacy."""
         if not isinstance(budget, PrivacyBudget):
             raise TypeError("expected PrivacyBudget")
         kind, params = budget._kind, budget._parameters
-        if params[-1] != 0:
-            raise ValueError("realized reporting supports exact costs only")
         tag = {"approx_dp": 0, "zCDP": 1, "renyiDP": 2}[kind]
-        order = float(params[0]) if tag == 2 else 0.
+        order = self._renyi_order(params[0]) if tag == 2 else 0.
         return bool(_status("realized_loss_fits", self._value._h, tag,
-                            _bits(order), _bits(_budget_float(params[-2]))))
+                            _bits(order), _bits(_budget_float(params[-2])),
+                            _bits(_budget_float(params[-1]))))
 
 
 class OdometerQueryable(Queryable):
@@ -1251,7 +1265,7 @@ class OdometerQueryable(Queryable):
         self._space = space
 
     def privacy_loss(self, d_in):
-        """Report sums of exact per-query privacy certificates at d_in.
+        """Report accumulated per-query privacy certificates at d_in.
 
         These are realized accounting parameters, not a fixed privacy
         guarantee on the distribution of all adaptive transcripts.
@@ -1280,7 +1294,7 @@ def make_fully_adaptive_composition(input_domain, input_metric, d_in=None):
 def make_privacy_filter(odometer, d_in, d_out):
     """Constrain an odometer to a public, fixed total privacy budget.
 
-    Supports pure-DP, approximate zCDP (delta < 1) and approximate fixed-order RDP budgets.
+    Supports approximate DP, approximate zCDP and approximate fixed-order RDP budgets (delta < 1).
     Admission precedes private execution; rejected queries do not spend
     budget. The resulting queryable retains realized loss reporting.
     """
@@ -1289,8 +1303,6 @@ def make_privacy_filter(odometer, d_in, d_out):
     if not isinstance(d_out, PrivacyBudget):
         raise TypeError("expected PrivacyBudget")
     kind, params = d_out._kind, d_out._parameters
-    if kind == "approx_dp" and params[-1] != 0:
-        raise NotImplementedError("positive slack requires zCDP or RDP")
     space = odometer._space
     distance = _encode(space._distance, d_in)
     cap = _budget_float(params[-2])
