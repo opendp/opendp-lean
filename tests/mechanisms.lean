@@ -571,6 +571,17 @@ run_cmd do
       !(a.dominatesGuarantee (PrivacyGuarantee.symmetric {
         approxDP := some ⟨Numerics.ofFloat 0,1/2⟩ })) do
     throw (IO.userError "fixed PLD allocation admission")
+  let some small := makeRandomizedResponseBool 0.52
+    | throw (IO.userError "small randomized response rejected")
+  let some large := makeRandomizedResponseBool 0.9
+    | throw (IO.userError "large randomized response rejected")
+  let query ← newFixedSlotQueryable BoolDomain.all DiscreteDistance.unit true
+    ⟨true,True.intro⟩ [a] (fixedSlotCharge fun slot guarantee =>
+      slot.dominatesGuarantee guarantee)
+  unless (← query large).isNone && (← query small).isSome &&
+      (← query small).isNone do
+    throw (IO.userError "PLD fixed-slot query driver")
+
 
 -- The framework's independent measurement compositor owns the grid:
 -- its map returns an ordinary profile, not an accounting-state object.
