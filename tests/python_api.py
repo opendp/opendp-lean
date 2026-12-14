@@ -260,8 +260,13 @@ assert all(0 <= x < 2**64 for x in g([0, 2**64 - 1]))
 # certified bounds, independent of the chosen accounting representation.
 scores = dp.vector_domain(dp.int_domain(T=dp.u64), size=2)
 metric = dp.linf_distance(T=float, monotonic=True)
-select = (scores, metric) >> dp.m.then_exponential_max(scale=1., negate=True)
+select = (scores, metric) >> dp.m.then_noisy_max(scale=1., algorithm='exponential', negate=True)
 assert select.input_domain == scores and select.input_metric == metric
 assert select.map(1.5).allows(1., 0.) and select.map(1.5).allows_zcdp(0.125)
 assert not select.map(1.5).allows_zcdp(0.124)
 assert select([2**64-1, 2**64-2]) in (0, 1)
+
+flip = (scores, metric) >> dp.m.then_noisy_max(scale=1., algorithm="permute_and_flip")
+assert flip.map(1.5).allows(1., 0.)
+assert not flip.map(1.5).allows_zcdp(0.125)
+assert flip([2**64-1, 2**64-2]) in (0, 1)

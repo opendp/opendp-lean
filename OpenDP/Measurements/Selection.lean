@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Metrics
 public import OpenDP.Samplers.Selection
+public import OpenDP.Samplers.PermuteAndFlipLaw
 public import OpenDP.Measures.BoundedRange
 
 @[expose] public section
@@ -198,23 +199,96 @@ theorem integerExponentialChoice_zCDP (n : Nat) (hn : 0 < n)
     push_cast
     exact integerExponentialChoice_logRange n hn num den hp negate x y hx hy D hRange i j
 
+
+inductive SelectionAlgorithm where
+  | exponential
+  | permuteAndFlip
+  deriving DecidableEq
+
+private theorem gapNum_has_zero (n : Nat) (hn : 0 < n) (negate : Bool)
+    (x : List Int) (hx : x.length = n) (den : Nat) :
+    ∃ i : Fin n, gapNum negate x.toArray (scoreUpper negate x) den i = 0 := by
+  unfold scoreUpper
+  cases he : (x.map (orientedScore negate)).max? with
+  | none =>
+    have h := List.max?_eq_none_iff.mp he
+    have hl := congrArg List.length h
+    simp [hx] at hl
+    omega
+  | some m =>
+    obtain ⟨a,ha,hm⟩ := List.mem_map.mp (List.max?_mem he)
+    obtain ⟨i,hi,ha'⟩ := List.mem_iff_getElem.mp ha
+    let j : Fin n := ⟨i,by omega⟩
+    refine ⟨j,?_⟩
+    have hs : scoreAt x.toArray j = a := by
+      unfold scoreAt
+      rw [List.getElem?_toArray, List.getElem?_eq_getElem hi]
+      exact ha'
+    simp only [Option.getD_some,gapNum,hs,hm,sub_self,Int.toNat_zero,zero_mul]
+
+/-- Both algorithms share exact normalized score gaps. A total fallback
+    index is used only outside the valid score domain (exhaustion has
+    zero probability on every nonempty input of the specified size). -/
+def integerSelectionChoice (algorithm : SelectionAlgorithm) (n : Nat) (hn : 0 < n)
+    (num den : Nat) (hp : 0 < num) (negate : Bool) (x : List Int) : Sampler (Fin n) :=
+  match algorithm with
+  | .exponential => integerExponentialChoice n hn num den hp negate x
+  | .permuteAndFlip =>
+    let scores := x.toArray
+    let upper := scoreUpper negate x
+    Sampler.map (fun i : Option (Fin n) => i.getD ⟨0,hn⟩)
+      (Sampler.permuteAndFlip n (gapNum negate scores upper den) (fun _ => num) (fun _ => hp))
+
+theorem integerSelectionChoice_normalized (algorithm : SelectionAlgorithm) (n : Nat)
+    (hn : 0 < n) (num den : Nat) (hp : 0 < num) (negate : Bool) (x : List Int) :
+    (integerSelectionChoice algorithm n hn num den hp negate x).Normalized := by
+  cases algorithm
+  · exact integerExponentialChoice_normalized _ _ _ _ _ _ _
+  · unfold integerSelectionChoice
+    apply Sampler.map_normalized
+    exact Sampler.permuteAndFlipAux_normalized _ _ _ _ _
+
+theorem integerSelectionChoice_bound (algorithm : SelectionAlgorithm) (n : Nat) (hn : 0 < n)
+    (num den : Nat) (hp : 0 < num) (negate : Bool) (x y : List Int)
+    (hx : x.length = n) (hy : y.length = n) (D : Nat)
+    (hRange : ∀ i j : Fin n,
+      (scoreAt x.toArray i - scoreAt y.toArray i) -
+      (scoreAt x.toArray j - scoreAt y.toArray j) ≤ (D : Int))
+    (event : Fin n → Bool) :
+    Law.mass (integerSelectionChoice algorithm n hn num den hp negate x).law event ≤
+      ENNReal.ofReal (Real.exp ((den : ℝ)*(D : ℝ)/num)) *
+        Law.mass (integerSelectionChoice algorithm n hn num den hp negate y).law event := by
+  cases algorithm
+  · exact integerExponentialChoice_bound n hn num den hp negate x y hx hy D hRange event
+  · unfold integerSelectionChoice Sampler.map
+    rw [mass_bind_pure,mass_bind_pure]
+    apply Sampler.permuteAndFlip_range
+    · exact gapNum_has_zero n hn negate x hx den
+    · exact gapNum_has_zero n hn negate y hy den
+    · exact integerExponentialChoice_logRange n hn num den hp negate x y hx hy D hRange
+
+def selectionGuarantee (algorithm : SelectionAlgorithm) (e : Rat) : DirectionalGuarantee :=
+  match algorithm with
+  | .exponential => { DirectionalGuarantee.pureDP (Numerics.roundUp e) with
+      zcdp := some ⟨e^2/8,0⟩ }
+  | .permuteAndFlip => DirectionalGuarantee.pureDP (Numerics.roundUp e)
+
 /-- Fixed positive size is checked at construction; the measurement
     releases only an index, not a score. -/
-def makeIntegerExponentialMax (domain : VectorDomain (IntDomain Int))
+def makeIntegerNoisyMax (domain : VectorDomain (IntDomain Int))
     (metric : LInfDistance Nat) (n : Nat) (hn : 0 < n)
     (hsize : domain.size = some n) (num den : Nat) (hp : 0 < num)
-    (negate : Bool := false) :
+    (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
     Measurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) Nat :=
   let m : Measurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) (Fin n) := {
     inputDomain := domain
     inputMetric := metric
     inputCompatible := True.intro
-    eval := integerExponentialChoice n hn num den hp negate
+    eval := integerSelectionChoice algorithm n hn num den hp negate
     map d :=
       let e := (den : Rat)*(metric.rangeBound d : Rat)/num
-      PrivacyGuarantee.symmetric { DirectionalGuarantee.pureDP (Numerics.roundUp e) with
-        zcdp := some ⟨e^2/8,0⟩ }
-    normalized x _ := integerExponentialChoice_normalized n hn num den hp negate x
+      PrivacyGuarantee.symmetric (selectionGuarantee algorithm e)
+    normalized x _ := integerSelectionChoice_normalized algorithm n hn num den hp negate x
     private' x y d hx hy h := by
       have hx' : x.length = n := by simpa only [hsize] using hx.1
       have hy' : y.length = n := by simpa only [hsize] using hy.1
@@ -227,24 +301,26 @@ def makeIntegerExponentialMax (domain : VectorDomain (IntDomain Int))
             (scoreAt u.toArray i - scoreAt v.toArray i) -
             (scoreAt u.toArray j - scoreAt v.toArray j) ≤ (metric.rangeBound d : Int)) :
           (let e := (den : Rat)*(metric.rangeBound d : Rat)/num
-           { DirectionalGuarantee.pureDP (Numerics.roundUp e) with
-             zcdp := some ⟨e^2/8,0⟩ }).Holds
-            (integerExponentialChoice n hn num den hp negate u).law
-            (integerExponentialChoice n hn num den hp negate v).law := by
+           selectionGuarantee algorithm e).Holds
+            (integerSelectionChoice algorithm n hn num den hp negate u).law
+            (integerSelectionChoice algorithm n hn num den hp negate v).law := by
         let e := (den : Rat)*(metric.rangeBound d : Rat)/num
         have pure : (DirectionalGuarantee.pureDP (Numerics.roundUp e)).Holds
-            (integerExponentialChoice n hn num den hp negate u).law
-            (integerExponentialChoice n hn num den hp negate v).law := by
+            (integerSelectionChoice algorithm n hn num den hp negate u).law
+            (integerSelectionChoice algorithm n hn num den hp negate v).law := by
           apply DirectionalGuarantee.pureDP_sound
           apply MaxDivergence.of_exp_bound
           · dsimp [e]; positivity
           · intro event
             dsimp [e]
             push_cast
-            exact integerExponentialChoice_bound n hn num den hp negate u v hu hv _ hR' event
-        have z := DirectionalGuarantee.zCDP_sound (e^2/8) _ _
-          (integerExponentialChoice_zCDP n hn num den hp negate u v hu hv _ hR')
-        exact ⟨pure.1,pure.2.1,pure.2.2.1,z.2.2.2.1,pure.2.2.2.2⟩
+            exact integerSelectionChoice_bound algorithm n hn num den hp negate u v hu hv _ hR' event
+        cases algorithm with
+        | permuteAndFlip => exact pure
+        | exponential =>
+          have z := DirectionalGuarantee.zCDP_sound (e^2/8) _ _
+            (integerExponentialChoice_zCDP n hn num den hp negate u v hu hv _ hR')
+          exact ⟨pure.1,pure.2.1,pure.2.2.1,z.2.2.2.1,pure.2.2.2.2⟩
       constructor
       · exact sound x y hx' hy' hR
       · apply sound y x hy' hx'
@@ -255,8 +331,8 @@ def makeIntegerExponentialMax (domain : VectorDomain (IntDomain Int))
   m.postprocess Fin.val
 
 /-- Decode scale exactly; no rational interchange is required by callers. -/
-def makeExponentialMax (domain : VectorDomain (IntDomain Int))
-    (metric : LInfDistance Nat) (scale : Float) (negate : Bool := false) :
+def makeNoisyMax (domain : VectorDomain (IntDomain Int))
+    (metric : LInfDistance Nat) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
     Option (Measurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) Nat) := do
   let s ← decodeFloat scale
   match hs : domain.size with
@@ -264,12 +340,12 @@ def makeExponentialMax (domain : VectorDomain (IntDomain Int))
   | some n =>
     if hn : 0 < n then
       if hp : 0 < s.num.toNat then
-        some (makeIntegerExponentialMax domain metric n hn hs s.num.toNat s.den hp negate)
+        some (makeIntegerNoisyMax domain metric n hn hs s.num.toNat s.den hp negate algorithm)
       else none
     else none
 
-def makeExponentialMaxFloatDistance (domain : VectorDomain (IntDomain Int))
-    (metric : LInfDistance Float) (scale : Float) (negate : Bool := false) :
+def makeNoisyMaxFloatDistance (domain : VectorDomain (IntDomain Int))
+    (metric : LInfDistance Float) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
     Option (Measurement (VectorDomain (IntDomain Int)) (LInfDistance Float) Nat) := do
   let s ← decodeFloat scale
   match hs : domain.size with
@@ -277,8 +353,8 @@ def makeExponentialMaxFloatDistance (domain : VectorDomain (IntDomain Int))
   | some n =>
     if hn : 0 < n then
       if hp : 0 < s.num.toNat then
-        let m := makeIntegerExponentialMax domain {monotonic := metric.monotonic}
-          n hn hs s.num.toNat s.den hp negate
+        let m := makeIntegerNoisyMax domain {monotonic := metric.monotonic}
+          n hn hs s.num.toNat s.den hp negate algorithm
         some (m.withDistance metric integralFloatRadius True.intro
           (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h))
       else none
@@ -286,10 +362,10 @@ def makeExponentialMaxFloatDistance (domain : VectorDomain (IntDomain Int))
 
 /-- Unsigned scores embed exactly in Int. Only the input representation
     changes; the release index and privacy certificate are unchanged. -/
-def makeNatIntegerExponentialMax (domain : VectorDomain (IntDomain Nat))
+def makeNatIntegerNoisyMax (domain : VectorDomain (IntDomain Nat))
     (metric : LInfDistance Nat) (n : Nat) (hn : 0 < n)
     (hsize : domain.size = some n) (num den : Nat) (hp : 0 < num)
-    (negate : Bool := false) :
+    (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
     Measurement (VectorDomain (IntDomain Nat)) (LInfDistance Nat) Nat :=
   let target : VectorDomain (IntDomain Int) := {size := some n, elementDomain := {}}
   let f : Transformation (VectorDomain (IntDomain Nat)) (LInfDistance Nat)
@@ -309,10 +385,10 @@ def makeNatIntegerExponentialMax (domain : VectorDomain (IntDomain Nat))
         fun _ _ => ⟨⟨True.intro,True.intro⟩,⟨True.intro,True.intro⟩⟩⟩
     stable _ _ _ _ _ h := h }
   thenMeasurementCompatible f
-    (makeIntegerExponentialMax target metric n hn rfl num den hp negate) rfl rfl
+    (makeIntegerNoisyMax target metric n hn rfl num den hp negate algorithm) rfl rfl
 
-def makeNatExponentialMax (domain : VectorDomain (IntDomain Nat))
-    (metric : LInfDistance Nat) (scale : Float) (negate : Bool := false) :
+def makeNatNoisyMax (domain : VectorDomain (IntDomain Nat))
+    (metric : LInfDistance Nat) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
     Option (Measurement (VectorDomain (IntDomain Nat)) (LInfDistance Nat) Nat) := do
   let s ← decodeFloat scale
   match hs : domain.size with
@@ -320,12 +396,12 @@ def makeNatExponentialMax (domain : VectorDomain (IntDomain Nat))
   | some n =>
     if hn : 0 < n then
       if hp : 0 < s.num.toNat then
-        some (makeNatIntegerExponentialMax domain metric n hn hs s.num.toNat s.den hp negate)
+        some (makeNatIntegerNoisyMax domain metric n hn hs s.num.toNat s.den hp negate algorithm)
       else none
     else none
 
-def makeNatExponentialMaxFloatDistance (domain : VectorDomain (IntDomain Nat))
-    (metric : LInfDistance Float) (scale : Float) (negate : Bool := false) :
+def makeNatNoisyMaxFloatDistance (domain : VectorDomain (IntDomain Nat))
+    (metric : LInfDistance Float) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
     Option (Measurement (VectorDomain (IntDomain Nat)) (LInfDistance Float) Nat) := do
   let s ← decodeFloat scale
   match hs : domain.size with
@@ -333,8 +409,8 @@ def makeNatExponentialMaxFloatDistance (domain : VectorDomain (IntDomain Nat))
   | some n =>
     if hn : 0 < n then
       if hp : 0 < s.num.toNat then
-        let m := makeNatIntegerExponentialMax domain {monotonic := metric.monotonic}
-          n hn hs s.num.toNat s.den hp negate
+        let m := makeNatIntegerNoisyMax domain {monotonic := metric.monotonic}
+          n hn hs s.num.toNat s.den hp negate algorithm
         some (m.withDistance metric integralFloatRadius True.intro
           (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h))
       else none

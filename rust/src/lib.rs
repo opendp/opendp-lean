@@ -630,19 +630,26 @@ pub fn then_gaussian<D: Domain + 'static, M: Metric + 'static>(scale: f64)
     -> PartialMeasurement<D, M, D::Carrier> {
     PartialMeasurement::new(move |d, m| make_gaussian(d, m, scale))
 }
-pub fn make_exponential_max<D: Domain, M: Metric>(
-    input_domain: D, input_metric: M, scale: f64, negate: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SelectionAlgorithm {
+    Exponential = 0,
+    PermuteAndFlip = 1,
+}
+
+pub fn make_noisy_max<D: Domain, M: Metric>(
+    input_domain: D, input_metric: M, scale: f64, negate: bool, algorithm: SelectionAlgorithm,
 ) -> Fallible<Measurement<D, M, u64>> {
     let space = Space::new(input_domain, input_metric)?;
     Measurement::from_raw(native(|| unsafe {
-        odp_make_exponential_max(space.0.ptr(), scale.to_bits(), u8::from(negate))
+        odp_make_noisy_max(space.0.ptr(), scale.to_bits(), u8::from(negate), algorithm as u8)
     })?)
 }
 
-pub fn then_exponential_max<D: Domain + 'static, M: Metric + 'static>(
-    scale: f64, negate: bool,
+pub fn then_noisy_max<D: Domain + 'static, M: Metric + 'static>(
+    scale: f64, negate: bool, algorithm: SelectionAlgorithm,
 ) -> PartialMeasurement<D, M, u64> {
-    PartialMeasurement::new(move |d, m| make_exponential_max(d, m, scale, negate))
+    PartialMeasurement::new(move |d, m| make_noisy_max(d, m, scale, negate, algorithm))
 }
 
 pub fn then_laplace<D: Domain + 'static, M: Metric + 'static>(scale: f64)
@@ -682,7 +689,7 @@ pub mod transformations {
     pub use crate::{make_identity, then_identity};
 }
 pub mod measurements {
-    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_exponential_max, then_exponential_max};
+    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, SelectionAlgorithm};
 }
 pub mod combinators {
     pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm};

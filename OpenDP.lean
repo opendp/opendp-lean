@@ -818,24 +818,28 @@ def RuntimeMeasurement.pair (p q : RuntimeMeasurement) : Except Error RuntimeMea
         let gb ← b.read .guarantee
         return ⟨.guarantee, ga.product gb⟩) (p.trust ||| q.trust)
 
-/-- Selection has a fixed algorithm, independent of privacy reporting. -/
-@[export odp_lean_make_exponential_max]
-def ffiMakeExponentialMax (s : PackedSpace) (bits : UInt64) (negate : UInt8) :
+/-- Selection uses an explicit algorithm, independent of privacy reporting. -/
+@[export odp_lean_make_noisy_max]
+def ffiMakeNoisyMax (s : PackedSpace) (bits : UInt64) (negate algorithm : UInt8) :
     Option RuntimeMeasurement := do
   let scale := Float.ofBits bits
   let neg := negate != 0
+  let alg ← match algorithm with
+    | 0 => some SelectionAlgorithm.exponential
+    | 1 => some SelectionAlgorithm.permuteAndFlip
+    | _ => none
   match s with
   | ⟨⟨.intList,.lInfNat b⟩,d,m,_⟩ =>
-    let p ← makeExponentialMax d m scale neg
+    let p ← makeNoisyMax d m scale neg alg
     return .verified ⟨⟨.intList,.lInfNat b⟩,.nat,p,none⟩
   | ⟨⟨.intList,.lInfFloat b⟩,d,m,_⟩ =>
-    let p ← makeExponentialMaxFloatDistance d m scale neg
+    let p ← makeNoisyMaxFloatDistance d m scale neg alg
     return .verified ⟨⟨.intList,.lInfFloat b⟩,.nat,p,none⟩
   | ⟨⟨.natList,.lInfNat b⟩,d,m,_⟩ =>
-    let p ← makeNatExponentialMax d m scale neg
+    let p ← makeNatNoisyMax d m scale neg alg
     return .verified ⟨⟨.natList,.lInfNat b⟩,.nat,p,none⟩
   | ⟨⟨.natList,.lInfFloat b⟩,d,m,_⟩ =>
-    let p ← makeNatExponentialMaxFloatDistance d m scale neg
+    let p ← makeNatNoisyMaxFloatDistance d m scale neg alg
     return .verified ⟨⟨.natList,.lInfFloat b⟩,.nat,p,none⟩
   | _ => none
 

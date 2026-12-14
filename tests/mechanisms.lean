@@ -633,17 +633,17 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
 #eval show IO Unit from do
   let domain : VectorDomain (IntDomain Int) := {elementDomain := {}, size := some 2}
   let metric : LInfDistance Nat := {monotonic := true}
-  let some m := makeExponentialMax domain metric 1
+  let some m := makeNoisyMax domain metric 1
     | throw (IO.userError "exponential max rejected")
-  let some r := makeExponentialMax domain metric 1 true
+  let some r := makeNoisyMax domain metric 1 true
     | throw (IO.userError "exponential min rejected")
   unless (m.eval ([-10,-11] : List Int)).logical [1,1,0,42] == some (0,[42]) &&
       (m.eval ([5,4] : List Int)).logical [1,1,0,42] == some (0,[42]) &&
       (r.eval ([-10,-11] : List Int)).logical [0,1,1,42] == some (1,[42]) &&
       (epsilon (m.map (1 : Nat))).toNatBits == (Numerics.ofFloat 1).toNatBits &&
       (m.map (1 : Nat)).forward.zcdp.map (·.rho) == some (1/8 : Rat) &&
-      (makeExponentialMax {elementDomain := {}} metric 1).isNone &&
-      (makeExponentialMax domain metric 0).isNone do
+      (makeNoisyMax {elementDomain := {}} metric 1).isNone &&
+      (makeNoisyMax domain metric 0).isNone do
     throw (IO.userError "exponential max orientation, map or validation")
 
 -- An unsigned score larger than the signed machine range still participates
@@ -651,9 +651,29 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
 #eval show IO Unit from do
   let domain : VectorDomain (IntDomain Nat) := {
     elementDomain := {carrierBounds := unsignedCarrierBounds 64}, size := some 2}
-  let some m := makeNatExponentialMaxFloatDistance domain {monotonic := true} 1
+  let some m := makeNatNoisyMaxFloatDistance domain {monotonic := true} 1
     | throw (IO.userError "unsigned exponential max rejected")
   let scores : List Nat := [18446744073709551615,18446744073709551614]
   unless (m.eval scores).logical [1,1,0,42] == some (0,[42]) &&
       (epsilon (m.map (1.5 : Float))).toNatBits == (Numerics.ofFloat 1).toNatBits do
     throw (IO.userError "unsigned selection or fractional radius")
+
+#eval show IO Unit from do
+  let p := OpenDP.Compact.Sampler.permuteAndFlip 2 (fun i => i.val)
+    (fun _ => 1) (by intro _; decide)
+  unless p.logical [1,1,42] == some (some (0 : Fin 2),[42]) &&
+      p.logical [1,0,2,42] == some (some (1 : Fin 2),[42]) &&
+      p.logical [0,42] == some (some (0 : Fin 2),[42]) do
+    throw (IO.userError "permute-and-flip rejection or cursor mismatch")
+
+-- Permute-and-flip uses the same score orientation and pure-DP map,
+-- but never receives the exponential mechanism's bounded-range certificate.
+#eval show IO Unit from do
+  let domain : VectorDomain (IntDomain Int) := {elementDomain := {}, size := some 2}
+  let metric : LInfDistance Nat := {monotonic := true}
+  let some m := makeNoisyMax domain metric 1 true .permuteAndFlip
+    | throw (IO.userError "permute-and-flip min rejected")
+  unless (m.eval ([-10,-11] : List Int)).logical [0,1,42] == some (1,[42]) &&
+      (epsilon (m.map (1 : Nat))).toNatBits == (Numerics.ofFloat 1).toNatBits &&
+      (m.map (1 : Nat)).forward.zcdp.isNone do
+    throw (IO.userError "permute-and-flip min orientation or map")

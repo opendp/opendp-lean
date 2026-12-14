@@ -954,9 +954,12 @@ def make_gaussian(input_domain, input_metric=None, *, scale):
     return _construct(Measurement, "make_gaussian", input_domain, input_metric, _bits(scale))
 
 
-def make_exponential_max(input_domain, input_metric=None, *, scale, negate=False):
-    return _construct(Measurement, "make_exponential_max", input_domain, input_metric,
-                      _bits(scale), int(bool(negate)))
+def make_noisy_max(input_domain, input_metric=None, *, scale, algorithm, negate=False):
+    algorithms = {"exponential": 0, "permute_and_flip": 1}
+    if algorithm not in algorithms:
+        raise ValueError("unknown selection algorithm")
+    return _construct(Measurement, "make_noisy_max", input_domain, input_metric,
+                      _bits(scale), int(bool(negate)), algorithms[algorithm])
 
 
 def make_randomized_response_bool(prob):
@@ -971,8 +974,8 @@ def then_laplace(*, scale):
     return _Partial(make_laplace, scale=scale)
 
 
-def then_exponential_max(*, scale, negate=False):
-    return _Partial(make_exponential_max, scale=scale, negate=negate)
+def then_noisy_max(*, scale, algorithm, negate=False):
+    return _Partial(make_noisy_max, scale=scale, algorithm=algorithm, negate=negate)
 
 
 def then_gaussian(*, scale):
