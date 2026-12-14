@@ -108,7 +108,7 @@ def continuousFloatMap (gaussian : Bool) (scale : Rat) (d : Float) :
     if gaussian then .zCDP (q^2/(2*scale^2))
     else .pureDP (Numerics.roundUp (q/scale))
 
-private theorem same_pure_zCDP (a : Numerics.Binary64) (rho : Rat) (hr : 0 ≤ rho) :
+theorem same_pure_zCDP (a : Numerics.Binary64) (rho : Rat) (hr : 0 ≤ rho) :
     ZCDP.Holds rho (Sampler.pure a).law (Sampler.pure a).law := by
   classical
   refine ⟨hr,fun z => ⟨ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),

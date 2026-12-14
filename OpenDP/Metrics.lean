@@ -126,5 +126,73 @@ instance : MetricSpace (VectorDomain (IntDomain Int)) (L2Distance Float) where
     match decodeFloat d with
     | none => d.toBits = 0x7ff0000000000000
     | some q => 0 ≤ q ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ q*q
+/-- A finite norm can compare non-finite coordinates only when their
+    encodings agree. A shared infinity contributes zero distance. -/
+def floatCoordinateRadius (x y : Float) : Option Rat :=
+  match decodeFloat x, decodeFloat y with
+  | some a, some b => some |a-b|
+  | none, none => if x.toBits = y.toBits then some 0 else none
+  | _, _ => none
+
+theorem floatCoordinateRadius_comm (x y : Float) :
+    floatCoordinateRadius x y = floatCoordinateRadius y x := by
+  unfold floatCoordinateRadius
+  cases decodeFloat x <;> cases decodeFloat y <;> simp [eq_comm,abs_sub_comm]
+
+def floatCoordinateCost (x y : Float) : Rat :=
+  (floatCoordinateRadius x y).getD 0
+
+def floatVectorCost (power : Nat) (x y : List Float) : Rat :=
+  (List.zipWith (fun a b => floatCoordinateCost a b ^ power) x y).sum
+
+theorem floatVectorCost_comm (power : Nat) (x y : List Float) :
+    floatVectorCost power x y = floatVectorCost power y x := by
+  induction x generalizing y with
+  | nil => cases y <;> rfl
+  | cons a xs ih =>
+    cases y with
+    | nil => rfl
+    | cons b ys =>
+      simp only [floatVectorCost,List.zipWith,List.sum_cons]
+      have he : floatCoordinateCost a b = floatCoordinateCost b a := by
+        unfold floatCoordinateCost
+        rw [floatCoordinateRadius_comm a b]
+      rw [he]
+      exact congrArg (_ + ·) (ih ys)
+
+def floatVectorCompatible (x y : List Float) : Prop :=
+  ∀ a b, (a,b) ∈ x.zip y → (floatCoordinateRadius a b).isSome = true
+
+theorem floatVectorCompatible_comm {x y : List Float}
+    (h : floatVectorCompatible x y) : floatVectorCompatible y x := by
+  induction x generalizing y with
+  | nil => cases y <;> simp [floatVectorCompatible]
+  | cons a xs ih =>
+    cases y with
+    | nil => simp [floatVectorCompatible]
+    | cons b ys =>
+      intro c d hm
+      change (c,d) ∈ (b,a)::ys.zip xs at hm
+      rcases List.mem_cons.mp hm with he | ht
+      · cases he
+        rw [floatCoordinateRadius_comm b a]
+        exact h a b (by simp)
+      · exact ih (fun c d hm => h c d (List.mem_cons_of_mem _ hm)) _ _ ht
+
+def floatVectorClose (power : Nat) (x y : FloatArray) (d : Float) : Prop :=
+  match decodeFloat d with
+  | none => d.toBits = 0x7ff0000000000000
+  | some q => 0 ≤ q ∧ x.data.toList.length = y.data.toList.length ∧
+      floatVectorCompatible x.data.toList y.data.toList ∧
+      floatVectorCost power x.data.toList y.data.toList ≤ q^power
+
+instance : MetricSpace FloatArrayDomain (L1Distance Float) where
+  compatible d _ := d.elementDomain.nan = false
+  close _ _ := floatVectorClose 1
+
+instance : MetricSpace FloatArrayDomain (L2Distance Float) where
+  compatible d _ := d.elementDomain.nan = false
+  close _ _ := floatVectorClose 2
 
 end OpenDP
+

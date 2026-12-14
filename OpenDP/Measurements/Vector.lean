@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
+public import OpenDP.Measurements.Continuous
 public import OpenDP.Samplers.Bulk
 
 @[expose] public section
@@ -309,4 +310,164 @@ def makeVectorGaussianFloat (domain : VectorDomain (IntDomain Int)) (metric : L2
     some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)
   else none
 
+private theorem floatCoordinate_point (scale : Rat) (hs : 0 < scale)
+    (a b : Float) (h : (floatCoordinateRadius a b).isSome = true) (z : Numerics.Binary64) :
+    (floatRelease false scale a).law z ≤
+      ENNReal.ofReal (Real.exp ((floatCoordinateCost a b / scale : Rat) : ℝ)) *
+        (floatRelease false scale b).law z := by
+  unfold floatCoordinateRadius at h
+  cases ha : decodeFloat a <;> cases hb : decodeFloat b
+  · simp only [ha,hb] at h
+    split at h
+    next he =>
+      have hab : Numerics.ofFloat a = Numerics.ofFloat b := by
+        unfold Numerics.ofFloat
+        rw [he]
+      simp [floatRelease,ha,hb,hab,floatCoordinateCost,floatCoordinateRadius,he]
+    next => contradiction
+  · simp [ha,hb] at h
+  · simp [ha,hb] at h
+  · rename_i x y
+    have hp := Sampler.continuousLaplace_point x y scale (ne_of_gt hs) z
+    have hs' : 0 < (scale : ℝ) := by exact_mod_cast hs
+    simp only [floatRelease,ha,hb,floatCoordinateCost,floatCoordinateRadius,Option.getD_some]
+    push_cast
+    rw [abs_div,abs_of_pos hs'] at hp
+    exact hp
+
+private theorem floatCoordinate_zCDP (scale : Rat) (hs : 0 < scale)
+    (a b : Float) (h : (floatCoordinateRadius a b).isSome = true) :
+    ZCDP.Holds (floatCoordinateCost a b ^ 2 / (2*scale^2))
+      (floatRelease true scale a).law (floatRelease true scale b).law := by
+  unfold floatCoordinateRadius at h
+  cases ha : decodeFloat a <;> cases hb : decodeFloat b
+  · simp only [ha,hb] at h
+    split at h
+    next he =>
+      have hab : Numerics.ofFloat a = Numerics.ofFloat b := by
+        unfold Numerics.ofFloat
+        rw [he]
+      simp only [floatRelease,ha,hb,hab,floatCoordinateCost,floatCoordinateRadius,he,ite_true,
+        Option.getD_some]
+      exact same_pure_zCDP _ _ (by positivity)
+    next => contradiction
+  · simp [ha,hb] at h
+  · simp [ha,hb] at h
+  · rename_i x y
+    simp only [floatRelease,ha,hb,floatCoordinateCost,floatCoordinateRadius,Option.getD_some, sq_abs]
+    exact Sampler.continuousGaussian_zCDP x y scale (ne_of_gt hs)
+
+private theorem vectorFloatLaplace_bound (scale : Rat) (hs : 0 < scale)
+    (x y : List Float) (d : Rat) (hd : 0 ≤ d)
+    (hlen : x.length = y.length) (hc : floatVectorCompatible x y)
+    (h : floatVectorCost 1 x y ≤ d) :
+    MaxDivergence.Holds (Numerics.roundUp (d/scale))
+      (vectorNoise (floatRelease false scale) x).law
+      (vectorNoise (floatRelease false scale) y).law := by
+  apply MaxDivergence.of_exp_bound (d/scale) (div_nonneg hd hs.le)
+  intro event
+  apply Law.mass_le_mul
+  intro z
+  let cost (a b : Float) : ℝ := ((floatCoordinateCost a b / scale : Rat) : ℝ)
+  have he (u v : List Float) : (List.zipWith cost u v).sum =
+      ((floatVectorCost 1 u v / scale : Rat) : ℝ) := by
+    induction u generalizing v with
+    | nil => simp [floatVectorCost]
+    | cons a us ih =>
+      cases v with
+      | nil => simp [floatVectorCost]
+      | cons b vs =>
+        rw [show floatVectorCost 1 (a::us) (b::vs) =
+            floatCoordinateCost a b + floatVectorCost 1 us vs by simp [floatVectorCost],
+          List.zipWith,List.sum_cons,ih vs]
+        dsimp [cost]
+        push_cast
+        ring
+  apply (vectorPointBound (floatRelease false scale) cost x y hlen
+    (fun a b hab => floatCoordinate_point scale hs a b (hc a b hab)) z).trans
+  rw [he]
+  apply mul_le_mul' _ le_rfl
+  apply ENNReal.ofReal_le_ofReal
+  apply Real.exp_le_exp.mpr
+  exact_mod_cast (div_le_div_of_nonneg_right h hs.le)
+
+private theorem vectorFloatGaussian_bound (scale : Rat) (hs : 0 < scale)
+    (x y : List Float) (d : Rat) (hlen : x.length = y.length)
+    (hc : floatVectorCompatible x y) (h : floatVectorCost 2 x y ≤ d*d) :
+    ZCDP.Holds (d^2/(2*scale^2))
+      (vectorNoise (floatRelease true scale) x).law
+      (vectorNoise (floatRelease true scale) y).law := by
+  apply ZCDP.weaken _ _ _ _ (vectorZCDP (floatRelease true scale)
+    (fun a b => floatCoordinateCost a b ^ 2 / (2*scale^2))
+    (fun u v => floatVectorCost 2 u v / (2*scale^2)) _ _ x y hlen
+    (fun a b hab => floatCoordinate_zCDP scale hs a b (hc a b hab)))
+  · simpa only [pow_two] using div_le_div_of_nonneg_right h
+      (show 0 ≤ 2*scale^2 by positivity)
+  · simp [floatVectorCost]
+  · intro a b xs ys
+    simp only [floatVectorCost,List.zipWith,List.sum_cons]
+    ring
+
+/-- Both norm mechanisms share the same packed vector representation.
+    The scalar release is rounded once, before deterministic packing. -/
+def floatVectorRelease (gaussian : Bool) (scale : Rat) (x : FloatArray) : Sampler FloatArray :=
+  Sampler.map (fun zs => (zs.map Numerics.toFloat).toFloatArray)
+    (vectorNoise (floatRelease gaussian scale) x.data.toList)
+
+theorem floatVectorRelease_normalized (gaussian : Bool) (scale : Rat)
+    (hs : 0 < scale) (x : FloatArray) : (floatVectorRelease gaussian scale x).Normalized :=
+  Sampler.map_normalized _ _ (vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _)
+
+theorem floatVectorMap_sound (gaussian : Bool) (scale : Rat) (hs : 0 < scale)
+    (x y : FloatArray) (d : Float)
+    (h : floatVectorClose (if gaussian then 2 else 1) x y d) :
+    (continuousFloatMap gaussian scale d).Holds
+      (floatVectorRelease gaussian scale x).law (floatVectorRelease gaussian scale y).law := by
+  apply PrivacyGuarantee.postprocess_sound
+  · cases hd : decodeFloat d with
+    | none =>
+      simp only [continuousFloatMap,hd]
+      constructor <;> repeat' first | constructor | intro b hb; contradiction
+    | some q =>
+      rw [floatVectorClose,hd] at h
+      obtain ⟨hq,hlen,hc,hcost⟩ := h
+      cases gaussian
+      · simp only [Bool.false_eq_true,ite_false,pow_one] at hcost
+        simp only [continuousFloatMap,hd,Bool.false_eq_true,ite_false]
+        exact PrivacyGuarantee.pureDP_sound _ _ _
+          (vectorFloatLaplace_bound scale hs _ _ q hq hlen hc hcost)
+          (vectorFloatLaplace_bound scale hs _ _ q hq hlen.symm
+            (floatVectorCompatible_comm hc) (by rwa [floatVectorCost_comm]))
+      · simp only [ite_true,pow_two] at hcost
+        simp only [continuousFloatMap,hd,ite_true]
+        exact PrivacyGuarantee.zCDP_sound _ _ _
+          (vectorFloatGaussian_bound scale hs _ _ q hlen hc hcost)
+          (vectorFloatGaussian_bound scale hs _ _ q hlen.symm
+            (floatVectorCompatible_comm hc) (by rwa [floatVectorCost_comm]))
+  · exact vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _
+  · exact vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _
+
+def makeFloatVectorLaplace (domain : FloatArrayDomain) (metric : L1Distance Float)
+    (hc : domain.elementDomain.nan = false) (scale : Rat) (hs : 0 < scale) :
+    Measurement FloatArrayDomain (L1Distance Float) FloatArray where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  eval := floatVectorRelease false scale
+  map := continuousFloatMap false scale
+  normalized x _ := floatVectorRelease_normalized false scale hs x
+  private' x y d _ _ h := floatVectorMap_sound false scale hs x y d h
+
+def makeFloatVectorGaussian (domain : FloatArrayDomain) (metric : L2Distance Float)
+    (hc : domain.elementDomain.nan = false) (scale : Rat) (hs : 0 < scale) :
+    Measurement FloatArrayDomain (L2Distance Float) FloatArray where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  eval := floatVectorRelease true scale
+  map := continuousFloatMap true scale
+  normalized x _ := floatVectorRelease_normalized true scale hs x
+  private' x y d _ _ h := floatVectorMap_sound true scale hs x y d h
+
 end OpenDP
+
