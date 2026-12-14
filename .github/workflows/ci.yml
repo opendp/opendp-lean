@@ -102,6 +102,9 @@ jobs:
           lake build nativeLinkInfo
           du -sh .lake/build
 
+      - name: Measure ALP synthetic workloads
+        run: lake exe alpBench
+
       - name: Save native dependencies
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
