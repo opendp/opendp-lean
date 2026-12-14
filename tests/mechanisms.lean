@@ -812,3 +812,17 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
   unless t.values[0].toNatBits == (Numerics.ofFloat 0.25).toNatBits &&
       t.values[1].toNatBits == (Numerics.ofFloat 0.5).toNatBits do
     throw (IO.userError "incorrect RDP accumulation")
+
+
+-- Four quarter-ULP costs must add exactly one ULP, rather than rounding
+-- each addition up to a full ULP. A missing coordinate must not become zero.
+#eval show IO Unit from do
+  let orders := #[Numerics.ofFloat 2]
+  let costs := linearRenyi 1 0 :: List.replicate 4 (linearRenyi (1 / 18014398509481984) 0)
+  let some ys := sumExactRenyi costs orders
+    | throw (IO.userError "missing realized Renyi sum")
+  unless Model.toRat? ys[0] == some (1 + 1 / 4503599627370496) do
+    throw (IO.userError "realized Renyi cost rounded more than once")
+  let unavailable : Curve := fun _ => none
+  unless (sumExactRenyi (unavailable :: costs) orders).isNone do
+    throw (IO.userError "missing Renyi curve treated as a finite cost")

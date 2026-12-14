@@ -981,4 +981,94 @@ noncomputable def makeZCDPPrivacyFilter (domain : D) (metric : K)
 
 end
 
+/-- A missing or negative certificate cannot contribute a finite total.
+    Rational accumulation avoids repeated floating-point rounding. -/
+def sumFiniteCosts (cost : T → Option Rat) : List T → Option Rat
+  | [] => some 0
+  | x::xs => do
+    let e ← cost x
+    if 0 ≤ e then
+      let rest ← sumFiniteCosts cost xs
+      some (e+rest)
+    else none
+
+theorem sumFiniteCosts_eq (cost : T → Option Rat) (xs : List T) (f : T → Rat)
+    (h : ∀ x ∈ xs, cost x = some (f x) ∧ 0 ≤ f x) :
+    sumFiniteCosts cost xs = some (xs.map f).sum := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    have hx := h x (by simp)
+    have ht := ih (fun y hy => h y (by simp [hy]))
+    simp [sumFiniteCosts,hx.1,hx.2,ht]
+
+/-- Evaluate each curve once per batch, not through a nested chain of
+    callbacks. Round each finite sum upward once; unavailable coordinates
+    cannot certify a finite bound. -/
+def sumExactRenyi (cs : List Curve) : Curve := fun orders => do
+  let vs ← cs.mapM (· orders)
+  return Vector.ofFn fun i =>
+    match sumFiniteCosts (fun v => Model.toRat? v[i.val]) vs with
+    | some e => Numerics.roundUp e
+    | none => Model.posInf FloatFormat.binary64
+
+theorem sumExactRenyi_coordinate (cs : List Curve) (orders : Array Numerics.Binary64)
+    (vs : List (Vector Numerics.Binary64 orders.size))
+    (hv : cs.mapM (· orders) = some vs) (i : Fin orders.size)
+    (f : Vector Numerics.Binary64 orders.size → Rat)
+    (hf : ∀ v ∈ vs, Model.toRat? v[i.val] = some (f v) ∧ 0 ≤ f v)
+    (ys : Vector Numerics.Binary64 orders.size) (hy : sumExactRenyi cs orders = some ys) :
+    ((((vs.map f).sum : Rat) : ℝ) : EReal) ≤ Model.toEReal ys[i.val] := by
+  have hs := sumFiniteCosts_eq (fun v : Vector Numerics.Binary64 orders.size =>
+    Model.toRat? v[i.val]) vs f hf
+  have he : Vector.ofFn (fun j : Fin orders.size =>
+      match sumFiniteCosts (fun v => Model.toRat? v[j.val]) vs with
+      | some e => Numerics.roundUp e
+      | none => Model.posInf FloatFormat.binary64) = ys := by
+    simpa [sumExactRenyi,hv] using hy
+  rw [← he,Vector.getElem_ofFn,hs]
+  exact Numerics.roundUp_sound _
+
+/-- Realized exact per-query accounting. The result is interpreted as
+    ex-post costs, not a fixed guarantee of the full adaptive transcript. -/
+def realizedExactCosts (gs : List PrivacyGuarantee) : PrivacyGuarantee :=
+  let pureCost := sumFiniteCosts PrivacyGuarantee.finitePureCost gs
+  let zCost := sumFiniteCosts PrivacyGuarantee.finiteZCDPCost gs
+  let renyi (direction : PrivacyGuarantee → DirectionalGuarantee) : Option RenyiRepresentation := do
+    let cs ← gs.mapM fun g => (direction g.withPureZCDP).exactRenyi
+    return ⟨sumExactRenyi cs,0,none⟩
+  let direct : DirectionalGuarantee := {
+    approxDP := pureCost.map fun e => ⟨Numerics.roundUp e,0⟩
+    zcdp := zCost.map fun e => ⟨e,0⟩ }
+  ⟨{direct with renyi := renyi (·.forward)}, {direct with renyi := renyi (·.reverse)}⟩
+
+theorem realizedExactCosts_zCDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
+    (h : ∀ g ∈ gs, g.finiteZCDPCost = some (f g) ∧ 0 ≤ f g) :
+    (realizedExactCosts gs).forward.zcdp = some ⟨(gs.map f).sum,0⟩ ∧
+    (realizedExactCosts gs).reverse.zcdp = some ⟨(gs.map f).sum,0⟩ := by
+  simp [realizedExactCosts,sumFiniteCosts_eq _ _ _ h]
+
+theorem realizedExactCosts_pureDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
+    (h : ∀ g ∈ gs, g.finitePureCost = some (f g) ∧ 0 ≤ f g) :
+    (realizedExactCosts gs).forward.approxDP = some ⟨Numerics.roundUp (gs.map f).sum,0⟩ ∧
+    (realizedExactCosts gs).reverse.approxDP = some ⟨Numerics.roundUp (gs.map f).sum,0⟩ := by
+  simp [realizedExactCosts,sumFiniteCosts_eq _ _ _ h]
+
+/-- Upward rounding of a realized report only decreases its compensated
+    moment. The order and compensation scale must be fixed in advance. -/
+theorem odometer_report_weighted_le (p q : Law A) (alpha scale : ℝ)
+    (cost : A → Rat) (reported : A → ℝ) (hs : 0 ≤ scale)
+    (hr : ∀ a, (cost a : ℝ) ≤ reported a)
+    (h : (∑' a, ENNReal.ofReal (Real.exp (-scale*(cost a : ℝ))) *
+      (p a^alpha*q a^(1-alpha))) ≤ 1) :
+    (∑' a, ENNReal.ofReal (Real.exp (-scale*reported a)) *
+      (p a^alpha*q a^(1-alpha))) ≤ 1 := by
+  apply le_trans _ h
+  apply tsum_le_tsum
+  intro a
+  apply mul_le_mul' _ le_rfl
+  apply ENNReal.ofReal_le_ofReal
+  apply Real.exp_le_exp.mpr
+  exact mul_le_mul_of_nonpos_left (hr a) (neg_nonpos.mpr hs)
+
 end OpenDP

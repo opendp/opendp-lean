@@ -656,25 +656,6 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
   return .odometer ⟨s,some (cast s.kind.distance_eq.symm raw)⟩ :
     Except Error Value).mapError Error.code
 
-/-- Realized exact per-query accounting. In particular, no approximate
-    mixture or independent-product profile is treated as an adaptive bound. -/
-@[no_expose] def realizedExactCosts (gs : List PrivacyGuarantee) : PrivacyGuarantee :=
-  let gs := gs.map PrivacyGuarantee.withPureZCDP
-  let sumCosts (cost : PrivacyGuarantee → Option Rat) : Option Rat := do
-    let es ← gs.mapM fun g => do
-      let e ← cost g
-      if 0 ≤ e then some e else none
-    return es.sum
-  let pureCost := sumCosts PrivacyGuarantee.finitePureCost
-  let zCost := sumCosts PrivacyGuarantee.finiteZCDPCost
-  let renyi (direction : PrivacyGuarantee → DirectionalGuarantee) : Option RenyiRepresentation := do
-    let cs ← gs.mapM fun g => (direction g).exactRenyi
-    return ⟨cs.foldl productRenyi (linearRenyi 0 0),0,none⟩
-  let direct : DirectionalGuarantee := {
-    approxDP := pureCost.map fun e => ⟨Numerics.roundUp e,0⟩
-    zcdp := zCost.map fun e => ⟨e,0⟩ }
-  ⟨{direct with renyi := renyi (·.forward)}, {direct with renyi := renyi (·.reverse)}⟩
-
 /-- One odometer execution path, optionally constrained by a verified
     public admission rule. The accounting state and map history are
     reserved together, before invoking the private computation. -/
