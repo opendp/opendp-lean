@@ -1928,17 +1928,17 @@ theorem scalarMixtureTotal_reverse (xs : List (Rat × Rat)) :
 
 /-- The runtime reports accepted maps chronologically, while the protocol
     history is newest first. Both yield the same exact scalar total. -/
-theorem sumApproxDPCosts_history (guarantee : Q → PrivacyGuarantee)
+theorem sumScalarCosts_history (cost : T → Option (Rat × Rat)) (guarantee : Q → T)
     (f : Q → Rat × Rat) (history : History Q (Option A))
-    (h : ∀ qa ∈ history, (guarantee qa.1).approxDPCost = some (f qa.1) ∧
+    (h : ∀ qa ∈ history, cost (guarantee qa.1) = some (f qa.1) ∧
       0 ≤ (f qa.1).1 ∧ 0 ≤ (f qa.1).2 ∧ (f qa.1).2 ≤ 1) :
-    sumApproxDPCosts (history.reverse.map fun qa => guarantee qa.1) =
+    sumScalarCosts cost (history.reverse.map fun qa => guarantee qa.1) =
       some (scalarMixtureTotal (history.map fun qa => f qa.1)) := by
-  let get := fun g : PrivacyGuarantee => g.approxDPCost.getD (0,0)
+  let get := fun g : T => (cost g).getD (0,0)
   have hg (qa : Q × Option A) (ha : qa ∈ history) :
       get (guarantee qa.1) = f qa.1 := by
     simp [get,(h qa ha).1]
-  have hs := sumApproxDPCosts_eq (history.reverse.map fun qa => guarantee qa.1) get (by
+  have hs := sumScalarCosts_eq cost (history.reverse.map fun qa => guarantee qa.1) get (by
     intro g hg'
     obtain ⟨qa,ha,rfl⟩ := List.mem_map.mp hg'
     have ha' := List.mem_reverse.mp ha
@@ -1950,6 +1950,14 @@ theorem sumApproxDPCosts_history (guarantee : Q → PrivacyGuarantee)
   congr 1
   apply List.map_congr_left
   exact hg
+
+theorem sumApproxDPCosts_history (guarantee : Q → PrivacyGuarantee)
+    (f : Q → Rat × Rat) (history : History Q (Option A))
+    (h : ∀ qa ∈ history, (guarantee qa.1).approxDPCost = some (f qa.1) ∧
+      0 ≤ (f qa.1).1 ∧ 0 ≤ (f qa.1).2 ∧ (f qa.1).2 ≤ 1) :
+    sumApproxDPCosts (history.reverse.map fun qa => guarantee qa.1) =
+      some (scalarMixtureTotal (history.map fun qa => f qa.1)) :=
+  sumScalarCosts_history _ guarantee f history h
 
 /-- Accumulate directional Rényi representations without intersecting
     approximate curves that may describe different good laws. The existing
@@ -2078,6 +2086,54 @@ def RealizedPrivacyLoss.renyiCost (g : RealizedPrivacyLoss)
 def RealizedPrivacyLoss.fitsRenyi (g : RealizedPrivacyLoss)
     (order : Numerics.Binary64) (cap : Rat) : Bool :=
   scalarSlotAllows (cap,0) (g.approxRenyiCost order)
+
+/-- The scalar zCDP extractor used by the realized report certifies the
+    entire family of moment orders, in either direction. -/
+theorem PrivacyGuarantee.approxZCDPScalarCost_moment (g : PrivacyGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (c : Rat × Rat) (hc : g.approxZCDPScalarCost = some c) :
+    MomentMixture (fun a => 1 < a) (fun a => (a*(a-1))*(c.1 : ℝ)) c.2 p q := by
+  cases hb : g.approxZCDPCost with
+  | none => simp [PrivacyGuarantee.approxZCDPScalarCost,hb] at hc
+  | some b =>
+    have he : (b.rho,b.delta) = c := by
+      simpa [PrivacyGuarantee.approxZCDPScalarCost,hb] using hc
+    subst c
+    have h := (g.approxZCDPCost_sound p q hg hp hq b hb).1
+    apply WithMixture.imp _ _ _ _ _ h.2
+    intro pg qg hm a ha
+    change _ ≤ ENNReal.ofReal (Real.exp (a*(a-1)*(b.rho : ℝ)))
+    rw [show a*(a-1)*(b.rho : ℝ) = (b.rho : ℝ)*a*(a-1) by ring]
+    exact hm.2.2 a ha
+
+/-- A finite coordinate of the same mixture representation used for
+    reporting is a certified scalar moment cost. -/
+def RenyiRepresentation.scalarCost (b : RenyiRepresentation)
+    (order : Numerics.Binary64) : Option (Rat × Rat) := do
+  let v ← b.curve #[order]
+  let e ← Model.toRat? v[0]
+  return (e,b.delta)
+
+theorem RenyiRepresentation.scalarCost_moment (b : RenyiRepresentation)
+    (order : Numerics.Binary64) (alpha : Rat)
+    (ha : Model.toRat? order = some alpha) (ha1 : 1 < alpha)
+    (p q : Law A) (hg : b.Holds p q)
+    (c : Rat × Rat) (hc : b.scalarCost order = some c) :
+    MomentMixture (fun a => a = (alpha : ℝ)) (fun a => (a-1)*(c.1 : ℝ)) c.2 p q := by
+  cases hv : b.curve #[order] with
+  | none => simp [RenyiRepresentation.scalarCost,hv] at hc
+  | some v =>
+    cases he : Model.toRat? v[0] with
+    | none => simp [RenyiRepresentation.scalarCost,hv,he] at hc
+    | some e =>
+      have hh : (e,b.delta) = c := by
+        simpa [RenyiRepresentation.scalarCost,hv,he] using hc
+      subst c
+      apply WithMixture.imp _ _ _ _ _ hg
+      intro pg qg hm a ha'
+      subst a
+      have h := hm.2 #[order] v hv ⟨0,by simp⟩ alpha ha ha1
+      exact h.2.2 _ (by rw [decode_epsilon _ _ he])
 
 /-- Upward rounding of a realized report only decreases its compensated
     moment. The order and compensation scale must be fixed in advance. -/
