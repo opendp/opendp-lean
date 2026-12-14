@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Metrics
 public import OpenDP.Accounting
+public import OpenDP.Transformations.FlatMoments
 
 @[expose] public section
 
@@ -102,6 +103,7 @@ inductive DomainKey where
   | float
   | float32
   | f32List
+  | momentRows
   deriving DecidableEq
 
 /-- Public numerical distance dtypes, independent of metric geometry. -/
@@ -259,6 +261,9 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
         upper := d.elementDomain.bounds.upper.map (fun x => ⟨.float32,x⟩)
         nan := d.elementDomain.nan
         size := d.size })
+
+  | .momentRows => registerDomain FlatMomentDatasetDomain .f64Array rfl
+      FlatMomentDatasetDomain.memberDecidable (fun d => {size := d.rows.vector.size})
 
 structure MetricSpec where
   M : Type

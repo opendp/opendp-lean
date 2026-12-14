@@ -17,6 +17,7 @@ public import OpenDP.Queryable
 public import OpenDP.Dynamic.Core
 public import OpenDP.Dynamic.Reporting
 public import OpenDP.Dynamic.Interchange
+public import OpenDP.Dynamic.Moments
 
 @[expose] public section
 

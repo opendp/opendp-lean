@@ -112,3 +112,31 @@ example : MetricSpace.compatible counts partitionMetric := by
   decide
 example : OpenDP.MetricSpace (MapDomain (IntDomain Nat) (IntDomain Int))
     (L02InfDistance (AbsoluteDistance Float32)) := inferInstance
+
+-- Native field moments retain row adjacency and the actual domain
+-- descriptor while using the existing vector Gaussian output space.
+open OpenDP.Dynamic in
+#eval show IO Unit from do
+  let some domain := ffiDomainMomentRows (.mk .natList [2,1])
+      (.mk .f64Array ⟨#[2,1]⟩) 2 1
+    | throw (IO.userError "native moment domain rejected")
+  let some space := ffiSpaceNew domain 7
+    | throw (IO.userError "native moment space rejected")
+  let some t := ffiMakeFieldMoments space (.mk .natList [2]) (.mk .natList [0])
+      (.mk .natList [0,1]) (.mk .f64Array ⟨#[1,0]⟩)
+    | throw (IO.userError "native moment constructor rejected")
+  let data : Value := .mk .f64Array ⟨#[1,1,0.5,-1,0,1]⟩
+  let .ok value := t.invoke data
+    | throw (IO.userError "native moments evaluation failed")
+  let some result := value.as .f64Array
+    | throw (IO.userError "wrong moment carrier")
+  unless result.data.toList == [-0.5,0.5] && t.inputSpace.same space do
+    throw (IO.userError "row-major alignment or descriptor mismatch")
+  let bad : Value := .mk .f64Array ⟨#[1,1,0.5,-1,0,1,0]⟩
+  match t.invoke bad with
+  | .error .failedFunction => pure ()
+  | _ => throw (IO.userError "invalid row-major shape accepted")
+  let some m := ffiMakeGaussian t.outputSpace (Float.toBits 1.0)
+    | throw (IO.userError "native moment Gaussian incompatible")
+  unless (t.thenMeasurement m).isOk do
+    throw (IO.userError "native moment Gaussian composition failed")
