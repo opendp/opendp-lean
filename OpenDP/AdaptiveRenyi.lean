@@ -80,14 +80,14 @@ theorem odometer_run_weighted_moment (reply : X → Q → Law A)
       ENNReal.ofReal (Real.exp (scale*(cost q : ℝ))))
     (analyst : Analyst Q (Option A)) (n : Nat) (history : History Q (Option A)) :
     (∑' out,
-      ENNReal.ofReal (Real.exp (-scale*((transcriptPureCost cost out -
-        transcriptPureCost cost history : Rat) : ℝ))) *
-      ((pureDPOdometer reply hreply).run x analyst n () history out^alpha *
-       (pureDPOdometer reply hreply).run y analyst n () history out^(1-alpha))) ≤ 1 := by
-  let p := pureDPOdometer reply hreply
+      ENNReal.ofReal (Real.exp (-scale*((transcriptCost cost out -
+        transcriptCost cost history : Rat) : ℝ))) *
+      ((odometerProtocol reply hreply).run x analyst n () history out^alpha *
+       (odometerProtocol reply hreply).run y analyst n () history out^(1-alpha))) ≤ 1 := by
+  let p := odometerProtocol reply hreply
   have hstop (h : History Q (Option A)) :
-      (∑' out, ENNReal.ofReal (Real.exp (-scale*((transcriptPureCost cost out -
-        transcriptPureCost cost h : Rat) : ℝ))) *
+      (∑' out, ENNReal.ofReal (Real.exp (-scale*((transcriptCost cost out -
+        transcriptCost cost h : Rat) : ℝ))) *
         (Law.dirac h out^alpha * Law.dirac h out^(1-alpha))) ≤ 1 := by
     rw [tsum_eq_single h]
     · simp [Law.dirac]
@@ -98,8 +98,8 @@ theorem odometer_run_weighted_moment (reply : X → Q → Law A)
   | zero => exact hstop history
   | succ n ih =>
     change (∑' out,
-      ENNReal.ofReal (Real.exp (-scale*((transcriptPureCost cost out -
-        transcriptPureCost cost history : Rat) : ℝ))) *
+      ENNReal.ofReal (Real.exp (-scale*((transcriptCost cost out -
+        transcriptCost cost history : Rat) : ℝ))) *
       ((match analyst history with
         | none => Law.dirac history
         | some q => (p.step x () q).bind fun (next,a) =>
@@ -112,10 +112,10 @@ theorem odometer_run_weighted_moment (reply : X → Q → Law A)
     cases hq : analyst history with
     | none => exact hstop history
     | some q =>
-      simp only [pureDPOdometer,budgetProtocol,Law.push_bind]
+      simp only [odometerProtocol,budgetProtocol,Law.push_bind]
       let weight := fun out : History Q (Option A) =>
-        ENNReal.ofReal (Real.exp (-scale*((transcriptPureCost cost out -
-          transcriptPureCost cost history : Rat) : ℝ)))
+        ENNReal.ofReal (Real.exp (-scale*((transcriptCost cost out -
+          transcriptCost cost history : Rat) : ℝ)))
       let m := ENNReal.ofReal (Real.exp (scale*(cost q : ℝ)))
       let k := ENNReal.ofReal (Real.exp (-scale*(cost q : ℝ)))
       have hnext (a : A) :
@@ -123,12 +123,12 @@ theorem odometer_run_weighted_moment (reply : X → Q → Law A)
             (p.run x analyst n () ((q,some a)::history) out^alpha *
              p.run y analyst n () ((q,some a)::history) out^(1-alpha))) ≤ k := by
         have he (out : History Q (Option A)) : weight out =
-            k * ENNReal.ofReal (Real.exp (-scale*((transcriptPureCost cost out -
-              transcriptPureCost cost ((q,some a)::history) : Rat) : ℝ))) := by
+            k * ENNReal.ofReal (Real.exp (-scale*((transcriptCost cost out -
+              transcriptCost cost ((q,some a)::history) : Rat) : ℝ))) := by
           dsimp [weight,k]
           rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
           congr 2
-          simp only [transcriptPureCost,List.map_cons,List.sum_cons,Rat.cast_sub,Rat.cast_add]
+          simp only [transcriptCost,List.map_cons,List.sum_cons,Rat.cast_sub,Rat.cast_add]
           ring
         simp only [he,mul_assoc,ENNReal.tsum_mul_left]
         simpa only [mul_one] using mul_le_mul' (le_refl k) (ih ((q,some a)::history))
@@ -143,6 +143,20 @@ theorem odometer_run_weighted_moment (reply : X → Q → Law A)
       dsimp [m,k]
       rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
       simp
+
+/-- The normalized moment bound for the full interaction from empty history. -/
+theorem odometer_view_weighted_moment (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Rat) (x y : X) (alpha scale : ℝ) (ha : 1 < alpha)
+    (hcost : ∀ q, (∑' a, reply x q a^alpha * reply y q a^(1-alpha)) ≤
+      ENNReal.ofReal (Real.exp (scale*(cost q : ℝ))))
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    (∑' out, ENNReal.ofReal (Real.exp (-scale*(transcriptCost cost out : ℝ))) *
+      ((odometerProtocol reply hreply).view x analyst n out^alpha *
+       (odometerProtocol reply hreply).view y analyst n out^(1-alpha))) ≤ 1 := by
+  simpa only [Protocol.view,odometerProtocol,budgetProtocol,Law.dirac_bind,
+    show transcriptCost cost ([] : History Q (Option A)) = 0 from rfl,sub_zero] using
+    odometer_run_weighted_moment reply hreply cost x y alpha scale ha hcost analyst n []
 
 /-- The accounting invariant is a public nonnegative remaining potential.
     A successful transition spends at most the reduction in that potential. -/
@@ -488,6 +502,31 @@ def MultiDPAccountant.addExactRDPWithin {orders : Array Numerics.Binary64}
   let rn ← r.addWithin rc caps
   return ⟨{renyi := some fnext},{renyi := some rn},none⟩
 
+/-- A finite coordinate of each query's exact table is a valid realized
+    Rényi cost. The coordinate and direction are fixed before interaction;
+    the chosen measurements and the sum may depend on previous answers. -/
+theorem odometer_view_exactRDP_cost {orders : Array Numerics.Binary64}
+    (reply : X → Q → Law A) (hreply : ∀ x q, (reply x q).IsProbability)
+    (guarantee : Q → DirectionalGuarantee) (cost : Q → Rat) (x y : X)
+    (hg : ∀ q, (guarantee q).Holds (reply x q) (reply y q))
+    (i : Fin orders.size) (alpha : Rat) (ha : Model.toRat? orders[i] = some alpha)
+    (ha1 : 1 < alpha)
+    (hc : ∀ q, ∃ t : RenyiTable orders, (guarantee q).exactTable orders = some t ∧
+      t.delta = 0 ∧ Model.toRat? t.values[i.val] = some (cost q))
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    (∑' out, ENNReal.ofReal (Real.exp (-((alpha : ℝ)-1)*(transcriptCost cost out : ℝ))) *
+      ((odometerProtocol reply hreply).view x analyst n out^(alpha : ℝ) *
+       (odometerProtocol reply hreply).view y analyst n out^(1-(alpha : ℝ)))) ≤ 1 := by
+  apply odometer_view_weighted_moment reply hreply cost x y (alpha : ℝ) ((alpha : ℝ)-1)
+    (by exact_mod_cast ha1) _ analyst n
+  intro q
+  obtain ⟨t,ht,hd,hv⟩ := hc q
+  have h := t.exactMoment _ _ ((guarantee q).exactTable_sound orders _ _ (hg q)
+    (hreply x q) (hreply y q) t ht) hd i alpha ha ha1
+    (Model.Algebraic.isFinite_of_toRat?_eq_some hv)
+  rw [Model.Algebraic.toReal_of_toRat?_eq_some hv] at h
+  exact h
+
 /-- The zero-spend state uses the same table representation as the
     independent accountant. All coordinates start at exact zero. -/
 def MultiDPAccountant.exactRDPZero (orders : Array Numerics.Binary64) :
@@ -829,6 +868,25 @@ theorem PrivacyGuarantee.finiteZCDPCost_sound (g : PrivacyGuarantee)
           (le_max_left _ _),
         ZCDP.weaken r _ _ _ (g.withPureZCDP.reverse.zCDPBound_sound _ _ hg'.2 r hr)
           (le_max_right _ _)⟩
+
+/-- Connect the realized scalar report to the exact cost extractor used by
+    both the odometer and its filter. The premise is per-query certification,
+    not an assumed fixed bound on the adaptively selected sequence. -/
+theorem odometer_view_zCDP_cost (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (guarantee : Q → PrivacyGuarantee) (cost : Q → Rat) (x y : X)
+    (hg : ∀ q, (guarantee q).Holds (reply x q) (reply y q))
+    (hc : ∀ q, (guarantee q).finiteZCDPCost = some (cost q))
+    (alpha : ℝ) (ha : 1 < alpha) (analyst : Analyst Q (Option A)) (n : Nat) :
+    (∑' out, ENNReal.ofReal (Real.exp (-(alpha*(alpha-1))*(transcriptCost cost out : ℝ))) *
+      ((odometerProtocol reply hreply).view x analyst n out^alpha *
+       (odometerProtocol reply hreply).view y analyst n out^(1-alpha))) ≤ 1 := by
+  apply odometer_view_weighted_moment reply hreply cost x y alpha (alpha*(alpha-1)) ha
+    _ analyst n
+  intro q
+  have h := ((guarantee q).finiteZCDPCost_sound _ _ (hg q)
+    (hreply x q) (hreply y q) (cost q) (hc q)).1
+  convert h.2.2 alpha ha using 1; ring
 
 def fixedZCDPMap (covers : T → Bool) (slots : List Rat) (d : T) :
     Option PrivacyGuarantee :=
