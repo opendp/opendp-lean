@@ -90,7 +90,7 @@ private theorem thresholdEntries_run_cons (noise : A → Sampler (Option B))
         ((thresholdEntries noise xs).run d).map (fun (ys,e) =>
           ((match v with | none => ys | some z => (x.1,z)::ys),e))) := by
   simp only [thresholdEntries,vectorNoise,Sampler.map,Sampler.run_bind,
-    Sampler.traverseFold_run,Sampler.traverse,Sampler.pair,Sampler.run_pure]
+    Sampler.traverse_run_cons,Sampler.pair,Sampler.run_pure]
   cases h : (noise x.2).run c with
   | none => rfl
   | some z =>
@@ -121,8 +121,6 @@ theorem thresholdEntries_filter_run (noise : A → Sampler (Option B))
     | true =>
       simp only [List.filter_cons, hs, Bool.not_true, h _ hs,
         Sampler.run_pure]
-      change ((thresholdEntries noise xs).run c).map
-        (fun (ys,e) => (ys,e)) = _
       change ((thresholdEntries noise xs).run c).map (fun (ys,e) => (ys,e)) =
         (thresholdEntries noise (xs.filter (fun kv => !skip kv.2))).run c
       rw [← ih]

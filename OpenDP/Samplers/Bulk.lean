@@ -104,6 +104,13 @@ theorem traverse_nil (p : X → Sampler A) :
   rw [traverseSpec_law]
   rfl
 
+/-- The public traversal executes a head release followed by the tail,
+    without exposing its internal checkpoint representation. -/
+theorem traverse_run_cons (p : X → Sampler A) (x : X) (xs : List X) (c : Cursor) :
+    (traverse p (x::xs)).run c =
+      (map (fun (a,as) => a::as) (pair (p x) (traverse p xs))).run c := by
+  simp only [traverseSpec_run,traverseSpec,map,pair,run_bind,run_pure]
+
 theorem traverse_cons (p : X → Sampler A) (x : X) (xs : List X) :
     (traverse p (x::xs)).law =
       (map (fun (a,as) => a::as) (pair (p x) (traverse p xs))).law := by
