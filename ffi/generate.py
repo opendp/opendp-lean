@@ -68,6 +68,7 @@ def main(out):
         errors[code] = name[0].upper() + name[1:]
     header = []
     wrappers = []
+    prototypes = []
     signatures = []
 
     def declare(name, ret, args, declaration=None):
@@ -87,7 +88,7 @@ def main(out):
                         [("out64", "out")] if ret == "status" else [])
         signature = declare(name, ret, cargs)
         leanargs = ["lean_obj_arg" if t in HANDLES or t.startswith("callback") else ctype(t) for t,_ in args]
-        wrappers.append(f"extern lean_obj_res odp_lean_{name}({', '.join(leanargs) or 'lean_obj_arg'});")
+        prototypes.append(f"extern lean_obj_res odp_lean_{name}({', '.join(leanargs) or 'lean_obj_arg'});")
         body = []
         checks = [f"!{n}" for t,n in cargs if t in HANDLES or t == "out64" or t.startswith("out:")]
         if checks:
@@ -153,6 +154,13 @@ def main(out):
           "} odp_callback;\n"
         + "\n".join(header) + "\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
     (out / "wrappers.inc").write_text("\n\n".join(wrappers) + "\n")
+    # Bulk operations all take one owned Lean array or Value.
+    for name in ["value_array", "value_as_array", "measure_compose"] + [
+        f"value_{prefix}{kind}_array" for kind in ("int64", "nat64", "f32")
+        for prefix in ("", "as_")
+    ]:
+        prototypes.append(f"extern lean_obj_res odp_lean_{name}(lean_obj_arg);")
+    (out / "lean-exports.h").write_text("#include <lean/lean.h>\n" + "\n".join(prototypes) + "\n")
     lines = ["import ctypes as c", "", f"ERROR_VARIANTS = {errors!r}", ""]
     for v in HANDLES.values():
         lines.extend([f"class {v}(c.c_void_p):", "    pass", ""])

@@ -18,15 +18,14 @@ lean_exe noiseBench where
   root := `NoiseBench
   srcDir := "experiments"
 
-/-- Use Lake's native dependency closure, excluding the root object which is
-    compiled together with the C wrapper to type-check its exports. -/
+/-- Use Lake's full native dependency closure. Export signatures are checked
+    against the emitted C before linking. -/
 target nativeLinkInfo pkg : FilePath := do
   let some root ← findModule? `OpenDP | error "OpenDP module missing"
   let job ← root.linkInfoNoExport.fetch
   job.mapM fun info => do
     let path := pkg.dir / "build" / "native-link.rsp"
     IO.FS.createDirAll (pkg.dir / "build")
-    let objects := info.objs.extract (root.nativeFacets false).size info.objs.size
-    let args := objects.map (·.toString) ++ info.libs.map (·.path.toString) ++ info.args
+    let args := info.objs.map (·.toString) ++ info.libs.map (·.path.toString) ++ info.args
     IO.FS.writeFile path (String.intercalate "\n" (args.toList.map reprStr))
     return path

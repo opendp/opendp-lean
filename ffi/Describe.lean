@@ -36,6 +36,7 @@ def signature : Expr → Except String (List String × String)
 run_cmd do
   let env ← getEnv
   let mut rows : Array String := #[]
+  let mut modules : Array Name := #[]
   for (name, info) in env.constants.toList do
     if name.toString.startsWith "OpenDP." then
       for ax in ← Lean.collectAxioms name do
@@ -46,8 +47,14 @@ run_cmd do
         match signature info.type with
         | .ok (args, result) =>
           rows := rows.push s!"{symbol}\t{result}\t{String.intercalate " " args}"
+          let some idx := env.getModuleIdxFor? name | throwError "missing export module: {name}"
+          let modName := env.header.moduleNames[idx.toNat]!
+          unless modules.contains modName do
+            modules := modules.push modName
         | .error err => throwError "{name}: {err}"
   if rows.isEmpty then throwError "no OpenDP exports found"
+  liftIO (IO.FS.writeFile "build/export-modules.txt"
+    (String.intercalate "\n" (modules.toList.map (·.toString)) ++ "\n"))
   liftIO (IO.FS.writeFile "build/exports.tsv" (String.intercalate "\n" rows.toList ++ "\n"))
   let errors ← liftTermElabM do
     let info ← getConstInfoInduct ``OpenDP.Dynamic.Error

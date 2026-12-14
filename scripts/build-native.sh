@@ -7,8 +7,10 @@ lake env lean tests/core.lean
 lake env lean ffi/Describe.lean
 python3 tests/ffi_shapes.py
 python3 ffi/generate.py build
-generated=.lake/build/ir/OpenDP.c
-test -f "$generated"
+while IFS= read -r module; do
+    generated=".lake/build/ir/${module//./\/}.c"
+    lake env leanc -fsyntax-only -include "$(pwd)/build/lean-exports.h" "$generated"
+done < build/export-modules.txt
 # Print actual emitted composition functions for inspection (no per-type dispatch).
 python3 scripts/inspect-composition.py .lake/build/ir/OpenDP/Core.c
 runtime="$(lean --print-prefix)/lib/lean"

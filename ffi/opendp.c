@@ -3,9 +3,8 @@
 /* leanc's bundled C headers omit stdlib.h. Use the libc allocation ABI. */
 extern void *malloc(size_t);
 extern void free(void *);
-/* Compile the generated definitions and the wrappers together so the C
- * compiler rejects incompatible exported signatures. */
-#include "../.lake/build/ir/OpenDP.c"
+/* The build checks these declarations against each emitting C module. */
+#include "lean-exports.h"
 /* Only the C API is public; proof-time initialization is not linked. */
 #undef LEAN_EXPORT
 #define LEAN_EXPORT __attribute__((visibility("default")))
@@ -14,8 +13,6 @@ extern lean_object *runtime_initialize_opendp_OpenDP(uint8_t builtin);
 extern void lean_io_mark_end_initialization(void);
 extern void lean_initialize_thread(void);
 extern void lean_finalize_thread(void);
-extern lean_obj_res odp_lean_value_array(lean_obj_arg);
-extern lean_obj_res odp_lean_value_as_array(lean_obj_arg);
 
 static lean_external_class *callback_class;
 
@@ -202,7 +199,6 @@ LEAN_EXPORT int odp_value_copy_nat64_array(const odp_value *v, uint64_t *out, si
 }
 
 /* Convert borrowed measurement handles to an owned Lean array. */
-extern lean_obj_res odp_lean_measure_compose(lean_obj_arg);
 LEAN_EXPORT int odp_measure_compose(const odp_measurement *const *data, size_t n, odp_measurement **out) {
     if (!out || (n && !data) || n > (SIZE_MAX - sizeof(lean_array_object)) / sizeof(lean_object *))
         return 2;
