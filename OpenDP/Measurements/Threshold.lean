@@ -10,6 +10,62 @@ namespace OpenDP
 
 set_option warningAsError true
 
+open Compact (Sampler)
+
+/-- Integer thresholding takes place before any carrier saturation.
+    A negative threshold retains the strict lower tail. -/
+def integerThresholdKeep (threshold z : Int) : Bool :=
+  if threshold < 0 then decide (z < threshold) else decide (threshold < z)
+
+/-- Thresholding of a release is ordinary postprocessing. -/
+def thresholdOutput (keep : A → Bool) (z : A) : Option A :=
+  if keep z then some z else none
+
+/-- Absent keys and explicit zero entries must have identical releases. -/
+def integerThresholdAt (noise : Int → Sampler Int) (threshold x : Int) :
+    Sampler (Option Int) :=
+  if x = 0 then Sampler.pure none
+  else Sampler.map (thresholdOutput (integerThresholdKeep threshold)) (noise x)
+
+theorem integerThresholdAt_normalized (noise : Int → Sampler Int)
+    (hn : ∀ x, (noise x).Normalized) (threshold x : Int) :
+    (integerThresholdAt noise threshold x).Normalized := by
+  unfold integerThresholdAt
+  split
+  · exact Sampler.pure_normalized _
+  · exact Sampler.map_normalized _ _ (hn x)
+
+/-- The point mass of suppression is the complement of the retention
+    event, independently of the underlying noise distribution. -/
+theorem thresholdOutput_suppression (p : Sampler A) (hp : p.Normalized)
+    (keep : A → Bool) :
+    1 - Law.mass p.law keep ≤
+      (Sampler.map (thresholdOutput keep) p).law none := by
+  classical
+  rw [Compact.Sampler.map_law_push]
+  have hs : Law.mass p.law keep + Law.push p.law (thresholdOutput keep) none = 1 := by
+    unfold Law.mass Law.push
+    rw [← tsum_add]
+    calc
+      _ = ∑' a, p.law a := by
+        apply tsum_congr
+        intro a
+        cases h : keep a <;> simp [thresholdOutput, h]
+      _ = 1 := hp
+  exact tsub_le_iff_right.mpr (by rw [add_comm, hs])
+
+theorem integerThresholdAt_suppression (noise : Int → Sampler Int)
+    (hn : ∀ x, (noise x).Normalized) (threshold x : Int) :
+    1 - Law.mass (noise x).law (integerThresholdKeep threshold) ≤
+      (integerThresholdAt noise threshold x).law none := by
+  classical
+  unfold integerThresholdAt
+  split
+  · simp only [Sampler.law_pure, ite_true]
+    exact tsub_le_self
+  · exact thresholdOutput_suppression (noise x) (hn x) _
+
+
 /-- Independent exclusive-key releases have a common suppression outcome.
     On that outcome, the complete release reduces to its shared-key law. -/
 theorem Law.suppressed_product_lower (p : Law A) (r : Law B)

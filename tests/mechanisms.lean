@@ -826,3 +826,15 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
   let unavailable : Curve := fun _ => none
   unless (sumExactRenyi (unavailable :: costs) orders).isNone do
     throw (IO.userError "missing Renyi curve treated as a finite cost")
+
+-- Strict signed thresholding, including explicit zero keys, is
+-- deterministic on a pure release kernel and consumes no entropy.
+#eval show IO Unit from do
+  let run (threshold x z : Int) :=
+    (integerThresholdAt (fun _ => Sampler.pure z) threshold x).logical [42]
+  unless run 3 1 3 == some (none, [42]) &&
+      run 3 1 4 == some (some 4, [42]) &&
+      run (-3) (-1) (-3) == some (none, [42]) &&
+      run (-3) (-1) (-4) == some (some (-4), [42]) &&
+      run 3 0 4 == some (none, [42]) do
+    throw (IO.userError "signed threshold or explicit-zero handling")
