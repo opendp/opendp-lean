@@ -26,3 +26,4 @@ case "$(uname -s)" in
 esac
 R CMD INSTALL --library="$library" "$stage"
 R_LIBS="$library" Rscript tests/r_api.R
+R_LIBS="$library" Rscript tests/r_parity.R

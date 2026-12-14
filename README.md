@@ -121,6 +121,10 @@ s <- make_space(d, absolute_distance())
 m <- chain(make_identity(s), then_laplace(scale = 2))
 check(m, 1, privacy_budget(approx_dp = c(1, 0)))
 invoke(m, 4)
+# The existing OpenDP R callable convention is also available:
+m(arg = 4)
+then_noise <- to_then(make_laplace)
+s |> then_noise(scale = 2)
 ```
 
 R exposes native domains, metrics, spaces, transformations, measurements,
@@ -130,6 +134,9 @@ integer vectors containing such values are returned as character vectors.
 Map values are lists of key/value pairs, and noisy selection returns native
 zero-based indices. Missing values (NA) and classed numeric vectors (including factors and
 bit64 integer64) are rejected; NaN is separate.
+Public parameter calibration is available through `binary_search`,
+`binary_search_param`, and `binary_search_chain`. These functions search
+public monotonic predicates and do not execute private computations.
 The adapter is single-threaded and must not be unloaded or mixed with a
 separately initialized binding in the same process. Foreign R callbacks
 require the same feature opt-ins and mathematical contracts as Python. Callback errors produce native failures. Native closures retain their R
