@@ -57,6 +57,39 @@ theorem renyiMoment_bind_le (p q : Law A) (f g : A → Law B)
     (renyiMoment_bind_weighted_le p q f g hp hq hf hg a ha (fun _ => 1) m n hm
       (fun x => by simpa only [one_mul] using hn x))
 
+/-- Conditional zCDP composition uses the same moment inequality for
+    all orders on a single pair of good transcript laws. -/
+theorem ZCDP.bind (rho tau : Rat) (p q : Law A) (f g : A → Law B)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (hf : ∀ a, (f a).IsProbability) (hg : ∀ a, (g a).IsProbability)
+    (h : ZCDP.Holds rho p q) (k : ∀ a, ZCDP.Holds tau (f a) (g a))
+    (ht : 0 ≤ tau) : ZCDP.Holds (rho+tau) (p.bind f) (q.bind g) := by
+  refine ⟨add_nonneg h.1 ht,fun b => ⟨(p.bind f).point_ne_top
+    (p.bind_probability f hp hf) b,(q.bind g).point_ne_top
+    (q.bind_probability g hq hg) b⟩,?_⟩
+  intro alpha ha
+  apply (renyiMoment_bind_le p q f g hp hq hf hg alpha ha _ _
+    (h.2.2 alpha ha) (fun a => (k a).2.2 alpha ha)).trans
+  rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add,Rat.cast_add]
+  apply ENNReal.ofReal_le_ofReal
+  apply Real.exp_le_exp.mpr
+  ring_nf
+  exact le_rfl
+
+theorem ZCDPRepresentation.bind (b c : ZCDPRepresentation)
+    (p q : Law A) (f g : A → Law B)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (hf : ∀ a, (f a).IsProbability) (hg : ∀ a, (g a).IsProbability)
+    (h : b.Holds p q) (k : ∀ a, c.Holds (f a) (g a))
+    (hrho : 0 ≤ c.rho) (hd : 0 ≤ c.delta) (hd1 : c.delta ≤ 1) :
+    (ZCDPRepresentation.mk (b.rho+c.rho) (productSlack b.delta c.delta)).Holds
+      (p.bind f) (q.bind g) := by
+  refine ⟨add_nonneg h.1 hrho,?_⟩
+  exact WithMixture.bind _ _ p q f g _ _ _ h.2 (fun a => (k a).2)
+    hp hq hf hg hd hd1
+    (fun pg qg fg gg hpg hqg hfg hgg hb hc =>
+      ZCDP.bind b.rho c.rho pg qg fg gg hpg hqg hfg hgg hb hc hrho)
+
 private theorem moment_reflexive (p : Law A) (hp : p.IsProbability)
     (a : ℝ) (ha : 1 < a) : (∑' x, p x^a*p x^(1-a)) = 1 := by
   calc

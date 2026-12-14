@@ -501,7 +501,7 @@ theorem WithMixture.of_dominated (d : Rat) (p q pg qg : Law A)
   exact ⟨pg,qg,pb,qb,hpg,hqg,hpb,hqb,hp'',hq'',hH⟩
 
 /-- A nonvacuous mixture exposes a common pair of normalized good laws. -/
-private theorem WithMixture.good (d : Rat) (p q : Law A)
+theorem WithMixture.good (d : Rat) (p q : Law A)
     (H : Law A → Law A → Prop) (h : WithMixture d p q H)
     (hp : p.IsProbability) (hq : q.IsProbability) (hd : d < 1) :
     ∃ pg qg : Law A, pg.IsProbability ∧ qg.IsProbability ∧ H pg qg ∧
@@ -547,6 +547,24 @@ theorem WithMixture.weakenSlack (d e : Rat) (p q : Law A)
     probability rather than summing and clipping the mixture slacks. -/
 def productSlack (d e : Rat) : Rat := 1-(1-d)*(1-e)
 
+theorem productSlack_weight (d e : Rat) (hd : 0 ≤ d) (hd1 : d ≤ 1)
+    (he : 0 ≤ e) (he1 : e ≤ 1) :
+    1-slack (productSlack d e) = (1-slack d)*(1-slack e) := by
+  have hD0 : 0 ≤ productSlack d e := by
+    unfold productSlack
+    nlinarith [mul_nonneg hd (sub_nonneg.mpr he1)]
+  unfold slack
+  have w (v : Rat) (hv : 0 ≤ v) :
+      1-ENNReal.ofReal (v : ℝ) = ENNReal.ofReal (1-(v : ℝ)) := by
+    rw [ENNReal.ofReal_sub _ (by exact_mod_cast hv),ENNReal.ofReal_one]
+  rw [w _ hD0,w _ hd,w _ he]
+  rw [← ENNReal.ofReal_mul (by exact_mod_cast (sub_nonneg.mpr hd1 : 0 ≤ 1-d))]
+  congr 1
+  push_cast
+  unfold productSlack
+  push_cast
+  ring
+
 theorem WithMixture.product (d e : Rat) (p q : Law A) (r s : Law B)
     (H : Law A → Law A → Prop) (K : Law B → Law B → Prop)
     (L : Law (A × B) → Law (A × B) → Prop)
@@ -587,18 +605,7 @@ theorem WithMixture.product (d e : Rat) (p q : Law A) (r s : Law B)
       exact ho (by simp [productSlack,heq])
     obtain ⟨pg,qg,hpg,hqg,hH,hp',hq'⟩ := WithMixture.good d p q H h hp hq hd'
     obtain ⟨rg,sg,hrg,hsg,hK,hr',hs'⟩ := WithMixture.good e r s K k hr hs he'
-    have weight : 1-slack (productSlack d e) = (1-slack d)*(1-slack e) := by
-      unfold slack
-      have w (v : Rat) (hv : 0 ≤ v) :
-          1-ENNReal.ofReal (v : ℝ) = ENNReal.ofReal (1-(v : ℝ)) := by
-        rw [ENNReal.ofReal_sub _ (by exact_mod_cast hv),ENNReal.ofReal_one]
-      rw [w _ hD0,w _ hd,w _ he]
-      rw [← ENNReal.ofReal_mul (by exact_mod_cast (sub_nonneg.mpr hd1 : 0 ≤ 1-d))]
-      congr 1
-      push_cast
-      unfold productSlack
-      push_cast
-      ring
+    have weight := productSlack_weight d e hd hd1 he he1
     have domp (x : A × B) : (1-slack (productSlack d e))*(pg.product rg) x ≤
         (p.product r) x := by
       rw [weight]
