@@ -1225,3 +1225,59 @@ def make_adaptive_composition(input_domain, input_metric, d_in, d_mids):
                                    budgets._h, _bits(float(order))))
     return Measurement(_result("make_adaptive_composition", space._h, distance._h,
                                budgets._h, kind == "zCDP"))
+
+
+class Odometer:
+    """Uncapped composition constructor, not a Measurement.
+
+    Invoking creates fresh state. No fixed privacy guarantee is asserted.
+    """
+    def __init__(self, space, value):
+        self._space, self._value = space, value
+
+    @property
+    def input_domain(self):
+        return self._space.domain
+
+    @property
+    def input_metric(self):
+        return self._space.metric
+
+    def invoke(self, data):
+        v = _encode(self._space._carrier, data)
+        return OdometerQueryable(
+            _Value(_result("odometer_invoke", self._value._h, v._h)), self._space)
+
+    __call__ = invoke
+
+
+class OdometerQueryable(Queryable):
+    """One-shot adaptive releases with realized privacy-loss accounting."""
+    def __init__(self, value, space):
+        super().__init__(value)
+        self._space = space
+
+    def privacy_loss(self, d_in):
+        """Report sums of exact per-query privacy certificates at d_in.
+
+        These are realized accounting parameters, not a fixed privacy
+        guarantee on the distribution of all adaptive transcripts.
+        Missing certificates are not treated as zero.
+        """
+        d = _encode(self._space._distance, d_in)
+        return PrivacyGuarantee(_Value(_result("odometer_privacy_loss", self._value._h, d._h)))
+
+
+def make_fully_adaptive_composition(input_domain, input_metric, d_in=None):
+    """Construct an odometer, optionally limiting its accounting radius.
+
+    The loss reporter sums exact pure-DP, zCDP and RDP costs. Children must be one-shot
+    measurements. Each invocation is recorded before private execution.
+    """
+    space = _space(input_domain, input_metric)
+    if d_in is None:
+        v = _Value(_call("make_odometer", space._h))
+    else:
+        d = _encode(space._distance, d_in)
+        v = _Value(_result("make_odometer_at", space._h, d._h))
+    return Odometer(space, v)

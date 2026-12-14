@@ -163,3 +163,18 @@ fn typed_adaptive_composition() -> Fallible<()> {
     assert!(q.eval(&cheap).is_err());
     Ok(())
 }
+
+#[test]
+fn typed_odometer() -> Fallible<()> {
+    let domain = IntDomain::<i64>::default();
+    let metric = AbsoluteDistance::<u64>::default();
+    let odo = make_fully_adaptive_composition(domain.clone(), metric, Some(2))?;
+    let q = odo.invoke(&0)?;
+    let m = make_laplace(domain, metric, 2.)?;
+    let _: i64 = q.eval(&m)?;
+    assert!(q.privacy_loss(&1)?.allows(0.5, (0, 1))?);
+    assert!(q.privacy_loss(&2)?.allows(1., (0, 1))?);
+    assert!(q.privacy_loss(&3).is_err());
+    assert!(odo.invoke(&0)?.privacy_loss(&2)?.allows(0., (0, 1))?);
+    Ok(())
+}

@@ -76,8 +76,16 @@ structure PackedQueryable where
   private mk ::
   input : PackedSpace
   private data : Domain.Carrier input.kind.D
-  private distance : Metric.Distance input.kind.M
-  private reserve : PrivacyGuarantee → BaseIO (Option (BaseIO Unit))
+  private reserve : (Metric.Distance input.kind.M → Except Error PrivacyGuarantee) →
+    EIO Error (Option (BaseIO Unit))
+  private privacyLoss : Option (Metric.Distance input.kind.M → EIO Error PrivacyGuarantee) := none
+
+/-- An odometer is not a measurement: it has no fixed transcript guarantee.
+    The optional radius restricts subsequent accounting queries. -/
+structure PackedOdometer where
+  private mk ::
+  input : PackedSpace
+  private distance : Option (Metric.Distance input.kind.M)
 
 /-- Typed data and heterogeneous releases. Input carrier codes do not
     need to describe the shape of every composite release. -/
@@ -86,6 +94,7 @@ inductive Value where
   | list (values : Array Value)
   | product (left right : Value)
   | queryable (state : PackedQueryable)
+  | odometer (value : PackedOdometer)
 
 def Value.as (v : Value) (c : Code) : Option c.denote :=
   match v with
@@ -117,6 +126,7 @@ def Value.tag : Value → UInt64
   | .product _ _ => 8
   | .list _ => 14
   | .queryable _ => 15
+  | .odometer _ => 16
 
 /-- The canonical compatibility proposition determines whether a domain
     and metric may be combined. -/
@@ -566,7 +576,10 @@ def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Val
     eval := fun x _ cursor => do
       if !s.kind.accepts s.domain x then throw .domainMismatch
       let state ← Std.Mutex.new (some initial)
-      return (.queryable ⟨s,x,dIn,reserveBudgetQuery state charge⟩,cursor)
+      let reserve := fun map => do
+        let g ← EIO.ofExcept (map dIn)
+        reserveBudgetQuery state charge g
+      return (.queryable ⟨s,x,reserve,none⟩,cursor)
     },true⟩
 
 @[no_expose] def packAdaptiveComposition (s : PackedSpace)
@@ -653,8 +666,7 @@ def ffiMakeExactRDPFilter (s : PackedSpace) (d grid bounds : Value) :
     let m : q.input.kind.Meas Value := hk ▸ p.value
     if m.inputDomain = q.input.domain then
       if m.inputMetric = q.input.metric then do
-        let a ← runBudgetQuery q.reserve
-          (EIO.ofExcept (m.map q.distance)) (fun _ => runRelease (m.eval q.data))
+        let a ← runReservedQuery (q.reserve m.map) (fun _ => runRelease (m.eval q.data))
         match a with
         | some v => return v
         | none => throw .failedFunction
@@ -668,6 +680,80 @@ def ffiQueryableEval (v : Value) (p : PackedMeasurement) : EIO UInt64 Value :=
     | .queryable q => q.submit p
     | _ => throw .type)
 
+
+/-- Construct an uncapped odometer. Its queryable records public maps before
+    invoking any one-shot child, including children whose release fails. -/
+@[no_expose, export odp_lean_make_odometer]
+def ffiMakeOdometer (s : PackedSpace) : Value :=
+  .odometer ⟨s,none⟩
+
+@[no_expose, export odp_lean_make_odometer_at]
+def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
+  let raw ← d.readDistance s.kind
+  return .odometer ⟨s,some (cast s.kind.distance_eq.symm raw)⟩ :
+    Except Error Value).mapError Error.code
+
+/-- Realized exact per-query accounting. In particular, no approximate
+    mixture or independent-product profile is treated as an adaptive bound. -/
+@[no_expose] def realizedExactCosts (gs : List PrivacyGuarantee) : PrivacyGuarantee :=
+  let gs := gs.map PrivacyGuarantee.withPureZCDP
+  let sumCosts (cost : PrivacyGuarantee → Option Rat) : Option Rat := do
+    let es ← gs.mapM fun g => do
+      let e ← cost g
+      if 0 ≤ e then some e else none
+    return es.sum
+  let pureCost := sumCosts PrivacyGuarantee.finitePureCost
+  let zCost := sumCosts PrivacyGuarantee.finiteZCDPCost
+  let renyi (direction : PrivacyGuarantee → DirectionalGuarantee) : Option RenyiRepresentation := do
+    let cs ← gs.mapM fun g => (direction g).exactRenyi
+    return ⟨cs.foldl productRenyi (linearRenyi 0 0),0,none⟩
+  let direct : DirectionalGuarantee := {
+    approxDP := pureCost.map fun e => ⟨Numerics.roundUp e,0⟩
+    zcdp := zCost.map fun e => ⟨e,0⟩ }
+  ⟨{direct with renyi := renyi (·.forward)}, {direct with renyi := renyi (·.reverse)}⟩
+
+/-- One odometer execution path, optionally constrained by a verified
+    public admission rule. The accounting state and map history are
+    reserved together, before invoking the private computation. -/
+@[no_expose] def PackedOdometer.spawn (o : PackedOdometer)
+    (x : Domain.Carrier o.input.kind.D) (initial : R)
+    (prepare : (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee) → Except Error C)
+    (charge : R → C → Option R) : EIO Error PackedQueryable := do
+  let s := o.input
+  let state ← Std.Mutex.new (some (initial,
+    ([] : List (Metric.Distance s.kind.M → Except Error PrivacyGuarantee))))
+  let reserve := fun m => do
+    let c ← EIO.ofExcept (prepare m)
+    reserveBudgetQuery state (fun (r,maps) (cost,map) =>
+      (charge r cost).map fun next => (next,map::maps)) (c,m)
+  let report := fun d => do
+    if let some limit := o.distance then
+      if !(s.kind.spaceInst.covers d limit).val then throw .invalidDistance
+    let current ← state.atomically (m := BaseIO) get
+    let some (_,maps) := current | throw .failedFunction
+    let gs ← EIO.ofExcept (maps.reverse.mapM fun m => m d)
+    return realizedExactCosts gs
+  return ⟨s,x,reserve,some report⟩
+
+@[no_expose] def PackedOdometer.invoke (o : PackedOdometer) (v : Value) : EIO Error Value := do
+  let x ← EIO.ofExcept (o.input.readMember v)
+  return .queryable (← o.spawn x () (fun _ => .ok ()) (fun _ _ => some ()))
+
+@[no_expose, export odp_lean_odometer_invoke]
+def ffiOdometerInvoke (o v : Value) : EIO UInt64 Value :=
+  EIO.adapt Error.code (match o with
+    | .odometer meter => meter.invoke v
+    | _ => throw .type)
+
+/-- The returned bound is realized exact accounting, not a uniform
+    privacy guarantee for the adaptively selected transcript. -/
+@[no_expose, export odp_lean_odometer_privacy_loss]
+def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.code (do
+  let .queryable q := v | throw .type
+  let some report := q.privacyLoss | throw .type
+  let raw ← EIO.ofExcept (d.readDistance q.input.kind)
+  let g ← report (cast q.input.kind.distance_eq.symm raw)
+  return .mk .guarantee g)
 
 /-- Selection uses an explicit algorithm, independent of privacy reporting. -/
 @[export odp_lean_make_noisy_max]
