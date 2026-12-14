@@ -65,4 +65,26 @@ noncomputable def concurrentProtocol (child : I → Protocol X Q A)
         obtain ⟨i,t⟩ := entry
         exact Law.push_probability _ ((child i).step_probability x t q) _
 
+/-- The contribution of a fixed public routing history is a product of
+    its individual child-prefix weights. This inequality is the all-good
+    comparison once that factorization has been established. -/
+theorem concurrent_childPrefix_product_bound
+    (child : I → Protocol X Q A) (good : I → Protocol Bool Q A)
+    (x : X) (b : Bool) (delta : I → Rat)
+    (hdom : ∀ i h, (1-slack (delta i))*(good i).prefixWeight b h ≤
+      (child i).prefixWeight x h)
+    (histories : List (I × History Q A)) :
+    (histories.map (fun e => 1-slack (delta e.1))).prod *
+      (histories.map (fun e => (good e.1).prefixWeight b e.2)).prod ≤
+      (histories.map (fun e => (child e.1).prefixWeight x e.2)).prod := by
+  induction histories with
+  | nil => simp
+  | cons e rest ih =>
+    simp only [List.map_cons,List.prod_cons]
+    calc
+      _ = ((1-slack (delta e.1))*(good e.1).prefixWeight b e.2) *
+          ((rest.map (fun j => 1-slack (delta j.1))).prod *
+            (rest.map (fun j => (good j.1).prefixWeight b j.2)).prod) := by ac_rfl
+      _ ≤ _ := mul_le_mul' (hdom e.1 e.2) ih
+
 end OpenDP
