@@ -1109,6 +1109,113 @@ theorem geometricThresholdSuppression_convex (amplitude rate : ℝ) (cap i j : N
     -Real.log (f (j+1))+Real.log (f j)
   linarith only [hl]
 
+/-- The rational geometric envelope is log-concave. The exchange
+    inequality is expressed directly in terms of the two endpoints. -/
+noncomputable def rationalThresholdSuppression (A rate b a : ℝ) : ℝ :=
+  1-A*Real.exp (rate*(a-b))
+
+theorem rationalThresholdSuppression_bounds (A rate b a : ℝ)
+    (hA : 0 ≤ A) (hA1 : A < 1) (hr : 0 ≤ rate) (ha : a ≤ b) :
+    0 < rationalThresholdSuppression A rate b a ∧
+      rationalThresholdSuppression A rate b a ≤ 1 := by
+  have he : Real.exp (rate*(a-b)) ≤ 1 := by
+    rw [← Real.exp_zero]
+    exact Real.exp_le_exp.mpr (mul_nonpos_of_nonneg_of_nonpos hr (sub_nonpos.mpr ha))
+  have h := mul_le_mul_of_nonneg_left he hA
+  have h0 := mul_nonneg hA (Real.exp_nonneg (rate*(a-b)))
+  unfold rationalThresholdSuppression
+  constructor <;> linarith
+
+theorem rationalThresholdSuppression_exchange (A rate b x a c : ℝ)
+    (hA : 0 ≤ A) (hA1 : A < 1) (hr : 0 ≤ rate)
+    (ha : 0 ≤ a) (hc : 0 ≤ c) (hb : x+a+c ≤ b) :
+    let f := rationalThresholdSuppression A rate b
+    Real.log (f x)+Real.log (f (x+a+c)) ≤
+      Real.log (f (x+a))+Real.log (f (x+c)) := by
+  let f := rationalThresholdSuppression A rate b
+  let v := A*Real.exp (rate*(x-b))
+  let p := Real.exp (rate*a)
+  let q := Real.exp (rate*c)
+  have he (t : ℝ) : f (x+t) = 1-v*Real.exp (rate*t) := by
+    unfold f rationalThresholdSuppression v
+    rw [show rate*(x+t-b) = rate*(x-b)+rate*t by ring,Real.exp_add]
+    ring
+  have hx : f x = 1-v := rfl
+  have hxa : f (x+a) = 1-v*p := he a
+  have hxc : f (x+c) = 1-v*q := he c
+  have hxac : f (x+a+c) = 1-v*(p*q) := by
+    rw [add_assoc,he,mul_add,Real.exp_add]
+  have hv : 0 ≤ v := mul_nonneg hA (Real.exp_nonneg _)
+  have hp : 1 ≤ p := by
+    unfold p
+    rw [← Real.exp_zero]
+    exact Real.exp_le_exp.mpr (mul_nonneg hr ha)
+  have hq : 1 ≤ q := by
+    unfold q
+    rw [← Real.exp_zero]
+    exact Real.exp_le_exp.mpr (mul_nonneg hr hc)
+  have hprod : f x*f (x+a+c) ≤ f (x+a)*f (x+c) := by
+    rw [hx,hxa,hxc,hxac]
+    apply sub_nonneg.mp
+    calc
+      0 ≤ v*(p-1)*(q-1) := mul_nonneg (mul_nonneg hv (sub_nonneg.mpr hp)) (sub_nonneg.mpr hq)
+      _ = _ := by ring
+  have hpos (z : ℝ) (hz : z ≤ b) : 0 < f z :=
+    (rationalThresholdSuppression_bounds A rate b z hA hA1 hr hz).1
+  have h0 := hpos x (by linarith)
+  have h1 := hpos (x+a+c) hb
+  have h2 := hpos (x+a) (by linarith)
+  have h3 := hpos (x+c) (by linarith)
+  have hlog := Real.log_le_log (mul_pos h0 h1) hprod
+  rw [Real.log_mul h0.ne' h1.ne',Real.log_mul h2.ne' h3.ne'] at hlog
+  exact hlog
+
+/-- Rational packing of excess negative-log suppression costs. The
+    baseline at zero is charged separately for the support-size bound. -/
+theorem rationalThresholdPacking (A rate : ℝ) (b s : Rat) (xs : List Rat)
+    (hA : 0 ≤ A) (hA1 : A < 1) (hr : 0 ≤ rate) (hb : 0 < b) (hs : 0 ≤ s)
+    (hcap : ∀ a ∈ xs, 0 ≤ a ∧ a ≤ b) (hsum : xs.sum ≤ s) :
+    let f (a : Rat) := rationalThresholdSuppression A rate b a
+    let g (a : Rat) := Real.log (f 0)-Real.log (f a)
+    (xs.map g).sum ≤ (⌊s/b⌋ : ℤ)*g b+g (s-(⌊s/b⌋ : ℤ)*b) := by
+  let f (a : Rat) := rationalThresholdSuppression A rate b a
+  let g (a : Rat) := Real.log (f 0)-Real.log (f a)
+  apply rationalMajorizingCost_bound g xs b s hb hs _ _ _ hcap hsum
+  · intro a ha hab
+    have ha' : 0 ≤ (a : ℝ) := by exact_mod_cast ha
+    have hb' : (a : ℝ) ≤ b := by exact_mod_cast hab
+    have h0 := (rationalThresholdSuppression_bounds A rate b a hA hA1 hr hb').1
+    have hle : f a ≤ f 0 := by
+      unfold f rationalThresholdSuppression
+      push_cast
+      apply sub_le_sub_left
+      exact mul_le_mul_of_nonneg_left (Real.exp_le_exp.mpr
+        (mul_le_mul_of_nonneg_left (by linarith) hr)) hA
+    exact sub_nonneg.mpr (Real.log_le_log h0 hle)
+  · intro a r ha har hrb
+    have ha' : 0 ≤ (a : ℝ) := by exact_mod_cast ha
+    have hc' : 0 ≤ (r : ℝ)-(a : ℝ) := by exact_mod_cast sub_nonneg.mpr har
+    have hrb' : (r : ℝ) ≤ b := by exact_mod_cast hrb
+    have h := rationalThresholdSuppression_exchange A rate b 0 a ((r : ℝ)-a)
+      hA hA1 hr ha' hc' (by linarith)
+    have he : (0 : ℝ)+(a : ℝ)+((r : ℝ)-a) = r := by ring
+    rw [he,zero_add,zero_add] at h
+    dsimp [g,f]
+    push_cast
+    linarith
+  · intro a r hr0 hra hab
+    have h1 : 0 ≤ (a : ℝ)-(r : ℝ) := by exact_mod_cast sub_nonneg.mpr hra
+    have h2 : 0 ≤ (b : ℝ)-(a : ℝ) := by exact_mod_cast sub_nonneg.mpr hab
+    have h := rationalThresholdSuppression_exchange A rate b r ((a : ℝ)-r) ((b : ℝ)-a)
+      hA hA1 hr h1 h2 (by linarith)
+    have he1 : (r : ℝ)+(a-r) = a := by ring
+    have he2 : (r : ℝ)+(a-r)+(b-a) = b := by ring
+    have he3 : (r : ℝ)+(b-a) = r+b-a := by ring
+    rw [he2,he1,he3] at h
+    dsimp [g,f]
+    push_cast
+    linarith
+
 /-- The discrete Laplace envelope is exact. -/
 noncomputable def laplaceThresholdSuppression (num den T a : Nat) : ℝ :=
   1-Real.exp (-((den : ℝ)/num)*((T-a+1 : Nat) : ℝ))/
