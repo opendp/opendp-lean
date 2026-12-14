@@ -1296,8 +1296,6 @@ def _moment_blocks(blocks):
         fields = tuple(fields)
         if len(params) not in (0, 1, 3) or (params and not fields):
             raise ValueError("expected a product, compact Gram, or compact Gram with trace")
-        if len(params) == 3 and len(fields) != 1:
-            raise ValueError("trace precision currently requires an unprefixed Gram")
         result.append((scale, fields, *params))
     return tuple(result)
 
@@ -1310,8 +1308,9 @@ def make_field_moments(input_domain, input_metric=None, *, blocks):
     Gram of the last field, multiplied by the ordered prefix fields.
     Each prefix coordinate has one upper-triangular row-major block.
     The off-diagonal scale's square must not exceed twice the diagonal scale's square.
-    A (scale, (field,), off_scale, trace_scale, offset) block appends
-    one scalar trace_scale * sum(row**2) + offset per row to the Gram.
+    A (scale, (*prefix, field), off_scale, trace_scale, offset) block
+    appends one trace deficit per prefix coordinate after the Gram.
+    A nonempty prefix requires nonnegative fields and the exact deficit offset.
     The trace scale's magnitude may not exceed the diagonal scale's.
     The exact deficit offset -trace_scale * radius**2 preserves the
     ideal addition and replacement bounds of the original Gram.

@@ -1197,3 +1197,12 @@ rows = [[[.5, .5]]]
 assert trace(rows) == [.25, .25*off, .25, -.5]
 assert trace.map(1) < Fraction(101, 100)
 assert len((trace >> dp.m.then_gaussian(scale=1.))(rows)) == 4
+
+# A nonnegative weight and partition are applied to both the Gram
+# and its deficit, so the extra precision shares the original budget.
+domain = dp.moments_domain([(2, 1.), (1, 1., True), (2, 1., True)], max_rows=1, fixed=False)
+weighted_trace = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., (2, 1, 0), off, 1., -1.)])
+assert weighted_trace([[[.5, .5], [.5], [0., 1.]]]) == [
+    0., 0., 0., .125, .125*off, .125, 0., -.25]
+assert weighted_trace.map(1) < Fraction(101, 100)

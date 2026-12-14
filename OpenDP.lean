@@ -516,7 +516,8 @@ def ffiMakeFieldMoments (s : PackedSpace)
           | i :: preFields => do
             let e ← makeCompactGramEncoding? domain i scale off preFields.reverse
             if kind == 2 then
-              (makeTraceGramBlock? domain i e trace offset).map Sum.inr
+              (if preFields.isEmpty then makeTraceGramBlock? domain i e trace offset
+                else makePrefixedTraceGramBlock? domain i preFields.reverse e trace offset).map Sum.inr
             else some (.inl e)
           | [] => none
         else none

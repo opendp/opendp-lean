@@ -74,7 +74,7 @@ def MomentProductBlock.sqBound (b : MomentProductBlock d) : Rat :=
   ((decodeFloat b.scale).getD 0)^2 *
     (b.fields.map (fun i => (d.fields[i.val]'i.isLt).radius^2)).prod
 
-private theorem momentProduct_le {I : Type} (xs : List I) (f g : I → Rat)
+theorem momentProduct_le {I : Type} (xs : List I) (f g : I → Rat)
     (hf : ∀ i ∈ xs, 0 ≤ f i) (h : ∀ i ∈ xs, f i ≤ g i) :
     (xs.map f).prod ≤ (xs.map g).prod := by
   induction xs with
