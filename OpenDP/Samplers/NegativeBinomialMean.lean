@@ -165,8 +165,8 @@ theorem negativeBinomialExp_proportional (num rateDen shift shapeDen : Nat)
       ((negativeBinomialExp num rateDen shift shapeDen hr hn hs).law (n+1)).toReal =
         c*((negativeBinomialWeight shift shapeDen n).toReal*
           (Real.exp (-(num : ℝ)/(rateDen : ℝ)))^n) := by
-  refine ⟨((expCoin num rateDen hr).law false).toReal /
-      (1-((negativeBinomialTrial (geometricExp num rateDen hr hn) shift shapeDen hs).law
+  refine ⟨((laplaceMagnitude rateDen num hr hn).law 0).toReal /
+      (1-((negativeBinomialTrial (laplaceMagnitude rateDen num hr hn) shift shapeDen hs).law
         (.inr ())).toReal),?_⟩
   intro n
   rw [negativeBinomialExp_law num rateDen shift shapeDen hr hn hs hle,

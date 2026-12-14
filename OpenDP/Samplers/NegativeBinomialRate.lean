@@ -3,7 +3,7 @@ module
 public import OpenDP.Samplers.NegativeBinomialDerivative
 public import OpenDP.Numerics
 public import FloatLib.Numerics.Enclosure.Interval.ExactProof
-public import FloatLib.Numerics.Enclosure.Interval.PowersProof
+public import FloatLib.Numerics.Enclosure.Elementary.BinaryGridProof
 public import FloatLib.Numerics.Enclosure.Rational.Product
 
 @[expose] public section
@@ -40,6 +40,44 @@ theorem meanQuotient_sound (a b i : RationalInterval) {x y : ℝ}
         ((contains_iff_containsReal _ _).1 hx) ((contains_iff_containsReal _ _).1 hy))
   next => contradiction
 
+/-- Fixed-grid elementary enclosures avoid the enormous exact rational
+    denominators produced by a power of a logarithm enclosure. Every
+    endpoint remains certified, independently of the grid resolution. -/
+def countLogBounds (i : RationalInterval) (precision : Nat) : RationalInterval :=
+  let log := fun x => FloatLib.Numerics.Enclosure.BinaryGrid.log x (precision/2+8) (precision+32)
+  ⟨(log i.lo).lo,(log i.hi).hi⟩
+
+theorem countLogBounds_sound (i : RationalInterval) (precision : Nat) (hlo : 0 < i.lo)
+    {x : ℝ} (hx : i.Contains x) : (countLogBounds i precision).Contains (Real.log x) := by
+  have hlo' : 0 < (i.lo : ℝ) := by exact_mod_cast hlo
+  have hx' : 0 < x := hlo'.trans_le hx.1
+  have hhi : 0 < i.hi := by exact_mod_cast hx'.trans_le hx.2
+  exact ⟨(FloatLib.Numerics.Enclosure.BinaryGrid.contains_log i.lo _ _ hlo).1.trans
+      (Real.log_le_log hlo' hx.1),
+    (Real.log_le_log hx' hx.2).trans
+      (FloatLib.Numerics.Enclosure.BinaryGrid.contains_log i.hi _ _ hhi).2⟩
+
+def countExpBounds (i : RationalInterval) (precision : Nat) : RationalInterval :=
+  ⟨(FloatLib.Numerics.Enclosure.expGrid i.lo precision).lo,
+    (FloatLib.Numerics.Enclosure.expGrid i.hi precision).hi⟩
+
+theorem countExpBounds_sound (i : RationalInterval) (precision : Nat)
+    {x : ℝ} (hx : i.Contains x) : (countExpBounds i precision).Contains (Real.exp x) :=
+  ⟨((FloatLib.Numerics.Enclosure.converges_expGrid i.lo).contains precision).1.trans
+      (Real.exp_le_exp.mpr hx.1),
+    (Real.exp_le_exp.mpr hx.2).trans
+      ((FloatLib.Numerics.Enclosure.converges_expGrid i.hi).contains precision).2⟩
+
+def countPowerBounds (i : RationalInterval) (eta : Rat) (precision : Nat) : RationalInterval :=
+  countExpBounds ((countLogBounds i precision).scale eta) precision
+
+theorem countPowerBounds_sound (i : RationalInterval) (eta : Rat) (precision : Nat)
+    (hlo : 0 < i.lo) {x : ℝ} (hx : i.Contains x) :
+    (countPowerBounds i eta precision).Contains (x^(eta : ℝ)) := by
+  have hx' : 0 < x := (show 0 < (i.lo : ℝ) by exact_mod_cast hlo).trans_le hx.1
+  rw [Real.rpow_def_of_pos hx',mul_comm (Real.log x)]
+  exact countExpBounds_sound _ _ (contains_scale (countLogBounds_sound i precision hlo hx) eta)
+
 /-- A checked enclosure of the expected count at the actual rational rate.
     Inconclusive interval arithmetic returns none, never a finite bound.
     The precision is public and does not affect the sampling distribution. -/
@@ -49,10 +87,10 @@ def negativeBinomialMeanBounds (rate eta : Rat) (precision : Nat) :
   let gamma := (point 1).sub q
   if 0 < gamma.lo then
     if eta = 0 then
-      let logGamma := FloatLib.Numerics.Enclosure.logInterval gamma precision
+      let logGamma := countLogBounds gamma precision
       meanQuotient q.neg (gamma.mul logGamma)
     else
-      let power ← FloatLib.Numerics.Interval.rpowBounds? gamma (point eta) precision
+      let power := countPowerBounds gamma eta precision
       meanQuotient (q.scale eta) (gamma.mul ((point 1).sub power))
   else none
 
@@ -74,26 +112,21 @@ theorem negativeBinomialMeanBounds_sound (rate eta : Rat) (precision : Nat)
   by_cases hgamma : 0 < gamma.lo
   · by_cases he : eta = 0
     · have hi : meanQuotient q.neg (gamma.mul
-          (FloatLib.Numerics.Enclosure.logInterval gamma precision)) = some i := by
+          (countLogBounds gamma precision)) = some i := by
         simpa [negativeBinomialMeanBounds,q,gamma,hgamma,he] using h
-      have hl := FloatLib.Numerics.Enclosure.contains_logInterval hgamma hg precision
+      have hl := countLogBounds_sound gamma precision hgamma hg
       simpa [negativeBinomialMeanReal,he,Q] using
         meanQuotient_sound _ _ _ (contains_neg hq) (contains_mul' hg hl) hi
-    · cases hp : FloatLib.Numerics.Interval.rpowBounds? gamma (point eta) precision with
-      | none => simp [negativeBinomialMeanBounds,q,gamma,hgamma,he,hp] at h
-      | some power =>
-        have hi : meanQuotient (q.scale eta)
-            (gamma.mul ((point 1).sub power)) = some i := by
-          simpa [negativeBinomialMeanBounds,q,gamma,hgamma,he,hp] using h
-        have hpow : RationalInterval.Contains power ((1-Q)^(eta : ℝ)) :=
-          (contains_iff_containsReal _ _).2
-            (FloatLib.Numerics.Interval.containsReal_rpowBounds? hp
-              ((contains_iff_containsReal _ _).1 hg)
-              ((contains_iff_containsReal _ _).1 (contains_point eta)))
-        have hd : ((point 1).sub power).Contains (1-(1-Q)^(eta : ℝ)) := by
-          simpa using contains_sub (contains_point 1) hpow
-        simpa [negativeBinomialMeanReal,he,Q] using
-          meanQuotient_sound _ _ _ (contains_scale hq eta) (contains_mul' hg hd) hi
+    · let power := countPowerBounds gamma eta precision
+      have hi : meanQuotient (q.scale eta)
+          (gamma.mul ((point 1).sub power)) = some i := by
+        simpa [negativeBinomialMeanBounds,q,gamma,hgamma,he,power] using h
+      have hpow : power.Contains ((1-Q)^(eta : ℝ)) :=
+        countPowerBounds_sound gamma eta precision hgamma hg
+      have hd : ((point 1).sub power).Contains (1-(1-Q)^(eta : ℝ)) := by
+        simpa using contains_sub (contains_point 1) hpow
+      simpa [negativeBinomialMeanReal,he,Q] using
+        meanQuotient_sound _ _ _ (contains_scale hq eta) (contains_mul' hg hd) hi
   · simp [negativeBinomialMeanBounds,q,gamma,hgamma] at h
 
 /-- A candidate rate is acceptable only if the certified upper endpoint
