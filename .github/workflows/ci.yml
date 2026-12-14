@@ -98,13 +98,20 @@ jobs:
             build/*
             .lake/build/ir/OpenDP.c
 
-      - name: Compare fused deterministic maps
+      - name: Compare baseline and optimized sampler on the same runner
         run: |
+          lscpu | grep -E '^(Model name|CPU\(s\)):' || true
           lake build noiseBench
-          echo '=== fused maps ==='
-          for i in 1 2 3; do .lake/build/bin/noiseBench; done
-          git fetch --depth=1 origin c96afe8363aa430f07b3b0b6aef51c2ee7b72f01
+          cp .lake/build/bin/noiseBench "$RUNNER_TEMP/checkpoint-bench"
+          cp experiments/NoiseBench.lean "$RUNNER_TEMP/NoiseBench.lean"
+          git fetch --depth=1 origin 7820e2aa91255853e52b207d0f8f260dc3532f1d
           git checkout --force --detach FETCH_HEAD
+          sed -e '/let sampler := traverseFold/d' -e 's/sampler.runBuffered h c/runBufferedTraverse (fun _ => p) inputs h c/' "$RUNNER_TEMP/NoiseBench.lean" > experiments/NoiseBench.lean
           lake build noiseBench
-          echo '=== inline combinators ==='
-          for i in 1 2 3; do .lake/build/bin/noiseBench; done
+          cp .lake/build/bin/noiseBench "$RUNNER_TEMP/baseline-bench"
+          for i in 1 2 3; do
+            echo "=== original baseline $i ==="
+            "$RUNNER_TEMP/baseline-bench"
+            echo "=== optimized checkpoint $i ==="
+            "$RUNNER_TEMP/checkpoint-bench"
+          done
