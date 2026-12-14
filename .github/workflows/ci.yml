@@ -112,6 +112,9 @@ jobs:
       - name: Link native library and run integration tests
         run: bash scripts/build-native.sh
 
+      - name: Measure private candidate selection
+        run: python3 experiments/PSPCBench.py "$(pwd)/build/libopendp.so"
+
       - name: Save project artifacts
         if: steps.project-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
