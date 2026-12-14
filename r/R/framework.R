@@ -230,14 +230,6 @@ check <- function(x, d_in, d_out) {
     h <- .call(name, s$handle, ...)
     if (transformation) .trans(h) else .measure(h)
 }
-make_identity <- function(input_domain, input_metric = NULL)
-    .construct("space_identity", input_domain, input_metric, transformation = TRUE)
-make_laplace <- function(input_domain, input_metric = NULL, scale)
-    .construct("make_laplace", input_domain, input_metric, .bits(scale))
-make_gaussian <- function(input_domain, input_metric = NULL, scale)
-    .construct("make_gaussian", input_domain, input_metric, .bits(scale))
-make_k_norm_staircase <- function(input_domain, input_metric = NULL, epsilon, delta, r)
-    .construct("make_k_norm_staircase", input_domain, input_metric, .bits(epsilon), .bits(delta), .bits(r))
 .make_threshold <- function(name, input_domain, input_metric, scale, threshold) {
     s <- .as_space(input_domain, input_metric)$handle
     code <- .carrier(s)
@@ -249,31 +241,12 @@ make_k_norm_staircase <- function(input_domain, input_metric = NULL, epsilon, de
     }
     .measure(.call(name, s, .bits(scale), .encode(threshold_code, threshold)))
 }
-make_laplace_threshold <- function(input_domain, input_metric = NULL, scale, threshold)
-    .make_threshold("make_laplace_threshold", input_domain, input_metric, scale, threshold)
-make_gaussian_threshold <- function(input_domain, input_metric = NULL, scale, threshold)
-    .make_threshold("make_gaussian_threshold", input_domain, input_metric, scale, threshold)
 .algorithm <- function(x) match(match.arg(x, c("exponential", "permute_and_flip")), c("exponential", "permute_and_flip")) - 1L
-make_noisy_max <- function(input_domain, input_metric = NULL, scale, algorithm, negate = FALSE)
-    .construct("make_noisy_max", input_domain, input_metric, .bits(scale), .flag(negate), .algorithm(algorithm))
-make_noisy_top_k <- function(input_domain, input_metric = NULL, scale, k, algorithm, negate = FALSE)
-    .construct("make_noisy_top_k", input_domain, input_metric, .bits(scale), .word(k), .flag(negate), .algorithm(algorithm))
-make_randomized_response_bool <- function(prob) .measure(.call("make_rr", .bits(prob)))
-
 .partial <- function(constructor, ...) {
     args <- list(...)
     force(constructor)
     structure(function(space) do.call(constructor, c(list(space), args)), class = c("odp_partial", "function"))
 }
-then_identity <- function() .partial(make_identity)
-then_laplace <- function(scale) .partial(make_laplace, scale = scale)
-then_gaussian <- function(scale) .partial(make_gaussian, scale = scale)
-then_k_norm_staircase <- function(epsilon, delta, r)
-    .partial(make_k_norm_staircase, epsilon = epsilon, delta = delta, r = r)
-then_laplace_threshold <- function(scale, threshold) .partial(make_laplace_threshold, scale = scale, threshold = threshold)
-then_gaussian_threshold <- function(scale, threshold) .partial(make_gaussian_threshold, scale = scale, threshold = threshold)
-then_noisy_max <- function(scale, algorithm, negate = FALSE) .partial(make_noisy_max, scale = scale, algorithm = algorithm, negate = negate)
-then_noisy_top_k <- function(scale, k, algorithm, negate = FALSE) .partial(make_noisy_top_k, scale = scale, k = k, algorithm = algorithm, negate = negate)
 chain <- function(left, right) {
     force(left)
     force(right)
