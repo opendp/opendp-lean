@@ -257,4 +257,118 @@ theorem continuousRelease_word_law (fmt : ReleaseFormat) (gaussian : Bool) (loca
       simp [g,hn]
     · rw [continuousRelease_outside fmt gaussian location scale y h,zero_mul]
 
+/-- Uniform noise on a rational half-open interval, rounded by the existing
+    exact affine-prefix sampler. -/
+def uniformIntervalRelease (fmt : ReleaseFormat) (lo width : Rat) :
+    Sampler (Model fmt.val) :=
+  map Prod.fst (affinePrefix fmt lo width UniformPrefix.empty)
+
+theorem uniformIntervalRelease_normalized (fmt : ReleaseFormat) (lo width : Rat)
+    (hw : 0 < width) : (uniformIntervalRelease fmt lo width).Normalized :=
+  map_normalized _ _ (affinePrefix_normalized fmt lo width (ne_of_gt hw) _)
+
+theorem uniformIntervalRelease_outside (fmt : ReleaseFormat) (lo width : Rat)
+    (r : Model fmt.val) (hr : r ∉ Set.range (roundRelease fmt)) :
+    (uniformIntervalRelease fmt lo width).law r = 0 := by
+  classical
+  unfold uniformIntervalRelease map
+  rw [law_bind]
+  apply tsum_eq_zero_iff.mpr
+  rintro ⟨a,p⟩
+  by_cases h : r = a
+  · subst a
+    rw [affinePrefix_outside fmt lo width _ p r hr,zero_mul]
+  · simp [law_pure,h]
+
+/-- The rounded word law is normalized Lebesgue measure of its rounding
+    cell intersected with the original interval. This includes saturation
+    and avoids a separate analysis of floating-point rounding cells. -/
+theorem uniformIntervalRelease_law (fmt : ReleaseFormat) (lo width : Rat)
+    (hw : 0 < width) (r : Model fmt.val) (hr : r ∈ Set.range (roundRelease fmt)) :
+    (uniformIntervalRelease fmt lo width).law r =
+      ENNReal.ofReal ((width : ℝ)⁻¹) *
+        volume (Set.Ico (lo : ℝ) ((lo : ℝ)+width) ∩
+          (releaseReal fmt ⁻¹' {Model.toReal r})) := by
+  classical
+  let p := uniformIntervalRelease fmt lo width
+  let g : ℝ → ℝ≥0∞ := Set.indicator {Model.toReal r} (fun _ => 1)
+  have hpoint : (∑' a, p.law a * g (Model.toReal a)) = p.law r := by
+    rw [tsum_eq_single r]
+    · simp [g]
+    · intro a ha
+      by_cases hm : a ∈ Set.range (roundRelease fmt)
+      · have hn : Model.toReal a ≠ Model.toReal r :=
+          fun h => ha (release_range_injOn fmt hm hr h)
+        simp [g,hn]
+      · rw [show p.law a = 0 from uniformIntervalRelease_outside _ _ _ _ hm,zero_mul]
+  rw [← hpoint]
+  change (∑' a, (map Prod.fst (affinePrefix fmt lo width UniformPrefix.empty)).law a *
+      g (Model.toReal a)) = _
+  rw [expect_map,affinePrefix_integral fmt lo width (ne_of_gt hw)]
+  let S := Set.Ico (lo : ℝ) ((lo : ℝ)+width) ∩
+    (releaseReal fmt ⁻¹' {Model.toReal r})
+  let f := fun v : ℝ => (lo : ℝ)+(width : ℝ)*v
+  have hw' : 0 < (width : ℝ) := by exact_mod_cast hw
+  have hcell : UniformPrefix.empty.density = fun v =>
+      if v ∈ Set.Ico (0 : ℝ) 1 then 1 else 0 := by
+    funext v
+    simp [UniformPrefix.density,UniformPrefix.contains,UniformPrefix.empty,blockSize,Set.mem_Ico]
+  have hpre (v : ℝ) : v ∈ f ⁻¹' S ↔
+      v ∈ Set.Ico (0 : ℝ) 1 ∧ releaseReal fmt (f v) = Model.toReal r := by
+    change ((lo : ℝ) ≤ f v ∧ f v < (lo : ℝ)+width) ∧
+      releaseReal fmt (f v) = Model.toReal r ↔ _
+    dsimp [f]
+    simp only [Set.mem_Ico]
+    constructor
+    · rintro ⟨⟨h₁,h₂⟩,h₃⟩
+      exact ⟨⟨by nlinarith,by nlinarith⟩,h₃⟩
+    · rintro ⟨⟨h₁,h₂⟩,h₃⟩
+      exact ⟨⟨by nlinarith,by nlinarith⟩,h₃⟩
+  have hf : Measurable f := by dsimp [f]; fun_prop
+  have hS : MeasurableSet S := measurableSet_Ico.inter
+    ((measurableSet_singleton _).preimage (releaseReal_mono fmt).measurable)
+  have hfun : (fun w => UniformPrefix.empty.density w * g (releaseReal fmt (f w))) =
+      (f ⁻¹' S).indicator (fun _ => (1 : ℝ≥0∞)) := by
+    funext w
+    rw [hcell,Set.indicator_apply,hpre]
+    by_cases h₁ : w ∈ Set.Ico (0 : ℝ) 1 <;>
+      by_cases h₂ : releaseReal fmt (f w) = Model.toReal r <;>
+      simp [h₁,h₂,g]
+  change (∫⁻ w, UniformPrefix.empty.density w * g (releaseReal fmt (f w))) = _
+  rw [hfun,lintegral_indicator_const (hS.preimage hf)]
+  simp only [one_mul]
+  have hsplit : f ⁻¹' S = ((width : ℝ)*·) ⁻¹' ((·+(lo : ℝ)) ⁻¹' S) := by
+    ext w
+    simp [f,add_comm]
+  rw [hsplit,Real.volume_preimage_mul_left (ne_of_gt hw'),abs_of_pos (inv_pos.mpr hw')]
+  have hshift := measurePreserving_add_right volume (lo : ℝ)
+  rw [hshift.measure_preimage hS.nullMeasurableSet]
+
+/-- Domination of a narrower uniform interval by a containing wider one,
+    after exact rounding, with the ratio of widths as likelihood bound. -/
+theorem uniformIntervalRelease_point (fmt : ReleaseFormat) (lo width lo' width' : Rat)
+    (hw : 0 < width) (hw' : 0 < width')
+    (hlo : lo' ≤ lo) (hhi : lo+width ≤ lo'+width') (z : Model fmt.val) :
+    (uniformIntervalRelease fmt lo width).law z ≤
+      ENNReal.ofReal ((width' : ℝ)/(width : ℝ)) *
+        (uniformIntervalRelease fmt lo' width').law z := by
+  by_cases hr : z ∈ Set.range (roundRelease fmt)
+  · rw [uniformIntervalRelease_law _ _ _ hw _ hr,
+      uniformIntervalRelease_law _ _ _ hw' _ hr,← mul_assoc,
+      ← ENNReal.ofReal_mul (by positivity)]
+    have hwidth : (width' : ℝ) ≠ 0 := by exact_mod_cast (ne_of_gt hw')
+    rw [show (width' : ℝ)/(width : ℝ)*(width' : ℝ)⁻¹ = (width : ℝ)⁻¹ by
+      field_simp]
+    apply mul_le_mul' le_rfl
+    apply measure_mono
+    have hl : (lo' : ℝ) ≤ lo := by exact_mod_cast hlo
+    have hh : (lo : ℝ)+width ≤ (lo' : ℝ)+width' := by exact_mod_cast hhi
+    intro v hv
+    exact ⟨⟨hl.trans hv.1.1,hv.1.2.trans_le hh⟩,hv.2⟩
+  · rw [uniformIntervalRelease_outside _ _ _ _ hr]
+    exact bot_le
+
+#print axioms uniformIntervalRelease_law
+#print axioms uniformIntervalRelease_point
+
 end OpenDP.Compact.Sampler
