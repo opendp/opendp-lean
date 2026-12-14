@@ -234,12 +234,12 @@ theorem gaussianAt_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den)
         _ ≤ _ := mul_le_mul_of_nonneg_right
           (mul_le_mul_of_nonneg_right hR (by linarith)) (by linarith)
 
-def makeDiscreteGaussianNat [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance)
-    (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    VerifiedMeasurement (IntDomain A) AbsoluteDistance A :=
+def makeDiscreteGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
+    (metric : AbsoluteDistance Q) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A :=
   let m : VerifiedMeasurement (IntDomain A) AbsoluteDistance Int := {
     inputDomain := domain
-    inputMetric := metric
+    inputMetric := .unit
     inputCompatible := True.intro
     eval x := gaussianAt num den hn hd (IntegerCarrier.embed x)
     map d := PrivacyGuarantee.zCDP (gaussianRho num den d)
@@ -249,12 +249,7 @@ def makeDiscreteGaussianNat [LE A] [IntegerCarrier A] (domain : IntDomain A) (me
       exact PrivacyGuarantee.zCDP_sound _ _ _ (gaussianAt_zCDP num den hn hd (IntegerCarrier.embed x) (IntegerCarrier.embed y) d h.1 h.2)
         (gaussianAt_zCDP num den hn hd (IntegerCarrier.embed y) (IntegerCarrier.embed x) d h.2 h.1)
   }
-  m.postprocess (IntegerCarrier.release domain.carrierBounds)
-
-def makeDiscreteGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
-    (metric : AbsoluteDistance Q) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A :=
-  (makeDiscreteGaussianNat domain .unit num den hn hd).withDistance metric integralRadius True.intro
+  (m.postprocess (IntegerCarrier.release domain.carrierBounds)).withDistance metric integralRadius True.intro
     (by
       intro x y d r hr h
       change Q at d
@@ -266,10 +261,8 @@ def makeDiscreteGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : In
 def makeDiscreteGaussianFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
     (metric : AbsoluteDistance Q) (scale : Float) :
     Option (VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A) := do
-  let s ← Model.toRat? (Numerics.ofFloat scale)
-  if s = 0 then some (makeZeroInteger domain metric)
-  else if h : 0 < s.num.toNat then
-    some (makeDiscreteGaussian domain metric s.num.toNat s.den h s.den_pos)
-  else none
+  let s ← decodeFloat scale
+  integerNoiseAtScale s (fun _ => makeZeroInteger domain metric)
+    (makeDiscreteGaussian domain metric)
 
 end OpenDP

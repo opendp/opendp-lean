@@ -11,6 +11,20 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
+/-- Select the deterministic release before constructing a positive-scale sampler. -/
+def noiseAtScale {B : Type} (scale : Rat) (zero : Unit → B)
+    (positive : 0 < scale → B) : Option B :=
+  if h : 0 < scale then some (positive h)
+  else if scale = 0 then some (zero ()) else none
+
+def integerNoiseAtScale {B : Type} (scale : Rat) (zero : Unit → B)
+    (positive : (num den : Nat) → 0 < num → 0 < den → B) : Option B :=
+  noiseAtScale scale zero (fun hs =>
+    have hn : 0 < scale.num.toNat := by
+      have h : 0 < scale.num := Rat.num_pos.mpr hs
+      omega
+    positive scale.num.toNat scale.den hn scale.den_pos)
+
 /-- A deterministic release has zero privacy cost when the distance certifies
     identical releases; otherwise it has no finite certificate. -/
 def makeZeroScale [Domain D] [Metric M] [MetricSpace D M]
@@ -133,18 +147,21 @@ def makeZeroVectorLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : V
         (close := fun r => x.length = y.length ∧ coordinateDistance 1 x y ≤ r) hd h
       rw [integerVectorZero 1 x y h.1 (Nat.eq_zero_of_le_zero h.2)])
 
-def makeZeroVectorGaussian [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
-    (metric : L2Distance Rat) : VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Rat) (List A) :=
+def makeZeroVectorGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A))
+    (metric : L2Distance Q) : VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Q) (List A) :=
   makeZeroScale domain metric True.intro
     (fun xs => (xs.map IntegerCarrier.embed).map (IntegerCarrier.release domain.elementDomain.carrierBounds))
-    (fun (d : Rat) => d == 0) (by
+    (fun d => ExactRatCast.toRat? d == some 0) (by
       intro x y d hz h
       change List A at x y
-      change Rat at d
-      have hd : d = 0 := by simpa using hz
-      change 0 ≤ d ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ d*d at h
+      change Q at d
+      have hd : ExactRatCast.toRat? d = some 0 := by simpa using hz
+      change (match ExactRatCast.toRat? d with
+        | none => ExactRatCast.isPosInf d = true
+        | some q => 0 ≤ q ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ q*q) at h
+      rw [hd] at h
       have hcost : coordinateDistance 2 x y = 0 := by
-        have hle : (coordinateDistance 2 x y : Rat) ≤ 0 := by simpa [hd] using h.2.2
+        have hle : (coordinateDistance 2 x y : Rat) ≤ 0 := by simpa using h.2.2
         exact Nat.eq_zero_of_le_zero (by exact_mod_cast hle)
       rw [integerVectorZero 2 x y h.2.1 hcost])
 

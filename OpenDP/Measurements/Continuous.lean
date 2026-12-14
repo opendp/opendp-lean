@@ -78,15 +78,13 @@ def makeContinuousGaussian (domain : RatDomain) (metric : RatAbsoluteDistance) (
 
 def makeContinuousLaplaceFloat (domain : RatDomain) (metric : RatAbsoluteDistance) (scale : Float) :
     Option (VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64) := do
-  let s ← Model.toRat? (Numerics.ofFloat scale)
-  if s = 0 then some (makeZeroRat domain metric)
-  else if h : 0 < s then some (makeContinuousLaplace domain metric s h) else none
+  let s ← decodeFloat scale
+  noiseAtScale s (fun _ => makeZeroRat domain metric) (makeContinuousLaplace domain metric s)
 
 def makeContinuousGaussianFloat (domain : RatDomain) (metric : RatAbsoluteDistance) (scale : Float) :
     Option (VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64) := do
-  let s ← Model.toRat? (Numerics.ofFloat scale)
-  if s = 0 then some (makeZeroRat domain metric)
-  else if h : 0 < s then some (makeContinuousGaussian domain metric s h) else none
+  let s ← decodeFloat scale
+  noiseAtScale s (fun _ => makeZeroRat domain metric) (makeContinuousGaussian domain metric s)
 
 /-- The same scalar sampler serves rational and ordinary floating-point
     locations. Infinities remain fixed under additive noise. -/
@@ -237,8 +235,8 @@ def makeFloatNoiseFloat [LE A] [FloatCarrier A] [ExactRatCast Q] (gaussian : Boo
     Option (VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A) := do
   let s ← decodeFloat scale
   if hc : domain.nan = false then
-    if s = 0 then some (makeZeroFloat domain metric hc)
-    else if hs : 0 < s then some (makeFloatNoise gaussian domain metric hc s hs) else none
+    noiseAtScale s (fun _ => makeZeroFloat domain metric hc)
+      (makeFloatNoise gaussian domain metric hc s)
   else none
 
 end OpenDP

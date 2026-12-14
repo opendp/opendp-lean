@@ -426,20 +426,6 @@ def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
 
 open FloatLib.Floats.Formats.BinaryInterchange
 
-/-- Select the deterministic release before constructing a positive-scale sampler. -/
-@[no_expose] def noiseAtScale {B : Type} (scale : Rat) (zero : Unit → B)
-    (positive : 0 < scale → B) : Option B :=
-  if h : 0 < scale then some (positive h)
-  else if scale = 0 then some (zero ()) else none
-
-@[no_expose] def integerNoiseAtScale {B : Type} (scale : Rat) (zero : Unit → B)
-    (positive : (num den : Nat) → 0 < num → 0 < den → B) : Option B :=
-  noiseAtScale scale zero (fun hs =>
-    have hn : 0 < scale.num.toNat := by
-      have h : 0 < scale.num := Rat.num_pos.mpr hs
-      omega
-    positive scale.num.toNat scale.den hn scale.den_pos)
-
 def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
     Option PackedMeasurement := do
   let scale ← decodeFloat (Float.ofBits bits)
@@ -476,7 +462,7 @@ def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
     if !gaussian then none else
       integerNoiseAtScale scale
         (fun _ => packMeasurement ⟨.natList,.l2 q⟩ .natList
-          (integerVectorGaussianDistance (makeZeroVectorGaussian d .unit) m))
+          (makeZeroVectorGaussian d m))
         (fun num den hn hd =>
           let gau := gaussianAt num den hn hd
           packVector ⟨.natList,.l2 q⟩ .natList
@@ -486,7 +472,7 @@ def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
     if !gaussian then none else
       integerNoiseAtScale scale
         (fun _ => packMeasurement ⟨.intList,.l2 q⟩ .intList
-          (integerVectorGaussianDistance (makeZeroVectorGaussian d .unit) m))
+          (makeZeroVectorGaussian d m))
         (fun num den hn hd =>
           let gau := gaussianAt num den hn hd
           packVector ⟨.intList,.l2 q⟩ .intList
