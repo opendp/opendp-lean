@@ -5,6 +5,8 @@ public import OpenDP.Measures
 public import OpenDP.Samplers.Gaussian
 public meta import Mathlib.Analysis.SpecialFunctions.Gaussian.PoissonSummation
 public meta import Mathlib.Analysis.PSeries
+public meta import Mathlib.Analysis.SumIntegralComparisons
+public import OpenDP.Numerics
 
 @[expose] public section
 
@@ -45,9 +47,10 @@ private theorem gaussianWeight_summable (c : ℝ) (hc : 0 < c) (u : ℝ) :
 /-- The lattice sum of a shifted Gaussian is maximized at zero.
     Poisson summation gives a Fourier series with nonnegative real
     coefficients and unit-modulus phases. -/
-private theorem gaussianPartition_le_pi (a : ℝ) (ha : 0 < a) (u : ℝ) :
+private theorem gaussianPartition_bounds_pi (a : ℝ) (ha : 0 < a) (u : ℝ) :
     (∑' n : Int, gaussianWeight (Real.pi*a) (-u) n) ≤
-      ∑' n : Int, gaussianWeight (Real.pi*a) 0 n := by
+      (∑' n : Int, gaussianWeight (Real.pi*a) 0 n) ∧
+    1/a^(1/2 : ℝ) ≤ ∑' n : Int, gaussianWeight (Real.pi*a) 0 n := by
   let f : ℝ → ℂ := fun x => Complex.exp (-(Real.pi : ℂ)*(a : ℂ)*(x : ℂ)^2)
   let g : ℝ → ℝ := fun x => 1 / a^(1/2 : ℝ) * Real.exp (-Real.pi/a*x^2)
   have hF : 𝓕 f = fun x : ℝ => 1/(a : ℂ)^(1/2 : ℂ) *
@@ -94,26 +97,33 @@ private theorem gaussianPartition_le_pi (a : ℝ) (ha : 0 < a) (u : ℝ) :
   have hcenter : (∑' n : Int, f n) = ∑' n : Int, (g n : ℂ) := by
     simpa only [zero_add,show ((0 : ℝ) : UnitAddCircle) = 0 from rfl,
       fourier_eval_zero,mul_one,hfg] using hpoisson 0
-  calc
-    _ = ‖∑' n : Int, f (u+n)‖ := by
-      rw [← hshift,Complex.norm_real]
-      exact (Real.norm_of_nonneg (tsum_nonneg fun n : Int =>
-        show 0 ≤ gaussianWeight (Real.pi*a) (-u) n from Real.exp_nonneg _)).symm
-    _ = ‖∑' n : Int, (𝓕 f) (n : ℝ) * fourier n (u : UnitAddCircle)‖ :=
-      congrArg norm (hpoisson u)
-    _ ≤ ∑' n : Int, ‖(𝓕 f) (n : ℝ) * fourier n (u : UnitAddCircle)‖ :=
-      norm_tsum_le_tsum_norm hS
-    _ = ∑' n : Int, g n := by simp only [norm_mul,hphase,mul_one,hn]
-    _ = _ := by
-      apply Complex.ofReal_injective
-      rw [Complex.ofReal_tsum,Complex.ofReal_tsum,← hcenter]
-      apply tsum_congr
-      intro n
-      simpa only [neg_zero,zero_add] using (hpoint 0 n).symm
+  have hc : (∑' n : Int, g n) = ∑' n : Int, gaussianWeight (Real.pi*a) 0 n := by
+    apply Complex.ofReal_injective
+    rw [Complex.ofReal_tsum,Complex.ofReal_tsum,← hcenter]
+    apply tsum_congr
+    intro n
+    simpa only [neg_zero,zero_add] using (hpoint 0 n).symm
+  constructor
+  · calc
+      _ = ‖∑' n : Int, f (u+n)‖ := by
+        rw [← hshift,Complex.norm_real]
+        exact (Real.norm_of_nonneg (tsum_nonneg fun n : Int =>
+          show 0 ≤ gaussianWeight (Real.pi*a) (-u) n from Real.exp_nonneg _)).symm
+      _ = ‖∑' n : Int, (𝓕 f) (n : ℝ) * fourier n (u : UnitAddCircle)‖ :=
+        congrArg norm (hpoisson u)
+      _ ≤ ∑' n : Int, ‖(𝓕 f) (n : ℝ) * fourier n (u : UnitAddCircle)‖ :=
+        norm_tsum_le_tsum_norm hS
+      _ = ∑' n : Int, g n := by simp only [norm_mul,hphase,mul_one,hn]
+      _ = _ := hc
+  · rw [← hc]
+    have hsg : Summable (fun n : Int => g n) := by
+      simpa only [hn] using hs.norm
+    have h := hsg.le_tsum 0 (fun n _ => by dsimp [g]; positivity)
+    simpa [g] using h
 
 theorem gaussianPartition_le (c : ℝ) (hc : 0 < c) (u : ℝ) :
     gaussianPartition c u ≤ gaussianPartition c 0 := by
-  have h := gaussianPartition_le_pi (c/Real.pi) (div_pos hc Real.pi_pos) (-u)
+  have h := (gaussianPartition_bounds_pi (c/Real.pi) (div_pos hc Real.pi_pos) (-u)).1
   have he : Real.pi*(c/Real.pi) = c := by field_simp
   simp only [he,neg_neg] at h
   have hsum (v : ℝ) : ENNReal.ofReal (∑' n : Int, gaussianWeight c v n) =
@@ -122,6 +132,23 @@ theorem gaussianPartition_le (c : ℝ) (hc : 0 < c) (u : ℝ) :
       (gaussianWeight_summable c hc v)
   unfold gaussianPartition
   rw [← hsum u,← hsum 0]
+  exact ENNReal.ofReal_le_ofReal h
+
+/-- The centered lattice normalizer dominates the continuous integral.
+    This is the zero-frequency term of the same Poisson summation proof. -/
+theorem gaussianPartition_lower (c : ℝ) (hc : 0 < c) :
+    ENNReal.ofReal (Real.sqrt (Real.pi/c)) ≤ gaussianPartition c 0 := by
+  have h := (gaussianPartition_bounds_pi (c/Real.pi) (div_pos hc Real.pi_pos) 0).2
+  have he : Real.pi*(c/Real.pi) = c := by field_simp
+  rw [he] at h
+  have he' : 1/(c/Real.pi)^(1/2 : ℝ) = Real.sqrt (Real.pi/c) := by
+    rw [← Real.sqrt_eq_rpow,Real.sqrt_div hc.le,Real.sqrt_div Real.pi_pos.le]
+    field_simp
+  rw [he'] at h
+  unfold gaussianPartition
+  rw [← ENNReal.ofReal_tsum_of_nonneg
+    (fun n : Int => show 0 ≤ gaussianWeight c 0 n from Real.exp_nonneg _)
+    (gaussianWeight_summable c hc 0)]
   exact ENNReal.ofReal_le_ofReal h
 
 def gaussianAt (num den : Nat) (hn : 0 < num) (hd : 0 < den) (x : Int) : Sampler Int :=
@@ -140,6 +167,84 @@ theorem gaussianAt_law (num den : Nat) (hn : 0 < num) (hd : 0 < den) (x z : Int)
   push_cast
   congr 3
   ring
+
+
+open MeasureTheory in
+/-- The Gaussian integral above an arbitrary real cutoff, expressed using
+    FloatLib's error-function specification. -/
+theorem gaussianTailIntegral (c a : ℝ) (hc : 0 < c) :
+    (∫ x in Set.Ioi a, Real.exp (-c*x^2)) =
+      Real.sqrt (Real.pi/c)*(FloatLib.Numerics.erfc (Real.sqrt c*a)/2) := by
+  have hunit (u : ℝ) : (∫ x in Set.Ioi u, Real.exp (-x^2)) =
+      Real.sqrt Real.pi/2*FloatLib.Numerics.erfc u := by
+    let g (x : ℝ) := Real.sqrt Real.pi/2*FloatLib.Numerics.erf x
+    have hd (x : ℝ) : HasDerivAt g (Real.exp (-x^2)) x := by
+      have h := (FloatLib.Numerics.hasDerivAt_erf x).const_mul (Real.sqrt Real.pi/2)
+      have he : Real.sqrt Real.pi/2*(2/Real.sqrt Real.pi*Real.exp (-x^2)) =
+          Real.exp (-x^2) := by field_simp
+      rwa [he] at h
+    have hg : Tendsto g atTop (𝓝 (Real.sqrt Real.pi/2)) := by
+      simpa [g] using FloatLib.Numerics.tendsto_erf_atTop.const_mul (Real.sqrt Real.pi/2)
+    rw [integral_Ioi_of_hasDerivAt_of_nonneg' (fun x _ => hd x)
+      (fun x _ => Real.exp_nonneg _) hg]
+    unfold g FloatLib.Numerics.erfc
+    ring
+  have hfun : (fun x : ℝ => Real.exp (-c*x^2)) =
+      fun x => Real.exp (-(Real.sqrt c*x)^2) := by
+    funext x
+    rw [mul_pow,Real.sq_sqrt hc.le,neg_mul]
+  rw [hfun,integral_comp_mul_left_Ioi (fun x : ℝ => Real.exp (-x^2)) a
+    (Real.sqrt_pos.mpr hc),hunit,Real.sqrt_div Real.pi_pos.le]
+  simp only [smul_eq_mul]
+  ring
+
+/-- A rigorous one-sided standard-normal upper-tail evaluation. Rational
+    argument reduction rounds the standardized cutoff down, and erfcx
+    avoids cancellation in the small-probability regime. -/
+def gaussianTailUpper (r : Rat) : Rat :=
+  let x := min 12 (r*(7071067811865475/10000000000000000 : Rat))
+  min (1/2) (Numerics.shiftedExpUpper (-x^2) *
+    max 0 (FloatLib.Numerics.Enclosure.erfcx x 64).hi/2)
+
+theorem gaussianTailUpper_sound (r : Rat) (hr : 0 ≤ r) :
+    FloatLib.Numerics.erfc (Real.sqrt (1/2)*(r : ℝ))/2 ≤ (gaussianTailUpper r : ℝ) := by
+  let a : Rat := 7071067811865475/10000000000000000
+  let x := min 12 (r*a)
+  have ha : (a : ℝ) ≤ Real.sqrt (1/2) := by
+    have h := Real.sq_sqrt (by norm_num : (0 : ℝ) ≤ 1/2)
+    have hn := Real.sqrt_nonneg (1/2)
+    have hb : (a : ℝ)^2 ≤ 1/2 := by norm_num [a]
+    have ha0 : 0 ≤ (a : ℝ) := by norm_num [a]
+    exact (sq_le_sq₀ ha0 hn).mp (hb.trans_eq h.symm)
+  have hr' : 0 ≤ (r : ℝ) := by exact_mod_cast hr
+  have hx : (x : ℝ) ≤ Real.sqrt (1/2)*(r : ℝ) := by
+    dsimp [x]
+    rw [Rat.cast_min,Rat.cast_mul]
+    exact (min_le_right _ _).trans (by
+      rw [mul_comm]
+      exact mul_le_mul_of_nonneg_right ha hr')
+  have hm : FloatLib.Numerics.erfc (Real.sqrt (1/2)*(r : ℝ)) ≤ FloatLib.Numerics.erfc x := by
+    unfold FloatLib.Numerics.erfc
+    exact sub_le_sub_left (FloatLib.Numerics.strictMono_erf.monotone hx) _
+  have hpos : 0 ≤ FloatLib.Numerics.erfcx x := (FloatLib.Numerics.erfcx_pos _).le
+  have he : FloatLib.Numerics.erfc x =
+      Real.exp (-(x : ℝ)^2)*FloatLib.Numerics.erfcx x := by
+    rw [FloatLib.Numerics.erfcx,← mul_assoc,← Real.exp_add]
+    simp
+  have hE := Numerics.shiftedExpUpper_sound (-x^2)
+  push_cast at hE
+  have hB := ((FloatLib.Numerics.Enclosure.converges_erfcx x).contains 64).2
+  unfold gaussianTailUpper
+  change _ ≤ ((min (1/2) (Numerics.shiftedExpUpper (-x^2) *
+    max 0 (FloatLib.Numerics.Enclosure.erfcx x 64).hi/2) : Rat) : ℝ)
+  push_cast
+  apply le_min
+  · have hh := FloatLib.Numerics.erf_nonneg (mul_nonneg (Real.sqrt_nonneg (1/2 : ℝ)) hr')
+    unfold FloatLib.Numerics.erfc
+    linarith
+  · apply (div_le_div_iff_of_pos_right (by norm_num : (0 : ℝ) < 2)).2
+    exact hm.trans (he.le.trans (mul_le_mul hE (hB.trans (le_max_right _ _)) hpos
+      ((Real.exp_nonneg _).trans hE)))
 
 /-- The Renyi integrand is a Gaussian with a shifted real center times
     exp(c*alpha*(alpha-1)*(x-y)^2). -/
