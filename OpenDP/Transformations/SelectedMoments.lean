@@ -1,0 +1,171 @@
+module
+
+public import OpenDP.Transformations.MomentTerms
+public import Mathlib.Data.Nat.Sqrt
+import all Init.Data.FloatArray.Basic
+
+@[expose] public section
+
+namespace OpenDP
+
+set_option warningAsError true
+
+open FloatLib.Floats.Formats.BinaryInterchange
+open scoped BigOperators
+
+/-- A row has public width and an exact L2 bound. The enclosing vector
+    domain supplies the public row count and multiset adjacency. -/
+structure L2FloatRowDomain where
+  width : Nat
+  radius : Rat
+  deriving DecidableEq
+
+def momentRowCoordinate (xs : FloatArray) (i : Nat) : Float :=
+  (xs.get? i).getD 0
+
+def momentRowRat (xs : FloatArray) (i : Nat) : Rat :=
+  (decodeFloat (momentRowCoordinate xs i)).getD 0
+
+@[reducible]
+instance : Domain L2FloatRowDomain where
+  Carrier := FloatArray
+  member d xs :=
+    xs.size = d.width ∧ 0 ≤ d.radius ∧
+    (∀ i : Fin d.width, (decodeFloat (momentRowCoordinate xs i.val)).isSome = true) ∧
+    (List.ofFn (fun i : Fin d.width => (momentRowRat xs i.val)^2)).sum ≤ d.radius^2
+
+theorem momentRow_decode (domain : L2FloatRowDomain) (xs : FloatArray)
+    (hx : Domain.member domain xs) (i : Fin domain.width) :
+    decodeFloat (momentRowCoordinate xs i.val) = some (momentRowRat xs i.val) ∧
+      |momentRowRat xs i.val| ≤ domain.radius := by
+  have hf := hx.2.2.1 i
+  have hdec : decodeFloat (momentRowCoordinate xs i.val) =
+      some (momentRowRat xs i.val) := by
+    unfold momentRowRat
+    cases h : decodeFloat (momentRowCoordinate xs i.val) <;> simp_all
+  refine ⟨hdec,?_⟩
+  have hs := hx.2.2.2
+  rw [List.sum_ofFn] at hs
+  have hsingle : (momentRowRat xs i.val)^2 ≤
+      ∑ j : Fin domain.width, (momentRowRat xs j.val)^2 :=
+    Finset.single_le_sum (fun j _ => sq_nonneg (momentRowRat xs j.val)) (Finset.mem_univ i)
+  apply (sq_le_sq₀ (abs_nonneg _) hx.2.1).mp
+  rw [sq_abs]
+  exact hsingle.trans hs
+
+/-- A rational candidate for an outward square root. Exact squares
+    retain their exact radius; the general candidate uses integer sqrt.
+    The constructor checks the candidate before using it. -/
+def momentSqrtUpper (q : Rat) : Rat :=
+  if q = 0 then 0
+  else
+    let den : Nat := q.den * 2^53
+    let s := Nat.sqrt (q.num.natAbs * q.den * 2^106)
+    let r : Rat := (s : Rat) / (den : Rat)
+    if r*r = q then r else ((s+1 : Nat) : Rat) / (den : Rat)
+
+def momentReductionFactor (n : Nat) : Rat := 2 * (n : Rat) * momentRoundoff
+
+def momentCoordinateError (n : Nat) (b : MomentBounds) : Rat :=
+  momentReductionFactor n * ((n : Rat)+1) * b.rounded + (n : Rat)*b.error
+
+def momentCoordinateRange (n : Nat) (b : MomentBounds) : Rat :=
+  (1 + momentReductionFactor n) * ((n : Rat)+1) * b.rounded
+
+/-- Construct the common verified transformation for the selected
+    scaled products once the public certificate checks have succeeded. -/
+def makeSelectedMoments {k : Nat} (domain : L2FloatRowDomain) (n : Nat)
+    (terms : Fin k → MomentTerm domain.width) (b : Fin k → MomentBounds)
+    (C E : Rat) (hR : 0 ≤ domain.radius) (hC : 0 ≤ C) (hE : 0 ≤ E)
+    (hb : ∀ i, (terms i).bounds? (fun _ => domain.radius) = some (b i))
+    (hB : ∀ i, 0 ≤ (b i).rounded) (he : ∀ i, 0 ≤ (b i).error)
+    (hsmall : momentReductionFactor n ≤ 1)
+    (hlimit : ∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite)
+    (hCbudget : (List.ofFn (fun i => (b i).ideal^2)).sum ≤ C^2)
+    (hEbudget : (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum ≤ E^2) :
+    VerifiedTransformation (VectorDomain L2FloatRowDomain) SymmetricDistance
+      (VectorDomain (FloatDomain Float)) (L2Distance Rat) :=
+  makeCertifiedMoments ⟨domain,some n⟩
+    (fun xs i => (terms i).eval (fun j => momentRowCoordinate xs j.val))
+    C E hC hE (by
+      let ideal (xs : FloatArray) : EuclideanSpace ℝ (Fin k) :=
+        WithLp.toLp 2 (fun i => ((terms i).exact (fun j => momentRowRat xs j.val) : ℝ))
+      have rowcert (xs : FloatArray) (hx : Domain.member domain xs) (i : Fin k) :=
+        (terms i).bounds_sound (fun _ => domain.radius) (fun _ => hR) (b i) (hb i)
+          (fun j => momentRowCoordinate xs j.val) (fun j => momentRowRat xs j.val)
+          (fun j => (momentRow_decode domain xs hx j).1)
+          (fun j => (momentRow_decode domain xs hx j).2)
+      refine ⟨ideal,?_,?_⟩
+      · intro xs hx
+        have hs : ∑ i, ((b i).ideal : ℝ)^2 ≤ (C : ℝ)^2 := by
+          rw [List.sum_ofFn] at hCbudget
+          exact_mod_cast hCbudget
+        have h := momentError_norm (ideal xs) 0 (fun i => ((b i).ideal : ℝ))
+          (C : ℝ) (by exact_mod_cast hC) (fun i => by
+            change |((terms i).exact (fun j => momentRowRat xs j.val) : ℝ) - 0| ≤ _
+            rw [sub_zero]
+            exact_mod_cast (rowcert xs hx i).2.1) hs
+        simpa only [sub_zero] using h
+      · intro xs hx
+        have hlen : xs.length = n := hx.1
+        have hsmall' : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1 := by
+          rw [← momentRoundoff_real]
+          unfold momentReductionFactor at hsmall
+          exact_mod_cast hsmall
+        have hlimit' (i : Fin k) :
+            (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
+            ((n : ℝ) + 1) * ((b i).rounded : ℝ) ≤
+            (Model.posMaxFinite FloatFormat.binary64).toReal := by
+          rw [← momentRoundoff_real, ← momentMaxFinite_real]
+          have h := hlimit i
+          unfold momentCoordinateRange momentReductionFactor at h
+          exact_mod_cast h
+        have hbudget' : ∑ i, (2 * (n : ℝ) *
+            Model.unitRoundoffIn FloatFormat.binary64 .nearest * ((n : ℝ)+1) *
+            ((b i).rounded : ℝ) + (n : ℝ) * ((b i).error : ℝ))^2 ≤ (E : ℝ)^2 := by
+          rw [← momentRoundoff_real]
+          rw [List.sum_ofFn] at hEbudget
+          unfold momentCoordinateError momentReductionFactor at hEbudget
+          exact_mod_cast hEbudget
+        apply nativeMoments_error
+          (fun xs i => (terms i).eval (fun j => momentRowCoordinate xs j.val))
+          ideal xs n (fun i => (b i).rounded) (fun i => ((b i).error : ℝ))
+          (E : ℝ) hlen.le hB (fun i => by exact_mod_cast he i) (by exact_mod_cast hE)
+          _ hsmall' hlimit' hbudget'
+        intro x hmem i
+        obtain ⟨_,_,q,hq,hmag,herr⟩ := rowcert x (hx.2 x hmem) i
+        refine ⟨q,hq,hmag,?_⟩
+        change |(q : ℝ) - ((terms i).exact (fun j => momentRowRat x j.val) : ℝ)| ≤ _
+        exact_mod_cast herr)
+
+/-- Public, finite construction of an ordinary selected-moment workload.
+    Only the public row bound, width, count, scales and factor indices are
+    examined. A rejected certificate cannot depend on private records. -/
+def makeSelectedMoments? {k : Nat} (domain : L2FloatRowDomain) (n : Nat)
+    (terms : Fin k → MomentTerm domain.width) :
+    Option (VerifiedTransformation (VectorDomain L2FloatRowDomain) SymmetricDistance
+      (VectorDomain (FloatDomain Float)) (L2Distance Rat)) := do
+  if hR : 0 ≤ domain.radius then
+    let bs (i : Fin k) := (terms i).bounds? (fun _ => domain.radius)
+    if hbs : ∀ i, (bs i).isSome = true then
+      let b (i : Fin k) := (bs i).getD ⟨0,0,0⟩
+      have hb (i : Fin k) : (terms i).bounds? (fun _ => domain.radius) = some (b i) := by
+        have h := hbs i
+        change bs i = some (b i)
+        cases hi : bs i <;> simp_all [b]
+      let C2 := (List.ofFn (fun i => (b i).ideal^2)).sum
+      let E2 := (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum
+      let C := momentSqrtUpper C2
+      let E := momentSqrtUpper E2
+      if h : 0 ≤ C ∧ 0 ≤ E ∧ C2 ≤ C^2 ∧ E2 ≤ E^2 ∧
+          (∀ i, 0 ≤ (b i).rounded) ∧ (∀ i, 0 ≤ (b i).error) ∧
+          momentReductionFactor n ≤ 1 ∧
+          (∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite) then
+        some (makeSelectedMoments domain n terms b C E hR h.1 h.2.1 hb
+          h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1 h.2.2.2.2.2.2.2
+          h.2.2.1 h.2.2.2.1)
+      else none
+    else none
+  else none
+
+end OpenDP

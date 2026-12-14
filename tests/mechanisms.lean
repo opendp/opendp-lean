@@ -916,3 +916,22 @@ example (lo hi : Float) (a b : Rat)
   let big := Float.ofBits 0x7fefffffffffffff
   unless (makeNativeFloatSum? (-big) big 2).isNone do
     throw (IO.userError "potentially overflowing native sum accepted")
+
+
+-- One workload combines count, weighted first moment and cross-product.
+-- The public certificate rejects a non-finite scale before seeing records.
+#eval show IO Unit from do
+  let terms : Fin 3 → MomentTerm 3 := fun i =>
+    match i.val with
+    | 0 => ⟨1,[]⟩
+    | 1 => ⟨1,[2,0]⟩
+    | _ => ⟨1,[2,0,1]⟩
+  let some t := makeSelectedMoments? ⟨3,4⟩ 2 terms
+    | throw (IO.userError "valid selected moments rejected")
+  let xs : List FloatArray := [⟨#[1,2,0.5]⟩,⟨#[-2,1,1]⟩]
+  let actual : List Float := t.eval xs
+  unless actual == [2,-1.5,-1] && decide ((0 : Rat) ≤ t.map (0 : Nat)) do
+    throw (IO.userError "selected weighted moment mismatch")
+  let bad : Fin 1 → MomentTerm 3 := fun _ => ⟨Float.ofBits 0x7ff0000000000000,[]⟩
+  unless (makeSelectedMoments? ⟨3,4⟩ 2 bad).isNone do
+    throw (IO.userError "non-finite moment scale accepted")
