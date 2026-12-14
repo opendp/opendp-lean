@@ -113,8 +113,7 @@ def Grid.ratio (g : Grid) (i : Nat) : Rat :=
   g.base ^ ((i : Int)-(g.radius : Int))
 
 def State.identity (g : Grid) : State g :=
-  ⟨Array.replicate g.radius 0 ++ #[g.scale] ++ Array.replicate g.radius 0,by
-    simp [Grid.size]; omega⟩
+  ⟨Array.ofFn (fun i : Fin g.size => if i.val = g.radius then g.scale else 0), by simp⟩
 
 /-- Convolve without intermediate rounding. Keep the configured range and
     round each surviving coefficient down once. Both discarded tails and
@@ -153,6 +152,32 @@ def State.total {g : Grid} (a : State g) (reverse : Bool) : Rat :=
 
 def State.Valid {g : Grid} (a : State g) : Prop :=
   a.total false ≤ 1 ∧ a.total true ≤ 1
+
+theorem State.identity_finiteMass (g : Grid) (r : Bool) (i : Fin g.size) :
+    (State.identity g).finiteMass r i = if i.val = g.radius then 1 else 0 := by
+  have hi : i.val < (State.identity g).masses.size := by
+    rw [(State.identity g).length_eq]
+    exact i.isLt
+  rw [State.finiteMass,getElem!_pos (State.identity g).masses i.val hi]
+  simp only [State.identity,Array.getElem_ofFn]
+  by_cases h : i.val = g.radius
+  · have hscale : (g.scale : Rat) ≠ 0 := by exact_mod_cast (Nat.ne_of_gt g.scale_pos)
+    simp [h,Grid.ratio,hscale]
+  · simp [h]
+
+theorem State.identity_total (g : Grid) (r : Bool) :
+    (State.identity g).total r = 1 := by
+  let k : Fin g.size := ⟨g.radius,by unfold Grid.size; omega⟩
+  unfold State.total
+  rw [Finset.sum_eq_single k]
+  · simp [State.identity_finiteMass,k]
+  · intro i _ hi
+    have h : i.val ≠ g.radius := fun he => hi (Fin.ext he)
+    simp [State.identity_finiteMass,h]
+  · simp
+
+theorem State.identity_valid (g : Grid) : (State.identity g).Valid := by
+  simp [State.Valid,State.identity_total]
 
 instance {g : Grid} (a : State g) : Decidable a.Valid :=
   inferInstanceAs (Decidable (a.total false ≤ 1 ∧ a.total true ≤ 1))

@@ -11,6 +11,7 @@ public import OpenDP.Protocols
 public import OpenDP.Adaptive
 public import OpenDP.AdaptiveMeasurements
 public import OpenDP.AdaptiveFixed
+public import OpenDP.PLD.Adaptive
 public import OpenDP.AdaptiveRenyi
 public import OpenDP.Queryable
 
