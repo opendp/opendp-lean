@@ -309,8 +309,8 @@ def makeVectorGaussianFloat [LE A] [IntegerCarrier A] (domain : VectorDomain (In
     some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)
   else none
 
-private theorem vectorFloatLaplace_bound (scale : Rat) (hs : 0 < scale)
-    (x y : List Float) (d : Rat) (hd : 0 ≤ d)
+private theorem vectorFloatLaplace_bound [FloatCarrier A] (scale : Rat) (hs : 0 < scale)
+    (x y : List A) (d : Rat) (hd : 0 ≤ d)
     (hlen : x.length = y.length) (hc : floatVectorCompatible x y)
     (h : floatVectorCost 1 x y ≤ d) :
     MaxDivergence.Holds (Numerics.roundUp (d/scale))
@@ -320,8 +320,8 @@ private theorem vectorFloatLaplace_bound (scale : Rat) (hs : 0 < scale)
   intro event
   apply Law.mass_le_mul
   intro z
-  let cost (a b : Float) : ℝ := ((floatCoordinateCost a b / scale : Rat) : ℝ)
-  have he (u v : List Float) : (List.zipWith cost u v).sum =
+  let cost (a b : A) : ℝ := ((floatCoordinateCost a b / scale : Rat) : ℝ)
+  have he (u v : List A) : (List.zipWith cost u v).sum =
       ((floatVectorCost 1 u v / scale : Rat) : ℝ) := by
     induction u generalizing v with
     | nil => simp [floatVectorCost]
@@ -343,8 +343,8 @@ private theorem vectorFloatLaplace_bound (scale : Rat) (hs : 0 < scale)
   apply Real.exp_le_exp.mpr
   exact_mod_cast (div_le_div_of_nonneg_right h hs.le)
 
-private theorem vectorFloatGaussian_bound (scale : Rat) (hs : 0 < scale)
-    (x y : List Float) (d : Rat) (hlen : x.length = y.length)
+private theorem vectorFloatGaussian_bound [FloatCarrier A] (scale : Rat) (hs : 0 < scale)
+    (x y : List A) (d : Rat) (hlen : x.length = y.length)
     (hc : floatVectorCompatible x y) (h : floatVectorCost 2 x y ≤ d*d) :
     ZCDP.Holds (d^2/(2*scale^2))
       (vectorNoise (floatRelease true scale) x).law

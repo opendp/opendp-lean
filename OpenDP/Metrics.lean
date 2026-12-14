@@ -43,34 +43,37 @@ theorem floatIntegralClose_of_some {d : Float} {r : Nat} {close : Nat → Prop}
   rw [floatIntegralClose, hr] at h
   exact h.2
 
+def decodeLocation [FloatCarrier A] (x : A) : Option Rat :=
+  FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? (FloatCarrier.encode x)
+
 /-- A finite distance can compare non-finite coordinates only when their
     encodings agree. A shared infinity contributes zero distance. -/
-def floatCoordinateRadius (x y : Float) : Option Rat :=
-  match decodeFloat x, decodeFloat y with
+def floatCoordinateRadius [FloatCarrier A] (x y : A) : Option Rat :=
+  match decodeLocation x, decodeLocation y with
   | some a, some b => some |a-b|
-  | none, none => if x.toBits = y.toBits then some 0 else none
+  | none, none => if FloatCarrier.encode x = FloatCarrier.encode y then some 0 else none
   | _, _ => none
 
-theorem floatCoordinateRadius_comm (x y : Float) :
+theorem floatCoordinateRadius_comm [FloatCarrier A] (x y : A) :
     floatCoordinateRadius x y = floatCoordinateRadius y x := by
   unfold floatCoordinateRadius
-  cases decodeFloat x <;> cases decodeFloat y <;> simp [eq_comm,abs_sub_comm]
+  cases decodeLocation x <;> cases decodeLocation y <;> simp [eq_comm,abs_sub_comm]
 
-def floatCoordinateCost (x y : Float) : Rat :=
+def floatCoordinateCost [FloatCarrier A] (x y : A) : Rat :=
   (floatCoordinateRadius x y).getD 0
 
-def floatAbsoluteClose (x y d : Float) : Prop :=
+def floatAbsoluteClose [FloatCarrier A] (x y : A) (d : Float) : Prop :=
   match decodeFloat d with
   | none => d.toBits = 0x7ff0000000000000
   | some q => 0 ≤ q ∧ (floatCoordinateRadius x y).isSome = true ∧
       floatCoordinateCost x y ≤ q
 
-theorem floatCoordinateCost_comm (x y : Float) :
+theorem floatCoordinateCost_comm [FloatCarrier A] (x y : A) :
     floatCoordinateCost x y = floatCoordinateCost y x := by
   unfold floatCoordinateCost
   rw [floatCoordinateRadius_comm]
 
-instance : MetricSpace (FloatDomain Float) (AbsoluteDistance Float) where
+instance [LE A] [FloatCarrier A] : MetricSpace (FloatDomain A) (AbsoluteDistance Float) where
   compatible d _ := d.nan = false
   close _ _ := floatAbsoluteClose
 
@@ -144,10 +147,10 @@ instance [LE A] [IntegerCarrier A] : MetricSpace (VectorDomain (IntDomain A)) (L
     | none => d.toBits = 0x7ff0000000000000
     | some q => 0 ≤ q ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ q*q
 
-def floatVectorCost (power : Nat) (x y : List Float) : Rat :=
+def floatVectorCost [FloatCarrier A] (power : Nat) (x y : List A) : Rat :=
   (List.zipWith (fun a b => floatCoordinateCost a b ^ power) x y).sum
 
-theorem floatVectorCost_comm (power : Nat) (x y : List Float) :
+theorem floatVectorCost_comm [FloatCarrier A] (power : Nat) (x y : List A) :
     floatVectorCost power x y = floatVectorCost power y x := by
   induction x generalizing y with
   | nil => cases y <;> rfl
@@ -160,10 +163,10 @@ theorem floatVectorCost_comm (power : Nat) (x y : List Float) :
       rw [he]
       exact congrArg (_ + ·) (ih ys)
 
-def floatVectorCompatible (x y : List Float) : Prop :=
+def floatVectorCompatible [FloatCarrier A] (x y : List A) : Prop :=
   ∀ a b, (a,b) ∈ x.zip y → (floatCoordinateRadius a b).isSome = true
 
-theorem floatVectorCompatible_comm {x y : List Float}
+theorem floatVectorCompatible_comm [FloatCarrier A] {x y : List A}
     (h : floatVectorCompatible x y) : floatVectorCompatible y x := by
   induction x generalizing y with
   | nil => cases y <;> simp [floatVectorCompatible]
