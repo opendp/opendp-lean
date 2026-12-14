@@ -1,0 +1,229 @@
+module
+
+public import OpenDP.Measurements.CanonicalJump
+
+@[expose] public section
+
+namespace OpenDP.Canonical
+
+set_option warningAsError true
+
+def doubleBracket (a g : Rat) (p : Rat × Rat) : Rat × Rat :=
+  (gridDown g (p.1*(2+a*p.1)),gridUp g (p.2*(2+a*p.2)))
+
+/-- Search only powers whose upper endpoint is inside the segment.
+    Carry the dyadic sum forward instead of recomputing it at each power. -/
+def largestBlock (a g limit : Rat) : Nat → Nat → (Rat × Rat) → Option (Nat × (Rat × Rat))
+  | 0, k, p => if p.2 ≤ limit then some (k,p) else none
+  | fuel+1, k, p =>
+    if p.2 ≤ limit then
+      (largestBlock a g limit fuel (k+1) (doubleBracket a g p)).orElse
+        (fun _ => some (k,p))
+    else none
+
+theorem largestBlock_sound (a g limit : Rat) (fuel k : Nat) (p : Rat × Rat)
+    (hp : p = geomBracket a g k) (j : Nat) (q : Rat × Rat)
+    (h : largestBlock a g limit fuel k p = some (j,q)) :
+    q = geomBracket a g j ∧ q.2 ≤ limit := by
+  induction fuel generalizing k p with
+  | zero =>
+    simp only [largestBlock] at h
+    split at h
+    · rename_i he
+      have hh := Option.some.inj h
+      cases hh
+      exact ⟨hp,he⟩
+    · contradiction
+  | succ fuel ih =>
+    simp only [largestBlock] at h
+    split at h
+    · rename_i he
+      cases hr : largestBlock a g limit fuel (k+1) (doubleBracket a g p) with
+      | none =>
+        rw [hr] at h
+        change some (k,p) = some (j,q) at h
+        cases Option.some.inj h
+        exact ⟨hp,he⟩
+      | some z =>
+        rw [hr] at h
+        change some z = some (j,q) at h
+        have hz := Option.some.inj h
+        subst z
+        apply ih (k+1) (doubleBracket a g p) _ hr
+        rw [hp]
+        rfl
+    · contradiction
+
+def selectBlock (s : Constraints) (u g : Rat) : Option (Nat × (Rat × Rat)) :=
+  let l := s.active u
+  let limit := (s.nextEnd u-u)/l.eval u
+  largestBlock l.a g limit ((requiredFuel s u).log2+1) 0 (1,1)
+
+theorem selectBlock_sound (s : Constraints) (hs : s.Valid) (hc : s.fixed < 1/2)
+    (u g : Rat) (hu : 0 < u) (huc : u < s.fixed) (k : Nat) (p : Rat × Rat)
+    (h : selectBlock s u g = some (k,p)) :
+    p = geomBracket (s.active u).a g k ∧
+      u+(s.active u).eval u*p.2 ≤ s.nextEnd u := by
+  have hpos : 0 < (s.active u).eval u := by
+    rw [s.active_eval]
+    exact s.drift_pos hs hc u hu huc.le
+  obtain ⟨he,hb⟩ := largestBlock_sound _ _ _ _ 0 (1,1) rfl k p h
+  have hh := (le_div_iff₀ hpos).mp hb
+  exact ⟨he,by linarith⟩
+
+def roundedBlockEnd (s : Constraints) (u g : Rat) (upper : Bool) (p : Rat × Rat) : Rat :=
+  let l := s.active u
+  if upper then min (s.nextEnd u) (gridUp g (u+l.eval u*p.2))
+  else gridDown g (u+l.eval u*p.1)
+
+/-- Accept a rounded block only when it makes at least the progress of
+    one exact step. This retains the existing reference fuel bound. -/
+def directedStep (s : Constraints) (u g : Rat) (upper : Bool) : Rat × Nat :=
+  match selectBlock s u g with
+  | some (k,p) =>
+    let q := roundedBlockEnd s u g upper p
+    if s.step u ≤ q then (q,2^k) else (s.step u,1)
+  | none => (s.step u,1)
+
+def directionLe (upper : Bool) (x y : Rat) : Prop :=
+  if upper then x ≤ y else y ≤ x
+
+theorem directionLe_refl (upper : Bool) (x : Rat) : directionLe upper x x := by
+  cases upper <;> exact le_rfl
+
+theorem directionLe_trans (upper : Bool) (x y z : Rat)
+    (h : directionLe upper x y) (h' : directionLe upper y z) :
+    directionLe upper x z := by
+  cases upper
+  · exact le_trans h' h
+  · exact le_trans h h'
+
+theorem directionLe_sub (upper : Bool) (x y z : Rat) (h : directionLe upper x y) :
+    directionLe upper (x-z) (y-z) := by
+  cases upper <;> exact sub_le_sub_right h z
+
+theorem directedStep_sound (s : Constraints) (hs : s.Valid) (hc : s.fixed < 1/2)
+    (u g : Rat) (upper : Bool) (hu : 0 < u) (huc : u < s.fixed) (hg : 0 < g) :
+    let r := directedStep s u g upper
+    s.step u ≤ r.1 ∧ r.1 ≤ 1-s.fixed ∧
+      directionLe upper (lowerQuantile s u) (lowerQuantile s r.1-(r.2 : Rat)) := by
+  dsimp only
+  have hstep : 0 < s.step u := by
+    unfold Constraints.step
+    linarith [s.drift_pos hs hc u hu huc.le]
+  have hdefault : s.step u ≤ s.step u ∧ s.step u ≤ 1-s.fixed ∧
+      directionLe upper (lowerQuantile s u) (lowerQuantile s (s.step u)-(1 : Rat)) := by
+    refine ⟨le_rfl,s.step_le hs u huc.le,?_⟩
+    rw [← lowerQuantile_tail s hs hc u hu huc]
+    exact directionLe_refl _ _
+  unfold directedStep
+  cases h : selectBlock s u g with
+  | none => exact hdefault
+  | some z =>
+    obtain ⟨k,p⟩ := z
+    dsimp only
+    split
+    next hq =>
+      obtain ⟨he,hend⟩ := selectBlock_sound s hs hc u g hu huc k p h
+      subst p
+      let l := s.active u
+      let p := geomBracket l.a g k
+      have hl := (hs l (s.active_mem u)).1
+      obtain ⟨h0,hlo,hhi⟩ := geomBracket_sound l.a g hl hg k
+      have hd : 0 < l.eval u := by
+        change 0 < (s.active u).eval u
+        rw [s.active_eval]
+        exact s.drift_pos hs hc u hu huc.le
+      let lo := u+l.eval u*p.1
+      let hi := u+l.eval u*p.2
+      have hle : lo ≤ hi := by
+        dsimp [lo,hi]
+        exact add_le_add_right (mul_le_mul_of_nonneg_left (hlo.trans hhi) hd.le) _
+      have hhiend : hi ≤ s.nextEnd u := hend
+      have hupper : hi ≤ 1-s.fixed := by
+        have hh := hhiend.trans (s.nextEnd_le_fixed u)
+        linarith
+      have hj := lowerQuantile_bracket_jump s hs hc u g hu huc hg k hend
+      dsimp only at hj
+      let q := roundedBlockEnd s u g upper p
+      have hq0 : 0 < q := hstep.trans_le hq
+      have mono (x y : Rat) (hx : 0 < x) (hxy : x ≤ y) (hy : y ≤ 1-s.fixed) :
+          lowerQuantile s x ≤ lowerQuantile s y := by
+        rcases lt_or_eq_of_le hxy with ht | ht
+        · exact (lowerQuantile_strict s hs hc x y hx ht hy).le
+        · rw [ht]
+      refine ⟨hq,?_,?_⟩
+      · cases upper
+        · change gridDown g lo ≤ _
+          exact (gridDown_le g lo hg).trans (hle.trans hupper)
+        · change min (s.nextEnd u) (gridUp g hi) ≤ _
+          have h' := (min_le_left (s.nextEnd u) (gridUp g hi)).trans (s.nextEnd_le_fixed u)
+          linarith
+      · cases upper
+        · change lowerQuantile s q-((2^k : Nat) : Rat) ≤ lowerQuantile s u
+          have hqlo : q ≤ lo := gridDown_le g lo hg
+          exact (sub_le_sub_right (mono q lo hq0 hqlo (hle.trans hupper)) _).trans hj.1
+        · change lowerQuantile s u ≤ lowerQuantile s q-((2^k : Nat) : Rat)
+          have hhiq : hi ≤ q := le_min hhiend (le_gridUp g hi hg)
+          have hqr : q ≤ 1-s.fixed := by
+            have h' : q ≤ s.nextEnd u := min_le_left _ _
+            have h'' := h'.trans (s.nextEnd_le_fixed u)
+            linarith
+          have hhi0 : 0 < hi := by
+            have hlow : 0 < lo := by dsimp [lo,p]; positivity
+            exact hlow.trans_le hle
+          exact hj.2.trans (sub_le_sub_right (mono hi q hhi0 hhiq hqr) _)
+    next => exact hdefault
+
+/-- The zero-fuel clause is a reference fallback, not an approximation
+    or a failure of the mechanism. In normal traversal the fuel bound
+    is sufficient because every step advances by at least one recurrence. -/
+def lowerBoundAt (s : Constraints) (g : Rat) (upper : Bool) : Nat → Rat → Rat
+  | 0,u => lowerQuantile s u
+  | n+1,u =>
+    if u < s.fixed then
+      let r := directedStep s u g upper
+      lowerBoundAt s g upper n r.1-(r.2 : Rat)
+    else centralQuantile s u
+
+theorem lowerBoundAt_sound (s : Constraints) (hs : s.Valid) (hc : s.fixed < 1/2)
+    (g : Rat) (hg : 0 < g) (upper : Bool) (n : Nat) (u : Rat)
+    (hu : 0 < u) :
+    directionLe upper (lowerQuantile s u) (lowerBoundAt s g upper n u) := by
+  induction n generalizing u with
+  | zero => exact directionLe_refl _ _
+  | succ n ih =>
+    by_cases h : u < s.fixed
+    · rw [lowerBoundAt,ite_eq_left h]
+      obtain ⟨hp,_,he⟩ := directedStep_sound s hs hc u g upper hu h hg
+      have hp0 : 0 < (directedStep s u g upper).1 := by
+        have hh := s.drift_pos hs hc u hu h.le
+        unfold Constraints.step at hp
+        linarith
+      exact directionLe_trans upper _ _ _ he
+        (directionLe_sub upper _ _ _ (ih _ hp0))
+    · rw [lowerBoundAt,ite_eq_right h,lowerQuantile_central s u (le_of_not_gt h)]
+      exact directionLe_refl _ _
+
+def quantileGrid (s : Constraints) (u : Rat) (refinements : Nat) : Rat :=
+  (2 : Rat)^(2*(u.den.log2+s.width.den.log2+2)+64+refinements)
+
+def directedQuantile (s : Constraints) (u : Rat) (upper : Bool) (refinements : Nat) : Rat :=
+  let v := if u ≤ 1/2 then u else 1-u
+  let g := quantileGrid s v refinements
+  let b := lowerBoundAt s g (if u ≤ 1/2 then upper else !upper) (requiredFuel s v) v
+  if u ≤ 1/2 then b else -b
+
+theorem directedQuantile_sound (s : Constraints) (hs : s.Valid) (hc : s.fixed < 1/2)
+    (u : Rat) (hu : 0 < u) (hu1 : u < 1) (upper : Bool) (refinements : Nat) :
+    directionLe upper (quantile s u) (directedQuantile s u upper refinements) := by
+  unfold directedQuantile quantile
+  by_cases h : u ≤ 1/2
+  · simp only [ite_eq_left h]
+    exact lowerBoundAt_sound s hs hc _ (by unfold quantileGrid; positivity) upper _ _ hu
+  · simp only [ite_eq_right h]
+    have hb := lowerBoundAt_sound s hs hc (quantileGrid s (1-u) refinements)
+      (by unfold quantileGrid; positivity) (!upper) (requiredFuel s (1-u)) (1-u) (by linarith)
+    cases upper <;> exact neg_le_neg hb
+
+end OpenDP.Canonical
