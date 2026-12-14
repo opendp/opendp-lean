@@ -197,6 +197,338 @@ theorem discreteLaplaceThreshold_suppression
   exact (tsub_le_tsub_left hret 1).trans
     (integerThresholdAt_suppression _ (laplaceAt_normalized num den hn hd) threshold x)
 
+/-- Support sizes corresponding to the four excess-budget candidates. -/
+def thresholdSupportCandidates (s b n : Nat) : List Nat :=
+  let lo := (s+b-1)/b
+  let hi := min n s
+  (majorizingCandidates (b-1) (s-hi) (s-lo)).map (fun v => s-v)
+
+/-- Worst allocation at a fixed positive support size: reserve one
+    contribution for each key, then concentrate the remainder. The
+    callback is indexed by contribution magnitude, not tail offset. -/
+def thresholdCandidateSlack (p : Nat → Rat) (s b m : Nat) : Rat :=
+  let q := (s-m)/(b-1)
+  let r := (s-m)%(b-1)
+  let extra := if r = 0 then 0 else p (r+1)
+  let ones := m-q-(if r = 0 then 0 else 1)
+  productSlackUpper
+    (productSlackUpper (repeatedSlackUpper (p b) q) extra)
+    (repeatedSlackUpper (p 1) ones)
+
+/-- The rounded evaluation of a candidate is conservative even when
+    its tail bounds are not themselves log-concave. Convexity is needed
+    only for the exact suppression law, not the numerical enclosure. -/
+theorem thresholdCandidateSlack_sound (p : Nat → Rat) (f : Nat → ℝ)
+    (s b m : Nat) (hp : ∀ a, 0 ≤ p a ∧ p a ≤ 1)
+    (hf : ∀ a, 1-(p a : ℝ) ≤ f a) :
+    let q := (s-m)/(b-1)
+    let r := (s-m)%(b-1)
+    let ones := m-q-(if r = 0 then 0 else 1)
+    let d := thresholdCandidateSlack p s b m
+    0 ≤ d ∧ d ≤ 1 ∧
+      1-(d : ℝ) ≤ f b^q*(if r = 0 then 1 else f (r+1))*f 1^ones := by
+  let q := (s-m)/(b-1)
+  let r := (s-m)%(b-1)
+  let ones := m-q-(if r = 0 then 0 else 1)
+  let extra := if r = 0 then (0 : Rat) else p (r+1)
+  let w := if r = 0 then (1 : ℝ) else f (r+1)
+  have repeatBound (a n : Nat) :
+      0 ≤ repeatedSlackUpper (p a) n ∧
+      repeatedSlackUpper (p a) n ≤ 1 ∧
+      1-(repeatedSlackUpper (p a) n : ℝ) ≤ f a^n := by
+    have h := repeatedSlackUpper_sound (p a) n (hp a).1 (hp a).2
+    have h0 : 0 ≤ 1-(1-p a)^n := sub_nonneg.mpr
+      (pow_le_one₀ (sub_nonneg.mpr (hp a).2) (by linarith [(hp a).1]))
+    have hcast : 1-(1-(p a : ℝ))^n ≤ (repeatedSlackUpper (p a) n : ℝ) := by
+      exact_mod_cast h.1
+    have hpow : (1-(p a : ℝ))^n ≤ f a^n :=
+      pow_le_pow_left₀ (sub_nonneg.mpr (by exact_mod_cast (hp a).2)) (hf a) _
+    exact ⟨h0.trans h.1,h.2,by linarith⟩
+  have combineBound (a b : Rat) (u v : ℝ)
+      (ha : 0 ≤ a ∧ a ≤ 1 ∧ 1-(a : ℝ) ≤ u)
+      (hb : 0 ≤ b ∧ b ≤ 1 ∧ 1-(b : ℝ) ≤ v) :
+      0 ≤ productSlackUpper a b ∧ productSlackUpper a b ≤ 1 ∧
+        1-(productSlackUpper a b : ℝ) ≤ u*v := by
+    have h := productSlackUpper_sound a b ha.1 ha.2.1 hb.1 hb.2.1
+    have h0 := (productSlack_bounds a b ha.1 ha.2.1 hb.1 hb.2.1).1
+    have hcast : (productSlack a b : ℝ) ≤ (productSlackUpper a b : ℝ) := by
+      exact_mod_cast h.1
+    unfold productSlack at hcast
+    push_cast at hcast
+    have hna : 0 ≤ 1-(a : ℝ) := sub_nonneg.mpr (by exact_mod_cast ha.2.1)
+    have hnb : 0 ≤ 1-(b : ℝ) := sub_nonneg.mpr (by exact_mod_cast hb.2.1)
+    have hm := mul_le_mul ha.2.2 hb.2.2 hnb (hna.trans ha.2.2)
+    exact ⟨h0.trans h.1,h.2,by linarith⟩
+  have he : 0 ≤ extra ∧ extra ≤ 1 ∧ 1-(extra : ℝ) ≤ w := by
+    by_cases hr : r = 0
+    · simp [extra,w,hr]
+    · simpa [extra,w,hr] using
+        (show 0 ≤ p (r+1) ∧ p (r+1) ≤ 1 ∧ 1-(p (r+1) : ℝ) ≤ f (r+1) from
+          ⟨(hp _).1,(hp _).2,hf _⟩)
+  have hcap := repeatBound b q
+  have hones := repeatBound 1 ones
+  have hfirst := combineBound (repeatedSlackUpper (p b) q) extra (f b^q) w hcap he
+  exact combineBound _ _ (f b^q*w) (f 1^ones) hfirst hones
+
+/-- The exact suppression product of a feasible concentrated candidate
+    is the exponential of the negative majorizing objective. This uses
+    the true suppression probabilities, independently of their numerical
+    upper bounds on retention. -/
+theorem thresholdCandidateSlack_log_sound (p : Nat → Rat) (f : Nat → ℝ)
+    (s b m : Nat) (hb : 1 < b) (hcap : s-m ≤ m*(b-1))
+    (hp : ∀ a, 0 ≤ p a ∧ p a ≤ 1)
+    (hf : ∀ a, 1-(p a : ℝ) ≤ f a)
+    (hpos : ∀ a, 0 < f a) :
+    let h := fun a => -Real.log (f a)
+    let d := thresholdCandidateSlack p s b m
+    0 ≤ d ∧ d ≤ 1 ∧
+      1-(d : ℝ) ≤ Real.exp (-((m : ℝ)*h 1+
+        majorizingCost (fun a => h (a+1)-h 1) (b-1) (s-m))) := by
+  let q := (s-m)/(b-1)
+  let r := (s-m)%(b-1)
+  let ones := m-q-(if r = 0 then 0 else 1)
+  let w : ℝ := if r = 0 then 1 else f (r+1)
+  let P := f b^q*w*f 1^ones
+  have hw : 0 < w := by
+    dsimp [w]
+    split
+    · norm_num
+    · exact hpos _
+  have hP : 0 < P := mul_pos (mul_pos (pow_pos (hpos _) _) hw) (pow_pos (hpos _) _)
+  have hc : 0 < b-1 := by omega
+  have hqm : q ≤ m := Nat.div_le_of_le_mul (by simpa [Nat.mul_comm] using hcap)
+  have hrm : r ≠ 0 → q < m := by
+    intro hr
+    by_contra hn
+    have he : q = m := by omega
+    have hqr : (b-1)*q+r = s-m := Nat.div_add_mod _ _
+    rw [he,Nat.mul_comm (b-1) m] at hqr
+    omega
+  have hcount : q+(if r = 0 then 0 else 1)+ones = m := by
+    by_cases hr : r = 0
+    · simp only [ones,hr,ite_true,Nat.sub_zero,Nat.add_zero]
+      omega
+    · have hlt := hrm hr
+      simp only [ones,hr,ite_false]
+      omega
+  have hcountR : (q : ℝ)+((if r = 0 then 0 else 1 : Nat) : ℝ)+(ones : ℝ) = m := by
+    exact_mod_cast hcount
+  have hlog : Real.log P =
+      (q : ℝ)*Real.log (f b)+Real.log w+(ones : ℝ)*Real.log (f 1) := by
+    unfold P
+    rw [Real.log_mul (ne_of_gt (mul_pos (pow_pos (hpos _) _) hw))
+      (ne_of_gt (pow_pos (hpos _) _)),
+      Real.log_mul (ne_of_gt (pow_pos (hpos _) _)) (ne_of_gt hw),
+      Real.log_pow,Real.log_pow]
+  let H (a : Nat) := -Real.log (f a)
+  have hq : (b-1)+1 = b := by omega
+  have he : Real.log P = -((m : ℝ)*H 1+
+      majorizingCost (fun a => H (a+1)-H 1) (b-1) (s-m)) := by
+    rw [hlog]
+    unfold majorizingCost
+    change (q : ℝ)*Real.log (f b)+Real.log w+(ones : ℝ)*Real.log (f 1) =
+      -((m : ℝ)*H 1+((q : ℝ)*(H (b-1+1)-H 1)+(H (r+1)-H 1)))
+    rw [hq]
+    by_cases hr : r = 0
+    · simp only [hr,ite_true,Nat.cast_zero,add_zero] at hcountR
+      simp only [w,hr,ite_true,Real.log_one,Nat.zero_add,H]
+      nlinarith only [congrArg (fun x : ℝ => x*Real.log (f 1)) hcountR]
+    · simp only [hr,ite_false,Nat.cast_one] at hcountR
+      simp only [w,hr,ite_false,H]
+      nlinarith only [congrArg (fun x : ℝ => x*Real.log (f 1)) hcountR]
+  have hP' : P = Real.exp (-((m : ℝ)*H 1+
+      majorizingCost (fun a => H (a+1)-H 1) (b-1) (s-m))) := by
+    rw [← he,Real.exp_log hP]
+  obtain ⟨hd,hd1,hbound⟩ := thresholdCandidateSlack_sound p f s b m hp hf
+  exact ⟨hd,hd1,hbound.trans hP'.le⟩
+
+/-- Candidate evaluation for integer contribution bounds, as in the
+    Rust threshold privacy map. The soundness theorem below applies to log-concave suppression laws. -/
+def discreteThresholdSlackCandidate (p : Nat → Rat) (l0 l1 linf : Nat) : Rat :=
+  let s := min l1 (l0*linf)
+  let b := min linf s
+  if s = 0 then 0
+  else if b ≤ 1 then repeatedSlackUpper (p 1) s
+  else (thresholdSupportCandidates s b l0).foldl
+    (fun d m => max d (thresholdCandidateSlack p s b m)) 0
+
+/-- The four-candidate privacy map bounds the independent suppression
+    product of every feasible positive allocation. Only the exact
+    negative-log suppression function needs discrete convexity. -/
+theorem discreteThresholdSlackCandidate_sound (p : Nat → Rat) (f : Nat → ℝ)
+    (xs : List Nat) (l0 l1 linf : Nat)
+    (hp : ∀ a, 0 ≤ p a ∧ p a ≤ 1)
+    (hf : ∀ a, 1-(p a : ℝ) ≤ f a)
+    (hpos : ∀ a, 0 < f a) (hf1 : ∀ a, f a ≤ 1)
+    (hmono : ∀ a, 1 ≤ a → a ≤ linf → -Real.log (f 1) ≤ -Real.log (f a))
+    (hconv : ∀ i j, 1 ≤ i → i ≤ j → j < linf →
+      -Real.log (f (i+1))+Real.log (f i) ≤
+        -Real.log (f (j+1))+Real.log (f j))
+    (hcap : ∀ a ∈ xs, 0 < a ∧ a ≤ linf)
+    (hlen : xs.length ≤ l0) (hsum : xs.sum ≤ l1) :
+    let d := discreteThresholdSlackCandidate p l0 l1 linf
+    0 ≤ d ∧ d ≤ 1 ∧ 1-(d : ℝ) ≤ (xs.map f).prod := by
+  let s := min l1 (l0*linf)
+  let b := min linf s
+  have hbounds (ys : List Nat) (hy : ∀ a ∈ ys, 0 < a ∧ a ≤ linf) :
+      ys.length ≤ ys.sum ∧ ys.sum ≤ ys.length*linf ∧
+        ∀ a ∈ ys, a ≤ ys.sum := by
+    induction ys with
+    | nil => simp
+    | cons a ys ih =>
+      have ha := hy a (by simp)
+      have ht := ih (fun v hv => hy v (List.mem_cons_of_mem _ hv))
+      simp only [List.length_cons,List.sum_cons,Nat.add_mul,Nat.one_mul]
+      refine ⟨by omega,by omega,?_⟩
+      intro v hv
+      rcases List.mem_cons.mp hv with rfl | hv
+      · omega
+      · have hh := ht.2.2 v hv
+        omega
+  have hbxs := hbounds xs hcap
+  have hsxs : xs.sum ≤ s := le_min hsum
+    (hbxs.2.1.trans (Nat.mul_le_mul_right linf hlen))
+  have hls : xs.length ≤ s := hbxs.1.trans hsxs
+  have hcap' : ∀ a ∈ xs, 0 < a ∧ a ≤ b := by
+    intro a ha
+    exact ⟨(hcap a ha).1,le_min (hcap a ha).2 ((hbxs.2.2 a ha).trans hsxs)⟩
+  have hsbl : s ≤ l0*linf := min_le_right _ _
+  have hsb : s ≤ l0*b := by
+    by_cases h : linf ≤ s
+    · simpa [b,min_eq_left h] using hsbl
+    · have he : b = s := min_eq_right (by omega)
+      rw [he]
+      by_cases hz : l0 = 0
+      · simp [hz] at hsbl ⊢
+        exact hsbl
+      · simpa using Nat.mul_le_mul_right s (show 1 ≤ l0 by omega)
+  have hlogprod (ys : List Nat) :
+      (ys.map f).prod = Real.exp (-((ys.map (fun a => -Real.log (f a))).sum)) := by
+    induction ys with
+    | nil => simp
+    | cons a ys ih =>
+      simp only [List.map_cons,List.prod_cons,List.sum_cons]
+      rw [ih,neg_add,Real.exp_add,neg_neg,Real.exp_log (hpos a)]
+  by_cases hz : s = 0
+  · have hnil : xs = [] := by
+      cases xs with
+      | nil => rfl
+      | cons a ys => simp at hls; omega
+    simp only [discreteThresholdSlackCandidate,show min l1 (l0*linf) = s from rfl,
+      hz,ite_true,hnil,List.map_nil,List.prod_nil]
+    norm_num
+  by_cases hb : b ≤ 1
+  · have hone (ys : List Nat) (hy : ∀ a ∈ ys, 0 < a ∧ a ≤ b) :
+        (ys.map f).prod = f 1^ys.length := by
+      induction ys with
+      | nil => simp
+      | cons a ys ih =>
+        have ha := hy a (by simp)
+        have he : a = 1 := by omega
+        simp only [List.map_cons,List.prod_cons,List.length_cons,he,pow_succ']
+        rw [ih (fun v hv => hy v (List.mem_cons_of_mem _ hv))]
+    have hd := repeatedSlackUpper_sound (p 1) s (hp 1).1 (hp 1).2
+    have hd0 : 0 ≤ repeatedSlackUpper (p 1) s :=
+      (sub_nonneg.mpr (pow_le_one₀ (sub_nonneg.mpr (hp 1).2)
+        (by linarith [(hp 1).1]))).trans hd.1
+    have hdR : 1-(1-(p 1 : ℝ))^s ≤ (repeatedSlackUpper (p 1) s : ℝ) := by
+      exact_mod_cast hd.1
+    have hpow : (1-(p 1 : ℝ))^s ≤ f 1^s :=
+      pow_le_pow_left₀ (sub_nonneg.mpr (by exact_mod_cast (hp 1).2)) (hf 1) _
+    have hpow' : f 1^s ≤ f 1^xs.length := by
+      obtain ⟨k,hk⟩ := Nat.exists_eq_add_of_le hls
+      rw [hk,pow_add]
+      exact mul_le_of_le_one_right (pow_nonneg (hpos 1).le _)
+        (pow_le_one₀ (hpos 1).le (hf1 1))
+    have hprod := hone xs hcap'
+    have hfinal : 1-(repeatedSlackUpper (p 1) s : ℝ) ≤ (xs.map f).prod := by
+      rw [hprod]
+      linarith only [hdR,hpow,hpow']
+    change 0 ≤ discreteThresholdSlackCandidate p l0 l1 linf ∧
+      discreteThresholdSlackCandidate p l0 l1 linf ≤ 1 ∧
+      1-(discreteThresholdSlackCandidate p l0 l1 linf : ℝ) ≤ _
+    simpa only [discreteThresholdSlackCandidate,show min l1 (l0*linf) = s from rfl,
+      show min linf s = b from rfl,ite_eq_right hz,ite_eq_left hb] using
+        (show 0 ≤ repeatedSlackUpper (p 1) s ∧ repeatedSlackUpper (p 1) s ≤ 1 ∧
+          1-(repeatedSlackUpper (p 1) s : ℝ) ≤ (xs.map f).prod from ⟨hd0,hd.2,hfinal⟩)
+  have hb' : 1 < b := by omega
+  let H (a : Nat) := -Real.log (f a)
+  have hH1 : 0 ≤ H 1 := by
+    have h := Real.log_nonpos (hpos 1).le (hf1 1)
+    dsimp [H]
+    linarith
+  have hbl : b ≤ linf := min_le_left _ _
+  obtain ⟨v,hv,hvbudget,hdom⟩ := majorizingPositiveCost_candidates H xs b s l0 hb'
+    hsb hcap' hsxs hlen hH1
+    (fun a ha hab => hmono a ha (hab.trans hbl))
+    (fun i j hi hij hj => by
+      have hh := hconv i j hi hij (hj.trans_le hbl)
+      dsimp [H]
+      linarith)
+  let lo := (s+b-1)/b
+  let hi := min l0 s
+  have hvS : v ≤ s := by
+    change v ∈ majorizingCandidates (b-1) (s-hi) (s-lo) at hv
+    have hfloor := Nat.div_mul_le_self (s-lo) (b-1)
+    have hlo : s-lo ≤ s := Nat.sub_le _ _
+    have hhi : s-hi ≤ s := Nat.sub_le _ _
+    simp only [majorizingCandidates,List.mem_cons,List.not_mem_nil,or_false] at hv
+    rcases hv with he | he | he | he
+    · omega
+    · omega
+    · rw [he]
+      exact (min_le_left _ _).trans hlo
+    · rw [he]
+      exact max_le hhi (hfloor.trans hlo)
+  let m := s-v
+  have hmv : s-m = v := by dsimp [m]; omega
+  have hmb : s-m ≤ m*(b-1) := by
+    rw [Nat.mul_sub_left_distrib,Nat.mul_one]
+    change s ≤ m*b at hvbudget
+    omega
+  have hm : m ∈ thresholdSupportCandidates s b l0 :=
+    List.mem_map.mpr ⟨v,hv,rfl⟩
+  obtain ⟨hd0,hd1,hd⟩ := thresholdCandidateSlack_log_sound p f s b m hb' hmb hp hf hpos
+  rw [hmv] at hd
+  have hproduct : 1-(thresholdCandidateSlack p s b m : ℝ) ≤ (xs.map f).prod := by
+    rw [hlogprod]
+    exact hd.trans (Real.exp_le_exp.mpr (neg_le_neg hdom))
+  let C := thresholdCandidateSlack p s b
+  have hC (k : Nat) : 0 ≤ C k ∧ C k ≤ 1 := by
+    obtain ⟨h0,h1,_⟩ := thresholdCandidateSlack_sound p f s b k hp hf
+    exact ⟨h0,h1⟩
+  have hfold (ys : List Nat) (d : Rat) (hd : 0 ≤ d ∧ d ≤ 1) :
+      let D := ys.foldl (fun e k => max e (C k)) d
+      0 ≤ D ∧ D ≤ 1 ∧ d ≤ D ∧ ∀ k ∈ ys, C k ≤ D := by
+    induction ys generalizing d with
+    | nil => simp [hd.1,hd.2]
+    | cons a ys ih =>
+      let e := max d (C a)
+      have he : 0 ≤ e ∧ e ≤ 1 :=
+        ⟨hd.1.trans (le_max_left _ _),max_le hd.2 (hC a).2⟩
+      have hh := ih e he
+      refine ⟨hh.1,hh.2.1,(le_max_left _ _).trans hh.2.2.1,?_⟩
+      intro k hk
+      rcases List.mem_cons.mp hk with rfl | hk
+      · exact (le_max_right _ _).trans hh.2.2.1
+      · exact hh.2.2.2 k hk
+  let D := (thresholdSupportCandidates s b l0).foldl (fun e k => max e (C k)) 0
+  have hD := hfold (thresholdSupportCandidates s b l0) 0 (by norm_num)
+  have hle : C m ≤ D := hD.2.2.2 m hm
+  have hleR : (C m : ℝ) ≤ (D : ℝ) := by exact_mod_cast hle
+  have hfinal : 1-(D : ℝ) ≤ (xs.map f).prod := by
+    change 1-(C m : ℝ) ≤ _ at hproduct
+    linarith only [hleR,hproduct]
+  change 0 ≤ discreteThresholdSlackCandidate p l0 l1 linf ∧
+    discreteThresholdSlackCandidate p l0 l1 linf ≤ 1 ∧
+    1-(discreteThresholdSlackCandidate p l0 l1 linf : ℝ) ≤ _
+  have he : discreteThresholdSlackCandidate p l0 l1 linf = D := by
+    simp only [discreteThresholdSlackCandidate,show min l1 (l0*linf) = s from rfl,
+      show min linf s = b from rfl,ite_eq_right hz,ite_eq_right hb]
+    rfl
+  rw [he]
+  exact ⟨hD.1,hD.2.1,hfinal⟩
+
 /-- Compare aligned independent releases using a common set of shared
     coordinates. The good laws suppress all exclusive coordinates. Each
     side has its own suppression weights: absent keys cost nothing.

@@ -862,3 +862,20 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       decide (999999000*p ≤ big ∧ big ≤ 1000001000*p) &&
       repeatedSlackUpper 1 100 == 1 do
     throw (IO.userError "rare-event probability aggregation")
+
+-- Compare the four-candidate evaluation with exhaustive allocations
+-- under small integer budgets, using the exact Laplace tail at exp(-1/b)=1/2.
+#eval show IO Unit from do
+  let p (a : Nat) : Rat := 1 / (3 * (2 : Rat)^(7-a))
+  let rec exhaustive (n s b : Nat) : Rat :=
+    match n with
+    | 0 => 0
+    | n+1 => (List.range (min s b+1)).foldl (fun d a =>
+        max d (productSlack (if a = 0 then 0 else p a) (exhaustive n (s-a) b))) 0
+  for n in [:5] do
+    for s in [:11] do
+      for b in [:5] do
+        let expected := exhaustive n s b
+        let actual := discreteThresholdSlackCandidate p n s b
+        unless decide (expected ≤ actual ∧ actual ≤ expected+1/10^12) do
+          throw (IO.userError s!"threshold majorization: {n}, {s}, {b}")
