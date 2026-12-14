@@ -752,7 +752,14 @@ else:
 # sqrt(2) rather than 2 replacement multiplier.
 domain = dp.moments_domain([(2, 2.), (1, 1., True)], max_rows=1)
 weighted = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
-    blocks=[(1., (1, 0, 0))])
-assert weighted([[[1., 1.], [.5]]]) == [.5, .5, .5, .5]
+    blocks=[(1., (1, 0), 1.414213562373095)])
+assert weighted([[[1., 1.], [.5]]]) == [.5, 0.7071067811865475, .5]
 assert not domain.member([[[1., 1.], [-.5]]])
 assert weighted.input_domain == domain and weighted.map(2) < 6
+
+# Diagonal-only blocks use the same field bounds without materializing
+# unused off-diagonal coordinates.
+diagonal = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., (1, 0), None)])
+assert diagonal([[[1., 1.], [.5]]]) == [.5, .5]
+assert diagonal.map(2) < 6

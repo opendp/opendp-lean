@@ -36,7 +36,7 @@ theorem momentProductIndices_sum {I : Type} (v : I → Rat) (fields : List (List
       rw [List.sum_map_mul_left,ih]
       ring
 
-private theorem momentFold_product {I : Type} (xs : List I) (a : Rat) (x : I → Rat) :
+theorem momentFold_product {I : Type} (xs : List I) (a : Rat) (x : I → Rat) :
     xs.foldl (fun r i => r * x i) a = a * (xs.map x).prod := by
   induction xs generalizing a with
   | nil => simp

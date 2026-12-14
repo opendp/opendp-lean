@@ -235,10 +235,12 @@ def ffiMakeFieldMoments (s : PackedSpace) (scales lengths indices kinds offScale
       rest := rest.drop len
       let block ← if kind == 0 then
           some (MomentProductBlock.certify ⟨scale,fields⟩)
-        else if kind == 1 then
-          match fields with
-          | [i] => makeCompactGramBlock? domain i scale off
-          | _ => none
+        else if kind == 1 || kind == 2 then
+          match fields.getLast? with
+          | some i => if kind == 1 then
+              makeCompactGramBlock? domain i scale off fields.dropLast
+            else makeDiagonalGramBlock? domain i scale fields.dropLast
+          | none => none
         else none
       blocks := blocks.push block
     let t ← makeCertifiedFieldBlocks? domain d.maxRows blocks.toList d.vector.size.isSome
