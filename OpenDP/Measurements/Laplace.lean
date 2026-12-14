@@ -489,6 +489,14 @@ private theorem laplaceTail_real (num den k : Nat) :
   congr 2
   ring
 
+/-- Real-valued exact geometric upper tail. -/
+theorem laplaceAt_upper_tail_real (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x : Int) (k : Nat) :
+    (Law.mass (laplaceAt num den hn hd x).law
+      (fun z => decide (x+(k : Int) ≤ z))).toReal =
+      Real.exp (-((den : ℝ)/num)*(k : ℝ))/(1+Real.exp (-(den : ℝ)/num)) := by
+  rw [laplaceAt_upper_tail,laplaceTail_real]
+
 /-- Certified upper bound on the one-sided discrete Laplace tail at a
     nonnegative integer offset. Reuse the profile's exponential enclosures. -/
 def discreteLaplaceTailUpper (num den k : Nat) : Rat :=

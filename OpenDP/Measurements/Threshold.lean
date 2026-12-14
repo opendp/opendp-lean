@@ -159,26 +159,26 @@ theorem integerThresholdMap_normalized
 
 /-- The worst exclusive-key retention probability uses the largest allowed
     magnitude, and strict integer retention adds one to the tail offset. -/
-theorem discreteLaplaceThreshold_suppression
+theorem discreteLaplaceThreshold_suppression_exact
     (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (threshold x : Int) (d : Nat) (hx : x.natAbs ≤ d)
     (ht : d ≤ threshold.natAbs) :
-    1 - slack (discreteLaplaceTailUpper num den (threshold.natAbs-d+1)) ≤
+    1 - Law.mass (laplaceAt num den hn hd x).law
+      (fun z => decide (x+((threshold.natAbs-d+1 : Nat) : Int) ≤ z)) ≤
       (integerThresholdAt (laplaceAt num den hn hd) threshold x).law none := by
   let k := threshold.natAbs-d+1
   let p : Law Int := (laplaceAt num den hn hd x).law
   have hk : (k : Int) = (threshold.natAbs : Int)-(d : Int)+1 := by
     dsimp [k]
     omega
-  have htail := discreteLaplaceTailUpper_sound num den hn hd x k
   have hret : p.mass (integerThresholdKeep threshold) ≤
-      slack (discreteLaplaceTailUpper num den k) := by
+      Law.mass p (fun z => decide (x+(k : Int) ≤ z)) := by
     by_cases hs : threshold < 0
     · have he : p.mass (fun z => decide (z ≤ x-(k : Int))) =
           p.mass (fun z => decide (x+(k : Int) ≤ z)) := by
         dsimp [p]
         rw [laplaceAt_lower_tail,laplaceAt_upper_tail]
-      refine le_trans ?_ (he.le.trans htail)
+      refine le_trans ?_ he.le
       unfold Law.mass
       apply tsum_le_tsum
       intro z
@@ -186,16 +186,24 @@ theorem discreteLaplaceThreshold_suppression
       · have hh : z ≤ x-(k : Int) := by omega
         simp [integerThresholdKeep,hs,hz,hh]
       · simp [integerThresholdKeep,hs,hz]
-    · refine le_trans ?_ htail
-      unfold Law.mass
+    · unfold Law.mass
       apply tsum_le_tsum
       intro z
       by_cases hz : threshold < z
       · have hh : x+(k : Int) ≤ z := by omega
-        simp [p,integerThresholdKeep,hs,hz,hh]
+        simp [integerThresholdKeep,hs,hz,hh]
       · simp [integerThresholdKeep,hs,hz]
   exact (tsub_le_tsub_left hret 1).trans
     (integerThresholdAt_suppression _ (laplaceAt_normalized num den hn hd) threshold x)
+
+theorem discreteLaplaceThreshold_suppression
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (threshold x : Int) (d : Nat) (hx : x.natAbs ≤ d)
+    (ht : d ≤ threshold.natAbs) :
+    1 - slack (discreteLaplaceTailUpper num den (threshold.natAbs-d+1)) ≤
+      (integerThresholdAt (laplaceAt num den hn hd) threshold x).law none :=
+  (tsub_le_tsub_left (discreteLaplaceTailUpper_sound num den hn hd x _) 1).trans
+    (discreteLaplaceThreshold_suppression_exact num den hn hd threshold x d hx ht)
 
 /-- Support sizes corresponding to the four excess-budget candidates. -/
 def thresholdSupportCandidates (s b n : Nat) : List Nat :=
@@ -610,6 +618,131 @@ theorem thresholdSharedLaplace_bound (num den : Nat) (hn : 0 < num) (hd : 0 < de
   apply Real.exp_le_exp.mpr
   exact div_le_div_of_nonneg_right
     (mul_le_mul_of_nonneg_left (by exact_mod_cast hcost) (by positivity)) (by positivity)
+
+/-- Worst-case suppression at contribution magnitude a. Above the
+    admissible threshold range the proof-side function is extended
+    constantly, so all values remain strictly positive. -/
+noncomputable def laplaceThresholdSuppression (num den T a : Nat) : ℝ :=
+  1-Real.exp (-((den : ℝ)/num)*((T-a+1 : Nat) : ℝ))/
+    (1+Real.exp (-(den : ℝ)/num))
+
+theorem laplaceThresholdSuppression_bounds (num den T a : Nat)
+    (hn : 0 < num) :
+    0 < laplaceThresholdSuppression num den T a ∧
+      laplaceThresholdSuppression num den T a ≤ 1 := by
+  have hr : 0 ≤ (den : ℝ)/num := by positivity
+  have hp := Real.exp_pos (-(den : ℝ)/num)
+  have he : Real.exp (-((den : ℝ)/num)*((T-a+1 : Nat) : ℝ)) ≤ 1 := by
+    rw [← Real.exp_zero]
+    apply Real.exp_le_exp.mpr
+    exact mul_nonpos_of_nonpos_of_nonneg (neg_nonpos.mpr hr) (by positivity)
+  have hd : 0 < 1+Real.exp (-(den : ℝ)/num) := by linarith
+  unfold laplaceThresholdSuppression
+  constructor
+  · apply sub_pos.mpr
+    exact (div_lt_one hd).mpr (by linarith)
+  · have hh : 0 ≤ Real.exp (-((den : ℝ)/num)*((T-a+1 : Nat) : ℝ))/
+        (1+Real.exp (-(den : ℝ)/num)) := by positivity
+    linarith
+
+theorem laplaceThresholdSuppression_antitone (num den T i j : Nat)
+    (hn : 0 < num) (hij : i ≤ j) :
+    laplaceThresholdSuppression num den T j ≤ laplaceThresholdSuppression num den T i := by
+  have hr : 0 ≤ (den : ℝ)/num := by positivity
+  have hk : ((T-j+1 : Nat) : ℝ) ≤ ((T-i+1 : Nat) : ℝ) := by
+    exact_mod_cast (show T-j+1 ≤ T-i+1 by omega)
+  unfold laplaceThresholdSuppression
+  apply sub_le_sub_left
+  apply div_le_div_of_nonneg_right _ (by positivity)
+  exact Real.exp_le_exp.mpr (mul_le_mul_of_nonpos_left hk (neg_nonpos.mpr hr))
+
+/-- Geometric tails imply convex negative-log suppression on the
+    positive contribution interval. -/
+theorem laplaceThresholdSuppression_convex (num den T i j : Nat)
+    (hn : 0 < num) (hij : i ≤ j) (hj : j < T) :
+    -Real.log (laplaceThresholdSuppression num den T (i+1))+
+      Real.log (laplaceThresholdSuppression num den T i) ≤
+    -Real.log (laplaceThresholdSuppression num den T (j+1))+
+      Real.log (laplaceThresholdSuppression num den T j) := by
+  let f := laplaceThresholdSuppression num den T
+  let r := Real.exp (-(den : ℝ)/num)
+  have hr : 0 < r := Real.exp_pos _
+  have hr1 : r ≤ 1 := by
+    unfold r
+    rw [← Real.exp_zero]
+    apply Real.exp_le_exp.mpr
+    exact div_nonpos_of_nonpos_of_nonneg (neg_nonpos.mpr (by positivity)) (by positivity)
+  have hstep (a : Nat) (ha : a < T) : r*f (a+1) = f a+r-1 := by
+    have hk : T-a+1 = T-(a+1)+1+1 := by omega
+    have he : Real.exp (-((den : ℝ)/num)*((T-a+1 : Nat) : ℝ)) =
+        Real.exp (-((den : ℝ)/num)*((T-(a+1)+1 : Nat) : ℝ))*r := by
+      calc
+        _ = Real.exp (-((den : ℝ)/num)*((T-(a+1)+1+1 : Nat) : ℝ)) :=
+          congrArg (fun k : Nat => Real.exp (-((den : ℝ)/num)*(k : ℝ))) hk
+        _ = _ := by
+          push_cast
+          rw [mul_add,Real.exp_add,mul_one]
+          simp only [r,neg_div]
+    unfold f laplaceThresholdSuppression
+    rw [he]
+    have hd : 1+r ≠ 0 := by linarith
+    change r*(1-Real.exp (-((den : ℝ)/num)*((T-(a+1)+1 : Nat) : ℝ))/(1+r)) =
+      1-Real.exp (-((den : ℝ)/num)*((T-(a+1)+1 : Nat) : ℝ))*r/(1+r)+r-1
+    field_simp [hd]; ring
+  have hi := hstep i (hij.trans_lt hj)
+  have hjs := hstep j hj
+  have hm : f j ≤ f i := laplaceThresholdSuppression_antitone num den T i j hn hij
+  have hp : f i*f (j+1) ≤ f j*f (i+1) := by
+    apply (mul_le_mul_iff_right₀ hr).mp
+    nlinarith only [congrArg (fun v : ℝ => f i*v) hjs,
+      congrArg (fun v : ℝ => f j*v) hi,
+      mul_nonneg (sub_nonneg.mpr hm) (sub_nonneg.mpr hr1)]
+  have hpos (a : Nat) : 0 < f a := (laplaceThresholdSuppression_bounds num den T a hn).1
+  have hl := Real.log_le_log (mul_pos (hpos i) (hpos (j+1))) hp
+  rw [Real.log_mul (ne_of_gt (hpos i)) (ne_of_gt (hpos (j+1))),
+    Real.log_mul (ne_of_gt (hpos j)) (ne_of_gt (hpos (i+1)))] at hl
+  change -Real.log (f (i+1))+Real.log (f i) ≤
+    -Real.log (f (j+1))+Real.log (f j)
+  linarith only [hl]
+
+/-- Numerical privacy map for the exclusive-key retention event. -/
+def discreteLaplaceThresholdSlack (num den T l0 l1 linf : Nat) : Rat :=
+  discreteThresholdSlackCandidate (fun a => discreteLaplaceTailUpper num den (T-a+1))
+    l0 l1 linf
+
+theorem discreteLaplaceThresholdSlack_sound (num den T l0 l1 linf : Nat)
+    (hn : 0 < num) (hd : 0 < den) (ht : linf ≤ T)
+    (xs : List Nat) (hcap : ∀ a ∈ xs, 0 < a ∧ a ≤ linf)
+    (hlen : xs.length ≤ l0) (hsum : xs.sum ≤ l1) :
+    let d := discreteLaplaceThresholdSlack num den T l0 l1 linf
+    0 ≤ d ∧ d ≤ 1 ∧
+      1-(d : ℝ) ≤ (xs.map (laplaceThresholdSuppression num den T)).prod := by
+  let f := laplaceThresholdSuppression num den T
+  let p (a : Nat) := discreteLaplaceTailUpper num den (T-a+1)
+  have hp (a : Nat) : 0 ≤ p a ∧ p a ≤ 1 := by
+    unfold p discreteLaplaceTailUpper
+    exact ⟨le_min (by norm_num) (le_max_left _ _),min_le_left _ _⟩
+  have hf (a : Nat) : 1-(p a : ℝ) ≤ f a := by
+    let e : Int → Bool := fun z => decide (((T-a+1 : Nat) : Int) ≤ z)
+    let v := Law.mass (laplaceAt num den hn hd 0).law e
+    have htail : v ≤ slack (p a) := by
+      simpa [v,e,p] using discreteLaplaceTailUpper_sound num den hn hd 0 (T-a+1)
+    have hv : v ≠ ∞ := ne_top_of_le_ne_top (by simp [slack]) htail
+    have hh := (ENNReal.toReal_le_toReal hv (by simp [slack])).mpr htail
+    rw [show v.toReal = Real.exp (-((den : ℝ)/num)*((T-a+1 : Nat) : ℝ))/
+      (1+Real.exp (-(den : ℝ)/num)) by
+        simpa [v,e] using laplaceAt_upper_tail_real num den hn hd 0 (T-a+1),
+      slack,ENNReal.toReal_ofReal (by exact_mod_cast (hp a).1)] at hh
+    unfold f laplaceThresholdSuppression
+    linarith
+  have hpos (a : Nat) : 0 < f a := (laplaceThresholdSuppression_bounds num den T a hn).1
+  have hf1 (a : Nat) : f a ≤ 1 := (laplaceThresholdSuppression_bounds num den T a hn).2
+  have hm (a : Nat) (ha : 1 ≤ a) (_ : a ≤ linf) : -Real.log (f 1) ≤ -Real.log (f a) :=
+    neg_le_neg (Real.log_le_log (hpos a)
+      (laplaceThresholdSuppression_antitone num den T 1 a hn ha))
+  exact discreteThresholdSlackCandidate_sound p f xs l0 l1 linf hp hf hpos hf1 hm
+    (fun i j _ hij hj => laplaceThresholdSuppression_convex num den T i j hn hij (hj.trans_le ht))
+    hcap hlen hsum
 
 /-- Compare aligned independent releases using a common set of shared
     coordinates. The good laws suppress all exclusive coordinates. Each
