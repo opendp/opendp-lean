@@ -445,104 +445,55 @@ theorem discreteLaplaceThreshold_suppression
 def discreteGaussianThresholdTailUpper (num den k : Nat) : Rat :=
   min 1 (max 0 (Numerics.shiftedExpUpper (-gaussianRho num den k)))
 
-theorem discreteGaussianThresholdTail_bound
+/-- A signed threshold is contained in the corresponding translated
+    Gaussian upper tail, by reflection for negative thresholds. -/
+theorem discreteGaussianThresholdTail_le
     (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (threshold x : Int) (d : Nat) (hx : x.natAbs ≤ d)
     (ht : d ≤ threshold.natAbs) :
     Law.mass (gaussianAt num den hn hd x).law (integerThresholdKeep threshold) ≤
-      ENNReal.ofReal (Real.exp (-(gaussianRho num den (threshold.natAbs-d+1) : ℝ))) := by
-  let k := threshold.natAbs-d+1
-  let y : Int := if threshold < 0 then x-(k : Int) else x+(k : Int)
+      Law.mass (gaussianAt num den hn hd x).law
+        (fun z => decide (x+((threshold.natAbs-d+1 : Nat) : Int) ≤ z)) := by
   let p := gaussianAt num den hn hd x
-  let q := gaussianAt num den hn hd y
-  let c : ℝ := (den : ℝ)^2/(2*(num : ℝ)^2)
-  let w := ENNReal.ofReal (Real.exp (-c*(k : ℝ)^2))
-  have hc : 0 ≤ c := by dsimp [c]; positivity
-  have hk : (k : Int) = (threshold.natAbs : Int)-(d : Int)+1 := by
-    dsimp [k]
-    omega
-  have hq : q.Normalized :=
-    Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
-  have hsq (z : Int) (hz : integerThresholdKeep threshold z = true) :
-      (k : ℝ)^2+((z : ℝ)-(y : ℝ))^2 ≤ ((z : ℝ)-(x : ℝ))^2 := by
-    by_cases hs : threshold < 0
-    · have hz' : z < threshold := by simpa [integerThresholdKeep,hs] using hz
-      have h : z ≤ x-(k : Int) := by omega
-      have h' : (z : ℝ) ≤ (x : ℝ)-(k : ℝ) := by exact_mod_cast h
-      have hky : (y : ℝ) = (x : ℝ)-(k : ℝ) := by simp [y,hs]
-      rw [hky]
-      nlinarith [mul_nonneg (Nat.cast_nonneg k : (0 : ℝ) ≤ k) (sub_nonneg.mpr h')]
-    · have hz' : threshold < z := by simpa [integerThresholdKeep,hs] using hz
-      have h : x+(k : Int) ≤ z := by omega
-      have h' : (x : ℝ)+(k : ℝ) ≤ (z : ℝ) := by exact_mod_cast h
-      have hky : (y : ℝ) = (x : ℝ)+(k : ℝ) := by simp [y,hs]
-      rw [hky]
-      nlinarith [mul_nonneg (Nat.cast_nonneg k : (0 : ℝ) ≤ k) (sub_nonneg.mpr h')]
-  have hpoint (z : Int) (hz : integerThresholdKeep threshold z = true) :
-      p.law z ≤ w*q.law z := by
-    dsimp only [p,q,w]
-    rw [gaussianAt_law,gaussianAt_law]
-    unfold gaussianWeight
-    change _ ≤ ENNReal.ofReal (Real.exp (-c*(k : ℝ)^2)) *
-      ((Sampler.discreteGaussian num den hn hd).law 0 *
-        ENNReal.ofReal (Real.exp (-c*((z : ℝ)-(y : ℝ))^2)))
-    rw [← mul_assoc,mul_comm (ENNReal.ofReal (Real.exp (-c*(k : ℝ)^2))),mul_assoc,
-      ← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-    apply mul_le_mul' le_rfl
-    apply ENNReal.ofReal_le_ofReal
-    apply Real.exp_le_exp.mpr
-    have h := mul_le_mul_of_nonneg_left (hsq z hz) hc
-    change -c*((z : ℝ)-(x : ℝ))^2 ≤ -c*(k : ℝ)^2 + -c*((z : ℝ)-(y : ℝ))^2
-    linarith
-  have hmass : Law.mass p.law (integerThresholdKeep threshold) ≤ w := by
+  by_cases hs : threshold < 0
+  · have he := gaussianAt_lower_tail num den hn hd x (threshold.natAbs-d+1)
+    apply le_trans _ he.le
     unfold Law.mass
-    calc
-      _ ≤ ∑' z, w*q.law z := by
-        apply tsum_le_tsum
-        intro z
-        change (if integerThresholdKeep threshold z then p.law z else 0) ≤ w*q.law z
-        split
-        next hz => exact hpoint z hz
-        next _ => exact zero_le
-      _ = w := by rw [ENNReal.tsum_mul_left, hq, mul_one]
-  have he : -c*(k : ℝ)^2 = -(gaussianRho num den k : ℝ) := by
+    apply tsum_le_tsum
+    intro z
+    by_cases hz : z < threshold
+    · have hh : z ≤ x-((threshold.natAbs-d+1 : Nat) : Int) := by omega
+      change (if integerThresholdKeep threshold z then p.law z else 0) ≤
+        (if decide (z ≤ x-((threshold.natAbs-d+1 : Nat) : Int)) then p.law z else 0)
+      rw [show integerThresholdKeep threshold z = true by simp [integerThresholdKeep,hs,hz],
+        decide_eq_true hh]
+    · simp [integerThresholdKeep,hs,hz]
+  · unfold Law.mass
+    apply tsum_le_tsum
+    intro z
+    by_cases hz : threshold < z
+    · have hh : x+((threshold.natAbs-d+1 : Nat) : Int) ≤ z := by omega
+      change (if integerThresholdKeep threshold z then p.law z else 0) ≤
+        (if decide (x+((threshold.natAbs-d+1 : Nat) : Int) ≤ z) then p.law z else 0)
+      rw [show integerThresholdKeep threshold z = true by simp [integerThresholdKeep,hs,hz],
+        decide_eq_true hh]
+    · simp [integerThresholdKeep,hs,hz]
+
+theorem gaussianUpperTail_exp_bound (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x : Int) (k : Nat) :
+    Law.mass (gaussianAt num den hn hd x).law (fun z => decide (x+(k : Int) ≤ z)) ≤
+      ENNReal.ofReal (Real.exp (-(gaussianRho num den k : ℝ))) := by
+  have h := gaussianAt_upper_tail_shift num den hn hd x 0 k
+  have hnorm := Law.mass_le_one_of_probability (gaussianAt num den hn hd x).law
+    (Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _))
+    (fun z => decide (x+((0 : Nat) : Int) ≤ z))
+  have he : -((den : ℝ)^2/(2*(num : ℝ)^2))*(2*(0 : ℝ)*(k : ℝ)+(k : ℝ)^2) =
+      -(gaussianRho num den k : ℝ) := by
     unfold gaussianRho
-    dsimp [c]
     push_cast
     ring
-  change _ ≤ ENNReal.ofReal (Real.exp (-(gaussianRho num den k : ℝ)))
-  rw [← he]
-  exact hmass
-
-theorem discreteGaussianThresholdTailUpper_sound
-    (num den : Nat) (hn : 0 < num) (hd : 0 < den)
-    (threshold x : Int) (d : Nat) (hx : x.natAbs ≤ d)
-    (ht : d ≤ threshold.natAbs) :
-    Law.mass (gaussianAt num den hn hd x).law (integerThresholdKeep threshold) ≤
-      slack (discreteGaussianThresholdTailUpper num den (threshold.natAbs-d+1)) := by
-  let k := threshold.natAbs-d+1
-  unfold discreteGaussianThresholdTailUpper slack
-  rw [Rat.cast_min,Rat.cast_max,Rat.cast_one,Rat.cast_zero,ENNReal.ofReal_min]
-  apply le_min
-  · simpa only [ENNReal.ofReal_one] using
-      (Law.mass_le_one_of_probability (gaussianAt num den hn hd x).law
-        (Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _))
-        (integerThresholdKeep threshold))
-  · apply (discreteGaussianThresholdTail_bound num den hn hd threshold x d hx ht).trans
-    apply ENNReal.ofReal_le_ofReal
-    simpa only [Rat.cast_neg,k] using
-      (Numerics.shiftedExpUpper_sound (-gaussianRho num den k)).trans
-        (le_max_right (0 : ℝ) (Numerics.shiftedExpUpper (-gaussianRho num den k) : ℝ))
-
-theorem discreteGaussianThreshold_suppression
-    (num den : Nat) (hn : 0 < num) (hd : 0 < den)
-    (threshold x : Int) (d : Nat) (hx : x.natAbs ≤ d)
-    (ht : d ≤ threshold.natAbs) :
-    1 - slack (discreteGaussianThresholdTailUpper num den (threshold.natAbs-d+1)) ≤
-      (integerThresholdAt (gaussianAt num den hn hd) threshold x).law none :=
-  (tsub_le_tsub_left (discreteGaussianThresholdTailUpper_sound num den hn hd threshold x d hx ht) 1).trans
-    (integerThresholdAt_suppression _ (fun _ =>
-      Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)) threshold x)
+  simp only [Nat.zero_add,Nat.cast_zero,he] at h
+  exact h.trans ((mul_le_mul' le_rfl hnorm).trans_eq (mul_one _))
 
 /-- Support sizes corresponding to the four excess-budget candidates. -/
 def thresholdSupportCandidates (s b n : Nat) : List Nat :=
@@ -1794,30 +1745,15 @@ private theorem gaussianThresholdSuppression_le (num den : Nat)
   have hkr : T-x.natAbs+1 = k+r := by dsimp [k,r]; omega
   have hret : Law.mass p.law (integerThresholdKeep threshold) ≤ tail (k+r) := by
     rw [← hkr]
-    by_cases hs : threshold < 0
-    · have he := gaussianAt_lower_tail num den hn hd x (T-x.natAbs+1)
-      apply le_trans _ he.le
-      unfold Law.mass
-      apply tsum_le_tsum
-      intro z
-      by_cases hz : z < threshold
-      · have hh : z ≤ x-((T-x.natAbs+1 : Nat) : Int) := by dsimp [T]; omega
-        change (if integerThresholdKeep threshold z then p.law z else 0) ≤
-          (if decide (z ≤ x-((T-x.natAbs+1 : Nat) : Int)) then p.law z else 0)
-        rw [show integerThresholdKeep threshold z = true by simp [integerThresholdKeep,hs,hz],
-          decide_eq_true hh]
-      · simp [integerThresholdKeep,hs,hz]
-    · unfold Law.mass
-      apply tsum_le_tsum
-      intro z
-      by_cases hz : threshold < z
-      · have hh : x+((T-x.natAbs+1 : Nat) : Int) ≤ z := by dsimp [T]; omega
-        change (if integerThresholdKeep threshold z then p.law z else 0) ≤
-          (if decide (x+((T-x.natAbs+1 : Nat) : Int) ≤ z) then p.law z else 0)
-        rw [show integerThresholdKeep threshold z = true by simp [integerThresholdKeep,hs,hz],
-          decide_eq_true hh]
-      · simp [integerThresholdKeep,hs,hz]
-  have hshift := gaussianAt_upper_tail_shift num den hn hd x k r
+    exact discreteGaussianThresholdTail_le num den hn hd threshold x x.natAbs le_rfl (hx.trans hb)
+  have hshift : tail (k+r) ≤
+      ENNReal.ofReal (Real.exp (-(2*((den : ℝ)^2/(2*(num : ℝ)^2))*(k : ℝ)*(r : ℝ)))) * tail k := by
+    apply (gaussianAt_upper_tail_shift num den hn hd x k r).trans
+    apply mul_le_mul' _ le_rfl
+    apply ENNReal.ofReal_le_ofReal
+    apply Real.exp_le_exp.mpr
+    have hc : 0 ≤ (den : ℝ)^2/(2*(num : ℝ)^2) := by positivity
+    nlinarith only [mul_nonneg hc (sq_nonneg (r : ℝ))]
   have he : (rate : ℝ) * (r : ℝ) =
       2*((den : ℝ)^2/(2*(num : ℝ)^2))*(k : ℝ)*(r : ℝ) := by
     unfold rate gaussianThresholdRate gaussianRho
@@ -1829,21 +1765,15 @@ private theorem gaussianThresholdSuppression_le (num den : Nat)
     unfold A gaussianThresholdAmplitude slack
     rw [Rat.cast_min,ENNReal.ofReal_min]
     apply le_min
-    · have h := discreteGaussianThresholdTailUpper_sound num den hn hd
-        ((T-b : Nat) : Int) 0 0 (by simp) (by simp)
-      have ht : Law.mass (gaussianAt num den hn hd 0).law (integerThresholdKeep ((T-b : Nat) : Int)) =
-          tail k := by
-        have hh : integerThresholdKeep ((T-b : Nat) : Int) =
-            (fun z => decide ((0 : Int)+(k : Int) ≤ z)) := by
-          funext z
-          unfold integerThresholdKeep k
-          simp only [not_lt.mpr (Int.natCast_nonneg _),ite_false,zero_add]
-          congr 1
-        rw [hh,gaussianAt_upper_tail]
-        unfold tail p
-        rw [gaussianAt_upper_tail]
-      rw [ht] at h
-      simpa only [Int.natAbs_natCast,Nat.sub_zero,k,slack] using h
+    · apply (gaussianUpperTail_exp_bound num den hn hd x k).trans
+      apply ENNReal.ofReal_le_ofReal
+      unfold discreteGaussianThresholdTailUpper
+      push_cast
+      apply le_min
+      · rw [← Real.exp_zero]
+        exact Real.exp_le_exp.mpr (neg_nonpos.mpr (by unfold gaussianRho; positivity))
+      · simpa only [Rat.cast_neg,k] using
+          (Numerics.shiftedExpUpper_sound (-gaussianRho num den k)).trans (le_max_right (0 : ℝ) _)
     · have h := gaussianAt_upper_tail_integral num den hn hd x (T-b)
       have harg : Real.sqrt ((den : ℝ)^2/(2*(num : ℝ)^2))*((T-b : Nat) : ℝ) =
           Real.sqrt (1/2)*(((T-b : Nat)*(den : Rat)/num : Rat) : ℝ) := by

@@ -328,11 +328,11 @@ theorem gaussianAt_upper_tail (num den : Nat) (hn : 0 < num) (hd : 0 < den)
 theorem gaussianAt_upper_tail_shift (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (x : Int) (k r : Nat) :
     Law.mass (gaussianAt num den hn hd x).law (fun z => decide (x+((k+r : Nat) : Int) ≤ z)) ≤
-      ENNReal.ofReal (Real.exp (-(2*((den : ℝ)^2/(2*(num : ℝ)^2))*(k : ℝ)*(r : ℝ)))) *
+      ENNReal.ofReal (Real.exp (-((den : ℝ)^2/(2*(num : ℝ)^2))*(2*(k : ℝ)*(r : ℝ)+(r : ℝ)^2))) *
         Law.mass (gaussianAt num den hn hd x).law (fun z => decide (x+(k : Int) ≤ z)) := by
   let c : ℝ := (den : ℝ)^2/(2*(num : ℝ)^2)
   let C := (Sampler.discreteGaussian num den hn hd).law 0
-  let w := ENNReal.ofReal (Real.exp (-(2*c*(k : ℝ)*(r : ℝ))))
+  let w := ENNReal.ofReal (Real.exp (-c*(2*(k : ℝ)*(r : ℝ)+(r : ℝ)^2)))
   rw [gaussianAt_upper_tail,gaussianAt_upper_tail]
   change C * (∑' n : Nat, ENNReal.ofReal (Real.exp (-c*((n+(k+r) : Nat) : ℝ)^2))) ≤
     w*(C*(∑' n : Nat, ENNReal.ofReal (Real.exp (-c*((n+k : Nat) : ℝ)^2))))
@@ -347,7 +347,7 @@ theorem gaussianAt_upper_tail_shift (num den : Nat) (hn : 0 < num) (hd : 0 < den
   apply Real.exp_le_exp.mpr
   push_cast
   have hc : 0 ≤ c := by dsimp [c]; positivity
-  have h : 0 ≤ 2*(n : ℝ)*r+(r : ℝ)^2 := by positivity
+  have h : 0 ≤ 2*(n : ℝ)*r := by positivity
   nlinarith only [mul_nonneg hc h]
 
 theorem gaussianAt_lower_tail (num den : Nat) (hn : 0 < num) (hd : 0 < den)
