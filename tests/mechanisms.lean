@@ -919,3 +919,16 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
     | throw (IO.userError "fair bit-vector response rejected")
   unless (epsilon (fair.map true)).toNatBits == 0 do
     throw (IO.userError "fair bit-vector response is not zero-DP")
+
+-- With maximum weight one, at most two coordinates differ, even
+-- when the output vector has three entries.
+#eval show IO Unit from do
+  let some m := makeRandomizedResponseBitVector ⟨3,1⟩ 0.5
+    | throw (IO.userError "bit-vector RR construction")
+  let some r := (m.map true).forward.renyi
+    | throw (IO.userError "missing bit-vector Rényi certificate")
+  let some values := r.curve #[Numerics.ofFloat 2.]
+    | throw (IO.userError "bit-vector Rényi curve evaluation")
+  let v := Numerics.toFloat values[0]
+  unless 1.69459572077 ≤ v && v < 1.69459572080 do
+    throw (IO.userError "bit-vector Hamming-scaled Rényi bound")

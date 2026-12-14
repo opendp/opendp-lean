@@ -185,6 +185,33 @@ theorem rrBitVector_bound (num : Nat) (hp : 0 < num) (hh : 2*num ≤ bernoulliGr
       _ ≤ (h : ℝ) * (rrBitCost num : ℝ) :=
         mul_le_mul_of_nonneg_right (by exact_mod_cast hd) hcr
 
+/-- Scale the rational log moment before rounding the Rényi divergence,
+    using the actual fixed-width Bernoulli probability. -/
+def rrBitVectorRenyi (num h : Nat) : Curve :=
+  rrRenyiCurve (fun alpha =>
+    (h : Rat) * max 0 (rrBooleanLogMoment (bernoulliGrid-num) alpha))
+
+theorem rrBitVectorRenyi_sound (num : Nat) (hp : 0 < num) (hh : 2*num ≤ bernoulliGrid)
+    (x y : List Bool) (hlen : x.length = y.length) (h : Nat) (hd : rrHamming x y ≤ h) :
+    RenyiCoreHolds (rrBitVectorRenyi num h) (rrBitVector num x).law (rrBitVector num y).law := by
+  apply rrRenyiCurve_sound
+  · intro z
+    exact ⟨Law.point_ne_top _ (rrBitVector_normalized num x) z,
+      Law.point_ne_top _ (rrBitVector_normalized num y) z⟩
+  · intro alpha ha
+    let c := max 0 (rrBooleanLogMoment (bernoulliGrid-num) alpha)
+    have hc : 0 ≤ c := le_max_left _ _
+    have ha' : (1 : ℝ) < alpha := by exact_mod_cast ha
+    have hc' : (0 : ℝ) ≤ c := by exact_mod_cast hc
+    have hb := rrBitVector_logMoment num x y hlen h hd (alpha : ℝ) (c : ℝ) ha' hc'
+      (by
+        intro a b hab
+        apply (rrBooleanLogMoment_sound (bernoulliGrid-num) (by omega) (by omega) a b hab alpha ha).trans
+        apply ENNReal.ofReal_le_ofReal
+        exact Real.exp_le_exp.mpr (by exact_mod_cast (le_max_right (0 : Rat)
+          (rrBooleanLogMoment (bernoulliGrid-num) alpha))))
+    simpa only [Rat.cast_mul,Rat.cast_natCast] using hb
+
 def makeRandomizedResponseBitVector64 (domain : BitVectorDomain) (num : Nat)
     (hp : 0 < num) (hh : 2*num ≤ bernoulliGrid) :
     VerifiedMeasurement BitVectorDomain DiscreteDistance (List Bool) :=
@@ -194,8 +221,8 @@ def makeRandomizedResponseBitVector64 (domain : BitVectorDomain) (num : Nat)
     inputMetric := .unit
     inputCompatible := True.intro
     eval := rrBitVector num
-    map := fun (d : Bool) => PrivacyGuarantee.pureDP
-      (if d then eps else Model.posZero FloatFormat.binary64)
+    map := fun (d : Bool) => if d then rrPureAndRenyi eps (rrBitVectorRenyi num h)
+      else PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
     normalized := fun x _ => rrBitVector_normalized num x
     private' := fun x y d hx hy hd => by
       change x.length = domain.size ∧ rrWeight x ≤ domain.maxWeight at hx
@@ -215,9 +242,11 @@ def makeRandomizedResponseBitVector64 (domain : BitVectorDomain) (num : Nat)
         exact PrivacyGuarantee.pureDP_sound _ _ _
           (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
       | true =>
-        exact PrivacyGuarantee.pureDP_sound _ _ _
+        exact rrPureAndRenyi_sound _ _ _ _
           (rrBitVector_bound num hp hh x y hlen h (bound x y hx hy))
-          (rrBitVector_bound num hp hh y x hlen.symm h (bound y x hy hx)) }
+          (rrBitVector_bound num hp hh y x hlen.symm h (bound y x hy hx))
+          (rrBitVectorRenyi_sound num hp hh x y hlen h (bound x y hx hy))
+          (rrBitVectorRenyi_sound num hp hh y x hlen.symm h (bound y x hy hx)) }
 
 def makeRandomizedResponseBitVector (domain : BitVectorDomain) (f : Float) :
     Option (VerifiedMeasurement BitVectorDomain DiscreteDistance (List Bool)) := do
