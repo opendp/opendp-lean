@@ -127,46 +127,46 @@ theorem ZCDPRepresentation.refl (b : ZCDPRepresentation) (p : Law A)
 /-- One common mixture witnesses the entire selected family of moments.
     Costs are exponents, so zCDP and RDP differ only in their exponent
     functions. This is proof infrastructure, not runtime accounting state. -/
-def MomentMixture (orders : ℝ → Prop) (exponent : ℝ → ℝ) (delta : Rat)
+def IndexedMomentMixture (orders : I → ℝ) (exponent : I → ℝ) (delta : Rat)
     (p q : Law A) : Prop :=
-  WithMixture delta p q fun pg qg => ∀ a, orders a →
-    (∑' x, pg x^a*qg x^(1-a)) ≤ ENNReal.ofReal (Real.exp (exponent a))
+  WithMixture delta p q fun pg qg => ∀ i,
+    (∑' x, pg x^(orders i)*qg x^(1-orders i)) ≤ ENNReal.ofReal (Real.exp (exponent i))
 
 /-- The same remaining-budget invariant covers scalar zCDP and arbitrary
     fixed families of Rényi orders. In particular the good-law witnesses
     are chosen once, not separately for each order. -/
-theorem budgetProtocol_run_mixture (reply : X → Q → Law A)
+theorem budgetProtocol_run_indexedMixture (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
     (admit : R → Q → Option R) (initial : R)
-    (orders : ℝ → Prop) (ha : ∀ a, orders a → 1 < a)
-    (exponent : R → ℝ → ℝ) (delta : R → Rat) (valid : R → Prop)
-    (hv : ∀ r, valid r → (∀ a, orders a → 0 ≤ exponent r a) ∧
+    (orders : I → ℝ) (ha : ∀ i, 1 < orders i)
+    (exponent : R → I → ℝ) (delta : R → Rat) (valid : R → Prop)
+    (hv : ∀ r, valid r → (∀ i, 0 ≤ exponent r i) ∧
       0 ≤ delta r ∧ delta r ≤ 1)
     (x y : X)
     (hcharge : ∀ r q next, valid r → admit r q = some next →
-      ∃ e : ℝ → ℝ, ∃ d : Rat, valid next ∧
-        MomentMixture orders e d (reply x q) (reply y q) ∧
-        (∀ a, orders a → e a+exponent next a ≤ exponent r a) ∧
+      ∃ e : I → ℝ, ∃ d : Rat, valid next ∧
+        IndexedMomentMixture orders e d (reply x q) (reply y q) ∧
+        (∀ i, e i+exponent next i ≤ exponent r i) ∧
         productSlack d (delta next) ≤ delta r)
     (analyst : Analyst Q (Option A)) (n : Nat)
     (r : R) (hr : valid r) (history : History Q (Option A)) :
-    MomentMixture orders (exponent r) (delta r)
+    IndexedMomentMixture orders (exponent r) (delta r)
       ((budgetProtocol reply hreply admit initial).run x analyst n r history)
       ((budgetProtocol reply hreply admit initial).run y analyst n r history) := by
   let p := budgetProtocol reply hreply admit initial
   have stop (r : R) (hr : valid r) (h : History Q (Option A)) :
-      MomentMixture orders (exponent r) (delta r) (Law.dirac h) (Law.dirac h) := by
-    have hzero : MomentMixture orders (exponent r) 0 (Law.dirac h) (Law.dirac h) := by
+      IndexedMomentMixture orders (exponent r) (delta r) (Law.dirac h) (Law.dirac h) := by
+    have hzero : IndexedMomentMixture orders (exponent r) 0 (Law.dirac h) (Law.dirac h) := by
       refine ⟨le_rfl,by decide,?_⟩
-      intro a ham
-      rw [moment_reflexive _ (Law.dirac_probability h) a (ha a ham)]
-      simpa using ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr ((hv r hr).1 a ham))
+      intro i
+      rw [moment_reflexive _ (Law.dirac_probability h) (orders i) (ha i)]
+      simpa using ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr ((hv r hr).1 i))
     exact WithMixture.weakenSlack _ _ _ _ _ hzero (Law.dirac_probability h)
       (Law.dirac_probability h) (hv r hr).2.1 (hv r hr).2.2
   induction n generalizing r history with
   | zero => exact stop r hr history
   | succ n ih =>
-    change MomentMixture orders (exponent r) (delta r)
+    change IndexedMomentMixture orders (exponent r) (delta r)
       (match analyst history with
        | none => Law.dirac history
        | some q => (p.step x r q).bind fun (next,a) =>
@@ -192,19 +192,55 @@ theorem budgetProtocol_run_mixture (reply : X → Q → Law A)
           p.run_probability x analyst n next ((q,some a)::history)
         have hg : ∀ a, (g a).IsProbability := fun a =>
           p.run_probability y analyst n next ((q,some a)::history)
-        have h : MomentMixture orders (exponent r) (productSlack d (delta next))
+        have h : IndexedMomentMixture orders (exponent r) (productSlack d (delta next))
             ((reply x q).bind f) ((reply y q).bind g) := by
           apply WithMixture.bind d (delta next) _ _ f g _ _ _ hb
             (fun a => ih next hn ((q,some a)::history))
             (hreply x q) (hreply y q) hf hg (hv next hn).2.1 (hv next hn).2.2
-          intro pg qg fg gg hpg hqg hfg hgg hm hk a ham
-          apply (renyiMoment_bind_le pg qg fg gg hpg hqg hfg hgg a (ha a ham) _ _
-            (hm a ham) (fun z => hk z a ham)).trans
+          intro pg qg fg gg hpg hqg hfg hgg hm hk i
+          apply (renyiMoment_bind_le pg qg fg gg hpg hqg hfg hgg (orders i) (ha i) _ _
+            (hm i) (fun z => hk z i)).trans
           rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-          exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (hcost a ham))
+          exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (hcost i))
         exact WithMixture.weakenSlack _ _ _ _ _ h
           (Law.bind_probability _ _ (hreply x q) hf)
           (Law.bind_probability _ _ (hreply y q) hg) hdelta (hv r hr).2.2
+
+def MomentMixture (orders : ℝ → Prop) (exponent : ℝ → ℝ) (delta : Rat)
+    (p q : Law A) : Prop :=
+  WithMixture delta p q fun pg qg => ∀ a, orders a →
+    (∑' x, pg x^a*qg x^(1-a)) ≤ ENNReal.ofReal (Real.exp (exponent a))
+
+/-- A predicate-indexed specialization for continuous families of orders. -/
+theorem budgetProtocol_run_mixture (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (admit : R → Q → Option R) (initial : R)
+    (orders : ℝ → Prop) (ha : ∀ a, orders a → 1 < a)
+    (exponent : R → ℝ → ℝ) (delta : R → Rat) (valid : R → Prop)
+    (hv : ∀ r, valid r → (∀ a, orders a → 0 ≤ exponent r a) ∧
+      0 ≤ delta r ∧ delta r ≤ 1)
+    (x y : X)
+    (hcharge : ∀ r q next, valid r → admit r q = some next →
+      ∃ e : ℝ → ℝ, ∃ d : Rat, valid next ∧
+        MomentMixture orders e d (reply x q) (reply y q) ∧
+        (∀ a, orders a → e a+exponent next a ≤ exponent r a) ∧
+        productSlack d (delta next) ≤ delta r)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : R) (hr : valid r) (history : History Q (Option A)) :
+    MomentMixture orders (exponent r) (delta r)
+      ((budgetProtocol reply hreply admit initial).run x analyst n r history)
+      ((budgetProtocol reply hreply admit initial).run y analyst n r history) := by
+  have h := budgetProtocol_run_indexedMixture reply hreply admit initial
+    (fun i : {a : ℝ // orders a} => i.val) (fun i => ha i.val i.property)
+    (fun r i => exponent r i.val) delta valid
+    (fun r h => ⟨fun i => (hv r h).1 i.val i.property,(hv r h).2⟩)
+    x y (by
+      intro r q next hr hc
+      obtain ⟨e,d,hn,hb,he,hd⟩ := hcharge r q next hr hc
+      refine ⟨fun i => e i.val,d,hn,?_,fun i => he i.val i.property,hd⟩
+      exact WithMixture.imp _ _ _ _ _ hb (fun pg qg h i => h i.val i.property))
+    analyst n r hr history
+  exact WithMixture.imp _ _ _ _ _ h (fun pg qg h a ha => h ⟨a,ha⟩)
 
 /-- zCDP is the full family of moment bounds with exponent rho*a*(a-1). -/
 theorem budgetProtocol_run_approxZCDP (reply : X → Q → Law A)
