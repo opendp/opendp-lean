@@ -696,3 +696,19 @@ except dp.OpenDPException:
     pass
 else:
     raise AssertionError("out-of-range selection sensitivity accepted")
+
+# Verified row-major moment input has a separate domain identity, a
+# checked cap and per-field norm bounds. Compose with existing Gaussian.
+domain = dp.moment_rows_domain([(2, 2.), (1, 1.)], max_rows=2)
+space = (domain, dp.symmetric_distance())
+moments = dp.t.make_field_moments(*space, blocks=[
+    dp.t.MomentBlock((0, 1)),
+    dp.t.MomentBlock((0,), off_scale=1.414213562373095),
+])
+data = [1., 1., .5, -1., 0., 1.]
+assert moments.input_space == space and domain.member(data)
+assert not domain.member(data + [0.]) and not domain.member([3., 0., 0., 0., 0., 0.])
+assert moments(data) == [-.5, .5, 2., 1.414213562373095, 1.]
+assert 0 < moments.map(2) < 8
+private = moments >> dp.m.then_gaussian(scale=2.)
+assert private.input_domain == domain and len(private(data)) == 5

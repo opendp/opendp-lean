@@ -144,3 +144,30 @@ returns snapshots of completed accounting states.
 Linux is the routine verification target. Production side-channel
 hardening, broader language/platform support (including R and Windows),
 and full OpenDP API parity remain future work.
+
+### Verified field moments
+
+The row-major binary64 domain describes aligned fields by public
+(width, L2 radius) pairs and a maximum number of rows. The exact
+row count is public by default; use `fixed=False` to allow a variable
+number of rows up to the cap. Membership checks whole rows, and
+symmetric distance counts row insertions and deletions.
+
+```python
+import opendp.prelude as dp
+
+domain = dp.moment_rows_domain([(2, 2.), (1, 1.)], max_rows=2)
+moments = dp.t.make_field_moments(
+    domain, dp.symmetric_distance(),
+    blocks=[dp.t.MomentBlock((0,)), dp.t.MomentBlock((0, 1)),
+            dp.t.MomentBlock((0,), off_scale=1.414213562373095)],
+)
+release = moments >> dp.m.then_gaussian(scale=2.)
+```
+
+Input is a flat row-major sequence of binary64 coordinates. The blocks
+select full field products (including count, first moments and cross
+products) or compact upper-triangular Grams. Their public coefficients
+allocate precision. The verified stability map includes both row-product
+and sequential summation roundoff. The Gaussian mechanism remains the
+existing native mechanism. No extrinsic feature is needed.

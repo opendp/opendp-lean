@@ -138,6 +138,42 @@ class VectorDomain(Domain):
     size: int | None = None
 
 
+@dataclass(frozen=True)
+class MomentRowsDomain(Domain):
+    """Row-major binary64 data with independently L2-bounded fields.
+
+    Each field is a (width, radius) pair. max_rows is public; fixed=False
+    permits any number of complete rows up to that cap.
+    """
+    fields: tuple
+    max_rows: int
+    fixed: bool = True
+
+
+def moment_rows_domain(fields, *, max_rows, fixed=True):
+    if type(fixed) is not bool:
+        raise TypeError("fixed must be Boolean")
+    fields = tuple((_word(width), _exact_f64(radius)) for width, radius in fields)
+    if any(not math.isfinite(radius) or radius < 0 for _, radius in fields):
+        raise ValueError("field radii must be finite and nonnegative")
+    if not fixed and not sum(width for width, _ in fields):
+        raise ValueError("variable-size rows must have positive width")
+    return MomentRowsDomain(fields, _word(max_rows), fixed)
+
+
+@dataclass(frozen=True)
+class MomentBlock:
+    """A complete product of fields, or a compact Gram of one field.
+
+    Fields may repeat. Empty fields encode a constant/count. If off_scale
+    is provided, fields must contain just the Gram field index; scale and
+    off_scale are the diagonal and off-diagonal coefficients.
+    """
+    fields: tuple
+    scale: float = 1.
+    off_scale: float | None = None
+
+
 def int_domain(T=int, *, bounds=None):
     if T is int:
         T = "i32"
@@ -553,6 +589,11 @@ class Space(_Owned):
     @property
     def domain(self):
         code = self._carrier
+        if code == _Code.F64_ARRAY:
+            layout = _optional_value("space_moment_layout", self._h)
+            if layout is not None:
+                widths, radii, cap, fixed = layout
+                return moment_rows_domain(zip(widths, radii), max_rows=cap, fixed=fixed)
         lo = _optional_value("space_lower", self._h)
         hi = _optional_value("space_upper", self._h)
         bounds = None if lo is None and hi is None else (lo, hi)
@@ -580,6 +621,11 @@ class Space(_Owned):
 
 
 def _native_domain(domain):
+    if isinstance(domain, MomentRowsDomain):
+        widths = _encode(_Code.NAT_LIST, [width for width, _ in domain.fields])
+        radii = _encode(_Code.F64_ARRAY, [radius for _, radius in domain.fields])
+        return _NativeDomain(_call("domain_moment_rows", widths._h, radii._h,
+                                   _word(domain.max_rows), int(domain.fixed)))
     if isinstance(domain, VectorDomain):
         element = _native_domain(domain.element_domain)
         size = _word(0 if domain.size is None else domain.size)
@@ -1056,6 +1102,39 @@ def make_user_measurement(input_domain, input_metric, function, privacy_map, *, 
     """
     return _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map,
                                        TO=TO, feature="honest-but-curious")
+
+
+def make_field_moments(input_domain, input_metric=None, *, blocks):
+    """Construct a verified joint row-moment transformation.
+
+    Input is a flat row-major sequence, with fields in domain order.
+    Full products are flattened in Cartesian-product order; compact Gram
+    blocks keep the upper triangle in row-major order. Blocks are
+    concatenated in the requested order. No trusted feature is required.
+    """
+    space = _space(input_domain, input_metric)
+    lengths, kinds, indices, coefficients = [], [], [], []
+    for block in blocks:
+        if not isinstance(block, MomentBlock):
+            raise TypeError("expected a MomentBlock")
+        fields = tuple(_word(i) for i in block.fields)
+        compact = block.off_scale is not None
+        if compact and len(fields) != 1:
+            raise ValueError("compact Gram needs exactly one field")
+        lengths.append(len(fields))
+        kinds.append(int(compact))
+        indices.extend(fields)
+        coefficients.extend((_exact_f64(block.scale),
+                             _exact_f64(block.off_scale) if compact else 0.))
+    values = [_encode(code, value) for code, value in
+              ((_Code.NAT_LIST, lengths), (_Code.NAT_LIST, kinds),
+               (_Code.NAT_LIST, indices), (_Code.F64_ARRAY, coefficients))]
+    return Transformation(_call("make_field_moments", space._h,
+                                *(value._h for value in values)))
+
+
+def then_field_moments(*, blocks):
+    return _Partial(make_field_moments, blocks=tuple(blocks))
 
 
 def make_identity(input_domain, input_metric=None):
