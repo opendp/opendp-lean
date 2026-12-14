@@ -491,6 +491,177 @@ theorem majorizingCost_bound (g : Nat → ℝ) (xs : List Nat) (b : Nat)
         exact add_le_add_right htail _
       _ ≤ _ := majorizingCost_superadditive g b a xs.sum hg hb hconv
 
+/-- A discretely convex function attains an interval maximum at an endpoint. -/
+private theorem discreteConvex_endpoint (g : Nat → ℝ) (b a x z : Nat)
+    (h : ∀ i j, i ≤ j → j < b → g (i+1)-g i ≤ g (j+1)-g j)
+    (ha : a ≤ x) (hz : x ≤ z) (hb : z ≤ b) :
+    g x ≤ max (g a) (g z) := by
+  by_cases he : x = z
+  · rw [he]
+    exact le_max_right _ _
+  have hx : x < b := by omega
+  by_cases hd : 0 ≤ g (x+1)-g x
+  · have hm (k : Nat) (hk : x+k ≤ z) : g x ≤ g (x+k) := by
+      induction k with
+      | zero => simp
+      | succ k ih =>
+        have hi := ih (by omega)
+        have hh := h x (x+k) (by omega) (by omega)
+        rw [Nat.add_succ]
+        linarith
+    have hh := hm (z-x) (by omega)
+    rw [show x+(z-x) = z by omega] at hh
+    exact hh.trans (le_max_right _ _)
+  · have hm (k : Nat) (hk : a+k ≤ x) : g (a+k) ≤ g a := by
+      induction k with
+      | zero => simp
+      | succ k ih =>
+        have hi := ih (by omega)
+        have hh := h (a+k) x (by omega) hx
+        rw [Nat.add_succ]
+        linarith
+    have hh := hm (x-a) (by omega)
+    rw [show a+(x-a) = x by omega] at hh
+    exact hh.trans (le_max_left _ _)
+
+/-- Interval endpoints and its first and last cap multiples, clamped
+    to the interval when it has no feasible multiple. -/
+def majorizingCandidates (b a z : Nat) : List Nat :=
+  [a,z,min z ((a/b+(if a%b = 0 then 0 else 1))*b),max a ((z/b)*b)]
+
+/-- The cost of a concentrated allocation plus a linear support term
+    attains its maximum at one of four explicitly computed candidates.
+    This holds because the remainder cost is convex within each block
+    and the costs at block boundaries are affine in the quotient. -/
+theorem majorizingCost_candidates (g : Nat → ℝ) (t : ℝ) (b a v z : Nat)
+    (hg : g 0 = 0) (hb : 0 < b)
+    (hconv : ∀ i j, i ≤ j → j < b → g (i+1)-g i ≤ g (j+1)-g j)
+    (ha : a ≤ v) (hz : v ≤ z) :
+    ∃ w ∈ majorizingCandidates b a z,
+      majorizingCost g b v-(v : ℝ)*t ≤ majorizingCost g b w-(w : ℝ)*t := by
+  let F (u : Nat) := majorizingCost g b u-(u : ℝ)*t
+  let qlo := a/b+(if a%b = 0 then 0 else 1)
+  let qhi := z/b
+  let first := min z (qlo*b)
+  let last := max a (qhi*b)
+  let M := max (max (F a) (F z)) (max (F first) (F last))
+  let f (u : Nat) := g u-(u : ℝ)*t
+  let slope := g b-(b : ℝ)*t
+  have hmul (q : Nat) : F (q*b) = (q : ℝ)*slope := by
+    unfold F majorizingCost slope
+    rw [Nat.mul_div_cancel _ hb,show q*b%b = 0 by simp,hg]
+    push_cast
+    ring
+  have hblock (q u : Nat) (hu : u ≤ b) :
+      F (q*b+u) = (q : ℝ)*slope+f u := by
+    rcases lt_or_eq_of_le hu with hu | he
+    · unfold F majorizingCost slope f
+      rw [Nat.add_comm (q*b) u,Nat.add_mul_div_right _ _ hb,
+        Nat.add_mul_mod_self_right,Nat.div_eq_of_lt hu,Nat.mod_eq_of_lt hu,Nat.zero_add]
+      push_cast
+      ring
+    · subst u
+      rw [← Nat.succ_mul,hmul]
+      change ((q+1 : Nat) : ℝ)*slope = (q : ℝ)*slope+f b
+      unfold slope f
+      push_cast
+      ring
+  have hfa : F a ≤ M := (le_max_left _ _).trans (le_max_left _ _)
+  have hfz : F z ≤ M := (le_max_right _ _).trans (le_max_left _ _)
+  have hff : F first ≤ M := (le_max_left _ _).trans (le_max_right _ _)
+  have hfl : F last ≤ M := (le_max_right _ _).trans (le_max_right _ _)
+  have hmultiple (q : Nat) (hqa : a ≤ q*b) (hqz : q*b ≤ z) :
+      F (q*b) ≤ M := by
+    have hlow : a/b ≤ q := by
+      have hh := Nat.div_le_div_right (c := b) hqa
+      simpa [Nat.mul_div_cancel _ hb] using hh
+    have hhigh : q ≤ qhi := by
+      have hh := Nat.div_le_div_right (c := b) hqz
+      simpa [qhi,Nat.mul_div_cancel _ hb] using hh
+    have hlo : qlo ≤ q := by
+      by_cases hr : a%b = 0
+      · simp [qlo,hr,hlow]
+      · have hne : a/b ≠ q := by
+          intro he
+          have hh := Nat.div_add_mod a b
+          rw [he,Nat.mul_comm b q] at hh
+          omega
+        simp only [qlo,hr,ite_false]
+        omega
+    have hfirst : first = qlo*b :=
+      min_eq_right ((Nat.mul_le_mul_right b hlo).trans hqz)
+    have hlast : last = qhi*b :=
+      max_eq_right (hqa.trans (Nat.mul_le_mul_right b hhigh))
+    by_cases hs : 0 ≤ slope
+    · have hh : (q : ℝ)*slope ≤ (qhi : ℝ)*slope :=
+        mul_le_mul_of_nonneg_right (by exact_mod_cast hhigh) hs
+      have he : F (q*b) ≤ F (qhi*b) := by simpa only [hmul] using hh
+      rw [← hlast] at he
+      exact he.trans hfl
+    · have hh : (q : ℝ)*slope ≤ (qlo : ℝ)*slope :=
+        mul_le_mul_of_nonpos_right (by exact_mod_cast hlo) (le_of_not_ge hs)
+      have he : F (q*b) ≤ F (qlo*b) := by simpa only [hmul] using hh
+      rw [← hfirst] at he
+      exact he.trans hff
+  let q := v/b
+  let base := q*b
+  have hvbase : base+v%b = v := by
+    simpa [base,q,Nat.mul_comm] using Nat.div_add_mod v b
+  have hvlo : base ≤ v := by omega
+  have hvhi : v ≤ base+b := by have := Nat.mod_lt v hb; omega
+  let l := max a base
+  let u := min z (base+b)
+  have hlv : l ≤ v := max_le ha hvlo
+  have hvu : v ≤ u := le_min hz hvhi
+  have hbase : base ≤ l := le_max_right _ _
+  have huend : u ≤ base+b := min_le_right _ _
+  have hlM : F l ≤ M := by
+    by_cases hl : a ≤ base
+    · rw [show l = base from max_eq_right hl]
+      exact hmultiple q hl (hvlo.trans hz)
+    · rw [show l = a from max_eq_left (le_of_not_ge hl)]
+      exact hfa
+  have huM : F u ≤ M := by
+    by_cases hu : base+b ≤ z
+    · rw [show u = base+b from min_eq_right hu]
+      change F (q*b+b) ≤ M
+      rw [← Nat.succ_mul]
+      exact hmultiple (q+1) (by simpa [Nat.succ_mul,base] using ha.trans hvhi)
+        (by simpa [Nat.succ_mul,base] using hu)
+    · rw [show u = z from min_eq_left (le_of_not_ge hu)]
+      exact hfz
+  have hfconv : ∀ i j, i ≤ j → j < b → f (i+1)-f i ≤ f (j+1)-f j := by
+    intro i j hij hj
+    have hh := hconv i j hij hj
+    unfold f
+    push_cast
+    linarith
+  have hd := discreteConvex_endpoint f b (l-base) (v-base) (u-base) hfconv
+    (by omega) (by omega) (by omega)
+  have he (x : Nat) (hx : base ≤ x) (hx' : x ≤ base+b) :
+      F x = (q : ℝ)*slope+f (x-base) := by
+    have hh := hblock q (x-base) (by omega)
+    change F (base+(x-base)) = _ at hh
+    rwa [show base+(x-base) = x by omega] at hh
+  have hvM : F v ≤ M := by
+    rcases le_max_iff.mp hd with hd | hd
+    · have hh : F v ≤ F l := by
+        rw [he v hvlo hvhi,he l hbase (hlv.trans hvhi)]
+        linarith
+      exact hh.trans hlM
+    · have hh : F v ≤ F u := by
+        rw [he v hvlo hvhi,he u (hvlo.trans hvu) huend]
+        linarith
+      exact hh.trans huM
+  change F v ≤ max (max (F a) (F z)) (max (F first) (F last)) at hvM
+  rcases le_max_iff.mp hvM with h | h
+  · rcases le_max_iff.mp h with h | h
+    · exact ⟨a,by simp [majorizingCandidates],h⟩
+    · exact ⟨z,by simp [majorizingCandidates],h⟩
+  · rcases le_max_iff.mp h with h | h
+    · exact ⟨first,by simp [majorizingCandidates,first,qlo],h⟩
+    · exact ⟨last,by simp [majorizingCandidates,last,qhi],h⟩
+
 /-- At fixed positive support size, reserve one unit per coordinate,
     then majorize the excess. The cost at zero need not be continuous
     with the costs on positive coordinates. -/
