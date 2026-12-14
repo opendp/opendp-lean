@@ -107,6 +107,66 @@ def ffiDomainVector (element : PackedDomain) (hasSize : UInt8) (size : UInt64) :
   | ⟨.float32,d⟩ => some ⟨.f32List,⟨d,n⟩⟩
   | _ => none
 
+/-- Construct a map descriptor from two existing atomic integer domains. -/
+@[export odp_lean_domain_map]
+def ffiDomainMap (key value : PackedDomain) : Option PackedDomain :=
+  match key,value with
+  | ⟨.nat,a⟩,⟨.nat,b⟩ => some ⟨.natNatMap,⟨a,b⟩⟩
+  | ⟨.nat,a⟩,⟨.int,b⟩ => some ⟨.natIntMap,⟨a,b⟩⟩
+  | ⟨.int,a⟩,⟨.nat,b⟩ => some ⟨.intNatMap,⟨a,b⟩⟩
+  | ⟨.int,a⟩,⟨.int,b⟩ => some ⟨.intIntMap,⟨a,b⟩⟩
+  | _,_ => none
+
+/-- Return the original descriptors, not a lossy summary of either atom. -/
+@[export odp_lean_domain_map_key]
+def ffiDomainMapKey (s : PackedDomain) : Option PackedDomain :=
+  match s with
+  | ⟨.natNatMap,d⟩ => some ⟨.nat,d.keyDomain⟩
+  | ⟨.natIntMap,d⟩ => some ⟨.nat,d.keyDomain⟩
+  | ⟨.intNatMap,d⟩ => some ⟨.int,d.keyDomain⟩
+  | ⟨.intIntMap,d⟩ => some ⟨.int,d.keyDomain⟩
+  | _ => none
+
+@[export odp_lean_domain_map_value]
+def ffiDomainMapValue (s : PackedDomain) : Option PackedDomain :=
+  match s with
+  | ⟨.natNatMap,d⟩ => some ⟨.nat,d.valueDomain⟩
+  | ⟨.natIntMap,d⟩ => some ⟨.int,d.valueDomain⟩
+  | ⟨.intNatMap,d⟩ => some ⟨.nat,d.valueDomain⟩
+  | ⟨.intIntMap,d⟩ => some ⟨.int,d.valueDomain⟩
+  | _ => none
+
+/-- Typed lists reuse the pair representation and preserve the element
+    type even when empty. The exemplar supplies only its pair code. -/
+@[export odp_lean_value_map_empty]
+def ffiMapEmpty : Value → Option Value
+  | .mk (.pair k v) _ => some (.mk (.map k v) [])
+  | _ => none
+
+@[export odp_lean_value_map_cons]
+def ffiMapCons (v xs : Value) : Option Value := do
+  match xs with
+  | .mk (.map k c) ys =>
+    let y ← v.as (.pair k c)
+    return .mk (.map k c) (y::ys)
+  | _ => none
+
+/-- Convert once to an indexed dynamic list instead of repeatedly
+    traversing a linked list through the foreign interface. -/
+@[export odp_lean_value_map_to_list]
+def ffiMapToList : Value → Option Value
+  | .mk (.map k v) xs => some (.list (xs.map (Value.mk (.pair k v))).toArray)
+  | _ => none
+
+@[export odp_lean_value_partition]
+def ffiValuePartition (n x y : Value) : Option Value := do
+  let count ← n.as .nat
+  match x with
+  | .mk q a =>
+    let b ← y.as q
+    return .mk (.partition q) (count,a,b)
+  | _ => none
+
 @[export odp_lean_value_float32_bits]
 def ffiFloat32Bits (bits : UInt64) : Option Value :=
   if bits > 0xffffffff then none else some (.mk .float32 (Float32.ofBits bits.toUInt32))

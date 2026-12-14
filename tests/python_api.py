@@ -761,3 +761,15 @@ except dp.OpenDPException:
     pass
 else:
     raise AssertionError("out-of-range selection sensitivity accepted")
+
+# Map descriptors and joint distances survive native identity and validation.
+map_domain = dp.map_domain(dp.int_domain(T=dp.u16, bounds=(0, 9)),
+                           dp.int_domain(T=dp.i8, bounds=(-4, 4)))
+map_metric = dp.l01inf_distance(T=float)
+map_id = dp.t.make_identity(map_domain, map_metric)
+assert map_id.input_space == (map_domain, map_metric)
+assert map_id({9: -4, 0: 3}) == {9: -4, 0: 3} and map_id({}) == {}
+assert map_domain.member({1: 4}) and not map_domain.member({10: 4})
+assert map_id.map((2, 3.5, 2.)) == (2, 3.5, 2.)
+assert map_id.check((2, 3.5, 2.), (2, 4., 2.))
+assert not map_id.check((2, 3.5, 2.), (2, 4., 1.))

@@ -91,6 +91,8 @@ class _Code(IntEnum):
     F32_LIST = 13
     LIST = 14
     QUERYABLE = 15
+    MAP = 18
+    PARTITION = 19
 
 
 # Load generated declarations without initializing the native runtime.
@@ -130,6 +132,12 @@ class FloatDomain(Domain):
 @dataclass(frozen=True)
 class BoolDomain(Domain):
     pass
+
+
+@dataclass(frozen=True)
+class MapDomain(Domain):
+    key_domain: Domain
+    value_domain: Domain
 
 
 @dataclass(frozen=True)
@@ -173,6 +181,12 @@ def vector_domain(element_domain, *, size=None):
     if not isinstance(element_domain, Domain):
         raise TypeError("expected a domain")
     return VectorDomain(element_domain, size)
+
+
+def map_domain(key_domain, value_domain):
+    if not isinstance(key_domain, IntDomain) or not isinstance(value_domain, IntDomain):
+        raise TypeError("map domains currently require integer key and value domains")
+    return MapDomain(key_domain, value_domain)
 
 
 def _integer_metric(T, geometry):
@@ -235,6 +249,19 @@ def linf_distance(T=None, *, monotonic=False):
     if T in _SIGNED_WIDTH or T in _UNSIGNED_WIDTH:
         return Metric["LINF_" + T.upper() + ("_MONOTONIC" if monotonic else "")]
     raise TypeError("unsupported LInf distance dtype")
+
+
+def _partition_distance(T, prefix):
+    suffix = absolute_distance(T).name.removeprefix("ABSOLUTE")
+    return Metric[prefix + suffix]
+
+
+def l01inf_distance(T=None):
+    return _partition_distance(T, "L01INF")
+
+
+def l02inf_distance(T=float):
+    return _partition_distance(T, "L02INF")
 
 
 def discrete_distance():
@@ -438,6 +465,26 @@ def _f32_value(bits):
 
 
 def _encode(code, value):
+    if isinstance(code, tuple):
+        tag, *parts = code
+        if tag == _Code.MAP:
+            if not isinstance(value, dict):
+                raise TypeError("expected dict")
+            key_code, val_code = parts
+            def entry(k, v):
+                x, y = _encode(key_code, k), _encode(val_code, v)
+                return _Value(_call("value_pair", x._h, y._h))
+            exemplar = entry(0, 0)
+            out = _Value(_call("value_map_empty", exemplar._h))
+            for k, v in reversed(value.items()):
+                kv = entry(k, v)
+                out = _Value(_call("value_map_cons", kv._h, out._h))
+            return out
+        if tag == _Code.PARTITION:
+            n, p, i = value
+            a, b, z = (_encode(k, v) for k, v in zip((_Code.NAT, parts[0], parts[0]), (n, p, i)))
+            return _Value(_call("value_partition", a._h, b._h, z._h))
+        raise TypeError("unsupported compound interchange code")
     if code == _Code.FLOAT32:
         return _Value(_call("value_float32_bits", _f32_bits(value)))
     if code == _Code.F32_LIST:
@@ -510,6 +557,12 @@ def _decode(value):
         if status:
             _raise_status(name, status)
         return [_signed(x) for x in buf] if signed else list(buf)
+    if code == _Code.MAP:
+        return dict(_decode(_Value(_call("value_map_to_list", h))))
+    if code == _Code.PARTITION:
+        n = _decode(_Value(_call("value_first", h)))
+        p, i = _decode(_Value(_call("value_second", h)))
+        return n, p, i
     if code == _Code.PAIR:
         return tuple(_decode(_Value(_call(name, h))) for name in ("value_first", "value_second"))
     if code == _Code.QUERYABLE:
@@ -532,7 +585,30 @@ class _NativeDomain(_Owned):
 
     @property
     def _carrier(self):
-        return _Code(_status("domain_carrier_tag", self._h))
+        code = _Code(_status("domain_carrier_tag", self._h))
+        if code == _Code.MAP:
+            return (code, self._map_key._carrier, self._map_value._carrier)
+        return code
+
+    @property
+    def _map_key(self):
+        return _NativeDomain(_call("domain_map_key", self._h))
+
+    @property
+    def _map_value(self):
+        return _NativeDomain(_call("domain_map_value", self._h))
+
+    @property
+    def _integer_domain(self):
+        code = self._carrier
+        lo, hi = (_optional_value("domain_" + bound, self._h) for bound in ("lower", "upper"))
+        bounds = None if lo is None and hi is None else (lo, hi)
+        width = _status("domain_integer_width", self._h)
+        if code == _Code.NAT:
+            return int_domain(Nat if width == 0 else f"u{width}", bounds=bounds)
+        if code == _Code.INT:
+            return int_domain(f"i{width}", bounds=bounds)
+        raise TypeError("expected integer domain")
 
 
 class Space(_Owned):
@@ -540,11 +616,21 @@ class Space(_Owned):
 
     @property
     def _carrier(self):
-        return _Code(_status("space_carrier_tag", self._h))
+        code = _Code(_status("space_carrier_tag", self._h))
+        if code == _Code.MAP:
+            return _NativeDomain(_call("space_domain", self._h))._carrier
+        return code
 
     @property
     def _distance(self):
-        return _Code(_status("space_distance_tag", self._h))
+        code = _Code(_status("space_distance_tag", self._h))
+        if code == _Code.PARTITION:
+            suffix = self.metric.name.split("_", 1)[1] if "_" in self.metric.name else ""
+            scalar = (_Code.FLOAT if suffix == "FLOAT" else
+                      _Code.FLOAT32 if suffix == "FLOAT32" else
+                      _Code.INT if suffix.startswith("I") else _Code.NAT)
+            return (code, scalar)
+        return code
 
     @property
     def metric(self):
@@ -553,6 +639,9 @@ class Space(_Owned):
     @property
     def domain(self):
         code = self._carrier
+        if isinstance(code, tuple) and code[0] == _Code.MAP:
+            native = _NativeDomain(_call("space_domain", self._h))
+            return map_domain(native._map_key._integer_domain, native._map_value._integer_domain)
         lo = _optional_value("space_lower", self._h)
         hi = _optional_value("space_upper", self._h)
         bounds = None if lo is None and hi is None else (lo, hi)
@@ -580,6 +669,9 @@ class Space(_Owned):
 
 
 def _native_domain(domain):
+    if isinstance(domain, MapDomain):
+        key, val = _native_domain(domain.key_domain), _native_domain(domain.value_domain)
+        return _NativeDomain(_call("domain_map", key._h, val._h))
     if isinstance(domain, VectorDomain):
         element = _native_domain(domain.element_domain)
         size = _word(0 if domain.size is None else domain.size)

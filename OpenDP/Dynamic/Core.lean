@@ -101,11 +101,13 @@ def Value.pair (a b : Value) : Value :=
 
 def Value.first : Value → Option Value
   | .mk (.pair a _) (x, _) => some (.mk a x)
+  | .mk (.partition _) (n,_,_) => some (.mk .nat n)
   | .product a _ => some a
   | _ => none
 
 def Value.second : Value → Option Value
   | .mk (.pair _ b) (_, y) => some (.mk b y)
+  | .mk (.partition q) (_,x,y) => some (.mk (.pair q q) (x,y))
   | .product _ b => some b
   | _ => none
 
@@ -126,6 +128,8 @@ def SpaceKey.compatibleDecidable (k : SpaceKey) (d : k.D) (m : k.M) :
     first
     | exact isTrue True.intro
     | exact isFalse (fun h => h)
+    | exact isTrue (show 0 < (1 : Nat) from by decide)
+    | exact isTrue (show 0 < (2 : Nat) from by decide)
     | change Decidable (_ = false)
       infer_instance
 
@@ -151,7 +155,21 @@ def ffiDomainMember (d : PackedDomain) (v : Value) : Option UInt64 := do
   let raw ← v.as d.kind.spec.code
   return if d.kind.accepts d.domain (cast d.kind.spec.carrier_eq.symm raw) then 1 else 0
 
+def PackedDomain.info (d : PackedDomain) : DomainInfo := d.kind.spec.info d.domain
+
+@[export odp_lean_domain_lower]
+def ffiDomainLower (d : PackedDomain) : Option Value := d.info.lower.map (fun x => .mk x.1 x.2)
+
+@[export odp_lean_domain_upper]
+def ffiDomainUpper (d : PackedDomain) : Option Value := d.info.upper.map (fun x => .mk x.1 x.2)
+
+@[export odp_lean_domain_integer_width]
+def ffiDomainIntegerWidth (d : PackedDomain) : Option UInt64 := some d.info.integerWidth
+
 def PackedSpace.info (s : PackedSpace) : DomainInfo := s.kind.domain.spec.info s.domain
+
+@[export odp_lean_space_domain]
+def ffiSpaceDomain (s : PackedSpace) : PackedDomain := ⟨s.kind.domain,s.domain⟩
 
 @[export odp_lean_space_member]
 def ffiSpaceMember (s : PackedSpace) (v : Value) : Option UInt64 := do
@@ -236,7 +254,7 @@ def Packed.invoke (p : Packed) (v : Value) : Except Error Value := do
   let y ← p.value.eval x
   return .mk p.output.code (cast p.output.carrier_eq y)
 
-def Value.validDistance (metric : MetricKey) : Value → Bool
+def Value.validScalarDistance (metric : MetricKey) : Value → Bool
   | .mk .nat x => (metric.upperExclusive.map (fun hi => decide (x < hi))).getD true
   | .mk .int x => decide (0 ≤ x) &&
       (metric.upperExclusive.map (fun hi => decide (x.toNat < hi))).getD true
@@ -244,6 +262,11 @@ def Value.validDistance (metric : MetricKey) : Value → Bool
   | .mk .float32 x => decide (0 ≤ x)
   | .mk .radius x => decide (0 ≤ x)
   | _ => true
+
+def Value.validDistance (metric : MetricKey) : Value → Bool
+  | .mk (.partition q) (_,x,y) =>
+    (Value.mk q x).validScalarDistance metric && (Value.mk q y).validScalarDistance metric
+  | v => v.validScalarDistance metric
 
 def Value.readDistance (d : Value) (k : SpaceKey) : Except Error k.distance.denote := do
   let raw ← d.read k.distance
@@ -257,7 +280,7 @@ def Packed.map (p : Packed) (d : Value) : Except Error Value := do
   if !result.validDistance p.output.metric then throw .numericError
   return result
 
-def Value.distanceLE (a b : Value) : Option Bool :=
+def Value.scalarDistanceLE (a b : Value) : Option Bool :=
   match a with
   | .mk .nat x => (b.as .nat).map (fun y => decide (x ≤ y))
   | .mk .int x => (b.as .int).map (fun y => decide (0 ≤ x ∧ x ≤ y))
@@ -268,6 +291,15 @@ def Value.distanceLE (a b : Value) : Option Bool :=
   | .mk (.pair .nat .nat) x =>
     (b.as (.pair .nat .nat)).map (fun y => decide (x.1 ≤ y.1 ∧ x.2 ≤ y.2))
   | _ => none
+
+def Value.distanceLE (a b : Value) : Option Bool :=
+  match a with
+  | .mk (.partition q) (n,x,y) => do
+    let (m,u,v) ← b.as (.partition q)
+    let h₁ ← (Value.mk q x).scalarDistanceLE (.mk q u)
+    let h₂ ← (Value.mk q y).scalarDistanceLE (.mk q v)
+    return decide (n ≤ m) && h₁ && h₂
+  | _ => a.scalarDistanceLE b
 
 structure PackedMeasurement where
   private mk ::

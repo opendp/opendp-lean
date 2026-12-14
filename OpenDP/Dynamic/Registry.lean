@@ -55,6 +55,8 @@ inductive Code where
   | rat
   | float32
   | f32List
+  | map (key value : Code)
+  | partition (radius : Code)
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -72,6 +74,8 @@ abbrev Code.denote : Code → Type
   | .rat => Rat
   | .float32 => Float32
   | .f32List => List Float32
+  | .map k v => List (k.denote × v.denote)
+  | .partition q => Nat × q.denote × q.denote
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -89,6 +93,8 @@ def Code.tag : Code → UInt64
   | .rat => 11
   | .float32 => 12
   | .f32List => 13
+  | .map _ _ => 18
+  | .partition _ => 19
 
 /-- Domain and metric type identities are independent. -/
 inductive DomainKey where
@@ -102,6 +108,10 @@ inductive DomainKey where
   | float
   | float32
   | f32List
+  | natNatMap
+  | natIntMap
+  | intNatMap
+  | intIntMap
   deriving DecidableEq
 
 /-- Public numerical distance dtypes, independent of metric geometry. -/
@@ -149,6 +159,8 @@ inductive MetricKey where
   | l1 (q : NumericDType)
   | l2 (q : NumericDType)
   | lInf (q : NumericDType) (monotonic : Bool)
+  | l01Inf (q : NumericDType)
+  | l02Inf (q : NumericDType)
   | discrete
   deriving DecidableEq
 
@@ -260,6 +272,31 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
         nan := d.elementDomain.nan
         size := d.size })
 
+  | .natNatMap => registerDomain (MapDomain (IntDomain Nat) (IntDomain Nat))
+      (.map .nat .nat) rfl
+      (fun d xs =>
+        letI : DecidableEq (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (DecidableEq Nat)
+        d.memberDecidable (IntDomain.memberDecidable d.keyDomain)
+        (IntDomain.memberDecidable d.valueDomain) xs) (fun _ => {})
+  | .natIntMap => registerDomain (MapDomain (IntDomain Nat) (IntDomain Int))
+      (.map .nat .int) rfl
+      (fun d xs =>
+        letI : DecidableEq (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (DecidableEq Nat)
+        d.memberDecidable (IntDomain.memberDecidable d.keyDomain)
+        (IntDomain.memberDecidable d.valueDomain) xs) (fun _ => {})
+  | .intNatMap => registerDomain (MapDomain (IntDomain Int) (IntDomain Nat))
+      (.map .int .nat) rfl
+      (fun d xs =>
+        letI : DecidableEq (Domain.Carrier (IntDomain Int)) := inferInstanceAs (DecidableEq Int)
+        d.memberDecidable (IntDomain.memberDecidable d.keyDomain)
+        (IntDomain.memberDecidable d.valueDomain) xs) (fun _ => {})
+  | .intIntMap => registerDomain (MapDomain (IntDomain Int) (IntDomain Int))
+      (.map .int .int) rfl
+      (fun d xs =>
+        letI : DecidableEq (Domain.Carrier (IntDomain Int)) := inferInstanceAs (DecidableEq Int)
+        d.memberDecidable (IntDomain.memberDecidable d.keyDomain)
+        (IntDomain.memberDecidable d.valueDomain) xs) (fun _ => {})
+
 structure MetricSpec where
   M : Type
   inst : Metric M
@@ -286,6 +323,12 @@ def NumericDType.integerSelectorBase : NumericDType → UInt64
   | .u32 => 37
   | _ => 0
 
+def NumericDType.partitionSelectorBase : NumericDType → UInt64
+  | .nat => 56
+  | .f64 => 58
+  | .f32 => 60
+  | q => 62 + 2 * ((q.integerSelectorBase - 19) / 3)
+
 abbrev MetricKey.spec : MetricKey → MetricSpec
   | .absolute q => registerMetric (AbsoluteDistance q.code.denote) q.code rfl
       (match q with | .nat => 0 | .f64 => 8 | .f32 => 15 | _ => q.integerSelectorBase) .unit
@@ -299,13 +342,17 @@ abbrev MetricKey.spec : MetricKey → MetricSpec
       (match q with | .nat => 17 | .f64 => 5 | .f32 => 18 | _ => q.integerSelectorBase + 2) .unit
   | .lInf q b => registerMetric (LInfDistance q.code.denote) q.code rfl
       ((match q with | .nat => 11 | .f64 => 13 | .f32 => 40 | _ => 42 + 2 * ((q.integerSelectorBase - 19) / 3)) + if b then 1 else 0) ⟨b⟩
+  | .l01Inf q => registerMetric (L01InfDistance (AbsoluteDistance q.code.denote))
+      (.partition q.code) rfl q.partitionSelectorBase ⟨.unit⟩
+  | .l02Inf q => registerMetric (L02InfDistance (AbsoluteDistance q.code.denote))
+      (.partition q.code) rfl (q.partitionSelectorBase+1) ⟨.unit⟩
   | .discrete => registerMetric DiscreteDistance .bool rfl 6 .unit
 
 /-- The finite registry is the source for selector decoding and ABI metadata. -/
 def MetricKey.all : List MetricKey :=
   [.absoluteRat, .directional, .length, .symmetric, .discrete] ++
     ([.nat, .f64, .f32, .i8, .i16, .i32, .i64, .u8, .u16, .u32] : List NumericDType).flatMap
-      (fun q => [.absolute q, .l1 q, .l2 q, .lInf q false, .lInf q true])
+      (fun q => [.absolute q, .l1 q, .l2 q, .lInf q false, .lInf q true, .l01Inf q, .l02Inf q])
 
 def metricSelectors : Array (Option MetricKey) :=
   MetricKey.all.foldl (fun table key => table.set! key.spec.tag.toNat (some key))
@@ -316,7 +363,7 @@ def MetricKey.ofSelector (n : UInt8) : Option MetricKey :=
   metricSelectors[n.toNat]!
 
 def MetricKey.upperExclusive : MetricKey → Option Nat
-  | .absolute q | .l1 q | .l2 q | .lInf q _ => q.upperExclusive
+  | .absolute q | .l1 q | .l2 q | .lInf q _ | .l01Inf q | .l02Inf q => q.upperExclusive
   | _ => none
 
 abbrev SpaceKey.D (k : SpaceKey) : Type := k.domain.spec.D

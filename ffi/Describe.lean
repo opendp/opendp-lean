@@ -28,6 +28,8 @@ def metricName : MetricKey → String
   | .l2 .f64 => "L2"
   | .l2 q => "L2" ++ dtypeSuffix q
   | .lInf q b => "LINF" ++ dtypeSuffix q ++ if b then "_MONOTONIC" else ""
+  | .l01Inf q => "L01INF" ++ dtypeSuffix q
+  | .l02Inf q => "L02INF" ++ dtypeSuffix q
   | .discrete => "DISCRETE"
 
 /-- Only the explicit, narrow ABI shapes are supported. Reject everything
