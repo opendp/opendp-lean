@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Measurements.Vector
 public import Mathlib.Data.Finset.Sort
+public import Mathlib.Algebra.Order.Floor.Defs
 
 @[expose] public section
 
@@ -236,6 +237,73 @@ theorem alignedIntegerEntries_filter [LinearOrder K] (keys : Finset K)
   intro kv hkv
   have hx := List.mem_mergeSort.mp hkv
   simp [mapLookup_of_mem xs hu kv hx]
+
+/-- Integer-valued lookup, with zero at missing coordinates. -/
+def integerMapValue [DecidableEq K] [IntegerCarrier A] (xs : List (K × A)) (k : K) : Int :=
+  ((mapLookup xs k).map IntegerCarrier.embed).getD 0
+
+theorem integerMapValue_cast [DecidableEq K] [IntegerCarrier A]
+    (xs : List (K × A)) (k : K) :
+    (integerMapValue xs k : Rat) =
+      mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k := by
+  unfold integerMapValue mapValue
+  cases mapLookup xs k <;> rfl
+
+/-- Convert finite map adjacency into the three integer contribution
+    bounds on a common sorted key list. Integer differences permit
+    rounding sensitivity radii down without weakening the guarantee. -/
+theorem integerMapClose_aligned [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
+    (xs ys : List (K × A)) (d : Nat × Q × Q) (l1 linf : Rat)
+    (h1 : ExactRatCast.toRat? d.2.1 = some l1)
+    (hi : ExactRatCast.toRat? d.2.2 = some linf)
+    (h : integerMapClose 1 xs ys d) :
+    let keys := (mapKeys xs ys).sort
+    let left := integerMapValue xs
+    let right := integerMapValue ys
+    (keys.map (fun k => (left k-right k).natAbs)).sum ≤ ⌊l1⌋₊ ∧
+    (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 ∧
+    ∀ k ∈ keys, (left k-right k).natAbs ≤ ⌊linf⌋₊ := by
+  classical
+  let S := mapKeys xs ys
+  let keys := S.sort
+  let left := integerMapValue xs
+  let right := integerMapValue ys
+  let cost (k : K) : Nat := (left k-right k).natAbs
+  let r (k : K) : Rat := |mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k -
+    mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) ys k|
+  have hr (k : K) : (cost k : Rat) = r k := by
+    unfold r cost left right
+    rw [← integerMapValue_cast xs k,← integerMapValue_cast ys k,← Int.cast_sub]
+    rw [← Int.cast_abs,← Int.natCast_natAbs,Int.cast_natCast]
+  change partitionClose 1 S (fun k => some (r k)) d at h
+  obtain ⟨h0,h1',hi'⟩ := h
+  rw [partitionRadius,h1] at h1'
+  rw [partitionRadius,hi] at hi'
+  have hsum : ((keys.map cost).sum : Rat) = ∑ k ∈ S, r k := by
+    have h := List.sum_toFinset cost (Finset.sort_nodup S (· ≤ ·))
+    rw [Finset.sort_toFinset] at h
+    rw [← h,Nat.cast_sum]
+    exact Finset.sum_congr rfl (fun k _ => hr k)
+  have hsum' : ((keys.map cost).sum : Rat) ≤ l1 := by
+    rw [hsum]
+    simpa only [Option.getD_some,pow_one] using h1'.2.2
+  have hfilter : (keys.filter (fun k => decide (left k ≠ right k))).toFinset =
+      S.filter (fun k => some (r k) ≠ some 0) := by
+    ext k
+    simp only [List.mem_toFinset,List.mem_filter,Finset.mem_filter,
+      decide_eq_true_eq,← hr]
+    have he : cost k = 0 ↔ left k = right k := by dsimp [cost]; omega
+    simp [he,keys]
+  have hlen : (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 := by
+    rw [← List.toFinset_card_of_nodup ((Finset.sort_nodup S (· ≤ ·)).filter _),hfilter]
+    exact h0
+  refine ⟨Nat.le_floor hsum',hlen,?_⟩
+  intro k hk
+  obtain ⟨c,hc,hle⟩ := hi'.2 k (by simpa [keys] using hk)
+  have he : r k = c := Option.some.inj hc
+  apply Nat.le_floor
+  rw [hr,he]
+  exact hle
 
 /-- Canonicalize the key order before assigning independent draws to keys.
     This also avoids exposing the input's iteration order in the release. -/
