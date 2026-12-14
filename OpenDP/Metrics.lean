@@ -64,11 +64,61 @@ theorem integralRadiusClose_of_some [ExactRatCast Q] {d : Q} {r : Nat} {close : 
     integralRadiusClose n close ↔ close n := by
   simp [integralRadiusClose]
 
+/-- Compare decoded radii. Invalid finite or exceptional radii never
+    establish coverage, except when the target is positive infinity. -/
+def radiusCovers [ExactRatCast Q] (a b : Q) : Bool :=
+  match ExactRatCast.toRat? b with
+  | none => ExactRatCast.isPosInf b
+  | some r => match ExactRatCast.toRat? a with
+    | some q => decide (0 ≤ r ∧ q ≤ r)
+    | none => false
+
+theorem radiusCovers_weaken [ExactRatCast Q] {a b : Q}
+    (h : radiusCovers a b = true) (P : Rat → Prop)
+    (mono : ∀ q r, q ≤ r → 0 ≤ r → P q → P r)
+    (hc : match ExactRatCast.toRat? a with
+      | none => ExactRatCast.isPosInf a = true
+      | some q => P q) :
+    (match ExactRatCast.toRat? b with
+      | none => ExactRatCast.isPosInf b = true
+      | some r => P r) := by
+  cases hb : ExactRatCast.toRat? b with
+  | none => simpa [radiusCovers,hb] using h
+  | some r =>
+    cases ha : ExactRatCast.toRat? a with
+    | none => simp [radiusCovers,ha,hb] at h
+    | some q =>
+      have hh : 0 ≤ r ∧ q ≤ r := by simpa [radiusCovers,ha,hb] using h
+      exact mono q r hh.2 hh.1 (by simpa [ha] using hc)
+
+def integralRadiusCovers [ExactRatCast Q] (a b : Q) : Bool :=
+  match integralRadius b with
+  | none => ExactRatCast.isPosInf b
+  | some r => match integralRadius a with
+    | some q => decide (q ≤ r)
+    | none => false
+
+theorem integralRadiusCovers_weaken [ExactRatCast Q] {a b : Q}
+    (h : integralRadiusCovers a b = true) (P : Nat → Prop)
+    (mono : ∀ q r, q ≤ r → P q → P r)
+    (hc : integralRadiusClose a P) : integralRadiusClose b P := by
+  cases hb : integralRadius b with
+  | none => simpa [integralRadiusClose,hb,integralRadiusCovers] using h
+  | some r =>
+    cases ha : integralRadius a with
+    | none => simp [integralRadiusCovers,ha,hb] at h
+    | some q =>
+      have hh : q ≤ r := by simpa [integralRadiusCovers,ha,hb] using h
+      simpa [integralRadiusClose,hb] using mono q r hh
+        (by simpa [integralRadiusClose,ha] using hc)
+
 instance [ExactRatCast Q] : MetricSpace RatDomain (AbsoluteDistance Q) where
   close _ _ (x : Rat) (y : Rat) (d : Q) :=
     match ExactRatCast.toRat? d with
     | none => ExactRatCast.isPosInf d = true
     | some q => |x-y| ≤ q
+  covers a b := ⟨radiusCovers a b, fun h _ _ (x y : Rat) hc =>
+    radiusCovers_weaken h (fun q => |x-y| ≤ q) (fun _ _ hle _ hp => hp.trans hle) hc⟩
 
 /-- A finite distance can compare non-finite coordinates only when their
     encodings agree. A shared infinity contributes zero distance. -/
@@ -100,6 +150,8 @@ theorem floatCoordinateCost_comm [FloatCarrier A] (x y : A) :
 instance [LE A] [FloatCarrier A] [ExactRatCast Q] : MetricSpace (FloatDomain A) (AbsoluteDistance Q) where
   compatible d _ := d.nan = false
   close _ _ := floatAbsoluteClose
+  covers a b := ⟨radiusCovers a b, fun h _ _ _ _ hc =>
+    radiusCovers_weaken h _ (fun _ _ hle hn hp => ⟨hn,hp.2.1,hp.2.2.trans hle⟩) hc⟩
 
 inductive DirectionalDistance where | unit deriving DecidableEq
 inductive LengthDistance where | unit deriving DecidableEq
@@ -121,12 +173,22 @@ def integerAbsoluteClose [IntegerCarrier A] (x y : A) (d : Nat) : Prop :=
 
 instance [LE A] [IntegerCarrier A] [ExactRatCast Q] : MetricSpace (IntDomain A) (AbsoluteDistance Q) where
   close _ _ x y d := integralRadiusClose d (integerAbsoluteClose x y)
+  covers a b := ⟨integralRadiusCovers a b, fun h _ _ x y hc =>
+    integralRadiusCovers_weaken h _ (fun q r hle hp => by
+      unfold integerAbsoluteClose at *
+      omega) hc⟩
 
 instance : MetricSpace (IntDomain Nat) DirectionalDistance where
   close _ _ (x : Nat) (y : Nat) (d : Nat × Nat) := x ≤ y+d.1 ∧ y ≤ x+d.2
+  covers a b := ⟨decide (a.1 ≤ b.1 ∧ a.2 ≤ b.2), fun h _ _ _ _ hc => by
+    have hab := of_decide_eq_true h
+    omega⟩
 
 instance : MetricSpace FloatArrayDomain LengthDistance where
   close _ _ (x : FloatArray) (y : FloatArray) (d : Nat) := x.size ≤ y.size+d ∧ y.size ≤ x.size+d
+  covers (a b : Nat) := ⟨decide (a ≤ b), fun h _ _ _ _ hc => by
+    have hab : a ≤ b := of_decide_eq_true h
+    omega⟩
 
 /-- Unordered insertion/deletion adjacency. Common records cancel with
     multiplicity; no equality test or ordering on the carrier is required. -/
@@ -135,9 +197,14 @@ def SymmetricClose (x y : List A) (d : Nat) : Prop :=
 
 instance [Domain D] : MetricSpace (VectorDomain D) SymmetricDistance where
   close _ _ x y d := SymmetricClose x y d
+  covers (a b : Nat) := ⟨decide (a ≤ b), fun h _ _ _ _ hc => by
+    obtain ⟨c,u,v,hx,hy,hd⟩ := hc
+    exact ⟨c,u,v,hx,hy,hd.trans (of_decide_eq_true h)⟩⟩
 
 instance : MetricSpace BoolDomain DiscreteDistance where
   close _ _ (x : Bool) (y : Bool) (d : Bool) := d = true ∨ x = y
+  covers a b := ⟨!a || b, fun h _ _ x y hc => by
+    cases a <;> cases b <;> simp_all⟩
 
 /-- Coordinate distances on equal-length integer vectors. -/
 inductive L1Distance (Q : Type := Nat) where | unit
@@ -161,12 +228,16 @@ def coordinateDistance [IntegerCarrier A] (power : Nat) (x y : List A) : Nat :=
 instance [LE A] [IntegerCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (IntDomain A)) (L1Distance Q) where
   close _ _ x y d :=
     integralRadiusClose d (fun r => x.length = y.length ∧ coordinateDistance 1 x y ≤ r)
+  covers a b := ⟨integralRadiusCovers a b, fun h _ _ _ _ hc =>
+    integralRadiusCovers_weaken h _ (fun _ _ hle hp => ⟨hp.1,hp.2.trans hle⟩) hc⟩
 
 instance [LE A] [IntegerCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (IntDomain A)) (L2Distance Q) where
   close _ _ x y (d : Q) :=
     match ExactRatCast.toRat? d with
     | none => ExactRatCast.isPosInf d = true
     | some q => 0 ≤ q ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ q*q
+  covers a b := ⟨radiusCovers a b, fun h _ _ x y hc =>
+    radiusCovers_weaken h _ (fun q r hle hn hp => ⟨hn,hp.2.1,hp.2.2.trans (by nlinarith)⟩) hc⟩
 
 def floatVectorCost [FloatCarrier A] (power : Nat) (x y : List A) : Rat :=
   (List.zipWith (fun a b => floatCoordinateCost a b ^ power) x y).sum
@@ -210,21 +281,31 @@ def floatVectorClose [FloatCarrier A] [ExactRatCast Q] (power : Nat) (x y : List
       floatVectorCompatible x y ∧
       floatVectorCost power x y ≤ q^power
 
+theorem floatVectorClose_weaken [FloatCarrier A] [ExactRatCast Q]
+    {power : Nat} {x y : List A} {a b : Q} (h : radiusCovers a b = true)
+    (hc : floatVectorClose power x y a) : floatVectorClose power x y b :=
+  radiusCovers_weaken h _ (fun _ _ hle hn hp =>
+    ⟨hn,hp.2.1,hp.2.2.1,hp.2.2.2.trans (pow_le_pow_left₀ hp.1 hle power)⟩) hc
+
 instance [ExactRatCast Q] : MetricSpace FloatArrayDomain (L1Distance Q) where
   compatible d _ := d.elementDomain.nan = false
   close _ _ x y := floatVectorClose 1 x.data.toList y.data.toList
+  covers a b := ⟨radiusCovers a b, fun h _ _ _ _ hc => floatVectorClose_weaken h hc⟩
 
 instance [ExactRatCast Q] : MetricSpace FloatArrayDomain (L2Distance Q) where
   compatible d _ := d.elementDomain.nan = false
   close _ _ x y := floatVectorClose 2 x.data.toList y.data.toList
+  covers a b := ⟨radiusCovers a b, fun h _ _ _ _ hc => floatVectorClose_weaken h hc⟩
 
 instance [LE A] [FloatCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (FloatDomain A)) (L1Distance Q) where
   compatible d _ := d.elementDomain.nan = false
   close _ _ := floatVectorClose 1
+  covers a b := ⟨radiusCovers a b, fun h _ _ _ _ hc => floatVectorClose_weaken h hc⟩
 
 instance [LE A] [FloatCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (FloatDomain A)) (L2Distance Q) where
   compatible d _ := d.elementDomain.nan = false
   close _ _ := floatVectorClose 2
+  covers a b := ⟨radiusCovers a b, fun h _ _ _ _ hc => floatVectorClose_weaken h hc⟩
 
 /-- Supremum distance with optional common weak direction of change.
     The radius type is independent of the coordinate carrier. -/
@@ -270,12 +351,24 @@ theorem integerLInfClose_range {m : LInfDistance Q} {x y : List Int} {d : Nat}
   · simp only [LInfDistance.rangeBound, ite_eq_right hm]
     omega
 
+theorem integerLInfClose_weaken {Q : Type} {m : LInfDistance Q}
+    {x y : List Int} {a b : Nat} (h : a ≤ b)
+    (hc : integerLInfClose m x y a) : integerLInfClose m x y b := by
+  refine ⟨hc.1,?_,hc.2.2⟩
+  intro p hp
+  have h' := hc.2.1 p hp
+  omega
+
 instance [ExactRatCast Q] : MetricSpace (VectorDomain (IntDomain Int)) (LInfDistance Q) where
   close _ m x y d := integralRadiusClose d (integerLInfClose m x y)
+  covers a b := ⟨integralRadiusCovers a b, fun h _ _ _ _ hc =>
+    integralRadiusCovers_weaken h _ (fun _ _ hle => integerLInfClose_weaken hle) hc⟩
 
 instance [ExactRatCast Q] : MetricSpace (VectorDomain (IntDomain Nat)) (LInfDistance Q) where
   close _ m x y d := integralRadiusClose d
     (integerLInfClose m (x.map Int.ofNat) (y.map Int.ofNat))
+  covers a b := ⟨integralRadiusCovers a b, fun h _ _ _ _ hc =>
+    integralRadiusCovers_weaken h _ (fun _ _ hle => integerLInfClose_weaken hle) hc⟩
 
 /-- Signed coordinate change is exact for finite floating values.
     Equal exceptional encodings have zero change, as in L1/L2. -/
@@ -293,12 +386,24 @@ def floatLInfClose [FloatCarrier A] [ExactRatCast Q] (m : LInfDistance Q) (x y :
         (∀ p ∈ x.zip y, floatScoreChange p.1 p.2 ≤ 0) ∨
         (∀ p ∈ x.zip y, 0 ≤ floatScoreChange p.1 p.2))
 
+theorem floatLInfClose_weaken [FloatCarrier A] [ExactRatCast Q] {m : LInfDistance Q}
+    {x y : List A} {a b : Q} (h : radiusCovers a b = true)
+    (hc : floatLInfClose m x y a) : floatLInfClose m x y b := by
+  apply radiusCovers_weaken h _ ?_ hc
+  intro q r hle hn hp
+  refine ⟨hn,hp.2.1,hp.2.2.1,?_,hp.2.2.2.2⟩
+  intro p hp'
+  have hh := hp.2.2.2.1 p hp'
+  exact ⟨(neg_le_neg hle).trans hh.1,hh.2.trans hle⟩
+
 instance [ExactRatCast Q] : MetricSpace FloatArrayDomain (LInfDistance Q) where
   compatible d _ := d.elementDomain.nan = false
   close _ m x y := floatLInfClose m x.data.toList y.data.toList
+  covers a b := ⟨radiusCovers a b, fun h _ _ _ _ hc => floatLInfClose_weaken h hc⟩
 
 instance [LE A] [FloatCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (FloatDomain A)) (LInfDistance Q) where
   compatible d _ := d.elementDomain.nan = false
   close _ m := floatLInfClose m
+  covers a b := ⟨radiusCovers a b, fun h _ _ _ _ hc => floatLInfClose_weaken h hc⟩
 
 end OpenDP

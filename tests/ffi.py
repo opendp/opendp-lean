@@ -421,6 +421,28 @@ free_v(x)
 free_v(radius)
 lib.odp_space_free(space)
 
+# Exact RDP filtering retains both order coordinates in one native state.
+space = lib.odp_space_int(0, 64, 0, 0, 0)
+radius = pack_nat(1)
+orders = pack_array((c.c_double * 2)(2, 4), 2)
+caps = pack_array((c.c_double * 2)(0.5, 0.75), 2)
+filter_m = result(lib.odp_make_exact_rdp_filter, space, radius, orders, caps)
+cheap = lib.odp_make_gaussian(space, bits(2.0))
+expensive = lib.odp_make_gaussian(space, bits(1.0))
+v = pack_int(0)
+queryable = measure_invoke(filter_m, v)
+expect_error(lib.odp_queryable_eval, 12, queryable, expensive)
+free_v(result(lib.odp_queryable_eval, queryable, cheap))
+# The next query fits order two, but not order four.
+expect_error(lib.odp_queryable_eval, 12, queryable, cheap)
+g = measure_map(filter_m, radius)
+assert lib.odp_guarantee_allows_renyi(g, bits(4), bits(0.75), bits(0), c.byref(out)) == 0 and out.value == 1
+for obj in (radius, orders, caps, v, queryable, g):
+    free_v(obj)
+for obj in (filter_m, cheap, expensive):
+    free_m(obj)
+lib.odp_space_free(space)
+
 # Publish once, then invoke concurrently from foreign threads. Each worker
 # owns independent retained references; main frees its own after submission.
 from concurrent.futures import ThreadPoolExecutor
