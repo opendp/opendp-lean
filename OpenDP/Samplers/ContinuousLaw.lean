@@ -243,4 +243,93 @@ theorem continuousLaplace_point (fmt : ReleaseFormat) (x y scale : Rat) (hs : sc
   · rw [continuousRelease_outside fmt false x scale r hr]
     exact bot_le
 
+/-- Strict thresholding after canonical rounding cannot retain a real
+    value on the suppressed side of a representable threshold. Comparing
+    to the law centered at that threshold bounds the retained mass
+    without evaluating a normalizing constant. -/
+theorem continuousRelease_threshold_bound (fmt : ReleaseFormat) (gaussian upper : Bool)
+    (x t scale : Rat) (hs : 0 < scale)
+    (hx : if upper then x ≤ t else t ≤ x)
+    (g : ℝ → ℝ≥0∞) (hg : Measurable g) (hg1 : ∀ r, g r ≤ 1)
+    (hkeep : ∀ r, g r ≠ 0 →
+      if upper then releaseReal fmt (t : ℝ) < r else r < releaseReal fmt (t : ℝ)) :
+    (∑' r : Model fmt.val, (continuousRelease fmt gaussian x scale).law r*g (Model.toReal r)) ≤
+      ENNReal.ofReal (Real.exp (if gaussian then
+        -(((x : ℝ)-(t : ℝ))/(scale : ℝ))^2/2 else -|((x : ℝ)-(t : ℝ))/(scale : ℝ)|)) := by
+  let d : ℝ := ((x : ℝ)-(t : ℝ))/(scale : ℝ)
+  let c := ENNReal.ofReal (Real.exp (if gaussian then -d^2/2 else -|d|))
+  let f (z : ℝ) := g (releaseReal fmt ((x : ℝ)+(scale : ℝ)*z))
+  have hf : Measurable f := hg.comp ((releaseReal_mono fmt).measurable.comp (by fun_prop))
+  have hm : Measurable (fun z : ℝ => noiseWeight gaussian (z+d)*f z) :=
+    ((noiseWeight_measurable gaussian).comp (by fun_prop)).mul hf
+  have hsr : 0 < (scale : ℝ) := by exact_mod_cast hs
+  have hsign (z : ℝ) (hz : f z ≠ 0) :
+      (0 ≤ z+d ∧ d ≤ 0) ∨ (z+d ≤ 0 ∧ 0 ≤ d) := by
+    have hk := hkeep _ hz
+    have he : (scale : ℝ)*(z+d) = (x : ℝ)+(scale : ℝ)*z-(t : ℝ) := by
+      dsimp [d]
+      field_simp
+      ring
+    cases upper
+    · simp only [Bool.false_eq_true,ite_false] at hx hk
+      have hxt : (t : ℝ) ≤ (x : ℝ) := by exact_mod_cast hx
+      have h : (x : ℝ)+(scale : ℝ)*z < (t : ℝ) :=
+        lt_of_not_ge (fun h => (not_le_of_gt hk) (releaseReal_mono fmt h))
+      right
+      refine ⟨?_,div_nonneg (sub_nonneg.mpr hxt) hsr.le⟩
+      have hp : (scale : ℝ)*(z+d) ≤ 0 := by rw [he]; linarith
+      exact nonpos_of_mul_nonpos_right hp hsr
+    · simp only [ite_true] at hx hk
+      have hxt : (x : ℝ) ≤ (t : ℝ) := by exact_mod_cast hx
+      have h : (t : ℝ) < (x : ℝ)+(scale : ℝ)*z :=
+        lt_of_not_ge (fun h => (not_le_of_gt hk) (releaseReal_mono fmt h))
+      left
+      refine ⟨?_,div_nonpos_of_nonpos_of_nonneg (sub_nonpos.mpr hxt) hsr.le⟩
+      have hp : 0 ≤ (scale : ℝ)*(z+d) := by rw [he]; linarith
+      exact nonneg_of_mul_nonneg_right hp hsr
+  have hpoint (z : ℝ) : noiseWeight gaussian z*f z ≤
+      c*(noiseWeight gaussian (z+d)*f z) := by
+    by_cases hz : f z = 0
+    · simp [hz]
+    · rw [← mul_assoc]
+      apply mul_le_mul' _ le_rfl
+      have hsg := hsign z hz
+      have habs : |z| = |d|+|z+d| := by
+        rcases hsg with ⟨ha,hb⟩ | ⟨ha,hb⟩
+        · rw [abs_of_nonneg (by linarith : 0 ≤ z),abs_of_nonpos hb,abs_of_nonneg ha]
+          ring
+        · rw [abs_of_nonpos (by linarith : z ≤ 0),abs_of_nonneg hb,abs_of_nonpos ha]
+          ring
+      have hsq : d^2+(z+d)^2 ≤ z^2 := by
+        rcases hsg with ⟨ha,hb⟩ | ⟨ha,hb⟩
+        · nlinarith [mul_nonpos_of_nonpos_of_nonneg hb ha]
+        · nlinarith [mul_nonpos_of_nonneg_of_nonpos hb ha]
+      dsimp only [c]
+      rw [noiseWeight,noiseWeight,← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+      apply ENNReal.ofReal_le_ofReal
+      apply Real.exp_le_exp.mpr
+      cases gaussian
+      · simp only [Bool.false_eq_true,ite_false]
+        linarith
+      · simp only [ite_true]
+        linarith
+  have hcompare :
+      (∑' r : Model fmt.val, (continuousRelease fmt gaussian x scale).law r*g (Model.toReal r)) ≤
+        c*(∑' r : Model fmt.val, (continuousRelease fmt gaussian t scale).law r*g (Model.toReal r)) := by
+    rw [continuousRelease_integral fmt gaussian x scale (ne_of_gt hs) g hg,
+      continuousRelease_shift fmt gaussian x t scale (ne_of_gt hs) g hg]
+    change noiseConstant gaussian * lintegral volume (fun z => noiseWeight gaussian z*f z) ≤
+      c*(noiseConstant gaussian * lintegral volume (fun z => noiseWeight gaussian (z+d)*f z))
+    rw [← mul_assoc,mul_comm c,mul_assoc,← lintegral_const_mul c hm]
+    exact mul_le_mul' le_rfl (lintegral_mono hpoint)
+  have hmass : (∑' r : Model fmt.val,
+      (continuousRelease fmt gaussian t scale).law r*g (Model.toReal r)) ≤ 1 := by
+    calc
+      _ ≤ ∑' r : Model fmt.val, (continuousRelease fmt gaussian t scale).law r := by
+        apply tsum_le_tsum
+        intro r
+        simpa only [mul_one] using mul_le_mul' (le_refl ((continuousRelease fmt gaussian t scale).law r)) (hg1 _)
+      _ = 1 := continuousRelease_normalized fmt gaussian t scale (ne_of_gt hs)
+  exact hcompare.trans (by simpa only [mul_one] using mul_le_mul' (le_refl c) hmass)
+
 end OpenDP.Compact.Sampler
