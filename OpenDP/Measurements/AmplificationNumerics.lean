@@ -104,4 +104,41 @@ theorem poissonEpsilon_sound (q e : Rat) (hq : 0 ≤ q) (hq1 : q ≤ 1)
   have h' : (poissonEpsilonUpper q e : ℝ) ≤ v := by exact_mod_cast h
   exact (poissonEpsilonUpper_sound q e hq hq1 he).2.trans (Real.exp_le_exp.mpr h')
 
+def poissonInverseCandidate (q e : Rat) : Rat :=
+  if e ≤ 80 then
+    Numerics.logLower (1+max e (1/Numerics.shiftedExpUpper (-e)-1)/q)
+  else e+Numerics.logLower (1/q)-1
+
+/-- Invert the amplification map conservatively. The candidate is an
+    approximation only: a certified forward check establishes the bound.
+    The identity is always a valid fallback for a sampling rate in [0,1]. -/
+def poissonEpsilonInverseLower (q e : Rat) : Rat :=
+  if q ≤ 0 ∨ 1 ≤ q ∨ e ≤ 0 then e
+  else
+    let candidate := poissonInverseCandidate q e
+    if e < candidate ∧ poissonEpsilonUpper q candidate ≤ e then candidate else e
+
+theorem poissonEpsilonInverseLower_sound (q e : Rat) (hq : 0 ≤ q)
+    (hq1 : q ≤ 1) (he : 0 ≤ e) :
+    0 ≤ poissonEpsilonInverseLower q e ∧
+      1+(q : ℝ)*(Real.exp (poissonEpsilonInverseLower q e : ℝ)-1) ≤
+        Real.exp (e : ℝ) := by
+  have hq1' : (q : ℝ) ≤ 1 := by exact_mod_cast hq1
+  have he' : 0 ≤ (e : ℝ) := by exact_mod_cast he
+  have hex : 1 ≤ Real.exp (e : ℝ) := by
+    simpa using Real.exp_le_exp.mpr he'
+  have hbase : 1+(q : ℝ)*(Real.exp (e : ℝ)-1) ≤ Real.exp (e : ℝ) := by
+    nlinarith [mul_nonneg (sub_nonneg.mpr hq1') (sub_nonneg.mpr hex)]
+  unfold poissonEpsilonInverseLower
+  split
+  · exact ⟨he,hbase⟩
+  dsimp only
+  split
+  next h =>
+    have hc := he.trans h.1.le
+    refine ⟨hc,?_⟩
+    exact (poissonEpsilonUpper_sound q _ hq hq1 hc).2.trans
+      (Real.exp_le_exp.mpr (by exact_mod_cast h.2))
+  next _ => exact ⟨he,hbase⟩
+
 end OpenDP
