@@ -1,1 +1,1 @@
-from ._backend import make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian
+from ._backend import make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max

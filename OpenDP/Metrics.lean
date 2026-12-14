@@ -205,5 +205,57 @@ instance [LE A] [FloatCarrier A] : MetricSpace (VectorDomain (FloatDomain A)) (L
   compatible d _ := d.elementDomain.nan = false
   close _ _ := floatVectorClose 2
 
-end OpenDP
+/-- Supremum distance with optional common weak direction of change.
+    The radius type is independent of the coordinate carrier. -/
+structure LInfDistance (Q : Type := Nat) where
+  monotonic : Bool := false
+  deriving DecidableEq
 
+@[reducible]
+instance {Q : Type} : Metric (LInfDistance Q) := ⟨Q⟩
+
+/-- For finite radii, score coordinates are aligned, individually bounded,
+    and, in the monotonic case, all changes have the same weak sign. -/
+def integerLInfClose (m : LInfDistance Q) (x y : List Int) (d : Nat) : Prop :=
+  x.length = y.length ∧
+  (∀ p ∈ x.zip y, -(d : Int) ≤ p.1-p.2 ∧ p.1-p.2 ≤ (d : Int)) ∧
+  (m.monotonic = true →
+    (∀ p ∈ x.zip y, p.1 ≤ p.2) ∨ (∀ p ∈ x.zip y, p.2 ≤ p.1))
+
+def LInfDistance.rangeBound (m : LInfDistance Q) (d : Nat) : Nat :=
+  if m.monotonic then d else 2*d
+
+/-- Bounding every pair of score differences avoids choosing extrema,
+    also when the candidate set is empty or restricted during peeling. -/
+theorem integerLInfClose_range {m : LInfDistance Q} {x y : List Int} {d : Nat}
+    (h : integerLInfClose m x y d) {a b : Int × Int}
+    (ha : a ∈ x.zip y) (hb : b ∈ x.zip y) :
+    (a.1-a.2)-(b.1-b.2) ≤ (m.rangeBound d : Int) := by
+  have ha' := h.2.1 a ha
+  have hb' := h.2.1 b hb
+  by_cases hm : m.monotonic = true
+  · simp only [LInfDistance.rangeBound, ite_eq_left hm]
+    rcases h.2.2 hm with hn | hp
+    · have hna := hn a ha
+      have hnb := hn b hb
+      omega
+    · have hpa := hp a ha
+      have hpb := hp b hb
+      omega
+  · simp only [LInfDistance.rangeBound, ite_eq_right hm]
+    omega
+
+instance : MetricSpace (VectorDomain (IntDomain Int)) (LInfDistance Nat) where
+  close _ m := integerLInfClose m
+
+instance : MetricSpace (VectorDomain (IntDomain Int)) (LInfDistance Float) where
+  close _ m x y d := floatIntegralClose d (integerLInfClose m x y)
+
+instance : MetricSpace (VectorDomain (IntDomain Nat)) (LInfDistance Nat) where
+  close _ m x y := integerLInfClose m (x.map Int.ofNat) (y.map Int.ofNat)
+
+instance : MetricSpace (VectorDomain (IntDomain Nat)) (LInfDistance Float) where
+  close _ m x y d := floatIntegralClose d
+    (integerLInfClose m (x.map Int.ofNat) (y.map Int.ofNat))
+
+end OpenDP

@@ -162,6 +162,8 @@ inductive MetricKey where
   | l1Nat
   | l1Float
   | l2Float
+  | lInfNat (monotonic : Bool)
+  | lInfFloat (monotonic : Bool)
   | discrete
   deriving DecidableEq
 
@@ -297,6 +299,8 @@ abbrev MetricKey.spec : MetricKey → MetricSpec
   | .l1Nat => registerMetric (L1Distance Nat) .nat rfl 4 .unit
   | .l1Float => registerMetric (L1Distance Float) .float rfl 9 .unit
   | .l2Float => registerMetric (L2Distance Float) .float rfl 5 .unit
+  | .lInfNat b => registerMetric (LInfDistance Nat) .nat rfl (if b then 12 else 11) ⟨b⟩
+  | .lInfFloat b => registerMetric (LInfDistance Float) .float rfl (if b then 14 else 13) ⟨b⟩
   | .discrete => registerMetric DiscreteDistance .bool rfl 6 .unit
 
 /-- A single metric selector namespace for every foreign domain constructor. -/
@@ -311,6 +315,10 @@ def MetricKey.ofSelector : UInt8 → Option MetricKey
   | 8 => some .absoluteFloat
   | 9 => some .l1Float
   | 10 => some .absoluteRat
+  | 11 => some (.lInfNat false)
+  | 12 => some (.lInfNat true)
+  | 13 => some (.lInfFloat false)
+  | 14 => some (.lInfFloat true)
   | _ => none
 
 abbrev SpaceKey.D (k : SpaceKey) : Type := k.domain.spec.D
@@ -781,6 +789,31 @@ def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Val
   let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
   let (a,_) ← p.value.eval x h c
   return a
+
+/-- Selection uses an explicit algorithm, independent of privacy reporting. -/
+@[export odp_lean_make_noisy_max]
+def ffiMakeNoisyMax (s : PackedSpace) (bits : UInt64) (negate algorithm : UInt8) :
+    Option PackedMeasurement := do
+  let scale := Float.ofBits bits
+  let neg := negate != 0
+  let alg ← match algorithm with
+    | 0 => some SelectionAlgorithm.exponential
+    | 1 => some SelectionAlgorithm.permuteAndFlip
+    | _ => none
+  match s with
+  | ⟨⟨.intList,.lInfNat b⟩,d,m,_⟩ =>
+    let p ← makeNoisyMax d m scale neg alg
+    return packMeasurement ⟨.intList,.lInfNat b⟩ .nat p
+  | ⟨⟨.intList,.lInfFloat b⟩,d,m,_⟩ =>
+    let p ← makeNoisyMaxFloatDistance d m scale neg alg
+    return packMeasurement ⟨.intList,.lInfFloat b⟩ .nat p
+  | ⟨⟨.natList,.lInfNat b⟩,d,m,_⟩ =>
+    let p ← makeNatNoisyMax d m scale neg alg
+    return packMeasurement ⟨.natList,.lInfNat b⟩ .nat p
+  | ⟨⟨.natList,.lInfFloat b⟩,d,m,_⟩ =>
+    let p ← makeNatNoisyMaxFloatDistance d m scale neg alg
+    return packMeasurement ⟨.natList,.lInfFloat b⟩ .nat p
+  | _ => none
 
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :

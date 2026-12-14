@@ -289,3 +289,22 @@ release = g([3., -4.])
 assert len(release) == 2
 for x in [l(0.5), *release]:
     assert math.isfinite(x) and struct.unpack("=f", struct.pack("=f", x))[0] == x
+
+
+
+
+
+# A selection measurement round-trips its stateful metric and exposes both
+# certified bounds, independent of the chosen accounting representation.
+scores = dp.vector_domain(dp.int_domain(T=dp.u64), size=2)
+metric = dp.linf_distance(T=float, monotonic=True)
+select = (scores, metric) >> dp.m.then_noisy_max(scale=1., algorithm='exponential', negate=True)
+assert select.input_domain == scores and select.input_metric == metric
+assert select.map(1.5).allows(1., 0.) and select.map(1.5).allows_zcdp(0.125)
+assert not select.map(1.5).allows_zcdp(0.124)
+assert select([2**64-1, 2**64-2]) in (0, 1)
+
+flip = (scores, metric) >> dp.m.then_noisy_max(scale=1., algorithm="permute_and_flip")
+assert flip.map(1.5).allows(1., 0.)
+assert not flip.map(1.5).allows_zcdp(0.125)
+assert flip([2**64-1, 2**64-2]) in (0, 1)

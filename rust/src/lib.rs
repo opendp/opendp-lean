@@ -428,6 +428,10 @@ impl<T: FloatingCarrier> Domain for VectorDomain<FloatDomain<T>> where Vec<T>: C
 pub trait Metric: sealed::Sealed + Default + Clone + PartialEq + std::fmt::Debug {
     type Distance: Carrier;
     #[doc(hidden)] const SELECTOR: u8;
+    #[doc(hidden)] fn selector(&self) -> u8 { Self::SELECTOR }
+    #[doc(hidden)] fn from_selector(selector: u64) -> Result<Self> {
+        if selector == u64::from(Self::SELECTOR) { Ok(Self::default()) } else { Err(Error::MetricMismatch) }
+    }
 }
 macro_rules! metric {
     ($name:ident, $distance:ty, $selector:expr) => {
@@ -479,14 +483,44 @@ impl Metric for L2Distance<f64> {
 }
 metric!(DiscreteDistance, bool, 6);
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LInfDistance<Q = u64> {
+    pub monotonic: bool,
+    dtype: PhantomData<fn() -> Q>,
+}
+impl<Q> LInfDistance<Q> {
+    pub fn new(monotonic: bool) -> Self { Self { monotonic, dtype: PhantomData } }
+}
+impl<Q> sealed::Sealed for LInfDistance<Q> {}
+macro_rules! linf_metric {
+    ($distance:ty, $tag:literal, $mono:literal) => {
+        impl Metric for LInfDistance<$distance> {
+            type Distance = $distance;
+            const SELECTOR: u8 = $tag;
+            fn selector(&self) -> u8 { if self.monotonic { $mono } else { $tag } }
+            fn from_selector(selector: u64) -> Result<Self> {
+                match selector {
+                    $tag => Ok(Self::new(false)),
+                    $mono => Ok(Self::new(true)),
+                    _ => Err(Error::MetricMismatch),
+                }
+            }
+        }
+    };
+}
+linf_metric!(u64, 11, 12);
+linf_metric!(f64, 13, 14);
+
 struct Space<D: Domain, M: Metric>(NativeSpace, PhantomData<(D, M)>);
 impl<D: Domain, M: Metric> Space<D, M> {
     fn from_raw(p: *mut odp_space) -> Result<Self> { Ok(Self(NativeSpace::new(p)?, PhantomData)) }
-    pub fn new(domain: D, _metric: M) -> Result<Self> {
-        Ok(Self(domain.into_native_space(M::SELECTOR)?, PhantomData))
+    pub fn new(domain: D, metric: M) -> Result<Self> {
+        Ok(Self(domain.into_native_space(metric.selector())?, PhantomData))
     }
     pub fn domain(&self) -> Result<D> { D::read(&self.0) }
-    pub fn metric(&self) -> M { M::default() }
+    pub fn metric(&self) -> Result<M> {
+        M::from_selector(status(|out| unsafe { odp_space_metric_tag(self.0.ptr(), out) })?)
+    }
 }
 
 /// Type parameters describe the actual native input/output metric spaces.
@@ -496,11 +530,11 @@ impl<DI: Domain, MI: Metric, DO: Domain, MO: Metric> Transformation<DI, MI, DO, 
     fn from_raw(p: *mut odp_dynamic) -> Result<Self> { Ok(Self(NativeTransformation::new(p)?, PhantomData)) }
     pub fn input_space(&self) -> Fallible<(DI, MI)> {
         let s = Space::<DI, MI>::from_raw(native(|| unsafe { odp_dyn_input_space(self.0.ptr()) })?)?;
-        Ok((s.domain()?, s.metric()))
+        Ok((s.domain()?, s.metric()?))
     }
     pub fn output_space(&self) -> Fallible<(DO, MO)> {
         let s = Space::<DO, MO>::from_raw(native(|| unsafe { odp_dyn_output_space(self.0.ptr()) })?)?;
-        Ok((s.domain()?, s.metric()))
+        Ok((s.domain()?, s.metric()?))
     }
     pub fn check(&self, d_in: &MI::Distance, d_out: &MO::Distance) -> Fallible<bool> {
         let d_in = d_in.pack()?;
@@ -545,7 +579,7 @@ impl<D: Domain, M: Metric, T: 'static> Measurement<D, M, T> {
     }
     pub fn input_space(&self) -> Fallible<(D, M)> {
         let s = Space::<D, M>::from_raw(native(|| unsafe { odp_measure_input_space(self.0.ptr()) })?)?;
-        Ok((s.domain()?, s.metric()))
+        Ok((s.domain()?, s.metric()?))
     }
     pub fn invoke(&self, arg: &D::Carrier) -> Result<T> {
         let arg = arg.pack()?;
@@ -635,6 +669,28 @@ pub fn then_gaussian<D: Domain + 'static, M: Metric + 'static>(scale: f64)
     -> PartialMeasurement<D, M, D::Carrier> {
     PartialMeasurement::new(move |d, m| make_gaussian(d, m, scale))
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SelectionAlgorithm {
+    Exponential = 0,
+    PermuteAndFlip = 1,
+}
+
+pub fn make_noisy_max<D: Domain, M: Metric>(
+    input_domain: D, input_metric: M, scale: f64, negate: bool, algorithm: SelectionAlgorithm,
+) -> Fallible<Measurement<D, M, u64>> {
+    let space = Space::new(input_domain, input_metric)?;
+    Measurement::from_raw(native(|| unsafe {
+        odp_make_noisy_max(space.0.ptr(), scale.to_bits(), u8::from(negate), algorithm as u8)
+    })?)
+}
+
+pub fn then_noisy_max<D: Domain + 'static, M: Metric + 'static>(
+    scale: f64, negate: bool, algorithm: SelectionAlgorithm,
+) -> PartialMeasurement<D, M, u64> {
+    PartialMeasurement::new(move |d, m| make_noisy_max(d, m, scale, negate, algorithm))
+}
+
 pub fn then_laplace<D: Domain + 'static, M: Metric + 'static>(scale: f64)
     -> PartialMeasurement<D, M, D::Carrier> {
     PartialMeasurement::new(move |d, m| make_laplace(d, m, scale))
@@ -666,13 +722,13 @@ pub mod domains {
     pub use crate::{IntDomain, FloatDomain, BoolDomain, VectorDomain, FloatArrayDomain};
 }
 pub mod metrics {
-    pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, SymmetricDistance, L1Distance, L2Distance, DiscreteDistance};
+    pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, SymmetricDistance, L1Distance, L2Distance, LInfDistance, DiscreteDistance};
 }
 pub mod transformations {
     pub use crate::{make_identity, then_identity};
 }
 pub mod measurements {
-    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian};
+    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, SelectionAlgorithm};
 }
 pub mod combinators {
     pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition};
