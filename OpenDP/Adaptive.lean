@@ -367,6 +367,66 @@ theorem odometer_mass_eq_filter (reply : X → Q → Law A)
     simpa only [Protocol.view,odometerProtocol,budgetProtocol,Law.dirac_bind] using h.symm
   · simp [he]
 
+/-- Censoring all inadmissible transcripts to a single outcome produces
+    the same normalized law under the capped and uncapped executions. -/
+theorem odometer_censored_eq_filter (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (admit : R → Q → Option R) (initial : R) (x : X)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (event : History Q (Option A) → Bool)
+    (hevent : ∀ out, event out = true →
+      ∃ r, replayBudget admit initial out = some r) :
+    ((odometerProtocol reply hreply).view x analyst n).push
+      (fun out => if event out then some out else none) =
+    ((budgetProtocol reply hreply admit initial).view x analyst n).push
+      (fun out => if event out then some out else none) := by
+  classical
+  let p := (odometerProtocol reply hreply).view x analyst n
+  let q := (budgetProtocol reply hreply admit initial).view x analyst n
+  have hpoint (out : History Q (Option A)) (he : event out = true) :
+      p out = q out := by
+    obtain ⟨r,hr⟩ := hevent out he
+    have h := budgetProtocol_run_eq_odometer_on_accepted reply hreply admit initial
+      x analyst n initial r [] out rfl hr
+    simpa only [p,q,Protocol.view,odometerProtocol,budgetProtocol,Law.dirac_bind] using h.symm
+  have hmass : p.mass event = q.mass event :=
+    odometer_mass_eq_filter reply hreply admit initial x analyst n event hevent
+  have hsplit (u : Law (History Q (Option A))) (hu : u.IsProbability) :
+      u.mass (fun out => !event out) + u.mass event = 1 := by
+    unfold Law.mass
+    rw [← tsum_add,← hu]
+    apply tsum_congr
+    intro out
+    cases he : event out <;> simp [he]
+  have hp := (odometerProtocol reply hreply).view_probability x analyst n
+  have hq := (budgetProtocol reply hreply admit initial).view_probability x analyst n
+  have hnot : p.mass (fun out => !event out) = q.mass (fun out => !event out) := by
+    have hs := hsplit p hp
+    rw [hmass] at hs
+    exact (ENNReal.add_right_inj
+      (ne_top_of_le_ne_top (by simp) (q.mass_le_one_of_probability hq event))).mp
+      (by simpa only [add_comm] using hs.trans (hsplit q hq).symm)
+  change p.push (fun out => if event out then some out else none) =
+    q.push (fun out => if event out then some out else none)
+  funext out
+  cases out with
+  | none =>
+    have hn (u : Law (History Q (Option A))) :
+        u.push (fun out => if event out then some out else none) none =
+          u.mass (fun out => !event out) := by
+      unfold Law.push Law.mass
+      apply tsum_congr
+      intro out
+      cases he : event out <;> simp [he]
+    rw [hn p,hn q,hnot]
+  | some out =>
+    unfold Law.push
+    apply tsum_congr
+    intro h
+    by_cases he : event h = true
+    · rw [hpoint h he]
+    · simp [he]
+
 /-- Pointwise ex-post pure DP. This is deliberately not a claim that a
     random realized sum is an ordinary DP bound on the whole transcript. -/
 theorem pureDPOdometer_run_bound (reply : X → Q → Law A)
