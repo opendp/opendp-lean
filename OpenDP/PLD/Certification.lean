@@ -194,23 +194,21 @@ theorem State.ofCertifiedSamples_certificate (g : Grid) (samples : Array Rat) (a
       exact hb
     · simp [hb] at h
 
-/-- The checked candidate dominates the source pair, regardless of the
-    numerical method that selected its hull. The only trusted inputs are
-    the certified upper bounds at the requested grid thresholds. -/
-theorem State.Certifies.sound {g : Grid} (a : State g) (samples : Array Rat)
-    (ha : a.Certifies samples) (p q : Law A) (hp : p.IsProbability)
-    (hs : ∀ i : Fin g.size,
-      (∑' x,(p x-slack (g.ratio i.val)*q x)) ≤ slack samples[i.val]!) :
+/-- Domination on occupied grid thresholds implies domination everywhere. -/
+theorem State.dominates_of_grid {g : Grid} (a : State g) (ha : a.Valid)
+    (p q : Law A) (hp : p.IsProbability)
+    (hs : ∀ i : Fin g.size, a.masses[i.val]! ≠ 0 →
+      (∑' x,(p x-slack (g.ratio i.val)*q x)) ≤ slack (a.deltaAt false (g.ratio i.val))) :
     Law.HockeyStickLE p q (a.law false) (a.law true) := by
   apply dominates_of_knots p q (a.law false) (a.law true) hp
-    (a.law_probability ha.1 false) (a.law_probability ha.1 true)
+    (a.law_probability ha false) (a.law_probability ha true)
   intro y hy
   have hz : ∀ y : Fin g.size ⊕ Bool, (a.law false) y = 0 →
       (∑' x,(p x-((a.law false) y/(a.law true) y)*q x)) ≤
         ∑' z,((a.law false) z-((a.law false) y/(a.law true) y)*(a.law true) z) := by
     intro y h
     simp only [h,ENNReal.zero_div,zero_mul,tsub_zero]
-    exact hp.le.trans_eq (a.law_probability ha.1 false).symm
+    exact hp.le.trans_eq (a.law_probability ha false).symm
   cases y with
   | inl i =>
     have hm : a.masses[i.val]! ≠ 0 := by
@@ -233,26 +231,39 @@ theorem State.Certifies.sound {g : Grid} (a : State g) (samples : Array Rat)
       have ht' : (t : ℝ) ≠ 0 := ne_of_gt (by exact_mod_cast ht)
       field_simp
     rw [hrat]
-    have hdelta := State.deltaAt_sound a ha.1 false t ht.le
+    have hdelta := State.deltaAt_sound a ha false t ht.le
     change (∑' x : Fin g.size ⊕ Bool, ((a.law false) x-slack t*(a.law true) x)) = _ at hdelta
     rw [hdelta]
-    have hb := ha.2.2 i hm
-    have hd : (∑' x,(p x-slack t*q x)) ≤ 1 := by
-      rw [← hp]
-      exact tsum_le_tsum fun _ => tsub_le_self
-    have hc : slack (min 1 samples[i.val]!) = min 1 (slack samples[i.val]!) := by
-      unfold slack
-      rw [Rat.cast_min,Rat.cast_one]
-      rcases le_total (samples[i.val]! : ℝ) 1 with h | h
-      · rw [min_eq_right h,min_eq_right (by simpa using ENNReal.ofReal_le_ofReal h)]
-      · rw [min_eq_left h,min_eq_left (by simpa using ENNReal.ofReal_le_ofReal h),ENNReal.ofReal_one]
-    apply (le_min hd (hs i)).trans
-    rw [← hc]
-    exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hb)
+    exact hs i hm
   | inr b =>
     cases b
     · exact False.elim (hy (by simp [State.law]))
     · exact hz _ (by simp [State.law])
+
+/-- The checked candidate dominates the source pair, regardless of the
+    numerical method that selected its hull. The only trusted inputs are
+    the certified upper bounds at the requested grid thresholds. -/
+theorem State.Certifies.sound {g : Grid} (a : State g) (samples : Array Rat)
+    (ha : a.Certifies samples) (p q : Law A) (hp : p.IsProbability)
+    (hs : ∀ i : Fin g.size,
+      (∑' x,(p x-slack (g.ratio i.val)*q x)) ≤ slack samples[i.val]!) :
+    Law.HockeyStickLE p q (a.law false) (a.law true) := by
+  apply a.dominates_of_grid ha.1 p q hp
+  intro i hm
+  let t := g.ratio i.val
+  have hb := ha.2.2 i hm
+  have hd : (∑' x,(p x-slack t*q x)) ≤ 1 := by
+    rw [← hp]
+    exact tsum_le_tsum fun _ => tsub_le_self
+  have hc : slack (min 1 samples[i.val]!) = min 1 (slack samples[i.val]!) := by
+    unfold slack
+    rw [Rat.cast_min,Rat.cast_one]
+    rcases le_total (samples[i.val]! : ℝ) 1 with h | h
+    · rw [min_eq_right h,min_eq_right (by simpa using ENNReal.ofReal_le_ofReal h)]
+    · rw [min_eq_left h,min_eq_left (by simpa using ENNReal.ofReal_le_ofReal h),ENNReal.ofReal_one]
+  apply (le_min hd (hs i)).trans
+  rw [← hc]
+  exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hb)
 
 theorem State.ofCertifiedSamples_sound {g : Grid} (samples : Array Rat) (a : State g)
     (ha : State.ofCertifiedSamples g samples = some a)
@@ -261,5 +272,84 @@ theorem State.ofCertifiedSamples_sound {g : Grid} (samples : Array Rat) (a : Sta
       (∑' x,(p x-slack (g.ratio i.val)*q x)) ≤ slack samples[i.val]!) :
     Law.HockeyStickLE p q (a.law false) (a.law true) :=
   State.Certifies.sound a samples (State.ofCertifiedSamples_certificate g samples a ha) p q hp hs
+
+/-- Product overlap reduces to the finite grid, since singular atoms
+    are disjoint in each factor. -/
+theorem State.product_overlap {g : Grid} (a b : State g) (t : Rat) (ht : 0 ≤ t) :
+    overlap ((a.law false).product (b.law false)) ((a.law true).product (b.law true))
+      (slack t) =
+    slack (∑ i : Fin g.size,∑ j : Fin g.size,
+      min (a.finiteMass false i*b.finiteMass false j)
+        (t*(a.finiteMass true i*b.finiteMass true j))) := by
+  unfold overlap Law.product
+  rw [tsum_prod']
+  simp only [tsum_fintype]
+  rw [Fintype.sum_sum_type]
+  simp only [Function.comp_def]
+  have hzero (x : Fin g.size ⊕ Bool) (z : Bool) :
+      min (a.law false x*b.law false (.inr z))
+        (slack t*(a.law true x*b.law true (.inr z))) = 0 := by
+    cases z <;> simp [State.law]
+  have hzero' (z : Bool) (y : Fin g.size ⊕ Bool) :
+      min (a.law false (.inr z)*b.law false y)
+        (slack t*(a.law true (.inr z)*b.law true y)) = 0 := by
+    cases z <;> simp [State.law]
+  simp_rw [Fintype.sum_sum_type,Function.comp_def]
+  simp only [hzero,hzero',Finset.sum_const_zero,add_zero,zero_add]
+  unfold slack
+  push_cast
+  rw [ENNReal.ofReal_sum_of_nonneg]
+  · apply Finset.sum_congr rfl
+    intro i _
+    rw [ENNReal.ofReal_sum_of_nonneg]
+    · apply Finset.sum_congr rfl
+      intro j _
+      simp only [State.law,slack,Rat.cast_min,Rat.cast_mul]
+      rw [← ENNReal.ofReal_mul (show 0 ≤ (a.finiteMass false i : ℝ) by exact_mod_cast a.finiteMass_nonneg false i),
+        ← ENNReal.ofReal_mul (show 0 ≤ (a.finiteMass true i : ℝ) by exact_mod_cast a.finiteMass_nonneg true i),
+        ← ENNReal.ofReal_mul (show 0 ≤ (t : ℝ) by exact_mod_cast ht)]
+      rcases le_total ((a.finiteMass false i : ℝ)*(b.finiteMass false j : ℝ))
+        ((t : ℝ)*((a.finiteMass true i : ℝ)*(b.finiteMass true j : ℝ))) with h | h
+      · rw [min_eq_left h,min_eq_left (ENNReal.ofReal_le_ofReal h)]
+      · rw [min_eq_right h,min_eq_right (ENNReal.ofReal_le_ofReal h)]
+    · intro j _
+      exact_mod_cast le_min (mul_nonneg (a.finiteMass_nonneg false i) (b.finiteMass_nonneg false j))
+        (mul_nonneg ht (mul_nonneg (a.finiteMass_nonneg true i) (b.finiteMass_nonneg true j)))
+  · intro i _
+    apply Finset.sum_nonneg
+    intro j _
+    exact_mod_cast le_min (mul_nonneg (a.finiteMass_nonneg false i) (b.finiteMass_nonneg false j))
+      (mul_nonneg ht (mul_nonneg (a.finiteMass_nonneg true i) (b.finiteMass_nonneg true j)))
+
+theorem State.compose_sound {g : Grid} (a b : State g) (ha : a.Valid) (hb : b.Valid) :
+    Law.HockeyStickLE ((a.law false).product (b.law false))
+      ((a.law true).product (b.law true))
+      ((a.compose b).law false) ((a.compose b).law true) := by
+  have hp := Law.product_probability _ _ (a.law_probability ha false) (b.law_probability hb false)
+  apply (a.compose b).dominates_of_grid (a.compose_valid b ha hb) _ _ hp
+  intro i _
+  let t := g.ratio i.val
+  have ht := (g.ratio_pos i.val).le
+  rw [hockeyStick_eq_overlap _ _ hp]
+  change 1-overlap _ _ (slack t) ≤ _
+  rw [a.product_overlap b t ht]
+  unfold State.deltaAt
+  have h := a.compose_overlap_le b t ht
+  have hh : (slack (∑ i : Fin g.size,min ((a.compose b).finiteMass false i)
+        (t*(a.compose b).finiteMass true i))) ≤
+      slack (∑ i : Fin g.size,∑ j : Fin g.size,
+        min (a.finiteMass false i*b.finiteMass false j)
+          (t*(a.finiteMass true i*b.finiteMass true j))) :=
+    ENNReal.ofReal_le_ofReal (by exact_mod_cast h)
+  apply (tsub_le_tsub_left hh 1).trans
+  unfold slack
+  rw [Rat.cast_max,Rat.cast_sub,Rat.cast_one,Rat.cast_zero,
+    ENNReal.ofReal_max,ENNReal.ofReal_zero]
+  rw [max_eq_right (show (0 : ℝ≥0∞) ≤ _ from bot_le)]
+  rw [ENNReal.ofReal_sub _ (show 0 ≤ (↑(∑ i : Fin g.size,min ((a.compose b).finiteMass false i)
+    (t*(a.compose b).finiteMass true i)) : ℝ) by
+      exact_mod_cast (Finset.sum_nonneg fun i _ => le_min
+        ((a.compose b).finiteMass_nonneg false i)
+        (mul_nonneg ht ((a.compose b).finiteMass_nonneg true i)))),ENNReal.ofReal_one]
 
 end OpenDP.PLD
