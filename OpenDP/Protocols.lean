@@ -91,6 +91,76 @@ theorem WithMixture.bind (d e : Rat) (p q : Law A) (f g : A → Law B)
     (dom p pg f fg hpd hfd) (dom q qg g gg hqd hgd)
     (core pg qg fg gg hpg hqg hfg hgg hH hK)
 
+/-- Integrate a conditional event probability against the initial law. -/
+theorem Law.bind_mass (p : Law A) (f : A → Law B) (event : B → Bool) :
+    (p.bind f).mass event = ∑' a, p a * (f a).mass event := by
+  unfold Law.mass
+  calc
+    _ = ∑' b : B, ∑' a : A, p a * (if event b then f a b else 0) := by
+      apply tsum_congr
+      intro b
+      cases event b <;> simp [Law.bind]
+    _ = ∑' a : A, ∑' b : B, p a * (if event b then f a b else 0) := tsum_comm
+    _ = _ := by
+      apply tsum_congr
+      intro a
+      rw [ENNReal.tsum_mul_left]
+
+/-- A uniform conditional hockey-stick bound composes with an initial
+    bound. The discarded mass is at most k + (1-k)l, including when
+    the second mechanism depends on the first release. -/
+theorem hockeyStick_bind (p q : Law A) (f g : A → Law B)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (hf : ∀ a, (f a).IsProbability)
+    (c d k l : ℝ≥0∞) (hc : c ≠ ∞) (hk : k ≤ 1) (hl : l ≤ 1)
+    (h1 : ∀ event, p.mass event ≤ c*q.mass event+k)
+    (h2 : ∀ a event, (f a).mass event ≤ d*(g a).mass event+l)
+    (event : B → Bool) :
+    (p.bind f).mass event ≤ (c*d)*(q.bind g).mass event+(k+(1-k)*l) := by
+  let u (a : A) := min (p a) (c*q a)
+  let excess (a : A) := p a-c*q a
+  have splitMin (a : A) : p a = u a+excess a := by
+    unfold u excess
+    rcases le_total (p a) (c*q a) with h | h
+    · rw [min_eq_left h,tsub_eq_zero_of_le h,add_zero]
+    · rw [min_eq_right h,add_comm,tsub_add_cancel_of_le h]
+  have hsum : (∑' a, excess a)+(∑' a, u a) = 1 := by
+    rw [← tsum_add,← hp]
+    apply tsum_congr
+    intro a
+    rw [add_comm,← splitMin a]
+  have hk' : k+(1-k) = 1 := by rw [add_comm,tsub_add_cancel_of_le hk]
+  have hl' : (1-l)+l = 1 := tsub_add_cancel_of_le hl
+  have hres : (∑' a, excess a)+(∑' a, u a)*l ≤ k+(1-k)*l := by
+    calc
+      _ = (∑' a, excess a)*(1-l)+((∑' a, excess a)+(∑' a, u a))*l := by
+        rw [add_mul,← add_assoc,← mul_add,hl',mul_one]
+      _ ≤ k*(1-l)+l := by
+        rw [hsum,one_mul]
+        exact add_le_add (mul_le_mul' (hockeyStick_le p q hq c k hc h1) le_rfl) le_rfl
+      _ = k+(1-k)*l := by
+        calc
+          _ = k*(1-l)+(k+(1-k))*l := by rw [hk',one_mul]
+          _ = _ := by rw [add_mul,← add_assoc,← mul_add,hl',mul_one]
+  rw [Law.bind_mass,Law.bind_mass]
+  calc
+    _ ≤ ∑' a, ((c*d)*(q a*(g a).mass event)+(excess a+u a*l)) := by
+      apply tsum_le_tsum
+      intro a
+      calc
+        _ = u a*(f a).mass event+excess a*(f a).mass event := by
+          rw [← add_mul,← splitMin a]
+        _ ≤ u a*(d*(g a).mass event+l)+excess a*1 :=
+          add_le_add (mul_le_mul' le_rfl (h2 a event))
+            (mul_le_mul' le_rfl ((f a).mass_le_one_of_probability (hf a) event))
+        _ ≤ (c*q a)*(d*(g a).mass event)+u a*l+excess a := by
+          rw [mul_add,mul_one]
+          exact add_le_add (add_le_add (mul_le_mul' (min_le_right _ _) le_rfl) le_rfl) le_rfl
+        _ = _ := by ac_rfl
+    _ = _ + ((∑' a, excess a)+(∑' a, u a)*l) := by
+      rw [tsum_add,ENNReal.tsum_mul_left,tsum_add,ENNReal.tsum_mul_right]
+    _ ≤ _ := add_le_add le_rfl hres
+
 /-- Adaptive continuations may depend on the first answer, but each
     conditional pair must be dominated by the same fixed second pair.
     The resulting law is dominated by the independent product of the
