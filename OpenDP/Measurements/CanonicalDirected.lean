@@ -12,47 +12,86 @@ set_option warningAsError true
 def doubleBracket (a g : Rat) (p : Rat × Rat) : Rat × Rat :=
   (gridDown g (p.1*(2+a*p.1)),gridUp g (p.2*(2+a*p.2)))
 
-/-- Search only powers whose upper endpoint is inside the segment.
-    Carry the dyadic sum forward instead of recomputing it at each power. -/
+/-- Compose two blocks of affine iterations with outward rounding. -/
+def addBracket (a g : Rat) (p q : Rat × Rat) : Rat × Rat :=
+  (gridDown g (p.1+q.1+a*p.1*q.1),gridUp g (p.2+q.2+a*p.2*q.2))
+
+theorem addBracket_sound (a g : Rat) (ha : 0 ≤ a) (hg : 0 < g)
+    (n m : Nat) (p q : Rat × Rat)
+    (hp : 0 ≤ p.1 ∧ p.1 ≤ geom a n ∧ geom a n ≤ p.2)
+    (hq : 0 ≤ q.1 ∧ q.1 ≤ geom a m ∧ geom a m ≤ q.2) :
+    0 ≤ (addBracket a g p q).1 ∧
+    (addBracket a g p q).1 ≤ geom a (n+m) ∧
+    geom a (n+m) ≤ (addBracket a g p q).2 := by
+  have hn := geom_nonneg a ha n
+  have hm := geom_nonneg a ha m
+  have hlow := mul_le_mul (mul_le_mul_of_nonneg_left hp.2.1 ha) hq.2.1
+    hq.1 (mul_nonneg ha hn)
+  have hhigh := mul_le_mul (mul_le_mul_of_nonneg_left hp.2.2 ha) hq.2.2
+    hm (mul_nonneg ha (hn.trans hp.2.2))
+  unfold addBracket
+  dsimp only
+  rw [geom_add]
+  exact ⟨gridDown_nonneg g _ hg (add_nonneg (add_nonneg hp.1 hq.1) (mul_nonneg (mul_nonneg ha hp.1) hq.1)),
+    (gridDown_le g _ hg).trans (by linarith [hp.2.1,hq.2.1]),
+    (show geom a n+geom a m+a*geom a n*geom a m ≤ p.2+q.2+a*p.2*q.2
+      by linarith [hp.2.2,hq.2.2]).trans (le_gridUp g _ hg)⟩
+
+/-- Build dyadic powers once, then greedily combine them on the return
+    path. Each accepted block is wholly inside the affine segment. -/
 def largestBlock (a g limit : Rat) : Nat → Nat → (Rat × Rat) → Option (Nat × (Rat × Rat))
-  | 0, k, p => if p.2 ≤ limit then some (k,p) else none
+  | 0, k, p => if p.2 ≤ limit then some (2^k,p) else none
   | fuel+1, k, p =>
     if p.2 ≤ limit then
-      (largestBlock a g limit fuel (k+1) (doubleBracket a g p)).orElse
-        (fun _ => some (k,p))
+      match largestBlock a g limit fuel (k+1) (doubleBracket a g p) with
+      | none => some (2^k,p)
+      | some (n,q) =>
+        let r := addBracket a g p q
+        if r.2 ≤ limit then some (2^k+n,r) else some (n,q)
     else none
 
-theorem largestBlock_sound (a g limit : Rat) (fuel k : Nat) (p : Rat × Rat)
+theorem largestBlock_sound (a g limit : Rat) (ha : 0 ≤ a) (hg : 0 < g)
+    (fuel k : Nat) (p : Rat × Rat)
     (hp : p = geomBracket a g k) (j : Nat) (q : Rat × Rat)
     (h : largestBlock a g limit fuel k p = some (j,q)) :
-    q = geomBracket a g j ∧ q.2 ≤ limit := by
-  induction fuel generalizing k p with
+    (0 ≤ q.1 ∧ q.1 ≤ geom a j ∧ geom a j ≤ q.2) ∧ q.2 ≤ limit := by
+  induction fuel generalizing k p j q with
   | zero =>
+    have hpow : 0 ≤ p.1 ∧ p.1 ≤ geom a (2^k) ∧ geom a (2^k) ≤ p.2 := by
+      rw [hp]
+      exact geomBracket_sound a g ha hg k
     simp only [largestBlock] at h
     split at h
     · rename_i he
-      have hh := Option.some.inj h
-      cases hh
-      exact ⟨hp,he⟩
+      cases Option.some.inj h
+      exact ⟨hpow,he⟩
     · contradiction
   | succ fuel ih =>
+    have hpow : 0 ≤ p.1 ∧ p.1 ≤ geom a (2^k) ∧ geom a (2^k) ≤ p.2 := by
+      rw [hp]
+      exact geomBracket_sound a g ha hg k
     simp only [largestBlock] at h
     split at h
-    · rename_i he
+    next he =>
       cases hr : largestBlock a g limit fuel (k+1) (doubleBracket a g p) with
       | none =>
         rw [hr] at h
-        change some (k,p) = some (j,q) at h
         cases Option.some.inj h
-        exact ⟨hp,he⟩
+        exact ⟨hpow,he⟩
       | some z =>
+        obtain ⟨n,r⟩ := z
         rw [hr] at h
-        change some z = some (j,q) at h
-        have hz := Option.some.inj h
-        subst z
-        apply ih (k+1) (doubleBracket a g p) _ hr
-        rw [hp]
-        rfl
+        have hp' : doubleBracket a g p = geomBracket a g (k+1) := by
+          rw [hp]
+          rfl
+        have hnext := ih (k+1) (doubleBracket a g p) hp' n r hr
+        dsimp only at h
+        split at h
+        · rename_i hfit
+          cases Option.some.inj h
+          exact ⟨addBracket_sound a g ha hg _ _ _ _ hpow hnext.1,hfit⟩
+        · cases Option.some.inj h
+          exact hnext
     · contradiction
 
 def selectBlock (s : Constraints) (u g : Rat) : Option (Nat × (Rat × Rat)) :=
@@ -61,14 +100,14 @@ def selectBlock (s : Constraints) (u g : Rat) : Option (Nat × (Rat × Rat)) :=
   largestBlock l.a g limit ((requiredFuel s u).log2+1) 0 (1,1)
 
 theorem selectBlock_sound (s : Constraints) (hs : s.Valid) (hc : s.fixed < 1/2)
-    (u g : Rat) (hu : 0 < u) (huc : u < s.fixed) (k : Nat) (p : Rat × Rat)
+    (u g : Rat) (hu : 0 < u) (huc : u < s.fixed) (hg : 0 < g) (k : Nat) (p : Rat × Rat)
     (h : selectBlock s u g = some (k,p)) :
-    p = geomBracket (s.active u).a g k ∧
+    (0 ≤ p.1 ∧ p.1 ≤ geom (s.active u).a k ∧ geom (s.active u).a k ≤ p.2) ∧
       u+(s.active u).eval u*p.2 ≤ s.nextEnd u := by
   have hpos : 0 < (s.active u).eval u := by
     rw [s.active_eval]
     exact s.drift_pos hs hc u hu huc.le
-  obtain ⟨he,hb⟩ := largestBlock_sound _ _ _ _ 0 (1,1) rfl k p h
+  obtain ⟨he,hb⟩ := largestBlock_sound _ _ _ (hs _ (s.active_mem u)).1 hg _ 0 (1,1) rfl k p h
   have hh := (le_div_iff₀ hpos).mp hb
   exact ⟨he,by linarith⟩
 
@@ -83,7 +122,7 @@ def directedStep (s : Constraints) (u g : Rat) (upper : Bool) : Rat × Nat :=
   match selectBlock s u g with
   | some (k,p) =>
     let q := roundedBlockEnd s u g upper p
-    if s.step u ≤ q then (q,2^k) else (s.step u,1)
+    if s.step u ≤ q then (q,k) else (s.step u,1)
   | none => (s.step u,1)
 
 def directionLe (upper : Bool) (x y : Rat) : Prop :=
@@ -125,12 +164,9 @@ theorem directedStep_sound (s : Constraints) (hs : s.Valid) (hc : s.fixed < 1/2)
     dsimp only
     split
     next hq =>
-      obtain ⟨he,hend⟩ := selectBlock_sound s hs hc u g hu huc k p h
-      subst p
+      obtain ⟨hb,hend⟩ := selectBlock_sound s hs hc u g hu huc hg k p h
       let l := s.active u
-      let p := geomBracket l.a g k
-      have hl := (hs l (s.active_mem u)).1
-      obtain ⟨h0,hlo,hhi⟩ := geomBracket_sound l.a g hl hg k
+      obtain ⟨h0,hlo,hhi⟩ := hb
       have hd : 0 < l.eval u := by
         change 0 < (s.active u).eval u
         rw [s.active_eval]
@@ -144,7 +180,7 @@ theorem directedStep_sound (s : Constraints) (hs : s.Valid) (hc : s.fixed < 1/2)
       have hupper : hi ≤ 1-s.fixed := by
         have hh := hhiend.trans (s.nextEnd_le_fixed u)
         linarith
-      have hj := lowerQuantile_bracket_jump s hs hc u g hu huc hg k hend
+      have hj := lowerQuantile_bracket_jump s hs hc u hu huc k p ⟨h0,hlo,hhi⟩ hend
       dsimp only at hj
       let q := roundedBlockEnd s u g upper p
       have hq0 : 0 < q := hstep.trans_le hq
@@ -161,17 +197,17 @@ theorem directedStep_sound (s : Constraints) (hs : s.Valid) (hc : s.fixed < 1/2)
           have h' := (min_le_left (s.nextEnd u) (gridUp g hi)).trans (s.nextEnd_le_fixed u)
           linarith
       · cases upper
-        · change lowerQuantile s q-((2^k : Nat) : Rat) ≤ lowerQuantile s u
+        · change lowerQuantile s q-(k : Rat) ≤ lowerQuantile s u
           have hqlo : q ≤ lo := gridDown_le g lo hg
           exact (sub_le_sub_right (mono q lo hq0 hqlo (hle.trans hupper)) _).trans hj.1
-        · change lowerQuantile s u ≤ lowerQuantile s q-((2^k : Nat) : Rat)
+        · change lowerQuantile s u ≤ lowerQuantile s q-(k : Rat)
           have hhiq : hi ≤ q := le_min hhiend (le_gridUp g hi hg)
           have hqr : q ≤ 1-s.fixed := by
             have h' : q ≤ s.nextEnd u := min_le_left _ _
             have h'' := h'.trans (s.nextEnd_le_fixed u)
             linarith
           have hhi0 : 0 < hi := by
-            have hlow : 0 < lo := by dsimp [lo,p]; positivity
+            have hlow : 0 < lo := by dsimp [lo]; positivity
             exact hlow.trans_le hle
           exact hj.2.trans (sub_le_sub_right (mono hi q hhi0 hhiq hqr) _)
     next => exact hdefault

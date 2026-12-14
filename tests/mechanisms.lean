@@ -1120,6 +1120,15 @@ run_cmd do
           throwError "{name}: unapproved axiom {ax}"
 
 
+-- A constant drift allows a non-power-of-two block in a single traversal.
+#eval show IO Unit from do
+  let s : Canonical.Constraints := ⟨⟨0,1/100⟩,[]⟩
+  let u : Rat := 1/10
+  let some (n,_) := Canonical.selectBlock s u (2^64)
+    | throw (IO.userError "canonical affine block missing")
+  unless n == 39 do
+    throw (IO.userError "canonical block did not combine dyadic powers")
+
 -- A tiny slope is deliberately beyond the practical reach of the
 -- step-by-step reference recurrence. The directed jump must still give
 -- a tight, correctly ordered enclosure without a huge denominator.

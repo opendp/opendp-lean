@@ -110,41 +110,39 @@ theorem geomBracket_sound (a g : Rat) (ha : 0 ≤ a) (hg : 0 < g) (n : Nat) :
 /-- A directed enclosure is certified before changing the quantile
     offset. Its exact endpoint never leaves the selected segment. -/
 theorem lowerQuantile_bracket_jump (s : Constraints) (hs : s.Valid)
-    (hc : s.fixed < 1/2) (u g : Rat) (hu : 0 < u) (huc : u < s.fixed)
-    (hg : 0 < g) (n : Nat)
-    (hj : u+(s.active u).eval u*(geomBracket (s.active u).a g n).2 ≤ s.nextEnd u) :
+    (hc : s.fixed < 1/2) (u : Rat) (hu : 0 < u) (huc : u < s.fixed)
+    (n : Nat) (p : Rat × Rat)
+    (hb : 0 ≤ p.1 ∧ p.1 ≤ geom (s.active u).a n ∧ geom (s.active u).a n ≤ p.2)
+    (hj : u+(s.active u).eval u*p.2 ≤ s.nextEnd u) :
     let l := s.active u
-    let p := geomBracket l.a g n
     let lo := u+l.eval u*p.1
     let hi := u+l.eval u*p.2
-    lowerQuantile s lo-((2^n : Nat) : Rat) ≤ lowerQuantile s u ∧
-      lowerQuantile s u ≤ lowerQuantile s hi-((2^n : Nat) : Rat) := by
+    lowerQuantile s lo-(n : Rat) ≤ lowerQuantile s u ∧
+      lowerQuantile s u ≤ lowerQuantile s hi-(n : Rat) := by
   dsimp only
   let l := s.active u
-  let p := geomBracket l.a g n
-  have ha := (hs l (s.active_mem u)).1
-  obtain ⟨h0,hl,hh⟩ := geomBracket_sound l.a g ha hg n
+  obtain ⟨h0,hl,hh⟩ := hb
   have hd : 0 < l.eval u := by
     change 0 < (s.active u).eval u
     rw [s.active_eval]
     exact s.drift_pos hs hc u hu huc.le
-  have hlo : 0 < u+l.eval u*p.1 := by dsimp [p]; positivity
-  have h1 : u+l.eval u*p.1 ≤ jumpValue l (2^n) u := by
+  have hlo : 0 < u+l.eval u*p.1 := by positivity
+  have h1 : u+l.eval u*p.1 ≤ jumpValue l n u := by
     unfold jumpValue
     exact add_le_add_right (mul_le_mul_of_nonneg_left hl hd.le) _
-  have h2 : jumpValue l (2^n) u ≤ u+l.eval u*p.2 := by
+  have h2 : jumpValue l n u ≤ u+l.eval u*p.2 := by
     unfold jumpValue
     exact add_le_add_right (mul_le_mul_of_nonneg_left hh hd.le) _
   have hend : u+l.eval u*p.2 ≤ 1-s.fixed := by
     have h := hj.trans (s.nextEnd_le_fixed u)
     linarith
-  have hm : 0 < jumpValue l (2^n) u := hlo.trans_le h1
+  have hm : 0 < jumpValue l n u := hlo.trans_le h1
   have mono (x y : Rat) (hx : 0 < x) (hxy : x ≤ y) (hy : y ≤ 1-s.fixed) :
       lowerQuantile s x ≤ lowerQuantile s y := by
     rcases lt_or_eq_of_le hxy with h | h
     · exact (lowerQuantile_strict s hs hc x y hx h hy).le
     · rw [h]
-  have h := lowerQuantile_active_jump s hs hc (2^n) u hu huc (h2.trans hj)
+  have h := lowerQuantile_active_jump s hs hc n u hu huc (h2.trans hj)
   rw [h]
   exact ⟨sub_le_sub_right (mono _ _ hlo h1 (h2.trans hend)) _,
     sub_le_sub_right (mono _ _ hm h2 hend) _⟩
