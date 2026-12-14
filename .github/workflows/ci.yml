@@ -91,14 +91,24 @@ jobs:
       - name: Link native library and run integration tests
         run: bash scripts/build-native.sh
 
-      - name: Benchmark native mechanisms
-        run: |
-          lake build noiseBench
-          .lake/build/bin/noiseBench
-
       - uses: actions/upload-artifact@v4
         with:
           name: native-linux
           path: |
             build/*
             .lake/build/ir/OpenDP.c
+
+      - name: Compare coarse checkpoints to original bulk
+        run: |
+          lake build noiseBench
+          cp .lake/build/bin/noiseBench "$RUNNER_TEMP/coarse-bench"
+          sed -e '/import OpenDP.Samplers.DirectCheckpoint/d' -e '/let sampler := DirectCheckpoint.foldl/,+1d' -e '/let xs := rev.reverse/d' -e 's/let (rev,d) ← sampler.runBuffered h c/let (xs,d) ← runBufferedTraverse (fun _ => p) inputs h c/' experiments/NoiseBench.lean > "$RUNNER_TEMP/NoiseBench.lean"
+          cp "$RUNNER_TEMP/NoiseBench.lean" experiments/NoiseBench.lean
+          lake build noiseBench
+          cp .lake/build/bin/noiseBench "$RUNNER_TEMP/baseline-bench"
+          for i in 1 2 3; do
+            echo "=== original baseline $i ==="
+            "$RUNNER_TEMP/baseline-bench"
+            echo "=== coarse checkpoint $i ==="
+            "$RUNNER_TEMP/coarse-bench"
+          done
