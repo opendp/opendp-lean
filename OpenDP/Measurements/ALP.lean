@@ -659,12 +659,78 @@ theorem slotRelease_hybrid (p : Parameters) (xs ys : List Slot)
   point_to_law _ _ _ _ (Real.exp_nonneg _) (slotRelease_hybrid_point p xs ys haddr hx hy mask z)
 
 
+/-- Execute OR updates in an array, rather than traversing the full projection
+    for each active hash. The list projection remains the proof model. -/
+def setPrefixArray (s : Nat) (hs : List (K → Nat)) (k : K) (n : Nat)
+    (mask : Array Bool) : Array Bool :=
+  (hs.take n).foldl (fun acc h => acc.setIfInBounds (h k % s) true) mask
+
+private theorem foldSet_toList (s : Nat) (hs : List (K → Nat)) (k : K)
+    (mask : Array Bool) :
+    (hs.foldl (fun acc h => acc.setIfInBounds (h k % s) true) mask).toList =
+      hs.foldl (fun acc h => acc.set (h k % s) true) mask.toList := by
+  induction hs generalizing mask with
+  | nil => rfl
+  | cons h hs ih =>
+    simp only [List.foldl_cons,ih,Array.toList_setIfInBounds]
+
+theorem setPrefixArray_toList (s : Nat) (hs : List (K → Nat)) (k : K) (n : Nat)
+    (mask : Array Bool) :
+    (setPrefixArray s hs k n mask).toList = setPrefix s hs k n mask.toList :=
+  foldSet_toList s (hs.take n) k mask
+
+def projectArray (p : Parameters) (s : Nat) (hs : List (K → Nat))
+    (xs : List (K × Int)) (mask : Array Bool) : Sampler (List Bool) :=
+  match xs with
+  | [] => Sampler.pure mask.toList
+  | (k,x)::rest =>
+    (roundCount p hs.length x).bind fun n =>
+      projectArray p s hs rest (setPrefixArray s hs k n mask)
+
+theorem projectArray_run (p : Parameters) (s : Nat) (hs : List (K → Nat))
+    (xs : List (K × Int)) (mask : Array Bool) (c : Compact.Cursor) :
+    (projectArray p s hs xs mask).run c = (project p s hs xs mask.toList).run c := by
+  induction xs generalizing mask c with
+  | nil => rfl
+  | cons kv rest ih =>
+    rcases kv with ⟨k,x⟩
+    simp only [projectArray,project,Sampler.run_bind]
+    cases hr : (roundCount p hs.length x).run c with
+    | none => rfl
+    | some v =>
+      rcases v with ⟨n,e⟩
+      change (projectArray p s hs rest (setPrefixArray s hs k n mask)).run e =
+        (project p s hs rest (setPrefix s hs k n mask.toList)).run e
+      simpa only [setPrefixArray_toList] using ih (setPrefixArray s hs k n mask) e
+
+def releaseFast (p : Parameters) (s : Nat) (hs : List (K → Nat))
+    (xs : List (K × Int)) : Sampler (List Bool) :=
+  (projectArray p s hs xs (Array.replicate s false)).bind (vectorNoise (flip p))
+
+theorem releaseFast_law (p : Parameters) (s : Nat) (hs : List (K → Nat))
+    (xs : List (K × Int)) : (releaseFast p s hs xs).law = (release p s hs xs).law := by
+  unfold Sampler.law
+  congr 1
+  funext tape
+  unfold Sampler.logical releaseFast release
+  rw [Sampler.run_bind,Sampler.run_bind,projectArray_run,Array.toList_replicate]
+
 /-- Canonical ordering makes padding missing entries with zero a tape-level
     refinement, as in the sparse threshold mechanisms. -/
 def releaseMap [LinearOrder K] [IntegerCarrier A] (p : Parameters) (s : Nat)
     (hs : List (K → Nat)) (xs : List (K × A)) : Sampler (List Bool) :=
   release p s hs ((xs.mergeSort (fun a b => decide (a.1 ≤ b.1))).map
     (fun kv => (kv.1,IntegerCarrier.embed kv.2)))
+
+def releaseMapFast [LinearOrder K] [IntegerCarrier A] (p : Parameters) (s : Nat)
+    (hs : List (K → Nat)) (xs : List (K × A)) : Sampler (List Bool) :=
+  releaseFast p s hs ((xs.mergeSort (fun a b => decide (a.1 ≤ b.1))).map
+    (fun kv => (kv.1,IntegerCarrier.embed kv.2)))
+
+theorem releaseMapFast_law [LinearOrder K] [IntegerCarrier A] (p : Parameters) (s : Nat)
+    (hs : List (K → Nat)) (xs : List (K × A)) :
+    (releaseMapFast p s hs xs).law = (releaseMap p s hs xs).law :=
+  releaseFast_law _ _ _ _
 
 theorem releaseMap_normalized [LinearOrder K] [IntegerCarrier A] (p : Parameters)
     (s : Nat) (hs : List (K → Nat)) (xs : List (K × A)) :
@@ -886,12 +952,16 @@ def makeWithHashers [Domain D] [LinearOrder (Domain.Carrier D)]
   inputDomain := domain
   inputMetric := metric
   inputCompatible := show 0 < (1 : Nat) from by decide
-  eval xs := releaseMap p s hs xs
+  eval xs := releaseMapFast p s hs xs
   map d := match ExactRatCast.toRat? d.2.1 with
     | some l1 => PrivacyGuarantee.pureDP (Numerics.roundUp (p.scale * max 0 l1))
     | none => .symmetric {}
-  normalized xs _ := releaseMap_normalized _ _ _ _
+  normalized xs _ := by
+    unfold Sampler.Normalized
+    rw [releaseMapFast_law]
+    exact releaseMap_normalized _ _ _ _
   private' xs ys d hx hy h := by
+    simp only [releaseMapFast_law]
     have hclose : integerMapClose 1 xs ys d := by
       have hc : (letI : DecidableEq (Domain.Carrier D) := Classical.decEq _;
           integerMapClose 1 xs ys d) := h
@@ -968,32 +1038,34 @@ theorem sampleSeeds_normalized (m : Nat) : (sampleSeeds m).Normalized :=
 
 structure State where
   seeds : List HashSeed
-  bits : List Bool
+  bits : Array Bool
   deriving Repr, DecidableEq
 
-/-- Track the mean of all maximizing prefix positions, including zero. -/
-structure Peaks where
-  index : Nat := 0
-  height : Int := 0
-  best : Int := 0
-  total : Nat := 0
-  count : Nat := 1
+/-- All prefix heights, including the empty prefix. This directly implements
+    the prefix-sum decoder in the Rust mechanism. -/
+def prefixHeights (bits : List Bool) : List Int :=
+  bits.scanl (fun h b => h + if b then 1 else -1) 0
 
-def Peaks.step (p : Peaks) (b : Bool) : Peaks :=
-  let i := p.index+1
-  let h := p.height + if b then 1 else -1
-  if p.best < h then ⟨i,h,h,i,1⟩
-  else if h = p.best then ⟨i,h,p.best,p.total+i,p.count+1⟩
-  else ⟨i,h,p.best,p.total,p.count⟩
+theorem prefixHeights_getElem? (bits : List Bool) (i : Nat) :
+    (prefixHeights bits)[i]? = if i ≤ bits.length then
+      some ((bits.take i).foldl (fun h b => h + if b then 1 else -1) (0 : Int))
+    else none := by
+  exact List.getElem?_scanl
+
+/-- The positions with maximal prefix height; ties are all retained. -/
+def maximizingPrefixes (bits : List Bool) : List Nat :=
+  let heights := prefixHeights bits
+  let high := heights.max?.getD 0
+  (heights.zipIdx.filter (fun v => v.1 == high)).map Prod.snd
 
 def estimateUnary (bits : List Bool) : Rat :=
-  let p := bits.foldl Peaks.step {}
-  (p.total : Rat) / (p.count : Rat)
+  let peaks := maximizingPrefixes bits
+  (peaks.sum : Rat) / (peaks.length : Rat)
 
 def estimate (p : Parameters) (l : Nat) (prehash : K → UInt64)
     (state : State) (key : K) : Rat :=
   let bits := state.seeds.map fun seed =>
-    state.bits[hash l seed (prehash key) % state.bits.length]?.getD false
+    state.bits[hash l seed (prehash key) % state.bits.size]?.getD false
   estimateUnary bits * p.alpha / p.scale
 
 /-! Constructor-level public randomness, as in the Rust PR. The hash family
@@ -1031,7 +1103,7 @@ def makeStateWithSeeds [Domain D] [LinearOrder (Domain.Carrier D)]
     VerifiedMeasurement (MapDomain D (IntDomain A))
       (L01InfDistance (AbsoluteDistance Q)) State :=
   (makeWithHashers domain metric c.params c.s
-    (seeds.map (fun seed k => hash c.l seed (prehash k))) c.s_pos).postprocess (State.mk seeds)
+    (seeds.map (fun seed k => hash c.l seed (prehash k))) c.s_pos).postprocess (fun bits => State.mk seeds bits.toArray)
 
 /-- Draw the public hash family before supplying private input. The verified
 measurement itself is constructed purely from the resulting seeds. -/
