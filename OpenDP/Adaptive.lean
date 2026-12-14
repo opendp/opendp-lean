@@ -26,6 +26,46 @@ theorem Law.push_bind (p : Law A) (f : A → B) (g : B → Law C) :
   funext c
   exact p.push_expectation f (fun b => g b c)
 
+/-- A local state abstraction that preserves the joint next-state and
+    answer law also preserves every finite adaptive interaction. The
+    abstract state need not expose concrete allocation identities or
+    bookkeeping. -/
+theorem Protocol.run_refinement (p v : Protocol X Q A) (project : p.State → v.State)
+    (x : X)
+    (hstep : ∀ s q, Law.push (p.step x s q) (fun a => (project a.1,a.2)) =
+      v.step x (project s) q)
+    (analyst : Analyst Q A) (n : Nat) (s : p.State) (history : History Q A) :
+    p.run x analyst n s history = v.run x analyst n (project s) history := by
+  induction n generalizing s history with
+  | zero => rfl
+  | succ n ih =>
+    rw [Protocol.run,Protocol.run]
+    cases analyst history with
+    | none => rfl
+    | some q =>
+      change (p.step x s q).bind (fun a =>
+        p.run x analyst n a.1 ((q,a.2)::history)) =
+        (v.step x (project s) q).bind (fun a =>
+          v.run x analyst n a.1 ((q,a.2)::history))
+      rw [← hstep s q,Law.push_bind]
+      apply congrArg (Law.bind (p.step x s q))
+      funext a
+      exact ih a.1 ((q,a.2)::history)
+
+/-- The full view equality follows from the two local obligations,
+    initialization and a joint transition law, even for adaptive analysts.
+    This is a conditional simulation theorem, not an axiom about IO. -/
+theorem Protocol.view_refinement (p v : Protocol X Q A) (project : p.State → v.State)
+    (x : X) (hinit : Law.push (p.init x) project = v.init x)
+    (hstep : ∀ s q, Law.push (p.step x s q) (fun a => (project a.1,a.2)) =
+      v.step x (project s) q)
+    (analyst : Analyst Q A) (n : Nat) :
+    p.view x analyst n = v.view x analyst n := by
+  rw [Protocol.view,Protocol.view,← hinit,Law.push_bind]
+  apply congrArg (Law.bind (p.init x))
+  funext s
+  exact p.run_refinement v project x hstep analyst n s []
+
 theorem Law.bind_point_bound (p q : Law A) (f g : A → Law B)
     (m n : ℝ≥0∞) (hp : ∀ a, p a ≤ m * q a)
     (hf : ∀ a b, f a b ≤ n * g a b) (b : B) :
