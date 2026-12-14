@@ -102,6 +102,89 @@ private theorem moment_reflexive (p : Law A) (hp : p.IsProbability)
           ENNReal.rpow_one]
     _ = 1 := hp
 
+/-- Increase both coordinates of an approximate zCDP certificate. -/
+theorem ZCDPRepresentation.weaken (b c : ZCDPRepresentation) (p q : Law A)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (h : b.Holds p q) (hr : b.rho ≤ c.rho) (hd : b.delta ≤ c.delta)
+    (hd1 : c.delta ≤ 1) : c.Holds p q := by
+  refine ⟨h.1.trans hr,?_⟩
+  exact WithMixture.weakenSlack _ _ p q _
+    (WithMixture.imp _ p q _ _ h.2 (fun pg qg h => ZCDP.weaken _ _ pg qg h hr))
+    hp hq hd hd1
+
+/-- A deterministic stop consumes neither coordinate of the remaining budget. -/
+theorem ZCDPRepresentation.refl (b : ZCDPRepresentation) (p : Law A)
+    (hp : p.IsProbability) (hr : 0 ≤ b.rho) (hd : 0 ≤ b.delta) (hd1 : b.delta ≤ 1) :
+    b.Holds p p := by
+  have h : (ZCDPRepresentation.mk 0 0).Holds p p := by
+    refine ⟨le_rfl,le_rfl,by decide,?_⟩
+    refine ⟨le_rfl,fun a => ⟨p.point_ne_top hp a,p.point_ne_top hp a⟩,?_⟩
+    intro alpha ha
+    rw [moment_reflexive p hp alpha ha]
+    simp
+  exact ZCDPRepresentation.weaken _ b p p hp hp h hr hd hd1
+
+/-- Both fixed allocations and fully adaptive filters may use a remaining
+    mixture budget. The transition must conserve rho and the probability
+    of the common good component, not treat a random realized sum as DP. -/
+theorem budgetProtocol_run_approxZCDP (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (admit : R → Q → Option R) (initial : R)
+    (remaining : R → ZCDPRepresentation) (valid : R → Prop)
+    (hv : ∀ r, valid r → 0 ≤ (remaining r).rho ∧
+      0 ≤ (remaining r).delta ∧ (remaining r).delta ≤ 1)
+    (x y : X)
+    (hcharge : ∀ r q next, valid r → admit r q = some next →
+      ∃ b : ZCDPRepresentation, valid next ∧
+        b.Holds (reply x q) (reply y q) ∧
+        b.rho+(remaining next).rho ≤ (remaining r).rho ∧
+        productSlack b.delta (remaining next).delta ≤ (remaining r).delta)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : R) (hr : valid r) (history : History Q (Option A)) :
+    (remaining r).Holds ((budgetProtocol reply hreply admit initial).run x analyst n r history)
+      ((budgetProtocol reply hreply admit initial).run y analyst n r history) := by
+  let p := budgetProtocol reply hreply admit initial
+  have stop (r : R) (hr : valid r) (h : History Q (Option A)) :
+      (remaining r).Holds (Law.dirac h) (Law.dirac h) :=
+    ZCDPRepresentation.refl _ _ (Law.dirac_probability h)
+      (hv r hr).1 (hv r hr).2.1 (hv r hr).2.2
+  induction n generalizing r history with
+  | zero => exact stop r hr history
+  | succ n ih =>
+    change (remaining r).Holds
+      (match analyst history with
+       | none => Law.dirac history
+       | some q => (p.step x r q).bind fun (next,a) =>
+          p.run x analyst n next ((q,a)::history))
+      (match analyst history with
+       | none => Law.dirac history
+       | some q => (p.step y r q).bind fun (next,a) =>
+          p.run y analyst n next ((q,a)::history))
+    dsimp only [p]
+    cases hq : analyst history with
+    | none => exact stop r hr history
+    | some q =>
+      cases hc : admit r q with
+      | none =>
+        simp only [budgetProtocol,hc,Law.dirac_bind]
+        exact ih r hr ((q,none)::history)
+      | some next =>
+        simp only [budgetProtocol,hc,Law.push_bind]
+        obtain ⟨b,hn,hb,hrho,hdelta⟩ := hcharge r q next hr hc
+        let f := fun a => p.run x analyst n next ((q,some a)::history)
+        let g := fun a => p.run y analyst n next ((q,some a)::history)
+        have hf : ∀ a, (f a).IsProbability := fun a =>
+          p.run_probability x analyst n next ((q,some a)::history)
+        have hg : ∀ a, (g a).IsProbability := fun a =>
+          p.run_probability y analyst n next ((q,some a)::history)
+        have h := ZCDPRepresentation.bind b (remaining next) (reply x q) (reply y q) f g
+          (hreply x q) (hreply y q) hf hg hb
+          (fun a => ih next hn ((q,some a)::history))
+          (hv next hn).1 (hv next hn).2.1 (hv next hn).2.2
+        exact ZCDPRepresentation.weaken _ _ _ _
+          (Law.bind_probability _ _ (hreply x q) hf)
+          (Law.bind_probability _ _ (hreply y q) hg) h hrho hdelta (hv r hr).2.2
+
 /-- Ex-post Rényi accounting for an uncapped adaptive sequence.
     Compensate each transcript by its realized sum of per-query costs.
     This is a normalized moment bound, not ordinary RDP with a random
