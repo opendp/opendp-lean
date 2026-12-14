@@ -4,6 +4,8 @@ public import OpenDP.Domains
 public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 public import Mathlib.Data.Finset.Card
 public import Mathlib.Data.Nat.Sqrt
+public import Mathlib.Data.List.OfFn
+public import Mathlib.Algebra.Order.BigOperators.Ring.Finset
 
 @[expose] public section
 
@@ -1018,30 +1020,22 @@ def integerPartitionNorms (power n total cap : Nat) : Nat × Nat × Nat :=
     let b := min cap (Nat.sqrt sq)
     (min (Nat.sqrt (n*sq)) (n*b),sq,b)
 
+/-- Cauchy--Schwarz on list coordinates, including repeated values. -/
+theorem listCauchy [CommSemiring R] [LinearOrder R] [IsStrictOrderedRing R]
+    [ExistsAddOfLE R] (xs : List R) :
+    xs.sum^2 ≤ (xs.length : R)*(xs.map (fun a => a^2)).sum := by
+  have h := Finset.sum_mul_sq_le_sq_mul_sq (Finset.univ : Finset (Fin xs.length))
+    (fun _ => (1 : R)) (fun i => xs[i.val])
+  have hsum : (∑ i : Fin xs.length, xs[i.val]) = xs.sum := by
+    rw [← List.sum_ofFn, List.ofFn_getElem]
+  have hsq : (∑ i : Fin xs.length, xs[i.val]^2) = (xs.map (fun a => a^2)).sum := by
+    rw [← List.sum_ofFn, List.ofFn_getElem_eq_map xs (fun a : R => a^2)]
+  simpa only [one_mul,one_pow,Finset.sum_const,Finset.card_univ,Fintype.card_fin,
+    nsmul_eq_mul,mul_one,hsum,hsq] using h
+
 private theorem listNat_cauchy (xs : List Nat) :
-    xs.sum^2 ≤ xs.length*(xs.map (fun a => a^2)).sum := by
-  have hreal (ys : List Nat) :
-      (ys.sum : ℝ)^2 ≤ (ys.length : ℝ)*(((ys.map (fun a => a^2)).sum : Nat) : ℝ) := by
-    induction ys with
-    | nil => simp
-    | cons a ys ih =>
-      cases ys with
-      | nil => simp
-      | cons b zs =>
-        let ys := b::zs
-        change (ys.sum : ℝ)^2 ≤ (ys.length : ℝ)*(((ys.map (fun a => a^2)).sum : Nat) : ℝ) at ih
-        have hn : 0 < (ys.length : ℝ) := by
-          exact_mod_cast (show 0 < ys.length by simp [ys])
-        have haux : 2*(a : ℝ)*(ys.sum : ℝ) ≤
-            (ys.length : ℝ)*(a : ℝ)^2+(((ys.map (fun v => v^2)).sum : Nat) : ℝ) := by
-          by_contra! h
-          have hm := mul_lt_mul_of_pos_left h hn
-          nlinarith only [sq_nonneg ((ys.length : ℝ)*(a : ℝ)-(ys.sum : ℝ)),ih,hm]
-        change ((a+ys.sum : Nat) : ℝ)^2 ≤
-          ((ys.length+1 : Nat) : ℝ)*((a^2+(ys.map (fun v => v^2)).sum : Nat) : ℝ)
-        simp only [Nat.cast_add,Nat.cast_pow,Nat.cast_one]
-        nlinarith only [ih,haux]
-  exact_mod_cast hreal xs
+    xs.sum^2 ≤ xs.length*(xs.map (fun a => a^2)).sum :=
+  listCauchy xs
 
 theorem integerPartitionNorms_sound (power n total cap : Nat)
     (hp : power = 1 ∨ power = 2) (xs : List Nat)

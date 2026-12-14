@@ -1306,7 +1306,7 @@ theorem rationalThresholdSlack_sound (p : Rat → Rat) (A rate : ℝ)
     change _ ≤ (⌊s/b⌋ : ℤ)*g b+g (s-(⌊s/b⌋ : ℤ)*b) at hh
     rw [← hqint] at hh
     push_cast at hh
-    simpa only [g,f,r] using hh
+    simpa only [g,f,r,Rat.cast_zero] using hh
   have hsumlog (ys : List Rat) : (ys.map g).sum =
       (ys.length : ℝ)*Real.log (f 0)-(ys.map (fun a => Real.log (f a))).sum := by
     induction ys with
@@ -1576,9 +1576,9 @@ theorem thresholdAligned_mixture (p q : A → Sampler (Option B))
     release. All bounds depend only on joint contribution sensitivities. -/
 theorem thresholdAlignedMajorized_mixture [DecidableEq C] [Zero C]
     [AddCommMonoid M] [LinearOrder M] [IsOrderedAddMonoid M]
-    (noise : C → Sampler (Option B)) (mag : C → M) (dist : C → C → M)
+    (noise : C → Sampler (Option B)) (mag : C → M) (dist : C → C → M) (cost : M → M)
     (hdist0 : ∀ x, dist x 0 = mag x) (hdistcomm : ∀ x y, dist x y = dist y x)
-    (hdistnonneg : ∀ x y, 0 ≤ dist x y) (hmagpos : ∀ x, x ≠ 0 → 0 < mag x)
+    (hcostnonneg : ∀ x y, 0 ≤ cost (dist x y)) (hmagpos : ∀ x, x ≠ 0 → 0 < mag x)
     (xs : List A) (left right : A → C) (l0 : Nat) (l1 linf : M)
     (suppression : M → ℝ) (d : Rat)
     (hnorm : ∀ x, (noise x).Normalized) (hz : (noise 0).law none = 1)
@@ -1586,9 +1586,9 @@ theorem thresholdAlignedMajorized_mixture [DecidableEq C] [Zero C]
     (hsuppress : ∀ x : C, mag x ≤ linf →
       ENNReal.ofReal (suppression (mag x)) ≤ (noise x).law none)
     (hslack : ∀ mags : List M, (∀ a ∈ mags, 0 < a ∧ a ≤ linf) →
-      mags.length ≤ l0 → mags.sum ≤ l1 →
+      mags.length ≤ l0 → (mags.map cost).sum ≤ l1 →
       0 ≤ d ∧ d ≤ 1 ∧ 1-(d : ℝ) ≤ (mags.map suppression).prod)
-    (hcost : (xs.map (fun a => dist (left a) (right a))).sum ≤ l1)
+    (hcost : (xs.map (fun a => cost (dist (left a) (right a)))).sum ≤ l1)
     (hcount : (xs.filter (fun a => decide (left a ≠ right a))).length ≤ l0)
     (hcap : ∀ a ∈ xs, dist (left a) (right a) ≤ linf)
     (H : Law (List (Option B)) → Law (List (Option B)) → Prop)
@@ -1603,7 +1603,7 @@ theorem thresholdAlignedMajorized_mixture [DecidableEq C] [Zero C]
   let shared (a : A) := decide (left a ≠ 0 ∧ right a ≠ 0)
   have hside (f g : A → C)
       (hshared : ∀ a, shared a = decide (f a ≠ 0 ∧ g a ≠ 0))
-      (hc : (xs.map (fun a => dist (f a) (g a))).sum ≤ l1)
+      (hc : (xs.map (fun a => cost (dist (f a) (g a)))).sum ≤ l1)
       (hcnt : (xs.filter (fun a => decide (f a ≠ g a))).length ≤ l0)
       (hm : ∀ a ∈ xs, dist (f a) (g a) ≤ linf) :
       0 ≤ d ∧ d ≤ 1 ∧
@@ -1626,8 +1626,8 @@ theorem thresholdAlignedMajorized_mixture [DecidableEq C] [Zero C]
     have hlist (ys : List A) :
         (exclusiveMagnitudes shared f mag ys).length ≤
           (ys.filter (fun a => decide (f a ≠ g a))).length ∧
-        (exclusiveMagnitudes shared f mag ys).sum ≤
-          (ys.map (fun a => dist (f a) (g a))).sum := by
+        ((exclusiveMagnitudes shared f mag ys).map cost).sum ≤
+          (ys.map (fun a => cost (dist (f a) (g a)))).sum := by
       induction ys with
       | nil => simp [exclusiveMagnitudes]
       | cons a ys ih =>
@@ -1647,7 +1647,7 @@ theorem thresholdAlignedMajorized_mixture [DecidableEq C] [Zero C]
         change (exclusiveMagnitudes shared f mag (a::ys)).length ≤
           (List.filter diff (a::ys)).length ∧
           (exclusiveMagnitudes shared f mag (a::ys)).sum ≤
-            ((a::ys).map (fun a => dist (f a) (g a))).sum
+            ((a::ys).map (fun a => cost (dist (f a) (g a)))).sum
         rw [hex,hdiff,List.map_cons,List.sum_cons]
         change (exclusiveMagnitudes shared f mag ys).length ≤ (ys.filter diff).length ∧ _ at ih
         cases ha : act a with
@@ -1657,7 +1657,7 @@ theorem thresholdAlignedMajorized_mixture [DecidableEq C] [Zero C]
             unfold diff
             exact decide_eq_true (by simpa [hg] using hf)
           rw [he]
-          simp only [ite_true,List.length_cons,List.sum_cons,hg,hdist0]
+          simp only [ite_true,List.length_cons,List.map_cons,List.sum_cons,hg,hdist0]
           exact ⟨Nat.succ_le_succ ih.1,add_le_add_right ih.2 _⟩
         | false =>
           simp only [Bool.false_eq_true,ite_false]
@@ -1668,7 +1668,7 @@ theorem thresholdAlignedMajorized_mixture [DecidableEq C] [Zero C]
             | true =>
               simp only [ite_true,List.length_cons]
               exact ih.1.trans (Nat.le_succ _)
-          exact ⟨hlen,ih.2.trans (by simpa only [zero_add] using add_le_add_left (hdistnonneg (f a) (g a)) _)⟩
+          exact ⟨hlen,ih.2.trans (by simpa only [zero_add] using add_le_add_left (hcostnonneg (f a) (g a)) _)⟩
     have hb := hlist xs
     obtain ⟨hd0,hd1,hbound⟩ := hslack (exclusiveMagnitudes shared f mag xs)
       hmag (hb.1.trans hcnt) (hb.2.trans hc)
@@ -1702,7 +1702,7 @@ theorem thresholdAlignedLaplace_mixture (num den : Nat) (hn : 0 < num) (hd : 0 <
       (fun u v => ∀ event, u.mass event ≤
         ENNReal.ofReal (Real.exp ((den : ℝ)*(l1 : ℝ)/num))*v.mass event) := by
   let noise := integerThresholdAt (laplaceAt num den hn hd) threshold
-  exact thresholdAlignedMajorized_mixture noise Int.natAbs (fun x y : Int => (x-y).natAbs)
+  exact thresholdAlignedMajorized_mixture noise Int.natAbs (fun x y : Int => (x-y).natAbs) id
     (fun x => by simp) (fun x y => by omega) (fun _ _ => Nat.zero_le _)
     (fun x hx => by omega) xs left right l0 l1 linf
     (laplaceThresholdSuppression num den threshold.natAbs)
@@ -2010,7 +2010,7 @@ theorem thresholdAlignedGaussianMajorized_mixture (num den : Nat)
       (ZCDP.Holds rho) := by
   let noise := integerThresholdAt (gaussianAt num den hn hd) threshold
   obtain ⟨ha,ha1,hr⟩ := gaussianThresholdEnvelope_params num den threshold.natAbs linf
-  exact thresholdAlignedMajorized_mixture noise Int.natAbs (fun x y : Int => (x-y).natAbs)
+  exact thresholdAlignedMajorized_mixture noise Int.natAbs (fun x y : Int => (x-y).natAbs) id
     (fun x => by simp) (fun x y => by omega) (fun _ _ => Nat.zero_le _)
     (fun x hx => by omega) xs left right l0 l1 linf
     (gaussianThresholdSuppression num den threshold.natAbs linf)

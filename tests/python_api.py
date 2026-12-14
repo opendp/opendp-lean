@@ -1136,7 +1136,7 @@ assert not majorized_gaussian.map((4, 5, 2)).allows(dp.PrivacyBudget(zCDP=(1., 0
 
 # Fractional L1 Gaussian sensitivity packs the remainder into one coordinate.
 float_majorized = float_l1 >> dp.m.then_gaussian_threshold(scale=2., threshold=8.)
-assert float_majorized.map((4, 4.5, 2.)).allows(dp.PrivacyBudget(zCDP=(1.03125, 0.1)))
+assert float_majorized.map((4, 4.5, 2.)).allows(dp.PrivacyBudget(zCDP=(1.03125, 0.0031)))
 assert not float_majorized.map((4, 4.5, 2.)).allows(dp.PrivacyBudget(zCDP=(1.031, 0.1)))
 
 # A user transition is stateful, effectful, and distinct from a native
