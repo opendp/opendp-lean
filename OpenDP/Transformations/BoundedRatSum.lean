@@ -60,6 +60,25 @@ theorem boundedRowSum {A : Type} (row : A → Rat) (C : Rat) (hC : 0 ≤ C)
       rw [← add_mul]
       exact mul_le_mul_of_nonneg_right hd' hC
 
+/-- Transfer the exact bounded-row argument to the decoded result of an
+    approximate reduction. Even permutations at distance zero may incur
+    the error term. The hypotheses must hold on the entire input domain
+    when this result is used to construct a transformation. -/
+theorem boundedApproxRowSum {A : Type} (row : A → Rat) (C E : Rat)
+    (hC : 0 ≤ C) (impl : List A → Rat) (xs ys : List A) (d : Nat)
+    (hx : ∀ r ∈ xs, |row r| ≤ C)
+    (hy : ∀ r ∈ ys, |row r| ≤ C)
+    (hxy : SymmetricClose xs ys d)
+    (hex : |impl xs - (xs.map row).sum| ≤ E)
+    (hey : |impl ys - (ys.map row).sum| ≤ E) :
+    |impl xs - impl ys| ≤ (d : Rat)*C + 2*E := by
+  have hs := boundedRowSum row C hC xs ys d hx hy hxy
+  have h := abs_le.mp hs
+  have h₁ := abs_le.mp hex
+  have h₂ := abs_le.mp hey
+  apply abs_le.mpr
+  constructor <;> linarith
+
 /-- Exact bounded sum under unordered insertion/deletion adjacency.
     The output carrier retains its exact rational value. -/
 def makeBoundedRatSum (lo hi : Rat) (size : Option Nat := none) :
