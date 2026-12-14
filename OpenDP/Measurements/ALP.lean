@@ -301,4 +301,229 @@ theorem slotProb_gap (p : Parameters) (t u : Slot)
       add_zero, Nat.cast_sub h']
 
 
+/-- Exact mixture formula for a rational Bernoulli followed by a sampler. -/
+theorem bernoulli_bind_point (n d : Nat) (hd : 0 < d) (hn : n ≤ d)
+    (f : Bool → Sampler A) (z : A) :
+    point ((Sampler.bernoulli n d hd hn).bind f) z =
+      mix ((n : ℝ)/d) (point (f false) z) (point (f true) z) := by
+  unfold point
+  rw [Sampler.law_bind,tsum_fintype,Fintype.sum_bool]
+  rw [ENNReal.toReal_add
+    (ENNReal.mul_ne_top (point_finite _ _) (point_finite _ _))
+    (ENNReal.mul_ne_top (point_finite _ _) (point_finite _ _))]
+  simp only [ENNReal.toReal_mul,Sampler.bernoulli_true,Sampler.bernoulli_false,
+    ENNReal.toReal_div,ENNReal.toReal_natCast,Nat.cast_sub hn]
+  have hden : (d : ℝ) ≠ 0 := by exact_mod_cast (Nat.ne_of_gt hd)
+  rw [sub_div,div_self hden]
+  unfold mix
+  ring
+
+theorem slotRelease_cons_point (p : Parameters) (t : Slot) (ts : List Slot)
+    (mask z : List Bool) :
+    point (slotRelease p (t::ts) mask) z = mix (slotProb p t)
+      (point (slotRelease p ts mask) z)
+      (point (slotRelease p ts (mask.set t.address true)) z) := by
+  rw [slotRelease,bernoulli_bind_point]
+  simp [slotProb]
+
+noncomputable def flipProb (p : Parameters) : ℝ :=
+  (p.flipNum : ℝ) / p.flipDen
+
+theorem flip_point (p : Parameters) (x z : Bool) :
+    point (flip p x) z = if x = z then 1-flipProb p else flipProb p := by
+  unfold flip Sampler.map
+  rw [bernoulli_bind_point]
+  unfold mix point flipProb
+  cases x <;> cases z <;> simp [Sampler.law_pure]
+
+theorem flipProb_relation (p : Parameters) :
+    0 ≤ flipProb p ∧ flipProb p ≤ 1-flipProb p ∧
+      1-flipProb p = (1+(p.alpha : ℝ))*flipProb p := by
+  have hn : 0 ≤ p.alpha.num := Rat.num_nonneg.mpr p.alpha_pos.le
+  have ha : (p.alpha : ℝ) = (p.alpha.num.toNat : ℝ)/(p.alpha.den : ℝ) := by
+    rw [Rat.cast_def]
+    congr 1
+    exact_mod_cast (Int.toNat_of_nonneg hn).symm
+  have hd : 0 < (p.alpha.den : ℝ) := by exact_mod_cast p.alpha.den_pos
+  have hfd : 0 < (p.flipDen : ℝ) := by exact_mod_cast p.flipDen_pos
+  have hα : 0 ≤ (p.alpha : ℝ) := by exact_mod_cast p.alpha_pos.le
+  have he : 1-flipProb p = (1+(p.alpha : ℝ))*flipProb p := by
+    rw [ha]
+    unfold flipProb Parameters.flipNum Parameters.flipDen
+    push_cast
+    field_simp [ne_of_gt hd, ne_of_gt (show 0 < (p.alpha.num.toNat : ℝ)+2*p.alpha.den by positivity)]
+    ; ring
+  have hq : 0 ≤ flipProb p := by unfold flipProb; positivity
+  exact ⟨hq, by rw [he]; nlinarith [mul_nonneg hα hq], he⟩
+
+private theorem flip_point_bound (p : Parameters) (a b z : Bool) :
+    point (flip p a) z ≤ (1+(p.alpha : ℝ))*point (flip p b) z := by
+  obtain ⟨hq,hle,he⟩ := flipProb_relation p
+  have ha : 0 ≤ (p.alpha : ℝ) := by exact_mod_cast p.alpha_pos.le
+  have hmin (x : Bool) : flipProb p ≤ point (flip p x) z := by
+    rw [flip_point]
+    split <;> first | exact hle | exact le_rfl
+  have hmax (x : Bool) : point (flip p x) z ≤ 1-flipProb p := by
+    rw [flip_point]
+    split <;> first | exact hle | exact le_rfl
+  exact (hmax a).trans (he ▸ mul_le_mul_of_nonneg_left (hmin b) (by positivity))
+
+noncomputable def bitCost (p : Parameters) (a b : Bool) : ℝ :=
+  if a = b then 0 else Real.log (1+(p.alpha : ℝ))
+
+private theorem flip_law_bound (p : Parameters) (a b z : Bool) :
+    (flip p a).law z ≤ ENNReal.ofReal (Real.exp (bitCost p a b)) * (flip p b).law z := by
+  have ha : 0 ≤ (p.alpha : ℝ) := by exact_mod_cast p.alpha_pos.le
+  by_cases h : a = b
+  · subst b
+    simp [bitCost]
+  · rw [bitCost,ite_eq_right h,Real.exp_log (by positivity)]
+    exact point_to_law _ _ _ _ (by positivity) (flip_point_bound p a b z)
+
+private theorem bitCost_self (p : Parameters) (xs : List Bool) :
+    (List.zipWith (bitCost p) xs xs).sum = 0 := by
+  induction xs with
+  | nil => rfl
+  | cons a xs ih => simp [List.zipWith,bitCost]
+
+private theorem bitCost_set (p : Parameters) (xs : List Bool) (i : Nat) :
+    (List.zipWith (bitCost p) xs (xs.set i true)).sum ≤ Real.log (1+(p.alpha : ℝ)) ∧
+    (List.zipWith (bitCost p) (xs.set i true) xs).sum ≤ Real.log (1+(p.alpha : ℝ)) := by
+  have ha : 0 ≤ (p.alpha : ℝ) := by exact_mod_cast p.alpha_pos.le
+  have hl : 0 ≤ Real.log (1+(p.alpha : ℝ)) := Real.log_nonneg (by linarith)
+  induction xs generalizing i with
+  | nil => simpa [List.set] using And.intro hl hl
+  | cons a xs ih =>
+    cases i with
+    | zero =>
+      simp only [List.set,List.zipWith,List.sum_cons,bitCost_self,add_zero]
+      cases a <;> simp [bitCost,hl]
+    | succ i =>
+      simpa [List.set,List.zipWith,bitCost] using ih i
+
+/-- A single OR update changes at most one randomized-response bit. -/
+theorem rrVector_set_point (p : Parameters) (mask : List Bool) (i : Nat)
+    (z : List Bool) :
+    let c := 1+(p.alpha : ℝ)
+    point (vectorNoise (flip p) mask) z ≤ c*point (vectorNoise (flip p) (mask.set i true)) z ∧
+    point (vectorNoise (flip p) (mask.set i true)) z ≤ c*point (vectorNoise (flip p) mask) z := by
+  have ha : 0 ≤ (p.alpha : ℝ) := by exact_mod_cast p.alpha_pos.le
+  have bound (xs ys : List Bool) (hlen : xs.length = ys.length)
+      (hc : (List.zipWith (bitCost p) xs ys).sum ≤ Real.log (1+(p.alpha : ℝ))) :
+      point (vectorNoise (flip p) xs) z ≤
+        (1+(p.alpha : ℝ))*point (vectorNoise (flip p) ys) z := by
+    have hh := vectorPointBound (flip p) (bitCost p) xs ys hlen
+      (fun a b _ w => flip_law_bound p a b w) z
+    have hs : Real.exp (List.zipWith (bitCost p) xs ys).sum ≤ 1+(p.alpha : ℝ) := by
+      rw [← Real.exp_log (show 0 < 1+(p.alpha : ℝ) by positivity)] at ⊢
+      exact Real.exp_le_exp.mpr hc
+    have h := hh.trans (mul_le_mul' (ENNReal.ofReal_le_ofReal hs) le_rfl)
+    have hf : ENNReal.ofReal (1+(p.alpha : ℝ)) * (vectorNoise (flip p) ys).law z ≠ ∞ :=
+      ENNReal.mul_ne_top (by simp) (point_finite _ _)
+    simpa [point,ENNReal.toReal_mul,ENNReal.toReal_ofReal (show 0 ≤ 1+(p.alpha : ℝ) by positivity)] using
+      ENNReal.toReal_mono hf h
+  exact ⟨bound _ _ (by simp) (bitCost_set p mask i).1,
+    bound _ _ (by simp) (bitCost_set p mask i).2⟩
+
+/-- Setting two bits to true commutes, including when their addresses collide. -/
+theorem setTrue_comm (mask : List Bool) (i j : Nat) :
+    (mask.set i true).set j true = (mask.set j true).set i true := by
+  induction mask generalizing i j with
+  | nil => simp [List.set]
+  | cons b bs ih =>
+    cases i <;> cases j <;> simp [List.set, ih]
+
+/-- One-bit changes of the initial mask remain one-bit changes under
+    identical OR updates. Integrate over all other activation draws. -/
+theorem slotRelease_set_point (p : Parameters) (ts : List Slot)
+    (mask : List Bool) (i : Nat) (z : List Bool) :
+    let c := 1+(p.alpha : ℝ)
+    point (slotRelease p ts mask) z ≤ c*point (slotRelease p ts (mask.set i true)) z ∧
+    point (slotRelease p ts (mask.set i true)) z ≤ c*point (slotRelease p ts mask) z := by
+  induction ts generalizing mask with
+  | nil => exact rrVector_set_point p mask i z
+  | cons t ts ih =>
+    dsimp only
+    rw [slotRelease_cons_point, slotRelease_cons_point]
+    have h₀ := ih mask
+    have h₁ := ih (mask.set t.address true)
+    dsimp only at h₀ h₁
+    rw [setTrue_comm mask t.address i] at h₁
+    have hp := slotProb_bounds p t
+    constructor
+    · rw [← mix_scale]
+      exact mix_mono _ _ _ _ _ hp.1 hp.2 h₀.1 h₁.1
+    · rw [← mix_scale]
+      exact mix_mono _ _ _ _ _ hp.1 hp.2 h₀.2 h₁.2
+
+noncomputable def slotCost (p : Parameters) (xs ys : List Slot) : ℝ :=
+  (p.alpha : ℝ) * ((List.zipWith (fun a b => gap a.weight b.weight) xs ys).sum : ℝ) /
+    (p.rateDen : ℝ)
+
+theorem slotCost_cons (p : Parameters) (t u : Slot) (xs ys : List Slot)
+    (ht : t.weight ≤ p.rateDen) (hu : u.weight ≤ p.rateDen) :
+    slotCost p (t::xs) (u::ys) = (p.alpha : ℝ) * |slotProb p t-slotProb p u| + slotCost p xs ys := by
+  unfold slotCost
+  rw [slotProb_gap p t u ht hu, List.zipWith, List.sum_cons]
+  push_cast
+  ring
+
+/-- General hybrid: replace the first activation weight, then replace the
+    tail. The two branches of the first coin share the same tail bound. -/
+theorem slotRelease_hybrid_point (p : Parameters) (xs ys : List Slot)
+    (haddr : xs.map Slot.address = ys.map Slot.address)
+    (hx : ∀ t ∈ xs, t.weight ≤ p.rateDen)
+    (hy : ∀ t ∈ ys, t.weight ≤ p.rateDen)
+    (mask z : List Bool) :
+    point (slotRelease p xs mask) z ≤ Real.exp (slotCost p xs ys) *
+      point (slotRelease p ys mask) z := by
+  induction xs generalizing ys mask with
+  | nil =>
+    cases ys with
+    | nil => simp [slotCost]
+    | cons u ys => simp at haddr
+  | cons t xs ih =>
+    cases ys with
+    | nil => simp at haddr
+    | cons u ys =>
+      simp only [List.map_cons, List.cons.injEq] at haddr
+      have hxt := hx t (by simp)
+      have hyu := hy u (by simp)
+      have hxs : ∀ v ∈ xs, v.weight ≤ p.rateDen := fun v hv => hx v (List.mem_cons_of_mem _ hv)
+      have hys : ∀ v ∈ ys, v.weight ≤ p.rateDen := fun v hv => hy v (List.mem_cons_of_mem _ hv)
+      have ht := slotProb_bounds p t
+      have hu := slotProb_bounds p u
+      have ha : 0 ≤ (p.alpha : ℝ) := by exact_mod_cast p.alpha_pos.le
+      have hbit := slotRelease_set_point p xs mask t.address z
+      dsimp only at hbit
+      have hhead := mix_exp_bound (p.alpha : ℝ) (slotProb p t) (slotProb p u)
+        (point (slotRelease p xs mask) z)
+        (point (slotRelease p xs (mask.set t.address true)) z)
+        ha ht.1 ht.2 hu.1 hu.2 (point_nonneg _ _) (point_nonneg _ _) hbit.1 hbit.2
+      have h₀ := ih ys haddr.2 hxs hys mask
+      have h₁ := ih ys haddr.2 hxs hys (mask.set t.address true)
+      let c := Real.exp (slotCost p xs ys)
+      have htail : mix (slotProb p u) (point (slotRelease p xs mask) z)
+          (point (slotRelease p xs (mask.set t.address true)) z) ≤
+          c * mix (slotProb p u) (point (slotRelease p ys mask) z)
+            (point (slotRelease p ys (mask.set t.address true)) z) := by
+        rw [← mix_scale]
+        exact mix_mono _ _ _ _ _ hu.1 hu.2 h₀ h₁
+      rw [slotRelease_cons_point, slotRelease_cons_point, ← haddr.1]
+      rw [slotCost_cons p t u xs ys hxt hyu, Real.exp_add]
+      calc
+        _ ≤ _ := hhead
+        _ ≤ _ := mul_le_mul_of_nonneg_left htail (Real.exp_nonneg _)
+        _ = _ := by dsimp only [c]; ring
+
+theorem slotRelease_hybrid (p : Parameters) (xs ys : List Slot)
+    (haddr : xs.map Slot.address = ys.map Slot.address)
+    (hx : ∀ t ∈ xs, t.weight ≤ p.rateDen)
+    (hy : ∀ t ∈ ys, t.weight ≤ p.rateDen)
+    (mask z : List Bool) :
+    (slotRelease p xs mask).law z ≤ ENNReal.ofReal (Real.exp (slotCost p xs ys)) *
+      (slotRelease p ys mask).law z :=
+  point_to_law _ _ _ _ (Real.exp_nonneg _) (slotRelease_hybrid_point p xs ys haddr hx hy mask z)
+
+
 end OpenDP.ALP
