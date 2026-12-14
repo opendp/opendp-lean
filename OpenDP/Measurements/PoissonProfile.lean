@@ -450,24 +450,6 @@ theorem poissonProfileMap_sound [Domain D]
       exact poissonProfile_sound m hsize num den hd hn hzero ys xs n hy hx hrev
     all_goals intro b hb; contradiction
 
-/-- Profile amplification uses the same executable sampler as fixed-budget
-    amplification, with the existing MultiDP reporting curve as its map. -/
-def makePoissonProfileExact [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
-    (hsize : m.inputDomain.size = none)
-    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (hzero : (m.map (0 : Nat)).forward.zeroBound = true) :
-    VerifiedMeasurement (VectorDomain D) SymmetricDistance B where
-  inputDomain := m.inputDomain
-  inputMetric := m.inputMetric
-  inputCompatible := m.inputCompatible
-  eval xs := (poissonSample num den hd hn xs).bind m.eval
-  map n := poissonProfileMap (m.map (1 : Nat)).forward ((num : Rat)/den) n
-  normalized xs hx :=
-    poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hx m.normalized
-  private' xs ys n hx hy hxy :=
-    poissonProfileMap_sound m hsize num den hd hn hzero xs ys n hx hy hxy
-
 /-- Retain a direct budget certificate when the base supplies one. -/
 def poissonDirectCertificate (g : DirectionalGuarantee) (q : Rat) (n : Nat) :
     Option ApproxDP := do
@@ -523,9 +505,8 @@ theorem poissonMap_sound [Domain D]
         · have hcert : poissonGroupCertificate q e c.delta n = b := by
             simpa [hbase,he,hvalid] using hb
           rw [← hcert]
-          let sampled := makePoissonExact m hsize num den hd hn hzero c hbase e he
-            hvalid.1 hvalid.2.1
-          exact (sampled.private' u v n hu hv hc).1.1 _ rfl
+          exact poissonDirect_sound m hsize num den hd hn hzero c hbase e he
+            hvalid.1 hvalid.2.1 u v n hu hv hc
         · simp [hbase,he,hvalid] at hb
   have hrev : SymmetricClose ys xs n := by
     obtain ⟨c,a,b,ha,hb,h⟩ := hxy
@@ -536,7 +517,7 @@ theorem poissonMap_sound [Domain D]
   · refine ⟨direct ys xs hy hx hrev,hp.2.2.1,?_,?_,?_⟩
     all_goals intro b hb; contradiction
 
-def makePoissonCombinedExact [Domain D]
+def makePoissonExact [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
@@ -559,7 +540,7 @@ def makePoisson [Domain D]
     if hd : 0 < den then
       if hn : num ≤ den then
         if hz : (m.map (0 : Nat)).forward.zeroBound = true then
-          some (makePoissonCombinedExact m hs num den hd hn hz)
+          some (makePoissonExact m hs num den hd hn hz)
         else none
       else none
     else none

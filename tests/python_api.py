@@ -743,3 +743,23 @@ sampled = dp.c.make_poisson(count, 1.)
 assert sampled.input_space == (population, metric)
 assert sampled([1., 1., 2.]) == 3
 assert dp.c.make_poisson(count, 0.25).check(1, (0., 0.25))
+
+# A clipped count is 1-stable under insert/delete adjacency, including
+# duplicate records. The native Gaussian supplies only zCDP certificates.
+# Amplification must use the reporting curve, not require a pure-DP bound.
+population = dp.vector_domain(dp.int_domain(T=dp.i8, bounds=(-4, 4)))
+count_domain = dp.int_domain(T=dp.i8, bounds=(0, 127))
+count_metric = dp.absolute_distance()
+dp.enable_features("honest-but-curious")
+clipped_count = dp.t.make_user_transformation(population, metric,
+    count_domain, count_metric, lambda xs: min(len(xs), 127), lambda d: d)
+dp.disable_features("honest-but-curious")
+gaussian = clipped_count >> dp.m.make_gaussian(count_domain, count_metric, scale=2.)
+sampled = dp.c.make_poisson(gaussian, 0.25)
+assert sampled.input_space == gaussian.input_space
+assert sampled.check(0, (0., 0.))
+assert isinstance(sampled([1, 1, 2]), int)
+base_log = gaussian.map(1).log_delta(epsilon=1.)
+sample_log = sampled.map(1).log_delta(epsilon=1.)
+assert -math.inf < sample_log <= base_log + math.log(0.25) + 1e-10
+assert dp.c.make_poisson(gaussian, 0.).map(3).log_delta(epsilon=0.) == -math.inf
