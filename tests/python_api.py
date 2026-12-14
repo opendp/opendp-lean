@@ -53,6 +53,8 @@ dp.enable_features("honest-but-curious")
 pure = empty.with_approx_dp(0.5, 0.)
 mixed = pure.with_zCDP(0.125)
 changed = mixed.with_approx_dp(1., 0.)
+assert not empty.required_features and not private.map(1).required_features
+assert mixed.required_features == {"honest-but-curious"}
 assert not empty.allows(1., 0.)
 assert not pure.allows_zcdp(0.125)
 assert mixed.allows(0.5, 0.) and mixed.allows_zcdp(0.125)
@@ -170,6 +172,13 @@ else:
     raise AssertionError("invalid privacy map accepted")
 dp.disable_features("unproven")
 assert internal_measurement.check(1, (0.5, 0.))
+assert internal_measurement.map(1).required_features == {"unproven"}
+accounted = dp.PrivacyAccountant(internal_measurement.map(1), orders=[2., 4.])
+old_snapshot = accounted.guarantee()
+accounted.add(joint.map(1))
+assert old_snapshot.required_features == {"unproven"}
+assert accounted.guarantee().required_features == {"unproven", "honest-but-curious"}
+assert accounted.guarantee().allows(1.5, 0.)
 
 # Probability and log-probability reporting have distinct arguments.
 pure = private.map(1)

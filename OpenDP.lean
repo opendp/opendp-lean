@@ -59,6 +59,12 @@ inductive Code where
   | rat
   deriving DecidableEq
 
+/-- Trust provenance belongs to runtime certificates, not to the mathematical
+    guarantee or accountant. Bits conservatively accumulate dependencies. -/
+structure Attributed (A : Type) where
+  bound : A
+  trust : UInt64
+
 abbrev Code.denote : Code → Type
   | .nat => Nat
   | .int => Int
@@ -66,8 +72,8 @@ abbrev Code.denote : Code → Type
   | .f64Array => FloatArray
   | .natList => List Nat
   | .intList => List Int
-  | .guarantee => PrivacyGuarantee
-  | .accountant => Σ orders : Array Numerics.Binary64, MultiDPAccountant orders
+  | .guarantee => Attributed PrivacyGuarantee
+  | .accountant => Attributed (Σ orders : Array Numerics.Binary64, MultiDPAccountant orders)
   | .pair a b => a.denote × b.denote
   | .radius => Rat
   | .float => Float
@@ -94,6 +100,16 @@ structure Value where
 
 def Value.as (v : Value) (c : Code) : Option c.denote :=
   if h : v.code = c then some (h ▸ v.data) else none
+
+def Value.guarantee (v : Value) : Option PrivacyGuarantee :=
+  (v.as .guarantee).map Attributed.bound
+
+@[export odp_lean_value_trust]
+def ffiValueTrust (v : Value) : Option UInt64 :=
+  match v with
+  | ⟨.guarantee, g⟩ => some g.trust
+  | ⟨.accountant, a⟩ => some a.trust
+  | _ => none
 
 def Value.read (v : Value) (c : Code) : Except Error c.denote :=
   match v.as c with
@@ -522,7 +538,7 @@ def packVector (k : SpaceKey) (out : Code) (X Y : BulkCarrier)
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Except Error Value := do
   let raw ← d.readDistance p.input.distance
-  return ⟨.guarantee, p.value.map (cast p.input.distance_eq.symm raw)⟩
+  return ⟨.guarantee, ⟨p.value.map (cast p.input.distance_eq.symm raw),0⟩⟩
 
 def Packed.inputSpace (p : Packed) : PackedSpace :=
   ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
@@ -629,7 +645,10 @@ def RuntimeMeasurement.trust : RuntimeMeasurement → UInt64
 
 def RuntimeMeasurement.map : RuntimeMeasurement → Value → Except Error Value
   | .verified p => p.map
-  | .extrinsic _ _ f _ => f
+  | .extrinsic _ _ f trust => fun d => do
+    let v ← f d
+    let g ← v.read .guarantee
+    return ⟨.guarantee, { g with trust := g.trust ||| trust }⟩
 
 @[export odp_lean_dyn_input_space]
 def ffiDynInputSpace (p : RuntimeTransformation) : PackedSpace := p.inputSpace
@@ -812,7 +831,7 @@ def RuntimeMeasurement.pair (p q : RuntimeMeasurement) : Except Error RuntimeMea
         let b ← q.map d
         let ga ← a.read .guarantee
         let gb ← b.read .guarantee
-        return ⟨.guarantee, ga.product gb⟩) (p.trust ||| q.trust)
+        return ⟨.guarantee, ⟨ga.bound.product gb.bound,ga.trust ||| gb.trust⟩⟩) (p.trust ||| q.trust)
 
 /-- The caller asserts privacy for the actual foreign execution. No Lean
     measurement or proof is created by this constructor. -/
@@ -857,20 +876,20 @@ def ffiAccountantNew (v grid : Value) : Option Value := do
     match FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? x with
     | some a => decide (1 < a)
     | none => false) then none
-  else some ⟨.accountant, ⟨orders,g.accountant orders⟩⟩
+  else some ⟨.accountant, ⟨⟨orders,g.bound.accountant orders⟩,g.trust⟩⟩
 
 /-- Functional update; the previous accountant remains available. -/
 @[export odp_lean_accountant_add]
 def ffiAccountantAdd (state v : Value) : Option Value := do
-  let ⟨orders,a⟩ ← state.as .accountant
+  let ⟨⟨orders,a⟩,trust⟩ ← state.as .accountant
   let g ← v.as .guarantee
-  return ⟨.accountant,⟨orders,a.add g⟩⟩
+  return ⟨.accountant,⟨⟨orders,a.add g.bound⟩,trust ||| g.trust⟩⟩
 
 /-- A snapshot uses the ordinary guarantee reporting ABI. -/
 @[export odp_lean_accountant_guarantee]
 def ffiAccountantGuarantee (state : Value) : Option Value := do
-  let ⟨_,a⟩ ← state.as .accountant
-  return ⟨.guarantee,a.representation⟩
+  let ⟨⟨_,a⟩,trust⟩ ← state.as .accountant
+  return ⟨.guarantee,⟨a.representation,trust⟩⟩
 
 /-- Validate the interchange before constructing the dependent curve result. -/
 def foreignCurve (callback : ForeignCallback) (profile : Bool) : Curve := fun xs => do
@@ -894,51 +913,59 @@ def foreignCurve (callback : ForeignCallback) (profile : Bool) : Curve := fun xs
     that the guarantee holds for any particular pair of laws. -/
 @[export odp_lean_guarantee_with_curve]
 def ffiGuaranteeWithCurve (v : Value) (callback : ForeignCallback)
-    (delta : UInt64) (profile : UInt8) : Option Value := do
-  let g ← v.as .guarantee
+    (delta : UInt64) (profile : UInt8) (trust : UInt64) : Option Value := do
+  let a ← v.as .guarantee
+  if trust != 1 && trust != 2 then none else
+  let g := a.bound
   let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
   if d < 0 ∨ 1 < d then none else
   match profile with
   | 0 =>
     let b : RenyiRepresentation := ⟨foreignCurve callback false,d,none⟩
-    some ⟨.guarantee, ⟨{ g.forward with renyi := some b }, { g.reverse with renyi := some b }⟩⟩
+    some ⟨.guarantee, ⟨⟨{ g.forward with renyi := some b }, { g.reverse with renyi := some b }⟩,
+      a.trust ||| trust⟩⟩
   | 1 =>
     let b : Profile := ⟨foreignCurve callback true,d⟩
-    some ⟨.guarantee, ⟨{ g.forward with profile := some b }, { g.reverse with profile := some b }⟩⟩
+    some ⟨.guarantee, ⟨⟨{ g.forward with profile := some b }, { g.reverse with profile := some b }⟩,
+      a.trust ||| trust⟩⟩
   | _ => none
 
 /-- Standalone asserted bounds. These values are not measurement constructors:
     a PackedMeasurement still requires its Lean privacy proof. -/
 @[export odp_lean_guarantee_new]
 def ffiGuaranteeNew (_ : Unit) : Value :=
-  ⟨.guarantee, PrivacyGuarantee.symmetric {}⟩
+  ⟨.guarantee, ⟨PrivacyGuarantee.symmetric {},0⟩⟩
 
 @[export odp_lean_guarantee_with_approx_dp]
-def ffiGuaranteeWithApproxDP (v : Value) (epsilon delta : UInt64) : Option Value := do
-  let g ← v.as .guarantee
+def ffiGuaranteeWithApproxDP (v : Value) (epsilon delta trust : UInt64) : Option Value := do
+  let a ← v.as .guarantee
+  if trust != 1 && trust != 2 then none else
+  let g := a.bound
   let eps := Numerics.ofFloat (Float.ofBits epsilon)
   let e ← Model.toRat? eps
   let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
   if e < 0 ∨ d < 0 ∨ 1 < d then none else
     let b : ApproxDP := ⟨eps,d⟩
-    return ⟨.guarantee, ⟨{ g.forward with approxDP := some b },
-      { g.reverse with approxDP := some b }⟩⟩
+    return ⟨.guarantee, ⟨⟨{ g.forward with approxDP := some b },
+      { g.reverse with approxDP := some b }⟩,a.trust ||| trust⟩⟩
 
 @[export odp_lean_guarantee_with_zcdp]
-def ffiGuaranteeWithZCDP (v : Value) (rho delta : UInt64) : Option Value := do
-  let g ← v.as .guarantee
+def ffiGuaranteeWithZCDP (v : Value) (rho delta trust : UInt64) : Option Value := do
+  let a ← v.as .guarantee
+  if trust != 1 && trust != 2 then none else
+  let g := a.bound
   let r ← Model.toRat? (Numerics.ofFloat (Float.ofBits rho))
   let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
   if r < 0 ∨ d < 0 ∨ 1 < d then none else
     let b : ZCDPRepresentation := ⟨r,d⟩
-    return ⟨.guarantee, ⟨{ g.forward with zcdp := some b },
-      { g.reverse with zcdp := some b }⟩⟩
+    return ⟨.guarantee, ⟨⟨{ g.forward with zcdp := some b },
+      { g.reverse with zcdp := some b }⟩,a.trust ||| trust⟩⟩
 
 /-- The epsilon budget is supplied as its exact binary64 bits, and slack
     as a public rational numerator and denominator. -/
 @[export odp_lean_guarantee_allows]
 def ffiGuaranteeAllows (v : Value) (eps num den : UInt64) : Option UInt64 := do
-  let g ← v.as .guarantee
+  let g ← v.guarantee
   if den == 0 then none else
     let b : ApproxDP := ⟨Numerics.ofFloat (Float.ofBits eps), (num.toNat : Rat) / (den.toNat : Rat)⟩
     some (if g.allows b then 1 else 0)
@@ -946,7 +973,7 @@ def ffiGuaranteeAllows (v : Value) (eps num den : UInt64) : Option UInt64 := do
 -- Binary64 probabilities include subnormals and need not fit a u64 denominator.
 @[export odp_lean_guarantee_allows_f64]
 def ffiGuaranteeAllowsF64 (v : Value) (eps delta : UInt64) : Option UInt64 := do
-  let g ← v.as .guarantee
+  let g ← v.guarantee
   let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
   return if g.allows ⟨Numerics.ofFloat (Float.ofBits eps),d⟩ then 1 else 0
 
@@ -962,7 +989,7 @@ def reportCurve (g : PrivacyGuarantee) (direction : UInt8)
 
 @[export odp_lean_guarantee_log_delta_batch]
 def ffiGuaranteeLogDeltaBatch (v eps : Value) (direction : UInt8) : Option Value := do
-  let g ← v.as .guarantee
+  let g ← v.guarantee
   let xs ← eps.as .f64Array
   let curve ← reportCurve g direction DirectionalGuarantee.logDeltaBatch
   let ys ← curve (xs.data.map Numerics.ofFloat)
@@ -970,7 +997,7 @@ def ffiGuaranteeLogDeltaBatch (v eps : Value) (direction : UInt8) : Option Value
 
 @[export odp_lean_guarantee_tradeoff_batch]
 def ffiGuaranteeTradeoffBatch (v alphas : Value) (direction : UInt8) : Option Value := do
-  let g ← v.as .guarantee
+  let g ← v.guarantee
   let xs ← alphas.as .f64Array
   let inputs := xs.data.map Numerics.ofFloat
   let reverse : PrivacyGuarantee := ⟨g.reverse,g.forward⟩
@@ -986,7 +1013,7 @@ def ffiGuaranteeTradeoffBatch (v alphas : Value) (direction : UInt8) : Option Va
 
 @[export odp_lean_guarantee_epsilon_batch]
 def ffiGuaranteeEpsilonBatch (v logs : Value) (direction : UInt8) : Option Value := do
-  let g ← v.as .guarantee
+  let g ← v.guarantee
   let xs ← logs.as .f64Array
   let curve ← reportCurve g direction DirectionalGuarantee.epsilonBatch
   let negInf := Model.negInf FloatFormat.binary64
@@ -1006,7 +1033,7 @@ def ffiGuaranteeEpsilonBatch (v logs : Value) (direction : UInt8) : Option Value
 
 @[export odp_lean_guarantee_epsilon_probability_batch]
 def ffiGuaranteeEpsilonProbabilityBatch (v deltas : Value) (direction : UInt8) : Option Value := do
-  let g ← v.as .guarantee
+  let g ← v.guarantee
   let xs ← deltas.as .f64Array
   let logs ← xs.data.mapM fun x => do
     let d ← Model.toRat? (Numerics.ofFloat x)
@@ -1042,20 +1069,20 @@ def ffiGuaranteeDeltaBatch (v eps : Value) (direction : UInt8) : Option Value :=
 
 @[export odp_lean_guarantee_allows_zcdp]
 def ffiGuaranteeAllowsZCDP (v : Value) (num den : UInt64) : Option UInt64 := do
-  let g ← v.as .guarantee
+  let g ← v.guarantee
   if den == 0 then none else
     some (if g.allowsZCDP ((num.toNat : Rat)/(den.toNat : Rat)) then 1 else 0)
 
 @[export odp_lean_guarantee_allows_approx_zcdp]
 def ffiGuaranteeAllowsApproxZCDP (v : Value) (rho delta : UInt64) : Option UInt64 := do
-  let g ← v.as .guarantee
+  let g ← v.guarantee
   let r ← Model.toRat? (Numerics.ofFloat (Float.ofBits rho))
   let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
   return if g.forward.allowsApproxZCDP r d && g.reverse.allowsApproxZCDP r d then 1 else 0
 
 @[export odp_lean_guarantee_allows_renyi]
 def ffiGuaranteeAllowsRenyi (v : Value) (order eps delta : UInt64) : Option UInt64 := do
-  let g ← v.as .guarantee
+  let g ← v.guarantee
   let a := Numerics.ofFloat (Float.ofBits order)
   let r ← Model.toRat? a
   let e ← Model.toRat? (Numerics.ofFloat (Float.ofBits eps))

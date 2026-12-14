@@ -554,13 +554,16 @@ def _space(domain, metric=None):
     return make_space(domain, metric)
 
 
+def _trust_features(mask):
+    return frozenset(name for bit, name in
+                     ((1, "unproven"), (2, "honest-but-curious")) if mask & bit)
+
+
 class _Computation(_Owned):
     @property
     def required_features(self):
         """Extrinsic trust dependencies of this computation."""
-        mask = _status(self._prefix + "_trust", self._h)
-        return frozenset(name for bit, name in
-                         ((1, "unproven"), (2, "honest-but-curious")) if mask & bit)
+        return _trust_features(_status(self._prefix + "_trust", self._h))
 
     @property
     def _input_space(self):
@@ -730,27 +733,32 @@ class PrivacyGuarantee:
     def __init__(self, value=None):
         self._value = _Value(_call("guarantee_new")) if value is None else value
 
+    @property
+    def required_features(self):
+        """Conservative provenance of the attached privacy bounds."""
+        return _trust_features(_status("value_trust", self._value._h))
+
     def with_approx_dp(self, epsilon, delta):
         """Assert a symmetric (epsilon, delta)-DP bound."""
         assert_features("honest-but-curious")
-        return self._with_approx_dp(epsilon, delta)
+        return self._with_approx_dp(epsilon, delta, _trust=2)
 
     # Internal builders are for library implementations whose public entry
     # point has already checked the appropriate trust requirement.
-    def _with_approx_dp(self, epsilon, delta):
+    def _with_approx_dp(self, epsilon, delta, *, _trust=1):
         return PrivacyGuarantee(_Value(_call("guarantee_with_approx_dp", self._value._h,
-            _asserted_bound_bits(epsilon), _asserted_bound_bits(delta, probability=True))))
+            _asserted_bound_bits(epsilon), _asserted_bound_bits(delta, probability=True), _trust)))
 
     def with_zCDP(self, rho, delta=0.0):
         """Assert a symmetric zCDP bound, with common-weight mixture slack."""
         assert_features("honest-but-curious")
-        return self._with_zCDP(rho, delta)
+        return self._with_zCDP(rho, delta, _trust=2)
 
-    def _with_zCDP(self, rho, delta=0.0):
+    def _with_zCDP(self, rho, delta=0.0, *, _trust=1):
         return PrivacyGuarantee(_Value(_call("guarantee_with_zcdp", self._value._h,
-            _asserted_bound_bits(rho), _asserted_bound_bits(delta, probability=True))))
+            _asserted_bound_bits(rho), _asserted_bound_bits(delta, probability=True), _trust)))
 
-    def _with_curve(self, curve, delta, *, profile):
+    def _with_curve(self, curve, delta, *, profile, _trust=1):
         if not callable(curve):
             raise TypeError("expected a callable curve")
         bits = _asserted_bound_bits(delta, probability=True)
@@ -770,7 +778,7 @@ class PrivacyGuarantee:
             return _encode(_Code.F64_ARRAY, result)
 
         return PrivacyGuarantee(_with_callback("guarantee_with_curve", self._value,
-                                                invoke, bits, int(profile)))
+                                                invoke, bits, int(profile), _trust))
 
     def with_renyiDP(self, curve, delta=0.0):
         """Assert a pure, batched RDP curve on finite orders greater than one.
@@ -780,7 +788,7 @@ class PrivacyGuarantee:
         A failed callback contributes no certificate.
         """
         assert_features("honest-but-curious")
-        return self._with_curve(curve, delta, profile=False)
+        return self._with_curve(curve, delta, profile=False, _trust=2)
 
     def with_log_profile(self, log_delta, delta_slack=0.0):
         """Assert a pure, batched log-delta upper bound in both directions.
@@ -788,7 +796,7 @@ class PrivacyGuarantee:
         Slack is additive. Failed callbacks contribute no certificate.
         """
         assert_features("honest-but-curious")
-        return self._with_curve(log_delta, delta_slack, profile=True)
+        return self._with_curve(log_delta, delta_slack, profile=True, _trust=2)
 
     def allows(self, epsilon, delta=0):
         if isinstance(epsilon, PrivacyBudget):
@@ -881,6 +889,10 @@ class PrivacyAccountant:
         if not isinstance(guarantee, PrivacyGuarantee):
             raise TypeError("expected PrivacyGuarantee")
         self._value = _Value(_call("accountant_add", self._value._h, guarantee._value._h))
+
+    @property
+    def required_features(self):
+        return _trust_features(_status("value_trust", self._value._h))
 
     def guarantee(self):
         return _decode(_Value(_call("accountant_guarantee", self._value._h)))

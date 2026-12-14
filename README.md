@@ -103,6 +103,10 @@ objects. A user privacy-map callback that calls public bound builders
 must keep honest-but-curious enabled when it runs. Internal library
 privacy maps use private bound builders under the trust requirement of
 their public constructor, rather than enabling honest-but-curious.
+Computations, guarantees and accountant snapshots expose conservative
+`required_features` provenance. Runtime certificate metadata accumulates
+trust dependencies by union even if a later accounting step discards a
+representation; it is not part of the mathematical privacy measure.
 These Python gates do not change the Lean proof obligations or
 the trusted native caller contract.
 

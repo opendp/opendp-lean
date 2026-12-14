@@ -54,8 +54,8 @@ example (s : PackedSpace) (h : s.kind = ⟨.bool,.l2Float⟩) : False := by
 -- Reporting a single ordered bound must not silently use the other direction.
 open OpenDP.Dynamic in
 #eval show IO Unit from do
-  let g : Value := ⟨.guarantee, ⟨DirectionalGuarantee.pureDP (Numerics.ofFloat 1),
-    DirectionalGuarantee.pureDP (Numerics.ofFloat 2)⟩⟩
+  let g : Value := ⟨.guarantee, ⟨⟨DirectionalGuarantee.pureDP (Numerics.ofFloat 1),
+    DirectionalGuarantee.pureDP (Numerics.ofFloat 2)⟩,0⟩⟩
   let eps : Value := ⟨.f64Array, ⟨#[1.0]⟩⟩
   let deltas : Value := ⟨.f64Array, ⟨#[0.0]⟩⟩
   let alphas : Value := ⟨.f64Array, ⟨#[0.01]⟩⟩
