@@ -37,6 +37,60 @@ theorem Law.bind_probability (p : Law A) (f : A → Law B)
     show ∀ a, (∑' b, f a b) = 1 from hf, mul_one]
   exact hp
 
+/-- Conditional composition of mixture certificates. The continuation's
+    good laws can depend on the first release, but their allocated slack
+    is fixed. Their normalized bind is dominated by the original bind
+    with the product of the two good weights. -/
+theorem WithMixture.bind (d e : Rat) (p q : Law A) (f g : A → Law B)
+    (H : Law A → Law A → Prop) (K L : Law B → Law B → Prop)
+    (h : WithMixture d p q H) (k : ∀ a, WithMixture e (f a) (g a) K)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (hf : ∀ a, (f a).IsProbability) (hg : ∀ a, (g a).IsProbability)
+    (he : 0 ≤ e) (he1 : e ≤ 1)
+    (core : ∀ (pg qg : Law A) (fg gg : A → Law B),
+      pg.IsProbability → qg.IsProbability →
+      (∀ a, (fg a).IsProbability) → (∀ a, (gg a).IsProbability) →
+      H pg qg → (∀ a, K (fg a) (gg a)) → L (pg.bind fg) (qg.bind gg)) :
+    WithMixture (productSlack d e) (p.bind f) (q.bind g) L := by
+  classical
+  have hd := h.1
+  have hd1 := h.2.1
+  have hD0 : 0 ≤ productSlack d e := by
+    unfold productSlack
+    nlinarith [mul_nonneg hd (sub_nonneg.mpr he1)]
+  have hD1 : productSlack d e ≤ 1 := by
+    unfold productSlack
+    nlinarith [mul_nonneg (sub_nonneg.mpr hd1) (sub_nonneg.mpr he1)]
+  by_cases ho : productSlack d e = 1
+  · simp [ho,WithMixture]
+  have hd' : d < 1 := by
+    by_contra! hh
+    exact ho (by simp [productSlack,le_antisymm hd1 hh])
+  have he' : e < 1 := by
+    by_contra! hh
+    exact ho (by simp [productSlack,le_antisymm he1 hh])
+  obtain ⟨pg,qg,hpg,hqg,hH,hpd,hqd⟩ := WithMixture.good d p q H h hp hq hd'
+  choose fg gg hfg hgg hK hfd hgd using
+    (fun a => WithMixture.good e (f a) (g a) K (k a) (hf a) (hg a) he')
+  have weight := productSlack_weight d e hd hd1 he he1
+  have dom (r rg : Law A) (t tg : A → Law B)
+      (hr : ∀ a, (1-slack d)*rg a ≤ r a)
+      (ht : ∀ a b, (1-slack e)*tg a b ≤ t a b) (b : B) :
+      (1-slack (productSlack d e))*(rg.bind tg) b ≤ (r.bind t) b := by
+    rw [weight]
+    change _ * (∑' a, rg a*tg a b) ≤ ∑' a, r a*t a b
+    rw [← ENNReal.tsum_mul_left]
+    apply tsum_le_tsum
+    intro a
+    calc
+      _ = ((1-slack d)*rg a)*((1-slack e)*tg a b) := by ac_rfl
+      _ ≤ _ := mul_le_mul' (hr a) (ht a b)
+  exact WithMixture.of_dominated _ _ _ (pg.bind fg) (qg.bind gg) L hD0 hD1
+    (p.bind_probability f hp hf) (q.bind_probability g hq hg)
+    (pg.bind_probability fg hpg hfg) (qg.bind_probability gg hqg hgg)
+    (dom p pg f fg hpd hfd) (dom q qg g gg hqd hgd)
+    (core pg qg fg gg hpg hqg hfg hgg hH hK)
+
 /-- Adaptive continuations may depend on the first answer, but each
     conditional pair must be dominated by the same fixed second pair.
     The resulting law is dominated by the independent product of the
