@@ -17,7 +17,9 @@ def Grid.epsilon (g : Grid) (n : Nat) : Numerics.Binary64 :=
   Model.ofRat FloatFormat.binary64 (max 0 (Numerics.logLower g.base)*(n : Rat)) (mode := .down)
 
 def Grid.epsilons (g : Grid) : Array Numerics.Binary64 :=
-  Array.ofFn fun i : Fin (g.radius+1) => g.epsilon i.val
+  let step := max 0 (Numerics.logLower g.base)
+  Array.ofFn fun i : Fin (g.radius+1) =>
+    Model.ofRat FloatFormat.binary64 (step*(i.val : Rat)) (mode := .down)
 
 theorem Grid.epsilons_size (g : Grid) : g.epsilons.size = g.radius+1 := by
   simp [Grid.epsilons]
@@ -137,10 +139,11 @@ theorem reverse_threshold_bound (p q : Law A) (hp : p.IsProbability) (hq : q.IsP
 
 /-- An invalid decoded query contributes the trivial bound, not a
     numerical assumption about the profile implementation. -/
-def Grid.positiveSample (g : Grid) (ys : Vector Numerics.Binary64 g.epsilons.size)
+def Grid.positiveSample (g : Grid) (xs : Array Numerics.Binary64)
+    (hxs : xs = g.epsilons) (ys : Vector Numerics.Binary64 g.epsilons.size)
     (n : Fin (g.radius+1)) : Rat :=
   let i : Fin g.epsilons.size := ⟨n.val,by rw [g.epsilons_size]; exact n.isLt⟩
-  match Model.toRat? g.epsilons[i.val] with
+  match Model.toRat? (xs[i.val]'(by rw [hxs]; exact i.isLt)) with
   | some e => if 0 ≤ e then deltaUpper ys[i.val] else 1
   | none => 1
 
@@ -148,7 +151,7 @@ theorem Grid.positiveSample_sound (g : Grid) (d : DirectionalGuarantee)
     (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability) (hd : d.Holds p q)
     (ys : Vector Numerics.Binary64 g.epsilons.size) (hy : d.logDeltaBatch g.epsilons = some ys)
     (n : Fin (g.radius+1)) :
-    (∑' x,(p x-slack (g.base^n.val)*q x)) ≤ slack (g.positiveSample ys n) := by
+    (∑' x,(p x-slack (g.base^n.val)*q x)) ≤ slack (g.positiveSample g.epsilons rfl ys n) := by
   let i : Fin g.epsilons.size := ⟨n.val,by rw [g.epsilons_size]; exact n.isLt⟩
   have htriv : (∑' x,(p x-slack (g.base^n.val)*q x)) ≤ slack 1 := by
     rw [show slack 1 = 1 by norm_num [slack],← hp]
@@ -165,7 +168,7 @@ theorem Grid.positiveSample_sound (g : Grid) (d : DirectionalGuarantee)
       apply deltaUpper_sound p q hp hq e _ (d.logDeltaBatch_sound p q hd hp hq _ ys hy i e he he0)
       apply g.epsilon_bound n.val e
       have hindex : g.epsilons[i.val] = g.epsilon n.val := by
-        simp [Grid.epsilons,i]
+        simp [Grid.epsilons,Grid.epsilon,i]
       rwa [hindex] at he
     · simp only [ite_eq_right he0]
       exact htriv
@@ -173,24 +176,24 @@ theorem Grid.positiveSample_sound (g : Grid) (d : DirectionalGuarantee)
 /-- Reconstruct the negative-epsilon half using the reverse profile.
     No mechanism-specific PLD construction is needed. -/
 def Grid.samples (g : Grid) (f r : Vector Numerics.Binary64 g.epsilons.size) : Array Rat :=
+  let xs := g.epsilons
   Array.ofFn fun i : Fin g.size =>
     if h : i.val < g.radius then
       let t := g.ratio i.val
-      1-t+t*g.positiveSample r ⟨g.radius-i.val,by omega⟩
+      1-t+t*g.positiveSample xs rfl r ⟨g.radius-i.val,by omega⟩
     else
-      g.positiveSample f ⟨i.val-g.radius,by
+      g.positiveSample xs rfl f ⟨i.val-g.radius,by
         have hi := i.isLt
         unfold Grid.size at hi
         omega⟩
 
 def Grid.sampleGuarantee (g : Grid) (p : PrivacyGuarantee) : Option (Array Rat) :=
-  match p.forward.logDeltaBatch g.epsilons,p.reverse.logDeltaBatch g.epsilons with
+  let xs := g.epsilons
+  match p.forward.logDeltaBatch xs,p.reverse.logDeltaBatch xs with
   | some f,some r => some (g.samples f r)
   | _,_ => none
 
-/-- Executable bridge from the existing MultiDP profile interface.
-    The sample certification theorem must be composed with the
-    directional log-delta soundness theorem before public use. -/
+/-- Convert the existing MultiDP profile bounds into a checked PLD. -/
 def State.ofGuarantee (g : Grid) (p : PrivacyGuarantee) : Option (State g) := do
   let samples ← g.sampleGuarantee p
   State.ofCertifiedSamples g samples
@@ -208,7 +211,7 @@ theorem deltaUpper_nonneg (v : Numerics.Binary64) : 0 ≤ deltaUpper v := by
     · exact zero_le_one
 
 theorem Grid.positiveSample_nonneg (g : Grid) (ys : Vector Numerics.Binary64 g.epsilons.size)
-    (n : Fin (g.radius+1)) : 0 ≤ g.positiveSample ys n := by
+    (n : Fin (g.radius+1)) : 0 ≤ g.positiveSample g.epsilons rfl ys n := by
   unfold Grid.positiveSample
   dsimp only
   split
