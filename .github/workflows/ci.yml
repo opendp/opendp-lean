@@ -31,9 +31,11 @@ jobs:
           LAKE_CONFIG: ${{ hashFiles('lakefile.lean', 'lakefile.toml') }}
           PROJECT_SOURCE: ${{ hashFiles('OpenDP.lean', 'OpenDP/**/*.lean') }}
         run: |
-          # Reuse dependency artifacts across proof edits. New imports can extend
-          # an older cache with the same dependency pins.
+          # Internal OpenDP imports do not change the external dependency set.
+          # New external imports can extend an older cache with the same pins.
           imports="$(git grep -h -E '^[[:space:]]*(public |private |meta )*import ' -- '*.lean' |
+            sed -E 's/^[[:space:]]*(public |private |meta )*import[[:space:]]+//' |
+            grep -v -E '^OpenDP(\.|[[:space:]]|$)' |
             LC_ALL=C sort -u | shasum -a 256 | cut -d ' ' -f 1)"
           prefix="lean-deps-v1-$BASE-${ImageOS:-unknown}"
           echo "native=$prefix-native-$imports" >> "$GITHUB_OUTPUT"
@@ -41,13 +43,14 @@ jobs:
           echo "native-prefix=$prefix-native-" >> "$GITHUB_OUTPUT"
           echo "proof-prefix=$prefix-proof-" >> "$GITHUB_OUTPUT"
 
-          # Lake revalidates source and dependency hashes on every build.
-          # Keep module paths in the prefix so deleted/renamed modules cannot
-          # leave obsolete oleans accessible through the restored build tree.
+          # Prefer a matching module layout but reuse artifacts across additions.
+          # The restore step checks for deleted modules before invoking Lake.
           layout="$(git ls-files -- OpenDP.lean OpenDP | grep -E '\.lean$' | LC_ALL=C sort | shasum -a 256 | cut -d ' ' -f 1)"
-          project="lean-project-v1-$BASE-${ImageOS:-unknown}-${ImageVersion:-unknown}-$LAKE_CONFIG-$layout"
+          project_base="lean-project-v1-$BASE-${ImageOS:-unknown}-${ImageVersion:-unknown}-$LAKE_CONFIG"
+          project="$project_base-$layout"
           echo "project=$project-$PROJECT_SOURCE" >> "$GITHUB_OUTPUT"
           echo "project-prefix=$project-" >> "$GITHUB_OUTPUT"
+          echo "project-base-prefix=$project_base-" >> "$GITHUB_OUTPUT"
 
       - name: Restore dependency artifacts
         id: cache
@@ -87,6 +90,22 @@ jobs:
           key: ${{ steps.keys.outputs.project }}
           restore-keys: |
             ${{ steps.keys.outputs.project-prefix }}
+            ${{ steps.keys.outputs.project-base-prefix }}
+
+      - name: Reject stale cached modules
+        run: |
+          # An olean for a deleted/renamed source could satisfy an invalid import.
+          # Discard the project cache in that case, but preserve it for additions.
+          if [ -d .lake/build/lib/lean ]; then
+            while IFS= read -r -d '' artifact; do
+              source="${artifact#.lake/build/lib/lean/}"
+              if [ ! -f "${source%.olean}.lean" ]; then
+                echo "Discarding project cache: missing source for $artifact"
+                rm -rf .lake/build
+                break
+              fi
+            done < <(find .lake/build/lib/lean -name '*.olean' -print0)
+          fi
 
       - name: Check proofs, mechanism tests, and numerical axioms
         run: |
@@ -109,15 +128,16 @@ jobs:
           path: .lake/packages
           key: ${{ steps.keys.outputs.native }}
 
-      - name: Link native library and run integration tests
-        run: bash scripts/build-native.sh
-
+      # Retain successfully compiled artifacts even if a binding test fails.
       - name: Save project artifacts
         if: steps.project-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .lake/build
           key: ${{ steps.keys.outputs.project }}
+
+      - name: Link native library and run integration tests
+        run: bash scripts/build-native.sh
 
       - uses: actions/upload-artifact@v4
         with:
