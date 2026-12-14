@@ -330,6 +330,26 @@ def ffiMakeGaussianThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :
     letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
     (makeIntegerGaussianThresholdFloat (K := IntDomain Int) (A := Int)
       (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.intIntMap,.l02Inf q⟩ (.map .int .int))
+  | ⟨⟨.natNatMap,.l01Inf q⟩,d,m,_⟩ =>
+    let threshold ← integerThreshold
+    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+    (makeIntegerThresholdFloat (K := IntDomain Nat) (A := Nat)
+      (Q := q.code.denote) true (by decide) d m scale threshold).map (packMeasurement ⟨.natNatMap,.l01Inf q⟩ (.map .nat .nat))
+  | ⟨⟨.natIntMap,.l01Inf q⟩,d,m,_⟩ =>
+    let threshold ← integerThreshold
+    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+    (makeIntegerThresholdFloat (K := IntDomain Nat) (A := Int)
+      (Q := q.code.denote) true (by decide) d m scale threshold).map (packMeasurement ⟨.natIntMap,.l01Inf q⟩ (.map .nat .int))
+  | ⟨⟨.intNatMap,.l01Inf q⟩,d,m,_⟩ =>
+    let threshold ← integerThreshold
+    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+    (makeIntegerThresholdFloat (K := IntDomain Int) (A := Nat)
+      (Q := q.code.denote) true (by decide) d m scale threshold).map (packMeasurement ⟨.intNatMap,.l01Inf q⟩ (.map .int .nat))
+  | ⟨⟨.intIntMap,.l01Inf q⟩,d,m,_⟩ =>
+    let threshold ← integerThreshold
+    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+    (makeIntegerThresholdFloat (K := IntDomain Int) (A := Int)
+      (Q := q.code.denote) true (by decide) d m scale threshold).map (packMeasurement ⟨.intIntMap,.l01Inf q⟩ (.map .int .int))
   | ⟨⟨.natFloatMap,.l02Inf q⟩,d,m,_⟩ =>
     let threshold ← (t.as .float).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
