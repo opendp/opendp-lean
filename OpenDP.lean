@@ -508,9 +508,9 @@ def ffiMakeFieldMoments (s : PackedSpace) (scales lengths indices kinds offScale
       let block ← if kind == 0 then
           some (MomentProductBlock.encoding ⟨scale,fields⟩)
         else if kind == 1 then
-          match fields with
-          | [i] => makeCompactGramEncoding? domain i scale off
-          | _ => none
+          match fields.reverse with
+          | i :: preFields => makeCompactGramEncoding? domain i scale off preFields.reverse
+          | [] => none
         else none
       blocks := blocks.push block
     let t ← makeCertifiedFieldBlocks? domain d.maxRows

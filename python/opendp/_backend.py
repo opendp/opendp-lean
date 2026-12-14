@@ -1294,8 +1294,8 @@ def _moment_blocks(blocks):
     result = []
     for scale, fields, *off in blocks:
         fields = tuple(fields)
-        if len(off) > 1 or (off and len(fields) != 1):
-            raise ValueError("compact Gram blocks specify one field and one off-diagonal scale")
+        if len(off) > 1 or (off and not fields):
+            raise ValueError("compact Gram blocks require a final field and one off-diagonal scale")
         result.append((scale, fields, *off))
     return tuple(result)
 
@@ -1304,9 +1304,10 @@ def make_field_moments(input_domain, input_metric=None, *, blocks):
     """Joint field products and compact symmetric moments.
 
     A (scale, fields) block requests the full ordered field product.
-    A (scale, (field,), off_scale) block requests the compact Gram of
-    that field, with upper-triangular row-major order. The off-diagonal
-    scale must have squared magnitude at most twice the diagonal scale.
+    A (scale, (*prefix, field), off_scale) block requests the compact
+    Gram of the last field, multiplied by the ordered prefix fields.
+    Each prefix coordinate has one upper-triangular row-major block.
+    The off-diagonal scale's square must not exceed twice the diagonal scale's square.
     An empty field sequence is a scaled count. All blocks share one L2 map.
     """
     blocks = _moment_blocks(blocks)

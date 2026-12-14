@@ -70,19 +70,36 @@ private theorem fullPairEnergy {I T : Type} (terms : I → I → T)
     simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons,ih,
       List.map_map,Function.comp_def]
 
-def gramTerm (scale : Float) (i j : MomentFieldIndex d) : MomentTerm (MomentFieldIndex d) :=
-  ⟨scale,[i,j]⟩
+private theorem momentProductIndices_append {I : Type} (fs gs : List (List I)) :
+    momentProductIndices (fs++gs) =
+      (momentProductIndices fs).flatMap (fun is => (momentProductIndices gs).map (is++·)) := by
+  induction fs with
+  | nil => simp [momentProductIndices]
+  | cons f fs ih =>
+    simp [momentProductIndices,ih,List.flatMap_assoc,List.map_flatMap,List.flatMap_map,
+      List.map_map,Function.comp_def]
+
+def gramTerm (scale : Float) (i j : MomentFieldIndex d)
+    (preFields : List (MomentFieldIndex d) := []) : MomentTerm (MomentFieldIndex d) :=
+  ⟨scale,preFields++[i,j]⟩
 
 theorem gramTerm_exact (scale : Float) (i j : MomentFieldIndex d)
-    (x : MomentFieldIndex d → Rat) :
-    (gramTerm scale i j).exact x = (decodeFloat scale).getD 0 * x i * x j := rfl
+    (preFields : List (MomentFieldIndex d)) (x : MomentFieldIndex d → Rat) :
+    (gramTerm scale i j preFields).exact x =
+      (decodeFloat scale).getD 0 * (preFields.map x).prod * x i * x j := by
+  simp only [MomentTerm.exact,gramTerm,List.foldl_append,momentFold_product,
+    List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one]
+  ring
 
-private theorem gramFull_terms (d : MomentFieldDomain) (i : Fin d.fields.size) (scale : Float) :
-    (⟨scale,[i,i]⟩ : MomentProductBlock d).terms =
-      (momentFieldChoices d i).flatMap
-        (fun j => (momentFieldChoices d i).map (gramTerm scale j)) := by
-  change ((momentProductIndices [momentFieldChoices d i,momentFieldChoices d i]).map
-    (fun js => (⟨scale,js⟩ : MomentTerm (MomentFieldIndex d)))) = _
+private theorem gramFull_terms (d : MomentFieldDomain) (i : Fin d.fields.size)
+    (scale : Float) (preFields : List (Fin d.fields.size)) :
+    (⟨scale,preFields++[i,i]⟩ : MomentProductBlock d).terms =
+      (momentProductIndices (preFields.map (momentFieldChoices d))).flatMap
+        (fun ps => (momentFieldChoices d i).flatMap
+          (fun j => (momentFieldChoices d i).map (fun k => gramTerm scale j k ps))) := by
+  unfold MomentProductBlock.terms
+  simp only [List.map_append,List.map_cons,List.map_nil,momentProductIndices_append,
+    List.map_flatMap]
   generalize momentFieldChoices d i = is
   have h (js : List (MomentFieldIndex d)) :
       momentProductIndices [js] = js.map (fun j => [j]) := by
@@ -92,56 +109,78 @@ private theorem gramFull_terms (d : MomentFieldDomain) (i : Fin d.fields.size) (
       change [ [j] ] ++ momentProductIndices [js] = [j] :: js.map (fun k => [k])
       rw [ih]
       rfl
-  change ((is.flatMap (fun j => (momentProductIndices [is]).map (fun js => j::js))).map
-    (fun js => (⟨scale,js⟩ : MomentTerm (MomentFieldIndex d)))) = _
-  rw [h,List.map_flatMap]
-  simp only [List.map_map,Function.comp_def]
+  have hpair : momentProductIndices [is,is] =
+      is.flatMap (fun j => is.map (fun k => [j,k])) := by
+    change is.flatMap (fun j => (momentProductIndices [is]).map (fun js => j::js)) = _
+    rw [h]
+    simp [List.map_map,Function.comp_def]
+  rw [hpair]
+  simp only [List.map_flatMap,List.map_map,Function.comp_def]
   rfl
 
-/-- One contraction proof applies to both the norm and replacement energy.
-    The energy is homogeneous in the public coefficient. -/
+def compactGramTerms (d : MomentFieldDomain) (i : Fin d.fields.size)
+    (scale offScale : Float) (preFields : List (Fin d.fields.size)) :
+    List (MomentTerm (MomentFieldIndex d)) :=
+  (momentProductIndices (preFields.map (momentFieldChoices d))).flatMap fun ps =>
+    triangularTerms (fun j => gramTerm scale j j ps) (fun j k => gramTerm offScale j k ps)
+      (momentFieldChoices d i)
+
+/-- One contraction proof applies to ordinary, weighted and partitioned
+    Grams. Prefix factors are fixed within each triangular matrix. -/
 theorem compactGram_energy_le (d : MomentFieldDomain) (i : Fin d.fields.size)
-    (scale offScale : Float)
+    (scale offScale : Float) (preFields : List (Fin d.fields.size))
     (hs : ((decodeFloat offScale).getD 0)^2 ≤ 2*((decodeFloat scale).getD 0)^2)
     (energy : MomentTerm (MomentFieldIndex d) → Rat)
-    (f : MomentFieldIndex d → MomentFieldIndex d → Rat)
-    (henergy : ∀ s j k, energy (gramTerm s j k) = ((decodeFloat s).getD 0)^2 * f j k)
-    (hn : ∀ j k, 0 ≤ f j k) (hsym : ∀ j k, f j k = f k j) :
-    ((triangularTerms (fun j => gramTerm scale j j) (gramTerm offScale)
-      (momentFieldChoices d i)).map energy).sum ≤
-      ((⟨scale,[i,i]⟩ : MomentProductBlock d).terms.map energy).sum := by
-  rw [gramFull_terms,fullPairEnergy]
-  apply triangularEnergy_le
-  · intro j k
-    rw [henergy,henergy,hsym j k]
-  · intro j
-    exact le_rfl
-  · intro j k
-    rw [henergy,henergy,← mul_assoc]
-    exact mul_le_mul_of_nonneg_right hs (hn j k)
+    (f : List (MomentFieldIndex d) → MomentFieldIndex d → MomentFieldIndex d → Rat)
+    (henergy : ∀ s ps j k, energy (gramTerm s j k ps) = ((decodeFloat s).getD 0)^2 * f ps j k)
+    (hn : ∀ ps j k, 0 ≤ f ps j k) (hsym : ∀ ps j k, f ps j k = f ps k j) :
+    ((compactGramTerms d i scale offScale preFields).map energy).sum ≤
+      ((⟨scale,preFields++[i,i]⟩ : MomentProductBlock d).terms.map energy).sum := by
+  rw [gramFull_terms]
+  unfold compactGramTerms
+  let is := momentFieldChoices d i
+  have h (ps : List (MomentFieldIndex d)) :
+      ((triangularTerms (fun j => gramTerm scale j j ps) (fun j k => gramTerm offScale j k ps)
+        is).map energy).sum ≤
+      ((is.flatMap (fun j => is.map (fun k => gramTerm scale j k ps))).map energy).sum := by
+    rw [fullPairEnergy]
+    apply triangularEnergy_le
+    · intro j k
+      rw [henergy,henergy,hsym ps j k]
+    · intro j
+      exact le_rfl
+    · intro j k
+      rw [henergy,henergy,← mul_assoc]
+      exact mul_le_mul_of_nonneg_right hs (hn ps j k)
+  generalize momentProductIndices (preFields.map (momentFieldChoices d)) = pss
+  induction pss with
+  | nil => simp
+  | cons ps pss ih =>
+    simp only [List.flatMap_cons,List.map_append,List.sum_append]
+    exact add_le_add (h ps) ih
 
-/-- A compact Gram block, using the original ideal Frobenius and
-    replacement budgets. The caller supplies public binary64 diagonal
-    and off-diagonal coefficients, with the latter typically rounded
-    downward from sqrt(2) times the former. -/
+/-- Compact symmetric encoding on the last repeated factor. Prefix
+    fields (for example partition membership or weight) are independent
+    of the triangular coordinate selection. -/
 def makeCompactGramEncoding? (d : MomentFieldDomain) (i : Fin d.fields.size)
-    (scale offScale : Float) : Option (MomentProductEncoding d) :=
+    (scale offScale : Float) (preFields : List (Fin d.fields.size) := []) :
+    Option (MomentProductEncoding d) :=
   if !(decodeFloat scale).isSome || !(decodeFloat offScale).isSome then none
   else if hs : ((decodeFloat offScale).getD 0)^2 ≤ 2*((decodeFloat scale).getD 0)^2 then
-    let full : MomentProductBlock d := ⟨scale,[i,i]⟩
-    let ts := triangularTerms (fun j => gramTerm scale j j) (gramTerm offScale)
-      (momentFieldChoices d i)
+    let full : MomentProductBlock d := ⟨scale,preFields++[i,i]⟩
+    let ts := compactGramTerms d i scale offScale preFields
     some ⟨full,ts,
       (fun x => by
-        exact compactGram_energy_le d i scale offScale hs
-          (fun t => (t.exact x)^2) (fun j k => (x j*x k)^2)
-          (fun s j k => by rw [gramTerm_exact]; ring)
-          (fun _ _ => sq_nonneg _) (fun _ _ => by ring)),
+        exact compactGram_energy_le d i scale offScale preFields hs
+          (fun t => (t.exact x)^2) (fun ps j k => ((ps.map x).prod*x j*x k)^2)
+          (fun s ps j k => by rw [gramTerm_exact]; ring)
+          (fun _ _ _ => sq_nonneg _) (fun _ _ _ => by ring)),
       (fun x y => by
-        exact compactGram_energy_le d i scale offScale hs
-          (fun t => (t.exact x-t.exact y)^2) (fun j k => (x j*x k-y j*y k)^2)
-          (fun s j k => by simp only [gramTerm_exact]; ring)
-          (fun _ _ => sq_nonneg _) (fun _ _ => by ring))⟩
+        exact compactGram_energy_le d i scale offScale preFields hs
+          (fun t => (t.exact x-t.exact y)^2)
+          (fun ps j k => ((ps.map x).prod*x j*x k-(ps.map y).prod*y j*y k)^2)
+          (fun s ps j k => by simp only [gramTerm_exact]; ring)
+          (fun _ _ _ => sq_nonneg _) (fun _ _ _ => by ring))⟩
   else none
 
 def makeCompactGramBlock? (d : MomentFieldDomain) (i : Fin d.fields.size)

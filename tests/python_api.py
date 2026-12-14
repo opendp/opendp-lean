@@ -1176,3 +1176,13 @@ weighted = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
 assert weighted([[[1., 1.], [.5]]]) == [.5, .5, .5, .5]
 assert not domain.member([[[1., 1.], [-.5]]])
 assert weighted.input_domain == domain and weighted.map(2) < 6
+
+# Mixed pooled and partitioned weighted Grams share one row metric,
+# one compact coordinate encoding and one joint sensitivity map.
+domain = dp.moments_domain([(2, 2.), (1, 1., True), (2, 1., True)], max_rows=1)
+off = 1.414213562373095
+mixed = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., (1,)), (1., (1, 0), off), (1., (2, 1, 0), off)])
+assert mixed([[[1., 1.], [.5], [0., 1.]]]) == [
+    .5, .5, .5*off, .5, 0., 0., 0., .5, .5*off, .5]
+assert mixed.map(1) == mixed.map(0) and mixed.map(2) < 8.2
