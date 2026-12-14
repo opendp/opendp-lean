@@ -49,6 +49,18 @@ private theorem vectorNoise_cons_output (p : A → Sampler B) (x : A) (xs : List
       exact h (Prod.ext he.1.symm he.2.symm)
     simp [Sampler.law_pure,he]
 
+/-- Independent coordinate releases all produce the designated suppression
+    outcome with at least the product of their individual lower bounds. -/
+theorem vectorNoise_constant_lower (p : A → Sampler B) (xs : List A)
+    (z : B) (c : ℝ≥0∞) (h : ∀ x ∈ xs, c ≤ (p x).law z) :
+    c^xs.length ≤ (vectorNoise p xs).law (List.replicate xs.length z) := by
+  classical
+  induction xs with
+  | nil => simp [vectorNoise,Sampler.traverseFold_law,Sampler.traverse,Sampler.law_pure]
+  | cons a xs ih =>
+    simp only [List.length_cons,List.replicate_succ,vectorNoise_cons_output,pow_succ']
+    exact mul_le_mul' (h a (by simp)) (ih (fun x hx => h x (List.mem_cons_of_mem _ hx)))
+
 private theorem coordinateDistance_comm [IntegerCarrier A] (power : Nat) (x y : List A) :
     coordinateDistance power x y = coordinateDistance power y x := by
   induction x generalizing y with
