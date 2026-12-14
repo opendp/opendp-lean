@@ -88,16 +88,52 @@ linf_distance <- function(T = NULL, monotonic = FALSE)
     .metric_typed("LINF", T, suffix = if (.flag(monotonic)) "_MONOTONIC" else "")
 l01inf_distance <- function(T = NULL) .metric_typed("L01INF", T)
 l02inf_distance <- function(T = "f64") .metric_typed("L02INF", T)
+user_domain <- function(identifier, member, descriptor = NULL) {
+    assert_features("honest-but-curious")
+    if (!is.character(identifier) || length(identifier) != 1L || is.na(identifier))
+        stop("expected identifier", call. = FALSE)
+    d <- .encode(odp_tags[["host"]], list(identifier, descriptor))
+    .domain(.call("user_domain", d, .adapt(member, odp_tags[["bool"]])))
+}
+.user_compare <- function(le) {
+    if (!is.function(le)) stop("expected distance comparison", call. = FALSE)
+    force(le)
+    function(v) {
+        pair <- .decode(v)
+        .encode(odp_tags[["bool"]], le(pair[[1L]], pair[[2L]]))
+    }
+}
+user_distance <- function(identifier, descriptor = NULL, le = function(a, b) a <= b) {
+    assert_features("honest-but-curious")
+    if (!is.character(identifier) || length(identifier) != 1L || is.na(identifier))
+        stop("expected identifier", call. = FALSE)
+    d <- .encode(odp_tags[["host"]], list(identifier, descriptor))
+    structure(list(handle = .call("user_metric", d, .user_compare(le))),
+              class = c("odp_user_metric", "odp_metric"))
+}
+domain_descriptor <- function(domain)
+    .decode(.call("user_domain_descriptor", .h(domain, "odp_domain")))[[2L]]
+metric_descriptor <- function(metric)
+    .decode(.call("user_metric_descriptor", .h(metric, "odp_user_metric")))[[2L]]
 make_space <- function(domain, metric) {
+    d <- .h(domain, "odp_domain")
+    if (inherits(metric, "odp_user_metric"))
+        return(.space(.call("user_space_new", d, metric$handle)))
     if (!inherits(metric, "odp_metric")) stop("expected metric")
-    .space(.call("space_new", .h(domain, "odp_domain"), unclass(metric)))
+    .space(.call("space_new", d, unclass(metric)))
 }
 .as_space <- function(domain, metric = NULL) {
     if (inherits(domain, "odp_space") && is.null(metric)) domain else make_space(domain, metric)
 }
 space_equal <- function(a, b) as.logical(.status("space_equal", .h(a, "odp_space"), .h(b, "odp_space")))
 space_domain <- function(space) .domain(.call("space_domain", .h(space, "odp_space")))
-space_metric <- function(space) structure(as.integer(.status("space_metric_tag", .h(space, "odp_space"))), class = "odp_metric")
+space_metric <- function(space) {
+    s <- .h(space, "odp_space")
+    if (.tag("space_distance_tag", s) == odp_tags[["host"]])
+        return(structure(list(handle = .call("space_user_metric", s)),
+                         class = c("odp_user_metric", "odp_metric")))
+    structure(.tag("space_metric_tag", s), class = "odp_metric")
+}
 
 # All tags and actual compatibility are determined by the native descriptors.
 .domain_code <- function(d) {

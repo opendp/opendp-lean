@@ -101,6 +101,10 @@
 \alias{ExtrinsicObject}
 \alias{UserQueryable}
 \alias{new_queryable}
+\alias{user_domain}
+\alias{user_distance}
+\alias{domain_descriptor}
+\alias{metric_descriptor}
 \alias{discrete_gaussian_scale_to_accuracy}
 \alias{accuracy_to_discrete_gaussian_scale}
 \alias{new_hashtab}
@@ -161,7 +165,16 @@
   Its asserted map must bound the entire adaptive transcript, including
   failures. It is rejected by one-shot composition and uncapped odometers;
   capped composition reserves the entire declared child bound.
-  User computations and asserted privacy bounds require an explicit
+  User-defined domains use a pure membership predicate and user-defined
+  distances use a pure adjacency-weakening comparator (default: \code{<=}).
+  These are trusted contracts, not verified relations. Reuse the same
+  descriptor to compose computations; equal display identifiers alone do
+  not establish compatibility. User distances accept arbitrary host objects.
+  A custom domain may also use a standard distance representation, but
+  the caller must establish its adjacency semantics; native numerical
+  mechanisms still require a registered numerical domain.
+  Membership callback failure rejects the input. User computations and
+  asserted privacy bounds require an explicit
   \code{enable_features("honest-but-curious")} opt-in and independently
   established mathematical contracts. Do not create reference cycles
   through a callback capturing its own native measurement.

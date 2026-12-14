@@ -44,6 +44,37 @@ def Error.code (e : Error) : UInt64 := e.codeNat.toUInt64
 abbrev HostReference := Unit → UInt64
 abbrev HostObject := UInt8 × HostReference
 
+def HostObject.same (a b : HostObject) : Bool :=
+  a.1 == b.1 && a.2 () == b.2 ()
+
+/-- An extrinsic descriptor owns its identity and membership callback.
+    Equality of foreign functions is not decidable. Runtime compatibility
+    instead requires the same live descriptor identity. -/
+structure HostDomain where
+  descriptor : HostObject
+  accepts : HostObject → Bool
+
+@[reducible] instance : Domain HostDomain :=
+  ⟨HostObject, fun d x => d.accepts x = true⟩
+
+structure HostMetric where
+  descriptor : HostObject
+  le : HostObject → HostObject → Option Bool
+
+@[reducible] instance : Metric HostMetric := ⟨HostObject⟩
+
+/-- The typed model makes no verified claim about a foreign metric.
+    Runtime weakening tests use the explicitly trusted comparator below
+    the proof-bearing interface. No native noise constructor uses this
+    conservative relation. -/
+instance [Domain D] : MetricSpace D HostMetric where
+  close _ _ _ _ _ := True
+
+/-- A foreign carrier may use a standard distance representation under
+    the user's asserted relation; it is not a registered numerical carrier. -/
+instance (priority := low) [Metric M] : MetricSpace HostDomain M where
+  close _ _ _ _ _ := True
+
 /-- Reified interchange types; no registry or Cartesian product of types. -/
 inductive Code where
   | nat
@@ -64,6 +95,7 @@ inductive Code where
   | partition (radius : Code)
   | host
   | hostQueryable
+  | hostMetric
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -85,6 +117,7 @@ abbrev Code.denote : Code → Type
   | .partition q => Nat × q.denote × q.denote
   | .host => HostObject
   | .hostQueryable => HostObject → IO (Option HostObject)
+  | .hostMetric => HostMetric
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -106,6 +139,7 @@ def Code.tag : Code → UInt64
   | .partition _ => 19
   | .host => 20
   | .hostQueryable => 21
+  | .hostMetric => 22
 
 /-- Domain and metric type identities are independent. -/
 inductive DomainKey where
@@ -127,6 +161,7 @@ inductive DomainKey where
   | natFloat32Map
   | intFloatMap
   | intFloat32Map
+  | host
   deriving DecidableEq
 
 /-- Public numerical distance dtypes, independent of metric geometry. -/
@@ -177,6 +212,7 @@ inductive MetricKey where
   | l01Inf (q : NumericDType)
   | l02Inf (q : NumericDType)
   | discrete
+  | host
   deriving DecidableEq
 
 structure SpaceKey where
@@ -241,7 +277,7 @@ def supportedSignedWidth (width : UInt8) : Bool :=
 structure DomainSpec where
   D : Type
   inst : Domain D
-  eq : DecidableEq D
+  same : D → D → Bool
   code : Code
   carrier_eq : @Domain.Carrier D inst = code.denote
   memberDecidable : (d : D) → (x : @Domain.Carrier D inst) →
@@ -252,9 +288,11 @@ abbrev registerDomain (D : Type) [di : Domain D] [de : DecidableEq D]
     (code : Code) (hc : Domain.Carrier D = code.denote)
     (memberDecidable : (d : D) → (x : Domain.Carrier D) → Decidable (Domain.member d x))
     (info : D → DomainInfo) : DomainSpec :=
-  ⟨D,di,de,code,hc,memberDecidable,info⟩
+  ⟨D,di,(fun a b => decide (a = b)),code,hc,memberDecidable,info⟩
 
 abbrev DomainKey.spec : DomainKey → DomainSpec
+  | .host => ⟨HostDomain,inferInstance,(fun a b => a.descriptor.same b.descriptor),
+      .host,rfl,(fun d x => inferInstanceAs (Decidable (d.accepts x = true))),fun _ => {}⟩
   | .nat => registerDomain (IntDomain Nat) .nat rfl IntDomain.memberDecidable unsignedInfo
   | .int => registerDomain (IntDomain Int) .int rfl IntDomain.memberDecidable signedInfo
   | .natList => registerDomain (VectorDomain (IntDomain Nat)) .natList
@@ -340,16 +378,16 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
 structure MetricSpec where
   M : Type
   inst : Metric M
-  eq : DecidableEq M
+  same : M → M → Bool
   distance : Code
   distance_eq : @Metric.Distance M inst = distance.denote
   tag : UInt64
-  value : M
+  value : Option M
 
 abbrev registerMetric (M : Type) [mi : Metric M] [me : DecidableEq M]
     (distance : Code) (hd : Metric.Distance M = distance.denote) (tag : UInt64)
     (value : M) : MetricSpec :=
-  ⟨M,mi,me,distance,hd,tag,value⟩
+  ⟨M,mi,(fun a b => decide (a = b)),distance,hd,tag,some value⟩
 
 /-- Additional integer selectors reserve three consecutive slots per dtype,
     in absolute/L1/L2 order. Earlier ABI values stay unchanged. -/
@@ -370,6 +408,8 @@ def NumericDType.partitionSelectorBase : NumericDType → UInt64
   | q => 62 + 2 * ((q.integerSelectorBase - 19) / 3)
 
 abbrev MetricKey.spec : MetricKey → MetricSpec
+  | .host => ⟨HostMetric,inferInstance,(fun a b => a.descriptor.same b.descriptor),
+      .host,rfl,255,none⟩
   | .absolute q => registerMetric (AbsoluteDistance q.code.denote) q.code rfl
       (match q with | .nat => 0 | .f64 => 8 | .f32 => 15 | _ => q.integerSelectorBase) .unit
   | .absoluteRat => registerMetric (AbsoluteDistance Rat) .radius rfl 10 .unit
@@ -422,8 +462,8 @@ abbrev SpaceKey.spaceInst (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.m
     | exact inferInstance
     | exact { compatible := fun _ _ => False, close := fun _ _ _ _ _ => False }
 
-def SpaceKey.domainEq (k : SpaceKey) : DecidableEq k.D := k.domain.spec.eq
-def SpaceKey.metricEq (k : SpaceKey) : DecidableEq k.M := k.metric.spec.eq
+def SpaceKey.sameDomain (k : SpaceKey) : k.D → k.D → Bool := k.domain.spec.same
+def SpaceKey.sameMetric (k : SpaceKey) : k.M → k.M → Bool := k.metric.spec.same
 abbrev SpaceKey.code (k : SpaceKey) : Code := k.domain.spec.code
 abbrev SpaceKey.distance (k : SpaceKey) : Code := k.metric.spec.distance
 

@@ -74,9 +74,8 @@ variable [Domain DI] [Metric MI] [MetricSpace DI MI]
 
 /-- One executable chaining rule, independent of evidence. -/
 @[inline]
-def Transformation.chain [Monad F] (f : Transformation DI MI DX MX F)
-    (g : Transformation DX MX DO MO F)
-    (_hd : f.outputDomain = g.inputDomain) (_hm : f.outputMetric = g.inputMetric) :
+def Transformation.chainUnchecked [Monad F] (f : Transformation DI MI DX MX F)
+    (g : Transformation DX MX DO MO F) :
     Transformation DI MI DO MO F where
   inputDomain := f.inputDomain
   inputMetric := f.inputMetric
@@ -86,6 +85,11 @@ def Transformation.chain [Monad F] (f : Transformation DI MI DX MX F)
   map d := f.map d >>= g.map
   inputCompatible := f.inputCompatible
   outputCompatible := g.outputCompatible
+
+@[inline] def Transformation.chain [Monad F] (f : Transformation DI MI DX MX F)
+    (g : Transformation DX MX DO MO F)
+    (_hd : f.outputDomain = g.inputDomain) (_hm : f.outputMetric = g.inputMetric) :
+    Transformation DI MI DO MO F := f.chainUnchecked g
 
 /-- Typed composition can use an already established equality of descriptors. -/
 @[noinline]
@@ -157,16 +161,21 @@ variable [Domain DI] [Metric MI] [MetricSpace DI MI]
   [Domain DX] [Metric MX] [MetricSpace DX MX]
 
 @[inline]
-def Transformation.thenMeasurement [Monad F]
+def Transformation.thenMeasurementUnchecked [Monad F]
     (f : Transformation DI MI DX MX F) (g : Measurement DX MX A F S)
-    (precompose : F (Domain.Carrier DX) → (Domain.Carrier DX → S A) → S A)
-    (_hd : f.outputDomain = g.inputDomain) (_hm : f.outputMetric = g.inputMetric) :
+    (precompose : F (Domain.Carrier DX) → (Domain.Carrier DX → S A) → S A) :
     Measurement DI MI A F S where
   inputDomain := f.inputDomain
   inputMetric := f.inputMetric
   eval x := precompose (f.eval x) g.eval
   map d := f.map d >>= g.map
   inputCompatible := f.inputCompatible
+
+@[inline] def Transformation.thenMeasurement [Monad F]
+    (f : Transformation DI MI DX MX F) (g : Measurement DX MX A F S)
+    (precompose : F (Domain.Carrier DX) → (Domain.Carrier DX → S A) → S A)
+    (_hd : f.outputDomain = g.inputDomain) (_hm : f.outputMetric = g.inputMetric) :
+    Measurement DI MI A F S := f.thenMeasurementUnchecked g precompose
 
 @[noinline]
 def thenMeasurementCompatible (f : VerifiedTransformation DI MI DX MX)
@@ -312,9 +321,8 @@ def VerifiedMeasurement.withDistance [Domain D] [Metric M] [MetricSpace D M]
       exact m.private' x y r hx hy (sound x y d r he h)
 
 @[inline]
-def Measurement.pair [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
-    (f : Measurement D K A F S) (g : Measurement D K B F S)
-    (_hd : f.inputDomain = g.inputDomain) (_hm : f.inputMetric = g.inputMetric) :
+def Measurement.pairUnchecked [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
+    (f : Measurement D K A F S) (g : Measurement D K B F S) :
     Measurement D K (A × B) F S where
   inputDomain := f.inputDomain
   inputMetric := f.inputMetric
@@ -327,6 +335,11 @@ def Measurement.pair [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
     let a ← f.map d
     let b ← g.map d
     return a.product b
+
+@[inline] def Measurement.pair [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
+    (f : Measurement D K A F S) (g : Measurement D K B F S)
+    (_hd : f.inputDomain = g.inputDomain) (_hm : f.inputMetric = g.inputMetric) :
+    Measurement D K (A × B) F S := f.pairUnchecked g
 
 /-- Independent composition uses the single MultiDP accounting rule. -/
 def pairMeasurementCompatible [Domain D] [Metric K] [MetricSpace D K]
@@ -551,10 +564,9 @@ end
 /-- Independent composition retains a flat list of computations. The
     projection lets verified callers retain their proof-bearing views
     without copying the list or introducing another composition rule. -/
-def Measurement.compose [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
+def Measurement.composeUnchecked [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
     (domain : D) (metric : K) (hc : MetricSpace.compatible domain metric)
     (ms : List X) (get : X → Measurement D K A F S)
-    (_h : ∀ m ∈ ms, domain = (get m).inputDomain ∧ metric = (get m).inputMetric)
     (config : Option CompositionAccounting := none)
     (traverse : (X → S A) → List X → S (List A) := fun p xs => xs.mapM p) : Measurement D K (List A) F S where
   inputDomain := domain
@@ -562,6 +574,15 @@ def Measurement.compose [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad
   inputCompatible := hc
   eval x := traverse (fun m => (get m).eval x) ms
   map d := compositionGuaranteeConfiguredM config (fun m => (get m).map d) ms
+
+@[inline] def Measurement.compose [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
+    (domain : D) (metric : K) (hc : MetricSpace.compatible domain metric)
+    (ms : List X) (get : X → Measurement D K A F S)
+    (_h : ∀ m ∈ ms, domain = (get m).inputDomain ∧ metric = (get m).inputMetric)
+    (config : Option CompositionAccounting := none)
+    (traverse : (X → S A) → List X → S (List A) := fun p xs => xs.mapM p) :
+    Measurement D K (List A) F S :=
+  Measurement.composeUnchecked domain metric hc ms get config traverse
 
 /-- Verified list composition is a proof-bearing view of the same operation. -/
 def composeMeasurementsCompatible [Domain D] [Metric K] [MetricSpace D K]
