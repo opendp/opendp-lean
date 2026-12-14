@@ -410,6 +410,119 @@ instance [LE A] [FloatCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (F
   close _ m := floatLInfClose m
   covers a b := ⟨radiusCovers a b, fun h _ _ _ _ hc => floatLInfClose_weaken h hc⟩
 
+/-- The cost of concentrating an integer budget into saturated coordinates
+    and one remainder. Used for norm bounds and discrete threshold tails. -/
+noncomputable def majorizingCost (g : Nat → ℝ) (b s : Nat) : ℝ :=
+  (s/b : Nat)*g b+g (s%b)
+
+/-- Discrete convexity (increasing one-step increments) implies increasing
+    differences over any interval contained in the contribution cap. -/
+theorem discreteConvex_increment (g : Nat → ℝ) (b : Nat)
+    (h : ∀ i j, i ≤ j → j < b → g (i+1)-g i ≤ g (j+1)-g j)
+    (i j k : Nat) (hij : i ≤ j) (hk : j+k ≤ b) :
+    g (i+k)-g i ≤ g (j+k)-g j := by
+  induction k with
+  | zero => simp
+  | succ k ih =>
+    have hh := h (i+k) (j+k) (by omega) (by omega)
+    have hi := ih (by omega)
+    rw [Nat.add_succ,Nat.add_succ]
+    linarith
+
+private theorem majorizingCost_of_le (g : Nat → ℝ) (b a : Nat)
+    (hg : g 0 = 0) (hb : 0 < b) (ha : a ≤ b) :
+    majorizingCost g b a = g a := by
+  rcases lt_or_eq_of_le ha with h | rfl
+  · simp [majorizingCost,Nat.div_eq_of_lt h,Nat.mod_eq_of_lt h]
+  · simp [majorizingCost,Nat.div_self hb,hg]
+
+private theorem majorizingCost_superadditive (g : Nat → ℝ) (b x y : Nat)
+    (hg : g 0 = 0) (hb : 0 < b)
+    (hconv : ∀ i j, i ≤ j → j < b → g (i+1)-g i ≤ g (j+1)-g j) :
+    majorizingCost g b x+majorizingCost g b y ≤ majorizingCost g b (x+y) := by
+  have hr := Nat.mod_lt x hb
+  have hs := Nat.mod_lt y hb
+  unfold majorizingCost
+  rw [Nat.add_div hb,Nat.add_mod_eq_sub]
+  by_cases h : b ≤ x%b+y%b
+  · simp only [ite_eq_left h,ite_eq_right (not_lt_of_ge h)]
+    have hd := discreteConvex_increment g b hconv (x%b+y%b-b) (x%b) (b-x%b)
+      (by omega) (by omega)
+    have h1 : x%b+y%b-b+(b-x%b) = y%b := by omega
+    have h2 : x%b+(b-x%b) = b := by omega
+    rw [h1,h2] at hd
+    push_cast
+    nlinarith only [hd]
+  · simp only [ite_eq_right h,ite_eq_left (lt_of_not_ge h),Nat.sub_zero,Nat.add_zero]
+    have hd := discreteConvex_increment g b hconv 0 (x%b) (y%b)
+      (Nat.zero_le _) (by omega)
+    simp only [Nat.zero_add,hg,sub_zero] at hd
+    push_cast
+    nlinarith only [hd]
+
+theorem majorizingCost_mono (g : Nat → ℝ) (b x y : Nat)
+    (hg : g 0 = 0) (hb : 0 < b)
+    (hconv : ∀ i j, i ≤ j → j < b → g (i+1)-g i ≤ g (j+1)-g j)
+    (hn : ∀ a ≤ b, 0 ≤ g a) (h : x ≤ y) :
+    majorizingCost g b x ≤ majorizingCost g b y := by
+  obtain ⟨k,rfl⟩ := Nat.exists_eq_add_of_le h
+  have hk : 0 ≤ majorizingCost g b k := by
+    unfold majorizingCost
+    exact add_nonneg (mul_nonneg (by positivity) (hn b le_rfl))
+      (hn _ (Nat.mod_lt _ hb).le)
+  exact (le_add_of_nonneg_right hk).trans (majorizingCost_superadditive g b x k hg hb hconv)
+
+/-- Maximally concentrating a finite budget bounds any discretely convex
+    additive objective with zero origin, not just the squared norm. -/
+theorem majorizingCost_bound (g : Nat → ℝ) (xs : List Nat) (b : Nat)
+    (hg : g 0 = 0) (hb : 0 < b)
+    (hconv : ∀ i j, i ≤ j → j < b → g (i+1)-g i ≤ g (j+1)-g j)
+    (hcap : ∀ a ∈ xs, a ≤ b) :
+    (xs.map g).sum ≤ majorizingCost g b xs.sum := by
+  induction xs with
+  | nil => simp [majorizingCost,hg]
+  | cons a xs ih =>
+    have ha := hcap a (by simp)
+    have htail := ih (fun v hv => hcap v (List.mem_cons_of_mem _ hv))
+    simp only [List.map_cons,List.sum_cons]
+    calc
+      _ ≤ majorizingCost g b a+majorizingCost g b xs.sum := by
+        rw [majorizingCost_of_le g b a hg hb ha]
+        exact add_le_add_right htail _
+      _ ≤ _ := majorizingCost_superadditive g b a xs.sum hg hb hconv
+
+/-- Exact squared L2 bound, without a square root or numerical enclosure. -/
+def majorizingSquare (b s : Nat) : Nat := (s/b)*b^2+(s%b)^2
+
+theorem majorizingSquare_bound (xs : List Nat) (b s : Nat) (hb : 0 < b)
+    (hcap : ∀ a ∈ xs, a ≤ b) (hs : xs.sum ≤ s) :
+    (xs.map (fun a => a^2)).sum ≤ majorizingSquare b s := by
+  let g (a : Nat) : ℝ := (a : ℝ)^2
+  have hg : g 0 = 0 := by simp [g]
+  have hc : ∀ i j : Nat, i ≤ j → j < b → g (i+1)-g i ≤ g (j+1)-g j := by
+    intro i j hij _
+    have h : (i : ℝ) ≤ j := by exact_mod_cast hij
+    simp only [g,Nat.cast_add,Nat.cast_one]
+    nlinarith only [h]
+  have hn : ∀ a : Nat, a ≤ b → 0 ≤ g a := by
+    intro a _
+    exact sq_nonneg _
+  have h := (majorizingCost_bound g xs b hg hb hc hcap).trans
+    (majorizingCost_mono g b xs.sum s hg hb hc hn hs)
+  have he (ys : List Nat) : (((ys.map (fun a => a^2)).sum : Nat) : ℝ) =
+      (ys.map g).sum := by
+    induction ys with
+    | nil => simp
+    | cons y ys ih =>
+      simp only [List.map_cons,List.sum_cons,Nat.cast_add,Nat.cast_pow,g]
+      rw [ih]
+  have hm : (majorizingSquare b s : ℝ) = majorizingCost g b s := by
+    unfold majorizingSquare majorizingCost g
+    push_cast
+    rfl
+  rw [← he,← hm] at h
+  exact_mod_cast h
+
 /-- The L0, Lp and L-infinity bounds on partition-wise distances. -/
 structure L0PInfDistance (p : Nat) (M : Type) where
   inner : M
