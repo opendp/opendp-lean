@@ -104,6 +104,47 @@ private theorem thresholdEntries_run_cons (noise : A → Sampler (Option B))
       obtain ⟨ys,e⟩ := w
       cases v <;> simp [ht]
 
+/-- Attach public indices to retained coordinates. This is a single
+    common postprocessing function for both aligned releases. -/
+def thresholdAttach (keys : List K) (zs : List (Option B)) : List (K × B) :=
+  (keys.zip zs).filterMap (fun (k,z) => z.map (fun v => (k,v)))
+
+theorem thresholdEntries_attach_run (noise : A → Sampler (Option B))
+    (keys : List K) (value : K → A) (c : Compact.Cursor) :
+    (thresholdEntries noise (keys.map (fun k => (k,value k)))).run c =
+      (Sampler.map (thresholdAttach keys) (vectorNoise (noise ∘ value) keys)).run c := by
+  induction keys generalizing c with
+  | nil =>
+    simp only [List.map_nil,thresholdEntries,vectorNoise,Sampler.map,Sampler.run_bind,
+      Sampler.traverse_run_nil,Sampler.run_pure]
+    rfl
+  | cons k ks ih =>
+    rw [List.map_cons,thresholdEntries_run_cons]
+    simp only [vectorNoise,Sampler.map,Sampler.run_bind,Sampler.traverse_run_cons,
+      Sampler.pair,Sampler.run_pure,Function.comp_apply]
+    cases h : (noise (value k)).run c with
+    | none => rfl
+    | some w =>
+      obtain ⟨z,d⟩ := w
+      simp_rw [ih]
+      simp only [Sampler.map,Sampler.run_bind,Sampler.run_pure,vectorNoise]
+      cases hh : (Sampler.traverse (noise ∘ value) ks).run d with
+      | none => simp [hh]
+      | some w =>
+        obtain ⟨zs,e⟩ := w
+        cases z <;> simp [hh,thresholdAttach]
+
+theorem thresholdEntries_attach_law (noise : A → Sampler (Option B))
+    (keys : List K) (value : K → A) :
+    (thresholdEntries noise (keys.map (fun k => (k,value k)))).law =
+      Law.push (vectorNoise (noise ∘ value) keys).law (thresholdAttach keys) := by
+  rw [← Sampler.map_law_push]
+  unfold Sampler.law
+  congr 1
+  funext tape
+  unfold Sampler.logical
+  rw [thresholdEntries_attach_run]
+
 /-- Adding or removing deterministic suppressed entries preserves even
     the entropy cursor, not merely the marginal release distribution. -/
 theorem thresholdEntries_filter_run_of (noise : A → Sampler (Option B))
