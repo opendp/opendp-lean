@@ -79,7 +79,7 @@ fn integer_float_sensitivity() -> Fallible<()> {
 #[test]
 fn continuous_vector_gaussian() -> Fallible<()> {
     let domain = VectorDomain::new(FloatDomain::<f64>::new(Some((-4., 4.)), false)?).with_size(2);
-    let metric = L2Distance::<u64>::default();
+    let metric = L2Distance::<i16>::default();
     let g = then_gaussian(2.).fix(domain.clone(), metric)?;
     assert_eq!(g.input_space()?, (domain, metric));
     assert!(g.map(&5)?.allows_zcdp((25, 8))?);

@@ -505,3 +505,19 @@ scores = dp.vector_domain(dp.float_domain(T=float), size=3)
 top = (scores, metric) >> dp.m.then_noisy_top_k(scale=0., k=2, algorithm="permute_and_flip", negate=True)
 assert top([-0., 0., 1.]) == [1, 0]
 assert top.map(0.).allows(0., 0.) and not top.map(0.25).allows(100., 0.)
+
+# Integer sensitivity width is independent of the release carrier.
+for dtype, limit in ((dp.i8, 127), (dp.u8, 255)):
+    space = (dp.float_domain(), dp.absolute_distance(T=dtype))
+    identity = space >> dp.t.then_identity()
+    assert identity.input_space == space and identity.check(limit, limit)
+    g = space >> dp.m.then_gaussian(scale=2.)
+    assert g.map(2).allows_zcdp(Fraction(1, 2))
+    for invalid in (-1, limit + 1):
+        try:
+            g.map(invalid)
+        except (dp.OpenDPException, OverflowError):
+            pass
+        else:
+            raise AssertionError("integer distance outside its declared range")
+assert dp.absolute_distance(T=dp.i8) != dp.absolute_distance(T=dp.i16)

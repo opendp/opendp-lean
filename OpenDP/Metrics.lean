@@ -28,6 +28,7 @@ class ExactRatCast (Q : Type) where
   isPosInf : Q → Bool := fun _ => false
 
 instance : ExactRatCast Nat := ⟨fun n => some n, fun _ => false⟩
+instance : ExactRatCast Int := ⟨fun n => some n, fun _ => false⟩
 instance : ExactRatCast Rat := ⟨some, fun _ => false⟩
 
 def decodeLocation [FloatCarrier A] (x : A) : Option Rat :=

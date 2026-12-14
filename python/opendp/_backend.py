@@ -111,6 +111,27 @@ class Metric(IntEnum):
     L1_FLOAT32 = 16
     L2_NAT = 17
     L2_FLOAT32 = 18
+    ABSOLUTE_I8 = 19
+    L1_I8 = 20
+    L2_I8 = 21
+    ABSOLUTE_I16 = 22
+    L1_I16 = 23
+    L2_I16 = 24
+    ABSOLUTE_I32 = 25
+    L1_I32 = 26
+    L2_I32 = 27
+    ABSOLUTE_I64 = 28
+    L1_I64 = 29
+    L2_I64 = 30
+    ABSOLUTE_U8 = 31
+    L1_U8 = 32
+    L2_U8 = 33
+    ABSOLUTE_U16 = 34
+    L1_U16 = 35
+    L2_U16 = 36
+    ABSOLUTE_U32 = 37
+    L1_U32 = 38
+    L2_U32 = 39
 
 
 class Domain:
@@ -186,6 +207,15 @@ def vector_domain(element_domain, *, size=None):
     return VectorDomain(element_domain, size)
 
 
+def _integer_metric(T, geometry):
+    if T == "u64":
+        return (Metric.ABSOLUTE, Metric.L1, Metric.L2_NAT)[geometry]
+    types = ("i8", "i16", "i32", "i64", "u8", "u16", "u32")
+    if T in types:
+        return Metric(19 + 3 * types.index(T) + geometry)
+    raise TypeError("unsupported integer distance dtype")
+
+
 def absolute_distance(T=None):
     if T is float or T == "f64":
         return Metric.ABSOLUTE_FLOAT
@@ -193,7 +223,7 @@ def absolute_distance(T=None):
         return Metric.ABSOLUTE_FLOAT32
     if T is None or T is int or T is Nat:
         return Metric.ABSOLUTE
-    raise TypeError("unsupported absolute distance dtype")
+    return _integer_metric(T, 0)
 
 
 def directional_distance():
@@ -215,7 +245,7 @@ def l1_distance(T=None):
         return Metric.L1_FLOAT32
     if T is None or T is int or T is Nat:
         return Metric.L1
-    raise TypeError("unsupported L1 distance dtype")
+    return _integer_metric(T, 1)
 
 
 def l2_distance(T=None):
@@ -225,7 +255,7 @@ def l2_distance(T=None):
         return Metric.L2_FLOAT32
     if T is int or T is Nat:
         return Metric.L2_NAT
-    raise TypeError("unsupported L2 distance dtype")
+    return _integer_metric(T, 2)
 
 
 def linf_distance(T=None, *, monotonic=False):

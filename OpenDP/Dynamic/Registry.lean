@@ -109,12 +109,33 @@ inductive NumericDType where
   | nat
   | f64
   | f32
+  | i8
+  | i16
+  | i32
+  | i64
+  | u8
+  | u16
+  | u32
   deriving DecidableEq
 
 abbrev NumericDType.code : NumericDType → Code
   | .nat => .nat
   | .f64 => .float
   | .f32 => .float32
+  | .i8 | .i16 | .i32 | .i64 => .int
+  | .u8 | .u16 | .u32 => .nat
+
+/-- Foreign integer distances use mathematical Int/Nat, with a range
+    check at the interchange boundary. Existing Nat remains unbounded. -/
+def NumericDType.upperExclusive : NumericDType → Option Nat
+  | .i8 => some (2^7)
+  | .i16 => some (2^15)
+  | .i32 => some (2^31)
+  | .i64 => some (2^63)
+  | .u8 => some (2^8)
+  | .u16 => some (2^16)
+  | .u32 => some (2^32)
+  | _ => none
 
 @[reducible] instance (q : NumericDType) : ExactRatCast q.code.denote := by
   cases q <;> infer_instance
@@ -254,17 +275,29 @@ abbrev registerMetric (M : Type) [mi : Metric M] [me : DecidableEq M]
     (value : M) : MetricSpec :=
   ⟨M,mi,me,distance,hd,tag,value⟩
 
+/-- Additional integer selectors reserve three consecutive slots per dtype,
+    in absolute/L1/L2 order. Earlier ABI values stay unchanged. -/
+def NumericDType.integerSelectorBase : NumericDType → UInt64
+  | .i8 => 19
+  | .i16 => 22
+  | .i32 => 25
+  | .i64 => 28
+  | .u8 => 31
+  | .u16 => 34
+  | .u32 => 37
+  | _ => 0
+
 abbrev MetricKey.spec : MetricKey → MetricSpec
   | .absolute q => registerMetric (AbsoluteDistance q.code.denote) q.code rfl
-      (match q with | .nat => 0 | .f64 => 8 | .f32 => 15) .unit
+      (match q with | .nat => 0 | .f64 => 8 | .f32 => 15 | _ => q.integerSelectorBase) .unit
   | .absoluteRat => registerMetric (AbsoluteDistance Rat) .radius rfl 10 .unit
   | .directional => registerMetric DirectionalDistance (.pair .nat .nat) rfl 1 .unit
   | .length => registerMetric LengthDistance .nat rfl 2 .unit
   | .symmetric => registerMetric SymmetricDistance .nat rfl 7 .unit
   | .l1 q => registerMetric (L1Distance q.code.denote) q.code rfl
-      (match q with | .nat => 4 | .f64 => 9 | .f32 => 16) .unit
+      (match q with | .nat => 4 | .f64 => 9 | .f32 => 16 | _ => q.integerSelectorBase + 1) .unit
   | .l2 q => registerMetric (L2Distance q.code.denote) q.code rfl
-      (match q with | .nat => 17 | .f64 => 5 | .f32 => 18) .unit
+      (match q with | .nat => 17 | .f64 => 5 | .f32 => 18 | _ => q.integerSelectorBase + 2) .unit
   | .lInfNat b => registerMetric (LInfDistance Nat) .nat rfl (if b then 12 else 11) ⟨b⟩
   | .lInfFloat b => registerMetric (LInfDistance Float) .float rfl (if b then 14 else 13) ⟨b⟩
   | .discrete => registerMetric DiscreteDistance .bool rfl 6 .unit
@@ -289,6 +322,25 @@ def MetricKey.ofSelector : UInt8 → Option MetricKey
   | 16 => some (.l1 .f32)
   | 17 => some (.l2 .nat)
   | 18 => some (.l2 .f32)
+  | n => do
+    let i := n.toNat - 19
+    if n < 19 then none else
+    let q ← match i / 3 with
+      | 0 => some NumericDType.i8
+      | 1 => some NumericDType.i16
+      | 2 => some NumericDType.i32
+      | 3 => some NumericDType.i64
+      | 4 => some NumericDType.u8
+      | 5 => some NumericDType.u16
+      | 6 => some NumericDType.u32
+      | _ => none
+    return match i % 3 with
+      | 0 => .absolute q
+      | 1 => .l1 q
+      | _ => .l2 q
+
+def MetricKey.upperExclusive : MetricKey → Option Nat
+  | .absolute q | .l1 q | .l2 q => q.upperExclusive
   | _ => none
 
 abbrev SpaceKey.D (k : SpaceKey) : Type := k.domain.spec.D

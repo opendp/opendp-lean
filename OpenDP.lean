@@ -237,27 +237,31 @@ def Packed.invoke (p : Packed) (v : Value) : Except Error Value := do
   let y ← p.value.eval x
   return .mk p.output.code (cast p.output.carrier_eq y)
 
-def Value.validDistance : Value → Bool
+def Value.validDistance (metric : MetricKey) : Value → Bool
+  | .mk .nat x => (metric.upperExclusive.map (fun hi => decide (x < hi))).getD true
+  | .mk .int x => decide (0 ≤ x) &&
+      (metric.upperExclusive.map (fun hi => decide (x.toNat < hi))).getD true
   | .mk .float x => decide (0 ≤ x)
   | .mk .float32 x => decide (0 ≤ x)
   | .mk .radius x => decide (0 ≤ x)
   | _ => true
 
-def Value.readDistance (d : Value) (code : Code) : Except Error code.denote := do
-  let raw ← d.read code
-  if !d.validDistance then throw .invalidDistance
+def Value.readDistance (d : Value) (k : SpaceKey) : Except Error k.distance.denote := do
+  let raw ← d.read k.distance
+  if !d.validDistance k.metric then throw .invalidDistance
   return raw
 
 def Packed.map (p : Packed) (d : Value) : Except Error Value := do
-  let raw ← d.readDistance p.input.distance
+  let raw ← d.readDistance p.input
   let y ← p.value.map (cast p.input.distance_eq.symm raw)
   let result : Value := .mk p.output.distance (cast p.output.distance_eq y)
-  if !result.validDistance then throw .numericError
+  if !result.validDistance p.output.metric then throw .numericError
   return result
 
 def Value.distanceLE (a b : Value) : Option Bool :=
   match a with
   | .mk .nat x => (b.as .nat).map (fun y => decide (x ≤ y))
+  | .mk .int x => (b.as .int).map (fun y => decide (0 ≤ x ∧ x ≤ y))
   | .mk .bool x => (b.as .bool).map (fun y => !x || y)
   | .mk .radius x => (b.as .radius).map (fun y => decide (0 ≤ x ∧ x ≤ y))
   | .mk .float x => (b.as .float).map (fun y => decide (0 ≤ x ∧ x ≤ y))
@@ -344,7 +348,7 @@ structure PackedMeasurement where
    else .error .domainMismatch)
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Except Error Value := do
-  let raw ← d.readDistance p.input.distance
+  let raw ← d.readDistance p.input
   let g ← p.value.map (cast p.input.distance_eq.symm raw)
   return .mk .guarantee g
 
@@ -361,7 +365,7 @@ abbrev ForeignCallback := Value → Option Value
 abbrev ForeignIOCallback := Value → IO (Option Value)
 
 def Packed.check (p : Packed) (dIn dOut : Value) : Except Error UInt64 := do
-  let _ ← dOut.readDistance p.output.distance
+  let _ ← dOut.readDistance p.output
   let actual ← p.map dIn
   let some ok := actual.distanceLE dOut | throw .type
   return if ok then 1 else 0
@@ -378,9 +382,9 @@ def ffiMakeExtrinsicTransformation (input output : PackedSpace)
         output.readMember y,
       map := fun d => do
         let x : Value := .mk input.kind.distance (cast input.kind.distance_eq d)
-        if !x.validDistance then throw .invalidDistance
+        if !x.validDistance input.kind.metric then throw .invalidDistance
         let some r := map x | throw .callback
-        let y ← r.readDistance output.kind.distance
+        let y ← r.readDistance output.kind
         return cast output.kind.distance_eq.symm y
       }⟩
 
@@ -567,9 +571,11 @@ def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Val
 def distanceSame (c : Code) : c.denote → c.denote → Bool :=
   match c with
   | .nat => fun a b => decide (a = b)
+  | .int => fun a b => decide (a = b)
   | .bool => fun a b => decide (a = b)
   | .radius => fun a b => decide (a = b)
   | .float => fun a b => a.toBits == b.toBits
+  | .float32 => fun a b => a.toBits == b.toBits
   | .pair .nat .nat => fun a b => decide (a = b)
   | _ => fun _ _ => false
 
@@ -606,7 +612,7 @@ def distanceSame (c : Code) : c.denote → c.denote → Bool :=
 @[no_expose, export odp_lean_make_adaptive_composition]
 def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets : Value) (concentrated : UInt8) :
     Except UInt64 PackedMeasurement := (do
-  let raw ← d.readDistance s.kind.distance
+  let raw ← d.readDistance s.kind
   let xs ← budgets.read .f64Array
   let some slots := xs.data.toList.mapM decodeFloat | throw .invalidDistance
   if hs : ∀ e ∈ slots, 0 ≤ e then
@@ -683,7 +689,7 @@ def ffiMakeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
       return (y,c),
     map := fun d => do
       let x : Value := .mk input.kind.distance (cast input.kind.distance_eq d)
-      if !x.validDistance then throw .invalidDistance
+      if !x.validDistance input.kind.metric then throw .invalidDistance
       let some g := map x | throw .callback
       g.read .guarantee
     },false⟩

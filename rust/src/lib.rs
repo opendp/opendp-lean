@@ -457,6 +457,30 @@ impl Metric for L2Distance<u64> {
     type Distance = u64;
     const SELECTOR: u8 = 17;
 }
+// Keep integer width in the metric selector, not the numerical kernel.
+macro_rules! integer_metrics {
+    ($ty:ty, $base:expr) => {
+        impl Metric for AbsoluteDistance<$ty> {
+            type Distance = $ty;
+            const SELECTOR: u8 = $base;
+        }
+        impl Metric for L1Distance<$ty> {
+            type Distance = $ty;
+            const SELECTOR: u8 = $base + 1;
+        }
+        impl Metric for L2Distance<$ty> {
+            type Distance = $ty;
+            const SELECTOR: u8 = $base + 2;
+        }
+    };
+}
+integer_metrics!(i8, 19);
+integer_metrics!(i16, 22);
+integer_metrics!(i32, 25);
+integer_metrics!(i64, 28);
+integer_metrics!(u8, 31);
+integer_metrics!(u16, 34);
+integer_metrics!(u32, 37);
 metric!(DiscreteDistance, bool, 6);
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
