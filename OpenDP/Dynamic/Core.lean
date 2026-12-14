@@ -459,18 +459,22 @@ def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets deltas : Value) (con
 
 /-- Fixed allocations at one public Rényi order. -/
 @[no_expose, export odp_lean_make_adaptive_renyi]
-def ffiMakeAdaptiveRenyi (s : PackedSpace) (d budgets : Value) (orderBits : UInt64) :
+def ffiMakeAdaptiveRenyi (s : PackedSpace) (d budgets deltas : Value) (orderBits : UInt64) :
     Except UInt64 PackedMeasurement := (do
   let raw ← d.readDistance s.kind
   let xs ← budgets.read .f64Array
-  let some slots := xs.data.toList.mapM decodeFloat | throw .invalidDistance
+  let ys ← deltas.read .f64Array
+  let some costs := xs.data.toList.mapM decodeFloat | throw .invalidDistance
+  let some slacks := ys.data.toList.mapM decodeFloat | throw .invalidDistance
+  if costs.length != slacks.length then throw .invalidDistance
+  let slots := costs.zip slacks
   let order := Numerics.ofFloat (Float.ofBits orderBits)
   let some alpha := Model.toRat? order | throw .invalidDistance
-  if 1 < alpha ∧ (∀ e ∈ slots, 0 ≤ e) then
+  if 1 < alpha ∧ (∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) then
     let dIn := cast s.kind.distance_eq.symm raw
     let covers := fun e => (s.kind.spaceInst.covers e dIn).val
-    return packBudgetComposition s dIn slots (fixedSlotCharge (fixedRenyiAllows order))
-      (fixedRenyiMap order covers slots)
+    return packBudgetComposition s dIn slots (fixedSlotCharge (fixedApproxRenyiAllows order))
+      (fixedApproxRenyiMap order covers slots)
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 @[no_expose] def PackedQueryable.submit (q : PackedQueryable) (p : PackedMeasurement) :
