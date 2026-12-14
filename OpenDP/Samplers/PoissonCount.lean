@@ -1,6 +1,8 @@
 module
 
 public import OpenDP.Samplers.Geometric
+public import OpenDP.Samplers.Repeat
+public import Mathlib.Data.Nat.Choose.Sum
 public import Mathlib.Analysis.SpecialFunctions.Exponential
 
 @[expose] public section
@@ -152,6 +154,122 @@ theorem poissonSmall_law (num den : Nat) (hd : 0 < den) (hn : num < den) (k : Na
     apply mul_right_cancel₀ (Real.exp_pos l).ne'
     rw [hc,← Real.exp_add,neg_add_cancel,Real.exp_zero]
   rw [hpoint,hc']
+  ring
+
+private noncomputable def poissonMass (l : ℝ) (k : Nat) : ℝ :=
+  Real.exp (-l)*l^k/(k.factorial : ℝ)
+
+private theorem poissonMass_add (l m : ℝ) (z : Nat) :
+    (∑ a ∈ Finset.range (z+1), poissonMass l a * poissonMass m (z-a)) =
+      poissonMass (l+m) z := by
+  unfold poissonMass
+  rw [add_pow,Finset.mul_sum,div_eq_mul_inv,Finset.sum_mul]
+  apply Finset.sum_congr rfl
+  intro a ha
+  have hle : a ≤ z := by simpa using ha
+  have hchoose := Nat.choose_mul_factorial_mul_factorial hle
+  have hc : (z.choose a : ℝ)*(a.factorial : ℝ)*((z-a).factorial : ℝ) =
+      (z.factorial : ℝ) := by exact_mod_cast hchoose
+  rw [neg_add,Real.exp_add]
+  have hz : (z.factorial : ℝ) ≠ 0 := by positivity
+  have ha' : (a.factorial : ℝ) ≠ 0 := by positivity
+  have hb : ((z-a).factorial : ℝ) ≠ 0 := by positivity
+  field_simp [hz,ha',hb]
+  rw [← hc]
+  ring
+
+private theorem shiftedCount_law (p : Sampler Nat) (a z : Nat) :
+    (map (a+·) p).law z = if a ≤ z then p.law (z-a) else 0 := by
+  classical
+  rw [map,law_bind]
+  by_cases h : a ≤ z
+  · rw [ite_eq_left h,tsum_eq_single (z-a)]
+    · rw [law_pure,ite_eq_left (by omega),mul_one]
+    · intro k hk
+      rw [law_pure,ite_eq_right (by omega),mul_zero]
+  · rw [ite_eq_right h]
+    simp only [law_pure]
+    have hzero (k : Nat) : p.law k * (if z = a+k then 1 else 0) = 0 := by
+      rw [ite_eq_right (by omega),mul_zero]
+    simp [hzero]
+
+private theorem poissonRepeat_law (p : Sampler Nat) (l : ℝ)
+    (hp : ∀ k, (p.law k).toReal = poissonMass l k) (n z : Nat) :
+    ((repeatCount (fun a => map (a+·) p) n 0).law z).toReal =
+      poissonMass (n*l) z := by
+  induction n generalizing z with
+  | zero =>
+    rw [repeatCount_law_zero,law_pure]
+    cases z <;> simp [poissonMass]
+  | succ n ih =>
+    rw [repeatCount_law_last]
+    have hfinite (a : Nat) :
+        ( (repeatCount (fun a => map (a+·) p) n 0).law a *
+          (map (a+·) p).law z ) ≠ ∞ :=
+      ENNReal.mul_ne_top
+        (ne_top_of_le_ne_top (by simp) (law_le_one _ _))
+        (ne_top_of_le_ne_top (by simp) (law_le_one _ _))
+    rw [ENNReal.tsum_toReal_eq hfinite]
+    rw [tsum_eq_sum (s := Finset.range (z+1))]
+    · rw [show ((n+1 : Nat) : ℝ)*l = n*l+l by push_cast; ring,
+        ← poissonMass_add]
+      apply Finset.sum_congr rfl
+      intro a ha
+      have hle : a ≤ z := by simpa using ha
+      rw [ENNReal.toReal_mul,ih,shiftedCount_law,ite_eq_left hle,hp]
+    · intro a ha
+      have hn : ¬ a ≤ z := by simpa using ha
+      rw [shiftedCount_law,ite_eq_right hn,mul_zero,ENNReal.toReal_zero]
+
+/-- Split the public mean into pieces of size at most one half. Counts and
+    the accumulator are unbounded naturals; no repetition is truncated. -/
+def poissonCount (num den : Nat) (hd : 0 < den) : Sampler Nat :=
+  let k := 2*num/den+1
+  let p := poissonSmall num (den*k) (Nat.mul_pos hd (Nat.succ_pos _))
+  repeatCount (fun a => map (a+·) p) k 0
+
+private theorem poissonCount_small (num den : Nat) (hd : 0 < den) :
+    num < den*(2*num/den+1) := by
+  have h := Nat.mod_add_div (2*num) den
+  have hlt := Nat.mod_lt (2*num) hd
+  rw [Nat.mul_add,Nat.mul_one]
+  omega
+
+theorem poissonCount_normalized (num den : Nat) (hd : 0 < den) :
+    (poissonCount num den hd).Normalized := by
+  unfold poissonCount
+  dsimp only
+  apply repeatCount_normalized
+  intro a
+  exact map_normalized _ _ (poissonSmall_normalized _ _ _ (poissonCount_small num den hd))
+
+theorem poissonCount_law (num den : Nat) (hd : 0 < den) (z : Nat) :
+    ((poissonCount num den hd).law z).toReal =
+      Real.exp (-((num : ℝ)/den))*((num : ℝ)/den)^z/(z.factorial : ℝ) := by
+  unfold poissonCount
+  dsimp only
+  rw [poissonRepeat_law _ ((num : ℝ)/(den*(2*num/den+1) : Nat)) (fun k =>
+    poissonSmall_law _ _ _ (poissonCount_small num den hd) k)]
+  have hk : (0 : ℝ) < ((2*num/den+1 : Nat) : ℝ) := by positivity
+  have hd' : (0 : ℝ) < den := by exact_mod_cast hd
+  have h : ((2*num/den+1 : Nat) : ℝ)*((num : ℝ)/(den*(2*num/den+1) : Nat)) = (num : ℝ)/den := by
+    push_cast
+    field_simp [ne_of_gt hk,ne_of_gt hd']
+  rw [h,poissonMass]
+
+theorem poissonCount_pgf (num den : Nat) (hd : 0 < den) (t : ℝ) :
+    HasSum (fun n => ((poissonCount num den hd).law n).toReal*t^n)
+      (Real.exp (((num : ℝ)/den)*(t-1))) := by
+  let l : ℝ := (num : ℝ)/den
+  have h : HasSum (fun n : Nat => (l*t)^n/(n.factorial : ℝ)) (Real.exp (l*t)) := by
+    rw [Real.exp_eq_exp_ℝ]
+    exact NormedSpace.expSeries_div_hasSum_exp _
+  have hs := h.mul_left (Real.exp (-l))
+  rw [← Real.exp_add,show -l+l*t = l*(t-1) by ring] at hs
+  convert hs using 1
+  funext n
+  rw [poissonCount_law,mul_pow]
+  dsimp [l]
   ring
 
 end OpenDP.Compact.Sampler

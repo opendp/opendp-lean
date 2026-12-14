@@ -1287,40 +1287,52 @@ def make_poisson(measurement, sampling_probability):
 def _select_private_candidate(measurement, mean_repetitions, min_score, distribution, eta):
     if not isinstance(measurement, Measurement):
         raise TypeError("expected Measurement")
-    if distribution != "negative_binomial":
-        raise ValueError("unsupported repetition distribution")
     mean = _exact_f64(mean_repetitions)
-    eta = _exact_f64(eta)
-    if not math.isfinite(mean) or mean < 1 or not -1 < eta <= 1:
-        raise ValueError("expected finite mean >= 1 and -1 < eta <= 1")
+    if not math.isfinite(mean) or mean < 1:
+        raise ValueError("expected finite mean >= 1")
+    if distribution == "negative_binomial":
+        dist = 0
+        eta = 1.0 if eta is None else _exact_f64(eta)
+        if not -1 < eta <= 1:
+            raise ValueError("expected -1 < eta <= 1")
+    elif distribution == "poisson":
+        dist = 1
+        if eta is not None:
+            raise ValueError("eta must be omitted for Poisson repetitions")
+        eta = 0.0
+    else:
+        raise ValueError("unsupported repetition distribution")
     child = measurement._materialized()
     if min_score is None:
         return Measurement(_result("make_select_private_candidate_best", child._h,
-                                   _bits(mean), _bits(eta), 0))
+                                   _bits(mean), _bits(eta), dist))
     threshold = _exact_f64(min_score)
     if not math.isfinite(threshold):
         raise ValueError("expected finite minimum score")
     return Measurement(_result("make_select_private_candidate_at_least", child._h,
-                               _bits(mean), _bits(threshold), _bits(eta), 0))
+                               _bits(mean), _bits(threshold), _bits(eta), dist))
 
 
 def make_select_private_candidate_best(measurement, mean_repetitions,
-                                     distribution="negative_binomial", eta=1.0):
+                                     distribution="negative_binomial", eta=None):
     """Return the highest-scoring private release, keeping the latest tie.
 
     Each invocation must release a (binary64 score, candidate) pair.
     NaN scores are discarded. Return None if there is no eligible release.
     The expected repetition count is bounded by mean_repetitions.
+    Use distribution='poisson' without eta for Poisson repetitions.
+    Only the selected output is accounted for, not timing or failures.
     """
     return _select_private_candidate(measurement, mean_repetitions, None, distribution, eta)
 
 
 def make_select_private_candidate_at_least(measurement, mean_repetitions, min_score,
-                                         distribution="negative_binomial", eta=1.0):
+                                         distribution="negative_binomial", eta=None):
     """Return the first private release with score >= min_score, or None.
 
     The repetition count is independent of the data. Rejected releases
-    and the count are not disclosed.
+    and the count are not disclosed. Use distribution='poisson' without eta
+    for Poisson repetitions. Timing and failures are not accounted for.
     """
     return _select_private_candidate(measurement, mean_repetitions, _exact_f64(min_score),
                                      distribution, eta)

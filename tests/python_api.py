@@ -921,3 +921,14 @@ assert once.map(1).allows(.5, 0.)
 assert once(0)[0] == 2.
 assert dp.c.make_select_private_candidate_best(host_base >> (lambda x: (float("nan"), x)), 1.)(0) is None
 assert dp.c.make_select_private_candidate_at_least(scored, 1., 3.)(0) is None
+
+# Poisson at mean one is not a fixed single repetition. Its privacy map
+# accounts for the independent count via its generating function.
+poisson_scored = gaussian >> (lambda x: (2., x))
+poisson_best = dp.c.make_select_private_candidate_best(poisson_scored, 1., distribution="poisson")
+poisson_first = dp.c.make_select_private_candidate_at_least(poisson_scored, 1., 3., distribution="poisson")
+cap = math.expm1(0.25)
+for selection in (poisson_best, poisson_first):
+    assert selection.check(1, dp.PrivacyBudget(renyiDP=(2., cap + 1e-10, 0.)))
+    assert not selection.check(1, dp.PrivacyBudget(renyiDP=(2., 0.25, 0.)))
+assert poisson_first([1, 2]) is None

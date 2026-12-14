@@ -5,6 +5,7 @@ public import OpenDP.Dynamic.Registry
 public import OpenDP.Measurements.PoissonFloatArray
 import OpenDP.Measurements.PrivateCandidateRenyi
 import OpenDP.Measurements.PrivateCandidateGuarantee
+import OpenDP.Measurements.PrivateCandidatePoisson
 
 @[expose] public section
 
@@ -839,11 +840,20 @@ private def packCandidate (p : PackedMeasurement)
     Except Error PackedMeasurement := do
   if p.interactive then throw .type
   let some m := Model.toRat? (Numerics.ofFloat mean) | throw .numericError
-  let some e := Model.toRat? (Numerics.ofFloat eta) | throw .numericError
-  if m < 1 || e ≤ -1 || 1 < e then throw .numericError
+  if m < 1 then throw .numericError
   if threshold.any (fun t => (Model.toRat? (Numerics.ofFloat t)).isNone) then
     throw .numericError
+  if distribution = 1 then
+    let num := m.num.toNat
+    let den := m.den
+    if hd : 0 < den then
+      let count := Compact.Sampler.poissonCount num den hd
+      return packCandidate p (fun draw => countedCandidateRelease draw count threshold)
+        (fun g => poissonSelectionGuarantee g ((num : Rat)/den))
+    throw .numericError
   if distribution != 0 then throw .numericError
+  let some e := Model.toRat? (Numerics.ofFloat eta) | throw .numericError
+  if e ≤ -1 || 1 < e then throw .numericError
   if m = 1 then
     return packCandidate p (fun draw => countedCandidateRelease draw (Compact.Sampler.pure 1) threshold) id
   if e = 1 then
