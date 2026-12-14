@@ -187,12 +187,8 @@ def slotProject (d : Nat) (hd : 0 < d) : List Slot → List Bool → Sampler (Li
     (Sampler.bernoulli (min t.weight d) d hd (min_le_right _ _)).bind fun b =>
       slotProject d hd ts (if b then mask.set t.address true else mask)
 
-def slotRelease (p : Parameters) : List Slot → List Bool → Sampler (List Bool)
-  | [], mask => vectorNoise (flip p) mask
-  | t::ts, mask =>
-    (Sampler.bernoulli (min t.weight p.rateDen) p.rateDen p.rateDen_pos
-      (min_le_right _ _)).bind fun b =>
-      slotRelease p ts (if b then mask.set t.address true else mask)
+def slotRelease (p : Parameters) (xs : List Slot) (mask : List Bool) : Sampler (List Bool) :=
+  (slotProject p.rateDen p.rateDen_pos xs mask).bind (vectorNoise (flip p))
 
 /-! The key analytic lemma is elementary: changing one mixture weight from
     t to u costs at most alpha * |t-u|, rather than log(1+alpha) per slot. -/
@@ -409,18 +405,7 @@ theorem project_slot_run (p : Parameters) (s : Nat) (hs : List (K → Nat))
 theorem slotRelease_run (p : Parameters) (xs : List Slot)
     (mask : List Bool) (c : Compact.Cursor) :
     (slotRelease p xs mask).run c =
-      ((slotProject p.rateDen p.rateDen_pos xs mask).bind (vectorNoise (flip p))).run c := by
-  induction xs generalizing mask c with
-  | nil => simp [slotRelease,slotProject,Sampler.run_bind]
-  | cons t ts ih =>
-    simp only [slotRelease,slotProject,Sampler.run_bind]
-    cases hr : (Sampler.bernoulli (min t.weight p.rateDen) p.rateDen p.rateDen_pos
-        (min_le_right _ _)).run c with
-    | none => rfl
-    | some v =>
-      rcases v with ⟨b,e⟩
-      simp only [Option.bind_eq_bind,Option.bind_some]
-      simpa only [Sampler.run_bind,Option.bind_eq_bind] using ih (if b then mask.set t.address true else mask) e
+      ((slotProject p.rateDen p.rateDen_pos xs mask).bind (vectorNoise (flip p))).run c := rfl
 
 theorem release_slot_law (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (xs : List (K × Int)) :
@@ -454,7 +439,24 @@ theorem slotRelease_cons_point (p : Parameters) (t : Slot) (ts : List Slot)
     point (slotRelease p (t::ts) mask) z = mix (slotProb p t)
       (point (slotRelease p ts mask) z)
       (point (slotRelease p ts (mask.set t.address true)) z) := by
-  rw [slotRelease,bernoulli_bind_point]
+  have he : (slotRelease p (t::ts) mask).law =
+      ((Sampler.bernoulli (min t.weight p.rateDen) p.rateDen p.rateDen_pos
+        (min_le_right _ _)).bind fun b =>
+          slotRelease p ts (if b then mask.set t.address true else mask)).law := by
+    unfold Sampler.law
+    congr 1
+    funext tape
+    unfold Sampler.logical slotRelease
+    simp only [slotProject,Sampler.run_bind]
+    cases h : (Sampler.bernoulli (min t.weight p.rateDen) p.rateDen p.rateDen_pos
+        (min_le_right _ _)).run (Compact.cursor tape) <;> rfl
+  have hp : point (slotRelease p (t::ts) mask) z =
+      point ((Sampler.bernoulli (min t.weight p.rateDen) p.rateDen p.rateDen_pos
+        (min_le_right _ _)).bind fun b =>
+          slotRelease p ts (if b then mask.set t.address true else mask)) z := by
+    unfold point
+    rw [he]
+  rw [hp,bernoulli_bind_point]
   simp [slotProb]
 
 noncomputable def flipProb (p : Parameters) : ℝ :=
@@ -572,7 +574,14 @@ theorem slotRelease_set_point (p : Parameters) (ts : List Slot)
     point (slotRelease p ts mask) z ≤ c*point (slotRelease p ts (mask.set i true)) z ∧
     point (slotRelease p ts (mask.set i true)) z ≤ c*point (slotRelease p ts mask) z := by
   induction ts generalizing mask with
-  | nil => exact rrVector_set_point p mask i z
+  | nil =>
+    have he (m : List Bool) : (slotRelease p [] m).law = (vectorNoise (flip p) m).law := by
+      unfold Sampler.law
+      congr 1
+      funext tape
+      unfold Sampler.logical slotRelease
+      simp [slotProject,Sampler.run_bind]
+    simpa only [point,he] using rrVector_set_point p mask i z
   | cons t ts ih =>
     dsimp only
     rw [slotRelease_cons_point, slotRelease_cons_point]
@@ -920,34 +929,14 @@ theorem releaseMap_point [LinearOrder K] [IntegerCarrier A] (p : Parameters)
   apply ENNReal.ofReal_le_ofReal
   exact Real.exp_le_exp.mpr (slotCost_bound p s hs keys x y)
 
-/-- A finite L1 radius bounds the integer map difference even when the
-    Linf radius is infinite. Reuse the threshold mechanism's aligned bounds
-    with the L1 radius also used as a valid Linf radius. -/
+/-- A finite L1 radius bounds the integer map difference independently of Linf. -/
 theorem integerMapL1 [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
     (xs ys : List (K × A)) (d : Nat × Q × Q) (l1 : Rat)
     (h1 : ExactRatCast.toRat? d.2.1 = some l1)
     (h : integerMapClose 1 xs ys d) :
     0 ≤ l1 ∧ (((mapKeys xs ys).sort.map (fun k =>
       (integerMapValue xs k-integerMapValue ys k).natAbs)).sum : Rat) ≤ l1 := by
-  let S := mapKeys xs ys
-  let r (k : K) : Rat := |mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k -
-    mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) ys k|
-  change partitionClose 1 S (fun k => some (r k)) d at h
-  have hp := h.2.1
-  rw [partitionRadius,h1] at hp
-  have hcap := partitionClose_normCap 1 (Or.inl rfl) S
-    (fun k => some (r k)) d l1 h1 h (fun _ _ => abs_nonneg _)
-  have hnew : integerMapClose 1 xs ys (d.1,d.2.1,d.2.1) := by
-    change partitionClose 1 S (fun k => some (r k)) (d.1,d.2.1,d.2.1)
-    refine ⟨h.1,h.2.1,?_⟩
-    change partitionRadius d.2.1 _
-    rw [partitionRadius,h1]
-    exact ⟨hp.1,hcap⟩
-  have hb := integerMapClose_aligned xs ys (d.1,d.2.1,d.2.1) l1 l1 h1 h1 hnew
-  have hsum : (((mapKeys xs ys).sort.map (fun k =>
-      (integerMapValue xs k-integerMapValue ys k).natAbs)).sum : Rat) ≤ (⌊l1⌋₊ : Rat) := by
-    exact_mod_cast hb.1
-  exact ⟨hp.1,hsum.trans (Nat.floor_le hp.1)⟩
+  simpa only [pow_one] using integerMapClose_alignedNorm 1 xs ys d l1 h1 h
 
 def makeWithHashers [Domain D] [LinearOrder (Domain.Carrier D)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
@@ -1101,8 +1090,9 @@ def config [Domain D] [LE A] [IntegerCarrier A]
       some ⟨p,m,s,Nat.log2 s,h.1⟩
     else none
 
-/-- The same measurement may be reused with fresh projection randomness,
-    keeping its public hash family fixed. -/
+/-- Construct using a caller-supplied public hash family. The supplied seeds
+    determine the actual hash count, regardless of c.m. For the configured
+    count, use sampleHashFamily. Reuse with fresh projection randomness. -/
 def makeStateWithSeeds [Domain D] [LinearOrder (Domain.Carrier D)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain D (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
