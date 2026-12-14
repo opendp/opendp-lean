@@ -359,7 +359,8 @@ def _with_callback(name, value, function, *args):
 def _raise_status(name, status):
     variant = {3: "DomainMismatch", 4: "MetricMismatch", 5: "InvalidDistance",
                6: "Type", 7: "NumericError", 8: "Overflow", 9: "MakeMeasurement", 10: "MetricSpace",
-               11: "MakeDomain", 15: "Callback"}.get(status, "FFI")
+               11: "MakeDomain", 12: "FailedFunction", 13: "Entropy",
+               14: "Interrupted", 15: "Callback"}.get(status, "FFI")
     raise OpenDPException(variant, f"{name} failed")
 
 
@@ -582,7 +583,7 @@ class _Computation(_Owned):
 
     def invoke(self, data):
         v = _encode(self._input_space._carrier, data)
-        return _decode(_Value(_call(self._prefix + "_invoke", self._h, v._h)))
+        return _decode(_Value(_result(self._prefix + "_invoke", self._h, v._h)))
 
     __call__ = invoke
 

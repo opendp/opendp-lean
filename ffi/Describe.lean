@@ -20,7 +20,7 @@ def abiType : Expr → Except String String
   | .app (.const ``Array _) (.const ``UInt64 _) => .ok "words"
   | .app (.app (.const ``Except _) (.const ``UInt64 _)) t => ("!" ++ ·) <$> abiType t
   | .app (.const ``Option _) t => ("?" ++ ·) <$> abiType t
-  | .app (.const ``IO _) t => ("io:" ++ ·) <$> abiType t
+  | .app (.app (.const ``EIO _) (.const ``UInt64 _)) t => ("eio:" ++ ·) <$> abiType t
   | _ => .error "unsupported ABI type expression"
 
 def signature : Expr → Except String (List String × String)
