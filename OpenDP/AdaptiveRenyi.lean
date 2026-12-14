@@ -1312,6 +1312,27 @@ theorem approxDPFilter_run (reply : X → Q → Law A)
     have hb := hcost q c hc
     exact ⟨c.1,c.2,hn.1,hb.1.1,hb.1.2,hb.2,hn.2.1.le,hn.2.2.le⟩
 
+/-- A fixed approximate-DP cap bounds every event of uncapped transcripts
+    on which the corresponding filter would have admitted all queries.
+    The cap must be fixed independently of the transcript. -/
+theorem approxDPOdometer_accepted_bound (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option (Rat × Rat)) (budget : Rat × Rat) (x y : X)
+    (hcost : ∀ q c, cost q = some c →
+      (0 ≤ c.2 ∧ c.2 ≤ 1) ∧ ApproxDPBound c.1 c.2 (reply x q) (reply y q))
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 ≤ 1)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (event : History Q (Option A) → Bool)
+    (hevent : ∀ out, event out = true → ∃ r,
+      replayBudget (fun r q => (cost q).bind (scalarBudgetCharge r)) budget out = some r) :
+    ((odometerProtocol reply hreply).view x analyst n).mass event ≤
+      ENNReal.ofReal (Real.exp (budget.1 : ℝ)) *
+        ((odometerProtocol reply hreply).view y analyst n).mass event + slack budget.2 := by
+  rw [odometer_mass_eq_filter reply hreply _ budget x analyst n event hevent,
+    odometer_mass_eq_filter reply hreply _ budget y analyst n event hevent]
+  have h := approxDPFilter_run reply hreply cost budget x y hcost analyst n budget hb []
+  simpa only [Protocol.view,budgetProtocol,Law.dirac_bind] using h event
+
 /-- The public remaining-budget transition suffices for both directions.
     All costs are extracted from certified query maps. -/
 theorem approxZCDPFilter_run (reply : X → Q → Law A)
