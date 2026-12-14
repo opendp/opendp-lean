@@ -88,11 +88,25 @@ instance [Domain D] : MetricSpace (MomentDatasetDomain D) SymmetricDistance wher
 def momentDatasetDomain (domain : D) (n : Nat) (fixed : Bool) : MomentDatasetDomain D :=
   ⟨⟨domain, if fixed then some n else none⟩,n⟩
 
-/-- The common verified row-moment transformation. The supplied proof
-    establishes a bounded ideal contribution and uniform end-to-end error
-    on the public domain. Neither is a runtime callback or a trusted claim. -/
+/-- One backend invocation returns a fixed-width array, not a function
+    which may rerun the backend once per coordinate. -/
+abbrev MomentOutput (k : Nat) := {v : Array Float // v.size = k}
+
+def momentOutputAt (v : MomentOutput k) (i : Fin k) : Float :=
+  v.val[i.val]'(by rw [v.property]; exact i.isLt)
+
+theorem momentOutput_toList (v : MomentOutput k) :
+    v.val.toList = List.ofFn (momentOutputAt v) := by
+  apply List.ext_getElem
+  · simp [v.property]
+  · intro i hi hj
+    simp [momentOutputAt]
+
+/-- The common verified row-moment transformation. A single executable
+    backend evaluation must satisfy a uniform decoded error certificate
+    on the public domain. This does not trust a foreign callback. -/
 def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
-    (domain : MomentDatasetDomain D) (row : Domain.Carrier D → Fin k → Float)
+    (domain : MomentDatasetDomain D) (compute : List (Domain.Carrier D) → MomentOutput k)
     (C Dmax E : Rat) (hC : 0 ≤ C) (hD : 0 ≤ Dmax) (hE : 0 ≤ E)
     (cert : ∃ ideal : Domain.Carrier D → EuclideanSpace ℝ (Fin k),
       (∀ x, Domain.member domain.vector.elementDomain x → ‖ideal x‖ ≤ (C : ℝ)) ∧
@@ -100,7 +114,7 @@ def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
         ‖ideal x - ideal y‖ ≤ (Dmax : ℝ)) ∧
       ∀ xs : List (Domain.Carrier D), Domain.member domain xs →
         ∃ q : Fin k → Rat,
-          (∀ i, decodeFloat (nativeMomentCoordinate (fun x => row x i) xs) = some (q i)) ∧
+          (∀ i, decodeFloat (momentOutputAt (compute xs) i) = some (q i)) ∧
           ‖(WithLp.toLp 2 (fun i => (q i : ℝ)) : EuclideanSpace ℝ (Fin k)) -
             (xs.map ideal).sum‖ ≤ (E : ℝ)) :
     VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
@@ -109,7 +123,7 @@ def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
   inputMetric := .unit
   outputDomain := ⟨{},some k⟩
   outputMetric := .unit
-  eval xs := ⟨nativeMoments row xs⟩
+  eval xs := ⟨(compute xs).val⟩
   map (d : Nat) := (match domain.vector.size with
     | none => (d : Rat) * C
     | some _ => ((d / 2 : Nat) : Rat) * Dmax) + 2 * E
@@ -118,20 +132,14 @@ def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
   valid xs hx := by
     obtain ⟨ideal,_,_,herr⟩ := cert
     obtain ⟨q,hq,_⟩ := herr xs hx
-    have hsize : (nativeMoments row xs).size = k := by
-      simp [nativeMoments]
-    change (nativeMoments row xs).size = k ∧
-      ∀ i : Fin (nativeMoments row xs).size,
-        Domain.member ({} : FloatDomain Float) ((nativeMoments row xs)[i.val]'i.isLt)
+    have hsize : (compute xs).val.size = k := (compute xs).property
+    change (compute xs).val.size = k ∧
+      ∀ i : Fin (compute xs).val.size,
+        Domain.member ({} : FloatDomain Float) ((compute xs).val[i.val]'i.isLt)
     refine ⟨hsize,?_⟩
     intro i
     let j : Fin k := ⟨i.val, by simpa only [hsize] using i.isLt⟩
-    have hget : (nativeMoments row xs)[i.val]'i.isLt =
-        nativeMomentCoordinate (fun x => row x j) xs := by
-      simp [nativeMoments,j]
-    rw [hget]
-    change (if (nativeMomentCoordinate (fun x => row x j) xs).isNaN
-      then false = true else True ∧ True)
+    change (if (momentOutputAt (compute xs) j).isNaN then false = true else True ∧ True)
     simp [decodedFloat_not_nan _ _ (hq j)]
   stable xs ys (d : Nat) hx hy hxy := by
     obtain ⟨ideal,hrow,hpair,herr⟩ := cert
@@ -141,9 +149,9 @@ def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
     let v : EuclideanSpace ℝ (Fin k) := WithLp.toLp 2 (fun i => (b i : ℝ))
     have hnC : 0 ≤ (C : ℝ) := by exact_mod_cast hC
     have hnD : 0 ≤ (Dmax : ℝ) := by exact_mod_cast hD
-    change floatVectorClose (Q := Rat) 2 (nativeMoments row xs).toList
-      (nativeMoments row ys).toList _
-    simp only [nativeMoments, Array.toList_ofFn]
+    change floatVectorClose (Q := Rat) 2 (compute xs).val.toList
+      (compute ys).val.toList _
+    rw [momentOutput_toList, momentOutput_toList]
     apply finiteMomentVector_close _ _ a b
     · change 0 ≤ (match domain.vector.size with
           | none => (d : Rat) * C

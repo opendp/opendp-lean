@@ -112,8 +112,8 @@ def makePolynomialMoments {D I : Type} [Domain D] {k : Nat}
     cases hd : diameter with
     | none => simpa [Dmax,hd] using (mul_nonneg (by decide : (0 : Rat) ≤ 2) hC)
     | some r => simpa [Dmax,hd] using r.property.1
-  makeCertifiedMoments (momentDatasetDomain domain n fixed)
-    (fun xs i => (terms i).eval (coordinate xs))
+  makeCertifiedMoments (k := k) (momentDatasetDomain domain n fixed)
+    (fun xs => ⟨nativeMoments (fun x i => (terms i).eval (coordinate x)) xs, by simp [nativeMoments]⟩)
     C Dmax E hC hD hE (by
       let ideal (xs : Domain.Carrier D) : EuclideanSpace ℝ (Fin k) :=
         WithLp.toLp 2 (fun i => ((terms i).exact (fun j => (decodeFloat (coordinate xs j)).getD 0) : ℝ))
@@ -170,6 +170,7 @@ def makePolynomialMoments {D I : Type} [Domain D] {k : Nat}
           rw [List.sum_ofFn] at hEbudget
           unfold momentCoordinateError momentReductionFactor at hEbudget
           exact_mod_cast hEbudget
+        simp only [momentOutputAt,nativeMoments,Array.getElem_ofFn]
         apply nativeMoments_error
           (fun xs i => (terms i).eval (coordinate xs))
           ideal xs n (fun i => (b i).rounded) (fun i => ((b i).error : ℝ))
