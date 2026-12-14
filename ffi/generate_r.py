@@ -1,5 +1,5 @@
 """Generate the R .Call dispatcher from the public C ABI."""
-def generate_r(out, signatures, handles, errors, metrics):
+def generate_r(out, signatures, handles, errors, metrics, carrier_tags, partition_tags):
     prefixes = dict(zip("TMVSD", ("dyn", "measure", "value", "space", "domain")))
     lines = []
     for kind, prefix in prefixes.items():
@@ -72,10 +72,7 @@ def generate_r(out, signatures, handles, errors, metrics):
         return name + " <- c(" + ", ".join(
             f"{key} = {int(tag)}L" for key, tag in entries) + ")\n"
 
-    def rows(filename):
-        return (line.split("\t") for line in (out / filename).read_text().splitlines())
-
     (out / "r-metadata.R").write_text(
         vector("odp_metrics", metrics.items()) +
-        vector("odp_tags", rows("r-tags.tsv")) +
-        vector("odp_partition", rows("r-partition.tsv")))
+        vector("odp_tags", carrier_tags.items()) +
+        vector("odp_partition", partition_tags.items()))

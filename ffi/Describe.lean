@@ -103,14 +103,15 @@ run_cmd do
   let codes : List (String × OpenDP.Dynamic.Code) :=
     [("nat", .nat), ("int", .int), ("bool", .bool), ("f64Array", .f64Array),
      ("natList", .natList), ("intList", .intList), ("guarantee", .guarantee),
+     ("accountant", .accountant), ("rat", .rat),
      ("pair", .pair .nat .nat), ("radius", .radius), ("float", .float),
      ("float32", .float32), ("f32List", .f32List), ("map", .map .nat .nat),
      ("partition", .partition .nat)]
   let tags := codes.map (fun (name, code) => s!"{name}\t{code.tag}") ++
     [s!"list\t{OpenDP.Dynamic.Value.listTag}", s!"queryable\t{OpenDP.Dynamic.Value.queryableTag}"]
-  liftIO (IO.FS.writeFile "build/r-tags.tsv" (String.intercalate "\n" tags ++ "\n"))
+  liftIO (IO.FS.writeFile "build/carrier-tags.tsv" (String.intercalate "\n" tags ++ "\n"))
   let radii := MetricKey.all.filterMap fun key =>
     match key.spec.distance with
     | .partition q => some s!"{metricName key}\t{q.tag}"
     | _ => none
-  liftIO (IO.FS.writeFile "build/r-partition.tsv" (String.intercalate "\n" radii ++ "\n"))
+  liftIO (IO.FS.writeFile "build/partition-tags.tsv" (String.intercalate "\n" radii ++ "\n"))

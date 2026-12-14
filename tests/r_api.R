@@ -1,4 +1,7 @@
 library(opendplean)
+stopifnot(identical(names(formals(make_noisy_top_k)),
+                    c("input_domain", "input_metric", "scale", "k", "algorithm", "negate")),
+          identical(formals(then_noisy_max)$negate, FALSE))
 fails <- function(expr, pattern = NULL) {
     err <- tryCatch({ force(expr); NULL }, error = identity)
     inherits(err, "error") && (is.null(pattern) || grepl(pattern, conditionMessage(err), fixed = TRUE))

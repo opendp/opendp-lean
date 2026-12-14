@@ -1,11 +1,16 @@
 """Public Python framework smoke tests, using only the adapter API."""
 import os
+from inspect import signature
 from pathlib import Path
 import sys
 
 os.environ["OPENDP_LEAN_LIBRARY"] = sys.argv[1]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 import opendp.prelude as dp
+
+# Constructor generation must retain existing language-facing signatures.
+assert str(signature(dp.m.make_laplace)) == '(input_domain, input_metric=None, scale=None)'
+assert str(signature(dp.m.then_noisy_top_k)) == '(*, scale, k, algorithm, negate=False)'
 
 # Native composition of a supported mechanism retains exact descriptors.
 domain = dp.int_domain(T=dp.i8, bounds=(-4, 4))

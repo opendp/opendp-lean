@@ -9,6 +9,9 @@ mkdir -p "$library"
 cp -R r/. "$stage/"
 cp build/opendp.h build/r-dispatch.inc "$stage/src/"
 cp build/r-metadata.R "$stage/R/metadata.R"
+cp build/constructors.R "$stage/R/"
+cp build/constructors.Rd "$stage/man/"
+cat build/constructors.namespace >> "$stage/NAMESPACE"
 mkdir -p "$stage/inst/lib"
 case "$(uname -s)" in
     Linux)

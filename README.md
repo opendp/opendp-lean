@@ -57,6 +57,13 @@ entropy cursor before subsequent computation.
 
 ## Native interfaces
 
+Routine public `make_*` and `then_*` constructors for Python, Rust and R
+are generated together from `ffi/generate_constructors.py`. The generator
+checks their declared semantic argument conversions against the Lean-exported
+ABI. Native carrier and metric tags come from Lean, not language-specific
+number tables. Complex combinators and language-specific conversion and
+ownership remain handwritten.
+
 The Python and Rust adapters expose typed scalar, vector and map domains,
 metrics, identity transformations, additive noise, randomized response,
 noisy selection and checked computation composition. Python additionally

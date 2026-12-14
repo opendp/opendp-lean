@@ -4,6 +4,7 @@ Only bulk memory conversion and runtime initialization need handwritten C.
 No mathematical dispatch or type checks live in this generator.
 """
 from pathlib import Path
+import re
 import sys
 
 def operations(out):
@@ -169,7 +170,15 @@ def main(out):
         prototypes.append(f"extern lean_obj_res odp_lean_{name}(lean_obj_arg);")
     (out / "lean-exports.h").write_text("#include <lean/lean.h>\n" + "\n".join(prototypes) + "\n")
     public_metrics = {name: tag for name, tag in metrics.items() if name != "ABSOLUTE_RAT"}
+    def tags(filename):
+        return {name: int(tag) for name, tag in (line.split("\t") for line in (out / filename).read_text().splitlines())}
+
+    carrier_tags = tags("carrier-tags.tsv")
+    partition_tags = tags("partition-tags.tsv")
+    python_tags = {re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', name).upper(): tag
+                   for name, tag in carrier_tags.items()}
     lines = ["import ctypes as c", "", f"ERROR_VARIANTS = {errors!r}",
+             f"CARRIER_TAGS = {python_tags!r}", f"PARTITION_TAGS = {partition_tags!r}",
              f"METRIC_SELECTORS = {public_metrics!r}", ""]
     for v in HANDLES.values():
         lines.extend([f"class {v}(c.c_void_p):", "    pass", ""])
@@ -227,7 +236,9 @@ def main(out):
     # R uses the same generated signatures. The handwritten bridge provides
     # checked interchange, ownership and the few bulk-buffer operations.
     from generate_r import generate_r
-    generate_r(out, signatures, HANDLES, errors, public_metrics)
+    generate_r(out, signatures, HANDLES, errors, public_metrics, carrier_tags, partition_tags)
+    from generate_constructors import generate_constructors
+    generate_constructors(out, signatures)
 
 if __name__ == "__main__":
     main(Path(sys.argv[1]))

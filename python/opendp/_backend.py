@@ -16,6 +16,7 @@ import ctypes as c
 import math
 import os
 import struct
+import sys
 import threading
 import weakref
 
@@ -75,26 +76,6 @@ def _signed_width(T):
         raise TypeError("expected a supported signed integer type") from exc
 
 
-class _Code(IntEnum):
-    NAT = 0
-    INT = 1
-    BOOL = 2
-    F64_ARRAY = 3
-    NAT_LIST = 4
-    INT_LIST = 5
-    GUARANTEE = 6
-    ACCOUNTANT = 7
-    PAIR = 8
-    RADIUS = 9
-    FLOAT = 10
-    FLOAT32 = 12
-    F32_LIST = 13
-    LIST = 14
-    QUERYABLE = 15
-    MAP = 18
-    PARTITION = 19
-
-
 # Load generated declarations without initializing the native runtime.
 _default_library = Path(__file__).resolve().parents[2] / "build" / "libopendp.so"
 _library_path = Path(os.environ.get("OPENDP_LEAN_LIBRARY", _default_library)).resolve()
@@ -102,6 +83,7 @@ _spec = spec_from_file_location("_opendp_lean_bindings", _library_path.parent / 
 _bindings = module_from_spec(_spec)
 _spec.loader.exec_module(_bindings)
 Metric = IntEnum("Metric", _bindings.METRIC_SELECTORS)
+_Code = IntEnum("_Code", _bindings.CARRIER_TAGS)
 
 
 class Domain:
@@ -628,11 +610,7 @@ class Space(_Owned):
     def _distance(self):
         code = _Code(_status("space_distance_tag", self._h))
         if code == _Code.PARTITION:
-            suffix = self.metric.name.split("_", 1)[1] if "_" in self.metric.name else ""
-            scalar = (_Code.FLOAT if suffix == "FLOAT" else
-                      _Code.FLOAT32 if suffix == "FLOAT32" else
-                      _Code.INT if suffix.startswith("I") else _Code.NAT)
-            return (code, scalar)
+            return (code, _Code(_bindings.PARTITION_TAGS[self.metric.name]))
         return code
 
     @property
@@ -1153,24 +1131,6 @@ def make_user_measurement(input_domain, input_metric, function, privacy_map, *, 
                                        TO=TO, feature="honest-but-curious")
 
 
-def make_identity(input_domain, input_metric=None):
-    return _construct(Transformation, "space_identity", input_domain, input_metric)
-
-
-def make_laplace(input_domain, input_metric=None, scale=None):
-    return _construct(Measurement, "make_laplace", input_domain, input_metric, _bits(scale))
-
-
-def make_k_norm_staircase(input_domain, input_metric=None, *, epsilon, delta, r):
-    """Exact k-norm staircase noise with shell width delta and first radius r."""
-    return _construct(Measurement, "make_k_norm_staircase", input_domain, input_metric,
-                      _bits(epsilon), _bits(delta), _bits(r))
-
-
-def then_k_norm_staircase(*, epsilon, delta, r):
-    return _Partial(make_k_norm_staircase, epsilon=epsilon, delta=delta, r=r)
-
-
 def _make_threshold(name, input_domain, input_metric, scale, threshold):
     space = _space(input_domain, input_metric)
     code = space._carrier
@@ -1182,18 +1142,6 @@ def _make_threshold(name, input_domain, input_metric, scale, threshold):
     return Measurement(_call(name, space._h, _bits(scale), t._h))
 
 
-def make_laplace_threshold(input_domain, input_metric=None, *, scale, threshold):
-    return _make_threshold("make_laplace_threshold", input_domain, input_metric, scale, threshold)
-
-
-def make_gaussian_threshold(input_domain, input_metric=None, *, scale, threshold):
-    return _make_threshold("make_gaussian_threshold", input_domain, input_metric, scale, threshold)
-
-
-def make_gaussian(input_domain, input_metric=None, scale=None):
-    return _construct(Measurement, "make_gaussian", input_domain, input_metric, _bits(scale))
-
-
 def _selection_algorithm(algorithm):
     algorithms = {"exponential": 0, "permute_and_flip": 1}
     if algorithm not in algorithms:
@@ -1201,48 +1149,19 @@ def _selection_algorithm(algorithm):
     return algorithms[algorithm]
 
 
-def make_noisy_max(input_domain, input_metric=None, *, scale, algorithm, negate=False):
-    return _construct(Measurement, "make_noisy_max", input_domain, input_metric,
-                      _bits(scale), int(bool(negate)), _selection_algorithm(algorithm))
-
-
-def make_noisy_top_k(input_domain, input_metric=None, *, scale, k, algorithm, negate=False):
+def _selection_count(k):
     if not isinstance(k, int) or not 0 <= k < 2**64:
         raise ValueError("k must be a nonnegative integer representable as u64")
-    return _construct(Measurement, "make_noisy_top_k", input_domain, input_metric,
-                      _bits(scale), k, int(bool(negate)), _selection_algorithm(algorithm))
+    return k
 
 
-def make_randomized_response_bool(prob):
-    return Measurement(_call("make_rr", _bits(prob)))
-
-
-def then_identity():
-    return _Partial(make_identity)
-
-
-def then_laplace(scale):
-    return _Partial(make_laplace, scale=scale)
-
-
-def then_laplace_threshold(*, scale, threshold):
-    return _Partial(make_laplace_threshold, scale=scale, threshold=threshold)
-
-
-def then_gaussian_threshold(*, scale, threshold):
-    return _Partial(make_gaussian_threshold, scale=scale, threshold=threshold)
-
-
-def then_noisy_max(*, scale, algorithm, negate=False):
-    return _Partial(make_noisy_max, scale=scale, algorithm=algorithm, negate=negate)
-
-
-def then_noisy_top_k(*, scale, k, algorithm, negate=False):
-    return _Partial(make_noisy_top_k, scale=scale, k=k, algorithm=algorithm, negate=negate)
-
-
-def then_gaussian(scale):
-    return _Partial(make_gaussian, scale=scale)
+# Load the generated public constructors only after their helpers exist.
+_constructor_spec = spec_from_file_location(__package__ + "._constructors", _library_path.parent / "constructors.py")
+_constructors = module_from_spec(_constructor_spec)
+sys.modules[_constructor_spec.name] = _constructors
+_constructor_spec.loader.exec_module(_constructors)
+for _name in _constructors.MEASUREMENTS + _constructors.TRANSFORMATIONS:
+    globals()[_name] = getattr(_constructors, _name)
 
 
 def make_chain_tt(transformation1, transformation0):
