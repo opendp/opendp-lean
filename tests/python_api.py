@@ -721,3 +721,8 @@ assert rr(42) in range(3)
 rr = dp.m.make_randomized_response_index(3, 1.)
 assert rr(2) == 2 and rr(42) in range(3)
 assert rr.map(False).allows(0., 0.) and not rr.map(True).allows(100., 0.)
+
+# Nonconsecutive integer labels and actual quantized histogram debiasing.
+rr = dp.m.make_randomized_response(dp.int_domain(T=dp.i8), dp.discrete_distance(), [-7,42,9], 1.)
+assert rr(42) == 42 and rr(99) in [-7,42,9]
+assert dp.m.debias_randomized_response([1,3], 0.75) == [0.,4.]

@@ -45,6 +45,29 @@ def ffiMakeRRIndex (k bits : UInt64) : Option PackedMeasurement := do
 
 open FloatLib.Floats.Formats.BinaryInterchange
 
+@[export odp_lean_make_rr_labels]
+def ffiMakeRRLabels (s : PackedSpace) (categories : Value) (bits : UInt64) :
+    Option PackedMeasurement := do
+  match s with
+  | ⟨⟨.nat,.discrete⟩,d,_,_⟩ =>
+    let xs ← categories.as .natList
+    if !xs.all (fun x => @decide _ (d.carrierBounds.memberDecidable x)) then none else
+      let some m := makeRandomizedResponseCategoricalLabels d xs.toArray (Float.ofBits bits) | none
+      return packMeasurement ⟨.nat,.discrete⟩ .nat m
+  | ⟨⟨.int,.discrete⟩,d,_,_⟩ =>
+    let xs ← categories.as .intList
+    if !xs.all (fun x => @decide _ (d.carrierBounds.memberDecidable x)) then none else
+      let some m := makeRandomizedResponseCategoricalLabels d xs.toArray (Float.ofBits bits) | none
+      return packMeasurement ⟨.int,.discrete⟩ .int m
+  | _ => none
+
+@[export odp_lean_debias_rr_labels]
+def ffiDebiasRRLabels (counts : Value) (bits : UInt64) : Option Value := do
+  let xs ← counts.as .natList
+  let estimates ← debiasRandomizedResponseCategorical xs (Float.ofBits bits)
+  return .mk .f64Array (List.toFloatArray (estimates.map
+    (fun q => Numerics.toFloat (Model.ofRat FloatFormat.binary64 q))))
+
 def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
     Option PackedMeasurement := do
   let scale ← decodeFloat (Float.ofBits bits)

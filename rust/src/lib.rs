@@ -655,6 +655,22 @@ pub fn make_randomized_response_index(k: u64, prob: f64)
     Measurement::from_raw(native(|| unsafe { odp_make_rr_index(k, prob.to_bits()) })?)
 }
 
+/// Randomized response for distinct public integer labels.
+pub fn make_randomized_response<T: IntegerCarrier>(
+    input_domain: IntDomain<T>, input_metric: DiscreteDistance, categories: Vec<T>, prob: f64,
+) -> Fallible<Measurement<IntDomain<T>, DiscreteDistance, T>>
+where Vec<T>: Carrier {
+    let space = Space::new(input_domain, input_metric)?;
+    let labels = categories.pack()?;
+    Measurement::from_raw(native(|| unsafe { odp_make_rr_labels(space.0.ptr(), labels.ptr(), prob.to_bits()) })?)
+}
+
+/// Debias counts ordered by the public category list.
+pub fn debias_randomized_response(counts: Vec<u64>, prob: f64) -> Fallible<Vec<f64>> {
+    let counts = counts.pack()?;
+    Vec::<f64>::unpack(&value(|| unsafe { odp_debias_rr_labels(counts.ptr(), prob.to_bits()) })?)
+}
+
 pub struct PartialTransformation<DI: Domain, MI: Metric, DO: Domain, MO: Metric>(
     Box<dyn FnOnce(DI, MI) -> Fallible<Transformation<DI, MI, DO, MO>>>);
 impl<DI: Domain, MI: Metric, DO: Domain, MO: Metric> PartialTransformation<DI, MI, DO, MO> {
@@ -760,7 +776,7 @@ pub mod transformations {
     pub use crate::{make_identity, then_identity};
 }
 pub mod measurements {
-    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, make_randomized_response_index, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm};
+    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, make_randomized_response_index, make_randomized_response, debias_randomized_response, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm};
 }
 pub mod combinators {
     pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter};
