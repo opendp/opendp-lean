@@ -99,6 +99,40 @@ def concurrentReplay (admit : R → I → Option R) (initial : R) :
   | (q,a)::h => (concurrentReplay admit initial h).bind fun s =>
       concurrentReplayStep admit s q a
 
+/-- Unnormalized joint law of the independent hidden child states after
+    their prescribed local histories. The product construction includes
+    the child identities, so a registry cannot have the wrong shape. -/
+noncomputable def registryPrefixLaw (child : I → Protocol X Q A) (x : X) :
+    List (I × History Q A) → Law (List ((i : I) × (child i).State))
+  | [] => Law.dirac []
+  | (i,h)::rest =>
+    ((child i).prefixState x h |>.product (registryPrefixLaw child x rest)).push
+      fun (s,ss) => ⟨i,s⟩::ss
+
+theorem registryPrefixLaw_mass (child : I → Protocol X Q A) (x : X)
+    (histories : List (I × History Q A)) :
+    (∑' ss, registryPrefixLaw child x histories ss) =
+      (histories.map fun e => (child e.1).prefixWeight x e.2).prod := by
+  induction histories with
+  | nil => exact Law.dirac_probability []
+  | cons e rest ih =>
+    obtain ⟨i,h⟩ := e
+    let p := (child i).prefixState x h
+    let q := registryPrefixLaw child x rest
+    let f : (child i).State × List ((j : I) × (child j).State) →
+        List ((j : I) × (child j).State) := fun (s,ss) => ⟨i,s⟩::ss
+    change (∑' ss, (p.product q).push f ss) =
+      (child i).prefixWeight x h * (rest.map fun e => (child e.1).prefixWeight x e.2).prod
+    calc
+      _ = ∑' v, p.product q v := by
+        simpa only [mul_one] using (p.product q).push_expectation f (fun _ => 1)
+      _ = (∑' s, p s) * (∑' ss, q ss) := by
+        rw [tsum_prod']
+        simp only [Law.product,ENNReal.tsum_mul_left,ENNReal.tsum_mul_right]
+      _ = _ := by
+        rw [show (∑' ss, q ss) = _ from ih]
+        rfl
+
 /-- Candidate marginal prefix probability. The factorization theorem
     must identify this with the independently initialized hidden-state
     protocol's prefixWeight, not merely assume their equality. -/
