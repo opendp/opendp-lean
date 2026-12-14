@@ -99,6 +99,10 @@ class Metric(IntEnum):
     DISCRETE = 6
     ABSOLUTE_FLOAT = 8
     L1_FLOAT = 9
+    LINF = 11
+    LINF_MONOTONIC = 12
+    LINF_FLOAT = 13
+    LINF_FLOAT_MONOTONIC = 14
 
 
 class Domain:
@@ -215,6 +219,14 @@ def l2_distance(T=None):
     if T is None or T is float:
         return Metric.L2
     raise TypeError("unsupported L2 distance dtype")
+
+
+def linf_distance(T=None, *, monotonic=False):
+    if T is float:
+        return Metric.LINF_FLOAT_MONOTONIC if monotonic else Metric.LINF_FLOAT
+    if T is None or T is int or T is Nat:
+        return Metric.LINF_MONOTONIC if monotonic else Metric.LINF
+    raise TypeError("unsupported LInf distance dtype")
 
 
 def discrete_distance():
@@ -942,6 +954,11 @@ def make_gaussian(input_domain, input_metric=None, *, scale):
     return _construct(Measurement, "make_gaussian", input_domain, input_metric, _bits(scale))
 
 
+def make_exponential_max(input_domain, input_metric=None, *, scale, negate=False):
+    return _construct(Measurement, "make_exponential_max", input_domain, input_metric,
+                      _bits(scale), int(bool(negate)))
+
+
 def make_randomized_response_bool(prob):
     return Measurement(_call("make_rr", _bits(prob)))
 
@@ -952,6 +969,10 @@ def then_identity():
 
 def then_laplace(*, scale):
     return _Partial(make_laplace, scale=scale)
+
+
+def then_exponential_max(*, scale, negate=False):
+    return _Partial(make_exponential_max, scale=scale, negate=negate)
 
 
 def then_gaussian(*, scale):

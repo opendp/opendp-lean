@@ -1,0 +1,343 @@
+module
+
+public import OpenDP.Metrics
+public import OpenDP.Samplers.Selection
+public import OpenDP.Measures.BoundedRange
+
+@[expose] public section
+
+open scoped ENNReal
+
+namespace OpenDP
+
+open Compact (Sampler)
+
+set_option warningAsError true
+
+def orientedScore (negate : Bool) (s : Int) : Int :=
+  if negate then -s else s
+
+def scoreAt (x : Array Int) (i : Fin n) : Int :=
+  x[i.val]?.getD 0
+
+def scoreUpper (negate : Bool) (x : List Int) : Int :=
+  ((x.map (orientedScore negate)).max?).getD 0
+
+private theorem scoreAt_mem (x : List Int) (h : x.length = n) (i : Fin n) :
+    scoreAt x.toArray i ∈ x := by
+  have hi : i.val < x.length := by rw [h]; exact i.isLt
+  unfold scoreAt
+  rw [List.getElem?_toArray, List.getElem?_eq_getElem hi]
+  exact List.getElem_mem _
+
+private theorem scorePair_mem (x y : List Int) (hx : x.length = n)
+    (hy : y.length = n) (i : Fin n) :
+    (scoreAt x.toArray i, scoreAt y.toArray i) ∈ x.zip y := by
+  have hi : i.val < x.length := by rw [hx]; exact i.isLt
+  have hj : i.val < y.length := by rw [hy]; exact i.isLt
+  apply List.mem_of_getElem? (i := i.val)
+  apply List.getElem?_zip_eq_some.mpr
+  unfold scoreAt
+  rw [List.getElem?_toArray, List.getElem?_toArray,
+    List.getElem?_eq_getElem hi, List.getElem?_eq_getElem hj]
+  exact ⟨rfl,rfl⟩
+
+private theorem scoreUpper_bound (negate : Bool) (x : List Int)
+    (s : Int) (hs : s ∈ x) : orientedScore negate s ≤ scoreUpper negate x := by
+  have hm : orientedScore negate s ∈ x.map (orientedScore negate) :=
+    List.mem_map_of_mem hs
+  unfold scoreUpper
+  cases he : (x.map (orientedScore negate)).max? with
+  | none => rw [List.max?_eq_none_iff.mp he] at hm; simp at hm
+  | some m => exact (List.max?_le_iff he).1 (le_refl m) _ hm
+
+def gapNum (negate : Bool) (x : Array Int) (upper : Int)
+    (den : Nat) (i : Fin n) : Nat :=
+  (upper - orientedScore negate (scoreAt x i)).toNat * den
+
+private theorem gapNum_real (negate : Bool) (x : List Int) (hx : x.length = n)
+    (den : Nat) (i : Fin n) :
+    (gapNum negate x.toArray (scoreUpper negate x) den i : ℝ) =
+      ((scoreUpper negate x : ℝ) - (orientedScore negate (scoreAt x.toArray i) : ℝ)) * den := by
+  have h := scoreUpper_bound negate x _ (scoreAt_mem x hx i)
+  unfold gapNum
+  have he : (((scoreUpper negate x - orientedScore negate (scoreAt x.toArray i)).toNat : Nat) : Int) =
+      scoreUpper negate x - orientedScore negate (scoreAt x.toArray i) :=
+    Int.toNat_of_nonneg (sub_nonneg.mpr h)
+  have hr : (((scoreUpper negate x - orientedScore negate (scoreAt x.toArray i)).toNat : Nat) : ℝ) =
+      (scoreUpper negate x : ℝ) - (orientedScore negate (scoreAt x.toArray i) : ℝ) := by
+    exact_mod_cast he
+  rw [Nat.cast_mul,hr]
+
+/-- One linear preprocessing pass to find an offset and convert to a
+    random-access array. Proposals then access a single score in O(1). -/
+def integerExponentialChoice (n : Nat) (hn : 0 < n)
+    (num den : Nat) (hp : 0 < num) (negate : Bool) (x : List Int) : Sampler (Fin n) :=
+  let scores := x.toArray
+  let upper := scoreUpper negate x
+  Sampler.exponentialChoice n hn (gapNum negate scores upper den) (fun _ => num) (fun _ => hp)
+
+theorem integerExponentialChoice_normalized (n : Nat) (hn : 0 < n)
+    (num den : Nat) (hp : 0 < num) (negate : Bool) (x : List Int) :
+    (integerExponentialChoice n hn num den hp negate x).Normalized :=
+  Sampler.exponentialChoice_normalized _ _ _ _ _
+
+/-- Offsets cancel in the pairwise log-weight changes, even when the
+    two datasets have different maxima. Negation reverses the range. -/
+theorem integerExponentialChoice_logRange (n : Nat) (_hn : 0 < n)
+    (num den : Nat) (hp : 0 < num) (negate : Bool) (x y : List Int)
+    (hx : x.length = n) (hy : y.length = n) (D : Nat)
+    (hRange : ∀ i j : Fin n,
+      (scoreAt x.toArray i - scoreAt y.toArray i) -
+      (scoreAt x.toArray j - scoreAt y.toArray j) ≤ (D : Int))
+    (i j : Fin n) :
+    (-(gapNum negate x.toArray (scoreUpper negate x) den i : ℝ)/num -
+       (-(gapNum negate y.toArray (scoreUpper negate y) den i : ℝ)/num)) -
+    (-(gapNum negate x.toArray (scoreUpper negate x) den j : ℝ)/num -
+       (-(gapNum negate y.toArray (scoreUpper negate y) den j : ℝ)/num)) ≤
+       (den : ℝ)*(D : ℝ)/num := by
+  simp only [gapNum_real negate x hx, gapNum_real negate y hy]
+  have h (a b : Fin n) :
+      ((scoreAt x.toArray a : ℝ) - (scoreAt y.toArray a : ℝ)) -
+      ((scoreAt x.toArray b : ℝ) - (scoreAt y.toArray b : ℝ)) ≤ (D : ℝ) := by
+    exact_mod_cast hRange a b
+  have hs : (0 : ℝ) < num := by exact_mod_cast hp
+  have hr :
+      ((orientedScore negate (scoreAt x.toArray i) : ℝ) -
+       (orientedScore negate (scoreAt y.toArray i) : ℝ)) -
+      ((orientedScore negate (scoreAt x.toArray j) : ℝ) -
+       (orientedScore negate (scoreAt y.toArray j) : ℝ)) ≤ (D : ℝ) := by
+    cases negate
+    · simpa only [orientedScore, Bool.false_eq_true, ite_false] using h i j
+    · simp only [orientedScore, ite_true, Int.cast_neg]
+      linarith [h j i]
+  have hmul := mul_le_mul_of_nonneg_left hr (show (0 : ℝ) ≤ den by positivity)
+  field_simp
+  nlinarith
+
+theorem integerExponentialChoice_bound (n : Nat) (hn : 0 < n)
+    (num den : Nat) (hp : 0 < num) (negate : Bool) (x y : List Int)
+    (hx : x.length = n) (hy : y.length = n) (D : Nat)
+    (hRange : ∀ i j : Fin n,
+      (scoreAt x.toArray i - scoreAt y.toArray i) -
+      (scoreAt x.toArray j - scoreAt y.toArray j) ≤ (D : Int))
+    (event : Fin n → Bool) :
+    Law.mass (integerExponentialChoice n hn num den hp negate x).law event ≤
+      ENNReal.ofReal (Real.exp ((den : ℝ)*(D : ℝ)/num)) *
+        Law.mass (integerExponentialChoice n hn num den hp negate y).law event := by
+  unfold integerExponentialChoice
+  apply Sampler.exponentialChoice_range
+  exact integerExponentialChoice_logRange n hn num den hp negate x y hx hy D hRange
+
+
+/-- The same log-weight range controls the width of the privacy loss:
+    the two log normalizers add a constant independent of the candidate. -/
+theorem exponentialChoice_zCDP (n : Nat) (hn : 0 < n)
+    (num den num' den' : Fin n → Nat)
+    (hd : ∀ i, 0 < den i) (hd' : ∀ i, 0 < den' i)
+    (D : Rat) (hD : 0 ≤ D)
+    (hRange : ∀ i j,
+      (-(num i : ℝ)/(den i : ℝ) - (-(num' i : ℝ)/(den' i : ℝ))) -
+      (-(num j : ℝ)/(den j : ℝ) - (-(num' j : ℝ)/(den' j : ℝ))) ≤ (D : ℝ)) :
+    ZCDP.Holds (D^2/8) (Sampler.exponentialChoice n hn num den hd).law
+      (Sampler.exponentialChoice n hn num' den' hd').law := by
+  classical
+  let p := Sampler.exponentialChoice n hn num den hd
+  let q := Sampler.exponentialChoice n hn num' den' hd'
+  let u (i : Fin n) : ℝ := -(num i : ℝ)/(den i : ℝ)
+  let v (i : Fin n) : ℝ := -(num' i : ℝ)/(den' i : ℝ)
+  obtain ⟨a, ha, hp⟩ := Sampler.exponentialChoice_proportional n hn num den hd
+  obtain ⟨b, hb, hq⟩ := Sampler.exponentialChoice_proportional n hn num' den' hd'
+  let loss (i : Fin n) : ℝ := Real.log a - Real.log b + u i - v i
+  change ∀ i, (p.law i).toReal = a * Real.exp (u i) at hp
+  change ∀ i, (q.law i).toReal = b * Real.exp (v i) at hq
+  have hr (i j : Fin n) : loss i - loss j ≤ (D : ℝ) := by
+    change Real.log a - Real.log b + u i - v i -
+      (Real.log a - Real.log b + u j - v j) ≤ (D : ℝ)
+    have h : u i - v i - (u j - v j) ≤ (D : ℝ) := hRange i j
+    linarith
+  let losses := Finset.univ.image loss
+  have hne : losses.Nonempty := ⟨loss ⟨0,hn⟩, Finset.mem_image.mpr ⟨_, Finset.mem_univ _, rfl⟩⟩
+  let lo := losses.min' hne
+  obtain ⟨j, _, hj⟩ := Finset.mem_image.mp (Finset.min'_mem losses hne)
+  have hRange' (i : Fin n) : lo ≤ loss i ∧ loss i ≤ lo+(D : ℝ) := by
+    constructor
+    · exact Finset.min'_le losses _ (Finset.mem_image.mpr ⟨i, Finset.mem_univ _, rfl⟩)
+    · have h := hr i j
+      change loss j = lo at hj
+      linarith
+  refine boundedRange_zCDP p.law q.law
+    (Sampler.exponentialChoice_normalized n hn num den hd)
+    (Sampler.exponentialChoice_normalized n hn num' den' hd') ?_ loss lo D hD hRange' ?_
+  · intro i hz
+    have h := hp i
+    rw [hz, ENNReal.toReal_zero] at h
+    exact (mul_pos ha (Real.exp_pos _)).ne' h.symm
+  · intro i
+    rw [hp, hq]
+    change b * Real.exp (v i) = a * Real.exp (u i) * Real.exp (-(Real.log a - Real.log b + u i - v i))
+    rw [mul_assoc a, ← Real.exp_add]
+    rw [show u i + -(Real.log a - Real.log b + u i - v i) =
+      Real.log b - Real.log a + v i by ring, Real.exp_add,
+      Real.exp_sub, Real.exp_log hb, Real.exp_log ha]
+    field_simp
+
+theorem integerExponentialChoice_zCDP (n : Nat) (hn : 0 < n)
+    (num den : Nat) (hp : 0 < num) (negate : Bool) (x y : List Int)
+    (hx : x.length = n) (hy : y.length = n) (D : Nat)
+    (hRange : ∀ i j : Fin n,
+      (scoreAt x.toArray i - scoreAt y.toArray i) -
+      (scoreAt x.toArray j - scoreAt y.toArray j) ≤ (D : Int)) :
+    ZCDP.Holds (((den : Rat)*(D : Rat)/num)^2/8)
+      (integerExponentialChoice n hn num den hp negate x).law
+      (integerExponentialChoice n hn num den hp negate y).law := by
+  unfold integerExponentialChoice
+  apply exponentialChoice_zCDP
+  · positivity
+  · intro i j
+    push_cast
+    exact integerExponentialChoice_logRange n hn num den hp negate x y hx hy D hRange i j
+
+/-- Fixed positive size is checked at construction; the measurement
+    releases only an index, not a score. -/
+def makeIntegerExponentialMax (domain : VectorDomain (IntDomain Int))
+    (metric : LInfDistance Nat) (n : Nat) (hn : 0 < n)
+    (hsize : domain.size = some n) (num den : Nat) (hp : 0 < num)
+    (negate : Bool := false) :
+    Measurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) Nat :=
+  let m : Measurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) (Fin n) := {
+    inputDomain := domain
+    inputMetric := metric
+    inputCompatible := True.intro
+    eval := integerExponentialChoice n hn num den hp negate
+    map d :=
+      let e := (den : Rat)*(metric.rangeBound d : Rat)/num
+      PrivacyGuarantee.symmetric { DirectionalGuarantee.pureDP (Numerics.roundUp e) with
+        zcdp := some ⟨e^2/8,0⟩ }
+    normalized x _ := integerExponentialChoice_normalized n hn num den hp negate x
+    private' x y d hx hy h := by
+      have hx' : x.length = n := by simpa only [hsize] using hx.1
+      have hy' : y.length = n := by simpa only [hsize] using hy.1
+      have hR (i j : Fin n) :
+          (scoreAt x.toArray i - scoreAt y.toArray i) -
+          (scoreAt x.toArray j - scoreAt y.toArray j) ≤ (metric.rangeBound d : Int) :=
+        integerLInfClose_range h (scorePair_mem x y hx' hy' i) (scorePair_mem x y hx' hy' j)
+      have sound (u v : List Int) (hu : u.length = n) (hv : v.length = n)
+          (hR' : ∀ i j : Fin n,
+            (scoreAt u.toArray i - scoreAt v.toArray i) -
+            (scoreAt u.toArray j - scoreAt v.toArray j) ≤ (metric.rangeBound d : Int)) :
+          (let e := (den : Rat)*(metric.rangeBound d : Rat)/num
+           { DirectionalGuarantee.pureDP (Numerics.roundUp e) with
+             zcdp := some ⟨e^2/8,0⟩ }).Holds
+            (integerExponentialChoice n hn num den hp negate u).law
+            (integerExponentialChoice n hn num den hp negate v).law := by
+        let e := (den : Rat)*(metric.rangeBound d : Rat)/num
+        have pure : (DirectionalGuarantee.pureDP (Numerics.roundUp e)).Holds
+            (integerExponentialChoice n hn num den hp negate u).law
+            (integerExponentialChoice n hn num den hp negate v).law := by
+          apply DirectionalGuarantee.pureDP_sound
+          apply MaxDivergence.of_exp_bound
+          · dsimp [e]; positivity
+          · intro event
+            dsimp [e]
+            push_cast
+            exact integerExponentialChoice_bound n hn num den hp negate u v hu hv _ hR' event
+        have z := DirectionalGuarantee.zCDP_sound (e^2/8) _ _
+          (integerExponentialChoice_zCDP n hn num den hp negate u v hu hv _ hR')
+        exact ⟨pure.1,pure.2.1,pure.2.2.1,z.2.2.2.1,pure.2.2.2.2⟩
+      constructor
+      · exact sound x y hx' hy' hR
+      · apply sound y x hy' hx'
+        intro i j
+        have hh := hR j i
+        omega
+  }
+  m.postprocess Fin.val
+
+/-- Decode scale exactly; no rational interchange is required by callers. -/
+def makeExponentialMax (domain : VectorDomain (IntDomain Int))
+    (metric : LInfDistance Nat) (scale : Float) (negate : Bool := false) :
+    Option (Measurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) Nat) := do
+  let s ← decodeFloat scale
+  match hs : domain.size with
+  | none => none
+  | some n =>
+    if hn : 0 < n then
+      if hp : 0 < s.num.toNat then
+        some (makeIntegerExponentialMax domain metric n hn hs s.num.toNat s.den hp negate)
+      else none
+    else none
+
+def makeExponentialMaxFloatDistance (domain : VectorDomain (IntDomain Int))
+    (metric : LInfDistance Float) (scale : Float) (negate : Bool := false) :
+    Option (Measurement (VectorDomain (IntDomain Int)) (LInfDistance Float) Nat) := do
+  let s ← decodeFloat scale
+  match hs : domain.size with
+  | none => none
+  | some n =>
+    if hn : 0 < n then
+      if hp : 0 < s.num.toNat then
+        let m := makeIntegerExponentialMax domain {monotonic := metric.monotonic}
+          n hn hs s.num.toNat s.den hp negate
+        some (m.withDistance metric integralFloatRadius True.intro
+          (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h))
+      else none
+    else none
+
+/-- Unsigned scores embed exactly in Int. Only the input representation
+    changes; the release index and privacy certificate are unchanged. -/
+def makeNatIntegerExponentialMax (domain : VectorDomain (IntDomain Nat))
+    (metric : LInfDistance Nat) (n : Nat) (hn : 0 < n)
+    (hsize : domain.size = some n) (num den : Nat) (hp : 0 < num)
+    (negate : Bool := false) :
+    Measurement (VectorDomain (IntDomain Nat)) (LInfDistance Nat) Nat :=
+  let target : VectorDomain (IntDomain Int) := {size := some n, elementDomain := {}}
+  let f : Transformation (VectorDomain (IntDomain Nat)) (LInfDistance Nat)
+      (VectorDomain (IntDomain Int)) (LInfDistance Nat) := {
+    inputDomain := domain
+    inputMetric := metric
+    outputDomain := target
+    outputMetric := metric
+    eval := List.map Int.ofNat
+    map := id
+    inputCompatible := True.intro
+    outputCompatible := True.intro
+    valid := by
+      intro xs hx
+      have h : xs.length = n := by simpa only [hsize] using hx.1
+      exact ⟨by simpa only [List.length_map] using h,
+        fun _ _ => ⟨⟨True.intro,True.intro⟩,⟨True.intro,True.intro⟩⟩⟩
+    stable _ _ _ _ _ h := h }
+  thenMeasurementCompatible f
+    (makeIntegerExponentialMax target metric n hn rfl num den hp negate) rfl rfl
+
+def makeNatExponentialMax (domain : VectorDomain (IntDomain Nat))
+    (metric : LInfDistance Nat) (scale : Float) (negate : Bool := false) :
+    Option (Measurement (VectorDomain (IntDomain Nat)) (LInfDistance Nat) Nat) := do
+  let s ← decodeFloat scale
+  match hs : domain.size with
+  | none => none
+  | some n =>
+    if hn : 0 < n then
+      if hp : 0 < s.num.toNat then
+        some (makeNatIntegerExponentialMax domain metric n hn hs s.num.toNat s.den hp negate)
+      else none
+    else none
+
+def makeNatExponentialMaxFloatDistance (domain : VectorDomain (IntDomain Nat))
+    (metric : LInfDistance Float) (scale : Float) (negate : Bool := false) :
+    Option (Measurement (VectorDomain (IntDomain Nat)) (LInfDistance Float) Nat) := do
+  let s ← decodeFloat scale
+  match hs : domain.size with
+  | none => none
+  | some n =>
+    if hn : 0 < n then
+      if hp : 0 < s.num.toNat then
+        let m := makeNatIntegerExponentialMax domain {monotonic := metric.monotonic}
+          n hn hs s.num.toNat s.den hp negate
+        some (m.withDistance metric integralFloatRadius True.intro
+          (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h))
+      else none
+    else none
+
+end OpenDP

@@ -104,3 +104,16 @@ fn typed_composition_failure() -> Fallible<()> {
     assert!(matches!(a.then(&b), Err(Error::DomainMismatch)));
     Ok(())
 }
+
+
+#[test]
+fn exponential_selection() -> Fallible<()> {
+    let domain = VectorDomain::new(IntDomain::<u64>::default()).with_size(2);
+    let metric = LInfDistance::<f64>::new(true);
+    let select = then_exponential_max(1., true).fix(domain.clone(), metric)?;
+    assert_eq!(select.input_space()?, (domain, metric));
+    assert!(select.map(&1.5)?.allows_zcdp((1, 8))?);
+    assert!(!select.map(&1.5)?.allows_zcdp((1, 9))?);
+    assert!(select.invoke(&vec![u64::MAX, u64::MAX - 1])? < 2);
+    Ok(())
+}

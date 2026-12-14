@@ -253,3 +253,15 @@ domain = dp.vector_domain(dp.int_domain(T=dp.u64), size=2)
 g = (domain, dp.l2_distance(T=float)) >> dp.m.then_gaussian(scale=2.)
 assert g.input_domain == domain and g.map(2.).allows_zcdp(Fraction(1, 2))
 assert all(0 <= x < 2**64 for x in g([0, 2**64 - 1]))
+
+
+
+# A selection measurement round-trips its stateful metric and exposes both
+# certified bounds, independent of the chosen accounting representation.
+scores = dp.vector_domain(dp.int_domain(T=dp.u64), size=2)
+metric = dp.linf_distance(T=float, monotonic=True)
+select = (scores, metric) >> dp.m.then_exponential_max(scale=1., negate=True)
+assert select.input_domain == scores and select.input_metric == metric
+assert select.map(1.5).allows(1., 0.) and select.map(1.5).allows_zcdp(0.125)
+assert not select.map(1.5).allows_zcdp(0.124)
+assert select([2**64-1, 2**64-2]) in (0, 1)

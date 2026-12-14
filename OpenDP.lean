@@ -134,6 +134,8 @@ inductive MetricKey where
   | l1Nat
   | l1Float
   | l2Float
+  | lInfNat (monotonic : Bool)
+  | lInfFloat (monotonic : Bool)
   | discrete
   deriving DecidableEq
 
@@ -255,6 +257,8 @@ abbrev MetricKey.spec : MetricKey → MetricSpec
   | .l1Nat => registerMetric (L1Distance Nat) .nat rfl 4 .unit
   | .l1Float => registerMetric (L1Distance Float) .float rfl 9 .unit
   | .l2Float => registerMetric (L2Distance Float) .float rfl 5 .unit
+  | .lInfNat b => registerMetric (LInfDistance Nat) .nat rfl (if b then 12 else 11) ⟨b⟩
+  | .lInfFloat b => registerMetric (LInfDistance Float) .float rfl (if b then 14 else 13) ⟨b⟩
   | .discrete => registerMetric DiscreteDistance .bool rfl 6 .unit
 
 /-- A single metric selector namespace for every foreign domain constructor. -/
@@ -269,6 +273,10 @@ def MetricKey.ofSelector : UInt8 → Option MetricKey
   | 8 => some .absoluteFloat
   | 9 => some .l1Float
   | 10 => some .absoluteRat
+  | 11 => some (.lInfNat false)
+  | 12 => some (.lInfNat true)
+  | 13 => some (.lInfFloat false)
+  | 14 => some (.lInfFloat true)
   | _ => none
 
 abbrev SpaceKey.D (k : SpaceKey) : Type := k.domain.spec.D
@@ -809,6 +817,27 @@ def RuntimeMeasurement.pair (p q : RuntimeMeasurement) : Except Error RuntimeMea
         let ga ← a.read .guarantee
         let gb ← b.read .guarantee
         return ⟨.guarantee, ga.product gb⟩) (p.trust ||| q.trust)
+
+/-- Selection has a fixed algorithm, independent of privacy reporting. -/
+@[export odp_lean_make_exponential_max]
+def ffiMakeExponentialMax (s : PackedSpace) (bits : UInt64) (negate : UInt8) :
+    Option RuntimeMeasurement := do
+  let scale := Float.ofBits bits
+  let neg := negate != 0
+  match s with
+  | ⟨⟨.intList,.lInfNat b⟩,d,m,_⟩ =>
+    let p ← makeExponentialMax d m scale neg
+    return .verified ⟨⟨.intList,.lInfNat b⟩,.nat,p,none⟩
+  | ⟨⟨.intList,.lInfFloat b⟩,d,m,_⟩ =>
+    let p ← makeExponentialMaxFloatDistance d m scale neg
+    return .verified ⟨⟨.intList,.lInfFloat b⟩,.nat,p,none⟩
+  | ⟨⟨.natList,.lInfNat b⟩,d,m,_⟩ =>
+    let p ← makeNatExponentialMax d m scale neg
+    return .verified ⟨⟨.natList,.lInfNat b⟩,.nat,p,none⟩
+  | ⟨⟨.natList,.lInfFloat b⟩,d,m,_⟩ =>
+    let p ← makeNatExponentialMaxFloatDistance d m scale neg
+    return .verified ⟨⟨.natList,.lInfFloat b⟩,.nat,p,none⟩
+  | _ => none
 
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : RuntimeTransformation) (q : RuntimeMeasurement) :

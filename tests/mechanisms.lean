@@ -602,3 +602,58 @@ run_cmd do
   let other := query
   unless (← query m).isSome && (← other m).isNone && (← other fair).isSome do
     throw (IO.userError "queryable did not enforce its shared budget")
+
+
+
+-- Mixed-sign changes attain twice the coordinate radius, and are not
+-- monotonic. Zero differences do not prevent a common weak direction.
+example : integerLInfClose ({} : LInfDistance Nat) [1,0] [0,1] 1 := by
+  unfold integerLInfClose
+  decide
+
+example : ¬ integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,1] 1 := by
+  unfold integerLInfClose
+  decide
+
+example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0] 1 := by
+  unfold integerLInfClose
+  decide
+
+-- The exponential choice retries rejected proposals, not final outputs.
+#eval show IO Unit from do
+  let p := OpenDP.Compact.Sampler.exponentialChoice 2 (by decide)
+    (fun i => i.val) (fun _ => 1) (by intro _; decide)
+  unless p.logical [1,1,0,42] == some ((0 : Fin 2),[42]) &&
+      p.logical [1,0,2,42] == some ((1 : Fin 2),[42]) &&
+      p.logical [1,1] == none do
+    throw (IO.userError "exponential selection retry or cursor mismatch")
+
+-- Common shifts do not affect sampling, including negative scores.
+-- Minimum selection reverses the orientation without machine overflow.
+#eval show IO Unit from do
+  let domain : VectorDomain (IntDomain Int) := {elementDomain := {}, size := some 2}
+  let metric : LInfDistance Nat := {monotonic := true}
+  let some m := makeExponentialMax domain metric 1
+    | throw (IO.userError "exponential max rejected")
+  let some r := makeExponentialMax domain metric 1 true
+    | throw (IO.userError "exponential min rejected")
+  unless (m.eval ([-10,-11] : List Int)).logical [1,1,0,42] == some (0,[42]) &&
+      (m.eval ([5,4] : List Int)).logical [1,1,0,42] == some (0,[42]) &&
+      (r.eval ([-10,-11] : List Int)).logical [0,1,1,42] == some (1,[42]) &&
+      (epsilon (m.map (1 : Nat))).toNatBits == (Numerics.ofFloat 1).toNatBits &&
+      (m.map (1 : Nat)).forward.zcdp.map (·.rho) == some (1/8 : Rat) &&
+      (makeExponentialMax {elementDomain := {}} metric 1).isNone &&
+      (makeExponentialMax domain metric 0).isNone do
+    throw (IO.userError "exponential max orientation, map or validation")
+
+-- An unsigned score larger than the signed machine range still participates
+-- in exact gap arithmetic. Fractional radii round down on integer scores.
+#eval show IO Unit from do
+  let domain : VectorDomain (IntDomain Nat) := {
+    elementDomain := {carrierBounds := unsignedCarrierBounds 64}, size := some 2}
+  let some m := makeNatExponentialMaxFloatDistance domain {monotonic := true} 1
+    | throw (IO.userError "unsigned exponential max rejected")
+  let scores : List Nat := [18446744073709551615,18446744073709551614]
+  unless (m.eval scores).logical [1,1,0,42] == some (0,[42]) &&
+      (epsilon (m.map (1.5 : Float))).toNatBits == (Numerics.ofFloat 1).toNatBits do
+    throw (IO.userError "unsigned selection or fractional radius")
