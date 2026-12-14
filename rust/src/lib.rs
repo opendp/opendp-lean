@@ -619,6 +619,29 @@ impl<D: Domain, M: Metric, T: 'static> Measurement<D, M, T> {
             }))
     }
 }
+/// A fixed bound, using the same variants as OpenDP's MultiDP API.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PrivacyBudget {
+    ApproxDP(f64, f64),
+    ZCDP(f64, f64),
+    RenyiDP(f64, f64, f64),
+}
+
+impl PrivacyBudget {
+    pub fn allows(&self, guarantee: &PrivacyGuarantee) -> Result<bool> {
+        let g = guarantee.0.ptr();
+        let value = match *self {
+            Self::ApproxDP(e, d) =>
+                status(|out| unsafe { odp_guarantee_allows_f64(g, e.to_bits(), d.to_bits(), out) })?,
+            Self::ZCDP(r, d) =>
+                status(|out| unsafe { odp_guarantee_allows_approx_zcdp(g, r.to_bits(), d.to_bits(), out) })?,
+            Self::RenyiDP(a, e, d) =>
+                status(|out| unsafe { odp_guarantee_allows_renyi(g, a.to_bits(), e.to_bits(), d.to_bits(), out) })?,
+        };
+        Ok(value != 0)
+    }
+}
+
 pub struct PrivacyGuarantee(Value);
 impl PrivacyGuarantee {
     pub fn allows(&self, epsilon: f64, delta: (u64, u64)) -> Result<bool> {
@@ -739,7 +762,10 @@ pub fn make_chain_pm<D: Domain, M: Metric, T: 'static, U: 'static>(
 }
 
 pub mod core {
-    pub use crate::{Domain, Metric, Transformation, Measurement, PartialTransformation, PartialMeasurement};
+    pub use crate::{Domain, Metric, Transformation, Measurement, PartialTransformation, PartialMeasurement, Queryable};
+}
+pub mod measures {
+    pub use crate::{PrivacyBudget, PrivacyGuarantee};
 }
 pub mod domains {
     pub use crate::{IntDomain, FloatDomain, BoolDomain, VectorDomain, FloatArrayDomain};
@@ -754,7 +780,7 @@ pub mod measurements {
     pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm};
 }
 pub mod combinators {
-    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition};
+    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition};
 }
 pub mod error {
     pub use crate::{Error, Fallible};
@@ -777,4 +803,47 @@ pub fn make_composition<D: Domain, M: Metric, T: 'static>(
             }).collect()
         }),
     )
+}
+
+/// A stateful release of an interactive measurement. The native state owns
+/// the privacy accounting; Rust only decodes the child measurement's output.
+pub struct Queryable<D: Domain, M: Metric>(Value, PhantomData<(D, M)>);
+impl<D: Domain, M: Metric> Queryable<D, M> {
+    fn unpack(v: &Value) -> Result<Self> {
+        Ok(Self(value(|| unsafe { odp_value_retain(v.ptr()) })?, PhantomData))
+    }
+
+    pub fn eval<T: 'static>(&self, measurement: &Measurement<D, M, T>) -> Result<T> {
+        let release = Value::new(result(|out| unsafe {
+            odp_queryable_eval(self.0.ptr(), measurement.0.ptr(), out)
+        })?)?;
+        (measurement.1)(&release)
+    }
+}
+
+/// Fixed per-query privacy allocations. Supports homogeneous exact budgets
+/// (pure DP, zCDP, or RDP at a common order) and one-shot children.
+pub fn make_adaptive_composition<D: Domain + 'static, M: Metric + 'static>(
+    input_domain: D, input_metric: M, d_in: M::Distance, d_mids: Vec<PrivacyBudget>,
+) -> Result<Measurement<D, M, Queryable<D, M>>> {
+    use PrivacyBudget::*;
+    let first = d_mids.first().copied().unwrap_or(ApproxDP(0., 0.));
+    let costs: Vec<f64> = d_mids.into_iter().map(|budget| match (first, budget) {
+        (ApproxDP(..), ApproxDP(e, delta)) | (ZCDP(..), ZCDP(e, delta)) if delta == 0. => Ok(e),
+        (RenyiDP(a, ..), RenyiDP(b, e, delta)) if a == b && delta == 0. => Ok(e),
+        _ => Err(Error::InvalidDistance),
+    }).collect::<Result<_>>()?;
+    let space = Space::new(input_domain, input_metric)?;
+    let d = d_in.pack()?;
+    let budgets = costs.pack()?;
+    let ptr = match first {
+        RenyiDP(order, ..) => result(|out| unsafe {
+            odp_make_adaptive_renyi(space.0.ptr(), d.ptr(), budgets.ptr(), order.to_bits(), out)
+        })?,
+        _ => result(|out| unsafe {
+            odp_make_adaptive_composition(space.0.ptr(), d.ptr(), budgets.ptr(),
+                u8::from(matches!(first, ZCDP(..))), out)
+        })?,
+    };
+    Measurement::from_parts(ptr, Rc::new(Queryable::unpack))
 }

@@ -145,3 +145,21 @@ fn exponential_selection() -> Fallible<()> {
     assert!(select.invoke(&vec![u64::MAX, u64::MAX - 1])? < 2);
     Ok(())
 }
+
+#[test]
+fn typed_adaptive_composition() -> Fallible<()> {
+    use opendp::measures::PrivacyBudget::RenyiDP;
+    let domain = IntDomain::<i64>::default();
+    let metric = AbsoluteDistance::<u64>::default();
+    let compositor = make_adaptive_composition(domain.clone(), metric, 1,
+        vec![RenyiDP(4., 0.5, 0.), RenyiDP(4., 2., 0.)])?;
+    assert!(RenyiDP(4., 2.5, 0.).allows(&compositor.map(&1)?)?);
+    let q = compositor.invoke(&0)?;
+    let expensive = make_gaussian(domain.clone(), metric, 1.)?;
+    let cheap = make_gaussian(domain, metric, 2.)?.postprocess(|v| v.to_string())?;
+    assert!(q.eval(&expensive).is_err());
+    let _: String = q.eval(&cheap)?;
+    let _: i64 = q.eval(&expensive)?;
+    assert!(q.eval(&cheap).is_err());
+    Ok(())
+}
