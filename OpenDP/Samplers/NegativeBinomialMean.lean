@@ -94,13 +94,6 @@ theorem negativeBinomial_normalizer_hasSum (shift den : Nat) (hd : 0 < den)
     ring
 
 
-/-- At eta=0 the acceptance product telescopes to 1/(n+1). -/
-theorem negativeBinomialWeight_zeroShape (den : Nat) (hd : 0 < den) (n : Nat) :
-    (negativeBinomialWeight den den n).toReal = 1/(n+1 : ℝ) := by
-  rw [negativeBinomialWeight_choose den den hd n]
-  have hd' : (den : ℝ) ≠ 0 := by exact_mod_cast Nat.ne_of_gt hd
-  rw [div_self hd',sub_self,zero_add,Ring.choose_natCast,Nat.choose_self,Nat.cast_one]
-
 theorem negativeBinomial_normalizer_zeroShape_hasSum (den : Nat) (hd : 0 < den)
     (q : ℝ) (hq : 0 < q) (hq1 : q < 1) :
     HasSum (fun n : Nat => (negativeBinomialWeight den den n).toReal*q^n)
@@ -155,25 +148,6 @@ theorem positiveCount_expected (p : Sampler Nat) (hp : p.Normalized)
     rw [hlaw,Nat.cast_succ]
     ring
   simpa using (hasSum_nat_add_iff (f := fun n : Nat => (n : ℝ)*(p.law n).toReal) 1).1 ht
-
-/-- Convert the exponential proposal's accepted mass into the weights
-    used in the analytic series. The normalization constant is shared
-    across all positive counts. -/
-theorem negativeBinomialExp_proportional (num rateDen shift shapeDen : Nat)
-    (hr : 0 < rateDen) (hn : 0 < num) (hs : 0 < shapeDen) (hle : shift ≤ 2*shapeDen) :
-    ∃ c : ℝ, ∀ n : Nat,
-      ((negativeBinomialExp num rateDen shift shapeDen hr hn hs).law (n+1)).toReal =
-        c*((negativeBinomialWeight shift shapeDen n).toReal*
-          (Real.exp (-(num : ℝ)/(rateDen : ℝ)))^n) := by
-  refine ⟨((laplaceMagnitude rateDen num hr hn).law 0).toReal /
-      (1-((negativeBinomialTrial (laplaceMagnitude rateDen num hr hn) shift shapeDen hs).law
-        (.inr ())).toReal),?_⟩
-  intro n
-  rw [negativeBinomialExp_law num rateDen shift shapeDen hr hn hs hle,
-    ENNReal.toReal_mul,ENNReal.toReal_mul,ENNReal.toReal_pow,
-    ENNReal.toReal_ofReal (Real.exp_nonneg _)]
-  ring
-
 
 /-- Expected count at a nonzero shape, stated directly in terms of the
     exact exponential rate passed to the executable sampler. -/
