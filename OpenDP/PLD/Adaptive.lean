@@ -127,4 +127,61 @@ theorem fixedSlots_view_bound (g : Grid) (reply : X → Q → Law A)
   simp only [Protocol.view,fixedSlotProtocol,Law.dirac_bind]
   exact fixedSlots_run_bound g reply hreply admit slots x y hcost analyst n slots hs []
 
+section
+variable [Domain D] [Metric K] [MetricSpace D K]
+
+/-- The allocation check uses the actual verified query map, not a
+    claimed cost supplied by the analyst. -/
+def slotAdmits (domain : D) (metric : K) (d : Metric.Distance K) {g : Grid}
+    (a : State g) (q : CompatibleQuery domain metric A) : Bool :=
+  a.dominatesGuarantee (q.val.map d)
+
+/-- Internal constructor for the PLD accounting case of fixed adaptive
+    composition. The public map exposes only a privacy profile. -/
+noncomputable def fixedSlotsMeasurement (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (g : Grid) (slots : List (State g)) (hs : ∀ a ∈ slots, a.Valid) :
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
+  let total := composeSlots g slots
+  let guarantee : PrivacyGuarantee :=
+    ⟨{profile := some (total.profile false)},{profile := some (total.profile true)}⟩
+  { inputDomain := domain
+    inputMetric := metric
+    inputCompatible := hc
+    protocol := fixedSlotProtocol (fun x q => (q.val.eval x.val).law)
+      (measurementFilter_normalized domain metric) (slotAdmits domain metric dIn) slots
+    map := fun d => if covers d then some guarantee else none
+    private' := by
+      intro x y d budget hxy hbudget
+      by_cases hd : covers d = true
+      · have he : guarantee = budget := by simpa [hd] using hbudget
+        subst budget
+        have hcost (a : State g) (q : CompatibleQuery domain metric A)
+            (ha : slotAdmits domain metric dIn a q = true) :
+            Law.HockeyStickLE (q.val.eval x.val).law (q.val.eval y.val).law
+              (a.law false) (a.law true) := by
+          have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
+            rw [q.property.1,q.property.2]
+            exact hcover d x.val y.val hd hxy
+          exact (a.dominatesGuarantee_sound (q.val.map dIn) _ _
+            (measurementFilter_normalized domain metric x q)
+            (measurementFilter_normalized domain metric y q)
+            (q.val.private' x.val y.val dIn
+              (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose) ha).2
+        intro analyst n
+        let p := fixedSlotProtocol (fun (x : ValidInput domain) (q : CompatibleQuery domain metric A) =>
+          (q.val.eval x.val).law) (measurementFilter_normalized domain metric) (slotAdmits domain metric dIn) slots
+        have hbound := fixedSlots_view_bound g _ (measurementFilter_normalized domain metric)
+          (slotAdmits domain metric dIn) slots hs x y hcost analyst n
+        have hprofile := total.profile_sound (composeSlots_valid g slots hs)
+          (p.view x analyst n) (p.view y analyst n)
+          (p.view_probability x analyst n) (p.view_probability y analyst n) hbound
+        simpa [guarantee,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,OptionalHolds] using hprofile
+      · simp [hd] at hbudget }
+
+end
+
 end OpenDP.PLD

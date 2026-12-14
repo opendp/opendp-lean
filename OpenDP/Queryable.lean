@@ -60,20 +60,27 @@ def newPureDPQueryable (domain : D) (metric : K)
       return a)
   return fun m => query m.toMeasurement
 
-/-- Internal driver for fixed allocations. The same slot transition is
-    used by the protocol proof; no unused budget is carried forward. -/
-def newFixedBudgetQueryable (domain : D) (metric : K)
-    (d : Metric.Distance K) (x : ValidInput domain) (slots : List Rat) :
+/-- Verified fixed-allocation driver. Each accounting rule supplies its
+    public charge transition; execution and state ownership are shared. -/
+def newFixedSlotQueryable (domain : D) (metric : K)
+    (d : Metric.Distance K) (x : ValidInput domain) (slots : List R)
+    (charge : List R → PrivacyGuarantee → Option (List R)) :
     IO (VerifiedMeasurement D K A → IO (Option A)) := do
-  if slots.any (fun e => e < 0) then throw (IO.userError "negative privacy allocation")
   let query ← newBudgetQueryableWith (F := Id) (S := Sampler)
-    domain metric d x slots (fun r g => fixedBudgetCharge r g.finitePureCost)
+    domain metric d x slots charge
     pure (fun p => do
       let h ← IO.FS.Handle.mk "/dev/urandom" .read
       let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
       let (a,_) ← p.runBuffered h c
       return a)
   return fun m => query m.toMeasurement
+
+/-- Fixed pure-DP allocations do not transfer unused budget. -/
+def newFixedBudgetQueryable (domain : D) (metric : K)
+    (d : Metric.Distance K) (x : ValidInput domain) (slots : List Rat) :
+    IO (VerifiedMeasurement D K A → IO (Option A)) := do
+  if slots.any (fun e => e < 0) then throw (IO.userError "negative privacy allocation")
+  newFixedSlotQueryable domain metric d x slots (fun r g => fixedBudgetCharge r g.finitePureCost)
 
 end
 
