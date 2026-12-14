@@ -731,3 +731,18 @@ fixed = dp.moments_domain([(2, 2.)], max_rows=1)
 m = (fixed, dp.symmetric_distance()) >> dp.t.then_field_moments(
     blocks=[(1., ()), (1., (0, 0))])
 assert m.map(2) < 6 and m.map(1) == m.map(0)
+
+# The compact Gram reuses the exact rational L2 output space and one
+# joint diameter bound. Its off-diagonal coefficient is public.
+domain = dp.moments_domain([(2, 2.)], max_rows=1)
+off = 1.414213562373095
+compact = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., ()), (1., (0,), off)])
+assert compact([[[1., 1.]]]) == [1., 1., off, 1.]
+assert compact.map(2) < 6 and compact.map(1) == compact.map(0)
+try:
+    dp.t.make_field_moments(domain, dp.symmetric_distance(), blocks=[(1., (0,), 2.)])
+except dp.OpenDPException:
+    pass
+else:
+    raise AssertionError("excessive compact Gram coefficient accepted")

@@ -977,3 +977,19 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   thenMeasurementCompatible t
     (makeFloatVectorGaussian (Q := Rat) t.outputDomain t.outputMetric t.outputCompatible 1 (by decide))
     rfl rfl
+
+-- A triangular Gram block keeps one off-diagonal entry and preserves
+-- the Frobenius diameter certificate. Reject an excessive public scale.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨2,2⟩]⟩
+  let off : Float := 1.414213562373095
+  let some block := makeCompactGramBlock? domain 0 1 off
+    | throw (IO.userError "compact Gram coefficient rejected")
+  let some t := makeCertifiedFieldBlocks? domain 1 [block]
+    | throw (IO.userError "compact Gram transformation rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[1,1]⟩]]
+  let result : List Float := (t.eval xs).data.toList
+  let radius : Rat := t.map (2 : Nat)
+  unless result == [1,off,1] && decide (radius < 6) &&
+      (makeCompactGramBlock? domain 0 1 2).isNone do
+    throw (IO.userError "compact Gram encoding or diameter mismatch")
