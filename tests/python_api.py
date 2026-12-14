@@ -22,6 +22,25 @@ assert not private.check(1, (Fraction(1, 2) - Fraction(1, 2**60), 0))
 assert private.check(1, dp.PrivacyBudget(approx_dp=(0.5, 0)))
 assert not private.check(1, dp.PrivacyBudget(approx_dp=(0.49, 0)))
 
+# Standalone bounds replace their own representation without mutating the
+# source guarantee or discarding another representation.
+empty = dp.PrivacyGuarantee()
+pure = empty.with_approx_dp(0.5, 0.)
+mixed = pure.with_zCDP(0.125)
+changed = mixed.with_approx_dp(1., 0.)
+assert not empty.allows(1., 0.)
+assert not pure.allows_zcdp(0.125)
+assert mixed.allows(0.5, 0.) and mixed.allows_zcdp(0.125)
+assert not changed.allows(0.5, 0.) and changed.allows_zcdp(0.125)
+assert not empty.with_approx_dp(Fraction(1, 2) + Fraction(1, 2**60), 0.).allows(0.5, 0.)
+for bad in (-1., float("nan"), float("inf")):
+    try:
+        empty.with_zCDP(bad)
+    except (ValueError, OverflowError):
+        pass
+    else:
+        raise AssertionError("invalid bound accepted")
+
 # Probability and log-probability reporting have distinct arguments.
 pure = private.map(1)
 assert pure.epsilon(delta=0.) == 0.5

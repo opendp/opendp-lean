@@ -674,6 +674,33 @@ def ffiAccountantGuarantee (state : Value) : Option Value := do
   let ⟨_,a⟩ ← state.as .accountant
   return ⟨.guarantee,a.representation⟩
 
+/-- Standalone asserted bounds. These values are not measurement constructors:
+    a PackedMeasurement still requires its Lean privacy proof. -/
+@[export odp_lean_guarantee_new]
+def ffiGuaranteeNew (_ : Unit) : Value :=
+  ⟨.guarantee, PrivacyGuarantee.symmetric {}⟩
+
+@[export odp_lean_guarantee_with_approx_dp]
+def ffiGuaranteeWithApproxDP (v : Value) (epsilon delta : UInt64) : Option Value := do
+  let g ← v.as .guarantee
+  let eps := Numerics.ofFloat (Float.ofBits epsilon)
+  let e ← Model.toRat? eps
+  let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
+  if e < 0 ∨ d < 0 ∨ 1 < d then none else
+    let b : ApproxDP := ⟨eps,d⟩
+    return ⟨.guarantee, ⟨{ g.forward with approxDP := some b },
+      { g.reverse with approxDP := some b }⟩⟩
+
+@[export odp_lean_guarantee_with_zcdp]
+def ffiGuaranteeWithZCDP (v : Value) (rho delta : UInt64) : Option Value := do
+  let g ← v.as .guarantee
+  let r ← Model.toRat? (Numerics.ofFloat (Float.ofBits rho))
+  let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
+  if r < 0 ∨ d < 0 ∨ 1 < d then none else
+    let b : ZCDPRepresentation := ⟨r,d⟩
+    return ⟨.guarantee, ⟨{ g.forward with zcdp := some b },
+      { g.reverse with zcdp := some b }⟩⟩
+
 /-- The epsilon budget is supplied as its exact binary64 bits, and slack
     as a public rational numerator and denominator. -/
 @[export odp_lean_guarantee_allows]

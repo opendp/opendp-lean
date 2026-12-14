@@ -605,9 +605,37 @@ def _budget_float(value):
     return math.nextafter(result, -math.inf) if Fraction(result) > value else result
 
 
+def _asserted_bound_bits(value, *, probability=False):
+    exact = Fraction(value)
+    if exact < 0 or (probability and exact > 1):
+        raise ValueError("invalid asserted privacy bound")
+    x = float(exact)
+    if not math.isfinite(x):
+        raise ValueError("bound outside binary64 range")
+    if Fraction(x) < exact:
+        x = math.nextafter(x, math.inf)
+    return _bits(x)
+
+
 class PrivacyGuarantee:
-    def __init__(self, value):
-        self._value = value
+    """Privacy bounds for reporting and standalone accounting.
+
+    Builders return new guarantees. The caller must establish every asserted
+    bound for the same pair of laws. These objects cannot certify a measurement.
+    """
+
+    def __init__(self, value=None):
+        self._value = _Value(_call("guarantee_new")) if value is None else value
+
+    def with_approx_dp(self, epsilon, delta):
+        """Assert a symmetric (epsilon, delta)-DP bound."""
+        return PrivacyGuarantee(_Value(_call("guarantee_with_approx_dp", self._value._h,
+            _asserted_bound_bits(epsilon), _asserted_bound_bits(delta, probability=True))))
+
+    def with_zCDP(self, rho, delta=0.0):
+        """Assert a symmetric zCDP bound, with common-weight mixture slack."""
+        return PrivacyGuarantee(_Value(_call("guarantee_with_zcdp", self._value._h,
+            _asserted_bound_bits(rho), _asserted_bound_bits(delta, probability=True))))
 
     def allows(self, epsilon, delta=0):
         if isinstance(epsilon, PrivacyBudget):
