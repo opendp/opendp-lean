@@ -114,6 +114,42 @@ theorem concurrent_strongRenyi (child : I → Protocol X Q A) (x y : X)
 /-- The additive scalar coordinate can be a single RDP parameter or a
     zCDP parameter. Nonnegative weights select the corresponding
     exponent for every order, with one common mixture decomposition. -/
+theorem concurrent_scalarRenyiFilter_of_charge (child : I → Protocol X Q A) (x y : X)
+    (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
+    (ha : ∀ j, 1 < order j) (hw : ∀ j, 0 ≤ weight j)
+    (cost : I → Rat × Rat) (budget : Rat × Rat)
+    (admit : (Rat × Rat) → I → Option (Rat × Rat))
+    (hcharge : ∀ r i next, admit r i = some next → scalarBudgetCharge r (cost i) = some next)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (hcost : ∀ i, (child i).StrongMixture x y (cost i).2
+      (IndexedRenyiBound order reverse
+        (fun j => ENNReal.ofReal (Real.exp (((cost i).1 : ℝ)*weight j))))) :
+    (concurrentProtocol child admit budget).StrongMixture
+      x y budget.2 (IndexedRenyiBound order reverse
+        (fun j => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*weight j)))) := by
+  let valid : Rat × Rat → Prop := fun r => 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1
+  apply concurrent_strongRenyi child x y order reverse ha
+    (fun i j => ENNReal.ofReal (Real.exp (((cost i).1 : ℝ)*weight j)))
+    (fun r j => ENNReal.ofReal (Real.exp ((r.1 : ℝ)*weight j)))
+    (fun i => (cost i).2) (fun r => 1-slack r.2)
+    admit budget valid budget.2 hb.2.1 hb.2.2
+    ⟨hb.1,hb.2.1,hb.2.2.le⟩ le_rfl (fun _ _ => tsub_le_self) ?_ ?_ hcost
+  · intro r hr j
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr
+      (mul_nonneg (by exact_mod_cast hr.1) (hw j)))
+  · intro r i next hr h
+    have hn := scalarBudgetCharge_sound r (cost i) next (hcharge r i next h)
+    refine ⟨hn.1,?_,?_⟩
+    · have hd := hcost i
+      rw [← hn.2.2,productSlack_weight _ _ hd.1 hd.2.1.le hn.1.2.1 hn.1.2.2]
+    · intro j
+      rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+      apply ENNReal.ofReal_le_ofReal
+      apply Real.exp_le_exp.mpr
+      have he : ((cost i).1 : ℝ)+(next.1 : ℝ) = (r.1 : ℝ) := by exact_mod_cast hn.2.1
+      rw [← add_mul,he]
+
 theorem concurrent_scalarRenyiFilter (child : I → Protocol X Q A) (x y : X)
     (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
     (ha : ∀ j, 1 < order j) (hw : ∀ j, 0 ≤ weight j)
@@ -124,29 +160,8 @@ theorem concurrent_scalarRenyiFilter (child : I → Protocol X Q A) (x y : X)
         (fun j => ENNReal.ofReal (Real.exp (((cost i).1 : ℝ)*weight j))))) :
     (concurrentProtocol child (fun r i => scalarBudgetCharge r (cost i)) budget).StrongMixture
       x y budget.2 (IndexedRenyiBound order reverse
-        (fun j => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*weight j)))) := by
-  let valid : Rat × Rat → Prop := fun r => 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1
-  apply concurrent_strongRenyi child x y order reverse ha
-    (fun i j => ENNReal.ofReal (Real.exp (((cost i).1 : ℝ)*weight j)))
-    (fun r j => ENNReal.ofReal (Real.exp ((r.1 : ℝ)*weight j)))
-    (fun i => (cost i).2) (fun r => 1-slack r.2)
-    (fun r i => scalarBudgetCharge r (cost i)) budget valid budget.2 hb.2.1 hb.2.2
-    ⟨hb.1,hb.2.1,hb.2.2.le⟩ le_rfl (fun _ _ => tsub_le_self) ?_ ?_ hcost
-  · intro r hr j
-    rw [← ENNReal.ofReal_one]
-    exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr
-      (mul_nonneg (by exact_mod_cast hr.1) (hw j)))
-  · intro r i next hr h
-    have hn := scalarBudgetCharge_sound r (cost i) next h
-    refine ⟨hn.1,?_,?_⟩
-    · have hd := hcost i
-      rw [← hn.2.2,productSlack_weight _ _ hd.1 hd.2.1.le hn.1.2.1 hn.1.2.2]
-    · intro j
-      rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-      apply ENNReal.ofReal_le_ofReal
-      apply Real.exp_le_exp.mpr
-      have he : ((cost i).1 : ℝ)+(next.1 : ℝ) = (r.1 : ℝ) := by exact_mod_cast hn.2.1
-      rw [← add_mul,he]
+        (fun j => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*weight j)))) :=
+  concurrent_scalarRenyiFilter_of_charge child x y order reverse weight ha hw cost budget _ (fun _ _ _ h => h) hb hcost
 
 /-- Fixed scalar allocations pay the declared slot, not the actual
     child cost. The public admission predicate may reject a request

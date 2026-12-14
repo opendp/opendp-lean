@@ -504,27 +504,12 @@ theorem concurrent_odometer_censored_eq_of_agree
   apply Law.censored_eq_of_point (p.view x analyst n) (q.view x analyst n)
     (p.view_probability x analyst n) (q.view_probability x analyst n) event
   intro out he
-  by_cases hl : transcriptLeaf analyst n [] out
-  · rw [p.view_at_prefix x analyst n out hl,q.view_at_prefix x analyst n out hl]
-    change (concurrentProtocol child admit ()).prefixWeight x out =
-      (concurrentProtocol other admit ()).prefixWeight x out
-    rw [concurrent_prefixWeight_eq,concurrent_prefixWeight_eq]
-    cases hr : concurrentReplay admit () out with
-    | none => simp [concurrentPrefixProduct,hr]
-    | some s =>
-      obtain ⟨u,hs⟩ := s
-      cases u
-      simp only [concurrentPrefixProduct,hr]
-      congr 1
-      apply List.map_congr_left
-      intro e he'
-      have hi : e.1 ∈ (concurrentSpawnHistory out).map Prod.fst := by
-        rw [concurrentSpawnHistory_ids out hs hr]
-        exact List.mem_reverse.mpr (List.mem_map.mpr ⟨e,he',rfl⟩)
-      rw [hevent out he e.1 hi]
-  · change p.prefixRun x analyst n [] out = q.prefixRun x analyst n [] out
-    rw [p.prefixRun_leaf,q.prefixRun_leaf]
-    simp [hl]
+  apply concurrentProtocol_view_point_congr child other admit () x analyst n out
+  intro r hs hr e he'
+  cases r
+  apply hevent out he
+  rw [concurrentSpawnHistory_ids out hs hr]
+  exact List.mem_reverse.mpr (List.mem_map.mpr ⟨e,he',rfl⟩)
 
 /-- For proofs in a selected measure only, replace measurements lacking
     a certificate in that measure by a data-independent release.
@@ -614,6 +599,114 @@ private theorem constant_strongDP (Q : Type) (x y : X) (fallback : A) :
     simp [slack]
   simpa using revealProtocol_strongDP Q _ (fun _ => Law.dirac_probability _) x y 0 0
     le_rfl le_rfl (by decide) h
+
+/-- Costs with total slack cannot be admitted by a finite scalar cap.
+    Discard them only in the proof, together with unavailable certificates. -/
+private def usableScalarCost (cost : I → Option (Rat × Rat)) (i : I) :
+    Option (Rat × Rat) :=
+  match cost i with
+  | none => none
+  | some c => if c.2 < 1 then some c else none
+
+private theorem usableScalarCost_charge (cost : I → Option (Rat × Rat))
+    (r : Rat × Rat) (i : I) :
+    (usableScalarCost cost i).bind (scalarBudgetCharge r) =
+      (cost i).bind (scalarBudgetCharge r) := by
+  cases h : cost i with
+  | none => simp [usableScalarCost,h]
+  | some c =>
+    by_cases hc : c.2 < 1
+    · simp [usableScalarCost,h,hc]
+    · have hn : scalarBudgetCharge r c = none := by
+        unfold scalarBudgetCharge
+        split
+        next hfit => exact (hc (lt_of_le_of_lt hfit.2.2.2.1 hfit.2.2.2.2)).elim
+        next => rfl
+      simp [usableScalarCost,h,hc,hn]
+
+private theorem usableScalarCost_admit (cost : I → Option (Rat × Rat))
+    (r next : Rat × Rat) (i : I)
+    (h : (cost i).bind (scalarBudgetCharge r) = some next) :
+    ∃ c, usableScalarCost cost i = some c ∧ scalarBudgetCharge r c = some next := by
+  rw [← usableScalarCost_charge cost r i] at h
+  cases hc : usableScalarCost cost i with
+  | none => simp [hc] at h
+  | some c => exact ⟨c,rfl,by simpa [hc] using h⟩
+
+private theorem usableScalarCost_sound (cost : I → Option (Rat × Rat))
+    (i : I) (c : Rat × Rat) (h : usableScalarCost cost i = some c) :
+    cost i = some c ∧ c.2 < 1 := by
+  cases hc : cost i with
+  | none => simp [usableScalarCost,hc] at h
+  | some v =>
+    by_cases hv : v.2 < 1
+    · have he : v = c := by simpa [usableScalarCost,hc,hv] using h
+      subst c
+      exact ⟨rfl,hv⟩
+    · simp [usableScalarCost,hc,hv] at h
+
+/-- Native scalar admission rejects missing certificates and full-slack
+    certificates without executing the child. Only potentially usable
+    children need a mechanism-level witness. -/
+theorem concurrent_optionalScalarDPFilter (child : I → Protocol X Q A) (x y : X)
+    (fallback : A) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (hcost : ∀ i c, cost i = some c → c.2 < 1 →
+      (child i).StrongMixture x y c.2
+        (PureRatioBound (ENNReal.ofReal (Real.exp (c.1 : ℝ))))) :
+    (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget).StrongMixture
+      x y budget.2 (PureRatioBound (ENNReal.ofReal (Real.exp (budget.1 : ℝ)))) := by
+  let usable := usableScalarCost cost
+  let other := availableChild child usable fallback
+  let admit := fun r i => (cost i).bind (scalarBudgetCharge r)
+  refine concurrentProtocol_strongMixture_of_admit child other admit budget ?_ x y _ _ ?_
+  · intro r i next h
+    obtain ⟨c,hc,_⟩ := usableScalarCost_admit cost r next i h
+    simp [other,availableChild,usable,hc]
+  refine concurrent_scalarDPFilter_of_charge other x y
+    (fun i => (usable i).getD (0,0)) budget admit ?_ hb ?_
+  · intro r i next h
+    obtain ⟨c,hc,hn⟩ := usableScalarCost_admit cost r next i h
+    simpa [usable,hc] using hn
+  · intro i
+    cases hc : usable i with
+    | none => simpa [other,availableChild,hc] using constant_strongDP Q x y fallback
+    | some c =>
+      have h := usableScalarCost_sound cost i c hc
+      simpa [other,availableChild,hc] using hcost i c h.1 h.2
+
+/-- The same admission rule supports all selected Rényi orders and both
+    directions simultaneously, including the zCDP specialization. -/
+theorem concurrent_optionalScalarRenyiFilter (child : I → Protocol X Q A) (x y : X)
+    (fallback : A) (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
+    (ha : ∀ j, 1 < order j) (hw : ∀ j, 0 ≤ weight j)
+    (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (hcost : ∀ i c, cost i = some c → c.2 < 1 →
+      (child i).StrongMixture x y c.2
+        (IndexedRenyiBound order reverse
+          (fun j => ENNReal.ofReal (Real.exp ((c.1 : ℝ)*weight j))))) :
+    (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget).StrongMixture
+      x y budget.2 (IndexedRenyiBound order reverse
+        (fun j => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*weight j)))) := by
+  let usable := usableScalarCost cost
+  let other := availableChild child usable fallback
+  let admit := fun r i => (cost i).bind (scalarBudgetCharge r)
+  refine concurrentProtocol_strongMixture_of_admit child other admit budget ?_ x y _ _ ?_
+  · intro r i next h
+    obtain ⟨c,hc,_⟩ := usableScalarCost_admit cost r next i h
+    simp [other,availableChild,usable,hc]
+  refine concurrent_scalarRenyiFilter_of_charge other x y order reverse weight ha hw
+    (fun i => (usable i).getD (0,0)) budget admit ?_ hb ?_
+  · intro r i next h
+    obtain ⟨c,hc,hn⟩ := usableScalarCost_admit cost r next i h
+    simpa [usable,hc] using hn
+  · intro i
+    cases hc : usable i with
+    | none => simpa [other,availableChild,hc] using constant_strongRenyi Q x y fallback order reverse ha
+    | some c =>
+      have h := usableScalarCost_sound cost i c hc
+      simpa [other,availableChild,hc] using hcost i c h.1 h.2
 
 theorem concurrent_optionalOdometerDP (child : I → Protocol X Q A) (x y : X)
     (fallback : A) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)

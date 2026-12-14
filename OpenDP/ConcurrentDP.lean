@@ -92,6 +92,74 @@ theorem concurrentReplay_invariant (admit : R → I → Option R) (initial : R)
                     rw [ih k hk]
               rwa [hmap]
 
+/-- Children that cannot occur in a successful public replay do not affect
+    its probability. The hidden state types of the replacements may differ. -/
+theorem concurrentProtocol_view_point_congr (child other : I → Protocol X Q A)
+    (admit : R → I → Option R) (initial : R) (x : X)
+    (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat)
+    (out : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
+    (agree : ∀ r hs, concurrentReplay admit initial out = some (r,hs) →
+      ∀ e ∈ hs, child e.1 = other e.1) :
+    (concurrentProtocol child admit initial).view x analyst n out =
+      (concurrentProtocol other admit initial).view x analyst n out := by
+  classical
+  let p := concurrentProtocol child admit initial
+  let q := concurrentProtocol other admit initial
+  by_cases hl : transcriptLeaf analyst n [] out
+  · rw [p.view_at_prefix x analyst n out hl,q.view_at_prefix x analyst n out hl]
+    change p.prefixWeight x out = q.prefixWeight x out
+    rw [concurrent_prefixWeight_eq,concurrent_prefixWeight_eq]
+    cases hr : concurrentReplay admit initial out with
+    | none => simp [concurrentPrefixProduct,hr]
+    | some s =>
+      obtain ⟨r,hs⟩ := s
+      simp only [concurrentPrefixProduct,hr]
+      congr 1
+      apply List.map_congr_left
+      intro e he
+      rw [agree r hs hr e he]
+  · change p.prefixRun x analyst n [] out = q.prefixRun x analyst n [] out
+    rw [p.prefixRun_leaf,q.prefixRun_leaf]
+    simp [hl]
+
+/-- A rejected child needs no privacy certificate: replacing every child
+    that is never admitted leaves the entire adaptive view unchanged. -/
+theorem concurrentProtocol_view_congr_of_admit (child other : I → Protocol X Q A)
+    (admit : R → I → Option R) (initial : R)
+    (agree : ∀ r i next, admit r i = some next → child i = other i)
+    (x : X) (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
+    (concurrentProtocol child admit initial).view x analyst n =
+      (concurrentProtocol other admit initial).view x analyst n := by
+  funext out
+  apply concurrentProtocol_view_point_congr child other admit initial x analyst n out
+  intro r hs hr e he
+  have hi := concurrentReplay_invariant admit initial
+    (fun _ ids => ∀ i ∈ ids, child i = other i)
+    (by simp) (by
+      intro r ids i next hprev hnext j hj
+      simp only [List.mem_append,List.mem_singleton] at hj
+      rcases hj with hj | rfl
+      · exact hprev j hj
+      · exact agree r j next hnext) out r hs hr
+  exact hi e.1 (List.mem_map.mpr ⟨e,he,rfl⟩)
+
+/-- Admission-equivalent children share the same mechanism-level witness,
+    not merely the same per-analyst privacy bounds. -/
+theorem concurrentProtocol_strongMixture_of_admit (child other : I → Protocol X Q A)
+    (admit : R → I → Option R) (initial : R)
+    (agree : ∀ r i next, admit r i = some next → child i = other i)
+    (x y : X) (delta : Rat)
+    (core : Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A)) →
+      Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A)) → Prop)
+    (h : (concurrentProtocol other admit initial).StrongMixture x y delta core) :
+    (concurrentProtocol child admit initial).StrongMixture x y delta core := by
+  obtain ⟨hd,hd1,v,w,hw⟩ := h
+  refine ⟨hd,hd1,v,w,?_⟩
+  intro analyst n
+  rw [concurrentProtocol_view_congr_of_admit child other admit initial agree x analyst n,
+    concurrentProtocol_view_congr_of_admit child other admit initial agree y analyst n]
+  exact hw analyst n
+
 /-- Exact directional DP as a likelihood-ratio bound on probability
     laws; the factor is public. -/
 def PureRatioBound (c : ℝ≥0∞) (p q : Law A) : Prop :=
@@ -426,31 +494,42 @@ theorem revealProtocol_strongDP (Q : Type) (reply : X → Law A)
 
 /-- Specialize the exact and mixture budgets to the existing approximate
     DP scalar admission rule, with no change in numerical accounting. -/
-theorem concurrent_scalarDPFilter (child : I → Protocol X Q A) (x y : X)
+theorem concurrent_scalarDPFilter_of_charge (child : I → Protocol X Q A) (x y : X)
     (cost : I → Rat × Rat) (budget : Rat × Rat)
+    (admit : (Rat × Rat) → I → Option (Rat × Rat))
+    (hcharge : ∀ r i next, admit r i = some next → scalarBudgetCharge r (cost i) = some next)
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (hcost : ∀ i, (child i).StrongMixture x y (cost i).2
       (PureRatioBound (ENNReal.ofReal (Real.exp ((cost i).1 : ℝ))))) :
-    (concurrentProtocol child (fun r i => scalarBudgetCharge r (cost i)) budget).StrongMixture
+    (concurrentProtocol child admit budget).StrongMixture
       x y budget.2 (PureRatioBound (ENNReal.ofReal (Real.exp (budget.1 : ℝ)))) := by
   let valid : Rat × Rat → Prop := fun r => 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1
   apply concurrent_strongDP child x y
     (fun i => ENNReal.ofReal (Real.exp ((cost i).1 : ℝ)))
     (fun r => ENNReal.ofReal (Real.exp (r.1 : ℝ)))
     (fun i => (cost i).2) (fun r => 1-slack r.2)
-    (fun r i => scalarBudgetCharge r (cost i)) budget valid budget.2 hb.2.1 hb.2.2
+    admit budget valid budget.2 hb.2.1 hb.2.2
     ⟨hb.1,hb.2.1,hb.2.2.le⟩ le_rfl (fun _ _ => tsub_le_self) ?_ ?_ hcost
   · intro r hr
     rw [← ENNReal.ofReal_one]
     exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr (by exact_mod_cast hr.1))
   · intro r i next hr h
-    have hn := scalarBudgetCharge_sound r (cost i) next h
+    have hn := scalarBudgetCharge_sound r (cost i) next (hcharge r i next h)
     refine ⟨hn.1,?_,?_⟩
     · have hd := hcost i
       rw [← hn.2.2,productSlack_weight _ _ hd.1 hd.2.1.le hn.1.2.1 hn.1.2.2]
     · rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
       have he : ((cost i).1 : ℝ)+(next.1 : ℝ) = (r.1 : ℝ) := by exact_mod_cast hn.2.1
       rw [he]
+
+theorem concurrent_scalarDPFilter (child : I → Protocol X Q A) (x y : X)
+    (cost : I → Rat × Rat) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (hcost : ∀ i, (child i).StrongMixture x y (cost i).2
+      (PureRatioBound (ENNReal.ofReal (Real.exp ((cost i).1 : ℝ))))) :
+    (concurrentProtocol child (fun r i => scalarBudgetCharge r (cost i)) budget).StrongMixture
+      x y budget.2 (PureRatioBound (ENNReal.ofReal (Real.exp (budget.1 : ℝ)))) :=
+  concurrent_scalarDPFilter_of_charge child x y cost budget _ (fun _ _ _ h => h) hb hcost
 
 /-- Fixed approximate DP pays the public slot and discards its unused
     capacity, just as the existing one-shot admission rule does. -/
