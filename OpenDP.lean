@@ -608,6 +608,9 @@ def PackedSpace.packIdentity (s : PackedSpace) : Packed :=
 /-- Foreign code supplies an asserted function and map at construction. -/
 abbrev ForeignCallback := Value → Option Value
 
+/-- Foreign randomized execution must not be treated as a pure function. -/
+abbrev ForeignIOCallback := Value → IO (Option Value)
+
 def Packed.check (p : Packed) (dIn dOut : Value) : Except Error UInt64 := do
   let _ ← dOut.readDistance p.output.distance
   let actual ← p.map dIn
@@ -803,6 +806,25 @@ def ffiMakeNoisyMax (s : PackedSpace) (bits : UInt64) (negate algorithm : UInt8)
     let p ← makeNatNoisyMaxFloatDistance d m scale neg alg
     return packMeasurement ⟨.natList,.lInfFloat b⟩ .nat p
   | _ => none
+
+/-- A foreign leaf shares the executable measurement and composition
+    of a native leaf, without consuming the native entropy cursor. -/
+@[no_expose, export odp_lean_make_extrinsic_measurement]
+def ffiMakeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
+    (map : ForeignCallback) : PackedMeasurement :=
+  ⟨input.kind,{
+    inputDomain := input.domain, inputMetric := input.metric,
+    inputCompatible := input.compatible,
+    eval := fun x _ c => do
+      let v ← IO.toEIO (fun _ => Error.callback) (eval (.mk input.kind.code (cast input.kind.carrier_eq x)))
+      let some y := v | throw .callback
+      return (y,c),
+    map := fun d => do
+      let x : Value := .mk input.kind.distance (cast input.kind.distance_eq d)
+      if !x.validDistance then throw .invalidDistance
+      let some g := map x | throw .callback
+      g.read .guarantee
+    }⟩
 
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :
