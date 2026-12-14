@@ -1053,3 +1053,47 @@ run_cmd do
       for ax in ← Lean.collectAxioms name do
         unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
           throwError "{name}: unapproved axiom {ax}"
+
+
+-- Canonical reference quantiles exercise both affine tails and a flat
+-- drift, including the crossing where a unit step lands in the center.
+#eval show IO Unit from do
+  let geometric : Canonical.Constraints := ⟨⟨1,0⟩,[]⟩
+  let flat : Canonical.Constraints := ⟨⟨0,1/5⟩,[]⟩
+  unless Canonical.quantile geometric (1/8) == -2 &&
+      Canonical.quantile geometric (7/8) == 2 &&
+      Canonical.quantile flat (1/10) == -2 &&
+      Canonical.quantile flat (1/4) == -(5/4 : Rat) do
+    throw (IO.userError "canonical affine or constant drift quantile")
+
+-- Specification compilation, the actual profile map, and the zero
+-- scale saturation path. No empirical privacy assertions.
+#eval show IO Unit from do
+  let domain : FloatDomain Float := {}
+  let spec := PrivacyGuarantee.pureDP (Numerics.ofFloat 1)
+  let some m := makeCanonicalNoise (Q := Float) domain .unit 1 spec
+    | throw (IO.userError "canonical pure DP specification rejected")
+  let some z := makeCanonicalNoise (Q := Float) domain .unit 0 spec
+    | throw (IO.userError "zero-scale canonical constructor rejected")
+  let g := m.map (1 : Float)
+  unless g.forward.profile.isSome && g.forward.approxDP.isNone &&
+      g.forward.renyi.isNone && g.forward.zcdp.isNone &&
+      g.allows ⟨Numerics.ofFloat 1,0⟩ &&
+      (m.map (0 : Float)).allows ⟨Numerics.ofFloat 0,0⟩ &&
+      !(m.map (2 : Float)).allows ⟨Numerics.ofFloat 1,0⟩ &&
+      (z.eval Float.inf).logical [] == some (Float.ofBits 0x7fefffffffffffff,[]) &&
+      (makeCanonicalNoiseFloat (Q := Float) domain .unit (Float.ofBits 0x8000000000000000) spec).isNone &&
+      (makeCanonicalNoiseFloat (Q := Float) domain .unit Float.inf spec).isNone &&
+      (makeCanonicalNoise (Q := Float) domain .unit 1 (.symmetric {})).isNone &&
+      (makeCanonicalNoise (Q := Float) domain .unit 1
+        (PrivacyGuarantee.pureDP (Numerics.ofFloat 0))).isNone do
+    throw (IO.userError "canonical constructor, profile or degeneracy handling")
+
+run_cmd do
+  let env ← getEnv
+  for (name, _) in env.constants.toList do
+    if name.toString.startsWith "OpenDP.Canonical." ||
+        name.toString.startsWith "OpenDP.makeCanonical" then
+      for ax in ← Lean.collectAxioms name do
+        unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+          throwError "{name}: unapproved axiom {ax}"

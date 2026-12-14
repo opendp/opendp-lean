@@ -26,3 +26,4 @@ public import OpenDP.Measurements.CanonicalProfileReal
 public import OpenDP.Measurements.CanonicalCDFTransport
 public import OpenDP.Measurements.CanonicalEventBound
 public import OpenDP.Measurements.CanonicalPrivacy
+public import OpenDP.Measurements.Canonical
