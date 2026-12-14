@@ -42,6 +42,22 @@ theorem rrHamming_le_weight (x y : List Bool) :
       cases a <;> cases b <;>
         simp [rrHamming,rrWeight,List.zipWith] at * <;> omega
 
+/-- A common cost per differing coordinate scales by Hamming distance. -/
+theorem rrHamming_cost (x y : List Bool) (c : ℝ) :
+    (List.zipWith (fun a b => if a = b then (0 : ℝ) else c) x y).sum =
+      (rrHamming x y : ℝ) * c := by
+  induction x generalizing y with
+  | nil => simp [rrHamming]
+  | cons a xs ih =>
+    cases y with
+    | nil => simp [rrHamming]
+    | cons b ys =>
+      change (if a = b then 0 else c) +
+        (List.zipWith (fun a b => if a = b then (0 : ℝ) else c) xs ys).sum =
+        (((if a = b then 0 else 1) + rrHamming xs ys : Nat) : ℝ) * c
+      rw [ih,Nat.cast_add]
+      by_cases h : a = b <;> simp [h,add_mul]
+
 /-- Flip with grid probability num/G. The existing boolean sampler and
     canonical independent traversal are sufficient for the entire kernel. -/
 def rrBitVector (num : Nat) (x : List Bool) : Sampler (List Bool) :=
@@ -69,22 +85,10 @@ theorem rrBitVector_point (num : Nat) (hp : 0 < num)
     have h : (1 : ℝ) ≤ (r : ℝ) := by exact_mod_cast hr
     linarith
   let cost (a b : Bool) : ℝ := if a = b then 0 else Real.log (r : ℝ)
-  have he (u v : List Bool) : (List.zipWith cost u v).sum =
-      (rrHamming u v : ℝ) * Real.log (r : ℝ) := by
-    induction u generalizing v with
-    | nil => simp [rrHamming]
-    | cons a us ih =>
-      cases v with
-      | nil => simp [rrHamming]
-      | cons b vs =>
-        change cost a b + (List.zipWith cost us vs).sum =
-          (((if a = b then 0 else 1) + rrHamming us vs : Nat) : ℝ) * Real.log (r : ℝ)
-        rw [ih,Nat.cast_add]
-        by_cases h : a = b <;> simp [cost,h,add_mul]
   change (vectorNoise (rrExact t) x).law z ≤
     ENNReal.ofReal (Real.exp ((rrHamming x y : ℝ) * Real.log (r : ℝ))) *
       (vectorNoise (rrExact t) y).law z
-  rw [← he x y]
+  rw [← rrHamming_cost x y (Real.log (r : ℝ))]
   apply vectorPointBound (rrExact t) cost x y hlen
   intro a b _ c
   by_cases hab : a = b
@@ -92,6 +96,35 @@ theorem rrBitVector_point (num : Nat) (hp : 0 < num)
     simp [cost]
   · rw [show cost a b = Real.log (r : ℝ) by simp [cost,hab],Real.exp_log hrpos]
     exact Law.point_le_mul _ _ _ (rrExact_bound t hlo hhi a b) c
+
+/-- Equal coordinates contribute zero log moment. Every differing
+    coordinate uses the same certified Boolean log-moment bound. -/
+theorem rrBitVector_logMoment (num : Nat) (x y : List Bool)
+    (hlen : x.length = y.length) (h : Nat) (hd : rrHamming x y ≤ h)
+    (alpha c : ℝ) (ha : 1 < alpha) (hc : 0 ≤ c)
+    (bound : ∀ a b : Bool, a ≠ b →
+      (∑' z, (rrExact (bernoulliGrid-num) a).law z^alpha *
+        (rrExact (bernoulliGrid-num) b).law z^(1-alpha)) ≤
+        ENNReal.ofReal (Real.exp c)) :
+    (∑' z, (rrBitVector num x).law z^alpha *
+      (rrBitVector num y).law z^(1-alpha)) ≤
+      ENNReal.ofReal (Real.exp ((h : ℝ)*c)) := by
+  let cost (a b : Bool) : ℝ := if a = b then 0 else c
+  have hm := vectorLogMoment (rrExact (bernoulliGrid-num)) cost x y hlen alpha ha
+    (by
+      intro a b _
+      by_cases hab : a = b
+      · subst b
+        have hn : Law.IsProbability (rrExact (bernoulliGrid-num) a).law :=
+          rrExact_normalized _ _
+        simpa [cost] using pureRenyiMoment _ _ hn hn 0 (fun _ => by simp) alpha ha
+      · simpa [cost,hab] using bound a b hab)
+  change (∑' z, (rrBitVector num x).law z^alpha *
+      (rrBitVector num y).law z^(1-alpha)) ≤ _ at hm
+  rw [show (List.zipWith cost x y).sum = (rrHamming x y : ℝ)*c
+    from rrHamming_cost x y c] at hm
+  exact hm.trans (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
+    (mul_le_mul_of_nonneg_right (by exact_mod_cast hd) hc)))
 
 /-- Both construction and debiasing use this exact upward grid rounding.
     In particular, a positive subnormal f cannot yield a zero threshold. -/
