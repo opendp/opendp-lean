@@ -100,6 +100,12 @@ theorem Law.bind_point_bound (p q : Law A) (f g : A → Law B)
     _ ≤ (m * q a) * (n * g a b) := mul_le_mul' (hp a) (hf a b)
     _ = _ := by ac_rfl
 
+/-- Charge and record an admitted request in the same transition.
+    The ledger is in reverse chronological order. -/
+def recordBudgetCharge (charge : R → C → Option R)
+    (s : R × List I) (request : C × I) : Option (R × List I) :=
+  (charge s.1 request.1).map fun next => (next,request.2::s.2)
+
 /-- Public budget transition; missing costs are rejected. -/
 def pureDPCharge (r : Rat) (cost : Option Rat) : Option Rat :=
   match cost with

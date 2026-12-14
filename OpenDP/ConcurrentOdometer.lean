@@ -695,12 +695,47 @@ theorem concurrentProtocol_accountingRefinement (child : I → Protocol X Q A)
 theorem concurrentProtocol_withLedger (child : I → Protocol X Q A)
     (admit : R → I → Option R) (initial : R)
     (x : X) (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
-    (concurrentProtocol child (fun (s : R × List I) i =>
-      (admit s.1 i).map fun next => (next,i::s.2)) (initial,[])).view x analyst n =
+    (concurrentProtocol child (fun s i =>
+      recordBudgetCharge admit s (i,i)) (initial,[])).view x analyst n =
       (concurrentProtocol child admit initial).view x analyst n := by
   apply concurrentProtocol_accountingRefinement child admit _ Prod.fst (initial,[])
     _ x analyst n
   intro r i
+  unfold recordBudgetCharge
   cases admit r.1 i <;> simp
+
+/-- The recorded native ledger can be reconstructed from the public
+    concurrent replay, even when the parent refuses some creations.
+    Child queries leave the parent's ledger unchanged. -/
+theorem concurrentReplay_ledger (admit : R → I → Option R) (initial r : R)
+    (ledger : List I) (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
+    (hs : List (I × History Q A))
+    (hr : concurrentReplay (fun s i => recordBudgetCharge admit s (i,i))
+      (initial,[]) h = some ((r,ledger),hs)) :
+    ledger = (hs.map Prod.fst).reverse := by
+  exact concurrentReplay_invariant (fun s i => recordBudgetCharge admit s (i,i))
+    (initial,[]) (fun s ids => s.2 = ids.reverse) rfl (by
+      intro s ids i next hids hc
+      cases ha : admit s.1 i with
+      | none => simp [recordBudgetCharge,ha] at hc
+      | some r =>
+        have hn : (r,i::s.2) = next := by
+          simpa [recordBudgetCharge,ha] using hc
+        subst next
+        simp [hids]) h _ hs hr
+
+/-- The native report is a deterministic function of public admitted
+    requests and their public maps, including map failures. No private
+    release values or child states are examined. -/
+theorem concurrentReplay_reportLedger (admit : R → I → Option R) (initial r : R)
+    (ledger : List I) (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
+    (hs : List (I × History Q A))
+    (hr : concurrentReplay (fun s i => recordBudgetCharge admit s (i,i))
+      (initial,[]) h = some ((r,ledger),hs))
+    (eval : I → Except E PrivacyGuarantee) :
+    reportBudgetLedger ledger eval =
+      ((hs.map Prod.fst).mapM eval).map realizedCosts := by
+  rw [concurrentReplay_ledger admit initial r ledger h hs hr]
+  simp [reportBudgetLedger]
 
 end OpenDP

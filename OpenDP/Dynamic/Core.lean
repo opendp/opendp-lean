@@ -655,15 +655,13 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
     ([] : List (Metric.Distance s.kind.M → Except Error PrivacyGuarantee))))
   let reserve := fun m => do
     let c ← EIO.ofExcept (prepare m)
-    reserveBudgetQuery state (fun (r,maps) (cost,map) =>
-      (charge r cost).map fun next => (next,map::maps)) (c,m)
+    reserveBudgetQuery state (recordBudgetCharge charge) (c,m)
   let report := fun d => do
     if let some limit := o.distance then
       if !s.covers d limit then throw .invalidDistance
     let current ← state.atomically (m := BaseIO) get
     let some (_,maps) := current | throw .failedFunction
-    let gs ← EIO.ofExcept (maps.reverse.mapM fun m => m d)
-    return realizedCosts gs
+    EIO.ofExcept (reportBudgetLedger maps fun m => m d)
   return ⟨s,x,reserve,some report⟩
 
 @[no_expose] def PackedOdometer.invoke (o : PackedOdometer) (v : Value) : EIO Error Value := do

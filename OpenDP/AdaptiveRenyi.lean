@@ -1997,6 +1997,12 @@ def realizedCosts (gs : List PrivacyGuarantee) : RealizedPrivacyLoss :=
     sumScalarCosts PrivacyGuarantee.approxZCDPScalarCost gs,
     renyi (·.forward),renyi (·.reverse)⟩
 
+/-- Evaluate the public admitted-map ledger in chronological order.
+    Missing or failed maps are not silently omitted. -/
+def reportBudgetLedger (ledger : List I) (eval : I → Except E PrivacyGuarantee) :
+    Except E RealizedPrivacyLoss :=
+  (ledger.reverse.mapM eval).map realizedCosts
+
 theorem realizedCosts_approxZCDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat × Rat)
     (h : ∀ g ∈ gs, g.approxZCDPScalarCost = some (f g) ∧
       0 ≤ (f g).1 ∧ 0 ≤ (f g).2 ∧ (f g).2 ≤ 1) :
