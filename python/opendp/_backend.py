@@ -68,6 +68,7 @@ class Metric(IntEnum):
     L1 = 4
     L2 = 5
     DISCRETE = 6
+    ABSOLUTE_FLOAT = 8
 
 
 class Domain:
@@ -152,8 +153,12 @@ def vector_domain(element_domain, *, size=None):
     return VectorDomain(element_domain, size)
 
 
-def absolute_distance():
-    return Metric.ABSOLUTE
+def absolute_distance(T=None):
+    if T is float:
+        return Metric.ABSOLUTE_FLOAT
+    if T is None or T is int or T is Nat:
+        return Metric.ABSOLUTE
+    raise TypeError("unsupported absolute distance dtype")
 
 
 def directional_distance():
@@ -265,6 +270,8 @@ def _bits(x):
 
 
 def _encode(code, value):
+    if code == _Code.FLOAT:
+        return _Value(_call("value_float_bits", _bits(value)))
     if code == _Code.RADIUS:
         radius = float(value)
         if not math.isfinite(radius) or radius < 0 or Fraction(radius) != Fraction(value):
@@ -348,7 +355,10 @@ class Space(_Owned):
 
     @property
     def metric(self):
-        return Metric(_status("space_metric_tag", self._h))
+        tag = _status("space_metric_tag", self._h)
+        if tag == Metric.ABSOLUTE and self._distance == _Code.FLOAT:
+            return Metric.ABSOLUTE_FLOAT
+        return Metric(tag)
 
     @property
     def domain(self):
@@ -361,7 +371,7 @@ class Space(_Owned):
             element = int_domain(f"i{width}", bounds=bounds)
         elif code in (_Code.NAT, _Code.NAT_LIST):
             element = int_domain(Nat, bounds=bounds)
-        elif code == _Code.F64_ARRAY:
+        elif code in (_Code.F64_ARRAY, _Code.FLOAT):
             element = float_domain(bounds=bounds, nan=bool(_status("space_nan", self._h)))
         elif code == _Code.BOOL:
             element = bool_domain()
@@ -390,10 +400,13 @@ def make_space(domain, metric):
     size = domain.size if vector else None
     flags = int(lo is not None) + 2 * int(hi is not None) + 4 * int(size is not None)
     if isinstance(atom, FloatDomain):
-        if not vector or metric != Metric.LENGTH or atom.T is not float:
-            raise OpenDPError("only packed binary64 vectors with length distance are supported")
         a, b = (_bits(0. if x is None else x) for x in (lo, hi))
-        return Space(_call("space_f64_array", flags, atom.nan, a, b, _word(0 if size is None else size)))
+        if atom.T is float:
+            if not vector and metric == Metric.ABSOLUTE_FLOAT:
+                return Space(_call("space_float", flags, atom.nan, a, b))
+            if vector and metric == Metric.LENGTH:
+                return Space(_call("space_f64_array", flags, atom.nan, a, b, _word(0 if size is None else size)))
+        raise OpenDPError("unsupported floating-point domain/metric pair")
     if atom.T is not Nat and atom.T not in _SIGNED_WIDTH:
         raise OpenDPError("unsupported integer carrier")
     signed = atom.T is not Nat
@@ -446,7 +459,12 @@ class _Computation(_Owned):
     __call__ = invoke
 
     def map(self, distance):
-        v = _encode(self._input_space._distance, distance)
+        code = self._input_space._distance
+        if code == _Code.FLOAT:
+            d = float(distance)
+            if math.isnan(d) or d < 0 or (math.isfinite(d) and Fraction(d) != Fraction(distance)):
+                raise ValueError("distance must be a nonnegative binary64 value")
+        v = _encode(code, distance)
         return _decode(_Value(_call(self._prefix + "_map", self._h, v._h)))
 
 

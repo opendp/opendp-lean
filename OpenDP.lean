@@ -93,6 +93,7 @@ inductive Kind where
   | boolDiscrete
   | intListSymmetric
   | ratAbsolute
+  | floatAbsolute
   deriving DecidableEq
 
 def acceptsInt [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
@@ -188,6 +189,12 @@ abbrev Kind.spec : Kind → SpaceSpec
       rfl rfl RatDomain.memberDecidable 0 (fun d => {
         lower := d.bounds.lower.map (fun q => ⟨.rat,q⟩)
         upper := d.bounds.upper.map (fun q => ⟨.rat,q⟩) })
+
+  | .floatAbsolute => registerSpace (FloatDomain Float) (AbsoluteDistance Float) .float .float
+      rfl rfl (FloatDomain.memberDecidable Float.isNaN · ·) 0 (fun d => {
+        lower := d.bounds.lower.map (fun x => ⟨.float,x⟩)
+        upper := d.bounds.upper.map (fun x => ⟨.float,x⟩)
+        nan := d.nan })
 
 abbrev Kind.D (k : Kind) : Type := k.spec.D
 abbrev Kind.M (k : Kind) : Type := k.spec.M
@@ -300,6 +307,7 @@ def Value.distanceLE (a b : Value) : Option Bool :=
   | ⟨.nat,x⟩ => (b.as .nat).map (fun y => decide (x ≤ y))
   | ⟨.bool,x⟩ => (b.as .bool).map (fun y => !x || y)
   | ⟨.radius,x⟩ => (b.as .radius).map (fun y => decide (0 ≤ x ∧ x ≤ y))
+  | ⟨.float,x⟩ => (b.as .float).map (fun y => decide (0 ≤ x ∧ x ≤ y))
   | ⟨.pair .nat .nat,x⟩ =>
     (b.as (.pair .nat .nat)).map (fun y => decide (x.1 ≤ y.1 ∧ x.2 ≤ y.2))
   | _ => none
@@ -452,6 +460,9 @@ def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement 
   | ⟨.ratAbsolute,d,m,_⟩ => do
     let p ← makeContinuousLaplaceFloat d m (Float.ofBits bits)
     return ⟨.ratAbsolute,.float,p.postprocess (fun x => Float.ofBits x.toNatBits.toUInt64),none⟩
+  | ⟨.floatAbsolute,d,m,_⟩ => do
+    let p ← makeFloatNoiseFloat false d m (Float.ofBits bits)
+    return ⟨.floatAbsolute,.float,p,none⟩
   | _ => none
 
 @[export odp_lean_make_gaussian]
@@ -465,6 +476,9 @@ def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement
   | ⟨.ratAbsolute,d,m,_⟩ => do
     let p ← makeContinuousGaussianFloat d m (Float.ofBits bits)
     return ⟨.ratAbsolute,.float,p.postprocess (fun x => Float.ofBits x.toNatBits.toUInt64),none⟩
+  | ⟨.floatAbsolute,d,m,_⟩ => do
+    let p ← makeFloatNoiseFloat true d m (Float.ofBits bits)
+    return ⟨.floatAbsolute,.float,p,none⟩
   | _ => none
 
 @[export odp_lean_then_measurement]
@@ -635,6 +649,18 @@ def ffiSpaceFloatArray (flags nan : UInt8) (lo hi size : UInt64) : Option Packed
   let b ← publicBounds flags.toNat l u
   let d : FloatArrayDomain := ⟨⟨b, nan == 1⟩, if flags.toNat ≥ 4 then some size.toNat else none⟩
   some ⟨.f64ArrayLength,d,.unit,True.intro⟩
+
+@[export odp_lean_space_float]
+def ffiSpaceFloat (flags nan : UInt8) (lo hi : UInt64) : Option PackedSpace := do
+  if flags.toNat ≥ 4 || nan != 0 then none else
+  let l := Float.ofBits lo
+  let u := Float.ofBits hi
+  if (flags.toNat % 2 = 1 && l.isNaN) || (flags.toNat / 2 % 2 = 1 && u.isNaN) then none else
+  let b ← publicBounds flags.toNat l u
+  some ⟨.floatAbsolute,⟨b,false⟩,.unit,rfl⟩
+
+@[export odp_lean_value_float_bits]
+def ffiFloatBits (bits : UInt64) : Value := ⟨.float,Float.ofBits bits⟩
 
 @[export odp_lean_value_as_float_bits]
 def ffiAsFloatBits (v : Value) : Option UInt64 := do

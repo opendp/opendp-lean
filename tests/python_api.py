@@ -58,3 +58,17 @@ assert t.input_domain == vd and t([-1., 1.]) == [-1., 1.]
 assert not vd.member([0., 2.]) and not vd.member([0.])
 assert dp.bool_domain().member(True) and not dp.bool_domain().member(1)
 assert dp.atom_domain(T=int) == dp.int_domain(T=int)
+
+# The declared sensitivity dtype and data carrier are independent.
+fd = dp.float_domain(bounds=(-1., 1.), nan=False)
+space = (fd, dp.absolute_distance(T=float))
+identity = space >> dp.t.then_identity()
+assert identity.output_space == space and identity.check(0.5, 0.75)
+lap = identity >> dp.m.then_laplace(scale=2.)
+g = space >> dp.m.then_gaussian(scale=2.)
+assert lap.input_space == space and g.input_space == space
+assert lap.check(0.5, (0.25, 0)) and not lap.check(0.5, (0.249, 0))
+assert g.map(0.5).allows_zcdp(Fraction(1, 32))
+assert not g.map(0.5).allows_zcdp(Fraction(1, 33))
+import math
+assert all(type(x) is float and math.isfinite(x) for x in (lap(-0.75), g(0.75)))
