@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Measures
+public import OpenDP.Samplers.Bulk
 
 @[expose] public section
 
@@ -263,5 +264,133 @@ def pairMeasurement [Domain D] [Metric K] [MetricSpace D K]
       some (pairMeasurementCompatible f g hd hm)
     else none
   else none
+
+
+section
+
+open FloatLib.Floats.Formats.BinaryInterchange
+
+/-- Preserve singleton certificates; an empty traversal costs zero privacy. -/
+def compositionGuarantee (g : X → PrivacyGuarantee) : List X → PrivacyGuarantee
+  | [] => PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+  | x::xs => match xs with
+    | [] => g x
+    | _::_ => (g x).product (compositionGuarantee g xs)
+
+theorem composition_normalized (p : X → Sampler A) (xs : List X)
+    (h : ∀ x ∈ xs, (p x).Normalized) : (Sampler.traverse p xs).Normalized := by
+  induction xs with
+  | nil => exact Sampler.pure_normalized _
+  | cons x xs ih =>
+    exact Sampler.map_normalized _ _ (Sampler.pair_normalized _ _
+      (h x (by simp)) (ih (fun y hy => h y (by simp [hy]))))
+
+private theorem sampler_eq_of_run_eq {p q : Sampler A} (h : p.run = q.run) : p = q := by
+  cases p
+  cases q
+  cases h
+  rfl
+
+private theorem traverse_singleton (p : X → Sampler A) (x : X) :
+    Sampler.traverse p [x] = Sampler.map (fun a => [a]) (p x) := by
+  apply sampler_eq_of_run_eq
+  funext c
+  simp only [Sampler.traverse, Sampler.map, Sampler.pair, Sampler.bind, Sampler.pure]
+  cases (p x).run c <;> rfl
+
+private theorem compositionGuarantee_sound (g : X → PrivacyGuarantee)
+    (p q : X → Sampler A) (xs : List X)
+    (hp : ∀ x ∈ xs, (p x).Normalized) (hq : ∀ x ∈ xs, (q x).Normalized)
+    (h : ∀ x ∈ xs, (g x).Holds (p x).law (q x).law) :
+    (compositionGuarantee g xs).Holds (Sampler.traverse p xs).law
+      (Sampler.traverse q xs).law := by
+  induction xs with
+  | nil =>
+    exact PrivacyGuarantee.pureDP_sound _ _ _
+      (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
+  | cons x xs ih =>
+    have hpx := hp x (by simp)
+    have hqx := hq x (by simp)
+    have hx := h x (by simp)
+    have hp' : ∀ y ∈ xs, (p y).Normalized := fun y hy => hp y (by simp [hy])
+    have hq' : ∀ y ∈ xs, (q y).Normalized := fun y hy => hq y (by simp [hy])
+    have h' : ∀ y ∈ xs, (g y).Holds (p y).law (q y).law :=
+      fun y hy => h y (by simp [hy])
+    cases xs with
+    | nil =>
+      rw [traverse_singleton, traverse_singleton]
+      exact (g x).postprocess_sound _ _ _ hx hpx hqx
+    | cons y ys =>
+      let r := Sampler.traverse p (y::ys)
+      let s := Sampler.traverse q (y::ys)
+      let b := (g x).product (compositionGuarantee g (y::ys))
+      have hr : r.Normalized := composition_normalized p _ hp'
+      have hs : s.Normalized := composition_normalized q _ hq'
+      have htail := ih hp' hq' h'
+      have lawPair (u : Sampler A) (v : Sampler (List A)) :
+          (Sampler.pair u v).law = Law.product u.law v.law := by
+        funext ab
+        obtain ⟨a,as⟩ := ab
+        exact Sampler.pair_law u v a as
+      have hprod : b.Holds (Sampler.pair (p x) r).law (Sampler.pair (q x) s).law := by
+        rw [lawPair,lawPair]
+        exact PrivacyGuarantee.product_sound _ _ _ _ _ _ hx htail hpx hqx hr hs
+      exact b.postprocess_sound _ _ (fun (a,as) => a::as) hprod
+        (Sampler.pair_normalized _ _ hpx hr) (Sampler.pair_normalized _ _ hqx hs)
+
+end
+
+/-- Independent composition retains a flat list of computations, rather
+    than constructing a tree of binary measurements. -/
+def composeMeasurementsCompatible [Domain D] [Metric K] [MetricSpace D K]
+    (domain : D) (metric : K) (hc : MetricSpace.compatible domain metric)
+    (ms : List (Measurement D K A))
+    (h : ∀ m ∈ ms, domain = m.inputDomain ∧ metric = m.inputMetric) :
+    Measurement D K (List A) where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  eval x := Sampler.traverse (fun m => m.eval x) ms
+  map d := compositionGuarantee (fun m => m.map d) ms
+  normalized x hx := composition_normalized _ _ fun m hm =>
+    m.normalized x ((h m hm).1 ▸ hx)
+  private' x y d hx hy hxy := by
+    apply compositionGuarantee_sound
+    · intro m hm
+      exact m.normalized x ((h m hm).1 ▸ hx)
+    · intro m hm
+      exact m.normalized y ((h m hm).1 ▸ hy)
+    · intro m hm
+      have he := h m hm
+      rw [he.1,he.2] at hxy
+      exact m.private' x y d (he.1 ▸ hx) (he.1 ▸ hy) hxy
+
+/-- The inferred input space must be shared by every measurement.
+    Reject empty input rather than inventing a space. -/
+def composeMeasurements [Domain D] [Metric K] [MetricSpace D K]
+    [DecidableEq D] [DecidableEq K] (ms : List (Measurement D K A)) :
+    Option (Measurement D K (List A)) :=
+  match ms with
+  | [] => none
+  | m::_ =>
+    if h : ∀ n ∈ ms, m.inputDomain = n.inputDomain ∧ m.inputMetric = n.inputMetric then
+      some (composeMeasurementsCompatible m.inputDomain m.inputMetric m.inputCompatible ms h)
+    else none
+
+/-- Recover the verified evaluation plan of a checked list composition. -/
+theorem composeMeasurements_eval [Domain D] [Metric K] [MetricSpace D K]
+    [DecidableEq D] [DecidableEq K] (ms : List (Measurement D K A))
+    (m : Measurement D K (List A)) (h : composeMeasurements ms = some m)
+    (x : Domain.Carrier D) : m.eval x = Sampler.traverse (fun q => q.eval x) ms := by
+  cases ms with
+  | nil => contradiction
+  | cons q qs =>
+    change (if h : ∀ n ∈ q::qs, q.inputDomain = n.inputDomain ∧ q.inputMetric = n.inputMetric then
+      some (composeMeasurementsCompatible q.inputDomain q.inputMetric q.inputCompatible (q::qs) h)
+      else none) = some m at h
+    split at h
+    · cases h
+      rfl
+    · contradiction
 
 end OpenDP

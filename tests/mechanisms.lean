@@ -519,3 +519,25 @@ run_cmd do
   unless unsignedRelease domain (-1) == 0 && unsignedRelease domain 12 == 12 &&
       unsignedRelease domain 256 == 255 do
     throw (IO.userError "unsigned release saturation")
+
+-- List composition preserves output order, consumes independent entropy,
+-- and rejects inconsistent input descriptors.
+#eval show IO Unit from do
+  let some a := makeRandomizedResponseBool 0.5
+    | throw (IO.userError "fair response rejected")
+  let some b := makeRandomizedResponseBool 0.75
+    | throw (IO.userError "biased response rejected")
+  let some m := composeMeasurements [a,b,a]
+    | throw (IO.userError "compatible composition rejected")
+  let tape : List Byte :=
+    [0,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255,
+     128,0,0,0,0,0,0,0,42]
+  unless (m.eval true).logical tape == some ([true,false,false],[42]) &&
+      (epsilon (m.map true)).toNatBits == (epsilon (b.map true)).toNatBits do
+    throw (IO.userError "composition release or privacy map mismatch")
+  let some p := makeDiscreteLaplaceFloat ({bounds := {lower := some (-5)}} : IntDomain Int) .unit 1
+    | throw (IO.userError "bounded Laplace rejected")
+  let some q := makeDiscreteLaplaceFloat {} .unit 1
+    | throw (IO.userError "unbounded Laplace rejected")
+  unless (composeMeasurements [p,q]).isNone do
+    throw (IO.userError "incompatible composition accepted")
