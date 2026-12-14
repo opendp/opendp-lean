@@ -88,11 +88,16 @@ linf_distance <- function(T = NULL, monotonic = FALSE)
     .metric_typed("LINF", T, suffix = if (.flag(monotonic)) "_MONOTONIC" else "")
 l01inf_distance <- function(T = NULL) .metric_typed("L01INF", T)
 l02inf_distance <- function(T = "f64") .metric_typed("L02INF", T)
-user_domain <- function(identifier, member, descriptor = NULL) {
-    assert_features("honest-but-curious")
+.host_descriptor <- function(identifier, descriptor) {
     if (!is.character(identifier) || length(identifier) != 1L || is.na(identifier))
         stop("expected identifier", call. = FALSE)
-    d <- .encode(odp_tags[["host"]], list(identifier, descriptor))
+    .encode(odp_tags[["host"]], list(identifier, descriptor))
+}
+.user_metric <- function(h)
+    structure(list(handle = h), class = c("odp_user_metric", "odp_metric"))
+user_domain <- function(identifier, member, descriptor = NULL) {
+    assert_features("honest-but-curious")
+    d <- .host_descriptor(identifier, descriptor)
     .domain(.call("user_domain", d, .adapt(member, odp_tags[["bool"]])))
 }
 .user_compare <- function(le) {
@@ -105,11 +110,8 @@ user_domain <- function(identifier, member, descriptor = NULL) {
 }
 user_distance <- function(identifier, descriptor = NULL, le = function(a, b) a <= b) {
     assert_features("honest-but-curious")
-    if (!is.character(identifier) || length(identifier) != 1L || is.na(identifier))
-        stop("expected identifier", call. = FALSE)
-    d <- .encode(odp_tags[["host"]], list(identifier, descriptor))
-    structure(list(handle = .call("user_metric", d, .user_compare(le))),
-              class = c("odp_user_metric", "odp_metric"))
+    d <- .host_descriptor(identifier, descriptor)
+    .user_metric(.call("user_metric", d, .user_compare(le)))
 }
 domain_descriptor <- function(domain)
     .decode(.call("user_domain_descriptor", .h(domain, "odp_domain")))[[2L]]
@@ -130,8 +132,7 @@ space_domain <- function(space) .domain(.call("space_domain", .h(space, "odp_spa
 space_metric <- function(space) {
     s <- .h(space, "odp_space")
     if (.tag("space_distance_tag", s) == odp_tags[["host"]])
-        return(structure(list(handle = .call("space_user_metric", s)),
-                         class = c("odp_user_metric", "odp_metric")))
+        return(.user_metric(.call("space_user_metric", s)))
     structure(.tag("space_metric_tag", s), class = "odp_metric")
 }
 
@@ -445,10 +446,7 @@ query <- function(queryable, measurement) {
 .adapt_transition <- function(transition) {
     if (!is.function(transition)) stop("expected a transition function", call. = FALSE)
     force(transition)
-    function(v) {
-        q <- .decode(v)
-        .encode(odp_tags[["host"]], transition(q, FALSE))
-    }
+    .adapt(function(q) transition(q, FALSE), odp_tags[["host"]])
 }
 new_queryable <- function(transition) {
     assert_features("honest-but-curious")

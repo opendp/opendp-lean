@@ -1213,6 +1213,32 @@ parent = dp.c.make_adaptive_composition(custom, distance, {"r": 1},
     [dp.PrivacyBudget(approx_dp=(0., 0.))])
 assert parent.check({"r": 1}, (0., 0.))
 assert parent({"n": 3})(m) == 42
+try:
+    parent.map({"r": 2})
+except dp.OpenDPException as err:
+    assert err.variant == "InvalidDistance"
+else:
+    raise AssertionError("custom metric ignored the parent radius")
+
+# A native queryable must retain an opaque input even after its Python
+# owner is gone, and release it when the last native owner disappears.
+public = dp.user_domain("public record",
+    lambda x: isinstance(x, HostRelease) and x.label == "public")
+public_metric = dp.symmetric_distance()
+record = HostRelease()
+record.label = "public"
+record_ref = weakref.ref(record)
+q = dp.c.make_adaptive_composition(public, public_metric, 1,
+    [dp.PrivacyBudget(approx_dp=(0., 0.))])(record)
+del record
+gc.collect()
+assert record_ref() is not None
+read_public = dp.m.make_user_measurement(public, public_metric, lambda x: x.label,
+    lambda d: dp.PrivacyGuarantee().with_approx_dp(0., 0.), TO=dp.ExtrinsicObject)
+assert q(read_public) == "public"
+del q
+gc.collect()
+assert record_ref() is None
 dp.disable_features("honest-but-curious")
 # A canonical measurement consumes a specification, not a caller-supplied
 # proof, and exposes only its own privacy profile.

@@ -160,15 +160,16 @@ def SpaceKey.compatibleDecidable (k : SpaceKey) (d : k.D) (m : k.M) :
     | change Decidable (0 < (2 : Nat) ∧ _ = false)
       infer_instance
 
+@[no_expose] def checkedSpace (k : SpaceKey) (d : k.D) (m : k.M) : Option PackedSpace :=
+  letI := k.compatibleDecidable d m
+  if h : @MetricSpace.compatible k.D k.M k.domainInst k.metricInst k.spaceInst d m then
+    some ⟨k,d,m,h⟩
+  else none
+
 def makeSpace (dk : DomainKey) (d : dk.spec.D) (selector : UInt8) : Option PackedSpace := do
   let mk ← MetricKey.ofSelector selector
-  let k : SpaceKey := ⟨dk,mk⟩
-  let domain : k.D := d
-  let m : k.M ← mk.spec.value
-  letI := k.compatibleDecidable domain m
-  if h : @MetricSpace.compatible k.D k.M k.domainInst k.metricInst k.spaceInst domain m then
-    some ⟨k,domain,m,h⟩
-  else none
+  let m ← mk.spec.value
+  checkedSpace ⟨dk,mk⟩ d m
 
 @[export odp_lean_space_new]
 def ffiSpaceNew (d : PackedDomain) (metric : UInt8) : Option PackedSpace :=
@@ -254,14 +255,18 @@ structure Packed where
 def SpaceKey.mismatch (a b : SpaceKey) : Error :=
   if a.domain = b.domain then .metricMismatch else .domainMismatch
 
+/-- After the type keys have matched, check the actual descriptors.
+    Foreign descriptors are compared by identity, not by a proof of equality. -/
+@[no_expose] def SpaceKey.checkDescriptors (k : SpaceKey) (d₁ d₂ : k.D) (m₁ m₂ : k.M) :
+    Except Error Unit := do
+  if !k.sameDomain d₁ d₂ then throw .domainMismatch
+  if !k.sameMetric m₁ m₂ then throw .metricMismatch
+
 @[no_expose] def Packed.chain (p q : Packed) : Except Error Packed :=
-  if h : p.output = q.input then
+  if h : p.output = q.input then do
     let f : p.input.Trans q.input := h ▸ p.value
-    if q.input.sameDomain f.outputDomain q.value.inputDomain then
-      if q.input.sameMetric f.outputMetric q.value.inputMetric then
-        .ok ⟨p.input,q.output,f.chainUnchecked q.value⟩
-      else .error .metricMismatch
-    else .error .domainMismatch
+    q.input.checkDescriptors f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric
+    return ⟨p.input,q.output,f.chainUnchecked q.value⟩
   else .error (p.output.mismatch q.input)
 
 def PackedSpace.readMember (s : PackedSpace) (v : Value) : Except Error (Domain.Carrier s.kind.D) := do
@@ -346,24 +351,18 @@ structure PackedMeasurement where
              return (.mk out a,next) },false⟩
 
 @[no_expose] def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error PackedMeasurement :=
-  if h : p.output = q.input then
+  if h : p.output = q.input then do
     let f : p.input.Trans q.input := h ▸ p.value
-    if q.input.sameDomain f.outputDomain q.value.inputDomain then
-      if q.input.sameMetric f.outputMetric q.value.inputMetric then
-        .ok ⟨p.input,f.thenMeasurementUnchecked q.value
-          (fun r k h c => do let x ← EIO.ofExcept r; k x h c),q.interactive⟩
-      else .error .metricMismatch
-    else .error .domainMismatch
+    q.input.checkDescriptors f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric
+    return ⟨p.input,f.thenMeasurementUnchecked q.value
+      (fun r k h c => do let x ← EIO.ofExcept r; k x h c),q.interactive⟩
   else .error (p.output.mismatch q.input)
 
 @[no_expose] def PackedMeasurement.pair (p q : PackedMeasurement) : Except Error PackedMeasurement :=
-  if h : p.input = q.input then
+  if h : p.input = q.input then do
     let f : q.input.Meas Value := h ▸ p.value
-    if q.input.sameDomain f.inputDomain q.value.inputDomain then
-      if q.input.sameMetric f.inputMetric q.value.inputMetric then
-        .ok ⟨q.input,(f.pairUnchecked q.value).postprocess (fun (a,b) => a.pair b),p.interactive || q.interactive⟩
-      else .error .metricMismatch
-    else .error .domainMismatch
+    q.input.checkDescriptors f.inputDomain q.value.inputDomain f.inputMetric q.value.inputMetric
+    return ⟨q.input,(f.pairUnchecked q.value).postprocess (fun (a,b) => a.pair b),p.interactive || q.interactive⟩
   else .error (p.input.mismatch q.input)
 
 /-- A flat composition in the same effect as the constituent releases.
@@ -417,11 +416,15 @@ def ffiUserQueryableEval (v q : Value) : EIO UInt64 Value :=
     let some result := answer | throw .callback
     return .mk .host result : EIO Error Value)
 
+@[no_expose] def PackedSpace.hostMetric? (s : PackedSpace) : Option HostMetric :=
+  if h : s.kind.metric = .host then
+    some (cast (congrArg (fun k : MetricKey => k.spec.M) h) s.metric)
+  else none
+
 /-- The foreign comparator is trusted runtime evidence only. It never
     constructs a proof or a VerifiedTransformation/Measurement. -/
 def PackedSpace.compareDistance (s : PackedSpace) (a b : Value) : Option Bool := do
-  if h : s.kind.metric = .host then
-    let m : HostMetric := cast (congrArg (fun k : MetricKey => k.spec.M) h) s.metric
+  if let some m := s.hostMetric? then
     let x ← a.as .host
     let y ← b.as .host
     m.le x y
@@ -470,17 +473,11 @@ def ffiUserMetricEqual (a b : Value) : Option UInt64 := do
 @[export odp_lean_user_space_new]
 def ffiUserSpaceNew (d : PackedDomain) (v : Value) : Option PackedSpace := do
   let m ← v.as .hostMetric
-  let k : SpaceKey := ⟨d.kind,.host⟩
-  let domain : k.D := d.domain
-  let metric : k.M := m
-  letI := k.compatibleDecidable domain metric
-  if h : @MetricSpace.compatible k.D k.M k.domainInst k.metricInst k.spaceInst domain metric then
-    return ⟨k,domain,metric,h⟩
-  else none
+  checkedSpace ⟨d.kind,.host⟩ d.domain m
 
 @[export odp_lean_space_user_metric]
 def ffiSpaceUserMetric (s : PackedSpace) : Option Value :=
-  if h : s.kind.metric = .host then some (.mk .hostMetric (cast (congrArg (fun k : MetricKey => k.spec.M) h) s.metric)) else none
+  s.hostMetric?.map (.mk .hostMetric)
 
 def Packed.check (p : Packed) (dIn dOut : Value) : Except Error UInt64 := do
   let _ ← dOut.readDistance p.output
@@ -620,14 +617,11 @@ def ffiMakeAdaptiveRenyi (s : PackedSpace) (d budgets deltas : Value) (orderBits
   -- Interactive releases own independent accounting state.
   if hk : p.input = q.input.kind then
     let m : q.input.kind.Meas Value := hk ▸ p.value
-    if q.input.kind.sameDomain m.inputDomain q.input.domain then
-      if q.input.kind.sameMetric m.inputMetric q.input.metric then do
-        let a ← runReservedQuery (q.reserve m.map) (fun _ => runRelease (m.eval q.data))
-        match a with
-        | some v => return v
-        | none => throw .failedFunction
-      else throw .metricMismatch
-    else throw .domainMismatch
+    EIO.ofExcept (q.input.kind.checkDescriptors m.inputDomain q.input.domain m.inputMetric q.input.metric)
+    let a ← runReservedQuery (q.reserve m.map) (fun _ => runRelease (m.eval q.data))
+    match a with
+    | some v => return v
+    | none => throw .failedFunction
   else throw (p.input.mismatch q.input.kind)
 
 @[no_expose, export odp_lean_queryable_eval]

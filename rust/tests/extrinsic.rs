@@ -59,12 +59,15 @@ fn host_release_and_queryable() -> Fallible<()> {
         })
     }, |_| PrivacyGuarantee::empty()?.with_approx_dp(0., 0.))?;
     let q = m.invoke(&0)?;
+    assert!(matches!(UserQueryable::unpack(&1u64.pack()?), Err(Error::Type)));
     assert_eq!(number(&q.eval(&ExtrinsicObject::new(1u64))?)?, 1);
     assert!(matches!(q.eval(&ExtrinsicObject::new(0u64)), Err(Error::Callback)));
     assert_eq!(number(&q.eval(&ExtrinsicObject::new(1u64))?)?, 2);
-    assert!(matches!(m.pair(&m), Err(Error::Type)));
     let odometer = make_fully_adaptive_composition(domain.clone(), metric, None)?;
-    assert!(matches!(odometer.invoke(&0)?.eval(&m), Err(Error::Type)));
+    let (left, right) = odometer.invoke(&0)?.eval(&m.pair(&m)?)?;
+    assert_eq!(number(&left.eval(&ExtrinsicObject::new(1u64))?)?, 1);
+    assert_eq!(number(&left.eval(&ExtrinsicObject::new(1u64))?)?, 2);
+    assert_eq!(number(&right.eval(&ExtrinsicObject::new(1u64))?)?, 1);
     let parent = make_adaptive_composition(domain, metric, 1, vec![PrivacyBudget::ApproxDP(0., 0.)])?;
     let child = parent.invoke(&0)?.eval(&m)?;
     assert_eq!(number(&child.eval(&ExtrinsicObject::new(1u64))?)?, 1);

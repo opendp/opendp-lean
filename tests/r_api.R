@@ -296,7 +296,29 @@ m <- make_user_measurement(custom, distance, function(x) 42, zero_map, "int")
 parent <- make_adaptive_composition(custom, distance, list(r = 1),
     list(privacy_budget(approx_dp = c(0, 0))))
 stopifnot(check(parent, list(r = 1), c(0, 0)),
-          query(invoke(parent, list(n = 3)), m) == 42)
+          query(invoke(parent, list(n = 3)), m) == 42,
+          fails(map(parent, list(r = 2)), "InvalidDistance"))
+
+# The input of an adaptive queryable remains alive until native release.
+host_collected <- FALSE
+mark_host_collected <- function(e) host_collected <<- TRUE
+public <- user_domain("public record", function(x) is.environment(x) && identical(x$label, "public"))
+public_metric <- symmetric_distance()
+read_public <- make_user_measurement(public, public_metric, function(x) x$label,
+    zero_map, ExtrinsicObject)
+local({
+    record <- new.env(parent = emptyenv())
+    record$label <- "public"
+    reg.finalizer(record, mark_host_collected)
+    q <- invoke(make_adaptive_composition(public, public_metric, 1,
+        list(privacy_budget(approx_dp = c(0, 0)))), record)
+    rm(record)
+    gc()
+    stopifnot(!host_collected)
+    stopifnot(identical(query(q, read_public), "public"))
+})
+for (i in 1:5) gc()
+stopifnot(host_collected)
 disable_features("honest-but-curious")
 
 
