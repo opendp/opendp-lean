@@ -1,4 +1,5 @@
 import Lean
+import Mathlib.Data.Nat.Basic
 import OpenDP.Measurements
 import OpenDP.Measurements.Laplace
 import OpenDP.Measurements.Gaussian
@@ -879,3 +880,16 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
         let actual := discreteThresholdSlackCandidate p n s b
         unless decide (expected ≤ actual ∧ actual ≤ expected+1/10^12) do
           throw (IO.userError s!"threshold majorization: {n}, {s}, {b}")
+
+-- Exercise the verified constructor rather than only the scalar tail bound:
+-- the rounded epsilon, nontrivial slack, and unsupported radius are public.
+#eval show IO Unit from do
+  letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+  let domain : MapDomain (IntDomain Nat) (IntDomain Int) := ⟨{},{}⟩
+  let metric : L01InfDistance (AbsoluteDistance Nat) := ⟨.unit⟩
+  let m := makeIntegerLaplaceThreshold (K := IntDomain Nat) (A := Int) (Q := Nat) domain metric 2 1 (by decide) (by decide) 4
+  let b := (m.map ((2,3,2) : Nat × Nat × Nat)).forward.approxDP
+  unless b.any (fun a => Model.toRat? a.epsilon == some (3/2 : Rat) &&
+      decide (0 < a.delta ∧ a.delta < 1)) &&
+      (m.map ((2,6,5) : Nat × Nat × Nat)).forward.approxDP.isNone do
+    throw (IO.userError "threshold Laplace certificate")
