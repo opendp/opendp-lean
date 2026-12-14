@@ -755,6 +755,149 @@ def ApproxDP.allows (b : ApproxDP) (g : DirectionalGuarantee) : Bool :=
     | none => false
   | _, _ => false
 
+/-- Conservative log encoding of a delta bound. Only a successfully
+    decoded nonpositive finite candidate can improve on log(1). -/
+def profileLogBound (d : Rat) : Numerics.Binary64 :=
+  if d ≤ 0 then Model.negInf FloatFormat.binary64
+  else
+    let v := Numerics.roundUp (Numerics.logUpper d)
+    match Model.toRat? v with
+    | some l => if l ≤ 0 then v else Model.posZero FloatFormat.binary64
+    | none => Model.posZero FloatFormat.binary64
+
+private theorem profileLogZero_sound (d : Rat) :
+    Model.isNaN (Model.posZero FloatFormat.binary64) = false ∧
+    Model.toEReal (Model.posZero FloatFormat.binary64) ≤ 0 ∧
+    ∀ l : ℝ, Model.toEReal (Model.posZero FloatFormat.binary64) ≤ (l : EReal) →
+      min 1 (slack d) ≤ ENNReal.ofReal (Real.exp l) := by
+  have hz : Model.toEReal (Model.posZero FloatFormat.binary64) = 0 := by
+    rw [Model.toEReal_eq_coe_toReal_of_isFinite _ (Model.isFinite_posZero _),Model.toReal_posZero]
+    rfl
+  refine ⟨by decide,hz.le,?_⟩
+  intro l hl
+  rw [hz] at hl
+  have h : 0 ≤ l := by exact_mod_cast hl
+  exact (min_le_left _ _).trans (by
+    rw [← ENNReal.ofReal_one,← Real.exp_zero]
+    exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr h))
+
+theorem profileLogBound_sound (d : Rat) :
+    Model.isNaN (profileLogBound d) = false ∧
+    Model.toEReal (profileLogBound d) ≤ 0 ∧
+    ∀ l : ℝ, Model.toEReal (profileLogBound d) ≤ (l : EReal) →
+      min 1 (slack d) ≤ ENNReal.ofReal (Real.exp l) := by
+  unfold profileLogBound
+  split
+  · rename_i h
+    refine ⟨by decide,?_,?_⟩
+    · rw [Model.toEReal_negInf _ (by decide)]
+      exact bot_le
+    · intro l _
+      have h' : (d : ℝ) ≤ 0 := by exact_mod_cast h
+      simp [slack,ENNReal.ofReal_eq_zero.mpr h']
+  · rename_i h
+    dsimp only
+    split
+    · rename_i l hl
+      split
+      · rename_i hle
+        refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),?_,?_⟩
+        · rw [decode_epsilon _ _ hl]
+          exact_mod_cast hle
+        · intro v hv
+          have hlog : (Numerics.logUpper d : ℝ) ≤ v := by
+            exact_mod_cast (Numerics.roundUp_sound _).trans hv
+          exact (min_le_right _ _).trans (ENNReal.ofReal_le_ofReal
+            ((Numerics.logUpper_sound d (lt_of_not_ge h)).trans (Real.exp_le_exp.mpr hlog)))
+      · exact profileLogZero_sound d
+    · exact profileLogZero_sound d
+
+/-- Construct a zero-slack profile from certified pointwise delta bounds. -/
+def Profile.ofDelta (bound : Rat → Rat) : Profile :=
+  ⟨fun xs => some (Vector.ofFn fun i =>
+    match Model.toRat? xs[i.val] with
+    | some e => profileLogBound (bound e)
+    | none => Model.posZero FloatFormat.binary64),0⟩
+
+set_option maxHeartbeats 1000000 in
+theorem Profile.ofDelta_sound (bound : Rat → Rat) (p q : Law A)
+    (hp : p.IsProbability)
+    (hs : ∀ event, q.mass event = 0 → p.mass event = 0)
+    (hbound : ∀ e : Rat, 0 ≤ e → ∀ event,
+      p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+slack (bound e)) :
+    (Profile.ofDelta bound).Holds p q := by
+  unfold Profile.ofDelta Profile.Holds
+  refine ⟨by change (0 : Rat) ≤ 0; decide,by change (0 : Rat) ≤ 1; decide,?_⟩
+  intro xs ys hys i _ hnonneg
+  have hv := Option.some.inj hys
+  subst ys
+  let v : Numerics.Binary64 := match Model.toRat? xs[i.val] with
+    | some e => profileLogBound (bound e)
+    | none => Model.posZero FloatFormat.binary64
+  change 0 ≤ Model.toEReal xs[i.val] at hnonneg
+  have hv' : (Vector.ofFn (fun j : Fin xs.size => match Model.toRat? xs[j.val] with
+    | some e => profileLogBound (bound e)
+    | none => Model.posZero FloatFormat.binary64))[i] = v := by
+      change (Vector.ofFn (fun j : Fin xs.size => match Model.toRat? xs[j.val] with
+        | some e => profileLogBound (bound e)
+        | none => Model.posZero FloatFormat.binary64))[i.val] = v
+      rw [Vector.getElem_ofFn]
+  rw [hv']
+  change Model.isNaN v = false ∧ Model.toEReal v ≤ 0 ∧
+    ∀ l : ℝ, Model.toEReal v ≤ (l : EReal) →
+      (∀ eps : ℝ, Model.toEReal xs[i.val] ≤ (eps : EReal) → ∀ event,
+        p.mass event ≤ ENNReal.ofReal (Real.exp eps)*q.mass event+
+          (slack 0+ENNReal.ofReal (Real.exp l))) ∧
+      (∀ event, q.mass event = 0 → p.mass event ≤ slack 0+ENNReal.ofReal (Real.exp l))
+  cases he : Model.toRat? xs[i.val] with
+  | none =>
+    simp only [v,he]
+    have hb := profileLogZero_sound 1
+    refine ⟨hb.1,hb.2.1,?_⟩
+    intro l hl
+    constructor
+    · intro eps _ event
+      have h1 : (1 : ℝ≥0∞) ≤ ENNReal.ofReal (Real.exp l) := by
+        simpa [slack] using hb.2.2 l hl
+      exact (p.mass_le_one_of_probability hp event).trans (by
+        simp only [slack, Rat.cast_zero,ENNReal.ofReal_zero,zero_add]
+        exact h1.trans (le_add_left le_rfl))
+    · intro event h
+      change q.mass event = 0 at h
+      rw [hs event h]
+      exact bot_le
+  | some e =>
+    simp only [v,he]
+    have hE := decode_epsilon _ _ he
+    have he0 : 0 ≤ e := by
+      rw [hE] at hnonneg
+      exact_mod_cast hnonneg
+    let delta := bound e
+    have hb := profileLogBound_sound delta
+    refine ⟨hb.1,hb.2.1,?_⟩
+    intro l hl
+    constructor
+    · intro eps hle event
+      have heps : (e : ℝ) ≤ eps := by rw [hE] at hle; exact_mod_cast hle
+      have hbound := hbound e he0 event
+      change p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+slack delta at hbound
+      have hmin : p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+min 1 (slack delta) := by
+        rcases le_total (1 : ℝ≥0∞) (slack delta) with hh | hh
+        · rw [min_eq_left hh]
+          exact (p.mass_le_one_of_probability hp event).trans (le_add_left le_rfl)
+        · rw [min_eq_right hh]
+          exact hbound
+      change p.mass event ≤ ENNReal.ofReal (Real.exp eps)*q.mass event+
+        (slack 0+ENNReal.ofReal (Real.exp l))
+      simpa only [slack, Rat.cast_zero, ENNReal.ofReal_zero, zero_add] using hmin.trans (add_le_add
+        (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr heps)) le_rfl)
+        (hb.2.2 l hl))
+    · intro event h
+      change q.mass event = 0 at h
+      rw [hs event h]
+      exact bot_le
+
+
 theorem ApproxDP.allows_sound (b : ApproxDP) (g : DirectionalGuarantee)
     (p q : Law A) (hg : g.Holds p q) (h : b.allows g = true) : b.Holds p q := by
   cases hb : Model.toRat? b.epsilon with
