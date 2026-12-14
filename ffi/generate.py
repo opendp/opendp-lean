@@ -29,7 +29,7 @@ def operations(out):
             raise ValueError(f"unsupported return: {name}: {result}")
         if result == "?u64":
             result = "status"
-        if any(t not in {"T", "M", "V", "S", "D", "u64", "u8", "callback", "callback_io"} for t in args.split()):
+        if any(t not in {"T", "M", "V", "S", "D", "u64", "u8", "callback", "callback_io", "callback_host"} for t in args.split()):
             raise ValueError(f"unsupported argument: {name}: {args}")
         yield name, result, args
 
@@ -44,7 +44,7 @@ def ctype(t, arg=False):
         return ctype(t[4:]) + " *"
     if t in HANDLES:
         return ("const " if arg else "") + HANDLES[t] + " *"
-    if t in ("callback", "callback_io"):
+    if t in ("callback", "callback_io", "callback_host"):
         return "const odp_callback *"
     return {"u64": "uint64_t", "u8": "uint8_t", "status": "int", "size": "size_t",
             "out64": "uint64_t *", "buffer": "double *", "words": "uint64_t *",
@@ -53,7 +53,7 @@ def ctype(t, arg=False):
 def pytype(t):
     if t.startswith("out:"):
         return "c.POINTER(" + pytype(t[4:]) + ")"
-    if t in ("callback", "callback_io"):
+    if t in ("callback", "callback_io", "callback_host"):
         return "c.POINTER(odp_callback)"
     return HANDLES[t] if t in HANDLES else CTYPES[t]
 
@@ -103,7 +103,7 @@ def main(out):
         callbacks = [(t,n) for t,n in args if t.startswith("callback")]
         for i, (t,n) in enumerate(callbacks):
             cleanup = " ".join(f"lean_dec(cb_{p});" for _,p in callbacks[:i])
-            body.append(f"lean_object *cb_{n} = make_callback({n}, {int(t == 'callback_io')});")
+            body.append(f"lean_object *cb_{n} = make_callback({n}, {int(t == 'callback_io') + 2 * int(t == 'callback_host')});")
             body.append(f"if (!cb_{n}) {{ {cleanup} return {2 if ret == 'status' else 'NULL'}; }}")
         body.extend(f"lean_inc((lean_object *){n});" for t,n in args if t in HANDLES)
         callargs = ", ".join(f"(lean_object *){n}" if t in HANDLES else
@@ -192,7 +192,7 @@ def main(out):
             return "*mut " + rusttype(t[4:])
         if t in HANDLES:
             return ("*const " if arg else "*mut ") + HANDLES[t]
-        if t in ("callback", "callback_io"):
+        if t in ("callback", "callback_io", "callback_host"):
             return "*const odp_callback"
         return {"u64": "u64", "u8": "u8", "size": "usize", "status": "i32",
                 "out64": "*mut u64", "words": "*mut u64", "buffer": "*mut f64",

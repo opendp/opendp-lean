@@ -224,6 +224,14 @@ def ffiNat64Array (xs : Array UInt64) : Value :=
 @[export odp_lean_value_bool]
 def ffiBool (n : UInt8) : Value := .mk .bool (n != 0)
 
+@[export odp_lean_value_host]
+def ffiHost (token : ForeignHostToken) : Value := .host token
+
+@[export odp_lean_value_host_token]
+def ffiHostToken : Value → Option UInt64
+  | .host token => some (token ())
+  | _ => none
+
 @[export odp_lean_value_pair]
 def ffiPair (a b : Value) : Value := a.pair b
 

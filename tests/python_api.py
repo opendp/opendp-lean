@@ -869,3 +869,32 @@ float_map_identity = dp.t.make_identity(float_map, dp.l02inf_distance())
 assert float_map_identity.input_domain == float_map
 assert float_map_identity({1: -2.5, 9: 0.5}) == {1: -2.5, 9: 0.5}
 assert not float_map.member({1: 6.})
+
+# Materialized postprocessing preserves arbitrary host-owned releases.
+class HostCandidate:
+    pass
+
+owned = []
+def create_scored(_):
+    candidate = HostCandidate()
+    owned.append(weakref.ref(candidate))
+    return (2., candidate)
+
+domain = dp.int_domain(T=dp.i8, bounds=(-4, 4))
+metric = dp.absolute_distance()
+host_base = dp.m.make_laplace(domain, metric, scale=2.)
+dp.enable_features("honest-but-curious")
+host = dp.m.make_user_measurement(domain, metric, create_scored, host_base.map, TO=object)
+dp.disable_features("honest-but-curious")
+result = host(0)
+assert result[0] == 2. and result[1] is owned[-1]()
+del result
+gc.collect()
+assert owned[-1]() is None
+materialized = (host_base >> create_scored)._materialized()
+assert materialized.map(1).allows(0.5, 0.)
+result = materialized(0)
+assert result[0] == 2. and result[1] is owned[-1]()
+del result
+gc.collect()
+assert owned[-1]() is None

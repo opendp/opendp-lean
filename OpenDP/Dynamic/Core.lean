@@ -75,6 +75,10 @@ structure PackedOdometer where
   input : PackedSpace
   private distance : Option (Metric.Distance input.kind.M)
 
+/-- A foreign object is owned by the same reference-counted context as
+    a callback. Invoking this closure only recovers its public host token. -/
+abbrev ForeignHostToken := Unit → UInt64
+
 /-- Typed data and heterogeneous releases. Input carrier codes do not
     need to describe the shape of every composite release. -/
 inductive Value where
@@ -84,6 +88,7 @@ inductive Value where
   | queryable (state : PackedQueryable)
   | odometer (value : PackedOdometer)
   | realizedLoss (value : RealizedPrivacyLoss)
+  | host (token : ForeignHostToken)
 
 def Value.as (v : Value) (c : Code) : Option c.denote :=
   match v with
@@ -119,6 +124,7 @@ def Value.tag : Value → UInt64
   | .queryable _ => 15
   | .odometer _ => 16
   | .realizedLoss _ => 17
+  | .host _ => 21
 
 /-- The canonical compatibility proposition determines whether a domain
     and metric may be combined. -/
@@ -691,6 +697,25 @@ def ffiMakeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
       let some g := map x | throw .callback
       g.read .guarantee
     },false⟩
+
+/-- Materialize deterministic host postprocessing inside the release
+    effect. Higher-order mechanisms must see the postprocessed value on
+    every invocation; no extra privacy cost is charged. -/
+@[no_expose, export odp_lean_measure_postprocess]
+def ffiMeasurementPostprocess (p : PackedMeasurement) (f : ForeignIOCallback) :
+    Except UInt64 PackedMeasurement := ((do
+  if p.interactive then throw Error.type
+  return ⟨p.input,{
+    inputDomain := p.value.inputDomain
+    inputMetric := p.value.inputMetric
+    inputCompatible := p.value.inputCompatible
+    map := p.value.map
+    eval := fun x h c => do
+      let (a,next) ← p.value.eval x h c
+      let b ← IO.toEIO (fun _ => Error.callback) (f a)
+      let some b := b | throw .callback
+      return (b,next)
+  },false⟩) : Except Error PackedMeasurement).mapError Error.code
 
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :
