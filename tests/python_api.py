@@ -977,3 +977,24 @@ for dtype in (float, "f32"):
         assert not staircase.map(0.75).allows(0.5, 0.)
         assert staircase.map(0.75).allows(1., 0.)
         assert len(staircase([0., 0.])) == 2
+
+# An arbitrary host release survives native composition without coercion.
+# It also supports None, which is distinct from a failed native callback.
+dp.enable_features("honest-but-curious")
+class HostRelease:
+    pass
+
+host_domain = dp.int_domain(dp.i8, bounds=(-4, 4))
+host_release = HostRelease()
+host_measurement = dp.m.make_user_measurement(
+    host_domain, dp.absolute_distance(), lambda x: host_release,
+    lambda d: dp.PrivacyGuarantee().with_approx_dp(0., 0.),
+    TO=dp.ExtrinsicObject)
+none_measurement = dp.m.make_user_measurement(
+    host_domain, dp.absolute_distance(), lambda x: None,
+    lambda d: dp.PrivacyGuarantee().with_approx_dp(0., 0.),
+    TO=dp.ExtrinsicObject)
+assert host_measurement(0) is host_release
+assert none_measurement(0) is None
+assert dp.c.make_composition([host_measurement, none_measurement])(0) == [host_release, None]
+dp.disable_features("honest-but-curious")

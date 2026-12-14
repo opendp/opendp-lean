@@ -147,18 +147,21 @@ static void free_callback_owner(SEXP x) {
     if (ctx) release_callback(ctx);
     R_ClearExternalPtr(x);
 }
-static SEXP callback_owner(SEXP fn) {
-    if (!Rf_isFunction(fn)) Rf_error("expected callback function");
+static SEXP host_owner(SEXP object) {
     SEXP x = PROTECT(new_handle("callback", free_callback_owner));
     callback_context *ctx = malloc(sizeof(*ctx));
     if (!ctx) Rf_error("callback allocation failed");
     ctx->refs = 1;
     ctx->function = R_NilValue;
     R_SetExternalPtrAddr(x, ctx);
-    R_PreserveObject(fn);
-    ctx->function = fn;
+    if (object != R_NilValue) R_PreserveObject(object);
+    ctx->function = object;
     UNPROTECT(1);
     return x;
+}
+static SEXP callback_owner(SEXP fn) {
+    if (!Rf_isFunction(fn)) Rf_error("expected callback function");
+    return host_owner(fn);
 }
 typedef struct {
     callback_context *ctx;
@@ -189,6 +192,13 @@ static odp_callback callback_spec(SEXP owner) {
 #include "r-dispatch.inc"
 
 static SEXP bulk(const char *name, SEXP args) {
+    if (!strcmp(name, "decode_host")) {
+        arity(args, 1);
+        uint64_t token = 0;
+        int status = odp_host_token(handle(VECTOR_ELT(args, 0), "V"), 2, &token);
+        if (status || !token) status_error(name, status ? status : 2);
+        return ((callback_context *)(uintptr_t)token)->function;
+    }
     if (!strcmp(name, "measure_compose")) {
         arity(args, 1);
         SEXP xs = VECTOR_ELT(args, 0);

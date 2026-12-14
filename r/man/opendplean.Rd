@@ -98,6 +98,7 @@
 \alias{f64}
 \alias{bool}
 \alias{infer_atom_type}
+\alias{ExtrinsicObject}
 \alias{discrete_gaussian_scale_to_accuracy}
 \alias{accuracy_to_discrete_gaussian_scale}
 \alias{new_hashtab}
@@ -147,6 +148,11 @@
 
   Privacy guarantees describe bounds for fixed laws. Odometer loss is
   realized accounting information, not a guarantee for the transcript.
+  \code{ExtrinsicObject} permits an arbitrary R release from a trusted
+  measurement. The native owner preserves the object until its last
+  reference is dropped. Objects are interpreter-local and are not serialized.
+  The asserted privacy contract covers all observable release behavior,
+  including any mutable or callable objects returned.
   User computations and asserted privacy bounds require an explicit
   \code{enable_features("honest-but-curious")} opt-in and independently
   established mathematical contracts. Do not create reference cycles

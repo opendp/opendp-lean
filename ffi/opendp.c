@@ -114,16 +114,41 @@ static lean_obj_res callback_apply_io(lean_obj_arg context, lean_obj_arg input, 
     return lean_io_result_mk_ok(callback_apply(context, input));
 }
 
-static lean_object *make_callback(const odp_callback *callback, int effectful) {
-    if (!callback || !callback->invoke || !callback->retain || !callback->release) return NULL;
+static lean_object *foreign_context(const odp_callback *callback) {
+    if (!callback || !callback->retain || !callback->release) return NULL;
     odp_callback *copy = malloc(sizeof(*copy));
     if (!copy) return NULL;
     *copy = *callback;
     copy->retain(copy->context);
+    return lean_alloc_external(callback_class, copy);
+}
+
+static lean_object *make_callback(const odp_callback *callback, int effectful) {
+    if (!callback || !callback->invoke) return NULL;
+    lean_object *context = foreign_context(callback);
+    if (!context) return NULL;
     lean_object *closure = effectful
         ? lean_alloc_closure((void *)callback_apply_io, 3, 1)
         : lean_alloc_closure((void *)callback_apply, 2, 1);
-    lean_closure_set(closure, 0, lean_alloc_external(callback_class, copy));
+    lean_closure_set(closure, 0, context);
+    return closure;
+}
+
+/* An opaque reference has no executable foreign transition. Its token
+ * remains valid as long as the native Value owns this context. */
+static lean_obj_res host_reference_apply(lean_obj_arg context, lean_obj_arg unit) {
+    odp_callback *reference = lean_get_external_data(context);
+    uint64_t token = (uint64_t)(uintptr_t)reference->context;
+    lean_dec(unit);
+    lean_dec(context);
+    return lean_box_uint64(token);
+}
+
+static lean_object *make_host_reference(const odp_callback *reference) {
+    lean_object *context = foreign_context(reference);
+    if (!context) return NULL;
+    lean_object *closure = lean_alloc_closure((void *)host_reference_apply, 2, 1);
+    lean_closure_set(closure, 0, context);
     return closure;
 }
 
