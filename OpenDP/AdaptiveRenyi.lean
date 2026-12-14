@@ -464,36 +464,75 @@ def renyiCoordinateFits (v : Numerics.Binary64) (cap : Rat) : Bool :=
   | none => false
 
 def RenyiTable.fits {orders : Array Numerics.Binary64}
-    (t : RenyiTable orders) (caps : Vector Rat orders.size) : Bool :=
-  decide (t.delta = 0 ∧ ∀ i : Fin orders.size,
+    (t : RenyiTable orders) (caps : Vector Rat orders.size) (delta : Rat := 0) : Bool :=
+  decide (0 ≤ t.delta ∧ t.delta ≤ delta ∧ ∀ i : Fin orders.size,
     renyiCoordinateFits t.values[i.val] caps[i.val] = true)
+
+theorem RenyiTable.fits_mixture_coordinate {orders : Array Numerics.Binary64}
+    (t : RenyiTable orders) (caps : Vector Rat orders.size)
+    (delta : Rat) (h : t.fits caps delta = true) (i : Fin orders.size) :
+    (0 ≤ t.delta ∧ t.delta ≤ delta) ∧ Model.isFinite t.values[i.val] = true ∧
+      0 ≤ Model.toReal t.values[i.val] ∧ Model.toReal t.values[i.val] ≤ (caps[i.val] : ℝ) := by
+  have hh : 0 ≤ t.delta ∧ t.delta ≤ delta ∧ ∀ i : Fin orders.size,
+      renyiCoordinateFits t.values[i.val] caps[i.val] = true := of_decide_eq_true h
+  have hi := hh.2.2 i
+  cases hv : Model.toRat? t.values[i.val] with
+  | none => simp [renyiCoordinateFits,hv] at hi
+  | some v =>
+    have hb : 0 ≤ v ∧ v ≤ caps[i.val] := by simpa [renyiCoordinateFits,hv] using hi
+    refine ⟨⟨hh.1,hh.2.1⟩,Model.Algebraic.isFinite_of_toRat?_eq_some hv,?_,?_⟩
+    · rw [Model.Algebraic.toReal_of_toRat?_eq_some hv]
+      exact_mod_cast hb.1
+    · rw [Model.Algebraic.toReal_of_toRat?_eq_some hv]
+      exact_mod_cast hb.2
 
 theorem RenyiTable.fits_coordinate {orders : Array Numerics.Binary64}
     (t : RenyiTable orders) (caps : Vector Rat orders.size)
     (h : t.fits caps = true) (i : Fin orders.size) :
     t.delta = 0 ∧ Model.isFinite t.values[i.val] = true ∧
       0 ≤ Model.toReal t.values[i.val] ∧ Model.toReal t.values[i.val] ≤ (caps[i.val] : ℝ) := by
-  have hh : t.delta = 0 ∧ ∀ i : Fin orders.size,
-      renyiCoordinateFits t.values[i.val] caps[i.val] = true := of_decide_eq_true h
-  have hi := hh.2 i
-  cases hv : Model.toRat? t.values[i.val] with
-  | none => simp [renyiCoordinateFits,hv] at hi
-  | some v =>
-    have hb : 0 ≤ v ∧ v ≤ caps[i.val] := by simpa [renyiCoordinateFits,hv] using hi
-    refine ⟨hh.1,Model.Algebraic.isFinite_of_toRat?_eq_some hv,?_,?_⟩
-    · rw [Model.Algebraic.toReal_of_toRat?_eq_some hv]
-      exact_mod_cast hb.1
-    · rw [Model.Algebraic.toReal_of_toRat?_eq_some hv]
-      exact_mod_cast hb.2
+  have hc := t.fits_mixture_coordinate caps 0 h i
+  exact ⟨le_antisymm hc.1.2 hc.1.1,hc.2⟩
 
-/-- Add one exact table using the existing directed RDP arithmetic.
+/-- Add one mixture table using the existing directed RDP arithmetic.
     A failure leaves the previous state unchanged. -/
 def RenyiTable.addWithin {orders : Array Numerics.Binary64}
-    (spent cost : RenyiTable orders) (caps : Vector Rat orders.size) :
+    (spent cost : RenyiTable orders) (caps : Vector Rat orders.size) (delta : Rat := 0) :
     Option (RenyiTable orders) :=
   let next : RenyiTable orders :=
-    ⟨Vector.ofFn (fun i => addRenyi spent.values[i.val] cost.values[i.val]),0⟩
-  if spent.fits caps && cost.fits caps && next.fits caps then some next else none
+    ⟨Vector.ofFn (fun i => addRenyi spent.values[i.val] cost.values[i.val]),productSlack spent.delta cost.delta⟩
+  if spent.fits caps delta && cost.fits caps delta && next.fits caps delta then some next else none
+
+theorem RenyiTable.addWithin_mixture_coordinate {orders : Array Numerics.Binary64}
+    (spent cost next : RenyiTable orders) (caps : Vector Rat orders.size)
+    (delta : Rat) (h : spent.addWithin cost caps delta = some next) (i : Fin orders.size) :
+    next.fits caps delta = true ∧
+      (0 ≤ cost.delta ∧ cost.delta ≤ delta) ∧
+      next.delta = productSlack spent.delta cost.delta ∧
+      Model.isFinite cost.values[i.val] = true ∧
+      Model.toReal cost.values[i.val] +
+        ((caps[i.val] : ℝ) - Model.toReal next.values[i.val]) ≤
+          (caps[i.val] : ℝ) - Model.toReal spent.values[i.val] := by
+  unfold RenyiTable.addWithin at h
+  let out : RenyiTable orders :=
+    ⟨Vector.ofFn (fun j => addRenyi spent.values[j.val] cost.values[j.val]),productSlack spent.delta cost.delta⟩
+  change (if spent.fits caps delta && cost.fits caps delta && out.fits caps delta then some out else none) =
+    some next at h
+  split at h
+  · rename_i hc
+    have he : out = next := Option.some.inj h
+    subst next
+    have hb : spent.fits caps delta = true ∧ cost.fits caps delta = true ∧ out.fits caps delta = true := by
+      simpa only [Bool.and_eq_true, and_assoc] using hc
+    have hs := spent.fits_mixture_coordinate caps delta hb.1 i
+    have hk := cost.fits_mixture_coordinate caps delta hb.2.1 i
+    have hn := out.fits_mixture_coordinate caps delta hb.2.2 i
+    have hv : out.values[i.val] = addRenyi spent.values[i.val] cost.values[i.val] := by
+      simp [out]
+    refine ⟨hb.2.2,hk.1,rfl,hk.2.1,?_⟩
+    rw [hv] at hn ⊢
+    exact addRenyi_spent_le _ _ hs.2.1 hk.2.1 hn.2.1 _
+  · contradiction
 
 theorem RenyiTable.addWithin_coordinate {orders : Array Numerics.Binary64}
     (spent cost next : RenyiTable orders) (caps : Vector Rat orders.size)
@@ -503,26 +542,24 @@ theorem RenyiTable.addWithin_coordinate {orders : Array Numerics.Binary64}
       Model.toReal cost.values[i.val] +
         ((caps[i.val] : ℝ) - Model.toReal next.values[i.val]) ≤
           (caps[i.val] : ℝ) - Model.toReal spent.values[i.val] := by
-  unfold RenyiTable.addWithin at h
-  let out : RenyiTable orders :=
-    ⟨Vector.ofFn (fun j => addRenyi spent.values[j.val] cost.values[j.val]),0⟩
-  change (if spent.fits caps && cost.fits caps && out.fits caps then some out else none) =
-    some next at h
-  split at h
-  · rename_i hc
-    have he : out = next := Option.some.inj h
-    subst next
-    have hb : spent.fits caps = true ∧ cost.fits caps = true ∧ out.fits caps = true := by
-      simpa only [Bool.and_eq_true, and_assoc] using hc
-    have hs := spent.fits_coordinate caps hb.1 i
-    have hk := cost.fits_coordinate caps hb.2.1 i
-    have hn := out.fits_coordinate caps hb.2.2 i
-    have hv : out.values[i.val] = addRenyi spent.values[i.val] cost.values[i.val] := by
-      simp [out]
-    refine ⟨hb.2.2,hk.1,hk.2.1,?_⟩
-    rw [hv] at hn ⊢
-    exact addRenyi_spent_le _ _ hs.2.1 hk.2.1 hn.2.1 _
-  · contradiction
+  have hc := spent.addWithin_mixture_coordinate cost next caps 0 h i
+  exact ⟨hc.1,le_antisymm hc.2.1.2 hc.2.1.1,hc.2.2.2⟩
+
+/-- Select one certified curve per direction before tabulation. -/
+def DirectionalGuarantee.mixtureTable (g : DirectionalGuarantee)
+    (orders : Array Numerics.Binary64) : Option (RenyiTable orders) := do
+  let b ← g.compositionRenyi
+  b.tabulate orders
+
+theorem DirectionalGuarantee.mixtureTable_sound (g : DirectionalGuarantee)
+    (orders : Array Numerics.Binary64) (p q : Law A) (hg : g.Holds p q)
+    (hp : p.IsProbability) (hq : q.IsProbability) (t : RenyiTable orders)
+    (ht : g.mixtureTable orders = some t) : t.Holds p q := by
+  cases hb : g.compositionRenyi with
+  | none => simp [DirectionalGuarantee.mixtureTable,hb] at ht
+  | some b =>
+    exact b.tabulate_sound orders t p q (g.compositionRenyi_sound p q hg hp hq b hb)
+      (by simpa [DirectionalGuarantee.mixtureTable,hb] using ht)
 
 /-- Reuse the exact native curve and the existing table representation.
     No approximate-mixture certificate enters a finite-cap exact filter. -/
