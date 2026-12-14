@@ -12,9 +12,9 @@ set_option warningAsError true
 
 /-- The ordinary product sampler, generalized to different scalar
     samplers at each coordinate. Its law is the existing product law. -/
-def traverse (p : X → Sampler A) : List X → Sampler (List A)
+private def traverseSpec {X : Type u} (p : X → Sampler A) : List X → Sampler (List A)
   | [] => pure []
-  | x::xs => map (fun (a,as) => a::as) (pair (p x) (traverse p xs))
+  | x::xs => map (fun (a,as) => a::as) (pair (p x) (traverseSpec p xs))
 
 def traverseM {M : Type → Type v} [Monad M] {X : Type u} {A : Type}
     (p : X → M A) : List X → M (List A)
@@ -35,15 +35,15 @@ theorem foldl_run_cons (f : B → X → Sampler B) (b : B) (x : X)
   simp_rw [foldl_run]
 
 /-- Iterative traversal with a reversed accumulator. -/
-def traverseAcc (p : X → Sampler A) (acc : List A) (xs : List X) : Sampler (List A) :=
+private def traverseAcc (p : X → Sampler A) (acc : List A) (xs : List X) : Sampler (List A) :=
   map List.reverse (foldl (fun acc x => map (fun a => a::acc) (p x)) acc xs)
 
-theorem traverseAcc_run (p : X → Sampler A) (acc : List A) (xs : List X) (c : Cursor) :
+private theorem traverseAcc_run (p : X → Sampler A) (acc : List A) (xs : List X) (c : Cursor) :
     (traverseAcc p acc xs).run c =
-      ((traverse p xs).run c).map (fun (as,d) => (acc.reverse ++ as,d)) := by
+      ((traverseSpec p xs).run c).map (fun (as,d) => (acc.reverse ++ as,d)) := by
   induction xs generalizing acc c with
   | nil =>
-    simp only [traverseAcc,map,run_bind,foldl_run,traverse,run_pure]
+    simp only [traverseAcc,map,run_bind,foldl_run,traverseSpec,run_pure]
     change some (acc.reverse,c) = some (acc.reverse ++ [],c)
     rw [List.append_nil]
   | cons x xs ih =>
@@ -54,52 +54,85 @@ theorem traverseAcc_run (p : X → Sampler A) (acc : List A) (xs : List X) (c : 
       | none => rfl
       | some z => cases z; rfl
     rw [he]
-    simp only [traverse,map,pair,run_bind,run_pure]
+    simp only [traverseSpec,map,pair,run_bind,run_pure]
     cases h : (p x).run c with
     | none => rfl
     | some z =>
       obtain ⟨a,d⟩ := z
       change (traverseAcc p (a::acc) xs).run d = _
       rw [ih]
-      cases htail : (traverse p xs).run d with
+      cases htail : (traverseSpec p xs).run d with
       | none => simp [htail]
       | some z =>
         obtain ⟨as,e⟩ := z
         simp [htail,List.reverse_cons,List.append_assoc]
 
-/-- Stack-safe product traversal, with the same tape law as ordinary binds. -/
-def traverseFold (p : X → Sampler A) (xs : List X) : Sampler (List A) :=
-  traverseAcc p [] xs
-
-theorem traverseFold_run (p : X → Sampler A) (xs : List X) (c : Cursor) :
-    (traverseFold p xs).run c = (traverse p xs).run c := by
-  rw [traverseFold,traverseAcc_run]
-  cases h : (traverse p xs).run c with
+private theorem traverseAcc_initial (p : X → Sampler A) (xs : List X) (c : Cursor) :
+    (traverseAcc p [] xs).run c = (traverseSpec p xs).run c := by
+  rw [traverseAcc_run]
+  cases h : (traverseSpec p xs).run c with
   | none => rfl
   | some z => cases z; rfl
 
-theorem traverseFold_law (p : X → Sampler A) (xs : List X) :
-    (traverseFold p xs).law = (traverse p xs).law := by
+private theorem traverseSpec_map {X : Type u} {Y : Type v}
+    (p : Y → Sampler A) (f : X → Y) (xs : List X) :
+    traverseSpec p (xs.map f) = traverseSpec (p ∘ f) xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp only [List.map_cons,traverseSpec,ih,Function.comp_apply]
+
+/-- Store only small indices in the checkpoint state. The input array may
+    contain values in any universe, including verified measurements. -/
+@[no_expose] def traverse {X : Type u} (p : X → Sampler A) (xs : List X) : Sampler (List A) :=
+  let arr := xs.toArray
+  traverseAcc (fun i : Fin xs.length => p (arr[i.val]'(by simp [arr])))
+    [] (List.finRange xs.length)
+
+private theorem traverseSpec_run {X : Type u} (p : X → Sampler A) (xs : List X) (c : Cursor) :
+    (traverse p xs).run c = (traverseSpec p xs).run c := by
+  unfold traverse
+  rw [traverseAcc_initial]
+  let f := fun i : Fin xs.length => xs.toArray[i.val]'(by simp)
+  change (traverseSpec (p ∘ f) (List.finRange xs.length)).run c = _
+  rw [← traverseSpec_map]
+  have he : (List.finRange xs.length).map f = xs := by
+    simp [f,List.finRange,Function.comp_def]
+  rw [he]
+
+private theorem traverseSpec_law (p : X → Sampler A) (xs : List X) :
+    (traverse p xs).law = (traverseSpec p xs).law := by
   unfold law
   congr 1
   funext tape
   unfold logical
-  rw [traverseFold_run]
+  rw [traverseSpec_run]
 
-theorem traverseM_sampler (p : X → Sampler A) (xs : List X) :
-    traverseM p xs = traverse p xs := by
-  induction xs with
-  | nil => rfl
-  | cons x xs ih =>
-    change map (fun (a,as) => a::as) (pair (p x) (traverseM p xs)) =
-      map (fun (a,as) => a::as) (pair (p x) (traverse p xs))
-    rw [ih]
+theorem traverse_nil (p : X → Sampler A) :
+    (traverse p []).law = (pure ([] : List A)).law := by
+  rw [traverseSpec_law]
+  rfl
 
-theorem traverse_map (p : Y → Sampler A) (f : X → Y) (xs : List X) :
-    traverse p (xs.map f) = traverse (p ∘ f) xs := by
-  induction xs with
-  | nil => rfl
-  | cons x xs ih => simp only [List.map_cons,traverse,ih,Function.comp_apply]
+theorem traverse_cons (p : X → Sampler A) (x : X) (xs : List X) :
+    (traverse p (x::xs)).law =
+      (map (fun (a,as) => a::as) (pair (p x) (traverse p xs))).law := by
+  unfold law
+  congr 1
+  funext tape
+  unfold logical
+  rw [traverseSpec_run]
+  simp only [traverseSpec,map,pair,run_bind,run_pure,traverseSpec_run]
+
+theorem traverse_singleton (p : X → Sampler A) (x : X) :
+    (traverse p [x]).law = (map (fun a => [a]) (p x)).law := by
+  rw [traverseSpec_law]
+  unfold law
+  congr 1
+  funext xs
+  unfold logical
+  simp only [traverseSpec,map,pair,run_bind,run_pure]
+  cases (p x).run (cursor xs) with
+  | none => rfl
+  | some z => cases z; rfl
 
 theorem map_id (p : Sampler A) : (map id p).logical = p.logical := by
   funext xs

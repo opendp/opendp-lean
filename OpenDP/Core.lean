@@ -383,21 +383,15 @@ abbrev compositionGuarantee (g : X → PrivacyGuarantee) :=
 theorem composition_normalized (p : X → Sampler A) (xs : List X)
     (h : ∀ x ∈ xs, (p x).Normalized) : (Sampler.traverse p xs).Normalized := by
   induction xs with
-  | nil => exact Sampler.pure_normalized _
+  | nil =>
+    unfold Sampler.Normalized
+    rw [Sampler.traverse_nil]
+    exact Sampler.pure_normalized _
   | cons x xs ih =>
+    unfold Sampler.Normalized
+    rw [Sampler.traverse_cons]
     exact Sampler.map_normalized _ _ (Sampler.pair_normalized _ _
       (h x (by simp)) (ih (fun y hy => h y (by simp [hy]))))
-
-private theorem traverse_singleton (p : X → Sampler A) (x : X) :
-    (Sampler.traverse p [x]).law = (Sampler.map (fun a => [a]) (p x)).law := by
-  unfold Sampler.law
-  congr 1
-  funext xs
-  unfold Sampler.logical
-  simp only [Sampler.traverse,Sampler.map,Sampler.pair,Sampler.run_bind,Sampler.run_pure]
-  cases (p x).run (Compact.cursor xs) with
-  | none => rfl
-  | some z => cases z; rfl
 
 set_option maxHeartbeats 1000000 in
 private theorem compositionGuarantee_sound (g : X → PrivacyGuarantee)
@@ -408,6 +402,7 @@ private theorem compositionGuarantee_sound (g : X → PrivacyGuarantee)
       (Sampler.traverse q xs).law := by
   induction xs with
   | nil =>
+    rw [Sampler.traverse_nil,Sampler.traverse_nil]
     exact PrivacyGuarantee.pureDP_sound _ _ _
       (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
   | cons x xs ih =>
@@ -420,7 +415,7 @@ private theorem compositionGuarantee_sound (g : X → PrivacyGuarantee)
       fun y hy => h y (by simp [hy])
     cases xs with
     | nil =>
-      rw [traverse_singleton, traverse_singleton]
+      rw [Sampler.traverse_singleton, Sampler.traverse_singleton]
       exact (g x).postprocess_sound _ _ _ hx hpx hqx
     | cons y ys =>
       let r := Sampler.traverse p (y::ys)
@@ -441,8 +436,7 @@ private theorem compositionGuarantee_sound (g : X → PrivacyGuarantee)
         (fun (a,as) => a::as) hprod
         (Sampler.pair_normalized (p x) r hpx hr)
         (Sampler.pair_normalized (q x) s hqx hs)
-      change b.Holds (Sampler.map (fun (a,as) => a::as) (Sampler.pair (p x) r)).law
-        (Sampler.map (fun (a,as) => a::as) (Sampler.pair (q x) s)).law
+      rw [Sampler.traverse_cons,Sampler.traverse_cons]
       exact hpost
 
 /-- Fixed public numerical configuration for an independent compositor.
@@ -475,6 +469,7 @@ theorem compositionAccountant_sound (config : CompositionAccounting)
       (Sampler.traverse q xs).law := by
   induction xs with
   | nil =>
+    rw [Sampler.traverse_nil,Sampler.traverse_nil]
     exact PrivacyGuarantee.accountant_sound _ _ _ _
       (PrivacyGuarantee.pureDP_sound _ _ _
         (MaxDivergence.reflexive _) (MaxDivergence.reflexive _))
@@ -490,7 +485,7 @@ theorem compositionAccountant_sound (config : CompositionAccounting)
       fun y hy => h y (by simp [hy])
     cases xs with
     | nil =>
-      rw [traverse_singleton,traverse_singleton]
+      rw [Sampler.traverse_singleton,Sampler.traverse_singleton]
       exact ((g x).accountant config.orders config.pld).postprocess_sound _ _ _ ha hpx hqx
     | cons y ys =>
       let r := Sampler.traverse p (y::ys)
@@ -512,8 +507,7 @@ theorem compositionAccountant_sound (config : CompositionAccounting)
         (fun (a,as) => a::as) hprod
         (Sampler.pair_normalized (p x) r hpx hr)
         (Sampler.pair_normalized (q x) s hqx hs)
-      change b.Holds (Sampler.map (fun (a,as) => a::as) (Sampler.pair (p x) r)).law
-        (Sampler.map (fun (a,as) => a::as) (Sampler.pair (q x) s)).law
+      rw [Sampler.traverse_cons,Sampler.traverse_cons]
       exact hpost
 
 def compositionGuaranteeConfiguredM [Monad F] (config : Option CompositionAccounting)
@@ -561,11 +555,12 @@ def Measurement.compose [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad
     (domain : D) (metric : K) (hc : MetricSpace.compatible domain metric)
     (ms : List X) (get : X → Measurement D K A F S)
     (_h : ∀ m ∈ ms, domain = (get m).inputDomain ∧ metric = (get m).inputMetric)
-    (config : Option CompositionAccounting := none) : Measurement D K (List A) F S where
+    (config : Option CompositionAccounting := none)
+    (traverse : (X → S A) → List X → S (List A) := Sampler.traverseM) : Measurement D K (List A) F S where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
-  eval x := Sampler.traverseM (fun m => (get m).eval x) ms
+  eval x := traverse (fun m => (get m).eval x) ms
   map d := compositionGuaranteeConfiguredM config (fun m => (get m).map d) ms
 
 /-- Verified list composition is a proof-bearing view of the same operation. -/
@@ -575,16 +570,14 @@ def composeMeasurementsCompatible [Domain D] [Metric K] [MetricSpace D K]
     (h : ∀ m ∈ ms, domain = m.inputDomain ∧ metric = m.inputMetric)
     (config : Option CompositionAccounting := none) :
     VerifiedMeasurement D K (List A) where
-  toMeasurement := Measurement.compose domain metric hc ms (·.toMeasurement) h config
+  toMeasurement := Measurement.compose domain metric hc ms (·.toMeasurement) h config Sampler.traverse
   normalized x hx := by
-    change (Sampler.traverseM (fun (m : VerifiedMeasurement D K A) => m.eval x) ms).Normalized
-    rw [Sampler.traverseM_sampler]
+    change (Sampler.traverse (fun (m : VerifiedMeasurement D K A) => m.eval x) ms).Normalized
     exact composition_normalized _ _ fun m hm => m.normalized x ((h m hm).1 ▸ hx)
   private' x y d hx hy hxy := by
     change (compositionGuaranteeConfigured config (fun (m : VerifiedMeasurement D K A) => m.map d) ms).Holds
-      (Sampler.traverseM (fun (m : VerifiedMeasurement D K A) => m.eval x) ms).law
-      (Sampler.traverseM (fun (m : VerifiedMeasurement D K A) => m.eval y) ms).law
-    rw [Sampler.traverseM_sampler,Sampler.traverseM_sampler]
+      (Sampler.traverse (fun (m : VerifiedMeasurement D K A) => m.eval x) ms).law
+      (Sampler.traverse (fun (m : VerifiedMeasurement D K A) => m.eval y) ms).law
     apply compositionGuaranteeConfigured_sound
     · intro m hm
       exact m.normalized x ((h m hm).1 ▸ hx)
@@ -613,7 +606,7 @@ def composeMeasurements [Domain D] [Metric K] [MetricSpace D K]
 theorem composeMeasurements_eval [Domain D] [Metric K] [MetricSpace D K]
     [DecidableEq D] [DecidableEq K] (ms : List (VerifiedMeasurement D K A))
     (m : VerifiedMeasurement D K (List A)) (h : composeMeasurements ms = some m)
-    (x : Domain.Carrier D) : m.eval x = Sampler.traverse (fun q => q.eval x) ms := by
+    (x : Domain.Carrier D) : m.eval x = Sampler.traverse (fun (q : VerifiedMeasurement D K A) => q.eval x) ms := by
   cases ms with
   | nil => contradiction
   | cons q qs =>
@@ -622,7 +615,7 @@ theorem composeMeasurements_eval [Domain D] [Metric K] [MetricSpace D K]
       else none) = some m at h
     split at h
     · cases h
-      exact Sampler.traverseM_sampler _ _
+      rfl
     · contradiction
 
 end OpenDP
