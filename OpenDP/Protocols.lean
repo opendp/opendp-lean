@@ -257,11 +257,625 @@ theorem Protocol.view_probability (p : Protocol X Q A) (x : X)
   Law.bind_probability _ _ (p.init_probability x) fun s =>
     p.run_probability x analyst n s []
 
+/-- Unnormalized hidden-state law after a prescribed query-response
+    history. Histories are newest first; no analyst probabilities enter. -/
+noncomputable def Protocol.prefixState (p : Protocol X Q A) (x : X) :
+    History Q A → Law p.State
+  | [] => p.init x
+  | (q,a)::h => fun t => ∑' s, p.prefixState x h s * p.step x s q (t,a)
+
+/-- Probability of the prescribed responses to the prescribed queries. -/
+noncomputable def Protocol.prefixWeight (p : Protocol X Q A) (x : X)
+    (h : History Q A) : ℝ≥0∞ :=
+  ∑' s, p.prefixState x h s
+
+theorem Protocol.prefixWeight_nil (p : Protocol X Q A) (x : X) :
+    p.prefixWeight x [] = 1 :=
+  p.init_probability x
+
+/-- Prefix consistency requires only normalization of transitions.
+    Neither a finite response type nor a finite history space is needed. -/
+theorem Protocol.prefixWeight_sum (p : Protocol X Q A) (x : X)
+    (h : History Q A) (q : Q) :
+    (∑' a, p.prefixWeight x ((q,a)::h)) = p.prefixWeight x h := by
+  change (∑' a : A, ∑' t : p.State, ∑' s : p.State,
+    p.prefixState x h s * p.step x s q (t,a)) = ∑' s, p.prefixState x h s
+  calc
+    _ = ∑' a : A, ∑' s : p.State, ∑' t : p.State,
+        p.prefixState x h s * p.step x s q (t,a) := by
+      apply tsum_congr
+      intro a
+      exact tsum_comm
+    _ = ∑' s : p.State, ∑' a : A, ∑' t : p.State,
+        p.prefixState x h s * p.step x s q (t,a) := tsum_comm
+    _ = _ := by
+      apply tsum_congr
+      intro s
+      simp only [ENNReal.tsum_mul_left]
+      rw [tsum_comm]
+      have hs : (∑' t : p.State, ∑' a : A, p.step x s q (t,a)) = 1 :=
+        (tsum_prod' (f := p.step x s q)).symm.trans (p.step_probability x s q)
+      rw [hs,mul_one]
+
+theorem Protocol.prefixWeight_le_one (p : Protocol X Q A) (x : X)
+    (h : History Q A) : p.prefixWeight x h ≤ 1 := by
+  induction h with
+  | nil => rw [p.prefixWeight_nil]
+  | cons qa h ih =>
+    obtain ⟨q,a⟩ := qa
+    calc
+      _ ≤ ∑' b, p.prefixWeight x ((q,b)::h) := le_tsum _ a
+      _ = p.prefixWeight x h := p.prefixWeight_sum x h q
+      _ ≤ 1 := ih
+
+/-- The residual mass after subtracting a dominated good protocol, before
+    dividing by the positive mixture weight. -/
+noncomputable def Protocol.residualWeight (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y) (delta : Rat) (h : History Q A) : ℝ≥0∞ :=
+  p.prefixWeight x h - (1-slack delta)*v.prefixWeight y h
+
+/-- Subtraction preserves prefix consistency under pointwise domination.
+    This works for infinite discrete response spaces by cancellation of
+    finite nonnegative mass, rather than subtraction of infinite sums. -/
+theorem Protocol.residualWeight_sum (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y) (delta : Rat)
+    (hdom : ∀ h, (1-slack delta)*v.prefixWeight y h ≤ p.prefixWeight x h)
+    (h : History Q A) (q : Q) :
+    (∑' a, p.residualWeight x v y delta ((q,a)::h)) =
+      p.residualWeight x v y delta h := by
+  let c := 1-slack delta
+  have hf : c*v.prefixWeight y h ≠ ∞ :=
+    ne_top_of_le_ne_top (ne_top_of_le_ne_top (by simp) (p.prefixWeight_le_one x h)) (hdom h)
+  have he :
+      c*v.prefixWeight y h + (∑' a, p.residualWeight x v y delta ((q,a)::h)) =
+      p.prefixWeight x h := by
+    calc
+      _ = ∑' a, (c*v.prefixWeight y ((q,a)::h) +
+          p.residualWeight x v y delta ((q,a)::h)) := by
+        rw [tsum_add,ENNReal.tsum_mul_left,v.prefixWeight_sum]
+      _ = ∑' a, p.prefixWeight x ((q,a)::h) := by
+        apply tsum_congr
+        intro a
+        change c*v.prefixWeight y ((q,a)::h) +
+          (p.prefixWeight x ((q,a)::h)-c*v.prefixWeight y ((q,a)::h)) =
+            p.prefixWeight x ((q,a)::h)
+        rw [add_comm]
+        exact tsub_add_cancel_of_le (hdom ((q,a)::h))
+      _ = _ := p.prefixWeight_sum x h q
+  have hh : c*v.prefixWeight y h + p.residualWeight x v y delta h =
+      p.prefixWeight x h := by
+    change c*v.prefixWeight y h +
+      (p.prefixWeight x h-c*v.prefixWeight y h) = p.prefixWeight x h
+    rw [add_comm]
+    exact tsub_add_cancel_of_le (hdom h)
+  exact (ENNReal.add_right_inj hf).mp (he.trans hh.symm)
+
+/-- Normalize residual weights using the original mixture probability. -/
+theorem Protocol.residualWeight_nil (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y) (delta : Rat) (hd1 : delta ≤ 1) :
+    p.residualWeight x v y delta [] = slack delta := by
+  have hs : slack delta ≤ 1 := by
+    unfold slack
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hd1)
+  have hfin : 1-slack delta ≠ ∞ := ne_top_of_le_ne_top (by simp) tsub_le_self
+  have hsum : (1-slack delta)+slack delta = 1 := tsub_add_cancel_of_le hs
+  have hsum' : (1-slack delta)+(1-(1-slack delta)) = 1 := by
+    rw [add_comm]
+    exact tsub_add_cancel_of_le tsub_le_self
+  have he := (ENNReal.add_right_inj hfin).mp (hsum'.trans hsum.symm)
+  simpa [Protocol.residualWeight,p.prefixWeight_nil,v.prefixWeight_nil] using he
+
+/-- Conditional response distribution obtained from consistent prefix
+    weights. At unreachable histories the response is arbitrary. -/
+noncomputable def prefixKernel (w : History Q A → ℝ≥0∞) (fallback : A)
+    (h : History Q A) (q : Q) : Law A :=
+  if w h = 0 then Law.dirac fallback else
+    fun a => (w h)⁻¹*w ((q,a)::h)
+
+theorem prefixKernel_probability (w : History Q A → ℝ≥0∞) (fallback : A)
+    (hs : ∀ h q, (∑' a, w ((q,a)::h)) = w h)
+    (hf : ∀ h, w h ≠ ∞) (h : History Q A) (q : Q) :
+    (prefixKernel w fallback h q).IsProbability := by
+  by_cases hz : w h = 0
+  · rw [prefixKernel,ite_eq_left hz]
+    exact Law.dirac_probability _
+  · rw [prefixKernel,ite_eq_right hz]
+    change (∑' a, (w h)⁻¹*w ((q,a)::h)) = 1
+    rw [ENNReal.tsum_mul_left,hs h q,ENNReal.inv_mul_cancel hz (hf h)]
+
+theorem prefixKernel_weight (w : History Q A → ℝ≥0∞) (fallback : A)
+    (hs : ∀ h q, (∑' a, w ((q,a)::h)) = w h)
+    (hf : ∀ h, w h ≠ ∞) (h : History Q A) (q : Q) (a : A) :
+    w h * prefixKernel w fallback h q a = w ((q,a)::h) := by
+  by_cases hz : w h = 0
+  · have he : w ((q,a)::h) ≤ w h := by
+      exact (le_tsum (fun b : A => w ((q,b)::h)) a).trans_eq (hs h q)
+    rw [hz] at he
+    rw [hz,zero_mul,nonpos_iff_eq_zero.mp he]
+  · rw [prefixKernel,ite_eq_right hz]
+    exact ENNReal.mul_inv_cancel_left hz (hf h)
+
+/-- Realize consistent normalized prefix weights by retaining the public
+    history as the hidden protocol state. No finite support is required. -/
+noncomputable def Protocol.ofPrefixWeights (w : X → History Q A → ℝ≥0∞)
+    (fallback : A) (hs : ∀ x h q, (∑' a, w x ((q,a)::h)) = w x h)
+    (hf : ∀ x h, w x h ≠ ∞) : Protocol X Q A where
+  State := History Q A
+  init _ := Law.dirac []
+  step x h q := (prefixKernel (w x) fallback h q).push fun a => ((q,a)::h,a)
+  init_probability _ := Law.dirac_probability _
+  step_probability x h q := Law.push_probability _
+    (prefixKernel_probability (w x) fallback (hs x) (hf x) h q) _
+
+private theorem prefixStep_point (w : History Q A → ℝ≥0∞) (fallback : A)
+    (h t : History Q A) (q : Q) (a : A) :
+    (prefixKernel w fallback h q).push (fun b => ((q,b)::h,b)) (t,a) =
+      Law.dirac ((q,a)::h) t * prefixKernel w fallback h q a := by
+  classical
+  unfold Law.push
+  rw [tsum_eq_single a]
+  · by_cases ht : t = (q,a)::h
+    · subst t
+      simp [Law.dirac]
+    · have ht' : (q,a)::h ≠ t := Ne.symm ht
+      simp [Law.dirac,ht,ht']
+  · intro b hb
+    simp [hb]
+
+/-- The realized state is the prescribed history, with exactly its
+    prescribed weight. -/
+theorem Protocol.ofPrefixWeights_state (w : X → History Q A → ℝ≥0∞)
+    (fallback : A) (hs : ∀ x h q, (∑' a, w x ((q,a)::h)) = w x h)
+    (hf : ∀ x h, w x h ≠ ∞) (h0 : ∀ x, w x [] = 1)
+    (x : X) (h t : History Q A) :
+    (Protocol.ofPrefixWeights w fallback hs hf).prefixState x h t =
+      Law.dirac h t * w x h := by
+  classical
+  induction h generalizing t with
+  | nil =>
+    change Law.dirac [] t = Law.dirac [] t * w x []
+    rw [h0,mul_one]
+  | cons qa h ih =>
+    obtain ⟨q,a⟩ := qa
+    change (∑' s : History Q A,
+      (Protocol.ofPrefixWeights w fallback hs hf).prefixState x h s *
+        (prefixKernel (w x) fallback s q).push (fun b => ((q,b)::s,b)) (t,a)) = _
+    calc
+      _ = ∑' s : History Q A, (Law.dirac h s * w x h) *
+          (prefixKernel (w x) fallback s q).push (fun b => ((q,b)::s,b)) (t,a) := by
+        apply tsum_congr
+        intro s
+        rw [ih s]
+      _ = _ := by
+        rw [tsum_eq_single h]
+        · rw [prefixStep_point]
+          have hd : Law.dirac h h = 1 := by simp [Law.dirac]
+          rw [hd,one_mul,← mul_assoc,mul_comm (w x h),mul_assoc,
+            prefixKernel_weight (w x) fallback (hs x) (hf x)]
+        · intro s hne
+          simp [Law.dirac,hne]
+
+theorem Protocol.ofPrefixWeights_weight (w : X → History Q A → ℝ≥0∞)
+    (fallback : A) (hs : ∀ x h q, (∑' a, w x ((q,a)::h)) = w x h)
+    (hf : ∀ x h, w x h ≠ ∞) (h0 : ∀ x, w x [] = 1)
+    (x : X) (h : History Q A) :
+    (Protocol.ofPrefixWeights w fallback hs hf).prefixWeight x h = w x h := by
+  change (∑' t : History Q A,
+    (Protocol.ofPrefixWeights w fallback hs hf).prefixState x h t) = _
+  calc
+    _ = ∑' t : History Q A, Law.dirac h t * w x h :=
+      tsum_congr (Protocol.ofPrefixWeights_state w fallback hs hf h0 x h)
+    _ = _ := by
+      rw [ENNReal.tsum_mul_right,
+        show (∑' t : History Q A, Law.dirac h t) = 1 from Law.dirac_probability h,
+        one_mul]
+
+/-- The unnormalized continuation from a prescribed prefix. Keeping
+    the prefix's hidden-state mass avoids conditional probabilities
+    and zero-probability cases in transcript composition. -/
+noncomputable def Protocol.prefixRun (p : Protocol X Q A) (x : X)
+    (analyst : Analyst Q A) (n : Nat) (h : History Q A) : Law (History Q A) :=
+  (p.prefixState x h).bind fun s => p.run x analyst n s h
+
+theorem Protocol.prefixRun_zero (p : Protocol X Q A) (x : X)
+    (analyst : Analyst Q A) (h out : History Q A) :
+    p.prefixRun x analyst 0 h out = p.prefixWeight x h * Law.dirac h out := by
+  change (∑' s, p.prefixState x h s * Law.dirac h out) = _
+  rw [ENNReal.tsum_mul_right]
+  rfl
+
+theorem Protocol.prefixRun_stop (p : Protocol X Q A) (x : X)
+    (analyst : Analyst Q A) (n : Nat) (h out : History Q A)
+    (ha : analyst h = none) :
+    p.prefixRun x analyst (n+1) h out = p.prefixWeight x h * Law.dirac h out := by
+  unfold Protocol.prefixRun Law.bind
+  simp only [Protocol.run,ha,ENNReal.tsum_mul_right]
+  rfl
+
+/-- Group the next transition by its public answer, marginalizing the
+    hidden state. This is just reassociation of nonnegative sums. -/
+theorem Protocol.prefixRun_step (p : Protocol X Q A) (x : X)
+    (analyst : Analyst Q A) (n : Nat) (h out : History Q A) (q : Q)
+    (ha : analyst h = some q) :
+    p.prefixRun x analyst (n+1) h out =
+      ∑' a, p.prefixRun x analyst n ((q,a)::h) out := by
+  unfold Protocol.prefixRun Law.bind
+  simp only [Protocol.run,ha]
+  calc
+    _ = ∑' s : p.State, ∑' v : p.State × A,
+        (p.prefixState x h s * p.step x s q v) *
+          p.run x analyst n v.1 ((q,v.2)::h) out := by
+      apply tsum_congr
+      intro s
+      unfold Law.bind
+      rw [← ENNReal.tsum_mul_left]
+      apply tsum_congr
+      intro v
+      rw [mul_assoc]
+    _ = ∑' s : p.State, ∑' t : p.State, ∑' a : A,
+        (p.prefixState x h s * p.step x s q (t,a)) *
+          p.run x analyst n t ((q,a)::h) out := by
+      apply tsum_congr
+      intro s
+      exact tsum_prod' (f := fun v : p.State × A =>
+        (p.prefixState x h s * p.step x s q v) *
+          p.run x analyst n v.1 ((q,v.2)::h) out)
+    _ = ∑' t : p.State, ∑' s : p.State, ∑' a : A,
+        (p.prefixState x h s * p.step x s q (t,a)) *
+          p.run x analyst n t ((q,a)::h) out := tsum_comm
+    _ = ∑' t : p.State, ∑' a : A, ∑' s : p.State,
+        (p.prefixState x h s * p.step x s q (t,a)) *
+          p.run x analyst n t ((q,a)::h) out := by
+      apply tsum_congr
+      intro t
+      exact tsum_comm
+    _ = ∑' a : A, ∑' t : p.State, ∑' s : p.State,
+        (p.prefixState x h s * p.step x s q (t,a)) *
+          p.run x analyst n t ((q,a)::h) out := tsum_comm
+    _ = _ := by
+      apply tsum_congr
+      intro a
+      apply tsum_congr
+      intro t
+      rw [ENNReal.tsum_mul_right]
+      rfl
+
+/-- Linear relations between prefix weights hold for the views of every
+    analyst at every finite horizon. -/
+theorem Protocol.prefixRun_linear (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y) (w : Protocol Z Q A) (z : Z)
+    (c d : ℝ≥0∞)
+    (he : ∀ h, p.prefixWeight x h = c*v.prefixWeight y h+d*w.prefixWeight z h)
+    (analyst : Analyst Q A) (n : Nat) (h out : History Q A) :
+    p.prefixRun x analyst n h out =
+      c*v.prefixRun y analyst n h out+d*w.prefixRun z analyst n h out := by
+  induction n generalizing h with
+  | zero =>
+    rw [p.prefixRun_zero,v.prefixRun_zero,w.prefixRun_zero,he h]
+    simp only [add_mul,mul_assoc]
+  | succ n ih =>
+    cases ha : analyst h with
+    | none =>
+      rw [p.prefixRun_stop x analyst n h out ha,
+        v.prefixRun_stop y analyst n h out ha,w.prefixRun_stop z analyst n h out ha,he h]
+      simp only [add_mul,mul_assoc]
+    | some q =>
+      rw [p.prefixRun_step x analyst n h out q ha,
+        v.prefixRun_step y analyst n h out q ha,w.prefixRun_step z analyst n h out q ha,
+        ← ENNReal.tsum_mul_left,← ENNReal.tsum_mul_left,← tsum_add]
+      exact tsum_congr fun a => ih ((q,a)::h)
+
+theorem Protocol.view_linear (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y) (w : Protocol Z Q A) (z : Z)
+    (c d : ℝ≥0∞)
+    (he : ∀ h, p.prefixWeight x h = c*v.prefixWeight y h+d*w.prefixWeight z h)
+    (analyst : Analyst Q A) (n : Nat) (out : History Q A) :
+    p.view x analyst n out =
+      c*v.view y analyst n out+d*w.view z analyst n out :=
+  p.prefixRun_linear x v y w z c d he analyst n [] out
+
+/-- The public condition that a prescribed transcript is a leaf of an
+    analyst's finite interaction tree. It does not depend on the input or
+    the mechanism. -/
+def transcriptLeaf (analyst : Analyst Q A) :
+    Nat → History Q A → History Q A → Prop
+  | 0, h, out => out = h
+  | n+1, h, out =>
+    match analyst h with
+    | none => out = h
+    | some q => ∃ a, transcriptLeaf analyst n ((q,a)::h) out
+
+theorem transcriptLeaf_suffix (analyst : Analyst Q A) (n : Nat)
+    (h out : History Q A) (he : transcriptLeaf analyst n h out) :
+    ∃ rest, out = rest ++ h := by
+  induction n generalizing h with
+  | zero => exact ⟨[],he⟩
+  | succ n ih =>
+    rw [transcriptLeaf] at he
+    cases ha : analyst h with
+    | none => exact ⟨[],by simpa only [ha,List.nil_append] using he⟩
+    | some q =>
+      rw [ha] at he
+      obtain ⟨a,ha'⟩ := he
+      obtain ⟨rest,hr⟩ := ih ((q,a)::h) ha'
+      exact ⟨rest ++ [(q,a)],by simpa only [List.append_assoc,List.singleton_append] using hr⟩
+
+theorem transcriptLeaf_answer_unique (analyst : Analyst Q A)
+    (n : Nat) (h out : History Q A) (q : Q) (a b : A)
+    (ha : transcriptLeaf analyst n ((q,a)::h) out)
+    (hb : transcriptLeaf analyst n ((q,b)::h) out) : a = b := by
+  obtain ⟨r,hr⟩ := transcriptLeaf_suffix analyst n ((q,a)::h) out ha
+  obtain ⟨s,hs⟩ := transcriptLeaf_suffix analyst n ((q,b)::h) out hb
+  have he := hr.symm.trans hs
+  have hl : r.length = s.length := by
+    have hlen := congrArg List.length he
+    simp only [List.length_append,List.length_cons] at hlen
+    omega
+  have hc := List.append_inj_right he hl
+  exact congrArg Prod.snd (List.cons.inj hc).1
+
+/-- A reachable leaf has exactly its prescribed prefix mass, and every
+    other history has zero mass. This transfers pointwise Rényi factors
+    to the public interaction tree. -/
+theorem Protocol.prefixRun_leaf (p : Protocol X Q A) (x : X)
+    (analyst : Analyst Q A) (n : Nat) (h out : History Q A) :
+    p.prefixRun x analyst n h out =
+      (by classical exact if transcriptLeaf analyst n h out then p.prefixWeight x out else 0) := by
+  classical
+  induction n generalizing h with
+  | zero =>
+    rw [p.prefixRun_zero]
+    by_cases he : out = h
+    · subst out; simp [transcriptLeaf,Law.dirac]
+    · simp [transcriptLeaf,Law.dirac,he]
+  | succ n ih =>
+    cases hq : analyst h with
+    | none =>
+      rw [p.prefixRun_stop x analyst n h out hq]
+      by_cases he : out = h
+      · subst out; simp [transcriptLeaf,hq,Law.dirac]
+      · simp [transcriptLeaf,hq,Law.dirac,he]
+    | some q =>
+      rw [p.prefixRun_step x analyst n h out q hq]
+      by_cases he : ∃ a, transcriptLeaf analyst n ((q,a)::h) out
+      · obtain ⟨a,ha⟩ := he
+        rw [tsum_eq_single a]
+        · rw [ih ((q,a)::h)]
+          have hleaf : transcriptLeaf analyst (n+1) h out := by
+            rw [transcriptLeaf,hq]
+            exact ⟨a,ha⟩
+          rw [ite_eq_left ha,ite_eq_left hleaf]
+        · intro b hb
+          have hn : ¬ transcriptLeaf analyst n ((q,b)::h) out :=
+            fun h => hb (transcriptLeaf_answer_unique analyst n _ out q b a h ha)
+          rw [ih ((q,b)::h),ite_eq_right hn]
+      · simp only [transcriptLeaf,hq,he,ite_false]
+        apply tsum_eq_zero_iff.mpr
+        intro a
+        rw [ih ((q,a)::h)]
+        exact ite_eq_right (fun ha => he ⟨a,ha⟩)
+
+theorem transcriptLeaf_congr_suffix (analyst other : Analyst Q A) (n : Nat)
+    (h out : History Q A)
+    (he : ∀ k, (∃ rest, k = rest ++ h) → analyst k = other k) :
+    transcriptLeaf analyst n h out ↔ transcriptLeaf other n h out := by
+  induction n generalizing h with
+  | zero => rfl
+  | succ n ih =>
+    have hh := he h ⟨[],rfl⟩
+    simp only [transcriptLeaf,hh]
+    cases other h with
+    | none => rfl
+    | some q =>
+      apply exists_congr
+      intro a
+      apply ih
+      intro k hk
+      obtain ⟨rest,hr⟩ := hk
+      exact he k ⟨rest ++ [(q,a)],by simpa only [List.append_assoc,List.singleton_append] using hr⟩
+
+theorem transcriptLeaf_congr (analyst other : Analyst Q A) (n : Nat)
+    (h out : History Q A)
+    (he : ∀ k, h.length ≤ k.length → analyst k = other k) :
+    transcriptLeaf analyst n h out ↔ transcriptLeaf other n h out :=
+  transcriptLeaf_congr_suffix analyst other n h out (by
+    intro k hk
+    obtain ⟨rest,rfl⟩ := hk
+    apply he
+    simp)
+
+/-- Every prescribed prefix is a leaf for some deterministic analyst.
+    The analyst is free to behave arbitrarily off the prescribed path. -/
+theorem transcriptLeaf_exists (h rest : History Q A) :
+    ∃ analyst : Analyst Q A, transcriptLeaf analyst rest.length h (rest.reverse ++ h) := by
+  induction rest generalizing h with
+  | nil => exact ⟨fun _ => none,rfl⟩
+  | cons qa rest ih =>
+    obtain ⟨q,a⟩ := qa
+    obtain ⟨analyst,ha⟩ := ih ((q,a)::h)
+    let other : Analyst Q A := fun k => if k.length = h.length then some q else analyst k
+    have hq : other h = some q := by simp [other]
+    have he : transcriptLeaf other rest.length ((q,a)::h) (rest.reverse ++ ((q,a)::h)) := by
+      apply (transcriptLeaf_congr analyst other rest.length _ _ ?_).mp ha
+      intro k hk
+      have hn : k.length ≠ h.length := by simp only [List.length_cons] at hk; omega
+      simp [other,hn]
+    refine ⟨other,?_⟩
+    simp only [List.length_cons,transcriptLeaf,hq,List.reverse_cons,List.append_assoc,List.singleton_append]
+    exact ⟨a,he⟩
+
+theorem Protocol.view_at_prefix (p : Protocol X Q A) (x : X)
+    (analyst : Analyst Q A) (n : Nat) (h : History Q A)
+    (he : transcriptLeaf analyst n [] h) :
+    p.view x analyst n h = p.prefixWeight x h := by
+  change p.prefixRun x analyst n [] h = _
+  rw [p.prefixRun_leaf,ite_eq_left he]
+
 /-- Ordinary finite-transcript privacy for every deterministic adaptive
     analyst. This does not assert common mechanism-level mixture witnesses. -/
 def Protocol.TranscriptPrivate (p : Protocol X Q A) (x y : X)
     (g : PrivacyGuarantee) : Prop :=
   ∀ analyst n, g.Holds (p.view x analyst n) (p.view y analyst n)
+
+/-- A single good and bad protocol for the neighboring pair, shared by
+    every analyst and every finite horizon. The core relation may require
+    both directions and all orders simultaneously. -/
+def Protocol.StrongMixture (p : Protocol X Q A) (x y : X) (delta : Rat)
+    (core : Law (History Q A) → Law (History Q A) → Prop) : Prop :=
+  0 ≤ delta ∧ delta < 1 ∧
+    ∃ v w : Protocol Bool Q A, ∀ analyst n,
+      p.view x analyst n = Law.mixture delta (v.view false analyst n) (w.view false analyst n) ∧
+      p.view y analyst n = Law.mixture delta (v.view true analyst n) (w.view true analyst n) ∧
+      core (v.view false analyst n) (v.view true analyst n)
+
+/-- Mechanism-level mixtures imply ordinary view-level mixtures. The
+    converse is not assumed for interactive mechanisms. -/
+theorem Protocol.StrongMixture.view (p : Protocol X Q A) (x y : X) (delta : Rat)
+    (core : Law (History Q A) → Law (History Q A) → Prop)
+    (h : p.StrongMixture x y delta core) (analyst : Analyst Q A) (n : Nat) :
+    WithMixture delta (p.view x analyst n) (p.view y analyst n) core := by
+  obtain ⟨hd,hd1,v,w,hvw⟩ := h
+  obtain ⟨hx,hy,hcore⟩ := hvw analyst n
+  refine ⟨hd,hd1.le,?_⟩
+  by_cases hz : delta = 0
+  · have hx' : p.view x analyst n = v.view false analyst n := by
+      rw [hx]
+      funext out
+      simp [Law.mixture,hz,slack]
+    have hy' : p.view y analyst n = v.view true analyst n := by
+      rw [hy]
+      funext out
+      simp [Law.mixture,hz,slack]
+    simpa [hz,hx',hy'] using hcore
+  have ho : delta ≠ 1 := ne_of_lt hd1
+  simp only [hz,ho,ite_false]
+  exact ⟨v.view false analyst n,v.view true analyst n,
+    w.view false analyst n,w.view true analyst n,
+    v.view_probability false analyst n,v.view_probability true analyst n,
+    w.view_probability false analyst n,w.view_probability true analyst n,hx,hy,hcore⟩
+
+/-- Mechanism-level mixture witnesses dominate every prescribed prefix,
+    not just the views of any particular analyst. -/
+theorem Protocol.StrongMixture.prefixDomination (p : Protocol X Q A) (x y : X)
+    (delta : Rat) (core : Law (History Q A) → Law (History Q A) → Prop)
+    (h : p.StrongMixture x y delta core) :
+    ∃ v : Protocol Bool Q A,
+      (∀ h, (1-slack delta)*v.prefixWeight false h ≤ p.prefixWeight x h) ∧
+      (∀ h, (1-slack delta)*v.prefixWeight true h ≤ p.prefixWeight y h) ∧
+      (∀ analyst n, core (v.view false analyst n) (v.view true analyst n)) := by
+  obtain ⟨_,_,v,w,hvw⟩ := h
+  refine ⟨v,?_,?_,fun analyst n => (hvw analyst n).2.2⟩
+  · intro h
+    obtain ⟨analyst,ha⟩ := transcriptLeaf_exists ([] : History Q A) h.reverse
+    have hl : transcriptLeaf analyst h.length [] h := by simpa using ha
+    have he := congrFun (hvw analyst h.length).1 h
+    rw [p.view_at_prefix x analyst h.length h hl,
+      show Law.mixture delta (v.view false analyst h.length) (w.view false analyst h.length) h =
+        (1-slack delta)*v.view false analyst h.length h+slack delta*w.view false analyst h.length h from rfl,
+      v.view_at_prefix false analyst h.length h hl] at he
+    rw [he]
+    exact le_add_right le_rfl
+  · intro h
+    obtain ⟨analyst,ha⟩ := transcriptLeaf_exists ([] : History Q A) h.reverse
+    have hl : transcriptLeaf analyst h.length [] h := by simpa using ha
+    have he := congrFun (hvw analyst h.length).2.1 h
+    rw [p.view_at_prefix y analyst h.length h hl,
+      show Law.mixture delta (v.view true analyst h.length) (w.view true analyst h.length) h =
+        (1-slack delta)*v.view true analyst h.length h+slack delta*w.view true analyst h.length h from rfl,
+      v.view_at_prefix true analyst h.length h hl] at he
+    rw [he]
+    exact le_add_right le_rfl
+
+/-- Dominated normalized protocols have identical prefix weights. This
+    handles zero slack without dividing by zero. -/
+theorem Protocol.prefixWeight_eq_of_dominated (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y)
+    (hdom : ∀ h, v.prefixWeight y h ≤ p.prefixWeight x h)
+    (h : History Q A) : p.prefixWeight x h = v.prefixWeight y h := by
+  have hd : ∀ h, (1-slack 0)*v.prefixWeight y h ≤ p.prefixWeight x h := by
+    intro h
+    simpa [slack] using hdom h
+  have hz : ∀ h, p.residualWeight x v y 0 h = 0 := by
+    intro h
+    induction h with
+    | nil => rw [p.residualWeight_nil x v y 0 (by decide)]; simp [slack]
+    | cons qa h ih =>
+      obtain ⟨q,a⟩ := qa
+      have hle := (le_tsum (fun b : A => p.residualWeight x v y 0 ((q,b)::h)) a).trans_eq
+        (p.residualWeight_sum x v y 0 hd h q)
+      rw [ih] at hle
+      exact nonpos_iff_eq_zero.mp hle
+  have he : p.prefixWeight x h - v.prefixWeight y h = 0 := by
+    simpa [Protocol.residualWeight,slack] using hz h
+  exact le_antisymm (tsub_eq_zero_iff_le.mp he) (hdom h)
+
+/-- The manuscript's sufficient condition for a mixture decomposition.
+    One residual protocol works for both inputs and every analyst. -/
+theorem Protocol.strongMixture_of_prefixDomination {Q : Type} (p : Protocol X Q A) (x y : X)
+    (v : Protocol Bool Q A) (delta : Rat) (fallback : A)
+    (core : Law (History Q A) → Law (History Q A) → Prop)
+    (hd : 0 ≤ delta) (hd1 : delta < 1)
+    (hx : ∀ h, (1-slack delta)*v.prefixWeight false h ≤ p.prefixWeight x h)
+    (hy : ∀ h, (1-slack delta)*v.prefixWeight true h ≤ p.prefixWeight y h)
+    (hc : ∀ analyst n, core (v.view false analyst n) (v.view true analyst n)) :
+    p.StrongMixture x y delta core := by
+  refine ⟨hd,hd1,v,?_⟩
+  by_cases hz : delta = 0
+  · have h₀ := p.prefixWeight_eq_of_dominated x v false
+        (fun h => by simpa [hz,slack] using hx h)
+    have h₁ := p.prefixWeight_eq_of_dominated y v true
+        (fun h => by simpa [hz,slack] using hy h)
+    refine ⟨v,fun analyst n => ⟨?_,?_,hc analyst n⟩⟩
+    · funext out
+      exact p.view_linear x v false v false (1-slack delta) (slack delta)
+        (fun h => by rw [h₀ h]; simp [hz,slack]) analyst n out
+    · funext out
+      exact p.view_linear y v true v true (1-slack delta) (slack delta)
+        (fun h => by rw [h₁ h]; simp [hz,slack]) analyst n out
+  have hs0 : slack delta ≠ 0 := by
+    unfold slack
+    exact ne_of_gt (ENNReal.ofReal_pos.mpr (by exact_mod_cast (lt_of_le_of_ne hd (Ne.symm hz))))
+  have hsf : slack delta ≠ ∞ := by simp [slack]
+  let input : Bool → X := fun b => if b then y else x
+  have hdom : ∀ b h, (1-slack delta)*v.prefixWeight b h ≤ p.prefixWeight (input b) h := by
+    intro b h
+    cases b
+    · exact hx h
+    · exact hy h
+  let w : Bool → History Q A → ℝ≥0∞ := fun b h =>
+    (slack delta)⁻¹*p.residualWeight (input b) v b delta h
+  have hsum : ∀ b h q, (∑' a, w b ((q,a)::h)) = w b h := by
+    intro b h q
+    change (∑' a, (slack delta)⁻¹*p.residualWeight (input b) v b delta ((q,a)::h)) = _
+    rw [ENNReal.tsum_mul_left,p.residualWeight_sum (input b) v b delta (hdom b)]
+  have hf : ∀ b h, w b h ≠ ∞ := by
+    intro b h
+    apply ENNReal.mul_ne_top (by simp [hs0])
+    exact ne_top_of_le_ne_top (by simp)
+      (le_trans tsub_le_self (p.prefixWeight_le_one (input b) h))
+  have h0 : ∀ b, w b [] = 1 := by
+    intro b
+    change (slack delta)⁻¹*p.residualWeight (input b) v b delta [] = 1
+    rw [p.residualWeight_nil (input b) v b delta hd1.le,ENNReal.inv_mul_cancel hs0 hsf]
+  let bad := Protocol.ofPrefixWeights w fallback hsum hf
+  have he : ∀ b h, p.prefixWeight (input b) h =
+      (1-slack delta)*v.prefixWeight b h+slack delta*bad.prefixWeight b h := by
+    intro b h
+    rw [Protocol.ofPrefixWeights_weight w fallback hsum hf h0]
+    change _ = (1-slack delta)*v.prefixWeight b h+
+      slack delta*((slack delta)⁻¹*p.residualWeight (input b) v b delta h)
+    rw [ENNReal.mul_inv_cancel_left hs0 hsf]
+    unfold Protocol.residualWeight
+    rw [add_comm]
+    exact (tsub_add_cancel_of_le (hdom b h)).symm
+  refine ⟨bad,fun analyst n => ⟨?_,?_,hc analyst n⟩⟩
+  · funext out
+    exact p.view_linear x v false bad false (1-slack delta) (slack delta)
+      (he false) analyst n out
+  · funext out
+    exact p.view_linear y v true bad true (1-slack delta) (slack delta)
+      (he true) analyst n out
 
 /-- Embed executable, normalized transitions in the mathematical semantics. -/
 noncomputable def Protocol.ofSampler (init : X → Sampler S)
