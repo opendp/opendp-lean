@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Metrics
+public import OpenDP.Measurements.ZeroScale
 public import OpenDP.Measures
 public import OpenDP.Samplers.Laplace
 public meta import Mathlib.Tactic.Linarith
@@ -696,11 +696,12 @@ def makeDiscreteLaplace [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric
 
 /-- A finite positive binary64 scale is an exact positive rational.
     The denominator invariant is supplied by Rat, not a second runtime check.
-    Reject zero, negative scales, infinities and NaNs. -/
+    Reject negative scales, infinities and NaNs. -/
 def makeDiscreteLaplaceFloat [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance) (scale : Float) :
     Option (VerifiedMeasurement (IntDomain A) AbsoluteDistance A) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
-  if h : 0 < s.num.toNat then
+  if s = 0 then some (makeZeroInteger domain metric)
+  else if h : 0 < s.num.toNat then
     some (makeDiscreteLaplace domain metric s.num.toNat s.den h s.den_pos)
   else none
 
