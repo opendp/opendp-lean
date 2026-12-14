@@ -2,14 +2,76 @@ import OpenDP.Metrics
 import TorchLean.Tensor.Reduce
 import TorchLean.Verify.Floats.IEEE754.Order
 import FloatLib.Floats.Formats.BinaryInterchange.Reduction.Tree
+import FloatLib.Floats.Formats.BinaryInterchange.Reduction.State.Proof
 
 open TorchLean
 
 /-- Reinterpret existing packed data with a runtime shape, without copying. -/
 def asTensor (xs : FloatArray) : Tensor Float [xs.size] :=
-  ⟨xs, by simp [Storage.size, Shape.size, instStorageFloat]⟩
+  ⟨xs, by simp [Storage.size, Shape.size]⟩
 
-def main : IO Unit := do
+open FloatLib.Floats.Formats.BinaryInterchange (Model FloatFormat)
+
+
+/-- The finite contribution is decoded without error. Exceptional inputs
+    contribute zero in this experiment; a bounded-sum constructor must
+    separately specify its input domain and exceptional-value semantics. -/
+private def contribution (x : Float) : FloatLib.Numerics.Dyadic :=
+  (Model.toDyadic? (OpenDP.Numerics.ofFloat x)).getD .zero
+
+/-- Packed tensor traversal, with no rational arithmetic until the end. -/
+def exactTensorSum {s : Shape} (t : Tensor Float s) : Rat :=
+  (t.foldl (fun acc x => acc.add (contribution x)) FloatLib.Numerics.Dyadic.zero).toRat
+
+private theorem foldExact (xs : List Float) (init : FloatLib.Numerics.Dyadic) :
+    (xs.foldl (fun acc x => acc.add (contribution x)) init).toRat =
+      init.toRat + (xs.map (fun x => (contribution x).toRat)).sum := by
+  induction xs generalizing init with
+  | nil => simp
+  | cons x xs ih =>
+    rw [List.foldl_cons, ih, FloatLib.Numerics.Dyadic.add_toRat]
+    simp only [List.map_cons, List.sum_cons, add_assoc]
+
+theorem exactTensorSum_eq {s : Shape} (t : Tensor Float s) :
+    exactTensorSum t = (t.toArray.toList.map (fun x =>
+      Model.Reduction.Semantics.finiteContribution (OpenDP.Numerics.ofFloat x))).sum := by
+  rw [exactTensorSum, Tensor.foldl_eq_toArray_foldl, ← Array.foldl_toList, foldExact]
+  have hz : FloatLib.Numerics.Dyadic.zero.toRat = 0 :=
+    FloatLib.Numerics.Dyadic.toRat_mk_zero false 0
+  rw [hz, zero_add]
+  congr 1
+  apply List.map_congr_left
+  intro x _
+  unfold contribution Model.Reduction.Semantics.finiteContribution
+  cases Model.toDyadic? (OpenDP.Numerics.ofFloat x) <;> simp [hz]
+
+/-- Manual microbenchmark, not part of routine CI. Compare reductions on the
+    same packed input, with allocation outside the timed interval. -/
+def benchmark : IO Unit := do
+  let n := 100000
+  let mut xs := FloatArray.emptyWithCapacity n
+  for i in [:n] do
+    let exponent := 1003 + i % 41
+    let bits := (UInt64.ofNat exponent <<< 52) ||| UInt64.ofNat ((i * 11400714819323198485) % 2^52)
+    let x := Float.ofBits bits
+    xs := xs.push (if i % 3 == 0 then -x else x)
+  let t := asTensor xs
+  let start ← IO.monoNanosNow
+  let left := t.sum
+  IO.println s!"left fold: {((← IO.monoNanosNow) - start)/1000} us; {left}"
+  let start ← IO.monoNanosNow
+  let pairwise := t.sum (order := .pairwise)
+  IO.println s!"pairwise: {((← IO.monoNanosNow) - start)/1000} us; {pairwise}"
+  let start ← IO.monoNanosNow
+  let exact := exactTensorSum t
+  IO.println s!"dyadic: {((← IO.monoNanosNow) - start)/1000} us; numerator bits {exact.num.natAbs.log2 + 1}"
+  let start ← IO.monoNanosNow
+  let reference := t.foldl (fun q x => q + (contribution x).toRat) (0 : Rat)
+  IO.println s!"rational: {((← IO.monoNanosNow) - start)/1000} us"
+  unless exact == reference do
+    throw (IO.userError "exact reduction mismatch")
+
+def main (args : List String) : IO Unit := do
   let xs := (FloatArray.emptyWithCapacity 3).push 1.5 |>.push (-0.5) |>.push 2.0
   let t := asTensor xs
   unless t.sum (order := .pairwise) == 3.0 do
@@ -17,6 +79,12 @@ def main : IO Unit := do
   let q := Tensor.ofFlatFn (s := [3]) (fun i => (i.val : Rat) / 3)
   unless q.sum (order := .pairwise) == 1 do
     throw (IO.userError "exact tensor reduction")
+  let big := Float.ofBits 0x7fefffffffffffff
+  let tiny := Float.ofBits 1
+  let xs := (FloatArray.emptyWithCapacity 4).push big |>.push big |>.push (-big) |>.push (-big) |>.push tiny
+  unless exactTensorSum (asTensor xs) == (1 : Rat) / (2^1074) do
+    throw (IO.userError "dyadic cancellation across the binary64 range")
+  if args.contains "--bench" then benchmark
 
 open FloatLib.Floats.Formats.BinaryInterchange (Model FloatFormat)
 open FloatLib.Numerics (ReductionTree)

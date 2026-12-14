@@ -96,12 +96,11 @@ jobs:
           lake env lean tests/bulk.lean
           lake env lean tests/continuous_rounding.lean
           lake env lean experiments/NumericsAxioms.lean
-          lake build torchleanProbe
-          .lake/build/bin/torchleanProbe
+          lake build +TorchLeanProbe
 
       - name: Compile native dependency closure
         run: |
-          lake build nativeLinkInfo
+          lake build nativeLinkInfo torchleanProbe
           du -sh .lake/build
 
       - name: Save native dependencies
@@ -112,7 +111,9 @@ jobs:
           key: ${{ steps.keys.outputs.native }}
 
       - name: Link native library and run integration tests
-        run: bash scripts/build-native.sh
+        run: |
+          .lake/build/bin/torchleanProbe --bench
+          bash scripts/build-native.sh
 
       - name: Save project artifacts
         if: steps.project-cache.outputs.cache-hit != 'true'
