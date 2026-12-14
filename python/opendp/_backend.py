@@ -1161,18 +1161,23 @@ def make_laplace(input_domain, input_metric=None, scale=None):
     return _construct(Measurement, "make_laplace", input_domain, input_metric, _bits(scale))
 
 
+def _make_threshold(name, input_domain, input_metric, scale, threshold):
+    space = _space(input_domain, input_metric)
+    code = space._carrier
+    if isinstance(code, tuple) and code[0] == _Code.MAP and code[2] in (_Code.FLOAT, _Code.FLOAT32):
+        threshold_code = code[2]
+    else:
+        threshold_code = _Code.INT if index(threshold) < 0 else _Code.NAT
+    t = _encode(threshold_code, threshold)
+    return Measurement(_call(name, space._h, _bits(scale), t._h))
+
+
 def make_laplace_threshold(input_domain, input_metric=None, *, scale, threshold):
-    code = _Code.INT if index(threshold) < 0 else _Code.NAT
-    t = _encode(code, threshold)
-    return _construct(Measurement, "make_laplace_threshold", input_domain, input_metric,
-                      _bits(scale), t._h)
+    return _make_threshold("make_laplace_threshold", input_domain, input_metric, scale, threshold)
+
 
 def make_gaussian_threshold(input_domain, input_metric=None, *, scale, threshold):
-    code = _Code.INT if index(threshold) < 0 else _Code.NAT
-    t = _encode(code, threshold)
-    return _construct(Measurement, "make_gaussian_threshold", input_domain, input_metric,
-                      _bits(scale), t._h)
-
+    return _make_threshold("make_gaussian_threshold", input_domain, input_metric, scale, threshold)
 
 
 def make_gaussian(input_domain, input_metric=None, scale=None):
