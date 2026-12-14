@@ -329,75 +329,6 @@ theorem integerMapClose_alignedNorm [LinearOrder K] [IntegerCarrier A] [ExactRat
     simpa only [Option.getD_some] using h1'.2.2
   exact ⟨h1'.1,hsum'⟩
 
-/-- Convert finite map adjacency into the three integer contribution
-    bounds on a common sorted key list. Integer differences permit
-    rounding sensitivity radii down without weakening the guarantee. -/
-theorem integerMapClose_alignedPower [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
-    (power : Nat) (hpower : power = 1 ∨ power = 2) (xs ys : List (K × A)) (d : Nat × Q × Q) (lp linf : Rat)
-    (h1 : ExactRatCast.toRat? d.2.1 = some lp)
-    (hi : ExactRatCast.toRat? d.2.2 = some linf)
-    (h : integerMapClose power xs ys d) :
-    let keys := (mapKeys xs ys).sort
-    let left := integerMapValue xs
-    let right := integerMapValue ys
-    (keys.map (fun k => (left k-right k).natAbs ^ power)).sum ≤ ⌊lp^power⌋₊ ∧
-    (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 ∧
-    ∀ k ∈ keys, (left k-right k).natAbs ≤ min ⌊lp⌋₊ ⌊linf⌋₊ := by
-  classical
-  let S := mapKeys xs ys
-  let keys := S.sort
-  let left := integerMapValue xs
-  let right := integerMapValue ys
-  let cost (k : K) : Nat := (left k-right k).natAbs
-  let r (k : K) : Rat := |mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k -
-    mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) ys k|
-  have hr (k : K) : (cost k : Rat) = r k := by
-    unfold r cost left right
-    rw [← integerMapValue_cast xs k,← integerMapValue_cast ys k,← Int.cast_sub]
-    rw [← Int.cast_abs,← Int.natCast_natAbs,Int.cast_natCast]
-  have hSaved := h
-  change partitionClose power S (fun k => some (r k)) d at h
-  have hnormCap := partitionClose_normCap power hpower S (fun k => some (r k)) d lp h1 h
-    (fun _ _ => abs_nonneg _)
-  obtain ⟨h0,_,hi'⟩ := h
-  rw [partitionRadius,hi] at hi'
-  have hsum' := (integerMapClose_alignedNorm power xs ys d lp h1 hSaved).2
-  have hfilter : (keys.filter (fun k => decide (left k ≠ right k))).toFinset =
-      S.filter (fun k => some (r k) ≠ some 0) := by
-    ext k
-    simp only [List.mem_toFinset,List.mem_filter,Finset.mem_filter,
-      decide_eq_true_eq,← hr]
-    have he : cost k = 0 ↔ left k = right k := by dsimp [cost]; omega
-    simp [he,keys]
-  have hlen : (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 := by
-    rw [← List.toFinset_card_of_nodup ((Finset.sort_nodup S (· ≤ ·)).filter _),hfilter]
-    exact h0
-  refine ⟨Nat.le_floor hsum',hlen,?_⟩
-  intro k hk
-  obtain ⟨c,hc,hle⟩ := hi'.2 k (by simpa [keys] using hk)
-  have he : r k = c := Option.some.inj hc
-  apply le_min
-  · obtain ⟨v,hv,hvle⟩ := hnormCap k (by simpa [keys] using hk)
-    apply Nat.le_floor
-    rw [hr,Option.some.inj hv]
-    exact hvle
-  · apply Nat.le_floor
-    rw [hr,he]
-    exact hle
-
-theorem integerMapClose_aligned [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
-    (xs ys : List (K × A)) (d : Nat × Q × Q) (l1 linf : Rat)
-    (h1 : ExactRatCast.toRat? d.2.1 = some l1)
-    (hi : ExactRatCast.toRat? d.2.2 = some linf)
-    (h : integerMapClose 1 xs ys d) :
-    let keys := (mapKeys xs ys).sort
-    let left := integerMapValue xs
-    let right := integerMapValue ys
-    (keys.map (fun k => (left k-right k).natAbs)).sum ≤ ⌊l1⌋₊ ∧
-    (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 ∧
-    ∀ k ∈ keys, (left k-right k).natAbs ≤ min ⌊l1⌋₊ ⌊linf⌋₊ := by
-  simpa only [pow_one] using integerMapClose_alignedPower 1 (Or.inl rfl) xs ys d l1 linf h1 hi h
-
 /-- Canonicalize the key order before assigning independent draws to keys.
     This also avoids exposing the input's iteration order in the release. -/
 def thresholdMap [LE K] [DecidableRel ((· ≤ ·) : K → K → Prop)]
@@ -1714,298 +1645,6 @@ theorem thresholdMixtureLaplace_sound (e d : Rat) (he : 0 ≤ e)
     exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hle)
   all_goals intro b hb; contradiction
 
-/-- Lift the aligned Laplace privacy theorem to the actual sparse
-    map release. The padded index set is used only in the proof. -/
-theorem thresholdMapLaplace_bound [LinearOrder K] [IntegerCarrier A]
-    (num den : Nat) (hn : 0 < num) (hd : 0 < den) (threshold : Int)
-    (xs ys : List (K × A))
-    (hx : xs.Pairwise (fun a b => a.1 ≠ b.1))
-    (hy : ys.Pairwise (fun a b => a.1 ≠ b.1))
-    (l0 l1 linf : Nat) (ht : linf ≤ threshold.natAbs)
-    (hcost : ((mapKeys xs ys).sort.map
-      (fun k => (integerMapValue xs k-integerMapValue ys k).natAbs)).sum ≤ l1)
-    (hcount : ((mapKeys xs ys).sort.filter
-      (fun k => decide (integerMapValue xs k ≠ integerMapValue ys k))).length ≤ l0)
-    (hcap : ∀ k ∈ (mapKeys xs ys).sort,
-      (integerMapValue xs k-integerMapValue ys k).natAbs ≤ linf) :
-    let noise := integerThresholdAt (laplaceAt num den hn hd) threshold
-    let g := PrivacyGuarantee.symmetric { approxDP := some ⟨Numerics.roundUp ((den : Rat)*l1/num),
-        discreteLaplaceThresholdSlack num den threshold.natAbs l0 l1 linf⟩ }
-    g.Holds
-      (thresholdMap (noise ∘ IntegerCarrier.embed) xs).law
-      (thresholdMap (noise ∘ IntegerCarrier.embed) ys).law := by
-  classical
-  let S := mapKeys xs ys
-  let keys := S.sort
-  let noise := integerThresholdAt (laplaceAt num den hn hd) threshold
-  let e : Rat := (den : Rat)*l1/num
-  let d := discreteLaplaceThresholdSlack num den threshold.natAbs l0 l1 linf
-  let g := PrivacyGuarantee.symmetric { approxDP := some ⟨Numerics.roundUp e,d⟩ }
-  let p := vectorNoise (noise ∘ integerMapValue xs) keys
-  let q := vectorNoise (noise ∘ integerMapValue ys) keys
-  have hnorm (z : Int) : (noise z).Normalized :=
-    integerThresholdAt_normalized _ (laplaceAt_normalized num den hn hd) _ _
-  have hp : p.Normalized := vectorNoise_normalized _ (fun _ => hnorm _) _
-  have hq : q.Normalized := vectorNoise_normalized _ (fun _ => hnorm _) _
-  have hmix := thresholdAlignedLaplace_mixture num den hn hd threshold keys
-    (integerMapValue xs) (integerMapValue ys) l0 l1 linf ht hcost hcount hcap
-  have hdist (k : K) : (integerMapValue ys k-integerMapValue xs k).natAbs =
-      (integerMapValue xs k-integerMapValue ys k).natAbs := by omega
-  have hmix' := thresholdAlignedLaplace_mixture num den hn hd threshold keys
-    (integerMapValue ys) (integerMapValue xs) l0 l1 linf ht
-    (by simpa only [hdist] using hcost)
-    (by simpa [ne_comm] using hcount)
-    (fun k hk => by simpa only [hdist] using hcap k hk)
-  have he : 0 ≤ e := by dsimp [e]; positivity
-  have hcert (u v : Sampler (List (Option Int))) (hu : u.Normalized)
-      (hm : WithMixture d u.law v.law
-        (fun a b => ∀ event, a.mass event ≤
-          ENNReal.ofReal (Real.exp ((den : ℝ)*(l1 : ℝ)/num))*b.mass event)) :
-      g.forward.Holds u.law v.law := by
-    apply thresholdMixtureLaplace_sound e d he u.law v.law hu
-    push_cast [e]
-    exact hm
-  have hg : g.Holds p.law q.law := ⟨hcert p q hp hmix,hcert q p hq hmix'⟩
-  exact thresholdMap_aligned_bound IntegerCarrier.embed 0 noise hnorm (by
-    intro c
-    simp [noise,integerThresholdAt,Sampler.run_pure]) xs ys hx hy g hg
-
-/-- Gaussian accounting uses the integer sum of squared coordinate
-    differences, not the square of a rounded-down L2 radius. -/
-def gaussianSquaredCost (num den sq : Nat) : Rat :=
-  (sq : Rat)*den*den/(2*(num : Rat)*num)
-
-theorem thresholdMapGaussian_bound [LinearOrder K] [IntegerCarrier A]
-    (num den : Nat) (hn : 0 < num) (hd : 0 < den) (threshold : Int)
-    (xs ys : List (K × A))
-    (hx : xs.Pairwise (fun a b => a.1 ≠ b.1))
-    (hy : ys.Pairwise (fun a b => a.1 ≠ b.1))
-    (l0 sq linf : Nat) (ht : linf ≤ threshold.natAbs)
-    (hcost : ((mapKeys xs ys).sort.map
-      (fun k => (integerMapValue xs k-integerMapValue ys k).natAbs^2)).sum ≤ sq)
-    (hcount : ((mapKeys xs ys).sort.filter
-      (fun k => decide (integerMapValue xs k ≠ integerMapValue ys k))).length ≤ l0)
-    (hcap : ∀ k ∈ (mapKeys xs ys).sort,
-      (integerMapValue xs k-integerMapValue ys k).natAbs ≤ linf) :
-    let noise := integerThresholdAt (gaussianAt num den hn hd) threshold
-    let g := PrivacyGuarantee.symmetric { zcdp := some ⟨gaussianSquaredCost num den sq,
-        discreteGaussianThresholdSlack num den threshold.natAbs l0 linf⟩ }
-    g.Holds (thresholdMap (noise ∘ IntegerCarrier.embed) xs).law
-      (thresholdMap (noise ∘ IntegerCarrier.embed) ys).law := by
-  classical
-  let keys := (mapKeys xs ys).sort
-  let left := integerMapValue xs
-  let right := integerMapValue ys
-  let noise := integerThresholdAt (gaussianAt num den hn hd) threshold
-  let rho := gaussianSquaredCost num den sq
-  let d := discreteGaussianThresholdSlack num den threshold.natAbs l0 linf
-  let g := PrivacyGuarantee.symmetric { zcdp := some ⟨rho,d⟩ }
-  have hsum (ks : List K) :
-      (ks.map (fun k => gaussianRho num den (left k-right k).natAbs)).sum =
-        gaussianSquaredCost num den (ks.map (fun k => (left k-right k).natAbs^2)).sum := by
-    induction ks with
-    | nil => simp [gaussianSquaredCost]
-    | cons k ks ih =>
-      simp only [List.map_cons,List.sum_cons]
-      rw [ih]
-      unfold gaussianRho gaussianSquaredCost
-      push_cast
-      ring
-  have hc : (keys.map (fun k => gaussianRho num den (left k-right k).natAbs)).sum ≤ rho := by
-    rw [hsum]
-    unfold gaussianSquaredCost rho
-    exact div_le_div_of_nonneg_right
-      (mul_le_mul_of_nonneg_right
-        (mul_le_mul_of_nonneg_right (by exact_mod_cast hcost) (by positivity)) (by positivity))
-      (by positivity)
-  have hdist (k : K) : (right k-left k).natAbs = (left k-right k).natAbs := by omega
-  have hm := thresholdAlignedGaussian_mixture num den hn hd threshold keys left right
-    l0 linf rho ht hc hcount hcap
-  have hm' := thresholdAlignedGaussian_mixture num den hn hd threshold keys right left
-    l0 linf rho ht (by simpa only [hdist] using hc)
-    (by simpa [ne_comm] using hcount) (fun k hk => by simpa only [hdist] using hcap k hk)
-  have hcert (u v : Law (List (Option Int))) (h : WithMixture d u v (ZCDP.Holds rho)) :
-      g.forward.Holds u v := by
-    refine ⟨?_,?_,?_,?_,?_⟩
-    · intro b hb; contradiction
-    · intro b hb; contradiction
-    · intro b hb; contradiction
-    · intro b hb
-      have he : b = ⟨rho,d⟩ := (Option.some.inj hb).symm
-      subst b
-      exact ⟨by unfold rho gaussianSquaredCost; positivity,h⟩
-    · intro b hb; contradiction
-  exact thresholdMap_aligned_bound IntegerCarrier.embed 0 noise
-    (fun _ => integerThresholdAt_normalized _ (fun _ =>
-      Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)) _ _)
-    (by intro c; simp [noise,integerThresholdAt,Sampler.run_pure])
-    xs ys hx hy g ⟨hcert _ _ hm,hcert _ _ hm'⟩
-
-/-- Positive-scale discrete Gaussian thresholding with joint L02Inf
-    sensitivity and exact rational approximate-zCDP accounting. -/
-def makeIntegerGaussianThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
-    [LE A] [IntegerCarrier A] [ExactRatCast Q]
-    (domain : MapDomain K (IntDomain A)) (metric : L02InfDistance (AbsoluteDistance Q))
-    (num den : Nat) (hn : 0 < num) (hd : 0 < den) (threshold : Int) :
-    VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L02InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
-  let noise := integerThresholdAt (gaussianAt num den hn hd) threshold
-  let m : VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L02InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × Int)) := {
-    inputDomain := domain
-    inputMetric := metric
-    inputCompatible := show 0 < (2 : Nat) from by decide
-    eval := thresholdMap (noise ∘ IntegerCarrier.embed)
-    map d :=
-      match ExactRatCast.toRat? d.2.1,ExactRatCast.toRat? d.2.2 with
-      | some l2,some linf =>
-        if (min ⌊l2⌋₊ ⌊linf⌋₊) ≤ threshold.natAbs then
-          .symmetric { zcdp := some ⟨gaussianSquaredCost num den ⌊l2^2⌋₊,
-            discreteGaussianThresholdSlack num den threshold.natAbs d.1 (min ⌊l2⌋₊ ⌊linf⌋₊)⟩ }
-        else .symmetric {}
-      | _,_ => .symmetric {}
-    normalized x _ := thresholdMap_normalized _ (fun _ =>
-      integerThresholdAt_normalized _ (fun _ =>
-        Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)) _ _) x
-    private' x y d hx hy h := by
-      have hclose : integerMapClose 2 x y d := by
-        have hc : (letI : DecidableEq (Domain.Carrier K) := Classical.decEq _;
-            integerMapClose 2 x y d) := h
-        have he : Classical.decEq (Domain.Carrier K) = (inferInstance : DecidableEq (Domain.Carrier K)) :=
-          Subsingleton.elim _ _
-        rwa [he] at hc
-      split
-      next l2 linf h2 hi =>
-        split
-        next ht =>
-          have hb := integerMapClose_alignedPower 2 (Or.inr rfl) x y d l2 linf h2 hi hclose
-          exact thresholdMapGaussian_bound num den hn hd threshold x y hx.1 hy.1
-            d.1 ⌊l2^2⌋₊ (min ⌊l2⌋₊ ⌊linf⌋₊) ht hb.1 hb.2.1 hb.2.2
-        next _ =>
-          constructor <;> repeat' first | constructor | intro b hb; contradiction
-      constructor <;> repeat' first | constructor | intro b hb; contradiction
-  }
-  m.postprocess (List.map (fun kv => (kv.1,IntegerCarrier.release domain.valueDomain.carrierBounds kv.2)))
-
-/-- Positive-scale thresholded Laplace on integer maps. Unsupported
-    sensitivity bounds return no certificate, consistent with the
-    other MultiDP measurement constructors. -/
-def makeIntegerLaplaceThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
-    [LE A] [IntegerCarrier A] [ExactRatCast Q]
-    (domain : MapDomain K (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
-    (num den : Nat) (hn : 0 < num) (hd : 0 < den) (threshold : Int) :
-    VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
-  let noise := integerThresholdAt (laplaceAt num den hn hd) threshold
-  let m : VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × Int)) := {
-    inputDomain := domain
-    inputMetric := metric
-    inputCompatible := show 0 < (1 : Nat) from by decide
-    eval := thresholdMap (noise ∘ IntegerCarrier.embed)
-    map d :=
-      match ExactRatCast.toRat? d.2.1,ExactRatCast.toRat? d.2.2 with
-      | some l1,some linf =>
-        if (min ⌊l1⌋₊ ⌊linf⌋₊) ≤ threshold.natAbs then
-          .symmetric { approxDP := some ⟨Numerics.roundUp ((den : Rat)*(⌊l1⌋₊ : Nat)/num),
-            discreteLaplaceThresholdSlack num den threshold.natAbs d.1 ⌊l1⌋₊ (min ⌊l1⌋₊ ⌊linf⌋₊)⟩ }
-        else .symmetric {}
-      | _,_ => .symmetric {}
-    normalized x _ := thresholdMap_normalized _ (fun _ =>
-      integerThresholdAt_normalized _ (laplaceAt_normalized num den hn hd) _ _) x
-    private' x y d hx hy h := by
-      have hclose : integerMapClose 1 x y d := by
-        have hc : (letI : DecidableEq (Domain.Carrier K) := Classical.decEq _;
-            integerMapClose 1 x y d) := h
-        have he : Classical.decEq (Domain.Carrier K) = (inferInstance : DecidableEq (Domain.Carrier K)) :=
-          Subsingleton.elim _ _
-        rwa [he] at hc
-      split
-      next l1 linf h1 hi =>
-        split
-        next ht =>
-          have hb := integerMapClose_aligned x y d l1 linf h1 hi hclose
-          exact thresholdMapLaplace_bound num den hn hd threshold x y hx.1 hy.1
-            d.1 ⌊l1⌋₊ (min ⌊l1⌋₊ ⌊linf⌋₊) ht hb.1 hb.2.1 hb.2.2
-        next _ =>
-          constructor <;> repeat' first | constructor | intro b hb; contradiction
-      constructor <;> repeat' first | constructor | intro b hb; contradiction
-  }
-  m.postprocess (List.map (fun kv => (kv.1,IntegerCarrier.release domain.valueDomain.carrierBounds kv.2)))
-
-/-- Any subunit integer sensitivity radius forces identical coordinates. -/
-def integerThresholdMapZero [ExactRatCast Q] (d : Nat × Q × Q) : Bool :=
-  d.1 == 0 || decide ((ExactRatCast.toRat? d.2.1).getD 1 < 1) ||
-    decide ((ExactRatCast.toRat? d.2.2).getD 1 < 1)
-
-theorem integerThresholdMapZero_sound [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
-    (power : Nat) (hpower : 0 < power) (xs ys : List (K × A)) (d : Nat × Q × Q)
-    (hz : integerThresholdMapZero d = true) (h : integerMapClose power xs ys d) :
-    ∀ k ∈ mapKeys xs ys, integerMapValue xs k = integerMapValue ys k := by
-  classical
-  let S := mapKeys xs ys
-  let cost (k : K) : Rat := |mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k -
-    mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) ys k|
-  change partitionClose power S (fun k => some (cost k)) d at h
-  simp only [integerThresholdMapZero,Bool.or_eq_true,beq_iff_eq,decide_eq_true_eq] at hz
-  intro k hk
-  have hcast : ((integerMapValue xs k-integerMapValue ys k).natAbs : Rat) = cost k := by
-    unfold cost
-    rw [← integerMapValue_cast xs k,← integerMapValue_cast ys k,← Int.cast_sub]
-    rw [← Int.cast_abs,← Int.natCast_natAbs,Int.cast_natCast]
-  have hsmall : cost k < 1 := by
-    rcases hz with (hz | hz) | hz
-    · have hcost : cost k = 0 := by
-        by_contra hn
-        have hm : k ∈ S.filter (fun j => some (cost j) ≠ some 0) :=
-          Finset.mem_filter.mpr ⟨hk,by simpa using hn⟩
-        have hp := Finset.card_pos.mpr ⟨k,hm⟩
-        have h0 : (S.filter (fun j => some (cost j) ≠ some 0)).card ≤ 0 := by
-          simpa only [hz] using h.1
-        exact (not_lt_of_ge h0) hp
-      rw [hcost]
-      norm_num
-    · cases hq : ExactRatCast.toRat? d.2.1 with
-      | none => simp [hq] at hz
-      | some q =>
-        have hq' : q < 1 := by simpa [hq] using hz
-        have hp := h.2.1
-        rw [partitionRadius,hq] at hp
-        have hsum : ∑ j ∈ S, cost j ^ power ≤ q ^ power := by
-          simpa only [Option.getD_some] using hp.2.2
-        have hkpow := (Finset.single_le_sum
-          (f := fun j => cost j ^ power) (fun j _ => pow_nonneg (abs_nonneg _) _) hk).trans hsum
-        have hqpow : q ^ power < 1 := by
-          obtain ⟨n,hn⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt hpower)
-          rw [hn,pow_succ]
-          calc
-            q ^ n * q ≤ 1 * q := mul_le_mul_of_nonneg_right
-              (pow_le_one₀ hp.1 hq'.le) hp.1
-            _ < 1 := by simpa using hq'
-        by_contra hn
-        have hge : (1 : Rat) ≤ cost k := le_of_not_gt hn
-        have hgepow : (1 : Rat) ≤ cost k ^ power := by
-          simpa using pow_le_pow_left₀ (by norm_num : (0 : Rat) ≤ 1) hge power
-        exact (not_lt_of_ge (hgepow.trans hkpow)) hqpow
-    · cases hq : ExactRatCast.toRat? d.2.2 with
-      | none => simp [hq] at hz
-      | some q =>
-        have hq' : q < 1 := by simpa [hq] using hz
-        have hp := h.2.2
-        rw [partitionRadius,hq] at hp
-        obtain ⟨v,hv,hvle⟩ := hp.2 k hk
-        exact lt_of_le_of_lt ((Option.some.inj hv).le.trans hvle) hq'
-  rw [← hcast] at hsmall
-  have he : (integerMapValue xs k-integerMapValue ys k).natAbs = 0 := by
-    by_contra hn
-    have hn' : 1 ≤ (integerMapValue xs k-integerMapValue ys k).natAbs := by omega
-    have hn'' : (1 : Rat) ≤ ((integerMapValue xs k-integerMapValue ys k).natAbs : Rat) := by
-      exact_mod_cast hn'
-    exact (not_lt_of_ge hn'') hsmall
-  omega
-
-/-- Identical zero-padded values induce identical sparse releases, even
-    when the explicit key sets or their iteration order differ. -/
 theorem thresholdMap_law_eq_of_values [LinearOrder K]
     (embed : A → C) (missing : C)
     (xs ys : List (K × A))
@@ -2031,46 +1670,330 @@ theorem thresholdMap_law_eq_of_values [LinearOrder K]
   rw [← alignedEntries_law S embed missing xs hx hleft noise hz,
     ← alignedEntries_law S embed missing ys hy hright noise hz,ha]
 
-/-- Zero scale retains only the deterministic thresholded values. -/
-def makeZeroIntegerThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
-    [LE A] [IntegerCarrier A] [ExactRatCast Q]
-    {power : Nat} (hpower : 0 < power)
-    (domain : MapDomain K (IntDomain A)) (metric : L0PInfDistance power (AbsoluteDistance Q))
-    (threshold : Int) :
-    VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
-  let noise := integerThresholdAt Sampler.pure threshold
-  let m : VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × Int)) := {
-    inputDomain := domain
-    inputMetric := metric
-    inputCompatible := hpower
-    eval := thresholdMap (noise ∘ IntegerCarrier.embed)
-    map d := if integerThresholdMapZero d then
-        PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
-      else .symmetric {}
-    normalized x _ := thresholdMap_normalized _ (fun _ =>
-      integerThresholdAt_normalized _ Sampler.pure_normalized _ _) x
-    private' x y d hx hy h := by
-      have hclose : integerMapClose power x y d := by
-        have hc : (letI : DecidableEq (Domain.Carrier K) := Classical.decEq _;
-            integerMapClose power x y d) := h
-        have he : Classical.decEq (Domain.Carrier K) = (inferInstance : DecidableEq (Domain.Carrier K)) :=
-          Subsingleton.elim _ _
-        rwa [he] at hc
+/-- The good component of a thresholded release spends the ordinary
+    additive-noise privacy cost. Only the bad mass is threshold-specific. -/
+abbrev thresholdCore (gaussian : Bool) (cost : Rat) (p q : Law A) : Prop :=
+  if gaussian then ZCDP.Holds cost p q
+  else ∀ event, p.mass event ≤ ENNReal.ofReal (Real.exp (cost : ℝ))*q.mass event
+
+def thresholdGuarantee (gaussian : Bool) (cost delta : Rat) : PrivacyGuarantee :=
+  .symmetric (if gaussian then { zcdp := some ⟨cost,delta⟩ }
+    else { approxDP := some ⟨Numerics.roundUp cost,delta⟩ })
+
+theorem thresholdMixture_sound (gaussian : Bool) (cost delta : Rat) (hc : 0 ≤ cost)
+    (p q : Law A) (hp : p.IsProbability)
+    (hm : WithMixture delta p q (thresholdCore gaussian cost)) :
+    (thresholdGuarantee gaussian cost delta).forward.Holds p q := by
+  cases gaussian
+  · exact thresholdMixtureLaplace_sound cost delta hc p q hp hm
+  · refine ⟨?_,?_,?_,?_,?_⟩
+    · intro b hb; contradiction
+    · intro b hb; contradiction
+    · intro b hb; contradiction
+    · intro b hb
+      have he : b = ⟨cost,delta⟩ := (Option.some.inj hb).symm
+      subst b
+      exact ⟨hc,hm⟩
+    · intro b hb; contradiction
+
+/-- Construct the common sparse release. The carrier supplies its exact
+    coordinate cost and sampler; calibration supplies the cost and bad
+    mass of the aligned mixture. All interpretation of partition radii,
+    zero-distance handling, alignment and postprocessing is shared. -/
+def makeThresholdMap [Domain K] [Domain V] [LinearOrder (Domain.Carrier K)]
+    [ExactRatCast Q] [DecidableEq C] [Zero C]
+    {power : Nat} (hpower : power = 1 ∨ power = 2)
+    [MetricSpace (MapDomain K V) (L0PInfDistance power (AbsoluteDistance Q))]
+    (gaussian integral : Bool)
+    (domain : MapDomain K V) (metric : L0PInfDistance power (AbsoluteDistance Q))
+    (compatible : MetricSpace.compatible domain metric)
+    (embed : Domain.Carrier V → C) (noise : C → Sampler (Option B))
+    (hnorm : ∀ z, (noise z).Normalized)
+    (hmissing : ∀ c : Compact.Cursor, (noise 0).run c = some (none,c))
+    (cost : C → C → Option Rat)
+    (hzero : ∀ x y, cost x y = some 0 ↔ x = y)
+    (hnonneg : ∀ x y, 0 ≤ (cost x y).getD 0)
+    (hcomm : ∀ x y, cost x y = cost y x)
+    (hintegral : integral = true → ∀ x y, ∃ n : Nat, (cost x y).getD 0 = n)
+    (hclose : ∀ x y d, MetricSpace.close domain metric x y d →
+      partitionClose power (mapKeys x y)
+        (fun k => cost (alignedMapValue embed 0 x k) (alignedMapValue embed 0 y k)) d)
+    (calibrate : Nat → PartitionBounds → Option (Rat × Rat))
+    (hcalibrate : ∀ (keys : List (Domain.Carrier K)) (left right : Domain.Carrier K → C)
+      (n : Nat) (b : PartitionBounds) (e delta : Rat),
+      0 ≤ b.powered → 0 ≤ b.cap → calibrate n b = some (e,delta) →
+      (keys.filter (fun k => decide (left k ≠ right k))).length ≤ n →
+      (keys.map (fun k => (cost (left k) (right k)).getD 0 ^ power)).sum ≤ b.powered →
+      (∀ k ∈ keys, ∃ v, cost (left k) (right k) = some v ∧ v ≤ b.cap) →
+      0 ≤ e ∧ WithMixture delta (vectorNoise (noise ∘ left) keys).law
+        (vectorNoise (noise ∘ right) keys).law (thresholdCore gaussian e)) :
+    VerifiedMeasurement (MapDomain K V) (L0PInfDistance power (AbsoluteDistance Q))
+      (List (Domain.Carrier K × B)) where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := compatible
+  eval := thresholdMap (noise ∘ embed)
+  map d :=
+    match partitionBounds power d with
+    | none => .symmetric {}
+    | some raw =>
+      let b := raw.round integral
+      if b.isZero then .pureDP (Model.posZero FloatFormat.binary64)
+      else match calibrate d.1 b with
+      | none => .symmetric {}
+      | some (e,delta) => thresholdGuarantee gaussian e delta
+  normalized x _ := thresholdMap_normalized _ (fun _ => hnorm _) x
+  private' x y d hx hy h := by
+    let S := mapKeys x y
+    let keys := S.sort
+    let left := alignedMapValue embed 0 x
+    let right := alignedMapValue embed 0 y
+    let c (k : Domain.Carrier K) := cost (left k) (right k)
+    have hpart : partitionClose power S c d := hclose x y d h
+    split
+    next => constructor <;> repeat' first | constructor | intro b hb; contradiction
+    next raw he =>
+      let b := raw.round integral
+      have hb : b.Holds power S c :=
+        PartitionBounds.round_sound raw integral power S c
+          (partitionBounds_sound power hpower S c d (fun _ _ => hnonneg _ _) hpart raw he)
+          (fun hi k _ => hintegral hi (left k) (right k))
+      change (if b.isZero then PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+        else match calibrate d.1 b with
+        | none => .symmetric {}
+        | some (e,delta) => thresholdGuarantee gaussian e delta).Holds
+        (thresholdMap (noise ∘ embed) x).law (thresholdMap (noise ∘ embed) y).law
       split
       next hz =>
-        have he := thresholdMap_law_eq_of_values IntegerCarrier.embed 0 x y hx.1 hy.1
-          (integerThresholdMapZero_sound power hpower x y d hz hclose) noise (by
-            intro c
-            simp [noise,integerThresholdAt,Sampler.run_pure])
-        rw [he]
+        have hpow : 0 < power := by rcases hpower with rfl | rfl <;> decide
+        have hEq (k : Domain.Carrier K) (hk : k ∈ S) : left k = right k :=
+          (hzero _ _).mp (b.zero_sound power hpow S c hb hz (fun _ _ => hnonneg _ _) k hk)
+        rw [thresholdMap_law_eq_of_values embed 0 x y hx.1 hy.1 hEq noise hmissing]
         exact PrivacyGuarantee.pureDP_sound _ _ _
           (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
-      next =>
-        constructor <;> repeat' first | constructor | intro b hb; contradiction
-  }
+      next _ =>
+        cases hcal : calibrate d.1 b with
+        | none =>
+          simp only
+          constructor <;> repeat' first | constructor | intro b hb; contradiction
+        | some pair =>
+          rcases pair with ⟨e,delta⟩
+          simp only
+          have hsum : (keys.map (fun k => (c k).getD 0 ^ power)).sum ≤ b.powered := by
+            have h := List.sum_toFinset (fun k => (c k).getD 0 ^ power) (Finset.sort_nodup S (· ≤ ·))
+            rw [Finset.sort_toFinset] at h
+            rw [← h]
+            exact hb.2.2.1
+          have hfilter : (keys.filter (fun k => decide (left k ≠ right k))).toFinset =
+              S.filter (fun k => c k ≠ some 0) := by
+            ext k
+            simp [keys,c,hzero]
+          have hcount : (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 := by
+            rw [← List.toFinset_card_of_nodup ((Finset.sort_nodup S (· ≤ ·)).filter _),hfilter]
+            exact hpart.1
+          have hcap : ∀ k ∈ keys, ∃ v, c k = some v ∧ v ≤ b.cap :=
+            fun k hk => hb.2.2.2 k (by simpa [keys] using hk)
+          have hswap (k : Domain.Carrier K) : cost (right k) (left k) = c k := hcomm _ _
+          obtain ⟨hE,hm⟩ := hcalibrate keys left right d.1 b e delta hb.1 hb.2.1
+            hcal hcount hsum hcap
+          obtain ⟨_,hm'⟩ := hcalibrate keys right left d.1 b e delta hb.1 hb.2.1
+            hcal (by simpa [ne_comm] using hcount) (by simpa only [hswap] using hsum)
+            (fun k hk => by simpa only [hswap] using hcap k hk)
+          exact thresholdMap_aligned_bound embed 0 noise hnorm hmissing x y hx.1 hy.1
+            (thresholdGuarantee gaussian e delta)
+            ⟨thresholdMixture_sound gaussian e delta hE _ _
+              (vectorNoise_normalized _ (fun _ => hnorm _) _) hm,
+             thresholdMixture_sound gaussian e delta hE _ _
+              (vectorNoise_normalized _ (fun _ => hnorm _) _) hm'⟩
+
+/-- Gaussian accounting uses the integer sum of squared coordinate
+    differences, not the square of a rounded-down L2 radius. -/
+def gaussianSquaredCost (num den sq : Nat) : Rat :=
+  (sq : Rat)*den*den/(2*(num : Rat)*num)
+
+def integerThresholdCost (x y : Int) : Option Rat :=
+  some ((x-y).natAbs : Rat)
+
+def integerThresholdNoise (gaussian : Bool) (num den : Nat) (hd : 0 < den)
+    (threshold : Int) : Int → Sampler (Option Int) :=
+  if hn : 0 < num then integerThresholdAt
+    (if gaussian then gaussianAt num den hn hd else laplaceAt num den hn hd) threshold
+  else integerThresholdAt Sampler.pure threshold
+
+def integerThresholdCalibration (gaussian : Bool) (num den : Nat) (threshold : Int)
+    (n : Nat) (b : PartitionBounds) : Option (Rat × Rat) :=
+  let total := ⌊b.powered⌋₊
+  let cap := ⌊b.cap⌋₊
+  if num = 0 then none
+  else if cap ≤ threshold.natAbs then
+    if gaussian then some (gaussianSquaredCost num den total,
+      discreteGaussianThresholdSlack num den threshold.natAbs n cap)
+    else some ((den : Rat)*total/num,
+      discreteLaplaceThresholdSlack num den threshold.natAbs n total cap)
+  else none
+
+theorem integerThresholdCalibration_sound (gaussian : Bool) (num den : Nat) (hd : 0 < den)
+    (threshold : Int) (keys : List K) (left right : K → Int) (n : Nat)
+    (b : PartitionBounds) (e delta : Rat)
+    (he : integerThresholdCalibration gaussian num den threshold n b = some (e,delta))
+    (hcount : (keys.filter (fun k => decide (left k ≠ right k))).length ≤ n)
+    (hcost : (keys.map (fun k => (integerThresholdCost (left k) (right k)).getD 0 ^
+      (if gaussian then 2 else 1 : Nat))).sum ≤ b.powered)
+    (hcap : ∀ k ∈ keys, ∃ v, integerThresholdCost (left k) (right k) = some v ∧ v ≤ b.cap) :
+    let noise := integerThresholdNoise gaussian num den hd threshold
+    0 ≤ e ∧ WithMixture delta (vectorNoise (noise ∘ left) keys).law
+      (vectorNoise (noise ∘ right) keys).law (thresholdCore gaussian e) := by
+  let power := if gaussian then 2 else 1
+  let total := ⌊b.powered⌋₊
+  let cap := ⌊b.cap⌋₊
+  have hsum (ys : List K) : ((ys.map (fun k => (left k-right k).natAbs ^ power)).sum : Rat) =
+      (ys.map (fun k => (integerThresholdCost (left k) (right k)).getD 0 ^ power)).sum := by
+    induction ys with
+    | nil => rfl
+    | cons k ys ih => simp only [List.map_cons,List.sum_cons,Nat.cast_add,Nat.cast_pow,ih,
+        integerThresholdCost,Option.getD_some]
+  have hc : (keys.map (fun k => (left k-right k).natAbs ^ power)).sum ≤ total :=
+    Nat.le_floor (by rw [hsum]; exact hcost)
+  have hb (k : K) (hk : k ∈ keys) : (left k-right k).natAbs ≤ cap := by
+    obtain ⟨v,hv,hvle⟩ := hcap k hk
+    have hv' : ((left k-right k).natAbs : Rat) = v := Option.some.inj hv
+    exact Nat.le_floor (hv'.trans_le hvle)
+  by_cases hnum : num = 0
+  · simp [integerThresholdCalibration,hnum] at he
+  · have hn : 0 < num := Nat.pos_of_ne_zero hnum
+    by_cases ht : cap ≤ threshold.natAbs
+    · cases gaussian
+      · have heq := Option.some.inj (show some ((den : Rat)*total/num,
+          discreteLaplaceThresholdSlack num den threshold.natAbs n total cap) = some (e,delta) from by
+          simpa [integerThresholdCalibration,hnum,ht,total,cap] using he)
+        have he' : e = (den : Rat)*total/num := (congrArg Prod.fst heq).symm
+        have hd' : delta = discreteLaplaceThresholdSlack num den threshold.natAbs n total cap :=
+          (congrArg Prod.snd heq).symm
+        subst e
+        subst delta
+        refine ⟨by positivity,?_⟩
+        have h := thresholdAlignedLaplace_mixture num den hn hd threshold keys left right
+          n total cap ht (by simpa [power] using hc) hcount hb
+        change WithMixture (discreteLaplaceThresholdSlack num den threshold.natAbs n total cap)
+          (vectorNoise (integerThresholdNoise false num den hd threshold ∘ left) keys).law
+          (vectorNoise (integerThresholdNoise false num den hd threshold ∘ right) keys).law
+          (fun u v => ∀ event, u.mass event ≤
+            ENNReal.ofReal (Real.exp (((den : Rat)*total/num : Rat) : ℝ))*v.mass event)
+        unfold integerThresholdNoise
+        rw [dite_eq_left hn]
+        push_cast
+        exact h
+      · have heq := Option.some.inj (show some (gaussianSquaredCost num den total,
+          discreteGaussianThresholdSlack num den threshold.natAbs n cap) = some (e,delta) from by
+          simpa [integerThresholdCalibration,hnum,ht,total,cap] using he)
+        have he' : e = gaussianSquaredCost num den total := (congrArg Prod.fst heq).symm
+        have hd' : delta = discreteGaussianThresholdSlack num den threshold.natAbs n cap :=
+          (congrArg Prod.snd heq).symm
+        subst e
+        subst delta
+        have hsum' (ys : List K) :
+            (ys.map (fun k => gaussianRho num den (left k-right k).natAbs)).sum =
+              gaussianSquaredCost num den (ys.map (fun k => (left k-right k).natAbs^2)).sum := by
+          induction ys with
+          | nil => simp [gaussianSquaredCost]
+          | cons k ys ih =>
+            simp only [List.map_cons,List.sum_cons]
+            rw [ih]
+            unfold gaussianRho gaussianSquaredCost
+            push_cast
+            ring
+        have hcost' : (keys.map (fun k => gaussianRho num den (left k-right k).natAbs)).sum ≤
+            gaussianSquaredCost num den total := by
+          rw [hsum']
+          unfold gaussianSquaredCost
+          exact div_le_div_of_nonneg_right
+            (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right
+              (by exact_mod_cast hc) (by positivity)) (by positivity)) (by positivity)
+        refine ⟨by unfold gaussianSquaredCost; positivity,?_⟩
+        change WithMixture (discreteGaussianThresholdSlack num den threshold.natAbs n cap)
+          (vectorNoise (integerThresholdNoise true num den hd threshold ∘ left) keys).law
+          (vectorNoise (integerThresholdNoise true num den hd threshold ∘ right) keys).law
+          (ZCDP.Holds (gaussianSquaredCost num den total))
+        unfold integerThresholdNoise
+        rw [dite_eq_left hn]
+        exact thresholdAlignedGaussian_mixture num den hn hd threshold keys left right
+          n cap (gaussianSquaredCost num den total) ht hcost' hcount hb
+    · simp [integerThresholdCalibration,hnum,ht,cap] at he
+
+def makeIntegerThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
+    [LE A] [IntegerCarrier A] [ExactRatCast Q] (gaussian : Bool)
+    (domain : MapDomain K (IntDomain A))
+    (metric : L0PInfDistance (if gaussian then 2 else 1) (AbsoluteDistance Q))
+    (num den : Nat) (hd : 0 < den) (threshold : Int) :
+    VerifiedMeasurement (MapDomain K (IntDomain A))
+      (L0PInfDistance (if gaussian then 2 else 1) (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+  let noise := integerThresholdNoise gaussian num den hd threshold
+  let m := makeThresholdMap (power := if gaussian then 2 else 1)
+    (by cases gaussian <;> decide) gaussian true domain metric
+    (show 0 < (if gaussian then 2 else 1 : Nat) from by cases gaussian <;> decide)
+    IntegerCarrier.embed noise
+    (by
+      intro z
+      unfold noise integerThresholdNoise
+      split
+      next hn =>
+        cases gaussian
+        · exact integerThresholdAt_normalized _ (laplaceAt_normalized num den hn hd) _ _
+        · exact integerThresholdAt_normalized _ (fun _ =>
+            Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)) _ _
+      next => exact integerThresholdAt_normalized _ Sampler.pure_normalized _ _)
+    (by intro c; unfold noise integerThresholdNoise; split <;>
+      simp [integerThresholdAt,Sampler.run_pure])
+    integerThresholdCost
+    (by intro x y; simp only [integerThresholdCost,Option.some.injEq,Nat.cast_eq_zero]; omega)
+    (fun _ _ => by unfold integerThresholdCost; exact Nat.cast_nonneg _)
+    (fun x y => by unfold integerThresholdCost; congr 2; omega)
+    (fun _ x y => ⟨(x-y).natAbs,rfl⟩)
+    (by
+      intro x y d h
+      let power := if gaussian then 2 else 1
+      have hc : (letI : DecidableEq (Domain.Carrier K) := Classical.decEq _;
+          integerMapClose power x y d) := h
+      have he : Classical.decEq (Domain.Carrier K) = (inferInstance : DecidableEq (Domain.Carrier K)) :=
+        Subsingleton.elim _ _
+      rw [he] at hc
+      change partitionClose power (mapKeys x y)
+        (fun k => some |mapValue (fun v : A => (IntegerCarrier.embed v : Rat)) x k -
+          mapValue (fun v : A => (IntegerCarrier.embed v : Rat)) y k|) d at hc
+      have hcost : (fun k => some |mapValue (fun v : A => (IntegerCarrier.embed v : Rat)) x k -
+          mapValue (fun v : A => (IntegerCarrier.embed v : Rat)) y k|) =
+          fun k => integerThresholdCost (integerMapValue x k) (integerMapValue y k) := by
+        funext k
+        have hx : ((integerMapValue x k : Int) : Rat) =
+            mapValue (fun v : A => (IntegerCarrier.embed v : Rat)) x k :=
+          integerMapValue_cast x k
+        have hy : ((integerMapValue y k : Int) : Rat) =
+            mapValue (fun v : A => (IntegerCarrier.embed v : Rat)) y k :=
+          integerMapValue_cast y k
+        rw [← hx,← hy,← Int.cast_sub,← Int.cast_abs,← Int.natCast_natAbs,Int.cast_natCast]
+        rfl
+      rwa [hcost] at hc)
+    (integerThresholdCalibration gaussian num den threshold)
+    (fun keys left right n b e delta _ _ he hcnt hsum hcap =>
+      integerThresholdCalibration_sound gaussian num den hd threshold keys left right n b e delta
+        he hcnt hsum hcap)
   m.postprocess (List.map (fun kv => (kv.1,IntegerCarrier.release domain.valueDomain.carrierBounds kv.2)))
+
+def makeIntegerLaplaceThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
+    [LE A] [IntegerCarrier A] [ExactRatCast Q]
+    (domain : MapDomain K (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
+    (num den : Nat) (_hn : 0 < num) (hd : 0 < den) (threshold : Int) :
+    VerifiedMeasurement (MapDomain K (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+  makeIntegerThreshold false domain metric num den hd threshold
+
+def makeIntegerGaussianThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
+    [LE A] [IntegerCarrier A] [ExactRatCast Q]
+    (domain : MapDomain K (IntDomain A)) (metric : L02InfDistance (AbsoluteDistance Q))
+    (num den : Nat) (_hn : 0 < num) (hd : 0 < den) (threshold : Int) :
+    VerifiedMeasurement (MapDomain K (IntDomain A))
+      (L02InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+  makeIntegerThreshold true domain metric num den hd threshold
 
 def makeIntegerLaplaceThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
@@ -2081,8 +2004,8 @@ def makeIntegerLaplaceThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
   match decodeFloat scale with
   | none => none
   | some s =>
-    integerNoiseAtScale s (fun _ => makeZeroIntegerThreshold (by decide) domain metric threshold)
-      (fun num den hn hd => makeIntegerLaplaceThreshold domain metric num den hn hd threshold)
+    integerNoiseAtScale s (fun _ => makeIntegerThreshold false domain metric 0 1 (by decide) threshold)
+      (fun num den _ hd => makeIntegerThreshold false domain metric num den hd threshold)
 
 def makeIntegerGaussianThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
@@ -2093,8 +2016,8 @@ def makeIntegerGaussianThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)
   match decodeFloat scale with
   | none => none
   | some s =>
-    integerNoiseAtScale s (fun _ => makeZeroIntegerThreshold (by decide) domain metric threshold)
-      (fun num den hn hd => makeIntegerGaussianThreshold domain metric num den hn hd threshold)
+    integerNoiseAtScale s (fun _ => makeIntegerThreshold true domain metric 0 1 (by decide) threshold)
+      (fun num den _ hd => makeIntegerThreshold true domain metric num den hd threshold)
 
 /-- Independent exclusive-key releases have a common suppression outcome.
     On that outcome, the complete release reduces to its shared-key law. -/
