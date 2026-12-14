@@ -720,4 +720,116 @@ theorem concurrent_strongMixture_of_exact (child : I → Protocol X Q A)
     (concurrent_prefix_domination child good y true admit initial delta remaining valid D
       hinit hD hrange hcharge hy) hc
 
+
+/-- Ghost names of live native child allocations. A freed allocation leaves
+    a vacant slot; a later allocation may reuse its native name but is
+    assigned a new logical index. Copying a handle does not add a slot. -/
+def DistinctLiveHandles (names : List (Option H)) : Prop :=
+  ∀ (i j : Nat) (name : H), names[i]? = some (some name) →
+    names[j]? = some (some name) → i = j
+
+/-- Interpret a valid native handle as the protocol's stable public index.
+    This is a proof adapter, not an additional native registry. -/
+def resolveLogicalHandle [DecidableEq H] (names : List (Option H)) (name : H) :
+    Option Nat :=
+  names.findIdx? fun a => decide (a = some name)
+
+theorem resolveLogicalHandle_eq [DecidableEq H] (names : List (Option H))
+    (hv : DistinctLiveHandles names) (name : H) (k : Nat) :
+    resolveLogicalHandle names name = some k ↔
+      names[k]? = some (some name) := by
+  unfold resolveLogicalHandle
+  rw [List.findIdx?_eq_some_iff_getElem]
+  constructor
+  · rintro ⟨hk,he,_⟩
+    rw [List.getElem?_eq_getElem hk]
+    exact congrArg some (of_decide_eq_true he)
+  · intro he
+    have hk : k < names.length := by
+      by_contra hn
+      rw [List.getElem?_eq_none (Nat.le_of_not_gt hn)] at he
+      contradiction
+    refine ⟨hk,?_,?_⟩
+    · rw [List.getElem?_eq_getElem hk] at he
+      exact decide_eq_true (Option.some.inj he)
+    · intro j hj hjhit
+      have hget : names[j]? = some (some name) := by
+        rw [List.getElem?_eq_getElem (Nat.lt_trans hj hk)]
+        exact congrArg some (of_decide_eq_true hjhit)
+      exact (Nat.ne_of_lt hj) (hv j k name hget he)
+
+private theorem appendedLiveHandle (names : List (Option H)) (fresh name : H)
+    (k : Nat) (hk : (names ++ [some fresh])[k]? = some (some name)) :
+    (k < names.length ∧ names[k]? = some (some name)) ∨
+      (k = names.length ∧ name = fresh) := by
+  by_cases hl : k < names.length
+  · rw [List.getElem?_append_left hl] at hk
+    exact Or.inl ⟨hl,hk⟩
+  · rw [List.getElem?_append_right (Nat.le_of_not_gt hl)] at hk
+    have hz : k - names.length = 0 := by
+      cases hsub : k - names.length with
+      | zero => rfl
+      | succ j => simp [hsub] at hk
+    have he : k = names.length := by omega
+    subst k
+    have hn : fresh = name := by simpa using hk
+    exact Or.inr ⟨rfl,hn.symm⟩
+
+theorem distinctLiveHandles_append (names : List (Option H))
+    (hv : DistinctLiveHandles names) (fresh : H)
+    (hf : ∀ k : Nat, names[k]? ≠ some (some fresh)) :
+    DistinctLiveHandles (names ++ [some fresh]) := by
+  intro i j name hi hj
+  rcases appendedLiveHandle names fresh name i hi with ⟨_,hi⟩ | ⟨hi,hn⟩
+  · rcases appendedLiveHandle names fresh name j hj with ⟨_,hj⟩ | ⟨_,hn⟩
+    · exact hv i j name hi hj
+    · subst name
+      exact False.elim (hf i hi)
+  · rcases appendedLiveHandle names fresh name j hj with ⟨_,hj⟩ | ⟨hj,_⟩
+    · subst name
+      exact False.elim (hf j hj)
+    · exact hi.trans hj.symm
+
+theorem distinctLiveHandles_drop (names : List (Option H))
+    (hv : DistinctLiveHandles names) (k : Nat) :
+    DistinctLiveHandles (names.set k none) := by
+  have hold (j : Nat) (name : H)
+      (hj : (names.set k none)[j]? = some (some name)) :
+      names[j]? = some (some name) := by
+    by_cases he : k = j
+    · subst j
+      rw [List.getElem?_set_self'] at hj
+      cases names[k]? <;> simp [Function.const] at hj
+    · simpa only [List.getElem?_set_ne he] using hj
+  intro i j name hi hj
+  exact hv i j name (hold i name hi) (hold j name hj)
+
+/-- Fresh allocation introduces precisely the next logical handle, without
+    renumbering any existing allocation. -/
+theorem resolveLogicalHandle_append [DecidableEq H] (names : List (Option H))
+    (hv : DistinctLiveHandles names) (fresh : H)
+    (hf : ∀ k : Nat, names[k]? ≠ some (some fresh)) :
+    resolveLogicalHandle (names ++ [some fresh]) fresh = some names.length := by
+  apply (resolveLogicalHandle_eq _ (distinctLiveHandles_append names hv fresh hf)
+    fresh names.length).2
+  rw [List.getElem?_append_right (Nat.le_refl names.length)]
+  simp
+
+theorem resolveLogicalHandle_drop_other [DecidableEq H] (names : List (Option H))
+    (hv : DistinctLiveHandles names) (name : H) (i k : Nat)
+    (hi : names[i]? = some (some name)) (hne : k ≠ i) :
+    resolveLogicalHandle (names.set k none) name = some i := by
+  exact (resolveLogicalHandle_eq _ (distinctLiveHandles_drop names hv k) name i).2
+    (by rwa [List.getElem?_set_ne hne])
+
+/-- Routing through any retained copy of a live native allocation selects
+    the same child state as the mathematical protocol. The native ownership
+    contract supplies the live-name hypothesis. -/
+theorem resolveLogicalHandle_route [DecidableEq H] (names : List (Option H))
+    (hv : DistinctLiveHandles names) (name : H) (k : Nat)
+    (hk : names[k]? = some (some name)) (children : List S) :
+    (resolveLogicalHandle names name).bind (fun i => children[i]?) = children[k]? := by
+  rw [(resolveLogicalHandle_eq names hv name k).2 hk]
+  rfl
+
 end OpenDP
