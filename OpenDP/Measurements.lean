@@ -19,3 +19,4 @@ public import OpenDP.Measurements.ALP
 public import OpenDP.Measurements.CanonicalReal
 public import OpenDP.Measurements.CanonicalTransport
 public import OpenDP.Samplers.Canonical
+public import OpenDP.Measurements.CanonicalVariation
