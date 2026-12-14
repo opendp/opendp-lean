@@ -1481,6 +1481,65 @@ theorem hockeyStick_le (p q : Law A) (hq : q.IsProbability)
   rw [hmass,add_comm (c*q.mass event) k] at hh
   exact (ENNReal.add_le_add_iff_right (ENNReal.mul_ne_top hc hqfin)).mp hh
 
+/-- A dominating pair bounds the original hockey-stick curve at every
+    finite likelihood-ratio threshold, including thresholds below one.
+    This is the comparison needed for pessimistic PLD composition. -/
+def Law.HockeyStickLE (p q : Law A) (u v : Law B) : Prop :=
+  ∀ c : ℝ≥0∞, c ≠ ∞ →
+    (∑' x, (p x-c*q x)) ≤ ∑' y, (u y-c*v y)
+
+private theorem Law.HockeyStickLE.scaled (p q : Law A) (u v : Law B)
+    (h : Law.HockeyStickLE p q u v) (a b : ℝ≥0∞) (ha : a ≠ ∞) (hb : b ≠ ∞) :
+    (∑' x, (a*p x-b*q x)) ≤ ∑' y, (a*u y-b*v y) := by
+  by_cases hzero : a = 0
+  · simp [hzero]
+  have hc : b/a ≠ ∞ := ENNReal.div_ne_top hb hzero
+  have hfactor : a*(b/a) = b := by
+    rw [div_eq_mul_inv,← mul_assoc,mul_comm a b,mul_assoc,
+      ENNReal.mul_inv_cancel hzero ha,mul_one]
+  have hpoint (x y : ℝ≥0∞) :
+      a*x-b*y = a*(x-(b/a)*y) := by
+    rw [ENNReal.mul_sub (fun _ _ => ha),← mul_assoc,hfactor]
+  simp only [hpoint,ENNReal.tsum_mul_left]
+  exact mul_le_mul' le_rfl (h _ hc)
+
+/-- Hockey-stick domination is preserved by independent products. The
+    proof uses conditional likelihood-ratio thresholds and is independent
+    of how the dominating pair was obtained or discretized. -/
+theorem Law.HockeyStickLE.product (p q : Law A) (u v : Law B)
+    (r s : Law C) (w z : Law D)
+    (h₁ : Law.HockeyStickLE p q u v) (h₂ : Law.HockeyStickLE r s w z)
+    (hu : u.IsProbability) (hv : v.IsProbability)
+    (hr : r.IsProbability) (hs : s.IsProbability) :
+    Law.HockeyStickLE (p.product r) (q.product s) (u.product w) (v.product z) := by
+  intro c hc
+  have finite (a : Law C) (ha : a.IsProbability) (x : C) : a x ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) ((le_tsum a x).trans_eq ha)
+  have finite' (a : Law B) (ha : a.IsProbability) (x : B) : a x ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) ((le_tsum a x).trans_eq ha)
+  have hstep₁ (y : C) :
+      (∑' x : A,(p x*r y-c*(q x*s y))) ≤
+        ∑' x : B,(u x*r y-c*(v x*s y)) := by
+    have h := Law.HockeyStickLE.scaled p q u v h₁ (r y) (c*s y)
+      (finite r hr y) (ENNReal.mul_ne_top hc (finite s hs y))
+    simpa only [mul_comm (r y),mul_assoc,mul_comm (s y)] using h
+  have hstep₂ (x : B) :
+      (∑' y : C,(u x*r y-c*(v x*s y))) ≤
+        ∑' y : D,(u x*w y-c*(v x*z y)) := by
+    have h := Law.HockeyStickLE.scaled r s w z h₂ (u x) (c*v x)
+      (finite' u hu x) (ENNReal.mul_ne_top hc (finite' v hv x))
+    simpa only [mul_assoc] using h
+  simp only [Law.product]
+  calc
+    _ = ∑' y : C,∑' x : A,(p x*r y-c*(q x*s y)) := by
+      rw [tsum_prod',tsum_comm]
+    _ ≤ ∑' y : C,∑' x : B,(u x*r y-c*(v x*s y)) :=
+      tsum_le_tsum hstep₁
+    _ = ∑' x : B,∑' y : C,(u x*r y-c*(v x*s y)) := by rw [tsum_comm]
+    _ ≤ ∑' x : B,∑' y : D,(u x*w y-c*(v x*z y)) :=
+      tsum_le_tsum hstep₂
+    _ = _ := by rw [tsum_prod']
+
 /-- Independent products retain the clipped good mass in the cross terms. -/
 private theorem hockeyStick_product (p q : Law A) (r s : Law B)
     (hp : p.IsProbability) (hq : q.IsProbability)
