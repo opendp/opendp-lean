@@ -177,12 +177,12 @@ private def listSplit : List A ≃ Unit ⊕ (A × List A) where
 
 /-- The Rényi moment of independent coordinate releases factors,
     so coordinate zCDP costs add for any input and output carrier. -/
-theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
+theorem vectorZCDPWith (p q : A → Sampler B) (cost : A → A → Rat)
     (r : List A → List A → Rat) (zero : r [] [] = 0)
     (add : ∀ a b xs ys, r (a::xs) (b::ys) = cost a b + r xs ys)
     (x y : List A) (h : x.length = y.length)
-    (bound : ∀ a b, (a,b) ∈ x.zip y → ZCDP.Holds (cost a b) (p a).law (p b).law) :
-    ZCDP.Holds (r x y) (vectorNoise p x).law (vectorNoise p y).law := by
+    (bound : ∀ a b, (a,b) ∈ x.zip y → ZCDP.Holds (cost a b) (p a).law (q b).law) :
+    ZCDP.Holds (r x y) (vectorNoise p x).law (vectorNoise q y).law := by
   classical
   induction x generalizing y with
   | nil =>
@@ -214,11 +214,11 @@ theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
         ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
       intro alpha ha
       let f (z : List B) := (vectorNoise p (a::xs)).law z ^ alpha *
-        (vectorNoise p (b::ys)).law z ^ (1-alpha)
+        (vectorNoise q (b::ys)).law z ^ (1-alpha)
       change (∑' z, f z) ≤ _
       have he : (∑' z, f z) =
           ∑' ab : B × List B, (Law.product (p a).law (vectorNoise p xs).law ab)^alpha *
-            (Law.product (p b).law (vectorNoise p ys).law ab)^(1-alpha) := by
+            (Law.product (q b).law (vectorNoise q ys).law ab)^(1-alpha) := by
         rw [← (listSplit.symm : (Unit ⊕ (B × List B)) ≃ List B).tsum_eq f,
           Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable]
         change (∑' _ : Unit, f []) + (∑' ab : B × List B, f (ab.1::ab.2)) = _
@@ -231,6 +231,14 @@ theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
         simp only [f,vectorNoise_cons_output,Law.product]
       rw [he,hr]
       exact hp.2.2 alpha ha
+
+theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
+    (r : List A → List A → Rat) (zero : r [] [] = 0)
+    (add : ∀ a b xs ys, r (a::xs) (b::ys) = cost a b + r xs ys)
+    (x y : List A) (h : x.length = y.length)
+    (bound : ∀ a b, (a,b) ∈ x.zip y → ZCDP.Holds (cost a b) (p a).law (p b).law) :
+    ZCDP.Holds (r x y) (vectorNoise p x).law (vectorNoise p y).law :=
+  vectorZCDPWith p p cost r zero add x y h bound
 
 private theorem vectorGaussian_zCDP [IntegerCarrier A] (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (x y : List A) (h : x.length = y.length) :
