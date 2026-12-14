@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.PLD.Certification
+public import OpenDP.Reporting
 
 @[expose] public section
 

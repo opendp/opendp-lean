@@ -12,8 +12,6 @@ public import OpenDP.Adaptive
 public import OpenDP.AdaptiveMeasurements
 public import OpenDP.AdaptiveRenyi
 public import OpenDP.Queryable
-public import OpenDP.PLD.Profiles
-public import OpenDP.PLD.Reporting
 
 @[expose] public section
 

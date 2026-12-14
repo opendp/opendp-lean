@@ -5,7 +5,6 @@ import OpenDP.Measurements.Gaussian
 import OpenDP.Measurements.Vector
 import OpenDP.Accounting
 import OpenDP.Queryable
-import OpenDP.PLD.Profiles
 
 open Lean Elab Command
 open OpenDP
@@ -552,11 +551,20 @@ run_cmd do
   let profile := Profile.ofDelta fun e =>
     max 0 ((2 : Rat)/3-(Numerics.shiftedExpUpper (-e))⁻¹/3)
   let p := PrivacyGuarantee.symmetric { profile := some profile }
-  let some a := OpenDP.PLD.State.ofGuarantee g p
+  let account := p.accountant #[] (some g)
+  let some ⟨_,a⟩ := account.pld
     | throw (IO.userError "profile-to-PLD conversion")
   unless 1/3 ≤ a.deltaAt false 1 && a.deltaAt false 1 < 0.34 &&
       1/3 ≤ a.deltaAt true 1 && a.deltaAt true 1 < 0.34 do
     throw (IO.userError s!"profile-to-PLD {a.deltaAt false 1}, {a.deltaAt true 1}")
+  let composed := account.product account
+  let some ⟨_,b⟩ := composed.pld
+    | throw (IO.userError "composed PLD unavailable")
+  unless 1/3 ≤ b.deltaAt false 1 && b.deltaAt false 1 < 0.34 do
+    throw (IO.userError "stateful PLD composition")
+  unless composed.allows ⟨Numerics.ofFloat 0, 34/100⟩ &&
+      !(composed.allows ⟨Numerics.ofFloat 0, 32/100⟩) do
+    throw (IO.userError "PLD accountant reporting")
 
 -- List composition preserves output order, consumes independent entropy,
 -- and rejects inconsistent input descriptors.
