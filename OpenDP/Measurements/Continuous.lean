@@ -77,14 +77,18 @@ def makeContinuousGaussian (domain : RatDomain) (metric : RatAbsoluteDistance) (
     · exact continuousGaussian_bound scale hs y x d (by rwa [abs_sub_comm])
 
 def makeContinuousLaplaceFloat (domain : RatDomain) (metric : RatAbsoluteDistance) (scale : Float) :
-    Option (VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64) := do
-  let s ← decodeFloat scale
-  noiseAtScale s (fun _ => makeZeroRat domain metric) (makeContinuousLaplace domain metric s)
+    Option (VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64) :=
+  match decodeFloat scale with
+  | none => none
+  | some s =>
+    noiseAtScale s (fun _ => makeZeroRat domain metric) (makeContinuousLaplace domain metric s)
 
 def makeContinuousGaussianFloat (domain : RatDomain) (metric : RatAbsoluteDistance) (scale : Float) :
-    Option (VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64) := do
-  let s ← decodeFloat scale
-  noiseAtScale s (fun _ => makeZeroRat domain metric) (makeContinuousGaussian domain metric s)
+    Option (VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64) :=
+  match decodeFloat scale with
+  | none => none
+  | some s =>
+    noiseAtScale s (fun _ => makeZeroRat domain metric) (makeContinuousGaussian domain metric s)
 
 /-- The same scalar sampler serves rational and ordinary floating-point
     locations. Infinities remain fixed under additive noise. -/
@@ -232,11 +236,13 @@ def makeFloatNoise [LE A] [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool) (d
 
 def makeFloatNoiseFloat [LE A] [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool) (domain : FloatDomain A)
     (metric : AbsoluteDistance Q) (scale : Float) :
-    Option (VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A) := do
-  let s ← decodeFloat scale
-  if hc : domain.nan = false then
-    noiseAtScale s (fun _ => makeZeroFloat domain metric hc)
-      (makeFloatNoise gaussian domain metric hc s)
-  else none
+    Option (VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A) :=
+  match decodeFloat scale with
+  | none => none
+  | some s =>
+    if hc : domain.nan = false then
+      noiseAtScale s (fun _ => makeZeroFloat domain metric hc)
+        (makeFloatNoise gaussian domain metric hc s)
+    else none
 
 end OpenDP

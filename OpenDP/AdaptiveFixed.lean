@@ -136,7 +136,7 @@ variable [Domain D] [Metric K] [MetricSpace D K]
     The protocol is a mathematical specification; a native driver must
     separately refine its transitions. -/
 structure InteractiveMeasurement (D K : Type) [Domain D] [Metric K] [MetricSpace D K]
-    (Q A : Type) where
+    (Q : Type u) (A : Type) where
   inputDomain : D
   inputMetric : K
   inputCompatible : MetricSpace.compatible inputDomain inputMetric

@@ -77,7 +77,8 @@ theorem uniformBlock_progress (k : Nat) (c d : Cursor)
     (a : Fin (blockSize (k+1))) (h : (uniformBlock (k+1)).run c = some (a,d)) :
     d.view.length < c.view.length := by
   rw [uniformBlock] at h
-  unfold map pair bind pure byte at h
+  unfold map pair at h
+  simp only [run_bind,run_pure,run_byte] at h
   cases hb : (uniformBlock k).run c with
   | none => simp [hb] at h
   | some r =>

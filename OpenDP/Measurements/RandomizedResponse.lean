@@ -132,12 +132,14 @@ def makeRandomizedResponse64 (num : Nat) (hlo : bernoulliGrid ≤ 2*num)
     Completeness of the grid check for every binary64 in [1/2,1] is a
     separate representation lemma, not an assumption of privacy. -/
 def makeRandomizedResponseBool (prob : Float) :
-    Option (VerifiedMeasurement BoolDomain DiscreteDistance Bool) := do
-  let p ← Model.toRat? (Numerics.ofFloat prob)
-  let scaled := p * (bernoulliGrid : Rat)
-  let num := scaled.num.toNat
-  if h : scaled = (num : Rat) ∧ bernoulliGrid ≤ 2*num ∧ num ≤ bernoulliGrid then
-    some (makeRandomizedResponse64 num h.2.1 h.2.2)
-  else none
+    Option (VerifiedMeasurement BoolDomain DiscreteDistance Bool) :=
+  match Model.toRat? (Numerics.ofFloat prob) with
+  | none => none
+  | some p =>
+    let scaled := p * (bernoulliGrid : Rat)
+    let num := scaled.num.toNat
+    if h : scaled = (num : Rat) ∧ bernoulliGrid ≤ 2*num ∧ num ≤ bernoulliGrid then
+      some (makeRandomizedResponse64 num h.2.1 h.2.2)
+    else none
 
 end OpenDP

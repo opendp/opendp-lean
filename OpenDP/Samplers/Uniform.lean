@@ -85,15 +85,10 @@ def uniformProposal (n : Nat) : Sampler (Sum (Fin n) Unit) :=
 theorem uniformProposal_consumes (n : Nat) (c : Cursor) (z : Sum (Fin n) Unit)
     (d : Cursor) (h : (uniformProposal n).run c = some (z,d)) :
     d.view.length < c.view.length := by
-  change ((uniformBlock (byteWidth n)).run c >>= fun (x,e) =>
-    some (acceptBelow n x,e)) = some (z,d) at h
-  cases hb : (uniformBlock (byteWidth n)).run c with
-  | none => simp [hb] at h
-  | some r =>
-    obtain ⟨x,e⟩ := r
-    have hd : e = d := (show acceptBelow n x = z ∧ e = d from by simpa [hb] using h).2
-    subst d
-    exact uniformBlock_progress ((n-1).log2 / 8) c e x hb
+  exact bind_left_consumes (uniformBlock (byteWidth n))
+    (fun x => pure (acceptBelow n x))
+    (fun c a d h => uniformBlock_progress ((n-1).log2 / 8) c d a h)
+    c z d h
 
 theorem uniformProposal_progress (n : Nat) : Progress (fun _ : Unit => uniformProposal n) :=
   fun _ c _ d h => uniformProposal_consumes n c _ d h

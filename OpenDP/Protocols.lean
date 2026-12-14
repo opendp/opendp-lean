@@ -49,9 +49,6 @@ theorem Law.HockeyStickLE.bind (p q : Law A) (u v : Law C)
     (h₂ : ∀ a, Law.HockeyStickLE (f a) (g a) w z) :
     Law.HockeyStickLE (p.bind f) (q.bind g) (u.product w) (v.product z) := by
   intro c hc
-  have finite {E : Type} (l : Law E) (hl : l.IsProbability) (x : E) :
-      l x ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) ((le_tsum l x).trans_eq hl)
   have hpoint (b : B) :
       (p.bind f b-c*q.bind g b) ≤ ∑' a,(p a*f a b-c*(q a*g a b)) := by
     apply tsub_le_iff_right.mpr
@@ -68,13 +65,13 @@ theorem Law.HockeyStickLE.bind (p q : Law A) (u v : Law C)
       (∑' b : B,(p a*f a b-c*(q a*g a b))) ≤
         ∑' d : D,(p a*w d-c*(q a*z d)) := by
     have h := Law.HockeyStickLE.scaled (f a) (g a) w z (h₂ a)
-      (p a) (c*q a) (finite p hp a) (ENNReal.mul_ne_top hc (finite q hq a))
+      (p a) (c*q a) (p.point_ne_top hp a) (ENNReal.mul_ne_top hc (q.point_ne_top hq a))
     simpa only [mul_assoc] using h
   have hstep₂ (d : D) :
       (∑' a : A,(p a*w d-c*(q a*z d))) ≤
         ∑' e : C,(u e*w d-c*(v e*z d)) := by
     have h := Law.HockeyStickLE.scaled p q u v h₁ (w d) (c*z d)
-      (finite w hw d) (ENNReal.mul_ne_top hc (finite z hz d))
+      (w.point_ne_top hw d) (ENNReal.mul_ne_top hc (z.point_ne_top hz d))
     simpa only [mul_comm (w d),mul_assoc,mul_comm (z d)] using h
   calc
     _ ≤ ∑' b : B,∑' a : A,(p a*f a b-c*(q a*g a b)) :=
@@ -87,16 +84,16 @@ theorem Law.HockeyStickLE.bind (p q : Law A) (u v : Law C)
       tsum_le_tsum hstep₂
     _ = _ := by simp only [Law.product]; rw [tsum_prod',tsum_comm]
 
-abbrev History (Q A : Type) := List (Q × A)
+abbrev History (Q : Type u) (A : Type) := List (Q × A)
 
 /-- The latest query and answer are at the head of the history.
     Returning none terminates the interaction. -/
-abbrev Analyst (Q A : Type) := History Q A → Option Q
+abbrev Analyst (Q : Type u) (A : Type) := History Q A → Option Q
 
 /-- A hidden-state interactive mechanism. The private input is fixed across
     initialization and all transitions. Only queries and replies are visible.
     Mathematical witnesses need not be executable. -/
-structure Protocol (X Q A : Type) where
+structure Protocol (X : Type) (Q : Type u) (A : Type) where
   State : Type
   init : X → Law State
   step : X → State → Q → Law (State × A)

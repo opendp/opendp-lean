@@ -260,9 +260,11 @@ def makeDiscreteGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : In
 
 def makeDiscreteGaussianFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
     (metric : AbsoluteDistance Q) (scale : Float) :
-    Option (VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A) := do
-  let s ← decodeFloat scale
-  integerNoiseAtScale s (fun _ => makeZeroInteger domain metric)
-    (makeDiscreteGaussian domain metric)
+    Option (VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A) :=
+  match decodeFloat scale with
+  | none => none
+  | some s =>
+    integerNoiseAtScale s (fun _ => makeZeroInteger domain metric)
+      (makeDiscreteGaussian domain metric)
 
 end OpenDP

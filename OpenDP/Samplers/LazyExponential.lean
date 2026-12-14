@@ -50,7 +50,7 @@ theorem lazyFresh_consumes (m : Nat) (hm : 0 < m) (square : Bool)
     rw [ite_eq_right (not_le_of_gt hlo),ite_eq_right (not_le_of_gt hhi)]
   change loopRun (lazyTrialBody m square) (lazyTrialProgress m square)
     (UniformPrefix.empty,x) c = some (z,d) at h
-  rw [loopRun] at h
+  rw [loopRun_eq] at h
   have hb : ∀ a e, (lazyTrialBody m square (UniformPrefix.empty,x)).run c =
       some (a,e) → e.view.length < c.view.length := by
     intro a e he
@@ -59,7 +59,7 @@ theorem lazyFresh_consumes (m : Nat) (hm : 0 < m) (square : Bool)
       (fun t => pure (Sum.inr (UniformPrefix.empty.append t.1,x.append t.2) :
         Sum (Bool × TrialState) TrialState))
       (fun c z d h => bind_left_consumes byte (fun a => byte.bind fun b => pure (a,b))
-        (fun _ _ _ h => Cursor.read_progress h) c z d h) c a e he
+        (fun _ _ _ h => Cursor.read_progress (by simpa only [run_byte] using h)) c z d h) c a e he
   split at h
   next => contradiction
   next a e he =>
@@ -100,18 +100,20 @@ theorem lazyCountFrom_step (square : Bool) (s : LazyCountState) (c : Cursor) :
         if z.1 then (lazyCountFrom square (s.1+1,z.2.2)).run d
         else some ((s.1,z.2.2),d)) := by
   change loopRun _ (lazyCountProgress square) s c = _
-  rw [loopRun]
+  rw [loopRun_eq]
   cases hr : (lazyCountTrial square s).run c with
   | none =>
     have hb : (lazyCountBody square s).run c = none := by
-      unfold lazyCountBody map bind pure
+      unfold lazyCountBody map
+      simp only [run_bind,run_pure]
       simp [hr]
     rw [hb]
     rfl
   | some r =>
     obtain ⟨⟨b,t⟩,d⟩ := r
     have hb : (lazyCountBody square s).run c = some (lazyCountNext s (b,t),d) := by
-      unfold lazyCountBody map bind pure
+      unfold lazyCountBody map
+      simp only [run_bind,run_pure]
       simp [hr]
     cases b <;> rw [hb] <;> rfl
 
