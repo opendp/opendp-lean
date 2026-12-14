@@ -12,5 +12,6 @@ public import OpenDP.Measurements.PoissonFloatArray
 public import OpenDP.Measurements.PoissonProfile
 public import OpenDP.Measurements.PoissonRenyi
 public import OpenDP.Measurements.CanonicalQuantile
+public import OpenDP.Measurements.CanonicalSegments
 public import OpenDP.Measurements.PoissonMixture
 public import OpenDP.Measurements.ALP
