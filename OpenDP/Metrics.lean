@@ -199,11 +199,23 @@ instance : MetricSpace FloatArrayDomain LengthDistance where
 def SymmetricClose (x y : List A) (d : Nat) : Prop :=
   ∃ c a b : List A, x.Perm (c ++ a) ∧ y.Perm (c ++ b) ∧ a.length + b.length ≤ d
 
+theorem SymmetricClose.weaken {x y : List A} {a b : Nat}
+    (h : SymmetricClose x y a) (hab : a ≤ b) : SymmetricClose x y b := by
+  obtain ⟨c,u,v,hx,hy,hd⟩ := h
+  exact ⟨c,u,v,hx,hy,hd.trans hab⟩
+
 instance [Domain D] : MetricSpace (VectorDomain D) SymmetricDistance where
   close _ _ x y d := SymmetricClose x y d
-  covers (a b : Nat) := ⟨decide (a ≤ b), fun h _ _ _ _ hc => by
-    obtain ⟨c,u,v,hx,hy,hd⟩ := hc
-    exact ⟨c,u,v,hx,hy,hd.trans (of_decide_eq_true h)⟩⟩
+  covers (a b : Nat) := ⟨decide (a ≤ b), fun h _ _ _ _ hc =>
+    SymmetricClose.weaken hc (of_decide_eq_true h)⟩
+
+/-- The packed carrier has the same multiset adjacency as a list of scalars.
+    Its unpacked representation occurs only in the proof-facing relation. -/
+instance : MetricSpace FloatArrayDomain SymmetricDistance where
+  close _ _ (x : FloatArray) (y : FloatArray) d :=
+    SymmetricClose x.data.toList y.data.toList d
+  covers (a b : Nat) := ⟨decide (a ≤ b), fun h _ _ _ _ hc =>
+    SymmetricClose.weaken hc (of_decide_eq_true h)⟩
 
 instance : MetricSpace BoolDomain DiscreteDistance where
   close _ _ (x : Bool) (y : Bool) (d : Bool) := d = true ∨ x = y
