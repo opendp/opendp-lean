@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Transformations
 public import OpenDP.Measurements
+public import OpenDP.Samplers.PermuteAndFlipLaw
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector

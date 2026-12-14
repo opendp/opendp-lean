@@ -1,3 +1,4 @@
+import OpenDP.Samplers.PermuteAndFlip
 import Lean
 import OpenDP.Measurements
 import OpenDP.Measurements.Laplace
@@ -543,3 +544,13 @@ run_cmd do
   unless 1/3 ≤ f && f < 1/3+1/1000000000 &&
       1/3 ≤ r && r < 1/3+1/1000000000 do
     throw (IO.userError s!"composed randomized-response grid {f}, {r}")
+
+-- The first candidate is rejected, swap-deleted, and cannot be drawn
+-- again. The last remaining zero-gap candidate consumes no entropy.
+#eval show IO Unit from do
+  let p := OpenDP.Compact.Sampler.permuteAndFlip 2 (fun i => i.val)
+    (fun _ => 1) (by intro _; decide)
+  unless p.logical [1,1,42] == some (some (0 : Fin 2),[42]) &&
+      p.logical [1,0,2,42] == some (some (1 : Fin 2),[42]) &&
+      p.logical [0,42] == some (some (0 : Fin 2),[42]) do
+    throw (IO.userError "permute-and-flip rejection or cursor mismatch")
