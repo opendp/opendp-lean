@@ -176,10 +176,140 @@ instance {g : Grid} (a : State g) (samples : Array Rat) : Decidable (a.Certifies
     ∀ i : Fin g.size, a.masses[i.val]! ≠ 0 →
       min 1 samples[i.val]! ≤ a.deltaAt false (g.ratio i.val)))
 
+/-- Natural indices for the prefix/suffix sweep. -/
+def State.massAt {g : Grid} (a : State g) (reverse : Bool) (i : Nat) : Rat :=
+  let p : Rat := (a.masses[i]! : Rat)/g.scale
+  if reverse then p/g.ratio i else p
+
+def State.prefixMass {g : Grid} (a : State g) (reverse : Bool) (n : Nat) : Rat :=
+  ∑ i ∈ Finset.range n, a.massAt reverse i
+
+theorem State.prefixMass_size {g : Grid} (a : State g) (reverse : Bool) :
+    a.prefixMass reverse g.size = a.total reverse := by
+  unfold State.prefixMass State.total
+  exact (Fin.sum_univ_eq_sum_range (a.massAt reverse) g.size).symm
+
+theorem Grid.ratio_mono (g : Grid) {i j : Nat} (h : i ≤ j) :
+    g.ratio i ≤ g.ratio j := by
+  unfold Grid.ratio
+  apply zpow_le_zpow_right₀ g.base_gt.le
+  omega
+
+theorem State.massAt_nonneg {g : Grid} (a : State g) (r : Bool) (i : Nat) :
+    0 ≤ a.massAt r i := by
+  unfold State.massAt
+  split
+  · exact div_nonneg (by positivity) (g.ratio_pos _).le
+  · positivity
+
+/-- At a grid knot the common overlap is a P prefix plus a scaled Q
+    suffix. The equality includes zero-mass bins and both end knots. -/
+theorem State.deltaAt_knot {g : Grid} (a : State g) (i : Fin g.size) :
+    a.deltaAt false (g.ratio i.val) =
+      max 0 (1-a.prefixMass false (i.val+1) -
+        g.ratio i.val*(a.total true-a.prefixMass true (i.val+1))) := by
+  let k := i.val+1
+  let t := g.ratio i.val
+  let p := a.massAt false
+  let q := a.massAt true
+  have hq (j : Nat) : q j = p j/g.ratio j := rfl
+  have hp (j : Nat) : 0 ≤ p j := a.massAt_nonneg false j
+  have he (j : Nat) (hj : j ≤ i.val) : min (p j) (t*q j) = p j := by
+    rw [min_eq_left]
+    rw [hq, ← mul_div_assoc]
+    apply (le_div_iff₀ (g.ratio_pos j)).mpr
+    rw [mul_comm (p j)]
+    exact mul_le_mul_of_nonneg_right (g.ratio_mono hj) (hp j)
+  have hl (j : Nat) (hj : i.val ≤ j) : min (p j) (t*q j) = t*q j := by
+    rw [min_eq_right]
+    rw [hq,← mul_div_assoc]
+    apply (div_le_iff₀ (g.ratio_pos j)).mpr
+    rw [mul_comm (p j)]
+    exact mul_le_mul_of_nonneg_right (g.ratio_mono hj) (hp j)
+  have hk : k ≤ g.size := i.isLt
+  have hs : k+(g.size-k) = g.size := Nat.add_sub_of_le hk
+  have htotal : a.total true =
+      a.prefixMass true k + ∑ j ∈ Finset.range (g.size-k), q (k+j) := by
+    rw [← a.prefixMass_size true]
+    unfold State.prefixMass
+    change (∑ j ∈ Finset.range g.size,q j) = _
+    conv_lhs => rw [← hs,Finset.sum_range_add]
+  have hsum : (∑ j : Fin g.size,min (a.finiteMass false j)
+        (t*a.finiteMass true j)) =
+      a.prefixMass false k+t*(a.total true-a.prefixMass true k) := by
+    change (∑ j : Fin g.size,min (p j.val) (t*q j.val)) = _
+    rw [Fin.sum_univ_eq_sum_range (fun j => min (p j) (t*q j))]
+    conv_lhs => rw [← hs,Finset.sum_range_add]
+    rw [htotal,add_sub_cancel_left,Finset.mul_sum]
+    congr 1
+    · apply Finset.sum_congr rfl
+      intro j hj
+      exact he j (by have := Finset.mem_range.mp hj; dsimp [k] at *; omega)
+    · apply Finset.sum_congr rfl
+      intro j _
+      exact hl _ (by dsimp [k]; omega)
+  unfold State.deltaAt
+  change max 0 (1-∑ j : Fin g.size,min (a.finiteMass false j)
+    (t*a.finiteMass true j)) = _
+  rw [hsum]
+  congr 1
+  ring
+
+/-- A tail-recursive sweep; update the two partial masses once per bin.
+    Only the arithmetic operation count is linear: exact rational
+    operand sizes still depend on the grid. -/
+def State.checkFrom {g : Grid} (a : State g) (samples : Array Rat)
+    (i : Nat) (p q : Rat) : Nat → Bool
+  | 0 => true
+  | n+1 =>
+    let p' := p+a.massAt false i
+    let q' := q-a.massAt true i
+    if a.masses[i]! = 0 ∨ min 1 samples[i]! ≤ max 0 (1-p'-g.ratio i*q') then
+      a.checkFrom samples (i+1) p' q' n
+    else false
+
+theorem State.checkFrom_sound {g : Grid} (a : State g) (samples : Array Rat)
+    (n i : Nat) (hi : i+n ≤ g.size)
+    (h : a.checkFrom samples i (a.prefixMass false i)
+      (a.total true-a.prefixMass true i) n = true) :
+    ∀ j : Fin g.size, i ≤ j.val → j.val < i+n →
+      a.masses[j.val]! ≠ 0 → min 1 samples[j.val]! ≤ a.deltaAt false (g.ratio j.val) := by
+  induction n generalizing i with
+  | zero => intro j hj hj' _; omega
+  | succ n ih =>
+    have hp : a.prefixMass false (i+1) = a.prefixMass false i+a.massAt false i :=
+      Finset.sum_range_succ _ _
+    have hq : a.prefixMass true (i+1) = a.prefixMass true i+a.massAt true i :=
+      Finset.sum_range_succ _ _
+    have hq' : a.total true-a.prefixMass true i-a.massAt true i =
+        a.total true-a.prefixMass true (i+1) := by rw [hq]; ring
+    simp only [State.checkFrom,← hp,hq'] at h
+    split at h
+    next hc =>
+      intro j hj hj' hm
+      by_cases he : j.val = i
+      · rw [a.deltaAt_knot,he]
+        exact hc.resolve_left (by simpa [he] using hm)
+      · exact ih (i+1) (by omega) h j (by omega) (by omega) hm
+    next => contradiction
+
+def State.checkKnots {g : Grid} (a : State g) (samples : Array Rat) : Bool :=
+  a.checkFrom samples 0 0 (a.total true) g.size
+
+theorem State.checkKnots_sound {g : Grid} (a : State g) (samples : Array Rat)
+    (h : a.checkKnots samples = true) :
+    ∀ i : Fin g.size, a.masses[i.val]! ≠ 0 →
+      min 1 samples[i.val]! ≤ a.deltaAt false (g.ratio i.val) := by
+  have h' : a.checkFrom samples 0 (a.prefixMass false 0)
+      (a.total true-a.prefixMass true 0) g.size = true := by
+    simpa [State.prefixMass,State.checkKnots] using h
+  intro i hm
+  exact a.checkFrom_sound samples g.size 0 (by simp) h' i (Nat.zero_le _) (by simpa using i.isLt) hm
+
 def State.ofCertifiedSamples (g : Grid) (samples : Array Rat) : Option (State g) :=
   match State.ofSamples g samples with
   | none => none
-  | some a => if a.Certifies samples then some a else none
+  | some a => if a.Valid ∧ samples.size = g.size ∧ a.checkKnots samples = true then some a else none
 
 theorem State.ofCertifiedSamples_certificate (g : Grid) (samples : Array Rat) (a : State g)
     (h : State.ofCertifiedSamples g samples = some a) : a.Certifies samples := by
@@ -188,10 +318,10 @@ theorem State.ofCertifiedSamples_certificate (g : Grid) (samples : Array Rat) (a
   | none => simp [he] at h
   | some b =>
     simp only [he] at h
-    by_cases hb : b.Certifies samples
+    by_cases hb : b.Valid ∧ samples.size = g.size ∧ b.checkKnots samples = true
     · simp [hb] at h
       subst a
-      exact hb
+      exact ⟨hb.1,hb.2.1,b.checkKnots_sound samples hb.2.2⟩
     · simp [hb] at h
 
 /-- The checked candidate dominates the source pair, regardless of the
