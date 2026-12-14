@@ -31,8 +31,9 @@ def generate_r(out, signatures, handles, errors, metrics):
             expr = f"VECTOR_ELT(args, {i})"
             if t in handles:
                 lines.append(f'        const {handles[t]} *{a} = handle({expr}, "{t}");')
-            elif t.startswith("callback"):
-                lines.append(f"        SEXP owner_{a} = PROTECT(callback_owner({expr}));")
+            elif t.startswith("callback") or t == "host_ref":
+                factory = "host_owner" if t == "host_ref" else "callback_owner"
+                lines.append(f"        SEXP owner_{a} = PROTECT({factory}({expr}));")
                 lines.append(f"        odp_callback {a} = callback_spec(owner_{a});")
                 callbacks.append(a)
                 a = "&" + a

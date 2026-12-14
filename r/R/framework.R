@@ -138,6 +138,7 @@ space_metric <- function(space) structure(as.integer(.status("space_metric_tag",
         nat = .call("value_nat", .word(x)),
         int = .call("value_int64_bits", .word(x, TRUE)),
         bool = .call("value_bool", .flag(x)),
+        host = .call("host_object", 2L, x),
         f64Array = .call("encode_float_words", x, FALSE, FALSE),
         natList = .call("encode_words", x, FALSE, FALSE),
         intList = .call("encode_words", x, TRUE, FALSE),
@@ -158,6 +159,7 @@ space_metric <- function(space) structure(as.integer(.status("space_metric_tag",
         nat = .unword(.call("value_as_nat", v)),
         int = .unword(.call("value_as_int64_bits", v), 1L),
         bool = as.logical(.status("value_as_bool", v)),
+        host = .odp("decode_host", v),
         f64Array = .call("decode_array", v, 2L),
         natList = .call("decode_array", v, 0L),
         intList = .call("decode_array", v, 1L),
@@ -489,8 +491,8 @@ make_user_transformation <- function(input_domain, input_metric, output_domain, 
     assert_features(feature)
     s <- make_space(input_domain, input_metric)$handle
     codes <- setNames(odp_tags[c("int", "nat", "bool", "float", "float32",
-                                 "intList", "natList", "f64Array", "f32List")],
-                      c("int", "Nat", "bool", "f64", "f32", "Vec<int>", "Vec<Nat>", "Vec<f64>", "Vec<f32>"))
+                                 "intList", "natList", "f64Array", "f32List", "host")],
+                      c("int", "Nat", "bool", "f64", "f32", "Vec<int>", "Vec<Nat>", "Vec<f64>", "Vec<f32>", "ExtrinsicObject"))
     if (!TO %in% names(codes) || !is.function(privacy_map)) stop("invalid release type or map")
     .measure(.call("make_extrinsic_measurement", s, .adapt(function_, codes[[TO]]),
                    .adapt_privacy_map(privacy_map)))

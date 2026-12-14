@@ -194,3 +194,20 @@ stopifnot(collected)
 stopifnot(!".odp" %in% getNamespaceExports("opendplean"),
           !".make_user_measurement" %in% getNamespaceExports("opendplean"))
 cat("R framework integration tests passed\n")
+
+# Arbitrary host objects and NULL must be distinct from callback failures.
+enable_features("honest-but-curious")
+host_domain <- int_domain("i16", c(-5, 5))
+host_metric <- absolute_distance()
+host <- new.env()
+host$x <- "opaque release"
+zero_map <- function(d) with_approx_dp(privacy_guarantee(), 0, 0)
+host_measurement <- make_user_measurement(host_domain, host_metric,
+    function(x) host, zero_map, ExtrinsicObject)
+null_measurement <- make_user_measurement(host_domain, host_metric,
+    function(x) NULL, zero_map, ExtrinsicObject)
+stopifnot(identical(invoke(host_measurement, 0), host),
+          is.null(invoke(null_measurement, 0)),
+          identical(invoke(make_composition(list(host_measurement, null_measurement)), 0),
+                    list(host, NULL)))
+disable_features("honest-but-curious")

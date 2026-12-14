@@ -114,6 +114,17 @@ def Value.second : Value → Option Value
   | _ => none
 
 -- Non-Code values have their own stable interchange tags.
+/-- Runtime-local opaque objects are never interpreted by Lean. The
+    runtime discriminator prevents cross-language token interpretation. -/
+@[no_expose, export odp_lean_host_object]
+def ffiHostObject (runtime : UInt8) (reference : HostReference) : Value :=
+  .mk .host (runtime,reference)
+
+@[no_expose, export odp_lean_host_token]
+def ffiHostToken (v : Value) (runtime : UInt8) : Option UInt64 := do
+  let (owner,reference) ← v.as .host
+  if owner = runtime then some (reference ()) else none
+
 def Value.listTag : UInt64 := 14
 def Value.queryableTag : UInt64 := 15
 

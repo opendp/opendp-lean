@@ -41,6 +41,7 @@ def abiType : Expr → Except String String
     else if n == ``OpenDP.Dynamic.PackedSpace then .ok "S"
     else if n == ``OpenDP.Dynamic.PackedDomain then .ok "D"
     else if n == ``OpenDP.Dynamic.Value then .ok "V"
+    else if n == ``OpenDP.Dynamic.HostReference then .ok "host_ref"
     else if n == ``OpenDP.Dynamic.ForeignCallback then .ok "callback"
     else if n == ``OpenDP.Dynamic.ForeignIOCallback then .ok "callback_io"
     else if n == ``UInt64 then .ok "u64"
@@ -105,7 +106,7 @@ run_cmd do
      ("natList", .natList), ("intList", .intList), ("guarantee", .guarantee),
      ("pair", .pair .nat .nat), ("radius", .radius), ("float", .float),
      ("float32", .float32), ("f32List", .f32List), ("map", .map .nat .nat),
-     ("partition", .partition .nat)]
+     ("partition", .partition .nat), ("host", .host)]
   let tags := codes.map (fun (name, code) => s!"{name}\t{code.tag}") ++
     [s!"list\t{OpenDP.Dynamic.Value.listTag}", s!"queryable\t{OpenDP.Dynamic.Value.queryableTag}"]
   liftIO (IO.FS.writeFile "build/r-tags.tsv" (String.intercalate "\n" tags ++ "\n"))

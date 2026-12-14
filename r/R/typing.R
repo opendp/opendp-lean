@@ -20,3 +20,5 @@ infer_atom_type <- function(public_example) {
            integer = "i32", double = "f64", logical = "bool",
            stop("unsupported public example type", call. = FALSE))
 }
+
+ExtrinsicObject <- "ExtrinsicObject"

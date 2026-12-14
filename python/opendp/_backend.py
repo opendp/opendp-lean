@@ -58,6 +58,10 @@ def assert_features(*features):
         raise OpenDPException("Feature", f"Requires dp.enable_features({names})")
 
 
+class ExtrinsicObject:
+    """Release type marker for an arbitrary interpreter-local Python object."""
+
+
 class Nat(int):
     """Marker for the mathematical natural-number carrier."""
 
@@ -93,6 +97,7 @@ class _Code(IntEnum):
     QUERYABLE = 15
     MAP = 18
     PARTITION = 19
+    HOST = 20
 
 
 # Load generated declarations without initializing the native runtime.
@@ -465,6 +470,9 @@ def _f32_value(bits):
 
 
 def _encode(code, value):
+    if code == _Code.HOST:
+        with _callback(value) as reference:
+            return _Value(_call("host_object", 1, reference))
     if isinstance(code, tuple):
         tag, *parts = code
         if tag == _Code.MAP:
@@ -524,6 +532,10 @@ def _encode(code, value):
 def _decode(value):
     h = value._h
     code = _Code(_status("value_tag", h))
+    if code == _Code.HOST:
+        token = _status("host_token", h, 1)
+        with _callback_lock:
+            return _callbacks[token][0]
     if code in (_Code.NAT, _Code.INT):
         getter = "value_as_nat" if code == _Code.NAT else "value_as_int64_bits"
         word = _status(getter, h)
@@ -1115,7 +1127,8 @@ def _make_extrinsic_measurement(input_domain, input_metric, function, privacy_ma
         raise TypeError("expected callable function and privacy map")
     codes = {int: _Code.INT, Nat: _Code.NAT, bool: _Code.BOOL, float: _Code.FLOAT,
              list[int]: _Code.INT_LIST, list[Nat]: _Code.NAT_LIST, list[float]: _Code.F64_ARRAY,
-             "f32": _Code.FLOAT32, list["f32"]: _Code.F32_LIST}
+             "f32": _Code.FLOAT32, list["f32"]: _Code.F32_LIST,
+             ExtrinsicObject: _Code.HOST}
     try:
         code = codes[TO]
     except KeyError as exc:

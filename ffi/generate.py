@@ -29,7 +29,7 @@ def operations(out):
             raise ValueError(f"unsupported return: {name}: {result}")
         if result == "?u64":
             result = "status"
-        if any(t not in {"T", "M", "V", "S", "D", "u64", "u8", "callback", "callback_io"} for t in args.split()):
+        if any(t not in {"T", "M", "V", "S", "D", "u64", "u8", "callback", "callback_io", "host_ref"} for t in args.split()):
             raise ValueError(f"unsupported argument: {name}: {args}")
         yield name, result, args
 
@@ -44,7 +44,7 @@ def ctype(t, arg=False):
         return ctype(t[4:]) + " *"
     if t in HANDLES:
         return ("const " if arg else "") + HANDLES[t] + " *"
-    if t in ("callback", "callback_io"):
+    if t in ("callback", "callback_io", "host_ref"):
         return "const odp_callback *"
     return {"u64": "uint64_t", "u8": "uint8_t", "status": "int", "size": "size_t",
             "out64": "uint64_t *", "buffer": "double *", "words": "uint64_t *",
@@ -53,7 +53,7 @@ def ctype(t, arg=False):
 def pytype(t):
     if t.startswith("out:"):
         return "c.POINTER(" + pytype(t[4:]) + ")"
-    if t in ("callback", "callback_io"):
+    if t in ("callback", "callback_io", "host_ref"):
         return "c.POINTER(odp_callback)"
     return HANDLES[t] if t in HANDLES else CTYPES[t]
 
@@ -94,20 +94,21 @@ def main(out):
         cargs = args + ([("out:" + payload, "out")] if fallible else
                         [("out64", "out")] if ret == "status" else [])
         signature = declare(name, ret, cargs)
-        leanargs = ["lean_obj_arg" if t in HANDLES or t.startswith("callback") else ctype(t) for t,_ in args]
+        leanargs = ["lean_obj_arg" if t in HANDLES or t in ("callback", "callback_io", "host_ref") else ctype(t) for t,_ in args]
         prototypes.append(f"extern lean_obj_res odp_lean_{name}({', '.join(leanargs) or 'lean_obj_arg'});")
         body = []
         checks = [f"!{n}" for t,n in cargs if t in HANDLES or t == "out64" or t.startswith("out:")]
         if checks:
             body.append(f"if ({' || '.join(checks)}) return {'2' if ret == 'status' else 'NULL'};")
-        callbacks = [(t,n) for t,n in args if t.startswith("callback")]
+        callbacks = [(t,n) for t,n in args if t in ("callback", "callback_io", "host_ref")]
         for i, (t,n) in enumerate(callbacks):
             cleanup = " ".join(f"lean_dec(cb_{p});" for _,p in callbacks[:i])
-            body.append(f"lean_object *cb_{n} = make_callback({n}, {int(t == 'callback_io')});")
+            factory = f"make_host_reference({n})" if t == "host_ref" else f"make_callback({n}, {int(t == 'callback_io')})"
+            body.append(f"lean_object *cb_{n} = {factory};")
             body.append(f"if (!cb_{n}) {{ {cleanup} return {2 if ret == 'status' else 'NULL'}; }}")
         body.extend(f"lean_inc((lean_object *){n});" for t,n in args if t in HANDLES)
         callargs = ", ".join(f"(lean_object *){n}" if t in HANDLES else
-                             f"cb_{n}" if t.startswith("callback") else n for t,n in args) or "lean_box(0)"
+                             f"cb_{n}" if t in ("callback", "callback_io", "host_ref") else n for t,n in args) or "lean_box(0)"
         call = f"odp_lean_{name}({callargs})"
         if fallible:
             take = "take_eio" if effectful else "take_except"
@@ -153,7 +154,8 @@ def main(out):
         " * Entropy failures return a typed status; no caller-supplied seed. */\n"
         + "".join(f"typedef struct {v} {v};\n" for v in HANDLES.values())
         + "/* Borrowed input, owned result or NULL. The runtime retains context once\n"
-          " * per closure and releases it when its final reference is dropped. */\n"
+          " * per closure and releases it when its final reference is dropped.\n"
+          " * Host references use only context, retain and release; invoke is ignored. */\n"
           "typedef struct { void *context;\n"
           "    odp_value *(*invoke)(void *, const odp_value *);\n"
           "    void (*retain)(void *);\n"
@@ -192,7 +194,7 @@ def main(out):
             return "*mut " + rusttype(t[4:])
         if t in HANDLES:
             return ("*const " if arg else "*mut ") + HANDLES[t]
-        if t in ("callback", "callback_io"):
+        if t in ("callback", "callback_io", "host_ref"):
             return "*const odp_callback"
         return {"u64": "u64", "u8": "u8", "size": "usize", "status": "i32",
                 "out64": "*mut u64", "words": "*mut u64", "buffer": "*mut f64",

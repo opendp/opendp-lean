@@ -8,3 +8,5 @@ u8 = "u8"
 u16 = "u16"
 u32 = "u32"
 u64 = "u64"
+
+from ._backend import ExtrinsicObject
