@@ -46,7 +46,7 @@ private theorem vectorNoise_cons_output (p : A → Sampler B) (x : A) (xs : List
       exact h (Prod.ext he.1.symm he.2.symm)
     simp [Sampler.law_pure,he]
 
-private theorem coordinateDistance_comm (power : Nat) (x y : List Int) :
+private theorem coordinateDistance_comm [IntegerCarrier A] (power : Nat) (x y : List A) :
     coordinateDistance power x y = coordinateDistance power y x := by
   induction x generalizing y with
   | nil => cases y <;> rfl
@@ -54,10 +54,11 @@ private theorem coordinateDistance_comm (power : Nat) (x y : List Int) :
     cases y with
     | nil => rfl
     | cons b ys =>
-      have hab : (a-b).natAbs = (b-a).natAbs := by omega
+      have hab : (IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs =
+          (IntegerCarrier.embed b-IntegerCarrier.embed a).natAbs := by omega
       simp only [coordinateDistance,List.zipWith,List.sum_cons]
       rw [hab]
-      exact congrArg ((b-a).natAbs ^ power + ·) (ih ys)
+      exact congrArg ((IntegerCarrier.embed b-IntegerCarrier.embed a).natAbs ^ power + ·) (ih ys)
 
 private theorem coordinate_bound (x y : Int) :
     x ≤ y+((x-y).natAbs : Int) ∧ y ≤ x+((x-y).natAbs : Int) := by
@@ -98,13 +99,13 @@ theorem vectorPointBound (p : A → Sampler B) (cost : A → A → ℝ)
               ENNReal.ofReal_mul (Real.exp_nonneg _)]
             ac_rfl
 
-private theorem vectorLaplace_point (num den : Nat) (hn : 0 < num) (hd : 0 < den)
-    (x y : List Int) (h : x.length = y.length) (z : List Int) :
-    (vectorNoise (laplaceAt num den hn hd) x).law z ≤
+private theorem vectorLaplace_point [IntegerCarrier A] (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x y : List A) (h : x.length = y.length) (z : List Int) :
+    (vectorNoise (fun a : A => laplaceAt num den hn hd (IntegerCarrier.embed a)) x).law z ≤
       ENNReal.ofReal (Real.exp ((den : ℝ)*(coordinateDistance 1 x y : ℝ)/num)) *
-        (vectorNoise (laplaceAt num den hn hd) y).law z := by
-  let cost (a b : Int) : ℝ := (den : ℝ)*((a-b).natAbs : ℝ)/num
-  have he (u v : List Int) : (List.zipWith cost u v).sum =
+        (vectorNoise (fun a : A => laplaceAt num den hn hd (IntegerCarrier.embed a)) y).law z := by
+  let cost (a b : A) : ℝ := (den : ℝ)*((IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs : ℝ)/num
+  have he (u v : List A) : (List.zipWith cost u v).sum =
       (den : ℝ)*(coordinateDistance 1 u v : ℝ)/num := by
     induction u generalizing v with
     | nil => simp [coordinateDistance]
@@ -113,16 +114,16 @@ private theorem vectorLaplace_point (num den : Nat) (hn : 0 < num) (hd : 0 < den
       | nil => simp [coordinateDistance]
       | cons b vs =>
         rw [show coordinateDistance 1 (a::us) (b::vs) =
-            (a-b).natAbs + coordinateDistance 1 us vs by simp [coordinateDistance],
+            (IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs + coordinateDistance 1 us vs by simp [coordinateDistance],
           List.zipWith,List.sum_cons,ih vs,Nat.cast_add]
         dsimp [cost]
         ring
   rw [← he x y]
-  refine vectorPointBound (laplaceAt num den hn hd) cost x y h ?_ z
+  refine vectorPointBound (fun a : A => laplaceAt num den hn hd (IntegerCarrier.embed a)) cost x y h ?_ z
   intro a b _ c
-  have hb := coordinate_bound a b
+  have hb := coordinate_bound (IntegerCarrier.embed a) (IntegerCarrier.embed b)
   exact Law.point_le_mul _ _ _
-    (laplaceAt_bound num den hn hd a b (a-b).natAbs hb.1 hb.2) c
+    (laplaceAt_bound num den hn hd (IntegerCarrier.embed a) (IntegerCarrier.embed b) (IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs hb.1 hb.2) c
 
 /-- List output is the disjoint union of the empty list and head/tail pairs. -/
 private def listSplit : List A ≃ Unit ⊕ (A × List A) where
@@ -191,43 +192,42 @@ theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
       rw [he,hr]
       exact hp.2.2 alpha ha
 
-private theorem vectorGaussian_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den)
-    (x y : List Int) (h : x.length = y.length) :
+private theorem vectorGaussian_zCDP [IntegerCarrier A] (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x y : List A) (h : x.length = y.length) :
     ZCDP.Holds ((coordinateDistance 2 x y : Rat)*den*den/(2*(num : Rat)*num))
-      (vectorNoise (gaussianAt num den hn hd) x).law
-      (vectorNoise (gaussianAt num den hn hd) y).law := by
-  refine vectorZCDP (gaussianAt num den hn hd)
-    (fun a b => gaussianRho num den (a-b).natAbs)
+      (vectorNoise (fun a : A => gaussianAt num den hn hd (IntegerCarrier.embed a)) x).law
+      (vectorNoise (fun a : A => gaussianAt num den hn hd (IntegerCarrier.embed a)) y).law := by
+  refine vectorZCDP (fun a : A => gaussianAt num den hn hd (IntegerCarrier.embed a))
+    (fun a b => gaussianRho num den (IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs)
     (fun u v => (coordinateDistance 2 u v : Rat)*den*den/(2*(num : Rat)*num)) ?_ ?_ x y h ?_
   · simp [coordinateDistance]
   · intro a b xs ys
     simp only [coordinateDistance,List.zipWith,List.sum_cons,gaussianRho,Nat.cast_add,Nat.cast_pow]
     ring
   · intro a b _
-    have hb := coordinate_bound a b
-    exact gaussianAt_zCDP num den hn hd a b (a-b).natAbs hb.1 hb.2
+    have hb := coordinate_bound (IntegerCarrier.embed a) (IntegerCarrier.embed b)
+    exact gaussianAt_zCDP num den hn hd (IntegerCarrier.embed a) (IntegerCarrier.embed b) (IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs hb.1 hb.2
 
 /-- The canonical release map depends only on the machine carrier. -/
-def vectorReleaseFinish (domain : VectorDomain (IntDomain Int)) : List Int → List Int :=
-  if domain.elementDomain.carrierBounds = {} then id
-  else List.map domain.elementDomain.carrierBounds.saturate
+def vectorReleaseFinish [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) : List Int → List A :=
+  List.map (IntegerCarrier.release domain.elementDomain.carrierBounds)
 
-def makeRawVectorLaplace (domain : VectorDomain (IntDomain Int)) (metric : L1Distance)
+def makeVectorLaplace [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : L1Distance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int) :=
-  let m : Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int) := {
+    Measurement (VectorDomain (IntDomain A)) L1Distance (List A) :=
+  let m : Measurement (VectorDomain (IntDomain A)) L1Distance (List Int) := {
     inputDomain := domain
     inputMetric := metric
     inputCompatible := True.intro
-    eval := vectorNoise (laplaceAt num den hn hd)
+    eval := vectorNoise (fun a => laplaceAt num den hn hd (IntegerCarrier.embed a))
     map d := PrivacyGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
-    normalized x _ := vectorNoise_normalized _ (laplaceAt_normalized num den hn hd) x
+    normalized x _ := vectorNoise_normalized _ (fun a => laplaceAt_normalized num den hn hd (IntegerCarrier.embed a)) x
     private' x y d _ _ h := by
-      have bound (u v : List Int) (hlen : u.length = v.length)
+      have bound (u v : List A) (hlen : u.length = v.length)
           (hdist : coordinateDistance 1 u v ≤ d) :
           MaxDivergence.Holds (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
-            (vectorNoise (laplaceAt num den hn hd) u).law
-            (vectorNoise (laplaceAt num den hn hd) v).law := by
+            (vectorNoise (fun a : A => laplaceAt num den hn hd (IntegerCarrier.embed a)) u).law
+            (vectorNoise (fun a : A => laplaceAt num den hn hd (IntegerCarrier.embed a)) v).law := by
         apply MaxDivergence.of_exp_bound
         · positivity
         · intro event
@@ -243,129 +243,71 @@ def makeRawVectorLaplace (domain : VectorDomain (IntDomain Int)) (metric : L1Dis
       exact PrivacyGuarantee.pureDP_sound _ _ _ (bound x y h.1 h.2)
         (bound y x h.1.symm (by rw [coordinateDistance_comm 1 y x]; exact h.2))
   }
-  m
+  m.postprocess (vectorReleaseFinish domain)
 
-def makeVectorLaplace (domain : VectorDomain (IntDomain Int)) (metric : L1Distance)
+
+def makeVectorGaussianRat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : (L2Distance Rat))
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int) :=
-  (makeRawVectorLaplace domain metric num den hn hd).postprocess (vectorReleaseFinish domain)
-
-
-def makeRawVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : (L2Distance Float))
-    (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain Int)) (L2Distance Float) (List Int) :=
-  let m : Measurement (VectorDomain (IntDomain Int)) (L2Distance Float) (List Int) := {
+    Measurement (VectorDomain (IntDomain A)) (L2Distance Rat) (List A) :=
+  let m : Measurement (VectorDomain (IntDomain A)) (L2Distance Rat) (List Int) := {
     inputDomain := domain
     inputMetric := metric
     inputCompatible := True.intro
-    eval := vectorNoise (gaussianAt num den hn hd)
-    map (d : Float) := match decodeFloat d with
-      | none => .symmetric {}
-      | some q => PrivacyGuarantee.zCDP (q*q*den*den/(2*(num : Rat)*num))
+    eval := vectorNoise (fun a => gaussianAt num den hn hd (IntegerCarrier.embed a))
+    map (q : Rat) := PrivacyGuarantee.zCDP (q*q*den*den/(2*(num : Rat)*num))
     normalized x _ := vectorNoise_normalized _ (fun a =>
       Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized num den hn hd)) x
-    private' x y (d : Float) _ _ h := by
+    private' x y (q : Rat) _ _ h := by
+      have bound (u v : List A) (hlen : u.length = v.length)
+          (hdist : (coordinateDistance 2 u v : Rat) ≤ q*q) :
+          ZCDP.Holds (q*q*den*den/(2*(num : Rat)*num))
+            (vectorNoise (fun a : A => gaussianAt num den hn hd (IntegerCarrier.embed a)) u).law
+            (vectorNoise (fun a : A => gaussianAt num den hn hd (IntegerCarrier.embed a)) v).law := by
+        apply ZCDP.weaken _ _ _ _ (vectorGaussian_zCDP num den hn hd u v hlen)
+        exact div_le_div_of_nonneg_right
+          (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hdist (by positivity)) (by positivity))
+          (by positivity)
+      exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y h.2.1 h.2.2)
+        (bound y x h.2.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2.2))
+  }
+  m.postprocess (vectorReleaseFinish domain)
+
+
+/-- Binary64 sensitivity is an exact conversion to the rational kernel.
+    Non-finite distances retain the vacuous guarantee. -/
+def makeVectorGaussian [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
+    (metric : L2Distance Float) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    Measurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A) :=
+  (makeVectorGaussianRat domain .unit num den hn hd).withDistance metric decodeFloat
+    True.intro (by
+      intro x y d q hr h
       change (match decodeFloat d with
         | none => d.toBits = 0x7ff0000000000000
-        | some q => 0 ≤ q ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ q*q) at h
-      change (match decodeFloat d with
-        | none => PrivacyGuarantee.symmetric {}
-        | some q => PrivacyGuarantee.zCDP (q*q*den*den/(2*(num : Rat)*num))).Holds _ _
-      cases hd' : decodeFloat d with
-      | none =>
-        simp only
-        constructor <;> repeat' first | constructor | intro b hb; contradiction
-      | some q =>
-        simp only [hd'] at h ⊢
-        have bound (u v : List Int) (hlen : u.length = v.length)
-            (hdist : (coordinateDistance 2 u v : Rat) ≤ q*q) :
-            ZCDP.Holds (q*q*den*den/(2*(num : Rat)*num))
-              (vectorNoise (gaussianAt num den hn hd) u).law
-              (vectorNoise (gaussianAt num den hn hd) v).law := by
-          apply ZCDP.weaken _ _ _ _ (vectorGaussian_zCDP num den hn hd u v hlen)
-          exact div_le_div_of_nonneg_right
-            (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hdist (by positivity)) (by positivity))
-            (by positivity)
-        exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y h.2.1 h.2.2)
-          (bound y x h.2.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2.2))
-  }
-  m
+        | some r => 0 ≤ r ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ r*r) at h
+      rwa [hr] at h)
 
-def makeVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : (L2Distance Float))
-    (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain Int)) (L2Distance Float) (List Int) :=
-  (makeRawVectorGaussian domain metric num den hn hd).postprocess (vectorReleaseFinish domain)
-
-
-def makeVectorLaplaceFloatDistance (domain : VectorDomain (IntDomain Int))
+def makeVectorLaplaceFloatDistance [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
     (metric : L1Distance Float) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain Int)) (L1Distance Float) (List Int) :=
+    Measurement (VectorDomain (IntDomain A)) (L1Distance Float) (List A) :=
   (makeVectorLaplace domain (L1Distance.unit : L1Distance Nat) num den hn hd).withDistance
     metric integralFloatRadius True.intro
     (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h)
 
-def makeVectorLaplaceFloat (domain : VectorDomain (IntDomain Int)) (metric : L1Distance)
+def makeVectorLaplaceFloat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : L1Distance)
     (scale : Float) :
-    Option (Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int)) := do
+    Option (Measurement (VectorDomain (IntDomain A)) L1Distance (List A)) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s.num.toNat then
     some (makeVectorLaplace domain metric s.num.toNat s.den h s.den_pos)
   else none
 
-def makeVectorGaussianFloat (domain : VectorDomain (IntDomain Int)) (metric : L2Distance Float)
+def makeVectorGaussianFloat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : L2Distance Float)
     (scale : Float) :
-    Option (Measurement (VectorDomain (IntDomain Int)) (L2Distance Float) (List Int)) := do
+    Option (Measurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A)) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s.num.toNat then
     some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)
   else none
-
-private theorem floatCoordinate_point (scale : Rat) (hs : 0 < scale)
-    (a b : Float) (h : (floatCoordinateRadius a b).isSome = true) (z : Numerics.Binary64) :
-    (floatRelease false scale a).law z ≤
-      ENNReal.ofReal (Real.exp ((floatCoordinateCost a b / scale : Rat) : ℝ)) *
-        (floatRelease false scale b).law z := by
-  unfold floatCoordinateRadius at h
-  cases ha : decodeFloat a <;> cases hb : decodeFloat b
-  · simp only [ha,hb] at h
-    split at h
-    next he =>
-      have hab : Numerics.ofFloat a = Numerics.ofFloat b := by
-        unfold Numerics.ofFloat
-        rw [he]
-      simp [floatRelease,ha,hb,hab,floatCoordinateCost,floatCoordinateRadius,he]
-    next => contradiction
-  · simp [ha,hb] at h
-  · simp [ha,hb] at h
-  · rename_i x y
-    have hp := Sampler.continuousLaplace_point x y scale (ne_of_gt hs) z
-    have hs' : 0 < (scale : ℝ) := by exact_mod_cast hs
-    simp only [floatRelease,ha,hb,floatCoordinateCost,floatCoordinateRadius,Option.getD_some]
-    push_cast
-    rw [abs_div,abs_of_pos hs'] at hp
-    exact hp
-
-private theorem floatCoordinate_zCDP (scale : Rat) (hs : 0 < scale)
-    (a b : Float) (h : (floatCoordinateRadius a b).isSome = true) :
-    ZCDP.Holds (floatCoordinateCost a b ^ 2 / (2*scale^2))
-      (floatRelease true scale a).law (floatRelease true scale b).law := by
-  unfold floatCoordinateRadius at h
-  cases ha : decodeFloat a <;> cases hb : decodeFloat b
-  · simp only [ha,hb] at h
-    split at h
-    next he =>
-      have hab : Numerics.ofFloat a = Numerics.ofFloat b := by
-        unfold Numerics.ofFloat
-        rw [he]
-      simp only [floatRelease,ha,hb,hab,floatCoordinateCost,floatCoordinateRadius,he,ite_true,
-        Option.getD_some]
-      exact same_pure_zCDP _ _ (by positivity)
-    next => contradiction
-  · simp [ha,hb] at h
-  · simp [ha,hb] at h
-  · rename_i x y
-    simp only [floatRelease,ha,hb,floatCoordinateCost,floatCoordinateRadius,Option.getD_some, sq_abs]
-    exact Sampler.continuousGaussian_zCDP x y scale (ne_of_gt hs)
 
 private theorem vectorFloatLaplace_bound (scale : Rat) (hs : 0 < scale)
     (x y : List Float) (d : Rat) (hd : 0 ≤ d)

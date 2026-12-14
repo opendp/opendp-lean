@@ -3,7 +3,6 @@ import OpenDP.Measurements
 import OpenDP.Measurements.Laplace
 import OpenDP.Measurements.Gaussian
 import OpenDP.Measurements.Vector
-import OpenDP.Measurements.Unsigned
 import OpenDP.Accounting
 import OpenDP.PLD.Certification
 
@@ -96,16 +95,16 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
   let domain : IntDomain Int := {bounds := {lower := some (-5), upper := some 5}}
   let some p := makeDiscreteLaplaceFloat domain .unit 3
     | throw (IO.userError "positive scale rejected")
-  let some tiny := makeDiscreteLaplaceFloat {} .unit (Float.ofBits 1)
+  let some tiny := makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit (Float.ofBits 1)
     | throw (IO.userError "positive subnormal scale rejected")
   unless (thenMeasurement (identity domain AbsoluteDistance.unit True.intro) p).isSome &&
       (epsilon (p.map (1 : Nat))).toNatBits == 0x3fd5555555555556 &&
       (epsilon (tiny.map (1 : Nat))).toNatBits == 0x7ff0000000000000 do
     throw (IO.userError "Laplace privacy map rounding or overflow")
-  unless (makeDiscreteLaplaceFloat {} .unit 0).isNone &&
-      (makeDiscreteLaplaceFloat {} .unit (-1)).isNone &&
-      (makeDiscreteLaplaceFloat {} .unit Float.inf).isNone &&
-      (makeDiscreteLaplaceFloat {} .unit (Float.ofBits 0x7ff8000000000000)).isNone do
+  unless (makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit 0).isNone &&
+      (makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit (-1)).isNone &&
+      (makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit Float.inf).isNone &&
+      (makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit (Float.ofBits 0x7ff8000000000000)).isNone do
     throw (IO.userError "invalid Laplace scale accepted")
 
 -- At sigma=1/2, a negative zero proposal is rejected and the next
@@ -194,12 +193,12 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
     throw (IO.userError "negative-infinite core profile")
 
 #eval show IO Unit from do
-  let some m := makeDiscreteGaussianFloat {} .unit 3
+  let some m := makeDiscreteGaussianFloat ({} : IntDomain Int) .unit 3
     | throw (IO.userError "Gaussian scale rejected")
   unless (m.map (1 : Nat)).forward.zCDPBound == some (1/18) &&
       (m.map (3 : Nat)).forward.zCDPBound == some (1/2) &&
       (m.map (0 : Nat)).allowsZCDP 0 && !(m.map (1 : Nat)).allowsZCDP 0 &&
-      (makeDiscreteGaussianFloat {} .unit 0).isNone && (makeDiscreteGaussianFloat {} .unit Float.inf).isNone do
+      (makeDiscreteGaussianFloat ({} : IntDomain Int) .unit 0).isNone && (makeDiscreteGaussianFloat ({} : IntDomain Int) .unit Float.inf).isNone do
     throw (IO.userError "Gaussian privacy map or scale validation")
 
 -- Directional composition retains opposing asymmetries until reporting.
@@ -420,7 +419,7 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 
 -- Postprocessing a Gaussian release retains its native zCDP certificate.
 #eval show IO Unit from do
-  let some m := makeDiscreteGaussianFloat {} .unit 3
+  let some m := makeDiscreteGaussianFloat ({} : IntDomain Int) .unit 3
     | throw (IO.userError "Gaussian postprocessing source")
   let b := m.postprocess (fun _ => ())
   unless (b.map (3 : Nat)).forward.zCDPBound == some (1/2) do
@@ -436,7 +435,7 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- The discrete Laplace profile is strictly sharper than its pure-DP bound
 -- inside the support of the privacy loss, and is zero at the threshold.
 #eval show IO Unit from do
-  let m := makeDiscreteLaplace {} .unit 1 1 (by decide) (by decide)
+  let m := makeDiscreteLaplace ({} : IntDomain Int) .unit 1 1 (by decide) (by decide)
   let some ys := (m.map (2 : Nat)).logDeltaBatch (#[0.0,1.0,2.0].map Numerics.ofFloat)
     | throw (IO.userError "Laplace profile missing")
   let vals := ys.toArray.map Numerics.toFloat
@@ -479,8 +478,8 @@ run_cmd do
   let l := makeVectorLaplace domain .unit 2 1 (by decide) (by decide)
   let g := makeVectorGaussian domain .unit 2 1 (by decide) (by decide)
   unless decide (l.inputDomain = domain ∧ g.inputDomain = domain) &&
-      coordinateDistance 1 [3,0] [0,4] == 7 &&
-      coordinateDistance 2 [3,0] [0,4] == 25 &&
+      coordinateDistance 1 ([3,0] : List Int) [0,4] == 7 &&
+      coordinateDistance 2 ([3,0] : List Int) [0,4] == 25 &&
       (epsilon (l.map (7 : Nat))).toNatBits == 0x400c000000000000 &&
       (g.map (5 : Float)).forward.zcdp.map (·.rho) == some (25/8 : Rat) &&
       (g.map (1.5 : Float)).forward.zcdp.map (·.rho) == some (9/32 : Rat) do
@@ -511,13 +510,16 @@ run_cmd do
       OpenDP.PLD.convolve [0,0] [0,0,0] == [0,0,0,0,0] do
     throw (IO.userError "packed integer convolution")
 
--- Unsigned release saturation is independent of analyst-supplied bounds.
+-- The same scalar kernel and map apply to signed and unsigned carriers.
 #eval show IO Unit from do
   let domain : IntDomain Nat := {
     bounds := { lower := some 5, upper := some 10 }
     carrierBounds := unsignedCarrierBounds 8 }
-  unless unsignedRelease domain (-1) == 0 && unsignedRelease domain 12 == 12 &&
-      unsignedRelease domain 256 == 255 do
+  let m := makeDiscreteLaplace domain .unit 1 1 (by decide) (by decide)
+  let tape : List Byte := [1,1,1,0,1,1,0,2,42]
+  unless (m.eval (5 : Nat)).logical tape == some (4, [42]) &&
+      (m.eval (0 : Nat)).logical tape == some (0, [42]) &&
+      IntegerCarrier.release domain.carrierBounds 256 == 255 do
     throw (IO.userError "unsigned release saturation")
 
 -- Construct a two-sided randomized-response PLD from exact profile
