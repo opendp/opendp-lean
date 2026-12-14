@@ -116,6 +116,9 @@ jobs:
       - name: Run R framework integration tests
         run: bash scripts/build-r.sh
 
+      - name: Measure private candidate selection
+        run: python3 experiments/PSPCBench.py "$(pwd)/build/libopendp.so"
+
       - name: Save project artifacts
         if: steps.project-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4

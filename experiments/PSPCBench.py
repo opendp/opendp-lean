@@ -56,3 +56,9 @@ for distribution in ("negative_binomial", "poisson"):
 for eta in (-0.5, 0., 0.5):
     measure(f"negative_binomial eta={eta:g}", lambda: dp.c.make_select_private_candidate_best(
         candidate, 100., eta=eta), 30)
+
+# For negative shapes and a large mean, isolate count generation by
+# using a passing threshold instead of executing all proposed releases.
+for eta in (-0.9, -0.5, 0., 0.5):
+    measure(f"first eta={eta:g}, mean=1000", lambda: dp.c.make_select_private_candidate_at_least(
+        candidate, 1000., 2., eta=eta), 30)
