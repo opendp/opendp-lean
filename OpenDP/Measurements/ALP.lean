@@ -686,37 +686,49 @@ theorem setPrefixArray_toList (s : Nat) (hs : List (K → Nat)) (k : K) (n : Nat
     (setPrefixArray s hs k n mask).toList = setPrefix s hs k n mask.toList :=
   foldSet_toList s (hs.take n) k mask
 
-/-- Bounded iterative projection. Public rounding parameters and the number
-    of hashes are computed once, and the sampler retains only the current
-    accumulator and unfinished draw. -/
+/-- Draw the independent rounded counts using the bounded bulk sampler,
+    then project them in a pure array fold. No intermediate projection
+    arrays are held by suspended sampling continuations. -/
 def projectArray (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (xs : List (K × Int)) (mask : Array Bool) : Sampler (List Bool) :=
   let m := hs.length
   let num := p.rateNum
   let den := p.rateDen
-  Sampler.map Array.toList (Sampler.foldl (fun acc (k,x) =>
-    Sampler.map (fun n => setPrefixArray s hs k n acc)
-      (roundNumerator den p.rateDen_pos m (x.toNat*num))) mask xs)
+  let draw (kv : K × Int) :=
+    Sampler.map (fun n => (kv.1,n)) (roundNumerator den p.rateDen_pos m (kv.2.toNat*num))
+  Sampler.map (fun rs => (rs.foldl (fun acc (k,n) => setPrefixArray s hs k n acc) mask).toList)
+    (vectorNoise draw xs)
 
 theorem projectArray_run (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (xs : List (K × Int)) (mask : Array Bool) (c : Compact.Cursor) :
     (projectArray p s hs xs mask).run c = (project p s hs xs mask.toList).run c := by
   induction xs generalizing mask c with
   | nil =>
-    simp [projectArray,Sampler.map,Sampler.run_bind,Sampler.foldl_run,Sampler.run_pure,project]
-    rfl
+    simp [projectArray,vectorNoise,Sampler.traverse_run_nil,Sampler.map,Sampler.run_bind,Sampler.run_pure,project]
   | cons kv rest ih =>
     rcases kv with ⟨k,x⟩
-    simp only [projectArray,Sampler.map,Sampler.run_bind,Sampler.foldl_run_cons,Sampler.run_pure,
-      project,roundCount]
+    let draw (kv : K × Int) :=
+      Sampler.map (fun n => (kv.1,n)) (roundNumerator p.rateDen p.rateDen_pos hs.length (kv.2.toNat*p.rateNum))
+    simp only [projectArray,vectorNoise,Sampler.traverse_run_cons,Sampler.map,Sampler.pair,
+      Sampler.run_bind,Sampler.run_pure,project,roundCount]
     cases hr : (roundNumerator p.rateDen p.rateDen_pos hs.length (x.toNat*p.rateNum)).run c with
     | none => rfl
     | some v =>
       rcases v with ⟨n,e⟩
       simp only [Option.bind_eq_bind,Option.bind_some]
       have hh := ih (setPrefixArray s hs k n mask) e
-      simpa only [projectArray,Sampler.map,Sampler.run_bind,Sampler.run_pure,
-        Option.bind_eq_bind,setPrefixArray_toList] using hh
+      simp only [projectArray,vectorNoise,Sampler.map,Sampler.run_bind,Sampler.run_pure,
+        Option.bind_eq_bind,setPrefixArray_toList] at hh
+      cases ht : (Sampler.traverse draw rest).run e with
+      | none =>
+        simp only [draw,Sampler.map] at ht
+        simp only [ht,Option.bind_none] at hh ⊢
+        exact hh
+      | some v =>
+        rcases v with ⟨rs,d⟩
+        simp only [draw,Sampler.map] at ht
+        simp only [ht,Option.bind_some,List.foldl_cons] at hh ⊢
+        exact hh
 
 def releaseFast (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (xs : List (K × Int)) : Sampler (List Bool) :=
