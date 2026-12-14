@@ -189,6 +189,80 @@ theorem registryPrefixLaw_expectation_append (child : I → Protocol X Q A) (x :
     rw [ih (fun ss => f (⟨j,t⟩::ss))]
     rfl
 
+/-- Integrate a routed transition with its response fixed to a.
+    Missing handles contribute zero mass to a successful response. -/
+noncomputable def registryQueryExpectation (child : I → Protocol X Q A) (x : X)
+    (ss : List ((i : I) × (child i).State)) (k : Nat) (q : Q) (a : A)
+    (f : List ((i : I) × (child i).State) → ℝ≥0∞) : ℝ≥0∞ :=
+  match ss[k]? with
+  | none => 0
+  | some ⟨i,s⟩ => ∑' t, (child i).step x s q (t,a) * f (ss.set k ⟨i,t⟩)
+
+/-- Updating a child prefix changes just its factor in the registry law.
+    The routed query uses the same index in the hidden registry. -/
+theorem registryPrefixLaw_expectation_set (child : I → Protocol X Q A) (x : X)
+    (histories : List (I × History Q A)) (k : Nat) (i : I) (h : History Q A)
+    (hk : histories[k]? = some (i,h)) (q : Q) (a : A)
+    (f : List ((j : I) × (child j).State) → ℝ≥0∞) :
+    (∑' ss, registryPrefixLaw child x (histories.set k (i,(q,a)::h)) ss * f ss) =
+      ∑' ss, registryPrefixLaw child x histories ss *
+        registryQueryExpectation child x ss k q a f := by
+  induction histories generalizing k f with
+  | nil => simp at hk
+  | cons e rest ih =>
+    obtain ⟨j,g⟩ := e
+    cases k with
+    | zero =>
+      have he : (j,g) = (i,h) := Option.some.inj hk
+      have hi : j = i := congrArg Prod.fst he
+      have hh : g = h := congrArg Prod.snd he
+      subst i
+      subst h
+      simp only [List.set_cons_zero,registryPrefixLaw_expectation_cons]
+      change (∑' t : (child j).State, ∑' ss,
+        (∑' s : (child j).State, (child j).prefixState x g s *
+          (child j).step x s q (t,a)) * registryPrefixLaw child x rest ss *
+          f (⟨j,t⟩::ss)) = _
+      calc
+        _ = ∑' t : (child j).State, ∑' ss, ∑' s : (child j).State,
+            ((child j).prefixState x g s * (child j).step x s q (t,a)) *
+              registryPrefixLaw child x rest ss * f (⟨j,t⟩::ss) := by
+          apply tsum_congr
+          intro t
+          apply tsum_congr
+          intro ss
+          rw [ENNReal.tsum_mul_right,ENNReal.tsum_mul_right]
+        _ = ∑' s : (child j).State, ∑' t : (child j).State, ∑' ss,
+            ((child j).prefixState x g s * (child j).step x s q (t,a)) *
+              registryPrefixLaw child x rest ss * f (⟨j,t⟩::ss) := by
+          calc
+            _ = ∑' t : (child j).State, ∑' s : (child j).State, ∑' ss,
+                ((child j).prefixState x g s * (child j).step x s q (t,a)) *
+                  registryPrefixLaw child x rest ss * f (⟨j,t⟩::ss) := by
+              apply tsum_congr
+              intro t
+              exact tsum_comm
+            _ = _ := tsum_comm
+        _ = _ := by
+          apply tsum_congr
+          intro s
+          rw [tsum_comm]
+          apply tsum_congr
+          intro ss
+          simp only [registryQueryExpectation,List.getElem?_cons_zero,List.set_cons_zero,
+            ← ENNReal.tsum_mul_left]
+          apply tsum_congr
+          intro t
+          ac_rfl
+    | succ k =>
+      have hk' : rest[k]? = some (i,h) := hk
+      simp only [List.set_cons_succ,registryPrefixLaw_expectation_cons]
+      apply tsum_congr
+      intro s
+      simp only [mul_assoc,ENNReal.tsum_mul_left]
+      rw [ih k hk' (fun ss => f (⟨j,s⟩::ss))]
+      congr 1
+
 /-- Candidate marginal prefix probability. The factorization theorem
     must identify this with the independently initialized hidden-state
     protocol's prefixWeight, not merely assume their equality. -/
