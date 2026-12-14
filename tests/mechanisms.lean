@@ -1262,3 +1262,18 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   unless (blocks.map CertifiedMomentBlock.replacementSqBound).sum == (9/2 : Rat) &&
       (t.eval xs).data.toList == [1,0,1,0,0] && decide (radius < (9/4 : Rat)) do
     throw (IO.userError "joint star certificate or output mismatch")
+
+-- Both fields' linear and quadratic moments share the same two angles.
+-- The minimum is attained at x=y=-1/3, not on an edge of the box.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨1,1,false⟩,⟨1,1,false⟩]⟩
+  let products : List (MomentProductBlock domain) :=
+    [⟨1,[0]⟩,⟨1,[1]⟩,⟨1,[0,0]⟩,⟨1,[1,1]⟩,⟨1,[0,1]⟩]
+  let blocks := certifyJointMomentProducts domain (products.map MomentProductBlock.encoding)
+  let some t := makeCertifiedFieldBlocks? domain 1 blocks
+    | throw (IO.userError "two-field moment transformation rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[1]⟩,⟨#[-1]⟩]]
+  let radius : Rat := t.map (2 : Nat)
+  unless (blocks.map CertifiedMomentBlock.replacementSqBound).sum == (32/3 : Rat) &&
+      (t.eval xs).data.toList == [1,-1,1,1,-1] && decide (radius < (7/2 : Rat)) do
+    throw (IO.userError "joint two-field certificate or output mismatch")

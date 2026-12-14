@@ -33,3 +33,5 @@ public import OpenDP.Transformations.MomentBlocks
 public import OpenDP.Transformations.CompactGram
 
 public import OpenDP.Transformations.MomentAngular
+
+public import OpenDP.Transformations.MomentQuadratic
