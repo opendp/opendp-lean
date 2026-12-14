@@ -1,5 +1,8 @@
-source("r/opendp.R")
-fails <- function(expr) inherits(tryCatch(force(expr), error = identity), "error")
+library(opendplean)
+fails <- function(expr, pattern = NULL) {
+    err <- tryCatch({ force(expr); NULL }, error = identity)
+    inherits(err, "error") && (is.null(pattern) || grepl(pattern, conditionMessage(err), fixed = TRUE))
+}
 
 # Exact interchange, including values R cannot represent in a double.
 d <- int_domain("i64")
@@ -22,7 +25,7 @@ m <- chain(t, then_laplace(2))
 stopifnot(check(m, 1, 1), !check(m, 1, .1),
           is.numeric(invoke(m, 2)), allows(map(m, 1), 1),
           is.numeric(delta(map(m, 1), c(1, 2))))
-stopifnot(fails(chain(t, make_identity(int_domain(), absolute_distance()))))
+stopifnot(fails(chain(t, make_identity(int_domain(), absolute_distance())), "DomainMismatch"))
 rr <- make_randomized_response_bool(.75)
 stopifnot(is.logical(invoke(rr, TRUE)), check(rr, TRUE, 2), !check(rr, TRUE, .1), check(rr, FALSE, 0))
 p <- make_composition(list(postprocess(rr, as.integer), rr))
@@ -35,6 +38,14 @@ stopifnot(check(m, 1, 1), is.numeric(invoke(m, 2)))
 f <- float_domain("f32")
 ft <- make_identity(vector_domain(f), l1_distance("f32"))
 stopifnot(identical(invoke(ft, c(.5, 1.25)), c(.5, 1.25)), fails(invoke(ft, .1)))
+f64 <- make_identity(vector_domain(float_domain()), l1_distance("f64"))
+stopifnot(identical(invoke(f64, c(-0.5, 0, 1.5)), c(-0.5, 0, 1.5)),
+          identical(invoke(f64, 1:3), c(1, 2, 3)),
+          member(vector_domain(float_domain(nan = TRUE)), c(-0.5, NaN)),
+          fails(invoke(f64, c(1, NA_real_)), "NA"),
+          fails(invoke(f64, list()), "vector"),
+          fails(invoke(f64, factor("1")), "vector"),
+          fails(invoke(f64, structure(1, class = "integer64")), "vector"))
 stopifnot(fails(with_approx_dp(privacy_guarantee(), 1, 0)))
 enable_features("honest-but-curious")
 g <- with_zCDP(privacy_guarantee(), .5)
@@ -50,12 +61,36 @@ alias <- a
 accountant_add(alias, g)
 stopifnot(allows_zcdp(snapshot, .5), allows_zcdp(accountant_guarantee(a), 1),
           !allows_zcdp(accountant_guarantee(a), .5), is.finite(invoke(gaussian, 0)))
+# A callback may attempt to update the same accountant during tabulation.
+# Reject the nested update and leave the outer update atomic.
+enable_features("honest-but-curious")
+base <- with_renyiDP(privacy_guarantee(), function(orders) orders / 8)
+a <- privacy_accountant(base, c(2, 4, 8))
+rejected <- logical()
+incoming <- with_renyiDP(privacy_guarantee(), function(orders) {
+    rejected <<- c(rejected, fails(accountant_add(a, base), "already in progress"))
+    orders / 8
+})
+disable_features("honest-but-curious")
+accountant_add(a, incoming)
+stopifnot(length(rejected) > 0, all(rejected),
+          allows(accountant_guarantee(a), privacy_budget(renyiDP = c(4, 1, 0))),
+          !allows(accountant_guarantee(a), privacy_budget(renyiDP = c(4, .99, 0))))
+accountant_add(a, base)
+stopifnot(allows(accountant_guarantee(a), privacy_budget(renyiDP = c(4, 1.5, 0))))
 # Staircase scale, shell width, and initial radius are separate ABI arguments.
 stair <- chain(make_space(vector_domain(int_domain(), size = 2), linf_distance()),
                then_k_norm_staircase(.5, 2, 1))
 stopifnot(check(stair, 2, .5), !check(stair, 3, .5),
           check(stair, 3, 1), length(invoke(stair, c(0, 0))) == 2L)
 
+# Selection handles scores beyond R's exact numeric range and exposes the
+# native zero-based index convention.
+scores <- make_space(vector_domain(int_domain("u64"), size = 2),
+                     linf_distance("f64", monotonic = TRUE))
+top <- chain(scores, then_noisy_top_k(scale = 1, k = 2, algorithm = "exponential"))
+stopifnot(identical(sort(invoke(top, c("18446744073709551615", "18446744073709551614"))), c(0, 1)),
+          allows_zcdp(map(top, 1.5), .25), !allows_zcdp(map(top, 1.5), .249))
 # Trusted callbacks survive garbage collection and propagate failure safely.
 d <- int_domain("i8", c(-4, 4))
 metric <- absolute_distance()
@@ -72,15 +107,15 @@ disable_features("honest-but-curious")
 composed <- chain(plugin, external)
 rm(plugin, external); gc()
 stopifnot(check(composed, 1, .5), is.numeric(invoke(composed, 3)),
-          fails(invoke(broken, 0)), fails(map(bad_map, 1)),
+          fails(invoke(broken, 0), "Callback"), fails(map(bad_map, 1), "Callback"),
           allows(curve, privacy_budget(renyiDP = c(4, 2, 0))))
 # Native state is shared across R aliases and survives postprocessing failure.
 cheap <- make_laplace(d, metric, 4)
 comp <- make_adaptive_composition(d, metric, 1, list(.25, .5))
 q <- invoke(comp, -4)
 alias <- q
-stopifnot(fails(query(q, verified)), is.numeric(query(alias, cheap)),
-          is.numeric(query(q, verified)), fails(query(alias, cheap)))
+stopifnot(fails(query(q, verified), "FailedFunction"), is.numeric(query(alias, cheap)),
+          is.numeric(query(q, verified)), fails(query(alias, cheap), "FailedFunction"))
 odo <- make_fully_adaptive_composition(d, metric)
 q <- invoke(odo, -4)
 stopifnot(fails(query(q, postprocess(verified, function(x) stop("postprocess failure")))))
@@ -89,7 +124,7 @@ stopifnot(fits(privacy_loss(q, 1), .75), !fits(privacy_loss(q, 1), .74))
 filter <- make_privacy_filter(odo, 1, .5)
 q <- invoke(filter, -4)
 query(q, verified)
-stopifnot(fails(query(q, cheap)), fits(privacy_loss(q, 1), .5))
+stopifnot(fails(query(q, cheap), "FailedFunction"), fits(privacy_loss(q, 1), .5))
 
 # Maps, thresholding, and Poisson sampling use native rather than R dispatch.
 threshold <- make_laplace_threshold(map_domain(int_domain(), int_domain()),
@@ -113,4 +148,49 @@ disable_features("honest-but-curious")
 stopifnot(invoke(make_poisson(count, 0), c(1, 1, 2)) == 0,
           invoke(make_poisson(count, 1), c(1, 1, 2)) == 3,
           check(make_poisson(count, .25), 1, c(0, .25)))
+
+# R's lazy evaluation must not skip native invocation or earlier postprocessors.
+events <- character()
+enable_features("honest-but-curious")
+observed <- make_user_measurement(d, metric, function(x) {
+    events <<- c(events, "native")
+    invoke(verified, x)
+}, function(s) map(verified, s), "int")
+disable_features("honest-but-curious")
+processed <- postprocess(postprocess(observed, function(x) {
+    events <<- c(events, "first")
+    x
+}), function(x) {
+    events <<- c(events, "second")
+    42
+})
+stopifnot(invoke(processed, 1) == 42,
+          identical(events, c("native", "first", "second")),
+          fails(invoke(processed, 100), "FailedFunction"))
+# Nested composition must preserve release shape and each leaf's postprocessor.
+events <- character()
+nested <- make_composition(list(processed, pair(postprocess(observed, function(x) "done"), verified)))
+result <- invoke(nested, 1)
+stopifnot(identical(result[[1L]], 42), identical(result[[2L]][[1L]], "done"),
+          is.numeric(result[[2L]][[2L]]),
+          identical(events, c("native", "native", "first", "second")))
+# The callback factory retains the function, not the whole constructor frame.
+# A captured environment must be collected when the last native owner dies.
+collected <- FALSE
+mark_collected <- function(e) collected <<- TRUE
+make_callback <- function() {
+    state <- new.env()
+    reg.finalizer(state, mark_collected)
+    function(x) { state; x }
+}
+local({
+    enable_features("honest-but-curious")
+    m <- make_user_transformation(d, metric, d, metric, make_callback(), identity)
+    disable_features("honest-but-curious")
+    stopifnot(invoke(m, 1) == 1)
+})
+for (i in 1:5) gc()
+stopifnot(collected)
+stopifnot(!".odp" %in% getNamespaceExports("opendplean"),
+          !".make_user_measurement" %in% getNamespaceExports("opendplean"))
 cat("R framework integration tests passed\n")

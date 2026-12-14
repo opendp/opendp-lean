@@ -113,11 +113,15 @@ def Value.second : Value → Option Value
   | .product _ b => some b
   | _ => none
 
+-- Non-Code values have their own stable interchange tags.
+def Value.listTag : UInt64 := 14
+def Value.queryableTag : UInt64 := 15
+
 def Value.tag : Value → UInt64
   | .mk c _ => c.tag
-  | .product _ _ => 8
-  | .list _ => 14
-  | .queryable _ => 15
+  | .product _ _ => (Code.pair .nat .nat).tag
+  | .list _ => Value.listTag
+  | .queryable _ => Value.queryableTag
   | .odometer _ => 16
   | .realizedLoss _ => 17
 

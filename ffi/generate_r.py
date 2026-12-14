@@ -68,5 +68,14 @@ def generate_r(out, signatures, handles, errors, metrics):
         lines.extend([f"        UNPROTECT({nprotect}); return result;", "    }"])
     lines.extend(["    return bulk(name, args);", "}"])
     (out / "r-dispatch.inc").write_text("\n".join(lines) + "\n")
-    (out / "r-metrics.R").write_text("odp_metrics <- c(" + ", ".join(
-        f"{name} = {tag}L" for name, tag in metrics.items()) + ")\n")
+    def vector(name, entries):
+        return name + " <- c(" + ", ".join(
+            f"{key} = {int(tag)}L" for key, tag in entries) + ")\n"
+
+    def rows(filename):
+        return (line.split("\t") for line in (out / filename).read_text().splitlines())
+
+    (out / "r-metadata.R").write_text(
+        vector("odp_metrics", metrics.items()) +
+        vector("odp_tags", rows("r-tags.tsv")) +
+        vector("odp_partition", rows("r-partition.tsv")))
