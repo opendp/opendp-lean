@@ -287,24 +287,29 @@ theorem rrCategoricalPrivacy (k : Nat) (hk : 0 < k) (num : Nat)
 def rrCategoryIndex (k x : Nat) : Option (Fin k) :=
   if h : x < k then some ⟨x,h⟩ else none
 
-def makeRandomizedResponseCategorical64 (k : Nat) (hk : 0 < k)
-    (num : Nat) (hnum : num ≤ bernoulliGrid) (domain : IntDomain Nat := {}) :
-    VerifiedMeasurement (IntDomain Nat) DiscreteDistance Nat :=
-  let m : VerifiedMeasurement (IntDomain Nat) DiscreteDistance (Fin k) :=
+def rrCategoricalEncoded64 [LE A] (domain : IntDomain A) (k : Nat) (hk : 0 < k)
+    (num : Nat) (hnum : num ≤ bernoulliGrid) (encode : A → Option (Fin k)) :
+    VerifiedMeasurement (IntDomain A) DiscreteDistance (Fin k) :=
     { inputDomain := domain
       inputMetric := .unit
       inputCompatible := True.intro
-      eval := fun x => rrCategorical k hk num (rrCategoryIndex k x)
+      eval := fun x => rrCategorical k hk num (encode x)
       map := fun (d : Bool) => PrivacyGuarantee.pureDP
         (if d then rrCategoricalEpsilon k num else Model.posZero FloatFormat.binary64)
-      normalized := fun x _ => rrCategorical_normalized k hk num (rrCategoryIndex k x)
+      normalized := fun x _ => rrCategorical_normalized k hk num (encode x)
       private' := fun x y d _ _ h => by
-        have hxy : d = true ∨ rrCategoryIndex k x = rrCategoryIndex k y :=
-          h.imp id (congrArg (rrCategoryIndex k))
+        have hxy : d = true ∨ encode x = encode y :=
+          h.imp id (congrArg encode)
         exact PrivacyGuarantee.pureDP_sound _ _ _
           (rrCategoricalPrivacy k hk num hnum _ _ d hxy)
           (rrCategoricalPrivacy k hk num hnum _ _ d (hxy.imp id Eq.symm)) }
-  m.postprocess Fin.val
+
+
+
+def makeRandomizedResponseCategorical64 (k : Nat) (hk : 0 < k)
+    (num : Nat) (hnum : num ≤ bernoulliGrid) (domain : IntDomain Nat := {}) :
+    VerifiedMeasurement (IntDomain Nat) DiscreteDistance Nat :=
+  (rrCategoricalEncoded64 domain k hk num hnum (rrCategoryIndex k)).postprocess Fin.val
 
 
 /-- The nearest-even binary64 value of 1/k is the public uniform
@@ -330,5 +335,28 @@ def makeRandomizedResponseCategorical (k : Nat) (prob : Float) (domain : IntDoma
   if hk : 0 < k then
     some (makeRandomizedResponseCategorical64 k hk num.val num.property domain)
   else none
+
+/-- Public integer labels need not be consecutive or sorted. An unknown
+    input is mapped to none, so it receives the same uniform fallback. -/
+def makeRandomizedResponseCategoricalLabels [LE A] [DecidableEq A]
+    (domain : IntDomain A) (categories : Array A) (prob : Float) :
+    Option (VerifiedMeasurement (IntDomain A) DiscreteDistance A) := do
+  if !decide categories.toList.Nodup then none else
+    let some num := rrCategoricalThreshold categories.size prob | none
+    if hk : 0 < categories.size then
+      let label (i : Fin categories.size) : A := categories[i.val]'i.isLt
+      let encode (x : A) := (List.finRange categories.size).find? (fun i => decide (label i = x))
+      some ((rrCategoricalEncoded64 domain categories.size hk num.val num.property encode).postprocess label)
+    else none
+
+/-- Debias the public category histogram using its actual mixture probability.
+    Counts are ordered as the public categories; all reports must be counted. -/
+def debiasRandomizedResponseCategorical (counts : List Nat) (prob : Float) :
+    Option (List Rat) := do
+  let some num := rrCategoricalThreshold counts.length prob | none
+  if num.val = bernoulliGrid then none else
+    let q := (num.val : Rat) / (bernoulliGrid : Rat)
+    let baseline := (counts.sum : Rat) * q / (counts.length : Rat)
+    some (counts.map fun c => ((c : Rat) - baseline) / (1-q))
 
 end OpenDP

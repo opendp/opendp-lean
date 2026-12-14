@@ -879,3 +879,16 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
         let actual := discreteThresholdSlackCandidate p n s b
         unless decide (expected ≤ actual ∧ actual ≤ expected+1/10^12) do
           throw (IO.userError s!"threshold majorization: {n}, {s}, {b}")
+
+-- Labels are not indices, and an unknown input is still a valid report.
+#eval show IO Unit from do
+  let domain : IntDomain Int := {}
+  let some m := makeRandomizedResponseCategoricalLabels domain #[-7,42,9] 1
+    | throw (IO.userError "categorical labels rejected")
+  let tape : List Byte := [0,0,0,0,0,0,0,0,0,42]
+  unless (m.eval (42 : Int)).logical tape == some (42,[42]) &&
+      (m.eval (99 : Int)).logical tape == some (-7,[42]) &&
+      (makeRandomizedResponseCategoricalLabels domain #[2,2,3] 1).isNone &&
+      debiasRandomizedResponseCategorical [2,5,1] 1 == some [2,5,1] &&
+      (debiasRandomizedResponseCategorical [2,5,1] (1/3 : Float)).isNone do
+    throw (IO.userError "category lookup, fallback, or histogram debiasing")
