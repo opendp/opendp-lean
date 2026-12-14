@@ -169,4 +169,14 @@ def makePoisson [Domain D]
     else none
   else none
 
+/-- Successful construction retains the original input domain. -/
+theorem makePoisson_inputDomain [Domain D]
+    (m out : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (num den : Nat) (h : makePoisson m num den = some out) :
+    out.inputDomain = m.inputDomain := by
+  unfold makePoisson at h
+  repeat' first | split at h | contradiction
+  cases h
+  rfl
+
 end OpenDP
