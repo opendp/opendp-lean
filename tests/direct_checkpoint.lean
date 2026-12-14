@@ -45,3 +45,13 @@ theorem outerProgress (g : DirectCheckpoint Nat) :
   | .inr (s,d) =>
     unless d.view.isEmpty && outer.replay s [3,200,99] [] == some (4,[99]) do
       throw (IO.userError "nested iteration state not committed")
+
+-- A single bounded fold can mix deterministic and randomized iterations.
+#eval show IO Unit from do
+  let f (acc : Nat) (draw : Bool) :=
+    if draw then (DirectCheckpoint.atomic byte).bind fun b =>
+      DirectCheckpoint.atomic (Sampler.pure (acc+b.val))
+    else DirectCheckpoint.atomic (Sampler.pure (acc+1))
+  let p := DirectCheckpoint.foldl f 0 (List.replicate 10000 false ++ [true,false,true])
+  unless p.replay p.initial [17] [[99,42]] == some (10117,[42]) do
+    throw (IO.userError "bounded fold failed to retain state or preserve entropy")

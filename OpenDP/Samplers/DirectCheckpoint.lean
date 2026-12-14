@@ -205,39 +205,82 @@ abbrev LoopState (body : S → DirectCheckpoint (Sum A S)) := Σ s : S, (body s)
 abbrev initialBody (body : S → DirectCheckpoint (Sum A S)) (s : S) :=
   (body s).spec (body s).initial
 
+def RankedProgress (body : S → Sampler (Sum A S)) (rank : S → Nat) : Prop :=
+  ∀ s c t d, (body s).run c = some (.inr t,d) →
+    Prod.Lex (· < ·) (· < ·) (d.view.length,rank t) (c.view.length,rank s)
+
+def rankedRun (body : S → Sampler (Sum A S)) (rank : S → Nat) (h : RankedProgress body rank)
+    (s : S) (c : Cursor) : Option (A × Cursor) :=
+  match _h : (body s).run c with
+  | none => none
+  | some (.inl a,d) => some (a,d)
+  | some (.inr t,d) => rankedRun body rank h t d
+termination_by (c.view.length,rank s)
+decreasing_by exact h s c t d _h
+
+theorem ranked_causal (body : S → Sampler (Sum A S)) (rank : S → Nat) (h : RankedProgress body rank)
+    (s : S) (c : Cursor) (a : A) (e : Cursor)
+    (he : rankedRun body rank h s c = some (a,e)) :
+    ∃ used, c.view = used ++ e.view ∧
+      ∀ c' tail, c'.view = used ++ tail →
+        ∃ e', rankedRun body rank h s c' = some (a,e') ∧ e'.view = tail := by
+  rw [rankedRun] at he
+  split at he
+  next => contradiction
+  next b d hb =>
+    cases he
+    obtain ⟨u,hu,ht⟩ := (body s).causal c (.inl a) e hb
+    refine ⟨u,hu,?_⟩
+    intro c' tail hc
+    obtain ⟨e',he',hv⟩ := ht c' tail hc
+    exact ⟨e',by rw [rankedRun,he'],hv⟩
+  next t d hb =>
+    obtain ⟨u,hu,ht⟩ := (body s).causal c (.inr t) d hb
+    obtain ⟨v,hv,hs⟩ := ranked_causal body rank h t d a e he
+    refine ⟨u ++ v,by rw [hu,hv,List.append_assoc],?_⟩
+    intro c' tail hc
+    obtain ⟨d',hd',hview⟩ := ht c' (v ++ tail) (by simpa [List.append_assoc] using hc)
+    obtain ⟨e',he',hv'⟩ := hs d' tail hview
+    exact ⟨e',by rw [rankedRun,hd']; exact he',hv'⟩
+termination_by (c.view.length,rank s)
+decreasing_by exact h s c _ _ (by assumption)
+
+def finiteRankedLoop (body : S → Sampler (Sum A S)) (rank : S → Nat) (h : RankedProgress body rank) (s : S) : Sampler A :=
+  ⟨rankedRun body rank h s, fun c a e he => ranked_causal body rank h s c a e he⟩
+
 def loopNext (body : S → DirectCheckpoint (Sum A S))
-    (h : Sampler.Progress (initialBody body)) : Sum A S → Sampler A
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank) : Sum A S → Sampler A
   | .inl a => Sampler.pure a
-  | .inr t => Sampler.loop (initialBody body) h t
+  | .inr t => finiteRankedLoop (initialBody body) rank h t
 
 def loopSpec (body : S → DirectCheckpoint (Sum A S))
-    (h : Sampler.Progress (initialBody body)) (s : LoopState body) : Sampler A :=
-  ((body s.1).spec s.2).bind (loopNext body h)
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank) (s : LoopState body) : Sampler A :=
+  ((body s.1).spec s.2).bind (loopNext body rank h)
 
 theorem loopSpec_initial (body : S → DirectCheckpoint (Sum A S))
-    (h : Sampler.Progress (initialBody body)) (s : S) :
-    (loopSpec body h ⟨s,(body s).initial⟩).logical =
-      (Sampler.loop (initialBody body) h s).logical := by
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank) (s : S) :
+    (loopSpec body rank h ⟨s,(body s).initial⟩).logical =
+      (finiteRankedLoop (initialBody body) rank h s).logical := by
   funext xs
   change viewResult ((initialBody body s).run (cursor xs) >>= fun (z,d) =>
-    (loopNext body h z).run d) =
-      viewResult (Sampler.loopRun (initialBody body) h s (cursor xs))
-  rw [Sampler.loopRun]
+    (loopNext body rank h z).run d) =
+      viewResult (rankedRun (initialBody body) rank h s (cursor xs))
+  rw [rankedRun]
   split
   next he => rw [he]; rfl
   next a d he => rw [he]; rfl
   next t d he => rw [he]; rfl
 
 /-- Only fresh iterations recurse. Their complete continuing executions
-    consume entropy, exactly as in the original finite-tape semantics. -/
+    decrease the lexicographic entropy and state measure. -/
 def freshStep (body : S → DirectCheckpoint (Sum A S))
-    (h : Sampler.Progress (initialBody body)) (s : S)
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank) (s : S)
     (c : Cursor) : Chunk A (LoopState body) :=
   match _he : (body s).step (body s).initial c with
   | .inr (u,d) => .inr (⟨s,u⟩,d)
   | .inl (.inl a,d) => .inl (a,d)
-  | .inl (.inr t,d) => freshStep body h t d
-termination_by c.view.length
+  | .inl (.inr t,d) => freshStep body rank h t d
+termination_by (c.view.length,rank s)
 decreasing_by
   apply h s c t d
   change ((body s).step (body s).initial c).result = _
@@ -245,37 +288,37 @@ decreasing_by
   rfl
 
 theorem freshStep_eq (body : S → DirectCheckpoint (Sum A S))
-    (h : Sampler.Progress (initialBody body)) (s : S) (c : Cursor) :
-    freshStep body h s c =
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank) (s : S) (c : Cursor) :
+    freshStep body rank h s c =
       match (body s).step (body s).initial c with
       | .inr (u,d) => .inr (⟨s,u⟩,d)
       | .inl (.inl a,d) => .inl (a,d)
-      | .inl (.inr t,d) => freshStep body h t d := by
+      | .inl (.inr t,d) => freshStep body rank h t d := by
   rw [freshStep]
   split <;> simp_all
 
 /-- A resumed body runs once without a progress requirement. Subsequent
-    fresh iterations use the decreasing entropy length measure. -/
+    fresh iterations use the ranked termination measure. -/
 def nestedStep (body : S → DirectCheckpoint (Sum A S))
-    (h : Sampler.Progress (initialBody body)) (s : LoopState body)
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank) (s : LoopState body)
     (c : Cursor) : Chunk A (LoopState body) :=
   match (body s.1).step s.2 c with
   | .inr (u,d) => .inr (⟨s.1,u⟩,d)
   | .inl (.inl a,d) => .inl (a,d)
-  | .inl (.inr t,d) => freshStep body h t d
+  | .inl (.inr t,d) => freshStep body rank h t d
 
 theorem freshStep_correct (body : S → DirectCheckpoint (Sum A S))
-    (h : Sampler.Progress (initialBody body)) (s : S) (c : Cursor)
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank) (s : S) (c : Cursor)
     (tail : List Byte) :
-    (Sampler.loop (initialBody body) h s).logical (c.view ++ tail) =
-      match freshStep body h s c with
+    (finiteRankedLoop (initialBody body) rank h s).logical (c.view ++ tail) =
+      match freshStep body rank h s c with
       | .inl (a,d) => some (a,d.view ++ tail)
-      | .inr (u,d) => (loopSpec body h u).logical (d.view ++ tail) := by
-  rw [← loopSpec_initial body h s, freshStep_eq]
+      | .inr (u,d) => (loopSpec body rank h u).logical (d.view ++ tail) := by
+  rw [← loopSpec_initial body rank h s, freshStep_eq]
   unfold loopSpec
   rw [Sampler.logical_bind]
   change ((initialBody body s).logical (c.view ++ tail) >>= fun (z,rest) =>
-    (loopNext body h z).logical rest) = _
+    (loopNext body rank h z).logical rest) = _
   rw [(body s).correct (body s).initial c tail]
   cases he : (body s).step (body s).initial c with
   | inr z =>
@@ -289,9 +332,9 @@ theorem freshStep_correct (body : S → DirectCheckpoint (Sum A S))
       change (Sampler.pure a).logical (d.view ++ tail) = some (a,d.view ++ tail)
       simp [Sampler.logical,Sampler.pure,viewResult]
     | inr t =>
-      change (Sampler.loop (initialBody body) h t).logical (d.view ++ tail) = _
-      exact freshStep_correct body h t d tail
-termination_by c.view.length
+      change (finiteRankedLoop (initialBody body) rank h t).logical (d.view ++ tail) = _
+      exact freshStep_correct body rank h t d tail
+termination_by (c.view.length,rank s)
 decreasing_by
   apply h s c t d
   change ((body s).step (body s).initial c).result = _
@@ -300,13 +343,13 @@ decreasing_by
 
 /-- Nondependent equation for the existing finite loop observation. -/
 private theorem finite_loop_eq (body : S → DirectCheckpoint (Sum A S))
-    (h : Sampler.Progress (initialBody body)) (s : S) (c : Cursor) :
-    Sampler.loopRun (initialBody body) h s c =
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank) (s : S) (c : Cursor) :
+    rankedRun (initialBody body) rank h s c =
       match ((body s).step (body s).initial c).result with
       | none => none
       | some (.inl a,d) => some (a,d)
-      | some (.inr t,d) => Sampler.loopRun (initialBody body) h t d := by
-  rw [Sampler.loopRun]
+      | some (.inr t,d) => rankedRun (initialBody body) rank h t d := by
+  rw [rankedRun]
   split
   next he => rw [show ((body s).step (body s).initial c).result = none from he]
   next a d he =>
@@ -315,8 +358,8 @@ private theorem finite_loop_eq (body : S → DirectCheckpoint (Sum A S))
     rw [show ((body s).step (body s).initial c).result = some (.inr t,d) from he]
 
 private theorem fresh_result (body : S → DirectCheckpoint (Sum A S))
-    (h : Sampler.Progress (initialBody body)) (s : S) (c : Cursor) :
-    (freshStep body h s c).result = Sampler.loopRun (initialBody body) h s c := by
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank) (s : S) (c : Cursor) :
+    (freshStep body rank h s c).result = rankedRun (initialBody body) rank h s c := by
   rw [freshStep_eq,finite_loop_eq]
   cases he : (body s).step (body s).initial c with
   | inr z => cases z; rfl
@@ -324,8 +367,8 @@ private theorem fresh_result (body : S → DirectCheckpoint (Sum A S))
     obtain ⟨z,d⟩ := z
     cases z with
     | inl a => rfl
-    | inr t => exact fresh_result body h t d
-termination_by c.view.length
+    | inr t => exact fresh_result body rank h t d
+termination_by (c.view.length,rank s)
 decreasing_by
   apply h s c t d
   change ((body s).step (body s).initial c).result = _
@@ -333,8 +376,8 @@ decreasing_by
   rfl
 
 private theorem nested_result (body : S → DirectCheckpoint (Sum A S))
-    (h : Sampler.Progress (initialBody body)) (u : LoopState body) (c : Cursor) :
-    (nestedStep body h u c).result = (loopSpec body h u).run c := by
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank) (u : LoopState body) (c : Cursor) :
+    (nestedStep body rank h u c).result = (loopSpec body rank h u).run c := by
   obtain ⟨s,v⟩ := u
   simp only [nestedStep,loopSpec,Sampler.bind,spec]
   cases he : (body s).step v c with
@@ -343,21 +386,21 @@ private theorem nested_result (body : S → DirectCheckpoint (Sum A S))
     obtain ⟨z,d⟩ := z
     cases z with
     | inl a => rfl
-    | inr t => exact fresh_result body h t d
+    | inr t => exact fresh_result body rank h t d
 
 private theorem nested_correct (body : S → DirectCheckpoint (Sum A S))
-    (h : Sampler.Progress (initialBody body)) (u : LoopState body) (c : Cursor)
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank) (u : LoopState body) (c : Cursor)
     (tail : List Byte) :
-    (loopSpec body h u).logical (c.view ++ tail) =
-      match nestedStep body h u c with
+    (loopSpec body rank h u).logical (c.view ++ tail) =
+      match nestedStep body rank h u c with
       | .inl (a,d) => some (a,d.view ++ tail)
-      | .inr (v,d) => (loopSpec body h v).logical (d.view ++ tail) := by
+      | .inr (v,d) => (loopSpec body rank h v).logical (d.view ++ tail) := by
   obtain ⟨s,v⟩ := u
   let p := body s
   unfold loopSpec
   rw [Sampler.logical_bind]
   change ((p.spec v).logical (c.view ++ tail) >>= fun (z,rest) =>
-    (loopNext body h z).logical rest) = _
+    (loopNext body rank h z).logical rest) = _
   rw [p.correct v c tail]
   unfold nestedStep
   cases he : p.step v c with
@@ -372,10 +415,10 @@ private theorem nested_correct (body : S → DirectCheckpoint (Sum A S))
       change (Sampler.pure a).logical (d.view ++ tail) = some (a,d.view ++ tail)
       simp [Sampler.logical,Sampler.pure,viewResult]
     | inr t =>
-      change (Sampler.loop (initialBody body) h t).logical (d.view ++ tail) = _
-      have hc := freshStep_correct body h t d tail
+      change (finiteRankedLoop (initialBody body) rank h t).logical (d.view ++ tail) = _
+      have hc := freshStep_correct body rank h t d tail
       dsimp only
-      cases hf : freshStep body h t d with
+      cases hf : freshStep body rank h t d with
       | inl z =>
         obtain ⟨a,e⟩ := z
         simpa only [hf] using hc
@@ -383,21 +426,120 @@ private theorem nested_correct (body : S → DirectCheckpoint (Sum A S))
         obtain ⟨u,e⟩ := z
         simpa only [hf,loopSpec] using hc
 
-def loop (body : S → DirectCheckpoint (Sum A S))
-    (h : Sampler.Progress (initialBody body)) (s : S) : DirectCheckpoint A where
+def rankedLoop (body : S → DirectCheckpoint (Sum A S))
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank) (s : S) : DirectCheckpoint A where
   State := LoopState body
   initial := ⟨s,(body s).initial⟩
-  step := nestedStep body h
+  step := nestedStep body rank h
   causal u := by
-    have he : (fun c => (nestedStep body h u c).result) = (loopSpec body h u).run :=
-      funext (nested_result body h u)
+    have he : (fun c => (nestedStep body rank h u c).result) = (loopSpec body rank h u).run :=
+      funext (nested_result body rank h u)
     rw [he]
-    exact (loopSpec body h u).causal
+    exact (loopSpec body rank h u).causal
   resume u c v d he tail := by
     rw [nested_result,nested_result]
-    have hc := nested_correct body h u c tail
+    have hc := nested_correct body rank h u c tail
     rw [he] at hc
     exact hc
+
+/-- Entropy-consuming rejection loops are the constant-rank specialization. -/
+def loop (body : S → DirectCheckpoint (Sum A S))
+    (h : Sampler.Progress (initialBody body)) (s : S) : DirectCheckpoint A :=
+  rankedLoop body (fun _ => 0) (fun s c t d he => Prod.Lex.left _ _ (h s c t d he)) s
+
+/-- The finite observation of a ranked loop is its ordinary loop semantics. -/
+theorem run_rankedLoop (body : S → DirectCheckpoint (Sum A S))
+    (rank : S → Nat) (h : RankedProgress (initialBody body) rank)
+    (s : S) (c : Cursor) :
+    (rankedLoop body rank h s).run c = rankedRun (initialBody body) rank h s c := by
+  change (nestedStep body rank h ⟨s,(body s).initial⟩ c).result = _
+  rw [← fresh_result body rank h s c, freshStep_eq]
+  simp only [nestedStep]
+  cases he : (body s).step (body s).initial c with
+  | inr z => cases z; rfl
+  | inl z =>
+    obtain ⟨z,d⟩ := z
+    cases z <;> rfl
+
+def foldBody (f : B → X → DirectCheckpoint B) :
+    List X × B → DirectCheckpoint (Sum B (List X × B))
+  | ([], b) => atomic (Sampler.pure (.inl b))
+  | (x::xs, b) => (f b x).bind fun a => atomic (Sampler.pure (.inr (xs,a)))
+
+private theorem foldBody_nil (f : B → X → DirectCheckpoint B) (b : B) (c : Cursor) :
+    (foldBody f ([],b)).run c = some (.inl b,c) := rfl
+
+private theorem foldBody_cons (f : B → X → DirectCheckpoint B)
+    (x : X) (xs : List X) (b : B) (c : Cursor) :
+    (foldBody f (x::xs,b)).run c =
+      ((f b x).run c).map (fun (a,d) => (.inr (xs,a),d)) := by
+  change ((f b x).bind fun a => atomic (Sampler.pure (Sum.inr (xs,a) : Sum B (List X × B)))).run c = _
+  rw [run_bind]
+  cases he : (f b x).run c with
+  | none => rfl
+  | some z =>
+    obtain ⟨a,d⟩ := z
+    rfl
+
+theorem foldProgress (f : B → X → DirectCheckpoint B) :
+    RankedProgress (initialBody (foldBody f)) (fun s => s.1.length) := by
+  intro s c t d h
+  obtain ⟨xs,b⟩ := s
+  change (foldBody f (xs,b)).run c = some (.inr t,d) at h
+  cases xs with
+  | nil => rw [foldBody_nil] at h; simp at h
+  | cons x xs =>
+    rw [foldBody_cons] at h
+    cases he : (f b x).run c with
+    | none => simp [he] at h
+    | some z =>
+      obtain ⟨a,e⟩ := z
+      have heq : (Sum.inr (xs,a),e) = (.inr t,d) :=
+        Option.some.inj (by simpa only [he,Option.map_some] using h)
+      obtain ⟨ht,hd⟩ := Prod.mk.inj heq
+      have ht' := Sum.inr.inj ht
+      subst t
+      subst d
+      obtain ⟨used,hu,_⟩ := ((f b x).spec (f b x).initial).causal c a e he
+      have hle : e.view.length ≤ c.view.length := by
+        rw [hu,List.length_append]
+        omega
+      apply Prod.lex_def.mpr
+      change e.view.length < c.view.length ∨
+        e.view.length = c.view.length ∧ xs.length < (x::xs).length
+      simp only [List.length_cons]
+      omega
+
+/-- Bounded sequential sampling retains only the remaining inputs, accumulator,
+    and unfinished draw. Iterations may consume no entropy. -/
+def foldl (f : B → X → DirectCheckpoint B) (b : B) (xs : List X) : DirectCheckpoint B :=
+  rankedLoop (foldBody f) (fun s => s.1.length) (foldProgress f) (xs,b)
+
+/-- The iterative sampler has the ordinary monadic fold's finite behavior. -/
+theorem foldl_run (f : B → X → DirectCheckpoint B) (b : B) (xs : List X)
+    (c : Cursor) :
+    (foldl f b xs).run c =
+      (xs.foldlM (fun b x => (f b x).spec (f b x).initial) b).run c := by
+  unfold foldl
+  rw [run_rankedLoop]
+  induction xs generalizing b c with
+  | nil =>
+    rw [finite_loop_eq]
+    rfl
+  | cons x xs ih =>
+    rw [finite_loop_eq]
+    have hs := foldBody_cons f x xs b c
+    change ((foldBody f (x::xs,b)).step (foldBody f (x::xs,b)).initial c).result =
+      ((f b x).run c).map (fun (a,d) => (Sum.inr (xs,a),d)) at hs
+    rw [hs]
+    rw [List.foldlM_cons]
+    change _ = ((f b x).run c >>= fun (a,d) =>
+      (xs.foldlM (fun b x => (f b x).spec (f b x).initial) a).run d)
+    cases he : (f b x).run c with
+    | none => rfl
+    | some z =>
+      obtain ⟨a,d⟩ := z
+      exact ih a d
 
 /-- Arbitrary finite refill schedules have exactly the original tape
     semantics, including the unused suffix. This also covers schedules
