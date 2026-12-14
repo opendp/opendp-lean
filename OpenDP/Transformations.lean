@@ -11,3 +11,5 @@ public import OpenDP.Transformations.BoundedFloatSum
 public import OpenDP.Transformations.FloatReduction
 
 public import OpenDP.Transformations.NativeReduction
+
+public import OpenDP.Transformations.BoundedVectorSum
