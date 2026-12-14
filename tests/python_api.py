@@ -679,18 +679,34 @@ assert grandchild(rdp_child) == 0
 assert left.privacy_loss(1).fits(rdp_slot)
 assert parent.privacy_loss(1).approx_renyi_dp(4.) == (1., 15/64)
 
-# An uncapped odometer has no concurrent fixed-cap guarantee.
-uncapped = odo(-4)
+# Flat composition returns independent children, and its full product
+# guarantee is reserved once by an uncapped parent. Use a verified continuous
+# Gaussian, not a trusted callback, for all private releases in this test.
+fd = dp.float_domain(bounds=(-4., 4.), nan=False)
+fm = dp.absolute_distance(T=float)
+float_odo = dp.c.make_fully_adaptive_composition(fd, fm)
+gaussian = dp.m.make_gaussian(fd, fm, scale=2.)
+gaussian_cap = dp.PrivacyBudget(zCDP=(0.125, 0.))
+child_filter = dp.c.make_privacy_filter(float_odo, 1., gaussian_cap)
+flat = dp.c.make_composition([child_filter, child_filter.pair(gaussian)])
+flat_cap = dp.PrivacyBudget(zCDP=(0.375, 0.))
+assert flat.map(1.).allows(flat_cap)
+assert not flat.map(1.).allows(dp.PrivacyBudget(zCDP=(0.374, 0.)))
+uncapped = float_odo(0.)
+left, (right, sample) = uncapped(flat)
+assert isinstance(sample, float)
+assert uncapped.privacy_loss(1.).approx_zcdp() == (0.375, 0.)
+assert left.privacy_loss(1.).approx_zcdp() == (0., 0.)
+assert isinstance(right(gaussian), float)
+assert isinstance(left(gaussian), float)
+assert uncapped.privacy_loss(1.).approx_zcdp() == (0.375, 0.)
+assert left.privacy_loss(1.).approx_zcdp() == (0.125, 0.)
 try:
-    uncapped(nested_filter)
+    left(gaussian)
 except dp.OpenDPException as exc:
-    assert exc.variant == "Type"
+    assert exc.variant == "FailedFunction"
 else:
-    raise AssertionError("uncapped odometer accepted an interactive child")
-assert uncapped.privacy_loss(1).approx_renyi_dp(4.) == (0., 0.)
-
-
-
+    raise AssertionError("flat composition did not preserve the child cap")
 
 
 # A selection measurement round-trips its stateful metric and exposes both

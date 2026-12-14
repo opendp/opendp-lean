@@ -1424,8 +1424,8 @@ def make_fully_adaptive_composition(input_domain, input_metric, d_in=None):
     """Construct an odometer, optionally limiting its accounting radius.
 
     The loss reporter accounts for approximate DP, zCDP and RDP certificates.
-    Uncapped odometers accept only one-shot children. Each invocation is
-    recorded before private execution.
+    Interactive children spend their entire declared cap at creation.
+    Each invocation is recorded before private execution.
     """
     space = _space(input_domain, input_metric)
     if d_in is None:
