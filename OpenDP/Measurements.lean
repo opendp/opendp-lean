@@ -9,3 +9,5 @@ public import OpenDP.Measurements.Threshold
 public import OpenDP.Measurements.Amplification
 
 public import OpenDP.Measurements.GroupPrivacy
+
+public import OpenDP.Measurements.AmplificationNumerics
