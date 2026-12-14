@@ -24,7 +24,7 @@ def operations(out):
     for name, (result, args) in sorted(rows.items()):
         if args == "unit":
             args = ""
-        if result not in {"T", "M", "V", "S", "?T", "?M", "?V", "?S", "?u64", "io:?V"}:
+        if result not in {"T", "M", "V", "S", "?T", "?M", "?V", "?S", "?u64", "io:?V", "!T", "!M", "!V", "!u64"}:
             raise ValueError(f"unsupported return: {name}: {result}")
         if result == "?u64":
             result = "status"
@@ -38,12 +38,16 @@ CTYPES = {"u64": "c.c_uint64", "u8": "c.c_uint8", "status": "c.c_int",
           "buffer": "c.POINTER(c.c_double)", "words": "c.POINTER(c.c_uint64)", "void": "None"}
 
 def ctype(t, arg=False):
+    if t.startswith("out:"):
+        return ctype(t[4:]) + " *"
     if t in HANDLES:
         return ("const " if arg else "") + HANDLES[t] + " *"
     return {"u64": "uint64_t", "u8": "uint8_t", "status": "int", "size": "size_t",
             "out64": "uint64_t *", "buffer": "double *", "words": "uint64_t *", "void": "void"}[t]
 
 def pytype(t):
+    if t.startswith("out:"):
+        return "c.POINTER(" + pytype(t[4:]) + ")"
     return HANDLES[t] if t in HANDLES else CTYPES[t]
 
 def main(out):
@@ -62,19 +66,30 @@ def main(out):
     for name, result, argstr in operations(out):
         args = [(t, f"a{i}") for i,t in enumerate(argstr.split())]
         effectful = result == "io:?V"
-        ret = "V" if effectful else result.lstrip("?")
-        cargs = args + ([("out64", "out")] if ret == "status" else [])
+        fallible = result.startswith("!")
+        payload = result[1:] if fallible else None
+        ret = "status" if fallible else "V" if effectful else result.lstrip("?")
+        cargs = args + ([("out:" + payload, "out")] if fallible else
+                        [("out64", "out")] if ret == "status" else [])
         signature = declare(name, ret, cargs)
         leanargs = ["lean_obj_arg" if t in HANDLES else ctype(t) for t,_ in args]
         wrappers.append(f"extern lean_obj_res odp_lean_{name}({', '.join(leanargs) or 'lean_obj_arg'});")
         body = []
-        checks = [f"!{n}" for t,n in cargs if t in HANDLES or t == "out64"]
+        checks = [f"!{n}" for t,n in cargs if t in HANDLES or t == "out64" or t.startswith("out:")]
         if checks:
             body.append(f"if ({' || '.join(checks)}) return {'2' if ret == 'status' else 'NULL'};")
         body.extend(f"lean_inc((lean_object *){n});" for t,n in args if t in HANDLES)
         callargs = ", ".join(f"(lean_object *){n}" if t in HANDLES else n for t,n in args) or "lean_box(0)"
         call = f"odp_lean_{name}({callargs})"
-        if ret == "status":
+        if fallible:
+            body.extend(["int status;", f"lean_object *value = take_except({call}, &status);",
+                         "if (status) return status;"])
+            if payload == "u64":
+                body.extend(["*out = lean_unbox_uint64(value);", "lean_dec(value);"])
+            else:
+                body.append(f"*out = ({ctype(payload)})publish(value);")
+            body.append("return 0;")
+        elif ret == "status":
             body.append(f"return read_option({call}, out);")
         else:
             if effectful:
@@ -121,6 +136,8 @@ def main(out):
     lines.append("    return lib")
     (out / "bindings.py").write_text("\n".join(lines) + "\n")
     def rusttype(t, arg=False):
+        if t.startswith("out:"):
+            return "*mut " + rusttype(t[4:])
         if t in HANDLES:
             return ("*const " if arg else "*mut ") + HANDLES[t]
         return {"u64": "u64", "u8": "u8", "size": "usize", "status": "i32",

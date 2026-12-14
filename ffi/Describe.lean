@@ -17,6 +17,7 @@ def abiType : Expr → Except String String
     else if n == ``FloatArray then .ok "array"
     else .error s!"unsupported ABI type {n}"
   | .app (.const ``Array _) (.const ``UInt64 _) => .ok "words"
+  | .app (.app (.const ``Except _) (.const ``UInt64 _)) t => ("!" ++ ·) <$> abiType t
   | .app (.const ``Option _) t => ("?" ++ ·) <$> abiType t
   | .app (.const ``IO _) t => ("io:" ++ ·) <$> abiType t
   | _ => .error "unsupported ABI type expression"

@@ -8,10 +8,29 @@ mod ffi { include!(concat!(env!("OUT_DIR"), "/bindings.rs")); }
 use ffi::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Error;
+pub enum Error {
+    FFI,
+    DomainMismatch,
+    MetricMismatch,
+    InvalidDistance,
+    Type,
+    NumericError,
+}
+impl Error {
+    fn from_status(status: i32) -> Self {
+        match status {
+            3 => Self::DomainMismatch,
+            4 => Self::MetricMismatch,
+            5 => Self::InvalidDistance,
+            6 => Self::Type,
+            7 => Self::NumericError,
+            _ => Self::FFI,
+        }
+    }
+}
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("native OpenDP operation failed")
+        write!(f, "{self:?}")
     }
 }
 impl std::error::Error for Error {}
@@ -24,7 +43,7 @@ fn native<T>(f: impl FnOnce() -> T) -> Result<T> {
         let ok = odp_init() == 0;
         odp_thread_detach();
         ok
-    }) { return Err(Error); }
+    }) { return Err(Error::FFI); }
     struct Attached;
     impl Drop for Attached {
         fn drop(&mut self) { unsafe { odp_thread_detach() } }
@@ -40,7 +59,7 @@ macro_rules! handle {
         pub struct $name(NonNull<$raw>);
         impl $name {
             fn new(p: *mut $raw) -> Result<Self> {
-                NonNull::new(p).map(Self).ok_or(Error)
+                NonNull::new(p).map(Self).ok_or(Error::FFI)
             }
             fn ptr(&self) -> *const $raw { self.0.as_ptr() }
         }
@@ -56,7 +75,13 @@ handle!(NativeMeasurement, odp_measurement, odp_measure_free);
 
 fn status(f: impl FnOnce(*mut u64) -> i32) -> Result<u64> {
     let mut out = 0;
-    if native(|| f(&mut out))? == 0 { Ok(out) } else { Err(Error) }
+    let status = native(|| f(&mut out))?;
+    if status == 0 { Ok(out) } else { Err(Error::from_status(status)) }
+}
+fn result<T>(f: impl FnOnce(*mut *mut T) -> i32) -> Result<*mut T> {
+    let mut out = std::ptr::null_mut();
+    let status = native(|| f(&mut out))?;
+    if status == 0 { Ok(out) } else { Err(Error::from_status(status)) }
 }
 fn value(f: impl FnOnce() -> *mut odp_value) -> Result<Value> {
     Value::new(native(f)?)
@@ -106,7 +131,7 @@ macro_rules! signed_scalar {
             }
             fn unpack(v: &Value) -> Result<Self> {
                 let word = status(|out| unsafe { odp_value_as_int64_bits(v.ptr(), out) })?;
-                <$ty>::try_from(word as i64).map_err(|_| Error)
+                <$ty>::try_from(word as i64).map_err(|_| Error::FFI)
             }
         }
     };
@@ -128,7 +153,7 @@ macro_rules! unsigned_scalar {
                 value(|| unsafe { odp_value_nat(self.word()) })
             }
             fn unpack(v: &Value) -> Result<Self> {
-                <$ty>::try_from(status(|out| unsafe { odp_value_as_nat(v.ptr(), out) })?).map_err(|_| Error)
+                <$ty>::try_from(status(|out| unsafe { odp_value_as_nat(v.ptr(), out) })?).map_err(|_| Error::FFI)
             }
         }
     };
@@ -147,10 +172,10 @@ macro_rules! vector {
                 value(|| unsafe { $pack(self.as_ptr().cast::<$word>(), self.len()) })
             }
             fn unpack(v: &Value) -> Result<Self> {
-                let n = usize::try_from(status(|out| unsafe { $len(v.ptr(), out) })?).map_err(|_| Error)?;
+                let n = usize::try_from(status(|out| unsafe { $len(v.ptr(), out) })?).map_err(|_| Error::FFI)?;
                 let mut xs = vec![0 as $ty; n];
                 if native(|| unsafe { $copy(v.ptr(), xs.as_mut_ptr().cast::<$word>(), n) })? != 0 {
-                    return Err(Error);
+                    return Err(Error::FFI);
                 }
                 Ok(xs)
             }
@@ -169,7 +194,7 @@ macro_rules! signed_vector {
             }
             fn unpack(v: &Value) -> Result<Self> {
                 let words = Vec::<i64>::unpack(v)?;
-                words.into_iter().map(|x| <$ty>::try_from(x).map_err(|_| Error)).collect()
+                words.into_iter().map(|x| <$ty>::try_from(x).map_err(|_| Error::FFI)).collect()
             }
         }
     };
@@ -186,7 +211,7 @@ macro_rules! unsigned_vector {
                 value(|| unsafe { odp_value_nat64_array(words.as_ptr(), words.len()) })
             }
             fn unpack(v: &Value) -> Result<Self> {
-                Vec::<u64>::unpack(v)?.into_iter().map(|x| <$ty>::try_from(x).map_err(|_| Error)).collect()
+                Vec::<u64>::unpack(v)?.into_iter().map(|x| <$ty>::try_from(x).map_err(|_| Error::FFI)).collect()
             }
         }
     };
@@ -235,7 +260,7 @@ impl<D: Domain> VectorDomain<D> {
 }
 impl<T: IntegerCarrier> IntDomain<T> {
     pub fn new_closed((lower, upper): (T, T)) -> Fallible<Self> {
-        if !(lower <= upper) { return Err(Error); }
+        if !(lower <= upper) { return Err(Error::FFI); }
         Ok(Self { lower: Some(lower), upper: Some(upper) })
     }
 }
@@ -244,7 +269,7 @@ impl FloatDomain {
         match bounds {
             Some((lo, hi)) if lo <= hi => Ok(Self { lower: Some(lo), upper: Some(hi), nan }),
             None => Ok(Self { lower: None, upper: None, nan }),
-            _ => Err(Error),
+            _ => Err(Error::FFI),
         }
     }
 }
@@ -337,7 +362,7 @@ impl<D: Domain> sealed::Sealed for VectorDomain<D> {}
 fn read_vector<D: Domain>(s: &NativeSpace) -> Result<VectorDomain<D>> {
     let size: Option<u64> = optional(|| unsafe { odp_space_size(s.ptr()) })?;
     Ok(VectorDomain { element_domain: D::read(s)?,
-        size: size.map(usize::try_from).transpose().map_err(|_| Error)? })
+        size: size.map(usize::try_from).transpose().map_err(|_| Error::FFI)? })
 }
 impl<T: IntegerCarrier> Domain for VectorDomain<IntDomain<T>> where Vec<T>: Carrier {
     type Carrier = Vec<T>;
@@ -448,16 +473,16 @@ impl<DI: Domain, MI: Metric, DO: Domain, MO: Metric> Transformation<DI, MI, DO, 
     }
     pub fn map(&self, d: &MI::Distance) -> Result<MO::Distance> {
         let d = d.pack()?;
-        MO::Distance::unpack(&value(|| unsafe { odp_dyn_map(self.0.ptr(), d.ptr()) })?)
+        MO::Distance::unpack(&Value::new(result(|out| unsafe { odp_dyn_map(self.0.ptr(), d.ptr(), out) })?)?)
     }
     pub fn then<D: Domain, M: Metric>(&self, next: &Transformation<DO, MO, D, M>)
         -> Result<Transformation<DI, MI, D, M>> {
-        Transformation::from_raw(native(|| unsafe { odp_dyn_chain(self.0.ptr(), next.0.ptr()) })?)
+        Transformation::from_raw(result(|out| unsafe { odp_dyn_chain(self.0.ptr(), next.0.ptr(), out) })?)
     }
     pub fn then_measurement<T: 'static>(&self, next: &Measurement<DO, MO, T>)
         -> Result<Measurement<DI, MI, T>> {
         Measurement::from_parts(
-            native(|| unsafe { odp_then_measurement(self.0.ptr(), next.0.ptr()) })?,
+            result(|out| unsafe { odp_then_measurement(self.0.ptr(), next.0.ptr(), out) })?,
             next.1.clone())
     }
 }
@@ -486,7 +511,7 @@ impl<D: Domain, M: Metric, T: 'static> Measurement<D, M, T> {
     }
     pub fn map(&self, d: &M::Distance) -> Result<PrivacyGuarantee> {
         let d = d.pack()?;
-        Ok(PrivacyGuarantee(value(|| unsafe { odp_measure_map(self.0.ptr(), d.ptr()) })?))
+        Ok(PrivacyGuarantee(Value::new(result(|out| unsafe { odp_measure_map(self.0.ptr(), d.ptr(), out) })?)?))
     }
     pub fn check(&self, d_in: &M::Distance, epsilon: f64, delta: (u64, u64)) -> Fallible<bool> {
         self.map(d_in)?.allows(epsilon, delta)
@@ -502,7 +527,7 @@ impl<D: Domain, M: Metric, T: 'static> Measurement<D, M, T> {
         -> Result<Measurement<D, M, (T, U)>> {
         let (left, right) = (self.1.clone(), other.1.clone());
         Measurement::from_parts(
-            native(|| unsafe { odp_measure_pair(self.0.ptr(), other.0.ptr()) })?,
+            result(|out| unsafe { odp_measure_pair(self.0.ptr(), other.0.ptr(), out) })?,
             Rc::new(move |v| {
                 let a = value(|| unsafe { odp_value_first(v.ptr()) })?;
                 let b = value(|| unsafe { odp_value_second(v.ptr()) })?;

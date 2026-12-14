@@ -14,6 +14,18 @@ identity = space >> (dp.t.then_identity() >> dp.t.then_identity())
 assert identity.output_space == space and identity.invoke(-4) == -4
 assert domain.member(-4) and not domain.member(5) and not domain.member(1.5)
 assert identity.check(2, 2) and not identity.check(2, 1)
+try:
+    identity.check(-1, 1)
+except (ValueError, OverflowError):
+    pass
+else:
+    raise AssertionError("invalid distance was treated as a failed relation")
+try:
+    identity >> dp.t.make_identity(dp.int_domain(T=dp.i8, bounds=(-5, 5)), dp.absolute_distance())
+except dp.OpenDPException as err:
+    assert err.variant == "DomainMismatch"
+else:
+    raise AssertionError("incompatible descriptors were accepted")
 private = identity >> dp.m.then_laplace(scale=2.)
 assert private.input_domain == domain and private.check(1, (0.5, 0))
 assert -128 <= private(-4) <= 127

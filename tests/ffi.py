@@ -13,7 +13,13 @@ out = u64(123)
 import math
 import struct
 
-chain = lib.odp_dyn_chain
+def result(fn, *args):
+    dst = fn.argtypes[-1]._type_()
+    assert fn(*args, c.byref(dst)) == 0
+    return dst
+
+def chain(*args):
+    return result(lib.odp_dyn_chain, *args)
 invoke = lib.odp_dyn_invoke
 free_t = lib.odp_dyn_free
 free_v = lib.odp_value_free
@@ -21,15 +27,18 @@ pack_nat = lib.odp_value_nat
 pack_array = lib.odp_value_array
 as_nat = lib.odp_value_as_nat
 copy_array = lib.odp_value_copy_array
-map_distance = lib.odp_dyn_map
+def map_distance(*args):
+    return result(lib.odp_dyn_map, *args)
 pair = lib.odp_value_pair
 first = lib.odp_value_first
 second = lib.odp_value_second
 pack_bool = lib.odp_value_bool
 as_bool = lib.odp_value_as_bool
-then_measure = lib.odp_then_measurement
+def then_measure(*args):
+    return result(lib.odp_then_measurement, *args)
 measure_invoke = lib.odp_measure_invoke
-measure_map = lib.odp_measure_map
+def measure_map(*args):
+    return result(lib.odp_measure_map, *args)
 free_m = lib.odp_measure_free
 
 def bits(x):
@@ -81,7 +90,7 @@ yes = pair(a, b)
 no = pair(b, c1)
 assert lib.odp_dyn_check(id_bounded, d_in, yes, c.byref(out)) == 0 and out.value == 1
 assert lib.odp_dyn_check(id_bounded, d_in, no, c.byref(out)) == 0 and out.value == 0
-assert lib.odp_dyn_check(id_bounded, d_in, a, c.byref(out)) != 0
+assert lib.odp_dyn_check(id_bounded, d_in, a, c.byref(out)) == 6
 for h in (a, b, c1, d_in, yes, no):
     free_v(h)
 for p in (space, bounded_space, wrong_metric):
@@ -157,7 +166,9 @@ assert p
 m = lib.odp_make_laplace(s, bits(2.0))
 wrong = lib.odp_space_int(0, 16, 3, 2**64 - 4, 4)
 other = lib.odp_make_laplace(wrong, bits(2.0))
-assert not then_measure(p, other)
+failed = lib.odp_then_measurement.argtypes[-1]._type_()
+assert lib.odp_then_measurement(p, other, c.byref(failed)) == 3
+assert not failed
 private = then_measure(p, m)
 assert private
 for h in (space, s, wrong):
@@ -244,7 +255,7 @@ free_m(certain)
 # Gaussian releases and exact rational zCDP accounting, including composition.
 assert not lib.odp_make_gaussian(scalar, bits(0.0))
 gaussian = lib.odp_make_gaussian(scalar, bits(3.0))
-joint = lib.odp_measure_pair(gaussian, gaussian)
+joint = result(lib.odp_measure_pair, gaussian, gaussian)
 assert gaussian and joint
 d = pack_nat(1)
 g = measure_map(joint, d)
@@ -317,7 +328,10 @@ ls = lib.odp_space_int_vector(4, 64, 4, 0, 0, 2)
 gs = lib.odp_space_int_vector(5, 64, 4, 0, 0, 2)
 l = lib.odp_make_laplace(ls, bits(2.0))
 g = lib.odp_make_gaussian(gs, bits(2.0))
-assert l and g and not lib.odp_measure_pair(l, g)
+assert l and g
+failed = lib.odp_measure_pair.argtypes[-1]._type_()
+assert lib.odp_measure_pair(l, g, c.byref(failed)) == 4
+assert not failed
 assert not lib.odp_make_gaussian(gs, bits(0.0))
 lib.odp_space_free(ls)
 lib.odp_space_free(gs)

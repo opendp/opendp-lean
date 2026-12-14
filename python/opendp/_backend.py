@@ -238,7 +238,7 @@ class _Owned:
 
     def __init__(self, handle):
         if not handle:
-            raise OpenDPError("native operation failed")
+            raise OpenDPError("FFI", "native operation failed")
         self._h = handle
         self._finalizer = weakref.finalize(self, _rt().call, self._prefix + "_free", handle)
 
@@ -253,11 +253,28 @@ class _Value(_Owned):
     _prefix = "value"
 
 
+def _raise_status(name, status):
+    variant = {3: "DomainMismatch", 4: "MetricMismatch", 5: "InvalidDistance",
+               6: "Type", 7: "NumericError"}.get(status, "FFI")
+    raise OpenDPException(variant, f"{name} failed")
+
+
 def _status(name, *args):
     out = c.c_uint64()
-    if _call(name, *args, c.byref(out)):
-        raise OpenDPError(f"{name} failed")
+    status = _call(name, *args, c.byref(out))
+    if status:
+        _raise_status(name, status)
     return out.value
+
+
+def _result(name, *args):
+    # The generated signature supplies the owned output handle type.
+    fn = getattr(_rt().lib, "odp_" + name)
+    out = fn.argtypes[-1]._type_()
+    status = _call(name, *args, c.byref(out))
+    if status:
+        _raise_status(name, status)
+    return out
 
 
 def _word(value, signed=False):
@@ -462,12 +479,8 @@ class _Computation(_Owned):
 
     def map(self, distance):
         code = self._input_space._distance
-        if code == _Code.FLOAT:
-            d = float(distance)
-            if math.isnan(d) or d < 0 or (math.isfinite(d) and Fraction(d) != Fraction(distance)):
-                raise ValueError("distance must be a nonnegative binary64 value")
         v = _encode(code, distance)
-        return _decode(_Value(_call(self._prefix + "_map", self._h, v._h)))
+        return _decode(_Value(_result(self._prefix + "_map", self._h, v._h)))
 
 
 class Transformation(_Computation):
@@ -491,22 +504,17 @@ class Transformation(_Computation):
         return self._output_space.metric
 
     def check(self, d_in, d_out, *, debug=False):
-        try:
-            actual = _encode(self._input_space._distance, d_in)
-            bound = _encode(self._output_space._distance, d_out)
-            return bool(_status("dyn_check", self._h, actual._h, bound._h))
-        except (OpenDPException, OverflowError, TypeError, ValueError):
-            if debug:
-                raise
-            return False
+        actual = _encode(self._input_space._distance, d_in)
+        bound = _encode(self._output_space._distance, d_out)
+        return bool(_status("dyn_check", self._h, actual._h, bound._h))
 
     def __rshift__(self, other):
         if isinstance(other, _Partial):
             other = other(self._output_space)
         if isinstance(other, Transformation):
-            return Transformation(_call("dyn_chain", self._h, other._h))
+            return Transformation(_result("dyn_chain", self._h, other._h))
         if isinstance(other, Measurement):
-            return Measurement(_call("then_measurement", self._h, other._h), other._finish)
+            return Measurement(_result("then_measurement", self._h, other._h), other._finish)
         return NotImplemented
 
 
@@ -545,17 +553,12 @@ class Measurement(_Computation):
             def finish(values):
                 a, b = values
                 return (a if left is None else left(a), b if right is None else right(b))
-        return Measurement(_call("measure_pair", self._h, other._h), finish)
+        return Measurement(_result("measure_pair", self._h, other._h), finish)
 
     def check(self, d_in, d_out, *, debug=False):
-        try:
-            if not isinstance(d_out, PrivacyBudget):
-                d_out = PrivacyBudget(approx_dp=d_out if isinstance(d_out, tuple) else (d_out, 0))
-            return self.map(d_in).allows(d_out)
-        except (OpenDPException, OverflowError, TypeError, ValueError):
-            if debug:
-                raise
-            return False
+        if not isinstance(d_out, PrivacyBudget):
+            d_out = PrivacyBudget(approx_dp=d_out if isinstance(d_out, tuple) else (d_out, 0))
+        return self.map(d_in).allows(d_out)
 
 
 @dataclass(frozen=True, init=False)

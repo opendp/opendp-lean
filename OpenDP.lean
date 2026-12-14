@@ -18,6 +18,24 @@ namespace OpenDP.Dynamic
 
 open Compact (Sampler)
 
+/-- Executable boundary failures; proof-carrying constructors remain total. -/
+inductive Error where
+  | domainMismatch
+  | metricMismatch
+  | invalidDistance
+  | type
+  | numericError
+  deriving DecidableEq
+
+/-- Stable ABI status codes; 1 and 2 remain reserved for legacy failures. -/
+def Error.code : Error → UInt64
+  | .domainMismatch => 3
+  | .metricMismatch => 4
+  | .invalidDistance => 5
+  | .type => 6
+  | .numericError => 7
+
+
 /-- Reified interchange types; no registry or Cartesian product of types. -/
 inductive Code where
   | nat
@@ -360,13 +378,20 @@ structure Packed where
   output : SpaceKey
   value : input.Trans output
 
-def Packed.chain (p q : Packed) : Option Packed :=
+def SpaceKey.mismatch (a b : SpaceKey) : Error :=
+  if a.domain = b.domain then .metricMismatch else .domainMismatch
+
+def Packed.chain (p q : Packed) : Except Error Packed :=
   if h : p.output = q.input then
     letI := q.input.domainEq
     letI := q.input.metricEq
     let f : p.input.Trans q.input := h ▸ p.value
-    (OpenDP.chain f q.value).map fun v => ⟨p.input,q.output,v⟩
-  else none
+    if hd : f.outputDomain = q.value.inputDomain then
+      if hm : f.outputMetric = q.value.inputMetric then
+        .ok ⟨p.input,q.output,chainCompatible f q.value hd hm⟩
+      else .error .metricMismatch
+    else .error .domainMismatch
+  else .error (p.output.mismatch q.input)
 
 def Packed.invoke (p : Packed) (v : Value) : Option Value := do
   let raw ← v.as p.input.code
@@ -377,12 +402,20 @@ def Packed.invoke (p : Packed) (v : Value) : Option Value := do
 
 def Value.validDistance : Value → Bool
   | ⟨.float,x⟩ => decide (0 ≤ x)
+  | ⟨.radius,x⟩ => decide (0 ≤ x)
   | _ => true
 
-def Packed.map (p : Packed) (d : Value) : Option Value := do
-  if !d.validDistance then none else
-  let raw ← d.as p.input.distance
-  return ⟨p.output.distance, cast p.output.distance_eq (p.value.map (cast p.input.distance_eq.symm raw))⟩
+def Value.readDistance (d : Value) (code : Code) : Except Error code.denote := do
+  let some raw := d.as code | throw .type
+  if !d.validDistance then throw .invalidDistance
+  return raw
+
+def Packed.map (p : Packed) (d : Value) : Except Error Value := do
+  let raw ← d.readDistance p.input.distance
+  let result : Value := ⟨p.output.distance,
+    cast p.output.distance_eq (p.value.map (cast p.input.distance_eq.symm raw))⟩
+  if !result.validDistance then throw .numericError
+  return result
 
 def Value.distanceLE (a b : Value) : Option Bool :=
   match a with
@@ -430,29 +463,33 @@ structure PackedMeasurement where
   bulk : Option {plan : Domain.Carrier input.D → BulkRelease output.denote //
     ∀ x, (plan x).eval = value.eval x} := none
 
-def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Option PackedMeasurement :=
+def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error PackedMeasurement :=
   if h : p.output = q.input then
     letI := q.input.domainEq
     letI := q.input.metricEq
     let f : p.input.Trans q.input := h ▸ p.value
-    match hv : OpenDP.thenMeasurement f q.value with
-    | none => none
-    | some v =>
-      some { input := p.input, output := q.output, value := v
-             bulk := q.bulk.map fun b =>
-               ⟨fun x => b.val (f.eval x), fun x =>
-                 (b.property (f.eval x)).trans
-                   (thenMeasurement_eval f q.value v hv x).symm⟩ }
-  else none
+    if hd : f.outputDomain = q.value.inputDomain then
+      if hm : f.outputMetric = q.value.inputMetric then
+        .ok { input := p.input, output := q.output,
+              value := thenMeasurementCompatible f q.value hd hm
+              bulk := q.bulk.map fun b =>
+                ⟨fun x => b.val (f.eval x), fun x => b.property (f.eval x)⟩ }
+      else .error .metricMismatch
+    else .error .domainMismatch
+  else .error (p.output.mismatch q.input)
 
-def PackedMeasurement.pair (p q : PackedMeasurement) : Option PackedMeasurement :=
+def PackedMeasurement.pair (p q : PackedMeasurement) : Except Error PackedMeasurement :=
   if h : p.input = q.input then
     letI := q.input.domainEq
     letI := q.input.metricEq
     let f : q.input.Meas p.output.denote := h ▸ p.value
-    (pairMeasurement f q.value).map
-      fun v => { input := q.input, output := .pair p.output q.output, value := v }
-  else none
+    if hd : f.inputDomain = q.value.inputDomain then
+      if hm : f.inputMetric = q.value.inputMetric then
+        .ok { input := q.input, output := .pair p.output q.output,
+              value := pairMeasurementCompatible f q.value hd hm }
+      else .error .metricMismatch
+    else .error .domainMismatch
+  else .error (p.input.mismatch q.input)
 
 def PackedMeasurement.prepare (p : PackedMeasurement) (v : Value) :
     Option (Domain.Carrier p.input.D) := do
@@ -471,9 +508,8 @@ def packVector (k : SpaceKey) (out : Code) (X Y : BulkCarrier)
   { input := k, output := out, value := m
     bulk := some ⟨fun x => ⟨X,Y,draw,xs x,finish⟩, fun x => (he x).symm⟩ }
 
-def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Option Value := do
-  if !d.validDistance then none else
-  let raw ← d.as p.input.distance
+def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Except Error Value := do
+  let raw ← d.readDistance p.input.distance
   return ⟨.guarantee, p.value.map (cast p.input.distance_eq.symm raw)⟩
 
 def Packed.inputSpace (p : Packed) : PackedSpace :=
@@ -505,19 +541,23 @@ def ffiSpaceEqual (s t : PackedSpace) : Option UInt64 :=
   some (if s.same t then 1 else 0)
 
 @[export odp_lean_dyn_chain]
-def ffiChain (p q : Packed) : Option Packed := p.chain q
+def ffiChain (p q : Packed) : Except UInt64 Packed := (p.chain q).mapError Error.code
 
 @[export odp_lean_dyn_invoke]
 def ffiInvoke (p : Packed) (v : Value) : Option Value := p.invoke v
 
 @[export odp_lean_dyn_map]
-def ffiMap (p : Packed) (d : Value) : Option Value := p.map d
+def ffiMap (p : Packed) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
+
+def Packed.check (p : Packed) (dIn dOut : Value) : Except Error UInt64 := do
+  let _ ← dOut.readDistance p.output.distance
+  let actual ← p.map dIn
+  let some ok := actual.distanceLE dOut | throw .type
+  return if ok then 1 else 0
 
 @[export odp_lean_dyn_check]
-def ffiCheck (p : Packed) (dIn dOut : Value) : Option UInt64 := do
-  let actual ← p.map dIn
-  let ok ← actual.distanceLE dOut
-  return if ok then 1 else 0
+def ffiCheck (p : Packed) (dIn dOut : Value) : Except UInt64 UInt64 :=
+  (p.check dIn dOut).mapError Error.code
 
 /-- Public binary64 parameters enter through their exact bit patterns. -/
 @[export odp_lean_make_rr]
@@ -623,11 +663,11 @@ def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement
   ffiMakeNoise true s bits
 
 @[export odp_lean_then_measurement]
-def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) : Option PackedMeasurement :=
-  p.thenMeasurement q
+def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) : Except UInt64 PackedMeasurement :=
+  (p.thenMeasurement q).mapError Error.code
 
 @[export odp_lean_measure_pair]
-def ffiMeasurePair (p q : PackedMeasurement) : Option PackedMeasurement := p.pair q
+def ffiMeasurePair (p q : PackedMeasurement) : Except UInt64 PackedMeasurement := (p.pair q).mapError Error.code
 
 /-- Both paths use the same cursor semantics; bulk releases commit each
     completed coordinate before refilling for the next. -/
@@ -644,7 +684,7 @@ def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : IO (Option Value) := 
     return some ⟨p.output,a⟩
 
 @[export odp_lean_measure_map]
-def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Option Value := p.map d
+def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
 
 /-- Initialize an independent-composition accountant on a public order grid.
     All subsequent updates use this same grid. -/

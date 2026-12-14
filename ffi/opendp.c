@@ -42,6 +42,21 @@ static lean_object *take_some(lean_object *option) {
     return value;
 }
 
+/* Except UInt64 A has error/ok constructors, each with one boxed field.
+ * Preserve the error status, and transfer ownership of successful values. */
+static lean_object *take_except(lean_object *result, int *status) {
+    lean_object *value = lean_ctor_get(result, 0);
+    if (lean_obj_tag(result) == 0) {
+        *status = (int)lean_unbox_uint64(value);
+        lean_dec(result);
+        return NULL;
+    }
+    *status = 0;
+    lean_inc(value);
+    lean_dec(result);
+    return value;
+}
+
 static int read_option(lean_object *result, uint64_t *out) {
     if (lean_is_scalar(result)) return 1;
     *out = lean_unbox_uint64(lean_ctor_get(result, 0));

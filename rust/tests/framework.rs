@@ -95,3 +95,12 @@ fn unsigned_vector_noise() -> Fallible<()> {
 fn incompatible_space() {
     assert!(make_identity(BoolDomain, L2Distance::default()).is_err());
 }
+
+#[test]
+fn typed_composition_failure() -> Fallible<()> {
+    use opendp::error::Error;
+    let a = make_identity(IntDomain::new_closed((-4_i8, 4))?, AbsoluteDistance::<u64>::default())?;
+    let b = make_identity(IntDomain::new_closed((-5_i8, 5))?, AbsoluteDistance::<u64>::default())?;
+    assert!(matches!(a.then(&b), Err(Error::DomainMismatch)));
+    Ok(())
+}
