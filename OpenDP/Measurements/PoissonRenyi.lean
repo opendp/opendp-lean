@@ -247,4 +247,80 @@ theorem poissonRelease_neighbor_moment [Domain D]
   exact ⟨h.1.trans (add_le_add le_rfl (mul_le_mul' le_rfl hrp)),
     h.2.trans (add_le_add le_rfl (mul_le_mul' le_rfl hpr))⟩
 
+/-- All pairs at unit symmetric distance are permutations of a common
+    population and at most one inserted record. The equal-population
+    case has moment one. -/
+theorem poissonRelease_unit_moment [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
+    (a : ℝ) (ha : 1 < a) (M : ℝ≥0∞) (hM1 : 1 ≤ M)
+    (hM : ∀ u v, Domain.member m.inputDomain u → Domain.member m.inputDomain v →
+      SymmetricClose u v 1 → (∑' y, (m.eval u).law y^a*(m.eval v).law y^(1-a)) ≤ M)
+    (xs ys : List (Domain.Carrier D))
+    (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
+    (hxy : SymmetricClose xs ys 1) :
+    let q := slack ((num : Rat)/den)
+    (∑' z, ((poissonSample num den hd hn xs).bind m.eval).law z^a*
+      ((poissonSample num den hd hn ys).bind m.eval).law z^(1-a)) ≤ 1-q+q*M := by
+  dsimp only
+  let q := slack ((num : Rat)/den)
+  have hq : q ≤ 1 := by
+    unfold q slack
+    rw [← ENNReal.ofReal_one]
+    apply ENNReal.ofReal_le_ofReal
+    exact_mod_cast (div_le_one (by exact_mod_cast hd : (0 : Rat) < den)).mpr
+      (by exact_mod_cast hn : (num : Rat) ≤ den)
+  have h1 : 1 ≤ 1-q+q*M := by
+    calc
+      _ = 1-q+q := (tsub_add_cancel_of_le hq).symm
+      _ ≤ _ := add_le_add le_rfl (by simpa using mul_le_mul' (le_rfl : q ≤ q) hM1)
+  let release (u : List (Domain.Carrier D)) : Law B :=
+    ((poissonSample num den hd hn u).bind m.eval).law
+  have perm (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
+      (h : u.Perm v) : release u = release v :=
+    poissonRelease_perm_member _ hsize _ _ hd hn u v hu h m.eval (m.perm_law hzero hsize)
+  obtain ⟨c,u,v,hxu,hyv,hlen⟩ := hxy
+  have hc : Domain.member m.inputDomain c := by
+    refine ⟨by simp [hsize],?_⟩
+    intro z hz
+    exact hx.2 z (hxu.mem_iff.mpr (List.mem_append_left _ hz))
+  change (∑' z, release xs z^a*release ys z^(1-a)) ≤ 1-q+q*M
+  rw [perm xs (c++u) hx hxu,perm ys (c++v) hy hyv]
+  cases u with
+  | nil =>
+    cases v with
+    | nil =>
+      simp only [List.append_nil]
+      rw [poissonMoment_refl (release c)
+        (poissonRelease_normalized _ hsize _ _ hd hn c m.eval hc m.normalized) a ha]
+      exact h1
+    | cons b bs =>
+      have hbs : bs = [] := List.length_eq_zero_iff.mp (by change 0 + (bs.length+1) ≤ 1 at hlen; omega)
+      subst bs
+      have hb : Domain.member m.inputDomain.elementDomain b :=
+        hy.2 b (hyv.mem_iff.mpr (by simp))
+      have hmem : Domain.member m.inputDomain (c++[b]) := by
+        refine ⟨by simp [hsize],?_⟩
+        intro z hz
+        exact hy.2 z (hyv.mem_iff.mpr hz)
+      simp only [List.append_nil]
+      rw [perm (c++[b]) (b::c) hmem (by exact List.perm_append_comm.trans (List.Perm.refl _))]
+      exact (poissonRelease_neighbor_moment m hsize num den hd hn a ha M hM b c hb hc).2
+  | cons b bs =>
+    have hbs : bs = [] := List.length_eq_zero_iff.mp (by change bs.length+1+v.length ≤ 1 at hlen; omega)
+    have hv : v = [] := List.length_eq_zero_iff.mp (by change bs.length+1+v.length ≤ 1 at hlen; omega)
+    subst bs
+    subst v
+    have hb : Domain.member m.inputDomain.elementDomain b :=
+      hx.2 b (hxu.mem_iff.mpr (by simp))
+    have hmem : Domain.member m.inputDomain (c++[b]) := by
+      refine ⟨by simp [hsize],?_⟩
+      intro z hz
+      exact hx.2 z (hxu.mem_iff.mpr hz)
+    simp only [List.append_nil]
+    rw [perm (c++[b]) (b::c) hmem (by exact List.perm_append_comm.trans (List.Perm.refl _))]
+    exact (poissonRelease_neighbor_moment m hsize num den hd hn a ha M hM b c hb hc).1
+
 end OpenDP
