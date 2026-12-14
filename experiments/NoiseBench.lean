@@ -29,7 +29,12 @@ def benchCanonical (a : Rat) (reference : Bool) : IO Unit := do
   let label := if reference then "reference" else "directed"
   bench s!"Canonical {label} slope {a}" (map (fun w => Int.ofNat w.toNatBits) p) 1000
 
-def main : IO Unit := do
+def main (args : List String) : IO Unit := do
+  if args == ["canonical"] then
+    benchCanonical 1 true
+    benchCanonical 1 false
+    benchCanonical (1/1000000000000) false
+    return
   benchScale 1 10 (by decide) (by decide)
   benchScale 1 1 (by decide) (by decide)
   benchScale 1000 1 (by decide) (by decide)
