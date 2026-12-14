@@ -412,4 +412,234 @@ theorem floatThresholdAligned_mixture (fmt : ReleaseFormat) (gaussian : Bool)
       simpa only [Function.comp_apply,k,cost,hc,Option.getD_some] using
         floatThresholdAt_zCDP fmt scale threshold hs (left a) (right a) hl hr c hc
 
+def floatThresholdPrivacy (gaussian : Bool) (scale threshold : Rat)
+    (l0 : Nat) (lp linf : Rat) : PrivacyGuarantee :=
+  let delta := repeatedSlackUpper
+    (continuousThresholdTailUpper gaussian scale (|threshold|-linf)) l0
+  if gaussian then .symmetric { zcdp := some ⟨lp^2/(2*scale^2),delta⟩ }
+  else .symmetric { approxDP := some ⟨roundUp (lp/scale),delta⟩ }
+
+theorem floatThresholdMap_bound [LinearOrder K] [FloatCarrier A]
+    (gaussian : Bool) (scale threshold : Rat) (hs : 0 < scale)
+    (xs ys : List (K × A))
+    (hx : xs.Pairwise (fun a b => a.1 ≠ b.1))
+    (hy : ys.Pairwise (fun a b => a.1 ≠ b.1))
+    (l0 : Nat) (lp linf : Rat) (hlp : 0 ≤ lp) (ht : linf ≤ |threshold|)
+    (hcost : ((mapKeys xs ys).sort.map (fun k =>
+      (floatMapLocationDistance (alignedMapValue floatMapEmbed 0 xs k)
+        (alignedMapValue floatMapEmbed 0 ys k)).getD 0 ^
+        (if gaussian then 2 else 1 : Nat))).sum ≤ lp^(if gaussian then 2 else 1 : Nat))
+    (hcount : ((mapKeys xs ys).sort.filter (fun k =>
+      decide (alignedMapValue floatMapEmbed 0 xs k ≠ alignedMapValue floatMapEmbed 0 ys k))).length ≤ l0)
+    (hcap : ∀ k ∈ (mapKeys xs ys).sort, ∃ c,
+      floatMapLocationDistance (alignedMapValue floatMapEmbed 0 xs k)
+        (alignedMapValue floatMapEmbed 0 ys k) = some c ∧ c ≤ linf) :
+    let noise := floatThresholdAt (FloatCarrier.format (A := A)) gaussian scale threshold
+    (floatThresholdPrivacy gaussian scale threshold l0 lp linf).Holds
+      (thresholdMap (noise ∘ floatMapEmbed) xs).law
+      (thresholdMap (noise ∘ floatMapEmbed) ys).law := by
+  classical
+  let fmt := FloatCarrier.format (A := A)
+  let keys := (mapKeys xs ys).sort
+  let left := alignedMapValue floatMapEmbed 0 xs
+  let right := alignedMapValue floatMapEmbed 0 ys
+  let noise := floatThresholdAt fmt gaussian scale threshold
+  let d := repeatedSlackUpper (continuousThresholdTailUpper gaussian scale (|threshold|-linf)) l0
+  let g := floatThresholdPrivacy gaussian scale threshold l0 lp linf
+  let p := vectorNoise (noise ∘ left) keys
+  let q := vectorNoise (noise ∘ right) keys
+  have hnrm := floatThresholdAt_normalized fmt gaussian scale threshold hs.le
+  have hp : p.Normalized := vectorNoise_normalized _ (fun _ => hnrm _) _
+  have hq : q.Normalized := vectorNoise_normalized _ (fun _ => hnrm _) _
+  have he (k : K) : floatMapLocationDistance (right k) (left k) =
+      floatMapLocationDistance (left k) (right k) := floatMapLocationDistance_comm _ _
+  have hm := floatThresholdAligned_mixture fmt gaussian scale threshold hs keys left right
+    l0 lp linf ht hcost hcount hcap
+  have hm' := floatThresholdAligned_mixture fmt gaussian scale threshold hs keys right left
+    l0 lp linf ht (by simpa only [he] using hcost)
+    (by simpa [ne_comm] using hcount)
+    (fun k hk => by simpa only [he] using hcap k hk)
+  have hg : g.Holds p.law q.law := by
+    cases gaussian
+    · exact ⟨thresholdMixtureLaplace_sound (lp/scale) d (div_nonneg hlp hs.le)
+        p.law q.law hp hm,
+        thresholdMixtureLaplace_sound (lp/scale) d (div_nonneg hlp hs.le)
+        q.law p.law hq hm'⟩
+    · have hcert (u v : Law (List (Option (Model fmt.val))))
+          (h : WithMixture d u v (ZCDP.Holds (lp^2/(2*scale^2)))) :
+          g.forward.Holds u v := by
+        refine ⟨?_,?_,?_,?_,?_⟩
+        · intro b hb; contradiction
+        · intro b hb; contradiction
+        · intro b hb; contradiction
+        · intro b hb
+          have hEq : b = ⟨lp^2/(2*scale^2),d⟩ := (Option.some.inj hb).symm
+          subst b
+          exact ⟨by positivity,h⟩
+        · intro b hb; contradiction
+      exact ⟨hcert _ _ hm,hcert _ _ hm'⟩
+  exact thresholdMap_aligned_bound floatMapEmbed 0 noise hnrm
+    (by intro c; simp [noise,floatThresholdAt,Sampler.run_pure]) xs ys hx hy g hg
+
+/-- Zero distance on floating maps is certified by any zero component of
+    a positive-power partition metric. Other components may be infinite. -/
+def floatThresholdMapZero [ExactRatCast Q] (d : Nat × Q × Q) : Bool :=
+  d.1 == 0 || decide ((ExactRatCast.toRat? d.2.1).getD 1 = 0) ||
+    decide ((ExactRatCast.toRat? d.2.2).getD 1 = 0)
+
+theorem floatThresholdMapZero_sound [LinearOrder K] [FloatCarrier A] [ExactRatCast Q]
+    (power : Nat) (hpower : 0 < power) (xs ys : List (K × A)) (d : Nat × Q × Q)
+    (hz : floatThresholdMapZero d = true) (h : floatMapClose power xs ys d) :
+    ∀ k ∈ mapKeys xs ys, alignedMapValue floatMapEmbed 0 xs k =
+      alignedMapValue floatMapEmbed 0 ys k := by
+  classical
+  let S := mapKeys xs ys
+  let left := alignedMapValue floatMapEmbed 0 xs
+  let right := alignedMapValue floatMapEmbed 0 ys
+  let cost (k : K) := floatMapLocationDistance (left k) (right k)
+  have he : (fun k => floatMapCost (mapLookup xs k) (mapLookup ys k)) = cost := by
+    funext k
+    exact (floatMapLocationDistance_agrees _ _).symm
+  change partitionClose power S _ d at h
+  rw [he] at h
+  simp only [floatThresholdMapZero,Bool.or_eq_true,beq_iff_eq,decide_eq_true_eq] at hz
+  intro k hk
+  apply (floatMapLocationDistance_zero _ _).mp
+  change cost k = some 0
+  rcases hz with (hz | hz) | hz
+  · by_contra hn
+    have hm : k ∈ S.filter (fun j => cost j ≠ some 0) := Finset.mem_filter.mpr ⟨hk,hn⟩
+    have hp := Finset.card_pos.mpr ⟨k,hm⟩
+    have h0 : (S.filter (fun j => cost j ≠ some 0)).card ≤ 0 := by simpa only [hz] using h.1
+    exact (not_lt_of_ge h0) hp
+  · cases hq : ExactRatCast.toRat? d.2.1 with
+    | none => simp [hq] at hz
+    | some q =>
+      have hq' : q = 0 := by simpa [hq] using hz
+      subst q
+      have hp := h.2.1
+      rw [partitionRadius,hq] at hp
+      have hsum := (Finset.single_le_sum
+        (f := fun j => (cost j).getD 0 ^ power)
+        (fun j _ => pow_nonneg (floatMapLocationDistance_nonneg _ _) _) hk).trans hp.2.2
+      rw [zero_pow (Nat.ne_of_gt hpower)] at hsum
+      cases hc : cost k with
+      | none => have hf := hp.2.1 k hk; simp [hc] at hf
+      | some v =>
+        have hv : 0 ≤ v := by
+          have hn := floatMapLocationDistance_nonneg (left k) (right k)
+          change 0 ≤ (cost k).getD 0 at hn
+          simpa only [hc,Option.getD_some] using hn
+        have hzv : v = 0 := by
+          by_contra hn
+          have hvp : 0 < v := lt_of_le_of_ne hv (Ne.symm hn)
+          have hpow : 0 < v^power := pow_pos hvp _
+          simp only [hc,Option.getD_some] at hsum
+          exact (not_lt_of_ge hsum) hpow
+        simp [hzv]
+  · cases hq : ExactRatCast.toRat? d.2.2 with
+    | none => simp [hq] at hz
+    | some q =>
+      have hq' : q = 0 := by simpa [hq] using hz
+      subst q
+      have hp := h.2.2
+      rw [partitionRadius,hq] at hp
+      obtain ⟨v,hv,hvle⟩ := hp.2 k hk
+      have hv0 : 0 ≤ v := by
+        have hn := floatMapLocationDistance_nonneg (left k) (right k)
+        change 0 ≤ (cost k).getD 0 at hn
+        simpa only [hv,Option.getD_some] using hn
+      rw [hv,le_antisymm hvle hv0]
+
+/-- Native continuous thresholding uses the same map metric and
+    canonical rounded sampler. NaN domains are incompatible. -/
+def makeFloatThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
+    [LE A] [FloatCarrier A] [ExactRatCast Q]
+    (gaussian : Bool) (domain : MapDomain K (FloatDomain A))
+    (metric : L0PInfDistance (if gaussian then 2 else 1) (AbsoluteDistance Q))
+    (hc : domain.valueDomain.nan = false) (scale threshold : Rat) (hs : 0 ≤ scale) :
+    VerifiedMeasurement (MapDomain K (FloatDomain A))
+      (L0PInfDistance (if gaussian then 2 else 1) (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+  let fmt := FloatCarrier.format (A := A)
+  let power := if gaussian then 2 else 1
+  let noise := floatThresholdAt fmt gaussian scale threshold
+  let m : VerifiedMeasurement (MapDomain K (FloatDomain A))
+      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × Model fmt.val)) := {
+    inputDomain := domain
+    inputMetric := metric
+    inputCompatible := ⟨by cases gaussian <;> decide,hc⟩
+    eval := thresholdMap (noise ∘ floatMapEmbed)
+    map d :=
+      if floatThresholdMapZero d then .pureDP (Model.posZero FloatFormat.binary64)
+      else if scale = 0 then .symmetric {}
+      else match ExactRatCast.toRat? d.2.1,ExactRatCast.toRat? d.2.2 with
+      | some lp,some linf =>
+        if linf ≤ |threshold| then floatThresholdPrivacy gaussian scale threshold d.1 lp linf
+        else .symmetric {}
+      | _,_ => .symmetric {}
+    normalized x _ := thresholdMap_normalized _
+      (fun _ => floatThresholdAt_normalized fmt gaussian scale threshold hs _) x
+    private' x y d hx hy h := by
+      have hclose : floatMapClose power x y d := by
+        have h' : (letI : DecidableEq (Domain.Carrier K) := Classical.decEq _;
+            floatMapClose power x y d) := h
+        have he : Classical.decEq (Domain.Carrier K) =
+            (inferInstance : DecidableEq (Domain.Carrier K)) := Subsingleton.elim _ _
+        rwa [he] at h'
+      split
+      next hz =>
+        have he := floatThresholdMapZero_sound power (by cases gaussian <;> decide)
+          x y d hz hclose
+        let S := mapKeys x y
+        have hleft : ∀ k ∈ x.map Prod.fst, k ∈ S := by intro k hk; simp [S,mapKeys,hk]
+        have hright : ∀ k ∈ y.map Prod.fst, k ∈ S := by intro k hk; simp [S,mapKeys,hk]
+        have ha : alignedEntries S floatMapEmbed 0 x = alignedEntries S floatMapEmbed 0 y := by
+          unfold alignedEntries
+          apply List.map_congr_left
+          intro k hk
+          exact congrArg (fun z => (k,z)) (he k (by simpa using hk))
+        have hlaw := alignedEntries_law S floatMapEmbed 0 x hx.1 hleft noise (by
+          intro c; simp [noise,floatThresholdAt,Sampler.run_pure])
+        have hr := alignedEntries_law S floatMapEmbed 0 y hy.1 hright noise (by
+          intro c; simp [noise,floatThresholdAt,Sampler.run_pure])
+        rw [ha,hr] at hlaw
+        rw [← hlaw]
+        exact PrivacyGuarantee.pureDP_sound _ _ _
+          (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
+      next _ =>
+        split
+        next _ => constructor <;> repeat' first | constructor | intro b hb; contradiction
+        next hs0 =>
+          split
+          next lp linf hp hi =>
+            split
+            next ht =>
+              have hb := floatMapClose_aligned power x y d lp linf hp hi hclose
+              have hnonneg : 0 ≤ lp := by
+                have h' := hclose.2.1
+                rw [partitionRadius,hp] at h'
+                exact h'.1
+              exact floatThresholdMap_bound gaussian scale threshold
+                (lt_of_le_of_ne hs (Ne.symm hs0)) x y hx.1 hy.1 d.1 lp linf hnonneg ht
+                hb.1 hb.2.1 hb.2.2
+            next _ => constructor <;> repeat' first | constructor | intro b hb; contradiction
+          constructor <;> repeat' first | constructor | intro b hb; contradiction
+  }
+  m.postprocess (List.map (fun kv => (kv.1,FloatCarrier.decode kv.2)))
+
+def makeFloatThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
+    [LE A] [FloatCarrier A] [ExactRatCast Q]
+    (gaussian : Bool) (domain : MapDomain K (FloatDomain A))
+    (metric : L0PInfDistance (if gaussian then 2 else 1) (AbsoluteDistance Q))
+    (scale : Float) (threshold : Rat) :
+    Option (VerifiedMeasurement (MapDomain K (FloatDomain A))
+      (L0PInfDistance (if gaussian then 2 else 1) (AbsoluteDistance Q)) (List (Domain.Carrier K × A))) :=
+  match decodeFloat scale with
+  | none => none
+  | some s =>
+    if hc : domain.valueDomain.nan = false then
+      if hs : 0 ≤ s then some (makeFloatThreshold gaussian domain metric hc s threshold hs)
+      else none
+    else none
+
 end OpenDP
