@@ -1,29 +1,38 @@
 import OpenDP.Measurements.Gaussian
+import OpenDP.Samplers.Bulk
 
 open OpenDP.Compact
 open OpenDP.Compact.Sampler
 
-/-- Measure the actual native sampler with amortized OS entropy reads.
-    Keep the input scale fixed and retain unused entropy between draws. -/
-def bench (label : String) (p : Sampler Int) (n : Nat) : IO Unit := do
+def timeDraws (label : String) (p : Sampler Int) (n : Nat) : IO Unit := do
   let h ← IO.FS.Handle.mk "/dev/urandom" .read
-  let mut c : Cursor := ⟨ByteArray.empty, 0, Nat.zero_le _⟩
+  let mut c : Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
   let mut checksum : Int := 0
   let start ← IO.monoNanosNow
   for _ in [:n] do
-    let (x, next) ← p.runBuffered h c
-    c := next
-    checksum := checksum + x
-  let elapsed := (← IO.monoNanosNow) - start
-  IO.println s!"{label}: {elapsed/n} ns/draw ({n} draws), checksum {checksum}"
+    let (a,d) ← p.runBuffered h c
+    c := d
+    checksum := checksum+a
+  IO.println s!"{label} {((← IO.monoNanosNow)-start)/n} ns/draw, checksum {checksum}"
 
-def benchScale (num den : Nat) (hn : 0 < num) (hd : 0 < den) : IO Unit := do
-  bench s!"Laplace scale {num}/{den}" (discreteLaplace num den hn hd) 10000
-  bench s!"Gaussian scale {num}/{den}" (discreteGaussian num den hn hd) 10000
+def timeVector (label : String) (p : Sampler Int) (n reps : Nat) : IO Unit := do
+  let h ← IO.FS.Handle.mk "/dev/urandom" .read
+  let mut c : Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
+  let mut checksum : Int := 0
+  let inputs := List.replicate n ()
+  let sampler := traverseFold (fun _ => p) inputs
+  let start ← IO.monoNanosNow
+  for _ in [:reps] do
+    let (xs,d) ← sampler.runBuffered h c
+    c := d
+    unless xs.length == n do throw (IO.userError "vector length mismatch")
+    checksum := checksum+xs.sum
+  IO.println s!"{label} {n}: {((← IO.monoNanosNow)-start)/(n*reps)} ns/coordinate, checksum {checksum}"
 
 def main : IO Unit := do
-  benchScale 1 10 (by decide) (by decide)
-  benchScale 1 1 (by decide) (by decide)
-  benchScale 1000 1 (by decide) (by decide)
-  benchScale (2^40) 1 (by decide) (by decide)
-  benchScale (2^100+1) (2^60) (by decide) (by decide)
+  let lap := discreteLaplace 1 1 (by decide) (by decide)
+  let gau := discreteGaussian 1 1 (by decide) (by decide)
+  for (label,p) in [("Laplace",lap),("Gaussian",gau)] do
+    timeDraws label p 20000
+    for n in [2048,32768,262144] do
+      timeVector label p n (max 2 (65536/n))
