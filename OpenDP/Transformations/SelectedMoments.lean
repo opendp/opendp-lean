@@ -98,7 +98,7 @@ def makeCoordinateMoments {D I : Type} [Domain D] {k : Nat}
         (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ C^2)
     (hEbudget : (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum ≤ E^2) :
     VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
-      (VectorDomain (FloatDomain Float)) (L2Distance Rat) :=
+      FloatArrayDomain (L2Distance Rat) :=
   makeCertifiedMoments (momentDatasetDomain domain n fixed)
     (fun xs i => (terms i).eval (coordinate xs))
     C (2*C) E hC (by positivity) hE (by
@@ -169,7 +169,7 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
       (List.ofFn (fun i => ((terms i).exact
         (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ Q} := none) :
     Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
-      (VectorDomain (FloatDomain Float)) (L2Distance Rat)) := do
+      FloatArrayDomain (L2Distance Rat)) := do
   let bs (i : Fin k) := (terms i).bounds? mag
   if hbs : ∀ i, (bs i).isSome = true then
     let b (i : Fin k) := (bs i).getD ⟨0,0,0⟩
@@ -210,7 +210,7 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
 def makeSelectedMoments? {k : Nat} (domain : L2FloatRowDomain) (n : Nat)
     (terms : Fin k → MomentTerm (Fin domain.width)) (fixed : Bool := true) :
     Option (VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain) SymmetricDistance
-      (VectorDomain (FloatDomain Float)) (L2Distance Rat)) :=
+      FloatArrayDomain (L2Distance Rat)) :=
   if hR : 0 ≤ domain.radius then
     makeCoordinateMoments? (D := L2FloatRowDomain) (I := Fin domain.width)
       domain n fixed (fun xs i => momentRowCoordinate xs i.val)
@@ -256,7 +256,7 @@ def momentFieldMagnitude (d : MomentFieldDomain) (i : MomentFieldIndex d) : Rat 
 def makeFieldMoments? {k : Nat} (domain : MomentFieldDomain) (n : Nat)
     (terms : Fin k → MomentTerm (MomentFieldIndex domain)) (fixed : Bool := true) :
     Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
-      (VectorDomain (FloatDomain Float)) (L2Distance Rat)) :=
+      FloatArrayDomain (L2Distance Rat)) :=
   if hr : ∀ i : Fin domain.fields.size, 0 ≤ (domain.fields[i.val]'i.isLt).radius then
     makeCoordinateMoments? (D := MomentFieldDomain) (I := MomentFieldIndex domain)
       domain n fixed (momentFieldCoordinate domain)

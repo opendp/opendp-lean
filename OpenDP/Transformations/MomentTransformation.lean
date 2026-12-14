@@ -3,6 +3,7 @@ module
 public import OpenDP.Transformations.MomentMetric
 import FloatLib.Floats.Formats.IEEE754.Native.Model
 import FloatLib.Floats.Formats.BinaryInterchange.Arithmetic.LeanModel.Compare
+import all Init.Data.FloatArray.Basic
 
 @[expose] public section
 
@@ -103,12 +104,12 @@ def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
           ‖(WithLp.toLp 2 (fun i => (q i : ℝ)) : EuclideanSpace ℝ (Fin k)) -
             (xs.map ideal).sum‖ ≤ (E : ℝ)) :
     VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
-      (VectorDomain (FloatDomain Float)) (L2Distance Rat) where
+      FloatArrayDomain (L2Distance Rat) where
   inputDomain := domain
   inputMetric := .unit
   outputDomain := ⟨{},some k⟩
   outputMetric := .unit
-  eval xs := List.ofFn (fun i => nativeMomentCoordinate (fun x => row x i) xs)
+  eval xs := ⟨nativeMoments row xs⟩
   map (d : Nat) := (match domain.vector.size with
     | none => (d : Rat) * C
     | some _ => ((d / 2 : Nat) : Rat) * Dmax) + 2 * E
@@ -117,12 +118,21 @@ def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
   valid xs hx := by
     obtain ⟨ideal,_,_,herr⟩ := cert
     obtain ⟨q,hq,_⟩ := herr xs hx
-    refine ⟨by simp,?_⟩
-    intro x hm
-    obtain ⟨i,rfl⟩ := List.mem_ofFn.mp hm
-    change (if (nativeMomentCoordinate (fun x => row x i) xs).isNaN
+    have hsize : (nativeMoments row xs).size = k := by
+      simp [nativeMoments]
+    change (nativeMoments row xs).size = k ∧
+      ∀ i : Fin (nativeMoments row xs).size,
+        Domain.member ({} : FloatDomain Float) ((nativeMoments row xs)[i.val]'i.isLt)
+    refine ⟨hsize,?_⟩
+    intro i
+    let j : Fin k := ⟨i.val, by simpa only [hsize] using i.isLt⟩
+    have hget : (nativeMoments row xs)[i.val]'i.isLt =
+        nativeMomentCoordinate (fun x => row x j) xs := by
+      simp [nativeMoments,j]
+    rw [hget]
+    change (if (nativeMomentCoordinate (fun x => row x j) xs).isNaN
       then false = true else True ∧ True)
-    simp [decodedFloat_not_nan _ _ (hq i)]
+    simp [decodedFloat_not_nan _ _ (hq j)]
   stable xs ys (d : Nat) hx hy hxy := by
     obtain ⟨ideal,hrow,hpair,herr⟩ := cert
     obtain ⟨a,ha,hax⟩ := herr xs hx
@@ -131,6 +141,9 @@ def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
     let v : EuclideanSpace ℝ (Fin k) := WithLp.toLp 2 (fun i => (b i : ℝ))
     have hnC : 0 ≤ (C : ℝ) := by exact_mod_cast hC
     have hnD : 0 ≤ (Dmax : ℝ) := by exact_mod_cast hD
+    change floatVectorClose (Q := Rat) 2 (nativeMoments row xs).toList
+      (nativeMoments row ys).toList _
+    simp only [nativeMoments, Array.toList_ofFn]
     apply finiteMomentVector_close _ _ a b
     · change 0 ≤ (match domain.vector.size with
           | none => (d : Rat) * C

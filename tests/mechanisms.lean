@@ -929,7 +929,7 @@ example (lo hi : Float) (a b : Rat)
   let some t := makeSelectedMoments? ⟨3,4⟩ 2 terms
     | throw (IO.userError "valid selected moments rejected")
   let xs : List FloatArray := [⟨#[1,2,0.5]⟩,⟨#[-2,1,1]⟩]
-  let actual : List Float := t.eval xs
+  let actual : List Float := (t.eval xs).data.toList
   unless actual == [2,-1.5,-1] && decide ((0 : Rat) ≤ t.map (0 : Nat)) do
     throw (IO.userError "selected weighted moment mismatch")
   let bad : Fin 1 → MomentTerm (Fin 3) := fun _ => ⟨Float.ofBits 0x7ff0000000000000,[]⟩
@@ -945,7 +945,7 @@ example (lo hi : Float) (a b : Rat)
   let some t := makeFieldBlockMoments? domain 1 blocks
     | throw (IO.userError "field block moments rejected")
   let xs : List (Array FloatArray) := [#[⟨#[1,1]⟩,⟨#[0.5]⟩]]
-  let result : List Float := t.eval xs
+  let result : List Float := (t.eval xs).data.toList
   let radius : Rat := t.map (2 : Nat)
   unless result == [1,1,1,1,1,1,0.5,0.5] && decide (radius < 10) do
     throw (IO.userError "joint field block or dimension-independent radius mismatch")
@@ -960,11 +960,25 @@ example (lo hi : Float) (a b : Rat)
   let member (zs : List FloatArray) :=
     @decide (Domain.member t.inputDomain zs)
       (t.inputDomain.memberDecidable t.inputDomain.vector.elementDomain.memberDecidable zs)
-  let empty : List Float := t.eval []
-  let one : List Float := t.eval xs
+  let empty : FloatArray := t.eval []
+  let one : FloatArray := t.eval xs
   let radius : Rat := t.map (1 : Nat)
-  unless empty == [0] && one == [1] &&
+  unless empty.data.toList == [0] && one.data.toList == [1] &&
       decide (1 ≤ radius ∧ radius < 2) &&
       member [] && member xs && !(member (xs ++ xs ++ xs ++ xs)) &&
       t.inputDomain.vector.size.isNone && t.inputDomain.maxRows == 3 do
     throw (IO.userError "bounded variable-size count semantics")
+
+-- The certified transformation's actual carrier and descriptors match the
+-- existing native Gaussian without an unverified conversion.
+example {k : Nat} (domain : L2FloatRowDomain) (n : Nat)
+    (terms : Fin k → MomentTerm (Fin domain.width)) :
+    Option (VerifiedMeasurement (MomentDatasetDomain L2FloatRowDomain)
+      SymmetricDistance FloatArray) :=
+  match makeSelectedMoments? domain n terms with
+  | none => none
+  | some t =>
+    if hc : t.outputDomain.elementDomain.nan = false then
+      some (thenMeasurementCompatible t
+        (makeFloatVectorGaussian (Q := Rat) t.outputDomain t.outputMetric hc 1 (by decide)) rfl rfl)
+    else none

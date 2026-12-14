@@ -132,7 +132,7 @@ theorem MomentProductBlock.energy_le (b : MomentProductBlock d)
 def makeFieldBlockMoments? (domain : MomentFieldDomain) (n : Nat)
     (blocks : List (MomentProductBlock domain)) (fixed : Bool := true) :
     Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
-      (VectorDomain (FloatDomain Float)) (L2Distance Rat)) :=
+      FloatArrayDomain (L2Distance Rat)) :=
   if hr : ∀ i : Fin domain.fields.size, 0 ≤ (domain.fields[i.val]'i.isLt).radius then
     let ts := (blocks.flatMap MomentProductBlock.terms).toArray
     let terms (i : Fin ts.size) := ts[i.val]'i.isLt
