@@ -838,6 +838,8 @@ base_log = gaussian.map(1).log_delta(epsilon=1.)
 sample_log = sampled.map(1).log_delta(epsilon=1.)
 assert -math.inf < sample_log <= base_log + math.log(0.25) + 1e-10
 assert dp.c.make_poisson(gaussian, 0.).map(3).log_delta(epsilon=0.) == -math.inf
+# Full sampling retains the actual child map, including non-unit distances.
+assert dp.c.make_poisson(gaussian, 1.).check(3, dp.PrivacyBudget(zCDP=(9/8, 0.)))
 
 # The sampled Gaussian also exposes a composable, exact Rényi curve.
 # Cover an integer and a noninteger order, without requiring tightness

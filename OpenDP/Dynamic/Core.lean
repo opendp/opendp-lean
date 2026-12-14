@@ -712,6 +712,11 @@ private def poissonRuntime [Domain D] [MetricSpace D SymmetricDistance]
     if hn : num ≤ den then
       let zero ← m.map (0 : Nat)
       if !zero.forward.zeroBound then throw .invalidDistance
+      if rate = 1 then return m
+      if rate = 0 then
+        return { m with
+          map := fun _ => .ok (PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64))
+          eval := fun _ => m.eval (pack []) }
       let unit ← m.map (1 : Nat)
       return {
         inputDomain := m.inputDomain

@@ -515,16 +515,27 @@ def makePoissonExact [Domain D]
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true) :
-    VerifiedMeasurement (VectorDomain D) SymmetricDistance B where
-  inputDomain := m.inputDomain
-  inputMetric := m.inputMetric
-  inputCompatible := m.inputCompatible
-  eval xs := (poissonSample num den hd hn xs).bind m.eval
-  map n := poissonMap (m.map (1 : Nat)).forward ((num : Rat)/den) n
-  normalized xs hx :=
-    poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hx m.normalized
-  private' xs ys n hx hy hxy :=
-    poissonMap_sound m hsize num den hd hn hzero xs ys n hx hy hxy
+    VerifiedMeasurement (VectorDomain D) SymmetricDistance B :=
+  if num = den then m
+  else if num = 0 then {
+    inputDomain := m.inputDomain
+    inputMetric := m.inputMetric
+    inputCompatible := m.inputCompatible
+    eval := fun _ => m.eval []
+    map := fun _ => PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+    normalized := fun _ _ => m.normalized [] ⟨by simp [hsize],by simp⟩
+    private' := fun _ _ _ _ _ _ => PrivacyGuarantee.pureDP_sound _ _ _
+      (MaxDivergence.reflexive _) (MaxDivergence.reflexive _) }
+  else {
+    inputDomain := m.inputDomain
+    inputMetric := m.inputMetric
+    inputCompatible := m.inputCompatible
+    eval xs := (poissonSample num den hd hn xs).bind m.eval
+    map n := poissonMap (m.map (1 : Nat)).forward ((num : Rat)/den) n
+    normalized xs hx :=
+      poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hx m.normalized
+    private' xs ys n hx hy hxy :=
+      poissonMap_sound m hsize num den hd hn hzero xs ys n hx hy hxy }
 
 def makePoisson [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
@@ -546,6 +557,9 @@ theorem makePoisson_inputDomain [Domain D]
   unfold makePoisson at h
   repeat' first | split at h | contradiction
   cases h
-  rfl
+  unfold makePoissonExact
+  split
+  · rfl
+  split <;> rfl
 
 end OpenDP
