@@ -10,6 +10,7 @@ public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
 public import OpenDP.Protocols
 public import OpenDP.Adaptive
+public import OpenDP.AdaptiveRenyi
 public import OpenDP.PLD.Convolution
 
 @[expose] public section
