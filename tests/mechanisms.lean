@@ -862,3 +862,24 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       decide (999999000*p ≤ big ∧ big ≤ 1000001000*p) &&
       repeatedSlackUpper 1 100 == 1 do
     throw (IO.userError "rare-event probability aggregation")
+
+-- Inclusion decisions are independent by position, including duplicate
+-- values. The following release must see the unused entropy suffix.
+#eval show IO Unit from do
+  let p := poissonSample 1 2 (by decide) (by decide) ([7,7,9] : List Nat)
+  unless p.logical [0,1,0,42] == some ([7,9],[42]) &&
+      p.logical [0,0,1,42] == some ([7,7],[42]) do
+    throw (IO.userError "Poisson sampling merged duplicate records or lost entropy")
+
+-- The amplification map must retain useful accuracy at ordinary and
+-- very small sampling rates. Group slack is exact at unit distance.
+#eval show IO Unit from do
+  let b := poissonGroupCertificate (1/10) 1 (1/100) 1
+  let some e := Model.toRat? b.epsilon
+    | throw (IO.userError "Poisson epsilon was not finite")
+  let tiny := poissonEpsilonUpper (1/10^24) 1
+  unless decide (158/1000 ≤ e ∧ e ≤ 159/1000) &&
+      b.delta == 1/1000 &&
+      decide (17/10^25 ≤ tiny ∧ tiny ≤ 18/10^25) &&
+      (poissonGroupCertificate (1/10) 1 (1/100) 0).delta == 0 do
+    throw (IO.userError "Poisson amplification or group slack lost accuracy")
