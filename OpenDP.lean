@@ -701,8 +701,37 @@ def ffiGuaranteeTradeoffBatch (v alphas : Value) : Option Value := do
 def ffiGuaranteeEpsilonBatch (v logs : Value) : Option Value := do
   let g ← v.as .guarantee
   let xs ← logs.as .f64Array
-  let ys ← g.epsilonBatch (xs.data.map Numerics.ofFloat)
-  return ⟨.f64Array, ⟨ys.toArray.map Numerics.toFloat⟩⟩
+  let negInf := Model.negInf FloatFormat.binary64
+  let pureEpsilon := match g.forward.pureBound, g.reverse.pureBound with
+    | some e, some f => Numerics.roundUp (max e f)
+    | _, _ => Model.posInf FloatFormat.binary64
+  let inputs := xs.data.map Numerics.ofFloat
+  let ys ← g.epsilonBatch (inputs.map fun l =>
+    if l = negInf then Model.posZero FloatFormat.binary64 else l)
+  return ⟨.f64Array, ⟨(inputs.zip ys.toArray).map fun (l, e) =>
+    Numerics.toFloat (if l = negInf then pureEpsilon else e)⟩⟩
+
+@[export odp_lean_guarantee_epsilon_probability_batch]
+def ffiGuaranteeEpsilonProbabilityBatch (v deltas : Value) : Option Value := do
+  let xs ← deltas.as .f64Array
+  let logs ← xs.data.mapM fun x => do
+    let d ← Model.toRat? (Numerics.ofFloat x)
+    if d < 0 ∨ 1 < d then none
+    else some (Numerics.toFloat (if d = 0 then Model.negInf FloatFormat.binary64
+      else if d = 1 then Model.posZero FloatFormat.binary64 else Numerics.probabilityLogLower d))
+  ffiGuaranteeEpsilonBatch v ⟨.f64Array, ⟨logs⟩⟩
+
+@[export odp_lean_guarantee_delta_batch]
+def ffiGuaranteeDeltaBatch (v eps : Value) : Option Value := do
+  let logs ← ffiGuaranteeLogDeltaBatch v eps
+  let xs ← logs.as .f64Array
+  let ys ← xs.data.mapM fun x => do
+    let l := Numerics.ofFloat x
+    if l = Model.negInf FloatFormat.binary64 then some 0.0
+    else
+      let q ← Model.toRat? l
+      return if 0 ≤ q then 1.0 else Numerics.toFloat (Numerics.probabilityUpper q)
+  return ⟨.f64Array, ⟨ys⟩⟩
 
 @[export odp_lean_guarantee_allows_zcdp]
 def ffiGuaranteeAllowsZCDP (v : Value) (num den : UInt64) : Option UInt64 := do

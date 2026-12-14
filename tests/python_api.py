@@ -20,6 +20,16 @@ assert -128 <= private(-4) <= 127
 from fractions import Fraction
 assert not private.check(1, (Fraction(1, 2) - Fraction(1, 2**60), 0))
 
+# Probability and log-probability reporting have distinct arguments.
+pure = private.map(1)
+assert pure.epsilon(delta=0.) == 0.5
+assert pure.epsilon(delta=[0., 1.]) == [0.5, 0.]
+assert pure.epsilon_from_log_delta(float("-inf")) == 0.5
+assert pure.delta(epsilon=0.5) == 0.
+assert pure.log_delta(epsilon=[0.5, 1.]) == [float("-inf")] * 2
+assert 0. < pure.beta(alpha=0.05) <= 1.
+assert pure.beta(alpha=[0.05]) == [pure.beta(alpha=0.05)]
+
 # Signed vector values and a pair of private releases use native bulk
 # interchange, composition and exact descriptor checking.
 domain = dp.vector_domain(dp.int_domain(T=int, bounds=(-4, 4)), size=2)
@@ -27,6 +37,17 @@ space = (domain, dp.l2_distance())
 g = space >> dp.m.then_gaussian(scale=2)
 assert g.input_metric == dp.l2_distance() and g.input_domain == domain
 assert g.map(2.).allows_zcdp(0.5)
+import math
+report = g.map(2.)
+e = report.epsilon(delta=1e-6)
+assert 0. < e < 10. and math.isclose(e, report.epsilon_from_log_delta(math.log(1e-6)))
+assert report.epsilon(delta=[1e-6]) == [e]
+assert math.isinf(report.epsilon(delta=0.))
+log_d = report.log_delta(epsilon=2.)
+d = report.delta(epsilon=2.)
+assert 0. < d < 1. and math.isclose(d, math.exp(log_d))
+assert report.log_delta(epsilon=100.) < -1000.
+assert report.delta(epsilon=100.) == math.ulp(0.)
 identity = space >> dp.t.then_identity()
 length = identity >> (g >> len)
 joint = length.pair(dp.c.make_chain_pm(tuple, g))

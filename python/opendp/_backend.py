@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from fractions import Fraction
 from importlib.util import module_from_spec, spec_from_file_location
+from numbers import Real
 from operator import index
 from pathlib import Path
 import ctypes as c
@@ -598,18 +599,41 @@ class PrivacyGuarantee:
         return bool(_status("guarantee_allows_zcdp", self._value._h,
                             _word(r.numerator), _word(r.denominator)))
 
-    def _batch(self, name, xs):
-        v = _encode(_Code.F64_ARRAY, xs)
-        return _decode(_Value(_call(name, self._value._h, v._h)))
+    def _batch(self, name, xs, *, upward=False):
+        scalar = isinstance(xs, Real)
+        values = []
+        for x in [xs] if scalar else xs:
+            value = float(x)
+            # Round query parameters toward a stricter privacy requirement.
+            # A beta query instead needs an upper bound on type-I error.
+            if upward and value < x:
+                value = math.nextafter(value, math.inf)
+            elif not upward and value > x:
+                value = math.nextafter(value, -math.inf)
+            values.append(value)
+        v = _encode(_Code.F64_ARRAY, values)
+        result = _decode(_Value(_call(name, self._value._h, v._h)))
+        return result[0] if scalar else result
 
-    def log_delta(self, epsilons):
-        return self._batch("guarantee_log_delta_batch", epsilons)
+    def delta(self, epsilon):
+        """Return an upper bound on delta at the given epsilon."""
+        return self._batch("guarantee_delta_batch", epsilon)
 
-    def epsilon(self, log_deltas):
-        return self._batch("guarantee_epsilon_batch", log_deltas)
+    def log_delta(self, epsilon):
+        """Return an upper bound on log(delta) at the given epsilon."""
+        return self._batch("guarantee_log_delta_batch", epsilon)
 
-    def tradeoff(self, alphas):
-        return self._batch("guarantee_tradeoff_batch", alphas)
+    def epsilon(self, delta):
+        """Return a sufficient epsilon at the given probability delta."""
+        return self._batch("guarantee_epsilon_probability_batch", delta)
+
+    def epsilon_from_log_delta(self, log_delta):
+        """Return a sufficient epsilon without exponentiating log(delta)."""
+        return self._batch("guarantee_epsilon_batch", log_delta)
+
+    def beta(self, alpha):
+        """Return a lower bound on type-II error at the given type-I error."""
+        return self._batch("guarantee_tradeoff_batch", alpha, upward=True)
 
 
 class _Partial:

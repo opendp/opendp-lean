@@ -235,6 +235,24 @@ theorem laplaceDeltaUpper_sound (a b r : Rat) :
   push_cast
   exact (sub_le_sub_left hfrac 1).trans (le_max_right _ _)
 
+/-- Convert a finite log probability to an upper binary64 probability.
+    Clamp only beyond the subnormal range; the enclosure remains positive. -/
+def probabilityUpper (l : Rat) : Binary64 :=
+  roundUp (min 1 (FloatLib.Numerics.Enclosure.expGrid (max l (-746)) 1100).hi)
+
+theorem probabilityUpper_sound (l : Rat) (hl : l ≤ 0) :
+    ((Real.exp (l : ℝ)) : EReal) ≤ Model.toEReal (probabilityUpper l) := by
+  have h₁ : Real.exp (l : ℝ) ≤ 1 := by
+    simpa using Real.exp_le_exp.mpr (show (l : ℝ) ≤ 0 by exact_mod_cast hl)
+  have h₂ : Real.exp (l : ℝ) ≤
+      ((FloatLib.Numerics.Enclosure.expGrid (max l (-746)) 1100).hi : ℝ) :=
+    (Real.exp_le_exp.mpr (by exact_mod_cast le_max_left l (-746))).trans
+      ((FloatLib.Numerics.Enclosure.converges_expGrid (max l (-746))).contains 1100).2
+  unfold probabilityUpper
+  refine le_trans ?_ (roundUp_sound _)
+  rw [Rat.cast_min, Rat.cast_one]
+  exact EReal.coe_le_coe_iff.mpr (le_min h₁ h₂)
+
 def logUpper (x : Rat) : Rat :=
   (FloatLib.Numerics.Enclosure.logInterval (RationalInterval.point x) 80).hi
 
@@ -252,6 +270,16 @@ theorem logLower_sound (x : Rat) (h : 0 < x) :
   calc
     _ ≤ Real.exp (Real.log (x : ℝ)) := Real.exp_le_exp.mpr (log_sound x h 80).1
     _ = _ := Real.exp_log (by exact_mod_cast h)
+
+def probabilityLogLower (x : Rat) : Binary64 :=
+  Model.ofRat FloatFormat.binary64 (logLower x) (mode := .down)
+
+theorem probabilityLogLower_sound (x : Rat) (h : 0 < x) :
+    Model.toEReal (probabilityLogLower x) ≤ ((Real.log (x : ℝ)) : EReal) := by
+  have hlog : (logLower x : ℝ) ≤ Real.log (x : ℝ) :=
+    Real.exp_le_exp.mp ((logLower_sound x h).trans_eq (Real.exp_log (by exact_mod_cast h)).symm)
+  exact (Model.toEReal_ofRat_down_le _ _ (by decide)).trans
+    (EReal.coe_le_coe_iff.mpr hlog)
 
 /-- Lower bound on a Bernoulli log-moment summand, after subtracting
     the certified log-moment budget. The coefficient of log q is negative. -/
