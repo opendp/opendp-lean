@@ -16,6 +16,23 @@ def traverse (p : X → Sampler A) : List X → Sampler (List A)
   | [] => pure []
   | x::xs => map (fun (a,as) => a::as) (pair (p x) (traverse p xs))
 
+theorem traverse_map (p : Y → Sampler A) (f : X → Y) (xs : List X) :
+    traverse p (xs.map f) = traverse (p ∘ f) xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp only [List.map_cons,traverse,ih,Function.comp_apply]
+
+theorem map_id (p : Sampler A) : map id p = p := by
+  have ext (u v : Sampler A) (h : u.run = v.run) : u = v := by
+    cases u
+    cases v
+    cases h
+    rfl
+  apply ext
+  funext c
+  simp only [map,bind,pure]
+  cases p.run c <;> rfl
+
 /-- On finite refill input, return the unused part of the current
     buffer and the chunks not yet fetched, separately. -/
 def replayOne (p : Sampler A) (xs : List Byte) :
