@@ -488,6 +488,104 @@ theorem exactRDPFilter_view_moment {orders : Array Numerics.Binary64}
   · simpa [potential,hspent,hout] using hbound
   · exact cost.exactMoment _ _ htable hdelta i alpha ha ha1 hfinite
 
+/-- Report the declared cap, rather than the data-dependent spent budget. -/
+def renyiCapTable (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) :
+    RenyiTable orders :=
+  ⟨Vector.ofFn (fun i => Numerics.roundUp caps[i.val]),0⟩
+
+theorem renyiCapTable_sound (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size)
+    (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (hn : ∀ i : Fin orders.size, 0 ≤ caps[i.val])
+    (hm : ∀ (i : Fin orders.size) (a : Rat), Model.toRat? orders[i] = some a → 1 < a →
+      (∑' x, p x^(a : ℝ)*q x^(1-(a : ℝ))) ≤
+        ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(caps[i.val] : ℝ)))) :
+    (renyiCapTable orders caps).Holds p q := by
+  change WithMixture 0 p q (RenyiCoreHolds (tableCurve orders (renyiCapTable orders caps).values))
+  refine ⟨le_rfl,by decide,?_⟩
+  change RenyiCoreHolds _ p q
+  refine ⟨fun x => ⟨p.point_ne_top hp x,q.point_ne_top hq x⟩,?_⟩
+  intro xs ys hy j a ha ha1
+  by_cases he : orders = xs
+  · subst xs
+    have hv : (renyiCapTable orders caps).values = ys := by simpa [tableCurve] using hy
+    subst ys
+    dsimp only
+    rw [show (renyiCapTable orders caps).values[j.val] = Numerics.roundUp caps[j.val] by
+      simp [renyiCapTable]]
+    refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),
+      (show (0 : EReal) ≤ ((caps[j.val] : ℝ) : EReal) by exact_mod_cast hn j).trans
+        (Numerics.roundUp_sound _),?_⟩
+    intro g hg
+    have hle : (caps[j.val] : ℝ) ≤ g := by
+      exact_mod_cast (Numerics.roundUp_sound caps[j.val]).trans hg
+    have ha' : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1
+    exact (hm j a ha ha1).trans (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
+      (mul_le_mul_of_nonneg_left hle (sub_nonneg.mpr ha'.le))))
+  · simp [tableCurve,he] at hy
+
+def exactRDPFilterMap (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size)
+    (covers : T → Bool) (d : T) : Option PrivacyGuarantee :=
+  if covers d then some (.symmetric {renyi := some (renyiCapTable orders caps).representation})
+  else none
+
+section
+variable [Domain D] [Metric K] [MetricSpace D K]
+
+/-- Fully adaptive exact RDP filtering with public, fixed per-order caps.
+    The privacy map reports the same caps regardless of accepted queries. -/
+noncomputable def makeExactRDPFilter (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size)
+    (hinit : ∀ reverse t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
+      t.fits caps = true) :
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
+  let reply := fun (x : ValidInput domain) (q : CompatibleQuery domain metric A) => (q.val.eval x.val).law
+  let hreply := measurementFilter_normalized (A := A) domain metric
+  let cost := fun (q : CompatibleQuery domain metric A) => q.val.map dIn
+  let p := budgetProtocol reply hreply (fun s q => s.addExactRDPWithin (cost q) caps)
+    (MultiDPAccountant.exactRDPZero orders)
+  { inputDomain := domain
+    inputMetric := metric
+    inputCompatible := hc
+    protocol := p
+    map := exactRDPFilterMap orders caps covers
+    private' := by
+      intro x y d g hxy hg
+      by_cases hd : covers d = true
+      · have he : PrivacyGuarantee.symmetric {renyi := some (renyiCapTable orders caps).representation} = g := by
+          simpa [exactRDPFilterMap,hd] using hg
+        subst g
+        have hcost (q : CompatibleQuery domain metric A) : (cost q).Holds (reply x q) (reply y q) := by
+          have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
+            rw [q.property.1,q.property.2]
+            exact hcover d x.val y.val hd hxy
+          exact q.val.private' x.val y.val dIn
+            (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
+        have hn (i : Fin orders.size) : 0 ≤ caps[i.val] := by
+          let t : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
+          have ht : (MultiDPAccountant.exactRDPZero orders).directionTable false = some t := rfl
+          have hb := (t.fits_coordinate caps (hinit false t ht) i).2.2.2
+          have hz : Model.toReal t.values[i.val] = 0 := by simp [t,Model.toReal_posZero]
+          rw [hz] at hb
+          exact_mod_cast hb
+        intro analyst n
+        have hf := renyiCapTable_sound orders caps (p.view x analyst n) (p.view y analyst n)
+          (p.view_probability x analyst n) (p.view_probability y analyst n) hn
+          (fun i a ha ha1 => exactRDPFilter_view_moment caps reply hreply cost x y false
+            (fun q => (hcost q).1) (fun q => (hcost q).2) (hinit false) i a ha ha1 analyst n)
+        have hr := renyiCapTable_sound orders caps (p.view y analyst n) (p.view x analyst n)
+          (p.view_probability y analyst n) (p.view_probability x analyst n) hn
+          (fun i a ha ha1 => exactRDPFilter_view_moment caps reply hreply cost y x true
+            (fun q => (hcost q).2) (fun q => (hcost q).1) (hinit true) i a ha ha1 analyst n)
+        simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
+          OptionalHolds,RenyiTable.Holds] using And.intro hf hr
+      · simp [exactRDPFilterMap,hd] at hg }
+
+end
+
 /-- The fixed zCDP compositor uses only exact certificates, with the
     existing pure-DP conversion when available. -/
 def PrivacyGuarantee.finiteZCDPCost (g : PrivacyGuarantee) : Option Rat := do
