@@ -29,3 +29,4 @@ public import OpenDP.Measurements.CanonicalCDFShift
 public import OpenDP.Measurements.CanonicalMeasureShift
 public import OpenDP.Samplers.CanonicalLaw
 public import OpenDP.Measurements.CanonicalEventBound
+public import OpenDP.Measurements.CanonicalSpecification
