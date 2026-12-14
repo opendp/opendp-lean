@@ -263,6 +263,28 @@ theorem registryPrefixLaw_expectation_set (child : I → Protocol X Q A) (x : X)
       rw [ih k hk' (fun ss => f (⟨j,s⟩::ss))]
       congr 1
 
+/-- Only registries with the public sequence of child identities contribute
+    to an expectation. This also fixes their length and valid handles. -/
+theorem registryPrefixLaw_expectation_congr (child : I → Protocol X Q A) (x : X)
+    (histories : List (I × History Q A))
+    (f g : List ((j : I) × (child j).State) → ℝ≥0∞)
+    (he : ∀ ss, ss.map Sigma.fst = histories.map Prod.fst → f ss = g ss) :
+    (∑' ss, registryPrefixLaw child x histories ss * f ss) =
+      ∑' ss, registryPrefixLaw child x histories ss * g ss := by
+  induction histories generalizing f g with
+  | nil =>
+    change (∑' ss, Law.dirac [] ss * f ss) = ∑' ss, Law.dirac [] ss * g ss
+    rw [dirac_expectation,dirac_expectation]
+    exact he [] rfl
+  | cons e rest ih =>
+    obtain ⟨i,h⟩ := e
+    rw [registryPrefixLaw_expectation_cons,registryPrefixLaw_expectation_cons]
+    apply tsum_congr
+    intro s
+    simp only [mul_assoc,ENNReal.tsum_mul_left]
+    rw [ih (fun ss => f (⟨i,s⟩::ss)) (fun ss => g (⟨i,s⟩::ss))
+      (fun ss hs => he _ (by simp only [List.map_cons,hs]))]
+
 /-- Candidate marginal prefix probability. The factorization theorem
     must identify this with the independently initialized hidden-state
     protocol's prefixWeight, not merely assume their equality. -/
