@@ -1432,6 +1432,67 @@ theorem approxDPOdometer_cost_bound (reply : X → Q → Law A)
   obtain ⟨r,hr,_⟩ := scalarReplay_of_fits cost f budget out h.1 hb h.2.1 h.2.2
   exact ⟨r,hr⟩
 
+/-- A fixed cap on realized scalar costs gives a mixture-moment guarantee
+    for the censored odometer law. Use scale a = a*(a-1) for zCDP or
+    scale a = a-1 at a fixed Rényi order. This is a directional statement;
+    the two directions may use different cost extractors. -/
+theorem scalarMixtureOdometer_cost_bound (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option (Rat × Rat)) (f : Q → Rat × Rat)
+    (budget : Rat × Rat) (x y : X)
+    (orders : ℝ → Prop) (scale : ℝ → ℝ)
+    (ha : ∀ a, orders a → 1 < a) (hs : ∀ a, orders a → 0 ≤ scale a)
+    (hcost : ∀ q c, cost q = some c →
+      MomentMixture orders (fun a => scale a*(c.1 : ℝ)) c.2 (reply x q) (reply y q))
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (event : History Q (Option A) → Bool)
+    (hevent : ∀ out, event out = true →
+      (∀ qa ∈ out, qa.2 ≠ none ∧ cost qa.1 = some (f qa.1) ∧
+        0 ≤ (f qa.1).1 ∧ 0 ≤ (f qa.1).2 ∧ (f qa.1).2 ≤ 1) ∧
+      (scalarMixtureTotal (out.map fun qa => f qa.1)).1 ≤ budget.1 ∧
+      (scalarMixtureTotal (out.map fun qa => f qa.1)).2 ≤ budget.2) :
+    MomentMixture orders (fun a => scale a*(budget.1 : ℝ)) budget.2
+      (((odometerProtocol reply hreply).view x analyst n).push
+        (fun out => if event out then some out else none))
+      (((odometerProtocol reply hreply).view y analyst n).push
+        (fun out => if event out then some out else none)) := by
+  let admit := fun r q => (cost q).bind (scalarBudgetCharge r)
+  have he (out : History Q (Option A)) (ho : event out = true) :
+      ∃ r, replayBudget admit budget out = some r := by
+    have h := hevent out ho
+    obtain ⟨r,hr,_⟩ := scalarReplay_of_fits cost f budget out h.1 hb h.2.1 h.2.2
+    exact ⟨r,hr⟩
+  rw [odometer_censored_eq_filter reply hreply admit budget x analyst n event he,
+    odometer_censored_eq_filter reply hreply admit budget y analyst n event he]
+  have h := budgetProtocol_run_mixture reply hreply admit budget orders ha
+    (fun r a => scale a*(r.1 : ℝ)) Prod.snd
+    (fun r => 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1)
+    (fun r hr => ⟨fun a ha => mul_nonneg (hs a ha) (by exact_mod_cast hr.1),hr.2⟩)
+    x y (by
+      intro r q next _ hc
+      cases hq : cost q with
+      | none => simp [admit,hq] at hc
+      | some c =>
+        have hcharge : scalarBudgetCharge r c = some next := by
+          simpa [admit,hq] using hc
+        have hn := scalarBudgetCharge_sound r c next hcharge
+        refine ⟨fun a => scale a*(c.1 : ℝ),c.2,hn.1,hcost q c hq,?_,hn.2.2.le⟩
+        intro a _
+        have heq : (c.1 : ℝ)+(next.1 : ℝ) = (r.1 : ℝ) := by
+          exact_mod_cast hn.2.1
+        rw [← mul_add,heq])
+    analyst n budget ⟨hb.1,hb.2.1,hb.2.2.le⟩ []
+  have hv : MomentMixture orders (fun a => scale a*(budget.1 : ℝ)) budget.2
+      ((budgetProtocol reply hreply admit budget).view x analyst n)
+      ((budgetProtocol reply hreply admit budget).view y analyst n) := by
+    simpa only [Protocol.view,budgetProtocol,Law.dirac_bind] using h
+  apply WithMixture.push _ _ _ _ _ _ hv
+    ((budgetProtocol reply hreply admit budget).view_probability x analyst n)
+    ((budgetProtocol reply hreply admit budget).view_probability y analyst n)
+  intro pg qg hp hq hcore a ha'
+  exact (renyiMoment_push pg qg hp hq _ a (ha a ha')).trans (hcore a ha')
+
 /-- The public remaining-budget transition suffices for both directions.
     All costs are extracted from certified query maps. -/
 theorem approxZCDPFilter_run (reply : X → Q → Law A)
