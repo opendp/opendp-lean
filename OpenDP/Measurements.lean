@@ -5,6 +5,7 @@ public import OpenDP.Measurements.RandomizedResponse
 public import OpenDP.Measurements.Selection
 
 public import OpenDP.Measurements.Threshold
+public import OpenDP.Measurements.ContinuousThreshold
 public import OpenDP.Measurements.FloatMapAlignment
 public import OpenDP.Measurements.Poisson
 public import OpenDP.Measurements.PoissonFloatArray
