@@ -7,3 +7,5 @@ public import OpenDP.Measurements.Selection
 public import OpenDP.Measurements.Threshold
 
 public import OpenDP.Measurements.PoissonSampling
+
+public import OpenDP.Measurements.PoissonCoupling
