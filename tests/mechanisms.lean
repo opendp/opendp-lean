@@ -899,3 +899,20 @@ example (lo hi : Float) (a b : Rat)
     VerifiedMeasurement FloatArrayDomain SymmetricDistance Numerics.Binary64 :=
   thenMeasurementCompatible (makeBoundedFloatSum lo hi a b ha hb)
     (makeContinuousGaussian {} .unit 1 (by decide)) rfl rfl
+
+-- A permutation can change the native sum at symmetric distance zero.
+-- Its public roundoff allowance must cover that difference.
+#eval show IO Unit from do
+  let some t := makeNativeFloatSum? (-1.0) 1.0 3
+    | throw (IO.userError "valid native sum rejected")
+  let tiny := Float.ofBits 1
+  let xs := (FloatArray.emptyWithCapacity 3).push 1 |>.push tiny |>.push (-1)
+  let ys := (FloatArray.emptyWithCapacity 3).push 1 |>.push (-1) |>.push tiny
+  let x : Rat := t.eval xs
+  let y : Rat := t.eval ys
+  let e : Rat := t.map (0 : Nat)
+  unless x == 0 && y == 1 / 2^1074 && e == 48 / 2^53 do
+    throw (IO.userError "native sum or distance-zero allowance mismatch")
+  let big := Float.ofBits 0x7fefffffffffffff
+  unless (makeNativeFloatSum? (-big) big 2).isNone do
+    throw (IO.userError "potentially overflowing native sum accepted")

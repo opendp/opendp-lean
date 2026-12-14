@@ -205,4 +205,49 @@ def makeNativeFloatSum (lo hi : Float) (a b : Rat)
     apply abs_le.mpr
     constructor <;> linarith
 
+private theorem binary64Roundoff :
+    Model.unitRoundoffIn FloatFormat.binary64 .nearest = ((1 / 2^53 : Rat) : ℝ) := by
+  norm_num [Model.unitRoundoffIn, Model.IEEERoundingMode.halfUlps,
+    Model.unitRoundoffAt_eq, FloatFormat.binary64]
+
+private theorem binary64MaxFinite :
+    (Model.posMaxFinite FloatFormat.binary64).toReal =
+      (((2^53 - 1) * 2^971 : Rat) : ℝ) := by
+  rw [Model.toReal_posMaxFinite_of_eq .binary64 (significand := 9007199254740991)
+    (exponent := 971) (by decide) (by decide)]
+  set_option exponentiation.threshold 2048 in
+    norm_num
+
+/-- Compute the certificates using public rational arithmetic only. -/
+def makeNativeFloatSum? (lo hi : Float) (n : Nat) :
+    Option (VerifiedTransformation FloatArrayDomain SymmetricDistance RatDomain RatAbsoluteDistance) :=
+  match ha : decodeFloat lo, hb : decodeFloat hi with
+  | some a, some b =>
+    let C := max |a| |b|
+    let k : Rat := 2 * (n : Rat) * (1 / 2^53)
+    let A : Rat := ((n : Rat) + 1) * C
+    if hsmall : k ≤ 1 then
+      if hlimit : (1 + k) * A ≤ (2^53 - 1) * 2^971 then
+        some (makeNativeFloatSum lo hi a b ha hb n (k * A)
+          (by
+            rw [binary64Roundoff]
+            have h : (↑k : ℝ) ≤ (↑(1 : Rat) : ℝ) := Rat.cast_le.mpr hsmall
+            dsimp only [k] at h
+            simpa only [Rat.cast_mul, Rat.cast_ofNat, Rat.cast_natCast, Rat.cast_one] using h)
+          (by
+            rw [binary64Roundoff, binary64MaxFinite]
+            have h : (↑((1 + k) * A) : ℝ) ≤
+                (↑((2^53 - 1) * 2^971 : Rat) : ℝ) := Rat.cast_le.mpr hlimit
+            dsimp only [k, A, C] at h
+            simpa only [Rat.cast_mul, Rat.cast_add, Rat.cast_one, Rat.cast_ofNat,
+              Rat.cast_natCast, mul_assoc] using h)
+          (by
+            rw [binary64Roundoff]
+            dsimp only [k, A, C]
+            simp only [Rat.cast_mul, Rat.cast_add, Rat.cast_one, Rat.cast_ofNat,
+              Rat.cast_natCast, mul_assoc, le_refl]))
+      else none
+    else none
+  | _, _ => none
+
 end OpenDP
