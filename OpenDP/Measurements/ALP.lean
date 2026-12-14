@@ -52,25 +52,25 @@ theorem Parameters.flipNum_le (p : Parameters) : p.flipNum ≤ p.flipDen := by
   unfold Parameters.flipNum Parameters.flipDen
   omega
 
-/-- Exact rational randomized rounding with a cap. Nonpositive counts
-    and capped counts do not need a random draw. -/
-def roundCount (p : Parameters) (m : Nat) (x : Int) : Sampler Nat :=
-  let n := x.toNat * p.rateNum
-  let d := p.rateDen
-  if m = 0 ∨ x ≤ 0 then Sampler.pure 0
-  else if m*d ≤ n then Sampler.pure m
+/-- Exact capped rounding of a nonnegative numerator divided by a public denominator. -/
+def roundNumerator (d : Nat) (hd : 0 < d) (m n : Nat) : Sampler Nat :=
+  if m ≤ n/d then Sampler.pure m
   else Sampler.map (fun b => n/d + if b then 1 else 0)
-    (Sampler.bernoulli (n%d) d p.rateDen_pos (Nat.mod_lt _ p.rateDen_pos).le)
+    (Sampler.bernoulli (n%d) d hd (Nat.mod_lt _ hd).le)
 
-theorem roundCount_normalized (p : Parameters) (m : Nat) (x : Int) :
-    (roundCount p m x).Normalized := by
-  unfold roundCount
-  dsimp only
-  split
-  · exact Sampler.pure_normalized _
+theorem roundNumerator_normalized (d : Nat) (hd : 0 < d) (m n : Nat) :
+    (roundNumerator d hd m n).Normalized := by
+  unfold roundNumerator
   split
   · exact Sampler.pure_normalized _
   · exact Sampler.map_normalized _ _ (Sampler.bernoulli_normalized _ _ _ _)
+
+/-- Nonpositive counts are clamped to zero. The public cap bounds the prefix. -/
+def roundCount (p : Parameters) (m : Nat) (x : Int) : Sampler Nat :=
+  roundNumerator p.rateDen p.rateDen_pos m (x.toNat*p.rateNum)
+
+theorem roundCount_normalized (p : Parameters) (m : Nat) (x : Int) :
+    (roundCount p m x).Normalized := roundNumerator_normalized _ _ _ _
 
 /-- Independently flip the projected bits using the exact rational probability. -/
 def flip (p : Parameters) (b : Bool) : Sampler Bool :=
@@ -170,10 +170,12 @@ theorem scaledCount_gap (a : Nat) (x y : Int) :
   rw [he]
   exact Nat.mul_le_mul_right a h
 
+def keySlotsNum (d s : Nat) (hs : List (K → Nat)) (k : K) (n : Nat) : List Slot :=
+  List.zipWith Slot.mk (hs.map (fun h => h k % s)) (gridWeights d hs.length n)
+
 def keySlots (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (k : K) (x : Int) : List Slot :=
-  List.zipWith Slot.mk (hs.map (fun h => h k % s))
-    (gridWeights p.rateDen hs.length (x.toNat*p.rateNum))
+  keySlotsNum p.rateDen s hs k (x.toNat*p.rateNum)
 
 def slots (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (xs : List (K × Int)) : List Slot :=
@@ -300,5 +302,136 @@ theorem slotProb_gap (p : Parameters) (t u : Slot)
     rw [abs_of_nonneg (sub_nonneg.mpr h''), Nat.sub_eq_zero_of_le h',
       add_zero, Nat.cast_sub h']
 
+
+/-- A full unary slot consumes no entropy. Peel it from the capped quotient. -/
+theorem roundNumerator_succ_run (d : Nat) (hd : 0 < d) (m n : Nat)
+    (h : d ≤ n) (c : Compact.Cursor) :
+    (roundNumerator d hd (m+1) n).run c =
+      ((roundNumerator d hd m (n-d)).run c).map (fun (r,e) => (r+1,e)) := by
+  unfold roundNumerator
+  simp only [Nat.div_eq_sub_div hd h,Nat.mod_eq_sub_mod h]
+  by_cases hq : m ≤ (n-d)/d
+  · have hs : m+1 ≤ (n-d)/d+1 := by omega
+    simp [hq,hs]
+  · have hs : ¬ m+1 ≤ (n-d)/d+1 := by omega
+    simp only [ite_eq_right hq,ite_eq_right hs,Sampler.map,Sampler.run_bind]
+    cases hr : (Sampler.bernoulli ((n-d)%d) d hd (Nat.mod_lt _ hd).le).run c with
+    | none => rfl
+    | some v =>
+      rcases v with ⟨b,e⟩
+      cases b <;> simp <;> omega
+
+theorem roundNumerator_small (d : Nat) (hd : 0 < d) (m n : Nat) (h : n < d) :
+    roundNumerator d hd (m+1) n =
+      Sampler.map (fun b => if b then 1 else 0)
+        (Sampler.bernoulli n d hd h.le) := by
+  unfold roundNumerator
+  simp [Nat.div_eq_of_lt h,Nat.mod_eq_of_lt h]
+
+theorem keySlotsNum_cons (d s : Nat) (h : K → Nat) (hs : List (K → Nat))
+    (k : K) (n : Nat) :
+    keySlotsNum d s (h::hs) k n =
+      ⟨h k % s,min d n⟩ :: keySlotsNum d s hs k (n-d) := rfl
+
+theorem slotProject_zero_run (d : Nat) (hd : 0 < d) (s : Nat) (hs : List (K → Nat))
+    (k : K) (mask : List Bool) (c : Compact.Cursor) :
+    (slotProject d hd (keySlotsNum d s hs k 0) mask).run c = some (mask,c) := by
+  induction hs with
+  | nil => rfl
+  | cons h hs ih =>
+    rw [keySlotsNum_cons,slotProject]
+    simpa [Sampler.bernoulli,Sampler.run_bind] using ih
+
+/-- The proof representation and the capped quotient/remainder implementation
+    agree even on a finite entropy tape, not only in distribution. -/
+theorem keySlotsNum_run (d : Nat) (hd : 0 < d) (s : Nat) (hs : List (K → Nat))
+    (k : K) (n : Nat) (mask : List Bool) (c : Compact.Cursor) :
+    (slotProject d hd (keySlotsNum d s hs k n) mask).run c =
+      (Sampler.map (fun r => setPrefix s hs k r mask) (roundNumerator d hd hs.length n)).run c := by
+  induction hs generalizing n mask c with
+  | nil =>
+    simp [keySlotsNum,slotProject,roundNumerator,Sampler.map,Sampler.run_bind,setPrefix]
+  | cons h hs ih =>
+    rw [keySlotsNum_cons,slotProject]
+    by_cases hn : d ≤ n
+    · have hd0 : d ≠ 0 := Nat.ne_of_gt hd
+      simp only [min_eq_left hn,min_self,Sampler.bernoulli,ite_eq_right hd0,
+        Sampler.run_bind,Sampler.run_pure,Option.bind_eq_bind,Option.bind_some,ite_true]
+      rw [ih (n-d) (mask.set (h k % s) true) c]
+      simp only [Sampler.map,Sampler.run_bind,List.length_cons]
+      rw [roundNumerator_succ_run d hd hs.length n hn c]
+      cases hr : (roundNumerator d hd hs.length (n-d)).run c with
+      | none => rfl
+      | some v =>
+        rcases v with ⟨r,e⟩
+        simp [setPrefix,List.take_succ_cons]
+    · have hn' : n < d := Nat.lt_of_not_ge hn
+      simp only [min_eq_right hn'.le,min_eq_left hn'.le,Nat.sub_eq_zero_of_le hn'.le,
+        Sampler.run_bind,List.length_cons]
+      rw [roundNumerator_small d hd hs.length n hn']
+      simp only [Sampler.map,Sampler.run_bind]
+      cases hr : (Sampler.bernoulli n d hd hn'.le).run c with
+      | none => rfl
+      | some v =>
+        rcases v with ⟨b,e⟩
+        cases b <;> simp [slotProject_zero_run,setPrefix]
+
+theorem slotProject_append_run (d : Nat) (hd : 0 < d) (xs ys : List Slot)
+    (mask : List Bool) (c : Compact.Cursor) :
+    (slotProject d hd (xs++ys) mask).run c =
+      ((slotProject d hd xs mask).bind (slotProject d hd ys)).run c := by
+  induction xs generalizing mask c with
+  | nil => simp [slotProject,Sampler.run_bind]
+  | cons t ts ih =>
+    simp only [List.cons_append,slotProject,Sampler.run_bind]
+    cases hr : (Sampler.bernoulli (min t.weight d) d hd (min_le_right _ _)).run c with
+    | none => rfl
+    | some v =>
+      rcases v with ⟨b,e⟩
+      simp only [Option.bind_eq_bind,Option.bind_some]
+      simpa only [Sampler.run_bind,Option.bind_eq_bind] using ih (if b then mask.set t.address true else mask) e
+
+theorem project_slot_run (p : Parameters) (s : Nat) (hs : List (K → Nat))
+    (xs : List (K × Int)) (mask : List Bool) (c : Compact.Cursor) :
+    (project p s hs xs mask).run c =
+      (slotProject p.rateDen p.rateDen_pos (slots p s hs xs) mask).run c := by
+  induction xs generalizing mask c with
+  | nil => rfl
+  | cons kv rest ih =>
+    rcases kv with ⟨k,x⟩
+    simp only [project,slots,List.flatMap_cons,slotProject_append_run,Sampler.run_bind]
+    rw [keySlots,keySlotsNum_run]
+    simp only [Sampler.map,Sampler.run_bind,roundCount]
+    cases hr : (roundNumerator p.rateDen p.rateDen_pos hs.length (x.toNat*p.rateNum)).run c with
+    | none => rfl
+    | some v =>
+      rcases v with ⟨n,e⟩
+      exact ih _ _
+
+theorem slotRelease_run (p : Parameters) (xs : List Slot)
+    (mask : List Bool) (c : Compact.Cursor) :
+    (slotRelease p xs mask).run c =
+      ((slotProject p.rateDen p.rateDen_pos xs mask).bind (vectorNoise (flip p))).run c := by
+  induction xs generalizing mask c with
+  | nil => simp [slotRelease,slotProject,Sampler.run_bind]
+  | cons t ts ih =>
+    simp only [slotRelease,slotProject,Sampler.run_bind]
+    cases hr : (Sampler.bernoulli (min t.weight p.rateDen) p.rateDen p.rateDen_pos
+        (min_le_right _ _)).run c with
+    | none => rfl
+    | some v =>
+      rcases v with ⟨b,e⟩
+      simp only [Option.bind_eq_bind,Option.bind_some]
+      simpa only [Sampler.run_bind,Option.bind_eq_bind] using ih (if b then mask.set t.address true else mask) e
+
+theorem release_slot_law (p : Parameters) (s : Nat) (hs : List (K → Nat))
+    (xs : List (K × Int)) :
+    (release p s hs xs).law =
+      (slotRelease p (slots p s hs xs) (List.replicate s false)).law := by
+  unfold Sampler.law
+  congr 1
+  funext tape
+  unfold Sampler.logical
+  rw [slotRelease_run,release,Sampler.run_bind,Sampler.run_bind,project_slot_run]
 
 end OpenDP.ALP
