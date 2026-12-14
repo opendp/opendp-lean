@@ -1,222 +1,86 @@
 # OpenDP Lean
 
-Experimental Lean-native implementation of the OpenDP framework, with
-machine-checked mathematical contracts and native language bindings.
-This is a research prototype, not a production DP release.
+[![main CI](https://github.com/opendp/opendp-lean/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/opendp/opendp-lean/actions/workflows/ci.yml?query=branch%3Amain)
 
-## Build and verification
+OpenDP Lean is an open research project exploring the implementation of the
+[OpenDP framework](https://github.com/opendp/opendp) in [Lean](https://lean-lang.org/),
+a programming language and interactive theorem prover. It investigates how
+differentially private algorithms, their privacy accounting, and their
+mathematical proofs can be developed together in a single language.
 
-Install elan, Python 3 and Rust (for the Rust integration tests). On Linux,
-run:
+The prototype includes native bindings for Python, R and Rust, drawing on
+the design of the [OpenDP Library](https://docs.opendp.org/).
+
+## Status
+
+> [!WARNING]
+> **Research prototype only. Do not use this software to protect private data
+> or rely on its outputs for privacy guarantees.**
+>
+> This repository is made available for research and experimentation with
+> synthetic or public data. It is not a supported release of OpenDP, a
+> drop-in replacement for OpenDP, or a commitment to a future OpenDP
+> implementation.
+>
+> There are no commitments to API or ABI compatibility, feature parity,
+> releases, support, maintenance, or security fixes. Any part of the
+> implementation may change or be discontinued without notice.
+
+For the supported OpenDP Library, see
+[OpenDP](https://github.com/opendp/opendp) and its
+[documented limitations](https://docs.opendp.org/en/stable/api/user-guide/limitations.html).
+
+## Research directions
+
+- Machine-checked stability and privacy contracts for executable computations.
+- Verified sampling algorithms and certified numerical privacy accounting.
+- Unified, directional privacy guarantees (MultiDP) and their composition.
+- Native interoperability with external computation and host languages.
+
+Formal proofs establish specific mathematical properties under stated
+assumptions. They do not establish end-to-end security of the software or
+eliminate the trusted execution boundary.
+
+## Building from source
+
+Linux is the primary experimental build and verification target. Install
+[elan](https://github.com/leanprover/elan), Python 3 and Rust, then run
+from the repository root:
 
 ```sh
 lake build OpenDP
 bash scripts/build-native.sh
 ```
 
-The pinned Lean toolchain and Lake dependencies provide the compiler and
-proof library. Linux CI also checks mechanism and numerical proofs,
-generates the C, ctypes and Rust ABI declarations from Lean exports,
-builds the shared library, and runs native, Python and Rust integration
-tests. ABI introspection checks transitive axioms against the permitted
-Lean foundations (propext, Classical.choice and Quot.sound). The C compiler
-checks the exported signatures against emitted definitions.
+To experiment with the Python bindings, run `PYTHONPATH=python python`
+from the repository root in a separate environment from the regular
+OpenDP package.
 
-The Python package can be used by setting `PYTHONPATH=python`; the adapters
-load generated declarations from `build/` on import and initialize the
-native library lazily. Set `OPENDP_LEAN_LIBRARY` before importing to select
-another built library and its accompanying generated bindings. Optional sampler benchmarks are available through
-`lake exe noiseBench`.
+```python
+import opendp.prelude as dp
 
-## Mathematical framework
+space = (dp.int_domain(T=int), dp.absolute_distance())
+measurement = space >> dp.m.then_laplace(scale=2.)
 
-- Domains and metrics are independent descriptors with associated carrier
-  and distance types. MetricSpace defines their compatibility and closeness
-  relation. The native domain registry supplies the same decidable
-  membership predicate to the executable boundary and language adapters.
-- Transformation contains a deterministic computation and stability map;
-  Measurement contains a release computation and privacy map. The verified
-  variants establish domain preservation and stability, or normalization
-  and privacy, respectively.
-- Verified and explicitly trusted computations use the same executable
-  representations and checked combinators. Composition checks actual
-  descriptors, not just carrier types.
-- All measurements use MultiDP. Directional guarantees may carry direct
-  approximate-DP, analytical profile, Rényi, zCDP and GDP representations.
-  Reporting and budget checks use certified numerical bounds where
-  available. Unsupported representations do not supply a certificate.
-  Stateful accounting retains public accounting state, including order
-  grids and, where configured in Lean, PLDs.
-
-The sampler law describes ideal independent uniform bytes. Verified sampler
-constructors establish normalization and their release laws. Native lowering
-uses buffered entropy acquisition, with a finite-refill correspondence
-between the execution and the mathematical sampler. Foreign effects are
-outside the replayable sampler; completed releases commit their unused
-entropy cursor before subsequent computation.
-
-## Native interfaces
-
-Routine public `make_*` and `then_*` constructors for Python, Rust and R
-are generated together from `ffi/generate_constructors.py`. The generator
-checks their declared semantic argument conversions against the Lean-exported
-ABI. Native carrier and metric tags come from Lean, not language-specific
-number tables. Complex combinators and language-specific conversion and
-ownership remain handwritten.
-
-The Python and Rust adapters expose typed scalar, vector and map domains,
-metrics, identity transformations, additive noise, randomized response,
-noisy selection and checked computation composition. Python additionally
-exposes MultiDP reporting and budgets, foreign constructors, and fixed
-pure-DP adaptive composition. The available operations and carrier/metric
-combinations are determined by native constructors. Python and Rust do not
-yet expose every Lean operation.
-
-Intentional differences from Rust OpenDP include the unified MultiDP
-privacy map, separate integer and floating-point domains, and continuous
-noise sampling for floating-point releases. Mechanisms use exact internal
-arithmetic and certified release rounding where required. Machine-width
-interchange is distinct from the internal mathematical types.
-
-`make_laplace(domain, metric, scale)` and `make_gaussian(domain, metric,
-scale)` accept scalar domains with absolute distance and vector domains
-with L1 or L2 distance, respectively. Both also have `then_` constructors.
-The input carrier and sensitivity dtype are independent: the bindings
-support signed and unsigned 8-, 16-, 32- and 64-bit integers and binary32
-and binary64 floats. Integer releases saturate to the carrier range;
-floating releases use continuous noise with certified rounding instead
-of a caller-selected lattice granularity `k`. The privacy map returns
-MultiDP guarantees rather than requiring an output measure argument.
-
-Canonical scalar noise is available as `make_canonical_noise` and
-`then_canonical_noise` for floating-point domains with absolute distance.
-The finite nonnegative sensitivity `d_in` and a privacy guarantee specify
-the desired tradeoff. The guarantee is sampled on a finite epsilon grid;
-the resulting measurement reports its own certified profile, not the
-original RDP, zCDP or GDP certificates. Always account using that map.
-The directed affine quantile evaluator and rounded sampler are proved
-against the exact reference distribution.
-
-Thresholded noise is available as `make_laplace_threshold` and
-`make_gaussian_threshold` (and their `then_` forms). Use a map domain
-with integer keys and integer or floating-point values, and the joint
-`l01inf_distance` or `l02inf_distance`, respectively. Gaussian also
-supports `l01inf_distance`, with an exact majorization bound on
-squared L2 sensitivity. The radius is
-`(l0, lp, linf)`. Thresholds are exact integers for integer values or
-finite numbers in the value's floating-point format. The mechanism
-retains the strict upper tail for nonnegative thresholds and the strict
-lower tail for negative thresholds. Explicit zero values are equivalent
-to absent keys. Integer thresholding precedes saturation; continuous
-thresholding uses the canonical rounded release. NaN-enabled float
-domains are incompatible; shared infinities remain fixed.
-
-The privacy map returns approximate DP for Laplace and approximate zCDP
-for Gaussian. Finite, supported sensitivity bounds calibrate the
-shared-support privacy cost and the probability of retaining an
-exclusive key. Both integer mechanisms use the same majorization-based
-exclusive-support calculation. Gaussian tail accounting uses a conservative
-certified envelope rather than exact numerical summation of the Gaussian tail.
-A zero scale gives a deterministic thresholded release and certifies
-privacy only for distances forcing equality of the zero-padded values.
-
-The generated ABI supplies typed opaque handles; C implements initialization,
-ownership transfer and bulk interchange. The native implementation is
-authoritative for descriptor compatibility, membership, stability and
-privacy accounting. Language adapters handle public constructor syntax,
-value interchange and release decoding.
-
-### R adapter (experimental)
-
-With R and its development headers installed, run `bash scripts/build-r.sh`
-after the native build. This stages and installs a conventional R package
-under `build/r-library`, with the native library and its runtime bundled.
-The package is named `opendplean` to distinguish it from the existing OpenDP R package.
-Use `library(opendplean, lib.loc = "build/r-library")` from the repository root.
-
-```r
-d <- int_domain("i32", bounds = c(-10, 10))
-s <- make_space(d, absolute_distance())
-m <- chain(make_identity(s), then_laplace(scale = 2))
-check(m, 1, privacy_budget(approx_dp = c(1, 0)))
-invoke(m, 4)
-# The existing OpenDP R callable convention is also available:
-m(arg = 4)
-then_noise <- to_then(make_laplace)
-s |> then_noise(scale = 2)
+assert measurement.check(1, (0.5, 0.))
+print(measurement(42))  # synthetic input
 ```
 
-R exposes native domains, metrics, spaces, transformations, measurements,
-composition, postprocessing, privacy reports and adaptive accounting. Exact
-64-bit integers outside the safe R numeric range use decimal strings;
-integer vectors containing such values are returned as character vectors.
-Map values are lists of key/value pairs, and noisy selection returns native
-zero-based indices. Missing values (NA) and classed numeric vectors (including factors and
-bit64 integer64) are rejected; NaN is separate.
-Public parameter calibration is available through `binary_search`,
-`binary_search_param`, and `binary_search_chain`. These functions search
-public monotonic predicates and do not execute private computations.
-The adapter is single-threaded and must not be unloaded or mixed with a
-separately initialized binding in the same process. Foreign R callbacks
-require the same feature opt-ins and mathematical contracts as Python. Callback errors produce native failures. Native closures retain their R
-callbacks until the last native owner is released. Avoid explicit cross-language
-reference cycles (for example, a callback capturing its own measurement). R callbacks must run on
-the interpreter thread.
+The R bindings can also be built with `bash scripts/build-r.sh` after
+installing R and its development headers.
 
-## Extrinsic computations
+## Documentation
 
-The Python and R feature flags are independent, disabled by default, and checked
-at construction time only:
+- [Technical notes](TECHNICAL.md): mathematical framework, native interfaces,
+  verification and trusted execution assumptions.
+- [Numerical experiments](NUMERICS.md): certified numerical arithmetic.
+- [Lean source](OpenDP/): definitions, implementations and proofs.
+- [Integration tests](tests/): examples of the experimental interfaces.
+- [A Programming Framework for OpenDP](https://opendp.org/files/2025/11/opendp_programming_framework_11may2020_1_01.pdf):
+  the conceptual framework underlying the research.
 
-- `honest-but-curious` permits user-asserted computation contracts and
-  standalone privacy bounds and curves.
-- `unproven` permits library-maintained computations whose contracts are
-  not yet formally verified.
+## Feedback
 
-Disabling a feature does not revoke an existing computation. Neither flag
-changes a Lean theorem or proves the asserted contract.
-
-Foreign transformations must be deterministic, preserve the output domain
-and satisfy the asserted stability map. Foreign measurements must use
-independent randomness and satisfy the asserted privacy map. Maps and
-privacy curves must be pure, conservative and thread-safe; failures must
-not depend on private data. Curves must describe the same pair of laws.
-Foreign callbacks can fail without supplying a certificate. Their native
-closures retain the foreign context; callbacks borrow their input and
-return an owned result or failure. Avoid reference cycles that retain the
-callback through its own captured objects, and callbacks during interpreter
-shutdown.
-
-Host-language postprocessing is separate: it runs only after a private
-release and must depend solely on that release and public state. It does
-not grant access to the original private input.
-
-## Trusted execution boundary
-
-Mathematical privacy theorems apply to the stated domain, metric, and ideal
-release law. Native execution additionally trusts the Lean kernel and
-foundations, compiler, runtime, C shim, foreign-language adapters, and OS
-entropy. The finite-refill theorem does not verify OS randomness,
-allocation failures, interruptions, timing or other observable resource
-behavior. Invalid input rejection is not a private operation on a larger
-domain. Foreign execution adds the caller's asserted contracts to the
-trusted boundary.
-
-Native callers must initialize once before concurrent use and attach and
-detach foreign threads. Returned handles are owned; input handles are
-borrowed. Retain an independent reference before sharing ownership, and
-keep arguments alive until invocation completes. The shim marks reachable
-objects multithreaded before publication. This assumes valid pointers,
-lengths and handle kinds, and immutable or properly synchronized objects.
-The library is not a sandbox for malicious native callers. Runtime unloading
-and reinitialization are unsupported.
-
-The native fixed-budget queryable shares its remaining allocation across
-copies, reserves an allocation before release, and does not refund it on
-execution failure. Postprocessing exceptions occur after the private
-release. The mutable Python accountant rejects overlapping updates and
-returns snapshots of completed accounting states.
-
-Linux is the routine verification target. Production side-channel
-hardening, broader language/platform support (including Windows),
-and full OpenDP API parity remain future work.
+Research discussion and feedback are welcome through
+[GitHub issues](https://github.com/opendp/opendp-lean/issues).
+There is no commitment to respond to issues or maintain the prototype.
