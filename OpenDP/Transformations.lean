@@ -15,3 +15,5 @@ public import OpenDP.Transformations.NativeReduction
 public import OpenDP.Transformations.BoundedVectorSum
 
 public import OpenDP.Transformations.RowMoments
+
+public import OpenDP.Transformations.NativeMoments

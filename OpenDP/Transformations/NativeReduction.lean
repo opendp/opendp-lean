@@ -89,21 +89,21 @@ theorem nativeFloat_decode_of_finite (x : Float)
   obtain ⟨q,hq,hr⟩ := Model.Algebraic.exists_toRat?_of_isFinite h
   exact ⟨q,hq,hr⟩
 
-/-- A native packed left fold stays finite and has bounded absolute error
+/-- A native list left fold stays finite and has bounded absolute error
     under public bounds on input length and exact input magnitude. The
     extra leaf in the magnitude budget is the public zero seed. -/
-theorem nativeLeftSum_error (xs : FloatArray) (n : Nat) (C : Rat)
-    (hC : 0 ≤ C) (hs : xs.size ≤ n)
-    (hb : ∀ x ∈ xs.data.toList, ∃ q : Rat, decodeFloat x = some q ∧ |q| ≤ C)
+theorem nativeListSum_error (xs : List Float) (n : Nat) (C : Rat)
+    (hC : 0 ≤ C) (hs : xs.length ≤ n)
+    (hb : ∀ x ∈ xs, ∃ q : Rat, decodeFloat x = some q ∧ |q| ≤ C)
     (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
     (hlimit : (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
       ((n : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal) :
-    ∃ q : Rat, decodeFloat (nativeLeftSum xs) = some q ∧
-      |(q : ℝ) - ((xs.data.toList.map (fun x => (decodeFloat x).getD 0)).sum : Rat)| ≤
+    ∃ q : Rat, decodeFloat (xs.foldl (· + ·) 0) = some q ∧
+      |(q : ℝ) - ((xs.map (fun x => (decodeFloat x).getD 0)).sum : Rat)| ≤
         2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
           ((n : ℝ) + 1) * (C : ℝ) := by
-  let t := (ReductionTree.leftChain (0 : Float) xs.data.toList).map Numerics.ofFloat
-  have hleaves : t.leaves = ((0 : Float) :: xs.data.toList).map Numerics.ofFloat := by
+  let t := (ReductionTree.leftChain (0 : Float) xs).map Numerics.ofFloat
+  have hleaves : t.leaves = ((0 : Float) :: xs).map Numerics.ofFloat := by
     simp [t, ReductionTree.leaves_leftChain]
   have hz : decodeFloat (0 : Float) = some 0 := by
     change some (FloatLib.Numerics.Dyadic.mk
@@ -125,31 +125,33 @@ theorem nativeLeftSum_error (xs : FloatArray) (n : Nat) (C : Rat)
     rw [Model.Algebraic.toReal_of_toRat?_eq_some hq]
     exact_mod_cast hqC
   have hd : t.depth ≤ n := by
-    have hs' : xs.data.size ≤ n := hs
-    simpa [t, ReductionTree.depth_leftChain] using hs'
+    simpa [t, ReductionTree.depth_leftChain] using hs
   have hlen : t.leaves.length ≤ n + 1 := by
     rw [hleaves, List.length_map, List.length_cons]
-    have hs' : xs.data.toList.length ≤ n := by
-      simpa using (show xs.data.size ≤ n from hs)
-    exact Nat.add_le_add_right hs' 1
+    exact Nat.add_le_add_right hs 1
   have ha : t.sumAbs Model.toReal ≤ ((n : ℝ) + 1) * (C : ℝ) := by
     apply (reductionSumAbs_le t (C : ℝ) hmag).trans
     apply mul_le_mul_of_nonneg_right _ (by exact_mod_cast hC)
     exact_mod_cast hlen
   obtain ⟨hr,he⟩ := reductionLinearCertificate t n (((n : ℝ) + 1) * (C : ℝ))
     (by decide) hfinite hd ha hsmall (by simpa only [mul_assoc] using hlimit)
-  have hresult : (Numerics.ofFloat (nativeLeftSum xs)).isFinite = true := by
-    rw [nativeLeftSum_schedule]
+  have schedule : Numerics.ofFloat (xs.foldl (· + ·) 0) = t.eval Model.add id := by
+    change Numerics.ofFloat (xs.foldl (· + ·) 0) =
+      ((ReductionTree.leftChain (0 : Float) xs).map Numerics.ofFloat).eval Model.add id
+    rw [← nativeReduction_eq, ReductionTree.eval_leftChain]
+    rfl
+  have hresult : (Numerics.ofFloat (xs.foldl (· + ·) 0)).isFinite = true := by
+    rw [schedule]
     exact (Model.ReductionTree.InRange.finiteEval (by decide) hr).isFinite_eval
   obtain ⟨q,hq,hqr⟩ := nativeFloat_decode_of_finite _ hresult
   refine ⟨q,hq,?_⟩
-  have hdecode (x : Float) (hx : x ∈ xs.data.toList) :
+  have hdecode (x : Float) (hx : x ∈ xs) :
       (Numerics.ofFloat x).toReal = (((decodeFloat x).getD 0 : Rat) : ℝ) := by
     obtain ⟨r,hr,_⟩ := hb x hx
     rw [hr]
     exact (nativeFloat_decode_real x r hr).2
   have hsum : (t.leaves.map Model.toReal).sum =
-      (((xs.data.toList.map (fun x => (decodeFloat x).getD 0)).sum : Rat) : ℝ) := by
+      (((xs.map (fun x => (decodeFloat x).getD 0)).sum : Rat) : ℝ) := by
     rw [hleaves, List.map_map, List.map_cons, List.sum_cons]
     change (Numerics.ofFloat (0 : Float)).toReal + _ = _
     rw [(nativeFloat_decode_real 0 0 hz).2]
@@ -159,8 +161,26 @@ theorem nativeLeftSum_error (xs : FloatArray) (n : Nat) (C : Rat)
     simp only [List.map_map]
     apply List.map_congr_left
     exact hdecode
-  rw [hsum, ← nativeLeftSum_schedule, hqr] at he
+  rw [hsum, ← schedule, hqr] at he
   simpa only [mul_assoc] using he
+
+/-- A native packed left fold stays finite and has bounded absolute error
+    under public bounds on input length and exact input magnitude. The
+    extra leaf in the magnitude budget is the public zero seed. -/
+theorem nativeLeftSum_error (xs : FloatArray) (n : Nat) (C : Rat)
+    (hC : 0 ≤ C) (hs : xs.size ≤ n)
+    (hb : ∀ x ∈ xs.data.toList, ∃ q : Rat, decodeFloat x = some q ∧ |q| ≤ C)
+    (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
+    (hlimit : (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
+      ((n : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal) :
+    ∃ q : Rat, decodeFloat (nativeLeftSum xs) = some q ∧
+      |(q : ℝ) - ((xs.data.toList.map (fun x => (decodeFloat x).getD 0)).sum : Rat)| ≤
+        2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
+          ((n : ℝ) + 1) * (C : ℝ) := by
+  have hs' : xs.data.toList.length ≤ n := by
+    simpa using (show xs.data.size ≤ n from hs)
+  simpa only [nativeLeftSum, packedFold, ← Array.foldl_toList] using
+    nativeListSum_error xs.data.toList n C hC hs' hb hsmall hlimit
 
 /-- Native sum with a public roundoff allowance. Fixed size reuses the
     existing domain descriptor; no data-dependent error is exposed. -/
