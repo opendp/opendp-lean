@@ -672,6 +672,48 @@ noncomputable def makeZCDPAdaptiveComposition (domain : D) (metric : K)
           (fun q e he => (hcost q e he).2) analyst n
     · simp [fixedZCDPMap,hd] at hg
 
+
+/-- Fully adaptive exact zCDP filtering with a single public total cap. -/
+noncomputable def makeZCDPPrivacyFilter (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (budget : Rat) (hb : 0 ≤ budget) :
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  protocol := pureDPFilter (fun x q => (q.val.eval x.val).law)
+    (measurementFilter_normalized domain metric) (fun q => (q.val.map dIn).finiteZCDPCost) budget
+  map := fixedZCDPMap covers [budget]
+  private' x y d g hxy hg := by
+    by_cases hd : covers d = true
+    · have he : PrivacyGuarantee.zCDP budget = g := by
+        simpa [fixedZCDPMap,hd] using hg
+      subst g
+      have hcost (q : CompatibleQuery domain metric A) (e : Rat)
+          (he : (q.val.map dIn).finiteZCDPCost = some e) :
+          ZCDP.Holds e (q.val.eval x.val).law (q.val.eval y.val).law ∧
+          ZCDP.Holds e (q.val.eval y.val).law (q.val.eval x.val).law := by
+        have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
+          rw [q.property.1,q.property.2]
+          exact hcover d x.val y.val hd hxy
+        have hp := q.val.private' x.val y.val dIn
+          (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
+        exact (q.val.map dIn).finiteZCDPCost_sound _ _ hp
+          (measurementFilter_normalized domain metric x q)
+          (measurementFilter_normalized domain metric y q) e he
+      intro analyst n
+      apply PrivacyGuarantee.zCDP_sound
+      · exact budgetFilter_zCDP _ (measurementFilter_normalized domain metric)
+          (fun q => (q.val.map dIn).finiteZCDPCost) budget hb x y
+          (fun q e he => (hcost q e he).1) analyst n
+      · exact budgetFilter_zCDP _ (measurementFilter_normalized domain metric)
+          (fun q => (q.val.map dIn).finiteZCDPCost) budget hb y x
+          (fun q e he => (hcost q e he).2) analyst n
+    · simp [fixedZCDPMap,hd] at hg
+
 end
 
 end OpenDP

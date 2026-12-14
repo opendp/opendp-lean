@@ -605,6 +605,23 @@ def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets : Value) (concentrat
     return packAdaptiveComposition s (cast s.kind.distance_eq.symm raw) slots hs (concentrated != 0)
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
+/-- Fixed total pure-DP or zCDP cap. Admission spends actual certified cost. -/
+@[no_expose, export odp_lean_make_scalar_privacy_filter]
+def ffiMakeScalarPrivacyFilter (s : PackedSpace) (d : Value) (bits : UInt64)
+    (concentrated : UInt8) : Except UInt64 PackedMeasurement := (do
+  let raw ← d.readDistance s.kind
+  let some budget := decodeFloat (Float.ofBits bits) | throw .invalidDistance
+  if 0 ≤ budget then
+    let dIn := cast s.kind.distance_eq.symm raw
+    let covers := fun e => (s.kind.spaceInst.covers e dIn).val
+    if concentrated != 0 then
+      return packBudgetComposition s dIn budget (fun r g => pureDPCharge r g.finiteZCDPCost)
+        (fixedZCDPMap covers [budget])
+    else
+      return packBudgetComposition s dIn budget (fun r g => pureDPCharge r g.finitePureCost)
+        (fixedBudgetMap covers [budget])
+  else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
+
 /-- Native exact-RDP filter. Keep grid validation, admission and the
     declared-cap privacy map in the same verified accounting module. -/
 @[no_expose, export odp_lean_make_exact_rdp_filter]

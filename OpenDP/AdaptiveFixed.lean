@@ -195,6 +195,50 @@ noncomputable def makeAdaptiveComposition (domain : D) (metric : K)
           (fun q e he => (hcost q e he).2) analyst n
     · simp [fixedBudgetMap,hd] at hg
 
+
+/-- Fully adaptive pure-DP filtering with a single public total cap. -/
+noncomputable def makePureDPPrivacyFilter (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (budget : Rat) (hb : 0 ≤ budget) :
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  protocol := pureDPFilter (fun x q => (q.val.eval x.val).law)
+    (measurementFilter_normalized domain metric) (measurementFilterCost domain metric dIn) budget
+  map := fixedBudgetMap covers [budget]
+  private' x y d g hxy hg := by
+    by_cases hd : covers d = true
+    · have he : PrivacyGuarantee.pureDP (Numerics.roundUp budget) = g := by
+        simpa [fixedBudgetMap,hd] using hg
+      subst g
+      have hcost (q : CompatibleQuery domain metric A) (e : Rat)
+          (he : measurementFilterCost domain metric dIn q = some e) :
+          (∀ a, (q.val.eval x.val).law a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) *
+            (q.val.eval y.val).law a) ∧
+          (∀ a, (q.val.eval y.val).law a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) *
+            (q.val.eval x.val).law a) := by
+        have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
+          rw [q.property.1,q.property.2]
+          exact hcover d x.val y.val hd hxy
+        have hp := q.val.private' x.val y.val dIn
+          (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
+        exact ((q.val.map dIn).finitePureCost_sound _ _ hp e he).2
+      intro analyst n
+      apply PrivacyGuarantee.pureDP_sound
+      · apply MaxDivergence.of_exp_bound budget hb
+        exact pureDPFilter_view_bound _ (measurementFilter_normalized domain metric)
+          (measurementFilterCost domain metric dIn) budget hb x y
+          (fun q e he => (hcost q e he).1) analyst n
+      · apply MaxDivergence.of_exp_bound budget hb
+        exact pureDPFilter_view_bound _ (measurementFilter_normalized domain metric)
+          (measurementFilterCost domain metric dIn) budget hb y x
+          (fun q e he => (hcost q e he).2) analyst n
+    · simp [fixedBudgetMap,hd] at hg
+
 end
 
 end OpenDP
