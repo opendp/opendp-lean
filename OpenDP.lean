@@ -261,25 +261,25 @@ def ffiMakeLaplaceThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :
     let threshold ← (t.as .float).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
     (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float)
-      (Q := q.code.denote) false d m scale threshold).map
+      (Q := q.code.denote) false (by decide) d m scale threshold).map
       (packMeasurement ⟨.natFloatMap,.l01Inf q⟩ (.map .nat .float))
   | ⟨⟨.natFloat32Map,.l01Inf q⟩,d,m,_⟩ =>
     let threshold ← (t.as .float32).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
     (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float32)
-      (Q := q.code.denote) false d m scale threshold).map
+      (Q := q.code.denote) false (by decide) d m scale threshold).map
       (packMeasurement ⟨.natFloat32Map,.l01Inf q⟩ (.map .nat .float32))
   | ⟨⟨.intFloatMap,.l01Inf q⟩,d,m,_⟩ =>
     let threshold ← (t.as .float).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
     (makeFloatThresholdFloat (K := IntDomain Int) (A := Float)
-      (Q := q.code.denote) false d m scale threshold).map
+      (Q := q.code.denote) false (by decide) d m scale threshold).map
       (packMeasurement ⟨.intFloatMap,.l01Inf q⟩ (.map .int .float))
   | ⟨⟨.intFloat32Map,.l01Inf q⟩,d,m,_⟩ =>
     let threshold ← (t.as .float32).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
     (makeFloatThresholdFloat (K := IntDomain Int) (A := Float32)
-      (Q := q.code.denote) false d m scale threshold).map
+      (Q := q.code.denote) false (by decide) d m scale threshold).map
       (packMeasurement ⟨.intFloat32Map,.l01Inf q⟩ (.map .int .float32))
   | _ => none
 
@@ -335,26 +335,50 @@ def ffiMakeGaussianThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :
     let threshold ← (t.as .float).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
     (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float)
-      (Q := q.code.denote) true d m scale threshold).map
+      (Q := q.code.denote) true (by decide) d m scale threshold).map
       (packMeasurement ⟨.natFloatMap,.l02Inf q⟩ (.map .nat .float))
   | ⟨⟨.natFloat32Map,.l02Inf q⟩,d,m,_⟩ =>
     let threshold ← (t.as .float32).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
     (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float32)
-      (Q := q.code.denote) true d m scale threshold).map
+      (Q := q.code.denote) true (by decide) d m scale threshold).map
       (packMeasurement ⟨.natFloat32Map,.l02Inf q⟩ (.map .nat .float32))
   | ⟨⟨.intFloatMap,.l02Inf q⟩,d,m,_⟩ =>
     let threshold ← (t.as .float).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
     (makeFloatThresholdFloat (K := IntDomain Int) (A := Float)
-      (Q := q.code.denote) true d m scale threshold).map
+      (Q := q.code.denote) true (by decide) d m scale threshold).map
       (packMeasurement ⟨.intFloatMap,.l02Inf q⟩ (.map .int .float))
   | ⟨⟨.intFloat32Map,.l02Inf q⟩,d,m,_⟩ =>
     let threshold ← (t.as .float32).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
     (makeFloatThresholdFloat (K := IntDomain Int) (A := Float32)
-      (Q := q.code.denote) true d m scale threshold).map
+      (Q := q.code.denote) true (by decide) d m scale threshold).map
       (packMeasurement ⟨.intFloat32Map,.l02Inf q⟩ (.map .int .float32))
+  | ⟨⟨.natFloatMap,.l01Inf q⟩,d,m,_⟩ =>
+    let threshold ← (t.as .float).bind decodeLocation
+    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+    (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float)
+      (Q := q.code.denote) true (by decide) d m scale threshold).map
+      (packMeasurement ⟨.natFloatMap,.l01Inf q⟩ (.map .nat .float))
+  | ⟨⟨.natFloat32Map,.l01Inf q⟩,d,m,_⟩ =>
+    let threshold ← (t.as .float32).bind decodeLocation
+    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+    (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float32)
+      (Q := q.code.denote) true (by decide) d m scale threshold).map
+      (packMeasurement ⟨.natFloat32Map,.l01Inf q⟩ (.map .nat .float32))
+  | ⟨⟨.intFloatMap,.l01Inf q⟩,d,m,_⟩ =>
+    let threshold ← (t.as .float).bind decodeLocation
+    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+    (makeFloatThresholdFloat (K := IntDomain Int) (A := Float)
+      (Q := q.code.denote) true (by decide) d m scale threshold).map
+      (packMeasurement ⟨.intFloatMap,.l01Inf q⟩ (.map .int .float))
+  | ⟨⟨.intFloat32Map,.l01Inf q⟩,d,m,_⟩ =>
+    let threshold ← (t.as .float32).bind decodeLocation
+    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+    (makeFloatThresholdFloat (K := IntDomain Int) (A := Float32)
+      (Q := q.code.denote) true (by decide) d m scale threshold).map
+      (packMeasurement ⟨.intFloat32Map,.l01Inf q⟩ (.map .int .float32))
   | _ => none
 
 /-- Selection uses an explicit algorithm, independent of privacy reporting. -/

@@ -84,8 +84,8 @@ MultiDP guarantees rather than requiring an output measure argument.
 Thresholded noise is available as `make_laplace_threshold` and
 `make_gaussian_threshold` (and their `then_` forms). Use a map domain
 with integer keys and integer or floating-point values, and the joint
-`l01inf_distance` or `l02inf_distance`, respectively. Integer Gaussian
-also supports `l01inf_distance`, with an exact majorization bound on
+`l01inf_distance` or `l02inf_distance`, respectively. Gaussian also
+supports `l01inf_distance`, with an exact majorization bound on
 squared L2 sensitivity. The radius is
 `(l0, lp, linf)`. Thresholds are exact integers for integer values or
 finite numbers in the value's floating-point format. The mechanism
