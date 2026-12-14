@@ -13,12 +13,58 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
+/-- Changing a core relation uses the same witness protocols, including
+    when the new relation uses normalization of their transcript laws. -/
+theorem Protocol.StrongMixture.imp (p : Protocol X Q A) (x y : X) (d : Rat)
+    (H K : Law (History Q A) → Law (History Q A) → Prop)
+    (h : p.StrongMixture x y d H)
+    (hk : ∀ u v, u.IsProbability → v.IsProbability → H u v → K u v) :
+    p.StrongMixture x y d K := by
+  obtain ⟨hd,hd1,v,w,hv⟩ := h
+  refine ⟨hd,hd1,v,w,fun analyst n => ?_⟩
+  obtain ⟨hx,hy,hH⟩ := hv analyst n
+  exact ⟨hx,hy,hk _ _ (v.view_probability false analyst n)
+    (v.view_probability true analyst n) hH⟩
+
+/-- Increasing slack never requires choosing a new good protocol.
+    This is needed when a symmetric admission cost takes the maximum
+    of two directional slack coordinates. -/
+theorem Protocol.StrongMixture.weakenSlack {Q : Type} (p : Protocol X Q A) (x y : X)
+    (d e : Rat) (fallback : A)
+    (H : Law (History Q A) → Law (History Q A) → Prop)
+    (h : p.StrongMixture x y d H) (hle : d ≤ e) (he : e < 1) :
+    p.StrongMixture x y e H := by
+  obtain ⟨v,hx,hy,hc⟩ := Protocol.StrongMixture.prefixDomination p x y d H h
+  have hw : 1-slack e ≤ 1-slack d := by
+    apply tsub_le_tsub_left
+    exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hle)
+  exact p.strongMixture_of_prefixDomination x y v e fallback H
+    (h.1.trans hle) he
+    (fun h => (mul_le_mul' hw le_rfl).trans (hx h))
+    (fun h => (mul_le_mul' hw le_rfl).trans (hy h)) hc
+
 /-- A family of directional Rényi-power bounds, all on the same pair
     of laws. A symmetric certificate includes both directions. -/
 def IndexedRenyiBound (order : J → ℝ) (reverse : J → Bool)
     (bound : J → ℝ≥0∞) (p q : Law A) : Prop :=
   ∀ j, (∑' a, (if reverse j then q a else p a)^(order j) *
     (if reverse j then p a else q a)^(1-order j)) ≤ bound j
+
+/-- A stronger moment budget can be weakened coordinatewise without
+    changing the mechanism-level witness. -/
+theorem IndexedRenyiBound.weaken (order : J → ℝ) (reverse : J → Bool)
+    (b c : J → ℝ≥0∞) (p q : Law A) (h : IndexedRenyiBound order reverse b p q)
+    (hle : ∀ j, b j ≤ c j) : IndexedRenyiBound order reverse c p q :=
+  fun j => (h j).trans (hle j)
+
+/-- A full concentrated-DP core supplies any requested finite grid of
+    orders. No new mixture decomposition is needed for grid extraction. -/
+theorem ZCDP.indexedRenyiBound (rho : Rat) (p q : Law A)
+    (h : ZCDP.Holds rho p q) (order : J → ℝ) (ha : ∀ j, 1 < order j) :
+    IndexedRenyiBound order (fun _ => false)
+      (fun j => ENNReal.ofReal (Real.exp ((rho : ℝ)*order j*(order j-1)))) p q := by
+  intro j
+  simpa using h.2.2 (order j) (ha j)
 
 /-- Strong approximate concurrent composition for any common family of
     exact Rényi moment constraints. Good protocols are chosen once,

@@ -110,6 +110,44 @@ theorem PureRatioBound.push (c : ℝ≥0∞) (p q : Law A)
   · simpa [he] using h a
   · simp [he]
 
+theorem PureRatioBound.mass (c : ℝ≥0∞) (p q : Law A)
+    (h : PureRatioBound c p q) (event : A → Bool) :
+    p.mass event ≤ c*q.mass event := by
+  unfold Law.mass
+  rw [← ENNReal.tsum_mul_left]
+  apply tsum_le_tsum
+  intro a
+  cases he : event a
+  · simp [he]
+  · simpa [he] using h a
+
+/-- The existing symmetric pure-DP to zCDP conversion preserves the
+    stronger transcript semantics at zero slack. -/
+theorem Protocol.strongPure_to_zCDP (p : Protocol X Q A) (x y : X) (e : Rat)
+    (he : 0 ≤ e)
+    (hf : p.StrongMixture x y 0 (PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ)))))
+    (hr : p.StrongMixture y x 0 (PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ))))) :
+    p.StrongMixture x y 0 (ZCDP.Holds (e^2/2)) := by
+  obtain ⟨hd,hd1,v,w,hv⟩ := hf
+  refine ⟨hd,hd1,v,w,fun analyst n => ?_⟩
+  obtain ⟨hx,hy,hcore⟩ := hv analyst n
+  refine ⟨hx,hy,?_⟩
+  have hx' : p.view x analyst n = v.view false analyst n := by
+    rw [hx]
+    funext out
+    simp [Law.mixture,slack]
+  have hy' : p.view y analyst n = v.view true analyst n := by
+    rw [hy]
+    funext out
+    simp [Law.mixture,slack]
+  have hrev : PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ)))
+      (v.view true analyst n) (v.view false analyst n) := by
+    have hh := Protocol.StrongMixture.view p y x 0 _ hr analyst n
+    simpa [hy',hx'] using hh.2.2
+  exact pureDP_zCDP _ _ (v.view_probability false analyst n)
+    (v.view_probability true analyst n) e he
+    (PureRatioBound.mass _ _ _ hcore) (PureRatioBound.mass _ _ _ hrev)
+
 private theorem product_ratio_bound (child : I → Protocol X Q A) (x y : X)
     (factor : I → ℝ≥0∞)
     (hbound : ∀ i h, (child i).prefixWeight x h ≤ factor i*(child i).prefixWeight y h)
@@ -359,19 +397,10 @@ theorem WithMixture.approxDP_of_pureRatio (e d : Rat) (p q : Law A)
     (h : WithMixture d p q (PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ)))))
     (hd1 : d < 1) : ApproxDPBound e d p q := by
   let c := ENNReal.ofReal (Real.exp (e : ℝ))
-  have massBound (u v : Law A) (h : PureRatioBound c u v) (event : A → Bool) :
-      u.mass event ≤ c*v.mass event := by
-    unfold Law.mass
-    rw [← ENNReal.tsum_mul_left]
-    apply tsum_le_tsum
-    intro a
-    cases he : event a
-    · simp [he]
-    · simpa [he] using h a
   intro event
   by_cases hz : d = 0
   · have hh : PureRatioBound c p q := by simpa [hz] using h.2.2
-    exact (massBound p q hh event).trans (le_add_right le_rfl)
+    exact (PureRatioBound.mass c p q hh event).trans (le_add_right le_rfl)
   obtain ⟨pg,qg,pb,qb,_,_,hpb,_,hp,hq,hH⟩ :
     ∃ (pg qg pb qb : Law A),
       pg.IsProbability ∧ qg.IsProbability ∧ pb.IsProbability ∧ qb.IsProbability ∧
@@ -380,7 +409,7 @@ theorem WithMixture.approxDP_of_pureRatio (e d : Rat) (p q : Law A)
   rw [hp,hq,Law.mixture_mass,Law.mixture_mass]
   calc
     _ ≤ (1-slack d)*(c*qg.mass event)+slack d*1 :=
-      add_le_add (mul_le_mul' le_rfl (massBound pg qg hH event))
+      add_le_add (mul_le_mul' le_rfl (PureRatioBound.mass c pg qg hH event))
         (mul_le_mul' le_rfl (pb.mass_le_one_of_probability hpb event))
     _ = c*((1-slack d)*qg.mass event)+slack d := by rw [mul_one]; ac_rfl
     _ ≤ _ := add_le_add (mul_le_mul' le_rfl (le_add_right le_rfl)) le_rfl
