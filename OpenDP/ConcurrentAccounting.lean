@@ -470,4 +470,125 @@ theorem concurrent_accountantRenyiFilter {orders : Array Numerics.Binary64}
     hcost
   simpa only [hzero] using h
 
+
+/-- The first response of a native interactive release may be an error.
+    A failed initialization retains its charged logical slot, but no
+    usable native handle is returned. The status query is public routing,
+    not a second private initialization. -/
+def initializationStatus (s : Except E S) : Except E (Option A) :=
+  match s with
+  | .ok _ => .ok none
+  | .error e => .error e
+
+noncomputable def observedInitProtocol (p : Protocol X Q A)
+    (init : X → Law (Except E p.State))
+    (hi : ∀ x, (init x).IsProbability) :
+    Protocol X (Option Q) (Except E (Option A)) where
+  State := Except E p.State
+  init := init
+  step x s q :=
+    match q with
+    | none => Law.dirac (s,initializationStatus s)
+    | some q =>
+      match s with
+      | .error e => Law.dirac (s,.error e)
+      | .ok t => (p.step x t q).push fun (u,a) =>
+          (.ok u,.ok (some a))
+  init_probability := hi
+  step_probability x s q := by
+    cases q with
+    | none => exact Law.dirac_probability _
+    | some q =>
+      cases s with
+      | error e => exact Law.dirac_probability _
+      | ok t => exact Law.push_probability _ (p.step_probability x t q) _
+
+/-- Observing initialization status reveals precisely the outcome of
+    the original initialization, including its error law. A privacy
+    contract for this protocol must cover that status. -/
+theorem observedInitProtocol_status (p : Protocol X Q A)
+    (init : X → Law (Except E p.State))
+    (hi : ∀ x, (init x).IsProbability) (x : X) :
+    (init x).bind (fun s => (observedInitProtocol p init hi).step x s none) =
+      (init x).push (fun s => (s,initializationStatus (A := A) s)) := by
+  change (init x).bind (fun s => Law.dirac (s,initializationStatus (A := A) s)) = _
+  exact Law.bind_dirac _ _
+
+/-- Interpret one native child creation as admission followed by an
+    immediate status observation. The concrete dependent state type is
+    shared by both operations. -/
+noncomputable def startObservedChild
+    (child : I → Protocol X (Option Q) (Except E (Option A)))
+    (admit : R → I → Option R) (initial : R)
+    (x : X) (s : ConcurrentState child R) (i : I) :
+    Law (ConcurrentState child R × Except E (Option Nat)) :=
+  Law.bind (A := ConcurrentState child R × ConcurrentAnswer (Except E (Option A)))
+    ((concurrentProtocol child admit initial).step x s (.inl i))
+    (fun (a : ConcurrentState child R × ConcurrentAnswer (Except E (Option A))) =>
+      match a.2 with
+      | some (.inl k) =>
+        Law.push (A := ConcurrentState child R × ConcurrentAnswer (Except E (Option A)))
+          ((concurrentProtocol child admit initial).step x a.1 (.inr (k,none)))
+          (fun (b : ConcurrentState child R × ConcurrentAnswer (Except E (Option A))) =>
+            (b.1,match b.2 with
+              | some (.inr (.ok _)) => .ok (some k)
+              | some (.inr (.error e)) => .error e
+              | _ => .ok none))
+      | _ => Law.dirac (a.1,.ok none))
+
+/-- A private initialization error consumes the entire admitted charge
+    and returns the error, rather than masquerading as public rejection.
+    A successful initialization yields the fresh logical handle.
+    The status operation must leave the child's private state unchanged. -/
+theorem concurrentStartObservedChild_law
+    (child : I → Protocol X (Option Q) (Except E (Option A)))
+    (status : (i : I) → (child i).State → Except E (Option A))
+    (hstatus : ∀ i x t, (child i).step x t none = Law.dirac (t,status i t))
+    (admit : R → I → Option R) (initial : R) (x : X)
+    (s : ConcurrentState child R) (i : I) :
+    startObservedChild child admit initial x s i =
+    match admit s.1 i with
+    | none => Law.dirac (s,.ok none)
+    | some next => ((child i).init x).push fun t =>
+        ((next,s.2 ++ [⟨i,t⟩]),(status i t).map fun _ => some s.2.length) := by
+  cases h : admit s.1 i with
+  | none =>
+    unfold startObservedChild
+    rw [show (concurrentProtocol child admit initial).step x s (.inl i) =
+      Law.dirac (s,none) by simp [concurrentProtocol,h],Law.dirac_bind]
+  | some next =>
+    unfold startObservedChild
+    rw [show (concurrentProtocol child admit initial).step x s (.inl i) =
+      ((child i).init x).push (fun t =>
+        ((next,s.2 ++ [⟨i,t⟩]),some (.inl s.2.length))) by
+      simp [concurrentProtocol,h],Law.push_bind]
+    change ((child i).init x).bind _ =
+      ((child i).init x).push (fun t =>
+        ((next,s.2 ++ [⟨i,t⟩]),(status i t).map fun _ => some s.2.length))
+    rw [← Law.bind_dirac]
+    apply congrArg (Law.bind ((child i).init x))
+    funext t
+    let registry := s.2 ++ [⟨i,t⟩]
+    have hidx : s.2.length < registry.length := by simp [registry]
+    have hget : registry[s.2.length]? = some ⟨i,t⟩ := by
+      unfold registry
+      rw [List.getElem?_append_right (Nat.le_refl s.2.length)]
+      simp
+    have hval : registry[s.2.length] = ⟨i,t⟩ := by
+      rw [List.getElem?_eq_getElem hidx] at hget
+      exact Option.some.inj hget
+    have hset : registry.set s.2.length ⟨i,t⟩ = registry := by
+      rw [← hval]
+      exact List.set_getElem_self hidx
+    change Law.push (A := ConcurrentState child R × ConcurrentAnswer (Except E (Option A)))
+      ((concurrentProtocol child admit initial).step x
+        (next,registry) (.inr (s.2.length,none))) _ =
+      Law.dirac ((next,registry),(status i t).map fun _ => some s.2.length)
+    have hstep : (concurrentProtocol child admit initial).step x
+        (next,registry) (.inr (s.2.length,none)) =
+        Law.dirac ((next,registry),some (.inr (status i t))) := by
+      simp [concurrentProtocol,hget,hstatus,Law.dirac_push,hset]
+    rw [hstep,Law.dirac_push]
+    cases status i t <;> rfl
+
 end OpenDP

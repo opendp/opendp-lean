@@ -21,6 +21,20 @@ theorem Law.dirac_bind (a : A) (f : A → Law B) :
   · intro x hx
     simp [Law.dirac,hx]
 
+/-- A deterministic continuation is a pushforward. -/
+theorem Law.bind_dirac (p : Law A) (f : A → B) :
+    p.bind (fun a => Law.dirac (f a)) = p.push f := by
+  classical
+  funext b
+  unfold Law.bind Law.dirac Law.push
+  apply tsum_congr
+  intro a
+  by_cases h : f a = b
+  · subst b
+    simp
+  · have hn : b ≠ f a := Ne.symm h
+    simp [h,hn]
+
 theorem Law.push_bind (p : Law A) (f : A → B) (g : B → Law C) :
     (p.push f).bind g = p.bind (g ∘ f) := by
   funext c
