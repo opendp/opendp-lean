@@ -7,7 +7,7 @@ public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
-public import OpenDP.PLD.Grid
+public import OpenDP.PLD.Certification
 
 @[expose] public section
 

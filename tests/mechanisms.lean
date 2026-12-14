@@ -4,7 +4,7 @@ import OpenDP.Measurements.Laplace
 import OpenDP.Measurements.Gaussian
 import OpenDP.Measurements.Vector
 import OpenDP.Accounting
-import OpenDP.PLD.Grid
+import OpenDP.PLD.Certification
 
 open Lean Elab Command
 open OpenDP
@@ -518,7 +518,7 @@ run_cmd do
   let samples := (Array.range g.size).map fun i =>
     let t := g.ratio i
     max 0 (1/3-t*(2/3)) + max 0 (2/3-t*(1/3))
-  let some a := OpenDP.PLD.State.ofSamples g samples
+  let some a := OpenDP.PLD.State.ofCertifiedSamples g samples
     | throw (IO.userError "randomized-response PLD construction")
   unless a.masses == #[0,0,2^64,0,2*2^64,0,0] &&
       a.deltaAt false 1 == 1/3 && a.deltaAt true 1 == 1/3 do

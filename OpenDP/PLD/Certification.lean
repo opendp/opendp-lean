@@ -1,0 +1,265 @@
+module
+
+public import OpenDP.PLD.Grid
+
+@[expose] public section
+
+open scoped ENNReal
+
+namespace OpenDP.PLD
+
+noncomputable def overlap (p q : Law A) (c : ℝ≥0∞) : ℝ≥0∞ :=
+  ∑' x,min (p x) (c*q x)
+
+theorem overlap_le_one (p q : Law A) (hp : p.IsProbability) (c : ℝ≥0∞) :
+    overlap p q c ≤ 1 := by
+  rw [← hp]
+  exact tsum_le_tsum fun _ => min_le_left _ _
+
+theorem overlap_mono (p q : Law A) (a b : ℝ≥0∞) (h : a ≤ b) :
+    overlap p q a ≤ overlap p q b :=
+  tsum_le_tsum fun _ => min_le_min le_rfl (mul_le_mul' h le_rfl)
+
+theorem overlap_concave (p q : Law A) (lo hi a b : ℝ≥0∞) (hab : a+b=1) :
+    a*overlap p q lo+b*overlap p q hi ≤ overlap p q (a*lo+b*hi) := by
+  unfold overlap
+  rw [← ENNReal.tsum_mul_left,← ENNReal.tsum_mul_left,← tsum_add]
+  apply tsum_le_tsum
+  intro x
+  apply le_min
+  · calc
+      _ ≤ a*p x+b*p x := add_le_add (mul_le_mul' le_rfl (min_le_left _ _))
+        (mul_le_mul' le_rfl (min_le_left _ _))
+      _ = _ := by rw [← add_mul,hab,one_mul]
+  · calc
+      _ ≤ a*(lo*q x)+b*(hi*q x) := add_le_add (mul_le_mul' le_rfl (min_le_right _ _))
+        (mul_le_mul' le_rfl (min_le_right _ _))
+      _ = _ := by rw [add_mul,mul_assoc,mul_assoc]
+
+/-- The finite candidate's overlap is affine between adjacent positive
+    likelihood ratios. Singular atoms have zero overlap. -/
+theorem overlap_affine (u v : Law B) (lo hi a b : ℝ≥0∞)
+    (hlohi : lo ≤ hi) (hab : a+b=1)
+    (hcut : ∀ y, u y ≤ lo*v y ∨ hi*v y ≤ u y) :
+    overlap u v (a*lo+b*hi) = a*overlap u v lo+b*overlap u v hi := by
+  have hlow : lo ≤ a*lo+b*hi := by
+    calc
+      lo = a*lo+b*lo := by rw [← add_mul,hab,one_mul]
+      _ ≤ _ := add_le_add le_rfl (mul_le_mul' le_rfl hlohi)
+  have hhigh : a*lo+b*hi ≤ hi := by
+    calc
+      _ ≤ a*hi+b*hi := add_le_add (mul_le_mul' le_rfl hlohi) le_rfl
+      _ = _ := by rw [← add_mul,hab,one_mul]
+  unfold overlap
+  rw [← ENNReal.tsum_mul_left,← ENNReal.tsum_mul_left,← tsum_add]
+  apply tsum_congr
+  intro y
+  rcases hcut y with h | h
+  · rw [min_eq_left h,min_eq_left (h.trans (mul_le_mul' hlohi le_rfl)),
+      min_eq_left (h.trans (mul_le_mul' hlow le_rfl)),← add_mul,hab,one_mul]
+  · rw [min_eq_right h,min_eq_right ((mul_le_mul' hlohi le_rfl).trans h),
+      min_eq_right ((mul_le_mul' hhigh le_rfl).trans h),add_mul,mul_assoc,mul_assoc]
+
+/-- A finite threshold inside an interval is a convex combination of its
+    endpoints. Express the coefficients in real arithmetic to avoid
+    extended-real subtraction corner cases. -/
+theorem interpolateThreshold (lo c hi : ℝ≥0∞)
+    (hlo : lo ≤ c) (hhi : c ≤ hi) (hlt : lo < hi) (hf : hi ≠ ∞) :
+    ∃ a b : ℝ≥0∞, a+b=1 ∧ c=a*lo+b*hi := by
+  have hlf := ne_top_of_le_ne_top hf (hlo.trans hhi)
+  have hcf := ne_top_of_le_ne_top hf hhi
+  have h1 := (ENNReal.toReal_le_toReal hlf hcf).2 hlo
+  have h2 := (ENNReal.toReal_le_toReal hcf hf).2 hhi
+  have h3 := (ENNReal.toReal_lt_toReal hlf hf).2 hlt
+  let a := (hi.toReal-c.toReal)/(hi.toReal-lo.toReal)
+  let b := (c.toReal-lo.toReal)/(hi.toReal-lo.toReal)
+  have ha : 0 ≤ a := div_nonneg (sub_nonneg.mpr h2) (sub_nonneg.mpr h3.le)
+  have hb : 0 ≤ b := div_nonneg (sub_nonneg.mpr h1) (sub_nonneg.mpr h3.le)
+  have hsum : a+b=1 := by dsimp [a,b]; field_simp; ring
+  have hmix : c.toReal=a*lo.toReal+b*hi.toReal := by
+    dsimp [a,b]
+    field_simp
+    ring
+  refine ⟨ENNReal.ofReal a,ENNReal.ofReal b,?_,?_⟩
+  · rw [← ENNReal.ofReal_add ha hb,hsum,ENNReal.ofReal_one]
+  · calc
+      c = ENNReal.ofReal c.toReal := (ENNReal.ofReal_toReal hcf).symm
+      _ = ENNReal.ofReal (a*lo.toReal+b*hi.toReal) := by rw [hmix]
+      _ = _ := by
+        rw [ENNReal.ofReal_add (mul_nonneg ha ENNReal.toReal_nonneg)
+          (mul_nonneg hb ENNReal.toReal_nonneg),ENNReal.ofReal_mul ha,
+          ENNReal.ofReal_mul hb,ENNReal.ofReal_toReal hlf,ENNReal.ofReal_toReal hf]
+
+/-- Checking a finite pair at its own likelihood-ratio knots suffices
+    for domination at all real thresholds. There is no assumption on how
+    the candidate was computed (e.g. hull or numerical optimization). -/
+theorem dominates_of_knots [Fintype B] (p q : Law A) (u v : Law B)
+    (hp : p.IsProbability) (hu : u.IsProbability) (hv : v.IsProbability)
+    (h : ∀ y, v y ≠ 0 →
+      (∑' x,(p x-(u y/v y)*q x)) ≤ ∑' z,(u z-(u y/v y)*v z)) :
+    Law.HockeyStickLE p q u v := by
+  classical
+  let knots : Finset ℝ≥0∞ := insert 0
+    ((Finset.univ.filter fun y : B => v y ≠ 0).image fun y => u y/v y)
+  have huf (y : B) : u y ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) ((le_tsum u y).trans_eq hu)
+  have hvf (y : B) : v y ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) ((le_tsum v y).trans_eq hv)
+  have hmem (y : B) (hy : v y ≠ 0) : u y/v y ∈ knots := by
+    apply Finset.mem_insert_of_mem
+    exact Finset.mem_image.mpr ⟨y,Finset.mem_filter.mpr ⟨Finset.mem_univ _,hy⟩,rfl⟩
+  have hfinite (k : ℝ≥0∞) (hk : k ∈ knots) : k ≠ ∞ := by
+    rcases Finset.mem_insert.mp hk with rfl | hk
+    · simp
+    · obtain ⟨y,hy,rfl⟩ := Finset.mem_image.mp hk
+      exact ENNReal.div_ne_top (huf y) (Finset.mem_filter.mp hy).2
+  have hendpoint (k : ℝ≥0∞) (hk : k ∈ knots) : overlap u v k ≤ overlap p q k := by
+    rcases Finset.mem_insert.mp hk with rfl | hk
+    · simp [overlap]
+    · obtain ⟨y,hy,rfl⟩ := Finset.mem_image.mp hk
+      have hh := h y (Finset.mem_filter.mp hy).2
+      rw [hockeyStick_eq_overlap _ _ hp,hockeyStick_eq_overlap _ _ hu] at hh
+      exact (ENNReal.sub_le_sub_iff_left (overlap_le_one _ _ hu _) (by simp)).mp hh
+  intro c hc
+  rw [hockeyStick_eq_overlap _ _ hp,hockeyStick_eq_overlap _ _ hu]
+  apply tsub_le_tsub_left
+  change overlap u v c ≤ overlap p q c
+  let lower := knots.filter fun k => k ≤ c
+  have hlne : lower.Nonempty := ⟨0,Finset.mem_filter.mpr ⟨Finset.mem_insert_self _ _,bot_le⟩⟩
+  let lo := lower.max' hlne
+  have hlmem := Finset.mem_filter.mp (Finset.max'_mem lower hlne)
+  let upper := knots.filter fun k => c < k
+  by_cases hupper : upper.Nonempty
+  · let hi := upper.min' hupper
+    have hhmem := Finset.mem_filter.mp (Finset.min'_mem upper hupper)
+    have hcut (y : B) : u y ≤ lo*v y ∨ hi*v y ≤ u y := by
+      by_cases hy : v y = 0
+      · right; simp [hy]
+      have hk := hmem y hy
+      by_cases hr : u y/v y ≤ c
+      · left
+        exact (ENNReal.div_le_iff hy (hvf y)).mp
+          (Finset.le_max' lower _ (Finset.mem_filter.mpr ⟨hk,hr⟩))
+      · right
+        exact (ENNReal.le_div_iff_mul_le (Or.inl hy) (Or.inl (hvf y))).mp
+          (Finset.min'_le upper _ (Finset.mem_filter.mpr ⟨hk,lt_of_not_ge hr⟩))
+    obtain ⟨a,b,hab,he⟩ := interpolateThreshold lo c hi hlmem.2 hhmem.2.le
+      (hlmem.2.trans_lt hhmem.2) (hfinite hi hhmem.1)
+    rw [he,overlap_affine _ _ _ _ _ _ (hlmem.2.trans hhmem.2.le) hab hcut]
+    exact (add_le_add (mul_le_mul' le_rfl (hendpoint lo hlmem.1))
+      (mul_le_mul' le_rfl (hendpoint hi hhmem.1))).trans
+      (overlap_concave _ _ _ _ _ _ hab)
+  · have he : overlap u v c = overlap u v lo := by
+      apply tsum_congr
+      intro y
+      by_cases hy : v y = 0
+      · simp [hy]
+      have hk := hmem y hy
+      have hle : u y/v y ≤ c := by
+        by_contra hn
+        exact hupper ⟨_,Finset.mem_filter.mpr ⟨hk,lt_of_not_ge hn⟩⟩
+      have hl := (ENNReal.div_le_iff hy (hvf y)).mp
+        (Finset.le_max' lower _ (Finset.mem_filter.mpr ⟨hk,hle⟩))
+      rw [min_eq_left hl,min_eq_left (hl.trans (mul_le_mul' hlmem.2 le_rfl))]
+    exact he.le.trans ((hendpoint lo hlmem.1).trans (overlap_mono _ _ _ _ hlmem.2))
+
+/-- Check only occupied bins. The exact reference checker is independent
+    of the hull algorithm. It can be replaced by a verified prefix/suffix
+    sweep without changing the certificate. -/
+def State.Certifies {g : Grid} (a : State g) (samples : Array Rat) : Prop :=
+  a.Valid ∧ samples.size = g.size ∧
+  ∀ i : Fin g.size, a.masses[i.val]! ≠ 0 →
+    min 1 samples[i.val]! ≤ a.deltaAt false (g.ratio i.val)
+
+instance {g : Grid} (a : State g) (samples : Array Rat) : Decidable (a.Certifies samples) :=
+  inferInstanceAs (Decidable (a.Valid ∧ samples.size = g.size ∧
+    ∀ i : Fin g.size, a.masses[i.val]! ≠ 0 →
+      min 1 samples[i.val]! ≤ a.deltaAt false (g.ratio i.val)))
+
+def State.ofCertifiedSamples (g : Grid) (samples : Array Rat) : Option (State g) :=
+  match State.ofSamples g samples with
+  | none => none
+  | some a => if a.Certifies samples then some a else none
+
+theorem State.ofCertifiedSamples_certificate (g : Grid) (samples : Array Rat) (a : State g)
+    (h : State.ofCertifiedSamples g samples = some a) : a.Certifies samples := by
+  unfold State.ofCertifiedSamples at h
+  cases he : State.ofSamples g samples with
+  | none => simp [he] at h
+  | some b =>
+    simp only [he] at h
+    by_cases hb : b.Certifies samples
+    · simp [hb] at h
+      subst a
+      exact hb
+    · simp [hb] at h
+
+/-- The checked candidate dominates the source pair, regardless of the
+    numerical method that selected its hull. The only trusted inputs are
+    the certified upper bounds at the requested grid thresholds. -/
+theorem State.Certifies.sound {g : Grid} (a : State g) (samples : Array Rat)
+    (ha : a.Certifies samples) (p q : Law A) (hp : p.IsProbability)
+    (hs : ∀ i : Fin g.size,
+      (∑' x,(p x-slack (g.ratio i.val)*q x)) ≤ slack samples[i.val]!) :
+    Law.HockeyStickLE p q (a.law false) (a.law true) := by
+  apply dominates_of_knots p q (a.law false) (a.law true) hp
+    (a.law_probability ha.1 false) (a.law_probability ha.1 true)
+  intro y hy
+  have hz : ∀ y : Fin g.size ⊕ Bool, (a.law false) y = 0 →
+      (∑' x,(p x-((a.law false) y/(a.law true) y)*q x)) ≤
+        ∑' z,((a.law false) z-((a.law false) y/(a.law true) y)*(a.law true) z) := by
+    intro y h
+    simp only [h,ENNReal.zero_div,zero_mul,tsub_zero]
+    exact hp.le.trans_eq (a.law_probability ha.1 false).symm
+  cases y with
+  | inl i =>
+    have hm : a.masses[i.val]! ≠ 0 := by
+      intro h
+      apply hy
+      simp [State.law,State.finiteMass,h,slack]
+    let m : Rat := (a.masses[i.val]! : Rat)/g.scale
+    let t := g.ratio i.val
+    have ht : 0 < t := g.ratio_pos _
+    have hmpos : 0 < m := by
+      unfold m
+      exact div_pos (by exact_mod_cast Nat.pos_of_ne_zero hm) (by exact_mod_cast g.scale_pos)
+    have hrat : (a.law false) (.inl i)/(a.law true) (.inl i) = slack t := by
+      change slack m / slack (m/t) = slack t
+      unfold slack
+      rw [← ENNReal.ofReal_div_of_pos (by exact_mod_cast div_pos hmpos ht)]
+      push_cast
+      congr 1
+      have hm' : (m : ℝ) ≠ 0 := ne_of_gt (by exact_mod_cast hmpos)
+      have ht' : (t : ℝ) ≠ 0 := ne_of_gt (by exact_mod_cast ht)
+      field_simp
+    rw [hrat]
+    have hdelta := State.deltaAt_sound a ha.1 false t ht.le
+    change (∑' x : Fin g.size ⊕ Bool, ((a.law false) x-slack t*(a.law true) x)) = _ at hdelta
+    rw [hdelta]
+    have hb := ha.2.2 i hm
+    have hd : (∑' x,(p x-slack t*q x)) ≤ 1 := by
+      rw [← hp]
+      exact tsum_le_tsum fun _ => tsub_le_self
+    have hc : slack (min 1 samples[i.val]!) = min 1 (slack samples[i.val]!) := by
+      unfold slack
+      rw [Rat.cast_min,Rat.cast_one]
+      rcases le_total (samples[i.val]! : ℝ) 1 with h | h
+      · rw [min_eq_right h,min_eq_right (by simpa using ENNReal.ofReal_le_ofReal h)]
+      · rw [min_eq_left h,min_eq_left (by simpa using ENNReal.ofReal_le_ofReal h),ENNReal.ofReal_one]
+    apply (le_min hd (hs i)).trans
+    rw [← hc]
+    exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hb)
+  | inr b =>
+    cases b
+    · exact False.elim (hy (by simp [State.law]))
+    · exact hz _ (by simp [State.law])
+
+theorem State.ofCertifiedSamples_sound {g : Grid} (samples : Array Rat) (a : State g)
+    (ha : State.ofCertifiedSamples g samples = some a)
+    (p q : Law A) (hp : p.IsProbability)
+    (hs : ∀ i : Fin g.size,
+      (∑' x,(p x-slack (g.ratio i.val)*q x)) ≤ slack samples[i.val]!) :
+    Law.HockeyStickLE p q (a.law false) (a.law true) :=
+  State.Certifies.sound a samples (State.ofCertifiedSamples_certificate g samples a ha) p q hp hs
+
+end OpenDP.PLD
