@@ -1120,6 +1120,78 @@ noncomputable def makeRenyiAdaptiveComposition (domain : D) (metric : K)
 
 end
 
+/-- Decode the finite approximate-DP certificate without rounding. -/
+def DirectionalGuarantee.approxDPCost (g : DirectionalGuarantee) : Option (Rat × Rat) := do
+  let b ← g.approxDP
+  let e ← Model.toRat? b.epsilon
+  return (e,b.delta)
+
+theorem DirectionalGuarantee.approxDPCost_sound (g : DirectionalGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (c : Rat × Rat)
+    (hc : g.approxDPCost = some c) :
+    (0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1) ∧ ApproxDPBound c.1 c.2 p q := by
+  cases hb : g.approxDP with
+  | none => simp [DirectionalGuarantee.approxDPCost,hb] at hc
+  | some b =>
+    cases he : Model.toRat? b.epsilon with
+    | none => simp [DirectionalGuarantee.approxDPCost,hb,he] at hc
+    | some e =>
+      have hpair : (e,b.delta) = c := by
+        simpa [DirectionalGuarantee.approxDPCost,hb,he] using hc
+      subst c
+      have h := hg.1 b hb
+      have hreal := decode_epsilon _ _ he
+      have hn : 0 ≤ e := by
+        have hnonneg := h.2.1
+        rw [hreal] at hnonneg
+        exact_mod_cast hnonneg
+      exact ⟨⟨hn,h.2.2.1,h.2.2.2.1⟩,h.2.2.2.2 (e : ℝ) hreal.le⟩
+
+/-- Both directional certificates must cover the admitted query. -/
+def PrivacyGuarantee.approxDPCost (g : PrivacyGuarantee) : Option (Rat × Rat) := do
+  let f ← g.forward.approxDPCost
+  let r ← g.reverse.approxDPCost
+  return (max f.1 r.1,max f.2 r.2)
+
+theorem PrivacyGuarantee.approxDPCost_sound (g : PrivacyGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (c : Rat × Rat)
+    (hc : g.approxDPCost = some c) :
+    (0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1) ∧
+      ApproxDPBound c.1 c.2 p q ∧ ApproxDPBound c.1 c.2 q p := by
+  cases hf : g.forward.approxDPCost with
+  | none => simp [PrivacyGuarantee.approxDPCost,hf] at hc
+  | some f =>
+    cases hr : g.reverse.approxDPCost with
+    | none => simp [PrivacyGuarantee.approxDPCost,hf,hr] at hc
+    | some r =>
+      have he : (max f.1 r.1,max f.2 r.2) = c := by
+        simpa [PrivacyGuarantee.approxDPCost,hf,hr] using hc
+      subst c
+      have hF := g.forward.approxDPCost_sound p q hg.1 f hf
+      have hR := g.reverse.approxDPCost_sound q p hg.2 r hr
+      exact ⟨⟨hF.1.1.trans (le_max_left _ _),hF.1.2.1.trans (le_max_left _ _),
+          max_le hF.1.2.2 hR.1.2.2⟩,
+        ApproxDPBound.weaken _ _ _ _ _ _ hF.2 (le_max_left _ _) (le_max_left _ _),
+        ApproxDPBound.weaken _ _ _ _ _ _ hR.2 (le_max_right _ _) (le_max_right _ _)⟩
+
+/-- Convert exact accounting coordinates into the public certificate. -/
+theorem ApproxDPBound.roundUp (e d : Rat) (p q : Law A)
+    (he : 0 ≤ e) (hd : 0 ≤ d) (hd1 : d ≤ 1) (h : ApproxDPBound e d p q) :
+    (⟨Numerics.roundUp e,d⟩ : ApproxDP).Holds p q := by
+  refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),
+    (show (0 : EReal) ≤ ((e : ℝ) : EReal) by exact_mod_cast he).trans
+      (Numerics.roundUp_sound _),hd,hd1,?_⟩
+  intro t ht event
+  have ht' : (e : ℝ) ≤ t := by
+    exact_mod_cast (Numerics.roundUp_sound e).trans ht
+  exact (h event).trans (add_le_add
+    (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr ht')) le_rfl) le_rfl)
+
+def approxDPBudgetMap (covers : T → Bool) (budget : Rat × Rat) (d : T) :
+    Option PrivacyGuarantee :=
+  if covers d then some (PrivacyGuarantee.symmetric
+    {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩}) else none
+
 /-- Extract a symmetric approximate-zCDP certificate from the two
     directional certificates, including the existing pure-DP conversion. -/
 def PrivacyGuarantee.approxZCDPCost (g : PrivacyGuarantee) : Option ZCDPRepresentation := do
@@ -1392,6 +1464,51 @@ noncomputable def makeZCDPAdaptiveComposition (domain : D) (metric : K)
         PrivacyGuarantee.Holds,PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,
         OptionalHolds] using And.intro hf hr
     · simp [fixedApproxZCDPMap,hd] at hg
+
+/-- Fully adaptive approximate-DP filter with a public total budget. -/
+noncomputable def makeApproxDPPrivacyFilter (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (budget : Rat × Rat) (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 ≤ 1) :
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  protocol := budgetProtocol (fun x q => (q.val.eval x.val).law)
+    (measurementFilter_normalized domain metric)
+    (fun r q => (q.val.map dIn).approxDPCost.bind (scalarBudgetCharge r)) budget
+  map := approxDPBudgetMap covers budget
+  private' x y d g hxy hg := by
+    by_cases hd : covers d = true
+    · have he : PrivacyGuarantee.symmetric
+          {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩} = g := by
+        simpa [approxDPBudgetMap,hd] using hg
+      subst g
+      have hcost (q : CompatibleQuery domain metric A) (c : Rat × Rat)
+          (h : (q.val.map dIn).approxDPCost = some c) :
+          (0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1) ∧
+          ApproxDPBound c.1 c.2 (q.val.eval x.val).law (q.val.eval y.val).law ∧
+          ApproxDPBound c.1 c.2 (q.val.eval y.val).law (q.val.eval x.val).law := by
+        have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
+          rw [q.property.1,q.property.2]
+          exact hcover d x.val y.val hd hxy
+        exact (q.val.map dIn).approxDPCost_sound _ _
+          (q.val.private' x.val y.val dIn (q.property.1.symm ▸ x.property)
+            (q.property.1.symm ▸ y.property) hclose) c h
+      intro analyst n
+      have hf := approxDPFilter_run _ (measurementFilter_normalized domain metric)
+        (fun q => (q.val.map dIn).approxDPCost) budget x y
+        (fun q c h => ⟨(hcost q c h).1.2,(hcost q c h).2.1⟩) analyst n budget hb []
+      have hr := approxDPFilter_run _ (measurementFilter_normalized domain metric)
+        (fun q => (q.val.map dIn).approxDPCost) budget y x
+        (fun q c h => ⟨(hcost q c h).1.2,(hcost q c h).2.2⟩) analyst n budget hb []
+      have hF := ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hf
+      have hR := ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hr
+      simpa [Protocol.view,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
+        PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro hF hR
+    · simp [approxDPBudgetMap,hd] at hg
 
 /-- Fully adaptive zCDP filter with a public total mixture budget. -/
 noncomputable def makeZCDPPrivacyFilter (domain : D) (metric : K)

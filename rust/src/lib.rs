@@ -911,20 +911,16 @@ pub fn make_fully_adaptive_composition<D: Domain, M: Metric>(
     Ok(Odometer(v, PhantomData))
 }
 
-/// Constrain an odometer with a fixed total exact privacy budget.
+/// Constrain an odometer with a fixed total privacy budget.
 pub fn make_privacy_filter<D: Domain + 'static, M: Metric + 'static>(
     odometer: Odometer<D, M>, d_in: M::Distance, d_out: PrivacyBudget,
 ) -> Result<Measurement<D, M, OdometerQueryable<D, M>>> {
     use PrivacyBudget::*;
     let d = d_in.pack()?;
     let ptr = match d_out {
-        ApproxDP(e, 0.) | ZCDP(e, 0.) => result(|out| unsafe {
+        ApproxDP(e, delta) | ZCDP(e, delta) => result(|out| unsafe {
             odp_make_scalar_privacy_filter(odometer.0.ptr(), d.ptr(), e.to_bits(),
-                0, u8::from(matches!(d_out, ZCDP(..))), out)
-        })?,
-        ZCDP(e, delta) => result(|out| unsafe {
-            odp_make_scalar_privacy_filter(odometer.0.ptr(), d.ptr(), e.to_bits(),
-                delta.to_bits(), 1, out)
+                delta.to_bits(), u8::from(matches!(d_out, ZCDP(..))), out)
         })?,
         RenyiDP(order, e, delta) => {
             let grid = vec![order].pack()?;
@@ -933,7 +929,6 @@ pub fn make_privacy_filter<D: Domain + 'static, M: Metric + 'static>(
                 odp_make_exact_rdp_filter(odometer.0.ptr(), d.ptr(), grid.ptr(), cap.ptr(), delta.to_bits(), out)
             })?
         }
-        _ => return Err(Error::InvalidDistance),
     };
     Measurement::from_parts(ptr, Rc::new(|v| Ok(OdometerQueryable(Queryable::unpack(v)?))))
 }

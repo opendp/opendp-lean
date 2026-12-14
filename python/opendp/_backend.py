@@ -1280,7 +1280,7 @@ def make_fully_adaptive_composition(input_domain, input_metric, d_in=None):
 def make_privacy_filter(odometer, d_in, d_out):
     """Constrain an odometer to a public, fixed total privacy budget.
 
-    Supports pure-DP, approximate zCDP (delta < 1) and approximate fixed-order RDP budgets.
+    Supports approximate DP, approximate zCDP and approximate fixed-order RDP budgets (delta < 1).
     Admission precedes private execution; rejected queries do not spend
     budget. The resulting queryable retains realized loss reporting.
     """
@@ -1289,8 +1289,6 @@ def make_privacy_filter(odometer, d_in, d_out):
     if not isinstance(d_out, PrivacyBudget):
         raise TypeError("expected PrivacyBudget")
     kind, params = d_out._kind, d_out._parameters
-    if kind == "approx_dp" and params[-1] != 0:
-        raise NotImplementedError("positive slack requires zCDP or RDP")
     space = odometer._space
     distance = _encode(space._distance, d_in)
     cap = _budget_float(params[-2])

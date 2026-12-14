@@ -585,7 +585,7 @@ def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.c
       return (.queryable q,cursor)
     },true⟩
 
-/-- Fixed total pure-DP or approximate zCDP cap. Admission spends actual certified cost. -/
+/-- Fixed total approximate DP or zCDP cap. Admission spends actual certified cost. -/
 @[no_expose, export odp_lean_make_scalar_privacy_filter]
 def ffiMakeScalarPrivacyFilter (v d : Value) (bits deltaBits : UInt64)
     (concentrated : UInt8) : Except UInt64 PackedMeasurement := (do
@@ -602,10 +602,10 @@ def ffiMakeScalarPrivacyFilter (v d : Value) (bits deltaBits : UInt64)
       return packOdometerFilter o dIn cap
         (fun r g => g.approxZCDPCost.bind (approxZCDPCharge r))
         (fun e => if covers e then some guarantee else none)
-    else if delta = 0 then
-      return packOdometerFilter o dIn budget (fun r g => pureDPCharge r g.finitePureCost)
-        (fixedBudgetMap covers [budget])
-    else throw .invalidDistance
+    else
+      return packOdometerFilter o dIn (budget,delta)
+        (fun r g => g.approxDPCost.bind (scalarBudgetCharge r))
+        (approxDPBudgetMap covers (budget,delta))
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- Native exact-RDP filter. Keep grid validation, admission and the
