@@ -919,3 +919,23 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
     | throw (IO.userError "fair bit-vector response rejected")
   unless (epsilon (fair.map true)).toNatBits == 0 do
     throw (IO.userError "fair bit-vector response is not zero-DP")
+
+-- A positive subnormal probability gets one grid atom, and the
+-- optimized unary estimator has denominator 1/2-q, not 1-2q.
+#eval show IO Unit from do
+  unless oueThreshold (Float.ofBits 1) == some 1 &&
+      debiasOUECounts [1,2,3] 4 0.25 == some [0,4,8] &&
+      (debiasOUECounts [1] 4 0.5).isNone do
+    throw (IO.userError "optimized unary threshold or debiasing")
+
+-- Two distinct known categories at q=1/4 have order-two divergence log(5/3).
+#eval show IO Unit from do
+  let some m := makeOptimizedUnaryEncoding 3 0.25
+    | throw (IO.userError "OUE construction")
+  let some r := (m.map true).forward.renyi
+    | throw (IO.userError "missing OUE Rényi certificate")
+  let some values := r.curve #[Numerics.ofFloat 2.]
+    | throw (IO.userError "OUE Rényi curve evaluation")
+  let v := Numerics.toFloat values[0]
+  unless 0.51082562376 ≤ v && v < 0.51082562379 do
+    throw (IO.userError "OUE directed Rényi bound")

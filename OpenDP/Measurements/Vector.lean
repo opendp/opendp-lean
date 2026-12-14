@@ -177,20 +177,20 @@ private def listSplit : List A ≃ Unit ⊕ (A × List A) where
 
 /-- The moment of two independent head/tail releases factors, including
     the zero mass of the empty output. -/
-theorem vectorRenyiMoment_cons (p : A → Sampler B)
+theorem vectorRenyiMoment_consWith (p q : A → Sampler B)
     (a b : A) (xs ys : List A) (alpha : ℝ) (ha : 1 < alpha) :
     (∑' z, (vectorNoise p (a::xs)).law z^alpha *
-      (vectorNoise p (b::ys)).law z^(1-alpha)) =
-    (∑' z, (p a).law z^alpha * (p b).law z^(1-alpha)) *
+      (vectorNoise q (b::ys)).law z^(1-alpha)) =
+    (∑' z, (p a).law z^alpha * (q b).law z^(1-alpha)) *
     (∑' z, (vectorNoise p xs).law z^alpha *
-      (vectorNoise p ys).law z^(1-alpha)) := by
+      (vectorNoise q ys).law z^(1-alpha)) := by
   classical
   let f (z : List B) := (vectorNoise p (a::xs)).law z ^ alpha *
-    (vectorNoise p (b::ys)).law z ^ (1-alpha)
+    (vectorNoise q (b::ys)).law z ^ (1-alpha)
   change (∑' z, f z) = _
   have he : (∑' z, f z) =
       ∑' ab : B × List B, (Law.product (p a).law (vectorNoise p xs).law ab)^alpha *
-        (Law.product (p b).law (vectorNoise p ys).law ab)^(1-alpha) := by
+        (Law.product (q b).law (vectorNoise q ys).law ab)^(1-alpha) := by
     rw [← (listSplit.symm : (Unit ⊕ (B × List B)) ≃ List B).tsum_eq f,
       Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable]
     change (∑' _ : Unit, f []) + (∑' ab : B × List B, f (ab.1::ab.2)) = _
@@ -208,14 +208,23 @@ theorem vectorRenyiMoment_cons (p : A → Sampler B)
     (fun z => ⟨ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
       ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩)
 
+theorem vectorRenyiMoment_cons (p : A → Sampler B)
+    (a b : A) (xs ys : List A) (alpha : ℝ) (ha : 1 < alpha) :
+    (∑' z, (vectorNoise p (a::xs)).law z^alpha *
+      (vectorNoise p (b::ys)).law z^(1-alpha)) =
+    (∑' z, (p a).law z^alpha * (p b).law z^(1-alpha)) *
+    (∑' z, (vectorNoise p xs).law z^alpha *
+      (vectorNoise p ys).law z^(1-alpha)) :=
+  vectorRenyiMoment_consWith p p a b xs ys alpha ha
+
 /-- Independent coordinate log-moment bounds add. The bound can depend
     on a fixed Rényi order; no assumption of quadratic dependence. -/
-theorem vectorLogMoment (p : A → Sampler B) (cost : A → A → ℝ)
+theorem vectorLogMomentWith (p q : A → Sampler B) (cost : A → A → ℝ)
     (x y : List A) (hlen : x.length = y.length) (alpha : ℝ) (ha : 1 < alpha)
     (bound : ∀ a b, (a,b) ∈ x.zip y →
-      (∑' z, (p a).law z^alpha*(p b).law z^(1-alpha)) ≤
+      (∑' z, (p a).law z^alpha*(q b).law z^(1-alpha)) ≤
         ENNReal.ofReal (Real.exp (cost a b))) :
-    (∑' z, (vectorNoise p x).law z^alpha*(vectorNoise p y).law z^(1-alpha)) ≤
+    (∑' z, (vectorNoise p x).law z^alpha*(vectorNoise q y).law z^(1-alpha)) ≤
       ENNReal.ofReal (Real.exp (List.zipWith cost x y).sum) := by
   classical
   induction x generalizing y with
@@ -233,7 +242,7 @@ theorem vectorLogMoment (p : A → Sampler B) (cost : A → A → ℝ)
     | nil => simp at hlen
     | cons b ys =>
       have hlen' : xs.length = ys.length := by simpa using hlen
-      rw [vectorRenyiMoment_cons p a b xs ys alpha ha]
+      rw [vectorRenyiMoment_consWith p q a b xs ys alpha ha]
       calc
         _ ≤ ENNReal.ofReal (Real.exp (cost a b)) *
             ENNReal.ofReal (Real.exp (List.zipWith cost xs ys).sum) :=
@@ -242,6 +251,15 @@ theorem vectorLogMoment (p : A → Sampler B) (cost : A → A → ℝ)
         _ = _ := by
           rw [List.zipWith,List.sum_cons,Real.exp_add,
             ENNReal.ofReal_mul (Real.exp_nonneg _)]
+
+theorem vectorLogMoment (p : A → Sampler B) (cost : A → A → ℝ)
+    (x y : List A) (hlen : x.length = y.length) (alpha : ℝ) (ha : 1 < alpha)
+    (bound : ∀ a b, (a,b) ∈ x.zip y →
+      (∑' z, (p a).law z^alpha*(p b).law z^(1-alpha)) ≤
+        ENNReal.ofReal (Real.exp (cost a b))) :
+    (∑' z, (vectorNoise p x).law z^alpha*(vectorNoise p y).law z^(1-alpha)) ≤
+      ENNReal.ofReal (Real.exp (List.zipWith cost x y).sum) :=
+  vectorLogMomentWith p p cost x y hlen alpha ha bound
 
 /-- The Rényi moment of independent coordinate releases factors,
     so coordinate zCDP costs add for any input and output carrier. -/
