@@ -618,6 +618,96 @@ theorem Protocol.StrongMixture.view (p : Protocol X Q A) (x y : X) (delta : Rat)
     v.view_probability false analyst n,v.view_probability true analyst n,
     w.view_probability false analyst n,w.view_probability true analyst n,hx,hy,hcore⟩
 
+/-- Dominated normalized protocols have identical prefix weights. This
+    handles zero slack without dividing by zero. -/
+theorem Protocol.prefixWeight_eq_of_dominated (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y)
+    (hdom : ∀ h, v.prefixWeight y h ≤ p.prefixWeight x h)
+    (h : History Q A) : p.prefixWeight x h = v.prefixWeight y h := by
+  have hd : ∀ h, (1-slack 0)*v.prefixWeight y h ≤ p.prefixWeight x h := by
+    intro h
+    simpa [slack] using hdom h
+  have hz : ∀ h, p.residualWeight x v y 0 h = 0 := by
+    intro h
+    induction h with
+    | nil => rw [p.residualWeight_nil x v y 0 (by decide)]; simp [slack]
+    | cons qa h ih =>
+      obtain ⟨q,a⟩ := qa
+      have hle := (le_tsum (fun b : A => p.residualWeight x v y 0 ((q,b)::h)) a).trans_eq
+        (p.residualWeight_sum x v y 0 hd h q)
+      rw [ih] at hle
+      exact nonpos_iff_eq_zero.mp hle
+  have he : p.prefixWeight x h - v.prefixWeight y h = 0 := by
+    simpa [Protocol.residualWeight,slack] using hz h
+  exact le_antisymm (tsub_eq_zero_iff_le.mp he) (hdom h)
+
+/-- The manuscript's sufficient condition for a mixture decomposition.
+    One residual protocol works for both inputs and every analyst. -/
+theorem Protocol.strongMixture_of_prefixDomination {Q : Type} (p : Protocol X Q A) (x y : X)
+    (v : Protocol Bool Q A) (delta : Rat) (fallback : A)
+    (core : Law (History Q A) → Law (History Q A) → Prop)
+    (hd : 0 ≤ delta) (hd1 : delta < 1)
+    (hx : ∀ h, (1-slack delta)*v.prefixWeight false h ≤ p.prefixWeight x h)
+    (hy : ∀ h, (1-slack delta)*v.prefixWeight true h ≤ p.prefixWeight y h)
+    (hc : ∀ analyst n, core (v.view false analyst n) (v.view true analyst n)) :
+    p.StrongMixture x y delta core := by
+  refine ⟨hd,hd1,v,?_⟩
+  by_cases hz : delta = 0
+  · have h₀ := p.prefixWeight_eq_of_dominated x v false
+        (fun h => by simpa [hz,slack] using hx h)
+    have h₁ := p.prefixWeight_eq_of_dominated y v true
+        (fun h => by simpa [hz,slack] using hy h)
+    refine ⟨v,fun analyst n => ⟨?_,?_,hc analyst n⟩⟩
+    · funext out
+      exact p.view_linear x v false v false (1-slack delta) (slack delta)
+        (fun h => by rw [h₀ h]; simp [hz,slack]) analyst n out
+    · funext out
+      exact p.view_linear y v true v true (1-slack delta) (slack delta)
+        (fun h => by rw [h₁ h]; simp [hz,slack]) analyst n out
+  have hs0 : slack delta ≠ 0 := by
+    unfold slack
+    exact ne_of_gt (ENNReal.ofReal_pos.mpr (by exact_mod_cast (lt_of_le_of_ne hd (Ne.symm hz))))
+  have hsf : slack delta ≠ ∞ := by simp [slack]
+  let input : Bool → X := fun b => if b then y else x
+  have hdom : ∀ b h, (1-slack delta)*v.prefixWeight b h ≤ p.prefixWeight (input b) h := by
+    intro b h
+    cases b
+    · exact hx h
+    · exact hy h
+  let w : Bool → History Q A → ℝ≥0∞ := fun b h =>
+    (slack delta)⁻¹*p.residualWeight (input b) v b delta h
+  have hsum : ∀ b h q, (∑' a, w b ((q,a)::h)) = w b h := by
+    intro b h q
+    change (∑' a, (slack delta)⁻¹*p.residualWeight (input b) v b delta ((q,a)::h)) = _
+    rw [ENNReal.tsum_mul_left,p.residualWeight_sum (input b) v b delta (hdom b)]
+  have hf : ∀ b h, w b h ≠ ∞ := by
+    intro b h
+    apply ENNReal.mul_ne_top (by simp [hs0])
+    exact ne_top_of_le_ne_top (by simp)
+      (le_trans tsub_le_self (p.prefixWeight_le_one (input b) h))
+  have h0 : ∀ b, w b [] = 1 := by
+    intro b
+    change (slack delta)⁻¹*p.residualWeight (input b) v b delta [] = 1
+    rw [p.residualWeight_nil (input b) v b delta hd1.le,ENNReal.inv_mul_cancel hs0 hsf]
+  let bad := Protocol.ofPrefixWeights w fallback hsum hf
+  have he : ∀ b h, p.prefixWeight (input b) h =
+      (1-slack delta)*v.prefixWeight b h+slack delta*bad.prefixWeight b h := by
+    intro b h
+    rw [Protocol.ofPrefixWeights_weight w fallback hsum hf h0]
+    change _ = (1-slack delta)*v.prefixWeight b h+
+      slack delta*((slack delta)⁻¹*p.residualWeight (input b) v b delta h)
+    rw [ENNReal.mul_inv_cancel_left hs0 hsf]
+    unfold Protocol.residualWeight
+    rw [add_comm]
+    exact (tsub_add_cancel_of_le (hdom b h)).symm
+  refine ⟨bad,fun analyst n => ⟨?_,?_,hc analyst n⟩⟩
+  · funext out
+    exact p.view_linear x v false bad false (1-slack delta) (slack delta)
+      (he false) analyst n out
+  · funext out
+    exact p.view_linear y v true bad true (1-slack delta) (slack delta)
+      (he true) analyst n out
+
 /-- Embed executable, normalized transitions in the mathematical semantics. -/
 noncomputable def Protocol.ofSampler (init : X → Sampler S)
     (step : X → S → Q → Sampler (S × A))
