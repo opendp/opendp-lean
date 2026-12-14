@@ -83,65 +83,65 @@ private theorem continuousMoment (z d alpha : ℝ) :
 
 /-- The support of canonical rounded encodings partitions the latent
     real up to (at most) unused values. We only need disjointness. -/
-theorem continuousGaussian_zCDP (x y scale : Rat) (hs : scale ≠ 0) :
+theorem continuousGaussian_zCDP (fmt : ReleaseFormat) (x y scale : Rat) (hs : scale ≠ 0) :
     ZCDP.Holds ((x-y)^2/(2*scale^2))
-      (continuousRelease true x scale).law (continuousRelease true y scale).law := by
+      (continuousRelease fmt true x scale).law (continuousRelease fmt true y scale).law := by
   classical
-  let _ : Countable Binary64 := Function.Injective.countable Model.toNatBits_injective
+  let _ : Countable (Model fmt.val) := Function.Injective.countable Model.toNatBits_injective
   let d : ℝ := ((x : ℝ)-(y : ℝ))/(scale : ℝ)
   let C := noiseConstant true
   let mu : Measure ℝ := C • volume
   let f := noiseWeight true
   let g (z : ℝ) := noiseWeight true (z+d)
-  let h (z : ℝ) := releaseReal ((x : ℝ)+(scale : ℝ)*z)
-  let cell (r : Binary64) : Set ℝ :=
-    if r ∈ Set.range roundRelease then h ⁻¹' {Model.toReal r} else ∅
+  let h (z : ℝ) := releaseReal fmt ((x : ℝ)+(scale : ℝ)*z)
+  let cell (r : (Model fmt.val)) : Set ℝ :=
+    if r ∈ Set.range (roundRelease fmt) then h ⁻¹' {Model.toReal r} else ∅
   have hf : Measurable f := noiseWeight_measurable true
   have hg : Measurable g := (noiseWeight_measurable true).comp (by fun_prop)
-  have hh : Measurable h := releaseReal_mono.measurable.comp (by fun_prop)
-  have hcell (r : Binary64) : MeasurableSet (cell r) := by
+  have hh : Measurable h := (releaseReal_mono fmt).measurable.comp (by fun_prop)
+  have hcell (r : (Model fmt.val)) : MeasurableSet (cell r) := by
     unfold cell
     split
     · exact hh (measurableSet_singleton _)
     · exact MeasurableSet.empty
-  have cell_eq (r : Binary64) (hr : r ∈ Set.range roundRelease) :
+  have cell_eq (r : (Model fmt.val)) (hr : r ∈ Set.range (roundRelease fmt)) :
       cell r = h ⁻¹' {Model.toReal r} := ite_eq_left hr
-  have cell_empty (r : Binary64) (hr : r ∉ Set.range roundRelease) :
+  have cell_empty (r : (Model fmt.val)) (hr : r ∉ Set.range (roundRelease fmt)) :
       cell r = ∅ := ite_eq_right hr
-  have hdis : Pairwise (fun r s : Binary64 => Disjoint (cell r) (cell s)) := by
+  have hdis : Pairwise (fun r s : (Model fmt.val) => Disjoint (cell r) (cell s)) := by
     intro r s hrs
     apply Set.disjoint_left.mpr
     intro z hr hz
-    by_cases h1 : r ∈ Set.range roundRelease
-    · by_cases h2 : s ∈ Set.range roundRelease
+    by_cases h1 : r ∈ Set.range (roundRelease fmt)
+    · by_cases h2 : s ∈ Set.range (roundRelease fmt)
       · rw [cell_eq r h1] at hr
         rw [cell_eq s h2] at hz
         have er : h z = Model.toReal r := hr
         have es : h z = Model.toReal s := hz
-        exact hrs (release_range_injOn h1 h2 (er.symm.trans es))
+        exact hrs (release_range_injOn fmt h1 h2 (er.symm.trans es))
       · rw [cell_empty s h2] at hz
         exact hz
     · rw [cell_empty r h1] at hr
       exact hr
   have cell_mass (a : Rat) (weight : ℝ → ℝ≥0∞)
       (he : ∀ obs : ℝ → ℝ≥0∞, Measurable obs →
-        (∑' b : Binary64, (continuousRelease true a scale).law b * obs (Model.toReal b)) =
+        (∑' b : (Model fmt.val), (continuousRelease fmt true a scale).law b * obs (Model.toReal b)) =
           C * lintegral volume (fun z => weight z * obs (h z)))
-      (r : Binary64) :
-      (continuousRelease true a scale).law r = lintegral (mu.restrict (cell r)) weight := by
-    by_cases hr : r ∈ Set.range roundRelease
+      (r : (Model fmt.val)) :
+      (continuousRelease fmt true a scale).law r = lintegral (mu.restrict (cell r)) weight := by
+    by_cases hr : r ∈ Set.range (roundRelease fmt)
     · let obs : ℝ → ℝ≥0∞ := Set.indicator {Model.toReal r} (fun _ => 1)
       have ho : Measurable obs := measurable_const.indicator (measurableSet_singleton _)
-      have hsum : (∑' b : Binary64, (continuousRelease true a scale).law b * obs (Model.toReal b)) =
-          (continuousRelease true a scale).law r := by
+      have hsum : (∑' b : (Model fmt.val), (continuousRelease fmt true a scale).law b * obs (Model.toReal b)) =
+          (continuousRelease fmt true a scale).law r := by
         rw [tsum_eq_single r]
         · simp [obs]
         · intro b hb
-          by_cases hbr : b ∈ Set.range roundRelease
+          by_cases hbr : b ∈ Set.range (roundRelease fmt)
           · have hn : Model.toReal b ≠ Model.toReal r :=
-              fun he => hb (release_range_injOn hbr hr he)
+              fun he => hb (release_range_injOn fmt hbr hr he)
             simp [obs,hn]
-          · rw [continuousRelease_outside true a scale b hbr,zero_mul]
+          · rw [continuousRelease_outside fmt true a scale b hbr,zero_mul]
       have hi := he obs ho
       rw [hsum] at hi
       rw [hi,show mu = C • volume from rfl,Measure.restrict_smul,lintegral_smul_measure]
@@ -151,17 +151,17 @@ theorem continuousGaussian_zCDP (x y scale : Rat) (hs : scale ≠ 0) :
       intro z
       rw [cell_eq r hr]
       by_cases hz : h z = Model.toReal r <;> simp [obs,hz]
-    · rw [continuousRelease_outside true a scale r hr,cell_empty r hr]
+    · rw [continuousRelease_outside fmt true a scale r hr,cell_empty r hr]
       simp
-  have hp (r : Binary64) :
-      (continuousRelease true x scale).law r = lintegral (mu.restrict (cell r)) f :=
-    cell_mass x f (continuousRelease_integral true x scale hs) r
-  have hq (r : Binary64) :
-      (continuousRelease true y scale).law r = lintegral (mu.restrict (cell r)) g :=
-    cell_mass y g (continuousRelease_shift true x y scale hs) r
-  have hft (r : Binary64) : (continuousRelease true x scale).law r ≠ ∞ :=
+  have hp (r : (Model fmt.val)) :
+      (continuousRelease fmt true x scale).law r = lintegral (mu.restrict (cell r)) f :=
+    cell_mass x f (continuousRelease_integral fmt true x scale hs) r
+  have hq (r : (Model fmt.val)) :
+      (continuousRelease fmt true y scale).law r = lintegral (mu.restrict (cell r)) g :=
+    cell_mass y g (continuousRelease_shift fmt true x y scale hs) r
+  have hft (r : (Model fmt.val)) : (continuousRelease fmt true x scale).law r ≠ ∞ :=
     ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  have hgt (r : Binary64) : (continuousRelease true y scale).law r ≠ ∞ :=
+  have hgt (r : (Model fmt.val)) : (continuousRelease fmt true y scale).law r ≠ ∞ :=
     ne_top_of_le_ne_top (by simp) (law_le_one _ _)
   refine ⟨by positivity,fun r => ⟨hft r,hgt r⟩,?_⟩
   intro alpha ha
@@ -181,11 +181,11 @@ theorem continuousGaussian_zCDP (x y scale : Rat) (hs : scale ≠ 0) :
     change E*(noiseConstant true*lintegral volume (noiseWeight true)) = E
     rw [noiseWeight_normalized,mul_one]
   calc
-    _ ≤ ∑' r : Binary64, lintegral (mu.restrict (cell r)) m := by
+    _ ≤ ∑' r : (Model fmt.val), lintegral (mu.restrict (cell r)) m := by
       apply tsum_le_tsum
       intro r
-      change (continuousRelease true x scale).law r ^ alpha *
-        (continuousRelease true y scale).law r ^ (1-alpha) ≤ lintegral (mu.restrict (cell r)) m
+      change (continuousRelease fmt true x scale).law r ^ alpha *
+        (continuousRelease fmt true y scale).law r ^ (1-alpha) ≤ lintegral (mu.restrict (cell r)) m
       rw [hp r,hq r]
       have hg0 (z : ℝ) : g z ≠ 0 := by
         change ENNReal.ofReal (Real.exp _) ≠ 0

@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Core
+public import OpenDP.Numerics.ReleaseRounding
 
 @[expose] public section
 
@@ -129,15 +130,29 @@ def FloatDomain.memberDecidable [LE A] [DecidableRel ((· ≤ ·) : A → A → 
   letI := d.bounds.memberDecidable x
   infer_instance
 
-@[reducible]
-instance : Domain (FloatDomain Float) where
-  Carrier := Float
-  member := FloatDomain.member Float.isNaN
+/-- Native floating carriers differ only in their encoding and release format. -/
+class FloatCarrier (A : Type) where
+  format : Numerics.ReleaseFormat
+  encode : A → FloatLib.Floats.Formats.BinaryInterchange.Model format.val
+  decode : FloatLib.Floats.Formats.BinaryInterchange.Model format.val → A
+  isNaN : A → Bool
+
+instance : FloatCarrier Float where
+  format := Numerics.release64
+  encode := Numerics.ofFloat
+  decode := Numerics.toFloat
+  isNaN := Float.isNaN
+
+instance : FloatCarrier Float32 where
+  format := Numerics.release32
+  encode x := FloatLib.Floats.Formats.BinaryInterchange.Model.ofNatBits x.toBits.toNat
+  decode x := Float32.ofBits x.toNatBits.toUInt32
+  isNaN := Float32.isNaN
 
 @[reducible]
-instance : Domain (FloatDomain Float32) where
-  Carrier := Float32
-  member := FloatDomain.member Float32.isNaN
+instance [LE A] [FloatCarrier A] : Domain (FloatDomain A) where
+  Carrier := A
+  member := FloatDomain.member FloatCarrier.isNaN
 
 structure VectorDomain (D : Type) where
   elementDomain : D

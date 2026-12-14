@@ -87,6 +87,8 @@ class _Code(IntEnum):
     PAIR = 8
     RADIUS = 9
     FLOAT = 10
+    FLOAT32 = 12
+    F32_LIST = 13
 
 
 class Metric(IntEnum):
@@ -109,7 +111,7 @@ class Domain:
             # The packed float space supports the same element-domain predicate.
             return VectorDomain(self, 1).member([value])
         if isinstance(self, VectorDomain):
-            metric = Metric.LENGTH if isinstance(self.element_domain, FloatDomain) else Metric.SYMMETRIC
+            metric = Metric.LENGTH if isinstance(self.element_domain, FloatDomain) and self.element_domain.T is float else Metric.SYMMETRIC
         elif isinstance(self, BoolDomain):
             metric = Metric.DISCRETE
         elif isinstance(self, IntDomain):
@@ -132,7 +134,7 @@ class IntDomain(Domain):
 
 @dataclass(frozen=True)
 class FloatDomain(Domain):
-    T: type = float
+    T: type | str = float
     bounds: tuple | None = None
     nan: bool = False
 
@@ -157,8 +159,10 @@ def int_domain(T=int, *, bounds=None):
 
 
 def float_domain(T=float, *, bounds=None, nan=False):
-    if T is not float:
-        raise TypeError("only binary64 floats are currently supported")
+    if T == "f64":
+        T = float
+    if T is not float and T != "f32":
+        raise TypeError("unsupported floating-point carrier")
     if type(nan) is not bool:
         raise TypeError("nan must be Boolean")
     return FloatDomain(T, None if bounds is None else tuple(bounds), nan)
@@ -170,7 +174,7 @@ def bool_domain():
 
 def atom_domain(T=int, *, bounds=None, nan=False):
     """Deprecated compatibility constructor; returns a canonical domain."""
-    if T is float:
+    if T is float or T in ("f32", "f64"):
         return float_domain(T, bounds=bounds, nan=nan)
     if nan or (T is bool and bounds is not None):
         raise TypeError("unsupported atom parameters")
@@ -398,7 +402,28 @@ def _bits(x):
     return struct.unpack("=Q", struct.pack("=d", x))[0]
 
 
+def _f32_bits(value):
+    x = float(value)
+    try:
+        bits = struct.unpack("=I", struct.pack("=f", x))[0]
+    except (OverflowError, struct.error) as exc:
+        raise ValueError("value is not exactly representable in binary32") from exc
+    y = _f32_value(bits)
+    if not math.isnan(x) and (x != y or (math.isfinite(x) and Fraction(y) != Fraction(value))):
+        raise ValueError("value is not exactly representable in binary32")
+    return bits
+
+
+def _f32_value(bits):
+    return struct.unpack("=f", struct.pack("=I", bits))[0]
+
+
 def _encode(code, value):
+    if code == _Code.FLOAT32:
+        return _Value(_call("value_float32_bits", _f32_bits(value)))
+    if code == _Code.F32_LIST:
+        xs = [_f32_bits(x) for x in value]
+        return _Value(_call("value_f32_array", (c.c_uint64 * len(xs))(*xs), len(xs)))
     if code == _Code.FLOAT:
         x = float(value)
         if not isinstance(value, float) and (not math.isfinite(x) or Fraction(x) != Fraction(value)):
@@ -440,6 +465,15 @@ def _decode(value):
         getter = "value_as_nat" if code == _Code.NAT else "value_as_int64_bits"
         word = _status(getter, h)
         return word if code == _Code.NAT else _signed(word)
+    if code == _Code.FLOAT32:
+        return _f32_value(_status("value_as_float32_bits", h))
+    if code == _Code.F32_LIST:
+        n = _status("value_f32_array_len", h)
+        buf = (c.c_uint64 * n)()
+        status = _call("value_copy_f32_array", h, buf, n)
+        if status:
+            _raise_status("value_copy_f32_array", status)
+        return [_f32_value(x) for x in buf]
     if code in (_Code.RADIUS, _Code.FLOAT):
         getter = "value_as_radius" if code == _Code.RADIUS else "value_as_float_bits"
         return struct.unpack("=d", struct.pack("=Q", _status(getter, h)))[0]
@@ -499,13 +533,14 @@ class Space(_Owned):
         elif code in (_Code.NAT, _Code.NAT_LIST):
             width = _status("space_integer_width", self._h)
             element = int_domain(Nat if width == 0 else f"u{width}", bounds=bounds)
-        elif code in (_Code.F64_ARRAY, _Code.FLOAT):
-            element = float_domain(bounds=bounds, nan=bool(_status("space_nan", self._h)))
+        elif code in (_Code.F64_ARRAY, _Code.FLOAT, _Code.FLOAT32, _Code.F32_LIST):
+            T = "f32" if code in (_Code.FLOAT32, _Code.F32_LIST) else float
+            element = float_domain(T, bounds=bounds, nan=bool(_status("space_nan", self._h)))
         elif code == _Code.BOOL:
             element = bool_domain()
         else:
             raise OpenDPError("unsupported domain carrier")
-        if code in (_Code.NAT_LIST, _Code.INT_LIST, _Code.F64_ARRAY):
+        if code in (_Code.NAT_LIST, _Code.INT_LIST, _Code.F64_ARRAY, _Code.F32_LIST):
             return VectorDomain(element, _optional_value("space_size", self._h))
         return element
 
@@ -529,6 +564,11 @@ def make_space(domain, metric):
     flags = int(lo is not None) + 2 * int(hi is not None) + 4 * int(size is not None)
     n = _word(0 if size is None else size)
     if isinstance(atom, FloatDomain):
+        if atom.T == "f32":
+            a, b = (_f32_bits(0. if x is None else x) for x in (lo, hi))
+            if vector:
+                return Space(_call("space_f32_list", metric, flags, atom.nan, a, b, n))
+            return Space(_call("space_float32", metric, flags, atom.nan, a, b))
         if atom.T is not float:
             raise OpenDPError("unsupported floating-point carrier")
         a, b = (_bits(0. if x is None else x) for x in (lo, hi))
