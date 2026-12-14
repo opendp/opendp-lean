@@ -2,7 +2,7 @@ module
 
 public import OpenDP.Queryable
 public import OpenDP.Dynamic.Registry
-public import OpenDP.Measurements.Poisson
+public import OpenDP.Measurements.PoissonFloatArray
 
 @[expose] public section
 
@@ -657,11 +657,12 @@ def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :
 /-- The executable counterpart of makePoissonExact at the existing
     trusted measurement boundary. Sampling consumes the same cursor as
     the child, and the certified arithmetic is shared with typed construction. -/
-private def poissonRuntime [Domain D]
-    (m : Measurement (VectorDomain D) SymmetricDistance Value (Except Error) Release)
-    (rate : Rat) :
-    Except Error (Measurement (VectorDomain D) SymmetricDistance Value (Except Error) Release) := do
-  if m.inputDomain.size.isSome then throw .domainMismatch
+private def poissonRuntime [Domain D] [MetricSpace D SymmetricDistance]
+    (m : Measurement D SymmetricDistance Value (Except Error) Release)
+    (size : Option Nat) (unpack : Domain.Carrier D → List A)
+    (pack : List A → Domain.Carrier D) (rate : Rat) :
+    Except Error (Measurement D SymmetricDistance Value (Except Error) Release) := do
+  if size.isSome then throw .domainMismatch
   if rate < 0 ∨ 1 < rate then throw .invalidDistance
   let num := rate.num.toNat
   let den := rate.den
@@ -681,8 +682,8 @@ private def poissonRuntime [Domain D]
           { approxDP := some (poissonGroupCertificate ((num : Rat)/den) e b.delta n) })
         eval := fun xs h c => do
           let (sample,next) ← IO.toEIO Error.ofEntropyError
-            ((poissonSample num den hd hn xs).runBuffered h c)
-          m.eval sample h next }
+            ((poissonSample num den hd hn (unpack xs)).runBuffered h c)
+          m.eval (pack sample) h next }
     else throw .invalidDistance
   else throw .invalidDistance
 
@@ -692,11 +693,14 @@ def ffiMakePoisson (p : PackedMeasurement) (bits : UInt64) : Except UInt64 Packe
   let some rate := Model.toRat? (Numerics.ofFloat (Float.ofBits bits)) | throw .invalidDistance
   match p with
   | ⟨⟨.natList,.symmetric⟩,m,_⟩ =>
-    return ⟨⟨.natList,.symmetric⟩,← poissonRuntime m rate,false⟩
+    return ⟨⟨.natList,.symmetric⟩,← poissonRuntime m m.inputDomain.size id id rate,false⟩
   | ⟨⟨.intList,.symmetric⟩,m,_⟩ =>
-    return ⟨⟨.intList,.symmetric⟩,← poissonRuntime m rate,false⟩
+    return ⟨⟨.intList,.symmetric⟩,← poissonRuntime m m.inputDomain.size id id rate,false⟩
   | ⟨⟨.f32List,.symmetric⟩,m,_⟩ =>
-    return ⟨⟨.f32List,.symmetric⟩,← poissonRuntime m rate,false⟩
+    return ⟨⟨.f32List,.symmetric⟩,← poissonRuntime m m.inputDomain.size id id rate,false⟩
+  | ⟨⟨.f64Array,.symmetric⟩,m,_⟩ =>
+    return ⟨⟨.f64Array,.symmetric⟩,← poissonRuntime m m.inputDomain.size
+      (fun xs => xs.data.toList) packFloatPopulation rate,false⟩
   | _ => throw .type : Except Error PackedMeasurement).mapError Error.code
 
 @[export odp_lean_measure_compose]

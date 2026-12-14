@@ -731,3 +731,15 @@ assert empty([1, 1, 2]) == "0" and full([1, 1, 2]) == "3"
 assert empty.check(3, (0., 0.)) and quarter.check(1, (0., 0.25))
 assert not quarter.check(1, (0., 0.125))
 assert quarter.check(2, (0., 0.5)) and not quarter.check(2, (0., 0.25))
+
+# Packed binary64 records use the same population semantics and release
+# path as integer lists, including multiplicity and domain descriptors.
+population = dp.vector_domain(dp.float_domain(bounds=(-4., 4.), nan=False))
+dp.enable_features("honest-but-curious")
+count = dp.m.make_user_measurement(population, metric, len,
+    lambda d: zero if d == 0 else unit, TO=int)
+dp.disable_features("honest-but-curious")
+sampled = dp.c.make_poisson(count, 1.)
+assert sampled.input_space == (population, metric)
+assert sampled([1., 1., 2.]) == 3
+assert dp.c.make_poisson(count, 0.25).check(1, (0., 0.25))
