@@ -19,7 +19,18 @@ def peel (draw : (n : Nat) → Vector A (n+1) → Sampler (Fin (n+1))) :
   | _+1, 0, _ => pure []
   | k+1, n+1, xs =>
     (draw n xs).bind fun i =>
-      map (List.cons xs[i.val]) (peel draw k n (removeCandidate xs i))
+      map (List.cons xs[i.val])
+        (if k = 0 then pure [] else peel draw k n (removeCandidate xs i))
+
+/-- Skip candidate removal after the final draw. The original recursion
+    equation still holds, so the law proofs need not distinguish that case. -/
+private theorem peel_succ
+    (draw : (n : Nat) → Vector A (n+1) → Sampler (Fin (n+1)))
+    (k n : Nat) (xs : Vector A (n+1)) :
+    peel draw (k+1) (n+1) xs =
+      (draw n xs).bind (fun i =>
+        map (List.cons xs[i.val]) (peel draw k n (removeCandidate xs i))) := by
+  cases k <;> rfl
 
 theorem peel_normalized
     (draw : (n : Nat) → Vector A (n+1) → Sampler (Fin (n+1)))
@@ -31,7 +42,7 @@ theorem peel_normalized
     cases n with
     | zero => exact pure_normalized _
     | succ n =>
-      unfold peel
+      rw [peel_succ]
       apply normalized_bind _ _ (hd _ _)
       intro i
       exact map_normalized _ _ (ih _ _)
@@ -52,7 +63,7 @@ theorem peel_point_bound
     | zero => omega
     | succ n =>
       have hn : k ≤ n := Nat.le_of_succ_le_succ hk
-      simp only [peel,law_bind]
+      simp only [peel_succ,law_bind]
       rw [← ENNReal.tsum_mul_left]
       apply tsum_le_tsum
       intro i
@@ -116,7 +127,7 @@ theorem peel_zCDP
         (fun i => (f i).law) (fun i => (g i).law) (hp n xs) (hq n xs) hf hg
         a ha _ _ ((h n xs).2.2 a ha) hc
       rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add] at hb
-      simp only [peel,law_bind]
+      simp only [peel_succ,law_bind]
       change (∑' z, (Law.bind (p n xs).law fun i => (f i).law) z^a *
         (Law.bind (q n xs).law fun i => (g i).law) z^(1-a)) ≤ _
       have he : (rho : ℝ)*a*(a-1) + (((k : Rat)*rho : Rat) : ℝ)*a*(a-1) =
