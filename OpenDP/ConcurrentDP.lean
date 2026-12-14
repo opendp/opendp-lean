@@ -211,4 +211,216 @@ theorem concurrent_strongDP (child : I → Protocol X Q A) (x y : X)
   exact concurrent_exactPureDP good false true factor remaining admit initial valid hinit hrem
     (fun r i next hv ha => ⟨(hcharge r i next hv ha).1,(hcharge r i next hv ha).2.2⟩) hc
 
+/-- Complete a dominated sublaw to any intermediate mass, without
+    increasing it past the original normalized law. -/
+private theorem Law.extendSubprob (q l : Law A) (t : ℝ≥0∞)
+    (hq : q.IsProbability) (ht : t ≤ 1)
+    (hl : ∀ a, l a ≤ q a) (hm : (∑' a, l a) ≤ t) :
+    ∃ g : Law A, (∑' a, g a) = t ∧ ∀ a, l a ≤ g a ∧ g a ≤ q a := by
+  let m := ∑' a, l a
+  have hm1 : m ≤ 1 := hm.trans ht
+  have hmf : m ≠ ∞ := ne_top_of_le_ne_top (by simp) hm1
+  by_cases he : m = 1
+  · have ht' : t = 1 := le_antisymm ht (he ▸ hm)
+    exact ⟨l,he.trans ht'.symm,fun a => ⟨le_rfl,hl a⟩⟩
+  let d := 1-m
+  have hd0 : d ≠ 0 := by
+    intro hz
+    have hh : 1 ≤ m := tsub_eq_zero_iff_le.mp hz
+    exact he (le_antisymm hm1 hh)
+  have hdf : d ≠ ∞ := ne_top_of_le_ne_top (by simp) tsub_le_self
+  let k := (t-m)*d⁻¹
+  have hk : k ≤ 1 := by
+    calc
+      _ ≤ d*d⁻¹ := mul_le_mul' (tsub_le_tsub_right ht m) le_rfl
+      _ = 1 := ENNReal.mul_inv_cancel hd0 hdf
+  let residual : Law A := fun a => q a - l a
+  have hs : m+(∑' a, residual a) = 1 := by
+    calc
+      _ = ∑' a, (l a+residual a) := by rw [tsum_add]
+      _ = ∑' a, q a := by
+        apply tsum_congr
+        intro a
+        unfold residual
+        rw [add_comm]
+        exact tsub_add_cancel_of_le (hl a)
+      _ = 1 := hq
+  have hres : (∑' a, residual a) = d := by
+    apply (ENNReal.add_right_inj hmf).mp
+    exact hs.trans (by
+      change 1 = m+(1-m)
+      rw [add_comm,tsub_add_cancel_of_le hm1])
+  let g : Law A := fun a => l a + k*residual a
+  refine ⟨g,?_,?_⟩
+  · change (∑' a, (l a + k*residual a)) = t
+    rw [tsum_add,ENNReal.tsum_mul_left,hres]
+    change m+((t-m)*d⁻¹)*d = t
+    rw [mul_assoc,ENNReal.inv_mul_cancel hd0 hdf,mul_one,add_comm]
+    exact tsub_add_cancel_of_le hm
+  · intro a
+    refine ⟨le_add_right le_rfl,?_⟩
+    calc
+      _ ≤ l a+1*residual a := add_le_add le_rfl (mul_le_mul' hk le_rfl)
+      _ = q a := by
+        unfold residual
+        rw [one_mul,add_comm,tsub_add_cancel_of_le (hl a)]
+
+/-- Ordinary directional approximate DP admits a common-weight mixture
+    with an exact pure-DP core. No increase in the declared slack is needed. -/
+theorem WithMixture.of_approxDP (e d : Rat) (p q : Law A)
+    (he : 0 ≤ e) (hd : 0 ≤ d) (hd1 : d < 1)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (h : ApproxDPBound e d p q) :
+    WithMixture d p q (PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ)))) := by
+  let c := ENNReal.ofReal (Real.exp (e : ℝ))
+  let t := 1-slack d
+  have hc : 1 ≤ c := by
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr (by exact_mod_cast he))
+  have hc0 : c ≠ 0 := ne_of_gt (lt_of_lt_of_le (by simp) hc)
+  have hcf : c ≠ ∞ := by simp [c]
+  have ht : t ≤ 1 := tsub_le_self
+  have htf : t ≠ ∞ := ne_top_of_le_ne_top (by simp) ht
+  have ht0 : t ≠ 0 := by
+    have hreal : t = ENNReal.ofReal (1-(d : ℝ)) := by
+      unfold t slack
+      rw [ENNReal.ofReal_sub _ (by exact_mod_cast hd),ENNReal.ofReal_one]
+    rw [hreal]
+    exact ne_of_gt (ENNReal.ofReal_pos.mpr (sub_pos.mpr (by exact_mod_cast hd1)))
+  let u : Law A := fun a => min (p a) (c*q a)
+  let m := ∑' a, u a
+  have hu : ∀ a, u a ≤ p a := fun a => min_le_left _ _
+  have hv : ∀ a, u a ≤ c*q a := fun a => min_le_right _ _
+  have hm : m ≤ 1 := (tsum_le_tsum hu).trans_eq hp
+  have hmf : m ≠ ∞ := ne_top_of_le_ne_top (by simp) hm
+  have htrim : (∑' a, (p a - c*q a)) ≤ slack d := hockeyStick_le p q hq c (slack d) hcf h
+  have hs : m+(∑' a, (p a - c*q a)) = 1 := by
+    calc
+      _ = ∑' a, (u a+(p a - c*q a)) := by rw [tsum_add]
+      _ = ∑' a, p a := by
+        apply tsum_congr
+        intro a
+        by_cases ha : c*q a ≤ p a
+        · change min (p a) (c*q a)+(p a - c*q a) = p a
+          rw [min_eq_right ha,add_comm,tsub_add_cancel_of_le ha]
+        · have hh : p a ≤ c*q a := le_of_not_ge ha
+          change min (p a) (c*q a)+(p a - c*q a) = p a
+          rw [min_eq_left hh,tsub_eq_zero_of_le hh,add_zero]
+      _ = 1 := hp
+  have htm : t ≤ m := tsub_le_iff_right.mpr
+    (hs.symm.trans_le (add_le_add le_rfl htrim))
+  have hm0 : m ≠ 0 := by
+    intro hz
+    rw [hz] at htm
+    exact ht0 (nonpos_iff_eq_zero.mp htm)
+  let pg : Law A := fun a => m⁻¹*u a
+  have hpg : pg.IsProbability := by
+    change (∑' a, m⁻¹*u a) = 1
+    rw [ENNReal.tsum_mul_left,show (∑' a, u a) = m from rfl,ENNReal.inv_mul_cancel hm0 hmf]
+  have hscale (a : A) : t*pg a ≤ u a := by
+    calc
+      _ ≤ m*pg a := mul_le_mul' htm le_rfl
+      _ = _ := ENNReal.mul_inv_cancel_left hm0 hmf
+  let l : Law A := fun a => c⁻¹*(t*pg a)
+  have hl (a : A) : l a ≤ q a := by
+    calc
+      _ ≤ c⁻¹*(c*q a) := mul_le_mul' le_rfl ((hscale a).trans (hv a))
+      _ = _ := by rw [← mul_assoc,ENNReal.inv_mul_cancel hc0 hcf,one_mul]
+  have hls : (∑' a, l a) ≤ t := by
+    change (∑' a, c⁻¹*(t*pg a)) ≤ t
+    rw [ENNReal.tsum_mul_left,ENNReal.tsum_mul_left,hpg,mul_one]
+    calc
+      _ = c⁻¹*(1*t) := by rw [one_mul]
+      _ ≤ c⁻¹*(c*t) := mul_le_mul' le_rfl (mul_le_mul' hc le_rfl)
+      _ = _ := by rw [← mul_assoc,ENNReal.inv_mul_cancel hc0 hcf,one_mul]
+  obtain ⟨g,hg,hdom⟩ := Law.extendSubprob q l t hq ht hl hls
+  let qg : Law A := fun a => t⁻¹*g a
+  have hqg : qg.IsProbability := by
+    change (∑' a, t⁻¹*g a) = 1
+    rw [ENNReal.tsum_mul_left,hg,ENNReal.inv_mul_cancel ht0 htf]
+  apply WithMixture.of_dominated d p q pg qg _ hd hd1.le hp hq hpg hqg
+  · exact fun a => (hscale a).trans (hu a)
+  · intro a
+    change t*(t⁻¹*g a) ≤ q a
+    rw [ENNReal.mul_inv_cancel_left ht0 htf]
+    exact (hdom a).2
+  · intro a
+    change pg a ≤ c*qg a
+    calc
+      _ = t⁻¹*(t*pg a) := by rw [← mul_assoc,ENNReal.inv_mul_cancel ht0 htf,one_mul]
+      _ = t⁻¹*(c*l a) := by
+        change _ = t⁻¹*(c*(c⁻¹*(t*pg a)))
+        rw [ENNReal.mul_inv_cancel_left hc0 hcf]
+      _ ≤ t⁻¹*(c*g a) := mul_le_mul' le_rfl (mul_le_mul' le_rfl (hdom a).1)
+      _ = _ := by unfold qg; ac_rfl
+
+/-- Recover ordinary approximate DP from a strong pure-core mixture. -/
+theorem WithMixture.approxDP_of_pureRatio (e d : Rat) (p q : Law A)
+    (h : WithMixture d p q (PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ)))))
+    (hd1 : d < 1) : ApproxDPBound e d p q := by
+  let c := ENNReal.ofReal (Real.exp (e : ℝ))
+  have massBound (u v : Law A) (h : PureRatioBound c u v) (event : A → Bool) :
+      u.mass event ≤ c*v.mass event := by
+    unfold Law.mass
+    rw [← ENNReal.tsum_mul_left]
+    apply tsum_le_tsum
+    intro a
+    cases he : event a
+    · simp [he]
+    · simpa [he] using h a
+  intro event
+  by_cases hz : d = 0
+  · have hh : PureRatioBound c p q := by simpa [hz] using h.2.2
+    exact (massBound p q hh event).trans (le_add_right le_rfl)
+  obtain ⟨pg,qg,pb,qb,_,_,hpb,_,hp,hq,hH⟩ :
+    ∃ (pg qg pb qb : Law A),
+      pg.IsProbability ∧ qg.IsProbability ∧ pb.IsProbability ∧ qb.IsProbability ∧
+      p = Law.mixture d pg pb ∧ q = Law.mixture d qg qb ∧ PureRatioBound c pg qg := by
+    simpa [hz,ne_of_lt hd1] using h.2.2
+  rw [hp,hq,Law.mixture_mass,Law.mixture_mass]
+  calc
+    _ ≤ (1-slack d)*(c*qg.mass event)+slack d*1 :=
+      add_le_add (mul_le_mul' le_rfl (massBound pg qg hH event))
+        (mul_le_mul' le_rfl (pb.mass_le_one_of_probability hpb event))
+    _ = c*((1-slack d)*qg.mass event)+slack d := by rw [mul_one]; ac_rfl
+    _ ≤ _ := add_le_add (mul_le_mul' le_rfl (le_add_right le_rfl)) le_rfl
+
+theorem revealProtocol_strongDP (Q : Type) (reply : X → Law A)
+    (hreply : ∀ x, (reply x).IsProbability) (x y : X) (e d : Rat)
+    (he : 0 ≤ e) (hd : 0 ≤ d) (hd1 : d < 1)
+    (h : ApproxDPBound e d (reply x) (reply y)) :
+    (revealProtocol Q reply hreply).StrongMixture x y d
+      (PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ)))) :=
+  revealProtocol_strongMixture Q reply hreply x y d _ _
+    (WithMixture.of_approxDP e d _ _ he hd hd1 (hreply x) (hreply y) h) hd1
+    (fun p q _ _ hh f => PureRatioBound.push _ p q hh f)
+
+/-- Specialize the exact and mixture budgets to the existing approximate
+    DP scalar admission rule, with no change in numerical accounting. -/
+theorem concurrent_scalarDPFilter (child : I → Protocol X Q A) (x y : X)
+    (cost : I → Rat × Rat) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (hcost : ∀ i, (child i).StrongMixture x y (cost i).2
+      (PureRatioBound (ENNReal.ofReal (Real.exp ((cost i).1 : ℝ))))) :
+    (concurrentProtocol child (fun r i => scalarBudgetCharge r (cost i)) budget).StrongMixture
+      x y budget.2 (PureRatioBound (ENNReal.ofReal (Real.exp (budget.1 : ℝ)))) := by
+  let valid : Rat × Rat → Prop := fun r => 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1
+  apply concurrent_strongDP child x y
+    (fun i => ENNReal.ofReal (Real.exp ((cost i).1 : ℝ)))
+    (fun r => ENNReal.ofReal (Real.exp (r.1 : ℝ)))
+    (fun i => (cost i).2) (fun r => 1-slack r.2)
+    (fun r i => scalarBudgetCharge r (cost i)) budget valid budget.2 hb.2.1 hb.2.2
+    ⟨hb.1,hb.2.1,hb.2.2.le⟩ le_rfl (fun _ _ => tsub_le_self) ?_ ?_ hcost
+  · intro r hr
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr (by exact_mod_cast hr.1))
+  · intro r i next hr h
+    have hn := scalarBudgetCharge_sound r (cost i) next h
+    refine ⟨hn.1,?_,?_⟩
+    · have hd := hcost i
+      rw [← hn.2.2,productSlack_weight _ _ hd.1 hd.2.1.le hn.1.2.1 hn.1.2.2]
+    · rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+      have he : ((cost i).1 : ℝ)+(next.1 : ℝ) = (r.1 : ℝ) := by exact_mod_cast hn.2.1
+      rw [he]
+
 end OpenDP
