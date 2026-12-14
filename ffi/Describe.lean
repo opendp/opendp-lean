@@ -106,7 +106,7 @@ run_cmd do
      ("natList", .natList), ("intList", .intList), ("guarantee", .guarantee),
      ("pair", .pair .nat .nat), ("radius", .radius), ("float", .float),
      ("float32", .float32), ("f32List", .f32List), ("map", .map .nat .nat),
-     ("partition", .partition .nat), ("host", .host)]
+     ("partition", .partition .nat), ("host", .host), ("hostQueryable", .hostQueryable)]
   let tags := codes.map (fun (name, code) => s!"{name}\t{code.tag}") ++
     [s!"list\t{OpenDP.Dynamic.Value.listTag}", s!"queryable\t{OpenDP.Dynamic.Value.queryableTag}"]
   liftIO (IO.FS.writeFile "build/r-tags.tsv" (String.intercalate "\n" tags ++ "\n"))

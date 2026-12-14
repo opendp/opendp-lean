@@ -15,7 +15,7 @@
 .tag <- function(name, ...) as.integer(.status(name, ...))
 .wrap <- function(h, kind, finish = NULL, space = NULL) {
     h <- .require(h)
-    if (kind %in% c("odp_transformation", "odp_measurement", "odp_odometer", "odp_queryable"))
+    if (kind %in% c("odp_transformation", "odp_measurement", "odp_odometer", "odp_queryable", "odp_user_queryable"))
         return(.callable(h, kind, finish, space))
     structure(list(handle = h), class = kind)
 }
@@ -139,6 +139,7 @@ space_metric <- function(space) structure(as.integer(.status("space_metric_tag",
         int = .call("value_int64_bits", .word(x, TRUE)),
         bool = .call("value_bool", .flag(x)),
         host = .call("host_object", 2L, x),
+        hostQueryable = .h(x, "odp_user_queryable"),
         f64Array = .call("encode_float_words", x, FALSE, FALSE),
         natList = .call("encode_words", x, FALSE, FALSE),
         intList = .call("encode_words", x, TRUE, FALSE),
@@ -160,6 +161,7 @@ space_metric <- function(space) structure(as.integer(.status("space_metric_tag",
         int = .unword(.call("value_as_int64_bits", v), 1L),
         bool = as.logical(.status("value_as_bool", v)),
         host = .odp("decode_host", v),
+        hostQueryable = .wrap(v, "odp_user_queryable"),
         f64Array = .call("decode_array", v, 2L),
         natList = .call("decode_array", v, 0L),
         intList = .call("decode_array", v, 1L),
@@ -397,8 +399,23 @@ accountant_add <- function(accountant, guarantee) {
 }
 accountant_guarantee <- function(accountant) .decode(.call("accountant_guarantee", .h(accountant, "odp_accountant")))
 query <- function(queryable, measurement) {
+    if (inherits(queryable, "odp_user_queryable"))
+        return(.decode(.call("user_queryable_eval", queryable$handle,
+                             .encode(odp_tags[["host"]], measurement))))
     release <- .decode(.call("queryable_eval", .h(queryable, "odp_queryable"), .h(measurement, "odp_measurement")))
     .finish(measurement$finish, release)
+}
+.adapt_transition <- function(transition) {
+    if (!is.function(transition)) stop("expected a transition function", call. = FALSE)
+    force(transition)
+    function(v) {
+        q <- .decode(v)
+        .encode(odp_tags[["host"]], transition(q, FALSE))
+    }
+}
+new_queryable <- function(transition) {
+    assert_features("honest-but-curious")
+    .wrap(.call("new_user_queryable", .adapt_transition(transition)), "odp_user_queryable")
 }
 make_adaptive_composition <- function(input_domain, input_metric = NULL, d_in, d_mids) {
     s <- .as_space(input_domain, input_metric)$handle
@@ -491,11 +508,11 @@ make_user_transformation <- function(input_domain, input_metric, output_domain, 
     assert_features(feature)
     s <- make_space(input_domain, input_metric)$handle
     codes <- setNames(odp_tags[c("int", "nat", "bool", "float", "float32",
-                                 "intList", "natList", "f64Array", "f32List", "host")],
-                      c("int", "Nat", "bool", "f64", "f32", "Vec<int>", "Vec<Nat>", "Vec<f64>", "Vec<f32>", "ExtrinsicObject"))
+                                 "intList", "natList", "f64Array", "f32List", "host", "hostQueryable")],
+                      c("int", "Nat", "bool", "f64", "f32", "Vec<int>", "Vec<Nat>", "Vec<f64>", "Vec<f32>", "ExtrinsicObject", "UserQueryable"))
     if (!TO %in% names(codes) || !is.function(privacy_map)) stop("invalid release type or map")
-    .measure(.call("make_extrinsic_measurement", s, .adapt(function_, codes[[TO]]),
-                   .adapt_privacy_map(privacy_map)))
+    name <- if (TO == UserQueryable) "make_extrinsic_queryable_measurement" else "make_extrinsic_measurement"
+    .measure(.call(name, s, .adapt(function_, codes[[TO]]), .adapt_privacy_map(privacy_map)))
 }
 .adapt_privacy_map <- function(fun) {
     force(fun)

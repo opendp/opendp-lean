@@ -211,3 +211,29 @@ stopifnot(identical(invoke(host_measurement, 0), host),
           identical(invoke(make_composition(list(host_measurement, null_measurement)), 0),
                     list(host, NULL)))
 disable_features("honest-but-curious")
+
+enable_features("honest-but-curious")
+spawn_public_queryable <- function(x) {
+    seen <- list()
+    new_queryable(function(q, internal) {
+        stopifnot(!internal)
+        if (identical(q, "fail")) stop("transition failed")
+        seen <<- c(seen, list(q))
+        seen
+    })
+}
+interactive <- make_user_measurement(host_domain, host_metric,
+    spawn_public_queryable, zero_map, UserQueryable)
+q <- invoke(interactive, 0)
+stopifnot(identical(q(query = "a"), list("a")),
+          identical(q(query = NULL), list("a", NULL)),
+          fails(q(query = "fail"), "Callback"),
+          identical(query(q, "b"), list("a", NULL, "b")),
+          fails(make_composition(list(interactive)), "Type"))
+q <- invoke(make_fully_adaptive_composition(host_domain, host_metric), 0)
+stopifnot(fails(query(q, interactive), "Type"))
+q <- invoke(make_adaptive_composition(host_domain, host_metric, 1,
+    list(privacy_budget(approx_dp = c(0, 0)))), 0)
+child <- query(q, interactive)
+stopifnot(identical(child(query = "fresh"), list("fresh")))
+disable_features("honest-but-curious")

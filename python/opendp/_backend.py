@@ -98,6 +98,7 @@ class _Code(IntEnum):
     MAP = 18
     PARTITION = 19
     HOST = 20
+    HOST_QUERYABLE = 21
 
 
 # Load generated declarations without initializing the native runtime.
@@ -470,6 +471,10 @@ def _f32_value(bits):
 
 
 def _encode(code, value):
+    if code == _Code.HOST_QUERYABLE:
+        if not isinstance(value, UserQueryable):
+            raise TypeError("expected UserQueryable")
+        return value._value
     if code == _Code.HOST:
         with _callback(value) as reference:
             return _Value(_call("host_object", 1, reference))
@@ -532,6 +537,8 @@ def _encode(code, value):
 def _decode(value):
     h = value._h
     code = _Code(_status("value_tag", h))
+    if code == _Code.HOST_QUERYABLE:
+        return UserQueryable(value)
     if code == _Code.HOST:
         token = _status("host_token", h, 1)
         with _callback_lock:
@@ -1128,7 +1135,7 @@ def _make_extrinsic_measurement(input_domain, input_metric, function, privacy_ma
     codes = {int: _Code.INT, Nat: _Code.NAT, bool: _Code.BOOL, float: _Code.FLOAT,
              list[int]: _Code.INT_LIST, list[Nat]: _Code.NAT_LIST, list[float]: _Code.F64_ARRAY,
              "f32": _Code.FLOAT32, list["f32"]: _Code.F32_LIST,
-             ExtrinsicObject: _Code.HOST}
+             ExtrinsicObject: _Code.HOST, UserQueryable: _Code.HOST_QUERYABLE}
     try:
         code = codes[TO]
     except KeyError as exc:
@@ -1143,8 +1150,10 @@ def _make_extrinsic_measurement(input_domain, input_metric, function, privacy_ma
             raise TypeError("privacy map must return PrivacyGuarantee")
         return guarantee._value
 
+    name = ("make_extrinsic_queryable_measurement" if TO is UserQueryable
+            else "make_extrinsic_measurement")
     with _callback(evaluate) as ev, _callback(mapping) as mp:
-        return Measurement(_call("make_extrinsic_measurement", space._h, ev, mp))
+        return Measurement(_call(name, space._h, ev, mp))
 
 
 def _make_user_measurement(input_domain, input_metric, function, privacy_map, *, TO):
@@ -1159,7 +1168,8 @@ def make_user_measurement(input_domain, input_metric, function, privacy_map, *, 
     The privacy map must be pure and return a valid MultiDP guarantee.
     Invocations must use independent randomness, have no private side effects,
     and fail only in a data-independent manner. TO selects a native release
-    carrier. Public asserted-bound builders invoked by the privacy map
+    carrier. If TO is UserQueryable, the map must bound the entire adaptive
+    transcript, not just creation or any single answer. Public asserted-bound builders invoked by the privacy map
     require their own construction-time opt-in.
     """
     return _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map,
@@ -1292,6 +1302,32 @@ def make_composition(measurements):
         return [value if f is None else f(value) for f, value in zip(finishes, values)]
     return Measurement(_result("measure_compose", handles, len(handles)),
                        finish if any(f is not None for f in finishes) else None)
+
+
+class UserQueryable:
+    """A trusted user-defined transition; not a native privacy accountant."""
+    def __init__(self, value):
+        self._value = value
+
+    def __call__(self, query):
+        value = _encode(_Code.HOST, query)
+        return _decode(_Value(_result("user_queryable_eval", self._value._h, value._h)))
+
+
+def new_queryable(transition):
+    """Construct a trusted transition(query, is_internal).
+
+    Only external queries are exposed, so is_internal is always False.
+    A measurement returning this object must assert a bound for its
+    entire adaptive transcript, including failures.
+    """
+    assert_features("honest-but-curious")
+    if not callable(transition):
+        raise TypeError("expected a callable transition")
+    def evaluate(value):
+        return _encode(_Code.HOST, transition(_decode(value), False))
+    with _callback(evaluate) as callback:
+        return UserQueryable(_Value(_call("new_user_queryable", callback)))
 
 
 class Queryable:
