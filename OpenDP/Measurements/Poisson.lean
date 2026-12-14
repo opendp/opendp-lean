@@ -81,7 +81,7 @@ def makePoissonExact [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
     (b : ApproxDP) (hb : (m.map (1 : Nat)).forward.approxDP = some b)
     (e : Rat) (he : Model.toRat? b.epsilon = some e)
     (he0 : 0 ≤ e) (hd0 : 0 ≤ b.delta) :
@@ -154,7 +154,7 @@ def makePoisson [Domain D]
   if hs : m.inputDomain.size = none then
     if hd : 0 < den then
       if hn : num ≤ den then
-        if hz : (m.map (0 : Nat)).forward.pureBound = some 0 then
+        if hz : (m.map (0 : Nat)).forward.zeroBound = true then
           match hb : (m.map (1 : Nat)).forward.approxDP with
           | none => none
           | some b =>

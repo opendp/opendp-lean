@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Core
+public import OpenDP.Reporting
 public import OpenDP.Metrics
 public import OpenDP.Measurements.PoissonRelease
 
@@ -15,11 +16,11 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
-/-- A zero pure-DP certificate on a symmetric metric implies invariance
+/-- An exact zero-privacy certificate on a symmetric metric implies invariance
     under reordering, on the declared input domain. -/
 theorem VerifiedMeasurement.perm_law [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
-    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
     (hsize : m.inputDomain.size = none)
     (u v : List (Domain.Carrier D)) (h : u.Perm v)
     (hu : Domain.member m.inputDomain u) : (m.eval u).law = (m.eval v).law := by
@@ -31,17 +32,19 @@ theorem VerifiedMeasurement.perm_law [Domain D]
     ⟨u,[],[],by simp,by simpa using h.symm,by simp⟩
   have hclose' : SymmetricClose v u 0 :=
     ⟨u,[],[],by simpa using h.symm,by simp,by simp⟩
-  have hf := (m.map (0 : Nat)).forward.pureBound_sound _ _
-    (m.private' u v (0 : Nat) hu hv hclose).1 0 hzero
-  have hr := (m.map (0 : Nat)).forward.pureBound_sound _ _
-    (m.private' v u (0 : Nat) hv hu hclose').1 0 hzero
+  have hf := (m.map (0 : Nat)).forward.zeroBound_sound _ _
+    (m.normalized u hu) (m.normalized v hv)
+    (m.private' u v (0 : Nat) hu hv hclose).1 hzero
+  have hr := (m.map (0 : Nat)).forward.zeroBound_sound _ _
+    (m.normalized v hv) (m.normalized u hu)
+    (m.private' v u (0 : Nat) hv hu hclose').1 hzero
   funext z
   apply le_antisymm
   · have he := Law.point_le_mul (m.eval u).law (m.eval v).law
-      (ENNReal.ofReal (Real.exp ((0 : Rat) : ℝ))) hf.2 z
+      1 (by simpa using hf) z
     simpa using he
   · have he := Law.point_le_mul (m.eval v).law (m.eval u).law
-      (ENNReal.ofReal (Real.exp ((0 : Rat) : ℝ))) hr.2 z
+      1 (by simpa using hr) z
     simpa using he
 
 /-- Amplify any uniform neighboring event bound, independently of the

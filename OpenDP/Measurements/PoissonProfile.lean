@@ -158,7 +158,7 @@ theorem poissonRelease_group_bound [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
     (a e : Rat) (ha : 0 ≤ a) (he : 0 ≤ e)
     (d : ℝ) (hd0 : 0 ≤ d)
     (hcut : 1+(((num : Rat)/den : Rat) : ℝ)*(Real.exp (a : ℝ)-1) ≤ Real.exp (e : ℝ))
@@ -229,7 +229,7 @@ theorem poissonProfilePoint_sound [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
     (xs ys : List (Domain.Carrier D)) (n : Nat)
     (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
     (hxy : SymmetricClose xs ys n) (e : Rat) (he : 0 ≤ e) :
@@ -374,7 +374,7 @@ theorem poissonProfile_sound [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
     (xs ys : List (Domain.Carrier D)) (n : Nat)
     (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
     (hxy : SymmetricClose xs ys n) :
@@ -456,7 +456,7 @@ theorem poissonRelease_zero [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
     (xs ys : List (Domain.Carrier D))
     (hx : Domain.member m.inputDomain xs) (hxy : SymmetricClose xs ys 0) :
     ((poissonSample num den hd hn xs).bind m.eval).law =
@@ -475,7 +475,7 @@ theorem poissonProfileMap_sound [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
     (xs ys : List (Domain.Carrier D)) (n : Nat)
     (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
     (hxy : SymmetricClose xs ys n) :
@@ -527,7 +527,7 @@ def makePoissonProfileExact [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0) :
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true) :
     VerifiedMeasurement (VectorDomain D) SymmetricDistance B where
   inputDomain := m.inputDomain
   inputMetric := m.inputMetric
@@ -538,5 +538,21 @@ def makePoissonProfileExact [Domain D]
     poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hx m.normalized
   private' xs ys n hx hy hxy :=
     poissonProfileMap_sound m hsize num den hd hn hzero xs ys n hx hy hxy
+
+/-- Admit a profile-backed measurement using either exact scalar zero
+    certificate. The fixed-budget constructor remains available until
+    the common map and executable boundary are consolidated. -/
+def makePoissonProfile [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (num den : Nat) : Option (VerifiedMeasurement (VectorDomain D) SymmetricDistance B) :=
+  if hs : m.inputDomain.size = none then
+    if hd : 0 < den then
+      if hn : num ≤ den then
+        if hz : (m.map (0 : Nat)).forward.zeroBound = true then
+          some (makePoissonProfileExact m hs num den hd hn hz)
+        else none
+      else none
+    else none
+  else none
 
 end OpenDP
