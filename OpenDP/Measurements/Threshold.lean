@@ -1438,9 +1438,9 @@ theorem discreteLaplaceThresholdSlack_sound (num den T l0 l1 linf : Nat)
 
 /-- Only nonzero, nonshared keys on the specified side consume its
     exclusive-key retention budget. -/
-def exclusiveMagnitudes (shared : A → Bool) (value : A → Int) (xs : List A) : List Nat :=
-  (xs.filter (fun a => !shared a && decide (value a ≠ 0))).map
-    (fun a => (value a).natAbs)
+def exclusiveMagnitudes [DecidableEq C] [Zero C] (shared : A → Bool)
+    (value : A → C) (mag : C → M) (xs : List A) : List M :=
+  (xs.filter (fun a => !shared a && decide (value a ≠ 0))).map (mag ∘ value)
 
 private theorem laplaceThresholdSuppression_le (num den : Nat)
     (hn : 0 < num) (hd : 0 < den) (threshold x : Int)
@@ -1467,28 +1467,29 @@ private theorem laplaceThresholdSuppression_le (num den : Nat)
 
 /-- The optimized retention slack lower bounds the product of actual
     suppression probabilities. Absent keys contribute exactly one. -/
-theorem discreteExclusive_product (noise : Int → Sampler (Option B))
-    (shared : A → Bool) (value : A → Int) (xs : List A)
-    (f : Nat → ℝ) (d : Rat) (linf : Nat)
+theorem exclusive_product [DecidableEq C] [Zero C] [Zero M] [LinearOrder M]
+    (noise : C → Sampler (Option B)) (mag : C → M)
+    (shared : A → Bool) (value : A → C) (xs : List A)
+    (f : M → ℝ) (d : Rat) (linf : M)
     (hd0 : 0 ≤ d) (hd1 : d ≤ 1)
-    (hpos : ∀ a, 0 ≤ f a)
+    (hpos : ∀ a, a ≤ linf → 0 ≤ f a)
     (hz0 : (noise 0).law none = 1)
-    (hsuppress : ∀ x : Int, x.natAbs ≤ linf →
-      ENNReal.ofReal (f x.natAbs) ≤ (noise x).law none)
-    (hcap : ∀ a ∈ exclusiveMagnitudes shared value xs, 0 < a ∧ a ≤ linf)
-    (hbound : 1-(d : ℝ) ≤ ((exclusiveMagnitudes shared value xs).map f).prod) :
+    (hsuppress : ∀ x : C, mag x ≤ linf →
+      ENNReal.ofReal (f (mag x)) ≤ (noise x).law none)
+    (hcap : ∀ a ∈ exclusiveMagnitudes shared value mag xs, 0 < a ∧ a ≤ linf)
+    (hbound : 1-(d : ℝ) ≤ ((exclusiveMagnitudes shared value mag xs).map f).prod) :
     0 ≤ d ∧ d ≤ 1 ∧
     1-slack d ≤ (xs.map (fun a => if shared a then 1 else
       (noise (value a)).law none)).prod := by
   let w (a : A) : ℝ≥0∞ := (noise (value a)).law none
   have hprod (ys : List A)
-      (hc : ∀ a ∈ exclusiveMagnitudes shared value ys, 0 < a ∧ a ≤ linf) :
-      ENNReal.ofReal ((exclusiveMagnitudes shared value ys).map f).prod ≤
+      (hc : ∀ a ∈ exclusiveMagnitudes shared value mag ys, 0 < a ∧ a ≤ linf) :
+      ENNReal.ofReal ((exclusiveMagnitudes shared value mag ys).map f).prod ≤
         (ys.map (fun a => if shared a then 1 else w a)).prod := by
     induction ys with
     | nil => simp [exclusiveMagnitudes]
     | cons a ys ih =>
-      have htail : ∀ v ∈ exclusiveMagnitudes shared value ys, 0 < v ∧ v ≤ linf := by
+      have htail : ∀ v ∈ exclusiveMagnitudes shared value mag ys, 0 < v ∧ v ≤ linf := by
         intro v hv
         apply hc v
         obtain ⟨k,hk,rfl⟩ := List.mem_map.mp hv
@@ -1502,16 +1503,16 @@ theorem discreteExclusive_product (noise : Int → Sampler (Option B))
       | false =>
         by_cases hz : value a = 0
         · simpa [exclusiveMagnitudes,hsh,hz,w,hz0] using hrest
-        · have hm : (value a).natAbs ∈ exclusiveMagnitudes shared value (a::ys) := by
-            simp [exclusiveMagnitudes,hsh,hz]
+        · have hm : mag (value a) ∈ exclusiveMagnitudes shared value mag (a::ys) := by
+            simp [exclusiveMagnitudes,hsh,hz,Function.comp_def]
           have hmag := (hc _ hm).2
-          have hhead : ENNReal.ofReal (f (value a).natAbs) ≤ w a :=
+          have hhead : ENNReal.ofReal (f mag (value a)) ≤ w a :=
             hsuppress (value a) hmag
-          have hf : 0 ≤ f (value a).natAbs :=
-            hpos _
+          have hf : 0 ≤ f mag (value a) :=
+            hpos _ hmag
           simp only [exclusiveMagnitudes,List.filter_cons,hsh,Bool.not_false,hz,
             ne_eq,not_false_eq_true,decide_true,Bool.and_true,ite_true,List.map_cons,
-            List.prod_cons,Bool.false_eq_true,ite_false] at hrest ⊢
+            List.prod_cons,Bool.false_eq_true,ite_false,Function.comp_apply] at hrest ⊢
           rw [ENNReal.ofReal_mul hf]
           exact mul_le_mul' hhead hrest
   refine ⟨hd0,hd1,?_⟩
@@ -1572,19 +1573,23 @@ theorem thresholdAligned_mixture (p q : A → Sampler (Option B))
 /-- The aligned discrete Laplace mechanism is a mixture of an ordinary
     private shared-support release and an exceptional exclusive-key
     release. All bounds depend only on joint contribution sensitivities. -/
-theorem thresholdAlignedDiscrete_mixture (noise : Int → Sampler (Option B))
-    (xs : List A) (left right : A → Int) (l0 l1 linf : Nat)
-    (suppression : Nat → ℝ) (d : Rat)
+theorem thresholdAlignedMajorized_mixture [DecidableEq C] [Zero C]
+    [AddCommMonoid M] [LinearOrder M] [IsOrderedAddMonoid M]
+    (noise : C → Sampler (Option B)) (mag : C → M) (dist : C → C → M)
+    (hdist0 : ∀ x, dist x 0 = mag x) (hdistcomm : ∀ x y, dist x y = dist y x)
+    (hdistnonneg : ∀ x y, 0 ≤ dist x y) (hmagpos : ∀ x, x ≠ 0 → 0 < mag x)
+    (xs : List A) (left right : A → C) (l0 : Nat) (l1 linf : M)
+    (suppression : M → ℝ) (d : Rat)
     (hnorm : ∀ x, (noise x).Normalized) (hz : (noise 0).law none = 1)
-    (hpos : ∀ a, 0 ≤ suppression a)
-    (hsuppress : ∀ x : Int, x.natAbs ≤ linf →
-      ENNReal.ofReal (suppression x.natAbs) ≤ (noise x).law none)
-    (hslack : ∀ mags : List Nat, (∀ a ∈ mags, 0 < a ∧ a ≤ linf) →
+    (hpos : ∀ a, a ≤ linf → 0 ≤ suppression a)
+    (hsuppress : ∀ x : C, mag x ≤ linf →
+      ENNReal.ofReal (suppression (mag x)) ≤ (noise x).law none)
+    (hslack : ∀ mags : List M, (∀ a ∈ mags, 0 < a ∧ a ≤ linf) →
       mags.length ≤ l0 → mags.sum ≤ l1 →
       0 ≤ d ∧ d ≤ 1 ∧ 1-(d : ℝ) ≤ (mags.map suppression).prod)
-    (hcost : (xs.map (fun a => (left a-right a).natAbs)).sum ≤ l1)
+    (hcost : (xs.map (fun a => dist (left a) (right a))).sum ≤ l1)
     (hcount : (xs.filter (fun a => decide (left a ≠ right a))).length ≤ l0)
-    (hcap : ∀ a ∈ xs, (left a-right a).natAbs ≤ linf)
+    (hcap : ∀ a ∈ xs, dist (left a) (right a) ≤ linf)
     (H : Law (List (Option B)) → Law (List (Option B)) → Prop)
     (hcore : H
       (vectorNoise (fun a => if decide (left a ≠ 0 ∧ right a ≠ 0)
@@ -1595,11 +1600,11 @@ theorem thresholdAlignedDiscrete_mixture (noise : Int → Sampler (Option B))
       (vectorNoise (noise ∘ right) xs).law H := by
   classical
   let shared (a : A) := decide (left a ≠ 0 ∧ right a ≠ 0)
-  have hside (f g : A → Int)
+  have hside (f g : A → C)
       (hshared : ∀ a, shared a = decide (f a ≠ 0 ∧ g a ≠ 0))
-      (hc : (xs.map (fun a => (f a-g a).natAbs)).sum ≤ l1)
+      (hc : (xs.map (fun a => dist (f a) (g a))).sum ≤ l1)
       (hcnt : (xs.filter (fun a => decide (f a ≠ g a))).length ≤ l0)
-      (hm : ∀ a ∈ xs, (f a-g a).natAbs ≤ linf) :
+      (hm : ∀ a ∈ xs, dist (f a) (g a) ≤ linf) :
       0 ≤ d ∧ d ≤ 1 ∧
       1-slack d ≤ (xs.map (fun a => if shared a then 1 else (noise (f a)).law none)).prod := by
     have hactive (a : A)
@@ -1610,26 +1615,26 @@ theorem thresholdAlignedDiscrete_mixture (noise : Int → Sampler (Option B))
       · by_cases hg : g a = 0
         · exact ⟨hf,hg⟩
         · simp [hshared a,hf,hg] at ha
-    have hmag : ∀ n ∈ exclusiveMagnitudes shared f xs, 0 < n ∧ n ≤ linf := by
+    have hmag : ∀ n ∈ exclusiveMagnitudes shared f mag xs, 0 < n ∧ n ≤ linf := by
       intro n h
       obtain ⟨a,ha,rfl⟩ := List.mem_map.mp h
       obtain ⟨hin,hact⟩ := List.mem_filter.mp ha
       obtain ⟨hf,hg⟩ := hactive a hact
-      have hp : 0 < (f a).natAbs := by omega
-      exact ⟨hp,by simpa [hg] using hm a hin⟩
+      have hp : 0 < mag (f a) := hmagpos _ hf
+      exact ⟨hp,by simpa only [hg,hdist0,Function.comp_apply] using hm a hin⟩
     have hlist (ys : List A) :
-        (exclusiveMagnitudes shared f ys).length ≤
+        (exclusiveMagnitudes shared f mag ys).length ≤
           (ys.filter (fun a => decide (f a ≠ g a))).length ∧
-        (exclusiveMagnitudes shared f ys).sum ≤
-          (ys.map (fun a => (f a-g a).natAbs)).sum := by
+        (exclusiveMagnitudes shared f mag ys).sum ≤
+          (ys.map (fun a => dist (f a) (g a))).sum := by
       induction ys with
       | nil => simp [exclusiveMagnitudes]
       | cons a ys ih =>
         let act (a : A) := !shared a && decide (f a ≠ 0)
         let diff (a : A) := decide (f a ≠ g a)
-        have hex : exclusiveMagnitudes shared f (a::ys) =
-            (if act a then (f a).natAbs :: exclusiveMagnitudes shared f ys
-              else exclusiveMagnitudes shared f ys) := by
+        have hex : exclusiveMagnitudes shared f mag (a::ys) =
+            (if act a then mag (f a) :: exclusiveMagnitudes shared f mag ys
+              else exclusiveMagnitudes shared f mag ys) := by
           unfold exclusiveMagnitudes
           rw [List.filter_cons]
           change (List.map _ (if act a then a :: ys.filter act else ys.filter act)) = _
@@ -1638,12 +1643,12 @@ theorem thresholdAlignedDiscrete_mixture (noise : Int → Sampler (Option B))
           | true => simp only [ite_true,List.map_cons]; rfl
         have hdiff : (List.filter diff (a::ys)) =
             if diff a then a :: ys.filter diff else ys.filter diff := List.filter_cons
-        change (exclusiveMagnitudes shared f (a::ys)).length ≤
+        change (exclusiveMagnitudes shared f mag (a::ys)).length ≤
           (List.filter diff (a::ys)).length ∧
-          (exclusiveMagnitudes shared f (a::ys)).sum ≤
-            ((a::ys).map (fun a => (f a-g a).natAbs)).sum
+          (exclusiveMagnitudes shared f mag (a::ys)).sum ≤
+            ((a::ys).map (fun a => dist (f a) (g a))).sum
         rw [hex,hdiff,List.map_cons,List.sum_cons]
-        change (exclusiveMagnitudes shared f ys).length ≤ (ys.filter diff).length ∧ _ at ih
+        change (exclusiveMagnitudes shared f mag ys).length ≤ (ys.filter diff).length ∧ _ at ih
         cases ha : act a with
         | true =>
           obtain ⟨hf,hg⟩ := hactive a ha
@@ -1651,25 +1656,25 @@ theorem thresholdAlignedDiscrete_mixture (noise : Int → Sampler (Option B))
             unfold diff
             exact decide_eq_true (by simpa [hg] using hf)
           rw [he]
-          simp only [ite_true,List.length_cons,List.sum_cons,hg,sub_zero]
-          exact ⟨Nat.succ_le_succ ih.1,Nat.add_le_add_left ih.2 _⟩
+          simp only [ite_true,List.length_cons,List.sum_cons,hg,hdist0]
+          exact ⟨Nat.succ_le_succ ih.1,add_le_add_left ih.2 _⟩
         | false =>
           simp only [Bool.false_eq_true,ite_false]
-          have hlen : (exclusiveMagnitudes shared f ys).length ≤
+          have hlen : (exclusiveMagnitudes shared f mag ys).length ≤
               (if diff a then a :: ys.filter diff else ys.filter diff).length := by
             cases hh : diff a with
             | false => simpa only [Bool.false_eq_true,ite_false] using ih.1
             | true =>
               simp only [ite_true,List.length_cons]
               exact ih.1.trans (Nat.le_succ _)
-          exact ⟨hlen,ih.2.trans (Nat.le_add_left _ _)⟩
+          exact ⟨hlen,ih.2.trans (by simpa only [zero_add] using add_le_add_right (hdistnonneg (f a) (g a)) _)⟩
     have hb := hlist xs
-    obtain ⟨hd0,hd1,hbound⟩ := hslack (exclusiveMagnitudes shared f xs)
+    obtain ⟨hd0,hd1,hbound⟩ := hslack (exclusiveMagnitudes shared f mag xs)
       hmag (hb.1.trans hcnt) (hb.2.trans hc)
-    exact discreteExclusive_product noise shared f xs suppression d linf
+    exact exclusive_product noise mag shared f xs suppression d linf
       hd0 hd1 hpos hz hsuppress hmag hbound
   have hleft := hside left right (fun _ => rfl) hcost hcount hcap
-  have hdist (a : A) : (right a-left a).natAbs = (left a-right a).natAbs := by omega
+  have hdist (a : A) : dist (right a) (left a) = dist (left a) (right a) := hdistcomm _ _
   have hright := hside right left (fun a => by simp [shared,and_comm])
     (by simpa only [hdist] using hcost)
     (by simpa [ne_comm] using hcount)
@@ -1696,12 +1701,14 @@ theorem thresholdAlignedLaplace_mixture (num den : Nat) (hn : 0 < num) (hd : 0 <
       (fun u v => ∀ event, u.mass event ≤
         ENNReal.ofReal (Real.exp ((den : ℝ)*(l1 : ℝ)/num))*v.mass event) := by
   let noise := integerThresholdAt (laplaceAt num den hn hd) threshold
-  exact thresholdAlignedDiscrete_mixture noise xs left right l0 l1 linf
+  exact thresholdAlignedMajorized_mixture noise Int.natAbs (fun x y : Int => (x-y).natAbs)
+    (fun x => by simp) (fun x y => by omega) (fun _ _ => Nat.zero_le _)
+    (fun x hx => by omega) xs left right l0 l1 linf
     (laplaceThresholdSuppression num den threshold.natAbs)
     (discreteLaplaceThresholdSlack num den threshold.natAbs l0 l1 linf)
     (fun _ => integerThresholdAt_normalized _ (laplaceAt_normalized num den hn hd) _ _)
     (by simp [noise,integerThresholdAt,Sampler.law_pure])
-    (fun _ => (laplaceThresholdSuppression_bounds num den threshold.natAbs _ hn).1.le)
+    (fun _ _ => (laplaceThresholdSuppression_bounds num den threshold.natAbs _ hn).1.le)
     (fun x hx => laplaceThresholdSuppression_le num den hn hd threshold x (hx.trans ht))
     (fun mags hm hl hs => discreteLaplaceThresholdSlack_sound num den threshold.natAbs
       l0 l1 linf hn hd ht mags hm hl hs)
@@ -1940,13 +1947,15 @@ theorem thresholdAlignedGaussianMajorized_mixture (num den : Nat)
       (ZCDP.Holds rho) := by
   let noise := integerThresholdAt (gaussianAt num den hn hd) threshold
   obtain ⟨ha,ha1,hr⟩ := gaussianThresholdEnvelope_params num den threshold.natAbs linf hn hd
-  exact thresholdAlignedDiscrete_mixture noise xs left right l0 l1 linf
+  exact thresholdAlignedMajorized_mixture noise Int.natAbs (fun x y : Int => (x-y).natAbs)
+    (fun x => by simp) (fun x y => by omega) (fun _ _ => Nat.zero_le _)
+    (fun x hx => by omega) xs left right l0 l1 linf
     (gaussianThresholdSuppression num den threshold.natAbs linf)
     (discreteGaussianMajorizedSlack num den threshold.natAbs l0 l1 linf)
     (fun _ => integerThresholdAt_normalized _ (fun _ =>
       Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)) _ _)
     (by simp [noise,integerThresholdAt,Sampler.law_pure])
-    (fun a => (geometricThresholdSuppression_bounds _ _ _ a ha ha1 hr).1.le)
+    (fun a _ => (geometricThresholdSuppression_bounds _ _ _ a ha ha1 hr).1.le)
     (fun x hx => gaussianThresholdSuppression_le num den hn hd threshold x linf hx ht)
     (fun mags hm hl hs => discreteGaussianMajorizedSlack_sound num den threshold.natAbs
       l0 l1 linf hn hd mags hm hl hs)
