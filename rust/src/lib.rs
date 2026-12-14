@@ -742,7 +742,7 @@ pub mod core {
     pub use crate::{Domain, Metric, Transformation, Measurement, PartialTransformation, PartialMeasurement, Queryable, Odometer, OdometerQueryable};
 }
 pub mod measures {
-    pub use crate::{PrivacyBudget, PrivacyGuarantee};
+    pub use crate::{PrivacyBudget, PrivacyGuarantee, RealizedPrivacyLoss};
 }
 pub mod domains {
     pub use crate::{IntDomain, FloatDomain, BoolDomain, VectorDomain, FloatArrayDomain};
@@ -844,16 +844,36 @@ impl<D: Domain, M: Metric> Odometer<D, M> {
     }
 }
 
+/// Realized accounting parameters, not a guarantee on a transcript distribution.
+pub struct RealizedPrivacyLoss(Value);
+
+impl RealizedPrivacyLoss {
+    /// Compare only a raw exact cost. Orders for compensated moments must
+    /// be selected independently of the private transcript.
+    pub fn fits(&self, budget: PrivacyBudget) -> Result<bool> {
+        let (kind, order, bound) = match budget {
+            PrivacyBudget::ApproxDP(e, 0.) => (0, 0., e),
+            PrivacyBudget::ZCDP(r, 0.) => (1, 0., r),
+            PrivacyBudget::RenyiDP(a, e, 0.) => (2, a, e),
+            _ => return Err(Error::InvalidDistance),
+        };
+        Ok(status(|out| unsafe {
+            odp_realized_loss_fits(self.0.ptr(), kind, order.to_bits(), bound.to_bits(), out)
+        })? != 0)
+    }
+}
+
 impl<D: Domain, M: Metric> OdometerQueryable<D, M> {
     pub fn eval<T: 'static>(&self, measurement: &Measurement<D, M, T>) -> Result<T> {
         self.0.eval(measurement)
     }
 
     /// Realized sums of exact privacy parameters, not a fixed
-    /// guarantee over the entire transcript law.
-    pub fn privacy_loss(&self, d_in: &M::Distance) -> Result<PrivacyGuarantee> {
+    /// guarantee over the entire transcript law. The distance used in a
+    /// privacy-loss argument must be fixed independently of the transcript.
+    pub fn privacy_loss(&self, d_in: &M::Distance) -> Result<RealizedPrivacyLoss> {
         let d = d_in.pack()?;
-        Ok(PrivacyGuarantee(Value::new(result(|out| unsafe {
+        Ok(RealizedPrivacyLoss(Value::new(result(|out| unsafe {
             odp_odometer_privacy_loss(self.0.0.ptr(), d.ptr(), out)
         })?)?))
     }

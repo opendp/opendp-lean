@@ -65,7 +65,7 @@ structure PackedQueryable where
   private data : Domain.Carrier input.kind.D
   private reserve : (Metric.Distance input.kind.M → Except Error PrivacyGuarantee) →
     EIO Error (Option (BaseIO Unit))
-  private privacyLoss : Option (Metric.Distance input.kind.M → EIO Error PrivacyGuarantee) := none
+  private privacyLoss : Option (Metric.Distance input.kind.M → EIO Error RealizedPrivacyLoss) := none
 
 /-- An odometer is not a measurement: it has no fixed transcript guarantee.
     The optional radius restricts subsequent accounting queries. -/
@@ -82,6 +82,7 @@ inductive Value where
   | product (left right : Value)
   | queryable (state : PackedQueryable)
   | odometer (value : PackedOdometer)
+  | realizedLoss (value : RealizedPrivacyLoss)
 
 def Value.as (v : Value) (c : Code) : Option c.denote :=
   match v with
@@ -114,6 +115,7 @@ def Value.tag : Value → UInt64
   | .list _ => 14
   | .queryable _ => 15
   | .odometer _ => 16
+  | .realizedLoss _ => 17
 
 /-- The canonical compatibility proposition determines whether a domain
     and metric may be combined. -/
@@ -554,7 +556,7 @@ def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.c
   let some report := q.privacyLoss | throw .type
   let raw ← EIO.ofExcept (d.readDistance q.input.kind)
   let g ← report (cast q.input.kind.distance_eq.symm raw)
-  return .mk .guarantee g)
+  return .realizedLoss g)
 
 /-- A filter may only restrict the odometer's configured radius. -/
 @[no_expose] def PackedOdometer.filterDistance (o : PackedOdometer) (d : Value) :

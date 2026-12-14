@@ -227,4 +227,22 @@ def ffiGuaranteeAllowsRenyi (v : Value) (order eps delta : UInt64) : Option UInt
   if r ≤ 1 ∨ e < 0 ∨ d < 0 ∨ 1 < d then none else
     return if g.forward.allowsRenyiAt a e d && g.reverse.allowsRenyiAt a e d then 1 else 0
 
+/-- Compare a realized exact accounting parameter without converting the
+    adaptive transcript's random cost into a distributional guarantee. -/
+@[export odp_lean_realized_loss_fits]
+def ffiRealizedLossFits (v : Value) (kind : UInt8) (order bound : UInt64) : Option UInt64 := do
+  let .realizedLoss g := v | none
+  let e ← Model.toRat? (Numerics.ofFloat (Float.ofBits bound))
+  if e < 0 then none else
+    let fits ← match kind with
+      | 0 => some (g.pureDP.any fun c => decide (c ≤ e))
+      | 1 => some (g.zCDP.any fun c => decide (c ≤ e))
+      | 2 => do
+        let a := Numerics.ofFloat (Float.ofBits order)
+        let r ← Model.toRat? a
+        if r ≤ 1 then none else
+          some (g.fitsRenyi a e)
+      | _ => none
+    return if fits then 1 else 0
+
 end OpenDP.Dynamic

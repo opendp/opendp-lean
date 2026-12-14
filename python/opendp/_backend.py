@@ -1202,6 +1202,28 @@ class Odometer:
     __call__ = invoke
 
 
+class RealizedPrivacyLoss:
+    """Realized exact costs, not a privacy guarantee for a transcript law.
+
+    Compare raw accounting parameters only. A Rényi order used in a
+    compensated-moment argument must be chosen independently of the transcript.
+    """
+    def __init__(self, value):
+        self._value = value
+
+    def fits(self, budget):
+        """Compare the realized cost to a zero-slack budget."""
+        if not isinstance(budget, PrivacyBudget):
+            raise TypeError("expected PrivacyBudget")
+        kind, params = budget._kind, budget._parameters
+        if params[-1] != 0:
+            raise ValueError("realized reporting supports exact costs only")
+        tag = {"approx_dp": 0, "zCDP": 1, "renyiDP": 2}[kind]
+        order = float(params[0]) if tag == 2 else 0.
+        return bool(_status("realized_loss_fits", self._value._h, tag,
+                            _bits(order), _bits(_budget_float(params[-2]))))
+
+
 class OdometerQueryable(Queryable):
     """One-shot adaptive releases with realized privacy-loss accounting."""
     def __init__(self, value, space):
@@ -1213,10 +1235,11 @@ class OdometerQueryable(Queryable):
 
         These are realized accounting parameters, not a fixed privacy
         guarantee on the distribution of all adaptive transcripts.
-        Missing certificates are not treated as zero.
+        Missing certificates are not treated as zero. A distance used in a
+        privacy-loss argument must be fixed independently of the transcript.
         """
         d = _encode(self._space._distance, d_in)
-        return PrivacyGuarantee(_Value(_result("odometer_privacy_loss", self._value._h, d._h)))
+        return RealizedPrivacyLoss(_Value(_result("odometer_privacy_loss", self._value._h, d._h)))
 
 
 def make_fully_adaptive_composition(input_domain, input_metric, d_in=None):
