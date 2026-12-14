@@ -862,3 +862,22 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       decide (999999000*p ≤ big ∧ big ≤ 1000001000*p) &&
       repeatedSlackUpper 1 100 == 1 do
     throw (IO.userError "rare-event probability aggregation")
+
+-- The rejected candidate is drawn once, then the next passing candidate
+-- wins even when its independent stopping coin is true.
+#eval show IO Unit from do
+  let some m := makeRandomizedResponseBool 0.5
+    | throw (IO.userError "candidate measurement rejected")
+  let draw := m.postprocess (fun b => (if b then (1.0 : Float) else 0.0, b))
+  let some selected := makeSelectPrivateCandidateAtLeast draw 2 1
+    | throw (IO.userError "geometric selection rejected")
+  let some fixed := makeSelectPrivateCandidateAtLeast draw 1 1
+    | throw (IO.userError "fixed-one selection rejected")
+  let run (bytes : List Byte) := ((selected.eval true).logical bytes).map
+    (fun (a,rest) => (a.map Prod.snd,rest))
+  unless run [1,128,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,42] == some (some true,[42]) &&
+      ((fixed.eval true).logical [128,0,0,0,0,0,0,0,42]).map
+        (fun (a,rest) => (a.map Prod.snd,rest)) == some (none,[42]) &&
+      (selected.map true).forward.pureBound == some 0 &&
+      (makeSelectPrivateCandidateAtLeast draw 0.5 1).isNone do
+    throw (IO.userError "geometric selection or fixed-one semantics")
