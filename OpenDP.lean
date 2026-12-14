@@ -8,6 +8,7 @@ public import OpenDP.Measurements.Vector
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
 public import OpenDP.Protocols
+public import OpenDP.InteractivePotentials
 public import OpenDP.Adaptive
 public import OpenDP.AdaptiveMeasurements
 public import OpenDP.AdaptiveFixed
