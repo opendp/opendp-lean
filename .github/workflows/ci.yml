@@ -90,6 +90,9 @@ jobs:
           path: .lake/packages
           key: ${{ steps.keys.outputs.native }}
 
+      - name: Compare checkpoint traversal shapes
+        run: lake exe checkpointScaleBench
+
       - name: Link native library and run integration tests
         run: bash scripts/build-native.sh
 
