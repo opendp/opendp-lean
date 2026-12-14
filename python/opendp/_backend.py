@@ -1190,6 +1190,22 @@ def make_gaussian_threshold(input_domain, input_metric=None, *, scale, threshold
     return _make_threshold("make_gaussian_threshold", input_domain, input_metric, scale, threshold)
 
 
+def make_canonical_noise(input_domain, input_metric=None, *, d_in, privacy_guarantee):
+    """Canonical scalar noise calibrated to a finite sampled privacy profile.
+
+    The guarantee is a specification; the returned measurement reports
+    its own compiled profile at distances up to d_in.
+    """
+    if not isinstance(privacy_guarantee, PrivacyGuarantee):
+        raise TypeError("expected PrivacyGuarantee")
+    return _construct(Measurement, "make_canonical_noise", input_domain, input_metric,
+                      _bits(d_in), privacy_guarantee._value._h)
+
+
+def then_canonical_noise(*, d_in, privacy_guarantee):
+    return _Partial(make_canonical_noise, d_in=d_in, privacy_guarantee=privacy_guarantee)
+
+
 def make_gaussian(input_domain, input_metric=None, scale=None):
     return _construct(Measurement, "make_gaussian", input_domain, input_metric, _bits(scale))
 

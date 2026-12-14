@@ -1,0 +1,158 @@
+module
+
+public import OpenDP.Measurements.CanonicalPrivacy
+public import OpenDP.Measurements.CanonicalSpecification
+public import OpenDP.Measurements.ZeroScale
+
+@[expose] public section
+
+namespace OpenDP
+
+open Compact (Sampler)
+open Canonical Numerics
+open FloatLib.Floats.Formats.BinaryInterchange
+
+set_option warningAsError true
+
+/-- Finite locations are exact, and infinities are saturated before
+    adding noise, as in the canonical Rust mechanism. -/
+def canonicalLocation [FloatCarrier A] (x : A) : Rat :=
+  (decodeLocation x).getD
+    (if FloatCarrier.encode x = Model.negInf (FloatCarrier.format (A := A)).val
+     then -maxFiniteRat (FloatCarrier.format (A := A))
+     else maxFiniteRat (FloatCarrier.format (A := A)))
+
+theorem canonicalLocation_close [FloatCarrier A] [ExactRatCast Q] (x y : A) (d : Q)
+    (q : Rat) (hd : ExactRatCast.toRat? d = some q)
+    (h : floatAbsoluteClose x y d) : |canonicalLocation x-canonicalLocation y| ≤ q := by
+  rw [floatAbsoluteClose,hd] at h
+  obtain ⟨hq,hc,hr⟩ := h
+  unfold floatCoordinateRadius at hc
+  cases hx : decodeLocation x <;> cases hy : decodeLocation y
+  · simp only [hx,hy] at hc
+    split at hc
+    next he => simpa [canonicalLocation,hx,hy,he] using hq
+    next => contradiction
+  · simp [hx,hy] at hc
+  · simp [hx,hy] at hc
+  · simpa [canonicalLocation,hx,hy,floatCoordinateCost,floatCoordinateRadius] using hr
+
+def canonicalMap (profile : Profile) (scale d : Rat) : PrivacyGuarantee :=
+  if d = 0 then .pureDP (Model.posZero FloatFormat.binary64)
+  else if 0 < d ∧ d ≤ scale then .symmetric { profile := some profile }
+  else .symmetric {}
+
+theorem canonicalMap_sound (fmt : ReleaseFormat) (s : Constraints Rat)
+    (hs : s.Valid) (hc0 : 0 < s.fixed) (hc : s.fixed < 1/2)
+    (scale : Rat) (hscale : 0 < scale) (x y d : Rat) (hd : |x-y| ≤ d) :
+    (canonicalMap (compiledProfile s) scale d).Holds
+      (Sampler.canonicalRelease fmt s x scale).law
+      (Sampler.canonicalRelease fmt s y scale).law := by
+  unfold canonicalMap
+  split
+  next h =>
+    have he : x = y := by
+      rw [h,abs_le] at hd
+      linarith [hd.1,hd.2]
+    rw [he]
+    exact PrivacyGuarantee.pureDP_sound _ _ _
+      (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
+  next =>
+    split
+    next h =>
+      have hf := compiledProfile_release_sound fmt s hs hc0 hc x y scale hscale (hd.trans h.2)
+      have hr := compiledProfile_release_sound fmt s hs hc0 hc y x scale hscale
+        (by rw [abs_sub_comm]; exact hd.trans h.2)
+      constructor
+      · refine ⟨?_,?_,?_,?_,?_⟩
+        · intro b hb; contradiction
+        · intro b hb
+          have he := (Option.some.inj hb).symm
+          subst b
+          exact hf
+        all_goals intro b hb; contradiction
+      · refine ⟨?_,?_,?_,?_,?_⟩
+        · intro b hb; contradiction
+        · intro b hb
+          have he := (Option.some.inj hb).symm
+          subst b
+          exact hr
+        all_goals intro b hb; contradiction
+    next => constructor <;> repeat' first | constructor | intro b hb; contradiction
+
+def makeCanonicalPositive [LE A] [FloatCarrier A] [ExactRatCast Q]
+    (domain : FloatDomain A) (metric : AbsoluteDistance Q) (hn : domain.nan = false)
+    (s : Constraints Rat) (hs : s.Valid) (hc0 : 0 < s.fixed) (hc : s.fixed < 1/2)
+    (scale : Rat) (hscale : 0 < scale) :
+    VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A :=
+  let fmt := FloatCarrier.format (A := A)
+  let profile := compiledProfile s
+  let m : VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) (Model fmt.val) :=
+    { inputDomain := domain
+      inputMetric := metric
+      inputCompatible := hn
+      eval x := Sampler.canonicalRelease fmt s (canonicalLocation x) scale
+      map d := match ExactRatCast.toRat? d with
+        | some q => canonicalMap profile scale q
+        | none => .symmetric {}
+      normalized x _ := Sampler.canonicalRelease_normalized fmt s hs hc _ scale hscale
+      private' x y d _ _ h := by
+        change floatAbsoluteClose x y d at h
+        cases hd : ExactRatCast.toRat? d with
+        | none =>
+          simp only [hd]
+          constructor <;> repeat' first | constructor | intro b hb; contradiction
+        | some q =>
+          simp only [hd]
+          exact canonicalMap_sound fmt s hs hc0 hc scale hscale _ _ q
+            (canonicalLocation_close x y d q hd h) }
+  m.postprocess FloatCarrier.decode
+
+def canonicalZeroRelease [FloatCarrier A] (x : A) : A :=
+  FloatCarrier.decode (roundRelease (FloatCarrier.format (A := A)) (canonicalLocation x))
+
+def makeCanonicalZero [LE A] [FloatCarrier A] [ExactRatCast Q]
+    (domain : FloatDomain A) (metric : AbsoluteDistance Q) (hn : domain.nan = false) :
+    VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A :=
+  makeZeroScale domain metric hn canonicalZeroRelease
+    (fun d => ExactRatCast.toRat? d == some 0) (by
+      intro x y d hz h
+      have hd : ExactRatCast.toRat? d = some 0 := by simpa using hz
+      have hh := canonicalLocation_close x y d 0 hd h
+      rw [abs_le] at hh
+      have he : canonicalLocation x = canonicalLocation y := by linarith [hh.1,hh.2]
+      simp [canonicalZeroRelease,he])
+
+/-- The input guarantee is a specification, not a trusted certificate.
+    Only the compiled profile is reported. Degenerate tradeoffs are
+    rejected even at zero sensitivity. -/
+def makeCanonicalNoise [LE A] [FloatCarrier A] [ExactRatCast Q]
+    (domain : FloatDomain A) (metric : AbsoluteDistance Q) (scale : Rat)
+    (specification : PrivacyGuarantee) :
+    Option (VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A) := do
+  let s ← constraintsFromSpecification specification
+  if hn : domain.nan = false then
+    if hv : validConstraints s = true then
+      if hc0 : 0 < s.fixed then
+        if hc : s.fixed < 1/2 then
+          noiseAtScale scale (fun _ => makeCanonicalZero domain metric hn)
+            (makeCanonicalPositive domain metric hn s ((validConstraints_iff s).mp hv) hc0 hc scale)
+        else none
+      else none
+    else none
+  else none
+
+/-- Decode the public binary64 sensitivity exactly, rejecting negative
+    encodings (including negative zero) and nonfinite values. -/
+def makeCanonicalNoiseFloat [LE A] [FloatCarrier A] [ExactRatCast Q]
+    (domain : FloatDomain A) (metric : AbsoluteDistance Q) (scale : Float)
+    (specification : PrivacyGuarantee) :
+    Option (VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A) := do
+  if scale.toBits ≥ 0x8000000000000000 then none else
+    let q ← decodeFloat scale
+    makeCanonicalNoise domain metric q specification
+
+#print axioms makeCanonicalPositive
+#print axioms makeCanonicalNoise
+
+end OpenDP

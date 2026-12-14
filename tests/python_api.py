@@ -971,3 +971,17 @@ for dtype in (float, "f32"):
     assert not staircase.map(0.75).allows(0.5, 0.)
     assert staircase.map(0.75).allows(1., 0.)
     assert len(staircase([0., 0.])) == 2
+# A canonical measurement consumes a specification, not a caller-supplied
+# proof, and exposes only its own privacy profile.
+canonical_domain = dp.float_domain()
+canonical_metric = dp.absolute_distance(T=float)
+specification = dp.m.make_laplace(canonical_domain, canonical_metric, 1.).map(1.)
+canonical = dp.m.make_canonical_noise(canonical_domain, canonical_metric,
+                                      d_in=1., privacy_guarantee=specification)
+assert canonical.check(0., (0., 0.))
+assert canonical.check(1., (1., 0.))
+assert not canonical.check(2., (1., 0.))
+assert isinstance(canonical(0.), float)
+zero = dp.m.make_canonical_noise(canonical_domain, canonical_metric,
+                                d_in=0., privacy_guarantee=specification)
+assert zero(float("inf")) == sys.float_info.max

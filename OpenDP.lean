@@ -151,6 +151,21 @@ def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
 def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
   ffiMakeNoise false s bits
 
+/-- The supplied guarantee specifies the desired tradeoff; it is never
+    used as evidence of the resulting measurement's privacy. -/
+@[export odp_lean_make_canonical_noise]
+def ffiMakeCanonicalNoise (s : PackedSpace) (bits : UInt64) (specification : Value) :
+    Option PackedMeasurement := do
+  let g ← specification.as .guarantee
+  match s with
+  | ⟨⟨.float,.absolute q⟩,d,m,_⟩ =>
+    (makeCanonicalNoiseFloat d m (Float.ofBits bits) g).map
+      (packMeasurement ⟨.float,.absolute q⟩ .float)
+  | ⟨⟨.float32,.absolute q⟩,d,m,_⟩ =>
+    (makeCanonicalNoiseFloat d m (Float.ofBits bits) g).map
+      (packMeasurement ⟨.float32,.absolute q⟩ .float32)
+  | _ => none
+
 @[export odp_lean_make_gaussian]
 def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
   ffiMakeNoise true s bits

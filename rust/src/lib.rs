@@ -802,6 +802,20 @@ pub fn then_gaussian_threshold<D: Domain + 'static, M: Metric + 'static, T: Carr
 ) -> PartialMeasurement<D, M, D::Carrier> {
     PartialMeasurement::new(move |d, m| make_gaussian_threshold(d, m, scale, threshold))
 }
+pub fn make_canonical_noise<D: Domain, M: Metric>(
+    input_domain: D, input_metric: M, d_in: f64, specification: &PrivacyGuarantee,
+) -> Fallible<Measurement<D, M, D::Carrier>> {
+    let space = Space::new(input_domain, input_metric)?;
+    Measurement::from_raw(native(|| unsafe {
+        odp_make_canonical_noise(space.0.ptr(), d_in.to_bits(), specification.0.ptr())
+    })?)
+}
+pub fn then_canonical_noise<D: Domain + 'static, M: Metric + 'static>(
+    d_in: f64, specification: PrivacyGuarantee,
+) -> PartialMeasurement<D, M, D::Carrier> {
+    PartialMeasurement::new(move |d, m| make_canonical_noise(d, m, d_in, &specification))
+}
+
 pub fn make_gaussian<D: Domain, M: Metric>(input_domain: D, input_metric: M, scale: f64)
     -> Fallible<Measurement<D, M, D::Carrier>> {
     let space = Space::new(input_domain, input_metric)?;
@@ -917,7 +931,7 @@ pub mod transformations {
     pub use crate::{make_identity, then_identity};
 }
 pub mod measurements {
-    pub use crate::{make_k_norm_staircase, then_k_norm_staircase, make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm, make_laplace_threshold, then_laplace_threshold, make_gaussian_threshold, then_gaussian_threshold};
+    pub use crate::{make_canonical_noise, then_canonical_noise, make_k_norm_staircase, then_k_norm_staircase, make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm, make_laplace_threshold, then_laplace_threshold, make_gaussian_threshold, then_gaussian_threshold};
 }
 pub mod combinators {
     pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter, make_poisson};
