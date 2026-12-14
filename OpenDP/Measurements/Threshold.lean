@@ -199,6 +199,54 @@ theorem discreteLaplaceThreshold_suppression
   exact (tsub_le_tsub_left hret 1).trans
     (integerThresholdAt_suppression _ (laplaceAt_normalized num den hn hd) threshold x)
 
+/-- Compare aligned independent releases using a common set of shared
+    coordinates. The good laws suppress all exclusive coordinates. Each
+    side has its own suppression weights: absent keys cost nothing.
+    The coordinate index is proof-side only. -/
+theorem thresholdAligned_mixture (p q : A → Sampler (Option B))
+    (shared : A → Bool) (xs : List A) (wp wq : A → ℝ≥0∞) (d : Rat)
+    (hd : 0 ≤ d) (hd1 : d ≤ 1)
+    (hp : ∀ x, (p x).Normalized) (hq : ∀ x, (q x).Normalized)
+    (hsp : ∀ x ∈ xs, shared x = false → wp x ≤ (p x).law none)
+    (hsq : ∀ x ∈ xs, shared x = false → wq x ≤ (q x).law none)
+    (hwp : 1-slack d ≤ (xs.map (fun x => if shared x then 1 else wp x)).prod)
+    (hwq : 1-slack d ≤ (xs.map (fun x => if shared x then 1 else wq x)).prod)
+    (H : Law (List (Option B)) → Law (List (Option B)) → Prop)
+    (hcore : H
+      (vectorNoise (fun x => if shared x then p x else Sampler.pure none) xs).law
+      (vectorNoise (fun x => if shared x then q x else Sampler.pure none) xs).law) :
+    WithMixture d (vectorNoise p xs).law (vectorNoise q xs).law H := by
+  classical
+  let good (f : A → Sampler (Option B)) (x : A) :=
+    if shared x then f x else Sampler.pure none
+  let weight (w : A → ℝ≥0∞) (x : A) : ℝ≥0∞ := if shared x then 1 else w x
+  have hnorm (f : A → Sampler (Option B)) (hf : ∀ x, (f x).Normalized) :
+      ∀ x, (good f x).Normalized := by
+    intro x
+    unfold good
+    split
+    · exact hf x
+    · exact Sampler.pure_normalized _
+  have hdom (f : A → Sampler (Option B)) (w : A → ℝ≥0∞)
+      (hs : ∀ x ∈ xs, shared x = false → w x ≤ (f x).law none) :
+      ∀ x ∈ xs, ∀ z, weight w x * (good f x).law z ≤ (f x).law z := by
+    intro x hx z
+    cases h : shared x with
+    | true => simp [weight,good,h]
+    | false =>
+      cases z with
+      | none => simpa [weight,good,h,Sampler.law_pure] using hs x hx h
+      | some z => simp [weight,good,h,Sampler.law_pure]
+  apply WithMixture.of_dominated d _ _
+    (vectorNoise (good p) xs).law (vectorNoise (good q) xs).law H hd hd1
+    (vectorNoise_normalized p hp xs) (vectorNoise_normalized q hq xs)
+    (vectorNoise_normalized (good p) (hnorm p hp) xs)
+    (vectorNoise_normalized (good q) (hnorm q hq) xs) _ _ hcore
+  · intro z
+    exact (mul_le_mul' hwp le_rfl).trans (vectorNoise_dominated p (good p) (weight wp) xs (hdom p wp hsp) z)
+  · intro z
+    exact (mul_le_mul' hwq le_rfl).trans (vectorNoise_dominated q (good q) (weight wq) xs (hdom q wq hsq) z)
+
 /-- Independent exclusive-key releases have a common suppression outcome.
     On that outcome, the complete release reduces to its shared-key law. -/
 theorem Law.suppressed_product_lower (p : Law A) (r : Law B)
