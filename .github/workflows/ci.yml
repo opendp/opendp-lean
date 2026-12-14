@@ -97,6 +97,12 @@ jobs:
           lake env lean tests/continuous_rounding.lean
           lake env lean experiments/NumericsAxioms.lean
 
+      - name: Relational backend conformance
+        run: |
+          python -m pip install polars==1.35.2 duckdb==1.4.2
+          lake env lean --run experiments/RelationalBackend.lean > /tmp/relational-fixtures.json
+          python tests/relational_backends.py /tmp/relational-fixtures.json
+
       - name: Compile native dependency closure
         run: |
           lake build nativeLinkInfo
