@@ -63,7 +63,7 @@ jobs:
       - name: Prepare proof dependencies
         if: steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != steps.keys.outputs.proof
         run: |
-          lake query +OpenDP:transImports +OpenDP.Measurements.Laplace:transImports +OpenDP.Measurements.Gaussian:transImports +OpenDP.Measurements.Continuous:transImports +OpenDP.Numerics.ReleaseRounding:transImports +OpenDP.Samplers.Bulk:transImports |
+          lake query +OpenDP:transImports +OpenDP.Measurements.Laplace:transImports +OpenDP.Measurements.Gaussian:transImports +OpenDP.Measurements.Continuous:transImports +OpenDP.Numerics.ReleaseRounding:transImports +OpenDP.Samplers.Bulk:transImports +TorchLeanProbe:transImports |
             grep -E '^Mathlib(\.|$)' | LC_ALL=C sort -u > "$RUNNER_TEMP/mathlib-imports"
           mapfile -t imports < "$RUNNER_TEMP/mathlib-imports"
           lake exe cache get "${imports[@]}"
@@ -96,6 +96,8 @@ jobs:
           lake env lean tests/bulk.lean
           lake env lean tests/continuous_rounding.lean
           lake env lean experiments/NumericsAxioms.lean
+          lake build torchleanProbe
+          .lake/build/bin/torchleanProbe
 
       - name: Compile native dependency closure
         run: |
