@@ -115,6 +115,10 @@
 \alias{f64}
 \alias{bool}
 \alias{infer_atom_type}
+\alias{discrete_gaussian_scale_to_accuracy}
+\alias{accuracy_to_discrete_gaussian_scale}
+\alias{new_hashtab}
+\alias{as_hashtab}
 \title{OpenDP Lean framework}
 \description{
   Native interfaces for constructing domains, metrics, transformations,
@@ -143,12 +147,19 @@
   not privacy certificates or floating-point release rounding error.
   Discrete Laplace tolerances can be floored, and their inverse searches
   for the largest scale satisfying the real-valued tolerance.
+  Discrete Gaussian accuracy uses the strict integer tail threshold
+  (probability of absolute noise greater than or equal to the threshold).
+  At scales above 1024 it uses a conservative integral estimate rather
+  than summing individual masses. These are numerical estimates, not
+  formally certified rounding bounds.
 
   Integer inputs may be unclassed numeric vectors in the safe integer
   range or decimal strings representing exact 64-bit values. A release
   containing a wider integer is returned as a character vector.
   Binary32 inputs must be exactly representable. Missing values are
-  rejected. Map inputs are lists of key/value pairs; selection indices
+  rejected. Map inputs may be lists of key/value pairs or R hash tables
+  created by \code{new_hashtab()}. Map releases remain pair lists;
+  \code{as_hashtab()} converts them to R hash tables. Selection indices
   are zero-based.
 
   Privacy guarantees describe bounds for fixed laws. Odometer loss is

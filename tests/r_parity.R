@@ -64,5 +64,38 @@ stopifnot(identical(infer_atom_type(1L), i32),
           identical(infer_atom_type(TRUE), bool),
           domain_carrier_type(atom_domain(i16)) == "i16",
           fails(infer_atom_type("123"), "unsupported"))
+
+# Compare the discrete Gaussian estimate to direct normalized mass on
+# independent small examples, including a tail much smaller than machine epsilon.
+for (scale in c(.1, .8, 3, 20)) {
+    xs <- seq_len(ceiling(40 * scale))
+    masses <- exp(-.5 * (xs / scale)^2)
+    tails <- 2 * rev(cumsum(rev(masses))) / (1 + 2 * sum(masses))
+    for (alpha in c(.05, 1e-20)) {
+        expected <- which(tails <= alpha)[1L]
+        actual <- discrete_gaussian_scale_to_accuracy(scale, alpha)
+        stopifnot(actual == expected)
+        calibrated <- accuracy_to_discrete_gaussian_scale(actual, alpha)
+        stopifnot(discrete_gaussian_scale_to_accuracy(calibrated, alpha) <= actual,
+                  calibrated >= scale * (1 - 1e-12))
+    }
+}
+stopifnot(discrete_gaussian_scale_to_accuracy(0, .05) == 1,
+          discrete_gaussian_scale_to_accuracy(1, 1) == 0,
+          discrete_gaussian_scale_to_accuracy(1e6, .05) >= gaussian_scale_to_accuracy(1e6, .05),
+          fails(accuracy_to_discrete_gaussian_scale(.5, .05), "positive integer"))
+
+# The R hash table uses exact character keys for wide integers and
+# accepts the same native map descriptors as pair lists.
+map_space <- make_space(map_domain(int_domain(u64), int_domain(i32)), l01inf_distance())
+id <- make_identity(map_space)
+wide <- "18446744073709551615"
+h <- new_hashtab(list(wide, 3), list(7, -2))
+out <- as_hashtab(id(arg = h))
+stopifnot(utils::numhash(out) == 2, identical(utils::gethash(out, wide), 7),
+          identical(utils::gethash(out, 3), -2),
+          utils::numhash(as_hashtab(id(arg = new_hashtab(list(), list())))) == 0,
+          fails(new_hashtab(1:2, 3), "same length"))
 cat("R framework parity tests passed\n")
+
 
