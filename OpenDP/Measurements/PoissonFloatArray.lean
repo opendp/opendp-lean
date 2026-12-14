@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Measurements.Poisson
+public import OpenDP.Measurements.PoissonProfile
 import all Init.Data.FloatArray.Basic
 
 @[expose] public section

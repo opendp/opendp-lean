@@ -669,17 +669,13 @@ private def poissonRuntime [Domain D] [MetricSpace D SymmetricDistance]
   if hd : 0 < den then
     if hn : num ≤ den then
       let zero ← m.map (0 : Nat)
-      if zero.forward.pureBound != some 0 then throw .invalidDistance
+      if !zero.forward.zeroBound then throw .invalidDistance
       let unit ← m.map (1 : Nat)
-      let some b := unit.forward.approxDP | throw .invalidDistance
-      let some e := Model.toRat? b.epsilon | throw .invalidDistance
-      if e < 0 ∨ b.delta < 0 ∨ 1 < b.delta then throw .invalidDistance
       return {
         inputDomain := m.inputDomain
         inputMetric := m.inputMetric
         inputCompatible := m.inputCompatible
-        map := fun (n : Nat) => .ok (PrivacyGuarantee.symmetric
-          { approxDP := some (poissonGroupCertificate ((num : Rat)/den) e b.delta n) })
+        map := fun (n : Nat) => .ok (poissonMap unit.forward ((num : Rat)/den) n)
         eval := fun xs h c => do
           let (sample,next) ← IO.toEIO Error.ofEntropyError
             ((poissonSample num den hd hn (unpack xs)).runBuffered h c)

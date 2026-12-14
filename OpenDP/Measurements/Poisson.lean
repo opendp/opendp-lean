@@ -191,25 +191,4 @@ def makePoissonExact [Domain D]
         exact bound ys xs hy hx hrev
       all_goals intro c hc; contradiction
 
-def makePoisson [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
-    (num den : Nat) : Option (VerifiedMeasurement (VectorDomain D) SymmetricDistance B) := do
-  if hs : m.inputDomain.size = none then
-    if hd : 0 < den then
-      if hn : num ≤ den then
-        if hz : (m.map (0 : Nat)).forward.zeroBound = true then
-          match hb : (m.map (1 : Nat)).forward.approxDP with
-          | none => none
-          | some b =>
-            match he : Model.toRat? b.epsilon with
-            | none => none
-            | some e =>
-              if h : 0 ≤ e ∧ 0 ≤ b.delta then
-                some (makePoissonExact m hs num den hd hn hz b hb e he h.1 h.2)
-              else none
-        else none
-      else none
-    else none
-  else none
-
 end OpenDP

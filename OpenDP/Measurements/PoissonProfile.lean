@@ -468,20 +468,110 @@ def makePoissonProfileExact [Domain D]
   private' xs ys n hx hy hxy :=
     poissonProfileMap_sound m hsize num den hd hn hzero xs ys n hx hy hxy
 
-/-- Admit a profile-backed measurement using either exact scalar zero
-    certificate. The fixed-budget constructor remains available until
-    the common map and executable boundary are consolidated. -/
-def makePoissonProfile [Domain D]
+/-- Retain a direct budget certificate when the base supplies one. -/
+def poissonDirectCertificate (g : DirectionalGuarantee) (q : Rat) (n : Nat) :
+    Option ApproxDP := do
+  let b ← g.approxDP
+  let e ← Model.toRat? b.epsilon
+  if 0 ≤ e ∧ 0 ≤ b.delta ∧ b.delta ≤ 1 then
+    some (poissonGroupCertificate q e b.delta n)
+  else none
+
+/-- The shared typed and runtime map. Direct certificates coexist with
+    the amplified profile; neither is converted through the other. -/
+def poissonMap (g : DirectionalGuarantee) (q : Rat) (n : Nat) : PrivacyGuarantee :=
+  if n = 0 then PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+  else PrivacyGuarantee.symmetric {
+    approxDP := poissonDirectCertificate g q n
+    profile := some (poissonProfile g q n) }
+
+theorem poissonMap_sound [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
+    (xs ys : List (Domain.Carrier D)) (n : Nat)
+    (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
+    (hxy : SymmetricClose xs ys n) :
+    (poissonMap (m.map (1 : Nat)).forward ((num : Rat)/den) n).Holds
+      ((poissonSample num den hd hn xs).bind m.eval).law
+      ((poissonSample num den hd hn ys).bind m.eval).law := by
+  let q : Rat := (num : Rat)/den
+  let g := (m.map (1 : Nat)).forward
+  let release (u : List (Domain.Carrier D)) := (poissonSample num den hd hn u).bind m.eval
+  have hp := poissonProfileMap_sound m hsize num den hd hn hzero xs ys n hx hy hxy
+  change (poissonProfileMap g q n).Holds (release xs).law (release ys).law at hp
+  change (poissonMap g q n).Holds (release xs).law (release ys).law
+  unfold poissonMap
+  by_cases hz : n = 0
+  · rw [ite_eq_left hz]
+    simpa only [poissonProfileMap,ite_eq_left hz] using hp
+  rw [ite_eq_right hz]
+  rw [poissonProfileMap,ite_eq_right hz] at hp
+  have direct (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
+      (hv : Domain.member m.inputDomain v) (hc : SymmetricClose u v n)
+      (b : ApproxDP) (hb : poissonDirectCertificate g q n = some b) :
+      b.Holds (release u).law (release v).law := by
+    unfold poissonDirectCertificate at hb
+    cases hbase : g.approxDP with
+    | none => simp [hbase] at hb
+    | some c =>
+      cases he : Model.toRat? c.epsilon with
+      | none => simp [hbase,he] at hb
+      | some e =>
+        by_cases hvalid : 0 ≤ e ∧ 0 ≤ c.delta ∧ c.delta ≤ 1
+        · have hcert : poissonGroupCertificate q e c.delta n = b := by
+            simpa [hbase,he,hvalid] using hb
+          rw [← hcert]
+          let sampled := makePoissonExact m hsize num den hd hn hzero c hbase e he
+            hvalid.1 hvalid.2.1
+          exact (sampled.private' u v n hu hv hc).1.1 _ rfl
+        · simp [hbase,he,hvalid] at hb
+  have hrev : SymmetricClose ys xs n := by
+    obtain ⟨c,a,b,ha,hb,h⟩ := hxy
+    exact ⟨c,b,a,hb,ha,by simpa [Nat.add_comm] using h⟩
+  constructor
+  · refine ⟨direct xs ys hx hy hxy,hp.1.2.1,?_,?_,?_⟩
+    all_goals intro b hb; contradiction
+  · refine ⟨direct ys xs hy hx hrev,hp.2.2.1,?_,?_,?_⟩
+    all_goals intro b hb; contradiction
+
+def makePoissonCombinedExact [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true) :
+    VerifiedMeasurement (VectorDomain D) SymmetricDistance B where
+  inputDomain := m.inputDomain
+  inputMetric := m.inputMetric
+  inputCompatible := m.inputCompatible
+  eval xs := (poissonSample num den hd hn xs).bind m.eval
+  map n := poissonMap (m.map (1 : Nat)).forward ((num : Rat)/den) n
+  normalized xs hx :=
+    poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hx m.normalized
+  private' xs ys n hx hy hxy :=
+    poissonMap_sound m hsize num den hd hn hzero xs ys n hx hy hxy
+
+def makePoisson [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (num den : Nat) : Option (VerifiedMeasurement (VectorDomain D) SymmetricDistance B) :=
   if hs : m.inputDomain.size = none then
     if hd : 0 < den then
       if hn : num ≤ den then
         if hz : (m.map (0 : Nat)).forward.zeroBound = true then
-          some (makePoissonProfileExact m hs num den hd hn hz)
+          some (makePoissonCombinedExact m hs num den hd hn hz)
         else none
       else none
     else none
   else none
+
+theorem makePoisson_inputDomain [Domain D]
+    (m out : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (num den : Nat) (h : makePoisson m num den = some out) :
+    out.inputDomain = m.inputDomain := by
+  unfold makePoisson at h
+  repeat' first | split at h | contradiction
+  cases h
+  rfl
 
 end OpenDP
