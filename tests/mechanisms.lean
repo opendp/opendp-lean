@@ -566,6 +566,20 @@ run_cmd do
       !(composed.allows ⟨Numerics.ofFloat 0, 32/100⟩) do
     throw (IO.userError "PLD accountant reporting")
 
+-- The framework's independent measurement compositor owns the grid:
+-- its map returns an ordinary profile, not an accounting-state object.
+#eval show IO Unit from do
+  let m := makeDiscreteLaplace ({} : IntDomain Int) .unit 1 1 (by decide) (by decide)
+  let grid : OpenDP.PLD.Grid := ⟨2,3,2^64,by decide,by decide⟩
+  let some composed := composeMeasurements [m,m] (some ⟨#[],some grid⟩)
+    | throw (IO.userError "configured independent composition rejected")
+  let g := composed.map (1 : Nat)
+  unless g.forward.profile.isSome && g.reverse.profile.isSome &&
+      g.allows ⟨Numerics.ofFloat 0, 3/5⟩ &&
+      !(g.allows ⟨Numerics.ofFloat 0, 2/5⟩) do
+    throw (IO.userError "independent measurement PLD reporting")
+
+
 -- List composition preserves output order, consumes independent entropy,
 -- and rejects inconsistent input descriptors.
 #eval show IO Unit from do

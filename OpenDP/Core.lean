@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Measures
+public import OpenDP.Accounting
 public import OpenDP.Samplers.Bulk
 
 @[expose] public section
@@ -187,6 +187,23 @@ theorem PrivacyGuarantee.postprocess_sound (g : PrivacyGuarantee)
     g.Holds (Sampler.map f p).law (Sampler.map f q).law :=
   ⟨g.forward.postprocess_sound p q f hg.1 hp hq,g.reverse.postprocess_sound q p f hg.2 hq hp⟩
 
+/-- Postprocessing preserves every certificate retained by the accountant,
+    including domination by its internal PLD. -/
+theorem MultiDPAccountant.postprocess_sound {orders : Array Numerics.Binary64}
+    (a : MultiDPAccountant orders) (p q : Sampler A) (f : A → B)
+    (h : a.Holds p.law q.law) (hp : p.Normalized) (hq : q.Normalized) :
+    a.Holds (Sampler.map f p).law (Sampler.map f q).law := by
+  refine ⟨a.baseRepresentation.postprocess_sound p q f h.1 hp hq,?_⟩
+  intro s hs
+  obtain ⟨hv,hd⟩ := h.2 s hs
+  refine ⟨hv,?_⟩
+  intro c hc
+  apply hockeyStick_le _ _ (Sampler.map_normalized _ _ hq) _ _ hc
+  intro event
+  simpa only [Sampler.map,mass_bind_pure] using
+    (PLD.hockeyStick_event_le p.law q.law c (event ∘ f)).trans
+      (add_le_add le_rfl (hd c hc))
+
 /-- A deterministic release transformation preserves the input space and
     requires no independent privacy proof from its caller. -/
 def Measurement.postprocess [Domain D] [Metric K] [MetricSpace D K]
@@ -338,6 +355,97 @@ private theorem compositionGuarantee_sound (g : X → PrivacyGuarantee)
       exact b.postprocess_sound _ _ (fun (a,as) => a::as) hprod
         (Sampler.pair_normalized _ _ hpx hr) (Sampler.pair_normalized _ _ hqx hs)
 
+/-- Fixed public numerical configuration for an independent compositor.
+    This is not a privacy guarantee or an adaptive filter. -/
+structure CompositionAccounting where
+  orders : Array Numerics.Binary64
+  pld : Option PLD.Grid := none
+
+/-- Accumulate certificates without repeatedly converting PLDs back to
+    profiles. A singleton is tabulated once, and the empty product is free. -/
+def compositionAccountant (config : CompositionAccounting)
+    (g : X → PrivacyGuarantee) : List X → MultiDPAccountant config.orders
+  | [] => (PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)).accountant
+      config.orders config.pld
+  | x::xs => match xs with
+    | [] => (g x).accountant config.orders config.pld
+    | _::_ => ((g x).accountant config.orders config.pld).product
+        (compositionAccountant config g xs)
+
+theorem compositionAccountant_sound (config : CompositionAccounting)
+    (g : X → PrivacyGuarantee) (p q : X → Sampler A) (xs : List X)
+    (hp : ∀ x ∈ xs, (p x).Normalized) (hq : ∀ x ∈ xs, (q x).Normalized)
+    (h : ∀ x ∈ xs, (g x).Holds (p x).law (q x).law) :
+    (compositionAccountant config g xs).Holds (Sampler.traverse p xs).law
+      (Sampler.traverse q xs).law := by
+  induction xs with
+  | nil =>
+    exact PrivacyGuarantee.accountant_sound _ _ _ _
+      (PrivacyGuarantee.pureDP_sound _ _ _
+        (MaxDivergence.reflexive _) (MaxDivergence.reflexive _))
+      (Sampler.pure_normalized _) (Sampler.pure_normalized _) config.pld
+  | cons x xs ih =>
+    have hpx := hp x (by simp)
+    have hqx := hq x (by simp)
+    have hx := h x (by simp)
+    have ha := (g x).accountant_sound config.orders _ _ hx hpx hqx config.pld
+    have hp' : ∀ y ∈ xs, (p y).Normalized := fun y hy => hp y (by simp [hy])
+    have hq' : ∀ y ∈ xs, (q y).Normalized := fun y hy => hq y (by simp [hy])
+    have h' : ∀ y ∈ xs, (g y).Holds (p y).law (q y).law :=
+      fun y hy => h y (by simp [hy])
+    cases xs with
+    | nil =>
+      rw [traverse_singleton,traverse_singleton]
+      exact ((g x).accountant config.orders config.pld).postprocess_sound _ _ _ ha hpx hqx
+    | cons y ys =>
+      let r := Sampler.traverse p (y::ys)
+      let s := Sampler.traverse q (y::ys)
+      let b := ((g x).accountant config.orders config.pld).product
+        (compositionAccountant config g (y::ys))
+      have hr : r.Normalized := composition_normalized p _ hp'
+      have hs : s.Normalized := composition_normalized q _ hq'
+      have htail := ih hp' hq' h'
+      have lawPair (u : Sampler A) (v : Sampler (List A)) :
+          (Sampler.pair u v).law = Law.product u.law v.law := by
+        funext ab
+        obtain ⟨a,as⟩ := ab
+        exact Sampler.pair_law u v a as
+      have hprod : b.Holds (Sampler.pair (p x) r).law (Sampler.pair (q x) s).law := by
+        rw [lawPair,lawPair]
+        exact MultiDPAccountant.product_sound _ _ _ _ _ _ ha htail hpx hqx hr hs
+      exact b.postprocess_sound _ _ (fun (a,as) => a::as) hprod
+        (Sampler.pair_normalized _ _ hpx hr) (Sampler.pair_normalized _ _ hqx hs)
+
+def compositionGuaranteeConfigured (config : Option CompositionAccounting)
+    (g : X → PrivacyGuarantee) (xs : List X) : PrivacyGuarantee :=
+  match config with
+  | none => compositionGuarantee g xs
+  | some config =>
+    match xs with
+    | [] => compositionGuarantee g xs
+    | [x] => g x
+    | _::_::_ => (compositionAccountant config g xs).representation
+
+theorem compositionGuaranteeConfigured_sound (config : Option CompositionAccounting)
+    (g : X → PrivacyGuarantee) (p q : X → Sampler A) (xs : List X)
+    (hp : ∀ x ∈ xs, (p x).Normalized) (hq : ∀ x ∈ xs, (q x).Normalized)
+    (h : ∀ x ∈ xs, (g x).Holds (p x).law (q x).law) :
+    (compositionGuaranteeConfigured config g xs).Holds (Sampler.traverse p xs).law
+      (Sampler.traverse q xs).law := by
+  cases config with
+  | none => exact compositionGuarantee_sound g p q xs hp hq h
+  | some config =>
+    cases xs with
+    | nil => exact compositionGuarantee_sound g p q [] hp hq h
+    | cons x xs =>
+      cases xs with
+      | nil => exact compositionGuarantee_sound g p q [x] hp hq h
+      | cons y ys =>
+        exact (compositionAccountant config g (x::y::ys)).representation_sound _ _
+          (compositionAccountant_sound config g p q _ hp hq h)
+          (composition_normalized p _ hp) (composition_normalized q _ hq)
+
+
 end
 
 /-- Independent composition retains a flat list of computations, rather
@@ -345,17 +453,18 @@ end
 def composeMeasurementsCompatible [Domain D] [Metric K] [MetricSpace D K]
     (domain : D) (metric : K) (hc : MetricSpace.compatible domain metric)
     (ms : List (Measurement D K A))
-    (h : ∀ m ∈ ms, domain = m.inputDomain ∧ metric = m.inputMetric) :
+    (h : ∀ m ∈ ms, domain = m.inputDomain ∧ metric = m.inputMetric)
+    (config : Option CompositionAccounting := none) :
     Measurement D K (List A) where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
   eval x := Sampler.traverse (fun m => m.eval x) ms
-  map d := compositionGuarantee (fun m => m.map d) ms
+  map d := compositionGuaranteeConfigured config (fun m => m.map d) ms
   normalized x hx := composition_normalized _ _ fun m hm =>
     m.normalized x ((h m hm).1 ▸ hx)
   private' x y d hx hy hxy := by
-    apply compositionGuarantee_sound
+    apply compositionGuaranteeConfigured_sound
     · intro m hm
       exact m.normalized x ((h m hm).1 ▸ hx)
     · intro m hm
@@ -368,13 +477,14 @@ def composeMeasurementsCompatible [Domain D] [Metric K] [MetricSpace D K]
 /-- The inferred input space must be shared by every measurement.
     Reject empty input rather than inventing a space. -/
 def composeMeasurements [Domain D] [Metric K] [MetricSpace D K]
-    [DecidableEq D] [DecidableEq K] (ms : List (Measurement D K A)) :
+    [DecidableEq D] [DecidableEq K] (ms : List (Measurement D K A))
+    (config : Option CompositionAccounting := none) :
     Option (Measurement D K (List A)) :=
   match ms with
   | [] => none
   | m::_ =>
     if h : ∀ n ∈ ms, m.inputDomain = n.inputDomain ∧ m.inputMetric = n.inputMetric then
-      some (composeMeasurementsCompatible m.inputDomain m.inputMetric m.inputCompatible ms h)
+      some (composeMeasurementsCompatible m.inputDomain m.inputMetric m.inputCompatible ms h config)
     else none
 
 /-- Recover the verified evaluation plan of a checked list composition. -/
