@@ -1068,6 +1068,76 @@ theorem approxZCDPFilter_run (reply : X → Q → Law A)
     have hn := approxZCDPCharge_sound r c next hs
     exact ⟨c,hn.1,hcost q c hc,hn.2.1.le,hn.2.2.le⟩
 
+/-- A fixed slot spends its entire declared allocation, even when a
+    child's cost is smaller. Both coordinates use exact arithmetic. -/
+def ZCDPRepresentation.compose (b c : ZCDPRepresentation) : ZCDPRepresentation :=
+  ⟨b.rho+c.rho,productSlack b.delta c.delta⟩
+
+theorem ZCDPRepresentation.compose_valid (b c : ZCDPRepresentation)
+    (hb : b.Valid) (hc : c.Valid) : (b.compose c).Valid := by
+  refine ⟨add_nonneg hb.1 hc.1,?_,?_⟩
+  · change 0 ≤ productSlack b.delta c.delta
+    unfold productSlack
+    nlinarith [hb.2.1,hc.2.1,mul_nonneg hb.2.1 (sub_nonneg.mpr hc.2.2)]
+  · change productSlack b.delta c.delta ≤ 1
+    unfold productSlack
+    nlinarith [mul_nonneg (sub_nonneg.mpr hb.2.2) (sub_nonneg.mpr hc.2.2)]
+
+def composeZCDPSlots : List ZCDPRepresentation → ZCDPRepresentation
+  | [] => ⟨0,0⟩
+  | b::rest => b.compose (composeZCDPSlots rest)
+
+theorem composeZCDPSlots_valid (slots : List ZCDPRepresentation)
+    (h : ∀ b ∈ slots, b.Valid) : (composeZCDPSlots slots).Valid := by
+  induction slots with
+  | nil => exact ⟨le_rfl,le_rfl,by decide⟩
+  | cons b rest ih =>
+    exact b.compose_valid _ (h b (by simp)) (ih (fun c hc => h c (by simp [hc])))
+
+def approxZCDPSlotAllows (b : ZCDPRepresentation) (cost : Option ZCDPRepresentation) : Bool :=
+  match cost with
+  | none => false
+  | some c => decide (c.rho ≤ b.rho ∧ c.delta ≤ b.delta)
+
+/-- The same remaining-budget theorem handles fixed slots. Unlike the
+    filter, unused allocation is discarded rather than transferred. -/
+theorem fixedApproxZCDP_run (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option ZCDPRepresentation) (slots : List ZCDPRepresentation)
+    (x y : X) (hcost : ∀ q c, cost q = some c → c.Holds (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : List ZCDPRepresentation) (hr : ∀ b ∈ r, b.Valid)
+    (history : History Q (Option A)) :
+    (composeZCDPSlots r).Holds
+      ((fixedSlotProtocol reply hreply (fun b q => approxZCDPSlotAllows b (cost q)) slots).run
+        x analyst n r history)
+      ((fixedSlotProtocol reply hreply (fun b q => approxZCDPSlotAllows b (cost q)) slots).run
+        y analyst n r history) := by
+  apply budgetProtocol_run_approxZCDP reply hreply
+    (fixedSlotCharge (fun b q => approxZCDPSlotAllows b (cost q))) slots
+    composeZCDPSlots (fun r => ∀ b ∈ r, b.Valid) composeZCDPSlots_valid
+    x y _ analyst n r hr history
+  intro r q next hr h
+  cases r with
+  | nil => simp [fixedSlotCharge] at h
+  | cons b rest =>
+    cases hc : cost q with
+    | none => simp [fixedSlotCharge,approxZCDPSlotAllows,hc] at h
+    | some c =>
+      by_cases ha : c.rho ≤ b.rho ∧ c.delta ≤ b.delta
+      · have hn : rest = next := by simpa [fixedSlotCharge,approxZCDPSlotAllows,hc,ha] using h
+        subst next
+        have hb := hr b (by simp)
+        refine ⟨b,fun c hc => hr c (by simp [hc]),?_,le_rfl,le_rfl⟩
+        exact ZCDPRepresentation.weaken _ _ _ _ (hreply x q) (hreply y q)
+          (hcost q c hc) ha.1 ha.2 hb.2.2
+      · simp [fixedSlotCharge,approxZCDPSlotAllows,hc,ha] at h
+
+def fixedApproxZCDPMap (covers : T → Bool) (slots : List ZCDPRepresentation) (d : T) :
+    Option PrivacyGuarantee :=
+  if covers d then some (PrivacyGuarantee.symmetric {zcdp := some (composeZCDPSlots slots)})
+  else none
+
 /-- Connect the realized scalar report to the exact cost extractor used by
     both the odometer and its filter. The premise is per-query certification,
     not an assumed fixed bound on the adaptively selected sequence. -/
