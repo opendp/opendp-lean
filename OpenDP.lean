@@ -35,7 +35,22 @@ def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
     | none
   return packMeasurement ⟨.bool,.discrete⟩ .bool m
 
+@[export odp_lean_make_rr_bitvector]
+def ffiMakeRRBitVector (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
+  match s with
+  | ⟨⟨.boolList,.discrete⟩,d,_,_⟩ => do
+    let some m := makeRandomizedResponseBitVector d (Float.ofBits bits) | none
+    return packMeasurement ⟨.boolList,.discrete⟩ .boolList m
+  | _ => none
+
 open FloatLib.Floats.Formats.BinaryInterchange
+
+@[export odp_lean_debias_rr_bitvector]
+def ffiDebiasRRBitVector (counts : Value) (n bits : UInt64) : Option Value := do
+  let xs ← counts.as .natList
+  let estimates ← debiasBitVectorCounts xs n.toNat (Float.ofBits bits)
+  return .mk .f64Array (List.toFloatArray (estimates.map
+    (fun q => Numerics.toFloat (Model.ofRat FloatFormat.binary64 q))))
 
 def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
     Option PackedMeasurement := do

@@ -193,18 +193,24 @@ def makeRandomizedResponseBitVector (domain : BitVectorDomain) (f : Float) :
     some (makeRandomizedResponseBitVector64 domain num h.1 h.2)
   else none
 
-/-- Unclipped frequency-count estimates in exact rational arithmetic.
-    Reject empty or ragged reports and the actual fair-coin endpoint. -/
-def debiasRandomizedResponseBitVector (answers : List (List Bool)) (f : Float) :
+/-- Unclipped estimates from the sufficient statistics, using the actual
+    grid probability. The report count must be positive. -/
+def debiasBitVectorCounts (counts : List Nat) (n : Nat) (f : Float) :
     Option (List Rat) := do
   let num ← rrBitVectorThreshold f
-  let first :: _ := answers | none
-  if 2*num ≥ bernoulliGrid then none else
-    if answers.any (fun xs => xs.length != first.length) then none else
-      let counts := answers.foldl
-        (fun cs xs => List.zipWith (fun c b => c + if b then 1 else 0) cs xs)
-        (List.replicate first.length (0 : Nat))
+  if n = 0 ∨ 2*num ≥ bernoulliGrid then none else
+    if counts.any (fun c => decide (n < c)) then none else
       let q := (num : Rat) / (bernoulliGrid : Rat)
-      some (counts.map fun c => ((c : Rat) - (answers.length : Rat)*q) / (1-2*q))
+      some (counts.map fun c => ((c : Rat) - (n : Rat)*q) / (1-2*q))
+
+/-- Reject ragged reports before aggregating their sufficient statistics. -/
+def debiasRandomizedResponseBitVector (answers : List (List Bool)) (f : Float) :
+    Option (List Rat) := do
+  let first :: _ := answers | none
+  if answers.any (fun xs => xs.length != first.length) then none else
+    let counts := answers.foldl
+      (fun cs xs => List.zipWith (fun c b => c + if b then 1 else 0) cs xs)
+      (List.replicate first.length (0 : Nat))
+    debiasBitVectorCounts counts answers.length f
 
 end OpenDP

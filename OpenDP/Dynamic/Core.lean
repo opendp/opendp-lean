@@ -176,6 +176,10 @@ def ffiSpaceUpper (s : PackedSpace) : Option Value := s.info.upper.map (fun x =>
 def ffiSpaceSize (s : PackedSpace) : Option Value :=
   s.info.size.map (fun n => (.mk .nat n))
 
+@[export odp_lean_space_max_weight]
+def ffiSpaceMaxWeight (s : PackedSpace) : Option Value :=
+  s.info.maxWeight.map (fun n => .mk .nat n)
+
 @[export odp_lean_space_integer_width]
 def ffiSpaceIntegerWidth (s : PackedSpace) : Option UInt64 := some s.info.integerWidth
 

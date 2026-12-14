@@ -91,6 +91,7 @@ class _Code(IntEnum):
     F32_LIST = 13
     LIST = 14
     QUERYABLE = 15
+    BOOL_LIST = 18
 
 
 # Load generated declarations without initializing the native runtime.
@@ -130,6 +131,16 @@ class FloatDomain(Domain):
 @dataclass(frozen=True)
 class BoolDomain(Domain):
     pass
+
+
+@dataclass(frozen=True)
+class BitVectorDomain(Domain):
+    size: int
+    max_weight: int
+
+
+def bitvector_domain(*, size, max_weight):
+    return BitVectorDomain(_word(size), _word(max_weight))
 
 
 @dataclass(frozen=True)
@@ -438,6 +449,12 @@ def _f32_value(bits):
 
 
 def _encode(code, value):
+    if code == _Code.BOOL_LIST:
+        xs = list(value)
+        if any(type(x) is not bool for x in xs):
+            raise TypeError("expected Boolean vector")
+        words = _encode(_Code.NAT_LIST, [int(x) for x in xs])
+        return _Value(_call("value_bitvector", words._h))
     if code == _Code.FLOAT32:
         return _Value(_call("value_float32_bits", _f32_bits(value)))
     if code == _Code.F32_LIST:
@@ -477,6 +494,8 @@ def _encode(code, value):
 def _decode(value):
     h = value._h
     code = _Code(_status("value_tag", h))
+    if code == _Code.BOOL_LIST:
+        return [bool(x) for x in _decode(_Value(_call("value_bitvector_words", h)))]
     if code in (_Code.NAT, _Code.INT):
         getter = "value_as_nat" if code == _Code.NAT else "value_as_int64_bits"
         word = _status(getter, h)
@@ -553,6 +572,9 @@ class Space(_Owned):
     @property
     def domain(self):
         code = self._carrier
+        if code == _Code.BOOL_LIST:
+            return BitVectorDomain(_optional_value("space_size", self._h),
+                                   _optional_value("space_max_weight", self._h))
         lo = _optional_value("space_lower", self._h)
         hi = _optional_value("space_upper", self._h)
         bounds = None if lo is None and hi is None else (lo, hi)
@@ -580,6 +602,8 @@ class Space(_Owned):
 
 
 def _native_domain(domain):
+    if isinstance(domain, BitVectorDomain):
+        return _NativeDomain(_call("domain_bitvector", _word(domain.size), _word(domain.max_weight)))
     if isinstance(domain, VectorDomain):
         element = _native_domain(domain.element_domain)
         size = _word(0 if domain.size is None else domain.size)
@@ -1087,6 +1111,26 @@ def make_noisy_top_k(input_domain, input_metric=None, *, scale, k, algorithm, ne
         raise ValueError("k must be a nonnegative integer representable as u64")
     return _construct(Measurement, "make_noisy_top_k", input_domain, input_metric,
                       _bits(scale), k, int(bool(negate)), _selection_algorithm(algorithm))
+
+
+def make_randomized_response_bitvec(input_domain, input_metric, f):
+    return _construct(Measurement, "make_rr_bitvector", input_domain, input_metric, _bits(f))
+
+
+def debias_randomized_response_bitvec(answers, f):
+    counts = None
+    n = 0
+    for report in answers:
+        report = list(report)
+        if counts is None:
+            counts = [0] * len(report)
+        if len(report) != len(counts) or any(type(b) is not bool for b in report):
+            raise ValueError("expected equal-length Boolean reports")
+        for i, b in enumerate(report):
+            counts[i] += b
+        n += 1
+    v = _encode(_Code.NAT_LIST, [] if counts is None else counts)
+    return _decode(_Value(_call("debias_rr_bitvector", v._h, _word(n), _bits(f))))
 
 
 def make_randomized_response_bool(prob):

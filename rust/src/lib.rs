@@ -203,6 +203,18 @@ unsigned_vector!(u8);
 unsigned_vector!(u16);
 unsigned_vector!(u32);
 vector!(f64, f64, odp_value_array, odp_value_copy_array, odp_value_array_len);
+impl sealed::Sealed for Vec<bool> {}
+impl Carrier for Vec<bool> {
+    fn pack(&self) -> Result<Value> {
+        let words = self.iter().map(|&b| u64::from(b)).collect::<Vec<_>>().pack()?;
+        value(|| unsafe { odp_value_bitvector(words.ptr()) })
+    }
+    fn unpack(v: &Value) -> Result<Self> {
+        let words = value(|| unsafe { odp_value_bitvector_words(v.ptr()) })?;
+        Ok(Vec::<u64>::unpack(&words)?.into_iter().map(|x| x != 0).collect())
+    }
+}
+
 impl sealed::Sealed for Vec<f32> {}
 impl Carrier for Vec<f32> {
     fn pack(&self) -> Result<Value> {
@@ -256,6 +268,9 @@ pub struct FloatDomain<T = f64> {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BoolDomain;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BitVectorDomain { pub size: u64, pub max_weight: u64 }
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VectorDomain<D: Domain> { pub element_domain: D, pub size: Option<usize> }
 impl<D: Domain> VectorDomain<D> {
@@ -345,6 +360,19 @@ impl Domain for BoolDomain {
     type Carrier = bool;
     fn native_domain(&self) -> Result<NativeDomain> { native_bool_domain() }
     fn read(_: &NativeSpace) -> Result<Self> { Ok(Self) }
+}
+impl sealed::Sealed for BitVectorDomain {}
+impl Domain for BitVectorDomain {
+    type Carrier = Vec<bool>;
+    fn native_domain(&self) -> Result<NativeDomain> {
+        NativeDomain::new(native(|| unsafe { odp_domain_bitvector(self.size, self.max_weight) })?)
+    }
+    fn read(s: &NativeSpace) -> Result<Self> {
+        Ok(Self {
+            size: optional(|| unsafe { odp_space_size(s.ptr()) })?.ok_or(Error::FFI)?,
+            max_weight: optional(|| unsafe { odp_space_max_weight(s.ptr()) })?.ok_or(Error::FFI)?,
+        })
+    }
 }
 impl<D: Domain> sealed::Sealed for VectorDomain<D> {}
 impl<D: Domain> Domain for VectorDomain<D> where Vec<D::Carrier>: Carrier {
@@ -644,6 +672,22 @@ pub fn make_gaussian<D: Domain, M: Metric>(input_domain: D, input_metric: M, sca
     let space = Space::new(input_domain, input_metric)?;
     Measurement::from_raw(native(|| unsafe { odp_make_gaussian(space.0.ptr(), scale.to_bits()) })?)
 }
+pub fn make_randomized_response_bitvec(input_domain: BitVectorDomain, input_metric: DiscreteDistance, f: f64)
+    -> Fallible<Measurement<BitVectorDomain, DiscreteDistance, Vec<bool>>> {
+    let space = Space::new(input_domain, input_metric)?;
+    Measurement::from_raw(native(|| unsafe { odp_make_rr_bitvector(space.0.ptr(), f.to_bits()) })?)
+}
+pub fn debias_randomized_response_bitvec(answers: Vec<Vec<bool>>, f: f64) -> Fallible<Vec<f64>> {
+    let n = u64::try_from(answers.len()).map_err(|_| Error::Overflow)?;
+    let mut counts = vec![0u64; answers.first().map_or(0, Vec::len)];
+    for report in answers {
+        if report.len() != counts.len() { return Err(Error::FFI); }
+        for (c, b) in counts.iter_mut().zip(report) { *c += u64::from(b); }
+    }
+    let counts = counts.pack()?;
+    Vec::<f64>::unpack(&value(|| unsafe { odp_debias_rr_bitvector(counts.ptr(), n, f.to_bits()) })?)
+}
+
 pub fn make_randomized_response_bool(prob: f64)
     -> Fallible<Measurement<BoolDomain, DiscreteDistance, bool>> {
     Measurement::from_raw(native(|| unsafe { odp_make_rr(prob.to_bits()) })?)
@@ -745,7 +789,7 @@ pub mod measures {
     pub use crate::{PrivacyBudget, PrivacyGuarantee, RealizedPrivacyLoss};
 }
 pub mod domains {
-    pub use crate::{IntDomain, FloatDomain, BoolDomain, VectorDomain, FloatArrayDomain};
+    pub use crate::{IntDomain, FloatDomain, BoolDomain, BitVectorDomain, VectorDomain, FloatArrayDomain};
 }
 pub mod metrics {
     pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, SymmetricDistance, L1Distance, L2Distance, LInfDistance, DiscreteDistance};
@@ -754,7 +798,7 @@ pub mod transformations {
     pub use crate::{make_identity, then_identity};
 }
 pub mod measurements {
-    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm};
+    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, make_randomized_response_bitvec, debias_randomized_response_bitvec, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm};
 }
 pub mod combinators {
     pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter};
