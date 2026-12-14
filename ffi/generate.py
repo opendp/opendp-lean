@@ -25,15 +25,15 @@ def operations(out):
     for name, (result, args) in sorted(rows.items()):
         if args == "unit":
             args = ""
-        if result not in {"T", "M", "V", "S", "?T", "?M", "?V", "?S", "?u64", "eio:V", "!T", "!M", "!V", "!u64"}:
+        if result not in {"T", "M", "V", "S", "D", "?T", "?M", "?V", "?S", "?D", "?u64", "eio:V", "!T", "!M", "!V", "!u64"}:
             raise ValueError(f"unsupported return: {name}: {result}")
         if result == "?u64":
             result = "status"
-        if any(t not in {"T", "M", "V", "S", "u64", "u8", "callback", "callback_io"} for t in args.split()):
+        if any(t not in {"T", "M", "V", "S", "D", "u64", "u8", "callback", "callback_io"} for t in args.split()):
             raise ValueError(f"unsupported argument: {name}: {args}")
         yield name, result, args
 
-HANDLES = {"T": "odp_dynamic", "M": "odp_measurement", "V": "odp_value", "S": "odp_space"}
+HANDLES = {"T": "odp_dynamic", "M": "odp_measurement", "V": "odp_value", "S": "odp_space", "D": "odp_domain"}
 CTYPES = {"u64": "c.c_uint64", "u8": "c.c_uint8", "status": "c.c_int",
           "size": "c.c_size_t", "out64": "c.POINTER(c.c_uint64)",
           "buffer": "c.POINTER(c.c_double)", "words": "c.POINTER(c.c_uint64)",
@@ -111,7 +111,7 @@ def main(out):
             body.append(f"return ({ctype(ret)})publish({call});")
         wrappers.append("LEAN_EXPORT " + signature + " {\n    " + "\n    ".join(body) + "\n}")
 
-    for kind, prefix in [("T", "dyn"), ("M", "measure"), ("V", "value"), ("S", "space")]:
+    for kind, prefix in [("T", "dyn"), ("M", "measure"), ("V", "value"), ("S", "space"), ("D", "domain")]:
         sig = declare(prefix + "_retain", kind, [(kind, "p")])
         wrappers.append(f"LEAN_EXPORT {sig} {{ if (p) lean_inc((lean_object *)p); return ({ctype(kind)})p; }}")
         sig = declare(prefix + "_free", "void", [(kind, "p")])

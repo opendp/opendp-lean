@@ -113,23 +113,12 @@ class Domain:
     """A descriptor; membership uses the native registered domain semantics."""
 
     def member(self, value):
-        if isinstance(self, FloatDomain):
-            # The packed float space supports the same element-domain predicate.
-            return VectorDomain(self, 1).member([value])
-        if isinstance(self, VectorDomain):
-            metric = Metric.LENGTH if isinstance(self.element_domain, FloatDomain) and self.element_domain.T is float else Metric.SYMMETRIC
-        elif isinstance(self, BoolDomain):
-            metric = Metric.DISCRETE
-        elif isinstance(self, IntDomain):
-            metric = Metric.ABSOLUTE
-        else:
-            raise TypeError("unsupported domain")
-        space = make_space(self, metric)
+        domain = _native_domain(self)
         try:
-            encoded = _encode(space._carrier, value)
+            encoded = _encode(domain._carrier, value)
         except (TypeError, ValueError, OverflowError):
             return False
-        return bool(_status("space_member", space._h, encoded._h))
+        return bool(_status("domain_member", domain._h, encoded._h))
 
 
 @dataclass(frozen=True)
@@ -530,6 +519,14 @@ def _optional_value(name, handle):
     return _decode(_Value(result)) if result else None
 
 
+class _NativeDomain(_Owned):
+    _prefix = "domain"
+
+    @property
+    def _carrier(self):
+        return _Code(_status("domain_carrier_tag", self._h))
+
+
 class Space(_Owned):
     _prefix = "space"
 
@@ -574,13 +571,11 @@ class Space(_Owned):
         return bool(_status("space_equal", self._h, other._h))
 
 
-def make_space(domain, metric):
-    if not isinstance(metric, Metric):
-        raise TypeError("expected metric descriptor")
+def _native_domain(domain):
     vector = isinstance(domain, VectorDomain)
     atom = domain.element_domain if vector else domain
     if not vector and isinstance(atom, BoolDomain):
-        return Space(_call("space_bool", metric))
+        return _NativeDomain(_call("domain_bool"))
     if not isinstance(atom, (IntDomain, FloatDomain)):
         raise OpenDPError("unsupported domain")
     lo, hi = atom.bounds if atom.bounds is not None else (None, None)
@@ -591,24 +586,31 @@ def make_space(domain, metric):
         if atom.T == "f32":
             a, b = (_f32_bits(0. if x is None else x) for x in (lo, hi))
             if vector:
-                return Space(_call("space_f32_list", metric, flags, atom.nan, a, b, n))
-            return Space(_call("space_float32", metric, flags, atom.nan, a, b))
+                return _NativeDomain(_call("domain_f32_list", flags, atom.nan, a, b, n))
+            return _NativeDomain(_call("domain_float32", flags, atom.nan, a, b))
         if atom.T is not float:
             raise OpenDPError("unsupported floating-point carrier")
         a, b = (_bits(0. if x is None else _exact_f64(x)) for x in (lo, hi))
         if vector:
-            return Space(_call("space_f64_array", metric, flags, atom.nan, a, b, n))
-        return Space(_call("space_float", metric, flags, atom.nan, a, b))
+            return _NativeDomain(_call("domain_f64_array", flags, atom.nan, a, b, n))
+        return _NativeDomain(_call("domain_float", flags, atom.nan, a, b))
     if atom.T is not Nat and atom.T not in _SIGNED_WIDTH and atom.T not in _UNSIGNED_WIDTH:
         raise OpenDPError("unsupported integer carrier")
     signed = atom.T in _SIGNED_WIDTH
     width = _signed_width(atom.T) if signed else _UNSIGNED_WIDTH.get(atom.T, 0)
     a, b = (_word(0 if x is None else x, signed) for x in (lo, hi))
-    family = "space_int" if signed else "space_nat"
+    family = "domain_int" if signed else "domain_nat"
     if vector:
-        return Space(_call(family + "_vector", metric, width, flags, a, b, n))
-    return Space(_call(family, metric, width, flags, a, b))
+        return _NativeDomain(_call(family + "_vector", width, flags, a, b, n))
+    return _NativeDomain(_call(family, width, flags, a, b))
 
+
+
+def make_space(domain, metric):
+    if not isinstance(metric, Metric):
+        raise TypeError("expected metric descriptor")
+    native = _native_domain(domain)
+    return Space(_call("space_new", native._h, metric))
 
 def _space(domain, metric=None):
     if isinstance(domain, Space) and metric is None:

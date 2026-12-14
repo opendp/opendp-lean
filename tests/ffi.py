@@ -74,6 +74,14 @@ for kind, other in (("int64", "nat64"), ("nat64", "int64")):
     assert list(buf) == list(words)
     free_v(v)
 
+# Membership is defined independently of metric compatibility.
+domain = lib.odp_domain_float(0, 1, 0, 0)
+nan = lib.odp_value_float_bits(bits(float('nan')))
+assert domain and lib.odp_domain_member(domain, nan, c.byref(out)) == 0 and out.value == 1
+assert not lib.odp_space_new(domain, 8)  # Absolute float distance requires non-NaN data.
+free_v(nan)
+lib.odp_domain_free(domain)
+
 # Native compatibility decides which spaces exist.
 assert not lib.odp_space_bool(5)
 assert not lib.odp_space_int(1, 64, 0, 0, 0)
