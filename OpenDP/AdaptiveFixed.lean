@@ -157,6 +157,11 @@ structure InteractiveMeasurement (D K : Type) [Domain D] [Metric K] [MetricSpace
   private' : ∀ x y d g, MetricSpace.close inputDomain inputMetric x.val y.val d →
     map d = some g → protocol.TranscriptPrivate x y g
 
+/-- The executable map is shared by the transcript proof and native constructor. -/
+def fixedBudgetMap (covers : T → Bool) (slots : List Rat) (d : T) :
+    Option PrivacyGuarantee :=
+  if covers d then some (PrivacyGuarantee.pureDP (Numerics.roundUp slots.sum)) else none
+
 /-- Fixed allocations define the privacy map at all distances covered by
     the constructor's public input radius. The order test is accompanied by
     its metric-specific weakening proof, not trusted as a numeric predicate. -/
@@ -172,11 +177,11 @@ noncomputable def makeAdaptiveComposition (domain : D) (metric : K)
   inputCompatible := hc
   protocol := fixedBudgetProtocol (fun x q => (q.val.eval x.val).law)
     (measurementFilter_normalized domain metric) (measurementFilterCost domain metric dIn) slots
-  map d := if covers d then some (PrivacyGuarantee.pureDP (Numerics.roundUp slots.sum)) else none
+  map := fixedBudgetMap covers slots
   private' x y d g hxy hg := by
     by_cases hd : covers d = true
     · have he : PrivacyGuarantee.pureDP (Numerics.roundUp slots.sum) = g := by
-        simpa [hd] using hg
+        simpa [fixedBudgetMap,hd] using hg
       subst g
       have hcost (q : CompatibleQuery domain metric A) (e : Rat)
           (he : measurementFilterCost domain metric dIn q = some e) :
@@ -200,7 +205,7 @@ noncomputable def makeAdaptiveComposition (domain : D) (metric : K)
         exact fixedBudget_view_bound _ (measurementFilter_normalized domain metric)
           (measurementFilterCost domain metric dIn) slots hs y x
           (fun q e he => (hcost q e he).2) analyst n
-    · simp [hd] at hg
+    · simp [fixedBudgetMap,hd] at hg
 
 end
 

@@ -102,43 +102,6 @@ def Code.tag : Code → UInt64
   | .float32 => 12
   | .f32List => 13
 
-/-- Typed data and heterogeneous releases. Input carrier codes do not
-    need to describe the shape of every composite release. -/
-inductive Value where
-  | mk (code : Code) (data : code.denote)
-  | list (values : Array Value)
-  | product (left right : Value)
-
-def Value.as (v : Value) (c : Code) : Option c.denote :=
-  match v with
-  | .mk k x => if h : k = c then some (h ▸ x) else none
-  | _ => none
-
-def Value.read (v : Value) (c : Code) : Except Error c.denote :=
-  match v.as c with
-  | some x => .ok x
-  | none => .error .type
-
-def Value.pair (a b : Value) : Value :=
-  match a,b with
-  | .mk ca x,.mk cb y => .mk (.pair ca cb) (x,y)
-  | _,_ => .product a b
-
-def Value.first : Value → Option Value
-  | .mk (.pair a _) (x, _) => some (.mk a x)
-  | .product a _ => some a
-  | _ => none
-
-def Value.second : Value → Option Value
-  | .mk (.pair _ b) (_, y) => some (.mk b y)
-  | .product _ b => some b
-  | _ => none
-
-def Value.tag : Value → UInt64
-  | .mk c _ => c.tag
-  | .product _ _ => 8
-  | .list _ => 14
-
 /-- Domain and metric type identities are independent. -/
 inductive DomainKey where
   | nat
@@ -182,15 +145,15 @@ def intListMemberDecidable [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)
   d.memberDecidable (IntDomain.memberDecidable d.elementDomain) xs
 
 structure DomainInfo where
-  lower : Option Value := none
-  upper : Option Value := none
+  lower : Option (Σ c : Code, c.denote) := none
+  upper : Option (Σ c : Code, c.denote) := none
   size : Option Nat := none
   nan : Bool := false
   integerWidth : UInt64 := 0
 
 def integerInfo (c : Code) (d : IntDomain c.denote) : DomainInfo :=
-  { lower := d.bounds.lower.map (fun x => (.mk c x))
-    upper := d.bounds.upper.map (fun x => (.mk c x)) }
+  { lower := d.bounds.lower.map (fun x => ⟨c,x⟩)
+    upper := d.bounds.upper.map (fun x => ⟨c,x⟩) }
 
 def integerVectorInfo (c : Code) (d : VectorDomain (IntDomain c.denote)) : DomainInfo :=
   { integerInfo c d.elementDomain with size := d.size }
@@ -218,8 +181,8 @@ def signedVectorInfo (d : VectorDomain (IntDomain Int)) : DomainInfo :=
   { signedInfo d.elementDomain with size := d.size }
 
 def floatArrayInfo (d : FloatArrayDomain) : DomainInfo :=
-  { lower := d.elementDomain.bounds.lower.map (fun x => (.mk .float x))
-    upper := d.elementDomain.bounds.upper.map (fun x => (.mk .float x))
+  { lower := d.elementDomain.bounds.lower.map (fun x => ⟨.float,x⟩)
+    upper := d.elementDomain.bounds.upper.map (fun x => ⟨.float,x⟩)
     size := d.size
     nan := d.elementDomain.nan }
 
@@ -254,25 +217,25 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
       rfl FloatArrayDomain.memberDecidable floatArrayInfo
   | .bool => registerDomain BoolDomain .bool rfl (fun _ _ => isTrue True.intro) (fun _ => {})
   | .rat => registerDomain RatDomain .rat rfl RatDomain.memberDecidable (fun d => {
-      lower := d.bounds.lower.map (fun q => (.mk .rat q))
-      upper := d.bounds.upper.map (fun q => (.mk .rat q)) })
+      lower := d.bounds.lower.map (fun q => ⟨.rat,q⟩)
+      upper := d.bounds.upper.map (fun q => ⟨.rat,q⟩) })
   | .float => registerDomain (FloatDomain Float) .float
       rfl (FloatDomain.memberDecidable Float.isNaN · ·) (fun d => {
-        lower := d.bounds.lower.map (fun x => (.mk .float x))
-        upper := d.bounds.upper.map (fun x => (.mk .float x))
+        lower := d.bounds.lower.map (fun x => ⟨.float,x⟩)
+        upper := d.bounds.upper.map (fun x => ⟨.float,x⟩)
         nan := d.nan })
 
   | .float32 => registerDomain (FloatDomain Float32) .float32
       rfl (FloatDomain.memberDecidable Float32.isNaN · ·) (fun d => {
-        lower := d.bounds.lower.map (fun x => (.mk .float32 x))
-        upper := d.bounds.upper.map (fun x => (.mk .float32 x))
+        lower := d.bounds.lower.map (fun x => ⟨.float32,x⟩)
+        upper := d.bounds.upper.map (fun x => ⟨.float32,x⟩)
         nan := d.nan })
   | .f32List => registerDomain (VectorDomain (FloatDomain Float32)) .f32List rfl
       (fun d xs => d.memberDecidable
         (FloatDomain.memberDecidable Float32.isNaN d.elementDomain) xs)
       (fun d => {
-        lower := d.elementDomain.bounds.lower.map (fun x => (.mk .float32 x))
-        upper := d.elementDomain.bounds.upper.map (fun x => (.mk .float32 x))
+        lower := d.elementDomain.bounds.lower.map (fun x => ⟨.float32,x⟩)
+        upper := d.elementDomain.bounds.upper.map (fun x => ⟨.float32,x⟩)
         nan := d.elementDomain.nan
         size := d.size })
 
@@ -386,6 +349,54 @@ structure PackedSpace where
   metric : kind.M
   compatible : MetricSpace.compatible domain metric
 
+/-- A queryable is data and shared state, not an erased recursive closure.
+    Neither its private input nor its budget is exposed by the native ABI. -/
+structure PackedQueryable where
+  private mk ::
+  input : PackedSpace
+  private data : Domain.Carrier input.kind.D
+  private distance : Metric.Distance input.kind.M
+  private remaining : Std.Mutex (Option (List Rat))
+
+/-- Typed data and heterogeneous releases. Input carrier codes do not
+    need to describe the shape of every composite release. -/
+inductive Value where
+  | mk (code : Code) (data : code.denote)
+  | list (values : Array Value)
+  | product (left right : Value)
+  | queryable (state : PackedQueryable)
+
+def Value.as (v : Value) (c : Code) : Option c.denote :=
+  match v with
+  | .mk k x => if h : k = c then some (h ▸ x) else none
+  | _ => none
+
+def Value.read (v : Value) (c : Code) : Except Error c.denote :=
+  match v.as c with
+  | some x => .ok x
+  | none => .error .type
+
+def Value.pair (a b : Value) : Value :=
+  match a,b with
+  | .mk ca x,.mk cb y => .mk (.pair ca cb) (x,y)
+  | _,_ => .product a b
+
+def Value.first : Value → Option Value
+  | .mk (.pair a _) (x, _) => some (.mk a x)
+  | .product a _ => some a
+  | _ => none
+
+def Value.second : Value → Option Value
+  | .mk (.pair _ b) (_, y) => some (.mk b y)
+  | .product _ b => some b
+  | _ => none
+
+def Value.tag : Value → UInt64
+  | .mk c _ => c.tag
+  | .product _ _ => 8
+  | .list _ => 14
+  | .queryable _ => 15
+
 /-- The canonical compatibility proposition determines whether a domain
     and metric may be combined. -/
 def SpaceKey.compatibleDecidable (k : SpaceKey) (d : k.D) (m : k.M) :
@@ -425,10 +436,10 @@ def ffiSpaceDistanceTag (s : PackedSpace) : Option UInt64 := some s.kind.distanc
 def ffiSpaceMetricTag (s : PackedSpace) : Option UInt64 := some s.kind.metric.spec.tag
 
 @[export odp_lean_space_lower]
-def ffiSpaceLower (s : PackedSpace) : Option Value := s.info.lower
+def ffiSpaceLower (s : PackedSpace) : Option Value := s.info.lower.map (fun x => .mk x.1 x.2)
 
 @[export odp_lean_space_upper]
-def ffiSpaceUpper (s : PackedSpace) : Option Value := s.info.upper
+def ffiSpaceUpper (s : PackedSpace) : Option Value := s.info.upper.map (fun x => .mk x.1 x.2)
 
 @[export odp_lean_space_size]
 def ffiSpaceSize (s : PackedSpace) : Option Value :=
@@ -525,6 +536,7 @@ structure PackedMeasurement where
   private mk ::
   input : SpaceKey
   value : input.Meas Value
+  interactive : Bool := false
 
 /-- Lower a verified leaf once. All subsequent composition uses the same
     executable computation type as a trusted foreign leaf. -/
@@ -535,7 +547,7 @@ structure PackedMeasurement where
            map := fun d => .ok (m.map d),
            eval := fun x h c => IO.toEIO Error.ofEntropyError do
              let (a,next) ← (m.eval x).runBuffered h c
-             return (.mk out a,next) }⟩
+             return (.mk out a,next) },false⟩
 
 @[no_expose] def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error PackedMeasurement :=
   if h : p.output = q.input then
@@ -545,19 +557,20 @@ structure PackedMeasurement where
     if hd : f.outputDomain = q.value.inputDomain then
       if hm : f.outputMetric = q.value.inputMetric then
         .ok ⟨p.input,f.thenMeasurement q.value
-          (fun r k h c => do let x ← EIO.ofExcept r; k x h c) hd hm⟩
+          (fun r k h c => do let x ← EIO.ofExcept r; k x h c) hd hm,q.interactive⟩
       else .error .metricMismatch
     else .error .domainMismatch
   else .error (p.output.mismatch q.input)
 
 @[no_expose] def PackedMeasurement.pair (p q : PackedMeasurement) : Except Error PackedMeasurement :=
+  if p.interactive || q.interactive then .error .type else
   if h : p.input = q.input then
     letI := q.input.domainEq
     letI := q.input.metricEq
     let f : q.input.Meas Value := h ▸ p.value
     if hd : f.inputDomain = q.value.inputDomain then
       if hm : f.inputMetric = q.value.inputMetric then
-        .ok ⟨q.input,(f.pair q.value hd hm).postprocess (fun (a,b) => a.pair b)⟩
+        .ok ⟨q.input,(f.pair q.value hd hm).postprocess (fun (a,b) => a.pair b),false⟩
       else .error .metricMismatch
     else .error .domainMismatch
   else .error (p.input.mismatch q.input)
@@ -579,6 +592,7 @@ structure PackedMeasurement where
     Their optimized execution plans are preserved. -/
 @[no_expose] def PackedMeasurement.compose (ps : List PackedMeasurement) :
     Except Error PackedMeasurement := do
+  if ps.any (·.interactive) then throw .type
   let some first := ps.head? | throw .type
   let k := first.input
   let ms ← ps.mapM fun p =>
@@ -591,7 +605,7 @@ structure PackedMeasurement where
      if hm : ∀ m ∈ ms, first.value.inputMetric = m.inputMetric then
        .ok ⟨k,(Measurement.compose first.value.inputDomain first.value.inputMetric
          first.value.inputCompatible ms id (fun m h => ⟨hd m h,hm m h⟩)).postprocess
-           (fun xs => Value.list xs.toArray)⟩
+           (fun xs => Value.list xs.toArray),false⟩
      else .error .metricMismatch
    else .error .domainMismatch)
 
@@ -839,12 +853,80 @@ def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement 
 def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
   ffiMakeNoise true s bits
 
-def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Value := do
-  let x ← EIO.ofExcept (p.inputSpace.readMember v)
+/-- Execute one release without discarding its native execution plan. -/
+def runRelease (p : Release A) : EIO Error A := do
   let h ← IO.toEIO Error.ofEntropyError (IO.FS.Handle.mk "/dev/urandom" .read)
   let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
-  let (a,_) ← p.value.eval x h c
+  let (a,_) ← p h c
   return a
+
+def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Value := do
+  let x ← EIO.ofExcept (p.inputSpace.readMember v)
+  runRelease (p.value.eval x)
+
+/-- The initial boundary supports an exact input distance. This avoids
+    assuming metric monotonicity from a numeric comparison alone. -/
+def distanceSame (c : Code) : c.denote → c.denote → Bool :=
+  match c with
+  | .nat => fun a b => decide (a = b)
+  | .bool => fun a b => decide (a = b)
+  | .radius => fun a b => decide (a = b)
+  | .float => fun a b => a.toBits == b.toBits
+  | .pair .nat .nat => fun a b => decide (a = b)
+  | _ => fun _ _ => false
+
+@[no_expose] def packAdaptiveComposition (s : PackedSpace)
+    (dIn : Metric.Distance s.kind.M) (slots : List Rat)
+    (_hs : ∀ e ∈ slots, 0 ≤ e) : PackedMeasurement :=
+  ⟨s.kind,{
+    inputDomain := s.domain, inputMetric := s.metric, inputCompatible := s.compatible,
+    map := fun d =>
+      match fixedBudgetMap (fun d => distanceSame s.kind.distance
+        (cast s.kind.distance_eq d) (cast s.kind.distance_eq dIn)) slots d with
+      | some g => .ok g
+      | none => .error .invalidDistance,
+    eval := fun x _ cursor => do
+      if !s.kind.accepts s.domain x then throw .domainMismatch
+      let state ← Std.Mutex.new (some slots)
+      return (.queryable ⟨s,x,dIn,state⟩,cursor)
+    },true⟩
+
+/-- Fixed pure-DP allocations at the native boundary. Other budget modes
+    are rejected until their fixed-allocation proof and admission agree. -/
+@[no_expose, export odp_lean_make_adaptive_composition]
+def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets : Value) :
+    Except UInt64 PackedMeasurement := (do
+  let raw ← d.readDistance s.kind.distance
+  let xs ← budgets.read .f64Array
+  let some slots := xs.data.toList.mapM decodeFloat | throw .invalidDistance
+  if hs : ∀ e ∈ slots, 0 ≤ e then
+    return packAdaptiveComposition s (cast s.kind.distance_eq.symm raw) slots hs
+  else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
+
+@[no_expose] def PackedQueryable.submit (q : PackedQueryable) (p : PackedMeasurement) :
+    EIO Error Value := do
+  if p.interactive then throw .type
+  if hk : p.input = q.input.kind then
+    letI := q.input.kind.domainEq
+    letI := q.input.kind.metricEq
+    let m : q.input.kind.Meas Value := hk ▸ p.value
+    if m.inputDomain = q.input.domain then
+      if m.inputMetric = q.input.metric then do
+        let a ← runBudgetQuery q.remaining (fun r g => fixedBudgetCharge r g.finitePureCost)
+          (EIO.ofExcept (m.map q.distance)) (fun _ => runRelease (m.eval q.data))
+        match a with
+        | some v => return v
+        | none => throw .failedFunction
+      else throw .metricMismatch
+    else throw .domainMismatch
+  else throw (p.input.mismatch q.input.kind)
+
+@[no_expose, export odp_lean_queryable_eval]
+def ffiQueryableEval (v : Value) (p : PackedMeasurement) : EIO UInt64 Value :=
+  EIO.adapt Error.code (match v with
+    | .queryable q => q.submit p
+    | _ => throw .type)
+
 
 /-- Selection uses an explicit algorithm, independent of privacy reporting. -/
 @[export odp_lean_make_noisy_max]
@@ -888,7 +970,7 @@ def ffiMakeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
       if !x.validDistance then throw .invalidDistance
       let some g := map x | throw .callback
       g.read .guarantee
-    }⟩
+    },false⟩
 
 /-- Peeling retains the original indices of selected candidates. -/
 @[export odp_lean_make_noisy_top_k]

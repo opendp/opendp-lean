@@ -327,6 +327,36 @@ for x in [l(0.5), *release]:
     assert math.isfinite(x) and struct.unpack("=f", struct.pack("=f", x))[0] == x
 
 
+# Fixed adaptive budgets are allocated by the measurement, not the queryable
+# constructor. Rejection preserves a slot and fresh invocations reset it.
+domain = dp.int_domain(T=dp.i8, bounds=(-4, 4))
+metric = dp.absolute_distance()
+comp = dp.c.make_adaptive_composition(domain, metric, 1, [
+    dp.PrivacyBudget(approx_dp=(0.25, 0.0)),
+    dp.PrivacyBudget(approx_dp=(0.5, 0.0)),
+])
+assert isinstance(comp, dp.Measurement)
+assert comp.map(1).allows(0.75, 0.0)
+q = comp(-4)
+cheap = dp.m.make_laplace(domain, metric, scale=4.)
+expensive = dp.m.make_laplace(domain, metric, scale=2.)
+try:
+    q(expensive)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("fixed allocations were pooled")
+assert isinstance(q(cheap >> int), int)
+assert isinstance(q(expensive), int)
+try:
+    q(cheap)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("exhausted queryable accepted a query")
+assert isinstance(comp(-4)(cheap), int)
+
+
 
 
 
