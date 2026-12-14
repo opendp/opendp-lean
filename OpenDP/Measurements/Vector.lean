@@ -18,28 +18,23 @@ set_option warningAsError true
 
 /-- Independent coordinate sampling, preserving the order and length. -/
 abbrev vectorNoise (p : A → Sampler B) : List A → Sampler (List B) :=
-  Sampler.traverseFold p
+  Sampler.traverse p
 
 theorem vectorNoise_normalized (p : A → Sampler B) (hp : ∀ x, (p x).Normalized)
     (x : List A) : (vectorNoise p x).Normalized := by
-  unfold Sampler.Normalized
-  rw [vectorNoise,Sampler.traverseFold_law]
-  change (Sampler.traverse p x).Normalized
-  induction x with
-  | nil => exact Sampler.pure_normalized _
-  | cons a xs ih => exact Sampler.map_normalized _ _ (Sampler.pair_normalized _ _ (hp a) ih)
+  exact composition_normalized p x (fun a _ => hp a)
 
 private theorem vectorNoise_nil_output (p : A → Sampler B) (x : A) (xs : List A) :
     (vectorNoise p (x::xs)).law [] = 0 := by
   classical
-  simp only [vectorNoise,Sampler.traverseFold_law,Sampler.traverse,Sampler.map,Sampler.law_bind,Sampler.law_pure]
+  simp only [vectorNoise,Sampler.traverse_cons,Sampler.map,Sampler.law_bind,Sampler.law_pure]
   simp
 
 private theorem vectorNoise_cons_output (p : A → Sampler B) (x : A) (xs : List A)
     (z : B) (zs : List B) :
     (vectorNoise p (x::xs)).law (z::zs) = (p x).law z * (vectorNoise p xs).law zs := by
   classical
-  simp only [vectorNoise,Sampler.traverseFold_law,Sampler.traverse,Sampler.map,Sampler.law_bind]
+  simp only [vectorNoise,Sampler.traverse_cons,Sampler.map,Sampler.law_bind]
   rw [tsum_eq_single (z,zs)]
   · rw [Sampler.law_pure,ite_eq_left rfl,mul_one,Sampler.pair_law]
   · rintro ⟨a,b⟩ h
@@ -56,7 +51,7 @@ theorem vectorNoise_constant_lower (p : A → Sampler B) (xs : List A)
     c^xs.length ≤ (vectorNoise p xs).law (List.replicate xs.length z) := by
   classical
   induction xs with
-  | nil => simp [vectorNoise,Sampler.traverseFold_law,Sampler.traverse,Sampler.law_pure]
+  | nil => simp [vectorNoise,Sampler.traverse_nil,Sampler.law_pure]
   | cons a xs ih =>
     simp only [List.length_cons,List.replicate_succ,vectorNoise_cons_output,pow_succ']
     exact mul_le_mul' (h a (by simp)) (ih (fun x hx => h x (List.mem_cons_of_mem _ hx)))
@@ -92,7 +87,7 @@ theorem vectorPointBound (p : A → Sampler B) (cost : A → A → ℝ)
   induction x generalizing y z with
   | nil =>
     cases y with
-    | nil => simp [vectorNoise,Sampler.traverseFold_law,Sampler.traverse]
+    | nil => simp [vectorNoise,Sampler.traverse_nil]
     | cons b ys => simp at h
   | cons a xs ih =>
     cases y with
@@ -168,7 +163,7 @@ theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
         ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
         ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
       intro alpha ha
-      simp only [vectorNoise,Sampler.traverseFold_law,Sampler.traverse]
+      simp only [vectorNoise,Sampler.traverse_nil]
       change (∑' z, (Sampler.pure ([] : List B)).law z ^ alpha *
           (Sampler.pure ([] : List B)).law z ^ (1-alpha)) ≤ _
       rw [tsum_eq_single ([] : List B)]

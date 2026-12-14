@@ -11,10 +11,10 @@ open OpenDP.Sampling (Byte)
   let p := fun (_ : Unit) => geom
   let buf : List Byte := [200,1]
   let chunks : List (List Byte) := [[2],[200,200,17],[99]]
-  unless (traverseFold p inputs).replay buf chunks ==
+  unless (traverse p inputs).replay buf chunks ==
       some ([0,2,0],[17,99]) do
     throw (IO.userError "bulk replay lost a draw or the unread suffix")
-  unless (traverseFold p inputs).replay buf [[2]] == none do
+  unless (traverse p inputs).replay buf [[2]] == none do
     throw (IO.userError "bulk replay returned a partial result")
 
 -- A single bounded fold can mix deterministic and randomized iterations.
