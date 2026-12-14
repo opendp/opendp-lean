@@ -84,7 +84,9 @@ MultiDP guarantees rather than requiring an output measure argument.
 Thresholded noise is available as `make_laplace_threshold` and
 `make_gaussian_threshold` (and their `then_` forms). Use a map domain
 with integer keys and integer or floating-point values, and the joint
-`l01inf_distance` or `l02inf_distance`, respectively. The radius is
+`l01inf_distance` or `l02inf_distance`, respectively. Integer Gaussian
+also supports `l01inf_distance`, with an exact majorization bound on
+squared L2 sensitivity. The radius is
 `(l0, lp, linf)`. Thresholds are exact integers for integer values or
 finite numbers in the value's floating-point format. The mechanism
 retains the strict upper tail for nonnegative thresholds and the strict
@@ -96,8 +98,9 @@ domains are incompatible; shared infinities remain fixed.
 The privacy map returns approximate DP for Laplace and approximate zCDP
 for Gaussian. Finite, supported sensitivity bounds calibrate the
 shared-support privacy cost and the probability of retaining an
-exclusive key. Gaussian tail accounting uses a conservative certified
-bound rather than exact numerical summation of the Gaussian tail.
+exclusive key. Both integer mechanisms use the same majorization-based
+exclusive-support calculation. Gaussian tail accounting uses a conservative
+certified envelope rather than exact numerical summation of the Gaussian tail.
 A zero scale gives a deterministic thresholded release and certifies
 privacy only for distances forcing equality of the zero-padded values.
 

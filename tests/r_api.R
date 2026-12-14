@@ -136,8 +136,8 @@ fl <- make_laplace_threshold(fd, l01inf_distance("f64"), 0, -2.5)
 stopifnot(identical(invoke(fl, list(list(1, -3), list(2, -2.5), list(3, 0))),
                     list(list(1, -3))))
 fg <- make_gaussian_threshold(fd, l02inf_distance(), 2, 8)
-stopifnot(check(fg, c(2, 1.5, 1), privacy_budget(zCDP = c(.28125, .01))),
-          !check(fg, c(2, 1.5, 1), privacy_budget(zCDP = c(.25, .01))),
+stopifnot(check(fg, c(2, 1.5, 1), privacy_budget(zCDP = c(.25, .01))),
+          !check(fg, c(2, 1.5, 1), privacy_budget(zCDP = c(.249, .01))),
           identical(invoke(fg, list()), list()))
 enable_features("honest-but-curious")
 zero <- with_approx_dp(privacy_guarantee(), 0, 0)

@@ -932,8 +932,8 @@ assert continuous_laplace.map((2, 1.5, 1.)).allows(0.75, 0.1)
 assert not continuous_laplace.map((2, 1.5, 1.)).allows(0.5, 0.)
 continuous_gaussian = float_l2 >> dp.m.then_gaussian_threshold(scale=2., threshold=8.)
 assert continuous_gaussian.input_space == float_l2
-assert continuous_gaussian.map((2, 1.5, 1.)).allows(dp.PrivacyBudget(zCDP=(0.28125, 0.01)))
-assert not continuous_gaussian.map((2, 1.5, 1.)).allows(dp.PrivacyBudget(zCDP=(0.25, 0.01)))
+assert continuous_gaussian.map((2, 1.5, 1.)).allows(dp.PrivacyBudget(zCDP=(0.25, 0.01)))
+assert not continuous_gaussian.map((2, 1.5, 1.)).allows(dp.PrivacyBudget(zCDP=(0.249, 0.01)))
 assert continuous_gaussian({}) == {}
 released = continuous_gaussian({1: 100., 2: 0., 3: float("inf")})
 assert released[3] == float("inf") and released.keys() <= {1, 3}
@@ -971,3 +971,16 @@ for dtype in (float, "f32"):
     assert not staircase.map(0.75).allows(0.5, 0.)
     assert staircase.map(0.75).allows(1., 0.)
     assert len(staircase([0., 0.])) == 2
+# Both scales and carriers use the same exact partition normalization.
+assert private_threshold.map((0, 100, 100)).allows(0., 0.)
+integer_float_radius_space = (threshold_domain, dp.l01inf_distance(T=float))
+integer_float_radius = dp.m.make_laplace_threshold(*integer_float_radius_space, scale=2., threshold=4)
+assert integer_float_radius.map((2, 0.5, float("inf"))).allows(0., 0.)
+assert integer_float_radius.map((2, 2., float("inf"))).allows(1., 0.5)
+assert continuous_gaussian.map((2, float("inf"), 1.)).allows(dp.PrivacyBudget(zCDP=(0.25, 0.01)))
+
+# The L1 Gaussian path uses the packed squared norm, not the square of L1.
+majorized_gaussian = threshold_space >> dp.m.then_gaussian_threshold(scale=2., threshold=8)
+assert majorized_gaussian.input_space == threshold_space
+assert majorized_gaussian.map((4, 5, 2)).allows(dp.PrivacyBudget(zCDP=(1.125, 0.1)))
+assert not majorized_gaussian.map((4, 5, 2)).allows(dp.PrivacyBudget(zCDP=(1., 0.1)))
