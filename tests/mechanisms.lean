@@ -874,3 +874,28 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
 example : VerifiedMeasurement (VectorDomain RatDomain) SymmetricDistance Numerics.Binary64 :=
   thenMeasurementCompatible (makeBoundedRatSum (-3/2) 2)
     (makeContinuousGaussian {} .unit 1 (by decide)) rfl rfl
+
+-- A subnormal contribution survives cancellation even when the ordinary
+-- floating sum would depend on the order of the input.
+#eval show IO Unit from do
+  let lo : Float := -1.0
+  let hi : Float := 1.0
+  if h : decodeFloat lo = some (-1) ∧ decodeFloat hi = some 1 then
+    let t := makeBoundedFloatSum lo hi (-1) 1 h.1 h.2
+    let tiny := Float.ofBits 1
+    let xs := (FloatArray.emptyWithCapacity 3).push hi |>.push tiny |>.push lo
+    let ys := (FloatArray.emptyWithCapacity 3).push hi |>.push lo |>.push tiny
+    let expected : Rat := 1 / 2^1074
+    let actual : Rat := t.eval xs
+    let reordered : Rat := t.eval ys
+    let bound : Rat := t.map (3 : Nat)
+    unless actual == expected && reordered == expected && bound == 3 do
+      throw (IO.userError "packed exact sum or sensitivity mismatch")
+  else
+    throw (IO.userError "finite endpoint decoding")
+
+example (lo hi : Float) (a b : Rat)
+    (ha : decodeFloat lo = some a) (hb : decodeFloat hi = some b) :
+    VerifiedMeasurement FloatArrayDomain SymmetricDistance Numerics.Binary64 :=
+  thenMeasurementCompatible (makeBoundedFloatSum lo hi a b ha hb)
+    (makeContinuousGaussian {} .unit 1 (by decide)) rfl rfl
