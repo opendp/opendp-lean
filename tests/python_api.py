@@ -981,6 +981,8 @@ def test_private_candidate_selection(gaussian):
     negative = dp.c.make_select_private_candidate_best(poisson_scored, 3., eta=-0.5)
     assert negative.check(1, dp.PrivacyBudget(renyiDP=(2., 2.5, 0.)))
     assert negative([1, 2])[0] == 2.
+    # Zero-zCDP remains zero after repetition, as required by subsampling.
+    assert dp.c.make_poisson(negative, 0.5).check(0, 0.)
 
     poisson_best = dp.c.make_select_private_candidate_best(poisson_scored, 1., distribution="poisson")
     poisson_first = dp.c.make_select_private_candidate_at_least(poisson_scored, 1., 3., distribution="poisson")
@@ -989,6 +991,8 @@ def test_private_candidate_selection(gaussian):
         assert selection.check(1, dp.PrivacyBudget(renyiDP=(2., cap + 1e-10, 0.)))
         assert not selection.check(1, dp.PrivacyBudget(renyiDP=(2., 0.25, 0.)))
     assert poisson_first([1, 2]) is None
+    assert poisson_best.check(0, 0.)
+    assert dp.c.make_select_private_candidate_at_least(poisson_scored, 3., 2.).check(0, 0.)
 
     # The directional maximum bound improves independent-count composition at
     # larger means. This budget is strictly between the two analytic bounds.

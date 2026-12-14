@@ -177,8 +177,9 @@ def poissonCombinedCurve (f : Curve) (r : Option Curve) (mean : Rat) : Curve :=
   | some rev => intersectRenyi (poissonSelectionCurve f mean) (poissonTightCurve f rev mean)
 
 def poissonTightSelectionGuarantee (g : PrivacyGuarantee) (mean : Rat) : PrivacyGuarantee :=
-  ⟨{renyi := g.forward.exactRenyi.map fun f => ⟨poissonCombinedCurve f g.reverse.exactRenyi mean,0,none⟩},
-    {renyi := g.reverse.exactRenyi.map fun f => ⟨poissonCombinedCurve f g.forward.exactRenyi mean,0,none⟩}⟩
+  selectionPreserveZero g
+    ⟨{renyi := g.forward.exactRenyi.map fun f => ⟨poissonCombinedCurve f g.reverse.exactRenyi mean,0,none⟩},
+      {renyi := g.reverse.exactRenyi.map fun f => ⟨poissonCombinedCurve f g.forward.exactRenyi mean,0,none⟩}⟩
 
 theorem poissonTightSelectionGuarantee_sound [LinearOrder S] (g : PrivacyGuarantee)
     (num den : Nat) (hd : 0 < den) (p q : Sampler A) (score : A → S)
@@ -187,6 +188,9 @@ theorem poissonTightSelectionGuarantee_sound [LinearOrder S] (g : PrivacyGuarant
     (poissonTightSelectionGuarantee g ((num : Rat)/den)).Holds
       (randomMaximum count p score).law (randomMaximum count q score).law := by
   dsimp only
+  unfold poissonTightSelectionGuarantee
+  apply selectionPreserveZero_sound g _ p q _ _ hp hq hg
+    (randomMaximum_congr (Sampler.poissonCount num den hd) p q score)
   have hdir (f r : DirectionalGuarantee) (p q : Sampler A)
       (hp : p.Normalized) (hq : q.Normalized) (hf : f.Holds p.law q.law)
       (hr : r.Holds q.law p.law) :

@@ -104,13 +104,14 @@ theorem negativeBinomialPureGuarantee_sound (g : PrivacyGuarantee) (rate eta : R
     finite gamma enclosure is unavailable, retain only the pure bound. -/
 def negativeBinomialGuarantee (g : PrivacyGuarantee) (mean eta : Rat)
     (Lg : Option Rat) : PrivacyGuarantee :=
-  let pure := negativeBinomialPureGuarantee g eta
-  match Lg,g.forward.exactRenyi,g.reverse.exactRenyi with
-  | some l,some f,some r =>
-    let Lm := Numerics.logUpper mean
-    ⟨{pure.forward with renyi := some ⟨selectionRenyiCurve f r Lm l (eta+1),0,none⟩},
-     {pure.reverse with renyi := some ⟨selectionRenyiCurve r f Lm l (eta+1),0,none⟩}⟩
-  | _,_,_ => pure
+  selectionPreserveZero g (
+    let pure := negativeBinomialPureGuarantee g eta
+    match Lg,g.forward.exactRenyi,g.reverse.exactRenyi with
+    | some l,some f,some r =>
+      let Lm := Numerics.logUpper mean
+      ⟨{pure.forward with renyi := some ⟨selectionRenyiCurve f r Lm l (eta+1),0,none⟩},
+       {pure.reverse with renyi := some ⟨selectionRenyiCurve r f Lm l (eta+1),0,none⟩}⟩
+    | _,_,_ => pure)
 
 def negativeBinomialLogInv (rate : Rat) : Option Rat :=
   let gamma := negativeBinomialGammaLower rate
@@ -128,6 +129,7 @@ theorem negativeBinomialGuarantee_sound (g : PrivacyGuarantee) (mean rate eta : 
   let count := Sampler.negativeBinomialAtRate rate eta hr he
   have h := negativeBinomialPureGuarantee_sound g rate eta hr he p q score hp hq hg
   unfold negativeBinomialGuarantee
+  apply selectionPreserveZero_sound g _ p q _ _ hp hq hg (randomMaximum_congr count p q score)
   cases hl : negativeBinomialLogInv rate <;> cases hf : g.forward.exactRenyi <;>
     cases hb : g.reverse.exactRenyi
   case some.some.some Lg f r =>

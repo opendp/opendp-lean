@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Samplers
+public import OpenDP.Reporting
 public import Mathlib.Order.TypeTags
 
 @[expose] public section
@@ -280,5 +280,46 @@ theorem randomMaximum_some [LinearOrder S] (count : Sampler Nat)
   intro n
   rw [maximumAtCount_some,positiveMaximum_law]
   ac_rfl
+
+/-- Repetition and deterministic selection cannot distinguish equal child laws. -/
+theorem randomMaximum_congr [LinearOrder S] (count : Sampler Nat)
+    (p q : Sampler A) (score : A → S) (h : p.law = q.law) :
+    (randomMaximum count p score).law = (randomMaximum count q score).law := by
+  funext z
+  cases z with
+  | none => rw [randomMaximum_none,randomMaximum_none]
+  | some z => rw [randomMaximum_some,randomMaximum_some,h]
+
+open FloatLib.Floats.Formats.BinaryInterchange
+
+/-- Preserve an available zero certificate, independently of the relaxation
+    used to bound positive privacy costs. This also permits subsampling. -/
+def selectionPreserveZero (g out : PrivacyGuarantee) : PrivacyGuarantee :=
+  if g.forward.zeroBound && g.reverse.zeroBound then
+    PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+  else out
+
+theorem selectionPreserveZero_sound (g out : PrivacyGuarantee)
+    (p q : Sampler A) (P Q : Sampler B)
+    (hp : p.Normalized) (hq : q.Normalized) (hg : g.Holds p.law q.law)
+    (hcongr : p.law = q.law → P.law = Q.law) (hout : out.Holds P.law Q.law) :
+    (selectionPreserveZero g out).Holds P.law Q.law := by
+  unfold selectionPreserveZero
+  split
+  next hz =>
+    have hz' : g.forward.zeroBound = true ∧ g.reverse.zeroBound = true := by
+      simpa only [Bool.and_eq_true] using hz
+    have hf := g.forward.zeroBound_sound p.law q.law hp hq hg.1 hz'.1
+    have hr := g.reverse.zeroBound_sound q.law p.law hq hp hg.2 hz'.2
+    have hpoint (v w : Law A) (h : ∀ e, v.mass e ≤ w.mass e) (z : A) : v z ≤ w z := by
+      have h' : ∀ e, v.mass e ≤ (1 : ℝ≥0∞)*w.mass e := by simpa using h
+      simpa using Law.point_le_mul v w 1 h' z
+    have he : p.law = q.law := by
+      funext z
+      exact le_antisymm (hpoint _ _ hf z) (hpoint _ _ hr z)
+    rw [hcongr he]
+    exact PrivacyGuarantee.pureDP_sound _ _ _
+      (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
+  next => exact hout
 
 end OpenDP

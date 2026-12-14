@@ -1,7 +1,7 @@
 module
 
 public import OpenDP.Measurements.PrivateCandidate
-public import OpenDP.Reporting
+public import OpenDP.Measurements.PrivateCandidateMaximum
 
 @[expose] public section
 
@@ -360,13 +360,30 @@ theorem conditionalRenyiCurve_sound (forward reverse : Curve) (mean : Rat)
 
 /-- Preserve the existing pure certificate and add exact directional
     Rényi curves when both input directions support them. -/
+theorem geometricCandidate_congr (p q : Sampler A) (keep : A → Bool) (coin : Sampler Bool)
+    (hc : ∀ c b d, coin.run c = some (b,d) → d.view.length < c.view.length)
+    (hstop : coin.law false < 1) (h : p.law = q.law) :
+    (geometricCandidate p keep coin hc).law = (geometricCandidate q keep coin hc).law := by
+  have hb : (geometricCandidateBody p keep coin).law = (geometricCandidateBody q keep coin).law := by
+    funext z
+    simp only [geometricCandidateBody,Sampler.map,Sampler.law_bind,h]
+  funext z
+  have he : ((geometricCandidate p keep coin hc).law z).toReal =
+      ((geometricCandidate q keep coin hc).law z).toReal := by
+    rw [geometricCandidate_law p keep coin hc hstop,
+      geometricCandidate_law q keep coin hc hstop,hb]
+  exact (ENNReal.ofReal_toReal (ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _))).symm.trans
+    ((congrArg ENNReal.ofReal he).trans
+      (ENNReal.ofReal_toReal (ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _))))
+
 def geometricCandidateFullGuarantee (g : PrivacyGuarantee) (mean : Rat) : PrivacyGuarantee :=
-  let pure := geometricCandidateGuarantee g
-  match g.forward.exactRenyi,g.reverse.exactRenyi with
-  | some f,some r =>
-    ⟨{ pure.forward with renyi := some ⟨conditionalRenyiCurve f r mean,0,none⟩ },
-     { pure.reverse with renyi := some ⟨conditionalRenyiCurve r f mean,0,none⟩ }⟩
-  | _,_ => pure
+  selectionPreserveZero g (
+    let pure := geometricCandidateGuarantee g
+    match g.forward.exactRenyi,g.reverse.exactRenyi with
+    | some f,some r =>
+      ⟨{ pure.forward with renyi := some ⟨conditionalRenyiCurve f r mean,0,none⟩ },
+       { pure.reverse with renyi := some ⟨conditionalRenyiCurve r f mean,0,none⟩ }⟩
+    | _,_ => pure)
 
 theorem geometricCandidateFullGuarantee_sound (g : PrivacyGuarantee) (mean : Rat)
     (p q : Sampler A) (keep : A → Bool) (coin : Sampler Bool)
@@ -379,6 +396,7 @@ theorem geometricCandidateFullGuarantee_sound (g : PrivacyGuarantee) (mean : Rat
       (geometricCandidate p keep coin hc).law (geometricCandidate q keep coin hc).law := by
   have h := geometricCandidateGuarantee_sound g p q keep coin hc hp hq hn hstop hg
   unfold geometricCandidateFullGuarantee
+  apply selectionPreserveZero_sound g _ p q _ _ hp hq hg (geometricCandidate_congr p q keep coin hc hstop)
   cases hf : g.forward.exactRenyi <;> cases hr : g.reverse.exactRenyi
   case some.some f r =>
     have hF := g.forward.exactRenyi_sound p.law q.law hg.1 hp hq f hf
