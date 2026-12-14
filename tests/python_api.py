@@ -378,6 +378,55 @@ else:
     raise AssertionError("exhausted queryable accepted a query")
 assert isinstance(comp(-4)(cheap), int)
 
+# A callback runs outside the queryable lock. Its allocation is reserved
+# during execution and remains spent even if it fails.
+from threading import Event
+q = comp(-4)
+entered, resume = Event(), Event()
+reentrant = []
+def fail_release(_):
+    try:
+        q(cheap)
+    except dp.OpenDPException as exc:
+        reentrant.append(exc.variant)
+    else:
+        reentrant.append(None)
+    entered.set()
+    if not resume.wait(10):
+        raise RuntimeError("test did not resume callback")
+    raise RuntimeError("data-independent callback failure")
+
+dp.enable_features("honest-but-curious")
+failing = dp.m.make_user_measurement(domain, metric, fail_release, cheap.map, TO=int)
+dp.disable_features("honest-but-curious")
+with ThreadPoolExecutor(max_workers=1) as pool:
+    pending = pool.submit(q, failing)
+    try:
+        assert entered.wait(10) and reentrant == ["FailedFunction"]
+        try:
+            q(cheap)
+        except dp.OpenDPException as exc:
+            assert exc.variant == "FailedFunction"
+        else:
+            raise AssertionError("busy queryable accepted a concurrent query")
+    finally:
+        resume.set()
+    try:
+        pending.result(timeout=10)
+    except dp.OpenDPException as exc:
+        assert exc.variant == "Callback"
+    else:
+        raise AssertionError("callback failure was not propagated")
+
+# Only the second slot remains, even though the first invocation failed.
+assert isinstance(q(expensive), int)
+try:
+    q(cheap)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("failed callback refunded its allocation")
+
 
 # The same fixed-slot compositor can account in exact zCDP.
 zcomp = dp.c.make_adaptive_composition(domain, metric, 1, [
