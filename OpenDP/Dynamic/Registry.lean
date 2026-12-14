@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Metrics
 public import OpenDP.Accounting
+public import OpenDP.Transformations.MomentBlocks
 
 @[expose] public section
 
@@ -55,6 +56,7 @@ inductive Code where
   | rat
   | float32
   | f32List
+  | momentRows
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -72,6 +74,7 @@ abbrev Code.denote : Code → Type
   | .rat => Rat
   | .float32 => Float32
   | .f32List => List Float32
+  | .momentRows => List (Array FloatArray)
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -89,6 +92,7 @@ def Code.tag : Code → UInt64
   | .rat => 11
   | .float32 => 12
   | .f32List => 13
+  | .momentRows => 20
 
 /-- Domain and metric type identities are independent. -/
 inductive DomainKey where
@@ -102,6 +106,7 @@ inductive DomainKey where
   | float
   | float32
   | f32List
+  | momentRows
   deriving DecidableEq
 
 /-- Public numerical distance dtypes, independent of metric geometry. -/
@@ -260,6 +265,10 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
         upper := d.elementDomain.bounds.upper.map (fun x => ⟨.float32,x⟩)
         nan := d.elementDomain.nan
         size := d.size })
+
+  | .momentRows => registerDomain (MomentDatasetDomain MomentFieldDomain) .momentRows rfl
+      (fun d xs => d.memberDecidable d.vector.elementDomain.memberDecidable xs)
+      (fun d => {size := d.vector.size})
 
 structure MetricSpec where
   M : Type

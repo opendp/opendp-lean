@@ -210,4 +210,27 @@ def ffiMakeNoisyTopK (s : PackedSpace) (bits k : UInt64) (negate algorithm : UIn
   | _ => none
 
 
+/-- A complete product-block workload; lengths delimit the public field
+    indices for each scale. No data or foreign callback enters construction. -/
+@[export odp_lean_make_field_moments]
+def ffiMakeFieldMoments (s : PackedSpace) (scales lengths indices : Value) : Option Packed := do
+  match s with
+  | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
+    let sc ← scales.as .f64Array
+    let ls ← lengths.as .natList
+    let ids ← indices.as .natList
+    if sc.size != ls.length || ids.length != ls.sum then none else
+    if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
+    let domain := d.vector.elementDomain
+    let mut rest := ids
+    let mut blocks : Array (MomentProductBlock domain) := #[]
+    for (scale,len) in sc.data.toList.zip ls do
+      let fields ← (rest.take len).mapM fun i =>
+        if h : i < domain.fields.size then some ⟨i,h⟩ else none
+      rest := rest.drop len
+      blocks := blocks.push ⟨scale,fields⟩
+    let t ← makeFieldBlockMoments? domain d.maxRows blocks.toList d.vector.size.isSome
+    return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
+  | _ => none
+
 end OpenDP.Dynamic
