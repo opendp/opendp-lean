@@ -935,3 +935,17 @@ example (lo hi : Float) (a b : Rat)
   let bad : Fin 1 → MomentTerm (Fin 3) := fun _ => ⟨Float.ofBits 0x7ff0000000000000,[]⟩
   unless (makeSelectedMoments? ⟨3,4⟩ 2 bad).isNone do
     throw (IO.userError "non-finite moment scale accepted")
+
+-- Full field products use one L2 energy bound per block, rather than
+-- charging the feature radius independently for every coordinate.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨2,2⟩,⟨1,1⟩]⟩
+  let blocks : List (MomentProductBlock domain) :=
+    [⟨1,[0]⟩,⟨1,[0,0]⟩,⟨1,[1,0]⟩]
+  let some t := makeFieldBlockMoments? domain 1 blocks
+    | throw (IO.userError "field block moments rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[1,1]⟩,⟨#[0.5]⟩]]
+  let result : List Float := t.eval xs
+  let radius : Rat := t.map (2 : Nat)
+  unless result == [1,1,1,1,1,1,0.5,0.5] && decide (radius < 10) do
+    throw (IO.userError "joint field block or dimension-independent radius mismatch")

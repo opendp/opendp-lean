@@ -86,7 +86,9 @@ def makeCoordinateMoments {D I : Type} [Domain D] {k : Nat}
     (hB : ∀ i, 0 ≤ (b i).rounded) (he : ∀ i, 0 ≤ (b i).error)
     (hsmall : momentReductionFactor n ≤ 1)
     (hlimit : ∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite)
-    (hCbudget : (List.ofFn (fun i => (b i).ideal^2)).sum ≤ C^2)
+    (hCbudget : ∀ xs, Domain.member domain xs →
+      (List.ofFn (fun i => ((terms i).exact
+        (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ C^2)
     (hEbudget : (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum ≤ E^2) :
     VerifiedTransformation (VectorDomain D) SymmetricDistance
       (VectorDomain (FloatDomain Float)) (L2Distance Rat) :=
@@ -101,15 +103,13 @@ def makeCoordinateMoments {D I : Type} [Domain D] {k : Nat}
           (fun j => (hdecode xs hx j).1)
           (fun j => (hdecode xs hx j).2)
       have hnorm (xs : Domain.Carrier D) (hx : Domain.member domain xs) : ‖ideal xs‖ ≤ (C : ℝ) := by
-        have hs : ∑ i, ((b i).ideal : ℝ)^2 ≤ (C : ℝ)^2 := by
-          rw [List.sum_ofFn] at hCbudget
-          exact_mod_cast hCbudget
-        have h := momentError_norm (ideal xs) 0 (fun i => ((b i).ideal : ℝ))
-          (C : ℝ) (by exact_mod_cast hC) (fun i => by
-            change |((terms i).exact (fun j => (decodeFloat (coordinate xs j)).getD 0) : ℝ) - 0| ≤ _
-            rw [sub_zero]
-            exact_mod_cast (rowcert xs hx i).2.1) hs
-        simpa only [sub_zero] using h
+        have hs := hCbudget xs hx
+        rw [List.sum_ofFn] at hs
+        apply (sq_le_sq₀ (norm_nonneg _) (by exact_mod_cast hC)).mp
+        rw [EuclideanSpace.real_norm_sq_eq]
+        change (∑ i, ((terms i).exact
+          (fun j => (decodeFloat (coordinate xs j)).getD 0) : ℝ)^2) ≤ (C : ℝ)^2
+        exact_mod_cast hs
       refine ⟨ideal,hnorm,?_,?_⟩
       · intro x y hx hy
         have h := (norm_sub_le (ideal x) (ideal y)).trans
@@ -157,7 +157,10 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
     (hdecode : ∀ x, Domain.member domain x → ∀ i,
       decodeFloat (coordinate x i) = some ((decodeFloat (coordinate x i)).getD 0) ∧
       |(decodeFloat (coordinate x i)).getD 0| ≤ mag i)
-    (terms : Fin k → MomentTerm I) :
+    (terms : Fin k → MomentTerm I)
+    (normBound : Option {Q : Rat // ∀ xs, Domain.member domain xs →
+      (List.ofFn (fun i => ((terms i).exact
+        (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ Q} := none) :
     Option (VerifiedTransformation (VectorDomain D) SymmetricDistance
       (VectorDomain (FloatDomain Float)) (L2Distance Rat)) := do
   let bs (i : Fin k) := (terms i).bounds? mag
@@ -167,7 +170,22 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
       have h := hbs i
       change bs i = some (b i)
       cases hi : bs i <;> simp_all [b]
-    let C2 := (List.ofFn (fun i => (b i).ideal^2)).sum
+    let C2 := normBound.map Subtype.val |>.getD
+      (List.ofFn (fun i => (b i).ideal^2)).sum
+    have hC2 (xs : Domain.Carrier D) (hx : Domain.member domain xs) :
+        (List.ofFn (fun i => ((terms i).exact
+          (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ C2 := by
+      cases hn : normBound with
+      | some bound => simpa [C2,hn] using bound.property xs hx
+      | none =>
+        simp only [C2,hn,Option.map_none,Option.getD_none,List.sum_ofFn]
+        apply Finset.sum_le_sum
+        intro i _
+        have h := (terms i).bounds_sound mag hm (b i) (hb i)
+          (coordinate xs) (fun j => (decodeFloat (coordinate xs j)).getD 0)
+          (fun j => (hdecode xs hx j).1) (fun j => (hdecode xs hx j).2)
+        have hi := pow_le_pow_left₀ (abs_nonneg _) h.2.1 2
+        rwa [sq_abs] at hi
     let E2 := (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum
     let C := momentSqrtUpper C2
     let E := momentSqrtUpper E2
@@ -177,7 +195,7 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
         (∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite) then
       some (makeCoordinateMoments domain n coordinate mag hm hdecode terms b C E h.1 h.2.1 hb
         h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1 h.2.2.2.2.2.2.2
-        h.2.2.1 h.2.2.2.1)
+        (fun xs hx => (hC2 xs hx).trans h.2.2.1) h.2.2.2.1)
     else none
   else none
 

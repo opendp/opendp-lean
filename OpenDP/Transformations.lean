@@ -27,3 +27,5 @@ public import OpenDP.Transformations.MomentTransformation
 public import OpenDP.Transformations.MomentTerms
 
 public import OpenDP.Transformations.SelectedMoments
+
+public import OpenDP.Transformations.MomentBlocks

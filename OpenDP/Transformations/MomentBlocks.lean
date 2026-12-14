@@ -1,0 +1,173 @@
+module
+
+public import OpenDP.Transformations.SelectedMoments
+public import Mathlib.Algebra.BigOperators.Ring.List
+
+@[expose] public section
+
+namespace OpenDP
+
+set_option warningAsError true
+
+open scoped BigOperators
+
+/-- Ordered Cartesian products of public coordinate sets. The empty
+    product represents a count or a public constant. -/
+def momentProductIndices {I : Type} : List (List I) → List (List I)
+  | [] => [[]]
+  | is :: rest => is.flatMap fun i =>
+      (momentProductIndices rest).map (fun js => i :: js)
+
+theorem momentProductIndices_sum {I : Type} (v : I → Rat) (fields : List (List I)) :
+    ((momentProductIndices fields).map (fun is => (is.map v).prod)).sum =
+      (fields.map (fun is => (is.map v).sum)).prod := by
+  induction fields with
+  | nil => simp [momentProductIndices]
+  | cons is fields ih =>
+    simp only [momentProductIndices,List.map_cons,List.prod_cons]
+    induction is with
+    | nil => simp
+    | cons i is ih' =>
+      simp only [List.flatMap_cons,List.map_append,List.sum_append,
+        List.map_cons,List.sum_cons,ih']
+      rw [List.map_map]
+      change ((momentProductIndices fields).map (fun js => v i * (js.map v).prod)).sum +
+          (is.map v).sum * (fields.map (fun is => (is.map v).sum)).prod = _
+      rw [List.sum_map_mul_left,ih]
+      ring
+
+private theorem momentFold_product {I : Type} (xs : List I) (a : Rat) (x : I → Rat) :
+    xs.foldl (fun r i => r * x i) a = a * (xs.map x).prod := by
+  induction xs generalizing a with
+  | nil => simp
+  | cons i xs ih =>
+    simp only [List.foldl_cons,List.map_cons,List.prod_cons,ih]
+    ring
+
+theorem MomentTerm.exact_sq {I : Type} (t : MomentTerm I) (x : I → Rat) :
+    (t.exact x)^2 =
+      ((decodeFloat t.scale).getD 0)^2 * (t.factors.map (fun i => (x i)^2)).prod := by
+  rw [MomentTerm.exact,momentFold_product,mul_pow]
+  congr 1
+  induction t.factors with
+  | nil => simp
+  | cons i is ih => simp only [List.map_cons,List.prod_cons,mul_pow,ih]
+
+/-- A full selected field product: first moment, Gram, cross-product,
+    weighted variants and count all share the same representation.
+    Scaling is public; products of length one and two are sufficient
+    for unweighted first and second moments. -/
+structure MomentProductBlock (d : MomentFieldDomain) where
+  scale : Float
+  fields : List (Fin d.fields.size)
+
+def momentFieldChoices (d : MomentFieldDomain) (i : Fin d.fields.size) :
+    List (MomentFieldIndex d) :=
+  List.ofFn (fun j => ⟨i,j⟩)
+
+def MomentProductBlock.terms (b : MomentProductBlock d) :
+    List (MomentTerm (MomentFieldIndex d)) :=
+  (momentProductIndices (b.fields.map (momentFieldChoices d))).map
+    (fun is => ⟨b.scale,is⟩)
+
+def MomentProductBlock.sqBound (b : MomentProductBlock d) : Rat :=
+  ((decodeFloat b.scale).getD 0)^2 *
+    (b.fields.map (fun i => (d.fields[i.val]'i.isLt).radius^2)).prod
+
+private theorem momentProduct_le {I : Type} (xs : List I) (f g : I → Rat)
+    (hf : ∀ i ∈ xs, 0 ≤ f i) (h : ∀ i ∈ xs, f i ≤ g i) :
+    (xs.map f).prod ≤ (xs.map g).prod := by
+  induction xs with
+  | nil => simp
+  | cons i xs ih =>
+    simp only [List.map_cons,List.prod_cons]
+    have hi := h i (by simp)
+    have htail := ih (fun j hj => hf j (by simp [hj])) (fun j hj => h j (by simp [hj]))
+    have hpos : 0 ≤ (xs.map f).prod := by
+      apply List.prod_nonneg
+      intro x hx
+      obtain ⟨j,hj,rfl⟩ := List.mem_map.mp hx
+      exact hf j (by simp [hj])
+    exact mul_le_mul hi htail hpos ((hf i (by simp)).trans hi)
+
+/-- Squared norm of a complete field-product block is bounded by the
+    product of the public squared field radii, independent of widths. -/
+theorem MomentProductBlock.energy_le (b : MomentProductBlock d)
+    (xs : Array FloatArray) (hx : Domain.member d xs) :
+    (b.terms.map (fun t => (t.exact
+      (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0))^2)).sum ≤ b.sqBound := by
+  let x (i : MomentFieldIndex d) : Rat :=
+    (decodeFloat (momentFieldCoordinate d xs i)).getD 0
+  have hfield (i : Fin d.fields.size) :
+      0 ≤ ((momentFieldChoices d i).map (fun j => (x j)^2)).sum ∧
+      ((momentFieldChoices d i).map (fun j => (x j)^2)).sum ≤
+        (d.fields[i.val]'i.isLt).radius^2 := by
+    have hm := hx.2 i
+    rw [momentFieldChoices,List.map_ofFn]
+    change 0 ≤ (List.ofFn (fun j : Fin (d.fields[i.val]'i.isLt).width =>
+      (momentRowRat (momentField xs i.val) j.val)^2)).sum ∧
+      (List.ofFn (fun j : Fin (d.fields[i.val]'i.isLt).width =>
+      (momentRowRat (momentField xs i.val) j.val)^2)).sum ≤ _ 
+    refine ⟨?_,hm.2.2.2⟩
+    apply List.sum_nonneg
+    intro q hq
+    obtain ⟨j,rfl⟩ := List.mem_ofFn.mp hq
+    exact sq_nonneg _
+  unfold MomentProductBlock.terms MomentProductBlock.sqBound
+  rw [List.map_map]
+  simp_rw [MomentTerm.exact_sq]
+  change ((momentProductIndices (b.fields.map (momentFieldChoices d))).map
+    (fun is => ((decodeFloat b.scale).getD 0)^2 * (is.map (fun i => (x i)^2)).prod)).sum ≤ _
+  rw [List.sum_map_mul_left,momentProductIndices_sum,List.map_map]
+  apply mul_le_mul_of_nonneg_left _ (sq_nonneg _)
+  apply momentProduct_le b.fields
+  · intro i _
+    exact (hfield i).1
+  · intro i _
+    exact (hfield i).2
+
+/-- The complete joint block workload uses one bound and one numerical
+    reduction. Its flattened terms are the same kernel used for sparse
+    selected-coordinate workloads. -/
+def makeFieldBlockMoments? (domain : MomentFieldDomain) (n : Nat)
+    (blocks : List (MomentProductBlock domain)) :
+    Option (VerifiedTransformation (VectorDomain MomentFieldDomain) SymmetricDistance
+      (VectorDomain (FloatDomain Float)) (L2Distance Rat)) :=
+  if hr : ∀ i : Fin domain.fields.size, 0 ≤ (domain.fields[i.val]'i.isLt).radius then
+    let ts := (blocks.flatMap MomentProductBlock.terms).toArray
+    let terms (i : Fin ts.size) := ts[i.val]'i.isLt
+    let C2 := (blocks.map MomentProductBlock.sqBound).sum
+    have hbound (xs : Array FloatArray) (hx : Domain.member domain xs) :
+        (List.ofFn (fun i => ((terms i).exact
+          (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0))^2)).sum ≤ C2 := by
+      let energy (t : MomentTerm (MomentFieldIndex domain)) : Rat :=
+        (t.exact (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0))^2
+      change (List.ofFn (fun i => energy (ts[i.val]'i.isLt))).sum ≤ C2
+      have hts : List.ofFn (fun i : Fin ts.size => ts[i.val]'i.isLt) = ts.toList := by
+        apply List.ext_getElem
+        · simp
+        · intro i hi hj
+          simp
+      have hm := congrArg (List.map energy) hts
+      rw [List.map_ofFn] at hm
+      change List.ofFn (fun i : Fin ts.size => energy (ts[i.val]'i.isLt)) =
+        ts.toList.map energy at hm
+      rw [hm]
+      change ((blocks.flatMap MomentProductBlock.terms).map energy).sum ≤
+        (blocks.map MomentProductBlock.sqBound).sum
+      have hs (bs : List (MomentProductBlock domain)) :
+          ((bs.flatMap MomentProductBlock.terms).map energy).sum ≤
+            (bs.map MomentProductBlock.sqBound).sum := by
+        induction bs with
+        | nil => simp
+        | cons b bs ih =>
+          simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons]
+          exact add_le_add (b.energy_le xs hx) ih
+      exact hs blocks
+    makeCoordinateMoments? domain n (momentFieldCoordinate domain)
+      (momentFieldMagnitude domain) (fun i => hr i.1)
+      (fun xs hx i => momentRow_decode (domain.fields[i.1.val]'i.1.isLt)
+        (momentField xs i.1.val) (hx.2 i.1) i.2) terms (some ⟨C2,hbound⟩)
+  else none
+
+end OpenDP
