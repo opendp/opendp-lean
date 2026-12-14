@@ -1701,6 +1701,53 @@ theorem sumApproxDPCosts_eq (gs : List PrivacyGuarantee) (f : PrivacyGuarantee �
       simp [checkedApproxDPCost,hg.1,hg.2,ht]
   simp [sumApproxDPCosts,hm]
 
+/-- Exact scalar accumulation is independent of chronological orientation. -/
+theorem scalarMixtureTotal_reverse (xs : List (Rat × Rat)) :
+    scalarMixtureTotal xs.reverse = scalarMixtureTotal xs := by
+  have appendOne (xs : List (Rat × Rat)) (c : Rat × Rat) :
+      scalarMixtureTotal (xs ++ [c]) =
+        (c.1+(scalarMixtureTotal xs).1,productSlack c.2 (scalarMixtureTotal xs).2) := by
+    induction xs with
+    | nil =>
+      simp [scalarMixtureTotal,productSlack]
+    | cons b xs ih =>
+      simp only [List.cons_append,scalarMixtureTotal,ih]
+      apply Prod.ext
+      · dsimp
+        ring
+      · dsimp [productSlack]
+        ring
+  induction xs with
+  | nil => rfl
+  | cons c xs ih =>
+    rw [List.reverse_cons,appendOne,ih]
+    rfl
+
+/-- The runtime reports accepted maps chronologically, while the protocol
+    history is newest first. Both yield the same exact scalar total. -/
+theorem sumApproxDPCosts_history (guarantee : Q → PrivacyGuarantee)
+    (f : Q → Rat × Rat) (history : History Q (Option A))
+    (h : ∀ qa ∈ history, (guarantee qa.1).approxDPCost = some (f qa.1) ∧
+      0 ≤ (f qa.1).1 ∧ 0 ≤ (f qa.1).2 ∧ (f qa.1).2 ≤ 1) :
+    sumApproxDPCosts (history.reverse.map fun qa => guarantee qa.1) =
+      some (scalarMixtureTotal (history.map fun qa => f qa.1)) := by
+  let get := fun g : PrivacyGuarantee => g.approxDPCost.getD (0,0)
+  have hg (qa : Q × Option A) (ha : qa ∈ history) :
+      get (guarantee qa.1) = f qa.1 := by
+    simp [get,(h qa ha).1]
+  have hs := sumApproxDPCosts_eq (history.reverse.map fun qa => guarantee qa.1) get (by
+    intro g hg'
+    obtain ⟨qa,ha,rfl⟩ := List.mem_map.mp hg'
+    have ha' := List.mem_reverse.mp ha
+    rw [hg qa ha']
+    exact h qa ha')
+  rw [hs]
+  congr 1
+  rw [List.map_map,List.map_reverse,scalarMixtureTotal_reverse]
+  congr 1
+  apply List.map_congr_left
+  exact hg
+
 /-- Realized costs of an adaptive transcript. In contrast to
     PrivacyGuarantee, these fields do not describe a pair of fixed laws. -/
 structure RealizedPrivacyLoss where
