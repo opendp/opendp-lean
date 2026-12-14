@@ -932,3 +932,9 @@ for selection in (poisson_best, poisson_first):
     assert selection.check(1, dp.PrivacyBudget(renyiDP=(2., cap + 1e-10, 0.)))
     assert not selection.check(1, dp.PrivacyBudget(renyiDP=(2., 0.25, 0.)))
 assert poisson_first([1, 2]) is None
+
+# The directional maximum bound improves independent-count composition at
+# larger means. This budget is strictly between the two analytic bounds.
+poisson_large = dp.c.make_select_private_candidate_best(poisson_scored, 100., distribution="poisson")
+assert poisson_large.check(1, dp.PrivacyBudget(renyiDP=(2., 22., 0.)))
+assert not poisson_large.check(1, dp.PrivacyBudget(renyiDP=(2., 20., 0.)))
