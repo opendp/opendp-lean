@@ -271,12 +271,6 @@ theorem integerSelectionChoice_bound (algorithm : SelectionAlgorithm) (n : Nat) 
     · exact gapNum_has_zero n hn negate y hy den
     · exact integerExponentialChoice_logRange n hn num den hp negate x y hx hy D hRange
 
-def selectionGuarantee (algorithm : SelectionAlgorithm) (e : Rat) : DirectionalGuarantee :=
-  match algorithm with
-  | .exponential => { DirectionalGuarantee.pureDP (Numerics.roundUp e) with
-      zcdp := some ⟨e^2/8,0⟩ }
-  | .permuteAndFlip => DirectionalGuarantee.pureDP (Numerics.roundUp e)
-
 /-- Zero-scale selection uses the last index to break score ties, as in
     the original OpenDP implementation. -/
 def scoreBetter (negate : Bool) (a b : Int × Nat) : Bool :=
@@ -289,7 +283,8 @@ def deterministicMax (negate : Bool) (x : List Int) : Nat :=
   | a :: rest => (rest.foldl (fun best b => if scoreBetter negate b best then b else best) a).2
 
 def deterministicTopK (negate : Bool) (k : Nat) (x : List Int) : List Nat :=
-  ((x.zipIdx.mergeSort (scoreBetter negate)).take k).map Prod.snd
+  if k = 1 then [deterministicMax negate x]
+  else ((x.zipIdx.mergeSort (scoreBetter negate)).take k).map Prod.snd
 
 theorem integerLInfClose_zero (metric : LInfDistance Nat) (x y : List Int)
     (h : integerLInfClose metric x y 0) : x = y := by
@@ -319,127 +314,6 @@ def makeZeroIntegerSelection (domain : VectorDomain (IntDomain Int))
     have h := (integralRadiusClose_nat 0 (integerLInfClose metric x y)).mp h
     rw [integerLInfClose_zero metric x y h])
 
-/-- Fixed positive size is checked at construction; the measurement
-    releases only an index, not a score. -/
-def makeIntegerNoisyMaxPositive (domain : VectorDomain (IntDomain Int))
-    (metric : LInfDistance Nat) (n : Nat) (hn : 0 < n)
-    (hsize : domain.size = some n) (num den : Nat) (hp : 0 < num)
-    (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
-    VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) Nat :=
-  let m : VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) (Fin n) := {
-    inputDomain := domain
-    inputMetric := metric
-    inputCompatible := True.intro
-    eval := integerSelectionChoice algorithm n hn num den hp negate
-    map d :=
-      let e := (den : Rat)*(metric.rangeBound d : Rat)/num
-      PrivacyGuarantee.symmetric (selectionGuarantee algorithm e)
-    normalized x _ := integerSelectionChoice_normalized algorithm n hn num den hp negate x
-    private' x y d hx hy h := by
-      have h := (integralRadiusClose_nat d (integerLInfClose metric x y)).mp h
-      have hx' : x.length = n := by simpa only [hsize] using hx.1
-      have hy' : y.length = n := by simpa only [hsize] using hy.1
-      have hR (i j : Fin n) :
-          (scoreAt x.toArray i - scoreAt y.toArray i) -
-          (scoreAt x.toArray j - scoreAt y.toArray j) ≤ (metric.rangeBound d : Int) :=
-        integerLInfClose_range h (scorePair_mem x y hx' hy' i) (scorePair_mem x y hx' hy' j)
-      have sound (u v : List Int) (hu : u.length = n) (hv : v.length = n)
-          (hR' : ∀ i j : Fin n,
-            (scoreAt u.toArray i - scoreAt v.toArray i) -
-            (scoreAt u.toArray j - scoreAt v.toArray j) ≤ (metric.rangeBound d : Int)) :
-          (let e := (den : Rat)*(metric.rangeBound d : Rat)/num
-           selectionGuarantee algorithm e).Holds
-            (integerSelectionChoice algorithm n hn num den hp negate u).law
-            (integerSelectionChoice algorithm n hn num den hp negate v).law := by
-        let e := (den : Rat)*(metric.rangeBound d : Rat)/num
-        have pure : (DirectionalGuarantee.pureDP (Numerics.roundUp e)).Holds
-            (integerSelectionChoice algorithm n hn num den hp negate u).law
-            (integerSelectionChoice algorithm n hn num den hp negate v).law := by
-          apply DirectionalGuarantee.pureDP_sound
-          apply MaxDivergence.of_exp_bound
-          · dsimp [e]; positivity
-          · intro event
-            dsimp [e]
-            push_cast
-            exact integerSelectionChoice_bound algorithm n hn num den hp negate u v hu hv _ hR' event
-        cases algorithm with
-        | permuteAndFlip => exact pure
-        | exponential =>
-          have z := DirectionalGuarantee.zCDP_sound (e^2/8) _ _
-            (integerExponentialChoice_zCDP n hn num den hp negate u v hu hv _ hR')
-          exact ⟨pure.1,pure.2.1,pure.2.2.1,z.2.2.2.1,pure.2.2.2.2⟩
-      constructor
-      · exact sound x y hx' hy' hR
-      · apply sound y x hy' hx'
-        intro i j
-        have hh := hR j i
-        omega
-  }
-  m.postprocess Fin.val
-
-def makeIntegerNoisyMax (domain : VectorDomain (IntDomain Int))
-    (metric : LInfDistance Nat) (n : Nat) (hn : 0 < n)
-    (hsize : domain.size = some n) (num den : Nat)
-    (negate : Bool) (algorithm : SelectionAlgorithm) :
-    VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) (Nat) :=
-  let positive (hp : 0 < num) := makeIntegerNoisyMaxPositive domain metric n hn hsize num den hp negate algorithm
-  let zero := makeZeroIntegerSelection domain metric (deterministicMax negate)
-  {
-    inputDomain := domain
-    inputMetric := metric
-    inputCompatible := True.intro
-    eval x := if hp : 0 < num then (positive hp).eval x else zero.eval x
-    map d := if hp : 0 < num then (positive hp).map d else zero.map d
-    normalized x hx := by
-      by_cases hp : 0 < num
-      · simp only [dite_eq_left hp]
-        exact (positive hp).normalized x hx
-      · simp only [dite_eq_right hp]
-        exact zero.normalized x hx
-    private' x y d hx hy h := by
-      by_cases hp : 0 < num
-      · simp only [dite_eq_left hp]
-        exact (positive hp).private' x y d hx hy h
-      · simp only [dite_eq_right hp]
-        exact zero.private' x y d hx hy h
-  }
-
-/-- Decode scale exactly; no rational interchange is required by callers. -/
-def makeNoisyMax (domain : VectorDomain (IntDomain Int))
-    (metric : LInfDistance Nat) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) Nat) := do
-  let s ← decodeFloat scale
-  match hs : domain.size with
-  | none => none
-  | some n =>
-    if hn : 0 < n then
-      if 0 ≤ s then
-        some (makeIntegerNoisyMax domain metric n hn hs s.num.toNat s.den negate algorithm)
-      else none
-    else none
-
-def makeNoisyMaxFloatDistance [ExactRatCast Q] (domain : VectorDomain (IntDomain Int))
-    (metric : LInfDistance Q) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Q) Nat) := do
-  let s ← decodeFloat scale
-  match hs : domain.size with
-  | none => none
-  | some n =>
-    if hn : 0 < n then
-      if 0 ≤ s then
-        let m := makeIntegerNoisyMax domain {monotonic := metric.monotonic}
-          n hn hs s.num.toNat s.den negate algorithm
-        some (m.withDistance metric integralRadius True.intro
-          (by
-            intro x y d r hr h
-            change Q at d
-            change Nat at r
-            change integralRadiusClose d (integerLInfClose metric x y) at h
-            change integralRadiusClose r (integerLInfClose metric x y)
-            exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h)))
-      else none
-    else none
-
 /-- Unsigned scores embed exactly into signed integer scores. -/
 def embedUnsignedScores (domain : VectorDomain (IntDomain Nat))
     (metric : LInfDistance Nat) (n : Nat) (hsize : domain.size = some n) :
@@ -462,50 +336,6 @@ def embedUnsignedScores (domain : VectorDomain (IntDomain Nat))
       exact ⟨by simpa only [List.length_map] using h,
         fun _ _ => ⟨⟨True.intro,True.intro⟩,⟨True.intro,True.intro⟩⟩⟩
     stable _ _ _ _ _ h := h }
-
-def makeNatIntegerNoisyMax (domain : VectorDomain (IntDomain Nat))
-    (metric : LInfDistance Nat) (n : Nat) (hn : 0 < n)
-    (hsize : domain.size = some n) (num den : Nat) 
-    (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
-    VerifiedMeasurement (VectorDomain (IntDomain Nat)) (LInfDistance Nat) Nat :=
-  let f := embedUnsignedScores domain metric n hsize
-  thenMeasurementCompatible f
-    (makeIntegerNoisyMax f.outputDomain metric n hn rfl num den negate algorithm) rfl rfl
-
-def makeNatNoisyMax (domain : VectorDomain (IntDomain Nat))
-    (metric : LInfDistance Nat) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain Nat)) (LInfDistance Nat) Nat) := do
-  let s ← decodeFloat scale
-  match hs : domain.size with
-  | none => none
-  | some n =>
-    if hn : 0 < n then
-      if 0 ≤ s then
-        some (makeNatIntegerNoisyMax domain metric n hn hs s.num.toNat s.den negate algorithm)
-      else none
-    else none
-
-def makeNatNoisyMaxFloatDistance [ExactRatCast Q] (domain : VectorDomain (IntDomain Nat))
-    (metric : LInfDistance Q) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain Nat)) (LInfDistance Q) Nat) := do
-  let s ← decodeFloat scale
-  match hs : domain.size with
-  | none => none
-  | some n =>
-    if hn : 0 < n then
-      if 0 ≤ s then
-        let m := makeNatIntegerNoisyMax domain {monotonic := metric.monotonic}
-          n hn hs s.num.toNat s.den negate algorithm
-        some (m.withDistance metric integralRadius True.intro
-          (by
-            intro x y d r hr h
-            change Q at d
-            change Nat at r
-            change integralRadiusClose d (integerLInfClose metric (x.map Int.ofNat) (y.map Int.ofNat)) at h
-            change integralRadiusClose r (integerLInfClose metric (x.map Int.ofNat) (y.map Int.ofNat))
-            exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h)))
-      else none
-    else none
 
 /-- Select among the remaining original candidate indices. The
     conditional range bound is unchanged by restriction to a subset. -/
@@ -958,27 +788,6 @@ private theorem floatArray_length (x : FloatArray) :
   rw [Array.length_toList]
   rfl
 
-def makeFloatArrayNoisyMax (domain : FloatArrayDomain) (metric : LInfDistance Float)
-    (scale : Float) (negate : Bool) (algorithm : SelectionAlgorithm) :
-    Option (VerifiedMeasurement FloatArrayDomain (LInfDistance Float) Nat) := do
-  let num ← floatSelectionScale scale
-  match hs : domain.size with
-  | none => none
-  | some n =>
-    if hn : 0 < n then
-      if hc : domain.elementDomain.nan = false then
-        let m := makeIntegerNoisyMax {size := some n, elementDomain := {}}
-          {monotonic := metric.monotonic} n hn rfl num 1 negate algorithm
-        some (makeFloatSelection domain metric hc (fun x => x.data.toList) n
-          (by
-            intro x hx
-            have hsize : x.size = n := by simpa only [hs] using hx.1
-            exact (floatArray_length x).trans hsize)
-          (fun _ _ _ h => h) (by decide) (by decide) m rfl rfl)
-      else none
-
-    else none
-
 def makeFloatArrayNoisyTopK (domain : FloatArrayDomain) (metric : LInfDistance Float)
     (scale : Float) (k : Nat) (negate : Bool) (algorithm : SelectionAlgorithm) :
     Option (VerifiedMeasurement FloatArrayDomain (LInfDistance Float) (List Nat)) := do
@@ -995,25 +804,6 @@ def makeFloatArrayNoisyTopK (domain : FloatArrayDomain) (metric : LInfDistance F
             intro x hx
             have hsize : x.size = n := by simpa only [hs] using hx.1
             exact (floatArray_length x).trans hsize)
-          (fun _ _ _ h => h) (by decide) (by decide) m rfl rfl)
-      else none
-
-    else none
-
-def makeFloat32NoisyMax (domain : VectorDomain (FloatDomain Float32))
-    (metric : LInfDistance Float) (scale : Float) (negate : Bool)
-    (algorithm : SelectionAlgorithm) :
-    Option (VerifiedMeasurement (VectorDomain (FloatDomain Float32)) (LInfDistance Float) Nat) := do
-  let num ← floatSelectionScale scale
-  match hs : domain.size with
-  | none => none
-  | some n =>
-    if hn : 0 < n then
-      if hc : domain.elementDomain.nan = false then
-        let m := makeIntegerNoisyMax {size := some n, elementDomain := {}}
-          {monotonic := metric.monotonic} n hn rfl num 1 negate algorithm
-        some (makeFloatSelection (A := Float32) domain metric hc (fun x => x) n
-          (by intro x hx; simpa only [hs] using hx.1)
           (fun _ _ _ h => h) (by decide) (by decide) m rfl rfl)
       else none
 
@@ -1037,5 +827,43 @@ def makeFloat32NoisyTopK (domain : VectorDomain (FloatDomain Float32))
       else none
 
     else none
+
+/-- Max is the one-element selection, with the same privacy certificate. -/
+def makeNoisyMax (domain : VectorDomain (IntDomain Int))
+    (metric : LInfDistance Nat) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
+    Option (VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) Nat) := do
+  let m ← makeNoisyTopK domain metric scale 1 negate algorithm
+  return m.postprocess (fun xs => xs.headD 0)
+
+def makeNoisyMaxFloatDistance [ExactRatCast Q] (domain : VectorDomain (IntDomain Int))
+    (metric : LInfDistance Q) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
+    Option (VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Q) Nat) := do
+  let m ← makeNoisyTopKFloatDistance domain metric scale 1 negate algorithm
+  return m.postprocess (fun xs => xs.headD 0)
+
+def makeNatNoisyMax (domain : VectorDomain (IntDomain Nat))
+    (metric : LInfDistance Nat) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
+    Option (VerifiedMeasurement (VectorDomain (IntDomain Nat)) (LInfDistance Nat) Nat) := do
+  let m ← makeNatNoisyTopK domain metric scale 1 negate algorithm
+  return m.postprocess (fun xs => xs.headD 0)
+
+def makeNatNoisyMaxFloatDistance [ExactRatCast Q] (domain : VectorDomain (IntDomain Nat))
+    (metric : LInfDistance Q) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
+    Option (VerifiedMeasurement (VectorDomain (IntDomain Nat)) (LInfDistance Q) Nat) := do
+  let m ← makeNatNoisyTopKFloatDistance domain metric scale 1 negate algorithm
+  return m.postprocess (fun xs => xs.headD 0)
+
+def makeFloatArrayNoisyMax (domain : FloatArrayDomain) (metric : LInfDistance Float)
+    (scale : Float) (negate : Bool) (algorithm : SelectionAlgorithm) :
+    Option (VerifiedMeasurement FloatArrayDomain (LInfDistance Float) Nat) := do
+  let m ← makeFloatArrayNoisyTopK domain metric scale 1 negate algorithm
+  return m.postprocess (fun xs => xs.headD 0)
+
+def makeFloat32NoisyMax (domain : VectorDomain (FloatDomain Float32))
+    (metric : LInfDistance Float) (scale : Float) (negate : Bool)
+    (algorithm : SelectionAlgorithm) :
+    Option (VerifiedMeasurement (VectorDomain (FloatDomain Float32)) (LInfDistance Float) Nat) := do
+  let m ← makeFloat32NoisyTopK domain metric scale 1 negate algorithm
+  return m.postprocess (fun xs => xs.headD 0)
 
 end OpenDP
