@@ -1,7 +1,7 @@
 module
 
 public import OpenDP.PLD.Convolution
-public import OpenDP.Accounting
+public import OpenDP.Measures
 public import Mathlib.Algebra.Polynomial.CoeffList
 public import Mathlib.Data.List.GetD
 
@@ -98,6 +98,7 @@ structure Grid where
   scale : Nat
   base_gt : 1 < base
   scale_pos : 0 < scale
+  deriving DecidableEq
 
 def Grid.size (g : Grid) : Nat := 2*g.radius+1
 
