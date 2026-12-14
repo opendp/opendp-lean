@@ -489,6 +489,54 @@ private theorem laplaceTail_real (num den k : Nat) :
   congr 2
   ring
 
+/-- Certified upper bound on the one-sided discrete Laplace tail at a
+    nonnegative integer offset. Reuse the profile's exponential enclosures. -/
+def discreteLaplaceTailUpper (num den k : Nat) : Rat :=
+  let r : Rat := (den : Rat)/num
+  min 1 (max 0 (Numerics.shiftedExpUpper (-r*k) /
+    (1+Numerics.shiftedExpLower (-r))))
+
+theorem discreteLaplaceTailUpper_sound (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (x : Int) (k : Nat) :
+    Law.mass (laplaceAt num den hn hd x).law (fun z => decide (x+(k : Int) ≤ z)) ≤
+      slack (discreteLaplaceTailUpper num den k) := by
+  let r : Rat := (den : Rat)/num
+  let p : Law Int := (laplaceAt num den hn hd x).law
+  let event : Int → Bool := fun z => decide (x+(k : Int) ≤ z)
+  have hp : p.IsProbability := laplaceAt_normalized num den hn hd x
+  have hm := p.mass_le_one_of_probability hp event
+  have hf : p.mass event ≠ ∞ := ne_top_of_le_ne_top (by simp) hm
+  have he : (p.mass event).toReal =
+      Real.exp (-(r : ℝ)*(k : ℝ))/(1+Real.exp (-(r : ℝ))) := by
+    change (Law.mass (laplaceAt num den hn hd x).law _).toReal = _
+    rw [laplaceAt_upper_tail, laplaceTail_real]
+    push_cast [r]
+    rw [neg_div]
+  have hlow : 0 ≤ (Numerics.shiftedExpLower (-r) : ℝ) := by
+    unfold Numerics.shiftedExpLower
+    split
+    · rw [Rat.cast_max, Rat.cast_zero]
+      exact le_max_left _ _
+    · simp
+  have hu := Numerics.shiftedExpUpper_sound (-r*k)
+  have hl := Numerics.shiftedExpLower_sound (-r)
+  push_cast at hu hl
+  have hden : 0 < 1+(Numerics.shiftedExpLower (-r) : ℝ) := by linarith
+  have hfrac :
+      Real.exp (-(r : ℝ)*(k : ℝ))/(1+Real.exp (-(r : ℝ))) ≤
+        (Numerics.shiftedExpUpper (-r*k) : ℝ)/(1+(Numerics.shiftedExpLower (-r) : ℝ)) :=
+    (div_le_div_of_nonneg_left (Real.exp_nonneg _) hden (add_le_add_right hl 1)).trans
+      (div_le_div_of_nonneg_right hu hden.le)
+  change p.mass event ≤ _
+  rw [← ENNReal.ofReal_toReal hf]
+  apply ENNReal.ofReal_le_ofReal
+  unfold discreteLaplaceTailUpper
+  change (p.mass event).toReal ≤ ((min 1 (max 0
+    (Numerics.shiftedExpUpper (-r*k)/(1+Numerics.shiftedExpLower (-r)))) : Rat) : ℝ)
+  push_cast
+  exact le_min (by simpa using (ENNReal.toReal_le_toReal hf (by simp : (1 : ℝ≥0∞) ≠ ∞)).mpr hm)
+    (he ▸ hfrac.trans (le_max_right _ _))
+
 set_option maxHeartbeats 1000000 in
 /-- Evaluate the maximizing half-line using the two geometric tails. -/
 theorem laplaceAt_endpoint_delta_of_upper (num den : Nat) (hn : 0 < num) (hd : 0 < den)
