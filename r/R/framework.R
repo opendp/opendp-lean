@@ -119,10 +119,8 @@ space_metric <- function(space) structure(as.integer(.status("space_metric_tag",
 .encode <- function(code, x) {
     tag <- code[[1L]]
     if (tag == odp_tags[["map"]]) {
-        # Maps are lists of two-element key/value lists, preserving integer keys.
-        if (!is.list(x)) stop("expected a list of key/value pairs")
+        x <- .map_pairs(x)
         entry <- function(pair) {
-            if (length(pair) != 2L) stop("expected key/value pair")
             .call("value_pair", .encode(code[[2L]], pair[[1L]]), .encode(code[[3L]], pair[[2L]]))
         }
         result <- .call("value_map_empty", entry(list(0, 0)))
