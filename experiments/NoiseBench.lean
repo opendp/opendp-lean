@@ -29,10 +29,15 @@ def timeVector (label : String) (p : Sampler Int) (n reps : Nat) : IO Unit := do
     checksum := checksum+xs.sum
   IO.println s!"{label} {n}: {((← IO.monoNanosNow)-start)/(n*reps)} ns/coordinate, checksum {checksum}"
 
-def main : IO Unit := do
-  let lap := discreteLaplace 1 1 (by decide) (by decide)
-  let gau := discreteGaussian 1 1 (by decide) (by decide)
-  for (label,p) in [("Laplace",lap),("Gaussian",gau)] do
+def benchScale (num den : Nat) (hn : 0 < num) (hd : 0 < den) : IO Unit := do
+  let lap := discreteLaplace num den hn hd
+  let gau := discreteGaussian num den hn hd
+  for (label,p) in [(s!"Laplace {num}/{den}",lap),(s!"Gaussian {num}/{den}",gau)] do
     timeDraws label p 20000
-    for n in [2048,32768,262144] do
+    for n in [2048,32768] do
       timeVector label p n (max 2 (65536/n))
+
+def main : IO Unit := do
+  benchScale 1 10 (by decide) (by decide)
+  benchScale 1 1 (by decide) (by decide)
+  benchScale 1000 1 (by decide) (by decide)
