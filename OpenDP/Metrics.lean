@@ -200,11 +200,15 @@ instance : MetricSpace FloatArrayDomain LengthDistance where
 def SymmetricClose (x y : List A) (d : Nat) : Prop :=
   ∃ c a b : List A, x.Perm (c ++ a) ∧ y.Perm (c ++ b) ∧ a.length + b.length ≤ d
 
+theorem SymmetricClose.weaken {x y : List A} {a b : Nat}
+    (h : SymmetricClose x y a) (hab : a ≤ b) : SymmetricClose x y b := by
+  obtain ⟨c,u,v,hx,hy,hd⟩ := h
+  exact ⟨c,u,v,hx,hy,hd.trans hab⟩
+
 instance [Domain D] : MetricSpace (VectorDomain D) SymmetricDistance where
   close _ _ x y d := SymmetricClose x y d
-  covers (a b : Nat) := ⟨decide (a ≤ b), fun h _ _ _ _ hc => by
-    obtain ⟨c,u,v,hx,hy,hd⟩ := hc
-    exact ⟨c,u,v,hx,hy,hd.trans (of_decide_eq_true h)⟩⟩
+  covers (a b : Nat) := ⟨decide (a ≤ b), fun h _ _ _ _ hc =>
+    SymmetricClose.weaken hc (of_decide_eq_true h)⟩
 
 instance : MetricSpace FloatArrayDomain SymmetricDistance where
   close _ _ x y d := SymmetricClose x.data.toList y.data.toList d

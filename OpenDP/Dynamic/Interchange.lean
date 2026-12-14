@@ -252,6 +252,29 @@ def ffiAsRadius (v : Value) : Option UInt64 := do
     some x.toNatBits.toUInt64
   else none
 
+/-- Nonnegative arbitrary precision radii use little-endian 64-bit limbs.
+    This preserves exact public stability maps at the foreign boundary. -/
+def radiusLimbs (n : Nat) : List Nat :=
+  (List.range (n.log2 / 64 + 1)).map (fun i => (n >>> (64*i)) % 2^64)
+
+def radiusFromLimbs (xs : List Nat) : Option Nat :=
+  if xs.all (fun x => x < 2^64) then
+    some (xs.foldr (fun x acc => x + 2^64*acc) 0)
+  else none
+
+@[export odp_lean_value_radius_parts]
+def ffiRadiusParts (v : Value) : Option Value := do
+  let q ← v.as .radius
+  if q < 0 then none else
+  return (.mk (.pair .natList .natList) (radiusLimbs q.num.natAbs,radiusLimbs q.den))
+
+@[export odp_lean_value_radius_from_parts]
+def ffiRadiusFromParts (num den : Value) : Option Value := do
+  let a ← radiusFromLimbs (← num.as .natList)
+  let b ← radiusFromLimbs (← den.as .natList)
+  if b = 0 then none else
+    some (.mk .radius ((a : Rat) / (b : Rat)))
+
 /-- The mathematical value is retained until lossless foreign interchange. -/
 def natToBits (n : Nat) : Except Error UInt64 :=
   if n < 18446744073709551616 then .ok n.toUInt64 else .error .overflow
@@ -313,5 +336,74 @@ def ffiAsBool (v : Value) : Option UInt64 := do
 
 @[export odp_lean_value_as_array]
 def ffiAsArray (v : Value) : Option FloatArray := v.as .f64Array
+
+/-- A public row layout and row cap define the native moments domain. -/
+@[export odp_lean_domain_moments]
+def ffiDomainMoments (widths radii nonnegative : Value) (n : UInt64) (fixed : UInt8) :
+    Option PackedDomain := do
+  let ws ← widths.as .natList
+  let rs ← radii.as .f64Array
+  let ns ← nonnegative.as .natList
+  if fixed > 1 || ws.length != rs.size || ws.length != ns.length then none else
+  let fields ← ((ws.zip rs.data.toList).zip ns).mapM fun ((w,r),n) => do
+    let q ← decodeFloat r
+    if 0 ≤ q && n ≤ 1 then
+      some ({width := w, radius := q, nonnegative := n == 1} : L2FloatRowDomain)
+    else none
+  return ⟨.momentRows,momentDatasetDomain ⟨fields.toArray⟩ n.toNat (fixed == 1)⟩
+
+@[export odp_lean_space_moment_widths]
+def ffiSpaceMomentWidths (s : PackedSpace) : Option Value :=
+  match s with
+  | ⟨⟨.momentRows,_⟩,d,_,_⟩ =>
+    some (.mk .natList (d.vector.elementDomain.fields.toList.map (·.width)))
+  | _ => none
+
+@[export odp_lean_space_moment_radii]
+def ffiSpaceMomentRadii (s : PackedSpace) : Option Value :=
+  match s with
+  | ⟨⟨.momentRows,_⟩,d,_,_⟩ =>
+    some (.list (d.vector.elementDomain.fields.map fun f => .mk .radius f.radius))
+  | _ => none
+
+@[export odp_lean_space_moment_nonnegative]
+def ffiSpaceMomentNonnegative (s : PackedSpace) : Option Value :=
+  match s with
+  | ⟨⟨.momentRows,_⟩,d,_,_⟩ =>
+    some (.mk .natList (d.vector.elementDomain.fields.toList.map
+      (fun f => if f.nonnegative then 1 else 0)))
+  | _ => none
+
+@[export odp_lean_space_moment_max_rows]
+def ffiSpaceMomentMaxRows (s : PackedSpace) : Option Value :=
+  match s with
+  | ⟨⟨.momentRows,_⟩,d,_,_⟩ => some (.mk .nat d.maxRows)
+  | _ => none
+
+/-- Row-major bulk input with explicit field widths. Shape conversion is
+    distinct from membership, which is checked by the registered domain. -/
+@[export odp_lean_value_moment_rows]
+def ffiMomentRows (widths data : Value) (n : UInt64) : Option Value := do
+  let ws ← widths.as .natList
+  let flat ← data.as .f64Array
+  if flat.size != n.toNat * ws.sum then none else
+  let mut offset := 0
+  let mut rows : Array (Array FloatArray) := #[]
+  for _ in [:n.toNat] do
+    let mut row : Array FloatArray := #[]
+    for w in ws do
+      let mut field := FloatArray.emptyWithCapacity w
+      for _ in [:w] do
+        let x ← flat.get? offset
+        field := field.push x
+        offset := offset + 1
+      row := row.push field
+    rows := rows.push row
+  return .mk .momentRows rows.toList
+
+@[export odp_lean_value_as_moment_rows]
+def ffiAsMomentRows (v : Value) : Option Value := do
+  let rows ← v.as .momentRows
+  return .list (rows.toArray.map fun row => .list (row.map fun field => .mk .f64Array field))
 
 end OpenDP.Dynamic

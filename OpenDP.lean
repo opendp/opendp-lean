@@ -116,6 +116,14 @@ def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
         (fun hs =>
           packMeasurement ⟨.f64Array,.l2 q⟩ .f64Array
           (makeFloatVectorGaussian d m hc scale hs))
+  | ⟨⟨.f64Array,.l2Rat⟩,d,m,hc⟩ =>
+    if !gaussian then none else
+      noiseAtScale scale
+        (fun _ => packMeasurement ⟨.f64Array,.l2Rat⟩ .f64Array
+          (makeZeroFloatVector (Q := Rat) d m hc (fun x => x.data.toList) List.toFloatArray 2 (by decide) id
+            (fun _ _ _ h => h)))
+        (fun hs => packMeasurement ⟨.f64Array,.l2Rat⟩ .f64Array
+          (makeFloatVectorGaussian d m hc scale hs))
   | ⟨⟨.rat,.absoluteRat⟩,d,m,_⟩ => do
     let some p := noiseAtScale scale (fun _ => makeZeroRat d m)
       (fun hs => if gaussian then makeContinuousGaussian d m scale hs
@@ -471,6 +479,42 @@ def ffiMakeNoisyTopK (s : PackedSpace) (bits k : UInt64) (negate algorithm : UIn
     let some p := makeFloat32NoisyTopK d m scale k.toNat neg alg
       | none
     return packMeasurement ⟨.f32List,.lInf q b⟩ .natList p
+  | _ => none
+
+
+/-- A complete product-block workload; lengths delimit the public field
+    indices for each scale. No data or foreign callback enters construction. -/
+@[export odp_lean_make_field_moments]
+def ffiMakeFieldMoments (s : PackedSpace) (scales lengths indices kinds offScales : Value) :
+    Option Packed := do
+  match s with
+  | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
+    let sc ← scales.as .f64Array
+    let ls ← lengths.as .natList
+    let ids ← indices.as .natList
+    let ks ← kinds.as .natList
+    let os ← offScales.as .f64Array
+    if sc.size != ls.length || ids.length != ls.sum ||
+        ks.length != ls.length || os.size != ls.length then none else
+    if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
+    let domain := d.vector.elementDomain
+    let mut rest := ids
+    let mut blocks : Array (CertifiedMomentBlock domain) := #[]
+    for (((scale,len),kind),off) in ((sc.data.toList.zip ls).zip ks).zip os.data.toList do
+      if !(decodeFloat scale).isSome then none else
+      let fields ← (rest.take len).mapM fun i =>
+        if h : i < domain.fields.size then some ⟨i,h⟩ else none
+      rest := rest.drop len
+      let block ← if kind == 0 then
+          some (MomentProductBlock.certify ⟨scale,fields⟩)
+        else if kind == 1 then
+          match fields with
+          | [i] => makeCompactGramBlock? domain i scale off
+          | _ => none
+        else none
+      blocks := blocks.push block
+    let t ← makeCertifiedFieldBlocks? domain d.maxRows blocks.toList d.vector.size.isSome
+    return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none
 
 

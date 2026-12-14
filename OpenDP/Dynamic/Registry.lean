@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Metrics
 public import OpenDP.Accounting
+public import OpenDP.Transformations.MomentBlocks
 
 @[expose] public section
 
@@ -96,6 +97,7 @@ inductive Code where
   | host
   | hostQueryable
   | hostMetric
+  | momentRows
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -118,6 +120,7 @@ abbrev Code.denote : Code → Type
   | .host => HostObject
   | .hostQueryable => HostObject → IO (Option HostObject)
   | .hostMetric => HostMetric
+  | .momentRows => List (Array FloatArray)
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -140,6 +143,7 @@ def Code.tag : Code → UInt64
   | .host => 20
   | .hostQueryable => 21
   | .hostMetric => 22
+  | .momentRows => 23
 
 /-- Domain and metric type identities are independent. -/
 inductive DomainKey where
@@ -162,6 +166,7 @@ inductive DomainKey where
   | intFloatMap
   | intFloat32Map
   | host
+  | momentRows
   deriving DecidableEq
 
 /-- Public numerical distance dtypes, independent of metric geometry. -/
@@ -203,6 +208,7 @@ def NumericDType.upperExclusive : NumericDType → Option Nat
 inductive MetricKey where
   | absolute (q : NumericDType)
   | absoluteRat
+  | l2Rat
   | directional
   | length
   | symmetric
@@ -375,6 +381,10 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
         d.memberDecidable (IntDomain.memberDecidable d.keyDomain)
           (FloatDomain.memberDecidable Float32.isNaN d.valueDomain) xs) (fun _ => {})
 
+  | .momentRows => registerDomain (MomentDatasetDomain MomentFieldDomain) .momentRows rfl
+      (fun d xs => d.memberDecidable d.vector.elementDomain.memberDecidable xs)
+      (fun d => {size := d.vector.size})
+
 structure MetricSpec where
   M : Type
   inst : Metric M
@@ -413,6 +423,7 @@ abbrev MetricKey.spec : MetricKey → MetricSpec
   | .absolute q => registerMetric (AbsoluteDistance q.code.denote) q.code rfl
       (match q with | .nat => 0 | .f64 => 8 | .f32 => 15 | _ => q.integerSelectorBase) .unit
   | .absoluteRat => registerMetric (AbsoluteDistance Rat) .radius rfl 10 .unit
+  | .l2Rat => registerMetric (L2Distance Rat) .radius rfl 80 .unit
   | .directional => registerMetric DirectionalDistance (.pair .nat .nat) rfl 1 .unit
   | .length => registerMetric LengthDistance .nat rfl 2 .unit
   | .symmetric => registerMetric SymmetricDistance .nat rfl 7 .unit
@@ -430,7 +441,7 @@ abbrev MetricKey.spec : MetricKey → MetricSpec
 
 /-- The finite registry is the source for selector decoding and ABI metadata. -/
 def MetricKey.all : List MetricKey :=
-  [.absoluteRat, .directional, .length, .symmetric, .discrete] ++
+  [.absoluteRat, .l2Rat, .directional, .length, .symmetric, .discrete] ++
     ([.nat, .f64, .f32, .i8, .i16, .i32, .i64, .u8, .u16, .u32] : List NumericDType).flatMap
       (fun q => [.absolute q, .l1 q, .l2 q, .lInf q false, .lInf q true, .l01Inf q, .l02Inf q])
 

@@ -132,6 +132,31 @@ class VectorDomain(Domain):
     size: int | None = None
 
 
+@dataclass(frozen=True)
+class MomentDatasetDomain(Domain):
+    fields: tuple
+    max_rows: int
+    fixed: bool = True
+
+
+def moments_domain(fields, *, max_rows, fixed=True):
+    """Aligned fields described by (width, radius[, nonnegative]).
+
+    Nonnegative fields include weights and partition memberships.
+    """
+    result = []
+    for width, radius, *nonnegative in fields:
+        if len(nonnegative) > 1 or (nonnegative and type(nonnegative[0]) is not bool):
+            raise TypeError("nonnegative field constraint must be Boolean")
+        radius = _exact_f64(radius)
+        if not math.isfinite(radius) or radius < 0:
+            raise ValueError("field radii must be finite and nonnegative")
+        result.append((_word(width), radius, nonnegative[0] if nonnegative else False))
+    if type(fixed) is not bool:
+        raise TypeError("fixed must be Boolean")
+    return MomentDatasetDomain(tuple(result), _word(max_rows), fixed)
+
+
 def int_domain(T=int, *, bounds=None):
     if T is int:
         T = "i32"
@@ -216,6 +241,8 @@ def l1_distance(T=None):
 
 
 def l2_distance(T=None):
+    if T is Fraction:
+        return Metric.L2_RAT
     if T is None or T is float or T == "f64":
         return Metric.L2
     if T == "f32":
@@ -478,6 +505,14 @@ def _encode(code, value):
             a, b, z = (_encode(k, v) for k, v in zip((_Code.NAT, parts[0], parts[0]), (n, p, i)))
             return _Value(_call("value_partition", a._h, b._h, z._h))
         raise TypeError("unsupported compound interchange code")
+    if code == _Code.MOMENT_ROWS:
+        rows = [tuple(tuple(field) for field in row) for row in value]
+        widths = tuple(map(len, rows[0])) if rows else ()
+        if any(tuple(map(len, row)) != widths for row in rows):
+            raise ValueError("inconsistent moment row layout")
+        ws = _encode(_Code.NAT_LIST, widths)
+        data = _encode(_Code.F64_ARRAY, (x for row in rows for field in row for x in field))
+        return _Value(_call("value_moment_rows", ws._h, data._h, len(rows)))
     if code == _Code.FLOAT32:
         return _Value(_call("value_float32_bits", _f32_bits(value)))
     if code == _Code.F32_LIST:
@@ -486,10 +521,14 @@ def _encode(code, value):
     if code == _Code.FLOAT:
         return _Value(_call("value_float_bits", _bits(_exact_f64(value))))
     if code == _Code.RADIUS:
-        radius = float(value)
-        if not math.isfinite(radius) or radius < 0 or Fraction(radius) != Fraction(value):
-            raise ValueError("L2 radius must be a nonnegative finite binary64 value")
-        return _Value(_call("value_radius", _bits(radius)))
+        radius = Fraction(value)
+        if radius < 0:
+            raise ValueError("L2 radius must be nonnegative")
+        def limbs(n):
+            return [(n >> i) & (2**64 - 1) for i in range(0, max(1, n.bit_length()), 64)]
+        num = _encode(_Code.NAT_LIST, limbs(radius.numerator))
+        den = _encode(_Code.NAT_LIST, limbs(radius.denominator))
+        return _Value(_call("value_radius_from_parts", num._h, den._h))
     if code == _Code.NAT:
         return _Value(_call("value_nat", _word(value)))
     if code == _Code.INT:
@@ -536,9 +575,13 @@ def _decode(value):
         if status:
             _raise_status("value_copy_f32_array", status)
         return [_f32_value(x) for x in buf]
-    if code in (_Code.RADIUS, _Code.FLOAT):
-        getter = "value_as_radius" if code == _Code.RADIUS else "value_as_float_bits"
-        return struct.unpack("=d", struct.pack("=Q", _status(getter, h)))[0]
+    if code == _Code.RADIUS:
+        num, den = _decode(_Value(_call("value_radius_parts", h)))
+        def integer(words):
+            return sum(word << (64 * i) for i, word in enumerate(words))
+        return Fraction(integer(num), integer(den))
+    if code == _Code.FLOAT:
+        return struct.unpack("=d", struct.pack("=Q", _status("value_as_float_bits", h)))[0]
     if code == _Code.BOOL:
         return bool(_status("value_as_bool", h))
     if code == _Code.F64_ARRAY:
@@ -564,6 +607,8 @@ def _decode(value):
         return n, p, i
     if code == _Code.PAIR:
         return tuple(_decode(_Value(_call(name, h))) for name in ("value_first", "value_second"))
+    if code == _Code.MOMENT_ROWS:
+        return _decode(_Value(_call("value_as_moment_rows", h)))
     if code == _Code.QUERYABLE:
         return Queryable(value)
     if code == _Code.LIST:
@@ -716,6 +761,13 @@ class Space(_Owned):
         if isinstance(code, tuple) and code[0] == _Code.MAP:
             native = _NativeDomain(_call("space_domain", self._h))
             return map_domain(native._map_key._atomic_domain, native._map_value._atomic_domain)
+        if code == _Code.MOMENT_ROWS:
+            widths = _optional_value("space_moment_widths", self._h)
+            radii = _optional_value("space_moment_radii", self._h)
+            cap = _optional_value("space_moment_max_rows", self._h)
+            fixed = _optional_value("space_size", self._h) is not None
+            nonnegative = _optional_value("space_moment_nonnegative", self._h)
+            return moments_domain(zip(widths, radii, map(bool, nonnegative)), max_rows=cap, fixed=fixed)
         lo = _optional_value("space_lower", self._h)
         hi = _optional_value("space_upper", self._h)
         bounds = None if lo is None and hi is None else (lo, hi)
@@ -748,6 +800,12 @@ def _native_domain(domain):
     if isinstance(domain, MapDomain):
         key, val = _native_domain(domain.key_domain), _native_domain(domain.value_domain)
         return _NativeDomain(_call("domain_map", key._h, val._h))
+    if isinstance(domain, MomentDatasetDomain):
+        widths = _encode(_Code.NAT_LIST, (w for w, _, _ in domain.fields))
+        radii = _encode(_Code.F64_ARRAY, (r for _, r, _ in domain.fields))
+        nonnegative = _encode(_Code.NAT_LIST, (int(n) for _, _, n in domain.fields))
+        return _NativeDomain(_call("domain_moments", widths._h, radii._h, nonnegative._h,
+                                   _word(domain.max_rows), domain.fixed))
     if isinstance(domain, VectorDomain):
         element = _native_domain(domain.element_domain)
         size = _word(0 if domain.size is None else domain.size)
@@ -1230,6 +1288,40 @@ def make_user_measurement(input_domain, input_metric, function, privacy_map, *, 
     """
     return _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map,
                                        TO=TO, feature="honest-but-curious")
+
+
+def _moment_blocks(blocks):
+    result = []
+    for scale, fields, *off in blocks:
+        fields = tuple(fields)
+        if len(off) > 1 or (off and len(fields) != 1):
+            raise ValueError("compact Gram blocks specify one field and one off-diagonal scale")
+        result.append((scale, fields, *off))
+    return tuple(result)
+
+
+def make_field_moments(input_domain, input_metric=None, *, blocks):
+    """Joint field products and compact symmetric moments.
+
+    A (scale, fields) block requests the full ordered field product.
+    A (scale, (field,), off_scale) block requests the compact Gram of
+    that field, with upper-triangular row-major order. The off-diagonal
+    scale must have squared magnitude at most twice the diagonal scale.
+    An empty field sequence is a scaled count. All blocks share one L2 map.
+    """
+    blocks = _moment_blocks(blocks)
+    scales = _encode(_Code.F64_ARRAY, [b[0] for b in blocks])
+    lengths = _encode(_Code.NAT_LIST, [len(b[1]) for b in blocks])
+    indices = _encode(_Code.NAT_LIST, [i for b in blocks for i in b[1]])
+    kinds = _encode(_Code.NAT_LIST, [int(len(b) == 3) for b in blocks])
+    off = _encode(_Code.F64_ARRAY, [b[2] if len(b) == 3 else 0. for b in blocks])
+    return _construct(Transformation, "make_field_moments", input_domain, input_metric,
+                      scales._h, lengths._h, indices._h, kinds._h, off._h)
+
+
+def then_field_moments(*, blocks):
+    return _Partial(make_field_moments, blocks=_moment_blocks(blocks))
+
 
 
 def _make_threshold(name, input_domain, input_metric, scale, threshold):

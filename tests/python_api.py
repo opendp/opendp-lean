@@ -1116,3 +1116,63 @@ assert isinstance(canonical(0.), float)
 zero = dp.m.make_canonical_noise(canonical_domain, canonical_metric,
                                 d_in=0., privacy_guarantee=specification)
 assert zero(float("inf")) == sys.float_info.max
+
+# A public rational L2 radius must survive native map/check interchange,
+# including numerator and denominator values larger than a machine word.
+domain = dp.vector_domain(dp.float_domain(), size=2)
+space = (domain, dp.l2_distance(T=Fraction))
+radius = Fraction(2**79 + 17, 2**81 + 9)
+identity = dp.t.make_identity(*space)
+assert identity.map(radius) == radius and identity.check(radius, radius)
+assert not identity.check(radius, radius - Fraction(1, 2**160))
+g = identity >> dp.m.then_gaussian(scale=1.)
+assert g.map(radius).allows_zcdp(radius**2 / 2 + Fraction(1, 2**40))
+assert not g.map(radius).allows_zcdp(radius**2 / 2 - Fraction(1, 2**40))
+
+# One verified joint workload, with independent field norms and a
+# private actual row count, composes through the ordinary Gaussian API.
+domain = dp.moments_domain([(2, 2.), (1, 1.)], max_rows=3, fixed=False)
+space = (domain, dp.symmetric_distance())
+blocks = [(1., ()), (1., (0,)), (1., (0, 0)), (1., (1, 0))]
+moments = space >> dp.t.then_field_moments(blocks=blocks)
+rows = [[[1., 1.], [0.5]]]
+assert moments.input_space == space and moments.output_metric == dp.l2_distance(T=Fraction)
+assert domain.member(rows) and not domain.member([[[2., 2.], [0.5]]])
+assert domain.member([]) and not domain.member(rows * 4)
+assert moments(rows) == [1., 1., 1., 1., 1., 1., 1., .5, .5]
+radius = moments.map(1)
+assert isinstance(radius, Fraction) and Fraction(5) <= radius < 6
+assert moments.check(1, radius) and not moments.check(1, radius - Fraction(1, 2**100))
+g = moments >> dp.m.then_gaussian(scale=2.)
+assert g.input_domain == domain and len(g(rows)) == 9
+assert g.map(1).allows_zcdp(radius**2 / 8 + Fraction(1, 2**30))
+# Fixing the count makes the Gram and count diameter certificates apply.
+fixed = dp.moments_domain([(2, 2.)], max_rows=1)
+m = (fixed, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., ()), (1., (0, 0))])
+assert m.map(2) < 6 and m.map(1) == m.map(0)
+
+# The compact Gram reuses the exact rational L2 output space and one
+# joint diameter bound. Its off-diagonal coefficient is public.
+domain = dp.moments_domain([(2, 2.)], max_rows=1)
+off = 1.414213562373095
+compact = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., ()), (1., (0,), off)])
+assert compact([[[1., 1.]]]) == [1., 1., off, 1.]
+assert compact.map(2) < 6 and compact.map(1) == compact.map(0)
+try:
+    dp.t.make_field_moments(domain, dp.symmetric_distance(), blocks=[(1., (0,), 2.)])
+except dp.OpenDPException:
+    pass
+else:
+    raise AssertionError("excessive compact Gram coefficient accepted")
+
+# A weight is a nonnegative scalar, not a signed radius-bounded field.
+# The Gram's repeated feature factor and nonnegative weight give a
+# sqrt(2) rather than 2 replacement multiplier.
+domain = dp.moments_domain([(2, 2.), (1, 1., True)], max_rows=1)
+weighted = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., (1, 0, 0))])
+assert weighted([[[1., 1.], [.5]]]) == [.5, .5, .5, .5]
+assert not domain.member([[[1., 1.], [-.5]]])
+assert weighted.input_domain == domain and weighted.map(2) < 6
