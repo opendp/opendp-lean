@@ -592,7 +592,11 @@ def bindStep (p : Sampler A) (f : A → Sampler B) :
   | .inl s, c =>
     match p.step s c with
     | .inr (t,d) => .inr (.inl t,d)
-    | .inl (a,d) => rightStep p f a (f a).initial d
+    | .inl (a,d) =>
+      let q := f a
+      match q.step q.initial d with
+      | .inl z => .inl z
+      | .inr (t,e) => .inr (.inr ⟨a,t⟩,e)
 
 private def bindSpec (p : Sampler A) (f : A → Sampler B) :
     BindState p f → FiniteSampler B
@@ -710,7 +714,8 @@ theorem loopSpec_initial (body : S → Sampler (Sum A S))
 def freshStep (body : S → Sampler (Sum A S))
     (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank) (s : S)
     (c : Cursor) : Chunk A (LoopState body) :=
-  match _he : (body s).step (body s).initial c with
+  let p := body s
+  match _he : p.step p.initial c with
   | .inr (u,d) => .inr (⟨s,u⟩,d)
   | .inl (.inl a,d) => .inl (a,d)
   | .inl (.inr t,d) => freshStep body rank h t d
