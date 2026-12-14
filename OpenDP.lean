@@ -227,21 +227,22 @@ def ffiMakeFieldMoments (s : PackedSpace) (scales lengths indices kinds offScale
     if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
     let domain := d.vector.elementDomain
     let mut rest := ids
-    let mut blocks : Array (CertifiedMomentBlock domain) := #[]
+    let mut blocks : Array (MomentProductEncoding domain) := #[]
     for (((scale,len),kind),off) in ((sc.data.toList.zip ls).zip ks).zip os.data.toList do
       if !(decodeFloat scale).isSome then none else
       let fields ← (rest.take len).mapM fun i =>
         if h : i < domain.fields.size then some ⟨i,h⟩ else none
       rest := rest.drop len
       let block ← if kind == 0 then
-          some (MomentProductBlock.certify ⟨scale,fields⟩)
+          some (MomentProductBlock.encoding ⟨scale,fields⟩)
         else if kind == 1 then
           match fields with
-          | [i] => makeCompactGramBlock? domain i scale off
+          | [i] => makeCompactGramEncoding? domain i scale off
           | _ => none
         else none
       blocks := blocks.push block
-    let t ← makeCertifiedFieldBlocks? domain d.maxRows blocks.toList d.vector.size.isSome
+    let t ← makeCertifiedFieldBlocks? domain d.maxRows
+      (certifyMomentProducts domain blocks.toList) d.vector.size.isSome
     return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none
 

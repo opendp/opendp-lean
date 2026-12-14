@@ -31,3 +31,5 @@ public import OpenDP.Transformations.SelectedMoments
 public import OpenDP.Transformations.MomentBlocks
 
 public import OpenDP.Transformations.CompactGram
+
+public import OpenDP.Transformations.MomentAngular
