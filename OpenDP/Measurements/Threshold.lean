@@ -13,6 +13,7 @@ namespace OpenDP
 set_option warningAsError true
 
 open Compact (Sampler)
+open FloatLib.Floats.Formats.BinaryInterchange
 
 /-- Integer thresholding takes place before any carrier saturation.
     A negative threshold retains the strict lower tail. -/
@@ -1234,6 +1235,144 @@ theorem thresholdAlignedLaplace_mixture (num den : Nat) (hn : 0 < num) (hd : 0 <
     (fun _ _ _ => le_rfl) (fun _ _ _ => le_rfl)
     hleft.2.2 hright.2.2 _
     (thresholdSharedLaplace_bound num den hn hd threshold xs left right l1 hcost)
+
+/-- Lift the aligned Laplace privacy theorem to the actual sparse
+    map release. The padded index set is used only in the proof. -/
+theorem thresholdMapLaplace_bound [LinearOrder K] [IntegerCarrier A]
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den) (threshold : Int)
+    (xs ys : List (K × A))
+    (hx : xs.Pairwise (fun a b => a.1 ≠ b.1))
+    (hy : ys.Pairwise (fun a b => a.1 ≠ b.1))
+    (l0 l1 linf : Nat) (ht : linf ≤ threshold.natAbs)
+    (hcost : ((mapKeys xs ys).sort.map
+      (fun k => (integerMapValue xs k-integerMapValue ys k).natAbs)).sum ≤ l1)
+    (hcount : ((mapKeys xs ys).sort.filter
+      (fun k => decide (integerMapValue xs k ≠ integerMapValue ys k))).length ≤ l0)
+    (hcap : ∀ k ∈ (mapKeys xs ys).sort,
+      (integerMapValue xs k-integerMapValue ys k).natAbs ≤ linf) :
+    let noise := integerThresholdAt (laplaceAt num den hn hd) threshold
+    let g := PrivacyGuarantee.symmetric { approxDP := some ⟨Numerics.roundUp ((den : Rat)*l1/num),
+        discreteLaplaceThresholdSlack num den threshold.natAbs l0 l1 linf⟩ }
+    g.Holds
+      (thresholdMap (noise ∘ IntegerCarrier.embed) xs).law
+      (thresholdMap (noise ∘ IntegerCarrier.embed) ys).law := by
+  classical
+  let S := mapKeys xs ys
+  let keys := S.sort
+  let noise := integerThresholdAt (laplaceAt num den hn hd) threshold
+  let e : Rat := (den : Rat)*l1/num
+  let d := discreteLaplaceThresholdSlack num den threshold.natAbs l0 l1 linf
+  let g := PrivacyGuarantee.symmetric { approxDP := some ⟨Numerics.roundUp e,d⟩ }
+  let p := vectorNoise (noise ∘ integerMapValue xs) keys
+  let q := vectorNoise (noise ∘ integerMapValue ys) keys
+  have hnorm (z : Int) : (noise z).Normalized :=
+    integerThresholdAt_normalized _ (laplaceAt_normalized num den hn hd) _ _
+  have hp : p.Normalized := vectorNoise_normalized _ (fun _ => hnorm _) _
+  have hq : q.Normalized := vectorNoise_normalized _ (fun _ => hnorm _) _
+  have hmix := thresholdAlignedLaplace_mixture num den hn hd threshold keys
+    (integerMapValue xs) (integerMapValue ys) l0 l1 linf ht hcost hcount hcap
+  have hdist (k : K) : (integerMapValue ys k-integerMapValue xs k).natAbs =
+      (integerMapValue xs k-integerMapValue ys k).natAbs := by omega
+  have hmix' := thresholdAlignedLaplace_mixture num den hn hd threshold keys
+    (integerMapValue ys) (integerMapValue xs) l0 l1 linf ht
+    (by simpa only [hdist] using hcost)
+    (by simpa [ne_comm] using hcount)
+    (fun k hk => by simpa only [hdist] using hcap k hk)
+  have hcert (u v : Sampler (List (Option Int))) (hu : u.Normalized)
+      (hm : WithMixture d u.law v.law
+        (fun a b => ∀ event, a.mass event ≤
+          ENNReal.ofReal (Real.exp ((den : ℝ)*(l1 : ℝ)/num))*b.mass event)) :
+      g.forward.Holds u.law v.law := by
+    have he : 0 ≤ e := by dsimp [e]; positivity
+    have hround := Numerics.roundUp_sound e
+    refine ⟨?_,?_,?_,?_,?_⟩
+    · intro b hb
+      have heq : b = ⟨Numerics.roundUp e,d⟩ := (Option.some.inj hb).symm
+      subst b
+      refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),
+        (show (0 : EReal) ≤ ((e : ℝ) : EReal) by exact_mod_cast he).trans hround,
+        hm.1,hm.2.1,?_⟩
+      intro t ht' event
+      have hle : (e : ℝ) ≤ t := by exact_mod_cast hround.trans ht'
+      have hbound := WithMixture.event_bound d u.law v.law _ hm
+        (fun event => Law.mass_le_one_of_probability _ hu event)
+        (ENNReal.ofReal (Real.exp ((den : ℝ)*(l1 : ℝ)/num))) 0
+        (fun a b h event => by simpa only [add_zero] using h event) event
+      simp only [mul_zero,zero_add] at hbound
+      apply hbound.trans
+      apply add_le_add _ le_rfl
+      apply mul_le_mul' _ le_rfl
+      apply ENNReal.ofReal_le_ofReal
+      apply Real.exp_le_exp.mpr
+      push_cast [e] at hle
+      exact hle
+    all_goals intro b hb; contradiction
+  have hg : g.Holds p.law q.law := ⟨hcert p q hp hmix,hcert q p hq hmix'⟩
+  have hpost := g.postprocess_sound p q (thresholdAttach keys) hg hp hq
+  have hzero (c : Compact.Cursor) : (noise 0).run c = some (none,c) := by
+    simp [noise,integerThresholdAt,Sampler.run_pure]
+  have hleft : ∀ k ∈ xs.map Prod.fst, k ∈ S := by
+    intro k hk
+    simp [S,mapKeys,hk]
+  have hright : ∀ k ∈ ys.map Prod.fst, k ∈ S := by
+    intro k hk
+    simp [S,mapKeys,hk]
+  have hlaw (us : List (K × A)) (hu : us.Pairwise (fun a b => a.1 ≠ b.1))
+      (hk : ∀ k ∈ us.map Prod.fst, k ∈ S) :
+      (Sampler.map (thresholdAttach keys)
+        (vectorNoise (noise ∘ integerMapValue us) keys)).law =
+        (thresholdMap (noise ∘ IntegerCarrier.embed) us).law := by
+    rw [Sampler.map_law_push,← thresholdEntries_attach_law]
+    exact alignedIntegerEntries_law S IntegerCarrier.embed us hu hk noise hzero
+  change g.Holds (thresholdMap (noise ∘ IntegerCarrier.embed) xs).law
+    (thresholdMap (noise ∘ IntegerCarrier.embed) ys).law
+  simpa only [p,q,hlaw xs hx hleft,hlaw ys hy hright] using hpost
+
+/-- Positive-scale thresholded Laplace on integer maps. Unsupported
+    sensitivity bounds return no certificate, consistent with the
+    other MultiDP measurement constructors. -/
+def makeIntegerLaplaceThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
+    [LE A] [IntegerCarrier A] [ExactRatCast Q]
+    (domain : MapDomain K (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den) (threshold : Int) :
+    VerifiedMeasurement (MapDomain K (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+  let noise := integerThresholdAt (laplaceAt num den hn hd) threshold
+  let m : VerifiedMeasurement (MapDomain K (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × Int)) := {
+    inputDomain := domain
+    inputMetric := metric
+    inputCompatible := show 0 < (1 : Nat) from by decide
+    eval := thresholdMap (noise ∘ IntegerCarrier.embed)
+    map d :=
+      match ExactRatCast.toRat? d.2.1,ExactRatCast.toRat? d.2.2 with
+      | some l1,some linf =>
+        if ⌊linf⌋₊ ≤ threshold.natAbs then
+          .symmetric { approxDP := some ⟨Numerics.roundUp ((den : Rat)*(⌊l1⌋₊ : Nat)/num),
+            discreteLaplaceThresholdSlack num den threshold.natAbs d.1 ⌊l1⌋₊ ⌊linf⌋₊⟩ }
+        else .symmetric {}
+      | _,_ => .symmetric {}
+    normalized x _ := thresholdMap_normalized _ (fun _ =>
+      integerThresholdAt_normalized _ (laplaceAt_normalized num den hn hd) _ _) x
+    private' x y d hx hy h := by
+      have hclose : integerMapClose 1 x y d := by
+        have hc : (letI : DecidableEq (Domain.Carrier K) := Classical.decEq _;
+            integerMapClose 1 x y d) := h
+        have he : Classical.decEq (Domain.Carrier K) = (inferInstance : DecidableEq (Domain.Carrier K)) :=
+          Subsingleton.elim _ _
+        rwa [he] at hc
+      split
+      next l1 linf h1 hi =>
+        split
+        next ht =>
+          have hb := integerMapClose_aligned x y d l1 linf h1 hi hclose
+          exact thresholdMapLaplace_bound num den hn hd threshold x y hx.1 hy.1
+            d.1 ⌊l1⌋₊ ⌊linf⌋₊ ht hb.1 hb.2.1 hb.2.2
+        next _ =>
+          constructor <;> repeat' first | constructor | intro b hb; contradiction
+      constructor <;> repeat' first | constructor | intro b hb; contradiction
+  }
+  m.postprocess (List.map (fun kv => (kv.1,IntegerCarrier.release domain.valueDomain.carrierBounds kv.2)))
 
 /-- Independent exclusive-key releases have a common suppression outcome.
     On that outcome, the complete release reduces to its shared-key law. -/
