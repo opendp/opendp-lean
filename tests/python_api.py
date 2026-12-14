@@ -593,6 +593,19 @@ assert not rdp_slots.map(1).allows(dp.PrivacyBudget(renyiDP=(4., 1., 14/64)))
 q = rdp_slots(-4)
 assert q(rdp_child) == q(rdp_child) == 0
 
+rdp_cap = dp.PrivacyBudget(renyiDP=(4., 1., 15/64))
+rdp_filter = dp.c.make_privacy_filter(odo, 1, rdp_cap)
+assert rdp_filter.map(1).allows(rdp_cap)
+q = rdp_filter(-4)
+assert q(rdp_child) == q(rdp_child) == 0
+try:
+    q(rdp_child)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("approximate RDP filter exceeded its cap")
+
+
 
 
 # A selection measurement round-trips its stateful metric and exposes both

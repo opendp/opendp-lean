@@ -891,11 +891,11 @@ pub fn make_privacy_filter<D: Domain + 'static, M: Metric + 'static>(
             odp_make_scalar_privacy_filter(odometer.0.ptr(), d.ptr(), e.to_bits(),
                 delta.to_bits(), 1, out)
         })?,
-        RenyiDP(order, e, delta) if delta == 0. => {
+        RenyiDP(order, e, delta) => {
             let grid = vec![order].pack()?;
             let cap = vec![e].pack()?;
             result(|out| unsafe {
-                odp_make_exact_rdp_filter(odometer.0.ptr(), d.ptr(), grid.ptr(), cap.ptr(), out)
+                odp_make_exact_rdp_filter(odometer.0.ptr(), d.ptr(), grid.ptr(), cap.ptr(), delta.to_bits(), out)
             })?
         }
         _ => return Err(Error::InvalidDistance),
