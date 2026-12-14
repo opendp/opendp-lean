@@ -1,3 +1,4 @@
+import OpenDP.Transformations
 import Lean
 import Mathlib.Data.Nat.Basic
 import OpenDP.Measurements
@@ -1136,3 +1137,184 @@ run_cmd do
     unless Canonical.directedQuantile ordinary u false 8 ≤ q &&
         q ≤ Canonical.directedQuantile ordinary u true 8 do
       throw (IO.userError "canonical directed quantile disagrees with reference")
+
+#eval show IO Unit from do
+  let t := makeBoundedRatSum (-3/2) 2
+  let actual : Rat := t.eval ([1/3, -1/3, 1/7] : List Rat)
+  let bound : Rat := t.map (3 : Nat)
+  unless actual == 1/7 && bound == 6 do
+    throw (IO.userError "exact bounded sum or sensitivity mismatch")
+
+example : VerifiedMeasurement (VectorDomain RatDomain) SymmetricDistance Numerics.Binary64 :=
+  thenMeasurementCompatible (makeBoundedRatSum (-3/2) 2)
+    (makeContinuousGaussian {} .unit 1 (by decide)) rfl rfl
+
+-- A subnormal contribution survives cancellation even when the ordinary
+-- floating sum would depend on the order of the input.
+#eval show IO Unit from do
+  let lo : Float := -1.0
+  let hi : Float := 1.0
+  if h : decodeFloat lo = some (-1) ∧ decodeFloat hi = some 1 then
+    let t := makeBoundedFloatSum lo hi (-1) 1 h.1 h.2
+    let tiny := Float.ofBits 1
+    let xs := (FloatArray.emptyWithCapacity 3).push hi |>.push tiny |>.push lo
+    let ys := (FloatArray.emptyWithCapacity 3).push hi |>.push lo |>.push tiny
+    let expected : Rat := 1 / 2^1074
+    let actual : Rat := t.eval xs
+    let reordered : Rat := t.eval ys
+    let bound : Rat := t.map (3 : Nat)
+    unless actual == expected && reordered == expected && bound == 3 do
+      throw (IO.userError "packed exact sum or sensitivity mismatch")
+  else
+    throw (IO.userError "finite endpoint decoding")
+
+example (lo hi : Float) (a b : Rat)
+    (ha : decodeFloat lo = some a) (hb : decodeFloat hi = some b) :
+    VerifiedMeasurement FloatArrayDomain SymmetricDistance Numerics.Binary64 :=
+  thenMeasurementCompatible (makeBoundedFloatSum lo hi a b ha hb)
+    (makeContinuousGaussian {} .unit 1 (by decide)) rfl rfl
+
+-- A permutation can change the native sum at symmetric distance zero.
+-- Its public roundoff allowance must cover that difference.
+#eval show IO Unit from do
+  let some t := makeNativeFloatSum? (-1.0) 1.0 3
+    | throw (IO.userError "valid native sum rejected")
+  let tiny := Float.ofBits 1
+  let xs := (FloatArray.emptyWithCapacity 3).push 1 |>.push tiny |>.push (-1)
+  let ys := (FloatArray.emptyWithCapacity 3).push 1 |>.push (-1) |>.push tiny
+  let x : Rat := t.eval xs
+  let y : Rat := t.eval ys
+  let e : Rat := t.map (0 : Nat)
+  unless x == 0 && y == 1 / 2^1074 && e == 48 / 2^53 do
+    throw (IO.userError "native sum or distance-zero allowance mismatch")
+  let big := Float.ofBits 0x7fefffffffffffff
+  unless (makeNativeFloatSum? (-big) big 2).isNone do
+    throw (IO.userError "potentially overflowing native sum accepted")
+
+
+-- One workload combines count, weighted first moment and cross-product.
+-- The public certificate rejects a non-finite scale before seeing records.
+#eval show IO Unit from do
+  let terms : Fin 3 → MomentTerm (Fin 3) := fun i =>
+    match i.val with
+    | 0 => ⟨1,[]⟩
+    | 1 => ⟨1,[2,0]⟩
+    | _ => ⟨1,[2,0,1]⟩
+  let some t := makeSelectedMoments? ⟨3,4,false⟩ 2 terms
+    | throw (IO.userError "valid selected moments rejected")
+  let xs : List FloatArray := [⟨#[1,2,0.5]⟩,⟨#[-2,1,1]⟩]
+  let actual : List Float := (t.eval xs).data.toList
+  unless actual == [2,-1.5,-1] && decide ((0 : Rat) ≤ t.map (0 : Nat)) do
+    throw (IO.userError "selected weighted moment mismatch")
+  let bad : Fin 1 → MomentTerm (Fin 3) := fun _ => ⟨Float.ofBits 0x7ff0000000000000,[]⟩
+  unless (makeSelectedMoments? ⟨3,4,false⟩ 2 bad).isNone do
+    throw (IO.userError "non-finite moment scale accepted")
+
+-- Full field products use one L2 energy bound per block, rather than
+-- charging the feature radius independently for every coordinate.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨2,2,false⟩,⟨1,1,false⟩]⟩
+  let blocks : List (MomentProductBlock domain) :=
+    [⟨1,[0]⟩,⟨1,[0,0]⟩,⟨1,[1,0]⟩]
+  let some t := makeFieldBlockMoments? domain 1 blocks
+    | throw (IO.userError "field block moments rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[1,1]⟩,⟨#[0.5]⟩]]
+  let result : List Float := (t.eval xs).data.toList
+  let radius : Rat := t.map (2 : Nat)
+  unless result == [1,1,1,1,1,1,0.5,0.5] && decide (radius < 9) do
+    throw (IO.userError "joint field block or dimension-independent radius mismatch")
+
+-- A public upper bound need not disclose the actual row count. In the
+-- variable-size case a single insertion contributes to sensitivity.
+#eval show IO Unit from do
+  let terms : Fin 1 → MomentTerm (Fin 1) := fun _ => ⟨1,[]⟩
+  let some t := makeSelectedMoments? ⟨1,1,false⟩ 3 terms (fixed := false)
+    | throw (IO.userError "bounded variable-size count rejected")
+  let xs : List FloatArray := [⟨#[0]⟩]
+  let member (zs : List FloatArray) :=
+    @decide (Domain.member t.inputDomain zs)
+      (t.inputDomain.memberDecidable t.inputDomain.vector.elementDomain.memberDecidable zs)
+  let empty : FloatArray := t.eval []
+  let one : FloatArray := t.eval xs
+  let radius : Rat := t.map (1 : Nat)
+  unless empty.data.toList == [0] && one.data.toList == [1] &&
+      decide (1 ≤ radius ∧ radius < 2) &&
+      member [] && member xs && !(member (xs ++ xs ++ xs ++ xs)) &&
+      t.inputDomain.vector.size.isNone && t.inputDomain.maxRows == 3 do
+    throw (IO.userError "bounded variable-size count semantics")
+
+-- The certified transformation's actual carrier and descriptors match the
+-- existing native Gaussian without an unverified conversion.
+example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
+    SymmetricDistance FloatArrayDomain (L2Distance Rat)) :
+    VerifiedMeasurement (MomentDatasetDomain L2FloatRowDomain) SymmetricDistance FloatArray :=
+  thenMeasurementCompatible t
+    (makeFloatVectorGaussian (Q := Rat) t.outputDomain t.outputMetric t.outputCompatible 1 (by decide))
+    rfl rfl
+
+-- A triangular Gram block keeps one off-diagonal entry and preserves
+-- the Frobenius diameter certificate. Reject an excessive public scale.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨2,2,false⟩]⟩
+  let off : Float := 1.414213562373095
+  let some block := makeCompactGramBlock? domain 0 1 off
+    | throw (IO.userError "compact Gram coefficient rejected")
+  let some t := makeCertifiedFieldBlocks? domain 1 [block]
+    | throw (IO.userError "compact Gram transformation rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[1,1]⟩]]
+  let result : List Float := (t.eval xs).data.toList
+  let radius : Rat := t.map (2 : Nat)
+  unless result == [1,off,1] && decide (radius < 6) &&
+      (makeCompactGramBlock? domain 0 1 2).isNone do
+    throw (IO.userError "compact Gram encoding or diameter mismatch")
+
+
+-- A sum and Gram share their center angle: the independent squared
+-- diameter is 6, but the joint certificate is 9/2.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨2,1,false⟩]⟩
+  let some gram := makeCompactGramEncoding? domain 0 1 1.414213562373095
+    | throw (IO.userError "compact Gram encoding rejected")
+  let blocks := certifyMomentProducts domain
+    [(⟨1,[0]⟩ : MomentProductBlock domain).encoding,gram]
+  let some t := makeCertifiedFieldBlocks? domain 1 blocks
+    | throw (IO.userError "star moment transformation rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[1,0]⟩]]
+  let radius : Rat := t.map (2 : Nat)
+  unless (blocks.map CertifiedMomentBlock.replacementSqBound).sum == (9/2 : Rat) &&
+      (t.eval xs).data.toList == [1,0,1,0,0] && decide (radius < (9/4 : Rat)) do
+    throw (IO.userError "joint star certificate or output mismatch")
+
+-- Both fields' linear and quadratic moments share the same two angles.
+-- The minimum is attained at x=y=-1/3, not on an edge of the box.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨1,1,false⟩,⟨1,1,false⟩]⟩
+  let products : List (MomentProductBlock domain) :=
+    [⟨1,[0]⟩,⟨1,[1]⟩,⟨1,[0,0]⟩,⟨1,[1,1]⟩,⟨1,[0,1]⟩]
+  let blocks := certifyJointMomentProducts domain (products.map MomentProductBlock.encoding)
+  let some t := makeCertifiedFieldBlocks? domain 1 blocks
+    | throw (IO.userError "two-field moment transformation rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[1]⟩,⟨#[-1]⟩]]
+  let radius : Rat := t.map (2 : Nat)
+  unless (blocks.map CertifiedMomentBlock.replacementSqBound).sum == (32/3 : Rat) &&
+      (t.eval xs).data.toList == [1,-1,1,1,-1] && decide (radius < (7/2 : Rat)) do
+    throw (IO.userError "joint two-field certificate or output mismatch")
+
+-- A compact Gram and an additional trace-deficit measurement preserve
+-- both ideal budgets, while supplying an independent noisy scalar.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨2,1,false⟩]⟩
+  let off : Float := 1.414213562373095
+  let some gram := makeCompactGramEncoding? domain 0 1 off
+    | throw (IO.userError "trace Gram encoding rejected")
+  let some block := makeTraceGramBlock? domain 0 gram 1 (-1)
+    | throw (IO.userError "trace deficit certificate rejected")
+  let some t := makeCertifiedFieldBlocks? domain 1 [block] (fixed := false)
+    | throw (IO.userError "trace moment transformation rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[0.5,0.5]⟩]]
+  let radius : Rat := t.map (1 : Nat)
+  unless block.sqBound == 1 && block.replacementSqBound == 2 &&
+      (t.eval xs).data.toList == [0.25,0.25*off,0.25,-0.5] &&
+      decide (radius < (101/100 : Rat)) &&
+      (makeTraceGramBlock? domain 0 gram 2 (-2)).isNone do
+    throw (IO.userError "trace precision, output or budget mismatch")

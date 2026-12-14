@@ -1254,3 +1254,109 @@ assert isinstance(canonical(0.), float)
 zero = dp.m.make_canonical_noise(canonical_domain, canonical_metric,
                                 d_in=0., privacy_guarantee=specification)
 assert zero(float("inf")) == sys.float_info.max
+
+# A public rational L2 radius must survive native map/check interchange,
+# including numerator and denominator values larger than a machine word.
+domain = dp.vector_domain(dp.float_domain(), size=2)
+space = (domain, dp.l2_distance(T=Fraction))
+radius = Fraction(2**79 + 17, 2**81 + 9)
+identity = dp.t.make_identity(*space)
+assert identity.map(radius) == radius and identity.check(radius, radius)
+assert not identity.check(radius, radius - Fraction(1, 2**160))
+g = identity >> dp.m.then_gaussian(scale=1.)
+assert g.map(radius).allows_zcdp(radius**2 / 2 + Fraction(1, 2**40))
+assert not g.map(radius).allows_zcdp(radius**2 / 2 - Fraction(1, 2**40))
+
+# One verified joint workload, with independent field norms and a
+# private actual row count, composes through the ordinary Gaussian API.
+domain = dp.moments_domain([(2, 2.), (1, 1.)], max_rows=3, fixed=False)
+space = (domain, dp.symmetric_distance())
+blocks = [(1., ()), (1., (0,)), (1., (0, 0)), (1., (1, 0))]
+moments = space >> dp.t.then_field_moments(blocks=blocks)
+rows = [[[1., 1.], [0.5]]]
+assert moments.input_space == space and moments.output_metric == dp.l2_distance(T=Fraction)
+assert domain.member(rows) and not domain.member([[[2., 2.], [0.5]]])
+assert domain.member([]) and not domain.member(rows * 4)
+assert moments(rows) == [1., 1., 1., 1., 1., 1., 1., .5, .5]
+radius = moments.map(1)
+assert isinstance(radius, Fraction) and Fraction(5) <= radius < 6
+assert moments.check(1, radius) and not moments.check(1, radius - Fraction(1, 2**100))
+g = moments >> dp.m.then_gaussian(scale=2.)
+assert g.input_domain == domain and len(g(rows)) == 9
+assert g.map(1).allows_zcdp(radius**2 / 8 + Fraction(1, 2**30))
+# Fixing the count makes the Gram and count diameter certificates apply.
+fixed = dp.moments_domain([(2, 2.)], max_rows=1)
+m = (fixed, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., ()), (1., (0, 0))])
+assert m.map(2) < 6 and m.map(1) == m.map(0)
+
+# The compact Gram reuses the exact rational L2 output space and one
+# joint diameter bound. Its off-diagonal coefficient is public.
+domain = dp.moments_domain([(2, 2.)], max_rows=1)
+off = 1.414213562373095
+compact = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., ()), (1., (0,), off)])
+assert compact([[[1., 1.]]]) == [1., 1., off, 1.]
+assert compact.map(2) < 6 and compact.map(1) == compact.map(0)
+try:
+    dp.t.make_field_moments(domain, dp.symmetric_distance(), blocks=[(1., (0,), 2.)])
+except dp.OpenDPException:
+    pass
+else:
+    raise AssertionError("excessive compact Gram coefficient accepted")
+
+# A weight is a nonnegative scalar, not a signed radius-bounded field.
+# The Gram's repeated feature factor and nonnegative weight give a
+# sqrt(2) rather than 2 replacement multiplier.
+domain = dp.moments_domain([(2, 2.), (1, 1., True)], max_rows=1)
+weighted = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., (1, 0, 0))])
+assert weighted([[[1., 1.], [.5]]]) == [.5, .5, .5, .5]
+assert not domain.member([[[1., 1.], [-.5]]])
+assert weighted.input_domain == domain and weighted.map(2) < 6
+
+# Mixed pooled and partitioned weighted Grams share one row metric,
+# one compact coordinate encoding and one joint sensitivity map.
+domain = dp.moments_domain([(2, 2.), (1, 1., True), (2, 1., True)], max_rows=1)
+off = 1.414213562373095
+mixed = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., (1,)), (1., (1, 0), off), (1., (2, 1, 0), off)])
+assert mixed([[[1., 1.], [.5], [0., 1.]]]) == [
+    .5, .5, .5*off, .5, 0., 0., 0., .5, .5*off, .5]
+assert mixed.map(1) == mixed.map(0) and mixed.map(2) < 8.2
+
+# Trace precision is one additional coordinate, not a private Python
+# callback. The deficit preserves the ideal addition budget.
+domain = dp.moments_domain([(2, 1.)], max_rows=1, fixed=False)
+off = 1.414213562373095
+trace = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., (0,), off, 1., -1.)])
+rows = [[[.5, .5]]]
+assert trace(rows) == [.25, .25*off, .25, -.5]
+assert trace.map(1) < Fraction(101, 100)
+assert len((trace >> dp.m.then_gaussian(scale=1.))(rows)) == 4
+
+# A nonnegative weight and partition are applied to both the Gram
+# and its deficit, so the extra precision shares the original budget.
+domain = dp.moments_domain([(2, 1.), (1, 1., True), (2, 1., True)], max_rows=1, fixed=False)
+weighted_trace = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., (2, 1, 0), off, 1., -1.)])
+assert weighted_trace([[[.5, .5], [.5], [0., 1.]]]) == [
+    0., 0., 0., .125, .125*off, .125, 0., -.25]
+assert weighted_trace.map(1) < Fraction(101, 100)
+
+# Radial deficits on sum and cross-product blocks do not forfeit the
+# joint two-field angle certificate. Each deficit is an actual output.
+domain = dp.moments_domain([(1, 1.), (1, 1.)], max_rows=1)
+joint = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., (0,), (0, 1., -1.)), (1., (1,)), (1., (0, 0)),
+            (1., (1, 1)), (1., (0, 1), (0, 1., -1.))])
+assert joint([[[.5], [-1.]]]) == [.5, -.75, -1., .25, 1., -.5, -.75]
+assert joint.map(2) < Fraction(7, 2)
+try:
+    dp.t.make_field_moments(domain, dp.symmetric_distance(),
+        blocks=[(1., (0,), (0, 2., -2.))])
+except dp.OpenDPException:
+    pass
+else:
+    raise AssertionError("excessive radial precision accepted")

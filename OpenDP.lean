@@ -111,6 +111,14 @@ def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
         (fun hs =>
           packMeasurement ⟨.f64Array,.l2 q⟩ .f64Array
           (makeFloatVectorGaussian d m hc scale hs))
+  | ⟨⟨.f64Array,.l2Rat⟩,d,m,hc⟩ =>
+    if !gaussian then none else
+      noiseAtScale scale
+        (fun _ => packMeasurement ⟨.f64Array,.l2Rat⟩ .f64Array
+          (makeZeroFloatVector (Q := Rat) d m hc (fun x => x.data.toList) List.toFloatArray 2 (by decide) id
+            (fun _ _ _ h => h)))
+        (fun hs => packMeasurement ⟨.f64Array,.l2Rat⟩ .f64Array
+          (makeFloatVectorGaussian d m hc scale hs))
   | ⟨⟨.rat,.absoluteRat⟩,d,m,_⟩ => do
     let some p := noiseAtScale scale (fun _ => makeZeroRat d m)
       (fun hs => if gaussian then makeContinuousGaussian d m scale hs
@@ -433,6 +441,67 @@ def ffiMakeNoisyTopK (s : PackedSpace) (bits k : UInt64) (negate algorithm : UIn
     let some p := makeFloat32NoisyTopK d m scale k.toNat neg alg
       | none
     return packMeasurement ⟨.f32List,.lInf q b⟩ .natList p
+  | _ => none
+
+
+/-- A complete product-block workload; lengths delimit the public field
+    indices for each scale. No data or foreign callback enters construction. -/
+@[export odp_lean_make_field_moments]
+def ffiMakeFieldMoments (s : PackedSpace)
+    (scales lengths indices kinds offScales traceScales traceOffsets : Value) :
+    Option Packed := do
+  match s with
+  | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
+    let sc ← scales.as .f64Array
+    let ls ← lengths.as .natList
+    let ids ← indices.as .natList
+    let ks ← kinds.as .natList
+    let os ← offScales.as .f64Array
+    let ts ← traceScales.as .f64Array
+    let cs ← traceOffsets.as .f64Array
+    if sc.size != ls.length || ids.length != ls.sum || ks.length != ls.length ||
+        os.size != ls.length || ts.size != ls.length || cs.size != ls.length then none else
+    if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
+    let domain := d.vector.elementDomain
+    let mut rest := ids
+    let mut blocks : Array (Sum (AngularMomentBlock domain) (CertifiedMomentBlock domain)) := #[]
+    let specs := ((sc.data.toList.zip ls).zip ks).zip os.data.toList
+    for ((((scale,len),kind),off),(trace,offset)) in specs.zip (ts.data.toList.zip cs.data.toList) do
+      if !(decodeFloat scale).isSome then none else
+      let fields ← (rest.take len).mapM fun i =>
+        if h : i < domain.fields.size then some ⟨i,h⟩ else none
+      rest := rest.drop len
+      let block ← if kind == 0 then
+          some (.inl (MomentProductBlock.encoding ⟨scale,fields⟩).angular)
+        else if kind == 3 then
+          match fields with
+          | i :: product =>
+            (makeAngularTraceBlock? (MomentProductBlock.encoding ⟨scale,product⟩)
+              i trace offset).map Sum.inl
+          | [] => none
+        else if kind == 1 || kind == 2 then
+          match fields.reverse with
+          | i :: preFields => do
+            let e ← makeCompactGramEncoding? domain i scale off preFields.reverse
+            if kind == 2 then
+              if preFields.isEmpty then
+                match makeAngularTraceBlock? e i trace offset with
+                | some b => some (.inl b)
+                | none => (makeTraceGramBlock? domain i e trace offset).map Sum.inr
+              else (makePrefixedTraceGramBlock? domain i preFields.reverse e trace offset).map Sum.inr
+            else some (.inl e.angular)
+          | [] => none
+        else none
+      blocks := blocks.push block
+    let ordinary : Option (List (AngularMomentBlock domain)) :=
+      blocks.toList.mapM (fun b => match b with | .inl e => some e | .inr _ => none)
+    let certified := match ordinary with
+      | some es => certifyJointAngularMomentProducts domain es
+      | none => blocks.toList.map (fun b => match b with
+          | .inl e => e.block
+          | .inr c => c)
+    let t ← makeCertifiedFieldBlocks? domain d.maxRows certified d.vector.size.isSome
+    return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none
 
 
