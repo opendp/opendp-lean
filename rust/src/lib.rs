@@ -246,13 +246,15 @@ impl<Q: Carrier> Carrier for (u64, Q, Q) {
         Ok((u64::unpack(&n)?, a, b))
     }
 }
-impl<K: IntegerCarrier + Ord, V: IntegerCarrier> sealed::Sealed for BTreeMap<K, V> {}
-impl<K: IntegerCarrier + Ord, V: IntegerCarrier> Carrier for BTreeMap<K, V> {
+impl<K: IntegerCarrier + Ord, V: Carrier + Default> sealed::Sealed for BTreeMap<K, V> {}
+impl<K: IntegerCarrier + Ord, V: Carrier + Default> Carrier for BTreeMap<K, V> {
     fn pack(&self) -> Result<Value> {
         let exemplar = (K::default(), V::default()).pack()?;
         let mut map = value(|| unsafe { odp_value_map_empty(exemplar.ptr()) })?;
-        for (&k, &v) in self.iter().rev() {
-            let entry = (k, v).pack()?;
+        for (k, v) in self.iter().rev() {
+            let k = k.pack()?;
+            let v = v.pack()?;
+            let entry = value(|| unsafe { odp_value_pair(k.ptr(), v.ptr()) })?;
             map = value(|| unsafe { odp_value_map_cons(entry.ptr(), map.ptr()) })?;
         }
         Ok(map)
@@ -426,6 +428,30 @@ impl<K: IntegerCarrier + Ord, V: IntegerCarrier> Domain for MapDomain<IntDomain<
         let key = NativeDomain::new(native(|| unsafe { odp_domain_map_key(d.ptr()) })?)?;
         let val = NativeDomain::new(native(|| unsafe { odp_domain_map_value(d.ptr()) })?)?;
         Ok(Self::new(read_atom(&key)?, read_atom(&val)?))
+    }
+}
+impl<K: IntegerCarrier + Ord, V: FloatingCarrier> Domain for MapDomain<IntDomain<K>, FloatDomain<V>> {
+    type Carrier = BTreeMap<K, V>;
+    fn native_domain(&self) -> Result<NativeDomain> {
+        let key = self.key_domain.native_domain()?;
+        let val = self.value_domain.native_domain()?;
+        NativeDomain::new(native(|| unsafe { odp_domain_map(key.ptr(), val.ptr()) })?)
+    }
+    fn read(s: &NativeSpace) -> Result<Self> {
+        fn read_atom<T: IntegerCarrier>(d: &NativeDomain) -> Result<IntDomain<T>> {
+            Ok(IntDomain {
+                lower: optional(|| unsafe { odp_domain_lower(d.ptr()) })?,
+                upper: optional(|| unsafe { odp_domain_upper(d.ptr()) })?,
+            })
+        }
+        let d = NativeDomain::new(native(|| unsafe { odp_space_domain(s.ptr()) })?)?;
+        let key = NativeDomain::new(native(|| unsafe { odp_domain_map_key(d.ptr()) })?)?;
+        let val = NativeDomain::new(native(|| unsafe { odp_domain_map_value(d.ptr()) })?)?;
+        Ok(Self::new(read_atom(&key)?, FloatDomain {
+            lower: optional(|| unsafe { odp_domain_lower(val.ptr()) })?,
+            upper: optional(|| unsafe { odp_domain_upper(val.ptr()) })?,
+            nan: status(|out| unsafe { odp_domain_nan(val.ptr(), out) })? != 0,
+        }))
     }
 }
 

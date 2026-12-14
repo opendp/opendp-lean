@@ -228,3 +228,15 @@ fn typed_gaussian_threshold() -> Fallible<()> {
     assert!(g.invoke(&BTreeMap::new())?.is_empty());
     Ok(())
 }
+
+#[test]
+fn typed_float_map_interchange() -> Fallible<()> {
+    use std::collections::BTreeMap;
+    let domain = MapDomain::new(IntDomain::<u16>::default(), FloatDomain::<f32>::default());
+    let metric = L02InfDistance::<f64>::default();
+    let id = make_identity(domain.clone(), metric)?;
+    assert_eq!(id.input_space()?, (domain, metric));
+    let data = BTreeMap::from([(1, -2.5), (9, 0.5)]);
+    assert_eq!(id.invoke(&data)?, data);
+    Ok(())
+}

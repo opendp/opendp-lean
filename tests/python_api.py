@@ -862,3 +862,10 @@ rate = 1. / 64.
 cap = math.log1p(rate**2 / (1. - rate) * math.expm1(0.25))
 assert dp.c.make_poisson(gaussian, rate).check(
     1, dp.PrivacyBudget(renyiDP=(2., cap + 1e-12, 0.)))
+
+# Floating map descriptors retain their value-domain metadata.
+float_map = dp.map_domain(dp.int_domain(T=dp.u16), dp.float_domain(T="f32", bounds=(-4., 5.)))
+float_map_identity = dp.t.make_identity(float_map, dp.l02inf_distance())
+assert float_map_identity.input_domain == float_map
+assert float_map_identity({1: -2.5, 9: 0.5}) == {1: -2.5, 9: 0.5}
+assert not float_map.member({1: 6.})

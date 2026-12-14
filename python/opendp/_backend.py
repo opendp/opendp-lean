@@ -184,8 +184,8 @@ def vector_domain(element_domain, *, size=None):
 
 
 def map_domain(key_domain, value_domain):
-    if not isinstance(key_domain, IntDomain) or not isinstance(value_domain, IntDomain):
-        raise TypeError("map domains currently require integer key and value domains")
+    if not isinstance(key_domain, IntDomain) or not isinstance(value_domain, (IntDomain, FloatDomain)):
+        raise TypeError("map domains require integer keys and numerical values")
     return MapDomain(key_domain, value_domain)
 
 
@@ -599,7 +599,7 @@ class _NativeDomain(_Owned):
         return _NativeDomain(_call("domain_map_value", self._h))
 
     @property
-    def _integer_domain(self):
+    def _atomic_domain(self):
         code = self._carrier
         lo, hi = (_optional_value("domain_" + bound, self._h) for bound in ("lower", "upper"))
         bounds = None if lo is None and hi is None else (lo, hi)
@@ -608,7 +608,10 @@ class _NativeDomain(_Owned):
             return int_domain(Nat if width == 0 else f"u{width}", bounds=bounds)
         if code == _Code.INT:
             return int_domain(f"i{width}", bounds=bounds)
-        raise TypeError("expected integer domain")
+        if code in (_Code.FLOAT, _Code.FLOAT32):
+            T = "f32" if code == _Code.FLOAT32 else float
+            return float_domain(T, bounds=bounds, nan=bool(_status("domain_nan", self._h)))
+        raise TypeError("expected numerical atomic domain")
 
 
 class Space(_Owned):
@@ -641,7 +644,7 @@ class Space(_Owned):
         code = self._carrier
         if isinstance(code, tuple) and code[0] == _Code.MAP:
             native = _NativeDomain(_call("space_domain", self._h))
-            return map_domain(native._map_key._integer_domain, native._map_value._integer_domain)
+            return map_domain(native._map_key._atomic_domain, native._map_value._atomic_domain)
         lo = _optional_value("space_lower", self._h)
         hi = _optional_value("space_upper", self._h)
         bounds = None if lo is None and hi is None else (lo, hi)
