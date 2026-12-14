@@ -539,6 +539,10 @@ def PackedSpace.packIdentity (s : PackedSpace) : Packed :=
 /-- A foreign deterministic callback returns an asserted value, not a proof. -/
 abbrev ForeignCallback := Value → Option Value
 
+/-- Randomized foreign execution is effectful, even when the foreign
+    function has no observable side effects other than its release. -/
+abbrev ForeignIOCallback := Value → IO (Option Value)
+
 /-- Dynamic execution has an explicit extrinsic case. The verified case still
     uses the original dependent, proof-carrying representation. -/
 inductive RuntimeTransformation where
@@ -809,6 +813,24 @@ def RuntimeMeasurement.pair (p q : RuntimeMeasurement) : Except Error RuntimeMea
         let ga ← a.read .guarantee
         let gb ← b.read .guarantee
         return ⟨.guarantee, ga.product gb⟩) (p.trust ||| q.trust)
+
+/-- The caller asserts privacy for the actual foreign execution. No Lean
+    measurement or proof is created by this constructor. -/
+@[export odp_lean_make_extrinsic_measurement]
+def ffiMakeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
+    (map : ForeignCallback) (output trust : UInt64) : Option RuntimeMeasurement :=
+  if trust == 1 || trust == 2 then
+    some (.extrinsic input (fun x => do
+      if ffiSpaceMember input x != some 1 then return none
+      let some y ← eval x | return none
+      return if y.code.tag == output then some y else none)
+      (fun d => do
+        let _ ← d.readDistance input.kind.distance
+        let some g := map d | throw .callback
+        let _ ← g.read .guarantee
+        return g)
+      trust)
+  else none
 
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : RuntimeTransformation) (q : RuntimeMeasurement) :

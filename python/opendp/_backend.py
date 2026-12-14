@@ -733,17 +733,24 @@ class PrivacyGuarantee:
     def with_approx_dp(self, epsilon, delta):
         """Assert a symmetric (epsilon, delta)-DP bound."""
         assert_features("honest-but-curious")
+        return self._with_approx_dp(epsilon, delta)
+
+    # Internal builders are for library implementations whose public entry
+    # point has already checked the appropriate trust requirement.
+    def _with_approx_dp(self, epsilon, delta):
         return PrivacyGuarantee(_Value(_call("guarantee_with_approx_dp", self._value._h,
             _asserted_bound_bits(epsilon), _asserted_bound_bits(delta, probability=True))))
 
     def with_zCDP(self, rho, delta=0.0):
         """Assert a symmetric zCDP bound, with common-weight mixture slack."""
         assert_features("honest-but-curious")
+        return self._with_zCDP(rho, delta)
+
+    def _with_zCDP(self, rho, delta=0.0):
         return PrivacyGuarantee(_Value(_call("guarantee_with_zcdp", self._value._h,
             _asserted_bound_bits(rho), _asserted_bound_bits(delta, probability=True))))
 
     def _with_curve(self, curve, delta, *, profile):
-        assert_features("honest-but-curious")
         if not callable(curve):
             raise TypeError("expected a callable curve")
         bits = _asserted_bound_bits(delta, probability=True)
@@ -772,6 +779,7 @@ class PrivacyGuarantee:
         both directions. Positive delta is common-weight mixture slack.
         A failed callback contributes no certificate.
         """
+        assert_features("honest-but-curious")
         return self._with_curve(curve, delta, profile=False)
 
     def with_log_profile(self, log_delta, delta_slack=0.0):
@@ -779,6 +787,7 @@ class PrivacyGuarantee:
 
         Slack is additive. Failed callbacks contribute no certificate.
         """
+        assert_features("honest-but-curious")
         return self._with_curve(log_delta, delta_slack, profile=True)
 
     def allows(self, epsilon, delta=0):
@@ -928,6 +937,53 @@ def make_user_transformation(input_domain, input_metric, output_domain, output_m
     """
     return _make_extrinsic_transformation(input_domain, input_metric, output_domain, output_metric,
                                           function, stability_map, feature="honest-but-curious")
+
+
+def _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map, *, TO, feature):
+    assert_features(feature)
+    space = make_space(input_domain, input_metric)
+    if not callable(function) or not callable(privacy_map):
+        raise TypeError("expected callable function and privacy map")
+    # Restrict releases to existing native interchange carriers.
+    codes = {int: _Code.INT, Nat: _Code.NAT, bool: _Code.BOOL, float: _Code.FLOAT,
+             list[int]: _Code.INT_LIST, list[Nat]: _Code.NAT_LIST, list[float]: _Code.F64_ARRAY}
+    try:
+        code = codes[TO]
+    except KeyError as exc:
+        raise TypeError("unsupported measurement release type") from exc
+
+    def evaluate(value):
+        return _encode(code, function(_decode(value)))
+
+    def mapping(value):
+        guarantee = privacy_map(_decode(value))
+        if not isinstance(guarantee, PrivacyGuarantee):
+            raise TypeError("privacy map must return PrivacyGuarantee")
+        return guarantee._value
+
+    with _callback(evaluate) as ev, _callback(mapping) as mp:
+        return Measurement(_call("make_extrinsic_measurement", space._h, ev, mp,
+                                 code, 1 if feature == "unproven" else 2))
+
+
+def _make_user_measurement(input_domain, input_metric, function, privacy_map, *, TO):
+    """Library-maintained extrinsic measurement."""
+    return _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map,
+                                       TO=TO, feature="unproven")
+
+
+def make_user_measurement(input_domain, input_metric, function, privacy_map, *, TO):
+    """Assert privacy of a foreign randomized function.
+
+    The privacy map must be pure and return a valid MultiDP guarantee.
+    If it calls public asserted-bound builders, honest-but-curious must
+    still be enabled when the map runs.
+    Invocations must use independent randomness, have no private side effects,
+    and fail only in a data-independent manner. TO selects a native release
+    carrier. The implementation and guarantees are the caller's responsibility.
+    """
+    return _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map,
+                                       TO=TO, feature="honest-but-curious")
 
 
 def make_identity(input_domain, input_metric=None):

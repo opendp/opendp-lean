@@ -133,6 +133,44 @@ joint_plugin = release.pair(dp.m.make_laplace(d, m, scale=2.))
 assert joint_plugin.required_features == plugin.required_features
 assert joint_plugin.check(1, (1., 0.))
 
+# An effectful foreign release must be executed twice by independent pairing,
+# not shared by the compiler as a pure expression. The counter instruments
+# the test only; the actual releases and privacy map are native.
+calls = []
+verified = dp.m.make_laplace(d, m, scale=2.)
+def sample(x):
+    calls.append(None)
+    return verified(x)
+try:
+    dp.m.make_user_measurement(d, m, sample, verified.map, TO=int)
+except dp.OpenDPException as exc:
+    assert exc.variant == "Feature"
+else:
+    raise AssertionError("measurement plugin requires opt-in")
+dp.enable_features("honest-but-curious")
+external = dp.m.make_user_measurement(d, m, sample, verified.map, TO=int)
+dp.disable_features("honest-but-curious")
+assert external.required_features == {"honest-but-curious"}
+joint = (native >> external).pair(external)
+assert joint.check(1, (1., 0.))
+assert len(joint(0)) == 2 and len(calls) == 2
+assert len(joint(0)) == 2 and len(calls) == 4
+dp.enable_features("unproven")
+# Internal mechanisms can construct their own bounds without opting into
+# user-supplied guarantees, including when the map runs after construction.
+internal_measurement = dp.m._make_user_measurement(
+    d, m, verified.invoke, lambda s: dp.PrivacyGuarantee()._with_approx_dp(s / 2, 0.), TO=int)
+assert (plugin >> internal_measurement).required_features == {"unproven", "honest-but-curious"}
+bad_map = dp.m._make_user_measurement(d, m, verified.invoke, lambda _: 0.5, TO=int)
+try:
+    bad_map.map(1)
+except dp.OpenDPException as exc:
+    assert exc.variant == "Callback"
+else:
+    raise AssertionError("invalid privacy map accepted")
+dp.disable_features("unproven")
+assert internal_measurement.check(1, (0.5, 0.))
+
 # Probability and log-probability reporting have distinct arguments.
 pure = private.map(1)
 assert pure.epsilon(delta=0.) == 0.5

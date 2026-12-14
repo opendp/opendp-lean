@@ -85,7 +85,13 @@ Verified-only chains retain their proof-backed composition; mixed chains
 check descriptor compatibility and compose execution and maps without
 constructing Lean proofs. The public user constructor requires
 honest-but-curious; the internal constructor requires unproven.
-Foreign randomized measurement constructors are not yet implemented.
+User-defined measurements use the same foreign context ownership and
+Value interchange, but execute through an effectful IO callback.
+Their privacy maps return asserted MultiDP guarantees. Independent pairing
+executes each release separately; the caller must provide fresh independent
+randomness and ensure the absence of private side effects. Python plugins
+currently support native scalar and vector release types (an explicit TO);
+arbitrary extrinsic objects are not yet supported.
 
 Python's `enable_features` follows the OpenDP opt-in convention.
 `honest-but-curious` authorizes user-supplied guarantees; the standalone
@@ -93,7 +99,11 @@ Python's `enable_features` follows the OpenDP opt-in convention.
 `unproven` is reserved for library-maintained implementations not yet
 formally verified. The flags are independent and disabled by default.
 Disabling a flag prevents new gated construction, not use of existing
-objects. These Python gates do not change the Lean proof obligations or
+objects. A user privacy-map callback that calls public bound builders
+must keep honest-but-curious enabled when it runs. Internal library
+privacy maps use private bound builders under the trust requirement of
+their public constructor, rather than enabling honest-but-curious.
+These Python gates do not change the Lean proof obligations or
 the trusted native caller contract.
 
 Typed computations store their actual domain and metric descriptors and erased correctness proofs. Native checked combinators compare intermediate descriptors; dynamic dispatch reifies only the supported descriptor type pairs and delegates to the same combinators. All runtime measurements use MultiDP, so there is

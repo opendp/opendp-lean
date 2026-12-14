@@ -28,7 +28,7 @@ def operations(out):
             raise ValueError(f"unsupported return: {name}: {result}")
         if result == "?u64":
             result = "status"
-        if any(t not in {"T", "M", "V", "S", "u64", "u8", "callback"} for t in args.split()):
+        if any(t not in {"T", "M", "V", "S", "u64", "u8", "callback", "callback_io"} for t in args.split()):
             raise ValueError(f"unsupported argument: {name}: {args}")
         yield name, result, args
 
@@ -42,7 +42,7 @@ def ctype(t, arg=False):
         return ctype(t[4:]) + " *"
     if t in HANDLES:
         return ("const " if arg else "") + HANDLES[t] + " *"
-    if t == "callback":
+    if t in ("callback", "callback_io"):
         return "const odp_callback *"
     return {"u64": "uint64_t", "u8": "uint8_t", "status": "int", "size": "size_t",
             "out64": "uint64_t *", "buffer": "double *", "words": "uint64_t *", "void": "void"}[t]
@@ -50,7 +50,7 @@ def ctype(t, arg=False):
 def pytype(t):
     if t.startswith("out:"):
         return "c.POINTER(" + pytype(t[4:]) + ")"
-    if t == "callback":
+    if t in ("callback", "callback_io"):
         return "c.POINTER(odp_callback)"
     return HANDLES[t] if t in HANDLES else CTYPES[t]
 
@@ -76,20 +76,20 @@ def main(out):
         cargs = args + ([("out:" + payload, "out")] if fallible else
                         [("out64", "out")] if ret == "status" else [])
         signature = declare(name, ret, cargs)
-        leanargs = ["lean_obj_arg" if t in HANDLES or t == "callback" else ctype(t) for t,_ in args]
+        leanargs = ["lean_obj_arg" if t in HANDLES or t.startswith("callback") else ctype(t) for t,_ in args]
         wrappers.append(f"extern lean_obj_res odp_lean_{name}({', '.join(leanargs) or 'lean_obj_arg'});")
         body = []
         checks = [f"!{n}" for t,n in cargs if t in HANDLES or t == "out64" or t.startswith("out:")]
         if checks:
             body.append(f"if ({' || '.join(checks)}) return {'2' if ret == 'status' else 'NULL'};")
-        callbacks = [n for t,n in args if t == "callback"]
-        for i, n in enumerate(callbacks):
-            cleanup = " ".join(f"lean_dec(cb_{p});" for p in callbacks[:i])
-            body.append(f"lean_object *cb_{n} = make_callback({n});")
+        callbacks = [(t,n) for t,n in args if t.startswith("callback")]
+        for i, (t,n) in enumerate(callbacks):
+            cleanup = " ".join(f"lean_dec(cb_{p});" for _,p in callbacks[:i])
+            body.append(f"lean_object *cb_{n} = make_callback({n}, {int(t == 'callback_io')});")
             body.append(f"if (!cb_{n}) {{ {cleanup} return {2 if ret == 'status' else 'NULL'}; }}")
         body.extend(f"lean_inc((lean_object *){n});" for t,n in args if t in HANDLES)
         callargs = ", ".join(f"(lean_object *){n}" if t in HANDLES else
-                             f"cb_{n}" if t == "callback" else n for t,n in args) or "lean_box(0)"
+                             f"cb_{n}" if t.startswith("callback") else n for t,n in args) or "lean_box(0)"
         call = f"odp_lean_{name}({callargs})"
         if fallible:
             body.extend(["int status;", f"lean_object *value = take_except({call}, &status);",
@@ -165,7 +165,7 @@ def main(out):
             return "*mut " + rusttype(t[4:])
         if t in HANDLES:
             return ("*const " if arg else "*mut ") + HANDLES[t]
-        if t == "callback":
+        if t in ("callback", "callback_io"):
             return "*const odp_callback"
         return {"u64": "u64", "u8": "u8", "size": "usize", "status": "i32",
                 "out64": "*mut u64", "words": "*mut u64", "buffer": "*mut f64",
