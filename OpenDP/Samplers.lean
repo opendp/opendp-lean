@@ -547,7 +547,7 @@ theorem correct (p : Sampler A) (s : p.State) (c : Cursor) (tail : List Byte) :
 
 /-- The existing sampler is used only as a proof view during this
     experiment. No reference function is stored beside the transition. -/
-def atomic (p : FiniteSampler A) : Sampler A where
+@[inline] def atomic (p : FiniteSampler A) : Sampler A where
   State := Unit
   initial := ()
   step _ c := match p.run c with
@@ -580,13 +580,13 @@ theorem run_atomic (p : FiniteSampler A) (c : Cursor) :
 abbrev BindState (p : Sampler A) (f : A → Sampler B) :=
   Sum p.State (Σ a : A, (f a).State)
 
-def rightStep (p : Sampler A) (f : A → Sampler B)
+@[inline] def rightStep (p : Sampler A) (f : A → Sampler B)
     (a : A) (s : (f a).State) (c : Cursor) : Chunk B (BindState p f) :=
   match (f a).step s c with
   | .inl z => .inl z
   | .inr (t,d) => .inr (.inr ⟨a,t⟩,d)
 
-def bindStep (p : Sampler A) (f : A → Sampler B) :
+@[inline] def bindStep (p : Sampler A) (f : A → Sampler B) :
     BindState p f → Cursor → Chunk B (BindState p f)
   | .inr ⟨a,s⟩, c => rightStep p f a s c
   | .inl s, c =>
@@ -660,7 +660,7 @@ private theorem bind_correct (p : Sampler A) (f : A → Sampler B)
       cases hf : (f a).step (f a).initial d <;>
         simpa [rightStep,bindSpec,hf] using h
 
-def bind (p : Sampler A) (f : A → Sampler B) : Sampler B where
+@[inline] def bind (p : Sampler A) (f : A → Sampler B) : Sampler B where
   State := BindState p f
   initial := .inl p.initial
   step := bindStep p f
@@ -865,7 +865,7 @@ private theorem nested_correct (body : S → Sampler (Sum A S))
         obtain ⟨u,e⟩ := z
         simpa only [hf,loopSpec] using hc
 
-def rankedLoop (body : S → Sampler (Sum A S))
+@[inline] def rankedLoop (body : S → Sampler (Sum A S))
     (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank) (s : S) : Sampler A where
   State := LoopState body
   initial := ⟨s,(body s).initial⟩
@@ -1042,8 +1042,8 @@ def runBuffered (p : Sampler A) (h : IO.FS.Handle)
 
 /-- The single public sampler type derives both finite and buffered execution
     from the chunk transition. FiniteSampler is used only as a proof view. -/
-def pure (a : A) : Sampler A := atomic (FiniteSampler.pure a)
-def byte : Sampler Byte := atomic FiniteSampler.byte
+@[inline] def pure (a : A) : Sampler A := atomic (FiniteSampler.pure a)
+@[inline] def byte : Sampler Byte := atomic FiniteSampler.byte
 
 instance : Monad Sampler where
   pure := pure
@@ -1311,7 +1311,7 @@ theorem pure_normalized (a : A) : (pure a).Normalized := by
     simp [hb]
 
 /-- Independent product uses the same entropy stream, consuming disjoint prefixes. -/
-def pair (p : Sampler A) (q : Sampler B) : Sampler (A × B) :=
+@[inline] def pair (p : Sampler A) (q : Sampler B) : Sampler (A × B) :=
   p.bind fun a => q.bind fun b => pure (a,b)
 
 theorem pair_normalized (p : Sampler A) (q : Sampler B)
@@ -1334,7 +1334,7 @@ theorem pair_law (p : Sampler A) (q : Sampler B) (a : A) (b : B) :
     simp [law_pure, Ne.symm ha]
 
 /-- Deterministic mapping needs no additional entropy. -/
-def map (f : A → B) (p : Sampler A) : Sampler B :=
+@[inline] def map (f : A → B) (p : Sampler A) : Sampler B :=
   p.bind fun a => pure (f a)
 
 theorem map_normalized (f : A → B) (p : Sampler A) (hp : p.Normalized) :

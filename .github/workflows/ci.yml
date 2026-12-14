@@ -97,3 +97,17 @@ jobs:
           path: |
             build/*
             .lake/build/ir/OpenDP.c
+
+      - name: Compare compiler inlining on one runner
+        run: |
+          lscpu | grep -E '^(Model name|CPU\(s\)):' || true
+          lake build noiseBench
+          echo '=== inline combinators ==='
+          for i in 1 2 3; do .lake/build/bin/noiseBench; done
+          cp experiments/NoiseBench.lean "$RUNNER_TEMP/NoiseBench.lean"
+          git fetch --depth=1 origin d3fcba715d634c61e9cab720a0d3a5721182c78b
+          git checkout --force --detach FETCH_HEAD
+          cp "$RUNNER_TEMP/NoiseBench.lean" experiments/NoiseBench.lean
+          lake build noiseBench
+          echo '=== shared continuations ==='
+          for i in 1 2 3; do .lake/build/bin/noiseBench; done
