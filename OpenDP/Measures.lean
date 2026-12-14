@@ -983,21 +983,22 @@ theorem profileLogBound_sound (d : Rat) :
       · exact profileLogZero_sound d
     · exact profileLogZero_sound d
 
-/-- Construct a zero-slack profile from certified pointwise delta bounds. -/
-def Profile.ofDelta (bound : Rat → Rat) : Profile :=
+/-- Construct a profile from certified bounds on the additive core, retaining
+    the exact common slack rather than rounding it through a logarithm. -/
+def Profile.ofDeltaWithSlack (d : Rat) (bound : Rat → Rat) : Profile :=
   ⟨fun xs => some (Vector.ofFn fun i =>
     match Model.toRat? xs[i.val] with
     | some e => profileLogBound (bound e)
-    | none => Model.posZero FloatFormat.binary64),0⟩
+    | none => Model.posZero FloatFormat.binary64),d⟩
 
 set_option maxHeartbeats 1000000 in
-theorem Profile.ofDelta_sound (bound : Rat → Rat) (p q : Law A)
+theorem Profile.ofDeltaWithSlack_sound (d : Rat) (hd : 0 ≤ d) (hd1 : d ≤ 1) (bound : Rat → Rat) (p q : Law A)
     (hp : p.IsProbability)
     (hbound : ∀ e : Rat, 0 ≤ e → ∀ event,
-      p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+slack (bound e)) :
-    (Profile.ofDelta bound).Holds p q := by
-  unfold Profile.ofDelta Profile.Holds
-  refine ⟨by change (0 : Rat) ≤ 0; decide,by change (0 : Rat) ≤ 1; decide,?_⟩
+      p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+(slack d+slack (bound e))) :
+    (Profile.ofDeltaWithSlack d bound).Holds p q := by
+  unfold Profile.ofDeltaWithSlack Profile.Holds
+  refine ⟨hd,hd1,?_⟩
   intro xs ys hys i _ hnonneg
   have hv := Option.some.inj hys
   subst ys
@@ -1017,8 +1018,8 @@ theorem Profile.ofDelta_sound (bound : Rat → Rat) (p q : Law A)
     ∀ l : ℝ, Model.toEReal v ≤ (l : EReal) →
       (∀ eps : ℝ, Model.toEReal xs[i.val] ≤ (eps : EReal) → ∀ event,
         p.mass event ≤ ENNReal.ofReal (Real.exp eps)*q.mass event+
-          (slack 0+ENNReal.ofReal (Real.exp l))) ∧
-      (∀ event, q.mass event = 0 → p.mass event ≤ slack 0+ENNReal.ofReal (Real.exp l))
+          (slack d+ENNReal.ofReal (Real.exp l))) ∧
+      (∀ event, q.mass event = 0 → p.mass event ≤ slack d+ENNReal.ofReal (Real.exp l))
   cases he : Model.toRat? xs[i.val] with
   | none =>
     simp only [v,he]
@@ -1030,14 +1031,13 @@ theorem Profile.ofDelta_sound (bound : Rat → Rat) (p q : Law A)
       have h1 : (1 : ℝ≥0∞) ≤ ENNReal.ofReal (Real.exp l) := by
         simpa [slack] using hb.2.2 l hl
       exact (p.mass_le_one_of_probability hp event).trans (by
-        simp only [slack, Rat.cast_zero,ENNReal.ofReal_zero,zero_add]
-        exact h1.trans (le_add_left le_rfl))
+        exact h1.trans ((le_add_left le_rfl : ENNReal.ofReal (Real.exp l) ≤ slack d+ENNReal.ofReal (Real.exp l)).trans (le_add_left le_rfl)))
     · intro event h
       change q.mass event = 0 at h
       have h1 : (1 : ℝ≥0∞) ≤ ENNReal.ofReal (Real.exp l) := by
         simpa [slack] using hb.2.2 l hl
       exact (p.mass_le_one_of_probability hp event).trans (by
-        simpa [slack] using h1)
+        exact h1.trans (le_add_left le_rfl))
   | some e =>
     simp only [v,he]
     have hE := decode_epsilon _ _ he
@@ -1052,25 +1052,43 @@ theorem Profile.ofDelta_sound (bound : Rat → Rat) (p q : Law A)
     · intro eps hle event
       have heps : (e : ℝ) ≤ eps := by rw [hE] at hle; exact_mod_cast hle
       have hbound := hbound e he0 event
-      change p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+slack delta at hbound
-      have hmin : p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+min 1 (slack delta) := by
+      change p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+(slack d+slack delta) at hbound
+      have hmin : p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+(slack d+min 1 (slack delta)) := by
+        rcases le_total (1 : ℝ≥0∞) (slack delta) with hh | hh
+        · rw [min_eq_left hh]
+          exact (p.mass_le_one_of_probability hp event).trans ((le_add_left le_rfl : (1 : ℝ≥0∞) ≤ slack d+1).trans (le_add_left le_rfl))
+        · rw [min_eq_right hh]
+          exact hbound
+      change p.mass event ≤ ENNReal.ofReal (Real.exp eps)*q.mass event+
+        (slack d+ENNReal.ofReal (Real.exp l))
+      exact hmin.trans (add_le_add
+        (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr heps)) le_rfl)
+        (add_le_add le_rfl (hb.2.2 l hl)))
+    · intro event h
+      change q.mass event = 0 at h
+      have hdelta : p.mass event ≤ slack d+slack delta := by
+        simpa [h] using hbound e he0 event
+      have hh : p.mass event ≤ slack d+min 1 (slack delta) := by
         rcases le_total (1 : ℝ≥0∞) (slack delta) with hh | hh
         · rw [min_eq_left hh]
           exact (p.mass_le_one_of_probability hp event).trans (le_add_left le_rfl)
         · rw [min_eq_right hh]
-          exact hbound
-      change p.mass event ≤ ENNReal.ofReal (Real.exp eps)*q.mass event+
-        (slack 0+ENNReal.ofReal (Real.exp l))
-      simpa only [slack, Rat.cast_zero, ENNReal.ofReal_zero, zero_add] using hmin.trans (add_le_add
-        (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr heps)) le_rfl)
-        (hb.2.2 l hl))
-    · intro event h
-      change q.mass event = 0 at h
-      have hd : p.mass event ≤ slack delta := by
-        simpa [h] using hbound e he0 event
-      have hh := le_min (p.mass_le_one_of_probability hp event) hd
-      exact hh.trans (by simpa [slack] using hb.2.2 l hl)
+          exact hdelta
+      exact hh.trans (add_le_add le_rfl (hb.2.2 l hl))
 
+
+/-- Zero-slack specialization of the shared profile constructor. -/
+def Profile.ofDelta (bound : Rat → Rat) : Profile :=
+  Profile.ofDeltaWithSlack 0 bound
+
+theorem Profile.ofDelta_sound (bound : Rat → Rat) (p q : Law A)
+    (hp : p.IsProbability)
+    (hbound : ∀ e : Rat, 0 ≤ e → ∀ event,
+      p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+slack (bound e)) :
+    (Profile.ofDelta bound).Holds p q := by
+  apply Profile.ofDeltaWithSlack_sound 0 (by decide) (by decide) bound p q hp
+  intro e he event
+  simpa [slack] using hbound e he event
 
 theorem ApproxDP.allows_sound (b : ApproxDP) (g : DirectionalGuarantee)
     (p q : Law A) (hg : g.Holds p q) (h : b.allows g = true) : b.Holds p q := by
