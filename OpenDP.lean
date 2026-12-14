@@ -703,18 +703,19 @@ def ffiCheck (p : Packed) (dIn dOut : Value) : Except UInt64 UInt64 :=
 /-- Public binary64 parameters enter through their exact bit patterns. -/
 @[export odp_lean_make_rr]
 def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
-  let m ← makeRandomizedResponseBool (Float.ofBits bits)
+  let some m := makeRandomizedResponseBool (Float.ofBits bits)
+    | none
   return packMeasurement ⟨.bool,.discrete⟩ .bool m
 
 open FloatLib.Floats.Formats.BinaryInterchange
 
 /-- Select the deterministic release before constructing a positive-scale sampler. -/
-@[no_expose] def noiseAtScale {B : Type} (scale : Rat) (zero : Unit → B)
+@[no_expose] def noiseAtScale {B : Type u} (scale : Rat) (zero : Unit → B)
     (positive : 0 < scale → B) : Option B :=
   if h : 0 < scale then some (positive h)
   else if scale = 0 then some (zero ()) else none
 
-@[no_expose] def integerNoiseAtScale {B : Type} (scale : Rat) (zero : Unit → B)
+@[no_expose] def integerNoiseAtScale {B : Type u} (scale : Rat) (zero : Unit → B)
     (positive : (num den : Nat) → 0 < num → 0 < den → B) : Option B :=
   noiseAtScale scale zero (fun hs =>
     have hn : 0 < scale.num.toNat := by
@@ -727,24 +728,28 @@ def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
   let scale ← decodeFloat (Float.ofBits bits)
   match s with
   | ⟨⟨.nat,.absoluteNat⟩,d,m,_⟩ => do
-    let p ← integerNoiseAtScale scale (fun _ => makeZeroInteger d m)
+    let some p := integerNoiseAtScale scale (fun _ => makeZeroInteger d m)
       (fun num den hn hd => if gaussian then makeDiscreteGaussian d m num den hn hd
         else makeDiscreteLaplace d m num den hn hd)
+      | none
     return packMeasurement ⟨.nat,.absoluteNat⟩ .nat p
   | ⟨⟨.int,.absoluteNat⟩,d,m,_⟩ => do
-    let p ← integerNoiseAtScale scale (fun _ => makeZeroInteger d m)
+    let some p := integerNoiseAtScale scale (fun _ => makeZeroInteger d m)
       (fun num den hn hd => if gaussian then makeDiscreteGaussian d m num den hn hd
         else makeDiscreteLaplace d m num den hn hd)
+      | none
     return packMeasurement ⟨.int,.absoluteNat⟩ .int p
   | ⟨⟨.nat,.absoluteFloat⟩,d,m,_⟩ => do
-    let p ← integerNoiseAtScale scale (fun _ => makeZeroInteger d m)
+    let some p := integerNoiseAtScale scale (fun _ => makeZeroInteger d m)
       (fun num den hn hd => if gaussian then makeDiscreteGaussian d m num den hn hd
         else makeDiscreteLaplace d m num den hn hd)
+      | none
     return packMeasurement ⟨.nat,.absoluteFloat⟩ .nat p
   | ⟨⟨.int,.absoluteFloat⟩,d,m,_⟩ => do
-    let p ← integerNoiseAtScale scale (fun _ => makeZeroInteger d m)
+    let some p := integerNoiseAtScale scale (fun _ => makeZeroInteger d m)
       (fun num den hn hd => if gaussian then makeDiscreteGaussian d m num den hn hd
         else makeDiscreteLaplace d m num den hn hd)
+      | none
     return packMeasurement ⟨.int,.absoluteFloat⟩ .int p
   | ⟨⟨.natList,.l1Nat⟩,d,m,_⟩ =>
     if gaussian then none else
@@ -827,17 +832,20 @@ def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
           (fun x => x.data.toList) (fun zs => (zs.map Numerics.toFloat).toFloatArray)
           (fun _ => rfl))
   | ⟨⟨.rat,.absoluteRat⟩,d,m,_⟩ => do
-    let p ← noiseAtScale scale (fun _ => makeZeroRat d m)
+    let some p := noiseAtScale scale (fun _ => makeZeroRat d m)
       (fun hs => if gaussian then makeContinuousGaussian d m scale hs
         else makeContinuousLaplace d m scale hs)
+      | none
     return packMeasurement ⟨.rat,.absoluteRat⟩ .float (p.postprocess Numerics.toFloat)
   | ⟨⟨.float,.absoluteFloat⟩,d,m,hc⟩ => do
-    let p ← noiseAtScale scale (fun _ => makeZeroFloat d m hc)
+    let some p := noiseAtScale scale (fun _ => makeZeroFloat d m hc)
       (fun hs => makeFloatNoise gaussian d m hc scale hs)
+      | none
     return packMeasurement ⟨.float,.absoluteFloat⟩ .float p
   | ⟨⟨.float32,.absoluteFloat⟩,d,m,hc⟩ => do
-    let p ← noiseAtScale scale (fun _ => makeZeroFloat d m hc)
+    let some p := noiseAtScale scale (fun _ => makeZeroFloat d m hc)
       (fun hs => makeFloatNoise gaussian d m hc scale hs)
+      | none
     return packMeasurement ⟨.float32,.absoluteFloat⟩ .float32 p
   | ⟨⟨.f32List,.l1Float⟩,d,m,hc⟩ =>
     if gaussian then none else
@@ -966,22 +974,28 @@ def ffiMakeNoisyMax (s : PackedSpace) (bits : UInt64) (negate algorithm : UInt8)
     | _ => none
   match s with
   | ⟨⟨.intList,.lInfNat b⟩,d,m,_⟩ =>
-    let p ← makeNoisyMax d m scale neg alg
+    let some p := makeNoisyMax d m scale neg alg
+      | none
     return packMeasurement ⟨.intList,.lInfNat b⟩ .nat p
   | ⟨⟨.intList,.lInfFloat b⟩,d,m,_⟩ =>
-    let p ← makeNoisyMaxFloatDistance d m scale neg alg
+    let some p := makeNoisyMaxFloatDistance d m scale neg alg
+      | none
     return packMeasurement ⟨.intList,.lInfFloat b⟩ .nat p
   | ⟨⟨.natList,.lInfNat b⟩,d,m,_⟩ =>
-    let p ← makeNatNoisyMax d m scale neg alg
+    let some p := makeNatNoisyMax d m scale neg alg
+      | none
     return packMeasurement ⟨.natList,.lInfNat b⟩ .nat p
   | ⟨⟨.natList,.lInfFloat b⟩,d,m,_⟩ =>
-    let p ← makeNatNoisyMaxFloatDistance d m scale neg alg
+    let some p := makeNatNoisyMaxFloatDistance d m scale neg alg
+      | none
     return packMeasurement ⟨.natList,.lInfFloat b⟩ .nat p
   | ⟨⟨.f64Array,.lInfFloat b⟩,d,m,_⟩ =>
-    let p ← makeFloatArrayNoisyMax d m scale neg alg
+    let some p := makeFloatArrayNoisyMax d m scale neg alg
+      | none
     return packMeasurement ⟨.f64Array,.lInfFloat b⟩ .nat p
   | ⟨⟨.f32List,.lInfFloat b⟩,d,m,_⟩ =>
-    let p ← makeFloat32NoisyMax d m scale neg alg
+    let some p := makeFloat32NoisyMax d m scale neg alg
+      | none
     return packMeasurement ⟨.f32List,.lInfFloat b⟩ .nat p
   | _ => none
 
@@ -1016,22 +1030,28 @@ def ffiMakeNoisyTopK (s : PackedSpace) (bits k : UInt64) (negate algorithm : UIn
     | _ => none
   match s with
   | ⟨⟨.intList,.lInfNat b⟩,d,m,_⟩ =>
-    let p ← makeNoisyTopK d m scale k.toNat neg alg
+    let some p := makeNoisyTopK d m scale k.toNat neg alg
+      | none
     return packMeasurement ⟨.intList,.lInfNat b⟩ .natList p
   | ⟨⟨.intList,.lInfFloat b⟩,d,m,_⟩ =>
-    let p ← makeNoisyTopKFloatDistance d m scale k.toNat neg alg
+    let some p := makeNoisyTopKFloatDistance d m scale k.toNat neg alg
+      | none
     return packMeasurement ⟨.intList,.lInfFloat b⟩ .natList p
   | ⟨⟨.natList,.lInfNat b⟩,d,m,_⟩ =>
-    let p ← makeNatNoisyTopK d m scale k.toNat neg alg
+    let some p := makeNatNoisyTopK d m scale k.toNat neg alg
+      | none
     return packMeasurement ⟨.natList,.lInfNat b⟩ .natList p
   | ⟨⟨.natList,.lInfFloat b⟩,d,m,_⟩ =>
-    let p ← makeNatNoisyTopKFloatDistance d m scale k.toNat neg alg
+    let some p := makeNatNoisyTopKFloatDistance d m scale k.toNat neg alg
+      | none
     return packMeasurement ⟨.natList,.lInfFloat b⟩ .natList p
   | ⟨⟨.f64Array,.lInfFloat b⟩,d,m,_⟩ =>
-    let p ← makeFloatArrayNoisyTopK d m scale k.toNat neg alg
+    let some p := makeFloatArrayNoisyTopK d m scale k.toNat neg alg
+      | none
     return packMeasurement ⟨.f64Array,.lInfFloat b⟩ .natList p
   | ⟨⟨.f32List,.lInfFloat b⟩,d,m,_⟩ =>
-    let p ← makeFloat32NoisyTopK d m scale k.toNat neg alg
+    let some p := makeFloat32NoisyTopK d m scale k.toNat neg alg
+      | none
     return packMeasurement ⟨.f32List,.lInfFloat b⟩ .natList p
   | _ => none
 

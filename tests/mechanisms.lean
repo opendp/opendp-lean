@@ -635,14 +635,14 @@ run_cmd do
 
   -- A failed release must consume its authorized charge, and a subsequent
   -- rejected query must not call the release runner.
-  let failing ← newPureDPQueryableWith (F := Id) (S := Sampler)
-    BoolDomain.all DiscreteDistance.unit true ⟨true,True.intro⟩ budget
-    pure (fun (_ : Sampler Bool) => throw (IO.userError "release failed"))
+  let state ← Std.Mutex.new (some budget)
+  let failing := runBudgetQuery (reserveBudgetQuery state (fun r g => pureDPCharge r g.finitePureCost))
+    (pure (m.map true)) (fun _ => (throw (IO.userError "release failed") : IO Bool))
   let failed ← try
-    let _ ← failing m.toMeasurement
+    let _ ← failing
     pure false
   catch _ => pure true
-  unless failed && (← failing m.toMeasurement).isNone do
+  unless failed && (← failing).isNone do
     throw (IO.userError "failed release refunded its charge")
 
 -- A Float32 measurement keeps the caller's sensitivity representation and

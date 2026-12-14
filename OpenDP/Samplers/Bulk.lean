@@ -16,7 +16,7 @@ def traverse (p : X → Sampler A) : List X → Sampler (List A)
   | [] => pure []
   | x::xs => map (fun (a,as) => a::as) (pair (p x) (traverse p xs))
 
-def traverseM {M : Type → Type} [Monad M] {X A : Type}
+def traverseM {M : Type → Type v} [Monad M] {X : Type u} {A : Type}
     (p : X → M A) : List X → M (List A)
   | [] => Pure.pure []
   | x::xs => (do
@@ -39,16 +39,13 @@ theorem traverse_map (p : Y → Sampler A) (f : X → Y) (xs : List X) :
   | nil => rfl
   | cons x xs ih => simp only [List.map_cons,traverse,ih,Function.comp_apply]
 
-theorem map_id (p : Sampler A) : map id p = p := by
-  have ext (u v : Sampler A) (h : u.run = v.run) : u = v := by
-    cases u
-    cases v
-    cases h
-    rfl
-  apply ext
-  funext c
-  simp only [map,bind,pure]
-  cases p.run c <;> rfl
+theorem map_id (p : Sampler A) : (map id p).logical = p.logical := by
+  funext xs
+  unfold logical map
+  rw [run_bind]
+  cases p.run (cursor xs) with
+  | none => rfl
+  | some z => cases z; rfl
 
 /-- On finite refill input, return the unused part of the current
     buffer and the chunks not yet fetched, separately. -/
@@ -96,7 +93,7 @@ private theorem traverse_logical_cons (p : X → Sampler A) (x : X)
         ((traverse p xs).logical rest >>= fun (as,tail) => some (a::as,tail))) := by
   have hpure {B : Type} (a : B) (tape : List Byte) :
       (pure a).logical tape = some (a,tape) := by
-    simp [logical,pure,viewResult]
+    simp [logical,run_pure,viewResult]
   simp only [traverse,map,pair,logical_bind]
   change (((p x).logical tape >>= fun (a,rest) =>
     ((traverse p xs).logical rest >>= fun (as,tail) => (pure (a,as)).logical tail)) >>=
@@ -123,7 +120,7 @@ theorem replayTraverse_eq (p : X → Sampler A) (xs : List X)
   | nil =>
     change some ([],buf++chunks.flatten) =
       viewResult ((pure ([] : List A)).run (cursor (buf++chunks.flatten)))
-    simp [pure,viewResult]
+    simp [run_pure,viewResult]
   | cons x xs ih =>
     rw [traverse_logical_cons,← replayOne_eq (p x) buf chunks]
     change (Option.map (fun (as,rest,more) => (as,rest++more.flatten))
@@ -159,7 +156,7 @@ theorem refillTraverse_refines (p : X → Sampler A) (xs : List X) :
 theorem refillPure_refines (a : A) : RefillRefines (Pure.pure a) (Sampler.pure a) := by
   intro state
   change some (a,state.1 ++ state.2.flatten) = (Sampler.pure a).logical _
-  simp [logical,Sampler.pure,viewResult]
+  simp [logical,run_pure,viewResult]
 
 /-- Completing one release before starting the next preserves the law and
     the entire unused entropy suffix, also for optimized bulk leaves. -/
