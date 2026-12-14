@@ -568,6 +568,46 @@ else:
     raise AssertionError("mixture filter exceeded its cap")
 assert len(mix_calls) == 2
 
+# Approximate DP uses the same admission arithmetic but a different certificate.
+dp.enable_features("honest-but-curious")
+approx_calls = []
+approx_cost = dp.PrivacyGuarantee().with_approx_dp(0.25, 0.125)
+approx_child = dp.m.make_user_measurement(
+    domain, metric, lambda _: (approx_calls.append(None), 0)[1],
+    lambda _: approx_cost, TO=int)
+dp.disable_features("honest-but-curious")
+approx_cap = dp.PrivacyBudget(approx_dp=(0.75, 15/64))
+approx_filter = dp.c.make_privacy_filter(odo, 1, approx_cap)
+assert approx_filter.map(1).allows(approx_cap)
+q = approx_filter(-4)
+assert q(approx_child) == q(approx_child) == 0
+try:
+    q(approx_child)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("approximate DP filter exceeded its slack cap")
+assert len(approx_calls) == 2
+loss = q.privacy_loss(1)
+assert loss.approx_dp() == (0.5, 15/64)
+assert loss.fits(approx_cap)
+assert not loss.fits(dp.PrivacyBudget(approx_dp=(0.5, 14/64)))
+assert loss.pure_dp() == float("inf")
+
+# Fixed allocations cannot transfer slack or epsilon to the following slot.
+approx_slots = dp.c.make_adaptive_composition(domain, metric, 1,
+    [dp.PrivacyBudget(approx_dp=(0.5, 0.25)), dp.PrivacyBudget(approx_dp=(0.25, 0.0625))])
+assert approx_slots.map(1).allows(dp.PrivacyBudget(approx_dp=(0.75, 19/64)))
+q = approx_slots(-4)
+assert q(approx_child) == 0
+try:
+    q(approx_child)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("approximate DP slot transferred unused slack")
+assert len(approx_calls) == 3
+
 # Fixed allocations do not transfer unused slack to the next slot.
 mix_slots = dp.c.make_adaptive_composition(domain, metric, 1,
     [dp.PrivacyBudget(zCDP=(0., 0.25)), dp.PrivacyBudget(zCDP=(0., 0.0625))])

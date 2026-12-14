@@ -1120,6 +1120,78 @@ noncomputable def makeRenyiAdaptiveComposition (domain : D) (metric : K)
 
 end
 
+/-- Decode the finite approximate-DP certificate without rounding. -/
+def DirectionalGuarantee.approxDPCost (g : DirectionalGuarantee) : Option (Rat × Rat) := do
+  let b ← g.approxDP
+  let e ← Model.toRat? b.epsilon
+  return (e,b.delta)
+
+theorem DirectionalGuarantee.approxDPCost_sound (g : DirectionalGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (c : Rat × Rat)
+    (hc : g.approxDPCost = some c) :
+    (0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1) ∧ ApproxDPBound c.1 c.2 p q := by
+  cases hb : g.approxDP with
+  | none => simp [DirectionalGuarantee.approxDPCost,hb] at hc
+  | some b =>
+    cases he : Model.toRat? b.epsilon with
+    | none => simp [DirectionalGuarantee.approxDPCost,hb,he] at hc
+    | some e =>
+      have hpair : (e,b.delta) = c := by
+        simpa [DirectionalGuarantee.approxDPCost,hb,he] using hc
+      subst c
+      have h := hg.1 b hb
+      have hreal := decode_epsilon _ _ he
+      have hn : 0 ≤ e := by
+        have hnonneg := h.2.1
+        rw [hreal] at hnonneg
+        exact_mod_cast hnonneg
+      exact ⟨⟨hn,h.2.2.1,h.2.2.2.1⟩,h.2.2.2.2 (e : ℝ) hreal.le⟩
+
+/-- Both directional certificates must cover the admitted query. -/
+def PrivacyGuarantee.approxDPCost (g : PrivacyGuarantee) : Option (Rat × Rat) := do
+  let f ← g.forward.approxDPCost
+  let r ← g.reverse.approxDPCost
+  return (max f.1 r.1,max f.2 r.2)
+
+theorem PrivacyGuarantee.approxDPCost_sound (g : PrivacyGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (c : Rat × Rat)
+    (hc : g.approxDPCost = some c) :
+    (0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1) ∧
+      ApproxDPBound c.1 c.2 p q ∧ ApproxDPBound c.1 c.2 q p := by
+  cases hf : g.forward.approxDPCost with
+  | none => simp [PrivacyGuarantee.approxDPCost,hf] at hc
+  | some f =>
+    cases hr : g.reverse.approxDPCost with
+    | none => simp [PrivacyGuarantee.approxDPCost,hf,hr] at hc
+    | some r =>
+      have he : (max f.1 r.1,max f.2 r.2) = c := by
+        simpa [PrivacyGuarantee.approxDPCost,hf,hr] using hc
+      subst c
+      have hF := g.forward.approxDPCost_sound p q hg.1 f hf
+      have hR := g.reverse.approxDPCost_sound q p hg.2 r hr
+      exact ⟨⟨hF.1.1.trans (le_max_left _ _),hF.1.2.1.trans (le_max_left _ _),
+          max_le hF.1.2.2 hR.1.2.2⟩,
+        ApproxDPBound.weaken _ _ _ _ _ _ hF.2 (le_max_left _ _) (le_max_left _ _),
+        ApproxDPBound.weaken _ _ _ _ _ _ hR.2 (le_max_right _ _) (le_max_right _ _)⟩
+
+/-- Convert exact accounting coordinates into the public certificate. -/
+theorem ApproxDPBound.roundUp (e d : Rat) (p q : Law A)
+    (he : 0 ≤ e) (hd : 0 ≤ d) (hd1 : d ≤ 1) (h : ApproxDPBound e d p q) :
+    (⟨Numerics.roundUp e,d⟩ : ApproxDP).Holds p q := by
+  refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),
+    (show (0 : EReal) ≤ ((e : ℝ) : EReal) by exact_mod_cast he).trans
+      (Numerics.roundUp_sound _),hd,hd1,?_⟩
+  intro t ht event
+  have ht' : (e : ℝ) ≤ t := by
+    exact_mod_cast (Numerics.roundUp_sound e).trans ht
+  exact (h event).trans (add_le_add
+    (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr ht')) le_rfl) le_rfl)
+
+def approxDPBudgetMap (covers : T → Bool) (budget : Rat × Rat) (d : T) :
+    Option PrivacyGuarantee :=
+  if covers d then some (PrivacyGuarantee.symmetric
+    {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩}) else none
+
 /-- Extract a symmetric approximate-zCDP certificate from the two
     directional certificates, including the existing pure-DP conversion. -/
 def PrivacyGuarantee.approxZCDPCost (g : PrivacyGuarantee) : Option ZCDPRepresentation := do
@@ -1170,23 +1242,24 @@ theorem PrivacyGuarantee.finiteZCDPCost_sound (g : PrivacyGuarantee)
 def ZCDPRepresentation.Valid (b : ZCDPRepresentation) : Prop :=
   0 ≤ b.rho ∧ 0 ≤ b.delta ∧ b.delta ≤ 1
 
-/-- Solve productSlack cost.delta next.delta = remaining.delta.
-    Unit slack is deliberately unsupported by the filter: it certifies
-    no privacy and would make the division undefined. -/
-def approxZCDPCharge (r c : ZCDPRepresentation) : Option ZCDPRepresentation :=
-  if 0 ≤ c.rho ∧ c.rho ≤ r.rho ∧ 0 ≤ c.delta ∧ c.delta ≤ r.delta ∧ r.delta < 1 then
-    some ⟨r.rho-c.rho,(r.delta-c.delta)/(1-c.delta)⟩
+/-- Shared scalar admission arithmetic for ordinary approximate DP and
+    approximate zCDP. Unit slack is unsupported because the remaining
+    slack would require division by zero. -/
+def scalarBudgetCharge (r c : Rat × Rat) : Option (Rat × Rat) :=
+  if 0 ≤ c.1 ∧ c.1 ≤ r.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ r.2 ∧ r.2 < 1 then
+    some (r.1-c.1,(r.2-c.2)/(1-c.2))
   else none
 
-theorem approxZCDPCharge_sound (r c next : ZCDPRepresentation)
-    (h : approxZCDPCharge r c = some next) :
-    next.Valid ∧ c.rho+next.rho = r.rho ∧ productSlack c.delta next.delta = r.delta := by
-  unfold approxZCDPCharge at h
+theorem scalarBudgetCharge_sound (r c next : Rat × Rat)
+    (h : scalarBudgetCharge r c = some next) :
+    (0 ≤ next.1 ∧ 0 ≤ next.2 ∧ next.2 ≤ 1) ∧
+      c.1+next.1 = r.1 ∧ productSlack c.2 next.2 = r.2 := by
+  unfold scalarBudgetCharge at h
   split at h
   next hc =>
     have he := Option.some.inj h
     subst next
-    have hp : 0 < 1-c.delta := by linarith [hc.2.2.2.1,hc.2.2.2.2]
+    have hp : 0 < 1-c.2 := by linarith [hc.2.2.2.1,hc.2.2.2.2]
     refine ⟨⟨sub_nonneg.mpr hc.2.1,
       div_nonneg (sub_nonneg.mpr hc.2.2.2.1) hp.le,?_⟩,?_,?_⟩
     · apply (div_le_iff₀ hp).mpr
@@ -1196,6 +1269,168 @@ theorem approxZCDPCharge_sound (r c next : ZCDPRepresentation)
     · dsimp [productSlack]
       field_simp [ne_of_gt hp]; ring
   next => contradiction
+
+def approxZCDPCharge (r c : ZCDPRepresentation) : Option ZCDPRepresentation := do
+  let b ← scalarBudgetCharge (r.rho,r.delta) (c.rho,c.delta)
+  return ⟨b.1,b.2⟩
+
+theorem approxZCDPCharge_sound (r c next : ZCDPRepresentation)
+    (h : approxZCDPCharge r c = some next) :
+    next.Valid ∧ c.rho+next.rho = r.rho ∧ productSlack c.delta next.delta = r.delta := by
+  cases hb : scalarBudgetCharge (r.rho,r.delta) (c.rho,c.delta) with
+  | none => simp [approxZCDPCharge,hb] at h
+  | some b =>
+    have he : (⟨b.1,b.2⟩ : ZCDPRepresentation) = next := by
+      simpa [approxZCDPCharge,hb] using h
+    subst next
+    exact scalarBudgetCharge_sound _ _ _ hb
+
+/-- Adaptive ordinary approximate DP uses the same exact scalar charge,
+    but its transcript theorem is a hockey-stick bound. -/
+theorem approxDPFilter_run (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option (Rat × Rat)) (budget : Rat × Rat) (x y : X)
+    (hcost : ∀ q c, cost q = some c →
+      (0 ≤ c.2 ∧ c.2 ≤ 1) ∧ ApproxDPBound c.1 c.2 (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : Rat × Rat) (hr : 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1)
+    (history : History Q (Option A)) :
+    ApproxDPBound r.1 r.2
+      ((budgetProtocol reply hreply (fun r q => (cost q).bind (scalarBudgetCharge r)) budget).run
+        x analyst n r history)
+      ((budgetProtocol reply hreply (fun r q => (cost q).bind (scalarBudgetCharge r)) budget).run
+        y analyst n r history) := by
+  apply budgetProtocol_run_approxDP reply hreply
+    (fun r q => (cost q).bind (scalarBudgetCharge r)) budget Prod.fst Prod.snd
+    (fun r => 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1) (fun _ h => h) x y _ analyst n r hr history
+  intro r q next _ h
+  cases hc : cost q with
+  | none => simp [hc] at h
+  | some c =>
+    have hs : scalarBudgetCharge r c = some next := by simpa [hc] using h
+    have hn := scalarBudgetCharge_sound r c next hs
+    have hb := hcost q c hc
+    exact ⟨c.1,c.2,hn.1,hb.1.1,hb.1.2,hb.2,hn.2.1.le,hn.2.2.le⟩
+
+/-- A fixed approximate-DP cap bounds every event of uncapped transcripts
+    on which the corresponding filter would have admitted all queries.
+    The cap must be fixed independently of the transcript. -/
+theorem approxDPOdometer_accepted_bound (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option (Rat × Rat)) (budget : Rat × Rat) (x y : X)
+    (hcost : ∀ q c, cost q = some c →
+      (0 ≤ c.2 ∧ c.2 ≤ 1) ∧ ApproxDPBound c.1 c.2 (reply x q) (reply y q))
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 ≤ 1)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (event : History Q (Option A) → Bool)
+    (hevent : ∀ out, event out = true → ∃ r,
+      replayBudget (fun r q => (cost q).bind (scalarBudgetCharge r)) budget out = some r) :
+    ((odometerProtocol reply hreply).view x analyst n).mass event ≤
+      ENNReal.ofReal (Real.exp (budget.1 : ℝ)) *
+        ((odometerProtocol reply hreply).view y analyst n).mass event + slack budget.2 := by
+  rw [odometer_mass_eq_filter reply hreply _ budget x analyst n event hevent,
+    odometer_mass_eq_filter reply hreply _ budget y analyst n event hevent]
+  have h := approxDPFilter_run reply hreply cost budget x y hcost analyst n budget hb []
+  simpa only [Protocol.view,budgetProtocol,Law.dirac_bind] using h event
+
+/-- A transcript with valid scalar costs that fits the fixed cap can
+    have all of its costs charged. The residual budget is conserved
+    in exact rational coordinates. -/
+theorem scalarReplay_of_fits (cost : Q → Option (Rat × Rat))
+    (f : Q → Rat × Rat) (budget : Rat × Rat) (history : History Q (Option A))
+    (hc : ∀ qa ∈ history, qa.2 ≠ none ∧ cost qa.1 = some (f qa.1) ∧
+      0 ≤ (f qa.1).1 ∧ 0 ≤ (f qa.1).2 ∧ (f qa.1).2 ≤ 1)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (he : (scalarMixtureTotal (history.map fun qa => f qa.1)).1 ≤ budget.1)
+    (hd : (scalarMixtureTotal (history.map fun qa => f qa.1)).2 ≤ budget.2) :
+    ∃ r, replayBudget (fun r q => (cost q).bind (scalarBudgetCharge r)) budget history = some r ∧
+      (0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 < 1) ∧
+      (scalarMixtureTotal (history.map fun qa => f qa.1)).1+r.1 = budget.1 ∧
+      productSlack (scalarMixtureTotal (history.map fun qa => f qa.1)).2 r.2 = budget.2 := by
+  induction history with
+  | nil =>
+    refine ⟨budget,rfl,hb,?_,?_⟩
+    · simp [scalarMixtureTotal]
+    · simp [scalarMixtureTotal,productSlack]
+  | cons qa history ih =>
+    obtain ⟨q,answer⟩ := qa
+    have hq := hc (q,answer) (by simp)
+    cases answer with
+    | none => exact False.elim (hq.1 rfl)
+    | some answer =>
+      let c := f q
+      let t := scalarMixtureTotal (history.map fun qa => f qa.1)
+      have ht := scalarMixtureTotal_valid (history.map fun qa => f qa.1) (by
+        intro b h
+        obtain ⟨qa,hqa,rfl⟩ := List.mem_map.mp h
+        exact (hc qa (by simp [hqa])).2.2)
+      have hc' : 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1 := hq.2.2
+      have he' : c.1+t.1 ≤ budget.1 := he
+      have hd' : productSlack c.2 t.2 ≤ budget.2 := hd
+      have hte : t.1 ≤ budget.1 := by linarith [hc'.1]
+      have htd : t.2 ≤ budget.2 := by
+        unfold productSlack at hd'
+        nlinarith [mul_nonneg hc'.2.1 (sub_nonneg.mpr ht.2.2)]
+      obtain ⟨r,hr,hv,her,hdr⟩ := ih (fun qa h => hc qa (by simp [h])) hte htd
+      have hce : c.1 ≤ r.1 := by linarith
+      have hpos : 0 < 1-t.2 := by linarith [hb.2.2]
+      have hcd : c.2 ≤ r.2 := by
+        have hm : (1-t.2)*c.2 ≤ (1-t.2)*r.2 := by
+          unfold productSlack at hd' hdr
+          nlinarith
+        by_contra! h
+        exact (not_lt_of_ge hm) (mul_lt_mul_of_pos_left h hpos)
+      have hcharge : scalarBudgetCharge r c =
+          some (r.1-c.1,(r.2-c.2)/(1-c.2)) := by
+        simp [scalarBudgetCharge,hc'.1,hce,hc'.2.1,hcd,hv.2.2]
+      let next := (r.1-c.1,(r.2-c.2)/(1-c.2))
+      have hn := scalarBudgetCharge_sound r c next hcharge
+      have hlt : next.2 < 1 := by
+        by_contra! h
+        have hone : next.2 = 1 := le_antisymm hn.1.2.2 h
+        have hbad := hn.2.2
+        rw [hone] at hbad
+        simp [productSlack] at hbad
+        linarith [hv.2.2]
+      refine ⟨next,?_,⟨hn.1.1,hn.1.2.1,hlt⟩,?_,?_⟩
+      · change (replayBudget (fun r q => (cost q).bind (scalarBudgetCharge r))
+          budget history).bind (fun r => (cost q).bind (scalarBudgetCharge r)) = some next
+        rw [hr,hq.2.1]
+        exact hcharge
+      · change c.1+t.1+next.1 = budget.1
+        linarith [hn.2.1]
+      · change productSlack (productSlack c.2 t.2) next.2 = budget.2
+        calc
+          _ = productSlack t.2 (productSlack c.2 next.2) := by
+            unfold productSlack
+            ring
+          _ = budget.2 := by rw [hn.2.2,hdr]
+
+/-- The realized scalar-cost bound is a restricted-event guarantee, for
+    a fixed public cap, rather than DP with random parameters. -/
+theorem approxDPOdometer_cost_bound (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option (Rat × Rat)) (f : Q → Rat × Rat)
+    (budget : Rat × Rat) (x y : X)
+    (hcost : ∀ q c, cost q = some c →
+      (0 ≤ c.2 ∧ c.2 ≤ 1) ∧ ApproxDPBound c.1 c.2 (reply x q) (reply y q))
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (event : History Q (Option A) → Bool)
+    (hevent : ∀ out, event out = true →
+      (∀ qa ∈ out, qa.2 ≠ none ∧ cost qa.1 = some (f qa.1) ∧
+        0 ≤ (f qa.1).1 ∧ 0 ≤ (f qa.1).2 ∧ (f qa.1).2 ≤ 1) ∧
+      (scalarMixtureTotal (out.map fun qa => f qa.1)).1 ≤ budget.1 ∧
+      (scalarMixtureTotal (out.map fun qa => f qa.1)).2 ≤ budget.2) :
+    ((odometerProtocol reply hreply).view x analyst n).mass event ≤
+      ENNReal.ofReal (Real.exp (budget.1 : ℝ)) *
+        ((odometerProtocol reply hreply).view y analyst n).mass event + slack budget.2 := by
+  apply approxDPOdometer_accepted_bound reply hreply cost budget x y hcost
+    ⟨hb.1,hb.2.1,hb.2.2.le⟩ analyst n event
+  intro out he
+  have h := hevent out he
+  obtain ⟨r,hr,_⟩ := scalarReplay_of_fits cost f budget out h.1 hb h.2.1 h.2.2
+  exact ⟨r,hr⟩
 
 /-- The public remaining-budget transition suffices for both directions.
     All costs are extracted from certified query maps. -/
@@ -1234,10 +1469,52 @@ theorem composeZCDPSlots_valid (slots : List ZCDPRepresentation)
   obtain ⟨z,hz,rfl⟩ := List.mem_map.mp hb
   exact h z hz
 
-def approxZCDPSlotAllows (b : ZCDPRepresentation) (cost : Option ZCDPRepresentation) : Bool :=
+def scalarSlotAllows (b : Rat × Rat) (cost : Option (Rat × Rat)) : Bool :=
   match cost with
   | none => false
-  | some c => decide (c.rho ≤ b.rho ∧ c.delta ≤ b.delta)
+  | some c => decide (c.1 ≤ b.1 ∧ c.2 ≤ b.2)
+
+def approxZCDPSlotAllows (b : ZCDPRepresentation) (cost : Option ZCDPRepresentation) : Bool :=
+  scalarSlotAllows (b.rho,b.delta) (cost.map fun c => (c.rho,c.delta))
+
+/-- Fixed approximate-DP allocations discard unused capacity. -/
+theorem fixedApproxDP_run (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option (Rat × Rat)) (slots : List (Rat × Rat))
+    (x y : X) (hcost : ∀ q c, cost q = some c →
+      ApproxDPBound c.1 c.2 (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : List (Rat × Rat)) (hr : ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
+    (history : History Q (Option A)) :
+    ApproxDPBound (scalarMixtureTotal r).1 (scalarMixtureTotal r).2
+      ((fixedSlotProtocol reply hreply (fun b q => scalarSlotAllows b (cost q)) slots).run
+        x analyst n r history)
+      ((fixedSlotProtocol reply hreply (fun b q => scalarSlotAllows b (cost q)) slots).run
+        y analyst n r history) := by
+  apply budgetProtocol_run_approxDP reply hreply
+    (fixedSlotCharge (fun b q => scalarSlotAllows b (cost q))) slots
+    (fun r => (scalarMixtureTotal r).1) (fun r => (scalarMixtureTotal r).2)
+    (fun r => ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
+    scalarMixtureTotal_valid x y _ analyst n r hr history
+  intro r q next hr h
+  cases r with
+  | nil => simp [fixedSlotCharge] at h
+  | cons b rest =>
+    cases hc : cost q with
+    | none => simp [fixedSlotCharge,scalarSlotAllows,hc] at h
+    | some c =>
+      by_cases ha : c.1 ≤ b.1 ∧ c.2 ≤ b.2
+      · have hn : rest = next := by
+          simpa [fixedSlotCharge,scalarSlotAllows,hc,ha] using h
+        subst next
+        have hb := hr b (by simp)
+        exact ⟨b.1,b.2,fun c hc => hr c (by simp [hc]),hb.2.1,hb.2.2,
+          ApproxDPBound.weaken _ _ _ _ _ _ (hcost q c hc) ha.1 ha.2,le_rfl,le_rfl⟩
+      · simp [fixedSlotCharge,scalarSlotAllows,hc,ha] at h
+
+def fixedApproxDPMap (covers : T → Bool) (slots : List (Rat × Rat)) (d : T) :
+    Option PrivacyGuarantee :=
+  approxDPBudgetMap covers (scalarMixtureTotal slots) d
 
 /-- The same remaining-budget theorem handles fixed slots. Unlike the
     filter, unused allocation is discarded rather than transferred. -/
@@ -1262,16 +1539,16 @@ theorem fixedApproxZCDP_run (reply : X → Q → Law A)
   | nil => simp [fixedSlotCharge] at h
   | cons b rest =>
     cases hc : cost q with
-    | none => simp [fixedSlotCharge,approxZCDPSlotAllows,hc] at h
+    | none => simp [fixedSlotCharge,approxZCDPSlotAllows,scalarSlotAllows,hc] at h
     | some c =>
       by_cases ha : c.rho ≤ b.rho ∧ c.delta ≤ b.delta
-      · have hn : rest = next := by simpa [fixedSlotCharge,approxZCDPSlotAllows,hc,ha] using h
+      · have hn : rest = next := by simpa [fixedSlotCharge,approxZCDPSlotAllows,scalarSlotAllows,hc,ha] using h
         subst next
         have hb := hr b (by simp)
         refine ⟨b,fun c hc => hr c (by simp [hc]),?_,le_rfl,le_rfl⟩
         exact ZCDPRepresentation.weaken _ _ _ _ (hreply x q) (hreply y q)
           (hcost q c hc) ha.1 ha.2 hb.2.2
-      · simp [fixedSlotCharge,approxZCDPSlotAllows,hc,ha] at h
+      · simp [fixedSlotCharge,approxZCDPSlotAllows,scalarSlotAllows,hc,ha] at h
 
 def fixedApproxZCDPMap (covers : T → Bool) (slots : List ZCDPRepresentation) (d : T) :
     Option PrivacyGuarantee :=
@@ -1349,6 +1626,95 @@ noncomputable def makeZCDPAdaptiveComposition (domain : D) (metric : K)
         PrivacyGuarantee.Holds,PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,
         OptionalHolds] using And.intro hf hr
     · simp [fixedApproxZCDPMap,hd] at hg
+
+private theorem approxDPQueryCost_sound (domain : D) (metric : K)
+    (d : Metric.Distance K) (x y : ValidInput domain)
+    (hxy : MetricSpace.close domain metric x.val y.val d)
+    (q : CompatibleQuery domain metric A) (c : Rat × Rat)
+    (hc : (q.val.map d).approxDPCost = some c) :
+    (0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1) ∧
+    ApproxDPBound c.1 c.2 (q.val.eval x.val).law (q.val.eval y.val).law ∧
+    ApproxDPBound c.1 c.2 (q.val.eval y.val).law (q.val.eval x.val).law := by
+  have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val d := by
+    rw [q.property.1,q.property.2]
+    exact hxy
+  exact (q.val.map d).approxDPCost_sound _ _
+    (q.val.private' x.val y.val d (q.property.1.symm ▸ x.property)
+      (q.property.1.symm ▸ y.property) hclose) c hc
+
+/-- Fixed approximate-DP allocations, with a public bound on the transcript. -/
+noncomputable def makeApproxDPAdaptiveComposition (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (slots : List (Rat × Rat)) (hs : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1) :
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  protocol := fixedSlotProtocol (fun x q => (q.val.eval x.val).law)
+    (measurementFilter_normalized domain metric)
+    (fun b q => scalarSlotAllows b (q.val.map dIn).approxDPCost) slots
+  map := fixedApproxDPMap covers slots
+  private' x y d g hxy hg := by
+    by_cases hd : covers d = true
+    · have he : PrivacyGuarantee.symmetric
+          {approxDP := some ⟨Numerics.roundUp (scalarMixtureTotal slots).1,
+            (scalarMixtureTotal slots).2⟩} = g := by
+        simpa [fixedApproxDPMap,approxDPBudgetMap,hd] using hg
+      subst g
+      have hcost := approxDPQueryCost_sound (A := A) domain metric dIn x y
+        (hcover d x.val y.val hd hxy)
+      intro analyst n
+      have hf := fixedApproxDP_run _ (measurementFilter_normalized domain metric)
+        (fun q => (q.val.map dIn).approxDPCost) slots x y
+        (fun q c h => (hcost q c h).2.1) analyst n slots hs []
+      have hr := fixedApproxDP_run _ (measurementFilter_normalized domain metric)
+        (fun q => (q.val.map dIn).approxDPCost) slots y x
+        (fun q c h => (hcost q c h).2.2) analyst n slots hs []
+      have hb := scalarMixtureTotal_valid slots hs
+      have hF := ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hf
+      have hR := ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hr
+      simpa [Protocol.view,fixedSlotProtocol,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
+        PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro hF hR
+    · simp [fixedApproxDPMap,approxDPBudgetMap,hd] at hg
+
+/-- Fully adaptive approximate-DP filter with a public total budget. -/
+noncomputable def makeApproxDPPrivacyFilter (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (budget : Rat × Rat) (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 ≤ 1) :
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  protocol := budgetProtocol (fun x q => (q.val.eval x.val).law)
+    (measurementFilter_normalized domain metric)
+    (fun r q => (q.val.map dIn).approxDPCost.bind (scalarBudgetCharge r)) budget
+  map := approxDPBudgetMap covers budget
+  private' x y d g hxy hg := by
+    by_cases hd : covers d = true
+    · have he : PrivacyGuarantee.symmetric
+          {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩} = g := by
+        simpa [approxDPBudgetMap,hd] using hg
+      subst g
+      have hcost := approxDPQueryCost_sound (A := A) domain metric dIn x y
+        (hcover d x.val y.val hd hxy)
+      intro analyst n
+      have hf := approxDPFilter_run _ (measurementFilter_normalized domain metric)
+        (fun q => (q.val.map dIn).approxDPCost) budget x y
+        (fun q c h => ⟨(hcost q c h).1.2,(hcost q c h).2.1⟩) analyst n budget hb []
+      have hr := approxDPFilter_run _ (measurementFilter_normalized domain metric)
+        (fun q => (q.val.map dIn).approxDPCost) budget y x
+        (fun q c h => ⟨(hcost q c h).1.2,(hcost q c h).2.2⟩) analyst n budget hb []
+      have hF := ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hf
+      have hR := ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hr
+      simpa [Protocol.view,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
+        PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro hF hR
+    · simp [approxDPBudgetMap,hd] at hg
 
 /-- Fully adaptive zCDP filter with a public total mixture budget. -/
 noncomputable def makeZCDPPrivacyFilter (domain : D) (metric : K)
@@ -1432,31 +1798,144 @@ theorem sumExactRenyi_coordinate (cs : List Curve) (orders : Array Numerics.Bina
   rw [← he,Vector.getElem_ofFn,hs]
   exact Numerics.roundUp_sound _
 
-/-- Realized exact costs of an adaptive transcript. In contrast to
+/-- Accumulate the same public costs as the filter, rejecting missing or
+    invalid certificates. Round only when exporting the result. -/
+def checkedApproxDPCost (g : PrivacyGuarantee) : Option (Rat × Rat) := do
+  let c ← g.approxDPCost
+  if 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1 then some c else none
+
+def sumApproxDPCosts (gs : List PrivacyGuarantee) : Option (Rat × Rat) :=
+  (gs.mapM checkedApproxDPCost).map scalarMixtureTotal
+
+theorem sumApproxDPCosts_eq (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat × Rat)
+    (h : ∀ g ∈ gs, g.approxDPCost = some (f g) ∧
+      0 ≤ (f g).1 ∧ 0 ≤ (f g).2 ∧ (f g).2 ≤ 1) :
+    sumApproxDPCosts gs = some (scalarMixtureTotal (gs.map f)) := by
+  have hm : gs.mapM checkedApproxDPCost = some (gs.map f) := by
+    induction gs with
+    | nil => rfl
+    | cons g gs ih =>
+      have hg := h g (by simp)
+      have ht := ih (fun x hx => h x (by simp [hx]))
+      rw [List.mapM_cons]
+      simp [checkedApproxDPCost,hg.1,hg.2,ht]
+  simp [sumApproxDPCosts,hm]
+
+/-- Exact scalar accumulation is independent of chronological orientation. -/
+theorem scalarMixtureTotal_reverse (xs : List (Rat × Rat)) :
+    scalarMixtureTotal xs.reverse = scalarMixtureTotal xs := by
+  have appendOne (xs : List (Rat × Rat)) (c : Rat × Rat) :
+      scalarMixtureTotal (xs ++ [c]) =
+        (c.1+(scalarMixtureTotal xs).1,productSlack c.2 (scalarMixtureTotal xs).2) := by
+    induction xs with
+    | nil =>
+      simp [scalarMixtureTotal,productSlack]
+    | cons b xs ih =>
+      simp only [List.cons_append,scalarMixtureTotal,ih]
+      apply Prod.ext
+      · dsimp
+        ring
+      · dsimp [productSlack]
+        ring
+  induction xs with
+  | nil => rfl
+  | cons c xs ih =>
+    rw [List.reverse_cons,appendOne,ih]
+    rfl
+
+/-- The runtime reports accepted maps chronologically, while the protocol
+    history is newest first. Both yield the same exact scalar total. -/
+theorem sumApproxDPCosts_history (guarantee : Q → PrivacyGuarantee)
+    (f : Q → Rat × Rat) (history : History Q (Option A))
+    (h : ∀ qa ∈ history, (guarantee qa.1).approxDPCost = some (f qa.1) ∧
+      0 ≤ (f qa.1).1 ∧ 0 ≤ (f qa.1).2 ∧ (f qa.1).2 ≤ 1) :
+    sumApproxDPCosts (history.reverse.map fun qa => guarantee qa.1) =
+      some (scalarMixtureTotal (history.map fun qa => f qa.1)) := by
+  let get := fun g : PrivacyGuarantee => g.approxDPCost.getD (0,0)
+  have hg (qa : Q × Option A) (ha : qa ∈ history) :
+      get (guarantee qa.1) = f qa.1 := by
+    simp [get,(h qa ha).1]
+  have hs := sumApproxDPCosts_eq (history.reverse.map fun qa => guarantee qa.1) get (by
+    intro g hg'
+    obtain ⟨qa,ha,rfl⟩ := List.mem_map.mp hg'
+    have ha' := List.mem_reverse.mp ha
+    rw [hg qa ha']
+    exact h qa ha')
+  rw [hs]
+  congr 1
+  rw [List.map_map,List.map_reverse,scalarMixtureTotal_reverse]
+  congr 1
+  apply List.map_congr_left
+  exact hg
+
+/-- Realized costs of an adaptive transcript. In contrast to
     PrivacyGuarantee, these fields do not describe a pair of fixed laws. -/
 structure RealizedPrivacyLoss where
-  pureDP : Option Rat
+  approxDP : Option (Rat × Rat)
   zCDP : Option Rat
   forward : Option Curve
   reverse : Option Curve
 
-def realizedExactCosts (gs : List PrivacyGuarantee) : RealizedPrivacyLoss :=
+def RealizedPrivacyLoss.pureDP (g : RealizedPrivacyLoss) : Option Rat := do
+  let c ← g.approxDP
+  if c.2 = 0 then some c.1 else none
+
+def realizedCosts (gs : List PrivacyGuarantee) : RealizedPrivacyLoss :=
   let renyi (direction : PrivacyGuarantee → DirectionalGuarantee) : Option Curve := do
     let cs ← gs.mapM fun g => (direction g.withPureZCDP).exactRenyi
     return sumExactRenyi cs
-  ⟨sumFiniteCosts PrivacyGuarantee.finitePureCost gs,
+  ⟨sumApproxDPCosts gs,
     sumFiniteCosts PrivacyGuarantee.finiteZCDPCost gs,
     renyi (·.forward),renyi (·.reverse)⟩
 
-theorem realizedExactCosts_zCDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
+theorem realizedCosts_zCDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
     (h : ∀ g ∈ gs, g.finiteZCDPCost = some (f g) ∧ 0 ≤ f g) :
-    (realizedExactCosts gs).zCDP = some (gs.map f).sum := by
-  simp [realizedExactCosts,sumFiniteCosts_eq _ _ _ h]
+    (realizedCosts gs).zCDP = some (gs.map f).sum := by
+  simp [realizedCosts,sumFiniteCosts_eq _ _ _ h]
 
-theorem realizedExactCosts_pureDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
+theorem realizedCosts_approxDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat × Rat)
+    (h : ∀ g ∈ gs, g.approxDPCost = some (f g) ∧
+      0 ≤ (f g).1 ∧ 0 ≤ (f g).2 ∧ (f g).2 ≤ 1) :
+    (realizedCosts gs).approxDP = some (scalarMixtureTotal (gs.map f)) :=
+  sumApproxDPCosts_eq gs f h
+
+private theorem DirectionalGuarantee.approxDPCost_of_pureBound (g : DirectionalGuarantee)
+    (e : Rat) (h : g.pureBound = some e) : g.approxDPCost = some (e,0) := by
+  cases hb : g.approxDP with
+  | none => simp [DirectionalGuarantee.pureBound,hb] at h
+  | some b =>
+    by_cases hd : b.delta = 0
+    · have he : Model.toRat? b.epsilon = some e := by
+        simpa [DirectionalGuarantee.pureBound,hb,hd] using h
+      simp [DirectionalGuarantee.approxDPCost,hb,he,hd]
+    · simp [DirectionalGuarantee.pureBound,hb,hd] at h
+
+private theorem PrivacyGuarantee.approxDPCost_of_finitePureCost (g : PrivacyGuarantee)
+    (e : Rat) (h : g.finitePureCost = some e) : g.approxDPCost = some (e,0) := by
+  cases hf : g.forward.pureBound with
+  | none => simp [PrivacyGuarantee.finitePureCost,hf] at h
+  | some f =>
+    cases hr : g.reverse.pureBound with
+    | none => simp [PrivacyGuarantee.finitePureCost,hf,hr] at h
+    | some r =>
+      have he : max f r = e := by
+        simpa [PrivacyGuarantee.finitePureCost,hf,hr] using h
+      simp [PrivacyGuarantee.approxDPCost,
+        g.forward.approxDPCost_of_pureBound f hf,g.reverse.approxDPCost_of_pureBound r hr,he]
+
+theorem realizedCosts_pureDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
     (h : ∀ g ∈ gs, g.finitePureCost = some (f g) ∧ 0 ≤ f g) :
-    (realizedExactCosts gs).pureDP = some (gs.map f).sum := by
-  simp [realizedExactCosts,sumFiniteCosts_eq _ _ _ h]
+    (realizedCosts gs).pureDP = some (gs.map f).sum := by
+  have ha := realizedCosts_approxDP gs (fun g => (f g,0)) (by
+    intro g hg
+    exact ⟨g.approxDPCost_of_finitePureCost _ (h g hg).1,(h g hg).2,le_rfl,by change (0 : Rat) ≤ 1; decide⟩)
+  have ht : scalarMixtureTotal (gs.map fun g => (f g,0)) = ((gs.map f).sum,0) := by
+    clear ha h
+    induction gs with
+    | nil => rfl
+    | cons g gs ih =>
+      simp [scalarMixtureTotal,ih,productSlack]
+  simp [RealizedPrivacyLoss.pureDP,ha,ht]
 
 /-- Read a single exact Rényi coordinate in both directions. No
     optimization over the order or conversion to another measure. -/

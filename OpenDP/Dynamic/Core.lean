@@ -435,7 +435,7 @@ def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Val
       return (.queryable ⟨s,x,reserve,none⟩,cursor)
     },true⟩
 
-/-- Fixed pure-DP or approximate zCDP allocations. -/
+/-- Fixed approximate DP or zCDP allocations. -/
 @[no_expose, export odp_lean_make_adaptive_composition]
 def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets deltas : Value) (concentrated : UInt8) :
     Except UInt64 PackedMeasurement := (do
@@ -454,10 +454,13 @@ def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets deltas : Value) (con
         (fixedSlotCharge fun b g => approxZCDPSlotAllows b g.approxZCDPCost)
         (fixedApproxZCDPMap covers slots)
     else throw .invalidDistance
-  else if (∀ e ∈ costs, 0 ≤ e) ∧ (∀ e ∈ slacks, e = 0) then
-    return packBudgetComposition s dIn costs (fun r g => fixedBudgetCharge r g.finitePureCost)
-      (fixedBudgetMap covers costs)
-  else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
+  else
+    let slots := List.zip costs slacks
+    if ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1 then
+      return packBudgetComposition s dIn slots
+        (fixedSlotCharge fun b g => scalarSlotAllows b g.approxDPCost)
+        (fixedApproxDPMap covers slots)
+    else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- Fixed allocations at one public Rényi order. -/
 @[no_expose, export odp_lean_make_adaptive_renyi]
@@ -535,7 +538,7 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
     let current ← state.atomically (m := BaseIO) get
     let some (_,maps) := current | throw .failedFunction
     let gs ← EIO.ofExcept (maps.reverse.mapM fun m => m d)
-    return realizedExactCosts gs
+    return realizedCosts gs
   return ⟨s,x,reserve,some report⟩
 
 @[no_expose] def PackedOdometer.invoke (o : PackedOdometer) (v : Value) : EIO Error Value := do
@@ -548,7 +551,7 @@ def ffiOdometerInvoke (o v : Value) : EIO UInt64 Value :=
     | .odometer meter => meter.invoke v
     | _ => throw .type)
 
-/-- The returned bound is realized exact accounting, not a uniform
+/-- The returned parameters are realized accounting, not a uniform
     privacy guarantee for the adaptively selected transcript. -/
 @[no_expose, export odp_lean_odometer_privacy_loss]
 def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.code (do
@@ -585,7 +588,7 @@ def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.c
       return (.queryable q,cursor)
     },true⟩
 
-/-- Fixed total pure-DP or approximate zCDP cap. Admission spends actual certified cost. -/
+/-- Fixed total approximate DP or zCDP cap. Admission spends actual certified cost. -/
 @[no_expose, export odp_lean_make_scalar_privacy_filter]
 def ffiMakeScalarPrivacyFilter (v d : Value) (bits deltaBits : UInt64)
     (concentrated : UInt8) : Except UInt64 PackedMeasurement := (do
@@ -602,10 +605,10 @@ def ffiMakeScalarPrivacyFilter (v d : Value) (bits deltaBits : UInt64)
       return packOdometerFilter o dIn cap
         (fun r g => g.approxZCDPCost.bind (approxZCDPCharge r))
         (fun e => if covers e then some guarantee else none)
-    else if delta = 0 then
-      return packOdometerFilter o dIn budget (fun r g => pureDPCharge r g.finitePureCost)
-        (fixedBudgetMap covers [budget])
-    else throw .invalidDistance
+    else
+      return packOdometerFilter o dIn (budget,delta)
+        (fun r g => g.approxDPCost.bind (scalarBudgetCharge r))
+        (approxDPBudgetMap covers (budget,delta))
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- Native exact-RDP filter. Keep grid validation, admission and the

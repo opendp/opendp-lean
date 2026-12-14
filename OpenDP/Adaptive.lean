@@ -72,6 +72,106 @@ private theorem exp_factor_mul (a b : Rat) :
   push_cast
   rfl
 
+/-- Ordinary approximate DP in exact rational accounting coordinates. -/
+def ApproxDPBound (e d : Rat) (p q : Law A) : Prop :=
+  ∀ event, p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+slack d
+
+/-- The conditional bound uses the same multiplicative slack as
+    independent composition. No mixture witness is required. -/
+theorem ApproxDPBound.bind (e f d k : Rat) (p q : Law A) (u v : A → Law B)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (hu : ∀ a, (u a).IsProbability)
+    (hd : 0 ≤ d) (hd1 : d ≤ 1) (hk : 0 ≤ k) (hk1 : k ≤ 1)
+    (h : ApproxDPBound e d p q)
+    (hnext : ∀ a, ApproxDPBound f k (u a) (v a)) :
+    ApproxDPBound (e+f) (productSlack d k) (p.bind u) (q.bind v) := by
+  intro event
+  have hle (r : Rat) (hr : r ≤ 1) : slack r ≤ 1 := by
+    unfold slack
+    simpa using ENNReal.ofReal_le_ofReal (show (r : ℝ) ≤ 1 by exact_mod_cast hr)
+  have hb := hockeyStick_bind p q u v hp hq hu
+    (ENNReal.ofReal (Real.exp (e : ℝ))) (ENNReal.ofReal (Real.exp (f : ℝ)))
+    (slack d) (slack k) (by simp) (hle d hd1) (hle k hk1) h hnext event
+  rw [exp_factor_mul] at hb
+  have hslack : slack d+(1-slack d)*slack k = slack (productSlack d k) := by
+    unfold slack
+    have hd' : 0 ≤ (d : ℝ) := by exact_mod_cast hd
+    have hk' : 0 ≤ (k : ℝ) := by exact_mod_cast hk
+    have hd1' : (d : ℝ) ≤ 1 := by exact_mod_cast hd1
+    have hs : 1-ENNReal.ofReal (d : ℝ) = ENNReal.ofReal (1-(d : ℝ)) := by
+      rw [ENNReal.ofReal_sub _ hd',ENNReal.ofReal_one]
+    rw [hs,← ENNReal.ofReal_mul (sub_nonneg.mpr hd1'),
+      ← ENNReal.ofReal_add hd' (mul_nonneg (sub_nonneg.mpr hd1') hk')]
+    congr 1
+    unfold productSlack
+    push_cast
+    ring
+  rwa [hslack] at hb
+
+theorem ApproxDPBound.weaken (e d E D : Rat) (p q : Law A)
+    (h : ApproxDPBound e d p q) (he : e ≤ E) (hd : d ≤ D) :
+    ApproxDPBound E D p q := by
+  intro event
+  apply (h event).trans
+  exact add_le_add
+    (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by exact_mod_cast he))) le_rfl)
+    (ENNReal.ofReal_le_ofReal (by exact_mod_cast hd))
+
+/-- A deterministic public admission transition is sufficient for an
+    approximate-DP transcript bound with remaining scalar budgets. -/
+theorem budgetProtocol_run_approxDP (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (admit : R → Q → Option R) (initial : R)
+    (eps delta : R → Rat) (valid : R → Prop)
+    (hv : ∀ r, valid r → 0 ≤ eps r ∧ 0 ≤ delta r ∧ delta r ≤ 1)
+    (x y : X)
+    (hcharge : ∀ r q next, valid r → admit r q = some next →
+      ∃ e d : Rat, valid next ∧ 0 ≤ d ∧ d ≤ 1 ∧
+        ApproxDPBound e d (reply x q) (reply y q) ∧
+        e+eps next ≤ eps r ∧ productSlack d (delta next) ≤ delta r)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : R) (hr : valid r) (history : History Q (Option A)) :
+    ApproxDPBound (eps r) (delta r)
+      ((budgetProtocol reply hreply admit initial).run x analyst n r history)
+      ((budgetProtocol reply hreply admit initial).run y analyst n r history) := by
+  let p := budgetProtocol reply hreply admit initial
+  have stop (r : R) (hr : valid r) (h : History Q (Option A)) :
+      ApproxDPBound (eps r) (delta r) (Law.dirac h) (Law.dirac h) := by
+    apply ApproxDPBound.weaken 0 0 _ _ _ _ _ (hv r hr).1 (hv r hr).2.1
+    intro event
+    simp [slack]
+  induction n generalizing r history with
+  | zero => exact stop r hr history
+  | succ n ih =>
+    change ApproxDPBound (eps r) (delta r)
+      (match analyst history with
+       | none => Law.dirac history
+       | some q => (p.step x r q).bind fun (next,a) =>
+          p.run x analyst n next ((q,a)::history))
+      (match analyst history with
+       | none => Law.dirac history
+       | some q => (p.step y r q).bind fun (next,a) =>
+          p.run y analyst n next ((q,a)::history))
+    dsimp only [p]
+    cases hq : analyst history with
+    | none => exact stop r hr history
+    | some q =>
+      cases hc : admit r q with
+      | none =>
+        simp only [budgetProtocol,hc,Law.dirac_bind]
+        exact ih r hr ((q,none)::history)
+      | some next =>
+        simp only [budgetProtocol,hc,Law.push_bind]
+        obtain ⟨e,d,hn,hd,hd1,hb,he,hsl⟩ := hcharge r q next hr hc
+        let f := fun a => p.run x analyst n next ((q,some a)::history)
+        let g := fun a => p.run y analyst n next ((q,some a)::history)
+        have h := ApproxDPBound.bind e (eps next) d (delta next)
+          (reply x q) (reply y q) f g (hreply x q) (hreply y q)
+          (fun a => p.run_probability x analyst n next ((q,some a)::history))
+          hd hd1 (hv next hn).2.1 (hv next hn).2.2 hb
+          (fun a => ih next hn ((q,some a)::history))
+        exact ApproxDPBound.weaken _ _ _ _ _ _ h he hsl
+
 /-- Pathwise remaining budget controls the entire observable transcript,
     not just the next answer. Rejections consume no budget or private draw. -/
 theorem pureDPFilter_run_bound (reply : X → Q → Law A)
@@ -165,6 +265,107 @@ def transcriptCost (cost : Q → Rat) (history : History Q (Option A)) : Rat :=
 noncomputable def odometerProtocol (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability) : Protocol X Q (Option A) :=
   budgetProtocol reply hreply (fun (_ : Unit) _ => some ()) ()
+
+/-- Replay a public admission policy on an uncapped transcript. A rejected
+    query or an over-budget prefix makes the entire transcript inadmissible. -/
+def replayBudget (admit : R → Q → Option R) (initial : R) :
+    History Q (Option A) → Option R
+  | [] => some initial
+  | (_,none)::_ => none
+  | (q,some _)::history => (replayBudget admit initial history).bind (fun r => admit r q)
+
+private theorem Protocol.run_zero_of_failed_replay (p : Protocol X Q (Option A))
+    (admit : R → Q → Option R) (initial : R) (x : X)
+    (analyst : Analyst Q (Option A)) (n : Nat) (s : p.State)
+    (history out : History Q (Option A)) (final : R)
+    (hbad : replayBudget admit initial history = none)
+    (hout : replayBudget admit initial out = some final) :
+    p.run x analyst n s history out = 0 := by
+  classical
+  have hne (h : History Q (Option A)) (hh : replayBudget admit initial h = none) :
+      out ≠ h := by
+    intro he
+    rw [he,hh] at hout
+    contradiction
+  induction n generalizing s history with
+  | zero => simp [Protocol.run,Law.dirac,hne history hbad]
+  | succ n ih =>
+    rw [Protocol.run]
+    cases hq : analyst history with
+    | none => simp [Law.dirac,hne history hbad]
+    | some q =>
+      unfold Law.bind
+      have hz (v : p.State × Option A) :
+          p.run x analyst n v.1 ((q,v.2)::history) out = 0 := by
+        apply ih
+        cases v.2 with
+        | none => rfl
+        | some a => simp [replayBudget,hbad]
+      simp [hz]
+
+/-- On a transcript that passes every admission, the capped and uncapped
+    executions assign exactly the same probability. This holds for any
+    deterministic public budget policy. -/
+theorem budgetProtocol_run_eq_odometer_on_accepted (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (admit : R → Q → Option R) (initial : R) (x : X)
+    (analyst : Analyst Q (Option A)) (n : Nat) (r final : R)
+    (history out : History Q (Option A))
+    (hprefix : replayBudget admit initial history = some r)
+    (hout : replayBudget admit initial out = some final) :
+    (budgetProtocol reply hreply admit initial).run x analyst n r history out =
+      (odometerProtocol reply hreply).run x analyst n () history out := by
+  induction n generalizing r history with
+  | zero => rfl
+  | succ n ih =>
+    simp only [Protocol.run]
+    cases hq : analyst history with
+    | none => rfl
+    | some q =>
+      cases hc : admit r q with
+      | none =>
+        simp only [odometerProtocol,budgetProtocol,hc,Law.dirac_bind,Law.push_bind]
+        change (budgetProtocol reply hreply admit initial).run x analyst n r
+          ((q,none)::history) out = ∑' a, reply x q a *
+            (odometerProtocol reply hreply).run x analyst n () ((q,some a)::history) out
+        have hf := Protocol.run_zero_of_failed_replay
+          (budgetProtocol reply hreply admit initial) admit initial x analyst n r
+          ((q,none)::history) out final rfl hout
+        have ho (a : A) := Protocol.run_zero_of_failed_replay
+          (odometerProtocol reply hreply) admit initial x analyst n ()
+          ((q,some a)::history) out final (by simp [replayBudget,hprefix,hc]) hout
+        simp [hf,ho]
+      | some next =>
+        simp only [odometerProtocol,budgetProtocol,hc,Law.push_bind]
+        change (∑' a, reply x q a *
+          (budgetProtocol reply hreply admit initial).run x analyst n next
+            ((q,some a)::history) out) = ∑' a, reply x q a *
+          (odometerProtocol reply hreply).run x analyst n () ((q,some a)::history) out
+        apply tsum_congr
+        intro a
+        rw [ih next ((q,some a)::history) (by simp [replayBudget,hprefix,hc])]
+
+/-- Events restricted to admissible transcripts have identical mass under
+    the odometer and the corresponding filter. -/
+theorem odometer_mass_eq_filter (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (admit : R → Q → Option R) (initial : R) (x : X)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (event : History Q (Option A) → Bool)
+    (hevent : ∀ out, event out = true →
+      ∃ r, replayBudget admit initial out = some r) :
+    ((odometerProtocol reply hreply).view x analyst n).mass event =
+      ((budgetProtocol reply hreply admit initial).view x analyst n).mass event := by
+  unfold Law.mass
+  apply tsum_congr
+  intro out
+  by_cases he : event out = true
+  · simp [he]
+    obtain ⟨r,hr⟩ := hevent out he
+    have h := budgetProtocol_run_eq_odometer_on_accepted reply hreply admit initial
+      x analyst n initial r [] out rfl hr
+    simpa only [Protocol.view,odometerProtocol,budgetProtocol,Law.dirac_bind] using h.symm
+  · simp [he]
 
 /-- Pointwise ex-post pure DP. This is deliberately not a claim that a
     random realized sum is an ordinary DP bound on the whole transcript. -/
