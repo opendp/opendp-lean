@@ -855,3 +855,10 @@ assert gaussian_threshold.input_space == gaussian_space
 assert gaussian_threshold.map((2, 1.5, 1.)).allows(dp.PrivacyBudget(zCDP=(0.25, 0.1)))
 assert not gaussian_threshold.map((2, 1.5, 1.)).allows(dp.PrivacyBudget(zCDP=(0.125, 0.1)))
 assert gaussian_threshold({}) == {}
+
+# At order two the low-rate bound must improve on linear amplification.
+# Reuse the Gaussian above rather than introducing another workload.
+rate = 1. / 64.
+cap = math.log1p(rate**2 / (1. - rate) * math.expm1(0.25))
+assert dp.c.make_poisson(gaussian, rate).check(
+    1, dp.PrivacyBudget(renyiDP=(2., cap + 1e-12, 0.)))
