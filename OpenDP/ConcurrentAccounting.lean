@@ -9,7 +9,39 @@ open scoped ENNReal
 
 namespace OpenDP
 
+open FloatLib.Floats.Formats.BinaryInterchange
+
 set_option warningAsError true
+
+/-- Changing a core relation uses the same witness protocols, including
+    when the new relation uses normalization of their transcript laws. -/
+theorem Protocol.StrongMixture.imp (p : Protocol X Q A) (x y : X) (d : Rat)
+    (H K : Law (History Q A) → Law (History Q A) → Prop)
+    (h : p.StrongMixture x y d H)
+    (hk : ∀ u v, u.IsProbability → v.IsProbability → H u v → K u v) :
+    p.StrongMixture x y d K := by
+  obtain ⟨hd,hd1,v,w,hv⟩ := h
+  refine ⟨hd,hd1,v,w,fun analyst n => ?_⟩
+  obtain ⟨hx,hy,hH⟩ := hv analyst n
+  exact ⟨hx,hy,hk _ _ (v.view_probability false analyst n)
+    (v.view_probability true analyst n) hH⟩
+
+/-- Increasing slack never requires choosing a new good protocol.
+    This is needed when a symmetric admission cost takes the maximum
+    of two directional slack coordinates. -/
+theorem Protocol.StrongMixture.weakenSlack {Q : Type} (p : Protocol X Q A) (x y : X)
+    (d e : Rat) (fallback : A)
+    (H : Law (History Q A) → Law (History Q A) → Prop)
+    (h : p.StrongMixture x y d H) (hle : d ≤ e) (he : e < 1) :
+    p.StrongMixture x y e H := by
+  obtain ⟨v,hx,hy,hc⟩ := Protocol.StrongMixture.prefixDomination p x y d H h
+  have hw : 1-slack e ≤ 1-slack d := by
+    apply tsub_le_tsub_left
+    exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hle)
+  exact p.strongMixture_of_prefixDomination x y v e fallback H
+    (h.1.trans hle) he
+    (fun h => (mul_le_mul' hw le_rfl).trans (hx h))
+    (fun h => (mul_le_mul' hw le_rfl).trans (hy h)) hc
 
 /-- A family of directional Rényi-power bounds, all on the same pair
     of laws. A symmetric certificate includes both directions. -/
@@ -17,6 +49,22 @@ def IndexedRenyiBound (order : J → ℝ) (reverse : J → Bool)
     (bound : J → ℝ≥0∞) (p q : Law A) : Prop :=
   ∀ j, (∑' a, (if reverse j then q a else p a)^(order j) *
     (if reverse j then p a else q a)^(1-order j)) ≤ bound j
+
+/-- A stronger moment budget can be weakened coordinatewise without
+    changing the mechanism-level witness. -/
+theorem IndexedRenyiBound.weaken (order : J → ℝ) (reverse : J → Bool)
+    (b c : J → ℝ≥0∞) (p q : Law A) (h : IndexedRenyiBound order reverse b p q)
+    (hle : ∀ j, b j ≤ c j) : IndexedRenyiBound order reverse c p q :=
+  fun j => (h j).trans (hle j)
+
+/-- A full concentrated-DP core supplies any requested finite grid of
+    orders. No new mixture decomposition is needed for grid extraction. -/
+theorem ZCDP.indexedRenyiBound (rho : Rat) (p q : Law A)
+    (h : ZCDP.Holds rho p q) (order : J → ℝ) (ha : ∀ j, 1 < order j) :
+    IndexedRenyiBound order (fun _ => false)
+      (fun j => ENNReal.ofReal (Real.exp ((rho : ℝ)*order j*(order j-1)))) p q := by
+  intro j
+  simpa using h.2.2 (order j) (ha j)
 
 /-- Strong approximate concurrent composition for any common family of
     exact Rényi moment constraints. Good protocols are chosen once,
@@ -99,6 +147,61 @@ theorem concurrent_scalarRenyiFilter (child : I → Protocol X Q A) (x y : X)
       apply Real.exp_le_exp.mpr
       have he : ((cost i).1 : ℝ)+(next.1 : ℝ) = (r.1 : ℝ) := by exact_mod_cast hn.2.1
       rw [← add_mul,he]
+
+/-- Fixed scalar allocations pay the declared slot, not the actual
+    child cost. The public admission predicate may reject a request
+    without consuming the slot. -/
+theorem concurrent_fixedScalarRenyi (child : I → Protocol X Q A) (x y : X)
+    (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
+    (ha : ∀ j, 1 < order j) (hw : ∀ j, 0 ≤ weight j)
+    (cost : I → Rat × Rat) (slots : List (Rat × Rat))
+    (admit : (Rat × Rat) → I → Bool)
+    (hv : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
+    (hD : (scalarMixtureTotal slots).2 < 1)
+    (hfit : ∀ b i, admit b i = true → (cost i).1 ≤ b.1 ∧ (cost i).2 ≤ b.2)
+    (hcost : ∀ i, (child i).StrongMixture x y (cost i).2
+      (IndexedRenyiBound order reverse
+        (fun j => ENNReal.ofReal (Real.exp (((cost i).1 : ℝ)*weight j))))) :
+    (concurrentProtocol child (fixedSlotCharge admit) slots).StrongMixture x y
+      (scalarMixtureTotal slots).2 (IndexedRenyiBound order reverse
+        (fun j => ENNReal.ofReal (Real.exp (((scalarMixtureTotal slots).1 : ℝ)*weight j)))) := by
+  let valid : List (Rat × Rat) → Prop := fun r => ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1
+  apply concurrent_strongRenyi child x y order reverse ha
+    (fun i j => ENNReal.ofReal (Real.exp (((cost i).1 : ℝ)*weight j)))
+    (fun r j => ENNReal.ofReal (Real.exp (((scalarMixtureTotal r).1 : ℝ)*weight j)))
+    (fun i => (cost i).2) (fun r => 1-slack (scalarMixtureTotal r).2)
+    (fixedSlotCharge admit) slots valid _ (scalarMixtureTotal_valid slots hv).2.1 hD
+    hv le_rfl (fun _ _ => tsub_le_self) ?_ ?_ hcost
+  · intro r hr j
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr
+      (mul_nonneg (by exact_mod_cast (scalarMixtureTotal_valid r hr).1) (hw j)))
+  · intro r i next hr h
+    cases r with
+    | nil => simp [fixedSlotCharge] at h
+    | cons b rest =>
+      by_cases hb : admit b i = true
+      · have hn : rest = next := by simpa [fixedSlotCharge,hb] using h
+        subst next
+        have hbv := hr b (by simp)
+        have hrest : valid rest := fun c hc => hr c (by simp [hc])
+        have ht := scalarMixtureTotal_valid rest hrest
+        have hf := hfit b i hb
+        refine ⟨hrest,?_,?_⟩
+        · change 1-slack (productSlack b.2 (scalarMixtureTotal rest).2) ≤ _
+          rw [productSlack_weight _ _ hbv.2.1 hbv.2.2 ht.2.1 ht.2.2]
+          exact mul_le_mul' (tsub_le_tsub_left
+            (ENNReal.ofReal_le_ofReal (by exact_mod_cast hf.2)) _) le_rfl
+        · intro j
+          rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+          apply ENNReal.ofReal_le_ofReal
+          apply Real.exp_le_exp.mpr
+          change ((cost i).1 : ℝ)*weight j + ((scalarMixtureTotal rest).1 : ℝ)*weight j ≤
+            ((b.1+(scalarMixtureTotal rest).1 : Rat) : ℝ)*weight j
+          rw [Rat.cast_add,add_mul]
+          have hf' : ((cost i).1 : ℝ) ≤ (b.1 : ℝ) := by exact_mod_cast hf.1
+          exact add_le_add (mul_le_mul_of_nonneg_right hf' (hw j)) le_rfl
+      · simp [fixedSlotCharge,hb] at h
 
 /-- Full zCDP order family. The same witness must satisfy every
     directional moment in the requested family. -/
@@ -264,5 +367,107 @@ theorem revealProtocol_strongRenyi (Q : Type) (reply : X → Law A)
       (IndexedRenyiBound order reverse bound) :=
   revealProtocol_strongMixture Q reply hreply x y delta _ _ h hd1
     (fun p q hp hq h f => IndexedRenyiBound.push order reverse bound ha p q hp hq h f)
+
+/-- Concurrent closure for the existing finite-grid accountant. The
+    directional table of each child supplies one common witness at
+    every requested order. Both directional tables are still charged
+    atomically by the original admission rule. -/
+theorem concurrent_accountantRenyiFilter {orders : Array Numerics.Binary64}
+    (caps : Vector Rat orders.size) (delta : Rat) (hd0 : 0 ≤ delta) (hd : delta < 1)
+    (hsize : 0 < orders.size)
+    (child : I → Protocol X Q A) (x y : X) (reverse : Bool)
+    (guarantee : I → PrivacyGuarantee) (cost : I → RenyiTable orders)
+    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
+      t.fits caps delta = true)
+    (hcostTable : ∀ i, (if reverse then (guarantee i).withPureZCDP.reverse
+      else (guarantee i).withPureZCDP.forward).mixtureTable orders = some (cost i))
+    (hcost : ∀ i, (child i).StrongMixture x y (cost i).delta
+      (IndexedRenyiBound
+        (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
+          (j.val.2 : ℝ)) (fun _ => false)
+        (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
+          Model.toReal (cost i).values[j.val.1.val]))))) :
+    (concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
+      (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
+      (IndexedRenyiBound
+        (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
+          (j.val.2 : ℝ)) (fun _ => false)
+        (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
+          (caps[j.val.1.val] : ℝ))))) := by
+  let J := {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2}
+  let alpha (i : J) : ℝ := (i.val.2 : ℝ)
+  have ha (i : J) : 1 < alpha i := by
+    change (1 : ℝ) < (i.val.2 : ℝ)
+    exact_mod_cast i.property.2
+  let i0 : Fin orders.size := ⟨0,hsize⟩
+  let initial := MultiDPAccountant.exactRDPZero orders
+  let admit (s : MultiDPAccountant orders) (i : I) := s.addRDPWithin (guarantee i) caps delta
+  let valid (s : MultiDPAccountant orders) :=
+    ∃ t, s.directionTable reverse = some t ∧ t.fits caps delta = true
+  let potential (s : MultiDPAccountant orders) (i : J) : ℝ :=
+    match s.directionTable reverse with
+    | some t => (alpha i-1)*((caps[i.val.1.val] : ℝ)-Model.toReal t.values[i.val.1.val])
+    | none => 0
+  let slackLeft (s : MultiDPAccountant orders) : Rat :=
+    match s.directionTable reverse with
+    | some t => remainingMixtureSlack delta t.delta
+    | none => 0
+  have hv : valid initial := by
+    let t : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
+    have ht : initial.directionTable reverse = some t := by cases reverse <;> rfl
+    exact ⟨t,ht,hinit t ht⟩
+  have hzero (i : J) : potential initial i = (alpha i-1)*(caps[i.val.1.val] : ℝ) := by
+    cases reverse <;> simp [potential,initial,MultiDPAccountant.exactRDPZero,
+      MultiDPAccountant.directionTable,Model.toReal_posZero]
+  have hz : slackLeft initial = delta := by
+    cases reverse <;> simp [slackLeft,initial,MultiDPAccountant.exactRDPZero,
+      MultiDPAccountant.directionTable,remainingMixtureSlack]
+  have hvalid (s : MultiDPAccountant orders) (hs : valid s) :
+      (∀ i, 0 ≤ potential s i) ∧ 0 ≤ slackLeft s ∧ slackLeft s ≤ 1 := by
+    obtain ⟨t,ht,hfit⟩ := hs
+    have hsl := (t.fits_mixture_coordinate caps delta hfit i0).1
+    refine ⟨?_,by simpa [slackLeft,ht] using remainingMixtureSlack_valid delta t.delta hsl.2 hd⟩
+    intro i
+    have hcoord := t.fits_mixture_coordinate caps delta hfit i.val.1
+    simpa [potential,ht] using mul_nonneg (sub_nonneg.mpr (ha i).le)
+      (sub_nonneg.mpr hcoord.2.2.2)
+  have h := concurrent_strongRenyi child x y alpha (fun _ => false) ha
+    (fun i j => ENNReal.ofReal (Real.exp ((alpha j-1)*Model.toReal (cost i).values[j.val.1.val])))
+    (fun s j => ENNReal.ofReal (Real.exp (potential s j)))
+    (fun i => (cost i).delta) (fun s => 1-slack (slackLeft s))
+    admit initial valid delta hd0 hd hv (by rw [hz])
+    (fun _ _ => tsub_le_self) (fun s hs j => by
+      rw [← ENNReal.ofReal_one]
+      exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr ((hvalid s hs).1 j)))
+    (by
+      intro s i next hs hadmit
+      obtain ⟨spent,c,out,hspent,hc,hadd,hout⟩ :=
+        s.addRDPWithin_step next (guarantee i) caps delta hadmit reverse
+      have he : c = cost i := Option.some.inj (hc.symm.trans (hcostTable i))
+      subst c
+      obtain ⟨t,ht,hfit⟩ := hs
+      have he : t = spent := Option.some.inj (ht.symm.trans hspent)
+      subst t
+      obtain ⟨hn,hcδ,hdelta,_,_⟩ := spent.addWithin_mixture_coordinate (cost i) out caps delta hadd i0
+      have hvnext : valid next := ⟨out,hout,hn⟩
+      refine ⟨hvnext,?_,?_⟩
+      · have hs' := (spent.fits_mixture_coordinate caps delta hfit i0).1
+        have ho := (out.fits_mixture_coordinate caps delta hn i0).1
+        have hcharge := remainingMixtureSlack_charge delta spent.delta (cost i).delta hs'.2
+          (hdelta ▸ ho.2) hd
+        have hnext := (hvalid next hvnext).2
+        simp only [slackLeft,hspent,hout] at hnext ⊢
+        rw [hdelta] at hnext ⊢
+        rw [← hcharge,productSlack_weight _ _ hcδ.1 (hcδ.2.trans hd.le) hnext.1 hnext.2]
+      · intro j
+        have hb := (spent.addWithin_mixture_coordinate (cost i) out caps delta hadd j.val.1).2.2.2.2
+        rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+        apply ENNReal.ofReal_le_ofReal
+        apply Real.exp_le_exp.mpr
+        simp only [potential,hspent,hout]
+        rw [← mul_add]
+        exact mul_le_mul_of_nonneg_left hb (sub_nonneg.mpr (ha j).le))
+    hcost
+  simpa only [hzero] using h
 
 end OpenDP

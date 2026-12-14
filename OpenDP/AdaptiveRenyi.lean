@@ -670,7 +670,7 @@ def exactRDPInitial (orders : Array Numerics.Binary64) (caps : Vector Rat orders
 
 /-- Expose the two successful coordinate updates from the single admission
     decision. A missing or overflowing table on either side rejects both. -/
-private theorem MultiDPAccountant.addRDPWithin_step {orders : Array Numerics.Binary64}
+theorem MultiDPAccountant.addRDPWithin_step {orders : Array Numerics.Binary64}
     (a next : MultiDPAccountant orders) (g : PrivacyGuarantee)
     (caps : Vector Rat orders.size) (delta : Rat)
     (h : a.addRDPWithin g caps delta = some next) (reverse : Bool) :

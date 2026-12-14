@@ -657,6 +657,39 @@ assert loss.fits(rdp_cap)
 assert not loss.fits(dp.PrivacyBudget(renyiDP=(4., 1., 14/64)))
 assert loss.renyi_dp(4.) == float("inf")
 
+# Nested capped queryables charge declared caps at creation, even if the
+# child has not answered yet. Exhausting a parent must not revoke children.
+nested_filter = dp.c.make_privacy_filter(odo, 1, rdp_slot)
+nested_fixed = dp.c.make_adaptive_composition(domain, metric, 1, [rdp_slot])
+parent = rdp_filter(-4)
+left = parent(nested_filter)
+assert parent.privacy_loss(1).approx_renyi_dp(4.) == (0.5, 0.125)
+assert left.privacy_loss(1).approx_renyi_dp(4.) == (0., 0.)
+right = parent(nested_fixed)
+assert parent.privacy_loss(1).fits(rdp_cap)
+try:
+    parent(nested_filter)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("parent did not reserve the full child cap")
+grandchild = left(nested_fixed)
+assert right(rdp_child) == 0
+assert grandchild(rdp_child) == 0
+assert left.privacy_loss(1).fits(rdp_slot)
+assert parent.privacy_loss(1).approx_renyi_dp(4.) == (1., 15/64)
+
+# An uncapped odometer has no concurrent fixed-cap guarantee.
+uncapped = odo(-4)
+try:
+    uncapped(nested_filter)
+except dp.OpenDPException as exc:
+    assert exc.variant == "Type"
+else:
+    raise AssertionError("uncapped odometer accepted an interactive child")
+assert uncapped.privacy_loss(1).approx_renyi_dp(4.) == (0., 0.)
+
+
 
 
 
