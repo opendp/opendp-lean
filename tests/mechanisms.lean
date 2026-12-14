@@ -200,6 +200,20 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
       (makeDiscreteGaussianFloat {} .unit 0).isNone && (makeDiscreteGaussianFloat {} .unit Float.inf).isNone do
     throw (IO.userError "Gaussian privacy map or scale validation")
 
+-- The analytical Gaussian profile is strictly tighter than its native
+-- zCDP conversion at this sensitivity and scale.
+#eval show IO Unit from do
+  let some m := makeDiscreteGaussianFloat {} .unit 3
+    | throw (IO.userError "Gaussian constructor rejected")
+  let g := m.map (3 : Nat)
+  let some p := g.forward.profile
+    | throw (IO.userError "Gaussian profile missing")
+  let some ys := p.logDelta #[Numerics.ofFloat 1]
+    | throw (IO.userError "Gaussian profile rejected")
+  let d := Float.exp (Numerics.toFloat ys[0]!)
+  unless 0.12 < d && d < 0.14 do
+    throw (IO.userError s!"Gaussian profile delta: {d}")
+
 -- Directional composition retains opposing asymmetries until reporting.
 #eval show IO Unit from do
   let a : PrivacyGuarantee := ⟨DirectionalGuarantee.pureDP (Numerics.ofFloat 1),

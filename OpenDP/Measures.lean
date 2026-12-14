@@ -1481,6 +1481,115 @@ theorem hockeyStick_le (p q : Law A) (hq : q.IsProbability)
   rw [hmass,add_comm (c*q.mass event) k] at hh
   exact (ENNReal.add_le_add_iff_right (ENNReal.mul_ne_top hc hqfin)).mp hh
 
+section LocationProfile
+
+variable (P : Int → Law Int)
+  (hshift : ∀ x z, P x z = P 0 (z-x))
+  (hmono : ∀ u v : Int, u.natAbs ≤ v.natAbs → P 0 v ≤ P 0 u)
+
+include hshift hmono
+
+private theorem locationHockeyStick_mono
+    (k d : Nat) (hk : k ≤ d) (c : ℝ≥0∞) (hc : 1 ≤ c) (z : Int) :
+    (P 0 z-c*P (k : Int) z) ≤ (P 0 z-c*P (d : Int) z) := by
+  rw [hshift (k : Int) z,hshift (d : Int) z]
+  by_cases hz : z ≤ (k : Int)
+  · have h : (z-(k : Int)).natAbs ≤ (z-(d : Int)).natAbs := by omega
+    exact tsub_le_tsub_left (mul_le_mul' le_rfl (hmono _ _ h)) _
+  · have h : (z-(k : Int)).natAbs ≤ z.natAbs := by omega
+    have hp : P 0 z ≤ c*P 0 (z-(k : Int)) := by
+      calc
+        _ ≤ P 0 (z-(k : Int)) := hmono _ _ h
+        _ = 1*P 0 (z-(k : Int)) := (one_mul _).symm
+        _ ≤ _ := mul_le_mul' hc le_rfl
+    rw [tsub_eq_zero_of_le hp]
+    exact bot_le
+
+private theorem locationBound_of_endpoint
+    (hnorm : ∀ x, (P x).IsProbability)
+    (k d : Nat) (hk : k ≤ d) (c delta : ℝ≥0∞) (hc : 1 ≤ c) (hf : c ≠ ∞)
+    (h : ∀ event, (P 0).mass event ≤ c*(P (d : Int)).mass event+delta)
+    (event : Int → Bool) :
+    (P 0).mass event ≤ c*(P (k : Int)).mass event+delta := by
+  let p := P 0
+  let q := P (k : Int)
+  let r := P (d : Int)
+  have hres : (∑' z,(p z-c*q z)) ≤ delta :=
+    (tsum_le_tsum (locationHockeyStick_mono P hshift hmono k d hk c hc)).trans
+      (hockeyStick_le p r (hnorm _) c delta hf h)
+  change p.mass event ≤ c*q.mass event+delta
+  calc
+    _ ≤ c*q.mass event+(∑' z,(p z-c*q z)) := by
+      unfold Law.mass
+      rw [← ENNReal.tsum_mul_left,← tsum_add]
+      apply tsum_le_tsum
+      intro z
+      cases hz : event z
+      · simp [hz]
+      · simp only [hz,ite_true]
+        exact le_add_tsub
+    _ ≤ _ := add_le_add le_rfl hres
+
+private theorem locationIsometry_mass
+    (x y : Int) (rev : Bool) (event : Int → Bool) :
+    (P (x+(if rev then -y else y))).mass event =
+      (P y).mass (fun z => event (x+(if rev then -z else z))) := by
+  let f (z : Int) := x+(if rev then -z else z)
+  let e : Int ≃ Int :=
+    { toFun := f
+      invFun := fun z => if rev then x-z else z-x
+      left_inv := fun z => by cases rev <;> dsimp [f] <;> omega
+      right_inv := fun z => by cases rev <;> dsimp [f] <;> omega }
+  unfold Law.mass
+  rw [← e.tsum_eq]
+  apply tsum_congr
+  intro z
+  have h : P (f y) (f z) = P y z := by
+    rw [hshift (f y) (f z),hshift y z]
+    cases rev
+    · have he : f z-f y = z-y := by dsimp [f]; omega
+      rw [he]
+    · have he : f z-f y = -(z-y) := by dsimp [f]; omega
+      rw [he]
+      exact le_antisymm (hmono _ _ (by omega)) (hmono _ _ (by omega))
+  change (if event (f z) then P (f y) (f z) else 0) = _
+  rw [h]
+
+/-- For symmetric unimodal integer noise, the sensitivity endpoint
+    controls every pair of locations at distance at most d. -/
+theorem Law.locationProfile_bound
+    (hnorm : ∀ x, (P x).IsProbability)
+    (x y : Int) (d : Nat) (h₁ : x ≤ y+(d : Int)) (h₂ : y ≤ x+(d : Int))
+    (c delta : ℝ≥0∞) (hc : 1 ≤ c) (hf : c ≠ ∞)
+    (h : ∀ event, (P 0).mass event ≤ c*(P (d : Int)).mass event+delta)
+    (event : Int → Bool) :
+    (P x).mass event ≤ c*(P y).mass event+delta := by
+  let k := (y-x).natAbs
+  let rev := decide (y < x)
+  have hk : k ≤ d := by dsimp [k]; omega
+  have hy : y = x+(if rev then -(k : Int) else (k : Int)) := by
+    by_cases h : y < x
+    · have hr : rev = true := decide_eq_true h
+      rw [hr]
+      change y = x-((k : Int))
+      dsimp [k]
+      omega
+    · have hr : rev = false := decide_eq_false h
+      rw [hr]
+      change y = x+(k : Int)
+      dsimp [k]
+      omega
+  have hp := locationIsometry_mass P hshift hmono x 0 rev event
+  have hq := locationIsometry_mass P hshift hmono x (k : Int) rev event
+  rw [← hy] at hq
+  have hzero : x+(if rev then -(0 : Int) else 0) = x := by
+    cases rev <;> simp
+  rw [hzero] at hp
+  rw [hp,hq]
+  exact locationBound_of_endpoint P hshift hmono hnorm k d hk c delta hc hf h _
+
+end LocationProfile
+
 /-- Independent products retain the clipped good mass in the cross terms. -/
 private theorem hockeyStick_product (p q : Law A) (r s : Law B)
     (hp : p.IsProbability) (hq : q.IsProbability)
