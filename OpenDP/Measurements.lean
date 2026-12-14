@@ -6,3 +6,4 @@ public import OpenDP.Measurements.Selection
 
 public import OpenDP.Measurements.Threshold
 public import OpenDP.Samplers.NegativeBinomial
+public import OpenDP.Samplers.NegativeBinomialMean
