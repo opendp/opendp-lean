@@ -1,0 +1,120 @@
+module
+
+public import OpenDP.ConcurrentRenyi
+public import OpenDP.AdaptiveRenyi
+
+@[expose] public section
+
+open scoped ENNReal
+
+namespace OpenDP
+
+set_option warningAsError true
+
+/-- A family of directional Rényi-power bounds, all on the same pair
+    of laws. A symmetric certificate includes both directions. -/
+def IndexedRenyiBound (order : J → ℝ) (reverse : J → Bool)
+    (bound : J → ℝ≥0∞) (p q : Law A) : Prop :=
+  ∀ j, (∑' a, (if reverse j then q a else p a)^(order j) *
+    (if reverse j then p a else q a)^(1-order j)) ≤ bound j
+
+/-- Strong approximate concurrent composition for any common family of
+    exact Rényi moment constraints. Good protocols are chosen once,
+    before selecting either the analyst, the direction or the order. -/
+theorem concurrent_strongRenyi (child : I → Protocol X Q A) (x y : X)
+    (order : J → ℝ) (reverse : J → Bool) (ha : ∀ j, 1 < order j)
+    (cost : I → J → ℝ≥0∞) (remaining : R → J → ℝ≥0∞)
+    (delta : I → Rat) (slackRemaining : R → ℝ≥0∞)
+    (admit : R → I → Option R) (initial : R) (valid : R → Prop)
+    (D : Rat) (hD0 : 0 ≤ D) (hD1 : D < 1)
+    (hinit : valid initial) (hD : 1-slack D ≤ slackRemaining initial)
+    (hrange : ∀ r, valid r → slackRemaining r ≤ 1)
+    (hrem : ∀ r, valid r → ∀ j, 1 ≤ remaining r j)
+    (hcharge : ∀ r i next, valid r → admit r i = some next →
+      valid next ∧ slackRemaining r ≤ (1-slack (delta i))*slackRemaining next ∧
+      ∀ j, cost i j * remaining next j ≤ remaining r j)
+    (hcost : ∀ i, (child i).StrongMixture x y (delta i)
+      (IndexedRenyiBound order reverse (cost i))) :
+    (concurrentProtocol child admit initial).StrongMixture x y D
+      (IndexedRenyiBound order reverse (remaining initial)) := by
+  classical
+  choose good hx hy hc using fun i =>
+    Protocol.StrongMixture.prefixDomination (child i) x y (delta i)
+      (IndexedRenyiBound order reverse (cost i)) (hcost i)
+  apply concurrent_strongMixture_of_exact child good x y admit initial delta
+    slackRemaining valid D hD0 hD1 hinit hD hrange
+    (fun r i next hv h => ⟨(hcharge r i next hv h).1,(hcharge r i next hv h).2.1⟩) hx hy
+  intro analyst n j
+  cases he : reverse j with
+  | false =>
+    simpa [he] using
+      concurrent_exactRenyiMoment good false true (order j) (ha j)
+        (fun i => cost i j) (fun r => remaining r j) admit initial valid hinit
+        (fun r hv => hrem r hv j)
+        (fun r i next hv h => ⟨(hcharge r i next hv h).1,(hcharge r i next hv h).2.2 j⟩)
+        (fun i a n => by simpa [he] using hc i a n j)
+        analyst n
+  | true =>
+    simpa [he] using
+      concurrent_exactRenyiMoment good true false (order j) (ha j)
+        (fun i => cost i j) (fun r => remaining r j) admit initial valid hinit
+        (fun r hv => hrem r hv j)
+        (fun r i next hv h => ⟨(hcharge r i next hv h).1,(hcharge r i next hv h).2.2 j⟩)
+        (fun i a n => by simpa [he] using hc i a n j)
+        analyst n
+
+/-- The additive scalar coordinate can be a single RDP parameter or a
+    zCDP parameter. Nonnegative weights select the corresponding
+    exponent for every order, with one common mixture decomposition. -/
+theorem concurrent_scalarRenyiFilter (child : I → Protocol X Q A) (x y : X)
+    (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
+    (ha : ∀ j, 1 < order j) (hw : ∀ j, 0 ≤ weight j)
+    (cost : I → Rat × Rat) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (hcost : ∀ i, (child i).StrongMixture x y (cost i).2
+      (IndexedRenyiBound order reverse
+        (fun j => ENNReal.ofReal (Real.exp (((cost i).1 : ℝ)*weight j))))) :
+    (concurrentProtocol child (fun r i => scalarBudgetCharge r (cost i)) budget).StrongMixture
+      x y budget.2 (IndexedRenyiBound order reverse
+        (fun j => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*weight j)))) := by
+  let valid : Rat × Rat → Prop := fun r => 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1
+  apply concurrent_strongRenyi child x y order reverse ha
+    (fun i j => ENNReal.ofReal (Real.exp (((cost i).1 : ℝ)*weight j)))
+    (fun r j => ENNReal.ofReal (Real.exp ((r.1 : ℝ)*weight j)))
+    (fun i => (cost i).2) (fun r => 1-slack r.2)
+    (fun r i => scalarBudgetCharge r (cost i)) budget valid budget.2 hb.2.1 hb.2.2
+    ⟨hb.1,hb.2.1,hb.2.2.le⟩ le_rfl (fun _ _ => tsub_le_self) ?_ ?_ hcost
+  · intro r hr j
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr
+      (mul_nonneg (by exact_mod_cast hr.1) (hw j)))
+  · intro r i next hr h
+    have hn := scalarBudgetCharge_sound r (cost i) next h
+    refine ⟨hn.1,?_,?_⟩
+    · have hd := hcost i
+      rw [← hn.2.2,productSlack_weight _ _ hd.1 hd.2.1.le hn.1.2.1 hn.1.2.2]
+    · intro j
+      rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+      apply ENNReal.ofReal_le_ofReal
+      apply Real.exp_le_exp.mpr
+      have he : ((cost i).1 : ℝ)+(next.1 : ℝ) = (r.1 : ℝ) := by exact_mod_cast hn.2.1
+      rw [← add_mul,he]
+
+/-- Full zCDP order family. The same witness must satisfy every
+    directional moment in the requested family. -/
+theorem concurrent_zCDPFilter (child : I → Protocol X Q A) (x y : X)
+    (reverse : Bool) (cost : I → Rat × Rat) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (hcost : ∀ i, (child i).StrongMixture x y (cost i).2
+      (IndexedRenyiBound (fun a : {a : ℝ // 1 < a} => a.val) (fun _ => reverse)
+        (fun a => ENNReal.ofReal (Real.exp (((cost i).1 : ℝ)*a.val*(a.val-1)))))) :
+    (concurrentProtocol child (fun r i => scalarBudgetCharge r (cost i)) budget).StrongMixture
+      x y budget.2 (IndexedRenyiBound (fun a : {a : ℝ // 1 < a} => a.val) (fun _ => reverse)
+        (fun a => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*a.val*(a.val-1))))) := by
+  simpa only [mul_assoc] using concurrent_scalarRenyiFilter child x y
+    (fun a : {a : ℝ // 1 < a} => a.val) (fun _ => reverse)
+    (fun a => a.val*(a.val-1)) (fun a => a.property)
+    (fun a => mul_nonneg (by linarith [a.property]) (by linarith [a.property]))
+    cost budget hb (fun i => by simpa only [mul_assoc] using hcost i)
+
+end OpenDP
