@@ -8,6 +8,7 @@ public import OpenDP.Measurements.Vector
 public import OpenDP.Measurements.Unsigned
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
+public import OpenDP.Protocols
 public import OpenDP.PLD.Convolution
 
 @[expose] public section
