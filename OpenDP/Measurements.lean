@@ -9,3 +9,5 @@ public import OpenDP.Measurements.Threshold
 public import OpenDP.Measurements.PoissonSampling
 
 public import OpenDP.Measurements.PoissonCoupling
+
+public import OpenDP.Measurements.Amplification
