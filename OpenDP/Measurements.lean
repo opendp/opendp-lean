@@ -9,3 +9,4 @@ public import OpenDP.Measurements.PrivateCandidateMaximum
 public import OpenDP.Measurements.PrivateCandidateWeight
 public import OpenDP.Measurements.PrivateCandidatePure
 public import OpenDP.Measurements.PrivateCandidateNegativeBinomial
+public import OpenDP.Measurements.PrivateCandidateShiftedRatio

@@ -62,22 +62,18 @@ theorem candidateMass_tail_dom (p q : Sampler A) (hp : p.Normalized) (hq : q.Nor
     reverse-direction probability ratio of the complementary event.
     Here r is the geometric continuation probability, and s=1+eta. -/
 theorem candidateDerivative_dom (r s m c x y : ℝ)
-    (hr : 0 ≤ r ∧ r < 1) (hs : 0 ≤ s) (hm : 0 ≤ m) (hc : 1 ≤ c)
-    (hx : 0 ≤ x ∧ x ≤ 1) (hy : 0 ≤ y ∧ y ≤ 1)
-    (h : 1-y ≤ c*(1-x)) :
+    (hr : 0 ≤ r ∧ r < 1) (hs : 0 ≤ s) (hm : 0 ≤ m) (hc : 0 ≤ c)
+    (hx : x ≤ 1) (hy : y ≤ 1)
+    (hden : 1-r*y ≤ c*(1-r*x)) :
     m*((1-r)/(1-r*x))^s ≤ c^s*(m*((1-r)/(1-r*y))^s) := by
-  have hxp : 0 < 1-r*x := sub_pos.mpr ((mul_le_of_le_one_right hr.1 hx.2).trans_lt hr.2)
-  have hyp : 0 < 1-r*y := sub_pos.mpr ((mul_le_of_le_one_right hr.1 hy.2).trans_lt hr.2)
-  have hden : 1-r*y ≤ c*(1-r*x) := by
-    have h1 := mul_le_mul_of_nonneg_left h hr.1
-    have h2 := mul_le_mul_of_nonneg_right hc (sub_nonneg.mpr hr.2.le)
-    nlinarith only [h1,h2]
+  have hxp : 0 < 1-r*x := sub_pos.mpr ((mul_le_of_le_one_right hr.1 hx).trans_lt hr.2)
+  have hyp : 0 < 1-r*y := sub_pos.mpr ((mul_le_of_le_one_right hr.1 hy).trans_lt hr.2)
   have hfrac : (1-r)/(1-r*x) ≤ c*((1-r)/(1-r*y)) := by
     rw [show c*((1-r)/(1-r*y)) = c*(1-r)/(1-r*y) by ring]
     apply (div_le_div_iff₀ hxp hyp).2
     nlinarith only [mul_le_mul_of_nonneg_left hden (sub_nonneg.mpr hr.2.le)]
   have hpow := Real.rpow_le_rpow (div_nonneg (sub_nonneg.mpr hr.2.le) hxp.le) hfrac hs
-  rw [Real.mul_rpow (by linarith : 0 ≤ c)
+  rw [Real.mul_rpow hc
     (div_nonneg (sub_nonneg.mpr hr.2.le) hyp.le)] at hpow
   calc
     _ ≤ m*(c^s*((1-r)/(1-r*y))^s) := mul_le_mul_of_nonneg_left hpow hm
@@ -87,9 +83,9 @@ theorem candidateDerivative_dom (r s m c x y : ℝ)
     interpolated CDFs. The same parameter is used on both sides, so
     the discrete tie intervals need not have equal lengths. -/
 theorem candidateWeightIntegral_dom (r s m c lp up lq uq : ℝ)
-    (hr : 0 ≤ r ∧ r < 1) (hs : 0 ≤ s) (hm : 0 ≤ m) (hc : 1 ≤ c)
+    (hr : 0 ≤ r ∧ r < 1) (hs : 0 ≤ s) (hm : 0 ≤ m) (hc : 0 ≤ c)
     (hp : 0 ≤ lp ∧ lp ≤ up ∧ up ≤ 1) (hq : 0 ≤ lq ∧ lq ≤ uq ∧ uq ≤ 1)
-    (hl : 1-lq ≤ c*(1-lp)) (hu : 1-uq ≤ c*(1-up)) :
+    (hl : 1-r*lq ≤ c*(1-r*lp)) (hu : 1-r*uq ≤ c*(1-r*up)) :
     (∫ t : ℝ in (0 : ℝ)..1, m*((1-r)/(1-r*(lp+(up-lp)*t)))^s) ≤
       c^s*(∫ t : ℝ in (0 : ℝ)..1, m*((1-r)/(1-r*(lq+(uq-lq)*t)))^s) := by
   let f (l u t : ℝ) := m*((1-r)/(1-r*(l+(u-l)*t)))^s
@@ -121,9 +117,65 @@ theorem candidateWeightIntegral_dom (r s m c lp up lq uq : ℝ)
   have ht0 := mul_le_mul_of_nonneg_right hl (sub_nonneg.mpr ht.2)
   have ht1 := mul_le_mul_of_nonneg_right hu ht.1
   apply candidateDerivative_dom r s m c _ _ hr hs hm hc
-    (hinterval lp up hp t ht) (hinterval lq uq hq t ht)
+    (hinterval lp up hp t ht).2 (hinterval lq uq hq t ht).2
   nlinarith only [ht0,ht1]
 
+
+/-- The analytic derivative comparison lifts directly to the discrete
+    maximum weights. Both pure and Rényi accounting use this lemma. -/
+theorem candidateWeight_dom (count : Sampler Nat) (r s m c : ℝ)
+    (lp up lq uq : ℝ≥0∞)
+    (hr : 0 ≤ r ∧ r < 1) (hs : 0 ≤ s) (hm : 0 ≤ m) (hc : 0 ≤ c)
+    (hp : lp ≤ up ∧ up ≤ 1) (hq : lq ≤ uq ∧ uq ≤ 1)
+    (hl : 1-r*lq.toReal ≤ c*(1-r*lp.toReal))
+    (hu : 1-r*uq.toReal ≤ c*(1-r*up.toReal))
+    (hderiv : ∀ t ∈ Set.Icc (0 : ℝ) 1,
+      HasSum (fun n : Nat => (n+1 : ℝ)*(count.law (n+1)).toReal*t^n)
+        (m*((1-r)/(1-r*t))^s)) :
+    randomMaximumWeight count lp up ≤
+      ENNReal.ofReal (c^s)*randomMaximumWeight count lq uq := by
+  have realBounds (l u : ℝ≥0∞) (h : l ≤ u ∧ u ≤ 1) :
+      0 ≤ l.toReal ∧ l.toReal ≤ u.toReal ∧ u.toReal ≤ 1 :=
+    ⟨ENNReal.toReal_nonneg,ENNReal.toReal_mono
+      (ne_top_of_le_ne_top (by simp) h.2) h.1,
+      by simpa using ENNReal.toReal_mono (by simp : (1 : ℝ≥0∞) ≠ ∞) h.2⟩
+  obtain ⟨hpf,hpi⟩ := randomMaximumWeight_integral count lp up hp.1 hp.2
+    (fun t => m*((1-r)/(1-r*t))^s) hderiv
+  obtain ⟨hqf,hqi⟩ := randomMaximumWeight_integral count lq uq hq.1 hq.2
+    (fun t => m*((1-r)/(1-r*t))^s) hderiv
+  have hw := candidateWeightIntegral_dom r s m c lp.toReal up.toReal lq.toReal uq.toReal
+    hr hs hm hc (realBounds lp up hp) (realBounds lq uq hq) hl hu
+  rw [← hpi,← hqi] at hw
+  have hw' := ENNReal.ofReal_le_ofReal hw
+  rw [ENNReal.ofReal_toReal hpf,ENNReal.ofReal_mul (Real.rpow_nonneg hc _),
+    ENNReal.ofReal_toReal hqf] at hw'
+  exact hw'
+
+/-- The expected count bounds every maximum weight. This follows by
+    comparing the derivative to its value at one. -/
+theorem candidateWeight_cap (count : Sampler Nat) (r s m : ℝ) (l u : ℝ≥0∞)
+    (hr : 0 ≤ r ∧ r < 1) (hs : 0 ≤ s) (hm : 0 ≤ m)
+    (hl : l ≤ u) (hu : u ≤ 1)
+    (hderiv : ∀ t ∈ Set.Icc (0 : ℝ) 1,
+      HasSum (fun n : Nat => (n+1 : ℝ)*(count.law (n+1)).toReal*t^n)
+        (m*((1-r)/(1-r*t))^s)) :
+    randomMaximumWeight count l u ≤ ENNReal.ofReal m := by
+  have hle (x : ℝ≥0∞) (hx : x ≤ 1) : 1-r*(1 : ℝ≥0∞).toReal ≤
+      1*(1-r*x.toReal) := by
+    have hx' : x.toReal ≤ 1 := by
+      simpa using ENNReal.toReal_mono (by simp : (1 : ℝ≥0∞) ≠ ∞) hx
+    simp only [ENNReal.toReal_one,mul_one,one_mul]
+    linarith [mul_le_mul_of_nonneg_left hx' hr.1]
+  have h := candidateWeight_dom count r s m 1 l u 1 1 hr hs hm (by norm_num)
+    ⟨hl,hu⟩ ⟨le_rfl,le_rfl⟩ (hle l (hl.trans hu)) (hle u hu) hderiv
+  obtain ⟨hf,hi⟩ := randomMaximumWeight_integral count 1 1 le_rfl le_rfl
+    (fun t => m*((1-r)/(1-r*t))^s) hderiv
+  have hval : (randomMaximumWeight count 1 1).toReal = m := by
+    rw [hi]
+    simp [ne_of_gt (sub_pos.mpr hr.2)]
+  have hval' : randomMaximumWeight count 1 1 = ENNReal.ofReal m := by
+    rw [← hval,ENNReal.ofReal_toReal hf]
+  simpa [hval'] using h
 
 /-- Directional privacy of a random maximum with negative-binomial
     derivative shape. Forward and reverse bounds need not coincide.
@@ -165,24 +217,22 @@ theorem randomMaximum_pure [LinearOrder S] (count : Sampler Nat) (p q : Sampler 
       · simp [el,eu,ha,ha.le]
       · simp [el,ha]
     have hu (v : Sampler A) : u v ≤ 1 := candidateMass_le_one v eu
-    have huf (v : Sampler A) : u v ≠ ∞ := ne_top_of_le_ne_top (by simp) (hu v)
-    have hreal (v : Sampler A) :
-        0 ≤ (l v).toReal ∧ (l v).toReal ≤ (u v).toReal ∧ (u v).toReal ≤ 1 :=
-      ⟨ENNReal.toReal_nonneg,ENNReal.toReal_mono (huf v) (hlu v),
-        by simpa using ENNReal.toReal_mono (by simp : (1 : ℝ≥0∞) ≠ ∞) (hu v)⟩
-    obtain ⟨hpf,hpi⟩ := randomMaximumWeight_integral count (l p) (u p)
-      (hlu p) (hu p) (fun t => m*((1-r)/(1-r*t))^s) hderiv
-    obtain ⟨hqf,hqi⟩ := randomMaximumWeight_integral count (l q) (u q)
-      (hlu q) (hu q) (fun t => m*((1-r)/(1-r*t))^s) hderiv
-    have hw := candidateWeightIntegral_dom r s m cr
-      (l p).toReal (u p).toReal (l q).toReal (u q).toReal
-      hr hs hm hb (hreal p) (hreal q)
-      (candidateMass_tail_dom p q hp hq cr hd hreverse el)
-      (candidateMass_tail_dom p q hp hq cr hd hreverse eu)
-    rw [← hpi,← hqi] at hw
-    have hw' := ENNReal.ofReal_le_ofReal hw
-    rw [ENNReal.ofReal_toReal hpf,ENNReal.ofReal_mul (Real.rpow_nonneg hd _),
-      ENNReal.ofReal_toReal hqf] at hw'
+    have hw' := candidateWeight_dom count r s m cr (l p) (u p) (l q) (u q)
+      hr hs hm hd ⟨hlu p,hu p⟩ ⟨hlu q,hu q⟩
+      (by
+        have h := mul_le_mul_of_nonneg_left
+          (candidateMass_tail_dom p q hp hq cr hd hreverse el) hr.1
+        have h' := mul_le_mul_of_nonneg_right hb (sub_nonneg.mpr hr.2.le)
+        change 1-r*(l q).toReal ≤ cr*(1-r*(l p).toReal)
+        change r*(1-(l q).toReal) ≤ r*(cr*(1-(l p).toReal)) at h
+        nlinarith only [h,h'])
+      (by
+        have h := mul_le_mul_of_nonneg_left
+          (candidateMass_tail_dom p q hp hq cr hd hreverse eu) hr.1
+        have h' := mul_le_mul_of_nonneg_right hb (sub_nonneg.mpr hr.2.le)
+        change 1-r*(u q).toReal ≤ cr*(1-r*(u p).toReal)
+        change r*(1-(u q).toReal) ≤ r*(cr*(1-(u p).toReal)) at h
+        nlinarith only [h,h']) hderiv
     rw [randomMaximum_some,randomMaximum_some]
     change p.law z * randomMaximumWeight count (l p) (u p) ≤
       ENNReal.ofReal (cf*cr^s)*(q.law z*randomMaximumWeight count (l q) (u q))
