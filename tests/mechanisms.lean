@@ -4,7 +4,7 @@ import OpenDP.Measurements.Laplace
 import OpenDP.Measurements.Gaussian
 import OpenDP.Measurements.Vector
 import OpenDP.Accounting
-import OpenDP.PLD.Certification
+import OpenDP.PLD.Profiles
 
 open Lean Elab Command
 open OpenDP
@@ -543,3 +543,16 @@ run_cmd do
   unless 1/3 ≤ f && f < 1/3+1/1000000000 &&
       1/3 ≤ r && r < 1/3+1/1000000000 do
     throw (IO.userError s!"composed randomized-response grid {f}, {r}")
+
+-- Exercise the existing MultiDP batched profile interface, including
+-- negative thresholds reconstructed from the reverse direction.
+#eval show IO Unit from do
+  let g : OpenDP.PLD.Grid := ⟨2,3,2^64,by decide,by decide⟩
+  let profile := Profile.ofDelta fun e =>
+    max 0 ((2 : Rat)/3-(Numerics.shiftedExpUpper (-e))⁻¹/3)
+  let p := PrivacyGuarantee.symmetric { profile := some profile }
+  let some a := OpenDP.PLD.State.ofGuarantee g p
+    | throw (IO.userError "profile-to-PLD conversion")
+  unless 1/3 ≤ a.deltaAt false 1 && a.deltaAt false 1 < 0.34 &&
+      1/3 ≤ a.deltaAt true 1 && a.deltaAt true 1 < 0.34 do
+    throw (IO.userError s!"profile-to-PLD {a.deltaAt false 1}, {a.deltaAt true 1}")
