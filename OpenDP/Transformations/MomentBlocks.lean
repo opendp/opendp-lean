@@ -156,6 +156,31 @@ theorem MomentProductBlock.inner_eq (b : MomentProductBlock d)
   rw [List.sum_map_mul_left,momentProductIndices_sum,List.map_map]
   rfl
 
+/-- Exact squared distance of a list of moment coordinates. -/
+theorem momentDifferenceEnergy_eq {I : Type} (ts : List (MomentTerm I)) (x y : I → Rat) :
+    (ts.map (fun t => (t.exact x-t.exact y)^2)).sum =
+      (ts.map (fun t => (t.exact x)^2)).sum +
+      (ts.map (fun t => (t.exact y)^2)).sum -
+      2*(ts.map (fun t => t.exact x*t.exact y)).sum := by
+  induction ts with
+  | nil => simp
+  | cons t ts ih =>
+    simp only [List.map_cons,List.sum_cons,ih]
+    ring
+
+def momentDifferenceEnergy (d : MomentFieldDomain) (xs ys : Array FloatArray)
+    (t : MomentTerm (MomentFieldIndex d)) : Rat :=
+  (t.exact (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) -
+    t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2
+
+theorem MomentProductBlock.sqBound_nonneg (b : MomentProductBlock d) : 0 ≤ b.sqBound := by
+  unfold MomentProductBlock.sqBound
+  apply mul_nonneg (sq_nonneg _)
+  apply List.prod_nonneg
+  intro q hq
+  obtain ⟨i,_,rfl⟩ := List.mem_map.mp hq
+  exact sq_nonneg _
+
 /-- Squared replacement bounds for ordinary blocks. Constants cancel
     exactly; a Gram has nonnegative inner products; other blocks retain
     the general diameter bound. -/
@@ -198,17 +223,7 @@ theorem MomentProductBlock.replacement_energy_le (b : MomentProductBlock d)
     have hn : 0 ≤ (b.terms.map (fun t => t.exact x*t.exact y)).sum := by
       rw [hi]
       exact mul_nonneg (sq_nonneg _) (mul_self_nonneg _)
-    have hd (ts : List (MomentTerm (MomentFieldIndex d))) :
-        (ts.map (fun t => (t.exact x-t.exact y)^2)).sum =
-          (ts.map (fun t => (t.exact x)^2)).sum +
-          (ts.map (fun t => (t.exact y)^2)).sum -
-          2*(ts.map (fun t => t.exact x*t.exact y)).sum := by
-      induction ts with
-      | nil => simp
-      | cons t ts ih =>
-        simp only [List.map_cons,List.sum_cons,ih]
-        ring
-    rw [hd]
+    rw [momentDifferenceEnergy_eq]
     linarith
   change (b.terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤ _
   unfold MomentProductBlock.replacementSqBound

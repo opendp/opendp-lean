@@ -117,4 +117,127 @@ theorem momentStarDiameterSq_le (g b t : Rat) (hg : 0 ≤ g) (hb : 0 ≤ b)
     rw [mul_add,he]
     nlinarith [sq_nonneg (2*g*t-b)]
 
+/-- The angular objective upper-bounds a replacement once all row norms
+    are relaxed to their public maximum values. -/
+theorem MomentProductBlock.angularDifference_le (b : MomentProductBlock d)
+    (xs ys : Array FloatArray) (hx : Domain.member d xs) (hy : Domain.member d ys) :
+    (b.terms.map (momentDifferenceEnergy d xs ys)).sum ≤
+      2*b.sqBound - 2*b.sqBound*(b.fields.map (momentNormalizedDot d xs ys)).prod := by
+  let x (i : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs i)).getD 0
+  let y (i : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d ys i)).getD 0
+  change (b.terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤ _
+  have hx' : (b.terms.map (fun t => (t.exact x)^2)).sum ≤ b.sqBound := b.energy_le xs hx
+  have hy' : (b.terms.map (fun t => (t.exact y)^2)).sum ≤ b.sqBound := b.energy_le ys hy
+  have hi : (b.terms.map (fun t => t.exact x*t.exact y)).sum =
+      b.sqBound*(b.fields.map (momentNormalizedDot d xs ys)).prod :=
+    b.inner_normalized xs ys hx hy
+  rw [momentDifferenceEnergy_eq,hi]
+  linarith
+
+def momentStarObjective (g b t : Rat) : Rat :=
+  2*(g+b)+2*b*|t|-2*g*t^2
+
+/-- A star certificate records just the two public coefficients of the
+    shared angular objective. The proof composes over a concatenation
+    of blocks, without treating their replacement directions independently. -/
+structure MomentStarCertificate (d : MomentFieldDomain) (center : Fin d.fields.size)
+    (terms : List (MomentTerm (MomentFieldIndex d))) where
+  gram : Rat
+  linear : Rat
+  gram_nonneg : 0 ≤ gram
+  linear_nonneg : 0 ≤ linear
+  bound : ∀ xs ys : Array FloatArray, Domain.member d xs → Domain.member d ys →
+    (terms.map (momentDifferenceEnergy d xs ys)).sum ≤
+      momentStarObjective gram linear (momentNormalizedDot d xs ys center)
+
+def MomentProductBlock.starCertificate? (b : MomentProductBlock d) (center : Fin d.fields.size) :
+    Option (MomentStarCertificate d center b.terms) :=
+  match hf : b.fields with
+  | [] => some ⟨0,0,le_rfl,le_rfl,fun xs ys hx hy => by
+      have h := b.angularDifference_le xs ys hx hy
+      rw [hf] at h
+      simpa [momentStarObjective] using h⟩
+  | [i] =>
+    if hi : i = center then
+      some ⟨0,b.sqBound,le_rfl,b.sqBound_nonneg,fun xs ys hx hy => by
+        let t := momentNormalizedDot d xs ys center
+        have h := b.angularDifference_le xs ys hx hy
+        rw [hf,hi] at h
+        simp only [List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one] at h
+        have ht := mul_le_mul_of_nonneg_left (neg_abs_le t) b.sqBound_nonneg
+        change _ ≤ momentStarObjective 0 b.sqBound t
+        unfold momentStarObjective
+        change _ ≤ 2*b.sqBound - 2*b.sqBound*t at h
+        linarith⟩
+    else none
+  | [i,j] =>
+    if hg : i = center ∧ j = center then
+      some ⟨b.sqBound,0,b.sqBound_nonneg,le_rfl,fun xs ys hx hy => by
+        let t := momentNormalizedDot d xs ys center
+        have h := b.angularDifference_le xs ys hx hy
+        rw [hf,hg.1,hg.2] at h
+        simp only [List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one] at h
+        change _ ≤ 2*b.sqBound - 2*b.sqBound*(t*t) at h
+        change _ ≤ momentStarObjective b.sqBound 0 t
+        unfold momentStarObjective
+        nlinarith⟩
+    else if hc : i = center ∨ j = center then
+      some ⟨0,b.sqBound,le_rfl,b.sqBound_nonneg,fun xs ys hx hy => by
+        let t := momentNormalizedDot d xs ys center
+        let u := momentNormalizedDot d xs ys i
+        let v := momentNormalizedDot d xs ys j
+        have h := b.angularDifference_le xs ys hx hy
+        rw [hf] at h
+        simp only [List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one] at h
+        change _ ≤ 2*b.sqBound - 2*b.sqBound*(u*v) at h
+        have hp : |u*v| ≤ |t| := by
+          change |momentNormalizedDot d xs ys i * momentNormalizedDot d xs ys j| ≤
+            |momentNormalizedDot d xs ys center|
+          rw [abs_mul]
+          rcases hc with hi | hj
+          · rw [hi]
+            exact mul_le_of_le_one_right (abs_nonneg _)
+              (momentNormalizedDot_spec d xs ys hx hy j).1
+          · rw [hj,mul_comm]
+            exact mul_le_of_le_one_right (abs_nonneg _)
+              (momentNormalizedDot_spec d xs ys hx hy i).1
+        have hp' := mul_le_mul_of_nonneg_left
+          ((neg_le_neg hp).trans (neg_abs_le (u*v))) b.sqBound_nonneg
+        change _ ≤ momentStarObjective 0 b.sqBound t
+        unfold momentStarObjective
+        linarith⟩
+    else none
+  | _ => none
+
+def momentStarCertificate? (d : MomentFieldDomain) (center : Fin d.fields.size) :
+    (blocks : List (MomentProductBlock d)) →
+      Option (MomentStarCertificate d center (blocks.flatMap MomentProductBlock.terms))
+  | [] => some ⟨0,0,le_rfl,le_rfl,fun _ _ _ _ => by simp [momentStarObjective]⟩
+  | b::bs => do
+    let a ← b.starCertificate? center
+    let c ← momentStarCertificate? d center bs
+    return {
+      gram := a.gram+c.gram
+      linear := a.linear+c.linear
+      gram_nonneg := add_nonneg a.gram_nonneg c.gram_nonneg
+      linear_nonneg := add_nonneg a.linear_nonneg c.linear_nonneg
+      bound := fun xs ys hx hy => by
+        let t := momentNormalizedDot d xs ys center
+        simp only [List.flatMap_cons,List.map_append,List.sum_append]
+        calc
+          _ ≤ momentStarObjective a.gram a.linear t +
+              momentStarObjective c.gram c.linear t :=
+            add_le_add (a.bound xs ys hx hy) (c.bound xs ys hx hy)
+          _ = _ := by unfold momentStarObjective; ring }
+
+def MomentStarCertificate.diameter (c : MomentStarCertificate d center terms) :
+    {Q : Rat // ∀ xs ys : Array FloatArray, Domain.member d xs → Domain.member d ys →
+      (terms.map (momentDifferenceEnergy d xs ys)).sum ≤ Q} :=
+  ⟨momentStarDiameterSq c.gram c.linear,fun xs ys hx hy => by
+    let t := momentNormalizedDot d xs ys center
+    have h := momentStarDiameterSq_le c.gram c.linear |t| c.gram_nonneg c.linear_nonneg
+      (abs_nonneg _) (momentNormalizedDot_spec d xs ys hx hy center).1
+    rw [sq_abs] at h
+    exact (c.bound xs ys hx hy).trans h⟩
+
 end OpenDP
