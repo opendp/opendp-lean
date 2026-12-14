@@ -27,27 +27,15 @@ def fixedSlotCharge (admit : R → Q → Bool) (slots : List R) (q : Q) : Option
 
 noncomputable def fixedSlotProtocol (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
-    (admit : R → Q → Bool) (slots : List R) : Protocol X Q (Option A) where
-  State := List R
-  init _ := Law.dirac slots
-  step x s q :=
-    match fixedSlotCharge admit s q with
-    | some rest => (reply x q).push (fun a => (rest,some a))
-    | none => Law.dirac (s,none)
-  init_probability _ := Law.dirac_probability _
-  step_probability x s q := by
-    cases fixedSlotCharge admit s q with
-    | none => exact Law.dirac_probability _
-    | some rest => exact Law.push_probability _ (hreply x q) _
+    (admit : R → Q → Bool) (slots : List R) : Protocol X Q (Option A) :=
+  budgetProtocol reply hreply (fixedSlotCharge admit) slots
 
 noncomputable def fixedBudgetProtocol (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
     (cost : Q → Option Rat) (slots : List Rat) : Protocol X Q (Option A) :=
-  fixedSlotProtocol reply hreply (fun e q => match cost q with
-    | none => false
-    | some c => decide (0 ≤ c ∧ c ≤ e)) slots
+  budgetProtocol reply hreply (fun r q => fixedBudgetCharge r (cost q)) slots
 
-private theorem sum_nonneg_slots (slots : List Rat)
+theorem sum_nonneg_slots (slots : List Rat)
     (h : ∀ e ∈ slots, 0 ≤ e) : 0 ≤ slots.sum := by
   induction slots with
   | nil => simp
@@ -98,16 +86,16 @@ theorem fixedBudget_run_bound (reply : X → Q → Law A)
     | some q =>
       cases s with
       | nil =>
-        simp only [fixedBudgetProtocol,fixedSlotProtocol,fixedSlotCharge,Law.dirac_bind]
+        simp only [fixedBudgetProtocol,budgetProtocol,fixedBudgetCharge,Law.dirac_bind]
         exact ih [] hs ((q,none)::history) out
       | cons e rest =>
         cases hc : cost q with
         | none =>
-          simp only [fixedBudgetProtocol,fixedSlotProtocol,fixedSlotCharge,hc,Bool.false_eq_true,ite_false,Law.dirac_bind]
+          simp only [fixedBudgetProtocol,budgetProtocol,fixedBudgetCharge,hc,Law.dirac_bind]
           exact ih (e::rest) hs ((q,none)::history) out
         | some c =>
           by_cases ha : 0 ≤ c ∧ c ≤ e
-          · simp only [fixedBudgetProtocol,fixedSlotProtocol,fixedSlotCharge,hc,decide_eq_true ha,ite_true,Law.push_bind]
+          · simp only [fixedBudgetProtocol,budgetProtocol,fixedBudgetCharge,hc,ite_eq_left ha,Law.push_bind]
             have hrest : ∀ b ∈ rest, 0 ≤ b := fun b hb => hs b (by simp [hb])
             have h := Law.bind_point_bound (reply x q) (reply y q)
               (fun a => p.run x analyst n rest ((q,some a)::history))
@@ -118,7 +106,7 @@ theorem fixedBudget_run_bound (reply : X → Q → Law A)
               (fun a b => ih rest hrest ((q,some a)::history) b) out
             rw [exp_add_cost] at h
             exact h
-          · simp only [fixedBudgetProtocol,fixedSlotProtocol,fixedSlotCharge,hc,decide_eq_false ha,Bool.false_eq_true,ite_false,Law.dirac_bind]
+          · simp only [fixedBudgetProtocol,budgetProtocol,fixedBudgetCharge,hc,ite_eq_right ha,Law.dirac_bind]
             exact ih (e::rest) hs ((q,none)::history) out
 
 theorem fixedBudget_view_bound (reply : X → Q → Law A)

@@ -780,3 +780,25 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       (f.map (0 : Float)).forward.pureBound == some 0 &&
       (f.map (0.5 : Float)).forward.pureBound.isNone do
     throw (IO.userError "zero float noise or signed-zero canonicalization")
+
+
+-- The same RDP grid is checked in both directions. A rejected transition
+-- leaves the original accountant available for a cheaper query.
+#eval show IO Unit from do
+  let orders := #[Numerics.ofFloat 2, Numerics.ofFloat 4]
+  let caps : Vector Rat orders.size := Vector.ofFn (fun i => if i.val = 0 then 1/2 else 3/4)
+  let initial := MultiDPAccountant.exactRDPZero orders
+  let asymmetric : PrivacyGuarantee :=
+    ⟨DirectionalGuarantee.zCDP (1/8),DirectionalGuarantee.zCDP (1/4)⟩
+  unless (initial.addExactRDPWithin asymmetric caps).isNone do
+    throw (IO.userError "reverse RDP coordinate exceeded cap")
+  let cheap := PrivacyGuarantee.symmetric (DirectionalGuarantee.zCDP (1/8))
+  let some next := initial.addExactRDPWithin cheap caps
+    | throw (IO.userError "valid RDP update rejected")
+  unless (next.addExactRDPWithin cheap caps).isNone do
+    throw (IO.userError "higher RDP order exceeded cap")
+  let some t := next.forward.renyi
+    | throw (IO.userError "missing RDP table")
+  unless t.values[0].toNatBits == (Numerics.ofFloat 0.25).toNatBits &&
+      t.values[1].toNatBits == (Numerics.ofFloat 0.5).toNatBits do
+    throw (IO.userError "incorrect RDP accumulation")

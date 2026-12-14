@@ -1142,17 +1142,19 @@ class Queryable:
 def make_adaptive_composition(input_domain, input_metric, d_in, d_mids):
     """Return a measurement with fixed per-query privacy allocations.
 
-    Currently supports pure-DP budgets and one-shot child measurements.
+    Supports homogeneous pure-DP or exact zCDP allocations and one-shot children.
     The privacy map is defined at the supplied input distance.
     """
     space = _space(input_domain, input_metric)
     distance = _encode(space._distance, d_in)
-    slots = []
-    for budget in d_mids:
-        if not isinstance(budget, PrivacyBudget):
-            raise TypeError("expected PrivacyBudget")
-        if budget._kind != "approx_dp" or budget._parameters[1] != 0:
-            raise NotImplementedError("only pure-DP fixed budgets are supported")
-        slots.append(_budget_float(budget._parameters[0]))
-    budgets = _encode(_Code.F64_ARRAY, slots)
-    return Measurement(_result("make_adaptive_composition", space._h, distance._h, budgets._h))
+    d_mids = list(d_mids)
+    if not all(isinstance(budget, PrivacyBudget) for budget in d_mids):
+        raise TypeError("expected PrivacyBudget")
+    kind = d_mids[0]._kind if d_mids else "approx_dp"
+    if kind not in ("approx_dp", "zCDP") or any(
+        budget._kind != kind or budget._parameters[-1] != 0 for budget in d_mids
+    ):
+        raise NotImplementedError("expected homogeneous pure-DP or exact zCDP budgets")
+    budgets = _encode(_Code.F64_ARRAY, [_budget_float(budget._parameters[0]) for budget in d_mids])
+    return Measurement(_result("make_adaptive_composition", space._h, distance._h,
+                               budgets._h, kind == "zCDP"))

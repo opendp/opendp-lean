@@ -90,15 +90,15 @@ theorem fixedSlots_run_bound (g : Grid) (reply : X → Q → Law A)
     | some q =>
       cases s with
       | nil =>
-        simp only [p,fixedSlotProtocol,fixedSlotCharge,Law.dirac_bind]
+        simp only [p,fixedSlotProtocol,budgetProtocol,fixedSlotCharge,Law.dirac_bind]
         exact ih [] hs ((q,none)::history)
       | cons a rest =>
         cases ha : admit a q with
         | false =>
-          simp only [p,fixedSlotProtocol,fixedSlotCharge,ha,Bool.false_eq_true,ite_false,Law.dirac_bind]
+          simp only [p,fixedSlotProtocol,budgetProtocol,fixedSlotCharge,ha,Bool.false_eq_true,ite_false,Law.dirac_bind]
           exact ih (a::rest) hs ((q,none)::history)
         | true =>
-          simp only [p,fixedSlotProtocol,fixedSlotCharge,ha,ite_true,Law.push_bind]
+          simp only [p,fixedSlotProtocol,budgetProtocol,fixedSlotCharge,ha,ite_true,Law.push_bind]
           have hrest : ∀ b ∈ rest, b.Valid := fun b hb => hs b (by simp [hb])
           let b := composeSlots g rest
           have hb := composeSlots_valid g rest hrest
@@ -124,7 +124,7 @@ theorem fixedSlots_view_bound (g : Grid) (reply : X → Q → Law A)
       ((fixedSlotProtocol reply hreply admit slots).view x analyst n)
       ((fixedSlotProtocol reply hreply admit slots).view y analyst n)
       ((composeSlots g slots).law false) ((composeSlots g slots).law true) := by
-  simp only [Protocol.view,fixedSlotProtocol,Law.dirac_bind]
+  simp only [Protocol.view,fixedSlotProtocol,budgetProtocol,Law.dirac_bind]
   exact fixedSlots_run_bound g reply hreply admit slots x y hcost analyst n slots hs []
 
 section

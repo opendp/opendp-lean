@@ -1395,7 +1395,7 @@ def addRenyi (x y : Numerics.Binary64) : Numerics.Binary64 :=
     if Model.isNaN z then Model.posInf FloatFormat.binary64 else z
   else Model.posInf FloatFormat.binary64
 
-private theorem addRenyi_finite (x y : Numerics.Binary64)
+theorem addRenyi_finite (x y : Numerics.Binary64)
     (hx : Model.isFinite x = true) (hy : Model.isFinite y = true) :
     ((Model.toReal x+Model.toReal y : ℝ) : EReal) ≤ Model.toEReal (addRenyi x y) := by
   unfold addRenyi
