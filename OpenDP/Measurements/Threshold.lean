@@ -1020,6 +1020,112 @@ theorem thresholdAligned_mixture (p q : A → Sampler (Option B))
   · intro z
     exact (mul_le_mul' hwq le_rfl).trans (vectorNoise_dominated q (good q) (weight wq) xs (hdom q wq hsq) z)
 
+/-- The aligned discrete Laplace mechanism is a mixture of an ordinary
+    private shared-support release and an exceptional exclusive-key
+    release. All bounds depend only on joint contribution sensitivities. -/
+theorem thresholdAlignedLaplace_mixture (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (threshold : Int) (xs : List A) (left right : A → Int)
+    (l0 l1 linf : Nat) (ht : linf ≤ threshold.natAbs)
+    (hcost : (xs.map (fun a => (left a-right a).natAbs)).sum ≤ l1)
+    (hcount : (xs.filter (fun a => decide (left a ≠ right a))).length ≤ l0)
+    (hcap : ∀ a ∈ xs, (left a-right a).natAbs ≤ linf) :
+    let p (f : A → Int) (a : A) :=
+      integerThresholdAt (laplaceAt num den hn hd) threshold (f a)
+    let d := discreteLaplaceThresholdSlack num den threshold.natAbs l0 l1 linf
+    WithMixture d (vectorNoise (p left) xs).law (vectorNoise (p right) xs).law
+      (fun u v => ∀ event, u.mass event ≤
+        ENNReal.ofReal (Real.exp ((den : ℝ)*(l1 : ℝ)/num))*v.mass event) := by
+  classical
+  let shared (a : A) := decide (left a ≠ 0 ∧ right a ≠ 0)
+  let p (f : A → Int) (a : A) :=
+    integerThresholdAt (laplaceAt num den hn hd) threshold (f a)
+  let d := discreteLaplaceThresholdSlack num den threshold.natAbs l0 l1 linf
+  have hside (f g : A → Int)
+      (hshared : ∀ a, shared a = decide (f a ≠ 0 ∧ g a ≠ 0))
+      (hc : (xs.map (fun a => (f a-g a).natAbs)).sum ≤ l1)
+      (hcnt : (xs.filter (fun a => decide (f a ≠ g a))).length ≤ l0)
+      (hm : ∀ a ∈ xs, (f a-g a).natAbs ≤ linf) :
+      0 ≤ d ∧ d ≤ 1 ∧
+      1-slack d ≤ (xs.map (fun a => if shared a then 1 else (p f a).law none)).prod := by
+    have hactive (a : A)
+        (ha : (!shared a && decide (f a ≠ 0)) = true) :
+        f a ≠ 0 ∧ g a = 0 := by
+      by_cases hf : f a = 0
+      · simp [hf] at ha
+      · by_cases hg : g a = 0
+        · exact ⟨hf,hg⟩
+        · simp [hshared a,hf,hg] at ha
+    have hmag : ∀ n ∈ exclusiveMagnitudes shared f xs, 0 < n ∧ n ≤ linf := by
+      intro n h
+      obtain ⟨a,ha,rfl⟩ := List.mem_map.mp h
+      obtain ⟨hin,hact⟩ := List.mem_filter.mp ha
+      obtain ⟨hf,hg⟩ := hactive a hact
+      have hp : 0 < (f a).natAbs := by omega
+      exact ⟨hp,by simpa [hg] using hm a hin⟩
+    have hlist (ys : List A) :
+        (exclusiveMagnitudes shared f ys).length ≤
+          (ys.filter (fun a => decide (f a ≠ g a))).length ∧
+        (exclusiveMagnitudes shared f ys).sum ≤
+          (ys.map (fun a => (f a-g a).natAbs)).sum := by
+      induction ys with
+      | nil => simp [exclusiveMagnitudes]
+      | cons a ys ih =>
+        let act (a : A) := !shared a && decide (f a ≠ 0)
+        let diff (a : A) := decide (f a ≠ g a)
+        have hex : exclusiveMagnitudes shared f (a::ys) =
+            (if act a then (f a).natAbs :: exclusiveMagnitudes shared f ys
+              else exclusiveMagnitudes shared f ys) := by
+          unfold exclusiveMagnitudes
+          rw [List.filter_cons]
+          change (List.map _ (if act a then a :: ys.filter act else ys.filter act)) = _
+          cases hh : act a with
+          | false => simp only [Bool.false_eq_true,ite_false]; rfl
+          | true => simp only [ite_true,List.map_cons]; rfl
+        have hdiff : (List.filter diff (a::ys)) =
+            if diff a then a :: ys.filter diff else ys.filter diff := List.filter_cons
+        change (exclusiveMagnitudes shared f (a::ys)).length ≤
+          (List.filter diff (a::ys)).length ∧
+          (exclusiveMagnitudes shared f (a::ys)).sum ≤
+            ((a::ys).map (fun a => (f a-g a).natAbs)).sum
+        rw [hex,hdiff,List.map_cons,List.sum_cons]
+        change (exclusiveMagnitudes shared f ys).length ≤ (ys.filter diff).length ∧ _ at ih
+        cases ha : act a with
+        | true =>
+          obtain ⟨hf,hg⟩ := hactive a ha
+          have he : diff a = true := by
+            unfold diff
+            exact decide_eq_true (by simpa [hg] using hf)
+          rw [he]
+          simp only [ite_true,List.length_cons,List.sum_cons,hg,sub_zero]
+          exact ⟨Nat.succ_le_succ ih.1,Nat.add_le_add_left ih.2 _⟩
+        | false =>
+          simp only [Bool.false_eq_true,ite_false]
+          have hlen : (exclusiveMagnitudes shared f ys).length ≤
+              (if diff a then a :: ys.filter diff else ys.filter diff).length := by
+            cases hh : diff a with
+            | false => simpa only [Bool.false_eq_true,ite_false] using ih.1
+            | true =>
+              simp only [ite_true,List.length_cons]
+              exact ih.1.trans (Nat.le_succ _)
+          exact ⟨hlen,ih.2.trans (Nat.le_add_left _ _)⟩
+    have hb := hlist xs
+    exact discreteLaplaceExclusive_product num den hn hd threshold shared f xs l0 l1 linf
+      ht hmag (hb.1.trans hcnt) (hb.2.trans hc)
+  have hleft := hside left right (fun _ => rfl) hcost hcount hcap
+  have hdist (a : A) : (right a-left a).natAbs = (left a-right a).natAbs := by omega
+  have hright := hside right left (fun a => by simp [shared,and_comm])
+    (by simpa only [hdist] using hcost)
+    (by simpa [ne_comm] using hcount)
+    (fun a ha => by simpa only [hdist] using hcap a ha)
+  exact thresholdAligned_mixture (p left) (p right) shared xs
+    (fun a => (p left a).law none) (fun a => (p right a).law none)
+    d hleft.1 hleft.2.1
+    (fun _ => integerThresholdAt_normalized _ (laplaceAt_normalized num den hn hd) _ _)
+    (fun _ => integerThresholdAt_normalized _ (laplaceAt_normalized num den hn hd) _ _)
+    (fun _ _ _ => le_rfl) (fun _ _ _ => le_rfl)
+    hleft.2.2 hright.2.2 _
+    (thresholdSharedLaplace_bound num den hn hd threshold xs left right l1 hcost)
+
 /-- Independent exclusive-key releases have a common suppression outcome.
     On that outcome, the complete release reduces to its shared-key law. -/
 theorem Law.suppressed_product_lower (p : Law A) (r : Law B)
