@@ -259,43 +259,4 @@ theorem geometricCandidateGuarantee_sound (g : PrivacyGuarantee)
   all_goals
     constructor <;> repeat' first | constructor | intro b hb; contradiction
 
-/-- The public stopping probability is represented exactly as a ratio.
-    At one repetition retain every original certificate by postprocessing. -/
-def makeGeometricCandidate [Domain D] [Metric M] [MetricSpace D M]
-    (m : VerifiedMeasurement D M A) (keep : A → Bool)
-    (num den : Nat) (hd : 0 < den) (hn : 0 < num ∧ num ≤ den) :
-    VerifiedMeasurement D M (Option A) :=
-  if num = den then m.postprocess (fun a => if keep a then some a else none)
-  else
-    let coin := Sampler.bernoulliConsuming num den hd
-    let hc := Sampler.bernoulliConsuming_consumes num den hd
-    let hr := stoppingCoin_false_lt_one num den hd hn
-    let hnorm := Sampler.bernoulliConsuming_normalized num den hd hn.2
-    { inputDomain := m.inputDomain
-      inputMetric := m.inputMetric
-      inputCompatible := m.inputCompatible
-      eval := fun x => geometricCandidate (m.eval x) keep coin hc
-      map := fun d => geometricCandidateGuarantee (m.map d)
-      normalized := fun x hx => geometricCandidate_normalized _ _ _ _
-        (m.normalized x hx) hnorm hr
-      private' := fun x y d hx hy hxy => geometricCandidateGuarantee_sound _ _ _ _ _ _
-        (m.normalized x hx) (m.normalized y hy) hnorm hr
-        (m.private' x y d hx hy hxy) }
-
-open FloatLib.Floats.Formats.BinaryInterchange
-
-/-- Geometric threshold selection for scored, otherwise arbitrary releases.
-    The mean is an upper bound, never a deterministic invocation cap. -/
-def makeSelectPrivateCandidateAtLeast [Domain D] [Metric M] [MetricSpace D M]
-    (m : VerifiedMeasurement D M (Float × A)) (mean minScore : Float) :
-    Option (VerifiedMeasurement D M (Option (Float × A))) :=
-  match Model.toRat? (Numerics.ofFloat mean), Model.toRat? (Numerics.ofFloat minScore) with
-  | some r,some _ =>
-    if r < 1 then none else
-      if h : 0 < r.num.toNat ∧ 0 < r.den ∧ r.den ≤ r.num.toNat then
-        some (makeGeometricCandidate m (fun a => !a.1.isNaN && decide (minScore ≤ a.1))
-          r.den r.num.toNat h.1 h.2)
-      else none
-  | _,_ => none
-
 end OpenDP

@@ -881,3 +881,20 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       (selected.map true).forward.pureBound == some 0 &&
       (makeSelectPrivateCandidateAtLeast draw 0.5 1).isNone do
     throw (IO.userError "geometric selection or fixed-one semantics")
+
+-- A zCDP-only candidate measurement must produce a finite exact Rényi
+-- certificate, without fabricating pure DP for the stopped release.
+#eval show IO Unit from do
+  let some m := makeDiscreteGaussianFloat (Q := Nat) ({} : IntDomain Int) .unit 2
+    | throw (IO.userError "Gaussian candidate")
+  let draw := m.postprocess (fun x => ((1.0 : Float),x))
+  let some selected := makeSelectPrivateCandidateAtLeast draw 2 1
+    | throw (IO.userError "candidate selector")
+  let g := selected.map (1 : Nat)
+  let some c := g.forward.renyi | throw (IO.userError "missing conditional RDP")
+  let some ys := c.curve #[Numerics.ofFloat 2,Numerics.ofFloat 4]
+    | throw (IO.userError "conditional RDP query")
+  unless c.delta == 0 && g.forward.pureBound.isNone &&
+      (0 : Float) < Numerics.toFloat ys[0]! && Numerics.toFloat ys[0]! < 2 &&
+      (0 : Float) < Numerics.toFloat ys[1]! && Numerics.toFloat ys[1]! < 2 do
+    throw (IO.userError "incorrect conditional RDP certificate")
