@@ -21,7 +21,7 @@ theorem geometricProgress (p : Sampler Bool)
     Progress (geometricBody p) :=
   fun k c t d h => bind_left_consumes p
     (fun b => pure (if b then Sum.inr (k+1) else Sum.inl k : Sum Nat Nat)) hp c (.inr t) d
-    (by simpa only [map] using h)
+    h
 
 def geometricFrom (p : Sampler Bool)
     (hp : ∀ c b d, p.run c = some (b,d) → d.view.length < c.view.length)

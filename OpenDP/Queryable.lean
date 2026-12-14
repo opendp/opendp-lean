@@ -70,47 +70,60 @@ def newPureDPQueryableWith {F S : Type → Type} (domain : D) (metric : K)
   newBudgetQueryableWith domain metric d x budget
     (fun r g => pureDPCharge r g.finitePureCost) runMap runRelease
 
-/-- The verified entry point establishes the contracts through its
-    argument type. Its executable driver does not inspect proof status. -/
-def newPureDPQueryable (domain : D) (metric : K)
-    (d : Metric.Distance K) (x : ValidInput domain) (budget : Rat) :
-    IO (VerifiedMeasurement D K A → IO (Option A)) := do
-  let query ← newPureDPQueryableWith (F := Id) (S := Sampler)
-    domain metric d x budget pure (fun p => do
-      let h ← IO.FS.Handle.mk "/dev/urandom" .read
-      let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
-      let (a,_) ← p.runBuffered h c
-      return a)
-  return fun m => query m.toMeasurement
+/-- The handle lives in Type even though verified queries live in Type 1.
+    Only the typed invocation accepts a verified measurement. -/
+structure VerifiedQueryable (D K A : Type) [Domain D] [Metric K] where
+  private mk ::
+  private execute : D → K → (Metric.Distance K → PrivacyGuarantee) →
+    (Domain.Carrier D → IO A) → IO (Option A)
 
-/-- Verified fixed-allocation driver. Each accounting rule supplies its
-    public charge transition; execution and state ownership are shared. -/
-def newFixedSlotQueryable (domain : D) (metric : K)
+@[no_expose] def VerifiedQueryable.query (q : VerifiedQueryable D K A)
+    (m : VerifiedMeasurement D K A) : IO (Option A) :=
+  q.execute m.inputDomain m.inputMetric m.map (fun x => do
+    let h ← IO.FS.Handle.mk "/dev/urandom" .read
+    let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
+    let (a,_) ← (m.eval x).runBuffered h c
+    return a)
+
+instance : CoeFun (VerifiedQueryable D K A) (fun _ => VerifiedMeasurement D K A → IO (Option A)) :=
+  ⟨VerifiedQueryable.query⟩
+
+private def newVerifiedQueryable (domain : D) (metric : K)
+    (d : Metric.Distance K) (x : ValidInput domain) (initial : R)
+    (charge : R → PrivacyGuarantee → Option R) : IO (VerifiedQueryable D K A) := do
+  let state ← Std.Mutex.new (some initial)
+  return ⟨fun dm km map release =>
+    if dm = domain ∧ km = metric then
+      runBudgetQuery (reserveBudgetQuery state charge) (pure (map d)) (fun _ => release x.val)
+    else pure none⟩
+
+/-- The verified entry point establishes the contracts through its query type. -/
+@[no_expose] def newPureDPQueryable (domain : D) (metric : K)
+    (d : Metric.Distance K) (x : ValidInput domain) (budget : Rat) :
+    IO (VerifiedQueryable D K A) := do
+  if budget < 0 then throw (IO.userError "negative privacy budget")
+  newVerifiedQueryable domain metric d x budget (fun r g => pureDPCharge r g.finitePureCost)
+
+/-- Verified fixed-allocation driver. -/
+@[no_expose] def newFixedSlotQueryable (domain : D) (metric : K)
     (d : Metric.Distance K) (x : ValidInput domain) (slots : List R)
     (charge : List R → PrivacyGuarantee → Option (List R)) :
-    IO (VerifiedMeasurement D K A → IO (Option A)) := do
-  let query ← newBudgetQueryableWith (F := Id) (S := Sampler)
-    domain metric d x slots charge
-    pure (fun p => do
-      let h ← IO.FS.Handle.mk "/dev/urandom" .read
-      let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
-      let (a,_) ← p.runBuffered h c
-      return a)
-  return fun m => query m.toMeasurement
+    IO (VerifiedQueryable D K A) :=
+  newVerifiedQueryable domain metric d x slots charge
 
-/-- Fixed pure-DP allocations do not transfer unused budget. -/
 def newFixedBudgetQueryable (domain : D) (metric : K)
     (d : Metric.Distance K) (x : ValidInput domain) (slots : List Rat) :
-    IO (VerifiedMeasurement D K A → IO (Option A)) := do
+    IO (VerifiedQueryable D K A) := do
   if slots.any (fun e => e < 0) then throw (IO.userError "negative privacy allocation")
   newFixedSlotQueryable domain metric d x slots (fun r g => fixedBudgetCharge r g.finitePureCost)
 
+
 /-- Exact-RDP filtering through the existing accountant and query driver.
     The cap grid is public and fixed before the first private invocation. -/
-def newExactRDPQueryable (domain : D) (metric : K)
+@[no_expose] def newExactRDPQueryable (domain : D) (metric : K)
     (d : Metric.Distance K) (x : ValidInput domain)
     (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) :
-    IO (VerifiedMeasurement D K A → IO (Option A)) := do
+    IO (VerifiedQueryable D K A) := do
   if orders.isEmpty || !(orders.all fun a => match
       FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? a with
       | some r => decide (1 < r)
@@ -120,14 +133,8 @@ def newExactRDPQueryable (domain : D) (metric : K)
   unless (initial.forward.renyi.any (·.fits caps)) &&
       (initial.reverse.renyi.any (·.fits caps)) do
     throw (IO.userError "invalid RDP cap")
-  let query ← newBudgetQueryableWith (F := Id) (S := Sampler)
-    domain metric d x initial (fun s g => s.addExactRDPWithin g caps)
-    pure (fun p => do
-      let h ← IO.FS.Handle.mk "/dev/urandom" .read
-      let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
-      let (a,_) ← p.runBuffered h c
-      return a)
-  return fun m => query m.toMeasurement
+  newVerifiedQueryable domain metric d x initial (fun s g => s.addExactRDPWithin g caps)
+
 
 end
 

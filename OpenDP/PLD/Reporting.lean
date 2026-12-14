@@ -27,6 +27,14 @@ theorem thresholdLower_sound (e : Rat) :
         inv_anti₀ (inv_pos.mpr (Real.exp_pos _)) h
       _ = _ := inv_inv _
 
+private theorem overlap_reverse (a b : Law X) (c : ℝ≥0∞) (hz : c ≠ 0) (hc : c ≠ ∞) :
+    overlap b a c = c*overlap a b c⁻¹ := by
+  unfold overlap
+  rw [← ENNReal.tsum_mul_left]
+  apply tsum_congr
+  intro x
+  rw [← min_mul_mul_left,← mul_assoc,ENNReal.mul_inv_cancel hz hc,one_mul,min_comm]
+
 /-- All likelihood-ratio thresholds are certified; swapping the two
     normalized laws does not require a second PLD. -/
 theorem reverse_domination (p q : Law A) (u v : Law B)
@@ -43,15 +51,9 @@ theorem reverse_domination (p q : Law A) (u v : Law B)
   rw [hockeyStick_eq_overlap _ _ hp,hockeyStick_eq_overlap _ _ hu] at hbound
   change 1-overlap p q c⁻¹ ≤ 1-overlap u v c⁻¹ at hbound
   have hle := (ENNReal.sub_le_sub_iff_left (overlap_le_one _ _ hu _) (by simp)).mp hbound
-  have hscale {X : Type} (a b : Law X) : overlap b a c = c*overlap a b c⁻¹ := by
-    unfold overlap
-    rw [← ENNReal.tsum_mul_left]
-    apply tsum_congr
-    intro x
-    rw [← min_mul_mul_left,← mul_assoc,ENNReal.mul_inv_cancel hz hc,one_mul,min_comm]
   rw [hockeyStick_eq_overlap _ _ hq,hockeyStick_eq_overlap _ _ hv]
   change 1-overlap q p c ≤ 1-overlap v u c
-  rw [hscale p q,hscale u v]
+  rw [overlap_reverse p q c hz hc,overlap_reverse u v c hz hc]
   exact tsub_le_tsub_left (mul_le_mul' le_rfl hle) _
 
 theorem hockeyStick_event_le (p q : Law A) (c : ℝ≥0∞) (event : A → Bool) :

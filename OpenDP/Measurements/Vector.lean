@@ -307,21 +307,25 @@ def makeVectorLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : Vecto
 
 def makeVectorLaplaceFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A))
     (metric : L1Distance Q) (scale : Float) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Q) (List A)) := do
-  let s ← Model.toRat? (Numerics.ofFloat scale)
-  if s = 0 then some (makeZeroVectorLaplace domain metric)
-  else if h : 0 < s.num.toNat then
-    some (makeVectorLaplace domain metric s.num.toNat s.den h s.den_pos)
-  else none
+    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Q) (List A)) :=
+  match Model.toRat? (Numerics.ofFloat scale) with
+  | none => none
+  | some s =>
+    if s = 0 then some (makeZeroVectorLaplace domain metric)
+    else if h : 0 < s.num.toNat then
+      some (makeVectorLaplace domain metric s.num.toNat s.den h s.den_pos)
+    else none
 
 def makeVectorGaussianFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A)) (metric : L2Distance Q)
     (scale : Float) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Q) (List A)) := do
-  let s ← Model.toRat? (Numerics.ofFloat scale)
-  if s = 0 then some (integerVectorGaussianDistance (makeZeroVectorGaussian domain .unit) metric)
-  else if h : 0 < s.num.toNat then
-    some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)
-  else none
+    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Q) (List A)) :=
+  match Model.toRat? (Numerics.ofFloat scale) with
+  | none => none
+  | some s =>
+    if s = 0 then some (integerVectorGaussianDistance (makeZeroVectorGaussian domain .unit) metric)
+    else if h : 0 < s.num.toNat then
+      some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)
+    else none
 
 private theorem vectorFloatLaplace_bound [FloatCarrier A] (scale : Rat) (hs : 0 < scale)
     (x y : List A) (d : Rat) (hd : 0 ≤ d)

@@ -120,7 +120,7 @@ def identity [Domain D] [Metric M] [MetricSpace D M] (domain : D) (metric : M)
 
 /-- An executable measurement. F is the map effect; S is the release
     effect. Neither determines whether the privacy contract has been proven. -/
-structure Measurement (DI MI A : Type) (F S : Type → Type)
+structure Measurement (DI MI A : Type) (F : Type → Type) (S : Type → Type u)
     [Domain DI] [Metric MI] [MetricSpace DI MI] where
   inputDomain : DI
   inputMetric : MI
@@ -383,19 +383,18 @@ theorem composition_normalized (p : X → Sampler A) (xs : List X)
     exact Sampler.map_normalized _ _ (Sampler.pair_normalized _ _
       (h x (by simp)) (ih (fun y hy => h y (by simp [hy]))))
 
-private theorem sampler_eq_of_run_eq {p q : Sampler A} (h : p.run = q.run) : p = q := by
-  cases p
-  cases q
-  cases h
-  rfl
-
 private theorem traverse_singleton (p : X → Sampler A) (x : X) :
-    Sampler.traverse p [x] = Sampler.map (fun a => [a]) (p x) := by
-  apply sampler_eq_of_run_eq
-  funext c
-  simp only [Sampler.traverse, Sampler.map, Sampler.pair, Sampler.bind, Sampler.pure]
-  cases (p x).run c <;> rfl
+    (Sampler.traverse p [x]).law = (Sampler.map (fun a => [a]) (p x)).law := by
+  unfold Sampler.law
+  congr 1
+  funext xs
+  unfold Sampler.logical
+  simp only [Sampler.traverse,Sampler.map,Sampler.pair,Sampler.run_bind,Sampler.run_pure]
+  cases (p x).run (Compact.cursor xs) with
+  | none => rfl
+  | some z => cases z; rfl
 
+set_option maxHeartbeats 1000000 in
 private theorem compositionGuarantee_sound (g : X → PrivacyGuarantee)
     (p q : X → Sampler A) (xs : List X)
     (hp : ∀ x ∈ xs, (p x).Normalized) (hq : ∀ x ∈ xs, (q x).Normalized)
@@ -433,8 +432,13 @@ private theorem compositionGuarantee_sound (g : X → PrivacyGuarantee)
       have hprod : b.Holds (Sampler.pair (p x) r).law (Sampler.pair (q x) s).law := by
         rw [lawPair,lawPair]
         exact PrivacyGuarantee.product_sound _ _ _ _ _ _ hx htail hpx hqx hr hs
-      exact b.postprocess_sound _ _ (fun (a,as) => a::as) hprod
-        (Sampler.pair_normalized _ _ hpx hr) (Sampler.pair_normalized _ _ hqx hs)
+      have hpost := b.postprocess_sound (Sampler.pair (p x) r) (Sampler.pair (q x) s)
+        (fun (a,as) => a::as) hprod
+        (Sampler.pair_normalized (p x) r hpx hr)
+        (Sampler.pair_normalized (q x) s hqx hs)
+      change b.Holds (Sampler.map (fun (a,as) => a::as) (Sampler.pair (p x) r)).law
+        (Sampler.map (fun (a,as) => a::as) (Sampler.pair (q x) s)).law
+      exact hpost
 
 /-- Fixed public numerical configuration for an independent compositor.
     This is not a privacy guarantee or an adaptive filter. -/
@@ -457,6 +461,7 @@ def compositionAccountantM [Monad F] (config : CompositionAccounting)
 abbrev compositionAccountant (config : CompositionAccounting) (g : X → PrivacyGuarantee) :=
   compositionAccountantM (F := Id) config g
 
+set_option maxHeartbeats 1000000 in
 theorem compositionAccountant_sound (config : CompositionAccounting)
     (g : X → PrivacyGuarantee) (p q : X → Sampler A) (xs : List X)
     (hp : ∀ x ∈ xs, (p x).Normalized) (hq : ∀ x ∈ xs, (q x).Normalized)
@@ -498,8 +503,13 @@ theorem compositionAccountant_sound (config : CompositionAccounting)
       have hprod : b.Holds (Sampler.pair (p x) r).law (Sampler.pair (q x) s).law := by
         rw [lawPair,lawPair]
         exact MultiDPAccountant.product_sound _ _ _ _ _ _ ha htail hpx hqx hr hs
-      exact b.postprocess_sound _ _ (fun (a,as) => a::as) hprod
-        (Sampler.pair_normalized _ _ hpx hr) (Sampler.pair_normalized _ _ hqx hs)
+      have hpost := b.postprocess_sound (Sampler.pair (p x) r) (Sampler.pair (q x) s)
+        (fun (a,as) => a::as) hprod
+        (Sampler.pair_normalized (p x) r hpx hr)
+        (Sampler.pair_normalized (q x) s hqx hs)
+      change b.Holds (Sampler.map (fun (a,as) => a::as) (Sampler.pair (p x) r)).law
+        (Sampler.map (fun (a,as) => a::as) (Sampler.pair (q x) s)).law
+      exact hpost
 
 def compositionGuaranteeConfiguredM [Monad F] (config : Option CompositionAccounting)
     (g : X → F PrivacyGuarantee) (xs : List X) : F PrivacyGuarantee :=
