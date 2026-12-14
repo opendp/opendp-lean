@@ -773,3 +773,16 @@ assert map_domain.member({1: 4}) and not map_domain.member({10: 4})
 assert map_id.map((2, 3.5, 2.)) == (2, 3.5, 2.)
 assert map_id.check((2, 3.5, 2.), (2, 4., 2.))
 assert not map_id.check((2, 3.5, 2.), (2, 4., 1.))
+
+# The thresholded measurement uses the same map interchange as identity.
+threshold_domain = dp.map_domain(dp.int_domain(T=dp.u16), dp.int_domain(T=dp.i8))
+threshold_space = (threshold_domain, dp.l01inf_distance())
+thresholded = threshold_space >> dp.m.then_laplace_threshold(scale=0., threshold=3)
+assert thresholded.input_space == threshold_space
+assert thresholded({9: 3, 1: 4, 5: 0}) == {1: 4}
+assert thresholded.check((0, 10, 10), (0., 0.))
+assert not thresholded.check((1, 1, 1), (0., 0.))
+private_threshold = dp.m.make_laplace_threshold(*threshold_space, scale=2., threshold=4)
+assert private_threshold.check((2, 3, 2), (1.5, 0.5))
+assert not private_threshold.check((2, 6, 5), (3., 0.5))
+assert private_threshold({}) == {}

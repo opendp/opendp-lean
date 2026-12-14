@@ -143,6 +143,33 @@ def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement 
 def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
   ffiMakeNoise true s bits
 
+/-- Thresholds are exact integers, not binary64 parameters. -/
+@[export odp_lean_make_laplace_threshold]
+def ffiMakeLaplaceThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :
+    Option PackedMeasurement := do
+  let threshold ← match t.as .int with
+    | some x => some x
+    | none => (t.as .nat).map Int.ofNat
+  let scale := Float.ofBits bits
+  match s with
+  | ⟨⟨.natNatMap,.l01Inf q⟩,d,m,_⟩ =>
+    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+    (makeIntegerLaplaceThresholdFloat (K := IntDomain Nat) (A := Nat)
+      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.natNatMap,.l01Inf q⟩ (.map .nat .nat))
+  | ⟨⟨.natIntMap,.l01Inf q⟩,d,m,_⟩ =>
+    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+    (makeIntegerLaplaceThresholdFloat (K := IntDomain Nat) (A := Int)
+      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.natIntMap,.l01Inf q⟩ (.map .nat .int))
+  | ⟨⟨.intNatMap,.l01Inf q⟩,d,m,_⟩ =>
+    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+    (makeIntegerLaplaceThresholdFloat (K := IntDomain Int) (A := Nat)
+      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.intNatMap,.l01Inf q⟩ (.map .int .nat))
+  | ⟨⟨.intIntMap,.l01Inf q⟩,d,m,_⟩ =>
+    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+    (makeIntegerLaplaceThresholdFloat (K := IntDomain Int) (A := Int)
+      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.intIntMap,.l01Inf q⟩ (.map .int .int))
+  | _ => none
+
 /-- Selection uses an explicit algorithm, independent of privacy reporting. -/
 @[export odp_lean_make_noisy_max]
 def ffiMakeNoisyMax (s : PackedSpace) (bits : UInt64) (negate algorithm : UInt8) :

@@ -1158,6 +1158,13 @@ def make_laplace(input_domain, input_metric=None, scale=None):
     return _construct(Measurement, "make_laplace", input_domain, input_metric, _bits(scale))
 
 
+def make_laplace_threshold(input_domain, input_metric=None, *, scale, threshold):
+    code = _Code.INT if index(threshold) < 0 else _Code.NAT
+    t = _encode(code, threshold)
+    return _construct(Measurement, "make_laplace_threshold", input_domain, input_metric,
+                      _bits(scale), t._h)
+
+
 def make_gaussian(input_domain, input_metric=None, scale=None):
     return _construct(Measurement, "make_gaussian", input_domain, input_metric, _bits(scale))
 
@@ -1191,6 +1198,10 @@ def then_identity():
 
 def then_laplace(scale):
     return _Partial(make_laplace, scale=scale)
+
+
+def then_laplace_threshold(*, scale, threshold):
+    return _Partial(make_laplace_threshold, scale=scale, threshold=threshold)
 
 
 def then_noisy_max(*, scale, algorithm, negate=False):
