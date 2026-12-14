@@ -159,6 +159,46 @@ theorem integerThresholdMap_normalized
   thresholdMap_normalized _ (fun x => Sampler.map_normalized _ _
     (integerThresholdAt_normalized noise hn threshold (IntegerCarrier.embed x))) xs
 
+/-- The worst exclusive-key retention probability uses the largest allowed
+    magnitude, and strict integer retention adds one to the tail offset. -/
+theorem discreteLaplaceThreshold_suppression
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (threshold x : Int) (d : Nat) (hx : x.natAbs ≤ d)
+    (ht : d ≤ threshold.natAbs) :
+    1 - slack (discreteLaplaceTailUpper num den (threshold.natAbs-d+1)) ≤
+      (integerThresholdAt (laplaceAt num den hn hd) threshold x).law none := by
+  let k := threshold.natAbs-d+1
+  let p : Law Int := (laplaceAt num den hn hd x).law
+  have hk : (k : Int) = (threshold.natAbs : Int)-(d : Int)+1 := by
+    dsimp [k]
+    omega
+  have htail := discreteLaplaceTailUpper_sound num den hn hd x k
+  have hret : p.mass (integerThresholdKeep threshold) ≤
+      slack (discreteLaplaceTailUpper num den k) := by
+    by_cases hs : threshold < 0
+    · have he : p.mass (fun z => decide (z ≤ x-(k : Int))) =
+          p.mass (fun z => decide (x+(k : Int) ≤ z)) := by
+        dsimp [p]
+        rw [laplaceAt_lower_tail,laplaceAt_upper_tail]
+      refine le_trans ?_ (he.le.trans htail)
+      unfold Law.mass
+      apply tsum_le_tsum
+      intro z
+      by_cases hz : z < threshold
+      · have hh : z ≤ x-(k : Int) := by omega
+        simp [integerThresholdKeep,hs,hz,hh]
+      · simp [integerThresholdKeep,hs,hz]
+    · refine le_trans ?_ htail
+      unfold Law.mass
+      apply tsum_le_tsum
+      intro z
+      by_cases hz : threshold < z
+      · have hh : x+(k : Int) ≤ z := by omega
+        simp [p,integerThresholdKeep,hs,hz,hh]
+      · simp [integerThresholdKeep,hs,hz]
+  exact (tsub_le_tsub_left hret 1).trans
+    (integerThresholdAt_suppression _ (laplaceAt_normalized num den hn hd) threshold x)
+
 /-- Independent exclusive-key releases have a common suppression outcome.
     On that outcome, the complete release reduces to its shared-key law. -/
 theorem Law.suppressed_product_lower (p : Law A) (r : Law B)
