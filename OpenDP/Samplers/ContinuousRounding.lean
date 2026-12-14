@@ -371,4 +371,125 @@ theorem uniformIntervalRelease_point (fmt : ReleaseFormat) (lo width lo' width' 
 #print axioms uniformIntervalRelease_law
 #print axioms uniformIntervalRelease_point
 
+
+/-- Density of the signed real conditional on a revealed magnitude cell.
+    The transformation from the fraction is a unit translation or reflection. -/
+noncomputable def LazyDeviate.density (z : LazyDeviate) (u : ℝ) : ℝ≥0∞ :=
+  z.magnitude.2.density ((if z.negative then -u else u) - z.magnitude.1)
+
+theorem LazyDeviate.measurable_density (z : LazyDeviate) : Measurable z.density := by
+  unfold LazyDeviate.density
+  apply z.magnitude.2.measurable_density.comp
+  cases z.negative <;> simp only [Bool.false_eq_true,ite_false,ite_true] <;> fun_prop
+
+private def signedCell (z : LazyDeviate) (w : ℝ) : ℝ :=
+  if z.negative then -((z.magnitude.1 : ℝ)+w) else (z.magnitude.1 : ℝ)+w
+
+private theorem signedCell_preserving (z : LazyDeviate) :
+    MeasurePreserving (signedCell z) volume volume := by
+  cases h : z.negative
+  · have he : signedCell z = fun w : ℝ => (z.magnitude.1 : ℝ)+w := by
+      funext w
+      simp [signedCell,h]
+    rw [he]
+    exact measurePreserving_add_left volume (z.magnitude.1 : ℝ)
+  · have he : signedCell z = (fun x : ℝ => -x) ∘ (fun w : ℝ => (z.magnitude.1 : ℝ)+w) := by
+      funext w
+      simp [signedCell,h]
+    rw [he]
+    exact (Measure.measurePreserving_neg (volume : Measure ℝ)).comp
+      (measurePreserving_add_left volume (z.magnitude.1 : ℝ))
+
+private theorem density_signedCell (z : LazyDeviate) (w : ℝ) :
+    z.density (signedCell z w) = z.magnitude.2.density w := by
+  unfold LazyDeviate.density signedCell
+  cases z.negative <;> simp
+
+theorem LazyDeviate.density_integral (z : LazyDeviate) :
+    lintegral volume z.density = 1 := by
+  rw [← (signedCell_preserving z).lintegral_comp z.measurable_density]
+  simp_rw [density_signedCell]
+  exact z.magnitude.2.density_integral
+
+theorem roundDeviate_real_expectation (fmt : ReleaseFormat) (location scale : Rat)
+    (hs : scale ≠ 0) (z : LazyDeviate) (g : ℝ → ℝ≥0∞) (hg : Measurable g) :
+    (∑' r : Model fmt.val, (roundDeviate fmt location scale z).law r * g (Model.toReal r)) =
+      lintegral volume (fun u => z.density u *
+        g (releaseReal fmt ((location : ℝ)+(scale : ℝ)*u))) := by
+  rw [roundDeviate_expectation fmt location scale hs]
+  let f (u : ℝ) := z.density u * g (releaseReal fmt ((location : ℝ)+(scale : ℝ)*u))
+  have hf : Measurable f := z.measurable_density.mul
+    (hg.comp ((releaseReal_mono fmt).measurable.comp (by fun_prop)))
+  change _ = lintegral volume f
+  rw [← (signedCell_preserving z).lintegral_comp hf]
+  apply lintegral_congr
+  intro w
+  dsimp [f]
+  rw [density_signedCell]
+  congr 2
+  unfold signedCell
+  cases z.negative
+  · simp
+  · simp
+    congr 1
+    ring
+
+theorem roundDeviate_outside (fmt : ReleaseFormat) (location scale : Rat)
+    (z : LazyDeviate) (r : Model fmt.val) (hr : r ∉ Set.range (roundRelease fmt)) :
+    (roundDeviate fmt location scale z).law r = 0 := by
+  classical
+  unfold roundDeviate map
+  rw [law_bind]
+  apply tsum_eq_zero_iff.mpr
+  rintro ⟨a,p⟩
+  by_cases h : r = a
+  · subst a
+    rw [affinePrefix_outside fmt _ _ _ _ r hr,zero_mul]
+  · simp [law_pure,h]
+
+/-- Real observation of an actual release word, including words outside
+    the range of canonical rounding. -/
+noncomputable def releaseWordIndicator (fmt : ReleaseFormat) (r : Model fmt.val)
+    (v : ℝ) : ℝ≥0∞ := by
+  classical
+  exact if r ∈ Set.range (roundRelease fmt) then
+    Set.indicator {Model.toReal r} (fun _ => 1) (releaseReal fmt v) else 0
+
+theorem releaseWordIndicator_measurable (fmt : ReleaseFormat) (r : Model fmt.val) :
+    Measurable (releaseWordIndicator fmt r) := by
+  classical
+  unfold releaseWordIndicator
+  split
+  · exact (measurable_const.indicator (measurableSet_singleton _)).comp
+      (releaseReal_mono fmt).measurable
+  · exact measurable_const
+
+theorem roundDeviate_word_law (fmt : ReleaseFormat) (location scale : Rat)
+    (hs : scale ≠ 0) (z : LazyDeviate) (r : Model fmt.val) :
+    (roundDeviate fmt location scale z).law r =
+      lintegral volume (fun u => z.density u *
+        releaseWordIndicator fmt r ((location : ℝ)+(scale : ℝ)*u)) := by
+  classical
+  by_cases hr : r ∈ Set.range (roundRelease fmt)
+  · let g : ℝ → ℝ≥0∞ := Set.indicator {Model.toReal r} (fun _ => 1)
+    have hg : Measurable g := measurable_const.indicator (measurableSet_singleton _)
+    simp only [releaseWordIndicator,ite_eq_left hr]
+    change _ = lintegral volume (fun u => z.density u *
+      g (releaseReal fmt ((location : ℝ)+(scale : ℝ)*u)))
+    rw [← roundDeviate_real_expectation fmt location scale hs z g hg]
+    symm
+    rw [tsum_eq_single r]
+    · simp [g]
+    · intro a ha
+      by_cases hm : a ∈ Set.range (roundRelease fmt)
+      · have hn : Model.toReal a ≠ Model.toReal r :=
+          fun he => ha (release_range_injOn fmt hm hr he)
+        simp [g,hn]
+      · rw [roundDeviate_outside fmt location scale z a hm,zero_mul]
+  · simp [releaseWordIndicator,hr,roundDeviate_outside fmt location scale z r hr]
+
+#print axioms roundDeviate_word_law
+#print axioms LazyDeviate.density_integral
+
+
 end OpenDP.Compact.Sampler
