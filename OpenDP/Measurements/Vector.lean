@@ -76,7 +76,7 @@ theorem vectorNoise_constant_lower (p : A → Sampler B) (xs : List A)
     simp only [List.length_cons,List.replicate_succ,vectorNoise_cons_output,pow_succ']
     exact mul_le_mul' (h a (by simp)) (ih (fun x hx => h x (List.mem_cons_of_mem _ hx)))
 
-private theorem coordinateDistance_comm [IntegerCarrier A] (power : Nat) (x y : List A) :
+theorem coordinateDistance_comm [IntegerCarrier A] (power : Nat) (x y : List A) :
     coordinateDistance power x y = coordinateDistance power y x := by
   induction x generalizing y with
   | nil => cases y <;> rfl
