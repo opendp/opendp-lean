@@ -1374,6 +1374,143 @@ def makeIntegerLaplaceThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
   }
   m.postprocess (List.map (fun kv => (kv.1,IntegerCarrier.release domain.valueDomain.carrierBounds kv.2)))
 
+/-- Any subunit integer sensitivity radius forces identical coordinates. -/
+def integerLaplaceMapZero [ExactRatCast Q] (d : Nat × Q × Q) : Bool :=
+  d.1 == 0 || decide ((ExactRatCast.toRat? d.2.1).getD 1 < 1) ||
+    decide ((ExactRatCast.toRat? d.2.2).getD 1 < 1)
+
+theorem integerLaplaceMapZero_sound [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
+    (xs ys : List (K × A)) (d : Nat × Q × Q)
+    (hz : integerLaplaceMapZero d = true) (h : integerMapClose 1 xs ys d) :
+    ∀ k ∈ mapKeys xs ys, integerMapValue xs k = integerMapValue ys k := by
+  classical
+  let S := mapKeys xs ys
+  let cost (k : K) : Rat := |mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k -
+    mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) ys k|
+  change partitionClose 1 S (fun k => some (cost k)) d at h
+  simp only [integerLaplaceMapZero,Bool.or_eq_true,beq_iff_eq,decide_eq_true_eq] at hz
+  intro k hk
+  have hcast : ((integerMapValue xs k-integerMapValue ys k).natAbs : Rat) = cost k := by
+    unfold cost
+    rw [← integerMapValue_cast xs k,← integerMapValue_cast ys k,← Int.cast_sub]
+    rw [← Int.cast_abs,← Int.natCast_natAbs,Int.cast_natCast]
+  have hsmall : cost k < 1 := by
+    rcases hz with (hz | hz) | hz
+    · have hcost : cost k = 0 := by
+        by_contra hn
+        have hm : k ∈ S.filter (fun j => some (cost j) ≠ some 0) :=
+          Finset.mem_filter.mpr ⟨hk,by simpa using hn⟩
+        have hp := Finset.card_pos.mpr ⟨k,hm⟩
+        have h0 : (S.filter (fun j => some (cost j) ≠ some 0)).card ≤ 0 := by
+          simpa only [hz] using h.1
+        exact (not_lt_of_ge h0) hp
+      rw [hcost]
+      norm_num
+    · cases hq : ExactRatCast.toRat? d.2.1 with
+      | none => simp [hq] at hz
+      | some q =>
+        have hq' : q < 1 := by simpa [hq] using hz
+        have hp := h.2.1
+        rw [partitionRadius,hq] at hp
+        have hsum : ∑ j ∈ S, cost j ≤ q := by
+          simpa only [Option.getD_some,pow_one] using hp.2.2
+        exact lt_of_le_of_lt ((Finset.single_le_sum
+          (f := cost) (fun j _ => abs_nonneg _) hk).trans hsum) hq'
+    · cases hq : ExactRatCast.toRat? d.2.2 with
+      | none => simp [hq] at hz
+      | some q =>
+        have hq' : q < 1 := by simpa [hq] using hz
+        have hp := h.2.2
+        rw [partitionRadius,hq] at hp
+        obtain ⟨v,hv,hvle⟩ := hp.2 k hk
+        exact lt_of_le_of_lt ((Option.some.inj hv).le.trans hvle) hq'
+  rw [← hcast] at hsmall
+  have he : (integerMapValue xs k-integerMapValue ys k).natAbs = 0 := by
+    by_contra hn
+    have hn' : 1 ≤ (integerMapValue xs k-integerMapValue ys k).natAbs := by omega
+    have hn'' : (1 : Rat) ≤ ((integerMapValue xs k-integerMapValue ys k).natAbs : Rat) := by
+      exact_mod_cast hn'
+    exact (not_lt_of_ge hn'') hsmall
+  omega
+
+/-- Identical zero-padded values induce identical sparse releases, even
+    when the explicit key sets or their iteration order differ. -/
+theorem thresholdMap_law_eq_of_values [LinearOrder K] [IntegerCarrier A]
+    (xs ys : List (K × A))
+    (hx : xs.Pairwise (fun a b => a.1 ≠ b.1))
+    (hy : ys.Pairwise (fun a b => a.1 ≠ b.1))
+    (he : ∀ k ∈ mapKeys xs ys, integerMapValue xs k = integerMapValue ys k)
+    (noise : Int → Sampler (Option B)) (hz : ∀ c, (noise 0).run c = some (none,c)) :
+    (thresholdMap (noise ∘ IntegerCarrier.embed) xs).law =
+      (thresholdMap (noise ∘ IntegerCarrier.embed) ys).law := by
+  let S := mapKeys xs ys
+  have hleft : ∀ k ∈ xs.map Prod.fst, k ∈ S := by
+    intro k hk
+    simp [S,mapKeys,hk]
+  have hright : ∀ k ∈ ys.map Prod.fst, k ∈ S := by
+    intro k hk
+    simp [S,mapKeys,hk]
+  have ha : alignedIntegerEntries S IntegerCarrier.embed xs =
+      alignedIntegerEntries S IntegerCarrier.embed ys := by
+    unfold alignedIntegerEntries
+    apply List.map_congr_left
+    intro k hk
+    exact congrArg (fun z : Int => (k,z)) (he k ((by simpa using hk)))
+  rw [← alignedIntegerEntries_law S IntegerCarrier.embed xs hx hleft noise hz,
+    ← alignedIntegerEntries_law S IntegerCarrier.embed ys hy hright noise hz,ha]
+
+/-- Zero scale retains only the deterministic thresholded values. -/
+def makeZeroIntegerLaplaceThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
+    [LE A] [IntegerCarrier A] [ExactRatCast Q]
+    (domain : MapDomain K (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
+    (threshold : Int) :
+    VerifiedMeasurement (MapDomain K (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+  let noise := integerThresholdAt Sampler.pure threshold
+  let m : VerifiedMeasurement (MapDomain K (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × Int)) := {
+    inputDomain := domain
+    inputMetric := metric
+    inputCompatible := show 0 < (1 : Nat) from by decide
+    eval := thresholdMap (noise ∘ IntegerCarrier.embed)
+    map d := if integerLaplaceMapZero d then
+        PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+      else .symmetric {}
+    normalized x _ := thresholdMap_normalized _ (fun _ =>
+      integerThresholdAt_normalized _ Sampler.pure_normalized _ _) x
+    private' x y d hx hy h := by
+      have hclose : integerMapClose 1 x y d := by
+        have hc : (letI : DecidableEq (Domain.Carrier K) := Classical.decEq _;
+            integerMapClose 1 x y d) := h
+        have he : Classical.decEq (Domain.Carrier K) = (inferInstance : DecidableEq (Domain.Carrier K)) :=
+          Subsingleton.elim _ _
+        rwa [he] at hc
+      split
+      next hz =>
+        have he := thresholdMap_law_eq_of_values x y hx.1 hy.1
+          (integerLaplaceMapZero_sound x y d hz hclose) noise (by
+            intro c
+            simp [noise,integerThresholdAt,Sampler.run_pure])
+        rw [he]
+        exact PrivacyGuarantee.pureDP_sound _ _ _
+          (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
+      next =>
+        constructor <;> repeat' first | constructor | intro b hb; contradiction
+  }
+  m.postprocess (List.map (fun kv => (kv.1,IntegerCarrier.release domain.valueDomain.carrierBounds kv.2)))
+
+def makeIntegerLaplaceThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
+    [LE A] [IntegerCarrier A] [ExactRatCast Q]
+    (domain : MapDomain K (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
+    (scale : Float) (threshold : Int) :
+    Option (VerifiedMeasurement (MapDomain K (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A))) :=
+  match decodeFloat scale with
+  | none => none
+  | some s =>
+    integerNoiseAtScale s (fun _ => makeZeroIntegerLaplaceThreshold domain metric threshold)
+      (fun num den hn hd => makeIntegerLaplaceThreshold domain metric num den hn hd threshold)
+
 /-- Independent exclusive-key releases have a common suppression outcome.
     On that outcome, the complete release reduces to its shared-key law. -/
 theorem Law.suppressed_product_lower (p : Law A) (r : Law B)
