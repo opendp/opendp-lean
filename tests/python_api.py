@@ -358,7 +358,13 @@ comp = dp.c.make_adaptive_composition(domain, metric, 1, [
     dp.PrivacyBudget(approx_dp=(0.5, 0.0)),
 ])
 assert isinstance(comp, dp.Measurement)
-assert comp.map(1).allows(0.75, 0.0)
+assert comp.map(1).allows(0.75, 0.0) and comp.map(0).allows(0.75, 0.0)
+try:
+    comp.map(2)
+except dp.OpenDPException as exc:
+    assert exc.variant == "InvalidDistance"
+else:
+    raise AssertionError("compositor map covered a larger radius")
 q = comp(-4)
 cheap = dp.m.make_laplace(domain, metric, scale=4.)
 expensive = dp.m.make_laplace(domain, metric, scale=2.)

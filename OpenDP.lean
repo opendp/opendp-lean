@@ -566,19 +566,6 @@ def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Val
   let x ← EIO.ofExcept (p.inputSpace.readMember v)
   runRelease (p.value.eval x)
 
-/-- The initial boundary supports an exact input distance. This avoids
-    assuming metric monotonicity from a numeric comparison alone. -/
-def distanceSame (c : Code) : c.denote → c.denote → Bool :=
-  match c with
-  | .nat => fun a b => decide (a = b)
-  | .int => fun a b => decide (a = b)
-  | .bool => fun a b => decide (a = b)
-  | .radius => fun a b => decide (a = b)
-  | .float => fun a b => a.toBits == b.toBits
-  | .float32 => fun a b => a.toBits == b.toBits
-  | .pair .nat .nat => fun a b => decide (a = b)
-  | _ => fun _ _ => false
-
 /-- The native driver depends only on public admission and an owned state.
     The state type is erased once, independently of the input carrier. -/
 @[no_expose] def packBudgetComposition (s : PackedSpace)
@@ -599,8 +586,7 @@ def distanceSame (c : Code) : c.denote → c.denote → Bool :=
 @[no_expose] def packAdaptiveComposition (s : PackedSpace)
     (dIn : Metric.Distance s.kind.M) (slots : List Rat)
     (_hs : ∀ e ∈ slots, 0 ≤ e) (concentrated : Bool) : PackedMeasurement :=
-  let covers := fun d => distanceSame s.kind.distance
-    (cast s.kind.distance_eq d) (cast s.kind.distance_eq dIn)
+  let covers := fun d => (s.kind.spaceInst.covers d dIn).val
   if concentrated then
     packBudgetComposition s dIn slots (fun r g => fixedBudgetCharge r g.finiteZCDPCost)
       (fixedZCDPMap covers slots)

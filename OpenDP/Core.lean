@@ -23,6 +23,11 @@ class Metric (M : Type) where
 class MetricSpace (D M : Type) [Domain D] [Metric M] where
   compatible : D → M → Prop := fun _ _ => True
   close : D → M → Domain.Carrier D → Domain.Carrier D → Metric.Distance M → Prop
+  /-- A sufficient public test for adjacency weakening. No order is
+      assumed for an arbitrary metric's distance type. -/
+  covers (a b : Metric.Distance M) :
+      {ok : Bool // ok = true → ∀ d m x y, close d m x y a → close d m x y b} :=
+    ⟨false, by simp⟩
 
 /-- The executable data of a transformation. Soundness is a separate
     proposition. Effects describe execution, not the provenance of a proof. -/
