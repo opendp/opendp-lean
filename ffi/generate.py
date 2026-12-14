@@ -224,5 +224,10 @@ def main(out):
     rust.append("}")
     (out / "bindings.rs").write_text("\n".join(rust) + "\n")
 
+    # R uses the same generated signatures. The handwritten bridge provides
+    # checked interchange, ownership and the few bulk-buffer operations.
+    from generate_r import generate_r
+    generate_r(out, signatures, HANDLES, errors, public_metrics)
+
 if __name__ == "__main__":
     main(Path(sys.argv[1]))
