@@ -72,6 +72,106 @@ private theorem exp_factor_mul (a b : Rat) :
   push_cast
   rfl
 
+/-- Ordinary approximate DP in exact rational accounting coordinates. -/
+def ApproxDPBound (e d : Rat) (p q : Law A) : Prop :=
+  ∀ event, p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+slack d
+
+/-- The conditional bound uses the same multiplicative slack as
+    independent composition. No mixture witness is required. -/
+theorem ApproxDPBound.bind (e f d k : Rat) (p q : Law A) (u v : A → Law B)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (hu : ∀ a, (u a).IsProbability)
+    (hd : 0 ≤ d) (hd1 : d ≤ 1) (hk : 0 ≤ k) (hk1 : k ≤ 1)
+    (h : ApproxDPBound e d p q)
+    (hnext : ∀ a, ApproxDPBound f k (u a) (v a)) :
+    ApproxDPBound (e+f) (productSlack d k) (p.bind u) (q.bind v) := by
+  intro event
+  have hle (r : Rat) (hr : r ≤ 1) : slack r ≤ 1 := by
+    unfold slack
+    simpa using ENNReal.ofReal_le_ofReal (show (r : ℝ) ≤ 1 by exact_mod_cast hr)
+  have hb := hockeyStick_bind p q u v hp hq hu
+    (ENNReal.ofReal (Real.exp (e : ℝ))) (ENNReal.ofReal (Real.exp (f : ℝ)))
+    (slack d) (slack k) (by simp) (hle d hd1) (hle k hk1) h hnext event
+  rw [exp_factor_mul] at hb
+  have hslack : slack d+(1-slack d)*slack k = slack (productSlack d k) := by
+    unfold slack
+    have hd' : 0 ≤ (d : ℝ) := by exact_mod_cast hd
+    have hk' : 0 ≤ (k : ℝ) := by exact_mod_cast hk
+    have hd1' : (d : ℝ) ≤ 1 := by exact_mod_cast hd1
+    have hs : 1-ENNReal.ofReal (d : ℝ) = ENNReal.ofReal (1-(d : ℝ)) := by
+      rw [ENNReal.ofReal_sub _ hd',ENNReal.ofReal_one]
+    rw [hs,← ENNReal.ofReal_mul (sub_nonneg.mpr hd1'),
+      ← ENNReal.ofReal_add hd' (mul_nonneg (sub_nonneg.mpr hd1') hk')]
+    congr 1
+    unfold productSlack
+    push_cast
+    ring
+  rwa [hslack] at hb
+
+theorem ApproxDPBound.weaken (e d E D : Rat) (p q : Law A)
+    (h : ApproxDPBound e d p q) (he : e ≤ E) (hd : d ≤ D) :
+    ApproxDPBound E D p q := by
+  intro event
+  apply (h event).trans
+  exact add_le_add
+    (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by exact_mod_cast he))) le_rfl)
+    (ENNReal.ofReal_le_ofReal (by exact_mod_cast hd))
+
+/-- A deterministic public admission transition is sufficient for an
+    approximate-DP transcript bound with remaining scalar budgets. -/
+theorem budgetProtocol_run_approxDP (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (admit : R → Q → Option R) (initial : R)
+    (eps delta : R → Rat) (valid : R → Prop)
+    (hv : ∀ r, valid r → 0 ≤ eps r ∧ 0 ≤ delta r ∧ delta r ≤ 1)
+    (x y : X)
+    (hcharge : ∀ r q next, valid r → admit r q = some next →
+      ∃ e d : Rat, valid next ∧ 0 ≤ d ∧ d ≤ 1 ∧
+        ApproxDPBound e d (reply x q) (reply y q) ∧
+        e+eps next ≤ eps r ∧ productSlack d (delta next) ≤ delta r)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : R) (hr : valid r) (history : History Q (Option A)) :
+    ApproxDPBound (eps r) (delta r)
+      ((budgetProtocol reply hreply admit initial).run x analyst n r history)
+      ((budgetProtocol reply hreply admit initial).run y analyst n r history) := by
+  let p := budgetProtocol reply hreply admit initial
+  have stop (r : R) (hr : valid r) (h : History Q (Option A)) :
+      ApproxDPBound (eps r) (delta r) (Law.dirac h) (Law.dirac h) := by
+    apply ApproxDPBound.weaken 0 0 _ _ _ _ _ (hv r hr).1 (hv r hr).2.1
+    intro event
+    simp [slack]
+  induction n generalizing r history with
+  | zero => exact stop r hr history
+  | succ n ih =>
+    change ApproxDPBound (eps r) (delta r)
+      (match analyst history with
+       | none => Law.dirac history
+       | some q => (p.step x r q).bind fun (next,a) =>
+          p.run x analyst n next ((q,a)::history))
+      (match analyst history with
+       | none => Law.dirac history
+       | some q => (p.step y r q).bind fun (next,a) =>
+          p.run y analyst n next ((q,a)::history))
+    dsimp only [p]
+    cases hq : analyst history with
+    | none => exact stop r hr history
+    | some q =>
+      cases hc : admit r q with
+      | none =>
+        simp only [budgetProtocol,hc,Law.dirac_bind]
+        exact ih r hr ((q,none)::history)
+      | some next =>
+        simp only [budgetProtocol,hc,Law.push_bind]
+        obtain ⟨e,d,hn,hd,hd1,hb,he,hsl⟩ := hcharge r q next hr hc
+        let f := fun a => p.run x analyst n next ((q,some a)::history)
+        let g := fun a => p.run y analyst n next ((q,some a)::history)
+        have h := ApproxDPBound.bind e (eps next) d (delta next)
+          (reply x q) (reply y q) f g (hreply x q) (hreply y q)
+          (fun a => p.run_probability x analyst n next ((q,some a)::history))
+          hd hd1 (hv next hn).2.1 (hv next hn).2.2 hb
+          (fun a => ih next hn ((q,some a)::history))
+        exact ApproxDPBound.weaken _ _ _ _ _ _ h he hsl
+
 /-- Pathwise remaining budget controls the entire observable transcript,
     not just the next answer. Rejections consume no budget or private draw. -/
 theorem pureDPFilter_run_bound (reply : X → Q → Law A)
