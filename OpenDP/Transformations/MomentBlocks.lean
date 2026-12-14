@@ -130,8 +130,8 @@ theorem MomentProductBlock.energy_le (b : MomentProductBlock d)
     reduction. Its flattened terms are the same kernel used for sparse
     selected-coordinate workloads. -/
 def makeFieldBlockMoments? (domain : MomentFieldDomain) (n : Nat)
-    (blocks : List (MomentProductBlock domain)) :
-    Option (VerifiedTransformation (VectorDomain MomentFieldDomain) SymmetricDistance
+    (blocks : List (MomentProductBlock domain)) (fixed : Bool := true) :
+    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       (VectorDomain (FloatDomain Float)) (L2Distance Rat)) :=
   if hr : ∀ i : Fin domain.fields.size, 0 ≤ (domain.fields[i.val]'i.isLt).radius then
     let ts := (blocks.flatMap MomentProductBlock.terms).toArray
@@ -164,7 +164,8 @@ def makeFieldBlockMoments? (domain : MomentFieldDomain) (n : Nat)
           simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons]
           exact add_le_add (b.energy_le xs hx) ih
       exact hs blocks
-    makeCoordinateMoments? domain n (momentFieldCoordinate domain)
+    makeCoordinateMoments? (D := MomentFieldDomain) (I := MomentFieldIndex domain)
+      domain n fixed (momentFieldCoordinate domain)
       (momentFieldMagnitude domain) (fun i => hr i.1)
       (fun xs hx i => momentRow_decode (domain.fields[i.1.val]'i.1.isLt)
         (momentField xs i.1.val) (hx.2 i.1) i.2) terms (some ⟨C2,hbound⟩)

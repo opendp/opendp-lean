@@ -34,6 +34,13 @@ instance : Domain L2FloatRowDomain where
     (∀ i : Fin d.width, (decodeFloat (momentRowCoordinate xs i.val)).isSome = true) ∧
     (List.ofFn (fun i : Fin d.width => (momentRowRat xs i.val)^2)).sum ≤ d.radius^2
 
+def L2FloatRowDomain.memberDecidable (d : L2FloatRowDomain) (xs : FloatArray) :
+    Decidable (Domain.member d xs) := by
+  change Decidable (xs.size = d.width ∧ 0 ≤ d.radius ∧
+    (∀ i : Fin d.width, (decodeFloat (momentRowCoordinate xs i.val)).isSome = true) ∧
+    (List.ofFn (fun i : Fin d.width => (momentRowRat xs i.val)^2)).sum ≤ d.radius^2)
+  infer_instance
+
 theorem momentRow_decode (domain : L2FloatRowDomain) (xs : FloatArray)
     (hx : Domain.member domain xs) (i : Fin domain.width) :
     decodeFloat (momentRowCoordinate xs i.val) = some (momentRowRat xs i.val) ∧
@@ -75,7 +82,7 @@ def momentCoordinateRange (n : Nat) (b : MomentBounds) : Rat :=
 /-- Construct the common verified transformation for the selected
     scaled products once the public certificate checks have succeeded. -/
 def makeCoordinateMoments {D I : Type} [Domain D] {k : Nat}
-    (domain : D) (n : Nat) (coordinate : Domain.Carrier D → I → Float)
+    (domain : D) (n : Nat) (fixed : Bool) (coordinate : Domain.Carrier D → I → Float)
     (mag : I → Rat) (hm : ∀ i, 0 ≤ mag i)
     (hdecode : ∀ x, Domain.member domain x → ∀ i,
       decodeFloat (coordinate x i) = some ((decodeFloat (coordinate x i)).getD 0) ∧
@@ -90,9 +97,9 @@ def makeCoordinateMoments {D I : Type} [Domain D] {k : Nat}
       (List.ofFn (fun i => ((terms i).exact
         (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ C^2)
     (hEbudget : (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum ≤ E^2) :
-    VerifiedTransformation (VectorDomain D) SymmetricDistance
+    VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
       (VectorDomain (FloatDomain Float)) (L2Distance Rat) :=
-  makeCertifiedMoments ⟨domain,some n⟩
+  makeCertifiedMoments (momentDatasetDomain domain n fixed)
     (fun xs i => (terms i).eval (coordinate xs))
     C (2*C) E hC (by positivity) hE (by
       let ideal (xs : Domain.Carrier D) : EuclideanSpace ℝ (Fin k) :=
@@ -117,7 +124,7 @@ def makeCoordinateMoments {D I : Type} [Domain D] {k : Nat}
         push_cast
         linarith
       · intro xs hx
-        have hlen : xs.length = n := hx.1
+        have hlen : xs.length ≤ n := hx.2
         have hsmall' : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1 := by
           rw [← momentRoundoff_real]
           unfold momentReductionFactor at hsmall
@@ -140,10 +147,10 @@ def makeCoordinateMoments {D I : Type} [Domain D] {k : Nat}
         apply nativeMoments_error
           (fun xs i => (terms i).eval (coordinate xs))
           ideal xs n (fun i => (b i).rounded) (fun i => ((b i).error : ℝ))
-          (E : ℝ) hlen.le hB (fun i => by exact_mod_cast he i) (by exact_mod_cast hE)
+          (E : ℝ) hlen hB (fun i => by exact_mod_cast he i) (by exact_mod_cast hE)
           _ hsmall' hlimit' hbudget'
         intro x hmem i
-        obtain ⟨_,_,q,hq,hmag,herr⟩ := rowcert x (hx.2 x hmem) i
+        obtain ⟨_,_,q,hq,hmag,herr⟩ := rowcert x (hx.1.2 x hmem) i
         refine ⟨q,hq,hmag,?_⟩
         change |(q : ℝ) - ((terms i).exact (fun j => (decodeFloat (coordinate x j)).getD 0) : ℝ)| ≤ _
         exact_mod_cast herr)
@@ -152,7 +159,7 @@ def makeCoordinateMoments {D I : Type} [Domain D] {k : Nat}
     Only the public row bound, width, count, scales and factor indices are
     examined. A rejected certificate cannot depend on private records. -/
 def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
-    (domain : D) (n : Nat) (coordinate : Domain.Carrier D → I → Float)
+    (domain : D) (n : Nat) (fixed : Bool) (coordinate : Domain.Carrier D → I → Float)
     (mag : I → Rat) (hm : ∀ i, 0 ≤ mag i)
     (hdecode : ∀ x, Domain.member domain x → ∀ i,
       decodeFloat (coordinate x i) = some ((decodeFloat (coordinate x i)).getD 0) ∧
@@ -161,7 +168,7 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
     (normBound : Option {Q : Rat // ∀ xs, Domain.member domain xs →
       (List.ofFn (fun i => ((terms i).exact
         (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ Q} := none) :
-    Option (VerifiedTransformation (VectorDomain D) SymmetricDistance
+    Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
       (VectorDomain (FloatDomain Float)) (L2Distance Rat)) := do
   let bs (i : Fin k) := (terms i).bounds? mag
   if hbs : ∀ i, (bs i).isSome = true then
@@ -193,7 +200,7 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
         (∀ i, 0 ≤ (b i).rounded) ∧ (∀ i, 0 ≤ (b i).error) ∧
         momentReductionFactor n ≤ 1 ∧
         (∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite) then
-      some (makeCoordinateMoments domain n coordinate mag hm hdecode terms b C E h.1 h.2.1 hb
+      some (makeCoordinateMoments domain n fixed coordinate mag hm hdecode terms b C E h.1 h.2.1 hb
         h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1 h.2.2.2.2.2.2.2
         (fun xs hx => (hC2 xs hx).trans h.2.2.1) h.2.2.2.1)
     else none
@@ -201,12 +208,12 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
 
 /-- Single-field convenience wrapper. -/
 def makeSelectedMoments? {k : Nat} (domain : L2FloatRowDomain) (n : Nat)
-    (terms : Fin k → MomentTerm (Fin domain.width)) :
-    Option (VerifiedTransformation (VectorDomain L2FloatRowDomain) SymmetricDistance
+    (terms : Fin k → MomentTerm (Fin domain.width)) (fixed : Bool := true) :
+    Option (VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain) SymmetricDistance
       (VectorDomain (FloatDomain Float)) (L2Distance Rat)) :=
   if hR : 0 ≤ domain.radius then
     makeCoordinateMoments? (D := L2FloatRowDomain) (I := Fin domain.width)
-      domain n (fun xs i => momentRowCoordinate xs i.val)
+      domain n fixed (fun xs i => momentRowCoordinate xs i.val)
       (fun _ => domain.radius) (fun _ => hR)
       (momentRow_decode domain) terms
   else none
@@ -231,6 +238,14 @@ instance : Domain MomentFieldDomain where
     ∀ i : Fin d.fields.size,
       Domain.member (d.fields[i.val]'i.isLt) (momentField xs i.val)
 
+def MomentFieldDomain.memberDecidable (d : MomentFieldDomain) (xs : Array FloatArray) :
+    Decidable (Domain.member d xs) := by
+  change Decidable (xs.size = d.fields.size ∧ ∀ i : Fin d.fields.size,
+    Domain.member (d.fields[i.val]'i.isLt) (momentField xs i.val))
+  letI (i : Fin d.fields.size) := (d.fields[i.val]'i.isLt).memberDecidable
+    (momentField xs i.val)
+  infer_instance
+
 def momentFieldCoordinate (d : MomentFieldDomain) (xs : Array FloatArray)
     (i : MomentFieldIndex d) : Float :=
   momentRowCoordinate (momentField xs i.1.val) i.2.val
@@ -239,12 +254,12 @@ def momentFieldMagnitude (d : MomentFieldDomain) (i : MomentFieldIndex d) : Rat 
   (d.fields[i.1.val]'i.1.isLt).radius
 
 def makeFieldMoments? {k : Nat} (domain : MomentFieldDomain) (n : Nat)
-    (terms : Fin k → MomentTerm (MomentFieldIndex domain)) :
-    Option (VerifiedTransformation (VectorDomain MomentFieldDomain) SymmetricDistance
+    (terms : Fin k → MomentTerm (MomentFieldIndex domain)) (fixed : Bool := true) :
+    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       (VectorDomain (FloatDomain Float)) (L2Distance Rat)) :=
   if hr : ∀ i : Fin domain.fields.size, 0 ≤ (domain.fields[i.val]'i.isLt).radius then
     makeCoordinateMoments? (D := MomentFieldDomain) (I := MomentFieldIndex domain)
-      domain n (momentFieldCoordinate domain)
+      domain n fixed (momentFieldCoordinate domain)
       (momentFieldMagnitude domain) (fun i => hr i.1)
       (fun xs hx i => momentRow_decode (domain.fields[i.1.val]'i.1.isLt)
         (momentField xs i.1.val) (hx.2 i.1) i.2) terms

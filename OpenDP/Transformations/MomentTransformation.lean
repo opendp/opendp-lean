@@ -59,29 +59,57 @@ theorem nativeMoments_error {A : Type} {k : Nat}
   rw [hsum]
   exact herror i
 
+/-- A public upper bound on the number of rows, independent of whether
+    the exact row count is public. This restricts the existing vector
+    domain and retains its multiset adjacency. -/
+structure MomentDatasetDomain (D : Type) where
+  vector : VectorDomain D
+  maxRows : Nat
+  deriving DecidableEq
+
+@[reducible]
+instance [Domain D] : Domain (MomentDatasetDomain D) where
+  Carrier := List (Domain.Carrier D)
+  member d xs := Domain.member d.vector xs ∧ xs.length ≤ d.maxRows
+
+def MomentDatasetDomain.memberDecidable [Domain D] (d : MomentDatasetDomain D)
+    (dec : DecidablePred (Domain.member d.vector.elementDomain))
+    (xs : List (Domain.Carrier D)) : Decidable (Domain.member d xs) := by
+  change Decidable (Domain.member d.vector xs ∧ xs.length ≤ d.maxRows)
+  letI := VectorDomain.memberDecidable d.vector dec xs
+  infer_instance
+
+instance [Domain D] : MetricSpace (MomentDatasetDomain D) SymmetricDistance where
+  close _ _ xs ys d := SymmetricClose xs ys d
+  covers (a b : Nat) := ⟨decide (a ≤ b), fun h _ _ _ _ hc =>
+    SymmetricClose.weaken hc (of_decide_eq_true h)⟩
+
+def momentDatasetDomain (domain : D) (n : Nat) (fixed : Bool) : MomentDatasetDomain D :=
+  ⟨⟨domain, if fixed then some n else none⟩,n⟩
+
 /-- The common verified row-moment transformation. The supplied proof
     establishes a bounded ideal contribution and uniform end-to-end error
     on the public domain. Neither is a runtime callback or a trusted claim. -/
 def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
-    (domain : VectorDomain D) (row : Domain.Carrier D → Fin k → Float)
+    (domain : MomentDatasetDomain D) (row : Domain.Carrier D → Fin k → Float)
     (C Dmax E : Rat) (hC : 0 ≤ C) (hD : 0 ≤ Dmax) (hE : 0 ≤ E)
     (cert : ∃ ideal : Domain.Carrier D → EuclideanSpace ℝ (Fin k),
-      (∀ x, Domain.member domain.elementDomain x → ‖ideal x‖ ≤ (C : ℝ)) ∧
-      (∀ x y, Domain.member domain.elementDomain x → Domain.member domain.elementDomain y →
+      (∀ x, Domain.member domain.vector.elementDomain x → ‖ideal x‖ ≤ (C : ℝ)) ∧
+      (∀ x y, Domain.member domain.vector.elementDomain x → Domain.member domain.vector.elementDomain y →
         ‖ideal x - ideal y‖ ≤ (Dmax : ℝ)) ∧
       ∀ xs : List (Domain.Carrier D), Domain.member domain xs →
         ∃ q : Fin k → Rat,
           (∀ i, decodeFloat (nativeMomentCoordinate (fun x => row x i) xs) = some (q i)) ∧
           ‖(WithLp.toLp 2 (fun i => (q i : ℝ)) : EuclideanSpace ℝ (Fin k)) -
             (xs.map ideal).sum‖ ≤ (E : ℝ)) :
-    VerifiedTransformation (VectorDomain D) SymmetricDistance
+    VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
       (VectorDomain (FloatDomain Float)) (L2Distance Rat) where
   inputDomain := domain
   inputMetric := .unit
   outputDomain := ⟨{},some k⟩
   outputMetric := .unit
   eval xs := List.ofFn (fun i => nativeMomentCoordinate (fun x => row x i) xs)
-  map (d : Nat) := (match domain.size with
+  map (d : Nat) := (match domain.vector.size with
     | none => (d : Rat) * C
     | some _ => ((d / 2 : Nat) : Rat) * Dmax) + 2 * E
   inputCompatible := True.intro
@@ -104,31 +132,31 @@ def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
     have hnC : 0 ≤ (C : ℝ) := by exact_mod_cast hC
     have hnD : 0 ≤ (Dmax : ℝ) := by exact_mod_cast hD
     apply finiteMomentVector_close _ _ a b
-    · change 0 ≤ (match domain.size with
+    · change 0 ≤ (match domain.vector.size with
           | none => (d : Rat) * C
           | some _ => ((d / 2 : Nat) : Rat) * Dmax) + 2 * E
-      cases domain.size <;> positivity
+      cases domain.vector.size <;> positivity
     · exact ha
     · exact hb
-    · change ‖u-v‖ ≤ (↑((match domain.size with
+    · change ‖u-v‖ ≤ (↑((match domain.vector.size with
           | none => (d : Rat) * C
           | some _ => ((d / 2 : Nat) : Rat) * Dmax) + 2 * E) : ℝ)
-      cases hs : domain.size with
+      cases hs : domain.vector.size with
       | none =>
         have h := boundedApproxVectorSum ideal (C : ℝ) (E : ℝ) hnC xs ys d u v
-          (fun r hr => hrow r (hx.2 r hr)) (fun r hr => hrow r (hy.2 r hr))
+          (fun r hr => hrow r (hx.1.2 r hr)) (fun r hr => hrow r (hy.1.2 r hr))
           hxy hax hby
         simpa only [hs, Rat.cast_add, Rat.cast_mul, Rat.cast_natCast, Rat.cast_ofNat] using h
       | some n =>
-        have hlenx := hx.1
-        have hleny := hy.1
-        change (match domain.size with | none => True | some n => xs.length = n) at hlenx
-        change (match domain.size with | none => True | some n => ys.length = n) at hleny
+        have hlenx := hx.1.1
+        have hleny := hy.1.1
+        change (match domain.vector.size with | none => True | some n => xs.length = n) at hlenx
+        change (match domain.vector.size with | none => True | some n => ys.length = n) at hleny
         rw [hs] at hlenx hleny
         have hlen : xs.length = ys.length := hlenx.trans hleny.symm
         have h := boundedApproxReplacementVectorSum ideal (Dmax : ℝ) (E : ℝ) hnD
           xs ys d u v hlen
-          (fun x hx' y hy' => hpair x y (hx.2 x hx') (hy.2 y hy'))
+          (fun x hx' y hy' => hpair x y (hx.1.2 x hx') (hy.1.2 y hy'))
           hxy hax hby
         simpa only [hs, Rat.cast_add, Rat.cast_mul, Rat.cast_natCast, Rat.cast_ofNat] using h
 

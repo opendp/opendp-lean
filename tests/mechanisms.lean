@@ -949,3 +949,22 @@ example (lo hi : Float) (a b : Rat)
   let radius : Rat := t.map (2 : Nat)
   unless result == [1,1,1,1,1,1,0.5,0.5] && decide (radius < 10) do
     throw (IO.userError "joint field block or dimension-independent radius mismatch")
+
+-- A public upper bound need not disclose the actual row count. In the
+-- variable-size case a single insertion contributes to sensitivity.
+#eval show IO Unit from do
+  let terms : Fin 1 → MomentTerm (Fin 1) := fun _ => ⟨1,[]⟩
+  let some t := makeSelectedMoments? ⟨1,1⟩ 3 terms (fixed := false)
+    | throw (IO.userError "bounded variable-size count rejected")
+  let xs : List FloatArray := [⟨#[0]⟩]
+  let member (zs : List FloatArray) :=
+    @decide (Domain.member t.inputDomain zs)
+      (t.inputDomain.memberDecidable t.inputDomain.vector.elementDomain.memberDecidable zs)
+  let empty : List Float := t.eval []
+  let one : List Float := t.eval xs
+  let radius : Rat := t.map (1 : Nat)
+  unless empty == [0] && one == [1] &&
+      decide (1 ≤ radius ∧ radius < 2) &&
+      member [] && member xs && !(member (xs ++ xs ++ xs ++ xs)) &&
+      t.inputDomain.vector.size.isNone && t.inputDomain.maxRows == 3 do
+    throw (IO.userError "bounded variable-size count semantics")
