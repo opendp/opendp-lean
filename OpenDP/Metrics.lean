@@ -946,6 +946,188 @@ theorem partitionClose_normCap [DecidableEq K] [ExactRatCast Q]
     · simpa only [pow_one] using hsum
     · simpa only [abs_of_nonneg hv0,abs_of_nonneg h'.1] using sq_le_sq.mp hsum
 
+/-- Exact finite consequences of a joint partition distance.
+    Store the powered norm rather than introducing a rounded root. -/
+structure PartitionBounds where
+  powered : Rat
+  cap : Rat
+  deriving DecidableEq, Repr
+
+/-- Intersect the available bounds. A missing finite radius is redundant
+    when the other radius and the support size already imply a finite one. -/
+def partitionBounds [ExactRatCast Q] (power : Nat) (d : Nat × Q × Q) :
+    Option PartitionBounds :=
+  if d.1 = 0 then some ⟨0,0⟩
+  else match ExactRatCast.toRat? d.2.1, ExactRatCast.toRat? d.2.2 with
+  | some p, some i =>
+    let b := min p i
+    some ⟨min (p^power) (d.1*b^power),b⟩
+  | some p, none => some ⟨p^power,p⟩
+  | none, some i => some ⟨d.1*i^power,i⟩
+  | none, none => none
+
+/-- The support bound is sufficient to control the norm whenever all
+    coordinate costs have a finite common cap. -/
+theorem partitionClose_sumCap [DecidableEq K] (power : Nat) (hpower : 0 < power)
+    (keys : Finset K) (cost : K → Option Rat) (n : Nat) (b : Rat)
+    (hcount : (keys.filter (fun k => cost k ≠ some 0)).card ≤ n)
+    (hb : 0 ≤ b) (hn : ∀ k ∈ keys, 0 ≤ (cost k).getD 0)
+    (hc : ∀ k ∈ keys, (cost k).getD 0 ≤ b) :
+    (∑ k ∈ keys, (cost k).getD 0 ^ power) ≤ n*b^power := by
+  let S := keys.filter (fun k => cost k ≠ some 0)
+  calc
+    _ = ∑ k ∈ S, (cost k).getD 0 ^ power := by
+      symm
+      apply Finset.sum_subset (Finset.filter_subset _ _)
+      intro k hk hnmem
+      have he : cost k = some 0 := by
+        by_contra hne
+        exact hnmem (Finset.mem_filter.mpr ⟨hk,hne⟩)
+      simp only [he,Option.getD_some,zero_pow (Nat.ne_of_gt hpower)]
+    _ ≤ ∑ _k ∈ S, b^power :=
+      Finset.sum_le_sum (fun k hk =>
+        pow_le_pow_left₀ (hn k (Finset.mem_filter.mp hk).1) (hc k (Finset.mem_filter.mp hk).1) _)
+    _ = (S.card : Rat)*b^power := by simp [nsmul_eq_mul]
+    _ ≤ _ := mul_le_mul_of_nonneg_right (by exact_mod_cast hcount) (pow_nonneg hb _)
+
+theorem partitionBounds_sound [DecidableEq K] [ExactRatCast Q]
+    (power : Nat) (hpower : power = 1 ∨ power = 2)
+    (keys : Finset K) (cost : K → Option Rat) (d : Nat × Q × Q)
+    (hn : ∀ k ∈ keys, 0 ≤ (cost k).getD 0)
+    (h : partitionClose power keys cost d) (b : PartitionBounds)
+    (he : partitionBounds power d = some b) :
+    0 ≤ b.powered ∧ 0 ≤ b.cap ∧
+      (∑ k ∈ keys, (cost k).getD 0 ^ power) ≤ b.powered ∧
+      ∀ k ∈ keys, ∃ c, cost k = some c ∧ c ≤ b.cap := by
+  have hpow : 0 < power := by rcases hpower with rfl | rfl <;> decide
+  unfold partitionBounds at he
+  split at he
+  · rename_i hz
+    have hb : b = ⟨0,0⟩ := (Option.some.inj he).symm
+    subst b
+    have hzero (k : K) (hk : k ∈ keys) : cost k = some 0 := by
+      by_contra hne
+      have hm : k ∈ keys.filter (fun j => cost j ≠ some 0) :=
+        Finset.mem_filter.mpr ⟨hk,hne⟩
+      have hp := Finset.card_pos.mpr ⟨k,hm⟩
+      have h0 := h.1
+      rw [hz] at h0
+      omega
+    refine ⟨le_rfl,le_rfl,?_,fun k hk => ⟨0,hzero k hk,le_rfl⟩⟩
+    have hs : (∑ k ∈ keys, (cost k).getD 0 ^ power) = 0 := by
+      calc
+        _ = ∑ _k ∈ keys, (0 : Rat) := Finset.sum_congr rfl (fun k hk => by
+          rw [hzero k hk,Option.getD_some,zero_pow (Nat.ne_of_gt hpow)])
+        _ = 0 := by simp
+    exact hs.le
+  · cases hp : ExactRatCast.toRat? d.2.1 with
+    | none =>
+      cases hi : ExactRatCast.toRat? d.2.2 with
+      | none => simp [hp,hi] at he
+      | some i =>
+        have hb : b = ⟨d.1*i^power,i⟩ := by
+          simpa only [hp,hi,Option.some.injEq] using he.symm
+        subst b
+        have hi' := h.2.2
+        rw [partitionRadius,hi] at hi'
+        refine ⟨mul_nonneg (Nat.cast_nonneg _) (pow_nonneg hi'.1 _),hi'.1,?_,hi'.2⟩
+        exact partitionClose_sumCap power hpow keys cost d.1 i h.1 hi'.1 hn
+          (fun k hk => by obtain ⟨c,hc,hle⟩ := hi'.2 k hk; simpa only [hc,Option.getD_some] using hle)
+    | some p =>
+      have hp' := h.2.1
+      rw [partitionRadius,hp] at hp'
+      have hpcap := partitionClose_normCap power hpower keys cost d p hp h hn
+      cases hi : ExactRatCast.toRat? d.2.2 with
+      | none =>
+        have hb : b = ⟨p^power,p⟩ := by
+          simpa only [hp,hi,Option.some.injEq] using he.symm
+        subst b
+        exact ⟨pow_nonneg hp'.1 _,hp'.1,hp'.2.2,hpcap⟩
+      | some i =>
+        have hb : b = ⟨min (p^power) (d.1*(min p i)^power),min p i⟩ := by
+          simpa only [hp,hi,Option.some.injEq] using he.symm
+        subst b
+        have hi' := h.2.2
+        rw [partitionRadius,hi] at hi'
+        have hncap : 0 ≤ min p i := le_min hp'.1 hi'.1
+        have hcap (k : K) (hk : k ∈ keys) : ∃ c, cost k = some c ∧ c ≤ min p i := by
+          obtain ⟨c,hc,hcp⟩ := hpcap k hk
+          obtain ⟨v,hv,hvi⟩ := hi'.2 k hk
+          have hv' : c = v := Option.some.inj (hc.symm.trans hv)
+          exact ⟨c,hc,le_min hcp (by rw [hv']; exact hvi)⟩
+        refine ⟨le_min (pow_nonneg hp'.1 _) (mul_nonneg (Nat.cast_nonneg _) (pow_nonneg hncap _)),hncap,le_min hp'.2.2 ?_,hcap⟩
+        exact partitionClose_sumCap power hpow keys cost d.1 (min p i) h.1 hncap hn
+          (fun k hk => by obtain ⟨c,hc,hle⟩ := hcap k hk; simpa only [hc,Option.getD_some] using hle)
+
+/-- Bounds on a finite set of coordinate costs in the normalized units. -/
+def PartitionBounds.Holds [DecidableEq K] (b : PartitionBounds) (power : Nat)
+    (keys : Finset K) (cost : K → Option Rat) : Prop :=
+  0 ≤ b.powered ∧ 0 ≤ b.cap ∧
+    (∑ k ∈ keys, (cost k).getD 0 ^ power) ≤ b.powered ∧
+    ∀ k ∈ keys, ∃ c, cost k = some c ∧ c ≤ b.cap
+
+/-- Integrality of coordinate costs permits flooring both powered
+    sensitivity and the coordinate cap. -/
+def PartitionBounds.round (b : PartitionBounds) (integral : Bool) : PartitionBounds :=
+  if integral then ⟨(⌊b.powered⌋₊ : Rat),(⌊b.cap⌋₊ : Rat)⟩ else b
+
+theorem PartitionBounds.round_sound [DecidableEq K] (b : PartitionBounds) (integral : Bool)
+    (power : Nat) (keys : Finset K) (cost : K → Option Rat)
+    (h : b.Holds power keys cost)
+    (hi : integral = true → ∀ k ∈ keys, ∃ n : Nat, (cost k).getD 0 = n) :
+    (b.round integral).Holds power keys cost := by
+  cases integral
+  · exact h
+  · have hcast (k : K) (hk : k ∈ keys) :
+        ((⌊(cost k).getD 0⌋₊ : Nat) : Rat) = (cost k).getD 0 := by
+      obtain ⟨n,hn⟩ := hi rfl k hk
+      rw [hn]
+      simp
+    have hsum : ((∑ k ∈ keys, ⌊(cost k).getD 0⌋₊ ^ power : Nat) : Rat) =
+        ∑ k ∈ keys, (cost k).getD 0 ^ power := by
+      rw [Nat.cast_sum]
+      exact Finset.sum_congr rfl (fun k hk => by rw [Nat.cast_pow,hcast k hk])
+    have hfloor : (∑ k ∈ keys, ⌊(cost k).getD 0⌋₊ ^ power : Nat) ≤ ⌊b.powered⌋₊ :=
+      Nat.le_floor (by rw [hsum]; exact h.2.2.1)
+    have hsum' : (∑ k ∈ keys, (cost k).getD 0 ^ power) ≤ (⌊b.powered⌋₊ : Rat) := by
+      rw [← hsum]
+      exact_mod_cast hfloor
+    change (⟨(⌊b.powered⌋₊ : Rat),(⌊b.cap⌋₊ : Rat)⟩ : PartitionBounds).Holds power keys cost
+    refine ⟨Nat.cast_nonneg _,Nat.cast_nonneg _,hsum',?_⟩
+    intro k hk
+    obtain ⟨c,hc,hle⟩ := h.2.2.2 k hk
+    have he := hcast k hk
+    rw [hc,Option.getD_some] at he
+    refine ⟨c,hc,?_⟩
+    have hf : ⌊c⌋₊ ≤ ⌊b.cap⌋₊ := Nat.le_floor (he.trans_le hle)
+    rw [← he]
+    change (⌊c⌋₊ : Rat) ≤ (⌊b.cap⌋₊ : Rat)
+    exact_mod_cast hf
+
+def PartitionBounds.isZero (b : PartitionBounds) : Bool :=
+  b.powered == 0 || b.cap == 0
+
+theorem PartitionBounds.zero_sound [DecidableEq K] (b : PartitionBounds)
+    (power : Nat) (_hp : 0 < power) (keys : Finset K) (cost : K → Option Rat)
+    (h : b.Holds power keys cost) (hz : b.isZero = true)
+    (hn : ∀ k ∈ keys, 0 ≤ (cost k).getD 0) :
+    ∀ k ∈ keys, cost k = some 0 := by
+  intro k hk
+  obtain ⟨v,hv,hle⟩ := h.2.2.2 k hk
+  have hv0 : 0 ≤ v := by simpa only [hv,Option.getD_some] using hn k hk
+  simp only [PartitionBounds.isZero,Bool.or_eq_true,beq_iff_eq] at hz
+  rcases hz with hsum | hcap
+  · have hsmall := (Finset.single_le_sum
+      (f := fun j => (cost j).getD 0 ^ power)
+      (fun j hj => pow_nonneg (hn j hj) _) hk).trans h.2.2.1
+    rw [hv,Option.getD_some,hsum] at hsmall
+    have he : v = 0 := by
+      by_contra hne
+      exact (not_lt_of_ge hsmall) (pow_pos (lt_of_le_of_ne hv0 (Ne.symm hne)) _)
+    rw [hv,he]
+  · rw [hcap] at hle
+    rw [hv,le_antisymm hle hv0]
+
 theorem partitionClose_weaken [DecidableEq K] [ExactRatCast Q]
     {power : Nat} {keys : Finset K} {cost : K → Option Rat} {a b : Nat × Q × Q}
     (h0 : a.1 ≤ b.1) (hp : radiusCovers a.2.1 b.2.1 = true)
