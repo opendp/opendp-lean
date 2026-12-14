@@ -182,18 +182,26 @@ theorem floatVectorCompatible_comm [FloatCarrier A] {x y : List A}
         exact h a b (by simp)
       · exact ih (fun c d hm => h c d (List.mem_cons_of_mem _ hm)) _ _ ht
 
-def floatVectorClose (power : Nat) (x y : FloatArray) (d : Float) : Prop :=
+def floatVectorClose [FloatCarrier A] (power : Nat) (x y : List A) (d : Float) : Prop :=
   match decodeFloat d with
   | none => d.toBits = 0x7ff0000000000000
-  | some q => 0 ≤ q ∧ x.data.toList.length = y.data.toList.length ∧
-      floatVectorCompatible x.data.toList y.data.toList ∧
-      floatVectorCost power x.data.toList y.data.toList ≤ q^power
+  | some q => 0 ≤ q ∧ x.length = y.length ∧
+      floatVectorCompatible x y ∧
+      floatVectorCost power x y ≤ q^power
 
 instance : MetricSpace FloatArrayDomain (L1Distance Float) where
   compatible d _ := d.elementDomain.nan = false
-  close _ _ := floatVectorClose 1
+  close _ _ x y := floatVectorClose 1 x.data.toList y.data.toList
 
 instance : MetricSpace FloatArrayDomain (L2Distance Float) where
+  compatible d _ := d.elementDomain.nan = false
+  close _ _ x y := floatVectorClose 2 x.data.toList y.data.toList
+
+instance [LE A] [FloatCarrier A] : MetricSpace (VectorDomain (FloatDomain A)) (L1Distance Float) where
+  compatible d _ := d.elementDomain.nan = false
+  close _ _ := floatVectorClose 1
+
+instance [LE A] [FloatCarrier A] : MetricSpace (VectorDomain (FloatDomain A)) (L2Distance Float) where
   compatible d _ := d.elementDomain.nan = false
   close _ _ := floatVectorClose 2
 
