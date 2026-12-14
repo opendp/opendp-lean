@@ -80,9 +80,7 @@ def flip (p : Parameters) (b : Bool) : Sampler Bool :=
 theorem flip_normalized (p : Parameters) (b : Bool) : (flip p b).Normalized :=
   Sampler.map_normalized _ _ (Sampler.bernoulli_normalized _ _ _ _)
 
-/-- Reference sparse implementation. A list is used so the proof does not
-    depend on an array-update refinement theorem. Replace by an array only
-    after establishing equality of the release laws. -/
+/-- List model for the capped projection, used in the refinement proof. -/
 def setPrefix (s : Nat) (hs : List (K → Nat)) (k : K) (n : Nat)
     (mask : List Bool) : List Bool :=
   (hs.take n).foldl (fun acc h => acc.set (h k % s) true) mask
@@ -189,12 +187,8 @@ def slotProject (d : Nat) (hd : 0 < d) : List Slot → List Bool → Sampler (Li
     (Sampler.bernoulli (min t.weight d) d hd (min_le_right _ _)).bind fun b =>
       slotProject d hd ts (if b then mask.set t.address true else mask)
 
-def slotRelease (p : Parameters) : List Slot → List Bool → Sampler (List Bool)
-  | [], mask => vectorNoise (flip p) mask
-  | t::ts, mask =>
-    (Sampler.bernoulli (min t.weight p.rateDen) p.rateDen p.rateDen_pos
-      (min_le_right _ _)).bind fun b =>
-      slotRelease p ts (if b then mask.set t.address true else mask)
+def slotRelease (p : Parameters) (xs : List Slot) (mask : List Bool) : Sampler (List Bool) :=
+  (slotProject p.rateDen p.rateDen_pos xs mask).bind (vectorNoise (flip p))
 
 /-! The key analytic lemma is elementary: changing one mixture weight from
     t to u costs at most alpha * |t-u|, rather than log(1+alpha) per slot. -/
@@ -411,18 +405,7 @@ theorem project_slot_run (p : Parameters) (s : Nat) (hs : List (K → Nat))
 theorem slotRelease_run (p : Parameters) (xs : List Slot)
     (mask : List Bool) (c : Compact.Cursor) :
     (slotRelease p xs mask).run c =
-      ((slotProject p.rateDen p.rateDen_pos xs mask).bind (vectorNoise (flip p))).run c := by
-  induction xs generalizing mask c with
-  | nil => simp [slotRelease,slotProject,Sampler.run_bind]
-  | cons t ts ih =>
-    simp only [slotRelease,slotProject,Sampler.run_bind]
-    cases hr : (Sampler.bernoulli (min t.weight p.rateDen) p.rateDen p.rateDen_pos
-        (min_le_right _ _)).run c with
-    | none => rfl
-    | some v =>
-      rcases v with ⟨b,e⟩
-      simp only [Option.bind_eq_bind,Option.bind_some]
-      simpa only [Sampler.run_bind,Option.bind_eq_bind] using ih (if b then mask.set t.address true else mask) e
+      ((slotProject p.rateDen p.rateDen_pos xs mask).bind (vectorNoise (flip p))).run c := rfl
 
 theorem release_slot_law (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (xs : List (K × Int)) :
@@ -456,7 +439,24 @@ theorem slotRelease_cons_point (p : Parameters) (t : Slot) (ts : List Slot)
     point (slotRelease p (t::ts) mask) z = mix (slotProb p t)
       (point (slotRelease p ts mask) z)
       (point (slotRelease p ts (mask.set t.address true)) z) := by
-  rw [slotRelease,bernoulli_bind_point]
+  have he : (slotRelease p (t::ts) mask).law =
+      ((Sampler.bernoulli (min t.weight p.rateDen) p.rateDen p.rateDen_pos
+        (min_le_right _ _)).bind fun b =>
+          slotRelease p ts (if b then mask.set t.address true else mask)).law := by
+    unfold Sampler.law
+    congr 1
+    funext tape
+    unfold Sampler.logical slotRelease
+    simp only [slotProject,Sampler.run_bind]
+    cases h : (Sampler.bernoulli (min t.weight p.rateDen) p.rateDen p.rateDen_pos
+        (min_le_right _ _)).run (Compact.cursor tape) <;> rfl
+  have hp : point (slotRelease p (t::ts) mask) z =
+      point ((Sampler.bernoulli (min t.weight p.rateDen) p.rateDen p.rateDen_pos
+        (min_le_right _ _)).bind fun b =>
+          slotRelease p ts (if b then mask.set t.address true else mask)) z := by
+    unfold point
+    rw [he]
+  rw [hp,bernoulli_bind_point]
   simp [slotProb]
 
 noncomputable def flipProb (p : Parameters) : ℝ :=
@@ -574,7 +574,14 @@ theorem slotRelease_set_point (p : Parameters) (ts : List Slot)
     point (slotRelease p ts mask) z ≤ c*point (slotRelease p ts (mask.set i true)) z ∧
     point (slotRelease p ts (mask.set i true)) z ≤ c*point (slotRelease p ts mask) z := by
   induction ts generalizing mask with
-  | nil => exact rrVector_set_point p mask i z
+  | nil =>
+    have he (m : List Bool) : (slotRelease p [] m).law = (vectorNoise (flip p) m).law := by
+      unfold Sampler.law
+      congr 1
+      funext tape
+      unfold Sampler.logical slotRelease
+      simp [slotProject,Sampler.run_bind]
+    simpa only [point,he] using rrVector_set_point p mask i z
   | cons t ts ih =>
     dsimp only
     rw [slotRelease_cons_point, slotRelease_cons_point]
@@ -679,29 +686,37 @@ theorem setPrefixArray_toList (s : Nat) (hs : List (K → Nat)) (k : K) (n : Nat
     (setPrefixArray s hs k n mask).toList = setPrefix s hs k n mask.toList :=
   foldSet_toList s (hs.take n) k mask
 
+/-- Bounded iterative projection. Public rounding parameters and the number
+    of hashes are computed once, and the sampler retains only the current
+    accumulator and unfinished draw. -/
 def projectArray (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (xs : List (K × Int)) (mask : Array Bool) : Sampler (List Bool) :=
-  match xs with
-  | [] => Sampler.pure mask.toList
-  | (k,x)::rest =>
-    (roundCount p hs.length x).bind fun n =>
-      projectArray p s hs rest (setPrefixArray s hs k n mask)
+  let m := hs.length
+  let num := p.rateNum
+  let den := p.rateDen
+  Sampler.map Array.toList (Sampler.foldl (fun acc (k,x) =>
+    Sampler.map (fun n => setPrefixArray s hs k n acc)
+      (roundNumerator den p.rateDen_pos m (x.toNat*num))) mask xs)
 
 theorem projectArray_run (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (xs : List (K × Int)) (mask : Array Bool) (c : Compact.Cursor) :
     (projectArray p s hs xs mask).run c = (project p s hs xs mask.toList).run c := by
   induction xs generalizing mask c with
-  | nil => rfl
+  | nil =>
+    simp [projectArray,Sampler.map,Sampler.run_bind,Sampler.foldl_run,Sampler.run_pure,project]
+    rfl
   | cons kv rest ih =>
     rcases kv with ⟨k,x⟩
-    simp only [projectArray,project,Sampler.run_bind]
-    cases hr : (roundCount p hs.length x).run c with
+    simp only [projectArray,Sampler.map,Sampler.run_bind,Sampler.foldl_run_cons,Sampler.run_pure,
+      project,roundCount]
+    cases hr : (roundNumerator p.rateDen p.rateDen_pos hs.length (x.toNat*p.rateNum)).run c with
     | none => rfl
     | some v =>
       rcases v with ⟨n,e⟩
-      change (projectArray p s hs rest (setPrefixArray s hs k n mask)).run e =
-        (project p s hs rest (setPrefix s hs k n mask.toList)).run e
-      simpa only [setPrefixArray_toList] using ih (setPrefixArray s hs k n mask) e
+      simp only [Option.bind_eq_bind,Option.bind_some]
+      have hh := ih (setPrefixArray s hs k n mask) e
+      simpa only [projectArray,Sampler.map,Sampler.run_bind,Sampler.run_pure,
+        Option.bind_eq_bind,setPrefixArray_toList] using hh
 
 def releaseFast (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (xs : List (K × Int)) : Sampler (List Bool) :=
@@ -722,15 +737,65 @@ def releaseMap [LinearOrder K] [IntegerCarrier A] (p : Parameters) (s : Nat)
   release p s hs ((xs.mergeSort (fun a b => decide (a.1 ≤ b.1))).map
     (fun kv => (kv.1,IntegerCarrier.embed kv.2)))
 
+/-- Composing all hashes with a key encoding is equivalent to encoding each
+    key once. Preserve the sorted entry sequence, even if encodings collide. -/
+private theorem project_encode_run {H : Type} (p : Parameters) (s : Nat)
+    (encode : K → H) (hs : List (H → Nat)) (xs : List (K × Int))
+    (mask : List Bool) (c : Compact.Cursor) :
+    (project p s hs (xs.map (fun kv => (encode kv.1,kv.2))) mask).run c =
+      (project p s (hs.map (fun h => h ∘ encode)) xs mask).run c := by
+  have hp (k : K) (n : Nat) (m : List Bool) :
+      setPrefix s hs (encode k) n m =
+        setPrefix s (hs.map (fun h => h ∘ encode)) k n m := by
+    unfold setPrefix
+    rw [← List.map_take,List.foldl_map]
+    rfl
+  induction xs generalizing mask c with
+  | nil => rfl
+  | cons kv rest ih =>
+    rcases kv with ⟨k,x⟩
+    simp only [List.map_cons,project,Sampler.run_bind,List.length_map]
+    cases hr : (roundCount p hs.length x).run c with
+    | none => rfl
+    | some v =>
+      rcases v with ⟨n,e⟩
+      change (project p s hs (rest.map (fun kv => (encode kv.1,kv.2)))
+        (setPrefix s hs (encode k) n mask)).run e = _
+      rw [hp]
+      exact ih _ _
+
+/-- Encode keys once, preserving the original key order and all entries. -/
+@[no_expose] def releaseMapFastBy {H : Type} [LinearOrder K] [IntegerCarrier A]
+    (p : Parameters) (s : Nat) (encode : K → H)
+    (hs : List (H → Nat)) (xs : List (K × A)) : Sampler (List Bool) :=
+  releaseFast p s hs ((xs.mergeSort (fun a b => decide (a.1 ≤ b.1))).map
+    (fun kv => (encode kv.1,IntegerCarrier.embed kv.2)))
+
+private theorem releaseMapFastBy_law {H : Type} [LinearOrder K] [IntegerCarrier A]
+    (p : Parameters) (s : Nat) (encode : K → H)
+    (hs : List (H → Nat)) (xs : List (K × A)) :
+    (releaseMapFastBy p s encode hs xs).law = (releaseMap p s (hs.map (fun h => h ∘ encode)) xs).law := by
+  rw [releaseMapFastBy,releaseFast_law,releaseMap]
+  unfold Sampler.law
+  congr 1
+  funext tape
+  unfold Sampler.logical release
+  rw [Sampler.run_bind,Sampler.run_bind]
+  let entries := (xs.mergeSort (fun a b => decide (a.1 ≤ b.1))).map
+    (fun kv => (kv.1,IntegerCarrier.embed kv.2))
+  have he := project_encode_run p s encode hs entries (List.replicate s false) (Compact.cursor tape)
+  simp only [entries,List.map_map,Function.comp_def] at he
+  rw [he]
+  rfl
+
 def releaseMapFast [LinearOrder K] [IntegerCarrier A] (p : Parameters) (s : Nat)
     (hs : List (K → Nat)) (xs : List (K × A)) : Sampler (List Bool) :=
-  releaseFast p s hs ((xs.mergeSort (fun a b => decide (a.1 ≤ b.1))).map
-    (fun kv => (kv.1,IntegerCarrier.embed kv.2)))
+  releaseMapFastBy p s id hs xs
 
 theorem releaseMapFast_law [LinearOrder K] [IntegerCarrier A] (p : Parameters) (s : Nat)
     (hs : List (K → Nat)) (xs : List (K × A)) :
-    (releaseMapFast p s hs xs).law = (releaseMap p s hs xs).law :=
-  releaseFast_law _ _ _ _
+    (releaseMapFast p s hs xs).law = (releaseMap p s hs xs).law := by
+  simpa [releaseMapFast,Function.comp_def] using releaseMapFastBy_law p s id hs xs
 
 theorem releaseMap_normalized [LinearOrder K] [IntegerCarrier A] (p : Parameters)
     (s : Nat) (hs : List (K → Nat)) (xs : List (K × A)) :
@@ -914,54 +979,37 @@ theorem releaseMap_point [LinearOrder K] [IntegerCarrier A] (p : Parameters)
   apply ENNReal.ofReal_le_ofReal
   exact Real.exp_le_exp.mpr (slotCost_bound p s hs keys x y)
 
-/-- A finite L1 radius bounds the integer map difference even when the
-    Linf radius is infinite. Reuse the threshold mechanism's aligned bounds
-    with the L1 radius also used as a valid Linf radius. -/
+/-- A finite L1 radius bounds the integer map difference independently of Linf. -/
 theorem integerMapL1 [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
     (xs ys : List (K × A)) (d : Nat × Q × Q) (l1 : Rat)
     (h1 : ExactRatCast.toRat? d.2.1 = some l1)
     (h : integerMapClose 1 xs ys d) :
     0 ≤ l1 ∧ (((mapKeys xs ys).sort.map (fun k =>
       (integerMapValue xs k-integerMapValue ys k).natAbs)).sum : Rat) ≤ l1 := by
-  let S := mapKeys xs ys
-  let r (k : K) : Rat := |mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k -
-    mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) ys k|
-  change partitionClose 1 S (fun k => some (r k)) d at h
-  have hp := h.2.1
-  rw [partitionRadius,h1] at hp
-  have hcap := partitionClose_normCap 1 (Or.inl rfl) S
-    (fun k => some (r k)) d l1 h1 h (fun _ _ => abs_nonneg _)
-  have hnew : integerMapClose 1 xs ys (d.1,d.2.1,d.2.1) := by
-    change partitionClose 1 S (fun k => some (r k)) (d.1,d.2.1,d.2.1)
-    refine ⟨h.1,h.2.1,?_⟩
-    change partitionRadius d.2.1 _
-    rw [partitionRadius,h1]
-    exact ⟨hp.1,hcap⟩
-  have hb := integerMapClose_aligned xs ys (d.1,d.2.1,d.2.1) l1 l1 h1 h1 hnew
-  have hsum : (((mapKeys xs ys).sort.map (fun k =>
-      (integerMapValue xs k-integerMapValue ys k).natAbs)).sum : Rat) ≤ (⌊l1⌋₊ : Rat) := by
-    exact_mod_cast hb.1
-  exact ⟨hp.1,hsum.trans (Nat.floor_le hp.1)⟩
+  simpa only [pow_one] using integerMapClose_alignedNorm 1 xs ys d l1 h1 h
 
-def makeWithHashers [Domain D] [LinearOrder (Domain.Carrier D)]
+/-- Construct with a public key encoding. The encoding need not be injective. -/
+@[no_expose] def makeWithHashersBy {H : Type} [Domain D] [LinearOrder (Domain.Carrier D)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain D (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
-    (p : Parameters) (s : Nat) (hs : List (Domain.Carrier D → Nat)) (_hs : 0 < s) :
+    (p : Parameters) (s : Nat) (encode : Domain.Carrier D → H)
+    (hashes : List (H → Nat)) (_hs : 0 < s) :
     VerifiedMeasurement (MapDomain D (IntDomain A))
       (L01InfDistance (AbsoluteDistance Q)) (List Bool) where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := show 0 < (1 : Nat) from by decide
-  eval xs := releaseMapFast p s hs xs
+  eval xs := releaseMapFastBy p s encode hashes xs
   map d := match ExactRatCast.toRat? d.2.1 with
     | some l1 => PrivacyGuarantee.pureDP (Numerics.roundUp (p.scale * max 0 l1))
     | none => .symmetric {}
   normalized xs _ := by
     unfold Sampler.Normalized
-    rw [releaseMapFast_law]
+    rw [releaseMapFastBy_law]
     exact releaseMap_normalized _ _ _ _
   private' xs ys d hx hy h := by
-    simp only [releaseMapFast_law]
+    simp only [releaseMapFastBy_law]
+    let hs := hashes.map (fun h => h ∘ encode)
     have hclose : integerMapClose 1 xs ys d := by
       have hc : (letI : DecidableEq (Domain.Carrier D) := Classical.decEq _;
           integerMapClose 1 xs ys d) := h
@@ -1000,6 +1048,14 @@ def makeWithHashers [Domain D] [LinearOrder (Domain.Carrier D)]
         (bound ys xs hy.1 hx.1 (by simpa only [hkeys,hdist] using hb.2))
     next _ =>
       constructor <;> repeat' first | constructor | intro b hb; contradiction
+
+def makeWithHashers [Domain D] [LinearOrder (Domain.Carrier D)]
+    [LE A] [IntegerCarrier A] [ExactRatCast Q]
+    (domain : MapDomain D (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
+    (p : Parameters) (s : Nat) (hs : List (Domain.Carrier D → Nat)) (hs_pos : 0 < s) :
+    VerifiedMeasurement (MapDomain D (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (List Bool) :=
+  makeWithHashersBy domain metric p s id hs hs_pos
 
 /-! Public sizing and hash generation. Nat sizing deliberately does not
     silently emulate usize overflow. A native constructor must check limits. -/
@@ -1064,8 +1120,9 @@ def estimateUnary (bits : List Bool) : Rat :=
 
 def estimate (p : Parameters) (l : Nat) (prehash : K → UInt64)
     (state : State) (key : K) : Rat :=
+  let x := prehash key
   let bits := state.seeds.map fun seed =>
-    state.bits[hash l seed (prehash key) % state.bits.size]?.getD false
+    state.bits[hash l seed x % state.bits.size]?.getD false
   estimateUnary bits * p.alpha / p.scale
 
 /-! Constructor-level public randomness, as in the Rust PR. The hash family
@@ -1094,16 +1151,17 @@ def config [Domain D] [LE A] [IntegerCarrier A]
       some ⟨p,m,s,Nat.log2 s,h.1⟩
     else none
 
-/-- The same measurement may be reused with fresh projection randomness,
-    keeping its public hash family fixed. -/
+/-- Construct using a caller-supplied public hash family. The supplied seeds
+    determine the actual hash count, regardless of c.m. For the configured
+    count, use sampleHashFamily. Reuse with fresh projection randomness. -/
 def makeStateWithSeeds [Domain D] [LinearOrder (Domain.Carrier D)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain D (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
     (c : Config) (prehash : Domain.Carrier D → UInt64) (seeds : List HashSeed) :
     VerifiedMeasurement (MapDomain D (IntDomain A))
       (L01InfDistance (AbsoluteDistance Q)) State :=
-  (makeWithHashers domain metric c.params c.s
-    (seeds.map (fun seed k => hash c.l seed (prehash k))) c.s_pos).postprocess (fun bits => State.mk seeds bits.toArray)
+  (makeWithHashersBy domain metric c.params c.s prehash
+    (seeds.map (hash c.l)) c.s_pos).postprocess (fun bits => State.mk seeds bits.toArray)
 
 /-- Draw the public hash family before supplying private input. The verified
 measurement itself is constructed purely from the resulting seeds. -/

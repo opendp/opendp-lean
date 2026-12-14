@@ -996,21 +996,54 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       Model.toRat? (epsilon (q.map (3 : Nat))) == some 3 do
     throw (IO.userError "staircase privacy map group boundary")
 
--- ALP rounding must draw exactly one fractional coin, and none at either cap.
+-- Exact rounding must not consume entropy for integral or capped counts,
+-- even at rates below the former floating-point cutoff.
 #eval show IO Unit from do
   let p : ALP.Parameters := ⟨4,2,by decide,by decide⟩
+  let tiny : ALP.Parameters := ⟨1,1/2^64,by decide,by decide⟩
   unless (ALP.roundCount p 3 5).logical [0,42] == some (3,[42]) &&
       (ALP.roundCount p 3 5).logical [1,42] == some (2,[42]) &&
       (ALP.roundCount p 3 100).logical [42] == some (3,[42]) &&
-      (ALP.roundCount p 3 (-5)).logical [42] == some (0,[42]) do
+      (ALP.roundCount p 3 (-5)).logical [42] == some (0,[42]) &&
+      (ALP.roundCount tiny 3 (2^65)).logical [42] == some (2,[42]) do
     throw (IO.userError "ALP capped exact rounding or entropy mismatch")
+
+-- Exercise the production projection across refill boundaries with colliding
+-- hashes, and the privacy map with no finite Linf bound.
+#eval show IO Unit from do
+  letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+  let domain : MapDomain (IntDomain Nat) (IntDomain Int) := ⟨{},{}⟩
+  let metric : L01InfDistance (AbsoluteDistance Float) := ⟨.unit⟩
+  let p : ALP.Parameters := ⟨4,2,by decide,by decide⟩
   let hs : List (Nat → Nat) := [fun _ => 0,fun _ => 0,fun _ => 1]
-  unless (ALP.project p 2 hs [(0,4),(1,4)] [false,false]).logical [42] ==
-      some ([true,false],[42]) do
-    throw (IO.userError "ALP OR projection collision mismatch")
-  unless ALP.estimateUnary [true,false,true] == 2 &&
-      ALP.estimateUnary [] == 0 && ALP.hash 0 ⟨1,0⟩ 0 == 0 do
-    throw (IO.userError "ALP unary tie estimator or singleton projection mismatch")
+  let m := ALP.makeWithHashers domain metric p 2 hs (by decide)
+  unless (m.eval ([(0,3),(1,4)] : List (Nat × Int))).replay [] [[0],[1],[1,42]] ==
+      some ([true,false],[42]) &&
+      Model.toRat? (epsilon (m.map ((2,1.5,Float.inf) : Nat × Float × Float))) == some 3 &&
+      Model.toRat? (epsilon (m.map ((0,0,Float.inf) : Nat × Float × Float))) == some 0 do
+    throw (IO.userError "ALP production projection collision or L1 privacy map")
+
+-- Public sizing, parameter validation, and querying the same private state.
+#eval show IO Unit from do
+  letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+  let domain : MapDomain (IntDomain Nat) (IntDomain Int) := ⟨{},{}⟩
+  let metric : L01InfDistance (AbsoluteDistance Float) := ⟨.unit⟩
+  match ALP.config domain 2 (4 : Int) (some 4) (some 1) (some 4) with
+  | none => throw (IO.userError "ALP valid configuration rejected")
+  | some c =>
+    let valid := c.m == 2 && c.s == 2 && c.l == 1 &&
+      (ALP.config domain Float.inf 1 (some 4) none none).isNone &&
+      (ALP.config domain 2 1 (some 4) none (some 0)).isNone &&
+      (ALP.config domain 2 1 none none none).isNone
+    let q := ALP.makeQueryableWithSeeds domain metric c
+      (fun (k : Nat) => if k == 7 then (2^63 : UInt64) else 0) [⟨1,0⟩,⟨3,0⟩]
+    match (q.eval ([(7,4)] : List (Nat × Int))).logical [1,1,42] with
+    | some (f,rest) =>
+      unless valid && rest == [42] && f (7 : Nat) == 4 && f (8 : Nat) == 0 &&
+          ALP.estimateUnary [true,false,true] == 2 &&
+          ALP.estimateUnary [] == 0 && ALP.hash 0 ⟨1,0⟩ 0 == 0 do
+        throw (IO.userError "ALP configuration or queryable decoding")
+    | none => throw (IO.userError "ALP queryable exhausted entropy")
 
 run_cmd do
   let env ← getEnv
