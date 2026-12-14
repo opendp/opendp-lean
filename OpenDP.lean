@@ -5,7 +5,6 @@ public import OpenDP.Measurements
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
-public import OpenDP.Measurements.Unsigned
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
 public import OpenDP.PLD.Convolution
@@ -397,11 +396,13 @@ def Value.distanceLE (a b : Value) : Option Bool :=
 /-- Internal coordinate types, including the exact binary64 release model.
     Reification keeps the bulk plan in Type rather than Type 1. -/
 inductive BulkCarrier where
+  | nat
   | int
   | float
   | binary64
 
 abbrev BulkCarrier.denote : BulkCarrier → Type
+  | .nat => Nat
   | .int => Int
   | .float => Float
   | .binary64 => Numerics.Binary64
@@ -552,12 +553,12 @@ def packVectorGaussian (d : VectorDomain (IntDomain Int)) (m : L2Distance Float)
   else none
 
 def packNatVector (k : SpaceKey) (m : k.Meas (List Nat))
-    (draw : Int → Sampler Int) (xs : Domain.Carrier k.D → List Nat)
+    (draw : Nat → Sampler Int) (xs : Domain.Carrier k.D → List Nat)
     (finish : List Int → List Nat)
-    (he : ∀ x, m.eval x = Sampler.map finish (Sampler.traverse draw ((xs x).map Int.ofNat))) :
+    (he : ∀ x, m.eval x = Sampler.map finish (Sampler.traverse draw (xs x))) :
     PackedMeasurement :=
   { input := k, output := .natList, value := m
-    bulk := some ⟨fun x => ⟨.int,.int,draw,(xs x).map Int.ofNat,finish⟩, fun x => (he x).symm⟩ }
+    bulk := some ⟨fun x => ⟨.nat,.int,draw,xs x,finish⟩, fun x => (he x).symm⟩ }
 
 def packFloatVector (k : SpaceKey) (m : k.Meas FloatArray)
     (gaussian : Bool) (scale : Rat)
@@ -573,28 +574,24 @@ def packFloatVector (k : SpaceKey) (m : k.Meas FloatArray)
 def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
   match s with
   | ⟨⟨.nat,.absoluteNat⟩,d,m,_⟩ => do
-    let scale ← decodeFloat (Float.ofBits bits)
-    if hn : 0 < scale.num.toNat then
-      some ⟨⟨.nat,.absoluteNat⟩,.nat,makeNatLaplace d m scale.num.toNat scale.den hn scale.den_pos,none⟩
-    else none
+    let p ← makeDiscreteLaplaceFloat d m (Float.ofBits bits)
+    return ⟨⟨.nat,.absoluteNat⟩,.nat,p,none⟩
   | ⟨⟨.nat,.absoluteFloat⟩,d,m,_⟩ => do
-    let scale ← decodeFloat (Float.ofBits bits)
-    if hn : 0 < scale.num.toNat then
-      some ⟨⟨.nat,.absoluteFloat⟩,.nat,makeNatLaplaceFloatDistance d m scale.num.toNat scale.den hn scale.den_pos,none⟩
-    else none
+    let p ← makeDiscreteLaplaceFloatDistance d m (Float.ofBits bits)
+    return ⟨⟨.nat,.absoluteFloat⟩,.nat,p,none⟩
   | ⟨⟨.natList,.l1Nat⟩,d,m,_⟩ => do
     let scale ← decodeFloat (Float.ofBits bits)
     if hn : 0 < scale.num.toNat then
-      let p := makeNatVectorLaplace d m scale.num.toNat scale.den hn scale.den_pos
-      some (packNatVector ⟨.natList,.l1Nat⟩ p (laplaceAt scale.num.toNat scale.den hn scale.den_pos)
-        id (List.map (unsignedRelease d.elementDomain)) (fun _ => rfl))
+      let p := makeVectorLaplace d m scale.num.toNat scale.den hn scale.den_pos
+      some (packNatVector ⟨.natList,.l1Nat⟩ p (fun a => laplaceAt scale.num.toNat scale.den hn scale.den_pos (Int.ofNat a))
+        id (vectorReleaseFinish d) (fun _ => rfl))
     else none
   | ⟨⟨.natList,.l1Float⟩,d,m,_⟩ => do
     let scale ← decodeFloat (Float.ofBits bits)
     if hn : 0 < scale.num.toNat then
-      let p := makeNatVectorLaplaceFloatDistance d m scale.num.toNat scale.den hn scale.den_pos
-      some (packNatVector ⟨.natList,.l1Float⟩ p (laplaceAt scale.num.toNat scale.den hn scale.den_pos)
-        id (List.map (unsignedRelease d.elementDomain)) (fun _ => rfl))
+      let p := makeVectorLaplaceFloatDistance d m scale.num.toNat scale.den hn scale.den_pos
+      some (packNatVector ⟨.natList,.l1Float⟩ p (fun a => laplaceAt scale.num.toNat scale.den hn scale.den_pos (Int.ofNat a))
+        id (vectorReleaseFinish d) (fun _ => rfl))
     else none
   | ⟨⟨.int,.absoluteNat⟩,d,m,_⟩ => do
     let p ← makeDiscreteLaplaceFloat d m (Float.ofBits bits)
@@ -624,21 +621,17 @@ def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement 
 def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
   match s with
   | ⟨⟨.nat,.absoluteNat⟩,d,m,_⟩ => do
-    let scale ← decodeFloat (Float.ofBits bits)
-    if hn : 0 < scale.num.toNat then
-      some ⟨⟨.nat,.absoluteNat⟩,.nat,makeNatGaussian d m scale.num.toNat scale.den hn scale.den_pos,none⟩
-    else none
+    let p ← makeDiscreteGaussianFloat d m (Float.ofBits bits)
+    return ⟨⟨.nat,.absoluteNat⟩,.nat,p,none⟩
   | ⟨⟨.nat,.absoluteFloat⟩,d,m,_⟩ => do
-    let scale ← decodeFloat (Float.ofBits bits)
-    if hn : 0 < scale.num.toNat then
-      some ⟨⟨.nat,.absoluteFloat⟩,.nat,makeNatGaussianFloatDistance d m scale.num.toNat scale.den hn scale.den_pos,none⟩
-    else none
+    let p ← makeDiscreteGaussianFloatDistance d m (Float.ofBits bits)
+    return ⟨⟨.nat,.absoluteFloat⟩,.nat,p,none⟩
   | ⟨⟨.natList,.l2Float⟩,d,m,_⟩ => do
     let scale ← decodeFloat (Float.ofBits bits)
     if hn : 0 < scale.num.toNat then
-      let p := makeNatVectorGaussian d m scale.num.toNat scale.den hn scale.den_pos
-      some (packNatVector ⟨.natList,.l2Float⟩ p (gaussianAt scale.num.toNat scale.den hn scale.den_pos)
-        id (List.map (unsignedRelease d.elementDomain)) (fun _ => rfl))
+      let p := makeVectorGaussian d m scale.num.toNat scale.den hn scale.den_pos
+      some (packNatVector ⟨.natList,.l2Float⟩ p (fun a => gaussianAt scale.num.toNat scale.den hn scale.den_pos (Int.ofNat a))
+        id (vectorReleaseFinish d) (fun _ => rfl))
     else none
   | ⟨⟨.int,.absoluteNat⟩,d,m,_⟩ => do
     let p ← makeDiscreteGaussianFloat d m (Float.ofBits bits)

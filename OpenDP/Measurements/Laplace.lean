@@ -659,18 +659,18 @@ theorem discreteLaplaceProfile_sound (num den : Nat) (hn : 0 < num) (hd : 0 < de
 
 /-- Positive rational scale, unbounded integer carrier, and a single
     outward rounding of the exact sensitivity/scale quotient. -/
-def makeDiscreteLaplace (domain : IntDomain Int) (metric : AbsoluteDistance)
+def makeDiscreteLaplace [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (IntDomain Int) AbsoluteDistance Int :=
-  let m : Measurement (IntDomain Int) AbsoluteDistance Int := {
+    Measurement (IntDomain A) AbsoluteDistance A :=
+  let m : Measurement (IntDomain A) AbsoluteDistance Int := {
     inputDomain := domain
     inputMetric := metric
     inputCompatible := True.intro
-    eval := laplaceAt num den hn hd
+    eval x := laplaceAt num den hn hd (IntegerCarrier.embed x)
     map d := PrivacyGuarantee.symmetric
       { DirectionalGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num)) with
         profile := some (discreteLaplaceProfile num den d) }
-    normalized x _ := laplaceAt_normalized num den hn hd x
+    normalized x _ := laplaceAt_normalized num den hn hd (IntegerCarrier.embed x)
     private' x y d _ _ h := by
       have pure (u v : Int) (hu : u ≤ v+(d : Int)) (hv : v ≤ u+(d : Int)) :
           (DirectionalGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))).Holds
@@ -683,27 +683,26 @@ def makeDiscreteLaplace (domain : IntDomain Int) (metric : AbsoluteDistance)
           push_cast
           exact hb
       constructor
-      · have hp := pure x y h.1 h.2
+      · have hp := pure (IntegerCarrier.embed x) (IntegerCarrier.embed y) h.1 h.2
         refine ⟨hp.1,?_,hp.2.2⟩
         intro b hb
         have he : b = discreteLaplaceProfile num den d := (Option.some.inj hb).symm
         subst b
-        exact discreteLaplaceProfile_sound num den hn hd d x y h.1 h.2
-      · have hp := pure y x h.2 h.1
+        exact discreteLaplaceProfile_sound num den hn hd d (IntegerCarrier.embed x) (IntegerCarrier.embed y) h.1 h.2
+      · have hp := pure (IntegerCarrier.embed y) (IntegerCarrier.embed x) h.2 h.1
         refine ⟨hp.1,?_,hp.2.2⟩
         intro b hb
         have he : b = discreteLaplaceProfile num den d := (Option.some.inj hb).symm
         subst b
-        exact discreteLaplaceProfile_sound num den hn hd d y x h.2 h.1
+        exact discreteLaplaceProfile_sound num den hn hd d (IntegerCarrier.embed y) (IntegerCarrier.embed x) h.2 h.1
   }
-  if domain.carrierBounds = {} then m
-  else m.postprocess (domain.carrierBounds.saturate)
+  m.postprocess (IntegerCarrier.release domain.carrierBounds)
 
 /-- A finite positive binary64 scale is an exact positive rational.
     The denominator invariant is supplied by Rat, not a second runtime check.
     Reject zero, negative scales, infinities and NaNs. -/
-def makeDiscreteLaplaceFloat (domain : IntDomain Int) (metric : AbsoluteDistance) (scale : Float) :
-    Option (Measurement (IntDomain Int) AbsoluteDistance Int) := do
+def makeDiscreteLaplaceFloat [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance) (scale : Float) :
+    Option (Measurement (IntDomain A) AbsoluteDistance A) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s.num.toNat then
     some (makeDiscreteLaplace domain metric s.num.toNat s.den h s.den_pos)
@@ -711,9 +710,9 @@ def makeDiscreteLaplaceFloat (domain : IntDomain Int) (metric : AbsoluteDistance
 
 /-- A binary64 sensitivity on an integer carrier uses the integral radius,
     preserving the sampler and all existing privacy guarantees. -/
-def makeDiscreteLaplaceFloatDistance (domain : IntDomain Int)
+def makeDiscreteLaplaceFloatDistance [LE A] [IntegerCarrier A] (domain : IntDomain A)
     (metric : AbsoluteDistance Float) (scale : Float) :
-    Option (Measurement (IntDomain Int) (AbsoluteDistance Float) Int) := do
+    Option (Measurement (IntDomain A) (AbsoluteDistance Float) A) := do
   let m ← makeDiscreteLaplaceFloat domain (AbsoluteDistance.unit : AbsoluteDistance Nat) scale
   return m.withDistance metric integralFloatRadius True.intro
     (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h)

@@ -70,19 +70,15 @@ instance : Metric SymmetricDistance := ⟨Nat⟩
 @[reducible]
 instance : Metric DiscreteDistance := ⟨Bool⟩
 
-instance : MetricSpace (IntDomain Nat) AbsoluteDistance where
-  close _ _ (x : Nat) (y : Nat) (d : Nat) := x ≤ y+d ∧ y ≤ x+d
+def integerAbsoluteClose [IntegerCarrier A] (x y : A) (d : Nat) : Prop :=
+  IntegerCarrier.embed x ≤ IntegerCarrier.embed y + (d : Int) ∧
+  IntegerCarrier.embed y ≤ IntegerCarrier.embed x + (d : Int)
 
-instance : MetricSpace (IntDomain Int) AbsoluteDistance where
-  close _ _ (x : Int) (y : Int) (d : Nat) := x ≤ y+(d : Int) ∧ y ≤ x+(d : Int)
+instance [LE A] [IntegerCarrier A] : MetricSpace (IntDomain A) AbsoluteDistance where
+  close _ _ := integerAbsoluteClose
 
-instance : MetricSpace (IntDomain Nat) (AbsoluteDistance Float) where
-  close _ _ (x : Nat) (y : Nat) (d : Float) :=
-    floatIntegralClose d (fun r => x ≤ y+r ∧ y ≤ x+r)
-
-instance : MetricSpace (IntDomain Int) (AbsoluteDistance Float) where
-  close _ _ (x : Int) (y : Int) (d : Float) :=
-    floatIntegralClose d (fun r => x ≤ y+(r : Int) ∧ y ≤ x+(r : Int))
+instance [LE A] [IntegerCarrier A] : MetricSpace (IntDomain A) (AbsoluteDistance Float) where
+  close _ _ x y d := floatIntegralClose d (integerAbsoluteClose x y)
 
 instance : MetricSpace (IntDomain Nat) DirectionalDistance where
   close _ _ (x : Nat) (y : Nat) (d : Nat × Nat) := x ≤ y+d.1 ∧ y ≤ x+d.2
@@ -111,40 +107,24 @@ instance {Q : Type} : Metric (L1Distance Q) := ⟨Q⟩
 @[reducible]
 instance {Q : Type} : Metric (L2Distance Q) := ⟨Q⟩
 
-def coordinateDistance (power : Nat) (x y : List Int) : Nat :=
-  (List.zipWith (fun a b => (a-b).natAbs ^ power) x y).sum
+def coordinateDistance [IntegerCarrier A] (power : Nat) (x y : List A) : Nat :=
+  (List.zipWith (fun a b => (IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs ^ power) x y).sum
 
-instance : MetricSpace (VectorDomain (IntDomain Int)) L1Distance where
+instance [LE A] [IntegerCarrier A] : MetricSpace (VectorDomain (IntDomain A)) L1Distance where
   close _ _ x y d := x.length = y.length ∧ coordinateDistance 1 x y ≤ d
 
-instance : MetricSpace (VectorDomain (IntDomain Int)) (L1Distance Float) where
+instance [LE A] [IntegerCarrier A] : MetricSpace (VectorDomain (IntDomain A)) (L1Distance Float) where
   close _ _ x y d :=
     floatIntegralClose d (fun r => x.length = y.length ∧ coordinateDistance 1 x y ≤ r)
 
-instance : MetricSpace (VectorDomain (IntDomain Int)) (L2Distance Rat) where
+instance [LE A] [IntegerCarrier A] : MetricSpace (VectorDomain (IntDomain A)) (L2Distance Rat) where
   close _ _ x y (d : Rat) := 0 ≤ d ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ d*d
 
-/-- Binary64 is a public radius type, independent of the integer carrier. -/
-instance : MetricSpace (VectorDomain (IntDomain Int)) (L2Distance Float) where
+instance [LE A] [IntegerCarrier A] : MetricSpace (VectorDomain (IntDomain A)) (L2Distance Float) where
   close _ _ x y (d : Float) :=
     match decodeFloat d with
     | none => d.toBits = 0x7ff0000000000000
     | some q => 0 ≤ q ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ q*q
-/-- Natural-valued coordinate metrics use the exact integer embedding. -/
-instance : MetricSpace (VectorDomain (IntDomain Nat)) L1Distance where
-  close _ _ x y d :=
-    x.length = y.length ∧ coordinateDistance 1 (x.map Int.ofNat) (y.map Int.ofNat) ≤ d
-
-instance : MetricSpace (VectorDomain (IntDomain Nat)) (L1Distance Float) where
-  close _ _ x y d := floatIntegralClose d (fun r =>
-    x.length = y.length ∧ coordinateDistance 1 (x.map Int.ofNat) (y.map Int.ofNat) ≤ r)
-
-instance : MetricSpace (VectorDomain (IntDomain Nat)) (L2Distance Float) where
-  close _ _ x y (d : Float) :=
-    match decodeFloat d with
-    | none => d.toBits = 0x7ff0000000000000
-    | some q => 0 ≤ q ∧ x.length = y.length ∧
-        (coordinateDistance 2 (x.map Int.ofNat) (y.map Int.ofNat) : Rat) ≤ q*q
 
 /-- A finite norm can compare non-finite coordinates only when their
     encodings agree. A shared infinity contributes zero distance. -/

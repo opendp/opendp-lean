@@ -83,11 +83,21 @@ theorem signedCarrierBounds_consistent (width : Nat) :
 def unsignedCarrierBounds (width : Nat) : Bounds Nat :=
   { upper := some (2^width - 1) }
 
-/-- The release range is the carrier range, not the user's input bounds. -/
-def unsignedRelease (domain : IntDomain Nat) (x : Int) : Nat :=
-  match domain.carrierBounds.upper with
-  | none => x.toNat
-  | some hi => min x.toNat hi
+/-- The integer noise kernel works in mathematical integers. Carrier
+    instances specify only the exact embedding and deterministic release. -/
+class IntegerCarrier (A : Type) where
+  embed : A → Int
+  release : Bounds A → Int → A
+
+instance : IntegerCarrier Int where
+  embed := id
+  release := Bounds.saturate
+
+instance : IntegerCarrier Nat where
+  embed := Int.ofNat
+  release b x := match b.upper with
+    | none => x.toNat
+    | some hi => min x.toNat hi
 
 /-- Exact rational locations permit bounded sums to retain their exact
     dyadic values until the noise and release rounding have been applied. -/
