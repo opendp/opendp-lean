@@ -352,56 +352,26 @@ theorem floatThresholdAligned_mixture (fmt : ReleaseFormat) (gaussian : Bool)
       (by simpa only [h,floatMapLocationDistance_comm 0 (right a)] using hcap a ha)
   · cases gaussian
     · simp only [Bool.false_eq_true,ite_false,pow_one] at hcost ⊢
-      let k (a : A) (_ : A) := ((cost a/scale : Rat) : ℝ)
-      have hsum (ys : List A) : (List.zipWith k ys ys).sum =
+      let k (a : A) : ℝ := ((cost a/scale : Rat) : ℝ)
+      have hsum (ys : List A) : (ys.map k).sum =
           (((ys.map cost).sum / scale : Rat) : ℝ) := by
         induction ys with
         | nil => simp [k]
         | cons a ys ih =>
-          simp only [List.zipWith,List.sum_cons,List.map_cons,ih,k]
+          simp only [List.sum_cons,List.map_cons,ih,k]
           push_cast
           ring
-      have hzip (ys : List A) (a b : A) (h : (a,b) ∈ ys.zip ys) : a = b ∧ a ∈ ys := by
-        induction ys with
-        | nil => simp at h
-        | cons c ys ih =>
-          simp only [List.zip_cons_cons,List.mem_cons,Prod.mk.injEq] at h
-          rcases h with ⟨ha,hb⟩ | h
-          · exact ⟨ha.trans hb.symm,by simp [ha]⟩
-          · obtain ⟨he,hm⟩ := ih h
-            exact ⟨he,List.mem_cons_of_mem _ hm⟩
-      intro event
-      apply Law.mass_le_mul
-      intro z
-      have h := vectorPointBoundWith
-        (fun a => if shared a then noise (left a) else Sampler.pure none)
-        (fun a => if shared a then noise (right a) else Sampler.pure none)
-        k xs xs rfl (by
-          intro a b hab v
-          obtain ⟨he,ha⟩ := hzip xs a b hab
-          subst b
-          cases hsh : shared a with
-          | true =>
-            obtain ⟨hl,hr⟩ : left a ≠ 0 ∧ right a ≠ 0 := of_decide_eq_true hsh
-            obtain ⟨c,hc,_⟩ := hcap a ha
-            simpa only [shared,hsh,ite_true,k,cost,hc,Option.getD_some] using
-              floatThresholdAt_point fmt scale threshold hs (left a) (right a) hl hr c hc v
-          | false =>
-            simp only [Bool.false_eq_true,ite_false]
-            have hnonneg : 0 ≤ k a a := by
-              dsimp [k]
-              exact_mod_cast div_nonneg (floatMapLocationDistance_nonneg _ _) hs.le
-            have hfac : 1 ≤ ENNReal.ofReal (Real.exp (k a a)) := by
-              rw [← ENNReal.ofReal_one]
-              exact ENNReal.ofReal_le_ofReal (Real.one_le_exp hnonneg)
-            simpa only [one_mul] using mul_le_mul' hfac
-              (le_refl ((Sampler.pure (none : Option (Model fmt.val))).law v))) z
-      rw [hsum] at h
-      apply h.trans
-      apply mul_le_mul' _ le_rfl
-      apply ENNReal.ofReal_le_ofReal
-      apply Real.exp_le_exp.mpr
-      exact_mod_cast div_le_div_of_nonneg_right hcost hs.le
+      refine thresholdSharedDP_bound (noise ∘ left) (noise ∘ right) shared xs k _
+        (fun a _ => by
+          dsimp [k]
+          exact_mod_cast (div_nonneg (floatMapLocationDistance_nonneg (left a) (right a)) hs.le)) ?_ ?_
+      · rw [hsum]
+        exact_mod_cast div_le_div_of_nonneg_right hcost hs.le
+      · intro a ha hsh z
+        obtain ⟨hl,hr⟩ : left a ≠ 0 ∧ right a ≠ 0 := of_decide_eq_true hsh
+        obtain ⟨c,hc,_⟩ := hcap a ha
+        simpa only [Function.comp_apply,k,cost,hc,Option.getD_some] using
+          floatThresholdAt_point fmt scale threshold hs (left a) (right a) hl hr c hc z
     · simp only [ite_true] at hcost ⊢
       let k (a : A) : Rat := cost a ^ 2 / (2*scale^2)
       have hsum (ys : List A) : (ys.map k).sum =
@@ -600,20 +570,9 @@ def makeFloatThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
       next hz =>
         have he := floatThresholdMapZero_sound power (by cases gaussian <;> decide)
           x y d hz hclose
-        let S := mapKeys x y
-        have hleft : ∀ k ∈ x.map Prod.fst, k ∈ S := by intro k hk; simp [S,mapKeys,hk]
-        have hright : ∀ k ∈ y.map Prod.fst, k ∈ S := by intro k hk; simp [S,mapKeys,hk]
-        have ha : alignedEntries S floatMapEmbed 0 x = alignedEntries S floatMapEmbed 0 y := by
-          unfold alignedEntries
-          apply List.map_congr_left
-          intro k hk
-          exact congrArg (fun z => (k,z)) (he k (by simpa using hk))
-        have hlaw := alignedEntries_law S floatMapEmbed 0 x hx.1 hleft noise (by
-          intro c; simp [noise,floatThresholdAt,Sampler.run_pure])
-        have hr := alignedEntries_law S floatMapEmbed 0 y hy.1 hright noise (by
-          intro c; simp [noise,floatThresholdAt,Sampler.run_pure])
-        rw [ha,hr] at hlaw
-        rw [← hlaw]
+        have hlaw := thresholdMap_law_eq_of_values floatMapEmbed 0 x y hx.1 hy.1 he noise
+          (by intro c; simp [noise,floatThresholdAt,Sampler.run_pure])
+        rw [hlaw]
         exact PrivacyGuarantee.pureDP_sound _ _ _
           (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
       next _ =>
