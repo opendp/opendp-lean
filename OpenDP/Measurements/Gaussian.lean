@@ -246,6 +246,46 @@ theorem gaussianTailUpper_sound (r : Rat) (hr : 0 ≤ r) :
     exact hm.trans (he.le.trans (mul_le_mul hE (hB.trans (le_max_right _ _)) hpos
       ((Real.exp_nonneg _).trans hE)))
 
+/-- A shift of the standardized Gaussian tail preserves the tangent
+    exponential decay at the initial cutoff. -/
+theorem gaussianTail_shift (u v : ℝ) (hu : 0 ≤ u) (hv : u ≤ v) :
+    FloatLib.Numerics.erfc (Real.sqrt (1/2)*v)/2 ≤
+      (FloatLib.Numerics.erfc (Real.sqrt (1/2)*u)/2)*Real.exp (-u*(v-u)) := by
+  have hanti : AntitoneOn FloatLib.Numerics.erfcx (Set.Ici 0) := by
+    refine antitoneOn_of_deriv_nonpos (convex_Ici 0)
+      (fun y _ => (FloatLib.Numerics.hasDerivAt_erfcx y).continuousAt.continuousWithinAt)
+      (fun y _ => (FloatLib.Numerics.hasDerivAt_erfcx y).differentiableAt.differentiableWithinAt) ?_
+    intro y hy
+    rw [(FloatLib.Numerics.hasDerivAt_erfcx y).deriv]
+    have hm := FloatLib.Numerics.mul_erfcx_le (x := y) (interior_subset hy)
+    have he : 2 / Real.sqrt Real.pi = 2 * (1 / Real.sqrt Real.pi) := by ring
+    rw [he]
+    linarith
+  let a := Real.sqrt (1/2)*u
+  let b := Real.sqrt (1/2)*v
+  have ha : 0 ≤ a := mul_nonneg (Real.sqrt_nonneg _) hu
+  have hab : a ≤ b := mul_le_mul_of_nonneg_left hv (Real.sqrt_nonneg _)
+  have he (x : ℝ) : FloatLib.Numerics.erfc x =
+      Real.exp (-x^2)*FloatLib.Numerics.erfcx x := by
+    rw [FloatLib.Numerics.erfcx,← mul_assoc,← Real.exp_add]
+    simp
+  change FloatLib.Numerics.erfc b/2 ≤ (FloatLib.Numerics.erfc a/2)*Real.exp (-u*(v-u))
+  rw [he a,he b]
+  have hsq : (Real.sqrt (1/2 : ℝ))^2 = 1/2 := Real.sq_sqrt (by norm_num)
+  have hexp : Real.exp (-b^2) ≤ Real.exp (-a^2)*Real.exp (-u*(v-u)) := by
+    rw [← Real.exp_add]
+    apply Real.exp_le_exp.mpr
+    dsimp [a,b]
+    rw [mul_pow,mul_pow,hsq]
+    nlinarith only [sq_nonneg (v-u)]
+  have h := mul_le_mul hexp (hanti ha (ha.trans hab) hab)
+    (FloatLib.Numerics.erfcx_pos _).le
+    (mul_nonneg (Real.exp_nonneg _) (Real.exp_nonneg _))
+  calc
+    _ ≤ (Real.exp (-a^2)*Real.exp (-u*(v-u))*FloatLib.Numerics.erfcx a)/2 :=
+      div_le_div_of_nonneg_right h (by norm_num)
+    _ = _ := by ring
+
 /-- The translated discrete Gaussian tail is an ordinary nonnegative
     lattice sum, with its original normalizer. -/
 theorem gaussianAt_upper_tail (num den : Nat) (hn : 0 < num) (hd : 0 < den)
