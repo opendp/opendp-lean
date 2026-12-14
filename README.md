@@ -57,7 +57,7 @@ entropy cursor before subsequent computation.
 
 ## Native interfaces
 
-The Python and Rust adapters expose typed scalar and vector domains,
+The Python and Rust adapters expose typed scalar, vector and map domains,
 metrics, identity transformations, additive noise, randomized response,
 noisy selection and checked computation composition. Python additionally
 exposes MultiDP reporting and budgets, foreign constructors, and fixed
@@ -80,6 +80,26 @@ and binary64 floats. Integer releases saturate to the carrier range;
 floating releases use continuous noise with certified rounding instead
 of a caller-selected lattice granularity `k`. The privacy map returns
 MultiDP guarantees rather than requiring an output measure argument.
+
+Thresholded noise is available as `make_laplace_threshold` and
+`make_gaussian_threshold` (and their `then_` forms). Use a map domain
+with integer keys and integer or floating-point values, and the joint
+`l01inf_distance` or `l02inf_distance`, respectively. The radius is
+`(l0, lp, linf)`. Thresholds are exact integers for integer values or
+finite numbers in the value's floating-point format. The mechanism
+retains the strict upper tail for nonnegative thresholds and the strict
+lower tail for negative thresholds. Explicit zero values are equivalent
+to absent keys. Integer thresholding precedes saturation; continuous
+thresholding uses the canonical rounded release. NaN-enabled float
+domains are incompatible; shared infinities remain fixed.
+
+The privacy map returns approximate DP for Laplace and approximate zCDP
+for Gaussian. Finite, supported sensitivity bounds calibrate the
+shared-support privacy cost and the probability of retaining an
+exclusive key. Gaussian tail accounting uses a conservative certified
+bound rather than exact numerical summation of the Gaussian tail.
+A zero scale gives a deterministic thresholded release and certifies
+privacy only for distances forcing equality of the zero-padded values.
 
 The generated ABI supplies typed opaque handles; C implements initialization,
 ownership transfer and bulk interchange. The native implementation is
