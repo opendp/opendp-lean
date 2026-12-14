@@ -294,15 +294,15 @@ theorem integerMapValue_cast [DecidableEq K] [IntegerCarrier A]
 /-- Convert finite map adjacency into the three integer contribution
     bounds on a common sorted key list. Integer differences permit
     rounding sensitivity radii down without weakening the guarantee. -/
-theorem integerMapClose_aligned [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
-    (xs ys : List (K × A)) (d : Nat × Q × Q) (l1 linf : Rat)
-    (h1 : ExactRatCast.toRat? d.2.1 = some l1)
+theorem integerMapClose_alignedPower [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
+    (power : Nat) (xs ys : List (K × A)) (d : Nat × Q × Q) (lp linf : Rat)
+    (h1 : ExactRatCast.toRat? d.2.1 = some lp)
     (hi : ExactRatCast.toRat? d.2.2 = some linf)
-    (h : integerMapClose 1 xs ys d) :
+    (h : integerMapClose power xs ys d) :
     let keys := (mapKeys xs ys).sort
     let left := integerMapValue xs
     let right := integerMapValue ys
-    (keys.map (fun k => (left k-right k).natAbs)).sum ≤ ⌊l1⌋₊ ∧
+    (keys.map (fun k => (left k-right k).natAbs ^ power)).sum ≤ ⌊lp^power⌋₊ ∧
     (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 ∧
     ∀ k ∈ keys, (left k-right k).natAbs ≤ ⌊linf⌋₊ := by
   classical
@@ -317,18 +317,18 @@ theorem integerMapClose_aligned [LinearOrder K] [IntegerCarrier A] [ExactRatCast
     unfold r cost left right
     rw [← integerMapValue_cast xs k,← integerMapValue_cast ys k,← Int.cast_sub]
     rw [← Int.cast_abs,← Int.natCast_natAbs,Int.cast_natCast]
-  change partitionClose 1 S (fun k => some (r k)) d at h
+  change partitionClose power S (fun k => some (r k)) d at h
   obtain ⟨h0,h1',hi'⟩ := h
   rw [partitionRadius,h1] at h1'
   rw [partitionRadius,hi] at hi'
-  have hsum : ((keys.map cost).sum : Rat) = ∑ k ∈ S, r k := by
-    have h := List.sum_toFinset cost (Finset.sort_nodup S (· ≤ ·))
+  have hsum : ((keys.map (fun k => cost k ^ power)).sum : Rat) = ∑ k ∈ S, r k ^ power := by
+    have h := List.sum_toFinset (fun k => cost k ^ power) (Finset.sort_nodup S (· ≤ ·))
     rw [Finset.sort_toFinset] at h
     rw [← h,Nat.cast_sum]
-    exact Finset.sum_congr rfl (fun k _ => hr k)
-  have hsum' : ((keys.map cost).sum : Rat) ≤ l1 := by
+    exact Finset.sum_congr rfl (fun k _ => by rw [Nat.cast_pow,hr])
+  have hsum' : ((keys.map (fun k => cost k ^ power)).sum : Rat) ≤ lp^power := by
     rw [hsum]
-    simpa only [Option.getD_some,pow_one] using h1'.2.2
+    simpa only [Option.getD_some] using h1'.2.2
   have hfilter : (keys.filter (fun k => decide (left k ≠ right k))).toFinset =
       S.filter (fun k => some (r k) ≠ some 0) := by
     ext k
@@ -346,6 +346,19 @@ theorem integerMapClose_aligned [LinearOrder K] [IntegerCarrier A] [ExactRatCast
   apply Nat.le_floor
   rw [hr,he]
   exact hle
+
+theorem integerMapClose_aligned [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
+    (xs ys : List (K × A)) (d : Nat × Q × Q) (l1 linf : Rat)
+    (h1 : ExactRatCast.toRat? d.2.1 = some l1)
+    (hi : ExactRatCast.toRat? d.2.2 = some linf)
+    (h : integerMapClose 1 xs ys d) :
+    let keys := (mapKeys xs ys).sort
+    let left := integerMapValue xs
+    let right := integerMapValue ys
+    (keys.map (fun k => (left k-right k).natAbs)).sum ≤ ⌊l1⌋₊ ∧
+    (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 ∧
+    ∀ k ∈ keys, (left k-right k).natAbs ≤ ⌊linf⌋₊ := by
+  simpa only [pow_one] using integerMapClose_alignedPower 1 xs ys d l1 linf h1 hi h
 
 /-- Canonicalize the key order before assigning independent draws to keys.
     This also avoids exposing the input's iteration order in the release. -/
@@ -1397,6 +1410,45 @@ theorem thresholdAlignedLaplace_mixture (num den : Nat) (hn : 0 < num) (hd : 0 <
     hleft.2.2 hright.2.2 _
     (thresholdSharedLaplace_bound num den hn hd threshold xs left right l1 hcost)
 
+/-- Transfer a guarantee on zero-padded coordinates to the canonical
+    sparse release. The aligned list is used only in the proof. -/
+theorem thresholdMap_aligned_bound [LinearOrder K] [IntegerCarrier A]
+    (noise : Int → Sampler (Option B)) (hnorm : ∀ z, (noise z).Normalized)
+    (hzero : ∀ c : Compact.Cursor, (noise 0).run c = some (none,c))
+    (xs ys : List (K × A))
+    (hx : xs.Pairwise (fun a b => a.1 ≠ b.1))
+    (hy : ys.Pairwise (fun a b => a.1 ≠ b.1))
+    (g : PrivacyGuarantee)
+    (hg : g.Holds
+      (vectorNoise (noise ∘ integerMapValue xs) (mapKeys xs ys).sort).law
+      (vectorNoise (noise ∘ integerMapValue ys) (mapKeys xs ys).sort).law) :
+    g.Holds (thresholdMap (noise ∘ IntegerCarrier.embed) xs).law
+      (thresholdMap (noise ∘ IntegerCarrier.embed) ys).law := by
+  classical
+  let S := mapKeys xs ys
+  let keys := S.sort
+  let p := vectorNoise (noise ∘ integerMapValue xs) keys
+  let q := vectorNoise (noise ∘ integerMapValue ys) keys
+  have hp : p.Normalized := vectorNoise_normalized _ (fun _ => hnorm _) _
+  have hq : q.Normalized := vectorNoise_normalized _ (fun _ => hnorm _) _
+  have hpost := g.postprocess_sound p q (thresholdAttach keys) hg hp hq
+  have hleft : ∀ k ∈ xs.map Prod.fst, k ∈ S := by
+    intro k hk
+    simp [S,mapKeys,hk]
+  have hright : ∀ k ∈ ys.map Prod.fst, k ∈ S := by
+    intro k hk
+    simp [S,mapKeys,hk]
+  have hlaw (us : List (K × A)) (hu : us.Pairwise (fun a b => a.1 ≠ b.1))
+      (hk : ∀ k ∈ us.map Prod.fst, k ∈ S) :
+      (Sampler.map (thresholdAttach keys)
+        (vectorNoise (noise ∘ integerMapValue us) keys)).law =
+        (thresholdMap (noise ∘ IntegerCarrier.embed) us).law := by
+    rw [Sampler.map_law_push,← thresholdEntries_attach_law]
+    exact alignedIntegerEntries_law S IntegerCarrier.embed us hu hk noise hzero
+  change g.Holds (thresholdMap (noise ∘ IntegerCarrier.embed) xs).law
+    (thresholdMap (noise ∘ IntegerCarrier.embed) ys).law
+  simpa only [p,q,hlaw xs hx hleft,hlaw ys hy hright] using hpost
+
 /-- Lift the aligned Laplace privacy theorem to the actual sparse
     map release. The padded index set is used only in the proof. -/
 theorem thresholdMapLaplace_bound [LinearOrder K] [IntegerCarrier A]
@@ -1469,25 +1521,9 @@ theorem thresholdMapLaplace_bound [LinearOrder K] [IntegerCarrier A]
       exact hle
     all_goals intro b hb; contradiction
   have hg : g.Holds p.law q.law := ⟨hcert p q hp hmix,hcert q p hq hmix'⟩
-  have hpost := g.postprocess_sound p q (thresholdAttach keys) hg hp hq
-  have hzero (c : Compact.Cursor) : (noise 0).run c = some (none,c) := by
-    simp [noise,integerThresholdAt,Sampler.run_pure]
-  have hleft : ∀ k ∈ xs.map Prod.fst, k ∈ S := by
-    intro k hk
-    simp [S,mapKeys,hk]
-  have hright : ∀ k ∈ ys.map Prod.fst, k ∈ S := by
-    intro k hk
-    simp [S,mapKeys,hk]
-  have hlaw (us : List (K × A)) (hu : us.Pairwise (fun a b => a.1 ≠ b.1))
-      (hk : ∀ k ∈ us.map Prod.fst, k ∈ S) :
-      (Sampler.map (thresholdAttach keys)
-        (vectorNoise (noise ∘ integerMapValue us) keys)).law =
-        (thresholdMap (noise ∘ IntegerCarrier.embed) us).law := by
-    rw [Sampler.map_law_push,← thresholdEntries_attach_law]
-    exact alignedIntegerEntries_law S IntegerCarrier.embed us hu hk noise hzero
-  change g.Holds (thresholdMap (noise ∘ IntegerCarrier.embed) xs).law
-    (thresholdMap (noise ∘ IntegerCarrier.embed) ys).law
-  simpa only [p,q,hlaw xs hx hleft,hlaw ys hy hright] using hpost
+  exact thresholdMap_aligned_bound noise hnorm (by
+    intro c
+    simp [noise,integerThresholdAt,Sampler.run_pure]) xs ys hx hy g hg
 
 /-- Positive-scale thresholded Laplace on integer maps. Unsupported
     sensitivity bounds return no certificate, consistent with the
