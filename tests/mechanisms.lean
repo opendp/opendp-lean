@@ -1,3 +1,4 @@
+import OpenDP.Transformations
 import Lean
 import OpenDP.Measurements
 import OpenDP.Measurements.Laplace
@@ -862,3 +863,14 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       decide (999999000*p ≤ big ∧ big ≤ 1000001000*p) &&
       repeatedSlackUpper 1 100 == 1 do
     throw (IO.userError "rare-event probability aggregation")
+
+#eval show IO Unit from do
+  let t := makeBoundedRatSum (-3/2) 2
+  let actual : Rat := t.eval ([1/3, -1/3, 1/7] : List Rat)
+  let bound : Rat := t.map (3 : Nat)
+  unless actual == 1/7 && bound == 6 do
+    throw (IO.userError "exact bounded sum or sensitivity mismatch")
+
+example : VerifiedMeasurement (VectorDomain RatDomain) SymmetricDistance Numerics.Binary64 :=
+  thenMeasurementCompatible (makeBoundedRatSum (-3/2) 2)
+    (makeContinuousGaussian {} .unit 1 (by decide)) rfl rfl
