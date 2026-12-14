@@ -14,41 +14,42 @@ set_option warningAsError true
 section
 variable [Domain D] [Metric K] [MetricSpace D K] [DecidableEq D] [DecidableEq K]
 
+/-- The shared reservation driver uses one atomic transition for admission
+    and one to restore the charged state. The atomic primitive is supplied
+    by the mutex runtime or a reference state interpreter. -/
+def reserveBudgetQueryWith [Monad T]
+    (atomic : {A : Type} → (Option R → Option R × A) → T A)
+    (charge : R → C → Option R) (g : C) : T (Option (T Unit)) := do
+  let authorized ← atomic (fun slot => reserveBudgetStep charge slot g)
+  return authorized.map fun next => atomic (fun _ => (some next,()))
+
 /-- Reserve a budget before executing a release. The returned finalizer
     restores the charged state, even if the release fails. A busy queryable
     rejects reentrant submissions without waiting for the active release. -/
 def reserveBudgetQuery (state : Std.Mutex (Option R))
     (charge : R → C → Option R)
-    (g : C) : BaseIO (Option (BaseIO Unit)) := do
-  let authorized ← state.atomically (m := BaseIO) do
-    let current : Option R ← get
-    match current.bind (fun r => charge r g) with
-    | none => return none
-    | some next =>
-      set (none : Option R)
-      return some next
-  return authorized.map fun next =>
-    state.atomically (m := BaseIO) (set (some next))
+    (g : C) : BaseIO (Option (BaseIO Unit)) :=
+  reserveBudgetQueryWith (fun f => state.atomically (m := BaseIO) do
+    let current ← get
+    let (slot,result) := f current
+    set slot
+    return result) charge g
 
 /-- Execute only after successful public admission. The reservation
     closes over the accounting type; the execution effect need not know it. -/
-def runReservedQuery [Monad T] [MonadLiftT BaseIO T] [MonadFinally T]
-    (reserve : T (Option (BaseIO Unit))) (release : Unit → T A) : T (Option A) := do
-  match ← reserve with
-  | none => return none
-  | some finish =>
-    try
-      return some (← release ())
-    finally
-      let _ ← finish
-      pure ()
+def runReservedQuery [Monad T] [MonadFinally T]
+    (reserve : T (Option F)) (finish : F → T Unit)
+    (release : Unit → T A) : T (Option A) :=
+  reserve >>= fun token =>
+    token.elim (pure none) (fun t =>
+      tryFinally' (release ()) (fun _ => finish t) >>= fun a => pure (some a.1))
 
 def runBudgetQuery [Monad T] [MonadLiftT BaseIO T] [MonadFinally T]
     (reserve : PrivacyGuarantee → BaseIO (Option (BaseIO Unit)))
     (cost : T PrivacyGuarantee) (release : Unit → T A) : T (Option A) :=
   runReservedQuery (do
     let g ← cost
-    reserve g) release
+    reserve g) (fun finish => monadLift finish) release
 
 /-- Shared stateful driver. The caller must establish the query contracts
     at construction and supply faithful execution of the two effects.

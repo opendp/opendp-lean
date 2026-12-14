@@ -1172,6 +1172,27 @@ q = dp.c.make_adaptive_composition(host_domain, dp.absolute_distance(), 1,
     [dp.PrivacyBudget(approx_dp=(0., 0.))])(0)
 child = q(interactive)
 assert child("fresh") == ["fresh"]
+
+# An admitted initializer error spends the cap without publishing a child.
+def fail_initializer(_):
+    raise ValueError("initializer failed")
+
+failed_child = dp.m.make_user_measurement(
+    host_domain, dp.absolute_distance(), fail_initializer,
+    lambda _: dp.PrivacyGuarantee().with_approx_dp(1., 0.), TO=dp.UserQueryable)
+cap = dp.PrivacyBudget(approx_dp=(1., 0.))
+parent = dp.c.make_privacy_filter(
+    dp.c.make_fully_adaptive_composition(host_domain, dp.absolute_distance()), 1, cap)(0)
+for expected in ("Callback", "FailedFunction"):
+    try:
+        parent(failed_child)
+    except dp.OpenDPException as err:
+        assert err.variant == expected
+    else:
+        raise AssertionError("failed initialization returned a child")
+assert parent.privacy_loss(1).fits(cap)
+assert not parent.privacy_loss(1).fits(dp.PrivacyBudget(approx_dp=(0.99, 0.)))
+assert parent(interactive)("after failure") == ["after failure"]
 dp.disable_features("honest-but-curious")
 
 # Custom domains and metrics are native descriptors, not wrapper-only checks.

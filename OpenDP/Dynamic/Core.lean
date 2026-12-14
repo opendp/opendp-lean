@@ -618,7 +618,8 @@ def ffiMakeAdaptiveRenyi (s : PackedSpace) (d budgets deltas : Value) (orderBits
   if hk : p.input = q.input.kind then
     let m : q.input.kind.Meas Value := hk ▸ p.value
     EIO.ofExcept (q.input.kind.checkDescriptors m.inputDomain q.input.domain m.inputMetric q.input.metric)
-    let a ← runReservedQuery (q.reserve m.map) (fun _ => runRelease (m.eval q.data))
+    let a ← runReservedQuery (q.reserve m.map) (fun finish => monadLift finish)
+      (fun _ => runRelease (m.eval q.data))
     match a with
     | some v => return v
     | none => throw .failedFunction

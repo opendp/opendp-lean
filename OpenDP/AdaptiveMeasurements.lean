@@ -44,30 +44,58 @@ theorem PrivacyGuarantee.finitePureCost_sound (g : PrivacyGuarantee)
         fun a => (Law.point_le_mul _ _ _ h₁.2 a).trans (mul_le_mul' (hexp f hfe) le_rfl),
         fun a => (Law.point_le_mul _ _ _ h₂.2 a).trans (mul_le_mul' (hexp b hbe) le_rfl)⟩
 
-/-- Rejection does not evaluate the private sampler. -/
-def pureDPFilterStep (reply : X → Q → Sampler A)
-    (cost : Q → Option Rat) (x : X) (r : Rat) (q : Q) : Sampler (Rat × Option A) :=
-  match pureDPCharge r (cost q) with
+/-- The sampler-level interpretation of a completed ready-state reservation.
+    Rejection does not evaluate the private sampler. -/
+def budgetSamplerStep (reply : X → Q → Sampler A)
+    (admit : R → Q → Option R) (x : X) (r : R) (q : Q) :
+    Sampler (R × Option A) :=
+  match (reserveBudgetStep admit (some r) q).2 with
   | some next => Sampler.map (fun a => (next,some a)) (reply x q)
   | none => Sampler.pure (r,none)
+
+theorem budgetSamplerStep_law (reply : X → Q → Sampler A)
+    (hn : ∀ x q, (reply x q).Normalized) (admit : R → Q → Option R)
+    (initial : R) (x : X) (r : R) (q : Q) :
+    (budgetSamplerStep reply admit x r q).law =
+      (budgetProtocol (fun x q => (reply x q).law) hn admit initial).step x r q := by
+  have hpure (a : R × Option A) : (Sampler.pure a).law = Law.dirac a := by
+    classical
+    funext b
+    rw [Sampler.law_pure]
+    by_cases h : b = a <;> simp [Law.dirac,h]
+  cases he : admit r q with
+  | none =>
+    simpa [budgetSamplerStep,reserveBudgetStep,budgetProtocol,he] using hpure (r,none)
+  | some next =>
+    simpa [budgetSamplerStep,reserveBudgetStep,budgetProtocol,he] using
+      (Sampler.map_law_push (reply x q) (fun a => (next,some a)))
+
+/-- The shared admission step induces the protocol's entire finite
+    adaptive transcript law, not merely its one-step marginals. -/
+theorem budgetSamplerView_law (reply : X → Q → Sampler A)
+    (hn : ∀ x q, (reply x q).Normalized) (admit : R → Q → Option R)
+    (initial : R) (x : X) (analyst : Analyst Q (Option A)) (n : Nat) :
+    (viewSamplerProtocol (Sampler.pure initial)
+      (budgetSamplerStep reply admit x) analyst n).law =
+      (budgetProtocol (fun x q => (reply x q).law) hn admit initial).view x analyst n := by
+  refine viewSamplerProtocol_law
+    (budgetProtocol (fun x q => (reply x q).law) hn admit initial) x
+    (Sampler.pure initial) (budgetSamplerStep reply admit x) ?_
+    (budgetSamplerStep_law reply hn admit initial x) analyst n
+  classical
+  funext r
+  exact Sampler.law_pure initial r
+
+def pureDPFilterStep (reply : X → Q → Sampler A)
+    (cost : Q → Option Rat) (x : X) (r : Rat) (q : Q) : Sampler (Rat × Option A) :=
+  budgetSamplerStep reply (fun r q => pureDPCharge r (cost q)) x r q
 
 theorem pureDPFilterStep_law (reply : X → Q → Sampler A)
     (hn : ∀ x q, (reply x q).Normalized) (cost : Q → Option Rat)
     (budget : Rat) (x : X) (r : Rat) (q : Q) :
     (pureDPFilterStep reply cost x r q).law =
-      (pureDPFilter (fun x q => (reply x q).law) hn cost budget).step x r q := by
-  have hpure (a : Rat × Option A) : (Sampler.pure a).law = Law.dirac a := by
-    classical
-    funext b
-    rw [Sampler.law_pure]
-    by_cases h : b = a <;> simp [Law.dirac,h]
-  unfold pureDPFilterStep
-  cases he : pureDPCharge r (cost q) with
-  | none =>
-    simpa only [pureDPFilter,budgetProtocol,he] using hpure (r,none)
-  | some next =>
-    simpa only [pureDPFilter,budgetProtocol,he] using
-      (Sampler.map_law_push (reply x q) (fun a => (next,some a)))
+      (pureDPFilter (fun x q => (reply x q).law) hn cost budget).step x r q :=
+  budgetSamplerStep_law reply hn (fun r q => pureDPCharge r (cost q)) budget x r q
 
 section
 variable [Domain D] [Metric K] [MetricSpace D K]

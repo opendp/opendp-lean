@@ -832,4 +832,65 @@ theorem resolveLogicalHandle_route [DecidableEq H] (names : List (Option H))
   rw [(resolveLogicalHandle_eq names hv name k).2 hk]
   rfl
 
+
+/-- A failed admitted initializer consumes a logical slot without exposing
+    a native handle. All previously live names remain distinct. -/
+theorem distinctLiveHandles_append_none (names : List (Option H))
+    (hv : DistinctLiveHandles names) : DistinctLiveHandles (names ++ [none]) := by
+  have hold (k : Nat) (name : H)
+      (hk : (names ++ [none])[k]? = some (some name)) :
+      names[k]? = some (some name) := by
+    by_cases hl : k < names.length
+    · simpa only [List.getElem?_append_left hl] using hk
+    · rw [List.getElem?_append_right (Nat.le_of_not_gt hl)] at hk
+      cases hsub : k - names.length <;> simp [hsub] at hk
+  intro i j name hi hj
+  exact hv i j name (hold i name hi) (hold j name hj)
+
+/-- Record an admitted initialization. An error leaves a ghost slot;
+    a successful fresh native handle occupies that slot. -/
+def recordChildHandle (names : List (Option H)) (outcome : Except E H) :
+    List (Option H) :=
+  names ++ [match outcome with | .ok h => some h | .error _ => none]
+
+theorem recordChildHandle_valid (names : List (Option H))
+    (hv : DistinctLiveHandles names) (outcome : Except E H)
+    (hf : ∀ h, outcome = .ok h → ∀ k : Nat, names[k]? ≠ some (some h)) :
+    DistinctLiveHandles (recordChildHandle names outcome) := by
+  cases outcome with
+  | error e => exact distinctLiveHandles_append_none names hv
+  | ok h => exact distinctLiveHandles_append names hv h (hf h rfl)
+
+theorem recordChildHandle_length (names : List (Option H)) (outcome : Except E H) :
+    (recordChildHandle names outcome).length = names.length+1 := by
+  simp [recordChildHandle]
+
+/-- The native initialization response decodes to the next logical
+    handle on success and preserves the exact error on failure. -/
+theorem recordChildHandle_decode [DecidableEq H] (names : List (Option H))
+    (hv : DistinctLiveHandles names) (outcome : Except E H)
+    (hf : ∀ h, outcome = .ok h → ∀ k : Nat, names[k]? ≠ some (some h)) :
+    outcome.map (resolveLogicalHandle (recordChildHandle names outcome)) =
+      outcome.map (fun _ => some names.length) := by
+  cases outcome with
+  | error e => rfl
+  | ok h =>
+    change Except.ok (resolveLogicalHandle (names ++ [some h]) h) =
+      Except.ok (some names.length)
+    rw [resolveLogicalHandle_append names hv h (hf h rfl)]
+
+/-- Existing handles remain aligned even after failed initialization. -/
+theorem recordChildHandle_existing [DecidableEq H] (names : List (Option H))
+    (hv : DistinctLiveHandles names) (outcome : Except E H)
+    (hf : ∀ h, outcome = .ok h → ∀ k : Nat, names[k]? ≠ some (some h))
+    (name : H) (k : Nat) (hk : names[k]? = some (some name)) :
+    resolveLogicalHandle (recordChildHandle names outcome) name = some k := by
+  have hl : k < names.length := by
+    by_contra hn
+    rw [List.getElem?_eq_none (Nat.le_of_not_gt hn)] at hk
+    contradiction
+  apply (resolveLogicalHandle_eq _ (recordChildHandle_valid names hv outcome hf) name k).2
+  unfold recordChildHandle
+  rwa [List.getElem?_append_left hl]
+
 end OpenDP

@@ -210,11 +210,19 @@ lengths and handle kinds, and immutable or properly synchronized objects.
 The library is not a sandbox for malicious native callers. Runtime unloading
 and reinitialization are unsupported.
 
-The native fixed-budget queryable shares its remaining allocation across
-copies, reserves an allocation before release, and does not refund it on
-execution failure. Postprocessing exceptions occur after the private
-release. The mutable Python accountant rejects overlapping updates and
-returns snapshots of completed accounting states.
+Native budget queryables share accounting state across copies, reserve
+the charge before release, and do not refund it on execution failure.
+The reservation driver has a pure state-and-exception interpretation;
+its accounting ledger and reports are related to public protocol replay.
+Mutex atomicity, single-use finalizers, fresh child allocation, and
+preservation of handle identity across the FFI remain execution assumptions.
+The logical handle model preserves allocation and alias relationships,
+not the numerical values of native pointers. The protocol's privacy
+guarantees concern logical interaction, not timing or overlapping calls
+on the same handle: a busy response may reveal completion timing. Private failures must themselves satisfy the child's
+transcript contract; retaining a charge does not establish privacy of an
+arbitrary error. Postprocessing exceptions occur after release. The mutable
+Python accountant rejects overlapping updates and returns completed snapshots.
 
 Linux is the routine verification target. Production side-channel
 hardening, broader language/platform support (including Windows),

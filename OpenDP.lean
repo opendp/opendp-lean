@@ -24,6 +24,7 @@ public import OpenDP.AdaptiveFixed
 public import OpenDP.PLD.Adaptive
 public import OpenDP.AdaptiveRenyi
 public import OpenDP.Queryable
+public import OpenDP.QueryableRefinement
 public import OpenDP.Dynamic.Core
 public import OpenDP.Dynamic.Reporting
 public import OpenDP.Dynamic.Interchange
