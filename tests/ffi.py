@@ -525,3 +525,28 @@ with ThreadPoolExecutor(max_workers=4) as pool:
     for job in jobs:
         job.result()
 print("Shared-handle foreign thread checks passed")
+
+# The selector sees the score of the actual native pair and returns an
+# optional heterogeneous release. Degenerate child randomness isolates
+# acceptance semantics from the stopping coin.
+space = make_space("float", 8, 0, 0, 0, 0)
+assert space
+child = lib.odp_make_laplace(space, bits(0.0))
+assert child
+scored = result(lib.odp_measure_pair, child, child)
+selector = result(lib.odp_make_geometric_candidate, scored, bits(2.0), bits(0.0))
+for x in (1.0, -1.0):
+    v = lib.odp_value_float_bits(bits(x))
+    release = measure_invoke(selector, v)
+    selected = lib.odp_value_option_get(release)
+    assert bool(selected) == (x >= 0)
+    if selected:
+        assert unpack(first(selected), lib.odp_value_as_float_bits) == bits(x)
+        assert unpack(second(selected), lib.odp_value_as_float_bits) == bits(x)
+        free_v(selected)
+    free_v(release)
+    free_v(v)
+free_m(selector)
+free_m(scored)
+free_m(child)
+lib.odp_space_free(space)

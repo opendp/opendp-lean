@@ -91,6 +91,7 @@ class _Code(IntEnum):
     F32_LIST = 13
     LIST = 14
     QUERYABLE = 15
+    OPTIONAL = 18
 
 
 # Load generated declarations without initializing the native runtime.
@@ -512,6 +513,8 @@ def _decode(value):
         return [_signed(x) for x in buf] if signed else list(buf)
     if code == _Code.PAIR:
         return tuple(_decode(_Value(_call(name, h))) for name in ("value_first", "value_second"))
+    if code == _Code.OPTIONAL:
+        return _optional_value("value_option_get", h)
     if code == _Code.QUERYABLE:
         return Queryable(value)
     if code == _Code.LIST:
@@ -1123,6 +1126,25 @@ def make_chain_mt(measurement1, transformation0):
 
 def make_chain_pm(function, measurement):
     return measurement.postprocess(function)
+
+
+def make_select_private_candidate_at_least(
+    measurement, mean_repetitions, min_score, distribution="negative_binomial", eta=1.0,
+):
+    """Release the first passing scored candidate, or None.
+
+    Currently supports geometric repetition (negative_binomial with eta=1)
+    and native (binary64 score, candidate) releases. The mean bounds the
+    expected number of invocations, not the maximum.
+    """
+    if not isinstance(measurement, Measurement):
+        raise TypeError("expected Measurement")
+    if distribution != "negative_binomial" or eta != 1.0:
+        raise NotImplementedError("only geometric repetition is supported")
+    if measurement._finish is not None:
+        raise TypeError("candidate score must be available inside the native measurement")
+    return Measurement(_result("make_geometric_candidate", measurement._h,
+                               _bits(mean_repetitions), _bits(min_score)))
 
 
 def make_composition(measurements):

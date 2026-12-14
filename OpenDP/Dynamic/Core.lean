@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Queryable
 public import OpenDP.Dynamic.Registry
+public import OpenDP.Measurements.PrivateCandidateRenyi
 
 @[expose] public section
 
@@ -82,6 +83,7 @@ inductive Value where
   | product (left right : Value)
   | queryable (state : PackedQueryable)
   | odometer (value : PackedOdometer)
+  | optional (value : Option Value)
 
 def Value.as (v : Value) (c : Code) : Option c.denote :=
   match v with
@@ -114,6 +116,7 @@ def Value.tag : Value → UInt64
   | .list _ => 14
   | .queryable _ => 15
   | .odometer _ => 16
+  | .optional _ => 18
 
 /-- The canonical compatibility proposition determines whether a domain
     and metric may be combined. -/
@@ -309,6 +312,61 @@ structure PackedMeasurement where
       else .error .metricMismatch
     else .error .domainMismatch
   else .error (p.input.mismatch q.input)
+
+/-- Execute each private release once, retaining its unused entropy cursor.
+    The public coin precedes the draw, just as in the verified sampler.
+    The effectful child is never replayed to obtain a larger tape. -/
+@[no_expose] partial def geometricCandidateRelease (draw : Release A)
+    (keep : A → Except Error Bool) (coin : Compact.Sampler Bool) :
+    Release (Option A) := fun h c => do
+  let (stop,next) ← IO.toEIO Error.ofEntropyError (coin.runBuffered h c)
+  let (a,next) ← draw h next
+  let pass ← EIO.ofExcept (keep a)
+  match candidateTrial (fun _ => pass) stop a with
+  | .inl result => return (result,next)
+  | .inr _ => geometricCandidateRelease draw keep coin h next
+
+/-- The native child must produce a pair with a binary64 score. The
+    candidate itself is a heterogeneous Value, not a registered scalar. -/
+@[no_expose] def PackedMeasurement.selectGeometricCandidate (p : PackedMeasurement)
+    (mean minScore : Float) : Except Error PackedMeasurement := do
+  if p.interactive then throw .type
+  let some r := Model.toRat? (Numerics.ofFloat mean) | throw .numericError
+  let some _ := Model.toRat? (Numerics.ofFloat minScore) | throw .numericError
+  if r < 1 then throw .numericError
+  let num := r.den
+  let den := r.num.toNat
+  if hd : 0 < den then
+    if num > den || num == 0 then throw .numericError
+    let keep (a : Value) : Except Error Bool := do
+      let some score := a.first | throw .type
+      let some _ := a.second | throw .type
+      let x ← score.read .float
+      return !x.isNaN && decide (minScore ≤ x)
+    let coin := Compact.Sampler.bernoulliConsuming num den hd
+    return ⟨p.input,{
+      inputDomain := p.value.inputDomain
+      inputMetric := p.value.inputMetric
+      inputCompatible := p.value.inputCompatible
+      eval := fun x h c => do
+        if num = den then
+          let (a,next) ← p.value.eval x h c
+          let pass ← EIO.ofExcept (keep a)
+          return (.optional (if pass then some a else none),next)
+        else
+          let (a,next) ← geometricCandidateRelease (p.value.eval x) keep coin h c
+          return (.optional a,next)
+      map := fun d => do
+        let g ← p.value.map d
+        return if num = den then g else
+          geometricCandidateFullGuarantee g ((den : Rat)/(num : Rat))
+    },false⟩
+  else throw .numericError
+
+@[export odp_lean_make_geometric_candidate]
+def ffiMakeGeometricCandidate (p : PackedMeasurement) (mean threshold : UInt64) :
+    Except UInt64 PackedMeasurement :=
+  (p.selectGeometricCandidate (Float.ofBits mean) (Float.ofBits threshold)).mapError Error.code
 
 /-- A flat composition in the same effect as the constituent releases.
     Their sampler execution is preserved. -/

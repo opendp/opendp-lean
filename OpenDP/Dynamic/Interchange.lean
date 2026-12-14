@@ -161,6 +161,11 @@ def ffiFirst (v : Value) : Option Value := v.first
 @[export odp_lean_value_second]
 def ffiSecond (v : Value) : Option Value := v.second
 
+@[export odp_lean_value_option_get]
+def ffiValueOptionGet : Value → Option Value
+  | .optional v => v
+  | _ => none
+
 @[export odp_lean_value_array]
 def ffiArray (xs : FloatArray) : Value := .mk .f64Array xs
 

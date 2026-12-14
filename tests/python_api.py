@@ -709,3 +709,17 @@ except dp.OpenDPException:
     pass
 else:
     raise AssertionError("out-of-range selection sensitivity accepted")
+
+# The native optional release decodes directly. Deferred scoring must not
+# silently change the mechanism by running only after selection.
+space = (dp.float_domain(), dp.absolute_distance(T=float))
+child = space >> dp.m.then_laplace(scale=0.)
+scored = child.pair(child)
+selected = dp.c.make_select_private_candidate_at_least(scored, 1., 0.)
+assert selected(1.) == (1., 1.) and selected(-1.) is None
+try:
+    dp.c.make_select_private_candidate_at_least(child >> (lambda x: (x, x)), 2., 0.)
+except TypeError:
+    pass
+else:
+    raise AssertionError("deferred candidate scoring accepted")
