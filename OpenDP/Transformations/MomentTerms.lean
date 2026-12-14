@@ -16,16 +16,16 @@ open scoped BigOperators
     supplies count/mass, precision allocation, and public constants.
     Repeated indices represent powers; weight is an ordinary row field.
     The constructor may restrict the degree without changing the kernel. -/
-structure MomentTerm (width : Nat) where
+structure MomentTerm (I : Type) where
   scale : Float
-  factors : List (Fin width)
+  factors : List I
 
 /-- The data domain will supply the exact meaning and magnitude of the
     row coordinates. No private-dependent indexing or term selection. -/
-def MomentTerm.eval (t : MomentTerm width) (row : Fin width → Float) : Float :=
+def MomentTerm.eval (t : MomentTerm I) (row : I → Float) : Float :=
   t.factors.foldl (fun acc i => acc * row i) t.scale
 
-def MomentTerm.exact (t : MomentTerm width) (row : Fin width → Rat) : Rat :=
+def MomentTerm.exact (t : MomentTerm I) (row : I → Rat) : Rat :=
   t.factors.foldl (fun acc i => acc * row i) ((decodeFloat t.scale).getD 0)
 
 /-- Public rational constants for binary64's mixed multiplication error. -/
@@ -123,14 +123,14 @@ theorem MomentBounds.step_sound (b c : MomentBounds) (m : Rat)
 
 /-- Certificate construction only examines public scale, coordinate bounds,
     and selected indices. It cannot fail on private data. -/
-def MomentTerm.bounds? (t : MomentTerm width) (mag : Fin width → Rat) :
+def MomentTerm.bounds? (t : MomentTerm I) (mag : I → Rat) :
     Option MomentBounds := do
   let s ← decodeFloat t.scale
   t.factors.foldlM (fun b i => b.step (mag i)) ⟨|s|,|s|,0⟩
 
-theorem MomentTerm.bounds_sound (t : MomentTerm width) (mag : Fin width → Rat)
+theorem MomentTerm.bounds_sound (t : MomentTerm I) (mag : I → Rat)
     (hm : ∀ i, 0 ≤ mag i) (b : MomentBounds) (hb : t.bounds? mag = some b)
-    (x : Fin width → Float) (a : Fin width → Rat)
+    (x : I → Float) (a : I → Rat)
     (hx : ∀ i, decodeFloat (x i) = some (a i))
     (ha : ∀ i, |a i| ≤ mag i) :
     b.Valid ∧ |t.exact a| ≤ b.ideal ∧
@@ -141,7 +141,7 @@ theorem MomentTerm.bounds_sound (t : MomentTerm width) (mag : Fin width → Rat)
   | none => simp [hs] at hb
   | some s =>
     simp only [hs] at hb
-    have loop (is : List (Fin width)) (c d : MomentBounds) (f : Float) (v r : Rat)
+    have loop (is : List I) (c d : MomentBounds) (f : Float) (v r : Rat)
         (hc : c.Valid) (hf : decodeFloat f = some r)
         (hv : |v| ≤ c.ideal) (hr : |r| ≤ c.rounded) (he : |r-v| ≤ c.error)
         (hd : is.foldlM (fun z i => z.step (mag i)) c = some d) :
