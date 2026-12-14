@@ -269,6 +269,21 @@ theorem Cursor.read_progress {c d : Cursor} {b : Byte}
     omega
   next => contradiction
 
+/-- Compaction discards precisely the consumed prefix of the byte array. -/
+theorem Cursor.unread_data (c : Cursor) :
+    (c.bytes.extract c.pos c.bytes.size).data.toList = c.bytes.data.toList.drop c.pos := by
+  rw [ByteArray.data_extract, Array.toList_extract, List.extract_eq_take_drop]
+  apply List.take_of_length_le
+  simp [ByteArray.size_data]
+
+/-- The actual byte-array refill preserves unread entropy in order. The
+    additional array can contain any number of consecutive OS reads. -/
+theorem Cursor.refill_view (c : Cursor) (more : ByteArray) :
+    (⟨c.bytes.extract c.pos c.bytes.size ++ more,0,Nat.zero_le _⟩ : Cursor).view =
+      c.view ++ (⟨more,0,Nat.zero_le _⟩ : Cursor).view := by
+  simp only [Cursor.view,List.drop_zero,ByteArray.toList_data_append,
+    Cursor.unread_data,List.map_append]
+
 /-- A runtime driver retains unused entropy in a compact cursor. The prefix
     grows geometrically between retries, while individual OS reads are
     bounded. Environmental IO failures are not part of the ideal tape law. -/

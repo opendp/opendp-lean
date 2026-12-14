@@ -91,3 +91,7 @@ open OpenDP.Dynamic in
   check (ffiAsNat ⟨.nat, 18446744073709551616⟩) 8
   check (ffiAsNat ⟨.int, 1⟩) 6
   check (ffiAsInt64Array ⟨.intList, [1, -9223372036854775809]⟩) 8
+
+-- Only the trusted construction boundary may assign native provenance.
+#check_failure (fun (p : OpenDP.Dynamic.Packed) => {p with trust := 0})
+#check_failure (fun (p : OpenDP.Dynamic.PackedMeasurement) => {p with trust := 0})

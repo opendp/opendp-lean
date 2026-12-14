@@ -328,13 +328,7 @@ theorem SpaceKey.distance_eq (k : SpaceKey) :
 
 /-- A completed release commits its unused cursor. Foreign execution is
     outside the replayable finite-tape sampler. -/
-abbrev Release (A : Type) := IO.FS.Handle → Compact.Cursor → EIO Error (A × Compact.Cursor)
-
-instance : Monad Release where
-  pure a := fun _ c => pure (a,c)
-  bind p f := fun h c => do
-    let (a,next) ← p h c
-    f a h next
+abbrev Release := ReaderT IO.FS.Handle (StateT Compact.Cursor (EIO Error))
 
 def Error.ofEntropyError : IO.Error → Error
   | .interrupted .. => .interrupted

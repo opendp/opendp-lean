@@ -139,6 +139,46 @@ theorem replayTraverse_eq (p : X → Sampler A) (xs : List X)
       rw [← ih rest more]
       cases replayTraverse p xs rest more <;> rfl
 
+/-- Finite refill execution uses the same state-transformer bind as
+    the native release driver. Keep unread chunks as part of the state. -/
+abbrev RefillState := List Byte × List (List Byte)
+abbrev Refill := StateT RefillState Option
+
+def RefillRefines (r : Refill A) (p : Sampler A) : Prop :=
+  ∀ state, (r.run state).map (fun (a,next) => (a,next.1 ++ next.2.flatten)) =
+    p.logical (state.1 ++ state.2.flatten)
+
+theorem refillOne_refines (p : Sampler A) :
+    RefillRefines (fun state => replayOne p state.1 state.2) p :=
+  fun state => replayOne_eq p state.1 state.2
+
+theorem refillTraverse_refines (p : X → Sampler A) (xs : List X) :
+    RefillRefines (fun state => replayTraverse p xs state.1 state.2) (traverse p xs) :=
+  fun state => replayTraverse_eq p xs state.1 state.2
+
+theorem refillPure_refines (a : A) : RefillRefines (Pure.pure a) (Sampler.pure a) := by
+  intro state
+  change some (a,state.1 ++ state.2.flatten) = (Sampler.pure a).logical _
+  simp [logical,Sampler.pure,viewResult]
+
+/-- Completing one release before starting the next preserves the law and
+    the entire unused entropy suffix, also for optimized bulk leaves. -/
+theorem refillBind_refines (p : Sampler A) (f : A → Sampler B)
+    (r : Refill A) (g : A → Refill B)
+    (hp : RefillRefines r p) (hg : ∀ a, RefillRefines (g a) (f a)) :
+    RefillRefines (r >>= g) (p.bind f) := by
+  intro state
+  rw [logical_bind]
+  change ((r.run state >>= fun (a,next) => (g a).run next).map
+      (fun (b,next) => (b,next.1 ++ next.2.flatten))) =
+    (p.logical (state.1 ++ state.2.flatten) >>= fun (a,rest) => (f a).logical rest)
+  rw [← hp state]
+  cases h : r.run state with
+  | none => rfl
+  | some z =>
+    obtain ⟨a,next⟩ := z
+    exact hg a next
+
 /-- The runtime commits scalar results, and never refills for a
     coordinate that has already succeeded. The same traversal is used
     in the finite-refill correspondence above. OS errors remain outside
