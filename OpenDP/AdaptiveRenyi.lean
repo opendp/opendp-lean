@@ -591,17 +591,22 @@ theorem DirectionalGuarantee.exactTable_sound (g : DirectionalGuarantee)
 
 /-- A transactional update of the existing directional RDP tables.
     Only certificates covered by this accounting regime are retained. -/
-def MultiDPAccountant.addExactRDPWithin {orders : Array Numerics.Binary64}
+def MultiDPAccountant.addRDPWithin {orders : Array Numerics.Binary64}
     (a : MultiDPAccountant orders) (g : PrivacyGuarantee)
-    (caps : Vector Rat orders.size) : Option (MultiDPAccountant orders) := do
+    (caps : Vector Rat orders.size) (delta : Rat) : Option (MultiDPAccountant orders) := do
   let f ← a.forward.renyi
   let r ← a.reverse.renyi
   let g := g.withPureZCDP
-  let fc ← g.forward.exactTable orders
-  let rc ← g.reverse.exactTable orders
-  let fnext ← f.addWithin fc caps
-  let rn ← r.addWithin rc caps
+  let fc ← g.forward.mixtureTable orders
+  let rc ← g.reverse.mixtureTable orders
+  let fnext ← f.addWithin fc caps delta
+  let rn ← r.addWithin rc caps delta
   return ⟨{renyi := some fnext},{renyi := some rn},none⟩
+
+def MultiDPAccountant.addExactRDPWithin {orders : Array Numerics.Binary64}
+    (a : MultiDPAccountant orders) (g : PrivacyGuarantee)
+    (caps : Vector Rat orders.size) : Option (MultiDPAccountant orders) :=
+  a.addRDPWithin g caps 0
 
 /-- A finite coordinate of each query's exact table is a valid realized
     Rényi cost. The coordinate and direction are fixed before interaction;
@@ -653,36 +658,36 @@ def exactRDPInitial (orders : Array Numerics.Binary64) (caps : Vector Rat orders
 
 /-- Expose the two successful coordinate updates from the single admission
     decision. A missing or overflowing table on either side rejects both. -/
-private theorem MultiDPAccountant.addExactRDPWithin_step {orders : Array Numerics.Binary64}
+private theorem MultiDPAccountant.addRDPWithin_step {orders : Array Numerics.Binary64}
     (a next : MultiDPAccountant orders) (g : PrivacyGuarantee)
-    (caps : Vector Rat orders.size)
-    (h : a.addExactRDPWithin g caps = some next) (reverse : Bool) :
+    (caps : Vector Rat orders.size) (delta : Rat)
+    (h : a.addRDPWithin g caps delta = some next) (reverse : Bool) :
     ∃ spent cost out : RenyiTable orders,
       a.directionTable reverse = some spent ∧
-      (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).exactTable orders = some cost ∧
-      spent.addWithin cost caps = some out ∧
+      (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders = some cost ∧
+      spent.addWithin cost caps delta = some out ∧
       next.directionTable reverse = some out := by
   cases hf : a.forward.renyi with
-  | none => simp [MultiDPAccountant.addExactRDPWithin,hf] at h
+  | none => simp [MultiDPAccountant.addRDPWithin,hf] at h
   | some f =>
     cases hr : a.reverse.renyi with
-    | none => simp [MultiDPAccountant.addExactRDPWithin,hf,hr] at h
+    | none => simp [MultiDPAccountant.addRDPWithin,hf,hr] at h
     | some r =>
-      cases hfc : g.withPureZCDP.forward.exactTable orders with
-      | none => simp [MultiDPAccountant.addExactRDPWithin,hf,hr,hfc] at h
+      cases hfc : g.withPureZCDP.forward.mixtureTable orders with
+      | none => simp [MultiDPAccountant.addRDPWithin,hf,hr,hfc] at h
       | some fc =>
-        cases hrc : g.withPureZCDP.reverse.exactTable orders with
-        | none => simp [MultiDPAccountant.addExactRDPWithin,hf,hr,hfc,hrc] at h
+        cases hrc : g.withPureZCDP.reverse.mixtureTable orders with
+        | none => simp [MultiDPAccountant.addRDPWithin,hf,hr,hfc,hrc] at h
         | some rc =>
-          cases hn : f.addWithin fc caps with
-          | none => simp [MultiDPAccountant.addExactRDPWithin,hf,hr,hfc,hrc,hn] at h
+          cases hn : f.addWithin fc caps delta with
+          | none => simp [MultiDPAccountant.addRDPWithin,hf,hr,hfc,hrc,hn] at h
           | some fn =>
-            cases hm : r.addWithin rc caps with
-            | none => simp [MultiDPAccountant.addExactRDPWithin,hf,hr,hfc,hrc,hm] at h
+            cases hm : r.addWithin rc caps delta with
+            | none => simp [MultiDPAccountant.addRDPWithin,hf,hr,hfc,hrc,hm] at h
             | some rn =>
               have he : (⟨{renyi := some fn},{renyi := some rn},none⟩ :
                   MultiDPAccountant orders) = next := by
-                simpa [MultiDPAccountant.addExactRDPWithin,hf,hr,hfc,hrc,hn,hm] using h
+                simpa [MultiDPAccountant.addRDPWithin,hf,hr,hfc,hrc,hn,hm] using h
               subst next
               cases reverse
               · exact ⟨f,fc,fn,by simp [MultiDPAccountant.directionTable,hf],hfc,hn,rfl⟩
@@ -743,7 +748,7 @@ theorem exactRDPFilter_view_moment {orders : Array Numerics.Binary64}
     x y (alpha : ℝ) ((alpha : ℝ)-1) ha' (sub_nonneg.mpr ha'.le) _ analyst n initial hv []
   intro s q next _ hs
   obtain ⟨spent,cost,out,hspent,hcost,hadd,hout⟩ :=
-    s.addExactRDPWithin_step next (guarantee q) caps hs reverse
+    s.addRDPWithin_step next (guarantee q) caps 0 hs reverse
   obtain ⟨hfit,hdelta,hfinite,hbound⟩ := spent.addWithin_coordinate cost out caps hadd i
   have hp := hreply x q
   have hq := hreply y q
@@ -752,7 +757,7 @@ theorem exactRDPFilter_view_moment {orders : Array Numerics.Binary64}
     cases reverse
     · exact ((guarantee q).withPureZCDP_sound _ _ ⟨hcert q,hcertOther q⟩ hp hq).1
     · exact ((guarantee q).withPureZCDP_sound _ _ ⟨hcertOther q,hcert q⟩ hq hp).2
-  have htable := DirectionalGuarantee.exactTable_sound _ orders _ _ hc hp hq cost hcost
+  have htable := DirectionalGuarantee.mixtureTable_sound _ orders _ _ hc hp hq cost hcost
   refine ⟨Model.toReal cost.values[i.val],⟨out,hout,hfit⟩,?_,?_⟩
   · simpa [potential,hspent,hout] using hbound
   · exact cost.exactMoment _ _ htable hdelta i alpha ha ha1 hfinite
