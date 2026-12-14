@@ -108,7 +108,7 @@ theorem MomentProductBlock.energy_le (b : MomentProductBlock d)
       (momentRowRat (momentField xs i.val) j.val)^2)).sum ∧
       (List.ofFn (fun j : Fin (d.fields[i.val]'i.isLt).width =>
       (momentRowRat (momentField xs i.val) j.val)^2)).sum ≤ _ 
-    refine ⟨?_,hm.2.2.2⟩
+    refine ⟨?_,hm.2.2.2.1⟩
     apply List.sum_nonneg
     intro q hq
     obtain ⟨j,rfl⟩ := List.mem_ofFn.mp hq
@@ -156,14 +156,22 @@ theorem MomentProductBlock.inner_eq (b : MomentProductBlock d)
   rw [List.sum_map_mul_left,momentProductIndices_sum,List.map_map]
   rfl
 
-/-- Squared replacement bounds for ordinary blocks. Constants cancel
-    exactly; a Gram has nonnegative inner products; other blocks retain
-    the general diameter bound. -/
+/-- Odd powers can only be certified nonnegative for nonnegative
+    fields. Even powers of an arbitrary field's inner product are
+    nonnegative. This includes weighted and partitioned Grams. -/
+def MomentProductBlock.nonnegativeInner (b : MomentProductBlock d) : Prop :=
+  ∀ i : Fin d.fields.size,
+    (d.fields[i.val]'i.isLt).nonnegative = true ∨ b.fields.count i % 2 = 0
+
+instance (b : MomentProductBlock d) : Decidable b.nonnegativeInner := by
+  unfold MomentProductBlock.nonnegativeInner
+  infer_instance
+
+/-- Constants cancel; products with nonnegative inner product have
+    squared replacement diameter at most twice their energy bound. -/
 def MomentProductBlock.replacementSqBound (b : MomentProductBlock d) : Rat :=
-  match b.fields with
-  | [] => 0
-  | [i,j] => if i = j then 2*b.sqBound else 4*b.sqBound
-  | _ => 4*b.sqBound
+  if b.fields = [] then 0
+  else if b.nonnegativeInner then 2*b.sqBound else 4*b.sqBound
 
 theorem MomentProductBlock.replacement_energy_le (b : MomentProductBlock d)
     (xs ys : Array FloatArray) (hx : Domain.member d xs) (hy : Domain.member d ys) :
@@ -190,14 +198,26 @@ theorem MomentProductBlock.replacement_energy_le (b : MomentProductBlock d)
         simp only [List.map_cons,List.sum_cons]
         nlinarith [sq_nonneg (t.exact x+t.exact y)]
     linarith [h b.terms]
-  have hgram (i : Fin d.fields.size) (hf : b.fields = [i,i]) :
+  have hnonneg (hp : b.nonnegativeInner) :
       (b.terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤ 2*b.sqBound := by
-    have hi := b.inner_eq x y
-    rw [hf] at hi
-    simp only [List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one] at hi
+    have hfield (i : Fin d.fields.size)
+        (hi : (d.fields[i.val]'i.isLt).nonnegative = true) :
+        0 ≤ ((momentFieldChoices d i).map (fun j => x j*y j)).sum := by
+      rw [momentFieldChoices,List.map_ofFn]
+      apply List.sum_nonneg
+      intro q hq
+      obtain ⟨j,rfl⟩ := List.mem_ofFn.mp hq
+      exact mul_nonneg ((hx.2 i).2.2.2.2 hi j) ((hy.2 i).2.2.2.2 hi j)
     have hn : 0 ≤ (b.terms.map (fun t => t.exact x*t.exact y)).sum := by
-      rw [hi]
-      exact mul_nonneg (sq_nonneg _) (mul_self_nonneg _)
+      rw [b.inner_eq,Finset.prod_list_map_count]
+      apply mul_nonneg (sq_nonneg _)
+      apply Finset.prod_nonneg
+      intro i _
+      rcases hp i with hpos | heven
+      · exact pow_nonneg (hfield i hpos) _
+      · have hcount : b.fields.count i = 2*(b.fields.count i / 2) := by omega
+        rw [hcount,pow_mul]
+        exact pow_nonneg (sq_nonneg _) _
     have hd (ts : List (MomentTerm (MomentFieldIndex d))) :
         (ts.map (fun t => (t.exact x-t.exact y)^2)).sum =
           (ts.map (fun t => (t.exact x)^2)).sum +
@@ -215,13 +235,10 @@ theorem MomentProductBlock.replacement_energy_le (b : MomentProductBlock d)
   split
   next hf =>
     simp [MomentProductBlock.terms,hf,momentProductIndices,MomentTerm.exact]
-  next i j hf =>
+  next _ =>
     split
-    next hij =>
-      subst j
-      exact hgram i hf
+    next hp => exact hnonneg hp
     next _ => exact hgeneral
-  next _ => exact hgeneral
 
 /-- A block's public description and its proved ideal energy budgets.
     All proofs are erased; the runtime still evaluates the selected terms. -/

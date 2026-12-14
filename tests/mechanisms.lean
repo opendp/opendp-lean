@@ -926,20 +926,20 @@ example (lo hi : Float) (a b : Rat)
     | 0 => ⟨1,[]⟩
     | 1 => ⟨1,[2,0]⟩
     | _ => ⟨1,[2,0,1]⟩
-  let some t := makeSelectedMoments? ⟨3,4⟩ 2 terms
+  let some t := makeSelectedMoments? ⟨3,4,false⟩ 2 terms
     | throw (IO.userError "valid selected moments rejected")
   let xs : List FloatArray := [⟨#[1,2,0.5]⟩,⟨#[-2,1,1]⟩]
   let actual : List Float := (t.eval xs).data.toList
   unless actual == [2,-1.5,-1] && decide ((0 : Rat) ≤ t.map (0 : Nat)) do
     throw (IO.userError "selected weighted moment mismatch")
   let bad : Fin 1 → MomentTerm (Fin 3) := fun _ => ⟨Float.ofBits 0x7ff0000000000000,[]⟩
-  unless (makeSelectedMoments? ⟨3,4⟩ 2 bad).isNone do
+  unless (makeSelectedMoments? ⟨3,4,false⟩ 2 bad).isNone do
     throw (IO.userError "non-finite moment scale accepted")
 
 -- Full field products use one L2 energy bound per block, rather than
 -- charging the feature radius independently for every coordinate.
 #eval show IO Unit from do
-  let domain : MomentFieldDomain := ⟨#[⟨2,2⟩,⟨1,1⟩]⟩
+  let domain : MomentFieldDomain := ⟨#[⟨2,2,false⟩,⟨1,1,false⟩]⟩
   let blocks : List (MomentProductBlock domain) :=
     [⟨1,[0]⟩,⟨1,[0,0]⟩,⟨1,[1,0]⟩]
   let some t := makeFieldBlockMoments? domain 1 blocks
@@ -954,7 +954,7 @@ example (lo hi : Float) (a b : Rat)
 -- variable-size case a single insertion contributes to sensitivity.
 #eval show IO Unit from do
   let terms : Fin 1 → MomentTerm (Fin 1) := fun _ => ⟨1,[]⟩
-  let some t := makeSelectedMoments? ⟨1,1⟩ 3 terms (fixed := false)
+  let some t := makeSelectedMoments? ⟨1,1,false⟩ 3 terms (fixed := false)
     | throw (IO.userError "bounded variable-size count rejected")
   let xs : List FloatArray := [⟨#[0]⟩]
   let member (zs : List FloatArray) :=
@@ -981,7 +981,7 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
 -- A triangular Gram block keeps one off-diagonal entry and preserves
 -- the Frobenius diameter certificate. Reject an excessive public scale.
 #eval show IO Unit from do
-  let domain : MomentFieldDomain := ⟨#[⟨2,2⟩]⟩
+  let domain : MomentFieldDomain := ⟨#[⟨2,2,false⟩]⟩
   let off : Float := 1.414213562373095
   let some block := makeCompactGramBlock? domain 0 1 off
     | throw (IO.userError "compact Gram coefficient rejected")
