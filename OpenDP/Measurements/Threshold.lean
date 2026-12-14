@@ -105,29 +105,50 @@ private theorem thresholdEntries_run_cons (noise : A → Sampler (Option B))
 
 /-- Adding or removing deterministic suppressed entries preserves even
     the entropy cursor, not merely the marginal release distribution. -/
+theorem thresholdEntries_filter_run_of (noise : A → Sampler (Option B))
+    (keep : K × A → Bool) (xs : List (K × A))
+    (h : ∀ kv ∈ xs, keep kv = false → ∀ c, (noise kv.2).run c = some (none,c))
+    (c : Compact.Cursor) :
+    (thresholdEntries noise xs).run c =
+      (thresholdEntries noise (xs.filter keep)).run c := by
+  induction xs generalizing c with
+  | nil => rfl
+  | cons x xs ih =>
+    have ht := fun kv hk => h kv (List.mem_cons_of_mem _ hk)
+    rw [thresholdEntries_run_cons]
+    cases hs : keep x with
+    | true =>
+      simp only [List.filter_cons,hs,ite_true,thresholdEntries_run_cons]
+      simp_rw [ih ht]
+    | false =>
+      simp only [List.filter_cons,hs,Bool.false_eq_true,ite_false,h x (by simp) hs c]
+      change ((thresholdEntries noise xs).run c).map (fun (ys,e) => (ys,e)) = _
+      rw [← ih ht]
+      cases (thresholdEntries noise xs).run c with
+      | none => rfl
+      | some z => cases z; rfl
+
 theorem thresholdEntries_filter_run (noise : A → Sampler (Option B))
     (skip : A → Bool) (h : ∀ x, skip x = true → noise x = Sampler.pure none)
     (xs : List (K × A)) (c : Compact.Cursor) :
     (thresholdEntries noise xs).run c =
       (thresholdEntries noise (xs.filter (fun kv => !skip kv.2))).run c := by
+  apply thresholdEntries_filter_run_of
+  intro kv _ hk c
+  have hs : skip kv.2 = true := by simpa using hk
+  rw [h _ hs,Sampler.run_pure]
+
+/-- Embedding input values is a change of representation, not a change
+    to the order or number of random draws. -/
+theorem thresholdEntries_map_run (noise : B → Sampler (Option C))
+    (embed : A → B) (xs : List (K × A)) (c : Compact.Cursor) :
+    (thresholdEntries noise (xs.map (fun kv => (kv.1,embed kv.2)))).run c =
+      (thresholdEntries (noise ∘ embed) xs).run c := by
   induction xs generalizing c with
-  | nil => rfl
-  | cons x xs ih =>
-    rw [thresholdEntries_run_cons]
-    cases hs : skip x.2 with
-    | false =>
-      simp only [List.filter_cons, hs, Bool.not_false, ite_true,
-        thresholdEntries_run_cons]
-      simp_rw [ih]
-    | true =>
-      simp only [List.filter_cons, hs, Bool.not_true, h _ hs,
-        Sampler.run_pure]
-      change ((thresholdEntries noise xs).run c).map (fun (ys,e) => (ys,e)) =
-        (thresholdEntries noise (xs.filter (fun kv => !skip kv.2))).run c
-      rw [← ih]
-      cases (thresholdEntries noise xs).run c with
-      | none => rfl
-      | some z => cases z; rfl
+  | nil => simp only [List.map_nil,thresholdEntries,vectorNoise,Sampler.map,Sampler.run_bind,Sampler.traverse_run_nil,Sampler.run_pure]
+  | cons a xs ih =>
+    simp only [List.map_cons,thresholdEntries_run_cons,Function.comp_apply]
+    simp_rw [ih]
 
 /-- Lookups agree with entries of a unique-key map. -/
 theorem mapLookup_of_mem [DecidableEq K] (xs : List (K × A))
@@ -227,6 +248,39 @@ theorem thresholdMap_normalized [LE K] [DecidableRel ((· ≤ ·) : K → K → 
     (noise : A → Sampler (Option B)) (hn : ∀ x, (noise x).Normalized)
     (xs : List (K × A)) : (thresholdMap noise xs).Normalized :=
   thresholdEntries_normalized noise hn _
+
+/-- Padding a map with zero-valued entries at missing keys preserves its
+    executable release, including the remaining entropy cursor. -/
+theorem alignedIntegerEntries_run [LinearOrder K] (keys : Finset K)
+    (embed : A → Int) (xs : List (K × A))
+    (hu : xs.Pairwise (fun a b => a.1 ≠ b.1))
+    (hk : ∀ k ∈ xs.map Prod.fst, k ∈ keys)
+    (noise : Int → Sampler (Option B)) (hz : ∀ c, (noise 0).run c = some (none,c))
+    (c : Compact.Cursor) :
+    (thresholdEntries noise (alignedIntegerEntries keys embed xs)).run c =
+      (thresholdMap (noise ∘ embed) xs).run c := by
+  have h := thresholdEntries_filter_run_of noise
+    (fun kv : K × Int => decide (kv.1 ∈ xs.map Prod.fst))
+    (alignedIntegerEntries keys embed xs) (by
+      intro kv hkv hn c
+      obtain ⟨k,_,rfl⟩ := List.mem_map.mp hkv
+      have hnone : mapLookup xs k = none := mapLookup_none xs k (by simpa using hn)
+      simpa [hnone] using hz c) c
+  rw [alignedIntegerEntries_filter keys embed xs hu hk] at h
+  exact h.trans (thresholdEntries_map_run noise embed _ c)
+
+theorem alignedIntegerEntries_law [LinearOrder K] (keys : Finset K)
+    (embed : A → Int) (xs : List (K × A))
+    (hu : xs.Pairwise (fun a b => a.1 ≠ b.1))
+    (hk : ∀ k ∈ xs.map Prod.fst, k ∈ keys)
+    (noise : Int → Sampler (Option B)) (hz : ∀ c, (noise 0).run c = some (none,c)) :
+    (thresholdEntries noise (alignedIntegerEntries keys embed xs)).law =
+      (thresholdMap (noise ∘ embed) xs).law := by
+  unfold Sampler.law
+  congr 1
+  funext tape
+  unfold Sampler.logical
+  rw [alignedIntegerEntries_run keys embed xs hu hk noise hz]
 
 /-- Saturate only retained values, using the output carrier's bounds,
     not the input value domain's clipping bounds. -/

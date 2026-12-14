@@ -99,6 +99,11 @@ private theorem traverseSpec_law (p : X → Sampler A) (xs : List X) :
   unfold logical
   rw [traverseSpec_run]
 
+theorem traverse_run_nil (p : X → Sampler A) (c : Cursor) :
+    (traverse p []).run c = (pure ([] : List A)).run c := by
+  rw [traverseSpec_run]
+  rfl
+
 theorem traverse_nil (p : X → Sampler A) :
     (traverse p []).law = (pure ([] : List A)).law := by
   rw [traverseSpec_law]
