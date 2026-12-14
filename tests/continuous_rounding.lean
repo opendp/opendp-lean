@@ -1,4 +1,5 @@
 import OpenDP.Samplers.Affine
+import OpenDP.Samplers.StaircaseContinuousL1
 
 open OpenDP.Compact.Sampler OpenDP.Numerics
 
@@ -28,3 +29,18 @@ open OpenDP.Compact.Sampler OpenDP.Numerics
   unless (affinePrefix release32 midpoint (1/(2^55)) p).logical [16,42] ==
       some ((roundRelease release32 (midpoint+1/(2^55)),p.append 16),[42]) do
     throw (IO.userError "binary32 affine refinement must not double-round")
+
+-- The first refinement straddles the shell boundary. A second round
+-- must distinguish its two sides without consuming the sentinel.
+#eval show IO Unit from do
+  let p := UniformPrefix.empty
+  let zs : List LazyDeviate := [⟨false,(0,p)⟩,⟨true,(0,p)⟩]
+  let below : List LazyDeviate := [⟨false,(0,(p.append 127).append 0)⟩,
+    ⟨true,(0,(p.append 128).append 0)⟩]
+  let above : List LazyDeviate := [⟨false,(0,(p.append 127).append 255)⟩,
+    ⟨true,(0,(p.append 128).append 255)⟩]
+  let shell := continuousShell 2 2 1 zs
+  unless decide (shell.logical [127,128] = none) &&
+      decide (shell.logical [127,128,0,0,42] = some ((0,below),[42])) &&
+      decide (shell.logical [127,128,255,255,42] = some ((1,above),[42])) do
+    throw (IO.userError "continuous L1 shell boundary or entropy mismatch")
