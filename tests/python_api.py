@@ -104,6 +104,35 @@ except dp.OpenDPException as exc:
 else:
     raise AssertionError("disabled feature still permits new assertions")
 
+# A user transformation composes with verified computations without claiming
+# their proofs for the foreign function.
+d = dp.int_domain(T=dp.i8, bounds=(-4, 4))
+m = dp.absolute_distance()
+args = (d, m, d, m, lambda x: -x, lambda s: s)
+try:
+    dp.t.make_user_transformation(*args)
+except dp.OpenDPException as exc:
+    assert exc.variant == "Feature"
+else:
+    raise AssertionError("user plugin requires opt-in")
+dp.enable_features("honest-but-curious")
+plugin = dp.t.make_user_transformation(*args)
+native = dp.t.make_identity(d, m)
+assert plugin(-3) == 3 and plugin.check(2, 2)
+assert (native >> plugin >> native)(-3) == 3
+assert not native.required_features and plugin.required_features == {"honest-but-curious"}
+dp.enable_features("unproven")
+internal = dp.t._make_user_transformation(*args)
+assert (plugin >> internal).required_features == {"honest-but-curious", "unproven"}
+dp.disable_features("unproven", "honest-but-curious")
+release = plugin >> dp.m.make_laplace(d, m, scale=2.)
+assert release.required_features == plugin.required_features
+assert release.check(1, (0.5, 0))
+assert -128 <= release(1) <= 127
+joint_plugin = release.pair(dp.m.make_laplace(d, m, scale=2.))
+assert joint_plugin.required_features == plugin.required_features
+assert joint_plugin.check(1, (1., 0.))
+
 # Probability and log-probability reporting have distinct arguments.
 pure = private.map(1)
 assert pure.epsilon(delta=0.) == 0.5

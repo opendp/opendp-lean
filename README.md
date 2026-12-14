@@ -78,6 +78,15 @@ Do not capture a guarantee that retains the same callback, or use callbacks
 during interpreter shutdown. No verified measurement constructor accepts
 these extrinsic assertions.
 
+User-defined deterministic transformations share the callback transport.
+The dynamic runtime keeps an explicit extrinsic execution case, with
+separate trust bits for library-maintained and user-supplied code.
+Verified-only chains retain their proof-backed composition; mixed chains
+check descriptor compatibility and compose execution and maps without
+constructing Lean proofs. The public user constructor requires
+honest-but-curious; the internal constructor requires unproven.
+Foreign randomized measurement constructors are not yet implemented.
+
 Python's `enable_features` follows the OpenDP opt-in convention.
 `honest-but-curious` authorizes user-supplied guarantees; the standalone
 `PrivacyGuarantee.with_approx_dp` and `with_zCDP` builders require it.

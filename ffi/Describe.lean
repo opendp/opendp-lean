@@ -7,8 +7,8 @@ open Lean Elab Command
     else instead of guessing a representation or ownership convention. -/
 def abiType : Expr → Except String String
   | .const n _ =>
-    if n == ``OpenDP.Dynamic.Packed then .ok "T"
-    else if n == ``OpenDP.Dynamic.PackedMeasurement then .ok "M"
+    if n == ``OpenDP.Dynamic.RuntimeTransformation then .ok "T"
+    else if n == ``OpenDP.Dynamic.RuntimeMeasurement then .ok "M"
     else if n == ``OpenDP.Dynamic.PackedSpace then .ok "S"
     else if n == ``OpenDP.Dynamic.Value then .ok "V"
     else if n == ``OpenDP.Dynamic.ForeignCallback then .ok "callback"

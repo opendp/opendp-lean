@@ -31,6 +31,7 @@ inductive Error where
   | type
   | numericError
   | overflow
+  | callback
   deriving DecidableEq
 
 /-- Stable ABI status codes; 1 and 2 remain reserved for legacy failures. -/
@@ -41,6 +42,7 @@ def Error.code : Error → UInt64
   | .type => 6
   | .numericError => 7
   | .overflow => 8
+  | .callback => 9
 
 
 /-- Reified interchange types; no registry or Cartesian product of types. -/
@@ -536,46 +538,138 @@ def PackedMeasurement.inputSpace (p : PackedMeasurement) : PackedSpace :=
 def PackedSpace.packIdentity (s : PackedSpace) : Packed :=
   ⟨s.kind,s.kind,s.identity⟩
 
+/-- A foreign deterministic callback returns an asserted value, not a proof. -/
+abbrev ForeignCallback := Value → Option Value
+
+/-- Dynamic execution has an explicit extrinsic case. The verified case still
+    uses the original dependent, proof-carrying representation. -/
+inductive RuntimeTransformation where
+  | verified (p : Packed)
+  | extrinsic (input output : PackedSpace) (eval : ForeignCallback)
+      (map : Value → Except Error Value) (trust : UInt64)
+
+def RuntimeTransformation.inputSpace : RuntimeTransformation → PackedSpace
+  | .verified p => p.inputSpace
+  | .extrinsic s _ _ _ _ => s
+
+def RuntimeTransformation.outputSpace : RuntimeTransformation → PackedSpace
+  | .verified p => p.outputSpace
+  | .extrinsic _ s _ _ _ => s
+
+def RuntimeTransformation.trust : RuntimeTransformation → UInt64
+  | .verified _ => 0
+  | .extrinsic _ _ _ _ t => t
+
+def RuntimeTransformation.invoke : RuntimeTransformation → ForeignCallback
+  | .verified p => p.invoke
+  | .extrinsic _ _ f _ _ => f
+
+def RuntimeTransformation.map : RuntimeTransformation → Value → Except Error Value
+  | .verified p => p.map
+  | .extrinsic _ _ _ f _ => f
+
+def PackedSpace.checkCompatible (s t : PackedSpace) : Except Error Unit :=
+  if h : s.kind = t.kind then
+    letI := t.kind.domainEq
+    letI := t.kind.metricEq
+    if (h ▸ s.domain) = t.domain then
+      if (h ▸ s.metric) = t.metric then .ok () else .error .metricMismatch
+    else .error .domainMismatch
+  else .error (s.kind.mismatch t.kind)
+
+def RuntimeTransformation.chain (p q : RuntimeTransformation) : Except Error RuntimeTransformation :=
+  match p,q with
+  | .verified a,.verified b => RuntimeTransformation.verified <$> a.chain b
+  | _,_ => do
+    p.outputSpace.checkCompatible q.inputSpace
+    return .extrinsic p.inputSpace q.outputSpace
+      (fun x => (p.invoke x).bind q.invoke)
+      (fun d => (p.map d).bind q.map)
+      (p.trust ||| q.trust)
+
+def RuntimeTransformation.check (p : RuntimeTransformation) (dIn dOut : Value) : Except Error UInt64 := do
+  let _ ← dOut.readDistance p.outputSpace.kind.distance
+  let actual ← p.map dIn
+  let some ok := actual.distanceLE dOut | throw .type
+  return if ok then 1 else 0
+
+@[export odp_lean_make_extrinsic_transformation]
+def ffiMakeExtrinsicTransformation (input output : PackedSpace)
+    (eval map : ForeignCallback) (trust : UInt64) : Option RuntimeTransformation :=
+  if trust == 1 || trust == 2 then
+    some (.extrinsic input output
+      (fun x => do
+        if (ffiSpaceMember input x) != some 1 then none else
+        let y ← eval x
+        if (ffiSpaceMember output y) == some 1 then some y else none)
+      (fun d => do
+        let _ ← d.readDistance input.kind.distance
+        let some r := map d | throw .callback
+        let _ ← r.readDistance output.kind.distance
+        return r)
+      trust)
+  else none
+
+/-- Foreign preprocessing may precede a verified measurement. Its map and
+    execution are composed without manufacturing a proof for the result. -/
+inductive RuntimeMeasurement where
+  | verified (p : PackedMeasurement)
+  | extrinsic (input : PackedSpace) (eval : Value → IO (Option Value))
+      (map : Value → Except Error Value) (trust : UInt64)
+
+def RuntimeMeasurement.inputSpace : RuntimeMeasurement → PackedSpace
+  | .verified p => p.inputSpace
+  | .extrinsic s _ _ _ => s
+
+def RuntimeMeasurement.trust : RuntimeMeasurement → UInt64
+  | .verified _ => 0
+  | .extrinsic _ _ _ t => t
+
+def RuntimeMeasurement.map : RuntimeMeasurement → Value → Except Error Value
+  | .verified p => p.map
+  | .extrinsic _ _ f _ => f
+
 @[export odp_lean_dyn_input_space]
-def ffiDynInputSpace (p : Packed) : PackedSpace := p.inputSpace
+def ffiDynInputSpace (p : RuntimeTransformation) : PackedSpace := p.inputSpace
 
 @[export odp_lean_dyn_output_space]
-def ffiDynOutputSpace (p : Packed) : PackedSpace := p.outputSpace
+def ffiDynOutputSpace (p : RuntimeTransformation) : PackedSpace := p.outputSpace
 
 @[export odp_lean_measure_input_space]
-def ffiMeasureInputSpace (p : PackedMeasurement) : PackedSpace := p.inputSpace
+def ffiMeasureInputSpace (p : RuntimeMeasurement) : PackedSpace := p.inputSpace
+
+@[export odp_lean_dyn_trust]
+def ffiDynTrust (p : RuntimeTransformation) : Option UInt64 := some p.trust
+
+@[export odp_lean_measure_trust]
+def ffiMeasureTrust (p : RuntimeMeasurement) : Option UInt64 := some p.trust
 
 @[export odp_lean_space_identity]
-def ffiSpaceIdentity (s : PackedSpace) : Packed := s.packIdentity
+def ffiSpaceIdentity (s : PackedSpace) : RuntimeTransformation := .verified s.packIdentity
 
 @[export odp_lean_space_equal]
 def ffiSpaceEqual (s t : PackedSpace) : Option UInt64 :=
   some (if s.same t then 1 else 0)
 
 @[export odp_lean_dyn_chain]
-def ffiChain (p q : Packed) : Except UInt64 Packed := (p.chain q).mapError Error.code
+def ffiChain (p q : RuntimeTransformation) : Except UInt64 RuntimeTransformation :=
+  (p.chain q).mapError Error.code
 
 @[export odp_lean_dyn_invoke]
-def ffiInvoke (p : Packed) (v : Value) : Option Value := p.invoke v
+def ffiInvoke (p : RuntimeTransformation) (v : Value) : Option Value := p.invoke v
 
 @[export odp_lean_dyn_map]
-def ffiMap (p : Packed) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
-
-def Packed.check (p : Packed) (dIn dOut : Value) : Except Error UInt64 := do
-  let _ ← dOut.readDistance p.output.distance
-  let actual ← p.map dIn
-  let some ok := actual.distanceLE dOut | throw .type
-  return if ok then 1 else 0
+def ffiMap (p : RuntimeTransformation) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
 
 @[export odp_lean_dyn_check]
-def ffiCheck (p : Packed) (dIn dOut : Value) : Except UInt64 UInt64 :=
+def ffiCheck (p : RuntimeTransformation) (dIn dOut : Value) : Except UInt64 UInt64 :=
   (p.check dIn dOut).mapError Error.code
 
 /-- Public binary64 parameters enter through their exact bit patterns. -/
 @[export odp_lean_make_rr]
-def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
+def ffiMakeRR (bits : UInt64) : Option RuntimeMeasurement := do
   let m ← makeRandomizedResponseBool (Float.ofBits bits)
-  return ⟨⟨.bool,.discrete⟩, .bool, m, none⟩
+  return .verified ⟨⟨.bool,.discrete⟩, .bool, m, none⟩
 
 open FloatLib.Floats.Formats.BinaryInterchange
 
@@ -667,24 +761,15 @@ def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
   else none
 
 @[export odp_lean_make_laplace]
-def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
-  ffiMakeNoise false s bits
+def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option RuntimeMeasurement :=
+  RuntimeMeasurement.verified <$> ffiMakeNoise false s bits
 
 @[export odp_lean_make_gaussian]
-def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
-  ffiMakeNoise true s bits
+def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option RuntimeMeasurement :=
+  RuntimeMeasurement.verified <$> ffiMakeNoise true s bits
 
-@[export odp_lean_then_measurement]
-def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) : Except UInt64 PackedMeasurement :=
-  (p.thenMeasurement q).mapError Error.code
-
-@[export odp_lean_measure_pair]
-def ffiMeasurePair (p q : PackedMeasurement) : Except UInt64 PackedMeasurement := (p.pair q).mapError Error.code
-
-/-- Both paths use the same cursor semantics; bulk releases commit each
-    completed coordinate before refilling for the next. -/
-@[export odp_lean_measure_invoke]
-def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : IO (Option Value) := do
+/-- Both verified execution paths retain their original cursor semantics. -/
+def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : IO (Option Value) := do
   match p.prepare v with
   | none => pure none
   | some x =>
@@ -695,8 +780,51 @@ def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : IO (Option Value) := 
       | some b => (b.val x).runBuffered h c
     return some ⟨p.output,a⟩
 
+def RuntimeMeasurement.invoke : RuntimeMeasurement → Value → IO (Option Value)
+  | .verified p => p.invoke
+  | .extrinsic _ f _ _ => f
+
+def RuntimeTransformation.thenMeasurement (p : RuntimeTransformation) (q : RuntimeMeasurement) :
+    Except Error RuntimeMeasurement :=
+  match p,q with
+  | .verified a,.verified b => RuntimeMeasurement.verified <$> a.thenMeasurement b
+  | _,_ => do
+    p.outputSpace.checkCompatible q.inputSpace
+    return .extrinsic p.inputSpace (fun x => do
+      match p.invoke x with
+      | none => pure none
+      | some y => q.invoke y)
+      (fun d => (p.map d).bind q.map) (p.trust ||| q.trust)
+
+def RuntimeMeasurement.pair (p q : RuntimeMeasurement) : Except Error RuntimeMeasurement :=
+  match p,q with
+  | .verified a,.verified b => RuntimeMeasurement.verified <$> a.pair b
+  | _,_ => do
+    p.inputSpace.checkCompatible q.inputSpace
+    return .extrinsic p.inputSpace (fun x => do
+      let some a ← p.invoke x | pure none
+      let some b ← q.invoke x | pure none
+      return some (a.pair b))
+      (fun d => do
+        let a ← p.map d
+        let b ← q.map d
+        let ga ← a.read .guarantee
+        let gb ← b.read .guarantee
+        return ⟨.guarantee, ga.product gb⟩) (p.trust ||| q.trust)
+
+@[export odp_lean_then_measurement]
+def ffiThenMeasurement (p : RuntimeTransformation) (q : RuntimeMeasurement) :
+    Except UInt64 RuntimeMeasurement := (p.thenMeasurement q).mapError Error.code
+
+@[export odp_lean_measure_pair]
+def ffiMeasurePair (p q : RuntimeMeasurement) : Except UInt64 RuntimeMeasurement :=
+  (p.pair q).mapError Error.code
+
+@[export odp_lean_measure_invoke]
+def ffiMeasureInvoke (p : RuntimeMeasurement) (v : Value) : IO (Option Value) := p.invoke v
+
 @[export odp_lean_measure_map]
-def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
+def ffiMeasureMap (p : RuntimeMeasurement) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
 
 /-- Initialize an independent-composition accountant on a public order grid.
     All subsequent updates use this same grid. -/
@@ -723,10 +851,6 @@ def ffiAccountantAdd (state v : Value) : Option Value := do
 def ffiAccountantGuarantee (state : Value) : Option Value := do
   let ⟨_,a⟩ ← state.as .accountant
   return ⟨.guarantee,a.representation⟩
-
-/-- Foreign closures enter only through the trusted native ABI. A successful
-    result is an asserted value, not a proof about an external implementation. -/
-abbrev ForeignCallback := Value → Option Value
 
 /-- Validate the interchange before constructing the dependent curve result. -/
 def foreignCurve (callback : ForeignCallback) (profile : Bool) : Curve := fun xs => do

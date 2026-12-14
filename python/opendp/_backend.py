@@ -8,6 +8,7 @@ from enum import IntEnum
 from fractions import Fraction
 from importlib.util import module_from_spec, spec_from_file_location
 from itertools import count
+from contextlib import contextmanager
 from numbers import Real
 from operator import index
 from pathlib import Path
@@ -333,17 +334,16 @@ def _invoke_callback(token, handle):
         rt.local.attached = previous
 
 
-def _with_callback(name, value, function, *args):
+@contextmanager
+def _callback(function):
     rt = _rt()
     with _callback_lock:
         token = next(_callback_ids)
         _callbacks[token] = [function, 1]
     callback = rt.callback_type(token, rt.callback_invoke, rt.callback_retain, rt.callback_release)
     try:
-        return _Value(_call(name, value._h, c.byref(callback), *args))
+        yield c.byref(callback)
     finally:
-        # This reference belongs to the constructing call, not the native closure.
-        # Unlike the native finalizer, the Python caller need not be attached.
         with _callback_lock:
             entry = _callbacks[token]
             entry[1] -= 1
@@ -351,9 +351,14 @@ def _with_callback(name, value, function, *args):
                 del _callbacks[token]
 
 
+def _with_callback(name, value, function, *args):
+    with _callback(function) as callback:
+        return _Value(_call(name, value._h, callback, *args))
+
+
 def _raise_status(name, status):
     variant = {3: "DomainMismatch", 4: "MetricMismatch", 5: "InvalidDistance",
-               6: "Type", 7: "NumericError", 8: "Overflow"}.get(status, "FFI")
+               6: "Type", 7: "NumericError", 8: "Overflow", 9: "Callback"}.get(status, "FFI")
     raise OpenDPException(variant, f"{name} failed")
 
 
@@ -550,6 +555,13 @@ def _space(domain, metric=None):
 
 
 class _Computation(_Owned):
+    @property
+    def required_features(self):
+        """Extrinsic trust dependencies of this computation."""
+        mask = _status(self._prefix + "_trust", self._h)
+        return frozenset(name for bit, name in
+                         ((1, "unproven"), (2, "honest-but-curious")) if mask & bit)
+
     @property
     def _input_space(self):
         return Space(_call(self._prefix + "_input_space", self._h))
@@ -883,6 +895,39 @@ class _Partial:
 def _construct(cls, name, input_domain, input_metric, *args):
     space = _space(input_domain, input_metric)
     return cls(_call(name, space._h, *args))
+
+
+def _make_extrinsic_transformation(input_domain, input_metric, output_domain, output_metric,
+                                   function, stability_map, *, feature):
+    assert_features(feature)
+    source = make_space(input_domain, input_metric)
+    target = make_space(output_domain, output_metric)
+    if not callable(function) or not callable(stability_map):
+        raise TypeError("expected callable function and stability map")
+    def adapt(f, code):
+        return lambda v: _encode(code, f(_decode(v)))
+    with _callback(adapt(function, target._carrier)) as evaluate, \
+            _callback(adapt(stability_map, target._distance)) as mapping:
+        return Transformation(_call("make_extrinsic_transformation", source._h, target._h,
+                                    evaluate, mapping, 1 if feature == "unproven" else 2))
+
+
+def _make_user_transformation(input_domain, input_metric, output_domain, output_metric,
+                              function, stability_map):
+    """Library-maintained extrinsic transformation."""
+    return _make_extrinsic_transformation(input_domain, input_metric, output_domain, output_metric,
+                                          function, stability_map, feature="unproven")
+
+
+def make_user_transformation(input_domain, input_metric, output_domain, output_metric,
+                             function, stability_map):
+    """Assert a deterministic, domain-preserving function and a valid stability map.
+
+    Both callbacks must be pure, thread-safe, and satisfy the stated spaces
+    and stability relation on all valid inputs. Failure must be data-independent.
+    """
+    return _make_extrinsic_transformation(input_domain, input_metric, output_domain, output_metric,
+                                          function, stability_map, feature="honest-but-curious")
 
 
 def make_identity(input_domain, input_metric=None):
