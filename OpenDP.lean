@@ -532,4 +532,45 @@ def ffiMakeFieldMoments (s : PackedSpace)
   | _ => none
 
 
+/-- Public sparse polynomials in bounded aligned fields. Each output is
+    a sum of public monomials. The common constructor derives its own
+    conservative ideal energy and floating-point error certificates. -/
+@[export odp_lean_make_polynomial_moments]
+def ffiMakePolynomialMoments (s : PackedSpace)
+    (counts scales lengths indices : Value) : Option Packed := do
+  match s with
+  | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
+    let cs ← counts.as .natList
+    let sc ← scales.as .f64Array
+    let ls ← lengths.as .natList
+    let ids ← indices.as .natList
+    if cs.sum != sc.size || sc.size != ls.length || ids.length != 2*ls.sum then none else
+    if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
+    let domain := d.vector.elementDomain
+    let mut rest := ids
+    let mut terms : Array (MomentTerm (MomentFieldIndex domain)) := #[]
+    for (scale,len) in sc.data.toList.zip ls do
+      if !(decodeFloat scale).isSome then none else
+      let mut factors : Array (MomentFieldIndex domain) := #[]
+      for _ in [:len] do
+        match rest with
+        | a :: b :: tail =>
+          if ha : a < domain.fields.size then
+            if hb : b < (domain.fields[a]'ha).width then
+              factors := factors.push ⟨⟨a,ha⟩,⟨b,hb⟩⟩
+              rest := tail
+            else none
+          else none
+        | _ => none
+      terms := terms.push ⟨scale,factors.toList⟩
+    let mut remaining := terms.toList
+    let mut polys : Array (MomentCoordinate (MomentFieldIndex domain)) := #[]
+    for count in cs do
+      polys := polys.push (MomentCoordinate.sum (remaining.take count))
+      remaining := remaining.drop count
+    let t ← makeFieldPolynomialMoments? domain d.maxRows
+      (fun i : Fin polys.size => polys[i.val]'i.isLt) d.vector.size.isSome
+    return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
+  | _ => none
+
 end OpenDP.Dynamic

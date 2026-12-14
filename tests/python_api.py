@@ -1222,3 +1222,23 @@ except dp.OpenDPException:
     pass
 else:
     raise AssertionError("excessive radial precision accepted")
+
+# Each row is a whole fixed-layout privacy unit (two time slots).
+# Release within-unit scatter and one oriented lag product directly,
+# not a separate noisy release of every pair of slots.
+domain = dp.moments_domain([(1, 1.), (1, 1.)], max_rows=2, fixed=False)
+structured = (domain, dp.symmetric_distance()) >> dp.t.then_polynomial_moments(
+    coordinates=[
+        [(1., [(0, 0), (0, 0)]), (-2., [(0, 0), (1, 0)]), (1., [(1, 0), (1, 0)])],
+        [(1., [(0, 0), (1, 0)])],
+    ])
+assert structured([[[.5], [-.5]], [[1.], [0.]]]) == [2., -.25]
+assert structured.map(1) < Fraction(413, 100)
+assert (structured >> dp.m.then_gaussian(scale=3.)).map(1).allows_zcdp(1.)
+try:
+    dp.t.make_polynomial_moments(domain, dp.symmetric_distance(),
+        coordinates=[[(1., [(0, 1)])]])
+except dp.OpenDPException:
+    pass
+else:
+    raise AssertionError("out-of-range polynomial coordinate accepted")
