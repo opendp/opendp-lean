@@ -246,46 +246,45 @@ def makeVectorLaplace [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomai
   m.postprocess (vectorReleaseFinish domain)
 
 
-def makeVectorGaussian [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : (L2Distance Float))
+def makeVectorGaussianRat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : (L2Distance Rat))
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A) :=
-  let m : Measurement (VectorDomain (IntDomain A)) (L2Distance Float) (List Int) := {
+    Measurement (VectorDomain (IntDomain A)) (L2Distance Rat) (List A) :=
+  let m : Measurement (VectorDomain (IntDomain A)) (L2Distance Rat) (List Int) := {
     inputDomain := domain
     inputMetric := metric
     inputCompatible := True.intro
     eval := vectorNoise (fun a => gaussianAt num den hn hd (IntegerCarrier.embed a))
-    map (d : Float) := match decodeFloat d with
-      | none => .symmetric {}
-      | some q => PrivacyGuarantee.zCDP (q*q*den*den/(2*(num : Rat)*num))
+    map (q : Rat) := PrivacyGuarantee.zCDP (q*q*den*den/(2*(num : Rat)*num))
     normalized x _ := vectorNoise_normalized _ (fun a =>
       Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized num den hn hd)) x
-    private' x y (d : Float) _ _ h := by
-      change (match decodeFloat d with
-        | none => d.toBits = 0x7ff0000000000000
-        | some q => 0 ≤ q ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ q*q) at h
-      change (match decodeFloat d with
-        | none => PrivacyGuarantee.symmetric {}
-        | some q => PrivacyGuarantee.zCDP (q*q*den*den/(2*(num : Rat)*num))).Holds _ _
-      cases hd' : decodeFloat d with
-      | none =>
-        simp only
-        constructor <;> repeat' first | constructor | intro b hb; contradiction
-      | some q =>
-        simp only [hd'] at h ⊢
-        have bound (u v : List A) (hlen : u.length = v.length)
-            (hdist : (coordinateDistance 2 u v : Rat) ≤ q*q) :
-            ZCDP.Holds (q*q*den*den/(2*(num : Rat)*num))
-              (vectorNoise (fun a : A => gaussianAt num den hn hd (IntegerCarrier.embed a)) u).law
-              (vectorNoise (fun a : A => gaussianAt num den hn hd (IntegerCarrier.embed a)) v).law := by
-          apply ZCDP.weaken _ _ _ _ (vectorGaussian_zCDP num den hn hd u v hlen)
-          exact div_le_div_of_nonneg_right
-            (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hdist (by positivity)) (by positivity))
-            (by positivity)
-        exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y h.2.1 h.2.2)
-          (bound y x h.2.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2.2))
+    private' x y (q : Rat) _ _ h := by
+      have bound (u v : List A) (hlen : u.length = v.length)
+          (hdist : (coordinateDistance 2 u v : Rat) ≤ q*q) :
+          ZCDP.Holds (q*q*den*den/(2*(num : Rat)*num))
+            (vectorNoise (fun a : A => gaussianAt num den hn hd (IntegerCarrier.embed a)) u).law
+            (vectorNoise (fun a : A => gaussianAt num den hn hd (IntegerCarrier.embed a)) v).law := by
+        apply ZCDP.weaken _ _ _ _ (vectorGaussian_zCDP num den hn hd u v hlen)
+        exact div_le_div_of_nonneg_right
+          (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hdist (by positivity)) (by positivity))
+          (by positivity)
+      exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y h.2.1 h.2.2)
+        (bound y x h.2.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2.2))
   }
   m.postprocess (vectorReleaseFinish domain)
 
+
+/-- Binary64 sensitivity is an exact conversion to the rational kernel.
+    Non-finite distances retain the vacuous guarantee. -/
+def makeVectorGaussian [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
+    (metric : L2Distance Float) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    Measurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A) :=
+  (makeVectorGaussianRat domain .unit num den hn hd).withDistance metric decodeFloat
+    True.intro (by
+      intro x y d q hr h
+      change (match decodeFloat d with
+        | none => d.toBits = 0x7ff0000000000000
+        | some r => 0 ≤ r ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ r*r) at h
+      rwa [hr] at h)
 
 def makeVectorLaplaceFloatDistance [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
     (metric : L1Distance Float) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
