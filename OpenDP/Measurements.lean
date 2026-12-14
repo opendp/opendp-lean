@@ -13,3 +13,5 @@ public import OpenDP.Measurements.PrivateCandidateRenyi
 public import OpenDP.Measurements.PrivateCandidateGuarantee
 public import OpenDP.Samplers.PoissonCount
 public import OpenDP.Samplers.Repeat
+
+public import OpenDP.Measurements.PrivateCandidateFirst
