@@ -37,6 +37,56 @@ theorem Law.bind_probability (p : Law A) (f : A → Law B)
     show ∀ a, (∑' b, f a b) = 1 from hf, mul_one]
   exact hp
 
+/-- Adaptive continuations may depend on the first answer, but each
+    conditional pair must be dominated by the same fixed second pair.
+    The resulting law is dominated by the independent product of the
+    two bounding pairs, even when the first answer is not released. -/
+theorem Law.HockeyStickLE.bind (p q : Law A) (u v : Law C)
+    (f g : A → Law B) (w z : Law D)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (hw : w.IsProbability) (hz : z.IsProbability)
+    (h₁ : Law.HockeyStickLE p q u v)
+    (h₂ : ∀ a, Law.HockeyStickLE (f a) (g a) w z) :
+    Law.HockeyStickLE (p.bind f) (q.bind g) (u.product w) (v.product z) := by
+  intro c hc
+  have finite {E : Type} (l : Law E) (hl : l.IsProbability) (x : E) :
+      l x ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) ((le_tsum l x).trans_eq hl)
+  have hpoint (b : B) :
+      (p.bind f b-c*q.bind g b) ≤ ∑' a,(p a*f a b-c*(q a*g a b)) := by
+    apply tsub_le_iff_right.mpr
+    unfold Law.bind
+    rw [← ENNReal.tsum_mul_left,← tsum_add]
+    apply tsum_le_tsum
+    intro a
+    dsimp only
+    rcases le_total (p a*f a b) (c*(q a*g a b)) with h | h
+    · rw [tsub_eq_zero_of_le h,zero_add]
+      exact h
+    · rw [tsub_add_cancel_of_le h]
+  have hstep₁ (a : A) :
+      (∑' b : B,(p a*f a b-c*(q a*g a b))) ≤
+        ∑' d : D,(p a*w d-c*(q a*z d)) := by
+    have h := Law.HockeyStickLE.scaled (f a) (g a) w z (h₂ a)
+      (p a) (c*q a) (finite p hp a) (ENNReal.mul_ne_top hc (finite q hq a))
+    simpa only [mul_assoc] using h
+  have hstep₂ (d : D) :
+      (∑' a : A,(p a*w d-c*(q a*z d))) ≤
+        ∑' e : C,(u e*w d-c*(v e*z d)) := by
+    have h := Law.HockeyStickLE.scaled p q u v h₁ (w d) (c*z d)
+      (finite w hw d) (ENNReal.mul_ne_top hc (finite z hz d))
+    simpa only [mul_comm (w d),mul_assoc,mul_comm (z d)] using h
+  calc
+    _ ≤ ∑' b : B,∑' a : A,(p a*f a b-c*(q a*g a b)) :=
+      tsum_le_tsum hpoint
+    _ = ∑' a : A,∑' b : B,(p a*f a b-c*(q a*g a b)) := by rw [tsum_comm]
+    _ ≤ ∑' a : A,∑' d : D,(p a*w d-c*(q a*z d)) :=
+      tsum_le_tsum hstep₁
+    _ = ∑' d : D,∑' a : A,(p a*w d-c*(q a*z d)) := by rw [tsum_comm]
+    _ ≤ ∑' d : D,∑' e : C,(u e*w d-c*(v e*z d)) :=
+      tsum_le_tsum hstep₂
+    _ = _ := by simp only [Law.product]; rw [tsum_prod',tsum_comm]
+
 abbrev History (Q A : Type) := List (Q × A)
 
 /-- The latest query and answer are at the head of the history.

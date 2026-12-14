@@ -1514,7 +1514,7 @@ def Law.HockeyStickLE (p q : Law A) (u v : Law B) : Prop :=
   ∀ c : ℝ≥0∞, c ≠ ∞ →
     (∑' x, (p x-c*q x)) ≤ ∑' y, (u y-c*v y)
 
-private theorem Law.HockeyStickLE.scaled (p q : Law A) (u v : Law B)
+theorem Law.HockeyStickLE.scaled (p q : Law A) (u v : Law B)
     (h : Law.HockeyStickLE p q u v) (a b : ℝ≥0∞) (ha : a ≠ ∞) (hb : b ≠ ∞) :
     (∑' x, (a*p x-b*q x)) ≤ ∑' y, (a*u y-b*v y) := by
   by_cases hzero : a = 0
