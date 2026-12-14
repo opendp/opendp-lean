@@ -2135,6 +2135,84 @@ theorem RenyiRepresentation.scalarCost_moment (b : RenyiRepresentation)
       have h := hm.2 #[order] v hv ⟨0,by simp⟩ alpha ha ha1
       exact h.2.2 _ (by rw [decode_epsilon _ _ he])
 
+private theorem mixtureRenyi_coordinates (bs : List RenyiRepresentation)
+    (order : Numerics.Binary64) (f : RenyiRepresentation → Rat × Rat)
+    (h : ∀ b ∈ bs, b.scalarCost order = some (f b) ∧
+      0 ≤ (f b).1 ∧ 0 ≤ (f b).2 ∧ (f b).2 ≤ 1) :
+    ∃ vs : List (Vector Numerics.Binary64 1),
+      (bs.map (·.curve)).mapM (· #[order]) = some vs ∧
+      sumFiniteCosts (fun v => Model.toRat? v[0]) vs =
+        some (scalarMixtureTotal (bs.map f)).1 ∧
+      (scalarMixtureTotal (bs.map f)).2 =
+        (scalarMixtureTotal (bs.map fun b => (0,b.delta))).2 ∧
+      (∀ b ∈ bs, 0 ≤ b.delta ∧ b.delta ≤ 1) := by
+  induction bs with
+  | nil => exact ⟨[],rfl,rfl,rfl,by simp⟩
+  | cons b bs ih =>
+    have hb := h b (by simp)
+    cases hv : b.curve #[order] with
+    | none => simp [RenyiRepresentation.scalarCost,hv] at hb
+    | some v =>
+      cases hr : Model.toRat? v[0] with
+      | none => simp [RenyiRepresentation.scalarCost,hv,hr] at hb
+      | some e =>
+        have he : (e,b.delta) = f b := by
+          simpa [RenyiRepresentation.scalarCost,hv,hr] using hb.1
+        have he₁ : e = (f b).1 := congrArg Prod.fst he
+        have he₂ : b.delta = (f b).2 := congrArg Prod.snd he
+        obtain ⟨vs,hvs,hs,hd,hvalid⟩ := ih (fun x hx => h x (by simp [hx]))
+        refine ⟨v::vs,?_,?_,?_,?_⟩
+        · rw [List.map_cons,List.mapM_cons]
+          simp [hv,hvs]
+        · simp [sumFiniteCosts,hr,he₁,hb.2.1,hs,scalarMixtureTotal]
+        · simp only [List.map_cons,scalarMixtureTotal]
+          rw [← he₂,hd]
+        · intro x hx
+          rcases List.mem_cons.mp hx with rfl | hx
+          · rw [he₂]
+            exact hb.2.2
+          · exact hvalid x hx
+
+/-- The rounded directional curve total dominates the exact scalar total
+    at the same order, and preserves the exact mixture slack. -/
+theorem sumMixtureRenyi_scalarCost_bound (bs : List RenyiRepresentation)
+    (order : Numerics.Binary64) (f : RenyiRepresentation → Rat × Rat)
+    (h : ∀ b ∈ bs, b.scalarCost order = some (f b) ∧
+      0 ≤ (f b).1 ∧ 0 ≤ (f b).2 ∧ (f b).2 ≤ 1)
+    (total : RenyiRepresentation) (ht : sumMixtureRenyi bs = some total)
+    (c : Rat × Rat) (hc : total.scalarCost order = some c) :
+    (scalarMixtureTotal (bs.map f)).1 ≤ c.1 ∧
+      (scalarMixtureTotal (bs.map f)).2 = c.2 := by
+  obtain ⟨vs,hvs,hs,hd,hvalid⟩ := mixtureRenyi_coordinates bs order f h
+  rw [sumMixtureRenyi_eq bs hvalid] at ht
+  have ht' := Option.some.inj ht
+  subst total
+  let e := (scalarMixtureTotal (bs.map f)).1
+  have hc' : (do
+      let v ← Model.toRat? (Numerics.roundUp e)
+      some (v,(scalarMixtureTotal (bs.map fun b => (0,b.delta))).2)) = some c := by
+    have hcoord := hc
+    simp [RenyiRepresentation.scalarCost,sumExactRenyi,hvs] at hcoord
+    change (do
+      let v ← Model.toRat? (match sumFiniteCosts
+          (fun v : Vector Numerics.Binary64 1 => Model.toRat? v[0]) vs with
+        | some r => Numerics.roundUp r
+        | none => Model.posInf FloatFormat.binary64)
+      some (v,(scalarMixtureTotal (bs.map fun b => (0,b.delta))).2)) = some c at hcoord
+    rw [hs] at hcoord
+    exact hcoord
+  cases hr : Model.toRat? (Numerics.roundUp e) with
+  | none => simp [hr] at hc'
+  | some v =>
+    have he : (v,(scalarMixtureTotal (bs.map fun b => (0,b.delta))).2) = c := by
+      simpa [hr] using hc'
+    subst c
+    refine ⟨?_,hd⟩
+    change e ≤ v
+    have hh := Numerics.roundUp_sound e
+    rw [decode_epsilon _ _ hr] at hh
+    exact_mod_cast hh
+
 /-- Upward rounding of a realized report only decreases its compensated
     moment. The order and compensation scale must be fixed in advance. -/
 theorem odometer_report_weighted_le (p q : Law A) (alpha scale : ℝ)
