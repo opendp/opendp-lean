@@ -171,6 +171,7 @@ space_metric <- function(space) structure(as.integer(.status("space_metric_tag",
         f32List = .call("decode_array", v, 3L),
         list = lapply(seq_len(.status("value_list_len", v)), function(i)
             .decode(.call("value_list_get", v, .word(i - 1)))),
+        optional = .decode(.odp("value_option_get", v)),
         queryable = .wrap(v, "odp_queryable"),
         map = .decode(.call("value_map_to_list", v)),
         partition = {
@@ -296,6 +297,35 @@ pair <- function(left, right) {
 }
 make_poisson <- function(measurement, sampling_probability)
     .measure(.call("make_poisson", .h(measurement, "odp_measurement"), .bits(sampling_probability)), measurement$finish)
+
+.scored_callback <- function(finish) {
+    force(finish)
+    function(v) {
+        value <- finish(.decode(v))
+        if (!is.list(value) || length(value) != 2L) stop("expected a (score, candidate) list")
+        .call("value_pair", .call("value_float_bits", .bits(value[[1L]])), .encode(odp_tags[["host"]], value[[2L]]))
+    }
+}
+.select_private_candidate <- function(measurement, mean_repetitions, min_score, distribution, eta) {
+    h <- .h(measurement, "odp_measurement")
+    distribution <- match(distribution, c("negative_binomial", "poisson")) - 1L
+    if (is.na(distribution)) stop("unsupported repetition distribution")
+    if (distribution == 1L && !is.null(eta)) stop("eta must be omitted for Poisson repetitions")
+    if (is.null(eta)) eta <- 1
+    if (!is.null(measurement$finish))
+        h <- .call("measure_postprocess", h, .scored_callback(measurement$finish))
+    if (is.null(min_score))
+        .measure(.call("make_select_private_candidate_best", h, .bits(mean_repetitions), .bits(eta), distribution))
+    else
+        .measure(.call("make_select_private_candidate_at_least", h, .bits(mean_repetitions),
+                       .bits(min_score), .bits(eta), distribution))
+}
+make_select_private_candidate_best <- function(measurement, mean_repetitions,
+                                               distribution = "negative_binomial", eta = NULL)
+    .select_private_candidate(measurement, mean_repetitions, NULL, distribution, eta)
+make_select_private_candidate_at_least <- function(measurement, mean_repetitions, min_score,
+                                                   distribution = "negative_binomial", eta = NULL)
+    .select_private_candidate(measurement, mean_repetitions, min_score, distribution, eta)
 
 privacy_budget <- function(approx_dp = NULL, zCDP = NULL, renyiDP = NULL) {
     choices <- Filter(Negate(is.null), list(approx_dp = approx_dp, zCDP = zCDP, renyiDP = renyiDP))
@@ -483,7 +513,8 @@ make_user_transformation <- function(input_domain, input_metric, output_domain, 
                       c("int", "Nat", "bool", "f64", "f32", "Vec<int>", "Vec<Nat>", "Vec<f64>", "Vec<f32>", "ExtrinsicObject", "UserQueryable"))
     if (!TO %in% names(codes) || !is.function(privacy_map)) stop("invalid release type or map")
     name <- if (TO == UserQueryable) "make_extrinsic_queryable_measurement" else "make_extrinsic_measurement"
-    .measure(.call(name, s, .adapt(function_, codes[[TO]]), .adapt_privacy_map(privacy_map)))
+    .measure(.call(name, s, .adapt(function_, codes[[TO]]), .adapt_privacy_map(privacy_map)),
+             if (TO == ExtrinsicObject) identity else NULL)
 }
 .adapt_privacy_map <- function(fun) {
     force(fun)

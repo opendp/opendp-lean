@@ -3,6 +3,10 @@ module
 public import OpenDP.Queryable
 public import OpenDP.Dynamic.Registry
 public import OpenDP.Measurements.PoissonFloatArray
+import OpenDP.Measurements.PrivateCandidateRenyi
+import OpenDP.Measurements.PrivateCandidateMaximum
+import OpenDP.Measurements.PrivateCandidateGuarantee
+import OpenDP.Measurements.PrivateCandidatePoissonTightAccounting
 
 @[expose] public section
 
@@ -85,6 +89,7 @@ inductive Value where
   | queryable (state : PackedQueryable)
   | odometer (value : PackedOdometer)
   | realizedLoss (value : RealizedPrivacyLoss)
+  | optional (value : Option Value)
 
 def Value.as (v : Value) (c : Code) : Option c.denote :=
   match v with
@@ -127,6 +132,7 @@ def ffiHostToken (v : Value) (runtime : UInt8) : Option UInt64 := do
 
 def Value.listTag : UInt64 := 14
 def Value.queryableTag : UInt64 := 15
+def Value.optionalTag : UInt64 := 22
 
 def Value.tag : Value → UInt64
   | .mk c _ => c.tag
@@ -135,6 +141,7 @@ def Value.tag : Value → UInt64
   | .queryable _ => Value.queryableTag
   | .odometer _ => 16
   | .realizedLoss _ => 17
+  | .optional _ => Value.optionalTag
 
 /-- The canonical compatibility proposition determines whether a domain
     and metric may be combined. -/
@@ -740,6 +747,25 @@ def ffiMakeExtrinsicQueryableMeasurement (input : PackedSpace) (eval : ForeignIO
     (map : ForeignCallback) : PackedMeasurement :=
   makeExtrinsicMeasurement input eval map true
 
+/-- Materialize deterministic host postprocessing inside the release
+    effect. Higher-order mechanisms must see the postprocessed value on
+    every invocation; no extra privacy cost is charged. -/
+@[no_expose, export odp_lean_measure_postprocess]
+def ffiMeasurementPostprocess (p : PackedMeasurement) (f : ForeignIOCallback) :
+    Except UInt64 PackedMeasurement := ((do
+  if p.interactive then throw Error.type
+  return ⟨p.input,{
+    inputDomain := p.value.inputDomain
+    inputMetric := p.value.inputMetric
+    inputCompatible := p.value.inputCompatible
+    map := p.value.map
+    eval := fun x h c => do
+      let (a,next) ← p.value.eval x h c
+      let b ← IO.toEIO (fun _ => Error.callback) (f a)
+      let some b := b | throw .callback
+      return (b,next)
+  },false⟩) : Except Error PackedMeasurement).mapError Error.code
+
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :
     Except UInt64 PackedMeasurement := (p.thenMeasurement q).mapError Error.code
@@ -808,5 +834,125 @@ def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : EIO UInt64 Value :=
 
 @[export odp_lean_measure_map]
 def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
+
+/-- Integral scores can be converted exactly to the binary64 score type. -/
+private def exactCandidateScore (q : Rat) : Except Error Float :=
+  let x := Numerics.roundUp q
+  if Model.toRat? x = some q then .ok (Numerics.toFloat x) else .error .numericError
+
+private def candidateScore : Value → Except Error Float
+  | .mk .float x => .ok x
+  | .mk .nat x => exactCandidateScore x
+  | .mk .int x => exactCandidateScore x
+  | _ => .error .type
+
+/-- Both a pair and a two-element composition are scored candidates.
+    Inspect only the score; retain the other release without decoding it. -/
+private def scoredCandidate (a : Value) : Except Error (Float × Value) := do
+  let (score,candidate) ← match a with
+    | .list xs => do
+      if xs.size != 2 then throw .type
+      let some s := xs[0]? | throw .type
+      let some v := xs[1]? | throw .type
+      pure (s,v)
+    | _ => do
+      let some s := a.first | throw .type
+      let some v := a.second | throw .type
+      pure (s,v)
+  let score ← candidateScore score
+  return (score,Value.pair (.mk .float score) candidate)
+
+/-- The count is independent of the data. Every child release is executed once;
+    rejected candidates are dropped and ties select the latest maximum. -/
+private def countedCandidateRelease (draw : Release Value) (count : Compact.Sampler Nat)
+    (threshold : Option Float) : Release (Option Value) := fun h c => do
+  let (n,c) ← IO.toEIO Error.ofEntropyError (count.runBuffered h c)
+  let mut cursor := c
+  let mut best : Option (Float × Value) := none
+  for _ in [:n] do
+    let (a,next) ← draw h cursor
+    cursor := next
+    let (score,a) ← EIO.ofExcept (scoredCandidate a)
+    match threshold with
+    | some t => if candidatePasses t score then return (some a,cursor)
+    | none =>
+      best := latestValidMaximum (fun b : Float × Value => b.1)
+        (fun b => !b.1.isNaN) best (score,a)
+  return (best.map Prod.snd,cursor)
+
+/-- A geometric threshold search need not sample its entire count. The public
+    stop coin precedes the release, so private execution never needs replay. -/
+private partial def geometricCandidateRelease (draw : Release Value) (stop : Compact.Sampler Bool)
+    (threshold : Float) : Release (Option Value) := fun h c => do
+  let (done,c) ← IO.toEIO Error.ofEntropyError (stop.runBuffered h c)
+  let (a,c) ← draw h c
+  let (score,a) ← EIO.ofExcept (scoredCandidate a)
+  match candidateTrial (fun _ => candidatePasses threshold score) done a with
+  | .inl result => return (result,c)
+  | .inr () => geometricCandidateRelease draw stop threshold h c
+
+private def packCandidate (p : PackedMeasurement)
+    (select : Release Value → Release (Option Value))
+    (privacy : PrivacyGuarantee → PrivacyGuarantee) : PackedMeasurement :=
+  ⟨p.input,{
+    inputDomain := p.value.inputDomain
+    inputMetric := p.value.inputMetric
+    inputCompatible := p.value.inputCompatible
+    map := fun d => privacy <$> p.value.map d
+    eval := fun x h c => do
+      let (a,next) ← select (p.value.eval x) h c
+      return (.optional a,next)
+  },false⟩
+
+@[no_expose] def PackedMeasurement.selectPrivateCandidate (p : PackedMeasurement)
+    (mean eta : Float) (threshold : Option Float) (distribution : UInt8) :
+    Except Error PackedMeasurement := do
+  if p.interactive then throw .type
+  let some m := Model.toRat? (Numerics.ofFloat mean) | throw .numericError
+  if m < 1 then throw .numericError
+  if threshold.any (fun t => (Model.toRat? (Numerics.ofFloat t)).isNone) then
+    throw .numericError
+  if distribution = 1 then
+    let num := m.num.toNat
+    let den := m.den
+    if hd : 0 < den then
+      let count := Compact.Sampler.poissonCount num den hd
+      return packCandidate p (fun draw => countedCandidateRelease draw count threshold)
+        (fun g => poissonTightSelectionGuarantee g ((num : Rat)/den))
+    throw .numericError
+  if distribution != 0 then throw .numericError
+  let some e := Model.toRat? (Numerics.ofFloat eta) | throw .numericError
+  if e ≤ -1 || 1 < e then throw .numericError
+  if m = 1 then
+    return packCandidate p (fun draw => countedCandidateRelease draw (Compact.Sampler.pure 1) threshold) id
+  if e = 1 then
+    if let some t := threshold then
+      let num := m.den
+      let den := m.num.toNat
+      if hd : 0 < den then
+        if hn : num ≤ den then
+          let stop := Compact.Sampler.bernoulli num den hd hn
+          return packCandidate p (fun draw => geometricCandidateRelease draw stop t)
+            (fun g => geometricCandidateFullGuarantee g m)
+      throw .numericError
+  let some rate := Compact.Sampler.certifyNegativeBinomialRate m e | throw .numericError
+  if hr : 0 < rate then
+    if he : -1 < e ∧ e ≤ 1 then
+      let count := Compact.Sampler.negativeBinomialAtRate rate e hr he
+      let Lg := negativeBinomialLogInv rate
+      return packCandidate p (fun draw => countedCandidateRelease draw count threshold)
+        (fun g => negativeBinomialGuarantee g m e Lg)
+  throw .numericError
+
+@[export odp_lean_make_select_private_candidate_best]
+def ffiSelectPrivateCandidateBest (p : PackedMeasurement) (mean eta : UInt64)
+    (distribution : UInt8) : Except UInt64 PackedMeasurement :=
+  (p.selectPrivateCandidate (Float.ofBits mean) (Float.ofBits eta) none distribution).mapError Error.code
+
+@[export odp_lean_make_select_private_candidate_at_least]
+def ffiSelectPrivateCandidateAtLeast (p : PackedMeasurement) (mean threshold eta : UInt64)
+    (distribution : UInt8) : Except UInt64 PackedMeasurement :=
+  (p.selectPrivateCandidate (Float.ofBits mean) (Float.ofBits eta)
+    (some (Float.ofBits threshold)) distribution).mapError Error.code
 
 end OpenDP.Dynamic
