@@ -969,6 +969,14 @@ for metric in (dp.l1_distance(T=int), dp.linf_distance(T=int)):
     assert not staircase.map(3).allows(0.5, 0.)
     assert staircase.map(3).allows(1., 0.)
     assert len(staircase([0, 0])) == 2
+    for epsilon, delta, r in ((0., 2., 1.), (.5, 0., 1.), (.5, 2., 0.),
+                              (.5, 1., 2.), (.5, 1.5, 1.), (.5, 2., .5)):
+        try:
+            dp.m.make_k_norm_staircase(*space, epsilon=epsilon, delta=delta, r=r)
+        except (dp.OpenDPException, ValueError):
+            pass
+        else:
+            raise AssertionError("invalid discrete staircase parameters accepted")
 for dtype in (float, "f32"):
     for metric in (dp.l1_distance(T=float), dp.linf_distance(T=float)):
         space = (dp.vector_domain(dp.float_domain(T=dtype), size=2), metric)
@@ -976,7 +984,12 @@ for dtype in (float, "f32"):
         assert staircase.map(0.5).allows(0.5, 0.)
         assert not staircase.map(0.75).allows(0.5, 0.)
         assert staircase.map(0.75).allows(1., 0.)
-        assert len(staircase([0., 0.])) == 2
+        released = staircase([float("inf"), 0.])
+        assert len(released) == 2 and released[0] == float("inf")
+
+    empty_space = (dp.vector_domain(dp.float_domain(T=dtype), size=0), dp.l1_distance(T=float))
+    empty_staircase = empty_space >> dp.m.then_k_norm_staircase(epsilon=.5, delta=.5, r=.25)
+    assert len(empty_staircase([])) == 0
 
 # An arbitrary host release survives native composition without coercion.
 # It also supports None, which is distinct from a failed native callback.

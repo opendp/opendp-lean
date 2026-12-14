@@ -129,10 +129,9 @@ def continuousL1Proposal (n delta r en ed : Nat)
   (traverse (fun _ : Unit => staircaseCell n en ed hn he hed)
     (List.replicate n ())).bind (continuousShell n delta r)
 
-/-- The latent sample is retained until all coordinates can be rounded
-    against their own input location. This is a development sampler;
-    the joint stopped-prefix density and almost-sure termination must
-    be established before exposing a verified measurement constructor. -/
+/-- Retain the accepted latent prefixes until all coordinates can be
+    rounded at their own input locations. The normalization and joint
+    density are proved in the subsequent law modules. -/
 def continuousL1Deviates (n delta r en ed : Nat)
     (hn : 0 < n) (he : 0 < en) (hed : 0 < ed) :
     Sampler (List LazyDeviate) :=

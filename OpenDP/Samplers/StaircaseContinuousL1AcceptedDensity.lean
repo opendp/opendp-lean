@@ -11,43 +11,6 @@ namespace OpenDP.Compact.Sampler
 
 set_option warningAsError true
 
-/-- The accepted law expressed directly in nonnegative extended reals,
-    for integration against conditional densities. -/
-theorem expTilt_law_ennreal (p : Sampler A) (num : A → Nat) (den : Nat)
-    (hd : 0 < den) (hp : p.Normalized) (a : A) :
-    (expTilt p num den hd).law a =
-      p.law a * ENNReal.ofReal (Real.exp (-(num a : ℝ)/den)) /
-        ENNReal.ofReal (1 - ((expTiltProposal p num den hd).law (.inr ())).toReal) := by
-  have hlt := expTiltProposal_reject_lt p num den hd hp
-  have hf : (expTiltProposal p num den hd).law (.inr ()) ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  have ha : 0 < 1 - ((expTiltProposal p num den hd).law (.inr ())).toReal := by
-    have h := (ENNReal.toReal_lt_toReal hf (by simp : (1 : ℝ≥0∞) ≠ ∞)).2 hlt
-    rw [ENNReal.toReal_one] at h
-    linarith
-  have he : (expTilt p num den hd).law a ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  have hpa : p.law a ≠ ∞ := ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  rw [← ENNReal.ofReal_toReal he,expTilt_law _ _ _ _ hp,
-    ENNReal.ofReal_div_of_pos ha,ENNReal.ofReal_mul ENNReal.toReal_nonneg,
-    ENNReal.ofReal_toReal hpa]
-
-private theorem map_expectation {A B : Type} (p : Sampler A) (f : A → B)
-    (g : B → ℝ≥0∞) :
-    (∑' b, (map f p).law b * g b) = ∑' a, p.law a * g (f a) := by
-  classical
-  unfold map
-  simp_rw [law_bind,← ENNReal.tsum_mul_right,mul_assoc]
-  rw [tsum_comm]
-  apply tsum_congr
-  intro a
-  rw [ENNReal.tsum_mul_left]
-  congr 1
-  rw [tsum_eq_single (f a)]
-  · simp [law_pure]
-  · intro b hb
-    simp [law_pure,hb]
-
 theorem realFloorSum_le (n delta r : Nat) (hn : 0 < n) (us : List ℝ) :
     realFloorSum us ≤ n*(realShell n delta r us+1) := by
   have hsum := realCell_sum us
@@ -99,7 +62,7 @@ theorem continuousL1Deviates_density (n delta r en ed : Nat)
   let E (j : Nat) := ENNReal.ofReal (Real.exp (-((en*(n*(j+1)-v) : Nat) : ℝ)/(ed*n)))
   have hp := continuousL1Proposal_normalized n delta r en ed hn he hed
   unfold continuousL1Deviates
-  rw [map_expectation,tsum_prod']
+  rw [expect_map,tsum_prod']
   have hpoint (j : Nat) (qs : List LazyDeviate) :
       (expTilt p num (ed*n) hd).law (j,qs) * signedListDensity qs us =
         (p.law (j,qs)*signedListDensity qs us) * (E j/a) := by

@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Measurements.StaircaseContinuousLInf
+public import OpenDP.Measurements.StaircaseContinuous
 public import OpenDP.Samplers.StaircaseContinuousL1AcceptedDensity
 
 @[expose] public section
@@ -14,31 +14,6 @@ namespace OpenDP
 open Compact (Sampler)
 
 set_option warningAsError true
-
-private theorem vectorNoise_length_zero (p : A → Sampler B) (xs : List A) (zs : List B)
-    (h : xs.length ≠ zs.length) : (vectorNoise p xs).law zs = 0 := by
-  classical
-  induction xs generalizing zs with
-  | nil =>
-    cases zs with
-    | nil => simp at h
-    | cons z zs => simp [vectorNoise,Sampler.traverse_nil,Sampler.law_pure]
-  | cons x xs ih =>
-    cases zs with
-    | nil =>
-      simp [vectorNoise,Sampler.traverse_cons,Sampler.map,Sampler.law_bind,Sampler.law_pure]
-    | cons z zs =>
-      rw [vectorNoise_cons_output,ih zs (by simpa using h),mul_zero]
-
-private theorem vectorNoise_fin (p : A → Sampler B) {n : Nat}
-    (x : Fin n → A) (z : Fin n → B) :
-    (vectorNoise p (List.ofFn x)).law (List.ofFn z) = ∏ i, (p (x i)).law (z i) := by
-  classical
-  induction n with
-  | zero => simp [vectorNoise,Sampler.traverse_nil,Sampler.law_pure]
-  | succ n ih =>
-    rw [List.ofFn_succ,List.ofFn_succ,vectorNoise_cons_output,Fin.prod_univ_succ]
-    rw [ih]
 
 theorem zip_ofFn {n : Nat} (a : Fin n → A) (b : Fin n → B) :
     (List.ofFn a).zip (List.ofFn b) = List.ofFn (fun i => (a i,b i)) := by
@@ -195,15 +170,7 @@ private theorem floatL1Conditional_fin [FloatCarrier A] (scale : Rat) (hs : scal
   rw [Finset.prod_mul_distrib]
   congr 1
   unfold Sampler.jointDeviateDensity
-  have hd :
-      Sampler.signedListDensity (List.ofFn q) (List.ofFn u) =
-      ∏ i, (q i).density (u i) := by
-    induction n with
-    | zero => simp [Sampler.signedListDensity]
-    | succ n ih =>
-      rw [List.ofFn_succ,List.ofFn_succ,Sampler.signedListDensity,Fin.prod_univ_succ,
-        ih (fun i => x i.succ) (fun i => z i.succ)]
-  exact hd.symm
+  exact (Sampler.signedListDensity_ofFn_ofFn q u).symm
 
 /-- The real density of the accepted latent sample determines the
     distribution of the actual rounded words, including saturation and

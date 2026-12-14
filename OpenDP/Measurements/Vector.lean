@@ -4,10 +4,11 @@ public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Samplers.Bulk
+public import Mathlib.Algebra.BigOperators.Fin
 
 @[expose] public section
 
-open scoped ENNReal
+open scoped ENNReal BigOperators
 
 namespace OpenDP
 
@@ -43,6 +44,31 @@ theorem vectorNoise_cons_output (p : A → Sampler B) (x : A) (xs : List A)
       simp only [List.cons.injEq] at he
       exact h (Prod.ext he.1.symm he.2.symm)
     simp [Sampler.law_pure,he]
+
+theorem vectorNoise_length_zero (p : A → Sampler B) (xs : List A) (zs : List B)
+    (h : xs.length ≠ zs.length) : (vectorNoise p xs).law zs = 0 := by
+  classical
+  induction xs generalizing zs with
+  | nil =>
+    cases zs with
+    | nil => simp at h
+    | cons z zs => simp [vectorNoise,Sampler.traverse_nil,Sampler.law_pure]
+  | cons x xs ih =>
+    cases zs with
+    | nil =>
+      exact vectorNoise_nil_output p x xs
+    | cons z zs =>
+      rw [vectorNoise_cons_output,ih zs (by simpa using h),mul_zero]
+
+theorem vectorNoise_fin (p : A → Sampler B) {n : Nat}
+    (x : Fin n → A) (z : Fin n → B) :
+    (vectorNoise p (List.ofFn x)).law (List.ofFn z) = ∏ i, (p (x i)).law (z i) := by
+  classical
+  induction n with
+  | zero => simp [vectorNoise,Sampler.traverse_nil,Sampler.law_pure]
+  | succ n ih =>
+    rw [List.ofFn_succ,List.ofFn_succ,vectorNoise_cons_output,Fin.prod_univ_succ]
+    rw [ih]
 
 /-- Coordinate-wise dominated laws give a dominated product law, with
     the product of the individual weights. The input list is shared,

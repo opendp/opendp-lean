@@ -7,11 +7,6 @@ public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
 public import OpenDP.Measurements.StaircaseLInf
 public import OpenDP.Measurements.StaircaseContinuousLInf
-public import OpenDP.Samplers.StaircaseContinuousL1
-public import OpenDP.Samplers.JointDensity
-public import OpenDP.Samplers.StaircaseContinuousL1Law
-public import OpenDP.Samplers.StaircaseContinuousL1AcceptedDensity
-public import OpenDP.Measurements.StaircaseContinuousL1
 public import OpenDP.Measurements.StaircaseContinuousL1Privacy
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
@@ -184,82 +179,49 @@ def ffiMakeKNormStaircase (s : PackedSpace) (epsBits deltaBits rBits : UInt64) :
   let radius ← decodeFloat (Float.ofBits rBits)
   let en := eps.num.toNat
   let ed := eps.den
+  let rd := width.den * radius.den
+  let delta := width.num.toNat * radius.den
+  let r := radius.num.toNat * width.den
   if he : 0 < en then
-    let hed := eps.den_pos
-    match s with
-    | ⟨⟨.natList,.l1 q⟩,d,m,_⟩ =>
-      let delta := width.num.toNat
-      let r := radius.num.toNat
-      if width.den = 1 && radius.den = 1 then
-        if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+    if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+      let hed := eps.den_pos
+      let hrd := Nat.mul_pos width.den_pos radius.den_pos
+      let integral := width.den = 1 && radius.den = 1
+      match s with
+      | ⟨⟨.natList,.l1 q⟩,d,m,_⟩ =>
+        if integral then
           some (packMeasurement ⟨.natList,.l1 q⟩ .natList
             (makeVectorL1Staircase d m delta r en ed h.1 h.2 he hed))
         else none
-      else none
-    | ⟨⟨.intList,.l1 q⟩,d,m,_⟩ =>
-      let delta := width.num.toNat
-      let r := radius.num.toNat
-      if width.den = 1 && radius.den = 1 then
-        if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+      | ⟨⟨.intList,.l1 q⟩,d,m,_⟩ =>
+        if integral then
           some (packMeasurement ⟨.intList,.l1 q⟩ .intList
             (makeVectorL1Staircase d m delta r en ed h.1 h.2 he hed))
         else none
-      else none
-    | ⟨⟨.natList,.lInf q mono⟩,d,m,_⟩ =>
-      let delta := width.num.toNat
-      let r := radius.num.toNat
-      if width.den = 1 && radius.den = 1 then
-        if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+      | ⟨⟨.natList,.lInf q mono⟩,d,m,_⟩ =>
+        if integral then
           some (packMeasurement ⟨.natList,.lInf q mono⟩ .natList
             (makeVectorNatLInfStaircase d m delta r en ed h.1 h.2 he hed))
         else none
-      else none
-    | ⟨⟨.intList,.lInf q mono⟩,d,m,_⟩ =>
-      let delta := width.num.toNat
-      let r := radius.num.toNat
-      if width.den = 1 && radius.den = 1 then
-        if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+      | ⟨⟨.intList,.lInf q mono⟩,d,m,_⟩ =>
+        if integral then
           some (packMeasurement ⟨.intList,.lInf q mono⟩ .intList
             (makeVectorIntLInfStaircase d m delta r en ed h.1 h.2 he hed))
         else none
-      else none
-    | ⟨⟨.f64Array,.l1 q⟩,d,m,hc⟩ =>
-      let rd := width.den * radius.den
-      let delta := width.num.toNat * radius.den
-      let r := radius.num.toNat * width.den
-      if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+      | ⟨⟨.f64Array,.l1 q⟩,d,m,hc⟩ =>
         some (packMeasurement ⟨.f64Array,.l1 q⟩ .f64Array
-          (makeFloatVectorL1Staircase d m hc delta r rd en ed h.1 h.2
-            (Nat.mul_pos width.den_pos radius.den_pos) he hed))
-      else none
-    | ⟨⟨.f32List,.l1 q⟩,d,m,hc⟩ =>
-      let rd := width.den * radius.den
-      let delta := width.num.toNat * radius.den
-      let r := radius.num.toNat * width.den
-      if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+          (makeFloatVectorL1Staircase d m hc delta r rd en ed h.1 h.2 hrd he hed))
+      | ⟨⟨.f32List,.l1 q⟩,d,m,hc⟩ =>
         some (packMeasurement ⟨.f32List,.l1 q⟩ .f32List
-          (makeFloatListL1Staircase d m hc delta r rd en ed h.1 h.2
-            (Nat.mul_pos width.den_pos radius.den_pos) he hed))
-      else none
-    | ⟨⟨.f64Array,.lInf q mono⟩,d,m,hc⟩ =>
-      let rd := width.den * radius.den
-      let delta := width.num.toNat * radius.den
-      let r := radius.num.toNat * width.den
-      if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+          (makeFloatListL1Staircase d m hc delta r rd en ed h.1 h.2 hrd he hed))
+      | ⟨⟨.f64Array,.lInf q mono⟩,d,m,hc⟩ =>
         some (packMeasurement ⟨.f64Array,.lInf q mono⟩ .f64Array
-          (makeFloatVectorLInfStaircase d m hc delta r rd en ed h.1 h.2
-            (Nat.mul_pos width.den_pos radius.den_pos) he hed))
-      else none
-    | ⟨⟨.f32List,.lInf q mono⟩,d,m,hc⟩ =>
-      let rd := width.den * radius.den
-      let delta := width.num.toNat * radius.den
-      let r := radius.num.toNat * width.den
-      if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+          (makeFloatVectorLInfStaircase d m hc delta r rd en ed h.1 h.2 hrd he hed))
+      | ⟨⟨.f32List,.lInf q mono⟩,d,m,hc⟩ =>
         some (packMeasurement ⟨.f32List,.lInf q mono⟩ .f32List
-          (makeFloatListLInfStaircase d m hc delta r rd en ed h.1 h.2
-            (Nat.mul_pos width.den_pos radius.den_pos) he hed))
-      else none
-    | _ => none
+          (makeFloatListLInfStaircase d m hc delta r rd en ed h.1 h.2 hrd he hed))
+      | _ => none
+    else none
   else none
 
 /-- Thresholds preserve the input value carrier: exact integers or a finite float. -/

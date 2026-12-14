@@ -45,7 +45,7 @@ private theorem expect_bind {A B : Type} (p : Sampler A) (f : A → Sampler B)
   intro a
   rw [ENNReal.tsum_mul_left]
 
-private theorem expect_map {A B : Type} (p : Sampler A) (f : A → B)
+theorem expect_map {A B : Type} (p : Sampler A) (f : A → B)
     (g : B → ℝ≥0∞) :
     (∑' b, (map f p).law b * g b) = ∑' a, p.law a * g (f a) := by
   classical
