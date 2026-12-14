@@ -43,4 +43,26 @@ make <- function(scale) make_laplace(s, scale = scale)
 scale <- binary_search_param(make, 1, .5, c(0, 4))
 stopifnot(scale == 2, check(binary_search_chain(make, 1, .5, c(0, 4)), 1, .5),
           !check(make(2 - .Machine$double.eps), 1, .5))
+
+# Public calibration estimates use the ideal laws, including small alpha
+# and tiny scale (where naive exp(1/scale) overflows).
+stopifnot(abs(laplacian_scale_to_accuracy(1, .05) - log(20)) < 1e-14,
+          abs(gaussian_scale_to_accuracy(1, .05) - 1.959963984540054) < 1e-14,
+          gaussian_scale_to_accuracy(1, 1e-300) > 37,
+          gaussian_scale_to_accuracy(0, .05) == 0,
+          discrete_laplacian_scale_to_accuracy(0, .05) == 0,
+          is.finite(discrete_laplacian_scale_to_accuracy(1e-300, .05)),
+          fails(accuracy_to_gaussian_scale(1, 1), "alpha"))
+for (scale in c(.01, 1, 100)) {
+    tol <- discrete_laplacian_scale_to_accuracy(scale, .05)
+    stopifnot(abs(accuracy_to_discrete_laplacian_scale(tol, .05) / scale - 1) < 1e-12,
+              abs(accuracy_to_laplacian_scale(laplacian_scale_to_accuracy(scale, .05), .05) / scale - 1) < 1e-12,
+              abs(accuracy_to_gaussian_scale(gaussian_scale_to_accuracy(scale, .05), .05) / scale - 1) < 1e-12)
+}
+stopifnot(identical(infer_atom_type(1L), i32),
+          identical(infer_atom_type(1), f64),
+          identical(infer_atom_type(TRUE), bool),
+          domain_carrier_type(atom_domain(i16)) == "i16",
+          fails(infer_atom_type("123"), "unsupported"))
 cat("R framework parity tests passed\n")
+
