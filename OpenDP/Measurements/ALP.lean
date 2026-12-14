@@ -80,9 +80,7 @@ def flip (p : Parameters) (b : Bool) : Sampler Bool :=
 theorem flip_normalized (p : Parameters) (b : Bool) : (flip p b).Normalized :=
   Sampler.map_normalized _ _ (Sampler.bernoulli_normalized _ _ _ _)
 
-/-- Reference sparse implementation. A list is used so the proof does not
-    depend on an array-update refinement theorem. Replace by an array only
-    after establishing equality of the release laws. -/
+/-- List model for the capped projection, used in the refinement proof. -/
 def setPrefix (s : Nat) (hs : List (K → Nat)) (k : K) (n : Nat)
     (mask : List Bool) : List Bool :=
   (hs.take n).foldl (fun acc h => acc.set (h k % s) true) mask
@@ -679,29 +677,37 @@ theorem setPrefixArray_toList (s : Nat) (hs : List (K → Nat)) (k : K) (n : Nat
     (setPrefixArray s hs k n mask).toList = setPrefix s hs k n mask.toList :=
   foldSet_toList s (hs.take n) k mask
 
+/-- Bounded iterative projection. Public rounding parameters and the number
+    of hashes are computed once, and the sampler retains only the current
+    accumulator and unfinished draw. -/
 def projectArray (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (xs : List (K × Int)) (mask : Array Bool) : Sampler (List Bool) :=
-  match xs with
-  | [] => Sampler.pure mask.toList
-  | (k,x)::rest =>
-    (roundCount p hs.length x).bind fun n =>
-      projectArray p s hs rest (setPrefixArray s hs k n mask)
+  let m := hs.length
+  let num := p.rateNum
+  let den := p.rateDen
+  Sampler.map Array.toList (Sampler.foldl (fun acc (k,x) =>
+    Sampler.map (fun n => setPrefixArray s hs k n acc)
+      (roundNumerator den p.rateDen_pos m (x.toNat*num))) mask xs)
 
 theorem projectArray_run (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (xs : List (K × Int)) (mask : Array Bool) (c : Compact.Cursor) :
     (projectArray p s hs xs mask).run c = (project p s hs xs mask.toList).run c := by
   induction xs generalizing mask c with
-  | nil => rfl
+  | nil =>
+    simp [projectArray,Sampler.map,Sampler.run_bind,Sampler.foldl_run,Sampler.run_pure,project]
+    rfl
   | cons kv rest ih =>
     rcases kv with ⟨k,x⟩
-    simp only [projectArray,project,Sampler.run_bind]
-    cases hr : (roundCount p hs.length x).run c with
+    simp only [projectArray,Sampler.map,Sampler.run_bind,Sampler.foldl_run_cons,Sampler.run_pure,
+      project,roundCount]
+    cases hr : (roundNumerator p.rateDen p.rateDen_pos hs.length (x.toNat*p.rateNum)).run c with
     | none => rfl
     | some v =>
       rcases v with ⟨n,e⟩
-      change (projectArray p s hs rest (setPrefixArray s hs k n mask)).run e =
-        (project p s hs rest (setPrefix s hs k n mask.toList)).run e
-      simpa only [setPrefixArray_toList] using ih (setPrefixArray s hs k n mask) e
+      simp only [Option.bind_eq_bind,Option.bind_some]
+      have hh := ih (setPrefixArray s hs k n mask) e
+      simpa only [projectArray,Sampler.map,Sampler.run_bind,Sampler.run_pure,
+        Option.bind_eq_bind,setPrefixArray_toList] using hh
 
 def releaseFast (p : Parameters) (s : Nat) (hs : List (K → Nat))
     (xs : List (K × Int)) : Sampler (List Bool) :=
@@ -1064,8 +1070,9 @@ def estimateUnary (bits : List Bool) : Rat :=
 
 def estimate (p : Parameters) (l : Nat) (prehash : K → UInt64)
     (state : State) (key : K) : Rat :=
+  let x := prehash key
   let bits := state.seeds.map fun seed =>
-    state.bits[hash l seed (prehash key) % state.bits.size]?.getD false
+    state.bits[hash l seed x % state.bits.size]?.getD false
   estimateUnary bits * p.alpha / p.scale
 
 /-! Constructor-level public randomness, as in the Rust PR. The hash family

@@ -1004,10 +1004,33 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       (ALP.roundCount p 3 100).logical [42] == some (3,[42]) &&
       (ALP.roundCount p 3 (-5)).logical [42] == some (0,[42]) do
     throw (IO.userError "ALP capped exact rounding or entropy mismatch")
+  let tiny : ALP.Parameters := ⟨1,1/2^64,by decide,by decide⟩
+  unless (ALP.roundCount tiny 3 (2^65)).logical [42] == some (2,[42]) do
+    throw (IO.userError "ALP tiny exact rate and large count")
+  letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+  let domain : MapDomain (IntDomain Nat) (IntDomain Int) := ⟨{},{}⟩
+  let metric : L01InfDistance (AbsoluteDistance Float) := ⟨.unit⟩
   let hs : List (Nat → Nat) := [fun _ => 0,fun _ => 0,fun _ => 1]
-  unless (ALP.project p 2 hs [(0,4),(1,4)] [false,false]).logical [42] ==
-      some ([true,false],[42]) do
-    throw (IO.userError "ALP OR projection collision mismatch")
+  let m := ALP.makeWithHashers domain metric p 2 hs (by decide)
+  unless (m.eval ([(0,3),(1,4)] : List (Nat × Int))).replay [] [[0],[1],[1,42]] ==
+      some ([true,false],[42]) &&
+      Model.toRat? (epsilon (m.map ((2,1.5,Float.inf) : Nat × Float × Float))) == some 3 &&
+      Model.toRat? (epsilon (m.map ((0,0,Float.inf) : Nat × Float × Float))) == some 0 do
+    throw (IO.userError "ALP production projection collision or L1 privacy map")
+  match ALP.config domain 2 (1 : Int) (some 4) (some 1) (some 4) with
+  | none => throw (IO.userError "ALP valid configuration rejected")
+  | some c =>
+    unless c.m == 2 && c.s == 1 && c.l == 0 &&
+        (ALP.config domain Float.inf 1 (some 4) none none).isNone &&
+        (ALP.config domain 2 1 (some 4) none (some 0)).isNone &&
+        (ALP.config domain 2 1 none none none).isNone do
+      throw (IO.userError "ALP configuration sizing or validation")
+    let q := ALP.makeQueryableWithSeeds domain metric c (fun k => UInt64.ofNat k) [⟨1,0⟩,⟨3,0⟩]
+    match (q.eval ([(7,4)] : List (Nat × Int))).logical [1,42] with
+    | some (f,rest) =>
+      unless rest == [42] && f (7 : Nat) == 4 && f (8 : Nat) == 4 do
+        throw (IO.userError "ALP queryable decoding")
+    | none => throw (IO.userError "ALP queryable exhausted entropy")
   unless ALP.estimateUnary [true,false,true] == 2 &&
       ALP.estimateUnary [] == 0 && ALP.hash 0 ⟨1,0⟩ 0 == 0 do
     throw (IO.userError "ALP unary tie estimator or singleton projection mismatch")
