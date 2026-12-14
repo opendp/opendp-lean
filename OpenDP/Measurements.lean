@@ -27,3 +27,4 @@ public import OpenDP.Measurements.CanonicalCDFTransport
 public import OpenDP.Measurements.CanonicalVariation
 public import OpenDP.Measurements.CanonicalCDFShift
 public import OpenDP.Measurements.CanonicalMeasureShift
+public import OpenDP.Measurements.CanonicalSpecification
