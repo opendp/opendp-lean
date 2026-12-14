@@ -205,6 +205,12 @@ instance [Domain D] : MetricSpace (VectorDomain D) SymmetricDistance where
     obtain ⟨c,u,v,hx,hy,hd⟩ := hc
     exact ⟨c,u,v,hx,hy,hd.trans (of_decide_eq_true h)⟩⟩
 
+instance : MetricSpace FloatArrayDomain SymmetricDistance where
+  close _ _ x y d := SymmetricClose x.data.toList y.data.toList d
+  covers (a b : Nat) := ⟨decide (a ≤ b), fun h _ _ _ _ hc => by
+    obtain ⟨c,u,v,hx,hy,hd⟩ := hc
+    exact ⟨c,u,v,hx,hy,hd.trans (of_decide_eq_true h)⟩⟩
+
 instance : MetricSpace BoolDomain DiscreteDistance where
   close _ _ (x : Bool) (y : Bool) (d : Bool) := d = true ∨ x = y
   covers a b := ⟨!a || b, fun h _ _ x y hc => by

@@ -757,12 +757,28 @@ pub mod measurements {
     pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm};
 }
 pub mod combinators {
-    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter};
+    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter, make_poisson};
 }
 pub mod error {
     pub use crate::{Error, Fallible};
 }
 
+
+/// Sample independently by record before evaluating a one-shot measurement.
+/// The exact binary64 sampling probability and required certificates are
+/// checked at the native boundary.
+pub fn make_poisson<D: Domain, T: 'static>(
+    measurement: &Measurement<VectorDomain<D>, SymmetricDistance, T>,
+    sampling_probability: f64,
+) -> Result<Measurement<VectorDomain<D>, SymmetricDistance, T>>
+where Vec<D::Carrier>: Carrier {
+    Measurement::from_parts(
+        result(|out| unsafe {
+            odp_make_poisson(measurement.0.ptr(), sampling_probability.to_bits(), out)
+        })?,
+        measurement.1.clone(),
+    )
+}
 
 /// Independent composition of measurements with a common typed release.
 /// The native constructor checks the actual input space descriptors.
