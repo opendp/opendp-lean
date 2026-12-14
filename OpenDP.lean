@@ -202,4 +202,21 @@ def ffiMakeNoisyTopK (s : PackedSpace) (bits k : UInt64) (negate algorithm : UIn
   | _ => none
 
 
+/-- Exact bounded binary64 sum; the domain supplies the public bounds. -/
+@[export odp_lean_make_sum]
+def ffiMakeSum (s : PackedSpace) : Option Packed := do
+  match s with
+  | ⟨⟨.f64Array,.symmetric⟩,d,_,_⟩ =>
+    if d.elementDomain.nan then none else do
+      let lo ← d.elementDomain.bounds.lower
+      let hi ← d.elementDomain.bounds.upper
+      match ha : decodeFloat lo, hb : decodeFloat hi with
+      | some a, some b =>
+        if a ≤ b then
+          return packTransformation ⟨.f64Array,.symmetric⟩ ⟨.rat,.absoluteRat⟩
+            (makeBoundedFloatSum lo hi a b ha hb d.size)
+        else none
+      | _, _ => none
+  | _ => none
+
 end OpenDP.Dynamic
