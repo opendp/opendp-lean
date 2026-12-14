@@ -47,10 +47,18 @@ def measure_map(*args):
     return result(lib.odp_measure_map, *args)
 free_m = lib.odp_measure_free
 
-def make_space(kind, metric, *args):
+def make_space(kind, metric, *args, vector=False, size=None):
     domain = getattr(lib, "odp_domain_" + kind)(*args)
     if not domain:
         return None
+    if vector:
+        element = domain
+        try:
+            domain = lib.odp_domain_vector(element, size is not None, size or 0)
+        finally:
+            lib.odp_domain_free(element)
+        if not domain:
+            return None
     try:
         return lib.odp_space_new(domain, metric)
     finally:
@@ -94,7 +102,7 @@ lib.odp_domain_free(domain)
 # Native compatibility decides which spaces exist.
 assert not make_space("bool", 5)
 assert not make_space("int", 1, 64, 0, 0, 0)
-assert not make_space("f64_array", 5, 0, 1, 0, 0, 0)
+assert not make_space("float", 5, 0, 1, 0, 0, vector=True)
 assert not make_space("nat", 255, 0, 0, 0, 0)
 
 # A space is independent of its producing object. Native identity uses the
@@ -123,7 +131,7 @@ expect_error(lib.odp_dyn_invoke, 12, id_bounded, bad)
 free_v(bad)
 free_t(id_bounded)
 
-rows = make_space("nat_vector", 7, 0, 7, 1, 4, 2)
+rows = make_space("nat", 7, 0, 3, 1, 4, vector=True, size=2)
 row_id = lib.odp_space_identity(rows)
 for xs, ok in (([1, 4], True), ([1, 5], False), ([1], False)):
     v = lib.odp_value_nat64_array((u64 * len(xs))(*xs), len(xs))
@@ -137,7 +145,7 @@ lib.odp_space_free(rows)
 free_t(row_id)
 
 # Metadata comes from the native descriptor, not foreign cached parameters.
-space = make_space("int_vector", 5, 64, 7, 2**64 - 4, 4, 2)
+space = make_space("int", 5, 64, 3, 2**64 - 4, 4, vector=True, size=2)
 assert lib.odp_space_carrier_tag(space, c.byref(out)) == 0 and out.value == 5
 assert lib.odp_space_metric_tag(space, c.byref(out)) == 0 and out.value == 5
 assert lib.odp_space_distance_tag(space, c.byref(out)) == 0 and out.value == 10
@@ -150,8 +158,8 @@ lib.odp_space_free(space)
 # exact bounds, optional size and the appropriate distance semantics.
 for make, space in (
     (lib.odp_make_laplace, make_space("int", 0, 64, 3, 2**64 - 4, 4)),
-    (lib.odp_make_laplace, make_space("int_vector", 4, 64, 3, 2**64 - 4, 4, 0)),
-    (lib.odp_make_gaussian, make_space("int_vector", 5, 64, 7, 2**64 - 4, 4, 2)),
+    (lib.odp_make_laplace, make_space("int", 4, 64, 3, 2**64 - 4, 4, vector=True)),
+    (lib.odp_make_gaussian, make_space("int", 5, 64, 3, 2**64 - 4, 4, vector=True, size=2)),
 ):
     m = make(space, bits(2.0))
     zero = make(space, bits(0.0))
@@ -162,7 +170,7 @@ for make, space in (
     for obj in (space, inp):
         lib.odp_space_free(obj)
     free_m(m)
-space = make_space("int_vector", 4, 64, 0, 0, 0, 0)
+space = make_space("int", 4, 64, 0, 0, 0, vector=True)
 assert not lib.odp_make_gaussian(space, bits(2.0))
 lib.odp_space_free(space)
 
@@ -217,7 +225,7 @@ free_v(v)
 free_m(private)
 
 # Packed float descriptors use the same verified predicate for membership.
-s = make_space("f64_array", 2, 7, 0, bits(-1.0), bits(1.0), 2)
+s = make_space("float", 2, 3, 0, bits(-1.0), bits(1.0), vector=True, size=2)
 assert s and unpack(lib.odp_space_lower(s), lib.odp_value_as_float_bits) == bits(-1.0)
 for xs, ok in (([-1., 1.], True), ([0., math.nan], False), ([0.], False), ([0., 2.], False)):
     v = pack_array((c.c_double * len(xs))(*xs), len(xs))
@@ -226,7 +234,7 @@ for xs, ok in (([-1., 1.], True), ([0., math.nan], False), ([0.], False), ([0., 
 lib.odp_space_free(s)
 
 # Packed float-array ownership and copy semantics.
-s = make_space("f64_array", 2, 0, 1, 0, 0, 0)
+s = make_space("float", 2, 0, 1, 0, 0, vector=True)
 identity = lib.odp_space_identity(s)
 lib.odp_space_free(s)
 data = (c.c_double * 4)(0.5, -2.0, 3.0, 8.0)
@@ -349,8 +357,8 @@ free_m(gaussian)
 
 # Joint vector mechanisms: shape is checked before sampling, and their
 # different metrics must not be composed merely because the carrier agrees.
-ls = make_space("int_vector", 4, 64, 4, 0, 0, 2)
-gs = make_space("int_vector", 5, 64, 4, 0, 0, 2)
+ls = make_space("int", 4, 64, 0, 0, 0, vector=True, size=2)
+gs = make_space("int", 5, 64, 0, 0, 0, vector=True, size=2)
 l = lib.odp_make_laplace(ls, bits(2.0))
 g = lib.odp_make_gaussian(gs, bits(2.0))
 assert l and g
@@ -385,7 +393,7 @@ free_v(xs)
 # Bulk vector release through checked chaining, including saturation
 # and entropy refills. Use the existing packed-copy ABI.
 n = 2048
-space = make_space("int_vector", 5, 8, 4, 0, 0, n)
+space = make_space("int", 5, 8, 0, 0, 0, vector=True, size=n)
 t = lib.odp_space_identity(space)
 g = lib.odp_make_gaussian(space, bits(2.0))
 m = then_measure(t, g)

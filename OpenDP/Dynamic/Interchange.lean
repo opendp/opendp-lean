@@ -19,8 +19,7 @@ def intOfBits (bits : UInt64) : Int :=
   let n : Int := Int.ofNat bits.toNat
   if n < 9223372036854775808 then n else n - 18446744073709551616
 
-/-- Public flags: bit 0 denotes a lower bound, bit 1 an upper bound.
-    Vector constructors additionally use bit 2 for a known length. -/
+/-- Public flags: bit 0 denotes a lower bound, bit 1 an upper bound. -/
 def publicBounds [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
     (flags : Nat) (lo hi : A) : Option (Bounds A) :=
   if flags % 4 = 3 ∧ ¬ lo ≤ hi then none
@@ -59,21 +58,6 @@ def ffiDomainInt (width flags : UInt8) (lo hi : UInt64) : Option PackedDomain :=
   let d ← publicSignedDomain width flags.toNat lo hi
   return ⟨.int,d⟩
 
-@[export odp_lean_domain_nat_vector]
-def ffiDomainNatVector (width flags : UInt8) (lo hi size : UInt64) : Option PackedDomain := do
-  if flags.toNat ≥ 8 then none else
-  let element ← publicUnsignedDomain width flags.toNat lo hi
-  let d : VectorDomain (IntDomain Nat) := ⟨element,if flags.toNat ≥ 4 then some size.toNat else none⟩
-  return ⟨.natList,d⟩
-
-@[export odp_lean_domain_int_vector]
-def ffiDomainIntVector (width flags : UInt8) (lo hi size : UInt64) : Option PackedDomain := do
-  if flags.toNat ≥ 8 then none else
-  let element ← publicSignedDomain width flags.toNat lo hi
-  let d : VectorDomain (IntDomain Int) :=
-    ⟨element,if flags.toNat ≥ 4 then some size.toNat else none⟩
-  return ⟨.intList,d⟩
-
 /-- Exact-rational intermediate space for noise addition. -/
 @[export odp_lean_domain_rat]
 def ffiDomainRat (_ : Unit) : PackedDomain := ⟨.rat,{}⟩
@@ -85,16 +69,6 @@ def ffiRatFromF64Bits (bits : UInt64) : Option Value := do
 
 @[export odp_lean_domain_bool]
 def ffiDomainBool (_ : Unit) : PackedDomain := ⟨.bool,.all⟩
-
-@[export odp_lean_domain_f64_array]
-def ffiDomainFloatArray (flags nan : UInt8) (lo hi size : UInt64) : Option PackedDomain := do
-  if flags.toNat ≥ 8 || nan > 1 then none else
-  let l := Float.ofBits lo
-  let u := Float.ofBits hi
-  if (flags.toNat % 2 = 1 && l.isNaN) || (flags.toNat / 2 % 2 = 1 && u.isNaN) then none else
-  let b ← publicBounds flags.toNat l u
-  let d : FloatArrayDomain := ⟨⟨b, nan == 1⟩, if flags.toNat ≥ 4 then some size.toNat else none⟩
-  return ⟨.f64Array,d⟩
 
 @[export odp_lean_domain_float]
 def ffiDomainFloat (flags nan : UInt8) (lo hi : UInt64) : Option PackedDomain := do
@@ -120,11 +94,18 @@ def ffiDomainFloat32 (flags nan : UInt8) (lo hi : UInt64) : Option PackedDomain 
   let d ← publicFloat32Domain flags nan lo hi
   return ⟨.float32,d⟩
 
-@[export odp_lean_domain_f32_list]
-def ffiDomainF32List (flags nan : UInt8) (lo hi size : UInt64) : Option PackedDomain := do
-  if flags.toNat ≥ 8 then none else
-  let element ← publicFloat32Domain flags nan lo hi
-  return ⟨.f32List,⟨element,if flags.toNat ≥ 4 then some size.toNat else none⟩⟩
+/-- Vector construction reuses the already validated element descriptor. -/
+@[export odp_lean_domain_vector]
+def ffiDomainVector (element : PackedDomain) (hasSize : UInt8) (size : UInt64) :
+    Option PackedDomain := do
+  if hasSize > 1 then none else
+  let n := if hasSize == 1 then some size.toNat else none
+  match element with
+  | ⟨.nat,d⟩ => some ⟨.natList,⟨d,n⟩⟩
+  | ⟨.int,d⟩ => some ⟨.intList,⟨d,n⟩⟩
+  | ⟨.float,d⟩ => some ⟨.f64Array,⟨d,n⟩⟩
+  | ⟨.float32,d⟩ => some ⟨.f32List,⟨d,n⟩⟩
+  | _ => none
 
 @[export odp_lean_value_float32_bits]
 def ffiFloat32Bits (bits : UInt64) : Option Value :=

@@ -634,38 +634,31 @@ class Space(_Owned):
 
 
 def _native_domain(domain):
-    vector = isinstance(domain, VectorDomain)
-    atom = domain.element_domain if vector else domain
-    if not vector and isinstance(atom, BoolDomain):
+    if isinstance(domain, VectorDomain):
+        element = _native_domain(domain.element_domain)
+        size = _word(0 if domain.size is None else domain.size)
+        return _NativeDomain(_call("domain_vector", element._h, domain.size is not None, size))
+    if isinstance(domain, BoolDomain):
         return _NativeDomain(_call("domain_bool"))
-    if not isinstance(atom, (IntDomain, FloatDomain)):
+    if not isinstance(domain, (IntDomain, FloatDomain)):
         raise OpenDPError("unsupported domain")
-    lo, hi = atom.bounds if atom.bounds is not None else (None, None)
-    size = domain.size if vector else None
-    flags = int(lo is not None) + 2 * int(hi is not None) + 4 * int(size is not None)
-    n = _word(0 if size is None else size)
-    if isinstance(atom, FloatDomain):
-        if atom.T == "f32":
+    lo, hi = domain.bounds if domain.bounds is not None else (None, None)
+    flags = int(lo is not None) + 2 * int(hi is not None)
+    if isinstance(domain, FloatDomain):
+        if domain.T == "f32":
             a, b = (_f32_bits(0. if x is None else x) for x in (lo, hi))
-            if vector:
-                return _NativeDomain(_call("domain_f32_list", flags, atom.nan, a, b, n))
-            return _NativeDomain(_call("domain_float32", flags, atom.nan, a, b))
-        if atom.T is not float:
+            return _NativeDomain(_call("domain_float32", flags, domain.nan, a, b))
+        if domain.T is not float:
             raise OpenDPError("unsupported floating-point carrier")
         a, b = (_bits(0. if x is None else _exact_f64(x)) for x in (lo, hi))
-        if vector:
-            return _NativeDomain(_call("domain_f64_array", flags, atom.nan, a, b, n))
-        return _NativeDomain(_call("domain_float", flags, atom.nan, a, b))
-    if atom.T is not Nat and atom.T not in _SIGNED_WIDTH and atom.T not in _UNSIGNED_WIDTH:
+        return _NativeDomain(_call("domain_float", flags, domain.nan, a, b))
+    if domain.T is not Nat and domain.T not in _SIGNED_WIDTH and domain.T not in _UNSIGNED_WIDTH:
         raise OpenDPError("unsupported integer carrier")
-    signed = atom.T in _SIGNED_WIDTH
-    width = _signed_width(atom.T) if signed else _UNSIGNED_WIDTH.get(atom.T, 0)
+    signed = domain.T in _SIGNED_WIDTH
+    width = _signed_width(domain.T) if signed else _UNSIGNED_WIDTH.get(domain.T, 0)
     a, b = (_word(0 if x is None else x, signed) for x in (lo, hi))
     family = "domain_int" if signed else "domain_nat"
-    if vector:
-        return _NativeDomain(_call(family + "_vector", width, flags, a, b, n))
     return _NativeDomain(_call(family, width, flags, a, b))
-
 
 
 def make_space(domain, metric):

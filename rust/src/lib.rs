@@ -296,44 +296,24 @@ fn scalar_int_domain<T: IntegerCarrier>(d: &IntDomain<T>) -> Result<NativeDomain
         NativeDomain::new(native(|| unsafe { odp_domain_int(T::WIDTH, flags, lo, hi) })?)
     }
 }
-fn vector_int_domain<T: IntegerCarrier>(d: &VectorDomain<IntDomain<T>>) -> Result<NativeDomain> {
-    let a = &d.element_domain;
-    let flags = bound_flags(&a.lower, &a.upper) + 4 * u8::from(d.size.is_some());
-    let (lo, hi) = (a.lower.unwrap_or_default().word(), a.upper.unwrap_or_default().word());
-    let size = d.size.unwrap_or(0) as u64;
-    if !T::SIGNED {
-        NativeDomain::new(native(|| unsafe { odp_domain_nat_vector(T::WIDTH, flags, lo, hi, size) })?)
-    } else {
-        NativeDomain::new(native(|| unsafe { odp_domain_int_vector(T::WIDTH, flags, lo, hi, size) })?)
-    }
-}
 /// Native floating carriers select their own bit-preserving domain constructors.
 pub trait FloatingCarrier: Carrier + Copy + Default + PartialOrd + std::fmt::Debug + 'static {
     #[doc(hidden)] fn word(self) -> u64;
     #[doc(hidden)] fn scalar_domain(flags: u8, nan: u8, lo: u64, hi: u64) -> Result<NativeDomain>;
-    #[doc(hidden)] fn vector_domain(flags: u8, nan: u8, lo: u64, hi: u64, size: u64) -> Result<NativeDomain>;
 }
 macro_rules! float_carrier {
-    ($ty:ty, $scalar:ident, $vector:ident) => {
+    ($ty:ty, $scalar:ident) => {
         impl FloatingCarrier for $ty {
             fn word(self) -> u64 { self.to_bits() as u64 }
             fn scalar_domain(flags: u8, nan: u8, lo: u64, hi: u64) -> Result<NativeDomain> {
                 NativeDomain::new(native(|| unsafe { $scalar(flags, nan, lo, hi) })?)
             }
-            fn vector_domain(flags: u8, nan: u8, lo: u64, hi: u64, size: u64) -> Result<NativeDomain> {
-                NativeDomain::new(native(|| unsafe { $vector(flags, nan, lo, hi, size) })?)
-            }
         }
     };
 }
-float_carrier!(f64, odp_domain_float, odp_domain_f64_array);
-float_carrier!(f32, odp_domain_float32, odp_domain_f32_list);
+float_carrier!(f64, odp_domain_float);
+float_carrier!(f32, odp_domain_float32);
 
-fn float_array_domain<T: FloatingCarrier>(d: &FloatDomain<T>, size: Option<usize>) -> Result<NativeDomain> {
-    let flags = bound_flags(&d.lower, &d.upper) + 4 * u8::from(size.is_some());
-    T::vector_domain(flags, d.nan as u8, d.lower.unwrap_or_default().word(),
-        d.upper.unwrap_or_default().word(), size.unwrap_or(0) as u64)
-}
 fn native_bool_domain() -> Result<NativeDomain> {
     NativeDomain::new(native(|| unsafe { odp_domain_bool() })?)
 }
@@ -367,22 +347,19 @@ impl Domain for BoolDomain {
     fn read(_: &NativeSpace) -> Result<Self> { Ok(Self) }
 }
 impl<D: Domain> sealed::Sealed for VectorDomain<D> {}
-fn read_vector<D: Domain>(s: &NativeSpace) -> Result<VectorDomain<D>> {
-    let size: Option<u64> = optional(|| unsafe { odp_space_size(s.ptr()) })?;
-    Ok(VectorDomain { element_domain: D::read(s)?,
-        size: size.map(usize::try_from).transpose().map_err(|_| Error::FFI)? })
-}
-impl<T: IntegerCarrier> Domain for VectorDomain<IntDomain<T>> where Vec<T>: Carrier {
-    type Carrier = Vec<T>;
-    fn native_domain(&self) -> Result<NativeDomain> { vector_int_domain(self) }
-    fn read(s: &NativeSpace) -> Result<Self> { read_vector(s) }
-}
-impl<T: FloatingCarrier> Domain for VectorDomain<FloatDomain<T>> where Vec<T>: Carrier {
-    type Carrier = Vec<T>;
+impl<D: Domain> Domain for VectorDomain<D> where Vec<D::Carrier>: Carrier {
+    type Carrier = Vec<D::Carrier>;
     fn native_domain(&self) -> Result<NativeDomain> {
-        float_array_domain(&self.element_domain, self.size)
+        let element = self.element_domain.native_domain()?;
+        NativeDomain::new(native(|| unsafe {
+            odp_domain_vector(element.ptr(), self.size.is_some() as u8, self.size.unwrap_or(0) as u64)
+        })?)
     }
-    fn read(s: &NativeSpace) -> Result<Self> { read_vector(s) }
+    fn read(s: &NativeSpace) -> Result<Self> {
+        let size: Option<u64> = optional(|| unsafe { odp_space_size(s.ptr()) })?;
+        Ok(Self { element_domain: D::read(s)?,
+            size: size.map(usize::try_from).transpose().map_err(|_| Error::FFI)? })
+    }
 }
 
 pub trait Metric: sealed::Sealed + Default + Clone + PartialEq + std::fmt::Debug {
