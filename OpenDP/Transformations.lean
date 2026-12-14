@@ -7,3 +7,5 @@ public import OpenDP.Transformations.BoundedRatSum
 public import OpenDP.Transformations.FloatBounds
 
 public import OpenDP.Transformations.BoundedFloatSum
+
+public import OpenDP.Transformations.FloatReduction
