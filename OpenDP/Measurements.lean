@@ -20,3 +20,4 @@ public import OpenDP.Measurements.CanonicalReal
 public import OpenDP.Measurements.CanonicalTransport
 public import OpenDP.Samplers.Canonical
 public import OpenDP.Measurements.CanonicalShape
+public import OpenDP.Measurements.CanonicalCDF
