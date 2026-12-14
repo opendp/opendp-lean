@@ -708,3 +708,26 @@ assert not identity.check(radius, radius - Fraction(1, 2**160))
 g = identity >> dp.m.then_gaussian(scale=1.)
 assert g.map(radius).allows_zcdp(radius**2 / 2 + Fraction(1, 2**40))
 assert not g.map(radius).allows_zcdp(radius**2 / 2 - Fraction(1, 2**40))
+
+# One verified joint workload, with independent field norms and a
+# private actual row count, composes through the ordinary Gaussian API.
+domain = dp.moments_domain([(2, 2.), (1, 1.)], max_rows=3, fixed=False)
+space = (domain, dp.symmetric_distance())
+blocks = [(1., ()), (1., (0,)), (1., (0, 0)), (1., (1, 0))]
+moments = space >> dp.t.then_field_moments(blocks=blocks)
+rows = [[[1., 1.], [0.5]]]
+assert moments.input_space == space and moments.output_metric == dp.l2_distance(T=Fraction)
+assert domain.member(rows) and not domain.member([[[2., 2.], [0.5]]])
+assert domain.member([]) and not domain.member(rows * 4)
+assert moments(rows) == [1., 1., 1., 1., 1., 1., 1., .5, .5]
+radius = moments.map(1)
+assert isinstance(radius, Fraction) and Fraction(5) <= radius < 6
+assert moments.check(1, radius) and not moments.check(1, radius - Fraction(1, 2**100))
+g = moments >> dp.m.then_gaussian(scale=2.)
+assert g.input_domain == domain and len(g(rows)) == 9
+assert g.map(1).allows_zcdp(radius**2 / 8 + Fraction(1, 2**30))
+# Fixing the count makes the Gram and count diameter certificates apply.
+fixed = dp.moments_domain([(2, 2.)], max_rows=1)
+m = (fixed, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., ()), (1., (0, 0))])
+assert m.map(2) < 6 and m.map(1) == m.map(0)

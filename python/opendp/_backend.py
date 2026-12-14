@@ -91,6 +91,7 @@ class _Code(IntEnum):
     F32_LIST = 13
     LIST = 14
     QUERYABLE = 15
+    MOMENT_ROWS = 20
 
 
 # Load generated declarations without initializing the native runtime.
@@ -136,6 +137,21 @@ class BoolDomain(Domain):
 class VectorDomain(Domain):
     element_domain: Domain
     size: int | None = None
+
+
+@dataclass(frozen=True)
+class MomentDatasetDomain(Domain):
+    fields: tuple
+    max_rows: int
+    fixed: bool = True
+
+
+def moments_domain(fields, *, max_rows, fixed=True):
+    """Aligned fields, each described by (width, L2 radius), with a public row cap."""
+    fields = tuple((_word(width), _exact_f64(radius)) for width, radius in fields)
+    if any(not math.isfinite(radius) or radius < 0 for _, radius in fields):
+        raise ValueError("field radii must be finite and nonnegative")
+    return MomentDatasetDomain(fields, _word(max_rows), bool(fixed))
 
 
 def int_domain(T=int, *, bounds=None):
@@ -440,6 +456,14 @@ def _f32_value(bits):
 
 
 def _encode(code, value):
+    if code == _Code.MOMENT_ROWS:
+        rows = [tuple(tuple(field) for field in row) for row in value]
+        widths = tuple(map(len, rows[0])) if rows else ()
+        if any(tuple(map(len, row)) != widths for row in rows):
+            raise ValueError("inconsistent moment row layout")
+        ws = _encode(_Code.NAT_LIST, widths)
+        data = _encode(_Code.F64_ARRAY, (x for row in rows for field in row for x in field))
+        return _Value(_call("value_moment_rows", ws._h, data._h, len(rows)))
     if code == _Code.FLOAT32:
         return _Value(_call("value_float32_bits", _f32_bits(value)))
     if code == _Code.F32_LIST:
@@ -522,6 +546,8 @@ def _decode(value):
         return [_signed(x) for x in buf] if signed else list(buf)
     if code == _Code.PAIR:
         return tuple(_decode(_Value(_call(name, h))) for name in ("value_first", "value_second"))
+    if code == _Code.MOMENT_ROWS:
+        return _decode(_Value(_call("value_as_moment_rows", h)))
     if code == _Code.QUERYABLE:
         return Queryable(value)
     if code == _Code.LIST:
@@ -563,6 +589,12 @@ class Space(_Owned):
     @property
     def domain(self):
         code = self._carrier
+        if code == _Code.MOMENT_ROWS:
+            widths = _optional_value("space_moment_widths", self._h)
+            radii = _optional_value("space_moment_radii", self._h)
+            cap = _optional_value("space_moment_max_rows", self._h)
+            fixed = _optional_value("space_size", self._h) is not None
+            return moments_domain(zip(widths, radii), max_rows=cap, fixed=fixed)
         lo = _optional_value("space_lower", self._h)
         hi = _optional_value("space_upper", self._h)
         bounds = None if lo is None and hi is None else (lo, hi)
@@ -590,6 +622,11 @@ class Space(_Owned):
 
 
 def _native_domain(domain):
+    if isinstance(domain, MomentDatasetDomain):
+        widths = _encode(_Code.NAT_LIST, (w for w, _ in domain.fields))
+        radii = _encode(_Code.F64_ARRAY, (r for _, r in domain.fields))
+        return _NativeDomain(_call("domain_moments", widths._h, radii._h,
+                                   _word(domain.max_rows), domain.fixed))
     if isinstance(domain, VectorDomain):
         element = _native_domain(domain.element_domain)
         size = _word(0 if domain.size is None else domain.size)
@@ -1070,6 +1107,24 @@ def make_user_measurement(input_domain, input_metric, function, privacy_map, *, 
 
 def make_identity(input_domain, input_metric=None):
     return _construct(Transformation, "space_identity", input_domain, input_metric)
+
+
+def make_field_moments(input_domain, input_metric=None, *, blocks):
+    """Each (scale, field indices) block requests the full ordered field product.
+
+    An empty index sequence is a scaled count. Repeated indices request a
+    Gram block. Every block is concatenated into one L2-calibrated vector.
+    """
+    blocks = [(scale, tuple(fields)) for scale, fields in blocks]
+    scales = _encode(_Code.F64_ARRAY, (scale for scale, _ in blocks))
+    lengths = _encode(_Code.NAT_LIST, (len(fields) for _, fields in blocks))
+    indices = _encode(_Code.NAT_LIST, (i for _, fields in blocks for i in fields))
+    return _construct(Transformation, "make_field_moments", input_domain, input_metric,
+                      scales._h, lengths._h, indices._h)
+
+
+def then_field_moments(*, blocks):
+    return _Partial(make_field_moments, blocks=tuple((s, tuple(f)) for s, f in blocks))
 
 
 def make_laplace(input_domain, input_metric=None, scale=None):
