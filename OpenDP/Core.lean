@@ -200,6 +200,34 @@ def Measurement.postprocess [Domain D] [Metric K] [MetricSpace D K]
     (m.map d).postprocess_sound (m.eval x) (m.eval y) f (m.private' x y d hx hy hxy)
       (m.normalized x hx) (m.normalized y hy)
 
+/-- Change the sensitivity representation using a certified conversion.
+    No finite guarantee is asserted when the conversion is undefined. -/
+def Measurement.withDistance [Domain D] [Metric M] [MetricSpace D M]
+    [Metric N] [MetricSpace D N] (m : Measurement D M A) (metric : N)
+    (convert : Metric.Distance N → Option (Metric.Distance M))
+    (hc : MetricSpace.compatible m.inputDomain metric)
+    (sound : ∀ x y d r, convert d = some r →
+      MetricSpace.close m.inputDomain metric x y d →
+      MetricSpace.close m.inputDomain m.inputMetric x y r) : Measurement D N A where
+  inputDomain := m.inputDomain
+  inputMetric := metric
+  inputCompatible := hc
+  eval := m.eval
+  map d := match convert d with
+    | some r => m.map r
+    | none => .symmetric {}
+  normalized := m.normalized
+  private' x y d hx hy h := by
+    change (match convert d with
+      | some r => m.map r
+      | none => PrivacyGuarantee.symmetric {}).Holds (m.eval x).law (m.eval y).law
+    cases he : convert d with
+    | none =>
+      simp only
+      constructor <;> repeat' first | constructor | intro b hb; contradiction
+    | some r =>
+      exact m.private' x y r hx hy (sound x y d r he h)
+
 /-- Independent composition uses the single MultiDP accounting rule. -/
 def pairMeasurementCompatible [Domain D] [Metric K] [MetricSpace D K]
     (f : Measurement D K A) (g : Measurement D K B)

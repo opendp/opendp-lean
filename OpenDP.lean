@@ -86,9 +86,11 @@ inductive Kind where
   | natDirectional
   | natAbsolute
   | intAbsolute
+  | intAbsoluteFloat
   | f64ArrayLength
   | natListSymmetric
   | intListL1
+  | intListL1Float
   | intListL2
   | boolDiscrete
   | intListSymmetric
@@ -173,6 +175,8 @@ abbrev Kind.spec : Kind → SpaceSpec
       rfl rfl IntDomain.memberDecidable 0 (integerInfo .nat)
   | .intAbsolute => registerSpace (IntDomain Int) AbsoluteDistance .int .nat
       rfl rfl IntDomain.memberDecidable 0 signedInfo
+  | .intAbsoluteFloat => registerSpace (IntDomain Int) (AbsoluteDistance Float) .int .float
+      rfl rfl IntDomain.memberDecidable 0 signedInfo
   | .f64ArrayLength => registerSpace FloatArrayDomain LengthDistance .f64Array .nat
       rfl rfl FloatArrayDomain.memberDecidable 2 floatArrayInfo
   | .natListSymmetric => registerSpace (VectorDomain (IntDomain Nat)) SymmetricDistance .natList .nat
@@ -180,6 +184,8 @@ abbrev Kind.spec : Kind → SpaceSpec
   | .intListSymmetric => registerSpace (VectorDomain (IntDomain Int)) SymmetricDistance .intList .nat
       rfl rfl intListMemberDecidable 7 signedVectorInfo
   | .intListL1 => registerSpace (VectorDomain (IntDomain Int)) L1Distance .intList .nat
+      rfl rfl intListMemberDecidable 4 signedVectorInfo
+  | .intListL1Float => registerSpace (VectorDomain (IntDomain Int)) (L1Distance Float) .intList .float
       rfl rfl intListMemberDecidable 4 signedVectorInfo
   | .intListL2 => registerSpace (VectorDomain (IntDomain Int)) (L2Distance Float) .intList .float
       rfl rfl intListMemberDecidable 5 signedVectorInfo
@@ -446,6 +452,15 @@ def packVectorLaplace (d : VectorDomain (IntDomain Int)) (m : L1Distance)
       id (vectorReleaseFinish d) (fun _ => rfl))
   else none
 
+def packVectorLaplaceFloatDistance (d : VectorDomain (IntDomain Int)) (m : L1Distance Float)
+    (scale : Float) : Option PackedMeasurement := do
+  let s ← Model.toRat? (Numerics.ofFloat scale)
+  if hn : 0 < s.num.toNat then
+    let p := makeVectorLaplaceFloatDistance d m s.num.toNat s.den hn s.den_pos
+    some (packVector .intListL1Float p (laplaceAt s.num.toNat s.den hn s.den_pos)
+      id (vectorReleaseFinish d) (fun _ => rfl))
+  else none
+
 def packVectorGaussian (d : VectorDomain (IntDomain Int)) (m : L2Distance Float)
     (scale : Float) : Option PackedMeasurement := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
@@ -461,8 +476,13 @@ def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement 
   | ⟨.intAbsolute,d,m,_⟩ => do
     let p ← makeDiscreteLaplaceFloat d m (Float.ofBits bits)
     return ⟨.intAbsolute,.int,p,none⟩
+  | ⟨.intAbsoluteFloat,d,m,_⟩ => do
+    let p ← makeDiscreteLaplaceFloatDistance d m (Float.ofBits bits)
+    return ⟨.intAbsoluteFloat,.int,p,none⟩
   | ⟨.intListL1,d,m,_⟩ =>
     packVectorLaplace d m (Float.ofBits bits)
+  | ⟨.intListL1Float,d,m,_⟩ =>
+    packVectorLaplaceFloatDistance d m (Float.ofBits bits)
   | ⟨.ratAbsolute,d,m,_⟩ => do
     let p ← makeContinuousLaplaceFloat d m (Float.ofBits bits)
     return ⟨.ratAbsolute,.float,p.postprocess (fun x => Float.ofBits x.toNatBits.toUInt64),none⟩
@@ -477,6 +497,9 @@ def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement
   | ⟨.intAbsolute,d,m,_⟩ => do
     let p ← makeDiscreteGaussianFloat d m (Float.ofBits bits)
     return ⟨.intAbsolute,.int,p,none⟩
+  | ⟨.intAbsoluteFloat,d,m,_⟩ => do
+    let p ← makeDiscreteGaussianFloatDistance d m (Float.ofBits bits)
+    return ⟨.intAbsoluteFloat,.int,p,none⟩
   | ⟨.intListL2,d,m,_⟩ =>
     packVectorGaussian d m (Float.ofBits bits)
   | ⟨.ratAbsolute,d,m,_⟩ => do
@@ -610,10 +633,13 @@ def publicSignedDomain (width : UInt8) (flags : Nat) (lo hi : UInt64) :
   else none
 
 @[export odp_lean_space_int]
-def ffiSpaceInt (width flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
+def ffiSpaceInt (metric width flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 4 then none else
   let d ← publicSignedDomain width flags.toNat lo hi
-  some ⟨.intAbsolute,d,.unit,True.intro⟩
+  match metric with
+  | 0 => some ⟨.intAbsolute,d,.unit,True.intro⟩
+  | 1 => some ⟨.intAbsoluteFloat,d,.unit,True.intro⟩
+  | _ => none
 
 @[export odp_lean_space_nat_vector]
 def ffiSpaceNatVector (flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
@@ -631,6 +657,7 @@ def ffiSpaceIntVector (metric width flags : UInt8) (lo hi size : UInt64) : Optio
   | 0 => some ⟨.intListL1,d,.unit,True.intro⟩
   | 1 => some ⟨.intListL2,d,.unit,True.intro⟩
   | 2 => some ⟨.intListSymmetric,d,.unit,True.intro⟩
+  | 3 => some ⟨.intListL1Float,d,.unit,True.intro⟩
   | _ => none
 
 /-- Exact-rational intermediate space for noise addition. -/

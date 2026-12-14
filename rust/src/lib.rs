@@ -231,7 +231,7 @@ fn scalar_int_space<T: IntegerCarrier>(d: &IntDomain<T>, directional: bool) -> R
     if T::WIDTH == 0 {
         NativeSpace::new(native(|| unsafe { odp_space_nat(directional as u8, flags, lo, hi) })?)
     } else if !directional {
-        NativeSpace::new(native(|| unsafe { odp_space_int(T::WIDTH, flags, lo, hi) })?)
+        NativeSpace::new(native(|| unsafe { odp_space_int(0, T::WIDTH, flags, lo, hi) })?)
     } else { Err(Error) }
 }
 fn vector_int_space<T: IntegerCarrier>(d: &VectorDomain<IntDomain<T>>, metric: u8) -> Result<NativeSpace> {
@@ -341,6 +341,9 @@ impl Metric for DirectionalDistance {
 metric!(LengthDistance, u64);
 metric!(SymmetricDistance, u64);
 numeric_metric!(L1Distance);
+impl Metric for L1Distance<f64> {
+    type Distance = f64;
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct L2Distance<Q = f64>(PhantomData<fn() -> Q>);
 impl<Q> sealed::Sealed for L2Distance<Q> {}
@@ -368,6 +371,14 @@ impl<T: IntegerCarrier> SupportedSpace<AbsoluteDistance> for IntDomain<T> {
         scalar_int_space(&self, false)
     }
 }
+impl<T: IntegerCarrier> SupportedSpace<AbsoluteDistance<f64>> for IntDomain<T> {
+    fn into_native_space(self, _: AbsoluteDistance<f64>) -> Result<NativeSpace> {
+        if T::WIDTH == 0 { return Err(Error); }
+        let flags = bound_flags(&self.lower, &self.upper);
+        let (lo, hi) = (self.lower.unwrap_or_default().word(), self.upper.unwrap_or_default().word());
+        NativeSpace::new(native(|| unsafe { odp_space_int(1, T::WIDTH, flags, lo, hi) })?)
+    }
+}
 impl SupportedSpace<AbsoluteDistance<f64>> for FloatDomain {
     fn into_native_space(self, _: AbsoluteDistance<f64>) -> Result<NativeSpace> {
         let flags = bound_flags(&self.lower, &self.upper);
@@ -392,6 +403,7 @@ macro_rules! int_vector_space {
     };
 }
 int_vector_space!(L1Distance, 0);
+int_vector_space!(L1Distance<f64>, 3);
 int_vector_space!(L2Distance, 1);
 int_vector_space!(SymmetricDistance, 2);
 impl SupportedSpace<DiscreteDistance> for BoolDomain {

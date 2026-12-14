@@ -19,7 +19,7 @@ fn vector_noise() -> Fallible<()> {
 #[test]
 fn scalar_pipeline() -> Fallible<()> {
     let domain = IntDomain::new_closed((-4_i8, 4))?;
-    let identity = then_identity().fix(domain.clone(), AbsoluteDistance::default())?;
+    let identity = then_identity().fix(domain.clone(), AbsoluteDistance::<u64>::default())?;
     let twice = make_chain_tt(&identity, &identity)?;
     assert_eq!(twice.invoke(&-4)?, -4);
     assert!(twice.check(&2, &2)? && !twice.check(&2, &1)?);
@@ -55,5 +55,16 @@ fn scalar_float_noise() -> Fallible<()> {
     assert!(!g.map(&0.5)?.allows_zcdp((1, 33))?);
     assert!(g.invoke(&0.75)?.is_finite());
     assert!(g.map(&f64::NAN).is_err());
+    Ok(())
+}
+
+#[test]
+fn integer_float_sensitivity() -> Fallible<()> {
+    let domain = IntDomain::<i64>::default();
+    let metric = AbsoluteDistance::<f64>::default();
+    let g = make_gaussian(domain.clone(), metric, 2.)?;
+    assert_eq!(g.input_space()?, (domain, metric));
+    assert!(g.map(&1.75)?.allows_zcdp((1, 8))?);
+    assert!(!g.map(&2.)?.allows_zcdp((1, 8))?);
     Ok(())
 }

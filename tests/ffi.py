@@ -111,7 +111,7 @@ lib.odp_space_free(space)
 # The same public noise constructor dispatches by input space, retaining
 # exact bounds, optional size and the appropriate distance semantics.
 for make, space in (
-    (lib.odp_make_laplace, lib.odp_space_int(64, 3, 2**64 - 4, 4)),
+    (lib.odp_make_laplace, lib.odp_space_int(0, 64, 3, 2**64 - 4, 4)),
     (lib.odp_make_laplace, lib.odp_space_int_vector(0, 64, 3, 2**64 - 4, 4, 0)),
     (lib.odp_make_gaussian, lib.odp_space_int_vector(1, 64, 7, 2**64 - 4, 4, 2)),
 ):
@@ -127,12 +127,12 @@ assert not lib.odp_make_gaussian(space, bits(2.0))
 lib.odp_space_free(space)
 
 # Different carrier widths are different spaces even with equal user bounds.
-small = lib.odp_space_int(8, 0, 0, 0)
-wide = lib.odp_space_int(16, 0, 0, 0)
+small = lib.odp_space_int(0, 8, 0, 0, 0)
+wide = lib.odp_space_int(0, 16, 0, 0, 0)
 assert lib.odp_space_integer_width(small, c.byref(out)) == 0 and out.value == 8
 assert lib.odp_space_equal(small, wide, c.byref(out)) == 0 and out.value == 0
-assert not lib.odp_space_int(8, 2, 0, 128)
-assert not lib.odp_space_int(7, 0, 0, 0)
+assert not lib.odp_space_int(0, 8, 2, 0, 128)
+assert not lib.odp_space_int(0, 7, 0, 0, 0)
 m = lib.odp_make_laplace(small, bits(2.0))
 v = lib.odp_value_int64_bits(128)
 assert not measure_invoke(m, v)
@@ -142,14 +142,14 @@ lib.odp_space_free(small)
 lib.odp_space_free(wide)
 
 # Checked composition, ownership, and descriptor equality on supported mechanisms.
-space = lib.odp_space_int(8, 3, 2**64 - 4, 4)
+space = lib.odp_space_int(0, 8, 3, 2**64 - 4, 4)
 t = lib.odp_space_identity(space)
 s = lib.odp_dyn_output_space(t)
 u = lib.odp_space_identity(s)
 p = chain(t, u)
 assert p
 m = lib.odp_make_laplace(s, bits(2.0))
-wrong = lib.odp_space_int(16, 3, 2**64 - 4, 4)
+wrong = lib.odp_space_int(0, 16, 3, 2**64 - 4, 4)
 other = lib.odp_make_laplace(wrong, bits(2.0))
 assert not then_measure(p, other)
 private = then_measure(p, m)
@@ -209,7 +209,7 @@ for word in (0, 1, (1 << 63) - 1, 1 << 63, (1 << 64) - 1):
     assert as_nat(v, c.byref(out)) != 0
     assert unpack(v, as_int) == word
 
-scalar = lib.odp_space_int(64, 0, 0, 0)
+scalar = lib.odp_space_int(0, 64, 0, 0, 0)
 for invalid_scale in (0.0, -1.0, math.inf, math.nan):
     assert not lib.odp_make_laplace(scalar, bits(invalid_scale))
 noise = lib.odp_make_laplace(scalar, bits(3.0))
@@ -390,7 +390,7 @@ lib.odp_space_free(space)
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 barrier = Barrier(4)
-s = lib.odp_space_int(32, 0, 0, 0)
+s = lib.odp_space_int(0, 32, 0, 0, 0)
 t = lib.odp_space_identity(s)
 lib.odp_space_free(s)
 v = pack_int(42)

@@ -27,6 +27,22 @@ instance : MetricSpace RatDomain RatAbsoluteDistance where
 def decodeFloat (x : Float) : Option Rat :=
   FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? (Numerics.ofFloat x)
 
+/-- Integral distances are bounded by a real radius exactly when they
+    are bounded by its floor. Decode before flooring, not after subtraction. -/
+def integralFloatRadius (d : Float) : Option Nat :=
+  (decodeFloat d).map (fun q => q.floor.toNat)
+
+def floatIntegralClose (d : Float) (close : Nat → Prop) : Prop :=
+  match integralFloatRadius d with
+  | none => d.toBits = 0x7ff0000000000000
+  | some r => 0 ≤ d ∧ close r
+
+theorem floatIntegralClose_of_some {d : Float} {r : Nat} {close : Nat → Prop}
+    (hr : integralFloatRadius d = some r) (h : floatIntegralClose d close) :
+    close r := by
+  rw [floatIntegralClose, hr] at h
+  exact h.2
+
 def floatAbsoluteClose (x y d : Float) : Prop :=
   match decodeFloat d with
   | none => d.toBits = 0x7ff0000000000000
@@ -60,6 +76,10 @@ instance : MetricSpace (IntDomain Nat) AbsoluteDistance where
 instance : MetricSpace (IntDomain Int) AbsoluteDistance where
   close _ _ (x : Int) (y : Int) (d : Nat) := x ≤ y+(d : Int) ∧ y ≤ x+(d : Int)
 
+instance : MetricSpace (IntDomain Int) (AbsoluteDistance Float) where
+  close _ _ (x : Int) (y : Int) (d : Float) :=
+    floatIntegralClose d (fun r => x ≤ y+(r : Int) ∧ y ≤ x+(r : Int))
+
 instance : MetricSpace (IntDomain Nat) DirectionalDistance where
   close _ _ (x : Nat) (y : Nat) (d : Nat × Nat) := x ≤ y+d.1 ∧ y ≤ x+d.2
 
@@ -92,6 +112,10 @@ def coordinateDistance (power : Nat) (x y : List Int) : Nat :=
 
 instance : MetricSpace (VectorDomain (IntDomain Int)) L1Distance where
   close _ _ x y d := x.length = y.length ∧ coordinateDistance 1 x y ≤ d
+
+instance : MetricSpace (VectorDomain (IntDomain Int)) (L1Distance Float) where
+  close _ _ x y d :=
+    floatIntegralClose d (fun r => x.length = y.length ∧ coordinateDistance 1 x y ≤ r)
 
 instance : MetricSpace (VectorDomain (IntDomain Int)) (L2Distance Rat) where
   close _ _ x y (d : Rat) := 0 ≤ d ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ d*d

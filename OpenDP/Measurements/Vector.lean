@@ -244,6 +244,13 @@ def makeVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : (L2Dist
   m.postprocess (vectorReleaseFinish domain)
 
 
+def makeVectorLaplaceFloatDistance (domain : VectorDomain (IntDomain Int))
+    (metric : L1Distance Float) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    Measurement (VectorDomain (IntDomain Int)) (L1Distance Float) (List Int) :=
+  (makeVectorLaplace domain (L1Distance.unit : L1Distance Nat) num den hn hd).withDistance
+    metric integralFloatRadius True.intro
+    (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h)
+
 def makeVectorLaplaceFloat (domain : VectorDomain (IntDomain Int)) (metric : L1Distance)
     (scale : Float) :
     Option (Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int)) := do

@@ -709,4 +709,13 @@ def makeDiscreteLaplaceFloat (domain : IntDomain Int) (metric : AbsoluteDistance
     some (makeDiscreteLaplace domain metric s.num.toNat s.den h s.den_pos)
   else none
 
+/-- A binary64 sensitivity on an integer carrier uses the integral radius,
+    preserving the sampler and all existing privacy guarantees. -/
+def makeDiscreteLaplaceFloatDistance (domain : IntDomain Int)
+    (metric : AbsoluteDistance Float) (scale : Float) :
+    Option (Measurement (IntDomain Int) (AbsoluteDistance Float) Int) := do
+  let m ← makeDiscreteLaplaceFloat domain (AbsoluteDistance.unit : AbsoluteDistance Nat) scale
+  return m.withDistance metric integralFloatRadius True.intro
+    (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h)
+
 end OpenDP

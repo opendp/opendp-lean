@@ -69,6 +69,7 @@ class Metric(IntEnum):
     L2 = 5
     DISCRETE = 6
     ABSOLUTE_FLOAT = 8
+    L1_FLOAT = 9
 
 
 class Domain:
@@ -173,12 +174,18 @@ def symmetric_distance():
     return Metric.SYMMETRIC
 
 
-def l1_distance():
-    return Metric.L1
+def l1_distance(T=None):
+    if T is float:
+        return Metric.L1_FLOAT
+    if T is None or T is int or T is Nat:
+        return Metric.L1
+    raise TypeError("unsupported L1 distance dtype")
 
 
-def l2_distance():
-    return Metric.L2
+def l2_distance(T=None):
+    if T is None or T is float:
+        return Metric.L2
+    raise TypeError("unsupported L2 distance dtype")
 
 
 def discrete_distance():
@@ -361,6 +368,8 @@ class Space(_Owned):
         tag = _status("space_metric_tag", self._h)
         if tag == Metric.ABSOLUTE and self._distance == _Code.FLOAT:
             return Metric.ABSOLUTE_FLOAT
+        if tag == Metric.L1 and self._distance == _Code.FLOAT:
+            return Metric.L1_FLOAT
         return Metric(tag)
 
     @property
@@ -419,13 +428,13 @@ def make_space(domain, metric):
         n = _word(0 if size is None else size)
         if not signed and metric == Metric.SYMMETRIC:
             return Space(_call("space_nat_vector", flags, a, b, n))
-        if signed and metric in (Metric.L1, Metric.L2, Metric.SYMMETRIC):
-            family = {Metric.L1: 0, Metric.L2: 1, Metric.SYMMETRIC: 2}[metric]
+        if signed and metric in (Metric.L1, Metric.L2, Metric.SYMMETRIC, Metric.L1_FLOAT):
+            family = {Metric.L1: 0, Metric.L2: 1, Metric.SYMMETRIC: 2, Metric.L1_FLOAT: 3}[metric]
             return Space(_call("space_int_vector", family, width, flags, a, b, n))
     elif not signed and metric in (Metric.ABSOLUTE, Metric.DIRECTIONAL):
         return Space(_call("space_nat", metric == Metric.DIRECTIONAL, flags, a, b))
-    elif signed and metric == Metric.ABSOLUTE:
-        return Space(_call("space_int", width, flags, a, b))
+    elif signed and metric in (Metric.ABSOLUTE, Metric.ABSOLUTE_FLOAT):
+        return Space(_call("space_int", int(metric == Metric.ABSOLUTE_FLOAT), width, flags, a, b))
     raise OpenDPError("unsupported domain/metric pair")
 
 

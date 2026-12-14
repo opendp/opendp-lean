@@ -72,3 +72,17 @@ assert g.map(0.5).allows_zcdp(Fraction(1, 32))
 assert not g.map(0.5).allows_zcdp(Fraction(1, 33))
 import math
 assert all(type(x) is float and math.isfinite(x) for x in (lap(-0.75), g(0.75)))
+
+# Integer-valued adjacency floors a floating radius without changing the carrier.
+space = (dp.int_domain(T=int), dp.absolute_distance(T=float))
+l = space >> dp.m.then_laplace(scale=2.)
+g = space >> dp.m.then_gaussian(scale=2.)
+assert l.input_space == space and g.input_space == space
+assert l.check(1.75, (0.5, 0)) and not l.check(2., (0.5, 0))
+assert g.map(1.75).allows_zcdp(Fraction(1, 8))
+assert not g.map(2.).allows_zcdp(Fraction(1, 8))
+space = (dp.vector_domain(dp.int_domain(T=int), size=2), dp.l1_distance(T=float))
+l = space >> dp.m.then_laplace(scale=2.)
+assert l.input_space == space and l.check(1.75, (0.5, 0))
+assert not l.check(2., (0.5, 0))
+assert len(l([0, 1])) == 2
