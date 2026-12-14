@@ -900,3 +900,14 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       decide (17/10^25 ≤ tiny ∧ tiny ≤ 18/10^25) &&
       (poissonGroupCertificate (1/10) 1 (1/100) 0).delta == 0 do
     throw (IO.userError "Poisson amplification or group slack lost accuracy")
+
+-- Inverse cutoffs must actually exploit amplification. A certified
+-- identity fallback is sound but forfeits the epsilon improvement.
+#eval show IO Unit from do
+  let some (_, a) := poissonProfileCutoff (1/4) 1
+    | throw (IO.userError "missing ordinary Poisson profile cutoff")
+  let some (_, b) := poissonProfileCutoff (1/10^24) (1/10^24)
+    | throw (IO.userError "missing rare-event Poisson profile cutoff")
+  unless decide (206/100 ≤ a ∧ a ≤ 207/100) &&
+      decide (69/100 ≤ b ∧ b ≤ 70/100) do
+    throw (IO.userError s!"loose Poisson profile cutoffs: {a}, {b}")

@@ -115,7 +115,10 @@ def poissonInverseCandidate (q e : Rat) : Rat :=
 def poissonEpsilonInverseLower (q e : Rat) : Rat :=
   if q ≤ 0 ∨ 1 ≤ q ∨ e ≤ 0 then e
   else
-    let candidate := poissonInverseCandidate q e
+    let x := poissonInverseCandidate q e
+    -- Leave room for the conservative forward enclosure, even when
+    -- the input epsilon or rate is far below its absolute precision.
+    let candidate := x-min 1 x/2^40
     if e < candidate ∧ poissonEpsilonUpper q candidate ≤ e then candidate else e
 
 theorem poissonEpsilonInverseLower_sound (q e : Rat) (hq : 0 ≤ q)
