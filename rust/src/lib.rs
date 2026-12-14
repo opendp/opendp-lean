@@ -1,7 +1,7 @@
 //! Typed framework handles over the checked native Lean backend.
 //! Handles remain thread-local at this boundary; native computations are immutable.
 
-use std::{marker::PhantomData, ptr::NonNull, rc::Rc, sync::OnceLock};
+use std::{collections::BTreeMap, marker::PhantomData, ptr::NonNull, rc::Rc, sync::OnceLock};
 
 #[allow(dead_code, non_camel_case_types)]
 mod ffi { include!(concat!(env!("OUT_DIR"), "/bindings.rs")); }
@@ -231,6 +231,42 @@ impl<A: Carrier, B: Carrier> Carrier for (A, B) {
     }
 }
 
+impl<Q: Carrier> sealed::Sealed for (u64, Q, Q) {}
+impl<Q: Carrier> Carrier for (u64, Q, Q) {
+    fn pack(&self) -> Result<Value> {
+        let n = self.0.pack()?;
+        let a = self.1.pack()?;
+        let b = self.2.pack()?;
+        value(|| unsafe { odp_value_partition(n.ptr(), a.ptr(), b.ptr()) })
+    }
+    fn unpack(v: &Value) -> Result<Self> {
+        let n = value(|| unsafe { odp_value_first(v.ptr()) })?;
+        let rest = value(|| unsafe { odp_value_second(v.ptr()) })?;
+        let (a, b) = <(Q, Q)>::unpack(&rest)?;
+        Ok((u64::unpack(&n)?, a, b))
+    }
+}
+impl<K: IntegerCarrier + Ord, V: IntegerCarrier> sealed::Sealed for BTreeMap<K, V> {}
+impl<K: IntegerCarrier + Ord, V: IntegerCarrier> Carrier for BTreeMap<K, V> {
+    fn pack(&self) -> Result<Value> {
+        let exemplar = (K::default(), V::default()).pack()?;
+        let mut map = value(|| unsafe { odp_value_map_empty(exemplar.ptr()) })?;
+        for (&k, &v) in self.iter().rev() {
+            let entry = (k, v).pack()?;
+            map = value(|| unsafe { odp_value_map_cons(entry.ptr(), map.ptr()) })?;
+        }
+        Ok(map)
+    }
+    fn unpack(v: &Value) -> Result<Self> {
+        let entries = value(|| unsafe { odp_value_map_to_list(v.ptr()) })?;
+        let n = status(|out| unsafe { odp_value_list_len(entries.ptr(), out) })?;
+        (0..n).map(|i| {
+            let entry = value(|| unsafe { odp_value_list_get(entries.ptr(), i) })?;
+            <(K, V)>::unpack(&entry)
+        }).collect()
+    }
+}
+
 /// The native metric-space descriptor determines the carrier.
 pub trait Domain: sealed::Sealed + Clone + PartialEq + std::fmt::Debug + Sized {
     type Carrier: Carrier;
@@ -279,6 +315,15 @@ impl<T: FloatingCarrier> FloatDomain<T> {
     }
 }
 pub type FloatArrayDomain = VectorDomain<FloatDomain<f64>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MapDomain<K: Domain, V: Domain> {
+    pub key_domain: K,
+    pub value_domain: V,
+}
+impl<K: Domain, V: Domain> MapDomain<K, V> {
+    pub fn new(key_domain: K, value_domain: V) -> Self { Self { key_domain, value_domain } }
+}
 
 fn optional<T: Carrier>(f: impl FnOnce() -> *mut odp_value) -> Result<Option<T>> {
     let p = native(f)?;
@@ -359,6 +404,28 @@ impl<D: Domain> Domain for VectorDomain<D> where Vec<D::Carrier>: Carrier {
         let size: Option<u64> = optional(|| unsafe { odp_space_size(s.ptr()) })?;
         Ok(Self { element_domain: D::read(s)?,
             size: size.map(usize::try_from).transpose().map_err(|_| Error::FFI)? })
+    }
+}
+
+impl<K: Domain, V: Domain> sealed::Sealed for MapDomain<K, V> {}
+impl<K: IntegerCarrier + Ord, V: IntegerCarrier> Domain for MapDomain<IntDomain<K>, IntDomain<V>> {
+    type Carrier = BTreeMap<K, V>;
+    fn native_domain(&self) -> Result<NativeDomain> {
+        let key = self.key_domain.native_domain()?;
+        let val = self.value_domain.native_domain()?;
+        NativeDomain::new(native(|| unsafe { odp_domain_map(key.ptr(), val.ptr()) })?)
+    }
+    fn read(s: &NativeSpace) -> Result<Self> {
+        fn read_atom<T: IntegerCarrier>(d: &NativeDomain) -> Result<IntDomain<T>> {
+            Ok(IntDomain {
+                lower: optional(|| unsafe { odp_domain_lower(d.ptr()) })?,
+                upper: optional(|| unsafe { odp_domain_upper(d.ptr()) })?,
+            })
+        }
+        let d = NativeDomain::new(native(|| unsafe { odp_space_domain(s.ptr()) })?)?;
+        let key = NativeDomain::new(native(|| unsafe { odp_domain_map_key(d.ptr()) })?)?;
+        let val = NativeDomain::new(native(|| unsafe { odp_domain_map_value(d.ptr()) })?)?;
+        Ok(Self::new(read_atom(&key)?, read_atom(&val)?))
     }
 }
 
@@ -495,6 +562,35 @@ linf_metric!(i64, METRIC_LINF_I64, METRIC_LINF_I64_MONOTONIC);
 linf_metric!(u8, METRIC_LINF_U8, METRIC_LINF_U8_MONOTONIC);
 linf_metric!(u16, METRIC_LINF_U16, METRIC_LINF_U16_MONOTONIC);
 linf_metric!(u32, METRIC_LINF_U32, METRIC_LINF_U32_MONOTONIC);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct L01InfDistance<Q = u64>(PhantomData<fn() -> Q>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct L02InfDistance<Q = f64>(PhantomData<fn() -> Q>);
+impl<Q> sealed::Sealed for L01InfDistance<Q> {}
+impl<Q> sealed::Sealed for L02InfDistance<Q> {}
+macro_rules! partition_metrics {
+    ($ty:ty, $l1:expr, $l2:expr) => {
+        impl Metric for L01InfDistance<$ty> {
+            type Distance = (u64, $ty, $ty);
+            const SELECTOR: u8 = $l1;
+        }
+        impl Metric for L02InfDistance<$ty> {
+            type Distance = (u64, $ty, $ty);
+            const SELECTOR: u8 = $l2;
+        }
+    };
+}
+partition_metrics!(u64, METRIC_L01INF, METRIC_L02INF);
+partition_metrics!(f64, METRIC_L01INF_FLOAT, METRIC_L02INF_FLOAT);
+partition_metrics!(f32, METRIC_L01INF_FLOAT32, METRIC_L02INF_FLOAT32);
+partition_metrics!(i8, METRIC_L01INF_I8, METRIC_L02INF_I8);
+partition_metrics!(i16, METRIC_L01INF_I16, METRIC_L02INF_I16);
+partition_metrics!(i32, METRIC_L01INF_I32, METRIC_L02INF_I32);
+partition_metrics!(i64, METRIC_L01INF_I64, METRIC_L02INF_I64);
+partition_metrics!(u8, METRIC_L01INF_U8, METRIC_L02INF_U8);
+partition_metrics!(u16, METRIC_L01INF_U16, METRIC_L02INF_U16);
+partition_metrics!(u32, METRIC_L01INF_U32, METRIC_L02INF_U32);
 
 struct Space<D: Domain, M: Metric>(NativeSpace, PhantomData<(D, M)>);
 impl<D: Domain, M: Metric> Space<D, M> {
@@ -639,6 +735,20 @@ pub fn make_laplace<D: Domain, M: Metric>(input_domain: D, input_metric: M, scal
     let space = Space::new(input_domain, input_metric)?;
     Measurement::from_raw(native(|| unsafe { odp_make_laplace(space.0.ptr(), scale.to_bits()) })?)
 }
+pub fn make_laplace_threshold<D: Domain, M: Metric, T: IntegerCarrier>(
+    input_domain: D, input_metric: M, scale: f64, threshold: T,
+) -> Fallible<Measurement<D, M, D::Carrier>> {
+    let space = Space::new(input_domain, input_metric)?;
+    let t = threshold.pack()?;
+    Measurement::from_raw(native(|| unsafe {
+        odp_make_laplace_threshold(space.0.ptr(), scale.to_bits(), t.ptr())
+    })?)
+}
+pub fn then_laplace_threshold<D: Domain + 'static, M: Metric + 'static, T: IntegerCarrier>(
+    scale: f64, threshold: T,
+) -> PartialMeasurement<D, M, D::Carrier> {
+    PartialMeasurement::new(move |d, m| make_laplace_threshold(d, m, scale, threshold))
+}
 pub fn make_gaussian<D: Domain, M: Metric>(input_domain: D, input_metric: M, scale: f64)
     -> Fallible<Measurement<D, M, D::Carrier>> {
     let space = Space::new(input_domain, input_metric)?;
@@ -745,16 +855,16 @@ pub mod measures {
     pub use crate::{PrivacyBudget, PrivacyGuarantee, RealizedPrivacyLoss};
 }
 pub mod domains {
-    pub use crate::{IntDomain, FloatDomain, BoolDomain, VectorDomain, FloatArrayDomain};
+    pub use crate::{IntDomain, FloatDomain, BoolDomain, VectorDomain, FloatArrayDomain, MapDomain};
 }
 pub mod metrics {
-    pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, SymmetricDistance, L1Distance, L2Distance, LInfDistance, DiscreteDistance};
+    pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, SymmetricDistance, L1Distance, L2Distance, LInfDistance, DiscreteDistance, L01InfDistance, L02InfDistance};
 }
 pub mod transformations {
     pub use crate::{make_identity, then_identity};
 }
 pub mod measurements {
-    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm};
+    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm, make_laplace_threshold, then_laplace_threshold};
 }
 pub mod combinators {
     pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter};

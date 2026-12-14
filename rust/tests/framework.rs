@@ -192,3 +192,24 @@ fn typed_privacy_filter() -> Fallible<()> {
     assert!(ZCDP(0.625, 0.).allows(&filter.map(&1)?)?);
     Ok(())
 }
+
+#[test]
+fn typed_thresholded_map() -> Fallible<()> {
+    use std::collections::BTreeMap;
+    let domain = MapDomain::new(IntDomain::new_closed((0_u16, 9))?, IntDomain::<i8>::default());
+    let metric = L01InfDistance::<f64>::default();
+    let identity = make_identity(domain.clone(), metric)?;
+    assert_eq!(identity.input_space()?, (domain.clone(), metric));
+    let data = BTreeMap::from([(1, 4), (5, 0), (9, 3)]);
+    assert_eq!(identity.invoke(&data)?, data);
+    assert_eq!(identity.map(&(2, 3.5, 2.))?, (2, 3.5, 2.));
+    assert!(!identity.check(&(2, 3.5, 2.), &(2, 4., 1.))?);
+    let zero = then_laplace_threshold(0., 3_i8).fix(domain.clone(), metric)?;
+    assert_eq!(zero.input_space()?, (domain.clone(), metric));
+    assert_eq!(zero.invoke(&data)?, BTreeMap::from([(1, 4)]));
+    assert!(zero.check(&(0, 10., 10.), 0., (0, 1))?);
+    let private = make_laplace_threshold(domain, metric, 2., 4_i8)?;
+    assert!(private.check(&(2, 3., 2.), 1.5, (1, 2))?);
+    assert!(private.invoke(&BTreeMap::new())?.is_empty());
+    Ok(())
+}
