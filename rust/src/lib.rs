@@ -903,9 +903,13 @@ pub fn make_privacy_filter<D: Domain + 'static, M: Metric + 'static>(
     use PrivacyBudget::*;
     let d = d_in.pack()?;
     let ptr = match d_out {
-        ApproxDP(e, delta) | ZCDP(e, delta) if delta == 0. => result(|out| unsafe {
+        ApproxDP(e, 0.) | ZCDP(e, 0.) => result(|out| unsafe {
             odp_make_scalar_privacy_filter(odometer.0.ptr(), d.ptr(), e.to_bits(),
-                u8::from(matches!(d_out, ZCDP(..))), out)
+                0, u8::from(matches!(d_out, ZCDP(..))), out)
+        })?,
+        ZCDP(e, delta) => result(|out| unsafe {
+            odp_make_scalar_privacy_filter(odometer.0.ptr(), d.ptr(), e.to_bits(),
+                delta.to_bits(), 1, out)
         })?,
         RenyiDP(order, e, delta) if delta == 0. => {
             let grid = vec![order].pack()?;

@@ -726,22 +726,27 @@ def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.c
       return (.queryable q,cursor)
     },true⟩
 
-/-- Fixed total pure-DP or zCDP cap. Admission spends actual certified cost. -/
+/-- Fixed total pure-DP or approximate zCDP cap. Admission spends actual certified cost. -/
 @[no_expose, export odp_lean_make_scalar_privacy_filter]
-def ffiMakeScalarPrivacyFilter (v d : Value) (bits : UInt64)
+def ffiMakeScalarPrivacyFilter (v d : Value) (bits deltaBits : UInt64)
     (concentrated : UInt8) : Except UInt64 PackedMeasurement := (do
   let .odometer o := v | throw .type
   let dIn ← o.filterDistance d
   let s := o.input
   let some budget := decodeFloat (Float.ofBits bits) | throw .invalidDistance
-  if 0 ≤ budget then
+  let some delta := decodeFloat (Float.ofBits deltaBits) | throw .invalidDistance
+  if 0 ≤ budget ∧ 0 ≤ delta ∧ delta < 1 then
     let covers := fun e => (s.kind.spaceInst.covers e dIn).val
     if concentrated != 0 then
-      return packOdometerFilter o dIn budget (fun r g => pureDPCharge r g.finiteZCDPCost)
-        (fixedZCDPMap covers [budget])
-    else
+      let cap : ZCDPRepresentation := ⟨budget,delta⟩
+      let guarantee := PrivacyGuarantee.symmetric {zcdp := some cap}
+      return packOdometerFilter o dIn cap
+        (fun r g => g.approxZCDPCost.bind (approxZCDPCharge r))
+        (fun e => if covers e then some guarantee else none)
+    else if delta = 0 then
       return packOdometerFilter o dIn budget (fun r g => pureDPCharge r g.finitePureCost)
         (fixedBudgetMap covers [budget])
+    else throw .invalidDistance
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- Native exact-RDP filter. Keep grid validation, admission and the

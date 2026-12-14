@@ -456,7 +456,7 @@ for concentrated, make, cap, scales in (
     (0, lib.odp_make_laplace, 0.75, (4.0, 2.0)),
     (1, lib.odp_make_gaussian, 0.625, (2.0, 1.0)),
 ):
-    m = result(lib.odp_make_scalar_privacy_filter, odo, radius, bits(cap), concentrated)
+    m = result(lib.odp_make_scalar_privacy_filter, odo, radius, bits(cap), bits(0), concentrated)
     q = measure_invoke(m, v)
     cheap, expensive = (make(space, bits(scale)) for scale in scales)
     free_v(result(lib.odp_queryable_eval, q, cheap))
