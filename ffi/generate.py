@@ -18,8 +18,8 @@ def operations(out):
     # Bulk conversion is the only custom data path.
     assert rows.pop("value_array") == ("V", "array")
     assert rows.pop("value_as_array") == ("?array", "V")
-    for kind in ("int64", "nat64"):
-        assert rows.pop(f"value_{kind}_array") == ("V", "words")
+    for kind in ("int64", "nat64", "f32"):
+        assert rows.pop(f"value_{kind}_array") == ("?V" if kind == "f32" else "V", "words")
         assert rows.pop(f"value_as_{kind}_array") == ("!words", "V")
     for name, (result, args) in sorted(rows.items()):
         if args == "unit":
@@ -121,7 +121,7 @@ def main(out):
     declare("value_array", "V", [("buffer","data"),("size","n")],
             "odp_value *odp_value_array(const double *data, size_t n)")
     declare("value_copy_array", "status", [("V","v"),("buffer","out"),("size","n")])
-    for kind in ("int64", "nat64"):
+    for kind in ("int64", "nat64", "f32"):
         declare(f"value_{kind}_array", "V", [("words", "data"), ("size", "n")],
                 f"odp_value *odp_value_{kind}_array(const uint64_t *data, size_t n)")
         declare(f"value_copy_{kind}_array", "status", [("V", "v"), ("words", "out"), ("size", "n")])
@@ -184,7 +184,7 @@ def main(out):
     rust.append('extern "C" {')
     for name, ret, args in signatures:
         params = [f"a{i}: {rusttype(t, True)}" for i, t in enumerate(args)]
-        if name in ("value_array", "value_int64_array", "value_nat64_array"):
+        if name in ("value_array", "value_int64_array", "value_nat64_array", "value_f32_array"):
             params[0] = params[0].replace("*mut", "*const")
         rust.append(f"    pub fn odp_{name}({', '.join(params)}) -> {rusttype(ret)};")
     rust.append("}")
