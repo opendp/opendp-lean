@@ -101,6 +101,14 @@ def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
         (fun hs =>
           packMeasurement ⟨.f64Array,.l2 q⟩ .f64Array
           (makeFloatVectorGaussian d m hc scale hs))
+  | ⟨⟨.f64Array,.l2Rat⟩,d,m,hc⟩ =>
+    if !gaussian then none else
+      noiseAtScale scale
+        (fun _ => packMeasurement ⟨.f64Array,.l2Rat⟩ .f64Array
+          (makeZeroFloatVector (Q := Rat) d m hc (fun x => x.data.toList) List.toFloatArray 2 (by decide) id
+            (fun _ _ _ h => h)))
+        (fun hs => packMeasurement ⟨.f64Array,.l2Rat⟩ .f64Array
+          (makeFloatVectorGaussian d m hc scale hs))
   | ⟨⟨.rat,.absoluteRat⟩,d,m,_⟩ => do
     let some p := noiseAtScale scale (fun _ => makeZeroRat d m)
       (fun hs => if gaussian then makeContinuousGaussian d m scale hs

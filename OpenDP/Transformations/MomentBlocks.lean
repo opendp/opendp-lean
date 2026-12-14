@@ -223,16 +223,6 @@ theorem MomentProductBlock.replacement_energy_le (b : MomentProductBlock d)
     next _ => exact hgeneral
   next _ => exact hgeneral
 
-private theorem blockSum_le {B T : Type} (bs : List B) (terms : B → List T)
-    (energy : T → Rat) (bound : B → Rat)
-    (hb : ∀ b, ((terms b).map energy).sum ≤ bound b) :
-    ((bs.flatMap terms).map energy).sum ≤ (bs.map bound).sum := by
-  induction bs with
-  | nil => simp
-  | cons b bs ih =>
-    simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons]
-    exact add_le_add (hb b) ih
-
 /-- The complete joint block workload uses one bound and one numerical
     reduction. Its flattened terms are the same kernel used for sparse
     selected-coordinate workloads. -/
@@ -261,7 +251,14 @@ def makeFieldBlockMoments? (domain : MomentFieldDomain) (n : Nat)
       change (List.ofFn (fun i => energy (ts[i.val]'i.isLt))).sum ≤ _
       rw [hm]
       change ((blocks.flatMap MomentProductBlock.terms).map energy).sum ≤ _
-      exact blockSum_le blocks MomentProductBlock.terms energy bound hb
+      have hs (bs : List (MomentProductBlock domain)) :
+          ((bs.flatMap MomentProductBlock.terms).map energy).sum ≤ (bs.map bound).sum := by
+        induction bs with
+        | nil => simp
+        | cons b bs ih =>
+          simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons]
+          exact add_le_add (hb b) ih
+      exact hs blocks
     have hbound (xs : Array FloatArray) (hx : Domain.member domain xs) :
         (List.ofFn (fun i => ((terms i).exact
           (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0))^2)).sum ≤ C2 :=

@@ -20,6 +20,7 @@ def dtypeSuffix : NumericDType → String
 def metricName : MetricKey → String
   | .absolute q => "ABSOLUTE" ++ dtypeSuffix q
   | .absoluteRat => "ABSOLUTE_RAT"
+  | .l2Rat => "L2_RAT"
   | .directional => "DIRECTIONAL"
   | .length => "LENGTH"
   | .symmetric => "SYMMETRIC"

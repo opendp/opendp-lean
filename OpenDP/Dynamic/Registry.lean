@@ -143,6 +143,7 @@ def NumericDType.upperExclusive : NumericDType → Option Nat
 inductive MetricKey where
   | absolute (q : NumericDType)
   | absoluteRat
+  | l2Rat
   | directional
   | length
   | symmetric
@@ -290,6 +291,7 @@ abbrev MetricKey.spec : MetricKey → MetricSpec
   | .absolute q => registerMetric (AbsoluteDistance q.code.denote) q.code rfl
       (match q with | .nat => 0 | .f64 => 8 | .f32 => 15 | _ => q.integerSelectorBase) .unit
   | .absoluteRat => registerMetric (AbsoluteDistance Rat) .radius rfl 10 .unit
+  | .l2Rat => registerMetric (L2Distance Rat) .radius rfl 80 .unit
   | .directional => registerMetric DirectionalDistance (.pair .nat .nat) rfl 1 .unit
   | .length => registerMetric LengthDistance .nat rfl 2 .unit
   | .symmetric => registerMetric SymmetricDistance .nat rfl 7 .unit
@@ -303,7 +305,7 @@ abbrev MetricKey.spec : MetricKey → MetricSpec
 
 /-- The finite registry is the source for selector decoding and ABI metadata. -/
 def MetricKey.all : List MetricKey :=
-  [.absoluteRat, .directional, .length, .symmetric, .discrete] ++
+  [.absoluteRat, .l2Rat, .directional, .length, .symmetric, .discrete] ++
     ([.nat, .f64, .f32, .i8, .i16, .i32, .i64, .u8, .u16, .u32] : List NumericDType).flatMap
       (fun q => [.absolute q, .l1 q, .l2 q, .lInf q false, .lInf q true])
 
