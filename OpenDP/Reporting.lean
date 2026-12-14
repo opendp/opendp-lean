@@ -2529,4 +2529,49 @@ theorem PrivacyGuarantee.tradeoffBatch_sound (g : PrivacyGuarantee) (p q : Law A
         (g.reverse.renyiTradeoffBatch_sound p q hp hq false hg.2 alphas i alpha ha test ht hat)
     · exact g.profileTradeoffBatch_sound p q hg hp hq alphas ps hs i alpha ha
 
+/-- At zero concentrated privacy cost the moment bound is one. The
+    existing tangent inequality then bounds the likelihood ratio by
+    every constant greater than one, which implies event domination. -/
+theorem ZCDP.zero_event_bound (p q : Law A) (hp : p.IsProbability)
+    (hq : q.IsProbability) (h : ZCDP.Holds 0 p q) (event : A → Bool) :
+    p.mass event ≤ q.mass event := by
+  have hpf : p.mass event ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) (p.mass_le_one_of_probability hp event)
+  have hqf : q.mass event ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) (q.mass_le_one_of_probability hq event)
+  by_contra hle
+  have hlt : (q.mass event).toReal < (p.mass event).toReal :=
+    (ENNReal.toReal_lt_toReal hqf hpf).mpr (lt_of_not_ge hle)
+  let c := 1+((p.mass event).toReal-(q.mass event).toReal)/2
+  have hc : 1 < c := by dsimp [c]; linarith
+  have hm : (∑' x, p x^(2 : ℝ)*q x^(1-(2 : ℝ))) ≤
+      ENNReal.ofReal (Real.exp 0) := by
+    simpa using h.2.2 2 (by norm_num)
+  have hb := asoodehMoment_event_bound p q 2 c 0
+    (by norm_num) hc hp hq h.2.1 hm event
+  simp only [Real.exp_zero,sub_self,zero_div,ENNReal.ofReal_zero,add_zero] at hb
+  have hreal := ENNReal.toReal_mono (ENNReal.mul_ne_top (by simp) hqf) hb
+  rw [ENNReal.toReal_mul,ENNReal.toReal_ofReal (by linarith : 0 ≤ c)] at hreal
+  have hq1 : (q.mass event).toReal ≤ 1 := by
+    simpa using ENNReal.toReal_mono (by simp : (1 : ℝ≥0∞) ≠ ∞)
+      (q.mass_le_one_of_probability hq event)
+  have hdiff : 0 ≤ (p.mass event).toReal-(q.mass event).toReal := by linarith
+  dsimp [c] at hreal
+  nlinarith [mul_nonneg hdiff (sub_nonneg.mpr hq1)]
+
+/-- Recognize the exact zero certificates of either native scalar measure. -/
+def DirectionalGuarantee.zeroBound (g : DirectionalGuarantee) : Bool :=
+  g.pureBound == some 0 || g.zCDPBound == some 0
+
+theorem DirectionalGuarantee.zeroBound_sound (g : DirectionalGuarantee)
+    (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (hg : g.Holds p q) (h : g.zeroBound = true) :
+    ∀ event, p.mass event ≤ q.mass event := by
+  have hz : g.pureBound = some 0 ∨ g.zCDPBound = some 0 := by
+    simpa [DirectionalGuarantee.zeroBound] using h
+  rcases hz with hz | hz
+  · intro event
+    simpa using (g.pureBound_sound p q hg 0 hz).2 event
+  · exact ZCDP.zero_event_bound p q hp hq (g.zCDPBound_sound p q hg 0 hz)
+
 end OpenDP
