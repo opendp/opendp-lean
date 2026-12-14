@@ -12,6 +12,7 @@ public import OpenDP.Samplers.JointDensity
 public import OpenDP.Samplers.StaircaseContinuousL1Law
 public import OpenDP.Samplers.StaircaseContinuousL1AcceptedDensity
 public import OpenDP.Measurements.StaircaseContinuousL1
+public import OpenDP.Measurements.StaircaseContinuousL1Privacy
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
 public import OpenDP.Protocols
@@ -206,6 +207,24 @@ def ffiMakeKNormStaircase (s : PackedSpace) (epsBits deltaBits rBits : UInt64) :
           some (packMeasurement ⟨.intList,.lInf q mono⟩ .intList
             (makeVectorIntLInfStaircase d m delta r en ed h.1 h.2 he hed))
         else none
+      else none
+    | ⟨⟨.f64Array,.l1 q⟩,d,m,hc⟩ =>
+      let rd := width.den * radius.den
+      let delta := width.num.toNat * radius.den
+      let r := radius.num.toNat * width.den
+      if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+        some (packMeasurement ⟨.f64Array,.l1 q⟩ .f64Array
+          (makeFloatVectorL1Staircase d m hc delta r rd en ed h.1 h.2
+            (Nat.mul_pos width.den_pos radius.den_pos) he hed))
+      else none
+    | ⟨⟨.f32List,.l1 q⟩,d,m,hc⟩ =>
+      let rd := width.den * radius.den
+      let delta := width.num.toNat * radius.den
+      let r := radius.num.toNat * width.den
+      if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+        some (packMeasurement ⟨.f32List,.l1 q⟩ .f32List
+          (makeFloatListL1Staircase d m hc delta r rd en ed h.1 h.2
+            (Nat.mul_pos width.den_pos radius.den_pos) he hed))
       else none
     | ⟨⟨.f64Array,.lInf q mono⟩,d,m,hc⟩ =>
       let rd := width.den * radius.den

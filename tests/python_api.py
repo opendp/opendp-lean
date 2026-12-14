@@ -970,9 +970,10 @@ for metric in (dp.l1_distance(T=int), dp.linf_distance(T=int)):
     assert staircase.map(3).allows(1., 0.)
     assert len(staircase([0, 0])) == 2
 for dtype in (float, "f32"):
-    space = (dp.vector_domain(dp.float_domain(T=dtype), size=2), dp.linf_distance(T=float))
-    staircase = space >> dp.m.then_k_norm_staircase(epsilon=0.5, delta=0.5, r=0.25)
-    assert staircase.map(0.5).allows(0.5, 0.)
-    assert not staircase.map(0.75).allows(0.5, 0.)
-    assert staircase.map(0.75).allows(1., 0.)
-    assert len(staircase([0., 0.])) == 2
+    for metric in (dp.l1_distance(T=float), dp.linf_distance(T=float)):
+        space = (dp.vector_domain(dp.float_domain(T=dtype), size=2), metric)
+        staircase = space >> dp.m.then_k_norm_staircase(epsilon=0.5, delta=0.5, r=0.25)
+        assert staircase.map(0.5).allows(0.5, 0.)
+        assert not staircase.map(0.75).allows(0.5, 0.)
+        assert staircase.map(0.75).allows(1., 0.)
+        assert len(staircase([0., 0.])) == 2
