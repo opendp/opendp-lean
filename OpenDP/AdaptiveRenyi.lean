@@ -1164,89 +1164,87 @@ def fixedZCDPMap (covers : T → Bool) (slots : List Rat) (d : T) :
 section
 variable [Domain D] [Metric K] [MetricSpace D K]
 
-/-- Fixed exact zCDP allocations, with the same public transition as
-    the pure-DP compositor. -/
+private theorem approxZCDPQueryCost_sound (domain : D) (metric : K)
+    (d : Metric.Distance K) (x y : ValidInput domain)
+    (hxy : MetricSpace.close domain metric x.val y.val d)
+    (q : CompatibleQuery domain metric A) (c : ZCDPRepresentation)
+    (hc : (q.val.map d).approxZCDPCost = some c) :
+    c.Holds (q.val.eval x.val).law (q.val.eval y.val).law ∧
+    c.Holds (q.val.eval y.val).law (q.val.eval x.val).law := by
+  have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val d := by
+    rw [q.property.1,q.property.2]
+    exact hxy
+  exact (q.val.map d).approxZCDPCost_sound _ _
+    (q.val.private' x.val y.val d (q.property.1.symm ▸ x.property)
+      (q.property.1.symm ▸ y.property) hclose)
+    (measurementFilter_normalized domain metric x q)
+    (measurementFilter_normalized domain metric y q) c hc
+
+/-- Fixed zCDP allocations, including exact budgets as the zero-slack case. -/
 noncomputable def makeZCDPAdaptiveComposition (domain : D) (metric : K)
     (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
-    (slots : List Rat) (hs : ∀ e ∈ slots, 0 ≤ e) :
+    (slots : List ZCDPRepresentation) (hs : ∀ b ∈ slots, b.Valid) :
     InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
-  protocol := fixedBudgetProtocol (fun x q => (q.val.eval x.val).law)
-    (measurementFilter_normalized domain metric) (fun q => (q.val.map dIn).finiteZCDPCost) slots
-  map := fixedZCDPMap covers slots
+  protocol := fixedSlotProtocol (fun x q => (q.val.eval x.val).law)
+    (measurementFilter_normalized domain metric)
+    (fun b q => approxZCDPSlotAllows b (q.val.map dIn).approxZCDPCost) slots
+  map := fixedApproxZCDPMap covers slots
   private' x y d g hxy hg := by
     by_cases hd : covers d = true
-    · have he : PrivacyGuarantee.zCDP slots.sum = g := by
-        simpa [fixedZCDPMap,hd] using hg
+    · have he : PrivacyGuarantee.symmetric {zcdp := some (composeZCDPSlots slots)} = g := by
+        simpa [fixedApproxZCDPMap,hd] using hg
       subst g
-      have hcost (q : CompatibleQuery domain metric A) (e : Rat)
-          (he : (q.val.map dIn).finiteZCDPCost = some e) :
-          ZCDP.Holds e (q.val.eval x.val).law (q.val.eval y.val).law ∧
-          ZCDP.Holds e (q.val.eval y.val).law (q.val.eval x.val).law := by
-        have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
-          rw [q.property.1,q.property.2]
-          exact hcover d x.val y.val hd hxy
-        have hp := q.val.private' x.val y.val dIn
-          (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
-        exact (q.val.map dIn).finiteZCDPCost_sound _ _ hp
-          (measurementFilter_normalized domain metric x q)
-          (measurementFilter_normalized domain metric y q) e he
+      have hcost := approxZCDPQueryCost_sound (A := A) domain metric dIn x y
+        (hcover d x.val y.val hd hxy)
       intro analyst n
-      apply PrivacyGuarantee.zCDP_sound
-      · exact fixedBudget_zCDP _ (measurementFilter_normalized domain metric)
-          (fun q => (q.val.map dIn).finiteZCDPCost) slots hs x y
-          (fun q e he => (hcost q e he).1) analyst n
-      · exact fixedBudget_zCDP _ (measurementFilter_normalized domain metric)
-          (fun q => (q.val.map dIn).finiteZCDPCost) slots hs y x
-          (fun q e he => (hcost q e he).2) analyst n
-    · simp [fixedZCDPMap,hd] at hg
+      have hf := fixedApproxZCDP_run _ (measurementFilter_normalized domain metric)
+        (fun q => (q.val.map dIn).approxZCDPCost) slots x y
+        (fun q c h => (hcost q c h).1) analyst n slots hs []
+      have hr := fixedApproxZCDP_run _ (measurementFilter_normalized domain metric)
+        (fun q => (q.val.map dIn).approxZCDPCost) slots y x
+        (fun q c h => (hcost q c h).2) analyst n slots hs []
+      simpa [Protocol.view,fixedSlotProtocol,budgetProtocol,Law.dirac_bind,
+        PrivacyGuarantee.Holds,PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,
+        OptionalHolds] using And.intro hf hr
+    · simp [fixedApproxZCDPMap,hd] at hg
 
-
-/-- Fully adaptive exact zCDP filtering with a single public total cap. -/
+/-- Fully adaptive zCDP filter with a public total mixture budget. -/
 noncomputable def makeZCDPPrivacyFilter (domain : D) (metric : K)
     (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
-    (budget : Rat) (hb : 0 ≤ budget) :
+    (budget : ZCDPRepresentation) (hb : budget.Valid) :
     InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
-  protocol := pureDPFilter (fun x q => (q.val.eval x.val).law)
-    (measurementFilter_normalized domain metric) (fun q => (q.val.map dIn).finiteZCDPCost) budget
-  map := fixedZCDPMap covers [budget]
+  protocol := budgetProtocol (fun x q => (q.val.eval x.val).law)
+    (measurementFilter_normalized domain metric)
+    (fun r q => (q.val.map dIn).approxZCDPCost.bind (approxZCDPCharge r)) budget
+  map := fun d => if covers d then some (PrivacyGuarantee.symmetric {zcdp := some budget}) else none
   private' x y d g hxy hg := by
     by_cases hd : covers d = true
-    · have he : PrivacyGuarantee.zCDP budget = g := by
-        simpa [fixedZCDPMap,hd] using hg
+    · have he : PrivacyGuarantee.symmetric {zcdp := some budget} = g := by simpa [hd] using hg
       subst g
-      have hcost (q : CompatibleQuery domain metric A) (e : Rat)
-          (he : (q.val.map dIn).finiteZCDPCost = some e) :
-          ZCDP.Holds e (q.val.eval x.val).law (q.val.eval y.val).law ∧
-          ZCDP.Holds e (q.val.eval y.val).law (q.val.eval x.val).law := by
-        have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
-          rw [q.property.1,q.property.2]
-          exact hcover d x.val y.val hd hxy
-        have hp := q.val.private' x.val y.val dIn
-          (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
-        exact (q.val.map dIn).finiteZCDPCost_sound _ _ hp
-          (measurementFilter_normalized domain metric x q)
-          (measurementFilter_normalized domain metric y q) e he
+      have hcost := approxZCDPQueryCost_sound (A := A) domain metric dIn x y
+        (hcover d x.val y.val hd hxy)
       intro analyst n
-      apply PrivacyGuarantee.zCDP_sound
-      · exact budgetFilter_zCDP _ (measurementFilter_normalized domain metric)
-          (fun q => (q.val.map dIn).finiteZCDPCost) budget hb x y
-          (fun q e he => (hcost q e he).1) analyst n
-      · exact budgetFilter_zCDP _ (measurementFilter_normalized domain metric)
-          (fun q => (q.val.map dIn).finiteZCDPCost) budget hb y x
-          (fun q e he => (hcost q e he).2) analyst n
-    · simp [fixedZCDPMap,hd] at hg
+      have hf := approxZCDPFilter_run _ (measurementFilter_normalized domain metric)
+        (fun q => (q.val.map dIn).approxZCDPCost) budget x y
+        (fun q c h => (hcost q c h).1) analyst n budget hb []
+      have hr := approxZCDPFilter_run _ (measurementFilter_normalized domain metric)
+        (fun q => (q.val.map dIn).approxZCDPCost) budget y x
+        (fun q c h => (hcost q c h).2) analyst n budget hb []
+      simpa [Protocol.view,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
+        PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro hf hr
+    · simp [hd] at hg
 
 end
 
