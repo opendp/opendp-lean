@@ -3,6 +3,7 @@ module
 public import OpenDP.Domains
 public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 public import Mathlib.Data.Finset.Card
+public import Mathlib.Data.Nat.Sqrt
 
 @[expose] public section
 
@@ -889,6 +890,127 @@ theorem majorizingSquare_bound (xs : List Nat) (b s : Nat) (hb : 0 < b)
     rfl
   rw [← he,← hm] at h
   exact_mod_cast h
+
+/-- Joint integer contribution bounds in the units needed by linear
+    query and threshold calibration. L1 to squared L2 uses the exact
+    packed-vector bound. -/
+def integerPartitionNorms (power n total cap : Nat) : Nat × Nat × Nat :=
+  if power = 1 then
+    let s := min total (n*cap)
+    let b := min cap s
+    (s,majorizingSquare b s,b)
+  else
+    let sq := min total (n*cap^2)
+    let b := min cap (Nat.sqrt sq)
+    (min (Nat.sqrt (n*sq)) (n*b),sq,b)
+
+private theorem listNat_cauchy (xs : List Nat) :
+    xs.sum^2 ≤ xs.length*(xs.map (fun a => a^2)).sum := by
+  have hreal (ys : List Nat) :
+      (ys.sum : ℝ)^2 ≤ (ys.length : ℝ)*(((ys.map (fun a => a^2)).sum : Nat) : ℝ) := by
+    induction ys with
+    | nil => simp
+    | cons a ys ih =>
+      cases ys with
+      | nil => simp
+      | cons b zs =>
+        let ys := b::zs
+        change (ys.sum : ℝ)^2 ≤ (ys.length : ℝ)*(((ys.map (fun a => a^2)).sum : Nat) : ℝ) at ih
+        have hn : 0 < (ys.length : ℝ) := by
+          exact_mod_cast (show 0 < ys.length by simp [ys])
+        have haux : 2*(a : ℝ)*(ys.sum : ℝ) ≤
+            (ys.length : ℝ)*(a : ℝ)^2+(((ys.map (fun v => v^2)).sum : Nat) : ℝ) := by
+          by_contra! h
+          have hm := mul_lt_mul_of_pos_left h hn
+          nlinarith only [sq_nonneg ((ys.length : ℝ)*(a : ℝ)-(ys.sum : ℝ)),ih,hm]
+        change ((a+ys.sum : Nat) : ℝ)^2 ≤
+          ((ys.length+1 : Nat) : ℝ)*((a^2+(ys.map (fun v => v^2)).sum : Nat) : ℝ)
+        simp only [Nat.cast_add,Nat.cast_pow,Nat.cast_one]
+        nlinarith only [ih,haux]
+  exact_mod_cast hreal xs
+
+theorem integerPartitionNorms_sound (power n total cap : Nat)
+    (hp : power = 1 ∨ power = 2) (xs : List Nat)
+    (hcount : (xs.filter (fun a => decide (a ≠ 0))).length ≤ n)
+    (hcost : (xs.map (fun a => a^power)).sum ≤ total)
+    (hcap : ∀ a ∈ xs, a ≤ cap) :
+    let d := integerPartitionNorms power n total cap
+    xs.sum ≤ d.1 ∧ (xs.map (fun a => a^2)).sum ≤ d.2.1 ∧
+      ∀ a ∈ xs, a ≤ d.2.2 := by
+  let ys := xs.filter (fun a => decide (a ≠ 0))
+  have hfilter (xs : List Nat) (p : Nat) (hp : 0 < p) :
+      ((xs.filter (fun a => decide (a ≠ 0))).map (fun a => a^p)).sum =
+        (xs.map (fun a => a^p)).sum := by
+    induction xs with
+    | nil => rfl
+    | cons a xs ih =>
+      by_cases ha : a = 0
+      · subst a
+        simp only [List.filter_cons,ne_eq,not_true_eq_false,decide_false,
+          List.map_cons,List.sum_cons,zero_pow (Nat.ne_of_gt hp),zero_add]
+        exact ih
+      · rw [List.filter_cons,ite_eq_left (by simpa using ha)]
+        simp only [List.map_cons,List.sum_cons,ih]
+  have hsum : ys.sum = xs.sum := by simpa [ys] using hfilter xs 1 (by decide)
+  have hsq : (ys.map (fun a => a^2)).sum = (xs.map (fun a => a^2)).sum :=
+    hfilter xs 2 (by decide)
+  have hlen : ys.length ≤ n := hcount
+  have hsumCap (ys : List Nat) (p b : Nat) (hb : ∀ a ∈ ys, a ≤ b) :
+      (ys.map (fun a => a^p)).sum ≤ ys.length*b^p := by
+    induction ys with
+    | nil => simp
+    | cons a ys ih =>
+      have ha := Nat.pow_le_pow_left (hb a (by simp)) p
+      have ht := ih (fun a ha => hb a (List.mem_cons_of_mem _ ha))
+      simp only [List.map_cons,List.sum_cons,List.length_cons,Nat.add_mul,Nat.one_mul]
+      omega
+  have hsingle (xs : List Nat) (p a : Nat) (ha : a ∈ xs) :
+      a^p ≤ (xs.map (fun v => v^p)).sum := by
+    induction xs with
+    | nil => simp at ha
+    | cons b ys ih =>
+      simp only [List.map_cons,List.sum_cons]
+      rcases List.mem_cons.mp ha with rfl | ha
+      · omega
+      · have h := ih ha
+        omega
+  have hcap' : ∀ a ∈ ys, a ≤ cap := fun a ha => hcap a (List.mem_filter.mp ha).1
+  rcases hp with rfl | rfl
+  · let s := min total (n*cap)
+    let b := min cap s
+    have hs : xs.sum ≤ s := by
+      apply le_min
+      · simpa using hcost
+      · rw [← hsum]
+        have h := hsumCap ys 1 cap hcap'
+        simp at h
+        exact h.trans (Nat.mul_le_mul_right cap hlen)
+    have hb (a : Nat) (ha : a ∈ xs) : a ≤ b := le_min (hcap a ha)
+      ((by simpa using hsingle xs 1 a ha : a ≤ xs.sum).trans hs)
+    have hsq' : (xs.map (fun a => a^2)).sum ≤ majorizingSquare b s := by
+      by_cases hz : b = 0
+      · have h := hsumCap xs 2 b hb
+        rw [hz] at h
+        exact h.trans (by simp)
+      · exact majorizingSquare_bound xs b s (Nat.pos_of_ne_zero hz) hb hs
+    exact ⟨hs,hsq',hb⟩
+  · let sq := min total (n*cap^2)
+    let b := min cap (Nat.sqrt sq)
+    have hs : (xs.map (fun a => a^2)).sum ≤ sq := le_min hcost (by
+      rw [← hsq]
+      exact (hsumCap ys 2 cap hcap').trans (Nat.mul_le_mul_right _ hlen))
+    have hb (a : Nat) (ha : a ∈ xs) : a ≤ b := le_min (hcap a ha)
+      (Nat.le_sqrt'.mpr ((hsingle xs 2 a ha).trans hs))
+    have hl : xs.sum ≤ Nat.sqrt (n*sq) := by
+      apply Nat.le_sqrt'.mpr
+      rw [← hsum]
+      exact (listNat_cauchy ys).trans (Nat.mul_le_mul hlen (by rw [hsq]; exact hs))
+    have hl' : xs.sum ≤ n*b := by
+      rw [← hsum]
+      have h := hsumCap ys 1 b (fun a ha => hb a (List.mem_filter.mp ha).1)
+      simp at h
+      exact h.trans (Nat.mul_le_mul_right _ hlen)
+    exact ⟨le_min hl hl',hs,hb⟩
 
 /-- The L0, Lp and L-infinity bounds on partition-wise distances. -/
 structure L0PInfDistance (p : Nat) (M : Type) where

@@ -514,12 +514,12 @@ theorem discreteLaplaceThreshold_suppression
 def discreteGaussianThresholdTailUpper (num den k : Nat) : Rat :=
   min 1 (max 0 (Numerics.shiftedExpUpper (-gaussianRho num den k)))
 
-theorem discreteGaussianThresholdTailUpper_sound
+theorem discreteGaussianThresholdTail_bound
     (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (threshold x : Int) (d : Nat) (hx : x.natAbs ≤ d)
     (ht : d ≤ threshold.natAbs) :
     Law.mass (gaussianAt num den hn hd x).law (integerThresholdKeep threshold) ≤
-      slack (discreteGaussianThresholdTailUpper num den (threshold.natAbs-d+1)) := by
+      ENNReal.ofReal (Real.exp (-(gaussianRho num den (threshold.natAbs-d+1) : ℝ))) := by
   let k := threshold.natAbs-d+1
   let y : Int := if threshold < 0 then x-(k : Int) else x+(k : Int)
   let p := gaussianAt num den hn hd x
@@ -531,8 +531,6 @@ theorem discreteGaussianThresholdTailUpper_sound
     dsimp [k]
     omega
   have hq : q.Normalized :=
-    Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
-  have hp : p.Normalized :=
     Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
   have hsq (z : Int) (hz : integerThresholdKeep threshold z = true) :
       (k : ℝ)^2+((z : ℝ)-(y : ℝ))^2 ≤ ((z : ℝ)-(x : ℝ))^2 := by
@@ -581,14 +579,27 @@ theorem discreteGaussianThresholdTailUpper_sound
     dsimp [c]
     push_cast
     ring
+  change _ ≤ ENNReal.ofReal (Real.exp (-(gaussianRho num den k : ℝ)))
+  rw [← he]
+  exact hmass
+
+theorem discreteGaussianThresholdTailUpper_sound
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (threshold x : Int) (d : Nat) (hx : x.natAbs ≤ d)
+    (ht : d ≤ threshold.natAbs) :
+    Law.mass (gaussianAt num den hn hd x).law (integerThresholdKeep threshold) ≤
+      slack (discreteGaussianThresholdTailUpper num den (threshold.natAbs-d+1)) := by
+  let k := threshold.natAbs-d+1
   unfold discreteGaussianThresholdTailUpper slack
   rw [Rat.cast_min,Rat.cast_max,Rat.cast_one,Rat.cast_zero,ENNReal.ofReal_min]
   apply le_min
-  · simpa using Law.mass_le_one_of_probability p.law hp (integerThresholdKeep threshold)
-  · apply hmass.trans
+  · simpa only [ENNReal.ofReal_one] using
+      (Law.mass_le_one_of_probability (gaussianAt num den hn hd x).law
+        (Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _))
+        (integerThresholdKeep threshold))
+  · apply (discreteGaussianThresholdTail_bound num den hn hd threshold x d hx ht).trans
     apply ENNReal.ofReal_le_ofReal
-    rw [he]
-    simpa only [Rat.cast_neg, k] using
+    simpa only [Rat.cast_neg,k] using
       (Numerics.shiftedExpUpper_sound (-gaussianRho num den k)).trans
         (le_max_right (0 : ℝ) (Numerics.shiftedExpUpper (-gaussianRho num den k) : ℝ))
 
@@ -1095,91 +1106,125 @@ theorem thresholdSharedGaussian_bound (num den : Nat) (hn : 0 < num) (hd : 0 < d
   intro alpha ha
   exact (renyiMoment_push u.law v.law hu hv f alpha ha).trans (hz.2.2 alpha ha)
 
-/-- Worst-case suppression at contribution magnitude a. Above the
-    admissible threshold range the proof-side function is extended
-    constantly, so all values remain strictly positive. -/
-noncomputable def laplaceThresholdSuppression (num den T a : Nat) : ℝ :=
-  1-Real.exp (-((den : ℝ)/num)*((T-a+1 : Nat) : ℝ))/
-    (1+Real.exp (-(den : ℝ)/num))
+/-- A geometric upper envelope for retention yields an increasing,
+    discretely convex negative-log suppression cost. The amplitude is
+    the tail bound at the cap, and rate controls the decay below it. -/
+noncomputable def geometricThresholdSuppression (amplitude rate : ℝ) (cap a : Nat) : ℝ :=
+  1-amplitude*Real.exp (-rate*((cap-a : Nat) : ℝ))
 
-theorem laplaceThresholdSuppression_bounds (num den T a : Nat)
-    (hn : 0 < num) :
-    0 < laplaceThresholdSuppression num den T a ∧
-      laplaceThresholdSuppression num den T a ≤ 1 := by
-  have hr : 0 ≤ (den : ℝ)/num := by positivity
-  have hp := Real.exp_pos (-(den : ℝ)/num)
-  have he : Real.exp (-((den : ℝ)/num)*((T-a+1 : Nat) : ℝ)) ≤ 1 := by
+theorem geometricThresholdSuppression_bounds (amplitude rate : ℝ) (cap a : Nat)
+    (ha : 0 ≤ amplitude) (ha1 : amplitude < 1) (hr : 0 ≤ rate) :
+    0 < geometricThresholdSuppression amplitude rate cap a ∧
+      geometricThresholdSuppression amplitude rate cap a ≤ 1 := by
+  have he : Real.exp (-rate*((cap-a : Nat) : ℝ)) ≤ 1 := by
     rw [← Real.exp_zero]
-    apply Real.exp_le_exp.mpr
-    exact mul_nonpos_of_nonpos_of_nonneg (neg_nonpos.mpr hr) (by positivity)
-  have hd : 0 < 1+Real.exp (-(den : ℝ)/num) := by linarith
-  unfold laplaceThresholdSuppression
-  constructor
-  · apply sub_pos.mpr
-    exact (div_lt_one hd).mpr (by linarith)
-  · have hh : 0 ≤ Real.exp (-((den : ℝ)/num)*((T-a+1 : Nat) : ℝ))/
-        (1+Real.exp (-(den : ℝ)/num)) := by positivity
-    linarith
+    exact Real.exp_le_exp.mpr (mul_nonpos_of_nonpos_of_nonneg (neg_nonpos.mpr hr) (by positivity))
+  have h : amplitude*Real.exp (-rate*((cap-a : Nat) : ℝ)) ≤ amplitude := by
+    simpa only [mul_one] using mul_le_mul_of_nonneg_left he ha
+  have h0 : 0 ≤ amplitude*Real.exp (-rate*((cap-a : Nat) : ℝ)) :=
+    mul_nonneg ha (Real.exp_nonneg _)
+  unfold geometricThresholdSuppression
+  constructor <;> linarith
 
-theorem laplaceThresholdSuppression_antitone (num den T i j : Nat)
-    (hn : 0 < num) (hij : i ≤ j) :
-    laplaceThresholdSuppression num den T j ≤ laplaceThresholdSuppression num den T i := by
-  have hr : 0 ≤ (den : ℝ)/num := by positivity
-  have hk : ((T-j+1 : Nat) : ℝ) ≤ ((T-i+1 : Nat) : ℝ) := by
-    exact_mod_cast (show T-j+1 ≤ T-i+1 by omega)
-  unfold laplaceThresholdSuppression
+theorem geometricThresholdSuppression_antitone (amplitude rate : ℝ) (cap i j : Nat)
+    (ha : 0 ≤ amplitude) (hr : 0 ≤ rate) (hij : i ≤ j) :
+    geometricThresholdSuppression amplitude rate cap j ≤
+      geometricThresholdSuppression amplitude rate cap i := by
+  have hk : ((cap-j : Nat) : ℝ) ≤ ((cap-i : Nat) : ℝ) := by
+    exact_mod_cast (show cap-j ≤ cap-i by omega)
+  unfold geometricThresholdSuppression
   apply sub_le_sub_left
-  apply div_le_div_of_nonneg_right _ (by positivity)
+  apply mul_le_mul_of_nonneg_left _ ha
   exact Real.exp_le_exp.mpr (mul_le_mul_of_nonpos_left hk (neg_nonpos.mpr hr))
 
-/-- Geometric tails imply convex negative-log suppression on the
-    positive contribution interval. -/
-theorem laplaceThresholdSuppression_convex (num den T i j : Nat)
-    (hn : 0 < num) (hij : i ≤ j) (hj : j < T) :
-    -Real.log (laplaceThresholdSuppression num den T (i+1))+
-      Real.log (laplaceThresholdSuppression num den T i) ≤
-    -Real.log (laplaceThresholdSuppression num den T (j+1))+
-      Real.log (laplaceThresholdSuppression num den T j) := by
-  let f := laplaceThresholdSuppression num den T
-  let r := Real.exp (-(den : ℝ)/num)
+theorem geometricThresholdSuppression_convex (amplitude rate : ℝ) (cap i j : Nat)
+    (ha : 0 ≤ amplitude) (ha1 : amplitude < 1) (hrate : 0 ≤ rate)
+    (hij : i ≤ j) (hj : j < cap) :
+    let f := geometricThresholdSuppression amplitude rate cap
+    ; -Real.log (f (i+1))+Real.log (f i) ≤
+      -Real.log (f (j+1))+Real.log (f j) := by
+  let f := geometricThresholdSuppression amplitude rate cap
+  let r := Real.exp (-rate)
   have hr : 0 < r := Real.exp_pos _
   have hr1 : r ≤ 1 := by
     unfold r
     rw [← Real.exp_zero]
-    apply Real.exp_le_exp.mpr
-    exact div_nonpos_of_nonpos_of_nonneg (neg_nonpos.mpr (by positivity)) (by positivity)
-  have hstep (a : Nat) (ha : a < T) : r*f (a+1) = f a+r-1 := by
-    have hk : T-a+1 = T-(a+1)+1+1 := by omega
-    have he : Real.exp (-((den : ℝ)/num)*((T-a+1 : Nat) : ℝ)) =
-        Real.exp (-((den : ℝ)/num)*((T-(a+1)+1 : Nat) : ℝ))*r := by
+    exact Real.exp_le_exp.mpr (neg_nonpos.mpr hrate)
+  have hstep (a : Nat) (ha : a < cap) : r*f (a+1) = f a+r-1 := by
+    have hk : cap-a = cap-(a+1)+1 := by omega
+    have he : Real.exp (-rate*((cap-a : Nat) : ℝ)) =
+        Real.exp (-rate*((cap-(a+1) : Nat) : ℝ))*r := by
       calc
-        _ = Real.exp (-((den : ℝ)/num)*((T-(a+1)+1+1 : Nat) : ℝ)) :=
-          congrArg (fun k : Nat => Real.exp (-((den : ℝ)/num)*(k : ℝ))) hk
-        _ = _ := by
-          push_cast
-          rw [mul_add,Real.exp_add,mul_one]
-          simp only [r,neg_div]
-    unfold f laplaceThresholdSuppression
+        _ = Real.exp (-rate*((cap-(a+1)+1 : Nat) : ℝ)) :=
+          congrArg (fun k : Nat => Real.exp (-rate*(k : ℝ))) hk
+        _ = _ := by push_cast; rw [mul_add,Real.exp_add,mul_one]
+    unfold f geometricThresholdSuppression
     rw [he]
-    have hd : 1+r ≠ 0 := by linarith
-    change r*(1-Real.exp (-((den : ℝ)/num)*((T-(a+1)+1 : Nat) : ℝ))/(1+r)) =
-      1-Real.exp (-((den : ℝ)/num)*((T-(a+1)+1 : Nat) : ℝ))*r/(1+r)+r-1
-    field_simp [hd]; ring
+    ring
   have hi := hstep i (hij.trans_lt hj)
   have hjs := hstep j hj
-  have hm : f j ≤ f i := laplaceThresholdSuppression_antitone num den T i j hn hij
+  have hm : f j ≤ f i := geometricThresholdSuppression_antitone amplitude rate cap i j ha hrate hij
   have hp : f i*f (j+1) ≤ f j*f (i+1) := by
     apply (mul_le_mul_iff_right₀ hr).mp
     nlinarith only [congrArg (fun v : ℝ => f i*v) hjs,
       congrArg (fun v : ℝ => f j*v) hi,
       mul_nonneg (sub_nonneg.mpr hm) (sub_nonneg.mpr hr1)]
-  have hpos (a : Nat) : 0 < f a := (laplaceThresholdSuppression_bounds num den T a hn).1
+  have hpos (a : Nat) : 0 < f a :=
+    (geometricThresholdSuppression_bounds amplitude rate cap a ha ha1 hrate).1
   have hl := Real.log_le_log (mul_pos (hpos i) (hpos (j+1))) hp
   rw [Real.log_mul (ne_of_gt (hpos i)) (ne_of_gt (hpos (j+1))),
     Real.log_mul (ne_of_gt (hpos j)) (ne_of_gt (hpos (i+1)))] at hl
   change -Real.log (f (i+1))+Real.log (f i) ≤
     -Real.log (f (j+1))+Real.log (f j)
   linarith only [hl]
+
+/-- The discrete Laplace envelope is exact. -/
+noncomputable def laplaceThresholdSuppression (num den T a : Nat) : ℝ :=
+  1-Real.exp (-((den : ℝ)/num)*((T-a+1 : Nat) : ℝ))/
+    (1+Real.exp (-(den : ℝ)/num))
+
+private noncomputable def laplaceThresholdAmplitude (num den : Nat) : ℝ :=
+  Real.exp (-(den : ℝ)/num)/(1+Real.exp (-(den : ℝ)/num))
+
+private theorem laplaceThresholdAmplitude_bounds (num den : Nat) :
+    0 ≤ laplaceThresholdAmplitude num den ∧ laplaceThresholdAmplitude num den < 1 := by
+  have h := Real.exp_pos (-(den : ℝ)/num)
+  unfold laplaceThresholdAmplitude
+  exact ⟨by positivity,(div_lt_one (by positivity)).mpr (by linarith)⟩
+
+private theorem laplaceThresholdSuppression_eq (num den T a : Nat) :
+    laplaceThresholdSuppression num den T a =
+      geometricThresholdSuppression (laplaceThresholdAmplitude num den) ((den : ℝ)/num) T a := by
+  unfold laplaceThresholdSuppression geometricThresholdSuppression laplaceThresholdAmplitude
+  push_cast
+  rw [mul_add,Real.exp_add,mul_one,neg_div]
+  ring
+
+theorem laplaceThresholdSuppression_bounds (num den T a : Nat)
+    (_hn : 0 < num) :
+    0 < laplaceThresholdSuppression num den T a ∧
+      laplaceThresholdSuppression num den T a ≤ 1 := by
+  rw [laplaceThresholdSuppression_eq]
+  exact geometricThresholdSuppression_bounds _ _ _ _
+    (laplaceThresholdAmplitude_bounds _ _).1 (laplaceThresholdAmplitude_bounds _ _).2 (by positivity)
+
+theorem laplaceThresholdSuppression_antitone (num den T i j : Nat)
+    (_hn : 0 < num) (hij : i ≤ j) :
+    laplaceThresholdSuppression num den T j ≤ laplaceThresholdSuppression num den T i := by
+  simp only [laplaceThresholdSuppression_eq]
+  exact geometricThresholdSuppression_antitone _ _ _ _ _
+    (laplaceThresholdAmplitude_bounds _ _).1 (by positivity) hij
+
+theorem laplaceThresholdSuppression_convex (num den T i j : Nat)
+    (_hn : 0 < num) (hij : i ≤ j) (hj : j < T) :
+    -Real.log (laplaceThresholdSuppression num den T (i+1))+
+      Real.log (laplaceThresholdSuppression num den T i) ≤
+    -Real.log (laplaceThresholdSuppression num den T (j+1))+
+      Real.log (laplaceThresholdSuppression num den T j) := by
+  simp only [laplaceThresholdSuppression_eq]
+  exact geometricThresholdSuppression_convex _ _ _ _ _
+    (laplaceThresholdAmplitude_bounds _ _).1 (laplaceThresholdAmplitude_bounds _ _).2
+    (by positivity) hij hj
 
 /-- Numerical privacy map for the exclusive-key retention event. -/
 def discreteLaplaceThresholdSlack (num den T l0 l1 linf : Nat) : Rat :=
