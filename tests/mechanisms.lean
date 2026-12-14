@@ -800,12 +800,12 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
   let initial := MultiDPAccountant.exactRDPZero orders
   let asymmetric : PrivacyGuarantee :=
     ⟨DirectionalGuarantee.zCDP (1/8),DirectionalGuarantee.zCDP (1/4)⟩
-  unless (initial.addExactRDPWithin asymmetric caps).isNone do
+  unless (initial.addRDPWithin asymmetric caps 0).isNone do
     throw (IO.userError "reverse RDP coordinate exceeded cap")
   let cheap := PrivacyGuarantee.symmetric (DirectionalGuarantee.zCDP (1/8))
-  let some next := initial.addExactRDPWithin cheap caps
+  let some next := initial.addRDPWithin cheap caps 0
     | throw (IO.userError "valid RDP update rejected")
-  unless (next.addExactRDPWithin cheap caps).isNone do
+  unless (next.addRDPWithin cheap caps 0).isNone do
     throw (IO.userError "higher RDP order exceeded cap")
   let some t := next.forward.renyi
     | throw (IO.userError "missing RDP table")

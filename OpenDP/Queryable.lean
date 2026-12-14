@@ -131,7 +131,7 @@ def newFixedBudgetQueryable (domain : D) (metric : K)
     IO (VerifiedQueryable D K A) := do
   let some initial := exactRDPInitial orders caps
     | throw (IO.userError "invalid RDP order grid or cap")
-  newVerifiedQueryable domain metric d x initial (fun s g => s.addExactRDPWithin g caps)
+  newVerifiedQueryable domain metric d x initial (fun s g => s.addRDPWithin g caps 0)
 
 
 end

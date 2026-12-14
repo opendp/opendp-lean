@@ -522,14 +522,6 @@ theorem RenyiTable.fits_mixture_coordinate {orders : Array Numerics.Binary64}
     · rw [Model.Algebraic.toReal_of_toRat?_eq_some hv]
       exact_mod_cast hb.2
 
-theorem RenyiTable.fits_coordinate {orders : Array Numerics.Binary64}
-    (t : RenyiTable orders) (caps : Vector Rat orders.size)
-    (h : t.fits caps = true) (i : Fin orders.size) :
-    t.delta = 0 ∧ Model.isFinite t.values[i.val] = true ∧
-      0 ≤ Model.toReal t.values[i.val] ∧ Model.toReal t.values[i.val] ≤ (caps[i.val] : ℝ) := by
-  have hc := t.fits_mixture_coordinate caps 0 h i
-  exact ⟨le_antisymm hc.1.2 hc.1.1,hc.2⟩
-
 /-- Add one mixture table using the existing directed RDP arithmetic.
     A failure leaves the previous state unchanged. -/
 def RenyiTable.addWithin {orders : Array Numerics.Binary64}
@@ -569,17 +561,6 @@ theorem RenyiTable.addWithin_mixture_coordinate {orders : Array Numerics.Binary6
     rw [hv] at hn ⊢
     exact addRenyi_spent_le _ _ hs.2.1 hk.2.1 hn.2.1 _
   · contradiction
-
-theorem RenyiTable.addWithin_coordinate {orders : Array Numerics.Binary64}
-    (spent cost next : RenyiTable orders) (caps : Vector Rat orders.size)
-    (h : spent.addWithin cost caps = some next) (i : Fin orders.size) :
-    next.fits caps = true ∧ cost.delta = 0 ∧
-      Model.isFinite cost.values[i.val] = true ∧
-      Model.toReal cost.values[i.val] +
-        ((caps[i.val] : ℝ) - Model.toReal next.values[i.val]) ≤
-          (caps[i.val] : ℝ) - Model.toReal spent.values[i.val] := by
-  have hc := spent.addWithin_mixture_coordinate cost next caps 0 h i
-  exact ⟨hc.1,le_antisymm hc.2.1.2 hc.2.1.1,hc.2.2.2⟩
 
 /-- Select one certified curve per direction before tabulation. -/
 def DirectionalGuarantee.mixtureTable (g : DirectionalGuarantee)
@@ -638,11 +619,6 @@ def MultiDPAccountant.addRDPWithin {orders : Array Numerics.Binary64}
   let fnext ← f.addWithin fc caps delta
   let rn ← r.addWithin rc caps delta
   return ⟨{renyi := some fnext},{renyi := some rn},none⟩
-
-def MultiDPAccountant.addExactRDPWithin {orders : Array Numerics.Binary64}
-    (a : MultiDPAccountant orders) (g : PrivacyGuarantee)
-    (caps : Vector Rat orders.size) : Option (MultiDPAccountant orders) :=
-  a.addRDPWithin g caps 0
 
 /-- A finite coordinate of each query's exact table is a valid realized
     Rényi cost. The coordinate and direction are fixed before interaction;
@@ -728,75 +704,6 @@ private theorem MultiDPAccountant.addRDPWithin_step {orders : Array Numerics.Bin
               cases reverse
               · exact ⟨f,fc,fn,by simp [MultiDPAccountant.directionTable,hf],hfc,hn,rfl⟩
               · exact ⟨r,rc,rn,by simp [MultiDPAccountant.directionTable,hr],hrc,hm,rfl⟩
-
-/-- Exact RDP privacy at every configured coordinate of the admitted
-    transcript. Both directions use the same public admission decision;
-    the selected direction is only a parameter of the proof.
-    This is a filter with fixed caps, not an ex-post odometer. -/
-theorem exactRDPFilter_view_moment {orders : Array Numerics.Binary64}
-    (caps : Vector Rat orders.size)
-    (reply : X → Q → Law A) (hreply : ∀ x q, (reply x q).IsProbability)
-    (guarantee : Q → PrivacyGuarantee)
-    (x y : X) (reverse : Bool)
-    (hcert : ∀ q, (if reverse then (guarantee q).reverse else (guarantee q).forward).Holds
-      (reply x q) (reply y q))
-    (hcertOther : ∀ q, (if reverse then (guarantee q).forward else (guarantee q).reverse).Holds
-      (reply y q) (reply x q))
-    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
-      t.fits caps = true)
-    (i : Fin orders.size) (alpha : Rat)
-    (ha : Model.toRat? orders[i] = some alpha) (ha1 : 1 < alpha)
-    (analyst : Analyst Q (Option A)) (n : Nat) :
-    let p := budgetProtocol reply hreply
-      (fun s q => s.addExactRDPWithin (guarantee q) caps)
-      (MultiDPAccountant.exactRDPZero orders)
-    (∑' out, p.view x analyst n out^(alpha : ℝ)*p.view y analyst n out^(1-(alpha : ℝ))) ≤
-      ENNReal.ofReal (Real.exp (((alpha : ℝ)-1)*(caps[i.val] : ℝ))) := by
-  let initial := MultiDPAccountant.exactRDPZero orders
-  let admit (s : MultiDPAccountant orders) (q : Q) :=
-    s.addExactRDPWithin (guarantee q) caps
-  let p := budgetProtocol reply hreply admit initial
-  let valid (s : MultiDPAccountant orders) :=
-    ∃ t, s.directionTable reverse = some t ∧ t.fits caps = true
-  let potential (s : MultiDPAccountant orders) : ℝ :=
-    match s.directionTable reverse with
-    | some t => (caps[i.val] : ℝ) - Model.toReal t.values[i.val]
-    | none => 0
-  have hnonneg (s : MultiDPAccountant orders) (hv : valid s) : 0 ≤ potential s := by
-    obtain ⟨t,ht,hfit⟩ := hv
-    simpa [potential,ht] using sub_nonneg.mpr (t.fits_coordinate caps hfit i).2.2.2
-  have hv : valid initial := by
-    let t : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
-    have ht : initial.directionTable reverse = some t := by
-      cases reverse <;> rfl
-    exact ⟨t,ht,hinit t ht⟩
-  have hzero : potential initial = (caps[i.val] : ℝ) := by
-    cases reverse <;> simp [potential,initial,MultiDPAccountant.exactRDPZero,
-      MultiDPAccountant.directionTable,Model.toReal_posZero]
-  have ha' : (1 : ℝ) < (alpha : ℝ) := by exact_mod_cast ha1
-  change (∑' out, p.view x analyst n out^(alpha : ℝ)*p.view y analyst n out^(1-(alpha : ℝ))) ≤ _
-  change (∑' out,
-    ((Law.dirac initial).bind fun s => p.run x analyst n s []) out^(alpha : ℝ) *
-    ((Law.dirac initial).bind fun s => p.run y analyst n s []) out^(1-(alpha : ℝ))) ≤ _
-  simp only [Law.dirac_bind]
-  rw [← hzero]
-  apply budgetProtocol_run_moment reply hreply admit initial potential valid hnonneg
-    x y (alpha : ℝ) ((alpha : ℝ)-1) ha' (sub_nonneg.mpr ha'.le) _ analyst n initial hv []
-  intro s q next _ hs
-  obtain ⟨spent,cost,out,hspent,hcost,hadd,hout⟩ :=
-    s.addRDPWithin_step next (guarantee q) caps 0 hs reverse
-  obtain ⟨hfit,hdelta,hfinite,hbound⟩ := spent.addWithin_coordinate cost out caps hadd i
-  have hp := hreply x q
-  have hq := hreply y q
-  have hc : (if reverse then (guarantee q).withPureZCDP.reverse
-      else (guarantee q).withPureZCDP.forward).Holds (reply x q) (reply y q) := by
-    cases reverse
-    · exact ((guarantee q).withPureZCDP_sound _ _ ⟨hcert q,hcertOther q⟩ hp hq).1
-    · exact ((guarantee q).withPureZCDP_sound _ _ ⟨hcertOther q,hcert q⟩ hq hp).2
-  have htable := DirectionalGuarantee.mixtureTable_sound _ orders _ _ hc hp hq cost hcost
-  refine ⟨Model.toReal cost.values[i.val],⟨out,hout,hfit⟩,?_,?_⟩
-  · simpa [potential,hspent,hout] using hbound
-  · exact cost.exactMoment _ _ htable hdelta i alpha ha ha1 hfinite
 
 /-- Report the declared cap, rather than the data-dependent spent budget. -/
 def renyiCapTable (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) :
