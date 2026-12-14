@@ -20,6 +20,7 @@ def dtypeSuffix : NumericDType → String
 def metricName : MetricKey → String
   | .absolute q => "ABSOLUTE" ++ dtypeSuffix q
   | .absoluteRat => "ABSOLUTE_RAT"
+  | .l2Rat => "L2_RAT"
   | .directional => "DIRECTIONAL"
   | .length => "LENGTH"
   | .symmetric => "SYMMETRIC"
@@ -108,9 +109,13 @@ run_cmd do
      ("accountant", .accountant), ("rat", .rat),
      ("pair", .pair .nat .nat), ("radius", .radius), ("float", .float),
      ("float32", .float32), ("f32List", .f32List), ("map", .map .nat .nat),
-     ("partition", .partition .nat), ("host", .host), ("hostQueryable", .hostQueryable), ("hostMetric", .hostMetric)]
+     ("partition", .partition .nat), ("host", .host), ("hostQueryable", .hostQueryable), ("hostMetric", .hostMetric), ("momentRows", .momentRows)]
   let tags := codes.map (fun (name, code) => s!"{name}\t{code.tag}") ++
     [s!"list\t{OpenDP.Dynamic.Value.listTag}", s!"queryable\t{OpenDP.Dynamic.Value.queryableTag}", s!"optional\t{OpenDP.Dynamic.Value.optionalTag}"]
+  let carrierTags := codes.map (fun (_, code) => code.tag) ++
+    [OpenDP.Dynamic.Value.listTag, OpenDP.Dynamic.Value.queryableTag, OpenDP.Dynamic.Value.optionalTag]
+  unless carrierTags.Nodup do
+    throwError "duplicate public carrier tag"
   liftIO (IO.FS.writeFile "build/carrier-tags.tsv" (String.intercalate "\n" tags ++ "\n"))
   let radii := MetricKey.all.filterMap fun key =>
     match key.spec.distance with
