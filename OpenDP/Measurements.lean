@@ -34,3 +34,5 @@ public import OpenDP.Measurements.CanonicalDirected
 public import OpenDP.Measurements.CanonicalSpecification
 public import OpenDP.Samplers.CanonicalFast
 public import OpenDP.Measurements.CanonicalPrivacy
+
+public import OpenDP.Measurements.Canonical

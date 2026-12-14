@@ -1256,6 +1256,12 @@ def _selection_count(k):
     return k
 
 
+def _guarantee_handle(guarantee):
+    if not isinstance(guarantee, PrivacyGuarantee):
+        raise TypeError("expected PrivacyGuarantee")
+    return guarantee._value._h
+
+
 # Load the generated public constructors only after their helpers exist.
 _constructor_spec = spec_from_file_location(__package__ + "._constructors", _library_path.parent / "constructors.py")
 _constructors = module_from_spec(_constructor_spec)

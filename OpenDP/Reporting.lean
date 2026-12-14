@@ -1687,12 +1687,27 @@ theorem PrivacyGuarantee.epsilonBatch_sound (g : PrivacyGuarantee) (p q : Law A)
 
 /-- Reuse certified reporting for positive approximate-DP budgets, without
     rounding the requested probability to binary64. -/
+private theorem LogDeltaHolds.zero_bound (eps : Rat) (p q : Law A)
+    (h : LogDeltaHolds eps (Model.negInf FloatFormat.binary64) p q) (event : A → Bool) :
+    p.mass event ≤ ENNReal.ofReal (Real.exp (eps : ℝ))*q.mass event := by
+  have hconst : Filter.Tendsto (fun _ : ℝ => ENNReal.ofReal (Real.exp (eps : ℝ))*q.mass event)
+      Filter.atBot (nhds (ENNReal.ofReal (Real.exp (eps : ℝ))*q.mass event)) :=
+    tendsto_const_nhds
+  have hlim := hconst.add (ENNReal.tendsto_ofReal Real.tendsto_exp_atBot)
+  simp only [ENNReal.ofReal_zero,add_zero] at hlim
+  apply ge_of_tendsto hlim
+  exact Filter.Eventually.of_forall fun l => h.2 l (by
+    rw [Model.toEReal_negInf _ (by decide)]
+    exact bot_le) event
+
 def ApproxDP.allowsReported (b : ApproxDP) (g : DirectionalGuarantee) : Bool :=
   match Model.toRat? b.epsilon with
   | some e =>
-    if 0 ≤ e ∧ 0 < b.delta ∧ b.delta ≤ 1 then
+    if 0 ≤ e ∧ 0 ≤ b.delta ∧ b.delta ≤ 1 then
       match g.logDeltaBatch #[b.epsilon] with
-      | some ys => logBoundLe ys[0] (Numerics.logLower b.delta)
+      | some ys =>
+        if b.delta = 0 then decide (ys[0] = Model.negInf FloatFormat.binary64)
+        else logBoundLe ys[0] (Numerics.logLower b.delta)
       | none => false
     else false
   | none => false
@@ -1703,25 +1718,30 @@ theorem ApproxDP.allowsReported_sound (b : ApproxDP) (g : DirectionalGuarantee)
   cases he : Model.toRat? b.epsilon with
   | none => simp [ApproxDP.allowsReported,he] at h
   | some e =>
-    by_cases hv : 0 ≤ e ∧ 0 < b.delta ∧ b.delta ≤ 1
+    by_cases hv : 0 ≤ e ∧ 0 ≤ b.delta ∧ b.delta ≤ 1
     · cases hy : g.logDeltaBatch #[b.epsilon] with
       | none => simp [ApproxDP.allowsReported,he,hv,hy] at h
       | some ys =>
-        have hc : logBoundLe ys[0] (Numerics.logLower b.delta) = true := by
-          simpa [ApproxDP.allowsReported,he,hv,hy] using h
         have hb := g.logDeltaBatch_sound p q hg hp hq #[b.epsilon] ys hy
           (⟨0,by decide⟩ : Fin 1) e (by exact he) hv.1
-        have hbound := hb.2 (Numerics.logLower b.delta : ℝ)
-          (logBoundLe_sound _ _ hc)
         have hreal := decode_epsilon _ _ he
         refine ⟨Model.isNaN_eq_false_of_isFinite_eq_true _
           (Model.Algebraic.isFinite_of_toRat?_eq_some he),
-          by rw [hreal]; exact_mod_cast hv.1,hv.2.1.le,hv.2.2,?_⟩
+          by rw [hreal]; exact_mod_cast hv.1,hv.2.1,hv.2.2,?_⟩
         intro eps hE event
         have hle : (e : ℝ) ≤ eps := by rw [hreal] at hE; exact_mod_cast hE
-        exact (hbound event).trans (add_le_add
-          (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hle)) le_rfl)
-          (ENNReal.ofReal_le_ofReal (Numerics.logLower_sound _ hv.2.1)))
+        have hm := mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hle)) (le_refl (q.mass event))
+        by_cases hz : b.delta = 0
+        · have hc : ys[0] = Model.negInf FloatFormat.binary64 := by
+            simpa [ApproxDP.allowsReported,he,hv,hy,hz] using h
+          rw [hc] at hb
+          simpa [hz,slack] using (LogDeltaHolds.zero_bound e p q hb event).trans hm
+        · have hc : logBoundLe ys[0] (Numerics.logLower b.delta) = true := by
+            simpa [ApproxDP.allowsReported,he,hv,hy,hz] using h
+          have hbound := hb.2 (Numerics.logLower b.delta : ℝ)
+            (logBoundLe_sound _ _ hc)
+          exact (hbound event).trans (add_le_add hm
+            (ENNReal.ofReal_le_ofReal (Numerics.logLower_sound _ (lt_of_le_of_ne hv.2.1 (Ne.symm hz)))))
     · simp [ApproxDP.allowsReported,he,hv] at h
 
 def ApproxDP.allowsCertified (b : ApproxDP) (g : DirectionalGuarantee) : Bool :=

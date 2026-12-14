@@ -1,4 +1,5 @@
 import OpenDP.Measurements.Gaussian
+import OpenDP.Samplers.CanonicalFast
 
 open OpenDP.Compact
 open OpenDP.Compact.Sampler
@@ -21,9 +22,19 @@ def benchScale (num den : Nat) (hn : 0 < num) (hd : 0 < den) : IO Unit := do
   bench s!"Laplace scale {num}/{den}" (discreteLaplace num den hn hd) 10000
   bench s!"Gaussian scale {num}/{den}" (discreteGaussian num den hn hd) 10000
 
+def benchCanonical (a : Rat) (reference : Bool) : IO Unit := do
+  let s : OpenDP.Canonical.Constraints := ⟨⟨a,0⟩,[]⟩
+  let fmt := OpenDP.Numerics.release64
+  let p := if reference then canonicalRelease fmt s 0 1 else fastCanonicalRelease fmt s 0 1
+  let label := if reference then "reference" else "directed"
+  bench s!"Canonical {label} slope {a}" (map (fun w => Int.ofNat w.toNatBits) p) 1000
+
 def main : IO Unit := do
   benchScale 1 10 (by decide) (by decide)
   benchScale 1 1 (by decide) (by decide)
   benchScale 1000 1 (by decide) (by decide)
   benchScale (2^40) 1 (by decide) (by decide)
   benchScale (2^100+1) (2^60) (by decide) (by decide)
+  benchCanonical 1 true
+  benchCanonical 1 false
+  benchCanonical (1/1000000000000) false
