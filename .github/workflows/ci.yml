@@ -97,3 +97,20 @@ jobs:
           path: |
             build/*
             .lake/build/ir/OpenDP.c
+
+      - name: Compare mechanisms on the same runner
+        run: |
+          lscpu | grep -E '^(Model name|CPU\(s\)):' || true
+          lake build noiseBench
+          echo '=== shared continuations ==='
+          for i in 1 2 3; do .lake/build/bin/noiseBench; done
+          git fetch --depth=1 origin 00111d95487be2c39652ff9681e48b8c27cba0d1
+          git checkout --force --detach FETCH_HEAD
+          lake build noiseBench
+          echo '=== canonical checkpoint ==='
+          for i in 1 2 3; do .lake/build/bin/noiseBench; done
+          git fetch --depth=1 origin 7820e2aa91255853e52b207d0f8f260dc3532f1d
+          git checkout --force --detach FETCH_HEAD
+          lake build noiseBench
+          echo '=== original baseline ==='
+          for i in 1 2 3; do .lake/build/bin/noiseBench; done
