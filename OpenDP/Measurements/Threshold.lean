@@ -300,7 +300,7 @@ theorem integerMapValue_cast [DecidableEq K] [IntegerCarrier A]
     bounds on a common sorted key list. Integer differences permit
     rounding sensitivity radii down without weakening the guarantee. -/
 theorem integerMapClose_alignedPower [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
-    (power : Nat) (xs ys : List (K × A)) (d : Nat × Q × Q) (lp linf : Rat)
+    (power : Nat) (hpower : power = 1 ∨ power = 2) (xs ys : List (K × A)) (d : Nat × Q × Q) (lp linf : Rat)
     (h1 : ExactRatCast.toRat? d.2.1 = some lp)
     (hi : ExactRatCast.toRat? d.2.2 = some linf)
     (h : integerMapClose power xs ys d) :
@@ -309,7 +309,7 @@ theorem integerMapClose_alignedPower [LinearOrder K] [IntegerCarrier A] [ExactRa
     let right := integerMapValue ys
     (keys.map (fun k => (left k-right k).natAbs ^ power)).sum ≤ ⌊lp^power⌋₊ ∧
     (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 ∧
-    ∀ k ∈ keys, (left k-right k).natAbs ≤ ⌊linf⌋₊ := by
+    ∀ k ∈ keys, (left k-right k).natAbs ≤ min ⌊lp⌋₊ ⌊linf⌋₊ := by
   classical
   let S := mapKeys xs ys
   let keys := S.sort
@@ -323,6 +323,8 @@ theorem integerMapClose_alignedPower [LinearOrder K] [IntegerCarrier A] [ExactRa
     rw [← integerMapValue_cast xs k,← integerMapValue_cast ys k,← Int.cast_sub]
     rw [← Int.cast_abs,← Int.natCast_natAbs,Int.cast_natCast]
   change partitionClose power S (fun k => some (r k)) d at h
+  have hnormCap := partitionClose_normCap power hpower S (fun k => some (r k)) d lp h1 h
+    (fun _ _ => abs_nonneg _)
   obtain ⟨h0,h1',hi'⟩ := h
   rw [partitionRadius,h1] at h1'
   rw [partitionRadius,hi] at hi'
@@ -348,9 +350,14 @@ theorem integerMapClose_alignedPower [LinearOrder K] [IntegerCarrier A] [ExactRa
   intro k hk
   obtain ⟨c,hc,hle⟩ := hi'.2 k (by simpa [keys] using hk)
   have he : r k = c := Option.some.inj hc
-  apply Nat.le_floor
-  rw [hr,he]
-  exact hle
+  apply le_min
+  · obtain ⟨v,hv,hvle⟩ := hnormCap k (by simpa [keys] using hk)
+    apply Nat.le_floor
+    rw [hr,Option.some.inj hv]
+    exact hvle
+  · apply Nat.le_floor
+    rw [hr,he]
+    exact hle
 
 theorem integerMapClose_aligned [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
     (xs ys : List (K × A)) (d : Nat × Q × Q) (l1 linf : Rat)
@@ -362,8 +369,8 @@ theorem integerMapClose_aligned [LinearOrder K] [IntegerCarrier A] [ExactRatCast
     let right := integerMapValue ys
     (keys.map (fun k => (left k-right k).natAbs)).sum ≤ ⌊l1⌋₊ ∧
     (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 ∧
-    ∀ k ∈ keys, (left k-right k).natAbs ≤ ⌊linf⌋₊ := by
-  simpa only [pow_one] using integerMapClose_alignedPower 1 xs ys d l1 linf h1 hi h
+    ∀ k ∈ keys, (left k-right k).natAbs ≤ min ⌊l1⌋₊ ⌊linf⌋₊ := by
+  simpa only [pow_one] using integerMapClose_alignedPower 1 (Or.inl rfl) xs ys d l1 linf h1 hi h
 
 /-- Canonicalize the key order before assigning independent draws to keys.
     This also avoids exposing the input's iteration order in the release. -/
@@ -1775,9 +1782,9 @@ def makeIntegerGaussianThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
     map d :=
       match ExactRatCast.toRat? d.2.1,ExactRatCast.toRat? d.2.2 with
       | some l2,some linf =>
-        if ⌊linf⌋₊ ≤ threshold.natAbs then
+        if (min ⌊l2⌋₊ ⌊linf⌋₊) ≤ threshold.natAbs then
           .symmetric { zcdp := some ⟨gaussianSquaredCost num den ⌊l2^2⌋₊,
-            discreteGaussianThresholdSlack num den threshold.natAbs d.1 ⌊linf⌋₊⟩ }
+            discreteGaussianThresholdSlack num den threshold.natAbs d.1 (min ⌊l2⌋₊ ⌊linf⌋₊)⟩ }
         else .symmetric {}
       | _,_ => .symmetric {}
     normalized x _ := thresholdMap_normalized _ (fun _ =>
@@ -1794,9 +1801,9 @@ def makeIntegerGaussianThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
       next l2 linf h2 hi =>
         split
         next ht =>
-          have hb := integerMapClose_alignedPower 2 x y d l2 linf h2 hi hclose
+          have hb := integerMapClose_alignedPower 2 (Or.inr rfl) x y d l2 linf h2 hi hclose
           exact thresholdMapGaussian_bound num den hn hd threshold x y hx.1 hy.1
-            d.1 ⌊l2^2⌋₊ ⌊linf⌋₊ ht hb.1 hb.2.1 hb.2.2
+            d.1 ⌊l2^2⌋₊ (min ⌊l2⌋₊ ⌊linf⌋₊) ht hb.1 hb.2.1 hb.2.2
         next _ =>
           constructor <;> repeat' first | constructor | intro b hb; contradiction
       constructor <;> repeat' first | constructor | intro b hb; contradiction
@@ -1822,9 +1829,9 @@ def makeIntegerLaplaceThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
     map d :=
       match ExactRatCast.toRat? d.2.1,ExactRatCast.toRat? d.2.2 with
       | some l1,some linf =>
-        if ⌊linf⌋₊ ≤ threshold.natAbs then
+        if (min ⌊l1⌋₊ ⌊linf⌋₊) ≤ threshold.natAbs then
           .symmetric { approxDP := some ⟨Numerics.roundUp ((den : Rat)*(⌊l1⌋₊ : Nat)/num),
-            discreteLaplaceThresholdSlack num den threshold.natAbs d.1 ⌊l1⌋₊ ⌊linf⌋₊⟩ }
+            discreteLaplaceThresholdSlack num den threshold.natAbs d.1 ⌊l1⌋₊ (min ⌊l1⌋₊ ⌊linf⌋₊)⟩ }
         else .symmetric {}
       | _,_ => .symmetric {}
     normalized x _ := thresholdMap_normalized _ (fun _ =>
@@ -1842,7 +1849,7 @@ def makeIntegerLaplaceThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
         next ht =>
           have hb := integerMapClose_aligned x y d l1 linf h1 hi hclose
           exact thresholdMapLaplace_bound num den hn hd threshold x y hx.1 hy.1
-            d.1 ⌊l1⌋₊ ⌊linf⌋₊ ht hb.1 hb.2.1 hb.2.2
+            d.1 ⌊l1⌋₊ (min ⌊l1⌋₊ ⌊linf⌋₊) ht hb.1 hb.2.1 hb.2.2
         next _ =>
           constructor <;> repeat' first | constructor | intro b hb; contradiction
       constructor <;> repeat' first | constructor | intro b hb; contradiction

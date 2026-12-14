@@ -584,7 +584,7 @@ def makeFloatThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
       else if scale = 0 then .symmetric {}
       else match ExactRatCast.toRat? d.2.1,ExactRatCast.toRat? d.2.2 with
       | some lp,some linf =>
-        if linf ≤ |threshold| then floatThresholdPrivacy gaussian scale threshold d.1 lp linf
+        if min lp linf ≤ |threshold| then floatThresholdPrivacy gaussian scale threshold d.1 lp (min lp linf)
         else .symmetric {}
       | _,_ => .symmetric {}
     normalized x _ := thresholdMap_normalized _
@@ -624,13 +624,13 @@ def makeFloatThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
           next lp linf hp hi =>
             split
             next ht =>
-              have hb := floatMapClose_aligned power x y d lp linf hp hi hclose
+              have hb := floatMapClose_aligned power (by cases gaussian <;> simp [power]) x y d lp linf hp hi hclose
               have hnonneg : 0 ≤ lp := by
                 have h' := hclose.2.1
                 rw [partitionRadius,hp] at h'
                 exact h'.1
               exact floatThresholdMap_bound gaussian scale threshold
-                (lt_of_le_of_ne hs (Ne.symm hs0)) x y hx.1 hy.1 d.1 lp linf hnonneg ht
+                (lt_of_le_of_ne hs (Ne.symm hs0)) x y hx.1 hy.1 d.1 lp (min lp linf) hnonneg ht
                 hb.1 hb.2.1 hb.2.2
             next _ => constructor <;> repeat' first | constructor | intro b hb; contradiction
           constructor <;> repeat' first | constructor | intro b hb; contradiction

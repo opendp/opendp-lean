@@ -915,3 +915,8 @@ for constructor, metric, budget in (
 ):
     m = constructor(float64_map, metric, scale=1., threshold=1.)
     assert m.map((1, 1., 1.)).allows(budget)
+
+# A loose Linf radius must not prevent calibration when the Lp radius
+# already supplies a tighter per-coordinate bound.
+assert private_threshold.map((2, 2, 100)).allows(1., 0.5)
+assert continuous_gaussian.map((2, 1.5, 100.)).allows(dp.PrivacyBudget(zCDP=(0.28125, 0.1)))
