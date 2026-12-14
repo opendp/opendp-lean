@@ -1646,7 +1646,7 @@ theorem thresholdAlignedMajorized_mixture [DecidableEq C] [Zero C]
             if diff a then a :: ys.filter diff else ys.filter diff := List.filter_cons
         change (exclusiveMagnitudes shared f mag (a::ys)).length ≤
           (List.filter diff (a::ys)).length ∧
-          (exclusiveMagnitudes shared f mag (a::ys)).sum ≤
+          ((exclusiveMagnitudes shared f mag (a::ys)).map cost).sum ≤
             ((a::ys).map (fun a => cost (dist (f a) (g a)))).sum
         rw [hex,hdiff,List.map_cons,List.sum_cons]
         change (exclusiveMagnitudes shared f mag ys).length ≤ (ys.filter diff).length ∧ _ at ih
@@ -1712,110 +1712,9 @@ theorem thresholdAlignedLaplace_mixture (num den : Nat) (hn : 0 < num) (hd : 0 <
     (fun _ _ => (laplaceThresholdSuppression_bounds num den threshold.natAbs _ hn).1.le)
     (fun x hx => laplaceThresholdSuppression_le num den hn hd threshold x (hx.trans ht))
     (fun mags hm hl hs => discreteLaplaceThresholdSlack_sound num den threshold.natAbs
-      l0 l1 linf hn hd ht mags hm hl hs)
+      l0 l1 linf hn hd ht mags hm hl (by simpa only [List.map_id] using hs))
     hcost hcount hcap _
     (thresholdSharedLaplace_bound num den hn hd threshold xs left right l1 hcost)
-
-/-- Bound exclusive-coordinate suppression with a uniform tail bound.
-    Only changed coordinates can be exclusive and nonzero. -/
-theorem thresholdExclusive_uniform [DecidableEq C] [Zero C] (noise : C → Sampler (Option B))
-    (left right : A → C) (xs : List A) (p : Rat)
-    (hzero : (noise 0).law none = 1)
-    (hbound : ∀ a ∈ xs, left a ≠ 0 → right a = 0 →
-      1-slack p ≤ (noise (left a)).law none) :
-    (1-slack p)^((xs.filter (fun a => decide (left a ≠ right a))).length) ≤
-      (xs.map (fun a => if decide (left a ≠ 0 ∧ right a ≠ 0) then 1
-        else (noise (left a)).law none)).prod := by
-  let w (a : A) : ℝ≥0∞ :=
-    if decide (left a ≠ 0 ∧ right a ≠ 0) then 1 else (noise (left a)).law none
-  let q : ℝ≥0∞ := 1-slack p
-  have hq : q ≤ 1 := tsub_le_self
-  change q^((xs.filter (fun a => decide (left a ≠ right a))).length) ≤ (xs.map w).prod
-  induction xs with
-  | nil => simp
-  | cons a ys ih =>
-    have htail := ih (fun b hb => hbound b (List.mem_cons_of_mem _ hb))
-    rw [List.map_cons,List.prod_cons,List.filter_cons]
-    by_cases he : left a = right a
-    · have hw : w a = 1 := by
-        by_cases hz : left a = 0
-        · simp [w,hz,hzero]
-        · simp [w,he.symm,hz]
-      have hf : decide (left a ≠ right a) = false := decide_eq_false (fun h => h he)
-      rw [hf]
-      simpa only [Bool.false_eq_true,ite_false,hw,one_mul] using htail
-    · have hw : q ≤ w a := by
-        by_cases hl : left a = 0
-        · simpa [w,hl,hzero] using hq
-        · by_cases hr : right a = 0
-          · have hew : w a = (noise (left a)).law none := by simp [w,hr]
-            rw [hew]
-            exact hbound a (by simp) hl hr
-          · simpa [w,hl,hr] using hq
-      simp only [he,ne_eq,not_false_eq_true,decide_true,ite_true,List.length_cons,pow_succ']
-      exact mul_le_mul' hw htail
-
-theorem thresholdRepeatedSlack_sound (p : Rat) (l0 : Nat) (hp : 0 ≤ p) (hp1 : p ≤ 1) :
-    let d := repeatedSlackUpper p l0
-    0 ≤ d ∧ d ≤ 1 ∧ 1-slack d ≤ (1-slack p)^l0 := by
-  let d := repeatedSlackUpper p l0
-  have h := repeatedSlackUpper_sound p l0 hp hp1
-  have hpow : 0 ≤ (1-p)^l0 := pow_nonneg (sub_nonneg.mpr hp1) _
-  have hd : 0 ≤ d :=
-    (sub_nonneg.mpr (pow_le_one₀ (sub_nonneg.mpr hp1) (by linarith))).trans h.1
-  have hdR : 1-(d : ℝ) ≤ (1-(p : ℝ))^l0 := by
-    have he : 1-d ≤ (1-p)^l0 := by
-      have hh : 1-(1-p)^l0 ≤ d := h.1
-      linarith
-    exact_mod_cast he
-  have hw (a : Rat) (ha : 0 ≤ a) :
-      1-slack a = ENNReal.ofReal (1-(a : ℝ)) := by
-    unfold slack
-    rw [ENNReal.ofReal_sub _ (by exact_mod_cast ha),ENNReal.ofReal_one]
-  refine ⟨hd,h.2,?_⟩
-  rw [hw d hd,hw p hp,← ENNReal.ofReal_pow (by exact_mod_cast sub_nonneg.mpr hp1)]
-  exact ENNReal.ofReal_le_ofReal hdR
-
-/-- Uniform exclusive-coordinate accounting is independent of the
-    coordinate carrier and of the privacy relation on shared support. -/
-theorem thresholdUniform_mixture [DecidableEq C] [Zero C]
-    (noise : C → Sampler (Option B)) (left right : A → C)
-    (xs : List A) (p : Rat) (l0 : Nat) (hp : 0 ≤ p) (hp1 : p ≤ 1)
-    (hnrm : ∀ a, (noise a).Normalized) (hz : (noise 0).law none = 1)
-    (hcount : (xs.filter (fun a => decide (left a ≠ right a))).length ≤ l0)
-    (hl : ∀ a ∈ xs, left a ≠ 0 → right a = 0 → 1-slack p ≤ (noise (left a)).law none)
-    (hr : ∀ a ∈ xs, right a ≠ 0 → left a = 0 → 1-slack p ≤ (noise (right a)).law none)
-    (H : Law (List (Option B)) → Law (List (Option B)) → Prop)
-    (hcore : H
-      (vectorNoise (fun a => if decide (left a ≠ 0 ∧ right a ≠ 0)
-        then noise (left a) else Sampler.pure none) xs).law
-      (vectorNoise (fun a => if decide (left a ≠ 0 ∧ right a ≠ 0)
-        then noise (right a) else Sampler.pure none) xs).law) :
-    WithMixture (repeatedSlackUpper p l0) (vectorNoise (noise ∘ left) xs).law
-      (vectorNoise (noise ∘ right) xs).law H := by
-  let shared (a : A) := decide (left a ≠ 0 ∧ right a ≠ 0)
-  let d := repeatedSlackUpper p l0
-  obtain ⟨hd0,hd1,hslack⟩ := thresholdRepeatedSlack_sound p l0 hp hp1
-  have hside (f g : A → C)
-      (hc : (xs.filter (fun a => decide (f a ≠ g a))).length ≤ l0)
-      (hm : ∀ a ∈ xs, f a ≠ 0 → g a = 0 → 1-slack p ≤ (noise (f a)).law none) :
-      1-slack d ≤ (xs.map (fun a => if decide (f a ≠ 0 ∧ g a ≠ 0)
-        then 1 else (noise (f a)).law none)).prod := by
-    have hb := thresholdExclusive_uniform noise f g xs p hz hm
-    obtain ⟨n,he⟩ := Nat.exists_eq_add_of_le hc
-    apply hslack.trans
-    apply le_trans _ hb
-    rw [he,pow_add]
-    calc
-      _ ≤ (1-slack p)^((xs.filter (fun a => decide (f a ≠ g a))).length)*1 :=
-        mul_le_mul' le_rfl (pow_le_one₀ (by positivity) tsub_le_self)
-      _ = _ := mul_one _
-  exact thresholdAligned_mixture (noise ∘ left) (noise ∘ right) shared xs
-    (fun a => (noise (left a)).law none) (fun a => (noise (right a)).law none)
-    d hd0 hd1 (fun _ => hnrm _) (fun _ => hnrm _)
-    (fun _ _ _ => le_rfl) (fun _ _ _ => le_rfl) (hside left right hcount hl)
-    (by simpa [shared,and_comm] using hside right left (by simpa [ne_comm] using hcount) hr)
-    H hcore
 
 /-- A tangent bound on the squared Gaussian tail exponent gives a
     geometric retention envelope, equal to the existing bound at the
@@ -2021,7 +1920,7 @@ theorem thresholdAlignedGaussianMajorized_mixture (num den : Nat)
     (fun a _ => (geometricThresholdSuppression_bounds _ _ _ a ha ha1 hr).1.le)
     (fun x hx => gaussianThresholdSuppression_le num den hn hd threshold x linf hx ht)
     (fun mags hm hl hs => discreteGaussianMajorizedSlack_sound num den threshold.natAbs
-      l0 l1 linf mags hm hl hs)
+      l0 l1 linf mags hm hl (by simpa only [List.map_id] using hs))
     hL1 hcount hcap _ (thresholdSharedGaussian_bound num den hn hd threshold xs left right rho hcost)
 
 /-- Transfer a guarantee on zero-padded coordinates to the canonical

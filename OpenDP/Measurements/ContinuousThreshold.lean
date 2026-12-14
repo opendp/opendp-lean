@@ -289,25 +289,6 @@ theorem continuousThresholdRetention_bound (fmt : ReleaseFormat) (gaussian : Boo
     unfold FloatLib.Numerics.erfc
     linarith
 
-theorem continuousThresholdAt_suppression (fmt : ReleaseFormat) (gaussian : Bool)
-    (scale threshold x a : Rat) (hs : 0 < scale) (hx : |x| ≤ a)
-    (ht : a ≤ |threshold|) :
-    1-slack (continuousThresholdTailUpper gaussian scale (|threshold|-a)) ≤
-      (continuousThresholdAt fmt gaussian scale threshold x).law none := by
-  let p := Sampler.continuousRelease fmt gaussian x scale
-  have h := continuousThresholdRetention_bound fmt gaussian scale threshold x a hs hx ht
-  have hbound : Law.mass p.law (continuousThresholdKeep fmt threshold) ≤
-      slack (continuousThresholdTailUpper gaussian scale (|threshold|-a)) :=
-    h.trans (ENNReal.ofReal_le_ofReal (continuousThresholdTailUpper_sound gaussian scale
-      (|threshold|-a) hs (sub_nonneg.mpr ht)))
-  unfold continuousThresholdAt
-  split
-  · simp only [Sampler.law_pure,ite_true]
-    exact tsub_le_self
-  · exact (tsub_le_tsub_left hbound 1).trans
-      (thresholdOutput_suppression p
-        (Sampler.continuousRelease_normalized fmt gaussian x scale (ne_of_gt hs)) _)
-
 /-- Certified cap amplitude and tangent decay, with exact rational
     scale and threshold. -/
 def continuousThresholdAmplitude (gaussian : Bool) (scale threshold b : Rat) : Rat :=
@@ -458,23 +439,6 @@ theorem floatThresholdAt_normalized (fmt : ReleaseFormat) (gaussian : Bool)
         exact continuousThresholdAt_normalized fmt gaussian scale threshold q
           (lt_of_le_of_ne hs (Ne.symm hs0))
   | inr z => exact Sampler.pure_normalized _
-
-theorem floatThresholdAt_suppression (fmt : ReleaseFormat) (gaussian : Bool)
-    (scale threshold a : Rat) (hs : 0 < scale) (ht : a ≤ |threshold|)
-    (x : FloatMapLocation fmt) (h : ∃ c, floatMapLocationDistance x 0 = some c ∧ c ≤ a) :
-    1-slack (continuousThresholdTailUpper gaussian scale (|threshold|-a)) ≤
-      (floatThresholdAt fmt gaussian scale threshold x).law none := by
-  obtain ⟨c,hc,ha⟩ := h
-  cases x with
-  | inl q =>
-    have he : |q| = c := by simpa [floatMapLocationDistance] using hc
-    by_cases hz : q = 0
-    · simp only [floatThresholdAt,hz,ite_true,Sampler.law_pure]
-      exact tsub_le_self
-    · simpa only [floatThresholdAt,hz,ne_of_gt hs,ite_false] using
-        continuousThresholdAt_suppression fmt gaussian scale threshold q a hs
-          (by rw [he]; exact ha) ht
-  | inr z => simp [floatMapLocationDistance] at hc
 
 theorem floatThresholdAt_zCDP (fmt : ReleaseFormat) (scale threshold : Rat)
     (hs : 0 < scale) (x y : FloatMapLocation fmt) (hx : x ≠ 0) (hy : y ≠ 0)
