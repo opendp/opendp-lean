@@ -4,6 +4,8 @@ public import OpenDP.Transformations.FloatReduction
 public import OpenDP.Transformations.FloatBounds
 public import OpenDP.Transformations.BoundedFloatSum
 import FloatLib.Floats.Formats.IEEE754.Native.CanonicalArithmetic
+import FloatLib.Numerics.Exact.Dyadic.Arithmetic.Proof
+import all Init.Data.FloatArray.Basic
 
 @[expose] public section
 
@@ -86,5 +88,78 @@ theorem nativeFloat_decode_of_finite (x : Float)
       (Numerics.ofFloat x).toReal = (q : ℝ) := by
   obtain ⟨q,hq,hr⟩ := Model.Algebraic.exists_toRat?_of_isFinite h
   exact ⟨q,hq,hr⟩
+
+/-- A native packed left fold stays finite and has bounded absolute error
+    under public bounds on input length and exact input magnitude. The
+    extra leaf in the magnitude budget is the public zero seed. -/
+theorem nativeLeftSum_error (xs : FloatArray) (n : Nat) (C : Rat)
+    (hC : 0 ≤ C) (hs : xs.size ≤ n)
+    (hb : ∀ x ∈ xs.data.toList, ∃ q : Rat, decodeFloat x = some q ∧ |q| ≤ C)
+    (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
+    (hlimit : (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
+      ((n : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal) :
+    ∃ q : Rat, decodeFloat (nativeLeftSum xs) = some q ∧
+      |(q : ℝ) - ((xs.data.toList.map (fun x => (decodeFloat x).getD 0)).sum : Rat)| ≤
+        2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
+          ((n : ℝ) + 1) * (C : ℝ) := by
+  let t := (ReductionTree.leftChain (0 : Float) xs.data.toList).map Numerics.ofFloat
+  have hleaves : t.leaves = ((0 : Float) :: xs.data.toList).map Numerics.ofFloat := by
+    simp [t, ReductionTree.leaves_leftChain]
+  have hz : decodeFloat (0 : Float) = some 0 := by
+    change some (FloatLib.Numerics.Dyadic.mk
+      (Model.ofNatBits (fmt := FloatFormat.binary64) 0).signBit 0 0).toRat = some 0
+    rw [FloatLib.Numerics.Dyadic.toRat_mk_zero]
+  have hinputs (x : Numerics.Binary64) (hx : x ∈ t.leaves) :
+      ∃ q : Rat, x.toRat? = some q ∧ |q| ≤ C := by
+    rw [hleaves] at hx
+    obtain ⟨y,hy,rfl⟩ := List.mem_map.mp hx
+    rcases List.mem_cons.mp hy with rfl | hy
+    · exact ⟨0,hz,by simpa using hC⟩
+    · exact hb y hy
+  have hfinite (x : Numerics.Binary64) (hx : x ∈ t.leaves) :
+      x.isFinite = true := by
+    obtain ⟨q,hq,_⟩ := hinputs x hx
+    exact Model.Algebraic.isFinite_of_toRat?_eq_some hq
+  have hmag (x : Numerics.Binary64) (hx : x ∈ t.leaves) : |x.toReal| ≤ (C : ℝ) := by
+    obtain ⟨q,hq,hqC⟩ := hinputs x hx
+    rw [Model.Algebraic.toReal_of_toRat?_eq_some hq]
+    exact_mod_cast hqC
+  have hd : t.depth ≤ n := by
+    have hs' : xs.data.size ≤ n := hs
+    simpa [t, ReductionTree.depth_leftChain] using hs'
+  have hlen : t.leaves.length ≤ n + 1 := by
+    rw [hleaves, List.length_map, List.length_cons]
+    have hs' : xs.data.toList.length ≤ n := by
+      simpa using (show xs.data.size ≤ n from hs)
+    exact Nat.add_le_add_right hs' 1
+  have ha : t.sumAbs Model.toReal ≤ ((n : ℝ) + 1) * (C : ℝ) := by
+    apply (reductionSumAbs_le t (C : ℝ) hmag).trans
+    apply mul_le_mul_of_nonneg_right _ (by exact_mod_cast hC)
+    exact_mod_cast hlen
+  obtain ⟨hr,he⟩ := reductionLinearCertificate t n (((n : ℝ) + 1) * (C : ℝ))
+    (by decide) hfinite hd ha hsmall (by simpa only [mul_assoc] using hlimit)
+  have hresult : (Numerics.ofFloat (nativeLeftSum xs)).isFinite = true := by
+    rw [nativeLeftSum_schedule]
+    exact (Model.ReductionTree.InRange.finiteEval (by decide) hr).isFinite_eval
+  obtain ⟨q,hq,hqr⟩ := nativeFloat_decode_of_finite _ hresult
+  refine ⟨q,hq,?_⟩
+  have hdecode (x : Float) (hx : x ∈ xs.data.toList) :
+      (Numerics.ofFloat x).toReal = (((decodeFloat x).getD 0 : Rat) : ℝ) := by
+    obtain ⟨r,hr,_⟩ := hb x hx
+    rw [hr]
+    exact (nativeFloat_decode_real x r hr).2
+  have hsum : (t.leaves.map Model.toReal).sum =
+      (((xs.data.toList.map (fun x => (decodeFloat x).getD 0)).sum : Rat) : ℝ) := by
+    rw [hleaves, List.map_map, List.map_cons, List.sum_cons]
+    change (Numerics.ofFloat (0 : Float)).toReal + _ = _
+    rw [(nativeFloat_decode_real 0 0 hz).2]
+    push_cast
+    rw [zero_add]
+    congr 1
+    simp only [List.map_map]
+    apply List.map_congr_left
+    exact hdecode
+  rw [hsum, ← nativeLeftSum_schedule, hqr] at he
+  simpa only [mul_assoc] using he
 
 end OpenDP
