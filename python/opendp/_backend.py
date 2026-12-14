@@ -639,9 +639,6 @@ class PrivacyGuarantee:
         d = Fraction(delta)
         if not 0 <= d <= 1:
             raise ValueError("delta must be in [0, 1]")
-        # For a denominator outside the ABI, round the *budget* downward.
-        if d.denominator >= 1 << 64:
-            d = Fraction(d.numerator * (1 << 63) // d.denominator, 1 << 63)
         # Convert non-binary64 budgets conservatively, never upward.
         e = float(epsilon)
         if not isinstance(epsilon, float):
@@ -650,6 +647,9 @@ class PrivacyGuarantee:
                 raise ValueError("epsilon outside binary64 range")
             if Fraction(e) > exact:
                 e = math.nextafter(e, -math.inf)
+        if d.denominator >= 1 << 64:
+            return bool(_status("guarantee_allows_f64", self._value._h, _bits(e),
+                                _bits(_budget_float(d))))
         return bool(_status("guarantee_allows", self._value._h, _bits(e),
                             _word(d.numerator), _word(d.denominator)))
 
@@ -657,6 +657,8 @@ class PrivacyGuarantee:
         r = Fraction(rho)
         if r < 0:
             raise ValueError("rho must be nonnegative")
+        if max(r.numerator, r.denominator) >= 1 << 64:
+            return self.allows(PrivacyBudget(zCDP=(r, 0)))
         return bool(_status("guarantee_allows_zcdp", self._value._h,
                             _word(r.numerator), _word(r.denominator)))
 

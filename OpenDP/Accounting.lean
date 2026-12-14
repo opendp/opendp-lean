@@ -1638,6 +1638,31 @@ theorem PrivacyGuarantee.logDeltaBatch_sound (g : PrivacyGuarantee) (p q : Law A
   exact ⟨⟨hn,fun l hl => hf.2 l (hleft.trans hl)⟩,
     ⟨hn,fun l hl => hr.2 l (hright.trans hl)⟩⟩
 
+/-- A direct approximate-DP certificate need not pass through logarithms.
+    In particular, retain it when the requested slack is exactly its slack. -/
+def DirectionalGuarantee.epsilonAtProbabilityDirect (g : DirectionalGuarantee)
+    (delta : Rat) : Option Numerics.Binary64 := do
+  let b ← g.approxDP
+  if b.delta ≤ delta then some b.epsilon else none
+
+theorem DirectionalGuarantee.epsilonAtProbabilityDirect_sound
+    (g : DirectionalGuarantee) (delta : Rat) (p q : Law A) (hg : g.Holds p q)
+    (hd : delta ≤ 1) (v : Numerics.Binary64)
+    (hv : g.epsilonAtProbabilityDirect delta = some v) :
+    (ApproxDP.mk v delta).Holds p q := by
+  cases hb : g.approxDP with
+  | none => simp [epsilonAtProbabilityDirect,hb] at hv
+  | some b =>
+    by_cases hle : b.delta ≤ delta
+    · have he : b.epsilon = v := by simpa [epsilonAtProbabilityDirect,hb,hle] using hv
+      subst v
+      have h := hg.1 b hb
+      refine ⟨h.1,h.2.1,h.2.2.1.trans hle,hd,?_⟩
+      intro e he event
+      exact (h.2.2.2.2 e he event).trans
+        (add_le_add le_rfl (ENNReal.ofReal_le_ofReal (by exact_mod_cast hle)))
+    · simp [epsilonAtProbabilityDirect,hb,hle] at hv
+
 def PrivacyGuarantee.epsilonBatch (g : PrivacyGuarantee) : Curve :=
   symmetricBatch g.forward.epsilonBatch g.reverse.epsilonBatch
 

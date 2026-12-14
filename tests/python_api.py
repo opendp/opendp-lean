@@ -45,6 +45,13 @@ assert not pure.allows_zcdp(0.125)
 assert mixed.allows(0.5, 0.) and mixed.allows_zcdp(0.125)
 assert not changed.allows(0.5, 0.) and changed.allows_zcdp(0.125)
 assert not empty.with_approx_dp(Fraction(1, 2) + Fraction(1, 2**60), 0.).allows(0.5, 0.)
+# Exact binary64 slack must survive both budget checking and inversion.
+tiny = 2.**-100
+bound = empty.with_approx_dp(1., tiny)
+assert bound.allows(dp.PrivacyBudget(approx_dp=(1., tiny)))
+assert bound.epsilon(tiny) == 1.
+assert not bound.allows(1., tiny / 2)
+assert empty.with_zCDP(tiny).allows_zcdp(tiny)
 for bad in (-1., float("nan"), float("inf")):
     try:
         empty.with_zCDP(bad)

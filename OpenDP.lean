@@ -755,6 +755,13 @@ def ffiGuaranteeAllows (v : Value) (eps num den : UInt64) : Option UInt64 := do
     let b : ApproxDP := ⟨Numerics.ofFloat (Float.ofBits eps), (num.toNat : Rat) / (den.toNat : Rat)⟩
     some (if g.allows b then 1 else 0)
 
+-- Binary64 probabilities include subnormals and need not fit a u64 denominator.
+@[export odp_lean_guarantee_allows_f64]
+def ffiGuaranteeAllowsF64 (v : Value) (eps delta : UInt64) : Option UInt64 := do
+  let g ← v.as .guarantee
+  let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
+  return if g.allows ⟨Numerics.ofFloat (Float.ofBits eps),d⟩ then 1 else 0
+
 /-- Reporting direction: 0 bounds both ordered pairs, 1 is forward, 2 reverse.
     Single-direction reports do not fabricate a symmetric guarantee. -/
 def reportCurve (g : PrivacyGuarantee) (direction : UInt8)
@@ -811,13 +818,27 @@ def ffiGuaranteeEpsilonBatch (v logs : Value) (direction : UInt8) : Option Value
 
 @[export odp_lean_guarantee_epsilon_probability_batch]
 def ffiGuaranteeEpsilonProbabilityBatch (v deltas : Value) (direction : UInt8) : Option Value := do
+  let g ← v.as .guarantee
   let xs ← deltas.as .f64Array
   let logs ← xs.data.mapM fun x => do
     let d ← Model.toRat? (Numerics.ofFloat x)
     if d < 0 ∨ 1 < d then none
     else some (Numerics.toFloat (if d = 0 then Model.negInf FloatFormat.binary64
       else if d = 1 then Model.posZero FloatFormat.binary64 else Numerics.probabilityLogLower d))
-  ffiGuaranteeEpsilonBatch v ⟨.f64Array, ⟨logs⟩⟩ direction
+  let result ← ffiGuaranteeEpsilonBatch v ⟨.f64Array, ⟨logs⟩⟩ direction
+  let ys ← result.as .f64Array
+  let bounds ← (xs.data.zip ys.data).mapM fun (x, y) => do
+    let d ← Model.toRat? (Numerics.ofFloat x)
+    let direct := match direction with
+      | 1 => g.forward.epsilonAtProbabilityDirect d
+      | 2 => g.reverse.epsilonAtProbabilityDirect d
+      | _ => do
+        let a ← g.forward.epsilonAtProbabilityDirect d
+        let b ← g.reverse.epsilonAtProbabilityDirect d
+        return Model.maximum a b
+    return Numerics.toFloat (tighterBound (Numerics.ofFloat y)
+      (direct.getD (Model.posInf FloatFormat.binary64)))
+  return ⟨.f64Array, ⟨bounds⟩⟩
 
 @[export odp_lean_guarantee_delta_batch]
 def ffiGuaranteeDeltaBatch (v eps : Value) (direction : UInt8) : Option Value := do
