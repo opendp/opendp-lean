@@ -90,3 +90,8 @@ fn unsigned_vector_noise() -> Fallible<()> {
     assert_eq!(g.invoke(&vec![0, u64::MAX])?.len(), 2);
     Ok(())
 }
+
+#[test]
+fn incompatible_space() {
+    assert!(make_identity(BoolDomain, L2Distance::default()).is_err());
+}

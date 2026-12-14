@@ -59,6 +59,12 @@ for kind, other in (("int64", "nat64"), ("nat64", "int64")):
     assert list(buf) == list(words)
     free_v(v)
 
+# Native compatibility decides which spaces exist.
+assert not lib.odp_space_bool(5)
+assert not lib.odp_space_int(1, 64, 0, 0, 0)
+assert not lib.odp_space_f64_array(5, 0, 1, 0, 0, 0)
+assert not lib.odp_space_nat(255, 0, 0, 0, 0)
+
 # A space is independent of its producing object. Native identity uses the
 # exact descriptors and rejects private inputs outside the declared domain.
 space = lib.odp_space_nat(1, 0, 2, 0, 2)
@@ -85,7 +91,7 @@ assert not invoke(id_bounded, bad)
 free_v(bad)
 free_t(id_bounded)
 
-rows = lib.odp_space_nat_vector(2, 0, 7, 1, 4, 2)
+rows = lib.odp_space_nat_vector(7, 0, 7, 1, 4, 2)
 row_id = lib.odp_space_identity(rows)
 for xs, ok in (([1, 4], True), ([1, 5], False), ([1], False)):
     v = lib.odp_value_nat64_array((u64 * len(xs))(*xs), len(xs))
@@ -99,7 +105,7 @@ lib.odp_space_free(rows)
 free_t(row_id)
 
 # Metadata comes from the native descriptor, not foreign cached parameters.
-space = lib.odp_space_int_vector(1, 64, 7, 2**64 - 4, 4, 2)
+space = lib.odp_space_int_vector(5, 64, 7, 2**64 - 4, 4, 2)
 assert lib.odp_space_carrier_tag(space, c.byref(out)) == 0 and out.value == 5
 assert lib.odp_space_metric_tag(space, c.byref(out)) == 0 and out.value == 5
 assert lib.odp_space_distance_tag(space, c.byref(out)) == 0 and out.value == 10
@@ -112,8 +118,8 @@ lib.odp_space_free(space)
 # exact bounds, optional size and the appropriate distance semantics.
 for make, space in (
     (lib.odp_make_laplace, lib.odp_space_int(0, 64, 3, 2**64 - 4, 4)),
-    (lib.odp_make_laplace, lib.odp_space_int_vector(0, 64, 3, 2**64 - 4, 4, 0)),
-    (lib.odp_make_gaussian, lib.odp_space_int_vector(1, 64, 7, 2**64 - 4, 4, 2)),
+    (lib.odp_make_laplace, lib.odp_space_int_vector(4, 64, 3, 2**64 - 4, 4, 0)),
+    (lib.odp_make_gaussian, lib.odp_space_int_vector(5, 64, 7, 2**64 - 4, 4, 2)),
 ):
     m = make(space, bits(2.0))
     assert m and not make(space, bits(0.0))
@@ -122,7 +128,7 @@ for make, space in (
     for obj in (space, inp):
         lib.odp_space_free(obj)
     free_m(m)
-space = lib.odp_space_int_vector(0, 64, 0, 0, 0, 0)
+space = lib.odp_space_int_vector(4, 64, 0, 0, 0, 0)
 assert not lib.odp_make_gaussian(space, bits(2.0))
 lib.odp_space_free(space)
 
@@ -175,7 +181,7 @@ free_v(v)
 free_m(private)
 
 # Packed float descriptors use the same verified predicate for membership.
-s = lib.odp_space_f64_array(0, 7, 0, bits(-1.0), bits(1.0), 2)
+s = lib.odp_space_f64_array(2, 7, 0, bits(-1.0), bits(1.0), 2)
 assert s and unpack(lib.odp_space_lower(s), lib.odp_value_as_float_bits) == bits(-1.0)
 for xs, ok in (([-1., 1.], True), ([0., math.nan], False), ([0.], False), ([0., 2.], False)):
     v = pack_array((c.c_double * len(xs))(*xs), len(xs))
@@ -184,7 +190,7 @@ for xs, ok in (([-1., 1.], True), ([0., math.nan], False), ([0.], False), ([0., 
 lib.odp_space_free(s)
 
 # Packed float-array ownership and copy semantics.
-s = lib.odp_space_f64_array(0, 0, 1, 0, 0, 0)
+s = lib.odp_space_f64_array(2, 0, 1, 0, 0, 0)
 identity = lib.odp_space_identity(s)
 lib.odp_space_free(s)
 data = (c.c_double * 4)(0.5, -2.0, 3.0, 8.0)
@@ -307,8 +313,8 @@ free_m(gaussian)
 
 # Joint vector mechanisms: shape is checked before sampling, and their
 # different metrics must not be composed merely because the carrier agrees.
-ls = lib.odp_space_int_vector(0, 64, 4, 0, 0, 2)
-gs = lib.odp_space_int_vector(1, 64, 4, 0, 0, 2)
+ls = lib.odp_space_int_vector(4, 64, 4, 0, 0, 2)
+gs = lib.odp_space_int_vector(5, 64, 4, 0, 0, 2)
 l = lib.odp_make_laplace(ls, bits(2.0))
 g = lib.odp_make_gaussian(gs, bits(2.0))
 assert l and g and not lib.odp_measure_pair(l, g)
@@ -340,7 +346,7 @@ free_v(xs)
 # Bulk vector release through checked chaining, including saturation
 # and entropy refills. Use the existing packed-copy ABI.
 n = 2048
-space = lib.odp_space_int_vector(1, 8, 4, 0, 0, n)
+space = lib.odp_space_int_vector(5, 8, 4, 0, 0, n)
 t = lib.odp_space_identity(space)
 g = lib.odp_make_gaussian(space, bits(2.0))
 m = then_measure(t, g)
@@ -358,7 +364,7 @@ free_v(v)
 free_m(m)
 
 # Continuous releases use exact locations and the ordinary noise constructors.
-space = lib.odp_space_rat()
+space = lib.odp_space_rat(10)
 x = lib.odp_value_rat_from_f64_bits(bits(-0.75))
 radius = lib.odp_value_radius(bits(0.5))
 assert space and x and radius

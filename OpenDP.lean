@@ -208,22 +208,38 @@ structure MetricSpec where
   distance : Code
   distance_eq : @Metric.Distance M inst = distance.denote
   tag : UInt64
+  value : M
 
 abbrev registerMetric (M : Type) [mi : Metric M] [me : DecidableEq M]
-    (distance : Code) (hd : Metric.Distance M = distance.denote) (tag : UInt64) : MetricSpec :=
-  ⟨M,mi,me,distance,hd,tag⟩
+    (distance : Code) (hd : Metric.Distance M = distance.denote) (tag : UInt64)
+    (value : M) : MetricSpec :=
+  ⟨M,mi,me,distance,hd,tag,value⟩
 
 abbrev MetricKey.spec : MetricKey → MetricSpec
-  | .absoluteNat => registerMetric (AbsoluteDistance Nat) .nat rfl 0
-  | .absoluteFloat => registerMetric (AbsoluteDistance Float) .float rfl 0
-  | .absoluteRat => registerMetric (AbsoluteDistance Rat) .radius rfl 0
-  | .directional => registerMetric DirectionalDistance (.pair .nat .nat) rfl 1
-  | .length => registerMetric LengthDistance .nat rfl 2
-  | .symmetric => registerMetric SymmetricDistance .nat rfl 7
-  | .l1Nat => registerMetric (L1Distance Nat) .nat rfl 4
-  | .l1Float => registerMetric (L1Distance Float) .float rfl 4
-  | .l2Float => registerMetric (L2Distance Float) .float rfl 5
-  | .discrete => registerMetric DiscreteDistance .bool rfl 6
+  | .absoluteNat => registerMetric (AbsoluteDistance Nat) .nat rfl 0 .unit
+  | .absoluteFloat => registerMetric (AbsoluteDistance Float) .float rfl 8 .unit
+  | .absoluteRat => registerMetric (AbsoluteDistance Rat) .radius rfl 10 .unit
+  | .directional => registerMetric DirectionalDistance (.pair .nat .nat) rfl 1 .unit
+  | .length => registerMetric LengthDistance .nat rfl 2 .unit
+  | .symmetric => registerMetric SymmetricDistance .nat rfl 7 .unit
+  | .l1Nat => registerMetric (L1Distance Nat) .nat rfl 4 .unit
+  | .l1Float => registerMetric (L1Distance Float) .float rfl 9 .unit
+  | .l2Float => registerMetric (L2Distance Float) .float rfl 5 .unit
+  | .discrete => registerMetric DiscreteDistance .bool rfl 6 .unit
+
+/-- A single metric selector namespace for every foreign domain constructor. -/
+def MetricKey.ofSelector : UInt8 → Option MetricKey
+  | 0 => some .absoluteNat
+  | 1 => some .directional
+  | 2 => some .length
+  | 4 => some .l1Nat
+  | 5 => some .l2Float
+  | 6 => some .discrete
+  | 7 => some .symmetric
+  | 8 => some .absoluteFloat
+  | 9 => some .l1Float
+  | 10 => some .absoluteRat
+  | _ => none
 
 abbrev SpaceKey.D (k : SpaceKey) : Type := k.domain.spec.D
 abbrev SpaceKey.M (k : SpaceKey) : Type := k.metric.spec.M
@@ -274,6 +290,28 @@ structure PackedSpace where
   domain : kind.D
   metric : kind.M
   compatible : MetricSpace.compatible domain metric
+
+/-- The canonical compatibility proposition determines whether a domain
+    and metric may be combined. -/
+def SpaceKey.compatibleDecidable (k : SpaceKey) (d : k.D) (m : k.M) :
+    Decidable (MetricSpace.compatible d m) := by
+  rcases k with ⟨dk,mk⟩
+  cases dk <;> cases mk <;>
+    first
+    | exact isTrue True.intro
+    | exact isFalse (fun h => h)
+    | change Decidable (_ = false)
+      infer_instance
+
+def makeSpace (dk : DomainKey) (d : dk.spec.D) (selector : UInt8) : Option PackedSpace := do
+  let mk ← MetricKey.ofSelector selector
+  let k : SpaceKey := ⟨dk,mk⟩
+  let domain : k.D := d
+  let m : k.M := mk.spec.value
+  letI := k.compatibleDecidable domain m
+  if h : @MetricSpace.compatible k.D k.M k.domainInst k.metricInst k.spaceInst domain m then
+    some ⟨k,domain,m,h⟩
+  else none
 
 def PackedSpace.info (s : PackedSpace) : DomainInfo := s.kind.domain.spec.info s.domain
 
@@ -787,11 +825,7 @@ def publicUnsignedDomain (width : UInt8) (flags : Nat) (lo hi : UInt64) :
 def ffiSpaceNat (metric width flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 4 then none else
   let d ← publicUnsignedDomain width flags.toNat lo hi
-  match metric with
-  | 0 => some ⟨⟨.nat,.absoluteNat⟩,d,.unit,True.intro⟩
-  | 1 => some ⟨⟨.nat,.directional⟩,d,.unit,True.intro⟩
-  | 2 => some ⟨⟨.nat,.absoluteFloat⟩,d,.unit,True.intro⟩
-  | _ => none
+  makeSpace .nat d metric
 
 def publicSignedDomain (width : UInt8) (flags : Nat) (lo hi : UInt64) :
     Option (IntDomain Int) := do
@@ -807,22 +841,14 @@ def publicSignedDomain (width : UInt8) (flags : Nat) (lo hi : UInt64) :
 def ffiSpaceInt (metric width flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 4 then none else
   let d ← publicSignedDomain width flags.toNat lo hi
-  match metric with
-  | 0 => some ⟨⟨.int,.absoluteNat⟩,d,.unit,True.intro⟩
-  | 1 => some ⟨⟨.int,.absoluteFloat⟩,d,.unit,True.intro⟩
-  | _ => none
+  makeSpace .int d metric
 
 @[export odp_lean_space_nat_vector]
 def ffiSpaceNatVector (metric width flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 8 then none else
   let element ← publicUnsignedDomain width flags.toNat lo hi
   let d : VectorDomain (IntDomain Nat) := ⟨element,if flags.toNat ≥ 4 then some size.toNat else none⟩
-  match metric with
-  | 0 => some ⟨⟨.natList,.l1Nat⟩,d,.unit,True.intro⟩
-  | 1 => some ⟨⟨.natList,.l2Float⟩,d,.unit,True.intro⟩
-  | 2 => some ⟨⟨.natList,.symmetric⟩,d,.unit,True.intro⟩
-  | 3 => some ⟨⟨.natList,.l1Float⟩,d,.unit,True.intro⟩
-  | _ => none
+  makeSpace .natList d metric
 
 @[export odp_lean_space_int_vector]
 def ffiSpaceIntVector (metric width flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
@@ -830,17 +856,11 @@ def ffiSpaceIntVector (metric width flags : UInt8) (lo hi size : UInt64) : Optio
   let element ← publicSignedDomain width flags.toNat lo hi
   let d : VectorDomain (IntDomain Int) :=
     ⟨element,if flags.toNat ≥ 4 then some size.toNat else none⟩
-  match metric with
-  | 0 => some ⟨⟨.intList,.l1Nat⟩,d,.unit,True.intro⟩
-  | 1 => some ⟨⟨.intList,.l2Float⟩,d,.unit,True.intro⟩
-  | 2 => some ⟨⟨.intList,.symmetric⟩,d,.unit,True.intro⟩
-  | 3 => some ⟨⟨.intList,.l1Float⟩,d,.unit,True.intro⟩
-  | _ => none
+  makeSpace .intList d metric
 
 /-- Exact-rational intermediate space for noise addition. -/
 @[export odp_lean_space_rat]
-def ffiSpaceRat : Unit → PackedSpace := fun _ =>
-  ⟨⟨.rat,.absoluteRat⟩,{},.unit,True.intro⟩
+def ffiSpaceRat (metric : UInt8) : Option PackedSpace := makeSpace .rat {} metric
 
 @[export odp_lean_value_rat_from_f64_bits]
 def ffiRatFromF64Bits (bits : UInt64) : Option Value := do
@@ -848,7 +868,7 @@ def ffiRatFromF64Bits (bits : UInt64) : Option Value := do
   return ⟨.rat,q⟩
 
 @[export odp_lean_space_bool]
-def ffiSpaceBool : Unit → PackedSpace := fun _ => ⟨⟨.bool,.discrete⟩,.all,.unit,True.intro⟩
+def ffiSpaceBool (metric : UInt8) : Option PackedSpace := makeSpace .bool .all metric
 
 @[export odp_lean_space_f64_array]
 def ffiSpaceFloatArray (metric flags nan : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
@@ -858,20 +878,16 @@ def ffiSpaceFloatArray (metric flags nan : UInt8) (lo hi size : UInt64) : Option
   if (flags.toNat % 2 = 1 && l.isNaN) || (flags.toNat / 2 % 2 = 1 && u.isNaN) then none else
   let b ← publicBounds flags.toNat l u
   let d : FloatArrayDomain := ⟨⟨b, nan == 1⟩, if flags.toNat ≥ 4 then some size.toNat else none⟩
-  match metric with
-  | 0 => some ⟨⟨.f64Array,.length⟩,d,.unit,True.intro⟩
-  | 1 => if hc : d.elementDomain.nan = false then some ⟨⟨.f64Array,.l1Float⟩,d,.unit,hc⟩ else none
-  | 2 => if hc : d.elementDomain.nan = false then some ⟨⟨.f64Array,.l2Float⟩,d,.unit,hc⟩ else none
-  | _ => none
+  makeSpace .f64Array d metric
 
 @[export odp_lean_space_float]
-def ffiSpaceFloat (flags nan : UInt8) (lo hi : UInt64) : Option PackedSpace := do
-  if flags.toNat ≥ 4 || nan != 0 then none else
+def ffiSpaceFloat (metric flags nan : UInt8) (lo hi : UInt64) : Option PackedSpace := do
+  if flags.toNat ≥ 4 || nan > 1 then none else
   let l := Float.ofBits lo
   let u := Float.ofBits hi
   if (flags.toNat % 2 = 1 && l.isNaN) || (flags.toNat / 2 % 2 = 1 && u.isNaN) then none else
   let b ← publicBounds flags.toNat l u
-  some ⟨⟨.float,.absoluteFloat⟩,⟨b,false⟩,.unit,rfl⟩
+  makeSpace .float ⟨b,nan == 1⟩ metric
 
 @[export odp_lean_value_float_bits]
 def ffiFloatBits (bits : UInt64) : Value := ⟨.float,Float.ofBits bits⟩

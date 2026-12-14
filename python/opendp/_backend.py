@@ -367,12 +367,7 @@ class Space(_Owned):
 
     @property
     def metric(self):
-        tag = _status("space_metric_tag", self._h)
-        if tag == Metric.ABSOLUTE and self._distance == _Code.FLOAT:
-            return Metric.ABSOLUTE_FLOAT
-        if tag == Metric.L1 and self._distance == _Code.FLOAT:
-            return Metric.L1_FLOAT
-        return Metric(tag)
+        return Metric(_status("space_metric_tag", self._h))
 
     @property
     def domain(self):
@@ -407,38 +402,30 @@ def make_space(domain, metric):
         raise TypeError("expected metric descriptor")
     vector = isinstance(domain, VectorDomain)
     atom = domain.element_domain if vector else domain
-    if not vector and isinstance(atom, BoolDomain) and metric == Metric.DISCRETE:
-        return Space(_call("space_bool"))
+    if not vector and isinstance(atom, BoolDomain):
+        return Space(_call("space_bool", metric))
     if not isinstance(atom, (IntDomain, FloatDomain)):
-        raise OpenDPError("unsupported domain/metric pair")
+        raise OpenDPError("unsupported domain")
     lo, hi = atom.bounds if atom.bounds is not None else (None, None)
     size = domain.size if vector else None
     flags = int(lo is not None) + 2 * int(hi is not None) + 4 * int(size is not None)
+    n = _word(0 if size is None else size)
     if isinstance(atom, FloatDomain):
+        if atom.T is not float:
+            raise OpenDPError("unsupported floating-point carrier")
         a, b = (_bits(0. if x is None else x) for x in (lo, hi))
-        if atom.T is float:
-            if not vector and metric == Metric.ABSOLUTE_FLOAT:
-                return Space(_call("space_float", flags, atom.nan, a, b))
-            if vector and metric in (Metric.LENGTH, Metric.L1_FLOAT, Metric.L2):
-                family = {Metric.LENGTH: 0, Metric.L1_FLOAT: 1, Metric.L2: 2}[metric]
-                return Space(_call("space_f64_array", family, flags, atom.nan, a, b, _word(0 if size is None else size)))
-        raise OpenDPError("unsupported floating-point domain/metric pair")
+        if vector:
+            return Space(_call("space_f64_array", metric, flags, atom.nan, a, b, n))
+        return Space(_call("space_float", metric, flags, atom.nan, a, b))
     if atom.T is not Nat and atom.T not in _SIGNED_WIDTH and atom.T not in _UNSIGNED_WIDTH:
         raise OpenDPError("unsupported integer carrier")
     signed = atom.T in _SIGNED_WIDTH
     width = _signed_width(atom.T) if signed else _UNSIGNED_WIDTH.get(atom.T, 0)
     a, b = (_word(0 if x is None else x, signed) for x in (lo, hi))
+    family = "space_int" if signed else "space_nat"
     if vector:
-        n = _word(0 if size is None else size)
-        if metric in (Metric.L1, Metric.L2, Metric.SYMMETRIC, Metric.L1_FLOAT):
-            family = {Metric.L1: 0, Metric.L2: 1, Metric.SYMMETRIC: 2, Metric.L1_FLOAT: 3}[metric]
-            return Space(_call("space_int_vector" if signed else "space_nat_vector", family, width, flags, a, b, n))
-    elif not signed and metric in (Metric.ABSOLUTE, Metric.DIRECTIONAL, Metric.ABSOLUTE_FLOAT):
-        family = {Metric.ABSOLUTE: 0, Metric.DIRECTIONAL: 1, Metric.ABSOLUTE_FLOAT: 2}[metric]
-        return Space(_call("space_nat", family, width, flags, a, b))
-    elif signed and metric in (Metric.ABSOLUTE, Metric.ABSOLUTE_FLOAT):
-        return Space(_call("space_int", int(metric == Metric.ABSOLUTE_FLOAT), width, flags, a, b))
-    raise OpenDPError("unsupported domain/metric pair")
+        return Space(_call(family + "_vector", metric, width, flags, a, b, n))
+    return Space(_call(family, metric, width, flags, a, b))
 
 
 def _space(domain, metric=None):
