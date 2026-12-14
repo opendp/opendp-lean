@@ -43,10 +43,6 @@ def ffiDomainNat (width flags : UInt8) (lo hi : UInt64) : Option PackedDomain :=
   let d ← publicUnsignedDomain width flags.toNat lo hi
   return ⟨.nat,d⟩
 
-@[export odp_lean_space_nat]
-def ffiSpaceNat (metric width flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
-  ffiSpaceNew (← ffiDomainNat width flags lo hi) metric
-
 def publicSignedDomain (width : UInt8) (flags : Nat) (lo hi : UInt64) :
     Option (IntDomain Int) := do
   if !supportedSignedWidth width then none else
@@ -63,20 +59,12 @@ def ffiDomainInt (width flags : UInt8) (lo hi : UInt64) : Option PackedDomain :=
   let d ← publicSignedDomain width flags.toNat lo hi
   return ⟨.int,d⟩
 
-@[export odp_lean_space_int]
-def ffiSpaceInt (metric width flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
-  ffiSpaceNew (← ffiDomainInt width flags lo hi) metric
-
 @[export odp_lean_domain_nat_vector]
 def ffiDomainNatVector (width flags : UInt8) (lo hi size : UInt64) : Option PackedDomain := do
   if flags.toNat ≥ 8 then none else
   let element ← publicUnsignedDomain width flags.toNat lo hi
   let d : VectorDomain (IntDomain Nat) := ⟨element,if flags.toNat ≥ 4 then some size.toNat else none⟩
   return ⟨.natList,d⟩
-
-@[export odp_lean_space_nat_vector]
-def ffiSpaceNatVector (metric width flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
-  ffiSpaceNew (← ffiDomainNatVector width flags lo hi size) metric
 
 @[export odp_lean_domain_int_vector]
 def ffiDomainIntVector (width flags : UInt8) (lo hi size : UInt64) : Option PackedDomain := do
@@ -86,13 +74,9 @@ def ffiDomainIntVector (width flags : UInt8) (lo hi size : UInt64) : Option Pack
     ⟨element,if flags.toNat ≥ 4 then some size.toNat else none⟩
   return ⟨.intList,d⟩
 
-@[export odp_lean_space_int_vector]
-def ffiSpaceIntVector (metric width flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
-  ffiSpaceNew (← ffiDomainIntVector width flags lo hi size) metric
-
 /-- Exact-rational intermediate space for noise addition. -/
-@[export odp_lean_space_rat]
-def ffiSpaceRat (metric : UInt8) : Option PackedSpace := makeSpace .rat {} metric
+@[export odp_lean_domain_rat]
+def ffiDomainRat (_ : Unit) : PackedDomain := ⟨.rat,{}⟩
 
 @[export odp_lean_value_rat_from_f64_bits]
 def ffiRatFromF64Bits (bits : UInt64) : Option Value := do
@@ -101,9 +85,6 @@ def ffiRatFromF64Bits (bits : UInt64) : Option Value := do
 
 @[export odp_lean_domain_bool]
 def ffiDomainBool (_ : Unit) : PackedDomain := ⟨.bool,.all⟩
-
-@[export odp_lean_space_bool]
-def ffiSpaceBool (metric : UInt8) : Option PackedSpace := ffiSpaceNew (ffiDomainBool ()) metric
 
 @[export odp_lean_domain_f64_array]
 def ffiDomainFloatArray (flags nan : UInt8) (lo hi size : UInt64) : Option PackedDomain := do
@@ -115,10 +96,6 @@ def ffiDomainFloatArray (flags nan : UInt8) (lo hi size : UInt64) : Option Packe
   let d : FloatArrayDomain := ⟨⟨b, nan == 1⟩, if flags.toNat ≥ 4 then some size.toNat else none⟩
   return ⟨.f64Array,d⟩
 
-@[export odp_lean_space_f64_array]
-def ffiSpaceFloatArray (metric flags nan : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
-  ffiSpaceNew (← ffiDomainFloatArray flags nan lo hi size) metric
-
 @[export odp_lean_domain_float]
 def ffiDomainFloat (flags nan : UInt8) (lo hi : UInt64) : Option PackedDomain := do
   if flags.toNat ≥ 4 || nan > 1 then none else
@@ -127,10 +104,6 @@ def ffiDomainFloat (flags nan : UInt8) (lo hi : UInt64) : Option PackedDomain :=
   if (flags.toNat % 2 = 1 && l.isNaN) || (flags.toNat / 2 % 2 = 1 && u.isNaN) then none else
   let b ← publicBounds flags.toNat l u
   return ⟨.float,⟨b,nan == 1⟩⟩
-
-@[export odp_lean_space_float]
-def ffiSpaceFloat (metric flags nan : UInt8) (lo hi : UInt64) : Option PackedSpace := do
-  ffiSpaceNew (← ffiDomainFloat flags nan lo hi) metric
 
 def publicFloat32Domain (flags nan : UInt8) (lo hi : UInt64) :
     Option (FloatDomain Float32) := do
@@ -147,19 +120,11 @@ def ffiDomainFloat32 (flags nan : UInt8) (lo hi : UInt64) : Option PackedDomain 
   let d ← publicFloat32Domain flags nan lo hi
   return ⟨.float32,d⟩
 
-@[export odp_lean_space_float32]
-def ffiSpaceFloat32 (metric flags nan : UInt8) (lo hi : UInt64) : Option PackedSpace := do
-  ffiSpaceNew (← ffiDomainFloat32 flags nan lo hi) metric
-
 @[export odp_lean_domain_f32_list]
 def ffiDomainF32List (flags nan : UInt8) (lo hi size : UInt64) : Option PackedDomain := do
   if flags.toNat ≥ 8 then none else
   let element ← publicFloat32Domain flags nan lo hi
   return ⟨.f32List,⟨element,if flags.toNat ≥ 4 then some size.toNat else none⟩⟩
-
-@[export odp_lean_space_f32_list]
-def ffiSpaceF32List (metric flags nan : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
-  ffiSpaceNew (← ffiDomainF32List flags nan lo hi size) metric
 
 @[export odp_lean_value_float32_bits]
 def ffiFloat32Bits (bits : UInt64) : Option Value :=

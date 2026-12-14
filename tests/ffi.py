@@ -47,6 +47,15 @@ def measure_map(*args):
     return result(lib.odp_measure_map, *args)
 free_m = lib.odp_measure_free
 
+def make_space(kind, metric, *args):
+    domain = getattr(lib, "odp_domain_" + kind)(*args)
+    if not domain:
+        return None
+    try:
+        return lib.odp_space_new(domain, metric)
+    finally:
+        lib.odp_domain_free(domain)
+
 def bits(x):
     return struct.unpack('=Q', struct.pack('=d', x))[0]
 
@@ -83,20 +92,20 @@ free_v(nan)
 lib.odp_domain_free(domain)
 
 # Native compatibility decides which spaces exist.
-assert not lib.odp_space_bool(5)
-assert not lib.odp_space_int(1, 64, 0, 0, 0)
-assert not lib.odp_space_f64_array(5, 0, 1, 0, 0, 0)
-assert not lib.odp_space_nat(255, 0, 0, 0, 0)
+assert not make_space("bool", 5)
+assert not make_space("int", 1, 64, 0, 0, 0)
+assert not make_space("f64_array", 5, 0, 1, 0, 0, 0)
+assert not make_space("nat", 255, 0, 0, 0, 0)
 
 # A space is independent of its producing object. Native identity uses the
 # exact descriptors and rejects private inputs outside the declared domain.
-space = lib.odp_space_nat(1, 0, 2, 0, 2)
-bounded_space = lib.odp_space_nat(1, 0, 2, 0, 2)
-wrong_metric = lib.odp_space_nat(0, 0, 2, 0, 2)
+space = make_space("nat", 1, 0, 2, 0, 2)
+bounded_space = make_space("nat", 1, 0, 2, 0, 2)
+wrong_metric = make_space("nat", 0, 0, 2, 0, 2)
 assert space and bounded_space and wrong_metric
 assert lib.odp_space_equal(space, bounded_space, c.byref(out)) == 0 and out.value == 1
 assert lib.odp_space_equal(space, wrong_metric, c.byref(out)) == 0 and out.value == 0
-assert not lib.odp_space_nat(1, 0, 3, 3, 2)
+assert not make_space("nat", 1, 0, 3, 3, 2)
 id_bounded = lib.odp_space_identity(space)
 a, b, c1 = pack_nat(6), pack_nat(7), pack_nat(5)
 d_in = pair(a, a)
@@ -114,7 +123,7 @@ expect_error(lib.odp_dyn_invoke, 12, id_bounded, bad)
 free_v(bad)
 free_t(id_bounded)
 
-rows = lib.odp_space_nat_vector(7, 0, 7, 1, 4, 2)
+rows = make_space("nat_vector", 7, 0, 7, 1, 4, 2)
 row_id = lib.odp_space_identity(rows)
 for xs, ok in (([1, 4], True), ([1, 5], False), ([1], False)):
     v = lib.odp_value_nat64_array((u64 * len(xs))(*xs), len(xs))
@@ -128,7 +137,7 @@ lib.odp_space_free(rows)
 free_t(row_id)
 
 # Metadata comes from the native descriptor, not foreign cached parameters.
-space = lib.odp_space_int_vector(5, 64, 7, 2**64 - 4, 4, 2)
+space = make_space("int_vector", 5, 64, 7, 2**64 - 4, 4, 2)
 assert lib.odp_space_carrier_tag(space, c.byref(out)) == 0 and out.value == 5
 assert lib.odp_space_metric_tag(space, c.byref(out)) == 0 and out.value == 5
 assert lib.odp_space_distance_tag(space, c.byref(out)) == 0 and out.value == 10
@@ -140,9 +149,9 @@ lib.odp_space_free(space)
 # The same public noise constructor dispatches by input space, retaining
 # exact bounds, optional size and the appropriate distance semantics.
 for make, space in (
-    (lib.odp_make_laplace, lib.odp_space_int(0, 64, 3, 2**64 - 4, 4)),
-    (lib.odp_make_laplace, lib.odp_space_int_vector(4, 64, 3, 2**64 - 4, 4, 0)),
-    (lib.odp_make_gaussian, lib.odp_space_int_vector(5, 64, 7, 2**64 - 4, 4, 2)),
+    (lib.odp_make_laplace, make_space("int", 0, 64, 3, 2**64 - 4, 4)),
+    (lib.odp_make_laplace, make_space("int_vector", 4, 64, 3, 2**64 - 4, 4, 0)),
+    (lib.odp_make_gaussian, make_space("int_vector", 5, 64, 7, 2**64 - 4, 4, 2)),
 ):
     m = make(space, bits(2.0))
     zero = make(space, bits(0.0))
@@ -153,17 +162,17 @@ for make, space in (
     for obj in (space, inp):
         lib.odp_space_free(obj)
     free_m(m)
-space = lib.odp_space_int_vector(4, 64, 0, 0, 0, 0)
+space = make_space("int_vector", 4, 64, 0, 0, 0, 0)
 assert not lib.odp_make_gaussian(space, bits(2.0))
 lib.odp_space_free(space)
 
 # Different carrier widths are different spaces even with equal user bounds.
-small = lib.odp_space_int(0, 8, 0, 0, 0)
-wide = lib.odp_space_int(0, 16, 0, 0, 0)
+small = make_space("int", 0, 8, 0, 0, 0)
+wide = make_space("int", 0, 16, 0, 0, 0)
 assert lib.odp_space_integer_width(small, c.byref(out)) == 0 and out.value == 8
 assert lib.odp_space_equal(small, wide, c.byref(out)) == 0 and out.value == 0
-assert not lib.odp_space_int(0, 8, 2, 0, 128)
-assert not lib.odp_space_int(0, 7, 0, 0, 0)
+assert not make_space("int", 0, 8, 2, 0, 128)
+assert not make_space("int", 0, 7, 0, 0, 0)
 m = lib.odp_make_laplace(small, bits(2.0))
 v = lib.odp_value_int64_bits(128)
 expect_error(lib.odp_measure_invoke, 12, m, v)
@@ -173,14 +182,14 @@ lib.odp_space_free(small)
 lib.odp_space_free(wide)
 
 # Checked composition, ownership, and descriptor equality on supported mechanisms.
-space = lib.odp_space_int(0, 8, 3, 2**64 - 4, 4)
+space = make_space("int", 0, 8, 3, 2**64 - 4, 4)
 t = lib.odp_space_identity(space)
 s = lib.odp_dyn_output_space(t)
 u = lib.odp_space_identity(s)
 p = chain(t, u)
 assert p
 m = lib.odp_make_laplace(s, bits(2.0))
-wrong = lib.odp_space_int(0, 16, 3, 2**64 - 4, 4)
+wrong = make_space("int", 0, 16, 3, 2**64 - 4, 4)
 other = lib.odp_make_laplace(wrong, bits(2.0))
 failed = lib.odp_then_measurement.argtypes[-1]._type_()
 assert lib.odp_then_measurement(p, other, c.byref(failed)) == 3
@@ -208,7 +217,7 @@ free_v(v)
 free_m(private)
 
 # Packed float descriptors use the same verified predicate for membership.
-s = lib.odp_space_f64_array(2, 7, 0, bits(-1.0), bits(1.0), 2)
+s = make_space("f64_array", 2, 7, 0, bits(-1.0), bits(1.0), 2)
 assert s and unpack(lib.odp_space_lower(s), lib.odp_value_as_float_bits) == bits(-1.0)
 for xs, ok in (([-1., 1.], True), ([0., math.nan], False), ([0.], False), ([0., 2.], False)):
     v = pack_array((c.c_double * len(xs))(*xs), len(xs))
@@ -217,7 +226,7 @@ for xs, ok in (([-1., 1.], True), ([0., math.nan], False), ([0.], False), ([0., 
 lib.odp_space_free(s)
 
 # Packed float-array ownership and copy semantics.
-s = lib.odp_space_f64_array(2, 0, 1, 0, 0, 0)
+s = make_space("f64_array", 2, 0, 1, 0, 0, 0)
 identity = lib.odp_space_identity(s)
 lib.odp_space_free(s)
 data = (c.c_double * 4)(0.5, -2.0, 3.0, 8.0)
@@ -242,7 +251,7 @@ for word in (0, 1, (1 << 63) - 1, 1 << 63, (1 << 64) - 1):
     assert as_nat(v, c.byref(out)) != 0
     assert unpack(v, as_int) == word
 
-scalar = lib.odp_space_int(0, 64, 0, 0, 0)
+scalar = make_space("int", 0, 64, 0, 0, 0)
 for invalid_scale in (-1.0, math.inf, math.nan):
     assert not lib.odp_make_laplace(scalar, bits(invalid_scale))
 noise = lib.odp_make_laplace(scalar, bits(3.0))
@@ -340,8 +349,8 @@ free_m(gaussian)
 
 # Joint vector mechanisms: shape is checked before sampling, and their
 # different metrics must not be composed merely because the carrier agrees.
-ls = lib.odp_space_int_vector(4, 64, 4, 0, 0, 2)
-gs = lib.odp_space_int_vector(5, 64, 4, 0, 0, 2)
+ls = make_space("int_vector", 4, 64, 4, 0, 0, 2)
+gs = make_space("int_vector", 5, 64, 4, 0, 0, 2)
 l = lib.odp_make_laplace(ls, bits(2.0))
 g = lib.odp_make_gaussian(gs, bits(2.0))
 assert l and g
@@ -376,7 +385,7 @@ free_v(xs)
 # Bulk vector release through checked chaining, including saturation
 # and entropy refills. Use the existing packed-copy ABI.
 n = 2048
-space = lib.odp_space_int_vector(5, 8, 4, 0, 0, n)
+space = make_space("int_vector", 5, 8, 4, 0, 0, n)
 t = lib.odp_space_identity(space)
 g = lib.odp_make_gaussian(space, bits(2.0))
 m = then_measure(t, g)
@@ -394,7 +403,7 @@ free_v(v)
 free_m(m)
 
 # Continuous releases use exact locations and the ordinary noise constructors.
-space = lib.odp_space_rat(10)
+space = make_space("rat", 10)
 x = lib.odp_value_rat_from_f64_bits(bits(-0.75))
 radius = lib.odp_value_radius(bits(0.5))
 assert space and x and radius
@@ -422,7 +431,7 @@ free_v(radius)
 lib.odp_space_free(space)
 
 # Exact RDP filtering retains both order coordinates in one native state.
-space = lib.odp_space_int(0, 64, 0, 0, 0)
+space = make_space("int", 0, 64, 0, 0, 0)
 odo = lib.odp_make_odometer(space)
 radius = pack_nat(1)
 orders = pack_array((c.c_double * 2)(2, 4), 2)
@@ -449,7 +458,7 @@ free_v(odo)
 lib.odp_space_free(space)
 
 # Scalar privacy filters charge actual cost rather than reserving a fixed slot.
-space = lib.odp_space_int(0, 64, 0, 0, 0)
+space = make_space("int", 0, 64, 0, 0, 0)
 odo = lib.odp_make_odometer(space)
 radius, v = pack_nat(1), pack_int(0)
 for concentrated, make, cap, scales in (
@@ -481,7 +490,7 @@ lib.odp_space_free(space)
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 barrier = Barrier(4)
-s = lib.odp_space_int(0, 32, 0, 0, 0)
+s = make_space("int", 0, 32, 0, 0, 0)
 t = lib.odp_space_identity(s)
 lib.odp_space_free(s)
 v = pack_int(42)
