@@ -50,17 +50,17 @@ theorem poissonRelease_neighbor_bound [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (e d : Rat) (he : 0 ≤ e) (hdelta : 0 ≤ d)
+    (e : Rat) (d : ℝ) (he : 0 ≤ e) (hdelta : 0 ≤ d)
     (hbound : ∀ u v, Domain.member m.inputDomain u → Domain.member m.inputDomain v →
       SymmetricClose u v 1 → ∀ event,
       Law.mass (m.eval u).law event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*
-        Law.mass (m.eval v).law event+slack d)
+        Law.mass (m.eval v).law event+ENNReal.ofReal d)
     (x : Domain.Carrier D) (xs : List (Domain.Carrier D))
     (hx : Domain.member m.inputDomain.elementDomain x)
     (hxs : Domain.member m.inputDomain xs) (event : B → Bool) :
     let q : Rat := (num : Rat)/den
     let c := ENNReal.ofReal (1+(q : ℝ)*(Real.exp (e : ℝ)-1))
-    let d := slack (q*d)
+    let d := ENNReal.ofReal ((q : ℝ)*d)
     let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
     let r : Law B := ((poissonSample num den hd hn (x::xs)).bind m.eval).law
     r.mass event ≤ c*p.mass event+d ∧ p.mass event ≤ c*r.mass event+d := by
@@ -76,7 +76,6 @@ theorem poissonRelease_neighbor_bound [Domain D]
     · simpa [h] using hx
     · exact hu.2 a h
   have he' : 0 ≤ (e : ℝ) := by exact_mod_cast he
-  have hd' : 0 ≤ (d : ℝ) := by exact_mod_cast hdelta
   let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
   let r : Law B := ((poissonSample num den hd hn xs).bind (fun u => m.eval (x::u))).law
   have hp : p.IsProbability :=
@@ -84,24 +83,24 @@ theorem poissonRelease_neighbor_bound [Domain D]
   have hr : r.IsProbability :=
     poissonRelease_normalized m.inputDomain hsize num den hd hn xs
       (fun u => m.eval (x::u)) hxs (fun u hu => m.normalized _ (hcons u hu))
-  have hrp : r.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*p.mass event+slack d := by
+  have hrp : r.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*p.mass event+ENNReal.ofReal d := by
     apply poissonRelease_bound
     intro u hu
     have hm := poissonSample_member _ hsize _ _ hd hn xs u hxs hu
     have hc : SymmetricClose (x::u) u 1 :=
       ⟨u,[x],[],by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp,by simp⟩
     exact hbound _ _ (hcons u hm) hm hc event
-  have hpr : p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*r.mass event+slack d := by
+  have hpr : p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*r.mass event+ENNReal.ofReal d := by
     apply poissonRelease_bound
     intro u hu
     have hm := poissonSample_member _ hsize _ _ hd hn xs u hxs hu
     have hc : SymmetricClose u (x::u) 1 :=
       ⟨u,[],[x],by simp,by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp⟩
     exact hbound _ _ hm (hcons u hm) hc event
-  have h := Law.poissonAmplify q (Real.exp (e : ℝ)) (d : ℝ) p r
-    hq hq1 (by simpa using Real.exp_le_exp.mpr he') hd' hp hr event hrp hpr
+  have h := Law.poissonAmplify q (Real.exp (e : ℝ)) d p r
+    hq hq1 (by simpa using Real.exp_le_exp.mpr he') hdelta hp hr event hrp hpr
   rw [poissonRelease_cons_mixture]
-  simpa only [q,p,r,slack,Rat.cast_mul] using h
+  simpa only [q,p,r] using h
 
 
 /-- The forward sample-level certificate applies in both directions
@@ -127,9 +126,14 @@ theorem poissonRelease_neighbor [Domain D]
     have hh := hv.2.1
     rw [decode_epsilon _ _ he] at hh
     exact_mod_cast hh
-  refine poissonRelease_neighbor_bound m hsize num den hd hn e b.delta he0 hv.2.2.1 ?_ x xs hx hxs event
-  intro u v hu hv hc ev
-  exact ((m.private' u v (1 : Nat) hu hv hc).1.1 b hb).2.2.2.2 _
-    (by rw [decode_epsilon _ _ he]) ev
+  have hd0 : 0 ≤ (b.delta : ℝ) := by exact_mod_cast hv.2.2.1
+  have hbound (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
+      (hv : Domain.member m.inputDomain v) (hc : SymmetricClose u v 1) (ev : B → Bool) :
+      Law.mass (m.eval u).law ev ≤ ENNReal.ofReal (Real.exp (e : ℝ)) *
+        Law.mass (m.eval v).law ev+ENNReal.ofReal (b.delta : ℝ) :=
+    ((m.private' u v (1 : Nat) hu hv hc).1.1 b hb).2.2.2.2 _
+      (by rw [decode_epsilon _ _ he]) ev
+  simpa only [slack,Rat.cast_mul] using
+    poissonRelease_neighbor_bound m hsize num den hd hn e (b.delta : ℝ) he0 hd0 hbound x xs hx hxs event
 
 end OpenDP
