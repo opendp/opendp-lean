@@ -1,4 +1,4 @@
-import OpenDP.Transformations
+import OpenDP
 
 open OpenDP
 
@@ -27,3 +27,21 @@ def wide : IntDomain Int := {carrierBounds := signedCarrierBounds 16}
 def f := identity narrow (AbsoluteDistance.unit : AbsoluteDistance Nat) True.intro
 example : (chain f f).isSome = true := by decide
 example : (chain f (identity wide (AbsoluteDistance.unit : AbsoluteDistance Nat) True.intro)).isSome = false := by decide
+
+-- Independent keys recover existing generic instances without a space registration.
+open OpenDP.Dynamic in
+example : (SpaceKey.spaceInst ⟨.natList,.symmetric⟩) =
+    (inferInstance : MetricSpace (VectorDomain (IntDomain Nat)) SymmetricDistance) := rfl
+
+open OpenDP.Dynamic in
+example : (SpaceKey.spaceInst ⟨.f64Array,.l2Float⟩) =
+    (inferInstance : MetricSpace FloatArrayDomain (L2Distance Float)) := rfl
+
+-- An unsupported pair cannot furnish the required compatibility proof.
+open OpenDP.Dynamic in
+example (s : PackedSpace) (h : s.kind = ⟨.bool,.l2Float⟩) : False := by
+  cases s with
+  | mk k d m hc =>
+    change k = ⟨.bool,.l2Float⟩ at h
+    subst k
+    exact hc
