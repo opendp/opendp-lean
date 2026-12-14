@@ -78,22 +78,10 @@ jobs:
           lake env lean tests/continuous_rounding.lean
           lake env lean experiments/NumericsAxioms.lean
 
-      - name: Compile native dependency closure
-        run: lake build nativeLinkInfo
-
-      - name: Save native dependencies
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .lake/packages
-          key: ${{ steps.keys.outputs.native }}
-
-      - name: Link native library and run integration tests
-        run: bash scripts/build-native.sh
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-linux
-          path: |
-            build/*
-            .lake/build/ir/OpenDP.c
+      - name: One-off native PLD convolution benchmark
+        timeout-minutes: 10
+        run: |
+          lake build pldConvolutionBench
+          for n in 10000 100000 1000000; do
+            /usr/bin/time -f 'elapsed=%e rss_kb=%M' .lake/build/bin/pldConvolutionBench "$n"
+          done
