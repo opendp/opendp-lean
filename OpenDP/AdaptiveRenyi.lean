@@ -833,6 +833,156 @@ theorem renyiCapTable_sound (orders : Array Numerics.Binary64) (caps : Vector Ra
       (mul_le_mul_of_nonneg_left hle (sub_nonneg.mpr ha'.le))))
   · simp [tableCurve,he] at hy
 
+/-- Remaining mixture slack after spending a public prefix. -/
+def remainingMixtureSlack (cap spent : Rat) : Rat :=
+  (cap-spent)/(1-spent)
+
+theorem remainingMixtureSlack_valid (cap spent : Rat)
+    (hc : spent ≤ cap) (hcap : cap < 1) :
+    0 ≤ remainingMixtureSlack cap spent ∧ remainingMixtureSlack cap spent ≤ 1 := by
+  have hp : 0 < 1-spent := by linarith
+  refine ⟨div_nonneg (sub_nonneg.mpr hc) hp.le,?_⟩
+  exact (div_le_iff₀ hp).mpr (by linarith)
+
+theorem remainingMixtureSlack_charge (cap spent cost : Rat)
+    (hs' : spent ≤ cap)
+    (hn : productSlack spent cost ≤ cap) (hd : cap < 1) :
+    productSlack cost (remainingMixtureSlack cap (productSlack spent cost)) =
+      remainingMixtureSlack cap spent := by
+  have hp : 0 < 1-spent := by linarith
+  have hq : 0 < 1-productSlack spent cost := by linarith
+  have he : 1-productSlack spent cost = (1-spent)*(1-cost) := by
+    unfold productSlack
+    ring
+  have hk : 1-cost ≠ 0 := by
+    intro hz
+    rw [he,hz,mul_zero] at hq
+    exact (lt_irrefl 0) hq
+  unfold remainingMixtureSlack
+  rw [he]
+  unfold productSlack
+  field_simp [ne_of_gt hp,hk]
+  ring
+
+/-- All grid coordinates hold for a single pair of good transcript laws. -/
+theorem approxRDPFilter_view {orders : Array Numerics.Binary64}
+    (caps : Vector Rat orders.size) (delta : Rat) (hd : delta < 1)
+    (hsize : 0 < orders.size)
+    (reply : X → Q → Law A) (hreply : ∀ x q, (reply x q).IsProbability)
+    (guarantee : Q → PrivacyGuarantee) (x y : X) (reverse : Bool)
+    (hcert : ∀ q, (if reverse then (guarantee q).reverse else (guarantee q).forward).Holds
+      (reply x q) (reply y q))
+    (hcertOther : ∀ q, (if reverse then (guarantee q).forward else (guarantee q).reverse).Holds
+      (reply y q) (reply x q))
+    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
+      t.fits caps delta = true)
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    let p := budgetProtocol reply hreply (fun s q => s.addRDPWithin (guarantee q) caps delta)
+      (MultiDPAccountant.exactRDPZero orders)
+    ({ renyiCapTable orders caps with delta := delta }).Holds
+      (p.view x analyst n) (p.view y analyst n) := by
+  let initial := MultiDPAccountant.exactRDPZero orders
+  let admit (s : MultiDPAccountant orders) (q : Q) := s.addRDPWithin (guarantee q) caps delta
+  let p := budgetProtocol reply hreply admit initial
+  let I := { ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2 }
+  let alpha (i : I) : ℝ := (i.val.2 : ℝ)
+  have ha (i : I) : 1 < alpha i := by
+    change (1 : ℝ) < (i.val.2 : ℝ)
+    exact_mod_cast i.property.2
+  let i0 : Fin orders.size := ⟨0,hsize⟩
+  let valid (s : MultiDPAccountant orders) :=
+    ∃ t, s.directionTable reverse = some t ∧ t.fits caps delta = true
+  let potential (s : MultiDPAccountant orders) (i : I) : ℝ :=
+    match s.directionTable reverse with
+    | some t => (alpha i-1)*((caps[i.val.1.val] : ℝ)-Model.toReal t.values[i.val.1.val])
+    | none => 0
+  let slackLeft (s : MultiDPAccountant orders) : Rat :=
+    match s.directionTable reverse with
+    | some t => remainingMixtureSlack delta t.delta
+    | none => 0
+  have hv : valid initial := by
+    let t : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
+    have ht : initial.directionTable reverse = some t := by cases reverse <;> rfl
+    exact ⟨t,ht,hinit t ht⟩
+  have hvalid (s : MultiDPAccountant orders) (hs : valid s) :
+      (∀ i, 0 ≤ potential s i) ∧ 0 ≤ slackLeft s ∧ slackLeft s ≤ 1 := by
+    obtain ⟨t,ht,hfit⟩ := hs
+    have hsl := (t.fits_mixture_coordinate caps delta hfit i0).1
+    refine ⟨?_,by simpa [slackLeft,ht] using remainingMixtureSlack_valid delta t.delta hsl.2 hd⟩
+    intro i
+    have hcoord := t.fits_mixture_coordinate caps delta hfit i.val.1
+    simpa [potential,ht] using mul_nonneg (sub_nonneg.mpr (ha i).le)
+      (sub_nonneg.mpr hcoord.2.2.2)
+  have h := budgetProtocol_run_indexedMixture reply hreply admit initial alpha ha
+    potential slackLeft valid hvalid x y (by
+      intro s q next hs hadmit
+      obtain ⟨spent,cost,out,hspent,hcost,hadd,hout⟩ :=
+        s.addRDPWithin_step next (guarantee q) caps delta hadmit reverse
+      obtain ⟨t,ht,hfit⟩ := hs
+      have he : t = spent := Option.some.inj (ht.symm.trans hspent)
+      subst t
+      obtain ⟨hn,_,hdelta,_,_⟩ := spent.addWithin_mixture_coordinate cost out caps delta hadd i0
+      have hcert' : (if reverse then (guarantee q).withPureZCDP.reverse
+          else (guarantee q).withPureZCDP.forward).Holds (reply x q) (reply y q) := by
+        cases reverse
+        · exact ((guarantee q).withPureZCDP_sound _ _ ⟨hcert q,hcertOther q⟩
+            (hreply x q) (hreply y q)).1
+        · exact ((guarantee q).withPureZCDP_sound _ _ ⟨hcertOther q,hcert q⟩
+            (hreply y q) (hreply x q)).2
+      have htable := DirectionalGuarantee.mixtureTable_sound _ orders _ _ hcert'
+        (hreply x q) (hreply y q) cost hcost
+      refine ⟨fun i => (alpha i-1)*Model.toReal cost.values[i.val.1.val],
+        cost.delta,⟨out,hout,hn⟩,?_,?_,?_⟩
+      · apply WithMixture.imp _ _ _ _ _ htable
+        intro pg qg hg i
+        have hf := (spent.addWithin_mixture_coordinate cost out caps delta hadd i.val.1).2.2.2.1
+        change RenyiCoreHolds (tableCurve orders cost.values) pg qg at hg
+        have he : tableCurve orders cost.values orders = some cost.values := by simp [tableCurve]
+        have hm := hg.2 orders cost.values he i.val.1
+          i.val.2 i.property.1 i.property.2
+        exact hm.2.2 _ (Model.toEReal_eq_coe_toReal_of_isFinite _ hf).le
+      · intro i
+        have hb := (spent.addWithin_mixture_coordinate cost out caps delta hadd i.val.1).2.2.2.2
+        simp only [potential,hspent,hout]
+        rw [← mul_add]
+        exact mul_le_mul_of_nonneg_left hb (sub_nonneg.mpr (ha i).le)
+      · have hs' := (spent.fits_mixture_coordinate caps delta hfit i0).1
+        have ho := (out.fits_mixture_coordinate caps delta hn i0).1
+        simp only [slackLeft,hspent,hout,hdelta]
+        exact (remainingMixtureSlack_charge delta spent.delta cost.delta hs'.2
+          (hdelta ▸ ho.2) hd).le)
+    analyst n initial hv []
+  have hzero (i : I) : potential initial i = (alpha i-1)*(caps[i.val.1.val] : ℝ) := by
+    cases reverse <;> simp [potential,initial,MultiDPAccountant.exactRDPZero,
+      MultiDPAccountant.directionTable,Model.toReal_posZero]
+  have hz : slackLeft initial = delta := by
+    cases reverse <;> simp [slackLeft,initial,MultiDPAccountant.exactRDPZero,
+      MultiDPAccountant.directionTable,remainingMixtureSlack]
+  rw [hz] at h
+  change WithMixture delta (p.view x analyst n) (p.view y analyst n)
+    (RenyiCoreHolds (tableCurve orders (renyiCapTable orders caps).values))
+  apply WithMixture.imp _ _ _ _ _
+    (WithMixture.withProbability _ _ _ _
+      (show IndexedMomentMixture alpha (potential initial) delta
+        (p.view x analyst n) (p.view y analyst n) from by
+          simpa [Protocol.view,budgetProtocol,Law.dirac_bind,p,admit,initial] using h)
+      (p.view_probability x analyst n) (p.view_probability y analyst n))
+  intro pg qg hg
+  have hnonneg (i : Fin orders.size) : 0 ≤ caps[i.val] := by
+    let t : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
+    have ht : initial.directionTable reverse = some t := by cases reverse <;> rfl
+    have hb := (t.fits_mixture_coordinate caps delta (hinit t ht) i).2.2.2
+    simp [t,Model.toReal_posZero] at hb
+    exact_mod_cast hb
+  have hcore := renyiCapTable_sound orders caps pg qg hg.1 hg.2.1 hnonneg
+    (fun i a hai ha1 => by
+      let j : I := ⟨(i,a),hai,ha1⟩
+      have hj := hg.2.2 j
+      rw [hzero] at hj
+      exact hj)
+  simpa [RenyiTable.Holds,RenyiTable.representation,RenyiRepresentation.Holds,
+    renyiCapTable,WithMixture] using hcore
+
 def exactRDPFilterMap (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size)
     (covers : T → Bool) (d : T) : Option PrivacyGuarantee :=
   if covers d then some (.symmetric {renyi := some (renyiCapTable orders caps).representation})
