@@ -1204,8 +1204,9 @@ class Queryable:
 def make_adaptive_composition(input_domain, input_metric, d_in, d_mids):
     """Return a measurement with fixed per-query privacy allocations.
 
-    Supports homogeneous pure-DP or exact zCDP allocations and one-shot children.
-    The privacy map is defined at the supplied input distance.
+    Supports homogeneous pure-DP, exact zCDP, or exact RDP allocations at
+    one Rényi order, and one-shot children. The privacy map is defined at
+    input distances no greater than d_in.
     """
     space = _space(input_domain, input_metric)
     distance = _encode(space._distance, d_in)
@@ -1213,10 +1214,14 @@ def make_adaptive_composition(input_domain, input_metric, d_in, d_mids):
     if not all(isinstance(budget, PrivacyBudget) for budget in d_mids):
         raise TypeError("expected PrivacyBudget")
     kind = d_mids[0]._kind if d_mids else "approx_dp"
-    if kind not in ("approx_dp", "zCDP") or any(
-        budget._kind != kind or budget._parameters[-1] != 0 for budget in d_mids
-    ):
-        raise NotImplementedError("expected homogeneous pure-DP or exact zCDP budgets")
-    budgets = _encode(_Code.F64_ARRAY, [_budget_float(budget._parameters[0]) for budget in d_mids])
+    if any(budget._kind != kind or budget._parameters[-1] != 0 for budget in d_mids):
+        raise NotImplementedError("expected homogeneous exact budgets")
+    budgets = _encode(_Code.F64_ARRAY, [_budget_float(budget._parameters[-2]) for budget in d_mids])
+    if kind == "renyiDP":
+        order = d_mids[0]._parameters[0]
+        if any(budget._parameters[0] != order for budget in d_mids):
+            raise NotImplementedError("expected a common Rényi order")
+        return Measurement(_result("make_adaptive_renyi", space._h, distance._h,
+                                   budgets._h, _bits(float(order))))
     return Measurement(_result("make_adaptive_composition", space._h, distance._h,
                                budgets._h, kind == "zCDP"))
