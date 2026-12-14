@@ -87,7 +87,7 @@ theorem continuousGaussian_zCDP (fmt : ReleaseFormat) (x y scale : Rat) (hs : sc
     ZCDP.Holds ((x-y)^2/(2*scale^2))
       (continuousRelease fmt true x scale).law (continuousRelease fmt true y scale).law := by
   classical
-  let _ : Countable (Model fmt.val) := Function.Injective.countable Model.toNatBits_injective
+  let _ : Countable (Model fmt.val) := Function.Injective.countable (Function.LeftInverse.injective Model.ofNatBits_toNatBits)
   let d : ℝ := ((x : ℝ)-(y : ℝ))/(scale : ℝ)
   let C := noiseConstant true
   let mu : Measure ℝ := C • volume

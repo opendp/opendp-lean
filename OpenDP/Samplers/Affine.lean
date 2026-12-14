@@ -397,7 +397,7 @@ theorem affinePrefix_integral (fmt : ReleaseFormat) (location scale : Rat) (hsca
       g (Model.toReal z.1)) =
       MeasureTheory.lintegral MeasureTheory.volume (fun w =>
         p.density w * g (releaseReal fmt ((location : ℝ)+(scale : ℝ)*w))) := by
-  let _ : Countable (Model fmt.val) := Function.Injective.countable Model.toNatBits_injective
+  let _ : Countable (Model fmt.val) := Function.Injective.countable (Function.LeftInverse.injective Model.ofNatBits_toNatBits)
   let a := affinePrefix fmt location scale p
   let f (w : ℝ) := (location : ℝ)+(scale : ℝ)*w
   have hn : (scale : ℝ) ≠ 0 := by exact_mod_cast hscale
