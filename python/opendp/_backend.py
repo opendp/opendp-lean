@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from fractions import Fraction
 from importlib.util import module_from_spec, spec_from_file_location
+from itertools import count
 from numbers import Real
 from operator import index
 from pathlib import Path
@@ -230,15 +231,22 @@ class _Runtime:
         if self.lib.odp_init():
             raise OpenDPError("Lean runtime initialization failed")
         self.owner = threading.current_thread()
+        self.local = threading.local()
+        self.callback_type = module.odp_callback
+        self.callback_invoke = module.odp_callback_invoke(_invoke_callback)
+        self.callback_retain = module.odp_callback_ref(_retain_callback)
+        self.callback_release = module.odp_callback_ref(_release_callback)
 
     def call(self, name, *args):
         fn = getattr(self.lib, "odp_" + name)
-        if threading.current_thread() is self.owner:
+        if threading.current_thread() is self.owner or getattr(self.local, "attached", False):
             return fn(*args)
         self.lib.odp_thread_attach()
+        self.local.attached = True
         try:
             return fn(*args)
         finally:
+            self.local.attached = False
             self.lib.odp_thread_detach()
 
 
@@ -276,6 +284,71 @@ class _Owned:
 
 class _Value(_Owned):
     _prefix = "value"
+
+
+# The native closure owns a reference to its Python context, independently
+# of any particular Python guarantee or accountant wrapper.
+_callbacks = {}
+_callback_ids = count(1)
+_callback_lock = threading.Lock()
+
+
+def _retain_callback(token):
+    with _callback_lock:
+        _callbacks[token][1] += 1
+
+
+def _release_callback(token):
+    rt = _rt()
+    previous = getattr(rt.local, "attached", False)
+    rt.local.attached = True
+    try:
+        with _callback_lock:
+            entry = _callbacks[token]
+            entry[1] -= 1
+            if not entry[1]:
+                del _callbacks[token]
+        del entry  # Drop user references outside the registry lock.
+    finally:
+        rt.local.attached = previous
+
+
+def _invoke_callback(token, handle):
+    rt = _rt()
+    previous = getattr(rt.local, "attached", False)
+    rt.local.attached = True
+    try:
+        with _callback_lock:
+            function = _callbacks[token][0]
+        value = _Value(_call("value_retain", handle))
+        result = function(value)
+        if result is not None:
+            return _call("value_retain", result._h).value
+    except BaseException:
+        # No certificate is produced on callback failure.
+        return None
+    finally:
+        # Free the temporary owned references while the caller is attached.
+        value = result = function = None
+        rt.local.attached = previous
+
+
+def _with_callback(name, value, function, *args):
+    rt = _rt()
+    with _callback_lock:
+        token = next(_callback_ids)
+        _callbacks[token] = [function, 1]
+    callback = rt.callback_type(token, rt.callback_invoke, rt.callback_retain, rt.callback_release)
+    try:
+        return _Value(_call(name, value._h, c.byref(callback), *args))
+    finally:
+        # This reference belongs to the constructing call, not the native closure.
+        # Unlike the native finalizer, the Python caller need not be attached.
+        with _callback_lock:
+            entry = _callbacks[token]
+            entry[1] -= 1
+            if not entry[1]:
+                del _callbacks[token]
 
 
 def _raise_status(name, status):
@@ -656,6 +729,45 @@ class PrivacyGuarantee:
         assert_features("honest-but-curious")
         return PrivacyGuarantee(_Value(_call("guarantee_with_zcdp", self._value._h,
             _asserted_bound_bits(rho), _asserted_bound_bits(delta, probability=True))))
+
+    def _with_curve(self, curve, delta, *, profile):
+        assert_features("honest-but-curious")
+        if not callable(curve):
+            raise TypeError("expected a callable curve")
+        bits = _asserted_bound_bits(delta, probability=True)
+
+        def invoke(value):
+            xs = _decode(value)
+            order = sorted(range(len(xs)), key=xs.__getitem__)
+            ys = list(curve([xs[i] for i in order]))
+            if len(ys) != len(xs):
+                return None
+            result = [0.] * len(xs)
+            for i, y in zip(order, ys):
+                v = float(y)
+                if v < y:
+                    v = math.nextafter(v, math.inf)
+                result[i] = v
+            return _encode(_Code.F64_ARRAY, result)
+
+        return PrivacyGuarantee(_with_callback("guarantee_with_curve", self._value,
+                                                invoke, bits, int(profile)))
+
+    def with_renyiDP(self, curve, delta=0.0):
+        """Assert a pure, batched RDP curve on finite orders greater than one.
+
+        Every bound must hold for the same pair of mixture components, in
+        both directions. Positive delta is common-weight mixture slack.
+        A failed callback contributes no certificate.
+        """
+        return self._with_curve(curve, delta, profile=False)
+
+    def with_log_profile(self, log_delta, delta_slack=0.0):
+        """Assert a pure, batched log-delta upper bound in both directions.
+
+        Slack is additive. Failed callbacks contribute no certificate.
+        """
+        return self._with_curve(log_delta, delta_slack, profile=True)
 
     def allows(self, epsilon, delta=0):
         if isinstance(epsilon, PrivacyBudget):

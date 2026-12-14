@@ -1,5 +1,8 @@
 #include "opendp.h"
 #include <lean/lean.h>
+/* leanc's bundled C headers omit stdlib.h. Use the libc allocation ABI. */
+extern void *malloc(size_t);
+extern void free(void *);
 /* Compile the generated definitions and the wrappers together so the C
  * compiler rejects incompatible exported signatures. */
 #include "../.lake/build/ir/OpenDP.c"
@@ -14,6 +17,20 @@ extern void lean_finalize_thread(void);
 extern lean_obj_res odp_lean_value_array(lean_obj_arg);
 extern lean_obj_res odp_lean_value_as_array(lean_obj_arg);
 
+static lean_external_class *callback_class;
+
+static void callback_finalize(void *data) {
+    odp_callback *callback = data;
+    callback->release(callback->context);
+    free(callback);
+}
+
+/* The context is a foreign object, not a Lean reference. */
+static void callback_foreach(void *data, b_lean_obj_arg f) {
+    (void)data;
+    (void)f;
+}
+
 /* The caller serializes initialization before starting other threads. */
 LEAN_EXPORT int odp_init(void) {
     lean_initialize_thread();
@@ -21,7 +38,10 @@ LEAN_EXPORT int odp_init(void) {
     int ok = lean_io_result_is_ok(result);
     if (!ok) lean_io_result_show_error(result);
     lean_dec(result);
-    if (ok) lean_io_mark_end_initialization();
+    if (ok) {
+        callback_class = lean_register_external_class(callback_finalize, callback_foreach);
+        lean_io_mark_end_initialization();
+    }
     return ok ? 0 : 1;
 }
 LEAN_EXPORT void odp_thread_attach(void) { lean_initialize_thread(); }
@@ -74,6 +94,30 @@ static lean_object *take_io_some(lean_object *result) {
     lean_inc(option);
     lean_dec(result);
     return take_some(option);
+}
+
+/* Lean calls the closure with owned references to its context and input.
+ * The foreign function borrows the input and returns an owned Value. */
+static lean_obj_res callback_apply(lean_obj_arg context, lean_obj_arg input) {
+    odp_callback *callback = lean_get_external_data(context);
+    odp_value *result = callback->invoke(callback->context, (const odp_value *)publish(input));
+    lean_dec(input);
+    lean_dec(context);
+    if (!result) return lean_box(0);
+    lean_object *some = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(some, 0, (lean_object *)result);
+    return some;
+}
+
+static lean_object *make_callback(const odp_callback *callback) {
+    if (!callback || !callback->invoke || !callback->retain || !callback->release) return NULL;
+    odp_callback *copy = malloc(sizeof(*copy));
+    if (!copy) return NULL;
+    *copy = *callback;
+    copy->retain(copy->context);
+    lean_object *closure = lean_alloc_closure((void *)callback_apply, 2, 1);
+    lean_closure_set(closure, 0, lean_alloc_external(callback_class, copy));
+    return closure;
 }
 
 #include "wrappers.inc"

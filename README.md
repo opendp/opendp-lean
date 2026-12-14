@@ -68,7 +68,15 @@ with a host-language function. The function runs only after native
 sampling, and must depend only on the release and public state.
 Chaining and pairing still compose the native measurements and their
 privacy maps; release decoding applies the user function afterward.
-No foreign callback is passed into Lean.
+Standalone Rényi and log-profile builders may additionally attach foreign
+callbacks through the native Value ABI, gated by honest-but-curious.
+Callbacks must be pure, thread-safe, and conservative for the same pair of
+laws in both directions. The native closure retains the foreign context;
+callbacks borrow their input and return an owned result or failure.
+Lengths and numeric ranges are checked; failure supplies no certificate.
+Do not capture a guarantee that retains the same callback, or use callbacks
+during interpreter shutdown. No verified measurement constructor accepts
+these extrinsic assertions.
 
 Python's `enable_features` follows the OpenDP opt-in convention.
 `honest-but-curious` authorizes user-supplied guarantees; the standalone

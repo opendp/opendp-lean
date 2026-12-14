@@ -39,7 +39,9 @@ assert not private.check(1, dp.PrivacyBudget(approx_dp=(0.49, 0)))
 empty = dp.PrivacyGuarantee()
 # Library-trusted and user-trusted features are independent.
 dp.enable_features("unproven")
-for attach in (lambda: empty.with_approx_dp(0.5, 0.), lambda: empty.with_zCDP(0.125)):
+for attach in (lambda: empty.with_approx_dp(0.5, 0.), lambda: empty.with_zCDP(0.125),
+               lambda: empty.with_renyiDP(lambda xs: xs),
+               lambda: empty.with_log_profile(lambda xs: xs)):
     try:
         attach()
     except dp.OpenDPException as exc:
@@ -70,6 +72,29 @@ for bad in (-1., float("nan"), float("inf")):
         pass
     else:
         raise AssertionError("invalid bound accepted")
+# The native callback is retained by derived guarantees, not by the original
+# Python wrapper. It receives sorted queries and can run on foreign threads.
+import gc
+import weakref
+from concurrent.futures import ThreadPoolExecutor
+def rdp_curve(orders):
+    assert orders == sorted(orders)
+    return [a * 0.125 for a in orders]
+ref = weakref.ref(rdp_curve)
+rdp = empty.with_renyiDP(rdp_curve)
+derived = rdp.with_approx_dp(10., 0.)
+del rdp, rdp_curve
+gc.collect()
+assert ref() is not None
+budget = dp.PrivacyBudget(renyiDP=(4., 0.5, 0.))
+with ThreadPoolExecutor(max_workers=1) as pool:
+    assert pool.submit(derived.allows, budget).result()
+del derived
+gc.collect()
+assert ref() is None
+assert not empty.with_renyiDP(lambda orders: []).allows(budget)
+profile = empty.with_log_profile(lambda eps: [0. if e < 1. else -float("inf") for e in eps])
+assert profile.delta([1., 0.5]) == [0., 1.]
 dp.disable_features("honest-but-curious")
 assert mixed.allows(0.5, 0.)  # Disabling a feature does not revoke existing objects.
 try:

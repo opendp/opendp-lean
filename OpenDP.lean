@@ -724,6 +724,45 @@ def ffiAccountantGuarantee (state : Value) : Option Value := do
   let ⟨_,a⟩ ← state.as .accountant
   return ⟨.guarantee,a.representation⟩
 
+/-- Foreign closures enter only through the trusted native ABI. A successful
+    result is an asserted value, not a proof about an external implementation. -/
+abbrev ForeignCallback := Value → Option Value
+
+/-- Validate the interchange before constructing the dependent curve result. -/
+def foreignCurve (callback : ForeignCallback) (profile : Bool) : Curve := fun xs => do
+  if !(xs.all fun x =>
+    if profile then !Model.isNaN x && decide (0 ≤ Numerics.toFloat x)
+    else match Model.toRat? x with
+      | some a => decide (1 < a)
+      | none => false) then none else
+  let v ← callback ⟨.f64Array, ⟨xs.map Numerics.toFloat⟩⟩
+  let a ← v.as .f64Array
+  let ys := a.data.map Numerics.ofFloat
+  if h : ys.size = xs.size then
+    if ys.all (fun y => !Model.isNaN y &&
+        (if profile then decide (Numerics.toFloat y ≤ 0)
+         else decide (0 ≤ Numerics.toFloat y))) then
+      some ⟨ys,h⟩
+    else none
+  else none
+
+/-- Attach an extrinsic curve to a standalone guarantee. Nothing here proves
+    that the guarantee holds for any particular pair of laws. -/
+@[export odp_lean_guarantee_with_curve]
+def ffiGuaranteeWithCurve (v : Value) (callback : ForeignCallback)
+    (delta : UInt64) (profile : UInt8) : Option Value := do
+  let g ← v.as .guarantee
+  let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
+  if d < 0 ∨ 1 < d then none else
+  match profile with
+  | 0 =>
+    let b : RenyiRepresentation := ⟨foreignCurve callback false,d,none⟩
+    some ⟨.guarantee, ⟨{ g.forward with renyi := some b }, { g.reverse with renyi := some b }⟩⟩
+  | 1 =>
+    let b : Profile := ⟨foreignCurve callback true,d⟩
+    some ⟨.guarantee, ⟨{ g.forward with profile := some b }, { g.reverse with profile := some b }⟩⟩
+  | _ => none
+
 /-- Standalone asserted bounds. These values are not measurement constructors:
     a PackedMeasurement still requires its Lean privacy proof. -/
 @[export odp_lean_guarantee_new]
