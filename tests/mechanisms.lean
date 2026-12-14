@@ -976,3 +976,64 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       OpenDP.Canonical.quantile s (3/10) == -1/2 &&
       OpenDP.Canonical.quantile s (99/100) == 16/5 do
     throw (IO.userError "canonical reference quantile at a breakpoint")
+
+-- A fully verified bounded sum, rather than an extrinsic sensitivity claim.
+-- The data are bits, so each unmatched record contributes at most one.
+private def poissonBitSum : VerifiedTransformation (VectorDomain (IntDomain Nat))
+    SymmetricDistance (IntDomain Nat) (AbsoluteDistance Nat) where
+  inputDomain := ⟨{bounds := {upper := some 1}},none⟩
+  inputMetric := .unit
+  outputDomain := {}
+  outputMetric := .unit
+  eval xs := (xs : List Nat).sum
+  map d := d
+  inputCompatible := True.intro
+  outputCompatible := True.intro
+  valid xs _ := by
+    change List Nat at xs
+    change ({} : Bounds Nat).member xs.sum ∧ ({} : Bounds Nat).member xs.sum
+    simp [Bounds.member]
+  stable xs ys d hx hy hxy := by
+    change List Nat at xs ys
+    change Nat at d
+    change SymmetricClose xs ys d at hxy
+    change integralRadiusClose (Q := Nat) d (integerAbsoluteClose (A := Nat) xs.sum ys.sum)
+    rw [integralRadiusClose_nat]
+    change (xs.sum : Int) ≤ (ys.sum : Int)+(d : Int) ∧
+      (ys.sum : Int) ≤ (xs.sum : Int)+(d : Int)
+    obtain ⟨c,a,b,hxa,hyb,hlen⟩ := hxy
+    have hbound (zs : List Nat) (h : ∀ z ∈ zs, z ≤ 1) : zs.sum ≤ zs.length := by
+      induction zs with
+      | nil => simp
+      | cons z zs ih =>
+        have hz := h z (by simp)
+        have ht := ih (fun v hv => h v (List.mem_cons_of_mem _ hv))
+        simp only [List.sum_cons,List.length_cons]
+        omega
+    have ha := hbound a (fun z hz =>
+      (hx.2 z (hxa.mem_iff.mpr (List.mem_append_right _ hz))).1.2)
+    have hb := hbound b (fun z hz =>
+      (hy.2 z (hyb.mem_iff.mpr (List.mem_append_right _ hz))).1.2)
+    have hsx := hxa.sum_eq
+    have hsy := hyb.sum_eq
+    simp only [List.sum_append] at hsx hsy
+    omega
+
+#eval show IO Unit from do
+  let noise := makeDiscreteGaussian ({} : IntDomain Nat) (AbsoluteDistance.unit : AbsoluteDistance Nat)
+    2 1 (by decide) (by decide)
+  let base := thenMeasurementCompatible poissonBitSum noise rfl rfl
+  let some sampled := makePoisson base 1 64
+    | throw (IO.userError "verified subsampled sum rejected")
+  let g := sampled.map (1 : Nat)
+  let grid := #[Numerics.ofFloat 2.,Numerics.ofFloat 4.]
+  let some c := g.forward.renyi | throw (IO.userError "missing subsampled sum curve")
+  let some costs := c.curve grid | throw (IO.userError "missing subsampled sum moments")
+  let some a := Model.toRat? costs[0] | throw (IO.userError "infinite order-two moment")
+  let some b := Model.toRat? costs[1] | throw (IO.userError "infinite order-four moment")
+  let some composed := ((g.accountant grid).add g).representation.forward.renyi
+    | throw (IO.userError "missing composed subsampled sum")
+  let some totals := composed.curve grid | throw (IO.userError "missing composed moments")
+  let some t := Model.toRat? totals[0] | throw (IO.userError "infinite composed moment")
+  unless decide (0 < a ∧ a < 1/1000 ∧ a ≤ b ∧ 2*a ≤ t ∧ t < 1/500) do
+    throw (IO.userError "subsampled sum composition")
