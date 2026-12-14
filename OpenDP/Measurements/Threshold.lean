@@ -83,6 +83,53 @@ theorem thresholdEntries_normalized (noise : A → Sampler (Option B))
   exact Sampler.map_normalized (fun z : Option B => z.map (fun v => (kv.1,v)))
     (noise kv.2) (hn kv.2)
 
+private theorem thresholdEntries_run_cons (noise : A → Sampler (Option B))
+    (x : K × A) (xs : List (K × A)) (c : Compact.Cursor) :
+    (thresholdEntries noise (x::xs)).run c =
+      ((noise x.2).run c >>= fun (v,d) =>
+        ((thresholdEntries noise xs).run d).map (fun (ys,e) =>
+          ((match v with | none => ys | some z => (x.1,z)::ys),e))) := by
+  simp only [thresholdEntries,vectorNoise,Sampler.map,Sampler.run_bind,
+    Sampler.traverseFold_run,Sampler.traverse,Sampler.pair,Sampler.run_pure]
+  cases h : (noise x.2).run c with
+  | none => rfl
+  | some z =>
+    obtain ⟨v,d⟩ := z
+    cases ht : (Sampler.traverse
+      (fun kv : K × A => (noise kv.2).bind fun z => Sampler.pure (z.map (fun v => (kv.1,v)))) xs).run d with
+    | none => simp [ht]
+    | some w =>
+      obtain ⟨ys,e⟩ := w
+      cases v <;> simp [ht]
+
+/-- Adding or removing deterministic suppressed entries preserves even
+    the entropy cursor, not merely the marginal release distribution. -/
+theorem thresholdEntries_filter_run (noise : A → Sampler (Option B))
+    (skip : A → Bool) (h : ∀ x, skip x = true → noise x = Sampler.pure none)
+    (xs : List (K × A)) (c : Compact.Cursor) :
+    (thresholdEntries noise xs).run c =
+      (thresholdEntries noise (xs.filter (fun kv => !skip kv.2))).run c := by
+  induction xs generalizing c with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [thresholdEntries_run_cons]
+    cases hs : skip x.2 with
+    | false =>
+      simp only [List.filter_cons, hs, Bool.not_false, ite_true,
+        thresholdEntries_run_cons]
+      simp_rw [ih]
+    | true =>
+      simp only [List.filter_cons, hs, Bool.not_true, h _ hs,
+        Sampler.run_pure]
+      change ((thresholdEntries noise xs).run c).map
+        (fun (ys,e) => (ys,e)) = _
+      change ((thresholdEntries noise xs).run c).map (fun (ys,e) => (ys,e)) =
+        (thresholdEntries noise (xs.filter (fun kv => !skip kv.2))).run c
+      rw [← ih]
+      cases (thresholdEntries noise xs).run c with
+      | none => rfl
+      | some z => cases z; rfl
+
 /-- Canonicalize the key order before assigning independent draws to keys.
     This also avoids exposing the input's iteration order in the release. -/
 def thresholdMap [LE K] [DecidableRel ((· ≤ ·) : K → K → Prop)]
