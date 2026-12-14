@@ -910,35 +910,72 @@ theorem discreteThresholdSlackCandidate_sound (p : Nat → Rat) (f : Nat → ℝ
 
 /-- Scalar shared-key releases are ordinary postprocessing of Laplace.
     Suppressing a coordinate on both sides costs no privacy. -/
+private theorem threshold_zip_self (xs : List A) (a b : A) (h : (a,b) ∈ xs.zip xs) :
+    a = b ∧ a ∈ xs := by
+  induction xs with
+  | nil => simp at h
+  | cons c ys ih =>
+    simp only [List.zip_cons_cons,List.mem_cons,Prod.mk.injEq] at h
+    rcases h with ⟨ha,hb⟩ | h
+    · exact ⟨ha.trans hb.symm,by simp [ha]⟩
+    · obtain ⟨he,hm⟩ := ih h
+      exact ⟨he,List.mem_cons_of_mem _ hm⟩
+
+private theorem threshold_zip_sum [AddMonoid C] (cost : A → C) (xs : List A) :
+    (List.zipWith (fun a _ => cost a) xs xs).sum = (xs.map cost).sum := by
+  induction xs with
+  | nil => rfl
+  | cons a ys ih => simp only [List.zipWith,List.map_cons,List.sum_cons,ih]
+
+/-- Compose pure-DP costs on the common support. Nonshared coordinates
+    release a constant and therefore require no additional privacy loss. -/
+theorem thresholdSharedDP_bound (p q : A → Sampler (Option B))
+    (shared : A → Bool) (xs : List A) (cost : A → ℝ) (epsilon : ℝ)
+    (hc : ∀ a ∈ xs, 0 ≤ cost a) (hcost : (xs.map cost).sum ≤ epsilon)
+    (hpoint : ∀ a ∈ xs, shared a = true → ∀ z,
+      (p a).law z ≤ ENNReal.ofReal (Real.exp (cost a))*(q a).law z) :
+    ∀ event, Law.mass (vectorNoise (fun a => if shared a then p a else Sampler.pure none) xs).law event ≤
+      ENNReal.ofReal (Real.exp epsilon) *
+        Law.mass (vectorNoise (fun a => if shared a then q a else Sampler.pure none) xs).law event := by
+  intro event
+  apply Law.mass_le_mul
+  intro z
+  have h := vectorPointBoundWith
+    (fun a => if shared a then p a else Sampler.pure none)
+    (fun a => if shared a then q a else Sampler.pure none)
+    (fun a _ => cost a) xs xs rfl (by
+      intro a b hab v
+      obtain ⟨he,hm⟩ := threshold_zip_self xs a b hab
+      subst b
+      cases hs : shared a with
+      | true => simpa only [hs,ite_true] using hpoint a hm hs v
+      | false =>
+        simp only [Bool.false_eq_true,ite_false]
+        have hfac : 1 ≤ ENNReal.ofReal (Real.exp (cost a)) := by
+          rw [← ENNReal.ofReal_one]
+          exact ENNReal.ofReal_le_ofReal (Real.one_le_exp (hc a hm))
+        simpa only [one_mul] using mul_le_mul' hfac
+          (le_refl ((Sampler.pure (none : Option B)).law v))) z
+  rw [threshold_zip_sum] at h
+  exact h.trans (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hcost)) le_rfl)
+
 private theorem thresholdShared_point (num den : Nat) (hn : 0 < num) (hd : 0 < den)
-    (threshold x y : Int) (shared : Bool) (hshared : shared = true → x ≠ 0 ∧ y ≠ 0)
+    (threshold x y : Int) (hx : x ≠ 0) (hy : y ≠ 0)
     (z : Option Int) :
-    (if shared then integerThresholdAt (laplaceAt num den hn hd) threshold x
-      else Sampler.pure none).law z ≤
+    (integerThresholdAt (laplaceAt num den hn hd) threshold x).law z ≤
       ENNReal.ofReal (Real.exp ((den : ℝ)*((x-y).natAbs : ℝ)/num)) *
-      (if shared then integerThresholdAt (laplaceAt num den hn hd) threshold y
-        else Sampler.pure none).law z := by
+      (integerThresholdAt (laplaceAt num den hn hd) threshold y).law z := by
   classical
-  cases shared with
-  | false =>
-    simp only [Bool.false_eq_true,ite_false]
-    have hc : (1 : ℝ≥0∞) ≤
-        ENNReal.ofReal (Real.exp ((den : ℝ)*((x-y).natAbs : ℝ)/num)) := by
-      rw [← ENNReal.ofReal_one]
-      exact ENNReal.ofReal_le_ofReal (Real.one_le_exp (by positivity))
-    simpa only [one_mul] using mul_le_mul' hc (le_refl ((Sampler.pure (none : Option Int)).law z))
-  | true =>
-    obtain ⟨hx,hy⟩ := hshared rfl
-    simp only [ite_true,integerThresholdAt,hx,hy,ite_false,Sampler.map_law_push]
-    unfold Law.push
-    rw [← ENNReal.tsum_mul_left]
-    apply tsum_le_tsum
-    intro a
-    by_cases he : thresholdOutput (integerThresholdKeep threshold) a = z
-    · simp only [he,ite_true]
-      exact Law.point_le_mul _ _ _
-        (laplaceAt_bound num den hn hd x y (x-y).natAbs (by omega) (by omega)) a
-    · simp [he]
+  simp only [integerThresholdAt,hx,hy,ite_false,Sampler.map_law_push]
+  unfold Law.push
+  rw [← ENNReal.tsum_mul_left]
+  apply tsum_le_tsum
+  intro a
+  by_cases he : thresholdOutput (integerThresholdKeep threshold) a = z
+  · simp only [he,ite_true]
+    exact Law.point_le_mul _ _ _
+      (laplaceAt_bound num den hn hd x y (x-y).natAbs (by omega) (by omega)) a
+  · simp [he]
 
 /-- The shared-support good laws spend at most the ordinary L1 Laplace
     cost. The index list need not be the executable map representation. -/
@@ -953,42 +990,25 @@ theorem thresholdSharedLaplace_bound (num den : Nat) (hn : 0 < num) (hd : 0 < de
       ENNReal.ofReal (Real.exp ((den : ℝ)*(d : ℝ)/num)) *
         Law.mass (vectorNoise (good right) xs).law event := by
   classical
-  let shared (a : A) := decide (left a ≠ 0 ∧ right a ≠ 0)
-  let good (f : A → Int) (a : A) :=
-    if shared a then integerThresholdAt (laplaceAt num den hn hd) threshold (f a)
-    else Sampler.pure none
-  let cost (a : A) (_ : A) := (den : ℝ)*((left a-right a).natAbs : ℝ)/num
-  have hzip (ys : List A) (a b : A) (h : (a,b) ∈ ys.zip ys) : a = b := by
-    induction ys with
-    | nil => simp at h
-    | cons c ys ih =>
-      simp only [List.zip_cons_cons,List.mem_cons,Prod.mk.injEq] at h
-      rcases h with ⟨ha,hb⟩ | h
-      · exact ha.trans hb.symm
-      · exact ih h
-  have hsum (ys : List A) : (List.zipWith cost ys ys).sum =
+  let cost (a : A) : ℝ := (den : ℝ)*((left a-right a).natAbs : ℝ)/num
+  have hsum (ys : List A) : (ys.map cost).sum =
       (den : ℝ)*((ys.map (fun a => (left a-right a).natAbs)).sum : ℝ)/num := by
     induction ys with
     | nil => simp
     | cons a ys ih =>
-      simp only [List.zipWith,List.sum_cons,List.map_cons,Nat.cast_add,ih,cost]
+      simp only [List.map_cons,List.sum_cons,Nat.cast_add,ih,cost]
       ring
-  intro event
-  apply Law.mass_le_mul
-  intro z
-  have h := vectorPointBoundWith (good left) (good right) cost xs xs rfl (by
-    intro a b hab v
-    have he := hzip xs a b hab
-    subst b
-    exact thresholdShared_point num den hn hd threshold (left a) (right a)
-      (shared a) (fun h => of_decide_eq_true h) v) z
-  rw [hsum] at h
-  apply h.trans
-  apply mul_le_mul' _ le_rfl
-  apply ENNReal.ofReal_le_ofReal
-  apply Real.exp_le_exp.mpr
-  exact div_le_div_of_nonneg_right
-    (mul_le_mul_of_nonneg_left (by exact_mod_cast hcost) (by positivity)) (by positivity)
+  refine thresholdSharedDP_bound
+    (integerThresholdAt (laplaceAt num den hn hd) threshold ∘ left)
+    (integerThresholdAt (laplaceAt num den hn hd) threshold ∘ right)
+    (fun a => decide (left a ≠ 0 ∧ right a ≠ 0)) xs cost _
+    (fun _ _ => by unfold cost; positivity) ?_ ?_
+  · rw [hsum]
+    exact div_le_div_of_nonneg_right
+      (mul_le_mul_of_nonneg_left (by exact_mod_cast hcost) (by positivity)) (by positivity)
+  · intro a _ ha z
+    obtain ⟨hl,hr⟩ : left a ≠ 0 ∧ right a ≠ 0 := of_decide_eq_true ha
+    exact thresholdShared_point num den hn hd threshold (left a) (right a) hl hr z
 
 /-- Compose shared-coordinate zCDP costs; excluded coordinates release
     a constant. The coordinate sampler and cost need not be integer-valued. -/
@@ -1002,28 +1022,14 @@ theorem thresholdSharedZCDP_bound (p q : A → Sampler (Option B))
       (vectorNoise (fun a => if shared a then p a else Sampler.pure none) xs).law
       (vectorNoise (fun a => if shared a then q a else Sampler.pure none) xs).law := by
   classical
-  have hzip (ys : List A) (a b : A) (h : (a,b) ∈ ys.zip ys) : a = b ∧ a ∈ ys := by
-    induction ys with
-    | nil => simp at h
-    | cons c ys ih =>
-      simp only [List.zip_cons_cons,List.mem_cons,Prod.mk.injEq] at h
-      rcases h with ⟨ha,hb⟩ | h
-      · exact ⟨ha.trans hb.symm,by simp [ha]⟩
-      · obtain ⟨he,hm⟩ := ih h
-        exact ⟨he,List.mem_cons_of_mem _ hm⟩
-  have hsum (ys : List A) : (List.zipWith (fun a _ => cost a) ys ys).sum =
-      (ys.map cost).sum := by
-    induction ys with
-    | nil => rfl
-    | cons a ys ih => simp only [List.zipWith,List.map_cons,List.sum_cons,ih]
   refine ZCDP.weaken ((List.zipWith (fun a _ => cost a) xs xs).sum) rho _ _ ?_
-    (by rw [hsum]; exact hcost)
+    (by rw [threshold_zip_sum]; exact hcost)
   refine vectorZCDPWith (fun a => if shared a then p a else Sampler.pure none)
     (fun a => if shared a then q a else Sampler.pure none) (fun a _ => cost a)
     (fun u v => (List.zipWith (fun a _ => cost a) u v).sum) rfl (fun _ _ _ _ => rfl)
     xs xs rfl ?_
   intro a b hab
-  obtain ⟨he,hm⟩ := hzip xs a b hab
+  obtain ⟨he,hm⟩ := threshold_zip_self xs a b hab
   subst b
   cases hs : shared a with
   | false =>
@@ -1929,14 +1935,15 @@ theorem integerThresholdMapZero_sound [LinearOrder K] [IntegerCarrier A] [ExactR
 
 /-- Identical zero-padded values induce identical sparse releases, even
     when the explicit key sets or their iteration order differ. -/
-theorem thresholdMap_law_eq_of_values [LinearOrder K] [IntegerCarrier A]
+theorem thresholdMap_law_eq_of_values [LinearOrder K]
+    (embed : A → C) (missing : C)
     (xs ys : List (K × A))
     (hx : xs.Pairwise (fun a b => a.1 ≠ b.1))
     (hy : ys.Pairwise (fun a b => a.1 ≠ b.1))
-    (he : ∀ k ∈ mapKeys xs ys, integerMapValue xs k = integerMapValue ys k)
-    (noise : Int → Sampler (Option B)) (hz : ∀ c, (noise 0).run c = some (none,c)) :
-    (thresholdMap (noise ∘ IntegerCarrier.embed) xs).law =
-      (thresholdMap (noise ∘ IntegerCarrier.embed) ys).law := by
+    (he : ∀ k ∈ mapKeys xs ys, alignedMapValue embed missing xs k = alignedMapValue embed missing ys k)
+    (noise : C → Sampler (Option B)) (hz : ∀ c, (noise missing).run c = some (none,c)) :
+    (thresholdMap (noise ∘ embed) xs).law =
+      (thresholdMap (noise ∘ embed) ys).law := by
   let S := mapKeys xs ys
   have hleft : ∀ k ∈ xs.map Prod.fst, k ∈ S := by
     intro k hk
@@ -1944,14 +1951,14 @@ theorem thresholdMap_law_eq_of_values [LinearOrder K] [IntegerCarrier A]
   have hright : ∀ k ∈ ys.map Prod.fst, k ∈ S := by
     intro k hk
     simp [S,mapKeys,hk]
-  have ha : alignedEntries S IntegerCarrier.embed 0 xs =
-      alignedEntries S IntegerCarrier.embed 0 ys := by
+  have ha : alignedEntries S embed missing xs =
+      alignedEntries S embed missing ys := by
     unfold alignedEntries
     apply List.map_congr_left
     intro k hk
-    exact congrArg (fun z : Int => (k,z)) (he k ((by simpa using hk)))
-  rw [← alignedEntries_law S IntegerCarrier.embed 0 xs hx hleft noise hz,
-    ← alignedEntries_law S IntegerCarrier.embed 0 ys hy hright noise hz,ha]
+    exact congrArg (fun z : C => (k,z)) (he k ((by simpa using hk)))
+  rw [← alignedEntries_law S embed missing xs hx hleft noise hz,
+    ← alignedEntries_law S embed missing ys hy hright noise hz,ha]
 
 /-- Zero scale retains only the deterministic thresholded values. -/
 def makeZeroIntegerThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
@@ -1982,7 +1989,7 @@ def makeZeroIntegerThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
         rwa [he] at hc
       split
       next hz =>
-        have he := thresholdMap_law_eq_of_values x y hx.1 hy.1
+        have he := thresholdMap_law_eq_of_values IntegerCarrier.embed 0 x y hx.1 hy.1
           (integerThresholdMapZero_sound power hpower x y d hz hclose) noise (by
             intro c
             simp [noise,integerThresholdAt,Sampler.run_pure])
