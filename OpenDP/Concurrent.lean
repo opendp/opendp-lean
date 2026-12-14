@@ -65,6 +65,50 @@ noncomputable def concurrentProtocol (child : I → Protocol X Q A)
         obtain ⟨i,t⟩ := entry
         exact Law.push_probability _ ((child i).step_probability x t q) _
 
+/-- Replay contains only public information: the admission state and
+    each allocated child's local history, indexed by its public handle. -/
+abbrev ConcurrentReplayState (I Q A R : Type) :=
+  R × List (I × History Q A)
+
+/-- Check a prescribed answer against public routing and admission.
+    Private answers are not validated here; their probability belongs
+    to the corresponding child prefix. -/
+def concurrentReplayStep (admit : R → I → Option R)
+    (s : ConcurrentReplayState I Q A R) (query : ConcurrentQuery I Q)
+    (answer : ConcurrentAnswer A) : Option (ConcurrentReplayState I Q A R) :=
+  match query with
+  | .inl i =>
+    match admit s.1 i, answer with
+    | none, none => some s
+    | some next, some (.inl k) =>
+      if k = s.2.length then some (next,s.2 ++ [(i,[])]) else none
+    | _, _ => none
+  | .inr (k,q) =>
+    match s.2[k]?, answer with
+    | none, none => some s
+    | some (i,h), some (.inr a) =>
+      some (s.1,s.2.set k (i,(q,a)::h))
+    | _, _ => none
+
+/-- Replay oldest to newest. Impossible public routing histories carry
+    no probability, even when all child prefixes are individually possible. -/
+def concurrentReplay (admit : R → I → Option R) (initial : R) :
+    History (ConcurrentQuery I Q) (ConcurrentAnswer A) →
+      Option (ConcurrentReplayState I Q A R)
+  | [] => some (initial,[])
+  | (q,a)::h => (concurrentReplay admit initial h).bind fun s =>
+      concurrentReplayStep admit s q a
+
+/-- Candidate marginal prefix probability. The factorization theorem
+    must identify this with the independently initialized hidden-state
+    protocol's prefixWeight, not merely assume their equality. -/
+noncomputable def concurrentPrefixProduct (child : I → Protocol X Q A)
+    (admit : R → I → Option R) (initial : R) (x : X)
+    (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) : ℝ≥0∞ :=
+  match concurrentReplay admit initial h with
+  | none => 0
+  | some s => (s.2.map fun e => (child e.1).prefixWeight x e.2).prod
+
 /-- The contribution of a fixed public routing history is a product of
     its individual child-prefix weights. This inequality is the all-good
     comparison once that factorization has been established. -/
