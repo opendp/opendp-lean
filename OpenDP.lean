@@ -213,7 +213,8 @@ def ffiMakeNoisyTopK (s : PackedSpace) (bits k : UInt64) (negate algorithm : UIn
 /-- A complete product-block workload; lengths delimit the public field
     indices for each scale. No data or foreign callback enters construction. -/
 @[export odp_lean_make_field_moments]
-def ffiMakeFieldMoments (s : PackedSpace) (scales lengths indices kinds offScales : Value) :
+def ffiMakeFieldMoments (s : PackedSpace)
+    (scales lengths indices kinds offScales traceScales traceOffsets : Value) :
     Option Packed := do
   match s with
   | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
@@ -222,27 +223,40 @@ def ffiMakeFieldMoments (s : PackedSpace) (scales lengths indices kinds offScale
     let ids ← indices.as .natList
     let ks ← kinds.as .natList
     let os ← offScales.as .f64Array
-    if sc.size != ls.length || ids.length != ls.sum ||
-        ks.length != ls.length || os.size != ls.length then none else
+    let ts ← traceScales.as .f64Array
+    let cs ← traceOffsets.as .f64Array
+    if sc.size != ls.length || ids.length != ls.sum || ks.length != ls.length ||
+        os.size != ls.length || ts.size != ls.length || cs.size != ls.length then none else
     if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
     let domain := d.vector.elementDomain
     let mut rest := ids
-    let mut blocks : Array (MomentProductEncoding domain) := #[]
-    for (((scale,len),kind),off) in ((sc.data.toList.zip ls).zip ks).zip os.data.toList do
+    let mut blocks : Array (Sum (MomentProductEncoding domain) (CertifiedMomentBlock domain)) := #[]
+    let specs := ((sc.data.toList.zip ls).zip ks).zip os.data.toList
+    for ((((scale,len),kind),off),(trace,offset)) in specs.zip (ts.data.toList.zip cs.data.toList) do
       if !(decodeFloat scale).isSome then none else
       let fields ← (rest.take len).mapM fun i =>
         if h : i < domain.fields.size then some ⟨i,h⟩ else none
       rest := rest.drop len
       let block ← if kind == 0 then
-          some (MomentProductBlock.encoding ⟨scale,fields⟩)
-        else if kind == 1 then
+          some (.inl (MomentProductBlock.encoding ⟨scale,fields⟩))
+        else if kind == 1 || kind == 2 then
           match fields.reverse with
-          | i :: preFields => makeCompactGramEncoding? domain i scale off preFields.reverse
+          | i :: preFields => do
+            let e ← makeCompactGramEncoding? domain i scale off preFields.reverse
+            if kind == 2 then
+              (makeTraceGramBlock? domain i e trace offset).map Sum.inr
+            else some (.inl e)
           | [] => none
         else none
       blocks := blocks.push block
-    let t ← makeCertifiedFieldBlocks? domain d.maxRows
-      (certifyJointMomentProducts domain blocks.toList) d.vector.size.isSome
+    let ordinary : Option (List (MomentProductEncoding domain)) :=
+      blocks.toList.mapM (fun b => match b with | .inl e => some e | .inr _ => none)
+    let certified := match ordinary with
+      | some es => certifyJointMomentProducts domain es
+      | none => blocks.toList.map (fun b => match b with
+          | .inl e => e.certify
+          | .inr c => c)
+    let t ← makeCertifiedFieldBlocks? domain d.maxRows certified d.vector.size.isSome
     return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none
 

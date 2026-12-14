@@ -1023,3 +1023,21 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   unless (blocks.map CertifiedMomentBlock.replacementSqBound).sum == (32/3 : Rat) &&
       (t.eval xs).data.toList == [1,-1,1,1,-1] && decide ((t.map (2 : Nat) : Rat) < (7/2 : Rat)) do
     throw (IO.userError "joint two-field certificate or output mismatch")
+
+-- A compact Gram and an additional trace-deficit measurement preserve
+-- both ideal budgets, while supplying an independent noisy scalar.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨2,1,false⟩]⟩
+  let off : Float := 1.414213562373095
+  let some gram := makeCompactGramEncoding? domain 0 1 off
+    | throw (IO.userError "trace Gram encoding rejected")
+  let some block := makeTraceGramBlock? domain 0 gram 1 (-1)
+    | throw (IO.userError "trace deficit certificate rejected")
+  let some t := makeCertifiedFieldBlocks? domain 1 [block] (fixed := false)
+    | throw (IO.userError "trace moment transformation rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[0.5,0.5]⟩]]
+  unless block.sqBound == 1 && block.replacementSqBound == 2 &&
+      (t.eval xs).data.toList == [0.25,0.25*off,0.25,-0.5] &&
+      decide ((t.map (1 : Nat) : Rat) < (101/100 : Rat)) &&
+      (makeTraceGramBlock? domain 0 gram 2 (-2)).isNone do
+    throw (IO.userError "trace precision, output or budget mismatch")
