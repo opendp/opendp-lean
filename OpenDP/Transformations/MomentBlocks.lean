@@ -126,6 +126,103 @@ theorem MomentProductBlock.energy_le (b : MomentProductBlock d)
   · intro i _
     exact (hfield i).2
 
+/-- Inner products of complete field products factor in the same way
+    as their squared norms. Work over rationals, so the certificate is
+    independent of the floating-point implementation. -/
+theorem MomentProductBlock.inner_eq (b : MomentProductBlock d)
+    (x y : MomentFieldIndex d → Rat) :
+    (b.terms.map (fun t => t.exact x * t.exact y)).sum =
+      ((decodeFloat b.scale).getD 0)^2 *
+        (b.fields.map (fun i => ((momentFieldChoices d i).map
+          (fun j => x j * y j)).sum)).prod := by
+  have hprod (is : List (MomentFieldIndex d)) :
+      (is.map x).prod * (is.map y).prod =
+        (is.map (fun j => x j * y j)).prod := by
+    induction is with
+    | nil => simp
+    | cons i is ih =>
+      simp only [List.map_cons,List.prod_cons,← ih]
+      ring
+  unfold MomentProductBlock.terms
+  rw [List.map_map]
+  have hterm (is : List (MomentFieldIndex d)) :
+      (⟨b.scale,is⟩ : MomentTerm (MomentFieldIndex d)).exact x *
+        (⟨b.scale,is⟩ : MomentTerm (MomentFieldIndex d)).exact y =
+      ((decodeFloat b.scale).getD 0)^2 *
+        (is.map (fun j => x j * y j)).prod := by
+    simp only [MomentTerm.exact,momentFold_product,← hprod]
+    ring
+  simp only [Function.comp_def,hterm]
+  rw [List.sum_map_mul_left,momentProductIndices_sum,List.map_map]
+  rfl
+
+/-- Squared replacement bounds for ordinary blocks. Constants cancel
+    exactly; a Gram has nonnegative inner products; other blocks retain
+    the general diameter bound. -/
+def MomentProductBlock.replacementSqBound (b : MomentProductBlock d) : Rat :=
+  match b.fields with
+  | [] => 0
+  | [i,j] => if i = j then 2*b.sqBound else 4*b.sqBound
+  | _ => 4*b.sqBound
+
+theorem MomentProductBlock.replacement_energy_le (b : MomentProductBlock d)
+    (xs ys : Array FloatArray) (hx : Domain.member d xs) (hy : Domain.member d ys) :
+    (b.terms.map (fun t => (t.exact
+      (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) -
+      t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2)).sum
+      ≤ b.replacementSqBound := by
+  let x (i : MomentFieldIndex d) : Rat :=
+    (decodeFloat (momentFieldCoordinate d xs i)).getD 0
+  let y (i : MomentFieldIndex d) : Rat :=
+    (decodeFloat (momentFieldCoordinate d ys i)).getD 0
+  have hx' : (b.terms.map (fun t => (t.exact x)^2)).sum ≤ b.sqBound :=
+    b.energy_le xs hx
+  have hy' : (b.terms.map (fun t => (t.exact y)^2)).sum ≤ b.sqBound :=
+    b.energy_le ys hy
+  have hgeneral : (b.terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤ 4*b.sqBound := by
+    have h (ts : List (MomentTerm (MomentFieldIndex d))) :
+        (ts.map (fun t => (t.exact x-t.exact y)^2)).sum ≤
+          2*(ts.map (fun t => (t.exact x)^2)).sum +
+          2*(ts.map (fun t => (t.exact y)^2)).sum := by
+      induction ts with
+      | nil => simp
+      | cons t ts ih =>
+        simp only [List.map_cons,List.sum_cons]
+        nlinarith [sq_nonneg (t.exact x+t.exact y)]
+    linarith [h b.terms]
+  have hgram (i : Fin d.fields.size) (hf : b.fields = [i,i]) :
+      (b.terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤ 2*b.sqBound := by
+    have hi := b.inner_eq x y
+    rw [hf] at hi
+    simp only [List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one] at hi
+    have hn : 0 ≤ (b.terms.map (fun t => t.exact x*t.exact y)).sum := by
+      rw [hi]
+      exact mul_nonneg (sq_nonneg _) (mul_self_nonneg _)
+    have hd (ts : List (MomentTerm (MomentFieldIndex d))) :
+        (ts.map (fun t => (t.exact x-t.exact y)^2)).sum =
+          (ts.map (fun t => (t.exact x)^2)).sum +
+          (ts.map (fun t => (t.exact y)^2)).sum -
+          2*(ts.map (fun t => t.exact x*t.exact y)).sum := by
+      induction ts with
+      | nil => simp
+      | cons t ts ih =>
+        simp only [List.map_cons,List.sum_cons,ih]
+        ring
+    rw [hd]
+    linarith
+  change (b.terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤ _
+  unfold MomentProductBlock.replacementSqBound
+  split
+  next hf =>
+    simp [MomentProductBlock.terms,hf,momentProductIndices,MomentTerm.exact]
+  next i j hf =>
+    split
+    next hij =>
+      subst j
+      exact hgram i hf
+    next _ => exact hgeneral
+  next _ => exact hgeneral
+
 /-- The complete joint block workload uses one bound and one numerical
     reduction. Its flattened terms are the same kernel used for sparse
     selected-coordinate workloads. -/
