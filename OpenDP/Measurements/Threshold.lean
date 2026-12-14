@@ -744,6 +744,92 @@ theorem discreteLaplaceThresholdSlack_sound (num den T l0 l1 linf : Nat)
     (fun i j _ hij hj => laplaceThresholdSuppression_convex num den T i j hn hij (hj.trans_le ht))
     hcap hlen hsum
 
+/-- Only nonzero, nonshared keys on the specified side consume its
+    exclusive-key retention budget. -/
+def exclusiveMagnitudes (shared : A → Bool) (value : A → Int) (xs : List A) : List Nat :=
+  (xs.filter (fun a => !shared a && decide (value a ≠ 0))).map
+    (fun a => (value a).natAbs)
+
+private theorem laplaceThresholdSuppression_le (num den : Nat)
+    (hn : 0 < num) (hd : 0 < den) (threshold x : Int)
+    (hx : x.natAbs ≤ threshold.natAbs) :
+    ENNReal.ofReal (laplaceThresholdSuppression num den threshold.natAbs x.natAbs) ≤
+      (integerThresholdAt (laplaceAt num den hn hd) threshold x).law none := by
+  let k := threshold.natAbs-x.natAbs+1
+  let v := Law.mass (laplaceAt num den hn hd x).law
+    (fun z => decide (x+(k : Int) ≤ z))
+  have hv : v ≠ ∞ := ne_top_of_le_ne_top (by simp : (1 : ℝ≥0∞) ≠ ∞)
+    (Law.mass_le_one_of_probability _ (laplaceAt_normalized num den hn hd x) _)
+  have he : v.toReal = Real.exp (-((den : ℝ)/num)*(k : ℝ))/
+      (1+Real.exp (-(den : ℝ)/num)) :=
+    laplaceAt_upper_tail_real num den hn hd x k
+  have hf : ENNReal.ofReal
+      (laplaceThresholdSuppression num den threshold.natAbs x.natAbs) = 1-v := by
+    unfold laplaceThresholdSuppression
+    change ENNReal.ofReal (1-Real.exp (-((den : ℝ)/num)*(k : ℝ))/
+      (1+Real.exp (-(den : ℝ)/num))) = _
+    rw [← he,ENNReal.ofReal_sub _ ENNReal.toReal_nonneg,ENNReal.ofReal_one,
+      ENNReal.ofReal_toReal hv]
+  rw [hf]
+  exact discreteLaplaceThreshold_suppression_exact num den hn hd threshold x x.natAbs le_rfl hx
+
+/-- The optimized retention slack lower bounds the product of actual
+    suppression probabilities. Absent keys contribute exactly one. -/
+theorem discreteLaplaceExclusive_product (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (threshold : Int) (shared : A → Bool) (value : A → Int) (xs : List A)
+    (l0 l1 linf : Nat) (ht : linf ≤ threshold.natAbs)
+    (hcap : ∀ a ∈ exclusiveMagnitudes shared value xs, 0 < a ∧ a ≤ linf)
+    (hlen : (exclusiveMagnitudes shared value xs).length ≤ l0)
+    (hsum : (exclusiveMagnitudes shared value xs).sum ≤ l1) :
+    let d := discreteLaplaceThresholdSlack num den threshold.natAbs l0 l1 linf
+    0 ≤ d ∧ d ≤ 1 ∧
+    1-slack d ≤ (xs.map (fun a => if shared a then 1 else
+      (integerThresholdAt (laplaceAt num den hn hd) threshold (value a)).law none)).prod := by
+  let f := laplaceThresholdSuppression num den threshold.natAbs
+  let w (a : A) : ℝ≥0∞ := (integerThresholdAt (laplaceAt num den hn hd) threshold (value a)).law none
+  let d := discreteLaplaceThresholdSlack num den threshold.natAbs l0 l1 linf
+  obtain ⟨hd0,hd1,hbound⟩ := discreteLaplaceThresholdSlack_sound num den threshold.natAbs
+    l0 l1 linf hn hd ht (exclusiveMagnitudes shared value xs) hcap hlen hsum
+  have hprod (ys : List A)
+      (hc : ∀ a ∈ exclusiveMagnitudes shared value ys, 0 < a ∧ a ≤ linf) :
+      ENNReal.ofReal ((exclusiveMagnitudes shared value ys).map f).prod ≤
+        (ys.map (fun a => if shared a then 1 else w a)).prod := by
+    induction ys with
+    | nil => simp [exclusiveMagnitudes]
+    | cons a ys ih =>
+      have htail : ∀ v ∈ exclusiveMagnitudes shared value ys, 0 < v ∧ v ≤ linf := by
+        intro v hv
+        apply hc v
+        obtain ⟨k,hk,rfl⟩ := List.mem_map.mp hv
+        have h := List.mem_filter.mp hk
+        exact List.mem_map.mpr ⟨k,List.mem_filter.mpr
+          ⟨List.mem_cons_of_mem _ h.1,h.2⟩,rfl⟩
+      have hrest := ih htail
+      cases hsh : shared a with
+      | true =>
+        simpa [exclusiveMagnitudes,hsh] using hrest
+      | false =>
+        by_cases hz : value a = 0
+        · simpa [exclusiveMagnitudes,hsh,hz,w,integerThresholdAt,Sampler.law_pure] using hrest
+        · have hm : (value a).natAbs ∈ exclusiveMagnitudes shared value (a::ys) := by
+            simp [exclusiveMagnitudes,hsh,hz]
+          have hmag := (hc _ hm).2.trans ht
+          have hhead : ENNReal.ofReal (f (value a).natAbs) ≤ w a :=
+            laplaceThresholdSuppression_le num den hn hd threshold (value a) hmag
+          have hf : 0 ≤ f (value a).natAbs :=
+            (laplaceThresholdSuppression_bounds num den threshold.natAbs _ hn).1.le
+          simp only [exclusiveMagnitudes,List.filter_cons,hsh,Bool.not_false,hz,
+            ne_eq,not_false_eq_true,decide_true,Bool.and_true,ite_true,List.map_cons,
+            List.prod_cons,Bool.false_eq_true,ite_false] at hrest ⊢
+          rw [ENNReal.ofReal_mul hf]
+          exact mul_le_mul' hhead hrest
+  refine ⟨hd0,hd1,?_⟩
+  have hreal : 1-slack d = ENNReal.ofReal (1-(d : ℝ)) := by
+    unfold slack
+    rw [ENNReal.ofReal_sub _ (by exact_mod_cast hd0),ENNReal.ofReal_one]
+  rw [hreal]
+  exact (ENNReal.ofReal_le_ofReal hbound).trans (hprod xs hcap)
+
 /-- Compare aligned independent releases using a common set of shared
     coordinates. The good laws suppress all exclusive coordinates. Each
     side has its own suppression weights: absent keys cost nothing.
