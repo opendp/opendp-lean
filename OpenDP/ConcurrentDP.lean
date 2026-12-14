@@ -423,4 +423,52 @@ theorem concurrent_scalarDPFilter (child : I → Protocol X Q A) (x y : X)
       have he : ((cost i).1 : ℝ)+(next.1 : ℝ) = (r.1 : ℝ) := by exact_mod_cast hn.2.1
       rw [he]
 
+/-- Fixed approximate DP pays the public slot and discards its unused
+    capacity, just as the existing one-shot admission rule does. -/
+theorem concurrent_fixedDP (child : I → Protocol X Q A) (x y : X)
+    (cost : I → Rat × Rat) (slots : List (Rat × Rat))
+    (admit : (Rat × Rat) → I → Bool)
+    (hv : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
+    (hD : (scalarMixtureTotal slots).2 < 1)
+    (hfit : ∀ b i, admit b i = true → (cost i).1 ≤ b.1 ∧ (cost i).2 ≤ b.2)
+    (hcost : ∀ i, (child i).StrongMixture x y (cost i).2
+      (PureRatioBound (ENNReal.ofReal (Real.exp ((cost i).1 : ℝ))))) :
+    (concurrentProtocol child (fixedSlotCharge admit) slots).StrongMixture x y
+      (scalarMixtureTotal slots).2
+      (PureRatioBound (ENNReal.ofReal (Real.exp ((scalarMixtureTotal slots).1 : ℝ)))) := by
+  let valid : List (Rat × Rat) → Prop := fun r => ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1
+  apply concurrent_strongDP child x y
+    (fun i => ENNReal.ofReal (Real.exp ((cost i).1 : ℝ)))
+    (fun r => ENNReal.ofReal (Real.exp ((scalarMixtureTotal r).1 : ℝ)))
+    (fun i => (cost i).2) (fun r => 1-slack (scalarMixtureTotal r).2)
+    (fixedSlotCharge admit) slots valid _ (scalarMixtureTotal_valid slots hv).2.1 hD
+    hv le_rfl (fun _ _ => tsub_le_self) ?_ ?_ hcost
+  · intro r hr
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr
+      (by exact_mod_cast (scalarMixtureTotal_valid r hr).1))
+  · intro r i next hr h
+    cases r with
+    | nil => simp [fixedSlotCharge] at h
+    | cons b rest =>
+      by_cases hb : admit b i = true
+      · have hn : rest = next := by simpa [fixedSlotCharge,hb] using h
+        subst next
+        have hbv := hr b (by simp)
+        have hrest : valid rest := fun c hc => hr c (by simp [hc])
+        have ht := scalarMixtureTotal_valid rest hrest
+        have hf := hfit b i hb
+        refine ⟨hrest,?_,?_⟩
+        · change 1-slack (productSlack b.2 (scalarMixtureTotal rest).2) ≤ _
+          rw [productSlack_weight _ _ hbv.2.1 hbv.2.2 ht.2.1 ht.2.2]
+          exact mul_le_mul' (tsub_le_tsub_left
+            (ENNReal.ofReal_le_ofReal (by exact_mod_cast hf.2)) _) le_rfl
+        · rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+          apply ENNReal.ofReal_le_ofReal
+          apply Real.exp_le_exp.mpr
+          change ((cost i).1 : ℝ) + ((scalarMixtureTotal rest).1 : ℝ) ≤
+            ((b.1+(scalarMixtureTotal rest).1 : Rat) : ℝ)
+          exact_mod_cast (add_le_add hf.1 (le_refl (scalarMixtureTotal rest).1))
+      · simp [fixedSlotCharge,hb] at h
+
 end OpenDP
