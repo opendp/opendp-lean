@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Measurements.PoissonRelease
+public import OpenDP.Measurements.PoissonPrivacy
 public meta import Mathlib.Tactic.Ring
 public meta import Mathlib.Tactic.Linarith
 
@@ -157,5 +157,94 @@ theorem renyiMoment_poisson (rate : Rat) (p r : Law B)
   have hb := renyiMoment_mixture rate p p p r hrate hrate1 hp hp hp hr a ha
   rw [he,poissonMoment_refl p hp a ha,mul_one] at hf hb
   exact ⟨hf,hb⟩
+
+/-- A uniform conditional moment bound also holds after forgetting
+    the shared sample. -/
+theorem poissonRelease_moment_le (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (xs : List A) (f g : List A → Sampler B)
+    (hf : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (f u).Normalized)
+    (hg : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (g u).Normalized)
+    (a : ℝ) (ha : 1 < a) (M : ℝ≥0∞)
+    (hM : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 →
+      (∑' y, (f u).law y^a*(g u).law y^(1-a)) ≤ M) :
+    (∑' y, ((poissonSample num den hd hn xs).bind f).law y^a*
+      ((poissonSample num den hd hn xs).bind g).law y^(1-a)) ≤ M := by
+  apply (poissonRelease_moment num den hd hn xs f g hf hg a ha).trans
+  unfold poissonExpectation
+  calc
+    _ ≤ ∑' u, (poissonSample num den hd hn xs).law u*M := by
+      apply tsum_le_tsum
+      intro u
+      by_cases hu : (poissonSample num den hd hn xs).law u = 0
+      · simp [hu]
+      · exact mul_le_mul' le_rfl (hM u hu)
+    _ = M := by rw [ENNReal.tsum_mul_right,poissonSample_normalized num den hd hn xs,one_mul]
+
+/-- Ordered moments of the two actual releases on a population and
+    its extension by one record. Uniform child certificates are only
+    used on valid sampled populations. -/
+theorem poissonRelease_neighbor_moment [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (a : ℝ) (ha : 1 < a) (M : ℝ≥0∞)
+    (hM : ∀ u v, Domain.member m.inputDomain u → Domain.member m.inputDomain v →
+      SymmetricClose u v 1 → (∑' y, (m.eval u).law y^a*(m.eval v).law y^(1-a)) ≤ M)
+    (x : Domain.Carrier D) (xs : List (Domain.Carrier D))
+    (hx : Domain.member m.inputDomain.elementDomain x)
+    (hxs : Domain.member m.inputDomain xs) :
+    let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
+    let r : Law B := ((poissonSample num den hd hn (x::xs)).bind m.eval).law
+    let q := slack ((num : Rat)/den)
+    (∑' y, r y^a*p y^(1-a)) ≤ 1-q+q*M ∧
+      (∑' y, p y^a*r y^(1-a)) ≤ 1-q+q*M := by
+  dsimp only
+  let rate : Rat := (num : Rat)/den
+  have hq : 0 ≤ rate := div_nonneg (by positivity) (by positivity)
+  have hq1 : rate ≤ 1 :=
+    (div_le_one (by exact_mod_cast hd : (0 : Rat) < den)).mpr (by exact_mod_cast hn)
+  have hcons (u : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u) :
+      Domain.member m.inputDomain (x::u) := by
+    refine ⟨by simp [hsize],?_⟩
+    intro y hy
+    rcases List.mem_cons.mp hy with h | h
+    · simpa [h] using hx
+    · exact hu.2 y h
+  let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
+  let r : Law B := ((poissonSample num den hd hn xs).bind (fun u => m.eval (x::u))).law
+  have hp : p.IsProbability :=
+    poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hxs m.normalized
+  have hr : r.IsProbability :=
+    poissonRelease_normalized m.inputDomain hsize num den hd hn xs
+      (fun u => m.eval (x::u)) hxs (fun u hu => m.normalized _ (hcons u hu))
+  have hbase (u : List (Domain.Carrier D))
+      (hu : (poissonSample num den hd hn xs).law u ≠ 0) : Domain.member m.inputDomain u :=
+    poissonSample_member _ hsize _ _ hd hn xs u hxs hu
+  have hnorm (u : List (Domain.Carrier D))
+      (hu : (poissonSample num den hd hn xs).law u ≠ 0) : (m.eval u).Normalized :=
+    m.normalized _ (hbase u hu)
+  have hnorm' (u : List (Domain.Carrier D))
+      (hu : (poissonSample num den hd hn xs).law u ≠ 0) : (m.eval (x::u)).Normalized :=
+    m.normalized _ (hcons u (hbase u hu))
+  have hrp : (∑' y, r y^a*p y^(1-a)) ≤ M := by
+    apply poissonRelease_moment_le num den hd hn xs (fun u => m.eval (x::u)) m.eval
+      hnorm' hnorm a ha M
+    intro u hu
+    have hc : SymmetricClose (x::u) u 1 :=
+      ⟨u,[x],[],by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp,by simp⟩
+    exact hM _ _ (hcons u (hbase u hu)) (hbase u hu) hc
+  have hpr : (∑' y, p y^a*r y^(1-a)) ≤ M := by
+    apply poissonRelease_moment_le num den hd hn xs m.eval (fun u => m.eval (x::u))
+      hnorm hnorm' a ha M
+    intro u hu
+    have hc : SymmetricClose u (x::u) 1 :=
+      ⟨u,[],[x],by simp,by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp⟩
+    exact hM _ _ (hbase u hu) (hcons u (hbase u hu)) hc
+  rw [poissonRelease_cons_mixture]
+  change (∑' y, (Law.mixture rate p r) y^a*p y^(1-a)) ≤ 1-slack rate+slack rate*M ∧
+    (∑' y, p y^a*(Law.mixture rate p r) y^(1-a)) ≤ 1-slack rate+slack rate*M
+  have h := renyiMoment_poisson rate p r hq hq1 hp hr a ha
+  exact ⟨h.1.trans (add_le_add le_rfl (mul_le_mul' le_rfl hrp)),
+    h.2.trans (add_le_add le_rfl (mul_le_mul' le_rfl hpr))⟩
 
 end OpenDP
