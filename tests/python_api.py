@@ -359,6 +359,14 @@ assert all(0 <= x < 2**64 for x in g([0, 2**64 - 1]))
 import struct
 fd = dp.float_domain(T="f32", bounds=(-4., 4.))
 assert fd.member(0.5) and not fd.member(0.1)
+
+# Both floating carriers reject implicit overflow, even if infinity itself
+# is a member of the domain.
+from decimal import Decimal
+for dtype in ("f32", float):
+    unbounded = dp.float_domain(T=dtype)
+    assert unbounded.member(float("inf"))
+    assert not unbounded.member(Decimal("1e400"))
 space = (fd, dp.absolute_distance(T=float))
 l = space >> dp.m.then_laplace(scale=2.)
 assert l.input_space == space and l.check(0.5, (0.25, 0))

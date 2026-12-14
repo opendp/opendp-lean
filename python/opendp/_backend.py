@@ -476,13 +476,13 @@ def _exact_f64(value):
 
 
 def _f32_bits(value):
-    x = float(value)
+    x = _exact_f64(value)
     try:
         bits = struct.unpack("=I", struct.pack("=f", x))[0]
     except (OverflowError, struct.error) as exc:
         raise ValueError("value is not exactly representable in binary32") from exc
     y = _f32_value(bits)
-    if not math.isnan(x) and (x != y or (math.isfinite(x) and Fraction(y) != Fraction(value))):
+    if not math.isnan(x) and x != y:
         raise ValueError("value is not exactly representable in binary32")
     return bits
 
