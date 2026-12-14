@@ -534,6 +534,14 @@ def _encode_release(value):
         return _Value(_call("value_host", owner))
 
 
+def _encode_scored_candidate(value):
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        raise TypeError("expected a (score, candidate) pair")
+    score = _encode(_Code.FLOAT, _exact_f64(value[0]))
+    candidate = _encode_release(value[1])
+    return _Value(_call("value_pair", score._h, candidate._h))
+
+
 def _decode(value):
     h = value._h
     code = _Code(_status("value_tag", h))
@@ -824,12 +832,12 @@ class Measurement(_Computation):
         finish = function if previous is None else lambda value: function(previous(value))
         return Measurement(_call("measure_retain", self._h), finish)
 
-    def _materialized(self):
+    def _materialized(self, encode=_encode_release):
         """Move deferred postprocessing inside the native release effect."""
         if self._finish is None:
             return self
         finish = self._finish
-        with _callback(lambda v: _encode_release(finish(_decode(v)))) as callback:
+        with _callback(lambda v: encode(finish(_decode(v)))) as callback:
             return Measurement(_result("measure_postprocess", self._h, callback))
 
     def __rshift__(self, function):
@@ -1317,7 +1325,7 @@ def _select_private_candidate(measurement, mean_repetitions, min_score, distribu
         eta = 0.0
     else:
         raise ValueError("unsupported repetition distribution")
-    child = measurement._materialized()
+    child = measurement._materialized(_encode_scored_candidate)
     if min_score is None:
         return Measurement(_result("make_select_private_candidate_best", child._h,
                                    _bits(mean), _bits(eta), dist))

@@ -189,6 +189,15 @@ static odp_callback callback_spec(SEXP owner) {
 #include "r-dispatch.inc"
 
 static SEXP bulk(const char *name, SEXP args) {
+    if (!strcmp(name, "host_function")) {
+        arity(args, 1);
+        const odp_value *v = handle(VECTOR_ELT(args, 0), "V");
+        uint64_t token;
+        int status = odp_value_host_token(v, &token);
+        if (status) status_error(name, status);
+        /* R host values retain their callback context until v is freed. */
+        return ((callback_context *)(uintptr_t)token)->function;
+    }
     if (!strcmp(name, "measure_compose")) {
         arity(args, 1);
         SEXP xs = VECTOR_ELT(args, 0);

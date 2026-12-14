@@ -958,9 +958,23 @@ def test_private_candidate_selection(gaussian):
     assert dp.c.make_select_private_candidate_best(host_base >> (lambda x: (float("nan"), x)), 1.)(0) is None
     assert dp.c.make_select_private_candidate_at_least(scored, 1., 3.)(0) is None
 
+    # A native two-element composition is also a scored pair. Integer
+    # scores convert exactly and the output has the ordinary pair shape.
+    composed = dp.c.make_select_private_candidate_best(
+        dp.c.make_composition([host_base, host_base]), 1.)
+    score, candidate = composed(0)
+    assert isinstance(score, float) and isinstance(candidate, int)
+    assert composed.check(1, 1.)
+
     # Poisson at mean one is not a fixed single repetition. Its privacy map
     # accounts for the independent count via its generating function.
     poisson_scored = gaussian >> (lambda x: (2., x))
+    # Exercise the non-geometric rate certificate and reverse-order
+    # accounting together on a child without a pure-DP bound.
+    negative = dp.c.make_select_private_candidate_best(poisson_scored, 3., eta=-0.5)
+    assert negative.check(1, dp.PrivacyBudget(renyiDP=(2., 2.5, 0.)))
+    assert negative([1, 2])[0] == 2.
+
     poisson_best = dp.c.make_select_private_candidate_best(poisson_scored, 1., distribution="poisson")
     poisson_first = dp.c.make_select_private_candidate_at_least(poisson_scored, 1., 3., distribution="poisson")
     cap = math.expm1(0.25)

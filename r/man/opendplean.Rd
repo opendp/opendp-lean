@@ -56,6 +56,8 @@
 \alias{make_composition}
 \alias{pair}
 \alias{make_poisson}
+\alias{make_select_private_candidate_best}
+\alias{make_select_private_candidate_at_least}
 \alias{privacy_budget}
 \alias{allows}
 \alias{allows_zcdp}
@@ -125,6 +127,11 @@
   Binary32 inputs must be exactly representable. Missing values are
   rejected. Map inputs are lists of key/value pairs; selection indices
   are zero-based.
+
+  Private candidate selection accepts a scored pair, returning the best or
+  first passing candidate, or NULL. The mean bounds the expected number of
+  independent repetitions. Intermediate candidates, timing and failures
+  are not included in the privacy guarantee.
 
   Privacy guarantees describe bounds for fixed laws. Odometer loss is
   realized accounting information, not a guarantee for the transcript.

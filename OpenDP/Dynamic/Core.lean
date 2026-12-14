@@ -126,6 +126,8 @@ def Value.second : Value → Option Value
 -- Non-Code values have their own stable interchange tags.
 def Value.listTag : UInt64 := 14
 def Value.queryableTag : UInt64 := 15
+def Value.optionalTag : UInt64 := 20
+def Value.hostTag : UInt64 := 21
 
 def Value.tag : Value → UInt64
   | .mk c _ => c.tag
@@ -134,8 +136,8 @@ def Value.tag : Value → UInt64
   | .queryable _ => Value.queryableTag
   | .odometer _ => 16
   | .realizedLoss _ => 17
-  | .host _ => 21
-  | .optional _ => 20
+  | .host _ => Value.hostTag
+  | .optional _ => Value.optionalTag
 
 /-- The canonical compatibility proposition determines whether a domain
     and metric may be combined. -/
@@ -799,11 +801,32 @@ def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : EIO UInt64 Value :=
 @[export odp_lean_measure_map]
 def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
 
-/-- Extract the binary64 score without decoding or inspecting the candidate. -/
-private def candidateScore (a : Value) : Except Error Float := do
-  let some score := a.first | throw .type
-  let some _ := a.second | throw .type
-  score.read .float
+/-- Integral scores can be converted exactly to the binary64 score type. -/
+private def exactCandidateScore (q : Rat) : Except Error Float :=
+  let x := Numerics.roundUp q
+  if Model.toRat? x = some q then .ok (Numerics.toFloat x) else .error .numericError
+
+private def candidateScore : Value → Except Error Float
+  | .mk .float x => .ok x
+  | .mk .nat x => exactCandidateScore x
+  | .mk .int x => exactCandidateScore x
+  | _ => .error .type
+
+/-- Both a pair and a two-element composition are scored candidates.
+    Inspect only the score; retain the other release without decoding it. -/
+private def scoredCandidate (a : Value) : Except Error (Float × Value) := do
+  let (score,candidate) ← match a with
+    | .list xs => do
+      if xs.size != 2 then throw .type
+      let some s := xs[0]? | throw .type
+      let some v := xs[1]? | throw .type
+      pure (s,v)
+    | _ => do
+      let some s := a.first | throw .type
+      let some v := a.second | throw .type
+      pure (s,v)
+  let score ← candidateScore score
+  return (score,Value.pair (.mk .float score) candidate)
 
 /-- The count is independent of the data. Every child release is executed once;
     rejected candidates are dropped and ties select the latest maximum. -/
@@ -815,7 +838,7 @@ private def countedCandidateRelease (draw : Release Value) (count : Compact.Samp
   for _ in [:n] do
     let (a,next) ← draw h cursor
     cursor := next
-    let score ← EIO.ofExcept (candidateScore a)
+    let (score,a) ← EIO.ofExcept (scoredCandidate a)
     match threshold with
     | some t => if candidatePasses t score then return (some a,cursor)
     | none =>
@@ -829,7 +852,7 @@ private partial def geometricCandidateRelease (draw : Release Value) (stop : Com
     (threshold : Float) : Release (Option Value) := fun h c => do
   let (done,c) ← IO.toEIO Error.ofEntropyError (stop.runBuffered h c)
   let (a,c) ← draw h c
-  let score ← EIO.ofExcept (candidateScore a)
+  let (score,a) ← EIO.ofExcept (scoredCandidate a)
   match candidateTrial (fun _ => candidatePasses threshold score) done a with
   | .inl result => return (result,c)
   | .inr () => geometricCandidateRelease draw stop threshold h c

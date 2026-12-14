@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Samplers.Geometric
+public import OpenDP.Samplers.Laplace
 
 @[expose] public section
 
@@ -21,12 +21,81 @@ theorem negativeBinomialFactor_le (shift den n : Nat) (hs : shift ≤ 2*den) :
   rw [Nat.add_mul]
   exact Nat.add_le_add_left hs _
 
-/-- The proposal is k=n+1, so its acceptance probability is the product
-    of the first n factors. Short-circuit at the first failed coin. -/
-def negativeBinomialAccept (shift den : Nat) (hd : 0 < den) : Nat → Sampler Bool
-  | 0 => pure true
-  | n+1 => andThen (negativeBinomialFactor shift den n hd)
-      (negativeBinomialAccept shift den hd n)
+/-- Check the factors in increasing order, so the least likely factors
+    reject first. The remaining count and index are the whole loop state. -/
+def acceptCoin (shift den : Nat) (hd : 0 < den) : Nat × Nat → Sampler Bool
+  | (_,0) => pure true
+  | (i,_+1) => negativeBinomialFactor shift den i hd
+
+def acceptNext : Nat × Nat → Bool → Sum Bool (Nat × Nat)
+  | (_,0),_ => .inl true
+  | (i,n+1),b => if b then .inr (i+1,n) else .inl false
+
+theorem acceptProgress (shift den : Nat) (hd : 0 < den) :
+    Progress (fun s => map (acceptNext s) (acceptCoin shift den hd s)) := by
+  intro s c t d h
+  obtain ⟨i,n⟩ := s
+  cases n with
+  | zero =>
+    change (map (acceptNext (i,0)) (pure true)).run c = some (.inr t,d) at h
+    simp [map,run_bind,acceptNext] at h
+  | succ n =>
+    exact bind_left_consumes (negativeBinomialFactor shift den i hd)
+      (fun b => pure (acceptNext (i,n+1) b))
+      (bernoulliConsuming_consumes _ _ _) c (.inr t) d h
+
+def acceptFrom (shift den : Nat) (hd : 0 < den) (i n : Nat) : Sampler Bool :=
+  loop (fun s => map (acceptNext s) (acceptCoin shift den hd s))
+    (acceptProgress shift den hd) (i,n)
+
+private theorem acceptFrom_zero (shift den : Nat) (hd : 0 < den) (i : Nat) :
+    (acceptFrom shift den hd i 0).law = (pure true).law := by
+  funext b
+  unfold acceptFrom
+  rw [loop_map_law,tsum_fintype,Fintype.sum_bool]
+  simp [acceptCoin,acceptNext,law_pure]
+
+private theorem acceptFrom_succ (shift den : Nat) (hd : 0 < den) (i n : Nat) :
+    (acceptFrom shift den hd i (n+1)).law =
+      (andThen (negativeBinomialFactor shift den i hd)
+        (acceptFrom shift den hd (i+1) n)).law := by
+  funext a
+  unfold acceptFrom
+  rw [loop_map_law,andThen,law_bind]
+  apply tsum_congr
+  intro b
+  cases b <;> rfl
+
+private theorem acceptFrom_normalized (shift den : Nat) (hd : 0 < den)
+    (hs : shift ≤ 2*den) (i n : Nat) : (acceptFrom shift den hd i n).Normalized := by
+  induction n generalizing i with
+  | zero =>
+    change (∑' b,(acceptFrom shift den hd i 0).law b) = 1
+    rw [acceptFrom_zero]
+    exact pure_normalized _
+  | succ n ih =>
+    change (∑' b,(acceptFrom shift den hd i (n+1)).law b) = 1
+    rw [acceptFrom_succ]
+    exact andThen_normalized _ _
+      (bernoulliConsuming_normalized _ _ _ (negativeBinomialFactor_le shift den i hs)) (ih (i+1))
+
+private theorem acceptFrom_true (shift den : Nat) (hd : 0 < den) (i n : Nat) :
+    (acceptFrom shift den hd i n).law true =
+      ∏ j ∈ Finset.range n, (negativeBinomialFactor shift den (i+j) hd).law true := by
+  induction n generalizing i with
+  | zero => rw [acceptFrom_zero]; simp [law_pure]
+  | succ n ih =>
+    rw [acceptFrom_succ,andThen_true,ih,Finset.prod_range_succ',Nat.add_zero]
+    have h : (∏ j ∈ Finset.range n, (negativeBinomialFactor shift den (i+1+j) hd).law true) =
+        ∏ j ∈ Finset.range n, (negativeBinomialFactor shift den (i+(j+1)) hd).law true := by
+      apply Finset.prod_congr rfl
+      intro j _
+      rw [show i+1+j = i+(j+1) by omega]
+    rw [h]
+    ac_rfl
+
+def negativeBinomialAccept (shift den : Nat) (hd : 0 < den) (n : Nat) : Sampler Bool :=
+  acceptFrom shift den hd 0 n
 
 noncomputable def negativeBinomialWeight (shift den : Nat) : Nat → ℝ≥0∞
   | 0 => 1
@@ -35,22 +104,19 @@ noncomputable def negativeBinomialWeight (shift den : Nat) : Nat → ℝ≥0∞
 
 theorem negativeBinomialAccept_normalized (shift den : Nat) (hd : 0 < den)
     (hs : shift ≤ 2*den) (n : Nat) :
-    (negativeBinomialAccept shift den hd n).Normalized := by
-  induction n with
-  | zero => exact pure_normalized _
-  | succ n ih =>
-    exact andThen_normalized _ _
-      (bernoulliConsuming_normalized _ _ _ (negativeBinomialFactor_le shift den n hs)) ih
+    (negativeBinomialAccept shift den hd n).Normalized :=
+  acceptFrom_normalized shift den hd hs 0 n
 
 theorem negativeBinomialAccept_true (shift den : Nat) (hd : 0 < den)
     (hs : shift ≤ 2*den) (n : Nat) :
     (negativeBinomialAccept shift den hd n).law true = negativeBinomialWeight shift den n := by
+  rw [negativeBinomialAccept,acceptFrom_true]
+  simp only [Nat.zero_add]
   induction n with
-  | zero => simp [negativeBinomialAccept,negativeBinomialWeight,law_pure]
+  | zero => simp [negativeBinomialWeight]
   | succ n ih =>
-    rw [negativeBinomialAccept,andThen_true,ih,negativeBinomialFactor,
+    rw [Finset.prod_range_succ_comm,ih,negativeBinomialWeight,negativeBinomialFactor,
       bernoulliConsuming_true _ _ _ (negativeBinomialFactor_le shift den n hs)]
-    rfl
 
 /-- A positive geometric count with a shape-dependent acceptance coin.
     Rejected proposals never invoke the private measurement. -/
@@ -176,18 +242,50 @@ theorem geometricExp_zero_pos (num den : Nat) (hd : 0 < den) (hn : 0 < num) :
     rwa [add_comm] : (expCoin num den hd).law false + (expCoin num den hd).law true = 1)]
   exact tsub_pos_of_lt hr
 
+/-- The existing block/residue Laplace magnitude has the geometric law
+    and avoids work linear in the inverse exponential rate. -/
+theorem magnitude_consumes (num den : Nat) (hd : 0 < den) (hn : 0 < num)
+    (c : Cursor) (k : Nat) (d : Cursor)
+    (h : (laplaceMagnitude den num hd hn).run c = some (k,d)) :
+    d.view.length < c.view.length := by
+  let w := laplaceBlockWidth den num
+  have hw : 0 < w := Nat.succ_pos _
+  let p := geometricExp (num*w) den hd (Nat.mul_pos hn hw)
+  let q := laplaceResidue w den num hw hd
+  exact bind_left_consumes (pair p q) (fun (a,b) => pure (a*w+b.val))
+    (fun c z d h => bind_left_consumes p (fun a => q.bind fun b => pure (a,b))
+      (geometricExp_consumes _ _ _ _) c z d h) c k d h
+
+private theorem magnitude_zero_pos (num den : Nat) (hd : 0 < den) (hn : 0 < num) :
+    0 < (laplaceMagnitude den num hd hn).law 0 := by
+  by_contra! h
+  have hz : (laplaceMagnitude den num hd hn).law 0 = 0 := le_antisymm h bot_le
+  have hzero (k : Nat) : (laplaceMagnitude den num hd hn).law k = 0 := by
+    rw [laplaceMagnitude_law,hz,zero_mul]
+  have hnorm := laplaceMagnitude_normalized den num hd hn
+  change (∑' k,(laplaceMagnitude den num hd hn).law k) = 1 at hnorm
+  simp only [hzero,tsum_zero] at hnorm
+  exact zero_ne_one hnorm
+
+private theorem magnitude_power (num den : Nat) (hd : 0 < den) (hn : 0 < num) (n : Nat) :
+    (laplaceMagnitude den num hd hn).law n =
+      (laplaceMagnitude den num hd hn).law 0 *
+        (ENNReal.ofReal (Real.exp (-(num : ℝ)/den)))^n := by
+  rw [laplaceMagnitude_law,← ENNReal.ofReal_pow (Real.exp_nonneg _),← Real.exp_nat_mul]
+  rw [show -(num : ℝ)*(n : ℝ)/den = (n : ℝ)*(-(num : ℝ)/den) by ring]
+
 /-- Positive truncated negative-binomial counts at rational exponential
     rate num/rateDen. The exact shape is shift/shapeDen - 1. -/
 def negativeBinomialExp (num rateDen shift shapeDen : Nat)
     (hr : 0 < rateDen) (hn : 0 < num) (hs : 0 < shapeDen) : Sampler Nat :=
-  negativeBinomialFrom (geometricExp num rateDen hr hn) shift shapeDen hs
-    (geometricExp_consumes num rateDen hr hn)
+  negativeBinomialFrom (laplaceMagnitude rateDen num hr hn) shift shapeDen hs
+    (magnitude_consumes num rateDen hr hn)
 
 theorem negativeBinomialExp_normalized (num rateDen shift shapeDen : Nat)
     (hr : 0 < rateDen) (hn : 0 < num) (hs : 0 < shapeDen) (hle : shift ≤ 2*shapeDen) :
     (negativeBinomialExp num rateDen shift shapeDen hr hn hs).Normalized :=
   negativeBinomialFrom_normalized _ _ _ _ hle _
-    (geometricExp_normalized num rateDen hr hn) (geometricExp_zero_pos num rateDen hr hn)
+    (laplaceMagnitude_normalized rateDen num hr hn) (magnitude_zero_pos num rateDen hr hn)
 
 theorem negativeBinomialFrom_zero (draw : Sampler Nat) (shift den : Nat)
     (hd : 0 < den) (hs : shift ≤ 2*den)
@@ -207,7 +305,7 @@ theorem negativeBinomialFrom_zero (draw : Sampler Nat) (shift den : Nat)
 theorem negativeBinomialExp_zero (num rateDen shift shapeDen : Nat)
     (hr : 0 < rateDen) (hn : 0 < num) (hs : 0 < shapeDen) (hle : shift ≤ 2*shapeDen) :
     (negativeBinomialExp num rateDen shift shapeDen hr hn hs).law 0 = 0 :=
-  negativeBinomialFrom_zero _ _ _ _ hle _ (geometricExp_zero_pos num rateDen hr hn)
+  negativeBinomialFrom_zero _ _ _ _ hle _ (magnitude_zero_pos num rateDen hr hn)
 
 /-- The positive masses have a common normalizer independent of the
     proposed count. This exposes the product weights directly for the
@@ -216,13 +314,13 @@ theorem negativeBinomialExp_law (num rateDen shift shapeDen : Nat)
     (hr : 0 < rateDen) (hn : 0 < num) (hs : 0 < shapeDen) (hle : shift ≤ 2*shapeDen)
     (n : Nat) :
     ((negativeBinomialExp num rateDen shift shapeDen hr hn hs).law (n+1)).toReal =
-      (((expCoin num rateDen hr).law false *
+      (((laplaceMagnitude rateDen num hr hn).law 0 *
         (ENNReal.ofReal (Real.exp (-(num : ℝ)/(rateDen : ℝ))))^n) *
         negativeBinomialWeight shift shapeDen n).toReal /
-      (1-((negativeBinomialTrial (geometricExp num rateDen hr hn) shift shapeDen hs).law
+      (1-((negativeBinomialTrial (laplaceMagnitude rateDen num hr hn) shift shapeDen hs).law
         (.inr ())).toReal) := by
   unfold negativeBinomialExp
-  rw [negativeBinomialFrom_law _ _ _ _ hle _ (geometricExp_zero_pos num rateDen hr hn),
-    geometricExp_law]
+  rw [negativeBinomialFrom_law _ _ _ _ hle _ (magnitude_zero_pos num rateDen hr hn),
+    magnitude_power]
 
 end OpenDP.Compact.Sampler
