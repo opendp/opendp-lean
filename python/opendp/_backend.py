@@ -1228,6 +1228,17 @@ def make_chain_pm(function, measurement):
     return measurement.postprocess(function)
 
 
+def make_poisson(measurement, sampling_probability):
+    """Poisson-sample a variable-size symmetric-distance population before release.
+
+    Requires an exact zero-distance pure-DP or zCDP certificate. The sampling probability is interpreted as an exact binary64.
+    """
+    if not isinstance(measurement, Measurement):
+        raise TypeError("expected Measurement")
+    return Measurement(_result("make_poisson", measurement._h, _bits(sampling_probability)),
+                       measurement._finish)
+
+
 def make_composition(measurements):
     measurements = list(measurements)
     if not measurements or not all(isinstance(m, Measurement) for m in measurements):

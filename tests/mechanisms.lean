@@ -909,3 +909,35 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
         (epsilon (m.map ((2,Float.inf,0.5) : Nat × Float × Float))).toNatBits == 0 &&
         (m.map ((1,1,1) : Nat × Float × Float)).forward.approxDP.isNone do
       throw (IO.userError "zero threshold scale semantics")
+
+-- Inclusion decisions are independent by position, including duplicate
+-- values. The following release must see the unused entropy suffix.
+#eval show IO Unit from do
+  let p := poissonSample 1 2 (by decide) (by decide) ([7,7,9] : List Nat)
+  unless p.logical [0,1,0,42] == some ([7,9],[42]) &&
+      p.logical [0,0,1,42] == some ([7,7],[42]) do
+    throw (IO.userError "Poisson sampling merged duplicate records or lost entropy")
+
+-- The amplification map must retain useful accuracy at ordinary and
+-- very small sampling rates. Group slack is exact at unit distance.
+#eval show IO Unit from do
+  let b := poissonGroupCertificate (1/10) 1 (1/100) 1
+  let some e := Model.toRat? b.epsilon
+    | throw (IO.userError "Poisson epsilon was not finite")
+  let tiny := poissonEpsilonUpper (1/10^24) 1
+  unless decide (158/1000 ≤ e ∧ e ≤ 159/1000) &&
+      b.delta == 1/1000 &&
+      decide (17/10^25 ≤ tiny ∧ tiny ≤ 18/10^25) &&
+      (poissonGroupCertificate (1/10) 1 (1/100) 0).delta == 0 do
+    throw (IO.userError "Poisson amplification or group slack lost accuracy")
+
+-- Inverse cutoffs must actually exploit amplification. A certified
+-- identity fallback is sound but forfeits the epsilon improvement.
+#eval show IO Unit from do
+  let some (_, a) := poissonProfileCutoff (1/4) 1
+    | throw (IO.userError "missing ordinary Poisson profile cutoff")
+  let some (_, b) := poissonProfileCutoff (1/10^24) (1/10^24)
+    | throw (IO.userError "missing rare-event Poisson profile cutoff")
+  unless decide (206/100 ≤ a ∧ a ≤ 207/100) &&
+      decide (69/100 ≤ b ∧ b ≤ 70/100) do
+    throw (IO.userError s!"loose Poisson profile cutoffs: {a}, {b}")
