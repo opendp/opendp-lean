@@ -122,6 +122,18 @@ static int copy_words(const odp_value *v, uint64_t *out, size_t n,
     return ok ? 0 : 1;
 }
 
+static lean_obj_res pack_f32_words(lean_obj_arg xs) {
+    return take_some(odp_lean_value_f32_array(xs));
+}
+
+LEAN_EXPORT odp_value *odp_value_f32_array(const uint64_t *data, size_t n) {
+    return pack_words(data, n, pack_f32_words);
+}
+
+LEAN_EXPORT int odp_value_copy_f32_array(const odp_value *v, uint64_t *out, size_t n) {
+    return copy_words(v, out, n, odp_lean_value_as_f32_array);
+}
+
 LEAN_EXPORT odp_value *odp_value_int64_array(const uint64_t *data, size_t n) {
     return pack_words(data, n, odp_lean_value_int64_array);
 }
