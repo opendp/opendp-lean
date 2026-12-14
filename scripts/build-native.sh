@@ -38,5 +38,6 @@ fi
 python3 tests/ffi.py "$(pwd)/build/libopendp.$suffix"
 python3 tests/python_api.py "$(pwd)/build/libopendp.$suffix"
 if [ "$suffix" = so ]; then
+    cargo check --no-default-features --manifest-path rust/Cargo.toml
     LD_LIBRARY_PATH="$(pwd)/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" cargo test --all-features --manifest-path rust/Cargo.toml
 fi

@@ -691,8 +691,7 @@ def user_distance(identifier, descriptor=None, *, le=None):
         if type(result) is not bool:
             raise TypeError("distance comparison must return bool")
         return _encode(_Code.BOOL, result)
-    with _callback(compare) as callback:
-        return UserMetric(_Value(_call("user_metric", identity._h, callback)))
+    return UserMetric(_with_callback("user_metric", identity, compare))
 
 
 class Space(_Owned):
@@ -1244,8 +1243,8 @@ def make_user_measurement(input_domain, input_metric, function, privacy_map, *, 
     Invocations must use independent randomness, have no private side effects,
     and fail only in a data-independent manner. TO selects a native release
     carrier. If TO is UserQueryable, the map must bound the entire adaptive
-    transcript, not just creation or any single answer. Public asserted-bound builders invoked by the privacy map
-    require their own construction-time opt-in.
+    transcript, not just creation or any single answer. Trusted constructors
+    invoked by either callback require their own construction-time opt-in.
     """
     return _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map,
                                        TO=TO, feature="honest-but-curious")

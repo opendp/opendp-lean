@@ -189,6 +189,9 @@ impl sealed::Sealed for UserQueryable {}
 impl Carrier for UserQueryable {
     fn pack(&self) -> Result<Value> { value(|| unsafe { odp_value_retain(self.0.ptr()) }) }
     fn unpack(v: &Value) -> Result<Self> {
+        if status(|out| unsafe { odp_value_tag(v.ptr(), out) })? != CARRIER_HOST_QUERYABLE {
+            return Err(Error::Type);
+        }
         Ok(Self(value(|| unsafe { odp_value_retain(v.ptr()) })?))
     }
 }

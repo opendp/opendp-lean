@@ -216,6 +216,7 @@ def main(out):
     rust.extend(f"            {code} => Self::{name}," for code, name in errors.items())
     rust.extend(["            _ => Self::FFI,", "        }", "    }", "}"])
     rust.extend(f"pub const METRIC_{name}: u8 = {tag};" for name, tag in metrics.items())
+    rust.extend(f"pub const CARRIER_{name}: u64 = {tag};" for name, tag in python_tags.items())
     rust.extend("#[repr(C)] pub struct " + v + " { _opaque: [u8; 0] }"
                 for v in HANDLES.values())
     rust.extend([

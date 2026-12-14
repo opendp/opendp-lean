@@ -131,14 +131,14 @@ static SEXP bulk(const char *, SEXP);
  * pointer owns the construction reference until the ABI call returns.
  * All R calls and finalization take place on the R interpreter thread. */
 typedef struct {
-    SEXP function;
+    SEXP object;
     size_t refs;
 } callback_context;
 static void retain_callback(void *p) { ++((callback_context *)p)->refs; }
 static void release_callback(void *p) {
     callback_context *ctx = p;
     if (--ctx->refs == 0) {
-        if (ctx->function != R_NilValue) R_ReleaseObject(ctx->function);
+        if (ctx->object != R_NilValue) R_ReleaseObject(ctx->object);
         free(ctx);
     }
 }
@@ -152,10 +152,10 @@ static SEXP host_owner(SEXP object) {
     callback_context *ctx = malloc(sizeof(*ctx));
     if (!ctx) Rf_error("callback allocation failed");
     ctx->refs = 1;
-    ctx->function = R_NilValue;
+    ctx->object = R_NilValue;
     R_SetExternalPtrAddr(x, ctx);
     if (object != R_NilValue) R_PreserveObject(object);
-    ctx->function = object;
+    ctx->object = object;
     UNPROTECT(1);
     return x;
 }
@@ -172,7 +172,7 @@ static void evaluate_callback(void *p) {
     callback_call *call = p;
     SEXP input = PROTECT(new_handle("V", free_V));
     R_SetExternalPtrAddr(input, odp_value_retain(call->input));
-    SEXP expr = PROTECT(Rf_lang2(call->ctx->function, input));
+    SEXP expr = PROTECT(Rf_lang2(call->ctx->object, input));
     int error = 0;
     SEXP output = PROTECT(R_tryEvalSilent(expr, R_GlobalEnv, &error));
     if (!error && output != R_NilValue)
@@ -197,7 +197,7 @@ static SEXP bulk(const char *name, SEXP args) {
         uint64_t token = 0;
         int status = odp_host_token(handle(VECTOR_ELT(args, 0), "V"), 2, &token);
         if (status || !token) status_error(name, status ? status : 2);
-        return ((callback_context *)(uintptr_t)token)->function;
+        return ((callback_context *)(uintptr_t)token)->object;
     }
     if (!strcmp(name, "measure_compose")) {
         arity(args, 1);
