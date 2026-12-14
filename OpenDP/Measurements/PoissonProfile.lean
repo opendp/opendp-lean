@@ -72,12 +72,19 @@ def poissonProfilePoint (g : DirectionalGuarantee) (q : Rat) (n : Nat)
       | none => Model.posZero FloatFormat.binary64
       | some ys => poissonProfileLogSlack q step n ys[0]
 
-/-- The proposed curve uses only existing certificates. Its measurement
-    soundness is established separately from the numerical evaluation. -/
+/-- Profile outputs must be nonpositive. Retain finite nonpositive
+    logarithms and exact negative infinity, using the trivial bound
+    otherwise. This also handles exceptional numerical results. -/
+def capProfileLog (v : Numerics.Binary64) : Numerics.Binary64 :=
+  if v = Model.negInf FloatFormat.binary64 then v
+  else match Model.toRat? v with
+    | some r => if r ≤ 0 then v else Model.posZero FloatFormat.binary64
+    | none => Model.posZero FloatFormat.binary64
+
 def poissonProfile (g : DirectionalGuarantee) (q : Rat) (n : Nat) : Profile :=
   ⟨fun xs => some (Vector.ofFn fun i =>
     match Model.toRat? xs[i.val] with
-    | some e => poissonProfilePoint g q n e
+    | some e => capProfileLog (poissonProfilePoint g q n e)
     | none => Model.posZero FloatFormat.binary64),0⟩
 
 /-- Either the clipped output is already trivial, or choose a finite
@@ -325,5 +332,119 @@ theorem poissonProfilePoint_sound [Domain D]
         field_simp [show (n : ℝ) ≠ 0 by exact_mod_cast Nat.ne_of_gt hn']
       rw [hmul] at hh
       exact hh.trans (add_le_add le_rfl (ENNReal.ofReal_le_ofReal hs))
+
+/-- The trivial log-delta certificate is valid for normalized releases. -/
+theorem poissonTrivialLog_sound (e : Rat) (p r : Law B) (hp : p.IsProbability) :
+    LogDeltaHolds e (Model.posZero FloatFormat.binary64) p r := by
+  refine ⟨by decide,?_⟩
+  intro l hl event
+  have hz : Model.toEReal (Model.posZero FloatFormat.binary64) = 0 := by
+    rw [Model.toEReal_eq_coe_toReal_of_isFinite _ (Model.isFinite_posZero _),Model.toReal_posZero]
+    rfl
+  rw [hz] at hl
+  have h : 1 ≤ ENNReal.ofReal (Real.exp l) := by
+    rw [← ENNReal.ofReal_one,← Real.exp_zero]
+    exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by exact_mod_cast hl))
+  exact (p.mass_le_one_of_probability hp event).trans (h.trans le_add_self)
+
+theorem capProfileLog_sound (e : Rat) (v : Numerics.Binary64)
+    (p r : Law B) (hp : p.IsProbability) (h : LogDeltaHolds e v p r) :
+    Model.toEReal (capProfileLog v) ≤ 0 ∧ LogDeltaHolds e (capProfileLog v) p r := by
+  have hz : Model.toEReal (Model.posZero FloatFormat.binary64) = 0 := by
+    rw [Model.toEReal_eq_coe_toReal_of_isFinite _ (Model.isFinite_posZero _),Model.toReal_posZero]
+    rfl
+  have ht := poissonTrivialLog_sound e p r hp
+  unfold capProfileLog
+  split
+  next hv =>
+    refine ⟨?_,h⟩
+    rw [hv,Model.toEReal_negInf _ (by decide)]
+    exact bot_le
+  split
+  next r' hr =>
+    split
+    next hle =>
+      refine ⟨?_,h⟩
+      rw [decode_epsilon _ _ hr]
+      exact_mod_cast hle
+    next _ => exact ⟨hz.le,ht⟩
+  next _ => exact ⟨hz.le,ht⟩
+
+theorem poissonProfile_sound [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.pureBound = some 0)
+    (xs ys : List (Domain.Carrier D)) (n : Nat)
+    (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
+    (hxy : SymmetricClose xs ys n) :
+    (poissonProfile (m.map (1 : Nat)).forward ((num : Rat)/den) n).Holds
+      ((poissonSample num den hd hn xs).bind m.eval).law
+      ((poissonSample num den hd hn ys).bind m.eval).law := by
+  let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
+  let r : Law B := ((poissonSample num den hd hn ys).bind m.eval).law
+  let g := (m.map (1 : Nat)).forward
+  let q : Rat := (num : Rat)/den
+  have hp : p.IsProbability :=
+    poissonRelease_normalized _ hsize _ _ hd hn xs m.eval hx m.normalized
+  change (poissonProfile g q n).Holds p r
+  unfold poissonProfile Profile.Holds
+  refine ⟨by change (0 : Rat) ≤ 0; decide,by change (0 : Rat) ≤ 1; decide,?_⟩
+  intro inputs outputs houtputs i _ hnonneg
+  have hv := Option.some.inj houtputs
+  subst outputs
+  change 0 ≤ Model.toEReal inputs[i.val] at hnonneg
+  let v : Numerics.Binary64 := match Model.toRat? inputs[i.val] with
+    | some e => capProfileLog (poissonProfilePoint g q n e)
+    | none => Model.posZero FloatFormat.binary64
+  have hv' : (Vector.ofFn (fun j : Fin inputs.size => match Model.toRat? inputs[j.val] with
+    | some e => capProfileLog (poissonProfilePoint g q n e)
+    | none => Model.posZero FloatFormat.binary64))[i] = v := by
+      change (Vector.ofFn (fun j : Fin inputs.size => match Model.toRat? inputs[j.val] with
+        | some e => capProfileLog (poissonProfilePoint g q n e)
+        | none => Model.posZero FloatFormat.binary64))[i.val] = v
+      rw [Vector.getElem_ofFn]
+  rw [hv']
+  change Model.isNaN v = false ∧ Model.toEReal v ≤ 0 ∧
+    ∀ l : ℝ, Model.toEReal v ≤ (l : EReal) →
+      (∀ eps : ℝ, Model.toEReal inputs[i.val] ≤ (eps : EReal) → ∀ event,
+        p.mass event ≤ ENNReal.ofReal (Real.exp eps)*r.mass event+
+          (slack 0+ENNReal.ofReal (Real.exp l))) ∧
+      (∀ event, r.mass event = 0 → p.mass event ≤ slack 0+ENNReal.ofReal (Real.exp l))
+  cases he : Model.toRat? inputs[i.val] with
+  | none =>
+    simp only [v,he]
+    have h := poissonTrivialLog_sound 0 p r hp
+    have hz : Model.toEReal (Model.posZero FloatFormat.binary64) = 0 := by
+      rw [Model.toEReal_eq_coe_toReal_of_isFinite _ (Model.isFinite_posZero _),Model.toReal_posZero]
+      rfl
+    refine ⟨h.1,hz.le,?_⟩
+    intro l hl
+    have hl0 : 0 ≤ l := by rw [hz] at hl; exact_mod_cast hl
+    have h1 : 1 ≤ ENNReal.ofReal (Real.exp l) := by
+      rw [← ENNReal.ofReal_one,← Real.exp_zero]
+      exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hl0)
+    constructor
+    · intro eps _ event
+      exact (p.mass_le_one_of_probability hp event).trans
+        (by simpa [slack] using h1.trans (le_add_self : ENNReal.ofReal (Real.exp l) ≤ _))
+    · intro event _
+      exact (p.mass_le_one_of_probability hp event).trans (by simpa [slack] using h1)
+  | some e =>
+    simp only [v,he]
+    have hE := decode_epsilon _ _ he
+    have he0 : 0 ≤ e := by rw [hE] at hnonneg; exact_mod_cast hnonneg
+    have hpoint := poissonProfilePoint_sound m hsize num den hd hn hzero xs ys n hx hy hxy e he0
+    have h := capProfileLog_sound e (poissonProfilePoint g q n e) p r hp hpoint
+    refine ⟨h.2.1,h.1,?_⟩
+    intro l hl
+    constructor
+    · intro eps heps event
+      have hle : (e : ℝ) ≤ eps := by rw [hE] at heps; exact_mod_cast heps
+      exact (h.2.2 l hl event).trans (by
+        simp only [slack,Rat.cast_zero,ENNReal.ofReal_zero,zero_add]
+        exact add_le_add (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hle)) le_rfl) le_rfl)
+    · intro event hr
+      simpa [hr,slack] using h.2.2 l hl event
 
 end OpenDP
