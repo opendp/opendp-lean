@@ -49,6 +49,26 @@ private theorem vectorNoise_cons_output (p : A → Sampler B) (x : A) (xs : List
       exact h (Prod.ext he.1.symm he.2.symm)
     simp [Sampler.law_pure,he]
 
+/-- Coordinate-wise dominated laws give a dominated product law, with
+    the product of the individual weights. The input list is shared,
+    while the two kernels may select different coordinate distributions. -/
+theorem vectorNoise_dominated (p q : A → Sampler B) (w : A → ℝ≥0∞)
+    (xs : List A) (h : ∀ x ∈ xs, ∀ z, w x * (q x).law z ≤ (p x).law z)
+    (zs : List B) :
+    (xs.map w).prod * (vectorNoise q xs).law zs ≤ (vectorNoise p xs).law zs := by
+  classical
+  induction xs generalizing zs with
+  | nil => simp [vectorNoise,Sampler.traverseFold_law,Sampler.traverse]
+  | cons x xs ih =>
+    cases zs with
+    | nil => simp [vectorNoise_nil_output]
+    | cons z zs =>
+      rw [List.map_cons,List.prod_cons,vectorNoise_cons_output,vectorNoise_cons_output]
+      calc
+        _ = (w x * (q x).law z) * ((xs.map w).prod * (vectorNoise q xs).law zs) := by ac_rfl
+        _ ≤ _ := mul_le_mul' (h x (by simp) z)
+          (ih (fun a ha => h a (List.mem_cons_of_mem _ ha)) zs)
+
 /-- Independent coordinate releases all produce the designated suppression
     outcome with at least the product of their individual lower bounds. -/
 theorem vectorNoise_constant_lower (p : A → Sampler B) (xs : List A)
