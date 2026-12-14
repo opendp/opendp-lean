@@ -408,6 +408,69 @@ noncomputable def Protocol.ofPrefixWeights (w : X → History Q A → ℝ≥0∞
   step_probability x h q := Law.push_probability _
     (prefixKernel_probability (w x) fallback (hs x) (hf x) h q) _
 
+private theorem prefixStep_point (w : History Q A → ℝ≥0∞) (fallback : A)
+    (h t : History Q A) (q : Q) (a : A) :
+    (prefixKernel w fallback h q).push (fun b => ((q,b)::h,b)) (t,a) =
+      Law.dirac ((q,a)::h) t * prefixKernel w fallback h q a := by
+  classical
+  unfold Law.push
+  rw [tsum_eq_single a]
+  · by_cases ht : t = (q,a)::h
+    · subst t
+      simp [Law.dirac]
+    · have ht' : (q,a)::h ≠ t := Ne.symm ht
+      simp [Law.dirac,ht,ht']
+  · intro b hb
+    simp [hb]
+
+/-- The realized state is the prescribed history, with exactly its
+    prescribed weight. -/
+theorem Protocol.ofPrefixWeights_state (w : X → History Q A → ℝ≥0∞)
+    (fallback : A) (hs : ∀ x h q, (∑' a, w x ((q,a)::h)) = w x h)
+    (hf : ∀ x h, w x h ≠ ∞) (h0 : ∀ x, w x [] = 1)
+    (x : X) (h t : History Q A) :
+    (Protocol.ofPrefixWeights w fallback hs hf).prefixState x h t =
+      Law.dirac h t * w x h := by
+  classical
+  induction h generalizing t with
+  | nil =>
+    change Law.dirac [] t = Law.dirac [] t * w x []
+    rw [h0,mul_one]
+  | cons qa h ih =>
+    obtain ⟨q,a⟩ := qa
+    change (∑' s : History Q A,
+      (Protocol.ofPrefixWeights w fallback hs hf).prefixState x h s *
+        (prefixKernel (w x) fallback s q).push (fun b => ((q,b)::s,b)) (t,a)) = _
+    calc
+      _ = ∑' s : History Q A, (Law.dirac h s * w x h) *
+          (prefixKernel (w x) fallback s q).push (fun b => ((q,b)::s,b)) (t,a) := by
+        apply tsum_congr
+        intro s
+        rw [ih s]
+      _ = _ := by
+        rw [tsum_eq_single h]
+        · rw [prefixStep_point]
+          have hd : Law.dirac h h = 1 := by simp [Law.dirac]
+          rw [hd,one_mul,← mul_assoc,mul_comm (w x h),mul_assoc,
+            prefixKernel_weight (w x) fallback (hs x) (hf x)]
+        · intro s hne
+          simp [Law.dirac,hne]
+
+theorem Protocol.ofPrefixWeights_weight (w : X → History Q A → ℝ≥0∞)
+    (fallback : A) (hs : ∀ x h q, (∑' a, w x ((q,a)::h)) = w x h)
+    (hf : ∀ x h, w x h ≠ ∞) (h0 : ∀ x, w x [] = 1)
+    (x : X) (h : History Q A) :
+    (Protocol.ofPrefixWeights w fallback hs hf).prefixWeight x h = w x h := by
+  change (∑' t : History Q A,
+    (Protocol.ofPrefixWeights w fallback hs hf).prefixState x h t) = _
+  calc
+    _ = ∑' t : History Q A, Law.dirac h t * w x h :=
+      tsum_congr (Protocol.ofPrefixWeights_state w fallback hs hf h0 x h)
+    _ = _ := by
+      rw [ENNReal.tsum_mul_right,
+        show (∑' t : History Q A, Law.dirac h t) = 1 from Law.dirac_probability h,
+        one_mul]
+
 /-- Ordinary finite-transcript privacy for every deterministic adaptive
     analyst. This does not assert common mechanism-level mixture witnesses. -/
 def Protocol.TranscriptPrivate (p : Protocol X Q A) (x y : X)
