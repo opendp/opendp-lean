@@ -3,6 +3,7 @@ import OpenDP.Measurements
 import OpenDP.Measurements.Laplace
 import OpenDP.Measurements.Gaussian
 import OpenDP.Measurements.Vector
+import OpenDP.Measurements.Unsigned
 import OpenDP.Accounting
 import OpenDP.PLD.Convolution
 
@@ -509,3 +510,12 @@ run_cmd do
   unless OpenDP.PLD.convolve a b == OpenDP.PLD.directConvolve a b &&
       OpenDP.PLD.convolve [0,0] [0,0,0] == [0,0,0,0,0] do
     throw (IO.userError "packed integer convolution")
+
+-- Unsigned release saturation is independent of analyst-supplied bounds.
+#eval show IO Unit from do
+  let domain : IntDomain Nat := {
+    bounds := { lower := some 5, upper := some 10 }
+    carrierBounds := unsignedCarrierBounds 8 }
+  unless unsignedRelease domain (-1) == 0 && unsignedRelease domain 12 == 12 &&
+      unsignedRelease domain 256 == 255 do
+    throw (IO.userError "unsigned release saturation")

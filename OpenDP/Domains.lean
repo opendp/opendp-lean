@@ -78,6 +78,17 @@ theorem signedCarrierBounds_consistent (width : Nat) :
   simp only [signedCarrierBounds, Bounds.consistent]
   omega
 
+/-- Unsigned machine integers retain their mathematical Nat carrier.
+    Only the output saturation and membership depend on the machine width. -/
+def unsignedCarrierBounds (width : Nat) : Bounds Nat :=
+  { upper := some (2^width - 1) }
+
+/-- The release range is the carrier range, not the user's input bounds. -/
+def unsignedRelease (domain : IntDomain Nat) (x : Int) : Nat :=
+  match domain.carrierBounds.upper with
+  | none => x.toNat
+  | some hi => min x.toNat hi
+
 /-- Exact rational locations permit bounded sums to retain their exact
     dyadic values until the noise and release rounding have been applied. -/
 structure RatDomain where

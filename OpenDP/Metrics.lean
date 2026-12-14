@@ -76,6 +76,10 @@ instance : MetricSpace (IntDomain Nat) AbsoluteDistance where
 instance : MetricSpace (IntDomain Int) AbsoluteDistance where
   close _ _ (x : Int) (y : Int) (d : Nat) := x ≤ y+(d : Int) ∧ y ≤ x+(d : Int)
 
+instance : MetricSpace (IntDomain Nat) (AbsoluteDistance Float) where
+  close _ _ (x : Nat) (y : Nat) (d : Float) :=
+    floatIntegralClose d (fun r => x ≤ y+r ∧ y ≤ x+r)
+
 instance : MetricSpace (IntDomain Int) (AbsoluteDistance Float) where
   close _ _ (x : Int) (y : Int) (d : Float) :=
     floatIntegralClose d (fun r => x ≤ y+(r : Int) ∧ y ≤ x+(r : Int))
@@ -126,6 +130,22 @@ instance : MetricSpace (VectorDomain (IntDomain Int)) (L2Distance Float) where
     match decodeFloat d with
     | none => d.toBits = 0x7ff0000000000000
     | some q => 0 ≤ q ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ q*q
+/-- Natural-valued coordinate metrics use the exact integer embedding. -/
+instance : MetricSpace (VectorDomain (IntDomain Nat)) L1Distance where
+  close _ _ x y d :=
+    x.length = y.length ∧ coordinateDistance 1 (x.map Int.ofNat) (y.map Int.ofNat) ≤ d
+
+instance : MetricSpace (VectorDomain (IntDomain Nat)) (L1Distance Float) where
+  close _ _ x y d := floatIntegralClose d (fun r =>
+    x.length = y.length ∧ coordinateDistance 1 (x.map Int.ofNat) (y.map Int.ofNat) ≤ r)
+
+instance : MetricSpace (VectorDomain (IntDomain Nat)) (L2Distance Float) where
+  close _ _ x y (d : Float) :=
+    match decodeFloat d with
+    | none => d.toBits = 0x7ff0000000000000
+    | some q => 0 ≤ q ∧ x.length = y.length ∧
+        (coordinateDistance 2 (x.map Int.ofNat) (y.map Int.ofNat) : Rat) ≤ q*q
+
 /-- A finite norm can compare non-finite coordinates only when their
     encodings agree. A shared infinity contributes zero distance. -/
 def floatCoordinateRadius (x y : Float) : Option Rat :=

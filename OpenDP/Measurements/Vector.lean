@@ -212,7 +212,7 @@ def vectorReleaseFinish (domain : VectorDomain (IntDomain Int)) : List Int → L
   if domain.elementDomain.carrierBounds = {} then id
   else List.map domain.elementDomain.carrierBounds.saturate
 
-def makeVectorLaplace (domain : VectorDomain (IntDomain Int)) (metric : L1Distance)
+def makeRawVectorLaplace (domain : VectorDomain (IntDomain Int)) (metric : L1Distance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int) :=
   let m : Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int) := {
@@ -243,10 +243,15 @@ def makeVectorLaplace (domain : VectorDomain (IntDomain Int)) (metric : L1Distan
       exact PrivacyGuarantee.pureDP_sound _ _ _ (bound x y h.1 h.2)
         (bound y x h.1.symm (by rw [coordinateDistance_comm 1 y x]; exact h.2))
   }
-  m.postprocess (vectorReleaseFinish domain)
+  m
+
+def makeVectorLaplace (domain : VectorDomain (IntDomain Int)) (metric : L1Distance)
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    Measurement (VectorDomain (IntDomain Int)) L1Distance (List Int) :=
+  (makeRawVectorLaplace domain metric num den hn hd).postprocess (vectorReleaseFinish domain)
 
 
-def makeVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : (L2Distance Float))
+def makeRawVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : (L2Distance Float))
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     Measurement (VectorDomain (IntDomain Int)) (L2Distance Float) (List Int) :=
   let m : Measurement (VectorDomain (IntDomain Int)) (L2Distance Float) (List Int) := {
@@ -284,7 +289,12 @@ def makeVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : (L2Dist
         exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y h.2.1 h.2.2)
           (bound y x h.2.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2.2))
   }
-  m.postprocess (vectorReleaseFinish domain)
+  m
+
+def makeVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : (L2Distance Float))
+    (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    Measurement (VectorDomain (IntDomain Int)) (L2Distance Float) (List Int) :=
+  (makeRawVectorGaussian domain metric num den hn hd).postprocess (vectorReleaseFinish domain)
 
 
 def makeVectorLaplaceFloatDistance (domain : VectorDomain (IntDomain Int))
