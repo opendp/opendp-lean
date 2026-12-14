@@ -1285,8 +1285,9 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   let off : Float := 1.414213562373095
   let some gram := makeCompactGramEncoding? domain 0 1 off
     | throw (IO.userError "trace Gram encoding rejected")
-  let some block := makeTraceGramBlock? domain 0 gram 1 (-1)
+  let some angular := makeAngularTraceBlock? gram 0 1 (-1)
     | throw (IO.userError "trace deficit certificate rejected")
+  let block := angular.block
   let some t := makeCertifiedFieldBlocks? domain 1 [block] (fixed := false)
     | throw (IO.userError "trace moment transformation rejected")
   let xs : List (Array FloatArray) := [#[⟨#[0.5,0.5]⟩]]
@@ -1294,5 +1295,5 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   unless block.sqBound == 1 && block.replacementSqBound == 2 &&
       (t.eval xs).data.toList == [0.25,0.25*off,0.25,-0.5] &&
       decide (radius < (101/100 : Rat)) &&
-      (makeTraceGramBlock? domain 0 gram 2 (-2)).isNone do
+      (makeAngularTraceBlock? gram 0 2 (-2)).isNone do
     throw (IO.userError "trace precision, output or budget mismatch")
