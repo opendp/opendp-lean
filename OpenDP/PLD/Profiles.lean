@@ -294,4 +294,24 @@ theorem State.ofGuarantee_sound {g : Grid} (d : PrivacyGuarantee) (a : State g)
       State.ofCertifiedSamples_sound samples a hcert p q hp
         (g.sampleGuarantee_sound d p q hp hq hd samples hs)⟩
 
+/-- A fixed allocation can admit a query if its certified privacy
+    bounds lie below the allocation's PLD at every occupied knot.
+    This test is independent of the private input and previous releases. -/
+def State.dominatesGuarantee {g : Grid} (a : State g) (p : PrivacyGuarantee) : Bool :=
+  match g.sampleGuarantee p with
+  | none => false
+  | some samples => a.checkCertificate samples
+
+theorem State.dominatesGuarantee_sound {g : Grid} (a : State g)
+    (d : PrivacyGuarantee) (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (hd : d.Holds p q) (h : a.dominatesGuarantee d = true) :
+    a.Valid ∧ Law.HockeyStickLE p q (a.law false) (a.law true) := by
+  unfold State.dominatesGuarantee at h
+  cases hs : g.sampleGuarantee d with
+  | none => simp [hs] at h
+  | some samples =>
+    have hc := a.checkCertificate_sound samples (by simpa [hs] using h)
+    exact ⟨hc.1,State.Certifies.sound a samples hc p q hp
+      (g.sampleGuarantee_sound d p q hp hq hd samples hs)⟩
+
 end OpenDP.PLD

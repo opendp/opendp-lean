@@ -565,6 +565,12 @@ run_cmd do
   unless composed.allows ⟨Numerics.ofFloat 0, 34/100⟩ &&
       !(composed.allows ⟨Numerics.ofFloat 0, 32/100⟩) do
     throw (IO.userError "PLD accountant reporting")
+  -- The same slot can admit a strictly smaller bound but must reject
+  -- a guarantee that permits larger total variation.
+  unless a.dominatesGuarantee (PrivacyGuarantee.pureDP (Numerics.ofFloat 0.125)) &&
+      !(a.dominatesGuarantee (PrivacyGuarantee.symmetric {
+        approxDP := some ⟨Numerics.ofFloat 0,1/2⟩ })) do
+    throw (IO.userError "fixed PLD allocation admission")
 
 -- The framework's independent measurement compositor owns the grid:
 -- its map returns an ordinary profile, not an accounting-state object.

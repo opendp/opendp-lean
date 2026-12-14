@@ -306,10 +306,19 @@ theorem State.checkKnots_sound {g : Grid} (a : State g) (samples : Array Rat)
   intro i hm
   exact a.checkFrom_sound samples g.size 0 (by simp) h' i (Nat.zero_le _) (by simpa using i.isLt) hm
 
-def State.ofCertifiedSamples (g : Grid) (samples : Array Rat) : Option (State g) :=
-  match State.ofSamples g samples with
-  | none => none
-  | some a => if a.Valid ∧ samples.size = g.size ∧ a.checkKnots samples = true then some a else none
+/-- The same certificate check is used to construct PLDs and to test
+    whether an existing PLD dominates a new source profile. -/
+def State.checkCertificate {g : Grid} (a : State g) (samples : Array Rat) : Bool :=
+  decide (a.Valid ∧ samples.size = g.size ∧ a.checkKnots samples = true)
+
+theorem State.checkCertificate_sound {g : Grid} (a : State g) (samples : Array Rat)
+    (h : a.checkCertificate samples = true) : a.Certifies samples := by
+  have hc := of_decide_eq_true h
+  exact ⟨hc.1,hc.2.1,a.checkKnots_sound samples hc.2.2⟩
+
+def State.ofCertifiedSamples (g : Grid) (samples : Array Rat) : Option (State g) := do
+  let a ← State.ofSamples g samples
+  if a.checkCertificate samples then some a else none
 
 theorem State.ofCertifiedSamples_certificate (g : Grid) (samples : Array Rat) (a : State g)
     (h : State.ofCertifiedSamples g samples = some a) : a.Certifies samples := by
@@ -317,11 +326,11 @@ theorem State.ofCertifiedSamples_certificate (g : Grid) (samples : Array Rat) (a
   cases he : State.ofSamples g samples with
   | none => simp [he] at h
   | some b =>
-    simp only [he] at h
-    by_cases hb : b.Valid ∧ samples.size = g.size ∧ b.checkKnots samples = true
+    simp only [he,Option.bind_some] at h
+    by_cases hb : b.checkCertificate samples = true
     · simp [hb] at h
       subst a
-      exact ⟨hb.1,hb.2.1,b.checkKnots_sound samples hb.2.2⟩
+      exact b.checkCertificate_sound samples hb
     · simp [hb] at h
 
 /-- The checked candidate dominates the source pair, regardless of the
