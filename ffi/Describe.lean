@@ -110,7 +110,7 @@ run_cmd do
      ("float32", .float32), ("f32List", .f32List), ("map", .map .nat .nat),
      ("partition", .partition .nat), ("host", .host), ("hostQueryable", .hostQueryable), ("hostMetric", .hostMetric)]
   let tags := codes.map (fun (name, code) => s!"{name}\t{code.tag}") ++
-    [s!"list\t{OpenDP.Dynamic.Value.listTag}", s!"queryable\t{OpenDP.Dynamic.Value.queryableTag}"]
+    [s!"list\t{OpenDP.Dynamic.Value.listTag}", s!"queryable\t{OpenDP.Dynamic.Value.queryableTag}", s!"optional\t{OpenDP.Dynamic.Value.optionalTag}"]
   liftIO (IO.FS.writeFile "build/carrier-tags.tsv" (String.intercalate "\n" tags ++ "\n"))
   let radii := MetricKey.all.filterMap fun key =>
     match key.spec.distance with

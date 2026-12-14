@@ -211,6 +211,21 @@ for (i in 1:5) gc()
 stopifnot(collected)
 stopifnot(!".odp" %in% getNamespaceExports("opendplean"),
           !".make_user_measurement" %in% getNamespaceExports("opendplean"))
+# Scored composition and deferred R postprocessing both execute natively.
+local({
+    child <- make_laplace(int_domain("i8", bounds = c(-4, 4)), absolute_distance(), 2)
+    composed <- make_select_private_candidate_best(make_composition(list(child, child)), 1)
+    stopifnot(length(invoke(composed, 0)) == 2L, check(composed, 1, 1))
+    payload <- new.env()
+    calls <- 0L
+    scored <- postprocess(child, function(x) {
+        calls <<- calls + 1L
+        list(2, payload)
+    })
+    selected <- make_select_private_candidate_at_least(scored, 3, 2)
+    result <- invoke(selected, 0)
+    stopifnot(identical(result[[2L]], payload), calls == 1L, check(selected, 1, 1))
+})
 cat("R framework integration tests passed\n")
 
 # Arbitrary host objects and NULL must be distinct from callback failures.

@@ -1,0 +1,325 @@
+module
+
+public import OpenDP.Reporting
+public import Mathlib.Order.TypeTags
+
+@[expose] public section
+
+open scoped ENNReal
+
+namespace OpenDP
+
+open Compact (Sampler)
+
+set_option warningAsError true
+
+/-- Only the score is ordered. Equal scores retain the later candidate. -/
+def latestMaximum [LE S] [DecidableLE S] (score : A → S) (a b : A) : A :=
+  if score a ≤ score b then b else a
+
+/-- Discard invalid scores, but otherwise use the same latest-maximum
+    decision in finite-tape and effectful evaluation. -/
+def latestValidMaximum [LE S] [DecidableLE S] (score : A → S)
+    (valid : A → Bool) (best : Option A) (next : A) : Option A :=
+  if valid next then some (best.elim next (fun a => latestMaximum score a next))
+  else best
+
+/-- Invalid scores are a bottom rank, not a conditioning event. -/
+def candidateRank (score : A → S) (valid : A → Bool) (a : A) : WithBot S :=
+  if valid a then (score a : WithBot S) else ⊥
+
+theorem latestValidMaximum_filter [LinearOrder S] (score : A → S)
+    (valid : A → Bool) (a b : A) :
+    (some (latestMaximum (candidateRank score valid) a b)).filter valid =
+      latestValidMaximum score valid ((some a).filter valid) b := by
+  cases ha : valid a <;> cases hb : valid b <;>
+    simp [latestValidMaximum,latestMaximum,candidateRank,ha,hb,Option.filter]
+  split <;> simp_all
+
+
+def independentMaximum [LE S] [DecidableLE S] (p q : Sampler A)
+    (score : A → S) : Sampler A :=
+  p.bind fun a => Sampler.map (latestMaximum score a) q
+
+theorem independentMaximum_normalized [LE S] [DecidableLE S] (p q : Sampler A)
+    (score : A → S) (hp : p.Normalized) (hq : q.Normalized) :
+    (independentMaximum p q score).Normalized :=
+  Sampler.normalized_bind _ _ hp fun a => Sampler.map_normalized (latestMaximum score a) q hq
+
+/-- A point mass splits into two disjoint cases: the later draw wins
+    against an inclusive lower-score event, or the earlier draw wins
+    against a strict lower-score event. No tie-breaking randomness is
+    introduced. -/
+theorem independentMaximum_law [LinearOrder S] (p q : Sampler A)
+    (score : A → S) (z : A) :
+    (independentMaximum p q score).law z =
+      q.law z * Law.mass p.law (fun a => decide (score a ≤ score z)) +
+      p.law z * Law.mass q.law (fun b => decide (score b < score z)) := by
+  classical
+  unfold independentMaximum
+  simp only [Sampler.law_bind,Sampler.map]
+  calc
+    _ = ∑' a, p.law a *
+        (∑' b, ((if b = z ∧ score a ≤ score z then q.law b else 0) +
+          (if a = z ∧ score b < score z then q.law b else 0))) := by
+      apply tsum_congr
+      intro a
+      congr 1
+      apply tsum_congr
+      intro b
+      by_cases hab : score a ≤ score b
+      · rw [latestMaximum,ite_eq_left hab]
+        by_cases haz : a = z <;> by_cases hbz : b = z <;>
+          simp_all [Sampler.law_pure,not_le,eq_comm]
+      · rw [latestMaximum,ite_eq_right hab]
+        by_cases haz : a = z <;> by_cases hbz : b = z <;>
+          simp_all [Sampler.law_pure,not_le,eq_comm]
+    _ = ∑' a, p.law a *
+        ((if score a ≤ score z then q.law z else 0) +
+          (if a = z then Law.mass q.law (fun b => decide (score b < score z)) else 0)) := by
+      apply tsum_congr
+      intro a
+      rw [tsum_add]
+      congr 2
+      · rw [tsum_eq_single z]
+        · simp
+        · intro b hb
+          simp [hb]
+      · by_cases ha : a = z
+        · simp [ha,Law.mass]
+        · simp [ha]
+    _ = _ := by
+      simp only [mul_add,tsum_add]
+      congr 1
+      · unfold Law.mass
+        rw [← ENNReal.tsum_mul_left]
+        apply tsum_congr
+        intro a
+        by_cases h : score a ≤ score z <;> simp [h,mul_comm]
+      · rw [tsum_eq_single z]
+        · simp
+        · intro a ha
+          simp [ha]
+
+private theorem mass_bind (p : Sampler A) (f : A → Sampler B) (event : B → Bool) :
+    Law.mass (p.bind f).law event =
+      ∑' a, p.law a * Law.mass (f a).law event := by
+  unfold Law.mass
+  calc
+    _ = ∑' b, ∑' a, if event b then p.law a*(f a).law b else 0 := by
+      apply tsum_congr
+      intro b
+      rw [Sampler.law_bind]
+      cases event b <;> simp
+    _ = ∑' a, ∑' b, if event b then p.law a*(f a).law b else 0 := tsum_comm
+    _ = _ := by
+      apply tsum_congr
+      intro a
+      rw [← ENNReal.tsum_mul_left]
+      apply tsum_congr
+      intro b
+      cases event b <;> simp
+
+/-- An event closed under taking a maximum has multiplicative mass for
+    independent draws. This is used for both strict and inclusive CDFs. -/
+theorem independentMaximum_mass [LE S] [DecidableLE S] (p q : Sampler A)
+    (score : A → S) (event : A → Bool)
+    (he : ∀ a b, event (latestMaximum score a b) = (event a && event b)) :
+    Law.mass (independentMaximum p q score).law event =
+      Law.mass p.law event * Law.mass q.law event := by
+  unfold independentMaximum
+  rw [mass_bind]
+  unfold Law.mass
+  rw [← ENNReal.tsum_mul_right]
+  apply tsum_congr
+  intro a
+  have h := mass_bind_pure q (latestMaximum score a) event
+  change Law.mass (Sampler.map (latestMaximum score a) q).law event = _ at h
+  change p.law a * Law.mass (Sampler.map (latestMaximum score a) q).law event = _
+  rw [h]
+  unfold Law.mass
+  simp only [Function.comp_apply,he]
+  cases event a <;> simp
+
+theorem latestMaximum_le [LinearOrder S] (score : A → S) (a b : A) (t : S) :
+    decide (score (latestMaximum score a b) ≤ t) =
+      (decide (score a ≤ t) && decide (score b ≤ t)) := by
+  by_cases h : score a ≤ score b
+  · simp only [latestMaximum,ite_eq_left h]
+    by_cases hb : score b ≤ t
+    · simp [hb,h.trans hb]
+    · simp [hb]
+  · simp only [latestMaximum,ite_eq_right h]
+    by_cases ha : score a ≤ t
+    · simp [ha,(le_of_lt (lt_of_not_ge h)).trans ha]
+    · simp [ha]
+
+theorem latestMaximum_lt [LinearOrder S] (score : A → S) (a b : A) (t : S) :
+    decide (score (latestMaximum score a b) < t) =
+      (decide (score a < t) && decide (score b < t)) := by
+  by_cases h : score a ≤ score b
+  · simp only [latestMaximum,ite_eq_left h]
+    by_cases hb : score b < t
+    · simp [hb,h.trans_lt hb]
+    · simp [hb]
+  · simp only [latestMaximum,ite_eq_right h]
+    by_cases ha : score a < t
+    · simp [ha,(lt_of_not_ge h).trans ha]
+    · simp [ha]
+
+/-- Algebraic specification of a positive fixed-count maximum.
+    The index n denotes n+1 draws. The runtime fold will use the same
+    update rule with only the current best candidate retained. -/
+def positiveMaximum [LE S] [DecidableLE S] (p : Sampler A) (score : A → S) :
+    Nat → Sampler A
+  | 0 => p
+  | n+1 => independentMaximum (positiveMaximum p score n) p score
+
+theorem positiveMaximum_normalized [LE S] [DecidableLE S] (p : Sampler A)
+    (score : A → S) (hp : p.Normalized) (n : Nat) :
+    (positiveMaximum p score n).Normalized := by
+  induction n with
+  | zero => exact hp
+  | succ n ih => exact independentMaximum_normalized _ _ _ ih hp
+
+theorem positiveMaximum_mass [LE S] [DecidableLE S] (p : Sampler A)
+    (score : A → S) (event : A → Bool)
+    (he : ∀ a b, event (latestMaximum score a b) = (event a && event b)) (n : Nat) :
+    Law.mass (positiveMaximum p score n).law event = (Law.mass p.law event)^(n+1) := by
+  induction n with
+  | zero => simp [positiveMaximum]
+  | succ n ih => rw [positiveMaximum,independentMaximum_mass _ _ _ _ he,ih,pow_succ _ (n+1)]
+
+/-- Divided differences without division by the probability of a tie.
+    The recursion includes the diagonal case exactly. -/
+noncomputable def maximumWeight (l u : ℝ≥0∞) : Nat → ℝ≥0∞
+  | 0 => 1
+  | n+1 => u^(n+1) + l*maximumWeight l u n
+
+theorem positiveMaximum_law [LinearOrder S] (p : Sampler A) (score : A → S)
+    (n : Nat) (z : A) :
+    (positiveMaximum p score n).law z =
+      p.law z * maximumWeight
+        (Law.mass p.law (fun a => decide (score a < score z)))
+        (Law.mass p.law (fun a => decide (score a ≤ score z))) n := by
+  induction n with
+  | zero => simp [positiveMaximum,maximumWeight]
+  | succ n ih =>
+    rw [positiveMaximum,independentMaximum_law,ih,
+      positiveMaximum_mass _ _ _ (fun a b => latestMaximum_le score a b (score z)),
+      maximumWeight,mul_add]
+    ac_rfl
+
+
+/-- Zero repetitions produce no candidate. Positive repetitions reuse
+    the fixed-count law; the count is drawn independently of the data. -/
+def maximumAtCount [LE S] [DecidableLE S] (p : Sampler A) (score : A → S) :
+    Nat → Sampler (Option A)
+  | 0 => Sampler.pure none
+  | n+1 => Sampler.map some (positiveMaximum p score n)
+
+def randomMaximum [LE S] [DecidableLE S] (count : Sampler Nat) (p : Sampler A)
+    (score : A → S) : Sampler (Option A) :=
+  count.bind (maximumAtCount p score)
+
+theorem randomMaximum_normalized [LE S] [DecidableLE S] (count : Sampler Nat)
+    (p : Sampler A) (score : A → S) (hc : count.Normalized) (hp : p.Normalized) :
+    (randomMaximum count p score).Normalized := by
+  apply Sampler.normalized_bind _ _ hc
+  intro n
+  cases n with
+  | zero => exact Sampler.pure_normalized _
+  | succ n => exact Sampler.map_normalized _ _ (positiveMaximum_normalized p score hp n)
+
+theorem maximumAtCount_some [LinearOrder S] (p : Sampler A) (score : A → S)
+    (n : Nat) (z : A) :
+    (maximumAtCount p score (n+1)).law (some z) = (positiveMaximum p score n).law z := by
+  classical
+  simp only [maximumAtCount,Sampler.map,Sampler.law_bind]
+  rw [tsum_eq_single z]
+  · simp [Sampler.law_pure]
+  · intro a ha
+    simp [Sampler.law_pure,Ne.symm ha]
+
+theorem maximumAtCount_none [LE S] [DecidableLE S] (p : Sampler A) (score : A → S)
+    (n : Nat) :
+    (maximumAtCount p score (n+1)).law none = 0 := by
+  classical
+  simp [maximumAtCount,Sampler.map,Sampler.law_bind,Sampler.law_pure]
+
+theorem randomMaximum_none [LE S] [DecidableLE S] (count : Sampler Nat)
+    (p : Sampler A) (score : A → S) :
+    (randomMaximum count p score).law none = count.law 0 := by
+  classical
+  rw [randomMaximum,Sampler.law_bind,tsum_eq_single 0]
+  · simp [maximumAtCount,Sampler.law_pure]
+  · intro n hn
+    cases n with
+    | zero => contradiction
+    | succ n => simp [maximumAtCount_none]
+
+/-- The random-count weight is the divided difference of the probability
+    generating function, including its diagonal value. -/
+noncomputable def randomMaximumWeight (count : Sampler Nat) (l u : ℝ≥0∞) : ℝ≥0∞ :=
+  ∑' n : Nat, count.law (n+1)*maximumWeight l u n
+
+theorem randomMaximum_some [LinearOrder S] (count : Sampler Nat)
+    (p : Sampler A) (score : A → S) (z : A) :
+    (randomMaximum count p score).law (some z) =
+      p.law z * randomMaximumWeight count
+        (Law.mass p.law (fun a => decide (score a < score z)))
+        (Law.mass p.law (fun a => decide (score a ≤ score z))) := by
+  classical
+  rw [randomMaximum,Sampler.law_bind,tsum_eq_zero_add' CompleteLattice.summable]
+  have hz : (maximumAtCount p score 0).law (some z) = 0 := by
+    simp [maximumAtCount,Sampler.law_pure]
+  rw [hz,mul_zero,zero_add]
+  unfold randomMaximumWeight
+  rw [← ENNReal.tsum_mul_left]
+  apply tsum_congr
+  intro n
+  rw [maximumAtCount_some,positiveMaximum_law]
+  ac_rfl
+
+/-- Repetition and deterministic selection cannot distinguish equal child laws. -/
+theorem randomMaximum_congr [LinearOrder S] (count : Sampler Nat)
+    (p q : Sampler A) (score : A → S) (h : p.law = q.law) :
+    (randomMaximum count p score).law = (randomMaximum count q score).law := by
+  funext z
+  cases z with
+  | none => rw [randomMaximum_none,randomMaximum_none]
+  | some z => rw [randomMaximum_some,randomMaximum_some,h]
+
+open FloatLib.Floats.Formats.BinaryInterchange
+
+/-- Preserve an available zero certificate, independently of the relaxation
+    used to bound positive privacy costs. This also permits subsampling. -/
+def selectionPreserveZero (g out : PrivacyGuarantee) : PrivacyGuarantee :=
+  if g.forward.zeroBound && g.reverse.zeroBound then
+    PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+  else out
+
+theorem selectionPreserveZero_sound (g out : PrivacyGuarantee)
+    (p q : Sampler A) (P Q : Sampler B)
+    (hp : p.Normalized) (hq : q.Normalized) (hg : g.Holds p.law q.law)
+    (hcongr : p.law = q.law → P.law = Q.law) (hout : out.Holds P.law Q.law) :
+    (selectionPreserveZero g out).Holds P.law Q.law := by
+  unfold selectionPreserveZero
+  split
+  next hz =>
+    have hz' : g.forward.zeroBound = true ∧ g.reverse.zeroBound = true := by
+      simpa only [Bool.and_eq_true] using hz
+    have hf := g.forward.zeroBound_sound p.law q.law hp hq hg.1 hz'.1
+    have hr := g.reverse.zeroBound_sound q.law p.law hq hp hg.2 hz'.2
+    have hpoint (v w : Law A) (h : ∀ e, v.mass e ≤ w.mass e) (z : A) : v z ≤ w z := by
+      have h' : ∀ e, v.mass e ≤ (1 : ℝ≥0∞)*w.mass e := by simpa using h
+      simpa using Law.point_le_mul v w 1 h' z
+    have he : p.law = q.law := by
+      funext z
+      exact le_antisymm (hpoint _ _ hf z) (hpoint _ _ hr z)
+    rw [hcongr he]
+    exact PrivacyGuarantee.pureDP_sound _ _ _
+      (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
+  next => exact hout
+
+end OpenDP

@@ -1,7 +1,7 @@
 //! Typed framework handles over the checked native Lean backend.
 //! Handles remain thread-local at this boundary; native computations are immutable.
 
-use std::{collections::BTreeMap, marker::PhantomData, ptr::NonNull, rc::Rc, sync::OnceLock};
+use std::{cell::RefCell, collections::BTreeMap, marker::PhantomData, ptr::NonNull, rc::Rc, sync::OnceLock};
 
 #[allow(dead_code, non_camel_case_types)]
 mod ffi { include!(concat!(env!("OUT_DIR"), "/bindings.rs")); }
@@ -835,10 +835,17 @@ pub fn make_chain_pm<D: Domain, M: Metric, T: 'static, U: 'static>(
     measurement.postprocess(function)
 }
 
+mod host;
+use host::with_callback;
+#[cfg(feature = "honest-but-curious")]
+pub use host::ExtrinsicObject;
+#[cfg(not(feature = "honest-but-curious"))]
+use host::ExtrinsicObject;
+
 #[cfg(feature = "honest-but-curious")]
 mod extrinsic;
 #[cfg(feature = "honest-but-curious")]
-pub use extrinsic::{ExtrinsicObject, UserDomain, UserMetric, UserQueryable,
+pub use extrinsic::{UserDomain, UserMetric, UserQueryable,
     user_domain, user_distance, new_queryable, make_user_transformation, make_user_measurement};
 
 pub mod core {
@@ -860,7 +867,7 @@ pub mod metrics {
     pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, SymmetricDistance, L1Distance, L2Distance, LInfDistance, DiscreteDistance, L01InfDistance, L02InfDistance};
 }
 pub mod combinators {
-    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter, make_poisson};
+    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter, make_poisson, make_select_private_candidate_best, make_select_private_candidate_at_least, Repetitions};
 }
 pub mod error {
     pub use crate::{Error, Fallible};
@@ -881,6 +888,80 @@ where Vec<D::Carrier>: Carrier {
         })?,
         measurement.1.clone(),
     )
+}
+
+/// Public repetition law. Negative binomial with eta=1 is geometric.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Repetitions {
+    NegativeBinomial { eta: f64 },
+    Poisson,
+}
+
+impl Default for Repetitions {
+    fn default() -> Self { Self::Geometric }
+}
+
+impl Repetitions {
+    #[allow(non_upper_case_globals)]
+    pub const Geometric: Self = Self::NegativeBinomial { eta: 1.0 };
+    #[allow(non_upper_case_globals)]
+    pub const Logarithmic: Self = Self::NegativeBinomial { eta: 0.0 };
+
+    fn native_parameters(self) -> (u8, u64) {
+        match self {
+            Self::NegativeBinomial { eta } => (0, eta.to_bits()),
+            Self::Poisson => (1, 0),
+        }
+    }
+}
+
+fn select_private_candidate<D: Domain, M: Metric, T: 'static>(
+    measurement: &Measurement<D, M, (f64, T)>, mean: f64,
+    threshold: Option<f64>, repetitions: Repetitions,
+) -> Result<Measurement<D, M, Option<(f64, T)>>> {
+    let decode = measurement.1.clone();
+    let materialized = with_callback(move |input| {
+        let (score, candidate) = decode(input)?;
+        (score, ExtrinsicObject::new(RefCell::new(Some(candidate)))).pack()
+    }, |callback| NativeMeasurement::new(result(|out| unsafe {
+        odp_measure_postprocess(measurement.0.ptr(), callback, out)
+    })?))?;
+    let (dist, eta) = repetitions.native_parameters();
+    let selected = result(|out| unsafe {
+        match threshold {
+            None => odp_make_select_private_candidate_best(materialized.ptr(), mean.to_bits(), eta, dist, out),
+            Some(t) => odp_make_select_private_candidate_at_least(
+                materialized.ptr(), mean.to_bits(), t.to_bits(), eta, dist, out),
+        }
+    })?;
+    Measurement::from_parts(selected, Rc::new(|v| {
+        let raw = native(|| unsafe { odp_value_option_get(v.ptr()) })?;
+        if raw.is_null() { return Ok(None); }
+        let pair = Value::new(raw)?;
+        let (score, host) = <(f64, ExtrinsicObject)>::unpack(&pair)?;
+        let owner = host.downcast_ref::<RefCell<Option<T>>>().ok_or(Error::Type)?;
+        let candidate = owner.try_borrow_mut().map_err(|_| Error::Callback)?
+            .take().ok_or(Error::FFI)?;
+        Ok(Some((score, candidate)))
+    }))
+}
+
+/// Select the highest score, retaining the latest tied candidate.
+/// The count and discarded releases are not returned. Timing and failures
+/// are outside the privacy guarantee.
+pub fn make_select_private_candidate_best<D: Domain, M: Metric, T: 'static>(
+    measurement: &Measurement<D, M, (f64, T)>, mean_repetitions: f64,
+    repetitions: Repetitions,
+) -> Result<Measurement<D, M, Option<(f64, T)>>> {
+    select_private_candidate(measurement, mean_repetitions, None, repetitions)
+}
+
+/// Return the first passing release, with no further child invocations.
+pub fn make_select_private_candidate_at_least<D: Domain, M: Metric, T: 'static>(
+    measurement: &Measurement<D, M, (f64, T)>, mean_repetitions: f64,
+    min_score: f64, repetitions: Repetitions,
+) -> Result<Measurement<D, M, Option<(f64, T)>>> {
+    select_private_candidate(measurement, mean_repetitions, Some(min_score), repetitions)
 }
 
 /// Independent composition of measurements with a common typed release.

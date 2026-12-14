@@ -37,11 +37,17 @@ fn host_release_and_queryable() -> Fallible<()> {
         move |_| Ok(ExtrinsicObject::new(object.clone())),
         |_| PrivacyGuarantee::empty()?.with_approx_dp(0., 0.))?;
     let pair = m.pair(&m)?;
-    drop(m);
+    let scored = m.postprocess(|x| (2., x))?;
+    let selected = make_select_private_candidate_best(&scored, 1., Repetitions::Geometric)?;
+    let (score, candidate) = selected.invoke(&0)?.ok_or(Error::FFI)?;
+    assert_eq!(score, 2.);
+    drop((scored, selected, m));
     let (a, b) = pair.invoke(&0)?;
     assert!(Rc::ptr_eq(a.downcast_ref::<Rc<&str>>().unwrap(),
                        b.downcast_ref::<Rc<&str>>().unwrap()));
-    drop((a, b, pair));
+    assert!(Rc::ptr_eq(a.downcast_ref::<Rc<&str>>().unwrap(),
+                       candidate.downcast_ref::<Rc<&str>>().unwrap()));
+    drop((a, b, candidate, pair));
     assert!(weak.upgrade().is_none());
 
     let m = make_user_measurement(domain.clone(), metric, |_| {
