@@ -609,7 +609,7 @@ def ffiMakeScalarPrivacyFilter (v d : Value) (bits deltaBits : UInt64)
 /-- Native exact-RDP filter. Keep grid validation, admission and the
     declared-cap privacy map in the same verified accounting module. -/
 @[no_expose, export odp_lean_make_exact_rdp_filter]
-def ffiMakeExactRDPFilter (v d grid bounds : Value) :
+def ffiMakeExactRDPFilter (v d grid bounds : Value) (deltaBits : UInt64) :
     Except UInt64 PackedMeasurement := (do
   let .odometer o := v | throw .type
   let dIn ← o.filterDistance d
@@ -621,10 +621,11 @@ def ffiMakeExactRDPFilter (v d grid bounds : Value) :
   let values := rs.toArray
   if h : values.size = orders.size then
     let caps : Vector Rat orders.size := ⟨values,h⟩
-    let some initial := exactRDPInitial orders caps | throw .invalidDistance
+    let some delta := decodeFloat (Float.ofBits deltaBits) | throw .invalidDistance
+    let some initial := exactRDPInitial orders caps delta | throw .invalidDistance
     let covers := fun e => (s.kind.spaceInst.covers e dIn).val
-    return packOdometerFilter o dIn initial (fun state g => state.addExactRDPWithin g caps)
-      (exactRDPFilterMap orders caps covers)
+    return packOdometerFilter o dIn initial (fun state g => state.addRDPWithin g caps delta)
+      (fun e => exactRDPFilterMap orders caps covers e delta)
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- A foreign leaf shares the executable measurement and composition
