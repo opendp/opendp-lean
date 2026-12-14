@@ -1,5 +1,7 @@
 import Lean
 import OpenDP.Measurements
+import OpenDP.Transformations
+import OpenDP.Measurements.Continuous
 import OpenDP.Measurements.Laplace
 import OpenDP.Measurements.Gaussian
 import OpenDP.Measurements.Vector
@@ -812,3 +814,15 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
   unless t.values[0].toNatBits == (Numerics.ofFloat 0.25).toNatBits &&
       t.values[1].toNatBits == (Numerics.ofFloat 0.5).toNatBits do
     throw (IO.userError "incorrect RDP accumulation")
+
+-- Preserve exact cancellation and compose with a continuous noise kernel.
+#eval show IO Unit from do
+  let t := makeBoundedRatSum (-3/2) 2
+  let actual : Rat := t.eval ([1/3, -1/3, 1/7] : List Rat)
+  let bound : Rat := t.map (3 : Nat)
+  unless actual == 1/7 && bound == 6 do
+    throw (IO.userError "exact bounded sum or sensitivity mismatch")
+
+example : VerifiedMeasurement (VectorDomain RatDomain) SymmetricDistance Numerics.Binary64 :=
+  thenMeasurementCompatible (makeBoundedRatSum (-3/2) 2)
+    (makeContinuousGaussian {} .unit 1 (by decide)) rfl rfl
