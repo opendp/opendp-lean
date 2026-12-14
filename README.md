@@ -70,6 +70,15 @@ Chaining and pairing still compose the native measurements and their
 privacy maps; release decoding applies the user function afterward.
 No foreign callback is passed into Lean.
 
+Python's `enable_features` follows the OpenDP opt-in convention.
+`honest-but-curious` authorizes user-supplied guarantees; the standalone
+`PrivacyGuarantee.with_approx_dp` and `with_zCDP` builders require it.
+`unproven` is reserved for library-maintained implementations not yet
+formally verified. The flags are independent and disabled by default.
+Disabling a flag prevents new gated construction, not use of existing
+objects. These Python gates do not change the Lean proof obligations or
+the trusted native caller contract.
+
 Typed computations store their actual domain and metric descriptors and erased correctness proofs. Native checked combinators compare intermediate descriptors; dynamic dispatch reifies only the supported descriptor type pairs and delegates to the same combinators. All runtime measurements use MultiDP, so there is
 no separate measure descriptor or generic measure parameter. The generated C and ctypes declarations
 come from the Lean exports, and unsupported ABI shapes fail the build.

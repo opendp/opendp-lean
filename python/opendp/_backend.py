@@ -31,6 +31,31 @@ class OpenDPException(RuntimeError):
 OpenDPError = OpenDPException
 
 
+_KNOWN_FEATURES = frozenset({"unproven", "honest-but-curious"})
+_ENABLED_FEATURES = set()
+
+
+def enable_features(*features):
+    """Allow the use of explicitly trusted, non-verified functionality."""
+    unknown = set(features) - _KNOWN_FEATURES
+    if unknown:
+        raise ValueError(f"unknown OpenDP features: {', '.join(sorted(unknown))}")
+    _ENABLED_FEATURES.update(features)
+
+
+def disable_features(*features):
+    """Disallow new uses of optional features."""
+    _ENABLED_FEATURES.difference_update(features)
+
+
+def assert_features(*features):
+    """Require explicit opt-in before accepting an extrinsic guarantee."""
+    missing = set(features) - _ENABLED_FEATURES
+    if missing:
+        names = ", ".join(repr(f) for f in sorted(missing))
+        raise OpenDPException("Feature", f"Requires dp.enable_features({names})")
+
+
 class Nat(int):
     """Marker for the mathematical natural-number carrier."""
 
@@ -608,8 +633,9 @@ def _asserted_bound_bits(value, *, probability=False):
 class PrivacyGuarantee:
     """Privacy bounds for reporting and standalone accounting.
 
-    Builders return new guarantees. The caller must establish every asserted
-    bound for the same pair of laws. These objects cannot certify a measurement.
+    Builders return new guarantees and require the honest-but-curious feature.
+    The caller must establish every asserted bound for the same pair of laws.
+    These objects cannot certify a measurement.
 
     Reporting defaults to bounds valid in both ordered directions. Set
     direction="forward" or "reverse" to query an individual ordered pair.
@@ -621,11 +647,13 @@ class PrivacyGuarantee:
 
     def with_approx_dp(self, epsilon, delta):
         """Assert a symmetric (epsilon, delta)-DP bound."""
+        assert_features("honest-but-curious")
         return PrivacyGuarantee(_Value(_call("guarantee_with_approx_dp", self._value._h,
             _asserted_bound_bits(epsilon), _asserted_bound_bits(delta, probability=True))))
 
     def with_zCDP(self, rho, delta=0.0):
         """Assert a symmetric zCDP bound, with common-weight mixture slack."""
+        assert_features("honest-but-curious")
         return PrivacyGuarantee(_Value(_call("guarantee_with_zcdp", self._value._h,
             _asserted_bound_bits(rho), _asserted_bound_bits(delta, probability=True))))
 

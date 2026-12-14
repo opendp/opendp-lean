@@ -37,6 +37,17 @@ assert not private.check(1, dp.PrivacyBudget(approx_dp=(0.49, 0)))
 # Standalone bounds replace their own representation without mutating the
 # source guarantee or discarding another representation.
 empty = dp.PrivacyGuarantee()
+# Library-trusted and user-trusted features are independent.
+dp.enable_features("unproven")
+for attach in (lambda: empty.with_approx_dp(0.5, 0.), lambda: empty.with_zCDP(0.125)):
+    try:
+        attach()
+    except dp.OpenDPException as exc:
+        assert exc.variant == "Feature"
+    else:
+        raise AssertionError("accepted an extrinsic guarantee without opt-in")
+dp.disable_features("unproven")
+dp.enable_features("honest-but-curious")
 pure = empty.with_approx_dp(0.5, 0.)
 mixed = pure.with_zCDP(0.125)
 changed = mixed.with_approx_dp(1., 0.)
@@ -59,6 +70,14 @@ for bad in (-1., float("nan"), float("inf")):
         pass
     else:
         raise AssertionError("invalid bound accepted")
+dp.disable_features("honest-but-curious")
+assert mixed.allows(0.5, 0.)  # Disabling a feature does not revoke existing objects.
+try:
+    mixed.with_zCDP(0.25)
+except dp.OpenDPException as exc:
+    assert exc.variant == "Feature"
+else:
+    raise AssertionError("disabled feature still permits new assertions")
 
 # Probability and log-probability reporting have distinct arguments.
 pure = private.map(1)
