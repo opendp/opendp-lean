@@ -174,7 +174,9 @@ def generate_constructors(out, signatures):
     for group, names in groups.items():
         if group == "measurements":
             names = names + ["SelectionAlgorithm"]
-        rs.append(f"pub mod {group} {{ pub use crate::{{{', '.join(names)}}}; }}")
+        trusted = "make_user_" + ("measurement" if group == "measurements" else "transformation")
+        rs.append(f"pub mod {group} {{ pub use crate::{{{', '.join(names)}}}; "
+                  f'#[cfg(feature = "honest-but-curious")] pub use crate::{trusted}; }}')
     (out / "constructors.rs").write_text("\n".join(rs) + "\n")
     # Keep the generated constructor help separate from handwritten framework help.
     rd = [r"\name{constructors}", r"\alias{constructors}", r"\title{Native mechanism constructors}"]

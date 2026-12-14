@@ -17,7 +17,13 @@ impl std::error::Error for Error {}
 pub type Fallible<T> = std::result::Result<T, Error>;
 pub type Result<T> = Fallible<T>;
 
+thread_local! {
+    static ATTACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn native<T>(f: impl FnOnce() -> T) -> Result<T> {
+    // Foreign callbacks can use the public API again on this same thread.
+    if ATTACHED.with(|state| state.get()) { return Ok(f()); }
     static INIT: OnceLock<bool> = OnceLock::new();
     if !*INIT.get_or_init(|| unsafe {
         let ok = odp_init() == 0;
@@ -26,9 +32,13 @@ fn native<T>(f: impl FnOnce() -> T) -> Result<T> {
     }) { return Err(Error::FFI); }
     struct Attached;
     impl Drop for Attached {
-        fn drop(&mut self) { unsafe { odp_thread_detach() } }
+        fn drop(&mut self) {
+            unsafe { odp_thread_detach() };
+            ATTACHED.with(|state| state.set(false));
+        }
     }
     unsafe { odp_thread_attach() };
+    ATTACHED.with(|state| state.set(true));
     let _attached = Attached;
     Ok(f())
 }
@@ -455,13 +465,24 @@ impl<K: IntegerCarrier + Ord, V: FloatingCarrier> Domain for MapDomain<IntDomain
     }
 }
 
-pub trait Metric: sealed::Sealed + Default + Clone + PartialEq + std::fmt::Debug {
+pub trait Metric: sealed::Sealed + Clone + PartialEq + std::fmt::Debug {
     type Distance: Carrier;
     #[doc(hidden)] const SELECTOR: u8;
     #[doc(hidden)] fn selector(&self) -> u8 { Self::SELECTOR }
-    #[doc(hidden)] fn from_selector(selector: u64) -> Result<Self> {
-        if selector == u64::from(Self::SELECTOR) { Ok(Self::default()) } else { Err(Error::MetricMismatch) }
+    #[doc(hidden)] fn from_selector(_selector: u64) -> Result<Self> { Err(Error::MetricMismatch) }
+    #[doc(hidden)] fn read(s: &NativeSpace) -> Result<Self> {
+        Self::from_selector(status(|out| unsafe { odp_space_metric_tag(s.ptr(), out) })?)
     }
+    #[doc(hidden)] fn native_space<D: Domain>(&self, domain: D) -> Result<NativeSpace> {
+        domain.into_native_space(self.selector())
+    }
+}
+macro_rules! default_metric_read {
+    () => {
+        fn from_selector(selector: u64) -> Result<Self> {
+            if selector == u64::from(Self::SELECTOR) { Ok(Self::default()) } else { Err(Error::MetricMismatch) }
+        }
+    };
 }
 macro_rules! metric {
     ($name:ident, $distance:ty, $selector:expr) => {
@@ -471,6 +492,7 @@ macro_rules! metric {
         impl Metric for $name {
             type Distance = $distance;
             const SELECTOR: u8 = $selector;
+            default_metric_read!();
         }
     }
 }
@@ -482,6 +504,7 @@ macro_rules! numeric_metric {
         impl Metric for $name<u64> {
             type Distance = u64;
             const SELECTOR: u8 = $selector;
+            default_metric_read!();
         }
     };
 }
@@ -489,10 +512,12 @@ numeric_metric!(AbsoluteDistance, METRIC_ABSOLUTE);
 impl Metric for AbsoluteDistance<f64> {
     type Distance = f64;
     const SELECTOR: u8 = METRIC_ABSOLUTE_FLOAT;
+    default_metric_read!();
 }
 impl Metric for AbsoluteDistance<f32> {
     type Distance = f32;
     const SELECTOR: u8 = METRIC_ABSOLUTE_FLOAT32;
+    default_metric_read!();
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DirectionalDistance;
@@ -500,6 +525,7 @@ impl sealed::Sealed for DirectionalDistance {}
 impl Metric for DirectionalDistance {
     type Distance = (u64, u64);
     const SELECTOR: u8 = METRIC_DIRECTIONAL;
+    default_metric_read!();
 }
 metric!(LengthDistance, u64, METRIC_LENGTH);
 metric!(SymmetricDistance, u64, METRIC_SYMMETRIC);
@@ -507,10 +533,12 @@ numeric_metric!(L1Distance, METRIC_L1);
 impl Metric for L1Distance<f64> {
     type Distance = f64;
     const SELECTOR: u8 = METRIC_L1_FLOAT;
+    default_metric_read!();
 }
 impl Metric for L1Distance<f32> {
     type Distance = f32;
     const SELECTOR: u8 = METRIC_L1_FLOAT32;
+    default_metric_read!();
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct L2Distance<Q = f64>(PhantomData<fn() -> Q>);
@@ -518,14 +546,17 @@ impl<Q> sealed::Sealed for L2Distance<Q> {}
 impl Metric for L2Distance<f64> {
     type Distance = f64;
     const SELECTOR: u8 = METRIC_L2;
+    default_metric_read!();
 }
 impl Metric for L2Distance<f32> {
     type Distance = f32;
     const SELECTOR: u8 = METRIC_L2_FLOAT32;
+    default_metric_read!();
 }
 impl Metric for L2Distance<u64> {
     type Distance = u64;
     const SELECTOR: u8 = METRIC_L2_NAT;
+    default_metric_read!();
 }
 // Keep integer width in the metric selector, not the numerical kernel.
 macro_rules! integer_metrics {
@@ -533,14 +564,17 @@ macro_rules! integer_metrics {
         impl Metric for AbsoluteDistance<$ty> {
             type Distance = $ty;
             const SELECTOR: u8 = $absolute;
+            default_metric_read!();
         }
         impl Metric for L1Distance<$ty> {
             type Distance = $ty;
             const SELECTOR: u8 = $l1;
+            default_metric_read!();
         }
         impl Metric for L2Distance<$ty> {
             type Distance = $ty;
             const SELECTOR: u8 = $l2;
+            default_metric_read!();
         }
     };
 }
@@ -600,10 +634,12 @@ macro_rules! partition_metrics {
         impl Metric for L01InfDistance<$ty> {
             type Distance = (u64, $ty, $ty);
             const SELECTOR: u8 = $l1;
+            default_metric_read!();
         }
         impl Metric for L02InfDistance<$ty> {
             type Distance = (u64, $ty, $ty);
             const SELECTOR: u8 = $l2;
+            default_metric_read!();
         }
     };
 }
@@ -622,11 +658,11 @@ struct Space<D: Domain, M: Metric>(NativeSpace, PhantomData<(D, M)>);
 impl<D: Domain, M: Metric> Space<D, M> {
     fn from_raw(p: *mut odp_space) -> Result<Self> { Ok(Self(NativeSpace::new(p)?, PhantomData)) }
     pub fn new(domain: D, metric: M) -> Result<Self> {
-        Ok(Self(domain.into_native_space(metric.selector())?, PhantomData))
+        Ok(Self(metric.native_space(domain)?, PhantomData))
     }
     pub fn domain(&self) -> Result<D> { D::read(&self.0) }
     pub fn metric(&self) -> Result<M> {
-        M::from_selector(status(|out| unsafe { odp_space_metric_tag(self.0.ptr(), out) })?)
+        M::read(&self.0)
     }
 }
 
@@ -799,16 +835,28 @@ pub fn make_chain_pm<D: Domain, M: Metric, T: 'static, U: 'static>(
     measurement.postprocess(function)
 }
 
+#[cfg(feature = "honest-but-curious")]
+mod extrinsic;
+#[cfg(feature = "honest-but-curious")]
+pub use extrinsic::{ExtrinsicObject, UserDomain, UserMetric, UserQueryable,
+    user_domain, user_distance, new_queryable, make_user_transformation, make_user_measurement};
+
 pub mod core {
+    #[cfg(feature = "honest-but-curious")]
+    pub use crate::{ExtrinsicObject, UserQueryable, new_queryable};
     pub use crate::{Domain, Metric, Transformation, Measurement, PartialTransformation, PartialMeasurement, Queryable, Odometer, OdometerQueryable};
 }
 pub mod measures {
     pub use crate::{PrivacyBudget, PrivacyGuarantee, RealizedPrivacyLoss};
 }
 pub mod domains {
+    #[cfg(feature = "honest-but-curious")]
+    pub use crate::{UserDomain, user_domain};
     pub use crate::{IntDomain, FloatDomain, BoolDomain, VectorDomain, FloatArrayDomain, MapDomain};
 }
 pub mod metrics {
+    #[cfg(feature = "honest-but-curious")]
+    pub use crate::{UserMetric, user_distance};
     pub use crate::{AbsoluteDistance, DirectionalDistance, LengthDistance, SymmetricDistance, L1Distance, L2Distance, LInfDistance, DiscreteDistance, L01InfDistance, L02InfDistance};
 }
 pub mod combinators {
