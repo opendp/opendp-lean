@@ -137,7 +137,7 @@ dp.enable_features("unproven")
 internal = dp.t._make_user_transformation(*args)
 dp.disable_features("unproven", "honest-but-curious")
 assert (plugin >> internal)(-3) == -3
-release = plugin >> dp.m.make_laplace(d, m, scale=2.)
+release = plugin >> dp.m.make_laplace(d, m, 2.)
 assert release.check(1, (0.5, 0))
 assert -128 <= release(1) <= 127
 joint_plugin = release.pair(dp.m.make_laplace(d, m, scale=2.))
@@ -192,7 +192,7 @@ assert pure.beta(alpha=[0.05]) == [pure.beta(alpha=0.05)]
 # interchange, composition and exact descriptor checking.
 domain = dp.vector_domain(dp.int_domain(T=int, bounds=(-4, 4)), size=2)
 space = (domain, dp.l2_distance())
-g = space >> dp.m.then_gaussian(scale=2)
+g = space >> dp.m.then_gaussian(2)
 assert g.input_metric == dp.l2_distance() and g.input_domain == domain
 assert g.map(2.).allows_zcdp(0.5)
 assert g.check(2., dp.PrivacyBudget(zCDP=(0.5, 1e-6)))
@@ -285,8 +285,8 @@ fd = dp.float_domain(bounds=(-1., 1.), nan=False)
 space = (fd, dp.absolute_distance(T=float))
 identity = space >> dp.t.then_identity()
 assert identity.output_space == space and identity.check(0.5, 0.75)
-lap = identity >> dp.m.then_laplace(scale=2.)
-g = space >> dp.m.then_gaussian(scale=2.)
+lap = identity >> dp.m.then_laplace(2.)
+g = dp.m.make_gaussian(fd, space[1], 2.)
 assert lap.input_space == space and g.input_space == space
 assert lap.check(0.5, (0.25, 0)) and not lap.check(0.5, (0.249, 0))
 assert g.map(0.5).allows_zcdp(Fraction(1, 32))

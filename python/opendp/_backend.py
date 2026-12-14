@@ -1113,11 +1113,11 @@ def make_identity(input_domain, input_metric=None):
     return _construct(Transformation, "space_identity", input_domain, input_metric)
 
 
-def make_laplace(input_domain, input_metric=None, *, scale):
+def make_laplace(input_domain, input_metric=None, scale=None):
     return _construct(Measurement, "make_laplace", input_domain, input_metric, _bits(scale))
 
 
-def make_gaussian(input_domain, input_metric=None, *, scale):
+def make_gaussian(input_domain, input_metric=None, scale=None):
     return _construct(Measurement, "make_gaussian", input_domain, input_metric, _bits(scale))
 
 
@@ -1148,7 +1148,7 @@ def then_identity():
     return _Partial(make_identity)
 
 
-def then_laplace(*, scale):
+def then_laplace(scale):
     return _Partial(make_laplace, scale=scale)
 
 
@@ -1160,7 +1160,7 @@ def then_noisy_top_k(*, scale, k, algorithm, negate=False):
     return _Partial(make_noisy_top_k, scale=scale, k=k, algorithm=algorithm, negate=negate)
 
 
-def then_gaussian(*, scale):
+def then_gaussian(scale):
     return _Partial(make_gaussian, scale=scale)
 
 

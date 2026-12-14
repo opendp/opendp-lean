@@ -71,6 +71,16 @@ noise sampling for floating-point releases. Mechanisms use exact internal
 arithmetic and certified release rounding where required. Machine-width
 interchange is distinct from the internal mathematical types.
 
+`make_laplace(domain, metric, scale)` and `make_gaussian(domain, metric,
+scale)` accept scalar domains with absolute distance and vector domains
+with L1 or L2 distance, respectively. Both also have `then_` constructors.
+The input carrier and sensitivity dtype are independent: the bindings
+support signed and unsigned 8-, 16-, 32- and 64-bit integers and binary32
+and binary64 floats. Integer releases saturate to the carrier range;
+floating releases use continuous noise with certified rounding instead
+of a caller-selected lattice granularity `k`. The privacy map returns
+MultiDP guarantees rather than requiring an output measure argument.
+
 The generated ABI supplies typed opaque handles; C implements initialization,
 ownership transfer and bulk interchange. The native implementation is
 authoritative for descriptor compatibility, membership, stability and
