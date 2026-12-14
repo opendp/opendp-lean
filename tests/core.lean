@@ -95,3 +95,20 @@ open OpenDP.Dynamic in
 -- Packed computations are constructed only through the native boundary.
 #check_failure (fun (p : OpenDP.Dynamic.Packed) => {p with value := p.value})
 #check_failure (fun (p : OpenDP.Dynamic.PackedMeasurement) => {p with value := p.value})
+
+-- Finite maps have unique keys, regardless of input order.
+def counts : MapDomain (IntDomain Nat) (IntDomain Int) := ⟨{}, {}⟩
+def partitionMetric : L01InfDistance (AbsoluteDistance Nat) := ⟨.unit⟩
+example : Domain (MapDomain (IntDomain Nat) (IntDomain Int)) := inferInstance
+example : Domain.member counts ([(1, 0), (2, 3)] : List (Nat × Int)) := by
+  change ([(1, 0), (2, 3)] : List (Nat × Int)).Pairwise (fun a b => a.1 ≠ b.1) ∧ _
+  simp [counts, Domain.member, Bounds.member]
+example : ¬ Domain.member counts ([(1, 0), (1, 3)] : List (Nat × Int)) := by
+  intro h
+  have h' : [(1, (0 : Int)), (1, 3)].Pairwise (fun a b => a.1 ≠ b.1) := h.1
+  simp at h'
+example : MetricSpace.compatible counts partitionMetric := by
+  change 0 < (1 : Nat)
+  decide
+example : OpenDP.MetricSpace (MapDomain (IntDomain Nat) (IntDomain Int))
+    (L02InfDistance (AbsoluteDistance Float32)) := inferInstance

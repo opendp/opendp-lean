@@ -1,12 +1,16 @@
 module
 
 public import OpenDP.Domains
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+public import Mathlib.Data.Finset.Card
 
 @[expose] public section
 
 set_option warningAsError true
 
 namespace OpenDP
+
+open scoped BigOperators
 
 
 /-- The caller selects the representation of the distance independently
@@ -405,5 +409,115 @@ instance [LE A] [FloatCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (F
   compatible d _ := d.elementDomain.nan = false
   close _ m := floatLInfClose m
   covers a b := ⟨radiusCovers a b, fun h _ _ _ _ hc => floatLInfClose_weaken h hc⟩
+
+/-- The L0, Lp and L-infinity bounds on partition-wise distances. -/
+structure L0PInfDistance (p : Nat) (M : Type) where
+  inner : M
+  deriving DecidableEq
+
+abbrev L01InfDistance (M : Type) := L0PInfDistance 1 M
+abbrev L02InfDistance (M : Type) := L0PInfDistance 2 M
+
+@[reducible]
+instance [Metric M] : Metric (L0PInfDistance p M) :=
+  ⟨Nat × Metric.Distance M × Metric.Distance M⟩
+
+/-- A finite radius constrains the cost; positive infinity does not.
+    Partition counts still constrain the number of nonzero changes. -/
+def partitionRadius [ExactRatCast Q] (d : Q) (P : Rat → Prop) : Prop :=
+  match ExactRatCast.toRat? d with
+  | none => ExactRatCast.isPosInf d = true
+  | some q => 0 ≤ q ∧ P q
+
+/-- A missing cost denotes an infinite change. It counts towards L0 and
+    rules out any finite Lp or L-infinity bound. -/
+def partitionClose [DecidableEq K] [ExactRatCast Q] (power : Nat)
+    (keys : Finset K) (cost : K → Option Rat) (d : Nat × Q × Q) : Prop :=
+  (keys.filter (fun k => cost k ≠ some 0)).card ≤ d.1 ∧
+    partitionRadius d.2.1 (fun q =>
+      (∀ k ∈ keys, (cost k).isSome = true) ∧
+      (∑ k ∈ keys, ((cost k).getD 0)^power) ≤ q^power) ∧
+    partitionRadius d.2.2 (fun q =>
+      ∀ k ∈ keys, ∃ c, cost k = some c ∧ c ≤ q)
+
+theorem partitionClose_weaken [DecidableEq K] [ExactRatCast Q]
+    {power : Nat} {keys : Finset K} {cost : K → Option Rat} {a b : Nat × Q × Q}
+    (h0 : a.1 ≤ b.1) (hp : radiusCovers a.2.1 b.2.1 = true)
+    (hi : radiusCovers a.2.2 b.2.2 = true)
+    (h : partitionClose power keys cost a) :
+    partitionClose power keys cost b := by
+  refine ⟨h.1.trans h0, ?_, ?_⟩
+  · exact radiusCovers_weaken hp _ (fun q r hle hn hc =>
+      ⟨hn, hc.2.1, hc.2.2.trans (pow_le_pow_left₀ hc.1 hle power)⟩) h.2.1
+  · apply radiusCovers_weaken hi _ ?_ h.2.2
+    intro q r hle hn hc
+    refine ⟨hn, ?_⟩
+    intro k hk
+    obtain ⟨c, he, hc'⟩ := hc.2 k hk
+    exact ⟨c, he, hc'.trans hle⟩
+
+def partitionCovers [ExactRatCast Q] (a b : Nat × Q × Q) : Bool :=
+  decide (a.1 ≤ b.1) && radiusCovers a.2.1 b.2.1 && radiusCovers a.2.2 b.2.2
+
+theorem partitionCovers_sound [DecidableEq K] [ExactRatCast Q]
+    {a b : Nat × Q × Q} {keys : Finset K} {cost : K → Option Rat} {power : Nat}
+    (h : partitionCovers a b = true) (hc : partitionClose power keys cost a) :
+    partitionClose power keys cost b := by
+  have h' : a.1 ≤ b.1 ∧ radiusCovers a.2.1 b.2.1 = true ∧
+      radiusCovers a.2.2 b.2.2 = true := by
+    simpa [partitionCovers, Bool.and_eq_true, and_assoc] using h
+  exact partitionClose_weaken h'.1 h'.2.1 h'.2.2 hc
+
+def mapKeys [DecidableEq K] (xs ys : List (K × A)) : Finset K :=
+  (xs.map Prod.fst).toFinset ∪ (ys.map Prod.fst).toFinset
+
+def mapLookup [DecidableEq K] (xs : List (K × A)) (k : K) : Option A :=
+  (xs.find? (fun p => decide (p.1 = k))).map Prod.snd
+
+/-- Missing entries are the additive identity, independently of value
+    domain bounds. -/
+def mapValue [DecidableEq K] (embed : A → Rat) (xs : List (K × A)) (k : K) : Rat :=
+  ((mapLookup xs k).map embed).getD 0
+
+def integerMapClose [DecidableEq K] [IntegerCarrier A] [ExactRatCast Q]
+    (power : Nat) (xs ys : List (K × A)) (d : Nat × Q × Q) : Prop :=
+  let embed : A → Rat := fun x => (IntegerCarrier.embed x : Rat)
+  partitionClose power (mapKeys xs ys)
+    (fun k => some |mapValue embed xs k - mapValue embed ys k|) d
+
+instance [Domain K] [LE A] [IntegerCarrier A]
+    [ExactRatCast Q] : MetricSpace (MapDomain K (IntDomain A))
+      (L0PInfDistance p (AbsoluteDistance Q)) where
+  compatible _ _ := 0 < p
+  close _ _ x y d := by
+    classical
+    exact integerMapClose p x y d
+  covers a b := ⟨partitionCovers a b, fun h _ _ _ _ hc => by
+    classical
+    exact partitionCovers_sound h hc⟩
+
+/-- Compare absent coordinates to zero. Shared exceptional encodings use
+    the same semantics as the existing floating-point vector metrics. -/
+def floatMapCost [FloatCarrier A] (x y : Option A) : Option Rat :=
+  match x, y with
+  | some a, some b => floatCoordinateRadius a b
+  | some a, none | none, some a => (decodeLocation a).map abs
+  | none, none => some 0
+
+def floatMapClose [DecidableEq K] [FloatCarrier A] [ExactRatCast Q]
+    (power : Nat) (xs ys : List (K × A)) (d : Nat × Q × Q) : Prop :=
+  partitionClose power (mapKeys xs ys)
+    (fun k => floatMapCost (mapLookup xs k) (mapLookup ys k)) d
+
+instance [Domain K] [LE A] [FloatCarrier A]
+    [ExactRatCast Q] : MetricSpace (MapDomain K (FloatDomain A))
+      (L0PInfDistance p (AbsoluteDistance Q)) where
+  compatible d _ := 0 < p ∧ d.valueDomain.nan = false
+  close _ _ x y d := by
+    classical
+    exact floatMapClose p x y d
+  covers a b := ⟨partitionCovers a b, fun h _ _ _ _ hc => by
+    classical
+    exact partitionCovers_sound h hc⟩
 
 end OpenDP

@@ -207,6 +207,32 @@ def FloatArrayDomain.memberDecidable (d : FloatArrayDomain) (xs : FloatArray) :
       d.elementDomain.memberDecidable Float.isNaN _
     infer_instance
 
+/-- Finite maps contain unique keys. Entry order is not part of map
+    adjacency; a release must not expose the input's iteration order. -/
+structure MapDomain (K V : Type) where
+  keyDomain : K
+  valueDomain : V
+  deriving DecidableEq
+
+@[reducible]
+instance [Domain K] [Domain V] :
+    Domain (MapDomain K V) where
+  Carrier := List (Domain.Carrier K × Domain.Carrier V)
+  member d xs :=
+    xs.Pairwise (fun a b => a.1 ≠ b.1) ∧
+      ∀ p ∈ xs, Domain.member d.keyDomain p.1 ∧ Domain.member d.valueDomain p.2
+
+def MapDomain.memberDecidable [Domain K] [Domain V] [DecidableEq (Domain.Carrier K)]
+    (d : MapDomain K V) (key : DecidablePred (Domain.member d.keyDomain))
+    (value : DecidablePred (Domain.member d.valueDomain))
+    (xs : List (Domain.Carrier K × Domain.Carrier V)) :
+    Decidable (Domain.member d xs) := by
+  change Decidable (xs.Pairwise (fun a b => a.1 ≠ b.1) ∧
+    ∀ p ∈ xs, Domain.member d.keyDomain p.1 ∧ Domain.member d.valueDomain p.2)
+  letI := key
+  letI := value
+  infer_instance
+
 inductive BoolDomain where
   | all
   deriving DecidableEq
