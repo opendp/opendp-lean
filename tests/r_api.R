@@ -240,3 +240,30 @@ q <- invoke(make_adaptive_composition(host_domain, host_metric, 1,
 child <- query(q, interactive)
 stopifnot(identical(child(query = "fresh"), list("fresh")))
 disable_features("honest-but-curious")
+
+enable_features("honest-but-curious")
+custom <- user_domain("record", function(x) is.list(x) && !is.null(x$n), list(field = "n"))
+distance <- user_distance("record distance", le = function(a, b) a$r <= b$r)
+s <- make_space(custom, distance)
+id <- make_identity(s)
+stopifnot(member(custom, list(n = 2)), !member(custom, list()),
+          identical(invoke(id, list(n = 2)), list(n = 2)),
+          check(id, list(r = 1), list(r = 2)), !check(id, list(r = 2), list(r = 1)),
+          space_equal(input_space(id), s),
+          identical(domain_descriptor(input_domain(id)), list(field = "n")),
+          identical(invoke(chain(id, id), list(n = 3)), list(n = 3)))
+other <- user_domain("record", function(x) TRUE)
+stopifnot(fails(chain(id, make_identity(other, distance)), "DomainMismatch"))
+transform <- make_user_transformation(custom, distance, int_domain(i32),
+    absolute_distance(), function(x) x$n, function(d) d$r)
+stopifnot(invoke(chain(id, transform), list(n = 3)) == 3,
+          check(transform, list(r = 1), 1),
+          map(make_identity(custom, symmetric_distance()), 2) == 2)
+other_metric <- user_distance("record distance", le = function(a, b) a$r <= b$r)
+stopifnot(fails(chain(id, make_identity(custom, other_metric)), "MetricMismatch"))
+m <- make_user_measurement(custom, distance, function(x) 42, zero_map, "int")
+parent <- make_adaptive_composition(custom, distance, list(r = 1),
+    list(privacy_budget(approx_dp = c(0, 0))))
+stopifnot(check(parent, list(r = 1), c(0, 0)),
+          query(invoke(parent, list(n = 3)), m) == 42)
+disable_features("honest-but-curious")

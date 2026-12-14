@@ -1061,3 +1061,44 @@ q = dp.c.make_adaptive_composition(host_domain, dp.absolute_distance(), 1,
 child = q(interactive)
 assert child("fresh") == ["fresh"]
 dp.disable_features("honest-but-curious")
+
+# Custom domains and metrics are native descriptors, not wrapper-only checks.
+dp.enable_features("honest-but-curious")
+custom = dp.user_domain("record", lambda x: isinstance(x, dict) and "n" in x,
+                        descriptor={"field": "n"})
+distance = dp.user_distance("record distance", le=lambda a, b: a["r"] <= b["r"])
+s = (custom, distance)
+identity = dp.t.make_identity(s)
+assert custom.member({"n": 2}) and not custom.member({})
+assert identity({"n": 2}) == {"n": 2}
+assert identity.check({"r": 1}, {"r": 2}) and not identity.check({"r": 2}, {"r": 1})
+assert identity.input_domain == custom and identity.input_metric == distance
+assert identity.input_domain.descriptor == {"field": "n"}
+assert (identity >> identity)({"n": 2}) == {"n": 2}
+other = dp.user_domain("record", lambda x: True)
+try:
+    identity >> dp.t.make_identity(other, distance)
+except dp.OpenDPException as err:
+    assert err.variant == "DomainMismatch"
+else:
+    raise AssertionError("distinct custom domains with the same name composed")
+transform = dp.t.make_user_transformation(
+    custom, distance, dp.int_domain(dp.i32), dp.absolute_distance(),
+    lambda x: x["n"], lambda d: d["r"])
+assert (identity >> transform)({"n": 3}) == 3
+assert transform.check({"r": 1}, 1)
+assert dp.t.make_identity(custom, dp.symmetric_distance()).map(2) == 2
+other_metric = dp.user_distance("record distance", le=lambda a, b: a["r"] <= b["r"])
+try:
+    identity >> dp.t.make_identity(custom, other_metric)
+except dp.OpenDPException as err:
+    assert err.variant == "MetricMismatch"
+else:
+    raise AssertionError("distinct custom metrics composed")
+m = dp.m.make_user_measurement(custom, distance, lambda x: 42,
+    lambda d: dp.PrivacyGuarantee().with_approx_dp(0., 0.), TO=int)
+parent = dp.c.make_adaptive_composition(custom, distance, {"r": 1},
+    [dp.PrivacyBudget(approx_dp=(0., 0.))])
+assert parent.check({"r": 1}, (0., 0.))
+assert parent({"n": 3})(m) == 42
+dp.disable_features("honest-but-curious")

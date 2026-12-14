@@ -613,6 +613,78 @@ class _NativeDomain(_Owned):
         raise TypeError("expected numerical atomic domain")
 
 
+class UserDomain(Domain, _NativeDomain):
+    @property
+    def identifier(self):
+        return self._descriptor[0]
+
+    @property
+    def descriptor(self):
+        return self._descriptor[1]
+
+    @property
+    def _descriptor(self):
+        return _decode(_Value(_call("user_domain_descriptor", self._h)))
+
+    def __eq__(self, other):
+        return isinstance(other, UserDomain) and bool(_status("domain_equal", self._h, other._h))
+
+
+class UserMetric:
+    def __init__(self, value):
+        self._value = value
+
+    @property
+    def _descriptor(self):
+        return _decode(_Value(_call("user_metric_descriptor", self._value._h)))
+
+    @property
+    def identifier(self):
+        return self._descriptor[0]
+
+    @property
+    def descriptor(self):
+        return self._descriptor[1]
+
+    def __eq__(self, other):
+        return isinstance(other, UserMetric) and bool(_status("user_metric_equal", self._value._h, other._value._h))
+
+
+def user_domain(identifier, member, descriptor=None):
+    """Trusted pure membership predicate. Reuse the same descriptor for chaining."""
+    assert_features("honest-but-curious")
+    if not isinstance(identifier, str) or not callable(member):
+        raise TypeError("expected identifier and membership predicate")
+    identity = _encode(_Code.HOST, (identifier, descriptor))
+    def accepts(value):
+        result = member(_decode(value))
+        if type(result) is not bool:
+            raise TypeError("membership predicate must return bool")
+        return _encode(_Code.BOOL, result)
+    with _callback(accepts) as callback:
+        return UserDomain(_call("user_domain", identity._h, callback))
+
+
+def user_distance(identifier, descriptor=None, *, le=None):
+    """Trusted distance descriptor. le(a, b) tests adjacency weakening.
+
+    The default uses the host distance's <= operator. Distinct constructions
+    have distinct identities, even if their public descriptions match.
+    """
+    assert_features("honest-but-curious")
+    if not isinstance(identifier, str) or (le is not None and not callable(le)):
+        raise TypeError("expected identifier and optional comparison")
+    identity = _encode(_Code.HOST, (identifier, descriptor))
+    def compare(value):
+        a, b = _decode(value)
+        result = a <= b if le is None else le(a, b)
+        if type(result) is not bool:
+            raise TypeError("distance comparison must return bool")
+        return _encode(_Code.BOOL, result)
+    with _callback(compare) as callback:
+        return UserMetric(_Value(_call("user_metric", identity._h, callback)))
+
+
 class Space(_Owned):
     _prefix = "space"
 
@@ -632,11 +704,15 @@ class Space(_Owned):
 
     @property
     def metric(self):
+        if _status("space_distance_tag", self._h) == _Code.HOST:
+            return UserMetric(_Value(_call("space_user_metric", self._h)))
         return Metric(_status("space_metric_tag", self._h))
 
     @property
     def domain(self):
         code = self._carrier
+        if code == _Code.HOST:
+            return UserDomain(_call("space_domain", self._h))
         if isinstance(code, tuple) and code[0] == _Code.MAP:
             native = _NativeDomain(_call("space_domain", self._h))
             return map_domain(native._map_key._atomic_domain, native._map_value._atomic_domain)
@@ -667,6 +743,8 @@ class Space(_Owned):
 
 
 def _native_domain(domain):
+    if isinstance(domain, UserDomain):
+        return domain
     if isinstance(domain, MapDomain):
         key, val = _native_domain(domain.key_domain), _native_domain(domain.value_domain)
         return _NativeDomain(_call("domain_map", key._h, val._h))
@@ -698,9 +776,11 @@ def _native_domain(domain):
 
 
 def make_space(domain, metric):
+    native = _native_domain(domain)
+    if isinstance(metric, UserMetric):
+        return Space(_call("user_space_new", native._h, metric._value._h))
     if not isinstance(metric, Metric):
         raise TypeError("expected metric descriptor")
-    native = _native_domain(domain)
     return Space(_call("space_new", native._h, metric))
 
 def _space(domain, metric=None):

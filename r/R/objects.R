@@ -71,13 +71,14 @@ domain_carrier_type <- function(domain) {
         atom <- if (width == 0) "Nat" else paste0(if (signed) "i" else "u", width)
         return(if (tag %in% c("natList", "intList")) paste0("Vec<", atom, ">") else atom)
     }
-    switch(tag, bool = "bool", float = "f64", float32 = "f32",
+    switch(tag, host = "ExtrinsicObject", bool = "bool", float = "f64", float32 = "f32",
            f64Array = "Vec<f64>", f32List = "Vec<f32>",
            stop("unsupported domain carrier", call. = FALSE))
 }
 domain_nan <- function(domain) as.logical(.status("domain_nan", .h(domain, "odp_domain")))
 metric_type <- function(metric) {
     if (!inherits(metric, "odp_metric")) stop("expected metric", call. = FALSE)
+    if (inherits(metric, "odp_user_metric")) return("ExtrinsicDistance")
     names(odp_metrics)[match(unclass(metric), odp_metrics)]
 }
 print.odp_domain <- function(x, ...) {

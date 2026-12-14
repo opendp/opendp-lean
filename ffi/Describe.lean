@@ -31,6 +31,7 @@ def metricName : MetricKey → String
   | .l01Inf q => "L01INF" ++ dtypeSuffix q
   | .l02Inf q => "L02INF" ++ dtypeSuffix q
   | .discrete => "DISCRETE"
+  | .host => "EXTRINSIC"
 
 /-- Only the explicit, narrow ABI shapes are supported. Reject everything
     else instead of guessing a representation or ownership convention. -/
@@ -107,7 +108,7 @@ run_cmd do
      ("accountant", .accountant), ("rat", .rat),
      ("pair", .pair .nat .nat), ("radius", .radius), ("float", .float),
      ("float32", .float32), ("f32List", .f32List), ("map", .map .nat .nat),
-     ("partition", .partition .nat), ("host", .host), ("hostQueryable", .hostQueryable)]
+     ("partition", .partition .nat), ("host", .host), ("hostQueryable", .hostQueryable), ("hostMetric", .hostMetric)]
   let tags := codes.map (fun (name, code) => s!"{name}\t{code.tag}") ++
     [s!"list\t{OpenDP.Dynamic.Value.listTag}", s!"queryable\t{OpenDP.Dynamic.Value.queryableTag}"]
   liftIO (IO.FS.writeFile "build/carrier-tags.tsv" (String.intercalate "\n" tags ++ "\n"))
