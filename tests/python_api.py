@@ -566,6 +566,22 @@ else:
     raise AssertionError("mixture filter exceeded its cap")
 assert len(mix_calls) == 2
 
+# Fixed allocations do not transfer unused slack to the next slot.
+mix_slots = dp.c.make_adaptive_composition(domain, metric, 1,
+    [dp.PrivacyBudget(zCDP=(0., 0.25)), dp.PrivacyBudget(zCDP=(0., 0.0625))])
+assert mix_slots.map(1).allows(dp.PrivacyBudget(zCDP=(0., 19/64)))
+assert not mix_slots.map(1).allows(dp.PrivacyBudget(zCDP=(0., 18/64)))
+q = mix_slots(-4)
+assert q(mix_child) == 0
+try:
+    q(mix_child)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("unused slot capacity was transferred")
+assert len(mix_calls) == 3
+
+
 # A selection measurement round-trips its stateful metric and exposes both
 # certified bounds, independent of the chosen accounting representation.
 scores = dp.vector_domain(dp.int_domain(T=dp.u64), size=2)

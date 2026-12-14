@@ -561,26 +561,28 @@ def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Val
       return (.queryable ⟨s,x,reserve,none⟩,cursor)
     },true⟩
 
-@[no_expose] def packAdaptiveComposition (s : PackedSpace)
-    (dIn : Metric.Distance s.kind.M) (slots : List Rat)
-    (_hs : ∀ e ∈ slots, 0 ≤ e) (concentrated : Bool) : PackedMeasurement :=
-  let covers := fun d => (s.kind.spaceInst.covers d dIn).val
-  if concentrated then
-    packBudgetComposition s dIn slots (fun r g => fixedBudgetCharge r g.finiteZCDPCost)
-      (fixedZCDPMap covers slots)
-  else
-    packBudgetComposition s dIn slots (fun r g => fixedBudgetCharge r g.finitePureCost)
-      (fixedBudgetMap covers slots)
-
-/-- Fixed pure-DP or exact zCDP allocations. -/
+/-- Fixed pure-DP or approximate zCDP allocations. -/
 @[no_expose, export odp_lean_make_adaptive_composition]
-def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets : Value) (concentrated : UInt8) :
+def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets deltas : Value) (concentrated : UInt8) :
     Except UInt64 PackedMeasurement := (do
   let raw ← d.readDistance s.kind
   let xs ← budgets.read .f64Array
-  let some slots := xs.data.toList.mapM decodeFloat | throw .invalidDistance
-  if hs : ∀ e ∈ slots, 0 ≤ e then
-    return packAdaptiveComposition s (cast s.kind.distance_eq.symm raw) slots hs (concentrated != 0)
+  let ys ← deltas.read .f64Array
+  let some costs := xs.data.toList.mapM decodeFloat | throw .invalidDistance
+  let some slacks := ys.data.toList.mapM decodeFloat | throw .invalidDistance
+  if costs.length != slacks.length then throw .invalidDistance
+  let dIn := cast s.kind.distance_eq.symm raw
+  let covers := fun e => (s.kind.spaceInst.covers e dIn).val
+  if concentrated != 0 then
+    let slots := List.zipWith ZCDPRepresentation.mk costs slacks
+    if ∀ b ∈ slots, 0 ≤ b.rho ∧ 0 ≤ b.delta ∧ b.delta < 1 then
+      return packBudgetComposition s dIn slots
+        (fixedSlotCharge fun b g => approxZCDPSlotAllows b g.approxZCDPCost)
+        (fixedApproxZCDPMap covers slots)
+    else throw .invalidDistance
+  else if (∀ e ∈ costs, 0 ≤ e) ∧ (∀ e ∈ slacks, e = 0) then
+    return packBudgetComposition s dIn costs (fun r g => fixedBudgetCharge r g.finitePureCost)
+      (fixedBudgetMap covers costs)
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- Fixed allocations at one public Rényi order. -/

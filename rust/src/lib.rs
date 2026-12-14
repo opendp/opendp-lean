@@ -821,28 +821,31 @@ impl<D: Domain, M: Metric> Queryable<D, M> {
     }
 }
 
-/// Fixed per-query privacy allocations. Supports homogeneous exact budgets
-/// (pure DP, zCDP, or RDP at a common order) and one-shot children.
+/// Fixed per-query privacy allocations. Supports homogeneous pure DP,
+/// approximate zCDP, or exact RDP at a common order, with one-shot children.
 pub fn make_adaptive_composition<D: Domain + 'static, M: Metric + 'static>(
     input_domain: D, input_metric: M, d_in: M::Distance, d_mids: Vec<PrivacyBudget>,
 ) -> Result<Measurement<D, M, Queryable<D, M>>> {
     use PrivacyBudget::*;
     let first = d_mids.first().copied().unwrap_or(ApproxDP(0., 0.));
-    let costs: Vec<f64> = d_mids.into_iter().map(|budget| match (first, budget) {
-        (ApproxDP(..), ApproxDP(e, delta)) | (ZCDP(..), ZCDP(e, delta)) if delta == 0. => Ok(e),
-        (RenyiDP(a, ..), RenyiDP(b, e, delta)) if a == b && delta == 0. => Ok(e),
-        _ => Err(Error::InvalidDistance),
-    }).collect::<Result<_>>()?;
+    let (costs, slacks): (Vec<f64>, Vec<f64>) = d_mids.into_iter()
+        .map(|budget| match (first, budget) {
+            (ApproxDP(..), ApproxDP(e, 0.)) => Ok((e, 0.)),
+            (ZCDP(..), ZCDP(e, delta)) => Ok((e, delta)),
+            (RenyiDP(a, ..), RenyiDP(b, e, 0.)) if a == b => Ok((e, 0.)),
+            _ => Err(Error::InvalidDistance),
+        }).collect::<Result<Vec<_>>>()?.into_iter().unzip();
     let space = Space::new(input_domain, input_metric)?;
     let d = d_in.pack()?;
     let budgets = costs.pack()?;
+    let deltas = slacks.pack()?;
     let ptr = match first {
         RenyiDP(order, ..) => result(|out| unsafe {
             odp_make_adaptive_renyi(space.0.ptr(), d.ptr(), budgets.ptr(), order.to_bits(), out)
         })?,
         _ => result(|out| unsafe {
             odp_make_adaptive_composition(space.0.ptr(), d.ptr(), budgets.ptr(),
-                u8::from(matches!(first, ZCDP(..))), out)
+                deltas.ptr(), u8::from(matches!(first, ZCDP(..))), out)
         })?,
     };
     Measurement::from_parts(ptr, Rc::new(Queryable::unpack))
