@@ -588,6 +588,11 @@ except dp.OpenDPException as exc:
 else:
     raise AssertionError("approximate DP filter exceeded its slack cap")
 assert len(approx_calls) == 2
+loss = q.privacy_loss(1)
+assert loss.approx_dp() == (0.5, 15/64)
+assert loss.fits(approx_cap)
+assert not loss.fits(dp.PrivacyBudget(approx_dp=(0.5, 14/64)))
+assert loss.pure_dp() == float("inf")
 
 # Fixed allocations cannot transfer slack or epsilon to the following slot.
 approx_slots = dp.c.make_adaptive_composition(domain, metric, 1,

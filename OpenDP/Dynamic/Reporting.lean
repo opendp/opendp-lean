@@ -227,20 +227,21 @@ def ffiGuaranteeAllowsRenyi (v : Value) (order eps delta : UInt64) : Option UInt
   if r ≤ 1 ∨ e < 0 ∨ d < 0 ∨ 1 < d then none else
     return if g.forward.allowsRenyiAt a e d && g.reverse.allowsRenyiAt a e d then 1 else 0
 
-/-- Compare a realized exact accounting parameter without converting the
+/-- Compare realized accounting parameters without converting the
     adaptive transcript's random cost into a distributional guarantee. -/
 @[export odp_lean_realized_loss_fits]
-def ffiRealizedLossFits (v : Value) (kind : UInt8) (order bound : UInt64) : Option UInt64 := do
+def ffiRealizedLossFits (v : Value) (kind : UInt8) (order bound delta : UInt64) : Option UInt64 := do
   let .realizedLoss g := v | none
   let e ← Model.toRat? (Numerics.ofFloat (Float.ofBits bound))
-  if e < 0 then none else
+  let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
+  if e < 0 ∨ d < 0 ∨ 1 < d then none else
     let fits ← match kind with
-      | 0 => some (g.pureDP.any fun c => decide (c ≤ e))
-      | 1 => some (g.zCDP.any fun c => decide (c ≤ e))
+      | 0 => some (scalarSlotAllows (e,d) g.approxDP)
+      | 1 => if d = 0 then some (g.zCDP.any fun c => decide (c ≤ e)) else none
       | 2 => do
         let a := Numerics.ofFloat (Float.ofBits order)
         let r ← Model.toRat? a
-        if r ≤ 1 then none else
+        if r ≤ 1 ∨ d ≠ 0 then none else
           some (g.fitsRenyi a e)
       | _ => none
     return if fits then 1 else 0
@@ -257,6 +258,8 @@ def ffiRealizedLossCost (v : Value) (kind : UInt8) (order : UInt64) : Option UIn
       let a := Numerics.ofFloat (Float.ofBits order)
       let r ← Model.toRat? a
       if r ≤ 1 then none else some (g.renyiCost a)
+    | 3 => some (g.approxDP.map Prod.fst)
+    | 4 => some (g.approxDP.map Prod.snd)
     | _ => none
   return (Numerics.toFloat ((cost.map Numerics.roundUp).getD
     (Model.posInf FloatFormat.binary64))).toBits

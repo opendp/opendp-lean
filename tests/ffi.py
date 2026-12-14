@@ -454,7 +454,7 @@ free_v(result(lib.odp_queryable_eval, queryable, cheap))
 # The next query fits order two, but not order four.
 expect_error(lib.odp_queryable_eval, 12, queryable, cheap)
 spent = result(lib.odp_odometer_privacy_loss, queryable, radius)
-assert lib.odp_realized_loss_fits(spent, 2, bits(4), bits(0.5), c.byref(out)) == 0 and out.value == 1
+assert lib.odp_realized_loss_fits(spent, 2, bits(4), bits(0.5), bits(0), c.byref(out)) == 0 and out.value == 1
 assert lib.odp_guarantee_allows_renyi(spent, bits(4), bits(0.5), bits(0), c.byref(out)) != 0
 free_v(spent)
 g = measure_map(filter_m, radius)

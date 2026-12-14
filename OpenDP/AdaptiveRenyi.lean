@@ -1678,31 +1678,97 @@ theorem sumExactRenyi_coordinate (cs : List Curve) (orders : Array Numerics.Bina
   rw [← he,Vector.getElem_ofFn,hs]
   exact Numerics.roundUp_sound _
 
-/-- Realized exact costs of an adaptive transcript. In contrast to
+/-- Accumulate the same public costs as the filter, rejecting missing or
+    invalid certificates. Round only when exporting the result. -/
+def checkedApproxDPCost (g : PrivacyGuarantee) : Option (Rat × Rat) := do
+  let c ← g.approxDPCost
+  if 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1 then some c else none
+
+def sumApproxDPCosts (gs : List PrivacyGuarantee) : Option (Rat × Rat) :=
+  (gs.mapM checkedApproxDPCost).map scalarMixtureTotal
+
+theorem sumApproxDPCosts_eq (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat × Rat)
+    (h : ∀ g ∈ gs, g.approxDPCost = some (f g) ∧
+      0 ≤ (f g).1 ∧ 0 ≤ (f g).2 ∧ (f g).2 ≤ 1) :
+    sumApproxDPCosts gs = some (scalarMixtureTotal (gs.map f)) := by
+  have hm : gs.mapM checkedApproxDPCost = some (gs.map f) := by
+    induction gs with
+    | nil => rfl
+    | cons g gs ih =>
+      have hg := h g (by simp)
+      have ht := ih (fun x hx => h x (by simp [hx]))
+      rw [List.mapM_cons]
+      simp [checkedApproxDPCost,hg.1,hg.2,ht]
+  simp [sumApproxDPCosts,hm]
+
+/-- Realized costs of an adaptive transcript. In contrast to
     PrivacyGuarantee, these fields do not describe a pair of fixed laws. -/
 structure RealizedPrivacyLoss where
-  pureDP : Option Rat
+  approxDP : Option (Rat × Rat)
   zCDP : Option Rat
   forward : Option Curve
   reverse : Option Curve
 
-def realizedExactCosts (gs : List PrivacyGuarantee) : RealizedPrivacyLoss :=
+def RealizedPrivacyLoss.pureDP (g : RealizedPrivacyLoss) : Option Rat := do
+  let c ← g.approxDP
+  if c.2 = 0 then some c.1 else none
+
+def realizedCosts (gs : List PrivacyGuarantee) : RealizedPrivacyLoss :=
   let renyi (direction : PrivacyGuarantee → DirectionalGuarantee) : Option Curve := do
     let cs ← gs.mapM fun g => (direction g.withPureZCDP).exactRenyi
     return sumExactRenyi cs
-  ⟨sumFiniteCosts PrivacyGuarantee.finitePureCost gs,
+  ⟨sumApproxDPCosts gs,
     sumFiniteCosts PrivacyGuarantee.finiteZCDPCost gs,
     renyi (·.forward),renyi (·.reverse)⟩
 
-theorem realizedExactCosts_zCDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
+theorem realizedCosts_zCDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
     (h : ∀ g ∈ gs, g.finiteZCDPCost = some (f g) ∧ 0 ≤ f g) :
-    (realizedExactCosts gs).zCDP = some (gs.map f).sum := by
-  simp [realizedExactCosts,sumFiniteCosts_eq _ _ _ h]
+    (realizedCosts gs).zCDP = some (gs.map f).sum := by
+  simp [realizedCosts,sumFiniteCosts_eq _ _ _ h]
 
-theorem realizedExactCosts_pureDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
+theorem realizedCosts_approxDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat × Rat)
+    (h : ∀ g ∈ gs, g.approxDPCost = some (f g) ∧
+      0 ≤ (f g).1 ∧ 0 ≤ (f g).2 ∧ (f g).2 ≤ 1) :
+    (realizedCosts gs).approxDP = some (scalarMixtureTotal (gs.map f)) :=
+  sumApproxDPCosts_eq gs f h
+
+private theorem DirectionalGuarantee.approxDPCost_of_pureBound (g : DirectionalGuarantee)
+    (e : Rat) (h : g.pureBound = some e) : g.approxDPCost = some (e,0) := by
+  cases hb : g.approxDP with
+  | none => simp [DirectionalGuarantee.pureBound,hb] at h
+  | some b =>
+    by_cases hd : b.delta = 0
+    · have he : Model.toRat? b.epsilon = some e := by
+        simpa [DirectionalGuarantee.pureBound,hb,hd] using h
+      simp [DirectionalGuarantee.approxDPCost,hb,he,hd]
+    · simp [DirectionalGuarantee.pureBound,hb,hd] at h
+
+private theorem PrivacyGuarantee.approxDPCost_of_finitePureCost (g : PrivacyGuarantee)
+    (e : Rat) (h : g.finitePureCost = some e) : g.approxDPCost = some (e,0) := by
+  cases hf : g.forward.pureBound with
+  | none => simp [PrivacyGuarantee.finitePureCost,hf] at h
+  | some f =>
+    cases hr : g.reverse.pureBound with
+    | none => simp [PrivacyGuarantee.finitePureCost,hf,hr] at h
+    | some r =>
+      have he : max f r = e := by
+        simpa [PrivacyGuarantee.finitePureCost,hf,hr] using h
+      simp [PrivacyGuarantee.approxDPCost,
+        g.forward.approxDPCost_of_pureBound f hf,g.reverse.approxDPCost_of_pureBound r hr,he]
+
+theorem realizedCosts_pureDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
     (h : ∀ g ∈ gs, g.finitePureCost = some (f g) ∧ 0 ≤ f g) :
-    (realizedExactCosts gs).pureDP = some (gs.map f).sum := by
-  simp [realizedExactCosts,sumFiniteCosts_eq _ _ _ h]
+    (realizedCosts gs).pureDP = some (gs.map f).sum := by
+  have ha := realizedCosts_approxDP gs (fun g => (f g,0)) (by
+    intro g hg
+    exact ⟨g.approxDPCost_of_finitePureCost _ (h g hg).1,(h g hg).2,le_rfl,by change (0 : Rat) ≤ 1; decide⟩)
+  have ht : scalarMixtureTotal (gs.map fun g => (f g,0)) = ((gs.map f).sum,0) := by
+    clear ha h
+    induction gs with
+    | nil => rfl
+    | cons g gs ih =>
+      simp [scalarMixtureTotal,ih,productSlack]
+  simp [RealizedPrivacyLoss.pureDP,ha,ht]
 
 /-- Read a single exact Rényi coordinate in both directions. No
     optimization over the order or conversion to another measure. -/

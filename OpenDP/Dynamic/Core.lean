@@ -538,7 +538,7 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
     let current ← state.atomically (m := BaseIO) get
     let some (_,maps) := current | throw .failedFunction
     let gs ← EIO.ofExcept (maps.reverse.mapM fun m => m d)
-    return realizedExactCosts gs
+    return realizedCosts gs
   return ⟨s,x,reserve,some report⟩
 
 @[no_expose] def PackedOdometer.invoke (o : PackedOdometer) (v : Value) : EIO Error Value := do
@@ -551,7 +551,7 @@ def ffiOdometerInvoke (o v : Value) : EIO UInt64 Value :=
     | .odometer meter => meter.invoke v
     | _ => throw .type)
 
-/-- The returned bound is realized exact accounting, not a uniform
+/-- The returned parameters are realized accounting, not a uniform
     privacy guarantee for the adaptively selected transcript. -/
 @[no_expose, export odp_lean_odometer_privacy_loss]
 def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.code (do

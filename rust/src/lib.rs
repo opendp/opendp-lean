@@ -857,23 +857,26 @@ impl RealizedPrivacyLoss {
     /// Realized pure-DP cost, rounded upward; infinity if unavailable.
     pub fn pure_dp(&self) -> Result<f64> { self.cost(0, 0.) }
 
+    /// Realized (epsilon, delta), rounded upward; infinities if unavailable.
+    pub fn approx_dp(&self) -> Result<(f64, f64)> { Ok((self.cost(3, 0.)?, self.cost(4, 0.)?)) }
+
     /// Realized zCDP cost, rounded upward; infinity if unavailable.
     pub fn zcdp(&self) -> Result<f64> { self.cost(1, 0.) }
 
     /// Realized RDP cost at one order, bounding both directions.
     pub fn renyi_dp(&self, order: f64) -> Result<f64> { self.cost(2, order) }
 
-    /// Compare only a raw exact cost. Orders for compensated moments must
+    /// Compare only accounting parameters. Orders for compensated moments must
     /// be selected independently of the private transcript.
     pub fn fits(&self, budget: PrivacyBudget) -> Result<bool> {
-        let (kind, order, bound) = match budget {
-            PrivacyBudget::ApproxDP(e, 0.) => (0, 0., e),
-            PrivacyBudget::ZCDP(r, 0.) => (1, 0., r),
-            PrivacyBudget::RenyiDP(a, e, 0.) => (2, a, e),
+        let (kind, order, bound, delta) = match budget {
+            PrivacyBudget::ApproxDP(e, d) => (0, 0., e, d),
+            PrivacyBudget::ZCDP(r, 0.) => (1, 0., r, 0.),
+            PrivacyBudget::RenyiDP(a, e, 0.) => (2, a, e, 0.),
             _ => return Err(Error::InvalidDistance),
         };
         Ok(status(|out| unsafe {
-            odp_realized_loss_fits(self.0.ptr(), kind, order.to_bits(), bound.to_bits(), out)
+            odp_realized_loss_fits(self.0.ptr(), kind, order.to_bits(), bound.to_bits(), delta.to_bits(), out)
         })? != 0)
     }
 }
@@ -883,7 +886,7 @@ impl<D: Domain, M: Metric> OdometerQueryable<D, M> {
         self.0.eval(measurement)
     }
 
-    /// Realized sums of exact privacy parameters, not a fixed
+    /// Realized accumulated privacy parameters, not a fixed
     /// guarantee over the entire transcript law. The distance used in a
     /// privacy-loss argument must be fixed independently of the transcript.
     pub fn privacy_loss(&self, d_in: &M::Distance) -> Result<RealizedPrivacyLoss> {

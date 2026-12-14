@@ -1202,7 +1202,7 @@ class Odometer:
 
 
 class RealizedPrivacyLoss:
-    """Realized exact costs, not a privacy guarantee for a transcript law.
+    """Realized accounting costs, not a privacy guarantee for a transcript law.
 
     Compare raw accounting parameters only. A Rényi order used in a
     compensated-moment argument must be chosen independently of the transcript.
@@ -1218,6 +1218,10 @@ class RealizedPrivacyLoss:
         """Realized pure-DP cost, rounded upward; infinity if unavailable."""
         return self._cost(0)
 
+    def approx_dp(self):
+        """Realized (epsilon, delta), rounded upward; infinities if unavailable."""
+        return self._cost(3), self._cost(4)
+
     def zcdp(self):
         """Realized zCDP cost, rounded upward; infinity if unavailable."""
         return self._cost(1)
@@ -1231,16 +1235,17 @@ class RealizedPrivacyLoss:
         return self._cost(2, a)
 
     def fits(self, budget):
-        """Compare the realized cost to a zero-slack budget."""
+        """Compare accounting parameters to a budget, not transcript privacy."""
         if not isinstance(budget, PrivacyBudget):
             raise TypeError("expected PrivacyBudget")
         kind, params = budget._kind, budget._parameters
-        if params[-1] != 0:
-            raise ValueError("realized reporting supports exact costs only")
+        if kind != "approx_dp" and params[-1] != 0:
+            raise ValueError("realized zCDP and RDP reporting supports zero slack only")
         tag = {"approx_dp": 0, "zCDP": 1, "renyiDP": 2}[kind]
         order = float(params[0]) if tag == 2 else 0.
         return bool(_status("realized_loss_fits", self._value._h, tag,
-                            _bits(order), _bits(_budget_float(params[-2]))))
+                            _bits(order), _bits(_budget_float(params[-2])),
+                            _bits(_budget_float(params[-1]))))
 
 
 class OdometerQueryable(Queryable):
@@ -1250,7 +1255,7 @@ class OdometerQueryable(Queryable):
         self._space = space
 
     def privacy_loss(self, d_in):
-        """Report sums of exact per-query privacy certificates at d_in.
+        """Report accumulated per-query privacy certificates at d_in.
 
         These are realized accounting parameters, not a fixed privacy
         guarantee on the distribution of all adaptive transcripts.
