@@ -293,6 +293,7 @@ def makeIntegerNoisyMax (domain : VectorDomain (IntDomain Int))
       PrivacyGuarantee.symmetric (selectionGuarantee algorithm e)
     normalized x _ := integerSelectionChoice_normalized algorithm n hn num den hp negate x
     private' x y d hx hy h := by
+      have h := (integralRadiusClose_nat d (integerLInfClose metric x y)).mp h
       have hx' : x.length = n := by simpa only [hsize] using hx.1
       have hy' : y.length = n := by simpa only [hsize] using hy.1
       have hR (i j : Fin n) :
@@ -347,9 +348,9 @@ def makeNoisyMax (domain : VectorDomain (IntDomain Int))
       else none
     else none
 
-def makeNoisyMaxFloatDistance (domain : VectorDomain (IntDomain Int))
-    (metric : LInfDistance Float) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Float) Nat) := do
+def makeNoisyMaxFloatDistance [ExactRatCast Q] (domain : VectorDomain (IntDomain Int))
+    (metric : LInfDistance Q) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
+    Option (VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Q) Nat) := do
   let s ← decodeFloat scale
   match hs : domain.size with
   | none => none
@@ -358,8 +359,14 @@ def makeNoisyMaxFloatDistance (domain : VectorDomain (IntDomain Int))
       if hp : 0 < s.num.toNat then
         let m := makeIntegerNoisyMax domain {monotonic := metric.monotonic}
           n hn hs s.num.toNat s.den hp negate algorithm
-        some (m.withDistance metric integralFloatRadius True.intro
-          (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h))
+        some (m.withDistance metric integralRadius True.intro
+          (by
+            intro x y d r hr h
+            change Q at d
+            change Nat at r
+            change integralRadiusClose d (integerLInfClose metric x y) at h
+            change integralRadiusClose r (integerLInfClose metric x y)
+            exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h)))
       else none
     else none
 
@@ -408,9 +415,9 @@ def makeNatNoisyMax (domain : VectorDomain (IntDomain Nat))
       else none
     else none
 
-def makeNatNoisyMaxFloatDistance (domain : VectorDomain (IntDomain Nat))
-    (metric : LInfDistance Float) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain Nat)) (LInfDistance Float) Nat) := do
+def makeNatNoisyMaxFloatDistance [ExactRatCast Q] (domain : VectorDomain (IntDomain Nat))
+    (metric : LInfDistance Q) (scale : Float) (negate : Bool := false) (algorithm : SelectionAlgorithm := .exponential) :
+    Option (VerifiedMeasurement (VectorDomain (IntDomain Nat)) (LInfDistance Q) Nat) := do
   let s ← decodeFloat scale
   match hs : domain.size with
   | none => none
@@ -419,8 +426,14 @@ def makeNatNoisyMaxFloatDistance (domain : VectorDomain (IntDomain Nat))
       if hp : 0 < s.num.toNat then
         let m := makeNatIntegerNoisyMax domain {monotonic := metric.monotonic}
           n hn hs s.num.toNat s.den hp negate algorithm
-        some (m.withDistance metric integralFloatRadius True.intro
-          (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h))
+        some (m.withDistance metric integralRadius True.intro
+          (by
+            intro x y d r hr h
+            change Q at d
+            change Nat at r
+            change integralRadiusClose d (integerLInfClose metric (x.map Int.ofNat) (y.map Int.ofNat)) at h
+            change integralRadiusClose r (integerLInfClose metric (x.map Int.ofNat) (y.map Int.ofNat))
+            exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h)))
       else none
     else none
 
@@ -527,6 +540,7 @@ def makeIntegerNoisyTopK (domain : VectorDomain (IntDomain Int))
       (topKGuarantee algorithm k ((den : Rat)*(metric.rangeBound d : Rat)/num))
     normalized x _ := integerTopK_normalized algorithm n k num den hp negate x
     private' x y d hx hy h := by
+      have h := (integralRadiusClose_nat d (integerLInfClose metric x y)).mp h
       have hx' : x.length = n := by simpa only [hsize] using hx.1
       have hy' : y.length = n := by simpa only [hsize] using hy.1
       have hR (i j : Fin n) :
@@ -583,10 +597,10 @@ def makeNoisyTopK (domain : VectorDomain (IntDomain Int))
       else none
     else none
 
-def makeNoisyTopKFloatDistance (domain : VectorDomain (IntDomain Int))
-    (metric : LInfDistance Float) (scale : Float) (k : Nat) (negate : Bool)
+def makeNoisyTopKFloatDistance [ExactRatCast Q] (domain : VectorDomain (IntDomain Int))
+    (metric : LInfDistance Q) (scale : Float) (k : Nat) (negate : Bool)
     (algorithm : SelectionAlgorithm) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Float) (List Nat)) := do
+    Option (VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Q) (List Nat)) := do
   let s ← decodeFloat scale
   match hs : domain.size with
   | none => none
@@ -595,8 +609,14 @@ def makeNoisyTopKFloatDistance (domain : VectorDomain (IntDomain Int))
       if hp : 0 < s.num.toNat then
         let m := makeIntegerNoisyTopK domain {monotonic := metric.monotonic}
           n k hk hs s.num.toNat s.den hp negate algorithm
-        some (m.withDistance metric integralFloatRadius True.intro
-          (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h))
+        some (m.withDistance metric integralRadius True.intro
+          (by
+            intro x y d r hr h
+            change Q at d
+            change Nat at r
+            change integralRadiusClose d (integerLInfClose metric x y) at h
+            change integralRadiusClose r (integerLInfClose metric x y)
+            exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h)))
       else none
     else none
 
@@ -623,10 +643,10 @@ def makeNatNoisyTopK (domain : VectorDomain (IntDomain Nat))
       else none
     else none
 
-def makeNatNoisyTopKFloatDistance (domain : VectorDomain (IntDomain Nat))
-    (metric : LInfDistance Float) (scale : Float) (k : Nat) (negate : Bool)
+def makeNatNoisyTopKFloatDistance [ExactRatCast Q] (domain : VectorDomain (IntDomain Nat))
+    (metric : LInfDistance Q) (scale : Float) (k : Nat) (negate : Bool)
     (algorithm : SelectionAlgorithm) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain Nat)) (LInfDistance Float) (List Nat)) := do
+    Option (VerifiedMeasurement (VectorDomain (IntDomain Nat)) (LInfDistance Q) (List Nat)) := do
   let s ← decodeFloat scale
   match hs : domain.size with
   | none => none
@@ -635,8 +655,14 @@ def makeNatNoisyTopKFloatDistance (domain : VectorDomain (IntDomain Nat))
       if hp : 0 < s.num.toNat then
         let m := makeNatIntegerNoisyTopK domain {monotonic := metric.monotonic}
           n k hk hs s.num.toNat s.den hp negate algorithm
-        some (m.withDistance metric integralFloatRadius True.intro
-          (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h))
+        some (m.withDistance metric integralRadius True.intro
+          (by
+            intro x y d r hr h
+            change Q at d
+            change Nat at r
+            change integralRadiusClose d (integerLInfClose metric (x.map Int.ofNat) (y.map Int.ofNat)) at h
+            change integralRadiusClose r (integerLInfClose metric (x.map Int.ofNat) (y.map Int.ofNat))
+            exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h)))
       else none
     else none
 
@@ -821,7 +847,8 @@ def makeFloatSelection [FloatCarrier A] [Domain D] [MetricSpace D (LInfDistance 
     (by
       intro x y d r hr h
       rw [hm]
-      exact floatLInfClose_units hs ho metric (scores x) (scores y) d r hr (hclose x y d h))
+      exact (integralRadiusClose_nat r _).2
+        (floatLInfClose_units hs ho metric (scores x) (scores y) d r hr (hclose x y d h)))
 
 /-- A public float scale is expressed in the same exact units as the scores. -/
 def floatSelectionScale (scale : Float) : Option Nat := floatScoreRadius scale

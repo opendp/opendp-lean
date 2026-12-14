@@ -37,18 +37,16 @@ def makeZeroScale [Domain D] [Metric M] [MetricSpace D M]
     next =>
       constructor <;> repeat' first | constructor | intro b hb; contradiction
 
-def makeZeroInteger [LE A] [IntegerCarrier A] (domain : IntDomain A)
-    (metric : AbsoluteDistance Nat) : VerifiedMeasurement (IntDomain A) (AbsoluteDistance Nat) A :=
+def makeZeroInteger [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
+    (metric : AbsoluteDistance Q) : VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A :=
   makeZeroScale domain metric True.intro
     (fun x => IntegerCarrier.release domain.carrierBounds (IntegerCarrier.embed x))
-    (fun (d : Nat) => d == 0) (by
+    (fun d => integralRadius d == some 0) (by
       intro x y d hz h
-      change Nat at d
-      have hd : d = 0 := by simpa using hz
-      change integerAbsoluteClose x y d at h
+      have hd : integralRadius d = some 0 := by simpa using hz
+      have h := integralRadiusClose_of_some (close := integerAbsoluteClose x y) hd h
       have he : IntegerCarrier.embed x = IntegerCarrier.embed y := by
         unfold integerAbsoluteClose at h
-        rw [hd] at h
         omega
       rw [he])
 
@@ -90,13 +88,13 @@ theorem zeroFloatRelease_eq [FloatCarrier A] (x y : A)
       linarith [h.1,h.2]
     simp [zeroFloatRelease,hx,hy,he]
 
-def makeZeroFloat [LE A] [FloatCarrier A] (domain : FloatDomain A)
-    (metric : AbsoluteDistance Float) (hc : domain.nan = false) :
-    VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Float) A :=
+def makeZeroFloat [LE A] [FloatCarrier A] [ExactRatCast Q] (domain : FloatDomain A)
+    (metric : AbsoluteDistance Q) (hc : domain.nan = false) :
+    VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A :=
   makeZeroScale domain metric hc zeroFloatRelease
-    (fun d => decodeFloat d == some 0) (by
+    (fun d => ExactRatCast.toRat? d == some 0) (by
       intro x y d hz h
-      have hd : decodeFloat d = some 0 := by simpa using hz
+      have hd : ExactRatCast.toRat? d = some 0 := by simpa using hz
       change floatAbsoluteClose x y d at h
       rw [floatAbsoluteClose,hd] at h
       exact zeroFloatRelease_eq x y h.2.1 h.2.2)
@@ -123,17 +121,16 @@ private theorem integerVectorZero [IntegerCarrier A] (power : Nat)
       simp only [List.map_cons,he]
       rw [ih ys (by simpa using hlen) ht]
 
-def makeZeroVectorLaplace [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
-    (metric : L1Distance Nat) : VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Nat) (List A) :=
+def makeZeroVectorLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A))
+    (metric : L1Distance Q) : VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Q) (List A) :=
   makeZeroScale domain metric True.intro
     (fun xs => (xs.map IntegerCarrier.embed).map (IntegerCarrier.release domain.elementDomain.carrierBounds))
-    (fun (d : Nat) => d == 0) (by
+    (fun d => integralRadius d == some 0) (by
       intro x y d hz h
       change List A at x y
-      change Nat at d
-      have hd : d = 0 := by simpa using hz
-      change x.length = y.length ∧ coordinateDistance 1 x y ≤ d at h
-      rw [hd] at h
+      have hd : integralRadius d = some 0 := by simpa using hz
+      have h := integralRadiusClose_of_some
+        (close := fun r => x.length = y.length ∧ coordinateDistance 1 x y ≤ r) hd h
       rw [integerVectorZero 1 x y h.1 (Nat.eq_zero_of_le_zero h.2)])
 
 def makeZeroVectorGaussian [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
@@ -168,8 +165,8 @@ private theorem floatVectorCost_nonneg [FloatCarrier A] (power : Nat) (x y : Lis
       change 0 ≤ floatCoordinateCost a b ^ power + floatVectorCost power xs ys
       exact add_nonneg (pow_nonneg (floatCoordinateCost_nonneg a b) _) (ih ys)
 
-theorem zeroFloatVector_eq [FloatCarrier A] (power : Nat) (hp : 0 < power)
-    (x y : List A) (d : Float) (hd : decodeFloat d = some 0)
+theorem zeroFloatVector_eq [FloatCarrier A] [ExactRatCast Q] (power : Nat) (hp : 0 < power)
+    (x y : List A) (d : Q) (hd : ExactRatCast.toRat? d = some 0)
     (h : floatVectorClose power x y d) :
     x.map zeroFloatRelease = y.map zeroFloatRelease := by
   rw [floatVectorClose,hd] at h
@@ -196,17 +193,17 @@ theorem zeroFloatVector_eq [FloatCarrier A] (power : Nat) (hp : 0 < power)
       rw [ih ys (by simpa using hlen)
         (fun c e hm => hc c e (List.mem_cons_of_mem _ hm)) htail]
 
-def makeZeroFloatVector [Domain D] [Metric M] [MetricSpace D M] [FloatCarrier A]
+def makeZeroFloatVector [Domain D] [Metric M] [MetricSpace D M] [FloatCarrier A] [ExactRatCast Q]
     (domain : D) (metric : M) (hc : MetricSpace.compatible domain metric)
     (coords : Domain.Carrier D → List A) (finish : List A → B)
-    (power : Nat) (hp : 0 < power) (dist : Metric.Distance M → Float)
+    (power : Nat) (hp : 0 < power) (dist : Metric.Distance M → Q)
     (sound : ∀ x y d, MetricSpace.close domain metric x y d →
       floatVectorClose power (coords x) (coords y) (dist d)) :
     VerifiedMeasurement D M B :=
   makeZeroScale domain metric hc (fun x => finish ((coords x).map zeroFloatRelease))
-    (fun d => decodeFloat (dist d) == some 0) (by
+    (fun d => ExactRatCast.toRat? (dist d) == some 0) (by
       intro x y d hz h
-      have hd : decodeFloat (dist d) = some 0 := by simpa using hz
+      have hd : ExactRatCast.toRat? (dist d) = some 0 := by simpa using hz
       rw [zeroFloatVector_eq power hp _ _ _ hd (sound x y d h)])
 
 

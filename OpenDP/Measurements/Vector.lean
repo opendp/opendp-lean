@@ -212,7 +212,7 @@ private theorem vectorGaussian_zCDP [IntegerCarrier A] (num den : Nat) (hn : 0 <
 def vectorReleaseFinish [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) : List Int → List A :=
   List.map (IntegerCarrier.release domain.elementDomain.carrierBounds)
 
-def makeVectorLaplace [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : L1Distance)
+def makeVectorLaplaceNat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : L1Distance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     VerifiedMeasurement (VectorDomain (IntDomain A)) L1Distance (List A) :=
   let m : VerifiedMeasurement (VectorDomain (IntDomain A)) L1Distance (List Int) := {
@@ -223,6 +223,7 @@ def makeVectorLaplace [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomai
     map d := PrivacyGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
     normalized x _ := vectorNoise_normalized _ (fun a => laplaceAt_normalized num den hn hd (IntegerCarrier.embed a)) x
     private' x y d _ _ h := by
+      have h := (integralRadiusClose_nat d (fun r => x.length = y.length ∧ coordinateDistance 1 x y ≤ r)).mp h
       have bound (u v : List A) (hlen : u.length = v.length)
           (hdist : coordinateDistance 1 u v ≤ d) :
           MaxDivergence.Holds (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
@@ -275,44 +276,49 @@ def makeVectorGaussianRat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntD
 
 /-- Binary64 sensitivity is an exact conversion to the rational kernel.
     Non-finite distances retain the vacuous guarantee. -/
-def integerVectorGaussianFloatDistance [LE A] [IntegerCarrier A]
+def integerVectorGaussianDistance [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (m : VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Rat) (List A))
-    (metric : L2Distance Float) :
-    VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A) :=
-  m.withDistance metric decodeFloat
+    (metric : L2Distance Q) :
+    VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Q) (List A) :=
+  m.withDistance metric ExactRatCast.toRat?
     True.intro (by
       intro x y d q hr h
-      change (match decodeFloat d with
-        | none => d.toBits = 0x7ff0000000000000
+      change (match ExactRatCast.toRat? d with
+        | none => ExactRatCast.isPosInf d = true
         | some r => 0 ≤ r ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ r*r) at h
       rwa [hr] at h)
 
-def makeVectorGaussian [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
-    (metric : L2Distance Float) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A) :=
-  integerVectorGaussianFloatDistance (makeVectorGaussianRat domain .unit num den hn hd) metric
+def makeVectorGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A))
+    (metric : L2Distance Q) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Q) (List A) :=
+  integerVectorGaussianDistance (makeVectorGaussianRat domain .unit num den hn hd) metric
 
-def makeVectorLaplaceFloatDistance [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
-    (metric : L1Distance Float) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Float) (List A) :=
-  (makeVectorLaplace domain (L1Distance.unit : L1Distance Nat) num den hn hd).withDistance
-    metric integralFloatRadius True.intro
-    (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h)
+def makeVectorLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A))
+    (metric : L1Distance Q) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Q) (List A) :=
+  (makeVectorLaplaceNat domain .unit num den hn hd).withDistance metric integralRadius True.intro
+    (by
+      intro x y d r hr h
+      change Q at d
+      change Nat at r
+      change integralRadiusClose d (fun n => x.length = y.length ∧ coordinateDistance 1 x y ≤ n) at h
+      change integralRadiusClose r (fun n => x.length = y.length ∧ coordinateDistance 1 x y ≤ n)
+      exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h))
 
-def makeVectorLaplaceFloat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : L1Distance)
-    (scale : Float) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) L1Distance (List A)) := do
+def makeVectorLaplaceFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A))
+    (metric : L1Distance Q) (scale : Float) :
+    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Q) (List A)) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if s = 0 then some (makeZeroVectorLaplace domain metric)
   else if h : 0 < s.num.toNat then
     some (makeVectorLaplace domain metric s.num.toNat s.den h s.den_pos)
   else none
 
-def makeVectorGaussianFloat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : L2Distance Float)
+def makeVectorGaussianFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A)) (metric : L2Distance Q)
     (scale : Float) :
-    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A)) := do
+    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Q) (List A)) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
-  if s = 0 then some (integerVectorGaussianFloatDistance (makeZeroVectorGaussian domain .unit) metric)
+  if s = 0 then some (integerVectorGaussianDistance (makeZeroVectorGaussian domain .unit) metric)
   else if h : 0 < s.num.toNat then
     some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)
   else none
@@ -378,13 +384,13 @@ theorem floatVectorRelease_normalized (gaussian : Bool) (scale : Rat)
     (hs : 0 < scale) (x : FloatArray) : (floatVectorRelease gaussian scale x).Normalized :=
   Sampler.map_normalized _ _ (vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _)
 
-theorem floatVectorKernel_sound [FloatCarrier A] (gaussian : Bool) (scale : Rat) (hs : 0 < scale)
-    (x y : List A) (d : Float)
+theorem floatVectorKernel_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool) (scale : Rat) (hs : 0 < scale)
+    (x y : List A) (d : Q)
     (h : floatVectorClose (if gaussian then 2 else 1) x y d) :
     (continuousFloatMap gaussian scale d).Holds
       (vectorNoise (floatRelease gaussian scale) x).law
       (vectorNoise (floatRelease gaussian scale) y).law := by
-  cases hd : decodeFloat d with
+  cases hd : ExactRatCast.toRat? d with
   | none =>
     simp only [continuousFloatMap,hd]
     constructor <;> repeat' first | constructor | intro b hb; contradiction
@@ -405,10 +411,10 @@ theorem floatVectorKernel_sound [FloatCarrier A] (gaussian : Bool) (scale : Rat)
         (vectorFloatGaussian_bound scale hs _ _ q hlen.symm
           (floatVectorCompatible_comm hc) (by rwa [floatVectorCost_comm]))
 
-theorem floatVectorMap_sound [FloatCarrier A] (gaussian : Bool) (scale : Rat) (hs : 0 < scale)
+theorem floatVectorMap_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool) (scale : Rat) (hs : 0 < scale)
     (finish : List (FloatLib.Floats.Formats.BinaryInterchange.Model
       (FloatCarrier.format (A := A)).val) → B)
-    (x y : List A) (d : Float)
+    (x y : List A) (d : Q)
     (h : floatVectorClose (if gaussian then 2 else 1) x y d) :
     (continuousFloatMap gaussian scale d).Holds
       (Sampler.map finish (vectorNoise (floatRelease gaussian scale) x)).law
@@ -427,10 +433,10 @@ theorem floatListRelease_normalized [FloatCarrier A] (gaussian : Bool) (scale : 
     (hs : 0 < scale) (xs : List A) : (floatListRelease gaussian scale xs).Normalized :=
   Sampler.map_normalized _ _ (vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _)
 
-def makeFloatListLaplace [LE A] [FloatCarrier A] (domain : VectorDomain (FloatDomain A))
-    (metric : L1Distance Float) (hc : domain.elementDomain.nan = false)
+def makeFloatListLaplace [LE A] [FloatCarrier A] [ExactRatCast Q] (domain : VectorDomain (FloatDomain A))
+    (metric : L1Distance Q) (hc : domain.elementDomain.nan = false)
     (scale : Rat) (hs : 0 < scale) :
-    VerifiedMeasurement (VectorDomain (FloatDomain A)) (L1Distance Float) (List A) where
+    VerifiedMeasurement (VectorDomain (FloatDomain A)) (L1Distance Q) (List A) where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
@@ -439,10 +445,10 @@ def makeFloatListLaplace [LE A] [FloatCarrier A] (domain : VectorDomain (FloatDo
   normalized x _ := floatListRelease_normalized false scale hs x
   private' x y d _ _ h := floatVectorMap_sound false scale hs _ x y d h
 
-def makeFloatListGaussian [LE A] [FloatCarrier A] (domain : VectorDomain (FloatDomain A))
-    (metric : L2Distance Float) (hc : domain.elementDomain.nan = false)
+def makeFloatListGaussian [LE A] [FloatCarrier A] [ExactRatCast Q] (domain : VectorDomain (FloatDomain A))
+    (metric : L2Distance Q) (hc : domain.elementDomain.nan = false)
     (scale : Rat) (hs : 0 < scale) :
-    VerifiedMeasurement (VectorDomain (FloatDomain A)) (L2Distance Float) (List A) where
+    VerifiedMeasurement (VectorDomain (FloatDomain A)) (L2Distance Q) (List A) where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
@@ -451,9 +457,9 @@ def makeFloatListGaussian [LE A] [FloatCarrier A] (domain : VectorDomain (FloatD
   normalized x _ := floatListRelease_normalized true scale hs x
   private' x y d _ _ h := floatVectorMap_sound true scale hs _ x y d h
 
-def makeFloatVectorLaplace (domain : FloatArrayDomain) (metric : L1Distance Float)
+def makeFloatVectorLaplace [ExactRatCast Q] (domain : FloatArrayDomain) (metric : L1Distance Q)
     (hc : domain.elementDomain.nan = false) (scale : Rat) (hs : 0 < scale) :
-    VerifiedMeasurement FloatArrayDomain (L1Distance Float) FloatArray where
+    VerifiedMeasurement FloatArrayDomain (L1Distance Q) FloatArray where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
@@ -462,9 +468,9 @@ def makeFloatVectorLaplace (domain : FloatArrayDomain) (metric : L1Distance Floa
   normalized x _ := floatVectorRelease_normalized false scale hs x
   private' x y d _ _ h := floatVectorMap_sound false scale hs _ x.data.toList y.data.toList d h
 
-def makeFloatVectorGaussian (domain : FloatArrayDomain) (metric : L2Distance Float)
+def makeFloatVectorGaussian [ExactRatCast Q] (domain : FloatArrayDomain) (metric : L2Distance Q)
     (hc : domain.elementDomain.nan = false) (scale : Rat) (hs : 0 < scale) :
-    VerifiedMeasurement FloatArrayDomain (L2Distance Float) FloatArray where
+    VerifiedMeasurement FloatArrayDomain (L2Distance Q) FloatArray where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc

@@ -102,9 +102,9 @@ theorem floatRelease_normalized [FloatCarrier A] (gaussian : Bool) (scale : Rat)
   · exact Sampler.continuousRelease_normalized (FloatCarrier.format (A := A)) _ _ _ (ne_of_gt hs)
   · exact Sampler.pure_normalized _
 
-def continuousFloatMap (gaussian : Bool) (scale : Rat) (d : Float) :
+def continuousFloatMap [ExactRatCast Q] (gaussian : Bool) (scale : Rat) (d : Q) :
     PrivacyGuarantee :=
-  match decodeFloat d with
+  match ExactRatCast.toRat? d with
   | none => .symmetric {}
   | some q =>
     if gaussian then .zCDP (q^2/(2*scale^2))
@@ -171,11 +171,11 @@ theorem floatCoordinate_zCDP [FloatCarrier A] (scale : Rat) (hs : 0 < scale)
     exact Sampler.continuousGaussian_zCDP (FloatCarrier.format (A := A)) x y scale (ne_of_gt hs)
 
 /-- Scalar and vector mechanisms use the same exact coordinate bounds. -/
-theorem continuousFloatMap_sound [FloatCarrier A] (gaussian : Bool) (scale : Rat)
-    (hs : 0 < scale) (x y : A) (d : Float) (h : floatAbsoluteClose x y d) :
+theorem continuousFloatMap_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool) (scale : Rat)
+    (hs : 0 < scale) (x y : A) (d : Q) (h : floatAbsoluteClose x y d) :
     (continuousFloatMap gaussian scale d).Holds
       (floatRelease gaussian scale x).law (floatRelease gaussian scale y).law := by
-  cases hd : decodeFloat d with
+  cases hd : ExactRatCast.toRat? d with
   | none =>
     simp only [continuousFloatMap, hd]
     constructor <;> repeat' first | constructor | intro b hb; contradiction
@@ -218,11 +218,11 @@ theorem continuousFloatMap_sound [FloatCarrier A] (gaussian : Bool) (scale : Rat
 
 /-- The public carrier determines the release format. Only the
     arithmetic inside the privacy certificate decodes to rationals. -/
-def makeFloatNoise [LE A] [FloatCarrier A] (gaussian : Bool) (domain : FloatDomain A)
-    (metric : AbsoluteDistance Float) (hc : domain.nan = false)
+def makeFloatNoise [LE A] [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool) (domain : FloatDomain A)
+    (metric : AbsoluteDistance Q) (hc : domain.nan = false)
     (scale : Rat) (hs : 0 < scale) :
-    VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Float) A :=
-  let m : VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Float) (Model (FloatCarrier.format (A := A)).val) :=
+    VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A :=
+  let m : VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) (Model (FloatCarrier.format (A := A)).val) :=
     { inputDomain := domain
       inputMetric := metric
       inputCompatible := hc
@@ -232,9 +232,9 @@ def makeFloatNoise [LE A] [FloatCarrier A] (gaussian : Bool) (domain : FloatDoma
       private' x y d _ _ h := continuousFloatMap_sound gaussian scale hs x y d h }
   m.postprocess FloatCarrier.decode
 
-def makeFloatNoiseFloat [LE A] [FloatCarrier A] (gaussian : Bool) (domain : FloatDomain A)
-    (metric : AbsoluteDistance Float) (scale : Float) :
-    Option (VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Float) A) := do
+def makeFloatNoiseFloat [LE A] [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool) (domain : FloatDomain A)
+    (metric : AbsoluteDistance Q) (scale : Float) :
+    Option (VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A) := do
   let s ← decodeFloat scale
   if hc : domain.nan = false then
     if s = 0 then some (makeZeroFloat domain metric hc)

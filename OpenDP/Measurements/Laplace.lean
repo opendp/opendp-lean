@@ -655,7 +655,7 @@ theorem discreteLaplaceProfile_sound (num den : Nat) (hn : 0 < num) (hd : 0 < de
 
 /-- Positive rational scale, unbounded integer carrier, and a single
     outward rounding of the exact sensitivity/scale quotient. -/
-def makeDiscreteLaplace [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance)
+def makeDiscreteLaplaceNat [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     VerifiedMeasurement (IntDomain A) AbsoluteDistance A :=
   let m : VerifiedMeasurement (IntDomain A) AbsoluteDistance Int := {
@@ -668,6 +668,7 @@ def makeDiscreteLaplace [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric
         profile := some (discreteLaplaceProfile num den d) }
     normalized x _ := laplaceAt_normalized num den hn hd (IntegerCarrier.embed x)
     private' x y d _ _ h := by
+      have h := (integralRadiusClose_nat d (integerAbsoluteClose x y)).mp h
       have pure (u v : Int) (hu : u ≤ v+(d : Int)) (hv : v ≤ u+(d : Int)) :
           (DirectionalGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))).Holds
             (laplaceAt num den hn hd u).law (laplaceAt num den hn hd v).law := by
@@ -694,24 +695,28 @@ def makeDiscreteLaplace [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric
   }
   m.postprocess (IntegerCarrier.release domain.carrierBounds)
 
+def makeDiscreteLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
+    (metric : AbsoluteDistance Q) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A :=
+  (makeDiscreteLaplaceNat domain .unit num den hn hd).withDistance metric integralRadius True.intro
+    (by
+      intro x y d r hr h
+      change Q at d
+      change Nat at r
+      change integralRadiusClose d (integerAbsoluteClose x y) at h
+      change integralRadiusClose r (integerAbsoluteClose x y)
+      exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h))
+
 /-- A finite positive binary64 scale is an exact positive rational.
     The denominator invariant is supplied by Rat, not a second runtime check.
     Reject negative scales, infinities and NaNs. -/
-def makeDiscreteLaplaceFloat [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance) (scale : Float) :
-    Option (VerifiedMeasurement (IntDomain A) AbsoluteDistance A) := do
+def makeDiscreteLaplaceFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
+    (metric : AbsoluteDistance Q) (scale : Float) :
+    Option (VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if s = 0 then some (makeZeroInteger domain metric)
   else if h : 0 < s.num.toNat then
     some (makeDiscreteLaplace domain metric s.num.toNat s.den h s.den_pos)
   else none
-
-/-- A binary64 sensitivity on an integer carrier uses the integral radius,
-    preserving the sampler and all existing privacy guarantees. -/
-def makeDiscreteLaplaceFloatDistance [LE A] [IntegerCarrier A] (domain : IntDomain A)
-    (metric : AbsoluteDistance Float) (scale : Float) :
-    Option (VerifiedMeasurement (IntDomain A) (AbsoluteDistance Float) A) := do
-  let m ← makeDiscreteLaplaceFloat domain (AbsoluteDistance.unit : AbsoluteDistance Nat) scale
-  return m.withDistance metric integralFloatRadius True.intro
-    (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h)
 
 end OpenDP

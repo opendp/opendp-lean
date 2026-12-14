@@ -234,7 +234,7 @@ theorem gaussianAt_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den)
         _ ≤ _ := mul_le_mul_of_nonneg_right
           (mul_le_mul_of_nonneg_right hR (by linarith)) (by linarith)
 
-def makeDiscreteGaussian [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance)
+def makeDiscreteGaussianNat [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     VerifiedMeasurement (IntDomain A) AbsoluteDistance A :=
   let m : VerifiedMeasurement (IntDomain A) AbsoluteDistance Int := {
@@ -245,26 +245,31 @@ def makeDiscreteGaussian [LE A] [IntegerCarrier A] (domain : IntDomain A) (metri
     map d := PrivacyGuarantee.zCDP (gaussianRho num den d)
     normalized x _ := Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
     private' x y d _ _ h := by
+      have h := (integralRadiusClose_nat d (integerAbsoluteClose x y)).mp h
       exact PrivacyGuarantee.zCDP_sound _ _ _ (gaussianAt_zCDP num den hn hd (IntegerCarrier.embed x) (IntegerCarrier.embed y) d h.1 h.2)
         (gaussianAt_zCDP num den hn hd (IntegerCarrier.embed y) (IntegerCarrier.embed x) d h.2 h.1)
   }
   m.postprocess (IntegerCarrier.release domain.carrierBounds)
 
-def makeDiscreteGaussianFloat [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance) (scale : Float) :
-    Option (VerifiedMeasurement (IntDomain A) AbsoluteDistance A) := do
+def makeDiscreteGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
+    (metric : AbsoluteDistance Q) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A :=
+  (makeDiscreteGaussianNat domain .unit num den hn hd).withDistance metric integralRadius True.intro
+    (by
+      intro x y d r hr h
+      change Q at d
+      change Nat at r
+      change integralRadiusClose d (integerAbsoluteClose x y) at h
+      change integralRadiusClose r (integerAbsoluteClose x y)
+      exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h))
+
+def makeDiscreteGaussianFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
+    (metric : AbsoluteDistance Q) (scale : Float) :
+    Option (VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if s = 0 then some (makeZeroInteger domain metric)
   else if h : 0 < s.num.toNat then
     some (makeDiscreteGaussian domain metric s.num.toNat s.den h s.den_pos)
   else none
-
-/-- A binary64 sensitivity on an integer carrier uses the integral radius,
-    preserving the sampler and all existing privacy guarantees. -/
-def makeDiscreteGaussianFloatDistance [LE A] [IntegerCarrier A] (domain : IntDomain A)
-    (metric : AbsoluteDistance Float) (scale : Float) :
-    Option (VerifiedMeasurement (IntDomain A) (AbsoluteDistance Float) A) := do
-  let m ← makeDiscreteGaussianFloat domain (AbsoluteDistance.unit : AbsoluteDistance Nat) scale
-  return m.withDistance metric integralFloatRadius True.intro
-    (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h)
 
 end OpenDP

@@ -18,33 +18,53 @@ instance {Q : Type} : Metric (AbsoluteDistance Q) := ⟨Q⟩
 
 abbrev RatAbsoluteDistance := AbsoluteDistance Rat
 
-instance : MetricSpace RatDomain RatAbsoluteDistance where
-  close _ _ (x : Rat) (y : Rat) (d : Rat) := |x-y| ≤ d
+/-- Exact numeric conversion, with a separate test for positive infinity.
+    Non-finite values have no rational representation. -/
+class ExactRatCast (Q : Type) where
+  toRat? : Q → Option Rat
+  isPosInf : Q → Bool := fun _ => false
 
-/-- Binary64 inputs and radii are interpreted exactly, without doing
-    floating-point subtraction. A finite radius cannot join a finite
-    location to an infinity, or two distinct infinities. -/
-def decodeFloat (x : Float) : Option Rat :=
-  FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? (Numerics.ofFloat x)
-
-/-- Integral distances are bounded by a real radius exactly when they
-    are bounded by its floor. Decode before flooring, not after subtraction. -/
-def integralFloatRadius (d : Float) : Option Nat :=
-  (decodeFloat d).map (fun q => q.floor.toNat)
-
-def floatIntegralClose (d : Float) (close : Nat → Prop) : Prop :=
-  match integralFloatRadius d with
-  | none => d.toBits = 0x7ff0000000000000
-  | some r => 0 ≤ d ∧ close r
-
-theorem floatIntegralClose_of_some {d : Float} {r : Nat} {close : Nat → Prop}
-    (hr : integralFloatRadius d = some r) (h : floatIntegralClose d close) :
-    close r := by
-  rw [floatIntegralClose, hr] at h
-  exact h.2
+instance : ExactRatCast Nat := ⟨fun n => some n, fun _ => false⟩
+instance : ExactRatCast Rat := ⟨some, fun _ => false⟩
 
 def decodeLocation [FloatCarrier A] (x : A) : Option Rat :=
   FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? (FloatCarrier.encode x)
+
+instance [FloatCarrier Q] : ExactRatCast Q where
+  toRat? := decodeLocation
+  isPosInf x := decide (FloatCarrier.encode x =
+    FloatLib.Floats.Formats.BinaryInterchange.Model.posInf (FloatCarrier.format (A := Q)).val)
+
+/-- Decode public binary64 parameters (not just distances) exactly. -/
+def decodeFloat (x : Float) : Option Rat := decodeLocation x
+
+/-- Integer kernels use the floor of the finite nonnegative radius. -/
+def integralRadius [ExactRatCast Q] (d : Q) : Option Nat := do
+  let q ← ExactRatCast.toRat? d
+  if 0 ≤ q then some q.floor.toNat else none
+
+def integralRadiusClose [ExactRatCast Q] (d : Q) (close : Nat → Prop) : Prop :=
+  match integralRadius d with
+  | some n => close n
+  | none => ExactRatCast.isPosInf d = true
+
+theorem integralRadiusClose_of_some [ExactRatCast Q] {d : Q} {r : Nat} {close : Nat → Prop}
+    (hr : integralRadius d = some r) (h : integralRadiusClose d close) :
+    close r := by
+  rwa [integralRadiusClose, hr] at h
+
+@[simp] theorem integralRadius_nat (n : Nat) : integralRadius n = some n := by
+  simp [integralRadius, ExactRatCast.toRat?, Rat.floor_def]
+
+@[simp] theorem integralRadiusClose_nat (n : Nat) (close : Nat → Prop) :
+    integralRadiusClose n close ↔ close n := by
+  simp [integralRadiusClose]
+
+instance [ExactRatCast Q] : MetricSpace RatDomain (AbsoluteDistance Q) where
+  close _ _ (x : Rat) (y : Rat) (d : Q) :=
+    match ExactRatCast.toRat? d with
+    | none => ExactRatCast.isPosInf d = true
+    | some q => |x-y| ≤ q
 
 /-- A finite distance can compare non-finite coordinates only when their
     encodings agree. A shared infinity contributes zero distance. -/
@@ -62,9 +82,9 @@ theorem floatCoordinateRadius_comm [FloatCarrier A] (x y : A) :
 def floatCoordinateCost [FloatCarrier A] (x y : A) : Rat :=
   (floatCoordinateRadius x y).getD 0
 
-def floatAbsoluteClose [FloatCarrier A] (x y : A) (d : Float) : Prop :=
-  match decodeFloat d with
-  | none => d.toBits = 0x7ff0000000000000
+def floatAbsoluteClose [FloatCarrier A] [ExactRatCast Q] (x y : A) (d : Q) : Prop :=
+  match ExactRatCast.toRat? d with
+  | none => ExactRatCast.isPosInf d = true
   | some q => 0 ≤ q ∧ (floatCoordinateRadius x y).isSome = true ∧
       floatCoordinateCost x y ≤ q
 
@@ -73,7 +93,7 @@ theorem floatCoordinateCost_comm [FloatCarrier A] (x y : A) :
   unfold floatCoordinateCost
   rw [floatCoordinateRadius_comm]
 
-instance [LE A] [FloatCarrier A] : MetricSpace (FloatDomain A) (AbsoluteDistance Float) where
+instance [LE A] [FloatCarrier A] [ExactRatCast Q] : MetricSpace (FloatDomain A) (AbsoluteDistance Q) where
   compatible d _ := d.nan = false
   close _ _ := floatAbsoluteClose
 
@@ -95,11 +115,8 @@ def integerAbsoluteClose [IntegerCarrier A] (x y : A) (d : Nat) : Prop :=
   IntegerCarrier.embed x ≤ IntegerCarrier.embed y + (d : Int) ∧
   IntegerCarrier.embed y ≤ IntegerCarrier.embed x + (d : Int)
 
-instance [LE A] [IntegerCarrier A] : MetricSpace (IntDomain A) AbsoluteDistance where
-  close _ _ := integerAbsoluteClose
-
-instance [LE A] [IntegerCarrier A] : MetricSpace (IntDomain A) (AbsoluteDistance Float) where
-  close _ _ x y d := floatIntegralClose d (integerAbsoluteClose x y)
+instance [LE A] [IntegerCarrier A] [ExactRatCast Q] : MetricSpace (IntDomain A) (AbsoluteDistance Q) where
+  close _ _ x y d := integralRadiusClose d (integerAbsoluteClose x y)
 
 instance : MetricSpace (IntDomain Nat) DirectionalDistance where
   close _ _ (x : Nat) (y : Nat) (d : Nat × Nat) := x ≤ y+d.1 ∧ y ≤ x+d.2
@@ -131,20 +148,14 @@ instance {Q : Type} : Metric (L2Distance Q) := ⟨Q⟩
 def coordinateDistance [IntegerCarrier A] (power : Nat) (x y : List A) : Nat :=
   (List.zipWith (fun a b => (IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs ^ power) x y).sum
 
-instance [LE A] [IntegerCarrier A] : MetricSpace (VectorDomain (IntDomain A)) L1Distance where
-  close _ _ x y d := x.length = y.length ∧ coordinateDistance 1 x y ≤ d
-
-instance [LE A] [IntegerCarrier A] : MetricSpace (VectorDomain (IntDomain A)) (L1Distance Float) where
+instance [LE A] [IntegerCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (IntDomain A)) (L1Distance Q) where
   close _ _ x y d :=
-    floatIntegralClose d (fun r => x.length = y.length ∧ coordinateDistance 1 x y ≤ r)
+    integralRadiusClose d (fun r => x.length = y.length ∧ coordinateDistance 1 x y ≤ r)
 
-instance [LE A] [IntegerCarrier A] : MetricSpace (VectorDomain (IntDomain A)) (L2Distance Rat) where
-  close _ _ x y (d : Rat) := 0 ≤ d ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ d*d
-
-instance [LE A] [IntegerCarrier A] : MetricSpace (VectorDomain (IntDomain A)) (L2Distance Float) where
-  close _ _ x y (d : Float) :=
-    match decodeFloat d with
-    | none => d.toBits = 0x7ff0000000000000
+instance [LE A] [IntegerCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (IntDomain A)) (L2Distance Q) where
+  close _ _ x y (d : Q) :=
+    match ExactRatCast.toRat? d with
+    | none => ExactRatCast.isPosInf d = true
     | some q => 0 ≤ q ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ q*q
 
 def floatVectorCost [FloatCarrier A] (power : Nat) (x y : List A) : Rat :=
@@ -182,26 +193,26 @@ theorem floatVectorCompatible_comm [FloatCarrier A] {x y : List A}
         exact h a b (by simp)
       · exact ih (fun c d hm => h c d (List.mem_cons_of_mem _ hm)) _ _ ht
 
-def floatVectorClose [FloatCarrier A] (power : Nat) (x y : List A) (d : Float) : Prop :=
-  match decodeFloat d with
-  | none => d.toBits = 0x7ff0000000000000
+def floatVectorClose [FloatCarrier A] [ExactRatCast Q] (power : Nat) (x y : List A) (d : Q) : Prop :=
+  match ExactRatCast.toRat? d with
+  | none => ExactRatCast.isPosInf d = true
   | some q => 0 ≤ q ∧ x.length = y.length ∧
       floatVectorCompatible x y ∧
       floatVectorCost power x y ≤ q^power
 
-instance : MetricSpace FloatArrayDomain (L1Distance Float) where
+instance [ExactRatCast Q] : MetricSpace FloatArrayDomain (L1Distance Q) where
   compatible d _ := d.elementDomain.nan = false
   close _ _ x y := floatVectorClose 1 x.data.toList y.data.toList
 
-instance : MetricSpace FloatArrayDomain (L2Distance Float) where
+instance [ExactRatCast Q] : MetricSpace FloatArrayDomain (L2Distance Q) where
   compatible d _ := d.elementDomain.nan = false
   close _ _ x y := floatVectorClose 2 x.data.toList y.data.toList
 
-instance [LE A] [FloatCarrier A] : MetricSpace (VectorDomain (FloatDomain A)) (L1Distance Float) where
+instance [LE A] [FloatCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (FloatDomain A)) (L1Distance Q) where
   compatible d _ := d.elementDomain.nan = false
   close _ _ := floatVectorClose 1
 
-instance [LE A] [FloatCarrier A] : MetricSpace (VectorDomain (FloatDomain A)) (L2Distance Float) where
+instance [LE A] [FloatCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (FloatDomain A)) (L2Distance Q) where
   compatible d _ := d.elementDomain.nan = false
   close _ _ := floatVectorClose 2
 
@@ -245,17 +256,11 @@ theorem integerLInfClose_range {m : LInfDistance Q} {x y : List Int} {d : Nat}
   · simp only [LInfDistance.rangeBound, ite_eq_right hm]
     omega
 
-instance : MetricSpace (VectorDomain (IntDomain Int)) (LInfDistance Nat) where
-  close _ m := integerLInfClose m
+instance [ExactRatCast Q] : MetricSpace (VectorDomain (IntDomain Int)) (LInfDistance Q) where
+  close _ m x y d := integralRadiusClose d (integerLInfClose m x y)
 
-instance : MetricSpace (VectorDomain (IntDomain Int)) (LInfDistance Float) where
-  close _ m x y d := floatIntegralClose d (integerLInfClose m x y)
-
-instance : MetricSpace (VectorDomain (IntDomain Nat)) (LInfDistance Nat) where
-  close _ m x y := integerLInfClose m (x.map Int.ofNat) (y.map Int.ofNat)
-
-instance : MetricSpace (VectorDomain (IntDomain Nat)) (LInfDistance Float) where
-  close _ m x y d := floatIntegralClose d
+instance [ExactRatCast Q] : MetricSpace (VectorDomain (IntDomain Nat)) (LInfDistance Q) where
+  close _ m x y d := integralRadiusClose d
     (integerLInfClose m (x.map Int.ofNat) (y.map Int.ofNat))
 
 /-- Signed coordinate change is exact for finite floating values.

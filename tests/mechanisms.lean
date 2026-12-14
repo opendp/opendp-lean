@@ -93,17 +93,17 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- overflows to infinity, not the scale or the sampler.
 #eval show IO Unit from do
   let domain : IntDomain Int := {bounds := {lower := some (-5), upper := some 5}}
-  let some p := makeDiscreteLaplaceFloat domain .unit 3
+  let some p := makeDiscreteLaplaceFloat (Q := Nat) domain .unit 3
     | throw (IO.userError "positive scale rejected")
-  let some tiny := makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit (Float.ofBits 1)
+  let some tiny := makeDiscreteLaplaceFloat (Q := Nat) ({} : IntDomain Int) .unit (Float.ofBits 1)
     | throw (IO.userError "positive subnormal scale rejected")
   unless (thenMeasurement (identity domain AbsoluteDistance.unit True.intro) p).isSome &&
       (epsilon (p.map (1 : Nat))).toNatBits == 0x3fd5555555555556 &&
       (epsilon (tiny.map (1 : Nat))).toNatBits == 0x7ff0000000000000 do
     throw (IO.userError "Laplace privacy map rounding or overflow")
-  unless (makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit (-1)).isNone &&
-      (makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit Float.inf).isNone &&
-      (makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit (Float.ofBits 0x7ff8000000000000)).isNone do
+  unless (makeDiscreteLaplaceFloat (Q := Nat) ({} : IntDomain Int) .unit (-1)).isNone &&
+      (makeDiscreteLaplaceFloat (Q := Nat) ({} : IntDomain Int) .unit Float.inf).isNone &&
+      (makeDiscreteLaplaceFloat (Q := Nat) ({} : IntDomain Int) .unit (Float.ofBits 0x7ff8000000000000)).isNone do
     throw (IO.userError "invalid Laplace scale accepted")
 
 -- At sigma=1/2, a negative zero proposal is rejected and the next
@@ -192,12 +192,12 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
     throw (IO.userError "negative-infinite core profile")
 
 #eval show IO Unit from do
-  let some m := makeDiscreteGaussianFloat ({} : IntDomain Int) .unit 3
+  let some m := makeDiscreteGaussianFloat (Q := Nat) ({} : IntDomain Int) .unit 3
     | throw (IO.userError "Gaussian scale rejected")
   unless (m.map (1 : Nat)).forward.zCDPBound == some (1/18) &&
       (m.map (3 : Nat)).forward.zCDPBound == some (1/2) &&
       (m.map (0 : Nat)).allowsZCDP 0 && !(m.map (1 : Nat)).allowsZCDP 0 &&
-      (makeDiscreteGaussianFloat ({} : IntDomain Int) .unit Float.inf).isNone do
+      (makeDiscreteGaussianFloat (Q := Nat) ({} : IntDomain Int) .unit Float.inf).isNone do
     throw (IO.userError "Gaussian privacy map or scale validation")
 
 -- Directional composition retains opposing asymmetries until reporting.
@@ -418,7 +418,7 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 
 -- Postprocessing a Gaussian release retains its native zCDP certificate.
 #eval show IO Unit from do
-  let some m := makeDiscreteGaussianFloat ({} : IntDomain Int) .unit 3
+  let some m := makeDiscreteGaussianFloat (Q := Nat) ({} : IntDomain Int) .unit 3
     | throw (IO.userError "Gaussian postprocessing source")
   let b := m.postprocess (fun _ => ())
   unless (b.map (3 : Nat)).forward.zCDPBound == some (1/2) do
@@ -434,7 +434,7 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
 -- The discrete Laplace profile is strictly sharper than its pure-DP bound
 -- inside the support of the privacy loss, and is zero at the threshold.
 #eval show IO Unit from do
-  let m := makeDiscreteLaplace ({} : IntDomain Int) .unit 1 1 (by decide) (by decide)
+  let m := makeDiscreteLaplace (Q := Nat) ({} : IntDomain Int) .unit 1 1 (by decide) (by decide)
   let some ys := (m.map (2 : Nat)).logDeltaBatch (#[0.0,1.0,2.0].map Numerics.ofFloat)
     | throw (IO.userError "Laplace profile missing")
   let vals := ys.toArray.map Numerics.toFloat
@@ -474,7 +474,7 @@ run_cmd do
 #eval show IO Unit from do
   let domain : VectorDomain (IntDomain Int) :=
     ⟨{bounds := {lower := some (-4), upper := some 4}}, none⟩
-  let l := makeVectorLaplace domain .unit 2 1 (by decide) (by decide)
+  let l := makeVectorLaplace (Q := Nat) domain .unit 2 1 (by decide) (by decide)
   let g := makeVectorGaussian domain .unit 2 1 (by decide) (by decide)
   unless decide (l.inputDomain = domain ∧ g.inputDomain = domain) &&
       coordinateDistance 1 ([3,0] : List Int) [0,4] == 7 &&
@@ -493,10 +493,10 @@ run_cmd do
   let domain : IntDomain Int :=
     { bounds := {lower := some (-128), upper := some (-128)}
       carrierBounds := signedCarrierBounds 8 }
-  let m := makeDiscreteLaplace domain .unit 1 1 (by decide) (by decide)
+  let m := makeDiscreteLaplace (Q := Nat) domain .unit 1 1 (by decide) (by decide)
   unless (m.eval (-128 : Int)).logical [1,1,1,0,1,1,0,2,42] == some (-128, [42]) do
     throw (IO.userError "integer release saturation")
-  let raw := makeDiscreteLaplace {bounds := domain.bounds} .unit 1 1 (by decide) (by decide)
+  let raw := makeDiscreteLaplace (Q := Nat) {bounds := domain.bounds} .unit 1 1 (by decide) (by decide)
   unless (raw.eval (-128 : Int)).logical [1,1,1,0,1,1,0,2,42] == some (-129, [42]) do
     throw (IO.userError "analyst bounds incorrectly saturated release")
 
@@ -514,7 +514,7 @@ run_cmd do
   let domain : IntDomain Nat := {
     bounds := { lower := some 5, upper := some 10 }
     carrierBounds := unsignedCarrierBounds 8 }
-  let m := makeDiscreteLaplace domain .unit 1 1 (by decide) (by decide)
+  let m := makeDiscreteLaplace (Q := Nat) domain .unit 1 1 (by decide) (by decide)
   let tape : List Byte := [1,1,1,0,1,1,0,2,42]
   unless (m.eval (5 : Nat)).logical tape == some (4, [42]) &&
       (m.eval (0 : Nat)).logical tape == some (0, [42]) &&
@@ -585,7 +585,7 @@ run_cmd do
 -- The framework's independent measurement compositor owns the grid:
 -- its map returns an ordinary profile, not an accounting-state object.
 #eval show IO Unit from do
-  let m := makeDiscreteLaplace ({} : IntDomain Int) .unit 1 1 (by decide) (by decide)
+  let m := makeDiscreteLaplace (Q := Nat) ({} : IntDomain Int) .unit 1 1 (by decide) (by decide)
   let grid : OpenDP.PLD.Grid := ⟨2,3,2^64,by decide,by decide⟩
   let some composed := composeMeasurements [m,m] (some ⟨#[],some grid⟩)
     | throw (IO.userError "configured independent composition rejected")
@@ -611,9 +611,9 @@ run_cmd do
   unless (m.eval true).logical tape == some ([true,false,false],[42]) &&
       (epsilon (m.map true)).toNatBits == (epsilon (b.map true)).toNatBits do
     throw (IO.userError "composition release or privacy map mismatch")
-  let some p := makeDiscreteLaplaceFloat ({bounds := {lower := some (-5)}} : IntDomain Int) .unit 1
+  let some p := makeDiscreteLaplaceFloat (Q := Nat) ({bounds := {lower := some (-5)}} : IntDomain Int) .unit 1
     | throw (IO.userError "bounded Laplace rejected")
-  let some q := makeDiscreteLaplaceFloat {} .unit 1
+  let some q := makeDiscreteLaplaceFloat (Q := Nat) {} .unit 1
     | throw (IO.userError "unbounded Laplace rejected")
   unless (composeMeasurements [p,q]).isNone do
     throw (IO.userError "incompatible composition accepted")
@@ -765,7 +765,7 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
 -- Zero noise consumes no entropy. A positive radius has no finite certificate;
 -- signed zeros must have identical deterministic floating releases.
 #eval show IO Unit from do
-  let some m := makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit 0
+  let some m := makeDiscreteLaplaceFloat (Q := Nat) ({} : IntDomain Int) .unit 0
     | throw (IO.userError "zero Laplace rejected")
   unless (m.eval (3 : Int)).logical [42] == some (3,[42]) &&
       (m.map (0 : Nat)).forward.pureBound == some 0 &&
@@ -781,6 +781,16 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       (f.map (0.5 : Float)).forward.pureBound.isNone do
     throw (IO.userError "zero float noise or signed-zero canonicalization")
 
+-- Radius representation is independent of coordinate representation and sampler.
+#eval show IO Unit from do
+  let d : VectorDomain (IntDomain Int) := ⟨{},some 2⟩
+  let m := makeVectorGaussian d (L2Distance.unit : L2Distance Float32) 2 1 (by decide) (by decide)
+  unless (m.map (1.5 : Float32)).forward.zCDPBound == some (9/32 : Rat) do
+    throw (IO.userError "binary32 sensitivity was not decoded exactly")
+  let f := makeFloatNoise false ({} : FloatDomain Float) (AbsoluteDistance.unit : AbsoluteDistance Nat)
+    rfl 2 (by decide)
+  unless (f.map (3 : Nat)).allows ⟨Numerics.ofFloat 1.5, 0⟩ do
+    throw (IO.userError "integral sensitivity for a continuous release")
 
 -- The same RDP grid is checked in both directions. A rejected transition
 -- leaves the original accountant available for a cheaper query.
