@@ -566,4 +566,158 @@ theorem concurrent_childPrefix_product_bound
             (rest.map (fun j => (good j.1).prefixWeight b j.2)).prod) := by ac_rfl
       _ ≤ _ := mul_le_mul' (hdom e.1 e.2) ih
 
+private theorem map_set_same_of_lookup (f : B → C) (l : List B) (k : Nat)
+    (old new : B) (hk : l[k]? = some old) (he : f new = f old) :
+    (l.set k new).map f = l.map f := by
+  induction l generalizing k with
+  | nil => simp at hk
+  | cons b rest ih =>
+    cases k with
+    | zero =>
+      have hb : b = old := Option.some.inj hk
+      simp [hb,he]
+    | succ k =>
+      simp only [List.set_cons_succ,List.map_cons]
+      rw [ih k hk]
+
+/-- Admission preserves a pathwise lower bound on the product of the
+    accepted children's good probabilities. Repeated queries do not
+    charge the budget again. -/
+theorem concurrentReplay_slack_invariant (admit : R → I → Option R) (initial : R)
+    (delta : I → Rat) (remaining : R → ℝ≥0∞) (valid : R → Prop)
+    (hinit : valid initial)
+    (hcharge : ∀ r i next, valid r → admit r i = some next →
+      valid next ∧ remaining r ≤ (1-slack (delta i))*remaining next)
+    (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
+    (r : R) (hs : List (I × History Q A))
+    (hr : concurrentReplay admit initial h = some (r,hs)) :
+    valid r ∧ remaining initial ≤
+      (hs.map (fun e => 1-slack (delta e.1))).prod * remaining r := by
+  induction h generalizing r hs with
+  | nil =>
+    change some (initial,[]) = some (r,hs) at hr
+    cases hr
+    exact ⟨hinit,by simp⟩
+  | cons qa h ih =>
+    obtain ⟨q,a⟩ := qa
+    rw [concurrentReplay] at hr
+    cases he : concurrentReplay admit initial h with
+    | none => simp [he] at hr
+    | some s =>
+      obtain ⟨prev,localHistories⟩ := s
+      obtain ⟨hv,hprev⟩ := ih prev localHistories he
+      rw [he] at hr
+      change concurrentReplayStep admit (prev,localHistories) q a = some (r,hs) at hr
+      cases q with
+      | inl i =>
+        cases hadmit : admit prev i with
+        | none =>
+          cases a with
+          | none =>
+            simp only [concurrentReplayStep,hadmit] at hr
+            cases hr
+            exact ⟨hv,hprev⟩
+          | some a => simp [concurrentReplayStep,hadmit] at hr
+        | some next =>
+          cases a with
+          | none => simp [concurrentReplayStep,hadmit] at hr
+          | some a =>
+            cases a with
+            | inr a => simp [concurrentReplayStep,hadmit] at hr
+            | inl k =>
+              by_cases hk : k = localHistories.length
+              · simp only [concurrentReplayStep,hadmit,ite_eq_left hk] at hr
+                obtain ⟨hn,hc⟩ := hcharge prev i next hv hadmit
+                cases hr
+                refine ⟨hn,hprev.trans ?_⟩
+                rw [List.map_append,List.prod_append]
+                simp only [List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one,mul_assoc]
+                exact mul_le_mul' le_rfl hc
+              · simp [concurrentReplayStep,hadmit,hk] at hr
+      | inr kq =>
+        obtain ⟨k,q⟩ := kq
+        cases hk : localHistories[k]? with
+        | none =>
+          cases a with
+          | none =>
+            simp only [concurrentReplayStep,hk] at hr
+            cases hr
+            exact ⟨hv,hprev⟩
+          | some a => simp [concurrentReplayStep,hk] at hr
+        | some e =>
+          obtain ⟨i,g⟩ := e
+          cases a with
+          | none => simp [concurrentReplayStep,hk] at hr
+          | some a =>
+            cases a with
+            | inl a => simp [concurrentReplayStep,hk] at hr
+            | inr a =>
+              simp only [concurrentReplayStep,hk] at hr
+              cases hr
+              rw [map_set_same_of_lookup (fun e : I × History Q A => 1-slack (delta e.1))
+                localHistories k (i,g) (i,(q,a)::g) hk rfl]
+              exact ⟨hv,hprev⟩
+
+/-- The all-good concurrent filter dominates the declared fraction of
+    every prefix of the original filter, even with adaptive admission. -/
+theorem concurrent_prefix_domination (child : I → Protocol X Q A)
+    (good : I → Protocol Bool Q A) (x : X) (b : Bool)
+    (admit : R → I → Option R) (initial : R)
+    (delta : I → Rat) (remaining : R → ℝ≥0∞) (valid : R → Prop)
+    (D : Rat) (hinit : valid initial) (hD : 1-slack D ≤ remaining initial)
+    (hrange : ∀ r, valid r → remaining r ≤ 1)
+    (hcharge : ∀ r i next, valid r → admit r i = some next →
+      valid next ∧ remaining r ≤ (1-slack (delta i))*remaining next)
+    (hdom : ∀ i h, (1-slack (delta i))*(good i).prefixWeight b h ≤
+      (child i).prefixWeight x h)
+    (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) :
+    (1-slack D)*(concurrentProtocol good admit initial).prefixWeight b h ≤
+      (concurrentProtocol child admit initial).prefixWeight x h := by
+  rw [concurrent_prefixWeight_eq good admit initial b h,
+    concurrent_prefixWeight_eq child admit initial x h]
+  cases hr : concurrentReplay admit initial h with
+  | none => simp [concurrentPrefixProduct,hr]
+  | some s =>
+    obtain ⟨r,hs⟩ := s
+    obtain ⟨hv,hbound⟩ := concurrentReplay_slack_invariant admit initial delta remaining valid
+      hinit hcharge h r hs hr
+    have hw : 1-slack D ≤ (hs.map (fun e => 1-slack (delta e.1))).prod :=
+      hD.trans (hbound.trans (by
+        calc
+          _ ≤ (hs.map (fun e => 1-slack (delta e.1))).prod * 1 :=
+            mul_le_mul' le_rfl (hrange r hv)
+          _ = _ := mul_one _))
+    simp only [concurrentPrefixProduct,hr]
+    exact (mul_le_mul' hw le_rfl).trans
+      (concurrent_childPrefix_product_bound child good x b delta hdom hs)
+
+/-- Approximate concurrent closure reduces to exact privacy of the
+    all-good filter. The same good protocol witnesses every analyst and
+    every finite horizon. No exact composition theorem is assumed as
+    an axiom: its bound is an explicit hypothesis here. -/
+theorem concurrent_strongMixture_of_exact (child : I → Protocol X Q A)
+    (good : I → Protocol Bool Q A) (x y : X)
+    (admit : R → I → Option R) (initial : R)
+    (delta : I → Rat) (remaining : R → ℝ≥0∞) (valid : R → Prop)
+    (D : Rat) (hD0 : 0 ≤ D) (hD1 : D < 1)
+    (hinit : valid initial) (hD : 1-slack D ≤ remaining initial)
+    (hrange : ∀ r, valid r → remaining r ≤ 1)
+    (hcharge : ∀ r i next, valid r → admit r i = some next →
+      valid next ∧ remaining r ≤ (1-slack (delta i))*remaining next)
+    (hx : ∀ i h, (1-slack (delta i))*(good i).prefixWeight false h ≤
+      (child i).prefixWeight x h)
+    (hy : ∀ i h, (1-slack (delta i))*(good i).prefixWeight true h ≤
+      (child i).prefixWeight y h)
+    (core : Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A)) →
+      Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A)) → Prop)
+    (hc : ∀ analyst n, core ((concurrentProtocol good admit initial).view false analyst n)
+      ((concurrentProtocol good admit initial).view true analyst n)) :
+    (concurrentProtocol child admit initial).StrongMixture x y D core :=
+  Protocol.strongMixture_of_prefixDomination (concurrentProtocol child admit initial)
+    x y (concurrentProtocol good admit initial) D none core hD0 hD1
+    (concurrent_prefix_domination child good x false admit initial delta remaining valid D
+      hinit hD hrange hcharge hx)
+    (concurrent_prefix_domination child good y true admit initial delta remaining valid D
+      hinit hD hrange hcharge hy) hc
+
 end OpenDP
