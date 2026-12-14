@@ -647,4 +647,60 @@ theorem concurrent_optionalOdometerDP (child : I → Protocol X Q A) (x y : X)
     | some c => simpa [availableChild,h] using hcost i c h
   · exact fun out h => (hevent out h).2
 
+/-- The concurrent protocol is insensitive to extra accounting state
+    whenever admission commutes with erasing it. In particular, the native
+    odometer's list of admitted maps is bookkeeping, not another private
+    release or independent accounting mechanism. -/
+theorem concurrentProtocol_accountingRefinement (child : I → Protocol X Q A)
+    (admit : R → I → Option R) (concrete : T → I → Option T)
+    (project : T → R) (initial : T)
+    (hcharge : ∀ r i, (concrete r i).map project = admit (project r) i)
+    (x : X) (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
+    (concurrentProtocol child concrete initial).view x analyst n =
+      (concurrentProtocol child admit (project initial)).view x analyst n := by
+  let erase : ConcurrentState child T → ConcurrentState child R :=
+    fun s => (project s.1,s.2)
+  refine Protocol.view_refinement (concurrentProtocol child concrete initial)
+    (concurrentProtocol child admit (project initial)) erase x ?_ ?_ analyst n
+  · exact Law.dirac_push (initial,[]) erase
+  intro s q
+  obtain ⟨r,cs⟩ := s
+  cases q with
+  | inl i =>
+    have h := hcharge r i
+    cases hc : concrete r i with
+    | none =>
+      have ha : admit (project r) i = none := by simpa [hc] using h.symm
+      simp only [concurrentProtocol,hc,erase,ha]
+      exact Law.dirac_push _ _
+    | some next =>
+      have ha : admit (project r) i = some (project next) := by
+        simpa [hc] using h.symm
+      simp only [concurrentProtocol,hc,erase,ha]
+      exact Law.push_comp _ _ _
+  | inr kq =>
+    obtain ⟨k,q⟩ := kq
+    cases h : cs[k]? with
+    | none =>
+      simp only [concurrentProtocol,erase,h]
+      exact Law.dirac_push _ _
+    | some entry =>
+      obtain ⟨i,t⟩ := entry
+      simp only [concurrentProtocol,erase,h]
+      exact Law.push_comp _ _ _
+
+/-- The actual odometer charges and prepends a map in one transition.
+    Recording the admitted identities cannot change its transcript law.
+    This theorem does not assume that any private execution is infallible. -/
+theorem concurrentProtocol_withLedger (child : I → Protocol X Q A)
+    (admit : R → I → Option R) (initial : R)
+    (x : X) (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
+    (concurrentProtocol child (fun (s : R × List I) i =>
+      (admit s.1 i).map fun next => (next,i::s.2)) (initial,[])).view x analyst n =
+      (concurrentProtocol child admit initial).view x analyst n := by
+  apply concurrentProtocol_accountingRefinement child admit _ Prod.fst (initial,[])
+    _ x analyst n
+  intro r i
+  cases admit r.1 i <;> simp
+
 end OpenDP

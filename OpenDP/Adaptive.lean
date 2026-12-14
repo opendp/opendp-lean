@@ -26,6 +26,28 @@ theorem Law.push_bind (p : Law A) (f : A → B) (g : B → Law C) :
   funext c
   exact p.push_expectation f (fun b => g b c)
 
+/-- Two deterministic changes of state coordinates compose. -/
+theorem Law.push_comp (p : Law A) (f : A → B) (g : B → C) :
+    Law.push (Law.push p f) g = Law.push p (g ∘ f) := by
+  classical
+  funext c
+  change (∑' b, if g b = c then p.push f b else 0) =
+    ∑' a, if g (f a) = c then p a else 0
+  have h := p.push_expectation f (fun b => if g b = c then 1 else 0)
+  simpa only [mul_ite,mul_one,mul_zero] using h
+
+theorem Law.dirac_push (a : A) (f : A → B) :
+    Law.push (Law.dirac a) f = Law.dirac (f a) := by
+  classical
+  funext b
+  change (∑' x, if f x = b then Law.dirac a x else 0) = Law.dirac (f a) b
+  rw [tsum_eq_single a]
+  · by_cases h : f a = b
+    · subst b; simp [Law.dirac]
+    · simp [Law.dirac,h,Ne.symm h]
+  · intro x hx
+    simp [Law.dirac,hx]
+
 /-- A local state abstraction that preserves the joint next-state and
     answer law also preserves every finite adaptive interaction. The
     abstract state need not expose concrete allocation identities or
