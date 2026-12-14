@@ -132,6 +132,22 @@ class Metric(IntEnum):
     ABSOLUTE_U32 = 37
     L1_U32 = 38
     L2_U32 = 39
+    LINF_FLOAT32 = 40
+    LINF_FLOAT32_MONOTONIC = 41
+    LINF_I8 = 42
+    LINF_I8_MONOTONIC = 43
+    LINF_I16 = 44
+    LINF_I16_MONOTONIC = 45
+    LINF_I32 = 46
+    LINF_I32_MONOTONIC = 47
+    LINF_I64 = 48
+    LINF_I64_MONOTONIC = 49
+    LINF_U8 = 50
+    LINF_U8_MONOTONIC = 51
+    LINF_U16 = 52
+    LINF_U16_MONOTONIC = 53
+    LINF_U32 = 54
+    LINF_U32_MONOTONIC = 55
 
 
 class Domain:
@@ -259,10 +275,15 @@ def l2_distance(T=None):
 
 
 def linf_distance(T=None, *, monotonic=False):
-    if T is float:
+    if T == "f32":
+        return Metric.LINF_FLOAT32_MONOTONIC if monotonic else Metric.LINF_FLOAT32
+    if T is float or T == "f64":
         return Metric.LINF_FLOAT_MONOTONIC if monotonic else Metric.LINF_FLOAT
-    if T is None or T is int or T is Nat:
+    if T is None or T is int or T is Nat or T == "u64":
         return Metric.LINF_MONOTONIC if monotonic else Metric.LINF
+    types = ("i8", "i16", "i32", "i64", "u8", "u16", "u32")
+    if T in types:
+        return Metric(42 + 2 * types.index(T) + int(bool(monotonic)))
     raise TypeError("unsupported LInf distance dtype")
 
 

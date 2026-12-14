@@ -521,3 +521,24 @@ for dtype, limit in ((dp.i8, 127), (dp.u8, 255)):
         else:
             raise AssertionError("integer distance outside its declared range")
 assert dp.absolute_distance(T=dp.i8) != dp.absolute_distance(T=dp.i16)
+
+# Selection sensitivity types are independent of the score carrier.
+metric = dp.linf_distance(T="f32", monotonic=True)
+scores = dp.vector_domain(dp.int_domain(T=int), size=2)
+select = (scores, metric) >> dp.m.then_noisy_max(scale=1., algorithm="exponential")
+assert select.input_metric == metric and select.map(1.5).allows(1., 0.)
+assert not select.map(1.5).allows(0.99, 0.)
+scores = dp.vector_domain(dp.float_domain(T=float), size=2)
+select = (scores, metric) >> dp.m.then_noisy_max(scale=0.5, algorithm="exponential")
+assert select.map(0.25).allows_zcdp(0.03125)
+assert not select.map(0.25).allows(0.49, 0.)
+
+metric = dp.linf_distance(T="i8", monotonic=True)
+select = (scores, metric) >> dp.m.then_noisy_max(scale=1., algorithm="exponential")
+assert select.input_metric == metric and select.map(2).allows(2., 0.)
+try:
+    select.map(128)
+except dp.OpenDPException:
+    pass
+else:
+    raise AssertionError("out-of-range selection sensitivity accepted")

@@ -230,7 +230,11 @@ instance [LE A] [FloatCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (F
     The radius type is independent of the coordinate carrier. -/
 structure LInfDistance (Q : Type := Nat) where
   monotonic : Bool := false
-  deriving DecidableEq
+
+instance : DecidableEq (LInfDistance Q) := fun a b =>
+  if h : a.monotonic = b.monotonic then
+    isTrue (by cases a; cases b; cases h; rfl)
+  else isFalse (fun e => h (congrArg LInfDistance.monotonic e))
 
 @[reducible]
 instance {Q : Type} : Metric (LInfDistance Q) := ⟨Q⟩
@@ -280,20 +284,20 @@ def floatScoreChange [FloatCarrier A] (x y : A) : Rat :=
   | some a, some b => a-b
   | _, _ => 0
 
-def floatLInfClose [FloatCarrier A] (m : LInfDistance Float) (x y : List A) (d : Float) : Prop :=
-  match decodeFloat d with
-  | none => d.toBits = 0x7ff0000000000000
+def floatLInfClose [FloatCarrier A] [ExactRatCast Q] (m : LInfDistance Q) (x y : List A) (d : Q) : Prop :=
+  match ExactRatCast.toRat? d with
+  | none => ExactRatCast.isPosInf d = true
   | some q => 0 ≤ q ∧ x.length = y.length ∧ floatVectorCompatible x y ∧
       (∀ p ∈ x.zip y, -q ≤ floatScoreChange p.1 p.2 ∧ floatScoreChange p.1 p.2 ≤ q) ∧
       (m.monotonic = true →
         (∀ p ∈ x.zip y, floatScoreChange p.1 p.2 ≤ 0) ∨
         (∀ p ∈ x.zip y, 0 ≤ floatScoreChange p.1 p.2))
 
-instance : MetricSpace FloatArrayDomain (LInfDistance Float) where
+instance [ExactRatCast Q] : MetricSpace FloatArrayDomain (LInfDistance Q) where
   compatible d _ := d.elementDomain.nan = false
   close _ m x y := floatLInfClose m x.data.toList y.data.toList
 
-instance [LE A] [FloatCarrier A] : MetricSpace (VectorDomain (FloatDomain A)) (LInfDistance Float) where
+instance [LE A] [FloatCarrier A] [ExactRatCast Q] : MetricSpace (VectorDomain (FloatDomain A)) (LInfDistance Q) where
   compatible d _ := d.elementDomain.nan = false
   close _ m := floatLInfClose m
 

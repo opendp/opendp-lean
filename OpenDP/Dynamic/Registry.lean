@@ -148,8 +148,7 @@ inductive MetricKey where
   | symmetric
   | l1 (q : NumericDType)
   | l2 (q : NumericDType)
-  | lInfNat (monotonic : Bool)
-  | lInfFloat (monotonic : Bool)
+  | lInf (q : NumericDType) (monotonic : Bool)
   | discrete
   deriving DecidableEq
 
@@ -298,8 +297,8 @@ abbrev MetricKey.spec : MetricKey → MetricSpec
       (match q with | .nat => 4 | .f64 => 9 | .f32 => 16 | _ => q.integerSelectorBase + 1) .unit
   | .l2 q => registerMetric (L2Distance q.code.denote) q.code rfl
       (match q with | .nat => 17 | .f64 => 5 | .f32 => 18 | _ => q.integerSelectorBase + 2) .unit
-  | .lInfNat b => registerMetric (LInfDistance Nat) .nat rfl (if b then 12 else 11) ⟨b⟩
-  | .lInfFloat b => registerMetric (LInfDistance Float) .float rfl (if b then 14 else 13) ⟨b⟩
+  | .lInf q b => registerMetric (LInfDistance q.code.denote) q.code rfl
+      ((match q with | .nat => 11 | .f64 => 13 | .f32 => 40 | _ => 42 + 2 * ((q.integerSelectorBase - 19) / 3)) + if b then 1 else 0) ⟨b⟩
   | .discrete => registerMetric DiscreteDistance .bool rfl 6 .unit
 
 /-- A single metric selector namespace for every foreign domain constructor. -/
@@ -314,18 +313,21 @@ def MetricKey.ofSelector : UInt8 → Option MetricKey
   | 8 => some (.absolute .f64)
   | 9 => some (.l1 .f64)
   | 10 => some .absoluteRat
-  | 11 => some (.lInfNat false)
-  | 12 => some (.lInfNat true)
-  | 13 => some (.lInfFloat false)
-  | 14 => some (.lInfFloat true)
+  | 11 => some (.lInf .nat false)
+  | 12 => some (.lInf .nat true)
+  | 13 => some (.lInf .f64 false)
+  | 14 => some (.lInf .f64 true)
   | 15 => some (.absolute .f32)
   | 16 => some (.l1 .f32)
   | 17 => some (.l2 .nat)
   | 18 => some (.l2 .f32)
+  | 40 => some (.lInf .f32 false)
+  | 41 => some (.lInf .f32 true)
   | n => do
-    let i := n.toNat - 19
     if n < 19 then none else
-    let q ← match i / 3 with
+    let linf := n ≥ 42
+    let i := if linf then n.toNat - 42 else n.toNat - 19
+    let q ← match (if linf then i / 2 else i / 3) with
       | 0 => some NumericDType.i8
       | 1 => some NumericDType.i16
       | 2 => some NumericDType.i32
@@ -334,13 +336,14 @@ def MetricKey.ofSelector : UInt8 → Option MetricKey
       | 5 => some NumericDType.u16
       | 6 => some NumericDType.u32
       | _ => none
+    if linf then return .lInf q (i % 2 == 1)
     return match i % 3 with
       | 0 => .absolute q
       | 1 => .l1 q
       | _ => .l2 q
 
 def MetricKey.upperExclusive : MetricKey → Option Nat
-  | .absolute q | .l1 q | .l2 q => q.upperExclusive
+  | .absolute q | .l1 q | .l2 q | .lInf q _ => q.upperExclusive
   | _ => none
 
 abbrev SpaceKey.D (k : SpaceKey) : Type := k.domain.spec.D

@@ -510,6 +510,14 @@ macro_rules! linf_metric {
 }
 linf_metric!(u64, 11, 12);
 linf_metric!(f64, 13, 14);
+linf_metric!(f32, 40, 41);
+linf_metric!(i8, 42, 43);
+linf_metric!(i16, 44, 45);
+linf_metric!(i32, 46, 47);
+linf_metric!(i64, 48, 49);
+linf_metric!(u8, 50, 51);
+linf_metric!(u16, 52, 53);
+linf_metric!(u32, 54, 55);
 
 struct Space<D: Domain, M: Metric>(NativeSpace, PhantomData<(D, M)>);
 impl<D: Domain, M: Metric> Space<D, M> {
