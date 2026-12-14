@@ -780,7 +780,7 @@ pub mod measurements {
     pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm};
 }
 pub mod combinators {
-    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition};
+    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter};
 }
 pub mod error {
     pub use crate::{Error, Fallible};
@@ -894,4 +894,27 @@ pub fn make_fully_adaptive_composition<D: Domain, M: Metric>(
         }
     };
     Ok(Odometer(v, PhantomData))
+}
+
+/// Constrain an odometer with a fixed total exact privacy budget.
+pub fn make_privacy_filter<D: Domain + 'static, M: Metric + 'static>(
+    odometer: Odometer<D, M>, d_in: M::Distance, d_out: PrivacyBudget,
+) -> Result<Measurement<D, M, OdometerQueryable<D, M>>> {
+    use PrivacyBudget::*;
+    let d = d_in.pack()?;
+    let ptr = match d_out {
+        ApproxDP(e, delta) | ZCDP(e, delta) if delta == 0. => result(|out| unsafe {
+            odp_make_scalar_privacy_filter(odometer.0.ptr(), d.ptr(), e.to_bits(),
+                u8::from(matches!(d_out, ZCDP(..))), out)
+        })?,
+        RenyiDP(order, e, delta) if delta == 0. => {
+            let grid = vec![order].pack()?;
+            let cap = vec![e].pack()?;
+            result(|out| unsafe {
+                odp_make_exact_rdp_filter(odometer.0.ptr(), d.ptr(), grid.ptr(), cap.ptr(), out)
+            })?
+        }
+        _ => return Err(Error::InvalidDistance),
+    };
+    Measurement::from_parts(ptr, Rc::new(|v| Ok(OdometerQueryable(Queryable::unpack(v)?))))
 }

@@ -489,6 +489,30 @@ assert not loss.allows(100., 0.)
 assert loss.allows_zcdp(0.28125)
 assert loss.allows(dp.PrivacyBudget(renyiDP=(4, 1.125, 0)))
 
+# A filter wraps the odometer's admission rule, preserving loss queries.
+budget = dp.PrivacyBudget(renyiDP=(4, 2.5, 0))
+filt = dp.c.make_privacy_filter(odo, 1, budget)
+assert filt.map(0).allows(budget)
+q = filt(-4)
+assert q.privacy_loss(1).allows(0., 0.)
+q(dp.m.make_gaussian(domain, metric, scale=1.))
+assert q.privacy_loss(1).allows(dp.PrivacyBudget(renyiDP=(4, 2., 0)))
+try:
+    q(dp.m.make_gaussian(domain, metric, scale=1.))
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("filter exceeded its cap")
+q(dp.m.make_gaussian(domain, metric, scale=2.))
+assert q.privacy_loss(1).allows(budget)
+assert not q.privacy_loss(1).allows(dp.PrivacyBudget(renyiDP=(4, 2.49, 0)))
+try:
+    dp.c.make_privacy_filter(dp.c.make_fully_adaptive_composition(domain, metric, 1), 2, budget)
+except dp.OpenDPException:
+    pass
+else:
+    raise AssertionError("filter widened the odometer radius")
+
 # A selection measurement round-trips its stateful metric and exposes both
 # certified bounds, independent of the chosen accounting representation.
 scores = dp.vector_domain(dp.int_domain(T=dp.u64), size=2)

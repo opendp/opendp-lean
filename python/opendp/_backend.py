@@ -1281,3 +1281,31 @@ def make_fully_adaptive_composition(input_domain, input_metric, d_in=None):
         d = _encode(space._distance, d_in)
         v = _Value(_result("make_odometer_at", space._h, d._h))
     return Odometer(space, v)
+
+
+def make_privacy_filter(odometer, d_in, d_out):
+    """Constrain an odometer to a public, fixed total privacy budget.
+
+    Only exact pure-DP, zCDP and fixed-order RDP budgets are supported.
+    Admission precedes private execution; rejected queries do not spend
+    budget. The resulting queryable retains realized loss reporting.
+    """
+    if not isinstance(odometer, Odometer):
+        raise TypeError("expected Odometer")
+    if not isinstance(d_out, PrivacyBudget):
+        raise TypeError("expected PrivacyBudget")
+    kind, params = d_out._kind, d_out._parameters
+    if params[-1] != 0:
+        raise NotImplementedError("expected an exact privacy budget")
+    space = odometer._space
+    distance = _encode(space._distance, d_in)
+    cap = _budget_float(params[-2])
+    if kind == "renyiDP":
+        grid = _encode(_Code.F64_ARRAY, [float(params[0])])
+        bounds = _encode(_Code.F64_ARRAY, [cap])
+        handle = _result("make_exact_rdp_filter", odometer._value._h, distance._h,
+                         grid._h, bounds._h)
+    else:
+        handle = _result("make_scalar_privacy_filter", odometer._value._h, distance._h,
+                         _bits(cap), kind == "zCDP")
+    return Measurement(handle, lambda q: OdometerQueryable(q._value, space))

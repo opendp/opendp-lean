@@ -620,43 +620,6 @@ def ffiMakeAdaptiveRenyi (s : PackedSpace) (d budgets : Value) (orderBits : UInt
       (fixedRenyiMap order covers slots)
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
-/-- Fixed total pure-DP or zCDP cap. Admission spends actual certified cost. -/
-@[no_expose, export odp_lean_make_scalar_privacy_filter]
-def ffiMakeScalarPrivacyFilter (s : PackedSpace) (d : Value) (bits : UInt64)
-    (concentrated : UInt8) : Except UInt64 PackedMeasurement := (do
-  let raw ← d.readDistance s.kind
-  let some budget := decodeFloat (Float.ofBits bits) | throw .invalidDistance
-  if 0 ≤ budget then
-    let dIn := cast s.kind.distance_eq.symm raw
-    let covers := fun e => (s.kind.spaceInst.covers e dIn).val
-    if concentrated != 0 then
-      return packBudgetComposition s dIn budget (fun r g => pureDPCharge r g.finiteZCDPCost)
-        (fixedZCDPMap covers [budget])
-    else
-      return packBudgetComposition s dIn budget (fun r g => pureDPCharge r g.finitePureCost)
-        (fixedBudgetMap covers [budget])
-  else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
-
-/-- Native exact-RDP filter. Keep grid validation, admission and the
-    declared-cap privacy map in the same verified accounting module. -/
-@[no_expose, export odp_lean_make_exact_rdp_filter]
-def ffiMakeExactRDPFilter (s : PackedSpace) (d grid bounds : Value) :
-    Except UInt64 PackedMeasurement := (do
-  let raw ← d.readDistance s.kind
-  let xs ← grid.read .f64Array
-  let ys ← bounds.read .f64Array
-  let orders := xs.data.map Numerics.ofFloat
-  let some rs := ys.data.toList.mapM decodeFloat | throw .invalidDistance
-  let values := rs.toArray
-  if h : values.size = orders.size then
-    let caps : Vector Rat orders.size := ⟨values,h⟩
-    let some initial := exactRDPInitial orders caps | throw .invalidDistance
-    let dIn := cast s.kind.distance_eq.symm raw
-    let covers := fun e => (s.kind.spaceInst.covers e dIn).val
-    return packBudgetComposition s dIn initial (fun state g => state.addExactRDPWithin g caps)
-      (exactRDPFilterMap orders caps covers)
-  else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
-
 @[no_expose] def PackedQueryable.submit (q : PackedQueryable) (p : PackedMeasurement) :
     EIO Error Value := do
   if p.interactive then throw .type
@@ -754,6 +717,72 @@ def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.c
   let raw ← EIO.ofExcept (d.readDistance q.input.kind)
   let g ← report (cast q.input.kind.distance_eq.symm raw)
   return .mk .guarantee g)
+
+/-- A filter may only restrict the odometer's configured radius. -/
+@[no_expose] def PackedOdometer.filterDistance (o : PackedOdometer) (d : Value) :
+    Except Error (Metric.Distance o.input.kind.M) := do
+  let raw ← d.readDistance o.input.kind
+  let dIn := cast o.input.kind.distance_eq.symm raw
+  if let some limit := o.distance then
+    if !(o.input.kind.spaceInst.covers dIn limit).val then throw .invalidDistance
+  return dIn
+
+/-- Attach a certified cap to an odometer's admission transition.
+    The queryable still owns and reports its actual accepted map history. -/
+@[no_expose] def packOdometerFilter (o : PackedOdometer)
+    (dIn : Metric.Distance o.input.kind.M) (initial : R)
+    (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee) : PackedMeasurement :=
+  let s := o.input
+  ⟨s.kind,{
+    inputDomain := s.domain, inputMetric := s.metric, inputCompatible := s.compatible,
+    map := fun d => match privacy d with
+      | some g => .ok g
+      | none => .error .invalidDistance,
+    eval := fun x _ cursor => do
+      if !s.kind.accepts s.domain x then throw .domainMismatch
+      let q ← ({o with distance := some dIn}).spawn x initial (fun m => m dIn) charge
+      return (.queryable q,cursor)
+    },true⟩
+
+/-- Fixed total pure-DP or zCDP cap. Admission spends actual certified cost. -/
+@[no_expose, export odp_lean_make_scalar_privacy_filter]
+def ffiMakeScalarPrivacyFilter (v d : Value) (bits : UInt64)
+    (concentrated : UInt8) : Except UInt64 PackedMeasurement := (do
+  let .odometer o := v | throw .type
+  let dIn ← o.filterDistance d
+  let s := o.input
+  let some budget := decodeFloat (Float.ofBits bits) | throw .invalidDistance
+  if 0 ≤ budget then
+    let covers := fun e => (s.kind.spaceInst.covers e dIn).val
+    if concentrated != 0 then
+      return packOdometerFilter o dIn budget (fun r g => pureDPCharge r g.finiteZCDPCost)
+        (fixedZCDPMap covers [budget])
+    else
+      return packOdometerFilter o dIn budget (fun r g => pureDPCharge r g.finitePureCost)
+        (fixedBudgetMap covers [budget])
+  else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
+
+/-- Native exact-RDP filter. Keep grid validation, admission and the
+    declared-cap privacy map in the same verified accounting module. -/
+@[no_expose, export odp_lean_make_exact_rdp_filter]
+def ffiMakeExactRDPFilter (v d grid bounds : Value) :
+    Except UInt64 PackedMeasurement := (do
+  let .odometer o := v | throw .type
+  let dIn ← o.filterDistance d
+  let s := o.input
+  let xs ← grid.read .f64Array
+  let ys ← bounds.read .f64Array
+  let orders := xs.data.map Numerics.ofFloat
+  let some rs := ys.data.toList.mapM decodeFloat | throw .invalidDistance
+  let values := rs.toArray
+  if h : values.size = orders.size then
+    let caps : Vector Rat orders.size := ⟨values,h⟩
+    let some initial := exactRDPInitial orders caps | throw .invalidDistance
+    let covers := fun e => (s.kind.spaceInst.covers e dIn).val
+    return packOdometerFilter o dIn initial (fun state g => state.addExactRDPWithin g caps)
+      (exactRDPFilterMap orders caps covers)
+  else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- Selection uses an explicit algorithm, independent of privacy reporting. -/
 @[export odp_lean_make_noisy_max]
