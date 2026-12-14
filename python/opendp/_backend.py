@@ -416,8 +416,9 @@ def make_space(domain, metric):
         if atom.T is float:
             if not vector and metric == Metric.ABSOLUTE_FLOAT:
                 return Space(_call("space_float", flags, atom.nan, a, b))
-            if vector and metric == Metric.LENGTH:
-                return Space(_call("space_f64_array", flags, atom.nan, a, b, _word(0 if size is None else size)))
+            if vector and metric in (Metric.LENGTH, Metric.L1_FLOAT, Metric.L2):
+                family = {Metric.LENGTH: 0, Metric.L1_FLOAT: 1, Metric.L2: 2}[metric]
+                return Space(_call("space_f64_array", family, flags, atom.nan, a, b, _word(0 if size is None else size)))
         raise OpenDPError("unsupported floating-point domain/metric pair")
     if atom.T is not Nat and atom.T not in _SIGNED_WIDTH:
         raise OpenDPError("unsupported integer carrier")

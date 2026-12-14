@@ -86,3 +86,15 @@ l = space >> dp.m.then_laplace(scale=2.)
 assert l.input_space == space and l.check(1.75, (0.5, 0))
 assert not l.check(2., (0.5, 0))
 assert len(l([0, 1])) == 2
+
+# Packed continuous vector mechanisms use the actual L1/L2 radius.
+space = (dp.vector_domain(dp.float_domain(bounds=(-4., 4.), nan=False), size=2), dp.l1_distance(T=float))
+l = space >> dp.m.then_laplace(scale=2.)
+assert l.input_space == space and l.check(7., (3.5, 0))
+assert not l.check(7., (3.49, 0))
+assert len(l([3., -4.])) == 2
+space = (space[0], dp.l2_distance(T=float))
+g = space >> dp.m.then_gaussian(scale=2.)
+assert g.input_space == space and g.map(5.).allows_zcdp(Fraction(25, 8))
+assert not g.map(5.).allows_zcdp(Fraction(3, 1))
+assert len(g([3., -4.])) == 2

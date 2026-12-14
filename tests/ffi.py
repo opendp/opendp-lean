@@ -175,7 +175,7 @@ free_v(v)
 free_m(private)
 
 # Packed float descriptors use the same verified predicate for membership.
-s = lib.odp_space_f64_array(7, 0, bits(-1.0), bits(1.0), 2)
+s = lib.odp_space_f64_array(0, 7, 0, bits(-1.0), bits(1.0), 2)
 assert s and unpack(lib.odp_space_lower(s), lib.odp_value_as_float_bits) == bits(-1.0)
 for xs, ok in (([-1., 1.], True), ([0., math.nan], False), ([0.], False), ([0., 2.], False)):
     v = pack_array((c.c_double * len(xs))(*xs), len(xs))
@@ -184,7 +184,7 @@ for xs, ok in (([-1., 1.], True), ([0., math.nan], False), ([0.], False), ([0., 
 lib.odp_space_free(s)
 
 # Packed float-array ownership and copy semantics.
-s = lib.odp_space_f64_array(0, 1, 0, 0, 0)
+s = lib.odp_space_f64_array(0, 0, 1, 0, 0, 0)
 identity = lib.odp_space_identity(s)
 lib.odp_space_free(s)
 data = (c.c_double * 4)(0.5, -2.0, 3.0, 8.0)

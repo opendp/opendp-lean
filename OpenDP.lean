@@ -89,6 +89,8 @@ inductive Kind where
   | intAbsolute
   | intAbsoluteFloat
   | f64ArrayLength
+  | f64ArrayL1
+  | f64ArrayL2
   | natListSymmetric
   | intListL1
   | intListL1Float
@@ -180,6 +182,10 @@ abbrev Kind.spec : Kind → SpaceSpec
       rfl rfl IntDomain.memberDecidable 0 signedInfo
   | .f64ArrayLength => registerSpace FloatArrayDomain LengthDistance .f64Array .nat
       rfl rfl FloatArrayDomain.memberDecidable 2 floatArrayInfo
+  | .f64ArrayL1 => registerSpace FloatArrayDomain (L1Distance Float) .f64Array .float
+      rfl rfl FloatArrayDomain.memberDecidable 4 floatArrayInfo
+  | .f64ArrayL2 => registerSpace FloatArrayDomain (L2Distance Float) .f64Array .float
+      rfl rfl FloatArrayDomain.memberDecidable 5 floatArrayInfo
   | .natListSymmetric => registerSpace (VectorDomain (IntDomain Nat)) SymmetricDistance .natList .nat
       rfl rfl intListMemberDecidable 7 (integerVectorInfo .nat)
   | .intListSymmetric => registerSpace (VectorDomain (IntDomain Int)) SymmetricDistance .intList .nat
@@ -324,14 +330,24 @@ def Value.distanceLE (a b : Value) : Option Bool :=
     (b.as (.pair .nat .nat)).map (fun y => decide (x.1 ≤ y.1 ∧ x.2 ≤ y.2))
   | _ => none
 
-/-- A homogeneous vector release uses the verified bulk traversal.
-    The final deterministic map accounts for release saturation. This
-    optimization stays at the native boundary: scalar samplers and
-    typed measurements retain their original representations. -/
+/-- Internal coordinate types, including the exact binary64 release model.
+    Reification keeps the bulk plan in Type rather than Type 1. -/
+inductive BulkCarrier where
+  | int
+  | float
+  | binary64
+
+abbrev BulkCarrier.denote : BulkCarrier → Type
+  | .int => Int
+  | .float => Float
+  | .binary64 => Numerics.Binary64
+
 structure BulkRelease (A : Type) where
-  draw : Int → Sampler Int
-  xs : List Int
-  finish : List Int → A
+  X : BulkCarrier
+  Y : BulkCarrier
+  draw : X.denote → Sampler Y.denote
+  xs : List X.denote
+  finish : List Y.denote → A
 
 def BulkRelease.eval (p : BulkRelease A) : Sampler A :=
   Sampler.map p.finish (Sampler.traverse p.draw p.xs)
@@ -386,7 +402,7 @@ def packVector (k : Kind) (m : k.Meas (List Int))
     (he : ∀ x, m.eval x = Sampler.map finish (Sampler.traverse draw (xs x))) :
     PackedMeasurement :=
   { input := k, output := .intList, value := m
-    bulk := some ⟨fun x => ⟨draw,xs x,finish⟩, fun x => (he x).symm⟩ }
+    bulk := some ⟨fun x => ⟨.int,.int,draw,xs x,finish⟩, fun x => (he x).symm⟩ }
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Option Value := do
   if !d.validDistance then none else
@@ -471,6 +487,16 @@ def packVectorGaussian (d : VectorDomain (IntDomain Int)) (m : L2Distance Float)
       id (vectorReleaseFinish d) (fun _ => rfl))
   else none
 
+def packFloatVector (k : Kind) (m : k.Meas FloatArray)
+    (gaussian : Bool) (scale : Rat)
+    (xs : Domain.Carrier k.D → FloatArray)
+    (he : ∀ x, m.eval x = floatVectorRelease gaussian scale (xs x)) :
+    PackedMeasurement :=
+  { input := k, output := .f64Array, value := m
+    bulk := some ⟨fun x => ⟨.float,.binary64,floatRelease gaussian scale,
+      (xs x).data.toList, fun zs => (zs.map Numerics.toFloat).toFloatArray⟩,
+      fun x => (he x).symm⟩ }
+
 @[export odp_lean_make_laplace]
 def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
   match s with
@@ -484,6 +510,12 @@ def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement 
     packVectorLaplace d m (Float.ofBits bits)
   | ⟨.intListL1Float,d,m,_⟩ =>
     packVectorLaplaceFloatDistance d m (Float.ofBits bits)
+  | ⟨.f64ArrayL1,d,m,hc⟩ => do
+    let scale ← decodeFloat (Float.ofBits bits)
+    if hs : 0 < scale then
+      some (packFloatVector .f64ArrayL1 (makeFloatVectorLaplace d m hc scale hs)
+        false scale id (fun _ => rfl))
+    else none
   | ⟨.ratAbsolute,d,m,_⟩ => do
     let p ← makeContinuousLaplaceFloat d m (Float.ofBits bits)
     return ⟨.ratAbsolute,.float,p.postprocess (fun x => Float.ofBits x.toNatBits.toUInt64),none⟩
@@ -503,6 +535,12 @@ def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement
     return ⟨.intAbsoluteFloat,.int,p,none⟩
   | ⟨.intListL2,d,m,_⟩ =>
     packVectorGaussian d m (Float.ofBits bits)
+  | ⟨.f64ArrayL2,d,m,hc⟩ => do
+    let scale ← decodeFloat (Float.ofBits bits)
+    if hs : 0 < scale then
+      some (packFloatVector .f64ArrayL2 (makeFloatVectorGaussian d m hc scale hs)
+        true scale id (fun _ => rfl))
+    else none
   | ⟨.ratAbsolute,d,m,_⟩ => do
     let p ← makeContinuousGaussianFloat d m (Float.ofBits bits)
     return ⟨.ratAbsolute,.float,p.postprocess (fun x => Float.ofBits x.toNatBits.toUInt64),none⟩
@@ -675,14 +713,18 @@ def ffiRatFromF64Bits (bits : UInt64) : Option Value := do
 def ffiSpaceBool : Unit → PackedSpace := fun _ => ⟨.boolDiscrete,.all,.unit,True.intro⟩
 
 @[export odp_lean_space_f64_array]
-def ffiSpaceFloatArray (flags nan : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
+def ffiSpaceFloatArray (metric flags nan : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 8 || nan > 1 then none else
   let l := Float.ofBits lo
   let u := Float.ofBits hi
   if (flags.toNat % 2 = 1 && l.isNaN) || (flags.toNat / 2 % 2 = 1 && u.isNaN) then none else
   let b ← publicBounds flags.toNat l u
   let d : FloatArrayDomain := ⟨⟨b, nan == 1⟩, if flags.toNat ≥ 4 then some size.toNat else none⟩
-  some ⟨.f64ArrayLength,d,.unit,True.intro⟩
+  match metric with
+  | 0 => some ⟨.f64ArrayLength,d,.unit,True.intro⟩
+  | 1 => if hc : d.elementDomain.nan = false then some ⟨.f64ArrayL1,d,.unit,hc⟩ else none
+  | 2 => if hc : d.elementDomain.nan = false then some ⟨.f64ArrayL2,d,.unit,hc⟩ else none
+  | _ => none
 
 @[export odp_lean_space_float]
 def ffiSpaceFloat (flags nan : UInt8) (lo hi : UInt64) : Option PackedSpace := do

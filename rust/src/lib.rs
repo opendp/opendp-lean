@@ -246,10 +246,10 @@ fn vector_int_space<T: IntegerCarrier>(d: &VectorDomain<IntDomain<T>>, metric: u
         NativeSpace::new(native(|| unsafe { odp_space_int_vector(metric, T::WIDTH, flags, lo, hi, size) })?)
     }
 }
-fn float_array_space(d: &FloatDomain, size: Option<usize>) -> Result<NativeSpace> {
+fn float_array_space(d: &FloatDomain, size: Option<usize>, metric: u8) -> Result<NativeSpace> {
     let flags = bound_flags(&d.lower, &d.upper) + 4 * u8::from(size.is_some());
     NativeSpace::new(native(|| unsafe { odp_space_f64_array(
-        flags, d.nan as u8, d.lower.unwrap_or(0.).to_bits(), d.upper.unwrap_or(0.).to_bits(),
+        metric, flags, d.nan as u8, d.lower.unwrap_or(0.).to_bits(), d.upper.unwrap_or(0.).to_bits(),
         size.unwrap_or(0) as u64) })?)
 }
 fn bool_space() -> Result<NativeSpace> {
@@ -270,7 +270,7 @@ impl sealed::Sealed for FloatDomain {}
 impl Domain for FloatDomain {
     type Carrier = f64;
     fn member(&self, value: &f64) -> Fallible<bool> {
-        space_member(float_array_space(self, Some(1))?, &vec![*value])
+        space_member(float_array_space(self, Some(1), 0)?, &vec![*value])
     }
     fn read(s: &NativeSpace) -> Result<Self> {
         Ok(Self { lower: optional_float(|| unsafe { odp_space_lower(s.ptr()) })?,
@@ -300,7 +300,7 @@ impl<T: IntegerCarrier> Domain for VectorDomain<IntDomain<T>> where Vec<T>: Carr
 impl Domain for VectorDomain<FloatDomain> {
     type Carrier = Vec<f64>;
     fn member(&self, value: &Vec<f64>) -> Fallible<bool> {
-        space_member(float_array_space(&self.element_domain, self.size)?, value)
+        space_member(float_array_space(&self.element_domain, self.size, 0)?, value)
     }
     fn read(s: &NativeSpace) -> Result<Self> { read_vector(s) }
 }
@@ -411,9 +411,21 @@ impl SupportedSpace<DiscreteDistance> for BoolDomain {
 }
 impl SupportedSpace<LengthDistance> for FloatArrayDomain {
     fn into_native_space(self, _: LengthDistance) -> Result<NativeSpace> {
-        float_array_space(&self.element_domain, self.size)
+        float_array_space(&self.element_domain, self.size, 0)
     }
 }
+
+impl SupportedSpace<L1Distance<f64>> for FloatArrayDomain {
+    fn into_native_space(self, _: L1Distance<f64>) -> Result<NativeSpace> {
+        float_array_space(&self.element_domain, self.size, 1)
+    }
+}
+impl SupportedSpace<L2Distance<f64>> for FloatArrayDomain {
+    fn into_native_space(self, _: L2Distance<f64>) -> Result<NativeSpace> {
+        float_array_space(&self.element_domain, self.size, 2)
+    }
+}
+
 
 /// Type parameters describe the actual native input/output metric spaces.
 pub struct Transformation<DI: Domain, MI: Metric, DO: Domain, MO: Metric>(
