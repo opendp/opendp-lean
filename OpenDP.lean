@@ -605,6 +605,26 @@ def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets : Value) (concentrat
     return packAdaptiveComposition s (cast s.kind.distance_eq.symm raw) slots hs (concentrated != 0)
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
+/-- Native exact-RDP filter. Keep grid validation, admission and the
+    declared-cap privacy map in the same verified accounting module. -/
+@[no_expose, export odp_lean_make_exact_rdp_filter]
+def ffiMakeExactRDPFilter (s : PackedSpace) (d grid bounds : Value) :
+    Except UInt64 PackedMeasurement := (do
+  let raw ← d.readDistance s.kind
+  let xs ← grid.read .f64Array
+  let ys ← bounds.read .f64Array
+  let orders := xs.data.map Numerics.ofFloat
+  let some rs := ys.data.toList.mapM decodeFloat | throw .invalidDistance
+  let values := rs.toArray
+  if h : values.size = orders.size then
+    let caps : Vector Rat orders.size := ⟨values,h⟩
+    let some initial := exactRDPInitial orders caps | throw .invalidDistance
+    let dIn := cast s.kind.distance_eq.symm raw
+    let covers := fun e => (s.kind.spaceInst.covers e dIn).val
+    return packBudgetComposition s dIn initial (fun state g => state.addExactRDPWithin g caps)
+      (exactRDPFilterMap orders caps covers)
+  else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
+
 @[no_expose] def PackedQueryable.submit (q : PackedQueryable) (p : PackedMeasurement) :
     EIO Error Value := do
   if p.interactive then throw .type

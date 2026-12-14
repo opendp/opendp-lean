@@ -111,15 +111,8 @@ def newExactRDPQueryable (domain : D) (metric : K)
     (d : Metric.Distance K) (x : ValidInput domain)
     (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) :
     IO (VerifiedMeasurement D K A → IO (Option A)) := do
-  if orders.isEmpty || !(orders.all fun a => match
-      FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? a with
-      | some r => decide (1 < r)
-      | none => false) then
-    throw (IO.userError "invalid RDP order grid")
-  let initial := MultiDPAccountant.exactRDPZero orders
-  unless (initial.forward.renyi.any (·.fits caps)) &&
-      (initial.reverse.renyi.any (·.fits caps)) do
-    throw (IO.userError "invalid RDP cap")
+  let some initial := exactRDPInitial orders caps
+    | throw (IO.userError "invalid RDP order grid or cap")
   let query ← newBudgetQueryableWith (F := Id) (S := Sampler)
     domain metric d x initial (fun s g => s.addExactRDPWithin g caps)
     pure (fun p => do

@@ -382,6 +382,17 @@ def MultiDPAccountant.directionTable {orders : Array Numerics.Binary64}
     (a : MultiDPAccountant orders) (reverse : Bool) : Option (RenyiTable orders) :=
   if reverse then a.reverse.renyi else a.forward.renyi
 
+/-- Validate the public order grid and initial budget once, before accessing
+    private data. The native and typed drivers share the same validation. -/
+def exactRDPInitial (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) :
+    Option (MultiDPAccountant orders) := do
+  if orders.isEmpty || !(orders.all fun a => match Model.toRat? a with
+      | some r => decide (1 < r)
+      | none => false) then none else
+    let initial := MultiDPAccountant.exactRDPZero orders
+    if (initial.forward.renyi.any (·.fits caps)) &&
+        (initial.reverse.renyi.any (·.fits caps)) then some initial else none
+
 /-- Expose the two successful coordinate updates from the single admission
     decision. A missing or overflowing table on either side rejects both. -/
 private theorem MultiDPAccountant.addExactRDPWithin_step {orders : Array Numerics.Binary64}
