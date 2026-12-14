@@ -16,6 +16,8 @@ pub enum Error {
     Type,
     NumericError,
     Overflow,
+    MakeMeasurement,
+    MetricSpace,
 }
 impl Error {
     fn from_status(status: i32) -> Self {
@@ -26,6 +28,8 @@ impl Error {
             6 => Self::Type,
             7 => Self::NumericError,
             8 => Self::Overflow,
+            9 => Self::MakeMeasurement,
+            10 => Self::MetricSpace,
             _ => Self::FFI,
         }
     }
@@ -556,16 +560,16 @@ pub fn make_identity<D: Domain, M: Metric>(input_domain: D, input_metric: M)
 pub fn make_laplace<D: Domain, M: Metric>(input_domain: D, input_metric: M, scale: f64)
     -> Fallible<Measurement<D, M, D::Carrier>> {
     let space = Space::new(input_domain, input_metric)?;
-    Measurement::from_raw(native(|| unsafe { odp_make_laplace(space.0.ptr(), scale.to_bits()) })?)
+    Measurement::from_raw(result(|out| unsafe { odp_make_laplace(space.0.ptr(), scale.to_bits(), out) })?)
 }
 pub fn make_gaussian<D: Domain, M: Metric>(input_domain: D, input_metric: M, scale: f64)
     -> Fallible<Measurement<D, M, D::Carrier>> {
     let space = Space::new(input_domain, input_metric)?;
-    Measurement::from_raw(native(|| unsafe { odp_make_gaussian(space.0.ptr(), scale.to_bits()) })?)
+    Measurement::from_raw(result(|out| unsafe { odp_make_gaussian(space.0.ptr(), scale.to_bits(), out) })?)
 }
 pub fn make_randomized_response_bool(prob: f64)
     -> Fallible<Measurement<BoolDomain, DiscreteDistance, bool>> {
-    Measurement::from_raw(native(|| unsafe { odp_make_rr(prob.to_bits()) })?)
+    Measurement::from_raw(result(|out| unsafe { odp_make_rr(prob.to_bits(), out) })?)
 }
 
 pub struct PartialTransformation<DI: Domain, MI: Metric, DO: Domain, MO: Metric>(

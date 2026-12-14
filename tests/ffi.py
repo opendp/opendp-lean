@@ -18,6 +18,10 @@ def result(fn, *args):
     assert fn(*args, c.byref(dst)) == 0
     return dst
 
+def expect_error(fn, code, *args):
+    dst = fn.argtypes[-1]._type_()
+    assert fn(*args, c.byref(dst)) == code and not dst
+
 def chain(*args):
     return result(lib.odp_dyn_chain, *args)
 invoke = lib.odp_dyn_invoke
@@ -130,15 +134,16 @@ for make, space in (
     (lib.odp_make_laplace, lib.odp_space_int_vector(4, 64, 3, 2**64 - 4, 4, 0)),
     (lib.odp_make_gaussian, lib.odp_space_int_vector(5, 64, 7, 2**64 - 4, 4, 2)),
 ):
-    m = make(space, bits(2.0))
-    assert m and not make(space, bits(0.0))
+    m = result(make, space, bits(2.0))
+    assert m
+    expect_error(make, 9, space, bits(0.0))
     inp = lib.odp_measure_input_space(m)
     assert lib.odp_space_equal(space, inp, c.byref(out)) == 0 and out.value == 1
     for obj in (space, inp):
         lib.odp_space_free(obj)
     free_m(m)
 space = lib.odp_space_int_vector(4, 64, 0, 0, 0, 0)
-assert not lib.odp_make_gaussian(space, bits(2.0))
+expect_error(lib.odp_make_gaussian, 10, space, bits(2.0))
 lib.odp_space_free(space)
 
 # Different carrier widths are different spaces even with equal user bounds.
@@ -148,7 +153,7 @@ assert lib.odp_space_integer_width(small, c.byref(out)) == 0 and out.value == 8
 assert lib.odp_space_equal(small, wide, c.byref(out)) == 0 and out.value == 0
 assert not lib.odp_space_int(0, 8, 2, 0, 128)
 assert not lib.odp_space_int(0, 7, 0, 0, 0)
-m = lib.odp_make_laplace(small, bits(2.0))
+m = result(lib.odp_make_laplace, small, bits(2.0))
 v = lib.odp_value_int64_bits(128)
 assert not measure_invoke(m, v)
 free_v(v)
@@ -163,9 +168,9 @@ s = lib.odp_dyn_output_space(t)
 u = lib.odp_space_identity(s)
 p = chain(t, u)
 assert p
-m = lib.odp_make_laplace(s, bits(2.0))
+m = result(lib.odp_make_laplace, s, bits(2.0))
 wrong = lib.odp_space_int(0, 16, 3, 2**64 - 4, 4)
-other = lib.odp_make_laplace(wrong, bits(2.0))
+other = result(lib.odp_make_laplace, wrong, bits(2.0))
 failed = lib.odp_then_measurement.argtypes[-1]._type_()
 assert lib.odp_then_measurement(p, other, c.byref(failed)) == 3
 assert not failed
@@ -228,8 +233,8 @@ for word in (0, 1, (1 << 63) - 1, 1 << 63, (1 << 64) - 1):
 
 scalar = lib.odp_space_int(0, 64, 0, 0, 0)
 for invalid_scale in (0.0, -1.0, math.inf, math.nan):
-    assert not lib.odp_make_laplace(scalar, bits(invalid_scale))
-noise = lib.odp_make_laplace(scalar, bits(3.0))
+    expect_error(lib.odp_make_laplace, 9, scalar, bits(invalid_scale))
+noise = result(lib.odp_make_laplace, scalar, bits(3.0))
 assert noise
 d = pack_nat(1)
 g = measure_map(noise, d)
@@ -244,8 +249,8 @@ free_v(release)
 free_v(v)
 free_m(noise)
 
-assert not lib.odp_make_rr(bits(0.49))
-certain = lib.odp_make_rr(bits(1.0))
+expect_error(lib.odp_make_rr, 9, bits(0.49))
+certain = result(lib.odp_make_rr, bits(1.0))
 assert certain
 v = pack_bool(1)
 assert unpack(measure_invoke(certain, v), as_bool) == 1
@@ -253,8 +258,8 @@ free_v(v)
 free_m(certain)
 
 # Gaussian releases and exact rational zCDP accounting, including composition.
-assert not lib.odp_make_gaussian(scalar, bits(0.0))
-gaussian = lib.odp_make_gaussian(scalar, bits(3.0))
+expect_error(lib.odp_make_gaussian, 9, scalar, bits(0.0))
+gaussian = result(lib.odp_make_gaussian, scalar, bits(3.0))
 joint = result(lib.odp_measure_pair, gaussian, gaussian)
 assert gaussian and joint
 d = pack_nat(1)
@@ -295,7 +300,7 @@ assert lib.odp_guarantee_allows_zcdp(snapshot, 1, 10, c.byref(out)) == 0 and out
 free_v(snapshot)
 free_v(updated)
 
-laplace = lib.odp_make_laplace(scalar, bits(3.0))
+laplace = result(lib.odp_make_laplace, scalar, bits(3.0))
 lib.odp_space_free(scalar)
 pure = measure_map(laplace, d)
 mixed = lib.odp_accountant_add(state, pure)
@@ -326,13 +331,13 @@ free_m(gaussian)
 # different metrics must not be composed merely because the carrier agrees.
 ls = lib.odp_space_int_vector(4, 64, 4, 0, 0, 2)
 gs = lib.odp_space_int_vector(5, 64, 4, 0, 0, 2)
-l = lib.odp_make_laplace(ls, bits(2.0))
-g = lib.odp_make_gaussian(gs, bits(2.0))
+l = result(lib.odp_make_laplace, ls, bits(2.0))
+g = result(lib.odp_make_gaussian, gs, bits(2.0))
 assert l and g
 failed = lib.odp_measure_pair.argtypes[-1]._type_()
 assert lib.odp_measure_pair(l, g, c.byref(failed)) == 4
 assert not failed
-assert not lib.odp_make_gaussian(gs, bits(0.0))
+expect_error(lib.odp_make_gaussian, 9, gs, bits(0.0))
 lib.odp_space_free(ls)
 lib.odp_space_free(gs)
 # The radius is not its square. Fractional binary64 radii are decoded exactly.
@@ -362,7 +367,7 @@ free_v(xs)
 n = 2048
 space = lib.odp_space_int_vector(5, 8, 4, 0, 0, n)
 t = lib.odp_space_identity(space)
-g = lib.odp_make_gaussian(space, bits(2.0))
+g = result(lib.odp_make_gaussian, space, bits(2.0))
 m = then_measure(t, g)
 assert m
 free_t(t)
@@ -387,8 +392,8 @@ for invalid in (math.inf, -math.inf, math.nan):
     assert not lib.odp_value_rat_from_f64_bits(bits(invalid))
 for make in (lib.odp_make_laplace, lib.odp_make_gaussian):
     for invalid in (0.0, -1.0, math.inf, math.nan):
-        assert not make(space, bits(invalid))
-    m = make(space, bits(2.0))
+        expect_error(make, 9, space, bits(invalid))
+    m = result(make, space, bits(2.0))
     assert m
     cert = measure_map(m, radius)
     if make == lib.odp_make_laplace:

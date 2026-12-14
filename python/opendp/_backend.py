@@ -280,7 +280,7 @@ class _Value(_Owned):
 
 def _raise_status(name, status):
     variant = {3: "DomainMismatch", 4: "MetricMismatch", 5: "InvalidDistance",
-               6: "Type", 7: "NumericError", 8: "Overflow"}.get(status, "FFI")
+               6: "Type", 7: "NumericError", 8: "Overflow", 9: "MakeMeasurement", 10: "MetricSpace"}.get(status, "FFI")
     raise OpenDPException(variant, f"{name} failed")
 
 
@@ -770,7 +770,8 @@ class _Partial:
 
 def _construct(cls, name, input_domain, input_metric, *args):
     space = _space(input_domain, input_metric)
-    return cls(_call(name, space._h, *args))
+    call = _result if cls is Measurement else _call
+    return cls(call(name, space._h, *args))
 
 
 def make_identity(input_domain, input_metric=None):
@@ -786,7 +787,7 @@ def make_gaussian(input_domain, input_metric=None, *, scale):
 
 
 def make_randomized_response_bool(prob):
-    return Measurement(_call("make_rr", _bits(prob)))
+    return Measurement(_result("make_rr", _bits(prob)))
 
 
 def then_identity():

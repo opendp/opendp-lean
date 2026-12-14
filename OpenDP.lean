@@ -31,6 +31,8 @@ inductive Error where
   | type
   | numericError
   | overflow
+  | makeMeasurement
+  | metricSpace
   deriving DecidableEq
 
 /-- Stable ABI status codes; 1 and 2 remain reserved for legacy failures. -/
@@ -41,6 +43,8 @@ def Error.code : Error → UInt64
   | .type => 6
   | .numericError => 7
   | .overflow => 8
+  | .makeMeasurement => 9
+  | .metricSpace => 10
 
 
 /-- Reified interchange types; no registry or Cartesian product of types. -/
@@ -573,8 +577,9 @@ def ffiCheck (p : Packed) (dIn dOut : Value) : Except UInt64 UInt64 :=
 
 /-- Public binary64 parameters enter through their exact bit patterns. -/
 @[export odp_lean_make_rr]
-def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
-  let m ← makeRandomizedResponseBool (Float.ofBits bits)
+def ffiMakeRR (bits : UInt64) : Except UInt64 PackedMeasurement := do
+  let some m := makeRandomizedResponseBool (Float.ofBits bits)
+    | throw (Error.code .makeMeasurement)
   return ⟨⟨.bool,.discrete⟩, .bool, m, none⟩
 
 open FloatLib.Floats.Formats.BinaryInterchange
@@ -582,8 +587,8 @@ open FloatLib.Floats.Formats.BinaryInterchange
 /-- Parse the public scale once. Distribution and space selection do not
     change the exact parameter passed to the sampling kernel. -/
 def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
-    Option PackedMeasurement := do
-  let scale ← decodeFloat (Float.ofBits bits)
+    Except Error PackedMeasurement := do
+  let some scale := decodeFloat (Float.ofBits bits) | throw .makeMeasurement
   if hs : 0 < scale then
     have hn : 0 < scale.num.toNat := by
       have h : 0 < scale.num := by exact?
@@ -595,84 +600,84 @@ def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
     let gau := gaussianAt num den hn hd
     match s with
     | ⟨⟨.nat,.absoluteNat⟩,d,m,_⟩ =>
-      some ⟨⟨.nat,.absoluteNat⟩,.nat,
+      .ok ⟨⟨.nat,.absoluteNat⟩,.nat,
         if gaussian then makeDiscreteGaussian d m num den hn hd
         else makeDiscreteLaplace d m num den hn hd,none⟩
     | ⟨⟨.int,.absoluteNat⟩,d,m,_⟩ =>
-      some ⟨⟨.int,.absoluteNat⟩,.int,
+      .ok ⟨⟨.int,.absoluteNat⟩,.int,
         if gaussian then makeDiscreteGaussian d m num den hn hd
         else makeDiscreteLaplace d m num den hn hd,none⟩
     | ⟨⟨.nat,.absoluteFloat⟩,d,m,_⟩ =>
       let p := if gaussian then makeDiscreteGaussian d .unit num den hn hd
                else makeDiscreteLaplace d .unit num den hn hd
-      some ⟨⟨.nat,.absoluteFloat⟩,.nat,
+      .ok ⟨⟨.nat,.absoluteFloat⟩,.nat,
         p.withDistance m integralFloatRadius True.intro
           (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h),none⟩
     | ⟨⟨.int,.absoluteFloat⟩,d,m,_⟩ =>
       let p := if gaussian then makeDiscreteGaussian d .unit num den hn hd
                else makeDiscreteLaplace d .unit num den hn hd
-      some ⟨⟨.int,.absoluteFloat⟩,.int,
+      .ok ⟨⟨.int,.absoluteFloat⟩,.int,
         p.withDistance m integralFloatRadius True.intro
           (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h),none⟩
     | ⟨⟨.natList,.l1Nat⟩,d,m,_⟩ =>
-      if gaussian then none else
-        some (packVector ⟨.natList,.l1Nat⟩ .natList .nat .int
+      if gaussian then .error .metricSpace else
+       .ok (packVector ⟨.natList,.l1Nat⟩ .natList .nat .int
           (makeVectorLaplace d m num den hn hd) (fun a => lap (Int.ofNat a))
           id (vectorReleaseFinish d) (fun _ => rfl))
     | ⟨⟨.intList,.l1Nat⟩,d,m,_⟩ =>
-      if gaussian then none else
-        some (packVector ⟨.intList,.l1Nat⟩ .intList .int .int
+      if gaussian then .error .metricSpace else
+       .ok (packVector ⟨.intList,.l1Nat⟩ .intList .int .int
           (makeVectorLaplace d m num den hn hd) lap
           id (vectorReleaseFinish d) (fun _ => rfl))
     | ⟨⟨.natList,.l1Float⟩,d,m,_⟩ =>
-      if gaussian then none else
-        some (packVector ⟨.natList,.l1Float⟩ .natList .nat .int
+      if gaussian then .error .metricSpace else
+       .ok (packVector ⟨.natList,.l1Float⟩ .natList .nat .int
           (makeVectorLaplaceFloatDistance d m num den hn hd) (fun a => lap (Int.ofNat a))
           id (vectorReleaseFinish d) (fun _ => rfl))
     | ⟨⟨.intList,.l1Float⟩,d,m,_⟩ =>
-      if gaussian then none else
-        some (packVector ⟨.intList,.l1Float⟩ .intList .int .int
+      if gaussian then .error .metricSpace else
+       .ok (packVector ⟨.intList,.l1Float⟩ .intList .int .int
           (makeVectorLaplaceFloatDistance d m num den hn hd) lap
           id (vectorReleaseFinish d) (fun _ => rfl))
     | ⟨⟨.natList,.l2Float⟩,d,m,_⟩ =>
-      if !gaussian then none else
-        some (packVector ⟨.natList,.l2Float⟩ .natList .nat .int
+      if !gaussian then .error .metricSpace else
+       .ok (packVector ⟨.natList,.l2Float⟩ .natList .nat .int
           (makeVectorGaussian d m num den hn hd) (fun a => gau (Int.ofNat a))
           id (vectorReleaseFinish d) (fun _ => rfl))
     | ⟨⟨.intList,.l2Float⟩,d,m,_⟩ =>
-      if !gaussian then none else
-        some (packVector ⟨.intList,.l2Float⟩ .intList .int .int
+      if !gaussian then .error .metricSpace else
+       .ok (packVector ⟨.intList,.l2Float⟩ .intList .int .int
           (makeVectorGaussian d m num den hn hd) gau
           id (vectorReleaseFinish d) (fun _ => rfl))
     | ⟨⟨.f64Array,.l1Float⟩,d,m,hc⟩ =>
-      if gaussian then none else
-        some (packVector ⟨.f64Array,.l1Float⟩ .f64Array .float .binary64
+      if gaussian then .error .metricSpace else
+       .ok (packVector ⟨.f64Array,.l1Float⟩ .f64Array .float .binary64
           (makeFloatVectorLaplace d m hc scale hs) (floatRelease false scale)
           (fun x => x.data.toList) (fun zs => (zs.map Numerics.toFloat).toFloatArray)
           (fun _ => rfl))
     | ⟨⟨.f64Array,.l2Float⟩,d,m,hc⟩ =>
-      if !gaussian then none else
-        some (packVector ⟨.f64Array,.l2Float⟩ .f64Array .float .binary64
+      if !gaussian then .error .metricSpace else
+       .ok (packVector ⟨.f64Array,.l2Float⟩ .f64Array .float .binary64
           (makeFloatVectorGaussian d m hc scale hs) (floatRelease true scale)
           (fun x => x.data.toList) (fun zs => (zs.map Numerics.toFloat).toFloatArray)
           (fun _ => rfl))
     | ⟨⟨.rat,.absoluteRat⟩,d,m,_⟩ =>
       let p := if gaussian then makeContinuousGaussian d m scale hs
                else makeContinuousLaplace d m scale hs
-      some ⟨⟨.rat,.absoluteRat⟩,.float,p.postprocess Numerics.toFloat,none⟩
+      .ok ⟨⟨.rat,.absoluteRat⟩,.float,p.postprocess Numerics.toFloat,none⟩
     | ⟨⟨.float,.absoluteFloat⟩,d,m,hc⟩ =>
-      some ⟨⟨.float,.absoluteFloat⟩,.float,
+      .ok ⟨⟨.float,.absoluteFloat⟩,.float,
         makeFloatNoise gaussian d m hc scale hs,none⟩
-    | _ => none
-  else none
+    | _ => .error .metricSpace
+  else .error .makeMeasurement
 
 @[export odp_lean_make_laplace]
-def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
-  ffiMakeNoise false s bits
+def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Except UInt64 PackedMeasurement :=
+  (ffiMakeNoise false s bits).mapError Error.code
 
 @[export odp_lean_make_gaussian]
-def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
-  ffiMakeNoise true s bits
+def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Except UInt64 PackedMeasurement :=
+  (ffiMakeNoise true s bits).mapError Error.code
 
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) : Except UInt64 PackedMeasurement :=
