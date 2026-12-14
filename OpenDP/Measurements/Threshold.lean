@@ -562,6 +562,36 @@ def thresholdCandidateSlack (p : Nat → Rat) (s b m : Nat) : Rat :=
     (productSlackUpper (repeatedSlackUpper (p b) q) extra)
     (repeatedSlackUpper (p 1) ones)
 
+/-- Rounded products of certified suppression factors remain conservative. -/
+theorem thresholdRepeatBound (p : Rat) (f : ℝ) (n : Nat)
+    (hp : 0 ≤ p ∧ p ≤ 1) (hf : 1-(p : ℝ) ≤ f) :
+    0 ≤ repeatedSlackUpper p n ∧ repeatedSlackUpper p n ≤ 1 ∧
+      1-(repeatedSlackUpper p n : ℝ) ≤ f^n := by
+  have h := repeatedSlackUpper_sound p n hp.1 hp.2
+  have h0 : 0 ≤ 1-(1-p)^n := sub_nonneg.mpr
+    (pow_le_one₀ (sub_nonneg.mpr hp.2) (by linarith [hp.1]))
+  have hcast : 1-(1-(p : ℝ))^n ≤ (repeatedSlackUpper p n : ℝ) := by
+    exact_mod_cast h.1
+  have hpow : (1-(p : ℝ))^n ≤ f^n :=
+    pow_le_pow_left₀ (sub_nonneg.mpr (by exact_mod_cast hp.2)) hf _
+  exact ⟨h0.trans h.1,h.2,by linarith⟩
+
+theorem thresholdCombineBound (a b : Rat) (u v : ℝ)
+    (ha : 0 ≤ a ∧ a ≤ 1 ∧ 1-(a : ℝ) ≤ u)
+    (hb : 0 ≤ b ∧ b ≤ 1 ∧ 1-(b : ℝ) ≤ v) :
+    0 ≤ productSlackUpper a b ∧ productSlackUpper a b ≤ 1 ∧
+      1-(productSlackUpper a b : ℝ) ≤ u*v := by
+  have h := productSlackUpper_sound a b ha.1 ha.2.1 hb.1 hb.2.1
+  have h0 := (productSlack_bounds a b ha.1 ha.2.1 hb.1 hb.2.1).1
+  have hcast : (productSlack a b : ℝ) ≤ (productSlackUpper a b : ℝ) := by
+    exact_mod_cast h.1
+  unfold productSlack at hcast
+  push_cast at hcast
+  have hna : 0 ≤ 1-(a : ℝ) := sub_nonneg.mpr (by exact_mod_cast ha.2.1)
+  have hnb : 0 ≤ 1-(b : ℝ) := sub_nonneg.mpr (by exact_mod_cast hb.2.1)
+  have hm := mul_le_mul ha.2.2 hb.2.2 hnb (hna.trans ha.2.2)
+  exact ⟨h0.trans h.1,h.2,by linarith⟩
+
 /-- The rounded evaluation of a candidate is conservative even when
     its tail bounds are not themselves log-concave. Convexity is needed
     only for the exact suppression law, not the numerical enclosure. -/
@@ -579,33 +609,7 @@ theorem thresholdCandidateSlack_sound (p : Nat → Rat) (f : Nat → ℝ)
   let ones := m-q-(if r = 0 then 0 else 1)
   let extra := if r = 0 then (0 : Rat) else p (r+1)
   let w := if r = 0 then (1 : ℝ) else f (r+1)
-  have repeatBound (a n : Nat) :
-      0 ≤ repeatedSlackUpper (p a) n ∧
-      repeatedSlackUpper (p a) n ≤ 1 ∧
-      1-(repeatedSlackUpper (p a) n : ℝ) ≤ f a^n := by
-    have h := repeatedSlackUpper_sound (p a) n (hp a).1 (hp a).2
-    have h0 : 0 ≤ 1-(1-p a)^n := sub_nonneg.mpr
-      (pow_le_one₀ (sub_nonneg.mpr (hp a).2) (by linarith [(hp a).1]))
-    have hcast : 1-(1-(p a : ℝ))^n ≤ (repeatedSlackUpper (p a) n : ℝ) := by
-      exact_mod_cast h.1
-    have hpow : (1-(p a : ℝ))^n ≤ f a^n :=
-      pow_le_pow_left₀ (sub_nonneg.mpr (by exact_mod_cast (hp a).2)) (hf a) _
-    exact ⟨h0.trans h.1,h.2,by linarith⟩
-  have combineBound (a b : Rat) (u v : ℝ)
-      (ha : 0 ≤ a ∧ a ≤ 1 ∧ 1-(a : ℝ) ≤ u)
-      (hb : 0 ≤ b ∧ b ≤ 1 ∧ 1-(b : ℝ) ≤ v) :
-      0 ≤ productSlackUpper a b ∧ productSlackUpper a b ≤ 1 ∧
-        1-(productSlackUpper a b : ℝ) ≤ u*v := by
-    have h := productSlackUpper_sound a b ha.1 ha.2.1 hb.1 hb.2.1
-    have h0 := (productSlack_bounds a b ha.1 ha.2.1 hb.1 hb.2.1).1
-    have hcast : (productSlack a b : ℝ) ≤ (productSlackUpper a b : ℝ) := by
-      exact_mod_cast h.1
-    unfold productSlack at hcast
-    push_cast at hcast
-    have hna : 0 ≤ 1-(a : ℝ) := sub_nonneg.mpr (by exact_mod_cast ha.2.1)
-    have hnb : 0 ≤ 1-(b : ℝ) := sub_nonneg.mpr (by exact_mod_cast hb.2.1)
-    have hm := mul_le_mul ha.2.2 hb.2.2 hnb (hna.trans ha.2.2)
-    exact ⟨h0.trans h.1,h.2,by linarith⟩
+  have repeatBound (a n : Nat) := thresholdRepeatBound (p a) (f a) n (hp a) (hf a)
   have he : 0 ≤ extra ∧ extra ≤ 1 ∧ 1-(extra : ℝ) ≤ w := by
     by_cases hr : r = 0
     · simp [extra,w,hr]
@@ -614,8 +618,8 @@ theorem thresholdCandidateSlack_sound (p : Nat → Rat) (f : Nat → ℝ)
           ⟨(hp _).1,(hp _).2,hf _⟩)
   have hcap := repeatBound b q
   have hones := repeatBound 1 ones
-  have hfirst := combineBound (repeatedSlackUpper (p b) q) extra (f b^q) w hcap he
-  exact combineBound _ _ (f b^q*w) (f 1^ones) hfirst hones
+  have hfirst := thresholdCombineBound (repeatedSlackUpper (p b) q) extra (f b^q) w hcap he
+  exact thresholdCombineBound _ _ (f b^q*w) (f 1^ones) hfirst hones
 
 /-- The exact suppression product of a feasible concentrated candidate
     is the exponential of the negative majorizing objective. This uses
@@ -1043,19 +1047,75 @@ theorem thresholdSharedGaussian_bound (num den : Nat) (hn : 0 < num) (hd : 0 < d
 noncomputable def geometricThresholdSuppression (amplitude rate : ℝ) (cap a : Nat) : ℝ :=
   1-amplitude*Real.exp (-rate*((cap-a : Nat) : ℝ))
 
+/-- The rational geometric envelope is log-concave. The exchange
+    inequality is expressed directly in terms of the two endpoints. -/
+noncomputable def rationalThresholdSuppression (A rate b a : ℝ) : ℝ :=
+  1-A*Real.exp (rate*(a-b))
+
+theorem rationalThresholdSuppression_bounds (A rate b a : ℝ)
+    (hA : 0 ≤ A) (hA1 : A < 1) (hr : 0 ≤ rate) (ha : a ≤ b) :
+    0 < rationalThresholdSuppression A rate b a ∧
+      rationalThresholdSuppression A rate b a ≤ 1 := by
+  have he : Real.exp (rate*(a-b)) ≤ 1 := by
+    rw [← Real.exp_zero]
+    exact Real.exp_le_exp.mpr (mul_nonpos_of_nonneg_of_nonpos hr (sub_nonpos.mpr ha))
+  have h := mul_le_mul_of_nonneg_left he hA
+  have h0 := mul_nonneg hA (Real.exp_nonneg (rate*(a-b)))
+  unfold rationalThresholdSuppression
+  constructor <;> linarith
+
+theorem rationalThresholdSuppression_exchange (A rate b x a c : ℝ)
+    (hA : 0 ≤ A) (hA1 : A < 1) (hr : 0 ≤ rate)
+    (ha : 0 ≤ a) (hc : 0 ≤ c) (hb : x+a+c ≤ b) :
+    let f := rationalThresholdSuppression A rate b
+    Real.log (f x)+Real.log (f (x+a+c)) ≤
+      Real.log (f (x+a))+Real.log (f (x+c)) := by
+  let f := rationalThresholdSuppression A rate b
+  let v := A*Real.exp (rate*(x-b))
+  let p := Real.exp (rate*a)
+  let q := Real.exp (rate*c)
+  have he (t : ℝ) : f (x+t) = 1-v*Real.exp (rate*t) := by
+    unfold f rationalThresholdSuppression v
+    rw [show rate*(x+t-b) = rate*(x-b)+rate*t by ring,Real.exp_add]
+    ring
+  have hx : f x = 1-v := rfl
+  have hxa : f (x+a) = 1-v*p := he a
+  have hxc : f (x+c) = 1-v*q := he c
+  have hxac : f (x+a+c) = 1-v*(p*q) := by
+    rw [add_assoc,he,mul_add,Real.exp_add]
+  have hv : 0 ≤ v := mul_nonneg hA (Real.exp_nonneg _)
+  have hp : 1 ≤ p := by
+    unfold p
+    rw [← Real.exp_zero]
+    exact Real.exp_le_exp.mpr (mul_nonneg hr ha)
+  have hq : 1 ≤ q := by
+    unfold q
+    rw [← Real.exp_zero]
+    exact Real.exp_le_exp.mpr (mul_nonneg hr hc)
+  have hprod : f x*f (x+a+c) ≤ f (x+a)*f (x+c) := by
+    rw [hx,hxa,hxc,hxac]
+    apply sub_nonneg.mp
+    calc
+      0 ≤ v*(p-1)*(q-1) := mul_nonneg (mul_nonneg hv (sub_nonneg.mpr hp)) (sub_nonneg.mpr hq)
+      _ = _ := by ring
+  have hpos (z : ℝ) (hz : z ≤ b) : 0 < f z :=
+    (rationalThresholdSuppression_bounds A rate b z hA hA1 hr hz).1
+  have h0 := hpos x (by linarith)
+  have h1 := hpos (x+a+c) hb
+  have h2 := hpos (x+a) (by linarith)
+  have h3 := hpos (x+c) (by linarith)
+  have hlog := Real.log_le_log (mul_pos h0 h1) hprod
+  rw [Real.log_mul h0.ne' h1.ne',Real.log_mul h2.ne' h3.ne'] at hlog
+  exact hlog
+
 theorem geometricThresholdSuppression_bounds (amplitude rate : ℝ) (cap a : Nat)
     (ha : 0 ≤ amplitude) (ha1 : amplitude < 1) (hr : 0 ≤ rate) :
     0 < geometricThresholdSuppression amplitude rate cap a ∧
       geometricThresholdSuppression amplitude rate cap a ≤ 1 := by
-  have he : Real.exp (-rate*((cap-a : Nat) : ℝ)) ≤ 1 := by
-    rw [← Real.exp_zero]
-    exact Real.exp_le_exp.mpr (mul_nonpos_of_nonpos_of_nonneg (neg_nonpos.mpr hr) (by positivity))
-  have h : amplitude*Real.exp (-rate*((cap-a : Nat) : ℝ)) ≤ amplitude := by
-    simpa only [mul_one] using mul_le_mul_of_nonneg_left he ha
-  have h0 : 0 ≤ amplitude*Real.exp (-rate*((cap-a : Nat) : ℝ)) :=
-    mul_nonneg ha (Real.exp_nonneg _)
-  unfold geometricThresholdSuppression
-  constructor <;> linarith
+  have h := rationalThresholdSuppression_bounds amplitude rate 0
+    (-((cap-a : Nat) : ℝ)) ha ha1 hr (neg_nonpos.mpr (by positivity))
+  unfold rationalThresholdSuppression at h
+  simpa only [sub_zero,mul_neg,neg_mul,geometricThresholdSuppression] using h
 
 theorem geometricThresholdSuppression_antitone (amplitude rate : ℝ) (cap i j : Nat)
     (ha : 0 ≤ amplitude) (hr : 0 ≤ rate) (hij : i ≤ j) :
@@ -1074,40 +1134,202 @@ theorem geometricThresholdSuppression_convex (amplitude rate : ℝ) (cap i j : N
     let f := geometricThresholdSuppression amplitude rate cap
     ; -Real.log (f (i+1))+Real.log (f i) ≤
       -Real.log (f (j+1))+Real.log (f j) := by
-  let f := geometricThresholdSuppression amplitude rate cap
-  let r := Real.exp (-rate)
-  have hr : 0 < r := Real.exp_pos _
-  have hr1 : r ≤ 1 := by
+  have hEq (k : Nat) (hk : k ≤ cap) :
+      geometricThresholdSuppression amplitude rate cap k =
+        rationalThresholdSuppression amplitude rate cap k := by
+    unfold geometricThresholdSuppression rationalThresholdSuppression
+    rw [Nat.cast_sub hk,show -rate*((cap : ℝ)-(k : ℝ)) =
+      rate*((k : ℝ)-(cap : ℝ)) by ring]
+  have hij' : (i : ℝ) ≤ j := by exact_mod_cast hij
+  have hj' : ((j+1 : Nat) : ℝ) ≤ cap := by exact_mod_cast (show j+1 ≤ cap by omega)
+  have h1 : (i : ℝ)+1+((j : ℝ)-i) = ((j+1 : Nat) : ℝ) := by push_cast; ring
+  have h2 : (i : ℝ)+1 = ((i+1 : Nat) : ℝ) := by push_cast; rfl
+  have h3 : (i : ℝ)+((j : ℝ)-i) = j := by ring
+  have h := rationalThresholdSuppression_exchange amplitude rate cap i 1 ((j : ℝ)-i)
+    ha ha1 hrate (by norm_num) (sub_nonneg.mpr hij') (by rw [h1]; exact hj')
+  change Real.log (rationalThresholdSuppression amplitude rate cap i) +
+      Real.log (rationalThresholdSuppression amplitude rate cap ((i : ℝ)+1+((j : ℝ)-i))) ≤
+    Real.log (rationalThresholdSuppression amplitude rate cap ((i : ℝ)+1)) +
+      Real.log (rationalThresholdSuppression amplitude rate cap ((i : ℝ)+((j : ℝ)-i))) at h
+  rw [h1,h2,h3,← hEq i (by omega),← hEq (j+1) (by omega),
+    ← hEq (i+1) (by omega),← hEq j (by omega)] at h
+  linarith only [h]
+
+/-- Rational packing of excess negative-log suppression costs. The
+    baseline at zero is charged separately for the support-size bound. -/
+theorem rationalThresholdPacking (A rate : ℝ) (b s : Rat) (xs : List Rat)
+    (hA : 0 ≤ A) (hA1 : A < 1) (hr : 0 ≤ rate) (hb : 0 < b) (hs : 0 ≤ s)
+    (hcap : ∀ a ∈ xs, 0 ≤ a ∧ a ≤ b) (hsum : xs.sum ≤ s) :
+    let f (a : Rat) := rationalThresholdSuppression A rate b a
+    let g (a : Rat) := Real.log (f 0)-Real.log (f a)
+    (xs.map g).sum ≤ (⌊s/b⌋ : ℤ)*g b+g (s-(⌊s/b⌋ : ℤ)*b) := by
+  let f (a : Rat) := rationalThresholdSuppression A rate b a
+  let g (a : Rat) := Real.log (f 0)-Real.log (f a)
+  apply rationalMajorizingCost_bound g xs b s hb hs _ _ _ hcap hsum
+  · intro a ha hab
+    have ha' : 0 ≤ (a : ℝ) := by exact_mod_cast ha
+    have hb' : (a : ℝ) ≤ b := by exact_mod_cast hab
+    have h0 := (rationalThresholdSuppression_bounds A rate b a hA hA1 hr hb').1
+    have hle : f a ≤ f 0 := by
+      unfold f rationalThresholdSuppression
+      push_cast
+      apply sub_le_sub_left
+      exact mul_le_mul_of_nonneg_left (Real.exp_le_exp.mpr
+        (mul_le_mul_of_nonneg_left (by linarith) hr)) hA
+    exact sub_nonneg.mpr (Real.log_le_log h0 hle)
+  · intro a r ha har hrb
+    have ha' : 0 ≤ (a : ℝ) := by exact_mod_cast ha
+    have hc' : 0 ≤ (r : ℝ)-(a : ℝ) := by exact_mod_cast sub_nonneg.mpr har
+    have hrb' : (r : ℝ) ≤ b := by exact_mod_cast hrb
+    have h := rationalThresholdSuppression_exchange A rate b 0 a ((r : ℝ)-a)
+      hA hA1 hr ha' hc' (by linarith)
+    have he : (0 : ℝ)+(a : ℝ)+((r : ℝ)-a) = r := by ring
+    rw [he,zero_add,zero_add] at h
+    dsimp [g,f]
+    push_cast
+    linarith
+  · intro a r hr0 hra hab
+    have h1 : 0 ≤ (a : ℝ)-(r : ℝ) := by exact_mod_cast sub_nonneg.mpr hra
+    have h2 : 0 ≤ (b : ℝ)-(a : ℝ) := by exact_mod_cast sub_nonneg.mpr hab
+    have h := rationalThresholdSuppression_exchange A rate b r ((a : ℝ)-r) ((b : ℝ)-a)
+      hA hA1 hr h1 h2 (by linarith)
+    have he1 : (r : ℝ)+(a-r) = a := by ring
+    have he2 : (r : ℝ)+(a-r)+(b-a) = b := by ring
+    have he3 : (r : ℝ)+(b-a) = r+b-a := by ring
+    rw [he2,he1,he3] at h
+    dsimp [g,f]
+    push_cast
+    linarith
+
+/-- Evaluate a packed rational allocation with at most one remainder.
+    Zero-sized coordinates are charged the limiting retention probability. -/
+def rationalThresholdSlack (p : Rat → Rat) (s b : Rat) (n : Nat) : Rat :=
+  let q := ⌊s/b⌋₊
+  let r := s-(q : Rat)*b
+  let extra := if r = 0 then 0 else p r
+  let zeros := n-q-(if r = 0 then 0 else 1)
+  productSlackUpper (productSlackUpper (repeatedSlackUpper (p b) q) extra)
+    (repeatedSlackUpper (p 0) zeros)
+
+theorem rationalThresholdSlack_sound (p : Rat → Rat) (A rate : ℝ)
+    (s b : Rat) (n : Nat) (xs : List Rat)
+    (hA : 0 ≤ A) (hA1 : A < 1) (hrate : 0 ≤ rate) (hb : 0 < b)
+    (hs : 0 ≤ s) (hsn : s ≤ n*b)
+    (hp : ∀ a, 0 ≤ p a ∧ p a ≤ 1)
+    (hf : ∀ a, 0 ≤ a → a ≤ b →
+      1-(p a : ℝ) ≤ rationalThresholdSuppression A rate b a)
+    (hcap : ∀ a ∈ xs, 0 ≤ a ∧ a ≤ b) (hsum : xs.sum ≤ s)
+    (hlen : xs.length ≤ n) :
+    let f (a : Rat) := rationalThresholdSuppression A rate b a
+    let d := rationalThresholdSlack p s b n
+    0 ≤ d ∧ d ≤ 1 ∧ 1-(d : ℝ) ≤ (xs.map f).prod := by
+  let f (a : Rat) := rationalThresholdSuppression A rate b a
+  let q : Nat := ⌊s/b⌋₊
+  let r : Rat := s-(q : Rat)*b
+  let extra := if r = 0 then (0 : Rat) else p r
+  let zeros := n-q-(if r = 0 then 0 else 1)
+  let w := if r = 0 then (1 : ℝ) else f r
+  have hqint : (q : Int) = ⌊s/b⌋ := Int.toNat_of_nonneg
+    (Int.le_floor.mpr (by simpa using div_nonneg hs hb.le))
+  have hqrat : (q : Rat) = (⌊s/b⌋ : Int) := by exact_mod_cast hqint
+  have hr0 : 0 ≤ r := by
     unfold r
-    rw [← Real.exp_zero]
-    exact Real.exp_le_exp.mpr (neg_nonpos.mpr hrate)
-  have hstep (a : Nat) (ha : a < cap) : r*f (a+1) = f a+r-1 := by
-    have hk : cap-a = cap-(a+1)+1 := by omega
-    have he : Real.exp (-rate*((cap-a : Nat) : ℝ)) =
-        Real.exp (-rate*((cap-(a+1) : Nat) : ℝ))*r := by
-      calc
-        _ = Real.exp (-rate*((cap-(a+1)+1 : Nat) : ℝ)) :=
-          congrArg (fun k : Nat => Real.exp (-rate*(k : ℝ))) hk
-        _ = _ := by push_cast; rw [mul_add,Real.exp_add,mul_one]
-    unfold f geometricThresholdSuppression
-    rw [he]
-    ring
-  have hi := hstep i (hij.trans_lt hj)
-  have hjs := hstep j hj
-  have hm : f j ≤ f i := geometricThresholdSuppression_antitone amplitude rate cap i j ha hrate hij
-  have hp : f i*f (j+1) ≤ f j*f (i+1) := by
-    apply (mul_le_mul_iff_right₀ hr).mp
-    nlinarith only [congrArg (fun v : ℝ => f i*v) hjs,
-      congrArg (fun v : ℝ => f j*v) hi,
-      mul_nonneg (sub_nonneg.mpr hm) (sub_nonneg.mpr hr1)]
-  have hpos (a : Nat) : 0 < f a :=
-    (geometricThresholdSuppression_bounds amplitude rate cap a ha ha1 hrate).1
-  have hl := Real.log_le_log (mul_pos (hpos i) (hpos (j+1))) hp
-  rw [Real.log_mul (ne_of_gt (hpos i)) (ne_of_gt (hpos (j+1))),
-    Real.log_mul (ne_of_gt (hpos j)) (ne_of_gt (hpos (i+1)))] at hl
-  change -Real.log (f (i+1))+Real.log (f i) ≤
-    -Real.log (f (j+1))+Real.log (f j)
-  linarith only [hl]
+    rw [hqrat]
+    exact sub_nonneg.mpr ((le_div_iff₀ hb).mp (Int.floor_le (s/b)))
+  have hrb : r < b := by
+    have h := (div_lt_iff₀ hb).mp (Int.lt_floor_add_one (s/b))
+    unfold r
+    rw [hqrat]
+    nlinarith
+  have hq : q ≤ n := Nat.floor_le_of_le ((div_le_iff₀ hb).mpr (by simpa [mul_comm] using hsn))
+  have hrq : r ≠ 0 → q < n := by
+    intro hne
+    by_contra! hh
+    have he : q = n := le_antisymm hq hh
+    have hrle : r ≤ 0 := by unfold r; rw [he]; linarith
+    exact hne (le_antisymm hrle hr0)
+  have hcount : q+(if r = 0 then 0 else 1)+zeros = n := by
+    by_cases hz : r = 0
+    · simp only [zeros,hz,ite_true,Nat.sub_zero,Nat.add_zero]
+      omega
+    · have hh := hrq hz
+      simp only [zeros,hz,ite_false]
+      omega
+  have hcountR : (q : ℝ)+((if r = 0 then 0 else 1 : Nat) : ℝ)+(zeros : ℝ) = n := by
+    exact_mod_cast hcount
+  have hpos (a : Rat) (ha : a ≤ b) : 0 < f a :=
+    (rationalThresholdSuppression_bounds A rate b a hA hA1 hrate (by exact_mod_cast ha)).1
+  have hf1 (a : Rat) (ha : a ≤ b) : f a ≤ 1 :=
+    (rationalThresholdSuppression_bounds A rate b a hA hA1 hrate (by exact_mod_cast ha)).2
+  have hfb := hpos b le_rfl
+  have hf0 := hpos 0 hb.le
+  have hfr := hpos r hrb.le
+  have hwp : 0 < w := by
+    unfold w
+    split
+    · norm_num
+    · exact hfr
+  let P := f b^q*w*f 0^zeros
+  have hP : 0 < P := mul_pos (mul_pos (pow_pos hfb _) hwp) (pow_pos hf0 _)
+  have hprod (ys : List Rat) (hy : ∀ a ∈ ys, 0 ≤ a ∧ a ≤ b) :
+      0 < (ys.map f).prod ∧ Real.log ((ys.map f).prod) =
+        (ys.map (fun a => Real.log (f a))).sum := by
+    induction ys with
+    | nil => simp
+    | cons a ys ih =>
+      have ha := hpos a (hy a (by simp)).2
+      obtain ⟨h1,h2⟩ := ih (fun x hx => hy x (List.mem_cons_of_mem _ hx))
+      simp only [List.map_cons,List.prod_cons,List.sum_cons]
+      exact ⟨mul_pos ha h1,by rw [Real.log_mul ha.ne' h1.ne',h2]⟩
+  let g (a : Rat) := Real.log (f 0)-Real.log (f a)
+  have hpack : (xs.map g).sum ≤ (q : ℝ)*g b+g r := by
+    have hh := rationalThresholdPacking A rate b s xs hA hA1 hrate hb hs hcap hsum
+    change _ ≤ (⌊s/b⌋ : ℤ)*g b+g (s-(⌊s/b⌋ : ℤ)*b) at hh
+    rw [← hqint] at hh
+    push_cast at hh
+    simpa only [g,f,r,Rat.cast_zero] using hh
+  have hsumlog (ys : List Rat) : (ys.map g).sum =
+      (ys.length : ℝ)*Real.log (f 0)-(ys.map (fun a => Real.log (f a))).sum := by
+    induction ys with
+    | nil => simp
+    | cons a ys ih =>
+      simp only [List.map_cons,List.sum_cons,List.length_cons,Nat.cast_add,Nat.cast_one,ih,g]
+      ring
+  have hlength : (xs.length : ℝ) ≤ n := by exact_mod_cast hlen
+  have hlog0 : Real.log (f 0) ≤ 0 := Real.log_nonpos hf0.le (hf1 0 hb.le)
+  have hN := mul_le_mul_of_nonpos_right hlength hlog0
+  have hlogP : Real.log P =
+      (q : ℝ)*Real.log (f b)+Real.log w+(zeros : ℝ)*Real.log (f 0) := by
+    unfold P
+    rw [Real.log_mul (mul_pos (pow_pos hfb _) hwp).ne' (pow_pos hf0 _).ne',
+      Real.log_mul (pow_pos hfb _).ne' hwp.ne',Real.log_pow,Real.log_pow]
+  have hPbound : P ≤ (xs.map f).prod := by
+    apply (Real.strictMonoOn_log.le_iff_le (Set.mem_Ioi.mpr hP)
+      (Set.mem_Ioi.mpr (hprod xs hcap).1)).mp
+    rw [hlogP,(hprod xs hcap).2]
+    rw [hsumlog] at hpack
+    unfold g at hpack
+    by_cases hz : r = 0
+    · simp only [hz,sub_self,add_zero] at hpack
+      simp only [w,hz,ite_true,Real.log_one,add_zero]
+      simp only [hz,ite_true,Nat.cast_zero,add_zero] at hcountR
+      nlinarith only [hpack,hN,congrArg (fun z : ℝ => z*Real.log (f 0)) hcountR]
+    · simp only [w,hz,ite_false]
+      simp only [hz,ite_false,Nat.cast_one] at hcountR
+      nlinarith only [hpack,hN,congrArg (fun z : ℝ => z*Real.log (f 0)) hcountR]
+  have repeatBound (a : Rat) (m : Nat) (ha : 0 ≤ a) (hab : a ≤ b) :=
+    thresholdRepeatBound (p a) (f a) m (hp a) (hf a ha hab)
+  have he : 0 ≤ extra ∧ extra ≤ 1 ∧ 1-(extra : ℝ) ≤ w := by
+    by_cases hz : r = 0
+    · simp [extra,w,hz]
+    · simpa [extra,w,hz] using
+        (show 0 ≤ p r ∧ p r ≤ 1 ∧ 1-(p r : ℝ) ≤ f r from
+          ⟨(hp _).1,(hp _).2,hf _ hr0 hrb.le⟩)
+  have hfirst := thresholdCombineBound (repeatedSlackUpper (p b) q) extra (f b^q) w
+    (repeatBound b q hb.le le_rfl) he
+  have hfinal := thresholdCombineBound _ _ (f b^q*w) (f 0^zeros) hfirst
+    (repeatBound 0 zeros le_rfl hb.le)
+  exact ⟨hfinal.1,hfinal.2.1,hfinal.2.2.trans hPbound⟩
 
 /-- The discrete Laplace envelope is exact. -/
 noncomputable def laplaceThresholdSuppression (num den T a : Nat) : ℝ :=
@@ -1198,9 +1420,9 @@ theorem discreteLaplaceThresholdSlack_sound (num den T l0 l1 linf : Nat)
 
 /-- Only nonzero, nonshared keys on the specified side consume its
     exclusive-key retention budget. -/
-def exclusiveMagnitudes (shared : A → Bool) (value : A → Int) (xs : List A) : List Nat :=
-  (xs.filter (fun a => !shared a && decide (value a ≠ 0))).map
-    (fun a => (value a).natAbs)
+def exclusiveMagnitudes [DecidableEq C] [Zero C] (shared : A → Bool)
+    (value : A → C) (mag : C → M) (xs : List A) : List M :=
+  (xs.filter (fun a => !shared a && decide (value a ≠ 0))).map (mag ∘ value)
 
 private theorem laplaceThresholdSuppression_le (num den : Nat)
     (hn : 0 < num) (hd : 0 < den) (threshold x : Int)
@@ -1227,28 +1449,29 @@ private theorem laplaceThresholdSuppression_le (num den : Nat)
 
 /-- The optimized retention slack lower bounds the product of actual
     suppression probabilities. Absent keys contribute exactly one. -/
-theorem discreteExclusive_product (noise : Int → Sampler (Option B))
-    (shared : A → Bool) (value : A → Int) (xs : List A)
-    (f : Nat → ℝ) (d : Rat) (linf : Nat)
+theorem exclusive_product [DecidableEq C] [Zero C] [Zero M] [LinearOrder M]
+    (noise : C → Sampler (Option B)) (mag : C → M)
+    (shared : A → Bool) (value : A → C) (xs : List A)
+    (f : M → ℝ) (d : Rat) (linf : M)
     (hd0 : 0 ≤ d) (hd1 : d ≤ 1)
-    (hpos : ∀ a, 0 ≤ f a)
+    (hpos : ∀ a, a ≤ linf → 0 ≤ f a)
     (hz0 : (noise 0).law none = 1)
-    (hsuppress : ∀ x : Int, x.natAbs ≤ linf →
-      ENNReal.ofReal (f x.natAbs) ≤ (noise x).law none)
-    (hcap : ∀ a ∈ exclusiveMagnitudes shared value xs, 0 < a ∧ a ≤ linf)
-    (hbound : 1-(d : ℝ) ≤ ((exclusiveMagnitudes shared value xs).map f).prod) :
+    (hsuppress : ∀ x : C, mag x ≤ linf →
+      ENNReal.ofReal (f (mag x)) ≤ (noise x).law none)
+    (hcap : ∀ a ∈ exclusiveMagnitudes shared value mag xs, 0 < a ∧ a ≤ linf)
+    (hbound : 1-(d : ℝ) ≤ ((exclusiveMagnitudes shared value mag xs).map f).prod) :
     0 ≤ d ∧ d ≤ 1 ∧
     1-slack d ≤ (xs.map (fun a => if shared a then 1 else
       (noise (value a)).law none)).prod := by
   let w (a : A) : ℝ≥0∞ := (noise (value a)).law none
   have hprod (ys : List A)
-      (hc : ∀ a ∈ exclusiveMagnitudes shared value ys, 0 < a ∧ a ≤ linf) :
-      ENNReal.ofReal ((exclusiveMagnitudes shared value ys).map f).prod ≤
+      (hc : ∀ a ∈ exclusiveMagnitudes shared value mag ys, 0 < a ∧ a ≤ linf) :
+      ENNReal.ofReal ((exclusiveMagnitudes shared value mag ys).map f).prod ≤
         (ys.map (fun a => if shared a then 1 else w a)).prod := by
     induction ys with
     | nil => simp [exclusiveMagnitudes]
     | cons a ys ih =>
-      have htail : ∀ v ∈ exclusiveMagnitudes shared value ys, 0 < v ∧ v ≤ linf := by
+      have htail : ∀ v ∈ exclusiveMagnitudes shared value mag ys, 0 < v ∧ v ≤ linf := by
         intro v hv
         apply hc v
         obtain ⟨k,hk,rfl⟩ := List.mem_map.mp hv
@@ -1262,16 +1485,16 @@ theorem discreteExclusive_product (noise : Int → Sampler (Option B))
       | false =>
         by_cases hz : value a = 0
         · simpa [exclusiveMagnitudes,hsh,hz,w,hz0] using hrest
-        · have hm : (value a).natAbs ∈ exclusiveMagnitudes shared value (a::ys) := by
-            simp [exclusiveMagnitudes,hsh,hz]
+        · have hm : mag (value a) ∈ exclusiveMagnitudes shared value mag (a::ys) := by
+            simp [exclusiveMagnitudes,hsh,hz,Function.comp_def]
           have hmag := (hc _ hm).2
-          have hhead : ENNReal.ofReal (f (value a).natAbs) ≤ w a :=
+          have hhead : ENNReal.ofReal (f (mag (value a))) ≤ w a :=
             hsuppress (value a) hmag
-          have hf : 0 ≤ f (value a).natAbs :=
-            hpos _
+          have hf : 0 ≤ f (mag (value a)) :=
+            hpos _ hmag
           simp only [exclusiveMagnitudes,List.filter_cons,hsh,Bool.not_false,hz,
             ne_eq,not_false_eq_true,decide_true,Bool.and_true,ite_true,List.map_cons,
-            List.prod_cons,Bool.false_eq_true,ite_false] at hrest ⊢
+            List.prod_cons,Bool.false_eq_true,ite_false,Function.comp_apply] at hrest ⊢
           rw [ENNReal.ofReal_mul hf]
           exact mul_le_mul' hhead hrest
   refine ⟨hd0,hd1,?_⟩
@@ -1332,19 +1555,23 @@ theorem thresholdAligned_mixture (p q : A → Sampler (Option B))
 /-- The aligned discrete Laplace mechanism is a mixture of an ordinary
     private shared-support release and an exceptional exclusive-key
     release. All bounds depend only on joint contribution sensitivities. -/
-theorem thresholdAlignedDiscrete_mixture (noise : Int → Sampler (Option B))
-    (xs : List A) (left right : A → Int) (l0 l1 linf : Nat)
-    (suppression : Nat → ℝ) (d : Rat)
+theorem thresholdAlignedMajorized_mixture [DecidableEq C] [Zero C]
+    [AddCommMonoid M] [LinearOrder M] [IsOrderedAddMonoid M]
+    (noise : C → Sampler (Option B)) (mag : C → M) (dist : C → C → M) (cost : M → M)
+    (hdist0 : ∀ x, dist x 0 = mag x) (hdistcomm : ∀ x y, dist x y = dist y x)
+    (hcostnonneg : ∀ x y, 0 ≤ cost (dist x y)) (hmagpos : ∀ x, x ≠ 0 → 0 < mag x)
+    (xs : List A) (left right : A → C) (l0 : Nat) (l1 linf : M)
+    (suppression : M → ℝ) (d : Rat)
     (hnorm : ∀ x, (noise x).Normalized) (hz : (noise 0).law none = 1)
-    (hpos : ∀ a, 0 ≤ suppression a)
-    (hsuppress : ∀ x : Int, x.natAbs ≤ linf →
-      ENNReal.ofReal (suppression x.natAbs) ≤ (noise x).law none)
-    (hslack : ∀ mags : List Nat, (∀ a ∈ mags, 0 < a ∧ a ≤ linf) →
-      mags.length ≤ l0 → mags.sum ≤ l1 →
+    (hpos : ∀ a, a ≤ linf → 0 ≤ suppression a)
+    (hsuppress : ∀ x : C, mag x ≤ linf →
+      ENNReal.ofReal (suppression (mag x)) ≤ (noise x).law none)
+    (hslack : ∀ mags : List M, (∀ a ∈ mags, 0 < a ∧ a ≤ linf) →
+      mags.length ≤ l0 → (mags.map cost).sum ≤ l1 →
       0 ≤ d ∧ d ≤ 1 ∧ 1-(d : ℝ) ≤ (mags.map suppression).prod)
-    (hcost : (xs.map (fun a => (left a-right a).natAbs)).sum ≤ l1)
+    (hcost : (xs.map (fun a => cost (dist (left a) (right a)))).sum ≤ l1)
     (hcount : (xs.filter (fun a => decide (left a ≠ right a))).length ≤ l0)
-    (hcap : ∀ a ∈ xs, (left a-right a).natAbs ≤ linf)
+    (hcap : ∀ a ∈ xs, dist (left a) (right a) ≤ linf)
     (H : Law (List (Option B)) → Law (List (Option B)) → Prop)
     (hcore : H
       (vectorNoise (fun a => if decide (left a ≠ 0 ∧ right a ≠ 0)
@@ -1355,11 +1582,11 @@ theorem thresholdAlignedDiscrete_mixture (noise : Int → Sampler (Option B))
       (vectorNoise (noise ∘ right) xs).law H := by
   classical
   let shared (a : A) := decide (left a ≠ 0 ∧ right a ≠ 0)
-  have hside (f g : A → Int)
+  have hside (f g : A → C)
       (hshared : ∀ a, shared a = decide (f a ≠ 0 ∧ g a ≠ 0))
-      (hc : (xs.map (fun a => (f a-g a).natAbs)).sum ≤ l1)
+      (hc : (xs.map (fun a => cost (dist (f a) (g a)))).sum ≤ l1)
       (hcnt : (xs.filter (fun a => decide (f a ≠ g a))).length ≤ l0)
-      (hm : ∀ a ∈ xs, (f a-g a).natAbs ≤ linf) :
+      (hm : ∀ a ∈ xs, dist (f a) (g a) ≤ linf) :
       0 ≤ d ∧ d ≤ 1 ∧
       1-slack d ≤ (xs.map (fun a => if shared a then 1 else (noise (f a)).law none)).prod := by
     have hactive (a : A)
@@ -1370,26 +1597,26 @@ theorem thresholdAlignedDiscrete_mixture (noise : Int → Sampler (Option B))
       · by_cases hg : g a = 0
         · exact ⟨hf,hg⟩
         · simp [hshared a,hf,hg] at ha
-    have hmag : ∀ n ∈ exclusiveMagnitudes shared f xs, 0 < n ∧ n ≤ linf := by
+    have hmag : ∀ n ∈ exclusiveMagnitudes shared f mag xs, 0 < n ∧ n ≤ linf := by
       intro n h
       obtain ⟨a,ha,rfl⟩ := List.mem_map.mp h
       obtain ⟨hin,hact⟩ := List.mem_filter.mp ha
       obtain ⟨hf,hg⟩ := hactive a hact
-      have hp : 0 < (f a).natAbs := by omega
-      exact ⟨hp,by simpa [hg] using hm a hin⟩
+      have hp : 0 < mag (f a) := hmagpos _ hf
+      exact ⟨hp,by simpa only [hg,hdist0,Function.comp_apply] using hm a hin⟩
     have hlist (ys : List A) :
-        (exclusiveMagnitudes shared f ys).length ≤
+        (exclusiveMagnitudes shared f mag ys).length ≤
           (ys.filter (fun a => decide (f a ≠ g a))).length ∧
-        (exclusiveMagnitudes shared f ys).sum ≤
-          (ys.map (fun a => (f a-g a).natAbs)).sum := by
+        ((exclusiveMagnitudes shared f mag ys).map cost).sum ≤
+          (ys.map (fun a => cost (dist (f a) (g a)))).sum := by
       induction ys with
       | nil => simp [exclusiveMagnitudes]
       | cons a ys ih =>
         let act (a : A) := !shared a && decide (f a ≠ 0)
         let diff (a : A) := decide (f a ≠ g a)
-        have hex : exclusiveMagnitudes shared f (a::ys) =
-            (if act a then (f a).natAbs :: exclusiveMagnitudes shared f ys
-              else exclusiveMagnitudes shared f ys) := by
+        have hex : exclusiveMagnitudes shared f mag (a::ys) =
+            (if act a then mag (f a) :: exclusiveMagnitudes shared f mag ys
+              else exclusiveMagnitudes shared f mag ys) := by
           unfold exclusiveMagnitudes
           rw [List.filter_cons]
           change (List.map _ (if act a then a :: ys.filter act else ys.filter act)) = _
@@ -1398,12 +1625,12 @@ theorem thresholdAlignedDiscrete_mixture (noise : Int → Sampler (Option B))
           | true => simp only [ite_true,List.map_cons]; rfl
         have hdiff : (List.filter diff (a::ys)) =
             if diff a then a :: ys.filter diff else ys.filter diff := List.filter_cons
-        change (exclusiveMagnitudes shared f (a::ys)).length ≤
+        change (exclusiveMagnitudes shared f mag (a::ys)).length ≤
           (List.filter diff (a::ys)).length ∧
-          (exclusiveMagnitudes shared f (a::ys)).sum ≤
-            ((a::ys).map (fun a => (f a-g a).natAbs)).sum
+          ((exclusiveMagnitudes shared f mag (a::ys)).map cost).sum ≤
+            ((a::ys).map (fun a => cost (dist (f a) (g a)))).sum
         rw [hex,hdiff,List.map_cons,List.sum_cons]
-        change (exclusiveMagnitudes shared f ys).length ≤ (ys.filter diff).length ∧ _ at ih
+        change (exclusiveMagnitudes shared f mag ys).length ≤ (ys.filter diff).length ∧ _ at ih
         cases ha : act a with
         | true =>
           obtain ⟨hf,hg⟩ := hactive a ha
@@ -1411,25 +1638,25 @@ theorem thresholdAlignedDiscrete_mixture (noise : Int → Sampler (Option B))
             unfold diff
             exact decide_eq_true (by simpa [hg] using hf)
           rw [he]
-          simp only [ite_true,List.length_cons,List.sum_cons,hg,sub_zero]
-          exact ⟨Nat.succ_le_succ ih.1,Nat.add_le_add_left ih.2 _⟩
+          simp only [ite_true,List.length_cons,List.map_cons,List.sum_cons,hg,hdist0]
+          exact ⟨Nat.succ_le_succ ih.1,add_le_add_right ih.2 _⟩
         | false =>
           simp only [Bool.false_eq_true,ite_false]
-          have hlen : (exclusiveMagnitudes shared f ys).length ≤
+          have hlen : (exclusiveMagnitudes shared f mag ys).length ≤
               (if diff a then a :: ys.filter diff else ys.filter diff).length := by
             cases hh : diff a with
             | false => simpa only [Bool.false_eq_true,ite_false] using ih.1
             | true =>
               simp only [ite_true,List.length_cons]
               exact ih.1.trans (Nat.le_succ _)
-          exact ⟨hlen,ih.2.trans (Nat.le_add_left _ _)⟩
+          exact ⟨hlen,ih.2.trans (by simpa only [zero_add] using add_le_add_left (hcostnonneg (f a) (g a)) _)⟩
     have hb := hlist xs
-    obtain ⟨hd0,hd1,hbound⟩ := hslack (exclusiveMagnitudes shared f xs)
+    obtain ⟨hd0,hd1,hbound⟩ := hslack (exclusiveMagnitudes shared f mag xs)
       hmag (hb.1.trans hcnt) (hb.2.trans hc)
-    exact discreteExclusive_product noise shared f xs suppression d linf
+    exact exclusive_product noise mag shared f xs suppression d linf
       hd0 hd1 hpos hz hsuppress hmag hbound
   have hleft := hside left right (fun _ => rfl) hcost hcount hcap
-  have hdist (a : A) : (right a-left a).natAbs = (left a-right a).natAbs := by omega
+  have hdist (a : A) : dist (right a) (left a) = dist (left a) (right a) := hdistcomm _ _
   have hright := hside right left (fun a => by simp [shared,and_comm])
     (by simpa only [hdist] using hcost)
     (by simpa [ne_comm] using hcount)
@@ -1456,118 +1683,19 @@ theorem thresholdAlignedLaplace_mixture (num den : Nat) (hn : 0 < num) (hd : 0 <
       (fun u v => ∀ event, u.mass event ≤
         ENNReal.ofReal (Real.exp ((den : ℝ)*(l1 : ℝ)/num))*v.mass event) := by
   let noise := integerThresholdAt (laplaceAt num den hn hd) threshold
-  exact thresholdAlignedDiscrete_mixture noise xs left right l0 l1 linf
+  exact thresholdAlignedMajorized_mixture noise Int.natAbs (fun x y : Int => (x-y).natAbs) id
+    (fun x => by simp) (fun x y => by omega) (fun _ _ => Nat.zero_le _)
+    (fun x hx => by omega) xs left right l0 l1 linf
     (laplaceThresholdSuppression num den threshold.natAbs)
     (discreteLaplaceThresholdSlack num den threshold.natAbs l0 l1 linf)
     (fun _ => integerThresholdAt_normalized _ (laplaceAt_normalized num den hn hd) _ _)
     (by simp [noise,integerThresholdAt,Sampler.law_pure])
-    (fun _ => (laplaceThresholdSuppression_bounds num den threshold.natAbs _ hn).1.le)
+    (fun _ _ => (laplaceThresholdSuppression_bounds num den threshold.natAbs _ hn).1.le)
     (fun x hx => laplaceThresholdSuppression_le num den hn hd threshold x (hx.trans ht))
     (fun mags hm hl hs => discreteLaplaceThresholdSlack_sound num den threshold.natAbs
-      l0 l1 linf hn hd ht mags hm hl hs)
+      l0 l1 linf hn hd ht mags hm hl (by simpa only [List.map_id] using hs))
     hcost hcount hcap _
     (thresholdSharedLaplace_bound num den hn hd threshold xs left right l1 hcost)
-
-/-- Bound exclusive-coordinate suppression with a uniform tail bound.
-    Only changed coordinates can be exclusive and nonzero. -/
-theorem thresholdExclusive_uniform [DecidableEq C] [Zero C] (noise : C → Sampler (Option B))
-    (left right : A → C) (xs : List A) (p : Rat)
-    (hzero : (noise 0).law none = 1)
-    (hbound : ∀ a ∈ xs, left a ≠ 0 → right a = 0 →
-      1-slack p ≤ (noise (left a)).law none) :
-    (1-slack p)^((xs.filter (fun a => decide (left a ≠ right a))).length) ≤
-      (xs.map (fun a => if decide (left a ≠ 0 ∧ right a ≠ 0) then 1
-        else (noise (left a)).law none)).prod := by
-  let w (a : A) : ℝ≥0∞ :=
-    if decide (left a ≠ 0 ∧ right a ≠ 0) then 1 else (noise (left a)).law none
-  let q : ℝ≥0∞ := 1-slack p
-  have hq : q ≤ 1 := tsub_le_self
-  change q^((xs.filter (fun a => decide (left a ≠ right a))).length) ≤ (xs.map w).prod
-  induction xs with
-  | nil => simp
-  | cons a ys ih =>
-    have htail := ih (fun b hb => hbound b (List.mem_cons_of_mem _ hb))
-    rw [List.map_cons,List.prod_cons,List.filter_cons]
-    by_cases he : left a = right a
-    · have hw : w a = 1 := by
-        by_cases hz : left a = 0
-        · simp [w,hz,hzero]
-        · simp [w,he.symm,hz]
-      have hf : decide (left a ≠ right a) = false := decide_eq_false (fun h => h he)
-      rw [hf]
-      simpa only [Bool.false_eq_true,ite_false,hw,one_mul] using htail
-    · have hw : q ≤ w a := by
-        by_cases hl : left a = 0
-        · simpa [w,hl,hzero] using hq
-        · by_cases hr : right a = 0
-          · have hew : w a = (noise (left a)).law none := by simp [w,hr]
-            rw [hew]
-            exact hbound a (by simp) hl hr
-          · simpa [w,hl,hr] using hq
-      simp only [he,ne_eq,not_false_eq_true,decide_true,ite_true,List.length_cons,pow_succ']
-      exact mul_le_mul' hw htail
-
-theorem thresholdRepeatedSlack_sound (p : Rat) (l0 : Nat) (hp : 0 ≤ p) (hp1 : p ≤ 1) :
-    let d := repeatedSlackUpper p l0
-    0 ≤ d ∧ d ≤ 1 ∧ 1-slack d ≤ (1-slack p)^l0 := by
-  let d := repeatedSlackUpper p l0
-  have h := repeatedSlackUpper_sound p l0 hp hp1
-  have hpow : 0 ≤ (1-p)^l0 := pow_nonneg (sub_nonneg.mpr hp1) _
-  have hd : 0 ≤ d :=
-    (sub_nonneg.mpr (pow_le_one₀ (sub_nonneg.mpr hp1) (by linarith))).trans h.1
-  have hdR : 1-(d : ℝ) ≤ (1-(p : ℝ))^l0 := by
-    have he : 1-d ≤ (1-p)^l0 := by
-      have hh : 1-(1-p)^l0 ≤ d := h.1
-      linarith
-    exact_mod_cast he
-  have hw (a : Rat) (ha : 0 ≤ a) :
-      1-slack a = ENNReal.ofReal (1-(a : ℝ)) := by
-    unfold slack
-    rw [ENNReal.ofReal_sub _ (by exact_mod_cast ha),ENNReal.ofReal_one]
-  refine ⟨hd,h.2,?_⟩
-  rw [hw d hd,hw p hp,← ENNReal.ofReal_pow (by exact_mod_cast sub_nonneg.mpr hp1)]
-  exact ENNReal.ofReal_le_ofReal hdR
-
-/-- Uniform exclusive-coordinate accounting is independent of the
-    coordinate carrier and of the privacy relation on shared support. -/
-theorem thresholdUniform_mixture [DecidableEq C] [Zero C]
-    (noise : C → Sampler (Option B)) (left right : A → C)
-    (xs : List A) (p : Rat) (l0 : Nat) (hp : 0 ≤ p) (hp1 : p ≤ 1)
-    (hnrm : ∀ a, (noise a).Normalized) (hz : (noise 0).law none = 1)
-    (hcount : (xs.filter (fun a => decide (left a ≠ right a))).length ≤ l0)
-    (hl : ∀ a ∈ xs, left a ≠ 0 → right a = 0 → 1-slack p ≤ (noise (left a)).law none)
-    (hr : ∀ a ∈ xs, right a ≠ 0 → left a = 0 → 1-slack p ≤ (noise (right a)).law none)
-    (H : Law (List (Option B)) → Law (List (Option B)) → Prop)
-    (hcore : H
-      (vectorNoise (fun a => if decide (left a ≠ 0 ∧ right a ≠ 0)
-        then noise (left a) else Sampler.pure none) xs).law
-      (vectorNoise (fun a => if decide (left a ≠ 0 ∧ right a ≠ 0)
-        then noise (right a) else Sampler.pure none) xs).law) :
-    WithMixture (repeatedSlackUpper p l0) (vectorNoise (noise ∘ left) xs).law
-      (vectorNoise (noise ∘ right) xs).law H := by
-  let shared (a : A) := decide (left a ≠ 0 ∧ right a ≠ 0)
-  let d := repeatedSlackUpper p l0
-  obtain ⟨hd0,hd1,hslack⟩ := thresholdRepeatedSlack_sound p l0 hp hp1
-  have hside (f g : A → C)
-      (hc : (xs.filter (fun a => decide (f a ≠ g a))).length ≤ l0)
-      (hm : ∀ a ∈ xs, f a ≠ 0 → g a = 0 → 1-slack p ≤ (noise (f a)).law none) :
-      1-slack d ≤ (xs.map (fun a => if decide (f a ≠ 0 ∧ g a ≠ 0)
-        then 1 else (noise (f a)).law none)).prod := by
-    have hb := thresholdExclusive_uniform noise f g xs p hz hm
-    obtain ⟨n,he⟩ := Nat.exists_eq_add_of_le hc
-    apply hslack.trans
-    apply le_trans _ hb
-    rw [he,pow_add]
-    calc
-      _ ≤ (1-slack p)^((xs.filter (fun a => decide (f a ≠ g a))).length)*1 :=
-        mul_le_mul' le_rfl (pow_le_one₀ (by positivity) tsub_le_self)
-      _ = _ := mul_one _
-  exact thresholdAligned_mixture (noise ∘ left) (noise ∘ right) shared xs
-    (fun a => (noise (left a)).law none) (fun a => (noise (right a)).law none)
-    d hd0 hd1 (fun _ => hnrm _) (fun _ => hnrm _)
-    (fun _ _ _ => le_rfl) (fun _ _ _ => le_rfl) (hside left right hcount hl)
-    (by simpa [shared,and_comm] using hside right left (by simpa [ne_comm] using hcount) hr)
-    H hcore
 
 /-- A tangent bound on the squared Gaussian tail exponent gives a
     geometric retention envelope, equal to the existing bound at the
@@ -1762,16 +1890,18 @@ theorem thresholdAlignedGaussianMajorized_mixture (num den : Nat)
       (ZCDP.Holds rho) := by
   let noise := integerThresholdAt (gaussianAt num den hn hd) threshold
   obtain ⟨ha,ha1,hr⟩ := gaussianThresholdEnvelope_params num den threshold.natAbs linf
-  exact thresholdAlignedDiscrete_mixture noise xs left right l0 l1 linf
+  exact thresholdAlignedMajorized_mixture noise Int.natAbs (fun x y : Int => (x-y).natAbs) id
+    (fun x => by simp) (fun x y => by omega) (fun _ _ => Nat.zero_le _)
+    (fun x hx => by omega) xs left right l0 l1 linf
     (gaussianThresholdSuppression num den threshold.natAbs linf)
     (discreteGaussianMajorizedSlack num den threshold.natAbs l0 l1 linf)
     (fun _ => integerThresholdAt_normalized _ (fun _ =>
       Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)) _ _)
     (by simp [noise,integerThresholdAt,Sampler.law_pure])
-    (fun a => (geometricThresholdSuppression_bounds _ _ _ a ha ha1 hr).1.le)
+    (fun a _ => (geometricThresholdSuppression_bounds _ _ _ a ha ha1 hr).1.le)
     (fun x hx => gaussianThresholdSuppression_le num den hn hd threshold x linf hx ht)
     (fun mags hm hl hs => discreteGaussianMajorizedSlack_sound num den threshold.natAbs
-      l0 l1 linf mags hm hl hs)
+      l0 l1 linf mags hm hl (by simpa only [List.map_id] using hs))
     hL1 hcount hcap _ (thresholdSharedGaussian_bound num den hn hd threshold xs left right rho hcost)
 
 /-- Transfer a guarantee on zero-padded coordinates to the canonical

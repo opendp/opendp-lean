@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Measurements.FloatMapAlignment
+public import FloatLib.Numerics.Enclosure.Rational.Sqrt
 public meta import Mathlib.Analysis.SpecialFunctions.Gaussian.GaussianIntegral
 public meta import Mathlib.MeasureTheory.Integral.Bochner.Basic
 
@@ -171,11 +172,50 @@ def continuousThresholdTailUpper (gaussian : Bool) (scale gap : Rat) : Rat :=
   min 1 (max 0 (if gaussian then gaussianTailUpper (gap/scale)
     else shiftedExpUpper (-(gap/scale))/2))
 
-theorem continuousThresholdAt_suppression (fmt : ReleaseFormat) (gaussian : Bool)
+noncomputable def continuousThresholdTail (gaussian : Bool) (r : ℝ) : ℝ :=
+  if gaussian then FloatLib.Numerics.erfc (Real.sqrt (1/2)*r)/2
+  else Real.exp (-r)/2
+
+theorem continuousThresholdTail_bounds (gaussian : Bool) (r : ℝ) (hr : 0 ≤ r) :
+    0 ≤ continuousThresholdTail gaussian r ∧ continuousThresholdTail gaussian r ≤ 1/2 := by
+  cases gaussian
+  · simp only [continuousThresholdTail,Bool.false_eq_true,ite_false]
+    have h := Real.exp_le_exp.mpr (neg_nonpos.mpr hr)
+    rw [Real.exp_zero] at h
+    exact ⟨by positivity,by linarith⟩
+  · simp only [continuousThresholdTail,ite_true]
+    have h := FloatLib.Numerics.erf_nonneg (mul_nonneg (Real.sqrt_nonneg (1/2 : ℝ)) hr)
+    have hp := FloatLib.Numerics.erfc_pos (Real.sqrt (1/2)*r)
+    refine ⟨by linarith,?_⟩
+    unfold FloatLib.Numerics.erfc
+    linarith
+
+theorem continuousThresholdTailUpper_sound (gaussian : Bool) (scale gap : Rat)
+    (hs : 0 < scale) (hg : 0 ≤ gap) :
+    continuousThresholdTail gaussian ((gap/scale : Rat) : ℝ) ≤
+      (continuousThresholdTailUpper gaussian scale gap : ℝ) := by
+  let r := gap/scale
+  have hr : 0 ≤ r := div_nonneg hg hs.le
+  have hr' : 0 ≤ (r : ℝ) := by exact_mod_cast hr
+  have hh := (continuousThresholdTail_bounds gaussian r hr').2
+  unfold continuousThresholdTailUpper
+  rw [Rat.cast_min,Rat.cast_max,Rat.cast_one,Rat.cast_zero]
+  apply le_min (hh.trans (by norm_num))
+  apply le_trans _ (le_max_right _ _)
+  cases gaussian
+  · simp only [continuousThresholdTail,Bool.false_eq_true,ite_false,Rat.cast_div]
+    have h := shiftedExpUpper_sound (-r)
+    rw [Rat.cast_neg] at h
+    linarith
+  · simp only [continuousThresholdTail,ite_true]
+    exact gaussianTailUpper_sound r hr
+
+theorem continuousThresholdRetention_bound (fmt : ReleaseFormat) (gaussian : Bool)
     (scale threshold x a : Rat) (hs : 0 < scale) (hx : |x| ≤ a)
     (ht : a ≤ |threshold|) :
-    1-slack (continuousThresholdTailUpper gaussian scale (|threshold|-a)) ≤
-      (continuousThresholdAt fmt gaussian scale threshold x).law none := by
+    Law.mass (Sampler.continuousRelease fmt gaussian x scale).law
+      (continuousThresholdKeep fmt threshold) ≤
+      ENNReal.ofReal (continuousThresholdTail gaussian (((|threshold|-a)/scale : Rat) : ℝ)) := by
   classical
   let p := Sampler.continuousRelease fmt gaussian x scale
   let t := releaseReal fmt (threshold : ℝ)
@@ -220,8 +260,6 @@ theorem continuousThresholdAt_suppression (fmt : ReleaseFormat) (gaussian : Bool
       split <;> simp_all
   have hmass := Sampler.continuousRelease_threshold_bound fmt gaussian upper x threshold scale hs
     hloc g hg hg1 hkeep
-  have ha : 0 ≤ a := (abs_nonneg x).trans hx
-  have hgap : 0 ≤ |threshold|-a := sub_nonneg.mpr ht
   have hd : |threshold|-a ≤ |x-threshold| := by
     have h := abs_add_le (threshold-x) x
     rw [sub_add_cancel,abs_sub_comm threshold x] at h
@@ -230,53 +268,104 @@ theorem continuousThresholdAt_suppression (fmt : ReleaseFormat) (gaussian : Bool
       |((x : ℝ)-(threshold : ℝ))/(scale : ℝ)| := by
     rw [abs_div,abs_of_pos (by exact_mod_cast hs : 0 < (scale : ℝ))]
     exact div_le_div_of_nonneg_right (by exact_mod_cast hd) (by positivity)
-  have hbound : Law.mass p.law (continuousThresholdKeep fmt threshold) ≤
-      slack (continuousThresholdTailUpper gaussian scale (|threshold|-a)) := by
-    rw [hsum]
-    unfold continuousThresholdTailUpper slack
-    rw [Rat.cast_min,Rat.cast_max,Rat.cast_one,Rat.cast_zero,ENNReal.ofReal_min]
+  rw [hsum]
+  have hreal' : (((|threshold|-a)/scale : Rat) : ℝ) ≤
+      |((x : ℝ)-(threshold : ℝ))/(scale : ℝ)| := by
+    rw [Rat.cast_div]
+    exact hreal
+  cases gaussian
+  · simp only [continuousThresholdTail,Bool.false_eq_true,ite_false] at hmass ⊢
+    apply hmass.trans
+    rw [← ENNReal.ofReal_mul (Real.exp_nonneg _)]
+    apply ENNReal.ofReal_le_ofReal
+    have h := Real.exp_le_exp.mpr (neg_le_neg hreal')
+    linarith
+  · simp only [continuousThresholdTail,ite_true]
+    apply (continuousGaussianThresholdTail_bound fmt upper x threshold scale hs
+      hloc g hg hg1 hkeep).trans
+    apply ENNReal.ofReal_le_ofReal
+    have h := FloatLib.Numerics.strictMono_erf.monotone
+      (mul_le_mul_of_nonneg_left hreal' (Real.sqrt_nonneg (1/2)))
+    unfold FloatLib.Numerics.erfc
+    linarith
+
+/-- Certified cap amplitude and tangent decay, with exact rational
+    scale and threshold. -/
+def continuousThresholdAmplitude (gaussian : Bool) (scale threshold b : Rat) : Rat :=
+  min (1/2) (continuousThresholdTailUpper gaussian scale (|threshold|-b))
+
+def continuousThresholdRate (gaussian : Bool) (scale threshold b : Rat) : Rat :=
+  if gaussian then (|threshold|-b)/scale^2 else 1/scale
+
+def continuousThresholdEnvelope (gaussian : Bool) (scale threshold b a : Rat) : Rat :=
+  min 1 (max 0 (continuousThresholdAmplitude gaussian scale threshold b *
+    shiftedExpUpper (continuousThresholdRate gaussian scale threshold b*(a-b))))
+
+theorem continuousThresholdAmplitude_bounds (gaussian : Bool) (scale threshold b : Rat) :
+    0 ≤ continuousThresholdAmplitude gaussian scale threshold b ∧
+      continuousThresholdAmplitude gaussian scale threshold b ≤ 1/2 :=
+  ⟨le_min (by norm_num) (le_min (by norm_num) (le_max_left _ _)),min_le_left _ _⟩
+
+theorem continuousThresholdRate_nonneg (gaussian : Bool) (scale threshold b : Rat)
+    (hs : 0 < scale) (ht : b ≤ |threshold|) :
+    0 ≤ continuousThresholdRate gaussian scale threshold b := by
+  cases gaussian
+  · exact div_nonneg zero_le_one hs.le
+  · exact div_nonneg (sub_nonneg.mpr ht) (sq_nonneg _)
+
+theorem continuousThresholdAt_geometric_suppression (fmt : ReleaseFormat) (gaussian : Bool)
+    (scale threshold x a b : Rat) (hs : 0 < scale) (hx : |x| ≤ a)
+    (hab : a ≤ b) (ht : b ≤ |threshold|) :
+    ENNReal.ofReal (rationalThresholdSuppression
+      (continuousThresholdAmplitude gaussian scale threshold b : ℝ)
+      (continuousThresholdRate gaussian scale threshold b : ℝ) b a) ≤
+      (continuousThresholdAt fmt gaussian scale threshold x).law none := by
+  let A := continuousThresholdAmplitude gaussian scale threshold b
+  let rate := continuousThresholdRate gaussian scale threshold b
+  let u : Rat := (|threshold|-b)/scale
+  let v : Rat := (|threshold|-a)/scale
+  have hu : 0 ≤ u := div_nonneg (sub_nonneg.mpr ht) hs.le
+  have huv : u ≤ v := div_le_div_of_nonneg_right (sub_le_sub_left hab _) hs.le
+  have hu' : 0 ≤ (u : ℝ) := by exact_mod_cast hu
+  have huv' : (u : ℝ) ≤ v := by exact_mod_cast huv
+  have ha0 : 0 ≤ (A : ℝ) := by
+    exact_mod_cast (continuousThresholdAmplitude_bounds gaussian scale threshold b).1
+  have hA : continuousThresholdTail gaussian u ≤ (A : ℝ) := by
+    unfold A continuousThresholdAmplitude
+    rw [Rat.cast_min]
+    push_cast
     apply le_min
-    · rw [← hsum]
-      simpa using Law.mass_le_one_of_probability p.law
-        (Sampler.continuousRelease_normalized fmt gaussian x scale (ne_of_gt hs)) _
-    · cases gaussian
-      · simp only [Bool.false_eq_true,ite_false] at hmass ⊢
-        apply hmass.trans
-        rw [← ENNReal.ofReal_mul (Real.exp_nonneg _)]
-        apply ENNReal.ofReal_le_ofReal
-        apply le_trans _ (le_max_right _ _)
-        let e : Rat := -((|threshold|-a)/scale)
-        have hexp : Real.exp (-|((x : ℝ)-(threshold : ℝ))/(scale : ℝ)|) ≤
-            Real.exp (e : ℝ) := by
-          apply Real.exp_le_exp.mpr
-          dsimp [e]
-          push_cast
-          push_cast at hreal
-          linarith
-        calc
-          _ ≤ (shiftedExpUpper e : ℝ)*(1/2) :=
-            mul_le_mul_of_nonneg_right (hexp.trans (shiftedExpUpper_sound e)) (by norm_num)
-          _ = _ := by
-            change (shiftedExpUpper e : ℝ)*(1/2) = ((shiftedExpUpper e / 2 : Rat) : ℝ)
-            push_cast
-            ring
-      · simp only [ite_true]
-        apply (continuousGaussianThresholdTail_bound fmt upper x threshold scale hs
-          hloc g hg hg1 hkeep).trans
-        apply ENNReal.ofReal_le_ofReal
-        apply le_trans _ (le_max_right _ _)
-        let r := (|threshold|-a)/scale
-        have hR : 0 ≤ r := div_nonneg hgap hs.le
-        have hle : (r : ℝ) ≤ |((x : ℝ)-(threshold : ℝ))/(scale : ℝ)| := by
-          dsimp [r]
-          push_cast
-          push_cast at hreal
-          exact hreal
-        have hm := FloatLib.Numerics.strictMono_erf.monotone
-          (mul_le_mul_of_nonneg_left hle (Real.sqrt_nonneg (1/2)))
-        have h := gaussianTailUpper_sound r hR
-        unfold FloatLib.Numerics.erfc at h ⊢
-        linarith
+    · simpa only [u,Rat.cast_div,Rat.cast_sub,Rat.cast_abs] using
+        (continuousThresholdTail_bounds gaussian u hu').2
+    · exact continuousThresholdTailUpper_sound gaussian scale (|threshold|-b) hs (sub_nonneg.mpr ht)
+  have hshift : continuousThresholdTail gaussian v ≤
+      continuousThresholdTail gaussian u * Real.exp ((rate : ℝ)*((a : ℝ)-b)) := by
+    cases gaussian
+    · simp only [continuousThresholdTail,Bool.false_eq_true,ite_false]
+      have he : -(v : ℝ) = -(u : ℝ)+(rate : ℝ)*((a : ℝ)-b) := by
+        unfold rate continuousThresholdRate u v
+        simp only [Bool.false_eq_true,ite_false]
+        push_cast
+        ring
+      rw [he,Real.exp_add]
+      ring_nf
+      exact le_rfl
+    · simp only [continuousThresholdTail,ite_true]
+      have he : -(u : ℝ)*((v : ℝ)-u) = (rate : ℝ)*((a : ℝ)-b) := by
+        unfold rate continuousThresholdRate u v
+        simp only [ite_true]
+        push_cast
+        ring
+      rw [← he]
+      exact gaussianTail_shift u v hu' huv'
+  let p := Sampler.continuousRelease fmt gaussian x scale
+  have h := continuousThresholdRetention_bound fmt gaussian scale threshold x a hs hx (hab.trans ht)
+  have hbound : Law.mass p.law (continuousThresholdKeep fmt threshold) ≤
+      ENNReal.ofReal ((A : ℝ)*Real.exp ((rate : ℝ)*((a : ℝ)-b))) :=
+    h.trans (ENNReal.ofReal_le_ofReal (hshift.trans
+      (mul_le_mul_of_nonneg_right hA (Real.exp_nonneg _))))
+  unfold rationalThresholdSuppression
+  rw [ENNReal.ofReal_sub _ (mul_nonneg ha0 (Real.exp_nonneg _)),ENNReal.ofReal_one]
   unfold continuousThresholdAt
   split
   · simp only [Sampler.law_pure,ite_true]
@@ -352,23 +441,6 @@ theorem floatThresholdAt_normalized (fmt : ReleaseFormat) (gaussian : Bool)
           (lt_of_le_of_ne hs (Ne.symm hs0))
   | inr z => exact Sampler.pure_normalized _
 
-theorem floatThresholdAt_suppression (fmt : ReleaseFormat) (gaussian : Bool)
-    (scale threshold a : Rat) (hs : 0 < scale) (ht : a ≤ |threshold|)
-    (x : FloatMapLocation fmt) (h : ∃ c, floatMapLocationDistance x 0 = some c ∧ c ≤ a) :
-    1-slack (continuousThresholdTailUpper gaussian scale (|threshold|-a)) ≤
-      (floatThresholdAt fmt gaussian scale threshold x).law none := by
-  obtain ⟨c,hc,ha⟩ := h
-  cases x with
-  | inl q =>
-    have he : |q| = c := by simpa [floatMapLocationDistance] using hc
-    by_cases hz : q = 0
-    · simp only [floatThresholdAt,hz,ite_true,Sampler.law_pure]
-      exact tsub_le_self
-    · simpa only [floatThresholdAt,hz,ne_of_gt hs,ite_false] using
-        continuousThresholdAt_suppression fmt gaussian scale threshold q a hs
-          (by rw [he]; exact ha) ht
-  | inr z => simp [floatMapLocationDistance] at hc
-
 theorem floatThresholdAt_zCDP (fmt : ReleaseFormat) (scale threshold : Rat)
     (hs : 0 < scale) (x y : FloatMapLocation fmt) (hx : x ≠ 0) (hy : y ≠ 0)
     (c : Rat) (hc : floatMapLocationDistance x y = some c) :
@@ -429,37 +501,203 @@ theorem floatThresholdAt_point (fmt : ReleaseFormat) (scale threshold : Rat)
         simp
       · simp [he] at hc
 
-/-- A common uniform bound on exclusive keys, independent of distribution.
-    Each shared coordinate contributes its exact metric cost. -/
+/-- Convert a powered contribution bound to an L1 bound for exclusive
+    coordinates. Rational square-root enclosures round outward. -/
+def continuousThresholdL1 (power n : Nat) (total cap : Rat) : Rat :=
+  min (n*cap) (if power = 1 then total else
+    (FloatLib.Numerics.Interval.sqrtPointBounds (n*total) 64).hi)
+
+theorem continuousThresholdL1_sound (power n : Nat) (total cap : Rat)
+    (hp : power = 1 ∨ power = 2) (ht : 0 ≤ total) (hb : 0 ≤ cap)
+    (xs : List Rat) (hcap : ∀ a ∈ xs, 0 ≤ a ∧ a ≤ cap)
+    (hlen : xs.length ≤ n) (hsum : (xs.map (fun a => a^power)).sum ≤ total) :
+    xs.sum ≤ continuousThresholdL1 power n total cap := by
+  have hsum0 : 0 ≤ xs.sum := List.sum_nonneg (fun a ha => (hcap a ha).1)
+  have hs (ys : List Rat) (hy : ∀ a ∈ ys, a ≤ cap) : ys.sum ≤ ys.length*cap := by
+    induction ys with
+    | nil => simp
+    | cons a ys ih =>
+      have ha := hy a (by simp)
+      have hh := ih (fun x hx => hy x (List.mem_cons_of_mem _ hx))
+      simp only [List.sum_cons,List.length_cons,Nat.cast_add,Nat.cast_one]
+      linarith
+  unfold continuousThresholdL1
+  apply le_min ((hs xs (fun a ha => (hcap a ha).2)).trans
+    (mul_le_mul_of_nonneg_right (by exact_mod_cast hlen) hb))
+  rcases hp with rfl | rfl
+  · simpa using hsum
+  · simp only [Nat.reduceEqDiff,ite_false]
+    let q : Rat := n*total
+    have hq : 0 ≤ q := mul_nonneg (Nat.cast_nonneg _) ht
+    have hsq : xs.sum^2 ≤ q := (listCauchy xs).trans
+      (mul_le_mul (by exact_mod_cast hlen) hsum
+        (List.sum_nonneg (fun a ha => by
+          obtain ⟨x,_,rfl⟩ := List.mem_map.mp ha
+          exact sq_nonneg x)) (Nat.cast_nonneg _))
+    have hsq' : (xs.sum : ℝ)^2 ≤ (q : ℝ) := by exact_mod_cast hsq
+    have hq' : 0 ≤ (q : ℝ) := by exact_mod_cast hq
+    have hle : (xs.sum : ℝ) ≤ Real.sqrt (q : ℝ) :=
+      (sq_le_sq₀ (by exact_mod_cast hsum0) (Real.sqrt_nonneg _)).mp
+        (hsq'.trans_eq (Real.sq_sqrt hq').symm)
+    exact_mod_cast hle.trans
+      (FloatLib.Numerics.RationalInterval.sqrtPointBounds_hi_bounds hq 64).1
+
+def continuousMajorizedSlack (gaussian : Bool) (power : Nat)
+    (scale threshold : Rat) (n : Nat) (total cap : Rat) : Rat :=
+  if cap = 0 then 0 else
+    rationalThresholdSlack (continuousThresholdEnvelope gaussian scale threshold cap)
+      (continuousThresholdL1 power n total cap) cap n
+
+theorem continuousMajorizedSlack_sound (gaussian : Bool) (power : Nat)
+    (scale threshold : Rat) (n : Nat) (total cap : Rat)
+    (hp : power = 1 ∨ power = 2) (hs : 0 < scale) (ht : cap ≤ |threshold|)
+    (htotal : 0 ≤ total) (hb : 0 ≤ cap)
+    (xs : List Rat) (hcap : ∀ a ∈ xs, 0 < a ∧ a ≤ cap)
+    (hlen : xs.length ≤ n) (hsum : (xs.map (fun a => a^power)).sum ≤ total) :
+    let f (a : Rat) := rationalThresholdSuppression
+      (continuousThresholdAmplitude gaussian scale threshold cap : ℝ)
+      (continuousThresholdRate gaussian scale threshold cap : ℝ) cap a
+    let d := continuousMajorizedSlack gaussian power scale threshold n total cap
+    0 ≤ d ∧ d ≤ 1 ∧ 1-(d : ℝ) ≤ (xs.map f).prod := by
+  by_cases hz : cap = 0
+  · have he : xs = [] := by
+      cases xs with
+      | nil => rfl
+      | cons a ys =>
+        obtain ⟨ha,hle⟩ := hcap a (by simp)
+        rw [hz] at hle
+        exact (not_lt_of_ge hle ha).elim
+    simp [continuousMajorizedSlack,hz,he]
+  · let A := continuousThresholdAmplitude gaussian scale threshold cap
+    let rate := continuousThresholdRate gaussian scale threshold cap
+    let s := continuousThresholdL1 power n total cap
+    have hA : 0 ≤ (A : ℝ) := by
+      exact_mod_cast (continuousThresholdAmplitude_bounds gaussian scale threshold cap).1
+    have hA1 : (A : ℝ) < 1 := by
+      exact_mod_cast (continuousThresholdAmplitude_bounds gaussian scale threshold cap).2.trans_lt
+        (by norm_num : (1/2 : Rat) < 1)
+    have hr : 0 ≤ (rate : ℝ) := by
+      exact_mod_cast continuousThresholdRate_nonneg gaussian scale threshold cap hs ht
+    have hsum' : xs.sum ≤ s := continuousThresholdL1_sound power n total cap hp htotal hb
+      xs (fun a ha => ⟨(hcap a ha).1.le,(hcap a ha).2⟩) hlen hsum
+    have hs0 : 0 ≤ s := (List.sum_nonneg (fun a ha => (hcap a ha).1.le)).trans hsum'
+    have hsn : s ≤ n*cap := min_le_left _ _
+    simp only [continuousMajorizedSlack,hz,ite_false]
+    apply rationalThresholdSlack_sound _ A rate s cap n xs hA hA1 hr
+      (lt_of_le_of_ne hb (Ne.symm hz)) hs0 hsn _ _ _ hsum' hlen
+    · intro a
+      exact ⟨le_min (by norm_num) (le_max_left _ _),min_le_left _ _⟩
+    · intro a _ ha
+      have ha' : (a : ℝ) ≤ cap := by exact_mod_cast ha
+      have hpos := (rationalThresholdSuppression_bounds A rate cap a hA hA1 hr ha').1
+      have hle : (A : ℝ)*Real.exp ((rate : ℝ)*((a : ℝ)-cap)) ≤ 1 := by
+        unfold rationalThresholdSuppression at hpos
+        linarith
+      have h := shiftedExpUpper_sound (rate*(a-cap))
+      push_cast at h
+      have hh : (A : ℝ)*Real.exp ((rate : ℝ)*((a : ℝ)-cap)) ≤
+          (continuousThresholdEnvelope gaussian scale threshold cap a : ℝ) := by
+        unfold continuousThresholdEnvelope
+        push_cast
+        exact le_min hle ((mul_le_mul_of_nonneg_left h hA).trans (le_max_right _ _))
+      unfold rationalThresholdSuppression
+      linarith
+    · exact fun a ha => ⟨(hcap a ha).1.le,(hcap a ha).2⟩
+
 theorem floatThresholdAligned_mixture (fmt : ReleaseFormat) (gaussian : Bool)
+    (power : Nat) (hpower : power = 1 ∨ power = 2)
     (scale threshold : Rat) (hs : 0 < scale) (xs : List A)
-    (left right : A → FloatMapLocation fmt) (l0 : Nat) (powered linf : Rat)
+    (left right : A → FloatMapLocation fmt) (l0 : Nat) (total powered linf : Rat)
+    (htotal : 0 ≤ total) (hb : 0 ≤ linf)
+    (hpartition : (xs.map (fun a => (floatMapLocationDistance (left a) (right a)).getD 0 ^ power)).sum ≤ total)
     (ht : linf ≤ |threshold|)
     (hcost : (xs.map (fun a => (floatMapLocationDistance (left a) (right a)).getD 0 ^
       (if gaussian then 2 else 1 : Nat))).sum ≤ powered)
     (hcount : (xs.filter (fun a => decide (left a ≠ right a))).length ≤ l0)
     (hcap : ∀ a ∈ xs, ∃ c, floatMapLocationDistance (left a) (right a) = some c ∧ c ≤ linf) :
     let noise := floatThresholdAt fmt gaussian scale threshold
-    let d := repeatedSlackUpper (continuousThresholdTailUpper gaussian scale (|threshold|-linf)) l0
+    let d := continuousMajorizedSlack gaussian power scale threshold l0 total linf
     WithMixture d (vectorNoise (noise ∘ left) xs).law (vectorNoise (noise ∘ right) xs).law
       (if gaussian then ZCDP.Holds (powered/(2*scale^2))
        else fun p q => ∀ event, Law.mass p event ≤
          ENNReal.ofReal (Real.exp ((powered/scale : Rat) : ℝ))*Law.mass q event) := by
   classical
   let noise := floatThresholdAt fmt gaussian scale threshold
-  let tail := continuousThresholdTailUpper gaussian scale (|threshold|-linf)
   let cost (a : A) := (floatMapLocationDistance (left a) (right a)).getD 0
   let shared (a : A) := decide (left a ≠ 0 ∧ right a ≠ 0)
   have hnrm := floatThresholdAt_normalized fmt gaussian scale threshold hs.le
   have hz : (noise 0).law none = 1 := by simp [noise,floatThresholdAt,Sampler.law_pure]
-  refine thresholdUniform_mixture noise left right xs tail l0
-    (le_min (by norm_num) (le_max_left _ _)) (min_le_left _ _) hnrm hz hcount ?_ ?_ _ ?_
-  · intro a ha _ h
-    exact floatThresholdAt_suppression fmt gaussian scale threshold linf hs ht (left a)
-      (by simpa only [h] using hcap a ha)
-  · intro a ha _ h
-    exact floatThresholdAt_suppression fmt gaussian scale threshold linf hs ht (right a)
-      (by simpa only [h,floatMapLocationDistance_comm 0 (right a)] using hcap a ha)
+  let dist (x y : FloatMapLocation fmt) := (floatMapLocationDistance x y).getD (linf+1)
+  let mag (x : FloatMapLocation fmt) := dist x 0
+  let amp := continuousThresholdAmplitude gaussian scale threshold linf
+  let rate := continuousThresholdRate gaussian scale threshold linf
+  let suppression (a : Rat) := rationalThresholdSuppression (amp : ℝ) (rate : ℝ) linf a
+  have hA : 0 ≤ (amp : ℝ) := by
+    exact_mod_cast (continuousThresholdAmplitude_bounds gaussian scale threshold linf).1
+  have hA1 : (amp : ℝ) < 1 := by
+    exact_mod_cast (continuousThresholdAmplitude_bounds gaussian scale threshold linf).2.trans_lt
+      (by norm_num : (1/2 : Rat) < 1)
+  have hr : 0 ≤ (rate : ℝ) := by
+    exact_mod_cast continuousThresholdRate_nonneg gaussian scale threshold linf hs ht
+  have hd (a : A) (ha : a ∈ xs) : dist (left a) (right a) = cost a := by
+    obtain ⟨v,hv,_⟩ := hcap a ha
+    simp only [dist,cost,hv,Option.getD_some]
+  have hcost' : (xs.map (fun a => dist (left a) (right a)^power)).sum ≤ total := by
+    have he : xs.map (fun a => dist (left a) (right a)^power) =
+        xs.map (fun a => cost a^power) := List.map_congr_left (fun a ha => by rw [hd a ha])
+    rw [he]
+    exact hpartition
+  refine thresholdAlignedMajorized_mixture noise mag dist (fun a => a^power)
+    (fun _ => rfl) (fun x y => by unfold dist; rw [floatMapLocationDistance_comm])
+    (fun x y => by
+      have h0 : 0 ≤ dist x y := by
+        unfold dist
+        cases he : floatMapLocationDistance x y with
+        | none => simp only [Option.getD_none]; linarith
+        | some v => simpa only [he,Option.getD_some] using floatMapLocationDistance_nonneg x y
+      exact pow_nonneg h0 _)
+    (fun x hx => by
+      unfold mag dist
+      cases he : floatMapLocationDistance x 0 with
+      | none => simp only [Option.getD_none]; linarith
+      | some v =>
+        have h0 : 0 ≤ v := by
+          simpa only [he,Option.getD_some] using floatMapLocationDistance_nonneg x 0
+        have hne : v ≠ 0 := by
+          intro hv
+          subst v
+          exact hx ((floatMapLocationDistance_zero x 0).mp he)
+        exact lt_of_le_of_ne h0 (Ne.symm hne))
+    xs left right l0 total linf suppression
+    (continuousMajorizedSlack gaussian power scale threshold l0 total linf)
+    hnrm hz (fun a ha => (rationalThresholdSuppression_bounds _ _ _ _ hA hA1 hr
+      (by exact_mod_cast ha)).1.le) ?_ ?_ hcost' hcount ?_ _ ?_
+  · intro x hx
+    have hfinite : ∃ v, floatMapLocationDistance x 0 = some v ∧ v = mag x := by
+      unfold mag dist at hx ⊢
+      cases he : floatMapLocationDistance x 0 with
+      | none => rw [he,Option.getD_none] at hx; linarith
+      | some v => exact ⟨v,rfl,rfl⟩
+    obtain ⟨v,hv,he⟩ := hfinite
+    cases x with
+    | inl q =>
+      have hq : |q| = v := by simpa [floatMapLocationDistance] using hv
+      by_cases hzero : q = 0
+      · simp only [noise,floatThresholdAt,hzero,ite_true,Sampler.law_pure]
+        rw [← ENNReal.ofReal_one]
+        exact ENNReal.ofReal_le_ofReal
+          (rationalThresholdSuppression_bounds _ _ _ _ hA hA1 hr
+            (by exact_mod_cast (show mag (Sum.inl (0 : Rat)) ≤ linf from hzero ▸ hx))).2
+      · simpa only [noise,floatThresholdAt,hzero,ne_of_gt hs,ite_false,suppression] using
+          continuousThresholdAt_geometric_suppression fmt gaussian scale threshold q
+            (mag (Sum.inl q)) linf hs (by rw [hq,he]) hx ht
+    | inr z => simp [floatMapLocationDistance] at hv
+  · intro mags hm hl hsum
+    exact continuousMajorizedSlack_sound gaussian power scale threshold l0 total linf
+      hpower hs ht htotal hb mags hm hl hsum
+  · intro a ha
+    obtain ⟨v,hv,hle⟩ := hcap a ha
+    simpa only [dist,hv,Option.getD_some] using hle
   · cases gaussian
     · simp only [Bool.false_eq_true,ite_false,pow_one] at hcost ⊢
       let k (a : A) : ℝ := ((cost a/scale : Rat) : ℝ)
@@ -512,7 +750,7 @@ def floatThresholdCalibration (gaussian : Bool) (power : Nat) (scale threshold :
   if scale = 0 then none
   else if b.cap ≤ |threshold| then
     some (if gaussian then floatThresholdPowered gaussian power b/(2*scale^2) else b.powered/scale,
-      repeatedSlackUpper (continuousThresholdTailUpper gaussian scale (|threshold|-b.cap)) l0)
+      continuousMajorizedSlack gaussian power scale threshold l0 b.powered b.cap)
   else none
 
 theorem floatThresholdCalibration_sound (fmt : ReleaseFormat) (gaussian : Bool) (power : Nat)
@@ -554,17 +792,16 @@ theorem floatThresholdCalibration_sound (fmt : ReleaseFormat) (gaussian : Bool) 
     by_cases ht : b.cap ≤ |threshold|
     · have heq := Option.some.inj (show some
           (if gaussian then powered/(2*scale^2) else b.powered/scale,
-            repeatedSlackUpper (continuousThresholdTailUpper gaussian scale (|threshold|-b.cap)) n) =
+            continuousMajorizedSlack gaussian power scale threshold n b.powered b.cap) =
           some (e,delta) from by simpa [floatThresholdCalibration,hs0,ht,powered] using he)
       have he' : e = (if gaussian then powered/(2*scale^2) else b.powered/scale) :=
         (congrArg Prod.fst heq).symm
-      have hd' : delta = repeatedSlackUpper
-          (continuousThresholdTailUpper gaussian scale (|threshold|-b.cap)) n :=
+      have hd' : delta = continuousMajorizedSlack gaussian power scale threshold n b.powered b.cap :=
         (congrArg Prod.snd heq).symm
       subst e
       subst delta
-      have hm := floatThresholdAligned_mixture fmt gaussian scale threshold hs' keys left right
-        n powered b.cap ht hcost' hcount hcap
+      have hm := floatThresholdAligned_mixture fmt gaussian power (hpower.imp id And.right)
+        scale threshold hs' keys left right n b.powered powered b.cap hp hb hcost ht hcost' hcount hcap
       cases gaussian
       · exact ⟨div_nonneg hp hs,hm⟩
       · exact ⟨div_nonneg hp' (by positivity),hm⟩
