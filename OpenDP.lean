@@ -25,6 +25,7 @@ inductive Error where
   | invalidDistance
   | type
   | numericError
+  | overflow
   deriving DecidableEq
 
 /-- Stable ABI status codes; 1 and 2 remain reserved for legacy failures. -/
@@ -34,6 +35,7 @@ def Error.code : Error → UInt64
   | .invalidDistance => 5
   | .type => 6
   | .numericError => 7
+  | .overflow => 8
 
 
 /-- Reified interchange types; no registry or Cartesian product of types. -/
@@ -87,6 +89,11 @@ structure Value where
 
 def Value.as (v : Value) (c : Code) : Option c.denote :=
   if h : v.code = c then some (h ▸ v.data) else none
+
+def Value.read (v : Value) (c : Code) : Except Error c.denote :=
+  match v.as c with
+  | some x => .ok x
+  | none => .error .type
 
 def Value.pair (a b : Value) : Value :=
   ⟨.pair a.code b.code, (a.data, b.data)⟩
@@ -406,7 +413,7 @@ def Value.validDistance : Value → Bool
   | _ => true
 
 def Value.readDistance (d : Value) (code : Code) : Except Error code.denote := do
-  let some raw := d.as code | throw .type
+  let raw ← d.read code
   if !d.validDistance then throw .invalidDistance
   return raw
 
@@ -992,32 +999,32 @@ def ffiAsRadius (v : Value) : Option UInt64 := do
     some x.toNatBits.toUInt64
   else none
 
+/-- The mathematical value is retained until lossless foreign interchange. -/
+def natToBits (n : Nat) : Except Error UInt64 :=
+  if n < 18446744073709551616 then .ok n.toUInt64 else .error .overflow
+
 @[export odp_lean_value_as_nat]
-def ffiAsNat (v : Value) : Option UInt64 := do
-  let n ← v.as .nat
-  if n < 18446744073709551616 then some n.toUInt64 else none
+def ffiAsNat (v : Value) : Except UInt64 UInt64 :=
+  (v.read .nat >>= natToBits).mapError Error.code
 
 /-- Failure means the already-computed value does not fit signed 64 bits;
     neither sampling nor the privacy map is restricted to that range. -/
-def intToBits (n : Int) : Option UInt64 :=
+def intToBits (n : Int) : Except Error UInt64 :=
   if -9223372036854775808 ≤ n ∧ n < 9223372036854775808 then
-    some ((if n < 0 then n + 18446744073709551616 else n).toNat.toUInt64)
-  else none
+    .ok ((if n < 0 then n + 18446744073709551616 else n).toNat.toUInt64)
+  else .error .overflow
 
 @[export odp_lean_value_as_int64_bits]
-def ffiAsInt64Bits (v : Value) : Option UInt64 := do
-  intToBits (← v.as .int)
+def ffiAsInt64Bits (v : Value) : Except UInt64 UInt64 :=
+  (v.read .int >>= intToBits).mapError Error.code
 
 @[export odp_lean_value_as_int64_array]
-def ffiAsInt64Array (v : Value) : Option (Array UInt64) := do
-  let xs ← v.as .intList
-  return (← xs.mapM intToBits).toArray
+def ffiAsInt64Array (v : Value) : Except UInt64 (Array UInt64) :=
+  (v.read .intList >>= fun xs => List.toArray <$> xs.mapM intToBits).mapError Error.code
 
 @[export odp_lean_value_as_nat64_array]
-def ffiAsNat64Array (v : Value) : Option (Array UInt64) := do
-  let xs ← v.as .natList
-  return (← xs.mapM (fun n =>
-    if n < 18446744073709551616 then some n.toUInt64 else none)).toArray
+def ffiAsNat64Array (v : Value) : Except UInt64 (Array UInt64) :=
+  (v.read .natList >>= fun xs => List.toArray <$> xs.mapM natToBits).mapError Error.code
 
 @[export odp_lean_value_tag]
 def ffiValueTag (v : Value) : Option UInt64 := some v.code.tag

@@ -255,7 +255,7 @@ class _Value(_Owned):
 
 def _raise_status(name, status):
     variant = {3: "DomainMismatch", 4: "MetricMismatch", 5: "InvalidDistance",
-               6: "Type", 7: "NumericError"}.get(status, "FFI")
+               6: "Type", 7: "NumericError", 8: "Overflow"}.get(status, "FFI")
     raise OpenDPException(variant, f"{name} failed")
 
 
@@ -335,10 +335,7 @@ def _decode(value):
     code = _Code(_status("value_tag", h))
     if code in (_Code.NAT, _Code.INT):
         getter = "value_as_nat" if code == _Code.NAT else "value_as_int64_bits"
-        try:
-            word = _status(getter, h)
-        except OpenDPError as exc:
-            raise OverflowError("integer release outside supported 64-bit interchange range") from exc
+        word = _status(getter, h)
         return word if code == _Code.NAT else _signed(word)
     if code in (_Code.RADIUS, _Code.FLOAT):
         getter = "value_as_radius" if code == _Code.RADIUS else "value_as_float_bits"
@@ -356,8 +353,9 @@ def _decode(value):
         buf = (c.c_uint64 * n)()
         signed = code == _Code.INT_LIST
         name = "value_copy_int64_array" if signed else "value_copy_nat64_array"
-        if _call(name, h, buf, n):
-            raise OverflowError("integer vector release outside supported 64-bit interchange range")
+        status = _call(name, h, buf, n)
+        if status:
+            _raise_status(name, status)
         return [_signed(x) for x in buf] if signed else list(buf)
     if code == _Code.PAIR:
         return tuple(_decode(_Value(_call(name, h))) for name in ("value_first", "value_second"))

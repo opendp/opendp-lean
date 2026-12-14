@@ -78,3 +78,16 @@ open OpenDP.Dynamic in
   let s ← read (ffiGuaranteeTradeoffBatch g alphas 0)
   unless f < r && s == f do
     throw (IO.userError "directional testing")
+
+-- Representability failures are not type errors, even for a partially
+-- convertible vector. Test mathematical values beyond the foreign carrier.
+open OpenDP.Dynamic in
+#eval show IO Unit from do
+  let check {A : Type} (r : Except UInt64 A) (expected : UInt64) : IO Unit := do
+    match r with
+    | .error code => unless code == expected do
+        throw (IO.userError "wrong integer interchange error")
+    | .ok _ => throw (IO.userError "unexpected integer interchange success")
+  check (ffiAsNat ⟨.nat, 18446744073709551616⟩) 8
+  check (ffiAsNat ⟨.int, 1⟩) 6
+  check (ffiAsInt64Array ⟨.intList, [1, -9223372036854775809]⟩) 8

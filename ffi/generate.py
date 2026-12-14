@@ -20,7 +20,7 @@ def operations(out):
     assert rows.pop("value_as_array") == ("?array", "V")
     for kind in ("int64", "nat64"):
         assert rows.pop(f"value_{kind}_array") == ("V", "words")
-        assert rows.pop(f"value_as_{kind}_array") == ("?words", "V")
+        assert rows.pop(f"value_as_{kind}_array") == ("!words", "V")
     for name, (result, args) in sorted(rows.items()):
         if args == "unit":
             args = ""

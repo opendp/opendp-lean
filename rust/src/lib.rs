@@ -15,6 +15,7 @@ pub enum Error {
     InvalidDistance,
     Type,
     NumericError,
+    Overflow,
 }
 impl Error {
     fn from_status(status: i32) -> Self {
@@ -24,6 +25,7 @@ impl Error {
             5 => Self::InvalidDistance,
             6 => Self::Type,
             7 => Self::NumericError,
+            8 => Self::Overflow,
             _ => Self::FFI,
         }
     }
@@ -131,7 +133,7 @@ macro_rules! signed_scalar {
             }
             fn unpack(v: &Value) -> Result<Self> {
                 let word = status(|out| unsafe { odp_value_as_int64_bits(v.ptr(), out) })?;
-                <$ty>::try_from(word as i64).map_err(|_| Error::FFI)
+                <$ty>::try_from(word as i64).map_err(|_| Error::Overflow)
             }
         }
     };
@@ -153,7 +155,7 @@ macro_rules! unsigned_scalar {
                 value(|| unsafe { odp_value_nat(self.word()) })
             }
             fn unpack(v: &Value) -> Result<Self> {
-                <$ty>::try_from(status(|out| unsafe { odp_value_as_nat(v.ptr(), out) })?).map_err(|_| Error::FFI)
+                <$ty>::try_from(status(|out| unsafe { odp_value_as_nat(v.ptr(), out) })?).map_err(|_| Error::Overflow)
             }
         }
     };
@@ -174,8 +176,9 @@ macro_rules! vector {
             fn unpack(v: &Value) -> Result<Self> {
                 let n = usize::try_from(status(|out| unsafe { $len(v.ptr(), out) })?).map_err(|_| Error::FFI)?;
                 let mut xs = vec![0 as $ty; n];
-                if native(|| unsafe { $copy(v.ptr(), xs.as_mut_ptr().cast::<$word>(), n) })? != 0 {
-                    return Err(Error::FFI);
+                let status = native(|| unsafe { $copy(v.ptr(), xs.as_mut_ptr().cast::<$word>(), n) })?;
+                if status != 0 {
+                    return Err(Error::from_status(status));
                 }
                 Ok(xs)
             }
@@ -194,7 +197,7 @@ macro_rules! signed_vector {
             }
             fn unpack(v: &Value) -> Result<Self> {
                 let words = Vec::<i64>::unpack(v)?;
-                words.into_iter().map(|x| <$ty>::try_from(x).map_err(|_| Error::FFI)).collect()
+                words.into_iter().map(|x| <$ty>::try_from(x).map_err(|_| Error::Overflow)).collect()
             }
         }
     };
@@ -211,7 +214,7 @@ macro_rules! unsigned_vector {
                 value(|| unsafe { odp_value_nat64_array(words.as_ptr(), words.len()) })
             }
             fn unpack(v: &Value) -> Result<Self> {
-                Vec::<u64>::unpack(v)?.into_iter().map(|x| <$ty>::try_from(x).map_err(|_| Error::FFI)).collect()
+                Vec::<u64>::unpack(v)?.into_iter().map(|x| <$ty>::try_from(x).map_err(|_| Error::Overflow)).collect()
             }
         }
     };

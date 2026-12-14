@@ -111,8 +111,9 @@ static int copy_words(const odp_value *v, uint64_t *out, size_t n,
                       lean_object *(*convert)(lean_object *)) {
     if (!v || (n && !out)) return 2;
     lean_inc((lean_object *)v);
-    lean_object *array = take_some(convert((lean_object *)v));
-    if (!array) return 1;
+    int status;
+    lean_object *array = take_except(convert((lean_object *)v), &status);
+    if (status) return status;
     int ok = lean_array_size(array) == n;
     if (ok)
         for (size_t i = 0; i < n; ++i)

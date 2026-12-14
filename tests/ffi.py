@@ -64,7 +64,7 @@ for kind, other in (("int64", "nat64"), ("nat64", "int64")):
     assert v and lib.odp_value_integer_list_len(v, c.byref(out)) == 0 and out.value == 4
     assert copy(v, buf, 4) == 0 and list(buf) == list(words)
     assert copy(v, buf, 3) != 0
-    assert getattr(lib, f"odp_value_copy_{other}_array")(v, buf, 4) != 0
+    assert getattr(lib, f"odp_value_copy_{other}_array")(v, buf, 4) == 6
     assert list(buf) == list(words)
     free_v(v)
 
