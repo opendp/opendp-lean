@@ -171,11 +171,50 @@ def continuousThresholdTailUpper (gaussian : Bool) (scale gap : Rat) : Rat :=
   min 1 (max 0 (if gaussian then gaussianTailUpper (gap/scale)
     else shiftedExpUpper (-(gap/scale))/2))
 
-theorem continuousThresholdAt_suppression (fmt : ReleaseFormat) (gaussian : Bool)
+noncomputable def continuousThresholdTail (gaussian : Bool) (r : ℝ) : ℝ :=
+  if gaussian then FloatLib.Numerics.erfc (Real.sqrt (1/2)*r)/2
+  else Real.exp (-r)/2
+
+theorem continuousThresholdTail_bounds (gaussian : Bool) (r : ℝ) (hr : 0 ≤ r) :
+    0 ≤ continuousThresholdTail gaussian r ∧ continuousThresholdTail gaussian r ≤ 1/2 := by
+  cases gaussian
+  · simp only [continuousThresholdTail,Bool.false_eq_true,ite_false]
+    have h := Real.exp_le_exp.mpr (neg_nonpos.mpr hr)
+    rw [Real.exp_zero] at h
+    exact ⟨by positivity,by linarith⟩
+  · simp only [continuousThresholdTail,ite_true]
+    have h := FloatLib.Numerics.erf_nonneg (mul_nonneg (Real.sqrt_nonneg (1/2 : ℝ)) hr)
+    have hp := FloatLib.Numerics.erfc_pos (Real.sqrt (1/2)*r)
+    refine ⟨by linarith,?_⟩
+    unfold FloatLib.Numerics.erfc
+    linarith
+
+theorem continuousThresholdTailUpper_sound (gaussian : Bool) (scale gap : Rat)
+    (hs : 0 < scale) (hg : 0 ≤ gap) :
+    continuousThresholdTail gaussian ((gap/scale : Rat) : ℝ) ≤
+      (continuousThresholdTailUpper gaussian scale gap : ℝ) := by
+  let r := gap/scale
+  have hr : 0 ≤ r := div_nonneg hg hs.le
+  have hr' : 0 ≤ (r : ℝ) := by exact_mod_cast hr
+  have hh := (continuousThresholdTail_bounds gaussian r hr').2
+  unfold continuousThresholdTailUpper
+  rw [Rat.cast_min,Rat.cast_max,Rat.cast_one,Rat.cast_zero]
+  apply le_min (hh.trans (by norm_num))
+  apply le_trans _ (le_max_right _ _)
+  cases gaussian
+  · simp only [continuousThresholdTail,Bool.false_eq_true,ite_false,Rat.cast_div]
+    have h := shiftedExpUpper_sound (-r)
+    rw [Rat.cast_neg] at h
+    linarith
+  · simp only [continuousThresholdTail,ite_true]
+    exact gaussianTailUpper_sound r hr
+
+theorem continuousThresholdRetention_bound (fmt : ReleaseFormat) (gaussian : Bool)
     (scale threshold x a : Rat) (hs : 0 < scale) (hx : |x| ≤ a)
     (ht : a ≤ |threshold|) :
-    1-slack (continuousThresholdTailUpper gaussian scale (|threshold|-a)) ≤
-      (continuousThresholdAt fmt gaussian scale threshold x).law none := by
+    Law.mass (Sampler.continuousRelease fmt gaussian x scale).law
+      (continuousThresholdKeep fmt threshold) ≤
+      ENNReal.ofReal (continuousThresholdTail gaussian (((|threshold|-a)/scale : Rat) : ℝ)) := by
   classical
   let p := Sampler.continuousRelease fmt gaussian x scale
   let t := releaseReal fmt (threshold : ℝ)
@@ -220,8 +259,6 @@ theorem continuousThresholdAt_suppression (fmt : ReleaseFormat) (gaussian : Bool
       split <;> simp_all
   have hmass := Sampler.continuousRelease_threshold_bound fmt gaussian upper x threshold scale hs
     hloc g hg hg1 hkeep
-  have ha : 0 ≤ a := (abs_nonneg x).trans hx
-  have hgap : 0 ≤ |threshold|-a := sub_nonneg.mpr ht
   have hd : |threshold|-a ≤ |x-threshold| := by
     have h := abs_add_le (threshold-x) x
     rw [sub_add_cancel,abs_sub_comm threshold x] at h
@@ -230,53 +267,122 @@ theorem continuousThresholdAt_suppression (fmt : ReleaseFormat) (gaussian : Bool
       |((x : ℝ)-(threshold : ℝ))/(scale : ℝ)| := by
     rw [abs_div,abs_of_pos (by exact_mod_cast hs : 0 < (scale : ℝ))]
     exact div_le_div_of_nonneg_right (by exact_mod_cast hd) (by positivity)
+  rw [hsum]
+  have hreal' : (((|threshold|-a)/scale : Rat) : ℝ) ≤
+      |((x : ℝ)-(threshold : ℝ))/(scale : ℝ)| := by
+    rw [Rat.cast_div]
+    exact hreal
+  cases gaussian
+  · simp only [continuousThresholdTail,Bool.false_eq_true,ite_false] at hmass ⊢
+    apply hmass.trans
+    rw [← ENNReal.ofReal_mul (Real.exp_nonneg _)]
+    apply ENNReal.ofReal_le_ofReal
+    have h := Real.exp_le_exp.mpr (neg_le_neg hreal')
+    linarith
+  · simp only [continuousThresholdTail,ite_true]
+    apply (continuousGaussianThresholdTail_bound fmt upper x threshold scale hs
+      hloc g hg hg1 hkeep).trans
+    apply ENNReal.ofReal_le_ofReal
+    have h := FloatLib.Numerics.strictMono_erf.monotone
+      (mul_le_mul_of_nonneg_left hreal' (Real.sqrt_nonneg (1/2)))
+    unfold FloatLib.Numerics.erfc
+    linarith
+
+theorem continuousThresholdAt_suppression (fmt : ReleaseFormat) (gaussian : Bool)
+    (scale threshold x a : Rat) (hs : 0 < scale) (hx : |x| ≤ a)
+    (ht : a ≤ |threshold|) :
+    1-slack (continuousThresholdTailUpper gaussian scale (|threshold|-a)) ≤
+      (continuousThresholdAt fmt gaussian scale threshold x).law none := by
+  let p := Sampler.continuousRelease fmt gaussian x scale
+  have h := continuousThresholdRetention_bound fmt gaussian scale threshold x a hs hx ht
   have hbound : Law.mass p.law (continuousThresholdKeep fmt threshold) ≤
-      slack (continuousThresholdTailUpper gaussian scale (|threshold|-a)) := by
-    rw [hsum]
-    unfold continuousThresholdTailUpper slack
-    rw [Rat.cast_min,Rat.cast_max,Rat.cast_one,Rat.cast_zero,ENNReal.ofReal_min]
+      slack (continuousThresholdTailUpper gaussian scale (|threshold|-a)) :=
+    h.trans (ENNReal.ofReal_le_ofReal (continuousThresholdTailUpper_sound gaussian scale
+      (|threshold|-a) hs (sub_nonneg.mpr ht)))
+  unfold continuousThresholdAt
+  split
+  · simp only [Sampler.law_pure,ite_true]
+    exact tsub_le_self
+  · exact (tsub_le_tsub_left hbound 1).trans
+      (thresholdOutput_suppression p
+        (Sampler.continuousRelease_normalized fmt gaussian x scale (ne_of_gt hs)) _)
+
+/-- Certified cap amplitude and tangent decay, with exact rational
+    scale and threshold. -/
+def continuousThresholdAmplitude (gaussian : Bool) (scale threshold b : Rat) : Rat :=
+  min (1/2) (continuousThresholdTailUpper gaussian scale (|threshold|-b))
+
+def continuousThresholdRate (gaussian : Bool) (scale threshold b : Rat) : Rat :=
+  if gaussian then (|threshold|-b)/scale^2 else 1/scale
+
+def continuousThresholdEnvelope (gaussian : Bool) (scale threshold b a : Rat) : Rat :=
+  min 1 (max 0 (continuousThresholdAmplitude gaussian scale threshold b *
+    shiftedExpUpper (continuousThresholdRate gaussian scale threshold b*(a-b))))
+
+theorem continuousThresholdAmplitude_bounds (gaussian : Bool) (scale threshold b : Rat) :
+    0 ≤ continuousThresholdAmplitude gaussian scale threshold b ∧
+      continuousThresholdAmplitude gaussian scale threshold b ≤ 1/2 :=
+  ⟨le_min (by norm_num) (le_min (by norm_num) (le_max_left _ _)),min_le_left _ _⟩
+
+theorem continuousThresholdRate_nonneg (gaussian : Bool) (scale threshold b : Rat)
+    (hs : 0 < scale) (ht : b ≤ |threshold|) :
+    0 ≤ continuousThresholdRate gaussian scale threshold b := by
+  cases gaussian
+  · exact div_nonneg zero_le_one hs.le
+  · exact div_nonneg (sub_nonneg.mpr ht) (sq_nonneg _)
+
+theorem continuousThresholdAt_geometric_suppression (fmt : ReleaseFormat) (gaussian : Bool)
+    (scale threshold x a b : Rat) (hs : 0 < scale) (hx : |x| ≤ a)
+    (hab : a ≤ b) (ht : b ≤ |threshold|) :
+    ENNReal.ofReal (rationalThresholdSuppression
+      (continuousThresholdAmplitude gaussian scale threshold b : ℝ)
+      (continuousThresholdRate gaussian scale threshold b : ℝ) b a) ≤
+      (continuousThresholdAt fmt gaussian scale threshold x).law none := by
+  let A := continuousThresholdAmplitude gaussian scale threshold b
+  let rate := continuousThresholdRate gaussian scale threshold b
+  let u : Rat := (|threshold|-b)/scale
+  let v : Rat := (|threshold|-a)/scale
+  have hu : 0 ≤ u := div_nonneg (sub_nonneg.mpr ht) hs.le
+  have huv : u ≤ v := div_le_div_of_nonneg_right (sub_le_sub_left hab _) hs.le
+  have hu' : 0 ≤ (u : ℝ) := by exact_mod_cast hu
+  have huv' : (u : ℝ) ≤ v := by exact_mod_cast huv
+  have ha0 : 0 ≤ (A : ℝ) := by
+    exact_mod_cast (continuousThresholdAmplitude_bounds gaussian scale threshold b).1
+  have hA : continuousThresholdTail gaussian u ≤ (A : ℝ) := by
+    unfold A continuousThresholdAmplitude
+    rw [Rat.cast_min]
+    push_cast
     apply le_min
-    · rw [← hsum]
-      simpa using Law.mass_le_one_of_probability p.law
-        (Sampler.continuousRelease_normalized fmt gaussian x scale (ne_of_gt hs)) _
-    · cases gaussian
-      · simp only [Bool.false_eq_true,ite_false] at hmass ⊢
-        apply hmass.trans
-        rw [← ENNReal.ofReal_mul (Real.exp_nonneg _)]
-        apply ENNReal.ofReal_le_ofReal
-        apply le_trans _ (le_max_right _ _)
-        let e : Rat := -((|threshold|-a)/scale)
-        have hexp : Real.exp (-|((x : ℝ)-(threshold : ℝ))/(scale : ℝ)|) ≤
-            Real.exp (e : ℝ) := by
-          apply Real.exp_le_exp.mpr
-          dsimp [e]
-          push_cast
-          push_cast at hreal
-          linarith
-        calc
-          _ ≤ (shiftedExpUpper e : ℝ)*(1/2) :=
-            mul_le_mul_of_nonneg_right (hexp.trans (shiftedExpUpper_sound e)) (by norm_num)
-          _ = _ := by
-            change (shiftedExpUpper e : ℝ)*(1/2) = ((shiftedExpUpper e / 2 : Rat) : ℝ)
-            push_cast
-            ring
-      · simp only [ite_true]
-        apply (continuousGaussianThresholdTail_bound fmt upper x threshold scale hs
-          hloc g hg hg1 hkeep).trans
-        apply ENNReal.ofReal_le_ofReal
-        apply le_trans _ (le_max_right _ _)
-        let r := (|threshold|-a)/scale
-        have hR : 0 ≤ r := div_nonneg hgap hs.le
-        have hle : (r : ℝ) ≤ |((x : ℝ)-(threshold : ℝ))/(scale : ℝ)| := by
-          dsimp [r]
-          push_cast
-          push_cast at hreal
-          exact hreal
-        have hm := FloatLib.Numerics.strictMono_erf.monotone
-          (mul_le_mul_of_nonneg_left hle (Real.sqrt_nonneg (1/2)))
-        have h := gaussianTailUpper_sound r hR
-        unfold FloatLib.Numerics.erfc at h ⊢
-        linarith
+    · simpa only [u,Rat.cast_div,Rat.cast_sub,Rat.cast_abs] using
+        (continuousThresholdTail_bounds gaussian u hu').2
+    · exact continuousThresholdTailUpper_sound gaussian scale (|threshold|-b) hs (sub_nonneg.mpr ht)
+  have hshift : continuousThresholdTail gaussian v ≤
+      continuousThresholdTail gaussian u * Real.exp ((rate : ℝ)*((a : ℝ)-b)) := by
+    cases gaussian
+    · simp only [continuousThresholdTail,Bool.false_eq_true,ite_false]
+      have he : -(v : ℝ) = -(u : ℝ)+(rate : ℝ)*((a : ℝ)-b) := by
+        unfold rate continuousThresholdRate u v
+        simp only [Bool.false_eq_true,ite_false]
+        push_cast
+        ring
+      rw [he,Real.exp_add]
+      ring
+    · simp only [continuousThresholdTail,ite_true]
+      have he : -(u : ℝ)*((v : ℝ)-u) = (rate : ℝ)*((a : ℝ)-b) := by
+        unfold rate continuousThresholdRate u v
+        simp only [ite_true]
+        push_cast
+        ring
+      rw [← he]
+      exact gaussianTail_shift u v hu' huv'
+  let p := Sampler.continuousRelease fmt gaussian x scale
+  have h := continuousThresholdRetention_bound fmt gaussian scale threshold x a hs hx (hab.trans ht)
+  have hbound : Law.mass p.law (continuousThresholdKeep fmt threshold) ≤
+      ENNReal.ofReal ((A : ℝ)*Real.exp ((rate : ℝ)*((a : ℝ)-b))) :=
+    h.trans (ENNReal.ofReal_le_ofReal (hshift.trans
+      (mul_le_mul_of_nonneg_right hA (Real.exp_nonneg _))))
+  unfold rationalThresholdSuppression
+  rw [ENNReal.ofReal_sub _ (mul_nonneg ha0 (Real.exp_nonneg _)),ENNReal.ofReal_one]
   unfold continuousThresholdAt
   split
   · simp only [Sampler.law_pure,ite_true]
