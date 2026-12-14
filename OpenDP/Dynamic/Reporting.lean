@@ -241,8 +241,8 @@ def ffiRealizedLossFits (v : Value) (kind : UInt8) (order bound delta : UInt64) 
       | 2 => do
         let a := Numerics.ofFloat (Float.ofBits order)
         let r ← Model.toRat? a
-        if r ≤ 1 ∨ d ≠ 0 then none else
-          some (g.fitsRenyi a e)
+        if r ≤ 1 then none else
+          some (scalarSlotAllows (e,d) (g.approxRenyiCost a))
       | _ => none
     return if fits then 1 else 0
 
@@ -262,6 +262,11 @@ def ffiRealizedLossCost (v : Value) (kind : UInt8) (order : UInt64) : Option UIn
     | 4 => some (g.approxDP.map Prod.snd)
     | 5 => some (g.approxZCDP.map Prod.fst)
     | 6 => some (g.approxZCDP.map Prod.snd)
+    | 7 => do
+      let a := Numerics.ofFloat (Float.ofBits order)
+      let r ← Model.toRat? a
+      if r ≤ 1 then none else some ((g.approxRenyiCost a).map Prod.fst)
+    | 8 => some g.renyiDelta
     | _ => none
   return (Numerics.toFloat ((cost.map Numerics.roundUp).getD
     (Model.posInf FloatFormat.binary64))).toBits

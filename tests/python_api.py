@@ -651,6 +651,11 @@ except dp.OpenDPException as exc:
     assert exc.variant == "FailedFunction"
 else:
     raise AssertionError("approximate RDP filter exceeded its cap")
+loss = q.privacy_loss(1)
+assert loss.approx_renyi_dp(4.) == (1., 15/64)
+assert loss.fits(rdp_cap)
+assert not loss.fits(dp.PrivacyBudget(renyiDP=(4., 1., 14/64)))
+assert loss.renyi_dp(4.) == float("inf")
 
 
 

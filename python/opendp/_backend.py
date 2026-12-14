@@ -1230,23 +1230,29 @@ class RealizedPrivacyLoss:
         """Realized (rho, delta), rounded upward; infinities if unavailable."""
         return self._cost(5), self._cost(6)
 
-    def renyi_dp(self, order):
-        """Realized RDP cost at one order, bounding both directions."""
+    @staticmethod
+    def _renyi_order(order):
         exact = Fraction(order)
         a = float(exact)
         if exact <= 1 or not math.isfinite(a) or Fraction(a) != exact:
             raise ValueError("Rényi order must be a finite binary64 value greater than one")
-        return self._cost(2, a)
+        return a
+
+    def renyi_dp(self, order):
+        """Realized zero-slack RDP cost at one order, infinity if unavailable."""
+        return self._cost(2, self._renyi_order(order))
+
+    def approx_renyi_dp(self, order):
+        """Realized (epsilon, delta) at one order, bounding both directions."""
+        return self._cost(7, self._renyi_order(order)), self._cost(8)
 
     def fits(self, budget):
         """Compare accounting parameters to a budget, not transcript privacy."""
         if not isinstance(budget, PrivacyBudget):
             raise TypeError("expected PrivacyBudget")
         kind, params = budget._kind, budget._parameters
-        if kind == "renyiDP" and params[-1] != 0:
-            raise ValueError("realized RDP reporting supports zero slack only")
         tag = {"approx_dp": 0, "zCDP": 1, "renyiDP": 2}[kind]
-        order = float(params[0]) if tag == 2 else 0.
+        order = self._renyi_order(params[0]) if tag == 2 else 0.
         return bool(_status("realized_loss_fits", self._value._h, tag,
                             _bits(order), _bits(_budget_float(params[-2])),
                             _bits(_budget_float(params[-1]))))

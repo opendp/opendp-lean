@@ -1890,13 +1890,29 @@ theorem sumApproxDPCosts_history (guarantee : Q → PrivacyGuarantee)
   apply List.map_congr_left
   exact hg
 
+/-- Accumulate directional Rényi representations without intersecting
+    approximate curves that may describe different good laws. The existing
+    batch curve sum rounds each coordinate once. -/
+def sumMixtureRenyi (bs : List RenyiRepresentation) : Option RenyiRepresentation := do
+  let total ← sumScalarCosts (fun b => some (0,b.delta)) bs
+  return ⟨sumExactRenyi (bs.map (·.curve)),total.2,none⟩
+
+theorem sumMixtureRenyi_eq (bs : List RenyiRepresentation)
+    (h : ∀ b ∈ bs, 0 ≤ b.delta ∧ b.delta ≤ 1) :
+    sumMixtureRenyi bs = some
+      ⟨sumExactRenyi (bs.map (·.curve)),
+        (scalarMixtureTotal (bs.map fun b => (0,b.delta))).2,none⟩ := by
+  have hs := sumScalarCosts_eq (fun b : RenyiRepresentation => some (0,b.delta))
+    bs (fun b => (0,b.delta)) (fun b hb => ⟨rfl,le_rfl,(h b hb).1,(h b hb).2⟩)
+  simp [sumMixtureRenyi,hs]
+
 /-- Realized costs of an adaptive transcript. In contrast to
     PrivacyGuarantee, these fields do not describe a pair of fixed laws. -/
 structure RealizedPrivacyLoss where
   approxDP : Option (Rat × Rat)
   approxZCDP : Option (Rat × Rat)
-  forward : Option Curve
-  reverse : Option Curve
+  forward : Option RenyiRepresentation
+  reverse : Option RenyiRepresentation
 
 def RealizedPrivacyLoss.pureDP (g : RealizedPrivacyLoss) : Option Rat :=
   exactScalarCost g.approxDP
@@ -1905,9 +1921,9 @@ def RealizedPrivacyLoss.zCDP (g : RealizedPrivacyLoss) : Option Rat :=
   exactScalarCost g.approxZCDP
 
 def realizedCosts (gs : List PrivacyGuarantee) : RealizedPrivacyLoss :=
-  let renyi (direction : PrivacyGuarantee → DirectionalGuarantee) : Option Curve := do
-    let cs ← gs.mapM fun g => (direction g.withPureZCDP).exactRenyi
-    return sumExactRenyi cs
+  let renyi (direction : PrivacyGuarantee → DirectionalGuarantee) : Option RenyiRepresentation := do
+    let bs ← gs.mapM fun g => (direction g.withPureZCDP).compositionRenyi
+    sumMixtureRenyi bs
   ⟨sumApproxDPCosts gs,
     sumScalarCosts PrivacyGuarantee.approxZCDPScalarCost gs,
     renyi (·.forward),renyi (·.reverse)⟩
@@ -1976,19 +1992,31 @@ theorem realizedCosts_pureDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee 
     exact ⟨g.approxDPCost_of_finitePureCost _ (h g hg).1,(h g hg).2,le_rfl,by change (0 : Rat) ≤ 1; decide⟩)
   simp [RealizedPrivacyLoss.pureDP,exactScalarCost,ha,scalarMixtureTotal_exact]
 
-/-- Read a single exact Rényi coordinate in both directions. No
-    optimization over the order or conversion to another measure. -/
-def RealizedPrivacyLoss.renyiCost (g : RealizedPrivacyLoss)
-    (order : Numerics.Binary64) : Option Rat := do
-  let get (c : Option Curve) : Option Rat := do
-    let v ← c.bind (· #[order])
+/-- The directional totals may have different slack. Take their maximum
+    only after composition, without changing the constituent mixture witnesses. -/
+def RealizedPrivacyLoss.renyiDelta (g : RealizedPrivacyLoss) : Option Rat := do
+  let f ← g.forward
+  let r ← g.reverse
+  return max f.delta r.delta
+
+/-- Read one realized Rényi coordinate and the corresponding mixture slack.
+    No optimization over the order or conversion to another measure. -/
+def RealizedPrivacyLoss.approxRenyiCost (g : RealizedPrivacyLoss)
+    (order : Numerics.Binary64) : Option (Rat × Rat) := do
+  let get (b : Option RenyiRepresentation) : Option Rat := do
+    let b ← b
+    let v ← b.curve #[order]
     let r ← Model.toRat? v[0]
     if 0 ≤ r then some r else none
-  return max (← get g.forward) (← get g.reverse)
+  return (max (← get g.forward) (← get g.reverse), ← g.renyiDelta)
+
+def RealizedPrivacyLoss.renyiCost (g : RealizedPrivacyLoss)
+    (order : Numerics.Binary64) : Option Rat :=
+  exactScalarCost (g.approxRenyiCost order)
 
 def RealizedPrivacyLoss.fitsRenyi (g : RealizedPrivacyLoss)
     (order : Numerics.Binary64) (cap : Rat) : Bool :=
-  (g.renyiCost order).any fun r => decide (r ≤ cap)
+  scalarSlotAllows (cap,0) (g.approxRenyiCost order)
 
 /-- Upward rounding of a realized report only decreases its compensated
     moment. The order and compensation scale must be fixed in advance. -/

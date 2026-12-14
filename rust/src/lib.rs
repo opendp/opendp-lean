@@ -866,8 +866,13 @@ impl RealizedPrivacyLoss {
     /// Realized (rho, delta), rounded upward; infinities if unavailable.
     pub fn approx_zcdp(&self) -> Result<(f64, f64)> { Ok((self.cost(5, 0.)?, self.cost(6, 0.)?)) }
 
-    /// Realized RDP cost at one order, bounding both directions.
+    /// Realized zero-slack RDP cost at one order, infinity if unavailable.
     pub fn renyi_dp(&self, order: f64) -> Result<f64> { self.cost(2, order) }
+
+    /// Realized (epsilon, delta) at one order, bounding both directions.
+    pub fn approx_renyi_dp(&self, order: f64) -> Result<(f64, f64)> {
+        Ok((self.cost(7, order)?, self.cost(8, 0.)?))
+    }
 
     /// Compare only accounting parameters. Orders for compensated moments must
     /// be selected independently of the private transcript.
@@ -875,8 +880,7 @@ impl RealizedPrivacyLoss {
         let (kind, order, bound, delta) = match budget {
             PrivacyBudget::ApproxDP(e, d) => (0, 0., e, d),
             PrivacyBudget::ZCDP(r, d) => (1, 0., r, d),
-            PrivacyBudget::RenyiDP(a, e, 0.) => (2, a, e, 0.),
-            _ => return Err(Error::InvalidDistance),
+            PrivacyBudget::RenyiDP(a, e, d) => (2, a, e, d),
         };
         Ok(status(|out| unsafe {
             odp_realized_loss_fits(self.0.ptr(), kind, order.to_bits(), bound.to_bits(), delta.to_bits(), out)
