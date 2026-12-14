@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Measurements.Vector
+public import Mathlib.Data.Finset.Sort
 
 @[expose] public section
 
@@ -127,6 +128,93 @@ theorem thresholdEntries_filter_run (noise : A → Sampler (Option B))
       cases (thresholdEntries noise xs).run c with
       | none => rfl
       | some z => cases z; rfl
+
+/-- Lookups agree with entries of a unique-key map. -/
+theorem mapLookup_of_mem [DecidableEq K] (xs : List (K × A))
+    (hu : xs.Pairwise (fun a b => a.1 ≠ b.1)) (kv : K × A) (hk : kv ∈ xs) :
+    mapLookup xs kv.1 = some kv.2 := by
+  induction xs with
+  | nil => simp at hk
+  | cons a xs ih =>
+    rw [List.pairwise_cons] at hu
+    rcases List.mem_cons.mp hk with rfl | hk
+    · simp [mapLookup]
+    · have hne := hu.1 kv hk
+      simpa [mapLookup,List.find?_cons,hne] using ih hu.2 hk
+
+/-- Looking up an absent key yields no entry. -/
+theorem mapLookup_none [DecidableEq K] (xs : List (K × A)) (k : K)
+    (hk : k ∉ xs.map Prod.fst) : mapLookup xs k = none := by
+  unfold mapLookup
+  have h : xs.find? (fun p => decide (p.1 = k)) = none := by
+    apply List.find?_eq_none.mpr
+    intro p hp
+    have hn : p.1 ≠ k := by
+      intro he
+      apply hk
+      exact List.mem_map.mpr ⟨p,hp,he⟩
+    simp [hn]
+  rw [h]
+  rfl
+
+/-- The sorted keys of a unique-key map are strictly increasing. -/
+private theorem sortedMapKeys [LinearOrder K] (xs : List (K × A))
+    (hu : xs.Pairwise (fun a b => a.1 ≠ b.1)) :
+    ((xs.mergeSort (fun a b => decide (a.1 ≤ b.1))).map Prod.fst).SortedLT := by
+  let ys := xs.mergeSort (fun a b => decide (a.1 ≤ b.1))
+  have hp : ys.Pairwise (fun a b => a.1 ≠ b.1) :=
+    ((List.mergeSort_perm xs _).pairwise_iff (by
+      intro a b h
+      exact Ne.symm h)).2 hu
+  have hle : ys.Pairwise (fun a b => a.1 ≤ b.1) := by
+    have h := List.pairwise_mergeSort
+      (le := fun (a b : K × A) => decide (a.1 ≤ b.1))
+      (fun a b c hab hbc => by
+        exact decide_eq_true (le_trans (of_decide_eq_true hab) (of_decide_eq_true hbc)))
+      (fun a b => by
+        rcases le_total a.1 b.1 with h | h <;> simp [h])
+      xs
+    simpa [ys] using h
+  apply List.sortedLT_iff_pairwise.mpr
+  rw [List.pairwise_map]
+  exact (hle.and hp).imp (fun h => lt_of_le_of_ne h.1 h.2)
+
+/-- Align a unique-key map to a finite superset of its keys. The finite
+    set is a proof-side index, not part of mechanism execution. -/
+noncomputable def alignedIntegerEntries [LinearOrder K] (keys : Finset K)
+    (embed : A → Int) (xs : List (K × A)) : List (K × Int) :=
+  keys.sort.map (fun k => (k,((mapLookup xs k).map embed).getD 0))
+
+theorem alignedIntegerEntries_filter [LinearOrder K] (keys : Finset K)
+    (embed : A → Int) (xs : List (K × A))
+    (hu : xs.Pairwise (fun a b => a.1 ≠ b.1))
+    (hk : ∀ k ∈ xs.map Prod.fst, k ∈ keys) :
+    (alignedIntegerEntries keys embed xs).filter (fun kv => decide (kv.1 ∈ xs.map Prod.fst)) =
+      (xs.mergeSort (fun a b => decide (a.1 ≤ b.1))).map
+        (fun kv => (kv.1,embed kv.2)) := by
+  let ys := xs.mergeSort (fun a b => decide (a.1 ≤ b.1))
+  have hkeys : keys.sort.filter (fun k => decide (k ∈ xs.map Prod.fst)) =
+      ys.map Prod.fst := by
+    apply List.SortedLT.eq_of_mem_iff
+    · exact List.sortedLT_iff_pairwise.mpr ((Finset.sortedLT_sort keys).pairwise.filter _)
+    · exact sortedMapKeys xs hu
+    intro k
+    simp only [List.mem_filter,Finset.mem_sort,decide_eq_true_eq,List.mem_map]
+    constructor
+    · rintro ⟨_,kv,hkv,rfl⟩
+      exact ⟨kv,List.mem_mergeSort.mpr hkv,rfl⟩
+    · rintro ⟨kv,hkv,rfl⟩
+      have hx := List.mem_mergeSort.mp hkv
+      exact ⟨hk _ (List.mem_map.mpr ⟨kv,hx,rfl⟩),kv,hx,rfl⟩
+  unfold alignedIntegerEntries
+  rw [List.filter_map]
+  change ((keys.sort.filter (fun k => decide (k ∈ xs.map Prod.fst))).map
+    (fun k => (k,((mapLookup xs k).map embed).getD 0))) = _
+  rw [hkeys,List.map_map]
+  apply List.map_congr_left
+  intro kv hkv
+  have hx := List.mem_mergeSort.mp hkv
+  simp [mapLookup_of_mem xs hu kv hx]
 
 /-- Canonicalize the key order before assigning independent draws to keys.
     This also avoids exposing the input's iteration order in the release. -/
