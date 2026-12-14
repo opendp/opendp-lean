@@ -98,3 +98,14 @@ g = space >> dp.m.then_gaussian(scale=2.)
 assert g.input_space == space and g.map(5.).allows_zcdp(Fraction(25, 8))
 assert not g.map(5.).allows_zcdp(Fraction(3, 1))
 assert len(g([3., -4.])) == 2
+
+# The unsigned carrier range, not analyst bounds, controls release saturation.
+domain = dp.int_domain(T=dp.u8, bounds=(5, 10))
+assert domain.member(5) and not domain.member(256)
+l = (domain, dp.absolute_distance(T=float)) >> dp.m.then_laplace(scale=2.)
+assert l.input_domain == domain and l.check(1.75, (0.5, 0))
+assert 0 <= l(5) <= 255
+domain = dp.vector_domain(dp.int_domain(T=dp.u64), size=2)
+g = (domain, dp.l2_distance(T=float)) >> dp.m.then_gaussian(scale=2.)
+assert g.input_domain == domain and g.map(2.).allows_zcdp(Fraction(1, 2))
+assert all(0 <= x < 2**64 for x in g([0, 2**64 - 1]))

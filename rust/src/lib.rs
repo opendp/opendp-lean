@@ -81,13 +81,15 @@ macro_rules! scalar {
     };
 }
 scalar!(u64, odp_value_nat, odp_value_as_nat, |x: u64| x, |x: u64| x);
-/// Integers use exact native Nat or Int interchange; width zero denotes Nat.
+/// Integers use exact native Nat or Int interchange; unsigned integers use Nat interchange.
 pub trait IntegerCarrier: Carrier + Copy + Default + PartialOrd + std::fmt::Debug + 'static {
     #[doc(hidden)] const WIDTH: u8;
+    #[doc(hidden)] const SIGNED: bool;
     #[doc(hidden)] fn word(self) -> u64;
 }
 impl IntegerCarrier for u64 {
-    const WIDTH: u8 = 0;
+    const WIDTH: u8 = 64;
+    const SIGNED: bool = false;
     fn word(self) -> u64 { self }
 }
 macro_rules! signed_scalar {
@@ -95,6 +97,7 @@ macro_rules! signed_scalar {
         impl sealed::Sealed for $ty {}
         impl IntegerCarrier for $ty {
             const WIDTH: u8 = $width;
+            const SIGNED: bool = true;
             fn word(self) -> u64 { self as i64 as u64 }
         }
         impl Carrier for $ty {
@@ -112,6 +115,27 @@ signed_scalar!(i8, 8);
 signed_scalar!(i16, 16);
 signed_scalar!(i32, 32);
 signed_scalar!(i64, 64);
+macro_rules! unsigned_scalar {
+    ($ty:ty, $width:expr) => {
+        impl sealed::Sealed for $ty {}
+        impl IntegerCarrier for $ty {
+            const WIDTH: u8 = $width;
+            const SIGNED: bool = false;
+            fn word(self) -> u64 { self as u64 }
+        }
+        impl Carrier for $ty {
+            fn pack(&self) -> Result<Value> {
+                value(|| unsafe { odp_value_nat(self.word()) })
+            }
+            fn unpack(v: &Value) -> Result<Self> {
+                <$ty>::try_from(status(|out| unsafe { odp_value_as_nat(v.ptr(), out) })?).map_err(|_| Error)
+            }
+        }
+    };
+}
+unsigned_scalar!(u8, 8);
+unsigned_scalar!(u16, 16);
+unsigned_scalar!(u32, 32);
 scalar!(bool, odp_value_bool, odp_value_as_bool, |x: bool| x as u8, |x: u64| x != 0);
 scalar!(f64, odp_value_float_bits, odp_value_as_float_bits, f64::to_bits, f64::from_bits);
 
@@ -153,6 +177,23 @@ macro_rules! signed_vector {
 signed_vector!(i8);
 signed_vector!(i16);
 signed_vector!(i32);
+macro_rules! unsigned_vector {
+    ($ty:ty) => {
+        impl sealed::Sealed for Vec<$ty> {}
+        impl Carrier for Vec<$ty> {
+            fn pack(&self) -> Result<Value> {
+                let words: Vec<u64> = self.iter().map(|x| x.word()).collect();
+                value(|| unsafe { odp_value_nat64_array(words.as_ptr(), words.len()) })
+            }
+            fn unpack(v: &Value) -> Result<Self> {
+                Vec::<u64>::unpack(v)?.into_iter().map(|x| <$ty>::try_from(x).map_err(|_| Error)).collect()
+            }
+        }
+    };
+}
+unsigned_vector!(u8);
+unsigned_vector!(u16);
+unsigned_vector!(u32);
 vector!(f64, f64, odp_value_array, odp_value_copy_array, odp_value_array_len);
 impl<A: Carrier, B: Carrier> sealed::Sealed for (A, B) {}
 impl<A: Carrier, B: Carrier> Carrier for (A, B) {
@@ -228,8 +269,8 @@ fn bound_flags<T>(lower: &Option<T>, upper: &Option<T>) -> u8 {
 fn scalar_int_space<T: IntegerCarrier>(d: &IntDomain<T>, directional: bool) -> Result<NativeSpace> {
     let flags = bound_flags(&d.lower, &d.upper);
     let (lo, hi) = (d.lower.unwrap_or_default().word(), d.upper.unwrap_or_default().word());
-    if T::WIDTH == 0 {
-        NativeSpace::new(native(|| unsafe { odp_space_nat(directional as u8, flags, lo, hi) })?)
+    if !T::SIGNED {
+        NativeSpace::new(native(|| unsafe { odp_space_nat(directional as u8, T::WIDTH, flags, lo, hi) })?)
     } else if !directional {
         NativeSpace::new(native(|| unsafe { odp_space_int(0, T::WIDTH, flags, lo, hi) })?)
     } else { Err(Error) }
@@ -239,9 +280,8 @@ fn vector_int_space<T: IntegerCarrier>(d: &VectorDomain<IntDomain<T>>, metric: u
     let flags = bound_flags(&a.lower, &a.upper) + 4 * u8::from(d.size.is_some());
     let (lo, hi) = (a.lower.unwrap_or_default().word(), a.upper.unwrap_or_default().word());
     let size = d.size.unwrap_or(0) as u64;
-    if T::WIDTH == 0 {
-        if metric != 2 { return Err(Error); }
-        NativeSpace::new(native(|| unsafe { odp_space_nat_vector(flags, lo, hi, size) })?)
+    if !T::SIGNED {
+        NativeSpace::new(native(|| unsafe { odp_space_nat_vector(metric, T::WIDTH, flags, lo, hi, size) })?)
     } else {
         NativeSpace::new(native(|| unsafe { odp_space_int_vector(metric, T::WIDTH, flags, lo, hi, size) })?)
     }
@@ -373,10 +413,13 @@ impl<T: IntegerCarrier> SupportedSpace<AbsoluteDistance> for IntDomain<T> {
 }
 impl<T: IntegerCarrier> SupportedSpace<AbsoluteDistance<f64>> for IntDomain<T> {
     fn into_native_space(self, _: AbsoluteDistance<f64>) -> Result<NativeSpace> {
-        if T::WIDTH == 0 { return Err(Error); }
         let flags = bound_flags(&self.lower, &self.upper);
         let (lo, hi) = (self.lower.unwrap_or_default().word(), self.upper.unwrap_or_default().word());
-        NativeSpace::new(native(|| unsafe { odp_space_int(1, T::WIDTH, flags, lo, hi) })?)
+        if T::SIGNED {
+            NativeSpace::new(native(|| unsafe { odp_space_int(1, T::WIDTH, flags, lo, hi) })?)
+        } else {
+            NativeSpace::new(native(|| unsafe { odp_space_nat(2, T::WIDTH, flags, lo, hi) })?)
+        }
     }
 }
 impl SupportedSpace<AbsoluteDistance<f64>> for FloatDomain {

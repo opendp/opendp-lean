@@ -61,13 +61,13 @@ for kind, other in (("int64", "nat64"), ("nat64", "int64")):
 
 # A space is independent of its producing object. Native identity uses the
 # exact descriptors and rejects private inputs outside the declared domain.
-space = lib.odp_space_nat(1, 2, 0, 2)
-bounded_space = lib.odp_space_nat(1, 2, 0, 2)
-wrong_metric = lib.odp_space_nat(0, 2, 0, 2)
+space = lib.odp_space_nat(1, 0, 2, 0, 2)
+bounded_space = lib.odp_space_nat(1, 0, 2, 0, 2)
+wrong_metric = lib.odp_space_nat(0, 0, 2, 0, 2)
 assert space and bounded_space and wrong_metric
 assert lib.odp_space_equal(space, bounded_space, c.byref(out)) == 0 and out.value == 1
 assert lib.odp_space_equal(space, wrong_metric, c.byref(out)) == 0 and out.value == 0
-assert not lib.odp_space_nat(1, 3, 3, 2)
+assert not lib.odp_space_nat(1, 0, 3, 3, 2)
 id_bounded = lib.odp_space_identity(space)
 a, b, c1 = pack_nat(6), pack_nat(7), pack_nat(5)
 d_in = pair(a, a)
@@ -85,7 +85,7 @@ assert not invoke(id_bounded, bad)
 free_v(bad)
 free_t(id_bounded)
 
-rows = lib.odp_space_nat_vector(7, 1, 4, 2)
+rows = lib.odp_space_nat_vector(2, 0, 7, 1, 4, 2)
 row_id = lib.odp_space_identity(rows)
 for xs, ok in (([1, 4], True), ([1, 5], False), ([1], False)):
     v = lib.odp_value_nat64_array((u64 * len(xs))(*xs), len(xs))

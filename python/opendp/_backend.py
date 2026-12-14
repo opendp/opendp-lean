@@ -35,6 +35,7 @@ class Nat(int):
 
 
 _SIGNED_WIDTH = {"i8": 8, "i16": 16, "i32": 32, "i64": 64}
+_UNSIGNED_WIDTH = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
 
 
 def _signed_width(T):
@@ -122,7 +123,7 @@ class VectorDomain(Domain):
 def int_domain(T=int, *, bounds=None):
     if T is int:
         T = "i32"
-    if T is not Nat and T not in _SIGNED_WIDTH:
+    if T is not Nat and T not in _SIGNED_WIDTH and T not in _UNSIGNED_WIDTH:
         raise TypeError("unsupported integer carrier")
     return IntDomain(T, None if bounds is None else tuple(bounds))
 
@@ -382,7 +383,8 @@ class Space(_Owned):
             width = _status("space_integer_width", self._h)
             element = int_domain(f"i{width}", bounds=bounds)
         elif code in (_Code.NAT, _Code.NAT_LIST):
-            element = int_domain(Nat, bounds=bounds)
+            width = _status("space_integer_width", self._h)
+            element = int_domain(Nat if width == 0 else f"u{width}", bounds=bounds)
         elif code in (_Code.F64_ARRAY, _Code.FLOAT):
             element = float_domain(bounds=bounds, nan=bool(_status("space_nan", self._h)))
         elif code == _Code.BOOL:
@@ -420,20 +422,19 @@ def make_space(domain, metric):
                 family = {Metric.LENGTH: 0, Metric.L1_FLOAT: 1, Metric.L2: 2}[metric]
                 return Space(_call("space_f64_array", family, flags, atom.nan, a, b, _word(0 if size is None else size)))
         raise OpenDPError("unsupported floating-point domain/metric pair")
-    if atom.T is not Nat and atom.T not in _SIGNED_WIDTH:
+    if atom.T is not Nat and atom.T not in _SIGNED_WIDTH and atom.T not in _UNSIGNED_WIDTH:
         raise OpenDPError("unsupported integer carrier")
-    signed = atom.T is not Nat
-    width = _signed_width(atom.T) if signed else 0
+    signed = atom.T in _SIGNED_WIDTH
+    width = _signed_width(atom.T) if signed else _UNSIGNED_WIDTH.get(atom.T, 0)
     a, b = (_word(0 if x is None else x, signed) for x in (lo, hi))
     if vector:
         n = _word(0 if size is None else size)
-        if not signed and metric == Metric.SYMMETRIC:
-            return Space(_call("space_nat_vector", flags, a, b, n))
-        if signed and metric in (Metric.L1, Metric.L2, Metric.SYMMETRIC, Metric.L1_FLOAT):
+        if metric in (Metric.L1, Metric.L2, Metric.SYMMETRIC, Metric.L1_FLOAT):
             family = {Metric.L1: 0, Metric.L2: 1, Metric.SYMMETRIC: 2, Metric.L1_FLOAT: 3}[metric]
-            return Space(_call("space_int_vector", family, width, flags, a, b, n))
-    elif not signed and metric in (Metric.ABSOLUTE, Metric.DIRECTIONAL):
-        return Space(_call("space_nat", metric == Metric.DIRECTIONAL, flags, a, b))
+            return Space(_call("space_int_vector" if signed else "space_nat_vector", family, width, flags, a, b, n))
+    elif not signed and metric in (Metric.ABSOLUTE, Metric.DIRECTIONAL, Metric.ABSOLUTE_FLOAT):
+        family = {Metric.ABSOLUTE: 0, Metric.DIRECTIONAL: 1, Metric.ABSOLUTE_FLOAT: 2}[metric]
+        return Space(_call("space_nat", family, width, flags, a, b))
     elif signed and metric in (Metric.ABSOLUTE, Metric.ABSOLUTE_FLOAT):
         return Space(_call("space_int", int(metric == Metric.ABSOLUTE_FLOAT), width, flags, a, b))
     raise OpenDPError("unsupported domain/metric pair")

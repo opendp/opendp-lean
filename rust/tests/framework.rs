@@ -80,3 +80,13 @@ fn continuous_vector_gaussian() -> Fallible<()> {
     assert_eq!(g.invoke(&vec![3., -4.])?.len(), 2);
     Ok(())
 }
+
+#[test]
+fn unsigned_vector_noise() -> Fallible<()> {
+    let domain = VectorDomain::new(IntDomain::<u64>::default()).with_size(2);
+    let g = make_gaussian(domain.clone(), L2Distance::default(), 2.)?;
+    assert_eq!(g.input_space()?.0, domain);
+    assert!(g.map(&2.)?.allows_zcdp((1, 2))?);
+    assert_eq!(g.invoke(&vec![0, u64::MAX])?.len(), 2);
+    Ok(())
+}

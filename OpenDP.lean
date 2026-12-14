@@ -87,6 +87,10 @@ def Value.second : Value → Option Value
 inductive Kind where
   | natDirectional
   | natAbsolute
+  | natAbsoluteFloat
+  | natListL1
+  | natListL1Float
+  | natListL2
   | intAbsolute
   | intAbsoluteFloat
   | f64ArrayLength
@@ -123,6 +127,17 @@ def integerInfo (c : Code) (d : IntDomain c.denote) : DomainInfo :=
 
 def integerVectorInfo (c : Code) (d : VectorDomain (IntDomain c.denote)) : DomainInfo :=
   { integerInfo c d.elementDomain with size := d.size }
+
+def unsignedInfo (d : IntDomain Nat) : DomainInfo :=
+  { integerInfo .nat d with integerWidth :=
+    if d.carrierBounds = unsignedCarrierBounds 8 then 8
+    else if d.carrierBounds = unsignedCarrierBounds 16 then 16
+    else if d.carrierBounds = unsignedCarrierBounds 32 then 32
+    else if d.carrierBounds = unsignedCarrierBounds 64 then 64
+    else 0 }
+
+def unsignedVectorInfo (d : VectorDomain (IntDomain Nat)) : DomainInfo :=
+  { unsignedInfo d.elementDomain with size := d.size }
 
 def signedInfo (d : IntDomain Int) : DomainInfo :=
   { integerInfo .int d with integerWidth :=
@@ -174,9 +189,17 @@ abbrev registerSpace (D M : Type) [di : Domain D] [mi : Metric M]
 /-- One registration per supported descriptor type pair. -/
 abbrev Kind.spec : Kind → SpaceSpec
   | .natDirectional => registerSpace (IntDomain Nat) DirectionalDistance .nat (.pair .nat .nat)
-      rfl rfl IntDomain.memberDecidable 1 (integerInfo .nat)
+      rfl rfl IntDomain.memberDecidable 1 unsignedInfo
   | .natAbsolute => registerSpace (IntDomain Nat) AbsoluteDistance .nat .nat
-      rfl rfl IntDomain.memberDecidable 0 (integerInfo .nat)
+      rfl rfl IntDomain.memberDecidable 0 unsignedInfo
+  | .natAbsoluteFloat => registerSpace (IntDomain Nat) (AbsoluteDistance Float) .nat .float
+      rfl rfl IntDomain.memberDecidable 0 unsignedInfo
+  | .natListL1 => registerSpace (VectorDomain (IntDomain Nat)) L1Distance .natList .nat
+      rfl rfl intListMemberDecidable 4 unsignedVectorInfo
+  | .natListL1Float => registerSpace (VectorDomain (IntDomain Nat)) (L1Distance Float) .natList .float
+      rfl rfl intListMemberDecidable 4 unsignedVectorInfo
+  | .natListL2 => registerSpace (VectorDomain (IntDomain Nat)) (L2Distance Float) .natList .float
+      rfl rfl intListMemberDecidable 5 unsignedVectorInfo
   | .intAbsolute => registerSpace (IntDomain Int) AbsoluteDistance .int .nat
       rfl rfl IntDomain.memberDecidable 0 signedInfo
   | .intAbsoluteFloat => registerSpace (IntDomain Int) (AbsoluteDistance Float) .int .float
@@ -188,7 +211,7 @@ abbrev Kind.spec : Kind → SpaceSpec
   | .f64ArrayL2 => registerSpace FloatArrayDomain (L2Distance Float) .f64Array .float
       rfl rfl FloatArrayDomain.memberDecidable 5 floatArrayInfo
   | .natListSymmetric => registerSpace (VectorDomain (IntDomain Nat)) SymmetricDistance .natList .nat
-      rfl rfl intListMemberDecidable 7 (integerVectorInfo .nat)
+      rfl rfl intListMemberDecidable 7 unsignedVectorInfo
   | .intListSymmetric => registerSpace (VectorDomain (IntDomain Int)) SymmetricDistance .intList .nat
       rfl rfl intListMemberDecidable 7 signedVectorInfo
   | .intListL1 => registerSpace (VectorDomain (IntDomain Int)) L1Distance .intList .nat
@@ -488,6 +511,14 @@ def packVectorGaussian (d : VectorDomain (IntDomain Int)) (m : L2Distance Float)
       id (vectorReleaseFinish d) (fun _ => rfl))
   else none
 
+def packNatVector (k : Kind) (m : k.Meas (List Nat))
+    (draw : Int → Sampler Int) (xs : Domain.Carrier k.D → List Nat)
+    (finish : List Int → List Nat)
+    (he : ∀ x, m.eval x = Sampler.map finish (Sampler.traverse draw ((xs x).map Int.ofNat))) :
+    PackedMeasurement :=
+  { input := k, output := .natList, value := m
+    bulk := some ⟨fun x => ⟨.int,.int,draw,(xs x).map Int.ofNat,finish⟩, fun x => (he x).symm⟩ }
+
 def packFloatVector (k : Kind) (m : k.Meas FloatArray)
     (gaussian : Bool) (scale : Rat)
     (xs : Domain.Carrier k.D → FloatArray)
@@ -501,6 +532,30 @@ def packFloatVector (k : Kind) (m : k.Meas FloatArray)
 @[export odp_lean_make_laplace]
 def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
   match s with
+  | ⟨.natAbsolute,d,m,_⟩ => do
+    let scale ← decodeFloat (Float.ofBits bits)
+    if hn : 0 < scale.num.toNat then
+      some ⟨.natAbsolute,.nat,makeNatLaplace d m scale.num.toNat scale.den hn scale.den_pos,none⟩
+    else none
+  | ⟨.natAbsoluteFloat,d,m,_⟩ => do
+    let scale ← decodeFloat (Float.ofBits bits)
+    if hn : 0 < scale.num.toNat then
+      some ⟨.natAbsoluteFloat,.nat,makeNatLaplaceFloatDistance d m scale.num.toNat scale.den hn scale.den_pos,none⟩
+    else none
+  | ⟨.natListL1,d,m,_⟩ => do
+    let scale ← decodeFloat (Float.ofBits bits)
+    if hn : 0 < scale.num.toNat then
+      let p := makeNatVectorLaplace d m scale.num.toNat scale.den hn scale.den_pos
+      some (packNatVector .natListL1 p (laplaceAt scale.num.toNat scale.den hn scale.den_pos)
+        id (List.map (unsignedRelease d.elementDomain)) (fun _ => rfl))
+    else none
+  | ⟨.natListL1Float,d,m,_⟩ => do
+    let scale ← decodeFloat (Float.ofBits bits)
+    if hn : 0 < scale.num.toNat then
+      let p := makeNatVectorLaplaceFloatDistance d m scale.num.toNat scale.den hn scale.den_pos
+      some (packNatVector .natListL1Float p (laplaceAt scale.num.toNat scale.den hn scale.den_pos)
+        id (List.map (unsignedRelease d.elementDomain)) (fun _ => rfl))
+    else none
   | ⟨.intAbsolute,d,m,_⟩ => do
     let p ← makeDiscreteLaplaceFloat d m (Float.ofBits bits)
     return ⟨.intAbsolute,.int,p,none⟩
@@ -528,6 +583,23 @@ def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement 
 @[export odp_lean_make_gaussian]
 def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
   match s with
+  | ⟨.natAbsolute,d,m,_⟩ => do
+    let scale ← decodeFloat (Float.ofBits bits)
+    if hn : 0 < scale.num.toNat then
+      some ⟨.natAbsolute,.nat,makeNatGaussian d m scale.num.toNat scale.den hn scale.den_pos,none⟩
+    else none
+  | ⟨.natAbsoluteFloat,d,m,_⟩ => do
+    let scale ← decodeFloat (Float.ofBits bits)
+    if hn : 0 < scale.num.toNat then
+      some ⟨.natAbsoluteFloat,.nat,makeNatGaussianFloatDistance d m scale.num.toNat scale.den hn scale.den_pos,none⟩
+    else none
+  | ⟨.natListL2,d,m,_⟩ => do
+    let scale ← decodeFloat (Float.ofBits bits)
+    if hn : 0 < scale.num.toNat then
+      let p := makeNatVectorGaussian d m scale.num.toNat scale.den hn scale.den_pos
+      some (packNatVector .natListL2 p (gaussianAt scale.num.toNat scale.den hn scale.den_pos)
+        id (List.map (unsignedRelease d.elementDomain)) (fun _ => rfl))
+    else none
   | ⟨.intAbsolute,d,m,_⟩ => do
     let p ← makeDiscreteGaussianFloat d m (Float.ofBits bits)
     return ⟨.intAbsolute,.int,p,none⟩
@@ -653,13 +725,24 @@ def publicBounds [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
   else some ⟨if flags % 2 = 1 then some lo else none,
              if flags / 2 % 2 = 1 then some hi else none⟩
 
+def publicUnsignedDomain (width : UInt8) (flags : Nat) (lo hi : UInt64) :
+    Option (IntDomain Nat) := do
+  if width != 0 && !supportedSignedWidth width then none else
+  let b ← publicBounds flags lo.toNat hi.toNat
+  let d : IntDomain Nat := {carrierBounds := if width == 0 then {} else unsignedCarrierBounds width.toNat}
+  if (match b.lower with | none => true | some x => acceptsInt d x) &&
+      (match b.upper with | none => true | some x => acceptsInt d x) then
+    some {d with bounds := b}
+  else none
+
 @[export odp_lean_space_nat]
-def ffiSpaceNat (directional flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
+def ffiSpaceNat (metric width flags : UInt8) (lo hi : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 4 then none else
-  let b ← publicBounds flags.toNat lo.toNat hi.toNat
-  match directional with
-  | 0 => some ⟨.natAbsolute,{bounds := b},.unit,True.intro⟩
-  | 1 => some ⟨.natDirectional,{bounds := b},.unit,True.intro⟩
+  let d ← publicUnsignedDomain width flags.toNat lo hi
+  match metric with
+  | 0 => some ⟨.natAbsolute,d,.unit,True.intro⟩
+  | 1 => some ⟨.natDirectional,d,.unit,True.intro⟩
+  | 2 => some ⟨.natAbsoluteFloat,d,.unit,True.intro⟩
   | _ => none
 
 def publicSignedDomain (width : UInt8) (flags : Nat) (lo hi : UInt64) :
@@ -682,10 +765,16 @@ def ffiSpaceInt (metric width flags : UInt8) (lo hi : UInt64) : Option PackedSpa
   | _ => none
 
 @[export odp_lean_space_nat_vector]
-def ffiSpaceNatVector (flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
+def ffiSpaceNatVector (metric width flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
   if flags.toNat ≥ 8 then none else
-  let b ← publicBounds flags.toNat lo.toNat hi.toNat
-  some ⟨.natListSymmetric,⟨{bounds := b},if flags.toNat ≥ 4 then some size.toNat else none⟩,.unit,True.intro⟩
+  let element ← publicUnsignedDomain width flags.toNat lo hi
+  let d : VectorDomain (IntDomain Nat) := ⟨element,if flags.toNat ≥ 4 then some size.toNat else none⟩
+  match metric with
+  | 0 => some ⟨.natListL1,d,.unit,True.intro⟩
+  | 1 => some ⟨.natListL2,d,.unit,True.intro⟩
+  | 2 => some ⟨.natListSymmetric,d,.unit,True.intro⟩
+  | 3 => some ⟨.natListL1Float,d,.unit,True.intro⟩
+  | _ => none
 
 @[export odp_lean_space_int_vector]
 def ffiSpaceIntVector (metric width flags : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
