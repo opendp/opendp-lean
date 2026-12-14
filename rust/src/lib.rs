@@ -113,7 +113,7 @@ signed_scalar!(i16, 16);
 signed_scalar!(i32, 32);
 signed_scalar!(i64, 64);
 scalar!(bool, odp_value_bool, odp_value_as_bool, |x: bool| x as u8, |x: u64| x != 0);
-scalar!(f64, odp_value_radius, odp_value_as_radius, f64::to_bits, f64::from_bits);
+scalar!(f64, odp_value_float_bits, odp_value_as_float_bits, f64::to_bits, f64::from_bits);
 
 macro_rules! vector {
     ($ty:ty, $word:ty, $pack:ident, $copy:ident, $len:ident) => {
@@ -329,6 +329,9 @@ macro_rules! numeric_metric {
     };
 }
 numeric_metric!(AbsoluteDistance);
+impl Metric for AbsoluteDistance<f64> {
+    type Distance = f64;
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DirectionalDistance;
 impl sealed::Sealed for DirectionalDistance {}
@@ -363,6 +366,14 @@ pub trait SupportedSpace<M: Metric>: Domain {
 impl<T: IntegerCarrier> SupportedSpace<AbsoluteDistance> for IntDomain<T> {
     fn into_native_space(self, _: AbsoluteDistance) -> Result<NativeSpace> {
         scalar_int_space(&self, false)
+    }
+}
+impl SupportedSpace<AbsoluteDistance<f64>> for FloatDomain {
+    fn into_native_space(self, _: AbsoluteDistance<f64>) -> Result<NativeSpace> {
+        let flags = bound_flags(&self.lower, &self.upper);
+        NativeSpace::new(native(|| unsafe { odp_space_float(
+            flags, self.nan as u8, self.lower.unwrap_or(0.).to_bits(),
+            self.upper.unwrap_or(0.).to_bits()) })?)
     }
 }
 impl SupportedSpace<DirectionalDistance> for IntDomain<u64> {

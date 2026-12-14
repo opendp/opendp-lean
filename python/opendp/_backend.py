@@ -271,7 +271,10 @@ def _bits(x):
 
 def _encode(code, value):
     if code == _Code.FLOAT:
-        return _Value(_call("value_float_bits", _bits(value)))
+        x = float(value)
+        if not isinstance(value, float) and (not math.isfinite(x) or Fraction(x) != Fraction(value)):
+            raise ValueError("value is not exactly representable in binary64")
+        return _Value(_call("value_float_bits", _bits(x)))
     if code == _Code.RADIUS:
         radius = float(value)
         if not math.isfinite(radius) or radius < 0 or Fraction(radius) != Fraction(value):

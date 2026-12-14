@@ -203,29 +203,43 @@ def makeVectorLaplace (domain : VectorDomain (IntDomain Int)) (metric : L1Distan
   m.postprocess (vectorReleaseFinish domain)
 
 
-def makeVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : L2Distance)
+def makeVectorGaussian (domain : VectorDomain (IntDomain Int)) (metric : (L2Distance Float))
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain Int)) L2Distance (List Int) :=
-  let m : Measurement (VectorDomain (IntDomain Int)) L2Distance (List Int) := {
+    Measurement (VectorDomain (IntDomain Int)) (L2Distance Float) (List Int) :=
+  let m : Measurement (VectorDomain (IntDomain Int)) (L2Distance Float) (List Int) := {
     inputDomain := domain
     inputMetric := metric
     inputCompatible := True.intro
     eval := vectorNoise (gaussianAt num den hn hd)
-    map (d : Rat) := PrivacyGuarantee.zCDP (d*d*den*den/(2*(num : Rat)*num))
+    map (d : Float) := match decodeFloat d with
+      | none => .symmetric {}
+      | some q => PrivacyGuarantee.zCDP (q*q*den*den/(2*(num : Rat)*num))
     normalized x _ := vectorNoise_normalized _ (fun a =>
       Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized num den hn hd)) x
-    private' x y (d : Rat) _ _ h := by
-      have bound (u v : List Int) (hlen : u.length = v.length)
-          (hdist : (coordinateDistance 2 u v : Rat) ≤ d*d) :
-          ZCDP.Holds (d*d*den*den/(2*(num : Rat)*num))
-            (vectorNoise (gaussianAt num den hn hd) u).law
-            (vectorNoise (gaussianAt num den hn hd) v).law := by
-        apply ZCDP.weaken _ _ _ _ (vectorGaussian_zCDP num den hn hd u v hlen)
-        exact div_le_div_of_nonneg_right
-          (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hdist (by positivity)) (by positivity))
-          (by positivity)
-      exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y h.2.1 h.2.2)
-        (bound y x h.2.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2.2))
+    private' x y (d : Float) _ _ h := by
+      change (match decodeFloat d with
+        | none => d.toBits = 0x7ff0000000000000
+        | some q => 0 ≤ q ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ q*q) at h
+      change (match decodeFloat d with
+        | none => PrivacyGuarantee.symmetric {}
+        | some q => PrivacyGuarantee.zCDP (q*q*den*den/(2*(num : Rat)*num))).Holds _ _
+      cases hd' : decodeFloat d with
+      | none =>
+        simp only
+        constructor <;> repeat' first | constructor | intro b hb; contradiction
+      | some q =>
+        simp only [hd'] at h ⊢
+        have bound (u v : List Int) (hlen : u.length = v.length)
+            (hdist : (coordinateDistance 2 u v : Rat) ≤ q*q) :
+            ZCDP.Holds (q*q*den*den/(2*(num : Rat)*num))
+              (vectorNoise (gaussianAt num den hn hd) u).law
+              (vectorNoise (gaussianAt num den hn hd) v).law := by
+          apply ZCDP.weaken _ _ _ _ (vectorGaussian_zCDP num den hn hd u v hlen)
+          exact div_le_div_of_nonneg_right
+            (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hdist (by positivity)) (by positivity))
+            (by positivity)
+        exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y h.2.1 h.2.2)
+          (bound y x h.2.1.symm (by rw [coordinateDistance_comm 2 y x]; exact h.2.2))
   }
   m.postprocess (vectorReleaseFinish domain)
 
@@ -238,9 +252,9 @@ def makeVectorLaplaceFloat (domain : VectorDomain (IntDomain Int)) (metric : L1D
     some (makeVectorLaplace domain metric s.num.toNat s.den h s.den_pos)
   else none
 
-def makeVectorGaussianFloat (domain : VectorDomain (IntDomain Int)) (metric : L2Distance)
+def makeVectorGaussianFloat (domain : VectorDomain (IntDomain Int)) (metric : L2Distance Float)
     (scale : Float) :
-    Option (Measurement (VectorDomain (IntDomain Int)) L2Distance (List Int)) := do
+    Option (Measurement (VectorDomain (IntDomain Int)) (L2Distance Float) (List Int)) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s.num.toNat then
     some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)

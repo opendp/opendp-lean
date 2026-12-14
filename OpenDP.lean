@@ -181,7 +181,7 @@ abbrev Kind.spec : Kind → SpaceSpec
       rfl rfl intListMemberDecidable 7 signedVectorInfo
   | .intListL1 => registerSpace (VectorDomain (IntDomain Int)) L1Distance .intList .nat
       rfl rfl intListMemberDecidable 4 signedVectorInfo
-  | .intListL2 => registerSpace (VectorDomain (IntDomain Int)) L2Distance .intList .radius
+  | .intListL2 => registerSpace (VectorDomain (IntDomain Int)) (L2Distance Float) .intList .float
       rfl rfl intListMemberDecidable 5 signedVectorInfo
   | .boolDiscrete => registerSpace BoolDomain DiscreteDistance .bool .bool
       rfl rfl (fun _ _ => isTrue True.intro) 6 (fun _ => {})
@@ -298,7 +298,12 @@ def Packed.invoke (p : Packed) (v : Value) : Option Value := do
     some ⟨p.output.code, cast p.output.carrier_eq (p.value.eval x)⟩
   else none
 
+def Value.validDistance : Value → Bool
+  | ⟨.float,x⟩ => decide (0 ≤ x)
+  | _ => true
+
 def Packed.map (p : Packed) (d : Value) : Option Value := do
+  if !d.validDistance then none else
   let raw ← d.as p.input.distance
   return ⟨p.output.distance, cast p.output.distance_eq (p.value.map (cast p.input.distance_eq.symm raw))⟩
 
@@ -377,6 +382,7 @@ def packVector (k : Kind) (m : k.Meas (List Int))
     bulk := some ⟨fun x => ⟨draw,xs x,finish⟩, fun x => (he x).symm⟩ }
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Option Value := do
+  if !d.validDistance then none else
   let raw ← d.as p.input.distance
   return ⟨.guarantee, p.value.map (cast p.input.distance_eq.symm raw)⟩
 
@@ -440,7 +446,7 @@ def packVectorLaplace (d : VectorDomain (IntDomain Int)) (m : L1Distance)
       id (vectorReleaseFinish d) (fun _ => rfl))
   else none
 
-def packVectorGaussian (d : VectorDomain (IntDomain Int)) (m : L2Distance)
+def packVectorGaussian (d : VectorDomain (IntDomain Int)) (m : L2Distance Float)
     (scale : Float) : Option PackedMeasurement := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if hn : 0 < s.num.toNat then

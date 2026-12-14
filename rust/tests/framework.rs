@@ -44,3 +44,16 @@ fn packed_float_domain() -> Fallible<()> {
     assert!(!domain.member(&vec![0., 2.])?);
     Ok(())
 }
+
+#[test]
+fn scalar_float_noise() -> Fallible<()> {
+    let domain = FloatDomain::new(Some((-1., 1.)), false)?;
+    let metric = AbsoluteDistance::<f64>::default();
+    let g = make_gaussian(domain.clone(), metric, 2.)?;
+    assert_eq!(g.input_space()?, (domain, metric));
+    assert!(g.map(&0.5)?.allows_zcdp((1, 32))?);
+    assert!(!g.map(&0.5)?.allows_zcdp((1, 33))?);
+    assert!(g.invoke(&0.75)?.is_finite());
+    assert!(g.map(&f64::NAN).is_err());
+    Ok(())
+}

@@ -480,8 +480,8 @@ run_cmd do
       coordinateDistance 1 [3,0] [0,4] == 7 &&
       coordinateDistance 2 [3,0] [0,4] == 25 &&
       (epsilon (l.map (7 : Nat))).toNatBits == 0x400c000000000000 &&
-      (g.map (5 : Rat)).forward.zcdp.map (·.rho) == some (25/8 : Rat) &&
-      (g.map (3/2 : Rat)).forward.zcdp.map (·.rho) == some (9/32 : Rat) do
+      (g.map (5 : Float)).forward.zcdp.map (·.rho) == some (25/8 : Rat) &&
+      (g.map (1.5 : Float)).forward.zcdp.map (·.rho) == some (9/32 : Rat) do
     throw (IO.userError "joint vector privacy geometry")
   unless (vectorNoise (fun x : Int => Sampler.pure (x+1)) [3,4]).logical [42] ==
       some ([4,5],[42]) do

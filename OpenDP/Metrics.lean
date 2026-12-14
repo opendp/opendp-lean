@@ -79,8 +79,8 @@ instance : MetricSpace BoolDomain DiscreteDistance where
 
 /-- Coordinate distances on equal-length integer vectors. -/
 inductive L1Distance (Q : Type := Nat) where | unit deriving DecidableEq
-/-- Euclidean distance with an exact rational radius. -/
-inductive L2Distance (Q : Type := Rat) where | unit deriving DecidableEq
+/-- Euclidean distance with a caller-selected radius type. -/
+inductive L2Distance (Q : Type := Float) where | unit deriving DecidableEq
 
 @[reducible]
 instance {Q : Type} : Metric (L1Distance Q) := ⟨Q⟩
@@ -93,7 +93,14 @@ def coordinateDistance (power : Nat) (x y : List Int) : Nat :=
 instance : MetricSpace (VectorDomain (IntDomain Int)) L1Distance where
   close _ _ x y d := x.length = y.length ∧ coordinateDistance 1 x y ≤ d
 
-instance : MetricSpace (VectorDomain (IntDomain Int)) L2Distance where
+instance : MetricSpace (VectorDomain (IntDomain Int)) (L2Distance Rat) where
   close _ _ x y (d : Rat) := 0 ≤ d ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ d*d
+
+/-- Binary64 is a public radius type, independent of the integer carrier. -/
+instance : MetricSpace (VectorDomain (IntDomain Int)) (L2Distance Float) where
+  close _ _ x y (d : Float) :=
+    match decodeFloat d with
+    | none => d.toBits = 0x7ff0000000000000
+    | some q => 0 ≤ q ∧ x.length = y.length ∧ (coordinateDistance 2 x y : Rat) ≤ q*q
 
 end OpenDP
