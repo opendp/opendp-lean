@@ -21,3 +21,5 @@ public import OpenDP.Transformations.NativeMoments
 public import OpenDP.Transformations.NativeProduct
 
 public import OpenDP.Transformations.MomentMetric
+
+public import OpenDP.Transformations.MomentTransformation
