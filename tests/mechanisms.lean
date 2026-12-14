@@ -704,7 +704,7 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       (epsilon (m.map (1 : Nat))).toNatBits == (Numerics.ofFloat 1).toNatBits &&
       (m.map (1 : Nat)).forward.zcdp.map (·.rho) == some (1/8 : Rat) &&
       (makeNoisyMax {elementDomain := {}} metric 1).isNone &&
-      (makeNoisyMax domain metric 0).isNone do
+      (makeNoisyMax domain metric (-1)).isNone do
     throw (IO.userError "exponential max orientation, map or validation")
 
 -- An unsigned score larger than the signed machine range still participates

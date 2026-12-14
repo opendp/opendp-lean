@@ -493,3 +493,15 @@ top = (scores, metric) >> dp.m.then_noisy_top_k(scale=0.5, k=2, algorithm="permu
 assert top.map(0.25).allows(1., 0.)
 assert not top.map(0.25).allows(0.99, 0.)
 assert len(set(top([0.5, -0.25, 0.]))) == 2
+
+# Zero-scale selection is deterministic, with the same last-index tie
+# rule for integer and floating scores. Fractional integral radii round down.
+scores = dp.vector_domain(dp.int_domain(T=int), size=3)
+metric = dp.linf_distance(T=float)
+select = (scores, metric) >> dp.m.then_noisy_max(scale=0., algorithm="exponential")
+assert select([-2, -2, -3]) == 1
+assert select.map(0.5).allows(0., 0.) and not select.map(1.).allows(100., 0.)
+scores = dp.vector_domain(dp.float_domain(T=float), size=3)
+top = (scores, metric) >> dp.m.then_noisy_top_k(scale=0., k=2, algorithm="permute_and_flip", negate=True)
+assert top([-0., 0., 1.]) == [1, 0]
+assert top.map(0.).allows(0., 0.) and not top.map(0.25).allows(100., 0.)
