@@ -84,13 +84,13 @@ def momentCoordinateRange (n : Nat) (b : MomentBounds) : Rat :=
 
 /-- Construct the common verified transformation for the selected
     scaled products once the public certificate checks have succeeded. -/
-def makeCoordinateMoments {D I : Type} [Domain D] {k : Nat}
+def makePolynomialMoments {D I : Type} [Domain D] {k : Nat}
     (domain : D) (n : Nat) (fixed : Bool) (coordinate : Domain.Carrier D → I → Float)
     (mag : I → Rat) (hm : ∀ i, 0 ≤ mag i)
     (hdecode : ∀ x, Domain.member domain x → ∀ i,
       decodeFloat (coordinate x i) = some ((decodeFloat (coordinate x i)).getD 0) ∧
       |(decodeFloat (coordinate x i)).getD 0| ≤ mag i)
-    (terms : Fin k → MomentTerm I) (b : Fin k → MomentBounds)
+    (terms : Fin k → MomentCoordinate I) (b : Fin k → MomentBounds)
     (C E : Rat) (hC : 0 ≤ C) (hE : 0 ≤ E)
     (hb : ∀ i, (terms i).bounds? mag = some (b i))
     (hB : ∀ i, 0 ≤ (b i).rounded) (he : ∀ i, 0 ≤ (b i).error)
@@ -184,13 +184,13 @@ def makeCoordinateMoments {D I : Type} [Domain D] {k : Nat}
 /-- Public, finite construction of an ordinary selected-moment workload.
     Only the public row bound, width, count, scales and factor indices are
     examined. A rejected certificate cannot depend on private records. -/
-def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
+def makePolynomialMoments? {D I : Type} [Domain D] {k : Nat}
     (domain : D) (n : Nat) (fixed : Bool) (coordinate : Domain.Carrier D → I → Float)
     (mag : I → Rat) (hm : ∀ i, 0 ≤ mag i)
     (hdecode : ∀ x, Domain.member domain x → ∀ i,
       decodeFloat (coordinate x i) = some ((decodeFloat (coordinate x i)).getD 0) ∧
       |(decodeFloat (coordinate x i)).getD 0| ≤ mag i)
-    (terms : Fin k → MomentTerm I)
+    (terms : Fin k → MomentCoordinate I)
     (normBound : Option {Q : Rat // ∀ xs, Domain.member domain xs →
       (List.ofFn (fun i => ((terms i).exact
         (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ Q} := none)
@@ -231,7 +231,7 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
         (∀ i, 0 ≤ (b i).rounded) ∧ (∀ i, 0 ≤ (b i).error) ∧
         momentReductionFactor n ≤ 1 ∧
         (∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite) then
-      let construct := makeCoordinateMoments domain n fixed coordinate mag hm hdecode terms b C E h.1 h.2.1 hb
+      let construct := makePolynomialMoments domain n fixed coordinate mag hm hdecode terms b C E h.1 h.2.1 hb
         h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1 h.2.2.2.2.2.2.2
         (fun xs hx => (hC2 xs hx).trans h.2.2.1) h.2.2.2.1
       match diameterBound with
@@ -244,6 +244,28 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
         else none
     else none
   else none
+
+/-- Monomial workloads use the polynomial constructor without an addition
+    node or a change in their evaluation schedule. -/
+def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
+    (domain : D) (n : Nat) (fixed : Bool) (coordinate : Domain.Carrier D → I → Float)
+    (mag : I → Rat) (hm : ∀ i, 0 ≤ mag i)
+    (hdecode : ∀ x, Domain.member domain x → ∀ i,
+      decodeFloat (coordinate x i) = some ((decodeFloat (coordinate x i)).getD 0) ∧
+      |(decodeFloat (coordinate x i)).getD 0| ≤ mag i)
+    (terms : Fin k → MomentTerm I)
+    (normBound : Option {Q : Rat // ∀ xs, Domain.member domain xs →
+      (List.ofFn (fun i => ((terms i).exact
+        (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ Q} := none)
+    (diameterBound : Option {Q : Rat // ∀ xs ys,
+      Domain.member domain xs → Domain.member domain ys →
+        (List.ofFn (fun i => ((terms i).exact
+          (fun j => (decodeFloat (coordinate xs j)).getD 0) -
+          (terms i).exact (fun j => (decodeFloat (coordinate ys j)).getD 0))^2)).sum ≤ Q} := none) :
+    Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat)) :=
+  makePolynomialMoments? domain n fixed coordinate mag hm hdecode
+    (fun i => .term (terms i)) normBound diameterBound
 
 /-- Single-field convenience wrapper. -/
 def makeSelectedMoments? {k : Nat} (domain : L2FloatRowDomain) (n : Nat)

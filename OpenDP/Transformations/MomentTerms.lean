@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Transformations.NativeProduct
 public import OpenDP.Transformations.MomentTransformation
+import FloatLib.Floats.Formats.BinaryInterchange.Analysis.MixedError.Attribute
 
 @[expose] public section
 
@@ -166,5 +167,142 @@ theorem MomentTerm.bounds_sound (t : MomentTerm I) (mag : I → Rat)
     rw [hs]
     exact loop t.factors ⟨|s|,|s|,0⟩ b t.scale s s
       ⟨abs_nonneg _,abs_nonneg _,le_rfl⟩ hs le_rfl le_rfl (by simp) hb
+
+
+/-- Addition of finite native values has relative error, including
+    subnormal results, and needs no separate underflow term. -/
+theorem nativeMomentAdd_error (x y : Float) (a b : Rat)
+    (ha : decodeFloat x = some a) (hb : decodeFloat y = some b)
+    (hlimit : |a+b| ≤ momentMaxFinite) :
+    ∃ q : Rat, decodeFloat (x+y) = some q ∧
+      |q-(a+b)| ≤ momentRoundoff * |a+b| := by
+  obtain ⟨hx,hxr⟩ := nativeFloat_decode_real x a ha
+  obtain ⟨hy,hyr⟩ := nativeFloat_decode_real y b hb
+  have hr : |(Numerics.ofFloat x).toReal + (Numerics.ofFloat y).toReal| ≤
+      (Model.posMaxFinite FloatFormat.binary64).toReal := by
+    rw [hxr,hyr,← momentMaxFinite_real]
+    exact_mod_cast hlimit
+  have hf : (Numerics.ofFloat (x+y)).isFinite = true := by
+    rw [nativeFloatAdd]
+    exact (Model.add_finite_roundAt (mode := .nearest) (by decide) hx hy hr).1
+  obtain ⟨q,hq,hqr⟩ := nativeFloat_decode_of_finite _ hf
+  have he := Model.abs_toReal_add_sub_le_mode (mode := .nearest) (by decide) hx hy hr
+  rw [← nativeFloatAdd,hqr,hxr,hyr,← momentRoundoff_real] at he
+  exact ⟨q,hq,by exact_mod_cast he⟩
+
+def MomentBounds.add? (a b : MomentBounds) : Option MomentBounds :=
+  let p := a.rounded+b.rounded
+  let e := momentRoundoff*p
+  if p ≤ momentMaxFinite then
+    some ⟨a.ideal+b.ideal,p+e,a.error+b.error+e⟩
+  else none
+
+theorem MomentBounds.add_sound (a b c : MomentBounds)
+    (ha : a.Valid) (hb : b.Valid) (hc : a.add? b = some c)
+    (x y : Float) (u v r s : Rat)
+    (hx : decodeFloat x = some r) (hy : decodeFloat y = some s)
+    (hu : |u| ≤ a.ideal) (hv : |v| ≤ b.ideal)
+    (hr : |r| ≤ a.rounded) (hs : |s| ≤ b.rounded)
+    (he : |r-u| ≤ a.error) (hf : |s-v| ≤ b.error) :
+    c.Valid ∧ |u+v| ≤ c.ideal ∧
+      ∃ q : Rat, decodeFloat (x+y) = some q ∧
+        |q| ≤ c.rounded ∧ |q-(u+v)| ≤ c.error := by
+  simp only [MomentBounds.add?] at hc
+  split at hc
+  next hlimit =>
+    cases hc
+    obtain ⟨ha1,ha2,ha3⟩ := ha
+    obtain ⟨hb1,hb2,hb3⟩ := hb
+    have hroundoff : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
+    have hmag := (abs_add_le r s).trans (add_le_add hr hs)
+    obtain ⟨q,hq,herr⟩ := nativeMomentAdd_error x y r s hx hy (hmag.trans hlimit)
+    have hround := herr.trans (mul_le_mul_of_nonneg_left hmag hroundoff)
+    refine ⟨⟨add_nonneg ha1 hb1,add_nonneg (add_nonneg ha2 hb2)
+      (mul_nonneg hroundoff (add_nonneg ha2 hb2)),
+      add_nonneg (add_nonneg ha3 hb3) (mul_nonneg hroundoff (add_nonneg ha2 hb2))⟩,
+      (abs_add_le u v).trans (add_le_add hu hv),q,hq,?_,?_⟩
+    · calc
+        |q| ≤ |q-(r+s)|+|r+s| := by
+          simpa only [sub_add_cancel] using abs_add_le (q-(r+s)) (r+s)
+        _ ≤ _ := by linarith only [hround,hmag]
+    · have hd : |(r+s)-(u+v)| ≤ a.error+b.error := by
+        rw [show r+s-(u+v) = (r-u)+(s-v) by ring]
+        exact (abs_add_le _ _).trans (add_le_add he hf)
+      exact (abs_sub_le q (r+s) (u+v)).trans (by linarith only [hround,hd])
+  next _ => contradiction
+
+/-- A selected coordinate is a monomial or a public addition tree.
+    Ordinary product workloads keep exactly their original evaluation.
+    Trace and other scalar precision coordinates reuse the same monomials
+    and the same outer sequential reduction. -/
+inductive MomentCoordinate (I : Type) where
+  | term (t : MomentTerm I)
+  | add (a b : MomentCoordinate I)
+
+def MomentCoordinate.eval (c : MomentCoordinate I) (row : I → Float) : Float :=
+  match c with
+  | .term t => t.eval row
+  | .add a b => a.eval row+b.eval row
+
+def MomentCoordinate.exact (c : MomentCoordinate I) (row : I → Rat) : Rat :=
+  match c with
+  | .term t => t.exact row
+  | .add a b => a.exact row+b.exact row
+
+def MomentCoordinate.bounds? (c : MomentCoordinate I) (mag : I → Rat) : Option MomentBounds :=
+  match c with
+  | .term t => t.bounds? mag
+  | .add a b => do
+    let x ← a.bounds? mag
+    let y ← b.bounds? mag
+    x.add? y
+
+theorem MomentCoordinate.bounds_sound (c : MomentCoordinate I) (mag : I → Rat)
+    (hm : ∀ i, 0 ≤ mag i) (b : MomentBounds) (hb : c.bounds? mag = some b)
+    (x : I → Float) (a : I → Rat)
+    (hx : ∀ i, decodeFloat (x i) = some (a i))
+    (ha : ∀ i, |a i| ≤ mag i) :
+    b.Valid ∧ |c.exact a| ≤ b.ideal ∧
+      ∃ q : Rat, decodeFloat (c.eval x) = some q ∧
+        |q| ≤ b.rounded ∧ |q-c.exact a| ≤ b.error := by
+  induction c generalizing b with
+  | term t => exact t.bounds_sound mag hm b hb x a hx ha
+  | add l r ihl ihr =>
+    cases hl : l.bounds? mag with
+    | none => simp [MomentCoordinate.bounds?,hl] at hb
+    | some bl =>
+      cases hr : r.bounds? mag with
+      | none => simp [MomentCoordinate.bounds?,hl,hr] at hb
+      | some br =>
+        have hc : bl.add? br = some b := by
+          simpa [MomentCoordinate.bounds?,hl,hr] using hb
+        obtain ⟨hvl,hil,ql,hql,hml,hel⟩ := ihl bl hl
+        obtain ⟨hvr,hir,qr,hqr,hmr,her⟩ := ihr br hr
+        exact bl.add_sound br b hvl hvr hc (l.eval x) (r.eval x)
+          (l.exact a) (r.exact a) ql qr hql hqr hil hir hml hmr hel her
+
+/-- Sum a public list of monomials. The empty sum is the zero term. -/
+def MomentCoordinate.sum (ts : List (MomentTerm I)) : MomentCoordinate I :=
+  match ts with
+  | [] => .term ⟨0,[]⟩
+  | [t] => .term t
+  | t :: u :: us => .add (.term t) (sum (u::us))
+
+theorem MomentCoordinate.sum_exact (ts : List (MomentTerm I)) (x : I → Rat) :
+    (MomentCoordinate.sum ts).exact x = (ts.map (fun t => t.exact x)).sum := by
+  induction ts with
+  | nil =>
+    have hz : decodeFloat (0 : Float) = some 0 := by
+      change some (FloatLib.Numerics.Dyadic.mk
+        (Model.ofNatBits (fmt := FloatFormat.binary64) 0).signBit 0 0).toRat = some 0
+      rw [FloatLib.Numerics.Dyadic.toRat_mk_zero]
+    simp [MomentCoordinate.sum,MomentCoordinate.exact,MomentTerm.exact,hz]
+  | cons t ts ih =>
+    cases ts with
+    | nil => simp [MomentCoordinate.sum,MomentCoordinate.exact]
+    | cons u us =>
+      change t.exact x + (MomentCoordinate.sum (u::us)).exact x =
+        t.exact x + (((u::us).map (fun q => q.exact x)).sum)
+      rw [ih]
 
 end OpenDP
