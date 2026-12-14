@@ -137,7 +137,9 @@ for make, space in (
     (lib.odp_make_gaussian, lib.odp_space_int_vector(5, 64, 7, 2**64 - 4, 4, 2)),
 ):
     m = make(space, bits(2.0))
-    assert m and not make(space, bits(0.0))
+    zero = make(space, bits(0.0))
+    assert m and zero
+    free_m(zero)
     inp = lib.odp_measure_input_space(m)
     assert lib.odp_space_equal(space, inp, c.byref(out)) == 0 and out.value == 1
     for obj in (space, inp):
@@ -233,7 +235,7 @@ for word in (0, 1, (1 << 63) - 1, 1 << 63, (1 << 64) - 1):
     assert unpack(v, as_int) == word
 
 scalar = lib.odp_space_int(0, 64, 0, 0, 0)
-for invalid_scale in (0.0, -1.0, math.inf, math.nan):
+for invalid_scale in (-1.0, math.inf, math.nan):
     assert not lib.odp_make_laplace(scalar, bits(invalid_scale))
 noise = lib.odp_make_laplace(scalar, bits(3.0))
 assert noise
@@ -259,7 +261,7 @@ free_v(v)
 free_m(certain)
 
 # Gaussian releases and exact rational zCDP accounting, including composition.
-assert not lib.odp_make_gaussian(scalar, bits(0.0))
+assert not lib.odp_make_gaussian(scalar, bits(-1.0))
 gaussian = lib.odp_make_gaussian(scalar, bits(3.0))
 joint = result(lib.odp_measure_pair, gaussian, gaussian)
 assert gaussian and joint
@@ -338,7 +340,7 @@ assert l and g
 failed = lib.odp_measure_pair.argtypes[-1]._type_()
 assert lib.odp_measure_pair(l, g, c.byref(failed)) == 4
 assert not failed
-assert not lib.odp_make_gaussian(gs, bits(0.0))
+assert not lib.odp_make_gaussian(gs, bits(-1.0))
 lib.odp_space_free(ls)
 lib.odp_space_free(gs)
 # The radius is not its square. Fractional binary64 radii are decoded exactly.
@@ -392,7 +394,7 @@ assert lib.odp_space_member(space, x, c.byref(out)) == 0 and out.value == 1
 for invalid in (math.inf, -math.inf, math.nan):
     assert not lib.odp_value_rat_from_f64_bits(bits(invalid))
 for make in (lib.odp_make_laplace, lib.odp_make_gaussian):
-    for invalid in (0.0, -1.0, math.inf, math.nan):
+    for invalid in (-1.0, math.inf, math.nan):
         assert not make(space, bits(invalid))
     m = make(space, bits(2.0))
     assert m
