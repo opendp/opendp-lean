@@ -89,7 +89,7 @@ variable [Domain D] [Metric K] [MetricSpace D K]
 /-- The native boundary establishes these descriptor equalities before
     accepting a query. They do not depend on the private input. -/
 abbrev CompatibleQuery (domain : D) (metric : K) (A : Type) :=
-  {m : Measurement D K A // m.inputDomain = domain ∧ m.inputMetric = metric}
+  {m : VerifiedMeasurement D K A // m.inputDomain = domain ∧ m.inputMetric = metric}
 
 abbrev ValidInput (domain : D) := {x : Domain.Carrier D // Domain.member domain x}
 

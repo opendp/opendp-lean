@@ -214,8 +214,8 @@ def vectorReleaseFinish [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
 
 def makeVectorLaplace [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : L1Distance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain A)) L1Distance (List A) :=
-  let m : Measurement (VectorDomain (IntDomain A)) L1Distance (List Int) := {
+    VerifiedMeasurement (VectorDomain (IntDomain A)) L1Distance (List A) :=
+  let m : VerifiedMeasurement (VectorDomain (IntDomain A)) L1Distance (List Int) := {
     inputDomain := domain
     inputMetric := metric
     inputCompatible := True.intro
@@ -248,8 +248,8 @@ def makeVectorLaplace [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomai
 
 def makeVectorGaussianRat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : (L2Distance Rat))
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain A)) (L2Distance Rat) (List A) :=
-  let m : Measurement (VectorDomain (IntDomain A)) (L2Distance Rat) (List Int) := {
+    VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Rat) (List A) :=
+  let m : VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Rat) (List Int) := {
     inputDomain := domain
     inputMetric := metric
     inputCompatible := True.intro
@@ -277,7 +277,7 @@ def makeVectorGaussianRat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntD
     Non-finite distances retain the vacuous guarantee. -/
 def makeVectorGaussian [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
     (metric : L2Distance Float) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A) :=
+    VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A) :=
   (makeVectorGaussianRat domain .unit num den hn hd).withDistance metric decodeFloat
     True.intro (by
       intro x y d q hr h
@@ -288,14 +288,14 @@ def makeVectorGaussian [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDoma
 
 def makeVectorLaplaceFloatDistance [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A))
     (metric : L1Distance Float) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (VectorDomain (IntDomain A)) (L1Distance Float) (List A) :=
+    VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Float) (List A) :=
   (makeVectorLaplace domain (L1Distance.unit : L1Distance Nat) num den hn hd).withDistance
     metric integralFloatRadius True.intro
     (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h)
 
 def makeVectorLaplaceFloat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : L1Distance)
     (scale : Float) :
-    Option (Measurement (VectorDomain (IntDomain A)) L1Distance (List A)) := do
+    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) L1Distance (List A)) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s.num.toNat then
     some (makeVectorLaplace domain metric s.num.toNat s.den h s.den_pos)
@@ -303,7 +303,7 @@ def makeVectorLaplaceFloat [LE A] [IntegerCarrier A] (domain : VectorDomain (Int
 
 def makeVectorGaussianFloat [LE A] [IntegerCarrier A] (domain : VectorDomain (IntDomain A)) (metric : L2Distance Float)
     (scale : Float) :
-    Option (Measurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A)) := do
+    Option (VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Float) (List A)) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s.num.toNat then
     some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)
@@ -422,7 +422,7 @@ theorem floatListRelease_normalized [FloatCarrier A] (gaussian : Bool) (scale : 
 def makeFloatListLaplace [LE A] [FloatCarrier A] (domain : VectorDomain (FloatDomain A))
     (metric : L1Distance Float) (hc : domain.elementDomain.nan = false)
     (scale : Rat) (hs : 0 < scale) :
-    Measurement (VectorDomain (FloatDomain A)) (L1Distance Float) (List A) where
+    VerifiedMeasurement (VectorDomain (FloatDomain A)) (L1Distance Float) (List A) where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
@@ -434,7 +434,7 @@ def makeFloatListLaplace [LE A] [FloatCarrier A] (domain : VectorDomain (FloatDo
 def makeFloatListGaussian [LE A] [FloatCarrier A] (domain : VectorDomain (FloatDomain A))
     (metric : L2Distance Float) (hc : domain.elementDomain.nan = false)
     (scale : Rat) (hs : 0 < scale) :
-    Measurement (VectorDomain (FloatDomain A)) (L2Distance Float) (List A) where
+    VerifiedMeasurement (VectorDomain (FloatDomain A)) (L2Distance Float) (List A) where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
@@ -445,7 +445,7 @@ def makeFloatListGaussian [LE A] [FloatCarrier A] (domain : VectorDomain (FloatD
 
 def makeFloatVectorLaplace (domain : FloatArrayDomain) (metric : L1Distance Float)
     (hc : domain.elementDomain.nan = false) (scale : Rat) (hs : 0 < scale) :
-    Measurement FloatArrayDomain (L1Distance Float) FloatArray where
+    VerifiedMeasurement FloatArrayDomain (L1Distance Float) FloatArray where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
@@ -456,7 +456,7 @@ def makeFloatVectorLaplace (domain : FloatArrayDomain) (metric : L1Distance Floa
 
 def makeFloatVectorGaussian (domain : FloatArrayDomain) (metric : L2Distance Float)
     (hc : domain.elementDomain.nan = false) (scale : Rat) (hs : 0 < scale) :
-    Measurement FloatArrayDomain (L2Distance Float) FloatArray where
+    VerifiedMeasurement FloatArrayDomain (L2Distance Float) FloatArray where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc

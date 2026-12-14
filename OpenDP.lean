@@ -321,10 +321,10 @@ theorem SpaceKey.distance_eq (k : SpaceKey) :
     @Metric.Distance k.M k.metricInst = k.distance.denote := k.metric.spec.distance_eq
 
 abbrev SpaceKey.Trans (i o : SpaceKey) :=
-  @Transformation i.D i.M o.D o.M i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst
+  @VerifiedTransformation i.D i.M o.D o.M i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst
 
 abbrev SpaceKey.Meas (i : SpaceKey) (a : Type) :=
-  @Measurement i.D i.M a i.domainInst i.metricInst i.spaceInst
+  @VerifiedMeasurement i.D i.M a i.domainInst i.metricInst i.spaceInst
 
 def SpaceKey.accepts (k : SpaceKey) (d : k.D) (x : @Domain.Carrier k.D k.domainInst) : Bool :=
   @decide (@Domain.member k.D k.domainInst d x) (k.domain.spec.memberDecidable d x)

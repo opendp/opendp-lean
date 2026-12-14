@@ -657,8 +657,8 @@ theorem discreteLaplaceProfile_sound (num den : Nat) (hn : 0 < num) (hd : 0 < de
     outward rounding of the exact sensitivity/scale quotient. -/
 def makeDiscreteLaplace [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance)
     (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    Measurement (IntDomain A) AbsoluteDistance A :=
-  let m : Measurement (IntDomain A) AbsoluteDistance Int := {
+    VerifiedMeasurement (IntDomain A) AbsoluteDistance A :=
+  let m : VerifiedMeasurement (IntDomain A) AbsoluteDistance Int := {
     inputDomain := domain
     inputMetric := metric
     inputCompatible := True.intro
@@ -698,7 +698,7 @@ def makeDiscreteLaplace [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric
     The denominator invariant is supplied by Rat, not a second runtime check.
     Reject zero, negative scales, infinities and NaNs. -/
 def makeDiscreteLaplaceFloat [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance) (scale : Float) :
-    Option (Measurement (IntDomain A) AbsoluteDistance A) := do
+    Option (VerifiedMeasurement (IntDomain A) AbsoluteDistance A) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s.num.toNat then
     some (makeDiscreteLaplace domain metric s.num.toNat s.den h s.den_pos)
@@ -708,7 +708,7 @@ def makeDiscreteLaplaceFloat [LE A] [IntegerCarrier A] (domain : IntDomain A) (m
     preserving the sampler and all existing privacy guarantees. -/
 def makeDiscreteLaplaceFloatDistance [LE A] [IntegerCarrier A] (domain : IntDomain A)
     (metric : AbsoluteDistance Float) (scale : Float) :
-    Option (Measurement (IntDomain A) (AbsoluteDistance Float) A) := do
+    Option (VerifiedMeasurement (IntDomain A) (AbsoluteDistance Float) A) := do
   let m ← makeDiscreteLaplaceFloat domain (AbsoluteDistance.unit : AbsoluteDistance Nat) scale
   return m.withDistance metric integralFloatRadius True.intro
     (fun _ _ _ _ hr h => floatIntegralClose_of_some hr h)

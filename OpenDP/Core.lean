@@ -24,41 +24,71 @@ class MetricSpace (D M : Type) [Domain D] [Metric M] where
   compatible : D → M → Prop := fun _ _ => True
   close : D → M → Domain.Carrier D → Domain.Carrier D → Metric.Distance M → Prop
 
-structure Transformation (DI MI DO MO : Type)
+/-- The executable data of a transformation. Soundness is a separate
+    proposition. Effects describe execution, not the provenance of a proof. -/
+structure Transformation (DI MI DO MO : Type) (F : Type → Type)
     [Domain DI] [Metric MI] [MetricSpace DI MI]
     [Domain DO] [Metric MO] [MetricSpace DO MO] where
   inputDomain : DI
   inputMetric : MI
   outputDomain : DO
   outputMetric : MO
-  eval : Domain.Carrier DI → Domain.Carrier DO
-  map : Metric.Distance MI → Metric.Distance MO
+  eval : Domain.Carrier DI → F (Domain.Carrier DO)
+  map : Metric.Distance MI → F (Metric.Distance MO)
   inputCompatible : MetricSpace.compatible inputDomain inputMetric
   outputCompatible : MetricSpace.compatible outputDomain outputMetric
+
+/-- A proof-bearing view of the same pure computation. The extra fields
+    are erased, and no trust assertion can construct this view. -/
+structure VerifiedTransformation (DI MI DO MO : Type)
+    [Domain DI] [Metric MI] [MetricSpace DI MI]
+    [Domain DO] [Metric MO] [MetricSpace DO MO]
+    extends Transformation DI MI DO MO Id where
   valid : ∀ x, Domain.member inputDomain x → Domain.member outputDomain (eval x)
   stable : ∀ x y d, Domain.member inputDomain x → Domain.member inputDomain y →
     MetricSpace.close inputDomain inputMetric x y d →
     MetricSpace.close outputDomain outputMetric (eval x) (eval y) (map d)
+
+def Transformation.IsSound [Domain DI] [Metric MI] [MetricSpace DI MI]
+    [Domain DO] [Metric MO] [MetricSpace DO MO]
+    (t : Transformation DI MI DO MO Id) : Prop :=
+  (∀ x, Domain.member t.inputDomain x → Domain.member t.outputDomain (t.eval x)) ∧
+  (∀ x y d, Domain.member t.inputDomain x → Domain.member t.inputDomain y →
+    MetricSpace.close t.inputDomain t.inputMetric x y d →
+    MetricSpace.close t.outputDomain t.outputMetric (t.eval x) (t.eval y) (t.map d))
+
+theorem VerifiedTransformation.sound [Domain DI] [Metric MI] [MetricSpace DI MI]
+    [Domain DO] [Metric MO] [MetricSpace DO MO]
+    (t : VerifiedTransformation DI MI DO MO) : t.toTransformation.IsSound :=
+  ⟨t.valid, t.stable⟩
 
 section
 variable [Domain DI] [Metric MI] [MetricSpace DI MI]
   [Domain DX] [Metric MX] [MetricSpace DX MX]
   [Domain DO] [Metric MO] [MetricSpace DO MO]
 
-/-- Typed composition can use an already established equality of descriptors. -/
-@[noinline]
-def chainCompatible (f : Transformation DI MI DX MX)
-    (g : Transformation DX MX DO MO)
-    (hd : f.outputDomain = g.inputDomain) (hm : f.outputMetric = g.inputMetric) :
-    Transformation DI MI DO MO where
+/-- One executable chaining rule, independent of evidence. -/
+@[inline]
+def Transformation.chain [Monad F] (f : Transformation DI MI DX MX F)
+    (g : Transformation DX MX DO MO F)
+    (_hd : f.outputDomain = g.inputDomain) (_hm : f.outputMetric = g.inputMetric) :
+    Transformation DI MI DO MO F where
   inputDomain := f.inputDomain
   inputMetric := f.inputMetric
   outputDomain := g.outputDomain
   outputMetric := g.outputMetric
-  eval x := g.eval (f.eval x)
-  map d := g.map (f.map d)
+  eval x := f.eval x >>= g.eval
+  map d := f.map d >>= g.map
   inputCompatible := f.inputCompatible
   outputCompatible := g.outputCompatible
+
+/-- Typed composition can use an already established equality of descriptors. -/
+@[noinline]
+def chainCompatible (f : VerifiedTransformation DI MI DX MX)
+    (g : VerifiedTransformation DX MX DO MO)
+    (hd : f.outputDomain = g.inputDomain) (hm : f.outputMetric = g.inputMetric) :
+    VerifiedTransformation DI MI DO MO where
+  toTransformation := f.toTransformation.chain g.toTransformation hd hm
   valid x hx := g.valid _ (hd ▸ f.valid x hx)
   stable x y d hx hy hxy := by
     have h := f.stable x y d hx hy hxy
@@ -67,8 +97,8 @@ def chainCompatible (f : Transformation DI MI DX MX)
 
 /-- Runtime descriptor equality belongs in the native combinator. -/
 def chain [DecidableEq DX] [DecidableEq MX]
-    (f : Transformation DI MI DX MX) (g : Transformation DX MX DO MO) :
-    Option (Transformation DI MI DO MO) :=
+    (f : VerifiedTransformation DI MI DX MX) (g : VerifiedTransformation DX MX DO MO) :
+    Option (VerifiedTransformation DI MI DO MO) :=
   if hd : f.outputDomain = g.inputDomain then
     if hm : f.outputMetric = g.inputMetric then some (chainCompatible f g hd hm)
     else none
@@ -76,7 +106,7 @@ def chain [DecidableEq DX] [DecidableEq MX]
 end
 
 def identity [Domain D] [Metric M] [MetricSpace D M] (domain : D) (metric : M)
-    (h : MetricSpace.compatible domain metric) : Transformation D M D M where
+    (h : MetricSpace.compatible domain metric) : VerifiedTransformation D M D M where
   inputDomain := domain
   inputMetric := metric
   outputDomain := domain
@@ -88,32 +118,57 @@ def identity [Domain D] [Metric M] [MetricSpace D M] (domain : D) (metric : M)
   valid _ h := h
   stable _ _ _ _ _ h := h
 
-structure Measurement (DI MI A : Type)
+/-- An executable measurement. F is the map effect; S is the release
+    effect. Neither determines whether the privacy contract has been proven. -/
+structure Measurement (DI MI A : Type) (F S : Type → Type)
     [Domain DI] [Metric MI] [MetricSpace DI MI] where
   inputDomain : DI
   inputMetric : MI
-  eval : Domain.Carrier DI → Sampler A
-  map : Metric.Distance MI → PrivacyGuarantee
+  eval : Domain.Carrier DI → S A
+  map : Metric.Distance MI → F PrivacyGuarantee
   inputCompatible : MetricSpace.compatible inputDomain inputMetric
+
+structure VerifiedMeasurement (DI MI A : Type)
+    [Domain DI] [Metric MI] [MetricSpace DI MI]
+    extends Measurement DI MI A Id Sampler where
   normalized : ∀ x, Domain.member inputDomain x → (eval x).Normalized
   private' : ∀ x y d, Domain.member inputDomain x → Domain.member inputDomain y →
     MetricSpace.close inputDomain inputMetric x y d →
     (map d).Holds (eval x).law (eval y).law
 
+def Measurement.IsSound [Domain DI] [Metric MI] [MetricSpace DI MI]
+    (m : Measurement DI MI A Id Sampler) : Prop :=
+  (∀ x, Domain.member m.inputDomain x → (m.eval x).Normalized) ∧
+  (∀ x y d, Domain.member m.inputDomain x → Domain.member m.inputDomain y →
+    MetricSpace.close m.inputDomain m.inputMetric x y d →
+    (m.map d).Holds (m.eval x).law (m.eval y).law)
+
+theorem VerifiedMeasurement.sound [Domain DI] [Metric MI] [MetricSpace DI MI]
+    (m : VerifiedMeasurement DI MI A) : m.toMeasurement.IsSound :=
+  ⟨m.normalized, m.private'⟩
+
 section
 variable [Domain DI] [Metric MI] [MetricSpace DI MI]
   [Domain DX] [Metric MX] [MetricSpace DX MX]
 
-@[noinline]
-def thenMeasurementCompatible (f : Transformation DI MI DX MX)
-    (g : Measurement DX MX A)
-    (hd : f.outputDomain = g.inputDomain) (hm : f.outputMetric = g.inputMetric) :
-    Measurement DI MI A where
+@[inline]
+def Transformation.thenMeasurement [Monad F]
+    (f : Transformation DI MI DX MX F) (g : Measurement DX MX A F S)
+    (precompose : F (Domain.Carrier DX) → (Domain.Carrier DX → S A) → S A)
+    (_hd : f.outputDomain = g.inputDomain) (_hm : f.outputMetric = g.inputMetric) :
+    Measurement DI MI A F S where
   inputDomain := f.inputDomain
   inputMetric := f.inputMetric
-  eval x := g.eval (f.eval x)
-  map d := g.map (f.map d)
+  eval x := precompose (f.eval x) g.eval
+  map d := f.map d >>= g.map
   inputCompatible := f.inputCompatible
+
+@[noinline]
+def thenMeasurementCompatible (f : VerifiedTransformation DI MI DX MX)
+    (g : VerifiedMeasurement DX MX A)
+    (hd : f.outputDomain = g.inputDomain) (hm : f.outputMetric = g.inputMetric) :
+    VerifiedMeasurement DI MI A where
+  toMeasurement := f.toTransformation.thenMeasurement g.toMeasurement (fun x k => k x) hd hm
   normalized x hx := g.normalized _ (hd ▸ f.valid x hx)
   private' x y d hx hy hxy := by
     have h := f.stable x y d hx hy hxy
@@ -121,8 +176,8 @@ def thenMeasurementCompatible (f : Transformation DI MI DX MX)
     exact g.private' _ _ _ (hd ▸ f.valid x hx) (hd ▸ f.valid y hy) h
 
 def thenMeasurement [DecidableEq DX] [DecidableEq MX]
-    (f : Transformation DI MI DX MX) (g : Measurement DX MX A) :
-    Option (Measurement DI MI A) :=
+    (f : VerifiedTransformation DI MI DX MX) (g : VerifiedMeasurement DX MX A) :
+    Option (VerifiedMeasurement DI MI A) :=
   if hd : f.outputDomain = g.inputDomain then
     if hm : f.outputMetric = g.inputMetric then some (thenMeasurementCompatible f g hd hm)
     else none
@@ -130,8 +185,8 @@ def thenMeasurement [DecidableEq DX] [DecidableEq MX]
 
 /-- Successful checked chaining evaluates the same typed composition. -/
 theorem thenMeasurement_eval [DecidableEq DX] [DecidableEq MX]
-    (f : Transformation DI MI DX MX) (g : Measurement DX MX A)
-    (m : Measurement DI MI A) (h : thenMeasurement f g = some m)
+    (f : VerifiedTransformation DI MI DX MX) (g : VerifiedMeasurement DX MX A)
+    (m : VerifiedMeasurement DI MI A) (h : thenMeasurement f g = some m)
     (x : Domain.Carrier DI) : m.eval x = g.eval (f.eval x) := by
   unfold thenMeasurement at h
   split at h
@@ -204,15 +259,20 @@ theorem MultiDPAccountant.postprocess_sound {orders : Array Numerics.Binary64}
     (PLD.hockeyStick_event_le p.law q.law c (event ∘ f)).trans
       (add_le_add le_rfl (hd c hc))
 
-/-- A deterministic release transformation preserves the input space and
-    requires no independent privacy proof from its caller. -/
-def Measurement.postprocess [Domain D] [Metric K] [MetricSpace D K]
-    (m : Measurement D K A) (f : A → B) : Measurement D K B where
+@[inline]
+def Measurement.postprocess [Domain D] [Metric K] [MetricSpace D K] [Monad S]
+    (m : Measurement D K A F S) (f : A → B) : Measurement D K B F S where
   inputDomain := m.inputDomain
   inputMetric := m.inputMetric
   inputCompatible := m.inputCompatible
-  eval x := Sampler.map f (m.eval x)
+  eval x := m.eval x >>= fun a => pure (f a)
   map := m.map
+
+/-- A deterministic release transformation preserves the input space and
+    requires no independent privacy proof from its caller. -/
+def VerifiedMeasurement.postprocess [Domain D] [Metric K] [MetricSpace D K]
+    (m : VerifiedMeasurement D K A) (f : A → B) : VerifiedMeasurement D K B where
+  toMeasurement := m.toMeasurement.postprocess f
   normalized x hx := Sampler.map_normalized _ _ (m.normalized x hx)
   private' x y d hx hy hxy :=
     (m.map d).postprocess_sound (m.eval x) (m.eval y) f (m.private' x y d hx hy hxy)
@@ -220,13 +280,13 @@ def Measurement.postprocess [Domain D] [Metric K] [MetricSpace D K]
 
 /-- Change the sensitivity representation using a certified conversion.
     No finite guarantee is asserted when the conversion is undefined. -/
-def Measurement.withDistance [Domain D] [Metric M] [MetricSpace D M]
-    [Metric N] [MetricSpace D N] (m : Measurement D M A) (metric : N)
+def VerifiedMeasurement.withDistance [Domain D] [Metric M] [MetricSpace D M]
+    [Metric N] [MetricSpace D N] (m : VerifiedMeasurement D M A) (metric : N)
     (convert : Metric.Distance N → Option (Metric.Distance M))
     (hc : MetricSpace.compatible m.inputDomain metric)
     (sound : ∀ x y d r, convert d = some r →
       MetricSpace.close m.inputDomain metric x y d →
-      MetricSpace.close m.inputDomain m.inputMetric x y r) : Measurement D N A where
+      MetricSpace.close m.inputDomain m.inputMetric x y r) : VerifiedMeasurement D N A where
   inputDomain := m.inputDomain
   inputMetric := metric
   inputCompatible := hc
@@ -246,16 +306,29 @@ def Measurement.withDistance [Domain D] [Metric M] [MetricSpace D M]
     | some r =>
       exact m.private' x y r hx hy (sound x y d r he h)
 
-/-- Independent composition uses the single MultiDP accounting rule. -/
-def pairMeasurementCompatible [Domain D] [Metric K] [MetricSpace D K]
-    (f : Measurement D K A) (g : Measurement D K B)
-    (hd : f.inputDomain = g.inputDomain) (hm : f.inputMetric = g.inputMetric) :
-    Measurement D K (A × B) where
+@[inline]
+def Measurement.pair [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
+    (f : Measurement D K A F S) (g : Measurement D K B F S)
+    (_hd : f.inputDomain = g.inputDomain) (_hm : f.inputMetric = g.inputMetric) :
+    Measurement D K (A × B) F S where
   inputDomain := f.inputDomain
   inputMetric := f.inputMetric
   inputCompatible := f.inputCompatible
-  eval x := Sampler.pair (f.eval x) (g.eval x)
-  map d := (f.map d).product (g.map d)
+  eval x := do
+    let a ← f.eval x
+    let b ← g.eval x
+    return (a,b)
+  map d := do
+    let a ← f.map d
+    let b ← g.map d
+    return a.product b
+
+/-- Independent composition uses the single MultiDP accounting rule. -/
+def pairMeasurementCompatible [Domain D] [Metric K] [MetricSpace D K]
+    (f : VerifiedMeasurement D K A) (g : VerifiedMeasurement D K B)
+    (hd : f.inputDomain = g.inputDomain) (hm : f.inputMetric = g.inputMetric) :
+    VerifiedMeasurement D K (A × B) where
+  toMeasurement := f.toMeasurement.pair g.toMeasurement hd hm
   normalized x hx := Sampler.pair_normalized _ _ (f.normalized x hx) (g.normalized x (hd ▸ hx))
   private' x y d hx hy hxy := by
     have lawPair (p : Sampler A) (q : Sampler B) :
@@ -267,6 +340,7 @@ def pairMeasurementCompatible [Domain D] [Metric K] [MetricSpace D K]
       (Sampler.pair (f.eval y) (g.eval y)).law
     rw [lawPair,lawPair]
     have hg := hxy
+    change MetricSpace.close f.inputDomain f.inputMetric x y d at hg
     rw [hd,hm] at hg
     exact PrivacyGuarantee.product_sound _ _ _ _ _ _ (f.private' x y d hx hy hxy)
       (g.private' x y d (hd ▸ hx) (hd ▸ hy) hg)
@@ -274,8 +348,8 @@ def pairMeasurementCompatible [Domain D] [Metric K] [MetricSpace D K]
 
 def pairMeasurement [Domain D] [Metric K] [MetricSpace D K]
     [DecidableEq D] [DecidableEq K]
-    (f : Measurement D K A) (g : Measurement D K B) :
-    Option (Measurement D K (A × B)) :=
+    (f : VerifiedMeasurement D K A) (g : VerifiedMeasurement D K B) :
+    Option (VerifiedMeasurement D K (A × B)) :=
   if hd : f.inputDomain = g.inputDomain then
     if hm : f.inputMetric = g.inputMetric then
       some (pairMeasurementCompatible f g hd hm)
@@ -452,10 +526,10 @@ end
     than constructing a tree of binary measurements. -/
 def composeMeasurementsCompatible [Domain D] [Metric K] [MetricSpace D K]
     (domain : D) (metric : K) (hc : MetricSpace.compatible domain metric)
-    (ms : List (Measurement D K A))
+    (ms : List (VerifiedMeasurement D K A))
     (h : ∀ m ∈ ms, domain = m.inputDomain ∧ metric = m.inputMetric)
     (config : Option CompositionAccounting := none) :
-    Measurement D K (List A) where
+    VerifiedMeasurement D K (List A) where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
@@ -477,9 +551,9 @@ def composeMeasurementsCompatible [Domain D] [Metric K] [MetricSpace D K]
 /-- The inferred input space must be shared by every measurement.
     Reject empty input rather than inventing a space. -/
 def composeMeasurements [Domain D] [Metric K] [MetricSpace D K]
-    [DecidableEq D] [DecidableEq K] (ms : List (Measurement D K A))
+    [DecidableEq D] [DecidableEq K] (ms : List (VerifiedMeasurement D K A))
     (config : Option CompositionAccounting := none) :
-    Option (Measurement D K (List A)) :=
+    Option (VerifiedMeasurement D K (List A)) :=
   match ms with
   | [] => none
   | m::_ =>
@@ -489,8 +563,8 @@ def composeMeasurements [Domain D] [Metric K] [MetricSpace D K]
 
 /-- Recover the verified evaluation plan of a checked list composition. -/
 theorem composeMeasurements_eval [Domain D] [Metric K] [MetricSpace D K]
-    [DecidableEq D] [DecidableEq K] (ms : List (Measurement D K A))
-    (m : Measurement D K (List A)) (h : composeMeasurements ms = some m)
+    [DecidableEq D] [DecidableEq K] (ms : List (VerifiedMeasurement D K A))
+    (m : VerifiedMeasurement D K (List A)) (h : composeMeasurements ms = some m)
     (x : Domain.Carrier D) : m.eval x = Sampler.traverse (fun q => q.eval x) ms := by
   cases ms with
   | nil => contradiction

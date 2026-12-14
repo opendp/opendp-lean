@@ -115,7 +115,7 @@ theorem rrPrivacy (num : Nat) (hlo : bernoulliGrid ≤ 2*num)
 /-- All grid thresholds corresponding to binary64 probabilities in [1/2,1]. -/
 def makeRandomizedResponse64 (num : Nat) (hlo : bernoulliGrid ≤ 2*num)
     (hhi : num ≤ bernoulliGrid) :
-    Measurement BoolDomain DiscreteDistance Bool :=
+    VerifiedMeasurement BoolDomain DiscreteDistance Bool :=
   let eps := rrEpsilon num
   { inputDomain := .all
     inputMetric := .unit
@@ -132,7 +132,7 @@ def makeRandomizedResponse64 (num : Nat) (hlo : bernoulliGrid ≤ 2*num)
     Completeness of the grid check for every binary64 in [1/2,1] is a
     separate representation lemma, not an assumption of privacy. -/
 def makeRandomizedResponseBool (prob : Float) :
-    Option (Measurement BoolDomain DiscreteDistance Bool) := do
+    Option (VerifiedMeasurement BoolDomain DiscreteDistance Bool) := do
   let p ← Model.toRat? (Numerics.ofFloat prob)
   let scaled := p * (bernoulliGrid : Rat)
   let num := scaled.num.toNat

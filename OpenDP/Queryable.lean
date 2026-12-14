@@ -20,7 +20,7 @@ variable [Domain D] [Metric K] [MetricSpace D K] [DecidableEq D] [DecidableEq K]
     Only compatible, authorized measurements can reach private evaluation. -/
 def newPureDPQueryable (domain : D) (metric : K)
     (d : Metric.Distance K) (x : ValidInput domain) (budget : Rat) :
-    IO (Measurement D K A → IO (Option A)) := do
+    IO (VerifiedMeasurement D K A → IO (Option A)) := do
   if budget < 0 then
     throw (IO.userError "negative privacy budget")
   let state ← Std.Mutex.new budget

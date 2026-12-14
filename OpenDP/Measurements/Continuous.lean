@@ -37,7 +37,7 @@ private theorem continuousLaplace_bound (scale : Rat) (hs : 0 < scale)
 /-- Continuous Laplace with exact rational location, positive scale and
     one canonical binary64 release. -/
 def makeContinuousLaplace (domain : RatDomain) (metric : RatAbsoluteDistance) (scale : Rat) (hs : 0 < scale) :
-    Measurement RatDomain RatAbsoluteDistance Numerics.Binary64 where
+    VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64 where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := True.intro
@@ -63,7 +63,7 @@ private theorem continuousGaussian_bound (scale : Rat) (hs : 0 < scale)
 
 /-- Continuous Gaussian has the exact zCDP map d²/(2σ²). -/
 def makeContinuousGaussian (domain : RatDomain) (metric : RatAbsoluteDistance) (scale : Rat) (hs : 0 < scale) :
-    Measurement RatDomain RatAbsoluteDistance Numerics.Binary64 where
+    VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64 where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := True.intro
@@ -77,12 +77,12 @@ def makeContinuousGaussian (domain : RatDomain) (metric : RatAbsoluteDistance) (
     · exact continuousGaussian_bound scale hs y x d (by rwa [abs_sub_comm])
 
 def makeContinuousLaplaceFloat (domain : RatDomain) (metric : RatAbsoluteDistance) (scale : Float) :
-    Option (Measurement RatDomain RatAbsoluteDistance Numerics.Binary64) := do
+    Option (VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s then some (makeContinuousLaplace domain metric s h) else none
 
 def makeContinuousGaussianFloat (domain : RatDomain) (metric : RatAbsoluteDistance) (scale : Float) :
-    Option (Measurement RatDomain RatAbsoluteDistance Numerics.Binary64) := do
+    Option (VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s then some (makeContinuousGaussian domain metric s h) else none
 
@@ -219,8 +219,8 @@ theorem continuousFloatMap_sound [FloatCarrier A] (gaussian : Bool) (scale : Rat
 def makeFloatNoise [LE A] [FloatCarrier A] (gaussian : Bool) (domain : FloatDomain A)
     (metric : AbsoluteDistance Float) (hc : domain.nan = false)
     (scale : Rat) (hs : 0 < scale) :
-    Measurement (FloatDomain A) (AbsoluteDistance Float) A :=
-  let m : Measurement (FloatDomain A) (AbsoluteDistance Float) (Model (FloatCarrier.format (A := A)).val) :=
+    VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Float) A :=
+  let m : VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Float) (Model (FloatCarrier.format (A := A)).val) :=
     { inputDomain := domain
       inputMetric := metric
       inputCompatible := hc
@@ -232,7 +232,7 @@ def makeFloatNoise [LE A] [FloatCarrier A] (gaussian : Bool) (domain : FloatDoma
 
 def makeFloatNoiseFloat [LE A] [FloatCarrier A] (gaussian : Bool) (domain : FloatDomain A)
     (metric : AbsoluteDistance Float) (scale : Float) :
-    Option (Measurement (FloatDomain A) (AbsoluteDistance Float) A) := do
+    Option (VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Float) A) := do
   let s ← decodeFloat scale
   if hc : domain.nan = false then
     if hs : 0 < s then some (makeFloatNoise gaussian domain metric hc s hs) else none
