@@ -35,7 +35,7 @@ fn scalar_pipeline() -> Fallible<()> {
 
 #[test]
 fn packed_float_domain() -> Fallible<()> {
-    let atom = FloatDomain::new(Some((-1., 1.)), false)?;
+    let atom = FloatDomain::<f64>::new(Some((-1., 1.)), false)?;
     assert!(atom.member(&-1.)? && !atom.member(&f64::NAN)?);
     let domain = VectorDomain::new(atom).with_size(2);
     let t = make_identity(domain.clone(), LengthDistance)?;
@@ -47,7 +47,7 @@ fn packed_float_domain() -> Fallible<()> {
 
 #[test]
 fn scalar_float_noise() -> Fallible<()> {
-    let domain = FloatDomain::new(Some((-1., 1.)), false)?;
+    let domain = FloatDomain::<f64>::new(Some((-1., 1.)), false)?;
     let metric = AbsoluteDistance::<f64>::default();
     let g = make_gaussian(domain.clone(), metric, 2.)?;
     assert_eq!(g.input_space()?, (domain, metric));
@@ -71,7 +71,7 @@ fn integer_float_sensitivity() -> Fallible<()> {
 
 #[test]
 fn continuous_vector_gaussian() -> Fallible<()> {
-    let domain = VectorDomain::new(FloatDomain::new(Some((-4., 4.)), false)?).with_size(2);
+    let domain = VectorDomain::new(FloatDomain::<f64>::new(Some((-4., 4.)), false)?).with_size(2);
     let metric = L2Distance::<f64>::default();
     let g = then_gaussian(2.).fix(domain.clone(), metric)?;
     assert_eq!(g.input_space()?, (domain, metric));
@@ -102,5 +102,24 @@ fn typed_composition_failure() -> Fallible<()> {
     let a = make_identity(IntDomain::new_closed((-4_i8, 4))?, AbsoluteDistance::<u64>::default())?;
     let b = make_identity(IntDomain::new_closed((-5_i8, 5))?, AbsoluteDistance::<u64>::default())?;
     assert!(matches!(a.then(&b), Err(Error::DomainMismatch)));
+    Ok(())
+}
+
+#[test]
+fn binary32_noise() -> Fallible<()> {
+    let atom = FloatDomain::<f32>::new(Some((-4., 4.)), false)?;
+    let l = make_laplace(atom.clone(), AbsoluteDistance::<f64>::default(), 2.)?;
+    assert_eq!(l.input_space()?.0, atom);
+    assert!(l.check(&0.5, 0.25, (0, 1))?);
+    let x: f32 = l.invoke(&0.5)?;
+    assert!(x.is_finite());
+    let domain = VectorDomain::new(atom).with_size(2);
+    let g = make_gaussian(domain.clone(), L2Distance::<f64>::default(), 2.)?;
+    assert_eq!(g.input_space()?.0, domain);
+    assert!(g.map(&1.5)?.allows_zcdp((9, 32))?);
+    assert!(!g.map(&1.5)?.allows_zcdp((9, 33))?);
+    let xs: Vec<f32> = g.invoke(&vec![3., -4.])?;
+    assert_eq!(xs.len(), 2);
+    assert!(xs.iter().all(|x| x.is_finite()));
     Ok(())
 }

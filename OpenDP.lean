@@ -57,6 +57,8 @@ inductive Code where
   | radius
   | float
   | rat
+  | float32
+  | f32List
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -72,6 +74,8 @@ abbrev Code.denote : Code → Type
   | .radius => Rat
   | .float => Float
   | .rat => Rat
+  | .float32 => Float32
+  | .f32List => List Float32
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -87,6 +91,8 @@ def Code.tag : Code → UInt64
   | .radius => 9
   | .float => 10
   | .rat => 11
+  | .float32 => 12
+  | .f32List => 13
 
 structure Value where
   code : Code
@@ -122,6 +128,8 @@ inductive DomainKey where
   | bool
   | rat
   | float
+  | float32
+  | f32List
   deriving DecidableEq
 
 inductive MetricKey where
@@ -230,6 +238,20 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
         lower := d.bounds.lower.map (fun x => ⟨.float,x⟩)
         upper := d.bounds.upper.map (fun x => ⟨.float,x⟩)
         nan := d.nan })
+
+  | .float32 => registerDomain (FloatDomain Float32) .float32
+      rfl (FloatDomain.memberDecidable Float32.isNaN · ·) (fun d => {
+        lower := d.bounds.lower.map (fun x => ⟨.float32,x⟩)
+        upper := d.bounds.upper.map (fun x => ⟨.float32,x⟩)
+        nan := d.nan })
+  | .f32List => registerDomain (VectorDomain (FloatDomain Float32)) .f32List rfl
+      (fun d xs => d.memberDecidable
+        (FloatDomain.memberDecidable Float32.isNaN d.elementDomain) xs)
+      (fun d => {
+        lower := d.elementDomain.bounds.lower.map (fun x => ⟨.float32,x⟩)
+        upper := d.elementDomain.bounds.upper.map (fun x => ⟨.float32,x⟩)
+        nan := d.elementDomain.nan
+        size := d.size })
 
 structure MetricSpec where
   M : Type
@@ -446,12 +468,16 @@ inductive BulkCarrier where
   | int
   | float
   | binary64
+  | float32
+  | binary32
 
 abbrev BulkCarrier.denote : BulkCarrier → Type
   | .nat => Nat
   | .int => Int
   | .float => Float
   | .binary64 => Numerics.Binary64
+  | .float32 => Float32
+  | .binary32 => FloatLib.Floats.Formats.BinaryInterchange.Model Numerics.release32.val
 
 structure BulkRelease (A : Type) where
   X : BulkCarrier
@@ -755,6 +781,19 @@ def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
     | ⟨⟨.float,.absoluteFloat⟩,d,m,hc⟩ =>
       some ⟨⟨.float,.absoluteFloat⟩,.float,
         makeFloatNoise gaussian d m hc scale hs,none⟩
+    | ⟨⟨.float32,.absoluteFloat⟩,d,m,hc⟩ =>
+      some ⟨⟨.float32,.absoluteFloat⟩,.float32,
+        makeFloatNoise gaussian d m hc scale hs,none⟩
+    | ⟨⟨.f32List,.l1Float⟩,d,m,hc⟩ =>
+      if gaussian then none else
+        some (packVector ⟨.f32List,.l1Float⟩ .f32List .float32 .binary32
+          (makeFloatListLaplace d m hc scale hs) (floatRelease false scale)
+          id (List.map (FloatCarrier.decode (A := Float32))) (fun _ => rfl))
+    | ⟨⟨.f32List,.l2Float⟩,d,m,hc⟩ =>
+      if !gaussian then none else
+        some (packVector ⟨.f32List,.l2Float⟩ .f32List .float32 .binary32
+          (makeFloatListGaussian d m hc scale hs) (floatRelease true scale)
+          id (List.map (FloatCarrier.decode (A := Float32))) (fun _ => rfl))
     | _ => none
   else none
 
@@ -1135,6 +1174,50 @@ def ffiSpaceFloat (metric flags nan : UInt8) (lo hi : UInt64) : Option PackedSpa
   if (flags.toNat % 2 = 1 && l.isNaN) || (flags.toNat / 2 % 2 = 1 && u.isNaN) then none else
   let b ← publicBounds flags.toNat l u
   makeSpace .float ⟨b,nan == 1⟩ metric
+
+def publicFloat32Domain (flags nan : UInt8) (lo hi : UInt64) :
+    Option (FloatDomain Float32) := do
+  if nan > 1 || lo > 0xffffffff || hi > 0xffffffff then none else
+  let l := Float32.ofBits lo.toUInt32
+  let u := Float32.ofBits hi.toUInt32
+  if (flags.toNat % 2 = 1 && l.isNaN) || (flags.toNat / 2 % 2 = 1 && u.isNaN) then none else
+  let b ← publicBounds flags.toNat l u
+  return ⟨b,nan == 1⟩
+
+@[export odp_lean_space_float32]
+def ffiSpaceFloat32 (metric flags nan : UInt8) (lo hi : UInt64) : Option PackedSpace := do
+  if flags.toNat ≥ 4 then none else
+  let d ← publicFloat32Domain flags nan lo hi
+  makeSpace .float32 d metric
+
+@[export odp_lean_space_f32_list]
+def ffiSpaceF32List (metric flags nan : UInt8) (lo hi size : UInt64) : Option PackedSpace := do
+  if flags.toNat ≥ 8 then none else
+  let element ← publicFloat32Domain flags nan lo hi
+  makeSpace .f32List ⟨element,if flags.toNat ≥ 4 then some size.toNat else none⟩ metric
+
+@[export odp_lean_value_float32_bits]
+def ffiFloat32Bits (bits : UInt64) : Option Value :=
+  if bits > 0xffffffff then none else some ⟨.float32,Float32.ofBits bits.toUInt32⟩
+
+@[export odp_lean_value_as_float32_bits]
+def ffiAsFloat32Bits (v : Value) : Option UInt64 := do
+  return (← v.as .float32).toBits.toUInt64
+
+@[export odp_lean_value_f32_array]
+def ffiF32List (xs : Array UInt64) : Option Value :=
+  if xs.any (· > 0xffffffff) then none
+  else some ⟨.f32List,xs.toList.map (fun x => Float32.ofBits x.toUInt32)⟩
+
+@[export odp_lean_value_as_f32_array]
+def ffiAsF32List (v : Value) : Except UInt64 (Array UInt64) := do
+  let xs ← (v.read .f32List).mapError Error.code
+  return (xs.map (fun x => x.toBits.toUInt64)).toArray
+
+@[export odp_lean_value_f32_array_len]
+def ffiF32ArrayLen (v : Value) : Option UInt64 := do
+  let xs ← v.as .f32List
+  if xs.length < 18446744073709551616 then some xs.length.toUInt64 else none
 
 @[export odp_lean_value_float_bits]
 def ffiFloatBits (bits : UInt64) : Value := ⟨.float,Float.ofBits bits⟩

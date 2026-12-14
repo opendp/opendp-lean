@@ -40,58 +40,58 @@ theorem affineBounds (location scale : Rat) (p : UniformPrefix)
         (mul_le_mul_of_nonpos_left h.2.le hs') _),
       (add_le_add_right (mul_le_mul_of_nonpos_left h.1 hs') _).trans (le_max_left _ _)⟩
 
-def affineDecision (location scale : Rat) (p : UniformPrefix) : Option Binary64 :=
-  roundReleaseInterval (affineLower location scale p) (affineUpper location scale p)
+def affineDecision (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix) : Option (Model fmt.val) :=
+  roundReleaseInterval fmt (affineLower location scale p) (affineUpper location scale p)
 
-theorem affineDecision_sound (location scale : Rat) (p : UniformPrefix)
-    (w : ℝ) (hw : p.contains w) (r : Binary64)
-    (hr : affineDecision location scale p = some r) :
-    Model.toReal r = releaseReal ((location : ℝ)+(scale : ℝ)*w) := by
+theorem affineDecision_sound (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix)
+    (w : ℝ) (hw : p.contains w) (r : (Model fmt.val))
+    (hr : affineDecision fmt location scale p = some r) :
+    Model.toReal r = releaseReal fmt ((location : ℝ)+(scale : ℝ)*w) := by
   obtain ⟨hl,hh⟩ := affineBounds location scale p w hw
-  exact roundReleaseInterval_sound _ _ _ r hl hh hr
+  exact roundReleaseInterval_sound fmt _ _ _ r hl hh hr
 
-def affineBody (location scale : Rat) (p : UniformPrefix) :
-    Sampler (Sum (Binary64 × UniformPrefix) UniformPrefix) :=
-  match affineDecision location scale p with
+def affineBody (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix) :
+    Sampler (Sum ((Model fmt.val) × UniformPrefix) UniformPrefix) :=
+  match affineDecision fmt location scale p with
   | some r => pure (.inl (r,p))
   | none => map Sum.inr p.refine
 
-theorem affineProgress (location scale : Rat) : Progress (affineBody location scale) := by
+theorem affineProgress (fmt : ReleaseFormat) (location scale : Rat) : Progress (affineBody fmt location scale) := by
   intro p c q d h
-  cases hd : affineDecision location scale p with
+  cases hd : affineDecision fmt location scale p with
   | some r => simp [affineBody,hd,pure] at h
   | none =>
     simp only [affineBody,hd] at h
     exact bind_left_consumes p.refine
-      (fun x => pure (Sum.inr x : Sum (Binary64 × UniformPrefix) UniformPrefix))
+      (fun x => pure (Sum.inr x : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix))
       p.refine_consumes c (.inr q) d h
 
 /-- The final prefix is kept internally to express the exact law of
     stopped refinements. The public release discards it. -/
-def affinePrefix (location scale : Rat) (p : UniformPrefix) :
-    Sampler (Binary64 × UniformPrefix) :=
-  loop (affineBody location scale) (affineProgress location scale) p
+def affinePrefix (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix) :
+    Sampler ((Model fmt.val) × UniformPrefix) :=
+  loop (affineBody fmt location scale) (affineProgress fmt location scale) p
 
-theorem affinePrefix_step (location scale : Rat) (p : UniformPrefix) (xs : List Byte) :
-    (affinePrefix location scale p).logical xs =
-      match affineDecision location scale p with
+theorem affinePrefix_step (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix) (xs : List Byte) :
+    (affinePrefix fmt location scale p).logical xs =
+      match affineDecision fmt location scale p with
       | some r => some ((r,p),xs)
       | none => match xs with
-        | a::rest => (affinePrefix location scale (p.append a)).logical rest
+        | a::rest => (affinePrefix fmt location scale (p.append a)).logical rest
         | _ => none := by
-  let next : Sum (Binary64 × UniformPrefix) UniformPrefix → Sampler (Binary64 × UniformPrefix) :=
+  let next : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix → Sampler ((Model fmt.val) × UniformPrefix) :=
     fun
     | .inl v => pure v
-    | .inr q => affinePrefix location scale q
-  have he : (affinePrefix location scale p).logical =
-      ((affineBody location scale p).bind next).logical := by
+    | .inr q => affinePrefix fmt location scale q
+  have he : (affinePrefix fmt location scale p).logical =
+      ((affineBody fmt location scale p).bind next).logical := by
     funext tape
     unfold logical
-    change viewResult (loopRun (affineBody location scale) (affineProgress location scale) p
-      (cursor tape)) = viewResult ((affineBody location scale p).run (cursor tape) >>= fun (z,d) =>
+    change viewResult (loopRun (affineBody fmt location scale) (affineProgress fmt location scale) p
+      (cursor tape)) = viewResult ((affineBody fmt location scale p).run (cursor tape) >>= fun (z,d) =>
         (next z).run d)
     rw [loopRun]
-    cases hr : (affineBody location scale p).run (cursor tape) with
+    cases hr : (affineBody fmt location scale p).run (cursor tape) with
     | none => rfl
     | some r =>
       obtain ⟨z,d⟩ := r
@@ -105,38 +105,38 @@ theorem affinePrefix_step (location scale : Rat) (p : UniformPrefix) (xs : List 
     change viewResult ((cursor tape).read) = _
     rw [read_refines,view_cursor]
   rw [he,logical_bind]
-  cases hd : affineDecision location scale p with
+  cases hd : affineDecision fmt location scale p with
   | some r =>
-    rw [show affineBody location scale p = pure (.inl (r,p)) by simp [affineBody,hd]]
-    change ((pure (.inl (r,p)) : Sampler (Sum (Binary64 × UniformPrefix) UniformPrefix)).logical xs >>=
+    rw [show affineBody fmt location scale p = pure (.inl (r,p)) by simp [affineBody,hd]]
+    change ((pure (.inl (r,p)) : Sampler (Sum ((Model fmt.val) × UniformPrefix) UniformPrefix)).logical xs >>=
       fun (z,rest) => (next z).logical rest) = _
     rw [hpure]
     exact hpure _ _
   | none =>
-    rw [show affineBody location scale p =
+    rw [show affineBody fmt location scale p =
       map Sum.inr (map p.append byte) by simp [affineBody,hd,UniformPrefix.refine]]
     simp only [map,logical_bind,hbyte]
     cases xs with
     | nil => rfl
     | cons a rest =>
       change ((pure (p.append a)).logical rest >>= fun (q,tail) =>
-        (pure (Sum.inr q : Sum (Binary64 × UniformPrefix) UniformPrefix)).logical tail) >>= (fun (z,tail) =>
+        (pure (Sum.inr q : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix)).logical tail) >>= (fun (z,tail) =>
           (next z).logical tail) = _
       rw [hpure]
-      change ((pure (Sum.inr (p.append a) : Sum (Binary64 × UniformPrefix) UniformPrefix)).logical rest >>=
+      change ((pure (Sum.inr (p.append a) : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix)).logical rest >>=
         fun (z,tail) => (next z).logical tail) = _
       rw [hpure]
       rfl
 
 /-- Every compatible successful trace produces the reference rounding
     and reads exactly the additional uniform digits. -/
-theorem affinePrefix_trace (location scale : Rat) (p q : UniformPrefix)
-    (xs : List Byte) (r : Binary64) (w : ℝ)
-    (hr : (affinePrefix location scale p).logical xs = some ((r,q),[]))
+theorem affinePrefix_trace (fmt : ReleaseFormat) (location scale : Rat) (p q : UniformPrefix)
+    (xs : List Byte) (r : (Model fmt.val)) (w : ℝ)
+    (hr : (affinePrefix fmt location scale p).logical xs = some ((r,q),[]))
     (hw : q.contains w) :
-    p.contains w ∧ Model.toReal r = releaseReal ((location : ℝ)+(scale : ℝ)*w) ∧
+    p.contains w ∧ Model.toReal r = releaseReal fmt ((location : ℝ)+(scale : ℝ)*w) ∧
       p.length+xs.length = q.length := by
-  cases hd : affineDecision location scale p with
+  cases hd : affineDecision fmt location scale p with
   | some a =>
     rw [affinePrefix_step,hd] at hr
     have he := Option.some.inj hr
@@ -146,52 +146,52 @@ theorem affinePrefix_trace (location scale : Rat) (p q : UniformPrefix)
     subst q
     subst a
     subst xs
-    exact ⟨hw,affineDecision_sound location scale p w hw r hd,by simp⟩
+    exact ⟨hw,affineDecision_sound fmt location scale p w hw r hd,by simp⟩
   | none =>
     rw [affinePrefix_step,hd] at hr
     cases xs with
     | nil => contradiction
     | cons b rest =>
-      obtain ⟨hp,hr',hlen⟩ := affinePrefix_trace location scale (p.append b) q rest r w hr hw
+      obtain ⟨hp,hr',hlen⟩ := affinePrefix_trace fmt location scale (p.append b) q rest r w hr hw
       refine ⟨p.parent_contains b w hp,hr',?_⟩
       simp only [UniformPrefix.append,List.length_cons] at hlen ⊢
       omega
 termination_by xs.length
 
 /-- Every rounded real belongs to a countable dyadic grid. Neither a
-    enumeration of binary64 words nor a custom midpoint formula is needed. -/
-private theorem releaseReal_grid (x : ℝ) :
-    ∃ m e : ℤ, releaseReal x = (m : ℝ) * (2 : ℝ)^e := by
-  let y := max (-(maxFiniteRat : ℝ)) (min (maxFiniteRat : ℝ) x)
-  have h := Model.genericFormat_roundAt FloatFormat.binary64 y
+    enumeration of floating-point words nor a custom midpoint formula is needed. -/
+private theorem releaseReal_grid (fmt : ReleaseFormat) (x : ℝ) :
+    ∃ m e : ℤ, releaseReal fmt x = (m : ℝ) * (2 : ℝ)^e := by
+  let y := max (-(maxFiniteRat fmt : ℝ)) (min (maxFiniteRat fmt : ℝ) x)
+  have h := Model.genericFormat_roundAt fmt.val y
   unfold FloatLib.Floats.Formats.Flocq.GenericRepresentable at h
   let m := ⌊FloatLib.Floats.Formats.Flocq.scaledMantissa FloatLib.Numerics.binaryRadix
-    (Model.fexpOf FloatFormat.binary64) (Model.roundAt FloatFormat.binary64 y)⌋
+    (Model.fexpOf fmt.val) (Model.roundAt fmt.val y)⌋
   let e := FloatLib.Floats.Formats.Flocq.cexp FloatLib.Numerics.binaryRadix
-    (Model.fexpOf FloatFormat.binary64) (Model.roundAt FloatFormat.binary64 y)
+    (Model.fexpOf fmt.val) (Model.roundAt fmt.val y)
   refine ⟨m,e,?_⟩
-  change Model.roundAt FloatFormat.binary64 y = (m : ℝ)*(2 : ℝ)^e
-  change Model.roundAt FloatFormat.binary64 y =
+  change Model.roundAt fmt.val y = (m : ℝ)*(2 : ℝ)^e
+  change Model.roundAt fmt.val y =
     (m : ℝ)*FloatLib.Floats.Formats.Flocq.bpow FloatLib.Numerics.binaryRadix e at h
   rw [h]
   congr 1
 
 /-- Each fiber of a monotone real-valued rounding function is an interval.
     Its finite endpoints, when present, belong to this countable set. -/
-noncomputable def releaseBoundary : Set ℝ :=
+noncomputable def releaseBoundary (fmt : ReleaseFormat) : Set ℝ :=
   Set.range fun v : (ℤ × ℤ) × Bool =>
-    let s := {x : ℝ | releaseReal x = (v.1.1 : ℝ)*(2 : ℝ)^v.1.2}
+    let s := {x : ℝ | releaseReal fmt x = (v.1.1 : ℝ)*(2 : ℝ)^v.1.2}
     if v.2 then sSup s else sInf s
 
-theorem releaseBoundary_countable : releaseBoundary.Countable :=
+theorem releaseBoundary_countable (fmt : ReleaseFormat) : (releaseBoundary fmt).Countable :=
   Set.countable_range _
 
 /-- Off the countable boundary set the reference rounding is constant
     on a neighborhood. This proof also covers saturated tails and zero. -/
-theorem releaseReal_local (x : ℝ) (hx : x ∉ releaseBoundary) :
-    ∃ l u : ℝ, l < x ∧ x < u ∧ releaseReal l = releaseReal u := by
-  obtain ⟨m,e,he⟩ := releaseReal_grid x
-  let s := {y : ℝ | releaseReal y = (m : ℝ)*(2 : ℝ)^e}
+theorem releaseReal_local (fmt : ReleaseFormat) (x : ℝ) (hx : x ∉ releaseBoundary fmt) :
+    ∃ l u : ℝ, l < x ∧ x < u ∧ releaseReal fmt l = releaseReal fmt u := by
+  obtain ⟨m,e,he⟩ := releaseReal_grid fmt x
+  let s := {y : ℝ | releaseReal fmt y = (m : ℝ)*(2 : ℝ)^e}
   have hs : x ∈ s := he
   have hl : ∃ l : ℝ, l < x ∧ l ∈ s := by
     by_contra h
@@ -224,12 +224,12 @@ theorem affineWidth (location scale : Rat) (p : UniformPrefix) :
     rw [max_eq_left hle,min_eq_right hle,abs_of_nonpos (le_of_not_ge h)]
     ring
 
-theorem affineDecision_eventual (location scale : Rat) (w : ℝ)
-    (hw : (location : ℝ)+(scale : ℝ)*w ∉ releaseBoundary) :
+theorem affineDecision_eventual (fmt : ReleaseFormat) (location scale : Rat) (w : ℝ)
+    (hw : (location : ℝ)+(scale : ℝ)*w ∉ releaseBoundary fmt) :
     ∃ n : Nat, ∀ p : UniformPrefix, p.contains w → n ≤ p.length →
-      affineDecision location scale p ≠ none := by
+      affineDecision fmt location scale p ≠ none := by
   let y := (location : ℝ)+(scale : ℝ)*w
-  obtain ⟨l,u,hl,hu,he⟩ := releaseReal_local y hw
+  obtain ⟨l,u,hl,hu,he⟩ := releaseReal_local fmt y hw
   let e := min (y-l) (u-y)
   have he0 : 0 < e := lt_min (sub_pos.mpr hl) (sub_pos.mpr hu)
   let tol := e/(|(scale : ℝ)|+1)
@@ -251,37 +251,37 @@ theorem affineDecision_eventual (location scale : Rat) (w : ℝ)
     have := min_le_right (y-l) (u-y)
     change (affineLower location scale p : ℝ) ≤ y ∧ y ≤ (affineUpper location scale p : ℝ) at h
     linarith
-  have heq' : releaseReal (affineLower location scale p : ℝ) =
-      releaseReal (affineUpper location scale p : ℝ) :=
-    le_antisymm (releaseReal_mono (h.1.trans h.2))
-      ((releaseReal_mono hright).trans (he.symm.le.trans (releaseReal_mono hleft)))
-  have hword := roundRelease_eq_of_real_eq _ _ heq'
+  have heq' : releaseReal fmt (affineLower location scale p : ℝ) =
+      releaseReal fmt (affineUpper location scale p : ℝ) :=
+    le_antisymm (releaseReal_mono fmt (h.1.trans h.2))
+      ((releaseReal_mono fmt hright).trans (he.symm.le.trans (releaseReal_mono fmt hleft)))
+  have hword := roundRelease_eq_of_real_eq fmt _ _ heq'
   unfold affineDecision roundReleaseInterval at hnone
-  change (if roundRelease (affineLower location scale p) =
-      roundRelease (affineUpper location scale p) then
-      some (roundRelease (affineLower location scale p)) else none) = none at hnone
+  change (if roundRelease fmt (affineLower location scale p) =
+      roundRelease fmt (affineUpper location scale p) then
+      some (roundRelease fmt (affineLower location scale p)) else none) = none at hnone
   rw [ite_eq_left hword] at hnone
   contradiction
 
 /-- Every latent point away from the rounding boundaries has a finite
     successful entropy trace. The exceptional set has measure zero for
     every nonzero affine scale. -/
-theorem affinePrefix_trace_exists (location scale : Rat) (p : UniformPrefix) (w : ℝ)
-    (hp : p.contains w) (hw : (location : ℝ)+(scale : ℝ)*w ∉ releaseBoundary) :
-    ∃ (xs : List Byte) (r : Binary64) (q : UniformPrefix),
-      (affinePrefix location scale p).logical xs = some ((r,q),[]) ∧ q.contains w := by
-  obtain ⟨n,hn⟩ := affineDecision_eventual location scale w hw
+theorem affinePrefix_trace_exists (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix) (w : ℝ)
+    (hp : p.contains w) (hw : (location : ℝ)+(scale : ℝ)*w ∉ releaseBoundary fmt) :
+    ∃ (xs : List Byte) (r : (Model fmt.val)) (q : UniformPrefix),
+      (affinePrefix fmt location scale p).logical xs = some ((r,q),[]) ∧ q.contains w := by
+  obtain ⟨n,hn⟩ := affineDecision_eventual fmt location scale w hw
   have hb (fuel : Nat) (p : UniformPrefix) (hp : p.contains w)
       (hlen : n ≤ p.length+fuel) :
-      ∃ (xs : List Byte) (r : Binary64) (q : UniformPrefix),
-        (affinePrefix location scale p).logical xs = some ((r,q),[]) ∧ q.contains w := by
+      ∃ (xs : List Byte) (r : (Model fmt.val)) (q : UniformPrefix),
+        (affinePrefix fmt location scale p).logical xs = some ((r,q),[]) ∧ q.contains w := by
     induction fuel generalizing p with
     | zero =>
-      cases hd : affineDecision location scale p with
+      cases hd : affineDecision fmt location scale p with
       | none => exact (hn p hp (by simpa using hlen) hd).elim
       | some r => exact ⟨[],r,p,by rw [affinePrefix_step,hd],hp⟩
     | succ fuel ih =>
-      cases hd : affineDecision location scale p with
+      cases hd : affineDecision fmt location scale p with
       | some r => exact ⟨[],r,p,by rw [affinePrefix_step,hd],hp⟩
       | none =>
         obtain ⟨b,hb,_⟩ := p.unique_child w hp
@@ -292,12 +292,12 @@ theorem affinePrefix_trace_exists (location scale : Rat) (p : UniformPrefix) (w 
 
 /-- The unique compatible successful trace follows the digits of the
     same real throughout refinement. -/
-theorem affinePrefix_trace_unique (location scale : Rat) (p q q' : UniformPrefix)
-    (xs ys : List Byte) (r r' : Binary64) (w : ℝ)
-    (hx : (affinePrefix location scale p).logical xs = some ((r,q),[]))
-    (hy : (affinePrefix location scale p).logical ys = some ((r',q'),[]))
+theorem affinePrefix_trace_unique (fmt : ReleaseFormat) (location scale : Rat) (p q q' : UniformPrefix)
+    (xs ys : List Byte) (r r' : (Model fmt.val)) (w : ℝ)
+    (hx : (affinePrefix fmt location scale p).logical xs = some ((r,q),[]))
+    (hy : (affinePrefix fmt location scale p).logical ys = some ((r',q'),[]))
     (hw : q.contains w) (hw' : q'.contains w) : xs = ys := by
-  cases hd : affineDecision location scale p with
+  cases hd : affineDecision fmt location scale p with
   | some a =>
     rw [affinePrefix_step,hd] at hx hy
     exact (congrArg Prod.snd (Option.some.inj hx)).trans
@@ -310,21 +310,21 @@ theorem affinePrefix_trace_unique (location scale : Rat) (p q q' : UniformPrefix
       cases ys with
       | nil => contradiction
       | cons b rest' =>
-        have ha := (affinePrefix_trace location scale (p.append a) q rest r w hx hw).1
-        have hb := (affinePrefix_trace location scale (p.append b) q' rest' r' w hy hw').1
+        have ha := (affinePrefix_trace fmt location scale (p.append a) q rest r w hx hw).1
+        have hb := (affinePrefix_trace fmt location scale (p.append b) q' rest' r' w hy hw').1
         obtain ⟨d,_,hu⟩ := p.unique_child w (p.parent_contains a w ha)
         have he := (hu a ha).trans (hu b hb).symm
         subst b
-        rw [affinePrefix_trace_unique location scale (p.append a) q q'
+        rw [affinePrefix_trace_unique fmt location scale (p.append a) q q'
           rest rest' r r' w hx hy hw hw']
 termination_by xs.length
 
-private theorem affinePrefix_trace_weight (location scale : Rat) (p q : UniformPrefix)
-    (xs : List Byte) (r : Binary64) (w : ℝ)
-    (hr : (affinePrefix location scale p).logical xs = some ((r,q),[]))
+private theorem affinePrefix_trace_weight (fmt : ReleaseFormat) (location scale : Rat) (p q : UniformPrefix)
+    (xs : List Byte) (r : (Model fmt.val)) (w : ℝ)
+    (hr : (affinePrefix fmt location scale p).logical xs = some ((r,q),[]))
     (hw : q.contains w) :
     Sampling.weight xs * q.density w = p.density w := by
-  obtain ⟨hp,_,hlen⟩ := affinePrefix_trace location scale p q xs r w hr hw
+  obtain ⟨hp,_,hlen⟩ := affinePrefix_trace fmt location scale p q xs r w hr hw
   simp only [UniformPrefix.density,ite_eq_left hp,ite_eq_left hw,
     Sampling.weight,blockSize_eq_pow,Nat.cast_pow,Nat.cast_ofNat,one_div]
   rw [← hlen,pow_add]
@@ -336,35 +336,35 @@ private theorem affinePrefix_trace_weight (location scale : Rat) (p q : UniformP
 /-- Pointwise pushforward identity for any nonnegative observation of
     the rounded real. In particular, the constant observation proves
     normalization and singleton indicators recover output probabilities. -/
-theorem affinePrefix_density (location scale : Rat) (p : UniformPrefix)
-    (w : ℝ) (hw : (location : ℝ)+(scale : ℝ)*w ∉ releaseBoundary)
+theorem affinePrefix_density (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix)
+    (w : ℝ) (hw : (location : ℝ)+(scale : ℝ)*w ∉ releaseBoundary fmt)
     (g : ℝ → ℝ≥0∞) :
-    (∑' z : Binary64 × UniformPrefix, (affinePrefix location scale p).law z *
+    (∑' z : (Model fmt.val) × UniformPrefix, (affinePrefix fmt location scale p).law z *
       z.2.density w * g (Model.toReal z.1)) =
-      p.density w * g (releaseReal ((location : ℝ)+(scale : ℝ)*w)) := by
+      p.density w * g (releaseReal fmt ((location : ℝ)+(scale : ℝ)*w)) := by
   classical
-  let a := affinePrefix location scale p
-  let T := Σ z : Binary64 × UniformPrefix, Sampling.Trace a.logical z
+  let a := affinePrefix fmt location scale p
+  let T := Σ z : (Model fmt.val) × UniformPrefix, Sampling.Trace a.logical z
   let f (z : T) := Sampling.weight z.2.val * z.1.2.density w * g (Model.toReal z.1.1)
-  have he : (∑' z : Binary64 × UniformPrefix, a.law z *
+  have he : (∑' z : (Model fmt.val) × UniformPrefix, a.law z *
       z.2.density w * g (Model.toReal z.1)) = ∑' z : T, f z := by
     rw [tsum_sigma']
     apply tsum_congr
     intro z
     simp only [f,law,Sampling.denote,ENNReal.tsum_mul_right]
-  change (∑' z : Binary64 × UniformPrefix, a.law z *
+  change (∑' z : (Model fmt.val) × UniformPrefix, a.law z *
       z.2.density w * g (Model.toReal z.1)) = _
   rw [he]
   by_cases hp : p.contains w
-  · obtain ⟨xs,r,q,hr,hq⟩ := affinePrefix_trace_exists location scale p w hp hw
+  · obtain ⟨xs,r,q,hr,hq⟩ := affinePrefix_trace_exists fmt location scale p w hp hw
     let t : T := ⟨(r,q),⟨xs,hr⟩⟩
     rw [tsum_eq_single t]
     · change Sampling.weight xs * q.density w * g (Model.toReal r) = _
-      rw [affinePrefix_trace_weight location scale p q xs r w hr hq,
-        (affinePrefix_trace location scale p q xs r w hr hq).2.1]
+      rw [affinePrefix_trace_weight fmt location scale p q xs r w hr hq,
+        (affinePrefix_trace fmt location scale p q xs r w hr hq).2.1]
     · rintro ⟨⟨r',q'⟩,tr⟩ hn
       by_cases hq' : q'.contains w
-      · have hx : tr.val = xs := affinePrefix_trace_unique location scale p q' q
+      · have hx : tr.val = xs := affinePrefix_trace_unique fmt location scale p q' q
           tr.val xs r' r w tr.property hr hq' hq
         have hrun := tr.property
         change a.logical tr.val = some ((r',q'),[]) at hrun
@@ -381,7 +381,7 @@ theorem affinePrefix_density (location scale : Rat) (p : UniformPrefix)
       · simp [f,UniformPrefix.density,hq']
   · have hz (z : T) : f z = 0 := by
       by_cases hq : z.1.2.contains w
-      · exact (hp (affinePrefix_trace location scale p z.1.2 z.2.val z.1.1 w
+      · exact (hp (affinePrefix_trace fmt location scale p z.1.2 z.2.val z.1.1 w
           z.2.property hq).1).elim
       · simp [f,UniformPrefix.density,hq]
     simp [hz,UniformPrefix.density,hp]
@@ -389,14 +389,14 @@ theorem affinePrefix_density (location scale : Rat) (p : UniformPrefix)
 /-- The executable refinement has the reference pushforward law. The
     exceptional inputs are the affine preimage of a countable set, so
     no probability is lost at ties or at saturation thresholds. -/
-theorem affinePrefix_integral (location scale : Rat) (hscale : scale ≠ 0)
+theorem affinePrefix_integral (fmt : ReleaseFormat) (location scale : Rat) (hscale : scale ≠ 0)
     (p : UniformPrefix) (g : ℝ → ℝ≥0∞) :
-    (∑' z : Binary64 × UniformPrefix, (affinePrefix location scale p).law z *
+    (∑' z : (Model fmt.val) × UniformPrefix, (affinePrefix fmt location scale p).law z *
       g (Model.toReal z.1)) =
       MeasureTheory.lintegral MeasureTheory.volume (fun w =>
-        p.density w * g (releaseReal ((location : ℝ)+(scale : ℝ)*w))) := by
-  let _ : Countable Binary64 := Function.Injective.countable Model.toNatBits_injective
-  let a := affinePrefix location scale p
+        p.density w * g (releaseReal fmt ((location : ℝ)+(scale : ℝ)*w))) := by
+  let _ : Countable (Model fmt.val) := Function.Injective.countable Model.toNatBits_injective
+  let a := affinePrefix fmt location scale p
   let f (w : ℝ) := (location : ℝ)+(scale : ℝ)*w
   have hn : (scale : ℝ) ≠ 0 := by exact_mod_cast hscale
   have hinj : Function.Injective f := by
@@ -404,10 +404,10 @@ theorem affinePrefix_integral (location scale : Rat) (hscale : scale ≠ 0)
     change (location : ℝ)+(scale : ℝ)*x = (location : ℝ)+(scale : ℝ)*y at h
     exact mul_left_cancel₀ hn (add_left_cancel h)
   have hae : ∀ᵐ w : ℝ ∂(MeasureTheory.volume : MeasureTheory.Measure ℝ),
-      f w ∉ releaseBoundary :=
-    (releaseBoundary_countable.preimage hinj).ae_notMem _
+      f w ∉ releaseBoundary fmt :=
+    ((releaseBoundary_countable fmt).preimage hinj).ae_notMem _
   calc
-    _ = ∑' z : Binary64 × UniformPrefix, MeasureTheory.lintegral MeasureTheory.volume
+    _ = ∑' z : (Model fmt.val) × UniformPrefix, MeasureTheory.lintegral MeasureTheory.volume
         (fun w => a.law z * z.2.density w * g (Model.toReal z.1)) := by
       apply tsum_congr
       intro z
@@ -421,7 +421,7 @@ theorem affinePrefix_integral (location scale : Rat) (hscale : scale ≠ 0)
         _ = _ := (MeasureTheory.lintegral_mul_const _
           (measurable_const.mul z.2.measurable_density)).symm
     _ = MeasureTheory.lintegral MeasureTheory.volume
-        (fun w => ∑' z : Binary64 × UniformPrefix,
+        (fun w => ∑' z : (Model fmt.val) × UniformPrefix,
           a.law z * z.2.density w * g (Model.toReal z.1)) := by
       symm
       exact MeasureTheory.lintegral_tsum (fun z =>
@@ -429,11 +429,11 @@ theorem affinePrefix_integral (location scale : Rat) (hscale : scale ≠ 0)
     _ = _ := by
       apply MeasureTheory.lintegral_congr_ae
       filter_upwards [hae] with w hw
-      exact affinePrefix_density location scale p w hw g
+      exact affinePrefix_density fmt location scale p w hw g
 
-theorem affinePrefix_normalized (location scale : Rat) (hscale : scale ≠ 0)
-    (p : UniformPrefix) : (affinePrefix location scale p).Normalized := by
-  have h := affinePrefix_integral location scale hscale p (fun _ => 1)
+theorem affinePrefix_normalized (fmt : ReleaseFormat) (location scale : Rat) (hscale : scale ≠ 0)
+    (p : UniformPrefix) : (affinePrefix fmt location scale p).Normalized := by
+  have h := affinePrefix_integral fmt location scale hscale p (fun _ => 1)
   simpa [Normalized,p.density_integral] using h
 
 end OpenDP.Compact.Sampler
