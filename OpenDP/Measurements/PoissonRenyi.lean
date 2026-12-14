@@ -372,4 +372,91 @@ def poissonRenyiCurve (q : Rat) (c : Curve) : Curve := fun xs => do
     | some a => poissonRenyiPoint q a ys[i.val]
     | none => Model.posInf FloatFormat.binary64
 
+/-- A finite reported child moment is transferred to every unit-distance
+    pair of sampled releases. Infinite child bounds remain vacuous. -/
+theorem poissonRenyiCurve_sound [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
+    (c : Curve) (hc : (m.map (1 : Nat)).forward.exactRenyi = some c)
+    (xs ys : List (Domain.Carrier D))
+    (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
+    (hxy : SymmetricClose xs ys 1) :
+    RenyiCoreHolds (poissonRenyiCurve ((num : Rat)/den) c)
+      ((poissonSample num den hd hn xs).bind m.eval).law
+      ((poissonSample num den hd hn ys).bind m.eval).law := by
+  let q : Rat := (num : Rat)/den
+  let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
+  let r : Law B := ((poissonSample num den hd hn ys).bind m.eval).law
+  have hp : p.IsProbability :=
+    poissonRelease_normalized _ hsize _ _ hd hn xs m.eval hx m.normalized
+  have hr : r.IsProbability :=
+    poissonRelease_normalized _ hsize _ _ hd hn ys m.eval hy m.normalized
+  have hq : 0 ≤ q := div_nonneg (by positivity) (by positivity)
+  have hq1 : q ≤ 1 :=
+    (div_le_one (by exact_mod_cast hd : (0 : Rat) < den)).mpr (by exact_mod_cast hn)
+  change RenyiCoreHolds (poissonRenyiCurve q c) p r
+  refine ⟨fun z => ⟨p.point_ne_top hp z,r.point_ne_top hr z⟩,?_⟩
+  intro inputs outputs hout i a ha ha1
+  unfold poissonRenyiCurve at hout
+  cases hv : c inputs with
+  | none => simp [hv] at hout
+  | some vs =>
+    have he : (Vector.ofFn fun j : Fin inputs.size =>
+        match Model.toRat? inputs[j.val] with
+        | some b => poissonRenyiPoint q b vs[j.val]
+        | none => Model.posInf FloatFormat.binary64) = outputs := by
+      simpa [hv] using hout
+    have hi : outputs[i.val] = poissonRenyiPoint q a vs[i.val] := by
+      rw [← he,Vector.getElem_ofFn,show Model.toRat? inputs[i.val] = some a from ha]
+    dsimp only
+    rw [hi]
+    have hinf : Model.isNaN (Model.posInf FloatFormat.binary64) = false ∧
+        0 ≤ Model.toEReal (Model.posInf FloatFormat.binary64) ∧
+        ∀ g : ℝ, Model.toEReal (Model.posInf FloatFormat.binary64) ≤ (g : EReal) →
+          (∑' z, p z^(a : ℝ)*r z^(1-(a : ℝ))) ≤
+            ENNReal.ofReal (Real.exp (((a : ℝ)-1)*g)) := by
+      refine ⟨Model.isNaN_posInf _,?_,?_⟩
+      · rw [Model.toEReal_posInf _ (by decide)]
+        exact le_top
+      · intro g hg
+        rw [Model.toEReal_posInf _ (by decide)] at hg
+        simp at hg
+    unfold poissonRenyiPoint
+    cases hg : Model.toRat? vs[i.val] with
+    | none => exact hinf
+    | some g =>
+      by_cases hg0 : 0 ≤ g
+      · simp only [ha1,hg0,and_self,ite_true]
+        have hnum := poissonRenyiUpper_sound q a g hq hq1 ha1 hg0
+        refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),?_,?_⟩
+        · exact (show (0 : EReal) ≤ ((poissonRenyiUpper q a g : ℝ) : EReal) by
+            exact_mod_cast hnum.1).trans (Numerics.roundUp_sound _)
+        intro b hb
+        have ha' : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1
+        have hg' : (0 : ℝ) ≤ (g : ℝ) := by exact_mod_cast hg0
+        have hM : 1 ≤ ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(g : ℝ))) := by
+          calc
+            1 = ENNReal.ofReal (Real.exp 0) := by simp
+            _ ≤ _ := ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
+              (mul_nonneg (sub_nonneg.mpr ha'.le) hg'))
+        have hbase (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
+            (hv' : Domain.member m.inputDomain v) (huv : SymmetricClose u v 1) :
+            (∑' z, (m.eval u).law z^(a : ℝ)*(m.eval v).law z^(1-(a : ℝ))) ≤
+              ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(g : ℝ))) := by
+          have h := (m.map (1 : Nat)).forward.exactRenyi_sound _ _
+            (m.private' u v (1 : Nat) hu hv' huv).1
+            (m.normalized u hu) (m.normalized v hv') c hc
+          exact (h.2 inputs vs hv i a ha ha1).2.2 (g : ℝ)
+            (decode_epsilon _ _ hg).le
+        have hunit := poissonRelease_unit_moment m hsize num den hd hn hzero
+          (a : ℝ) ha' _ hM hbase xs ys hx hy hxy
+        have hb' : (poissonRenyiUpper q a g : ℝ) ≤ b := by
+          exact_mod_cast (Numerics.roundUp_sound (poissonRenyiUpper q a g)).trans hb
+        exact (hunit.trans hnum.2).trans (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
+          (mul_le_mul_of_nonneg_left hb' (sub_nonneg.mpr ha'.le))))
+      · simp only [hg0,and_false,ite_false]
+        exact hinf
+
 end OpenDP
