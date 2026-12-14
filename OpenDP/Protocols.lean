@@ -257,6 +257,57 @@ theorem Protocol.view_probability (p : Protocol X Q A) (x : X)
   Law.bind_probability _ _ (p.init_probability x) fun s =>
     p.run_probability x analyst n s []
 
+/-- Unnormalized hidden-state law after a prescribed query-response
+    history. Histories are newest first; no analyst probabilities enter. -/
+noncomputable def Protocol.prefixState (p : Protocol X Q A) (x : X) :
+    History Q A → Law p.State
+  | [] => p.init x
+  | (q,a)::h => fun t => ∑' s, p.prefixState x h s * p.step x s q (t,a)
+
+/-- Probability of the prescribed responses to the prescribed queries. -/
+noncomputable def Protocol.prefixWeight (p : Protocol X Q A) (x : X)
+    (h : History Q A) : ℝ≥0∞ :=
+  ∑' s, p.prefixState x h s
+
+theorem Protocol.prefixWeight_nil (p : Protocol X Q A) (x : X) :
+    p.prefixWeight x [] = 1 :=
+  p.init_probability x
+
+/-- Prefix consistency requires only normalization of transitions.
+    Neither a finite response type nor a finite history space is needed. -/
+theorem Protocol.prefixWeight_sum (p : Protocol X Q A) (x : X)
+    (h : History Q A) (q : Q) :
+    (∑' a, p.prefixWeight x ((q,a)::h)) = p.prefixWeight x h := by
+  change (∑' a : A, ∑' t : p.State, ∑' s : p.State,
+    p.prefixState x h s * p.step x s q (t,a)) = ∑' s, p.prefixState x h s
+  calc
+    _ = ∑' a : A, ∑' s : p.State, ∑' t : p.State,
+        p.prefixState x h s * p.step x s q (t,a) := by
+      apply tsum_congr
+      intro a
+      exact tsum_comm
+    _ = ∑' s : p.State, ∑' a : A, ∑' t : p.State,
+        p.prefixState x h s * p.step x s q (t,a) := tsum_comm
+    _ = _ := by
+      apply tsum_congr
+      intro s
+      simp only [ENNReal.tsum_mul_left]
+      rw [tsum_comm]
+      have hs : (∑' t : p.State, ∑' a : A, p.step x s q (t,a)) = 1 :=
+        (tsum_prod' (f := p.step x s q)).symm.trans (p.step_probability x s q)
+      rw [hs,mul_one]
+
+theorem Protocol.prefixWeight_le_one (p : Protocol X Q A) (x : X)
+    (h : History Q A) : p.prefixWeight x h ≤ 1 := by
+  induction h with
+  | nil => rw [p.prefixWeight_nil]
+  | cons qa h ih =>
+    obtain ⟨q,a⟩ := qa
+    calc
+      _ ≤ ∑' b, p.prefixWeight x ((q,b)::h) := le_tsum _ a
+      _ = p.prefixWeight x h := p.prefixWeight_sum x h q
+      _ ≤ 1 := ih
+
 /-- Ordinary finite-transcript privacy for every deterministic adaptive
     analyst. This does not assert common mechanism-level mixture witnesses. -/
 def Protocol.TranscriptPrivate (p : Protocol X Q A) (x y : X)
