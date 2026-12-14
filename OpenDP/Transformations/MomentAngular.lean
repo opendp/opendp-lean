@@ -240,4 +240,22 @@ def MomentStarCertificate.diameter (c : MomentStarCertificate d center terms) :
     rw [sq_abs] at h
     exact (c.bound xs ys hx hy).trans h⟩
 
+/-- Try the public star geometry before falling back to the additive
+    block diameter. The proof is supplied to the common constructor. -/
+def makeAngularFieldMoments? (domain : MomentFieldDomain) (n : Nat)
+    (blocks : List (MomentProductBlock domain)) (fixed : Bool := true) :
+    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat)) :=
+  let bs := blocks.map MomentProductBlock.certified
+  let joint := (List.finRange domain.fields.size).findSome? (fun center =>
+    (momentStarCertificate? domain center blocks).map (·.diameter))
+  have hterms : bs.flatMap CertifiedMomentBlock.terms = blocks.flatMap MomentProductBlock.terms := by
+    simp [bs,List.flatMap_map,Function.comp_def,MomentProductBlock.certified]
+  let cert := joint.map (fun c => ⟨c.val,fun xs ys hx hy => by
+    rw [hterms]
+    exact c.property xs ys hx hy⟩ :
+    {Q : Rat // ∀ xs ys : Array FloatArray, Domain.member domain xs → Domain.member domain ys →
+      ((bs.flatMap CertifiedMomentBlock.terms).map (momentDifferenceEnergy domain xs ys)).sum ≤ Q})
+  makeCertifiedBlockMoments? domain n bs fixed (if fixed then cert else none)
+
 end OpenDP

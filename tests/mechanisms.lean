@@ -977,3 +977,14 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   thenMeasurementCompatible t
     (makeFloatVectorGaussian (Q := Rat) t.outputDomain t.outputMetric t.outputCompatible 1 (by decide))
     rfl rfl
+
+-- The optimal common angle for a unit first-moment and Gram workload
+-- gives squared diameter 9/2, instead of the additive block bound 6.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨2,1⟩]⟩
+  let blocks : List (MomentProductBlock domain) := [⟨1,[0]⟩,⟨1,[0,0]⟩]
+  let some t := makeAngularFieldMoments? domain 1 blocks
+    | throw (IO.userError "angular moment construction rejected")
+  let r : Rat := t.map (2 : Nat)
+  unless decide (9/2 ≤ r^2 ∧ r^2 < 5) do
+    throw (IO.userError "joint angular sensitivity not used")

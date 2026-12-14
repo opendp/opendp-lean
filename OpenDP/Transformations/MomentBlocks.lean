@@ -272,30 +272,39 @@ def MomentProductBlock.certified (b : MomentProductBlock d) : CertifiedMomentBlo
     reduction. Its flattened terms are the same kernel used for sparse
     selected-coordinate workloads. -/
 def makeCertifiedBlockMoments? (domain : MomentFieldDomain) (n : Nat)
-    (blocks : List (CertifiedMomentBlock domain)) (fixed : Bool := true) :
+    (blocks : List (CertifiedMomentBlock domain)) (fixed : Bool := true)
+    (jointDiameter : Option {Q : Rat // ∀ xs ys : Array FloatArray,
+      Domain.member domain xs → Domain.member domain ys →
+      ((blocks.flatMap CertifiedMomentBlock.terms).map
+        (momentDifferenceEnergy domain xs ys)).sum ≤ Q} := none) :
     Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) :=
   if hr : ∀ i : Fin domain.fields.size, 0 ≤ (domain.fields[i.val]'i.isLt).radius then
     let ts := (blocks.flatMap CertifiedMomentBlock.terms).toArray
     let terms (i : Fin ts.size) := ts[i.val]'i.isLt
     let C2 := (blocks.map CertifiedMomentBlock.sqBound).sum
-    let D2 := (blocks.map CertifiedMomentBlock.replacementSqBound).sum
+    let D2 := jointDiameter.map Subtype.val |>.getD
+      (blocks.map CertifiedMomentBlock.replacementSqBound).sum
     have hts : List.ofFn (fun i : Fin ts.size => ts[i.val]'i.isLt) = ts.toList := by
       apply List.ext_getElem
       · simp
       · intro i hi hj
         simp
-    have blockSum (energy : MomentTerm (MomentFieldIndex domain) → Rat)
-        (bound : CertifiedMomentBlock domain → Rat)
-        (hb : ∀ b, (b.terms.map energy).sum ≤ bound b) :
-        (List.ofFn (fun i => energy (terms i))).sum ≤ (blocks.map bound).sum := by
+    have termsSum (energy : MomentTerm (MomentFieldIndex domain) → Rat) :
+        (List.ofFn (fun i => energy (terms i))).sum =
+          ((blocks.flatMap CertifiedMomentBlock.terms).map energy).sum := by
       have hm := congrArg (List.map energy) hts
       rw [List.map_ofFn] at hm
       change List.ofFn (fun i : Fin ts.size => energy (ts[i.val]'i.isLt)) =
         ts.toList.map energy at hm
-      change (List.ofFn (fun i => energy (ts[i.val]'i.isLt))).sum ≤ _
+      change (List.ofFn (fun i => energy (ts[i.val]'i.isLt))).sum = _
       rw [hm]
-      change ((blocks.flatMap CertifiedMomentBlock.terms).map energy).sum ≤ _
+      rfl
+    have blockSum (energy : MomentTerm (MomentFieldIndex domain) → Rat)
+        (bound : CertifiedMomentBlock domain → Rat)
+        (hb : ∀ b, (b.terms.map energy).sum ≤ bound b) :
+        (List.ofFn (fun i => energy (terms i))).sum ≤ (blocks.map bound).sum := by
+      rw [termsSum]
       exact blockSum_le blocks CertifiedMomentBlock.terms energy bound hb
     have hbound (xs : Array FloatArray) (hx : Domain.member domain xs) :
         (List.ofFn (fun i => ((terms i).exact
@@ -308,11 +317,16 @@ def makeCertifiedBlockMoments? (domain : MomentFieldDomain) (n : Nat)
         (List.ofFn (fun i => ((terms i).exact
           (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0) -
           (terms i).exact (fun j => (decodeFloat (momentFieldCoordinate domain ys j)).getD 0))^2)).sum
-          ≤ D2 :=
-      blockSum (fun t => (t.exact
-        (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0) -
-        t.exact (fun j => (decodeFloat (momentFieldCoordinate domain ys j)).getD 0))^2)
-        CertifiedMomentBlock.replacementSqBound (fun b => b.replacement_energy_le xs ys hx hy)
+          ≤ D2 := by
+      change (List.ofFn (fun i => momentDifferenceEnergy domain xs ys (terms i))).sum ≤ D2
+      cases hd : jointDiameter with
+      | none =>
+        have h := blockSum (momentDifferenceEnergy domain xs ys)
+          CertifiedMomentBlock.replacementSqBound (fun b => b.replacement_energy_le xs ys hx hy)
+        simpa [D2,hd] using h
+      | some cert =>
+        rw [termsSum]
+        simpa [D2,hd] using cert.property xs ys hx hy
     makeCoordinateMoments? (D := MomentFieldDomain) (I := MomentFieldIndex domain)
       domain n fixed (momentFieldCoordinate domain)
       (momentFieldMagnitude domain) (fun i => hr i.1)
