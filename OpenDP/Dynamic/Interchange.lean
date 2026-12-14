@@ -267,14 +267,17 @@ def ffiAsArray (v : Value) : Option FloatArray := v.as .f64Array
 
 /-- A public row layout and row cap define the native moments domain. -/
 @[export odp_lean_domain_moments]
-def ffiDomainMoments (widths radii : Value) (n : UInt64) (fixed : UInt8) :
+def ffiDomainMoments (widths radii nonnegative : Value) (n : UInt64) (fixed : UInt8) :
     Option PackedDomain := do
   let ws ← widths.as .natList
   let rs ← radii.as .f64Array
-  if fixed > 1 || ws.length != rs.size then none else
-  let fields ← (ws.zip rs.data.toList).mapM fun (w,r) => do
+  let ns ← nonnegative.as .natList
+  if fixed > 1 || ws.length != rs.size || ws.length != ns.length then none else
+  let fields ← ((ws.zip rs.data.toList).zip ns).mapM fun ((w,r),n) => do
     let q ← decodeFloat r
-    if 0 ≤ q then some ({width := w, radius := q} : L2FloatRowDomain) else none
+    if 0 ≤ q && n ≤ 1 then
+      some ({width := w, radius := q, nonnegative := n == 1} : L2FloatRowDomain)
+    else none
   return ⟨.momentRows,momentDatasetDomain ⟨fields.toArray⟩ n.toNat (fixed == 1)⟩
 
 @[export odp_lean_space_moment_widths]
@@ -289,6 +292,14 @@ def ffiSpaceMomentRadii (s : PackedSpace) : Option Value :=
   match s with
   | ⟨⟨.momentRows,_⟩,d,_,_⟩ =>
     some (.list (d.vector.elementDomain.fields.map fun f => .mk .radius f.radius))
+  | _ => none
+
+@[export odp_lean_space_moment_nonnegative]
+def ffiSpaceMomentNonnegative (s : PackedSpace) : Option Value :=
+  match s with
+  | ⟨⟨.momentRows,_⟩,d,_,_⟩ =>
+    some (.mk .natList (d.vector.elementDomain.fields.toList.map
+      (fun f => if f.nonnegative then 1 else 0)))
   | _ => none
 
 @[export odp_lean_space_moment_max_rows]

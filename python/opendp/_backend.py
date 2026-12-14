@@ -147,11 +147,21 @@ class MomentDatasetDomain(Domain):
 
 
 def moments_domain(fields, *, max_rows, fixed=True):
-    """Aligned fields, each described by (width, L2 radius), with a public row cap."""
-    fields = tuple((_word(width), _exact_f64(radius)) for width, radius in fields)
-    if any(not math.isfinite(radius) or radius < 0 for _, radius in fields):
-        raise ValueError("field radii must be finite and nonnegative")
-    return MomentDatasetDomain(fields, _word(max_rows), bool(fixed))
+    """Aligned fields described by (width, radius[, nonnegative]).
+
+    Nonnegative fields include weights and partition memberships.
+    """
+    result = []
+    for width, radius, *nonnegative in fields:
+        if len(nonnegative) > 1 or (nonnegative and type(nonnegative[0]) is not bool):
+            raise TypeError("nonnegative field constraint must be Boolean")
+        radius = _exact_f64(radius)
+        if not math.isfinite(radius) or radius < 0:
+            raise ValueError("field radii must be finite and nonnegative")
+        result.append((_word(width), radius, nonnegative[0] if nonnegative else False))
+    if type(fixed) is not bool:
+        raise TypeError("fixed must be Boolean")
+    return MomentDatasetDomain(tuple(result), _word(max_rows), fixed)
 
 
 def int_domain(T=int, *, bounds=None):
@@ -594,7 +604,8 @@ class Space(_Owned):
             radii = _optional_value("space_moment_radii", self._h)
             cap = _optional_value("space_moment_max_rows", self._h)
             fixed = _optional_value("space_size", self._h) is not None
-            return moments_domain(zip(widths, radii), max_rows=cap, fixed=fixed)
+            nonnegative = _optional_value("space_moment_nonnegative", self._h)
+            return moments_domain(zip(widths, radii, map(bool, nonnegative)), max_rows=cap, fixed=fixed)
         lo = _optional_value("space_lower", self._h)
         hi = _optional_value("space_upper", self._h)
         bounds = None if lo is None and hi is None else (lo, hi)
@@ -623,9 +634,10 @@ class Space(_Owned):
 
 def _native_domain(domain):
     if isinstance(domain, MomentDatasetDomain):
-        widths = _encode(_Code.NAT_LIST, (w for w, _ in domain.fields))
-        radii = _encode(_Code.F64_ARRAY, (r for _, r in domain.fields))
-        return _NativeDomain(_call("domain_moments", widths._h, radii._h,
+        widths = _encode(_Code.NAT_LIST, (w for w, _, _ in domain.fields))
+        radii = _encode(_Code.F64_ARRAY, (r for _, r, _ in domain.fields))
+        nonnegative = _encode(_Code.NAT_LIST, (int(n) for _, _, n in domain.fields))
+        return _NativeDomain(_call("domain_moments", widths._h, radii._h, nonnegative._h,
                                    _word(domain.max_rows), domain.fixed))
     if isinstance(domain, VectorDomain):
         element = _native_domain(domain.element_domain)

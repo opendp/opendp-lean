@@ -18,6 +18,7 @@ open scoped BigOperators
 structure L2FloatRowDomain where
   width : Nat
   radius : Rat
+  nonnegative : Bool := false
   deriving DecidableEq
 
 def momentRowCoordinate (xs : FloatArray) (i : Nat) : Float :=
@@ -32,13 +33,15 @@ instance : Domain L2FloatRowDomain where
   member d xs :=
     xs.size = d.width ∧ 0 ≤ d.radius ∧
     (∀ i : Fin d.width, (decodeFloat (momentRowCoordinate xs i.val)).isSome = true) ∧
-    (List.ofFn (fun i : Fin d.width => (momentRowRat xs i.val)^2)).sum ≤ d.radius^2
+    (List.ofFn (fun i : Fin d.width => (momentRowRat xs i.val)^2)).sum ≤ d.radius^2 ∧
+    (d.nonnegative = true → ∀ i : Fin d.width, 0 ≤ momentRowRat xs i.val)
 
 def L2FloatRowDomain.memberDecidable (d : L2FloatRowDomain) (xs : FloatArray) :
     Decidable (Domain.member d xs) := by
   change Decidable (xs.size = d.width ∧ 0 ≤ d.radius ∧
     (∀ i : Fin d.width, (decodeFloat (momentRowCoordinate xs i.val)).isSome = true) ∧
-    (List.ofFn (fun i : Fin d.width => (momentRowRat xs i.val)^2)).sum ≤ d.radius^2)
+    (List.ofFn (fun i : Fin d.width => (momentRowRat xs i.val)^2)).sum ≤ d.radius^2 ∧
+    (d.nonnegative = true → ∀ i : Fin d.width, 0 ≤ momentRowRat xs i.val))
   infer_instance
 
 theorem momentRow_decode (domain : L2FloatRowDomain) (xs : FloatArray)
@@ -51,7 +54,7 @@ theorem momentRow_decode (domain : L2FloatRowDomain) (xs : FloatArray)
     unfold momentRowRat
     cases h : decodeFloat (momentRowCoordinate xs i.val) <;> simp_all
   refine ⟨hdec,?_⟩
-  have hs := hx.2.2.2
+  have hs := hx.2.2.2.1
   rw [List.sum_ofFn] at hs
   have hsingle : (momentRowRat xs i.val)^2 ≤
       ∑ j : Fin domain.width, (momentRowRat xs j.val)^2 :=

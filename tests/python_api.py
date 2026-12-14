@@ -746,3 +746,13 @@ except dp.OpenDPException:
     pass
 else:
     raise AssertionError("excessive compact Gram coefficient accepted")
+
+# A weight is a nonnegative scalar, not a signed radius-bounded field.
+# The Gram's repeated feature factor and nonnegative weight give a
+# sqrt(2) rather than 2 replacement multiplier.
+domain = dp.moments_domain([(2, 2.), (1, 1., True)], max_rows=1)
+weighted = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., (1, 0, 0))])
+assert weighted([[[1., 1.], [.5]]]) == [.5, .5, .5, .5]
+assert not domain.member([[[1., 1.], [-.5]]])
+assert weighted.input_domain == domain and weighted.map(2) < 6
