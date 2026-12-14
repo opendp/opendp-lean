@@ -1722,6 +1722,88 @@ theorem PrivacyGuarantee.allows_sound (g : PrivacyGuarantee) (b : ApproxDP)
     b.allowsCertified_sound _ q p hg.2 hq hp hr⟩
 
 
+def DirectionalGuarantee.allowsApproxZCDP (g : DirectionalGuarantee) (rho delta : Rat) : Bool :=
+  match g.zcdp with
+  | some b => decide (0 ≤ rho ∧ b.rho ≤ rho ∧ b.delta ≤ delta ∧ delta ≤ 1)
+  | none => false
+
+theorem DirectionalGuarantee.allowsApproxZCDP_sound (g : DirectionalGuarantee)
+    (rho delta : Rat) (p q : Law A) (hg : g.Holds p q)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (h : g.allowsApproxZCDP rho delta = true) :
+    (ZCDPRepresentation.mk rho delta).Holds p q := by
+  cases hb : g.zcdp with
+  | none => simp [allowsApproxZCDP,hb] at h
+  | some b =>
+    have hc : 0 ≤ rho ∧ b.rho ≤ rho ∧ b.delta ≤ delta ∧ delta ≤ 1 := by
+      simpa [allowsApproxZCDP,hb] using h
+    have hz := hg.2.2.2.1 b hb
+    exact ⟨hc.1,WithMixture.weakenSlack _ _ p q _
+      (WithMixture.imp _ p q _ _ hz.2 (fun pg qg h => ZCDP.weaken _ _ pg qg h hc.2.1))
+      hp hq hc.2.2.1 hc.2.2.2⟩
+
+/-- A fixed-order Rényi budget is a mixture bound on one moment. -/
+def RenyiAt (a e : Rat) (p q : Law A) : Prop :=
+  (∑' x, p x ^ (a : ℝ) * q x ^ (1-(a : ℝ))) ≤
+    ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(e : ℝ)))
+
+def RenyiRepresentation.allowsAt (b : RenyiRepresentation)
+    (order : Numerics.Binary64) (eps delta : Rat) : Bool := Id.run do
+  let xs := b.reportGrid.getD #[order]
+  let some ys := b.curve xs | return false
+  return decide (b.delta ≤ delta ∧ delta ≤ 1) &&
+    (List.finRange xs.size).any (fun i =>
+      xs[i.val] == order && logBoundLe ys[i.val] eps &&
+      !(ys[i.val] == Model.negInf FloatFormat.binary64))
+
+theorem RenyiRepresentation.allowsAt_sound (b : RenyiRepresentation)
+    (order : Numerics.Binary64) (a eps delta : Rat) (p q : Law A) (hb : b.Holds p q)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (ha : Model.toRat? order = some a) (ha1 : 1 < a)
+    (h : b.allowsAt order eps delta = true) :
+    WithMixture delta p q (RenyiAt a eps) := by
+  unfold allowsAt at h
+  dsimp at h
+  split at h
+  next ys hy =>
+    have hh : (b.delta ≤ delta ∧ delta ≤ 1) ∧
+        ∃ i : Fin (b.reportGrid.getD #[order]).size,
+          (b.reportGrid.getD #[order])[i.val] = order ∧
+          logBoundLe ys[i.val] eps = true ∧
+          ys[i.val] ≠ Model.negInf FloatFormat.binary64 := by
+      simpa [Bool.and_eq_true, and_assoc] using h
+    obtain ⟨hd, i, hi, he, _⟩ := hh
+    apply WithMixture.weakenSlack _ _ p q _ _ hp hq hd.1 hd.2
+    apply WithMixture.imp _ p q _ _ hb
+    intro pg qg hg
+    exact (hg.2 _ ys hy i a (by simpa [hi] using ha) ha1).2.2
+      (eps : ℝ) (logBoundLe_sound _ _ he)
+  next => simp at h
+
+def DirectionalGuarantee.allowsRenyiAt (g : DirectionalGuarantee)
+    (order : Numerics.Binary64) (eps delta : Rat) : Bool :=
+  (g.renyi.any fun b => b.allowsAt order eps delta) ||
+    (g.compositionRenyi.any fun b => b.allowsAt order eps delta)
+
+theorem DirectionalGuarantee.allowsRenyiAt_sound (g : DirectionalGuarantee)
+    (order : Numerics.Binary64) (a eps delta : Rat) (p q : Law A) (hg : g.Holds p q)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (ha : Model.toRat? order = some a) (ha1 : 1 < a)
+    (h : g.allowsRenyiAt order eps delta = true) :
+    WithMixture delta p q (RenyiAt a eps) := by
+  unfold allowsRenyiAt at h
+  rcases Bool.or_eq_true_iff.mp h with h | h
+  · cases hb : g.renyi with
+    | none => simp [hb] at h
+    | some b =>
+      exact b.allowsAt_sound order a eps delta p q (hg.2.2.1 b hb) hp hq ha ha1
+        (by simpa [hb] using h)
+  · cases hb : g.compositionRenyi with
+    | none => simp [hb] at h
+    | some b =>
+      exact b.allowsAt_sound order a eps delta p q
+        (g.compositionRenyi_sound p q hg hp hq b hb) hp hq ha ha1 (by simpa [hb] using h)
+
 /-- The table's reporting grid is part of its reconstructed certificate,
     so the ordinary reporting and budget proofs apply unchanged. -/
 def MultiDPAccountant.logDeltaBatch {orders : Array Numerics.Binary64}

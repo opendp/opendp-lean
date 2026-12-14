@@ -19,6 +19,8 @@ assert private.input_domain == domain and private.check(1, (0.5, 0))
 assert -128 <= private(-4) <= 127
 from fractions import Fraction
 assert not private.check(1, (Fraction(1, 2) - Fraction(1, 2**60), 0))
+assert private.check(1, dp.PrivacyBudget(approx_dp=(0.5, 0)))
+assert not private.check(1, dp.PrivacyBudget(approx_dp=(0.49, 0)))
 
 # Probability and log-probability reporting have distinct arguments.
 pure = private.map(1)
@@ -37,6 +39,16 @@ space = (domain, dp.l2_distance())
 g = space >> dp.m.then_gaussian(scale=2)
 assert g.input_metric == dp.l2_distance() and g.input_domain == domain
 assert g.map(2.).allows_zcdp(0.5)
+assert g.check(2., dp.PrivacyBudget(zCDP=(0.5, 1e-6)))
+assert not g.check(2., dp.PrivacyBudget(zCDP=(0.49, 1e-6)))
+assert g.check(2., dp.PrivacyBudget(renyiDP=(4., 2., 0.)))
+assert not g.check(2., dp.PrivacyBudget(renyiDP=(4., 1.99, 0.)))
+accountant = dp.PrivacyAccountant(g.map(2.), orders=[2., 4., 8.])
+snapshot = accountant.guarantee()
+accountant.add(g.map(2.))
+assert snapshot.allows(dp.PrivacyBudget(zCDP=(0.5, 0.)))
+assert accountant.guarantee().allows(dp.PrivacyBudget(zCDP=(1., 0.)))
+assert not accountant.guarantee().allows(dp.PrivacyBudget(zCDP=(0.5, 0.)))
 import math
 report = g.map(2.)
 e = report.epsilon(delta=1e-6)

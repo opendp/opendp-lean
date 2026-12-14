@@ -477,6 +477,29 @@ private theorem WithMixture.good (d : Rat) (p q : Law A)
     · intro x; rw [hp']; exact le_add_right le_rfl
     · intro x; rw [hq']; exact le_add_right le_rfl
 
+/-- Increasing the mixture slack preserves the same good laws. -/
+theorem WithMixture.weakenSlack (d e : Rat) (p q : Law A)
+    (H : Law A → Law A → Prop) (h : WithMixture d p q H)
+    (hp : p.IsProbability) (hq : q.IsProbability) (hle : d ≤ e) (he : e ≤ 1) :
+    WithMixture e p q H := by
+  by_cases hd : d = e
+  · simpa [hd] using h
+  have he0 : 0 < e := lt_of_le_of_lt h.1 (lt_of_le_of_ne hle hd)
+  refine ⟨he0.le,he,?_⟩
+  by_cases ho : e = 1
+  · simp [ho]
+  have hd1 : d < 1 := lt_of_le_of_lt hle (lt_of_le_of_ne he ho)
+  obtain ⟨pg,qg,hpg,hqg,hH,hp',hq'⟩ := WithMixture.good d p q H h hp hq hd1
+  have hw : 1-slack e ≤ 1-slack d := by
+    apply tsub_le_tsub_left
+    exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hle)
+  obtain ⟨pb,hpb,hp''⟩ := Law.mixture_of_dominated p pg e hp hpg he0 he
+    (fun x => (mul_le_mul' hw le_rfl).trans (hp' x))
+  obtain ⟨qb,hqb,hq''⟩ := Law.mixture_of_dominated q qg e hq hqg he0 he
+    (fun x => (mul_le_mul' hw le_rfl).trans (hq' x))
+  simp only [ne_of_gt he0,ho,ite_false]
+  exact ⟨pg,qg,pb,qb,hpg,hqg,hpb,hqb,hp'',hq'',hH⟩
+
 /-- Independent good events multiply their weights. Keep the exact union
     probability rather than summing and clipping the mixture slacks. -/
 def productSlack (d e : Rat) : Rat := 1-(1-d)*(1-e)

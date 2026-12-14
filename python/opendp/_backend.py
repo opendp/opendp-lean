@@ -562,12 +562,47 @@ class Measurement(_Computation):
 
     def check(self, d_in, d_out, *, debug=False):
         try:
-            epsilon, delta = d_out if isinstance(d_out, tuple) else (d_out, 0)
-            return self.map(d_in).allows(epsilon, delta)
+            if not isinstance(d_out, PrivacyBudget):
+                d_out = PrivacyBudget(approx_dp=d_out if isinstance(d_out, tuple) else (d_out, 0))
+            return self.map(d_in).allows(d_out)
         except (OpenDPException, OverflowError, TypeError, ValueError):
             if debug:
                 raise
             return False
+
+
+@dataclass(frozen=True, init=False)
+class PrivacyBudget:
+    """A fixed bound: approximate DP, zCDP, or fixed-order Rényi DP.
+
+    Positive slack for zCDP and Rényi DP denotes a common-weight mixture.
+    """
+    _kind: str
+    _parameters: tuple
+
+    def __init__(self, *, approx_dp=None, zCDP=None, renyiDP=None):
+        choices = [(kind, params) for kind, params in
+                   (("approx_dp", approx_dp), ("zCDP", zCDP), ("renyiDP", renyiDP))
+                   if params is not None]
+        if len(choices) != 1:
+            raise TypeError("expected exactly one privacy budget")
+        kind, params = choices[0]
+        params = tuple(Fraction(x) for x in params)
+        if len(params) != (3 if kind == "renyiDP" else 2):
+            raise ValueError("incorrect number of budget parameters")
+        if params[-2] < 0 or not 0 <= params[-1] <= 1:
+            raise ValueError("invalid privacy budget")
+        if kind == "renyiDP" and (params[0] <= 1 or Fraction(float(params[0])) != params[0]):
+            raise ValueError("Rényi order must be a finite binary64 value greater than one")
+        object.__setattr__(self, "_kind", kind)
+        object.__setattr__(self, "_parameters", params)
+
+
+def _budget_float(value):
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError("budget outside binary64 range")
+    return math.nextafter(result, -math.inf) if Fraction(result) > value else result
 
 
 class PrivacyGuarantee:
@@ -575,6 +610,12 @@ class PrivacyGuarantee:
         self._value = value
 
     def allows(self, epsilon, delta=0):
+        if isinstance(epsilon, PrivacyBudget):
+            kind, params = epsilon._kind, epsilon._parameters
+            if kind == "approx_dp":
+                return self.allows(*params)
+            name = "guarantee_allows_approx_zcdp" if kind == "zCDP" else "guarantee_allows_renyi"
+            return bool(_status(name, self._value._h, *(_bits(_budget_float(x)) for x in params)))
         d = Fraction(delta)
         if not 0 <= d <= 1:
             raise ValueError("delta must be in [0, 1]")
@@ -634,6 +675,28 @@ class PrivacyGuarantee:
     def beta(self, alpha):
         """Return a lower bound on type-II error at the given type-I error."""
         return self._batch("guarantee_tradeoff_batch", alpha, upward=True)
+
+
+class PrivacyAccountant:
+    """Independent composition on a fixed public Rényi order grid.
+
+    Updates replace the native state; previously extracted guarantees remain
+    unchanged. Profiles not represented by the accountant are discarded.
+    """
+
+    def __init__(self, guarantee, *, orders):
+        if not isinstance(guarantee, PrivacyGuarantee):
+            raise TypeError("expected PrivacyGuarantee")
+        grid = _encode(_Code.F64_ARRAY, orders)
+        self._value = _Value(_call("accountant_new", guarantee._value._h, grid._h))
+
+    def add(self, guarantee):
+        if not isinstance(guarantee, PrivacyGuarantee):
+            raise TypeError("expected PrivacyGuarantee")
+        self._value = _Value(_call("accountant_add", self._value._h, guarantee._value._h))
+
+    def guarantee(self):
+        return _decode(_Value(_call("accountant_guarantee", self._value._h)))
 
 
 class _Partial:

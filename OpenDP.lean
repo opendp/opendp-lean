@@ -739,6 +739,23 @@ def ffiGuaranteeAllowsZCDP (v : Value) (num den : UInt64) : Option UInt64 := do
   if den == 0 then none else
     some (if g.allowsZCDP ((num.toNat : Rat)/(den.toNat : Rat)) then 1 else 0)
 
+@[export odp_lean_guarantee_allows_approx_zcdp]
+def ffiGuaranteeAllowsApproxZCDP (v : Value) (rho delta : UInt64) : Option UInt64 := do
+  let g ← v.as .guarantee
+  let r ← Model.toRat? (Numerics.ofFloat (Float.ofBits rho))
+  let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
+  return if g.forward.allowsApproxZCDP r d && g.reverse.allowsApproxZCDP r d then 1 else 0
+
+@[export odp_lean_guarantee_allows_renyi]
+def ffiGuaranteeAllowsRenyi (v : Value) (order eps delta : UInt64) : Option UInt64 := do
+  let g ← v.as .guarantee
+  let a := Numerics.ofFloat (Float.ofBits order)
+  let r ← Model.toRat? a
+  let e ← Model.toRat? (Numerics.ofFloat (Float.ofBits eps))
+  let d ← Model.toRat? (Numerics.ofFloat (Float.ofBits delta))
+  if r ≤ 1 ∨ e < 0 ∨ d < 0 ∨ 1 < d then none else
+    return if g.forward.allowsRenyiAt a e d && g.reverse.allowsRenyiAt a e d then 1 else 0
+
 @[export odp_lean_value_nat]
 def ffiNat (n : UInt64) : Value := ⟨.nat, n.toNat⟩
 
