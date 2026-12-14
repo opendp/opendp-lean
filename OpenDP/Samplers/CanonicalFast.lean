@@ -27,21 +27,17 @@ theorem roundRelease_eq_between (fmt : ReleaseFormat) (l x r : Rat)
 def quantileFuel (s : Constraints Rat) (u : Rat) : Nat :=
   requiredFuel s (min u (1-u))
 
-/-- The slow exact path is permitted only when its reference recurrence
-    fits a budget linear in the observed prefix length. Otherwise an
-    inconclusive interval asks for another byte. This avoids catastrophic
-    exact evaluation near a rounding boundary for tiny privacy loss. -/
+/-- Use the exact evaluator when its recurrence fits the prefix-local
+    work budget, otherwise try directed rounding and refine if necessary. -/
 def fastCanonicalDecision (fmt : ReleaseFormat) (s : Constraints Rat)
     (location scale : Rat) (p : UniformPrefix) : Option (Model fmt.val) :=
   if 0 < p.lower ∧ p.upper < 1 then
-    match roundReleaseInterval fmt
-      (location+scale*directedQuantile s p.lower false p.length)
-      (location+scale*directedQuantile s p.upper true p.length) with
-    | some r => some r
-    | none =>
-      if quantileFuel s p.lower ≤ p.length+64 ∧ quantileFuel s p.upper ≤ p.length+64
-      then canonicalDecision fmt s location scale p
-      else none
+    if quantileFuel s p.lower ≤ p.length+64 ∧ quantileFuel s p.upper ≤ p.length+64 then
+      canonicalDecision fmt s location scale p
+    else
+      roundReleaseInterval fmt
+        (location+scale*directedQuantile s p.lower false p.length)
+        (location+scale*directedQuantile s p.upper true p.length)
   else none
 
 theorem fastCanonicalDecision_refines (fmt : ReleaseFormat) (s : Constraints Rat)
@@ -52,28 +48,16 @@ theorem fastCanonicalDecision_refines (fmt : ReleaseFormat) (s : Constraints Rat
   unfold fastCanonicalDecision at hw
   split at hw
   next hp =>
-    let lo := location+scale*directedQuantile s p.lower false p.length
-    let hi := location+scale*directedQuantile s p.upper true p.length
-    let l := location+scale*quantile s p.lower
-    let r := location+scale*quantile s p.upper
-    change (match roundReleaseInterval fmt lo hi with
-      | some z => some z
-      | none => if quantileFuel s p.lower ≤ p.length+64 ∧ quantileFuel s p.upper ≤ p.length+64
-        then canonicalDecision fmt s location scale p else none) = some w at hw
-    cases houter : roundReleaseInterval fmt lo hi with
-    | none =>
-      rw [houter] at hw
-      change (if quantileFuel s p.lower ≤ p.length+64 ∧ quantileFuel s p.upper ≤ p.length+64 then canonicalDecision fmt s location scale p else none) = some w at hw
-      split at hw
-      · exact hw
-      · contradiction
-    | some z =>
-      rw [houter] at hw
-      have hzw := Option.some.inj hw
-      subst z
+    split at hw
+    · exact hw
+    ·
+      let lo := location+scale*directedQuantile s p.lower false p.length
+      let hi := location+scale*directedQuantile s p.upper true p.length
+      let l := location+scale*quantile s p.lower
+      let r := location+scale*quantile s p.upper
       change (if roundRelease fmt lo = roundRelease fmt hi then
-        some (roundRelease fmt lo) else none) = some w at houter
-      split at houter
+        some (roundRelease fmt lo) else none) = some w at hw
+      split at hw
       next he =>
         have hle : p.lower ≤ p.upper := by
           unfold UniformPrefix.lower UniformPrefix.upper
@@ -99,7 +83,7 @@ theorem fastCanonicalDecision_refines (fmt : ReleaseFormat) (s : Constraints Rat
         change (if roundRelease fmt l = roundRelease fmt r then
           some (roundRelease fmt l) else none) = some w
         rw [h1,h2,ite_eq_left rfl]
-        exact houter
+        exact hw
       next => contradiction
   next => contradiction
 
@@ -159,11 +143,8 @@ theorem fastCanonicalDecision_eventual (fmt : ReleaseFormat) (s : Constraints Ra
     change quantileFuel s p.upper ≤ N at hf2
     exact ⟨by omega,by omega⟩
   unfold fastCanonicalDecision at hnone
-  rw [ite_eq_left hp'] at hnone
-  split at hnone
-  · contradiction
-  · rw [ite_eq_left hbudget] at hnone
-    exact hn p hp (by omega) hnone
+  rw [ite_eq_left hp',ite_eq_left hbudget] at hnone
+  exact hn p hp (by omega) hnone
 
 theorem fastCanonicalDecision_ae (fmt : ReleaseFormat) (s : Constraints Rat)
     (hs : s.Valid) (hc : s.fixed < 1/2) (location scale : Rat) (hscale : 0 < scale) :
