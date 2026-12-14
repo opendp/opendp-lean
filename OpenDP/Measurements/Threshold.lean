@@ -296,6 +296,39 @@ theorem integerMapValue_cast [DecidableEq K] [IntegerCarrier A]
   unfold integerMapValue alignedMapValue mapValue
   cases mapLookup xs k <;> rfl
 
+/-- Extract the finite Lp radius independently of the L0 and Linf bounds. -/
+theorem integerMapClose_alignedNorm [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
+    (power : Nat) (xs ys : List (K × A)) (d : Nat × Q × Q) (lp : Rat)
+    (h1 : ExactRatCast.toRat? d.2.1 = some lp)
+    (h : integerMapClose power xs ys d) :
+    0 ≤ lp ∧
+    (((mapKeys xs ys).sort.map (fun k =>
+      (integerMapValue xs k-integerMapValue ys k).natAbs ^ power)).sum : Rat) ≤ lp^power := by
+  classical
+  let S := mapKeys xs ys
+  let keys := S.sort
+  let left := integerMapValue xs
+  let right := integerMapValue ys
+  let cost (k : K) : Nat := (left k-right k).natAbs
+  let r (k : K) : Rat := |mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k -
+    mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) ys k|
+  have hr (k : K) : (cost k : Rat) = r k := by
+    unfold r cost left right
+    rw [← integerMapValue_cast xs k,← integerMapValue_cast ys k,← Int.cast_sub]
+    rw [← Int.cast_abs,← Int.natCast_natAbs,Int.cast_natCast]
+  change partitionClose power S (fun k => some (r k)) d at h
+  obtain ⟨_,h1',_⟩ := h
+  rw [partitionRadius,h1] at h1'
+  have hsum : ((keys.map (fun k => cost k ^ power)).sum : Rat) = ∑ k ∈ S, r k ^ power := by
+    have h := List.sum_toFinset (fun k => cost k ^ power) (Finset.sort_nodup S (· ≤ ·))
+    rw [Finset.sort_toFinset] at h
+    rw [← h,Nat.cast_sum]
+    exact Finset.sum_congr rfl (fun k _ => by rw [Nat.cast_pow,hr])
+  have hsum' : ((keys.map (fun k => cost k ^ power)).sum : Rat) ≤ lp^power := by
+    rw [hsum]
+    simpa only [Option.getD_some] using h1'.2.2
+  exact ⟨h1'.1,hsum'⟩
+
 /-- Convert finite map adjacency into the three integer contribution
     bounds on a common sorted key list. Integer differences permit
     rounding sensitivity radii down without weakening the guarantee. -/
@@ -322,20 +355,13 @@ theorem integerMapClose_alignedPower [LinearOrder K] [IntegerCarrier A] [ExactRa
     unfold r cost left right
     rw [← integerMapValue_cast xs k,← integerMapValue_cast ys k,← Int.cast_sub]
     rw [← Int.cast_abs,← Int.natCast_natAbs,Int.cast_natCast]
+  have hSaved := h
   change partitionClose power S (fun k => some (r k)) d at h
   have hnormCap := partitionClose_normCap power hpower S (fun k => some (r k)) d lp h1 h
     (fun _ _ => abs_nonneg _)
-  obtain ⟨h0,h1',hi'⟩ := h
-  rw [partitionRadius,h1] at h1'
+  obtain ⟨h0,_,hi'⟩ := h
   rw [partitionRadius,hi] at hi'
-  have hsum : ((keys.map (fun k => cost k ^ power)).sum : Rat) = ∑ k ∈ S, r k ^ power := by
-    have h := List.sum_toFinset (fun k => cost k ^ power) (Finset.sort_nodup S (· ≤ ·))
-    rw [Finset.sort_toFinset] at h
-    rw [← h,Nat.cast_sum]
-    exact Finset.sum_congr rfl (fun k _ => by rw [Nat.cast_pow,hr])
-  have hsum' : ((keys.map (fun k => cost k ^ power)).sum : Rat) ≤ lp^power := by
-    rw [hsum]
-    simpa only [Option.getD_some] using h1'.2.2
+  have hsum' := (integerMapClose_alignedNorm power xs ys d lp h1 hSaved).2
   have hfilter : (keys.filter (fun k => decide (left k ≠ right k))).toFinset =
       S.filter (fun k => some (r k) ≠ some 0) := by
     ext k
