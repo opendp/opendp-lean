@@ -681,7 +681,9 @@ theorem run_bind (p : Sampler A) (f : A → Sampler B) (c : Cursor) :
 
 /-- A suspended iteration retains its index and the dependent body state.
     This keeps the state in Type, avoiding a universe increase per nested loop. -/
-abbrev LoopState (body : S → Sampler (Sum A S)) := Σ s : S, (body s).State
+inductive LoopState (body : S → Sampler (Sum A S)) where
+  | start (s : S)
+  | suspended (s : S) (state : (body s).State)
 
 abbrev initialBody (body : S → Sampler (Sum A S)) (s : S) :=
   (body s).spec (body s).initial
@@ -692,12 +694,13 @@ def loopNext (body : S → Sampler (Sum A S))
   | .inr t => FiniteSampler.rankedLoop (initialBody body) rank h t
 
 def loopSpec (body : S → Sampler (Sum A S))
-    (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank) (s : LoopState body) : FiniteSampler A :=
-  ((body s.1).spec s.2).bind (loopNext body rank h)
+    (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank)  : LoopState body → FiniteSampler A
+  | .start s => FiniteSampler.rankedLoop (initialBody body) rank h s
+  | .suspended s v => ((body s).spec v).bind (loopNext body rank h)
 
 theorem loopSpec_initial (body : S → Sampler (Sum A S))
     (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank) (s : S) :
-    (loopSpec body rank h ⟨s,(body s).initial⟩).logical =
+    (loopSpec body rank h (.suspended s (body s).initial)).logical =
       (FiniteSampler.rankedLoop (initialBody body) rank h s).logical := by
   funext xs
   change viewResult ((initialBody body s).run (cursor xs) >>= fun (z,d) =>
@@ -716,7 +719,7 @@ def freshStep (body : S → Sampler (Sum A S))
     (c : Cursor) : Chunk A (LoopState body) :=
   let p := body s
   match _he : p.step p.initial c with
-  | .inr (u,d) => .inr (⟨s,u⟩,d)
+  | .inr (u,d) => .inr (.suspended s u,d)
   | .inl (.inl a,d) => .inl (a,d)
   | .inl (.inr t,d) => freshStep body rank h t d
 termination_by (c.view.length,rank s)
@@ -730,7 +733,7 @@ theorem freshStep_eq (body : S → Sampler (Sum A S))
     (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank) (s : S) (c : Cursor) :
     freshStep body rank h s c =
       match (body s).step (body s).initial c with
-      | .inr (u,d) => .inr (⟨s,u⟩,d)
+      | .inr (u,d) => .inr (.suspended s u,d)
       | .inl (.inl a,d) => .inl (a,d)
       | .inl (.inr t,d) => freshStep body rank h t d := by
   rw [freshStep]
@@ -739,12 +742,14 @@ theorem freshStep_eq (body : S → Sampler (Sum A S))
 /-- A resumed body runs once without a progress requirement. Subsequent
     fresh iterations use the ranked termination measure. -/
 def nestedStep (body : S → Sampler (Sum A S))
-    (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank) (s : LoopState body)
-    (c : Cursor) : Chunk A (LoopState body) :=
-  match (body s.1).step s.2 c with
-  | .inr (u,d) => .inr (⟨s.1,u⟩,d)
-  | .inl (.inl a,d) => .inl (a,d)
-  | .inl (.inr t,d) => freshStep body rank h t d
+    (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank) 
+    : LoopState body → Cursor → Chunk A (LoopState body)
+  | .start s, c => freshStep body rank h s c
+  | .suspended s v, c =>
+    match (body s).step v c with
+    | .inr (u,d) => .inr (.suspended s u,d)
+    | .inl (.inl a,d) => .inl (a,d)
+    | .inl (.inr t,d) => freshStep body rank h t d
 
 theorem freshStep_correct (body : S → Sampler (Sum A S))
     (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank) (s : S) (c : Cursor)
@@ -817,15 +822,17 @@ decreasing_by
 private theorem nested_result (body : S → Sampler (Sum A S))
     (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank) (u : LoopState body) (c : Cursor) :
     (nestedStep body rank h u c).result = (loopSpec body rank h u).run c := by
-  obtain ⟨s,v⟩ := u
-  simp only [nestedStep,loopSpec,FiniteSampler.bind,spec]
-  cases he : (body s).step v c with
-  | inr z => cases z; rfl
-  | inl z =>
-    obtain ⟨z,d⟩ := z
-    cases z with
-    | inl a => rfl
-    | inr t => exact fresh_result body rank h t d
+  cases u with
+  | start s => exact fresh_result body rank h s c
+  | suspended s v =>
+    simp only [nestedStep,loopSpec,FiniteSampler.bind,spec]
+    cases he : (body s).step v c with
+    | inr z => cases z; rfl
+    | inl z =>
+      obtain ⟨z,d⟩ := z
+      cases z with
+      | inl a => rfl
+      | inr t => exact fresh_result body rank h t d
 
 private theorem nested_correct (body : S → Sampler (Sum A S))
     (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank) (u : LoopState body) (c : Cursor)
@@ -834,41 +841,44 @@ private theorem nested_correct (body : S → Sampler (Sum A S))
       match nestedStep body rank h u c with
       | .inl (a,d) => some (a,d.view ++ tail)
       | .inr (v,d) => (loopSpec body rank h v).logical (d.view ++ tail) := by
-  obtain ⟨s,v⟩ := u
-  let p := body s
-  unfold loopSpec
-  rw [FiniteSampler.logical_bind]
-  change ((p.spec v).logical (c.view ++ tail) >>= fun (z,rest) =>
-    (loopNext body rank h z).logical rest) = _
-  rw [p.correct v c tail]
-  unfold nestedStep
-  cases he : p.step v c with
-  | inr z =>
-    obtain ⟨w,d⟩ := z
-    simp only [FiniteSampler.logical_bind]
-    rfl
-  | inl z =>
-    obtain ⟨z,d⟩ := z
-    cases z with
-    | inl a =>
-      change (FiniteSampler.pure a).logical (d.view ++ tail) = some (a,d.view ++ tail)
-      simp [FiniteSampler.logical,FiniteSampler.pure,viewResult]
-    | inr t =>
-      change (FiniteSampler.rankedLoop (initialBody body) rank h t).logical (d.view ++ tail) = _
-      have hc := freshStep_correct body rank h t d tail
-      dsimp only
-      cases hf : freshStep body rank h t d with
-      | inl z =>
-        obtain ⟨a,e⟩ := z
-        simpa only [hf] using hc
-      | inr z =>
-        obtain ⟨u,e⟩ := z
-        simpa only [hf,loopSpec] using hc
+  cases u with
+  | start s => exact freshStep_correct body rank h s c tail
+  | suspended s v =>
+    let p := body s
+    unfold loopSpec
+    rw [FiniteSampler.logical_bind]
+    change ((p.spec v).logical (c.view ++ tail) >>= fun (z,rest) =>
+      (loopNext body rank h z).logical rest) = _
+    rw [p.correct v c tail]
+    simp only [nestedStep]
+    dsimp only [p]
+    cases he : (body s).step v c with
+    | inr z =>
+      obtain ⟨w,d⟩ := z
+      simp only [FiniteSampler.logical_bind]
+      rfl
+    | inl z =>
+      obtain ⟨z,d⟩ := z
+      cases z with
+      | inl a =>
+        change (FiniteSampler.pure a).logical (d.view ++ tail) = some (a,d.view ++ tail)
+        simp [FiniteSampler.logical,FiniteSampler.pure,viewResult]
+      | inr t =>
+        change (FiniteSampler.rankedLoop (initialBody body) rank h t).logical (d.view ++ tail) = _
+        have hc := freshStep_correct body rank h t d tail
+        dsimp only
+        cases hf : freshStep body rank h t d with
+        | inl z =>
+          obtain ⟨a,e⟩ := z
+          simpa only [hf] using hc
+        | inr z =>
+          obtain ⟨u,e⟩ := z
+          simpa only [hf,loopSpec] using hc
 
 @[inline] def rankedLoop (body : S → Sampler (Sum A S))
     (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank) (s : S) : Sampler A where
   State := LoopState body
-  initial := ⟨s,(body s).initial⟩
+  initial := .start s
   step := nestedStep body rank h
   stateCausal u := by
     have he : (fun c => (nestedStep body rank h u c).result) = (loopSpec body rank h u).run :=
@@ -890,15 +900,8 @@ def loop (body : S → Sampler (Sum A S))
 theorem run_rankedLoop (body : S → Sampler (Sum A S))
     (rank : S → Nat) (h : FiniteSampler.RankedProgress (initialBody body) rank)
     (s : S) (c : Cursor) :
-    (rankedLoop body rank h s).run c = FiniteSampler.rankedRun (initialBody body) rank h s c := by
-  change (nestedStep body rank h ⟨s,(body s).initial⟩ c).result = _
-  rw [← fresh_result body rank h s c, freshStep_eq]
-  simp only [nestedStep]
-  cases he : (body s).step (body s).initial c with
-  | inr z => cases z; rfl
-  | inl z =>
-    obtain ⟨z,d⟩ := z
-    cases z <;> rfl
+    (rankedLoop body rank h s).run c = FiniteSampler.rankedRun (initialBody body) rank h s c :=
+  fresh_result body rank h s c
 
 def foldBody (f : B → X → Sampler B) :
     List X × B → Sampler (Sum B (List X × B))
