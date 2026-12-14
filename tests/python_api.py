@@ -545,6 +545,27 @@ except dp.OpenDPException:
 else:
     raise AssertionError("filter widened the odometer radius")
 
+# Positive mixture slack is charged multiplicatively, not additively.
+# A deliberately loose certificate for a data-independent release is valid.
+dp.enable_features("honest-but-curious")
+mix_cost = dp.PrivacyGuarantee().with_zCDP(0., 0.125)
+mix_calls = []
+mix_child = dp.m.make_user_measurement(
+    domain, metric, lambda _: (mix_calls.append(None), 0)[1], lambda _: mix_cost, TO=int)
+dp.disable_features("honest-but-curious")
+mix_cap = dp.PrivacyBudget(zCDP=(0., 15/64))
+mix_filter = dp.c.make_privacy_filter(odo, 1, mix_cap)
+assert mix_filter.map(1).allows(mix_cap)
+q = mix_filter(-4)
+assert q(mix_child) == q(mix_child) == 0
+try:
+    q(mix_child)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("mixture filter exceeded its cap")
+assert len(mix_calls) == 2
+
 # A selection measurement round-trips its stateful metric and exposes both
 # certified bounds, independent of the chosen accounting representation.
 scores = dp.vector_domain(dp.int_domain(T=dp.u64), size=2)
