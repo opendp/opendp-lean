@@ -362,11 +362,18 @@ section
 open FloatLib.Floats.Formats.BinaryInterchange
 
 /-- Preserve singleton certificates; an empty traversal costs zero privacy. -/
-def compositionGuarantee (g : X → PrivacyGuarantee) : List X → PrivacyGuarantee
-  | [] => PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+def compositionGuaranteeM [Monad F] (g : X → F PrivacyGuarantee) :
+    List X → F PrivacyGuarantee
+  | [] => pure (PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64))
   | x::xs => match xs with
     | [] => g x
-    | _::_ => (g x).product (compositionGuarantee g xs)
+    | _::_ => do
+      let a ← g x
+      let b ← compositionGuaranteeM g xs
+      pure (a.product b)
+
+abbrev compositionGuarantee (g : X → PrivacyGuarantee) :=
+  compositionGuaranteeM (F := Id) g
 
 theorem composition_normalized (p : X → Sampler A) (xs : List X)
     (h : ∀ x ∈ xs, (p x).Normalized) : (Sampler.traverse p xs).Normalized := by
@@ -437,14 +444,18 @@ structure CompositionAccounting where
 
 /-- Accumulate certificates without repeatedly converting PLDs back to
     profiles. A singleton is tabulated once, and the empty product is free. -/
-def compositionAccountant (config : CompositionAccounting)
-    (g : X → PrivacyGuarantee) : List X → MultiDPAccountant config.orders
-  | [] => (PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)).accountant
-      config.orders config.pld
-  | x::xs => match xs with
-    | [] => (g x).accountant config.orders config.pld
-    | _::_ => ((g x).accountant config.orders config.pld).product
-        (compositionAccountant config g xs)
+def compositionAccountantM [Monad F] (config : CompositionAccounting)
+    (g : X → F PrivacyGuarantee) : List X → F (MultiDPAccountant config.orders)
+  | [] => pure ((PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)).accountant
+      config.orders config.pld)
+  | x::xs => do
+    let a := (← g x).accountant config.orders config.pld
+    match xs with
+    | [] => pure a
+    | _::_ => pure (a.product (← compositionAccountantM config g xs))
+
+abbrev compositionAccountant (config : CompositionAccounting) (g : X → PrivacyGuarantee) :=
+  compositionAccountantM (F := Id) config g
 
 theorem compositionAccountant_sound (config : CompositionAccounting)
     (g : X → PrivacyGuarantee) (p q : X → Sampler A) (xs : List X)
@@ -490,15 +501,21 @@ theorem compositionAccountant_sound (config : CompositionAccounting)
       exact b.postprocess_sound _ _ (fun (a,as) => a::as) hprod
         (Sampler.pair_normalized _ _ hpx hr) (Sampler.pair_normalized _ _ hqx hs)
 
-def compositionGuaranteeConfigured (config : Option CompositionAccounting)
-    (g : X → PrivacyGuarantee) (xs : List X) : PrivacyGuarantee :=
+def compositionGuaranteeConfiguredM [Monad F] (config : Option CompositionAccounting)
+    (g : X → F PrivacyGuarantee) (xs : List X) : F PrivacyGuarantee :=
   match config with
-  | none => compositionGuarantee g xs
+  | none => compositionGuaranteeM g xs
   | some config =>
     match xs with
-    | [] => compositionGuarantee g xs
+    | [] => compositionGuaranteeM g xs
     | [x] => g x
-    | _::_::_ => (compositionAccountant config g xs).representation
+    | _::_::_ => do
+      let a ← compositionAccountantM config g xs
+      pure a.representation
+
+abbrev compositionGuaranteeConfigured (config : Option CompositionAccounting)
+    (g : X → PrivacyGuarantee) :=
+  compositionGuaranteeConfiguredM (F := Id) config g
 
 theorem compositionGuaranteeConfigured_sound (config : Option CompositionAccounting)
     (g : X → PrivacyGuarantee) (p q : X → Sampler A) (xs : List X)
@@ -522,22 +539,37 @@ theorem compositionGuaranteeConfigured_sound (config : Option CompositionAccount
 
 end
 
-/-- Independent composition retains a flat list of computations, rather
-    than constructing a tree of binary measurements. -/
+/-- Independent composition retains a flat list of computations. The
+    projection lets verified callers retain their proof-bearing views
+    without copying the list or introducing another composition rule. -/
+def Measurement.compose [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
+    (domain : D) (metric : K) (hc : MetricSpace.compatible domain metric)
+    (ms : List X) (get : X → Measurement D K A F S)
+    (_h : ∀ m ∈ ms, domain = (get m).inputDomain ∧ metric = (get m).inputMetric)
+    (config : Option CompositionAccounting := none) : Measurement D K (List A) F S where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  eval x := Sampler.traverseM (fun m => (get m).eval x) ms
+  map d := compositionGuaranteeConfiguredM config (fun m => (get m).map d) ms
+
+/-- Verified list composition is a proof-bearing view of the same operation. -/
 def composeMeasurementsCompatible [Domain D] [Metric K] [MetricSpace D K]
     (domain : D) (metric : K) (hc : MetricSpace.compatible domain metric)
     (ms : List (VerifiedMeasurement D K A))
     (h : ∀ m ∈ ms, domain = m.inputDomain ∧ metric = m.inputMetric)
     (config : Option CompositionAccounting := none) :
     VerifiedMeasurement D K (List A) where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  eval x := Sampler.traverse (fun m => m.eval x) ms
-  map d := compositionGuaranteeConfigured config (fun m => m.map d) ms
-  normalized x hx := composition_normalized _ _ fun m hm =>
-    m.normalized x ((h m hm).1 ▸ hx)
+  toMeasurement := Measurement.compose domain metric hc ms (·.toMeasurement) h config
+  normalized x hx := by
+    change (Sampler.traverseM (fun (m : VerifiedMeasurement D K A) => m.eval x) ms).Normalized
+    rw [Sampler.traverseM_sampler]
+    exact composition_normalized _ _ fun m hm => m.normalized x ((h m hm).1 ▸ hx)
   private' x y d hx hy hxy := by
+    change (compositionGuaranteeConfigured config (fun (m : VerifiedMeasurement D K A) => m.map d) ms).Holds
+      (Sampler.traverseM (fun (m : VerifiedMeasurement D K A) => m.eval x) ms).law
+      (Sampler.traverseM (fun (m : VerifiedMeasurement D K A) => m.eval y) ms).law
+    rw [Sampler.traverseM_sampler,Sampler.traverseM_sampler]
     apply compositionGuaranteeConfigured_sound
     · intro m hm
       exact m.normalized x ((h m hm).1 ▸ hx)
@@ -545,6 +577,7 @@ def composeMeasurementsCompatible [Domain D] [Metric K] [MetricSpace D K]
       exact m.normalized y ((h m hm).1 ▸ hy)
     · intro m hm
       have he := h m hm
+      change MetricSpace.close domain metric x y d at hxy
       rw [he.1,he.2] at hxy
       exact m.private' x y d (he.1 ▸ hx) (he.1 ▸ hy) hxy
 
@@ -574,7 +607,7 @@ theorem composeMeasurements_eval [Domain D] [Metric K] [MetricSpace D K]
       else none) = some m at h
     split at h
     · cases h
-      rfl
+      exact Sampler.traverseM_sampler _ _
     · contradiction
 
 end OpenDP

@@ -99,7 +99,7 @@ Disabling a flag prevents new gated construction, not use of existing
 objects. These Python gates do not change the Lean proof obligations or
 the trusted native caller contract.
 
-Typed computations store their actual domain and metric descriptors and erased correctness proofs. Native checked combinators compare intermediate descriptors; dynamic dispatch reifies only the supported descriptor type pairs and delegates to the same combinators. All runtime measurements use MultiDP, so there is
+Typed computations store their actual domain and metric descriptors; verified constructors establish their contracts before lowering to the common executable representation. Native checked combinators compare intermediate descriptors; dynamic dispatch reifies only the supported descriptor type pairs and delegates to the same combinators. All runtime measurements use MultiDP, so there is
 no separate measure descriptor or generic measure parameter. The generated C and ctypes declarations
 come from the Lean exports, and unsupported ABI shapes fail the build.
 The C compiler checks low-level signatures by including the emitted C

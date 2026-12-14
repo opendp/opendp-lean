@@ -16,6 +16,23 @@ def traverse (p : X → Sampler A) : List X → Sampler (List A)
   | [] => pure []
   | x::xs => map (fun (a,as) => a::as) (pair (p x) (traverse p xs))
 
+def traverseM {M : Type → Type} [Monad M] {X A : Type}
+    (p : X → M A) : List X → M (List A)
+  | [] => Pure.pure []
+  | x::xs => (do
+      let a ← p x
+      let as ← traverseM p xs
+      Pure.pure (a,as)) >>= fun (a,as) => Pure.pure (a::as)
+
+theorem traverseM_sampler (p : X → Sampler A) (xs : List X) :
+    traverseM p xs = traverse p xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    change map (fun (a,as) => a::as) (pair (p x) (traverseM p xs)) =
+      map (fun (a,as) => a::as) (pair (p x) (traverse p xs))
+    rw [ih]
+
 theorem traverse_map (p : Y → Sampler A) (f : X → Y) (xs : List X) :
     traverse p (xs.map f) = traverse (p ∘ f) xs := by
   induction xs with

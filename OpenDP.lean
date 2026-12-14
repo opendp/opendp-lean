@@ -434,12 +434,13 @@ def PackedSpace.same (s t : PackedSpace) : Bool :=
   else false
 
 structure Packed where
+  private mk ::
   input : SpaceKey
   output : SpaceKey
   value : input.Trans output
   trust : UInt64 := 0
 
-def packTransformation (i o : SpaceKey) (t : i.VerifiedTrans o) : Packed :=
+@[no_expose] def packTransformation (i o : SpaceKey) (t : i.VerifiedTrans o) : Packed :=
   ⟨i,o,{ inputDomain := t.inputDomain, inputMetric := t.inputMetric,
          outputDomain := t.outputDomain, outputMetric := t.outputMetric,
          eval := fun x => .ok (t.eval x), map := fun d => .ok (t.map d),
@@ -448,7 +449,7 @@ def packTransformation (i o : SpaceKey) (t : i.VerifiedTrans o) : Packed :=
 def SpaceKey.mismatch (a b : SpaceKey) : Error :=
   if a.domain = b.domain then .metricMismatch else .domainMismatch
 
-def Packed.chain (p q : Packed) : Except Error Packed :=
+@[no_expose] def Packed.chain (p q : Packed) : Except Error Packed :=
   if h : p.output = q.input then
     letI := q.input.domainEq
     letI := q.input.metricEq
@@ -505,6 +506,7 @@ def Value.distanceLE (a b : Value) : Option Bool :=
   | _ => none
 
 structure PackedMeasurement where
+  private mk ::
   input : SpaceKey
   output : Code
   value : input.Meas output.denote
@@ -512,14 +514,14 @@ structure PackedMeasurement where
 
 /-- Lower a verified leaf once. All subsequent composition uses the same
     executable computation type as a trusted foreign leaf. -/
-def packMeasurement (k : SpaceKey) (out : Code) (m : k.VerifiedMeas out.denote) :
+@[no_expose] def packMeasurement (k : SpaceKey) (out : Code) (m : k.VerifiedMeas out.denote) :
     PackedMeasurement :=
   ⟨k,out,{ inputDomain := m.inputDomain, inputMetric := m.inputMetric,
            inputCompatible := m.inputCompatible,
            map := fun d => .ok (m.map d),
            eval := fun x h c => IO.toEIO Error.ofEntropyError ((m.eval x).runBuffered h c) },0⟩
 
-def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error PackedMeasurement :=
+@[no_expose] def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error PackedMeasurement :=
   if h : p.output = q.input then
     letI := q.input.domainEq
     letI := q.input.metricEq
@@ -532,7 +534,7 @@ def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error P
     else .error .domainMismatch
   else .error (p.output.mismatch q.input)
 
-def PackedMeasurement.pair (p q : PackedMeasurement) : Except Error PackedMeasurement :=
+@[no_expose] def PackedMeasurement.pair (p q : PackedMeasurement) : Except Error PackedMeasurement :=
   if h : p.input = q.input then
     letI := q.input.domainEq
     letI := q.input.metricEq
@@ -546,7 +548,7 @@ def PackedMeasurement.pair (p q : PackedMeasurement) : Except Error PackedMeasur
 
 /-- The optimized leaf must be the same sampler whose law appears in the
     verified measurement. Later composition does not discard this plan. -/
-def packVector {X Y : Type} (k : SpaceKey) (out : Code)
+@[no_expose] def packVector {X Y : Type} (k : SpaceKey) (out : Code)
     (m : k.VerifiedMeas out.denote) (draw : X → Sampler Y)
     (xs : Domain.Carrier k.D → List X)
     (finish : List Y → out.denote)
@@ -578,7 +580,7 @@ def Packed.check (p : Packed) (dIn dOut : Value) : Except Error UInt64 := do
   let some ok := actual.distanceLE dOut | throw .type
   return if ok then 1 else 0
 
-@[export odp_lean_make_extrinsic_transformation]
+@[no_expose, export odp_lean_make_extrinsic_transformation]
 def ffiMakeExtrinsicTransformation (input output : PackedSpace)
     (eval map : ForeignCallback) (trust : UInt64) : Option Packed :=
   if trust == 1 || trust == 2 then
@@ -828,7 +830,7 @@ def ffiGuaranteeWithCurve (v : Value) (callback : ForeignCallback)
   | _ => none
 
 /-- Standalone asserted bounds. These values are not measurement constructors:
-    a PackedMeasurement still requires its Lean privacy proof. -/
+    they cannot construct a verified measurement. -/
 @[export odp_lean_guarantee_new]
 def ffiGuaranteeNew (_ : Unit) : Value :=
   ⟨.guarantee, PrivacyGuarantee.symmetric {}⟩
