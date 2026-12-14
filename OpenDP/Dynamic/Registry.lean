@@ -112,6 +112,10 @@ inductive DomainKey where
   | natIntMap
   | intNatMap
   | intIntMap
+  | natFloatMap
+  | natFloat32Map
+  | intFloatMap
+  | intFloat32Map
   deriving DecidableEq
 
 /-- Public numerical distance dtypes, independent of metric geometry. -/
@@ -296,6 +300,31 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
         letI : DecidableEq (Domain.Carrier (IntDomain Int)) := inferInstanceAs (DecidableEq Int)
         d.memberDecidable (IntDomain.memberDecidable d.keyDomain)
         (IntDomain.memberDecidable d.valueDomain) xs) (fun _ => {})
+
+  | .natFloatMap => registerDomain (MapDomain (IntDomain Nat) (FloatDomain Float))
+      (.map .nat .float) rfl
+      (fun d xs =>
+        letI : DecidableEq (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (DecidableEq Nat)
+        d.memberDecidable (IntDomain.memberDecidable d.keyDomain)
+          (FloatDomain.memberDecidable Float.isNaN d.valueDomain) xs) (fun _ => {})
+  | .natFloat32Map => registerDomain (MapDomain (IntDomain Nat) (FloatDomain Float32))
+      (.map .nat .float32) rfl
+      (fun d xs =>
+        letI : DecidableEq (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (DecidableEq Nat)
+        d.memberDecidable (IntDomain.memberDecidable d.keyDomain)
+          (FloatDomain.memberDecidable Float32.isNaN d.valueDomain) xs) (fun _ => {})
+  | .intFloatMap => registerDomain (MapDomain (IntDomain Int) (FloatDomain Float))
+      (.map .int .float) rfl
+      (fun d xs =>
+        letI : DecidableEq (Domain.Carrier (IntDomain Int)) := inferInstanceAs (DecidableEq Int)
+        d.memberDecidable (IntDomain.memberDecidable d.keyDomain)
+          (FloatDomain.memberDecidable Float.isNaN d.valueDomain) xs) (fun _ => {})
+  | .intFloat32Map => registerDomain (MapDomain (IntDomain Int) (FloatDomain Float32))
+      (.map .int .float32) rfl
+      (fun d xs =>
+        letI : DecidableEq (Domain.Carrier (IntDomain Int)) := inferInstanceAs (DecidableEq Int)
+        d.memberDecidable (IntDomain.memberDecidable d.keyDomain)
+          (FloatDomain.memberDecidable Float32.isNaN d.valueDomain) xs) (fun _ => {})
 
 structure MetricSpec where
   M : Type

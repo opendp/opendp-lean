@@ -855,3 +855,10 @@ assert gaussian_threshold.input_space == gaussian_space
 assert gaussian_threshold.map((2, 1.5, 1.)).allows(dp.PrivacyBudget(zCDP=(0.25, 0.1)))
 assert not gaussian_threshold.map((2, 1.5, 1.)).allows(dp.PrivacyBudget(zCDP=(0.125, 0.1)))
 assert gaussian_threshold({}) == {}
+
+# Floating map descriptors retain their value-domain metadata.
+float_map = dp.map_domain(dp.int_domain(T=dp.u16), dp.float_domain(T="f32", bounds=(-4., 5.)))
+float_map_identity = dp.t.make_identity(float_map, dp.l02inf_distance())
+assert float_map_identity.input_domain == float_map
+assert float_map_identity({1: -2.5, 9: 0.5}) == {1: -2.5, 9: 0.5}
+assert not float_map.member({1: 6.})

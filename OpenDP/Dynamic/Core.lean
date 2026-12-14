@@ -133,6 +133,10 @@ def SpaceKey.compatibleDecidable (k : SpaceKey) (d : k.D) (m : k.M) :
     | exact isTrue (show 0 < (2 : Nat) from by decide)
     | change Decidable (_ = false)
       infer_instance
+    | change Decidable (0 < (1 : Nat) ∧ _ = false)
+      infer_instance
+    | change Decidable (0 < (2 : Nat) ∧ _ = false)
+      infer_instance
 
 def makeSpace (dk : DomainKey) (d : dk.spec.D) (selector : UInt8) : Option PackedSpace := do
   let mk ← MetricKey.ofSelector selector
@@ -166,6 +170,9 @@ def ffiDomainUpper (d : PackedDomain) : Option Value := d.info.upper.map (fun x 
 
 @[export odp_lean_domain_integer_width]
 def ffiDomainIntegerWidth (d : PackedDomain) : Option UInt64 := some d.info.integerWidth
+
+@[export odp_lean_domain_nan]
+def ffiDomainNan (d : PackedDomain) : Option UInt64 := some (if d.info.nan then 1 else 0)
 
 def PackedSpace.info (s : PackedSpace) : DomainInfo := s.kind.domain.spec.info s.domain
 

@@ -107,7 +107,7 @@ def ffiDomainVector (element : PackedDomain) (hasSize : UInt8) (size : UInt64) :
   | ⟨.float32,d⟩ => some ⟨.f32List,⟨d,n⟩⟩
   | _ => none
 
-/-- Construct a map descriptor from two existing atomic integer domains. -/
+/-- Construct a map descriptor from an integer key and an atomic numerical value domain. -/
 @[export odp_lean_domain_map]
 def ffiDomainMap (key value : PackedDomain) : Option PackedDomain :=
   match key,value with
@@ -115,6 +115,10 @@ def ffiDomainMap (key value : PackedDomain) : Option PackedDomain :=
   | ⟨.nat,a⟩,⟨.int,b⟩ => some ⟨.natIntMap,⟨a,b⟩⟩
   | ⟨.int,a⟩,⟨.nat,b⟩ => some ⟨.intNatMap,⟨a,b⟩⟩
   | ⟨.int,a⟩,⟨.int,b⟩ => some ⟨.intIntMap,⟨a,b⟩⟩
+  | ⟨.nat,a⟩,⟨.float,b⟩ => some ⟨.natFloatMap,⟨a,b⟩⟩
+  | ⟨.nat,a⟩,⟨.float32,b⟩ => some ⟨.natFloat32Map,⟨a,b⟩⟩
+  | ⟨.int,a⟩,⟨.float,b⟩ => some ⟨.intFloatMap,⟨a,b⟩⟩
+  | ⟨.int,a⟩,⟨.float32,b⟩ => some ⟨.intFloat32Map,⟨a,b⟩⟩
   | _,_ => none
 
 /-- Return the original descriptors, not a lossy summary of either atom. -/
@@ -125,6 +129,10 @@ def ffiDomainMapKey (s : PackedDomain) : Option PackedDomain :=
   | ⟨.natIntMap,d⟩ => some ⟨.nat,d.keyDomain⟩
   | ⟨.intNatMap,d⟩ => some ⟨.int,d.keyDomain⟩
   | ⟨.intIntMap,d⟩ => some ⟨.int,d.keyDomain⟩
+  | ⟨.natFloatMap,d⟩ => some ⟨.nat,d.keyDomain⟩
+  | ⟨.natFloat32Map,d⟩ => some ⟨.nat,d.keyDomain⟩
+  | ⟨.intFloatMap,d⟩ => some ⟨.int,d.keyDomain⟩
+  | ⟨.intFloat32Map,d⟩ => some ⟨.int,d.keyDomain⟩
   | _ => none
 
 @[export odp_lean_domain_map_value]
@@ -134,6 +142,10 @@ def ffiDomainMapValue (s : PackedDomain) : Option PackedDomain :=
   | ⟨.natIntMap,d⟩ => some ⟨.int,d.valueDomain⟩
   | ⟨.intNatMap,d⟩ => some ⟨.nat,d.valueDomain⟩
   | ⟨.intIntMap,d⟩ => some ⟨.int,d.valueDomain⟩
+  | ⟨.natFloatMap,d⟩ => some ⟨.float,d.valueDomain⟩
+  | ⟨.natFloat32Map,d⟩ => some ⟨.float32,d.valueDomain⟩
+  | ⟨.intFloatMap,d⟩ => some ⟨.float,d.valueDomain⟩
+  | ⟨.intFloat32Map,d⟩ => some ⟨.float32,d.valueDomain⟩
   | _ => none
 
 /-- Typed lists reuse the pair representation and preserve the element
