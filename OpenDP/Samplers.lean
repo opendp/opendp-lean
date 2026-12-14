@@ -577,31 +577,40 @@ theorem run_atomic (p : FiniteSampler A) (c : Cursor) :
     | none => .inr ((),c)) = _
   cases p.run c <;> rfl
 
-abbrev BindState (p : Sampler A) (f : A → Sampler B) :=
-  Sum p.State (Σ a : A, (f a).State)
+/-- Fresh execution needs no allocated tree of initial bind states.
+    Only a suspended computation retains a child state. -/
+inductive BindState (p : Sampler A) (f : A → Sampler B) where
+  | start
+  | left (s : p.State)
+  | right (a : A) (s : (f a).State)
 
 @[inline] def rightStep (p : Sampler A) (f : A → Sampler B)
     (a : A) (s : (f a).State) (c : Cursor) : Chunk B (BindState p f) :=
   match (f a).step s c with
   | .inl z => .inl z
-  | .inr (t,d) => .inr (.inr ⟨a,t⟩,d)
+  | .inr (t,d) => .inr (.right a t,d)
+
+@[inline] def leftStep (p : Sampler A) (f : A → Sampler B)
+    (s : p.State) (c : Cursor) : Chunk B (BindState p f) :=
+  match p.step s c with
+  | .inr (t,d) => .inr (.left t,d)
+  | .inl (a,d) =>
+    let q := f a
+    match q.step q.initial d with
+    | .inl z => .inl z
+    | .inr (t,e) => .inr (.right a t,e)
 
 @[inline] def bindStep (p : Sampler A) (f : A → Sampler B) :
     BindState p f → Cursor → Chunk B (BindState p f)
-  | .inr ⟨a,s⟩, c => rightStep p f a s c
-  | .inl s, c =>
-    match p.step s c with
-    | .inr (t,d) => .inr (.inl t,d)
-    | .inl (a,d) =>
-      let q := f a
-      match q.step q.initial d with
-      | .inl z => .inl z
-      | .inr (t,e) => .inr (.inr ⟨a,t⟩,e)
+  | .start, c => leftStep p f p.initial c
+  | .left s, c => leftStep p f s c
+  | .right a s, c => rightStep p f a s c
 
 private def bindSpec (p : Sampler A) (f : A → Sampler B) :
     BindState p f → FiniteSampler B
-  | .inr ⟨a,s⟩ => (f a).spec s
-  | .inl s => (p.spec s).bind fun a => (f a).spec (f a).initial
+  | .start => (p.spec p.initial).bind fun a => (f a).spec (f a).initial
+  | .left s => (p.spec s).bind fun a => (f a).spec (f a).initial
+  | .right a s => (f a).spec s
 
 private theorem right_result (p : Sampler A) (f : A → Sampler B)
     (a : A) (s : (f a).State) (c : Cursor) :
@@ -611,27 +620,50 @@ private theorem right_result (p : Sampler A) (f : A → Sampler B)
   | inl z => rfl
   | inr z => cases z; rfl
 
+private theorem left_result (p : Sampler A) (f : A → Sampler B)
+    (s : p.State) (c : Cursor) :
+    (leftStep p f s c).result = (bindSpec p f (.left s)).run c := by
+  unfold leftStep
+  change Chunk.result (match p.step s c with
+    | .inr (t,d) => (.inr (.left t,d) : Chunk B (BindState p f))
+    | .inl (a,d) => rightStep p f a (f a).initial d) =
+      ((p.step s c).result >>= fun (a,d) => ((f a).step (f a).initial d).result)
+  cases he : p.step s c with
+  | inr z => cases z; rfl
+  | inl z =>
+    obtain ⟨a,d⟩ := z
+    exact right_result p f a (f a).initial d
+
 private theorem bind_result (p : Sampler A) (f : A → Sampler B)
     (s : BindState p f) (c : Cursor) :
     (bindStep p f s c).result = (bindSpec p f s).run c := by
   cases s with
-  | inr z =>
-    obtain ⟨a,s⟩ := z
-    exact right_result p f a s c
-  | inl s =>
-    unfold bindStep
-    change Chunk.result (match p.step s c with
-      | .inr (t,d) => (.inr (.inl t,d) : Chunk B (BindState p f))
-      | .inl (a,d) => rightStep p f a (f a).initial d) =
-        ((p.step s c).result >>= fun (a,d) => ((f a).step (f a).initial d).result)
-    cases he : p.step s c with
-    | inr z => cases z; rfl
-    | inl z =>
-      obtain ⟨a,d⟩ := z
-      exact right_result p f a (f a).initial d
+  | start => exact left_result p f p.initial c
+  | left s => exact left_result p f s c
+  | right a s => exact right_result p f a s c
 
-/-- Prove the entire extension law once; the suspension case alone
-    supplies the resumption proof. No separate waiting proof is needed. -/
+private theorem left_correct (p : Sampler A) (f : A → Sampler B)
+    (s : p.State) (c : Cursor) (tail : List Byte) :
+    (bindSpec p f (.left s)).logical (c.view ++ tail) =
+      match leftStep p f s c with
+      | .inl (b,d) => some (b,d.view ++ tail)
+      | .inr (t,d) => (bindSpec p f t).logical (d.view ++ tail) := by
+  simp only [bindSpec,FiniteSampler.logical_bind,leftStep]
+  change ((p.spec s).logical (c.view ++ tail) >>= fun (a,xs) =>
+    ((f a).spec (f a).initial).logical xs) = _
+  rw [p.correct s c tail]
+  cases he : p.step s c with
+  | inr z =>
+    obtain ⟨t,d⟩ := z
+    simp only [FiniteSampler.logical_bind]
+    rfl
+  | inl z =>
+    obtain ⟨a,d⟩ := z
+    change ((f a).spec (f a).initial).logical (d.view ++ tail) = _
+    have h := (f a).correct (f a).initial d tail
+    cases hf : (f a).step (f a).initial d <;>
+      simpa [bindSpec,hf] using h
+
 private theorem bind_correct (p : Sampler A) (f : A → Sampler B)
     (s : BindState p f) (c : Cursor) (tail : List Byte) :
     (bindSpec p f s).logical (c.view ++ tail) =
@@ -639,30 +671,15 @@ private theorem bind_correct (p : Sampler A) (f : A → Sampler B)
       | .inl (b,d) => some (b,d.view ++ tail)
       | .inr (t,d) => (bindSpec p f t).logical (d.view ++ tail) := by
   cases s with
-  | inr z =>
-    obtain ⟨a,s⟩ := z
+  | start => exact left_correct p f p.initial c tail
+  | left s => exact left_correct p f s c tail
+  | right a s =>
     have h := (f a).correct s c tail
     cases he : (f a).step s c <;> simpa [bindSpec,bindStep,rightStep,he] using h
-  | inl s =>
-    simp only [bindSpec,FiniteSampler.logical_bind,bindStep]
-    change ((p.spec s).logical (c.view ++ tail) >>= fun (a,xs) =>
-      ((f a).spec (f a).initial).logical xs) = _
-    rw [p.correct s c tail]
-    cases he : p.step s c with
-    | inr z =>
-      obtain ⟨t,d⟩ := z
-      simp only [FiniteSampler.logical_bind]
-      rfl
-    | inl z =>
-      obtain ⟨a,d⟩ := z
-      change ((f a).spec (f a).initial).logical (d.view ++ tail) = _
-      have h := (f a).correct (f a).initial d tail
-      cases hf : (f a).step (f a).initial d <;>
-        simpa [rightStep,bindSpec,hf] using h
 
 @[inline] def bind (p : Sampler A) (f : A → Sampler B) : Sampler B where
   State := BindState p f
-  initial := .inl p.initial
+  initial := .start
   step := bindStep p f
   stateCausal s := by
     have he : (fun c => (bindStep p f s c).result) = (bindSpec p f s).run :=
@@ -677,7 +694,7 @@ private theorem bind_correct (p : Sampler A) (f : A → Sampler B)
 
 theorem run_bind (p : Sampler A) (f : A → Sampler B) (c : Cursor) :
     (p.bind f).run c = (p.run c >>= fun (a,d) => (f a).run d) :=
-  bind_result p f (.inl p.initial) c
+  bind_result p f .start c
 
 /-- A suspended iteration retains its index and the dependent body state.
     This keeps the state in Type, avoiding a universe increase per nested loop. -/
