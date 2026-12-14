@@ -133,6 +133,62 @@ theorem registryPrefixLaw_mass (child : I → Protocol X Q A) (x : X)
         rw [show (∑' ss, q ss) = _ from ih]
         rfl
 
+/-- Integrate a function of the registry by integrating the first
+    child and the remaining independent registry separately. -/
+theorem registryPrefixLaw_expectation_cons (child : I → Protocol X Q A) (x : X)
+    (i : I) (h : History Q A) (rest : List (I × History Q A))
+    (f : List ((j : I) × (child j).State) → ℝ≥0∞) :
+    (∑' ss, registryPrefixLaw child x ((i,h)::rest) ss * f ss) =
+      ∑' s : (child i).State, ∑' ss,
+        (child i).prefixState x h s * registryPrefixLaw child x rest ss *
+          f (⟨i,s⟩::ss) := by
+  change (∑' ss, (((child i).prefixState x h).product
+    (registryPrefixLaw child x rest)).push (fun (s,ts) => ⟨i,s⟩::ts) ss * f ss) = _
+  rw [Law.push_expectation]
+  exact tsum_prod' (f := fun v : (child i).State × List ((j : I) × (child j).State) =>
+    (child i).prefixState x h v.1 * registryPrefixLaw child x rest v.2 *
+      f (⟨i,v.1⟩::v.2))
+
+private theorem dirac_expectation (a : B) (f : B → ℝ≥0∞) :
+    (∑' b, Law.dirac a b * f b) = f a := by
+  classical
+  rw [tsum_eq_single a]
+  · simp [Law.dirac]
+  · intro b hb
+    simp [Law.dirac,hb]
+
+/-- Adding an independently initialized child preserves the joint
+    registry law, even when the existing prefix has zero mass. -/
+theorem registryPrefixLaw_expectation_append (child : I → Protocol X Q A) (x : X)
+    (histories : List (I × History Q A)) (i : I) (h : History Q A)
+    (f : List ((j : I) × (child j).State) → ℝ≥0∞) :
+    (∑' ss, registryPrefixLaw child x (histories ++ [(i,h)]) ss * f ss) =
+      ∑' ss, registryPrefixLaw child x histories ss *
+        ∑' s : (child i).State, (child i).prefixState x h s * f (ss ++ [⟨i,s⟩]) := by
+  induction histories generalizing f with
+  | nil =>
+    simp only [List.nil_append]
+    rw [registryPrefixLaw_expectation_cons]
+    change (∑' s : (child i).State, ∑' ss,
+      (child i).prefixState x h s * Law.dirac [] ss * f (⟨i,s⟩::ss)) =
+      ∑' ss, Law.dirac [] ss *
+        ∑' s : (child i).State, (child i).prefixState x h s * f (ss ++ [⟨i,s⟩])
+    rw [dirac_expectation]
+    apply tsum_congr
+    intro s
+    simp only [mul_assoc,ENNReal.tsum_mul_left]
+    rw [dirac_expectation]
+    rfl
+  | cons e rest ih =>
+    obtain ⟨j,g⟩ := e
+    simp only [List.cons_append]
+    rw [registryPrefixLaw_expectation_cons,registryPrefixLaw_expectation_cons]
+    apply tsum_congr
+    intro t
+    simp only [mul_assoc,ENNReal.tsum_mul_left]
+    rw [ih (fun ss => f (⟨j,t⟩::ss))]
+    rfl
+
 /-- Candidate marginal prefix probability. The factorization theorem
     must identify this with the independently initialized hidden-state
     protocol's prefixWeight, not merely assume their equality. -/
