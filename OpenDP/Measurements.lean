@@ -11,3 +11,5 @@ public import OpenDP.Measurements.PoissonSampling
 public import OpenDP.Measurements.PoissonCoupling
 
 public import OpenDP.Measurements.Amplification
+
+public import OpenDP.Measurements.PoissonRelease
