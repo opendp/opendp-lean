@@ -12,3 +12,4 @@ public import OpenDP.Measurements.PrivateCandidateNegativeBinomial
 public import OpenDP.Measurements.PrivateCandidateShiftedRatio
 public import OpenDP.Measurements.PrivateCandidateMaximumRenyi
 public import OpenDP.Measurements.PrivateCandidateAtRateRenyi
+public import OpenDP.Measurements.PrivateCandidateAccounting
