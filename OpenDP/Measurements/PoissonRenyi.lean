@@ -77,4 +77,85 @@ theorem poissonRelease_moment (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (fun u => (f u).law) (fun u => (g u).law)
     (poissonSample_normalized num den hd hn xs) hf hg a ha
 
+/-- Joint convexity of the exponentiated Rényi divergence, with the
+    same mixture weights in both laws. -/
+theorem renyiMoment_mixture (rate : Rat) (p r q s : Law B)
+    (_hrate : 0 ≤ rate) (hrate1 : rate ≤ 1)
+    (hp : p.IsProbability) (hr : r.IsProbability)
+    (hq : q.IsProbability) (hs : s.IsProbability)
+    (a : ℝ) (ha : 1 < a) :
+    (∑' y, (Law.mixture rate p r) y^a*(Law.mixture rate q s) y^(1-a)) ≤
+      (1-slack rate)*(∑' y, p y^a*q y^(1-a))+
+        slack rate*(∑' y, r y^a*s y^(1-a)) := by
+  let w : Law Bool := fun b => if b then slack rate else 1-slack rate
+  have hle : slack rate ≤ 1 := by
+    unfold slack
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hrate1)
+  have hw : w.IsProbability := by
+    unfold Law.IsProbability
+    rw [tsum_fintype,Fintype.sum_bool]
+    simp only [w,ite_true,Bool.false_eq_true,ite_false]
+    simpa only [add_comm] using tsub_add_cancel_of_le hle
+  have h := renyiMoment_commonWeights w
+    (fun b => if b then r else p) (fun b => if b then s else q) hw
+    (fun b _ => by cases b <;> simp [hp,hr])
+    (fun b _ => by cases b <;> simp [hq,hs]) a ha
+  have hf (y : B) : (∑' b, w b*(if b then r else p) y) = Law.mixture rate p r y := by
+    rw [tsum_fintype,Fintype.sum_bool]
+    simp [w,Law.mixture,add_comm]
+  have hg (y : B) : (∑' b, w b*(if b then s else q) y) = Law.mixture rate q s y := by
+    rw [tsum_fintype,Fintype.sum_bool]
+    simp [w,Law.mixture,add_comm]
+  rw [show (∑' y, (∑' b, w b*(if b then r else p) y)^a*
+      (∑' b, w b*(if b then s else q) y)^(1-a)) =
+      ∑' y, (Law.mixture rate p r) y^a*(Law.mixture rate q s) y^(1-a)
+    from tsum_congr (fun y => by rw [hf,hg])] at h
+  have hsum : (∑' b : Bool, w b*(∑' y, (if b then r else p) y^a*
+      (if b then s else q) y^(1-a))) =
+      (1-slack rate)*(∑' y, p y^a*q y^(1-a))+
+        slack rate*(∑' y, r y^a*s y^(1-a)) := by
+    rw [tsum_fintype,Fintype.sum_bool]
+    simp [w,add_comm]
+  rw [hsum] at h
+  exact h
+
+/-- A normalized law has unit moment against itself, including its
+    zero-mass points. -/
+theorem poissonMoment_refl (p : Law B) (hp : p.IsProbability)
+    (a : ℝ) (ha : 1 < a) : (∑' y, p y^a*p y^(1-a)) = 1 := by
+  calc
+    _ = ∑' y, p y := by
+      apply tsum_congr
+      intro y
+      by_cases hy : p y = 0
+      · simp [hy,ENNReal.zero_rpow_of_pos (by linarith : 0 < a)]
+      · rw [← ENNReal.rpow_add _ _ hy (p.point_ne_top hp y),
+          show a+(1-a)=1 by ring,ENNReal.rpow_one]
+    _ = 1 := hp
+
+/-- A first, all-real-order amplification bound. The two ordered
+    moments are distinct; neither is inferred from the other. This
+    convexity bound does not claim the tighter integer-order formula. -/
+theorem renyiMoment_poisson (rate : Rat) (p r : Law B)
+    (hrate : 0 ≤ rate) (hrate1 : rate ≤ 1)
+    (hp : p.IsProbability) (hr : r.IsProbability)
+    (a : ℝ) (ha : 1 < a) :
+    (∑' y, (Law.mixture rate p r) y^a*p y^(1-a)) ≤
+      1-slack rate+slack rate*(∑' y, r y^a*p y^(1-a)) ∧
+    (∑' y, p y^a*(Law.mixture rate p r) y^(1-a)) ≤
+      1-slack rate+slack rate*(∑' y, p y^a*r y^(1-a)) := by
+  have he : Law.mixture rate p p = p := by
+    have hle : slack rate ≤ 1 := by
+      unfold slack
+      rw [← ENNReal.ofReal_one]
+      exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hrate1)
+    funext y
+    unfold Law.mixture
+    rw [← add_mul,tsub_add_cancel_of_le hle,one_mul]
+  have hf := renyiMoment_mixture rate p r p p hrate hrate1 hp hr hp hp a ha
+  have hb := renyiMoment_mixture rate p p p r hrate hrate1 hp hp hp hr a ha
+  rw [he,poissonMoment_refl p hp a ha,mul_one] at hf hb
+  exact ⟨hf,hb⟩
+
 end OpenDP
