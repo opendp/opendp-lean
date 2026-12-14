@@ -12,6 +12,7 @@ public import OpenDP.Concurrent
 public import OpenDP.InteractivePotentials
 public import OpenDP.ConcurrentRenyi
 public import OpenDP.ConcurrentAccounting
+public import OpenDP.ConcurrentDP
 public import OpenDP.Adaptive
 public import OpenDP.AdaptiveMeasurements
 public import OpenDP.AdaptiveFixed
