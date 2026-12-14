@@ -1621,6 +1621,152 @@ theorem thresholdUniform_mixture [DecidableEq C] [Zero C]
     (by simpa [shared,and_comm] using hside right left (by simpa [ne_comm] using hcount) hr)
     H hcore
 
+/-- A tangent bound on the squared Gaussian tail exponent gives a
+    geometric retention envelope, equal to the existing bound at the
+    contribution cap. This shares the Laplace majorization argument. -/
+def gaussianThresholdRate (num den T b : Nat) : Rat :=
+  2*gaussianRho num den 1*(T-b+1)
+
+noncomputable def gaussianThresholdSuppression (num den T b : Nat) : Nat → ℝ :=
+  geometricThresholdSuppression
+    (Real.exp (-(gaussianRho num den (T-b+1) : ℝ)))
+    (gaussianThresholdRate num den T b : ℝ) b
+
+def gaussianThresholdEnvelope (num den T b a : Nat) : Rat :=
+  min 1 (max 0 (Numerics.shiftedExpUpper
+    (-(gaussianRho num den (T-b+1)+gaussianThresholdRate num den T b*(b-a : Nat)))))
+
+private theorem gaussianThresholdEnvelope_params (num den T b : Nat)
+    (hn : 0 < num) (hd : 0 < den) :
+    0 ≤ Real.exp (-(gaussianRho num den (T-b+1) : ℝ)) ∧
+    Real.exp (-(gaussianRho num den (T-b+1) : ℝ)) < 1 ∧
+    0 ≤ (gaussianThresholdRate num den T b : ℝ) := by
+  have hp : 0 < gaussianRho num den (T-b+1) := by
+    unfold gaussianRho
+    positivity
+  have hp' : (0 : ℝ) < (gaussianRho num den (T-b+1) : ℝ) := by exact_mod_cast hp
+  refine ⟨Real.exp_nonneg _,?_,?_⟩
+  · rw [← Real.exp_zero]
+    exact Real.exp_lt_exp.mpr (neg_lt_zero.mpr hp')
+  · unfold gaussianThresholdRate gaussianRho
+    positivity
+
+private theorem gaussianThresholdEnvelope_exp (num den T b a : Nat) :
+    Real.exp (-((gaussianRho num den (T-b+1)+
+      gaussianThresholdRate num den T b*(b-a : Nat) : Rat) : ℝ)) =
+      Real.exp (-(gaussianRho num den (T-b+1) : ℝ)) *
+        Real.exp (-(gaussianThresholdRate num den T b : ℝ)*((b-a : Nat) : ℝ)) := by
+  push_cast
+  rw [neg_add,Real.exp_add,neg_mul]
+
+def discreteGaussianMajorizedSlack (num den T l0 l1 b : Nat) : Rat :=
+  discreteThresholdSlackCandidate (gaussianThresholdEnvelope num den T b) l0 l1 b
+
+theorem discreteGaussianMajorizedSlack_sound (num den T l0 l1 b : Nat)
+    (hn : 0 < num) (hd : 0 < den)
+    (xs : List Nat) (hcap : ∀ a ∈ xs, 0 < a ∧ a ≤ b)
+    (hlen : xs.length ≤ l0) (hsum : xs.sum ≤ l1) :
+    let d := discreteGaussianMajorizedSlack num den T l0 l1 b
+    0 ≤ d ∧ d ≤ 1 ∧
+      1-(d : ℝ) ≤ (xs.map (gaussianThresholdSuppression num den T b)).prod := by
+  let A := Real.exp (-(gaussianRho num den (T-b+1) : ℝ))
+  let rate := (gaussianThresholdRate num den T b : ℝ)
+  let f := geometricThresholdSuppression A rate b
+  let p := gaussianThresholdEnvelope num den T b
+  obtain ⟨ha,ha1,hr⟩ := gaussianThresholdEnvelope_params num den T b hn hd
+  have hp (a : Nat) : 0 ≤ p a ∧ p a ≤ 1 := by
+    unfold p gaussianThresholdEnvelope
+    exact ⟨le_min (by norm_num) (le_max_left _ _),min_le_left _ _⟩
+  have hf (a : Nat) : 1-(p a : ℝ) ≤ f a := by
+    have h := Numerics.shiftedExpUpper_sound
+      (-(gaussianRho num den (T-b+1)+gaussianThresholdRate num den T b*(b-a : Nat)))
+    rw [Rat.cast_neg,gaussianThresholdEnvelope_exp] at h
+    have h' : A*Real.exp (-rate*((b-a : Nat) : ℝ)) ≤ 1 := by
+      have he := (geometricThresholdSuppression_bounds A rate b a ha ha1 hr).1
+      unfold geometricThresholdSuppression at he
+      linarith
+    have hle : A*Real.exp (-rate*((b-a : Nat) : ℝ)) ≤ (p a : ℝ) := by
+      unfold p gaussianThresholdEnvelope
+      rw [Rat.cast_min,Rat.cast_max,Rat.cast_one,Rat.cast_zero]
+      exact le_min h' (h.trans (le_max_right _ _))
+    unfold f geometricThresholdSuppression
+    linarith
+  have hpos (a : Nat) : 0 < f a :=
+    (geometricThresholdSuppression_bounds A rate b a ha ha1 hr).1
+  have hf1 (a : Nat) : f a ≤ 1 :=
+    (geometricThresholdSuppression_bounds A rate b a ha ha1 hr).2
+  have hm (a : Nat) (h1 : 1 ≤ a) (_ : a ≤ b) :
+      -Real.log (f 1) ≤ -Real.log (f a) :=
+    neg_le_neg (Real.log_le_log (hpos a)
+      (geometricThresholdSuppression_antitone A rate b 1 a ha hr h1))
+  exact discreteThresholdSlackCandidate_sound p f xs l0 l1 b hp hf hpos hf1 hm
+    (fun i j _ hij hj => geometricThresholdSuppression_convex A rate b i j ha ha1 hr hij hj)
+    hcap hlen hsum
+
+private theorem gaussianThresholdSuppression_le (num den : Nat)
+    (hn : 0 < num) (hd : 0 < den) (threshold x : Int) (b : Nat)
+    (hx : x.natAbs ≤ b) (hb : b ≤ threshold.natAbs) :
+    ENNReal.ofReal (gaussianThresholdSuppression num den threshold.natAbs b x.natAbs) ≤
+      (integerThresholdAt (gaussianAt num den hn hd) threshold x).law none := by
+  let T := threshold.natAbs
+  let k := T-b+1
+  let r := b-x.natAbs
+  let E := gaussianRho num den k+gaussianThresholdRate num den T b*r
+  have hkr : T-x.natAbs+1 = k+r := by dsimp [k,r]; omega
+  have hE : E ≤ gaussianRho num den (T-x.natAbs+1) := by
+    rw [hkr]
+    unfold E gaussianThresholdRate
+    change gaussianRho num den k+2*gaussianRho num den 1*k*r ≤ gaussianRho num den (k+r)
+    unfold gaussianRho
+    push_cast
+    have hh : (0 : Rat) ≤ (r : Rat)*r*den*den/(2*(num : Rat)*num) := by positivity
+    calc
+      _ = gaussianRho num den (k+r)-(r : Rat)*r*den*den/(2*(num : Rat)*num) := by
+        unfold gaussianRho
+        push_cast
+        ring
+      _ ≤ _ := sub_le_self _ hh
+  have hmass := discreteGaussianThresholdTail_bound num den hn hd threshold x x.natAbs
+    le_rfl (hx.trans hb)
+  have htail : Law.mass (gaussianAt num den hn hd x).law (integerThresholdKeep threshold) ≤
+      ENNReal.ofReal (Real.exp (-(E : ℝ))) :=
+    hmass.trans (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
+      (neg_le_neg (by exact_mod_cast hE))))
+  have hsup := integerThresholdAt_suppression
+    (gaussianAt num den hn hd) (fun _ =>
+      Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)) threshold x
+  have h := (tsub_le_tsub_left htail 1).trans hsup
+  unfold gaussianThresholdSuppression geometricThresholdSuppression
+  rw [← gaussianThresholdEnvelope_exp,← ENNReal.ofReal_one,
+    ENNReal.ofReal_sub _ (Real.exp_nonneg _)]
+  exact h
+
+theorem thresholdAlignedGaussianMajorized_mixture (num den : Nat)
+    (hn : 0 < num) (hd : 0 < den) (threshold : Int)
+    (xs : List A) (left right : A → Int)
+    (l0 l1 linf : Nat) (rho : Rat) (ht : linf ≤ threshold.natAbs)
+    (hcost : (xs.map (fun a => gaussianRho num den (left a-right a).natAbs)).sum ≤ rho)
+    (hL1 : (xs.map (fun a => (left a-right a).natAbs)).sum ≤ l1)
+    (hcount : (xs.filter (fun a => decide (left a ≠ right a))).length ≤ l0)
+    (hcap : ∀ a ∈ xs, (left a-right a).natAbs ≤ linf) :
+    let noise := integerThresholdAt (gaussianAt num den hn hd) threshold
+    WithMixture (discreteGaussianMajorizedSlack num den threshold.natAbs l0 l1 linf)
+      (vectorNoise (noise ∘ left) xs).law (vectorNoise (noise ∘ right) xs).law
+      (ZCDP.Holds rho) := by
+  let noise := integerThresholdAt (gaussianAt num den hn hd) threshold
+  obtain ⟨ha,ha1,hr⟩ := gaussianThresholdEnvelope_params num den threshold.natAbs linf hn hd
+  exact thresholdAlignedDiscrete_mixture noise xs left right l0 l1 linf
+    (gaussianThresholdSuppression num den threshold.natAbs linf)
+    (discreteGaussianMajorizedSlack num den threshold.natAbs l0 l1 linf)
+    (fun _ => integerThresholdAt_normalized _ (fun _ =>
+      Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)) _ _)
+    (by simp [noise,integerThresholdAt,Sampler.law_pure])
+    (fun a => (geometricThresholdSuppression_bounds _ _ _ a ha ha1 hr).1.le)
+    (fun x hx => gaussianThresholdSuppression_le num den hn hd threshold x linf hx ht)
+    (fun mags hm hl hs => discreteGaussianMajorizedSlack_sound num den threshold.natAbs
+      l0 l1 linf hn hd mags hm hl hs)
+    hL1 hcount hcap _ (thresholdSharedGaussian_bound num den hn hd threshold xs left right rho hcost)
+
 /-- The good laws agree in support and satisfy the ordinary Gaussian
     privacy bound. The exceptional probability covers all exclusive keys. -/
 theorem thresholdAlignedGaussian_mixture (num den : Nat) (hn : 0 < num) (hd : 0 < den)
