@@ -81,7 +81,7 @@ theorem affinePrefix_trace (fmt : ReleaseFormat) (location scale : Rat) (p q : U
 
 /-- Every rounded real belongs to a countable dyadic grid. Neither a
     enumeration of floating-point words nor a custom midpoint formula is needed. -/
-private theorem releaseReal_grid (fmt : ReleaseFormat) (x : ℝ) :
+theorem releaseReal_grid (fmt : ReleaseFormat) (x : ℝ) :
     ∃ m e : ℤ, releaseReal fmt x = (m : ℝ) * (2 : ℝ)^e := by
   let y := max (-(maxFiniteRat fmt : ℝ)) (min (maxFiniteRat fmt : ℝ) x)
   have h := Model.genericFormat_roundAt fmt.val y
