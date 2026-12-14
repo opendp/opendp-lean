@@ -13,3 +13,5 @@ public import OpenDP.Measurements.PoissonCoupling
 public import OpenDP.Measurements.Amplification
 
 public import OpenDP.Measurements.PoissonRelease
+
+public import OpenDP.Measurements.PoissonPrivacy
