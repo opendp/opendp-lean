@@ -985,6 +985,89 @@ theorem PrivacyGuarantee.finiteZCDPCost_sound (g : PrivacyGuarantee)
         ZCDP.weaken r _ _ _ (g.withPureZCDP.reverse.zCDPBound_sound _ _ hg'.2 r hr)
           (le_max_right _ _)⟩
 
+/-- Extract a symmetric approximate-zCDP certificate from the two
+    directional certificates, including the existing pure-DP conversion. -/
+def PrivacyGuarantee.approxZCDPCost (g : PrivacyGuarantee) : Option ZCDPRepresentation := do
+  let g := g.withPureZCDP
+  let f ← g.forward.zcdp
+  let r ← g.reverse.zcdp
+  return ⟨max f.rho r.rho,max f.delta r.delta⟩
+
+theorem PrivacyGuarantee.approxZCDPCost_sound (g : PrivacyGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (c : ZCDPRepresentation) (hc : g.approxZCDPCost = some c) :
+    c.Holds p q ∧ c.Holds q p := by
+  have h := g.withPureZCDP_sound p q hg hp hq
+  cases hf : g.withPureZCDP.forward.zcdp with
+  | none => simp [PrivacyGuarantee.approxZCDPCost,hf] at hc
+  | some f =>
+    cases hr : g.withPureZCDP.reverse.zcdp with
+    | none => simp [PrivacyGuarantee.approxZCDPCost,hf,hr] at hc
+    | some r =>
+      have he : (⟨max f.rho r.rho,max f.delta r.delta⟩ : ZCDPRepresentation) = c := by
+        simpa [PrivacyGuarantee.approxZCDPCost,hf,hr] using hc
+      subst c
+      have hF := h.1.2.2.2.1 f hf
+      have hR := h.2.2.2.2.1 r hr
+      have hd := max_le hF.2.2.1 hR.2.2.1
+      exact ⟨ZCDPRepresentation.weaken _ _ p q hp hq hF (le_max_left _ _) (le_max_left _ _) hd,
+        ZCDPRepresentation.weaken _ _ q p hq hp hR (le_max_right _ _) (le_max_right _ _) hd⟩
+
+def ZCDPRepresentation.Valid (b : ZCDPRepresentation) : Prop :=
+  0 ≤ b.rho ∧ 0 ≤ b.delta ∧ b.delta ≤ 1
+
+/-- Solve productSlack cost.delta next.delta = remaining.delta.
+    Unit slack is deliberately unsupported by the filter: it certifies
+    no privacy and would make the division undefined. -/
+def approxZCDPCharge (r c : ZCDPRepresentation) : Option ZCDPRepresentation :=
+  if 0 ≤ c.rho ∧ c.rho ≤ r.rho ∧ 0 ≤ c.delta ∧ c.delta ≤ r.delta ∧ r.delta < 1 then
+    some ⟨r.rho-c.rho,(r.delta-c.delta)/(1-c.delta)⟩
+  else none
+
+theorem approxZCDPCharge_sound (r c next : ZCDPRepresentation)
+    (h : approxZCDPCharge r c = some next) :
+    next.Valid ∧ c.rho+next.rho = r.rho ∧ productSlack c.delta next.delta = r.delta := by
+  unfold approxZCDPCharge at h
+  split at h
+  next hc =>
+    have he := Option.some.inj h
+    subst next
+    have hp : 0 < 1-c.delta := by linarith [hc.2.2.2.1,hc.2.2.2.2]
+    refine ⟨⟨sub_nonneg.mpr hc.2.1,
+      div_nonneg (sub_nonneg.mpr hc.2.2.2.1) hp.le,?_⟩,?_,?_⟩
+    · apply (div_le_iff₀ hp).mpr
+      linarith [hc.2.2.2.2]
+    · dsimp
+      ring
+    · dsimp [productSlack]
+      field_simp [ne_of_gt hp]; ring
+  next => contradiction
+
+/-- The public remaining-budget transition suffices for both directions.
+    All costs are extracted from certified query maps. -/
+theorem approxZCDPFilter_run (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option ZCDPRepresentation) (budget : ZCDPRepresentation)
+    (x y : X)
+    (hcost : ∀ q c, cost q = some c → c.Holds (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : ZCDPRepresentation) (hr : r.Valid) (history : History Q (Option A)) :
+    r.Holds
+      ((budgetProtocol reply hreply (fun r q => (cost q).bind (approxZCDPCharge r)) budget).run
+        x analyst n r history)
+      ((budgetProtocol reply hreply (fun r q => (cost q).bind (approxZCDPCharge r)) budget).run
+        y analyst n r history) := by
+  apply budgetProtocol_run_approxZCDP reply hreply
+    (fun r q => (cost q).bind (approxZCDPCharge r)) budget id ZCDPRepresentation.Valid
+    (fun _ h => h) x y _ analyst n r hr history
+  intro r q next _ h
+  cases hc : cost q with
+  | none => simp [hc] at h
+  | some c =>
+    have hs : approxZCDPCharge r c = some next := by simpa [hc] using h
+    have hn := approxZCDPCharge_sound r c next hs
+    exact ⟨c,hn.1,hcost q c hc,hn.2.1.le,hn.2.2.le⟩
+
 /-- Connect the realized scalar report to the exact cost extractor used by
     both the odometer and its filter. The premise is per-query certification,
     not an assumed fixed bound on the adaptively selected sequence. -/
