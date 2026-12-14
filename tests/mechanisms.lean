@@ -4,6 +4,7 @@ import OpenDP.Measurements.Laplace
 import OpenDP.Measurements.Gaussian
 import OpenDP.Measurements.Vector
 import OpenDP.Accounting
+import OpenDP.PLD.Convolution
 
 open Lean Elab Command
 open OpenDP
@@ -499,3 +500,12 @@ run_cmd do
   let raw := makeDiscreteLaplace {bounds := domain.bounds} .unit 1 1 (by decide) (by decide)
   unless (raw.eval (-128 : Int)).logical [1,1,1,0,1,1,0,2,42] == some (-129, [42]) do
     throw (IO.userError "analyst bounds incorrectly saturated release")
+
+-- Dense, non-power-of-two inputs and multiword coefficients exercise the
+-- balanced packing, carry-free product, and unpacking together.
+#eval show IO Unit from do
+  let a := (List.range 257).map fun i => (i*i+1)*2^50
+  let b := (List.range 129).map fun i => (i+3)*2^48
+  unless OpenDP.PLD.convolve a b == OpenDP.PLD.directConvolve a b &&
+      OpenDP.PLD.convolve [0,0] [0,0,0] == [0,0,0,0,0] do
+    throw (IO.userError "packed integer convolution")
