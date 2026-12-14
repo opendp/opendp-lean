@@ -19,3 +19,4 @@ public import OpenDP.Measurements.PrivateCandidateCountMoment
 public import OpenDP.Measurements.PrivateCandidatePoisson
 
 public import OpenDP.Measurements.PrivateCandidatePoissonTight
+public import OpenDP.Measurements.PrivateCandidatePoissonTightAccounting
