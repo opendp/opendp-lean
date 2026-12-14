@@ -124,29 +124,28 @@ theorem compactGram_energy_le (d : MomentFieldDomain) (i : Fin d.fields.size)
     replacement budgets. The caller supplies public binary64 diagonal
     and off-diagonal coefficients, with the latter typically rounded
     downward from sqrt(2) times the former. -/
-def makeCompactGramBlock? (d : MomentFieldDomain) (i : Fin d.fields.size)
-    (scale offScale : Float) : Option (CertifiedMomentBlock d) :=
+def makeCompactGramEncoding? (d : MomentFieldDomain) (i : Fin d.fields.size)
+    (scale offScale : Float) : Option (MomentProductEncoding d) :=
   if !(decodeFloat scale).isSome || !(decodeFloat offScale).isSome then none
   else if hs : ((decodeFloat offScale).getD 0)^2 ≤ 2*((decodeFloat scale).getD 0)^2 then
     let full : MomentProductBlock d := ⟨scale,[i,i]⟩
     let ts := triangularTerms (fun j => gramTerm scale j j) (gramTerm offScale)
       (momentFieldChoices d i)
-    some ⟨ts,full.sqBound,full.replacementSqBound,
-      (fun xs hx => by
-        let x (j : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs j)).getD 0
-        have h := compactGram_energy_le d i scale offScale hs
+    some ⟨full,ts,
+      (fun x => by
+        exact compactGram_energy_le d i scale offScale hs
           (fun t => (t.exact x)^2) (fun j k => (x j*x k)^2)
           (fun s j k => by rw [gramTerm_exact]; ring)
-          (fun _ _ => sq_nonneg _) (fun _ _ => by ring)
-        exact h.trans (full.energy_le xs hx)),
-      (fun xs ys hx hy => by
-        let x (j : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs j)).getD 0
-        let y (j : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d ys j)).getD 0
-        have h := compactGram_energy_le d i scale offScale hs
+          (fun _ _ => sq_nonneg _) (fun _ _ => by ring)),
+      (fun x y => by
+        exact compactGram_energy_le d i scale offScale hs
           (fun t => (t.exact x-t.exact y)^2) (fun j k => (x j*x k-y j*y k)^2)
           (fun s j k => by simp only [gramTerm_exact]; ring)
-          (fun _ _ => sq_nonneg _) (fun _ _ => by ring)
-        exact h.trans (full.replacement_energy_le xs ys hx hy))⟩
+          (fun _ _ => sq_nonneg _) (fun _ _ => by ring))⟩
   else none
+
+def makeCompactGramBlock? (d : MomentFieldDomain) (i : Fin d.fields.size)
+    (scale offScale : Float) : Option (CertifiedMomentBlock d) :=
+  (makeCompactGramEncoding? d i scale offScale).map MomentProductEncoding.certify
 
 end OpenDP

@@ -1245,3 +1245,20 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   unless result == [1,off,1] && decide (radius < 6) &&
       (makeCompactGramBlock? domain 0 1 2).isNone do
     throw (IO.userError "compact Gram encoding or diameter mismatch")
+
+
+-- A sum and Gram share their center angle: the independent squared
+-- diameter is 6, but the joint certificate is 9/2.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨2,1,false⟩]⟩
+  let some gram := makeCompactGramEncoding? domain 0 1 1.414213562373095
+    | throw (IO.userError "compact Gram encoding rejected")
+  let blocks := certifyMomentProducts domain
+    [(⟨1,[0]⟩ : MomentProductBlock domain).encoding,gram]
+  let some t := makeCertifiedFieldBlocks? domain 1 blocks
+    | throw (IO.userError "star moment transformation rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[1,0]⟩]]
+  let radius : Rat := t.map (2 : Nat)
+  unless (blocks.map CertifiedMomentBlock.replacementSqBound).sum == (9/2 : Rat) &&
+      (t.eval xs).data.toList == [1,0,1,0,0] && decide (radius < (9/4 : Rat)) do
+    throw (IO.userError "joint star certificate or output mismatch")

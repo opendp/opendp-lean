@@ -255,8 +255,29 @@ structure CertifiedMomentBlock (d : MomentFieldDomain) where
       t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2)).sum
       ≤ replacementSqBound
 
+/-- An ordered encoding contracts the ideal energy of one full product,
+    both for a single row and for a replacement. The full product is
+    retained as geometry, not evaluated by the numerical kernel. -/
+structure MomentProductEncoding (d : MomentFieldDomain) where
+  full : MomentProductBlock d
+  terms : List (MomentTerm (MomentFieldIndex d))
+  energy_le : ∀ x : MomentFieldIndex d → Rat,
+    (terms.map (fun t => (t.exact x)^2)).sum ≤
+      (full.terms.map (fun t => (t.exact x)^2)).sum
+  replacement_energy_le : ∀ x y : MomentFieldIndex d → Rat,
+    (terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤
+      (full.terms.map (fun t => (t.exact x-t.exact y)^2)).sum
+
+def MomentProductBlock.encoding (b : MomentProductBlock d) : MomentProductEncoding d :=
+  ⟨b,b.terms,fun _ => le_rfl,fun _ _ => le_rfl⟩
+
+def MomentProductEncoding.certify (e : MomentProductEncoding d) : CertifiedMomentBlock d :=
+  ⟨e.terms,e.full.sqBound,e.full.replacementSqBound,
+    fun xs hx => (e.energy_le _).trans (e.full.energy_le xs hx),
+    fun xs ys hx hy => (e.replacement_energy_le _ _).trans (e.full.replacement_energy_le xs ys hx hy)⟩
+
 def MomentProductBlock.certify (b : MomentProductBlock d) : CertifiedMomentBlock d :=
-  ⟨b.terms,b.sqBound,b.replacementSqBound,b.energy_le,b.replacement_energy_le⟩
+  b.encoding.certify
 
 private theorem blockSum_le {B T : Type} (bs : List B) (terms : B → List T)
     (energy : T → Rat) (bound : B → Rat)
