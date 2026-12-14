@@ -11,27 +11,28 @@ namespace OpenDP
 
 set_option warningAsError true
 
-/-- Conditional composition of exact Rényi moments. The output can forget
-    the first draw; the proof sums over the joint law before coarsening. -/
-theorem renyiMoment_bind_le (p q : Law A) (f g : A → Law B)
+/-- A public output-dependent weight survives coarsening of a Rényi
+    moment. This also covers exponential compensation of realized costs. -/
+theorem renyiMoment_bind_weighted_le (p q : Law A) (f g : A → Law B)
     (hp : p.IsProbability) (hq : q.IsProbability)
     (hf : ∀ x, (f x).IsProbability) (hg : ∀ x, (g x).IsProbability)
-    (a : ℝ) (ha : 1 < a) (m n : ℝ≥0∞)
+    (a : ℝ) (ha : 1 < a) (weight : B → ℝ≥0∞) (m n : ℝ≥0∞)
     (hm : (∑' x, p x^a * q x^(1-a)) ≤ m)
-    (hn : ∀ x, (∑' y, f x y^a * g x y^(1-a)) ≤ n) :
-    (∑' y, p.bind f y^a * q.bind g y^(1-a)) ≤ m*n := by
+    (hn : ∀ x, (∑' y, weight y * (f x y^a * g x y^(1-a))) ≤ n) :
+    (∑' y, weight y * (p.bind f y^a * q.bind g y^(1-a))) ≤ m*n := by
   have hqbind := Law.bind_probability q g hq hg
   calc
-    _ ≤ ∑' y, ∑' x, (p x*f x y)^a*(q x*g x y)^(1-a) := by
+    _ ≤ ∑' y, weight y * ∑' x, (p x*f x y)^a*(q x*g x y)^(1-a) := by
       apply tsum_le_tsum
       intro y
+      apply mul_le_mul' le_rfl
       exact renyiMoment_coarsen (fun x => p x*f x y) (fun x => q x*g x y) a ha
         ((q.bind g).point_ne_top hqbind y)
-    _ = ∑' x, (p x^a*q x^(1-a)) * ∑' y, f x y^a*g x y^(1-a) := by
+    _ = ∑' x, (p x^a*q x^(1-a)) * ∑' y, weight y * (f x y^a*g x y^(1-a)) := by
+      simp only [← ENNReal.tsum_mul_left]
       rw [tsum_comm]
       apply tsum_congr
       intro x
-      rw [← ENNReal.tsum_mul_left]
       apply tsum_congr
       intro y
       rw [ENNReal.mul_rpow_of_ne_top (p.point_ne_top hp x) ((f x).point_ne_top (hf x) y),
@@ -42,6 +43,19 @@ theorem renyiMoment_bind_le (p q : Law A) (f g : A → Law B)
     _ ≤ m*n := by
       rw [ENNReal.tsum_mul_right]
       exact mul_le_mul' hm le_rfl
+
+/-- Conditional composition of exact Rényi moments. The output can forget
+    the first draw; the proof sums over the joint law before coarsening. -/
+theorem renyiMoment_bind_le (p q : Law A) (f g : A → Law B)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (hf : ∀ x, (f x).IsProbability) (hg : ∀ x, (g x).IsProbability)
+    (a : ℝ) (ha : 1 < a) (m n : ℝ≥0∞)
+    (hm : (∑' x, p x^a * q x^(1-a)) ≤ m)
+    (hn : ∀ x, (∑' y, f x y^a * g x y^(1-a)) ≤ n) :
+    (∑' y, p.bind f y^a * q.bind g y^(1-a)) ≤ m*n := by
+  simpa only [one_mul] using
+    (renyiMoment_bind_weighted_le p q f g hp hq hf hg a ha (fun _ => 1) m n hm
+      (fun x => by simpa only [one_mul] using hn x))
 
 private theorem moment_reflexive (p : Law A) (hp : p.IsProbability)
     (a : ℝ) (ha : 1 < a) : (∑' x, p x^a*p x^(1-a)) = 1 := by
@@ -54,6 +68,81 @@ private theorem moment_reflexive (p : Law A) (hp : p.IsProbability)
       · rw [← ENNReal.rpow_add _ _ h (p.point_ne_top hp x),show a+(1-a)=1 by ring,
           ENNReal.rpow_one]
     _ = 1 := hp
+
+/-- Ex-post Rényi accounting for an uncapped adaptive sequence.
+    Compensate each transcript by its realized sum of per-query costs.
+    This is a normalized moment bound, not ordinary RDP with a random
+    right-hand side. For zCDP, use scale = alpha*(alpha-1). -/
+theorem odometer_run_weighted_moment (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Rat) (x y : X) (alpha scale : ℝ) (ha : 1 < alpha)
+    (hcost : ∀ q, (∑' a, reply x q a^alpha * reply y q a^(1-alpha)) ≤
+      ENNReal.ofReal (Real.exp (scale*(cost q : ℝ))))
+    (analyst : Analyst Q (Option A)) (n : Nat) (history : History Q (Option A)) :
+    (∑' out,
+      ENNReal.ofReal (Real.exp (-scale*((transcriptPureCost cost out -
+        transcriptPureCost cost history : Rat) : ℝ))) *
+      ((pureDPOdometer reply hreply).run x analyst n () history out^alpha *
+       (pureDPOdometer reply hreply).run y analyst n () history out^(1-alpha))) ≤ 1 := by
+  let p := pureDPOdometer reply hreply
+  have hstop (h : History Q (Option A)) :
+      (∑' out, ENNReal.ofReal (Real.exp (-scale*((transcriptPureCost cost out -
+        transcriptPureCost cost h : Rat) : ℝ))) *
+        (Law.dirac h out^alpha * Law.dirac h out^(1-alpha))) ≤ 1 := by
+    rw [tsum_eq_single h]
+    · simp [Law.dirac]
+    · intro out ho
+      have hh : Law.dirac h out = 0 := by simp [Law.dirac,ho]
+      rw [hh,ENNReal.zero_rpow_of_pos (by linarith : 0 < alpha),zero_mul,mul_zero]
+  induction n generalizing history with
+  | zero => exact hstop history
+  | succ n ih =>
+    change (∑' out,
+      ENNReal.ofReal (Real.exp (-scale*((transcriptPureCost cost out -
+        transcriptPureCost cost history : Rat) : ℝ))) *
+      ((match analyst history with
+        | none => Law.dirac history
+        | some q => (p.step x () q).bind fun (next,a) =>
+          p.run x analyst n next ((q,a)::history)) out^alpha *
+       (match analyst history with
+        | none => Law.dirac history
+        | some q => (p.step y () q).bind fun (next,a) =>
+          p.run y analyst n next ((q,a)::history)) out^(1-alpha))) ≤ 1
+    dsimp only [p]
+    cases hq : analyst history with
+    | none => exact hstop history
+    | some q =>
+      simp only [pureDPOdometer,budgetProtocol,Law.push_bind]
+      let weight := fun out : History Q (Option A) =>
+        ENNReal.ofReal (Real.exp (-scale*((transcriptPureCost cost out -
+          transcriptPureCost cost history : Rat) : ℝ)))
+      let m := ENNReal.ofReal (Real.exp (scale*(cost q : ℝ)))
+      let k := ENNReal.ofReal (Real.exp (-scale*(cost q : ℝ)))
+      have hnext (a : A) :
+          (∑' out, weight out *
+            (p.run x analyst n () ((q,some a)::history) out^alpha *
+             p.run y analyst n () ((q,some a)::history) out^(1-alpha))) ≤ k := by
+        have he (out : History Q (Option A)) : weight out =
+            k * ENNReal.ofReal (Real.exp (-scale*((transcriptPureCost cost out -
+              transcriptPureCost cost ((q,some a)::history) : Rat) : ℝ))) := by
+          dsimp [weight,k]
+          rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+          congr 2
+          simp only [transcriptPureCost,List.map_cons,List.sum_cons,Rat.cast_sub,Rat.cast_add]
+          ring
+        simp only [he,mul_assoc,ENNReal.tsum_mul_left]
+        simpa only [mul_one] using mul_le_mul' (le_refl k) (ih ((q,some a)::history))
+      have h := renyiMoment_bind_weighted_le (reply x q) (reply y q)
+        (fun a => p.run x analyst n () ((q,some a)::history))
+        (fun a => p.run y analyst n () ((q,some a)::history))
+        (hreply x q) (hreply y q)
+        (fun a => p.run_probability x analyst n () ((q,some a)::history))
+        (fun a => p.run_probability y analyst n () ((q,some a)::history))
+        alpha ha weight m k (hcost q) hnext
+      apply h.trans
+      dsimp [m,k]
+      rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+      simp
 
 /-- The accounting invariant is a public nonnegative remaining potential.
     A successful transition spends at most the reduction in that potential. -/
