@@ -172,10 +172,10 @@ fn typed_odometer() -> Fallible<()> {
     let q = odo.invoke(&0)?;
     let m = make_laplace(domain, metric, 2.)?;
     let _: i64 = q.eval(&m)?;
-    assert!(q.privacy_loss(&1)?.allows(0.5, (0, 1))?);
-    assert!(q.privacy_loss(&2)?.allows(1., (0, 1))?);
+    assert!(q.privacy_loss(&1)?.fits(opendp::measures::PrivacyBudget::ApproxDP(0.5, 0.))?);
+    assert!(q.privacy_loss(&2)?.fits(opendp::measures::PrivacyBudget::ApproxDP(1., 0.))?);
     assert!(q.privacy_loss(&3).is_err());
-    assert!(odo.invoke(&0)?.privacy_loss(&2)?.allows(0., (0, 1))?);
+    assert!(odo.invoke(&0)?.privacy_loss(&2)?.fits(opendp::measures::PrivacyBudget::ApproxDP(0., 0.))?);
     Ok(())
 }
 
@@ -188,7 +188,7 @@ fn typed_privacy_filter() -> Fallible<()> {
     let filter = make_privacy_filter(odo, 1, ZCDP(0.625, 0.))?;
     let q = filter.invoke(&0)?;
     q.eval(&make_gaussian(domain, metric, 2.)?)?;
-    assert!(ZCDP(0.125, 0.).allows(&q.privacy_loss(&1)?)?);
+    assert!(q.privacy_loss(&1)?.fits(ZCDP(0.125, 0.))?);
     assert!(ZCDP(0.625, 0.).allows(&filter.map(&1)?)?);
     Ok(())
 }

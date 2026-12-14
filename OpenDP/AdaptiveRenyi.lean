@@ -1525,30 +1525,41 @@ theorem sumExactRenyi_coordinate (cs : List Curve) (orders : Array Numerics.Bina
   rw [← he,Vector.getElem_ofFn,hs]
   exact Numerics.roundUp_sound _
 
-/-- Realized exact per-query accounting. The result is interpreted as
-    ex-post costs, not a fixed guarantee of the full adaptive transcript. -/
-def realizedExactCosts (gs : List PrivacyGuarantee) : PrivacyGuarantee :=
-  let pureCost := sumFiniteCosts PrivacyGuarantee.finitePureCost gs
-  let zCost := sumFiniteCosts PrivacyGuarantee.finiteZCDPCost gs
-  let renyi (direction : PrivacyGuarantee → DirectionalGuarantee) : Option RenyiRepresentation := do
+/-- Realized exact costs of an adaptive transcript. In contrast to
+    PrivacyGuarantee, these fields do not describe a pair of fixed laws. -/
+structure RealizedPrivacyLoss where
+  pureDP : Option Rat
+  zCDP : Option Rat
+  forward : Option Curve
+  reverse : Option Curve
+
+def realizedExactCosts (gs : List PrivacyGuarantee) : RealizedPrivacyLoss :=
+  let renyi (direction : PrivacyGuarantee → DirectionalGuarantee) : Option Curve := do
     let cs ← gs.mapM fun g => (direction g.withPureZCDP).exactRenyi
-    return ⟨sumExactRenyi cs,0,none⟩
-  let direct : DirectionalGuarantee := {
-    approxDP := pureCost.map fun e => ⟨Numerics.roundUp e,0⟩
-    zcdp := zCost.map fun e => ⟨e,0⟩ }
-  ⟨{direct with renyi := renyi (·.forward)}, {direct with renyi := renyi (·.reverse)}⟩
+    return sumExactRenyi cs
+  ⟨sumFiniteCosts PrivacyGuarantee.finitePureCost gs,
+    sumFiniteCosts PrivacyGuarantee.finiteZCDPCost gs,
+    renyi (·.forward),renyi (·.reverse)⟩
 
 theorem realizedExactCosts_zCDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
     (h : ∀ g ∈ gs, g.finiteZCDPCost = some (f g) ∧ 0 ≤ f g) :
-    (realizedExactCosts gs).forward.zcdp = some ⟨(gs.map f).sum,0⟩ ∧
-    (realizedExactCosts gs).reverse.zcdp = some ⟨(gs.map f).sum,0⟩ := by
+    (realizedExactCosts gs).zCDP = some (gs.map f).sum := by
   simp [realizedExactCosts,sumFiniteCosts_eq _ _ _ h]
 
 theorem realizedExactCosts_pureDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
     (h : ∀ g ∈ gs, g.finitePureCost = some (f g) ∧ 0 ≤ f g) :
-    (realizedExactCosts gs).forward.approxDP = some ⟨Numerics.roundUp (gs.map f).sum,0⟩ ∧
-    (realizedExactCosts gs).reverse.approxDP = some ⟨Numerics.roundUp (gs.map f).sum,0⟩ := by
+    (realizedExactCosts gs).pureDP = some (gs.map f).sum := by
   simp [realizedExactCosts,sumFiniteCosts_eq _ _ _ h]
+
+/-- Compare a single exact Rényi coordinate, with no optimization over
+    the order and no conversion to another privacy measure. -/
+def RealizedPrivacyLoss.fitsRenyi (g : RealizedPrivacyLoss)
+    (order : Numerics.Binary64) (cap : Rat) : Bool :=
+  let fits (c : Option Curve) : Bool :=
+    match c.bind (· #[order]) with
+    | some v => renyiCoordinateFits v[0] cap
+    | none => false
+  fits g.forward && fits g.reverse
 
 /-- Upward rounding of a realized report only decreases its compensated
     moment. The order and compensation scale must be fixed in advance. -/

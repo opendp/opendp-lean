@@ -500,7 +500,7 @@ assert isinstance(rq(dp.m.make_gaussian(domain, metric, scale=1.)), int)
 # including a release whose postprocessing failed.
 odo = dp.c.make_fully_adaptive_composition(domain, metric)
 q = odo(-4)
-assert q.privacy_loss(1).allows(0., 0.)
+assert q.privacy_loss(1).fits(dp.PrivacyBudget(approx_dp=(0., 0.)))
 def fail_release(_):
     raise ValueError("postprocessing failed")
 try:
@@ -510,25 +510,26 @@ except ValueError:
 else:
     raise AssertionError("expected postprocessing failure")
 q(dp.m.make_laplace(domain, metric, scale=4.))
-assert q.privacy_loss(1).allows(0.75, 0.)
-assert not q.privacy_loss(1).allows(0.74, 0.)
-assert q.privacy_loss(2).allows(1.5, 0.)
-assert odo(-4).privacy_loss(2).allows(0., 0.)
+assert q.privacy_loss(1).fits(dp.PrivacyBudget(approx_dp=(0.75, 0.)))
+assert not q.privacy_loss(1).fits(dp.PrivacyBudget(approx_dp=(0.74, 0.)))
+assert q.privacy_loss(2).fits(dp.PrivacyBudget(approx_dp=(1.5, 0.)))
+assert odo(-4).privacy_loss(2).fits(dp.PrivacyBudget(approx_dp=(0., 0.)))
 # A Gaussian contributes exact concentrated/Rényi cost without a pure bound.
 q(dp.m.make_gaussian(domain, metric, scale=2.))
 loss = q.privacy_loss(1)
-assert not loss.allows(100., 0.)
-assert loss.allows_zcdp(0.28125)
-assert loss.allows(dp.PrivacyBudget(renyiDP=(4, 1.125, 0)))
+assert isinstance(loss, dp.RealizedPrivacyLoss) and not hasattr(loss, "epsilon")
+assert not loss.fits(dp.PrivacyBudget(approx_dp=(100., 0.)))
+assert loss.fits(dp.PrivacyBudget(zCDP=(0.28125, 0.)))
+assert loss.fits(dp.PrivacyBudget(renyiDP=(4, 1.125, 0)))
 
 # A filter wraps the odometer's admission rule, preserving loss queries.
 budget = dp.PrivacyBudget(renyiDP=(4, 2.5, 0))
 filt = dp.c.make_privacy_filter(odo, 1, budget)
 assert filt.map(0).allows(budget)
 q = filt(-4)
-assert q.privacy_loss(1).allows(0., 0.)
+assert q.privacy_loss(1).fits(dp.PrivacyBudget(approx_dp=(0., 0.)))
 q(dp.m.make_gaussian(domain, metric, scale=1.))
-assert q.privacy_loss(1).allows(dp.PrivacyBudget(renyiDP=(4, 2., 0)))
+assert q.privacy_loss(1).fits(dp.PrivacyBudget(renyiDP=(4, 2., 0)))
 try:
     q(dp.m.make_gaussian(domain, metric, scale=1.))
 except dp.OpenDPException as exc:
@@ -536,8 +537,8 @@ except dp.OpenDPException as exc:
 else:
     raise AssertionError("filter exceeded its cap")
 q(dp.m.make_gaussian(domain, metric, scale=2.))
-assert q.privacy_loss(1).allows(budget)
-assert not q.privacy_loss(1).allows(dp.PrivacyBudget(renyiDP=(4, 2.49, 0)))
+assert q.privacy_loss(1).fits(budget)
+assert not q.privacy_loss(1).fits(dp.PrivacyBudget(renyiDP=(4, 2.49, 0)))
 try:
     dp.c.make_privacy_filter(dp.c.make_fully_adaptive_composition(domain, metric, 1), 2, budget)
 except dp.OpenDPException:
