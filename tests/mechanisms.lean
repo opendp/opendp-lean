@@ -893,3 +893,19 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       decide (0 < a.delta ∧ a.delta < 1)) &&
       (m.map ((2,6,5) : Nat × Nat × Nat)).forward.approxDP.isNone do
     throw (IO.userError "threshold Laplace certificate")
+
+-- At zero scale the constructor preserves deterministic thresholding and
+-- certifies equivalent maps even when only one component forces equality.
+#eval show IO Unit from do
+  letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+  let domain : MapDomain (IntDomain Nat) (IntDomain Int) := ⟨{},{}⟩
+  let metric : L01InfDistance (AbsoluteDistance Float) := ⟨.unit⟩
+  match makeIntegerLaplaceThresholdFloat (K := IntDomain Nat) (A := Int) (Q := Float) domain metric 0 3 with
+  | none => throw (IO.userError "zero threshold scale rejected")
+  | some m =>
+    unless (m.eval ([(9,3),(1,4),(4,0)] : List (Nat × Int))).logical [42] == some (([(1,4)] : List (Nat × Int)),[42]) &&
+        (epsilon (m.map ((0,Float.inf,Float.inf) : Nat × Float × Float))).toNatBits == 0 &&
+        (epsilon (m.map ((2,0.5,Float.inf) : Nat × Float × Float))).toNatBits == 0 &&
+        (epsilon (m.map ((2,Float.inf,0.5) : Nat × Float × Float))).toNatBits == 0 &&
+        (m.map ((1,1,1) : Nat × Float × Float)).forward.approxDP.isNone do
+      throw (IO.userError "zero threshold scale semantics")
