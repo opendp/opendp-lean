@@ -520,7 +520,7 @@ run_cmd do
     max 0 (1/3-t*(2/3)) + max 0 (2/3-t*(1/3))
   let some a := OpenDP.PLD.State.ofSamples g samples
     | throw (IO.userError "randomized-response PLD construction")
-  unless a.masses == [0,0,2^64,0,2*2^64,0,0] &&
+  unless a.masses == #[0,0,2^64,0,2*2^64,0,0] &&
       a.deltaAt false 1 == 1/3 && a.deltaAt true 1 == 1/3 do
     throw (IO.userError s!"randomized-response grid {a.masses}")
   let b := a.compose a
