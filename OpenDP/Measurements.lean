@@ -14,3 +14,5 @@ public import OpenDP.Measurements.PoissonRenyi
 public import OpenDP.Measurements.CanonicalAlgebra
 public import OpenDP.Measurements.PoissonMixture
 public import OpenDP.Measurements.ALP
+
+public import OpenDP.Measurements.PoissonIntegerNumerics

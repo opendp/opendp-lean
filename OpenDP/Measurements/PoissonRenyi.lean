@@ -379,27 +379,21 @@ theorem poissonMomentTwo_bound (q : Rat) (p r : Law B)
 /-- Ordered moments of the two actual releases on a population and
     its extension by one record. Uniform child certificates are only
     used on valid sampled populations. -/
-theorem poissonRelease_neighbor_moment [Domain D]
+theorem poissonRelease_neighbor_parts [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (a : ℝ) (ha : 1 < a) (M : ℝ≥0∞)
-    (hM : ∀ u v, Domain.member m.inputDomain u → Domain.member m.inputDomain v →
-      SymmetricClose u v 1 → (∑' y, (m.eval u).law y^a*(m.eval v).law y^(1-a)) ≤ M)
-    (N : ℝ≥0∞)
-    (hAmp : ∀ p r : Law B, p.IsProbability → r.IsProbability →
-      (∑' y, r y^a*p y^(1-a)) ≤ M → (∑' y, p y^a*r y^(1-a)) ≤ M →
-      (∑' y, (Law.mixture ((num : Rat)/den) p r) y^a*p y^(1-a)) ≤ N ∧
-      (∑' y, p y^a*(Law.mixture ((num : Rat)/den) p r) y^(1-a)) ≤ N)
     (x : Domain.Carrier D) (xs : List (Domain.Carrier D))
     (hx : Domain.member m.inputDomain.elementDomain x)
     (hxs : Domain.member m.inputDomain xs) :
     let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
-    let r : Law B := ((poissonSample num den hd hn (x::xs)).bind m.eval).law
-    (∑' y, r y^a*p y^(1-a)) ≤ N ∧
-      (∑' y, p y^a*r y^(1-a)) ≤ N := by
+    let r : Law B := ((poissonSample num den hd hn xs).bind (fun u => m.eval (x::u))).law
+    p.IsProbability ∧ r.IsProbability ∧
+      ∀ (a : ℝ) (_ha : 1 < a) (M : ℝ≥0∞),
+        (∀ u v, Domain.member m.inputDomain u → Domain.member m.inputDomain v →
+          SymmetricClose u v 1 → (∑' y, (m.eval u).law y^a*(m.eval v).law y^(1-a)) ≤ M) →
+        (∑' y, r y^a*p y^(1-a)) ≤ M ∧ (∑' y, p y^a*r y^(1-a)) ≤ M := by
   dsimp only
-  let rate : Rat := (num : Rat)/den
   have hcons (u : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u) :
       Domain.member m.inputDomain (x::u) := by
     refine ⟨by simp [hsize],?_⟩
@@ -423,6 +417,8 @@ theorem poissonRelease_neighbor_moment [Domain D]
   have hnorm' (u : List (Domain.Carrier D))
       (hu : (poissonSample num den hd hn xs).law u ≠ 0) : (m.eval (x::u)).Normalized :=
     m.normalized _ (hcons u (hbase u hu))
+  refine ⟨hp,hr,?_⟩
+  intro a ha M hM
   have hrp : (∑' y, r y^a*p y^(1-a)) ≤ M := by
     apply poissonRelease_moment_le num den hd hn xs (fun u => m.eval (x::u)) m.eval
       hnorm' hnorm a ha M
@@ -437,10 +433,32 @@ theorem poissonRelease_neighbor_moment [Domain D]
     have hc : SymmetricClose u (x::u) 1 :=
       ⟨u,[],[x],by simp,by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp⟩
     exact hM _ _ (hbase u hu) (hcons u (hbase u hu)) hc
+  exact ⟨hrp,hpr⟩
+
+theorem poissonRelease_neighbor_moment [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (a : ℝ) (ha : 1 < a) (M : ℝ≥0∞)
+    (hM : ∀ u v, Domain.member m.inputDomain u → Domain.member m.inputDomain v →
+      SymmetricClose u v 1 → (∑' y, (m.eval u).law y^a*(m.eval v).law y^(1-a)) ≤ M)
+    (N : ℝ≥0∞)
+    (hAmp : ∀ p r : Law B, p.IsProbability → r.IsProbability →
+      (∑' y, r y^a*p y^(1-a)) ≤ M → (∑' y, p y^a*r y^(1-a)) ≤ M →
+      (∑' y, (Law.mixture ((num : Rat)/den) p r) y^a*p y^(1-a)) ≤ N ∧
+      (∑' y, p y^a*(Law.mixture ((num : Rat)/den) p r) y^(1-a)) ≤ N)
+    (x : Domain.Carrier D) (xs : List (Domain.Carrier D))
+    (hx : Domain.member m.inputDomain.elementDomain x)
+    (hxs : Domain.member m.inputDomain xs) :
+    let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
+    let r : Law B := ((poissonSample num den hd hn (x::xs)).bind m.eval).law
+    (∑' y, r y^a*p y^(1-a)) ≤ N ∧
+      (∑' y, p y^a*r y^(1-a)) ≤ N := by
+  dsimp only
   rw [poissonRelease_cons_mixture]
-  change (∑' y, (Law.mixture rate p r) y^a*p y^(1-a)) ≤ N ∧
-    (∑' y, p y^a*(Law.mixture rate p r) y^(1-a)) ≤ N
-  exact hAmp p r hp hr hrp hpr
+  obtain ⟨hp,hr,hparts⟩ := poissonRelease_neighbor_parts m hsize num den hd hn x xs hx hxs
+  obtain ⟨hrp,hpr⟩ := hparts a ha M hM
+  exact hAmp _ _ hp hr hrp hpr
 
 /-- Transfer a relation on release laws from a single insertion/deletion
     and reflexive pairs to all unit symmetric-distance pairs. -/

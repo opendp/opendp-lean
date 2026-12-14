@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Measurements.Poisson
 public import OpenDP.Measurements.PoissonMixture
+public import OpenDP.Measurements.PoissonIntegerNumerics
 public import OpenDP.Measurements.AmplificationNumerics
 public import OpenDP.Reporting
 public meta import Mathlib.Tactic.Ring
@@ -424,7 +425,7 @@ def poissonRenyiCertificate (g : DirectionalGuarantee) (q : Rat) (n : Nat) :
     Option RenyiRepresentation :=
   if n = 1 then
     match g.exactRenyi with
-    | some c => some ⟨poissonRenyiCurve q c,0,none⟩
+    | some c => some ⟨poissonExactRenyiCurve g q c,0,none⟩
     | none => do
       let b ← g.compositionRenyi
       if 0 ≤ b.delta ∧ b.delta < 1 then
@@ -511,11 +512,11 @@ theorem poissonMap_sound [Domain D]
               hvalid.1 hvalid.2 u v hu hv (hunit ▸ hdist)
           · simp [poissonRenyiCertificate,hunit,hc,hb',hvalid] at hb
       | some c =>
-        have he : (⟨poissonRenyiCurve q c,0,none⟩ : RenyiRepresentation) = b := by
+        have he : (⟨poissonExactRenyiCurve g q c,0,none⟩ : RenyiRepresentation) = b := by
           simpa [poissonRenyiCertificate,hunit,hc] using hb
         rw [← he]
         have hd' : SymmetricClose u v 1 := hunit ▸ hdist
-        have hs := poissonRenyiCurve_sound m hsize num den hd hn hzero c hc u v hu hv hd'
+        have hs := poissonExactRenyiCurve_sound m hsize num den hd hn hzero c hc u v hu hv hd'
         refine ⟨le_rfl,by change (0 : Rat) ≤ 1; decide,?_⟩
         simpa [RenyiRepresentation.Holds,WithMixture] using hs
     · simp [poissonRenyiCertificate,hunit] at hb
