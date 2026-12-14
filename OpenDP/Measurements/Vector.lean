@@ -309,53 +309,6 @@ def makeVectorGaussianFloat [LE A] [IntegerCarrier A] (domain : VectorDomain (In
     some (makeVectorGaussian domain metric s.num.toNat s.den h s.den_pos)
   else none
 
-private theorem floatCoordinate_point (scale : Rat) (hs : 0 < scale)
-    (a b : Float) (h : (floatCoordinateRadius a b).isSome = true) (z : Numerics.Binary64) :
-    (floatRelease false scale a).law z ≤
-      ENNReal.ofReal (Real.exp ((floatCoordinateCost a b / scale : Rat) : ℝ)) *
-        (floatRelease false scale b).law z := by
-  unfold floatCoordinateRadius at h
-  cases ha : decodeFloat a <;> cases hb : decodeFloat b
-  · simp only [ha,hb] at h
-    split at h
-    next he =>
-      have hab : Numerics.ofFloat a = Numerics.ofFloat b := by
-        unfold Numerics.ofFloat
-        rw [he]
-      simp [floatRelease,ha,hb,hab,floatCoordinateCost,floatCoordinateRadius,he]
-    next => contradiction
-  · simp [ha,hb] at h
-  · simp [ha,hb] at h
-  · rename_i x y
-    have hp := Sampler.continuousLaplace_point x y scale (ne_of_gt hs) z
-    have hs' : 0 < (scale : ℝ) := by exact_mod_cast hs
-    simp only [floatRelease,ha,hb,floatCoordinateCost,floatCoordinateRadius,Option.getD_some]
-    push_cast
-    rw [abs_div,abs_of_pos hs'] at hp
-    exact hp
-
-private theorem floatCoordinate_zCDP (scale : Rat) (hs : 0 < scale)
-    (a b : Float) (h : (floatCoordinateRadius a b).isSome = true) :
-    ZCDP.Holds (floatCoordinateCost a b ^ 2 / (2*scale^2))
-      (floatRelease true scale a).law (floatRelease true scale b).law := by
-  unfold floatCoordinateRadius at h
-  cases ha : decodeFloat a <;> cases hb : decodeFloat b
-  · simp only [ha,hb] at h
-    split at h
-    next he =>
-      have hab : Numerics.ofFloat a = Numerics.ofFloat b := by
-        unfold Numerics.ofFloat
-        rw [he]
-      simp only [floatRelease,ha,hb,hab,floatCoordinateCost,floatCoordinateRadius,he,ite_true,
-        Option.getD_some]
-      exact same_pure_zCDP _ _ (by positivity)
-    next => contradiction
-  · simp [ha,hb] at h
-  · simp [ha,hb] at h
-  · rename_i x y
-    simp only [floatRelease,ha,hb,floatCoordinateCost,floatCoordinateRadius,Option.getD_some, sq_abs]
-    exact Sampler.continuousGaussian_zCDP x y scale (ne_of_gt hs)
-
 private theorem vectorFloatLaplace_bound (scale : Rat) (hs : 0 < scale)
     (x y : List Float) (d : Rat) (hd : 0 ≤ d)
     (hlen : x.length = y.length) (hc : floatVectorCompatible x y)

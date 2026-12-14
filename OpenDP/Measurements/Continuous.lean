@@ -127,6 +127,54 @@ theorem same_pure_zCDP (a : Numerics.Binary64) (rho : Rat) (hr : 0 ≤ rho) :
     _ ≤ Real.exp ((rho : ℝ)*alpha*(alpha-1)) :=
       Real.exp_le_exp.mpr (mul_nonneg (mul_nonneg (by exact_mod_cast hr) (by linarith)) (by linarith))
 
+theorem floatCoordinate_point (scale : Rat) (hs : 0 < scale)
+    (a b : Float) (h : (floatCoordinateRadius a b).isSome = true) (z : Numerics.Binary64) :
+    (floatRelease false scale a).law z ≤
+      ENNReal.ofReal (Real.exp ((floatCoordinateCost a b / scale : Rat) : ℝ)) *
+        (floatRelease false scale b).law z := by
+  unfold floatCoordinateRadius at h
+  cases ha : decodeFloat a <;> cases hb : decodeFloat b
+  · simp only [ha,hb] at h
+    split at h
+    next he =>
+      have hab : Numerics.ofFloat a = Numerics.ofFloat b := by
+        unfold Numerics.ofFloat
+        rw [he]
+      simp [floatRelease,ha,hb,hab,floatCoordinateCost,floatCoordinateRadius,he]
+    next => contradiction
+  · simp [ha,hb] at h
+  · simp [ha,hb] at h
+  · rename_i x y
+    have hp := Sampler.continuousLaplace_point x y scale (ne_of_gt hs) z
+    have hs' : 0 < (scale : ℝ) := by exact_mod_cast hs
+    simp only [floatRelease,ha,hb,floatCoordinateCost,floatCoordinateRadius,Option.getD_some]
+    push_cast
+    rw [abs_div,abs_of_pos hs'] at hp
+    exact hp
+
+theorem floatCoordinate_zCDP (scale : Rat) (hs : 0 < scale)
+    (a b : Float) (h : (floatCoordinateRadius a b).isSome = true) :
+    ZCDP.Holds (floatCoordinateCost a b ^ 2 / (2*scale^2))
+      (floatRelease true scale a).law (floatRelease true scale b).law := by
+  unfold floatCoordinateRadius at h
+  cases ha : decodeFloat a <;> cases hb : decodeFloat b
+  · simp only [ha,hb] at h
+    split at h
+    next he =>
+      have hab : Numerics.ofFloat a = Numerics.ofFloat b := by
+        unfold Numerics.ofFloat
+        rw [he]
+      simp only [floatRelease,ha,hb,hab,floatCoordinateCost,floatCoordinateRadius,he,ite_true,
+        Option.getD_some]
+      exact same_pure_zCDP _ _ (by positivity)
+    next => contradiction
+  · simp [ha,hb] at h
+  · simp [ha,hb] at h
+  · rename_i x y
+    simp only [floatRelease,ha,hb,floatCoordinateCost,floatCoordinateRadius,Option.getD_some, sq_abs]
+    exact Sampler.continuousGaussian_zCDP x y scale (ne_of_gt hs)
+
+/-- Scalar and vector mechanisms use the same exact coordinate bounds. -/
 theorem continuousFloatMap_sound (gaussian : Bool) (scale : Rat)
     (hs : 0 < scale) (x y d : Float) (h : floatAbsoluteClose x y d) :
     (continuousFloatMap gaussian scale d).Holds
@@ -137,41 +185,40 @@ theorem continuousFloatMap_sound (gaussian : Bool) (scale : Rat)
     constructor <;> repeat' first | constructor | intro b hb; contradiction
   | some q =>
     rw [floatAbsoluteClose,hd] at h
-    obtain ⟨hq,hxy⟩ := h
-    cases hx : decodeFloat x <;> cases hy : decodeFloat y
-    · simp only [hx,hy] at hxy
-      have he : Numerics.ofFloat x = Numerics.ofFloat y := by
-        unfold Numerics.ofFloat
-        rw [hxy]
-      simp only [continuousFloatMap,hd,floatRelease,hx,hy,he]
-      cases gaussian
-      · simp only [Bool.false_eq_true,ite_false]
-        have hp : MaxDivergence.Holds (Numerics.roundUp (q/scale))
-            (Sampler.pure (Numerics.ofFloat y)).law (Sampler.pure (Numerics.ofFloat y)).law := by
-          apply MaxDivergence.of_exp_bound (q/scale) (div_nonneg hq hs.le)
-          intro event
-          have h1 : 1 ≤ ENNReal.ofReal (Real.exp (((q/scale : Rat) : ℝ))) := by
-            rw [← ENNReal.ofReal_one,← Real.exp_zero]
-            exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by exact_mod_cast div_nonneg hq hs.le))
-          simpa only [one_mul] using mul_le_mul' h1 (le_refl (Law.mass (Sampler.pure (Numerics.ofFloat y)).law event))
-        exact PrivacyGuarantee.pureDP_sound _ _ _ hp hp
-      · simp only [ite_true]
-        have hp := same_pure_zCDP (Numerics.ofFloat y) (q^2/(2*scale^2)) (by positivity)
-        exact PrivacyGuarantee.zCDP_sound _ _ _ hp hp
-    · simp [hx,hy] at hxy
-    · simp [hx,hy] at hxy
-    · rename_i a b
-      simp only [hx,hy] at hxy
-      simp only [continuousFloatMap,hd,floatRelease,hx,hy]
-      cases gaussian
-      · simp only [Bool.false_eq_true,ite_false]
-        exact PrivacyGuarantee.pureDP_sound _ _ _
-          (continuousLaplace_bound scale hs a b q hxy)
-          (continuousLaplace_bound scale hs b a q (by rwa [abs_sub_comm]))
-      · simp only [ite_true]
-        exact PrivacyGuarantee.zCDP_sound _ _ _
-          (continuousGaussian_bound scale hs a b q hxy)
-          (continuousGaussian_bound scale hs b a q (by rwa [abs_sub_comm]))
+    obtain ⟨hq,hc,hr⟩ := h
+    have hcr : (floatCoordinateRadius y x).isSome = true := by
+      rwa [floatCoordinateRadius_comm]
+    have hrr : floatCoordinateCost y x ≤ q := by rwa [floatCoordinateCost_comm]
+    cases gaussian
+    · simp only [continuousFloatMap,hd,Bool.false_eq_true,ite_false]
+      have bound (a b : Float) (hc : (floatCoordinateRadius a b).isSome = true)
+          (hr : floatCoordinateCost a b ≤ q) :
+          MaxDivergence.Holds (Numerics.roundUp (q/scale))
+            (floatRelease false scale a).law (floatRelease false scale b).law := by
+        apply MaxDivergence.of_exp_bound (q/scale) (div_nonneg hq hs.le)
+        intro event
+        apply Law.mass_le_mul
+        intro z
+        apply (floatCoordinate_point scale hs a b hc z).trans
+        apply mul_le_mul' _ le_rfl
+        apply ENNReal.ofReal_le_ofReal
+        apply Real.exp_le_exp.mpr
+        exact_mod_cast div_le_div_of_nonneg_right hr hs.le
+      exact PrivacyGuarantee.pureDP_sound _ _ _ (bound x y hc hr) (bound y x hcr hrr)
+    · simp only [continuousFloatMap,hd,ite_true]
+      have bound (a b : Float) (hc : (floatCoordinateRadius a b).isSome = true)
+          (hr : floatCoordinateCost a b ≤ q) :
+          ZCDP.Holds (q^2/(2*scale^2))
+            (floatRelease true scale a).law (floatRelease true scale b).law := by
+        have hcost := floatCoordinate_zCDP scale hs a b hc
+        apply ZCDP.weaken _ _ _ _ hcost
+        apply div_le_div_of_nonneg_right _ (by positivity)
+        have hn : 0 ≤ floatCoordinateCost a b := by
+          unfold floatCoordinateCost floatCoordinateRadius
+          cases decodeFloat a <;> cases decodeFloat b <;> simp
+          split <;> simp
+        nlinarith
+      exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y hc hr) (bound y x hcr hrr)
 
 /-- The public carrier and sensitivity type are binary64. Only the
     arithmetic inside the privacy certificate decodes to rationals. -/
