@@ -426,38 +426,6 @@ theorem budgetFilter_run_moment (reply : X → Q → Law A)
       linarith
     · simp [pureDPCharge,hc,he] at h
 
-/-- Fixed slots spend their declared cost on acceptance, regardless of
-    how much of that allocation the query actually uses. -/
-theorem fixedSlot_view_moment (reply : X → Q → Law A)
-    (hreply : ∀ x q, (reply x q).IsProbability)
-    (admit : Rat → Q → Bool) (slots : List Rat) (hslots : ∀ e ∈ slots, 0 ≤ e)
-    (x y : X) (alpha scale : ℝ) (ha : 1 < alpha) (hs : 0 ≤ scale)
-    (hcost : ∀ e q, admit e q = true →
-      (∑' a, reply x q a^alpha * reply y q a^(1-alpha)) ≤
-        ENNReal.ofReal (Real.exp (scale*(e : ℝ))))
-    (analyst : Analyst Q (Option A)) (n : Nat) :
-    (∑' out, (fixedSlotProtocol reply hreply admit slots).view x analyst n out^alpha *
-      (fixedSlotProtocol reply hreply admit slots).view y analyst n out^(1-alpha)) ≤
-      ENNReal.ofReal (Real.exp (scale*(slots.sum : ℝ))) := by
-  change (∑' out,
-    ((Law.dirac slots).bind fun s => (fixedSlotProtocol reply hreply admit slots).run x analyst n s []) out^alpha *
-    ((Law.dirac slots).bind fun s => (fixedSlotProtocol reply hreply admit slots).run y analyst n s []) out^(1-alpha)) ≤ _
-  simp only [Law.dirac_bind]
-  apply budgetProtocol_run_moment reply hreply (fixedSlotCharge admit)
-    slots (fun s => (s.sum : ℝ)) (fun s => ∀ e ∈ s, 0 ≤ e)
-    (fun s h => by exact_mod_cast sum_nonneg_slots s h)
-    x y alpha scale ha hs _ analyst n slots hslots []
-  intro r q next hr h
-  cases r with
-  | nil => simp [fixedSlotCharge] at h
-  | cons e rest =>
-    by_cases he : admit e q = true
-    · have hn : rest = next := by simpa [fixedSlotCharge,he] using h
-      subst next
-      refine ⟨(e : ℝ),fun u hu => hr u (by simp [hu]),?_,hcost e q he⟩
-      simp [List.sum_cons,Rat.cast_add]
-    · simp [fixedSlotCharge,he] at h
-
 open FloatLib.Floats.Formats.BinaryInterchange
 
 /-- The same upward-rounded addition used in independent accounting also
@@ -933,14 +901,6 @@ theorem fixedApproxRenyi_run (reply : X → Q → Law A)
     analyst n r hr history
   exact WithMixture.imp _ _ _ _ _ h (fun pg qg hm => hm (alpha : ℝ) rfl)
 
-def fixedRenyiAllows (order : Numerics.Binary64) (cap : Rat) (g : PrivacyGuarantee) : Bool :=
-  let g := g.withPureZCDP
-  g.forward.allowsRenyiAt order cap 0 && g.reverse.allowsRenyiAt order cap 0
-
-def fixedRenyiMap (order : Numerics.Binary64) (covers : T → Bool) (slots : List Rat) (d : T) :
-    Option PrivacyGuarantee :=
-  exactRDPFilterMap #[order] ⟨#[slots.sum],rfl⟩ covers d
-
 section
 variable [Domain D] [Metric K] [MetricSpace D K]
 
@@ -952,26 +912,28 @@ noncomputable def makeRenyiAdaptiveComposition (domain : D) (metric : K)
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (order : Numerics.Binary64) (alpha : Rat)
     (ha : Model.toRat? order = some alpha) (ha1 : 1 < alpha)
-    (slots : List Rat) (hs : ∀ e ∈ slots, 0 ≤ e) :
+    (slots : List (Rat × Rat)) (hs : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1) :
     InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
   let reply := fun (x : ValidInput domain) (q : CompatibleQuery domain metric A) => (q.val.eval x.val).law
   let hreply := measurementFilter_normalized (A := A) domain metric
-  let admit := fun e (q : CompatibleQuery domain metric A) => fixedRenyiAllows order e (q.val.map dIn)
+  let admit := fun e (q : CompatibleQuery domain metric A) => fixedApproxRenyiAllows order e (q.val.map dIn)
   let p := fixedSlotProtocol reply hreply admit slots
   { inputDomain := domain
     inputMetric := metric
     inputCompatible := hc
     protocol := p
-    map := fixedRenyiMap order covers slots
+    map := fixedApproxRenyiMap order covers slots
     private' := by
       intro x y d g hxy hg
       by_cases hd : covers d = true
-      · let t := renyiCapTable #[order] ⟨#[slots.sum],rfl⟩
+      · let total := scalarMixtureTotal slots
+        let t := { renyiCapTable #[order] ⟨#[total.1],rfl⟩ with delta := total.2 }
         have he : PrivacyGuarantee.symmetric {renyi := some t.representation} = g := by
-          simpa [fixedRenyiMap,exactRDPFilterMap,hd,t] using hg
+          simpa [fixedApproxRenyiMap,hd,t,total] using hg
         subst g
-        have hcost (e : Rat) (q : CompatibleQuery domain metric A) (he : admit e q = true) :
-            RenyiAt alpha e (reply x q) (reply y q) ∧ RenyiAt alpha e (reply y q) (reply x q) := by
+        have hcost (e : Rat × Rat) (q : CompatibleQuery domain metric A) (he : admit e q = true) :
+            WithMixture e.2 (reply x q) (reply y q) (RenyiAt alpha e.1) ∧
+            WithMixture e.2 (reply y q) (reply x q) (RenyiAt alpha e.1) := by
           have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
             rw [q.property.1,q.property.2]
             exact hcover d x.val y.val hd hxy
@@ -979,45 +941,57 @@ noncomputable def makeRenyiAdaptiveComposition (domain : D) (metric : K)
             (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
           let g := (q.val.map dIn).withPureZCDP
           have hg' := (q.val.map dIn).withPureZCDP_sound _ _ hp (hreply x q) (hreply y q)
-          have hb : g.forward.allowsRenyiAt order e 0 = true ∧
-              g.reverse.allowsRenyiAt order e 0 = true := by
-            simpa [admit,fixedRenyiAllows,g] using he
+          have hb : g.forward.allowsRenyiAt order e.1 e.2 = true ∧
+              g.reverse.allowsRenyiAt order e.1 e.2 = true := by
+            simpa [admit,fixedApproxRenyiAllows,g] using he
           constructor
-          · simpa [WithMixture] using (g.forward.allowsRenyiAt_sound order alpha e 0
+          · exact (g.forward.allowsRenyiAt_sound order alpha e.1 e.2
               _ _ hg'.1 (hreply x q) (hreply y q) ha ha1 hb.1)
-          · simpa [WithMixture] using (g.reverse.allowsRenyiAt_sound order alpha e 0
+          · exact (g.reverse.allowsRenyiAt_sound order alpha e.1 e.2
               _ _ hg'.2 (hreply y q) (hreply x q) ha ha1 hb.2)
-        have ha' : (1 : ℝ) < (alpha : ℝ) := by exact_mod_cast ha1
         have htable (u v : Law (History (CompatibleQuery domain metric A) (Option A)))
-            (hu : u.IsProbability) (hv : v.IsProbability) (hm : RenyiAt alpha slots.sum u v) :
+            (hu : u.IsProbability) (hv : v.IsProbability)
+            (hm : WithMixture total.2 u v (RenyiAt alpha total.1)) :
             t.Holds u v := by
-          apply renyiCapTable_sound _ _ u v hu hv
-          · intro i
-            have hi : i.val = 0 := by
-              have h : i.val < 1 := i.isLt
-              omega
-            simpa [hi] using sum_nonneg_slots slots hs
-          · intro i a hai _
-            have hi : i.val = 0 := by
-              have h : i.val < 1 := i.isLt
-              omega
-            have hae : a = alpha := by
-              have hh : Model.toRat? order = some a := by simpa [hi] using hai
-              exact Option.some.inj (hh.symm.trans ha)
-            subst a
-            simpa [RenyiAt,hi] using hm
+          apply WithMixture.imp _ _ _ _ _
+            (WithMixture.withProbability _ _ _ _ hm hu hv)
+          intro pg qg hgood
+          have hcore := renyiCapTable_sound #[order] ⟨#[total.1],rfl⟩ pg qg
+            hgood.1 hgood.2.1 (by
+              intro i
+              have hi : i.val = 0 := by
+                have h : i.val < 1 := i.isLt
+                omega
+              simpa [hi,total] using (scalarMixtureTotal_valid slots hs).1) (by
+              intro i a hai _
+              have hi : i.val = 0 := by
+                have h : i.val < 1 := i.isLt
+                omega
+              have hae : a = alpha := by
+                have hh : Model.toRat? order = some a := by simpa [hi] using hai
+                exact Option.some.inj (hh.symm.trans ha)
+              subst a
+              simpa [RenyiAt,hi] using hgood.2.2)
+          simpa [RenyiTable.Holds,RenyiTable.representation,RenyiRepresentation.Holds,
+            renyiCapTable,t,WithMixture] using hcore
         intro analyst n
         have hf := htable (p.view x analyst n) (p.view y analyst n)
-          (p.view_probability x analyst n) (p.view_probability y analyst n)
-          (fixedSlot_view_moment reply hreply admit slots hs x y (alpha : ℝ) ((alpha : ℝ)-1)
-            ha' (sub_nonneg.mpr ha'.le) (fun e q h => (hcost e q h).1) analyst n)
+          (p.view_probability x analyst n) (p.view_probability y analyst n) (by
+            change WithMixture total.2 ((Law.dirac slots).bind fun s => p.run x analyst n s [])
+              ((Law.dirac slots).bind fun s => p.run y analyst n s []) (RenyiAt alpha total.1)
+            simp only [Law.dirac_bind]
+            exact fixedApproxRenyi_run reply hreply admit slots alpha ha1 x y
+              (fun e q h => (hcost e q h).1) analyst n slots hs [])
         have hr := htable (p.view y analyst n) (p.view x analyst n)
-          (p.view_probability y analyst n) (p.view_probability x analyst n)
-          (fixedSlot_view_moment reply hreply admit slots hs y x (alpha : ℝ) ((alpha : ℝ)-1)
-            ha' (sub_nonneg.mpr ha'.le) (fun e q h => (hcost e q h).2) analyst n)
+          (p.view_probability y analyst n) (p.view_probability x analyst n) (by
+            change WithMixture total.2 ((Law.dirac slots).bind fun s => p.run y analyst n s [])
+              ((Law.dirac slots).bind fun s => p.run x analyst n s []) (RenyiAt alpha total.1)
+            simp only [Law.dirac_bind]
+            exact fixedApproxRenyi_run reply hreply admit slots alpha ha1 y x
+              (fun e q h => (hcost e q h).2) analyst n slots hs [])
         simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
           OptionalHolds,RenyiTable.Holds] using And.intro hf hr
-      · simp [fixedRenyiMap,exactRDPFilterMap,hd] at hg }
+      · simp [fixedApproxRenyiMap,hd] at hg }
 
 end
 
