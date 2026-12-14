@@ -104,16 +104,29 @@ inductive DomainKey where
   | f32List
   deriving DecidableEq
 
+/-- Public numerical distance dtypes, independent of metric geometry. -/
+inductive NumericDType where
+  | nat
+  | f64
+  | f32
+  deriving DecidableEq
+
+abbrev NumericDType.code : NumericDType → Code
+  | .nat => .nat
+  | .f64 => .float
+  | .f32 => .float32
+
+@[reducible] instance (q : NumericDType) : ExactRatCast q.code.denote := by
+  cases q <;> infer_instance
+
 inductive MetricKey where
-  | absoluteNat
-  | absoluteFloat
+  | absolute (q : NumericDType)
   | absoluteRat
   | directional
   | length
   | symmetric
-  | l1Nat
-  | l1Float
-  | l2Float
+  | l1 (q : NumericDType)
+  | l2 (q : NumericDType)
   | lInfNat (monotonic : Bool)
   | lInfFloat (monotonic : Bool)
   | discrete
@@ -242,35 +255,40 @@ abbrev registerMetric (M : Type) [mi : Metric M] [me : DecidableEq M]
   ⟨M,mi,me,distance,hd,tag,value⟩
 
 abbrev MetricKey.spec : MetricKey → MetricSpec
-  | .absoluteNat => registerMetric (AbsoluteDistance Nat) .nat rfl 0 .unit
-  | .absoluteFloat => registerMetric (AbsoluteDistance Float) .float rfl 8 .unit
+  | .absolute q => registerMetric (AbsoluteDistance q.code.denote) q.code rfl
+      (match q with | .nat => 0 | .f64 => 8 | .f32 => 15) .unit
   | .absoluteRat => registerMetric (AbsoluteDistance Rat) .radius rfl 10 .unit
   | .directional => registerMetric DirectionalDistance (.pair .nat .nat) rfl 1 .unit
   | .length => registerMetric LengthDistance .nat rfl 2 .unit
   | .symmetric => registerMetric SymmetricDistance .nat rfl 7 .unit
-  | .l1Nat => registerMetric (L1Distance Nat) .nat rfl 4 .unit
-  | .l1Float => registerMetric (L1Distance Float) .float rfl 9 .unit
-  | .l2Float => registerMetric (L2Distance Float) .float rfl 5 .unit
+  | .l1 q => registerMetric (L1Distance q.code.denote) q.code rfl
+      (match q with | .nat => 4 | .f64 => 9 | .f32 => 16) .unit
+  | .l2 q => registerMetric (L2Distance q.code.denote) q.code rfl
+      (match q with | .nat => 17 | .f64 => 5 | .f32 => 18) .unit
   | .lInfNat b => registerMetric (LInfDistance Nat) .nat rfl (if b then 12 else 11) ⟨b⟩
   | .lInfFloat b => registerMetric (LInfDistance Float) .float rfl (if b then 14 else 13) ⟨b⟩
   | .discrete => registerMetric DiscreteDistance .bool rfl 6 .unit
 
 /-- A single metric selector namespace for every foreign domain constructor. -/
 def MetricKey.ofSelector : UInt8 → Option MetricKey
-  | 0 => some .absoluteNat
+  | 0 => some (.absolute .nat)
   | 1 => some .directional
   | 2 => some .length
-  | 4 => some .l1Nat
-  | 5 => some .l2Float
+  | 4 => some (.l1 .nat)
+  | 5 => some (.l2 .f64)
   | 6 => some .discrete
   | 7 => some .symmetric
-  | 8 => some .absoluteFloat
-  | 9 => some .l1Float
+  | 8 => some (.absolute .f64)
+  | 9 => some (.l1 .f64)
   | 10 => some .absoluteRat
   | 11 => some (.lInfNat false)
   | 12 => some (.lInfNat true)
   | 13 => some (.lInfFloat false)
   | 14 => some (.lInfFloat true)
+  | 15 => some (.absolute .f32)
+  | 16 => some (.l1 .f32)
+  | 17 => some (.l2 .nat)
+  | 18 => some (.l2 .f32)
   | _ => none
 
 abbrev SpaceKey.D (k : SpaceKey) : Type := k.domain.spec.D

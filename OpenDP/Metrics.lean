@@ -11,7 +11,10 @@ namespace OpenDP
 
 /-- The caller selects the representation of the distance independently
     of the data carrier. Existing integer spaces retain their default. -/
-inductive AbsoluteDistance (Q : Type := Nat) where | unit deriving DecidableEq
+inductive AbsoluteDistance (Q : Type := Nat) where | unit
+
+instance {Q : Type} : DecidableEq (AbsoluteDistance Q) := fun
+  | .unit, .unit => isTrue rfl
 
 @[reducible]
 instance {Q : Type} : Metric (AbsoluteDistance Q) := ⟨Q⟩
@@ -136,9 +139,15 @@ instance : MetricSpace BoolDomain DiscreteDistance where
   close _ _ (x : Bool) (y : Bool) (d : Bool) := d = true ∨ x = y
 
 /-- Coordinate distances on equal-length integer vectors. -/
-inductive L1Distance (Q : Type := Nat) where | unit deriving DecidableEq
+inductive L1Distance (Q : Type := Nat) where | unit
+
+instance {Q : Type} : DecidableEq (L1Distance Q) := fun
+  | .unit, .unit => isTrue rfl
 /-- Euclidean distance with a caller-selected radius type. -/
-inductive L2Distance (Q : Type := Float) where | unit deriving DecidableEq
+inductive L2Distance (Q : Type := Float) where | unit
+
+instance {Q : Type} : DecidableEq (L2Distance Q) := fun
+  | .unit, .unit => isTrue rfl
 
 @[reducible]
 instance {Q : Type} : Metric (L1Distance Q) := ⟨Q⟩

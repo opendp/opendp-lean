@@ -34,20 +34,20 @@ example : (SpaceKey.spaceInst ⟨.natList,.symmetric⟩) =
     (inferInstance : MetricSpace (VectorDomain (IntDomain Nat)) SymmetricDistance) := rfl
 
 open OpenDP.Dynamic in
-example : (SpaceKey.spaceInst ⟨.f64Array,.l2Float⟩) =
+example : (SpaceKey.spaceInst ⟨.f64Array,.l2 .f64⟩) =
     (inferInstance : MetricSpace FloatArrayDomain (L2Distance Float)) := rfl
 
 -- New unsigned-vector metrics require no changes to either key registry.
 open OpenDP.Dynamic in
-example : (SpaceKey.spaceInst ⟨.natList,.l1Float⟩) =
+example : (SpaceKey.spaceInst ⟨.natList,.l1 .f64⟩) =
     (inferInstance : MetricSpace (VectorDomain (IntDomain Nat)) (L1Distance Float)) := rfl
 
 -- An unsupported pair cannot furnish the required compatibility proof.
 open OpenDP.Dynamic in
-example (s : PackedSpace) (h : s.kind = ⟨.bool,.l2Float⟩) : False := by
+example (s : PackedSpace) (h : s.kind = ⟨.bool,.l2 .f64⟩) : False := by
   cases s with
   | mk k d m hc =>
-    change k = ⟨.bool,.l2Float⟩ at h
+    change k = ⟨.bool,.l2 .f64⟩ at h
     subst k
     exact hc
 

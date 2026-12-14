@@ -3,10 +3,10 @@ use opendp::{core::Domain, domains::*, metrics::*, transformations::*, measureme
 #[test]
 fn vector_noise() -> Fallible<()> {
     let domain = VectorDomain::new(IntDomain::new_closed((-4_i16, 4))?).with_size(2);
-    let g = then_gaussian(2.).fix(domain.clone(), L2Distance::default())?;
-    assert_eq!(g.input_space()?, (domain.clone(), L2Distance::default()));
-    assert!(make_laplace(domain, L2Distance::default(), 2.).is_err());
-    let identity = make_identity(g.input_space()?.0, L2Distance::default())?;
+    let g = then_gaussian(2.).fix(domain.clone(), L2Distance::<f64>::default())?;
+    assert_eq!(g.input_space()?, (domain.clone(), L2Distance::<f64>::default()));
+    assert!(make_laplace(domain, L2Distance::<f64>::default(), 2.).is_err());
+    let identity = make_identity(g.input_space()?.0, L2Distance::<f64>::default())?;
     let length = make_chain_mt(&g.postprocess(|v| v.len())?, &identity)?;
     let joint = length.pair(&make_chain_pm(|v| v.into_boxed_slice(), &g)?)?;
     let composed = make_composition(&[length, g.postprocess(|v| v.len())?])?;
@@ -63,22 +63,27 @@ fn scalar_float_noise() -> Fallible<()> {
 #[test]
 fn integer_float_sensitivity() -> Fallible<()> {
     let domain = IntDomain::<i64>::default();
-    let metric = AbsoluteDistance::<f64>::default();
+    let metric = AbsoluteDistance::<f32>::default();
     let g = make_gaussian(domain.clone(), metric, 2.)?;
     assert_eq!(g.input_space()?, (domain, metric));
     assert!(g.map(&1.75)?.allows_zcdp((1, 8))?);
     assert!(!g.map(&2.)?.allows_zcdp((1, 8))?);
+    assert!(g.map(&f32::NAN).is_err());
+    assert!(g.map(&-1.).is_err());
+    let identity = make_identity(g.input_space()?.0, metric)?;
+    assert!(identity.check(&1.5, &2.)?);
+    assert!(!identity.check(&2., &1.5)?);
     Ok(())
 }
 
 #[test]
 fn continuous_vector_gaussian() -> Fallible<()> {
     let domain = VectorDomain::new(FloatDomain::<f64>::new(Some((-4., 4.)), false)?).with_size(2);
-    let metric = L2Distance::<f64>::default();
+    let metric = L2Distance::<u64>::default();
     let g = then_gaussian(2.).fix(domain.clone(), metric)?;
     assert_eq!(g.input_space()?, (domain, metric));
-    assert!(g.map(&5.)?.allows_zcdp((25, 8))?);
-    assert!(!g.map(&5.)?.allows_zcdp((3, 1))?);
+    assert!(g.map(&5)?.allows_zcdp((25, 8))?);
+    assert!(!g.map(&5)?.allows_zcdp((3, 1))?);
     assert_eq!(g.invoke(&vec![3., -4.])?.len(), 2);
     Ok(())
 }
@@ -86,7 +91,7 @@ fn continuous_vector_gaussian() -> Fallible<()> {
 #[test]
 fn unsigned_vector_noise() -> Fallible<()> {
     let domain = VectorDomain::new(IntDomain::<u64>::default()).with_size(2);
-    let g = make_gaussian(domain.clone(), L2Distance::default(), 2.)?;
+    let g = make_gaussian(domain.clone(), L2Distance::<f64>::default(), 2.)?;
     assert_eq!(g.input_space()?.0, domain);
     assert!(g.map(&2.)?.allows_zcdp((1, 2))?);
     assert_eq!(g.invoke(&vec![0, u64::MAX])?.len(), 2);
@@ -95,7 +100,7 @@ fn unsigned_vector_noise() -> Fallible<()> {
 
 #[test]
 fn incompatible_space() {
-    assert!(make_identity(BoolDomain, L2Distance::default()).is_err());
+    assert!(make_identity(BoolDomain, L2Distance::<f64>::default()).is_err());
 }
 
 #[test]

@@ -107,6 +107,10 @@ class Metric(IntEnum):
     LINF_MONOTONIC = 12
     LINF_FLOAT = 13
     LINF_FLOAT_MONOTONIC = 14
+    ABSOLUTE_FLOAT32 = 15
+    L1_FLOAT32 = 16
+    L2_NAT = 17
+    L2_FLOAT32 = 18
 
 
 class Domain:
@@ -183,8 +187,10 @@ def vector_domain(element_domain, *, size=None):
 
 
 def absolute_distance(T=None):
-    if T is float:
+    if T is float or T == "f64":
         return Metric.ABSOLUTE_FLOAT
+    if T == "f32":
+        return Metric.ABSOLUTE_FLOAT32
     if T is None or T is int or T is Nat:
         return Metric.ABSOLUTE
     raise TypeError("unsupported absolute distance dtype")
@@ -203,16 +209,22 @@ def symmetric_distance():
 
 
 def l1_distance(T=None):
-    if T is float:
+    if T is float or T == "f64":
         return Metric.L1_FLOAT
+    if T == "f32":
+        return Metric.L1_FLOAT32
     if T is None or T is int or T is Nat:
         return Metric.L1
     raise TypeError("unsupported L1 distance dtype")
 
 
 def l2_distance(T=None):
-    if T is None or T is float:
+    if T is None or T is float or T == "f64":
         return Metric.L2
+    if T == "f32":
+        return Metric.L2_FLOAT32
+    if T is int or T is Nat:
+        return Metric.L2_NAT
     raise TypeError("unsupported L2 distance dtype")
 
 

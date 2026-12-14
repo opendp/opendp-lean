@@ -420,6 +420,10 @@ impl Metric for AbsoluteDistance<f64> {
     type Distance = f64;
     const SELECTOR: u8 = 8;
 }
+impl Metric for AbsoluteDistance<f32> {
+    type Distance = f32;
+    const SELECTOR: u8 = 15;
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DirectionalDistance;
 impl sealed::Sealed for DirectionalDistance {}
@@ -434,12 +438,24 @@ impl Metric for L1Distance<f64> {
     type Distance = f64;
     const SELECTOR: u8 = 9;
 }
+impl Metric for L1Distance<f32> {
+    type Distance = f32;
+    const SELECTOR: u8 = 16;
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct L2Distance<Q = f64>(PhantomData<fn() -> Q>);
 impl<Q> sealed::Sealed for L2Distance<Q> {}
 impl Metric for L2Distance<f64> {
     type Distance = f64;
     const SELECTOR: u8 = 5;
+}
+impl Metric for L2Distance<f32> {
+    type Distance = f32;
+    const SELECTOR: u8 = 18;
+}
+impl Metric for L2Distance<u64> {
+    type Distance = u64;
+    const SELECTOR: u8 = 17;
 }
 metric!(DiscreteDistance, bool, 6);
 
