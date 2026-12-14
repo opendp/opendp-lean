@@ -529,6 +529,88 @@ theorem discreteThresholdSlackCandidate_sound (p : Nat → Rat) (f : Nat → ℝ
   rw [he]
   exact ⟨hD.1,hD.2.1,hfinal⟩
 
+/-- Scalar shared-key releases are ordinary postprocessing of Laplace.
+    Suppressing a coordinate on both sides costs no privacy. -/
+private theorem thresholdShared_point (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (threshold x y : Int) (shared : Bool) (hshared : shared = true → x ≠ 0 ∧ y ≠ 0)
+    (z : Option Int) :
+    (if shared then integerThresholdAt (laplaceAt num den hn hd) threshold x
+      else Sampler.pure none).law z ≤
+      ENNReal.ofReal (Real.exp ((den : ℝ)*((x-y).natAbs : ℝ)/num)) *
+      (if shared then integerThresholdAt (laplaceAt num den hn hd) threshold y
+        else Sampler.pure none).law z := by
+  classical
+  cases shared with
+  | false =>
+    simp only [Bool.false_eq_true,ite_false]
+    have hc : (1 : ℝ≥0∞) ≤
+        ENNReal.ofReal (Real.exp ((den : ℝ)*((x-y).natAbs : ℝ)/num)) := by
+      rw [← ENNReal.ofReal_one]
+      exact ENNReal.ofReal_le_ofReal (Real.one_le_exp (by positivity))
+    simpa only [one_mul] using mul_le_mul' hc (le_refl ((Sampler.pure (none : Option Int)).law z))
+  | true =>
+    obtain ⟨hx,hy⟩ := hshared rfl
+    simp only [ite_true,integerThresholdAt,hx,hy,ite_false,Sampler.map_law_push]
+    unfold Law.push
+    rw [← ENNReal.tsum_mul_left]
+    apply tsum_le_tsum
+    intro a
+    by_cases he : thresholdOutput (integerThresholdKeep threshold) a = z
+    · simp only [he,ite_true]
+      exact Law.point_le_mul _ _ _
+        (laplaceAt_bound num den hn hd x y (x-y).natAbs (by omega) (by omega)) a
+    · simp [he]
+
+/-- The shared-support good laws spend at most the ordinary L1 Laplace
+    cost. The index list need not be the executable map representation. -/
+theorem thresholdSharedLaplace_bound (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (threshold : Int) (xs : List A) (left right : A → Int) (d : Nat)
+    (hcost : (xs.map (fun a => (left a-right a).natAbs)).sum ≤ d) :
+    let shared (a : A) := decide (left a ≠ 0 ∧ right a ≠ 0)
+    let good (f : A → Int) (a : A) :=
+      if shared a then integerThresholdAt (laplaceAt num den hn hd) threshold (f a)
+      else Sampler.pure none
+    ∀ event, Law.mass (vectorNoise (good left) xs).law event ≤
+      ENNReal.ofReal (Real.exp ((den : ℝ)*(d : ℝ)/num)) *
+        Law.mass (vectorNoise (good right) xs).law event := by
+  classical
+  let shared (a : A) := decide (left a ≠ 0 ∧ right a ≠ 0)
+  let good (f : A → Int) (a : A) :=
+    if shared a then integerThresholdAt (laplaceAt num den hn hd) threshold (f a)
+    else Sampler.pure none
+  let cost (a : A) (_ : A) := (den : ℝ)*((left a-right a).natAbs : ℝ)/num
+  have hzip (ys : List A) (a b : A) (h : (a,b) ∈ ys.zip ys) : a = b := by
+    induction ys with
+    | nil => simp at h
+    | cons c ys ih =>
+      simp only [List.zip_cons_cons,List.mem_cons,Prod.mk.injEq] at h
+      rcases h with ⟨ha,hb⟩ | h
+      · exact ha.trans hb.symm
+      · exact ih h
+  have hsum (ys : List A) : (List.zipWith cost ys ys).sum =
+      (den : ℝ)*((ys.map (fun a => (left a-right a).natAbs)).sum : ℝ)/num := by
+    induction ys with
+    | nil => simp
+    | cons a ys ih =>
+      simp only [List.zipWith,List.sum_cons,List.map_cons,Nat.cast_add,ih,cost]
+      ring
+  intro event
+  apply Law.mass_le_mul
+  intro z
+  have h := vectorPointBoundWith (good left) (good right) cost xs xs rfl (by
+    intro a b hab v
+    have he := hzip xs a b hab
+    subst b
+    exact thresholdShared_point num den hn hd threshold (left a) (right a)
+      (shared a) (fun h => of_decide_eq_true h) v) z
+  rw [hsum] at h
+  apply h.trans
+  apply mul_le_mul' _ le_rfl
+  apply ENNReal.ofReal_le_ofReal
+  apply Real.exp_le_exp.mpr
+  exact div_le_div_of_nonneg_right
+    (mul_le_mul_of_nonneg_left (by exact_mod_cast hcost) (by positivity)) (by positivity)
+
 /-- Compare aligned independent releases using a common set of shared
     coordinates. The good laws suppress all exclusive coordinates. Each
     side has its own suppression weights: absent keys cost nothing.

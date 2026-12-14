@@ -96,13 +96,13 @@ private theorem coordinate_bound (x y : Int) :
 
 /-- Independent releases add their exact pointwise log-likelihood bounds.
     The coordinate cost may depend on any input carrier. -/
-theorem vectorPointBound (p : A → Sampler B) (cost : A → A → ℝ)
+theorem vectorPointBoundWith (p q : A → Sampler B) (cost : A → A → ℝ)
     (x y : List A) (h : x.length = y.length)
     (bound : ∀ a b, (a,b) ∈ x.zip y → ∀ z, (p a).law z ≤
-      ENNReal.ofReal (Real.exp (cost a b)) * (p b).law z) (z : List B) :
+      ENNReal.ofReal (Real.exp (cost a b)) * (q b).law z) (z : List B) :
     (vectorNoise p x).law z ≤
       ENNReal.ofReal (Real.exp (List.zipWith cost x y).sum) *
-        (vectorNoise p y).law z := by
+        (vectorNoise q y).law z := by
   classical
   induction x generalizing y z with
   | nil =>
@@ -119,15 +119,24 @@ theorem vectorPointBound (p : A → Sampler B) (cost : A → A → ℝ)
       | cons c zs =>
         rw [vectorNoise_cons_output,vectorNoise_cons_output]
         calc
-          _ ≤ (ENNReal.ofReal (Real.exp (cost a b)) * (p b).law c) *
+          _ ≤ (ENNReal.ofReal (Real.exp (cost a b)) * (q b).law c) *
               (ENNReal.ofReal (Real.exp (List.zipWith cost xs ys).sum) *
-                (vectorNoise p ys).law zs) :=
+                (vectorNoise q ys).law zs) :=
             mul_le_mul' (bound a b (by simp) c)
               (ih ys hlen (fun a b hab => bound a b (List.mem_cons_of_mem _ hab)) zs)
           _ = _ := by
             rw [List.zipWith,List.sum_cons,Real.exp_add,
               ENNReal.ofReal_mul (Real.exp_nonneg _)]
             ac_rfl
+
+theorem vectorPointBound (p : A → Sampler B) (cost : A → A → ℝ)
+    (x y : List A) (h : x.length = y.length)
+    (bound : ∀ a b, (a,b) ∈ x.zip y → ∀ z, (p a).law z ≤
+      ENNReal.ofReal (Real.exp (cost a b)) * (p b).law z) (z : List B) :
+    (vectorNoise p x).law z ≤
+      ENNReal.ofReal (Real.exp (List.zipWith cost x y).sum) *
+        (vectorNoise p y).law z :=
+  vectorPointBoundWith p p cost x y h bound z
 
 private theorem vectorLaplace_point [IntegerCarrier A] (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (x y : List A) (h : x.length = y.length) (z : List Int) :
