@@ -444,6 +444,23 @@ zq = zcomp(-4)
 assert isinstance(zq(dp.m.make_gaussian(domain, metric, scale=2.)), int)
 assert isinstance(zq(dp.m.make_gaussian(domain, metric, scale=1.)), int)
 
+# Fixed RDP slots retain their common order and admit by that bound.
+rcomp = dp.c.make_adaptive_composition(domain, metric, 1, [
+    dp.PrivacyBudget(renyiDP=(4, 0.5, 0.0)),
+    dp.PrivacyBudget(renyiDP=(4, 2.0, 0.0)),
+])
+assert rcomp.map(1).allows(dp.PrivacyBudget(renyiDP=(4, 2.5, 0.0)))
+assert not rcomp.map(1).allows(dp.PrivacyBudget(renyiDP=(4, 2.49, 0.0)))
+rq = rcomp(-4)
+try:
+    rq(dp.m.make_gaussian(domain, metric, scale=1.))
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("RDP compositor pooled allocations")
+assert isinstance(rq(dp.m.make_gaussian(domain, metric, scale=2.)), int)
+assert isinstance(rq(dp.m.make_gaussian(domain, metric, scale=1.)), int)
+
 
 
 

@@ -605,6 +605,22 @@ def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets : Value) (concentrat
     return packAdaptiveComposition s (cast s.kind.distance_eq.symm raw) slots hs (concentrated != 0)
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
+/-- Fixed allocations at one public Rényi order. -/
+@[no_expose, export odp_lean_make_adaptive_renyi]
+def ffiMakeAdaptiveRenyi (s : PackedSpace) (d budgets : Value) (orderBits : UInt64) :
+    Except UInt64 PackedMeasurement := (do
+  let raw ← d.readDistance s.kind
+  let xs ← budgets.read .f64Array
+  let some slots := xs.data.toList.mapM decodeFloat | throw .invalidDistance
+  let order := Numerics.ofFloat (Float.ofBits orderBits)
+  let some alpha := Model.toRat? order | throw .invalidDistance
+  if 1 < alpha ∧ (∀ e ∈ slots, 0 ≤ e) then
+    let dIn := cast s.kind.distance_eq.symm raw
+    let covers := fun e => (s.kind.spaceInst.covers e dIn).val
+    return packBudgetComposition s dIn slots (fixedSlotCharge (fixedRenyiAllows order))
+      (fixedRenyiMap order covers slots)
+  else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
+
 /-- Native exact-RDP filter. Keep grid validation, admission and the
     declared-cap privacy map in the same verified accounting module. -/
 @[no_expose, export odp_lean_make_exact_rdp_filter]
