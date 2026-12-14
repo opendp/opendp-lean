@@ -9,3 +9,5 @@ public import OpenDP.Transformations.FloatBounds
 public import OpenDP.Transformations.BoundedFloatSum
 
 public import OpenDP.Transformations.FloatReduction
+
+public import OpenDP.Transformations.NativeReduction
