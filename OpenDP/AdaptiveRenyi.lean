@@ -1349,10 +1349,52 @@ theorem composeZCDPSlots_valid (slots : List ZCDPRepresentation)
   obtain ⟨z,hz,rfl⟩ := List.mem_map.mp hb
   exact h z hz
 
-def approxZCDPSlotAllows (b : ZCDPRepresentation) (cost : Option ZCDPRepresentation) : Bool :=
+def scalarSlotAllows (b : Rat × Rat) (cost : Option (Rat × Rat)) : Bool :=
   match cost with
   | none => false
-  | some c => decide (c.rho ≤ b.rho ∧ c.delta ≤ b.delta)
+  | some c => decide (c.1 ≤ b.1 ∧ c.2 ≤ b.2)
+
+def approxZCDPSlotAllows (b : ZCDPRepresentation) (cost : Option ZCDPRepresentation) : Bool :=
+  scalarSlotAllows (b.rho,b.delta) (cost.map fun c => (c.rho,c.delta))
+
+/-- Fixed approximate-DP allocations discard unused capacity. -/
+theorem fixedApproxDP_run (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option (Rat × Rat)) (slots : List (Rat × Rat))
+    (x y : X) (hcost : ∀ q c, cost q = some c →
+      ApproxDPBound c.1 c.2 (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : List (Rat × Rat)) (hr : ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
+    (history : History Q (Option A)) :
+    ApproxDPBound (scalarMixtureTotal r).1 (scalarMixtureTotal r).2
+      ((fixedSlotProtocol reply hreply (fun b q => scalarSlotAllows b (cost q)) slots).run
+        x analyst n r history)
+      ((fixedSlotProtocol reply hreply (fun b q => scalarSlotAllows b (cost q)) slots).run
+        y analyst n r history) := by
+  apply budgetProtocol_run_approxDP reply hreply
+    (fixedSlotCharge (fun b q => scalarSlotAllows b (cost q))) slots
+    (fun r => (scalarMixtureTotal r).1) (fun r => (scalarMixtureTotal r).2)
+    (fun r => ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
+    scalarMixtureTotal_valid x y _ analyst n r hr history
+  intro r q next hr h
+  cases r with
+  | nil => simp [fixedSlotCharge] at h
+  | cons b rest =>
+    cases hc : cost q with
+    | none => simp [fixedSlotCharge,scalarSlotAllows,hc] at h
+    | some c =>
+      by_cases ha : c.1 ≤ b.1 ∧ c.2 ≤ b.2
+      · have hn : rest = next := by
+          simpa [fixedSlotCharge,scalarSlotAllows,hc,ha] using h
+        subst next
+        have hb := hr b (by simp)
+        exact ⟨b.1,b.2,fun c hc => hr c (by simp [hc]),hb.2.1,hb.2.2,
+          ApproxDPBound.weaken _ _ _ _ _ _ (hcost q c hc) ha.1 ha.2,le_rfl,le_rfl⟩
+      · simp [fixedSlotCharge,scalarSlotAllows,hc,ha] at h
+
+def fixedApproxDPMap (covers : T → Bool) (slots : List (Rat × Rat)) (d : T) :
+    Option PrivacyGuarantee :=
+  approxDPBudgetMap covers (scalarMixtureTotal slots) d
 
 /-- The same remaining-budget theorem handles fixed slots. Unlike the
     filter, unused allocation is discarded rather than transferred. -/
@@ -1377,16 +1419,16 @@ theorem fixedApproxZCDP_run (reply : X → Q → Law A)
   | nil => simp [fixedSlotCharge] at h
   | cons b rest =>
     cases hc : cost q with
-    | none => simp [fixedSlotCharge,approxZCDPSlotAllows,hc] at h
+    | none => simp [fixedSlotCharge,approxZCDPSlotAllows,scalarSlotAllows,hc] at h
     | some c =>
       by_cases ha : c.rho ≤ b.rho ∧ c.delta ≤ b.delta
-      · have hn : rest = next := by simpa [fixedSlotCharge,approxZCDPSlotAllows,hc,ha] using h
+      · have hn : rest = next := by simpa [fixedSlotCharge,approxZCDPSlotAllows,scalarSlotAllows,hc,ha] using h
         subst next
         have hb := hr b (by simp)
         refine ⟨b,fun c hc => hr c (by simp [hc]),?_,le_rfl,le_rfl⟩
         exact ZCDPRepresentation.weaken _ _ _ _ (hreply x q) (hreply y q)
           (hcost q c hc) ha.1 ha.2 hb.2.2
-      · simp [fixedSlotCharge,approxZCDPSlotAllows,hc,ha] at h
+      · simp [fixedSlotCharge,approxZCDPSlotAllows,scalarSlotAllows,hc,ha] at h
 
 def fixedApproxZCDPMap (covers : T → Bool) (slots : List ZCDPRepresentation) (d : T) :
     Option PrivacyGuarantee :=
@@ -1465,6 +1507,59 @@ noncomputable def makeZCDPAdaptiveComposition (domain : D) (metric : K)
         OptionalHolds] using And.intro hf hr
     · simp [fixedApproxZCDPMap,hd] at hg
 
+private theorem approxDPQueryCost_sound (domain : D) (metric : K)
+    (d : Metric.Distance K) (x y : ValidInput domain)
+    (hxy : MetricSpace.close domain metric x.val y.val d)
+    (q : CompatibleQuery domain metric A) (c : Rat × Rat)
+    (hc : (q.val.map d).approxDPCost = some c) :
+    (0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1) ∧
+    ApproxDPBound c.1 c.2 (q.val.eval x.val).law (q.val.eval y.val).law ∧
+    ApproxDPBound c.1 c.2 (q.val.eval y.val).law (q.val.eval x.val).law := by
+  have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val d := by
+    rw [q.property.1,q.property.2]
+    exact hxy
+  exact (q.val.map d).approxDPCost_sound _ _
+    (q.val.private' x.val y.val d (q.property.1.symm ▸ x.property)
+      (q.property.1.symm ▸ y.property) hclose) c hc
+
+/-- Fixed approximate-DP allocations, with a public bound on the transcript. -/
+noncomputable def makeApproxDPAdaptiveComposition (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (slots : List (Rat × Rat)) (hs : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1) :
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  protocol := fixedSlotProtocol (fun x q => (q.val.eval x.val).law)
+    (measurementFilter_normalized domain metric)
+    (fun b q => scalarSlotAllows b (q.val.map dIn).approxDPCost) slots
+  map := fixedApproxDPMap covers slots
+  private' x y d g hxy hg := by
+    by_cases hd : covers d = true
+    · have he : PrivacyGuarantee.symmetric
+          {approxDP := some ⟨Numerics.roundUp (scalarMixtureTotal slots).1,
+            (scalarMixtureTotal slots).2⟩} = g := by
+        simpa [fixedApproxDPMap,approxDPBudgetMap,hd] using hg
+      subst g
+      have hcost := approxDPQueryCost_sound (A := A) domain metric dIn x y
+        (hcover d x.val y.val hd hxy)
+      intro analyst n
+      have hf := fixedApproxDP_run _ (measurementFilter_normalized domain metric)
+        (fun q => (q.val.map dIn).approxDPCost) slots x y
+        (fun q c h => (hcost q c h).2.1) analyst n slots hs []
+      have hr := fixedApproxDP_run _ (measurementFilter_normalized domain metric)
+        (fun q => (q.val.map dIn).approxDPCost) slots y x
+        (fun q c h => (hcost q c h).2.2) analyst n slots hs []
+      have hb := scalarMixtureTotal_valid slots hs
+      have hF := ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hf
+      have hR := ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hr
+      simpa [Protocol.view,fixedSlotProtocol,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
+        PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro hF hR
+    · simp [fixedApproxDPMap,approxDPBudgetMap,hd] at hg
+
 /-- Fully adaptive approximate-DP filter with a public total budget. -/
 noncomputable def makeApproxDPPrivacyFilter (domain : D) (metric : K)
     (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
@@ -1486,17 +1581,8 @@ noncomputable def makeApproxDPPrivacyFilter (domain : D) (metric : K)
           {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩} = g := by
         simpa [approxDPBudgetMap,hd] using hg
       subst g
-      have hcost (q : CompatibleQuery domain metric A) (c : Rat × Rat)
-          (h : (q.val.map dIn).approxDPCost = some c) :
-          (0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1) ∧
-          ApproxDPBound c.1 c.2 (q.val.eval x.val).law (q.val.eval y.val).law ∧
-          ApproxDPBound c.1 c.2 (q.val.eval y.val).law (q.val.eval x.val).law := by
-        have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
-          rw [q.property.1,q.property.2]
-          exact hcover d x.val y.val hd hxy
-        exact (q.val.map dIn).approxDPCost_sound _ _
-          (q.val.private' x.val y.val dIn (q.property.1.symm ▸ x.property)
-            (q.property.1.symm ▸ y.property) hclose) c h
+      have hcost := approxDPQueryCost_sound (A := A) domain metric dIn x y
+        (hcover d x.val y.val hd hxy)
       intro analyst n
       have hf := approxDPFilter_run _ (measurementFilter_normalized domain metric)
         (fun q => (q.val.map dIn).approxDPCost) budget x y

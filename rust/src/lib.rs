@@ -807,7 +807,7 @@ pub fn make_adaptive_composition<D: Domain + 'static, M: Metric + 'static>(
     let first = d_mids.first().copied().unwrap_or(ApproxDP(0., 0.));
     let (costs, slacks): (Vec<f64>, Vec<f64>) = d_mids.into_iter()
         .map(|budget| match (first, budget) {
-            (ApproxDP(..), ApproxDP(e, 0.)) => Ok((e, 0.)),
+            (ApproxDP(..), ApproxDP(e, delta)) => Ok((e, delta)),
             (ZCDP(..), ZCDP(e, delta)) => Ok((e, delta)),
             (RenyiDP(a, ..), RenyiDP(b, e, delta)) if a == b => Ok((e, delta)),
             _ => Err(Error::InvalidDistance),

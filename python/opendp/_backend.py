@@ -1153,7 +1153,7 @@ class Queryable:
 def make_adaptive_composition(input_domain, input_metric, d_in, d_mids):
     """Return a measurement with fixed per-query privacy allocations.
 
-    Supports homogeneous pure-DP, approximate zCDP, or approximate RDP allocations at
+    Supports homogeneous approximate DP, approximate zCDP, or approximate RDP allocations at
     one Rényi order, and one-shot children. The privacy map is defined at
     input distances no greater than d_in.
     """
@@ -1163,9 +1163,8 @@ def make_adaptive_composition(input_domain, input_metric, d_in, d_mids):
     if not all(isinstance(budget, PrivacyBudget) for budget in d_mids):
         raise TypeError("expected PrivacyBudget")
     kind = d_mids[0]._kind if d_mids else "approx_dp"
-    if any(budget._kind != kind or (kind == "approx_dp" and budget._parameters[-1] != 0)
-           for budget in d_mids):
-        raise NotImplementedError("expected homogeneous budgets; positive slack requires zCDP or RDP")
+    if any(budget._kind != kind for budget in d_mids):
+        raise NotImplementedError("expected homogeneous budgets")
     budgets = _encode(_Code.F64_ARRAY, [_budget_float(budget._parameters[-2]) for budget in d_mids])
     deltas = _encode(_Code.F64_ARRAY, [_budget_float(budget._parameters[-1]) for budget in d_mids])
     if kind == "renyiDP":

@@ -435,7 +435,7 @@ def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Val
       return (.queryable ⟨s,x,reserve,none⟩,cursor)
     },true⟩
 
-/-- Fixed pure-DP or approximate zCDP allocations. -/
+/-- Fixed approximate DP or zCDP allocations. -/
 @[no_expose, export odp_lean_make_adaptive_composition]
 def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets deltas : Value) (concentrated : UInt8) :
     Except UInt64 PackedMeasurement := (do
@@ -454,10 +454,13 @@ def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets deltas : Value) (con
         (fixedSlotCharge fun b g => approxZCDPSlotAllows b g.approxZCDPCost)
         (fixedApproxZCDPMap covers slots)
     else throw .invalidDistance
-  else if (∀ e ∈ costs, 0 ≤ e) ∧ (∀ e ∈ slacks, e = 0) then
-    return packBudgetComposition s dIn costs (fun r g => fixedBudgetCharge r g.finitePureCost)
-      (fixedBudgetMap covers costs)
-  else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
+  else
+    let slots := List.zip costs slacks
+    if ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1 then
+      return packBudgetComposition s dIn slots
+        (fixedSlotCharge fun b g => scalarSlotAllows b g.approxDPCost)
+        (fixedApproxDPMap covers slots)
+    else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- Fixed allocations at one public Rényi order. -/
 @[no_expose, export odp_lean_make_adaptive_renyi]
