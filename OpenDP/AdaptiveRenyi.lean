@@ -394,90 +394,6 @@ theorem fixedSlot_view_moment (reply : X → Q → Law A)
       simp [List.sum_cons,Rat.cast_add]
     · simp [fixedSlotCharge,he] at h
 
-theorem fixedBudget_view_moment (reply : X → Q → Law A)
-    (hreply : ∀ x q, (reply x q).IsProbability)
-    (cost : Q → Option Rat) (slots : List Rat) (hslots : ∀ e ∈ slots, 0 ≤ e)
-    (x y : X) (alpha scale : ℝ) (ha : 1 < alpha) (hs : 0 ≤ scale)
-    (hcost : ∀ q e, cost q = some e →
-      (∑' a, reply x q a^alpha * reply y q a^(1-alpha)) ≤
-        ENNReal.ofReal (Real.exp (scale*(e : ℝ))))
-    (analyst : Analyst Q (Option A)) (n : Nat) :
-    (∑' out, (fixedBudgetProtocol reply hreply cost slots).view x analyst n out^alpha *
-      (fixedBudgetProtocol reply hreply cost slots).view y analyst n out^(1-alpha)) ≤
-      ENNReal.ofReal (Real.exp (scale*(slots.sum : ℝ))) := by
-  let admit := fun e q => (cost q).any (fun c => decide (0 ≤ c ∧ c ≤ e))
-  have hc : (fun r q => fixedBudgetCharge r (cost q)) = fixedSlotCharge admit := by
-    funext r q
-    cases r with
-    | nil => cases h : cost q <;> rfl
-    | cons e rest =>
-      cases h : cost q <;> simp [fixedBudgetCharge,fixedSlotCharge,admit,h]
-  have he : fixedBudgetProtocol reply hreply cost slots =
-      fixedSlotProtocol reply hreply admit slots := by
-    simp only [fixedBudgetProtocol,fixedSlotProtocol,hc]
-  rw [he]
-  apply fixedSlot_view_moment reply hreply admit slots hslots x y alpha scale ha hs _ analyst n
-  intro e q h
-  cases hq : cost q with
-  | none => simp [admit,hq] at h
-  | some c =>
-    have hb : 0 ≤ c ∧ c ≤ e := by simpa [admit,hq] using h
-    apply (hcost q c hq).trans
-    exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
-      (mul_le_mul_of_nonneg_left (by exact_mod_cast hb.2) hs))
-
-/-- Exact zCDP for a fixed sequence of allocations. -/
-theorem fixedBudget_zCDP (reply : X → Q → Law A)
-    (hreply : ∀ x q, (reply x q).IsProbability)
-    (cost : Q → Option Rat) (slots : List Rat) (hslots : ∀ e ∈ slots, 0 ≤ e)
-    (x y : X) (hcost : ∀ q e, cost q = some e → ZCDP.Holds e (reply x q) (reply y q))
-    (analyst : Analyst Q (Option A)) (n : Nat) :
-    ZCDP.Holds slots.sum ((fixedBudgetProtocol reply hreply cost slots).view x analyst n)
-      ((fixedBudgetProtocol reply hreply cost slots).view y analyst n) := by
-  let p := fixedBudgetProtocol reply hreply cost slots
-  refine ⟨sum_nonneg_slots slots hslots,
-    fun out => ⟨(p.view x analyst n).point_ne_top (p.view_probability x analyst n) out,
-    (p.view y analyst n).point_ne_top (p.view_probability y analyst n) out⟩,?_⟩
-  intro alpha ha
-  have h := fixedBudget_view_moment reply hreply cost slots hslots x y alpha (alpha*(alpha-1)) ha
-    (mul_nonneg (by linarith) (by linarith)) (fun q e he => by
-      convert (hcost q e he).2.2 alpha ha using 1; ring) analyst n
-  convert h using 1; ring
-
-theorem budgetFilter_view_moment (reply : X → Q → Law A)
-    (hreply : ∀ x q, (reply x q).IsProbability)
-    (cost : Q → Option Rat) (budget : Rat) (hb : 0 ≤ budget) (x y : X)
-    (alpha scale : ℝ) (ha : 1 < alpha) (hs : 0 ≤ scale)
-    (hcost : ∀ q e, cost q = some e →
-      (∑' a, reply x q a^alpha * reply y q a^(1-alpha)) ≤
-        ENNReal.ofReal (Real.exp (scale*(e : ℝ))))
-    (analyst : Analyst Q (Option A)) (n : Nat) :
-    (∑' out, (pureDPFilter reply hreply cost budget).view x analyst n out^alpha *
-      (pureDPFilter reply hreply cost budget).view y analyst n out^(1-alpha)) ≤
-      ENNReal.ofReal (Real.exp (scale*(budget : ℝ))) := by
-  change (∑' out,
-    ((Law.dirac budget).bind fun s => (pureDPFilter reply hreply cost budget).run x analyst n s []) out^alpha *
-    ((Law.dirac budget).bind fun s => (pureDPFilter reply hreply cost budget).run y analyst n s []) out^(1-alpha)) ≤ _
-  simp only [Law.dirac_bind]
-  exact budgetFilter_run_moment reply hreply cost budget x y alpha scale ha hs hcost
-    analyst n budget hb []
-
-theorem budgetFilter_zCDP (reply : X → Q → Law A)
-    (hreply : ∀ x q, (reply x q).IsProbability)
-    (cost : Q → Option Rat) (budget : Rat) (hb : 0 ≤ budget) (x y : X)
-    (hcost : ∀ q e, cost q = some e → ZCDP.Holds e (reply x q) (reply y q))
-    (analyst : Analyst Q (Option A)) (n : Nat) :
-    ZCDP.Holds budget ((pureDPFilter reply hreply cost budget).view x analyst n)
-      ((pureDPFilter reply hreply cost budget).view y analyst n) := by
-  let p := pureDPFilter reply hreply cost budget
-  refine ⟨hb,fun out => ⟨(p.view x analyst n).point_ne_top (p.view_probability x analyst n) out,
-    (p.view y analyst n).point_ne_top (p.view_probability y analyst n) out⟩,?_⟩
-  intro alpha ha
-  have h := budgetFilter_view_moment reply hreply cost budget hb x y alpha (alpha*(alpha-1)) ha
-    (mul_nonneg (by linarith) (by linarith)) (fun q e he => by
-      convert (hcost q e he).2.2 alpha ha using 1; ring) analyst n
-  convert h using 1; ring
-
 open FloatLib.Floats.Formats.BinaryInterchange
 
 /-- The same upward-rounded addition used in independent accounting also
@@ -959,32 +875,6 @@ noncomputable def makeRenyiAdaptiveComposition (domain : D) (metric : K)
 
 end
 
-/-- The fixed zCDP compositor uses only exact certificates, with the
-    existing pure-DP conversion when available. -/
-def PrivacyGuarantee.finiteZCDPCost (g : PrivacyGuarantee) : Option Rat := do
-  let g := g.withPureZCDP
-  let f ← g.forward.zCDPBound
-  let r ← g.reverse.zCDPBound
-  return max f r
-
-theorem PrivacyGuarantee.finiteZCDPCost_sound (g : PrivacyGuarantee)
-    (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
-    (e : Rat) (he : g.finiteZCDPCost = some e) :
-    ZCDP.Holds e p q ∧ ZCDP.Holds e q p := by
-  have hg' := g.withPureZCDP_sound p q hg hp hq
-  cases hf : g.withPureZCDP.forward.zCDPBound with
-  | none => simp [PrivacyGuarantee.finiteZCDPCost,hf] at he
-  | some f =>
-    cases hr : g.withPureZCDP.reverse.zCDPBound with
-    | none => simp [PrivacyGuarantee.finiteZCDPCost,hf,hr] at he
-    | some r =>
-      have h : max f r = e := by simpa [PrivacyGuarantee.finiteZCDPCost,hf,hr] using he
-      subst e
-      exact ⟨ZCDP.weaken f _ _ _ (g.withPureZCDP.forward.zCDPBound_sound _ _ hg'.1 f hf)
-          (le_max_left _ _),
-        ZCDP.weaken r _ _ _ (g.withPureZCDP.reverse.zCDPBound_sound _ _ hg'.2 r hr)
-          (le_max_right _ _)⟩
-
 /-- Extract a symmetric approximate-zCDP certificate from the two
     directional certificates, including the existing pure-DP conversion. -/
 def PrivacyGuarantee.approxZCDPCost (g : PrivacyGuarantee) : Option ZCDPRepresentation := do
@@ -1012,6 +902,25 @@ theorem PrivacyGuarantee.approxZCDPCost_sound (g : PrivacyGuarantee)
       have hd := max_le hF.2.2.1 hR.2.2.1
       exact ⟨ZCDPRepresentation.weaken _ _ p q hp hq hF (le_max_left _ _) (le_max_left _ _) hd,
         ZCDPRepresentation.weaken _ _ q p hq hp hR (le_max_right _ _) (le_max_right _ _) hd⟩
+
+/-- Exact costs are the zero-slack restriction of the same extractor. -/
+def PrivacyGuarantee.finiteZCDPCost (g : PrivacyGuarantee) : Option Rat := do
+  let b ← g.approxZCDPCost
+  if b.delta = 0 then some b.rho else none
+
+theorem PrivacyGuarantee.finiteZCDPCost_sound (g : PrivacyGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (e : Rat) (he : g.finiteZCDPCost = some e) :
+    ZCDP.Holds e p q ∧ ZCDP.Holds e q p := by
+  cases hb : g.approxZCDPCost with
+  | none => simp [PrivacyGuarantee.finiteZCDPCost,hb] at he
+  | some b =>
+    by_cases hd : b.delta = 0
+    · have hr : b.rho = e := by simpa [PrivacyGuarantee.finiteZCDPCost,hb,hd] using he
+      obtain ⟨hf,hrev⟩ := g.approxZCDPCost_sound p q hg hp hq b hb
+      exact ⟨by simpa [hd,hr] using hf.2.2.2,
+        by simpa [hd,hr] using hrev.2.2.2⟩
+    · simp [PrivacyGuarantee.finiteZCDPCost,hb,hd] at he
 
 def ZCDPRepresentation.Valid (b : ZCDPRepresentation) : Prop :=
   0 ≤ b.rho ∧ 0 ≤ b.delta ∧ b.delta ≤ 1
@@ -1156,10 +1065,6 @@ theorem odometer_view_zCDP_cost (reply : X → Q → Law A)
   have h := ((guarantee q).finiteZCDPCost_sound _ _ (hg q)
     (hreply x q) (hreply y q) (cost q) (hc q)).1
   convert h.2.2 alpha ha using 1; ring
-
-def fixedZCDPMap (covers : T → Bool) (slots : List Rat) (d : T) :
-    Option PrivacyGuarantee :=
-  if covers d then some (PrivacyGuarantee.zCDP slots.sum) else none
 
 section
 variable [Domain D] [Metric K] [MetricSpace D K]
