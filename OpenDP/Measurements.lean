@@ -15,3 +15,7 @@ public import OpenDP.Measurements.Amplification
 public import OpenDP.Measurements.PoissonRelease
 
 public import OpenDP.Measurements.PoissonPrivacy
+
+public import OpenDP.Measurements.GroupPrivacy
+public import OpenDP.Measurements.AmplificationNumerics
+public import OpenDP.Measurements.GroupPrivacyNumerics
