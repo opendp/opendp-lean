@@ -879,3 +879,18 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
         let actual := discreteThresholdSlackCandidate p n s b
         unless decide (expected ≤ actual ∧ actual ≤ expected+1/10^12) do
           throw (IO.userError s!"threshold majorization: {n}, {s}, {b}")
+
+-- The smallest positive flip parameter still randomizes, and debiasing
+-- uses the actual grid probability rather than the requested parameter.
+#eval show IO Unit from do
+  let tiny := Float.ofBits 1
+  unless rrBitVectorThreshold tiny == some 1 &&
+      debiasRandomizedResponseBitVector [[false]] tiny ==
+        some [-(1 : Rat) / ((bernoulliGrid : Rat)-2)] &&
+      (debiasRandomizedResponseBitVector [[false],[]] 0.5).isNone &&
+      (debiasRandomizedResponseBitVector [[false]] 1).isNone do
+    throw (IO.userError "bit-vector quantization or debiasing")
+  let some fair := makeRandomizedResponseBitVector ⟨2,1⟩ 1
+    | throw (IO.userError "fair bit-vector response rejected")
+  unless (epsilon (fair.map true)).toNatBits == 0 do
+    throw (IO.userError "fair bit-vector response is not zero-DP")

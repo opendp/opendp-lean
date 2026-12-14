@@ -242,4 +242,24 @@ instance : Domain BoolDomain where
   Carrier := Bool
   member _ _ := True
 
+
+/-- A bit vector has a public length and maximum number of set bits. -/
+structure BitVectorDomain where
+  size : Nat
+  maxWeight : Nat
+  deriving DecidableEq
+
+def rrWeight (x : List Bool) : Nat :=
+  (x.map fun b => if b then 1 else 0).sum
+
+@[reducible]
+instance : Domain BitVectorDomain where
+  Carrier := List Bool
+  member d x := x.length = d.size ∧ rrWeight x ≤ d.maxWeight
+
+def BitVectorDomain.memberDecidable (d : BitVectorDomain) (x : List Bool) :
+    Decidable (Domain.member d x) := by
+  change Decidable (x.length = d.size ∧ rrWeight x ≤ d.maxWeight)
+  infer_instance
+
 end OpenDP
