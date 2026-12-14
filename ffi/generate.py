@@ -66,6 +66,13 @@ def main(out):
         if code in errors or not 3 <= code < 2**31:
             raise ValueError(f"invalid or duplicate ABI error code: {code}")
         errors[code] = name[0].upper() + name[1:]
+    metrics = {}
+    for line in (out / "metrics.tsv").read_text().splitlines():
+        name, tag = line.split("\t")
+        tag = int(tag)
+        if name in metrics or tag in metrics.values() or not 0 <= tag < 256:
+            raise ValueError(f"invalid or duplicate metric selector: {name} {tag}")
+        metrics[name] = tag
     header = []
     wrappers = []
     prototypes = []
@@ -161,7 +168,9 @@ def main(out):
     ]:
         prototypes.append(f"extern lean_obj_res odp_lean_{name}(lean_obj_arg);")
     (out / "lean-exports.h").write_text("#include <lean/lean.h>\n" + "\n".join(prototypes) + "\n")
-    lines = ["import ctypes as c", "", f"ERROR_VARIANTS = {errors!r}", ""]
+    public_metrics = {name: tag for name, tag in metrics.items() if name != "ABSOLUTE_RAT"}
+    lines = ["import ctypes as c", "", f"ERROR_VARIANTS = {errors!r}",
+             f"METRIC_SELECTORS = {public_metrics!r}", ""]
     for v in HANDLES.values():
         lines.extend([f"class {v}(c.c_void_p):", "    pass", ""])
     lines.extend([
@@ -195,6 +204,7 @@ def main(out):
                  "        match status {"])
     rust.extend(f"            {code} => Self::{name}," for code, name in errors.items())
     rust.extend(["            _ => Self::FFI,", "        }", "    }", "}"])
+    rust.extend(f"pub const METRIC_{name}: u8 = {tag};" for name, tag in metrics.items())
     rust.extend("#[repr(C)] pub struct " + v + " { _opaque: [u8; 0] }"
                 for v in HANDLES.values())
     rust.extend([

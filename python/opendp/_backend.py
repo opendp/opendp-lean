@@ -93,61 +93,13 @@ class _Code(IntEnum):
     QUERYABLE = 15
 
 
-class Metric(IntEnum):
-    ABSOLUTE = 0
-    DIRECTIONAL = 1
-    LENGTH = 2
-    SYMMETRIC = 7
-    L1 = 4
-    L2 = 5
-    DISCRETE = 6
-    ABSOLUTE_FLOAT = 8
-    L1_FLOAT = 9
-    LINF = 11
-    LINF_MONOTONIC = 12
-    LINF_FLOAT = 13
-    LINF_FLOAT_MONOTONIC = 14
-    ABSOLUTE_FLOAT32 = 15
-    L1_FLOAT32 = 16
-    L2_NAT = 17
-    L2_FLOAT32 = 18
-    ABSOLUTE_I8 = 19
-    L1_I8 = 20
-    L2_I8 = 21
-    ABSOLUTE_I16 = 22
-    L1_I16 = 23
-    L2_I16 = 24
-    ABSOLUTE_I32 = 25
-    L1_I32 = 26
-    L2_I32 = 27
-    ABSOLUTE_I64 = 28
-    L1_I64 = 29
-    L2_I64 = 30
-    ABSOLUTE_U8 = 31
-    L1_U8 = 32
-    L2_U8 = 33
-    ABSOLUTE_U16 = 34
-    L1_U16 = 35
-    L2_U16 = 36
-    ABSOLUTE_U32 = 37
-    L1_U32 = 38
-    L2_U32 = 39
-    LINF_FLOAT32 = 40
-    LINF_FLOAT32_MONOTONIC = 41
-    LINF_I8 = 42
-    LINF_I8_MONOTONIC = 43
-    LINF_I16 = 44
-    LINF_I16_MONOTONIC = 45
-    LINF_I32 = 46
-    LINF_I32_MONOTONIC = 47
-    LINF_I64 = 48
-    LINF_I64_MONOTONIC = 49
-    LINF_U8 = 50
-    LINF_U8_MONOTONIC = 51
-    LINF_U16 = 52
-    LINF_U16_MONOTONIC = 53
-    LINF_U32 = 54
-    LINF_U32_MONOTONIC = 55
+# Load generated declarations without initializing the native runtime.
+_default_library = Path(__file__).resolve().parents[2] / "build" / "libopendp.so"
+_library_path = Path(os.environ.get("OPENDP_LEAN_LIBRARY", _default_library)).resolve()
+_spec = spec_from_file_location("_opendp_lean_bindings", _library_path.parent / "bindings.py")
+_bindings = module_from_spec(_spec)
+_spec.loader.exec_module(_bindings)
+Metric = IntEnum("Metric", _bindings.METRIC_SELECTORS)
 
 
 class Domain:
@@ -226,9 +178,8 @@ def vector_domain(element_domain, *, size=None):
 def _integer_metric(T, geometry):
     if T == "u64":
         return (Metric.ABSOLUTE, Metric.L1, Metric.L2_NAT)[geometry]
-    types = ("i8", "i16", "i32", "i64", "u8", "u16", "u32")
-    if T in types:
-        return Metric(19 + 3 * types.index(T) + geometry)
+    if T in _SIGNED_WIDTH or T in _UNSIGNED_WIDTH:
+        return Metric[("ABSOLUTE", "L1", "L2")[geometry] + "_" + T.upper()]
     raise TypeError("unsupported integer distance dtype")
 
 
@@ -281,9 +232,8 @@ def linf_distance(T=None, *, monotonic=False):
         return Metric.LINF_FLOAT_MONOTONIC if monotonic else Metric.LINF_FLOAT
     if T is None or T is int or T is Nat or T == "u64":
         return Metric.LINF_MONOTONIC if monotonic else Metric.LINF
-    types = ("i8", "i16", "i32", "i64", "u8", "u16", "u32")
-    if T in types:
-        return Metric(42 + 2 * types.index(T) + int(bool(monotonic)))
+    if T in _SIGNED_WIDTH or T in _UNSIGNED_WIDTH:
+        return Metric["LINF_" + T.upper() + ("_MONOTONIC" if monotonic else "")]
     raise TypeError("unsupported LInf distance dtype")
 
 
@@ -293,13 +243,9 @@ def discrete_distance():
 
 class _Runtime:
     def __init__(self):
-        default = Path(__file__).resolve().parents[2] / "build" / "libopendp.so"
-        path = Path(os.environ.get("OPENDP_LEAN_LIBRARY", default)).resolve()
-        spec = spec_from_file_location("_opendp_lean_bindings", path.parent / "bindings.py")
-        module = module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = _bindings
         self.error_variants = module.ERROR_VARIANTS
-        self.lib = module.configure(c.CDLL(str(path)))
+        self.lib = module.configure(c.CDLL(str(_library_path)))
         if self.lib.odp_init():
             raise OpenDPError("Lean runtime initialization failed")
         self.owner = threading.current_thread()

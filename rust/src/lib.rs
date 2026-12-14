@@ -392,73 +392,73 @@ macro_rules! numeric_metric {
         }
     };
 }
-numeric_metric!(AbsoluteDistance, 0);
+numeric_metric!(AbsoluteDistance, METRIC_ABSOLUTE);
 impl Metric for AbsoluteDistance<f64> {
     type Distance = f64;
-    const SELECTOR: u8 = 8;
+    const SELECTOR: u8 = METRIC_ABSOLUTE_FLOAT;
 }
 impl Metric for AbsoluteDistance<f32> {
     type Distance = f32;
-    const SELECTOR: u8 = 15;
+    const SELECTOR: u8 = METRIC_ABSOLUTE_FLOAT32;
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DirectionalDistance;
 impl sealed::Sealed for DirectionalDistance {}
 impl Metric for DirectionalDistance {
     type Distance = (u64, u64);
-    const SELECTOR: u8 = 1;
+    const SELECTOR: u8 = METRIC_DIRECTIONAL;
 }
-metric!(LengthDistance, u64, 2);
-metric!(SymmetricDistance, u64, 7);
-numeric_metric!(L1Distance, 4);
+metric!(LengthDistance, u64, METRIC_LENGTH);
+metric!(SymmetricDistance, u64, METRIC_SYMMETRIC);
+numeric_metric!(L1Distance, METRIC_L1);
 impl Metric for L1Distance<f64> {
     type Distance = f64;
-    const SELECTOR: u8 = 9;
+    const SELECTOR: u8 = METRIC_L1_FLOAT;
 }
 impl Metric for L1Distance<f32> {
     type Distance = f32;
-    const SELECTOR: u8 = 16;
+    const SELECTOR: u8 = METRIC_L1_FLOAT32;
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct L2Distance<Q = f64>(PhantomData<fn() -> Q>);
 impl<Q> sealed::Sealed for L2Distance<Q> {}
 impl Metric for L2Distance<f64> {
     type Distance = f64;
-    const SELECTOR: u8 = 5;
+    const SELECTOR: u8 = METRIC_L2;
 }
 impl Metric for L2Distance<f32> {
     type Distance = f32;
-    const SELECTOR: u8 = 18;
+    const SELECTOR: u8 = METRIC_L2_FLOAT32;
 }
 impl Metric for L2Distance<u64> {
     type Distance = u64;
-    const SELECTOR: u8 = 17;
+    const SELECTOR: u8 = METRIC_L2_NAT;
 }
 // Keep integer width in the metric selector, not the numerical kernel.
 macro_rules! integer_metrics {
-    ($ty:ty, $base:expr) => {
+    ($ty:ty, $absolute:expr, $l1:expr, $l2:expr) => {
         impl Metric for AbsoluteDistance<$ty> {
             type Distance = $ty;
-            const SELECTOR: u8 = $base;
+            const SELECTOR: u8 = $absolute;
         }
         impl Metric for L1Distance<$ty> {
             type Distance = $ty;
-            const SELECTOR: u8 = $base + 1;
+            const SELECTOR: u8 = $l1;
         }
         impl Metric for L2Distance<$ty> {
             type Distance = $ty;
-            const SELECTOR: u8 = $base + 2;
+            const SELECTOR: u8 = $l2;
         }
     };
 }
-integer_metrics!(i8, 19);
-integer_metrics!(i16, 22);
-integer_metrics!(i32, 25);
-integer_metrics!(i64, 28);
-integer_metrics!(u8, 31);
-integer_metrics!(u16, 34);
-integer_metrics!(u32, 37);
-metric!(DiscreteDistance, bool, 6);
+integer_metrics!(i8, METRIC_ABSOLUTE_I8, METRIC_L1_I8, METRIC_L2_I8);
+integer_metrics!(i16, METRIC_ABSOLUTE_I16, METRIC_L1_I16, METRIC_L2_I16);
+integer_metrics!(i32, METRIC_ABSOLUTE_I32, METRIC_L1_I32, METRIC_L2_I32);
+integer_metrics!(i64, METRIC_ABSOLUTE_I64, METRIC_L1_I64, METRIC_L2_I64);
+integer_metrics!(u8, METRIC_ABSOLUTE_U8, METRIC_L1_U8, METRIC_L2_U8);
+integer_metrics!(u16, METRIC_ABSOLUTE_U16, METRIC_L1_U16, METRIC_L2_U16);
+integer_metrics!(u32, METRIC_ABSOLUTE_U32, METRIC_L1_U32, METRIC_L2_U32);
+metric!(DiscreteDistance, bool, METRIC_DISCRETE);
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LInfDistance<Q = u64> {
@@ -470,31 +470,31 @@ impl<Q> LInfDistance<Q> {
 }
 impl<Q> sealed::Sealed for LInfDistance<Q> {}
 macro_rules! linf_metric {
-    ($distance:ty, $tag:literal, $mono:literal) => {
+    ($distance:ty, $tag:ident, $mono:ident) => {
         impl Metric for LInfDistance<$distance> {
             type Distance = $distance;
             const SELECTOR: u8 = $tag;
             fn selector(&self) -> u8 { if self.monotonic { $mono } else { $tag } }
             fn from_selector(selector: u64) -> Result<Self> {
-                match selector {
-                    $tag => Ok(Self::new(false)),
-                    $mono => Ok(Self::new(true)),
+                match u8::try_from(selector).ok() {
+                    Some($tag) => Ok(Self::new(false)),
+                    Some($mono) => Ok(Self::new(true)),
                     _ => Err(Error::MetricMismatch),
                 }
             }
         }
     };
 }
-linf_metric!(u64, 11, 12);
-linf_metric!(f64, 13, 14);
-linf_metric!(f32, 40, 41);
-linf_metric!(i8, 42, 43);
-linf_metric!(i16, 44, 45);
-linf_metric!(i32, 46, 47);
-linf_metric!(i64, 48, 49);
-linf_metric!(u8, 50, 51);
-linf_metric!(u16, 52, 53);
-linf_metric!(u32, 54, 55);
+linf_metric!(u64, METRIC_LINF, METRIC_LINF_MONOTONIC);
+linf_metric!(f64, METRIC_LINF_FLOAT, METRIC_LINF_FLOAT_MONOTONIC);
+linf_metric!(f32, METRIC_LINF_FLOAT32, METRIC_LINF_FLOAT32_MONOTONIC);
+linf_metric!(i8, METRIC_LINF_I8, METRIC_LINF_I8_MONOTONIC);
+linf_metric!(i16, METRIC_LINF_I16, METRIC_LINF_I16_MONOTONIC);
+linf_metric!(i32, METRIC_LINF_I32, METRIC_LINF_I32_MONOTONIC);
+linf_metric!(i64, METRIC_LINF_I64, METRIC_LINF_I64_MONOTONIC);
+linf_metric!(u8, METRIC_LINF_U8, METRIC_LINF_U8_MONOTONIC);
+linf_metric!(u16, METRIC_LINF_U16, METRIC_LINF_U16_MONOTONIC);
+linf_metric!(u32, METRIC_LINF_U32, METRIC_LINF_U32_MONOTONIC);
 
 struct Space<D: Domain, M: Metric>(NativeSpace, PhantomData<(D, M)>);
 impl<D: Domain, M: Metric> Space<D, M> {

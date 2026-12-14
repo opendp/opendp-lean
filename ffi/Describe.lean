@@ -2,6 +2,33 @@ import Lean
 import OpenDP
 
 open Lean Elab Command
+open OpenDP.Dynamic (MetricKey NumericDType)
+
+/-- Preserve the existing public names while deriving their numbers from Lean. -/
+def dtypeSuffix : NumericDType → String
+  | .nat => ""
+  | .f64 => "_FLOAT"
+  | .f32 => "_FLOAT32"
+  | .i8 => "_I8"
+  | .i16 => "_I16"
+  | .i32 => "_I32"
+  | .i64 => "_I64"
+  | .u8 => "_U8"
+  | .u16 => "_U16"
+  | .u32 => "_U32"
+
+def metricName : MetricKey → String
+  | .absolute q => "ABSOLUTE" ++ dtypeSuffix q
+  | .absoluteRat => "ABSOLUTE_RAT"
+  | .directional => "DIRECTIONAL"
+  | .length => "LENGTH"
+  | .symmetric => "SYMMETRIC"
+  | .l1 q => "L1" ++ dtypeSuffix q
+  | .l2 .nat => "L2_NAT"
+  | .l2 .f64 => "L2"
+  | .l2 q => "L2" ++ dtypeSuffix q
+  | .lInf q b => "LINF" ++ dtypeSuffix q ++ if b then "_MONOTONIC" else ""
+  | .discrete => "DISCRETE"
 
 /-- Only the explicit, narrow ABI shapes are supported. Reject everything
     else instead of guessing a representation or ownership convention. -/
@@ -63,3 +90,9 @@ run_cmd do
       let some code ← Meta.getNatValue? value | throwError "nonliteral ABI error code: {ctor}"
       return s!"{ctor.getString!}\t{code}"
   liftIO (IO.FS.writeFile "build/errors.tsv" (String.intercalate "\n" errors ++ "\n"))
+  let metrics ← MetricKey.all.mapM fun key => do
+    let tag := key.spec.tag
+    unless tag < 256 && decide (MetricKey.ofSelector tag.toUInt8 = some key) do
+      throwError "invalid or duplicate metric selector {tag}"
+    return s!"{metricName key}\t{tag}"
+  liftIO (IO.FS.writeFile "build/metrics.tsv" (String.intercalate "\n" metrics ++ "\n"))

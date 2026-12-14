@@ -301,46 +301,19 @@ abbrev MetricKey.spec : MetricKey → MetricSpec
       ((match q with | .nat => 11 | .f64 => 13 | .f32 => 40 | _ => 42 + 2 * ((q.integerSelectorBase - 19) / 3)) + if b then 1 else 0) ⟨b⟩
   | .discrete => registerMetric DiscreteDistance .bool rfl 6 .unit
 
+/-- The finite registry is the source for selector decoding and ABI metadata. -/
+def MetricKey.all : List MetricKey :=
+  [.absoluteRat, .directional, .length, .symmetric, .discrete] ++
+    ([.nat, .f64, .f32, .i8, .i16, .i32, .i64, .u8, .u16, .u32] : List NumericDType).flatMap
+      (fun q => [.absolute q, .l1 q, .l2 q, .lInf q false, .lInf q true])
+
+def metricSelectors : Array (Option MetricKey) :=
+  MetricKey.all.foldl (fun table key => table.set! key.spec.tag.toNat (some key))
+    (Array.replicate 256 none)
+
 /-- A single metric selector namespace for every foreign domain constructor. -/
-def MetricKey.ofSelector : UInt8 → Option MetricKey
-  | 0 => some (.absolute .nat)
-  | 1 => some .directional
-  | 2 => some .length
-  | 4 => some (.l1 .nat)
-  | 5 => some (.l2 .f64)
-  | 6 => some .discrete
-  | 7 => some .symmetric
-  | 8 => some (.absolute .f64)
-  | 9 => some (.l1 .f64)
-  | 10 => some .absoluteRat
-  | 11 => some (.lInf .nat false)
-  | 12 => some (.lInf .nat true)
-  | 13 => some (.lInf .f64 false)
-  | 14 => some (.lInf .f64 true)
-  | 15 => some (.absolute .f32)
-  | 16 => some (.l1 .f32)
-  | 17 => some (.l2 .nat)
-  | 18 => some (.l2 .f32)
-  | 40 => some (.lInf .f32 false)
-  | 41 => some (.lInf .f32 true)
-  | n => do
-    if n < 19 then none else
-    let linf := n ≥ 42
-    let i := if linf then n.toNat - 42 else n.toNat - 19
-    let q ← match (if linf then i / 2 else i / 3) with
-      | 0 => some NumericDType.i8
-      | 1 => some NumericDType.i16
-      | 2 => some NumericDType.i32
-      | 3 => some NumericDType.i64
-      | 4 => some NumericDType.u8
-      | 5 => some NumericDType.u16
-      | 6 => some NumericDType.u32
-      | _ => none
-    if linf then return .lInf q (i % 2 == 1)
-    return match i % 3 with
-      | 0 => .absolute q
-      | 1 => .l1 q
-      | _ => .l2 q
+def MetricKey.ofSelector (n : UInt8) : Option MetricKey :=
+  metricSelectors[n.toNat]!
 
 def MetricKey.upperExclusive : MetricKey → Option Nat
   | .absolute q | .l1 q | .l2 q | .lInf q _ => q.upperExclusive

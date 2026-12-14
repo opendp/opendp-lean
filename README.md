@@ -23,9 +23,9 @@ Lean foundations (propext, Classical.choice and Quot.sound). The C compiler
 checks the exported signatures against emitted definitions.
 
 The Python package can be used by setting `PYTHONPATH=python`; the adapters
-load the native library from `build/` by default. Set
-`OPENDP_LEAN_LIBRARY` to select another built library and its accompanying
-generated bindings. Optional sampler benchmarks are available through
+load generated declarations from `build/` on import and initialize the
+native library lazily. Set `OPENDP_LEAN_LIBRARY` before importing to select
+another built library and its accompanying generated bindings. Optional sampler benchmarks are available through
 `lake exe noiseBench`.
 
 ## Mathematical framework
