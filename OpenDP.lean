@@ -8,6 +8,7 @@ public import OpenDP.Measurements.Vector
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
 public import OpenDP.PLD.Profiles
+public import OpenDP.PLD.Reporting
 
 @[expose] public section
 

@@ -845,7 +845,6 @@ def Profile.ofDelta (bound : Rat → Rat) : Profile :=
 set_option maxHeartbeats 1000000 in
 theorem Profile.ofDelta_sound (bound : Rat → Rat) (p q : Law A)
     (hp : p.IsProbability)
-    (hs : ∀ event, q.mass event = 0 → p.mass event = 0)
     (hbound : ∀ e : Rat, 0 ≤ e → ∀ event,
       p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+slack (bound e)) :
     (Profile.ofDelta bound).Holds p q := by
@@ -887,8 +886,10 @@ theorem Profile.ofDelta_sound (bound : Rat → Rat) (p q : Law A)
         exact h1.trans (le_add_left le_rfl))
     · intro event h
       change q.mass event = 0 at h
-      rw [hs event h]
-      exact bot_le
+      have h1 : (1 : ℝ≥0∞) ≤ ENNReal.ofReal (Real.exp l) := by
+        simpa [slack] using hb.2.2 l hl
+      exact (p.mass_le_one_of_probability hp event).trans (by
+        simpa [slack] using h1)
   | some e =>
     simp only [v,he]
     have hE := decode_epsilon _ _ he
@@ -917,8 +918,10 @@ theorem Profile.ofDelta_sound (bound : Rat → Rat) (p q : Law A)
         (hb.2.2 l hl))
     · intro event h
       change q.mass event = 0 at h
-      rw [hs event h]
-      exact bot_le
+      have hd : p.mass event ≤ slack delta := by
+        simpa [h] using hbound e he0 event
+      have hh := le_min (p.mass_le_one_of_probability hp event) hd
+      exact hh.trans (by simpa [slack] using hb.2.2 l hl)
 
 
 theorem ApproxDP.allows_sound (b : ApproxDP) (g : DirectionalGuarantee)

@@ -650,12 +650,8 @@ theorem discreteLaplaceProfile_sound (num den : Nat) (hn : 0 < num) (hd : 0 < de
     (discreteLaplaceProfile num den d).Holds
       (laplaceAt num den hn hd x).law (laplaceAt num den hn hd y).law := by
   apply Profile.ofDelta_sound _ _ _ (laplaceAt_normalized num den hn hd x)
-  · intro event h
-    have hb := laplaceAt_bound num den hn hd x y d hx hy event
-    change _ ≤ ENNReal.ofReal (Real.exp ((den : ℝ)*(d : ℝ)/num))*_ at hb
-    simpa [h] using hb
-  · intro e he event
-    exact laplaceDeltaBound_sound num den hn hd d e he x y hx hy event
+  intro e he event
+  exact laplaceDeltaBound_sound num den hn hd d e he x y hx hy event
 
 /-- Positive rational scale, unbounded integer carrier, and a single
     outward rounding of the exact sensitivity/scale quotient. -/
