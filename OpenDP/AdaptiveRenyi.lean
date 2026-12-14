@@ -1458,15 +1458,19 @@ theorem realizedExactCosts_pureDP (gs : List PrivacyGuarantee) (f : PrivacyGuara
     (realizedExactCosts gs).pureDP = some (gs.map f).sum := by
   simp [realizedExactCosts,sumFiniteCosts_eq _ _ _ h]
 
-/-- Compare a single exact Rényi coordinate, with no optimization over
-    the order and no conversion to another privacy measure. -/
+/-- Read a single exact Rényi coordinate in both directions. No
+    optimization over the order or conversion to another measure. -/
+def RealizedPrivacyLoss.renyiCost (g : RealizedPrivacyLoss)
+    (order : Numerics.Binary64) : Option Rat := do
+  let get (c : Option Curve) : Option Rat := do
+    let v ← c.bind (· #[order])
+    let r ← Model.toRat? v[0]
+    if 0 ≤ r then some r else none
+  return max (← get g.forward) (← get g.reverse)
+
 def RealizedPrivacyLoss.fitsRenyi (g : RealizedPrivacyLoss)
     (order : Numerics.Binary64) (cap : Rat) : Bool :=
-  let fits (c : Option Curve) : Bool :=
-    match c.bind (· #[order]) with
-    | some v => renyiCoordinateFits v[0] cap
-    | none => false
-  fits g.forward && fits g.reverse
+  (g.renyiCost order).any fun r => decide (r ≤ cap)
 
 /-- Upward rounding of a realized report only decreases its compensated
     moment. The order and compensation scale must be fixed in advance. -/

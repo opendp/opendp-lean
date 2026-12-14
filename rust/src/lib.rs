@@ -848,6 +848,21 @@ impl<D: Domain, M: Metric> Odometer<D, M> {
 pub struct RealizedPrivacyLoss(Value);
 
 impl RealizedPrivacyLoss {
+    fn cost(&self, kind: u8, order: f64) -> Result<f64> {
+        Ok(f64::from_bits(status(|out| unsafe {
+            odp_realized_loss_cost(self.0.ptr(), kind, order.to_bits(), out)
+        })?))
+    }
+
+    /// Realized pure-DP cost, rounded upward; infinity if unavailable.
+    pub fn pure_dp(&self) -> Result<f64> { self.cost(0, 0.) }
+
+    /// Realized zCDP cost, rounded upward; infinity if unavailable.
+    pub fn zcdp(&self) -> Result<f64> { self.cost(1, 0.) }
+
+    /// Realized RDP cost at one order, bounding both directions.
+    pub fn renyi_dp(&self, order: f64) -> Result<f64> { self.cost(2, order) }
+
     /// Compare only a raw exact cost. Orders for compensated moments must
     /// be selected independently of the private transcript.
     pub fn fits(&self, budget: PrivacyBudget) -> Result<bool> {

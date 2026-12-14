@@ -245,4 +245,20 @@ def ffiRealizedLossFits (v : Value) (kind : UInt8) (order bound : UInt64) : Opti
       | _ => none
     return if fits then 1 else 0
 
+/-- Read one raw realized cost, rounded upward for binary64 interchange.
+    Missing finite certificates are represented by positive infinity. -/
+@[export odp_lean_realized_loss_cost]
+def ffiRealizedLossCost (v : Value) (kind : UInt8) (order : UInt64) : Option UInt64 := do
+  let .realizedLoss g := v | none
+  let cost ← match kind with
+    | 0 => some g.pureDP
+    | 1 => some g.zCDP
+    | 2 => do
+      let a := Numerics.ofFloat (Float.ofBits order)
+      let r ← Model.toRat? a
+      if r ≤ 1 then none else some (g.renyiCost a)
+    | _ => none
+  return (Numerics.toFloat ((cost.map Numerics.roundUp).getD
+    (Model.posInf FloatFormat.binary64))).toBits
+
 end OpenDP.Dynamic

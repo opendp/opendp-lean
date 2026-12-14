@@ -1211,6 +1211,26 @@ class RealizedPrivacyLoss:
     def __init__(self, value):
         self._value = value
 
+    def _cost(self, kind, order=0.):
+        word = _status("realized_loss_cost", self._value._h, kind, _bits(order))
+        return struct.unpack("=d", struct.pack("=Q", word))[0]
+
+    def pure_dp(self):
+        """Realized pure-DP cost, rounded upward; infinity if unavailable."""
+        return self._cost(0)
+
+    def zcdp(self):
+        """Realized zCDP cost, rounded upward; infinity if unavailable."""
+        return self._cost(1)
+
+    def renyi_dp(self, order):
+        """Realized RDP cost at one order, bounding both directions."""
+        exact = Fraction(order)
+        a = float(exact)
+        if exact <= 1 or not math.isfinite(a) or Fraction(a) != exact:
+            raise ValueError("Rényi order must be a finite binary64 value greater than one")
+        return self._cost(2, a)
+
     def fits(self, budget):
         """Compare the realized cost to a zero-slack budget."""
         if not isinstance(budget, PrivacyBudget):

@@ -188,7 +188,7 @@ fn typed_privacy_filter() -> Fallible<()> {
     let filter = make_privacy_filter(odo, 1, ZCDP(0.625, 0.))?;
     let q = filter.invoke(&0)?;
     q.eval(&make_gaussian(domain, metric, 2.)?)?;
-    assert!(q.privacy_loss(&1)?.fits(ZCDP(0.125, 0.))?);
+    assert_eq!(q.privacy_loss(&1)?.zcdp()?, 0.125);
     assert!(ZCDP(0.625, 0.).allows(&filter.map(&1)?)?);
     Ok(())
 }

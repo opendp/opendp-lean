@@ -519,8 +519,9 @@ q(dp.m.make_gaussian(domain, metric, scale=2.))
 loss = q.privacy_loss(1)
 assert isinstance(loss, dp.RealizedPrivacyLoss) and not hasattr(loss, "epsilon")
 assert not loss.fits(dp.PrivacyBudget(approx_dp=(100., 0.)))
-assert loss.fits(dp.PrivacyBudget(zCDP=(0.28125, 0.)))
-assert loss.fits(dp.PrivacyBudget(renyiDP=(4, 1.125, 0)))
+assert loss.pure_dp() == float("inf")
+assert loss.zcdp() == 0.28125
+assert loss.renyi_dp(4.) == 1.125
 
 # A filter wraps the odometer's admission rule, preserving loss queries.
 budget = dp.PrivacyBudget(renyiDP=(4, 2.5, 0))
