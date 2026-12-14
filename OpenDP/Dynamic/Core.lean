@@ -406,6 +406,23 @@ abbrev ForeignCallback := Value → Option Value
 /-- Foreign randomized execution must not be treated as a pure function. -/
 abbrev ForeignIOCallback := Value → IO (Option Value)
 
+/-- A trusted foreign transition is separate from an accounted queryable.
+    It receives an opaque query and returns an opaque answer. -/
+@[no_expose, export odp_lean_new_user_queryable]
+def ffiNewUserQueryable (transition : ForeignIOCallback) : Value :=
+  .mk .hostQueryable (fun x => do
+    let answer ← transition (.mk .host x)
+    return answer.bind (fun v => v.as .host))
+
+@[no_expose, export odp_lean_user_queryable_eval]
+def ffiUserQueryableEval (v q : Value) : EIO UInt64 Value :=
+  EIO.adapt Error.code (do
+    let transition ← EIO.ofExcept (v.read .hostQueryable)
+    let query ← EIO.ofExcept (q.read .host)
+    let answer ← IO.toEIO (fun _ => Error.callback) (transition query)
+    let some result := answer | throw .callback
+    return .mk .host result : EIO Error Value)
+
 def Packed.check (p : Packed) (dIn dOut : Value) : Except Error UInt64 := do
   let _ ← dOut.readDistance p.output
   let actual ← p.map dIn
@@ -693,22 +710,35 @@ def ffiMakeExactRDPFilter (v d grid bounds : Value) (deltaBits : UInt64) :
 
 /-- A foreign leaf shares the executable measurement and composition
     of a native leaf, without consuming the native entropy cursor. -/
-@[no_expose, export odp_lean_make_extrinsic_measurement]
-def ffiMakeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
-    (map : ForeignCallback) : PackedMeasurement :=
+private def makeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
+    (map : ForeignCallback) (interactive : Bool) : PackedMeasurement :=
   ⟨input.kind,{
     inputDomain := input.domain, inputMetric := input.metric,
     inputCompatible := input.compatible,
     eval := fun x _ c => do
       let v ← IO.toEIO (fun _ => Error.callback) (eval (.mk input.kind.code (cast input.kind.carrier_eq x)))
       let some y := v | throw .callback
+      if interactive != (y.as .hostQueryable).isSome then throw .type
       return (y,c),
     map := fun d => do
       let x : Value := .mk input.kind.distance (cast input.kind.distance_eq d)
       if !x.validDistance input.kind.metric then throw .invalidDistance
       let some g := map x | throw .callback
       g.read .guarantee
-    },false⟩
+    },interactive⟩
+
+@[no_expose, export odp_lean_make_extrinsic_measurement]
+def ffiMakeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
+    (map : ForeignCallback) : PackedMeasurement :=
+  makeExtrinsicMeasurement input eval map false
+
+/-- The supplied map must cover the whole adaptive transcript. Native
+    composition reserves this child as interactive, never as a one-shot
+    release. No claim about the foreign transition is proved here. -/
+@[no_expose, export odp_lean_make_extrinsic_queryable_measurement]
+def ffiMakeExtrinsicQueryableMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
+    (map : ForeignCallback) : PackedMeasurement :=
+  makeExtrinsicMeasurement input eval map true
 
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :

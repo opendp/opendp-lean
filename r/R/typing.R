@@ -22,3 +22,5 @@ infer_atom_type <- function(public_example) {
 }
 
 ExtrinsicObject <- "ExtrinsicObject"
+
+UserQueryable <- "UserQueryable"

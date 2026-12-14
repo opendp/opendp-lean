@@ -99,6 +99,8 @@
 \alias{bool}
 \alias{infer_atom_type}
 \alias{ExtrinsicObject}
+\alias{UserQueryable}
+\alias{new_queryable}
 \alias{discrete_gaussian_scale_to_accuracy}
 \alias{accuracy_to_discrete_gaussian_scale}
 \alias{new_hashtab}
@@ -153,6 +155,12 @@
   reference is dropped. Objects are interpreter-local and are not serialized.
   The asserted privacy contract covers all observable release behavior,
   including any mutable or callable objects returned.
+  \code{new_queryable(transition)} accepts a trusted function of a query
+  and an internal-query flag (always false for the public interface).
+  Use \code{TO = UserQueryable} for a trusted interactive measurement.
+  Its asserted map must bound the entire adaptive transcript, including
+  failures. It is rejected by one-shot composition and uncapped odometers;
+  capped composition reserves the entire declared child bound.
   User computations and asserted privacy bounds require an explicit
   \code{enable_features("honest-but-curious")} opt-in and independently
   established mathematical contracts. Do not create reference cycles

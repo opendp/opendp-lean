@@ -1011,3 +1011,48 @@ majorized_gaussian = threshold_space >> dp.m.then_gaussian_threshold(scale=2., t
 assert majorized_gaussian.input_space == threshold_space
 assert majorized_gaussian.map((4, 5, 2)).allows(dp.PrivacyBudget(zCDP=(1.125, 0.1)))
 assert not majorized_gaussian.map((4, 5, 2)).allows(dp.PrivacyBudget(zCDP=(1., 0.1)))
+
+# A user transition is stateful, effectful, and distinct from a native
+# budget queryable. Its entire transcript is covered by the asserted map.
+dp.enable_features("honest-but-curious")
+def spawn_public_queryable(_):
+    seen = []
+    def transition(query, is_internal):
+        assert not is_internal
+        if query == "fail":
+            raise ValueError("transition failed")
+        seen.append(query)
+        return list(seen)
+    return dp.new_queryable(transition)
+
+interactive = dp.m.make_user_measurement(
+    host_domain, dp.absolute_distance(), spawn_public_queryable,
+    lambda d: dp.PrivacyGuarantee().with_approx_dp(0., 0.),
+    TO=dp.UserQueryable)
+q = interactive(0)
+assert q("a") == ["a"] and q(None) == ["a", None]
+try:
+    q("fail")
+except dp.OpenDPException as err:
+    assert err.variant == "Callback"
+else:
+    raise AssertionError("transition failure was not propagated")
+assert q("b") == ["a", None, "b"]
+try:
+    dp.c.make_composition([interactive])
+except dp.OpenDPException as err:
+    assert err.variant == "Type"
+else:
+    raise AssertionError("one-shot composition accepted an interactive child")
+q = dp.c.make_fully_adaptive_composition(host_domain, dp.absolute_distance())(0)
+try:
+    q(interactive)
+except dp.OpenDPException as err:
+    assert err.variant == "Type"
+else:
+    raise AssertionError("uncapped odometer accepted an interactive child")
+q = dp.c.make_adaptive_composition(host_domain, dp.absolute_distance(), 1,
+    [dp.PrivacyBudget(approx_dp=(0., 0.))])(0)
+child = q(interactive)
+assert child("fresh") == ["fresh"]
+dp.disable_features("honest-but-curious")

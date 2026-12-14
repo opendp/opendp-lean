@@ -10,11 +10,11 @@
         if (sum(supplied) != 1L || (!missing(d_out) && missing(d_in)))
             stop("expected one of attr, arg, d_in or query", call. = FALSE)
         if (!missing(query)) {
-            if (kind != "odp_queryable") stop("expected a queryable", call. = FALSE)
+            if (!kind %in% c("odp_queryable", "odp_user_queryable")) stop("expected a queryable", call. = FALSE)
             return(opendplean::query(x, query))
         }
         if (!missing(arg)) {
-            if (kind == "odp_queryable") stop("use query= for a queryable", call. = FALSE)
+            if (kind %in% c("odp_queryable", "odp_user_queryable")) stop("use query= for a queryable", call. = FALSE)
             return(invoke(x, arg))
         }
         if (!missing(d_in)) {
@@ -45,8 +45,8 @@
 print.odp_callable <- function(x, ...) {
     cat(switch(class(x)[1L], odp_transformation = "Transformation",
                odp_measurement = "Measurement", odp_odometer = "Odometer",
-               odp_queryable = "Queryable"))
-    if (!inherits(x, "odp_queryable")) {
+               odp_queryable = "Queryable", odp_user_queryable = "UserQueryable"))
+    if (!inherits(x, c("odp_queryable", "odp_user_queryable"))) {
         cat(" (", domain_carrier_type(input_domain(x)), ", ",
             metric_type(input_metric(x)), ")", sep = "")
         if (inherits(x, "odp_transformation"))

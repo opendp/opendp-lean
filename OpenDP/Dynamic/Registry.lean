@@ -42,6 +42,7 @@ def Error.code (e : Error) : UInt64 := e.codeNat.toUInt64
 /-- An immutable foreign object identity. Its closure owns the foreign
     reference; evaluation only returns its token, not user code. -/
 abbrev HostReference := Unit → UInt64
+abbrev HostObject := UInt8 × HostReference
 
 /-- Reified interchange types; no registry or Cartesian product of types. -/
 inductive Code where
@@ -62,6 +63,7 @@ inductive Code where
   | map (key value : Code)
   | partition (radius : Code)
   | host
+  | hostQueryable
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -81,7 +83,8 @@ abbrev Code.denote : Code → Type
   | .f32List => List Float32
   | .map k v => List (k.denote × v.denote)
   | .partition q => Nat × q.denote × q.denote
-  | .host => UInt8 × HostReference
+  | .host => HostObject
+  | .hostQueryable => HostObject → IO (Option HostObject)
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -102,6 +105,7 @@ def Code.tag : Code → UInt64
   | .map _ _ => 18
   | .partition _ => 19
   | .host => 20
+  | .hostQueryable => 21
 
 /-- Domain and metric type identities are independent. -/
 inductive DomainKey where
