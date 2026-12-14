@@ -30,3 +30,7 @@ target nativeLinkInfo pkg : FilePath := do
     let args := objects.map (·.toString) ++ info.libs.map (·.path.toString) ++ info.args
     IO.FS.writeFile path (String.intercalate "\n" (args.toList.map reprStr))
     return path
+
+lean_exe checkpointScaleBench where
+  root := `CheckpointScaleBench
+  srcDir := "experiments"
