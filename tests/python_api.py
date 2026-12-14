@@ -885,3 +885,23 @@ dp.disable_features("honest-but-curious")
 amplified_mixture = dp.c.make_poisson(mixture_count, 0.25).map(1)
 assert amplified_mixture.allows(dp.PrivacyBudget(renyiDP=(4., 0., 0.125)))
 assert not amplified_mixture.allows(dp.PrivacyBudget(renyiDP=(4., 0., 0.0625)))
+
+# Continuous thresholding uses the same map and partition metric API.
+float_threshold_domain = dp.map_domain(dp.int_domain(T=dp.u16), dp.float_domain(T="f32"))
+float_l1 = (float_threshold_domain, dp.l01inf_distance(T=float))
+float_l2 = (float_threshold_domain, dp.l02inf_distance())
+zero_threshold = float_l1 >> dp.m.then_laplace_threshold(scale=0., threshold=-2.5)
+assert zero_threshold({1: -3., 2: -2.5, 3: -0., 4: -float("inf"), 5: float("inf")}) == {1: -3., 4: -float("inf")}
+assert zero_threshold.map((2, 0., float("inf"))).allows(0., 0.)
+assert not zero_threshold.map((2, 0.25, 0.25)).allows(0., 0.)
+continuous_laplace = float_l1 >> dp.m.then_laplace_threshold(scale=2., threshold=8.)
+assert continuous_laplace.map((2, 1.5, 1.)).allows(0.75, 0.1)
+assert not continuous_laplace.map((2, 1.5, 1.)).allows(0.5, 0.)
+continuous_gaussian = float_l2 >> dp.m.then_gaussian_threshold(scale=2., threshold=8.)
+assert continuous_gaussian.input_space == float_l2
+assert continuous_gaussian.map((2, 1.5, 1.)).allows(dp.PrivacyBudget(zCDP=(0.28125, 0.01)))
+assert not continuous_gaussian.map((2, 1.5, 1.)).allows(dp.PrivacyBudget(zCDP=(0.25, 0.01)))
+assert continuous_gaussian({}) == {}
+released = continuous_gaussian({1: 100., 2: 0., 3: float("inf")})
+assert released[3] == float("inf") and released.keys() <= {1, 3}
+assert all(value > 8. for value in released.values())

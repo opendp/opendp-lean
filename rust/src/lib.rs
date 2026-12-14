@@ -761,7 +761,7 @@ pub fn make_laplace<D: Domain, M: Metric>(input_domain: D, input_metric: M, scal
     let space = Space::new(input_domain, input_metric)?;
     Measurement::from_raw(native(|| unsafe { odp_make_laplace(space.0.ptr(), scale.to_bits()) })?)
 }
-pub fn make_laplace_threshold<D: Domain, M: Metric, T: IntegerCarrier>(
+pub fn make_laplace_threshold<D: Domain, M: Metric, T: Carrier + Copy>(
     input_domain: D, input_metric: M, scale: f64, threshold: T,
 ) -> Fallible<Measurement<D, M, D::Carrier>> {
     let space = Space::new(input_domain, input_metric)?;
@@ -770,12 +770,12 @@ pub fn make_laplace_threshold<D: Domain, M: Metric, T: IntegerCarrier>(
         odp_make_laplace_threshold(space.0.ptr(), scale.to_bits(), t.ptr())
     })?)
 }
-pub fn then_laplace_threshold<D: Domain + 'static, M: Metric + 'static, T: IntegerCarrier>(
+pub fn then_laplace_threshold<D: Domain + 'static, M: Metric + 'static, T: Carrier + Copy>(
     scale: f64, threshold: T,
 ) -> PartialMeasurement<D, M, D::Carrier> {
     PartialMeasurement::new(move |d, m| make_laplace_threshold(d, m, scale, threshold))
 }
-pub fn make_gaussian_threshold<D: Domain, M: Metric, T: IntegerCarrier>(
+pub fn make_gaussian_threshold<D: Domain, M: Metric, T: Carrier + Copy>(
     input_domain: D, input_metric: M, scale: f64, threshold: T,
 ) -> Fallible<Measurement<D, M, D::Carrier>> {
     let space = Space::new(input_domain, input_metric)?;
@@ -784,7 +784,7 @@ pub fn make_gaussian_threshold<D: Domain, M: Metric, T: IntegerCarrier>(
         odp_make_gaussian_threshold(space.0.ptr(), scale.to_bits(), t.ptr())
     })?)
 }
-pub fn then_gaussian_threshold<D: Domain + 'static, M: Metric + 'static, T: IntegerCarrier>(
+pub fn then_gaussian_threshold<D: Domain + 'static, M: Metric + 'static, T: Carrier + Copy>(
     scale: f64, threshold: T,
 ) -> PartialMeasurement<D, M, D::Carrier> {
     PartialMeasurement::new(move |d, m| make_gaussian_threshold(d, m, scale, threshold))

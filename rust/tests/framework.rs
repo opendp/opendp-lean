@@ -240,3 +240,18 @@ fn typed_float_map_interchange() -> Fallible<()> {
     assert_eq!(id.invoke(&data)?, data);
     Ok(())
 }
+
+#[test]
+fn typed_continuous_threshold() -> Fallible<()> {
+    use opendp::measures::PrivacyBudget::ZCDP;
+    use std::collections::BTreeMap;
+    let domain = MapDomain::new(IntDomain::<u16>::default(), FloatDomain::<f32>::default());
+    let metric = L02InfDistance::<f64>::default();
+    let zero = then_gaussian_threshold(0., -2.5_f32).fix(domain.clone(), metric)?;
+    assert_eq!(zero.invoke(&BTreeMap::from([(1, -3.), (2, -2.5), (3, -0.), (4, f32::NEG_INFINITY)]))?,
+        BTreeMap::from([(1, -3.), (4, f32::NEG_INFINITY)]));
+    let g = make_gaussian_threshold(domain, metric, 2., 8_f32)?;
+    assert!(ZCDP(0.28125, 0.01).allows(&g.map(&(2, 1.5, 1.))?)?);
+    assert!(g.invoke(&BTreeMap::new())?.is_empty());
+    Ok(())
+}
