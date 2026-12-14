@@ -14,33 +14,42 @@ set_option warningAsError true
 section
 variable [Domain D] [Metric K] [MetricSpace D K] [DecidableEq D] [DecidableEq K]
 
-/-- A stateful interface with a fixed input space, sensitivity and pure-DP
-    budget. The returned closure owns a single shared remaining budget.
-    Copying the closure does not copy its budget or expose the private input.
-    Only compatible, authorized measurements can reach private evaluation. -/
-def newPureDPQueryable (domain : D) (metric : K)
-    (d : Metric.Distance K) (x : ValidInput domain) (budget : Rat) :
-    IO (VerifiedMeasurement D K A → IO (Option A)) := do
+/-- Shared stateful driver. The caller must establish the query contracts
+    at construction and supply faithful execution of the two effects.
+    The remaining budget belongs to the closure, not to its copies. -/
+def newPureDPQueryableWith {F S : Type → Type} (domain : D) (metric : K)
+    (d : Metric.Distance K) (x : ValidInput domain) (budget : Rat)
+    (runMap : F PrivacyGuarantee → IO PrivacyGuarantee)
+    (runRelease : S A → IO A) :
+    IO (Measurement D K A F S → IO (Option A)) := do
   if budget < 0 then
     throw (IO.userError "negative privacy budget")
   let state ← Std.Mutex.new budget
   return fun m =>
-    if hd : m.inputDomain = domain then
-      if hm : m.inputMetric = metric then
-        let q : CompatibleQuery domain metric A := ⟨m,hd,hm⟩
-        state.atomically do
-          let r ← get
-          match pureDPCharge r (measurementFilterCost domain metric d q) with
-          | none => return none
-          | some next =>
-            -- Commit before sampling: an IO failure cannot refund a charge.
-            set next
-            let h ← IO.FS.Handle.mk "/dev/urandom" .read
-            let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
-            let (a,_) ← (m.eval x.val).runBuffered h c
-            return some a
-      else pure none
+    if m.inputDomain = domain ∧ m.inputMetric = metric then
+      state.atomically do
+        let r ← get
+        let cost ← runMap (m.map d)
+        match pureDPCharge r cost.finitePureCost with
+        | none => return none
+        | some next =>
+          -- Commit before sampling: an IO failure cannot refund a charge.
+          set next
+          return some (← runRelease (m.eval x.val))
     else pure none
+
+/-- The verified entry point establishes the contracts through its
+    argument type. Its executable driver does not inspect proof status. -/
+def newPureDPQueryable (domain : D) (metric : K)
+    (d : Metric.Distance K) (x : ValidInput domain) (budget : Rat) :
+    IO (VerifiedMeasurement D K A → IO (Option A)) := do
+  let query ← newPureDPQueryableWith (F := Id) (S := Sampler)
+    domain metric d x budget pure (fun p => do
+      let h ← IO.FS.Handle.mk "/dev/urandom" .read
+      let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
+      let (a,_) ← p.runBuffered h c
+      return a)
+  return fun m => query m.toMeasurement
 
 end
 

@@ -617,6 +617,18 @@ run_cmd do
   unless (← query m).isSome && (← other m).isNone && (← other fair).isSome do
     throw (IO.userError "queryable did not enforce its shared budget")
 
+  -- A failed release must consume its authorized charge, and a subsequent
+  -- rejected query must not call the release runner.
+  let failing ← newPureDPQueryableWith (F := Id) (S := Sampler)
+    BoolDomain.all DiscreteDistance.unit true ⟨true,True.intro⟩ budget
+    pure (fun (_ : Sampler Bool) => throw (IO.userError "release failed"))
+  let failed ← try
+    let _ ← failing m.toMeasurement
+    pure false
+  catch _ => pure true
+  unless failed && (← failing m.toMeasurement).isNone do
+    throw (IO.userError "failed release refunded its charge")
+
 -- A Float32 measurement keeps the caller's sensitivity representation and
 -- returns native Float32, including exact preservation of shared infinities.
 #eval show IO Unit from do
