@@ -5,7 +5,7 @@ import OpenDP.Measurements.Gaussian
 import OpenDP.Measurements.Vector
 import OpenDP.Measurements.Unsigned
 import OpenDP.Accounting
-import OpenDP.PLD.Convolution
+import OpenDP.PLD.Certification
 
 open Lean Elab Command
 open OpenDP
@@ -519,3 +519,25 @@ run_cmd do
   unless unsignedRelease domain (-1) == 0 && unsignedRelease domain 12 == 12 &&
       unsignedRelease domain 256 == 255 do
     throw (IO.userError "unsigned release saturation")
+
+-- Construct a two-sided randomized-response PLD from exact profile
+-- samples, then compose it with itself. This exercises the hull,
+-- quantization, grid alignment and convolution, not just the kernel.
+#eval show IO Unit from do
+  let g : OpenDP.PLD.Grid := ⟨2,3,3*2^64,by decide,by decide⟩
+  let samples := (Array.range g.size).map fun i =>
+    let t := g.ratio i
+    max 0 (1/3-t*(2/3)) + max 0 (2/3-t*(1/3))
+  let some a := OpenDP.PLD.State.ofCertifiedSamples g samples
+    | throw (IO.userError "randomized-response PLD construction")
+  unless a.masses == #[0,0,2^64,0,2*2^64,0,0] &&
+      a.deltaAt false 1 == 1/3 && a.deltaAt true 1 == 1/3 do
+    throw (IO.userError s!"randomized-response grid {a.masses}")
+  let b := a.compose a
+  -- The denominator is 3*2^64, so each ninth is rounded down by
+  -- less than one unit. Both directions must enclose the exact value.
+  let f := b.deltaAt false 1
+  let r := b.deltaAt true 1
+  unless 1/3 ≤ f && f < 1/3+1/1000000000 &&
+      1/3 ≤ r && r < 1/3+1/1000000000 do
+    throw (IO.userError s!"composed randomized-response grid {f}, {r}")
