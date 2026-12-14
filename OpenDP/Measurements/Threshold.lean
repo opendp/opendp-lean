@@ -1602,6 +1602,34 @@ theorem thresholdMap_aligned_bound [LinearOrder K]
     (thresholdMap (noise ∘ embed) ys).law
   simpa only [p,q,hlaw xs hx hleft,hlaw ys hy hright] using hpost
 
+/-- Convert a common-weight mixture of pure-DP cores to the public
+    approximate-DP certificate. -/
+theorem thresholdMixtureLaplace_sound (e d : Rat) (he : 0 ≤ e)
+    (p q : Law A) (hp : p.IsProbability)
+    (hm : WithMixture d p q (fun a b => ∀ event,
+      a.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*b.mass event)) :
+    ({ approxDP := some ⟨Numerics.roundUp e,d⟩ } : DirectionalGuarantee).Holds p q := by
+  have hround := Numerics.roundUp_sound e
+  refine ⟨?_,?_,?_,?_,?_⟩
+  · intro b hb
+    have heq : b = ⟨Numerics.roundUp e,d⟩ := (Option.some.inj hb).symm
+    subst b
+    refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),
+      (show (0 : EReal) ≤ ((e : ℝ) : EReal) by exact_mod_cast he).trans hround,
+      hm.1,hm.2.1,?_⟩
+    intro t ht event
+    have hle : (e : ℝ) ≤ t := by exact_mod_cast hround.trans ht
+    have hbound := WithMixture.event_bound d p q _ hm
+      (fun event => Law.mass_le_one_of_probability _ hp event)
+      (ENNReal.ofReal (Real.exp (e : ℝ))) 0
+      (fun a b h event => by simpa only [add_zero] using h event) event
+    simp only [mul_zero,zero_add] at hbound
+    apply hbound.trans
+    apply add_le_add _ le_rfl
+    apply mul_le_mul' _ le_rfl
+    exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hle)
+  all_goals intro b hb; contradiction
+
 /-- Lift the aligned Laplace privacy theorem to the actual sparse
     map release. The padded index set is used only in the proof. -/
 theorem thresholdMapLaplace_bound [LinearOrder K] [IntegerCarrier A]
@@ -1644,35 +1672,15 @@ theorem thresholdMapLaplace_bound [LinearOrder K] [IntegerCarrier A]
     (by simpa only [hdist] using hcost)
     (by simpa [ne_comm] using hcount)
     (fun k hk => by simpa only [hdist] using hcap k hk)
+  have he : 0 ≤ e := by dsimp [e]; positivity
   have hcert (u v : Sampler (List (Option Int))) (hu : u.Normalized)
       (hm : WithMixture d u.law v.law
         (fun a b => ∀ event, a.mass event ≤
           ENNReal.ofReal (Real.exp ((den : ℝ)*(l1 : ℝ)/num))*b.mass event)) :
       g.forward.Holds u.law v.law := by
-    have he : 0 ≤ e := by dsimp [e]; positivity
-    have hround := Numerics.roundUp_sound e
-    refine ⟨?_,?_,?_,?_,?_⟩
-    · intro b hb
-      have heq : b = ⟨Numerics.roundUp e,d⟩ := (Option.some.inj hb).symm
-      subst b
-      refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),
-        (show (0 : EReal) ≤ ((e : ℝ) : EReal) by exact_mod_cast he).trans hround,
-        hm.1,hm.2.1,?_⟩
-      intro t ht' event
-      have hle : (e : ℝ) ≤ t := by exact_mod_cast hround.trans ht'
-      have hbound := WithMixture.event_bound d u.law v.law _ hm
-        (fun event => Law.mass_le_one_of_probability _ hu event)
-        (ENNReal.ofReal (Real.exp ((den : ℝ)*(l1 : ℝ)/num))) 0
-        (fun a b h event => by simpa only [add_zero] using h event) event
-      simp only [mul_zero,zero_add] at hbound
-      apply hbound.trans
-      apply add_le_add _ le_rfl
-      apply mul_le_mul' _ le_rfl
-      apply ENNReal.ofReal_le_ofReal
-      apply Real.exp_le_exp.mpr
-      push_cast [e] at hle
-      exact hle
-    all_goals intro b hb; contradiction
+    apply thresholdMixtureLaplace_sound e d he u.law v.law hu
+    push_cast [e]
+    exact hm
   have hg : g.Holds p.law q.law := ⟨hcert p q hp hmix,hcert q p hq hmix'⟩
   exact thresholdMap_aligned_bound IntegerCarrier.embed 0 noise hnorm (by
     intro c
