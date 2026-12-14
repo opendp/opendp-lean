@@ -892,3 +892,15 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       debiasRandomizedResponseCategorical [2,5,1] 1 == some [2,5,1] &&
       (debiasRandomizedResponseCategorical [2,5,1] (1/3 : Float)).isNone do
     throw (IO.userError "category lookup, fallback, or histogram debiasing")
+
+-- Order-two RR at p=3/4 has divergence log(7/3), below log(3).
+#eval show IO Unit from do
+  let some m := makeRandomizedResponseBool 0.75
+    | throw (IO.userError "Boolean RR construction")
+  let some r := (m.map true).forward.renyi
+    | throw (IO.userError "missing Rényi certificate")
+  let some values := r.curve #[Numerics.ofFloat 2.]
+    | throw (IO.userError "Rényi curve evaluation")
+  let v := Numerics.toFloat values[0]
+  unless 0.84729786038 ≤ v && v < 0.84729786040 do
+    throw (IO.userError "Boolean order-two Rényi bound")
