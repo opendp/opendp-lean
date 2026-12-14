@@ -898,3 +898,26 @@ assert result[0] == 2. and result[1] is owned[-1]()
 del result
 gc.collect()
 assert owned[-1]() is None
+
+# Selection invokes materialized postprocessing on each release and owns only
+# the winning candidate. Public test instrumentation is independent of data.
+owned.clear()
+scored = host_base >> create_scored
+best = dp.c.make_select_private_candidate_best(scored, 3.)
+assert best.map(1).allows(1.5, 0.)
+result = best(0)
+assert result[0] == 2. and result[1] is owned[-1]()
+assert all(ref() is None for ref in owned[:-1])
+del result
+gc.collect()
+assert owned[-1]() is None
+
+owned.clear()
+first = dp.c.make_select_private_candidate_at_least(scored, 3., 2.)
+assert first.map(1).allows(1., 0.)
+assert first(0)[0] == 2. and len(owned) == 1
+once = dp.c.make_select_private_candidate_best(scored, 1.)
+assert once.map(1).allows(.5, 0.)
+assert once(0)[0] == 2.
+assert dp.c.make_select_private_candidate_best(host_base >> (lambda x: (float("nan"), x)), 1.)(0) is None
+assert dp.c.make_select_private_candidate_at_least(scored, 1., 3.)(0) is None

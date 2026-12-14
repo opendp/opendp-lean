@@ -298,6 +298,11 @@ def ffiValueListGet (v : Value) (i : UInt64) : Option Value :=
   | .list xs => xs[i.toNat]?
   | _ => none
 
+@[export odp_lean_value_option_get]
+def ffiValueOptionGet : Value → Option Value
+  | .optional a => a
+  | _ => none
+
 @[export odp_lean_value_tag]
 def ffiValueTag (v : Value) : Option UInt64 := some v.tag
 

@@ -93,6 +93,7 @@ class _Code(IntEnum):
     QUERYABLE = 15
     MAP = 18
     PARTITION = 19
+    OPTIONAL = 20
     HOST = 21
 
 
@@ -536,6 +537,8 @@ def _encode_release(value):
 def _decode(value):
     h = value._h
     code = _Code(_status("value_tag", h))
+    if code == _Code.OPTIONAL:
+        return _optional_value("value_option_get", h)
     if code == _Code.HOST:
         token = _status("value_host_token", h)
         with _callback_lock:
@@ -1279,6 +1282,48 @@ def make_poisson(measurement, sampling_probability):
         raise TypeError("expected Measurement")
     return Measurement(_result("make_poisson", measurement._h, _bits(sampling_probability)),
                        measurement._finish)
+
+
+def _select_private_candidate(measurement, mean_repetitions, min_score, distribution, eta):
+    if not isinstance(measurement, Measurement):
+        raise TypeError("expected Measurement")
+    if distribution != "negative_binomial":
+        raise ValueError("unsupported repetition distribution")
+    mean = _exact_f64(mean_repetitions)
+    eta = _exact_f64(eta)
+    if not math.isfinite(mean) or mean < 1 or not -1 < eta <= 1:
+        raise ValueError("expected finite mean >= 1 and -1 < eta <= 1")
+    child = measurement._materialized()
+    if min_score is None:
+        return Measurement(_result("make_select_private_candidate_best", child._h,
+                                   _bits(mean), _bits(eta), 0))
+    threshold = _exact_f64(min_score)
+    if not math.isfinite(threshold):
+        raise ValueError("expected finite minimum score")
+    return Measurement(_result("make_select_private_candidate_at_least", child._h,
+                               _bits(mean), _bits(threshold), _bits(eta), 0))
+
+
+def make_select_private_candidate_best(measurement, mean_repetitions,
+                                     distribution="negative_binomial", eta=1.0):
+    """Return the highest-scoring private release, keeping the latest tie.
+
+    Each invocation must release a (binary64 score, candidate) pair.
+    NaN scores are discarded. Return None if there is no eligible release.
+    The expected repetition count is bounded by mean_repetitions.
+    """
+    return _select_private_candidate(measurement, mean_repetitions, None, distribution, eta)
+
+
+def make_select_private_candidate_at_least(measurement, mean_repetitions, min_score,
+                                         distribution="negative_binomial", eta=1.0):
+    """Return the first private release with score >= min_score, or None.
+
+    The repetition count is independent of the data. Rejected releases
+    and the count are not disclosed.
+    """
+    return _select_private_candidate(measurement, mean_repetitions, _exact_f64(min_score),
+                                     distribution, eta)
 
 
 def make_composition(measurements):
