@@ -748,47 +748,73 @@ def ffiGuaranteeAllows (v : Value) (eps num den : UInt64) : Option UInt64 := do
     let b : ApproxDP := ⟨Numerics.ofFloat (Float.ofBits eps), (num.toNat : Rat) / (den.toNat : Rat)⟩
     some (if g.allows b then 1 else 0)
 
+/-- Reporting direction: 0 bounds both ordered pairs, 1 is forward, 2 reverse.
+    Single-direction reports do not fabricate a symmetric guarantee. -/
+def reportCurve (g : PrivacyGuarantee) (direction : UInt8)
+    (f : DirectionalGuarantee → Curve) : Option Curve :=
+  match direction with
+  | 0 => some (symmetricBatch (f g.forward) (f g.reverse))
+  | 1 => some (f g.forward)
+  | 2 => some (f g.reverse)
+  | _ => none
+
 @[export odp_lean_guarantee_log_delta_batch]
-def ffiGuaranteeLogDeltaBatch (v eps : Value) : Option Value := do
+def ffiGuaranteeLogDeltaBatch (v eps : Value) (direction : UInt8) : Option Value := do
   let g ← v.as .guarantee
   let xs ← eps.as .f64Array
-  let ys ← g.logDeltaBatch (xs.data.map Numerics.ofFloat)
+  let curve ← reportCurve g direction DirectionalGuarantee.logDeltaBatch
+  let ys ← curve (xs.data.map Numerics.ofFloat)
   return ⟨.f64Array, ⟨ys.toArray.map Numerics.toFloat⟩⟩
 
 @[export odp_lean_guarantee_tradeoff_batch]
-def ffiGuaranteeTradeoffBatch (v alphas : Value) : Option Value := do
+def ffiGuaranteeTradeoffBatch (v alphas : Value) (direction : UInt8) : Option Value := do
   let g ← v.as .guarantee
   let xs ← alphas.as .f64Array
-  let ys ← g.tradeoffBatch (xs.data.map Numerics.ofFloat)
+  let inputs := xs.data.map Numerics.ofFloat
+  let reverse : PrivacyGuarantee := ⟨g.reverse,g.forward⟩
+  let ys ← match direction with
+    | 0 => do
+      let u ← g.tradeoffBatch inputs
+      let w ← reverse.tradeoffBatch inputs
+      some (Vector.ofFn fun i => tighterBound u[i.val] w[i.val])
+    | 1 => g.tradeoffBatch inputs
+    | 2 => reverse.tradeoffBatch inputs
+    | _ => none
   return ⟨.f64Array, ⟨ys.toArray.map Numerics.toFloat⟩⟩
 
 @[export odp_lean_guarantee_epsilon_batch]
-def ffiGuaranteeEpsilonBatch (v logs : Value) : Option Value := do
+def ffiGuaranteeEpsilonBatch (v logs : Value) (direction : UInt8) : Option Value := do
   let g ← v.as .guarantee
   let xs ← logs.as .f64Array
+  let curve ← reportCurve g direction DirectionalGuarantee.epsilonBatch
   let negInf := Model.negInf FloatFormat.binary64
-  let pureEpsilon := match g.forward.pureBound, g.reverse.pureBound with
-    | some e, some f => Numerics.roundUp (max e f)
-    | _, _ => Model.posInf FloatFormat.binary64
+  let pureBound := match direction with
+    | 1 => g.forward.pureBound
+    | 2 => g.reverse.pureBound
+    | _ => do
+      let e ← g.forward.pureBound
+      let f ← g.reverse.pureBound
+      some (max e f)
+  let pureEpsilon := (pureBound.map Numerics.roundUp).getD (Model.posInf FloatFormat.binary64)
   let inputs := xs.data.map Numerics.ofFloat
-  let ys ← g.epsilonBatch (inputs.map fun l =>
+  let ys ← curve (inputs.map fun l =>
     if l = negInf then Model.posZero FloatFormat.binary64 else l)
   return ⟨.f64Array, ⟨(inputs.zip ys.toArray).map fun (l, e) =>
     Numerics.toFloat (if l = negInf then pureEpsilon else e)⟩⟩
 
 @[export odp_lean_guarantee_epsilon_probability_batch]
-def ffiGuaranteeEpsilonProbabilityBatch (v deltas : Value) : Option Value := do
+def ffiGuaranteeEpsilonProbabilityBatch (v deltas : Value) (direction : UInt8) : Option Value := do
   let xs ← deltas.as .f64Array
   let logs ← xs.data.mapM fun x => do
     let d ← Model.toRat? (Numerics.ofFloat x)
     if d < 0 ∨ 1 < d then none
     else some (Numerics.toFloat (if d = 0 then Model.negInf FloatFormat.binary64
       else if d = 1 then Model.posZero FloatFormat.binary64 else Numerics.probabilityLogLower d))
-  ffiGuaranteeEpsilonBatch v ⟨.f64Array, ⟨logs⟩⟩
+  ffiGuaranteeEpsilonBatch v ⟨.f64Array, ⟨logs⟩⟩ direction
 
 @[export odp_lean_guarantee_delta_batch]
-def ffiGuaranteeDeltaBatch (v eps : Value) : Option Value := do
-  let logs ← ffiGuaranteeLogDeltaBatch v eps
+def ffiGuaranteeDeltaBatch (v eps : Value) (direction : UInt8) : Option Value := do
+  let logs ← ffiGuaranteeLogDeltaBatch v eps direction
   let xs ← logs.as .f64Array
   let ys ← xs.data.mapM fun x => do
     let l := Numerics.ofFloat x

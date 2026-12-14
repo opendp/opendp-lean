@@ -609,6 +609,10 @@ class PrivacyGuarantee:
 
     Builders return new guarantees. The caller must establish every asserted
     bound for the same pair of laws. These objects cannot certify a measurement.
+
+    Reporting defaults to bounds valid in both ordered directions. Set
+    direction="forward" or "reverse" to query an individual ordered pair.
+    For beta, the first law in the selected direction is the null.
     """
 
     def __init__(self, value=None):
@@ -655,7 +659,11 @@ class PrivacyGuarantee:
         return bool(_status("guarantee_allows_zcdp", self._value._h,
                             _word(r.numerator), _word(r.denominator)))
 
-    def _batch(self, name, xs, *, upward=False):
+    def _batch(self, name, xs, *, direction, upward=False):
+        try:
+            tag = {"both": 0, "forward": 1, "reverse": 2}[direction]
+        except KeyError as exc:
+            raise ValueError("direction must be both, forward or reverse") from exc
         scalar = isinstance(xs, Real)
         values = []
         for x in [xs] if scalar else xs:
@@ -668,28 +676,28 @@ class PrivacyGuarantee:
                 value = math.nextafter(value, -math.inf)
             values.append(value)
         v = _encode(_Code.F64_ARRAY, values)
-        result = _decode(_Value(_call(name, self._value._h, v._h)))
+        result = _decode(_Value(_call(name, self._value._h, v._h, tag)))
         return result[0] if scalar else result
 
-    def delta(self, epsilon):
+    def delta(self, epsilon, *, direction="both"):
         """Return an upper bound on delta at the given epsilon."""
-        return self._batch("guarantee_delta_batch", epsilon)
+        return self._batch("guarantee_delta_batch", epsilon, direction=direction)
 
-    def log_delta(self, epsilon):
+    def log_delta(self, epsilon, *, direction="both"):
         """Return an upper bound on log(delta) at the given epsilon."""
-        return self._batch("guarantee_log_delta_batch", epsilon)
+        return self._batch("guarantee_log_delta_batch", epsilon, direction=direction)
 
-    def epsilon(self, delta):
+    def epsilon(self, delta, *, direction="both"):
         """Return a sufficient epsilon at the given probability delta."""
-        return self._batch("guarantee_epsilon_probability_batch", delta)
+        return self._batch("guarantee_epsilon_probability_batch", delta, direction=direction)
 
-    def epsilon_from_log_delta(self, log_delta):
+    def epsilon_from_log_delta(self, log_delta, *, direction="both"):
         """Return a sufficient epsilon without exponentiating log(delta)."""
-        return self._batch("guarantee_epsilon_batch", log_delta)
+        return self._batch("guarantee_epsilon_batch", log_delta, direction=direction)
 
-    def beta(self, alpha):
+    def beta(self, alpha, *, direction="both"):
         """Return a lower bound on type-II error at the given type-I error."""
-        return self._batch("guarantee_tradeoff_batch", alpha, upward=True)
+        return self._batch("guarantee_tradeoff_batch", alpha, direction=direction, upward=True)
 
 
 class PrivacyAccountant:

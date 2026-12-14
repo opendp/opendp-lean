@@ -50,3 +50,31 @@ example (s : PackedSpace) (h : s.kind = ⟨.bool,.l2Float⟩) : False := by
     change k = ⟨.bool,.l2Float⟩ at h
     subst k
     exact hc
+
+-- Reporting a single ordered bound must not silently use the other direction.
+open OpenDP.Dynamic in
+#eval show IO Unit from do
+  let g : Value := ⟨.guarantee, ⟨DirectionalGuarantee.pureDP (Numerics.ofFloat 1),
+    DirectionalGuarantee.pureDP (Numerics.ofFloat 2)⟩⟩
+  let eps : Value := ⟨.f64Array, ⟨#[1.0]⟩⟩
+  let deltas : Value := ⟨.f64Array, ⟨#[0.0]⟩⟩
+  let alphas : Value := ⟨.f64Array, ⟨#[0.01]⟩⟩
+  let read (v : Option Value) : IO Float := do
+    let some a := v.bind (·.as .f64Array)
+      | throw (IO.userError "directional report failed")
+    return a.data[0]!
+  let f ← read (ffiGuaranteeDeltaBatch g eps 1)
+  let r ← read (ffiGuaranteeDeltaBatch g eps 2)
+  let s ← read (ffiGuaranteeDeltaBatch g eps 0)
+  unless f == 0 && r > 0 && s == r do
+    throw (IO.userError "directional delta")
+  let f ← read (ffiGuaranteeEpsilonProbabilityBatch g deltas 1)
+  let r ← read (ffiGuaranteeEpsilonProbabilityBatch g deltas 2)
+  let s ← read (ffiGuaranteeEpsilonProbabilityBatch g deltas 0)
+  unless f == 1 && r == 2 && s == 2 do
+    throw (IO.userError "directional pure epsilon")
+  let f ← read (ffiGuaranteeTradeoffBatch g alphas 1)
+  let r ← read (ffiGuaranteeTradeoffBatch g alphas 2)
+  let s ← read (ffiGuaranteeTradeoffBatch g alphas 0)
+  unless f < r && s == f do
+    throw (IO.userError "directional testing")

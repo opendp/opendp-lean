@@ -254,7 +254,7 @@ assert not allows(g, 100)  # positive rho does not certify pure DP
 assert allows(g, 4, 1, 1000000)
 assert not allows(g, 0, 1, 1000000)
 eps = pack_array((c.c_double * 3)(0, 4, 100), 3)
-logs = lib.odp_guarantee_log_delta_batch(g, eps)
+logs = lib.odp_guarantee_log_delta_batch(g, eps, 0)
 assert logs
 log_out = (c.c_double * 3)()
 assert copy_array(logs, log_out, 3) == 0
@@ -262,7 +262,7 @@ assert log_out[0] <= 0 and log_out[1] < math.log(1e-6) and log_out[2] < -1000
 free_v(logs)
 free_v(eps)
 logs = pack_array((c.c_double * 2)(-10, -1000), 2)
-eps = lib.odp_guarantee_epsilon_batch(g, logs)
+eps = lib.odp_guarantee_epsilon_batch(g, logs, 0)
 assert eps
 eps_out = (c.c_double * 2)()
 assert copy_array(eps, eps_out, 2) == 0

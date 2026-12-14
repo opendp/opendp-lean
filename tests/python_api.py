@@ -45,8 +45,8 @@ for bad in (-1., float("nan"), float("inf")):
 pure = private.map(1)
 assert pure.epsilon(delta=0.) == 0.5
 assert pure.epsilon(delta=[0., 1.]) == [0.5, 0.]
-assert pure.epsilon_from_log_delta(float("-inf")) == 0.5
-assert pure.delta(epsilon=0.5) == 0.
+assert pure.epsilon_from_log_delta(float("-inf"), direction="forward") == 0.5
+assert pure.delta(epsilon=0.5, direction="reverse") == 0.
 assert pure.log_delta(epsilon=[0.5, 1.]) == [float("-inf")] * 2
 assert 0. < pure.beta(alpha=0.05) <= 1.
 assert pure.beta(alpha=[0.05]) == [pure.beta(alpha=0.05)]
