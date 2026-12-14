@@ -601,13 +601,6 @@ def _space(domain, metric=None):
 
 class _Computation(_Owned):
     @property
-    def required_features(self):
-        """Extrinsic trust dependencies of this computation."""
-        mask = _status(self._prefix + "_trust", self._h)
-        return frozenset(name for bit, name in
-                         ((1, "unproven"), (2, "honest-but-curious")) if mask & bit)
-
-    @property
     def _input_space(self):
         return Space(_call(self._prefix + "_input_space", self._h))
 
@@ -954,7 +947,7 @@ def _make_extrinsic_transformation(input_domain, input_metric, output_domain, ou
     with _callback(adapt(function, target._carrier)) as evaluate, \
             _callback(adapt(stability_map, target._distance)) as mapping:
         return Transformation(_call("make_extrinsic_transformation", source._h, target._h,
-                                    evaluate, mapping, 1 if feature == "unproven" else 2))
+                                    evaluate, mapping))
 
 
 def _make_user_transformation(input_domain, input_metric, output_domain, output_metric,

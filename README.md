@@ -82,8 +82,7 @@ User-defined deterministic transformations share the callback transport.
 Verified constructors establish their contracts in Lean; trusted constructors
 assert them explicitly. Both lower to the same typed executable transformation
 and measurement representation. The core composition functions are shared
-between the verified and fallible execution effects. Trust bits record
-the required assumptions and compose by union. Native sampler leaves
+between the verified and fallible execution effects. Native sampler leaves
 retain their finite-tape proofs and the buffered driver commits each
 completed release before invoking the next computation. Foreign callbacks
 are not replayed by entropy refills. The public user constructor requires
@@ -95,8 +94,9 @@ Python's `enable_features` follows the OpenDP opt-in convention.
 `PrivacyGuarantee.with_approx_dp` and `with_zCDP` builders require it.
 `unproven` is reserved for library-maintained implementations not yet
 formally verified. The flags are independent and disabled by default.
-Disabling a flag prevents new gated construction, not use of existing
-objects. These Python gates do not change the Lean proof obligations or
+Flags are checked at construction only and are not retained on objects.
+Disabling a flag prevents new gated construction, not use or composition
+of existing objects. These Python gates do not change the Lean proof obligations or
 the trusted native caller contract.
 
 Typed computations store their actual domain and metric descriptors; verified constructors establish their contracts before lowering to the common executable representation. Native checked combinators compare intermediate descriptors; dynamic dispatch reifies only the supported descriptor type pairs and delegates to the same combinators. All runtime measurements use MultiDP, so there is
