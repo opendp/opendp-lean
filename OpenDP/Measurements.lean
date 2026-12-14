@@ -10,3 +10,5 @@ public import OpenDP.Measurements.PoissonFloatArray
 public import OpenDP.Measurements.PoissonProfile
 public import OpenDP.Measurements.PoissonRenyi
 public import OpenDP.Samplers.Repeat
+
+public import OpenDP.Samplers.PoissonCount
