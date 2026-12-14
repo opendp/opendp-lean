@@ -941,3 +941,27 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
   unless decide (206/100 ≤ a ∧ a ≤ 207/100) &&
       decide (69/100 ≤ b ∧ b ≤ 70/100) do
     throw (IO.userError s!"loose Poisson profile cutoffs: {a}, {b}")
+
+-- Integer L2 accounting rounds the squared radius, not the radius.
+#eval show IO Unit from do
+  letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+  let domain : MapDomain (IntDomain Nat) (IntDomain Int) := ⟨{},{}⟩
+  let metric : L02InfDistance (AbsoluteDistance Float) := ⟨.unit⟩
+  match makeIntegerGaussianThresholdFloat (K := IntDomain Nat) (A := Int) (Q := Float) domain metric 2 5 with
+  | none => throw (IO.userError "positive Gaussian threshold scale rejected")
+  | some m =>
+    let b := (m.map ((2,1.5,1) : Nat × Float × Float)).forward.zcdp
+    unless b.any (fun a => a.rho == (1/4 : Rat) && decide (0 < a.delta ∧ a.delta < 1)) &&
+        (m.map ((2,7,6) : Nat × Float × Float)).forward.zcdp.isNone do
+      throw (IO.userError "threshold Gaussian certificate")
+-- Zero-scale L2 sensitivity below one forces equality, even with infinite Linf.
+#eval show IO Unit from do
+  letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+  let domain : MapDomain (IntDomain Nat) (IntDomain Int) := ⟨{},{}⟩
+  let metric : L02InfDistance (AbsoluteDistance Float) := ⟨.unit⟩
+  match makeIntegerGaussianThresholdFloat (K := IntDomain Nat) (A := Int) (Q := Float) domain metric 0 3 with
+  | none => throw (IO.userError "zero Gaussian threshold scale rejected")
+  | some m =>
+    unless (epsilon (m.map ((2,0.5,Float.inf) : Nat × Float × Float))).toNatBits == 0 &&
+        (m.map ((1,1,1) : Nat × Float × Float)).forward.approxDP.isNone do
+      throw (IO.userError "zero Gaussian threshold sensitivity")

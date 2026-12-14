@@ -1809,20 +1809,20 @@ def makeIntegerLaplaceThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
   m.postprocess (List.map (fun kv => (kv.1,IntegerCarrier.release domain.valueDomain.carrierBounds kv.2)))
 
 /-- Any subunit integer sensitivity radius forces identical coordinates. -/
-def integerLaplaceMapZero [ExactRatCast Q] (d : Nat × Q × Q) : Bool :=
+def integerThresholdMapZero [ExactRatCast Q] (d : Nat × Q × Q) : Bool :=
   d.1 == 0 || decide ((ExactRatCast.toRat? d.2.1).getD 1 < 1) ||
     decide ((ExactRatCast.toRat? d.2.2).getD 1 < 1)
 
-theorem integerLaplaceMapZero_sound [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
-    (xs ys : List (K × A)) (d : Nat × Q × Q)
-    (hz : integerLaplaceMapZero d = true) (h : integerMapClose 1 xs ys d) :
+theorem integerThresholdMapZero_sound [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
+    (power : Nat) (hpower : 0 < power) (xs ys : List (K × A)) (d : Nat × Q × Q)
+    (hz : integerThresholdMapZero d = true) (h : integerMapClose power xs ys d) :
     ∀ k ∈ mapKeys xs ys, integerMapValue xs k = integerMapValue ys k := by
   classical
   let S := mapKeys xs ys
   let cost (k : K) : Rat := |mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k -
     mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) ys k|
-  change partitionClose 1 S (fun k => some (cost k)) d at h
-  simp only [integerLaplaceMapZero,Bool.or_eq_true,beq_iff_eq,decide_eq_true_eq] at hz
+  change partitionClose power S (fun k => some (cost k)) d at h
+  simp only [integerThresholdMapZero,Bool.or_eq_true,beq_iff_eq,decide_eq_true_eq] at hz
   intro k hk
   have hcast : ((integerMapValue xs k-integerMapValue ys k).natAbs : Rat) = cost k := by
     unfold cost
@@ -1846,10 +1846,22 @@ theorem integerLaplaceMapZero_sound [LinearOrder K] [IntegerCarrier A] [ExactRat
         have hq' : q < 1 := by simpa [hq] using hz
         have hp := h.2.1
         rw [partitionRadius,hq] at hp
-        have hsum : ∑ j ∈ S, cost j ≤ q := by
-          simpa only [Option.getD_some,pow_one] using hp.2.2
-        exact lt_of_le_of_lt ((Finset.single_le_sum
-          (f := cost) (fun j _ => abs_nonneg _) hk).trans hsum) hq'
+        have hsum : ∑ j ∈ S, cost j ^ power ≤ q ^ power := by
+          simpa only [Option.getD_some] using hp.2.2
+        have hkpow := (Finset.single_le_sum
+          (f := fun j => cost j ^ power) (fun j _ => pow_nonneg (abs_nonneg _) _) hk).trans hsum
+        have hqpow : q ^ power < 1 := by
+          obtain ⟨n,hn⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt hpower)
+          rw [hn,pow_succ]
+          calc
+            q ^ n * q ≤ 1 * q := mul_le_mul_of_nonneg_right
+              (pow_le_one₀ hp.1 hq'.le) hp.1
+            _ < 1 := by simpa using hq'
+        by_contra hn
+        have hge : (1 : Rat) ≤ cost k := le_of_not_gt hn
+        have hgepow : (1 : Rat) ≤ cost k ^ power := by
+          simpa using pow_le_pow_left₀ (by norm_num : (0 : Rat) ≤ 1) hge power
+        exact (not_lt_of_ge (hgepow.trans hkpow)) hqpow
     · cases hq : ExactRatCast.toRat? d.2.2 with
       | none => simp [hq] at hz
       | some q =>
@@ -1894,35 +1906,36 @@ theorem thresholdMap_law_eq_of_values [LinearOrder K] [IntegerCarrier A]
     ← alignedIntegerEntries_law S IntegerCarrier.embed ys hy hright noise hz,ha]
 
 /-- Zero scale retains only the deterministic thresholded values. -/
-def makeZeroIntegerLaplaceThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
+def makeZeroIntegerThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
-    (domain : MapDomain K (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
+    {power : Nat} (hpower : 0 < power)
+    (domain : MapDomain K (IntDomain A)) (metric : L0PInfDistance power (AbsoluteDistance Q))
     (threshold : Int) :
     VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
   let noise := integerThresholdAt Sampler.pure threshold
   let m : VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × Int)) := {
+      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × Int)) := {
     inputDomain := domain
     inputMetric := metric
-    inputCompatible := show 0 < (1 : Nat) from by decide
+    inputCompatible := hpower
     eval := thresholdMap (noise ∘ IntegerCarrier.embed)
-    map d := if integerLaplaceMapZero d then
+    map d := if integerThresholdMapZero d then
         PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
       else .symmetric {}
     normalized x _ := thresholdMap_normalized _ (fun _ =>
       integerThresholdAt_normalized _ Sampler.pure_normalized _ _) x
     private' x y d hx hy h := by
-      have hclose : integerMapClose 1 x y d := by
+      have hclose : integerMapClose power x y d := by
         have hc : (letI : DecidableEq (Domain.Carrier K) := Classical.decEq _;
-            integerMapClose 1 x y d) := h
+            integerMapClose power x y d) := h
         have he : Classical.decEq (Domain.Carrier K) = (inferInstance : DecidableEq (Domain.Carrier K)) :=
           Subsingleton.elim _ _
         rwa [he] at hc
       split
       next hz =>
         have he := thresholdMap_law_eq_of_values x y hx.1 hy.1
-          (integerLaplaceMapZero_sound x y d hz hclose) noise (by
+          (integerThresholdMapZero_sound power hpower x y d hz hclose) noise (by
             intro c
             simp [noise,integerThresholdAt,Sampler.run_pure])
         rw [he]
@@ -1942,8 +1955,20 @@ def makeIntegerLaplaceThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
   match decodeFloat scale with
   | none => none
   | some s =>
-    integerNoiseAtScale s (fun _ => makeZeroIntegerLaplaceThreshold domain metric threshold)
+    integerNoiseAtScale s (fun _ => makeZeroIntegerThreshold (by decide) domain metric threshold)
       (fun num den hn hd => makeIntegerLaplaceThreshold domain metric num den hn hd threshold)
+
+def makeIntegerGaussianThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
+    [LE A] [IntegerCarrier A] [ExactRatCast Q]
+    (domain : MapDomain K (IntDomain A)) (metric : L02InfDistance (AbsoluteDistance Q))
+    (scale : Float) (threshold : Int) :
+    Option (VerifiedMeasurement (MapDomain K (IntDomain A))
+      (L02InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A))) :=
+  match decodeFloat scale with
+  | none => none
+  | some s =>
+    integerNoiseAtScale s (fun _ => makeZeroIntegerThreshold (by decide) domain metric threshold)
+      (fun num den hn hd => makeIntegerGaussianThreshold domain metric num den hn hd threshold)
 
 /-- Independent exclusive-key releases have a common suppression outcome.
     On that outcome, the complete release reduces to its shared-key law. -/
