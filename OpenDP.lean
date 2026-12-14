@@ -145,6 +145,77 @@ def ffiMakeLaplace (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement 
 def ffiMakeGaussian (s : PackedSpace) (bits : UInt64) : Option PackedMeasurement :=
   ffiMakeNoise true s bits
 
+/-- Exact public staircase parameters: positive epsilon, shell width and
+    first shell radius. Discrete kernels require integral widths and radii;
+    continuous kernels use the exact common denominator of the public floats. -/
+@[export odp_lean_make_k_norm_staircase]
+def ffiMakeKNormStaircase (s : PackedSpace) (epsBits deltaBits rBits : UInt64) :
+    Option PackedMeasurement := do
+  let eps ← decodeFloat (Float.ofBits epsBits)
+  let width ← decodeFloat (Float.ofBits deltaBits)
+  let radius ← decodeFloat (Float.ofBits rBits)
+  let en := eps.num.toNat
+  let ed := eps.den
+  if he : 0 < en then
+    let hed := eps.den_pos
+    match s with
+    | ⟨⟨.natList,.l1 q⟩,d,m,_⟩ =>
+      let delta := width.num.toNat
+      let r := radius.num.toNat
+      if width.den = 1 && radius.den = 1 then
+        if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+          some (packMeasurement ⟨.natList,.l1 q⟩ .natList
+            (makeVectorL1Staircase d m delta r en ed h.1 h.2 he hed))
+        else none
+      else none
+    | ⟨⟨.intList,.l1 q⟩,d,m,_⟩ =>
+      let delta := width.num.toNat
+      let r := radius.num.toNat
+      if width.den = 1 && radius.den = 1 then
+        if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+          some (packMeasurement ⟨.intList,.l1 q⟩ .intList
+            (makeVectorL1Staircase d m delta r en ed h.1 h.2 he hed))
+        else none
+      else none
+    | ⟨⟨.natList,.lInf q mono⟩,d,m,_⟩ =>
+      let delta := width.num.toNat
+      let r := radius.num.toNat
+      if width.den = 1 && radius.den = 1 then
+        if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+          some (packMeasurement ⟨.natList,.lInf q mono⟩ .natList
+            (makeVectorNatLInfStaircase d m delta r en ed h.1 h.2 he hed))
+        else none
+      else none
+    | ⟨⟨.intList,.lInf q mono⟩,d,m,_⟩ =>
+      let delta := width.num.toNat
+      let r := radius.num.toNat
+      if width.den = 1 && radius.den = 1 then
+        if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+          some (packMeasurement ⟨.intList,.lInf q mono⟩ .intList
+            (makeVectorIntLInfStaircase d m delta r en ed h.1 h.2 he hed))
+        else none
+      else none
+    | ⟨⟨.f64Array,.lInf q mono⟩,d,m,hc⟩ =>
+      let rd := width.den * radius.den
+      let delta := width.num.toNat * radius.den
+      let r := radius.num.toNat * width.den
+      if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+        some (packMeasurement ⟨.f64Array,.lInf q mono⟩ .f64Array
+          (makeFloatVectorLInfStaircase d m hc delta r rd en ed h.1 h.2
+            (Nat.mul_pos width.den_pos radius.den_pos) he hed))
+      else none
+    | ⟨⟨.f32List,.lInf q mono⟩,d,m,hc⟩ =>
+      let rd := width.den * radius.den
+      let delta := width.num.toNat * radius.den
+      let r := radius.num.toNat * width.den
+      if h : 0 < delta ∧ 0 < r ∧ r ≤ delta then
+        some (packMeasurement ⟨.f32List,.lInf q mono⟩ .f32List
+          (makeFloatListLInfStaircase d m hc delta r rd en ed h.1 h.2
+            (Nat.mul_pos width.den_pos radius.den_pos) he hed))
+      else none
+    | _ => none
+  else none
+
 /-- Thresholds preserve the input value carrier: exact integers or a finite float. -/
 @[export odp_lean_make_laplace_threshold]
 def ffiMakeLaplaceThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :

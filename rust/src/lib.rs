@@ -761,6 +761,19 @@ pub fn make_laplace<D: Domain, M: Metric>(input_domain: D, input_metric: M, scal
     let space = Space::new(input_domain, input_metric)?;
     Measurement::from_raw(native(|| unsafe { odp_make_laplace(space.0.ptr(), scale.to_bits()) })?)
 }
+pub fn make_k_norm_staircase<D: Domain, M: Metric>(
+    input_domain: D, input_metric: M, epsilon: f64, delta: f64, r: f64,
+) -> Fallible<Measurement<D, M, D::Carrier>> {
+    let space = Space::new(input_domain, input_metric)?;
+    Measurement::from_raw(native(|| unsafe {
+        odp_make_k_norm_staircase(space.0.ptr(), epsilon.to_bits(), delta.to_bits(), r.to_bits())
+    })?)
+}
+pub fn then_k_norm_staircase<D: Domain + 'static, M: Metric + 'static>(
+    epsilon: f64, delta: f64, r: f64,
+) -> PartialMeasurement<D, M, D::Carrier> {
+    PartialMeasurement::new(move |d, m| make_k_norm_staircase(d, m, epsilon, delta, r))
+}
 pub fn make_laplace_threshold<D: Domain, M: Metric, T: Carrier + Copy>(
     input_domain: D, input_metric: M, scale: f64, threshold: T,
 ) -> Fallible<Measurement<D, M, D::Carrier>> {
@@ -904,7 +917,7 @@ pub mod transformations {
     pub use crate::{make_identity, then_identity};
 }
 pub mod measurements {
-    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm, make_laplace_threshold, then_laplace_threshold, make_gaussian_threshold, then_gaussian_threshold};
+    pub use crate::{make_k_norm_staircase, then_k_norm_staircase, make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm, make_laplace_threshold, then_laplace_threshold, make_gaussian_threshold, then_gaussian_threshold};
 }
 pub mod combinators {
     pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter, make_poisson};
