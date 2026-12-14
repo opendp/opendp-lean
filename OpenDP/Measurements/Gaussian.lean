@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Metrics
+public import OpenDP.Measurements.ZeroScale
 public import OpenDP.Measures
 public import OpenDP.Samplers.Gaussian
 public meta import Mathlib.Analysis.SpecialFunctions.Gaussian.PoissonSummation
@@ -253,7 +253,8 @@ def makeDiscreteGaussian [LE A] [IntegerCarrier A] (domain : IntDomain A) (metri
 def makeDiscreteGaussianFloat [LE A] [IntegerCarrier A] (domain : IntDomain A) (metric : AbsoluteDistance) (scale : Float) :
     Option (VerifiedMeasurement (IntDomain A) AbsoluteDistance A) := do
   let s ← Model.toRat? (Numerics.ofFloat scale)
-  if h : 0 < s.num.toNat then
+  if s = 0 then some (makeZeroInteger domain metric)
+  else if h : 0 < s.num.toNat then
     some (makeDiscreteGaussian domain metric s.num.toNat s.den h s.den_pos)
   else none
 

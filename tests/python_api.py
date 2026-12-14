@@ -308,3 +308,14 @@ flip = (scores, metric) >> dp.m.then_noisy_max(scale=1., algorithm="permute_and_
 assert flip.map(1.5).allows(1., 0.)
 assert not flip.map(1.5).allows_zcdp(0.125)
 assert flip([2**64-1, 2**64-2]) in (0, 1)
+
+# Zero scale is deterministic, but zero-cost adjacency still identifies signed zeros.
+space = (dp.vector_domain(dp.float_domain(T="f32"), size=2), dp.l2_distance(T=float))
+g = space >> dp.m.then_gaussian(scale=0.)
+assert g.check(0., (0., 0.)) and not g.check(1., (100., 0.))
+result = g([-0., 1.5])
+assert result == [0., 1.5] and math.copysign(1., result[0]) == 1.
+space = (dp.vector_domain(dp.int_domain(T=int), size=2), dp.l1_distance(T=float))
+l = space >> dp.m.then_laplace(scale=0.)
+assert l.check(0.5, (0., 0.)) and not l.check(1., (100., 0.))
+assert l([1, -2]) == [1, -2]
