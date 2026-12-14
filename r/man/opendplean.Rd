@@ -89,6 +89,14 @@
 \alias{make_user_measurement}
 \alias{with_renyiDP}
 \alias{with_log_profile}
+\alias{domain_carrier_type}
+\alias{domain_nan}
+\alias{metric_type}
+\alias{to_then}
+\alias{then_postprocess}
+\alias{binary_search}
+\alias{binary_search_param}
+\alias{binary_search_chain}
 \title{OpenDP Lean framework}
 \description{
   Native interfaces for constructing domains, metrics, transformations,
@@ -101,6 +109,15 @@
   measurement. \code{invoke()} executes a computation;
   \code{map()} returns its stability or privacy map, and
   \code{check()} tests a proposed bound.
+
+  Computations also accept the OpenDP R calling convention:
+  \code{m(arg = data)}, \code{m(d_in = distance)}, and
+  \code{m(d_in = distance, d_out = budget)}.
+  \code{to_then(make_laplace)} creates a constructor for the native R pipe.
+  \code{binary_search_param()} and \code{binary_search_chain()} calibrate
+  public constructor parameters using only certified checks.
+  Integer search supports R's non-missing integer range; float search uses
+  binary64. Supply explicit bounds for predicates with a restricted domain.
 
   Integer inputs may be unclassed numeric vectors in the safe integer
   range or decimal strings representing exact 64-bit values. A release

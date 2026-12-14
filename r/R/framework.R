@@ -13,7 +13,12 @@
     x
 }
 .tag <- function(name, ...) as.integer(.status(name, ...))
-.wrap <- function(h, kind) structure(list(handle = .require(h)), class = kind)
+.wrap <- function(h, kind, finish = NULL, space = NULL) {
+    h <- .require(h)
+    if (kind %in% c("odp_transformation", "odp_measurement", "odp_odometer", "odp_queryable"))
+        return(.callable(h, kind, finish, space))
+    structure(list(handle = h), class = kind)
+}
 .h <- function(x, kind) {
     if (!inherits(x, kind)) stop("expected ", kind, call. = FALSE)
     x$handle
@@ -21,11 +26,7 @@
 .domain <- function(h) .wrap(h, "odp_domain")
 .space <- function(h) .wrap(h, "odp_space")
 .trans <- function(h) .wrap(h, "odp_transformation")
-.measure <- function(h, finish = NULL) {
-    x <- .wrap(h, "odp_measurement")
-    x$finish <- finish
-    x
-}
+.measure <- function(h, finish = NULL) .wrap(h, "odp_measurement", finish = finish)
 .guarantee <- function(h) .wrap(h, "odp_guarantee")
 .value <- function(x) .h(x, "odp_guarantee")
 .bounds <- function(bounds, encode) {
@@ -208,9 +209,7 @@ output_metric <- function(x) space_metric(output_space(x))
 invoke <- function(x, data) {
     if (inherits(x, "odp_odometer")) {
         v <- .encode(.carrier(x$space$handle), data)
-        q <- .wrap(.call("odometer_invoke", x$handle, v), "odp_queryable")
-        q$space <- x$space
-        return(q)
+        return(.wrap(.call("odometer_invoke", x$handle, v), "odp_queryable", space = x$space))
     }
     s <- input_space(x)$handle
     v <- .encode(.carrier(s), data)
@@ -283,7 +282,8 @@ chain <- function(left, right) {
         return(structure(f, class = c("odp_partial", "function")))
     }
     if (inherits(left, "odp_space") && inherits(right, "odp_partial")) return(right(left))
-    if (inherits(left, "odp_measurement") && is.function(right) && !inherits(right, "odp_partial"))
+    if (inherits(left, "odp_measurement") && is.function(right) &&
+        !inherits(right, c("odp_partial", "odp_callable")))
         return(postprocess(left, right))
     a <- .h(left, "odp_transformation")
     if (inherits(right, "odp_partial")) right <- right(output_space(left))
@@ -418,9 +418,7 @@ make_fully_adaptive_composition <- function(input_domain, input_metric = NULL, d
     space <- .as_space(input_domain, input_metric)
     h <- if (is.null(d_in)) .call("make_odometer", space$handle)
         else .call("make_odometer_at", space$handle, .encode(.distance(space$handle), d_in))
-    x <- .wrap(h, "odp_odometer")
-    x$space <- space
-    x
+    .wrap(h, "odp_odometer", space = space)
 }
 make_privacy_filter <- function(odometer, d_in, d_out) {
     o <- .h(odometer, "odp_odometer")
@@ -435,14 +433,13 @@ make_privacy_filter <- function(odometer, d_in, d_out) {
 }
 .attach_space <- function(space) {
     force(space)
-    function(q) {
-        q$space <- space
-        q
-    }
+    function(q) .wrap(.h(q, "odp_queryable"), "odp_queryable", space = space)
 }
 privacy_loss <- function(queryable, d_in) {
+    h <- .h(queryable, "odp_queryable")
+    if (is.null(queryable$space)) stop("expected an odometer queryable", call. = FALSE)
     d <- .encode(.distance(queryable$space$handle), d_in)
-    .wrap(.call("odometer_privacy_loss", .h(queryable, "odp_queryable"), d), "odp_realized_loss")
+    .wrap(.call("odometer_privacy_loss", h, d), "odp_realized_loss")
 }
 .loss <- function(loss, kind, order = 0)
     .unword(.call("realized_loss_cost", .h(loss, "odp_realized_loss"), kind, .bits(order)), 2L)
