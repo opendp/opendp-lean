@@ -12,29 +12,36 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
+/-- A release format has the usual IEEE nearest-even semantics. This
+    restriction is needed by the existing FloatLib rounding theorems. -/
+abbrev ReleaseFormat := { f : FloatFormat // f.isIEEE = true }
+
+def release64 : ReleaseFormat := ⟨FloatFormat.binary64, by decide⟩
+def release32 : ReleaseFormat := ⟨FloatFormat.binary32, by decide⟩
+
 /-- Saturation is part of the release semantics, rather than a failed
     sampling attempt. This also keeps the output domain finite. -/
-def maxFiniteRat : Rat :=
-  (Model.toRat? (Model.posMaxFinite FloatFormat.binary64)).getD 0
+def maxFiniteRat (fmt : ReleaseFormat) : Rat :=
+  (Model.toRat? (Model.posMaxFinite fmt.val)).getD 0
 
-theorem maxFiniteRat_real :
-    (maxFiniteRat : ℝ) = Model.toReal (Model.posMaxFinite FloatFormat.binary64) :=
+theorem maxFiniteRat_real (fmt : ReleaseFormat) :
+    (maxFiniteRat fmt : ℝ) = Model.toReal (Model.posMaxFinite fmt.val) :=
   Model.cast_toRat_eq_toReal _
 
-theorem maxFiniteRat_nonneg : 0 ≤ maxFiniteRat := by
-  have h := Model.toReal_posMaxFinite_nonneg FloatFormat.binary64
-  rw [← maxFiniteRat_real] at h
+theorem maxFiniteRat_nonneg (fmt : ReleaseFormat) : 0 ≤ maxFiniteRat fmt := by
+  have h := Model.toReal_posMaxFinite_nonneg fmt.val
+  rw [← maxFiniteRat_real fmt] at h
   exact_mod_cast h
 
-def clampRelease (q : Rat) : Rat :=
-  max (-maxFiniteRat) (min maxFiniteRat q)
+def clampRelease (fmt : ReleaseFormat) (q : Rat) : Rat :=
+  max (-maxFiniteRat fmt) (min (maxFiniteRat fmt) q)
 
 /-- There is no distinction between the two zeros in the release
     semantics. Canonicalize before comparing the endpoint encodings. -/
-def canonicalZero (x : Binary64) : Binary64 :=
-  if Model.isZero x then Model.zero FloatFormat.binary64 false else x
+def canonicalZero {fmt : FloatFormat} (x : Model fmt) : Model fmt :=
+  if Model.isZero x then Model.zero fmt false else x
 
-theorem canonicalZero_real (x : Binary64) :
+theorem canonicalZero_real {fmt : FloatFormat} (x : Model fmt) :
     Model.toReal (canonicalZero x) = Model.toReal x := by
   unfold canonicalZero
   split
@@ -42,7 +49,7 @@ theorem canonicalZero_real (x : Binary64) :
     rw [Model.toReal_zero,Model.toReal_eq_zero_of_isZero x h]
   · rfl
 
-theorem canonicalZero_eq (x y : Binary64)
+theorem canonicalZero_eq {fmt : FloatFormat} (x y : Model fmt)
     (hx : Model.isFinite x = true) (hy : Model.isFinite y = true)
     (h : Model.toReal x = Model.toReal y) :
     canonicalZero x = canonicalZero y := by
@@ -52,15 +59,15 @@ theorem canonicalZero_eq (x y : Binary64)
     simp [canonicalZero,hzx,hzy]
   · rw [Model.eq_of_toReal_eq_of_nonzero h hz]
 
-def roundRelease (q : Rat) : Binary64 :=
-  canonicalZero (Model.ofRat FloatFormat.binary64 (clampRelease q))
+def roundRelease (fmt : ReleaseFormat) (q : Rat) : Model fmt.val :=
+  canonicalZero (Model.ofRat fmt.val (clampRelease fmt q))
 
-private theorem clamped_finite (q : Rat) :
-    Model.isFinite (Model.ofRat FloatFormat.binary64 (clampRelease q)) = true := by
-  apply Model.isFinite_ofRat _ (by decide)
-  rw [← maxFiniteRat_real,abs_le]
-  have h : -(maxFiniteRat : ℝ) ≤ (maxFiniteRat : ℝ) := by
-    have hn : 0 ≤ (maxFiniteRat : ℝ) := by exact_mod_cast maxFiniteRat_nonneg
+private theorem clamped_finite (fmt : ReleaseFormat) (q : Rat) :
+    Model.isFinite (Model.ofRat fmt.val (clampRelease fmt q)) = true := by
+  apply Model.isFinite_ofRat _ fmt.property
+  rw [← maxFiniteRat_real fmt,abs_le]
+  have h : -(maxFiniteRat fmt : ℝ) ≤ (maxFiniteRat fmt : ℝ) := by
+    have hn : 0 ≤ (maxFiniteRat fmt : ℝ) := by exact_mod_cast maxFiniteRat_nonneg fmt
     linarith
   unfold clampRelease
   push_cast
@@ -68,51 +75,53 @@ private theorem clamped_finite (q : Rat) :
 
 /-- The reference semantics is nearest-even rounding of the saturated
     real, with zero interpreted as the canonical positive encoding. -/
-noncomputable def releaseReal (x : ℝ) : ℝ :=
-  Model.roundAt FloatFormat.binary64
-    (max (-(maxFiniteRat : ℝ)) (min (maxFiniteRat : ℝ) x))
+noncomputable def releaseReal (fmt : ReleaseFormat) (x : ℝ) : ℝ :=
+  Model.roundAt fmt.val
+    (max (-(maxFiniteRat fmt : ℝ)) (min (maxFiniteRat fmt : ℝ) x))
 
-theorem roundRelease_real (q : Rat) :
-    Model.toReal (roundRelease q) = releaseReal (q : ℝ) := by
+theorem roundRelease_real (fmt : ReleaseFormat) (q : Rat) :
+    Model.toReal (roundRelease fmt q) = releaseReal fmt (q : ℝ) := by
   rw [roundRelease,canonicalZero_real,Model.toReal_ofRat_eq_roundAt _
-    (by decide) (clamped_finite q)]
+    fmt.property (clamped_finite fmt q)]
   simp [releaseReal,clampRelease]
 
-theorem releaseReal_mono : Monotone releaseReal := by
+theorem releaseReal_mono (fmt : ReleaseFormat) :
+    Monotone (fun x => releaseReal fmt x) := by
   intro x y h
   exact Model.roundAt_mono _ (max_le_max le_rfl (min_le_min le_rfl h))
 
 /-- A decision depends only on the public rounding function, not on
     the width or the history of the enclosing interval. -/
-def roundReleaseInterval (lo hi : Rat) : Option Binary64 :=
-  let a := roundRelease lo
-  let b := roundRelease hi
+def roundReleaseInterval (fmt : ReleaseFormat) (lo hi : Rat) : Option (Model fmt.val) :=
+  let a := roundRelease fmt lo
+  let b := roundRelease fmt hi
   if a = b then some a else none
 
-theorem roundReleaseInterval_sound (lo hi : Rat) (x : ℝ) (r : Binary64)
+theorem roundReleaseInterval_sound (fmt : ReleaseFormat) (lo hi : Rat) (x : ℝ)
+     (r : Model fmt.val)
     (hl : (lo : ℝ) ≤ x) (hh : x ≤ (hi : ℝ))
-    (h : roundReleaseInterval lo hi = some r) :
-    Model.toReal r = releaseReal x := by
-  change (if roundRelease lo = roundRelease hi then some (roundRelease lo) else none) = some r at h
+    (h : roundReleaseInterval fmt lo hi = some r) :
+    Model.toReal r = releaseReal fmt x := by
+  change (if roundRelease fmt lo = roundRelease fmt hi then some (roundRelease fmt lo) else none) = some r at h
   split at h
   · rename_i he
     have hr := Option.some.inj h
     subst r
     have hval := congrArg Model.toReal he
-    rw [roundRelease_real,roundRelease_real] at hval
-    rw [roundRelease_real]
-    exact le_antisymm (releaseReal_mono hl) ((releaseReal_mono hh).trans_eq hval.symm)
+    rw [roundRelease_real fmt lo,roundRelease_real fmt hi] at hval
+    rw [roundRelease_real fmt lo]
+    exact le_antisymm (releaseReal_mono fmt hl) ((releaseReal_mono fmt hh).trans_eq hval.symm)
   · contradiction
 
 /-- Real equality suffices for agreement of the canonical encodings,
     including at zero. -/
-theorem roundRelease_eq_of_real_eq (p q : Rat)
-    (h : releaseReal (p : ℝ) = releaseReal (q : ℝ)) :
-    roundRelease p = roundRelease q := by
+theorem roundRelease_eq_of_real_eq (fmt : ReleaseFormat) (p q : Rat)
+    (h : releaseReal fmt (p : ℝ) = releaseReal fmt (q : ℝ)) :
+    roundRelease fmt p = roundRelease fmt q := by
   unfold roundRelease
-  apply canonicalZero_eq _ _ (clamped_finite p) (clamped_finite q)
-  rw [Model.toReal_ofRat_eq_roundAt _ (by decide) (clamped_finite p),
-    Model.toReal_ofRat_eq_roundAt _ (by decide) (clamped_finite q)]
+  apply canonicalZero_eq _ _ (clamped_finite fmt p) (clamped_finite fmt q)
+  rw [Model.toReal_ofRat_eq_roundAt _ fmt.property (clamped_finite fmt p),
+    Model.toReal_ofRat_eq_roundAt _ fmt.property (clamped_finite fmt q)]
   simpa [releaseReal,clampRelease] using h
 
 end OpenDP.Numerics
