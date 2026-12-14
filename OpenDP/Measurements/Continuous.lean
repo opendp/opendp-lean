@@ -86,4 +86,115 @@ def makeContinuousGaussianFloat (domain : RatDomain) (metric : RatAbsoluteDistan
   let s ← Model.toRat? (Numerics.ofFloat scale)
   if h : 0 < s then some (makeContinuousGaussian domain metric s h) else none
 
+/-- The same scalar sampler serves rational and ordinary floating-point
+    locations. Infinities remain fixed under additive noise. -/
+def floatRelease (gaussian : Bool) (scale : Rat) (x : Float) : Sampler Numerics.Binary64 :=
+  match decodeFloat x with
+  | some a => Sampler.continuousRelease gaussian a scale
+  | none => Sampler.pure (Numerics.ofFloat x)
+
+theorem floatRelease_normalized (gaussian : Bool) (scale : Rat)
+    (hs : 0 < scale) (x : Float) : (floatRelease gaussian scale x).Normalized := by
+  unfold floatRelease
+  split
+  · exact Sampler.continuousRelease_normalized _ _ _ (ne_of_gt hs)
+  · exact Sampler.pure_normalized _
+
+def continuousFloatMap (gaussian : Bool) (scale : Rat) (d : Float) :
+    PrivacyGuarantee :=
+  match decodeFloat d with
+  | none => .symmetric {}
+  | some q =>
+    if gaussian then .zCDP (q^2/(2*scale^2))
+    else .pureDP (Numerics.roundUp (q/scale))
+
+private theorem same_pure_zCDP (a : Numerics.Binary64) (rho : Rat) (hr : 0 ≤ rho) :
+    ZCDP.Holds rho (Sampler.pure a).law (Sampler.pure a).law := by
+  classical
+  refine ⟨hr,fun z => ⟨ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
+    ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
+  intro alpha ha
+  have he : (∑' z : Numerics.Binary64,
+      (Sampler.pure a).law z ^ alpha * (Sampler.pure a).law z ^ (1-alpha)) = 1 := by
+    rw [tsum_eq_single a]
+    · simp [Sampler.law_pure]
+    · intro b hb
+      simp [Sampler.law_pure, hb, ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
+  rw [he,← ENNReal.ofReal_one]
+  apply ENNReal.ofReal_le_ofReal
+  calc
+    (1 : ℝ) = Real.exp 0 := Real.exp_zero.symm
+    _ ≤ Real.exp ((rho : ℝ)*alpha*(alpha-1)) :=
+      Real.exp_le_exp.mpr (mul_nonneg (mul_nonneg (by exact_mod_cast hr) (by linarith)) (by linarith))
+
+theorem continuousFloatMap_sound (gaussian : Bool) (scale : Rat)
+    (hs : 0 < scale) (x y d : Float) (h : floatAbsoluteClose x y d) :
+    (continuousFloatMap gaussian scale d).Holds
+      (floatRelease gaussian scale x).law (floatRelease gaussian scale y).law := by
+  cases hd : decodeFloat d with
+  | none =>
+    simp only [continuousFloatMap, hd]
+    constructor <;> repeat' first | constructor | intro b hb; contradiction
+  | some q =>
+    rw [floatAbsoluteClose,hd] at h
+    obtain ⟨hq,hxy⟩ := h
+    cases hx : decodeFloat x <;> cases hy : decodeFloat y
+    · simp only [hx,hy] at hxy
+      have he : Numerics.ofFloat x = Numerics.ofFloat y := by
+        unfold Numerics.ofFloat
+        rw [hxy]
+      simp only [continuousFloatMap,hd,floatRelease,hx,hy,he]
+      cases gaussian
+      · simp only [Bool.false_eq_true,ite_false]
+        have hp : MaxDivergence.Holds (Numerics.roundUp (q/scale))
+            (Sampler.pure (Numerics.ofFloat y)).law (Sampler.pure (Numerics.ofFloat y)).law := by
+          apply MaxDivergence.of_exp_bound (q/scale) (div_nonneg hq hs.le)
+          intro event
+          have h1 : 1 ≤ ENNReal.ofReal (Real.exp (((q/scale : Rat) : ℝ))) := by
+            rw [← ENNReal.ofReal_one,← Real.exp_zero]
+            exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by exact_mod_cast div_nonneg hq hs.le))
+          simpa only [one_mul] using mul_le_mul' h1 (le_refl (Law.mass (Sampler.pure (Numerics.ofFloat y)).law event))
+        exact PrivacyGuarantee.pureDP_sound _ _ _ hp hp
+      · simp only [ite_true]
+        have hp := same_pure_zCDP (Numerics.ofFloat y) (q^2/(2*scale^2)) (by positivity)
+        exact PrivacyGuarantee.zCDP_sound _ _ _ hp hp
+    · simp [hx,hy] at hxy
+    · simp [hx,hy] at hxy
+    · rename_i a b
+      simp only [hx,hy] at hxy
+      simp only [continuousFloatMap,hd,floatRelease,hx,hy]
+      cases gaussian
+      · simp only [Bool.false_eq_true,ite_false]
+        exact PrivacyGuarantee.pureDP_sound _ _ _
+          (continuousLaplace_bound scale hs a b q hxy)
+          (continuousLaplace_bound scale hs b a q (by rwa [abs_sub_comm]))
+      · simp only [ite_true]
+        exact PrivacyGuarantee.zCDP_sound _ _ _
+          (continuousGaussian_bound scale hs a b q hxy)
+          (continuousGaussian_bound scale hs b a q (by rwa [abs_sub_comm]))
+
+/-- The public carrier and sensitivity type are binary64. Only the
+    arithmetic inside the privacy certificate decodes to rationals. -/
+def makeFloatNoise (gaussian : Bool) (domain : FloatDomain Float)
+    (metric : AbsoluteDistance Float) (hc : domain.nan = false)
+    (scale : Rat) (hs : 0 < scale) :
+    Measurement (FloatDomain Float) (AbsoluteDistance Float) Float :=
+  let m : Measurement (FloatDomain Float) (AbsoluteDistance Float) Numerics.Binary64 :=
+    { inputDomain := domain
+      inputMetric := metric
+      inputCompatible := hc
+      eval := floatRelease gaussian scale
+      map := continuousFloatMap gaussian scale
+      normalized x _ := floatRelease_normalized gaussian scale hs x
+      private' x y d _ _ h := continuousFloatMap_sound gaussian scale hs x y d h }
+  m.postprocess Numerics.toFloat
+
+def makeFloatNoiseFloat (gaussian : Bool) (domain : FloatDomain Float)
+    (metric : AbsoluteDistance Float) (scale : Float) :
+    Option (Measurement (FloatDomain Float) (AbsoluteDistance Float) Float) := do
+  let s ← decodeFloat scale
+  if hc : domain.nan = false then
+    if hs : 0 < s then some (makeFloatNoise gaussian domain metric hc s hs) else none
+  else none
+
 end OpenDP

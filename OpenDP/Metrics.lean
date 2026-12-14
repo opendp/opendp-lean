@@ -9,24 +9,42 @@ set_option warningAsError true
 namespace OpenDP
 
 
-inductive RatAbsoluteDistance where
-  | unit
-  deriving DecidableEq
+/-- The caller selects the representation of the distance independently
+    of the data carrier. Existing integer spaces retain their default. -/
+inductive AbsoluteDistance (Q : Type := Nat) where | unit deriving DecidableEq
 
 @[reducible]
-instance : Metric RatAbsoluteDistance := ⟨Rat⟩
+instance {Q : Type} : Metric (AbsoluteDistance Q) := ⟨Q⟩
+
+abbrev RatAbsoluteDistance := AbsoluteDistance Rat
 
 instance : MetricSpace RatDomain RatAbsoluteDistance where
   close _ _ (x : Rat) (y : Rat) (d : Rat) := |x-y| ≤ d
 
-inductive AbsoluteDistance where | unit deriving DecidableEq
+/-- Binary64 inputs and radii are interpreted exactly, without doing
+    floating-point subtraction. A finite radius cannot join a finite
+    location to an infinity, or two distinct infinities. -/
+def decodeFloat (x : Float) : Option Rat :=
+  FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? (Numerics.ofFloat x)
+
+def floatAbsoluteClose (x y d : Float) : Prop :=
+  match decodeFloat d with
+  | none => d.toBits = 0x7ff0000000000000
+  | some q =>
+    0 ≤ q ∧ match decodeFloat x, decodeFloat y with
+      | some a, some b => |a-b| ≤ q
+      | none, none => x.toBits = y.toBits
+      | _, _ => False
+
+instance : MetricSpace (FloatDomain Float) (AbsoluteDistance Float) where
+  compatible d _ := d.nan = false
+  close _ _ := floatAbsoluteClose
+
 inductive DirectionalDistance where | unit deriving DecidableEq
 inductive LengthDistance where | unit deriving DecidableEq
 inductive SymmetricDistance where | unit deriving DecidableEq
 inductive DiscreteDistance where | unit deriving DecidableEq
 
-@[reducible]
-instance : Metric AbsoluteDistance := ⟨Nat⟩
 @[reducible]
 instance : Metric DirectionalDistance := ⟨Nat × Nat⟩
 @[reducible]
@@ -60,14 +78,14 @@ instance : MetricSpace BoolDomain DiscreteDistance where
   close _ _ (x : Bool) (y : Bool) (d : Bool) := d = true ∨ x = y
 
 /-- Coordinate distances on equal-length integer vectors. -/
-inductive L1Distance where | unit deriving DecidableEq
+inductive L1Distance (Q : Type := Nat) where | unit deriving DecidableEq
 /-- Euclidean distance with an exact rational radius. -/
-inductive L2Distance where | unit deriving DecidableEq
+inductive L2Distance (Q : Type := Rat) where | unit deriving DecidableEq
 
 @[reducible]
-instance : Metric L1Distance := ⟨Nat⟩
+instance {Q : Type} : Metric (L1Distance Q) := ⟨Q⟩
 @[reducible]
-instance : Metric L2Distance := ⟨Rat⟩
+instance {Q : Type} : Metric (L2Distance Q) := ⟨Q⟩
 
 def coordinateDistance (power : Nat) (x y : List Int) : Nat :=
   (List.zipWith (fun a b => (a-b).natAbs ^ power) x y).sum

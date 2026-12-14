@@ -24,6 +24,6 @@ example : SymmetricClose ([1,2,1] : List Nat) [1,3,1] 2 := by
 -- Checked composition compares actual descriptors, not just their types.
 def narrow : IntDomain Int := {carrierBounds := signedCarrierBounds 8}
 def wide : IntDomain Int := {carrierBounds := signedCarrierBounds 16}
-def f := identity narrow AbsoluteDistance.unit True.intro
+def f := identity narrow (AbsoluteDistance.unit : AbsoluteDistance Nat) True.intro
 example : (chain f f).isSome = true := by decide
-example : (chain f (identity wide AbsoluteDistance.unit True.intro)).isSome = false := by decide
+example : (chain f (identity wide (AbsoluteDistance.unit : AbsoluteDistance Nat) True.intro)).isSome = false := by decide
