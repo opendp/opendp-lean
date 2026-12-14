@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Measures
+public import OpenDP.Measurements.Vector
 
 @[expose] public section
 
@@ -65,6 +65,52 @@ theorem integerThresholdAt_suppression (noise : Int → Sampler Int)
     exact tsub_le_self
   · exact thresholdOutput_suppression (noise x) (hn x) _
 
+
+/-- Sample each entry independently and drop suppressed entries. The order
+    of the supplied list is preserved; the public map release sorts first. -/
+def thresholdEntries (noise : A → Sampler (Option B)) (xs : List (K × A)) :
+    Sampler (List (K × B)) :=
+  Sampler.map (List.filterMap id) (vectorNoise
+    (fun kv => Sampler.map (fun z => z.map (fun v => (kv.1,v))) (noise kv.2)) xs)
+
+theorem thresholdEntries_normalized (noise : A → Sampler (Option B))
+    (hn : ∀ x, (noise x).Normalized) (xs : List (K × A)) :
+    (thresholdEntries noise xs).Normalized := by
+  unfold thresholdEntries
+  apply Sampler.map_normalized
+  apply vectorNoise_normalized
+  intro kv
+  exact Sampler.map_normalized (fun z : Option B => z.map (fun v => (kv.1,v)))
+    (noise kv.2) (hn kv.2)
+
+/-- Canonicalize the key order before assigning independent draws to keys.
+    This also avoids exposing the input's iteration order in the release. -/
+def thresholdMap [LE K] [DecidableRel ((· ≤ ·) : K → K → Prop)]
+    (noise : A → Sampler (Option B)) (xs : List (K × A)) :
+    Sampler (List (K × B)) :=
+  thresholdEntries noise (xs.mergeSort (fun a b => decide (a.1 ≤ b.1)))
+
+theorem thresholdMap_normalized [LE K] [DecidableRel ((· ≤ ·) : K → K → Prop)]
+    (noise : A → Sampler (Option B)) (hn : ∀ x, (noise x).Normalized)
+    (xs : List (K × A)) : (thresholdMap noise xs).Normalized :=
+  thresholdEntries_normalized noise hn _
+
+/-- Saturate only retained values, using the output carrier's bounds,
+    not the input value domain's clipping bounds. -/
+def integerThresholdMap [LE K] [DecidableRel ((· ≤ ·) : K → K → Prop)]
+    [IntegerCarrier A] (domain : IntDomain A) (noise : Int → Sampler Int)
+    (threshold : Int) (xs : List (K × A)) : Sampler (List (K × A)) :=
+  thresholdMap (fun x => Sampler.map
+    (Option.map (IntegerCarrier.release domain.carrierBounds))
+    (integerThresholdAt noise threshold (IntegerCarrier.embed x))) xs
+
+theorem integerThresholdMap_normalized
+    [LE K] [DecidableRel ((· ≤ ·) : K → K → Prop)] [IntegerCarrier A]
+    (domain : IntDomain A) (noise : Int → Sampler Int)
+    (hn : ∀ x, (noise x).Normalized) (threshold : Int) (xs : List (K × A)) :
+    (integerThresholdMap domain noise threshold xs).Normalized :=
+  thresholdMap_normalized _ (fun x => Sampler.map_normalized _ _
+    (integerThresholdAt_normalized noise hn threshold (IntegerCarrier.embed x))) xs
 
 /-- Independent exclusive-key releases have a common suppression outcome.
     On that outcome, the complete release reduces to its shared-key law. -/

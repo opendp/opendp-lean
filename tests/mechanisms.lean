@@ -838,3 +838,15 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       run (-3) (-1) (-4) == some (some (-4), [42]) &&
       run 3 0 4 == some (none, [42]) do
     throw (IO.userError "signed threshold or explicit-zero handling")
+
+-- Reordering map entries or inserting a zero key does not change which
+-- key receives which draw, including the unused entropy suffix.
+#eval show IO Unit from do
+  let noise (_ : Int) :=
+    Sampler.map (fun b => if b then (4 : Int) else 3) (bernoulli64 (bernoulliGrid / 2))
+  let run (xs : List (Nat × Int)) :=
+    (integerThresholdMap ({} : IntDomain Int) noise 3 xs).logical
+      [127,255,255,255,255,255,255,255,128,0,0,0,0,0,0,0,42]
+  unless run [(9,1),(1,1),(4,0)] == some ([(1,4)],[42]) &&
+      run [(1,1),(9,1)] == some ([(1,4)],[42]) do
+    throw (IO.userError "threshold map order or zero padding")
