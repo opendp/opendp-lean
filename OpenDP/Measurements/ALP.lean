@@ -1083,8 +1083,27 @@ theorem sampleSeed_normalized : sampleSeed.Normalized :=
     (fun _ => Sampler.map_normalized _ _ (Sampler.uniformBelow_normalized _ _))
 
 /-- Multiply-shift on prehashed 64-bit keys. l=0 returns zero, as in PR. -/
-def hash (l : Nat) (seed : HashSeed) (x : UInt64) : Nat :=
-  if l = 0 then 0 else ((seed.a*x.toNat+seed.b) % 2^64) / 2^(64-l)
+def hash (l : Nat) (seed : HashSeed) : UInt64 → Nat :=
+  if l = 0 then fun _ => 0 else
+    let a := UInt64.ofNat seed.a
+    let b := UInt64.ofNat seed.b
+    let shift := UInt64.ofNat (64-l)
+    fun x => ((a*x+b) >>> shift).toNat
+
+/-- Machine-word arithmetic implements the mathematical multiply-shift hash. -/
+theorem hash_eq (l : Nat) (seed : HashSeed) (x : UInt64) :
+    hash l seed x = if l = 0 then 0 else ((seed.a*x.toNat+seed.b) % 2^64) / 2^(64-l) := by
+  unfold hash
+  split
+  · simp_all
+  · rename_i hl
+    simp only [UInt64.toNat_shiftRight,UInt64.toNat_add,UInt64.toNat_mul,
+      UInt64.toNat_ofNat',Nat.shiftRight_eq_div_pow,ite_eq_right hl]
+    have hs : 64-l < 64 := by omega
+    have hs' : 64-l < 2^64 := by omega
+    have hx : x.toNat % 2^64 = x.toNat := Nat.mod_eq_of_lt x.toNat_lt
+    rw [Nat.mod_eq_of_lt hs',Nat.mod_eq_of_lt hs,
+      Nat.add_mod (seed.a*x.toNat) seed.b,Nat.mul_mod seed.a x.toNat,hx]
 
 def sampleSeeds (m : Nat) : Sampler (List HashSeed) :=
   vectorNoise (fun _ : Unit => sampleSeed) (List.replicate m ())
