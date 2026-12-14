@@ -64,9 +64,11 @@ theorem nativeMoments_error {A : Type} {k : Nat}
     on the public domain. Neither is a runtime callback or a trusted claim. -/
 def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
     (domain : VectorDomain D) (row : Domain.Carrier D → Fin k → Float)
-    (C E : Rat) (hC : 0 ≤ C) (hE : 0 ≤ E)
+    (C Dmax E : Rat) (hC : 0 ≤ C) (hD : 0 ≤ Dmax) (hE : 0 ≤ E)
     (cert : ∃ ideal : Domain.Carrier D → EuclideanSpace ℝ (Fin k),
       (∀ x, Domain.member domain.elementDomain x → ‖ideal x‖ ≤ (C : ℝ)) ∧
+      (∀ x y, Domain.member domain.elementDomain x → Domain.member domain.elementDomain y →
+        ‖ideal x - ideal y‖ ≤ (Dmax : ℝ)) ∧
       ∀ xs : List (Domain.Carrier D), Domain.member domain xs →
         ∃ q : Fin k → Rat,
           (∀ i, decodeFloat (nativeMomentCoordinate (fun x => row x i) xs) = some (q i)) ∧
@@ -79,11 +81,13 @@ def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
   outputDomain := ⟨{},some k⟩
   outputMetric := .unit
   eval xs := List.ofFn (fun i => nativeMomentCoordinate (fun x => row x i) xs)
-  map d := (d : Rat) * C + 2 * E
+  map (d : Nat) := (match domain.size with
+    | none => (d : Rat) * C
+    | some _ => ((d / 2 : Nat) : Rat) * Dmax) + 2 * E
   inputCompatible := True.intro
   outputCompatible := rfl
   valid xs hx := by
-    obtain ⟨ideal,_,herr⟩ := cert
+    obtain ⟨ideal,_,_,herr⟩ := cert
     obtain ⟨q,hq,_⟩ := herr xs hx
     refine ⟨by simp,?_⟩
     intro x hm
@@ -91,20 +95,41 @@ def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
     change (if (nativeMomentCoordinate (fun x => row x i) xs).isNaN
       then false = true else True ∧ True)
     simp [decodedFloat_not_nan _ _ (hq i)]
-  stable xs ys d hx hy hxy := by
-    obtain ⟨ideal,hrow,herr⟩ := cert
+  stable xs ys (d : Nat) hx hy hxy := by
+    obtain ⟨ideal,hrow,hpair,herr⟩ := cert
     obtain ⟨a,ha,hax⟩ := herr xs hx
     obtain ⟨b,hb,hby⟩ := herr ys hy
+    let u : EuclideanSpace ℝ (Fin k) := WithLp.toLp 2 (fun i => (a i : ℝ))
+    let v : EuclideanSpace ℝ (Fin k) := WithLp.toLp 2 (fun i => (b i : ℝ))
     have hnC : 0 ≤ (C : ℝ) := by exact_mod_cast hC
-    have h := boundedApproxVectorSum ideal (C : ℝ) (E : ℝ) hnC xs ys d
-      (WithLp.toLp 2 (fun i => (a i : ℝ)))
-      (WithLp.toLp 2 (fun i => (b i : ℝ)))
-      (fun r hr => hrow r (hx.2 r hr)) (fun r hr => hrow r (hy.2 r hr))
-      hxy hax hby
+    have hnD : 0 ≤ (Dmax : ℝ) := by exact_mod_cast hD
     apply finiteMomentVector_close _ _ a b
-    · positivity
+    · change 0 ≤ (match domain.size with
+          | none => (d : Rat) * C
+          | some _ => ((d / 2 : Nat) : Rat) * Dmax) + 2 * E
+      cases domain.size <;> positivity
     · exact ha
     · exact hb
-    · simpa only [Rat.cast_add, Rat.cast_mul, Rat.cast_natCast, Rat.cast_ofNat] using h
+    · change ‖u-v‖ ≤ (↑((match domain.size with
+          | none => (d : Rat) * C
+          | some _ => ((d / 2 : Nat) : Rat) * Dmax) + 2 * E) : ℝ)
+      cases hs : domain.size with
+      | none =>
+        have h := boundedApproxVectorSum ideal (C : ℝ) (E : ℝ) hnC xs ys d u v
+          (fun r hr => hrow r (hx.2 r hr)) (fun r hr => hrow r (hy.2 r hr))
+          hxy hax hby
+        simpa only [hs, Rat.cast_add, Rat.cast_mul, Rat.cast_natCast, Rat.cast_ofNat] using h
+      | some n =>
+        have hlenx := hx.1
+        have hleny := hy.1
+        change (match domain.size with | none => True | some n => xs.length = n) at hlenx
+        change (match domain.size with | none => True | some n => ys.length = n) at hleny
+        rw [hs] at hlenx hleny
+        have hlen : xs.length = ys.length := hlenx.trans hleny.symm
+        have h := boundedApproxReplacementVectorSum ideal (Dmax : ℝ) (E : ℝ) hnD
+          xs ys d u v hlen
+          (fun x hx' y hy' => hpair x y (hx.2 x hx') (hy.2 y hy'))
+          hxy hax hby
+        simpa only [hs, Rat.cast_add, Rat.cast_mul, Rat.cast_natCast, Rat.cast_ofNat] using h
 
 end OpenDP

@@ -87,7 +87,7 @@ def makeSelectedMoments {k : Nat} (domain : L2FloatRowDomain) (n : Nat)
       (VectorDomain (FloatDomain Float)) (L2Distance Rat) :=
   makeCertifiedMoments ⟨domain,some n⟩
     (fun xs i => (terms i).eval (fun j => momentRowCoordinate xs j.val))
-    C E hC hE (by
+    C (2*C) E hC (by positivity) hE (by
       let ideal (xs : FloatArray) : EuclideanSpace ℝ (Fin k) :=
         WithLp.toLp 2 (fun i => ((terms i).exact (fun j => momentRowRat xs j.val) : ℝ))
       have rowcert (xs : FloatArray) (hx : Domain.member domain xs) (i : Fin k) :=
@@ -95,8 +95,7 @@ def makeSelectedMoments {k : Nat} (domain : L2FloatRowDomain) (n : Nat)
           (fun j => momentRowCoordinate xs j.val) (fun j => momentRowRat xs j.val)
           (fun j => (momentRow_decode domain xs hx j).1)
           (fun j => (momentRow_decode domain xs hx j).2)
-      refine ⟨ideal,?_,?_⟩
-      · intro xs hx
+      have hnorm (xs : FloatArray) (hx : Domain.member domain xs) : ‖ideal xs‖ ≤ (C : ℝ) := by
         have hs : ∑ i, ((b i).ideal : ℝ)^2 ≤ (C : ℝ)^2 := by
           rw [List.sum_ofFn] at hCbudget
           exact_mod_cast hCbudget
@@ -106,6 +105,12 @@ def makeSelectedMoments {k : Nat} (domain : L2FloatRowDomain) (n : Nat)
             rw [sub_zero]
             exact_mod_cast (rowcert xs hx i).2.1) hs
         simpa only [sub_zero] using h
+      refine ⟨ideal,hnorm,?_,?_⟩
+      · intro x y hx hy
+        have h := (norm_sub_le (ideal x) (ideal y)).trans
+          (add_le_add (hnorm x hx) (hnorm y hy))
+        push_cast
+        linarith
       · intro xs hx
         have hlen : xs.length = n := hx.1
         have hsmall' : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1 := by
