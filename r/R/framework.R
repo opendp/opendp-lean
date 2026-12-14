@@ -1,10 +1,4 @@
-# OpenDP's native R framework adapter. Source after scripts/build-r.sh.
-# Native handles are immutable; only the accountant/queryable holds mutable state.
-.local_dir <- Sys.getenv("OPENDP_LEAN_BUILD", "build")
-if (!"opendp_r" %in% names(getLoadedDLLs()))
-    dyn.load(file.path(.local_dir, paste0("opendp_r", .Platform$dynlib.ext)))
-source(file.path(.local_dir, "r-metrics.R"), local = TRUE)
-.odp <- function(name, ...) .Call("odp_r_call", name, list(...), PACKAGE = "opendp_r")
+.odp <- function(name, ...) .Call(C_odp_r_call, name, list(...))
 .require <- function(x) {
     if (is.null(x)) stop("OpenDP native operation failed", call. = FALSE)
     x
@@ -58,7 +52,7 @@ float_domain <- function(T = "f64", bounds = NULL, nan = FALSE) {
 bool_domain <- function() .domain(.call("domain_bool"))
 atom_domain <- function(T = "i32", bounds = NULL, nan = FALSE) {
     if (T %in% c("f64", "f32")) return(float_domain(T, bounds, nan))
-    if (nan || (T == "bool" && !is.null(bounds))) stop("unsupported atom parameters")
+    if (.flag(nan) || (T == "bool" && !is.null(bounds))) stop("unsupported atom parameters")
     if (T == "bool") bool_domain() else int_domain(T, bounds)
 }
 vector_domain <- function(element_domain, size = NULL)
@@ -107,21 +101,23 @@ space_metric <- function(space) structure(as.integer(.status("space_metric_tag",
 # All tags and actual compatibility are determined by the native descriptors.
 .domain_code <- function(d) {
     tag <- .tag("domain_carrier_tag", d)
-    if (tag == 18L) c(tag, .domain_code(.call("domain_map_key", d)), .domain_code(.call("domain_map_value", d)))
+    if (tag == odp_tags[["map"]]) c(tag, .domain_code(.call("domain_map_key", d)), .domain_code(.call("domain_map_value", d)))
     else tag
 }
-.carrier <- function(s) .domain_code(.call("space_domain", s))
+.carrier <- function(s) {
+    tag <- .tag("space_carrier_tag", s)
+    if (tag == odp_tags[["map"]]) .domain_code(.call("space_domain", s)) else tag
+}
 .distance <- function(s) {
     tag <- .tag("space_distance_tag", s)
-    if (tag != 19L) return(tag)
+    if (tag != odp_tags[["partition"]]) return(tag)
     m <- .tag("space_metric_tag", s)
     name <- names(odp_metrics)[match(m, odp_metrics)]
-    c(tag, if (endsWith(name, "_FLOAT32")) 12L else if (endsWith(name, "_FLOAT")) 10L
-      else if (grepl("_I[0-9]+$", name)) 1L else 0L)
+    c(tag, odp_partition[[name]])
 }
 .encode <- function(code, x) {
     tag <- code[[1L]]
-    if (tag == 18L) {
+    if (tag == odp_tags[["map"]]) {
         # Maps are lists of two-element key/value lists, preserving integer keys.
         if (!is.list(x)) stop("expected a list of key/value pairs")
         entry <- function(pair) {
@@ -132,49 +128,49 @@ space_metric <- function(space) structure(as.integer(.status("space_metric_tag",
         for (i in rev(seq_along(x))) result <- .call("value_map_cons", entry(x[[i]]), result)
         return(result)
     }
-    if (tag == 19L) {
+    if (tag == odp_tags[["partition"]]) {
         if (length(x) != 3L) stop("expected partition distance (l0, lp, linf)")
-        return(.call("value_partition", .encode(0L, x[[1L]]),
+        return(.call("value_partition", .encode(odp_tags[["nat"]], x[[1L]]),
                      .encode(code[[2L]], x[[2L]]), .encode(code[[2L]], x[[3L]])))
     }
-    switch(as.character(tag),
-        "0" = .call("value_nat", .word(x)),
-        "1" = .call("value_int64_bits", .word(x, TRUE)),
-        "2" = .call("value_bool", .flag(x)),
-        "3" = .call("encode_float_words", x, FALSE, FALSE),
-        "4" = .call("encode_words", x, FALSE, FALSE),
-        "5" = .call("encode_words", x, TRUE, FALSE),
-        "8" = {
+    switch(names(odp_tags)[match(tag, odp_tags)],
+        nat = .call("value_nat", .word(x)),
+        int = .call("value_int64_bits", .word(x, TRUE)),
+        bool = .call("value_bool", .flag(x)),
+        f64Array = .call("encode_float_words", x, FALSE, FALSE),
+        natList = .call("encode_words", x, FALSE, FALSE),
+        intList = .call("encode_words", x, TRUE, FALSE),
+        pair = {
             if (length(x) != 2L) stop("expected directional distance")
-            .call("value_pair", .encode(0L, x[[1L]]), .encode(0L, x[[2L]]))
+            .call("value_pair", .encode(odp_tags[["nat"]], x[[1L]]), .encode(odp_tags[["nat"]], x[[2L]]))
         },
-        "9" = .call("value_radius", .bits(x)),
-        "10" = .call("value_float_bits", .bits(x)),
-        "12" = .call("value_float32_bits", .bits(x, TRUE)),
-        "13" = .call("encode_float_words", x, TRUE, FALSE),
+        radius = .call("value_radius", .bits(x)),
+        float = .call("value_float_bits", .bits(x)),
+        float32 = .call("value_float32_bits", .bits(x, TRUE)),
+        f32List = .call("encode_float_words", x, TRUE, FALSE),
         stop("unsupported input carrier: ", tag))
 }
 .decode <- function(v) {
     if (is.null(v)) return(NULL)
     tag <- .tag("value_tag", v)
-    switch(as.character(tag),
-        "0" = .unword(.call("value_as_nat", v)),
-        "1" = .unword(.call("value_as_int64_bits", v), 1L),
-        "2" = as.logical(.status("value_as_bool", v)),
-        "3" = .call("decode_array", v, 2L),
-        "4" = .call("decode_array", v, 0L),
-        "5" = .call("decode_array", v, 1L),
-        "6" = .guarantee(v),
-        "8" = list(.decode(.call("value_first", v)), .decode(.call("value_second", v))),
-        "9" = .unword(.call("value_as_radius", v), 2L),
-        "10" = .unword(.call("value_as_float_bits", v), 2L),
-        "12" = .unword(.call("value_as_float32_bits", v), 3L),
-        "13" = .call("decode_array", v, 3L),
-        "14" = lapply(seq_len(.status("value_list_len", v)), function(i)
+    switch(names(odp_tags)[match(tag, odp_tags)],
+        nat = .unword(.call("value_as_nat", v)),
+        int = .unword(.call("value_as_int64_bits", v), 1L),
+        bool = as.logical(.status("value_as_bool", v)),
+        f64Array = .call("decode_array", v, 2L),
+        natList = .call("decode_array", v, 0L),
+        intList = .call("decode_array", v, 1L),
+        guarantee = .guarantee(v),
+        pair = list(.decode(.call("value_first", v)), .decode(.call("value_second", v))),
+        radius = .unword(.call("value_as_radius", v), 2L),
+        float = .unword(.call("value_as_float_bits", v), 2L),
+        float32 = .unword(.call("value_as_float32_bits", v), 3L),
+        f32List = .call("decode_array", v, 3L),
+        list = lapply(seq_len(.status("value_list_len", v)), function(i)
             .decode(.call("value_list_get", v, .word(i - 1)))),
-        "15" = .wrap(v, "odp_queryable"),
-        "18" = .decode(.call("value_map_to_list", v)),
-        "19" = {
+        queryable = .wrap(v, "odp_queryable"),
+        map = .decode(.call("value_map_to_list", v)),
+        partition = {
             pair <- .decode(.call("value_second", v))
             c(list(.decode(.call("value_first", v))), pair)
         },
@@ -182,7 +178,8 @@ space_metric <- function(space) structure(as.integer(.status("space_metric_tag",
 }
 member <- function(domain, value) {
     d <- .h(domain, "odp_domain")
-    v <- tryCatch(.encode(.domain_code(d), value), error = function(e) NULL)
+    code <- .domain_code(d)
+    v <- tryCatch(.encode(code, value), error = function(e) NULL)
     if (is.null(v)) return(FALSE)
     as.logical(.status("domain_member", d, v))
 }
@@ -204,7 +201,10 @@ input_domain <- function(x) space_domain(input_space(x))
 input_metric <- function(x) space_metric(input_space(x))
 output_domain <- function(x) space_domain(output_space(x))
 output_metric <- function(x) space_metric(output_space(x))
-.finish <- function(x, release) if (is.null(x$finish)) release else x$finish(release)
+.finish <- function(fun, release) {
+    force(release)
+    if (is.null(fun)) release else fun(release)
+}
 invoke <- function(x, data) {
     if (inherits(x, "odp_odometer")) {
         v <- .encode(.carrier(x$space$handle), data)
@@ -214,7 +214,7 @@ invoke <- function(x, data) {
     }
     s <- input_space(x)$handle
     v <- .encode(.carrier(s), data)
-    .finish(x, .decode(.call(paste0(.prefix(x), "_invoke"), x$handle, v)))
+    .finish(x$finish, .decode(.call(paste0(.prefix(x), "_invoke"), x$handle, v)))
 }
 map <- function(x, distance) {
     s <- input_space(x)$handle
@@ -242,11 +242,11 @@ make_k_norm_staircase <- function(input_domain, input_metric = NULL, epsilon, de
 .make_threshold <- function(name, input_domain, input_metric, scale, threshold) {
     s <- .as_space(input_domain, input_metric)$handle
     code <- .carrier(s)
-    if (code[[1L]] == 18L && code[[3L]] %in% c(10L, 12L)) {
+    if (code[[1L]] == odp_tags[["map"]] && code[[3L]] %in% odp_tags[c("float", "float32")]) {
         threshold_code <- code[[3L]]
     } else {
         signed <- if (is.character(threshold)) startsWith(threshold, "-") else threshold < 0
-        threshold_code <- as.integer(signed)
+        threshold_code <- odp_tags[[if (signed) "int" else "nat"]]
     }
     .measure(.call(name, s, .bits(scale), .encode(threshold_code, threshold)))
 }
@@ -263,6 +263,7 @@ make_randomized_response_bool <- function(prob) .measure(.call("make_rr", .bits(
 
 .partial <- function(constructor, ...) {
     args <- list(...)
+    force(constructor)
     structure(function(space) do.call(constructor, c(list(space), args)), class = c("odp_partial", "function"))
 }
 then_identity <- function() .partial(make_identity)
@@ -275,12 +276,15 @@ then_gaussian_threshold <- function(scale, threshold) .partial(make_gaussian_thr
 then_noisy_max <- function(scale, algorithm, negate = FALSE) .partial(make_noisy_max, scale = scale, algorithm = algorithm, negate = negate)
 then_noisy_top_k <- function(scale, k, algorithm, negate = FALSE) .partial(make_noisy_top_k, scale = scale, k = k, algorithm = algorithm, negate = negate)
 chain <- function(left, right) {
+    force(left)
+    force(right)
     if (inherits(left, "odp_partial")) {
         f <- function(space) chain(left(space), right)
         return(structure(f, class = c("odp_partial", "function")))
     }
     if (inherits(left, "odp_space") && inherits(right, "odp_partial")) return(right(left))
-    if (inherits(left, "odp_measurement") && is.function(right)) return(postprocess(left, right))
+    if (inherits(left, "odp_measurement") && is.function(right) && !inherits(right, "odp_partial"))
+        return(postprocess(left, right))
     a <- .h(left, "odp_transformation")
     if (inherits(right, "odp_partial")) right <- right(output_space(left))
     if (inherits(right, "odp_transformation")) return(.trans(.call("dyn_chain", a, right$handle)))
@@ -291,17 +295,30 @@ make_chain_mt <- function(measurement1, transformation0) chain(transformation0, 
 postprocess <- function(measurement, fun) {
     if (!is.function(fun)) stop("expected function")
     h <- .h(measurement, "odp_measurement")
-    .measure(h, function(x) fun(.finish(measurement, x)))
+    .measure(h, .chain_finish(measurement$finish, fun))
+}
+.chain_finish <- function(previous, fun) {
+    force(previous)
+    force(fun)
+    if (is.null(previous)) return(fun)
+    function(x) {
+        value <- previous(x)
+        fun(value)
+    }
 }
 make_chain_pm <- function(fun, measurement) postprocess(measurement, fun)
 make_composition <- function(measurements) {
     h <- .call("measure_compose", lapply(measurements, .h, kind = "odp_measurement"))
-    finish <- if (any(vapply(measurements, function(x) !is.null(x$finish), logical(1))))
-        function(xs) Map(.finish, measurements, xs) else NULL
-    .measure(h, finish)
+    .measure(h, .finish_all(lapply(measurements, function(x) x$finish)))
 }
-pair <- function(left, right) .measure(.call("measure_pair", .h(left, "odp_measurement"), .h(right, "odp_measurement")),
-    function(x) list(.finish(left, x[[1L]]), .finish(right, x[[2L]])))
+.finish_all <- function(functions) {
+    if (all(vapply(functions, is.null, logical(1)))) return(NULL)
+    function(xs) Map(.finish, functions, xs)
+}
+pair <- function(left, right) {
+    h <- .call("measure_pair", .h(left, "odp_measurement"), .h(right, "odp_measurement"))
+    .measure(h, .finish_all(list(left$finish, right$finish)))
+}
 make_poisson <- function(measurement, sampling_probability)
     .measure(.call("make_poisson", .h(measurement, "odp_measurement"), .bits(sampling_probability)), measurement$finish)
 
@@ -330,7 +347,7 @@ allows <- function(guarantee, epsilon, delta = 0) {
 allows_zcdp <- function(guarantee, rho) allows(guarantee, privacy_budget(zCDP = c(rho, 0)))
 .report <- function(name, guarantee, xs, direction = "both") {
     d <- match(match.arg(direction, c("both", "forward", "reverse")), c("both", "forward", "reverse")) - 1L
-    .decode(.call(name, .value(guarantee), .encode(3L, xs), d))
+    .decode(.call(name, .value(guarantee), .encode(odp_tags[["f64Array"]], xs), d))
 }
 delta <- function(guarantee, epsilon, direction = "both") .report("guarantee_delta_batch", guarantee, epsilon, direction)
 log_delta <- function(guarantee, epsilon, direction = "both") .report("guarantee_log_delta_batch", guarantee, epsilon, direction)
@@ -364,13 +381,13 @@ with_zCDP <- function(guarantee, rho, delta = 0) {
 }
 privacy_accountant <- function(guarantee, orders) {
     a <- new.env(parent = emptyenv())
-    a$handle <- .call("accountant_new", .value(guarantee), .encode(3L, orders))
+    a$handle <- .call("accountant_new", .value(guarantee), .encode(odp_tags[["f64Array"]], orders))
     class(a) <- "odp_accountant"
     a
 }
 accountant_add <- function(accountant, guarantee) {
     if (!inherits(accountant, "odp_accountant")) stop("expected accountant")
-    if (isTRUE(accountant$updating)) stop("accountant update already in progress")
+    if (isTRUE(accountant$updating)) stop("accountant update already in progress", call. = FALSE)
     accountant$updating <- TRUE
     on.exit(accountant$updating <- FALSE)
     accountant$handle <- .call("accountant_add", accountant$handle, .value(guarantee))
@@ -379,16 +396,17 @@ accountant_add <- function(accountant, guarantee) {
 accountant_guarantee <- function(accountant) .decode(.call("accountant_guarantee", .h(accountant, "odp_accountant")))
 query <- function(queryable, measurement) {
     release <- .decode(.call("queryable_eval", .h(queryable, "odp_queryable"), .h(measurement, "odp_measurement")))
-    .finish(measurement, release)
+    .finish(measurement$finish, release)
 }
 make_adaptive_composition <- function(input_domain, input_metric = NULL, d_in, d_mids) {
     s <- .as_space(input_domain, input_metric)$handle
     d <- .encode(.distance(s), d_in)
-    kinds <- vapply(d_mids, function(b) .as_budget(b)$kind, character(1))
+    budgets <- lapply(d_mids, .as_budget)
+    kinds <- vapply(budgets, function(b) b$kind, character(1))
     if (length(unique(kinds)) > 1L) stop("expected homogeneous budgets")
-    p <- lapply(d_mids, function(b) .as_budget(b)$parameters)
-    bounds <- .encode(3L, vapply(p, function(x) x[length(x)-1L], numeric(1)))
-    deltas <- .encode(3L, vapply(p, function(x) x[length(x)], numeric(1)))
+    p <- lapply(budgets, function(b) b$parameters)
+    bounds <- .encode(odp_tags[["f64Array"]], vapply(p, function(x) x[length(x)-1L], numeric(1)))
+    deltas <- .encode(odp_tags[["f64Array"]], vapply(p, function(x) x[length(x)], numeric(1)))
     if (length(kinds) && kinds[1L] == "renyiDP") {
         orders <- vapply(p, function(x) x[1L], numeric(1))
         if (length(unique(orders)) != 1L) stop("expected common Renyi order")
@@ -410,10 +428,17 @@ make_privacy_filter <- function(odometer, d_in, d_out) {
     d <- .encode(.distance(s), d_in)
     b <- .as_budget(d_out)
     p <- b$parameters
-    h <- if (b$kind == "renyiDP") .call("make_exact_rdp_filter", o, d, .encode(3L, p[1L]),
-                                       .encode(3L, p[2L]), .bits(p[3L]))
+    h <- if (b$kind == "renyiDP") .call("make_exact_rdp_filter", o, d, .encode(odp_tags[["f64Array"]], p[1L]),
+                                       .encode(odp_tags[["f64Array"]], p[2L]), .bits(p[3L]))
         else .call("make_scalar_privacy_filter", o, d, .bits(p[1L]), .bits(p[2L]), b$kind == "zCDP")
-    .measure(h, function(q) { q$space <- odometer$space; q })
+    .measure(h, .attach_space(odometer$space))
+}
+.attach_space <- function(space) {
+    force(space)
+    function(q) {
+        q$space <- space
+        q
+    }
 }
 privacy_loss <- function(queryable, d_in) {
     d <- .encode(.distance(queryable$space$handle), d_in)
@@ -441,7 +466,11 @@ fits <- function(loss, budget) {
 .adapt <- function(fun, code) {
     if (!is.function(fun)) stop("expected a function")
     force(code)
-    function(v) .encode(code, fun(.decode(v)))
+    force(fun)
+    function(v) {
+        input <- .decode(v)
+        .encode(code, fun(input))
+    }
 }
 .extrinsic_transformation <- function(input_domain, input_metric, output_domain, output_metric,
                                       function_, stability_map, feature) {
@@ -462,11 +491,19 @@ make_user_transformation <- function(input_domain, input_metric, output_domain, 
 .extrinsic_measurement <- function(input_domain, input_metric, function_, privacy_map, TO, feature) {
     assert_features(feature)
     s <- make_space(input_domain, input_metric)$handle
-    codes <- c(int = 1L, Nat = 0L, bool = 2L, f64 = 10L, f32 = 12L,
-               "Vec<int>" = 5L, "Vec<Nat>" = 4L, "Vec<f64>" = 3L, "Vec<f32>" = 13L)
+    codes <- setNames(odp_tags[c("int", "nat", "bool", "float", "float32",
+                                 "intList", "natList", "f64Array", "f32List")],
+                      c("int", "Nat", "bool", "f64", "f32", "Vec<int>", "Vec<Nat>", "Vec<f64>", "Vec<f32>"))
     if (!TO %in% names(codes) || !is.function(privacy_map)) stop("invalid release type or map")
     .measure(.call("make_extrinsic_measurement", s, .adapt(function_, codes[[TO]]),
-                   function(v) .value(privacy_map(.decode(v)))))
+                   .adapt_privacy_map(privacy_map)))
+}
+.adapt_privacy_map <- function(fun) {
+    force(fun)
+    function(v) {
+        distance <- .decode(v)
+        .value(fun(distance))
+    }
 }
 make_user_measurement <- function(input_domain, input_metric, function_, privacy_map, TO)
     .extrinsic_measurement(input_domain, input_metric, function_, privacy_map, TO, "honest-but-curious")
@@ -475,16 +512,19 @@ make_user_measurement <- function(input_domain, input_metric, function_, privacy
 .with_curve <- function(guarantee, curve, delta, profile) {
     assert_features("honest-but-curious")
     if (!is.function(curve)) stop("expected a curve function")
-    adapt <- function(v) {
+    .guarantee(.call("guarantee_with_curve", .value(guarantee), .adapt_curve(curve), .bits(delta), profile))
+}
+.adapt_curve <- function(curve) {
+    force(curve)
+    function(v) {
         xs <- .decode(v)
         i <- order(xs)
         ys <- curve(xs[i])
         if (!is.numeric(ys) || length(ys) != length(xs)) stop("invalid curve result")
         result <- numeric(length(xs))
         result[i] <- ys
-        .encode(3L, result)
+        .encode(odp_tags[["f64Array"]], result)
     }
-    .guarantee(.call("guarantee_with_curve", .value(guarantee), adapt, .bits(delta), profile))
 }
 with_renyiDP <- function(guarantee, curve, delta = 0) .with_curve(guarantee, curve, delta, FALSE)
 with_log_profile <- function(guarantee, log_delta, delta_slack = 0)

@@ -1,0 +1,9 @@
+Package: opendplean
+Title: OpenDP Lean Framework Bindings
+Version: 0.1.0
+Authors@R: person("The OpenDP Project", role = c("aut", "cre"), email = "contact@opendp.org")
+Description: Native R bindings for the OpenDP Lean differential privacy framework.
+License: file LICENSE
+URL: https://github.com/opendp/opendp-lean
+Encoding: UTF-8
+NeedsCompilation: yes

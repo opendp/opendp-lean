@@ -211,23 +211,36 @@ static SEXP bulk(const char *name, SEXP args) {
         R_xlen_t n = XLENGTH(x);
         if (scalar && n != 1) Rf_error("expected scalar");
         int fl = !strcmp(name, "encode_float_words");
-        uint64_t *words = (uint64_t *)R_alloc(n, sizeof(*words));
-        for (R_xlen_t i = 0; i < n; ++i)
-            words[i] = fl ? float_word(x, i, kind) : integer_word(x, i, kind);
+        if (Rf_isObject(x) || (TYPEOF(x) != REALSXP && TYPEOF(x) != INTSXP &&
+                          (fl || TYPEOF(x) != STRSXP)))
+            Rf_error("expected an unclassed numeric or integer-string vector");
         if (scalar) {
+            uint64_t w = fl ? float_word(x, 0, kind) : integer_word(x, 0, kind);
             SEXP result = Rf_allocVector(RAWSXP, 8);
-            store_word(RAW(result), words[0]);
+            store_word(RAW(result), w);
             return result;
         }
         SEXP result = PROTECT(new_handle("V", free_V));
         odp_value *v;
         if (fl && !kind) {
-            double *xs = (double *)R_alloc(n, sizeof(double));
-            for (R_xlen_t i = 0; i < n; ++i) xs[i] = float_value(words[i], 0);
+            const double *xs;
+            if (TYPEOF(x) == REALSXP) {
+                xs = REAL(x);
+                for (R_xlen_t i = 0; i < n; ++i)
+                    if (R_IsNA(xs[i])) Rf_error("NA is not a native number");
+            } else {
+                double *converted = (double *)R_alloc(n, sizeof(*converted));
+                for (R_xlen_t i = 0; i < n; ++i) converted[i] = number(x, i);
+                xs = converted;
+            }
             v = odp_value_array(xs, n);
-        } else if (fl) v = odp_value_f32_array(words, n);
-        else if (kind) v = odp_value_int64_array(words, n);
-        else v = odp_value_nat64_array(words, n);
+        } else {
+            uint64_t *words = (uint64_t *)R_alloc(n, sizeof(*words));
+            for (R_xlen_t i = 0; i < n; ++i)
+                words[i] = fl ? float_word(x, i, kind) : integer_word(x, i, kind);
+            v = fl ? odp_value_f32_array(words, n) : kind ?
+                odp_value_int64_array(words, n) : odp_value_nat64_array(words, n);
+        }
         if (!v) Rf_error("native array allocation failed");
         R_SetExternalPtrAddr(result, v);
         UNPROTECT(1);
@@ -281,7 +294,8 @@ static SEXP odp_r_call(SEXP name, SEXP args) {
 static const R_CallMethodDef methods[] = {
     {"odp_r_call", (DL_FUNC)&odp_r_call, 2}, {NULL, NULL, 0}
 };
-void attribute_visible R_init_opendp_r(DllInfo *dll) {
+void attribute_visible R_init_opendplean(DllInfo *dll) {
     R_registerRoutines(dll, NULL, methods, NULL, NULL);
     R_useDynamicSymbols(dll, FALSE);
+    R_forceSymbols(dll, TRUE);
 }

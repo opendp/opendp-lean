@@ -2,15 +2,27 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$(pwd)"
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+library="$root/build/r-library"
+mkdir -p "$library"
+cp -R r/. "$stage/"
+cp build/opendp.h build/r-dispatch.inc "$stage/src/"
+cp build/r-metadata.R "$stage/R/metadata.R"
+mkdir -p "$stage/inst/lib"
 case "$(uname -s)" in
-    Linux) suffix=so ;;
-    Darwin) suffix=dylib ;;
+    Linux)
+        cp -L build/*.so "$stage/inst/lib/"
+        # Only the OpenDP library and Lean runtime are package dependencies.
+        rm -f "$stage/inst/lib/opendp_r.so"
+        printf '%s\n' "PKG_LIBS = -L../inst/lib -lopendp -Wl,-rpath,'\$\$ORIGIN/../lib'" > "$stage/src/Makevars"
+        ;;
+    Darwin)
+        cp -L build/*.dylib "$stage/inst/lib/"
+        install_name_tool -id @rpath/libopendp.dylib "$stage/inst/lib/libopendp.dylib"
+        printf '%s\n' 'PKG_LIBS = -L../inst/lib -lopendp -Wl,-rpath,@loader_path/../lib' > "$stage/src/Makevars"
+        ;;
     *) echo "Unsupported platform" >&2; exit 1 ;;
 esac
-# R CMD SHLIB writes intermediate files next to the C source.
-cp r/bridge.c build/r-bridge.c
-cd build
-PKG_CPPFLAGS="-I." PKG_LIBS="-L$root/build -lopendp -Wl,-rpath,$root/build" \
-    R CMD SHLIB --preclean -o "opendp_r$(Rscript -e 'cat(.Platform$dynlib.ext)')" r-bridge.c
-cd "$root"
-Rscript tests/r_api.R
+R CMD INSTALL --library="$library" "$stage"
+R_LIBS="$library" Rscript tests/r_api.R

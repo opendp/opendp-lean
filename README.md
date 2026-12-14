@@ -110,8 +110,10 @@ value interchange and release decoding.
 ### R adapter (experimental)
 
 With R and its development headers installed, run `bash scripts/build-r.sh`
-after the native build, then `source("r/opendp.R")` from the repository root.
-Set `OPENDP_LEAN_BUILD` before sourcing to use a different build directory.
+after the native build. This stages and installs a conventional R package
+under `build/r-library`, with the native library and its runtime bundled.
+The package is named `opendplean` to distinguish it from the existing OpenDP R package.
+Use `library(opendplean, lib.loc = "build/r-library")` from the repository root.
 
 ```r
 d <- int_domain("i32", bounds = c(-10, 10))
@@ -126,11 +128,13 @@ composition, postprocessing, privacy reports and adaptive accounting. Exact
 64-bit integers outside the safe R numeric range use decimal strings;
 integer vectors containing such values are returned as character vectors.
 Map values are lists of key/value pairs, and noisy selection returns native
-zero-based indices. Missing values (NA) are rejected; NaN is separate.
+zero-based indices. Missing values (NA) and classed numeric vectors (including factors and
+bit64 integer64) are rejected; NaN is separate.
 The adapter is single-threaded and must not be unloaded or mixed with a
 separately initialized binding in the same process. Foreign R callbacks
-require the same feature opt-ins and mathematical contracts as Python. Callback errors produce native failures; do not create
-reference cycles through captured native handles. R callbacks must run on
+require the same feature opt-ins and mathematical contracts as Python. Callback errors produce native failures. Native closures retain their R
+callbacks until the last native owner is released. Avoid explicit cross-language
+reference cycles (for example, a callback capturing its own measurement). R callbacks must run on
 the interpreter thread.
 
 ## Extrinsic computations
