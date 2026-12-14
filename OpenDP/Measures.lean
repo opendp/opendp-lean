@@ -820,6 +820,104 @@ theorem decode_epsilon (eps : Numerics.Binary64) (r : Rat)
     Model.Algebraic.toReal_of_toRat?_eq_some h]
 
 
+/-- Round independent-event slack upward after each combination, keeping
+    its rational representation bounded by binary64 precision. -/
+def productSlackUpper (a b : Rat) : Rat :=
+  min 1 ((Model.toRat? (Numerics.roundUp (productSlack a b))).getD 1)
+
+theorem productSlack_bounds (a b : Rat)
+    (ha : 0 ≤ a) (ha1 : a ≤ 1) (hb : 0 ≤ b) (hb1 : b ≤ 1) :
+    0 ≤ productSlack a b ∧ productSlack a b ≤ 1 := by
+  unfold productSlack
+  have hm := mul_nonneg (sub_nonneg.mpr ha1) (sub_nonneg.mpr hb1)
+  have hle : (1-a)*(1-b) ≤ 1 := by
+    calc
+      _ ≤ 1 * 1 := mul_le_mul (by linarith) (by linarith)
+        (sub_nonneg.mpr hb1) (by norm_num)
+      _ = 1 := by ring
+  exact ⟨sub_nonneg.mpr hle, by linarith⟩
+
+theorem productSlack_mono {a b u v : Rat}
+    (ha : a ≤ u) (hb : b ≤ v) (hu : u ≤ 1) (hv : v ≤ 1) :
+    productSlack a b ≤ productSlack u v := by
+  unfold productSlack
+  apply sub_le_sub_left
+  exact mul_le_mul (sub_le_sub_left ha 1) (sub_le_sub_left hb 1)
+    (sub_nonneg.mpr hv) (sub_nonneg.mpr (ha.trans hu))
+
+theorem productSlackUpper_sound (a b : Rat)
+    (ha : 0 ≤ a) (ha1 : a ≤ 1) (hb : 0 ≤ b) (hb1 : b ≤ 1) :
+    productSlack a b ≤ productSlackUpper a b ∧ productSlackUpper a b ≤ 1 := by
+  have h := productSlack_bounds a b ha ha1 hb hb1
+  unfold productSlackUpper
+  refine ⟨le_min h.2 ?_, min_le_left _ _⟩
+  cases he : Model.toRat? (Numerics.roundUp (productSlack a b)) with
+  | none => simpa [he] using h.2
+  | some v =>
+    have hv := Numerics.roundUp_sound (productSlack a b)
+    rw [decode_epsilon _ _ he] at hv
+    have hv' : productSlack a b ≤ v := by exact_mod_cast hv
+    simpa [he] using hv'
+
+/-- Binary doubling avoids cancellation and rational denominator growth
+    even for very small probabilities and large partition counts. -/
+def repeatedSlackUpper (p : Rat) (n : Nat) : Rat :=
+  if n = 0 then 0
+  else
+    let h := repeatedSlackUpper p (n/2)
+    let d := productSlackUpper h h
+    if n % 2 = 0 then d else productSlackUpper d p
+termination_by n
+decreasing_by omega
+
+theorem repeatedSlackUpper_sound (p : Rat) (n : Nat) (hp : 0 ≤ p) (hp1 : p ≤ 1) :
+    1-(1-p)^n ≤ repeatedSlackUpper p n ∧ repeatedSlackUpper p n ≤ 1 := by
+  rw [repeatedSlackUpper]
+  split
+  next hn => simp [hn]
+  next hn =>
+    let e : Rat := 1-(1-p)^(n/2)
+    let h := repeatedSlackUpper p (n/2)
+    let d := productSlackUpper h h
+    have hi : e ≤ h ∧ h ≤ 1 := repeatedSlackUpper_sound p (n/2) hp hp1
+    have he : 0 ≤ e := sub_nonneg.mpr
+      (pow_le_one₀ (sub_nonneg.mpr hp1) (by linarith))
+    have he1 : e ≤ 1 := by
+      dsimp [e]
+      have := pow_nonneg (sub_nonneg.mpr hp1) (n/2)
+      linarith
+    have hh : 0 ≤ h := he.trans hi.1
+    have hd := productSlackUpper_sound h h hh hi.2 hh hi.2
+    have hmono : productSlack e e ≤ d :=
+      (productSlack_mono hi.1 hi.1 hi.2 hi.2).trans hd.1
+    have hde : 0 ≤ d := (productSlack_bounds h h hh hi.2 hh hi.2).1.trans hd.1
+    change 1-(1-p)^n ≤ (if n % 2 = 0 then d else productSlackUpper d p) ∧
+      (if n % 2 = 0 then d else productSlackUpper d p) ≤ 1
+    split
+    next hm =>
+      have hpow : (1-p)^n = (1-p)^(n/2)*(1-p)^(n/2) := by
+        calc
+          _ = (1-p)^(n/2+n/2) := by congr 1; omega
+          _ = _ := pow_add _ _ _
+      have heq : 1-(1-p)^n = productSlack e e := by
+        rw [hpow]
+        simp only [e,productSlack]
+        ring
+      exact ⟨heq.le.trans hmono,hd.2⟩
+    next hm =>
+      have hpow : (1-p)^n = (1-p)^(n/2)*(1-p)^(n/2)*(1-p) := by
+        calc
+          _ = (1-p)^(n/2+n/2+1) := by congr 1; omega
+          _ = _ := by rw [pow_succ,pow_add]
+      have heq : 1-(1-p)^n = productSlack (productSlack e e) p := by
+        rw [hpow]
+        simp only [e,productSlack]
+        ring
+      have hlast := productSlackUpper_sound d p hde hd.2 hp hp1
+      exact ⟨heq.le.trans ((productSlack_mono hmono le_rfl hd.2 hp1).trans hlast.1),hlast.2⟩
+termination_by n
+decreasing_by omega
+
 def ApproxDP.allows (b : ApproxDP) (g : DirectionalGuarantee) : Bool :=
   match Model.toRat? b.epsilon, g.approxDP with
   | some e, some c =>

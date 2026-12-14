@@ -850,3 +850,15 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
   unless run [(9,1),(1,1),(4,0)] == some ([(1,4)],[42]) &&
       run [(1,1),(9,1)] == some ([(1,4)],[42]) do
     throw (IO.userError "threshold map order or zero padding")
+
+-- Rare-event aggregation must not lose probability to cancellation, nor
+-- accumulate an unbounded exact denominator when the count is large.
+#eval show IO Unit from do
+  let p : Rat := 1 / 10^24
+  let d := repeatedSlackUpper p 100
+  let big := repeatedSlackUpper p 1000000000
+  unless repeatedSlackUpper p 0 == 0 &&
+      decide (99*p ≤ d ∧ d ≤ 101*p) &&
+      decide (999999000*p ≤ big ∧ big ≤ 1000001000*p) &&
+      repeatedSlackUpper 1 100 == 1 do
+    throw (IO.userError "rare-event probability aggregation")
