@@ -1337,6 +1337,52 @@ theorem pair_law (p : Sampler A) (q : Sampler B) (a : A) (b : B) :
 @[inline] def map (f : A → B) (p : Sampler A) : Sampler B :=
   p.bind fun a => pure (f a)
 
+/-- Fuse a deterministic continuation without constructing a pure sampler.
+    Keep the original state type so compiler substitution is proved by equality. -/
+private def mapStep (f : A → B) (p : Sampler A) :
+    BindState p (fun a => pure (f a)) → Cursor →
+      Chunk B (BindState p (fun a => pure (f a)))
+  | .inr ⟨a,_⟩, c => .inl (f a,c)
+  | .inl s, c =>
+    match p.step s c with
+    | .inr (t,d) => .inr (.inl t,d)
+    | .inl (a,d) => .inl (f a,d)
+
+private theorem mapStep_eq (f : A → B) (p : Sampler A) :
+    mapStep f p = bindStep p (fun a => pure (f a)) := by
+  funext s c
+  cases s with
+  | inl s =>
+    cases h : p.step s c <;> simp [mapStep,bindStep,h,pure,atomic,FiniteSampler.pure]
+  | inr z =>
+    obtain ⟨a,u⟩ := z
+    cases u
+    rfl
+
+@[no_expose] def mapFast (f : A → B) (p : Sampler A) : Sampler B where
+  State := BindState p (fun a => pure (f a))
+  initial := .inl p.initial
+  step := mapStep f p
+  stateCausal := by
+    rw [mapStep_eq]
+    exact (map f p).stateCausal
+  resume := by
+    rw [mapStep_eq]
+    exact (map f p).resume
+
+private theorem sameTransition {S : Type} {initial : S}
+    {step step' : S → Cursor → Chunk B S} (h : step = step')
+    {hc hc' hr hr'} :
+    (Sampler.mk S initial step hc hr : Sampler B) =
+      Sampler.mk S initial step' hc' hr' := by
+  subst step'
+  rfl
+
+@[csimp] theorem map_compiler_eq : @map = @mapFast := by
+  funext A B f p
+  unfold mapFast map bind
+  exact sameTransition (mapStep_eq f p).symm
+
 theorem map_normalized (f : A → B) (p : Sampler A) (hp : p.Normalized) :
     (map f p).Normalized :=
   normalized_bind _ _ hp fun _ => pure_normalized _
