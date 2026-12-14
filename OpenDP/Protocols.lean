@@ -471,6 +471,110 @@ theorem Protocol.ofPrefixWeights_weight (w : X → History Q A → ℝ≥0∞)
         show (∑' t : History Q A, Law.dirac h t) = 1 from Law.dirac_probability h,
         one_mul]
 
+/-- The unnormalized continuation from a prescribed prefix. Keeping
+    the prefix's hidden-state mass avoids conditional probabilities
+    and zero-probability cases in transcript composition. -/
+noncomputable def Protocol.prefixRun (p : Protocol X Q A) (x : X)
+    (analyst : Analyst Q A) (n : Nat) (h : History Q A) : Law (History Q A) :=
+  (p.prefixState x h).bind fun s => p.run x analyst n s h
+
+theorem Protocol.prefixRun_zero (p : Protocol X Q A) (x : X)
+    (analyst : Analyst Q A) (h out : History Q A) :
+    p.prefixRun x analyst 0 h out = p.prefixWeight x h * Law.dirac h out := by
+  change (∑' s, p.prefixState x h s * Law.dirac h out) = _
+  rw [ENNReal.tsum_mul_right]
+  rfl
+
+theorem Protocol.prefixRun_stop (p : Protocol X Q A) (x : X)
+    (analyst : Analyst Q A) (n : Nat) (h out : History Q A)
+    (ha : analyst h = none) :
+    p.prefixRun x analyst (n+1) h out = p.prefixWeight x h * Law.dirac h out := by
+  unfold Protocol.prefixRun Law.bind
+  simp only [Protocol.run,ha,ENNReal.tsum_mul_right]
+  rfl
+
+/-- Group the next transition by its public answer, marginalizing the
+    hidden state. This is just reassociation of nonnegative sums. -/
+theorem Protocol.prefixRun_step (p : Protocol X Q A) (x : X)
+    (analyst : Analyst Q A) (n : Nat) (h out : History Q A) (q : Q)
+    (ha : analyst h = some q) :
+    p.prefixRun x analyst (n+1) h out =
+      ∑' a, p.prefixRun x analyst n ((q,a)::h) out := by
+  unfold Protocol.prefixRun Law.bind
+  simp only [Protocol.run,ha]
+  calc
+    _ = ∑' s : p.State, ∑' v : p.State × A,
+        (p.prefixState x h s * p.step x s q v) *
+          p.run x analyst n v.1 ((q,v.2)::h) out := by
+      apply tsum_congr
+      intro s
+      unfold Law.bind
+      rw [← ENNReal.tsum_mul_left]
+      apply tsum_congr
+      intro v
+      rw [mul_assoc]
+    _ = ∑' s : p.State, ∑' t : p.State, ∑' a : A,
+        (p.prefixState x h s * p.step x s q (t,a)) *
+          p.run x analyst n t ((q,a)::h) out := by
+      apply tsum_congr
+      intro s
+      exact tsum_prod' (f := fun v : p.State × A =>
+        (p.prefixState x h s * p.step x s q v) *
+          p.run x analyst n v.1 ((q,v.2)::h) out)
+    _ = ∑' t : p.State, ∑' s : p.State, ∑' a : A,
+        (p.prefixState x h s * p.step x s q (t,a)) *
+          p.run x analyst n t ((q,a)::h) out := tsum_comm
+    _ = ∑' t : p.State, ∑' a : A, ∑' s : p.State,
+        (p.prefixState x h s * p.step x s q (t,a)) *
+          p.run x analyst n t ((q,a)::h) out := by
+      apply tsum_congr
+      intro t
+      exact tsum_comm
+    _ = ∑' a : A, ∑' t : p.State, ∑' s : p.State,
+        (p.prefixState x h s * p.step x s q (t,a)) *
+          p.run x analyst n t ((q,a)::h) out := tsum_comm
+    _ = _ := by
+      apply tsum_congr
+      intro a
+      apply tsum_congr
+      intro t
+      rw [ENNReal.tsum_mul_right]
+      rfl
+
+/-- Linear relations between prefix weights hold for the views of every
+    analyst at every finite horizon. -/
+theorem Protocol.prefixRun_linear (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y) (w : Protocol Z Q A) (z : Z)
+    (c d : ℝ≥0∞)
+    (he : ∀ h, p.prefixWeight x h = c*v.prefixWeight y h+d*w.prefixWeight z h)
+    (analyst : Analyst Q A) (n : Nat) (h out : History Q A) :
+    p.prefixRun x analyst n h out =
+      c*v.prefixRun y analyst n h out+d*w.prefixRun z analyst n h out := by
+  induction n generalizing h with
+  | zero =>
+    rw [p.prefixRun_zero,v.prefixRun_zero,w.prefixRun_zero,he h]
+    simp only [add_mul,mul_assoc]
+  | succ n ih =>
+    cases ha : analyst h with
+    | none =>
+      rw [p.prefixRun_stop x analyst n h out ha,
+        v.prefixRun_stop y analyst n h out ha,w.prefixRun_stop z analyst n h out ha,he h]
+      simp only [add_mul,mul_assoc]
+    | some q =>
+      rw [p.prefixRun_step x analyst n h out q ha,
+        v.prefixRun_step y analyst n h out q ha,w.prefixRun_step z analyst n h out q ha,
+        ← ENNReal.tsum_mul_left,← ENNReal.tsum_mul_left,← tsum_add]
+      exact tsum_congr fun a => ih ((q,a)::h)
+
+theorem Protocol.view_linear (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y) (w : Protocol Z Q A) (z : Z)
+    (c d : ℝ≥0∞)
+    (he : ∀ h, p.prefixWeight x h = c*v.prefixWeight y h+d*w.prefixWeight z h)
+    (analyst : Analyst Q A) (n : Nat) (out : History Q A) :
+    p.view x analyst n out =
+      c*v.view y analyst n out+d*w.view z analyst n out :=
+  p.prefixRun_linear x v y w z c d he analyst n [] out
+
 /-- Ordinary finite-transcript privacy for every deterministic adaptive
     analyst. This does not assert common mechanism-level mixture witnesses. -/
 def Protocol.TranscriptPrivate (p : Protocol X Q A) (x y : X)
