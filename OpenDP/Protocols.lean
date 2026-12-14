@@ -366,6 +366,48 @@ theorem Protocol.residualWeight_nil (p : Protocol X Q A) (x : X)
   have he := (ENNReal.add_right_inj hfin).mp (hsum'.trans hsum.symm)
   simpa [Protocol.residualWeight,p.prefixWeight_nil,v.prefixWeight_nil] using he
 
+/-- Conditional response distribution obtained from consistent prefix
+    weights. At unreachable histories the response is arbitrary. -/
+noncomputable def prefixKernel (w : History Q A → ℝ≥0∞) (fallback : A)
+    (h : History Q A) (q : Q) : Law A :=
+  if w h = 0 then Law.dirac fallback else
+    fun a => (w h)⁻¹*w ((q,a)::h)
+
+theorem prefixKernel_probability (w : History Q A → ℝ≥0∞) (fallback : A)
+    (hs : ∀ h q, (∑' a, w ((q,a)::h)) = w h)
+    (hf : ∀ h, w h ≠ ∞) (h : History Q A) (q : Q) :
+    (prefixKernel w fallback h q).IsProbability := by
+  by_cases hz : w h = 0
+  · rw [prefixKernel,ite_eq_left hz]
+    exact Law.dirac_probability _
+  · rw [prefixKernel,ite_eq_right hz]
+    change (∑' a, (w h)⁻¹*w ((q,a)::h)) = 1
+    rw [ENNReal.tsum_mul_left,hs h q,ENNReal.inv_mul_cancel hz (hf h)]
+
+theorem prefixKernel_weight (w : History Q A → ℝ≥0∞) (fallback : A)
+    (hs : ∀ h q, (∑' a, w ((q,a)::h)) = w h)
+    (hf : ∀ h, w h ≠ ∞) (h : History Q A) (q : Q) (a : A) :
+    w h * prefixKernel w fallback h q a = w ((q,a)::h) := by
+  by_cases hz : w h = 0
+  · have he : w ((q,a)::h) ≤ w h := by
+      exact (le_tsum (fun b : A => w ((q,b)::h)) a).trans_eq (hs h q)
+    rw [hz] at he
+    rw [hz,zero_mul,nonpos_iff_eq_zero.mp he]
+  · rw [prefixKernel,ite_eq_right hz]
+    exact ENNReal.mul_inv_cancel_left hz (hf h)
+
+/-- Realize consistent normalized prefix weights by retaining the public
+    history as the hidden protocol state. No finite support is required. -/
+noncomputable def Protocol.ofPrefixWeights (w : X → History Q A → ℝ≥0∞)
+    (fallback : A) (hs : ∀ x h q, (∑' a, w x ((q,a)::h)) = w x h)
+    (hf : ∀ x h, w x h ≠ ∞) : Protocol X Q A where
+  State := History Q A
+  init _ := Law.dirac []
+  step x h q := (prefixKernel (w x) fallback h q).push fun a => ((q,a)::h,a)
+  init_probability _ := Law.dirac_probability _
+  step_probability x h q := Law.push_probability _
+    (prefixKernel_probability (w x) fallback (hs x) (hf x) h q) _
+
 /-- Ordinary finite-transcript privacy for every deterministic adaptive
     analyst. This does not assert common mechanism-level mixture witnesses. -/
 def Protocol.TranscriptPrivate (p : Protocol X Q A) (x y : X)
