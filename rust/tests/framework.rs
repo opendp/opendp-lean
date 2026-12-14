@@ -255,3 +255,19 @@ fn typed_continuous_threshold() -> Fallible<()> {
     assert!(g.invoke(&BTreeMap::new())?.is_empty());
     Ok(())
 }
+
+
+#[test]
+fn canonical_scalar_noise() -> Fallible<()> {
+    let domain = FloatDomain::<f64>::new(None, false)?;
+    let metric = AbsoluteDistance::<f64>::default();
+    let specification = make_laplace(domain.clone(), metric, 1.)?.map(&1.)?;
+    let m = make_canonical_noise(domain.clone(), metric, 1., &specification)?;
+    assert!(m.map(&0.)?.allows(0., (0, 1))?);
+    assert!(m.map(&1.)?.allows(1., (0, 1))?);
+    assert!(!m.map(&2.)?.allows(1., (0, 1))?);
+    assert!(m.invoke(&0.)?.is_finite());
+    let zero = make_canonical_noise(domain, metric, 0., &specification)?;
+    assert_eq!(zero.invoke(&f64::INFINITY)?, f64::MAX);
+    Ok(())
+}

@@ -240,3 +240,14 @@ q <- invoke(make_adaptive_composition(host_domain, host_metric, 1,
 child <- query(q, interactive)
 stopifnot(identical(child(query = "fresh"), list("fresh")))
 disable_features("honest-but-curious")
+
+
+# Canonical noise uses the native profile compiler, including zero scale.
+cd <- float_domain()
+cm <- absolute_distance("f64")
+cs <- map(make_laplace(cd, cm, 1), 1)
+cn <- make_canonical_noise(cd, cm, 1, cs)
+cz <- make_canonical_noise(cd, cm, 0, cs)
+stopifnot(check(cn, 0, c(0, 0)), check(cn, 1, c(1, 0)),
+          !check(cn, 2, c(1, 0)), is.numeric(invoke(cn, 0)),
+          identical(invoke(cz, Inf), .Machine$double.xmax))

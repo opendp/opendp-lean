@@ -210,4 +210,19 @@ theorem fastCanonicalRelease_mass (fmt : ReleaseFormat) (s : Constraints Rat)
     (fun p r hr => canonicalDecision_range fmt s location scale p r
       (fastCanonicalDecision_refines fmt s hs hc location scale hscale.le p r hr)) event
 
+theorem fastCanonicalRelease_law (fmt : ReleaseFormat) (s : Constraints Rat)
+    (hs : s.Valid) (hc : s.fixed < 1/2) (location scale : Rat) (hscale : 0 < scale) :
+    (fastCanonicalRelease fmt s location scale).law =
+      (canonicalRelease fmt s location scale).law := by
+  classical
+  funext a
+  have singleton (r : Law (Model fmt.val)) : r.mass (fun b => decide (b = a)) = r a := by
+    unfold Law.mass
+    rw [tsum_eq_single a]
+    · simp
+    · intro b hb
+      simp [hb]
+  simpa only [singleton] using
+    fastCanonicalRelease_mass fmt s hs hc location scale hscale (fun b => decide (b = a))
+
 end OpenDP.Compact.Sampler

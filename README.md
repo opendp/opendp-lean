@@ -88,6 +88,15 @@ floating releases use continuous noise with certified rounding instead
 of a caller-selected lattice granularity `k`. The privacy map returns
 MultiDP guarantees rather than requiring an output measure argument.
 
+Canonical scalar noise is available as `make_canonical_noise` and
+`then_canonical_noise` for floating-point domains with absolute distance.
+The finite nonnegative sensitivity `d_in` and a privacy guarantee specify
+the desired tradeoff. The guarantee is sampled on a finite epsilon grid;
+the resulting measurement reports its own certified profile, not the
+original RDP, zCDP or GDP certificates. Always account using that map.
+The directed affine quantile evaluator and rounded sampler are proved
+against the exact reference distribution.
+
 Thresholded noise is available as `make_laplace_threshold` and
 `make_gaussian_threshold` (and their `then_` forms). Use a map domain
 with integer keys and integer or floating-point values, and the joint
