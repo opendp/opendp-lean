@@ -29,6 +29,25 @@ theorem deltaFromLog_valid (v : Binary64) : 0 ≤ deltaFromLog v ∧ deltaFromLo
     · exact ⟨le_min (by norm_num) (le_max_left _ _),min_le_left _ _⟩
     · exact ⟨by norm_num,le_rfl⟩
 
+/-- The finite log conversion bounds the corresponding ordinary delta
+    after clipping to the probability range. The precision cap cannot
+    invalidate this direction of rounding. -/
+theorem deltaFromLog_upper (v : Binary64) (l : Rat)
+    (hv : v ≠ Model.negInf FloatFormat.binary64) (hl : Model.toRat? v = some l) :
+    min 1 (Real.exp (l : ℝ)) ≤ (deltaFromLog v : ℝ) := by
+  unfold deltaFromLog
+  rw [ite_eq_right hv,hl]
+  push_cast
+  apply min_le_min le_rfl
+  have hcap : (l : ℝ) ≤ ((max l (-1024) : Rat) : ℝ) := by
+    exact_mod_cast le_max_left l (-1024 : Rat)
+  have h := ((FloatLib.Numerics.Enclosure.converges_expGrid (max l (-1024))).contains 80).2
+  exact (Real.exp_le_exp.mpr hcap).trans (h.trans (le_max_right _ _))
+
+theorem deltaFromLog_zero :
+    deltaFromLog (Model.negInf FloatFormat.binary64) = 0 := by
+  simp [deltaFromLog]
+
 def sampledLine (e l : Binary64) : Option Line := do
   let eps ← Model.toRat? e
   if 0 ≤ eps ∧ Model.isNaN l = false then
