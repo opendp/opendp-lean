@@ -35,6 +35,14 @@ def ffiMakeRR (bits : UInt64) : Option PackedMeasurement := do
     | none
   return packMeasurement ⟨.bool,.discrete⟩ .bool m
 
+/-- The index carrier has the same width descriptor as native u64 values. -/
+@[export odp_lean_make_rr_index]
+def ffiMakeRRIndex (k bits : UInt64) : Option PackedMeasurement := do
+  let some m := makeRandomizedResponseCategorical k.toNat (Float.ofBits bits)
+    { carrierBounds := unsignedCarrierBounds 64 }
+    | none
+  return packMeasurement ⟨.nat,.discrete⟩ .nat m
+
 open FloatLib.Floats.Formats.BinaryInterchange
 
 def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :

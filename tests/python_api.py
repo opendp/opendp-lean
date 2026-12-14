@@ -711,3 +711,13 @@ except dp.OpenDPException:
     pass
 else:
     raise AssertionError("out-of-range selection sensitivity accepted")
+
+# A non-dyadic uniform boundary is exactly zero-DP; unrecognized inputs
+# remain valid even at the deterministic reporting endpoint.
+rr = dp.m.make_randomized_response_index(3, 1 / 3)
+assert rr.input_domain == dp.int_domain(T=dp.u64)
+assert rr.map(True).allows(0., 0.)
+assert rr(42) in range(3)
+rr = dp.m.make_randomized_response_index(3, 1.)
+assert rr(2) == 2 and rr(42) in range(3)
+assert rr.map(False).allows(0., 0.) and not rr.map(True).allows(100., 0.)

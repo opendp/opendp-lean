@@ -205,6 +205,11 @@ instance [Domain D] : MetricSpace (VectorDomain D) SymmetricDistance where
     obtain ⟨c,u,v,hx,hy,hd⟩ := hc
     exact ⟨c,u,v,hx,hy,hd.trans (of_decide_eq_true h)⟩⟩
 
+instance : MetricSpace (IntDomain Nat) DiscreteDistance where
+  close _ _ x y d := d = true ∨ x = y
+  covers a b := ⟨!a || b, fun h _ _ x y hc => by
+    cases a <;> cases b <;> simp_all⟩
+
 instance : MetricSpace BoolDomain DiscreteDistance where
   close _ _ (x : Bool) (y : Bool) (d : Bool) := d = true ∨ x = y
   covers a b := ⟨!a || b, fun h _ _ x y hc => by

@@ -1093,6 +1093,11 @@ def make_randomized_response_bool(prob):
     return Measurement(_call("make_rr", _bits(prob)))
 
 
+def make_randomized_response_index(k, prob):
+    """Randomized response over indices 0 through k-1; other u64 inputs report uniformly."""
+    return Measurement(_call("make_rr_index", _word(k), _bits(prob)))
+
+
 def then_identity():
     return _Partial(make_identity)
 
