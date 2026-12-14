@@ -163,3 +163,32 @@ fn typed_adaptive_composition() -> Fallible<()> {
     assert!(q.eval(&cheap).is_err());
     Ok(())
 }
+
+#[test]
+fn typed_odometer() -> Fallible<()> {
+    let domain = IntDomain::<i64>::default();
+    let metric = AbsoluteDistance::<u64>::default();
+    let odo = make_fully_adaptive_composition(domain.clone(), metric, Some(2))?;
+    let q = odo.invoke(&0)?;
+    let m = make_laplace(domain, metric, 2.)?;
+    let _: i64 = q.eval(&m)?;
+    assert!(q.privacy_loss(&1)?.allows(0.5, (0, 1))?);
+    assert!(q.privacy_loss(&2)?.allows(1., (0, 1))?);
+    assert!(q.privacy_loss(&3).is_err());
+    assert!(odo.invoke(&0)?.privacy_loss(&2)?.allows(0., (0, 1))?);
+    Ok(())
+}
+
+#[test]
+fn typed_privacy_filter() -> Fallible<()> {
+    use opendp::measures::PrivacyBudget::ZCDP;
+    let domain = IntDomain::<i64>::default();
+    let metric = AbsoluteDistance::<u64>::default();
+    let odo = make_fully_adaptive_composition(domain.clone(), metric, None)?;
+    let filter = make_privacy_filter(odo, 1, ZCDP(0.625, 0.))?;
+    let q = filter.invoke(&0)?;
+    q.eval(&make_gaussian(domain, metric, 2.)?)?;
+    assert!(ZCDP(0.125, 0.).allows(&q.privacy_loss(&1)?)?);
+    assert!(ZCDP(0.625, 0.).allows(&filter.map(&1)?)?);
+    Ok(())
+}

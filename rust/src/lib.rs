@@ -762,7 +762,7 @@ pub fn make_chain_pm<D: Domain, M: Metric, T: 'static, U: 'static>(
 }
 
 pub mod core {
-    pub use crate::{Domain, Metric, Transformation, Measurement, PartialTransformation, PartialMeasurement, Queryable};
+    pub use crate::{Domain, Metric, Transformation, Measurement, PartialTransformation, PartialMeasurement, Queryable, Odometer, OdometerQueryable};
 }
 pub mod measures {
     pub use crate::{PrivacyBudget, PrivacyGuarantee};
@@ -780,7 +780,7 @@ pub mod measurements {
     pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm};
 }
 pub mod combinators {
-    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition};
+    pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter};
 }
 pub mod error {
     pub use crate::{Error, Fallible};
@@ -846,4 +846,75 @@ pub fn make_adaptive_composition<D: Domain + 'static, M: Metric + 'static>(
         })?,
     };
     Measurement::from_parts(ptr, Rc::new(Queryable::unpack))
+}
+
+/// An uncapped adaptive compositor; unlike a measurement it does not
+/// assert a fixed privacy guarantee.
+pub struct Odometer<D: Domain, M: Metric>(Value, PhantomData<(D, M)>);
+
+pub struct OdometerQueryable<D: Domain, M: Metric>(Queryable<D, M>);
+
+impl<D: Domain, M: Metric> Odometer<D, M> {
+    pub fn invoke(&self, data: &D::Carrier) -> Result<OdometerQueryable<D, M>> {
+        let data = data.pack()?;
+        let q = Value::new(result(|out| unsafe {
+            odp_odometer_invoke(self.0.ptr(), data.ptr(), out)
+        })?)?;
+        Ok(OdometerQueryable(Queryable(q, PhantomData)))
+    }
+}
+
+impl<D: Domain, M: Metric> OdometerQueryable<D, M> {
+    pub fn eval<T: 'static>(&self, measurement: &Measurement<D, M, T>) -> Result<T> {
+        self.0.eval(measurement)
+    }
+
+    /// Realized sums of exact privacy parameters, not a fixed
+    /// guarantee over the entire transcript law.
+    pub fn privacy_loss(&self, d_in: &M::Distance) -> Result<PrivacyGuarantee> {
+        let d = d_in.pack()?;
+        Ok(PrivacyGuarantee(Value::new(result(|out| unsafe {
+            odp_odometer_privacy_loss(self.0.0.ptr(), d.ptr(), out)
+        })?)?))
+    }
+}
+
+/// Fully adaptive composition, with an optional maximum accounting radius.
+pub fn make_fully_adaptive_composition<D: Domain, M: Metric>(
+    input_domain: D, input_metric: M, d_in: Option<M::Distance>,
+) -> Result<Odometer<D, M>> {
+    let space = Space::new(input_domain, input_metric)?;
+    let v = match d_in {
+        None => value(|| unsafe { odp_make_odometer(space.0.ptr()) })?,
+        Some(d) => {
+            let d = d.pack()?;
+            Value::new(result(|out| unsafe {
+                odp_make_odometer_at(space.0.ptr(), d.ptr(), out)
+            })?)?
+        }
+    };
+    Ok(Odometer(v, PhantomData))
+}
+
+/// Constrain an odometer with a fixed total exact privacy budget.
+pub fn make_privacy_filter<D: Domain + 'static, M: Metric + 'static>(
+    odometer: Odometer<D, M>, d_in: M::Distance, d_out: PrivacyBudget,
+) -> Result<Measurement<D, M, OdometerQueryable<D, M>>> {
+    use PrivacyBudget::*;
+    let d = d_in.pack()?;
+    let ptr = match d_out {
+        ApproxDP(e, delta) | ZCDP(e, delta) if delta == 0. => result(|out| unsafe {
+            odp_make_scalar_privacy_filter(odometer.0.ptr(), d.ptr(), e.to_bits(),
+                u8::from(matches!(d_out, ZCDP(..))), out)
+        })?,
+        RenyiDP(order, e, delta) if delta == 0. => {
+            let grid = vec![order].pack()?;
+            let cap = vec![e].pack()?;
+            result(|out| unsafe {
+                odp_make_exact_rdp_filter(odometer.0.ptr(), d.ptr(), grid.ptr(), cap.ptr(), out)
+            })?
+        }
+        _ => return Err(Error::InvalidDistance),
+    };
+    Measurement::from_parts(ptr, Rc::new(|v| Ok(OdometerQueryable(Queryable::unpack(v)?))))
 }

@@ -423,10 +423,11 @@ lib.odp_space_free(space)
 
 # Exact RDP filtering retains both order coordinates in one native state.
 space = lib.odp_space_int(0, 64, 0, 0, 0)
+odo = lib.odp_make_odometer(space)
 radius = pack_nat(1)
 orders = pack_array((c.c_double * 2)(2, 4), 2)
 caps = pack_array((c.c_double * 2)(0.5, 0.75), 2)
-filter_m = result(lib.odp_make_exact_rdp_filter, space, radius, orders, caps)
+filter_m = result(lib.odp_make_exact_rdp_filter, odo, radius, orders, caps)
 cheap = lib.odp_make_gaussian(space, bits(2.0))
 expensive = lib.odp_make_gaussian(space, bits(1.0))
 v = pack_int(0)
@@ -435,22 +436,27 @@ expect_error(lib.odp_queryable_eval, 12, queryable, expensive)
 free_v(result(lib.odp_queryable_eval, queryable, cheap))
 # The next query fits order two, but not order four.
 expect_error(lib.odp_queryable_eval, 12, queryable, cheap)
+spent = result(lib.odp_odometer_privacy_loss, queryable, radius)
+assert lib.odp_guarantee_allows_renyi(spent, bits(4), bits(0.5), bits(0), c.byref(out)) == 0 and out.value == 1
+free_v(spent)
 g = measure_map(filter_m, radius)
 assert lib.odp_guarantee_allows_renyi(g, bits(4), bits(0.75), bits(0), c.byref(out)) == 0 and out.value == 1
 for obj in (radius, orders, caps, v, queryable, g):
     free_v(obj)
 for obj in (filter_m, cheap, expensive):
     free_m(obj)
+free_v(odo)
 lib.odp_space_free(space)
 
 # Scalar privacy filters charge actual cost rather than reserving a fixed slot.
 space = lib.odp_space_int(0, 64, 0, 0, 0)
+odo = lib.odp_make_odometer(space)
 radius, v = pack_nat(1), pack_int(0)
 for concentrated, make, cap, scales in (
     (0, lib.odp_make_laplace, 0.75, (4.0, 2.0)),
     (1, lib.odp_make_gaussian, 0.625, (2.0, 1.0)),
 ):
-    m = result(lib.odp_make_scalar_privacy_filter, space, radius, bits(cap), concentrated)
+    m = result(lib.odp_make_scalar_privacy_filter, odo, radius, bits(cap), concentrated)
     q = measure_invoke(m, v)
     cheap, expensive = (make(space, bits(scale)) for scale in scales)
     free_v(result(lib.odp_queryable_eval, q, cheap))
@@ -467,6 +473,7 @@ for concentrated, make, cap, scales in (
         free_m(obj)
 free_v(radius)
 free_v(v)
+free_v(odo)
 lib.odp_space_free(space)
 
 # Publish once, then invoke concurrently from foreign threads. Each worker

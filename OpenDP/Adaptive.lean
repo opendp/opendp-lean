@@ -155,4 +155,70 @@ theorem pureDPFilter_view_bound (reply : X → Q → Law A)
   simp only [Law.dirac_bind]
   exact pureDPFilter_run_bound reply hreply cost budget x y hcost analyst n budget hb [] out
 
+/-- The cost of a realized transcript is not a fixed privacy parameter.
+    Every admitted one-shot query contributes its public pure-DP bound. -/
+def transcriptPureCost (cost : Q → Rat) (history : History Q (Option A)) : Rat :=
+  (history.map fun qa => cost qa.1).sum
+
+/-- An uncapped sequence of one-shot queries. The query history, rather than
+    a remaining budget, determines the realized accounting report. -/
+noncomputable def pureDPOdometer (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability) : Protocol X Q (Option A) :=
+  budgetProtocol reply hreply (fun (_ : Unit) _ => some ()) ()
+
+/-- Pointwise ex-post pure DP. This is deliberately not a claim that a
+    random realized sum is an ordinary DP bound on the whole transcript. -/
+theorem pureDPOdometer_run_bound (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Rat) (x y : X)
+    (hcost : ∀ q a, reply x q a ≤ ENNReal.ofReal (Real.exp (cost q : ℝ)) * reply y q a)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (history out : History Q (Option A)) :
+    (pureDPOdometer reply hreply).run x analyst n () history out ≤
+      ENNReal.ofReal (Real.exp ((transcriptPureCost cost out -
+        transcriptPureCost cost history : Rat) : ℝ)) *
+        (pureDPOdometer reply hreply).run y analyst n () history out := by
+  classical
+  induction n generalizing history with
+  | zero =>
+    change Law.dirac history out ≤ _ * Law.dirac history out
+    by_cases h : out = history
+    · subst out
+      simp [Law.dirac]
+    · simp [Law.dirac,h]
+  | succ n ih =>
+    change (match analyst history with
+      | none => Law.dirac history
+      | some q => ((pureDPOdometer reply hreply).step x () q).bind fun (next,a) =>
+          (pureDPOdometer reply hreply).run x analyst n next ((q,a)::history)) out ≤
+      _ * (match analyst history with
+      | none => Law.dirac history
+      | some q => ((pureDPOdometer reply hreply).step y () q).bind fun (next,a) =>
+          (pureDPOdometer reply hreply).run y analyst n next ((q,a)::history)) out
+    cases hq : analyst history with
+    | none =>
+      by_cases h : out = history
+      · subst out
+        simp [Law.dirac]
+      · simp [Law.dirac,h]
+    | some q =>
+      simp only [pureDPOdometer,budgetProtocol,Law.push_bind]
+      change (∑' a, reply x q a *
+        (pureDPOdometer reply hreply).run x analyst n () ((q,some a)::history) out) ≤
+        _ * ∑' a, reply y q a *
+          (pureDPOdometer reply hreply).run y analyst n () ((q,some a)::history) out
+      rw [← ENNReal.tsum_mul_left]
+      apply tsum_le_tsum
+      intro a
+      have hh := ih ((q,some a)::history)
+      have hc : transcriptPureCost cost ((q,some a)::history) =
+          cost q + transcriptPureCost cost history := rfl
+      rw [hc] at hh
+      calc
+        _ ≤ _ := mul_le_mul' (hcost q a) hh
+        _ = _ := by
+          rw [mul_mul_mul_comm,exp_factor_mul,show cost q +
+            (transcriptPureCost cost out - (cost q + transcriptPureCost cost history)) =
+            transcriptPureCost cost out - transcriptPureCost cost history by linarith]
+
 end OpenDP

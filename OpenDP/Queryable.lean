@@ -18,8 +18,8 @@ variable [Domain D] [Metric K] [MetricSpace D K] [DecidableEq D] [DecidableEq K]
     restores the charged state, even if the release fails. A busy queryable
     rejects reentrant submissions without waiting for the active release. -/
 def reserveBudgetQuery (state : Std.Mutex (Option R))
-    (charge : R → PrivacyGuarantee → Option R)
-    (g : PrivacyGuarantee) : BaseIO (Option (BaseIO Unit)) := do
+    (charge : R → C → Option R)
+    (g : C) : BaseIO (Option (BaseIO Unit)) := do
   let authorized ← state.atomically (m := BaseIO) do
     let current : Option R ← get
     match current.bind (fun r => charge r g) with
@@ -32,11 +32,9 @@ def reserveBudgetQuery (state : Std.Mutex (Option R))
 
 /-- Execute only after successful public admission. The reservation
     closes over the accounting type; the execution effect need not know it. -/
-def runBudgetQuery [Monad T] [MonadLiftT BaseIO T] [MonadFinally T]
-    (reserve : PrivacyGuarantee → BaseIO (Option (BaseIO Unit)))
-    (cost : T PrivacyGuarantee) (release : Unit → T A) : T (Option A) := do
-  let g ← cost
-  match ← reserve g with
+def runReservedQuery [Monad T] [MonadLiftT BaseIO T] [MonadFinally T]
+    (reserve : T (Option (BaseIO Unit))) (release : Unit → T A) : T (Option A) := do
+  match ← reserve with
   | none => return none
   | some finish =>
     try
@@ -44,6 +42,13 @@ def runBudgetQuery [Monad T] [MonadLiftT BaseIO T] [MonadFinally T]
     finally
       let _ ← finish
       pure ()
+
+def runBudgetQuery [Monad T] [MonadLiftT BaseIO T] [MonadFinally T]
+    (reserve : PrivacyGuarantee → BaseIO (Option (BaseIO Unit)))
+    (cost : T PrivacyGuarantee) (release : Unit → T A) : T (Option A) :=
+  runReservedQuery (do
+    let g ← cost
+    reserve g) release
 
 /-- Shared stateful driver. The caller must establish the query contracts
     at construction and supply faithful execution of the two effects.
