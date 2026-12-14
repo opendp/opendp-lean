@@ -38,33 +38,32 @@ theorem Law.bind_point_bound (p q : Law A) (f g : A → Law B)
     _ ≤ (m * q a) * (n * g a b) := mul_le_mul' (hp a) (hf a b)
     _ = _ := by ac_rfl
 
-/-- The query cost is public. Missing or invalid certificates are rejected,
-    and rejection is observable. Every accepted query is charged before its
-    answer becomes available to the analyst. -/
-noncomputable def pureDPFilter (reply : X → Q → Law A)
+/-- Public budget transition; missing costs are rejected. -/
+def pureDPCharge (r : Rat) (cost : Option Rat) : Option Rat :=
+  match cost with
+  | some e => if 0 ≤ e ∧ e ≤ r then some (r-e) else none
+  | none => none
+
+/-- A budget policy controls admission; rejection makes no private draw. -/
+noncomputable def budgetProtocol (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
-    (cost : Q → Option Rat) (budget : Rat) : Protocol X Q (Option A) where
-  State := Rat
-  init _ := Law.dirac budget
+    (admit : R → Q → Option R) (initial : R) : Protocol X Q (Option A) where
+  State := R
+  init _ := Law.dirac initial
   step x r q :=
-    match cost q with
-    | some e =>
-      if 0 ≤ e ∧ e ≤ r then
-        (reply x q).push (fun a => (r-e,some a))
-      else Law.dirac (r,none)
+    match admit r q with
+    | some next => (reply x q).push (fun a => (next,some a))
     | none => Law.dirac (r,none)
   init_probability _ := Law.dirac_probability _
   step_probability x r q := by
-    cases cost q with
+    cases admit r q with
     | none => exact Law.dirac_probability _
-    | some e =>
-      change (if 0 ≤ e ∧ e ≤ r then
-        (reply x q).push (fun a => (r-e,some a)) else Law.dirac (r,none)).IsProbability
-      by_cases h : 0 ≤ e ∧ e ≤ r
-      · rw [ite_eq_left h]
-        exact Law.push_probability _ (hreply x q) _
-      · rw [ite_eq_right h]
-        exact Law.dirac_probability _
+    | some next => exact Law.push_probability _ (hreply x q) _
+
+noncomputable def pureDPFilter (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option Rat) (budget : Rat) : Protocol X Q (Option A) :=
+  budgetProtocol reply hreply (fun r q => pureDPCharge r (cost q)) budget
 
 private theorem exp_factor_mul (a b : Rat) :
     ENNReal.ofReal (Real.exp (a : ℝ)) * ENNReal.ofReal (Real.exp (b : ℝ)) =
@@ -113,11 +112,11 @@ theorem pureDPFilter_run_bound (reply : X → Q → Law A)
     | some q =>
       cases he : cost q with
       | none =>
-        simp only [pureDPFilter,he,Law.dirac_bind]
+        simp only [pureDPFilter,budgetProtocol,pureDPCharge,he,Law.dirac_bind]
         exact ih r hr ((q,none)::history) out
       | some e =>
         by_cases ha : 0 ≤ e ∧ e ≤ r
-        · simp only [pureDPFilter,he,ite_eq_left ha,Law.push_bind]
+        · simp only [pureDPFilter,budgetProtocol,pureDPCharge,he,ite_eq_left ha,Law.push_bind]
           have hrem : 0 ≤ r-e := sub_nonneg.mpr ha.2
           have h := Law.bind_point_bound (reply x q) (reply y q)
             (fun a => (pureDPFilter reply hreply cost budget).run x analyst n
@@ -131,7 +130,7 @@ theorem pureDPFilter_run_bound (reply : X → Q → Law A)
               exact ih (r-e) hrem ((q,some a)::history) b) out
           rw [exp_factor_mul,show e+(r-e) = r by linarith] at h
           exact h
-        · simp only [pureDPFilter,he,ite_eq_right ha,Law.dirac_bind]
+        · simp only [pureDPFilter,budgetProtocol,pureDPCharge,he,ite_eq_right ha,Law.dirac_bind]
           exact ih r hr ((q,none)::history) out
 
 /-- Finite adaptive transcripts satisfy the fixed pure-DP budget, including

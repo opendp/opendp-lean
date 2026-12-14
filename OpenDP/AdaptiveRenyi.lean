@@ -1,6 +1,7 @@
 module
 
-public import OpenDP.Adaptive
+public import OpenDP.AdaptiveFixed
+public import OpenDP.Accounting
 
 @[expose] public section
 
@@ -54,36 +55,30 @@ private theorem moment_reflexive (p : Law A) (hp : p.IsProbability)
           ENNReal.rpow_one]
     _ = 1 := hp
 
-private theorem exp_cost_mul (scale : ℝ) (e r : Rat) :
-    ENNReal.ofReal (Real.exp (scale*(e : ℝ))) *
-      ENNReal.ofReal (Real.exp (scale*((r-e : Rat) : ℝ))) =
-        ENNReal.ofReal (Real.exp (scale*(r : ℝ))) := by
-  rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add,Rat.cast_sub]
-  congr 2
-  ring
-
-/-- One pathwise budget proof for exact RDP at a fixed order and zCDP at
-    every order. The budget protocol is the same as for pure DP. -/
-theorem budgetFilter_run_moment (reply : X → Q → Law A)
+/-- The accounting invariant is a public nonnegative remaining potential.
+    A successful transition spends at most the reduction in that potential. -/
+theorem budgetProtocol_run_moment (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
-    (cost : Q → Option Rat) (budget : Rat) (x y : X)
-    (alpha scale : ℝ) (ha : 1 < alpha) (hs : 0 ≤ scale)
-    (hcost : ∀ q e, cost q = some e →
-      (∑' a, reply x q a^alpha * reply y q a^(1-alpha)) ≤
-        ENNReal.ofReal (Real.exp (scale*(e : ℝ))))
+    (admit : R → Q → Option R) (initial : R) (potential : R → ℝ) (valid : R → Prop)
+    (hvalid : ∀ r, valid r → 0 ≤ potential r)
+    (x y : X) (alpha scale : ℝ) (ha : 1 < alpha) (hs : 0 ≤ scale)
+    (hcharge : ∀ r q next, valid r → admit r q = some next →
+      ∃ e : ℝ, valid next ∧ e + potential next ≤ potential r ∧
+        (∑' a, reply x q a^alpha * reply y q a^(1-alpha)) ≤
+          ENNReal.ofReal (Real.exp (scale*e)))
     (analyst : Analyst Q (Option A)) (n : Nat)
-    (r : Rat) (hr : 0 ≤ r) (history : History Q (Option A)) :
-    (∑' out, (pureDPFilter reply hreply cost budget).run x analyst n r history out^alpha *
-      (pureDPFilter reply hreply cost budget).run y analyst n r history out^(1-alpha)) ≤
-      ENNReal.ofReal (Real.exp (scale*(r : ℝ))) := by
-  let p := pureDPFilter reply hreply cost budget
+    (r : R) (hr : valid r) (history : History Q (Option A)) :
+    (∑' out, (budgetProtocol reply hreply admit initial).run x analyst n r history out^alpha *
+      (budgetProtocol reply hreply admit initial).run y analyst n r history out^(1-alpha)) ≤
+      ENNReal.ofReal (Real.exp (scale*(potential r))) := by
+  let p := budgetProtocol reply hreply admit initial
   have hrefl (t : Law (History Q (Option A))) (ht : t.IsProbability)
-      (r : Rat) (hr : 0 ≤ r) :
-      (∑' out, t out^alpha*t out^(1-alpha)) ≤ ENNReal.ofReal (Real.exp (scale*(r : ℝ))) := by
+      (r : R) (hr : valid r) :
+      (∑' out, t out^alpha*t out^(1-alpha)) ≤ ENNReal.ofReal (Real.exp (scale*(potential r))) := by
     rw [moment_reflexive t ht alpha ha,← ENNReal.ofReal_one]
     apply ENNReal.ofReal_le_ofReal
     rw [← Real.exp_zero]
-    exact Real.exp_le_exp.mpr (mul_nonneg hs (by exact_mod_cast hr))
+    exact Real.exp_le_exp.mpr (mul_nonneg hs (hvalid r hr))
   induction n generalizing r history with
   | zero => exact hrefl (Law.dirac history) (Law.dirac_probability _) r hr
   | succ n ih =>
@@ -100,25 +95,106 @@ theorem budgetFilter_run_moment (reply : X → Q → Law A)
     cases hq : analyst history with
     | none => exact hrefl (Law.dirac history) (Law.dirac_probability _) r hr
     | some q =>
-      cases he : cost q with
+      cases hc : admit r q with
       | none =>
-        simp only [pureDPFilter,he,Law.dirac_bind]
+        simp only [budgetProtocol,hc,Law.dirac_bind]
         exact ih r hr ((q,none)::history)
-      | some e =>
-        by_cases hc : 0 ≤ e ∧ e ≤ r
-        · simp only [pureDPFilter,he,ite_eq_left hc,Law.push_bind]
-          have hrem : 0 ≤ r-e := sub_nonneg.mpr hc.2
-          have h := renyiMoment_bind_le (reply x q) (reply y q)
-            (fun a => p.run x analyst n (r-e) ((q,some a)::history))
-            (fun a => p.run y analyst n (r-e) ((q,some a)::history))
-            (hreply x q) (hreply y q)
-            (fun a => p.run_probability x analyst n (r-e) ((q,some a)::history))
-            (fun a => p.run_probability y analyst n (r-e) ((q,some a)::history))
-            alpha ha _ _ (hcost q e he) (fun a => ih (r-e) hrem ((q,some a)::history))
-          rw [exp_cost_mul] at h
-          exact h
-        · simp only [pureDPFilter,he,ite_eq_right hc,Law.dirac_bind]
-          exact ih r hr ((q,none)::history)
+      | some next =>
+        simp only [budgetProtocol,hc,Law.push_bind]
+        obtain ⟨e,hn,hle,he⟩ := hcharge r q next hr hc
+        have h := renyiMoment_bind_le (reply x q) (reply y q)
+          (fun a => p.run x analyst n next ((q,some a)::history))
+          (fun a => p.run y analyst n next ((q,some a)::history))
+          (hreply x q) (hreply y q)
+          (fun a => p.run_probability x analyst n next ((q,some a)::history))
+          (fun a => p.run_probability y analyst n next ((q,some a)::history))
+          alpha ha _ _ he (fun a => ih next hn ((q,some a)::history))
+        apply h.trans
+        rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+        apply ENNReal.ofReal_le_ofReal
+        apply Real.exp_le_exp.mpr
+        rw [← mul_add]
+        exact mul_le_mul_of_nonneg_left hle hs
+
+theorem budgetFilter_run_moment (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option Rat) (budget : Rat) (x y : X)
+    (alpha scale : ℝ) (ha : 1 < alpha) (hs : 0 ≤ scale)
+    (hcost : ∀ q e, cost q = some e →
+      (∑' a, reply x q a^alpha * reply y q a^(1-alpha)) ≤
+        ENNReal.ofReal (Real.exp (scale*(e : ℝ))))
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : Rat) (hr : 0 ≤ r) (history : History Q (Option A)) :
+    (∑' out, (pureDPFilter reply hreply cost budget).run x analyst n r history out^alpha *
+      (pureDPFilter reply hreply cost budget).run y analyst n r history out^(1-alpha)) ≤
+      ENNReal.ofReal (Real.exp (scale*(r : ℝ))) := by
+  apply budgetProtocol_run_moment reply hreply (fun r q => pureDPCharge r (cost q))
+    budget (fun r : Rat => (r : ℝ)) (0 ≤ ·) (fun r h => by exact_mod_cast h)
+    x y alpha scale ha hs _ analyst n r hr history
+  intro r q next _ h
+  cases hc : cost q with
+  | none => simp [pureDPCharge,hc] at h
+  | some e =>
+    by_cases he : 0 ≤ e ∧ e ≤ r
+    · have hn : r-e = next := by simpa [pureDPCharge,hc,he] using h
+      subst next
+      refine ⟨(e : ℝ),sub_nonneg.mpr he.2,?_,hcost q e hc⟩
+      simp only [Rat.cast_sub]
+      linarith
+    · simp [pureDPCharge,hc,he] at h
+
+theorem fixedBudget_view_moment (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option Rat) (slots : List Rat) (hslots : ∀ e ∈ slots, 0 ≤ e)
+    (x y : X) (alpha scale : ℝ) (ha : 1 < alpha) (hs : 0 ≤ scale)
+    (hcost : ∀ q e, cost q = some e →
+      (∑' a, reply x q a^alpha * reply y q a^(1-alpha)) ≤
+        ENNReal.ofReal (Real.exp (scale*(e : ℝ))))
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    (∑' out, (fixedBudgetProtocol reply hreply cost slots).view x analyst n out^alpha *
+      (fixedBudgetProtocol reply hreply cost slots).view y analyst n out^(1-alpha)) ≤
+      ENNReal.ofReal (Real.exp (scale*(slots.sum : ℝ))) := by
+  change (∑' out,
+    ((Law.dirac slots).bind fun s => (fixedBudgetProtocol reply hreply cost slots).run x analyst n s []) out^alpha *
+    ((Law.dirac slots).bind fun s => (fixedBudgetProtocol reply hreply cost slots).run y analyst n s []) out^(1-alpha)) ≤ _
+  simp only [Law.dirac_bind]
+  apply budgetProtocol_run_moment reply hreply (fun r q => fixedBudgetCharge r (cost q))
+    slots (fun s => (s.sum : ℝ)) (fun s => ∀ e ∈ s, 0 ≤ e)
+    (fun s h => by exact_mod_cast sum_nonneg_slots s h)
+    x y alpha scale ha hs _ analyst n slots hslots []
+  intro r q next hr h
+  cases r with
+  | nil => simp [fixedBudgetCharge] at h
+  | cons e rest =>
+    cases hc : cost q with
+    | none => simp [fixedBudgetCharge,hc] at h
+    | some v =>
+      by_cases hv : 0 ≤ v ∧ v ≤ e
+      · have hn : rest = next := by simpa [fixedBudgetCharge,hc,hv] using h
+        subst next
+        refine ⟨v,fun u hu => hr u (by simp [hu]),?_,hcost q v hc⟩
+        exact_mod_cast (show v + rest.sum ≤ (e::rest).sum by
+          simp only [List.sum_cons]
+          exact add_le_add_left hv.2 _)
+      · simp [fixedBudgetCharge,hc,hv] at h
+
+/-- Exact zCDP for a fixed sequence of allocations. -/
+theorem fixedBudget_zCDP (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option Rat) (slots : List Rat) (hslots : ∀ e ∈ slots, 0 ≤ e)
+    (x y : X) (hcost : ∀ q e, cost q = some e → ZCDP.Holds e (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    ZCDP.Holds slots.sum ((fixedBudgetProtocol reply hreply cost slots).view x analyst n)
+      ((fixedBudgetProtocol reply hreply cost slots).view y analyst n) := by
+  let p := fixedBudgetProtocol reply hreply cost slots
+  refine ⟨sum_nonneg_slots slots hslots,
+    fun out => ⟨(p.view x analyst n).point_ne_top (p.view_probability x analyst n) out,
+    (p.view y analyst n).point_ne_top (p.view_probability y analyst n) out⟩,?_⟩
+  intro alpha ha
+  have h := fixedBudget_view_moment reply hreply cost slots hslots x y alpha (alpha*(alpha-1)) ha
+    (mul_nonneg (by linarith) (by linarith)) (fun q e he => by
+      convert (hcost q e he).2.2 alpha ha using 1; ring) analyst n
+  convert h using 1; ring
 
 theorem budgetFilter_view_moment (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
@@ -153,5 +229,340 @@ theorem budgetFilter_zCDP (reply : X → Q → Law A)
     (mul_nonneg (by linarith) (by linarith)) (fun q e he => by
       convert (hcost q e he).2.2 alpha ha using 1; ring) analyst n
   convert h using 1; ring
+
+open FloatLib.Floats.Formats.BinaryInterchange
+
+/-- The same upward-rounded addition used in independent accounting also
+    bounds the increase in an adaptive RDP accumulator. An overflowing
+    coordinate cannot be admitted under a finite cap. -/
+theorem addRenyi_spent_le (spent cost : Numerics.Binary64)
+    (hs : Model.isFinite spent = true) (hc : Model.isFinite cost = true)
+    (hn : Model.isFinite (addRenyi spent cost) = true) (cap : ℝ) :
+    Model.toReal cost + (cap - Model.toReal (addRenyi spent cost)) ≤
+      cap - Model.toReal spent := by
+  have h := addRenyi_finite spent cost hs hc
+  rw [Model.toEReal_eq_coe_toReal_of_isFinite _ hn] at h
+  have hreal : Model.toReal spent + Model.toReal cost ≤ Model.toReal (addRenyi spent cost) := by
+    exact_mod_cast h
+  linarith
+
+/-- A finite coordinate of an exact table bounds the conditional moment.
+    The proof uses the existing table certificate, not a new RDP map. -/
+theorem RenyiTable.exactMoment {orders : Array Numerics.Binary64}
+    (t : RenyiTable orders) (p q : Law A) (ht : t.Holds p q)
+    (hd : t.delta = 0) (i : Fin orders.size) (alpha : Rat)
+    (ha : Model.toRat? orders[i] = some alpha) (ha1 : 1 < alpha)
+    (hf : Model.isFinite t.values[i.val] = true) :
+    (∑' x, p x^(alpha : ℝ)*q x^(1-(alpha : ℝ))) ≤
+      ENNReal.ofReal (Real.exp (((alpha : ℝ)-1)*Model.toReal t.values[i.val])) := by
+  have hcore : RenyiCoreHolds (tableCurve orders t.values) p q := by
+    simpa [RenyiTable.Holds,RenyiTable.representation,RenyiRepresentation.Holds,WithMixture,hd] using ht
+  have h := hcore.2 orders t.values (by simp [tableCurve]) i alpha ha ha1
+  exact h.2.2 _ (Model.toEReal_eq_coe_toReal_of_isFinite _ hf).le
+
+/-- Exact finite tables are the coordinates of a finite-cap RDP filter.
+    The check excludes overflow, negative costs, and mixture slack. -/
+def renyiCoordinateFits (v : Numerics.Binary64) (cap : Rat) : Bool :=
+  match Model.toRat? v with
+  | some r => decide (0 ≤ r ∧ r ≤ cap)
+  | none => false
+
+def RenyiTable.fits {orders : Array Numerics.Binary64}
+    (t : RenyiTable orders) (caps : Vector Rat orders.size) : Bool :=
+  decide (t.delta = 0 ∧ ∀ i : Fin orders.size,
+    renyiCoordinateFits t.values[i.val] caps[i.val] = true)
+
+theorem RenyiTable.fits_coordinate {orders : Array Numerics.Binary64}
+    (t : RenyiTable orders) (caps : Vector Rat orders.size)
+    (h : t.fits caps = true) (i : Fin orders.size) :
+    t.delta = 0 ∧ Model.isFinite t.values[i.val] = true ∧
+      0 ≤ Model.toReal t.values[i.val] ∧ Model.toReal t.values[i.val] ≤ (caps[i.val] : ℝ) := by
+  have hh : t.delta = 0 ∧ ∀ i : Fin orders.size,
+      renyiCoordinateFits t.values[i.val] caps[i.val] = true := of_decide_eq_true h
+  have hi := hh.2 i
+  cases hv : Model.toRat? t.values[i.val] with
+  | none => simp [renyiCoordinateFits,hv] at hi
+  | some v =>
+    have hb : 0 ≤ v ∧ v ≤ caps[i.val] := by simpa [renyiCoordinateFits,hv] using hi
+    refine ⟨hh.1,Model.Algebraic.isFinite_of_toRat?_eq_some hv,?_,?_⟩
+    · rw [Model.Algebraic.toReal_of_toRat?_eq_some hv]
+      exact_mod_cast hb.1
+    · rw [Model.Algebraic.toReal_of_toRat?_eq_some hv]
+      exact_mod_cast hb.2
+
+/-- Add one exact table using the existing directed RDP arithmetic.
+    A failure leaves the previous state unchanged. -/
+def RenyiTable.addWithin {orders : Array Numerics.Binary64}
+    (spent cost : RenyiTable orders) (caps : Vector Rat orders.size) :
+    Option (RenyiTable orders) :=
+  let next : RenyiTable orders :=
+    ⟨Vector.ofFn (fun i => addRenyi spent.values[i.val] cost.values[i.val]),0⟩
+  if spent.fits caps && cost.fits caps && next.fits caps then some next else none
+
+theorem RenyiTable.addWithin_coordinate {orders : Array Numerics.Binary64}
+    (spent cost next : RenyiTable orders) (caps : Vector Rat orders.size)
+    (h : spent.addWithin cost caps = some next) (i : Fin orders.size) :
+    next.fits caps = true ∧ cost.delta = 0 ∧
+      Model.isFinite cost.values[i.val] = true ∧
+      Model.toReal cost.values[i.val] +
+        ((caps[i.val] : ℝ) - Model.toReal next.values[i.val]) ≤
+          (caps[i.val] : ℝ) - Model.toReal spent.values[i.val] := by
+  unfold RenyiTable.addWithin at h
+  let out : RenyiTable orders :=
+    ⟨Vector.ofFn (fun j => addRenyi spent.values[j.val] cost.values[j.val]),0⟩
+  change (if spent.fits caps && cost.fits caps && out.fits caps then some out else none) =
+    some next at h
+  split at h
+  · rename_i hc
+    have he : out = next := Option.some.inj h
+    subst next
+    have hb : spent.fits caps = true ∧ cost.fits caps = true ∧ out.fits caps = true := by
+      simpa only [Bool.and_eq_true, and_assoc] using hc
+    have hs := spent.fits_coordinate caps hb.1 i
+    have hk := cost.fits_coordinate caps hb.2.1 i
+    have hn := out.fits_coordinate caps hb.2.2 i
+    have hv : out.values[i.val] = addRenyi spent.values[i.val] cost.values[i.val] := by
+      simp [out]
+    refine ⟨hb.2.2,hk.1,hk.2.1,?_⟩
+    rw [hv] at hn ⊢
+    exact addRenyi_spent_le _ _ hs.2.1 hk.2.1 hn.2.1 _
+  · contradiction
+
+/-- Reuse the exact native curve and the existing table representation.
+    No approximate-mixture certificate enters a finite-cap exact filter. -/
+def DirectionalGuarantee.exactTable (g : DirectionalGuarantee)
+    (orders : Array Numerics.Binary64) : Option (RenyiTable orders) := do
+  let c ← g.exactRenyi
+  let values ← c orders
+  return ⟨values,0⟩
+
+theorem DirectionalGuarantee.exactTable_sound (g : DirectionalGuarantee)
+    (orders : Array Numerics.Binary64) (p q : Law A)
+    (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (t : RenyiTable orders) (ht : g.exactTable orders = some t) :
+    t.Holds p q := by
+  unfold DirectionalGuarantee.exactTable at ht
+  cases hc : g.exactRenyi with
+  | none => simp [hc] at ht
+  | some c =>
+    cases hv : c orders with
+    | none => simp [hc,hv] at ht
+    | some values =>
+      have he : (⟨values,0⟩ : RenyiTable orders) = t := by simpa [hc,hv] using ht
+      subst t
+      let b : RenyiRepresentation := ⟨c,0,none⟩
+      have hb : b.Holds p q := by
+        change WithMixture 0 p q (RenyiCoreHolds c)
+        exact ⟨le_rfl,by decide,by simpa using g.exactRenyi_sound p q hg hp hq c hc⟩
+      exact b.tabulate_sound orders _ p q hb (by simp [b,RenyiRepresentation.tabulate,hv])
+
+/-- A transactional update of the existing directional RDP tables.
+    Only certificates covered by this accounting regime are retained. -/
+def MultiDPAccountant.addExactRDPWithin {orders : Array Numerics.Binary64}
+    (a : MultiDPAccountant orders) (g : PrivacyGuarantee)
+    (caps : Vector Rat orders.size) : Option (MultiDPAccountant orders) := do
+  let f ← a.forward.renyi
+  let r ← a.reverse.renyi
+  let g := g.withPureZCDP
+  let fc ← g.forward.exactTable orders
+  let rc ← g.reverse.exactTable orders
+  let fnext ← f.addWithin fc caps
+  let rn ← r.addWithin rc caps
+  return ⟨{renyi := some fnext},{renyi := some rn},none⟩
+
+/-- The zero-spend state uses the same table representation as the
+    independent accountant. All coordinates start at exact zero. -/
+def MultiDPAccountant.exactRDPZero (orders : Array Numerics.Binary64) :
+    MultiDPAccountant orders :=
+  let t : RenyiTable orders :=
+    ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
+  ⟨{renyi := some t},{renyi := some t},none⟩
+
+def MultiDPAccountant.directionTable {orders : Array Numerics.Binary64}
+    (a : MultiDPAccountant orders) (reverse : Bool) : Option (RenyiTable orders) :=
+  if reverse then a.reverse.renyi else a.forward.renyi
+
+/-- Expose the two successful coordinate updates from the single admission
+    decision. A missing or overflowing table on either side rejects both. -/
+private theorem MultiDPAccountant.addExactRDPWithin_step {orders : Array Numerics.Binary64}
+    (a next : MultiDPAccountant orders) (g : PrivacyGuarantee)
+    (caps : Vector Rat orders.size)
+    (h : a.addExactRDPWithin g caps = some next) (reverse : Bool) :
+    ∃ spent cost out : RenyiTable orders,
+      a.directionTable reverse = some spent ∧
+      (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).exactTable orders = some cost ∧
+      spent.addWithin cost caps = some out ∧
+      next.directionTable reverse = some out := by
+  cases hf : a.forward.renyi with
+  | none => simp [MultiDPAccountant.addExactRDPWithin,hf] at h
+  | some f =>
+    cases hr : a.reverse.renyi with
+    | none => simp [MultiDPAccountant.addExactRDPWithin,hf,hr] at h
+    | some r =>
+      cases hfc : g.withPureZCDP.forward.exactTable orders with
+      | none => simp [MultiDPAccountant.addExactRDPWithin,hf,hr,hfc] at h
+      | some fc =>
+        cases hrc : g.withPureZCDP.reverse.exactTable orders with
+        | none => simp [MultiDPAccountant.addExactRDPWithin,hf,hr,hfc,hrc] at h
+        | some rc =>
+          cases hn : f.addWithin fc caps with
+          | none => simp [MultiDPAccountant.addExactRDPWithin,hf,hr,hfc,hrc,hn] at h
+          | some fn =>
+            cases hm : r.addWithin rc caps with
+            | none => simp [MultiDPAccountant.addExactRDPWithin,hf,hr,hfc,hrc,hm] at h
+            | some rn =>
+              have he : (⟨{renyi := some fn},{renyi := some rn},none⟩ :
+                  MultiDPAccountant orders) = next := by
+                simpa [MultiDPAccountant.addExactRDPWithin,hf,hr,hfc,hrc,hn,hm] using h
+              subst next
+              cases reverse
+              · exact ⟨f,fc,fn,by simp [MultiDPAccountant.directionTable,hf],hfc,hn,rfl⟩
+              · exact ⟨r,rc,rn,by simp [MultiDPAccountant.directionTable,hr],hrc,hm,rfl⟩
+
+/-- Exact RDP privacy at every configured coordinate of the admitted
+    transcript. Both directions use the same public admission decision;
+    the selected direction is only a parameter of the proof.
+    This is a filter with fixed caps, not an ex-post odometer. -/
+theorem exactRDPFilter_view_moment {orders : Array Numerics.Binary64}
+    (caps : Vector Rat orders.size)
+    (reply : X → Q → Law A) (hreply : ∀ x q, (reply x q).IsProbability)
+    (guarantee : Q → PrivacyGuarantee)
+    (x y : X) (reverse : Bool)
+    (hcert : ∀ q, (if reverse then (guarantee q).reverse else (guarantee q).forward).Holds
+      (reply x q) (reply y q))
+    (hcertOther : ∀ q, (if reverse then (guarantee q).forward else (guarantee q).reverse).Holds
+      (reply y q) (reply x q))
+    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
+      t.fits caps = true)
+    (i : Fin orders.size) (alpha : Rat)
+    (ha : Model.toRat? orders[i] = some alpha) (ha1 : 1 < alpha)
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    let p := budgetProtocol reply hreply
+      (fun s q => s.addExactRDPWithin (guarantee q) caps)
+      (MultiDPAccountant.exactRDPZero orders)
+    (∑' out, p.view x analyst n out^(alpha : ℝ)*p.view y analyst n out^(1-(alpha : ℝ))) ≤
+      ENNReal.ofReal (Real.exp (((alpha : ℝ)-1)*(caps[i.val] : ℝ))) := by
+  let initial := MultiDPAccountant.exactRDPZero orders
+  let admit (s : MultiDPAccountant orders) (q : Q) :=
+    s.addExactRDPWithin (guarantee q) caps
+  let p := budgetProtocol reply hreply admit initial
+  let valid (s : MultiDPAccountant orders) :=
+    ∃ t, s.directionTable reverse = some t ∧ t.fits caps = true
+  let potential (s : MultiDPAccountant orders) : ℝ :=
+    match s.directionTable reverse with
+    | some t => (caps[i.val] : ℝ) - Model.toReal t.values[i.val]
+    | none => 0
+  have hnonneg (s : MultiDPAccountant orders) (hv : valid s) : 0 ≤ potential s := by
+    obtain ⟨t,ht,hfit⟩ := hv
+    simpa [potential,ht] using sub_nonneg.mpr (t.fits_coordinate caps hfit i).2.2.2
+  have hv : valid initial := by
+    let t : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
+    have ht : initial.directionTable reverse = some t := by
+      cases reverse <;> rfl
+    exact ⟨t,ht,hinit t ht⟩
+  have hzero : potential initial = (caps[i.val] : ℝ) := by
+    cases reverse <;> simp [potential,initial,MultiDPAccountant.exactRDPZero,
+      MultiDPAccountant.directionTable,Model.toReal_posZero]
+  have ha' : (1 : ℝ) < (alpha : ℝ) := by exact_mod_cast ha1
+  change (∑' out, p.view x analyst n out^(alpha : ℝ)*p.view y analyst n out^(1-(alpha : ℝ))) ≤ _
+  change (∑' out,
+    ((Law.dirac initial).bind fun s => p.run x analyst n s []) out^(alpha : ℝ) *
+    ((Law.dirac initial).bind fun s => p.run y analyst n s []) out^(1-(alpha : ℝ))) ≤ _
+  simp only [Law.dirac_bind]
+  rw [← hzero]
+  apply budgetProtocol_run_moment reply hreply admit initial potential valid hnonneg
+    x y (alpha : ℝ) ((alpha : ℝ)-1) ha' (sub_nonneg.mpr ha'.le) _ analyst n initial hv []
+  intro s q next _ hs
+  obtain ⟨spent,cost,out,hspent,hcost,hadd,hout⟩ :=
+    s.addExactRDPWithin_step next (guarantee q) caps hs reverse
+  obtain ⟨hfit,hdelta,hfinite,hbound⟩ := spent.addWithin_coordinate cost out caps hadd i
+  have hp := hreply x q
+  have hq := hreply y q
+  have hc : (if reverse then (guarantee q).withPureZCDP.reverse
+      else (guarantee q).withPureZCDP.forward).Holds (reply x q) (reply y q) := by
+    cases reverse
+    · exact ((guarantee q).withPureZCDP_sound _ _ ⟨hcert q,hcertOther q⟩ hp hq).1
+    · exact ((guarantee q).withPureZCDP_sound _ _ ⟨hcertOther q,hcert q⟩ hq hp).2
+  have htable := DirectionalGuarantee.exactTable_sound _ orders _ _ hc hp hq cost hcost
+  refine ⟨Model.toReal cost.values[i.val],⟨out,hout,hfit⟩,?_,?_⟩
+  · simpa [potential,hspent,hout] using hbound
+  · exact cost.exactMoment _ _ htable hdelta i alpha ha ha1 hfinite
+
+/-- The fixed zCDP compositor uses only exact certificates, with the
+    existing pure-DP conversion when available. -/
+def PrivacyGuarantee.finiteZCDPCost (g : PrivacyGuarantee) : Option Rat := do
+  let g := g.withPureZCDP
+  let f ← g.forward.zCDPBound
+  let r ← g.reverse.zCDPBound
+  return max f r
+
+theorem PrivacyGuarantee.finiteZCDPCost_sound (g : PrivacyGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (e : Rat) (he : g.finiteZCDPCost = some e) :
+    ZCDP.Holds e p q ∧ ZCDP.Holds e q p := by
+  have hg' := g.withPureZCDP_sound p q hg hp hq
+  cases hf : g.withPureZCDP.forward.zCDPBound with
+  | none => simp [PrivacyGuarantee.finiteZCDPCost,hf] at he
+  | some f =>
+    cases hr : g.withPureZCDP.reverse.zCDPBound with
+    | none => simp [PrivacyGuarantee.finiteZCDPCost,hf,hr] at he
+    | some r =>
+      have h : max f r = e := by simpa [PrivacyGuarantee.finiteZCDPCost,hf,hr] using he
+      subst e
+      exact ⟨ZCDP.weaken f _ _ _ (g.withPureZCDP.forward.zCDPBound_sound _ _ hg'.1 f hf)
+          (le_max_left _ _),
+        ZCDP.weaken r _ _ _ (g.withPureZCDP.reverse.zCDPBound_sound _ _ hg'.2 r hr)
+          (le_max_right _ _)⟩
+
+def fixedZCDPMap (covers : T → Bool) (slots : List Rat) (d : T) :
+    Option PrivacyGuarantee :=
+  if covers d then some (PrivacyGuarantee.zCDP slots.sum) else none
+
+section
+variable [Domain D] [Metric K] [MetricSpace D K]
+
+/-- Fixed exact zCDP allocations, with the same public transition as
+    the pure-DP compositor. -/
+noncomputable def makeZCDPAdaptiveComposition (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (slots : List Rat) (hs : ∀ e ∈ slots, 0 ≤ e) :
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  protocol := fixedBudgetProtocol (fun x q => (q.val.eval x.val).law)
+    (measurementFilter_normalized domain metric) (fun q => (q.val.map dIn).finiteZCDPCost) slots
+  map := fixedZCDPMap covers slots
+  private' x y d g hxy hg := by
+    by_cases hd : covers d = true
+    · have he : PrivacyGuarantee.zCDP slots.sum = g := by
+        simpa [fixedZCDPMap,hd] using hg
+      subst g
+      have hcost (q : CompatibleQuery domain metric A) (e : Rat)
+          (he : (q.val.map dIn).finiteZCDPCost = some e) :
+          ZCDP.Holds e (q.val.eval x.val).law (q.val.eval y.val).law ∧
+          ZCDP.Holds e (q.val.eval y.val).law (q.val.eval x.val).law := by
+        have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
+          rw [q.property.1,q.property.2]
+          exact hcover d x.val y.val hd hxy
+        have hp := q.val.private' x.val y.val dIn
+          (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
+        exact (q.val.map dIn).finiteZCDPCost_sound _ _ hp
+          (measurementFilter_normalized domain metric x q)
+          (measurementFilter_normalized domain metric y q) e he
+      intro analyst n
+      apply PrivacyGuarantee.zCDP_sound
+      · exact fixedBudget_zCDP _ (measurementFilter_normalized domain metric)
+          (fun q => (q.val.map dIn).finiteZCDPCost) slots hs x y
+          (fun q e he => (hcost q e he).1) analyst n
+      · exact fixedBudget_zCDP _ (measurementFilter_normalized domain metric)
+          (fun q => (q.val.map dIn).finiteZCDPCost) slots hs y x
+          (fun q e he => (hcost q e he).2) analyst n
+    · simp [fixedZCDPMap,hd] at hg
+
+end
 
 end OpenDP

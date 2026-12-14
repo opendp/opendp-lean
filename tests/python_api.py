@@ -379,6 +379,16 @@ else:
 assert isinstance(comp(-4)(cheap), int)
 
 
+# The same fixed-slot compositor can account in exact zCDP.
+zcomp = dp.c.make_adaptive_composition(domain, metric, 1, [
+    dp.PrivacyBudget(zCDP=(0.125, 0.0)),
+    dp.PrivacyBudget(zCDP=(0.5, 0.0)),
+])
+assert zcomp.map(1).allows_zcdp(0.625)
+zq = zcomp(-4)
+assert isinstance(zq(dp.m.make_gaussian(domain, metric, scale=2.)), int)
+assert isinstance(zq(dp.m.make_gaussian(domain, metric, scale=1.)), int)
+
 
 
 

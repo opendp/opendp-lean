@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.AdaptiveFixed
+public import OpenDP.AdaptiveRenyi
 public import Std.Sync.Mutex
 
 @[expose] public section
@@ -14,13 +14,12 @@ set_option warningAsError true
 section
 variable [Domain D] [Metric K] [MetricSpace D K] [DecidableEq D] [DecidableEq K]
 
-/-- Reserve a slot before executing a release. A busy state is represented by
-    none, so a reentrant call cannot deadlock or spend another allocation.
-    The debit survives exceptions, and only one query executes at a time. -/
-def runBudgetQuery [Monad T] [MonadLiftT BaseIO T] [MonadFinally T]
-    (state : Std.Mutex (Option R)) (charge : R → PrivacyGuarantee → Option R)
-    (cost : T PrivacyGuarantee) (release : Unit → T A) : T (Option A) := do
-  let g ← cost
+/-- Reserve a budget before executing a release. The returned finalizer
+    restores the charged state, even if the release fails. A busy queryable
+    rejects reentrant submissions without waiting for the active release. -/
+def reserveBudgetQuery (state : Std.Mutex (Option R))
+    (charge : R → PrivacyGuarantee → Option R)
+    (g : PrivacyGuarantee) : BaseIO (Option (BaseIO Unit)) := do
   let authorized ← state.atomically (m := BaseIO) do
     let current : Option R ← get
     match current.bind (fun r => charge r g) with
@@ -28,13 +27,22 @@ def runBudgetQuery [Monad T] [MonadLiftT BaseIO T] [MonadFinally T]
     | some next =>
       set (none : Option R)
       return some next
-  match authorized with
+  return authorized.map fun next =>
+    state.atomically (m := BaseIO) (set (some next))
+
+/-- Execute only after successful public admission. The reservation
+    closes over the accounting type; the execution effect need not know it. -/
+def runBudgetQuery [Monad T] [MonadLiftT BaseIO T] [MonadFinally T]
+    (reserve : PrivacyGuarantee → BaseIO (Option (BaseIO Unit)))
+    (cost : T PrivacyGuarantee) (release : Unit → T A) : T (Option A) := do
+  let g ← cost
+  match ← reserve g with
   | none => return none
-  | some next =>
+  | some finish =>
     try
       return some (← release ())
     finally
-      let _ ← state.atomically (m := BaseIO) (set (some next))
+      let _ ← finish
       pure ()
 
 /-- Shared stateful driver. The caller must establish the query contracts
@@ -49,7 +57,7 @@ def newBudgetQueryableWith {F S : Type → Type} (domain : D) (metric : K)
   let state ← Std.Mutex.new (some initial)
   return fun m =>
     if m.inputDomain = domain ∧ m.inputMetric = metric then
-      runBudgetQuery state charge (runMap (m.map d)) (fun _ => runRelease (m.eval x.val))
+      runBudgetQuery (reserveBudgetQuery state charge) (runMap (m.map d)) (fun _ => runRelease (m.eval x.val))
     else pure none
 
 /-- A fully adaptive pure-DP filter. -/
@@ -96,6 +104,30 @@ def newFixedBudgetQueryable (domain : D) (metric : K)
     IO (VerifiedMeasurement D K A → IO (Option A)) := do
   if slots.any (fun e => e < 0) then throw (IO.userError "negative privacy allocation")
   newFixedSlotQueryable domain metric d x slots (fun r g => fixedBudgetCharge r g.finitePureCost)
+
+/-- Exact-RDP filtering through the existing accountant and query driver.
+    The cap grid is public and fixed before the first private invocation. -/
+def newExactRDPQueryable (domain : D) (metric : K)
+    (d : Metric.Distance K) (x : ValidInput domain)
+    (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) :
+    IO (VerifiedMeasurement D K A → IO (Option A)) := do
+  if orders.isEmpty || !(orders.all fun a => match
+      FloatLib.Floats.Formats.BinaryInterchange.Model.toRat? a with
+      | some r => decide (1 < r)
+      | none => false) then
+    throw (IO.userError "invalid RDP order grid")
+  let initial := MultiDPAccountant.exactRDPZero orders
+  unless (initial.forward.renyi.any (·.fits caps)) &&
+      (initial.reverse.renyi.any (·.fits caps)) do
+    throw (IO.userError "invalid RDP cap")
+  let query ← newBudgetQueryableWith (F := Id) (S := Sampler)
+    domain metric d x initial (fun s g => s.addExactRDPWithin g caps)
+    pure (fun p => do
+      let h ← IO.FS.Handle.mk "/dev/urandom" .read
+      let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
+      let (a,_) ← p.runBuffered h c
+      return a)
+  return fun m => query m.toMeasurement
 
 end
 

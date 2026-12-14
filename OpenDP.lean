@@ -365,7 +365,7 @@ structure PackedQueryable where
   input : PackedSpace
   private data : Domain.Carrier input.kind.D
   private distance : Metric.Distance input.kind.M
-  private remaining : Std.Mutex (Option (List Rat))
+  private reserve : PrivacyGuarantee → BaseIO (Option (BaseIO Unit))
 
 /-- Typed data and heterogeneous releases. Input carrier codes do not
     need to describe the shape of every composite release. -/
@@ -895,32 +895,44 @@ def distanceSame (c : Code) : c.denote → c.denote → Bool :=
   | .pair .nat .nat => fun a b => decide (a = b)
   | _ => fun _ _ => false
 
-@[no_expose] def packAdaptiveComposition (s : PackedSpace)
-    (dIn : Metric.Distance s.kind.M) (slots : List Rat)
-    (_hs : ∀ e ∈ slots, 0 ≤ e) : PackedMeasurement :=
+/-- The native driver depends only on public admission and an owned state.
+    The state type is erased once, independently of the input carrier. -/
+@[no_expose] def packBudgetComposition (s : PackedSpace)
+    (dIn : Metric.Distance s.kind.M) (initial : R)
+    (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee) : PackedMeasurement :=
   ⟨s.kind,{
     inputDomain := s.domain, inputMetric := s.metric, inputCompatible := s.compatible,
-    map := fun d =>
-      match fixedBudgetMap (fun d => distanceSame s.kind.distance
-        (cast s.kind.distance_eq d) (cast s.kind.distance_eq dIn)) slots d with
+    map := fun d => match privacy d with
       | some g => .ok g
       | none => .error .invalidDistance,
     eval := fun x _ cursor => do
       if !s.kind.accepts s.domain x then throw .domainMismatch
-      let state ← Std.Mutex.new (some slots)
-      return (.queryable ⟨s,x,dIn,state⟩,cursor)
+      let state ← Std.Mutex.new (some initial)
+      return (.queryable ⟨s,x,dIn,reserveBudgetQuery state charge⟩,cursor)
     },true⟩
 
-/-- Fixed pure-DP allocations at the native boundary. Other budget modes
-    are rejected until their fixed-allocation proof and admission agree. -/
+@[no_expose] def packAdaptiveComposition (s : PackedSpace)
+    (dIn : Metric.Distance s.kind.M) (slots : List Rat)
+    (_hs : ∀ e ∈ slots, 0 ≤ e) (concentrated : Bool) : PackedMeasurement :=
+  let covers := fun d => distanceSame s.kind.distance
+    (cast s.kind.distance_eq d) (cast s.kind.distance_eq dIn)
+  if concentrated then
+    packBudgetComposition s dIn slots (fun r g => fixedBudgetCharge r g.finiteZCDPCost)
+      (fixedZCDPMap covers slots)
+  else
+    packBudgetComposition s dIn slots (fun r g => fixedBudgetCharge r g.finitePureCost)
+      (fixedBudgetMap covers slots)
+
+/-- Fixed pure-DP or exact zCDP allocations. -/
 @[no_expose, export odp_lean_make_adaptive_composition]
-def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets : Value) :
+def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets : Value) (concentrated : UInt8) :
     Except UInt64 PackedMeasurement := (do
   let raw ← d.readDistance s.kind.distance
   let xs ← budgets.read .f64Array
   let some slots := xs.data.toList.mapM decodeFloat | throw .invalidDistance
   if hs : ∀ e ∈ slots, 0 ≤ e then
-    return packAdaptiveComposition s (cast s.kind.distance_eq.symm raw) slots hs
+    return packAdaptiveComposition s (cast s.kind.distance_eq.symm raw) slots hs (concentrated != 0)
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 @[no_expose] def PackedQueryable.submit (q : PackedQueryable) (p : PackedMeasurement) :
@@ -932,7 +944,7 @@ def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets : Value) :
     let m : q.input.kind.Meas Value := hk ▸ p.value
     if m.inputDomain = q.input.domain then
       if m.inputMetric = q.input.metric then do
-        let a ← runBudgetQuery q.remaining (fun r g => fixedBudgetCharge r g.finitePureCost)
+        let a ← runBudgetQuery q.reserve
           (EIO.ofExcept (m.map q.distance)) (fun _ => runRelease (m.eval q.data))
         match a with
         | some v => return v

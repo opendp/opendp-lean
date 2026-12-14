@@ -44,13 +44,6 @@ theorem PrivacyGuarantee.finitePureCost_sound (g : PrivacyGuarantee)
         fun a => (Law.point_le_mul _ _ _ h₁.2 a).trans (mul_le_mul' (hexp f hfe) le_rfl),
         fun a => (Law.point_le_mul _ _ _ h₂.2 a).trans (mul_le_mul' (hexp b hbe) le_rfl)⟩
 
-/-- A public budget transition shared by the sampler and stateful driver.
-    The returned remainder exists only when the charge is authorized. -/
-def pureDPCharge (r : Rat) (cost : Option Rat) : Option Rat :=
-  match cost with
-  | some e => if 0 ≤ e ∧ e ≤ r then some (r-e) else none
-  | none => none
-
 /-- Rejection does not evaluate the private sampler. -/
 def pureDPFilterStep (reply : X → Q → Sampler A)
     (cost : Q → Option Rat) (x : X) (r : Rat) (q : Q) : Sampler (Rat × Option A) :=
@@ -68,20 +61,13 @@ theorem pureDPFilterStep_law (reply : X → Q → Sampler A)
     funext b
     rw [Sampler.law_pure]
     by_cases h : b = a <;> simp [Law.dirac,h]
-  change (pureDPFilterStep reply cost x r q).law =
-    (match cost q with
-    | some e =>
-      if 0 ≤ e ∧ e ≤ r then
-        Law.push (reply x q).law (fun a => (r-e,some a))
-      else Law.dirac (r,none)
-    | none => Law.dirac (r,none))
-  unfold pureDPFilterStep pureDPCharge
-  cases cost q with
-  | none => exact hpure _
-  | some e =>
-    by_cases h : 0 ≤ e ∧ e ≤ r
-    · simp only [ite_eq_left h,Sampler.map_law_push]
-    · simp only [ite_eq_right h,hpure]
+  unfold pureDPFilterStep
+  cases he : pureDPCharge r (cost q) with
+  | none =>
+    simpa only [pureDPFilter,budgetProtocol,he] using hpure (r,none)
+  | some next =>
+    simpa only [pureDPFilter,budgetProtocol,he] using
+      (Sampler.map_law_push (reply x q) (fun a => (next,some a)))
 
 section
 variable [Domain D] [Metric K] [MetricSpace D K]
@@ -133,15 +119,15 @@ theorem measurementFilter_view_bound (domain : D) (metric : K)
     ((measurementFilter domain metric d budget).view x analyst n).mass event ≤
       ENNReal.ofReal (Real.exp (budget : ℝ)) *
         ((measurementFilter domain metric d budget).view y analyst n).mass event := by
-  apply pureDPFilter_view_bound _ _ _ _ hb x y _ analyst n event
-  intro q e he
-  have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val d := by
-    rw [q.property.1,q.property.2]
-    exact hxy
-  have hp := q.val.private' x.val y.val d
-    (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
-  exact ((q.val.map d).finitePureCost_sound _ _ hp e he).2.1
-
+  exact pureDPFilter_view_bound _ (measurementFilter_normalized domain metric)
+    (measurementFilterCost domain metric d) budget hb x y (by
+      intro q e he
+      have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val d := by
+        rw [q.property.1,q.property.2]
+        exact hxy
+      have hp := q.val.private' x.val y.val d
+        (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
+      exact ((q.val.map d).finitePureCost_sound _ _ hp e he).2.1) analyst n event
 end
 
 end OpenDP
