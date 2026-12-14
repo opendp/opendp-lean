@@ -1333,6 +1333,105 @@ theorem approxDPOdometer_accepted_bound (reply : X → Q → Law A)
   have h := approxDPFilter_run reply hreply cost budget x y hcost analyst n budget hb []
   simpa only [Protocol.view,budgetProtocol,Law.dirac_bind] using h event
 
+/-- A transcript with valid scalar costs that fits the fixed cap can
+    have all of its costs charged. The residual budget is conserved
+    in exact rational coordinates. -/
+theorem scalarReplay_of_fits (cost : Q → Option (Rat × Rat))
+    (f : Q → Rat × Rat) (budget : Rat × Rat) (history : History Q (Option A))
+    (hc : ∀ qa ∈ history, qa.2 ≠ none ∧ cost qa.1 = some (f qa.1) ∧
+      0 ≤ (f qa.1).1 ∧ 0 ≤ (f qa.1).2 ∧ (f qa.1).2 ≤ 1)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (he : (scalarMixtureTotal (history.map fun qa => f qa.1)).1 ≤ budget.1)
+    (hd : (scalarMixtureTotal (history.map fun qa => f qa.1)).2 ≤ budget.2) :
+    ∃ r, replayBudget (fun r q => (cost q).bind (scalarBudgetCharge r)) budget history = some r ∧
+      (0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 < 1) ∧
+      (scalarMixtureTotal (history.map fun qa => f qa.1)).1+r.1 = budget.1 ∧
+      productSlack (scalarMixtureTotal (history.map fun qa => f qa.1)).2 r.2 = budget.2 := by
+  induction history with
+  | nil =>
+    refine ⟨budget,rfl,hb,?_,?_⟩
+    · simp [scalarMixtureTotal]
+    · simp [scalarMixtureTotal,productSlack]
+  | cons qa history ih =>
+    obtain ⟨q,answer⟩ := qa
+    have hq := hc (q,answer) (by simp)
+    cases answer with
+    | none => exact False.elim (hq.1 rfl)
+    | some answer =>
+      let c := f q
+      let t := scalarMixtureTotal (history.map fun qa => f qa.1)
+      have ht := scalarMixtureTotal_valid (history.map fun qa => f qa.1) (by
+        intro b h
+        obtain ⟨qa,hqa,rfl⟩ := List.mem_map.mp h
+        exact (hc qa (by simp [hqa])).2.2)
+      have hc' : 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1 := hq.2.2
+      have he' : c.1+t.1 ≤ budget.1 := he
+      have hd' : productSlack c.2 t.2 ≤ budget.2 := hd
+      have hte : t.1 ≤ budget.1 := by linarith [hc'.1]
+      have htd : t.2 ≤ budget.2 := by
+        unfold productSlack at hd'
+        nlinarith [mul_nonneg hc'.2.1 (sub_nonneg.mpr ht.2.2)]
+      obtain ⟨r,hr,hv,her,hdr⟩ := ih (fun qa h => hc qa (by simp [h])) hte htd
+      have hce : c.1 ≤ r.1 := by linarith
+      have hpos : 0 < 1-t.2 := by linarith [hb.2.2]
+      have hcd : c.2 ≤ r.2 := by
+        have hm : (1-t.2)*c.2 ≤ (1-t.2)*r.2 := by
+          unfold productSlack at hd' hdr
+          nlinarith
+        by_contra! h
+        exact (not_lt_of_ge hm) (mul_lt_mul_of_pos_left h hpos)
+      have hcharge : scalarBudgetCharge r c =
+          some (r.1-c.1,(r.2-c.2)/(1-c.2)) := by
+        simp [scalarBudgetCharge,hc'.1,hce,hc'.2.1,hcd,hv.2.2]
+      let next := (r.1-c.1,(r.2-c.2)/(1-c.2))
+      have hn := scalarBudgetCharge_sound r c next hcharge
+      have hlt : next.2 < 1 := by
+        by_contra! h
+        have hone : next.2 = 1 := le_antisymm hn.1.2.2 h
+        have hbad := hn.2.2
+        rw [hone] at hbad
+        simp [productSlack] at hbad
+        linarith [hv.2.2]
+      refine ⟨next,?_,⟨hn.1.1,hn.1.2.1,hlt⟩,?_,?_⟩
+      · change (replayBudget (fun r q => (cost q).bind (scalarBudgetCharge r))
+          budget history).bind (fun r => (cost q).bind (scalarBudgetCharge r)) = some next
+        rw [hr,hq.2.1]
+        exact hcharge
+      · change c.1+t.1+next.1 = budget.1
+        linarith [hn.2.1]
+      · change productSlack (productSlack c.2 t.2) next.2 = budget.2
+        calc
+          _ = productSlack t.2 (productSlack c.2 next.2) := by
+            unfold productSlack
+            ring
+          _ = budget.2 := by rw [hn.2.2,hdr]
+
+/-- The realized scalar-cost bound is a restricted-event guarantee, for
+    a fixed public cap, rather than DP with random parameters. -/
+theorem approxDPOdometer_cost_bound (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option (Rat × Rat)) (f : Q → Rat × Rat)
+    (budget : Rat × Rat) (x y : X)
+    (hcost : ∀ q c, cost q = some c →
+      (0 ≤ c.2 ∧ c.2 ≤ 1) ∧ ApproxDPBound c.1 c.2 (reply x q) (reply y q))
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (event : History Q (Option A) → Bool)
+    (hevent : ∀ out, event out = true →
+      (∀ qa ∈ out, qa.2 ≠ none ∧ cost qa.1 = some (f qa.1) ∧
+        0 ≤ (f qa.1).1 ∧ 0 ≤ (f qa.1).2 ∧ (f qa.1).2 ≤ 1) ∧
+      (scalarMixtureTotal (out.map fun qa => f qa.1)).1 ≤ budget.1 ∧
+      (scalarMixtureTotal (out.map fun qa => f qa.1)).2 ≤ budget.2) :
+    ((odometerProtocol reply hreply).view x analyst n).mass event ≤
+      ENNReal.ofReal (Real.exp (budget.1 : ℝ)) *
+        ((odometerProtocol reply hreply).view y analyst n).mass event + slack budget.2 := by
+  apply approxDPOdometer_accepted_bound reply hreply cost budget x y hcost
+    ⟨hb.1,hb.2.1,hb.2.2.le⟩ analyst n event
+  intro out he
+  have h := hevent out he
+  obtain ⟨r,hr,_⟩ := scalarReplay_of_fits cost f budget out h.1 hb h.2.1 h.2.2
+  exact ⟨r,hr⟩
+
 /-- The public remaining-budget transition suffices for both directions.
     All costs are extracted from certified query maps. -/
 theorem approxZCDPFilter_run (reply : X → Q → Law A)
