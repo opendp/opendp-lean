@@ -29,3 +29,7 @@ target nativeLinkInfo pkg : FilePath := do
     let args := info.objs.map (·.toString) ++ info.libs.map (·.path.toString) ++ info.args
     IO.FS.writeFile path (String.intercalate "\n" (args.toList.map reprStr))
     return path
+
+lean_exe alpBench where
+  root := `ALPBench
+  srcDir := "experiments"
