@@ -33,3 +33,5 @@ public import OpenDP.Transformations.MomentBlocks
 public import OpenDP.Transformations.CompactGram
 
 public import OpenDP.Transformations.MomentRadius
+
+public import OpenDP.Transformations.FlatMoments
