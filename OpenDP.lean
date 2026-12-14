@@ -83,6 +83,19 @@ def ffiDebiasRRBitVector (counts : Value) (n bits : UInt64) : Option Value := do
   return .mk .f64Array (List.toFloatArray (estimates.map
     (fun q => Numerics.toFloat (Model.ofRat FloatFormat.binary64 q))))
 
+@[export odp_lean_make_oue]
+def ffiMakeOUE (k bits : UInt64) : Option PackedMeasurement := do
+  let some m := makeOptimizedUnaryEncoding k.toNat (Float.ofBits bits)
+    { carrierBounds := unsignedCarrierBounds 64 } | none
+  return packMeasurement ⟨.nat,.discrete⟩ .boolList m
+
+@[export odp_lean_debias_oue]
+def ffiDebiasOUE (counts : Value) (n bits : UInt64) : Option Value := do
+  let xs ← counts.as .natList
+  let estimates ← debiasOUECounts xs n.toNat (Float.ofBits bits)
+  return .mk .f64Array (List.toFloatArray (estimates.map
+    (fun q => Numerics.toFloat (Model.ofRat FloatFormat.binary64 q))))
+
 def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
     Option PackedMeasurement := do
   let scale ← decodeFloat (Float.ofBits bits)

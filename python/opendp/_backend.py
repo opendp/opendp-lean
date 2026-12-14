@@ -1153,6 +1153,17 @@ def debias_randomized_response(counts, prob):
     return _decode(_Value(_call("debias_rr_labels", v._h, _bits(prob))))
 
 
+def make_optimized_unary_encoding(k, prob):
+    """Encode an index with true-coordinate probability 1/2 and false-positive probability prob."""
+    return Measurement(_call("make_oue", _word(k), _bits(prob)))
+
+
+def debias_optimized_unary_encoding(counts, n, prob):
+    """Debias per-coordinate counts from n optimized unary encoding reports."""
+    v = _encode(_Code.NAT_LIST, counts)
+    return _decode(_Value(_call("debias_oue", v._h, _word(n), _bits(prob))))
+
+
 def make_randomized_response_index(k, prob):
     """Randomized response over indices 0 through k-1; other u64 inputs report uniformly."""
     return Measurement(_call("make_rr_index", _word(k), _bits(prob)))

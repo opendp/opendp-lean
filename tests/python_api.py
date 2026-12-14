@@ -741,3 +741,10 @@ assert rr.map(True).allows(2.2, 0.) and not rr.map(True).allows(2.19, 0.)
 # The exact count estimator uses q=1/4 at f=1/2, not f itself.
 assert dp.m.debias_randomized_response_bitvec(
     [[True,False], [True,False], [True,False], [False,True]], 0.5) == [4.,0.]
+
+# OUE preserves the index input carrier and releases a fixed-length Boolean vector.
+oue = dp.m.make_optimized_unary_encoding(3, 0.25)
+assert oue.input_domain == dp.int_domain(T=dp.u64)
+assert oue.map(True).allows(1.1, 0.) and not oue.map(True).allows(1.09, 0.)
+assert all(type(b) is bool for b in oue(42)) and len(oue(1)) == 3
+assert dp.m.debias_optimized_unary_encoding([1,2,3], 4, 0.25) == [0.,4.,8.]

@@ -693,6 +693,18 @@ pub fn make_randomized_response_bool(prob: f64)
     Measurement::from_raw(native(|| unsafe { odp_make_rr(prob.to_bits()) })?)
 }
 
+/// Optimized unary encoding with true-coordinate probability 1/2 and false-positive probability prob.
+pub fn make_optimized_unary_encoding(k: u64, prob: f64)
+    -> Fallible<Measurement<IntDomain<u64>, DiscreteDistance, Vec<bool>>> {
+    Measurement::from_raw(native(|| unsafe { odp_make_oue(k, prob.to_bits()) })?)
+}
+
+/// Debias per-coordinate counts from n optimized unary encoding reports.
+pub fn debias_optimized_unary_encoding(counts: Vec<u64>, n: u64, prob: f64) -> Fallible<Vec<f64>> {
+    let counts = counts.pack()?;
+    Vec::<f64>::unpack(&value(|| unsafe { odp_debias_oue(counts.ptr(), n, prob.to_bits()) })?)
+}
+
 /// Randomized response on indices in 0..k; out-of-range inputs report uniformly.
 pub fn make_randomized_response_index(k: u64, prob: f64)
     -> Fallible<Measurement<IntDomain<u64>, DiscreteDistance, u64>> {
@@ -820,7 +832,7 @@ pub mod transformations {
     pub use crate::{make_identity, then_identity};
 }
 pub mod measurements {
-    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, make_randomized_response_index, make_randomized_response, debias_randomized_response, make_randomized_response_bitvec, debias_randomized_response_bitvec, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm};
+    pub use crate::{make_laplace, make_gaussian, make_randomized_response_bool, make_randomized_response_index, make_randomized_response, debias_randomized_response, make_randomized_response_bitvec, debias_randomized_response_bitvec, make_optimized_unary_encoding, debias_optimized_unary_encoding, then_laplace, then_gaussian, make_noisy_max, then_noisy_max, make_noisy_top_k, then_noisy_top_k, SelectionAlgorithm};
 }
 pub mod combinators {
     pub use crate::{make_chain_tt, make_chain_mt, make_chain_pm, make_composition, make_adaptive_composition, make_fully_adaptive_composition, make_privacy_filter};
