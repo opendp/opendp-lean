@@ -646,3 +646,18 @@ run_cmd do
   unless (m.eval xs).logical [42] == some (xs,[42]) &&
       (m.map (1.5 : Float)).forward.zcdp.map (·.rho) == some (9/8 : Rat) do
     throw (IO.userError "binary32 vector Gaussian release or map")
+
+-- Fixed allocations cannot be pooled, and rejection leaves the next
+-- allocation available. Exhaustion rejects even a zero-cost query.
+#eval show IO Unit from do
+  let some biased := makeRandomizedResponseBool 0.75
+    | throw (IO.userError "randomized response rejected")
+  let some fair := makeRandomizedResponseBool 0.5
+    | throw (IO.userError "fair response rejected")
+  let some e := (biased.map true).finitePureCost
+    | throw (IO.userError "missing pure-DP certificate")
+  let query ← newFixedBudgetQueryable BoolDomain.all DiscreteDistance.unit true
+    ⟨true,True.intro⟩ [0,e]
+  unless (← query biased).isNone && (← query fair).isSome &&
+      (← query biased).isSome && (← query fair).isNone do
+    throw (IO.userError "fixed allocation semantics")
