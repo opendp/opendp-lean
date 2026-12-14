@@ -1,0 +1,297 @@
+module
+
+public import OpenDP.Samplers.LazyExponential
+public meta import Mathlib.MeasureTheory.Measure.Typeclasses.NullSingletonClass
+public import OpenDP.Numerics.ReleaseRounding
+
+@[expose] public section
+
+open scoped ENNReal
+
+namespace OpenDP.Compact.Sampler
+
+open OpenDP.Numerics
+open OpenDP.Sampling (Byte)
+open FloatLib.Floats.Formats.BinaryInterchange
+
+set_option warningAsError true
+
+def refineBody (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) :
+    Sampler (Sum ((Model fmt.val) × UniformPrefix) UniformPrefix) :=
+  match decideAt p with
+  | some r => pure (.inl (r,p))
+  | none => map Sum.inr p.refine
+
+theorem refineProgress (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) : Progress (refineBody fmt decideAt) := by
+  intro p c q d h
+  change (refineBody fmt decideAt p).run c = some (.inr q,d) at h
+  cases hd : decideAt p with
+  | some r => simp [refineBody,hd] at h
+  | none =>
+    simp only [refineBody,hd] at h
+    exact bind_left_consumes p.refine
+      (fun x => pure (Sum.inr x : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix))
+      p.refine_consumes c (.inr q) d h
+
+/-- The final prefix is kept internally to express the exact law of
+    stopped refinements. The public release discards it. -/
+def refinePrefix (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) :
+    Sampler ((Model fmt.val) × UniformPrefix) :=
+  loop (refineBody fmt decideAt) (refineProgress fmt decideAt) p
+
+theorem refinePrefix_step (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) (xs : List Byte) :
+    (refinePrefix fmt decideAt p).logical xs =
+      match decideAt p with
+      | some r => some ((r,p),xs)
+      | none => match xs with
+        | a::rest => (refinePrefix fmt decideAt (p.append a)).logical rest
+        | _ => none := by
+  let next : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix → Sampler ((Model fmt.val) × UniformPrefix) :=
+    fun
+    | .inl v => pure v
+    | .inr q => refinePrefix fmt decideAt q
+  have he : (refinePrefix fmt decideAt p).logical =
+      ((refineBody fmt decideAt p).bind next).logical := by
+    funext tape
+    unfold logical
+    rw [run_bind]
+    change viewResult (loopRun (refineBody fmt decideAt) (refineProgress fmt decideAt) p
+      (cursor tape)) = viewResult ((refineBody fmt decideAt p).run (cursor tape) >>= fun (z,d) =>
+        (next z).run d)
+    rw [loopRun_eq]
+    cases hr : (refineBody fmt decideAt p).run (cursor tape) with
+    | none => rfl
+    | some r =>
+      obtain ⟨z,d⟩ := r
+      cases z <;> rfl
+  have hpure {A : Type} (a : A) (tape : List Byte) :
+      (pure a).logical tape = some (a,tape) := by
+    change some (a,(cursor tape).view) = _
+    rw [view_cursor]
+  have hbyte : byte.logical = Sampling.readByte := by
+    funext tape
+    unfold logical
+    rw [run_byte,read_refines,view_cursor]
+  rw [he,logical_bind]
+  cases hd : decideAt p with
+  | some r =>
+    rw [show refineBody fmt decideAt p = pure (.inl (r,p)) by simp [refineBody,hd]]
+    change ((pure (.inl (r,p)) : Sampler (Sum ((Model fmt.val) × UniformPrefix) UniformPrefix)).logical xs >>=
+      fun (z,rest) => (next z).logical rest) = _
+    rw [hpure]
+    exact hpure _ _
+  | none =>
+    rw [show refineBody fmt decideAt p =
+      map Sum.inr (map p.append byte) by simp [refineBody,hd,UniformPrefix.refine]]
+    simp only [map,logical_bind,hbyte]
+    cases xs with
+    | nil => rfl
+    | cons a rest =>
+      change ((pure (p.append a)).logical rest >>= fun (q,tail) =>
+        (pure (Sum.inr q : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix)).logical tail) >>= (fun (z,tail) =>
+          (next z).logical tail) = _
+      rw [hpure]
+      change ((pure (Sum.inr (p.append a) : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix)).logical rest >>=
+        fun (z,tail) => (next z).logical tail) = _
+      rw [hpure]
+      rfl
+
+/-- Every compatible successful trace produces the reference rounding
+    and reads exactly the additional uniform digits. -/
+theorem refinePrefix_trace (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
+    (target : ℝ → ℝ) (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w) (p q : UniformPrefix)
+    (xs : List Byte) (r : (Model fmt.val)) (w : ℝ)
+    (hr : (refinePrefix fmt decideAt p).logical xs = some ((r,q),[]))
+    (hw : q.contains w) :
+    p.contains w ∧ Model.toReal r = target w ∧
+      p.length+xs.length = q.length := by
+  cases hd : decideAt p with
+  | some a =>
+    rw [refinePrefix_step,hd] at hr
+    have he := Option.some.inj hr
+    have ha : a = r := congrArg (fun z => z.1.1) he
+    have hq : p = q := congrArg (fun z => z.1.2) he
+    have hxs : xs = [] := congrArg Prod.snd he
+    subst q
+    subst a
+    subst xs
+    exact ⟨hw,sound p w r hw hd,by simp⟩
+  | none =>
+    rw [refinePrefix_step,hd] at hr
+    cases xs with
+    | nil => contradiction
+    | cons b rest =>
+      obtain ⟨hp,hr',hlen⟩ := refinePrefix_trace fmt decideAt target sound (p.append b) q rest r w hr hw
+      refine ⟨p.parent_contains b w hp,hr',?_⟩
+      simp only [UniformPrefix.append,List.length_cons] at hlen ⊢
+      omega
+termination_by xs.length
+
+theorem refinePrefix_trace_exists (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) (w : ℝ)
+    (hp : p.contains w) (eventual : ∃ n : Nat, ∀ p : UniformPrefix, p.contains w → n ≤ p.length → decideAt p ≠ none) :
+    ∃ (xs : List Byte) (r : (Model fmt.val)) (q : UniformPrefix),
+      (refinePrefix fmt decideAt p).logical xs = some ((r,q),[]) ∧ q.contains w := by
+  obtain ⟨n,hn⟩ := eventual
+  have hb (fuel : Nat) (p : UniformPrefix) (hp : p.contains w)
+      (hlen : n ≤ p.length+fuel) :
+      ∃ (xs : List Byte) (r : (Model fmt.val)) (q : UniformPrefix),
+        (refinePrefix fmt decideAt p).logical xs = some ((r,q),[]) ∧ q.contains w := by
+    induction fuel generalizing p with
+    | zero =>
+      cases hd : decideAt p with
+      | none => exact (hn p hp (by simpa using hlen) hd).elim
+      | some r => exact ⟨[],r,p,by rw [refinePrefix_step,hd],hp⟩
+    | succ fuel ih =>
+      cases hd : decideAt p with
+      | some r => exact ⟨[],r,p,by rw [refinePrefix_step,hd],hp⟩
+      | none =>
+        obtain ⟨b,hb,_⟩ := p.unique_child w hp
+        obtain ⟨xs,r,q,hr,hq⟩ := ih (p.append b) hb
+          (by change n ≤ p.length+1+fuel; omega)
+        exact ⟨b::xs,r,q,by rw [refinePrefix_step,hd]; exact hr,hq⟩
+  exact hb n p hp (by omega)
+
+/-- The unique compatible successful trace follows the digits of the
+    same real throughout refinement. -/
+theorem refinePrefix_trace_unique (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
+    (target : ℝ → ℝ) (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w) (p q q' : UniformPrefix)
+    (xs ys : List Byte) (r r' : (Model fmt.val)) (w : ℝ)
+    (hx : (refinePrefix fmt decideAt p).logical xs = some ((r,q),[]))
+    (hy : (refinePrefix fmt decideAt p).logical ys = some ((r',q'),[]))
+    (hw : q.contains w) (hw' : q'.contains w) : xs = ys := by
+  cases hd : decideAt p with
+  | some a =>
+    rw [refinePrefix_step,hd] at hx hy
+    exact (congrArg Prod.snd (Option.some.inj hx)).trans
+      (congrArg Prod.snd (Option.some.inj hy)).symm
+  | none =>
+    rw [refinePrefix_step,hd] at hx hy
+    cases xs with
+    | nil => contradiction
+    | cons a rest =>
+      cases ys with
+      | nil => contradiction
+      | cons b rest' =>
+        have ha := (refinePrefix_trace fmt decideAt target sound (p.append a) q rest r w hx hw).1
+        have hb := (refinePrefix_trace fmt decideAt target sound (p.append b) q' rest' r' w hy hw').1
+        obtain ⟨d,_,hu⟩ := p.unique_child w (p.parent_contains a w ha)
+        have he := (hu a ha).trans (hu b hb).symm
+        subst b
+        rw [refinePrefix_trace_unique fmt decideAt target sound (p.append a) q q'
+          rest rest' r r' w hx hy hw hw']
+termination_by xs.length
+
+private theorem refinePrefix_trace_weight (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
+    (target : ℝ → ℝ) (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w) (p q : UniformPrefix)
+    (xs : List Byte) (r : (Model fmt.val)) (w : ℝ)
+    (hr : (refinePrefix fmt decideAt p).logical xs = some ((r,q),[]))
+    (hw : q.contains w) :
+    Sampling.weight xs * q.density w = p.density w := by
+  obtain ⟨hp,_,hlen⟩ := refinePrefix_trace fmt decideAt target sound p q xs r w hr hw
+  simp only [UniformPrefix.density,ite_eq_left hp,ite_eq_left hw,
+    Sampling.weight,blockSize_eq_pow,Nat.cast_pow,Nat.cast_ofNat,one_div]
+  rw [← hlen,pow_add]
+  calc
+    _ = ((256 : ℝ≥0∞)⁻¹)^xs.length * 256^xs.length * 256^p.length := by ac_rfl
+    _ = _ := by
+      rw [← mul_pow,ENNReal.inv_mul_cancel (by norm_num) (by norm_num),one_pow,one_mul]
+
+/-- Pointwise pushforward identity for any nonnegative observation of
+    the rounded real. In particular, the constant observation proves
+    normalization and singleton indicators recover output probabilities. -/
+theorem refinePrefix_density (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
+    (target : ℝ → ℝ) (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w) (p : UniformPrefix)
+    (w : ℝ) (eventual : ∃ n : Nat, ∀ p : UniformPrefix, p.contains w → n ≤ p.length → decideAt p ≠ none)
+    (g : ℝ → ℝ≥0∞) :
+    (∑' z : (Model fmt.val) × UniformPrefix, (refinePrefix fmt decideAt p).law z *
+      z.2.density w * g (Model.toReal z.1)) =
+      p.density w * g (target w) := by
+  classical
+  let a := refinePrefix fmt decideAt p
+  let T := Σ z : (Model fmt.val) × UniformPrefix, Sampling.Trace a.logical z
+  let f (z : T) := Sampling.weight z.2.val * z.1.2.density w * g (Model.toReal z.1.1)
+  have he : (∑' z : (Model fmt.val) × UniformPrefix, a.law z *
+      z.2.density w * g (Model.toReal z.1)) = ∑' z : T, f z := by
+    rw [tsum_sigma']
+    apply tsum_congr
+    intro z
+    simp only [f,law,Sampling.denote,ENNReal.tsum_mul_right]
+  change (∑' z : (Model fmt.val) × UniformPrefix, a.law z *
+      z.2.density w * g (Model.toReal z.1)) = _
+  rw [he]
+  by_cases hp : p.contains w
+  · obtain ⟨xs,r,q,hr,hq⟩ := refinePrefix_trace_exists fmt decideAt p w hp eventual
+    let t : T := ⟨(r,q),⟨xs,hr⟩⟩
+    rw [tsum_eq_single t]
+    · change Sampling.weight xs * q.density w * g (Model.toReal r) = _
+      rw [refinePrefix_trace_weight fmt decideAt target sound p q xs r w hr hq,
+        (refinePrefix_trace fmt decideAt target sound p q xs r w hr hq).2.1]
+    · rintro ⟨⟨r',q'⟩,tr⟩ hn
+      by_cases hq' : q'.contains w
+      · have hx : tr.val = xs := refinePrefix_trace_unique fmt decideAt target sound p q' q
+          tr.val xs r' r w tr.property hr hq' hq
+        have hrun := tr.property
+        change a.logical tr.val = some ((r',q'),[]) at hrun
+        rw [hx,hr] at hrun
+        have heq : (r',q') = (r,q) :=
+          (congrArg Prod.fst (Option.some.inj hrun)).symm
+        have hr' : r' = r := congrArg Prod.fst heq
+        have hq'' : q' = q := congrArg Prod.snd heq
+        subst r'
+        subst q'
+        have htape : tr = (⟨xs,hr⟩ : Sampling.Trace a.logical (r,q)) := Subtype.ext hx
+        subst tr
+        exact (hn rfl).elim
+      · simp [f,UniformPrefix.density,hq']
+  · have hz (z : T) : f z = 0 := by
+      by_cases hq : z.1.2.contains w
+      · exact (hp (refinePrefix_trace fmt decideAt target sound p z.1.2 z.2.val z.1.1 w
+          z.2.property hq).1).elim
+      · simp [f,UniformPrefix.density,hq]
+    simp [hz,UniformPrefix.density,hp]
+
+/-- The executable refinement has the reference pushforward law. The
+    caller proves that refinement eventually succeeds almost everywhere. -/
+theorem refinePrefix_integral (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
+    (target : ℝ → ℝ) (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w)
+    (eventual : ∀ᵐ w : ℝ ∂(MeasureTheory.volume : MeasureTheory.Measure ℝ), ∃ n : Nat, ∀ p : UniformPrefix, p.contains w → n ≤ p.length → decideAt p ≠ none)
+    (p : UniformPrefix) (g : ℝ → ℝ≥0∞) :
+    (∑' z : (Model fmt.val) × UniformPrefix, (refinePrefix fmt decideAt p).law z *
+      g (Model.toReal z.1)) =
+      MeasureTheory.lintegral MeasureTheory.volume (fun w =>
+        p.density w * g (target w)) := by
+  let _ : Countable (Model fmt.val) := Function.Injective.countable Model.toNatBits_injective
+  let a := refinePrefix fmt decideAt p
+  calc
+    _ = ∑' z : (Model fmt.val) × UniformPrefix, MeasureTheory.lintegral MeasureTheory.volume
+        (fun w => a.law z * z.2.density w * g (Model.toReal z.1)) := by
+      apply tsum_congr
+      intro z
+      calc
+        _ = a.law z * MeasureTheory.lintegral MeasureTheory.volume z.2.density *
+            g (Model.toReal z.1) := by rw [z.2.density_integral,mul_one]
+        _ = MeasureTheory.lintegral MeasureTheory.volume
+            ((fun _ : ℝ => a.law z) * z.2.density) * g (Model.toReal z.1) :=
+          congrArg (fun b : ℝ≥0∞ => b*g (Model.toReal z.1))
+            (MeasureTheory.lintegral_const_mul _ z.2.measurable_density).symm
+        _ = _ := (MeasureTheory.lintegral_mul_const _
+          (measurable_const.mul z.2.measurable_density)).symm
+    _ = MeasureTheory.lintegral MeasureTheory.volume
+        (fun w => ∑' z : (Model fmt.val) × UniformPrefix,
+          a.law z * z.2.density w * g (Model.toReal z.1)) := by
+      symm
+      exact MeasureTheory.lintegral_tsum (fun z =>
+        ((measurable_const.mul z.2.measurable_density).mul measurable_const).aemeasurable)
+    _ = _ := by
+      apply MeasureTheory.lintegral_congr_ae
+      filter_upwards [eventual] with w hw
+      exact refinePrefix_density fmt decideAt target sound p w hw g
+
+theorem refinePrefix_normalized (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
+    (target : ℝ → ℝ) (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w)
+    (eventual : ∀ᵐ w : ℝ ∂(MeasureTheory.volume : MeasureTheory.Measure ℝ), ∃ n : Nat, ∀ p : UniformPrefix, p.contains w → n ≤ p.length → decideAt p ≠ none)
+    (p : UniformPrefix) : (refinePrefix fmt decideAt p).Normalized := by
+  have h := refinePrefix_integral fmt decideAt target sound eventual p (fun _ => 1)
+  simpa [Normalized,p.density_integral] using h
+
+end OpenDP.Compact.Sampler
