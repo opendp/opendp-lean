@@ -905,3 +905,8 @@ assert continuous_gaussian({}) == {}
 released = continuous_gaussian({1: 100., 2: 0., 3: float("inf")})
 assert released[3] == float("inf") and released.keys() <= {1, 3}
 assert all(value > 8. for value in released.values())
+
+# A loose Linf radius must not prevent calibration when the Lp radius
+# already supplies a tighter per-coordinate bound.
+assert private_threshold.map((2, 2, 100)).allows(1., 0.5)
+assert continuous_gaussian.map((2, 1.5, 100.)).allows(dp.PrivacyBudget(zCDP=(0.28125, 0.1)))

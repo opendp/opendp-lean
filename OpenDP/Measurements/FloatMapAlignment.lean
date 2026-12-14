@@ -64,7 +64,7 @@ theorem floatMapLocationDistance_agrees [FloatCarrier A] (x y : Option A) :
 /-- The same partition metric is expressed on the sorted union of keys
     used by the sparse-release proof. -/
 theorem floatMapClose_aligned [LinearOrder K] [FloatCarrier A] [ExactRatCast Q]
-    (power : Nat) (xs ys : List (K × A)) (d : Nat × Q × Q) (lp linf : Rat)
+    (power : Nat) (hpower : power = 1 ∨ power = 2) (xs ys : List (K × A)) (d : Nat × Q × Q) (lp linf : Rat)
     (hp : ExactRatCast.toRat? d.2.1 = some lp)
     (hi : ExactRatCast.toRat? d.2.2 = some linf)
     (h : floatMapClose power xs ys d) :
@@ -74,7 +74,7 @@ theorem floatMapClose_aligned [LinearOrder K] [FloatCarrier A] [ExactRatCast Q]
     let cost (k : K) := floatMapLocationDistance (left k) (right k)
     (keys.map (fun k => (cost k).getD 0 ^ power)).sum ≤ lp^power ∧
     (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 ∧
-    ∀ k ∈ keys, ∃ c, cost k = some c ∧ c ≤ linf := by
+    ∀ k ∈ keys, ∃ c, cost k = some c ∧ c ≤ min lp linf := by
   classical
   let S := mapKeys xs ys
   let keys := S.sort
@@ -86,6 +86,8 @@ theorem floatMapClose_aligned [LinearOrder K] [FloatCarrier A] [ExactRatCast Q]
     exact (floatMapLocationDistance_agrees _ _).symm
   change partitionClose power S _ d at h
   rw [hc] at h
+  have hnormCap := partitionClose_normCap power hpower S cost d lp hp h
+    (fun _ _ => floatMapLocationDistance_nonneg _ _)
   obtain ⟨h0,hp',hi'⟩ := h
   rw [partitionRadius,hp] at hp'
   rw [partitionRadius,hi] at hi'
@@ -101,6 +103,12 @@ theorem floatMapClose_aligned [LinearOrder K] [FloatCarrier A] [ExactRatCast Q]
   have hlen : (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 := by
     rw [← List.toFinset_card_of_nodup ((Finset.sort_nodup S (· ≤ ·)).filter _),hfilter]
     exact h0
-  exact ⟨hsum,hlen,fun k hk => hi'.2 k (by simpa [keys] using hk)⟩
+  refine ⟨hsum,hlen,?_⟩
+  intro k hk
+  have hmem : k ∈ S := by simpa [keys] using hk
+  obtain ⟨u,hu,hle⟩ := hi'.2 k hmem
+  obtain ⟨v,hv,hvle⟩ := hnormCap k hmem
+  have he : u = v := Option.some.inj (hu.symm.trans hv)
+  exact ⟨u,hu,le_min (by rw [he]; exact hvle) hle⟩
 
 end OpenDP

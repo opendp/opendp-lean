@@ -920,6 +920,32 @@ def partitionClose [DecidableEq K] [ExactRatCast Q] (power : Nat)
     partitionRadius d.2.2 (fun q =>
       ∀ k ∈ keys, ∃ c, cost k = some c ∧ c ≤ q)
 
+/-- A finite L1 or L2 bound also bounds every coordinate. No separate
+    Linf bound is needed for this consequence of the joint metric. -/
+theorem partitionClose_normCap [DecidableEq K] [ExactRatCast Q]
+    (power : Nat) (hpower : power = 1 ∨ power = 2)
+    (keys : Finset K) (cost : K → Option Rat) (d : Nat × Q × Q) (lp : Rat)
+    (hp : ExactRatCast.toRat? d.2.1 = some lp)
+    (h : partitionClose power keys cost d)
+    (hn : ∀ k ∈ keys, 0 ≤ (cost k).getD 0) :
+    ∀ k ∈ keys, ∃ v, cost k = some v ∧ v ≤ lp := by
+  have h' := h.2.1
+  rw [partitionRadius,hp] at h'
+  intro k hk
+  have hsum := (Finset.single_le_sum
+    (f := fun j => (cost j).getD 0 ^ power)
+    (fun j hj => pow_nonneg (hn j hj) _) hk).trans h'.2.2
+  have hv := h'.2.1 k hk
+  cases hc : cost k with
+  | none => simp [hc] at hv
+  | some v =>
+    refine ⟨v,rfl,?_⟩
+    have hv0 : 0 ≤ v := by simpa only [hc,Option.getD_some] using hn k hk
+    simp only [hc,Option.getD_some] at hsum
+    rcases hpower with rfl | rfl
+    · simpa only [pow_one] using hsum
+    · simpa only [abs_of_nonneg hv0,abs_of_nonneg h'.1] using sq_le_sq.mp hsum
+
 theorem partitionClose_weaken [DecidableEq K] [ExactRatCast Q]
     {power : Nat} {keys : Finset K} {cost : K → Option Rat} {a b : Nat × Q × Q}
     (h0 : a.1 ≤ b.1) (hp : radiusCovers a.2.1 b.2.1 = true)
