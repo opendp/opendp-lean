@@ -417,6 +417,13 @@ def _bits(x):
     return struct.unpack("=Q", struct.pack("=d", x))[0]
 
 
+def _exact_f64(value):
+    x = float(value)
+    if not isinstance(value, float) and (not math.isfinite(x) or Fraction(x) != Fraction(value)):
+        raise ValueError("value is not exactly representable in binary64")
+    return x
+
+
 def _f32_bits(value):
     x = float(value)
     try:
@@ -440,10 +447,7 @@ def _encode(code, value):
         xs = [_f32_bits(x) for x in value]
         return _Value(_call("value_f32_array", (c.c_uint64 * len(xs))(*xs), len(xs)))
     if code == _Code.FLOAT:
-        x = float(value)
-        if not isinstance(value, float) and (not math.isfinite(x) or Fraction(x) != Fraction(value)):
-            raise ValueError("value is not exactly representable in binary64")
-        return _Value(_call("value_float_bits", _bits(x)))
+        return _Value(_call("value_float_bits", _bits(_exact_f64(value))))
     if code == _Code.RADIUS:
         radius = float(value)
         if not math.isfinite(radius) or radius < 0 or Fraction(radius) != Fraction(value):
@@ -458,7 +462,7 @@ def _encode(code, value):
             raise TypeError("expected bool")
         return _Value(_call("value_bool", value))
     if code == _Code.F64_ARRAY:
-        xs = list(value)
+        xs = [_exact_f64(x) for x in value]
         return _Value(_call("value_array", (c.c_double * len(xs))(*xs), len(xs)))
     if code in (_Code.NAT_LIST, _Code.INT_LIST):
         signed = code == _Code.INT_LIST
@@ -591,7 +595,7 @@ def make_space(domain, metric):
             return Space(_call("space_float32", metric, flags, atom.nan, a, b))
         if atom.T is not float:
             raise OpenDPError("unsupported floating-point carrier")
-        a, b = (_bits(0. if x is None else x) for x in (lo, hi))
+        a, b = (_bits(0. if x is None else _exact_f64(x)) for x in (lo, hi))
         if vector:
             return Space(_call("space_f64_array", metric, flags, atom.nan, a, b, n))
         return Space(_call("space_float", metric, flags, atom.nan, a, b))
@@ -667,7 +671,10 @@ class Transformation(_Computation):
     def check(self, d_in, d_out, *, debug=False):
         actual = _encode(self._input_space._distance, d_in)
         bound = _encode(self._output_space._distance, d_out)
-        return bool(_status("dyn_check", self._h, actual._h, bound._h))
+        allowed = bool(_status("dyn_check", self._h, actual._h, bound._h))
+        if debug and not allowed:
+            raise OpenDPException("RelationDebug", "stability bound is not satisfied")
+        return allowed
 
     def __rshift__(self, other):
         if isinstance(other, _Partial):
@@ -719,7 +726,10 @@ class Measurement(_Computation):
     def check(self, d_in, d_out, *, debug=False):
         if not isinstance(d_out, PrivacyBudget):
             d_out = PrivacyBudget(approx_dp=d_out if isinstance(d_out, tuple) else (d_out, 0))
-        return self.map(d_in).allows(d_out)
+        allowed = self.map(d_in).allows(d_out)
+        if debug and not allowed:
+            raise OpenDPException("RelationDebug", "privacy bound is not certified")
+        return allowed
 
 
 @dataclass(frozen=True, init=False)

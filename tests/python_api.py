@@ -33,6 +33,13 @@ from fractions import Fraction
 assert not private.check(1, (Fraction(1, 2) - Fraction(1, 2**60), 0))
 assert private.check(1, dp.PrivacyBudget(approx_dp=(0.5, 0)))
 assert not private.check(1, dp.PrivacyBudget(approx_dp=(0.49, 0)))
+for computation, bound in ((identity, 0), (private, (0.49, 0))):
+    try:
+        computation.check(1, bound, debug=True)
+    except dp.OpenDPException as err:
+        assert err.variant == "RelationDebug"
+    else:
+        raise AssertionError("debug check did not report the failed relation")
 
 # Standalone bounds replace their own representation without mutating the
 # source guarantee or discarding another representation.
@@ -255,6 +262,21 @@ vd = dp.vector_domain(fd, size=2)
 t = (vd, dp.length_distance()) >> dp.t.then_identity()
 assert t.input_domain == vd and t([-1., 1.]) == [-1., 1.]
 assert not vd.member([0., 2.]) and not vd.member([0.])
+# Values just outside the domain must not be rounded onto its boundary.
+outside = 1 + Fraction(1, 2**60)
+assert not fd.member(outside) and not vd.member([0., outside])
+try:
+    t([0., outside])
+except ValueError:
+    pass
+else:
+    raise AssertionError("vector interchange silently rounded the input")
+try:
+    (dp.float_domain(bounds=(-1., outside)), dp.absolute_distance(T=float)) >> dp.t.then_identity()
+except ValueError:
+    pass
+else:
+    raise AssertionError("binary64 domain bounds were silently rounded")
 assert dp.bool_domain().member(True) and not dp.bool_domain().member(1)
 assert dp.atom_domain(T=int) == dp.int_domain(T=int)
 
