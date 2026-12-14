@@ -28,6 +28,8 @@ jobs:
         id: keys
         env:
           BASE: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}
+          LAKE_CONFIG: ${{ hashFiles('lakefile.lean', 'lakefile.toml') }}
+          PROJECT_SOURCE: ${{ hashFiles('OpenDP.lean', 'OpenDP/**/*.lean') }}
         run: |
           # Reuse dependency artifacts across proof edits. New imports can extend
           # an older cache with the same dependency pins.
@@ -38,6 +40,14 @@ jobs:
           echo "proof=$prefix-proof-$imports" >> "$GITHUB_OUTPUT"
           echo "native-prefix=$prefix-native-" >> "$GITHUB_OUTPUT"
           echo "proof-prefix=$prefix-proof-" >> "$GITHUB_OUTPUT"
+
+          # Lake revalidates source and dependency hashes on every build.
+          # Keep module paths in the prefix so deleted/renamed modules cannot
+          # leave obsolete oleans accessible through the restored build tree.
+          layout="$(git ls-files -- OpenDP.lean OpenDP | grep -E '\.lean$' | LC_ALL=C sort | shasum -a 256 | cut -d ' ' -f 1)"
+          project="lean-project-v1-$BASE-${ImageOS:-unknown}-${ImageVersion:-unknown}-$LAKE_CONFIG-$layout"
+          echo "project=$project-$PROJECT_SOURCE" >> "$GITHUB_OUTPUT"
+          echo "project-prefix=$project-" >> "$GITHUB_OUTPUT"
 
       - name: Restore dependency artifacts
         id: cache
@@ -69,6 +79,15 @@ jobs:
           path: .lake/packages
           key: ${{ steps.keys.outputs.proof }}
 
+      - name: Restore project artifacts
+        id: project-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .lake/build
+          key: ${{ steps.keys.outputs.project }}
+          restore-keys: |
+            ${{ steps.keys.outputs.project-prefix }}
+
       - name: Check proofs, mechanism tests, and numerical axioms
         run: |
           lake build OpenDP +OpenDP.Measurements.Continuous +OpenDP.Numerics.ReleaseRounding +OpenDP.Samplers.Bulk
@@ -79,7 +98,9 @@ jobs:
           lake env lean experiments/NumericsAxioms.lean
 
       - name: Compile native dependency closure
-        run: lake build nativeLinkInfo
+        run: |
+          lake build nativeLinkInfo
+          du -sh .lake/build
 
       - name: Save native dependencies
         if: steps.cache.outputs.cache-hit != 'true'
@@ -90,6 +111,13 @@ jobs:
 
       - name: Link native library and run integration tests
         run: bash scripts/build-native.sh
+
+      - name: Save project artifacts
+        if: steps.project-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .lake/build
+          key: ${{ steps.keys.outputs.project }}
 
       - uses: actions/upload-artifact@v4
         with:
