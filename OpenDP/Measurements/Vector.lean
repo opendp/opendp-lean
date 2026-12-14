@@ -175,6 +175,74 @@ private def listSplit : List A ≃ Unit ⊕ (A × List A) where
   left_inv xs := by cases xs <;> rfl
   right_inv s := by rcases s with ⟨⟩ | ⟨a,as⟩ <;> rfl
 
+/-- The moment of two independent head/tail releases factors, including
+    the zero mass of the empty output. -/
+theorem vectorRenyiMoment_cons (p : A → Sampler B)
+    (a b : A) (xs ys : List A) (alpha : ℝ) (ha : 1 < alpha) :
+    (∑' z, (vectorNoise p (a::xs)).law z^alpha *
+      (vectorNoise p (b::ys)).law z^(1-alpha)) =
+    (∑' z, (p a).law z^alpha * (p b).law z^(1-alpha)) *
+    (∑' z, (vectorNoise p xs).law z^alpha *
+      (vectorNoise p ys).law z^(1-alpha)) := by
+  classical
+  let f (z : List B) := (vectorNoise p (a::xs)).law z ^ alpha *
+    (vectorNoise p (b::ys)).law z ^ (1-alpha)
+  change (∑' z, f z) = _
+  have he : (∑' z, f z) =
+      ∑' ab : B × List B, (Law.product (p a).law (vectorNoise p xs).law ab)^alpha *
+        (Law.product (p b).law (vectorNoise p ys).law ab)^(1-alpha) := by
+    rw [← (listSplit.symm : (Unit ⊕ (B × List B)) ≃ List B).tsum_eq f,
+      Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable]
+    change (∑' _ : Unit, f []) + (∑' ab : B × List B, f (ab.1::ab.2)) = _
+    have hz : f [] = 0 := by
+      simp [f,vectorNoise_nil_output,ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
+    rw [hz]
+    simp only [tsum_zero,zero_add]
+    apply tsum_congr
+    rintro ⟨c,cs⟩
+    simp only [f,vectorNoise_cons_output,Law.product]
+  rw [he]
+  exact renyiMoment_product _ _ _ _ alpha
+    (fun z => ⟨ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
+      ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩)
+    (fun z => ⟨ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
+      ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩)
+
+/-- Independent coordinate log-moment bounds add. The bound can depend
+    on a fixed Rényi order; no assumption of quadratic dependence. -/
+theorem vectorLogMoment (p : A → Sampler B) (cost : A → A → ℝ)
+    (x y : List A) (hlen : x.length = y.length) (alpha : ℝ) (ha : 1 < alpha)
+    (bound : ∀ a b, (a,b) ∈ x.zip y →
+      (∑' z, (p a).law z^alpha*(p b).law z^(1-alpha)) ≤
+        ENNReal.ofReal (Real.exp (cost a b))) :
+    (∑' z, (vectorNoise p x).law z^alpha*(vectorNoise p y).law z^(1-alpha)) ≤
+      ENNReal.ofReal (Real.exp (List.zipWith cost x y).sum) := by
+  classical
+  induction x generalizing y with
+  | nil =>
+    cases y with
+    | cons b ys => simp at hlen
+    | nil =>
+      simp only [vectorNoise,Sampler.traverse_nil]
+      rw [tsum_eq_single ([] : List B)]
+      · simp [Sampler.law_pure]
+      · intro z hz
+        simp [Sampler.law_pure,hz,ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
+  | cons a xs ih =>
+    cases y with
+    | nil => simp at hlen
+    | cons b ys =>
+      have hlen' : xs.length = ys.length := by simpa using hlen
+      rw [vectorRenyiMoment_cons p a b xs ys alpha ha]
+      calc
+        _ ≤ ENNReal.ofReal (Real.exp (cost a b)) *
+            ENNReal.ofReal (Real.exp (List.zipWith cost xs ys).sum) :=
+          mul_le_mul' (bound a b (by simp))
+            (ih ys hlen' (fun a b hab => bound a b (List.mem_cons_of_mem _ hab)))
+        _ = _ := by
+          rw [List.zipWith,List.sum_cons,Real.exp_add,
+            ENNReal.ofReal_mul (Real.exp_nonneg _)]
+
 /-- The Rényi moment of independent coordinate releases factors,
     so coordinate zCDP costs add for any input and output carrier. -/
 theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
@@ -213,23 +281,9 @@ theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
         ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
         ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
       intro alpha ha
-      let f (z : List B) := (vectorNoise p (a::xs)).law z ^ alpha *
-        (vectorNoise p (b::ys)).law z ^ (1-alpha)
-      change (∑' z, f z) ≤ _
-      have he : (∑' z, f z) =
-          ∑' ab : B × List B, (Law.product (p a).law (vectorNoise p xs).law ab)^alpha *
-            (Law.product (p b).law (vectorNoise p ys).law ab)^(1-alpha) := by
-        rw [← (listSplit.symm : (Unit ⊕ (B × List B)) ≃ List B).tsum_eq f,
-          Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable]
-        change (∑' _ : Unit, f []) + (∑' ab : B × List B, f (ab.1::ab.2)) = _
-        have hz : f [] = 0 := by
-          simp [f,vectorNoise_nil_output,ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
-        rw [hz]
-        simp only [tsum_zero,zero_add]
-        apply tsum_congr
-        rintro ⟨c,cs⟩
-        simp only [f,vectorNoise_cons_output,Law.product]
-      rw [he,hr]
+      rw [vectorRenyiMoment_cons p a b xs ys alpha ha,hr]
+      rw [← renyiMoment_product _ _ _ _ alpha hc.2.1
+        (ih ys hlen (fun a b hab => bound a b (List.mem_cons_of_mem _ hab))).2.1]
       exact hp.2.2 alpha ha
 
 private theorem vectorGaussian_zCDP [IntegerCarrier A] (num den : Nat) (hn : 0 < num) (hd : 0 < den)

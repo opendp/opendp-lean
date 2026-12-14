@@ -55,6 +55,7 @@ inductive Code where
   | rat
   | float32
   | f32List
+  | boolList
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -72,6 +73,7 @@ abbrev Code.denote : Code → Type
   | .rat => Rat
   | .float32 => Float32
   | .f32List => List Float32
+  | .boolList => List Bool
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -89,6 +91,7 @@ def Code.tag : Code → UInt64
   | .rat => 11
   | .float32 => 12
   | .f32List => 13
+  | .boolList => 18
 
 /-- Domain and metric type identities are independent. -/
 inductive DomainKey where
@@ -102,6 +105,7 @@ inductive DomainKey where
   | float
   | float32
   | f32List
+  | boolList
   deriving DecidableEq
 
 /-- Public numerical distance dtypes, independent of metric geometry. -/
@@ -171,6 +175,7 @@ structure DomainInfo where
   size : Option Nat := none
   nan : Bool := false
   integerWidth : UInt64 := 0
+  maxWeight : Option Nat := none
 
 def integerInfo (c : Code) (d : IntDomain c.denote) : DomainInfo :=
   { lower := d.bounds.lower.map (fun x => ⟨c,x⟩)
@@ -228,6 +233,8 @@ abbrev registerDomain (D : Type) [di : Domain D] [de : DecidableEq D]
   ⟨D,di,de,code,hc,memberDecidable,info⟩
 
 abbrev DomainKey.spec : DomainKey → DomainSpec
+  | .boolList => registerDomain BitVectorDomain .boolList rfl BitVectorDomain.memberDecidable
+      (fun d => {size := some d.size, maxWeight := some d.maxWeight})
   | .nat => registerDomain (IntDomain Nat) .nat rfl IntDomain.memberDecidable unsignedInfo
   | .int => registerDomain (IntDomain Int) .int rfl IntDomain.memberDecidable signedInfo
   | .natList => registerDomain (VectorDomain (IntDomain Nat)) .natList

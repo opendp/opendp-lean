@@ -210,6 +210,12 @@ instance [LE A] : MetricSpace (IntDomain A) DiscreteDistance where
   covers a b := ⟨!a || b, fun h _ _ x y hc => by
     cases a <;> cases b <;> simp_all⟩
 
+
+instance : MetricSpace BitVectorDomain DiscreteDistance where
+  close _ _ x y d := d = true ∨ x = y
+  covers a b := ⟨!a || b, fun h _ _ x y hc => by
+    cases a <;> cases b <;> simp_all⟩
+
 instance : MetricSpace BoolDomain DiscreteDistance where
   close _ _ (x : Bool) (y : Bool) (d : Bool) := d = true ∨ x = y
   covers a b := ⟨!a || b, fun h _ _ x y hc => by

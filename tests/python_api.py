@@ -726,3 +726,18 @@ assert rr.map(False).allows(0., 0.) and not rr.map(True).allows(100., 0.)
 rr = dp.m.make_randomized_response(dp.int_domain(T=dp.i8), dp.discrete_distance(), [-7,42,9], 1.)
 assert rr(42) == 42 and rr(99) in [-7,42,9]
 assert dp.m.debias_randomized_response([1,3], 0.75) == [0.,4.]
+
+# Native domain metadata and membership survive the Boolean-list interchange.
+d = dp.bitvector_domain(size=3, max_weight=1)
+m = dp.discrete_distance()
+rr = dp.m.make_randomized_response_bitvec(d, m, 0.5)
+assert rr.input_space == (d, m)
+assert d.member([True, False, False]) and not d.member([True, True, False])
+assert not d.member([False, False])
+report = rr([True, False, False])
+assert len(report) == 3 and all(type(x) is bool for x in report)
+assert rr.map(True).allows(2.2, 0.) and not rr.map(True).allows(2.19, 0.)
+
+# The exact count estimator uses q=1/4 at f=1/2, not f itself.
+assert dp.m.debias_randomized_response_bitvec(
+    [[True,False], [True,False], [True,False], [False,True]], 0.5) == [4.,0.]

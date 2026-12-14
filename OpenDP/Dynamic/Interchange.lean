@@ -67,6 +67,10 @@ def ffiRatFromF64Bits (bits : UInt64) : Option Value := do
   let q ← Model.toRat? (Numerics.ofFloat (Float.ofBits bits))
   return (.mk .rat q)
 
+@[export odp_lean_domain_bitvector]
+def ffiDomainBitVector (size maxWeight : UInt64) : PackedDomain :=
+  ⟨.boolList,⟨size.toNat,maxWeight.toNat⟩⟩
+
 @[export odp_lean_domain_bool]
 def ffiDomainBool (_ : Unit) : PackedDomain := ⟨.bool,.all⟩
 
@@ -148,6 +152,19 @@ def ffiInt64Array (xs : Array UInt64) : Value :=
 @[export odp_lean_value_nat64_array]
 def ffiNat64Array (xs : Array UInt64) : Value :=
   .mk .natList (xs.toList.map UInt64.toNat)
+
+/-- Reuse the lossless word-array transport without conflating the two carriers. -/
+@[export odp_lean_value_bitvector]
+def ffiBitVector (v : Value) : Option Value := do
+  let xs ← v.as .natList
+  if xs.all (fun x => decide (x ≤ 1)) then
+    some (.mk .boolList (xs.map (· == 1)))
+  else none
+
+@[export odp_lean_value_bitvector_words]
+def ffiBitVectorWords (v : Value) : Option Value := do
+  let xs ← v.as .boolList
+  return .mk .natList (xs.map fun b => if b then 1 else 0)
 
 @[export odp_lean_value_bool]
 def ffiBool (n : UInt8) : Value := .mk .bool (n != 0)
