@@ -196,10 +196,10 @@ theorem momentBoxMinimum_le (a b c s t x y : Rat)
           nlinarith only [hp,he,sq_nonneg (2*a*x+c*y+s)]
 
 
-def boxWeight (es : List (MomentProductEncoding d)) (fs : List (Fin d.fields.size)) : Rat :=
+def boxWeight (es : List (AngularMomentBlock d)) (fs : List (Fin d.fields.size)) : Rat :=
   (es.map (fun e => if e.full.fields = fs then e.full.sqBound else 0)).sum
 
-private theorem boxWeight_nonneg (es : List (MomentProductEncoding d)) (fs : List (Fin d.fields.size)) :
+private theorem boxWeight_nonneg (es : List (AngularMomentBlock d)) (fs : List (Fin d.fields.size)) :
     0 ≤ boxWeight es fs := by
   unfold boxWeight
   apply List.sum_nonneg
@@ -214,13 +214,13 @@ private theorem boxWeight_nonneg (es : List (MomentProductEncoding d)) (fs : Lis
     exact sq_nonneg _
   · exact le_rfl
 
-def boxEnergy (es : List (MomentProductEncoding d))
+def boxEnergy (es : List (AngularMomentBlock d))
     (i j : Fin d.fields.size) (u v : Rat) : Rat :=
   2*(boxWeight es [i,i]*(1-u^2)+boxWeight es [j,j]*(1-v^2)+
     (boxWeight es [i,j]+boxWeight es [j,i])*(1-u*v)+
     boxWeight es [i]*(1-u)+boxWeight es [j]*(1-v))
 
-private theorem boxEnergy_sum (es : List (MomentProductEncoding d))
+private theorem boxEnergy_sum (es : List (AngularMomentBlock d))
     (i j : Fin d.fields.size) (u v : Rat) :
     (es.map (fun e => boxEnergy [e] i j u v)).sum = boxEnergy es i j u v := by
   induction es with
@@ -231,16 +231,15 @@ private theorem boxEnergy_sum (es : List (MomentProductEncoding d))
     simp only [List.map_cons,List.map_nil,List.sum_cons,List.sum_nil]
     ring
 
-private theorem boxEnergy_single_le (e : MomentProductEncoding d)
+private theorem boxEnergy_single_le (e : AngularMomentBlock d)
     (i j : Fin d.fields.size) (hij : i ≠ j)
     (hs : e.full.fields ∈ [[],[i],[j],[i,i],[j,j],[i,j],[j,i]])
     (xs ys : Array FloatArray) (hx : Domain.member d xs) (hy : Domain.member d ys) :
-    (e.terms.map (fun t => (t.exact
+    (e.block.terms.map (fun t => (t.exact
       (fun k => (decodeFloat (momentFieldCoordinate d xs k)).getD 0) -
       t.exact (fun k => (decodeFloat (momentFieldCoordinate d ys k)).getD 0))^2)).sum ≤
       boxEnergy [e] i j (momentNormalizedDot d xs ys i) (momentNormalizedDot d xs ys j) := by
-  refine (e.replacement_energy_le _ _).trans ?_
-  have h := e.full.replacement_normalized_le xs ys hx hy
+  have h := e.normalized_le xs ys hx hy
   simp only [List.mem_cons,List.not_mem_nil,or_false] at hs
   rcases hs with hfs | hfs | hfs | hfs | hfs | hfs | hfs <;>
     simp [boxEnergy,boxWeight,hfs,hij,Ne.symm hij] at h ⊢ <;> nlinarith only [h]
@@ -248,7 +247,7 @@ private theorem boxEnergy_single_le (e : MomentProductEncoding d)
 /-- All first and second moments on two fields share a single exact
     angular relaxation, including compact or full Grams in either order. -/
 def makeTwoFieldMomentBlock? (d : MomentFieldDomain) (i j : Fin d.fields.size)
-    (es : List (MomentProductEncoding d)) : Option (CertifiedMomentBlock d) :=
+    (es : List (AngularMomentBlock d)) : Option (CertifiedMomentBlock d) :=
   if hij : i ≠ j then
     if hs : ∀ fs ∈ es.map (fun e => e.full.fields), fs ∈ [[],[i],[j],[i,i],[j,j],[i,j],[j,i]] then
       let a := boxWeight es [i,i]
@@ -256,20 +255,20 @@ def makeTwoFieldMomentBlock? (d : MomentFieldDomain) (i j : Fin d.fields.size)
       let c := boxWeight es [i,j]+boxWeight es [j,i]
       let s := boxWeight es [i]
       let t := boxWeight es [j]
-      let C := (es.map (fun e => e.full.sqBound)).sum
+      let C := (es.map (fun e => e.block.sqBound)).sum
       let D := 2*(a+b+c+s+t-momentBoxMinimum a b c s t)
-      some (certifyMomentTerms (es.flatMap MomentProductEncoding.terms) C D
+      some ⟨es.flatMap (fun e => e.block.terms),C,D,
         (fun xs hx => by
           let x (k : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs k)).getD 0
-          exact blockSum_le es MomentProductEncoding.terms
-            (fun term => (term.exact x)^2) (fun e => e.full.sqBound)
-            (fun e _ => (e.energy_le x).trans (e.full.energy_le xs hx)))
+          exact blockSum_le es (fun e => e.block.terms)
+            (fun term => (term.exact x)^2) (fun e => e.block.sqBound)
+            (fun e _ => e.block.energy_le xs hx)),
         (fun xs ys hx hy => by
           let x (k : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs k)).getD 0
           let y (k : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d ys k)).getD 0
           let u := momentNormalizedDot d xs ys i
           let v := momentNormalizedDot d xs ys j
-          have he := blockSum_le es MomentProductEncoding.terms
+          have he := blockSum_le es (fun e => e.block.terms)
             (fun term => (term.exact x-term.exact y)^2)
             (fun e => boxEnergy [e] i j u v)
             (fun e hmem => boxEnergy_single_le e i j hij
@@ -280,21 +279,21 @@ def makeTwoFieldMomentBlock? (d : MomentFieldDomain) (i j : Fin d.fields.size)
             (add_nonneg (boxWeight_nonneg es [i,j]) (boxWeight_nonneg es [j,i]))
             (momentNormalizedDot_spec d xs ys hx hy i).1
             (momentNormalizedDot_spec d xs ys hx hy j).1
-          change ((es.flatMap MomentProductEncoding.terms).map
+          change ((es.flatMap (fun e => e.block.terms)).map
             (fun term => (term.exact x-term.exact y)^2)).sum ≤ D
           apply he.trans
           change 2*(a*(1-u^2)+b*(1-v^2)+c*(1-u*v)+s*(1-u)+t*(1-v)) ≤ D
           unfold momentBoxQuadratic at h
           dsimp [D]
-          linarith only [h]))
+          linarith only [h])⟩
     else none
   else none
 
 /-- Keep the strongest available joint certificate without changing
     physical coordinate order or the common numerical kernel. -/
-def certifyJointMomentProducts (d : MomentFieldDomain)
-    (es : List (MomentProductEncoding d)) : List (CertifiedMomentBlock d) :=
-  let baseline := certifyMomentProducts d es
+def certifyJointAngularMomentProducts (d : MomentFieldDomain)
+    (es : List (AngularMomentBlock d)) : List (CertifiedMomentBlock d) :=
+  let baseline := certifyAngularMomentProducts d es
   let fields := es.flatMap (fun e => e.full.fields)
   match fields with
   | [] => baseline
@@ -307,5 +306,9 @@ def certifyJointMomentProducts (d : MomentFieldDomain)
       | some joint =>
         if joint.replacementSqBound < (baseline.map CertifiedMomentBlock.replacementSqBound).sum
           then [joint] else baseline
+
+def certifyJointMomentProducts (d : MomentFieldDomain)
+    (es : List (MomentProductEncoding d)) : List (CertifiedMomentBlock d) :=
+  certifyJointAngularMomentProducts d (es.map MomentProductEncoding.angular)
 
 end OpenDP

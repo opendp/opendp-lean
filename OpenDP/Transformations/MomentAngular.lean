@@ -156,33 +156,53 @@ theorem momentBlockSq_nonneg (p : MomentProductBlock d) : 0 ≤ p.sqBound := by
   obtain ⟨i,_,rfl⟩ := List.mem_map.mp hq
   exact sq_nonneg _
 
+/-- A physical workload may use a different encoding from its angular
+    geometry. Its ordinary certificate and its joint angular certificate
+    both describe the same output coordinates. -/
+structure AngularMomentBlock (d : MomentFieldDomain) where
+  full : MomentProductBlock d
+  block : CertifiedMomentBlock d
+  normalized_le : ∀ xs ys, Domain.member d xs → Domain.member d ys →
+    (block.terms.map (fun t => (t.exact
+      (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) -
+      t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2)).sum ≤
+      2*full.sqBound - 2*full.sqBound*(full.fields.map (momentNormalizedDot d xs ys)).prod
+
+def MomentProductEncoding.angular (e : MomentProductEncoding d) : AngularMomentBlock d :=
+  ⟨e.full,e.certify,fun xs ys hx hy => by
+    change (((e.terms.map MomentCoordinate.term).map (fun t => (t.exact
+      (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) -
+      t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2)).sum) ≤ _
+    simp only [List.map_map,Function.comp_def,MomentCoordinate.exact]
+    exact (e.replacement_energy_le _ _).trans (e.full.replacement_normalized_le xs ys hx hy)⟩
+
 def starPolynomial (g b t : Rat) : Rat :=
   2*(g+b)+2*b*t-2*g*t^2
 
 /-- A contribution in the shared star angle. Constants, center Grams,
     center sums and incident cross-products need no separate kernel. -/
 structure StarContribution (d : MomentFieldDomain) (center : Fin d.fields.size) where
-  encoding : MomentProductEncoding d
+  encoding : AngularMomentBlock d
   g : Rat
   b : Rat
   hg : 0 ≤ g
   hb : 0 ≤ b
   bound : ∀ xs ys, Domain.member d xs → Domain.member d ys →
-    (encoding.terms.map (fun t => (t.exact
+    (encoding.block.terms.map (fun t => (t.exact
       (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) -
       t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2)).sum ≤
       starPolynomial g b |momentNormalizedDot d xs ys center|
 
-private theorem starLinear_le (p : MomentProductBlock d) (center : Fin d.fields.size)
+private theorem starLinear_le (e : AngularMomentBlock d) (center : Fin d.fields.size)
     (xs ys : Array FloatArray) (hx : Domain.member d xs) (hy : Domain.member d ys)
     (h : -|momentNormalizedDot d xs ys center| ≤
-      (p.fields.map (momentNormalizedDot d xs ys)).prod) :
-    (p.terms.map (fun t => (t.exact
+      (e.full.fields.map (momentNormalizedDot d xs ys)).prod) :
+    (e.block.terms.map (fun t => (t.exact
       (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) -
       t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2)).sum ≤
-      starPolynomial 0 p.sqBound |momentNormalizedDot d xs ys center| := by
-  have hp := mul_le_mul_of_nonneg_left h (momentBlockSq_nonneg p)
-  have he := p.replacement_normalized_le xs ys hx hy
+      starPolynomial 0 e.full.sqBound |momentNormalizedDot d xs ys center| := by
+  have hp := mul_le_mul_of_nonneg_left h (momentBlockSq_nonneg e.full)
+  have he := e.normalized_le xs ys hx hy
   unfold starPolynomial
   nlinarith only [he,hp]
 
@@ -194,46 +214,40 @@ private theorem starCross_lower (t u : Rat) (hu : |u| ≤ 1) : -|t| ≤ t*u := b
       _ = |t| := mul_one _
   exact (neg_le_neg h).trans (neg_abs_le _)
 
-def starContribution? (e : MomentProductEncoding d) (center : Fin d.fields.size) :
+def starContribution? (e : AngularMomentBlock d) (center : Fin d.fields.size) :
     Option (StarContribution d center) :=
-  let p := e.full
-  if h : p.fields = [] then
+  if h : e.full.fields = [] then
     some ⟨e,0,0,by decide,by decide,fun xs ys hx hy => by
-      refine (e.replacement_energy_le _ _).trans ?_
-      have he := p.replacement_normalized_le xs ys hx hy
+      have he := e.normalized_le xs ys hx hy
       rw [h] at he
       simp only [List.map_nil,List.prod_nil,mul_one,sub_self] at he
       simpa [starPolynomial] using he⟩
-  else if h : p.fields = [center,center] then
-    some ⟨e,p.sqBound,0,momentBlockSq_nonneg p,by decide,fun xs ys hx hy => by
-      refine (e.replacement_energy_le _ _).trans ?_
-      have he := p.replacement_normalized_le xs ys hx hy
+  else if h : e.full.fields = [center,center] then
+    some ⟨e,e.full.sqBound,0,momentBlockSq_nonneg e.full,by decide,fun xs ys hx hy => by
+      have he := e.normalized_le xs ys hx hy
       simp only [h,List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one] at he
       unfold starPolynomial
       rw [sq_abs]
       nlinarith only [he]⟩
   else
-    match h : p.fields with
+    match h : e.full.fields with
     | [i] =>
       if hi : i = center then
-        some ⟨e,0,p.sqBound,by decide,momentBlockSq_nonneg p,fun xs ys hx hy => by
-          refine (e.replacement_energy_le _ _).trans ?_
-          apply starLinear_le p center xs ys hx hy
+        some ⟨e,0,e.full.sqBound,by decide,momentBlockSq_nonneg e.full,fun xs ys hx hy => by
+          apply starLinear_le e center xs ys hx hy
           rw [h,hi]
           simpa using (neg_abs_le (momentNormalizedDot d xs ys center))⟩
       else none
     | [i,j] =>
       if hi : i = center then
-        some ⟨e,0,p.sqBound,by decide,momentBlockSq_nonneg p,fun xs ys hx hy => by
-          refine (e.replacement_energy_le _ _).trans ?_
-          apply starLinear_le p center xs ys hx hy
+        some ⟨e,0,e.full.sqBound,by decide,momentBlockSq_nonneg e.full,fun xs ys hx hy => by
+          apply starLinear_le e center xs ys hx hy
           rw [h,hi]
           simp only [List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one]
           exact starCross_lower _ _ (momentNormalizedDot_spec d xs ys hx hy j).1⟩
       else if hj : j = center then
-        some ⟨e,0,p.sqBound,by decide,momentBlockSq_nonneg p,fun xs ys hx hy => by
-          refine (e.replacement_energy_le _ _).trans ?_
-          apply starLinear_le p center xs ys hx hy
+        some ⟨e,0,e.full.sqBound,by decide,momentBlockSq_nonneg e.full,fun xs ys hx hy => by
+          apply starLinear_le e center xs ys hx hy
           rw [h,hj]
           simp only [List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one]
           rw [mul_comm]
@@ -245,10 +259,10 @@ def starContribution? (e : MomentProductEncoding d) (center : Fin d.fields.size)
     Unsupported shapes are rejected at construction; evaluation remains
     the existing selected-product kernel. -/
 def makeStarMomentBlock? (d : MomentFieldDomain) (center : Fin d.fields.size)
-    (blocks : List (MomentProductEncoding d)) : Option (CertifiedMomentBlock d) := do
+    (blocks : List (AngularMomentBlock d)) : Option (CertifiedMomentBlock d) := do
   let cs ← blocks.mapM (fun p => starContribution? p center)
-  let ts := cs.flatMap (fun c => c.encoding.terms)
-  let C := (cs.map (fun c => c.encoding.full.sqBound)).sum
+  let ts := cs.flatMap (fun c => c.encoding.block.terms)
+  let C := (cs.map (fun c => c.encoding.block.sqBound)).sum
   let g := (cs.map StarContribution.g).sum
   let b := (cs.map StarContribution.b).sum
   have hg : 0 ≤ g := by
@@ -261,48 +275,52 @@ def makeStarMomentBlock? (d : MomentFieldDomain) (center : Fin d.fields.size)
     intro q hq
     obtain ⟨c,_,rfl⟩ := List.mem_map.mp hq
     exact c.hb
-  return certifyMomentTerms ts C (momentStarDiameterSq g b)
+  return ⟨ts,C,momentStarDiameterSq g b,
     (fun xs hx => by
       let x (i : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs i)).getD 0
       change (ts.map (fun t => (t.exact x)^2)).sum ≤ C
       have h (ls : List (StarContribution d center)) :
-          ((ls.flatMap (fun c => c.encoding.terms)).map (fun t => (t.exact x)^2)).sum ≤
-            (ls.map (fun c => c.encoding.full.sqBound)).sum := by
+          ((ls.flatMap (fun c => c.encoding.block.terms)).map (fun t => (t.exact x)^2)).sum ≤
+            (ls.map (fun c => c.encoding.block.sqBound)).sum := by
         induction ls with
         | nil => simp
         | cons c ls ih =>
           simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons]
-          exact add_le_add ((c.encoding.energy_le x).trans (c.encoding.full.energy_le xs hx)) ih
-      exact h cs)
+          exact add_le_add (c.encoding.block.energy_le xs hx) ih
+      exact h cs),
     (fun xs ys hx hy => by
       let x (i : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs i)).getD 0
       let y (i : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d ys i)).getD 0
       let a := |momentNormalizedDot d xs ys center|
       have h (ls : List (StarContribution d center)) :
-          ((ls.flatMap (fun c => c.encoding.terms)).map (fun t => (t.exact x-t.exact y)^2)).sum ≤
+          ((ls.flatMap (fun c => c.encoding.block.terms)).map (fun t => (t.exact x-t.exact y)^2)).sum ≤
             starPolynomial (ls.map StarContribution.g).sum (ls.map StarContribution.b).sum a := by
         induction ls with
         | nil => simp [starPolynomial]
         | cons c ls ih =>
           simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons]
           have hc := c.bound xs ys hx hy
-          change (c.encoding.terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤
+          change (c.encoding.block.terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤
             starPolynomial c.g c.b a at hc
           unfold starPolynomial at hc ih ⊢
           nlinarith only [hc,ih]
       exact (h cs).trans (momentStarDiameterSq_le g b a hg hb (abs_nonneg _)
-        (momentNormalizedDot_spec d xs ys hx hy center).1))
+        (momentNormalizedDot_spec d xs ys hx hy center).1))⟩
 
 /-- Select the joint star certificate only when it improves the ordinary
     product certificate. Non-star workloads retain their existing bounds. -/
-def certifyMomentProducts (d : MomentFieldDomain)
-    (blocks : List (MomentProductEncoding d)) : List (CertifiedMomentBlock d) :=
-  let baseline := blocks.map MomentProductEncoding.certify
+def certifyAngularMomentProducts (d : MomentFieldDomain)
+    (blocks : List (AngularMomentBlock d)) : List (CertifiedMomentBlock d) :=
+  let baseline := blocks.map AngularMomentBlock.block
   let diameter := (baseline.map CertifiedMomentBlock.replacementSqBound).sum
   let centers := (blocks.find? (fun e => !e.full.fields.isEmpty)).map
     (fun e => e.full.fields) |>.getD []
   match centers.findSome? (fun i => makeStarMomentBlock? d i blocks) with
   | some joint => if joint.replacementSqBound < diameter then [joint] else baseline
   | none => baseline
+
+def certifyMomentProducts (d : MomentFieldDomain)
+    (blocks : List (MomentProductEncoding d)) : List (CertifiedMomentBlock d) :=
+  certifyAngularMomentProducts d (blocks.map MomentProductEncoding.angular)
 
 end OpenDP

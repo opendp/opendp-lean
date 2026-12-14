@@ -37,3 +37,5 @@ public import OpenDP.Transformations.MomentAngular
 public import OpenDP.Transformations.MomentQuadratic
 
 public import OpenDP.Transformations.MomentTrace
+
+public import OpenDP.Transformations.MomentJointTrace

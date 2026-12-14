@@ -1206,3 +1206,19 @@ weighted_trace = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
 assert weighted_trace([[[.5, .5], [.5], [0., 1.]]]) == [
     0., 0., 0., .125, .125*off, .125, 0., -.25]
 assert weighted_trace.map(1) < Fraction(101, 100)
+
+# Radial deficits on sum and cross-product blocks do not forfeit the
+# joint two-field angle certificate. Each deficit is an actual output.
+domain = dp.moments_domain([(1, 1.), (1, 1.)], max_rows=1)
+joint = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
+    blocks=[(1., (0,), (0, 1., -1.)), (1., (1,)), (1., (0, 0)),
+            (1., (1, 1)), (1., (0, 1), (0, 1., -1.))])
+assert joint([[[.5], [-1.]]]) == [.5, -.75, -1., .25, 1., -.5, -.75]
+assert joint.map(2) < Fraction(7, 2)
+try:
+    dp.t.make_field_moments(domain, dp.symmetric_distance(),
+        blocks=[(1., (0,), (0, 2., -2.))])
+except dp.OpenDPException:
+    pass
+else:
+    raise AssertionError("excessive radial precision accepted")

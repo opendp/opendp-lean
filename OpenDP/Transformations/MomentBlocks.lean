@@ -167,6 +167,37 @@ instance (b : MomentProductBlock d) : Decidable b.nonnegativeInner := by
   unfold MomentProductBlock.nonnegativeInner
   infer_instance
 
+/-- Full product inner products are nonnegative under the existing
+    sign/multiplicity criterion, independently of the output encoding. -/
+theorem MomentProductBlock.inner_nonnegative (b : MomentProductBlock d)
+    (xs ys : Array FloatArray) (hx : Domain.member d xs) (hy : Domain.member d ys)
+    (hp : b.nonnegativeInner) :
+    (0 : Rat) ≤ (b.terms.map (fun t =>
+      t.exact (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) *
+      t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))).sum := by
+  let x (i : MomentFieldIndex d) : Rat :=
+    (decodeFloat (momentFieldCoordinate d xs i)).getD 0
+  let y (i : MomentFieldIndex d) : Rat :=
+    (decodeFloat (momentFieldCoordinate d ys i)).getD 0
+  have hfield (i : Fin d.fields.size)
+      (hi : (d.fields[i.val]'i.isLt).nonnegative = true) :
+      0 ≤ ((momentFieldChoices d i).map (fun j => x j*y j)).sum := by
+    rw [momentFieldChoices,List.map_ofFn]
+    apply List.sum_nonneg
+    intro q hq
+    obtain ⟨j,rfl⟩ := List.mem_ofFn.mp hq
+    exact mul_nonneg ((hx.2 i).2.2.2.2 hi j) ((hy.2 i).2.2.2.2 hi j)
+  change 0 ≤ (b.terms.map (fun t => t.exact x*t.exact y)).sum
+  rw [b.inner_eq,Finset.prod_list_map_count]
+  apply mul_nonneg (sq_nonneg _)
+  apply Finset.prod_nonneg
+  intro i _
+  rcases hp i with hpos | heven
+  · exact pow_nonneg (hfield i hpos) _
+  · have hcount : b.fields.count i = 2*(b.fields.count i / 2) := by omega
+    rw [hcount,pow_mul]
+    exact pow_nonneg (sq_nonneg _) _
+
 /-- Constants cancel; products with nonnegative inner product have
     squared replacement diameter at most twice their energy bound. -/
 def MomentProductBlock.replacementSqBound (b : MomentProductBlock d) : Rat :=
@@ -200,24 +231,7 @@ theorem MomentProductBlock.replacement_energy_le (b : MomentProductBlock d)
     linarith [h b.terms]
   have hnonneg (hp : b.nonnegativeInner) :
       (b.terms.map (fun t => (t.exact x-t.exact y)^2)).sum ≤ 2*b.sqBound := by
-    have hfield (i : Fin d.fields.size)
-        (hi : (d.fields[i.val]'i.isLt).nonnegative = true) :
-        0 ≤ ((momentFieldChoices d i).map (fun j => x j*y j)).sum := by
-      rw [momentFieldChoices,List.map_ofFn]
-      apply List.sum_nonneg
-      intro q hq
-      obtain ⟨j,rfl⟩ := List.mem_ofFn.mp hq
-      exact mul_nonneg ((hx.2 i).2.2.2.2 hi j) ((hy.2 i).2.2.2.2 hi j)
-    have hn : 0 ≤ (b.terms.map (fun t => t.exact x*t.exact y)).sum := by
-      rw [b.inner_eq,Finset.prod_list_map_count]
-      apply mul_nonneg (sq_nonneg _)
-      apply Finset.prod_nonneg
-      intro i _
-      rcases hp i with hpos | heven
-      · exact pow_nonneg (hfield i hpos) _
-      · have hcount : b.fields.count i = 2*(b.fields.count i / 2) := by omega
-        rw [hcount,pow_mul]
-        exact pow_nonneg (sq_nonneg _) _
+    have hn := b.inner_nonnegative xs ys hx hy hp
     have hd (ts : List (MomentTerm (MomentFieldIndex d))) :
         (ts.map (fun t => (t.exact x-t.exact y)^2)).sum =
           (ts.map (fun t => (t.exact x)^2)).sum +
