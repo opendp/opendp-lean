@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Samplers.NegativeBinomialMean
+public import OpenDP.Samplers.NegativeBinomialDerivative
 public import OpenDP.Numerics
 public import FloatLib.Numerics.Enclosure.Interval.ExactProof
 public import FloatLib.Numerics.Enclosure.Interval.PowersProof
@@ -231,5 +231,47 @@ theorem negativeBinomialAtRate_certified (mean eta rate : Rat)
     (∑' n : Nat, (n : ℝ)*((negativeBinomialAtRate rate eta hr he).law n).toReal) ≤ (mean : ℝ) := by
   rw [(negativeBinomialAtRate_expected rate eta hr he).tsum_eq]
   exact (certifyNegativeBinomialRate_sound mean eta rate h).2
+
+
+/-- The rational-rate sampler's derivative uses its certified mean and
+    the exact rate and shape supplied to execution. -/
+theorem negativeBinomialAtRate_derivative (rate eta : Rat) (hr : 0 < rate)
+    (he : -1 < eta ∧ eta ≤ 1) (t : ℝ) (ht : t ∈ Set.Icc (0 : ℝ) 1) :
+    HasSum (fun n : Nat => (n+1 : ℝ)*((negativeBinomialAtRate rate eta hr he).law (n+1)).toReal*t^n)
+      (negativeBinomialMeanReal rate eta *
+        ((1-Real.exp (-(rate : ℝ)))/(1-Real.exp (-(rate : ℝ))*t))^((eta : ℝ)+1)) := by
+  let count := negativeBinomialAtRate rate eta hr he
+  have hmean := negativeBinomialAtRate_expected rate eta hr he
+  have htail : HasSum (fun n : Nat => (n+1 : ℝ)*(count.law (n+1)).toReal)
+      (negativeBinomialMeanReal rate eta) := by
+    simpa [count, Nat.cast_succ] using (hasSum_nat_add_iff' 1).2 hmean
+  have hn : 0 < rate.num.toNat := by
+    have h := Rat.num_pos.mpr hr
+    omega
+  have hs : 0 < eta+1 := by linarith [he.1]
+  have hshape := positiveRat_parts (eta+1) hs
+  rw [Rat.cast_add,Rat.cast_one] at hshape
+  have h := negativeBinomialExp_derivative rate.num.toNat rate.den
+    (eta+1).num.toNat (eta+1).den rate.den_pos hn (eta+1).den_pos (shape_le eta he) t ht
+  change HasSum (fun n : Nat => (n+1 : ℝ)*(count.law (n+1)).toReal*t^n)
+      ((∑' n : Nat, (n+1 : ℝ)*(count.law (n+1)).toReal) *
+        ((1-Real.exp (-(rate.num.toNat : ℝ)/(rate.den : ℝ)))^
+          ((eta+1).num.toNat/( (eta+1).den : ℝ)) /
+        (1-Real.exp (-(rate.num.toNat : ℝ)/(rate.den : ℝ))*t)^
+          ((eta+1).num.toNat/((eta+1).den : ℝ)))) at h
+  rw [htail.tsum_eq, neg_div, positiveRat_parts rate hr, hshape] at h
+  have hr' : 0 < (rate : ℝ) := by exact_mod_cast hr
+  have hq : Real.exp (-(rate : ℝ)) < 1 := by
+    rw [← Real.exp_zero]
+    exact Real.exp_lt_exp.mpr (by linarith)
+  rw [Real.div_rpow (sub_nonneg.mpr hq.le)
+    (sub_nonneg.mpr ((mul_le_of_le_one_right (Real.exp_nonneg _) ht.2).trans hq.le))]
+  exact h
+
+theorem negativeBinomialAtRate_zero (rate eta : Rat) (hr : 0 < rate)
+    (he : -1 < eta ∧ eta ≤ 1) :
+    (negativeBinomialAtRate rate eta hr he).law 0 = 0 := by
+  unfold negativeBinomialAtRate
+  exact negativeBinomialExp_zero _ _ _ _ _ _ _ (shape_le eta he)
 
 end OpenDP.Compact.Sampler
