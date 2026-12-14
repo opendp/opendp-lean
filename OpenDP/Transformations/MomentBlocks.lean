@@ -279,15 +279,15 @@ def MomentProductEncoding.certify (e : MomentProductEncoding d) : CertifiedMomen
 def MomentProductBlock.certify (b : MomentProductBlock d) : CertifiedMomentBlock d :=
   b.encoding.certify
 
-private theorem blockSum_le {B T : Type} (bs : List B) (terms : B → List T)
+theorem blockSum_le {B T : Type} (bs : List B) (terms : B → List T)
     (energy : T → Rat) (bound : B → Rat)
-    (hb : ∀ b, ((terms b).map energy).sum ≤ bound b) :
+    (hb : ∀ b ∈ bs, ((terms b).map energy).sum ≤ bound b) :
     ((bs.flatMap terms).map energy).sum ≤ (bs.map bound).sum := by
   induction bs with
   | nil => simp
   | cons b bs ih =>
     simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons]
-    exact add_le_add (hb b) ih
+    exact add_le_add (hb b (by simp)) (ih (fun a ha => hb a (by simp [ha])))
 
 /-- The complete joint block workload uses one bound and one numerical
     reduction. Its flattened terms are the same kernel used for sparse
@@ -317,7 +317,7 @@ def makeCertifiedFieldBlocks? (domain : MomentFieldDomain) (n : Nat)
       change (List.ofFn (fun i => energy (ts[i.val]'i.isLt))).sum ≤ _
       rw [hm]
       change ((blocks.flatMap CertifiedMomentBlock.terms).map energy).sum ≤ _
-      exact blockSum_le blocks CertifiedMomentBlock.terms energy bound hb
+      exact blockSum_le blocks CertifiedMomentBlock.terms energy bound (fun b _ => hb b)
     have hbound (xs : Array FloatArray) (hx : Domain.member domain xs) :
         (List.ofFn (fun i => ((terms i).exact
           (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0))^2)).sum ≤ C2 :=

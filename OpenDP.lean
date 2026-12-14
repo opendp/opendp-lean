@@ -242,7 +242,7 @@ def ffiMakeFieldMoments (s : PackedSpace) (scales lengths indices kinds offScale
         else none
       blocks := blocks.push block
     let t ← makeCertifiedFieldBlocks? domain d.maxRows
-      (certifyMomentProducts domain blocks.toList) d.vector.size.isSome
+      (certifyJointMomentProducts domain blocks.toList) d.vector.size.isSome
     return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none
 
