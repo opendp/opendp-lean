@@ -1226,6 +1226,10 @@ class RealizedPrivacyLoss:
         """Realized zCDP cost, rounded upward; infinity if unavailable."""
         return self._cost(1)
 
+    def approx_zcdp(self):
+        """Realized (rho, delta), rounded upward; infinities if unavailable."""
+        return self._cost(5), self._cost(6)
+
     def renyi_dp(self, order):
         """Realized RDP cost at one order, bounding both directions."""
         exact = Fraction(order)
@@ -1239,8 +1243,8 @@ class RealizedPrivacyLoss:
         if not isinstance(budget, PrivacyBudget):
             raise TypeError("expected PrivacyBudget")
         kind, params = budget._kind, budget._parameters
-        if kind != "approx_dp" and params[-1] != 0:
-            raise ValueError("realized zCDP and RDP reporting supports zero slack only")
+        if kind == "renyiDP" and params[-1] != 0:
+            raise ValueError("realized RDP reporting supports zero slack only")
         tag = {"approx_dp": 0, "zCDP": 1, "renyiDP": 2}[kind]
         order = float(params[0]) if tag == 2 else 0.
         return bool(_status("realized_loss_fits", self._value._h, tag,

@@ -567,6 +567,11 @@ except dp.OpenDPException as exc:
 else:
     raise AssertionError("mixture filter exceeded its cap")
 assert len(mix_calls) == 2
+loss = q.privacy_loss(1)
+assert loss.approx_zcdp() == (0., 15/64)
+assert loss.fits(mix_cap)
+assert not loss.fits(dp.PrivacyBudget(zCDP=(0., 14/64)))
+assert loss.zcdp() == float("inf")
 
 # Approximate DP uses the same admission arithmetic but a different certificate.
 dp.enable_features("honest-but-curious")

@@ -1800,26 +1800,48 @@ theorem sumExactRenyi_coordinate (cs : List Curve) (orders : Array Numerics.Bina
 
 /-- Accumulate the same public costs as the filter, rejecting missing or
     invalid certificates. Round only when exporting the result. -/
-def checkedApproxDPCost (g : PrivacyGuarantee) : Option (Rat × Rat) := do
-  let c ← g.approxDPCost
+def checkedScalarCost (cost : T → Option (Rat × Rat)) (g : T) : Option (Rat × Rat) := do
+  let c ← cost g
   if 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1 then some c else none
 
-def sumApproxDPCosts (gs : List PrivacyGuarantee) : Option (Rat × Rat) :=
-  (gs.mapM checkedApproxDPCost).map scalarMixtureTotal
+def sumScalarCosts (cost : T → Option (Rat × Rat)) (gs : List T) : Option (Rat × Rat) :=
+  (gs.mapM (checkedScalarCost cost)).map scalarMixtureTotal
 
-theorem sumApproxDPCosts_eq (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat × Rat)
-    (h : ∀ g ∈ gs, g.approxDPCost = some (f g) ∧
+theorem sumScalarCosts_eq (cost : T → Option (Rat × Rat)) (gs : List T) (f : T → Rat × Rat)
+    (h : ∀ g ∈ gs, cost g = some (f g) ∧
       0 ≤ (f g).1 ∧ 0 ≤ (f g).2 ∧ (f g).2 ≤ 1) :
-    sumApproxDPCosts gs = some (scalarMixtureTotal (gs.map f)) := by
-  have hm : gs.mapM checkedApproxDPCost = some (gs.map f) := by
+    sumScalarCosts cost gs = some (scalarMixtureTotal (gs.map f)) := by
+  have hm : gs.mapM (checkedScalarCost cost) = some (gs.map f) := by
     induction gs with
     | nil => rfl
     | cons g gs ih =>
       have hg := h g (by simp)
       have ht := ih (fun x hx => h x (by simp [hx]))
       rw [List.mapM_cons]
-      simp [checkedApproxDPCost,hg.1,hg.2,ht]
-  simp [sumApproxDPCosts,hm]
+      simp [checkedScalarCost,hg.1,hg.2,ht]
+  simp [sumScalarCosts,hm]
+
+def sumApproxDPCosts := sumScalarCosts PrivacyGuarantee.approxDPCost
+
+theorem sumApproxDPCosts_eq (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat × Rat)
+    (h : ∀ g ∈ gs, g.approxDPCost = some (f g) ∧
+      0 ≤ (f g).1 ∧ 0 ≤ (f g).2 ∧ (f g).2 ≤ 1) :
+    sumApproxDPCosts gs = some (scalarMixtureTotal (gs.map f)) :=
+  sumScalarCosts_eq _ gs f h
+
+def PrivacyGuarantee.approxZCDPScalarCost (g : PrivacyGuarantee) : Option (Rat × Rat) :=
+  g.approxZCDPCost.map fun c => (c.rho,c.delta)
+
+private theorem scalarMixtureTotal_exact (gs : List T) (f : T → Rat) :
+    scalarMixtureTotal (gs.map fun g => (f g,0)) = ((gs.map f).sum,0) := by
+  induction gs with
+  | nil => rfl
+  | cons g gs ih =>
+    simp [scalarMixtureTotal,ih,productSlack]
+
+def exactScalarCost (c : Option (Rat × Rat)) : Option Rat := do
+  let b ← c
+  if b.2 = 0 then some b.1 else none
 
 /-- Exact scalar accumulation is independent of chronological orientation. -/
 theorem scalarMixtureTotal_reverse (xs : List (Rat × Rat)) :
@@ -1872,26 +1894,49 @@ theorem sumApproxDPCosts_history (guarantee : Q → PrivacyGuarantee)
     PrivacyGuarantee, these fields do not describe a pair of fixed laws. -/
 structure RealizedPrivacyLoss where
   approxDP : Option (Rat × Rat)
-  zCDP : Option Rat
+  approxZCDP : Option (Rat × Rat)
   forward : Option Curve
   reverse : Option Curve
 
-def RealizedPrivacyLoss.pureDP (g : RealizedPrivacyLoss) : Option Rat := do
-  let c ← g.approxDP
-  if c.2 = 0 then some c.1 else none
+def RealizedPrivacyLoss.pureDP (g : RealizedPrivacyLoss) : Option Rat :=
+  exactScalarCost g.approxDP
+
+def RealizedPrivacyLoss.zCDP (g : RealizedPrivacyLoss) : Option Rat :=
+  exactScalarCost g.approxZCDP
 
 def realizedCosts (gs : List PrivacyGuarantee) : RealizedPrivacyLoss :=
   let renyi (direction : PrivacyGuarantee → DirectionalGuarantee) : Option Curve := do
     let cs ← gs.mapM fun g => (direction g.withPureZCDP).exactRenyi
     return sumExactRenyi cs
   ⟨sumApproxDPCosts gs,
-    sumFiniteCosts PrivacyGuarantee.finiteZCDPCost gs,
+    sumScalarCosts PrivacyGuarantee.approxZCDPScalarCost gs,
     renyi (·.forward),renyi (·.reverse)⟩
+
+theorem realizedCosts_approxZCDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat × Rat)
+    (h : ∀ g ∈ gs, g.approxZCDPScalarCost = some (f g) ∧
+      0 ≤ (f g).1 ∧ 0 ≤ (f g).2 ∧ (f g).2 ≤ 1) :
+    (realizedCosts gs).approxZCDP = some (scalarMixtureTotal (gs.map f)) :=
+  sumScalarCosts_eq _ gs f h
+
+private theorem PrivacyGuarantee.approxZCDPScalarCost_of_finiteZCDPCost
+    (g : PrivacyGuarantee) (e : Rat) (h : g.finiteZCDPCost = some e) :
+    g.approxZCDPScalarCost = some (e,0) := by
+  cases hb : g.approxZCDPCost with
+  | none => simp [PrivacyGuarantee.finiteZCDPCost,hb] at h
+  | some b =>
+    by_cases hd : b.delta = 0
+    · have he : b.rho = e := by simpa [PrivacyGuarantee.finiteZCDPCost,hb,hd] using h
+      simp [PrivacyGuarantee.approxZCDPScalarCost,hb,he,hd]
+    · simp [PrivacyGuarantee.finiteZCDPCost,hb,hd] at h
 
 theorem realizedCosts_zCDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
     (h : ∀ g ∈ gs, g.finiteZCDPCost = some (f g) ∧ 0 ≤ f g) :
     (realizedCosts gs).zCDP = some (gs.map f).sum := by
-  simp [realizedCosts,sumFiniteCosts_eq _ _ _ h]
+  have ha := realizedCosts_approxZCDP gs (fun g => (f g,0)) (by
+    intro g hg
+    exact ⟨g.approxZCDPScalarCost_of_finiteZCDPCost _ (h g hg).1,(h g hg).2,
+      le_rfl,by change (0 : Rat) ≤ 1; decide⟩)
+  simp [RealizedPrivacyLoss.zCDP,exactScalarCost,ha,scalarMixtureTotal_exact]
 
 theorem realizedCosts_approxDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat × Rat)
     (h : ∀ g ∈ gs, g.approxDPCost = some (f g) ∧
@@ -1929,13 +1974,7 @@ theorem realizedCosts_pureDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee 
   have ha := realizedCosts_approxDP gs (fun g => (f g,0)) (by
     intro g hg
     exact ⟨g.approxDPCost_of_finitePureCost _ (h g hg).1,(h g hg).2,le_rfl,by change (0 : Rat) ≤ 1; decide⟩)
-  have ht : scalarMixtureTotal (gs.map fun g => (f g,0)) = ((gs.map f).sum,0) := by
-    clear ha h
-    induction gs with
-    | nil => rfl
-    | cons g gs ih =>
-      simp [scalarMixtureTotal,ih,productSlack]
-  simp [RealizedPrivacyLoss.pureDP,ha,ht]
+  simp [RealizedPrivacyLoss.pureDP,exactScalarCost,ha,scalarMixtureTotal_exact]
 
 /-- Read a single exact Rényi coordinate in both directions. No
     optimization over the order or conversion to another measure. -/
