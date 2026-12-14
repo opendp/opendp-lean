@@ -101,8 +101,7 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
       (epsilon (p.map (1 : Nat))).toNatBits == 0x3fd5555555555556 &&
       (epsilon (tiny.map (1 : Nat))).toNatBits == 0x7ff0000000000000 do
     throw (IO.userError "Laplace privacy map rounding or overflow")
-  unless (makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit 0).isNone &&
-      (makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit (-1)).isNone &&
+  unless (makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit (-1)).isNone &&
       (makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit Float.inf).isNone &&
       (makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit (Float.ofBits 0x7ff8000000000000)).isNone do
     throw (IO.userError "invalid Laplace scale accepted")
@@ -198,7 +197,7 @@ def epsilon (g : PrivacyGuarantee) : Numerics.Binary64 :=
   unless (m.map (1 : Nat)).forward.zCDPBound == some (1/18) &&
       (m.map (3 : Nat)).forward.zCDPBound == some (1/2) &&
       (m.map (0 : Nat)).allowsZCDP 0 && !(m.map (1 : Nat)).allowsZCDP 0 &&
-      (makeDiscreteGaussianFloat ({} : IntDomain Int) .unit 0).isNone && (makeDiscreteGaussianFloat ({} : IntDomain Int) .unit Float.inf).isNone do
+      (makeDiscreteGaussianFloat ({} : IntDomain Int) .unit Float.inf).isNone do
     throw (IO.userError "Gaussian privacy map or scale validation")
 
 -- Directional composition retains opposing asymmetries until reporting.
@@ -751,3 +750,22 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
   let p := integerTopK .permuteAndFlip 3 2 1 1 (by decide) false [7,7,7]
   unless p.logical [0,0,42] == some ([0,2],[42]) do
     throw (IO.userError "top-k did not retain original indices or cursor")
+
+-- Zero noise consumes no entropy. A positive radius has no finite certificate;
+-- signed zeros must have identical deterministic floating releases.
+#eval show IO Unit from do
+  let some m := makeDiscreteLaplaceFloat ({} : IntDomain Int) .unit 0
+    | throw (IO.userError "zero Laplace rejected")
+  unless (m.eval (3 : Int)).logical [42] == some (3,[42]) &&
+      (m.map (0 : Nat)).forward.pureBound == some 0 &&
+      (m.map (1 : Nat)).forward.pureBound.isNone do
+    throw (IO.userError "zero integer noise or privacy map")
+  let some f := makeFloatNoiseFloat true ({} : FloatDomain Float32) .unit 0
+    | throw (IO.userError "zero Gaussian rejected")
+  let x := Float32.ofBits 0x80000000
+  let y := Float32.ofBits 0
+  unless ((f.eval x).logical [42]).map (fun (z,t) => (z.toBits,t)) == some (0,[42]) &&
+      ((f.eval y).logical [42]).map (fun (z,t) => (z.toBits,t)) == some (0,[42]) &&
+      (f.map (0 : Float)).forward.pureBound == some 0 &&
+      (f.map (0.5 : Float)).forward.pureBound.isNone do
+    throw (IO.userError "zero float noise or signed-zero canonicalization")
