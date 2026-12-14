@@ -43,3 +43,37 @@ fi
 
 # Benchmark branch only: measure native canonical sampling.
 timeout 180 lake exe noiseBench canonical
+
+# Comparison branch only. Use the same exact affine constraint, scale,
+# location and draw count as the native Lean benchmark.
+reference="$(mktemp -d)"
+trap 'rm -rf "$reference"' EXIT
+git -C "$reference" init -q
+git -C "$reference" fetch --depth=1 https://github.com/opendp/opendp.git 85c8778093c314ab6ff80ff4bed2ea840f573312
+git -C "$reference" checkout --detach FETCH_HEAD
+cat >> "$reference/rust/src/measurements/canonical_noise/test.rs" <<'RUST'
+
+#[test]
+fn canonical_native_comparison() -> Fallible<()> {
+    use std::{hint::black_box, time::Instant};
+    for a in [rbig!(1), rbig!(1 / 1000000000000)] {
+        let tradeoff = CanonicalTradeoff {
+            fixed_point: RBig::ONE / (rbig!(2) + &a),
+            segments: vec![Segment { start: RBig::ZERO, a: a.clone(), delta: RBig::ZERO }],
+        };
+        let scale = RBig::ONE;
+        let start = Instant::now();
+        let mut checksum = 0u64;
+        for _ in 0..1000 {
+            let x: f64 = PartialSample::new(CanonicalRV {
+                shift: RBig::ZERO, scale: &scale, tradeoff: &tradeoff,
+            }).value()?;
+            checksum = checksum.wrapping_add(black_box(x.to_bits()));
+        }
+        println!("Canonical Rust slope {a}: {} ns/draw (1000 draws), checksum {checksum}",
+            start.elapsed().as_nanos() / 1000);
+    }
+    Ok(())
+}
+RUST
+timeout 900 cargo test --manifest-path "$reference/rust/Cargo.toml" --release --features contrib --lib canonical_native_comparison -- --nocapture
