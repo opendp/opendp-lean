@@ -13,6 +13,7 @@ public import OpenDP.Samplers.StaircaseContinuousL1Law
 public import OpenDP.Samplers.StaircaseContinuousL1Acceptance
 public import OpenDP.Samplers.StaircaseContinuousL1AcceptedDensity
 public import OpenDP.Measurements.StaircaseContinuousL1
+public import OpenDP.Measurements.StaircaseContinuousL1Privacy
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
 public import OpenDP.Protocols
