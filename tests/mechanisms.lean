@@ -1024,27 +1024,38 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
       Model.toRat? (epsilon (m.map ((0,0,Float.inf) : Nat × Float × Float))) == some 0 do
     throw (IO.userError "ALP production projection collision or L1 privacy map")
 
--- Public sizing, parameter validation, and querying the same private state.
-#eval show IO Unit from do
+-- Public sizing, checked seed injection and the ordinary constructor.
+#eval show IO Unit from
   letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
-  let domain : MapDomain (IntDomain Nat) (IntDomain Int) := ⟨{},{}⟩
-  let metric : L01InfDistance (AbsoluteDistance Float) := ⟨.unit⟩
-  match ALP.config domain 2 (4 : Int) (some 4) (some 1) (some 4) with
-  | none => throw (IO.userError "ALP valid configuration rejected")
-  | some c =>
+  do
+    let domain : MapDomain (IntDomain Nat) (IntDomain Int) := ⟨{},{}⟩
+    let metric : L01InfDistance (AbsoluteDistance Float) := ⟨.unit⟩
+    let prehash : Nat → UInt64 := (fun k => if k == 7 then 2^62 else 0)
+    let some c := ALP.config domain 2 (4 : Int) (some 4) (some 1) (some 4) | throw (IO.userError "ALP valid configuration rejected")
     let valid := c.m == 2 && c.s == 2 && c.l == 1 &&
       (ALP.config domain Float.inf 1 (some 4) none none).isNone &&
       (ALP.config domain 2 1 (some 4) none (some 0)).isNone &&
       (ALP.config domain 2 1 none none none).isNone
-    let q := ALP.makeQueryableWithSeeds domain metric c
-      (fun (k : Nat) => if k == 7 then (2^63 : UInt64) else 0) [⟨1,0⟩,⟨3,0⟩]
-    match (q.eval ([(7,4)] : List (Nat × Int))).logical [1,1,42] with
-    | some (f,rest) =>
-      unless valid && rest == [42] && f (7 : Nat) == 4 && f (8 : Nat) == 0 &&
-          ALP.estimateUnary [true,false,true] == 2 &&
-          ALP.estimateUnary [] == 0 && ALP.hash 0 ⟨1,0⟩ 0 == 0 do
-        throw (IO.userError "ALP configuration or queryable decoding")
-    | none => throw (IO.userError "ALP queryable exhausted entropy")
+    let seeds : List ALP.HashSeed := [⟨1,0⟩,⟨3,0⟩]
+    unless valid &&
+        (ALP.makeQueryableChecked domain metric c prehash seeds).isSome &&
+        (ALP.makeQueryableChecked domain metric c prehash []).isNone &&
+        (ALP.makeQueryableChecked domain metric c prehash [⟨2,0⟩,⟨3,0⟩]).isNone &&
+        (ALP.makeQueryableChecked domain metric {c with l := 0} prehash seeds).isNone do
+      throw (IO.userError "ALP configuration or seed validation")
+    -- Seeds (1,0) and (3,0), followed by a sentinel.
+    let entropy ← IO.FS.Handle.mk "/dev/null" .read
+    let cursor := Compact.cursor (List.replicate 23 0 ++ [1] ++ List.replicate 8 0 ++ [42])
+    let _ : Unit ← ALP.withQueryable domain metric 2 (4 : Int) (some 4) (some 1) (some 4)
+      prehash entropy cursor (fun q next => do
+        match (q.eval ([(7,2)] : List (Nat × Int))).logical [1,1,42] with
+        | some (f,rest) =>
+          unless next.view == [42] && rest == [42] && f (7 : Nat) == 2 && f (8 : Nat) == 4 &&
+              ALP.estimateUnary [true,false,true] == 2 &&
+              ALP.estimateUnary [] == 0 && ALP.hash 0 ⟨1,0⟩ 0 == 0 do
+            throw (IO.userError "ALP constructor or queryable decoding")
+        | none => throw (IO.userError "ALP queryable exhausted entropy"))
+    pure ()
 
 run_cmd do
   let env ← getEnv

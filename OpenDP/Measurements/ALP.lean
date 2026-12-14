@@ -15,8 +15,13 @@ set_option warningAsError true
 
 variable {K : Type}
 
-/-! Exact rational sparse projection and its unary proof representation,
-    based on OpenDP PR #3252. -/
+/-! Approximate Laplace projection, based on OpenDP PR #3252.
+
+    Use `withQueryable` for ordinary construction, `makeQueryableChecked`
+    for deterministic seed injection, or `makeWithHashers` for custom hash
+    functions. The list projection and unary slots below are proof models;
+    the verified measurement executes `projectArray`. Existing low-level
+    declarations remain available for proofs and compatibility. -/
 
 structure Parameters where
   alpha : Rat
@@ -1090,6 +1095,38 @@ def sampleSeed : Sampler HashSeed :=
     Sampler.map (fun b => ⟨2*a.val+1,b.val⟩)
       (Sampler.uniformBelow (2^64) (by decide))
 
+/-- Each odd 64-bit multiplier and each 64-bit offset occur jointly
+    with probability 1/2^127. The coordinates are independent. -/
+theorem sampleSeed_law (a : Fin (2^63)) (b : Fin (2^64)) :
+    sampleSeed.law ⟨2*a.val+1,b.val⟩ =
+      ((2^63 : ℕ) : ℝ≥0∞)⁻¹ * ((2^64 : ℕ) : ℝ≥0∞)⁻¹ := by
+  classical
+  unfold sampleSeed
+  rw [Sampler.law_bind,tsum_eq_single a]
+  · rw [Sampler.uniformBelow_law]
+    unfold Sampler.map
+    rw [Sampler.law_bind,tsum_eq_single b]
+    · simp [Sampler.uniformBelow_law,Sampler.law_pure]
+    · intro b' hb
+      have hn : (⟨2*a.val+1,b.val⟩ : HashSeed) ≠ ⟨2*a.val+1,b'.val⟩ := by
+        intro he
+        apply hb
+        apply Fin.ext
+        exact (congrArg HashSeed.b he).symm
+      simp [Sampler.law_pure,hn]
+  · intro a' ha
+    unfold Sampler.map
+    rw [Sampler.law_bind]
+    have hn (b' : Fin (2^64)) :
+        (⟨2*a.val+1,b.val⟩ : HashSeed) ≠ ⟨2*a'.val+1,b'.val⟩ := by
+      intro he
+      apply ha
+      apply Fin.ext
+      have h := congrArg HashSeed.a he
+      change 2*a.val+1 = 2*a'.val+1 at h
+      omega
+    simp [Sampler.law_pure,hn]
+
 theorem sampleSeed_normalized : sampleSeed.Normalized :=
   Sampler.normalized_bind _ _ (Sampler.uniformBelow_normalized _ _)
     (fun _ => Sampler.map_normalized _ _ (Sampler.uniformBelow_normalized _ _))
@@ -1200,7 +1237,8 @@ def sampleHashFamily (c : Config) (entropy : IO.FS.Handle) (cursor : Compact.Cur
     IO (List HashSeed × Compact.Cursor) :=
   (sampleSeeds c.m).runBuffered entropy cursor
 
-/-- The query closure retains only the private release and public parameters. -/
+/-- Low-level construction with an arbitrary public seed list. For validated
+    configurations and seeds, use `makeQueryableChecked`. -/
 def makeQueryableWithSeeds [Domain D] [LinearOrder (Domain.Carrier D)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain D (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
@@ -1209,5 +1247,44 @@ def makeQueryableWithSeeds [Domain D] [LinearOrder (Domain.Carrier D)]
       (L01InfDistance (AbsoluteDistance Q)) (Domain.Carrier D → Rat) :=
   (makeStateWithSeeds domain metric c prehash seeds).postprocess
     (fun state key => estimate c.params c.l prehash state key)
+
+/-- A well-formed sizing configuration, including the machine-word limit. -/
+def Config.valid (c : Config) : Bool :=
+  if c.l < 64 then decide (c.s = 2^c.l ∧ c.m < 2^64) else false
+
+/-- The support of the ordinary random hash-seed sampler. -/
+def HashSeed.valid (seed : HashSeed) : Bool :=
+  decide (seed.a < 2^64 ∧ seed.a % 2 = 1 ∧ seed.b < 2^64)
+
+/-- Deterministic construction for callers that supply their own seeds.
+    Validating the support does not assert that these seeds were randomly drawn. -/
+@[no_expose] def makeQueryableChecked [Domain D] [LinearOrder (Domain.Carrier D)]
+    [LE A] [IntegerCarrier A] [ExactRatCast Q]
+    (domain : MapDomain D (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
+    (c : Config) (prehash : Domain.Carrier D → UInt64) (seeds : List HashSeed) :
+    Option (VerifiedMeasurement (MapDomain D (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (Domain.Carrier D → Rat)) :=
+  if c.valid && seeds.length == c.m && seeds.all HashSeed.valid then
+    some (makeQueryableWithSeeds domain metric c prehash seeds)
+  else none
+
+/-- Ordinary ALP construction: validate sizing, sample the public family
+    once, and pass the verified measurement and remaining entropy cursor to
+    the caller. The continuation is used because VerifiedMeasurement is
+    universe-polymorphic above IO's result universe. No private input is
+    needed during construction. -/
+@[no_expose] def withQueryable [Domain D] [LinearOrder (Domain.Carrier D)]
+    [LE A] [IntegerCarrier A] [ExactRatCast Q] {R : Type}
+    (domain : MapDomain D (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
+    (scale : Float) (totalLimit : A) (valueLimit : Option A)
+    (sizeFactor alpha : Option UInt32) (prehash : Domain.Carrier D → UInt64)
+    (entropy : IO.FS.Handle) (cursor : Compact.Cursor)
+    (use : VerifiedMeasurement (MapDomain D (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (Domain.Carrier D → Rat) → Compact.Cursor → IO R) :
+    IO R := do
+  let some c := config domain scale totalLimit valueLimit sizeFactor alpha
+    | throw (IO.userError "invalid ALP parameters or sizing")
+  let (seeds,next) ← sampleHashFamily c entropy cursor
+  use (makeQueryableWithSeeds domain metric c prehash seeds) next
 
 end OpenDP.ALP
