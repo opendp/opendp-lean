@@ -133,6 +133,17 @@ q <- invoke(filter, -4)
 query(q, verified)
 stopifnot(fails(query(q, cheap), "FailedFunction"), fits(privacy_loss(q, 1), .5))
 
+# Cross-measure admission and ownership of returned child handles.
+rdp_cap <- privacy_budget(renyiDP = c(4, .5, 0))
+parent <- invoke(make_privacy_filter(odo, 1, rdp_cap), -4)
+child <- query(parent, filter)
+stopifnot(fits(privacy_loss(parent, 1), rdp_cap),
+          !fits(privacy_loss(parent, 1), privacy_budget(renyiDP = c(4, .49, 0))),
+          fails(query(parent, filter)), fits(privacy_loss(child, 1), 0))
+rm(parent); gc()
+stopifnot(is.numeric(query(child, verified)), fits(privacy_loss(child, 1), .5))
+
+
 # Maps, thresholding, and Poisson sampling use native rather than R dispatch.
 threshold <- make_laplace_threshold(map_domain(int_domain(), int_domain()),
                                    l01inf_distance(), scale = 0, threshold = 3)
@@ -235,10 +246,11 @@ q <- invoke(interactive, 0)
 stopifnot(identical(q(query = "a"), list("a")),
           identical(q(query = NULL), list("a", NULL)),
           fails(q(query = "fail"), "Callback"),
-          identical(query(q, "b"), list("a", NULL, "b")),
-          fails(make_composition(list(interactive)), "Type"))
+          identical(query(q, "b"), list("a", NULL, "b")))
 q <- invoke(make_fully_adaptive_composition(host_domain, host_metric), 0)
-stopifnot(fails(query(q, interactive), "Type"))
+children <- query(q, make_composition(list(interactive, interactive)))
+stopifnot(identical(query(children[[1]], "left"), list("left")),
+          identical(query(children[[2]], "right"), list("right")))
 q <- invoke(make_adaptive_composition(host_domain, host_metric, 1,
     list(privacy_budget(approx_dp = c(0, 0)))), 0)
 child <- query(q, interactive)

@@ -67,7 +67,6 @@ structure PackedQueryable where
   private reserve : (Metric.Distance input.kind.M → Except Error PrivacyGuarantee) →
     EIO Error (Option (BaseIO Unit))
   private privacyLoss : Option (Metric.Distance input.kind.M → EIO Error RealizedPrivacyLoss) := none
-  private allowInteractive : Bool := false
 
 /-- An odometer is not a measurement: it has no fixed transcript guarantee.
     The optional radius restricts subsequent accounting queries. -/
@@ -351,12 +350,11 @@ structure PackedMeasurement where
   else .error (p.output.mismatch q.input)
 
 @[no_expose] def PackedMeasurement.pair (p q : PackedMeasurement) : Except Error PackedMeasurement :=
-  if p.interactive || q.interactive then .error .type else
   if h : p.input = q.input then
     let f : q.input.Meas Value := h ▸ p.value
     if q.input.sameDomain f.inputDomain q.value.inputDomain then
       if q.input.sameMetric f.inputMetric q.value.inputMetric then
-        .ok ⟨q.input,(f.pairUnchecked q.value).postprocess (fun (a,b) => a.pair b),false⟩
+        .ok ⟨q.input,(f.pairUnchecked q.value).postprocess (fun (a,b) => a.pair b),p.interactive || q.interactive⟩
       else .error .metricMismatch
     else .error .domainMismatch
   else .error (p.input.mismatch q.input)
@@ -365,7 +363,6 @@ structure PackedMeasurement where
     Their sampler execution is preserved. -/
 @[no_expose] def PackedMeasurement.compose (ps : List PackedMeasurement) :
     Except Error PackedMeasurement := do
-  if ps.any (·.interactive) then throw .type
   let some first := ps.head? | throw .type
   let k := first.input
   let ms ← ps.mapM fun p =>
@@ -377,7 +374,7 @@ structure PackedMeasurement where
   if !(ms.all fun m => k.sameMetric first.value.inputMetric m.inputMetric) then
     throw .metricMismatch
   return ⟨k,(Measurement.composeUnchecked first.value.inputDomain first.value.inputMetric
-    first.value.inputCompatible ms id).postprocess (fun xs => Value.list xs.toArray),false⟩
+    first.value.inputCompatible ms id).postprocess (fun xs => Value.list xs.toArray),ps.any (·.interactive)⟩
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Except Error Value := do
   let raw ← d.readDistance p.input
@@ -560,7 +557,7 @@ def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Val
       let reserve := fun map => do
         let g ← EIO.ofExcept (map dIn)
         reserveBudgetQuery state charge g
-      return (.queryable ⟨s,x,reserve,none,true⟩,cursor)
+      return (.queryable ⟨s,x,reserve,none⟩,cursor)
     },true⟩
 
 /-- Fixed approximate DP or zCDP allocations. -/
@@ -612,9 +609,8 @@ def ffiMakeAdaptiveRenyi (s : PackedSpace) (d budgets deltas : Value) (orderBits
 
 @[no_expose] def PackedQueryable.submit (q : PackedQueryable) (p : PackedMeasurement) :
     EIO Error Value := do
-  -- Capped queryables reserve the entire declared child guarantee at
-  -- spawn. The returned child owns its independent accounting state.
-  if p.interactive && !q.allowInteractive then throw .type
+  -- Reserve the entire declared child guarantee before execution.
+  -- Interactive releases own independent accounting state.
   if hk : p.input = q.input.kind then
     let m : q.input.kind.Meas Value := hk ▸ p.value
     if q.input.kind.sameDomain m.inputDomain q.input.domain then
@@ -635,7 +631,7 @@ def ffiQueryableEval (v : Value) (p : PackedMeasurement) : EIO UInt64 Value :=
 
 
 /-- Construct an uncapped odometer. Its queryable records public maps before
-    invoking any one-shot child, including children whose release fails. -/
+    invoking any child, including children whose release fails. -/
 @[no_expose, export odp_lean_make_odometer]
 def ffiMakeOdometer (s : PackedSpace) : Value :=
   .odometer ⟨s,none⟩
@@ -652,7 +648,7 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
 @[no_expose] def PackedOdometer.spawn (o : PackedOdometer)
     (x : Domain.Carrier o.input.kind.D) (initial : R)
     (prepare : (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee) → Except Error C)
-    (charge : R → C → Option R) (allowInteractive : Bool := false) : EIO Error PackedQueryable := do
+    (charge : R → C → Option R) : EIO Error PackedQueryable := do
   let s := o.input
   let state ← Std.Mutex.new (some (initial,
     ([] : List (Metric.Distance s.kind.M → Except Error PrivacyGuarantee))))
@@ -667,7 +663,7 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
     let some (_,maps) := current | throw .failedFunction
     let gs ← EIO.ofExcept (maps.reverse.mapM fun m => m d)
     return realizedCosts gs
-  return ⟨s,x,reserve,some report,allowInteractive⟩
+  return ⟨s,x,reserve,some report⟩
 
 @[no_expose] def PackedOdometer.invoke (o : PackedOdometer) (v : Value) : EIO Error Value := do
   let x ← EIO.ofExcept (o.input.readMember v)
@@ -712,7 +708,7 @@ def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.c
       | none => .error .invalidDistance,
     eval := fun x _ cursor => do
       if !s.kind.accepts s.domain x then throw .domainMismatch
-      let q ← ({o with distance := some dIn}).spawn x initial (fun m => m dIn) charge true
+      let q ← ({o with distance := some dIn}).spawn x initial (fun m => m dIn) charge
       return (.queryable q,cursor)
     },true⟩
 

@@ -163,8 +163,9 @@
   and an internal-query flag (always false for the public interface).
   Use \code{TO = UserQueryable} for a trusted interactive measurement.
   Its asserted map must bound the entire adaptive transcript, including
-  failures. It is rejected by one-shot composition and uncapped odometers;
-  capped composition reserves the entire declared child bound.
+  failures. Ordinary composition combines the declared bounds, and
+  capped and uncapped odometers account for the entire declared child
+  bound at creation.
   User-defined domains use a pure membership predicate and user-defined
   distances use a pure adjacency-weakening comparator (default: \code{<=}).
   These are trusted contracts, not verified relations. Reuse the same
