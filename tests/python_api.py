@@ -846,7 +846,7 @@ for order in (1.5, 4.):
     cap = math.log1p(0.25 * math.expm1((order - 1.) * order / 8.)) / (order - 1.)
     assert sampled.check(1, dp.PrivacyBudget(renyiDP=(order, cap + 1e-10, 0.)))
     assert not sampled.check(1, dp.PrivacyBudget(renyiDP=(order, 0., 0.)))
-assert dp.c.make_poisson(gaussian, 0.).check(1, dp.PrivacyBudget(renyiDP=(4., 0., 0.)))
+assert dp.c.make_poisson(gaussian, 0.).check(3, dp.PrivacyBudget(renyiDP=(4., 0., 0.)))
 
 # Fractional L2 sensitivity uses floor of the squared radius.
 gaussian_space = (threshold_domain, dp.l02inf_distance())

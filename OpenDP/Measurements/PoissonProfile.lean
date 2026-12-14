@@ -377,11 +377,6 @@ theorem poissonProfile_sound [Domain D]
     · intro event hr
       simpa [hr,slack] using h.2.2 l hl event
 
-/-- Preserve an exact zero-distance certificate for chaining and accounting. -/
-def poissonProfileMap (g : DirectionalGuarantee) (q : Rat) (n : Nat) : PrivacyGuarantee :=
-  if n = 0 then PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
-  else PrivacyGuarantee.symmetric { profile := some (poissonProfile g q n) }
-
 theorem poissonRelease_zero [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
@@ -401,55 +396,18 @@ theorem poissonRelease_zero [Domain D]
   exact poissonRelease_perm_member _ hsize _ _ hd hn xs ys hx hp m.eval
     (m.perm_law hzero hsize)
 
-theorem poissonProfileMap_sound [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
-    (hsize : m.inputDomain.size = none)
-    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
-    (xs ys : List (Domain.Carrier D)) (n : Nat)
-    (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
-    (hxy : SymmetricClose xs ys n) :
-    (poissonProfileMap (m.map (1 : Nat)).forward ((num : Rat)/den) n).Holds
-      ((poissonSample num den hd hn xs).bind m.eval).law
-      ((poissonSample num den hd hn ys).bind m.eval).law := by
-  unfold poissonProfileMap
-  by_cases hz : n = 0
-  · rw [ite_eq_left hz]
-    subst n
-    rw [poissonRelease_zero m hsize num den hd hn hzero xs ys hx hxy]
-    have hE : Model.toEReal (Model.posZero FloatFormat.binary64) = 0 := by
-      rw [Model.toEReal_eq_coe_toReal_of_isFinite _ (Model.isFinite_posZero _),Model.toReal_posZero]
-      rfl
-    apply PrivacyGuarantee.pureDP_sound <;>
-      refine ⟨by decide, by rw [hE], ?_⟩
-    all_goals
-      intro e he event
-      rw [hE] at he
-      have h : 1 ≤ ENNReal.ofReal (Real.exp e) := by
-        rw [← ENNReal.ofReal_one,← Real.exp_zero]
-        exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by exact_mod_cast he))
-      simpa using mul_le_mul' h (le_rfl : Law.mass
-        ((poissonSample num den hd hn ys).bind m.eval).law event ≤
-        Law.mass ((poissonSample num den hd hn ys).bind m.eval).law event)
-  rw [ite_eq_right hz]
-  have hrev : SymmetricClose ys xs n := by
-    obtain ⟨c,a,b,ha,hb,h⟩ := hxy
-    exact ⟨c,b,a,hb,ha,by simpa [Nat.add_comm] using h⟩
-  constructor
-  · refine ⟨?_,?_,?_,?_,?_⟩
-    · intro b hb; contradiction
-    · intro b hb
-      have he := Option.some.inj hb
-      rw [← he]
-      exact poissonProfile_sound m hsize num den hd hn hzero xs ys n hx hy hxy
-    all_goals intro b hb; contradiction
-  · refine ⟨?_,?_,?_,?_,?_⟩
-    · intro b hb; contradiction
-    · intro b hb
-      have he := Option.some.inj hb
-      rw [← he]
-      exact poissonProfile_sound m hsize num den hd hn hzero ys xs n hy hx hrev
-    all_goals intro b hb; contradiction
+/-- At zero rate every population induces the same release law. -/
+theorem poissonRelease_rate_zero (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hq : (num : Rat)/den = 0) (xs : List A) (m : List A → Sampler B) :
+    ((poissonSample num den hd hn xs).bind m).law =
+      ((poissonSample num den hd hn ([] : List A)).bind m).law := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [poissonRelease_cons_mixture,hq]
+    funext z
+    simp only [Law.mixture,slack,Rat.cast_zero,ENNReal.ofReal_zero,tsub_zero,one_mul,zero_mul,add_zero]
+    exact congrFun ih z
 
 /-- Retain a direct budget certificate when the base supplies one. -/
 def poissonDirectCertificate (g : DirectionalGuarantee) (q : Rat) (n : Nat) :
@@ -469,7 +427,7 @@ def poissonRenyiCertificate (g : DirectionalGuarantee) (q : Rat) (n : Nat) :
 
 /-- Share the executable privacy map across the typed and runtime constructors. -/
 def poissonMap (g : DirectionalGuarantee) (q : Rat) (n : Nat) : PrivacyGuarantee :=
-  if n = 0 then PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+  if n = 0 ∨ q = 0 then PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
   else PrivacyGuarantee.symmetric {
     approxDP := poissonDirectCertificate g q n
     profile := some (poissonProfile g q n)
@@ -489,15 +447,26 @@ theorem poissonMap_sound [Domain D]
   let q : Rat := (num : Rat)/den
   let g := (m.map (1 : Nat)).forward
   let release (u : List (Domain.Carrier D)) := (poissonSample num den hd hn u).bind m.eval
-  have hp := poissonProfileMap_sound m hsize num den hd hn hzero xs ys n hx hy hxy
-  change (poissonProfileMap g q n).Holds (release xs).law (release ys).law at hp
   change (poissonMap g q n).Holds (release xs).law (release ys).law
   unfold poissonMap
-  by_cases hz : n = 0
+  by_cases hz : n = 0 ∨ q = 0
   · rw [ite_eq_left hz]
-    simpa only [poissonProfileMap,ite_eq_left hz] using hp
+    have he : (release xs).law = (release ys).law := by
+      rcases hz with hn0 | hq0
+      · subst n
+        exact poissonRelease_zero m hsize num den hd hn hzero xs ys hx hxy
+      · exact (poissonRelease_rate_zero num den hd hn hq0 xs m.eval).trans
+          (poissonRelease_rate_zero num den hd hn hq0 ys m.eval).symm
+    rw [he]
+    exact PrivacyGuarantee.pureDP_sound _ _ _
+      (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
   rw [ite_eq_right hz]
-  rw [poissonProfileMap,ite_eq_right hz] at hp
+  have profile (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
+      (hv : Domain.member m.inputDomain v) (hc : SymmetricClose u v n)
+      (b : Profile) (hb : some (poissonProfile g q n) = some b) :
+      b.Holds (release u).law (release v).law := by
+    rw [← Option.some.inj hb]
+    exact poissonProfile_sound m hsize num den hd hn hzero u v n hu hv hc
   have direct (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
       (hv : Domain.member m.inputDomain v) (hc : SymmetricClose u v n)
       (b : ApproxDP) (hb : poissonDirectCertificate g q n = some b) :
@@ -536,9 +505,9 @@ theorem poissonMap_sound [Domain D]
     obtain ⟨c,a,b,ha,hb,h⟩ := hxy
     exact ⟨c,b,a,hb,ha,by simpa [Nat.add_comm] using h⟩
   constructor
-  · refine ⟨direct xs ys hx hy hxy,hp.1.2.1,renyi xs ys hx hy hxy,?_,?_⟩
+  · refine ⟨direct xs ys hx hy hxy,profile xs ys hx hy hxy,renyi xs ys hx hy hxy,?_,?_⟩
     all_goals intro b hb; contradiction
-  · refine ⟨direct ys xs hy hx hrev,hp.2.2.1,renyi ys xs hy hx hrev,?_,?_⟩
+  · refine ⟨direct ys xs hy hx hrev,profile ys xs hy hx hrev,renyi ys xs hy hx hrev,?_,?_⟩
     all_goals intro b hb; contradiction
 
 def makePoissonExact [Domain D]
