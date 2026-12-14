@@ -1397,6 +1397,126 @@ theorem thresholdAlignedLaplace_mixture (num den : Nat) (hn : 0 < num) (hd : 0 <
     hleft.2.2 hright.2.2 _
     (thresholdSharedLaplace_bound num den hn hd threshold xs left right l1 hcost)
 
+/-- Bound exclusive-coordinate suppression with a uniform tail bound.
+    Only changed coordinates can be exclusive and nonzero. -/
+theorem thresholdExclusive_uniform (noise : Int → Sampler (Option B))
+    (left right : A → Int) (xs : List A) (p : Rat)
+    (hzero : (noise 0).law none = 1)
+    (hbound : ∀ a ∈ xs, left a ≠ 0 → right a = 0 →
+      1-slack p ≤ (noise (left a)).law none) :
+    (1-slack p)^((xs.filter (fun a => decide (left a ≠ right a))).length) ≤
+      (xs.map (fun a => if decide (left a ≠ 0 ∧ right a ≠ 0) then 1
+        else (noise (left a)).law none)).prod := by
+  let w (a : A) : ℝ≥0∞ :=
+    if decide (left a ≠ 0 ∧ right a ≠ 0) then 1 else (noise (left a)).law none
+  let q : ℝ≥0∞ := 1-slack p
+  have hq : q ≤ 1 := tsub_le_self
+  change q^((xs.filter (fun a => decide (left a ≠ right a))).length) ≤ (xs.map w).prod
+  induction xs with
+  | nil => simp
+  | cons a ys ih =>
+    have htail := ih (fun b hb => hbound b (List.mem_cons_of_mem _ hb))
+    rw [List.map_cons,List.prod_cons,List.filter_cons]
+    by_cases he : left a = right a
+    · have hw : w a = 1 := by
+        by_cases hz : left a = 0
+        · simp [w,hz,hzero]
+        · simp [w,he.symm,hz]
+      have hf : decide (left a ≠ right a) = false := decide_eq_false (fun h => h he)
+      rw [hf]
+      simpa only [Bool.false_eq_true,ite_false,hw,one_mul] using htail
+    · have hw : q ≤ w a := by
+        by_cases hl : left a = 0
+        · simpa [w,hl,hzero] using hq
+        · by_cases hr : right a = 0
+          · have hew : w a = (noise (left a)).law none := by simp [w,hr]
+            rw [hew]
+            exact hbound a (by simp) hl hr
+          · simpa [w,hl,hr] using hq
+      simp only [he,ne_eq,not_false_eq_true,decide_true,ite_true,List.length_cons,pow_succ']
+      exact mul_le_mul' hw htail
+
+def discreteGaussianThresholdSlack (num den T l0 linf : Nat) : Rat :=
+  repeatedSlackUpper (discreteGaussianThresholdTailUpper num den (T-linf+1)) l0
+
+theorem discreteGaussianThresholdSlack_sound (num den T l0 linf : Nat) :
+    let p := discreteGaussianThresholdTailUpper num den (T-linf+1)
+    let d := discreteGaussianThresholdSlack num den T l0 linf
+    0 ≤ d ∧ d ≤ 1 ∧ 1-slack d ≤ (1-slack p)^l0 := by
+  let p := discreteGaussianThresholdTailUpper num den (T-linf+1)
+  let d := discreteGaussianThresholdSlack num den T l0 linf
+  have hp : 0 ≤ p := le_min (by norm_num) (le_max_left _ _)
+  have hp1 : p ≤ 1 := min_le_left _ _
+  have h := repeatedSlackUpper_sound p l0 hp hp1
+  have hpow : 0 ≤ (1-p)^l0 := pow_nonneg (sub_nonneg.mpr hp1) _
+  have hd : 0 ≤ d :=
+    (sub_nonneg.mpr (pow_le_one₀ (sub_nonneg.mpr hp1) (by linarith))).trans h.1
+  have hdR : 1-(d : ℝ) ≤ (1-(p : ℝ))^l0 := by
+    have he : 1-d ≤ (1-p)^l0 := by
+      have hh : 1-(1-p)^l0 ≤ d := h.1
+      linarith
+    exact_mod_cast he
+  have hw (a : Rat) (ha : 0 ≤ a) :
+      1-slack a = ENNReal.ofReal (1-(a : ℝ)) := by
+    unfold slack
+    rw [ENNReal.ofReal_sub _ (by exact_mod_cast ha),ENNReal.ofReal_one]
+  refine ⟨hd,h.2,?_⟩
+  rw [hw d hd,hw p hp,← ENNReal.ofReal_pow (by exact_mod_cast sub_nonneg.mpr hp1)]
+  exact ENNReal.ofReal_le_ofReal hdR
+
+/-- The good laws agree in support and satisfy the ordinary Gaussian
+    privacy bound. The exceptional probability covers all exclusive keys. -/
+theorem thresholdAlignedGaussian_mixture (num den : Nat) (hn : 0 < num) (hd : 0 < den)
+    (threshold : Int) (xs : List A) (left right : A → Int)
+    (l0 linf : Nat) (rho : Rat) (ht : linf ≤ threshold.natAbs)
+    (hcost : (xs.map (fun a => gaussianRho num den (left a-right a).natAbs)).sum ≤ rho)
+    (hcount : (xs.filter (fun a => decide (left a ≠ right a))).length ≤ l0)
+    (hcap : ∀ a ∈ xs, (left a-right a).natAbs ≤ linf) :
+    let p (f : A → Int) (a : A) :=
+      integerThresholdAt (gaussianAt num den hn hd) threshold (f a)
+    let d := discreteGaussianThresholdSlack num den threshold.natAbs l0 linf
+    WithMixture d (vectorNoise (p left) xs).law (vectorNoise (p right) xs).law
+      (ZCDP.Holds rho) := by
+  classical
+  let noise := integerThresholdAt (gaussianAt num den hn hd) threshold
+  let shared (a : A) := decide (left a ≠ 0 ∧ right a ≠ 0)
+  let p := discreteGaussianThresholdTailUpper num den (threshold.natAbs-linf+1)
+  let d := discreteGaussianThresholdSlack num den threshold.natAbs l0 linf
+  have hnrm : ∀ a : Int, (noise a).Normalized :=
+    integerThresholdAt_normalized _ (fun _ =>
+      Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)) _
+  have hz : (noise 0).law none = 1 := by simp [noise,integerThresholdAt,Sampler.law_pure]
+  obtain ⟨hd0,hd1,hslack⟩ :=
+    discreteGaussianThresholdSlack_sound num den threshold.natAbs l0 linf
+  have hside (f g : A → Int)
+      (hc : (xs.filter (fun a => decide (f a ≠ g a))).length ≤ l0)
+      (hm : ∀ a ∈ xs, (f a-g a).natAbs ≤ linf) :
+      1-slack d ≤ (xs.map (fun a => if decide (f a ≠ 0 ∧ g a ≠ 0)
+        then 1 else (noise (f a)).law none)).prod := by
+    have hb := thresholdExclusive_uniform noise f g xs p hz (by
+      intro a ha _ hg
+      exact discreteGaussianThreshold_suppression num den hn hd threshold (f a) linf
+        (by simpa [hg] using hm a ha) ht)
+    obtain ⟨n,he⟩ := Nat.exists_eq_add_of_le hc
+    apply hslack.trans
+    apply le_trans _ hb
+    rw [he,pow_add]
+    calc
+      _ ≤ (1-slack p)^((xs.filter (fun a => decide (f a ≠ g a))).length)*1 :=
+        mul_le_mul' le_rfl (pow_le_one₀ (by positivity) tsub_le_self)
+      _ = _ := mul_one _
+  have hl := hside left right hcount hcap
+  have hr := hside right left (by simpa [ne_comm] using hcount) (fun a ha => by
+    have he : (right a-left a).natAbs = (left a-right a).natAbs := by omega
+    rw [he]
+    exact hcap a ha)
+  exact thresholdAligned_mixture (noise ∘ left) (noise ∘ right) shared xs
+    (fun a => (noise (left a)).law none) (fun a => (noise (right a)).law none)
+    d hd0 hd1 (fun _ => hnrm _) (fun _ => hnrm _)
+    (fun _ _ _ => le_rfl) (fun _ _ _ => le_rfl) hl
+    (by simpa [shared,and_comm] using hr) _
+    (thresholdSharedGaussian_bound num den hn hd threshold xs left right rho hcost)
+
 /-- Lift the aligned Laplace privacy theorem to the actual sparse
     map release. The padded index set is used only in the proof. -/
 theorem thresholdMapLaplace_bound [LinearOrder K] [IntegerCarrier A]
