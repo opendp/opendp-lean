@@ -16,14 +16,6 @@ private def traverseSpec {X : Type u} (p : X → Sampler A) : List X → Sampler
   | [] => pure []
   | x::xs => map (fun (a,as) => a::as) (pair (p x) (traverseSpec p xs))
 
-def traverseM {M : Type → Type v} [Monad M] {X : Type u} {A : Type}
-    (p : X → M A) : List X → M (List A)
-  | [] => Pure.pure []
-  | x::xs => (do
-      let a ← p x
-      let as ← traverseM p xs
-      Pure.pure (a,as)) >>= fun (a,as) => Pure.pure (a::as)
-
 /-- Finite execution of the generic fold follows the monadic recursion. -/
 theorem foldl_run_cons (f : B → X → Sampler B) (b : B) (x : X)
     (xs : List X) (c : Cursor) :
