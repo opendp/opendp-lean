@@ -96,17 +96,16 @@ theorem signedListDensity_wrong_length (zs : List LazyDeviate) (us : List ℝ)
     | cons u us =>
       rw [signedListDensity,ih us (by simpa using h),mul_zero]
 
+theorem signedListDensity_ofFn_ofFn {n : Nat} (q : Fin n → LazyDeviate) (u : Fin n → ℝ) :
+    signedListDensity (List.ofFn q) (List.ofFn u) = ∏ i, (q i).density (u i) := by
+  induction n with
+  | zero => simp [signedListDensity]
+  | succ n ih =>
+    rw [List.ofFn_succ,List.ofFn_succ,signedListDensity,Fin.prod_univ_succ,ih]
+
 theorem signedListDensity_ofFn (zs : List LazyDeviate) (u : Fin zs.length → ℝ) :
     signedListDensity zs (List.ofFn u) = ∏ i, (zs.get i).density (u i) := by
-  induction zs with
-  | nil => simp [signedListDensity]
-  | cons z zs ih =>
-    rw [List.ofFn_succ,signedListDensity]
-    change _ = ∏ i : Fin (zs.length+1), ((z::zs).get i).density (u i)
-    rw [Fin.prod_univ_succ]
-    simp only [List.get_cons_zero]
-    rw [ih]
-    congr 1
+  simpa only [List.ofFn_get] using (signedListDensity_ofFn_ofFn (fun i => zs.get i) u)
 
 theorem shellDensity_cons (z : LazyDeviate) (zs : List LazyDeviate) (w : ℝ) (ws : List ℝ) :
     shellDensity (z::zs) (w::ws) = z.magnitude.2.density w * shellDensity zs ws := by

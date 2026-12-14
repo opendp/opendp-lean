@@ -86,6 +86,10 @@ stair <- chain(make_space(vector_domain(int_domain(), size = 2), linf_distance()
                then_k_norm_staircase(.5, 2, 1))
 stopifnot(check(stair, 2, .5), !check(stair, 3, .5),
           check(stair, 3, 1), length(invoke(stair, c(0, 0))) == 2L)
+stair <- chain(make_space(vector_domain(float_domain(), size = 2), l1_distance("f64")),
+               then_k_norm_staircase(.5, .5, .25))
+stopifnot(check(stair, .5, .5), !check(stair, .75, .5),
+          check(stair, .75, 1), length(invoke(stair, c(0, 0))) == 2L)
 
 # Selection handles scores beyond R's exact numeric range and exposes the
 # native zero-based index convention.

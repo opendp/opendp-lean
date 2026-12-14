@@ -150,6 +150,27 @@ theorem expTilt_law (p : Sampler A) (num : A → Nat) (den : Nat)
   rw [retry_law _ _ (expTiltProposal_reject_lt p num den hd hp),
     expTiltProposal_accept,ENNReal.toReal_mul,ENNReal.toReal_ofReal (Real.exp_nonneg _)]
 
+/-- The accepted law expressed directly in nonnegative extended reals,
+    for integration against conditional densities. -/
+theorem expTilt_law_ennreal (p : Sampler A) (num : A → Nat) (den : Nat)
+    (hd : 0 < den) (hp : p.Normalized) (a : A) :
+    (expTilt p num den hd).law a =
+      p.law a * ENNReal.ofReal (Real.exp (-(num a : ℝ)/den)) /
+        ENNReal.ofReal (1 - ((expTiltProposal p num den hd).law (.inr ())).toReal) := by
+  have hlt := expTiltProposal_reject_lt p num den hd hp
+  have hf : (expTiltProposal p num den hd).law (.inr ()) ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
+  have ha : 0 < 1 - ((expTiltProposal p num den hd).law (.inr ())).toReal := by
+    have h := (ENNReal.toReal_lt_toReal hf (by simp : (1 : ℝ≥0∞) ≠ ∞)).2 hlt
+    rw [ENNReal.toReal_one] at h
+    linarith
+  have he : (expTilt p num den hd).law a ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
+  have hpa : p.law a ≠ ∞ := ne_top_of_le_ne_top (by simp) (law_le_one _ _)
+  rw [← ENNReal.ofReal_toReal he,expTilt_law _ _ _ _ hp,
+    ENNReal.ofReal_div_of_pos ha,ENNReal.ofReal_mul ENNReal.toReal_nonneg,
+    ENNReal.ofReal_toReal hpa]
+
 /-- The L1 norm on the integer lattice. -/
 def l1Radius (z : List Int) : Nat := (z.map Int.natAbs).sum
 
