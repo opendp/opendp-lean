@@ -124,34 +124,49 @@ theorem ZCDPRepresentation.refl (b : ZCDPRepresentation) (p : Law A)
     simp
   exact ZCDPRepresentation.weaken _ b p p hp hp h hr hd hd1
 
-/-- Both fixed allocations and fully adaptive filters may use a remaining
-    mixture budget. The transition must conserve rho and the probability
-    of the common good component, not treat a random realized sum as DP. -/
-theorem budgetProtocol_run_approxZCDP (reply : X → Q → Law A)
+/-- One common mixture witnesses the entire selected family of moments.
+    Costs are exponents, so zCDP and RDP differ only in their exponent
+    functions. This is proof infrastructure, not runtime accounting state. -/
+def MomentMixture (orders : ℝ → Prop) (exponent : ℝ → ℝ) (delta : Rat)
+    (p q : Law A) : Prop :=
+  WithMixture delta p q fun pg qg => ∀ a, orders a →
+    (∑' x, pg x^a*qg x^(1-a)) ≤ ENNReal.ofReal (Real.exp (exponent a))
+
+/-- The same remaining-budget invariant covers scalar zCDP and arbitrary
+    fixed families of Rényi orders. In particular the good-law witnesses
+    are chosen once, not separately for each order. -/
+theorem budgetProtocol_run_mixture (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
     (admit : R → Q → Option R) (initial : R)
-    (remaining : R → ZCDPRepresentation) (valid : R → Prop)
-    (hv : ∀ r, valid r → 0 ≤ (remaining r).rho ∧
-      0 ≤ (remaining r).delta ∧ (remaining r).delta ≤ 1)
+    (orders : ℝ → Prop) (ha : ∀ a, orders a → 1 < a)
+    (exponent : R → ℝ → ℝ) (delta : R → Rat) (valid : R → Prop)
+    (hv : ∀ r, valid r → (∀ a, orders a → 0 ≤ exponent r a) ∧
+      0 ≤ delta r ∧ delta r ≤ 1)
     (x y : X)
     (hcharge : ∀ r q next, valid r → admit r q = some next →
-      ∃ b : ZCDPRepresentation, valid next ∧
-        b.Holds (reply x q) (reply y q) ∧
-        b.rho+(remaining next).rho ≤ (remaining r).rho ∧
-        productSlack b.delta (remaining next).delta ≤ (remaining r).delta)
+      ∃ e : ℝ → ℝ, ∃ d : Rat, valid next ∧
+        MomentMixture orders e d (reply x q) (reply y q) ∧
+        (∀ a, orders a → e a+exponent next a ≤ exponent r a) ∧
+        productSlack d (delta next) ≤ delta r)
     (analyst : Analyst Q (Option A)) (n : Nat)
     (r : R) (hr : valid r) (history : History Q (Option A)) :
-    (remaining r).Holds ((budgetProtocol reply hreply admit initial).run x analyst n r history)
+    MomentMixture orders (exponent r) (delta r)
+      ((budgetProtocol reply hreply admit initial).run x analyst n r history)
       ((budgetProtocol reply hreply admit initial).run y analyst n r history) := by
   let p := budgetProtocol reply hreply admit initial
   have stop (r : R) (hr : valid r) (h : History Q (Option A)) :
-      (remaining r).Holds (Law.dirac h) (Law.dirac h) :=
-    ZCDPRepresentation.refl _ _ (Law.dirac_probability h)
-      (hv r hr).1 (hv r hr).2.1 (hv r hr).2.2
+      MomentMixture orders (exponent r) (delta r) (Law.dirac h) (Law.dirac h) := by
+    have hzero : MomentMixture orders (exponent r) 0 (Law.dirac h) (Law.dirac h) := by
+      refine ⟨le_rfl,by decide,?_⟩
+      intro a ham
+      rw [moment_reflexive _ (Law.dirac_probability h) a (ha a ham)]
+      simpa using ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr ((hv r hr).1 a ham))
+    exact WithMixture.weakenSlack _ _ _ _ _ hzero (Law.dirac_probability h)
+      (Law.dirac_probability h) (hv r hr).2.1 (hv r hr).2.2
   induction n generalizing r history with
   | zero => exact stop r hr history
   | succ n ih =>
-    change (remaining r).Holds
+    change MomentMixture orders (exponent r) (delta r)
       (match analyst history with
        | none => Law.dirac history
        | some q => (p.step x r q).bind fun (next,a) =>
@@ -170,20 +185,69 @@ theorem budgetProtocol_run_approxZCDP (reply : X → Q → Law A)
         exact ih r hr ((q,none)::history)
       | some next =>
         simp only [budgetProtocol,hc,Law.push_bind]
-        obtain ⟨b,hn,hb,hrho,hdelta⟩ := hcharge r q next hr hc
+        obtain ⟨e,d,hn,hb,hcost,hdelta⟩ := hcharge r q next hr hc
         let f := fun a => p.run x analyst n next ((q,some a)::history)
         let g := fun a => p.run y analyst n next ((q,some a)::history)
         have hf : ∀ a, (f a).IsProbability := fun a =>
           p.run_probability x analyst n next ((q,some a)::history)
         have hg : ∀ a, (g a).IsProbability := fun a =>
           p.run_probability y analyst n next ((q,some a)::history)
-        have h := ZCDPRepresentation.bind b (remaining next) (reply x q) (reply y q) f g
-          (hreply x q) (hreply y q) hf hg hb
-          (fun a => ih next hn ((q,some a)::history))
-          (hv next hn).1 (hv next hn).2.1 (hv next hn).2.2
-        exact ZCDPRepresentation.weaken _ _ _ _
+        have h : MomentMixture orders (exponent r) (productSlack d (delta next))
+            ((reply x q).bind f) ((reply y q).bind g) := by
+          apply WithMixture.bind d (delta next) _ _ f g _ _ _ hb
+            (fun a => ih next hn ((q,some a)::history))
+            (hreply x q) (hreply y q) hf hg (hv next hn).2.1 (hv next hn).2.2
+          intro pg qg fg gg hpg hqg hfg hgg hm hk a ham
+          apply (renyiMoment_bind_le pg qg fg gg hpg hqg hfg hgg a (ha a ham) _ _
+            (hm a ham) (fun z => hk z a ham)).trans
+          rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+          exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (hcost a ham))
+        exact WithMixture.weakenSlack _ _ _ _ _ h
           (Law.bind_probability _ _ (hreply x q) hf)
-          (Law.bind_probability _ _ (hreply y q) hg) h hrho hdelta (hv r hr).2.2
+          (Law.bind_probability _ _ (hreply y q) hg) hdelta (hv r hr).2.2
+
+/-- zCDP is the full family of moment bounds with exponent rho*a*(a-1). -/
+theorem budgetProtocol_run_approxZCDP (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (admit : R → Q → Option R) (initial : R)
+    (remaining : R → ZCDPRepresentation) (valid : R → Prop)
+    (hv : ∀ r, valid r → 0 ≤ (remaining r).rho ∧
+      0 ≤ (remaining r).delta ∧ (remaining r).delta ≤ 1)
+    (x y : X)
+    (hcharge : ∀ r q next, valid r → admit r q = some next →
+      ∃ b : ZCDPRepresentation, valid next ∧
+        b.Holds (reply x q) (reply y q) ∧
+        b.rho+(remaining next).rho ≤ (remaining r).rho ∧
+        productSlack b.delta (remaining next).delta ≤ (remaining r).delta)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : R) (hr : valid r) (history : History Q (Option A)) :
+    (remaining r).Holds ((budgetProtocol reply hreply admit initial).run x analyst n r history)
+      ((budgetProtocol reply hreply admit initial).run y analyst n r history) := by
+  let p := budgetProtocol reply hreply admit initial
+  let expn := fun r a => ((remaining r).rho : ℝ)*a*(a-1)
+  have h := budgetProtocol_run_mixture reply hreply admit initial (fun a => 1 < a)
+    (fun _ h => h) expn (fun r => (remaining r).delta) valid
+    (fun r h => ⟨fun a ha => mul_nonneg
+      (mul_nonneg (by exact_mod_cast (hv r h).1) (by linarith))
+      (by linarith), (hv r h).2⟩)
+    x y (by
+      intro r q next hr hc
+      obtain ⟨b,hn,hb,he,hd⟩ := hcharge r q next hr hc
+      refine ⟨fun a => (b.rho : ℝ)*a*(a-1),b.delta,hn,?_,?_,hd⟩
+      · exact WithMixture.imp _ _ _ _ _ hb.2 (fun _ _ h => h.2.2)
+      · intro a ha
+        dsimp [expn]
+        have he' : (b.rho : ℝ)+(remaining next).rho ≤ (remaining r).rho := by exact_mod_cast he
+        calc
+          _ = ((b.rho : ℝ)+(remaining next).rho)*a*(a-1) := by ring
+          _ ≤ _ := mul_le_mul_of_nonneg_right
+            (mul_le_mul_of_nonneg_right he' (by linarith)) (by linarith))
+    analyst n r hr history
+  refine ⟨(hv r hr).1,?_⟩
+  exact WithMixture.imp _ _ _ _ _ (WithMixture.withProbability _ _ _ _ h
+    (p.run_probability x analyst n r history) (p.run_probability y analyst n r history))
+    (fun pg qg hg => ⟨(hv r hr).1,fun a => ⟨pg.point_ne_top hg.1 a,
+      qg.point_ne_top hg.2.1 a⟩,hg.2.2⟩)
 
 /-- Ex-post Rényi accounting for an uncapped adaptive sequence.
     Compensate each transcript by its realized sum of per-query costs.
