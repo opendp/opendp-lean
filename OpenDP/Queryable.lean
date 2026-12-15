@@ -24,12 +24,19 @@ def BudgetSlot.initial (r : R) : BudgetSlot R := ⟨0,false,r⟩
 def BudgetSlot.ready (s : BudgetSlot R) : Option R :=
   if s.busy then none else some s.budget
 
-/-- Charge and mark busy in the same atomic transition. -/
+/-- Commit a prepared charge only if its snapshot is still current. -/
+def commitBudgetSlot (s : BudgetSlot R) (generation : Nat) (next : R) :
+    BudgetSlot R × Option Nat :=
+  if s.generation = generation ∧ s.busy = false then
+    (⟨s.generation+1,true,next⟩,some (s.generation+1))
+  else (s,none)
+
+/-- The logical atomic admission transition. -/
 def reserveBudgetSlot (charge : R → C → Option R) (s : BudgetSlot R) (g : C) :
     BudgetSlot R × Option Nat :=
   match (reserveBudgetStep charge s.ready g).2 with
   | none => (s,none)
-  | some next => (⟨s.generation+1,true,next⟩,some (s.generation+1))
+  | some next => commitBudgetSlot s s.generation next
 
 /-- A finalizer cannot change the accounting state or unlock a later
     reservation. Repeating a finalizer is harmless. -/
@@ -44,8 +51,14 @@ variable [Domain D] [Metric K] [MetricSpace D K] [DecidableEq D] [DecidableEq K]
 def reserveBudgetQueryWith [Monad T]
     (atomic : {A : Type} → (BudgetSlot R → BudgetSlot R × A) → T A)
     (charge : R → C → Option R) (g : C) : T (Option (T Unit)) := do
-  let authorized ← atomic (fun slot => reserveBudgetSlot charge slot g)
-  return authorized.map fun ticket => atomic (fun slot => (finishBudgetSlot slot ticket,()))
+  let snapshot ← atomic (fun slot => (slot,slot))
+  -- Public cost extraction can invoke a host callback. Evaluate it
+  -- before taking the mutex again, then reject an outdated snapshot.
+  match (reserveBudgetStep charge snapshot.ready g).2 with
+  | none => return none
+  | some next =>
+    let authorized ← atomic (fun slot => commitBudgetSlot slot snapshot.generation next)
+    return authorized.map fun ticket => atomic (fun slot => (finishBudgetSlot slot ticket,()))
 
 /-- Reserve a budget before executing a release. A busy queryable rejects
     reentrant submissions without waiting for the active release. -/

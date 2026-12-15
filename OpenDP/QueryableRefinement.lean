@@ -33,7 +33,7 @@ theorem reserveBudgetStep_accept (charge : R → C → Option R) (r next : R) (g
 theorem reserveBudgetSlot_accept (charge : R → C → Option R)
     (n : Nat) (r next : R) (g : C) (h : charge r g = some next) :
     reserveBudgetSlot charge ⟨n,false,r⟩ g = (⟨n+1,true,next⟩,some (n+1)) := by
-  simp [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,h]
+  simp [reserveBudgetSlot,commitBudgetSlot,BudgetSlot.ready,reserveBudgetStep,h]
 
 theorem reserveBudgetSlot_busy (charge : R → C → Option R)
     (n : Nat) (r : R) (g : C) :
@@ -156,7 +156,12 @@ private theorem reserveBudgetQueryWith_model (E : Type) (charge : R → C → Op
     (reserveBudgetQueryWith (T := BudgetModel E R) BudgetModel.atomic charge g).run current =
       (.ok ((reserveBudgetSlot charge current g).2.map fun ticket =>
         (⟨fun s => (.ok (),finishBudgetSlot s ticket)⟩ : BudgetModel E R Unit)),
-        (reserveBudgetSlot charge current g).1) := rfl
+        (reserveBudgetSlot charge current g).1) := by
+  unfold reserveBudgetQueryWith
+  rw [BudgetModel.bind_run]
+  simp only [BudgetModel.atomic]
+  cases h : (reserveBudgetStep charge current.ready g).2 <;>
+    simp only [reserveBudgetSlot,h] <;> rfl
 
 /-- The shared driver, interpreted with atomic state and exceptions,
     does not execute an unauthorized release. Finalization changes only
@@ -202,14 +207,14 @@ theorem runReservedQuery_model_ready (admit : R → Q → Option R)
   cases hc : admit r q with
   | none => simp [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,hc]
   | some next =>
-    cases outcome <;> simp [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,hc,
+    cases outcome <;> simp [reserveBudgetSlot,commitBudgetSlot,BudgetSlot.ready,reserveBudgetStep,hc,
       finishBudgetSlot,Except.map]
 
 /-- Atomic histories use the actual executable slot transitions.
     Finalization may occur repeatedly or with a stale generation. -/
-inductive ReservationTrace (charge : R → C → Option R) (initial : R) :
+inductive ReservationTrace (charge : R → C → Option R) (initial : BudgetSlot R) :
     BudgetSlot R → Prop where
-  | start : ReservationTrace charge initial (BudgetSlot.initial initial)
+  | start : ReservationTrace charge initial initial
   | reserve {s} : ReservationTrace charge initial s → (g : C) →
       ReservationTrace charge initial (reserveBudgetSlot charge s g).1
   | finish {s} : ReservationTrace charge initial s → (ticket : Nat) →
@@ -230,8 +235,8 @@ private theorem reserveBudgetSlot_preserves (charge : R → C → Option R)
 
 /-- Public accounting invariants hold throughout all reserve/finalize
     interleavings, without a single-use assumption on finalizers. -/
-theorem ReservationTrace.invariant (charge : R → C → Option R) (initial : R)
-    (P : R → Prop) (hinit : P initial)
+theorem ReservationTrace.invariant (charge : R → C → Option R) (initial : BudgetSlot R)
+    (P : R → Prop) (hinit : P initial.budget)
     (hcharge : ∀ r g next, P r → charge r g = some next → P next)
     {s : BudgetSlot R} (h : ReservationTrace charge initial s) :
     P s.budget := by
@@ -239,6 +244,48 @@ theorem ReservationTrace.invariant (charge : R → C → Option R) (initial : R)
   | start => exact hinit
   | reserve _ g ih => exact reserveBudgetSlot_preserves charge P hcharge _ g ih
   | finish _ ticket ih => simpa only [finishBudgetSlot_budget] using ih
+
+/-- A generation cannot move backwards, and accounting cannot change
+    without advancing it. -/
+theorem ReservationTrace.epoch (charge : R → C → Option R)
+    (initial : BudgetSlot R) {s : BudgetSlot R}
+    (h : ReservationTrace charge initial s) :
+    initial.generation ≤ s.generation ∧
+      (s.generation = initial.generation → s.budget = initial.budget) := by
+  induction h with
+  | start => exact ⟨le_rfl,fun _ => rfl⟩
+  | @reserve s _ g ih =>
+    cases s with
+    | mk n busy r =>
+      cases busy
+      · cases hc : charge r g with
+        | none => simpa only [reserveBudgetSlot_reject charge n r g hc] using ih
+        | some next =>
+          rw [reserveBudgetSlot_accept charge n r next g hc]
+          refine ⟨Nat.le_trans ih.1 (Nat.le_succ n),?_⟩
+          intro he
+          have hle := ih.1
+          change initial.generation ≤ n at hle
+          change n + 1 = initial.generation at he
+          omega
+      · simpa only [reserveBudgetSlot_busy] using ih
+  | @finish s _ ticket ih =>
+    by_cases ht : s.generation = ticket <;> simpa [finishBudgetSlot,ht] using ih
+
+/-- A commit after any interleaving either rejects without changing
+    accounting or performs exactly the verified admission transition. -/
+theorem ReservationTrace.commit (charge : R → C → Option R)
+    (snapshot current : BudgetSlot R) (g : C) (next : R)
+    (h : ReservationTrace charge snapshot current)
+    (hc : charge snapshot.budget g = some next) :
+    commitBudgetSlot current snapshot.generation next = (current,none) ∨
+      commitBudgetSlot current snapshot.generation next = reserveBudgetSlot charge current g := by
+  by_cases hm : current.generation = snapshot.generation ∧ current.busy = false
+  · right
+    have hb := (ReservationTrace.epoch charge snapshot h).2 hm.1
+    simp [commitBudgetSlot,reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,hm.1,hm.2,hb,hc]
+  · left
+    simp [commitBudgetSlot,hm]
 
 /-- The concrete odometer prepares its public cost before reserving.
     A failed preparation issues no reservation, so the same policy
@@ -253,7 +300,7 @@ def preparedBudgetCharge (charge : R → C → Option R)
 theorem ReservationTrace.ledger (charge : R → C → Option R)
     (prepare : I → Option C) (initial : R)
     {s : BudgetSlot (R × List I)}
-    (h : ReservationTrace (preparedBudgetCharge charge prepare) (initial,[]) s) :
+    (h : ReservationTrace (preparedBudgetCharge charge prepare) (BudgetSlot.initial (initial,[])) s) :
     replayBudget (fun r i => (prepare i).bind (charge r)) initial
       (s.budget.2.map fun i => (i,some ())) = some s.budget.1 := by
   apply ReservationTrace.invariant _ _ (fun a =>
@@ -274,16 +321,16 @@ theorem concurrentReplay_reservationTrace (admit : R → I → Option R)
     (initial : R) (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
     (r : R) (hs : List (I × History Q A))
     (hr : concurrentReplay admit initial h = some (r,hs)) :
-    ReservationTrace (fun s i => recordBudgetCharge admit s (i,i)) (initial,[])
+    ReservationTrace (fun s i => recordBudgetCharge admit s (i,i)) (BudgetSlot.initial (initial,[]))
       ⟨(hs.map Prod.fst).length,false,(r,(hs.map Prod.fst).reverse)⟩ := by
   apply concurrentReplay_invariant admit initial (fun r ids =>
-    ReservationTrace (fun s i => recordBudgetCharge admit s (i,i)) (initial,[])
+    ReservationTrace (fun s i => recordBudgetCharge admit s (i,i)) (BudgetSlot.initial (initial,[]))
       ⟨ids.length,false,(r,ids.reverse)⟩) ?_ ?_ h r hs hr
   · exact ReservationTrace.start
   intro r ids i next htrace hadmit
   have hbusy : ReservationTrace (fun s i => recordBudgetCharge admit s (i,i))
-      (initial,[]) ⟨ids.length+1,true,(next,i::ids.reverse)⟩ := by
-    simpa [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,recordBudgetCharge,hadmit] using
+      (BudgetSlot.initial (initial,[])) ⟨ids.length+1,true,(next,i::ids.reverse)⟩ := by
+    simpa [reserveBudgetSlot,commitBudgetSlot,BudgetSlot.ready,reserveBudgetStep,recordBudgetCharge,hadmit] using
       (ReservationTrace.reserve htrace i)
   simpa [finishBudgetSlot,List.reverse_append] using
     (ReservationTrace.finish hbusy (ids.length+1))
@@ -296,7 +343,7 @@ theorem concurrentReplay_reservationTrace (admit : R → I → Option R)
 theorem ReservationTrace.concurrentReplay (admit : R → I → Option R)
     (initial r : R) (ledger : List I) (n : Nat)
     (htrace : ReservationTrace (preparedBudgetCharge admit some)
-      (initial,[]) ⟨n,false,(r,ledger)⟩)
+      (BudgetSlot.initial (initial,[])) ⟨n,false,(r,ledger)⟩)
     (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
     (hs : List (I × History Q A))
     (hu : OpenDP.concurrentReplay (fun (_ : Unit) (_ : I) => some ()) () h =

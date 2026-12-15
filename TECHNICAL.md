@@ -214,7 +214,9 @@ Native budget queryables share accounting state across copies, reserve
 the charge before release, and do not refund it on execution failure.
 The reservation driver has a pure state-and-exception interpretation;
 its accounting ledger and reports are related to public protocol replay.
-Mutex atomicity, single-use finalizers, fresh child allocation, and
+Generation-checked finalizers cannot change the budget or unlock a later
+reservation. Public admission is evaluated outside the mutex, and stale
+snapshots cannot commit. Mutex atomicity, fresh child allocation, and
 preservation of handle identity across the FFI remain execution assumptions.
 The logical handle model preserves allocation and alias relationships,
 not the numerical values of native pointers. The concurrent composition proofs for nonzero slack require a single good
