@@ -1436,6 +1436,58 @@ measurement = (shared >> dp.m.then_gaussian(scale=4.)).postprocess(decode_views)
 released = measurement(data)
 assert released["first"][1:3] == released["second"][:2]
 assert released["first"][0] == released["second"][2]
+# Joint scalar OLS/ridge on bounded synthetic rows. A single shared
+# quadratic statistic supports both reconstruction objectives.
+reg_domain = dp.moments_domain([(1, 1.), (1, 1.)], max_rows=64)
+quadratic = {"blocks": [(1., (0, 0)), (1., (0, 1))]}
+reg, reg_views = _compile_moment_views(reg_domain, dp.symmetric_distance(),
+    consumers={"ols": [quadratic], "ridge": [quadratic]})
+assert reg.output_domain.size == 2
+reg_data = [[[x], [.5*x]] for x in [-1., -.5, .5, 1.]*16]
+def reconstruct_regression(encoded):
+    g, c = reg_views["ols"](encoded)
+    rg, rc = reg_views["ridge"](encoded)
+    return c / max(g, 1.), rc / (max(rg, 1.) + 8.)
+assert reconstruct_regression(reg(reg_data)) == (.5, 5/12)
+# Calibrate against the actual finite-precision transformation map.
+import math
+scale = math.nextafter(float(reg.map(2)), math.inf)
+private_reg = reg >> dp.m.then_gaussian(scale=scale)
+assert private_reg.map(2).allows_zcdp(.5)
+ols, ridge = private_reg.postprocess(reconstruct_regression)(reg_data)
+assert math.isfinite(ols) and math.isfinite(ridge)
+assert abs(ridge) <= abs(ols)
+
+# Zero-extended temporal IV with two lags, one instrument per lag,
+# and no intercept. Each trajectory is one privacy unit. Missing
+# times remain zero, not an expanded complete-case regression.
+iv_calendar = dp.moment_calendar_domain([(1, 1.)]*3, slots=3, max_rows=2)
+iv_pack = (iv_calendar, dp.symmetric_distance()) >> dp.t.then_calendar_pack()
+# The fields at each slot are X, instrument, target.
+# Z'X and Z'y are oriented products of the lagged/current fields.
+eye = [tuple(int(i == j) for i in range(9)) for j in range(9)]
+pairs = [[(1,0),(4,3)], [(4,0)], [(1,3)], [(1,0)], [(1,5),(4,8)], [(1,8)]]
+iv_modes = [[(1,eye[i],eye[j]) for i,j in ps] +
+            [(0,eye[0])]*(2-len(ps)) for ps in pairs]
+iv = iv_pack >> dp.t.then_moments(requests=[{
+    "fields": tuple(range(9)), "partition": 4, "modes": iv_modes,
+}])
+iv_units = [
+    [(0,[[1.],[1.],[0.]]), (1,[[0.],[0.],[.5]]), (2,[[0.],[0.],[.25]])],
+    [(1,[[1.],[1.],[0.]]), (2,[[0.],[0.],[.5]])],
+]
+iv_stats = iv(iv_units)
+assert iv_stats == [2.,0.,0.,1.,1.,.25]
+def reconstruct_iv(stats):
+    a,b,c,d,u,v = stats
+    det = a*d-b*c
+    return ((d*u-b*v)/det, (a*v-c*u)/det) if abs(det) >= .25 else (0.,0.)
+assert reconstruct_iv(iv_stats) == (.5,.25)
+iv_scale = math.nextafter(float(iv.map(1)), math.inf)
+iv_measurement = iv >> dp.m.then_gaussian(scale=iv_scale)
+assert iv_measurement.map(1).allows_zcdp(.5)
+assert all(map(math.isfinite, iv_measurement.postprocess(reconstruct_iv)(iv_units)))
+
 # Both exact and rounded precision fusion use the actual encoded scale.
 # The logical adjoint describes the ideal covariance of that experiment.
 a = {"blocks": [(3., (0,)), (1., (1,))]}
