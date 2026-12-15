@@ -1,6 +1,5 @@
 module
 
-public import OpenDP.Measurements.CanonicalMeasure
 public import OpenDP.Measurements.CanonicalVariation
 public import OpenDP.Measurements.CanonicalCDFTransport
 public import OpenDP.Measurements.CanonicalCDFShift
@@ -14,24 +13,6 @@ open Set Filter MeasureTheory
 open scoped ENNReal NNReal Topology
 
 set_option warningAsError true
-
-theorem shiftStieltjes_atBot (s : Constraints ℝ) (hs : s.Valid)
-    (hc : s.fixed < 1/2) (d : ℝ) : Tendsto (shiftStieltjes s hs hc d) atBot (𝓝 0) := by
-  have ht : Tendsto (fun x : ℝ => x+d) atBot atBot :=
-    tendsto_atBot.2 (fun b => eventually_atBot.2 ⟨b-d,fun x hx => by linarith⟩)
-  exact (cdf_atBot s hs hc).comp ht
-
-theorem shiftStieltjes_atTop (s : Constraints ℝ) (hs : s.Valid)
-    (hc : s.fixed < 1/2) (d : ℝ) : Tendsto (shiftStieltjes s hs hc d) atTop (𝓝 1) := by
-  have ht : Tendsto (fun x : ℝ => x+d) atTop atTop :=
-    tendsto_atTop.2 (fun b => eventually_atTop.2 ⟨b-d,fun x hx => by linarith⟩)
-  exact (cdf_atTop s hs hc).comp ht
-
-theorem shiftStieltjes_zero (s : Constraints ℝ) (hs : s.Valid) (hc : s.fixed < 1/2) :
-    shiftStieltjes s hs hc 0 = noiseStieltjes s hs hc := by
-  ext x
-  change cdf s (x+0) = cdf s x
-  rw [add_zero]
 
 /-- Arbitrary measurable events, not only thresholds, satisfy the
     compiled profile at unit shift. -/
