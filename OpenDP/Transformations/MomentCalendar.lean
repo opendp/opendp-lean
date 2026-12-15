@@ -90,19 +90,52 @@ theorem momentCalendarCount_le (slots : Nat) (xs : List (Nat × Array FloatArray
   exact (List.length_filter_le _ _).trans (by simp [momentCalendarSlots])
 
 
+/-- Membership of uniquely selected rows is shared by zero padding,
+    occupied reductions and grouping. -/
+theorem momentCalendarSelect_member (d : MomentCalendarDomain)
+    (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs)
+    (slot : Nat) (row : Array FloatArray)
+    (h : momentCalendarSelect xs slot = some row) :
+    Domain.member d.row row := by
+  unfold momentCalendarSelect at h
+  cases hf : xs.filter (fun r => r.1 == slot) with
+  | nil => simp [hf] at h
+  | cons r tail =>
+    cases tail with
+    | nil =>
+      have hr : r ∈ xs.filter (fun r => r.1 == slot) := by rw [hf]; simp
+      have hm := (hx r (List.mem_filter.mp hr).1).2
+      simp only [hf,Option.some.injEq] at h
+      rwa [← h]
+    | cons q tail => simp [hf] at h
+
 theorem momentCalendarSlot_member (d : MomentCalendarDomain)
     (zero : Array FloatArray) (hz : Domain.member d.row zero)
     (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) (slot : Nat) :
     Domain.member d.row (momentCalendarSlot zero xs slot) := by
-  unfold momentCalendarSlot momentCalendarSelect
-  cases h : xs.filter (fun r => r.1 == slot) with
-  | nil => exact hz
-  | cons r tail =>
-    cases tail with
-    | nil =>
-      have hr : r ∈ xs.filter (fun r => r.1 == slot) := by rw [h]; simp
-      exact (hx r (List.mem_filter.mp hr).1).2
-    | cons s tail => exact hz
+  unfold momentCalendarSlot
+  cases h : momentCalendarSelect xs slot with
+  | none => exact hz
+  | some row => exact momentCalendarSelect_member d xs hx slot row h
+
+/-- All occupied rows in public calendar order. The list is suitable for
+    means and scatter; use the slot list instead when lag positions matter. -/
+def momentCalendarOccupied (slots : Nat) (xs : List (Nat × Array FloatArray)) :
+    List (Array FloatArray) :=
+  (momentCalendarSlots slots xs).filterMap id
+
+theorem momentCalendarOccupied_le (slots : Nat) (xs : List (Nat × Array FloatArray)) :
+    (momentCalendarOccupied slots xs).length ≤ slots := by
+  unfold momentCalendarOccupied
+  exact (List.length_filterMap_le _ _).trans (by simp [momentCalendarSlots])
+
+theorem momentCalendarOccupied_member (d : MomentCalendarDomain)
+    (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs)
+    (row : Array FloatArray) (hr : row ∈ momentCalendarOccupied d.slots xs) :
+    Domain.member d.row row := by
+  obtain ⟨o,ho,he⟩ := List.mem_filterMap.mp hr
+  obtain ⟨slot,_,hs⟩ := List.mem_map.mp ho
+  exact momentCalendarSelect_member d xs hx slot row (hs.trans he)
 
 def momentCalendarField (d : MomentCalendarDomain)
     (i : Fin (d.slots*d.row.fields.size)) : Fin d.row.fields.size :=
