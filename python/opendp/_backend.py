@@ -1555,12 +1555,12 @@ class _MomentView:
     def adjoint(self, coefficients):
         """Exact transpose on public rational contrasts in the ideal codec."""
         coefficients = tuple(map(Fraction, coefficients))
-        if len(coefficients) != sum(s.stop - s.start for s, _ in self.segments):
+        if len(coefficients) != sum(len(range(*s.indices(self.size))) for s, _ in self.segments):
             raise ValueError("Incorrect moment contrast width")
         result = [Fraction(0)] * self.size
         j = 0
         for span, ratio in self.segments:
-            for i in range(span.start, span.stop):
+            for i in range(*span.indices(self.size)):
                 result[i] += ratio * coefficients[j]
                 j += 1
         return result
@@ -1620,7 +1620,8 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
     """Compile shared moments on a common preprocessed space.
 
     Deduplicate identical native encodings, then fuse compatible full
-    products. Return one transformation and public linear consumer views.
+    products. Negative calendar lags are transposed positive-lag views.
+    Return one transformation and public linear consumer views.
     Apply views only after the common noise release. The adjoints describe
     ideal encoded Gaussian noise, not exact finite-precision noise laws.
     """
@@ -1630,11 +1631,23 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
     for name, requests in consumers.items():
         keys = []
         for request in requests:
+            transpose = None
+            if set(request) == {"lag"}:
+                left, right, lag = request["lag"]
+                if index(lag) < 0:
+                    domain = space.domain
+                    if not isinstance(domain, MomentCalendarDomain):
+                        raise ValueError("Signed lags require a calendar domain")
+                    left, right = _word(left), _word(right)
+                    if max(left, right) >= len(domain.row_domain.fields):
+                        raise ValueError("Invalid lag field")
+                    transpose = domain.row_domain.fields[left][0]
+                    request = {"lag": (right, left, -index(lag))}
             args = _moment_request_args(request)
             key = (args[0], *(tuple(_bits(v) if isinstance(v, float) else v
                                     for v in _decode(a)) for a in args[1:]))
             unique.setdefault(key, args)
-            keys.append(key)
+            keys.append((key, transpose))
         uses[name] = keys
     physical, layout, logical = _fuse_moment_products(unique)
     packed = _pack_moment_requests(physical)
@@ -1651,8 +1664,20 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
         offset = end
     if offset != transform.output_domain.size:
         raise OpenDPException("MomentLayout", "moment request layout does not match native output")
-    return transform, {name: _MomentView(tuple((spans[i], ratio)
-        for k in keys for i, ratio in logical[k]), offset) for name, keys in uses.items()}
+    def segments(keys):
+        for key, transpose in keys:
+            for i, ratio in logical[key]:
+                span = spans[i]
+                if transpose is None:
+                    yield span, ratio
+                else:
+                    # Each column of the physical row-major matrix is one
+                    # row of its transpose, with the same released values.
+                    for j in range(transpose):
+                        yield slice(span.start + j, span.stop, transpose), ratio
+
+    return transform, {name: _MomentView(tuple(segments(keys)), offset)
+                       for name, keys in uses.items()}
 
 
 def then_moments(*, requests):
