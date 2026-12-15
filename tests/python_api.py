@@ -1417,6 +1417,26 @@ joint = (domain, dp.symmetric_distance()) >> dp.t.then_moments(requests=requests
 assert joint([[[1.], [-1.]]]) == [1., 4., 0., -1., 1.]
 assert joint.map(1) < Fraction(437, 100)
 assert (joint >> dp.m.then_gaussian(scale=4.)).map(1).allows_zcdp(1.)
+# Consumers share physical requests and receive their original order only
+# after the common Gaussian. Reordering the consumers leaves the layout fixed.
+from opendp._backend import _compile_moment_views
+consumers = {"first": requests, "second": [requests[1], requests[0]]}
+shared, views = _compile_moment_views(domain, dp.symmetric_distance(), consumers=consumers)
+reordered, reversed_views = _compile_moment_views(domain, dp.symmetric_distance(),
+    consumers=dict(reversed(list(consumers.items()))))
+assert views == reversed_views
+data = [[[1.], [-1.]]]
+assert shared(data) == reordered(data)
+assert shared.map(1) == joint.map(1)
+assert shared.output_domain.size == 5
+def decode_views(release):
+    return {name: [v for span in spans for v in release[span]]
+            for name, spans in views.items()}
+assert decode_views(shared(data)) == {"first": [1., 4., 0., -1., 1.], "second": [4., 0., 1.]}
+measurement = (shared >> dp.m.then_gaussian(scale=4.)).postprocess(decode_views)
+released = measurement(data)
+assert released["first"][1:3] == released["second"][:2]
+assert released["first"][0] == released["second"][2]
 # The omitted between-unit mode completes the energy certificate without
 # appearing in the release or being charged as a separate transformation.
 selected = dp.t.make_moments(domain, dp.symmetric_distance(),

@@ -607,6 +607,24 @@ def compileMomentRequest? (domain : MomentFieldDomain) (request : Value) :
     compileScatterMoments? domain s i c n d
   | _ => none
 
+/-- Preserve request boundaries around the common native block compiler. -/
+def compileMomentRequests? (domain : MomentFieldDomain) (requests : Value) :
+    Option (List (List (CertifiedMomentBlock domain))) := do
+  let count ← (← requests.first).as .nat
+  if count == 0 then none else
+  let rs ← momentArgs? count (← requests.second)
+  rs.mapM (compileMomentRequest? domain)
+
+/-- Public request widths are read from the same certified blocks that
+    determine the transformation's physical output. -/
+@[export odp_lean_moment_request_widths]
+def ffiMomentRequestWidths (s : PackedSpace) (requests : Value) : Option Value := do
+  match s with
+  | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
+    let blocks ← compileMomentRequests? d.vector.elementDomain requests
+    return .mk .natList (blocks.map fun bs => (bs.map fun b => b.terms.length).sum)
+  | _ => none
+
 /-- All requests compile to the same certified block representation.
     Compose before numerical error accounting and noise calibration. -/
 @[export odp_lean_make_moments]
@@ -614,11 +632,8 @@ def ffiMakeMoments (s : PackedSpace) (requests : Value) : Option Packed := do
   match s with
   | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
     if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
-    let count ← (← requests.first).as .nat
-    if count == 0 then none else
-    let rs ← momentArgs? count (← requests.second)
     let domain := d.vector.elementDomain
-    let blocks ← rs.mapM (compileMomentRequest? domain)
+    let blocks ← compileMomentRequests? domain requests
     let t ← makeCertifiedFieldBlocks? domain d.maxRows (blocks.flatMap id) d.vector.size.isSome
     return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none

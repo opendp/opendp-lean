@@ -1496,7 +1496,7 @@ def _moment_tuple(values):
     return result
 
 
-def _moment_request(request):
+def _moment_request_args(request):
     keys = set(request)
     if keys == {"blocks"}:
         args = _field_moment_request(**request)
@@ -1508,7 +1508,12 @@ def _moment_request(request):
         args = _scatter_moment_request(**request)
     else:
         raise ValueError("Unsupported moment request")
-    return _moment_tuple((_encode(_Code.NAT, args[0]), *args[1:]))
+    return args
+
+
+def _pack_moment_requests(requests):
+    rs = tuple(_moment_tuple((_encode(_Code.NAT, a[0]), *a[1:])) for a in requests)
+    return _moment_tuple((_encode(_Code.NAT, len(rs)), *rs))
 
 
 def make_moments(input_domain, input_metric=None, *, requests):
@@ -1520,9 +1525,43 @@ def make_moments(input_domain, input_metric=None, *, requests):
     certificate rules share energy within supported geometries and use
     a conservative direct sum otherwise. Output follows request order.
     """
-    rs = tuple(map(_moment_request, requests))
-    packed = _moment_tuple((_encode(_Code.NAT, len(rs)), *rs))
+    packed = _pack_moment_requests(map(_moment_request_args, requests))
     return _construct(Transformation, "make_moments", input_domain, input_metric, packed._h)
+
+
+def _compile_moment_views(input_domain, input_metric=None, *, consumers):
+    """Compile identical physical requests once, on a common preprocessed space.
+
+    Return the joint transformation and public request-order slices for each
+    named consumer. Sharing is bit-exact on the native request encoding, not
+    on algebraic equivalence. The views must be applied after noise, never
+    to a private unnoised release.
+    """
+    space = _space(input_domain, input_metric)
+    unique = {}
+    uses = {}
+    for name, requests in consumers.items():
+        keys = []
+        for request in requests:
+            args = _moment_request_args(request)
+            key = (args[0], *(tuple(_bits(v) if isinstance(v, float) else v
+                                    for v in _decode(a)) for a in args[1:]))
+            unique.setdefault(key, args)
+            keys.append(key)
+        uses[name] = keys
+    ordered = sorted(unique)
+    packed = _pack_moment_requests(unique[k] for k in ordered)
+    transform = _construct(Transformation, "make_moments", space, None, packed._h)
+    widths = _decode(_Value(_call("moment_request_widths", space._h, packed._h)))
+    spans = {}
+    offset = 0
+    for key, width in zip(ordered, widths, strict=True):
+        end = offset + width
+        spans[key] = slice(offset, end)
+        offset = end
+    if offset != transform.output_domain.size:
+        raise OpenDPException("MomentLayout", "moment request layout does not match native output")
+    return transform, {name: tuple(spans[k] for k in keys) for name, keys in uses.items()}
 
 
 def then_moments(*, requests):
