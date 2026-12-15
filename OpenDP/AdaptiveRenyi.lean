@@ -588,31 +588,20 @@ noncomputable def makeRDPFilter (domain : D) (metric : K)
   let cost := fun (q : CompatibleQuery domain metric A) => q.val.map dIn
   let p := budgetProtocol reply hreply (fun s q => s.addRDPWithin (cost q) caps delta)
     (MultiDPAccountant.exactRDPZero orders)
-  { inputDomain := domain
-    inputMetric := metric
-    inputCompatible := hc
-    protocol := p
-    map := fun d => exactRDPFilterMap orders caps covers d delta
-    private' := by
-      intro x y d g hxy hg
-      by_cases hd : covers d = true
-      · have he : PrivacyGuarantee.symmetric {renyi := some ({ renyiCapTable orders caps with delta := delta }).representation} = g := by
-          simpa [exactRDPFilterMap,hd] using hg
-        subst g
-        have hcost (q : CompatibleQuery domain metric A) : (cost q).Holds (reply x q) (reply y q) := by
-          have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
-            rw [q.property.1,q.property.2]
-            exact hcover d x.val y.val hd hxy
-          exact q.val.private' x.val y.val dIn
-            (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
-        intro analyst n
-        have hf := approxRDPFilter_view caps delta hdelta reply hreply cost x y false
-          (fun q => (hcost q).1) (fun q => (hcost q).2) (hinit false) analyst n
-        have hr := approxRDPFilter_view caps delta hdelta reply hreply cost y x true
-          (fun q => (hcost q).2) (fun q => (hcost q).1) (hinit true) analyst n
-        simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
-          OptionalHolds,RenyiTable.Holds] using And.intro hf hr
-      · simp [exactRDPFilterMap,hd] at hg }
+  InteractiveMeasurement.atRadius domain metric hc dIn covers hcover p
+    (PrivacyGuarantee.symmetric {renyi := some ({ renyiCapTable orders caps with delta := delta }).representation})
+    (fun d => exactRDPFilterMap orders caps covers d delta) (fun _ => rfl) (by
+      intro x y hxy
+      have hcost (q : CompatibleQuery domain metric A) : (cost q).Holds (reply x q) (reply y q) := by
+        exact CompatibleQuery.map_sound domain metric dIn x y hxy q
+      intro analyst n
+      have hf := approxRDPFilter_view caps delta hdelta reply hreply cost x y false
+        (fun q => (hcost q).1) (fun q => (hcost q).2) (hinit false) analyst n
+      have hr := approxRDPFilter_view caps delta hdelta reply hreply cost y x true
+        (fun q => (hcost q).2) (fun q => (hcost q).1) (hinit true) analyst n
+      simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
+        OptionalHolds,RenyiTable.Holds] using And.intro hf hr)
+
 
 end
 
@@ -681,80 +670,69 @@ noncomputable def makeRenyiAdaptiveComposition (domain : D) (metric : K)
   let hreply := measurementFilter_normalized (A := A) domain metric
   let admit := fun e (q : CompatibleQuery domain metric A) => fixedApproxRenyiAllows order e (q.val.map dIn)
   let p := fixedSlotProtocol reply hreply admit slots
-  { inputDomain := domain
-    inputMetric := metric
-    inputCompatible := hc
-    protocol := p
-    map := fixedApproxRenyiMap order covers slots
-    private' := by
-      intro x y d g hxy hg
-      by_cases hd : covers d = true
-      · let total := scalarMixtureTotal slots
-        let t := { renyiCapTable #[order] ⟨#[total.1],rfl⟩ with delta := total.2 }
-        have he : PrivacyGuarantee.symmetric {renyi := some t.representation} = g := by
-          simpa [fixedApproxRenyiMap,hd,t,total] using hg
-        subst g
-        have hcost (e : Rat × Rat) (q : CompatibleQuery domain metric A) (he : admit e q = true) :
-            WithMixture e.2 (reply x q) (reply y q) (RenyiAt alpha e.1) ∧
-            WithMixture e.2 (reply y q) (reply x q) (RenyiAt alpha e.1) := by
-          have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
-            rw [q.property.1,q.property.2]
-            exact hcover d x.val y.val hd hxy
-          have hp := q.val.private' x.val y.val dIn
-            (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
-          let g := (q.val.map dIn).withPureZCDP
-          have hg' := (q.val.map dIn).withPureZCDP_sound _ _ hp (hreply x q) (hreply y q)
-          have hb : g.forward.allowsRenyiAt order e.1 e.2 = true ∧
-              g.reverse.allowsRenyiAt order e.1 e.2 = true := by
-            simpa [admit,fixedApproxRenyiAllows,g] using he
-          constructor
-          · exact (g.forward.allowsRenyiAt_sound order alpha e.1 e.2
-              _ _ hg'.1 (hreply x q) (hreply y q) ha ha1 hb.1)
-          · exact (g.reverse.allowsRenyiAt_sound order alpha e.1 e.2
-              _ _ hg'.2 (hreply y q) (hreply x q) ha ha1 hb.2)
-        have htable (u v : Law (History (CompatibleQuery domain metric A) (Option A)))
-            (hu : u.IsProbability) (hv : v.IsProbability)
-            (hm : WithMixture total.2 u v (RenyiAt alpha total.1)) :
-            t.Holds u v := by
-          apply WithMixture.imp _ _ _ _ _
-            (WithMixture.withProbability _ _ _ _ hm hu hv)
-          intro pg qg hgood
-          have hcore := renyiCapTable_sound #[order] ⟨#[total.1],rfl⟩ pg qg
-            hgood.1 hgood.2.1 (by
-              intro i
-              have hi : i.val = 0 := by
-                have h : i.val < 1 := i.isLt
-                omega
-              simpa [hi,total] using (scalarMixtureTotal_valid slots hs).1) (by
-              intro i a hai _
-              have hi : i.val = 0 := by
-                have h : i.val < 1 := i.isLt
-                omega
-              have hae : a = alpha := by
-                have hh : Model.toRat? order = some a := by simpa [hi] using hai
-                exact Option.some.inj (hh.symm.trans ha)
-              subst a
-              simpa [RenyiAt,hi] using hgood.2.2)
-          simpa [RenyiTable.Holds,RenyiTable.representation,RenyiRepresentation.Holds,
-            renyiCapTable,t,WithMixture] using hcore
-        intro analyst n
-        have hf := htable (p.view x analyst n) (p.view y analyst n)
-          (p.view_probability x analyst n) (p.view_probability y analyst n) (by
-            change WithMixture total.2 ((Law.dirac slots).bind fun s => p.run x analyst n s [])
-              ((Law.dirac slots).bind fun s => p.run y analyst n s []) (RenyiAt alpha total.1)
-            simp only [Law.dirac_bind]
-            exact fixedApproxRenyi_run reply hreply admit slots alpha ha1 x y
-              (fun e q h => (hcost e q h).1) analyst n slots hs [])
-        have hr := htable (p.view y analyst n) (p.view x analyst n)
-          (p.view_probability y analyst n) (p.view_probability x analyst n) (by
-            change WithMixture total.2 ((Law.dirac slots).bind fun s => p.run y analyst n s [])
-              ((Law.dirac slots).bind fun s => p.run x analyst n s []) (RenyiAt alpha total.1)
-            simp only [Law.dirac_bind]
-            exact fixedApproxRenyi_run reply hreply admit slots alpha ha1 y x
-              (fun e q h => (hcost e q h).2) analyst n slots hs [])
-        simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
-          OptionalHolds,RenyiTable.Holds] using And.intro hf hr
-      · simp [fixedApproxRenyiMap,hd] at hg }
+  let total := scalarMixtureTotal slots
+  let t := { renyiCapTable #[order] ⟨#[total.1],rfl⟩ with delta := total.2 }
+  InteractiveMeasurement.atRadius domain metric hc dIn covers hcover p
+    (PrivacyGuarantee.symmetric {renyi := some t.representation})
+    (fixedApproxRenyiMap order covers slots) (fun _ => rfl) (by
+      intro x y hxy
+      have hcost (e : Rat × Rat) (q : CompatibleQuery domain metric A) (he : admit e q = true) :
+          WithMixture e.2 (reply x q) (reply y q) (RenyiAt alpha e.1) ∧
+          WithMixture e.2 (reply y q) (reply x q) (RenyiAt alpha e.1) := by
+        have hp := CompatibleQuery.map_sound domain metric dIn x y hxy q
+        let g := (q.val.map dIn).withPureZCDP
+        have hg' := (q.val.map dIn).withPureZCDP_sound _ _ hp (hreply x q) (hreply y q)
+        have hb : g.forward.allowsRenyiAt order e.1 e.2 = true ∧
+            g.reverse.allowsRenyiAt order e.1 e.2 = true := by
+          simpa [admit,fixedApproxRenyiAllows,g] using he
+        constructor
+        · exact (g.forward.allowsRenyiAt_sound order alpha e.1 e.2
+            _ _ hg'.1 (hreply x q) (hreply y q) ha ha1 hb.1)
+        · exact (g.reverse.allowsRenyiAt_sound order alpha e.1 e.2
+            _ _ hg'.2 (hreply y q) (hreply x q) ha ha1 hb.2)
+      have htable (u v : Law (History (CompatibleQuery domain metric A) (Option A)))
+          (hu : u.IsProbability) (hv : v.IsProbability)
+          (hm : WithMixture total.2 u v (RenyiAt alpha total.1)) :
+          t.Holds u v := by
+        apply WithMixture.imp _ _ _ _ _
+          (WithMixture.withProbability _ _ _ _ hm hu hv)
+        intro pg qg hgood
+        have hcore := renyiCapTable_sound #[order] ⟨#[total.1],rfl⟩ pg qg
+          hgood.1 hgood.2.1 (by
+            intro i
+            have hi : i.val = 0 := by
+              have h : i.val < 1 := i.isLt
+              omega
+            simpa [hi,total] using (scalarMixtureTotal_valid slots hs).1) (by
+            intro i a hai _
+            have hi : i.val = 0 := by
+              have h : i.val < 1 := i.isLt
+              omega
+            have hae : a = alpha := by
+              have hh : Model.toRat? order = some a := by simpa [hi] using hai
+              exact Option.some.inj (hh.symm.trans ha)
+            subst a
+            simpa [RenyiAt,hi] using hgood.2.2)
+        simpa [RenyiTable.Holds,RenyiTable.representation,RenyiRepresentation.Holds,
+          renyiCapTable,t,WithMixture] using hcore
+      intro analyst n
+      have hf := htable (p.view x analyst n) (p.view y analyst n)
+        (p.view_probability x analyst n) (p.view_probability y analyst n) (by
+          change WithMixture total.2 ((Law.dirac slots).bind fun s => p.run x analyst n s [])
+            ((Law.dirac slots).bind fun s => p.run y analyst n s []) (RenyiAt alpha total.1)
+          simp only [Law.dirac_bind]
+          exact fixedApproxRenyi_run reply hreply admit slots alpha ha1 x y
+            (fun e q h => (hcost e q h).1) analyst n slots hs [])
+      have hr := htable (p.view y analyst n) (p.view x analyst n)
+        (p.view_probability y analyst n) (p.view_probability x analyst n) (by
+          change WithMixture total.2 ((Law.dirac slots).bind fun s => p.run y analyst n s [])
+            ((Law.dirac slots).bind fun s => p.run x analyst n s []) (RenyiAt alpha total.1)
+          simp only [Law.dirac_bind]
+          exact fixedApproxRenyi_run reply hreply admit slots alpha ha1 y x
+            (fun e q h => (hcost e q h).2) analyst n slots hs [])
+      simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
+        OptionalHolds,RenyiTable.Holds] using And.intro hf hr)
+
 
 end
 
@@ -1089,12 +1067,8 @@ private theorem approxZCDPQueryCost_sound (domain : D) (metric : K)
     (hc : (q.val.map d).approxZCDPCost = some c) :
     c.Holds (q.val.eval x.val).law (q.val.eval y.val).law ∧
     c.Holds (q.val.eval y.val).law (q.val.eval x.val).law := by
-  have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val d := by
-    rw [q.property.1,q.property.2]
-    exact hxy
   exact (q.val.map d).approxZCDPCost_sound _ _
-    (q.val.private' x.val y.val d (q.property.1.symm ▸ x.property)
-      (q.property.1.symm ▸ y.property) hclose)
+    (CompatibleQuery.map_sound domain metric d x y hxy q)
     (measurementFilter_normalized domain metric x q)
     (measurementFilter_normalized domain metric y q) c hc
 
@@ -1105,21 +1079,14 @@ noncomputable def makeZCDPAdaptiveComposition (domain : D) (metric : K)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (slots : List ZCDPRepresentation) (hs : ∀ b ∈ slots, b.Valid) :
-    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  protocol := fixedSlotProtocol (fun x q => (q.val.eval x.val).law)
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
+  InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
+    (fixedSlotProtocol (fun x q => (q.val.eval x.val).law)
     (measurementFilter_normalized domain metric)
-    (fun b q => approxZCDPSlotAllows b (q.val.map dIn).approxZCDPCost) slots
-  map := fixedApproxZCDPMap covers slots
-  private' x y d g hxy hg := by
-    by_cases hd : covers d = true
-    · have he : PrivacyGuarantee.symmetric {zcdp := some (composeZCDPSlots slots)} = g := by
-        simpa [fixedApproxZCDPMap,hd] using hg
-      subst g
-      have hcost := approxZCDPQueryCost_sound (A := A) domain metric dIn x y
-        (hcover d x.val y.val hd hxy)
+      (fun b q => approxZCDPSlotAllows b (q.val.map dIn).approxZCDPCost) slots) (PrivacyGuarantee.symmetric {zcdp := some (composeZCDPSlots slots)})
+    (fixedApproxZCDPMap covers slots) (fun _ => rfl) (by
+      intro x y hxy
+      have hcost := approxZCDPQueryCost_sound (A := A) domain metric dIn x y hxy
       intro analyst n
       have hf := fixedApproxZCDP_run _ (measurementFilter_normalized domain metric)
         (fun q => (q.val.map dIn).approxZCDPCost) slots x y
@@ -1129,8 +1096,8 @@ noncomputable def makeZCDPAdaptiveComposition (domain : D) (metric : K)
         (fun q c h => (hcost q c h).2) analyst n slots hs []
       simpa [Protocol.view,fixedSlotProtocol,budgetProtocol,Law.dirac_bind,
         PrivacyGuarantee.Holds,PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,
-        OptionalHolds] using And.intro hf hr
-    · simp [fixedApproxZCDPMap,hd] at hg
+        OptionalHolds] using And.intro hf hr)
+
 
 private theorem approxDPQueryCost_sound (domain : D) (metric : K)
     (d : Metric.Distance K) (x y : ValidInput domain)
@@ -1140,12 +1107,8 @@ private theorem approxDPQueryCost_sound (domain : D) (metric : K)
     (0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1) ∧
     ApproxDPBound c.1 c.2 (q.val.eval x.val).law (q.val.eval y.val).law ∧
     ApproxDPBound c.1 c.2 (q.val.eval y.val).law (q.val.eval x.val).law := by
-  have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val d := by
-    rw [q.property.1,q.property.2]
-    exact hxy
   exact (q.val.map d).approxDPCost_sound _ _
-    (q.val.private' x.val y.val d (q.property.1.symm ▸ x.property)
-      (q.property.1.symm ▸ y.property) hclose) c hc
+    (CompatibleQuery.map_sound domain metric d x y hxy q) c hc
 
 /-- Fixed approximate-DP allocations, with a public bound on the transcript. -/
 noncomputable def makeApproxDPAdaptiveComposition (domain : D) (metric : K)
@@ -1154,23 +1117,14 @@ noncomputable def makeApproxDPAdaptiveComposition (domain : D) (metric : K)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (slots : List (Rat × Rat)) (hs : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1) :
-    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  protocol := fixedSlotProtocol (fun x q => (q.val.eval x.val).law)
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
+  InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
+    (fixedSlotProtocol (fun x q => (q.val.eval x.val).law)
     (measurementFilter_normalized domain metric)
-    (fun b q => scalarSlotAllows b (q.val.map dIn).approxDPCost) slots
-  map := fixedApproxDPMap covers slots
-  private' x y d g hxy hg := by
-    by_cases hd : covers d = true
-    · have he : PrivacyGuarantee.symmetric
-          {approxDP := some ⟨Numerics.roundUp (scalarMixtureTotal slots).1,
-            (scalarMixtureTotal slots).2⟩} = g := by
-        simpa [fixedApproxDPMap,approxDPBudgetMap,hd] using hg
-      subst g
-      have hcost := approxDPQueryCost_sound (A := A) domain metric dIn x y
-        (hcover d x.val y.val hd hxy)
+      (fun b q => scalarSlotAllows b (q.val.map dIn).approxDPCost) slots) (PrivacyGuarantee.symmetric {approxDP := some ⟨Numerics.roundUp (scalarMixtureTotal slots).1,(scalarMixtureTotal slots).2⟩})
+    (fixedApproxDPMap covers slots) (fun _ => rfl) (by
+      intro x y hxy
+      have hcost := approxDPQueryCost_sound (A := A) domain metric dIn x y hxy
       intro analyst n
       have hf := fixedApproxDP_run _ (measurementFilter_normalized domain metric)
         (fun q => (q.val.map dIn).approxDPCost) slots x y
@@ -1182,8 +1136,8 @@ noncomputable def makeApproxDPAdaptiveComposition (domain : D) (metric : K)
       have hF := ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hf
       have hR := ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hr
       simpa [Protocol.view,fixedSlotProtocol,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
-        PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro hF hR
-    · simp [fixedApproxDPMap,approxDPBudgetMap,hd] at hg
+        PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro hF hR)
+
 
 /-- Fully adaptive approximate-DP filter with a public total budget. -/
 noncomputable def makeApproxDPPrivacyFilter (domain : D) (metric : K)
@@ -1192,22 +1146,14 @@ noncomputable def makeApproxDPPrivacyFilter (domain : D) (metric : K)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (budget : Rat × Rat) (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 ≤ 1) :
-    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  protocol := budgetProtocol (fun x q => (q.val.eval x.val).law)
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
+  InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
+    (budgetProtocol (fun x q => (q.val.eval x.val).law)
     (measurementFilter_normalized domain metric)
-    (fun r q => (q.val.map dIn).approxDPCost.bind (scalarBudgetCharge r)) budget
-  map := approxDPBudgetMap covers budget
-  private' x y d g hxy hg := by
-    by_cases hd : covers d = true
-    · have he : PrivacyGuarantee.symmetric
-          {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩} = g := by
-        simpa [approxDPBudgetMap,hd] using hg
-      subst g
-      have hcost := approxDPQueryCost_sound (A := A) domain metric dIn x y
-        (hcover d x.val y.val hd hxy)
+      (fun r q => (q.val.map dIn).approxDPCost.bind (scalarBudgetCharge r)) budget) (PrivacyGuarantee.symmetric {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩})
+    (approxDPBudgetMap covers budget) (fun _ => rfl) (by
+      intro x y hxy
+      have hcost := approxDPQueryCost_sound (A := A) domain metric dIn x y hxy
       intro analyst n
       have hf := approxDPFilter_run _ (measurementFilter_normalized domain metric)
         (fun q => (q.val.map dIn).approxDPCost) budget x y
@@ -1218,8 +1164,8 @@ noncomputable def makeApproxDPPrivacyFilter (domain : D) (metric : K)
       have hF := ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hf
       have hR := ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hr
       simpa [Protocol.view,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
-        PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro hF hR
-    · simp [approxDPBudgetMap,hd] at hg
+        PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro hF hR)
+
 
 /-- Fully adaptive zCDP filter with a public total mixture budget. -/
 noncomputable def makeZCDPPrivacyFilter (domain : D) (metric : K)
@@ -1228,20 +1174,14 @@ noncomputable def makeZCDPPrivacyFilter (domain : D) (metric : K)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (budget : ZCDPRepresentation) (hb : budget.Valid) :
-    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  protocol := budgetProtocol (fun x q => (q.val.eval x.val).law)
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
+  InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
+    (budgetProtocol (fun x q => (q.val.eval x.val).law)
     (measurementFilter_normalized domain metric)
-    (fun r q => (q.val.map dIn).approxZCDPCost.bind (approxZCDPCharge r)) budget
-  map := fun d => if covers d then some (PrivacyGuarantee.symmetric {zcdp := some budget}) else none
-  private' x y d g hxy hg := by
-    by_cases hd : covers d = true
-    · have he : PrivacyGuarantee.symmetric {zcdp := some budget} = g := by simpa [hd] using hg
-      subst g
-      have hcost := approxZCDPQueryCost_sound (A := A) domain metric dIn x y
-        (hcover d x.val y.val hd hxy)
+      (fun r q => (q.val.map dIn).approxZCDPCost.bind (approxZCDPCharge r)) budget) (PrivacyGuarantee.symmetric {zcdp := some budget})
+    (fun d => if covers d then some (PrivacyGuarantee.symmetric {zcdp := some budget}) else none) (fun _ => rfl) (by
+      intro x y hxy
+      have hcost := approxZCDPQueryCost_sound (A := A) domain metric dIn x y hxy
       intro analyst n
       have hf := approxZCDPFilter_run _ (measurementFilter_normalized domain metric)
         (fun q => (q.val.map dIn).approxZCDPCost) budget x y
@@ -1250,8 +1190,8 @@ noncomputable def makeZCDPPrivacyFilter (domain : D) (metric : K)
         (fun q => (q.val.map dIn).approxZCDPCost) budget y x
         (fun q c h => (hcost q c h).2) analyst n budget hb []
       simpa [Protocol.view,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
-        PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro hf hr
-    · simp [hd] at hg
+        PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro hf hr)
+
 
 end
 

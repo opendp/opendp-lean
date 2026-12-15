@@ -89,6 +89,19 @@ theorem measurementFilter_normalized (domain : D) (metric : K)
     (q.val.eval x.val).Normalized :=
   q.val.normalized _ (q.property.1.symm ▸ x.property)
 
+/-- Compatibility transfers the measurement's privacy guarantee to the
+    common input space. All query accounting uses the actual map. -/
+theorem CompatibleQuery.map_sound (domain : D) (metric : K)
+    (d : Metric.Distance K) (x y : ValidInput domain)
+    (hxy : MetricSpace.close domain metric x.val y.val d)
+    (q : CompatibleQuery domain metric A) :
+    (q.val.map d).Holds (q.val.eval x.val).law (q.val.eval y.val).law := by
+  have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val d := by
+    rw [q.property.1,q.property.2]
+    exact hxy
+  exact q.val.private' x.val y.val d
+    (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
+
 noncomputable def measurementFilter (domain : D) (metric : K)
     (d : Metric.Distance K) (budget : Rat) :
     Protocol (ValidInput domain) (CompatibleQuery domain metric A) (Option A) :=
@@ -117,11 +130,7 @@ theorem measurementFilter_view_bound (domain : D) (metric : K)
   exact pureDPFilter_view_bound _ (measurementFilter_normalized domain metric)
     (measurementFilterCost domain metric d) budget hb x y (by
       intro q e he
-      have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val d := by
-        rw [q.property.1,q.property.2]
-        exact hxy
-      have hp := q.val.private' x.val y.val d
-        (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
+      have hp := CompatibleQuery.map_sound domain metric d x y hxy q
       exact ((q.val.map d).finitePureCost_sound _ _ hp e he).2.1) analyst n event
 end
 

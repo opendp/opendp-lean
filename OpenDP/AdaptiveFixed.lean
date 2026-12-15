@@ -91,6 +91,31 @@ structure InteractiveMeasurement (D K : Type) [Domain D] [Metric K] [MetricSpace
   private' : ∀ x y d g, MetricSpace.close inputDomain inputMetric x.val y.val d →
     map d = some g → protocol.TranscriptPrivate x y g
 
+/-- A transcript certificate at one input radius induces a partial privacy
+    map on every distance covered by that radius. -/
+def InteractiveMeasurement.atRadius (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (protocol : Protocol (ValidInput domain) Q A) (guarantee : PrivacyGuarantee)
+    (map : Metric.Distance K → Option PrivacyGuarantee)
+    (hmap : ∀ d, map d = if covers d then some guarantee else none)
+    (hprivate : ∀ x y : ValidInput domain, MetricSpace.close domain metric x.val y.val dIn →
+      protocol.TranscriptPrivate x y guarantee) : InteractiveMeasurement D K Q A where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  protocol := protocol
+  map := map
+  private' x y d g hxy hg := by
+    rw [hmap d] at hg
+    by_cases hd : covers d = true
+    · have he : guarantee = g := by simpa [hd] using hg
+      subst g
+      exact hprivate x y (hcover d x.val y.val hd hxy)
+    · simp [hd] at hg
+
 /-- Fixed allocations define the privacy map at all distances covered by
     the constructor's public input radius. The order test is accompanied by
     its metric-specific weakening proof, not trusted as a numeric predicate. -/
@@ -100,31 +125,16 @@ noncomputable def makeAdaptiveComposition (domain : D) (metric : K)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (slots : List Rat) (hs : ∀ e ∈ slots, 0 ≤ e) :
-    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  protocol := fixedBudgetProtocol (fun x q => (q.val.eval x.val).law)
-    (measurementFilter_normalized domain metric) (measurementFilterCost domain metric dIn) slots
-  map := fixedBudgetMap covers slots
-  private' x y d g hxy hg := by
-    by_cases hd : covers d = true
-    · have he : PrivacyGuarantee.pureDP (Numerics.roundUp slots.sum) = g := by
-        simpa [fixedBudgetMap,hd] using hg
-      subst g
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
+  InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
+    (fixedBudgetProtocol (fun x q => (q.val.eval x.val).law)
+      (measurementFilter_normalized domain metric) (measurementFilterCost domain metric dIn) slots)
+    (PrivacyGuarantee.pureDP (Numerics.roundUp slots.sum)) (fixedBudgetMap covers slots) (fun _ => rfl) (by
+      intro x y hxy analyst n
       have hcost (q : CompatibleQuery domain metric A) (e : Rat)
-          (he : measurementFilterCost domain metric dIn q = some e) :
-          (∀ a, (q.val.eval x.val).law a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) *
-            (q.val.eval y.val).law a) ∧
-          (∀ a, (q.val.eval y.val).law a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) *
-            (q.val.eval x.val).law a) := by
-        have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
-          rw [q.property.1,q.property.2]
-          exact hcover d x.val y.val hd hxy
-        have hp := q.val.private' x.val y.val dIn
-          (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
-        exact ((q.val.map dIn).finitePureCost_sound _ _ hp e he).2
-      intro analyst n
+          (he : measurementFilterCost domain metric dIn q = some e) :=
+        ((q.val.map dIn).finitePureCost_sound _ _
+          (CompatibleQuery.map_sound domain metric dIn x y hxy q) e he).2
       apply PrivacyGuarantee.pureDP_sound
       · apply MaxDivergence.of_exp_bound slots.sum (sum_nonneg_slots slots hs)
         exact fixedBudget_view_bound _ (measurementFilter_normalized domain metric)
@@ -133,9 +143,7 @@ noncomputable def makeAdaptiveComposition (domain : D) (metric : K)
       · apply MaxDivergence.of_exp_bound slots.sum (sum_nonneg_slots slots hs)
         exact fixedBudget_view_bound _ (measurementFilter_normalized domain metric)
           (measurementFilterCost domain metric dIn) slots hs y x
-          (fun q e he => (hcost q e he).2) analyst n
-    · simp [fixedBudgetMap,hd] at hg
-
+          (fun q e he => (hcost q e he).2) analyst n)
 
 /-- Fully adaptive pure-DP filtering with a single public total cap. -/
 noncomputable def makePureDPPrivacyFilter (domain : D) (metric : K)
@@ -144,31 +152,17 @@ noncomputable def makePureDPPrivacyFilter (domain : D) (metric : K)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (budget : Rat) (hb : 0 ≤ budget) :
-    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  protocol := pureDPFilter (fun x q => (q.val.eval x.val).law)
-    (measurementFilter_normalized domain metric) (measurementFilterCost domain metric dIn) budget
-  map := fixedBudgetMap covers [budget]
-  private' x y d g hxy hg := by
-    by_cases hd : covers d = true
-    · have he : PrivacyGuarantee.pureDP (Numerics.roundUp budget) = g := by
-        simpa [fixedBudgetMap,hd] using hg
-      subst g
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
+  InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
+    (pureDPFilter (fun x q => (q.val.eval x.val).law)
+      (measurementFilter_normalized domain metric) (measurementFilterCost domain metric dIn) budget)
+    (PrivacyGuarantee.pureDP (Numerics.roundUp [budget].sum)) (fixedBudgetMap covers [budget]) (fun _ => rfl) (by
+      intro x y hxy analyst n
       have hcost (q : CompatibleQuery domain metric A) (e : Rat)
-          (he : measurementFilterCost domain metric dIn q = some e) :
-          (∀ a, (q.val.eval x.val).law a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) *
-            (q.val.eval y.val).law a) ∧
-          (∀ a, (q.val.eval y.val).law a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) *
-            (q.val.eval x.val).law a) := by
-        have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
-          rw [q.property.1,q.property.2]
-          exact hcover d x.val y.val hd hxy
-        have hp := q.val.private' x.val y.val dIn
-          (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
-        exact ((q.val.map dIn).finitePureCost_sound _ _ hp e he).2
-      intro analyst n
+          (he : measurementFilterCost domain metric dIn q = some e) :=
+        ((q.val.map dIn).finitePureCost_sound _ _
+          (CompatibleQuery.map_sound domain metric dIn x y hxy q) e he).2
+      simp only [List.sum_cons,List.sum_nil,add_zero]
       apply PrivacyGuarantee.pureDP_sound
       · apply MaxDivergence.of_exp_bound budget hb
         exact pureDPFilter_view_bound _ (measurementFilter_normalized domain metric)
@@ -177,8 +171,7 @@ noncomputable def makePureDPPrivacyFilter (domain : D) (metric : K)
       · apply MaxDivergence.of_exp_bound budget hb
         exact pureDPFilter_view_bound _ (measurementFilter_normalized domain metric)
           (measurementFilterCost domain metric dIn) budget hb y x
-          (fun q e he => (hcost q e he).2) analyst n
-    · simp [fixedBudgetMap,hd] at hg
+          (fun q e he => (hcost q e he).2) analyst n)
 
 end
 
