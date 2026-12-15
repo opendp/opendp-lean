@@ -33,15 +33,6 @@ def reserveBudgetStep (charge : R → C → Option R)
   | none => (current,none)
   | some next => (none,some next)
 
-/-- Fixed-budget adaptive composition consumes the next slot only on
-    acceptance. The list of budgets is chosen before accessing the input.
-    Unlike a fully adaptive filter, unused capacity in a slot is not
-    transferred to later queries. -/
-def fixedBudgetCharge (slots : List Rat) (cost : Option Rat) : Option (List Rat) :=
-  match slots, cost with
-  | e::rest, some c => if 0 ≤ c ∧ c ≤ e then some rest else none
-  | _, _ => none
-
 /-- Shared fixed-slot protocol, parameterized only by a public admission test. -/
 def fixedSlotCharge (admit : R → Q → Bool) (slots : List R) (q : Q) : Option (List R) :=
   match slots with
@@ -59,6 +50,12 @@ theorem fixedSlotCharge_sound (admit : R → Q → Bool) (slots next : List R) (
     · have hn : rest = next := by simpa [fixedSlotCharge,hb] using h
       exact ⟨b,by rw [hn],hb⟩
     · simp [fixedSlotCharge,hb] at h
+
+/-- Fixed-budget adaptive composition discards unused capacity in each slot. -/
+def fixedBudgetCharge (slots : List Rat) (cost : Option Rat) : Option (List Rat) :=
+  fixedSlotCharge (fun e c => match c with
+    | some c => decide (0 ≤ c ∧ c ≤ e)
+    | none => false) slots cost
 
 /-- The executable map is shared by the transcript proof and native constructor. -/
 def fixedBudgetMap (covers : T → Bool) (slots : List Rat) (d : T) :

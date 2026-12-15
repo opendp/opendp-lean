@@ -82,22 +82,14 @@ noncomputable def makeConcurrentApproxDPPrivacyFilter (domain : D) (metric : K)
       ∀ i c, cost i = some c → c.2 < 1 → (child i).StrongApproxDP x y c) :
     {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
       m.StrongApproxDPCost} := by
-  let m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) := {
-    inputDomain := domain
-    inputMetric := metric
-    inputCompatible := hc
-    protocol := concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget
-    map := approxDPBudgetMap covers budget
-    private' x y d g hxy hg := by
-      by_cases hd : covers d = true
-      · have he : PrivacyGuarantee.symmetric {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩} = g := by
-          simpa [approxDPBudgetMap,hd] using hg
-        subst g
-        exact Protocol.StrongApproxDP.transcriptPrivate _ x y budget hb.1
-          (concurrent_optionalScalarDPFilter_strong child x y fallback cost budget hb
-            (hcost x y (hcover d x.val y.val hd hxy)))
-      · simp [approxDPBudgetMap,hd] at hg
-  }
+  let m := InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
+    (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget)
+    (.symmetric {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩})
+    (approxDPBudgetMap covers budget) (fun _ => rfl) (by
+      intro x y hxy
+      exact Protocol.StrongApproxDP.transcriptPrivate _ x y budget hb.1
+        (concurrent_optionalScalarDPFilter_strong child x y fallback cost budget hb
+          (hcost x y hxy)))
   refine ⟨m, ?_⟩
   intro x y d g c hxy hg hc' _
   change approxDPBudgetMap covers budget d = some g at hg
@@ -198,22 +190,15 @@ noncomputable def makeConcurrentZCDPPrivacyFilter (domain : D) (metric : K)
       ∀ i c, cost i = some c → c.2 < 1 → (child i).StrongApproxZCDP x y c) :
     {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
       m.StrongApproxZCDPCost} := by
-  let m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) := {
-    inputDomain := domain
-    inputMetric := metric
-    inputCompatible := hc
-    protocol := concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget
-    map := fun d => if covers d then some (.symmetric {zcdp := some ⟨budget.1,budget.2⟩}) else none
-    private' x y d g hxy hg := by
-      by_cases hd : covers d = true
-      · have he : PrivacyGuarantee.symmetric {zcdp := some ⟨budget.1,budget.2⟩} = g := by
-          simpa [hd] using hg
-        subst g
-        exact Protocol.StrongApproxZCDP.transcriptPrivate _ x y budget hb.1
-          (concurrent_optionalScalarZCDPFilter_strong child x y fallback cost budget hb
-            (hcost x y (hcover d x.val y.val hd hxy)))
-      · simp [hd] at hg
-  }
+  let m := InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
+    (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget)
+    (.symmetric {zcdp := some ⟨budget.1,budget.2⟩})
+    (fun d => if covers d then some (.symmetric {zcdp := some ⟨budget.1,budget.2⟩}) else none)
+    (fun _ => rfl) (by
+      intro x y hxy
+      exact Protocol.StrongApproxZCDP.transcriptPrivate _ x y budget hb.1
+        (concurrent_optionalScalarZCDPFilter_strong child x y fallback cost budget hb
+          (hcost x y hxy)))
   refine ⟨m, ?_⟩
   intro x y d g c hxy hg hc' _
   change (if covers d then some (PrivacyGuarantee.symmetric
