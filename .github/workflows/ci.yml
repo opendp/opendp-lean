@@ -123,6 +123,10 @@ jobs:
           lake env lean tests/continuous_rounding.lean
           lake env lean experiments/NumericsAxioms.lean
 
+      - name: Compare sparse threshold traversal
+        if: github.ref_name == 'threshold-fold-benchmark'
+        run: lake env lean --run experiments/ThresholdFoldBench.lean
+
       - name: Compile native dependency closure
         run: |
           lake build nativeLinkInfo

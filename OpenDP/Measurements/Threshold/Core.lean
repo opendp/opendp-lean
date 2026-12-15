@@ -86,6 +86,58 @@ private theorem thresholdEntries_run_cons (noise : A → Sampler (Option B))
       obtain ⟨zs,e⟩ := w
       cases z <;> simp [ht,thresholdAttach]
 
+/-- Candidate traversal: only retained entries enter the accumulator. -/
+def thresholdEntriesFoldAcc (noise : A → Sampler (Option B))
+    (acc : List (K × B)) (xs : List (K × A)) : Sampler (List (K × B)) :=
+  Sampler.map List.reverse (Sampler.foldl (fun acc kv =>
+    Sampler.map (fun z => match z with
+      | none => acc
+      | some v => (kv.1,v)::acc) (noise kv.2)) acc xs)
+
+private theorem thresholdEntriesFoldAcc_run (noise : A → Sampler (Option B))
+    (acc : List (K × B)) (xs : List (K × A)) (c : Compact.Cursor) :
+    (thresholdEntriesFoldAcc noise acc xs).run c =
+      ((thresholdEntries noise xs).run c).map (fun (ys,d) => (acc.reverse ++ ys,d)) := by
+  induction xs generalizing acc c with
+  | nil =>
+    simp [thresholdEntriesFoldAcc,thresholdEntries,thresholdAttach,vectorNoise,
+      Sampler.map,Sampler.run_bind,Sampler.foldl_run,Sampler.traverse_run_nil,Sampler.run_pure]; rfl
+  | cons x xs ih =>
+    have he : (thresholdEntriesFoldAcc noise acc (x::xs)).run c =
+        ((noise x.2).run c >>= fun (v,d) =>
+          (thresholdEntriesFoldAcc noise (match v with
+            | none => acc | some z => (x.1,z)::acc) xs).run d) := by
+      simp only [thresholdEntriesFoldAcc,Sampler.map,Sampler.run_bind,
+        Sampler.foldl_run_cons,Sampler.run_pure]
+      cases (noise x.2).run c with
+      | none => rfl
+      | some z => cases z; rfl
+    rw [he,thresholdEntries_run_cons]
+    cases h : (noise x.2).run c with
+    | none => rfl
+    | some w =>
+      obtain ⟨v,d⟩ := w
+      change (thresholdEntriesFoldAcc noise _ xs).run d = _
+      rw [ih]
+      cases ht : (thresholdEntries noise xs).run d with
+      | none => simp [ht]
+      | some w =>
+        obtain ⟨ys,e⟩ := w
+        cases v <;> simp [ht,List.reverse_cons,List.append_assoc]
+
+def thresholdEntriesFold (noise : A → Sampler (Option B)) (xs : List (K × A)) :
+    Sampler (List (K × B)) := thresholdEntriesFoldAcc noise [] xs
+
+/-- The candidate preserves the output and remaining entropy exactly. -/
+theorem thresholdEntriesFold_run (noise : A → Sampler (Option B))
+    (xs : List (K × A)) (c : Compact.Cursor) :
+    (thresholdEntriesFold noise xs).run c = (thresholdEntries noise xs).run c := by
+  unfold thresholdEntriesFold
+  rw [thresholdEntriesFoldAcc_run]
+  cases (thresholdEntries noise xs).run c with
+  | none => rfl
+  | some w => cases w; rfl
+
 theorem thresholdEntries_attach_run (noise : A → Sampler (Option B))
     (keys : List K) (value : K → A) (c : Compact.Cursor) :
     (thresholdEntries noise (keys.map (fun k => (k,value k)))).run c =
