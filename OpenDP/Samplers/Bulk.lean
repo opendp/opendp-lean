@@ -122,31 +122,25 @@ theorem traverse_run_cons (p : X → Sampler A) (x : X) (xs : List X) (c : Curso
       (map (fun (a,as) => a::as) (pair (p x) (traverse p xs))).run c := by
   simp only [traverseSpec_run,traverseSpec,map,pair,run_bind,run_pure]
 
-/-- A successful head release followed by a successful tail traversal
-    agrees with flat traversal on the combined finite refill schedule.
-    This does not require the optimized traversal to use the same internal
-    checkpoint representation as its recursive specification. -/
-theorem traverse_replay_cons (p : X → Sampler A) (x : X) (xs : List X)
-    (buf : List Byte) (chunks more : List (List Byte))
-    (a : A) (as : List A) (rest final : List Byte)
-    (h : (p x).replay buf chunks = some (a,rest))
-    (ht : (traverse p xs).replay rest more = some (as,final)) :
-    (traverse p (x::xs)).replay buf (chunks ++ more) = some (a::as,final) := by
-  rw [replay_eq] at h ht
-  rw [replay_eq]
+/-- Successful sequential releases have the same finite-tape meaning as
+    optimized flat traversal, including the unconsumed suffix. -/
+theorem traverse_logical_cons (p : X → Sampler A) (x : X) (xs : List X)
+    (tape more : List Byte) (a : A) (as : List A) (rest final : List Byte)
+    (h : (p x).logical tape = some (a,rest))
+    (ht : (traverse p xs).logical (rest ++ more) = some (as,final)) :
+    (traverse p (x::xs)).logical (tape ++ more) = some (a::as,final) := by
   have he : (traverse p (x::xs)).logical =
       (map (fun (a,as) => a::as) (pair (p x) (traverse p xs))).logical := by
     funext tape
     exact congrArg viewResult (traverse_run_cons p x xs (cursor tape))
   rw [he]
-  simp only [map,pair,logical_bind,List.flatten_append,← List.append_assoc]
-  have hx := (p x).extend h more.flatten
-  change (((p x).logical ((buf ++ chunks.flatten) ++ more.flatten) >>=
+  simp only [map,pair,logical_bind]
+  change (((p x).logical (tape ++ more) >>=
       fun (b,tail) => ((traverse p xs).logical tail >>= fun (bs,s) =>
         (pure (b,bs)).logical s)) >>= fun (ab,s) =>
           (pure (ab.1::ab.2)).logical s) = _
-  rw [hx]
-  change (((traverse p xs).logical (rest ++ more.flatten) >>= fun (bs,s) =>
+  rw [(p x).extend h more]
+  change (((traverse p xs).logical (rest ++ more) >>= fun (bs,s) =>
       (pure (a,bs)).logical s) >>= fun (ab,s) =>
         (pure (ab.1::ab.2)).logical s) = _
   rw [ht]
@@ -158,6 +152,17 @@ theorem traverse_replay_cons (p : X → Sampler A) (x : X) (xs : List X)
   rw [hp]
   change some (a::as,(cursor final).view) = _
   rw [view_cursor]
+
+/-- A finite replay is a specialization of the successful traversal theorem. -/
+theorem traverse_replay_cons (p : X → Sampler A) (x : X) (xs : List X)
+    (buf : List Byte) (chunks more : List (List Byte))
+    (a : A) (as : List A) (rest final : List Byte)
+    (h : (p x).replay buf chunks = some (a,rest))
+    (ht : (traverse p xs).replay rest more = some (as,final)) :
+    (traverse p (x::xs)).replay buf (chunks ++ more) = some (a::as,final) := by
+  rw [replay_eq] at h ht ⊢
+  rw [List.flatten_append,← List.append_assoc]
+  exact traverse_logical_cons p x xs _ _ a as rest final h ht
 
 theorem traverse_cons (p : X → Sampler A) (x : X) (xs : List X) :
     (traverse p (x::xs)).law =

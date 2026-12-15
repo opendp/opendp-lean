@@ -97,6 +97,72 @@ theorem Release.Refines.bind {r : Release A} {p : Compact.Sampler A}
     rw [p.extend hx ys]
     exact hy
 
+/-- Verify the actual tail-recursive List.mapM loop rather than constructing
+    a second native traversal. Its accumulator is purely deterministic. -/
+private theorem releaseTraverseLoop (r : Y → Release A) (f : X → Y)
+    (p : X → Compact.Sampler A) (xs : List X) (acc : List A)
+    (hr : ∀ x ∈ xs, Release.Refines (r (f x)) (p x))
+    (h : IO.FS.Handle) (c : Compact.Cursor) (w : Void IO.RealWorld)
+    (as : List A) (d : Compact.Cursor) (u : Void IO.RealWorld)
+    (he : List.mapM.loop r (xs.map f) acc h c w = .ok (as,d) u) :
+    ∃ (out : List A) (more : List Sampling.Byte),
+      as = acc.reverse ++ out ∧
+      (Compact.Sampler.traverse p xs).logical (c.view ++ more) = some (out,d.view) := by
+  induction xs generalizing acc c w as d u with
+  | nil =>
+    rw [List.map_nil,List.mapM.loop] at he
+    rw [releasePure_apply] at he
+    cases he
+    refine ⟨[],[],by simp,?_⟩
+    simp only [List.append_nil]
+    unfold Compact.Sampler.logical
+    rw [Compact.Sampler.traverse_run_nil]
+    change some ([],(Compact.cursor c.view).view) = _
+    rw [Compact.view_cursor]
+  | cons x xs ih =>
+    rw [List.map_cons,List.mapM.loop] at he
+    rw [releaseBind_apply] at he
+    cases hs : r (f x) h c w with
+    | error err v => rw [hs] at he; contradiction
+    | ok z v =>
+      obtain ⟨a,e⟩ := z
+      rw [hs] at he
+      obtain ⟨head,hhead⟩ := hr x (by simp) h c w a e v hs
+      obtain ⟨out,more,hout,ht⟩ := ih (a::acc)
+        (fun y hy => hr y (by simp [hy])) e v as d u he
+      refine ⟨a::out,head ++ more,?_,?_⟩
+      · simpa [List.reverse_cons,List.append_assoc] using hout
+      · rw [← List.append_assoc]
+        exact Compact.Sampler.traverse_logical_cons p x xs _ _ a out e.view d.view hhead ht
+
+/-- A flat native traversal refines the optimized typed sampler with its
+    actual release order and unused entropy. -/
+theorem Release.Refines.traverseMapped (r : Y → Release A) (f : X → Y)
+    (p : X → Compact.Sampler A) (xs : List X)
+    (hr : ∀ x ∈ xs, Release.Refines (r (f x)) (p x)) :
+    Release.Refines ((xs.map f).mapM r) (Compact.Sampler.traverse p xs) := by
+  intro h c w as d u he
+  change List.mapM.loop r (xs.map f) [] h c w = _ at he
+  obtain ⟨out,more,hout,ht⟩ := releaseTraverseLoop r f p xs [] hr h c w as d u he
+  simp only [List.reverse_nil,List.nil_append] at hout
+  subst as
+  exact ⟨more,ht⟩
+
+/-- Deterministic postprocessing preserves the successful tape correspondence. -/
+theorem Release.Refines.map {r : Release A} {p : Compact.Sampler A}
+    (hr : Release.Refines r p) (f : A → B) :
+    Release.Refines (r >>= fun a => Pure.pure (f a)) (Compact.Sampler.map f p) :=
+  hr.bind (fun a => Release.Refines.pure (f a))
+
+/-- A change of sampler representation with the same finite observation
+    does not change the native correspondence. -/
+theorem Release.Refines.congr {r : Release A} {p q : Compact.Sampler A}
+    (hr : Release.Refines r p) (he : p.logical = q.logical) :
+    Release.Refines r q := by
+  intro h c w a d u hrun
+  obtain ⟨more,hm⟩ := hr h c w a d u hrun
+  exact ⟨more,he ▸ hm⟩
+
 def Error.ofEntropyError : IO.Error → Error
   | .interrupted .. => .interrupted
   | _ => .entropy
