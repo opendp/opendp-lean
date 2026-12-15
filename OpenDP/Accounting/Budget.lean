@@ -528,6 +528,19 @@ theorem scalarMixtureTotal_valid (slots : List (Rat × Rat))
       unfold productSlack
       nlinarith [mul_nonneg (sub_nonneg.mpr hb.2.2) (sub_nonneg.mpr ht.2.2)]
 
+/-- A finite list of allocations with positive good weights retains
+    positive good weight. -/
+theorem scalarMixtureTotal_lt_one (slots : List (Rat × Rat))
+    (h : ∀ b ∈ slots, b.2 < 1) : (scalarMixtureTotal slots).2 < 1 := by
+  induction slots with
+  | nil => decide
+  | cons b rest ih =>
+    have hb := h b (by simp)
+    have ht := ih (fun c hc => h c (by simp [hc]))
+    change productSlack b.2 (scalarMixtureTotal rest).2 < 1
+    unfold productSlack
+    nlinarith [mul_pos (sub_pos.mpr hb) (sub_pos.mpr ht)]
+
 /-- A fixed allocation may exceed the actual charge; unused capacity
     is discarded. Express this in the same coordinates as scalarBudgetCharge. -/
 theorem fixedScalarCharge_sound (admit : (Rat × Rat) → I → Bool)
@@ -866,6 +879,27 @@ def scalarSlotAllows (b : Rat × Rat) (cost : Option (Rat × Rat)) : Bool :=
   match cost with
   | none => false
   | some c => decide (c.1 ≤ b.1 ∧ c.2 ≤ b.2)
+
+/-- Native concurrent fixed slots have positive good weight. The guard
+    ensures that even hypothetical admission states cannot admit a cost
+    for which the strong-mixture premise is unavailable. -/
+def fixedScalarSlotAllows (b : Rat × Rat) (cost : Option (Rat × Rat)) : Bool :=
+  decide (b.2 < 1) && scalarSlotAllows b cost
+
+theorem fixedScalarSlotAllows_eq (b : Rat × Rat) (cost : Option (Rat × Rat))
+    (h : b.2 < 1) : fixedScalarSlotAllows b cost = scalarSlotAllows b cost := by
+  simp [fixedScalarSlotAllows,h]
+
+theorem fixedScalarSlotAllows_sound (b : Rat × Rat) (cost : Option (Rat × Rat))
+    (h : fixedScalarSlotAllows b cost = true) :
+    ∃ c, cost = some c ∧ c.1 ≤ b.1 ∧ c.2 ≤ b.2 ∧ c.2 < 1 := by
+  have hb := Bool.and_eq_true_iff.mp h
+  have hd : b.2 < 1 := of_decide_eq_true hb.1
+  cases hc : cost with
+  | none => simp [scalarSlotAllows,hc] at hb
+  | some c =>
+    have hf : c.1 ≤ b.1 ∧ c.2 ≤ b.2 := by simpa [scalarSlotAllows,hc] using hb.2
+    exact ⟨c,rfl,hf.1,hf.2,hf.2.trans_lt hd⟩
 
 def fixedApproxDPMap (covers : T → Bool) (slots : List (Rat × Rat)) (d : T) :
     Option PrivacyGuarantee :=
