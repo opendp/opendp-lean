@@ -30,34 +30,6 @@ theorem canonicalDecision_range (fmt : ReleaseFormat) (s : Constraints Rat)
     · contradiction
   · contradiction
 
-theorem refinePrefix_range (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
-    (rangeSound : ∀ p r, decideAt p = some r → r ∈ range (roundRelease fmt)) (p q : UniformPrefix) (xs : List OpenDP.Sampling.Byte)
-    (r : Model fmt.val)
-    (hr : (refinePrefix fmt decideAt p).logical xs =
-      some ((r,q),[])) : r ∈ range (roundRelease fmt) := by
-  cases hd : decideAt p with
-  | some a =>
-    rw [refinePrefix_step,hd] at hr
-    have ha : a = r := congrArg (fun z => z.1.1) (Option.some.inj hr)
-    subst a
-    exact rangeSound p r hd
-  | none =>
-    rw [refinePrefix_step,hd] at hr
-    cases xs with
-    | nil => contradiction
-    | cons b rest =>
-      exact refinePrefix_range fmt decideAt rangeSound (p.append b) q rest r hr
-termination_by xs.length
-
-theorem refinePrefix_outside (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
-    (rangeSound : ∀ p r, decideAt p = some r → r ∈ range (roundRelease fmt)) (r : Model fmt.val) (q : UniformPrefix)
-    (hr : r ∉ range (roundRelease fmt)) :
-    (refinePrefix fmt decideAt UniformPrefix.empty).law (r,q) = 0 := by
-  unfold law Sampling.denote
-  apply tsum_eq_zero_iff.mpr
-  intro t
-  exact (hr (refinePrefix_range fmt decideAt rangeSound _ q t.val r t.property)).elim
-
 theorem canonicalPrefix_range (fmt : ReleaseFormat) (s : Constraints Rat)
     (location scale : Rat) (p q : UniformPrefix) (xs : List OpenDP.Sampling.Byte)
     (r : Model fmt.val)
@@ -71,7 +43,7 @@ theorem canonicalPrefix_outside (fmt : ReleaseFormat) (s : Constraints Rat)
     (hr : r ∉ range (roundRelease fmt)) :
     (canonicalPrefix fmt s location scale).law (r,q) = 0 :=
   refinePrefix_outside fmt (canonicalDecision fmt s location scale)
-    (canonicalDecision_range fmt s location scale) r q hr
+    (canonicalDecision_range fmt s location scale) r UniformPrefix.empty q hr
 
 /-- Restrict the event to actual canonical words, then interpret it in
     the real release space. In particular noncanonical NaNs and negative
@@ -132,7 +104,7 @@ theorem canonicalRefinement_mass (fmt : ReleaseFormat) (s : Constraints Rat)
       · have hm : Model.toReal z.1 ∈ E := h.mpr hh
         simp [g,Set.indicator_of_mem hm]
     · obtain ⟨r,q⟩ := z
-      rw [refinePrefix_outside fmt decideAt rangeSound r q hz]
+      rw [refinePrefix_outside fmt decideAt rangeSound r UniformPrefix.empty q hz]
       cases event r <;> simp
   change (∑' z : Model fmt.val × UniformPrefix,
       if event z.1 then (refinePrefix fmt decideAt UniformPrefix.empty).law z else 0) = _

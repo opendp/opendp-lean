@@ -176,37 +176,20 @@ theorem continuousRelease_expectation (fmt : ReleaseFormat) (gaussian : Bool) (l
 /-- Every successful finite trace returns a word in the range of the
     canonical rounding function. This rules out NaNs, infinities and
     the alternate zero encoding, not merely their real interpretations. -/
-private theorem affinePrefix_range (fmt : ReleaseFormat) (location scale : Rat) (p q : UniformPrefix)
-    (xs : List OpenDP.Sampling.Byte) (r : (Model fmt.val))
-    (hr : (affinePrefix fmt location scale p).logical xs = some ((r,q),[])) :
+theorem affineDecision_range (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix)
+    (r : Model fmt.val) (hr : affineDecision fmt location scale p = some r) :
     r ∈ Set.range (roundRelease fmt) := by
-  cases hd : affineDecision fmt location scale p with
-  | some a =>
-    rw [affinePrefix_step,hd] at hr
-    have ha : a = r := congrArg (fun z => z.1.1) (Option.some.inj hr)
-    subst a
-    unfold affineDecision roundReleaseInterval at hd
-    change (if roundRelease fmt (affineLower location scale p) =
-      roundRelease fmt (affineUpper location scale p) then
-      some (roundRelease fmt (affineLower location scale p)) else none) = some r at hd
-    split at hd
-    · exact ⟨_,Option.some.inj hd⟩
-    · contradiction
-  | none =>
-    rw [affinePrefix_step,hd] at hr
-    cases xs with
-    | nil => contradiction
-    | cons b rest =>
-      exact affinePrefix_range fmt location scale (p.append b) q rest r hr
-termination_by xs.length
+  unfold affineDecision roundReleaseInterval at hr
+  dsimp only at hr
+  split at hr
+  · exact ⟨_,Option.some.inj hr⟩
+  · contradiction
 
 private theorem affinePrefix_outside (fmt : ReleaseFormat) (location scale : Rat) (p q : UniformPrefix)
-    (r : (Model fmt.val)) (hr : r ∉ Set.range (roundRelease fmt)) :
-    (affinePrefix fmt location scale p).law (r,q) = 0 := by
-  unfold law Sampling.denote
-  apply tsum_eq_zero_iff.mpr
-  intro t
-  exact (hr (affinePrefix_range fmt location scale p q t.val r t.property)).elim
+    (r : Model fmt.val) (hr : r ∉ Set.range (roundRelease fmt)) :
+    (affinePrefix fmt location scale p).law (r,q) = 0 :=
+  refinePrefix_outside fmt (affineDecision fmt location scale)
+    (affineDecision_range fmt location scale) r p q hr
 
 theorem continuousRelease_outside (fmt : ReleaseFormat) (gaussian : Bool) (location scale : Rat)
     (r : (Model fmt.val)) (hr : r ∉ Set.range (roundRelease fmt)) :
@@ -236,6 +219,23 @@ theorem release_range_injOn (fmt : ReleaseFormat) : Set.InjOn Model.toReal (Set.
   apply roundRelease_eq_of_real_eq fmt
   simpa only [roundRelease_real] using h
 
+/-- On canonical rounding's range, real observations determine the actual
+    word mass. The support condition excludes negative zero and NaNs. -/
+theorem release_word_expectation (fmt : ReleaseFormat) (p : Sampler (Model fmt.val))
+    (outside : ∀ a, a ∉ Set.range (roundRelease fmt) → p.law a = 0)
+    (r : Model fmt.val) (hr : r ∈ Set.range (roundRelease fmt)) :
+    (∑' a, p.law a * Set.indicator {Model.toReal r} (fun _ : ℝ => (1 : ℝ≥0∞))
+      (Model.toReal a)) = p.law r := by
+  classical
+  rw [tsum_eq_single r]
+  · simp
+  · intro a ha
+    by_cases hm : a ∈ Set.range (roundRelease fmt)
+    · have hn : Model.toReal a ≠ Model.toReal r :=
+        fun he => ha (release_range_injOn fmt hm hr he)
+      simp [hn]
+    · rw [outside a hm,zero_mul]
+
 theorem continuousRelease_word_law (fmt : ReleaseFormat) (gaussian : Bool) (location scale : Rat)
     (hs : scale ≠ 0) (r : (Model fmt.val)) (hr : r ∈ Set.range (roundRelease fmt)) :
     (continuousRelease fmt gaussian location scale).law r =
@@ -247,15 +247,7 @@ theorem continuousRelease_word_law (fmt : ReleaseFormat) (gaussian : Bool) (loca
   let g : ℝ → ℝ≥0∞ := Set.indicator {Model.toReal r} (fun _ => 1)
   have hg : Measurable g := measurable_const.indicator (measurableSet_singleton _)
   rw [← continuousRelease_expectation fmt gaussian location scale hs g hg]
-  symm
-  rw [tsum_eq_single r]
-  · simp [g]
-  · intro y hy
-    by_cases h : y ∈ Set.range (roundRelease fmt)
-    · have hn : Model.toReal y ≠ Model.toReal r :=
-        fun he => hy (release_range_injOn fmt h hr he)
-      simp [g,hn]
-    · rw [continuousRelease_outside fmt gaussian location scale y h,zero_mul]
+  exact (release_word_expectation fmt _ (continuousRelease_outside fmt gaussian location scale) r hr).symm
 
 /-- Uniform noise on a rational half-open interval, rounded by the existing
     exact affine-prefix sampler. -/
@@ -292,15 +284,7 @@ theorem uniformIntervalRelease_law (fmt : ReleaseFormat) (lo width : Rat)
   classical
   let p := uniformIntervalRelease fmt lo width
   let g : ℝ → ℝ≥0∞ := Set.indicator {Model.toReal r} (fun _ => 1)
-  have hpoint : (∑' a, p.law a * g (Model.toReal a)) = p.law r := by
-    rw [tsum_eq_single r]
-    · simp [g]
-    · intro a ha
-      by_cases hm : a ∈ Set.range (roundRelease fmt)
-      · have hn : Model.toReal a ≠ Model.toReal r :=
-          fun h => ha (release_range_injOn fmt hm hr h)
-        simp [g,hn]
-      · rw [show p.law a = 0 from uniformIntervalRelease_outside _ _ _ _ hm,zero_mul]
+  have hpoint := release_word_expectation fmt p (uniformIntervalRelease_outside fmt lo width) r hr
   rw [← hpoint]
   change (∑' a, (map Prod.fst (affinePrefix fmt lo width UniformPrefix.empty)).law a *
       g (Model.toReal a)) = _
@@ -477,15 +461,7 @@ theorem roundDeviate_word_law (fmt : ReleaseFormat) (location scale : Rat)
     change _ = lintegral volume (fun u => z.density u *
       g (releaseReal fmt ((location : ℝ)+(scale : ℝ)*u)))
     rw [← roundDeviate_real_expectation fmt location scale hs z g hg]
-    symm
-    rw [tsum_eq_single r]
-    · simp [g]
-    · intro a ha
-      by_cases hm : a ∈ Set.range (roundRelease fmt)
-      · have hn : Model.toReal a ≠ Model.toReal r :=
-          fun he => ha (release_range_injOn fmt hm hr he)
-        simp [g,hn]
-      · rw [roundDeviate_outside fmt location scale z a hm,zero_mul]
+    exact (release_word_expectation fmt _ (roundDeviate_outside fmt location scale z) r hr).symm
   · simp [releaseWordIndicator,hr,roundDeviate_outside fmt location scale z r hr]
 
 #print axioms roundDeviate_word_law
