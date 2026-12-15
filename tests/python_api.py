@@ -1745,6 +1745,25 @@ assert views["fit"](out) == [1., -1., 1.]
 assert channel.map(1) < Fraction(401, 100)
 assert channel.map(2) < Fraction(801, 100)
 
+# Different channel selections share one physical Gram. In particular,
+# an oriented cross block and its transpose must not receive independent
+# noise. Use two features to distinguish a transpose from an identity.
+channel_domain = dp.moments_domain([(2, 1.)]*4, max_rows=1, fixed=False)
+channel_base = {k: val for k, val in channel_request.items() if k != "selected"}
+cross_views = {"forward": [{**channel_base, "selected": [(0, 1)]}],
+               "reverse": [{**channel_base, "selected": [(1, 0)]}],
+               "full": [channel_base]}
+shared, views = _compile_moment_views(channel_domain, dp.symmetric_distance(),
+                                      consumers=cross_views)
+out = shared([[[1., 0.], [1., 0.], [0., 1.], [0., 1.]]])
+assert shared.output_domain.size == 12
+assert views["forward"](out) == [-1., 1., -1., 1.]
+assert views["reverse"](out) == [-1., -1., 1., 1.]
+assert views["full"](out) == [1., 1., 1., 1., -1., 1., -1., 1.,
+                              -1., -1., 1., 1., 1., -1., -1., 1.]
+assert views["reverse"].adjoint([0, 1, 0, 0]) == views["forward"].adjoint([0, 0, 1, 0])
+assert shared.map(1) < Fraction(401, 100)
+
 # A three-cell crossed layout: the two mean projections overlap on
 # slot zero and do not commute. This is a public layout within one
 # complete privacy unit, not a claim about edits across shared groups.

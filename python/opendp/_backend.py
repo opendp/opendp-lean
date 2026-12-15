@@ -1697,6 +1697,8 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
     Deduplicate identical native encodings, then fuse compatible full
     products. Negative calendar lags are transposed positive-lag views.
     Full centered Grams are decoded from a compact symmetric release.
+    Shared-channel consumers release the union of unordered channel
+    pairs once; reversed pairs are transposed views.
     A centered request may select a "within" or "between" view. Release
     the union of requested modes once. A "total" view aliases their sum
     only when both modes are already requested. Return one transformation
@@ -1708,6 +1710,7 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
     unique = {}
     uses = {}
     centered_modes = {}
+    channel_pairs = {}
     totals = set()
     off = math.nextafter(math.sqrt(2.), 0.)
     for name, requests in consumers.items():
@@ -1750,6 +1753,13 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
                     modes.add(1)
                 else:
                     modes.update((0, 1))
+            elif args[0] == 8:
+                m, l, *mask = key[1]
+                view = tuple(divmod(k, m) for k, enabled in enumerate(mask) if enabled)
+                # Selection changes the output, not the shared PSD geometry.
+                key = (8, (m, l), *key[2:])
+                channel_pairs.setdefault(key, set()).update(tuple(sorted(pair)) for pair in view)
+                unique.setdefault(key, args)
             elif view is not None:
                 raise ValueError("Centered views require a calendar domain")
             else:
@@ -1762,6 +1772,12 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
         # Canonical logical keys are independent of the chosen physical layout.
         scales = tuple((1., off) if m in modes else (0., 0.) for m in (0, 1))
         unique[key] = _moment_request_args({"centered": key[1], "scales": scales})
+    for key, pairs in channel_pairs.items():
+        m, l = key[1]
+        args = unique[key]
+        shape = _encode(_Code.NAT_LIST, [m, l, *(int((a, b) in pairs)
+                            for a in range(m) for b in range(m))])
+        unique[key] = (8, shape, *args[2:])
     physical, layout, logical = _fuse_moment_products(unique)
     packed = _pack_moment_requests(physical)
     transform = _construct(Transformation, "make_moments", space, None, packed._h)
@@ -1797,6 +1813,22 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
                                 starts = (offsets[mode] + j for mode in group)
                                 yield tuple(slice(k, k+1) for k in starts), (
                                     ratio if a == b else ratio / Fraction(off))
+                elif key[0] == 8:
+                    pairs = sorted(channel_pairs[key])
+                    if not pairs:
+                        continue
+                    width, rem = divmod(span.stop - span.start, len(pairs))
+                    side = math.isqrt(width)
+                    if rem or side*side != width:
+                        raise OpenDPException("MomentLayout", "unexpected channel Gram width")
+                    offsets = {pair: span.start + j*width for j, pair in enumerate(pairs)}
+                    for a, b in view:
+                        start = offsets[tuple(sorted((a, b)))]
+                        if a <= b:
+                            yield (slice(start, start + width),), ratio
+                        else:
+                            for j in range(side):
+                                yield (slice(start + j, start + width, side),), ratio
                 elif transpose is None:
                     yield (span,), ratio
                 else:
