@@ -1440,6 +1440,15 @@ joint_lag = dp.t.make_moments(domain, dp.symmetric_distance(), requests=[{
 }])
 assert joint_lag([[[1., 0.], [0., 1.]]]) == [1., 0., 0., 0., 0., 1., 0., 0.]
 assert joint_lag.map(1) < Fraction(201, 100)
+# Opposite off-diagonal entries cancel before taking absolute values.
+# The oriented contrast has trace budget 2 rather than 4.
+domain = dp.moments_domain([(1, 1.), (1, 1.)], max_rows=1, fixed=False)
+contrast = dp.t.make_moments(domain, dp.symmetric_distance(), requests=[{
+    "fields": (0, 1), "partition": 1,
+    "modes": [[(1, (1, 1), (1, -1))]],
+}])
+assert contrast([[[1.], [0.]]]) == [1.]
+assert contrast.map(1) < Fraction(201, 100)
 try:
     dp.t.make_moments(domain, dp.symmetric_distance(),
         requests=[requests[0], {**requests[1], "partition": 1}])

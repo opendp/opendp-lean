@@ -353,8 +353,8 @@ private theorem momentFieldEnergy_width (d : MomentFieldDomain) (i : Fin d.field
 
 /-- Compile one joint bilinear workload from public rational factors.
     Equal left and right factors retain the PSD replacement certificate.
-    Exact coefficient equality, nonnegative weights and absolute
-    row-sum bounds on both trace matrices are checked before construction.
+    Exact coefficient equality, nonnegative weights and an absolute
+    row-sum bound on the mean trace matrix are checked before construction.
     Unselected modes may complete the energy certificate but are not evaluated. -/
 def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
     (fields : Fin n → Fin d.fields.size)
@@ -367,7 +367,8 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
     if 0 ≤ c then
       let A (f : Fin m → Fin s → Fin n → Rat) (i j : Fin n) :=
         ∑ k, ∑ l, w k l * f k l i * f k l j
-      if ∀ i, (∑ j, |A u i j|) ≤ c ∧ (∑ j, |A v i j|) ≤ c then
+      let H (i j : Fin n) := (A u i j + A v i j)/2
+      if ∀ i, (∑ j, |H i j|) ≤ c then
         if hs : ∀ k i j, decodeFloat (scales k i j) =
             some (∑ l, w k l * u k l i * v k l j) then
           let idx (i : Fin n) (a : Fin p) : MomentFieldIndex d :=
@@ -386,26 +387,36 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
           let z (f : Fin m → Fin s → Fin n → Rat) (xs : Array FloatArray) (k : Fin m) :=
             momentModeVector (f k) (row xs)
           let B (i : Fin n) := (d.fields[(fields i).val]'(fields i).isLt).radius^2
-          let budget (f : Fin m → Fin s → Fin n → Rat) := momentMatrixTraceBound (A f) B
-          let C := (budget u + budget v)/2
-          have hbudget (f : Fin m → Fin s → Fin n → Rat) : 0 ≤ budget f := by
-            unfold budget momentMatrixTraceBound
+          let C := momentMatrixTraceBound H B
+          have hC : 0 ≤ C := by
+            unfold C momentMatrixTraceBound
             exact Finset.sum_nonneg (fun i _ => Finset.sum_nonneg (fun j _ =>
               mul_nonneg (abs_nonneg _) (div_nonneg (add_nonneg (sq_nonneg _) (sq_nonneg _)) (by decide))))
-          have hC : 0 ≤ C := div_nonneg (add_nonneg (hbudget u) (hbudget v)) (by decide)
-          have htrace (f : Fin m → Fin s → Fin n → Rat)
-              (xs : Array FloatArray) (hx : Domain.member d xs) :
-              (∑ k, momentModeTrace (w k) (z f xs k)) ≤ budget f := by
-            change (∑ k, momentModeTrace (w k) (momentModeVector (f k) (row xs))) ≤ budget f
-            rw [momentModeTrace_matrix]
-            exact momentMatrixTrace_le (A f) (row xs) B (fun i =>
-              momentFieldEnergy_width d (fields i) p (hp i) xs hx)
           have hboth (xs : Array FloatArray) (hx : Domain.member d xs) :
               (∑ k, (momentModeTrace (w k) (z u xs k) +
                 momentModeTrace (w k) (z v xs k))/2) ≤ C := by
             rw [← Finset.sum_div,Finset.sum_add_distrib]
-            exact div_le_div_of_nonneg_right
-              (add_le_add (htrace u xs hx) (htrace v xs hx)) (by decide)
+            change ((∑ k, momentModeTrace (w k) (momentModeVector (u k) (row xs))) +
+              (∑ k, momentModeTrace (w k) (momentModeVector (v k) (row xs))))/2 ≤ C
+            rw [momentModeTrace_matrix,momentModeTrace_matrix]
+            have he : (∑ i, ∑ j, ∑ a, H i j * row xs i a * row xs j a) =
+                ((∑ i, ∑ j, ∑ a, A u i j * row xs i a * row xs j a) +
+                  (∑ i, ∑ j, ∑ a, A v i j * row xs i a * row xs j a))/2 := by
+              calc
+                _ = ∑ i, ∑ j, ∑ a, (A u i j * row xs i a * row xs j a +
+                    A v i j * row xs i a * row xs j a)/2 := by
+                  apply Finset.sum_congr rfl
+                  intro i _
+                  apply Finset.sum_congr rfl
+                  intro j _
+                  apply Finset.sum_congr rfl
+                  intro a _
+                  unfold H
+                  ring
+                _ = _ := by simp only [← Finset.sum_div,Finset.sum_add_distrib]
+            rw [← he]
+            exact momentMatrixTrace_le H (row xs) B (fun i =>
+              momentFieldEnergy_width d (fields i) p (hp i) xs hx)
           have hexact (xs : Array FloatArray) (k : Fin m) (a b : Fin p) :
               (polynomial k a b).exact (xval xs) =
                 momentModeCross (w k) (z u xs k) (z v xs k) a b := by
@@ -439,13 +450,23 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
               split
               next he =>
                 have hv : v = u := funext fun k => funext fun i => funext fun j => he k i j
-                have hCu : C = budget u := by unfold C; rw [hv]; ring
+                have htrace (rs : Array FloatArray) (hr : Domain.member d rs) :
+                    (∑ k, momentModeTrace (w k) (z u rs k)) ≤ C := by
+                  have h := hboth rs hr
+                  rw [hv] at h
+                  have hsum' : (∑ k, (momentModeTrace (w k) (z u rs k) +
+                      momentModeTrace (w k) (z u rs k))/2) =
+                      ∑ k, momentModeTrace (w k) (z u rs k) := by
+                    apply Finset.sum_congr rfl
+                    intro k _
+                    ring
+                  exact hsum' ▸ h
                 apply (hsum _ (fun _ => sq_nonneg _)).trans
                 change (∑ k, ∑ a, ∑ b, ((polynomial k a b).exact (xval xs) -
                   (polynomial k a b).exact (xval ys))^2) ≤ 2*C^2
-                simp only [hexact,hv,hCu]
+                simp only [hexact,hv]
                 exact momentModeJoint_replacement_le w w (z u xs) (z u ys) hw hw
-                  (budget u) (hbudget u) (htrace u xs hx) (htrace u ys hy)
+                  C hC (htrace xs hx) (htrace ys hy)
               next _ =>
                 calc
                   _ ≤ (terms.map (fun t => 2*(t.exact (xval xs))^2 +
