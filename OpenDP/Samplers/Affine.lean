@@ -153,18 +153,41 @@ theorem affineWidth (location scale : Rat) (p : UniformPrefix) :
     rw [max_eq_left hle,min_eq_right hle,abs_of_nonpos (le_of_not_ge h)]
     ring
 
+/-- Any sufficiently narrow rational enclosure determines the rounding of
+    a point outside the rounding boundaries.  The source of the enclosure
+    is irrelevant. -/
+theorem roundReleaseInterval_eventual (fmt : ReleaseFormat) (y : ℝ)
+    (hy : y ∉ releaseBoundary fmt) :
+    ∃ e : ℝ, 0 < e ∧ ∀ lo hi : Rat,
+      (lo : ℝ) ≤ y → y ≤ (hi : ℝ) → (hi : ℝ)-(lo : ℝ) < e →
+      roundReleaseInterval fmt lo hi ≠ none := by
+  obtain ⟨l,u,hl,hu,he⟩ := releaseReal_local fmt y hy
+  let e := min (y-l) (u-y)
+  refine ⟨e,lt_min (sub_pos.mpr hl) (sub_pos.mpr hu),?_⟩
+  intro lo hi hlo hhi hw
+  have hleft : l ≤ (lo : ℝ) := by
+    have h := min_le_left (y-l) (u-y)
+    change (hi : ℝ)-(lo : ℝ) < min (y-l) (u-y) at hw
+    linarith
+  have hright : (hi : ℝ) ≤ u := by
+    have h := min_le_right (y-l) (u-y)
+    change (hi : ℝ)-(lo : ℝ) < min (y-l) (u-y) at hw
+    linarith
+  have heq : releaseReal fmt (lo : ℝ) = releaseReal fmt (hi : ℝ) :=
+    le_antisymm (releaseReal_mono fmt (hlo.trans hhi))
+      ((releaseReal_mono fmt hright).trans (he.symm.le.trans (releaseReal_mono fmt hleft)))
+  have hword := roundRelease_eq_of_real_eq fmt lo hi heq
+  simp [roundReleaseInterval,hword]
+
 theorem affineDecision_eventual (fmt : ReleaseFormat) (location scale : Rat) (w : ℝ)
     (hw : (location : ℝ)+(scale : ℝ)*w ∉ releaseBoundary fmt) :
     ∃ n : Nat, ∀ p : UniformPrefix, p.contains w → n ≤ p.length →
       affineDecision fmt location scale p ≠ none := by
-  let y := (location : ℝ)+(scale : ℝ)*w
-  obtain ⟨l,u,hl,hu,he⟩ := releaseReal_local fmt y hw
-  let e := min (y-l) (u-y)
-  have he0 : 0 < e := lt_min (sub_pos.mpr hl) (sub_pos.mpr hu)
+  obtain ⟨e,he,hdecide⟩ := roundReleaseInterval_eventual fmt _ hw
   let tol := e/(|(scale : ℝ)|+1)
-  have ht : 0 < tol := div_pos he0 (by positivity)
+  have ht : 0 < tol := div_pos he (by positivity)
   obtain ⟨n,hn⟩ := prefix_width_eventually tol ht
-  refine ⟨n,fun p hp hlen hnone => ?_⟩
+  refine ⟨n,fun p hp hlen => ?_⟩
   have h := affineBounds location scale p w hp
   have hwidth := affineWidth location scale p
   have hsmall := hn p hlen
@@ -172,25 +195,7 @@ theorem affineDecision_eventual (fmt : ReleaseFormat) (location scale : Rat) (w 
   have hprod := mul_le_mul_of_nonneg_left hsmall.le (abs_nonneg (scale : ℝ))
   have hs : (affineUpper location scale p : ℝ) -
       (affineLower location scale p : ℝ) < e := by nlinarith [heq,ht]
-  have hleft : l ≤ (affineLower location scale p : ℝ) := by
-    have := min_le_left (y-l) (u-y)
-    change (affineLower location scale p : ℝ) ≤ y ∧ y ≤ (affineUpper location scale p : ℝ) at h
-    linarith
-  have hright : (affineUpper location scale p : ℝ) ≤ u := by
-    have := min_le_right (y-l) (u-y)
-    change (affineLower location scale p : ℝ) ≤ y ∧ y ≤ (affineUpper location scale p : ℝ) at h
-    linarith
-  have heq' : releaseReal fmt (affineLower location scale p : ℝ) =
-      releaseReal fmt (affineUpper location scale p : ℝ) :=
-    le_antisymm (releaseReal_mono fmt (h.1.trans h.2))
-      ((releaseReal_mono fmt hright).trans (he.symm.le.trans (releaseReal_mono fmt hleft)))
-  have hword := roundRelease_eq_of_real_eq fmt _ _ heq'
-  unfold affineDecision roundReleaseInterval at hnone
-  change (if roundRelease fmt (affineLower location scale p) =
-      roundRelease fmt (affineUpper location scale p) then
-      some (roundRelease fmt (affineLower location scale p)) else none) = none at hnone
-  rw [ite_eq_left hword] at hnone
-  contradiction
+  exact hdecide _ _ h.1 h.2 hs
 
 /-- Every latent point away from the rounding boundaries has a finite
     successful entropy trace. The exceptional set has measure zero for
