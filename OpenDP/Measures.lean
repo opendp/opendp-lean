@@ -1779,78 +1779,85 @@ theorem Law.HockeyStickLE.product (p q : Law A) (u v : Law B)
       tsum_le_tsum hstep₂
     _ = _ := by rw [tsum_prod']
 
-/-- Independent products retain the clipped good mass in the cross terms. -/
+/-- The clipped sublaw retains at least the complementary slack mass. -/
+private theorem clipped_mass (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (c k : ℝ≥0∞) (hc : c ≠ ∞)
+    (h : ∀ event, p.mass event ≤ c*q.mass event+k) :
+    1-k ≤ ∑' x, min (p x) (c*q x) := by
+  let u : Law A := fun x => min (p x) (c*q x)
+  have hu : (∑' x,u x) ≤ 1 :=
+    (tsum_le_tsum (fun x => min_le_left (p x) (c*q x))).trans hp.le
+  have he := sum_dominated_residual p u
+    (ne_top_of_le_ne_top (by simp) hu) (fun x => min_le_left _ _)
+  have hsub (x : A) : p x-u x = p x-c*q x := by
+    dsimp [u]
+    rcases le_total (p x) (c*q x) with h | h
+    · rw [min_eq_left h,tsub_self,tsub_eq_zero_of_le h]
+    · rw [min_eq_right h]
+  simp only [hsub] at he
+  rw [show (∑' x,p x) = 1 from hp] at he
+  have hb := hockeyStick_le p q hq c k hc h
+  rw [he] at hb
+  apply tsub_le_iff_right.mpr
+  exact (tsub_le_iff_right.mp hb).trans_eq (add_comm _ _)
+
+/-- The product of the two clipped sublaws retains the product of their
+    complementary slack masses. Only its residual mass is exceptional. -/
 private theorem hockeyStick_product (p q : Law A) (r s : Law B)
     (hp : p.IsProbability) (hq : q.IsProbability)
     (hr : r.IsProbability) (hs : s.IsProbability)
-    (c d k l : ℝ≥0∞) (hc : c ≠ ∞) (hd : d ≠ ∞)
-    (hk : k ≤ 1) (hl : l ≤ 1)
-    (h1 : ∀ event, p.mass event ≤ c*q.mass event+k)
-    (h2 : ∀ event, r.mass event ≤ d*s.mass event+l) (event : A × B → Bool) :
-    (p.product r).mass event ≤ (c*d)*(q.product s).mass event+(k+(1-k)*l) := by
-  let u (x : A) := min (p x) (c*q x)
-  let v (y : B) := min (r y) (d*s y)
-  let ep (x : A) := p x-c*q x
-  let er (y : B) := r y-d*s y
-  have splitMin (a b : ℝ≥0∞) : a = min a b+(a-b) := by
-    rcases le_total a b with hab | hba
-    · rw [min_eq_left hab,tsub_eq_zero_of_le hab,add_zero]
-    · rw [min_eq_right hba,add_comm,tsub_add_cancel_of_le hba]
-  have point (x : A) (y : B) : p x*r y ≤
-      (c*d)*(q x*s y)+(ep x*r y+u x*er y) := by
+    (c d : ℝ≥0∞) (k l : Rat) (hc : c ≠ ∞) (hd : d ≠ ∞)
+    (hk : 0 ≤ k) (hk1 : k ≤ 1) (hl : 0 ≤ l) (hl1 : l ≤ 1)
+    (h1 : ∀ event, p.mass event ≤ c*q.mass event+slack k)
+    (h2 : ∀ event, r.mass event ≤ d*s.mass event+slack l) (event : A × B → Bool) :
+    (p.product r).mass event ≤ (c*d)*(q.product s).mass event+slack (productSlack k l) := by
+  let u : Law A := fun x => min (p x) (c*q x)
+  let v : Law B := fun y => min (r y) (d*s y)
+  let g := u.product v
+  let w := p.product r
+  have hw := Law.product_probability p r hp hr
+  have hdom (z : A × B) : g z ≤ w z :=
+    mul_le_mul' (min_le_left _ _) (min_le_left _ _)
+  have hbound (z : A × B) : g z ≤ (c*d)*(q.product s) z := by
+    change u z.1*v z.2 ≤ _
     calc
-      _ = (u x+ep x)*r y := by rw [← show p x = u x+ep x from splitMin _ _]
-      _ = u x*v y+(ep x*r y+u x*er y) := by
-        rw [add_mul,show u x*r y = u x*v y+u x*er y from by
-          rw [← mul_add,← show r y = v y+er y from splitMin _ _]]
-        ac_rfl
-      _ ≤ (c*q x)*(d*s y)+(ep x*r y+u x*er y) :=
-        add_le_add (mul_le_mul' (min_le_right _ _) (min_le_right _ _))
-          le_rfl
-      _ = _ := by ac_rfl
-  have hsum : (∑' x, ep x)+(∑' x, u x) = 1 := by
+      _ ≤ (c*q z.1)*(d*s z.2) := mul_le_mul' (min_le_right _ _) (min_le_right _ _)
+      _ = _ := by unfold Law.product; ac_rfl
+  have hmass : 1-slack (productSlack k l) ≤ ∑' z,g z := by
+    rw [productSlack_weight k l hk hk1 hl hl1]
+    unfold g Law.product
+    rw [tsum_prod']
+    simp only [ENNReal.tsum_mul_left,ENNReal.tsum_mul_right]
+    exact mul_le_mul' (clipped_mass p q hp hq c (slack k) hc h1)
+      (clipped_mass r s hr hs d (slack l) hd h2)
+  have hfinite : (∑' z,g z) ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) ((tsum_le_tsum hdom).trans hw.le)
+  have hsl : slack (productSlack k l) ≤ 1 := by
+    unfold slack
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (by exact_mod_cast (productSlack_bounds k l hk hk1 hl hl1).2)
+  have hres : (∑' z, (w z-g z)) ≤ slack (productSlack k l) := by
+    rw [sum_dominated_residual w g hfinite hdom,hw]
+    apply tsub_le_iff_right.mpr
     calc
-      _ = ∑' x, p x := by
-        rw [← tsum_add]
-        apply tsum_congr
-        intro x
-        exact (add_comm _ _).trans (splitMin _ _).symm
-      _ = 1 := hp
-  have hk' : k+(1-k) = 1 := by rw [add_comm,tsub_add_cancel_of_le hk]
-  have hl' : (1-l)+l = 1 := tsub_add_cancel_of_le hl
-  have hres : (∑' x, ep x)+(∑' x, u x)*(∑' y, er y) ≤ k+(1-k)*l := by
-    calc
-      _ ≤ (∑' x, ep x)+(∑' x, u x)*l :=
-        add_le_add le_rfl (mul_le_mul' le_rfl (hockeyStick_le r s hs d l hd h2))
-      _ = (∑' x, ep x)*(1-l)+l := by
-        calc
-          _ = (∑' x, ep x)*(1-l)+((∑' x, ep x)+(∑' x, u x))*l := by
-            rw [add_mul,← add_assoc,← mul_add,hl',mul_one]
-          _ = _ := by rw [hsum,one_mul]
-      _ ≤ k*(1-l)+l :=
-        add_le_add (mul_le_mul' (hockeyStick_le p q hq c k hc h1) le_rfl) le_rfl
-      _ = k+(1-k)*l := by
-        calc
-          _ = k*(1-l)+(k+(1-k))*l := by rw [hk',one_mul]
-          _ = _ := by rw [add_mul,← add_assoc,← mul_add,hl',mul_one]
+      1 = (1-slack (productSlack k l))+slack (productSlack k l) :=
+        (tsub_add_cancel_of_le hsl).symm
+      _ = slack (productSlack k l)+(1-slack (productSlack k l)) := add_comm _ _
+      _ ≤ _ := add_le_add_right hmass _
   calc
-    _ ≤ ∑' ab : A × B, ((c*d)*(if event ab then q ab.1*s ab.2 else 0)+
-        (ep ab.1*r ab.2+u ab.1*er ab.2)) := by
+    _ ≤ ∑' z : A × B, ((c*d)*(if event z then (q.product s) z else 0)+(w z-g z)) := by
       unfold Law.mass
       apply tsum_le_tsum
-      intro ab
-      cases he : event ab
-      · simp [he]
-      · simpa [he,Law.product] using point ab.1 ab.2
-    _ = (c*d)*(q.product s).mass event+
-        ((∑' x, ep x)*(∑' y, r y)+(∑' x, u x)*(∑' y, er y)) := by
-      rw [tsum_add,ENNReal.tsum_mul_left,tsum_add]
-      congr 1
-      congr 1 <;> rw [tsum_prod'] <;>
-        simp only [ENNReal.tsum_mul_left,ENNReal.tsum_mul_right]
-    _ ≤ _ := by
-      rw [hr,mul_one]
-      exact add_le_add le_rfl hres
+      intro z
+      cases hz : event z
+      · simp [hz]
+      · simp only [hz,ite_true]
+        calc
+          w z = g z+(w z-g z) := by rw [add_comm,tsub_add_cancel_of_le (hdom z)]
+          _ ≤ _ := add_le_add (hbound z) le_rfl
+    _ = (c*d)*(q.product s).mass event+(∑' z, (w z-g z)) := by
+      rw [tsum_add,ENNReal.tsum_mul_left] <;> rfl
+    _ ≤ _ := add_le_add le_rfl hres
 
 def ApproxDP.product (b c : ApproxDP) : Option ApproxDP := do
   let e ← Model.toRat? b.epsilon
@@ -1886,12 +1893,7 @@ theorem ApproxDP.product_sound (b c out : ApproxDP) (p q : Law A) (r s : Law B)
       have hb1 : b.delta ≤ 1 := hb.2.2.2.1
       have hc0 : 0 ≤ c.delta := hc.2.2.1
       have hc1 : c.delta ≤ 1 := hc.2.2.2.1
-      have hd0 : 0 ≤ productSlack b.delta c.delta := by
-        unfold productSlack
-        nlinarith [mul_nonneg hb0 (sub_nonneg.mpr hc1)]
-      have hd1 : productSlack b.delta c.delta ≤ 1 := by
-        unfold productSlack
-        nlinarith [mul_nonneg (sub_nonneg.mpr hb1) (sub_nonneg.mpr hc1)]
+      obtain ⟨hd0,hd1⟩ := productSlack_bounds b.delta c.delta hb0 hb1 hc0 hc1
       refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),
         (show (0 : EReal) ≤ (((e+f : Rat) : ℝ) : EReal) by
           exact_mod_cast add_nonneg he0 hf0).trans (Numerics.roundUp_sound _),
@@ -1901,28 +1903,11 @@ theorem ApproxDP.product_sound (b c out : ApproxDP) (p q : Law A) (r s : Law B)
         exact_mod_cast (Numerics.roundUp_sound (e+f)).trans ht
       have h := hockeyStick_product p q r s hp hq hr hs
         (ENNReal.ofReal (Real.exp (e : ℝ))) (ENNReal.ofReal (Real.exp (f : ℝ)))
-        (slack b.delta) (slack c.delta) (by simp) (by simp)
-        (by simpa [slack] using ENNReal.ofReal_le_ofReal (show (b.delta : ℝ) ≤ 1 by exact_mod_cast hb1))
-        (by simpa [slack] using ENNReal.ofReal_le_ofReal (show (c.delta : ℝ) ≤ 1 by exact_mod_cast hc1))
+        b.delta c.delta (by simp) (by simp) hb0 hb1 hc0 hc1
         (hb.2.2.2.2 e hE.le) (hc.2.2.2.2 f hF.le) event
       rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add] at h
       have hexp : Real.exp ((e : ℝ)+(f : ℝ)) ≤ Real.exp t :=
         Real.exp_le_exp.mpr (by exact_mod_cast ht')
-      have hslack : slack b.delta+(1-slack b.delta)*slack c.delta =
-          slack (productSlack b.delta c.delta) := by
-        unfold slack
-        have hb' : 0 ≤ (b.delta : ℝ) := by exact_mod_cast hb0
-        have hc' : 0 ≤ (c.delta : ℝ) := by exact_mod_cast hc0
-        have hb1' : (b.delta : ℝ) ≤ 1 := by exact_mod_cast hb1
-        have hsub : 1-ENNReal.ofReal (b.delta : ℝ) = ENNReal.ofReal (1-(b.delta : ℝ)) := by
-          rw [ENNReal.ofReal_sub _ hb',ENNReal.ofReal_one]
-        rw [hsub,← ENNReal.ofReal_mul (sub_nonneg.mpr hb1'),
-          ← ENNReal.ofReal_add hb' (mul_nonneg (sub_nonneg.mpr hb1') hc')]
-        congr 1
-        unfold productSlack
-        push_cast
-        ring
-      rw [hslack] at h
       exact h.trans (add_le_add (mul_le_mul' (ENNReal.ofReal_le_ofReal hexp) le_rfl) le_rfl)
 
 /-- Changing the core relation does not change a mixture witness. -/
