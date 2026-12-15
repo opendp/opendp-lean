@@ -315,6 +315,23 @@ def PackedSpace.readMember (s : PackedSpace) (v : Value) : Except Error (Domain.
   if !s.kind.accepts s.domain x then throw .failedFunction
   return x
 
+/-- Encoding a member of the typed domain cannot introduce a native input
+    rejection. The membership decision is the one used by the proof. -/
+theorem PackedSpace.readMember_encoded (s : PackedSpace) (x : Domain.Carrier s.kind.D)
+    (hx : Domain.member s.domain x) :
+    s.readMember (.mk s.kind.code (cast s.kind.carrier_eq x)) = .ok x := by
+  have ha : s.kind.accepts s.domain x = true :=
+    @decide_eq_true _ (s.kind.domain.spec.memberDecidable s.domain x) hx
+  have hr : (Value.mk s.kind.code (cast s.kind.carrier_eq x)).read s.kind.code =
+      .ok (cast s.kind.carrier_eq x) := by
+    simp [Value.read,Value.as]
+  unfold PackedSpace.readMember
+  rw [hr]
+  change (if !s.kind.accepts s.domain
+      (cast s.kind.carrier_eq.symm (cast s.kind.carrier_eq x)) then Except.error Error.failedFunction
+    else Except.ok (cast s.kind.carrier_eq.symm (cast s.kind.carrier_eq x))) = Except.ok x
+  simp [ha]
+
 def Packed.inputSpace (p : Packed) : PackedSpace :=
   ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
 
@@ -325,6 +342,21 @@ def Packed.invoke (p : Packed) (v : Value) : Except Error Value := do
   let x ← p.inputSpace.readMember v
   let y ← p.value.eval x
   return .mk p.output.code (cast p.output.carrier_eq y)
+
+/-- A valid, encoded input to a verified transformation produces the
+    encoded typed output without an application error. The output remains
+    in the domain required by subsequent typed computations. -/
+theorem packTransformation_invoke (i o : SpaceKey) (t : i.VerifiedTrans o)
+    (x : Domain.Carrier i.D) (hx : Domain.member t.inputDomain x) :
+    (packTransformation i o t).invoke (.mk i.code (cast i.carrier_eq x)) =
+      .ok (.mk o.code (cast o.carrier_eq (t.eval x))) ∧
+    Domain.member t.outputDomain (t.eval x) := by
+  have hr := PackedSpace.readMember_encoded (packTransformation i o t).inputSpace x hx
+  change (packTransformation i o t).inputSpace.readMember (.mk i.code (cast i.carrier_eq x)) = .ok x at hr
+  refine ⟨?_,t.valid x hx⟩
+  unfold Packed.invoke
+  rw [hr]
+  rfl
 
 def Value.validScalarDistance (metric : MetricKey) : Value → Bool
   | .mk .nat x => (metric.upperExclusive.map (fun hi => decide (x < hi))).getD true
@@ -729,9 +761,28 @@ def runRelease (p : Release A) : EIO Error A := do
   let (a,_) ← p h c
   return a
 
-def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Value := do
-  let x ← EIO.ofExcept (p.inputSpace.readMember v)
-  runRelease (p.value.eval x)
+def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Value :=
+  match p.inputSpace.readMember v with
+  | .ok x => runRelease (p.value.eval x)
+  | .error e => throw e
+
+/-- Once a verified measurement's valid input has been encoded, native
+    invocation introduces no additional application-level check. The only
+    remaining effect is the buffered sampler and its entropy IO. Its law is
+    normalized on this input; normalization is not a runtime or timing bound. -/
+theorem packMeasurement_invoke (k : SpaceKey) (out : Code)
+    (m : k.VerifiedMeas out.denote) (x : Domain.Carrier k.D)
+    (hx : Domain.member m.inputDomain x) :
+    (packMeasurement k out m).invoke (.mk k.code (cast k.carrier_eq x)) =
+      runRelease (fun h c => IO.toEIO Error.ofEntropyError do
+        let (a,next) ← (m.eval x).runBuffered h c
+        return (.mk out a,next)) ∧ (m.eval x).Normalized := by
+  have hr := PackedSpace.readMember_encoded (packMeasurement k out m).inputSpace x hx
+  change (packMeasurement k out m).inputSpace.readMember (.mk k.code (cast k.carrier_eq x)) = .ok x at hr
+  refine ⟨?_,m.normalized x hx⟩
+  unfold PackedMeasurement.invoke
+  rw [hr]
+  rfl
 
 /-- The native driver depends only on public admission and an owned state.
     The state type is erased once, independently of the input carrier. -/

@@ -201,6 +201,42 @@ behavior. Invalid input rejection is not a private operation on a larger
 domain. Foreign execution adds the caller's asserted contracts to the
 trusted boundary.
 
+For verified built-in leaves, the typed input membership decision, pure
+transformation evaluation and domain-preservation proof rule out application
+errors between input validation and the encoded transformation output.
+Verified measurements lower to sampler chunks with only completion or
+suspension; the native buffered driver can fail on entropy IO. Normalization
+establishes almost-sure completion in the ideal tape law, not termination on
+every tape, a runtime bound or a proof about the OS entropy driver.
+Native pairing and list composition preserve the constituent release effects;
+a proof for the typed sampler alone does not establish an arbitrary effectful
+native computation's refinement.
+
+A release can be representable in Lean but not in a host carrier: in
+particular, unbounded natural outputs can exceed the 64-bit interchange
+range. A deterministic conversion error of an already private release is
+postprocessing (including when it occurs before returning to the host).
+This argument does not cover converting an intermediate private value before
+the verified release, or an error depending on more than the release and
+public state. Foreign functions must satisfy their asserted contracts,
+including any private failure behavior.
+
+The host input domain is additionally restricted by lossless ingress:
+Python's mathematical `Nat` descriptor, for example, accepts only values
+encodable in the 64-bit native input ABI in its host membership test.
+Rejecting a larger mathematical natural before noise addition is not
+postprocessing. The typed Lean law does not certify the observable input
+rejection across that representability boundary.
+
+Private candidate selection is different from final-release decoding.
+A score conversion, shape check or materialized callback may fail during
+a trial, before the final selected output. Failure that depends solely on
+a child release can potentially be accounted for as a distinguished
+candidate (ranked above successful values for maximum selection, or
+immediately accepted for threshold selection). This requires a refinement
+of the actual selection outcome law, including errors and tie behavior.
+A guarantee for successful selected outputs alone is insufficient.
+
 Native callers must initialize once before concurrent use and attach and
 detach foreign threads. Returned handles are owned; input handles are
 borrowed. Retain an independent reference before sharing ownership, and
