@@ -458,30 +458,93 @@ theorem momentCenteredGramExact_split {A : Type} {p : Nat}
     momentCenteredGramExact f xs false a b + momentCenteredGramExact f xs true a b =
       (xs.map (fun x => f x a*f x b)).sum := by
   rw [momentCenteredGramExact_eq_mode,momentCenteredGramExact_eq_mode,momentListMap_sum]
-  let w (_ : Fin xs.length) : Rat := 1
-  let x (i : Fin xs.length) (j : Fin p) := f xs[i.val] j
-  let ma := momentWeightedMean w x a
-  let mb := momentWeightedMean w x b
-  have ha : (∑ i, w i)*ma = ∑ i, w i*x i a :=
-    momentWeightedMean_mass_mul w x (fun _ => by decide) a
-  have hb : (∑ i, w i)*mb = ∑ i, w i*x i b :=
-    momentWeightedMean_mass_mul w x (fun _ => by decide) b
-  change (∑ i, w i*(x i a-ma)*(x i b-mb)) +
-    (∑ i, w i*ma*mb) = ∑ i, x i a*x i b
-  rw [← Finset.sum_add_distrib]
-  calc
-    _ = ∑ i, (x i a*x i b-(w i*x i a)*mb-(w i*x i b)*ma+
-        2*w i*ma*mb) := by
-      apply Finset.sum_congr rfl
-      intro i _
-      change 1*(x i a-ma)*(x i b-mb)+1*ma*mb = _
-      simp only [w,one_mul]
-      ring
-    _ = _ := by
-      simp only [Finset.sum_add_distrib,Finset.sum_sub_distrib,
-        ← Finset.sum_mul,← Finset.mul_sum]
-      rw [← ha,← hb]
-      ring
+  simp only [Bool.false_eq_true,ite_false,ite_true]
+  simpa only [momentModeGram,momentModeCross,one_mul] using
+    momentWeightedCenter_gram_split (fun _ : Fin xs.length => 1)
+      (fun i k => f xs[i.val] k) (fun _ => by decide) a b
+
+/-- Conceptual rows for the two leaf-local modes, used only in the ideal
+    geometry. The native kernel pools per-leaf Grams directly. -/
+def momentNestedModeRows {A : Type} {p : Nat} (f : A → Fin p → Rat)
+    (leaves : List (List A)) (between : Bool) : List (Fin p → Rat) :=
+  leaves.flatMap fun xs => xs.map fun x i =>
+    let mu := momentOccupiedMeanExact (fun y => f y i) xs
+    if between then mu else f x i-mu
+
+theorem momentNestedModeRows_length {A : Type} {p : Nat} (f : A → Fin p → Rat)
+    (leaves : List (List A)) (between : Bool) :
+    (momentNestedModeRows f leaves between).length = leaves.flatten.length := by
+  induction leaves with
+  | nil => rfl
+  | cons xs leaves ih =>
+    change (xs.map _ ++ momentNestedModeRows f leaves between).length =
+      (xs ++ leaves.flatten).length
+    simp only [List.length_append,List.length_map,ih]
+
+theorem momentNestedModeRows_gram {A : Type} {p : Nat} (f : A → Fin p → Rat)
+    (leaves : List (List A)) (between : Bool) (a b : Fin p) :
+    ((momentNestedModeRows f leaves between).map (fun z => z a*z b)).sum =
+      (leaves.map (fun xs => momentCenteredGramExact f xs between a b)).sum := by
+  induction leaves with
+  | nil => rfl
+  | cons xs leaves ih =>
+    change ((xs.map _ ++ momentNestedModeRows f leaves between).map
+      (fun z : Fin p → Rat => z a*z b)).sum =
+      momentCenteredGramExact f xs between a b +
+        (leaves.map (fun xs => momentCenteredGramExact f xs between a b)).sum
+    rw [List.map_append,List.sum_append,ih]
+    simp only [List.map_map,Function.comp_def,momentCenteredGramExact]
+
+theorem momentOccupiedMeanExact_mass_mul {A : Type} {p : Nat}
+    (f : A → Fin p → Rat) (xs : List A) (a : Fin p) :
+    (xs.length : Rat)*momentOccupiedMeanExact (fun x => f x a) xs =
+      (xs.map (fun x => f x a)).sum := by
+  rw [momentOccupiedMeanExact_eq_weighted,momentListMap_sum]
+  simpa using momentWeightedMean_mass_mul (fun _ : Fin xs.length => (1 : Rat))
+    (fun i j => f xs[i.val] j) (fun _ => by decide) a
+
+/-- Repeating exact leaf means conceptually preserves the first moments,
+    even when leaves have unequal lengths or are empty. -/
+theorem momentNestedMeanRows_sum {A : Type} {p : Nat} (f : A → Fin p → Rat)
+    (leaves : List (List A)) (a : Fin p) :
+    ((momentNestedModeRows f leaves true).map (fun z => z a)).sum =
+      (leaves.flatten.map (fun x => f x a)).sum := by
+  induction leaves with
+  | nil => rfl
+  | cons xs leaves ih =>
+    change ((xs.map _ ++ momentNestedModeRows f leaves true).map (fun z : Fin p → Rat => z a)).sum =
+      ((xs ++ leaves.flatten).map (fun x => f x a)).sum
+    rw [List.map_append,List.map_append,List.sum_append,List.sum_append,ih]
+    congr 1
+    rw [List.map_map]
+    change (xs.map (fun _ => momentOccupiedMeanExact (fun y => f y a) xs)).sum = _
+    rw [momentListMap_sum]
+    simpa [nsmul_eq_mul] using momentOccupiedMeanExact_mass_mul f xs a
+
+theorem momentNestedMeanRows_mean {A : Type} {p : Nat} (f : A → Fin p → Rat)
+    (leaves : List (List A)) (a : Fin p) :
+    momentOccupiedMeanExact (fun z => z a) (momentNestedModeRows f leaves true) =
+      momentOccupiedMeanExact (fun x => f x a) leaves.flatten := by
+  unfold momentOccupiedMeanExact
+  rw [momentNestedMeanRows_sum,momentNestedModeRows_length]
+
+/-- The three-mode exact statistic evaluated by pooled leaf Grams and
+    the outer mean Gram. The middle mode is an ordinary centered Gram
+    of the conceptual mass-weighted leaf mean rows. -/
+theorem momentNestedListBetweenGram_eq {A : Type} {p : Nat} (f : A → Fin p → Rat)
+    (leaves : List (List A)) (a b : Fin p) :
+    (leaves.map (fun xs => momentCenteredGramExact f xs true a b)).sum -
+      momentCenteredGramExact f leaves.flatten true a b =
+      momentCenteredGramExact (fun z => z) (momentNestedModeRows f leaves true) false a b := by
+  have houter : momentCenteredGramExact (fun z => z) (momentNestedModeRows f leaves true)
+      true a b = momentCenteredGramExact f leaves.flatten true a b := by
+    simp only [momentCenteredGramExact,ite_true,momentNestedMeanRows_mean]
+    rw [momentListMap_sum,momentListMap_sum]
+    simp [momentNestedModeRows_length]
+  have h := momentCenteredGramExact_split (fun z => z)
+    (momentNestedModeRows f leaves true) a b
+  rw [houter,momentNestedModeRows_gram] at h
+  linarith only [h]
 
 /-- The mean Gram changes by the outer product of the inserted row
     minus the rank-one within-scatter update. -/
