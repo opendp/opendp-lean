@@ -72,6 +72,54 @@ theorem ApproxDPBound.bind (e f d k : Rat) (p q : Law A) (u v : A → Law B)
     ring
   rwa [hslack] at hb
 
+/-- Public admission needs only a relation on transcript laws, its
+    deterministic stopping case, and its conditional bind rule. Rejection
+    preserves the state and requires no private composition step. -/
+theorem budgetProtocol_run_relation (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (admit : R → Q → Option R) (initial : R)
+    (valid : R → Prop)
+    (rel : R → Law (History Q (Option A)) → Law (History Q (Option A)) → Prop)
+    (x y : X)
+    (hstop : ∀ r, valid r → ∀ h, rel r (Law.dirac h) (Law.dirac h))
+    (hcharge : ∀ r q next, valid r → admit r q = some next →
+      valid next ∧ ∀ f g : A → Law (History Q (Option A)),
+        (∀ a, (f a).IsProbability) → (∀ a, (g a).IsProbability) →
+        (∀ a, rel next (f a) (g a)) →
+        rel r ((reply x q).bind f) ((reply y q).bind g))
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : R) (hr : valid r) (history : History Q (Option A)) :
+    rel r ((budgetProtocol reply hreply admit initial).run x analyst n r history)
+      ((budgetProtocol reply hreply admit initial).run y analyst n r history) := by
+  let p := budgetProtocol reply hreply admit initial
+  induction n generalizing r history with
+  | zero => exact hstop r hr history
+  | succ n ih =>
+    change rel r
+      (match analyst history with
+       | none => Law.dirac history
+       | some q => (p.step x r q).bind fun (next,a) =>
+          p.run x analyst n next ((q,a)::history))
+      (match analyst history with
+       | none => Law.dirac history
+       | some q => (p.step y r q).bind fun (next,a) =>
+          p.run y analyst n next ((q,a)::history))
+    dsimp only [p]
+    cases hq : analyst history with
+    | none => exact hstop r hr history
+    | some q =>
+      cases hc : admit r q with
+      | none =>
+        simp only [budgetProtocol,hc,Law.dirac_bind]
+        exact ih r hr ((q,none)::history)
+      | some next =>
+        simp only [budgetProtocol,hc,Law.push_bind]
+        obtain ⟨hn,hbind⟩ := hcharge r q next hr hc
+        exact hbind _ _
+          (fun a => p.run_probability x analyst n next ((q,some a)::history))
+          (fun a => p.run_probability y analyst n next ((q,some a)::history))
+          (fun a => ih next hn ((q,some a)::history))
+
 /-- A deterministic public admission transition is sufficient for an
     approximate-DP transcript bound with remaining scalar budgets. -/
 theorem budgetProtocol_run_approxDP (reply : X → Q → Law A)
@@ -89,43 +137,21 @@ theorem budgetProtocol_run_approxDP (reply : X → Q → Law A)
     ApproxDPBound (eps r) (delta r)
       ((budgetProtocol reply hreply admit initial).run x analyst n r history)
       ((budgetProtocol reply hreply admit initial).run y analyst n r history) := by
-  let p := budgetProtocol reply hreply admit initial
   have stop (r : R) (hr : valid r) (h : History Q (Option A)) :
       ApproxDPBound (eps r) (delta r) (Law.dirac h) (Law.dirac h) := by
     apply ApproxDPBound.weaken 0 0 _ _ _ _ _ (hv r hr).1 (hv r hr).2.1
     intro event
     simp [slack]
-  induction n generalizing r history with
-  | zero => exact stop r hr history
-  | succ n ih =>
-    change ApproxDPBound (eps r) (delta r)
-      (match analyst history with
-       | none => Law.dirac history
-       | some q => (p.step x r q).bind fun (next,a) =>
-          p.run x analyst n next ((q,a)::history))
-      (match analyst history with
-       | none => Law.dirac history
-       | some q => (p.step y r q).bind fun (next,a) =>
-          p.run y analyst n next ((q,a)::history))
-    dsimp only [p]
-    cases hq : analyst history with
-    | none => exact stop r hr history
-    | some q =>
-      cases hc : admit r q with
-      | none =>
-        simp only [budgetProtocol,hc,Law.dirac_bind]
-        exact ih r hr ((q,none)::history)
-      | some next =>
-        simp only [budgetProtocol,hc,Law.push_bind]
-        obtain ⟨e,d,hn,hd,hd1,hb,he,hsl⟩ := hcharge r q next hr hc
-        let f := fun a => p.run x analyst n next ((q,some a)::history)
-        let g := fun a => p.run y analyst n next ((q,some a)::history)
-        have h := ApproxDPBound.bind e (eps next) d (delta next)
-          (reply x q) (reply y q) f g (hreply x q) (hreply y q)
-          (fun a => p.run_probability x analyst n next ((q,some a)::history))
-          hd hd1 (hv next hn).2.1 (hv next hn).2.2 hb
-          (fun a => ih next hn ((q,some a)::history))
-        exact ApproxDPBound.weaken _ _ _ _ _ _ h he hsl
+  apply budgetProtocol_run_relation reply hreply admit initial valid
+    (fun r => ApproxDPBound (eps r) (delta r)) x y stop _ analyst n r hr history
+  intro r q next hr hc
+  obtain ⟨e,d,hn,hd,hd1,hb,he,hsl⟩ := hcharge r q next hr hc
+  refine ⟨hn,?_⟩
+  intro f g hf _ hk
+  have h := ApproxDPBound.bind e (eps next) d (delta next)
+    (reply x q) (reply y q) f g (hreply x q) (hreply y q) hf
+    hd hd1 (hv next hn).2.1 (hv next hn).2.2 hb hk
+  exact ApproxDPBound.weaken _ _ _ _ _ _ h he hsl
 
 /-- Exact DP is the zero-slack case of the sequential budget invariant. -/
 theorem budgetProtocol_run_pureDP (reply : X → Q → Law A)

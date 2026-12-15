@@ -66,52 +66,36 @@ theorem fixedSlots_run_bound (g : Grid) (reply : X → Q → Law A)
       ((fixedSlotProtocol reply hreply admit slots).run x analyst n s history)
       ((fixedSlotProtocol reply hreply admit slots).run y analyst n s history)
       ((composeSlots g s).law false) ((composeSlots g s).law true) := by
-  let p := fixedSlotProtocol reply hreply admit slots
   have stop (s : List (State g)) (hs : ∀ a ∈ s, a.Valid) (h : History Q (Option A)) :
       Law.HockeyStickLE (Law.dirac h) (Law.dirac h)
         ((composeSlots g s).law false) ((composeSlots g s).law true) :=
     dirac_domination h _ _ ((composeSlots g s).law_probability (composeSlots_valid g s hs) false)
       ((composeSlots g s).law_probability (composeSlots_valid g s hs) true)
-  induction n generalizing s history with
-  | zero => exact stop s hs history
-  | succ n ih =>
-    change Law.HockeyStickLE
-      (match analyst history with
-        | none => Law.dirac history
-        | some q => (p.step x s q).bind fun (next,a) =>
-            p.run x analyst n next ((q,a)::history))
-      (match analyst history with
-        | none => Law.dirac history
-        | some q => (p.step y s q).bind fun (next,a) =>
-            p.run y analyst n next ((q,a)::history))
-      _ _
-    cases hq : analyst history with
-    | none => exact stop s hs history
-    | some q =>
-      cases s with
-      | nil =>
-        simp only [p,fixedSlotProtocol,budgetProtocol,fixedSlotCharge,Law.dirac_bind]
-        exact ih [] hs ((q,none)::history)
-      | cons a rest =>
-        cases ha : admit a q with
-        | false =>
-          simp only [p,fixedSlotProtocol,budgetProtocol,fixedSlotCharge,ha,Bool.false_eq_true,ite_false,Law.dirac_bind]
-          exact ih (a::rest) hs ((q,none)::history)
-        | true =>
-          simp only [p,fixedSlotProtocol,budgetProtocol,fixedSlotCharge,ha,ite_true,Law.push_bind]
-          have hrest : ∀ b ∈ rest, b.Valid := fun b hb => hs b (by simp [hb])
-          let b := composeSlots g rest
-          have hb := composeSlots_valid g rest hrest
-          have hv := hs a (by simp)
-          have h := Law.HockeyStickLE.bind (reply x q) (reply y q)
-            (a.law false) (a.law true)
-            (fun z => p.run x analyst n rest ((q,some z)::history))
-            (fun z => p.run y analyst n rest ((q,some z)::history))
-            (b.law false) (b.law true) (hreply x q) (hreply y q)
-            (b.law_probability hb false) (b.law_probability hb true)
-            (hcost a q ha) (fun z => ih rest hrest ((q,some z)::history))
-          intro c hc
-          exact (h c hc).trans (a.compose_sound b hv hb c hc)
+  apply budgetProtocol_run_relation reply hreply (fixedSlotCharge admit) slots
+    (fun s => ∀ a ∈ s, a.Valid)
+    (fun s p q => Law.HockeyStickLE p q ((composeSlots g s).law false)
+      ((composeSlots g s).law true)) x y stop _ analyst n s hs history
+  intro s q next hs hc
+  cases s with
+  | nil => simp [fixedSlotCharge] at hc
+  | cons a rest =>
+    by_cases ha : admit a q = true
+    · have hn : rest = next := by simpa [fixedSlotCharge,ha] using hc
+      subst next
+      have hrest : ∀ b ∈ rest, b.Valid := fun b hb => hs b (by simp [hb])
+      refine ⟨hrest,?_⟩
+      intro f u _ _ hk
+      let b := composeSlots g rest
+      have hb := composeSlots_valid g rest hrest
+      have hv := hs a (by simp)
+      have h := Law.HockeyStickLE.bind (reply x q) (reply y q)
+        (a.law false) (a.law true) f u
+        (b.law false) (b.law true) (hreply x q) (hreply y q)
+        (b.law_probability hb false) (b.law_probability hb true)
+        (hcost a q ha) hk
+      intro c hc
+      exact (h c hc).trans (a.compose_sound b hv hb c hc)
+    · simp [fixedSlotCharge,ha] at hc
 
 theorem fixedSlots_view_bound (g : Grid) (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)

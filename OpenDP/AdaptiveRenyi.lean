@@ -142,7 +142,6 @@ theorem budgetProtocol_run_indexedMixture (reply : X → Q → Law A)
     IndexedMomentMixture orders (exponent r) (delta r)
       ((budgetProtocol reply hreply admit initial).run x analyst n r history)
       ((budgetProtocol reply hreply admit initial).run y analyst n r history) := by
-  let p := budgetProtocol reply hreply admit initial
   have stop (r : R) (hr : valid r) (h : History Q (Option A)) :
       IndexedMomentMixture orders (exponent r) (delta r) (Law.dirac h) (Law.dirac h) := by
     have hzero : IndexedMomentMixture orders (exponent r) 0 (Law.dirac h) (Law.dirac h) := by
@@ -152,48 +151,24 @@ theorem budgetProtocol_run_indexedMixture (reply : X → Q → Law A)
       simpa using ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr ((hv r hr).1 i))
     exact WithMixture.weakenSlack _ _ _ _ _ hzero (Law.dirac_probability h)
       (Law.dirac_probability h) (hv r hr).2.1 (hv r hr).2.2
-  induction n generalizing r history with
-  | zero => exact stop r hr history
-  | succ n ih =>
-    change IndexedMomentMixture orders (exponent r) (delta r)
-      (match analyst history with
-       | none => Law.dirac history
-       | some q => (p.step x r q).bind fun (next,a) =>
-          p.run x analyst n next ((q,a)::history))
-      (match analyst history with
-       | none => Law.dirac history
-       | some q => (p.step y r q).bind fun (next,a) =>
-          p.run y analyst n next ((q,a)::history))
-    dsimp only [p]
-    cases hq : analyst history with
-    | none => exact stop r hr history
-    | some q =>
-      cases hc : admit r q with
-      | none =>
-        simp only [budgetProtocol,hc,Law.dirac_bind]
-        exact ih r hr ((q,none)::history)
-      | some next =>
-        simp only [budgetProtocol,hc,Law.push_bind]
-        obtain ⟨e,d,hn,hb,hcost,hdelta⟩ := hcharge r q next hr hc
-        let f := fun a => p.run x analyst n next ((q,some a)::history)
-        let g := fun a => p.run y analyst n next ((q,some a)::history)
-        have hf : ∀ a, (f a).IsProbability := fun a =>
-          p.run_probability x analyst n next ((q,some a)::history)
-        have hg : ∀ a, (g a).IsProbability := fun a =>
-          p.run_probability y analyst n next ((q,some a)::history)
-        have h : IndexedMomentMixture orders (exponent r) (productSlack d (delta next))
-            ((reply x q).bind f) ((reply y q).bind g) := by
-          apply WithMixture.bind d (delta next) _ _ f g _ _ _ hb
-            (fun a => ih next hn ((q,some a)::history))
-            (hreply x q) (hreply y q) hf hg (hv next hn).2.1 (hv next hn).2.2
-          intro pg qg fg gg hpg hqg hfg hgg hm hk i
-          apply (renyiMoment_bind_le pg qg fg gg hpg hqg hfg hgg (orders i) (ha i) _ _
-            (hm i) (fun z => hk z i)).trans
-          rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-          exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (hcost i))
-        exact WithMixture.weakenSlack _ _ _ _ _ h
-          (Law.bind_probability _ _ (hreply x q) hf)
-          (Law.bind_probability _ _ (hreply y q) hg) hdelta (hv r hr).2.2
+  apply budgetProtocol_run_relation reply hreply admit initial valid
+    (fun r => IndexedMomentMixture orders (exponent r) (delta r)) x y stop _ analyst n r hr history
+  intro r q next hr hc
+  obtain ⟨e,d,hn,hb,hcost,hdelta⟩ := hcharge r q next hr hc
+  refine ⟨hn,?_⟩
+  intro f g hf hg hk
+  have h : IndexedMomentMixture orders (exponent r) (productSlack d (delta next))
+      ((reply x q).bind f) ((reply y q).bind g) := by
+    apply WithMixture.bind d (delta next) _ _ f g _ _ _ hb hk
+      (hreply x q) (hreply y q) hf hg (hv next hn).2.1 (hv next hn).2.2
+    intro pg qg fg gg hpg hqg hfg hgg hm hk i
+    apply (renyiMoment_bind_le pg qg fg gg hpg hqg hfg hgg (orders i) (ha i) _ _
+      (hm i) (fun z => hk z i)).trans
+    rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+    exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (hcost i))
+  exact WithMixture.weakenSlack _ _ _ _ _ h
+    (Law.bind_probability _ _ (hreply x q) hf)
+    (Law.bind_probability _ _ (hreply y q) hg) hdelta (hv r hr).2.2
 
 def MomentMixture (orders : ℝ → Prop) (exponent : ℝ → ℝ) (delta : Rat)
     (p q : Law A) : Prop :=
