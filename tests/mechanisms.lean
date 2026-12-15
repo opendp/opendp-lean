@@ -1372,6 +1372,19 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
       throw (IO.userError "sparse scatter monomial has unexpected degree")
   | _ => throw (IO.userError "zero scatter coefficients were not pruned")
 
+-- Center over occupied values, including actual zero observations, but
+-- exclude duplicates and missing times. The ideal joint energy comes
+-- from the original uncentered unit rather than independent slot bounds.
+#eval show IO Unit from do
+  let d : MomentCalendarDomain := ⟨⟨#[⟨1,1,false⟩]⟩,4⟩
+  let some t := makeCalendarCenteredMoments? d 2 (field := ⟨0,by decide⟩)
+    | throw (IO.userError "occupied within scatter rejected")
+  let xs : List (Nat × Array FloatArray) :=
+    [(0,#[⟨#[0]⟩]),(1,#[⟨#[1]⟩]),(3,#[⟨#[-1]⟩]),(3,#[⟨#[1]⟩])]
+  let radius : Rat := t.map (1 : Nat)
+  unless (t.eval [xs]).data.toList == [0.5,0.5] && decide (radius < (401/100 : Rat)) do
+    throw (IO.userError "occupied within scatter or trace budget mismatch")
+
 -- Variable occupancy and duplicates are resolved within a complete
 -- privacy unit. Slot-major packing is exact and does not alter unit count.
 #eval show IO Unit from do
