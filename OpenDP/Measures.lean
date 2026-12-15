@@ -2045,6 +2045,11 @@ def PrivacyGuarantee.Holds (g : PrivacyGuarantee) (p q : Law A) : Prop :=
 
 def PrivacyGuarantee.symmetric (g : DirectionalGuarantee) : PrivacyGuarantee := ⟨g,g⟩
 
+/-- An empty guarantee certifies no privacy bound and holds for any two laws. -/
+theorem PrivacyGuarantee.empty_sound (p q : Law A) :
+    (PrivacyGuarantee.symmetric {}).Holds p q := by
+  constructor <;> repeat' first | constructor | intro b hb; contradiction
+
 def PrivacyGuarantee.pureDP (eps : Numerics.Binary64) : PrivacyGuarantee :=
   .symmetric (DirectionalGuarantee.pureDP eps)
 

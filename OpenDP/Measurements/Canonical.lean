@@ -79,7 +79,7 @@ theorem canonicalMap_sound (fmt : ReleaseFormat) (s : Constraints Rat)
           subst b
           exact hr
         all_goals intro b hb; contradiction
-    next => constructor <;> repeat' first | constructor | intro b hb; contradiction
+    next => exact PrivacyGuarantee.empty_sound _ _
 
 def makeCanonicalPositive [LE A] [FloatCarrier A] [ExactRatCast Q]
     (domain : FloatDomain A) (metric : AbsoluteDistance Q) (hn : domain.nan = false)
@@ -104,7 +104,7 @@ def makeCanonicalPositive [LE A] [FloatCarrier A] [ExactRatCast Q]
         change floatAbsoluteClose x y d at h
         cases hd : ExactRatCast.toRat? d with
         | none =>
-          constructor <;> repeat' first | constructor | intro b hb; contradiction
+          exact PrivacyGuarantee.empty_sound _ _
         | some q =>
           rw [Sampler.fastCanonicalRelease_law fmt t ht htc _ scale hscale,
             Sampler.fastCanonicalRelease_law fmt t ht htc _ scale hscale,

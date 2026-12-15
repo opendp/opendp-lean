@@ -259,7 +259,7 @@ theorem continuousLInfStaircase_sound [FloatCarrier A] [ExactRatCast Q]
   cases hq : ExactRatCast.toRat? d with
   | none =>
     simp only [continuousStaircaseMap,hq]
-    constructor <;> repeat' first | constructor | intro b hb; contradiction
+    exact PrivacyGuarantee.empty_sound _ _
   | some q =>
     rw [floatLInfClose,hq] at h
     obtain ⟨hn,hlen,hc,hb,_⟩ := h

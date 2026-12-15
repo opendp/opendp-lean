@@ -200,7 +200,7 @@ theorem continuousFloatMap_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : B
   cases hd : ExactRatCast.toRat? d with
   | none =>
     simp only [continuousFloatMap, hd]
-    constructor <;> repeat' first | constructor | intro b hb; contradiction
+    exact PrivacyGuarantee.empty_sound _ _
   | some q =>
     rw [floatAbsoluteClose,hd] at h
     obtain ⟨hq,hc,hr⟩ := h

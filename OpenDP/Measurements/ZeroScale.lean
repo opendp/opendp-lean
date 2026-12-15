@@ -49,7 +49,7 @@ def makeZeroScale [Domain D] [Metric M] [MetricSpace D M]
       exact PrivacyGuarantee.pureDP_sound _ _ _
         (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
     next =>
-      constructor <;> repeat' first | constructor | intro b hb; contradiction
+      exact PrivacyGuarantee.empty_sound _ _
 
 def makeZeroInteger [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
     (metric : AbsoluteDistance Q) : VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A :=
