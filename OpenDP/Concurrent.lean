@@ -721,7 +721,7 @@ theorem concurrent_strongMixture_of_exact (child : I → Protocol X Q A)
       ((concurrentProtocol good admit initial).view true analyst n)) :
     (concurrentProtocol child admit initial).StrongMixture x y D core :=
   Protocol.strongMixture_of_prefixDomination (concurrentProtocol child admit initial)
-    x y (concurrentProtocol good admit initial) D none core hD0 hD1
+    x y (concurrentProtocol good admit initial) D core hD0 hD1
     (concurrent_prefix_domination child good x false admit initial delta remaining valid D
       hinit hD hrange hcharge hx)
     (concurrent_prefix_domination child good y true admit initial delta remaining valid D

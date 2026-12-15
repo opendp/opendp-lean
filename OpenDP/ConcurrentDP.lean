@@ -71,8 +71,8 @@ theorem concurrentProtocol_strongMixture_of_admit (child other : I → Protocol 
       Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A)) → Prop)
     (h : (concurrentProtocol other admit initial).StrongMixture x y delta core) :
     (concurrentProtocol child admit initial).StrongMixture x y delta core := by
-  obtain ⟨hd,hd1,v,w,hw⟩ := h
-  refine ⟨hd,hd1,v,w,?_⟩
+  obtain ⟨hd,hd1,v,hw⟩ := h
+  refine ⟨hd,hd1,v,?_⟩
   intro analyst n
   rw [concurrentProtocol_view_congr_of_admit child other admit initial agree x analyst n,
     concurrentProtocol_view_congr_of_admit child other admit initial agree y analyst n]
