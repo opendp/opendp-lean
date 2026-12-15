@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Measures
+public import OpenDP.Samplers
 
 public import OpenDP.Protocols.Definitions
 

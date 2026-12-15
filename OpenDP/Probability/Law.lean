@@ -202,4 +202,35 @@ theorem Law.bind_mass (p : Law A) (f : A → Law B) (event : B → Bool) :
       intro a
       rw [ENNReal.tsum_mul_left]
 
+/-- Pointwise domination of discrete laws implies domination of every event. -/
+theorem Law.mass_le_mul (p q : Law A) (m : ℝ≥0∞)
+    (h : ∀ a, p a ≤ m * q a) (event : A → Bool) :
+    p.mass event ≤ m * q.mass event := by
+  unfold Law.mass
+  rw [← ENNReal.tsum_mul_left]
+  apply tsum_le_tsum
+  intro a
+  cases he : event a
+  · simp [he]
+  · simpa [he] using h a
+
+/-- The event formulation includes all singleton events. -/
+theorem Law.point_le_mul (p q : Law A) (m : ℝ≥0∞)
+    (h : ∀ event, p.mass event ≤ m * q.mass event) (a : A) :
+    p a ≤ m * q a := by
+  classical
+  have singleton (r : Law A) : r.mass (fun b => decide (b = a)) = r a := by
+    unfold Law.mass
+    rw [tsum_eq_single a]
+    · simp
+    · intro b hb
+      simp [hb]
+  simpa only [singleton] using h (fun b => decide (b = a))
+
+/-- Event mass under a pushforward is the mass of the preimage. -/
+theorem Law.push_mass (p : Law A) (f : A → B) (event : B → Bool) :
+    (p.push f).mass event = p.mass (event ∘ f) := by
+  have h := p.push_expectation f (fun b => if event b then 1 else 0)
+  simpa only [Law.mass,Function.comp_apply,mul_ite,mul_one,mul_zero] using h
+
 end OpenDP

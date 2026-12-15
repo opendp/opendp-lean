@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Reporting
+public import OpenDP.Samplers
 public import Mathlib.Order.TypeTags
 
 @[expose] public section

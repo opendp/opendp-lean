@@ -4,7 +4,6 @@ public import FloatLib.Floats.Formats.BinaryInterchange.DirectedSemantics.Additi
 public import Mathlib.Analysis.MeanInequalities
 public import OpenDP.Measures.Certification
 public import OpenDP.Probability.Divergence
-public import OpenDP.Samplers
 public import OpenDP.Numerics
 public meta import Mathlib.Analysis.SpecialFunctions.Pow.NNReal
 public meta import Mathlib.Probability.Distributions.Gaussian.Real
@@ -176,18 +175,6 @@ theorem GDP.push (mu : Rat) (p q : Law A) (f : A → B) (h : GDP.Holds mu p q) :
   intro test ht t hp
   rw [Law.push_expectation] at hp ⊢
   exact h.2 (test ∘ f) (fun x => ht (f x)) t hp
-
-theorem Compact.Sampler.map_law_push (p : Compact.Sampler A) (f : A → B) :
-    (Compact.Sampler.map f p).law = Law.push p.law f := by
-  classical
-  funext b
-  rw [Compact.Sampler.map,Compact.Sampler.law_bind]
-  unfold Law.push
-  apply tsum_congr
-  intro x
-  rw [Compact.Sampler.law_pure]
-  by_cases h : f x = b <;> simp [h,Ne.symm]
-
 
 theorem DirectionalGuarantee.pureDP_sound (eps : Numerics.Binary64) (p q : Law A)
     (h : MaxDivergence.Holds eps p q) :
