@@ -2,6 +2,8 @@ module
 
 public import OpenDP.Transformations.TorchCenter
 public import OpenDP.Transformations.MomentScatter
+public import OpenDP.Transformations.MomentCalendar
+public import Mathlib.Logic.Equiv.Fin.Basic
 
 @[expose] public section
 
@@ -216,5 +218,111 @@ theorem momentWithinGramExact_replacement_le {A : Type} {p : Nat}
   simp only [sub_sq,mul_assoc,Finset.sum_sub_distrib,Finset.sum_add_distrib,
     ← Finset.mul_sum]
   linarith only [h1,h2,hinner]
+
+/-- Reindex a complete square tensor in row-major order. -/
+theorem momentSquare_sum {p : Nat} (f : Fin p → Fin p → Rat) :
+    (List.ofFn (fun i : Fin (p*p) =>
+      f (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2)).sum =
+      ∑ a, ∑ b, f a b := by
+  rw [List.sum_ofFn]
+  calc
+    _ = ∑ j : Fin p × Fin p, f j.1 j.2 :=
+      finProdFinEquiv.symm.sum_comp (fun j => f j.1 j.2)
+    _ = _ := Fintype.sum_prod_type _
+
+/-- Public certificates for one occupied-unit Gram. Each unit's
+    contraction is evaluated once before the outer dataset reduction. -/
+def makeCalendarWithinMoments? (d : MomentCalendarDomain) (n : Nat)
+    (field : Fin d.row.fields.size) (fixed : Bool := false) :
+    Option (VerifiedTransformation (MomentDatasetDomain MomentCalendarDomain) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat)) := do
+  let p := (d.row.fields[field.val]'field.isLt).width
+  let R := (d.row.fields[field.val]'field.isLt).radius
+  let row (xs : Array FloatArray) (i : Fin p) :=
+    momentRowCoordinate (momentField xs field.val) i.val
+  let f (xs : Array FloatArray) (i : Fin p) := (decodeFloat (row xs i)).getD 0
+  let occupied := momentCalendarOccupied d.slots
+  let C := (d.slots : Rat)*R^2
+  let coord (xs : List (Nat × Array FloatArray)) (i : Fin (p*p)) :=
+    let j := finProdFinEquiv.symm i
+    Tensor.get2 (torchWithinGram row (occupied xs)) j.1 j.2
+  let ideal (xs : List (Nat × Array FloatArray)) (i : Fin (p*p)) :=
+    let j := finProdFinEquiv.symm i
+    momentWithinGramExact f (occupied xs) j.1 j.2
+  if hR : 0 ≤ R then
+    if h : d.slots ≤ 2^53 ∧ momentReductionFactor d.slots ≤ 1 ∧
+        momentCoordinateRange d.slots (MomentBounds.exact R) ≤ momentMaxFinite ∧
+        2*R+momentMeanError d.slots R ≤ momentMaxFinite then
+      let centered := momentCenteredBounds d.slots R
+      match hp : centered.mul? centered with
+      | none => none
+      | some prod =>
+        if hr : momentCoordinateRange d.slots prod ≤ momentMaxFinite then
+          let budget := prod.reduce d.slots
+          have hrow (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs)
+              (i : Fin (p*p)) :
+              |ideal xs i| ≤ budget.ideal ∧
+                ∃ q : Rat, decodeFloat (coord xs i) = some q ∧
+                  |q| ≤ budget.rounded ∧ |q-ideal xs i| ≤ budget.error := by
+            let j := finProdFinEquiv.symm i
+            have hc (x : Array FloatArray) (hm : x ∈ occupied xs) (a : Fin p) :
+                ∃ q : Rat, decodeFloat (row x a) = some q ∧ |q| ≤ R := by
+              have hd := momentCalendarOccupied_member d xs hx x hm
+              exact ⟨momentRowRat (momentField x field.val) a.val,
+                momentRow_decode (d.row.fields[field.val]'field.isLt)
+                  (momentField x field.val) (hd.2 field) a⟩
+            exact (torchWithinGram_bounds row (occupied xs) j.1 j.2 d.slots R hR
+              (momentCalendarOccupied_le d.slots xs) h.1 hc
+              h.2.1 h.2.2.1 h.2.2.2 prod hp hr).2
+          have htrace (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
+              (∑ i : Fin (occupied xs).length, ∑ a : Fin p,
+                (f (occupied xs)[i.val] a)^2) ≤ C := by
+            calc
+              _ ≤ ∑ _ : Fin (occupied xs).length, R^2 := by
+                apply Finset.sum_le_sum
+                intro i _
+                have hm := momentCalendarOccupied_member d xs hx (occupied xs)[i.val]
+                  (List.getElem_mem i.isLt)
+                have he := (hm.2 field).2.2.2.1
+                rw [List.sum_ofFn] at he
+                exact he
+              _ = ((occupied xs).length : Rat)*R^2 := by simp
+              _ ≤ C := by
+                apply mul_le_mul_of_nonneg_right _ (sq_nonneg R)
+                exact_mod_cast momentCalendarOccupied_le d.slots xs
+          have hC : 0 ≤ C := mul_nonneg (Nat.cast_nonneg _) (sq_nonneg _)
+          have hnorm (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
+              (List.ofFn (fun i => (ideal xs i)^2)).sum ≤ C^2 := by
+            change (List.ofFn (fun i : Fin (p*p) =>
+              (momentWithinGramExact f (occupied xs) (finProdFinEquiv.symm i).1
+                (finProdFinEquiv.symm i).2)^2)).sum ≤ C^2
+            rw [momentSquare_sum]
+            exact momentWithinGramExact_energy_le f (occupied xs) C hC (htrace xs hx)
+          have hdiam (xs ys : List (Nat × Array FloatArray))
+              (hx : Domain.member d xs) (hy : Domain.member d ys) :
+              (List.ofFn (fun i => (ideal xs i-ideal ys i)^2)).sum ≤ 2*C^2 := by
+            change (List.ofFn (fun i : Fin (p*p) =>
+              (momentWithinGramExact f (occupied xs) (finProdFinEquiv.symm i).1
+                (finProdFinEquiv.symm i).2 -
+               momentWithinGramExact f (occupied ys) (finProdFinEquiv.symm i).1
+                (finProdFinEquiv.symm i).2)^2)).sum ≤ 2*C^2
+            rw [momentSquare_sum]
+            exact momentWithinGramExact_replacement_le f (occupied xs) (occupied ys)
+              C hC (htrace xs hx) (htrace ys hy)
+          let compute (xs : List (List (Nat × Array FloatArray))) :=
+            let grams := xs.map (fun x => torchWithinGram row (occupied x))
+            torchMoments (fun g (i : Fin (p*p)) =>
+              Tensor.get2 g (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2) grams
+          have hcompute (xs : List (List (Nat × Array FloatArray))) :
+              compute xs = nativeMoments coord xs := by
+            unfold compute
+            rw [torchMoments_eq]
+            unfold nativeMoments nativeMomentCoordinate
+            simp only [List.foldl_map,coord]
+          makeBoundedMoments? d n fixed coord ideal (fun _ => budget) hrow
+            (some ⟨C^2,hnorm⟩) (some ⟨2*C^2,hdiam⟩) ⟨compute,hcompute⟩
+        else none
+    else none
+  else none
 
 end OpenDP
