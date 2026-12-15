@@ -316,17 +316,11 @@ def makeFloatListLInfStaircase [LE A] [FloatCarrier A] [ExactRatCast Q]
     (delta r rd en ed : Nat) (hd : 0 < delta) (hr : 0 < r ∧ r ≤ delta)
     (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed) :
     VerifiedMeasurement (VectorDomain (FloatDomain A)) (LInfDistance Q) (List A) :=
-  let m : VerifiedMeasurement (VectorDomain (FloatDomain A)) (LInfDistance Q)
-      (List (Model (FloatCarrier.format (A := A)).val)) := {
-    inputDomain := domain
-    inputMetric := metric
-    inputCompatible := hc
-    eval := continuousLInfStaircase delta r rd en ed hd he hed
-    map := continuousStaircaseMap delta rd en ed
-    normalized x _ := continuousLInfStaircase_normalized delta r rd en ed hd hr.1 hrd he hed x
-    private' x y d _ _ h := continuousLInfStaircase_sound delta r rd en ed hd hr.1 hrd he hed metric x y d h
-  }
-  m.postprocess (List.map FloatCarrier.decode)
+  makeCoordinateRelease domain metric hc id (List.map FloatCarrier.decode)
+    id (floatLInfClose metric) (fun _ _ _ h => h)
+    (continuousLInfStaircase delta r rd en ed hd he hed) (continuousStaircaseMap delta rd en ed)
+    (continuousLInfStaircase_normalized delta r rd en ed hd hr.1 hrd he hed)
+    (continuousLInfStaircase_sound delta r rd en ed hd hr.1 hrd he hed metric)
 
 def makeFloatVectorLInfStaircase [ExactRatCast Q]
     (domain : FloatArrayDomain) (metric : LInfDistance Q)
@@ -334,17 +328,12 @@ def makeFloatVectorLInfStaircase [ExactRatCast Q]
     (delta r rd en ed : Nat) (hd : 0 < delta) (hr : 0 < r ∧ r ≤ delta)
     (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed) :
     VerifiedMeasurement FloatArrayDomain (LInfDistance Q) FloatArray :=
-  let m : VerifiedMeasurement FloatArrayDomain (LInfDistance Q) (List (Model FloatFormat.binary64)) := {
-    inputDomain := domain
-    inputMetric := metric
-    inputCompatible := hc
-    eval x := continuousLInfStaircase delta r rd en ed hd he hed x.data.toList
-    map := continuousStaircaseMap delta rd en ed
-    normalized x _ := continuousLInfStaircase_normalized delta r rd en ed hd hr.1 hrd he hed x.data.toList
-    private' x y d _ _ h := continuousLInfStaircase_sound delta r rd en ed hd hr.1 hrd he hed metric
-      x.data.toList y.data.toList d h
-  }
-  m.postprocess (fun zs => (zs.map Numerics.toFloat).toFloatArray)
+  makeCoordinateRelease domain metric hc (fun x => x.data.toList)
+    (fun zs => (zs.map Numerics.toFloat).toFloatArray)
+    id (floatLInfClose metric) (fun _ _ _ h => h)
+    (continuousLInfStaircase delta r rd en ed hd he hed) (continuousStaircaseMap delta rd en ed)
+    (continuousLInfStaircase_normalized delta r rd en ed hd hr.1 hrd he hed)
+    (continuousLInfStaircase_sound delta r rd en ed hd hr.1 hrd he hed metric)
 
 #print axioms makeFloatListLInfStaircase
 #print axioms makeFloatVectorLInfStaircase
