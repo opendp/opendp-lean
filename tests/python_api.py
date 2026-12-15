@@ -1764,6 +1764,25 @@ assert views["full"](out) == [1., 1., 1., 1., -1., 1., -1., 1.,
 assert views["reverse"].adjoint([0, 1, 0, 0]) == views["forward"].adjoint([0, 0, 1, 0])
 assert shared.map(1) < Fraction(401, 100)
 
+# A noncontiguous subset of channels should charge only its incident
+# channels, and retain the original consumer's orientation and order.
+active_domain = dp.moments_domain([(2, 1.)]*3, max_rows=1, fixed=False)
+active_request = {"fields": (0, 1, 2), "channels": [(e,) for e in eye],
+                  "weights": [1], "partition": 1}
+data = [[[1., 0.], [0., -1.], [0., 1.]]]
+direct = dp.t.make_moments(active_domain, dp.symmetric_distance(),
+    requests=[{**active_request, "selected": [(2, 2)]}])
+assert direct(data) == [0., 0., 0., 1.]
+assert direct.map(1) < Fraction(101, 100)
+active, active_views = _compile_moment_views(active_domain, dp.symmetric_distance(),
+    consumers={"cross": [{**active_request, "selected": [(2, 0)]}],
+               "diag": [{**active_request, "selected": [(2, 2)]}]})
+out = active(data)
+assert active.output_domain.size == 8
+assert active_views["cross"](out) == [0., 0., 1., 0.]
+assert active_views["diag"](out) == direct(data)
+assert active.map(1) < Fraction(201, 100)
+
 # A three-cell crossed layout: the two mean projections overlap on
 # slot zero and do not commute. This is a public layout within one
 # complete privacy unit, not a claim about edits across shared groups.

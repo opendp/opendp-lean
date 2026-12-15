@@ -1579,7 +1579,31 @@ def _moment_request_args(request):
     return args
 
 
+def _prune_channel_moment_request(args):
+    """Restrict the PSD certificate to channels incident to released pairs."""
+    _, shape, fields, scales, nums, dens = args
+    m, l, *mask = _decode(shape)
+    pairs = [divmod(k, m) for k, enabled in enumerate(mask) if enabled]
+    active = sorted({i for pair in pairs for i in pair})
+    if not active or len(active) == m:
+        return args
+    n = len(_decode(fields))
+    blocks = [i*m+j for i in active for j in active]
+    coefficients = _decode(scales)
+    # Each factor stores its weight followed by the coefficients of each channel.
+    q = [0] + [i for t in range(l) for i in (
+        1+t*(1+m*n), *(2+t*(1+m*n)+k*n+j for k in active for j in range(n)))]
+    new_shape = [len(active), l, *(mask[k] for k in blocks)]
+    numerators, denominators = _decode(nums), _decode(dens)
+    return (8, _encode(_Code.NAT_LIST, new_shape), fields,
+            _encode(_Code.F64_ARRAY, [v for k in blocks
+                                     for v in coefficients[k*n*n:(k+1)*n*n]]),
+            _encode(_Code.INT_LIST, [numerators[i] for i in q]),
+            _encode(_Code.NAT_LIST, [denominators[i] for i in q]))
+
+
 def _pack_moment_requests(requests):
+    requests = (_prune_channel_moment_request(a) if a[0] == 8 else a for a in requests)
     rs = tuple(_moment_tuple((_encode(_Code.NAT, a[0]), *a[1:])) for a in requests)
     return _moment_tuple((_encode(_Code.NAT, len(rs)), *rs))
 
