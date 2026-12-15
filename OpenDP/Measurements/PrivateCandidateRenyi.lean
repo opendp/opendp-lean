@@ -262,10 +262,10 @@ def conditionalRenyiCurve (forward reverse : Curve) (mean : Rat) : Curve := fun 
     match Model.toRat? c.sample.orders[c.index.val], Model.toRat? c.sample.values[c.index.val] with
     | some beta, some f =>
       if 1 < beta then
-        some (Vector.ofFn fun i =>
-          match Model.toRat? xs[i.val], Model.toRat? fs[i.val] with
-          | some a, some e => Numerics.roundUp (conditionalRenyiCost L a beta e f)
-          | _,_ => Model.posInf FloatFormat.binary64)
+        some (renyiOrderBatch xs fun i a =>
+          match Model.toRat? fs[i.val] with
+          | some e => Numerics.roundUp (conditionalRenyiCost L a beta e f)
+          | none => Model.posInf FloatFormat.binary64)
       else none
     | _,_ => none
   | _,_ => none
@@ -289,10 +289,10 @@ theorem conditionalRenyiCurve_sound (forward reverse : Curve) (mean : Rat)
     | some fs, some c =>
       match Model.toRat? c.sample.orders[c.index.val], Model.toRat? c.sample.values[c.index.val] with
       | some beta, some f =>
-        if 1 < beta then some (Vector.ofFn fun j : Fin xs.size =>
-          match Model.toRat? xs[j.val], Model.toRat? fs[j.val] with
-          | some a, some e => Numerics.roundUp (conditionalRenyiCost L a beta e f)
-          | _,_ => Model.posInf FloatFormat.binary64)
+        if 1 < beta then some (renyiOrderBatch xs fun j a =>
+          match Model.toRat? fs[j.val] with
+          | some e => Numerics.roundUp (conditionalRenyiCost L a beta e f)
+          | none => Model.posInf FloatFormat.binary64)
         else none
       | _,_ => none
     | _,_ => none) = some ys at hy
@@ -309,16 +309,18 @@ theorem conditionalRenyiCurve_sound (forward reverse : Curve) (mean : Rat)
         | none => simp [hfs,hcs,hbeta,hfr] at hy
         | some f =>
           by_cases hb : 1 < beta
-          · have hys : (Vector.ofFn fun j : Fin xs.size =>
-                match Model.toRat? xs[j.val], Model.toRat? fs[j.val] with
-                | some a, some e => Numerics.roundUp (conditionalRenyiCost L a beta e f)
-                | _,_ => Model.posInf FloatFormat.binary64) = ys := by
+          · have hys : renyiOrderBatch xs (fun j a =>
+                match Model.toRat? fs[j.val] with
+                | some e => Numerics.roundUp (conditionalRenyiCost L a beta e f)
+                | none => Model.posInf FloatFormat.binary64) = ys := by
               simpa [hfs,hcs,hbeta,hfr,hb] using hy
             have hyi : ys[i.val] = (match Model.toRat? fs[i.val] with
                 | some e => Numerics.roundUp (conditionalRenyiCost L a beta e f)
-                | none => Model.posInf FloatFormat.binary64) := by
-              rw [← hys,Vector.getElem_ofFn,show Model.toRat? xs[i.val] = some a from ha]
-              cases Model.toRat? fs[i.val] <;> rfl
+                | none => Model.posInf FloatFormat.binary64) :=
+              hys ▸ renyiOrderBatch_get xs (fun j a =>
+                match Model.toRat? fs[j.val] with
+                | some e => Numerics.roundUp (conditionalRenyiCost L a beta e f)
+                | none => Model.posInf FloatFormat.binary64) i a ha
             dsimp only
             rw [hyi]
             cases he : Model.toRat? fs[i.val] with

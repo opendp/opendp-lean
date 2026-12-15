@@ -791,10 +791,7 @@ theorem pureDP_zCDP (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
 /-- The same exact arithmetic is used to embed constant pure-DP and
     linear zCDP bounds into the batched Rényi interface. -/
 def linearRenyi (intercept slope : Rat) : Curve := fun xs =>
-  some (Vector.ofFn fun i =>
-    match Model.toRat? xs[i.val] with
-    | some a => Numerics.roundUp (intercept+slope*a)
-    | none => Model.posInf FloatFormat.binary64)
+  some (renyiOrderBatch xs fun _ a => Numerics.roundUp (intercept+slope*a))
 
 theorem linearRenyi_sound (p q : Law A) (intercept slope : Rat)
     (hi : 0 ≤ intercept) (hs : 0 ≤ slope)
@@ -805,13 +802,10 @@ theorem linearRenyi_sound (p q : Law A) (intercept slope : Rat)
     RenyiCoreHolds (linearRenyi intercept slope) p q := by
   refine ⟨hf,?_⟩
   intro xs ys hy i a ha ha1
-  have hys : (Vector.ofFn fun j : Fin xs.size =>
-      match Model.toRat? xs[j.val] with
-      | some a => Numerics.roundUp (intercept+slope*a)
-      | none => Model.posInf FloatFormat.binary64) = ys := Option.some.inj hy
-  have hyi : ys[i.val] = Numerics.roundUp (intercept+slope*a) := by
-    rw [← hys,Vector.getElem_ofFn]
-    rw [show Model.toRat? xs[i.val] = some a from ha]
+  have hys : renyiOrderBatch xs (fun _ a => Numerics.roundUp (intercept+slope*a)) = ys :=
+    Option.some.inj hy
+  have hyi : ys[i.val] = Numerics.roundUp (intercept+slope*a) :=
+    hys ▸ renyiOrderBatch_get xs (fun _ a => Numerics.roundUp (intercept+slope*a)) i a ha
   dsimp only
   rw [hyi]
   apply renyiPointRoundUp_sound p q a (intercept+slope*a) ha1

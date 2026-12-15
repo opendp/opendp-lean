@@ -50,4 +50,19 @@ theorem renyiPointInf_sound (p q : Law A) (a : Rat) :
     rw [Model.toEReal_posInf _ (by decide)] at hg
     simp at hg
 
+/-- Build a vector of bounds at the decoded orders. The surrounding batch
+    computation decides whether it succeeds, independently of decoding. -/
+@[inline] def renyiOrderBatch (xs : Array Numerics.Binary64)
+    (point : Fin xs.size → Rat → Numerics.Binary64) : Vector Numerics.Binary64 xs.size :=
+  Vector.ofFn fun i =>
+    match Model.toRat? xs[i.val] with
+    | some a => point i a
+    | none => Model.posInf FloatFormat.binary64
+
+theorem renyiOrderBatch_get (xs : Array Numerics.Binary64)
+    (point : Fin xs.size → Rat → Numerics.Binary64) (i : Fin xs.size)
+    (a : Rat) (ha : Model.toRat? xs[i.val] = some a) :
+    (renyiOrderBatch xs point)[i.val] = point i a := by
+  rw [renyiOrderBatch,Vector.getElem_ofFn,ha]
+
 end OpenDP

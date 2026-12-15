@@ -620,10 +620,7 @@ def poissonRenyiPoint (q a : Rat) (v : Numerics.Binary64) : Numerics.Binary64 :=
 
 def poissonRenyiCurveWithRate (rate : Rat → Rat) (c : Curve) : Curve := fun xs => do
   let ys ← c xs
-  return Vector.ofFn fun i =>
-    match Model.toRat? xs[i.val] with
-    | some a => poissonRenyiPoint (rate a) a ys[i.val]
-    | none => Model.posInf FloatFormat.binary64
+  return renyiOrderBatch xs fun i a => poissonRenyiPoint (rate a) a ys[i.val]
 
 def poissonRenyiCurve (q : Rat) (c : Curve) : Curve :=
   poissonRenyiCurveWithRate (poissonRenyiRate q) c
@@ -645,13 +642,10 @@ theorem poissonRenyiCurveWithRate_sound (rate : Rat → Rat) (c : Curve)
   cases hv : c inputs with
   | none => simp [hv] at hout
   | some vs =>
-    have he : (Vector.ofFn fun j : Fin inputs.size =>
-        match Model.toRat? inputs[j.val] with
-        | some b => poissonRenyiPoint (rate b) b vs[j.val]
-        | none => Model.posInf FloatFormat.binary64) = outputs := by
+    have he : renyiOrderBatch inputs (fun j b => poissonRenyiPoint (rate b) b vs[j.val]) = outputs := by
       simpa [hv] using hout
-    have hi : outputs[i.val] = poissonRenyiPoint (rate a) a vs[i.val] := by
-      rw [← he,Vector.getElem_ofFn,show Model.toRat? inputs[i.val] = some a from ha]
+    have hi : outputs[i.val] = poissonRenyiPoint (rate a) a vs[i.val] :=
+      he ▸ renyiOrderBatch_get inputs (fun j b => poissonRenyiPoint (rate b) b vs[j.val]) i a ha
     dsimp only
     rw [hi]
     have hinf := renyiPointInf_sound p r a
