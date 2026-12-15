@@ -365,6 +365,27 @@ theorem renyiMoment_push (p q : Law A) (_hp : p.IsProbability) (hq : q.IsProbabi
       · intro b hb
         simp [Ne.symm hb]
 
+/-- Pointwise multiplicative domination is preserved by deterministic postprocessing. -/
+theorem Law.push_le_mul (p q : Law A) (f : A → B) (c : ℝ≥0∞)
+    (h : ∀ a, p a ≤ c*q a) (b : B) :
+    p.push f b ≤ c*q.push f b := by
+  classical
+  unfold Law.push
+  rw [← ENNReal.tsum_mul_left]
+  apply tsum_le_tsum
+  intro a
+  by_cases he : f a = b
+  · simpa only [he,ite_true] using h a
+  · simp [he]
+
+theorem ZCDP.push (rho : Rat) (p q : Law A) (hp : p.IsProbability)
+    (hq : q.IsProbability) (f : A → B) (h : ZCDP.Holds rho p q) :
+    ZCDP.Holds rho (p.push f) (q.push f) := by
+  refine ⟨h.1,fun z => ⟨ne_top_of_le_ne_top (by simp) (p.push_mass_le_one hp f z),
+    ne_top_of_le_ne_top (by simp) (q.push_mass_le_one hq f z)⟩,?_⟩
+  intro a ha
+  exact (renyiMoment_push p q hp hq f a ha).trans (h.2.2 a ha)
+
 theorem WithMixture.push (d : Rat) (p q : Law A) (f : A → B)
     (H : Law A → Law A → Prop) (K : Law B → Law B → Prop)
     (h : WithMixture d p q H) (hp : p.IsProbability) (hq : q.IsProbability)
@@ -741,11 +762,7 @@ theorem ZCDPRepresentation.push (b : ZCDPRepresentation) (p q : Law A)
     b.Holds (p.push f) (q.push f) := by
   refine ⟨h.1,?_⟩
   apply WithMixture.push b.delta p q f _ _ h.2 hp hq
-  intro u v hu hv hc
-  refine ⟨hc.1,fun z => ⟨ne_top_of_le_ne_top (by simp) (u.push_mass_le_one hu f z),
-    ne_top_of_le_ne_top (by simp) (v.push_mass_le_one hv f z)⟩,?_⟩
-  intro a ha
-  exact (renyiMoment_push u v hu hv f a ha).trans (hc.2.2 a ha)
+  exact fun u v hu hv hc => ZCDP.push _ u v hu hv f hc
 
 theorem GDP.push (mu : Rat) (p q : Law A) (f : A → B) (h : GDP.Holds mu p q) :
     GDP.Holds mu (p.push f) (q.push f) := by

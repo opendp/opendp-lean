@@ -283,10 +283,7 @@ theorem continuousThresholdAt_zCDP (fmt : ReleaseFormat) (scale threshold x y : 
   have hq := Sampler.continuousRelease_normalized fmt true y scale (ne_of_gt hs)
   have hz := Sampler.continuousGaussian_zCDP fmt x y scale (ne_of_gt hs)
   simp only [continuousThresholdAt,hx,hy,ite_false,Sampler.map_law_push]
-  refine ⟨hz.1,fun z => ⟨ne_top_of_le_ne_top (by simp) (Law.push_mass_le_one p.law hp f z),
-    ne_top_of_le_ne_top (by simp) (Law.push_mass_le_one q.law hq f z)⟩,?_⟩
-  intro alpha ha
-  exact (renyiMoment_push p.law q.law hp hq f alpha ha).trans (hz.2.2 alpha ha)
+  exact ZCDP.push _ p.law q.law hp hq f hz
 
 theorem continuousThresholdAt_point (fmt : ReleaseFormat) (scale threshold x y : Rat)
     (hs : 0 < scale) (hx : x ≠ 0) (hy : y ≠ 0) (z : Option (Model fmt.val)) :
@@ -295,17 +292,12 @@ theorem continuousThresholdAt_point (fmt : ReleaseFormat) (scale threshold x y :
         (continuousThresholdAt fmt false scale threshold y).law z := by
   classical
   simp only [continuousThresholdAt,hx,hy,ite_false,Sampler.map_law_push]
-  unfold Law.push
-  rw [← ENNReal.tsum_mul_left]
-  apply tsum_le_tsum
+  apply Law.push_le_mul
   intro a
-  by_cases he : thresholdOutput (continuousThresholdKeep fmt threshold) a = z
-  · simp only [he,ite_true]
-    have h := Sampler.continuousLaplace_point fmt x y scale (ne_of_gt hs) a
-    rw [abs_div,abs_of_pos (by exact_mod_cast hs : 0 < (scale : ℝ))] at h
-    push_cast
-    exact h
-  · simp [he]
+  have h := Sampler.continuousLaplace_point fmt x y scale (ne_of_gt hs) a
+  rw [abs_div,abs_of_pos (by exact_mod_cast hs : 0 < (scale : ℝ))] at h
+  push_cast
+  exact h
 
 /-- Nonfinite words remain fixed under noise. A shared infinity has zero
     cost; an exclusive infinity has no finite partition radius. -/
