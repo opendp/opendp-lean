@@ -1494,6 +1494,39 @@ def _scatter_moment_request(fields, modes, partition, selected=None):
     return (3, shape, ids, scales, nums, dens)
 
 
+def _channel_moment_request(fields, channels, weights, partition, selected=None):
+    """Blocks of one PSD Gram of shared public projected channels.
+
+    channels[k][i] contains the slot coefficients for channel k and
+    factor i. weights[i] is shared across channels. Selected pairs (k,l)
+    are emitted in channel-pair row-major order, then feature-pair order.
+    """
+    fields = tuple(fields)
+    weights = tuple(map(Fraction, weights))
+    channels = tuple(tuple(tuple(map(Fraction, row)) for row in channel)
+                     for channel in channels)
+    m, l, n = len(channels), len(weights), len(fields)
+    if not m or not l or not n or any(len(channel) != l or
+        any(len(row) != n for row in channel) for channel in channels):
+        raise ValueError("Inconsistent shared-channel factorization shape")
+    pairs = [(k, j) for k in range(m) for j in range(m)]
+    selected = set(pairs) if selected is None else set(map(tuple, selected))
+    if not selected <= set(pairs):
+        raise ValueError("Invalid selected channel pair")
+    q = [Fraction(partition)]
+    for i, w in enumerate(weights):
+        q.extend((w, *(x for channel in channels for x in channel[i])))
+    coefficients = [
+        _exact_f64(sum((w * channels[k][t][i] * channels[j][t][a]
+                        for t, w in enumerate(weights)), Fraction(0)))
+        for k, j in pairs for i in range(n) for a in range(n)
+    ]
+    return (8, _encode(_Code.NAT_LIST, [m, l, *(int(pair in selected) for pair in pairs)]),
+            _encode(_Code.NAT_LIST, fields), _encode(_Code.F64_ARRAY, coefficients),
+            _encode(_Code.INT_LIST, [v.numerator for v in q]),
+            _encode(_Code.NAT_LIST, [v.denominator for v in q]))
+
+
 def _moment_tuple(values):
     result = _encode(_Code.NAT, 0)
     for value in reversed(values):
@@ -1525,6 +1558,9 @@ def _moment_request_args(request):
             args = (4, ids)
     elif keys in ({"fields", "modes", "partition"}, {"fields", "modes", "partition", "selected"}):
         args = _scatter_moment_request(**request)
+    elif keys in ({"fields", "channels", "weights", "partition"},
+                  {"fields", "channels", "weights", "partition", "selected"}):
+        args = _channel_moment_request(**request)
     else:
         raise ValueError("Unsupported moment request")
     return args
@@ -1540,6 +1576,9 @@ def make_moments(input_domain, input_metric=None, *, requests):
 
     Requests describe complete products (blocks), sparse coordinates,
     aligned product sums (groups), or jointly factored scatter modes.
+    Shared-channel requests specify fields, channels, weights, partition,
+    and optionally selected (channel, channel) pairs. These are blocks
+    of one PSD Gram, retaining joint trace and replacement geometry.
     Calendar domains additionally support {"centered": field_indices},
     yielding occupied within and between Gram matrices on concatenated
     fields in row-major order. An optional off_scale selects upper-triangular

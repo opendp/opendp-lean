@@ -156,11 +156,12 @@ def compileAlignedMoments? (domain : MomentFieldDomain)
   return blocks.toList
 
 def compileScatterMoments? (domain : MomentFieldDomain)
-    (shape indices scales numerators denominators : Value) :
+    (shape indices scales numerators denominators : Value) (channels : Bool := false) :
     Option (List (CertifiedMomentBlock domain)) := do
   let dims ← shape.as .natList
   let m :: l :: selected := dims | none
-  if !selected.isEmpty && (selected.length != m || selected.any (· > 1)) then none else
+  let count := if channels then m*m else m
+  if !selected.isEmpty && (selected.length != count || selected.any (· > 1)) then none else
   let ids ← indices.as .natList
   let sc ← scales.as .f64Array
   let ns ← numerators.as .intList
@@ -172,11 +173,23 @@ def compileScatterMoments? (domain : MomentFieldDomain)
   let n := fields.size
   let first ← fields[0]?
   let p := (domain.fields[first.val]'first.isLt).width
+  let q := (ns.zipWith (fun a b => (a : Rat)/(b : Rat)) ds).toArray
+  let field (i : Fin n) := fields[i.val]'i.isLt
+  if channels then do
+    if m == 0 || l == 0 || sc.size != m*m*n*n || ns.length != 1+l*(1+m*n) then none else
+    let w (i : Fin l) := (q[1+i.val*(1+m*n)]?).getD 0
+    let u (k : Fin m) (i : Fin l) (j : Fin n) :=
+      (q[2+i.val*(1+m*n)+k.val*n+j.val]?).getD 0
+    if hp : ∀ i : Fin n, (domain.fields[(field i).val]'(field i).isLt).width = p then
+      let b ← certifyChannelGram? domain field hp
+        (fun (k : Fin (m*m)) i j => momentRowCoordinate sc ((k.val*n+i.val)*n+j.val))
+        w u (q[0]?.getD 0) (fun k => selected.isEmpty || selected[k.val]? == some 1)
+      return [b]
+    else none
+  else do
   let paired := ns.length == 1+m*l*(1+n)
   let stride := if paired then 1+n else 1+2*n
   if sc.size != m*n*n || ns.length != 1+m*l*stride then none else
-  let q := (ns.zipWith (fun a b => (a : Rat)/(b : Rat)) ds).toArray
-  let field (i : Fin n) := fields[i.val]'i.isLt
   let w (k : Fin m) (i : Fin l) := (q[1+(k.val*l+i.val)*stride]?).getD 0
   let u (k : Fin m) (i : Fin l) (j : Fin n) :=
     (q[2+(k.val*l+i.val)*stride+j.val]?).getD 0
@@ -206,6 +219,9 @@ def compileMomentRequest? (domain : MomentFieldDomain) (request : Value) :
   | 3 =>
     let [s,i,c,n,d] ← momentArgs? 5 args | none
     compileScatterMoments? domain s i c n d
+  | 8 =>
+    let [s,i,c,n,d] ← momentArgs? 5 args | none
+    compileScatterMoments? domain s i c n d true
   | _ => none
 
 /-- Preserve request boundaries around the common native block compiler. -/
