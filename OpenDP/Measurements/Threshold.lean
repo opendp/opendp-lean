@@ -39,17 +39,6 @@ theorem integerThresholdAt_suppression (noise : Int → Sampler Int)
     exact tsub_le_self
   · exact thresholdOutput_suppression (noise x) (hn x) _
 
-/-- Integer-valued lookup, with zero at missing coordinates. -/
-def integerMapValue [DecidableEq K] [IntegerCarrier A] (xs : List (K × A)) (k : K) : Int :=
-  alignedMapValue IntegerCarrier.embed 0 xs k
-
-theorem integerMapValue_cast [DecidableEq K] [IntegerCarrier A]
-    (xs : List (K × A)) (k : K) :
-    (integerMapValue xs k : Rat) =
-      mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k := by
-  unfold integerMapValue alignedMapValue mapValue
-  cases mapLookup xs k <;> rfl
-
 /-- Extract the finite Lp radius independently of the L0 and Linf bounds. -/
 theorem integerMapClose_alignedNorm [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
     (power : Nat) (xs ys : List (K × A)) (d : Nat × Q × Q) (lp : Rat)
@@ -64,20 +53,14 @@ theorem integerMapClose_alignedNorm [LinearOrder K] [IntegerCarrier A] [ExactRat
   let left := integerMapValue xs
   let right := integerMapValue ys
   let cost (k : K) : Nat := (left k-right k).natAbs
-  let r (k : K) : Rat := |mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k -
-    mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) ys k|
-  have hr (k : K) : (cost k : Rat) = r k := by
-    unfold r cost left right
-    rw [← integerMapValue_cast xs k,← integerMapValue_cast ys k,← Int.cast_sub]
-    rw [← Int.cast_abs,← Int.natCast_natAbs,Int.cast_natCast]
-  change partitionClose power S (fun k => some (r k)) d at h
+  change partitionClose power S (fun k => some (cost k : Rat)) d at h
   obtain ⟨_,h1',_⟩ := h
   rw [partitionRadius,h1] at h1'
-  have hsum : ((keys.map (fun k => cost k ^ power)).sum : Rat) = ∑ k ∈ S, r k ^ power := by
+  have hsum : ((keys.map (fun k => cost k ^ power)).sum : Rat) = ∑ k ∈ S, (cost k : Rat) ^ power := by
     have h := List.sum_toFinset (fun k => cost k ^ power) (Finset.sort_nodup S (· ≤ ·))
     rw [Finset.sort_toFinset] at h
     rw [← h,Nat.cast_sum]
-    exact Finset.sum_congr rfl (fun k _ => by rw [Nat.cast_pow,hr])
+    exact Finset.sum_congr rfl (fun k _ => by rw [Nat.cast_pow])
   have hsum' : ((keys.map (fun k => cost k ^ power)).sum : Rat) ≤ lp^power := by
     rw [hsum]
     simpa only [Option.getD_some] using h1'.2.2
@@ -576,9 +559,6 @@ theorem thresholdAlignedGaussianMajorized_mixture (num den : Nat)
       l0 l1 linf mags hm hl (by simpa only [List.map_id] using hs))
     hL1 hcount hcap _ (thresholdSharedGaussian_bound num den hn hd threshold xs left right rho hcost)
 
-def integerThresholdCost (x y : Int) : Option Rat :=
-  some ((x-y).natAbs : Rat)
-
 def integerThresholdNoise (gaussian : Bool) (num den : Nat) (hd : 0 < den)
     (threshold : Int) : Int → Sampler (Option Int) :=
   if hn : 0 < num then integerThresholdAt
@@ -730,22 +710,7 @@ def makeIntegerThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
       have he : Classical.decEq (Domain.Carrier K) = (inferInstance : DecidableEq (Domain.Carrier K)) :=
         Subsingleton.elim _ _
       rw [he] at hc
-      change partitionClose power (mapKeys x y)
-        (fun k => some |mapValue (fun v : A => (IntegerCarrier.embed v : Rat)) x k -
-          mapValue (fun v : A => (IntegerCarrier.embed v : Rat)) y k|) d at hc
-      have hcost : (fun k => some |mapValue (fun v : A => (IntegerCarrier.embed v : Rat)) x k -
-          mapValue (fun v : A => (IntegerCarrier.embed v : Rat)) y k|) =
-          fun k => integerThresholdCost (integerMapValue x k) (integerMapValue y k) := by
-        funext k
-        have hx : ((integerMapValue x k : Int) : Rat) =
-            mapValue (fun v : A => (IntegerCarrier.embed v : Rat)) x k :=
-          integerMapValue_cast x k
-        have hy : ((integerMapValue y k : Int) : Rat) =
-            mapValue (fun v : A => (IntegerCarrier.embed v : Rat)) y k :=
-          integerMapValue_cast y k
-        rw [← hx,← hy,← Int.cast_sub,← Int.cast_abs,← Int.natCast_natAbs,Int.cast_natCast]
-        rfl
-      rwa [hcost] at hc)
+      exact hc)
     (integerThresholdCalibration gaussian power num den threshold)
     (fun keys left right n b e delta _ _ he hcnt hsum hcap =>
       integerThresholdCalibration_sound gaussian power num den hpower hd threshold keys left right n b e delta
