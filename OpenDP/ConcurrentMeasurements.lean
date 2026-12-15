@@ -343,4 +343,96 @@ noncomputable def makeConcurrentZCDPFamilyFilter (domain : D) (metric : K)
 
 end
 
+/-- For an exact certificate, the good protocol is just the original
+    protocol restricted to the two inputs. Existing exact interactive
+    measurements therefore need no new decomposition proof. -/
+theorem Protocol.strongMixture_exact (p : Protocol X Q A) (x y : X)
+    (core : Law (History Q A) → Law (History Q A) → Prop)
+    (h : ∀ analyst n, core (p.view x analyst n) (p.view y analyst n)) :
+    p.StrongMixture x y 0 core := by
+  let select (b : Bool) := if b then y else x
+  let v : Protocol Bool Q A := {
+    State := p.State
+    init := fun b => p.init (select b)
+    step := fun b => p.step (select b)
+    init_probability := fun b => p.init_probability (select b)
+    step_probability := fun b => p.step_probability (select b) }
+  have hrun (b : Bool) (analyst : Analyst Q A) (n : Nat) (s : p.State)
+      (history : History Q A) :
+      v.run b analyst n s history = p.run (select b) analyst n s history := by
+    induction n generalizing s history with
+    | zero => rfl
+    | succ n ih =>
+      rw [Protocol.run,Protocol.run]
+      split
+      · rfl
+      next q _ =>
+        change (p.step (select b) s q).bind (fun z => v.run b analyst n z.1 ((q,z.2)::history)) =
+          (p.step (select b) s q).bind (fun z => p.run (select b) analyst n z.1 ((q,z.2)::history))
+        congr 1
+        funext z
+        exact ih z.1 _
+  have hv (b : Bool) (analyst : Analyst Q A) (n : Nat) :
+      v.view b analyst n = p.view (select b) analyst n := by
+    change (p.init (select b)).bind (fun s => v.run b analyst n s []) =
+      (p.init (select b)).bind (fun s => p.run (select b) analyst n s [])
+    congr 1
+    funext s
+    exact hrun b analyst n s []
+  refine ⟨le_rfl,by decide,v,v,fun analyst n => ?_⟩
+  have hf : v.view false analyst n = p.view x analyst n := hv false analyst n
+  have ht : v.view true analyst n = p.view y analyst n := hv true analyst n
+  refine ⟨?_,?_,?_⟩
+  · rw [hf]
+    funext a
+    simp [Law.mixture,slack]
+  · rw [ht]
+    funext a
+    simp [Law.mixture,slack]
+  · rw [hf,ht]
+    exact h analyst n
+
+theorem InteractiveMeasurement.strongExactDP [Domain D] [Metric K] [MetricSpace D K]
+    (m : InteractiveMeasurement D K Q A)
+    (x y : ValidInput m.inputDomain) (d : Metric.Distance K)
+    (g : PrivacyGuarantee) (c : Rat × Rat)
+    (hxy : MetricSpace.close m.inputDomain m.inputMetric x.val y.val d)
+    (hg : m.map d = some g) (hc : g.approxDPCost = some c) (hd : c.2 = 0) :
+    m.protocol.StrongApproxDP x y c := by
+  have h := m.private' x y d g hxy hg
+  unfold Protocol.StrongApproxDP
+  rw [hd]
+  constructor
+  · apply Protocol.strongMixture_exact
+    intro analyst n
+    have hb := g.approxDPCost_sound _ _ (h analyst n) c hc
+    exact Law.point_le_mul _ _ _ (fun event => by simpa [hd,slack] using hb.2.1 event)
+  · apply Protocol.strongMixture_exact
+    intro analyst n
+    have hb := g.approxDPCost_sound _ _ (h analyst n) c hc
+    exact Law.point_le_mul _ _ _ (fun event => by simpa [hd,slack] using hb.2.2 event)
+
+theorem InteractiveMeasurement.strongExactZCDP [Domain D] [Metric K] [MetricSpace D K]
+    (m : InteractiveMeasurement D K Q A)
+    (x y : ValidInput m.inputDomain) (d : Metric.Distance K)
+    (g : PrivacyGuarantee) (c : ZCDPRepresentation)
+    (hxy : MetricSpace.close m.inputDomain m.inputMetric x.val y.val d)
+    (hg : m.map d = some g) (hc : g.approxZCDPCost = some c) (hd : c.delta = 0) :
+    m.protocol.StrongApproxZCDP x y (c.rho,c.delta) := by
+  have h := m.private' x y d g hxy hg
+  unfold Protocol.StrongApproxZCDP
+  dsimp only
+  rw [hd]
+  constructor
+  · apply Protocol.strongMixture_exact
+    intro analyst n
+    have hb := g.approxZCDPCost_sound _ _ (h analyst n)
+      (m.protocol.view_probability x analyst n) (m.protocol.view_probability y analyst n) c hc
+    simpa [WithMixture,hd] using hb.1.2.2.2
+  · apply Protocol.strongMixture_exact
+    intro analyst n
+    have hb := g.approxZCDPCost_sound _ _ (h analyst n)
+      (m.protocol.view_probability x analyst n) (m.protocol.view_probability y analyst n) c hc
+    simpa [WithMixture,hd] using hb.2.2.2.2
+
 end OpenDP
