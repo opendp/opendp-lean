@@ -1440,6 +1440,14 @@ joint_lag = dp.t.make_moments(domain, dp.symmetric_distance(), requests=[{
 }])
 assert joint_lag([[[1., 0.], [0., 1.]]]) == [1., 0., 0., 0., 0., 1., 0., 0.]
 assert joint_lag.map(1) < Fraction(201, 100)
+# On a fixed roster a replacement (distance two) uses the PSD part
+# without paying the general bilinear factor for its entire trace budget.
+fixed = dp.moments_domain([(2, 1.), (2, 1.)], max_rows=1)
+joint_fixed = dp.t.make_moments(fixed, dp.symmetric_distance(), requests=[{
+    "fields": (0, 1), "partition": 2,
+    "modes": [[(1, (1, 0))], [(1, (1, 0), (0, 1))]],
+}])
+assert joint_fixed.map(2) < Fraction(317, 100)
 # Opposite off-diagonal entries cancel before taking absolute values.
 # The oriented contrast has trace budget 2 rather than 4.
 domain = dp.moments_domain([(1, 1.), (1, 1.)], max_rows=1, fixed=False)
