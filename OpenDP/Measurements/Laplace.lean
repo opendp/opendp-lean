@@ -752,11 +752,7 @@ def makeDiscreteLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : Int
   (m.postprocess (IntegerCarrier.release domain.carrierBounds)).withDistance metric integralRadius True.intro
     (by
       intro x y d r hr h
-      change Q at d
-      change Nat at r
-      change integralRadiusClose d (integerAbsoluteClose x y) at h
-      change integralRadiusClose r (integerAbsoluteClose x y)
-      exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h))
+      exact integralRadiusClose_rebase (close := (integerAbsoluteClose x y)) hr h)
 
 /-- A finite positive binary64 scale is an exact positive rational.
     The denominator invariant is supplied by Rat, not a second runtime check.

@@ -114,11 +114,7 @@ def makeVectorLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : Vecto
   (m.postprocess (vectorReleaseFinish domain)).withDistance metric integralRadius True.intro
     (by
       intro x y d r hr h
-      change Q at d
-      change Nat at r
-      change integralRadiusClose d (fun n => x.length = y.length ∧ coordinateDistance 1 x y ≤ n) at h
-      change integralRadiusClose r (fun n => x.length = y.length ∧ coordinateDistance 1 x y ≤ n)
-      exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h))
+      exact integralRadiusClose_rebase (close := (fun n => x.length = y.length ∧ coordinateDistance 1 x y ≤ n)) hr h)
 
 def makeVectorGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A))
     (metric : L2Distance Q) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :

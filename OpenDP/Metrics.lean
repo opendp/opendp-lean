@@ -71,6 +71,12 @@ theorem integralRadiusClose_of_some [ExactRatCast Q] {d : Q} {r : Nat} {close : 
     integralRadiusClose n close ↔ close n := by
   simp [integralRadiusClose]
 
+/-- A decoded integral radius preserves the same closeness predicate. -/
+theorem integralRadiusClose_rebase [ExactRatCast Q] {d : Q} {r : Nat} {close : Nat → Prop}
+    (hr : integralRadius d = some r) (h : integralRadiusClose d close) :
+    integralRadiusClose r close :=
+  (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h)
+
 /-- Compare decoded radii. Invalid finite or exceptional radii never
     establish coverage, except when the target is positive infinity. -/
 def radiusCovers [ExactRatCast Q] (a b : Q) : Bool :=

@@ -113,11 +113,7 @@ def makeVectorIntLInfStaircase [ExactRatCast Q]
   (m.postprocess (vectorReleaseFinish domain)).withDistance metric integralRadius True.intro
     (by
       intro x y d r hd' h
-      change Q at d
-      change Nat at r
-      change integralRadiusClose d (integerLInfClose metric x y) at h
-      change integralRadiusClose r (integerLInfClose (⟨metric.monotonic⟩ : LInfDistance Nat) x y)
-      exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hd' h))
+      exact integralRadiusClose_rebase (close := (integerLInfClose metric x y)) hd' h)
 
 def makeVectorNatLInfStaircase [ExactRatCast Q]
     (domain : VectorDomain (IntDomain Nat)) (metric : LInfDistance Q)
@@ -130,12 +126,7 @@ def makeVectorNatLInfStaircase [ExactRatCast Q]
     (by intro xs _; exact ⟨True.intro, fun _ _ => ⟨⟨True.intro,True.intro⟩,⟨True.intro,True.intro⟩⟩⟩)
     (by
       intro x y d r hd' h
-      change Q at d
-      change Nat at r
-      change integralRadiusClose d (integerLInfClose metric (x.map Int.ofNat) (y.map Int.ofNat)) at h
-      change integralRadiusClose r (integerLInfClose (⟨metric.monotonic⟩ : LInfDistance Nat)
-        (x.map Int.ofNat) (y.map Int.ofNat))
-      exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hd' h))
+      exact integralRadiusClose_rebase (close := (integerLInfClose metric (x.map Int.ofNat) (y.map Int.ofNat))) hd' h)
   lifted.postprocess (vectorReleaseFinish domain)
 
 #print axioms makeVectorIntLInfStaircase
