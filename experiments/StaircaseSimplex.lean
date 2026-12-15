@@ -184,4 +184,67 @@ theorem simplex_ae_order_exists_unique (n : Nat) :
   filter_upwards [ha] with u hu
   exact simplex_order_exists_unique u hu
 
+open scoped ENNReal BigOperators
+
+/-- The chamber of strictly increasing tuples is measurable. -/
+theorem simplex_order_chamber_measurable (n : Nat) :
+    MeasurableSet {u : Fin n → ℝ | StrictMono u} := by
+  have he : {u : Fin n → ℝ | StrictMono u} =
+      ⋂ i : Fin n, ⋂ j : Fin n, {u | i < j → u i < u j} := by
+    ext u
+    simp [StrictMono]
+  rw [he]
+  apply MeasurableSet.iInter
+  intro i
+  apply MeasurableSet.iInter
+  intro j
+  by_cases h : i < j
+  · simpa [h] using measurableSet_lt (measurable_pi_apply i : Measurable (fun u : Fin n → ℝ => u i))
+      (measurable_pi_apply j)
+  · simp [h]
+
+/-- Permuting coordinates preserves integrals against product Lebesgue measure. -/
+theorem simplex_permutation_integral {n : Nat} (σ : Equiv.Perm (Fin n))
+    (f : (Fin n → ℝ) → ℝ≥0∞) (hf : Measurable f) :
+    (∫⁻ u : Fin n → ℝ, f (u ∘ σ)) = ∫⁻ u : Fin n → ℝ, f u := by
+  let e := MeasurableEquiv.piCongrLeft (fun _ : Fin n => ℝ) σ
+  have hp := volume_measurePreserving_piCongrLeft (fun _ : Fin n => ℝ) σ
+  have he (u : Fin n → ℝ) : e.symm u = u ∘ σ := by
+    funext i
+    have h := congrFun (e.apply_symm_apply u) (σ i)
+    rw [show e (e.symm u) (σ i) = e.symm u i from
+      MeasurableEquiv.piCongrLeft_apply_apply (β := fun _ : Fin n => ℝ) σ (e.symm u) i] at h
+    exact h
+  have h := hp.symm.lintegral_comp hf
+  change (∫⁻ u, f (e.symm u)) = ∫⁻ u, f u at h
+  simpa only [he] using h
+
+/-- Integrating a function of the sorted tuple amounts to integrating
+    over one ordering chamber and multiplying by the number of permutations.
+    The function f can include the unit-cube indicator or any other weight
+    expressed in the sorted coordinates. -/
+theorem simplex_ordered_integral {n : Nat} (f F : (Fin n → ℝ) → ℝ≥0∞)
+    (hf : Measurable f)
+    (hF : ∀ (u : Fin n → ℝ) (σ : Equiv.Perm (Fin n)),
+      StrictMono (u ∘ σ) → F u = f (u ∘ σ)) :
+    (∫⁻ u, F u) = (Fintype.card (Equiv.Perm (Fin n)) : ℝ≥0∞) *
+      (∫⁻ u, ({u : Fin n → ℝ | StrictMono u} : Set (Fin n → ℝ)).indicator f u) := by
+  classical
+  let g := ({u : Fin n → ℝ | StrictMono u} : Set (Fin n → ℝ)).indicator f
+  have hg : Measurable g := hf.indicator (simplex_order_chamber_measurable n)
+  have he : F =ᵐ[volume] fun u => ∑ σ : Equiv.Perm (Fin n), g (u ∘ σ) := by
+    filter_upwards [simplex_ae_order_exists_unique n] with u hu
+    obtain ⟨σ,hσ,huniq⟩ := hu
+    rw [Finset.sum_eq_single σ]
+    · simpa [g,hσ] using hF u σ hσ
+    · intro τ _ hne
+      have hn : ¬StrictMono (u ∘ τ) := fun ht => hne (huniq τ ht)
+      simp [g,hn]
+    · simp
+  rw [lintegral_congr_ae he,lintegral_finsetSum Finset.univ]
+  · simp_rw [simplex_permutation_integral _ g hg]
+    simp [nsmul_eq_mul,g]
+  · intro σ _
+    exact hg.comp (measurable_pi_iff.mpr fun i => measurable_pi_apply (σ i))
+
 end OpenDP.Compact.Sampler
