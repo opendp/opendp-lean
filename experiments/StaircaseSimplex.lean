@@ -309,4 +309,122 @@ theorem simplexCumulative_last {n : Nat} (v : Fin (n+1) → ℝ) :
   rw [simplexCumulative_apply]
   simp [Fin.le_last]
 
+/-- Adjacent differences, including the distance from zero. -/
+def simplexDifference {n : Nat} (u : Fin (n+1) → ℝ) : Fin (n+1) → ℝ :=
+  Fin.cases (u 0) (fun i : Fin n => u i.succ - u i.castSucc)
+
+theorem simplexDifference_measurable (n : Nat) :
+    Measurable (simplexDifference : (Fin (n+1) → ℝ) → Fin (n+1) → ℝ) := by
+  apply measurable_pi_iff.mpr
+  intro i
+  refine Fin.cases ?_ (fun j => ?_) i
+  · exact measurable_pi_apply 0
+  · exact (measurable_pi_apply j.succ).sub (measurable_pi_apply j.castSucc)
+
+theorem simplexCumulative_zero {n : Nat} (v : Fin (n+1) → ℝ) :
+    Matrix.toLin' (simplexCumulativeMatrix (n+1)) v 0 = v 0 := by
+  rw [simplexCumulative_apply]
+  have h : Finset.univ.filter (fun j : Fin (n+1) => j ≤ 0) = {0} := by
+    ext j
+    simp
+  rw [h,Finset.sum_singleton]
+
+theorem simplexCumulative_succ {n : Nat} (v : Fin (n+1) → ℝ) (i : Fin n) :
+    Matrix.toLin' (simplexCumulativeMatrix (n+1)) v i.succ =
+      Matrix.toLin' (simplexCumulativeMatrix (n+1)) v i.castSucc + v i.succ := by
+  rw [simplexCumulative_apply,simplexCumulative_apply]
+  have h : Finset.univ.filter (fun j : Fin (n+1) => j ≤ i.succ) =
+      insert i.succ (Finset.univ.filter (fun j : Fin (n+1) => j ≤ i.castSucc)) := by
+    ext j
+    simp only [Finset.mem_filter,Finset.mem_univ,true_and,Finset.mem_insert]
+    change j.val ≤ i.val+1 ↔ j = i.succ ∨ j.val ≤ i.val
+    constructor
+    · intro hj
+      by_cases hji : j.val ≤ i.val
+      · exact Or.inr hji
+      · exact Or.inl (Fin.ext (by simp; omega))
+    · rintro (rfl | hj)
+      · change i.val+1 ≤ i.val+1
+        exact le_rfl
+      · omega
+  rw [h,Finset.sum_insert]
+  · ring
+  · simp [not_le.mpr (Fin.castSucc_lt_succ_iff.mpr le_rfl)]
+
+theorem simplexDifference_cumulative {n : Nat} (v : Fin (n+1) → ℝ) :
+    simplexDifference (Matrix.toLin' (simplexCumulativeMatrix (n+1)) v) = v := by
+  funext i
+  refine Fin.cases ?_ (fun j => ?_) i
+  · exact simplexCumulative_zero v
+  · change Matrix.toLin' (simplexCumulativeMatrix (n+1)) v j.succ -
+      Matrix.toLin' (simplexCumulativeMatrix (n+1)) v j.castSucc = v j.succ
+    rw [simplexCumulative_succ]
+    ring
+
+def simplexOpen (n : Nat) : Set (Fin (n+1) → ℝ) :=
+  {v | (∀ i, 0 < v i) ∧ (∑ i, v i) < 1}
+
+def simplexChamber (n : Nat) : Set (Fin (n+1) → ℝ) :=
+  {u | StrictMono u ∧ ∀ i, 0 < u i ∧ u i < 1}
+
+theorem simplexCumulative_mem_chamber {n : Nat} (v : Fin (n+1) → ℝ) :
+    Matrix.toLin' (simplexCumulativeMatrix (n+1)) v ∈ simplexChamber n ↔
+      v ∈ simplexOpen n := by
+  let u := Matrix.toLin' (simplexCumulativeMatrix (n+1)) v
+  change (StrictMono u ∧ ∀ i, 0 < u i ∧ u i < 1) ↔
+    (∀ i, 0 < v i) ∧ (∑ i, v i) < 1
+  constructor
+  · rintro ⟨hm,hb⟩
+    refine ⟨?_,?_⟩
+    · intro i
+      refine Fin.cases ?_ (fun j => ?_) i
+      · have h := (hb 0).1
+        change 0 < Matrix.toLin' (simplexCumulativeMatrix (n+1)) v 0 at h
+        rwa [simplexCumulative_zero] at h
+      · have h := hm (Fin.castSucc_lt_succ_iff.mpr (le_rfl : j ≤ j))
+        change Matrix.toLin' (simplexCumulativeMatrix (n+1)) v j.castSucc <
+          Matrix.toLin' (simplexCumulativeMatrix (n+1)) v j.succ at h
+        rw [simplexCumulative_succ] at h
+        linarith
+    · have h := (hb (Fin.last n)).2
+      change Matrix.toLin' (simplexCumulativeMatrix (n+1)) v (Fin.last n) < 1 at h
+      rwa [simplexCumulative_last] at h
+  · rintro ⟨hp,hs⟩
+    have hm : StrictMono u := simplexCumulative_strictMono v hp
+    refine ⟨hm,fun i => ⟨?_,?_⟩⟩
+    · have h : u 0 = v 0 := simplexCumulative_zero v
+      exact (by rw [h]; exact hp 0 : 0 < u 0).trans_le (hm.monotone (Fin.zero_le i))
+    · have h : u (Fin.last n) = ∑ i, v i := simplexCumulative_last v
+      exact (hm.monotone (Fin.le_last i)).trans_lt (by rw [h]; exact hs)
+
+/-- The density of ordered uniforms becomes constant on the open
+    simplex after the unit-Jacobian adjacent-difference transformation. -/
+theorem simplex_chamber_integral {n : Nat} (f : (Fin (n+1) → ℝ) → ℝ≥0∞)
+    (hf : Measurable f) :
+    (∫⁻ u, (simplexChamber n).indicator (fun u => f (simplexDifference u)) u) =
+      ∫⁻ v, (simplexOpen n).indicator f v := by
+  have hch : MeasurableSet (simplexChamber n) := by
+    have he : simplexChamber n = {u | StrictMono u} ∩
+        ⋂ i : Fin (n+1), {u | 0 < u i ∧ u i < 1} := by
+      ext u
+      simp [simplexChamber]
+    rw [he]
+    apply (simplex_order_chamber_measurable _).inter
+    apply MeasurableSet.iInter
+    intro i
+    have hi : Measurable (fun u : Fin (n+1) → ℝ => u i) := measurable_pi_apply i
+    exact (measurableSet_lt (measurable_const (a := (0 : ℝ))) hi).inter
+      (measurableSet_lt hi (measurable_const (a := (1 : ℝ))))
+  have h := simplexCumulative_integral
+    ((simplexChamber n).indicator (fun u => f (simplexDifference u)))
+    ((hf.comp (simplexDifference_measurable n)).indicator hch)
+  rw [← h]
+  apply lintegral_congr
+  intro v
+  by_cases hv : v ∈ simplexOpen n
+  · rw [Set.indicator_of_mem ((simplexCumulative_mem_chamber v).2 hv),
+      Set.indicator_of_mem hv,simplexDifference_cumulative]
+  · rw [Set.indicator_of_notMem (fun hc => hv ((simplexCumulative_mem_chamber v).1 hc)),
+      Set.indicator_of_notMem hv]
+
 end OpenDP.Compact.Sampler
