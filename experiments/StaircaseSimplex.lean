@@ -1415,4 +1415,76 @@ theorem simplexBallReleaseFast_integral {n : Nat} (fmt : ReleaseFormat) (radius 
   simp_rw [hsign]
   rw [← Finset.mul_sum,← mul_assoc,simplex_signed_integral f hf]
 
+/-- Scaling the unit ball by a positive radius multiplies volume by
+    radius to the dimension. No explicit formula for the ball's volume
+    is needed by the privacy comparison. -/
+theorem simplexScale_integral {n : Nat} (R : ℝ) (hR : 0 < R)
+    (f : (Fin n → ℝ) → ℝ≥0∞) (hf : Measurable f) :
+    (∫⁻ v : Fin n → ℝ, f (fun i => R*v i)) =
+      ENNReal.ofReal (R^n)⁻¹ * ∫⁻ u, f u := by
+  let M : Matrix (Fin n) (Fin n) ℝ := Matrix.diagonal (fun _ => R)
+  have he : (Matrix.toLin' M : (Fin n → ℝ) → (Fin n → ℝ)) = fun v i => R*v i := by
+    funext v i
+    rw [Matrix.toLin'_apply',Matrix.mulVecLin_apply,Matrix.mulVec,dotProduct]
+    simp only [M,Matrix.diagonal_apply]
+    rw [Finset.sum_eq_single i]
+    · simp
+    · intro j _ hj
+      simp [Ne.symm hj]
+    · simp
+  have hd : M.det = R^n := by simp [M,Matrix.det_diagonal]
+  have hn : M.det ≠ 0 := by rw [hd]; positivity
+  rw [← he,← lintegral_map hf (LinearMap.continuous_on_pi _).measurable,
+    Real.map_matrix_volume_pi_eq_smul_volume_pi hn,hd,abs_of_pos (inv_pos.mpr (pow_pos hR _)),
+    lintegral_smul_measure]
+  rfl
+
+def simplexBallRadius (n : Nat) (R : ℝ) : Set (Fin (n+1) → ℝ) :=
+  {u | (∑ i, |u i|) < R}
+
+theorem simplexBallRadius_measurable (n : Nat) (R : ℝ) :
+    MeasurableSet (simplexBallRadius n R) :=
+  measurableSet_lt (Finset.measurable_fun_sum _ (fun i _ =>
+    continuous_abs.measurable.comp (measurable_pi_apply i))) measurable_const
+
+theorem simplexBall_scale {n : Nat} (R : ℝ) (hR : 0 < R)
+    (f : (Fin (n+1) → ℝ) → ℝ≥0∞) (hf : Measurable f) :
+    (∫⁻ v, (simplexBallOpen n).indicator (fun v => f (fun i => R*v i)) v) =
+      ENNReal.ofReal (R^(n+1))⁻¹ * ∫⁻ u, (simplexBallRadius n R).indicator f u := by
+  rw [← simplexScale_integral R hR _ (hf.indicator (simplexBallRadius_measurable n R))]
+  apply lintegral_congr
+  intro v
+  have he : (fun i => R*v i) ∈ simplexBallRadius n R ↔ v ∈ simplexBallOpen n := by
+    change (∑ i, |R*v i|) < R ↔ (∑ i, |v i|) < 1
+    simp_rw [abs_mul,abs_of_pos hR,← Finset.mul_sum]
+    exact (mul_lt_mul_left hR).symm.trans (by rw [mul_one])
+  by_cases hv : v ∈ simplexBallOpen n
+  · rw [Set.indicator_of_mem hv,Set.indicator_of_mem (he.mpr hv)]
+  · rw [Set.indicator_of_notMem hv,Set.indicator_of_notMem (fun h => hv (he.mp h))]
+
+/-- The geometric inclusion underlying the conditional L1 privacy bound.
+    The same lemma is valid for any nonnegative measurable observation,
+    including arbitrary rounding or deterministic coordinates. -/
+theorem simplexBall_translate {n : Nat} (R S : ℝ) (v : Fin (n+1) → ℝ)
+    (hv : ∑ i, |v i| ≤ S-R)
+    (f : (Fin (n+1) → ℝ) → ℝ≥0∞) (hf : Measurable f) :
+    (∫⁻ u, (simplexBallRadius n R).indicator (fun u => f (u+v)) u) ≤
+      ∫⁻ u, (simplexBallRadius n S).indicator f u := by
+  have hp : MeasurePreserving (fun u : Fin (n+1) → ℝ => u+v) volume volume :=
+    volume_preserving_pi (fun i => measurePreserving_add_right volume (v i))
+  rw [← hp.lintegral_comp (hf.indicator (simplexBallRadius_measurable n S))]
+  apply lintegral_mono
+  intro u
+  by_cases hu : u ∈ simplexBallRadius n R
+  · have hsum : ∑ i, |(u+v) i| ≤ (∑ i, |u i|)+(∑ i, |v i|) := by
+      rw [← Finset.sum_add_distrib]
+      exact Finset.sum_le_sum (fun i _ => abs_add_le _ _)
+    have hu' : ∑ i, |u i| < R := hu
+    have hs : u+v ∈ simplexBallRadius n S := by
+      change (∑ i, |(u+v) i|) < S
+      linarith
+    rw [Set.indicator_of_mem hu,Set.indicator_of_mem hs]
+  · rw [Set.indicator_of_notMem hu]
+    exact zero_le _
+
 end OpenDP.Compact.Sampler
