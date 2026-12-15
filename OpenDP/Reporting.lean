@@ -948,68 +948,102 @@ theorem DirectionalGuarantee.reportingRenyi_sound (g : DirectionalGuarantee)
         (by simpa [DirectionalGuarantee.reportingRenyi,hr,hz] using hb)
     · simp [DirectionalGuarantee.reportingRenyi,hr,hz] at hb
 
-def DirectionalGuarantee.renyiLogBatch (g : DirectionalGuarantee) : Curve := fun xs => do
+/-- Sample the shared Rényi orders once, then evaluate every query. -/
+def renyiReportingBatch (g : DirectionalGuarantee)
+    (sample : (b : RenyiRepresentation) → Array Numerics.Binary64 → Array (RenyiSample b))
+    (eval : (b : RenyiRepresentation) → Array (RenyiSample b) → Rat → Option Numerics.Binary64)
+    (fallback : Numerics.Binary64) : Curve := fun xs => do
   let b ← g.reportingRenyi
-  let samples := renyiLogSamples b xs
+  let samples := sample b xs
   return Vector.ofFn fun i =>
-    (b.logDeltaAtSamples samples ((Model.toRat? xs[i.val]).getD 0)).getD
-      (Model.posZero FloatFormat.binary64)
+    (eval b samples ((Model.toRat? xs[i.val]).getD 0)).getD fallback
+
+private theorem renyiReportingBatch_sound (g : DirectionalGuarantee)
+    (sample : (b : RenyiRepresentation) → Array Numerics.Binary64 → Array (RenyiSample b))
+    (eval : (b : RenyiRepresentation) → Array (RenyiSample b) → Rat → Option Numerics.Binary64)
+    (fallback : Numerics.Binary64) (P : Numerics.Binary64 → Prop)
+    (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (hy : renyiReportingBatch g sample eval fallback xs = some ys)
+    (i : Fin xs.size) (q : Rat) (hq : Model.toRat? xs[i.val] = some q)
+    (hf : P fallback)
+    (hs : ∀ b, g.reportingRenyi = some b → ∀ v, eval b (sample b xs) q = some v → P v) :
+    P ys[i.val] := by
+  unfold renyiReportingBatch at hy
+  cases hb : g.reportingRenyi with
+  | none => simp [hb] at hy
+  | some b =>
+    have hys : Vector.ofFn (fun j : Fin xs.size =>
+        (eval b (sample b xs) ((Model.toRat? xs[j.val]).getD 0)).getD fallback) = ys := by
+      simpa [hb] using hy
+    rw [← hys,Vector.getElem_ofFn]
+    simp only [hq,Option.getD_some]
+    cases hv : eval b (sample b xs) q with
+    | none => simpa [hv] using hf
+    | some v => simpa [hv] using hs b hb v hv
+
+def DirectionalGuarantee.renyiLogBatch (g : DirectionalGuarantee) : Curve :=
+  renyiReportingBatch g renyiLogSamples RenyiRepresentation.logDeltaAtSamples
+    (Model.posZero FloatFormat.binary64)
 
 theorem DirectionalGuarantee.renyiLogBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.renyiLogBatch xs = some ys) (i : Fin xs.size) (eps : Rat)
-    (he : Model.toRat? xs[i.val] = some eps) : LogDeltaHolds eps ys[i.val] p q := by
-  unfold DirectionalGuarantee.renyiLogBatch at hy
-  cases hb : g.reportingRenyi with
-  | none => simp [hb] at hy
-  | some b =>
-    have hys : Vector.ofFn (fun j : Fin xs.size =>
-        (b.logDeltaAtSamples (renyiLogSamples b xs) ((Model.toRat? xs[j.val]).getD 0)).getD
-          (Model.posZero FloatFormat.binary64)) = ys := by simpa [hb] using hy
-    rw [← hys,Vector.getElem_ofFn]
-    simp only [he,Option.getD_some]
-    cases hv : b.logDeltaAtSamples (renyiLogSamples b xs) eps with
-    | none => simpa [hv] using logDeltaTrivial_sound eps p q (p.mass_le_one_of_probability hp)
-    | some v => simpa [hv] using b.logDeltaAtSamples_sound (renyiLogSamples b xs) eps v p q (g.reportingRenyi_sound p q hg hp hq b hb) hp hq hv
+    (he : Model.toRat? xs[i.val] = some eps) : LogDeltaHolds eps ys[i.val] p q :=
+  renyiReportingBatch_sound g _ _ _ (fun v => LogDeltaHolds eps v p q) xs ys hy i eps he
+    (logDeltaTrivial_sound eps p q (p.mass_le_one_of_probability hp))
+    (fun b hb v hv => b.logDeltaAtSamples_sound (renyiLogSamples b xs) eps v p q
+      (g.reportingRenyi_sound p q hg hp hq b hb) hp hq hv)
 
 def validEpsilon (e : Numerics.Binary64) : Bool :=
   match Model.toRat? e with
   | some r => decide (0 ≤ r)
   | none => false
 
-/-- Batched reporting, with one result per query. Bounds from different
-    representations are intersected pointwise, not composed. -/
-def DirectionalGuarantee.directLogBatch (g : DirectionalGuarantee) : Curve := fun xs =>
-  if xs.all validEpsilon then
-    let profile := g.profileLogBatch xs
+/-- Evaluate scalar bounds and intersect with the available profile in one pass. -/
+def directReportingBatch (valid : Numerics.Binary64 → Bool)
+    (eval : Rat → Numerics.Binary64) (profile : Curve) : Curve := fun xs =>
+  if xs.all valid then
+    let ps := profile xs
     some (Vector.ofFn fun i =>
-      let l := g.logDeltaAt ((Model.toRat? xs[i.val]).getD 0)
-      match profile with
-      | none => l
-      | some ys => tighterBound l ys[i.val])
+      let v := eval ((Model.toRat? xs[i.val]).getD 0)
+      match ps with
+      | none => v
+      | some ys => tighterBound v ys[i.val])
   else none
+
+private theorem directReportingBatch_sound (valid : Numerics.Binary64 → Bool)
+    (eval : Rat → Numerics.Binary64) (profile : Curve) (P : Numerics.Binary64 → Prop)
+    (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (hy : directReportingBatch valid eval profile xs = some ys)
+    (i : Fin xs.size) (q : Rat) (hq : Model.toRat? xs[i.val] = some q)
+    (hd : P (eval q))
+    (hp : ∀ v : Vector Numerics.Binary64 xs.size, profile xs = some v → P v[i.val]) :
+    P ys[i.val] := by
+  unfold directReportingBatch at hy
+  split at hy
+  next =>
+    have h := Option.some.inj hy
+    subst ys
+    simp only [Vector.getElem_ofFn,hq,Option.getD_some]
+    cases hb : profile xs with
+    | none => exact hd
+    | some v => exact tighterBound_sound P _ _ hd (hp v hb)
+  next => simp at hy
+
+/-- Bounds from different representations are intersected, not composed. -/
+def DirectionalGuarantee.directLogBatch (g : DirectionalGuarantee) : Curve :=
+  directReportingBatch validEpsilon g.logDeltaAt g.profileLogBatch
 
 theorem DirectionalGuarantee.directLogBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : ∀ event, p.mass event ≤ 1)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.directLogBatch xs = some ys) (i : Fin xs.size) (eps : Rat)
     (he : Model.toRat? xs[i.val] = some eps) (he0 : 0 ≤ eps) :
-    LogDeltaHolds eps ys[i.val] p q := by
-  unfold DirectionalGuarantee.directLogBatch at hy
-  split at hy
-  next =>
-    have h := Option.some.inj hy
-    subst ys
-    simp only [Vector.getElem_ofFn]
-    rw [he]
-    simp only [Option.getD_some]
-    cases hb : g.profileLogBatch xs with
-    | none => exact g.logDeltaAt_sound eps p q hg hp
-    | some v =>
-      exact tighterLog_sound eps _ _ p q (g.logDeltaAt_sound eps p q hg hp)
-        (g.profileLogBatch_sound p q hg xs v hb i eps he he0)
-  next => simp at hy
+    LogDeltaHolds eps ys[i.val] p q :=
+  directReportingBatch_sound _ _ _ (fun v => LogDeltaHolds eps v p q) xs ys hy i eps he
+    (g.logDeltaAt_sound eps p q hg hp)
+    (fun v hv => g.profileLogBatch_sound p q hg xs v hv i eps he he0)
 
 /-- Intersect a required batch with an optional batch of independently sound bounds. -/
 def tighterBatch (f g : Curve) : Curve := fun xs => do
@@ -1518,33 +1552,17 @@ theorem DirectionalGuarantee.profileEpsilonBatch_sound (g : DirectionalGuarantee
     exact g.profileInverse_sound l p q hg profileInverseGrid vs hv
 
 /-- Finite log budgets only. Retain the strongest available certificate. -/
-def DirectionalGuarantee.directEpsilonBatch (g : DirectionalGuarantee) : Curve := fun xs =>
-  if xs.all validLogDelta then
-    let profile := g.profileEpsilonBatch xs
-    some (Vector.ofFn fun i =>
-      let e := g.epsilonAtLog ((Model.toRat? xs[i.val]).getD 0)
-      match profile with
-      | none => e
-      | some ys => tighterBound e ys[i.val])
-  else none
+def DirectionalGuarantee.directEpsilonBatch (g : DirectionalGuarantee) : Curve :=
+  directReportingBatch validLogDelta g.epsilonAtLog g.profileEpsilonBatch
 
 theorem DirectionalGuarantee.directEpsilonBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : ∀ event, p.mass event ≤ 1)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.directEpsilonBatch xs = some ys) (i : Fin xs.size) (l : Rat)
-    (he : Model.toRat? xs[i.val] = some l) : EpsilonHolds l ys[i.val] p q := by
-  unfold DirectionalGuarantee.directEpsilonBatch at hy
-  split at hy
-  next =>
-    have h := Option.some.inj hy
-    subst ys
-    simp only [Vector.getElem_ofFn,he,Option.getD_some]
-    cases hb : g.profileEpsilonBatch xs with
-    | none => exact g.epsilonAtLog_sound l p q hg hp
-    | some v =>
-      exact tighterEpsilon_sound l _ _ p q (g.epsilonAtLog_sound l p q hg hp)
-        (g.profileEpsilonBatch_sound p q hg xs v hb i l he)
-  next => simp at hy
+    (he : Model.toRat? xs[i.val] = some l) : EpsilonHolds l ys[i.val] p q :=
+  directReportingBatch_sound _ _ _ (fun v => EpsilonHolds l v p q) xs ys hy i l he
+    (g.epsilonAtLog_sound l p q hg hp)
+    (fun v hv => g.profileEpsilonBatch_sound p q hg xs v hv i l he)
 
 def renyiEpsilonSamples (b : RenyiRepresentation) (xs : Array Numerics.Binary64) :
     Array (RenyiSample b) :=
@@ -1553,30 +1571,19 @@ def renyiEpsilonSamples (b : RenyiRepresentation) (xs : Array Numerics.Binary64)
     Numerics.mixtureCoreLogLower b.delta l).flatMap fun core =>
       #[renyiEpsilonScore core,asoodehEpsilonScore core])
 
-def DirectionalGuarantee.renyiEpsilonBatch (g : DirectionalGuarantee) : Curve := fun xs => do
-  let b ← g.reportingRenyi
-  let samples := renyiEpsilonSamples b xs
-  return Vector.ofFn fun i =>
-    (b.epsilonAtSamples samples ((Model.toRat? xs[i.val]).getD 0)).getD
-      (Model.posInf FloatFormat.binary64)
+def DirectionalGuarantee.renyiEpsilonBatch (g : DirectionalGuarantee) : Curve :=
+  renyiReportingBatch g renyiEpsilonSamples RenyiRepresentation.epsilonAtSamples
+    (Model.posInf FloatFormat.binary64)
 
 theorem DirectionalGuarantee.renyiEpsilonBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.renyiEpsilonBatch xs = some ys) (i : Fin xs.size) (l : Rat)
-    (he : Model.toRat? xs[i.val] = some l) : EpsilonHolds l ys[i.val] p q := by
-  unfold DirectionalGuarantee.renyiEpsilonBatch at hy
-  cases hb : g.reportingRenyi with
-  | none => simp [hb] at hy
-  | some b =>
-    have hys : Vector.ofFn (fun j : Fin xs.size =>
-        (b.epsilonAtSamples (renyiEpsilonSamples b xs) ((Model.toRat? xs[j.val]).getD 0)).getD
-          (Model.posInf FloatFormat.binary64)) = ys := by simpa [hb] using hy
-    rw [← hys,Vector.getElem_ofFn]
-    simp only [he,Option.getD_some]
-    cases hv : b.epsilonAtSamples (renyiEpsilonSamples b xs) l with
-    | none => simpa [hv] using epsilonInf_sound l p q
-    | some v => simpa [hv] using b.epsilonAtSamples_sound (renyiEpsilonSamples b xs) l v p q (g.reportingRenyi_sound p q hg hp hq b hb) hp hq hv
+    (he : Model.toRat? xs[i.val] = some l) : EpsilonHolds l ys[i.val] p q :=
+  renyiReportingBatch_sound g _ _ _ (fun v => EpsilonHolds l v p q) xs ys hy i l he
+    (epsilonInf_sound l p q)
+    (fun b hb v hv => b.epsilonAtSamples_sound (renyiEpsilonSamples b xs) l v p q
+      (g.reportingRenyi_sound p q hg hp hq b hb) hp hq hv)
 
 def DirectionalGuarantee.epsilonBatch (g : DirectionalGuarantee) : Curve :=
   tighterBatch g.directEpsilonBatch g.renyiEpsilonBatch
