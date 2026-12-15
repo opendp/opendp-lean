@@ -26,3 +26,18 @@ open OpenDP.Sampling (Byte)
   let p := Sampler.foldl f 0 (List.replicate 10000 false ++ [true,false,true])
   unless p.replay [17] [[99,42]] == some (10117,[42]) do
     throw (IO.userError "bounded fold failed to retain state or preserve entropy")
+
+-- Exercise the real file-backed driver across two refills, then reuse its
+-- cursor for an independent draw. Compare both values and unread entropy
+-- against the fused finite-tape computation.
+#eval IO.FS.withTempFile fun _ path => do
+  let payload := (List.range 8192).map fun n => UInt8.ofNat n
+  IO.FS.writeBinFile path ⟨payload.toArray⟩
+  let h ← IO.FS.Handle.mk path .read
+  let initial := OpenDP.Compact.cursor [17]
+  let p := traverse (fun (_ : Unit) => byte) (List.replicate 4098 ())
+  let (xs,c) ← p.runBuffered h initial
+  let (b,d) ← byte.runBuffered h c
+  let tape := initial.view ++ (payload.map fun (b : UInt8) => (⟨b.toNat,b.toNat_lt⟩ : Byte))
+  unless (Sampler.pair p byte).logical tape == some ((xs,b),d.view) do
+    throw (IO.userError "buffered IO lost a release or the unread suffix")
