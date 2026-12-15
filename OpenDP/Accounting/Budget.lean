@@ -82,30 +82,6 @@ def PrivacyGuarantee.finitePureCost (g : PrivacyGuarantee) : Option Rat := do
   let b ← g.reverse.pureBound
   return max a b
 
-theorem PrivacyGuarantee.finitePureCost_sound (g : PrivacyGuarantee)
-    (p q : Law A) (hg : g.Holds p q) (e : Rat) (he : g.finitePureCost = some e) :
-    0 ≤ e ∧
-      (∀ a, p a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) * q a) ∧
-      (∀ a, q a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) * p a) := by
-  cases hf : g.forward.pureBound with
-  | none => simp [PrivacyGuarantee.finitePureCost,hf] at he
-  | some f =>
-    cases hr : g.reverse.pureBound with
-    | none => simp [PrivacyGuarantee.finitePureCost,hf,hr] at he
-    | some b =>
-      have hmax : max f b = e := by
-        simpa [PrivacyGuarantee.finitePureCost,hf,hr] using he
-      have h₁ := g.forward.pureBound_sound p q hg.1 f hf
-      have h₂ := g.reverse.pureBound_sound q p hg.2 b hr
-      have hfe : f ≤ e := hmax ▸ le_max_left f b
-      have hbe : b ≤ e := hmax ▸ le_max_right f b
-      have hexp (v : Rat) (hv : v ≤ e) :
-          ENNReal.ofReal (Real.exp (v : ℝ)) ≤ ENNReal.ofReal (Real.exp (e : ℝ)) :=
-        ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by exact_mod_cast hv))
-      exact ⟨h₁.1.trans hfe,
-        fun a => (Law.point_le_mul _ _ _ h₁.2 a).trans (mul_le_mul' (hexp f hfe) le_rfl),
-        fun a => (Law.point_le_mul _ _ _ h₂.2 a).trans (mul_le_mul' (hexp b hbe) le_rfl)⟩
-
 /-- Increase both coordinates of an approximate zCDP certificate. -/
 theorem ZCDPRepresentation.weaken (b c : ZCDPRepresentation) (p q : Law A)
     (hp : p.IsProbability) (hq : q.IsProbability)
@@ -626,6 +602,44 @@ theorem PrivacyGuarantee.approxDPCost_sound (g : PrivacyGuarantee)
         ApproxDPBound.weaken _ _ _ _ _ _ hF.2 (le_max_left _ _) (le_max_left _ _),
         ApproxDPBound.weaken _ _ _ _ _ _ hR.2 (le_max_right _ _) (le_max_right _ _)⟩
 
+private theorem DirectionalGuarantee.approxDPCost_of_pureBound (g : DirectionalGuarantee)
+    (e : Rat) (h : g.pureBound = some e) : g.approxDPCost = some (e,0) := by
+  cases hb : g.approxDP with
+  | none => simp [DirectionalGuarantee.pureBound,hb] at h
+  | some b =>
+    by_cases hd : b.delta = 0
+    · have he : Model.toRat? b.epsilon = some e := by
+        simpa [DirectionalGuarantee.pureBound,hb,hd] using h
+      simp [DirectionalGuarantee.approxDPCost,hb,he,hd]
+    · simp [DirectionalGuarantee.pureBound,hb,hd] at h
+
+private theorem PrivacyGuarantee.approxDPCost_of_finitePureCost (g : PrivacyGuarantee)
+    (e : Rat) (h : g.finitePureCost = some e) : g.approxDPCost = some (e,0) := by
+  cases hf : g.forward.pureBound with
+  | none => simp [PrivacyGuarantee.finitePureCost,hf] at h
+  | some f =>
+    cases hr : g.reverse.pureBound with
+    | none => simp [PrivacyGuarantee.finitePureCost,hf,hr] at h
+    | some r =>
+      have he : max f r = e := by
+        simpa [PrivacyGuarantee.finitePureCost,hf,hr] using h
+      simp [PrivacyGuarantee.approxDPCost,
+        g.forward.approxDPCost_of_pureBound f hf,g.reverse.approxDPCost_of_pureBound r hr,he]
+
+theorem PrivacyGuarantee.finitePureCost_sound (g : PrivacyGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (e : Rat) (he : g.finitePureCost = some e) :
+    0 ≤ e ∧
+      (∀ a, p a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) * q a) ∧
+      (∀ a, q a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) * p a) := by
+  have h := g.approxDPCost_sound p q hg (e,0) (g.approxDPCost_of_finitePureCost e he)
+  refine ⟨h.1.1,?_,?_⟩
+  · intro a
+    apply Law.point_le_mul p q _
+    simpa [ApproxDPBound,slack] using h.2.1
+  · intro a
+    apply Law.point_le_mul q p _
+    simpa [ApproxDPBound,slack] using h.2.2
+
 /-- Convert exact accounting coordinates into the public certificate. -/
 theorem ApproxDPBound.roundUp (e d : Rat) (p q : Law A)
     (he : 0 ≤ e) (hd : 0 ≤ d) (hd1 : d ≤ 1) (h : ApproxDPBound e d p q) :
@@ -691,24 +705,32 @@ theorem PrivacyGuarantee.approxZCDPScalarCost_sound (g : PrivacyGuarantee)
     cases b
     exact g.approxZCDPCost_sound p q hg hp hq _ hb
 
+def exactScalarCost (c : Option (Rat × Rat)) : Option Rat := do
+  let b ← c
+  if b.2 = 0 then some b.1 else none
+
+theorem exactScalarCost_eq_some (c : Option (Rat × Rat)) (e : Rat) :
+    exactScalarCost c = some e ↔ c = some (e,0) := by
+  cases c with
+  | none => simp [exactScalarCost]
+  | some b =>
+    obtain ⟨r,d⟩ := b
+    by_cases hd : d = 0
+    · subst d
+      simp [exactScalarCost]
+    · simp [exactScalarCost,hd]
+
 /-- Exact costs are the zero-slack restriction of the same extractor. -/
-def PrivacyGuarantee.finiteZCDPCost (g : PrivacyGuarantee) : Option Rat := do
-  let b ← g.approxZCDPCost
-  if b.delta = 0 then some b.rho else none
+def PrivacyGuarantee.finiteZCDPCost (g : PrivacyGuarantee) : Option Rat :=
+  exactScalarCost g.approxZCDPScalarCost
 
 theorem PrivacyGuarantee.finiteZCDPCost_sound (g : PrivacyGuarantee)
     (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (e : Rat) (he : g.finiteZCDPCost = some e) :
     ZCDP.Holds e p q ∧ ZCDP.Holds e q p := by
-  cases hb : g.approxZCDPCost with
-  | none => simp [PrivacyGuarantee.finiteZCDPCost,hb] at he
-  | some b =>
-    by_cases hd : b.delta = 0
-    · have hr : b.rho = e := by simpa [PrivacyGuarantee.finiteZCDPCost,hb,hd] using he
-      obtain ⟨hf,hrev⟩ := g.approxZCDPCost_sound p q hg hp hq b hb
-      exact ⟨by simpa [hd,hr] using hf.2.2.2,
-        by simpa [hd,hr] using hrev.2.2.2⟩
-    · simp [PrivacyGuarantee.finiteZCDPCost,hb,hd] at he
+  have hc := (exactScalarCost_eq_some g.approxZCDPScalarCost e).mp he
+  obtain ⟨hf,hr⟩ := g.approxZCDPScalarCost_sound p q hg hp hq (e,0) hc
+  exact ⟨by simpa using hf.2.2.2,by simpa using hr.2.2.2⟩
 
 def ZCDPRepresentation.Valid (b : ZCDPRepresentation) : Prop :=
   0 ≤ b.rho ∧ 0 ≤ b.delta ∧ b.delta ≤ 1
@@ -845,10 +867,6 @@ private theorem scalarMixtureTotal_exact (gs : List T) (f : T → Rat) :
   | cons g gs ih =>
     simp [scalarMixtureTotal,ih,productSlack]
 
-def exactScalarCost (c : Option (Rat × Rat)) : Option Rat := do
-  let b ← c
-  if b.2 = 0 then some b.1 else none
-
 /-- Exact scalar accumulation is independent of chronological orientation. -/
 theorem scalarMixtureTotal_reverse (xs : List (Rat × Rat)) :
     scalarMixtureTotal xs.reverse = scalarMixtureTotal xs := by
@@ -929,23 +947,12 @@ theorem realizedCosts_approxZCDP (gs : List PrivacyGuarantee) (f : PrivacyGuaran
     (realizedCosts gs).approxZCDP = some (scalarMixtureTotal (gs.map f)) :=
   sumScalarCosts_eq _ gs f h
 
-private theorem PrivacyGuarantee.approxZCDPScalarCost_of_finiteZCDPCost
-    (g : PrivacyGuarantee) (e : Rat) (h : g.finiteZCDPCost = some e) :
-    g.approxZCDPScalarCost = some (e,0) := by
-  cases hb : g.approxZCDPCost with
-  | none => simp [PrivacyGuarantee.finiteZCDPCost,hb] at h
-  | some b =>
-    by_cases hd : b.delta = 0
-    · have he : b.rho = e := by simpa [PrivacyGuarantee.finiteZCDPCost,hb,hd] using h
-      simp [PrivacyGuarantee.approxZCDPScalarCost,hb,he,hd]
-    · simp [PrivacyGuarantee.finiteZCDPCost,hb,hd] at h
-
 theorem realizedCosts_zCDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
     (h : ∀ g ∈ gs, g.finiteZCDPCost = some (f g) ∧ 0 ≤ f g) :
     (realizedCosts gs).zCDP = some (gs.map f).sum := by
   have ha := realizedCosts_approxZCDP gs (fun g => (f g,0)) (by
     intro g hg
-    exact ⟨g.approxZCDPScalarCost_of_finiteZCDPCost _ (h g hg).1,(h g hg).2,
+    exact ⟨(exactScalarCost_eq_some _ _).mp (h g hg).1,(h g hg).2,
       le_rfl,by change (0 : Rat) ≤ 1; decide⟩)
   simp [RealizedPrivacyLoss.zCDP,exactScalarCost,ha,scalarMixtureTotal_exact]
 
@@ -954,30 +961,6 @@ theorem realizedCosts_approxDP (gs : List PrivacyGuarantee) (f : PrivacyGuarante
       0 ≤ (f g).1 ∧ 0 ≤ (f g).2 ∧ (f g).2 ≤ 1) :
     (realizedCosts gs).approxDP = some (scalarMixtureTotal (gs.map f)) :=
   sumApproxDPCosts_eq gs f h
-
-private theorem DirectionalGuarantee.approxDPCost_of_pureBound (g : DirectionalGuarantee)
-    (e : Rat) (h : g.pureBound = some e) : g.approxDPCost = some (e,0) := by
-  cases hb : g.approxDP with
-  | none => simp [DirectionalGuarantee.pureBound,hb] at h
-  | some b =>
-    by_cases hd : b.delta = 0
-    · have he : Model.toRat? b.epsilon = some e := by
-        simpa [DirectionalGuarantee.pureBound,hb,hd] using h
-      simp [DirectionalGuarantee.approxDPCost,hb,he,hd]
-    · simp [DirectionalGuarantee.pureBound,hb,hd] at h
-
-private theorem PrivacyGuarantee.approxDPCost_of_finitePureCost (g : PrivacyGuarantee)
-    (e : Rat) (h : g.finitePureCost = some e) : g.approxDPCost = some (e,0) := by
-  cases hf : g.forward.pureBound with
-  | none => simp [PrivacyGuarantee.finitePureCost,hf] at h
-  | some f =>
-    cases hr : g.reverse.pureBound with
-    | none => simp [PrivacyGuarantee.finitePureCost,hf,hr] at h
-    | some r =>
-      have he : max f r = e := by
-        simpa [PrivacyGuarantee.finitePureCost,hf,hr] using h
-      simp [PrivacyGuarantee.approxDPCost,
-        g.forward.approxDPCost_of_pureBound f hf,g.reverse.approxDPCost_of_pureBound r hr,he]
 
 theorem realizedCosts_pureDP (gs : List PrivacyGuarantee) (f : PrivacyGuarantee → Rat)
     (h : ∀ g ∈ gs, g.finitePureCost = some (f g) ∧ 0 ≤ f g) :
