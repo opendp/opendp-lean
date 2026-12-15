@@ -3,6 +3,7 @@ module
 public import FloatLib.Floats.Formats.BinaryInterchange.DirectedSemantics.Rational.Conversion
 public import FloatLib.Numerics.Enclosure.Elementary.Image
 public import FloatLib.Numerics.Enclosure.Special.Erfcx
+public meta import Mathlib.Analysis.SpecialFunctions.Gaussian.GaussianIntegral
 
 @[expose] public section
 
@@ -669,5 +670,36 @@ theorem asoodehEpsilonCore_sound (a g l e : Rat) (h : asoodehEpsilonCore a g l =
         (mul_le_mul (logLower_sound a (by linarith [hv.1])) hratio (Real.exp_nonneg _)
           (by linarith [ha])) (Real.exp_nonneg _)
   next => simp at h
+
+open scoped Topology in
+open Filter in
+open MeasureTheory in
+/-- The Gaussian integral above an arbitrary real cutoff, expressed using
+    FloatLib's error-function specification. -/
+theorem gaussianTailIntegral (c a : ℝ) (hc : 0 < c) :
+    (∫ x in Set.Ioi a, Real.exp (-c*x^2)) =
+      Real.sqrt (Real.pi/c)*(FloatLib.Numerics.erfc (Real.sqrt c*a)/2) := by
+  have hunit (u : ℝ) : (∫ x in Set.Ioi u, Real.exp (-x^2)) =
+      Real.sqrt Real.pi/2*FloatLib.Numerics.erfc u := by
+    let g (x : ℝ) := Real.sqrt Real.pi/2*FloatLib.Numerics.erf x
+    have hd (x : ℝ) : HasDerivAt g (Real.exp (-x^2)) x := by
+      have h := (FloatLib.Numerics.hasDerivAt_erf x).const_mul (Real.sqrt Real.pi/2)
+      have he : Real.sqrt Real.pi/2*(2/Real.sqrt Real.pi*Real.exp (-x^2)) =
+          Real.exp (-x^2) := by field_simp
+      rwa [he] at h
+    have hg : Tendsto g atTop (𝓝 (Real.sqrt Real.pi/2)) := by
+      simpa [g] using FloatLib.Numerics.tendsto_erf_atTop.const_mul (Real.sqrt Real.pi/2)
+    rw [integral_Ioi_of_hasDerivAt_of_nonneg' (fun x _ => hd x)
+      (fun x _ => Real.exp_nonneg _) hg]
+    unfold g FloatLib.Numerics.erfc
+    ring
+  have hfun : (fun x : ℝ => Real.exp (-c*x^2)) =
+      fun x => Real.exp (-(Real.sqrt c*x)^2) := by
+    funext x
+    rw [mul_pow,Real.sq_sqrt hc.le,neg_mul]
+  rw [hfun,integral_comp_mul_left_Ioi (fun x : ℝ => Real.exp (-x^2)) a
+    (Real.sqrt_pos.mpr hc),hunit,Real.sqrt_div Real.pi_pos.le]
+  simp only [smul_eq_mul]
+  ring
 
 end OpenDP.Numerics

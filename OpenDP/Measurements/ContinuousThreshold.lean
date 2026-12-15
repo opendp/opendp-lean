@@ -2,8 +2,6 @@ module
 
 public import OpenDP.Measurements.FloatMapAlignment
 public import FloatLib.Numerics.Enclosure.Rational.Sqrt
-public meta import Mathlib.Analysis.SpecialFunctions.Gaussian.GaussianIntegral
-public meta import Mathlib.MeasureTheory.Integral.Bochner.Basic
 
 @[expose] public section
 
@@ -71,119 +69,20 @@ theorem continuousThresholdKeep_real (fmt : ReleaseFormat) (threshold : Rat)
           ((z.toRat?.getD 0 : Rat) : ℝ) := by exact_mod_cast h
       simp only [h,hr,decide_false]
 
-open MeasureTheory in
-/-- Strict canonical thresholding only retains points beyond the latent
-    real threshold. The standardized Gaussian half-line integral supplies
-    its probability bound without a host floating-point CDF. -/
-theorem continuousGaussianThresholdTail_bound (fmt : ReleaseFormat) (upper : Bool)
-    (x t scale : Rat) (hs : 0 < scale)
-    (hx : if upper then x ≤ t else t ≤ x)
-    (g : ℝ → ℝ≥0∞) (hg : Measurable g) (hg1 : ∀ r, g r ≤ 1)
-    (hkeep : ∀ r, g r ≠ 0 →
-      if upper then releaseReal fmt (t : ℝ) < r else r < releaseReal fmt (t : ℝ)) :
-    (∑' r : Model fmt.val, (Sampler.continuousRelease fmt true x scale).law r*g (Model.toReal r)) ≤
-      ENNReal.ofReal (FloatLib.Numerics.erfc
-        (Real.sqrt (1/2)*|((x : ℝ)-(t : ℝ))/(scale : ℝ)|)/2) := by
-  let d : ℝ := |((x : ℝ)-(t : ℝ))/(scale : ℝ)|
-  let f (z : ℝ) := Real.exp (-(1/2 : ℝ)*z^2)
-  let w := Sampler.noiseWeight true
-  let C := Sampler.noiseConstant true
-  let B := ENNReal.ofReal (Real.exp (-1/2 : ℝ))
-  let Z := ENNReal.ofReal (Real.sqrt (Real.pi/(1/2)))
-  let u := FloatLib.Numerics.erfc (Real.sqrt (1/2)*d)/2
-  have hf : Measurable f := by dsimp [f]; fun_prop
-  have hi : Integrable f := integrable_exp_neg_mul_sq (by norm_num : (0 : ℝ) < 1/2)
-  have hw (z : ℝ) : w z = B*ENNReal.ofReal (f z) := by
-    dsimp [w,B,f,Sampler.noiseWeight]
-    rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-    congr 2
-    ring
-  have hweight (mu : Measure ℝ) (hm : Integrable f mu) :
-      lintegral mu w = B * ENNReal.ofReal (∫ z, f z ∂mu) := by
-    rw [show w = (fun z => B*ENNReal.ofReal (f z)) from funext hw]
-    rw [lintegral_const_mul B (show Measurable (fun z => ENNReal.ofReal (f z)) from
-      ENNReal.measurable_ofReal.comp hf),
-      ← ofReal_integral_eq_lintegral_ofReal hm
-        (Filter.Eventually.of_forall (fun z => Real.exp_nonneg _))]
-  have hfull : C*(B*Z) = 1 := by
-    have h := Sampler.noiseWeight_normalized true
-    change C*lintegral volume w = 1 at h
-    rw [hweight volume hi] at h
-    change C*(B*ENNReal.ofReal (∫ z : ℝ, Real.exp (-(1/2 : ℝ)*z^2))) = 1 at h
-    rw [integral_gaussian] at h
-    exact h
-  have htail : C * lintegral (volume.restrict (Set.Ioi d)) w = ENNReal.ofReal u := by
-    rw [hweight _ hi.integrableOn]
-    change C*(B*ENNReal.ofReal (∫ z in Set.Ioi d, Real.exp (-(1/2 : ℝ)*z^2))) = _
-    rw [gaussianTailIntegral _ _ (by norm_num)]
-    change C*(B*ENNReal.ofReal (Real.sqrt (Real.pi/(1/2))*u)) = _
-    rw [ENNReal.ofReal_mul (Real.sqrt_nonneg _),← mul_assoc B,← mul_assoc C]
-    change (C*(B*Z))*ENNReal.ofReal u = _
-    rw [hfull,one_mul]
-  have hsr : 0 < (scale : ℝ) := by exact_mod_cast hs
-  let obs (z : ℝ) := g (releaseReal fmt ((x : ℝ)+(scale : ℝ)*z))
-  have ho : Measurable obs := hg.comp ((releaseReal_mono fmt).measurable.comp (by fun_prop))
-  let sign (z : ℝ) := if upper then z else -z
-  have hsign : MeasurePreserving sign volume volume := by
-    cases upper
-    · exact Measure.measurePreserving_neg volume
-    · exact MeasurePreserving.id volume
-  have hpoint (z : ℝ) : w (sign z)*obs (sign z) ≤
-      Set.indicator (Set.Ioi d) w z := by
-    have hsym : w (sign z) = w z := by
-      cases upper <;> simp [sign,w,Sampler.noiseWeight_neg]
-    rw [hsym]
-    by_cases hz : z ∈ Set.Ioi d
-    · rw [Set.indicator_of_mem hz]
-      simpa only [mul_one] using mul_le_mul' (le_refl (w z)) (hg1 _)
-    · rw [Set.indicator_of_notMem hz]
-      have hzero : obs (sign z) = 0 := by
-        by_contra hne
-        have hk := hkeep _ hne
-        have hzd : z ≤ d := le_of_not_gt hz
-        cases upper
-        · simp only [Bool.false_eq_true,ite_false] at hx hk
-          have hxt : (t : ℝ) ≤ x := by exact_mod_cast hx
-          have hd : d = ((x : ℝ)-(t : ℝ))/(scale : ℝ) :=
-            abs_of_nonneg (div_nonneg (sub_nonneg.mpr hxt) hsr.le)
-          rw [hd] at hzd
-          have hh := (le_div_iff₀ hsr).mp hzd
-          change releaseReal fmt ((x : ℝ)+(scale : ℝ)*(-z)) < releaseReal fmt (t : ℝ) at hk
-          exact (not_le_of_gt hk) (releaseReal_mono fmt (by linarith))
-        · simp only [ite_true] at hx hk
-          have hxt : (x : ℝ) ≤ t := by exact_mod_cast hx
-          have hd : d = ((t : ℝ)-(x : ℝ))/(scale : ℝ) := by
-            unfold d
-            rw [abs_of_nonpos (div_nonpos_of_nonpos_of_nonneg (sub_nonpos.mpr hxt) hsr.le),
-              ← neg_div,neg_sub]
-          rw [hd] at hzd
-          have hh := (le_div_iff₀ hsr).mp hzd
-          change releaseReal fmt (t : ℝ) < releaseReal fmt ((x : ℝ)+(scale : ℝ)*z) at hk
-          exact (not_le_of_gt hk) (releaseReal_mono fmt (by linarith))
-      rw [hzero,mul_zero]
-  rw [Sampler.continuousRelease_integral fmt true x scale (ne_of_gt hs) g hg]
-  change C*lintegral volume (fun z => w z*obs z) ≤ ENNReal.ofReal u
-  have hmeas : Measurable (fun z => w z*obs z) :=
-    (Sampler.noiseWeight_measurable true).mul ho
-  rw [← hsign.lintegral_comp hmeas,← htail,← lintegral_indicator measurableSet_Ioi]
-  exact mul_le_mul' le_rfl (lintegral_mono hpoint)
-
 def continuousThresholdTailUpper (gaussian : Bool) (scale gap : Rat) : Rat :=
   min 1 (max 0 (if gaussian then gaussianTailUpper (gap/scale)
     else shiftedExpUpper (-(gap/scale))/2))
 
-noncomputable def continuousThresholdTail (gaussian : Bool) (r : ℝ) : ℝ :=
-  if gaussian then FloatLib.Numerics.erfc (Real.sqrt (1/2)*r)/2
-  else Real.exp (-r)/2
+noncomputable abbrev continuousThresholdTail := Sampler.continuousNoiseTail
 
 theorem continuousThresholdTail_bounds (gaussian : Bool) (r : ℝ) (hr : 0 ≤ r) :
     0 ≤ continuousThresholdTail gaussian r ∧ continuousThresholdTail gaussian r ≤ 1/2 := by
   cases gaussian
-  · simp only [continuousThresholdTail,Bool.false_eq_true,ite_false]
+  · simp only [continuousThresholdTail,Sampler.continuousNoiseTail,Bool.false_eq_true,ite_false]
     have h := Real.exp_le_exp.mpr (neg_nonpos.mpr hr)
     rw [Real.exp_zero] at h
     exact ⟨by positivity,by linarith⟩
-  · simp only [continuousThresholdTail,ite_true]
+  · simp only [continuousThresholdTail,Sampler.continuousNoiseTail,ite_true]
     have h := FloatLib.Numerics.erf_nonneg (mul_nonneg (Real.sqrt_nonneg (1/2 : ℝ)) hr)
     have hp := FloatLib.Numerics.erfc_pos (Real.sqrt (1/2)*r)
     refine ⟨by linarith,?_⟩
@@ -203,11 +102,11 @@ theorem continuousThresholdTailUpper_sound (gaussian : Bool) (scale gap : Rat)
   apply le_min (hh.trans (by norm_num))
   apply le_trans _ (le_max_right _ _)
   cases gaussian
-  · simp only [continuousThresholdTail,Bool.false_eq_true,ite_false,Rat.cast_div]
+  · simp only [continuousThresholdTail,Sampler.continuousNoiseTail,Bool.false_eq_true,ite_false,Rat.cast_div]
     have h := shiftedExpUpper_sound (-r)
     rw [Rat.cast_neg] at h
     linarith
-  · simp only [continuousThresholdTail,ite_true]
+  · simp only [continuousThresholdTail,Sampler.continuousNoiseTail,ite_true]
     exact gaussianTailUpper_sound r hr
 
 theorem continuousThresholdRetention_bound (fmt : ReleaseFormat) (gaussian : Bool)
@@ -273,17 +172,13 @@ theorem continuousThresholdRetention_bound (fmt : ReleaseFormat) (gaussian : Boo
       |((x : ℝ)-(threshold : ℝ))/(scale : ℝ)| := by
     rw [Rat.cast_div]
     exact hreal
+  apply hmass.trans
+  apply ENNReal.ofReal_le_ofReal
   cases gaussian
-  · simp only [continuousThresholdTail,Bool.false_eq_true,ite_false] at hmass ⊢
-    apply hmass.trans
-    rw [← ENNReal.ofReal_mul (Real.exp_nonneg _)]
-    apply ENNReal.ofReal_le_ofReal
+  · simp only [continuousThresholdTail,Sampler.continuousNoiseTail,Bool.false_eq_true,ite_false]
     have h := Real.exp_le_exp.mpr (neg_le_neg hreal')
     linarith
-  · simp only [continuousThresholdTail,ite_true]
-    apply (continuousGaussianThresholdTail_bound fmt upper x threshold scale hs
-      hloc g hg hg1 hkeep).trans
-    apply ENNReal.ofReal_le_ofReal
+  · simp only [continuousThresholdTail,Sampler.continuousNoiseTail,ite_true]
     have h := FloatLib.Numerics.strictMono_erf.monotone
       (mul_le_mul_of_nonneg_left hreal' (Real.sqrt_nonneg (1/2)))
     unfold FloatLib.Numerics.erfc
@@ -341,7 +236,7 @@ theorem continuousThresholdAt_geometric_suppression (fmt : ReleaseFormat) (gauss
   have hshift : continuousThresholdTail gaussian v ≤
       continuousThresholdTail gaussian u * Real.exp ((rate : ℝ)*((a : ℝ)-b)) := by
     cases gaussian
-    · simp only [continuousThresholdTail,Bool.false_eq_true,ite_false]
+    · simp only [continuousThresholdTail,Sampler.continuousNoiseTail,Bool.false_eq_true,ite_false]
       have he : -(v : ℝ) = -(u : ℝ)+(rate : ℝ)*((a : ℝ)-b) := by
         unfold rate continuousThresholdRate u v
         simp only [Bool.false_eq_true,ite_false]
@@ -350,7 +245,7 @@ theorem continuousThresholdAt_geometric_suppression (fmt : ReleaseFormat) (gauss
       rw [he,Real.exp_add]
       ring_nf
       exact le_rfl
-    · simp only [continuousThresholdTail,ite_true]
+    · simp only [continuousThresholdTail,Sampler.continuousNoiseTail,ite_true]
       have he : -(u : ℝ)*((v : ℝ)-u) = (rate : ℝ)*((a : ℝ)-b) := by
         unfold rate continuousThresholdRate u v
         simp only [ite_true]
