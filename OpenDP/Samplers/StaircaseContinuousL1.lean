@@ -78,43 +78,40 @@ theorem continuousShellDecision_sound (n delta r : Nat) (hn : 0 < n)
 
 /-- Refine the same uniforms together, retaining their sign and integer
     magnitude. An empty vector is deterministic and reads no bytes. -/
+def shellStopDecision (n delta r : Nat) (zs : List LazyDeviate) : Option Nat :=
+  match continuousShellDecision n delta r zs with
+  | some k => some k
+  | none => if zs.isEmpty then some 0 else none
+
+theorem shellAdvance_consumes (n delta r : Nat) (zs : List LazyDeviate)
+    (hd : shellStopDecision n delta r zs = none)
+    (c : Cursor) (qs : List LazyDeviate) (d : Cursor)
+    (hr : (traverse LazyDeviate.refine zs).run c = some (qs,d)) :
+    d.view.length < c.view.length := by
+  cases zs with
+  | nil => cases h : continuousShellDecision n delta r [] <;> simp [shellStopDecision,h] at hd
+  | cons z rest =>
+    rw [traverse_run_cons] at hr
+    apply bind_left_consumes _ _ ?_ c qs d hr
+    intro a v b hv
+    unfold pair at hv
+    apply bind_left_consumes _ _ ?_ a v b hv
+    intro a v b hv
+    unfold LazyDeviate.refine map at hv
+    exact bind_left_consumes _ _ z.magnitude.2.refine_consumes a v b hv
+
 def continuousShellBody (n delta r : Nat) (zs : List LazyDeviate) :
     Sampler (Sum (Nat × List LazyDeviate) (List LazyDeviate)) :=
-  match continuousShellDecision n delta r zs with
-  | some k => pure (.inl (k,zs))
-  | none =>
-    match zs with
-    | [] => pure (.inl (0,[]))
-    | z::rest => map Sum.inr (traverse LazyDeviate.refine (z::rest))
+  refineUntilBody (shellStopDecision n delta r) (traverse LazyDeviate.refine) zs
 
 theorem continuousShellProgress (n delta r : Nat) :
-    Progress (continuousShellBody n delta r) := by
-  intro zs c t d h
-  change (continuousShellBody n delta r zs).run c = some (.inr t,d) at h
-  cases hd : continuousShellDecision n delta r zs with
-  | some k => simp [continuousShellBody,hd] at h
-  | none =>
-    cases zs with
-    | nil => simp [continuousShellBody,hd] at h
-    | cons z rest =>
-      have hconsume (a : Cursor) (q : List LazyDeviate) (b : Cursor)
-          (ht : (traverse LazyDeviate.refine (z::rest)).run a = some (q,b)) :
-          b.view.length < a.view.length := by
-        rw [traverse_run_cons] at ht
-        apply bind_left_consumes _ _ ?_ a q b ht
-        intro a v b hv
-        unfold pair at hv
-        apply bind_left_consumes _ _ ?_ a v b hv
-        intro a v b hv
-        unfold LazyDeviate.refine map at hv
-        exact bind_left_consumes _ _ z.magnitude.2.refine_consumes a v b hv
-      exact bind_left_consumes (traverse LazyDeviate.refine (z::rest))
-        (fun q => pure (Sum.inr q : Sum (Nat × List LazyDeviate) (List LazyDeviate)))
-        hconsume c (.inr t) d (by simpa [continuousShellBody,hd,map] using h)
+    Progress (continuousShellBody n delta r) :=
+  refineUntilProgress _ _ (shellAdvance_consumes n delta r)
 
 def continuousShell (n delta r : Nat) (zs : List LazyDeviate) :
     Sampler (Nat × List LazyDeviate) :=
-  loop (continuousShellBody n delta r) (continuousShellProgress n delta r) zs
+  refineUntil (shellStopDecision n delta r) (traverse LazyDeviate.refine)
+    (shellAdvance_consumes n delta r) zs
 
 /-- Once the shell is known, the piecewise-constant proposal's correction
     is a rational exponent. No exponential factory on a sum of lazy
@@ -474,59 +471,32 @@ theorem continuousShell_step (n delta r : Nat) (zs : List LazyDeviate)
         | [] => some ((0,[]),xs)
         | _::_ => (shellRefineTape zs xs).bind fun (qs,tail) =>
           (continuousShell n delta r qs).logical tail := by
-  let next : Sum (Nat × List LazyDeviate) (List LazyDeviate) →
-      Sampler (Nat × List LazyDeviate) := fun
-    | .inl a => pure a
-    | .inr qs => continuousShell n delta r qs
-  have he : (continuousShell n delta r zs).logical =
-      ((continuousShellBody n delta r zs).bind next).logical := by
-    funext tape
-    unfold logical
-    rw [run_bind]
-    change viewResult (loopRun (continuousShellBody n delta r)
-      (continuousShellProgress n delta r) zs (cursor tape)) = _
-    rw [loopRun_eq]
-    cases hr : (continuousShellBody n delta r zs).run (cursor tape) with
-    | none => rfl
-    | some t =>
-      obtain ⟨a,d⟩ := t
-      cases a <;> rfl
-  have hpure {A : Type} (a : A) (tape : List Sampling.Byte) :
-      (pure a).logical tape = some (a,tape) := by
-    change some (a,(cursor tape).view) = _
-    rw [view_cursor]
-  rw [he,logical_bind]
+  unfold continuousShell
+  rw [refineUntil_step]
   cases hd : continuousShellDecision n delta r zs with
-  | some k =>
-    rw [show continuousShellBody n delta r zs = pure (.inl (k,zs)) by
-      simp [continuousShellBody,hd]]
-    change ((pure (.inl (k,zs)) : Sampler (Sum (Nat × List LazyDeviate) (List LazyDeviate))).logical xs >>= fun (a,tail) => (next a).logical tail) = _
-    rw [hpure]
-    exact hpure _ _
+  | some k => simp [shellStopDecision,hd]
   | none =>
     cases zs with
-    | nil =>
-      rw [show continuousShellBody n delta r [] = pure (.inl (0,[])) by
-        simp [continuousShellBody,hd]]
-      change ((pure (.inl (0,[])) : Sampler (Sum (Nat × List LazyDeviate) (List LazyDeviate))).logical xs >>= fun (a,tail) => (next a).logical tail) = _
-      rw [hpure]
-      exact hpure _ _
-    | cons z zs =>
-      rw [show continuousShellBody n delta r (z::zs) =
-        map Sum.inr (traverse LazyDeviate.refine (z::zs)) by simp [continuousShellBody,hd]]
-      simp only [map,logical_bind]
-      change (((traverse LazyDeviate.refine (z::zs)).logical xs >>= fun (a,tail) =>
-        (pure (Sum.inr a : Sum (Nat × List LazyDeviate) (List LazyDeviate))).logical tail)
-        >>= fun (a,tail) => (next a).logical tail) = _
-      rw [shellRefineTape_eq]
-      cases h : shellRefineTape (z::zs) xs with
-      | none => rfl
-      | some t =>
-        obtain ⟨qs,tail⟩ := t
-        change ((pure (Sum.inr qs : Sum (Nat × List LazyDeviate) (List LazyDeviate))).logical tail >>=
-          fun (a,tail) => (next a).logical tail) = _
-        rw [hpure]
-        rfl
+    | nil => simp [shellStopDecision,hd]
+    | cons z rest =>
+      have hstop : shellStopDecision n delta r (z::rest) = none := by simp [shellStopDecision,hd]
+      rw [hstop,shellRefineTape_eq]
+      rfl
+
+private theorem shellAdvance_compatible (n delta r : Nat) (ws : List ℝ)
+    (p q : List LazyDeviate) (xs tail : List Sampling.Byte)
+    (hd : shellStopDecision n delta r p = none)
+    (h : (traverse LazyDeviate.refine p).logical xs = some (q,tail))
+    (hq : shellContains q ws) :
+    shellContains p ws ∧ shellDepth q + tail.length = shellDepth p + xs.length ∧
+      tail.length < xs.length := by
+  rw [shellRefineTape_eq] at h
+  obtain ⟨_,_,hdep,hbytes,hparent⟩ := shellRefineTape_spec _ _ _ _ h
+  have hp : 0 < p.length := by
+    cases p with
+    | nil => cases h : continuousShellDecision n delta r [] <;> simp [shellStopDecision,h] at hd
+    | cons z zs => simp
+  exact ⟨hparent _ hq,by omega,by omega⟩
 
 /-- The stopped trace retains the same cells, certifies the final shell,
     and consumes exactly the newly revealed fractional digits. -/
@@ -536,77 +506,42 @@ theorem continuousShell_trace (n delta r : Nat) (zs qs : List LazyDeviate)
     (hw : shellContains qs ws) :
     shellCells qs = shellCells zs ∧ shellDepth qs = shellDepth zs + xs.length ∧
     shellContains zs ws ∧ continuousShellDecision n delta r qs = some k := by
-  cases hd : continuousShellDecision n delta r zs with
-  | some a =>
-    rw [continuousShell_step,hd] at hr
-    have he := Option.some.inj hr
-    have ha : a = k := congrArg (fun v => v.1.1) he
-    have hq : zs = qs := congrArg (fun v => v.1.2) he
-    have hx : xs = [] := congrArg Prod.snd he
-    subst qs
-    subst xs
-    subst a
-    exact ⟨rfl,by simp,hw,hd⟩
-  | none =>
-    cases zs with
-    | nil => simp at hz
-    | cons z zs =>
-      rw [continuousShell_step,hd] at hr
-      cases ht : shellRefineTape (z::zs) xs with
-      | none => simp [ht] at hr
-      | some t =>
-        obtain ⟨ts,tail⟩ := t
-        have hrun : (continuousShell n delta r ts).logical tail = some ((k,qs),[]) := by
-          simpa [ht] using hr
-        obtain ⟨hlen,_,hdepth,hbytes,hparent⟩ := shellRefineTape_spec _ _ _ _ ht
-        obtain ⟨hc,_⟩ := shellRefineTape_cells _ _ _ _ ht
-        have hlt : tail.length < xs.length := by omega
-        obtain ⟨hc',hd',hw',hk⟩ := continuousShell_trace n delta r ts qs tail ws k
-          (by omega) hrun hw
-        exact ⟨hc'.trans hc,by omega,hparent _ hw',hk⟩
-termination_by xs.length
+  have step (p t : List LazyDeviate) (xs tail : List Sampling.Byte)
+      (hd : shellStopDecision n delta r p = none)
+      (h : (traverse LazyDeviate.refine p).logical xs = some (t,tail))
+      (ht : shellContains t ws ∧ shellCells t = shellCells qs) :
+      (shellContains p ws ∧ shellCells p = shellCells qs) ∧
+        shellDepth t + tail.length = shellDepth p + xs.length ∧ tail.length < xs.length := by
+    obtain ⟨hp,hdep,hlt⟩ := shellAdvance_compatible n delta r ws p t xs tail hd h ht.1
+    rw [shellRefineTape_eq] at h
+    have hc := (shellRefineTape_cells _ _ _ _ h).1
+    exact ⟨⟨hp,hc.symm.trans ht.2⟩,hdep,hlt⟩
+  obtain ⟨⟨hp,hc⟩,hdep,hstop⟩ := refineUntil_trace
+    (shellStopDecision n delta r) (traverse LazyDeviate.refine) (shellAdvance_consumes n delta r)
+    (fun p => shellContains p ws ∧ shellCells p = shellCells qs) shellDepth step
+    zs qs xs k hr ⟨hw,rfl⟩
+  have hlen : zs.length = qs.length := by
+    simpa [shellCells] using congrArg List.length hc
+  refine ⟨hc.symm,hdep,hp,?_⟩
+  cases qs with
+  | nil => exact (Nat.ne_of_gt hz (by simpa using hlen)).elim
+  | cons q rest =>
+    cases hd : continuousShellDecision n delta r (q::rest) with
+    | none => simp [shellStopDecision,hd] at hstop
+    | some a => simpa [shellStopDecision,hd] using hstop
 
 theorem continuousShell_trace_unique (n delta r : Nat) (zs qs qs' : List LazyDeviate)
-    (xs ys : List Sampling.Byte) (ws : List ℝ) (k k' : Nat) (hz : 0 < zs.length)
+    (xs ys : List Sampling.Byte) (ws : List ℝ) (k k' : Nat) (_hz : 0 < zs.length)
     (hx : (continuousShell n delta r zs).logical xs = some ((k,qs),[]))
     (hy : (continuousShell n delta r zs).logical ys = some ((k',qs'),[]))
     (hw : shellContains qs ws) (hw' : shellContains qs' ws) : xs = ys := by
-  cases hd : continuousShellDecision n delta r zs with
-  | some a =>
-    rw [continuousShell_step,hd] at hx hy
-    exact (congrArg Prod.snd (Option.some.inj hx)).trans
-      (congrArg Prod.snd (Option.some.inj hy)).symm
-  | none =>
-    cases zs with
-    | nil => simp at hz
-    | cons z zs =>
-      rw [continuousShell_step,hd] at hx hy
-      cases ht : shellRefineTape (z::zs) xs with
-      | none => simp [ht] at hx
-      | some t =>
-        obtain ⟨ts,tail⟩ := t
-        have hr : (continuousShell n delta r ts).logical tail = some ((k,qs),[]) := by
-          simpa [ht] using hx
-        obtain ⟨hlen,_,_,hbytes,_⟩ := shellRefineTape_spec _ _ _ _ ht
-        have hlt : tail.length < xs.length := by omega
-        cases ht' : shellRefineTape (z::zs) ys with
-        | none => simp [ht'] at hy
-        | some t' =>
-          obtain ⟨us,tail'⟩ := t'
-          have hr' : (continuousShell n delta r us).logical tail' = some ((k',qs'),[]) := by
-            simpa [ht'] using hy
-          obtain ⟨hlen',_,_,_,_⟩ := shellRefineTape_spec _ _ _ _ ht'
-          have hts := (continuousShell_trace n delta r ts qs tail ws k
-            (by omega) hr hw).2.2.1
-          have hus := (continuousShell_trace n delta r us qs' tail' ws k'
-            (by omega) hr' hw').2.2.1
-          obtain ⟨rfl,used,he,he'⟩ := shellRefineTape_unique _ _ _ _ _ _ _ _ ht ht' hts hus
-          have hh := continuousShell_trace_unique n delta r ts qs qs' tail tail' ws k k'
-            (by omega) hr hr' hw hw'
-          rw [he,he',hh]
-termination_by xs.length
-
-
+  apply refineUntil_trace_unique (shellStopDecision n delta r)
+    (traverse LazyDeviate.refine) (shellAdvance_consumes n delta r)
+    (fun p => shellContains p ws) shellDepth
+    (shellAdvance_compatible n delta r ws) ?_ zs qs qs' xs ys k k' hx hy hw hw'
+  intro p t u xs ys tail rest ht hu htc huc
+  rw [shellRefineTape_eq] at ht hu
+  exact shellRefineTape_unique _ _ _ _ _ _ _ _ ht hu htc huc
 
 theorem shellRefineTape_depth (zs qs : List LazyDeviate)
     (xs rest : List Sampling.Byte) (h : shellRefineTape zs xs = some (qs,rest))
