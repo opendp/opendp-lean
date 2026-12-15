@@ -176,6 +176,44 @@ theorem GDP.push (mu : Rat) (p q : Law A) (f : A → B) (h : GDP.Holds mu p q) :
   rw [Law.push_expectation] at hp ⊢
   exact h.2 (test ∘ f) (fun x => ht (f x)) t hp
 
+theorem DirectionalGuarantee.push_sound (g : DirectionalGuarantee)
+    (p q : Law A) (f : A → B) (hg : g.Holds p q)
+    (hp : p.IsProbability) (hq : q.IsProbability) :
+    g.Holds (p.push f) (q.push f) := by
+  refine ⟨?_,?_,?_,?_,?_⟩
+  · intro b hb
+    have h := hg.1 b hb
+    refine ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,?_⟩
+    intro e he event
+    simpa only [Law.push_mass] using h.2.2.2.2 e he (event ∘ f)
+  · intro b hb
+    have h := hg.2.1 b hb
+    refine ⟨h.1,h.2.1,?_⟩
+    intro xs ys hy i hx hnonneg
+    have hh := h.2.2 xs ys hy i hx hnonneg
+    refine ⟨hh.1,hh.2.1,?_⟩
+    intro l hl
+    have hcert := hh.2.2 l hl
+    constructor
+    · intro e he event
+      simpa only [Law.push_mass] using hcert.1 e he (event ∘ f)
+    · intro event he
+      have hz : Law.mass q (event ∘ f) = 0 := by
+        simpa only [Law.push_mass] using he
+      simpa only [Law.push_mass] using hcert.2 (event ∘ f) hz
+  · intro b hb
+    exact b.push p q hp hq f (hg.2.2.1 b hb)
+  · intro b hb
+    exact b.push p q hp hq f (hg.2.2.2.1 b hb)
+  · intro b hb
+    exact GDP.push b p q f (hg.2.2.2.2 b hb)
+
+theorem PrivacyGuarantee.push_sound (g : PrivacyGuarantee)
+    (p q : Law A) (f : A → B) (hg : g.Holds p q)
+    (hp : p.IsProbability) (hq : q.IsProbability) :
+    g.Holds (p.push f) (q.push f) :=
+  ⟨g.forward.push_sound p q f hg.1 hp hq,g.reverse.push_sound q p f hg.2 hq hp⟩
+
 theorem DirectionalGuarantee.pureDP_sound (eps : Numerics.Binary64) (p q : Law A)
     (h : MaxDivergence.Holds eps p q) :
     (DirectionalGuarantee.pureDP eps).Holds p q := by

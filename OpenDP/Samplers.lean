@@ -1540,6 +1540,24 @@ end Compact
 open Compact (Sampler)
 
 
+/-- The sampler law respects the mathematical probability operations. -/
+theorem Compact.Sampler.pure_law_dirac (a : A) :
+    (Compact.Sampler.pure a).law = Law.dirac a := by
+  classical
+  funext b
+  exact Sampler.law_pure a b
+
+theorem Compact.Sampler.bind_law (p : Sampler A) (f : A → Sampler B) :
+    (p.bind f).law = Law.bind p.law (fun a => (f a).law) := by
+  funext b
+  exact Sampler.law_bind p f b
+
+theorem Compact.Sampler.pair_law_product (p : Sampler A) (q : Sampler B) :
+    (Sampler.pair p q).law = Law.product p.law q.law := by
+  funext ab
+  obtain ⟨a,b⟩ := ab
+  exact Sampler.pair_law p q a b
+
 theorem Compact.Sampler.map_law_push (p : Compact.Sampler A) (f : A → B) :
     (Compact.Sampler.map f p).law = Law.push p.law f := by
   classical

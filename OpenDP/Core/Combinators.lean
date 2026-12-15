@@ -80,42 +80,15 @@ theorem DirectionalGuarantee.postprocess_sound (g : DirectionalGuarantee)
     (p q : Sampler A) (f : A → B) (hg : g.Holds p.law q.law)
     (hp : p.Normalized) (hq : q.Normalized) :
     g.Holds (Sampler.map f p).law (Sampler.map f q).law := by
-  refine ⟨?_,?_,?_,?_,?_⟩
-  · intro b hb
-    have h := hg.1 b hb
-    refine ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,?_⟩
-    intro e he event
-    simpa only [Sampler.map,mass_bind_pure] using h.2.2.2.2 e he (event ∘ f)
-  · intro b hb
-    have h := hg.2.1 b hb
-    refine ⟨h.1,h.2.1,?_⟩
-    intro xs ys hy i hx hnonneg
-    have hh := h.2.2 xs ys hy i hx hnonneg
-    refine ⟨hh.1,hh.2.1,?_⟩
-    intro l hl
-    have hcert := hh.2.2 l hl
-    constructor
-    · intro e he event
-      simpa only [Sampler.map,mass_bind_pure] using hcert.1 e he (event ∘ f)
-    · intro event he
-      have hz : Law.mass q.law (event ∘ f) = 0 := by
-        simpa only [Sampler.map,mass_bind_pure] using he
-      simpa only [Sampler.map,mass_bind_pure] using hcert.2 (event ∘ f) hz
-  · intro b hb
-    rw [Sampler.map_law_push,Sampler.map_law_push]
-    exact b.push p.law q.law hp hq f (hg.2.2.1 b hb)
-  · intro b hb
-    rw [Sampler.map_law_push,Sampler.map_law_push]
-    exact b.push p.law q.law hp hq f (hg.2.2.2.1 b hb)
-  · intro b hb
-    rw [Sampler.map_law_push,Sampler.map_law_push]
-    exact GDP.push b p.law q.law f (hg.2.2.2.2 b hb)
+  rw [Sampler.map_law_push,Sampler.map_law_push]
+  exact g.push_sound p.law q.law f hg hp hq
 
 theorem PrivacyGuarantee.postprocess_sound (g : PrivacyGuarantee)
     (p q : Sampler A) (f : A → B) (hg : g.Holds p.law q.law)
     (hp : p.Normalized) (hq : q.Normalized) :
-    g.Holds (Sampler.map f p).law (Sampler.map f q).law :=
-  ⟨g.forward.postprocess_sound p q f hg.1 hp hq,g.reverse.postprocess_sound q p f hg.2 hq hp⟩
+    g.Holds (Sampler.map f p).law (Sampler.map f q).law := by
+  rw [Sampler.map_law_push,Sampler.map_law_push]
+  exact g.push_sound p.law q.law f hg hp hq
 
 @[inline]
 def Measurement.postprocess [Domain D] [Metric K] [MetricSpace D K] [Monad S]
@@ -207,14 +180,9 @@ def pairMeasurementCompatible [Domain D] [Metric K] [MetricSpace D K]
   toMeasurement := f.toMeasurement.pair g.toMeasurement hd hm
   normalized x hx := Sampler.pair_normalized _ _ (f.normalized x hx) (g.normalized x (hd ▸ hx))
   private' x y d hx hy hxy := by
-    have lawPair (p : Sampler A) (q : Sampler B) :
-        (Sampler.pair p q).law = Law.product p.law q.law := by
-      funext ab
-      obtain ⟨a,b⟩ := ab
-      exact Sampler.pair_law p q a b
     change ((f.map d).product (g.map d)).Holds (Sampler.pair (f.eval x) (g.eval x)).law
       (Sampler.pair (f.eval y) (g.eval y)).law
-    rw [lawPair,lawPair]
+    rw [Sampler.pair_law_product,Sampler.pair_law_product]
     have hg := hxy
     change MetricSpace.close f.inputDomain f.inputMetric x y d at hg
     rw [hd,hm] at hg

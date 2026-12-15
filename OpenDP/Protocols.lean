@@ -430,22 +430,17 @@ def runSamplerProtocol (step : S → Q → Sampler (S × A))
     | some q => (step s q).bind fun (next,a) =>
       runSamplerProtocol step analyst n next ((q,a)::history)
 
-private theorem law_pure_dirac (a : A) : (Sampler.pure a).law = Law.dirac a := by
-  classical
-  funext b
-  exact Sampler.law_pure a b
-
 theorem runSamplerProtocol_law (p : Protocol X Q A) (x : X)
     (step : p.State → Q → Sampler (p.State × A))
     (hs : ∀ s q, (step s q).law = p.step x s q)
     (analyst : Analyst Q A) (n : Nat) (s : p.State) (history : History Q A) :
     (runSamplerProtocol step analyst n s history).law = p.run x analyst n s history := by
   induction n generalizing s history with
-  | zero => exact law_pure_dirac _
+  | zero => exact Sampler.pure_law_dirac _
   | succ n ih =>
     rw [runSamplerProtocol,Protocol.run]
     cases analyst history with
-    | none => exact law_pure_dirac _
+    | none => exact Sampler.pure_law_dirac _
     | some q =>
       funext out
       rw [Sampler.law_bind]
