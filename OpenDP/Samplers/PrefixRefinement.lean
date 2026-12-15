@@ -194,6 +194,30 @@ theorem refineUntil_trace_unique (decideAt : S → Option A) (advance : S → Sa
         rw [he,he',hh]
 termination_by xs.length
 
+/-- A compatible latent cell has a finite stopped trace whenever each
+    continuing refinement reduces a natural-valued bound on the remaining
+    rounds. The bound is proof-only and need not be computable by the sampler. -/
+theorem refineUntil_trace_exists (decideAt : S → Option A) (advance : S → Sampler S)
+    (consume : ∀ p, decideAt p = none → ∀ c q d,
+      (advance p).run c = some (q,d) → d.view.length < c.view.length)
+    (contains : S → Prop) (rank : S → Nat)
+    (next : ∀ p, contains p → decideAt p = none →
+      ∃ xs q, (advance p).logical xs = some (q,[]) ∧ contains q ∧ rank q < rank p)
+    (p : S) (hp : contains p) :
+    ∃ xs r q, (refineUntil decideAt advance consume p).logical xs =
+      some ((r,q),[]) ∧ contains q := by
+  cases hd : decideAt p with
+  | some r =>
+    exact ⟨[],r,p,by rw [refineUntil_step,hd],hp⟩
+  | none =>
+    obtain ⟨xs,t,ht,htc,hlt⟩ := next p hp hd
+    obtain ⟨ys,r,q,hq,hqc⟩ :=
+      refineUntil_trace_exists decideAt advance consume contains rank next t htc
+    have he := Sampling.trace_extend (advance p).logical_causal
+      (⟨xs,ht⟩ : Sampling.Trace (advance p).logical t) ys
+    exact ⟨xs++ys,r,q,by rw [refineUntil_step,hd,he]; exact hq,hqc⟩
+termination_by rank p
+
 /-- The scalar case advances by revealing one more byte. -/
 def refinePrefix (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) :
     Sampler ((Model fmt.val) × UniformPrefix) :=
@@ -305,24 +329,18 @@ theorem refinePrefix_trace_exists (fmt : ReleaseFormat) (decideAt : UniformPrefi
     ∃ (xs : List Byte) (r : (Model fmt.val)) (q : UniformPrefix),
       (refinePrefix fmt decideAt p).logical xs = some ((r,q),[]) ∧ q.contains w := by
   obtain ⟨n,hn⟩ := eventual
-  have hb (fuel : Nat) (p : UniformPrefix) (hp : p.contains w)
-      (hlen : n ≤ p.length+fuel) :
-      ∃ (xs : List Byte) (r : (Model fmt.val)) (q : UniformPrefix),
-        (refinePrefix fmt decideAt p).logical xs = some ((r,q),[]) ∧ q.contains w := by
-    induction fuel generalizing p with
-    | zero =>
-      cases hd : decideAt p with
-      | none => exact (hn p hp (by simpa using hlen) hd).elim
-      | some r => exact ⟨[],r,p,by rw [refinePrefix_step,hd],hp⟩
-    | succ fuel ih =>
-      cases hd : decideAt p with
-      | some r => exact ⟨[],r,p,by rw [refinePrefix_step,hd],hp⟩
-      | none =>
-        obtain ⟨b,hb,_⟩ := p.unique_child w hp
-        obtain ⟨xs,r,q,hr,hq⟩ := ih (p.append b) hb
-          (by change n ≤ p.length+1+fuel; omega)
-        exact ⟨b::xs,r,q,by rw [refinePrefix_step,hd]; exact hr,hq⟩
-  exact hb n p hp (by omega)
+  apply refineUntil_trace_exists decideAt UniformPrefix.refine
+    (fun p _ => p.refine_consumes) (fun p => p.contains w)
+    (fun p => n-p.length) ?_ p hp
+  intro q hq hd
+  obtain ⟨b,hb,_⟩ := q.unique_child w hq
+  have hlt : q.length < n := by
+    by_contra h
+    exact hn q hq (by omega) hd
+  refine ⟨[b],q.append b,?_,hb,?_⟩
+  · rw [prefix_refine_logical]
+  · change n-(q.length+1) < n-q.length
+    omega
 
 /-- The unique compatible successful trace follows the digits of the
     same real throughout refinement. -/
