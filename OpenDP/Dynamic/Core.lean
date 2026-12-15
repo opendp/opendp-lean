@@ -642,7 +642,7 @@ def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Val
       | none => .error .invalidDistance,
     eval := fun x _ cursor => do
       if !s.kind.accepts s.domain x then throw .domainMismatch
-      let state ← Std.Mutex.new (some initial)
+      let state ← Std.Mutex.new (BudgetSlot.initial initial)
       let reserve := fun map => do
         let g ← EIO.ofExcept (map dIn)
         reserveBudgetQuery state charge g
@@ -729,7 +729,7 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
     (prepare : (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee) → Except Error C)
     (charge : R → C → Option R) : EIO Error PackedQueryable := do
   let s := o.input
-  let state ← Std.Mutex.new (some (initial,
+  let state ← Std.Mutex.new (BudgetSlot.initial (initial,
     ([] : List (Metric.Distance s.kind.M → Except Error PrivacyGuarantee))))
   let reserve := fun m => do
     let c ← EIO.ofExcept (prepare m)
@@ -738,7 +738,7 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
     if let some limit := o.distance then
       if !s.covers d limit then throw .invalidDistance
     let current ← state.atomically (m := BaseIO) get
-    let some (_,maps) := current | throw .failedFunction
+    let some (_,maps) := current.ready | throw .failedFunction
     EIO.ofExcept (reportBudgetLedger maps fun m => m d)
   return ⟨s,x,reserve,some report⟩
 

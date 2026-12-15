@@ -639,7 +639,7 @@ run_cmd do
 
   -- A failed release must consume its authorized charge, and a subsequent
   -- rejected query must not call the release runner.
-  let state ← Std.Mutex.new (some budget)
+  let state ← Std.Mutex.new (BudgetSlot.initial budget)
   let failing := runBudgetQuery (reserveBudgetQuery state (fun r g => pureDPCharge r g.finitePureCost))
     (pure (m.map true)) (fun _ => (throw (IO.userError "release failed") : IO Bool))
   let failed ← try
@@ -648,6 +648,24 @@ run_cmd do
   catch _ => pure true
   unless failed && (← failing).isNone do
     throw (IO.userError "failed release refunded its charge")
+
+-- A stale finalizer cannot unlock a later reservation or restore its budget.
+#eval show IO Unit from do
+  let state ← Std.Mutex.new (BudgetSlot.initial (3 : Nat))
+  let charge (r g : Nat) : Option Nat := if g ≤ r then some (r-g) else none
+  let some first ← reserveBudgetQuery state charge 1
+    | throw (IO.userError "first reservation rejected")
+  first
+  let some second ← reserveBudgetQuery state charge 1
+    | throw (IO.userError "second reservation rejected")
+  first
+  unless (← reserveBudgetQuery state charge 1).isNone do
+    throw (IO.userError "stale finalizer unlocked current reservation")
+  second
+  first
+  let current ← state.atomically (m := BaseIO) get
+  unless current.ready == some 1 do
+    throw (IO.userError "stale finalizer changed charged budget")
 
 -- A Float32 measurement keeps the caller's sensitivity representation and
 -- returns native Float32, including exact preservation of shared infinities.

@@ -28,6 +28,36 @@ theorem reserveBudgetStep_accept (charge : R → C → Option R) (r next : R) (g
     reserveBudgetStep charge (some r) g = (none,some next) := by
   simp [reserveBudgetStep,h]
 
+/-- A successful executable admission records the charged state before
+    release execution and allocates a fresh generation. -/
+theorem reserveBudgetSlot_accept (charge : R → C → Option R)
+    (n : Nat) (r next : R) (g : C) (h : charge r g = some next) :
+    reserveBudgetSlot charge ⟨n,false,r⟩ g = (⟨n+1,true,next⟩,some (n+1)) := by
+  simp [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,h]
+
+theorem reserveBudgetSlot_busy (charge : R → C → Option R)
+    (n : Nat) (r : R) (g : C) :
+    reserveBudgetSlot charge ⟨n,true,r⟩ g = (⟨n,true,r⟩,none) := by
+  simp [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep]
+
+theorem reserveBudgetSlot_reject (charge : R → C → Option R)
+    (n : Nat) (r : R) (g : C) (h : charge r g = none) :
+    reserveBudgetSlot charge ⟨n,false,r⟩ g = (⟨n,false,r⟩,none) := by
+  simp [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,h]
+
+/-- Even an arbitrary finalization cannot restore or duplicate a charge. -/
+theorem finishBudgetSlot_budget (s : BudgetSlot R) (ticket : Nat) :
+    (finishBudgetSlot s ticket).budget = s.budget := by
+  by_cases h : s.generation = ticket <;> simp [finishBudgetSlot,h]
+
+theorem finishBudgetSlot_stale (s : BudgetSlot R) (ticket : Nat)
+    (h : s.generation ≠ ticket) : finishBudgetSlot s ticket = s := by
+  simp [finishBudgetSlot,h]
+
+theorem finishBudgetSlot_idempotent (s : BudgetSlot R) (ticket : Nat) :
+    finishBudgetSlot (finishBudgetSlot s ticket) ticket = finishBudgetSlot s ticket := by
+  by_cases h : s.generation = ticket <;> simp [finishBudgetSlot,h]
+
 /-- Replay only the admitted requests, including those whose release failed.
     Prepared costs must agree with the public admission map. -/
 theorem recordBudgetCharge_replay (charge : R → C → Option R)
@@ -74,7 +104,7 @@ theorem reserveBudgetStep_spawn_reject (admit : R → I → Option R)
 /-- A pure state-and-exception interpretation of the shared driver.
     The distinct wrapper prevents overlap with other monad instances. -/
 structure BudgetModel (E R A : Type) where
-  run : Option R → Except E A × Option R
+  run : BudgetSlot R → Except E A × BudgetSlot R
 
 namespace BudgetModel
 
@@ -97,17 +127,17 @@ instance : MonadFinally (BudgetModel E R) where
       | (.ok _,u) => (.error e,u)
       | (.error e',u) => (.error e',u)⟩
 
-def atomic (f : Option R → Option R × A) : BudgetModel E R A :=
+def atomic (f : BudgetSlot R → BudgetSlot R × A) : BudgetModel E R A :=
   ⟨fun s => (.ok (f s).2,(f s).1)⟩
 
-theorem bind_run (p : BudgetModel E R A) (f : A → BudgetModel E R B) (s : Option R) :
+theorem bind_run (p : BudgetModel E R A) (f : A → BudgetModel E R B) (s : BudgetSlot R) :
     (p >>= f).run s =
       match p.run s with
       | (.ok a,t) => (f a).run t
       | (.error e,t) => (.error e,t) := rfl
 
 theorem finally_run (p : BudgetModel E R A) (f : Option A → BudgetModel E R B)
-    (s : Option R) :
+    (s : BudgetSlot R) :
     (tryFinally' p f).run s =
       match p.run s with
       | (.ok a,t) =>
@@ -122,35 +152,35 @@ theorem finally_run (p : BudgetModel E R A) (f : Option A → BudgetModel E R B)
 end BudgetModel
 
 private theorem reserveBudgetQueryWith_model (E : Type) (charge : R → C → Option R)
-    (g : C) (current : Option R) :
+    (g : C) (current : BudgetSlot R) :
     (reserveBudgetQueryWith (T := BudgetModel E R) BudgetModel.atomic charge g).run current =
-      (.ok ((reserveBudgetStep charge current g).2.map fun next =>
-        (⟨fun _ => (.ok (),some next)⟩ : BudgetModel E R Unit)),
-        (reserveBudgetStep charge current g).1) := rfl
+      (.ok ((reserveBudgetSlot charge current g).2.map fun ticket =>
+        (⟨fun s => (.ok (),finishBudgetSlot s ticket)⟩ : BudgetModel E R Unit)),
+        (reserveBudgetSlot charge current g).1) := rfl
 
-/-- The actual shared driver, interpreted with atomic state and exceptions,
-    does not execute an unauthorized release and restores the charged state
-    on successful and exceptional completion. -/
+/-- The shared driver, interpreted with atomic state and exceptions,
+    does not execute an unauthorized release. Finalization changes only
+    the busy flag of the matching generation, even on an exception. -/
 theorem runReservedQuery_model (charge : R → C → Option R) (g : C)
-    (release : Unit → BudgetModel E R A) (current : Option R) :
+    (release : Unit → BudgetModel E R A) (current : BudgetSlot R) :
     (runReservedQuery (T := BudgetModel E R)
       (reserveBudgetQueryWith BudgetModel.atomic charge g) id release).run current =
-      let (slot,token) := reserveBudgetStep charge current g
+      let (slot,token) := reserveBudgetSlot charge current g
       match token with
       | none => (.ok none,slot)
-      | some next =>
+      | some ticket =>
         match (release ()).run slot with
-        | (.ok a,_) => (.ok (some a),some next)
-        | (.error e,_) => (.error e,some next) := by
+        | (.ok a,t) => (.ok (some a),finishBudgetSlot t ticket)
+        | (.error e,t) => (.error e,finishBudgetSlot t ticket) := by
   unfold runReservedQuery
   rw [BudgetModel.bind_run,reserveBudgetQueryWith_model]
-  cases reserveBudgetStep charge current g with
+  cases reserveBudgetSlot charge current g with
   | mk slot token =>
     cases token with
     | none => rfl
-    | some next =>
+    | some ticket =>
       change ((tryFinally' (release ())
-        (fun _ => (⟨fun _ => (.ok (),some next)⟩ : BudgetModel E R Unit))) >>=
+        (fun _ => (⟨fun s => (.ok (),finishBudgetSlot s ticket)⟩ : BudgetModel E R Unit))) >>=
           fun a => pure (some a.1)).run slot = _
       rw [BudgetModel.bind_run,BudgetModel.finally_run]
       cases he : (release ()).run slot with
@@ -161,64 +191,54 @@ theorem runReservedQuery_model (charge : R → C → Option R) (g : C)
 /-- A ready-state invocation has the deterministic outcome of the budget
     protocol, including an admitted release that throws an exception. -/
 theorem runReservedQuery_model_ready (admit : R → Q → Option R)
-    (r : R) (q : Q) (outcome : Except E A) :
+    (n : Nat) (r : R) (q : Q) (outcome : Except E A) :
     (runReservedQuery (T := BudgetModel E R)
       (reserveBudgetQueryWith BudgetModel.atomic admit q) id
-      (fun _ => ⟨fun slot => (outcome,slot)⟩)).run (some r) =
+      (fun _ => ⟨fun slot => (outcome,slot)⟩)).run ⟨n,false,r⟩ =
       match admit r q with
-      | none => (.ok none,some r)
-      | some next => (outcome.map some,some next) := by
+      | none => (.ok none,⟨n,false,r⟩)
+      | some next => (outcome.map some,⟨n+1,false,next⟩) := by
   rw [runReservedQuery_model]
   cases hc : admit r q with
-  | none => simp [reserveBudgetStep,hc]
-  | some next => cases outcome <;> simp [reserveBudgetStep,hc,Except.map]
+  | none => simp [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,hc]
+  | some next =>
+    cases outcome <;> simp [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,hc,
+      finishBudgetSlot,Except.map]
 
-/-- The first component is the mutex slot; the second is the outstanding
-    finalizer's token. A rejected reserve preserves an existing token. -/
-def reservationAfterReserve (charge : R → C → Option R)
-    (s : Option R × Option R) (g : C) : Option R × Option R :=
-  let (slot,token) := reserveBudgetStep charge s.1 g
-  (slot,match token with | none => s.2 | some r => some r)
-
-/-- Abstract atomic execution histories of a single queryable.
-    Finalization is independent of the private result, including an error.
-    This model assumes atomic mutex operations and single-use finalizers;
-    it does not assert that Lean's IO implementation satisfies those axioms. -/
+/-- Atomic histories use the actual executable slot transitions.
+    Finalization may occur repeatedly or with a stale generation. -/
 inductive ReservationTrace (charge : R → C → Option R) (initial : R) :
-    Option R × Option R → Prop where
-  | start : ReservationTrace charge initial (some initial,none)
+    BudgetSlot R → Prop where
+  | start : ReservationTrace charge initial (BudgetSlot.initial initial)
   | reserve {s} : ReservationTrace charge initial s → (g : C) →
-      ReservationTrace charge initial (reservationAfterReserve charge s g)
-  | finish {r} : ReservationTrace charge initial (none,some r) →
-      ReservationTrace charge initial (some r,none)
+      ReservationTrace charge initial (reserveBudgetSlot charge s g).1
+  | finish {s} : ReservationTrace charge initial s → (ticket : Nat) →
+      ReservationTrace charge initial (finishBudgetSlot s ticket)
 
-/-- Every reachable state has exactly one owner of the accounting state,
-    and any invariant of public charge transitions is preserved by all
-    reserve/finalize interleavings, including busy and rejected requests. -/
+private theorem reserveBudgetSlot_preserves (charge : R → C → Option R)
+    (P : R → Prop) (hcharge : ∀ r g next, P r → charge r g = some next → P next)
+    (s : BudgetSlot R) (g : C) (hs : P s.budget) :
+    P (reserveBudgetSlot charge s g).1.budget := by
+  cases s with
+  | mk n busy r =>
+    cases busy
+    · cases hc : charge r g with
+      | none => simpa [reserveBudgetSlot_reject charge n r g hc] using hs
+      | some next =>
+        simpa [reserveBudgetSlot_accept charge n r next g hc] using hcharge r g next hs hc
+    · simpa [reserveBudgetSlot_busy] using hs
+
+/-- Public accounting invariants hold throughout all reserve/finalize
+    interleavings, without a single-use assumption on finalizers. -/
 theorem ReservationTrace.invariant (charge : R → C → Option R) (initial : R)
     (P : R → Prop) (hinit : P initial)
     (hcharge : ∀ r g next, P r → charge r g = some next → P next)
-    {s : Option R × Option R} (h : ReservationTrace charge initial s) :
-    ∃ r, P r ∧ (s = (some r,none) ∨ s = (none,some r)) := by
+    {s : BudgetSlot R} (h : ReservationTrace charge initial s) :
+    P s.budget := by
   induction h with
-  | start => exact ⟨initial,hinit,Or.inl rfl⟩
-  | reserve _ g ih =>
-    obtain ⟨r,hr,hready | hbusy⟩ := ih
-    · rw [hready]
-      cases hc : charge r g with
-      | none =>
-        exact ⟨r,hr,Or.inl (by simp [reservationAfterReserve,reserveBudgetStep,hc])⟩
-      | some next =>
-        exact ⟨next,hcharge r g next hr hc,
-          Or.inr (by simp [reservationAfterReserve,reserveBudgetStep,hc])⟩
-    · rw [hbusy]
-      exact ⟨r,hr,Or.inr rfl⟩
-  | finish _ ih =>
-    obtain ⟨r,hr,he | he⟩ := ih
-    · simp at he
-    · simp at he
-      cases he
-      exact ⟨_,hr,Or.inl rfl⟩
+  | start => exact hinit
+  | reserve _ g ih => exact reserveBudgetSlot_preserves charge P hcharge _ g ih
+  | finish _ ticket ih => simpa only [finishBudgetSlot_budget] using ih
 
 /-- The concrete odometer prepares its public cost before reserving.
     A failed preparation issues no reservation, so the same policy
@@ -228,16 +248,14 @@ def preparedBudgetCharge (charge : R → C → Option R)
     Option (R × List I) :=
   (prepare i).bind fun c => recordBudgetCharge charge s (c,i)
 
-/-- The complete admitted ledger refines the mathematical budget replay
-    at every ready or busy state, including private failures. -/
+/-- The actual charged ledger refines budget replay even while busy or
+    after a failed release. -/
 theorem ReservationTrace.ledger (charge : R → C → Option R)
     (prepare : I → Option C) (initial : R)
-    {s : Option (R × List I) × Option (R × List I)}
+    {s : BudgetSlot (R × List I)}
     (h : ReservationTrace (preparedBudgetCharge charge prepare) (initial,[]) s) :
-    ∃ a : R × List I,
-      replayBudget (fun r i => (prepare i).bind (charge r)) initial
-        (a.2.map fun i => (i,some ())) = some a.1 ∧
-      (s = (some a,none) ∨ s = (none,some a)) := by
+    replayBudget (fun r i => (prepare i).bind (charge r)) initial
+      (s.budget.2.map fun i => (i,some ())) = some s.budget.1 := by
   apply ReservationTrace.invariant _ _ (fun a =>
     replayBudget (fun r i => (prepare i).bind (charge r)) initial
       (a.2.map fun i => (i,some ())) = some a.1) rfl ?_ h
@@ -257,17 +275,18 @@ theorem concurrentReplay_reservationTrace (admit : R → I → Option R)
     (r : R) (hs : List (I × History Q A))
     (hr : concurrentReplay admit initial h = some (r,hs)) :
     ReservationTrace (fun s i => recordBudgetCharge admit s (i,i)) (initial,[])
-      (some (r,(hs.map Prod.fst).reverse),none) := by
+      ⟨(hs.map Prod.fst).length,false,(r,(hs.map Prod.fst).reverse)⟩ := by
   apply concurrentReplay_invariant admit initial (fun r ids =>
     ReservationTrace (fun s i => recordBudgetCharge admit s (i,i)) (initial,[])
-      (some (r,ids.reverse),none)) ?_ ?_ h r hs hr
+      ⟨ids.length,false,(r,ids.reverse)⟩) ?_ ?_ h r hs hr
   · exact ReservationTrace.start
   intro r ids i next htrace hadmit
   have hbusy : ReservationTrace (fun s i => recordBudgetCharge admit s (i,i))
-      (initial,[]) (none,some (next,i::ids.reverse)) := by
-    simpa [reservationAfterReserve,reserveBudgetStep,recordBudgetCharge,hadmit] using
+      (initial,[]) ⟨ids.length+1,true,(next,i::ids.reverse)⟩ := by
+    simpa [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,recordBudgetCharge,hadmit] using
       (ReservationTrace.reserve htrace i)
-  simpa [List.reverse_append] using (ReservationTrace.finish hbusy)
+  simpa [finishBudgetSlot,List.reverse_append] using
+    (ReservationTrace.finish hbusy (ids.length+1))
 
 /-- Conversely, an admitted-only routing transcript is compatible with
     the capped protocol if it matches the actual reservation ledger.
@@ -275,9 +294,9 @@ theorem concurrentReplay_reservationTrace (admit : R → I → Option R)
     handles; this lemma does not identify the probability law of failure.
     The routing hypothesis must be established at the handle boundary. -/
 theorem ReservationTrace.concurrentReplay (admit : R → I → Option R)
-    (initial r : R) (ledger : List I)
+    (initial r : R) (ledger : List I) (n : Nat)
     (htrace : ReservationTrace (preparedBudgetCharge admit some)
-      (initial,[]) (some (r,ledger),none))
+      (initial,[]) ⟨n,false,(r,ledger)⟩)
     (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
     (hs : List (I × History Q A))
     (hu : OpenDP.concurrentReplay (fun (_ : Unit) (_ : I) => some ()) () h =
@@ -286,11 +305,7 @@ theorem ReservationTrace.concurrentReplay (admit : R → I → Option R)
     OpenDP.concurrentReplay admit initial h = some (r,hs) := by
   apply concurrentReplay_of_spawnReplay admit initial h hs r hu
   rw [hledger]
-  obtain ⟨a,ha,he | he⟩ := ReservationTrace.ledger admit some initial htrace
-  · have hn : (r,ledger) = a := Option.some.inj (congrArg Prod.fst he)
-    subst a
-    simpa using ha
-  · simp at he
+  simpa using (ReservationTrace.ledger admit some initial htrace)
 
 /-- Executable interpretation of logical child handles. The registry is
     a proof model: native children own their state in independent handles.
@@ -320,9 +335,10 @@ def budgetDriverSampler (reply : X → Q → Compact.Sampler (Except E A))
   match admit r q with
   | none => Compact.Sampler.pure (.ok none,some r)
   | some _ => (reply x q).map fun result =>
-      (runReservedQuery (T := BudgetModel E R)
+      let out := (runReservedQuery (T := BudgetModel E R)
         (reserveBudgetQueryWith BudgetModel.atomic admit q) id
-        (fun _ => ⟨fun slot => (result,slot)⟩)).run (some r)
+        (fun _ => ⟨fun slot => (result,slot)⟩)).run (BudgetSlot.initial r)
+      (out.1,out.2.ready)
 
 /-- The driver reference interpretation has exactly the logical budget
     step law, including exceptions, after deterministic outcome encoding.
@@ -343,8 +359,9 @@ theorem budgetDriverSampler_law (reply : X → Q → Compact.Sampler (Except E A
     simp only [budgetDriverSampler,h,Compact.Sampler.map_law_push,Law.push_comp]
     apply congrArg (Law.push (reply x q).law)
     funext result
-    simpa [Function.comp_def,budgetDriverOutcome,h] using
-      (runReservedQuery_model_ready admit r q result)
+    simp only [Function.comp_def,budgetDriverOutcome,BudgetSlot.initial]
+    rw [runReservedQuery_model_ready,h]
+    rfl
 
 /-- Logical handle operations have the concurrent protocol law whenever
     the private child initializers and transitions have their stated laws. -/
