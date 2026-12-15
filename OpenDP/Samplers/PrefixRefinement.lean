@@ -294,4 +294,32 @@ theorem refinePrefix_normalized (fmt : ReleaseFormat) (decideAt : UniformPrefix 
   have h := refinePrefix_integral fmt decideAt target sound eventual p (fun _ => 1)
   simpa [Normalized,p.density_integral] using h
 
+theorem refinePrefix_range (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
+    (rangeSound : ∀ p r, decideAt p = some r → r ∈ Set.range (roundRelease fmt)) (p q : UniformPrefix) (xs : List OpenDP.Sampling.Byte)
+    (r : Model fmt.val)
+    (hr : (refinePrefix fmt decideAt p).logical xs =
+      some ((r,q),[])) : r ∈ Set.range (roundRelease fmt) := by
+  cases hd : decideAt p with
+  | some a =>
+    rw [refinePrefix_step,hd] at hr
+    have ha : a = r := congrArg (fun z => z.1.1) (Option.some.inj hr)
+    subst a
+    exact rangeSound p r hd
+  | none =>
+    rw [refinePrefix_step,hd] at hr
+    cases xs with
+    | nil => contradiction
+    | cons b rest =>
+      exact refinePrefix_range fmt decideAt rangeSound (p.append b) q rest r hr
+termination_by xs.length
+
+theorem refinePrefix_outside (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
+    (rangeSound : ∀ p r, decideAt p = some r → r ∈ Set.range (roundRelease fmt)) (r : Model fmt.val) (p q : UniformPrefix)
+    (hr : r ∉ Set.range (roundRelease fmt)) :
+    (refinePrefix fmt decideAt p).law (r,q) = 0 := by
+  unfold law Sampling.denote
+  apply tsum_eq_zero_iff.mpr
+  intro t
+  exact (hr (refinePrefix_range fmt decideAt rangeSound p q t.val r t.property)).elim
+
 end OpenDP.Compact.Sampler
