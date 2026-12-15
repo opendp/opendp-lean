@@ -17,14 +17,6 @@ set_option warningAsError true
 
 namespace OpenDP.Compact.Sampler
 
-/-- The first n spacings of n ordered uniforms, leaving the final slack
-    unreported. Sorting endpoints separately avoids comparisons of latent reals. -/
-def simplexSpacings (ps : List UniformPrefix) : List (Rat × Rat) :=
-  let lower := 0 :: (ps.map UniformPrefix.lower).mergeSort (fun a b => decide (a ≤ b))
-  let upper := 0 :: (ps.map UniformPrefix.upper).mergeSort (fun a b => decide (a ≤ b))
-  List.zipWith (fun a b => (a.1-b.2,a.2-b.1))
-    (lower.tail.zip upper.tail) (lower.zip upper)
-
 /-- Subtract the adjacent order-statistic enclosures, then apply a signed
     scale. No rounded intermediate spacing enters the computation. -/
 def simplexRoundSpacing (fmt : ReleaseFormat) (location scale : Rat)
@@ -56,57 +48,6 @@ theorem simplexRoundSpacing_sound (fmt : ReleaseFormat) (location scale : Rat)
         hh hs) _).trans (le_max_right _ _)
     · exact (add_le_add_right (mul_le_mul_of_nonpos_left
         hl (le_of_not_ge hs)) _).trans (le_max_left _ _)
-
-def simplexRoundDecision (fmt : ReleaseFormat) (radius : Rat)
-    (locations : List (Rat × Bool)) (ps : List UniformPrefix) :
-    Option (List (Model fmt.val)) :=
-  (locations.zip (simplexSpacings ps)).mapM fun (x,bounds) =>
-    simplexRoundSpacing fmt x.1 (if x.2 then -radius else radius) bounds
-
-def simplexRoundBody (fmt : ReleaseFormat) (radius : Rat) (locations : List (Rat × Bool))
-    (ps : List UniformPrefix) :
-    Sampler (Sum (List (Model fmt.val)) (List UniformPrefix)) :=
-  match simplexRoundDecision fmt radius locations ps with
-  | some zs => pure (.inl zs)
-  | none =>
-    match ps with
-    | [] => pure (.inl [])
-    | p::rest => map Sum.inr (traverse UniformPrefix.refine (p::rest))
-
-theorem simplexRoundProgress (fmt : ReleaseFormat) (radius : Rat) (locations : List (Rat × Bool)) :
-    Progress (simplexRoundBody fmt radius locations) := by
-  intro ps c qs d h
-  change (simplexRoundBody fmt radius locations ps).run c = some (.inr qs,d) at h
-  cases hd : simplexRoundDecision fmt radius locations ps with
-  | some zs => simp [simplexRoundBody,hd] at h
-  | none =>
-    cases ps with
-    | nil => simp [simplexRoundBody,hd] at h
-    | cons p rest =>
-      have hconsume (a : Cursor) (q : List UniformPrefix) (b : Cursor)
-          (ht : (traverse UniformPrefix.refine (p::rest)).run a = some (q,b)) :
-          b.view.length < a.view.length := by
-        rw [traverse_run_cons] at ht
-        apply bind_left_consumes _ _ ?_ a q b ht
-        intro a v b hv
-        unfold pair at hv
-        exact bind_left_consumes _ _ p.refine_consumes a v b hv
-      exact bind_left_consumes (traverse UniformPrefix.refine (p::rest))
-        (fun q => pure (Sum.inr q : Sum (List (Model fmt.val)) (List UniformPrefix)))
-        hconsume c (.inr qs) d (by simpa [simplexRoundBody,hd,map] using h)
-
-/-- Experimental sampler. The next proof obligations are the joint law
-    of ordered uniforms and normalization of this refinement loop. -/
-def simplexBallRelease (fmt : ReleaseFormat) (radius : Rat) (locations : List Rat) :
-    Sampler (List (Model fmt.val)) :=
-  (traverse (fun x => map (fun b => (x,b)) (expTrial 1 2 (by decide) 0)) locations).bind
-    fun xs => loop (simplexRoundBody fmt radius xs) (simplexRoundProgress fmt radius xs)
-      (List.replicate xs.length UniformPrefix.empty)
-
--- Two unordered one-byte prefixes. The enclosure includes both gaps,
--- in sorted order, and does not include the unreported final slack.
-#guard simplexSpacings [⟨1,⟨192,by decide⟩⟩,⟨1,⟨64,by decide⟩⟩] =
-  [(1/4,65/256),(127/256,129/256)]
 
 open MeasureTheory
 
@@ -429,32 +370,6 @@ theorem simplex_chamber_integral {n : Nat} (f : (Fin (n+1) → ℝ) → ℝ≥0�
   · rw [Set.indicator_of_notMem (fun hc => hv ((simplexCumulative_mem_chamber v).1 hc)),
       Set.indicator_of_notMem hv]
 
-theorem simplex_prefix_order (p q : UniformPrefix) (u v : ℝ)
-    (hd : p.length = q.length) (hu : p.contains u) (hv : q.contains v)
-    (huv : u ≤ v) : p.lower ≤ q.lower ∧ p.upper ≤ q.upper := by
-  have hD : blockSize p.length = blockSize q.length := congrArg blockSize hd
-  have hDr : (blockSize p.length : ℝ) = (blockSize q.length : ℝ) := by exact_mod_cast hD
-  change (p.digits.val : ℝ) ≤ u * (blockSize p.length : ℝ) ∧
-    u * (blockSize p.length : ℝ) < (p.digits.val : ℝ)+1 at hu
-  change (q.digits.val : ℝ) ≤ v * (blockSize q.length : ℝ) ∧
-    v * (blockSize q.length : ℝ) < (q.digits.val : ℝ)+1 at hv
-  rw [← hDr] at hv
-  have hmul := mul_le_mul_of_nonneg_right huv (show (0 : ℝ) ≤ blockSize p.length by positivity)
-  have hdigits : p.digits.val ≤ q.digits.val := by
-    by_contra h
-    have hn : q.digits.val+1 ≤ p.digits.val := by omega
-    have hr : (q.digits.val : ℝ)+1 ≤ (p.digits.val : ℝ) := by exact_mod_cast hn
-    linarith [hu.1,hv.2]
-  have hDq : (blockSize p.length : Rat) = (blockSize q.length : Rat) := by exact_mod_cast hD
-  have hc : (p.digits.val : Rat) ≤ (q.digits.val : Rat) := by exact_mod_cast hdigits
-  constructor
-  · unfold UniformPrefix.lower
-    rw [hDq]
-    exact div_le_div_of_nonneg_right hc (by positivity)
-  · unfold UniformPrefix.upper
-    rw [hDq]
-    exact div_le_div_of_nonneg_right (add_le_add_left hc 1) (by positivity)
-
 private theorem simplex_sort_of_mono {A : Type} [LinearOrder A] {n : Nat}
     (f : Fin n → A) (σ : Equiv.Perm (Fin n)) (h : Monotone (f ∘ σ)) :
     (List.ofFn f).mergeSort (fun a b => decide (a ≤ b)) = List.ofFn (f ∘ σ) := by
@@ -462,23 +377,6 @@ private theorem simplex_sort_of_mono {A : Type} [LinearOrder A] {n : Nat}
   · exact List.sortedLE_mergeSort
   · exact List.sortedLE_ofFn_iff.mpr h
   · exact (List.mergeSort_perm _ _).trans (Equiv.Perm.ofFn_comp_perm σ f).symm
-
-/-- Sorting rational endpoints yields the endpoints of the same ordered
-    latent coordinates. The proof needs no real-valued sorting algorithm. -/
-theorem simplex_sorted_endpoints {n : Nat} (p : Fin n → UniformPrefix)
-    (u : Fin n → ℝ) (d : Nat) (σ : Equiv.Perm (Fin n))
-    (hd : ∀ i, (p i).length = d) (hu : ∀ i, (p i).contains (u i))
-    (hσ : Monotone (u ∘ σ)) :
-    ((List.ofFn p).map UniformPrefix.lower).mergeSort (fun a b => decide (a ≤ b)) =
-      List.ofFn (fun i => (p (σ i)).lower) ∧
-    ((List.ofFn p).map UniformPrefix.upper).mergeSort (fun a b => decide (a ≤ b)) =
-      List.ofFn (fun i => (p (σ i)).upper) := by
-  have h (i j : Fin n) (hij : i ≤ j) :=
-    simplex_prefix_order (p (σ i)) (p (σ j)) (u (σ i)) (u (σ j))
-      ((hd _).trans (hd _).symm) (hu _) (hu _) (hσ hij)
-  rw [List.map_ofFn,List.map_ofFn]
-  exact ⟨simplex_sort_of_mono (fun i => (p i).lower) σ (fun _ _ hij => (h _ _ hij).1),
-    simplex_sort_of_mono (fun i => (p i).upper) σ (fun _ _ hij => (h _ _ hij).2)⟩
 
 /-- Any sufficiently narrow rational enclosure determines the rounding of
     a point outside the rounding boundaries.  The source of the enclosure
@@ -505,15 +403,6 @@ theorem simplex_interval_eventual (fmt : ReleaseFormat) (y : ℝ)
       ((releaseReal_mono fmt hright).trans (he.symm.le.trans (releaseReal_mono fmt hleft)))
   have hword := roundRelease_eq_of_real_eq fmt lo hi heq
   simp [roundReleaseInterval,hword]
-
-/-- A spacing enclosure has width equal to the sum of the two input
-    interval widths. The same estimate applies when both uniforms lie
-    in the same prefix cell. -/
-theorem simplex_spacing_width (p q : UniformPrefix) :
-    (((q.upper-p.lower : Rat) : ℝ)-((q.lower-p.upper : Rat) : ℝ)) =
-      ((p.upper : ℝ)-(p.lower : ℝ)) + ((q.upper : ℝ)-(q.lower : ℝ)) := by
-  push_cast
-  ring
 
 theorem simplex_spacing_eventual (fmt : ReleaseFormat) (location scale : Rat)
     (u v : ℝ)
@@ -1121,12 +1010,6 @@ theorem simplexRoundRetained_integral {n : Nat} (fmt : ReleaseFormat) (radius : 
 def simplexSign {n : Nat} (b : Fin n → Bool) (v : Fin n → ℝ) : Fin n → ℝ :=
   fun i => if b i then -v i else v i
 
-theorem simplexSign_involutive {n : Nat} (b : Fin n → Bool) :
-    Function.Involutive (simplexSign b) := by
-  intro v
-  funext i
-  cases h : b i <;> simp [simplexSign,h]
-
 theorem simplexSign_measurePreserving {n : Nat} (b : Fin n → Bool) :
     MeasurePreserving (simplexSign b) volume volume := by
   let d : Fin n → ℝ := fun i => if b i then -1 else 1
@@ -1352,7 +1235,7 @@ theorem simplex_sign_expectation {n : Nat} (x : Fin n → Rat)
     refine hi.tsum_eq (f := fun ys => P.law ys * g ys) ?_
     intro ys hy
     by_contra hn
-    exact hy (by rw [hout ys hn,zero_mul])
+    exact hy (show P.law ys * g ys = 0 by rw [hout ys hn,zero_mul])
   rw [heq,tsum_fintype,Finset.mul_sum]
   apply Finset.sum_congr rfl
   intro b _
@@ -1413,7 +1296,7 @@ theorem simplexBallReleaseFast_integral {n : Nat} (fmt : ReleaseFormat) (radius 
   simp_rw [hg]
   rw [simplex_sign_expectation x g]
   simp_rw [hsign]
-  rw [← Finset.mul_sum,← mul_assoc,simplex_signed_integral f hf]
+  rw [← Finset.mul_sum,simplex_signed_integral f hf]
 
 /-- Scaling the unit ball by a positive radius multiplies volume by
     radius to the dimension. No explicit formula for the ball's volume
@@ -1434,7 +1317,10 @@ theorem simplexScale_integral {n : Nat} (R : ℝ) (hR : 0 < R)
     · simp
   have hd : M.det = R^n := by simp [M,Matrix.det_diagonal]
   have hn : M.det ≠ 0 := by rw [hd]; positivity
-  rw [← he,← lintegral_map hf (LinearMap.continuous_on_pi _).measurable,
+  have heq : (fun v : Fin n → ℝ => f (fun i => R*v i)) = fun v => f (Matrix.toLin' M v) := by
+    funext v
+    rw [congrFun he v]
+  rw [heq,← lintegral_map hf (LinearMap.continuous_on_pi _).measurable,
     Real.map_matrix_volume_pi_eq_smul_volume_pi hn,hd,abs_of_pos (inv_pos.mpr (pow_pos hR _)),
     lintegral_smul_measure]
   rfl
@@ -1457,7 +1343,14 @@ theorem simplexBall_scale {n : Nat} (R : ℝ) (hR : 0 < R)
   have he : (fun i => R*v i) ∈ simplexBallRadius n R ↔ v ∈ simplexBallOpen n := by
     change (∑ i, |R*v i|) < R ↔ (∑ i, |v i|) < 1
     simp_rw [abs_mul,abs_of_pos hR,← Finset.mul_sum]
-    exact (mul_lt_mul_left hR).symm.trans (by rw [mul_one])
+    constructor
+    · intro h
+      by_contra hn
+      have hh := mul_le_mul_of_nonneg_left (le_of_not_gt hn) hR.le
+      linarith
+    · intro h
+      have hh := mul_lt_mul_of_pos_left h hR
+      linarith
   by_cases hv : v ∈ simplexBallOpen n
   · rw [Set.indicator_of_mem hv,Set.indicator_of_mem (he.mpr hv)]
   · rw [Set.indicator_of_notMem hv,Set.indicator_of_notMem (fun h => hv (he.mp h))]
@@ -1475,6 +1368,8 @@ theorem simplexBall_translate {n : Nat} (R S : ℝ) (v : Fin (n+1) → ℝ)
   rw [← hp.lintegral_comp (hf.indicator (simplexBallRadius_measurable n S))]
   apply lintegral_mono
   intro u
+  change (simplexBallRadius n R).indicator (fun u => f (u+v)) u ≤
+    (simplexBallRadius n S).indicator f (u+v)
   by_cases hu : u ∈ simplexBallRadius n R
   · have hsum : ∑ i, |(u+v) i| ≤ (∑ i, |u i|)+(∑ i, |v i|) := by
       rw [← Finset.sum_add_distrib]
@@ -1485,6 +1380,6 @@ theorem simplexBall_translate {n : Nat} (R S : ℝ) (v : Fin (n+1) → ℝ)
       linarith
     rw [Set.indicator_of_mem hu,Set.indicator_of_mem hs]
   · rw [Set.indicator_of_notMem hu]
-    exact zero_le _
+    exact zero_le
 
 end OpenDP.Compact.Sampler
