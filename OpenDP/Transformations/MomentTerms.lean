@@ -253,15 +253,17 @@ def MomentBounds.add? (a b : MomentBounds) : Option MomentBounds :=
     some ⟨a.ideal+b.ideal,p+e,a.error+b.error+e⟩
   else none
 
-theorem MomentBounds.add_sound (a b c : MomentBounds)
+theorem MomentBounds.add_result_sound (a b c : MomentBounds)
     (ha : a.Valid) (hb : b.Valid) (hc : a.add? b = some c)
-    (x y : Float) (u v r s : Rat)
-    (hx : decodeFloat x = some r) (hy : decodeFloat y = some s)
+    (value : Float) (u v r s : Rat)
+    (hvalue : |r+s| ≤ momentMaxFinite →
+      ∃ q : Rat, decodeFloat value = some q ∧
+        |q-(r+s)| ≤ momentRoundoff*|r+s|)
     (hu : |u| ≤ a.ideal) (hv : |v| ≤ b.ideal)
     (hr : |r| ≤ a.rounded) (hs : |s| ≤ b.rounded)
     (he : |r-u| ≤ a.error) (hf : |s-v| ≤ b.error) :
     c.Valid ∧ |u+v| ≤ c.ideal ∧
-      ∃ q : Rat, decodeFloat (x+y) = some q ∧
+      ∃ q : Rat, decodeFloat value = some q ∧
         |q| ≤ c.rounded ∧ |q-(u+v)| ≤ c.error := by
   simp only [MomentBounds.add?] at hc
   split at hc
@@ -271,7 +273,7 @@ theorem MomentBounds.add_sound (a b c : MomentBounds)
     obtain ⟨hb1,hb2,hb3⟩ := hb
     have hroundoff : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
     have hmag := (abs_add_le r s).trans (add_le_add hr hs)
-    obtain ⟨q,hq,herr⟩ := nativeMomentAdd_error x y r s hx hy (hmag.trans hlimit)
+    obtain ⟨q,hq,herr⟩ := hvalue (hmag.trans hlimit)
     have hround := herr.trans (mul_le_mul_of_nonneg_left hmag hroundoff)
     refine ⟨⟨add_nonneg ha1 hb1,add_nonneg (add_nonneg ha2 hb2)
       (mul_nonneg hroundoff (add_nonneg ha2 hb2)),
@@ -286,6 +288,48 @@ theorem MomentBounds.add_sound (a b c : MomentBounds)
         exact (abs_add_le _ _).trans (add_le_add he hf)
       exact (abs_sub_le q (r+s) (u+v)).trans (by linarith only [hround,hd])
   next _ => contradiction
+
+theorem MomentBounds.add_sound (a b c : MomentBounds)
+    (ha : a.Valid) (hb : b.Valid) (hc : a.add? b = some c)
+    (x y : Float) (u v r s : Rat)
+    (hx : decodeFloat x = some r) (hy : decodeFloat y = some s)
+    (hu : |u| ≤ a.ideal) (hv : |v| ≤ b.ideal)
+    (hr : |r| ≤ a.rounded) (hs : |s| ≤ b.rounded)
+    (he : |r-u| ≤ a.error) (hf : |s-v| ≤ b.error) :
+    c.Valid ∧ |u+v| ≤ c.ideal ∧
+      ∃ q : Rat, decodeFloat (x+y) = some q ∧
+        |q| ≤ c.rounded ∧ |q-(u+v)| ≤ c.error := by
+  exact a.add_result_sound b c ha hb hc (x+y) u v r s
+    (nativeMomentAdd_error x y r s hx hy) hu hv hr hs he hf
+
+theorem MomentBounds.sub_sound (a b c : MomentBounds)
+    (ha : a.Valid) (hb : b.Valid) (hc : a.add? b = some c)
+    (x y : Float) (u v r s : Rat)
+    (hx : decodeFloat x = some r) (hy : decodeFloat y = some s)
+    (hu : |u| ≤ a.ideal) (hv : |v| ≤ b.ideal)
+    (hr : |r| ≤ a.rounded) (hs : |s| ≤ b.rounded)
+    (he : |r-u| ≤ a.error) (hf : |s-v| ≤ b.error) :
+    c.Valid ∧ |u-v| ≤ c.ideal ∧
+      ∃ q : Rat, decodeFloat (x-y) = some q ∧
+        |q| ≤ c.rounded ∧ |q-(u-v)| ≤ c.error := by
+  have hvalue (h : |r + -s| ≤ momentMaxFinite) :
+      ∃ q : Rat, decodeFloat (x-y) = some q ∧
+        |q-(r + -s)| ≤ momentRoundoff*|r + -s| := by
+    have hlimit : |(r : ℝ)-(s : ℝ)| ≤
+        (Model.posMaxFinite FloatFormat.binary64).toReal := by
+      rw [← momentMaxFinite_real]
+      exact_mod_cast (show |r-s| ≤ momentMaxFinite from by simpa only [sub_eq_add_neg] using h)
+    obtain ⟨q,hq,he⟩ := nativeFloatSub_error x y r s hx hy hlimit
+    rw [← momentRoundoff_real] at he
+    exact ⟨q,hq,by
+      rw [← sub_eq_add_neg]
+      exact_mod_cast he⟩
+  have hneg : |-s - -v| = |s-v| := by
+    rw [show -s - -v = -(s-v) by ring,abs_neg]
+  simpa only [← sub_eq_add_neg] using
+    (a.add_result_sound b c ha hb hc (x-y) u (-v) r (-s) hvalue
+      hu (by simpa only [abs_neg] using hv) hr
+      (by simpa only [abs_neg] using hs) he (by rwa [hneg]))
 
 /-- An occupancy count is converted with a native integer cast, not a
     rational conversion or a rounded sum of arbitrary weights. -/
