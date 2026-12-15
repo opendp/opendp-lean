@@ -442,67 +442,89 @@ theorem discreteConvex_increment (g : Nat → ℝ) (b : Nat)
     rw [Nat.add_succ,Nat.add_succ]
     linarith
 
-private theorem majorizingCost_of_le (g : Nat → ℝ) (b a : Nat)
-    (hg : g 0 = 0) (hb : 0 < b) (ha : a ≤ b) :
-    majorizingCost g b a = g a := by
-  rcases lt_or_eq_of_le ha with h | rfl
-  · simp [majorizingCost,Nat.div_eq_of_lt h,Nat.mod_eq_of_lt h]
-  · simp [majorizingCost,Nat.div_self hb,hg]
-
-private theorem majorizingCost_superadditive (g : Nat → ℝ) (b x y : Nat)
-    (hg : g 0 = 0) (hb : 0 < b)
-    (hconv : ∀ i j, i ≤ j → j < b → g (i+1)-g i ≤ g (j+1)-g j) :
-    majorizingCost g b x+majorizingCost g b y ≤ majorizingCost g b (x+y) := by
-  have hr := Nat.mod_lt x hb
-  have hs := Nat.mod_lt y hb
-  unfold majorizingCost
-  rw [Nat.add_div hb,Nat.add_mod_eq_sub]
-  by_cases h : b ≤ x%b+y%b
-  · simp only [ite_eq_left h,ite_eq_right (not_lt_of_ge h)]
-    have hd := discreteConvex_increment g b hconv (x%b+y%b-b) (x%b) (b-x%b)
-      (by omega) (by omega)
-    have h1 : x%b+y%b-b+(b-x%b) = y%b := by omega
-    have h2 : x%b+(b-x%b) = b := by omega
-    rw [h1,h2] at hd
-    push_cast
-    nlinarith only [hd]
-  · simp only [ite_eq_right h,ite_eq_left (lt_of_not_ge h),Nat.sub_zero,Nat.add_zero]
-    have hd := discreteConvex_increment g b hconv 0 (x%b) (y%b)
-      (Nat.zero_le _) (by omega)
-    simp only [Nat.zero_add,hg,sub_zero] at hd
-    push_cast
-    nlinarith only [hd]
-
-theorem majorizingCost_mono (g : Nat → ℝ) (b x y : Nat)
-    (hg : g 0 = 0) (hb : 0 < b)
-    (hconv : ∀ i j, i ≤ j → j < b → g (i+1)-g i ≤ g (j+1)-g j)
-    (hn : ∀ a ≤ b, 0 ≤ g a) (h : x ≤ y) :
-    majorizingCost g b x ≤ majorizingCost g b y := by
-  obtain ⟨k,rfl⟩ := Nat.exists_eq_add_of_le h
-  have hk : 0 ≤ majorizingCost g b k := by
-    unfold majorizingCost
-    exact add_nonneg (mul_nonneg (by positivity) (hn b le_rfl))
-      (hn _ (Nat.mod_lt _ hb).le)
-  exact (le_add_of_nonneg_right hk).trans (majorizingCost_superadditive g b x k hg hb hconv)
-
-/-- Maximally concentrating a finite budget bounds any discretely convex
-    additive objective with zero origin, not just the squared norm. -/
-theorem majorizingCost_bound (g : Nat → ℝ) (xs : List Nat) (b : Nat)
-    (hg : g 0 = 0) (hb : 0 < b)
-    (hconv : ∀ i j, i ≤ j → j < b → g (i+1)-g i ≤ g (j+1)-g j)
-    (hcap : ∀ a ∈ xs, a ≤ b) :
-    (xs.map g).sum ≤ majorizingCost g b xs.sum := by
-  induction xs with
-  | nil => simp [majorizingCost,hg]
-  | cons a xs ih =>
-    have ha := hcap a (by simp)
-    have htail := ih (fun v hv => hcap v (List.mem_cons_of_mem _ hv))
+/-- A packed budget pays for any capped allocation if merging and filling
+    a coordinate cannot decrease the objective. The budget proof needs
+    neither a division operation nor a particular numerical carrier. -/
+private theorem packedMajorizingCost_bound [CommSemiring R] [LinearOrder R]
+    [IsStrictOrderedRing R] [ExistsAddOfLE R]
+    (g : R → ℝ) (xs : List R) (b : R) (q : Nat) (r : R)
+    (hb : 0 < b) (hr : 0 ≤ r) (hrb : r < b)
+    (hg : ∀ a, 0 ≤ a → a ≤ b → 0 ≤ g a)
+    (hmerge : ∀ a c, 0 ≤ a → 0 ≤ c → a+c ≤ b → g a+g c ≤ g (a+c))
+    (hfill : ∀ a c t, 0 ≤ t → t ≤ a → a ≤ b → a+c = b+t → g a+g c ≤ g b+g t)
+    (hcap : ∀ a ∈ xs, 0 ≤ a ∧ a ≤ b) (hsum : xs.sum ≤ (q : R)*b+r) :
+    (xs.map g).sum ≤ (q : ℝ)*g b+g r := by
+  induction xs generalizing q r with
+  | nil =>
+    simpa using add_nonneg (mul_nonneg (by positivity : 0 ≤ (q : ℝ)) (hg b hb.le le_rfl))
+      (hg r hr hrb.le)
+  | cons a ys ih =>
+    obtain ⟨ha,hab⟩ := hcap a (by simp)
+    have hy (v : R) (hv : v ∈ ys) := hcap v (List.mem_cons_of_mem _ hv)
+    simp only [List.sum_cons] at hsum
     simp only [List.map_cons,List.sum_cons]
-    calc
-      _ ≤ majorizingCost g b a+majorizingCost g b xs.sum := by
-        rw [majorizingCost_of_le g b a hg hb ha]
-        exact add_le_add_right htail _
-      _ ≤ _ := majorizingCost_superadditive g b a xs.sum hg hb hconv
+    by_cases h : a ≤ r
+    · obtain ⟨c,hc⟩ := exists_add_of_le h
+      have hc0 : 0 ≤ c := by
+        apply (add_le_add_iff_left a).mp
+        simpa only [add_zero,← hc] using h
+      have hcb : c < b := (le_add_of_nonneg_left ha).trans_lt (by simpa [← hc] using hrb)
+      have ht : ys.sum ≤ (q : R)*b+c := by
+        apply (add_le_add_iff_left a).mp
+        calc
+          a+ys.sum ≤ (q : R)*b+r := hsum
+          _ = a+((q : R)*b+c) := by rw [hc]; ac_rfl
+      have hh := ih q c hc0 hcb hy ht
+      have hm := hmerge a c ha hc0 (by rw [← hc]; exact hrb.le)
+      rw [← hc] at hm
+      linarith only [hh,hm]
+    · cases q with
+      | zero =>
+        have hy0 : 0 ≤ ys.sum := List.sum_nonneg (fun v hv => (hy v hv).1)
+        simp only [Nat.cast_zero,zero_mul,zero_add] at hsum
+        exact (h ((le_add_of_nonneg_right hy0).trans hsum)).elim
+      | succ q =>
+        obtain ⟨c,hc⟩ := exists_add_of_le (hab.trans (le_add_of_nonneg_right hr))
+        have hc0 : 0 ≤ c := by
+          apply (add_le_add_iff_left a).mp
+          rw [add_zero,← hc]
+          exact hab.trans (le_add_of_nonneg_right hr)
+        have hcb : c < b := by
+          apply (add_lt_add_iff_left a).mp
+          rw [← hc]
+          simpa only [add_comm] using add_lt_add_left (lt_of_not_ge h) b
+        have ht : ys.sum ≤ (q : R)*b+c := by
+          apply (add_le_add_iff_left a).mp
+          calc
+            a+ys.sum ≤ ((q+1 : Nat) : R)*b+r := hsum
+            _ = a+((q : R)*b+c) := by
+              rw [Nat.cast_add,Nat.cast_one,add_mul,one_mul,add_assoc,hc]
+              ac_rfl
+        have hh := ih q c hc0 hcb hy ht
+        have hm := hfill a c r hr (le_of_lt (lt_of_not_ge h)) hab hc.symm
+        push_cast
+        linarith only [hh,hm]
+
+/-- Discrete convexity supplies the exchange inequalities for packed budgets. -/
+theorem majorizingCost_bound (g : Nat → ℝ) (xs : List Nat) (b s : Nat)
+    (hg : g 0 = 0) (hb : 0 < b)
+    (hconv : ∀ i j, i ≤ j → j < b → g (i+1)-g i ≤ g (j+1)-g j)
+    (hn : ∀ a ≤ b, 0 ≤ g a) (hcap : ∀ a ∈ xs, a ≤ b) (hs : xs.sum ≤ s) :
+    (xs.map g).sum ≤ majorizingCost g b s := by
+  unfold majorizingCost
+  refine packedMajorizingCost_bound g xs b (s/b) (s%b) hb (Nat.zero_le _) (Nat.mod_lt _ hb)
+    (fun a _ ha => hn a ha) ?_ ?_ (fun a ha => ⟨Nat.zero_le _,hcap a ha⟩) ?_
+  · intro a c _ _ h
+    have hh := discreteConvex_increment g b hconv 0 a c (Nat.zero_le _) h
+    simp only [zero_add,hg,sub_zero] at hh
+    linarith
+  · intro a c t _ ht ha he
+    have hh := discreteConvex_increment g b hconv t a (b-a) ht (by omega)
+    rw [show t+(b-a) = c by omega,show a+(b-a) = b by omega] at hh
+    linarith
+  · change xs.sum ≤ (s/b)*b+s%b
+    rw [Nat.mul_comm (s/b) b,Nat.div_add_mod]
+    exact hs
 
 /-- A discretely convex function attains an interval maximum at an endpoint. -/
 private theorem discreteConvex_endpoint (g : Nat → ℝ) (b a x z : Nat)
@@ -722,8 +744,7 @@ theorem majorizingPositiveCost_bound (h : Nat → ℝ) (xs : List Nat) (b s : Na
     omega
   rw [hall.2]
   apply add_le_add_right
-  exact (majorizingCost_bound g ys (b-1) hg (by omega) hc hcap).trans
-    (majorizingCost_mono g (b-1) ys.sum (s-xs.length) hg (by omega) hc hn hsum)
+  exact majorizingCost_bound g ys (b-1) (s-xs.length) hg (by omega) hc hn hcap hsum
 
 /-- All four clamped candidates lie in the feasible interval. -/
 theorem majorizingCandidates_mem (b a z w : Nat) (hb : 0 < b) (haz : a ≤ z)
@@ -881,8 +902,7 @@ theorem majorizingSquare_bound (xs : List Nat) (b s : Nat) (hb : 0 < b)
   have hn : ∀ a : Nat, a ≤ b → 0 ≤ g a := by
     intro a _
     exact sq_nonneg _
-  have h := (majorizingCost_bound g xs b hg hb hc hcap).trans
-    (majorizingCost_mono g b xs.sum s hg hb hc hn hs)
+  have h := majorizingCost_bound g xs b s hg hb hc hn hcap hs
   have he (ys : List Nat) : (((ys.map (fun a => a^2)).sum : Nat) : ℝ) =
       (ys.map g).sum := by
     induction ys with
@@ -910,38 +930,6 @@ theorem rationalMajorizingCost_bound (g : Rat → ℝ) (xs : List Rat) (b s : Ra
       g a+g (r+b-a) ≤ g b+g r)
     (hcap : ∀ a ∈ xs, 0 ≤ a ∧ a ≤ b) (hsum : xs.sum ≤ s) :
     (xs.map g).sum ≤ (⌊s/b⌋ : ℤ)*g b+g (s-(⌊s/b⌋ : ℤ)*b) := by
-  have hnonneg (ys : List Rat) (hy : ∀ a ∈ ys, 0 ≤ a ∧ a ≤ b) : 0 ≤ ys.sum := by
-    apply List.sum_nonneg
-    exact fun a ha => (hy a ha).1
-  have packed (ys : List Rat) (q : Int) (r : Rat)
-      (hq : 0 ≤ q) (hr : 0 ≤ r) (hrb : r < b)
-      (hy : ∀ a ∈ ys, 0 ≤ a ∧ a ≤ b)
-      (ht : ys.sum ≤ (q : Rat)*b+r) :
-      (ys.map g).sum ≤ (q : ℝ)*g b+g r := by
-    induction ys generalizing q r with
-    | nil =>
-      simp only [List.map_nil,List.sum_nil]
-      exact add_nonneg (mul_nonneg (by exact_mod_cast hq) (hg b hb.le le_rfl))
-        (hg r hr hrb.le)
-    | cons a ys ih =>
-      obtain ⟨ha,hab⟩ := hy a (by simp)
-      have hy' (x : Rat) (hx : x ∈ ys) := hy x (List.mem_cons_of_mem _ hx)
-      simp only [List.sum_cons] at ht
-      simp only [List.map_cons,List.sum_cons]
-      by_cases h : a ≤ r
-      · have hh := ih q (r-a) hq (sub_nonneg.mpr h) (by linarith)
-          hy' (by linarith)
-        linarith only [hh,hmerge a r ha h hrb.le]
-      · have hq' : 0 < q := by
-          by_contra! hq'
-          have he : q = 0 := le_antisymm hq' hq
-          subst q
-          simp at ht
-          linarith [hnonneg ys hy']
-        have hh := ih (q-1) (r+b-a) (by omega) (by linarith) (by linarith)
-          hy' (by push_cast; linarith)
-        push_cast at hh
-        linarith only [hh,hfill a r hr (le_of_lt (lt_of_not_ge h)) hab]
   let q := ⌊s/b⌋
   let r := s-(q : Rat)*b
   have hq : 0 ≤ q := Int.le_floor.mpr (by simpa using div_nonneg hs hb.le)
@@ -950,7 +938,19 @@ theorem rationalMajorizingCost_bound (g : Rat → ℝ) (xs : List Rat) (b s : Ra
     have h := (div_lt_iff₀ hb).mp (Int.lt_floor_add_one (s/b))
     dsimp [r,q]
     nlinarith
-  exact packed xs q r hq hr hrb hcap (by dsimp [r]; linarith)
+  have hqrat : (q.toNat : Rat) = (q : Rat) := by exact_mod_cast Int.toNat_of_nonneg hq
+  have hqreal : (q.toNat : ℝ) = (q : ℝ) := by exact_mod_cast Int.toNat_of_nonneg hq
+  rw [← hqreal]
+  refine packedMajorizingCost_bound g xs b q.toNat r hb hr hrb hg ?_ ?_ hcap ?_
+  · intro a c ha hc hac
+    simpa only [add_sub_cancel_left] using hmerge a (a+c) ha (le_add_of_nonneg_right hc) hac
+  · intro a c t ht hta hab he
+    have hc : c = t+b-a := by linarith
+    rw [hc]
+    exact hfill a t ht hta hab
+  · rw [hqrat]
+    dsimp [r]
+    linarith
 
 /-- Exact squared L2 bound under nonnegative L1 and coordinate-cap
     constraints. The quotient and remainder are in rational units. -/
