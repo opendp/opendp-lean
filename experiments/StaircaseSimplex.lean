@@ -1,4 +1,5 @@
 import JointPrefix
+import OpenDP.Measurements.Independent
 import OpenDP.Samplers.StaircaseContinuousL1
 import OpenDP.Samplers.JointDensity
 import Mathlib.Data.Finset.Sort
@@ -1115,5 +1116,182 @@ theorem simplexRoundRetained_integral {n : Nat} (fmt : ReleaseFormat) (radius : 
       · simp [hσ,simplexChamber]
       · simp [hσ,simplexChamber]
     _ = _ := by rw [simplex_chamber_integral f hf]
+
+/-- Each sign choice is a volume-preserving reflection of the simplex. -/
+def simplexSign {n : Nat} (b : Fin n → Bool) (v : Fin n → ℝ) : Fin n → ℝ :=
+  fun i => if b i then -v i else v i
+
+theorem simplexSign_involutive {n : Nat} (b : Fin n → Bool) :
+    Function.Involutive (simplexSign b) := by
+  intro v
+  funext i
+  cases h : b i <;> simp [simplexSign,h]
+
+theorem simplexSign_measurePreserving {n : Nat} (b : Fin n → Bool) :
+    MeasurePreserving (simplexSign b) volume volume := by
+  let d : Fin n → ℝ := fun i => if b i then -1 else 1
+  let M := Matrix.diagonal d
+  have he : (Matrix.toLin' M : (Fin n → ℝ) → (Fin n → ℝ)) = simplexSign b := by
+    funext v i
+    rw [Matrix.toLin'_apply',Matrix.mulVecLin_apply,Matrix.mulVec, dotProduct]
+    simp only [M,Matrix.diagonal_apply]
+    rw [Finset.sum_eq_single i]
+    · cases h : b i <;> simp [d,simplexSign,h]
+    · intro j _ hj
+      simp [Ne.symm hj]
+    · simp
+  have hdet : |M.det| = 1 := by
+    rw [Matrix.det_diagonal,Finset.abs_prod]
+    apply Finset.prod_eq_one
+    intro i _
+    cases h : b i <;> simp [d,h]
+  have hn : M.det ≠ 0 := by
+    intro h
+    rw [h,abs_zero] at hdet
+    norm_num at hdet
+  rw [← he]
+  refine ⟨(LinearMap.continuous_on_pi _).measurable,?_⟩
+  rw [Real.map_matrix_volume_pi_eq_smul_volume_pi hn,abs_inv,hdet]
+  simp
+
+def simplexBallOpen (n : Nat) : Set (Fin (n+1) → ℝ) :=
+  {v | (∑ i, |v i|) < 1}
+
+def simplexOrthant (n : Nat) (b : Fin (n+1) → Bool) : Set (Fin (n+1) → ℝ) :=
+  {v | v ∈ simplexBallOpen n ∧ ∀ i, if b i then v i < 0 else 0 < v i}
+
+theorem simplexSign_mem_orthant {n : Nat} (b : Fin (n+1) → Bool) (v : Fin (n+1) → ℝ) :
+    simplexSign b v ∈ simplexOrthant n b ↔ v ∈ simplexOpen n := by
+  have hpos : (∀ i, if b i then simplexSign b v i < 0 else 0 < simplexSign b v i) ↔
+      ∀ i, 0 < v i := by
+    constructor <;> intro h i <;> specialize h i <;> cases hb : b i <;>
+      simpa [simplexSign,hb] using h
+  have habs (i : Fin (n+1)) : |simplexSign b v i| = |v i| := by
+    cases h : b i <;> simp [simplexSign,h]
+  change ((∑ i, |simplexSign b v i|) < 1 ∧ _) ↔
+    (∀ i, 0 < v i) ∧ (∑ i, v i) < 1
+  simp_rw [habs]
+  rw [hpos]
+  constructor
+  · rintro ⟨hs,hp⟩
+    refine ⟨hp,?_⟩
+    simpa only [abs_of_pos (hp _)] using hs
+  · rintro ⟨hp,hs⟩
+    exact ⟨by simpa only [abs_of_pos (hp _)] using hs,hp⟩
+
+theorem simplexOrthant_measurable (n : Nat) (b : Fin (n+1) → Bool) :
+    MeasurableSet (simplexOrthant n b) := by
+  have he : simplexOrthant n b = simplexBallOpen n ∩
+      ⋂ i : Fin (n+1), {v | if b i then v i < 0 else 0 < v i} := by
+    ext v
+    simp [simplexOrthant]
+  rw [he]
+  apply MeasurableSet.inter
+  · exact measurableSet_lt
+      (Finset.measurable_fun_sum _ (fun i _ =>
+        continuous_abs.measurable.comp (measurable_pi_apply i))) measurable_const
+  · apply MeasurableSet.iInter
+    intro i
+    cases h : b i
+    · simpa only [h,Bool.false_eq_true,ite_false] using
+        measurableSet_lt (measurable_const (a := (0 : ℝ))) (measurable_pi_apply i)
+    · simpa only [h,ite_true] using
+        measurableSet_lt (measurable_pi_apply i) (measurable_const (a := (0 : ℝ)))
+
+theorem simplexSign_integral {n : Nat} (b : Fin (n+1) → Bool)
+    (f : (Fin (n+1) → ℝ) → ℝ≥0∞) (hf : Measurable f) :
+    (∫⁻ v, (simplexOpen n).indicator (fun v => f (simplexSign b v)) v) =
+      ∫⁻ u, (simplexOrthant n b).indicator f u := by
+  rw [← (simplexSign_measurePreserving b).lintegral_comp
+    (hf.indicator (simplexOrthant_measurable n b))]
+  apply lintegral_congr
+  intro v
+  by_cases h : v ∈ simplexOpen n
+  · rw [Set.indicator_of_mem h,Set.indicator_of_mem ((simplexSign_mem_orthant b v).2 h)]
+  · rw [Set.indicator_of_notMem h,
+      Set.indicator_of_notMem (fun h' => h ((simplexSign_mem_orthant b v).1 h'))]
+
+/-- Summing the reflected simplex integrals covers the entire open L1
+    ball, except for coordinate hyperplanes of volume zero. -/
+theorem simplex_signed_integral {n : Nat} (f : (Fin (n+1) → ℝ) → ℝ≥0∞)
+    (hf : Measurable f) :
+    (∑ b : Fin (n+1) → Bool,
+      ∫⁻ v, (simplexOpen n).indicator (fun v => f (simplexSign b v)) v) =
+      ∫⁻ v, (simplexBallOpen n).indicator f v := by
+  classical
+  simp_rw [simplexSign_integral _ f hf]
+  rw [← lintegral_finsetSum Finset.univ (fun b _ => hf.indicator (simplexOrthant_measurable n b))]
+  apply lintegral_congr_ae
+  have hz : ∀ᵐ v : Fin (n+1) → ℝ ∂volume, ∀ i, v i ≠ 0 :=
+    ae_all_iff.mpr (fun i => Measure.ae_eval_ne (fun _ : Fin (n+1) => (volume : Measure ℝ)) i 0)
+  filter_upwards [hz] with v hv
+  by_cases h : v ∈ simplexBallOpen n
+  · let b : Fin (n+1) → Bool := fun i => decide (v i < 0)
+    have hb : v ∈ simplexOrthant n b := by
+      refine ⟨h,?_⟩
+      intro i
+      by_cases hi : v i < 0
+      · simp [b,hi]
+      · simp [b,hi,lt_of_le_of_ne (le_of_not_gt hi) (Ne.symm (hv i))]
+    rw [Finset.sum_eq_single b,Set.indicator_of_mem hb,Set.indicator_of_mem h]
+    · intro c _ hne
+      apply Set.indicator_of_notMem
+      intro hc
+      apply hne
+      funext i
+      have hi := hc.2 i
+      cases he : c i
+      · have hp : 0 < v i := by simpa [he] using hi
+        simp [b,not_lt.mpr hp.le]
+      · have hn : v i < 0 := by simpa [he] using hi
+        simp [b,hn]
+    · simp
+  · rw [Set.indicator_of_notMem h]
+    apply Finset.sum_eq_zero
+    intro b _
+    exact Set.indicator_of_notMem (fun hb : v ∈ simplexOrthant n b => h hb.1) _
+
+/-- The existing independent-coordinate law gives a uniform sign vector. -/
+theorem simplexCoin_law (b : Bool) :
+    (expTrial 1 2 (by decide) 0).law b = (1/2 : ℝ≥0∞) := by
+  cases b
+  · rw [expTrial_false 1 2 (by decide) (by decide) 0]
+    norm_num
+  · rw [expTrial_true 1 2 (by decide) (by decide) 0]
+    norm_num
+
+theorem simplexSignPair_law (a c : Rat) (b : Bool) :
+    (map (fun t => (a,t)) (expTrial 1 2 (by decide) 0)).law (c,b) =
+      if c = a then (1/2 : ℝ≥0∞) else 0 := by
+  classical
+  unfold map
+  rw [law_bind,tsum_eq_single b]
+  · simp [law_pure,simplexCoin_law,Prod.mk.injEq]
+  · intro t ht
+    have he : (c,b) ≠ (a,t) := fun h => ht (congrArg Prod.snd h).symm
+    simp [law_pure,he]
+
+theorem simplexSignPairs_law {n : Nat} (x y : Fin n → Rat)
+    (b : Fin n → Bool) :
+    (traverse (fun a => map (fun t => (a,t)) (expTrial 1 2 (by decide) 0))
+      (List.ofFn x)).law (List.ofFn (fun i => (y i,b i))) =
+      if y = x then (1/2 : ℝ≥0∞)^n else 0 := by
+  classical
+  rw [show (traverse (fun a => map (fun t => (a,t)) (expTrial 1 2 (by decide) 0))
+      (List.ofFn x)).law (List.ofFn (fun i => (y i,b i))) =
+      ∏ i, (map (fun t => (x i,t)) (expTrial 1 2 (by decide) 0)).law (y i,b i)
+    from vectorNoise_fin _ x _]
+  simp_rw [simplexSignPair_law]
+  by_cases h : y = x
+  · subst y
+    simp
+  · obtain ⟨i,hi⟩ := Function.ne_iff.mp h
+    rw [ite_eq_right h]
+    exact Finset.prod_eq_zero (Finset.mem_univ i) (by simp [hi])
+
+theorem simplexSignPairs_length_zero (xs : List Rat) (ys : List (Rat × Bool))
+    (h : xs.length ≠ ys.length) :
+    (traverse (fun a => map (fun t => (a,t)) (expTrial 1 2 (by decide) 0)) xs).law ys = 0 :=
+  vectorNoise_length_zero _ xs ys h
 
 end OpenDP.Compact.Sampler
