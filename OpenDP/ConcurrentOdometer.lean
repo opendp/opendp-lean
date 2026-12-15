@@ -20,6 +20,36 @@ def concurrentSpawnHistory :
   | (.inl i,_)::h => (i,some ())::concurrentSpawnHistory h
   | (.inr _,_)::h => concurrentSpawnHistory h
 
+/-- On an admitted step, changing the parent budget leaves the routing
+    and local histories exactly as in the uncapped execution. -/
+private theorem concurrentReplayStep_of_admitted (admit : R → I → Option R)
+    (r next : R) (hs : List (I × History Q A))
+    (q : ConcurrentQuery I Q) (a : ConcurrentAnswer A)
+    (hc : (match q with | .inl i => admit r i | .inr _ => some r) = some next) :
+    concurrentReplayStep admit (r,hs) q a =
+      (concurrentReplayStep (fun (_ : Unit) (_ : I) => some ()) ((),hs) q a).map
+        (fun s => (next,s.2)) := by
+  cases q with
+  | inl i =>
+    change admit r i = some next at hc
+    cases a with
+    | none => simp [concurrentReplayStep,hc]
+    | some a =>
+      cases a with
+      | inl k => by_cases hk : k = hs.length <;> simp [concurrentReplayStep,hc,hk]
+      | inr a => simp [concurrentReplayStep,hc]
+  | inr kq =>
+    change some r = some next at hc
+    cases hc
+    obtain ⟨k,q⟩ := kq
+    cases hk : hs[k]? with
+    | none => cases a <;> simp [concurrentReplayStep,hk]
+    | some e =>
+      obtain ⟨i,h⟩ := e
+      cases a with
+      | none => simp [concurrentReplayStep,hk]
+      | some a => cases a <;> simp [concurrentReplayStep,hk]
+
 /-- An uncapped parent accepts each creation. A successful replay under
     the cap of those same creations yields exactly the same local
     histories as the uncapped execution. -/
@@ -57,41 +87,16 @@ theorem concurrentReplay_of_spawnReplay (admit : R → I → Option R) (initial 
           rw [hp] at hc
           have ha : admit prev i = some r := hc
           have hi := ih localHistories prev he hp
-          cases a with
-          | none => simp [concurrentReplayStep] at hu
-          | some a =>
-            cases a with
-            | inr a => simp [concurrentReplayStep] at hu
-            | inl k =>
-              by_cases hk : k = localHistories.length
-              · simp only [concurrentReplayStep,ite_eq_left hk] at hu
-                cases hu
-                simp [concurrentReplay,hi,concurrentReplayStep,ha,hk]
-              · simp [concurrentReplayStep,hk] at hu
+          rw [concurrentReplay,hi]
+          change concurrentReplayStep admit (prev,localHistories) (.inl i) a = some (r,hs)
+          simpa only [hu,Option.map_some] using
+            concurrentReplayStep_of_admitted admit prev r localHistories (.inl i) a ha
       | inr kq =>
-        obtain ⟨k,q⟩ := kq
         have hi := ih localHistories r he hc
         rw [concurrentReplay,hi]
-        change concurrentReplayStep admit (r,localHistories) (.inr (k,q)) a = some (r,hs)
-        cases hk : localHistories[k]? with
-        | none =>
-          cases a with
-          | none =>
-            simp only [concurrentReplayStep,hk] at hu
-            cases hu
-            simp [concurrentReplayStep,hk]
-          | some a => simp [concurrentReplayStep,hk] at hu
-        | some e =>
-          obtain ⟨i,g⟩ := e
-          cases a with
-          | none => simp [concurrentReplayStep,hk] at hu
-          | some a =>
-            cases a with
-            | inl a => simp [concurrentReplayStep,hk] at hu
-            | inr a =>
-              simp only [concurrentReplayStep,hk] at hu
-              cases hu
-              simp [concurrentReplayStep,hk]
+        change concurrentReplayStep admit (r,localHistories) (.inr kq) a = some (r,hs)
+        simpa only [hu,Option.map_some] using
+          concurrentReplayStep_of_admitted admit r r localHistories (.inr kq) a rfl
 
 /-- The two executions have identical transcript mass on a public
     transcript that can be replayed with the cap. -/
