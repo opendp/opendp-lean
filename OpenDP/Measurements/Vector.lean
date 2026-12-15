@@ -242,7 +242,7 @@ theorem floatVectorKernel_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : Bo
   cases hd : ExactRatCast.toRat? d with
   | none =>
     simp only [continuousFloatMap,hd]
-    constructor <;> repeat' first | constructor | intro b hb; contradiction
+    exact PrivacyGuarantee.empty_sound _ _
   | some q =>
     rw [floatVectorClose,hd] at h
     obtain ⟨hq,hlen,hc,hcost⟩ := h
