@@ -1462,15 +1462,13 @@ theorem simplexRoundDecision_range (fmt : ReleaseFormat) (radius : Rat)
     simplexRoundSpacing fmt p.1.1 (if p.1.2 then -radius else radius) p.2
   have hf (p : (Rat × Bool) × (Rat × Rat)) (z : Model fmt.val)
       (hz : f p = some z) : z ∈ Set.range (roundRelease fmt) := by
-    unfold f simplexRoundSpacing at hz
-    generalize min (p.1.1+(if p.1.2 then -radius else radius)*p.2.1)
-      (p.1.1+(if p.1.2 then -radius else radius)*p.2.2) = lo at hz
-    generalize max (p.1.1+(if p.1.2 then -radius else radius)*p.2.1)
-      (p.1.1+(if p.1.2 then -radius else radius)*p.2.2) = hi at hz
-    change (if roundRelease fmt lo = roundRelease fmt hi then some (roundRelease fmt lo) else none) = some z at hz
-    split at hz
-    · exact ⟨lo,Option.some.inj hz⟩
-    · contradiction
+    have hinterval (lo hi : Rat) (h : roundReleaseInterval fmt lo hi = some z) :
+        z ∈ Set.range (roundRelease fmt) := by
+      change (if roundRelease fmt lo = roundRelease fmt hi then some (roundRelease fmt lo) else none) = some z at h
+      split at h
+      · exact ⟨lo,Option.some.inj h⟩
+      · contradiction
+    exact hinterval _ _ hz
   have hm (ws : List ((Rat × Bool) × (Rat × Rat))) (ys : List (Model fmt.val))
       (hy : ws.mapM f = some ys) : ∀ z ∈ ys, z ∈ Set.range (roundRelease fmt) := by
     induction ws generalizing ys with
@@ -1600,5 +1598,100 @@ theorem simplexRoundRetained_normalized {n : Nat} (fmt : ReleaseFormat) (R : Rat
   simp only [mul_one] at h
   rw [jointPrefixDensity_integral (n+1) ps (by simp [ps])] at h
   exact h
+
+/-- The singleton observation of an ordered vector is measurable without
+    introducing a measurable-space instance on arbitrary lists of reals. -/
+theorem simplex_list_observation_measurable {n : Nat} (f : Fin n → (Fin n → ℝ) → ℝ)
+    (hf : ∀ i, Measurable (f i)) (zs : List ℝ) :
+    Measurable (fun u : Fin n → ℝ =>
+      if List.ofFn (fun i => f i u) = zs then (1 : ℝ≥0∞) else 0) := by
+  classical
+  by_cases hz : zs.length = n
+  · let z : Fin n → ℝ := fun i => zs.get (Fin.cast hz.symm i)
+    have he : List.ofFn z = zs := by
+      subst n
+      exact List.ofFn_get zs
+    have hset : MeasurableSet {u : Fin n → ℝ | List.ofFn (fun i => f i u) = zs} := by
+      rw [← he]
+      have heq : {u : Fin n → ℝ | List.ofFn (fun i => f i u) = List.ofFn z} =
+          ⋂ i : Fin n, {u | f i u = z i} := by
+        ext u
+        simp only [Set.mem_setOf_eq,Set.mem_iInter]
+        constructor
+        · intro h i
+          exact congrFun (List.ofFn_injective h) i
+        · intro h
+          exact congrArg List.ofFn (funext h)
+      rw [heq]
+      exact MeasurableSet.iInter (fun i => (hf i) (measurableSet_singleton (z i)))
+    exact measurable_const.indicator hset
+  · have he : (fun u : Fin n → ℝ =>
+        if List.ofFn (fun i => f i u) = zs then (1 : ℝ≥0∞) else 0) = fun _ => 0 := by
+      funext u
+      apply if_neg
+      intro h
+      exact hz (by rw [← h,List.length_ofFn])
+    rw [he]
+    exact measurable_const
+
+/-- Conditional privacy for the actual canonical words, not just their
+    real interpretations. Exceptional input encodings are handled later
+    by deterministic postprocessing common to compatible inputs. -/
+theorem simplexBallReleaseFast_point {n : Nat} (fmt : ReleaseFormat)
+    (R S : Rat) (hR : 0 < R) (hS : 0 < S) (x y : Fin (n+1) → Rat)
+    (hxy : ∑ i, |(x i : ℝ)-(y i : ℝ)| ≤ (S : ℝ)-(R : ℝ))
+    (zs : List (Model fmt.val)) :
+    (simplexBallReleaseFast fmt R (List.ofFn x)).law zs ≤
+      (ENNReal.ofReal ((S : ℝ)/(R : ℝ)))^(n+1) *
+        (simplexBallReleaseFast fmt S (List.ofFn y)).law zs := by
+  classical
+  by_cases hz : ∀ z ∈ zs, z ∈ Set.range (roundRelease fmt)
+  · let observe (u : List ℝ) : ℝ≥0∞ := if u = zs.map Model.toReal then 1 else 0
+    have hm : Measurable (fun u : Fin (n+1) → ℝ =>
+        observe (List.ofFn (fun i => releaseReal fmt ((y i : ℝ)+u i)))) :=
+      simplex_list_observation_measurable _ (fun i =>
+        (releaseReal_mono fmt).measurable.comp (measurable_const.add (measurable_pi_apply i))) _
+    have h := simplexBallReleaseFast_observation_le fmt R S hR hS x y hxy observe hm
+    simpa only [observe,simplexBallReleaseFast_word_observation fmt R (List.ofFn x) zs hz,
+      simplexBallReleaseFast_word_observation fmt S (List.ofFn y) zs hz] using h
+  · rw [simplexBallReleaseFast_outside fmt R _ zs hz]
+    exact zero_le
+
+theorem simplexBallReleaseFast_normalized {n : Nat} (fmt : ReleaseFormat) (R : Rat)
+    (hR : R ≠ 0) (x : Fin (n+1) → Rat) :
+    (simplexBallReleaseFast fmt R (List.ofFn x)).Normalized := by
+  let g (ys : List (Rat × Bool)) : ℝ≥0∞ :=
+    ∑' z, (map Prod.fst (simplexRoundRetained fmt R ys
+      (List.replicate ys.length UniformPrefix.empty))).law z
+  change (∑' z, (simplexBallReleaseFast fmt R (List.ofFn x)).law z) = 1
+  unfold simplexBallReleaseFast
+  simp only [law_bind]
+  rw [tsum_comm]
+  simp_rw [ENNReal.tsum_mul_left]
+  change (∑' ys, (traverse (fun a => map (fun b => (a,b)) (expTrial 1 2 (by decide) 0))
+    (List.ofFn x)).law ys * g ys) = 1
+  rw [simplex_sign_expectation x g]
+  have hg (b : Fin (n+1) → Bool) : g (List.ofFn (fun i => (x i,b i))) = 1 := by
+    exact map_normalized _ _ (by
+      simpa only [List.length_ofFn] using
+        simplexRoundRetained_normalized fmt R hR (fun i => (x i,b i)))
+  simp_rw [hg]
+  simp only [Finset.sum_const,Finset.card_univ,nsmul_eq_mul,mul_one,Fintype.card_fun,
+    Fintype.card_bool,Fintype.card_fin,Nat.cast_pow,Nat.cast_ofNat,← mul_pow]
+  have h : (1/2 : ℝ≥0∞)*2 = 1 := ENNReal.div_mul_cancel (by norm_num) (by norm_num)
+  rw [h,one_pow]
+
+/-- Identical deterministic postprocessing preserves a pointwise bound.
+    In particular compatible exceptional coordinates can be overwritten
+    after sampling without any new privacy argument. -/
+theorem simplex_postprocess_point {A B : Type} (p q : Sampler A) (f : A → B)
+    (c : ℝ≥0∞) (h : ∀ a, p.law a ≤ c*q.law a) (z : B) :
+    (map f p).law z ≤ c*(map f q).law z := by
+  unfold map
+  rw [law_bind,law_bind,← ENNReal.tsum_mul_left]
+  apply tsum_le_tsum
+  intro a
+  rw [← mul_assoc]
+  exact mul_le_mul' (h a) le_rfl
 
 end OpenDP.Compact.Sampler
