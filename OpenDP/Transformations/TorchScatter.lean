@@ -157,7 +157,7 @@ theorem torchBetweenGram_bounds {A : Type} {p : Nat} (row : A → Fin p → Floa
     (hsmall : momentReductionFactor n ≤ 1)
     (hlimit : momentCoordinateRange n (MomentBounds.exact C) ≤ momentMaxFinite)
     (prod : MomentBounds)
-    (hp : (momentCenteredBounds n C).mul? (momentCenteredBounds n C) = some prod)
+    (hp : (momentMeanBounds n C).mul? (momentMeanBounds n C) = some prod)
     (weighted : MomentBounds) (hw : prod.mul? (MomentBounds.exact (n : Rat)) = some weighted) :
     let ideal := momentCenteredGramExact (fun x i => (decodeFloat (row x i)).getD 0) xs true a b
     weighted.Valid ∧ |ideal| ≤ weighted.ideal ∧
@@ -168,8 +168,8 @@ theorem torchBetweenGram_bounds {A : Type} {p : Nat} (row : A → Fin p → Floa
     (torchOccupiedMeans row xs)[i.val]'(by rw [torchOccupiedMeans_size]; exact i.isLt)
   let exactMean (i : Fin p) :=
     momentOccupiedMeanExact (fun y => (decodeFloat (row y i)).getD 0) xs
-  let c := momentCenteredBounds n C
-  have hc := momentCenteredBounds_valid n C hC
+  let c := momentMeanBounds n C
+  have hc := momentMeanBounds_valid n C hC
   have hsmall' : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1 := by
     rw [← momentRoundoff_real]
     unfold momentReductionFactor at hsmall
@@ -182,20 +182,8 @@ theorem torchBetweenGram_bounds {A : Type} {p : Nat} (row : A → Fin p → Floa
   have hmean (i : Fin p) :
       |exactMean i| ≤ c.ideal ∧ ∃ q : Rat, decodeFloat (mu i) = some q ∧
         |q| ≤ c.rounded ∧ |q-exactMean i| ≤ c.error := by
-    obtain ⟨hm,q,hq,hqr,hqe⟩ := torchOccupiedMean_bounds row xs i n C hC hs hn
+    exact torchOccupiedMean_bounds row xs i n C hC hs hn
       (fun y hy => hb y hy i) hsmall' hlimit'
-    have he := momentMeanError_nonneg n C hC
-    have hu : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
-    have hslack : 0 ≤ momentRoundoff*(2*C+momentMeanError n C) := by positivity
-    have h1 : C ≤ c.ideal := by
-      change C ≤ 2*C
-      linarith only [hC]
-    have h2 : C+momentMeanError n C ≤ c.rounded := by
-      change C+momentMeanError n C ≤ 2*C+momentMeanError n C+
-        momentRoundoff*(2*C+momentMeanError n C)
-      linarith only [hC,hslack]
-    have h3 : momentMeanError n C ≤ c.error := le_add_of_nonneg_right hslack
-    exact ⟨hm.trans h1,q,hq,hqr.trans h2,hqe.trans h3⟩
   obtain ⟨ha,r,hr,hra,hre⟩ := hmean a
   obtain ⟨hb',t,ht,htb,hte⟩ := hmean b
   obtain ⟨hv,hm,q,hq,hqr,hqe⟩ := c.mul_sound c prod hc hc hp (mu a) (mu b)
@@ -233,7 +221,9 @@ theorem torchCenteredGram_bounds {A : Type} {p : Nat} (row : A → Fin p → Flo
     (prod : MomentBounds)
     (hp : (momentCenteredBounds n C).mul? (momentCenteredBounds n C) = some prod)
     (hprod : momentCoordinateRange n prod ≤ momentMaxFinite)
-    (weighted : MomentBounds) (hw : prod.mul? (MomentBounds.exact (n : Rat)) = some weighted) :
+    (meanProd : MomentBounds)
+    (hm : (momentMeanBounds n C).mul? (momentMeanBounds n C) = some meanProd)
+    (weighted : MomentBounds) (hw : meanProd.mul? (MomentBounds.exact (n : Rat)) = some weighted) :
     let ideal := momentCenteredGramExact (fun x i => (decodeFloat (row x i)).getD 0) xs between a b
     let budget := if between then weighted else prod.reduce n
     budget.Valid ∧ |ideal| ≤ budget.ideal ∧
@@ -241,7 +231,7 @@ theorem torchCenteredGram_bounds {A : Type} {p : Nat} (row : A → Fin p → Flo
         |q| ≤ budget.rounded ∧ |q-ideal| ≤ budget.error := by
   cases between
   · exact torchWithinGram_bounds row xs a b n C hC hs hn hb hsmall hlimit hsub prod hp hprod
-  · exact torchBetweenGram_bounds row xs a b n C hC hs hn hb hsmall hlimit prod hp weighted hw
+  · exact torchBetweenGram_bounds row xs a b n C hC hs hn hb hsmall hlimit meanProd hm weighted hw
 
 /-- Reindex a list reduction without relying on elaborator composition matching. -/
 private theorem momentListMap_sum {A : Type} (xs : List A) (f : A → Rat) :
@@ -559,90 +549,94 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
       | none => none
       | some prod =>
         if hr : momentCoordinateRange d.slots prod ≤ momentMaxFinite then
-          match hw : prod.mul? (MomentBounds.exact (d.slots : Rat)) with
+          let mean := momentMeanBounds d.slots R
+          match hm : mean.mul? mean with
           | none => none
-          | some weighted =>
-            let budget (i : Fin (2*(p*p))) :=
-              if (momentCenteredIndex i).1 then weighted else prod.reduce d.slots
-            have hrow (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs)
-                (i : Fin (2*(p*p))) :
-                |ideal xs i| ≤ (budget i).ideal ∧
-                  ∃ q : Rat, decodeFloat (coord xs i) = some q ∧
-                    |q| ≤ (budget i).rounded ∧ |q-ideal xs i| ≤ (budget i).error := by
-              let j := momentCenteredIndex i
-              have hc (x : Array FloatArray) (hm : x ∈ occupied xs) (a : Fin p) :
-                  ∃ q : Rat, decodeFloat (row x a) = some q ∧ |q| ≤ R := by
-                have hd := momentCalendarOccupied_member d xs hx x hm
-                let i := index a
-                have hd' := momentRow_decode (d.row.fields[i.1.val]'i.1.isLt)
-                  (momentField x i.1.val) (hd.2 i.1) i.2
-                have hsingle : (f x a)^2 ≤ ∑ j : Fin p, (f x j)^2 :=
-                  Finset.single_le_sum (fun j _ => sq_nonneg (f x j)) (Finset.mem_univ a)
-                refine ⟨f x a,hd'.1,?_⟩
-                apply (sq_le_sq₀ (abs_nonneg _) hR.1).mp
-                rw [sq_abs]
-                exact hsingle.trans ((henergy x hd).trans hR.2)
-              exact (torchCenteredGram_bounds row (occupied xs) j.1 j.2.1 j.2.2 d.slots R hR.1
-                (momentCalendarOccupied_le d.slots xs) h.1 hc
-                h.2.1 h.2.2.1 h.2.2.2 prod hp hr weighted hw).2
-            have htrace (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
-                (∑ i : Fin (occupied xs).length, ∑ a : Fin p,
-                  (f (occupied xs)[i.val] a)^2) ≤ C := by
-              calc
-                _ ≤ ∑ _ : Fin (occupied xs).length, Q := by
-                  apply Finset.sum_le_sum
-                  intro i _
-                  exact henergy _ (momentCalendarOccupied_member d xs hx (occupied xs)[i.val]
-                    (List.getElem_mem i.isLt))
-                _ = ((occupied xs).length : Rat)*Q := by simp
-                _ ≤ C := by
-                  apply mul_le_mul_of_nonneg_right _ hQ
-                  exact_mod_cast momentCalendarOccupied_le d.slots xs
-            have hC : 0 ≤ C := mul_nonneg (Nat.cast_nonneg _) hQ
-            have htrace' (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
-                momentModeTrace (fun _ : Fin (occupied xs).length => 1)
-                  (fun i a => f (occupied xs)[i.val] a) ≤ C := by
-              unfold momentModeTrace
-              rw [Finset.sum_comm]
-              simpa using htrace xs hx
-            have hnorm (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
-                (List.ofFn (fun i => (ideal xs i)^2)).sum ≤ C^2 := by
-              change (List.ofFn (fun i : Fin (2*(p*p)) =>
-                (momentCenteredGramExact f (occupied xs) (momentCenteredIndex i).1
-                  (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2)^2)).sum ≤ C^2
-              rw [momentCentered_sum (fun k a b => (momentCenteredGramExact f (occupied xs) k a b)^2)]
-              simpa only [momentCenteredGramExact_eq_mode,Bool.false_eq_true,ite_false,ite_true] using
-                momentWeightedCenter_joint_energy_le (fun _ : Fin (occupied xs).length => 1)
-                  (fun i a => f (occupied xs)[i.val] a) (fun _ => by decide) C hC (htrace' xs hx)
-            have hdiam (xs ys : List (Nat × Array FloatArray))
-                (hx : Domain.member d xs) (hy : Domain.member d ys) :
-                (List.ofFn (fun i => (ideal xs i-ideal ys i)^2)).sum ≤ 2*C^2 := by
-              change (List.ofFn (fun i : Fin (2*(p*p)) =>
-                (momentCenteredGramExact f (occupied xs) (momentCenteredIndex i).1
-                  (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2 -
-                 momentCenteredGramExact f (occupied ys) (momentCenteredIndex i).1
-                  (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2)^2)).sum ≤ 2*C^2
-              rw [momentCentered_sum (fun k a b => (momentCenteredGramExact f (occupied xs) k a b -
-                momentCenteredGramExact f (occupied ys) k a b)^2)]
-              simpa only [momentCenteredGramExact_eq_mode,Bool.false_eq_true,ite_false,ite_true] using
-                momentWeightedCenter_joint_replacement_le
-                  (fun _ : Fin (occupied xs).length => 1) (fun _ : Fin (occupied ys).length => 1)
-                  (fun i a => f (occupied xs)[i.val] a) (fun i a => f (occupied ys)[i.val] a)
-                  (fun _ => by decide) (fun _ => by decide) C hC (htrace' xs hx) (htrace' ys hy)
-            let compute (xs : List (List (Nat × Array FloatArray))) :=
-              let grams := xs.map (fun x => torchCenteredGrams row (occupied x))
-              torchMoments (fun g (i : Fin (2*(p*p))) =>
+          | some meanProd =>
+            match hw : meanProd.mul? (MomentBounds.exact (d.slots : Rat)) with
+            | none => none
+            | some weighted =>
+              let budget (i : Fin (2*(p*p))) :=
+                if (momentCenteredIndex i).1 then weighted else prod.reduce d.slots
+              have hrow (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs)
+                  (i : Fin (2*(p*p))) :
+                  |ideal xs i| ≤ (budget i).ideal ∧
+                    ∃ q : Rat, decodeFloat (coord xs i) = some q ∧
+                      |q| ≤ (budget i).rounded ∧ |q-ideal xs i| ≤ (budget i).error := by
                 let j := momentCenteredIndex i
-                Tensor.get2 (if j.1 then g.2 else g.1) j.2.1 j.2.2) grams
-            have hcompute (xs : List (List (Nat × Array FloatArray))) :
-                compute xs = nativeMoments coord xs := by
-              unfold compute
-              rw [torchMoments_eq]
-              unfold nativeMoments nativeMomentCoordinate
-              simp only [List.foldl_map,coord,torchCenteredGram]
-            some (CertifiedUnitBlock.ofFn
-              (fun i => ⟨fun xs => coord xs i,fun xs => ideal xs i,budget i,
-                fun xs hx => hrow xs hx i⟩) (C^2) (2*C^2) hnorm hdiam compute hcompute)
+                have hc (x : Array FloatArray) (hm : x ∈ occupied xs) (a : Fin p) :
+                    ∃ q : Rat, decodeFloat (row x a) = some q ∧ |q| ≤ R := by
+                  have hd := momentCalendarOccupied_member d xs hx x hm
+                  let i := index a
+                  have hd' := momentRow_decode (d.row.fields[i.1.val]'i.1.isLt)
+                    (momentField x i.1.val) (hd.2 i.1) i.2
+                  have hsingle : (f x a)^2 ≤ ∑ j : Fin p, (f x j)^2 :=
+                    Finset.single_le_sum (fun j _ => sq_nonneg (f x j)) (Finset.mem_univ a)
+                  refine ⟨f x a,hd'.1,?_⟩
+                  apply (sq_le_sq₀ (abs_nonneg _) hR.1).mp
+                  rw [sq_abs]
+                  exact hsingle.trans ((henergy x hd).trans hR.2)
+                exact (torchCenteredGram_bounds row (occupied xs) j.1 j.2.1 j.2.2 d.slots R hR.1
+                  (momentCalendarOccupied_le d.slots xs) h.1 hc
+                  h.2.1 h.2.2.1 h.2.2.2 prod hp hr meanProd hm weighted hw).2
+              have htrace (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
+                  (∑ i : Fin (occupied xs).length, ∑ a : Fin p,
+                    (f (occupied xs)[i.val] a)^2) ≤ C := by
+                calc
+                  _ ≤ ∑ _ : Fin (occupied xs).length, Q := by
+                    apply Finset.sum_le_sum
+                    intro i _
+                    exact henergy _ (momentCalendarOccupied_member d xs hx (occupied xs)[i.val]
+                      (List.getElem_mem i.isLt))
+                  _ = ((occupied xs).length : Rat)*Q := by simp
+                  _ ≤ C := by
+                    apply mul_le_mul_of_nonneg_right _ hQ
+                    exact_mod_cast momentCalendarOccupied_le d.slots xs
+              have hC : 0 ≤ C := mul_nonneg (Nat.cast_nonneg _) hQ
+              have htrace' (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
+                  momentModeTrace (fun _ : Fin (occupied xs).length => 1)
+                    (fun i a => f (occupied xs)[i.val] a) ≤ C := by
+                unfold momentModeTrace
+                rw [Finset.sum_comm]
+                simpa using htrace xs hx
+              have hnorm (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
+                  (List.ofFn (fun i => (ideal xs i)^2)).sum ≤ C^2 := by
+                change (List.ofFn (fun i : Fin (2*(p*p)) =>
+                  (momentCenteredGramExact f (occupied xs) (momentCenteredIndex i).1
+                    (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2)^2)).sum ≤ C^2
+                rw [momentCentered_sum (fun k a b => (momentCenteredGramExact f (occupied xs) k a b)^2)]
+                simpa only [momentCenteredGramExact_eq_mode,Bool.false_eq_true,ite_false,ite_true] using
+                  momentWeightedCenter_joint_energy_le (fun _ : Fin (occupied xs).length => 1)
+                    (fun i a => f (occupied xs)[i.val] a) (fun _ => by decide) C hC (htrace' xs hx)
+              have hdiam (xs ys : List (Nat × Array FloatArray))
+                  (hx : Domain.member d xs) (hy : Domain.member d ys) :
+                  (List.ofFn (fun i => (ideal xs i-ideal ys i)^2)).sum ≤ 2*C^2 := by
+                change (List.ofFn (fun i : Fin (2*(p*p)) =>
+                  (momentCenteredGramExact f (occupied xs) (momentCenteredIndex i).1
+                    (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2 -
+                   momentCenteredGramExact f (occupied ys) (momentCenteredIndex i).1
+                    (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2)^2)).sum ≤ 2*C^2
+                rw [momentCentered_sum (fun k a b => (momentCenteredGramExact f (occupied xs) k a b -
+                  momentCenteredGramExact f (occupied ys) k a b)^2)]
+                simpa only [momentCenteredGramExact_eq_mode,Bool.false_eq_true,ite_false,ite_true] using
+                  momentWeightedCenter_joint_replacement_le
+                    (fun _ : Fin (occupied xs).length => 1) (fun _ : Fin (occupied ys).length => 1)
+                    (fun i a => f (occupied xs)[i.val] a) (fun i a => f (occupied ys)[i.val] a)
+                    (fun _ => by decide) (fun _ => by decide) C hC (htrace' xs hx) (htrace' ys hy)
+              let compute (xs : List (List (Nat × Array FloatArray))) :=
+                let grams := xs.map (fun x => torchCenteredGrams row (occupied x))
+                torchMoments (fun g (i : Fin (2*(p*p))) =>
+                  let j := momentCenteredIndex i
+                  Tensor.get2 (if j.1 then g.2 else g.1) j.2.1 j.2.2) grams
+              have hcompute (xs : List (List (Nat × Array FloatArray))) :
+                  compute xs = nativeMoments coord xs := by
+                unfold compute
+                rw [torchMoments_eq]
+                unfold nativeMoments nativeMomentCoordinate
+                simp only [List.foldl_map,coord,torchCenteredGram]
+              some (CertifiedUnitBlock.ofFn
+                (fun i => ⟨fun xs => coord xs i,fun xs => ideal xs i,budget i,
+                  fun xs hx => hrow xs hx i⟩) (C^2) (2*C^2) hnorm hdiam compute hcompute)
         else none
     else none
   else none

@@ -166,6 +166,11 @@ def momentMeanError (n : Nat) (C : Rat) : Rat :=
   let e := 2 * momentRoundoff * ((n : Rat)+1) * C
   e + momentRoundoff * (C+e) + momentUnderflow
 
+/-- The occupied mean stays within the original coordinate envelope. -/
+def momentMeanBounds (n : Nat) (C : Rat) : MomentBounds :=
+  let e := momentMeanError n C
+  ⟨C,C+e,e⟩
+
 def momentCenteredBounds (n : Nat) (C : Rat) : MomentBounds :=
   let e := momentMeanError n C
   let p := 2*C+e
@@ -182,6 +187,11 @@ theorem momentMeanError_nonneg (n : Nat) (C : Rat) (hC : 0 ≤ C) :
   have ht : 0 ≤ momentUnderflow := by unfold momentUnderflow; positivity
   unfold momentMeanError
   positivity
+
+theorem momentMeanBounds_valid (n : Nat) (C : Rat) (hC : 0 ≤ C) :
+    (momentMeanBounds n C).Valid := by
+  have he := momentMeanError_nonneg n C hC
+  exact ⟨hC,add_nonneg hC he,he⟩
 
 theorem momentCenteredBounds_valid (n : Nat) (C : Rat) (hC : 0 ≤ C) :
     (momentCenteredBounds n C).Valid := by
