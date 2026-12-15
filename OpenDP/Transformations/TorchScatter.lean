@@ -436,16 +436,15 @@ theorem momentCenteredGramExact_cons_within {A : Type} {p : Nat}
   simp only [List.map_cons,List.sum_cons] at hn
   linarith only [h,hn,ho]
 
-/-- The within update has Frobenius norm at most 4Q. The between
-    update interpolates between the raw outer product and the sum of
-    three outer products of the row and old mean, hence has norm at
-    most 3Q. Their joint squared energy is at most 25Q². -/
-theorem momentCenteredUpdate_energy_le {p : Nat} (x mu : Fin p → Rat)
+/-- Separate local energy bounds retain the public interpolation weight.
+    The within update has norm at most 4wQ; the between update has norm
+    at most (1+2w)Q. -/
+theorem momentCenteredUpdate_modes_energy_le {p : Nat} (x mu : Fin p → Rat)
     (Q w : Rat) (hQ : 0 ≤ Q) (hw : 0 ≤ w) (hw1 : w ≤ 1)
     (hx : (∑ a, (x a)^2) ≤ Q) (hm : (∑ a, (mu a)^2) ≤ Q) :
     let u (a b : Fin p) := w*(x a-mu a)*(x b-mu b)
-    (∑ a, ∑ b, (u a b)^2) +
-      (∑ a, ∑ b, (x a*x b-u a b)^2) ≤ 25*Q^2 := by
+    (∑ a, ∑ b, (u a b)^2) ≤ (4*w*Q)^2 ∧
+      (∑ a, ∑ b, (x a*x b-u a b)^2) ≤ ((1+2*w)*Q)^2 := by
   dsimp only
   let z (a : Fin p) := x a-mu a
   let Z := ∑ a, (z a)^2
@@ -460,10 +459,10 @@ theorem momentCenteredUpdate_energy_le {p : Nat} (x mu : Fin p → Rat)
       _ ≤ 4*Q := by
         rw [Finset.sum_add_distrib,← Finset.mul_sum,← Finset.mul_sum]
         linarith only [hx,hm]
-  have hu : (∑ a, ∑ b, (w*z a*z b)^2) ≤ 16*Q^2 := by
-    have hz : w*Z ≤ 4*Q :=
-      (mul_le_mul_of_nonneg_right hw1 hZ0).trans (by simpa using hZ)
-    have hsq := (sq_le_sq₀ (mul_nonneg hw hZ0) (by positivity : 0 ≤ 4*Q)).mpr hz
+  have hu : (∑ a, ∑ b, (w*z a*z b)^2) ≤ (4*w*Q)^2 := by
+    have hz : w*Z ≤ w*(4*Q) := mul_le_mul_of_nonneg_left hZ hw
+    have hsq := (sq_le_sq₀ (mul_nonneg hw hZ0)
+      (by positivity : 0 ≤ w*(4*Q))).mpr hz
     simp only [mul_pow,← Finset.mul_sum,← Finset.sum_mul]
     change w^2*Z*Z ≤ _
     nlinarith only [hsq]
@@ -488,10 +487,10 @@ theorem momentCenteredUpdate_energy_le {p : Nat} (x mu : Fin p → Rat)
       _ ≤ _ := by
         simp only [Finset.sum_add_distrib,← Finset.mul_sum]
         linarith only [outer x mu hx hm,outer mu x hm hx,outer mu mu hm hm]
-  have hb : (∑ a, ∑ b, (x a*x b-w*z a*z b)^2) ≤ 9*Q^2 := by
+  have hb : (∑ a, ∑ b, (x a*x b-w*z a*z b)^2) ≤ ((1+2*w)*Q)^2 := by
     have h1w : 0 ≤ 1-w := sub_nonneg.mpr hw1
     calc
-      _ ≤ ∑ a, ∑ b, ((1-w)*(v a b)^2+w*(s a b)^2) := by
+      _ ≤ ∑ a, ∑ b, (1+2*w)*((1-w)*(v a b)^2+(w/3)*(s a b)^2) := by
         apply Finset.sum_le_sum
         intro a _
         apply Finset.sum_le_sum
@@ -500,16 +499,32 @@ theorem momentCenteredUpdate_energy_le {p : Nat} (x mu : Fin p → Rat)
           dsimp [z,v,s]
           ring
         rw [he]
-        nlinarith only [mul_nonneg (mul_nonneg hw h1w) (sq_nonneg (v a b-s a b))]
-      _ = (1-w)*(∑ a, ∑ b, (v a b)^2)+w*(∑ a, ∑ b, (s a b)^2) := by
-        simp only [Finset.sum_add_distrib,← Finset.mul_sum]
-      _ ≤ (1-w)*Q^2+w*(9*Q^2) :=
-        add_le_add (mul_le_mul_of_nonneg_left (outer x x hx hx) h1w)
-          (mul_le_mul_of_nonneg_left hs hw)
-      _ ≤ _ := by nlinarith only [mul_nonneg h1w (sq_nonneg Q)]
-  change (∑ a, ∑ b, (w*z a*z b)^2) +
-    (∑ a, ∑ b, (x a*x b-w*z a*z b)^2) ≤ _
-  linarith only [hu,hb]
+        nlinarith only [mul_nonneg (mul_nonneg hw h1w) (sq_nonneg (3*v a b-s a b))]
+      _ = (1+2*w)*((1-w)*(∑ a, ∑ b, (v a b)^2)+(w/3)*(∑ a, ∑ b, (s a b)^2)) := by
+        simp only [← Finset.mul_sum,Finset.sum_add_distrib]
+      _ ≤ (1+2*w)*((1-w)*Q^2+(w/3)*(9*Q^2)) :=
+        mul_le_mul_of_nonneg_left
+          (add_le_add (mul_le_mul_of_nonneg_left (outer x x hx hx) h1w)
+            (mul_le_mul_of_nonneg_left hs (by positivity))) (by positivity)
+      _ = _ := by ring
+  exact ⟨hu,hb⟩
+
+/-- The original uniform bound is the unweighted specialization. -/
+theorem momentCenteredUpdate_energy_le {p : Nat} (x mu : Fin p → Rat)
+    (Q w : Rat) (hQ : 0 ≤ Q) (hw : 0 ≤ w) (hw1 : w ≤ 1)
+    (hx : (∑ a, (x a)^2) ≤ Q) (hm : (∑ a, (mu a)^2) ≤ Q) :
+    let u (a b : Fin p) := w*(x a-mu a)*(x b-mu b)
+    (∑ a, ∑ b, (u a b)^2) +
+      (∑ a, ∑ b, (x a*x b-u a b)^2) ≤ 25*Q^2 := by
+  dsimp only
+  obtain ⟨hu,hb⟩ := momentCenteredUpdate_modes_energy_le x mu Q w hQ hw hw1 hx hm
+  have h1 : (4*w*Q)^2 ≤ (4*Q)^2 := by
+    apply (sq_le_sq₀ (by positivity) (by positivity)).mpr
+    nlinarith only [mul_nonneg (sub_nonneg.mpr hw1) hQ]
+  have h2 : ((1+2*w)*Q)^2 ≤ (3*Q)^2 := by
+    apply (sq_le_sq₀ (by positivity) (by positivity)).mpr
+    nlinarith only [mul_nonneg (sub_nonneg.mpr hw1) hQ]
+  nlinarith only [hu,hb,h1,h2]
 
 /-- The occupied mean of rows in a common L2 ball remains in that ball. -/
 theorem momentOccupiedMean_energy_le {A : Type} {p : Nat}
