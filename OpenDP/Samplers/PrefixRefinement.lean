@@ -98,6 +98,102 @@ theorem refineUntil_step (decideAt : S → Option A) (advance : S → Sampler S)
       rw [hpure]
       rfl
 
+/-- Compatible stopped traces inherit compatibility and the exact total
+    increase in revealed digits from a single refinement round. -/
+theorem refineUntil_trace (decideAt : S → Option A) (advance : S → Sampler S)
+    (consume : ∀ p, decideAt p = none → ∀ c q d,
+      (advance p).run c = some (q,d) → d.view.length < c.view.length)
+    (contains : S → Prop) (depth : S → Nat)
+    (step : ∀ p q xs tail, decideAt p = none →
+      (advance p).logical xs = some (q,tail) → contains q →
+      contains p ∧ depth q + tail.length = depth p + xs.length ∧ tail.length < xs.length)
+    (p q : S) (xs : List Byte) (r : A)
+    (hr : (refineUntil decideAt advance consume p).logical xs = some ((r,q),[]))
+    (hq : contains q) :
+    contains p ∧ depth q = depth p + xs.length ∧ decideAt q = some r := by
+  rw [refineUntil_step] at hr
+  cases hd : decideAt p with
+  | some a =>
+    rw [hd] at hr
+    have he := Option.some.inj hr
+    have ha : a = r := congrArg (fun z => z.1.1) he
+    have hp : p = q := congrArg (fun z => z.1.2) he
+    have hx : xs = [] := congrArg Prod.snd he
+    subst q
+    subst xs
+    subst a
+    exact ⟨hq,by simp,hd⟩
+  | none =>
+    rw [hd] at hr
+    cases ht : (advance p).logical xs with
+    | none => simp [ht] at hr
+    | some v =>
+      obtain ⟨t,tail⟩ := v
+      have hrun : (refineUntil decideAt advance consume t).logical tail = some ((r,q),[]) := by
+        simpa [ht] using hr
+      -- Progress is needed before the recursive call, independently of compatibility.
+      have hlt : tail.length < xs.length := by
+        unfold logical at ht
+        cases hh : (advance p).run (cursor xs) with
+        | none => simp [hh,viewResult] at ht
+        | some v =>
+          obtain ⟨a,d⟩ := v
+          have htail : d.view = tail := congrArg Prod.snd (Option.some.inj
+            (show some (a,d.view) = some (t,tail) by simpa [hh,viewResult] using ht))
+          rw [← htail,← view_cursor xs]
+          exact consume p hd _ _ _ hh
+      obtain ⟨htc,hdep,hdec⟩ := refineUntil_trace decideAt advance consume contains depth step
+        t q tail r hrun hq
+      obtain ⟨hp,hs,_⟩ := step p t xs tail hd ht htc
+      exact ⟨hp,by omega,hdec⟩
+termination_by xs.length
+
+/-- A compatible round is unique, so two compatible stopped traces
+    reveal the same bytes. -/
+theorem refineUntil_trace_unique (decideAt : S → Option A) (advance : S → Sampler S)
+    (consume : ∀ p, decideAt p = none → ∀ c q d,
+      (advance p).run c = some (q,d) → d.view.length < c.view.length)
+    (contains : S → Prop) (depth : S → Nat)
+    (step : ∀ p q xs tail, decideAt p = none →
+      (advance p).logical xs = some (q,tail) → contains q →
+      contains p ∧ depth q + tail.length = depth p + xs.length ∧ tail.length < xs.length)
+    (unique : ∀ p t u xs ys tail rest,
+      (advance p).logical xs = some (t,tail) →
+      (advance p).logical ys = some (u,rest) → contains t → contains u →
+      t = u ∧ ∃ used, xs = used ++ tail ∧ ys = used ++ rest)
+    (p q q' : S) (xs ys : List Byte) (r r' : A)
+    (hx : (refineUntil decideAt advance consume p).logical xs = some ((r,q),[]))
+    (hy : (refineUntil decideAt advance consume p).logical ys = some ((r',q'),[]))
+    (hq : contains q) (hq' : contains q') : xs = ys := by
+  rw [refineUntil_step] at hx hy
+  cases hd : decideAt p with
+  | some a =>
+    rw [hd] at hx hy
+    exact (congrArg Prod.snd (Option.some.inj hx)).trans
+      (congrArg Prod.snd (Option.some.inj hy)).symm
+  | none =>
+    rw [hd] at hx hy
+    cases ht : (advance p).logical xs with
+    | none => simp [ht] at hx
+    | some v =>
+      obtain ⟨t,tail⟩ := v
+      have hrun : (refineUntil decideAt advance consume t).logical tail = some ((r,q),[]) := by
+        simpa [ht] using hx
+      cases hu : (advance p).logical ys with
+      | none => simp [hu] at hy
+      | some v' =>
+        obtain ⟨u,rest⟩ := v'
+        have hrun' : (refineUntil decideAt advance consume u).logical rest = some ((r',q'),[]) := by
+          simpa [hu] using hy
+        have htc := (refineUntil_trace decideAt advance consume contains depth step t q tail r hrun hq).1
+        have huc := (refineUntil_trace decideAt advance consume contains depth step u q' rest r' hrun' hq').1
+        have hlt := (step p t xs tail hd ht htc).2.2
+        obtain ⟨rfl,used,he,he'⟩ := unique p t u xs ys tail rest ht hu htc huc
+        have hh := refineUntil_trace_unique decideAt advance consume contains depth step unique
+          t q q' tail rest r r' hrun hrun' hq hq'
+        rw [he,he',hh]
+termination_by xs.length
+
 /-- The scalar case advances by revealing one more byte. -/
 def refinePrefix (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) :
     Sampler ((Model fmt.val) × UniformPrefix) :=
