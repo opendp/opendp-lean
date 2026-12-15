@@ -36,11 +36,10 @@ cp -L "$runtime"/*."$suffix" build/
 lake env leanc -O2 -shared -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections "-Wl,-rpath,$rpath" -I.lake/build/ir -Ibuild ffi/opendp.c @build/native-link.rsp "${platform[@]}" -o "build/libopendp.$suffix"
 if [ "$suffix" = so ]; then
     ldd build/libopendp.so
-    nm -D build/libopendp.so | grep ' odp_init$'
 else
     otool -L build/libopendp.dylib
-    nm -gU build/libopendp.dylib | grep ' _odp_init$'
 fi
+# The ABI test resolves and invokes odp_init; no separate symbol scan is needed.
 python3 tests/ffi.py "$(pwd)/build/libopendp.$suffix"
 python3 tests/python_api.py "$(pwd)/build/libopendp.$suffix"
 if [ "$suffix" = so ]; then
