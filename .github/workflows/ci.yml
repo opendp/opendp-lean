@@ -102,6 +102,10 @@ jobs:
           lake env lean tests/continuous_rounding.lean
           lake env lean experiments/NumericsAxioms.lean
 
+      - name: Compare Gaussian proposals on replayed entropy
+        if: github.ref_name == 'gaussian-tilt-benchmark'
+        run: lake env lean --run experiments/GaussianTiltBench.lean
+
       - name: Compile native dependency closure
         run: |
           lake build nativeLinkInfo
