@@ -66,52 +66,30 @@ theorem fixedSlots_run_bound (g : Grid) (reply : X → Q → Law A)
       ((fixedSlotProtocol reply hreply admit slots).run x analyst n s history)
       ((fixedSlotProtocol reply hreply admit slots).run y analyst n s history)
       ((composeSlots g s).law false) ((composeSlots g s).law true) := by
-  let p := fixedSlotProtocol reply hreply admit slots
   have stop (s : List (State g)) (hs : ∀ a ∈ s, a.Valid) (h : History Q (Option A)) :
       Law.HockeyStickLE (Law.dirac h) (Law.dirac h)
         ((composeSlots g s).law false) ((composeSlots g s).law true) :=
     dirac_domination h _ _ ((composeSlots g s).law_probability (composeSlots_valid g s hs) false)
       ((composeSlots g s).law_probability (composeSlots_valid g s hs) true)
-  induction n generalizing s history with
-  | zero => exact stop s hs history
-  | succ n ih =>
-    change Law.HockeyStickLE
-      (match analyst history with
-        | none => Law.dirac history
-        | some q => (p.step x s q).bind fun (next,a) =>
-            p.run x analyst n next ((q,a)::history))
-      (match analyst history with
-        | none => Law.dirac history
-        | some q => (p.step y s q).bind fun (next,a) =>
-            p.run y analyst n next ((q,a)::history))
-      _ _
-    cases hq : analyst history with
-    | none => exact stop s hs history
-    | some q =>
-      cases s with
-      | nil =>
-        simp only [p,fixedSlotProtocol,budgetProtocol,fixedSlotCharge,Law.dirac_bind]
-        exact ih [] hs ((q,none)::history)
-      | cons a rest =>
-        cases ha : admit a q with
-        | false =>
-          simp only [p,fixedSlotProtocol,budgetProtocol,fixedSlotCharge,ha,Bool.false_eq_true,ite_false,Law.dirac_bind]
-          exact ih (a::rest) hs ((q,none)::history)
-        | true =>
-          simp only [p,fixedSlotProtocol,budgetProtocol,fixedSlotCharge,ha,ite_true,Law.push_bind]
-          have hrest : ∀ b ∈ rest, b.Valid := fun b hb => hs b (by simp [hb])
-          let b := composeSlots g rest
-          have hb := composeSlots_valid g rest hrest
-          have hv := hs a (by simp)
-          have h := Law.HockeyStickLE.bind (reply x q) (reply y q)
-            (a.law false) (a.law true)
-            (fun z => p.run x analyst n rest ((q,some z)::history))
-            (fun z => p.run y analyst n rest ((q,some z)::history))
-            (b.law false) (b.law true) (hreply x q) (hreply y q)
-            (b.law_probability hb false) (b.law_probability hb true)
-            (hcost a q ha) (fun z => ih rest hrest ((q,some z)::history))
-          intro c hc
-          exact (h c hc).trans (a.compose_sound b hv hb c hc)
+  apply budgetProtocol_run_relation reply hreply (fixedSlotCharge admit) slots
+    (fun s => ∀ a ∈ s, a.Valid)
+    (fun s p q => Law.HockeyStickLE p q ((composeSlots g s).law false)
+      ((composeSlots g s).law true)) x y stop _ analyst n s hs history
+  intro s q next hs hc
+  obtain ⟨a,rfl,ha⟩ := fixedSlotCharge_sound admit s next q hc
+  have hrest : ∀ b ∈ next, b.Valid := fun b hb => hs b (by simp [hb])
+  refine ⟨hrest,?_⟩
+  intro f u _ _ hk
+  let b := composeSlots g next
+  have hb := composeSlots_valid g next hrest
+  have hv := hs a (by simp)
+  have h := Law.HockeyStickLE.bind (reply x q) (reply y q)
+    (a.law false) (a.law true) f u
+    (b.law false) (b.law true) (hreply x q) (hreply y q)
+    (b.law_probability hb false) (b.law_probability hb true)
+    (hcost a q ha) hk
+  intro c hc
+  exact (h c hc).trans (a.compose_sound b hv hb c hc)
 
 theorem fixedSlots_view_bound (g : Grid) (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
@@ -148,39 +126,29 @@ noncomputable def fixedSlotsMeasurement (domain : D) (metric : K)
   let total := composeSlots g slots
   let guarantee : PrivacyGuarantee :=
     ⟨{profile := some (total.profile false)},{profile := some (total.profile true)}⟩
-  { inputDomain := domain
-    inputMetric := metric
-    inputCompatible := hc
-    protocol := fixedSlotProtocol (fun x q => (q.val.eval x.val).law)
-      (measurementFilter_normalized domain metric) (slotAdmits domain metric dIn) slots
-    map := fun d => if covers d then some guarantee else none
-    private' := by
-      intro x y d budget hxy hbudget
-      by_cases hd : covers d = true
-      · have he : guarantee = budget := by simpa [hd] using hbudget
-        subst budget
-        have hcost (a : State g) (q : CompatibleQuery domain metric A)
-            (ha : slotAdmits domain metric dIn a q = true) :
-            Law.HockeyStickLE (q.val.eval x.val).law (q.val.eval y.val).law
-              (a.law false) (a.law true) := by
-          have hclose : MetricSpace.close q.val.inputDomain q.val.inputMetric x.val y.val dIn := by
-            rw [q.property.1,q.property.2]
-            exact hcover d x.val y.val hd hxy
-          exact (a.dominatesGuarantee_sound (q.val.map dIn) _ _
-            (measurementFilter_normalized domain metric x q)
-            (measurementFilter_normalized domain metric y q)
-            (q.val.private' x.val y.val dIn
-              (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose) ha).2
-        intro analyst n
-        let p := fixedSlotProtocol (fun (x : ValidInput domain) (q : CompatibleQuery domain metric A) =>
-          (q.val.eval x.val).law) (measurementFilter_normalized domain metric) (slotAdmits domain metric dIn) slots
-        have hbound := fixedSlots_view_bound g _ (measurementFilter_normalized domain metric)
-          (slotAdmits domain metric dIn) slots hs x y hcost analyst n
-        have hprofile := total.profile_sound (composeSlots_valid g slots hs)
-          (p.view x analyst n) (p.view y analyst n)
-          (p.view_probability x analyst n) (p.view_probability y analyst n) hbound
-        simpa [guarantee,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,OptionalHolds] using hprofile
-      · simp [hd] at hbudget }
+  InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
+    (fixedSlotProtocol (fun x q => (q.val.eval x.val).law)
+      (measurementFilter_normalized domain metric) (slotAdmits domain metric dIn) slots)
+    guarantee (fun d => if covers d then some guarantee else none) (fun _ => rfl) (by
+      intro x y hxy
+      have hcost (a : State g) (q : CompatibleQuery domain metric A)
+          (ha : slotAdmits domain metric dIn a q = true) :
+          Law.HockeyStickLE (q.val.eval x.val).law (q.val.eval y.val).law
+            (a.law false) (a.law true) := by
+        exact (a.dominatesGuarantee_sound (q.val.map dIn) _ _
+          (measurementFilter_normalized domain metric x q)
+          (measurementFilter_normalized domain metric y q)
+          (CompatibleQuery.map_sound domain metric dIn x y hxy q) ha).2
+      intro analyst n
+      let p := fixedSlotProtocol (fun (x : ValidInput domain) (q : CompatibleQuery domain metric A) =>
+        (q.val.eval x.val).law) (measurementFilter_normalized domain metric) (slotAdmits domain metric dIn) slots
+      have hbound := fixedSlots_view_bound g _ (measurementFilter_normalized domain metric)
+        (slotAdmits domain metric dIn) slots hs x y hcost analyst n
+      have hprofile := total.profile_sound (composeSlots_valid g slots hs)
+        (p.view x analyst n) (p.view y analyst n)
+        (p.view_probability x analyst n) (p.view_probability y analyst n) hbound
+      simpa [guarantee,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,OptionalHolds] using hprofile)
+
 
 end
 
