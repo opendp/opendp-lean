@@ -102,9 +102,59 @@ theorem momentOutput_toList (v : MomentOutput k) :
   · intro i hi hj
     simp [momentOutputAt]
 
-/-- The common verified row-moment transformation. A single executable
-    backend evaluation must satisfy a uniform decoded error certificate
-    on the public domain. This does not trust a foreign callback. -/
+/-- Transfer one ideal dataset-level stability certificate through the
+    uniform decoded numerical error. The ideal statistic is proof-only;
+    the same executable evaluator serves every supported adjacency bound. -/
+def makeApproxMoments {D : Type} [Domain D] {k : Nat}
+    (domain : MomentDatasetDomain D) (compute : List (Domain.Carrier D) → MomentOutput k)
+    (radius : Nat → Rat) (hradius : ∀ d, 0 ≤ radius d) (E : Rat) (hE : 0 ≤ E)
+    (cert : ∃ ideal : List (Domain.Carrier D) → EuclideanSpace ℝ (Fin k),
+      (∀ xs ys d, Domain.member domain xs → Domain.member domain ys →
+        SymmetricClose xs ys d → ‖ideal xs - ideal ys‖ ≤ (radius d : ℝ)) ∧
+      ∀ xs : List (Domain.Carrier D), Domain.member domain xs →
+        ∃ q : Fin k → Rat,
+          (∀ i, decodeFloat (momentOutputAt (compute xs) i) = some (q i)) ∧
+          ‖(WithLp.toLp 2 (fun i => (q i : ℝ)) : EuclideanSpace ℝ (Fin k)) -
+            ideal xs‖ ≤ (E : ℝ)) :
+    VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat) where
+  inputDomain := domain
+  inputMetric := .unit
+  outputDomain := ⟨{},some k⟩
+  outputMetric := .unit
+  eval xs := ⟨(compute xs).val⟩
+  map d := radius d + 2*E
+  inputCompatible := True.intro
+  outputCompatible := rfl
+  valid xs hx := by
+    obtain ⟨_,_,herr⟩ := cert
+    obtain ⟨q,hq,_⟩ := herr xs hx
+    have hsize : (compute xs).val.size = k := (compute xs).property
+    change (compute xs).val.size = k ∧
+      ∀ i : Fin (compute xs).val.size,
+        Domain.member ({} : FloatDomain Float) ((compute xs).val[i.val]'i.isLt)
+    refine ⟨hsize,?_⟩
+    intro i
+    let j : Fin k := ⟨i.val, by simpa only [hsize] using i.isLt⟩
+    change (if (momentOutputAt (compute xs) j).isNaN then false = true else True ∧ True)
+    simp [decodedFloat_not_nan _ _ (hq j)]
+  stable xs ys d hx hy hxy := by
+    obtain ⟨ideal,hstable,herr⟩ := cert
+    obtain ⟨a,ha,hax⟩ := herr xs hx
+    obtain ⟨b,hb,hby⟩ := herr ys hy
+    change floatVectorClose (Q := Rat) 2 (compute xs).val.toList
+      (compute ys).val.toList (radius d + 2*E)
+    rw [momentOutput_toList,momentOutput_toList]
+    apply finiteMomentVector_close _ _ a b
+    · exact add_nonneg (hradius d) (mul_nonneg (by decide) hE)
+    · exact ha
+    · exact hb
+    · have h := approxVectorDistance (ideal xs) (ideal ys) _ _ (radius d : ℝ) (E : ℝ)
+        (hstable xs ys d hx hy hxy) hax hby
+      simpa only [Rat.cast_add,Rat.cast_mul,Rat.cast_ofNat] using h
+
+/-- Ordinary additive moments use the existing insertion or replacement
+    bound as their ideal dataset-level certificate. -/
 def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
     (domain : MomentDatasetDomain D) (compute : List (Domain.Carrier D) → MomentOutput k)
     (C Dmax E : Rat) (hC : 0 ≤ C) (hD : 0 ≤ Dmax) (hE : 0 ≤ E)
@@ -118,67 +168,32 @@ def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
           ‖(WithLp.toLp 2 (fun i => (q i : ℝ)) : EuclideanSpace ℝ (Fin k)) -
             (xs.map ideal).sum‖ ≤ (E : ℝ)) :
     VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
-      FloatArrayDomain (L2Distance Rat) where
-  inputDomain := domain
-  inputMetric := .unit
-  outputDomain := ⟨{},some k⟩
-  outputMetric := .unit
-  eval xs := ⟨(compute xs).val⟩
-  map (d : Nat) := (match domain.vector.size with
-    | none => (d : Rat) * C
-    | some _ => ((d / 2 : Nat) : Rat) * Dmax) + 2 * E
-  inputCompatible := True.intro
-  outputCompatible := rfl
-  valid xs hx := by
-    obtain ⟨ideal,_,_,herr⟩ := cert
-    obtain ⟨q,hq,_⟩ := herr xs hx
-    have hsize : (compute xs).val.size = k := (compute xs).property
-    change (compute xs).val.size = k ∧
-      ∀ i : Fin (compute xs).val.size,
-        Domain.member ({} : FloatDomain Float) ((compute xs).val[i.val]'i.isLt)
-    refine ⟨hsize,?_⟩
-    intro i
-    let j : Fin k := ⟨i.val, by simpa only [hsize] using i.isLt⟩
-    change (if (momentOutputAt (compute xs) j).isNaN then false = true else True ∧ True)
-    simp [decodedFloat_not_nan _ _ (hq j)]
-  stable xs ys (d : Nat) hx hy hxy := by
+      FloatArrayDomain (L2Distance Rat) :=
+  let radius (d : Nat) := match domain.vector.size with
+    | none => (d : Rat)*C
+    | some _ => ((d/2 : Nat) : Rat)*Dmax
+  makeApproxMoments domain compute radius (fun d => by
+    unfold radius
+    cases domain.vector.size <;> positivity) E hE (by
     obtain ⟨ideal,hrow,hpair,herr⟩ := cert
-    obtain ⟨a,ha,hax⟩ := herr xs hx
-    obtain ⟨b,hb,hby⟩ := herr ys hy
-    let u : EuclideanSpace ℝ (Fin k) := WithLp.toLp 2 (fun i => (a i : ℝ))
-    let v : EuclideanSpace ℝ (Fin k) := WithLp.toLp 2 (fun i => (b i : ℝ))
+    refine ⟨fun xs => (xs.map ideal).sum,?_,herr⟩
+    intro xs ys d hx hy hxy
     have hnC : 0 ≤ (C : ℝ) := by exact_mod_cast hC
     have hnD : 0 ≤ (Dmax : ℝ) := by exact_mod_cast hD
-    change floatVectorClose (Q := Rat) 2 (compute xs).val.toList
-      (compute ys).val.toList _
-    rw [momentOutput_toList, momentOutput_toList]
-    apply finiteMomentVector_close _ _ a b
-    · change 0 ≤ (match domain.vector.size with
-          | none => (d : Rat) * C
-          | some _ => ((d / 2 : Nat) : Rat) * Dmax) + 2 * E
-      cases domain.vector.size <;> positivity
-    · exact ha
-    · exact hb
-    · change ‖u-v‖ ≤ (↑((match domain.vector.size with
-          | none => (d : Rat) * C
-          | some _ => ((d / 2 : Nat) : Rat) * Dmax) + 2 * E) : ℝ)
-      cases hs : domain.vector.size with
-      | none =>
-        have h := boundedApproxVectorSum ideal (C : ℝ) (E : ℝ) hnC xs ys d u v
-          (fun r hr => hrow r (hx.1.2 r hr)) (fun r hr => hrow r (hy.1.2 r hr))
-          hxy hax hby
-        simpa only [hs, Rat.cast_add, Rat.cast_mul, Rat.cast_natCast, Rat.cast_ofNat] using h
-      | some n =>
-        have hlenx := hx.1.1
-        have hleny := hy.1.1
-        change (match domain.vector.size with | none => True | some n => xs.length = n) at hlenx
-        change (match domain.vector.size with | none => True | some n => ys.length = n) at hleny
-        rw [hs] at hlenx hleny
-        have hlen : xs.length = ys.length := hlenx.trans hleny.symm
-        have h := boundedApproxReplacementVectorSum ideal (Dmax : ℝ) (E : ℝ) hnD
-          xs ys d u v hlen
-          (fun x hx' y hy' => hpair x y (hx.1.2 x hx') (hy.1.2 y hy'))
-          hxy hax hby
-        simpa only [hs, Rat.cast_add, Rat.cast_mul, Rat.cast_natCast, Rat.cast_ofNat] using h
+    cases hs : domain.vector.size with
+    | none =>
+      have h := boundedVectorSum ideal (C : ℝ) hnC xs ys d
+        (fun r hr => hrow r (hx.1.2 r hr)) (fun r hr => hrow r (hy.1.2 r hr)) hxy
+      simpa only [radius,hs,Rat.cast_mul,Rat.cast_natCast] using h
+    | some n =>
+      have hlenx := hx.1.1
+      have hleny := hy.1.1
+      change (match domain.vector.size with | none => True | some n => xs.length = n) at hlenx
+      change (match domain.vector.size with | none => True | some n => ys.length = n) at hleny
+      rw [hs] at hlenx hleny
+      have hlen : xs.length = ys.length := hlenx.trans hleny.symm
+      have h := boundedReplacementVectorSum ideal (Dmax : ℝ) hnD xs ys d hlen
+        (fun x hx' y hy' => hpair x y (hx.1.2 x hx') (hy.1.2 y hy')) hxy
+      simpa only [radius,hs,Rat.cast_mul,Rat.cast_natCast] using h)
 
 end OpenDP
