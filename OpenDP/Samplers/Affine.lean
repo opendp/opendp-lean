@@ -97,6 +97,23 @@ theorem releaseReal_grid (fmt : ReleaseFormat) (x : ℝ) :
   rw [h]
   congr 1
 
+/-- A point of a fiber, away from both of its endpoints, has witnesses
+    on either side in the same fiber. -/
+theorem fiber_interior (s : Set ℝ) (x : ℝ) (hx : x ∈ s)
+    (hl : x ≠ sInf s) (hu : x ≠ sSup s) :
+    ∃ l u : ℝ, l < x ∧ x < u ∧ l ∈ s ∧ u ∈ s := by
+  have hleft : ∃ l : ℝ, l < x ∧ l ∈ s := by
+    by_contra h
+    exact hl (IsLeast.csInf_eq ⟨hx,fun l hl =>
+      le_of_not_gt (fun hlt => h ⟨l,hlt,hl⟩)⟩).symm
+  have hright : ∃ u : ℝ, x < u ∧ u ∈ s := by
+    by_contra h
+    exact hu (IsGreatest.csSup_eq ⟨hx,fun u hu =>
+      le_of_not_gt (fun hlt => h ⟨u,hlt,hu⟩)⟩).symm
+  obtain ⟨l,hl',hls⟩ := hleft
+  obtain ⟨u,hu',hus⟩ := hright
+  exact ⟨l,u,hl',hu',hls,hus⟩
+
 /-- Each fiber of a monotone real-valued rounding function is an interval.
     Its finite endpoints, when present, belong to this countable set. -/
 noncomputable def releaseBoundary (fmt : ReleaseFormat) : Set ℝ :=
@@ -114,19 +131,10 @@ theorem releaseReal_local (fmt : ReleaseFormat) (x : ℝ) (hx : x ∉ releaseBou
   obtain ⟨m,e,he⟩ := releaseReal_grid fmt x
   let s := {y : ℝ | releaseReal fmt y = (m : ℝ)*(2 : ℝ)^e}
   have hs : x ∈ s := he
-  have hl : ∃ l : ℝ, l < x ∧ l ∈ s := by
-    by_contra h
-    have hmin : IsLeast s x := ⟨hs,fun l hl =>
-      le_of_not_gt (fun hlt => h ⟨l,hlt,hl⟩)⟩
-    exact hx ⟨((m,e),false),hmin.csInf_eq⟩
-  have hu : ∃ u : ℝ, x < u ∧ u ∈ s := by
-    by_contra h
-    have hmax : IsGreatest s x := ⟨hs,fun u hu =>
-      le_of_not_gt (fun hlt => h ⟨u,hlt,hu⟩)⟩
-    exact hx ⟨((m,e),true),hmax.csSup_eq⟩
-  obtain ⟨l,hl,hl'⟩ := hl
-  obtain ⟨u,hu,hu'⟩ := hu
-  exact ⟨l,u,hl,hu,hl'.trans hu'.symm⟩
+  obtain ⟨l,u,hl,hu,hls,hus⟩ := fiber_interior s x hs
+    (fun h => hx ⟨((m,e),false),h.symm⟩)
+    (fun h => hx ⟨((m,e),true),h.symm⟩)
+  exact ⟨l,u,hl,hu,hls.trans hus.symm⟩
 
 theorem affineWidth (location scale : Rat) (p : UniformPrefix) :
     (affineUpper location scale p : ℝ) - (affineLower location scale p : ℝ) =

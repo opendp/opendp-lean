@@ -122,20 +122,12 @@ theorem fastCanonicalDecision_eventual (fmt : ReleaseFormat) (s : Constraints Ra
   obtain ⟨b,hb0,hb1⟩ := exists_rat_btwn
     (show (0 : ℝ) < min w (1-w) from lt_min hw.1 (by linarith [hw.2]))
   have hbr : 0 < b := by exact_mod_cast hb0
-  let e := min (w-(b : ℝ)) (1-(b : ℝ)-w)
-  have he : 0 < e := lt_min (sub_pos.mpr (hb1.trans_le (min_le_left _ _)))
-    (by linarith [hb1.trans_le (min_le_right w (1-w))])
-  obtain ⟨m,hm⟩ := prefix_width_eventually e he
+  obtain ⟨m,hm⟩ := prefix_inside_eventually (b : ℝ) w (1-(b : ℝ))
+    (hb1.trans_le (min_le_left _ _)) (by linarith [hb1.trans_le (min_le_right w (1-w))])
   let N := Nat.ceil (1/(2*b*s.width))
   refine ⟨n+m+N+7,fun p hp hlen hnone => ?_⟩
   have h := (p.contains_bounds w).mp hp
-  have hwidth := hm p (by omega)
-  have hl : (b : ℝ) ≤ p.lower := by
-    have hh := min_le_left (w-(b : ℝ)) (1-(b : ℝ)-w)
-    linarith
-  have hr : (p.upper : ℝ) ≤ 1-(b : ℝ) := by
-    have hh := min_le_right (w-(b : ℝ)) (1-(b : ℝ)-w)
-    linarith
+  obtain ⟨hl,hr⟩ := hm p hp (by omega)
   have hleft : b ≤ p.lower := by exact_mod_cast hl
   have hright : p.upper ≤ 1-b := by exact_mod_cast hr
   have hle : p.lower ≤ p.upper := by exact_mod_cast h.1.trans h.2.le

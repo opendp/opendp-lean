@@ -97,19 +97,10 @@ theorem canonicalTarget_local (fmt : ReleaseFormat) (s : Constraints Rat)
   obtain ⟨m,e,he⟩ := releaseReal_grid fmt ((location : ℝ)+(scale : ℝ)*quantile s.toReal w)
   let t := {y : ℝ | y ∈ Set.Ioo (0 : ℝ) 1 ∧ f y = (m : ℝ)*(2 : ℝ)^e}
   have ht : w ∈ t := ⟨hw,he⟩
-  have hl : ∃ l : ℝ, l < w ∧ l ∈ t := by
-    by_contra h
-    have hmin : IsLeast t w := ⟨ht,fun l hl =>
-      le_of_not_gt (fun hlt => h ⟨l,hlt,hl⟩)⟩
-    exact hb ⟨((m,e),false),hmin.csInf_eq⟩
-  have hu : ∃ u : ℝ, w < u ∧ u ∈ t := by
-    by_contra h
-    have hmax : IsGreatest t w := ⟨ht,fun u hu =>
-      le_of_not_gt (fun hlt => h ⟨u,hlt,hu⟩)⟩
-    exact hb ⟨((m,e),true),hmax.csSup_eq⟩
-  obtain ⟨l,hl,hl'⟩ := hl
-  obtain ⟨u,hu,hu'⟩ := hu
-  exact ⟨l,u,hl'.1,hu'.1,hl,hu,hl'.2.trans hu'.2.symm⟩
+  obtain ⟨l,u,hl,hu,hls,hus⟩ := fiber_interior t w ht
+    (fun h => hb ⟨((m,e),false),h.symm⟩)
+    (fun h => hb ⟨((m,e),true),h.symm⟩)
+  exact ⟨l,u,hls.1,hus.1,hl,hu,hls.2.trans hus.2.symm⟩
 
 theorem canonicalDecision_eventual (fmt : ReleaseFormat) (s : Constraints Rat)
     (hs : s.Valid) (hc : s.fixed < 1/2) (location scale : Rat) (hscale : 0 < scale)
@@ -118,18 +109,10 @@ theorem canonicalDecision_eventual (fmt : ReleaseFormat) (s : Constraints Rat)
     ∃ n : Nat, ∀ p : UniformPrefix, p.contains w → n ≤ p.length →
       canonicalDecision fmt s location scale p ≠ none := by
   obtain ⟨l,u,hl,hu,hlw,hwu,he⟩ := canonicalTarget_local fmt s location scale w hw hb
-  let e := min (w-l) (u-w)
-  have he0 : 0 < e := lt_min (sub_pos.mpr hlw) (sub_pos.mpr hwu)
-  obtain ⟨n,hn⟩ := prefix_width_eventually e he0
+  obtain ⟨n,hn⟩ := prefix_inside_eventually l w u hlw hwu
   refine ⟨n,fun p hp hlen hnone => ?_⟩
   have h := (p.contains_bounds w).mp hp
-  have hwidth := hn p hlen
-  have hleft : l ≤ (p.lower : ℝ) := by
-    have hh := min_le_left (w-l) (u-w)
-    linarith
-  have hright : (p.upper : ℝ) ≤ u := by
-    have hh := min_le_right (w-l) (u-w)
-    linarith
+  obtain ⟨hleft,hright⟩ := hn p hp hlen
   have hlo : (0 : ℝ) < p.lower := hl.1.trans_le hleft
   have hhi : (p.upper : ℝ) < 1 := hright.trans_lt hu.2
   have hlp : 0 < p.lower := by exact_mod_cast hlo
