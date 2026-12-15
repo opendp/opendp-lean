@@ -1319,3 +1319,20 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
       decide (radius < (101/100 : Rat)) &&
       (makeAngularTraceBlock? gram 0 2 (-2)).isNone do
     throw (IO.userError "trace precision, output or budget mismatch")
+
+-- Within-unit scatter is the sum of four aligned outer products.
+-- The ideal insertion radius is four, independent of feature width.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨2,1,false⟩,⟨2,1,false⟩]⟩
+  let blocks : List (MomentProductBlock domain) :=
+    [⟨1,[0,0]⟩,⟨-1,[0,1]⟩,⟨-1,[1,0]⟩,⟨1,[1,1]⟩]
+  let some block := certifyAlignedProductSum? domain 4 blocks
+    | throw (IO.userError "aligned product sum rejected")
+  let some t := makeCertifiedFieldBlocks? domain 1 [block] (fixed := false)
+    | throw (IO.userError "aligned moment transformation rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[1,0]⟩,⟨#[0,1]⟩]]
+  let radius : Rat := t.map (1 : Nat)
+  unless block.sqBound == 16 && (t.eval xs).data.toList == [1,-1,-1,1] &&
+      decide (radius < (401/100 : Rat)) &&
+      (certifyAlignedProductSum? domain 3 blocks).isNone do
+    throw (IO.userError "aligned scatter output or sensitivity mismatch")

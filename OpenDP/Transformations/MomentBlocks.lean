@@ -378,4 +378,120 @@ def makeFieldBlockMoments? (domain : MomentFieldDomain) (n : Nat)
       FloatArrayDomain (L2Distance Rat)) :=
   makeCertifiedFieldBlocks? domain n (blocks.map MomentProductBlock.certify) fixed
 
+
+/-- Triangle inequality for a sum of aligned rational moment vectors.
+    Bounds are on complete vectors, not on individual coordinates. -/
+theorem momentSumEnergy_le {A : Type} {k : Nat} (bs : List A)
+    (f : A → Fin k → Rat) (r : A → Rat)
+    (hr : ∀ b ∈ bs, 0 ≤ r b)
+    (hf : ∀ b ∈ bs, (List.ofFn (fun i => (f b i)^2)).sum ≤ (r b)^2) :
+    (List.ofFn (fun i : Fin k => ((bs.map (fun b => f b i)).sum)^2)).sum ≤
+      ((bs.map r).sum)^2 := by
+  let v (ls : List A) : EuclideanSpace ℝ (Fin k) :=
+    WithLp.toLp 2 (fun i => (((ls.map (fun b => f b i)).sum : Rat) : ℝ))
+  let w (b : A) : EuclideanSpace ℝ (Fin k) :=
+    WithLp.toLp 2 (fun i => (f b i : ℝ))
+  have hnorm (ls : List A) (hr' : ∀ b ∈ ls, 0 ≤ r b)
+      (hf' : ∀ b ∈ ls, (List.ofFn (fun i => (f b i)^2)).sum ≤ (r b)^2) :
+      ‖v ls‖ ≤ (((ls.map r).sum : Rat) : ℝ) := by
+    induction ls with
+    | nil =>
+      have hz : v [] = 0 := by
+        ext i
+        change ((0 : Rat) : ℝ) = 0
+        simp
+      simp [hz]
+    | cons b ls ih =>
+      have hb : ‖w b‖ ≤ (r b : ℝ) := by
+        apply (sq_le_sq₀ (norm_nonneg _) (by exact_mod_cast hr' b (by simp))).mp
+        rw [EuclideanSpace.real_norm_sq_eq]
+        have h := hf' b (by simp)
+        rw [List.sum_ofFn] at h
+        change (∑ i, (f b i : ℝ)^2) ≤ (r b : ℝ)^2
+        exact_mod_cast h
+      have he : v (b::ls) = w b + v ls := by
+        ext i
+        change ((f b i + (ls.map (fun a => f a i)).sum : Rat) : ℝ) =
+          (f b i : ℝ) + ((ls.map (fun a => f a i)).sum : Rat)
+        exact Rat.cast_add _ _
+      rw [he]
+      simp only [List.map_cons,List.sum_cons,Rat.cast_add]
+      exact (norm_add_le _ _).trans (add_le_add hb
+        (ih (fun a ha => hr' a (by simp [ha])) (fun a ha => hf' a (by simp [ha]))))
+  have hR : 0 ≤ (bs.map r).sum := by
+    apply List.sum_nonneg
+    intro q hq
+    obtain ⟨b,hb,rfl⟩ := List.mem_map.mp hq
+    exact hr b hb
+  have h := (sq_le_sq₀ (norm_nonneg (v bs)) (by exact_mod_cast hR)).mpr
+    (hnorm bs hr hf)
+  rw [EuclideanSpace.real_norm_sq_eq] at h
+  change (∑ i : Fin k, (((bs.map (fun b => f b i)).sum : Rat) : ℝ)^2) ≤
+    (((bs.map r).sum : Rat) : ℝ)^2 at h
+  rw [List.sum_ofFn]
+  exact_mod_cast h
+
+/-- A sum of equally wide complete product encodings. The certificate
+    uses the sum of their vector radii for both addition and replacement.
+    No separate private arithmetic or caller-supplied bound is needed. -/
+def certifyAlignedProductSum? (d : MomentFieldDomain) (k : Nat)
+    (blocks : List (MomentProductBlock d)) : Option (CertifiedMomentBlock d) := do
+  let bs ← blocks.mapM fun b =>
+    if h : b.terms.length = k then
+      some (⟨b,h⟩ : {b : MomentProductBlock d // b.terms.length = k})
+    else none
+  let term (b : {b : MomentProductBlock d // b.terms.length = k}) (i : Fin k) :=
+    b.val.terms[i.val]'(by rw [b.property]; exact i.isLt)
+  let C (b : {b : MomentProductBlock d // b.terms.length = k}) :=
+    momentSqrtUpper b.val.sqBound
+  let D (b : {b : MomentProductBlock d // b.terms.length = k}) :=
+    momentSqrtUpper b.val.replacementSqBound
+  if h : ∀ b ∈ bs, 0 ≤ C b ∧ b.val.sqBound ≤ (C b)^2 ∧
+      0 ≤ D b ∧ b.val.replacementSqBound ≤ (D b)^2 then
+    let polys (i : Fin k) := MomentCoordinate.sum (bs.map (fun b => term b i))
+    have hterms (b : {b : MomentProductBlock d // b.terms.length = k}) :
+        List.ofFn (term b) = b.val.terms := by
+      apply List.ext_getElem
+      · simp [b.property]
+      · intro i hi hj
+        simp [term]
+    have hmap (b : {b : MomentProductBlock d // b.terms.length = k})
+        (g : MomentTerm (MomentFieldIndex d) → Rat) :
+        List.ofFn (fun i => g (term b i)) = b.val.terms.map g := by
+      simpa only [List.map_ofFn,Function.comp_def] using congrArg (List.map g) (hterms b)
+    let value (xs : Array FloatArray) (i : MomentFieldIndex d) :=
+      (decodeFloat (momentFieldCoordinate d xs i)).getD 0
+    return ⟨List.ofFn polys,((bs.map C).sum)^2,((bs.map D).sum)^2,
+      (fun xs hx => by
+        have he := momentSumEnergy_le bs (fun b i => (term b i).exact (value xs)) C
+          (fun b hb => (h b hb).1) (fun b hb => by
+            rw [hmap b (fun t => (t.exact (value xs))^2)]
+            exact (b.val.energy_le xs hx).trans (h b hb).2.1)
+        rw [List.map_ofFn]
+        simpa only [polys,MomentCoordinate.sum_exact,List.map_map,Function.comp_def] using he),
+      (fun xs ys hx hy => by
+        let x := value xs
+        let y := value ys
+        have he := momentSumEnergy_le bs (fun b i => (term b i).exact x-(term b i).exact y) D
+          (fun b hb => (h b hb).2.2.1) (fun b hb => by
+            rw [hmap b (fun t => (t.exact x-t.exact y)^2)]
+            exact (b.val.replacement_energy_le xs ys hx hy).trans (h b hb).2.2.2)
+        have hs (ls : List {b : MomentProductBlock d // b.terms.length = k}) (i : Fin k) :
+            (ls.map (fun b => (term b i).exact x)).sum -
+              (ls.map (fun b => (term b i).exact y)).sum =
+              (ls.map (fun b => (term b i).exact x-(term b i).exact y)).sum := by
+          induction ls with
+          | nil => simp
+          | cons b ls ih =>
+            simp only [List.map_cons,List.sum_cons,← ih]
+            ring
+        rw [List.map_ofFn]
+        simp only [polys,MomentCoordinate.sum_exact,List.map_map,Function.comp_def]
+        change (List.ofFn (fun i : Fin k =>
+          ((bs.map (fun b => (term b i).exact x)).sum -
+            (bs.map (fun b => (term b i).exact y)).sum)^2)).sum ≤ _
+        simp only [hs]
+        exact he)⟩
+  else none
+
 end OpenDP
