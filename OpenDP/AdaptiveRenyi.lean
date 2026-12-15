@@ -877,26 +877,27 @@ theorem scalarMixtureOdometer_cost_bound (reply : X → Q → Law A)
     All costs are extracted from certified query maps. -/
 theorem approxZCDPFilter_run (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
-    (cost : Q → Option ZCDPRepresentation) (budget : ZCDPRepresentation)
+    (cost : Q → Option (Rat × Rat)) (budget : Rat × Rat)
     (x y : X)
-    (hcost : ∀ q c, cost q = some c → c.Holds (reply x q) (reply y q))
+    (hcost : ∀ q c, cost q = some c → (ZCDPRepresentation.mk c.1 c.2).Holds (reply x q) (reply y q))
     (analyst : Analyst Q (Option A)) (n : Nat)
-    (r : ZCDPRepresentation) (hr : r.Valid) (history : History Q (Option A)) :
-    r.Holds
-      ((budgetProtocol reply hreply (fun r q => (cost q).bind (approxZCDPCharge r)) budget).run
+    (r : Rat × Rat) (hr : 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1) (history : History Q (Option A)) :
+    (ZCDPRepresentation.mk r.1 r.2).Holds
+      ((budgetProtocol reply hreply (fun r q => (cost q).bind (scalarBudgetCharge r)) budget).run
         x analyst n r history)
-      ((budgetProtocol reply hreply (fun r q => (cost q).bind (approxZCDPCharge r)) budget).run
+      ((budgetProtocol reply hreply (fun r q => (cost q).bind (scalarBudgetCharge r)) budget).run
         y analyst n r history) := by
   apply budgetProtocol_run_approxZCDP reply hreply
-    (fun r q => (cost q).bind (approxZCDPCharge r)) budget id ZCDPRepresentation.Valid
+    (fun r q => (cost q).bind (scalarBudgetCharge r)) budget
+    (fun r => ⟨r.1,r.2⟩) (fun r => 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1)
     (fun _ h => h) x y _ analyst n r hr history
   intro r q next _ h
   cases hc : cost q with
   | none => simp [hc] at h
   | some c =>
-    have hs : approxZCDPCharge r c = some next := by simpa [hc] using h
-    have hn := approxZCDPCharge_sound r c next hs
-    exact ⟨c,hn.1,hcost q c hc,hn.2.1.le,hn.2.2.le⟩
+    have hs : scalarBudgetCharge r c = some next := by simpa [hc] using h
+    have hn := scalarBudgetCharge_sound r c next hs
+    exact ⟨⟨c.1,c.2⟩,hn.1,hcost q c hc,hn.2.1.le,hn.2.2.le⟩
 
 /-- Fixed approximate-DP allocations discard unused capacity. -/
 theorem fixedApproxDP_run (reply : X → Q → Law A)
@@ -931,29 +932,29 @@ theorem fixedApproxDP_run (reply : X → Q → Law A)
     filter, unused allocation is discarded rather than transferred. -/
 theorem fixedApproxZCDP_run (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
-    (cost : Q → Option ZCDPRepresentation) (slots : List ZCDPRepresentation)
-    (x y : X) (hcost : ∀ q c, cost q = some c → c.Holds (reply x q) (reply y q))
+    (cost : Q → Option (Rat × Rat)) (slots : List (Rat × Rat))
+    (x y : X) (hcost : ∀ q c, cost q = some c → (ZCDPRepresentation.mk c.1 c.2).Holds (reply x q) (reply y q))
     (analyst : Analyst Q (Option A)) (n : Nat)
-    (r : List ZCDPRepresentation) (hr : ∀ b ∈ r, b.Valid)
+    (r : List (Rat × Rat)) (hr : ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
     (history : History Q (Option A)) :
-    (composeZCDPSlots r).Holds
-      ((fixedSlotProtocol reply hreply (fun b q => approxZCDPSlotAllows b (cost q)) slots).run
+    (ZCDPRepresentation.mk (scalarMixtureTotal r).1 (scalarMixtureTotal r).2).Holds
+      ((fixedSlotProtocol reply hreply (fun b q => scalarSlotAllows b (cost q)) slots).run
         x analyst n r history)
-      ((fixedSlotProtocol reply hreply (fun b q => approxZCDPSlotAllows b (cost q)) slots).run
+      ((fixedSlotProtocol reply hreply (fun b q => scalarSlotAllows b (cost q)) slots).run
         y analyst n r history) := by
   apply budgetProtocol_run_approxZCDP reply hreply
-    (fixedSlotCharge (fun b q => approxZCDPSlotAllows b (cost q))) slots
-    composeZCDPSlots (fun r => ∀ b ∈ r, b.Valid) composeZCDPSlots_valid
+    (fixedSlotCharge (fun b q => scalarSlotAllows b (cost q))) slots
+    (fun r => ⟨(scalarMixtureTotal r).1,(scalarMixtureTotal r).2⟩)
+    (fun r => ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1) scalarMixtureTotal_valid
     x y _ analyst n r hr history
   intro r q next hr h
   obtain ⟨b,rfl,ha⟩ := fixedSlotCharge_sound _ r next q h
   cases hc : cost q with
-  | none => simp [approxZCDPSlotAllows,scalarSlotAllows,hc] at ha
+  | none => simp [scalarSlotAllows,hc] at ha
   | some c =>
-    have hf : c.rho ≤ b.rho ∧ c.delta ≤ b.delta := by
-      simpa [approxZCDPSlotAllows,scalarSlotAllows,hc] using ha
+    have hf : c.1 ≤ b.1 ∧ c.2 ≤ b.2 := by simpa [scalarSlotAllows,hc] using ha
     have hb := hr b (by simp)
-    refine ⟨b,fun c hc => hr c (by simp [hc]),?_,le_rfl,le_rfl⟩
+    refine ⟨⟨b.1,b.2⟩,fun c hc => hr c (by simp [hc]),?_,le_rfl,le_rfl⟩
     exact ZCDPRepresentation.weaken _ _ _ _ (hreply x q) (hreply y q)
       (hcost q c hc) hf.1 hf.2 hb.2.2
 
@@ -982,11 +983,11 @@ variable [Domain D] [Metric K] [MetricSpace D K]
 private theorem approxZCDPQueryCost_sound (domain : D) (metric : K)
     (d : Metric.Distance K) (x y : ValidInput domain)
     (hxy : MetricSpace.close domain metric x.val y.val d)
-    (q : CompatibleQuery domain metric A) (c : ZCDPRepresentation)
-    (hc : (q.val.map d).approxZCDPCost = some c) :
-    c.Holds (q.val.eval x.val).law (q.val.eval y.val).law ∧
-    c.Holds (q.val.eval y.val).law (q.val.eval x.val).law := by
-  exact (q.val.map d).approxZCDPCost_sound _ _
+    (q : CompatibleQuery domain metric A) (c : Rat × Rat)
+    (hc : (q.val.map d).approxZCDPScalarCost = some c) :
+    (ZCDPRepresentation.mk c.1 c.2).Holds (q.val.eval x.val).law (q.val.eval y.val).law ∧
+    (ZCDPRepresentation.mk c.1 c.2).Holds (q.val.eval y.val).law (q.val.eval x.val).law := by
+  exact (q.val.map d).approxZCDPScalarCost_sound _ _
     (CompatibleQuery.map_sound domain metric d x y hxy q)
     (measurementFilter_normalized domain metric x q)
     (measurementFilter_normalized domain metric y q) c hc
@@ -997,21 +998,21 @@ noncomputable def makeZCDPAdaptiveComposition (domain : D) (metric : K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
-    (slots : List ZCDPRepresentation) (hs : ∀ b ∈ slots, b.Valid) :
+    (slots : List (Rat × Rat)) (hs : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1) :
     InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
   InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
     (fixedSlotProtocol (fun x q => (q.val.eval x.val).law)
     (measurementFilter_normalized domain metric)
-      (fun b q => approxZCDPSlotAllows b (q.val.map dIn).approxZCDPCost) slots) (PrivacyGuarantee.symmetric {zcdp := some (composeZCDPSlots slots)})
+      (fun b q => scalarSlotAllows b (q.val.map dIn).approxZCDPScalarCost) slots) (PrivacyGuarantee.symmetric {zcdp := some ⟨(scalarMixtureTotal slots).1,(scalarMixtureTotal slots).2⟩})
     (fixedApproxZCDPMap covers slots) (fun _ => rfl) (by
       intro x y hxy
       have hcost := approxZCDPQueryCost_sound (A := A) domain metric dIn x y hxy
       intro analyst n
       have hf := fixedApproxZCDP_run _ (measurementFilter_normalized domain metric)
-        (fun q => (q.val.map dIn).approxZCDPCost) slots x y
+        (fun q => (q.val.map dIn).approxZCDPScalarCost) slots x y
         (fun q c h => (hcost q c h).1) analyst n slots hs []
       have hr := fixedApproxZCDP_run _ (measurementFilter_normalized domain metric)
-        (fun q => (q.val.map dIn).approxZCDPCost) slots y x
+        (fun q => (q.val.map dIn).approxZCDPScalarCost) slots y x
         (fun q c h => (hcost q c h).2) analyst n slots hs []
       simpa [Protocol.view,fixedSlotProtocol,budgetProtocol,Law.dirac_bind,
         PrivacyGuarantee.Holds,PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,
@@ -1092,21 +1093,21 @@ noncomputable def makeZCDPPrivacyFilter (domain : D) (metric : K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
-    (budget : ZCDPRepresentation) (hb : budget.Valid) :
+    (budget : Rat × Rat) (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 ≤ 1) :
     InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
   InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
     (budgetProtocol (fun x q => (q.val.eval x.val).law)
     (measurementFilter_normalized domain metric)
-      (fun r q => (q.val.map dIn).approxZCDPCost.bind (approxZCDPCharge r)) budget) (PrivacyGuarantee.symmetric {zcdp := some budget})
-    (fun d => if covers d then some (PrivacyGuarantee.symmetric {zcdp := some budget}) else none) (fun _ => rfl) (by
+      (fun r q => (q.val.map dIn).approxZCDPScalarCost.bind (scalarBudgetCharge r)) budget) (PrivacyGuarantee.symmetric {zcdp := some ⟨budget.1,budget.2⟩})
+    (approxZCDPBudgetMap covers budget) (fun _ => rfl) (by
       intro x y hxy
       have hcost := approxZCDPQueryCost_sound (A := A) domain metric dIn x y hxy
       intro analyst n
       have hf := approxZCDPFilter_run _ (measurementFilter_normalized domain metric)
-        (fun q => (q.val.map dIn).approxZCDPCost) budget x y
+        (fun q => (q.val.map dIn).approxZCDPScalarCost) budget x y
         (fun q c h => (hcost q c h).1) analyst n budget hb []
       have hr := approxZCDPFilter_run _ (measurementFilter_normalized domain metric)
-        (fun q => (q.val.map dIn).approxZCDPCost) budget y x
+        (fun q => (q.val.map dIn).approxZCDPScalarCost) budget y x
         (fun q c h => (hcost q c h).2) analyst n budget hb []
       simpa [Protocol.view,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
         PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro hf hr)
@@ -1153,18 +1154,12 @@ theorem PrivacyGuarantee.approxZCDPScalarCost_moment (g : PrivacyGuarantee)
     (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (c : Rat × Rat) (hc : g.approxZCDPScalarCost = some c) :
     MomentMixture (fun a => 1 < a) (fun a => (a*(a-1))*(c.1 : ℝ)) c.2 p q := by
-  cases hb : g.approxZCDPCost with
-  | none => simp [PrivacyGuarantee.approxZCDPScalarCost,hb] at hc
-  | some b =>
-    have he : (b.rho,b.delta) = c := by
-      simpa [PrivacyGuarantee.approxZCDPScalarCost,hb] using hc
-    subst c
-    have h := (g.approxZCDPCost_sound p q hg hp hq b hb).1
-    apply WithMixture.imp _ _ _ _ _ h.2
-    intro pg qg hm a ha
-    change _ ≤ ENNReal.ofReal (Real.exp (a*(a-1)*(b.rho : ℝ)))
-    rw [show a*(a-1)*(b.rho : ℝ) = (b.rho : ℝ)*a*(a-1) by ring]
-    exact hm.2.2 a ha
+  have h := (g.approxZCDPScalarCost_sound p q hg hp hq c hc).1
+  apply WithMixture.imp _ _ _ _ _ h.2
+  intro pg qg hm a ha
+  change _ ≤ ENNReal.ofReal (Real.exp (a*(a-1)*(c.1 : ℝ)))
+  rw [show a*(a-1)*(c.1 : ℝ) = (c.1 : ℝ)*a*(a-1) by ring]
+  exact hm.2.2 a ha
 
 theorem RenyiRepresentation.scalarCost_moment (b : RenyiRepresentation)
     (order : Numerics.Binary64) (alpha : Rat)

@@ -574,20 +574,12 @@ def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets deltas : Value) (con
   if costs.length != slacks.length then throw .invalidDistance
   let dIn := cast s.kind.distance_eq.symm raw
   let covers := fun e => s.covers e dIn
-  if concentrated != 0 then
-    let slots := List.zipWith ZCDPRepresentation.mk costs slacks
-    if ∀ b ∈ slots, 0 ≤ b.rho ∧ 0 ≤ b.delta ∧ b.delta < 1 then
-      return packBudgetComposition s dIn slots
-        (fixedSlotCharge fun b g => approxZCDPSlotAllows b g.approxZCDPCost)
-        (fixedApproxZCDPMap covers slots)
-    else throw .invalidDistance
-  else
-    let slots := List.zip costs slacks
-    if ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1 then
-      return packBudgetComposition s dIn slots
-        (fixedSlotCharge fun b g => scalarSlotAllows b g.approxDPCost)
-        (fixedApproxDPMap covers slots)
-    else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
+  let slots := List.zip costs slacks
+  if ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1 then
+    let cost := if concentrated != 0 then PrivacyGuarantee.approxZCDPScalarCost else PrivacyGuarantee.approxDPCost
+    let report := if concentrated != 0 then fixedApproxZCDPMap covers slots else fixedApproxDPMap covers slots
+    return packBudgetComposition s dIn slots (fixedSlotCharge fun b g => scalarSlotAllows b (cost g)) report
+  else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- Fixed allocations at one public Rényi order. -/
 @[no_expose, export odp_lean_make_adaptive_renyi]
@@ -721,16 +713,11 @@ def ffiMakeScalarPrivacyFilter (v d : Value) (bits deltaBits : UInt64)
   let some delta := decodeFloat (Float.ofBits deltaBits) | throw .invalidDistance
   if 0 ≤ budget ∧ 0 ≤ delta ∧ delta < 1 then
     let covers := fun e => s.covers e dIn
-    if concentrated != 0 then
-      let cap : ZCDPRepresentation := ⟨budget,delta⟩
-      let guarantee := PrivacyGuarantee.symmetric {zcdp := some cap}
-      return packOdometerFilter o dIn cap
-        (fun r g => g.approxZCDPCost.bind (approxZCDPCharge r))
-        (fun e => if covers e then some guarantee else none)
-    else
-      return packOdometerFilter o dIn (budget,delta)
-        (fun r g => g.approxDPCost.bind (scalarBudgetCharge r))
-        (approxDPBudgetMap covers (budget,delta))
+    let cost := if concentrated != 0 then PrivacyGuarantee.approxZCDPScalarCost else PrivacyGuarantee.approxDPCost
+    let report := if concentrated != 0 then approxZCDPBudgetMap covers (budget,delta)
+      else approxDPBudgetMap covers (budget,delta)
+    return packOdometerFilter o dIn (budget,delta)
+      (fun r g => (cost g).bind (scalarBudgetCharge r)) report
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- Native exact-RDP filter. Keep grid validation, admission and the
