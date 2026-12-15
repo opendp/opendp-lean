@@ -88,6 +88,36 @@ instance [Domain D] : MetricSpace (MomentDatasetDomain D) SymmetricDistance wher
 def momentDatasetDomain (domain : D) (n : Nat) (fixed : Bool) : MomentDatasetDomain D :=
   ⟨⟨domain, if fixed then some n else none⟩,n⟩
 
+/-- Nested units reuse the bounded dataset domain at both levels.
+    The flattened root has a public bound on its number of observations. -/
+theorem MomentDatasetDomain.flatten_length_le {D : Type} [Domain D]
+    (d : MomentDatasetDomain (MomentDatasetDomain D))
+    (xs : List (List (Domain.Carrier D))) (hx : Domain.member d xs) :
+    xs.flatten.length ≤ d.maxRows*d.vector.elementDomain.maxRows := by
+  let n := d.vector.elementDomain.maxRows
+  have hleaf (ys : List (Domain.Carrier D)) (hy : ys ∈ xs) : ys.length ≤ n :=
+    (hx.1.2 ys hy).2
+  have h (ys : List (List (Domain.Carrier D)))
+      (hy : ∀ z ∈ ys, z.length ≤ n) : ys.flatten.length ≤ ys.length*n := by
+    induction ys with
+    | nil => simp
+    | cons z zs ih =>
+      simp only [List.flatten_cons,List.length_append,List.length_cons,Nat.add_mul,one_mul]
+      have hz := hy z (by simp)
+      have hs := ih (fun y hm => hy y (by simp [hm]))
+      omega
+  exact (h xs hleaf).trans (Nat.mul_le_mul_right n hx.2)
+
+/-- Flattening a valid nested unit preserves the innermost row domain.
+    This says nothing about the privacy metric on the flattened rows. -/
+theorem MomentDatasetDomain.flatten_row_member {D : Type} [Domain D]
+    (d : MomentDatasetDomain (MomentDatasetDomain D))
+    (xs : List (List (Domain.Carrier D))) (hx : Domain.member d xs)
+    (x : Domain.Carrier D) (hm : x ∈ xs.flatten) :
+    Domain.member d.vector.elementDomain.vector.elementDomain x := by
+  obtain ⟨ys,hy,hxy⟩ := List.mem_flatten.mp hm
+  exact (hx.1.2 ys hy).1.2 x hxy
+
 /-- One backend invocation returns a fixed-width array, not a function
     which may rerun the backend once per coordinate. -/
 abbrev MomentOutput (k : Nat) := {v : Array Float // v.size = k}
