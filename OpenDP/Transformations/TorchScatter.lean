@@ -234,6 +234,54 @@ theorem torchCenteredGram_bounds {A : Type} {p : Nat} (row : A → Fin p → Flo
   · exact torchWithinGram_bounds row xs a b n C hC hs hn hb hsmall hlimit hsub prod hp hprod
   · exact torchBetweenGram_bounds row xs a b n C hC hs hn hb hsmall hlimit meanProd hm weighted hw
 
+/-- Pool leaf-local scatter and mean Grams, computing each leaf's mean
+    and matrices only once. No leaf identity is released. -/
+def torchPooledCenteredGrams {A : Type} {p : Nat} (row : A → Fin p → Float)
+    (leaves : List (List A)) : Tensor Float [p,p] × Tensor Float [p,p] :=
+  let grams := leaves.map (torchCenteredGrams row)
+  (Tensor.ofCoordFn (fun c => nativeMomentCoordinate
+      (fun g => Tensor.get2 g.1 c.1 c.2.1) grams),
+   Tensor.ofCoordFn (fun c => nativeMomentCoordinate
+      (fun g => Tensor.get2 g.2 c.1 c.2.1) grams))
+
+def torchPooledCenteredGram {A : Type} {p : Nat} (row : A → Fin p → Float)
+    (leaves : List (List A)) (between : Bool) : Tensor Float [p,p] :=
+  if between then (torchPooledCenteredGrams row leaves).2
+  else (torchPooledCenteredGrams row leaves).1
+
+theorem torchPooledCenteredGram_get {A : Type} {p : Nat} (row : A → Fin p → Float)
+    (leaves : List (List A)) (between : Bool) (a b : Fin p) :
+    Tensor.get2 (torchPooledCenteredGram row leaves between) a b =
+      nativeMomentCoordinate (fun xs => Tensor.get2 (torchCenteredGram row xs between) a b)
+        leaves := by
+  cases between <;>
+    simp only [torchPooledCenteredGram,torchPooledCenteredGrams,torchCenteredGram,
+      Bool.false_eq_true,ite_false,ite_true,Tensor.get2_eq_apply,Tensor.get_ofCoordFn,
+      nativeMomentCoordinate,List.foldl_map]
+
+/-- The outer reduction reuses the per-leaf numerical certificates.
+    The ideal value remains the exact sum, not a Gram of rounded means. -/
+theorem torchPooledCenteredGram_bounds {A : Type} {p : Nat} (row : A → Fin p → Float)
+    (leaves : List (List A)) (between : Bool) (a b : Fin p) (n : Nat)
+    (budget : MomentBounds) (hb : budget.Valid) (hs : leaves.length ≤ n)
+    (hrow : ∀ xs ∈ leaves,
+      |momentCenteredGramExact (fun x i => (decodeFloat (row x i)).getD 0) xs between a b| ≤
+        budget.ideal ∧
+      ∃ q : Rat, decodeFloat (Tensor.get2 (torchCenteredGram row xs between) a b) = some q ∧
+        |q| ≤ budget.rounded ∧
+        |q-momentCenteredGramExact (fun x i => (decodeFloat (row x i)).getD 0) xs between a b| ≤
+          budget.error)
+    (hsmall : momentReductionFactor n ≤ 1)
+    (hlimit : momentCoordinateRange n budget ≤ momentMaxFinite) :
+    let ideal := (leaves.map (fun xs =>
+      momentCenteredGramExact (fun x i => (decodeFloat (row x i)).getD 0) xs between a b)).sum
+    (budget.reduce n).Valid ∧ |ideal| ≤ (budget.reduce n).ideal ∧
+      ∃ q : Rat, decodeFloat (Tensor.get2 (torchPooledCenteredGram row leaves between) a b) = some q ∧
+        |q| ≤ (budget.reduce n).rounded ∧ |q-ideal| ≤ (budget.reduce n).error := by
+  dsimp only
+  rw [torchPooledCenteredGram_get]
+  exact budget.reduce_sound n hb leaves hs _ _ hrow hsmall hlimit
+
 /-- Reindex a list reduction without relying on elaborator composition matching. -/
 private theorem momentListMap_sum {A : Type} (xs : List A) (f : A → Rat) :
     (xs.map f).sum = ∑ i : Fin xs.length, f xs[i.val] := by
