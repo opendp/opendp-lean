@@ -1358,3 +1358,16 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
       (certifyScatterModes? domain (fun i : Fin 2 => i) (p := 1)
         (by decide) scales w u 1).isNone do
     throw (IO.userError "scatter joint trace budget or exact partition check mismatch")
+
+-- Variable occupancy and duplicates are resolved within a complete
+-- privacy unit. Slot-major packing is exact and does not alter unit count.
+#eval show IO Unit from do
+  let d : MomentCalendarDomain := ⟨⟨#[⟨1,1,false⟩,⟨2,1,false⟩]⟩,3⟩
+  let some t := makeMomentCalendar? d 2
+    | throw (IO.userError "calendar construction rejected")
+  let row : Array FloatArray := #[⟨#[1]⟩,⟨#[0,1]⟩]
+  let unit : List (Nat × Array FloatArray) := [(2,row),(0,row),(0,row)]
+  let [packed] := t.eval [unit] | throw (IO.userError "calendar unit count mismatch")
+  unless packed.toList.map (fun a => a.data.toList) ==
+      [[0],[0,0],[0],[0,0],[1],[0,1]] do
+    throw (IO.userError "calendar duplicate exclusion or padding mismatch")
