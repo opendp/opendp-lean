@@ -98,32 +98,23 @@ noncomputable def makeConcurrentRDPPrivacyFilter (domain : D) (metric : K)
       (child i).StrongRenyiTable (if reverse then y else x) (if reverse then x else y) t) :
     {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
       m.StrongRenyiCost orders} := by
-  let m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) :=
-   {
-    inputDomain := domain
-    inputMetric := metric
-    inputCompatible := hc
-    protocol := concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
-      (MultiDPAccountant.exactRDPZero orders)
-    map := fun d => exactRDPFilterMap orders caps covers d delta
-    private' x y d g hxy hg := by
-      by_cases hcov : covers d = true
-      · let t := { renyiCapTable orders caps with delta := delta }
-        have he : PrivacyGuarantee.symmetric {renyi := some t.representation} = g := by
-          simpa [exactRDPFilterMap,hcov,t] using hg
-        subst g
-        have hh := hcost x y (hcover d x.val y.val hcov hxy)
-        have hf := concurrent_accountantCap_strong caps delta hd0 hd child x y fallback false
-          guarantee (hinit false) (fun i t ht hfit => hh i t false ht hfit)
-        have hr := concurrent_accountantCap_strong caps delta hd0 hd child y x fallback true
-          guarantee (hinit true) (fun i t ht hfit => hh i t true ht hfit)
-        intro analyst n
-        have hF := Protocol.StrongMixture.view _ x y delta _ hf analyst n
-        have hR := Protocol.StrongMixture.view _ y x delta _ hr analyst n
-        simpa [PrivacyGuarantee.Holds,PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,
-          OptionalHolds,RenyiTable.representation,RenyiRepresentation.Holds,t] using And.intro hF hR
-      · simp [exactRDPFilterMap,hcov] at hg
-   }
+  let t := { renyiCapTable orders caps with delta := delta }
+  let m := InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
+    (concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
+      (MultiDPAccountant.exactRDPZero orders))
+    (.symmetric {renyi := some t.representation})
+    (fun d => exactRDPFilterMap orders caps covers d delta) (fun _ => rfl) (by
+      intro x y hxy
+      have hh := hcost x y hxy
+      have hf := concurrent_accountantCap_strong caps delta hd0 hd child x y fallback false
+        guarantee (hinit false) (fun i t ht hfit => hh i t false ht hfit)
+      have hr := concurrent_accountantCap_strong caps delta hd0 hd child y x fallback true
+        guarantee (hinit true) (fun i t ht hfit => hh i t true ht hfit)
+      intro analyst n
+      have hF := Protocol.StrongMixture.view _ x y delta _ hf analyst n
+      have hR := Protocol.StrongMixture.view _ y x delta _ hr analyst n
+      simpa [PrivacyGuarantee.Holds,PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,
+        OptionalHolds,RenyiTable.representation,RenyiRepresentation.Holds,t] using And.intro hF hR)
   refine ⟨m, ?_⟩
   intro x y d g t reverse hxy hg ht _ hfinite
   change exactRDPFilterMap orders caps covers d delta = some g at hg

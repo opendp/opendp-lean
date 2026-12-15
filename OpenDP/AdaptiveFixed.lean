@@ -42,18 +42,14 @@ theorem fixedBudget_run_bound (reply : X → Q → Law A)
     slots List.sum (fun s => ∀ e ∈ s, 0 ≤ e) sum_nonneg_slots
     x y _ analyst n s hs history out
   intro s q next hs h
-  cases s with
-  | nil => simp [fixedBudgetCharge] at h
-  | cons e rest =>
-    cases hc : cost q with
-    | none => simp [fixedBudgetCharge,hc] at h
-    | some c =>
-      by_cases ha : 0 ≤ c ∧ c ≤ e
-      · have hn : rest = next := by simpa [fixedBudgetCharge,hc,ha] using h
-        subst next
-        exact ⟨c,fun z hz => hs z (by simp [hz]),hcost q c hc,
-          by simpa only [List.sum_cons] using add_le_add_left ha.2 rest.sum⟩
-      · simp [fixedBudgetCharge,hc,ha] at h
+  unfold fixedBudgetCharge at h
+  obtain ⟨e,rfl,ha⟩ := fixedSlotCharge_sound _ s next (cost q) h
+  cases hc : cost q with
+  | none => simp [hc] at ha
+  | some c =>
+    have hf : 0 ≤ c ∧ c ≤ e := by simpa [hc] using ha
+    exact ⟨c,fun z hz => hs z (by simp [hz]),hcost q c hc,
+      by simpa only [List.sum_cons] using add_le_add_left hf.2 next.sum⟩
 
 theorem fixedBudget_view_bound (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
