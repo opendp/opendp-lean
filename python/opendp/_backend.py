@@ -1449,9 +1449,9 @@ def _scatter_moment_request(fields, modes, partition, selected=None):
     Each mode is a sequence of (nonnegative weight, left coefficients,
     optional right coefficients). Omitting the right coefficients uses
     the left coefficients, producing a PSD scatter.
-    The absolute row sums of the combined left and right trace matrices
-    must each not exceed partition. Native sensitivity uses these
-    matrices and individual slot radii, not the supplied upper bound.
+    The absolute row sums of the mean of the two combined trace matrices
+    must not exceed partition. Native sensitivity uses this matrix
+    and individual slot radii, not the supplied upper bound.
     All slots have equal feature width. Rational proof coefficients use
     signed 64-bit numerators and unsigned 64-bit denominators.
     selected optionally names the emitted mode indices; omitted modes
