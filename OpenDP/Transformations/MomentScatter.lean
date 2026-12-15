@@ -419,6 +419,22 @@ theorem momentMatrixTrace_le {n p : Nat} (A : Fin n → Fin n → Rat)
       (add_le_add (hB i) (hB j)) (by decide)) (abs_nonneg _)
 
 
+/-- Prune only coefficients that decode to exact zero. Nonfinite
+    coefficients are retained for the existing numerical checks. -/
+private theorem momentNonzeroTerms_sum {A I : Type} (ts : List A)
+    (term : A → MomentTerm I) (x : I → Rat) :
+    ((ts.filter (fun t => decodeFloat (term t).scale != some 0)).map
+      (fun t => (term t).exact x)).sum = (ts.map (fun t => (term t).exact x)).sum := by
+  induction ts with
+  | nil => rfl
+  | cons t ts ih =>
+    by_cases h : decodeFloat (term t).scale = some 0
+    · have hz : (term t).exact x = 0 := by
+        rw [MomentTerm.exact,momentFold_product,h]
+        simp
+      simp [h,hz,ih]
+    · simp [h,ih]
+
 private theorem momentFlatMap_sum {A B : Type} (xs : List A) (f : A → List B)
     (g : B → Rat) :
     ((xs.flatMap f).map g).sum = (xs.map (fun x => ((f x).map g).sum)).sum := by
@@ -463,10 +479,16 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
             some (∑ l, w k l * u k l i * v k l j) then
           let idx (i : Fin n) (a : Fin p) : MomentFieldIndex d :=
             ⟨fields i,⟨a.val,by rw [hp i]; exact a.isLt⟩⟩
+          let pairs := (List.ofFn (fun i : Fin n =>
+            List.ofFn (fun j : Fin n => (i,j)))).flatMap id
+          -- Compute the public support once per mode, not per feature pair.
+          let support := Array.ofFn (fun k : Fin m =>
+            pairs.filter (fun ij => decodeFloat (scales k ij.1 ij.2) != some 0))
+          let term (k : Fin m) (a b : Fin p) (ij : Fin n × Fin n) :
+              MomentTerm (MomentFieldIndex d) :=
+            ⟨scales k ij.1 ij.2,[idx ij.1 a,idx ij.2 b]⟩
           let polynomial (k : Fin m) (a b : Fin p) :=
-            MomentCoordinate.sum ((List.ofFn (fun i : Fin n =>
-              List.ofFn (fun j : Fin n =>
-                (⟨scales k i j,[idx i a,idx j b]⟩ : MomentTerm (MomentFieldIndex d))))).flatMap id)
+            MomentCoordinate.sum ((support[k.val]'(by simp [support])).map (term k a b))
           let modeTerms (k : Fin m) :=
             (List.ofFn (fun a : Fin p => List.ofFn (polynomial k a))).flatMap id
           let terms := (List.ofFn (fun k : Fin m =>
@@ -538,8 +560,14 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
               (polynomial k a b).exact (xval xs) =
                 momentModeCross (w k) (z u xs k) (z v xs k) a b := by
             unfold polynomial
-            rw [MomentCoordinate.sum_exact,momentFlatFin_sum]
-            simp only [List.map_ofFn,List.sum_ofFn,Function.comp_def,MomentTerm.exact,
+            rw [MomentCoordinate.sum_exact,List.map_map]
+            simp only [support,Array.getElem_ofFn,Function.comp_def]
+            change ((pairs.filter (fun ij => decodeFloat (term k a b ij).scale != some 0)).map
+              (fun ij => (term k a b ij).exact (xval xs))).sum = _
+            rw [momentNonzeroTerms_sum]
+            unfold pairs
+            rw [momentFlatFin_sum]
+            simp only [List.map_ofFn,List.sum_ofFn,Function.comp_def,term,MomentTerm.exact,
               List.foldl_cons,List.foldl_nil,hs,Option.getD_some]
             exact (momentModeCross_factorized_eq (w k) (u k) (v k) (row xs) a b).symm
           have hsum (g : MomentCoordinate (MomentFieldIndex d) → Rat) (hg : ∀ t, 0 ≤ g t) :
