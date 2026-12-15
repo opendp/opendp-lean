@@ -288,6 +288,53 @@ theorem momentWeightedCenter_trace_split {s p : Nat} (w : Fin s → Rat)
       rw [← hm]
       ring
 
+/-- The within and between Grams partition a single trace budget.
+    Both remain PSD under replacement, even for unequal occupancies.
+    No independent bound on the centered rows is needed. -/
+theorem momentWeightedCenter_joint_energy_le {s p : Nat} (w : Fin s → Rat)
+    (x : Fin s → Fin p → Rat) (hw : ∀ i, 0 ≤ w i) (C : Rat)
+    (hC : 0 ≤ C) (hx : momentModeTrace w x ≤ C) :
+    (∑ a, ∑ b,
+      (momentModeGram w (fun i j => x i j - momentWeightedMean w x j) a b)^2) +
+    (∑ a, ∑ b,
+      (momentModeGram w (fun _ j => momentWeightedMean w x j) a b)^2) ≤ C^2 := by
+  let z (i : Fin s) (j : Fin p) := x i j - momentWeightedMean w x j
+  let mu (_ : Fin s) (j : Fin p) := momentWeightedMean w x j
+  have hz := momentModeGram_energy_le w z hw
+  have hm := momentModeGram_energy_le w mu hw
+  have hnz := momentModeTrace_nonneg w z hw
+  have hnm := momentModeTrace_nonneg w mu hw
+  have ht : momentModeTrace w z + momentModeTrace w mu = momentModeTrace w x :=
+    momentWeightedCenter_trace_split w x hw
+  have hsum : (momentModeTrace w z + momentModeTrace w mu)^2 ≤ C^2 :=
+    (sq_le_sq₀ (add_nonneg hnz hnm) hC).mpr (ht.le.trans hx)
+  change _ + _ ≤ C^2
+  exact (add_le_add hz hm).trans (by nlinarith only [hsum,mul_nonneg hnz hnm])
+
+theorem momentWeightedCenter_joint_replacement_le {s t p : Nat}
+    (w : Fin s → Rat) (v : Fin t → Rat)
+    (x : Fin s → Fin p → Rat) (y : Fin t → Fin p → Rat)
+    (hw : ∀ i, 0 ≤ w i) (hv : ∀ i, 0 ≤ v i) (C : Rat)
+    (hC : 0 ≤ C) (hx : momentModeTrace w x ≤ C)
+    (hy : momentModeTrace v y ≤ C) :
+    (∑ a, ∑ b,
+      (momentModeGram w (fun i j => x i j - momentWeightedMean w x j) a b -
+        momentModeGram v (fun i j => y i j - momentWeightedMean v y j) a b)^2) +
+    (∑ a, ∑ b,
+      (momentModeGram w (fun _ j => momentWeightedMean w x j) a b -
+        momentModeGram v (fun _ j => momentWeightedMean v y j) a b)^2) ≤ 2*C^2 := by
+  have h1 := momentWeightedCenter_joint_energy_le w x hw C hC hx
+  have h2 := momentWeightedCenter_joint_energy_le v y hv C hC hy
+  have hi := momentModeGram_inner_nonneg w v
+    (fun i j => x i j - momentWeightedMean w x j)
+    (fun i j => y i j - momentWeightedMean v y j) hw hv
+  have hj := momentModeGram_inner_nonneg w v
+    (fun _ j => momentWeightedMean w x j)
+    (fun _ j => momentWeightedMean v y j) hw hv
+  simp only [sub_sq,mul_assoc,Finset.sum_sub_distrib,Finset.sum_add_distrib,
+    ← Finset.mul_sum]
+  linarith only [h1,h2,hi,hj]
+
 /-- A rational factorization of a coefficient matrix supplies the
     transformed vectors only to the ideal proof. Native evaluation can
     still use the expanded bilinear polynomial. -/

@@ -1377,11 +1377,11 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
 -- from the original uncentered unit rather than independent slot bounds.
 #eval show IO Unit from do
   let d : MomentCalendarDomain := ⟨⟨#[⟨1,1,false⟩]⟩,4⟩
-  let some t := makeCalendarWithinMoments? d 2 (field := ⟨0,by decide⟩)
+  let some t := makeCalendarCenteredMoments? d 2 (field := ⟨0,by decide⟩)
     | throw (IO.userError "occupied within scatter rejected")
   let xs : List (Nat × Array FloatArray) :=
     [(0,#[⟨#[0]⟩]),(1,#[⟨#[1]⟩]),(3,#[⟨#[-1]⟩]),(3,#[⟨#[1]⟩])]
-  unless (t.eval [xs]).data.toList == [0.5] && decide ((t.map (1 : Nat) : Rat) < (401/100 : Rat)) do
+  unless (t.eval [xs]).data.toList == [0.5,0.5] && decide ((t.map (1 : Nat) : Rat) < (401/100 : Rat)) do
     throw (IO.userError "occupied within scatter or trace budget mismatch")
 
 -- Variable occupancy and duplicates are resolved within a complete
