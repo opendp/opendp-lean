@@ -494,4 +494,39 @@ def certifyAlignedProductSum? (d : MomentFieldDomain) (k : Nat)
         exact he)⟩
   else none
 
+
+/-- Conservative scalar fallback, using the same public ideal coordinate
+    bounds as the numerical certificate. It composes with structured blocks
+    without an additional transformation or release. -/
+def certifyPolynomialCoordinate? (d : MomentFieldDomain)
+    (t : MomentCoordinate (MomentFieldIndex d)) : Option (CertifiedMomentBlock d) := do
+  match hb : t.bounds? (momentFieldMagnitude d) with
+  | none => none
+  | some b => do
+    if hr : ∀ i : Fin d.fields.size, 0 ≤ (d.fields[i.val]'i.isLt).radius then
+      let v (xs : Array FloatArray) (i : MomentFieldIndex d) :=
+        (decodeFloat (momentFieldCoordinate d xs i)).getD 0
+      have h (xs : Array FloatArray) (hx : Domain.member d xs) :
+          |t.exact (v xs)| ≤ b.ideal :=
+        (t.bounds_sound (momentFieldMagnitude d) (fun i => hr i.1) b hb
+          (momentFieldCoordinate d xs) (v xs)
+          (fun i => (momentRow_decode (d.fields[i.1.val]'i.1.isLt)
+            (momentField xs i.1.val) (hx.2 i.1) i.2).1)
+          (fun i => (momentRow_decode (d.fields[i.1.val]'i.1.isLt)
+            (momentField xs i.1.val) (hx.2 i.1) i.2).2)).2.1
+      return ⟨[t],b.ideal^2,(2*b.ideal)^2,
+        (fun xs hx => by
+          have he := pow_le_pow_left₀ (abs_nonneg _) (h xs hx) 2
+          rw [sq_abs] at he
+          simpa using he),
+        (fun xs ys hx hy => by
+          have hd : |t.exact (v xs)-t.exact (v ys)| ≤ 2*b.ideal := by
+            have ht := abs_sub_le (t.exact (v xs)) 0 (t.exact (v ys))
+            simp only [sub_zero,zero_sub,abs_neg] at ht
+            linarith only [ht,h xs hx,h ys hy]
+          have he := pow_le_pow_left₀ (abs_nonneg _) hd 2
+          rw [sq_abs] at he
+          simpa using he)⟩
+    else none
+
 end OpenDP
