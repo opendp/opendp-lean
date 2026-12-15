@@ -309,10 +309,17 @@ class _Runtime:
         module = _bindings
         self.error_variants = module.ERROR_VARIANTS
         self.lib = module.configure(c.CDLL(str(_library_path)))
-        if self.lib.odp_init():
-            raise OpenDPError("Lean runtime initialization failed")
-        self.owner = threading.current_thread()
+        self.owner = threading.main_thread()
         self.local = threading.local()
+        if self.lib.odp_init():
+            self.lib.odp_thread_detach()
+            raise OpenDPError("Lean runtime initialization failed")
+        # Initialization may run on a short-lived worker. Only the main
+        # interpreter thread keeps its attachment for the process lifetime.
+        if threading.current_thread() is self.owner:
+            self.local.attached = True
+        else:
+            self.lib.odp_thread_detach()
         self.callback_type = module.odp_callback
         self.callback_invoke = module.odp_callback_invoke(_invoke_callback)
         self.callback_retain = module.odp_callback_ref(_retain_callback)
@@ -320,10 +327,12 @@ class _Runtime:
 
     def call(self, name, *args):
         fn = getattr(self.lib, "odp_" + name)
-        if threading.current_thread() is self.owner or getattr(self.local, "attached", False):
+        if getattr(self.local, "attached", False):
             return fn(*args)
         self.lib.odp_thread_attach()
         self.local.attached = True
+        if threading.current_thread() is self.owner:
+            return fn(*args)
         try:
             return fn(*args)
         finally:

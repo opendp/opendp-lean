@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#include <float.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include "opendp.h"
@@ -82,6 +83,8 @@ static uint64_t integer_word(SEXP x, R_xlen_t i, int sign) {
 static uint64_t float_word(SEXP x, R_xlen_t i, int single) {
     double v = number(x, i);
     if (single) {
+        /* A finite double outside the float range cannot be narrowed in C. */
+        if (R_FINITE(v) && fabs(v) > FLT_MAX) Rf_error("not exactly representable in binary32");
         float f = (float)v;
         uint32_t bits;
         if (!ISNAN(v) && (double)f != v) Rf_error("not exactly representable in binary32");

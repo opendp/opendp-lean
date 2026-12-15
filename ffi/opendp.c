@@ -154,10 +154,21 @@ static lean_object *make_host_reference(const odp_callback *reference) {
 
 #include "wrappers.inc"
 
+/* Float's logical model identifies all NaNs. Match the scalar interchange's
+ * canonical encoding without routing every ordinary element through Lean.
+ * Source and destination are distinct; this loop can be vectorized. */
+static void copy_floats(double *restrict out, const double *restrict data, size_t n) {
+    uint64_t bits = lean_float_to_bits(__builtin_nan(""));
+    double nan;
+    __builtin_memcpy(&nan, &bits, sizeof(nan));
+    for (size_t i = 0; i < n; ++i)
+        out[i] = __builtin_isnan(data[i]) ? nan : data[i];
+}
+
 LEAN_EXPORT odp_value *odp_value_array(const double *data, size_t n) {
     if ((n && !data) || lean_alloc_sarray_would_overflow(sizeof(double), n)) return NULL;
     lean_object *array = lean_alloc_sarray(sizeof(double), n, n);
-    if (n) __builtin_memcpy(lean_float_array_cptr(array), data, n * sizeof(double));
+    if (n) copy_floats(lean_float_array_cptr(array), data, n);
     return (odp_value *)publish(odp_lean_value_array(array));
 }
 LEAN_EXPORT int odp_value_copy_array(const odp_value *v, double *out, size_t n) {
@@ -166,7 +177,7 @@ LEAN_EXPORT int odp_value_copy_array(const odp_value *v, double *out, size_t n) 
     lean_object *array = take_some(odp_lean_value_as_array((lean_object *)v));
     if (!array) return 1;
     int ok = lean_sarray_size(array) == n;
-    if (ok && n) __builtin_memcpy(out, lean_float_array_cptr(array), n * sizeof(double));
+    if (ok && n) copy_floats(out, lean_float_array_cptr(array), n);
     lean_dec(array);
     return ok ? 0 : 1;
 }

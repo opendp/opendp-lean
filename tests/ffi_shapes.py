@@ -22,5 +22,14 @@ with TemporaryDirectory() as directory:
             assert "unsupported return" in str(err)
         else:
             raise AssertionError(f"accepted unsupported return {shape}")
+    for invalid in (bulk.replace("odp_lean_value_as_array\t?array\tV\n", ""),
+                    bulk.replace("odp_lean_value_as_array\t?array\tV", "odp_lean_value_as_array\tarray\tV")):
+        manifest.write_text(invalid)
+        try:
+            list(operations(out))
+        except ValueError as err:
+            assert "bulk export value_as_array" in str(err)
+        else:
+            raise AssertionError("accepted missing or incompatible bulk export")
     manifest.write_text(bulk + "odp_lean_test\t?V\tV\n")
     assert list(operations(out)) == [("test", "?V", "V")]

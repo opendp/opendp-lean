@@ -17,12 +17,17 @@ def operations(out):
             raise ValueError(f"duplicate export: {name}")
         rows[name] = (result, args)
     # Bulk conversion is the only custom data path.
-    assert rows.pop("value_array") == ("V", "array")
-    assert rows.pop("value_as_array") == ("?array", "V")
+    def bulk(name, expected):
+        actual = rows.pop(name, None)
+        if actual != expected:
+            raise ValueError(f"bulk export {name}: expected {expected}, got {actual}")
+
+    bulk("value_array", ("V", "array"))
+    bulk("value_as_array", ("?array", "V"))
     for kind in ("int64", "nat64", "f32"):
-        assert rows.pop(f"value_{kind}_array") == ("?V" if kind == "f32" else "V", "words")
-        assert rows.pop(f"value_as_{kind}_array") == ("!words", "V")
-    assert rows.pop("measure_compose") == ("!M", "measurements")
+        bulk(f"value_{kind}_array", ("?V" if kind == "f32" else "V", "words"))
+        bulk(f"value_as_{kind}_array", ("!words", "V"))
+    bulk("measure_compose", ("!M", "measurements"))
     for name, (result, args) in sorted(rows.items()):
         if args == "unit":
             args = ""
@@ -38,6 +43,7 @@ HANDLES = {"T": "odp_dynamic", "M": "odp_measurement", "V": "odp_value", "S": "o
 CTYPES = {"u64": "c.c_uint64", "u8": "c.c_uint8", "status": "c.c_int",
           "size": "c.c_size_t", "out64": "c.POINTER(c.c_uint64)",
           "buffer": "c.POINTER(c.c_double)", "words": "c.POINTER(c.c_uint64)",
+          "in_buffer": "c.POINTER(c.c_double)", "in_words": "c.POINTER(c.c_uint64)",
           "measurements": "c.POINTER(odp_measurement)", "void": "None"}
 
 def ctype(t, arg=False):
@@ -49,6 +55,7 @@ def ctype(t, arg=False):
         return "const odp_callback *"
     return {"u64": "uint64_t", "u8": "uint8_t", "status": "int", "size": "size_t",
             "out64": "uint64_t *", "buffer": "double *", "words": "uint64_t *",
+            "in_buffer": "const double *", "in_words": "const uint64_t *",
             "measurements": "const odp_measurement *const *", "void": "void"}[t]
 
 def pytype(t):
@@ -79,9 +86,9 @@ def main(out):
     prototypes = []
     signatures = []
 
-    def declare(name, ret, args, declaration=None):
+    def declare(name, ret, args):
         params = ", ".join(ctype(t, True) + " " + n for t, n in args) or "void"
-        signature = declaration or f"{ctype(ret)} odp_{name}({params})"
+        signature = f"{ctype(ret)} odp_{name}({params})"
         header.append(signature + ";")
         signatures.append((name, ret, [t for t, _ in args]))
         return signature
@@ -138,12 +145,10 @@ def main(out):
     declare("init", "status", [])
     declare("thread_attach", "void", [])
     declare("thread_detach", "void", [])
-    declare("value_array", "V", [("buffer","data"),("size","n")],
-            "odp_value *odp_value_array(const double *data, size_t n)")
+    declare("value_array", "V", [("in_buffer","data"),("size","n")])
     declare("value_copy_array", "status", [("V","v"),("buffer","out"),("size","n")])
     for kind in ("int64", "nat64", "f32"):
-        declare(f"value_{kind}_array", "V", [("words", "data"), ("size", "n")],
-                f"odp_value *odp_value_{kind}_array(const uint64_t *data, size_t n)")
+        declare(f"value_{kind}_array", "V", [("in_words", "data"), ("size", "n")])
         declare(f"value_copy_{kind}_array", "status", [("V", "v"), ("words", "out"), ("size", "n")])
     (out / "opendp.h").write_text(
         "#ifndef OPENDP_H\n#define OPENDP_H\n#include <stdint.h>\n#include <stddef.h>\n"
@@ -156,6 +161,8 @@ def main(out):
         + "".join(f"typedef struct {v} {v};\n" for v in HANDLES.values())
         + "/* Borrowed input, owned result or NULL. The runtime retains context once\n"
           " * per closure and releases it when its final reference is dropped.\n"
+          " * Callbacks may reenter the ABI; retain/release can run on any attached\n"
+          " * thread holding the closure. Host contexts must respect that threading contract.\n"
           " * Host references use only context, retain and release; invoke is ignored. */\n"
           "typedef struct { void *context;\n"
           "    odp_value *(*invoke)(void *, const odp_value *);\n"
@@ -207,6 +214,7 @@ def main(out):
             return "*const odp_callback"
         return {"u64": "u64", "u8": "u8", "size": "usize", "status": "i32",
                 "out64": "*mut u64", "words": "*mut u64", "buffer": "*mut f64",
+                "in_words": "*const u64", "in_buffer": "*const f64",
                 "measurements": "*const *const odp_measurement", "void": "()"}[t]
 
     rust = ["#[derive(Debug, Clone, Copy, PartialEq, Eq)]", "pub enum Error {", "    FFI,"]
@@ -230,8 +238,6 @@ def main(out):
     rust.append('extern "C" {')
     for name, ret, args in signatures:
         params = [f"a{i}: {rusttype(t, True)}" for i, t in enumerate(args)]
-        if name in ("value_array", "value_int64_array", "value_nat64_array", "value_f32_array"):
-            params[0] = params[0].replace("*mut", "*const")
         rust.append(f"    pub fn odp_{name}({', '.join(params)}) -> {rusttype(ret)};")
     rust.append("}")
     (out / "bindings.rs").write_text("\n".join(rust) + "\n")

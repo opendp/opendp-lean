@@ -40,7 +40,9 @@ stopifnot(check(m, 1, 1), is.numeric(invoke(m, 2)))
 
 f <- float_domain("f32")
 ft <- make_identity(vector_domain(f), l1_distance("f32"))
-stopifnot(identical(invoke(ft, c(.5, 1.25)), c(.5, 1.25)), fails(invoke(ft, .1)))
+stopifnot(identical(invoke(ft, c(.5, 1.25)), c(.5, 1.25)), fails(invoke(ft, .1)),
+          fails(invoke(ft, c(0, 1e100)), "binary32"),
+          fails(float_domain("f32", bounds = c(-1e100, 0)), "binary32"))
 f64 <- make_identity(vector_domain(float_domain()), l1_distance("f64"))
 stopifnot(identical(invoke(f64, c(-0.5, 0, 1.5)), c(-0.5, 0, 1.5)),
           identical(invoke(f64, 1:3), c(1, 2, 3)),

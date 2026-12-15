@@ -3,7 +3,7 @@ import ctypes as c
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]).parent))
-from bindings import configure
+from bindings import configure, odp_callback, odp_callback_invoke, odp_callback_ref
 
 lib = configure(c.CDLL(sys.argv[1]))
 assert lib.odp_init() == 0
@@ -86,10 +86,39 @@ for kind, other in (("int64", "nat64"), ("nat64", "int64")):
     buf = (u64 * 4)()
     assert v and lib.odp_value_integer_list_len(v, c.byref(out)) == 0 and out.value == 4
     assert copy(v, buf, 4) == 0 and list(buf) == list(words)
-    assert copy(v, buf, 3) != 0
+    buf[:] = [17] * 4
+    assert copy(v, buf, 3) != 0 and list(buf) == [17] * 4
     assert getattr(lib, f"odp_value_copy_{other}_array")(v, buf, 4) == 6
-    assert list(buf) == list(words)
+    assert list(buf) == [17] * 4
     free_v(v)
+
+# Float interchange preserves all non-NaN encodings and canonicalizes NaNs
+# as required by Lean's logical model (including for binary64 bulk buffers).
+patterns = [0, 0x80000000, 1, 0x7f7fffff, 0xff800000, 0x7fc12345, 0xffc54321]
+words = (u64 * len(patterns))(*patterns)
+v = lib.odp_value_f32_array(words, len(words))
+assert v and lib.odp_value_f32_array_len(v, c.byref(out)) == 0 and out.value == len(words)
+buf = (u64 * len(words))()
+assert lib.odp_value_copy_f32_array(v, buf, len(buf)) == 0
+assert list(buf) == patterns[:-2] + [0x7fc00000] * 2
+free_v(v)
+assert not lib.odp_value_f32_array((u64 * 2)(1, 1 << 32), 2)
+
+patterns = [0, 0x8000000000000000, 1, 0x7fefffffffffffff, 0xfff0000000000000,
+            0x7ff8000000012345, 0xfff8000000054321]
+fmt = f"={len(patterns)}Q"
+data = (c.c_double * len(patterns)).from_buffer_copy(struct.pack(fmt, *patterns))
+v = pack_array(data, len(data))
+space = make_space("float", 7, 0, 1, 0, 0, vector=True)
+t = lib.odp_space_identity(space)
+lib.odp_space_free(space)
+release = invoke(t, v)
+free_v(v)
+free_t(t)
+buf = (c.c_double * len(data))()
+assert copy_array(release, buf, len(buf)) == 0
+assert list(struct.unpack(fmt, bytes(buf))) == patterns[:-2] + [0x7ff8000000000000] * 2
+free_v(release)
 
 # Membership is defined independently of metric compatibility.
 domain = lib.odp_domain_float(0, 1, 0, 0)
@@ -493,6 +522,44 @@ free_v(radius)
 free_v(v)
 free_v(odo)
 lib.odp_space_free(space)
+
+# The same callback descriptor can initialize two independent closures.
+# A callback may reenter the ABI and return an owned alias of its input.
+events, seen = [], []
+
+@odp_callback_ref
+def retain_context(token):
+    events.append(("retain", token))
+
+@odp_callback_ref
+def release_context(token):
+    events.append(("release", token))
+
+@odp_callback_invoke
+def echo(token, borrowed):
+    word = u64()
+    seen.append((token, as_nat(borrowed, c.byref(word)), word.value))
+    return lib.odp_value_retain(borrowed).value
+
+callback = odp_callback(1, echo, retain_context, release_context)
+space = make_space("nat", 0, 0, 0, 0, 0)
+t = lib.odp_make_extrinsic_transformation(space, space, c.byref(callback), c.byref(callback))
+assert t and events == [("retain", 1)] * 2
+lib.odp_space_free(space)
+alias = lib.odp_dyn_retain(t)
+free_t(t)
+v = pack_nat(42)
+release = invoke(alias, v)
+free_v(v)
+assert unpack(release, as_nat) == 42
+v = pack_nat(7)
+distance = map_distance(alias, v)
+free_v(v)
+assert unpack(distance, as_nat) == 7
+assert seen == [(1, 0, 42), (1, 0, 7)]
+assert events == [("retain", 1)] * 2
+free_t(alias)
+assert events == [("retain", 1)] * 2 + [("release", 1)] * 2
 
 # Publish once, then invoke concurrently from foreign threads. Each worker
 # owns independent retained references; main frees its own after submission.
