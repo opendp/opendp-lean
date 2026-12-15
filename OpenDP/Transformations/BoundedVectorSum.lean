@@ -1,6 +1,8 @@
 module
 
-public import OpenDP.Metrics
+public import OpenDP.Metrics.Definitions
+public meta import Mathlib.Tactic.Abel
+public meta import Mathlib.Tactic.Ring
 public import Mathlib.Analysis.InnerProductSpace.PiL2
 
 @[expose] public section
