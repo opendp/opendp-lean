@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Queryable
 public import OpenDP.ConcurrentOdometer
+public import OpenDP.InteractiveLeaves
 
 @[expose] public section
 
@@ -402,5 +403,42 @@ theorem concurrentSamplerView_law (child : I → Protocol X Q A)
     (Compact.Sampler.pure (initial,[])) (concurrentSamplerStep child init step admit x)
     (samplerPureLaw (initial,[]))
     (concurrentSamplerStep_law child init step hi hs admit initial x) analyst n
+
+/-- A lifted verified leaf is initialized by the original sampler; subsequent
+    queries return the stored release without another draw. -/
+theorem VerifiedMeasurement.reveal_samplerStep_law [Domain D] [Metric K] [MetricSpace D K]
+    (m : VerifiedMeasurement D K A) (x : ValidInput m.inputDomain)
+    (Q : Type) (a : A) (q : Q) :
+    (Compact.Sampler.pure (a,a)).law = (m.reveal Q).protocol.step x a q :=
+  samplerPureLaw (a,a)
+
+/-- The executable sampler interpretation of a lifted leaf has the same
+    law as its typed interactive measurement, at every finite horizon. -/
+theorem VerifiedMeasurement.reveal_samplerView_law [Domain D] [Metric K] [MetricSpace D K]
+    (m : VerifiedMeasurement D K A) (x : ValidInput m.inputDomain)
+    (analyst : Analyst Q A) (n : Nat) :
+    (viewSamplerProtocol (m.eval x.val) (fun a (_ : Q) => Compact.Sampler.pure (a,a))
+      analyst n).law = (m.reveal Q).protocol.view x analyst n :=
+  viewSamplerProtocol_law (m.reveal Q).protocol x (m.eval x.val)
+    (fun a _ => Compact.Sampler.pure (a,a)) rfl
+    (m.reveal_samplerStep_law x Q) analyst n
+
+/-- The same leaf sampler can be used by a concurrent interpreter.
+    In particular, a new admission draws once, while later queries to its
+    handle use only the cached sample. -/
+theorem concurrentRevealSamplerView_law (reply : I → X → Compact.Sampler A)
+    (hn : ∀ i x, (reply i x).Normalized)
+    (admit : R → I → Option R) (initial : R) (x : X)
+    (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
+    let child := fun i => revealProtocol Q (fun z => (reply i z).law) (hn i)
+    (viewSamplerProtocol (Compact.Sampler.pure (initial,[]))
+      (concurrentSamplerStep child reply (fun _ _ a _ => Compact.Sampler.pure (a,a)) admit x)
+      analyst n).law = (concurrentProtocol child admit initial).view x analyst n := by
+  dsimp only
+  apply concurrentSamplerView_law
+  · intro i z
+    rfl
+  · intro i z a q
+    exact samplerPureLaw (a,a)
 
 end OpenDP
