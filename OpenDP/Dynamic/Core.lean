@@ -1333,39 +1333,135 @@ def ffiMeasurementPostprocess (p : PackedMeasurement) (f : ForeignIOCallback) :
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :
     Except UInt64 PackedMeasurement := (p.thenMeasurement q).mapError Error.code
 
-/-- The executable counterpart of makePoissonExact at the existing
-    trusted measurement boundary. Sampling consumes the same cursor as
-    the child, and the certified arithmetic is shared with typed construction. -/
+/-- Interpret the shared sampling continuation using the existing buffered
+    cursor. The child runs exactly once, on the sampled carrier, and receives
+    the unused randomness. Entropy and child errors propagate unchanged. -/
+private def poissonSampleThen (sample : Compact.Sampler (List A))
+    (k : List A → Release B) : Release B := fun h c => do
+  let (xs,next) ← IO.toEIO Error.ofEntropyError (sample.runBuffered h c)
+  k xs h next
+
+/-- The native sampling continuation is sequential composition of the
+    certified buffered driver and the child's release. -/
+private theorem poissonSampleThen_refines (sample : Compact.Sampler (List A))
+    (k : List A → Release B) (q : List A → Compact.Sampler B)
+    (hk : ∀ xs, Release.Refines (k xs) (q xs)) :
+    Release.Refines (poissonSampleThen sample k) (sample.bind q) := by
+  let r : Release (List A) := fun h c =>
+    IO.toEIO Error.ofEntropyError (sample.runBuffered h c)
+  have hr : Release.Refines r sample := by
+    intro h c w xs d u he
+    change IO.toEIO Error.ofEntropyError (sample.runBuffered h c) w = .ok (xs,d) u at he
+    simp only [ioAdapt_apply,Compact.Sampler.runBuffered,eioBind_apply,eioPure_apply] at he
+    cases hs : sample.runBufferedCertified h c w with
+    | error err t =>
+      rw [hs] at he
+      contradiction
+    | ok z t =>
+      obtain ⟨⟨ys,e⟩,hz⟩ := z
+      rw [hs] at he
+      cases he
+      obtain ⟨chunks,hchunks⟩ := hz
+      exact ⟨(chunks.map fun b => (⟨b,0,Nat.zero_le _⟩ : Compact.Cursor).view).flatten,
+        hchunks.sound⟩
+  exact Release.Refines.bind (r := r) hr hk
+
+/-- The executable counterpart of makePoissonExact. The child may itself
+    be composed or trusted; its privacy contract is not established here. -/
 private def poissonRuntime [Domain D] [MetricSpace D SymmetricDistance]
     (m : Measurement D SymmetricDistance Value (Except Error) Release)
     (size : Option Nat) (unpack : Domain.Carrier D → List A)
     (pack : List A → Domain.Carrier D) (rate : Rat) :
     Except Error (Measurement D SymmetricDistance Value (Except Error) Release) := do
   if size.isSome then throw .domainMismatch
-  if rate < 0 ∨ 1 < rate then throw .invalidDistance
-  let num := rate.num.toNat
-  let den := rate.den
-  if hd : 0 < den then
-    if hn : num ≤ den then
-      let zero ← m.map (0 : Nat)
-      if !zero.forward.zeroBound then throw .invalidDistance
-      if rate = 1 then return m
-      if rate = 0 then
-        return { m with
-          map := fun _ => .ok (PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64))
-          eval := fun _ => m.eval (pack []) }
-      let unit ← m.map (1 : Nat)
-      return {
-        inputDomain := m.inputDomain
-        inputMetric := m.inputMetric
-        inputCompatible := m.inputCompatible
-        map := fun (n : Nat) => .ok (poissonMap unit.forward ((num : Rat)/den) n)
-        eval := fun xs h c => do
-          let (sample,next) ← IO.toEIO Error.ofEntropyError
-            ((poissonSample num den hd hn (unpack xs)).runBuffered h c)
-          m.eval (pack sample) h next }
-    else throw .invalidDistance
+  if hr : 0 ≤ rate ∧ rate ≤ 1 then
+    let zero ← m.map (0 : Nat)
+    if !zero.forward.zeroBound then throw .invalidDistance
+    let num := rate.num.toNat
+    let den := rate.den
+    let unit ← if num = den ∨ num = 0 then pure zero else m.map (1 : Nat)
+    return m.poissonUnchecked unpack pack num den rate.den_pos
+      (poissonRate_le rate hr.1 hr.2) unit.forward poissonSampleThen
   else throw .invalidDistance
+
+/-- The native map uses the same constructor and exact rational rate as
+    its pure interpretation, conditional on agreement of the child maps.
+    The sequential buffered execution contract is separate. -/
+private theorem poissonRuntime_map [Domain D] [MetricSpace D SymmetricDistance]
+    (m : Measurement D SymmetricDistance Value (Except Error) Release)
+    (g : Measurement D SymmetricDistance B Id Compact.Sampler)
+    (hzeroMap : m.map (0 : Nat) = .ok (g.map (0 : Nat)))
+    (size : Option Nat) (hsize : size = none)
+    (unpack : Domain.Carrier D → List A) (pack : List A → Domain.Carrier D)
+    (rate : Rat) (hr : 0 ≤ rate ∧ rate ≤ 1)
+    (hzero : (g.map (0 : Nat)).forward.zeroBound = true) (n : Nat)
+    (hfull : rate.num.toNat = rate.den → m.map n = .ok (g.map n))
+    (hunit : rate.num.toNat ≠ rate.den → rate.num.toNat ≠ 0 →
+      m.map (1 : Nat) = .ok (g.map (1 : Nat))) :
+    (do
+      let out ← poissonRuntime m size unpack pack rate
+      out.map n) =
+      .ok ((g.poissonUnchecked unpack pack rate.num.toNat rate.den rate.den_pos
+        (poissonRate_le rate hr.1 hr.2) (g.map (1 : Nat)).forward
+        (fun s k => s.bind k)).map n) := by
+  by_cases hf : rate.num.toNat = rate.den
+  · simp_all [poissonRuntime,Measurement.poissonUnchecked,Bind.bind,Pure.pure,Except.bind,Except.pure]
+  · by_cases hz : rate.num.toNat = 0
+    · simp_all [poissonRuntime,Measurement.poissonUnchecked,Measurement.poissonZeroUnchecked,
+        Bind.bind,Pure.pure,Except.bind,Except.pure,Ne.symm (Nat.ne_of_gt rate.den_pos)]
+      have hnum : rate.num.toNat = 0 := by simpa using hz
+      have hne : rate.num.toNat ≠ rate.den := by
+        rw [hnum]
+        exact Ne.symm (Nat.ne_of_gt rate.den_pos)
+      simp only [hne,ite_false]
+    · simp_all [poissonRuntime,Measurement.poissonUnchecked,Measurement.poissonInteriorUnchecked,
+        Bind.bind,Pure.pure,Except.bind,Except.pure]
+      simp only [not_le.mpr hz,ite_false]
+
+/-- On successful native construction, release execution refines the same
+    typed constructor, provided the child's release has that correspondence. -/
+private theorem poissonRuntime_eval_refines [Domain D] [MetricSpace D SymmetricDistance]
+    (m : Measurement D SymmetricDistance Value (Except Error) Release)
+    (g : Measurement D SymmetricDistance Value Id Compact.Sampler)
+    (size : Option Nat) (hsize : size = none)
+    (unpack : Domain.Carrier D → List A) (pack : List A → Domain.Carrier D)
+    (rate : Rat) (hr : 0 ≤ rate ∧ rate ≤ 1)
+    (out : Measurement D SymmetricDistance Value (Except Error) Release)
+    (h : poissonRuntime m size unpack pack rate = .ok out)
+    (hg : ∀ x, Release.Refines (m.eval x) (g.eval x))
+    (x : Domain.Carrier D) :
+    Release.Refines (out.eval x)
+      ((g.poissonUnchecked unpack pack rate.num.toNat rate.den rate.den_pos
+        (poissonRate_le rate hr.1 hr.2) (g.map (1 : Nat)).forward
+        (fun s k => s.bind k)).eval x) := by
+  cases hzero : m.map (0 : Nat) with
+  | error e =>
+    simp [poissonRuntime,hsize,hr,hzero,Bind.bind,Except.bind] at h
+  | ok zero =>
+    by_cases hzcert : zero.forward.zeroBound = true
+    · by_cases hf : rate.num.toNat = rate.den
+      · simp_all [poissonRuntime,Measurement.poissonUnchecked,Bind.bind,Pure.pure,Except.bind,Except.pure]
+      · by_cases hz : rate.num.toNat = 0
+        · simp only [Measurement.poissonUnchecked,hz,Ne.symm (Nat.ne_of_gt rate.den_pos),
+            ite_false,ite_true,Measurement.poissonZeroUnchecked]
+          simp [poissonRuntime,hsize,hr,hzero,hzcert,Bind.bind,Pure.pure,Except.bind,
+            Except.pure,hz,Ne.symm (Nat.ne_of_gt rate.den_pos),
+            Measurement.poissonUnchecked,Measurement.poissonZeroUnchecked] at h
+          subst out
+          exact hg (pack [])
+        · cases hu : m.map (1 : Nat) with
+          | error e =>
+            simp_all [poissonRuntime,Bind.bind,Except.bind]
+          | ok unit =>
+            simp only [Measurement.poissonUnchecked,hf,hz,ite_false,
+              Measurement.poissonInteriorUnchecked]
+            simp [poissonRuntime,hsize,hr,hzero,hzcert,Bind.bind,Pure.pure,Except.bind,
+              Except.pure,hf,hz,hu,Measurement.poissonUnchecked,
+              Measurement.poissonInteriorUnchecked] at h
+            subst out
+            exact poissonSampleThen_refines _ _ _ (fun ys => hg (pack ys))
+    · have hzfalse : zero.forward.zeroBound = false := Bool.eq_false_of_not_eq_true hzcert
+      simp [poissonRuntime,hsize,hr,hzero,hzfalse,Bind.bind,Pure.pure,Except.bind,Except.pure] at h
 
 @[no_expose, export odp_lean_make_poisson]
 def ffiMakePoisson (p : PackedMeasurement) (bits : UInt64) : Except UInt64 PackedMeasurement := (do

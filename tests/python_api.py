@@ -863,6 +863,16 @@ assert empty.check(3, (0., 0.)) and quarter.check(1, (0., 0.25))
 assert not quarter.check(1, (0., 0.125))
 assert quarter.check(2, (0., 0.5)) and not quarter.check(2, (0., 0.25))
 
+# A composed child receives one shared subsample, not one per component.
+# Empty input is deterministic even at interior rates.
+pair = dp.c.make_poisson(dp.c.make_composition([count, count >> str]), 0.25)
+assert pair([]) == [0, "0"]
+for _ in range(8):
+    a, b = pair([1] * 8)
+    assert str(a) == b
+assert pair.check(0, (0., 0.))
+
+
 # Packed binary64 records use the same population semantics and release
 # path as integer lists, including multiplicity and domain descriptors.
 population = dp.vector_domain(dp.float_domain(bounds=(-4., 4.), nan=False))

@@ -528,6 +528,56 @@ theorem poissonMap_sound [Domain D]
   · refine ⟨direct ys xs hy hx hrev,profile ys xs hy hx hrev,renyi ys xs hy hx hrev,?_,?_⟩
     all_goals intro b hb; contradiction
 
+/-- The exact nonnegative rational used for both the sampling coins and
+    the amplification certificate. -/
+theorem poissonRate_eq (rate : Rat) (h : 0 ≤ rate) :
+    ((rate.num.toNat : Rat)/rate.den) = rate := by
+  have hn : (rate.num.toNat : Rat) = (rate.num : Rat) := by
+    exact_mod_cast Int.toNat_of_nonneg (Rat.num_nonneg.mpr h)
+  rw [hn, Rat.num_div_den]
+
+theorem poissonRate_le (rate : Rat) (h : 0 ≤ rate) (h' : rate ≤ 1) :
+    rate.num.toNat ≤ rate.den := by
+  have hq : (rate.num.toNat : Rat)/rate.den ≤ 1 :=
+    (poissonRate_eq rate h).trans_le h'
+  exact_mod_cast (div_le_one (by exact_mod_cast rate.den_pos : (0 : Rat) < rate.den)).mp hq
+
+/-- The zero-rate release uses the empty population, with no sampling or
+    evaluation of the child's unit-distance map. -/
+def Measurement.poissonZeroUnchecked [Domain D] [MetricSpace D SymmetricDistance] [Pure F]
+    (m : Measurement D SymmetricDistance B F S) (empty : Domain.Carrier D) :
+    Measurement D SymmetricDistance B F S :=
+  { m with
+    eval := fun _ => m.eval empty
+    map := fun _ => pure (PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)) }
+
+/-- Shared higher-order sampled release and accounting. The caller supplies
+    the carrier conversions and the interpretation of sequential sampling
+    in its release effect. -/
+def Measurement.poissonInteriorUnchecked [Domain D] [MetricSpace D SymmetricDistance] [Pure F]
+    (m : Measurement D SymmetricDistance B F S)
+    (unpack : Domain.Carrier D → List A) (pack : List A → Domain.Carrier D)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (unit : DirectionalGuarantee)
+    (sampleThen : Sampler (List A) → (List A → S B) → S B) :
+    Measurement D SymmetricDistance B F S :=
+  { m with
+    eval := fun xs => sampleThen (poissonSample num den hd hn (unpack xs))
+      (fun ys => m.eval (pack ys))
+    map := fun n => pure (poissonMap unit ((num : Rat)/den) n) }
+
+/-- The executable constructor after certificate acquisition. Endpoint
+    releases ignore the unit certificate and do not sample. -/
+def Measurement.poissonUnchecked [Domain D] [MetricSpace D SymmetricDistance] [Pure F]
+    (m : Measurement D SymmetricDistance B F S)
+    (unpack : Domain.Carrier D → List A) (pack : List A → Domain.Carrier D)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den) (unit : DirectionalGuarantee)
+    (sampleThen : Sampler (List A) → (List A → S B) → S B) :
+    Measurement D SymmetricDistance B F S :=
+  if num = den then m
+  else if num = 0 then m.poissonZeroUnchecked (pack [])
+  else m.poissonInteriorUnchecked unpack pack num den hd hn unit sampleThen
+
 def makePoissonExact [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
     (hsize : m.inputDomain.size = none)
@@ -536,24 +586,33 @@ def makePoissonExact [Domain D]
     VerifiedMeasurement (VectorDomain D) SymmetricDistance B :=
   if num = den then m
   else if num = 0 then {
-    inputDomain := m.inputDomain
-    inputMetric := m.inputMetric
-    inputCompatible := m.inputCompatible
-    eval := fun _ => m.eval []
-    map := fun _ => PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+    toMeasurement := m.toMeasurement.poissonZeroUnchecked []
     normalized := fun _ _ => m.normalized [] ⟨by simp [hsize],by simp⟩
     private' := fun _ _ _ _ _ _ => PrivacyGuarantee.pureDP_sound _ _ _
       (MaxDivergence.reflexive _) (MaxDivergence.reflexive _) }
   else {
-    inputDomain := m.inputDomain
-    inputMetric := m.inputMetric
-    inputCompatible := m.inputCompatible
-    eval xs := (poissonSample num den hd hn xs).bind m.eval
-    map n := poissonMap (m.map (1 : Nat)).forward ((num : Rat)/den) n
+    toMeasurement := m.toMeasurement.poissonInteriorUnchecked id id num den hd hn
+      (m.map (1 : Nat)).forward (fun s k => s.bind k)
     normalized xs hx :=
       poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hx m.normalized
     private' xs ys n hx hy hxy :=
       poissonMap_sound m hsize num den hd hn hzero xs ys n hx hy hxy }
+
+/-- The verified constructor is precisely the pure interpretation of
+    the common executable constructor. -/
+theorem makePoissonExact_toMeasurement [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true) :
+    (makePoissonExact m hsize num den hd hn hzero).toMeasurement =
+      m.toMeasurement.poissonUnchecked id id num den hd hn (m.map (1 : Nat)).forward
+        (fun s k => s.bind k) := by
+  by_cases hf : num = den
+  · simp [makePoissonExact,Measurement.poissonUnchecked,hf]
+  · by_cases hz : num = 0
+    · simp [makePoissonExact,Measurement.poissonUnchecked,hz,Ne.symm (Nat.ne_of_gt hd)]
+    · simp [makePoissonExact,Measurement.poissonUnchecked,hf,hz]
 
 def makePoisson [Domain D]
     (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)

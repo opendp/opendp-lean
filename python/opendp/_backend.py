@@ -1897,7 +1897,11 @@ def make_chain_pm(function, measurement):
 def make_poisson(measurement, sampling_probability):
     """Poisson-sample a variable-size symmetric-distance population before release.
 
-    Requires an exact zero-distance pure-DP or zCDP certificate. The sampling probability is interpreted as an exact binary64.
+    Requires a child certificate establishing zero privacy loss at distance
+    zero. The sampling probability is interpreted as an exact binary64.
+    The guarantee assumes the child's privacy contract on every valid
+    subsample (including empty), fresh independent randomness, and no
+    data-dependent failures or side effects.
     """
     if not isinstance(measurement, Measurement):
         raise TypeError("expected Measurement")

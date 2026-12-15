@@ -119,4 +119,25 @@ theorem poissonSample_member [Domain D] (domain : VectorDomain D)
     exact hnot (selectMask_mem xs bs a (he.symm ▸ ha))
   simp [he]
 
+/-- Every successful buffered sample belongs to the original variable-size
+    population domain. The driver's finite trace has positive ideal mass. -/
+theorem poissonSample_buffered_member [Domain D] (domain : VectorDomain D)
+    (hsize : domain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (xs ys : List (Domain.Carrier D)) (hx : Domain.member domain xs)
+    {c d : Compact.Cursor} {chunks : List ByteArray}
+    (h : Sampler.BufferedRun (poissonSample num den hd hn xs)
+      (poissonSample num den hd hn xs).initial c chunks ys d) :
+    Domain.member domain ys := by
+  let p := poissonSample num den hd hn xs
+  have he : p.logical (c.view ++ (chunks.map fun b =>
+      (⟨b,0,Nat.zero_le _⟩ : Compact.Cursor).view).flatten) = some (ys,d.view) :=
+    h.sound
+  obtain ⟨used,_,ht⟩ := p.logical_causal _ ys d.view he
+  let u : Sampling.Trace p.logical ys := ⟨used,by simpa using ht []⟩
+  apply poissonSample_member domain hsize num den hd hn xs ys hx
+  intro hz
+  have hw : Sampling.weight u.val = 0 := (tsum_eq_zero_iff.mp hz) u
+  simp [Sampling.weight] at hw
+
 end OpenDP

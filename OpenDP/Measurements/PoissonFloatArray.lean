@@ -52,38 +52,72 @@ theorem FloatArrayDomain.member_asVector (d : FloatArrayDomain) (xs : FloatArray
       refine ⟨i.val,by simp,?_⟩
       simp
 
-/-- Reuse the proved list constructor via lossless packing and unpacking. -/
-def makePoissonFloatArray (m : VerifiedMeasurement FloatArrayDomain SymmetricDistance B)
-    (num den : Nat) : Option (VerifiedMeasurement FloatArrayDomain SymmetricDistance B) := do
-  let listMeasurement : VerifiedMeasurement (VectorDomain (FloatDomain Float)) SymmetricDistance B := {
-    inputDomain := m.inputDomain.asVector
-    inputMetric := m.inputMetric
-    inputCompatible := True.intro
-    eval xs := m.eval (packFloatPopulation xs)
-    map := m.map
-    normalized xs hx := m.normalized _ ((m.inputDomain.member_asVector _).mpr (by simpa using hx))
-    private' xs ys n hx hy h := m.private' _ _ n
-      ((m.inputDomain.member_asVector _).mpr (by simpa using hx))
-      ((m.inputDomain.member_asVector _).mpr (by simpa using hy))
-      (show SymmetricClose (packFloatPopulation xs).data.toList
-        (packFloatPopulation ys).data.toList n from by
-        change SymmetricClose xs ys n at h
-        simpa using h) }
-  match h : makePoisson listMeasurement num den with
-  | none => none
-  | some sampled =>
-    have hd : sampled.inputDomain = m.inputDomain.asVector :=
-      makePoisson_inputDomain listMeasurement sampled num den h
-    some {
-      inputDomain := m.inputDomain
+/-- Reuse the list privacy proof via lossless packing and unpacking,
+    while executing the same constructor as the native FloatArray path. -/
+def makePoissonFloatArrayExact (m : VerifiedMeasurement FloatArrayDomain SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true) :
+    VerifiedMeasurement FloatArrayDomain SymmetricDistance B :=
+  if num = den then m
+  else if num = 0 then {
+    toMeasurement := m.toMeasurement.poissonZeroUnchecked (packFloatPopulation [])
+    normalized := fun _ _ => m.normalized _ ((m.inputDomain.member_asVector _).mpr (by
+      rw [packFloatPopulation_toList]
+      exact ⟨by simp [FloatArrayDomain.asVector,hsize],by simp⟩))
+    private' := fun _ _ _ _ _ _ => PrivacyGuarantee.pureDP_sound _ _ _
+      (MaxDivergence.reflexive _) (MaxDivergence.reflexive _) }
+  else
+    let listMeasurement : VerifiedMeasurement (VectorDomain (FloatDomain Float)) SymmetricDistance B := {
+      inputDomain := m.inputDomain.asVector
       inputMetric := m.inputMetric
-      inputCompatible := m.inputCompatible
-      eval xs := sampled.eval xs.data.toList
-      map := sampled.map
-      normalized xs hx := sampled.normalized _ (hd.symm ▸ (m.inputDomain.member_asVector xs).mp hx)
-      private' xs ys n hx hy h := sampled.private' _ _ n
-        (hd.symm ▸ (m.inputDomain.member_asVector xs).mp hx)
-        (hd.symm ▸ (m.inputDomain.member_asVector ys).mp hy)
+      inputCompatible := True.intro
+      eval xs := m.eval (packFloatPopulation xs)
+      map := m.map
+      normalized xs hx := m.normalized _ ((m.inputDomain.member_asVector _).mpr (by simpa using hx))
+      private' xs ys n hx hy h := m.private' _ _ n
+        ((m.inputDomain.member_asVector _).mpr (by simpa using hx))
+        ((m.inputDomain.member_asVector _).mpr (by simpa using hy))
+        (show SymmetricClose (packFloatPopulation xs).data.toList
+          (packFloatPopulation ys).data.toList n from by
+          change SymmetricClose xs ys n at h
+          simpa using h) }
+    {
+      toMeasurement := m.toMeasurement.poissonInteriorUnchecked (fun xs => xs.data.toList)
+        packFloatPopulation num den hd hn (m.map (1 : Nat)).forward (fun s k => s.bind k)
+      normalized xs hx := poissonRelease_normalized listMeasurement.inputDomain hsize num den hd hn
+        xs.data.toList listMeasurement.eval ((m.inputDomain.member_asVector xs).mp hx)
+        listMeasurement.normalized
+      private' xs ys n hx hy h := poissonMap_sound listMeasurement hsize num den hd hn hzero
+        xs.data.toList ys.data.toList n
+        ((m.inputDomain.member_asVector xs).mp hx)
+        ((m.inputDomain.member_asVector ys).mp hy)
         (show SymmetricClose xs.data.toList ys.data.toList n from h) }
+
+theorem makePoissonFloatArrayExact_toMeasurement
+    (m : VerifiedMeasurement FloatArrayDomain SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (hzero : (m.map (0 : Nat)).forward.zeroBound = true) :
+    (makePoissonFloatArrayExact m hsize num den hd hn hzero).toMeasurement =
+      m.toMeasurement.poissonUnchecked (fun xs => xs.data.toList) packFloatPopulation
+        num den hd hn (m.map (1 : Nat)).forward (fun s k => s.bind k) := by
+  by_cases hf : num = den
+  · simp [makePoissonFloatArrayExact,Measurement.poissonUnchecked,hf]
+  · by_cases hz : num = 0
+    · simp [makePoissonFloatArrayExact,Measurement.poissonUnchecked,hz,Ne.symm (Nat.ne_of_gt hd)]
+    · simp [makePoissonFloatArrayExact,Measurement.poissonUnchecked,hf,hz]
+
+def makePoissonFloatArray (m : VerifiedMeasurement FloatArrayDomain SymmetricDistance B)
+    (num den : Nat) : Option (VerifiedMeasurement FloatArrayDomain SymmetricDistance B) :=
+  if hs : m.inputDomain.size = none then
+    if hd : 0 < den then
+      if hn : num ≤ den then
+        if hz : (m.map (0 : Nat)).forward.zeroBound = true then
+          some (makePoissonFloatArrayExact m hs num den hd hn hz)
+        else none
+      else none
+    else none
+  else none
 
 end OpenDP
