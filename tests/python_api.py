@@ -1507,6 +1507,23 @@ expanded_lag = iv_pack >> dp.t.then_moments(
 assert direct_lag(iv_units) == expanded_lag(iv_units) == [1.]
 assert direct_lag.map(1) < Fraction(201, 100)
 
+# Signed lag aliases share a single rectangular physical matrix, including
+# its noise. The logical transpose must also transpose contrast coefficients.
+alias_calendar = dp.moment_calendar_domain([(2, 4.), (3, 8.)], slots=2, max_rows=1)
+forward = {"lag": (0, 1, 1)}
+reverse = {"lag": (1, 0, -1)}
+single, _ = _compile_moment_views(alias_calendar, dp.symmetric_distance(),
+    consumers={"forward": [forward]})
+aliased, lag_views = _compile_moment_views(alias_calendar, dp.symmetric_distance(),
+    consumers={"forward": [forward], "reverse": [reverse]})
+alias_data = [[(0, [[1., 2.], [0., 0., 0.]]),
+               (1, [[0., 0.], [3., 4., 5.]])]]
+encoded = aliased(alias_data)
+assert encoded == single(alias_data) == [3., 4., 5., 6., 8., 10.]
+assert aliased.output_domain.size == 6 and aliased.map(1) == single.map(1)
+assert lag_views["reverse"](encoded) == [3., 6., 4., 8., 5., 10.]
+assert lag_views["reverse"].adjoint([1, 2, 3, 4, 5, 6]) == [1, 3, 5, 2, 4, 6]
+
 # A local row toggle touches at most two lag products, even for long calendars.
 long_calendar = dp.moment_calendar_domain([(1, 1.)], slots=32, groups=2, max_rows=64)
 local_lag = dp.t.make_moments(long_calendar, dp.symmetric_distance(),
