@@ -65,7 +65,7 @@ theorem concurrent_fixedRenyiProduct [DecidableEq I]
     delta (fun rest => 1-slack (rosterSlack delta rest))
     fixedRosterCharge ids (fun _ => True) _ (rosterSlack_valid delta ids hd).1 hD
     trivial le_rfl (fun _ _ => tsub_le_self)
-    (fun rest _ j => rosterProduct_ge_one rest _ (fun i => hc i j)) ?_ hcost
+    (fun rest _ j => rosterProduct_ge_one rest _ (fun i => hc i j)) ?_ (fun i _ => hcost i)
   intro rest i next _ h
   unfold fixedRosterCharge at h
   obtain ⟨k,rfl,hk⟩ := fixedSlotCharge_sound _ rest next i h
@@ -90,7 +90,7 @@ theorem concurrent_fixedDPProduct [DecidableEq I]
     (fun rest => 1-slack (rosterSlack delta rest))
     fixedRosterCharge ids (fun _ => True) _ (rosterSlack_valid delta ids hd).1 hD
     trivial le_rfl (fun _ _ => tsub_le_self)
-    (fun rest _ => rosterProduct_ge_one rest cost hc) ?_ hcost
+    (fun rest _ => rosterProduct_ge_one rest cost hc) ?_ (fun i _ => hcost i)
   intro rest i next _ h
   unfold fixedRosterCharge at h
   obtain ⟨k,rfl,hk⟩ := fixedSlotCharge_sound _ rest next i h

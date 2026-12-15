@@ -33,7 +33,7 @@ def InteractiveMeasurement.StrongRenyiCost [Domain D] [Metric K] [MetricSpace D 
 theorem concurrent_accountantCap_strong {orders : Array Numerics.Binary64}
     (caps : Vector Rat orders.size) (delta : Rat)
     (hd0 : 0 ≤ delta) (hd : delta < 1)
-    (child : I → Protocol X Q A) (x y : X) (fallback : A) (reverse : Bool)
+    (child : I → Protocol X Q A) (x y : X) (reverse : Bool)
     (guarantee : I → PrivacyGuarantee)
     (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
       t.fits caps delta = true)
@@ -44,7 +44,7 @@ theorem concurrent_accountantCap_strong {orders : Array Numerics.Binary64}
       (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
       (RenyiCoreHolds (tableCurve orders (renyiCapTable orders caps).values)) := by
   have h := concurrent_optionalAccountantRenyiFilter caps delta hd0 hd child x y
-    fallback reverse guarantee hinit hcost
+    reverse guarantee hinit hcost
   have hn (i : Fin orders.size) : 0 ≤ caps[i.val] := by
     let t : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
     have ht : (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t := by
@@ -87,7 +87,7 @@ noncomputable def makeConcurrentRDPPrivacyFilter (domain : D) (metric : K)
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) (delta : Rat)
     (hd0 : 0 ≤ delta) (hd : delta < 1)
-    (child : I → Protocol (ValidInput domain) Q A) (fallback : A)
+    (child : I → Protocol (ValidInput domain) Q A)
     (guarantee : I → PrivacyGuarantee)
     (hinit : ∀ reverse t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
       t.fits caps delta = true)
@@ -106,9 +106,9 @@ noncomputable def makeConcurrentRDPPrivacyFilter (domain : D) (metric : K)
     (fun d => exactRDPFilterMap orders caps covers d delta) (fun _ => rfl) (by
       intro x y hxy
       have hh := hcost x y hxy
-      have hf := concurrent_accountantCap_strong caps delta hd0 hd child x y fallback false
+      have hf := concurrent_accountantCap_strong caps delta hd0 hd child x y false
         guarantee (hinit false) (fun i t ht hfit => hh i t false ht hfit)
-      have hr := concurrent_accountantCap_strong caps delta hd0 hd child y x fallback true
+      have hr := concurrent_accountantCap_strong caps delta hd0 hd child y x true
         guarantee (hinit true) (fun i t ht hfit => hh i t true ht hfit)
       intro analyst n
       have hF := Protocol.StrongMixture.view _ x y delta _ hf analyst n
@@ -127,7 +127,7 @@ noncomputable def makeConcurrentRDPPrivacyFilter (domain : D) (metric : K)
     subst t
     have hh := hcost x y (hcover d x.val y.val hcov hxy)
     have h := concurrent_accountantCap_strong caps delta hd0 hd child
-      (if reverse then y else x) (if reverse then x else y) fallback reverse
+      (if reverse then y else x) (if reverse then x else y) reverse
       guarantee (hinit reverse) (fun i t ht hfit => hh i t reverse ht hfit)
     refine Protocol.StrongMixture.imp _ _ _ delta _ _ h ?_
     exact fun u v _ _ hcore => cap.core_gridBound u v hcore hfinite
@@ -144,13 +144,13 @@ noncomputable def makeConcurrentRDPFamilyFilter (domain : D) (metric : K)
     (hd0 : 0 ≤ delta) (hd : delta < 1)
     (family : I → {m : InteractiveMeasurement D K Q A // m.StrongRenyiCost orders})
     (hspace : ∀ i, (family i).val.inputDomain = domain ∧ (family i).val.inputMetric = metric)
-    (fallback : A)
+   
     (hinit : ∀ reverse t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
       t.fits caps delta = true) :
     {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
       m.StrongRenyiCost orders} :=
   makeConcurrentRDPPrivacyFilter domain metric hc dIn covers hcover orders caps delta hd0 hd
-    (fun i => (family i).val.protocolOn domain (hspace i).1) fallback
+    (fun i => (family i).val.protocolOn domain (hspace i).1)
     (fun i => ((family i).val.map dIn).getD (PrivacyGuarantee.symmetric {})) hinit
     (by
       intro x y hxy i t reverse ht hfit
