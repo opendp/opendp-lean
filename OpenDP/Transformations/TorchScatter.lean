@@ -430,6 +430,88 @@ theorem momentLagToggle_energy_le {p q : Nat} (n lag slot : Nat)
     (((List.range n).map (fun j => x j a*y (j+lag) b-x' j a*y' (j+lag) b)).sum)^2)] at h
   simpa only [mul_assoc] using h
 
+/-- The ideal positive-lag block, in the same orientation and order
+    as the native contraction. -/
+def momentCalendarLagExact (d : MomentCalendarDomain)
+    (left right : Fin d.row.fields.size) (lag : Nat) (zero : Array FloatArray)
+    (xs : List (Nat × Array FloatArray))
+    (a : Fin (d.row.fields[left.val]'left.isLt).width)
+    (b : Fin (d.row.fields[right.val]'right.isLt).width) : Rat :=
+  ((List.range (d.slots-lag)).map fun j =>
+    momentRowRat (momentField (momentCalendarSlot zero xs j) left.val) a.val *
+      momentRowRat (momentField (momentCalendarSlot zero xs (j+lag)) right.val) b.val).sum
+
+/-- Connect the local edit envelope to the actual calendar statistic.
+    Zero padding must be numerically zero, not merely a domain member. -/
+theorem momentCalendarLagCons_energy_le (d : MomentCalendarDomain)
+    (left right : Fin d.row.fields.size) (lag : Nat)
+    (zero : Array FloatArray) (hz : Domain.member d.row zero)
+    (hzL : ∀ a : Fin (d.row.fields[left.val]'left.isLt).width,
+      momentRowRat (momentField zero left.val) a.val = 0)
+    (hzR : ∀ b : Fin (d.row.fields[right.val]'right.isLt).width,
+      momentRowRat (momentField zero right.val) b.val = 0)
+    (r : Nat × Array FloatArray) (xs : List (Nat × Array FloatArray))
+    (hr : Domain.member d (r::xs)) :
+    (∑ a, ∑ b, (momentCalendarLagExact d left right lag zero (r::xs) a b -
+      momentCalendarLagExact d left right lag zero xs a b)^2) ≤
+        (2*(d.row.fields[left.val]'left.isLt).radius*
+          (d.row.fields[right.val]'right.isLt).radius)^2 := by
+  let p := (d.row.fields[left.val]'left.isLt).width
+  let q := (d.row.fields[right.val]'right.isLt).width
+  let L := (d.row.fields[left.val]'left.isLt).radius
+  let R := (d.row.fields[right.val]'right.isLt).radius
+  let f (zs : List (Nat × Array FloatArray)) (j : Nat) (a : Fin p) :=
+    momentRowRat (momentField (momentCalendarSlot zero zs j) left.val) a.val
+  let g (zs : List (Nat × Array FloatArray)) (j : Nat) (b : Fin q) :=
+    momentRowRat (momentField (momentCalendarSlot zero zs j) right.val) b.val
+  have hx : Domain.member d xs := fun x h => hr x (by simp [h])
+  have hf (zs : List (Nat × Array FloatArray)) (hs : Domain.member d zs) (j : Nat) :
+      (∑ a : Fin p, (f zs j a)^2) ≤ L^2 := by
+    have h := (momentCalendarSlot_member d zero hz zs hs j).2 left
+    exact (by
+      have he := h.2.2.2.1
+      rw [List.sum_ofFn] at he
+      exact he)
+  have hg (zs : List (Nat × Array FloatArray)) (hs : Domain.member d zs) (j : Nat) :
+      (∑ b : Fin q, (g zs j b)^2) ≤ R^2 := by
+    have h := (momentCalendarSlot_member d zero hz zs hs j).2 right
+    have he := h.2.2.2.1
+    rw [List.sum_ofFn] at he
+    exact he
+  have hsame (j : Nat) (hj : j ≠ r.1) :
+      f (r::xs) j = f xs j ∧ g (r::xs) j = g xs j := by
+    simp only [f,g,momentCalendarSlot,momentCalendarSelect_cons_ne r xs j (Ne.symm hj),and_self]
+  have hempty (zs : List (Nat × Array FloatArray))
+      (h : momentCalendarSelect zs r.1 = none) :
+      f zs r.1 = 0 ∧ g zs r.1 = 0 := by
+    constructor
+    · funext a
+      simpa [f,momentCalendarSlot,h] using hzL a
+    · funext b
+      simpa [g,momentCalendarSlot,h] using hzR b
+  have htoggle : (f (r::xs) r.1 = 0 ∧ g (r::xs) r.1 = 0) ∨
+      (f xs r.1 = 0 ∧ g xs r.1 = 0) :=
+    (momentCalendarSelect_cons_empty r xs).imp (hempty (r::xs)) (hempty xs)
+  have he := momentLagToggle_energy_le (d.slots-lag) lag r.1
+    (f (r::xs)) (f xs) (g (r::xs)) (g xs) L R
+    (hz.2 left).2.1 (hz.2 right).2.1
+    (hf (r::xs) hr) (hf xs hx) (hg (r::xs) hr) (hg xs hx) hsame htoggle
+  have hsum (a : Fin p) (b : Fin q) (js : List Nat) :
+      (js.map (fun j => f (r::xs) j a*g (r::xs) (j+lag) b)).sum -
+        (js.map (fun j => f xs j a*g xs (j+lag) b)).sum =
+        (js.map (fun j => f (r::xs) j a*g (r::xs) (j+lag) b -
+          f xs j a*g xs (j+lag) b)).sum := by
+    induction js with
+    | nil => simp
+    | cons j js ih =>
+      simp only [List.map_cons,List.sum_cons,← ih]
+      ring
+  change (∑ a : Fin p, ∑ b : Fin q,
+    (((List.range (d.slots-lag)).map (fun j => f (r::xs) j a*g (r::xs) (j+lag) b)).sum -
+      ((List.range (d.slots-lag)).map (fun j => f xs j a*g xs (j+lag) b)).sum)^2) ≤ _
+  simp only [hsum]
+  exact he
+
 /-- Both centered modes use one trace certificate and one dataset reduction. -/
 def certifyCalendarCentered? (d : MomentCalendarDomain)
     (fields : List (Fin d.row.fields.size)) : Option (CertifiedUnitBlock d) := do
