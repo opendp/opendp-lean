@@ -3,3 +3,5 @@ from ._backend import IntDomain, FloatDomain, BoolDomain, VectorDomain, Nat, int
 from ._backend import UserDomain, user_domain
 
 from ._backend import MomentDatasetDomain, moments_domain
+
+from ._backend import MomentCalendarDomain, moment_calendar_domain

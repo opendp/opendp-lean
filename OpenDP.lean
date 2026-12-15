@@ -617,4 +617,14 @@ def ffiMakeMoments (s : PackedSpace) (requests : Value) : Option Packed := do
     return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none
 
+/-- Verified whole-unit packing feeds the ordinary moment compiler. -/
+@[export odp_lean_make_calendar_pack]
+def ffiMakeCalendarPack (s : PackedSpace) : Option Packed := do
+  match s with
+  | ⟨⟨.momentCalendar,.symmetric⟩,d,_,_⟩ =>
+    if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
+    let t ← makeMomentCalendar? d.vector.elementDomain d.maxRows d.vector.size.isSome
+    return packTransformation ⟨.momentCalendar,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t
+  | _ => none
+
 end OpenDP.Dynamic
