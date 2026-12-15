@@ -326,10 +326,8 @@ theorem momentCentered_sum {p : Nat} (f : Bool → Fin p → Fin p → Rat) :
     momentProduct_sum (f false),momentProduct_sum (f true)]
 
 /-- Both centered modes use one trace certificate and one dataset reduction. -/
-def makeCalendarCenteredMoments? (d : MomentCalendarDomain) (n : Nat)
-    (field : Fin d.row.fields.size) (fixed : Bool := false) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentCalendarDomain) SymmetricDistance
-      FloatArrayDomain (L2Distance Rat)) := do
+def certifyCalendarCentered? (d : MomentCalendarDomain)
+    (field : Fin d.row.fields.size) : Option (CertifiedUnitBlock d) := do
   let p := (d.row.fields[field.val]'field.isLt).width
   let R := (d.row.fields[field.val]'field.isLt).radius
   let row (xs : Array FloatArray) (i : Fin p) :=
@@ -430,8 +428,9 @@ def makeCalendarCenteredMoments? (d : MomentCalendarDomain) (n : Nat)
               rw [torchMoments_eq]
               unfold nativeMoments nativeMomentCoordinate
               simp only [List.foldl_map,coord,torchCenteredGram]
-            makeBoundedMoments? d n fixed coord ideal budget hrow
-              (some ⟨C^2,hnorm⟩) (some ⟨2*C^2,hdiam⟩) ⟨compute,hcompute⟩
+            some (CertifiedUnitBlock.ofFn
+              (fun i => ⟨fun xs => coord xs i,fun xs => ideal xs i,budget i,
+                fun xs hx => hrow xs hx i⟩) (C^2) (2*C^2) hnorm hdiam compute hcompute)
         else none
     else none
   else none
