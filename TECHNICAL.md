@@ -293,8 +293,12 @@ all orders in the selected table simultaneously. A per-transcript
 privacy bound alone is not the premise of these proofs. Verified leaves
 and the typed concurrent filters supply these witnesses; exact
 certificates use the original protocol as the good protocol. Foreign
-interactive measurements are trusted to meet the applicable premise;
-native admission checks only their public accounting coordinates.
+interactive measurements assert ordinary transcript privacy, so their
+native maps retain only zero-slack DP, zCDP and RDP certificates.
+Profile and GDP fields remain available for reporting, not admission.
+Positive-slack foreign interactive certificates are not used for native
+accounting; this restriction also applies after pairing or preprocessing.
+Foreign one-shot measurements retain their approximate certificates.
 
 The protocol's privacy
 guarantees concern logical interaction, not timing or overlapping calls

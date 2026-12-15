@@ -2051,8 +2051,9 @@ private def makeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCall
     map := fun d => do
       let x : Value := .mk input.kind.distance (cast input.kind.distance_eq d)
       if !x.validDistance input.kind.metric then throw .invalidDistance
-      let some g := map x | throw .callback
-      g.read .guarantee
+      let some v := map x | throw .callback
+      let g : PrivacyGuarantee ← v.read .guarantee
+      return if interactive then g.exactAccounting else g
     },interactive⟩
 
 @[no_expose, export odp_lean_make_extrinsic_measurement]
@@ -2061,8 +2062,9 @@ def ffiMakeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
   makeExtrinsicMeasurement input eval map false
 
 /-- The supplied map must cover the whole adaptive transcript. Native
-    composition reserves this child as interactive, never as a one-shot
-    release. No claim about the foreign transition is proved here. -/
+    accounting retains only zero-slack certificates from a foreign
+    interactive map, since positive slack needs a stronger protocol
+    witness. No claim about the foreign transition is proved here. -/
 @[no_expose, export odp_lean_make_extrinsic_queryable_measurement]
 def ffiMakeExtrinsicQueryableMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
     (map : ForeignCallback) : PackedMeasurement :=

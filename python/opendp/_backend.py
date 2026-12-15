@@ -1381,7 +1381,9 @@ def make_user_measurement(input_domain, input_metric, function, privacy_map, *, 
     Invocations must use independent randomness, have no private side effects,
     and fail only in a data-independent manner. TO selects a native release
     carrier. If TO is UserQueryable, the map must bound the entire adaptive
-    transcript, not just creation or any single answer. Trusted constructors
+    transcript, not just creation or any single answer. Only zero-slack
+    DP, zCDP and RDP certificates are retained for native accounting of
+    foreign interactive measurements. Trusted constructors
     invoked by either callback require their own construction-time opt-in.
     """
     return _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map,
