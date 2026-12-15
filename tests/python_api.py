@@ -1546,6 +1546,13 @@ assert local_lag(local_rows) == [2.]
 assert local_lag(local_rows + [(0, (1, [[-1.]]))]) == [0.]
 assert local_lag.map(1) < Fraction(201, 100)
 
+# Zero lag is a single incident cross-product, including duplicate suppression.
+lag_zero = dp.t.make_moments(long_calendar, dp.symmetric_distance(),
+    requests=[{"lag": (0, 0, 0)}])
+assert lag_zero(local_rows) == [3.]
+assert lag_zero(local_rows + [(0, (1, [[-1.]]))]) == [2.]
+assert lag_zero.map(1) < Fraction(101, 100)
+
 # Centered scatter also has a length-independent row-edit map, including
 # when an inserted duplicate suppresses a previously occupied slot.
 local_centered = dp.t.make_moments(long_calendar, dp.symmetric_distance(),
