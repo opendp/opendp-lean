@@ -29,7 +29,7 @@ theorem finiteMomentVector_close {n : Nat} (x y : Fin n → Float)
           (WithLp.toLp 2 (fun i => (b i : ℝ)) : EuclideanSpace ℝ (Fin n))‖ ≤ (R : ℝ)) :
     floatVectorClose 2 (List.ofFn x) (List.ofFn y) R := by
   have hrad (i : Fin n) : floatCoordinateRadius (x i) (y i) = some |a i - b i| := by
-    unfold floatCoordinateRadius
+    rw [floatCoordinateRadius_eq]
     change (match decodeFloat (x i), decodeFloat (y i) with
       | some a, some b => some |a-b|
       | none, none => if FloatCarrier.encode (x i) = FloatCarrier.encode (y i) then some 0 else none

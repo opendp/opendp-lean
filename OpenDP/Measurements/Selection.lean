@@ -632,20 +632,20 @@ theorem floatScoreChange_units [FloatCarrier A]
       change none = decodeLocation x at hx
       change none = decodeLocation y at hy
       have he : FloatCarrier.encode x = FloatCarrier.encode y := by
-        simpa [floatCoordinateRadius,← hx,← hy] using h
+        simpa [floatCoordinateRadius_eq,← hx,← hy] using h
       simp [floatScoreUnits,he,floatScoreChange,← hx,← hy]
     | some v =>
       simp only [ex,ey] at hx hy
       change none = decodeLocation x at hx
       change some ((v : Rat)*Numerics.scoreUnit) = decodeLocation y at hy
-      simp [floatCoordinateRadius,← hx,← hy] at h
+      simp [floatCoordinateRadius_eq,← hx,← hy] at h
   | some u =>
     cases ey : Numerics.modelScoreUnits (FloatCarrier.encode y) with
     | none =>
       simp only [ex,ey] at hx hy
       change some ((u : Rat)*Numerics.scoreUnit) = decodeLocation x at hx
       change none = decodeLocation y at hy
-      simp [floatCoordinateRadius,← hx,← hy] at h
+      simp [floatCoordinateRadius_eq,← hx,← hy] at h
     | some v =>
       simp only [ex,ey] at hx hy
       change some ((u : Rat)*Numerics.scoreUnit) = decodeLocation x at hx

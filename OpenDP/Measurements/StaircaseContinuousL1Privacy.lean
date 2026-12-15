@@ -56,7 +56,7 @@ private theorem floatL1Observation_shift [FloatCarrier A] (scale : Rat) (hs : sc
     (z : Model (FloatCarrier.format (A := A)).val) (u : ℝ) :
     floatL1Observation scale a z u =
       floatL1Observation scale b z (u+((floatScoreChange a b / scale : Rat) : ℝ)) := by
-  unfold floatCoordinateRadius at hc
+  rw [floatCoordinateRadius_eq] at hc
   cases ha : decodeLocation a <;> cases hb : decodeLocation b
   · simp only [ha,hb] at hc
     split at hc
@@ -75,8 +75,9 @@ private theorem floatL1Observation_shift [FloatCarrier A] (scale : Rat) (hs : sc
 private theorem scoreCost_abs [FloatCarrier A] (a b : A)
     (hc : (floatCoordinateRadius a b).isSome = true) :
     |floatScoreChange a b| = floatCoordinateCost a b := by
-  unfold floatCoordinateRadius at hc
-  unfold floatScoreChange floatCoordinateCost floatCoordinateRadius
+  rw [floatCoordinateRadius_eq] at hc
+  unfold floatScoreChange floatCoordinateCost
+  rw [floatCoordinateRadius_eq]
   cases ha : decodeLocation a <;> cases hb : decodeLocation b
   · simp only [ha,hb] at hc
     split at hc

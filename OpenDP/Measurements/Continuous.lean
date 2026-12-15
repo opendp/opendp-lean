@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Measurements.ZeroScale
+public import OpenDP.Measurements.Independent
 public import OpenDP.Samplers.ContinuousGaussian
 
 @[expose] public section
@@ -90,19 +91,27 @@ def makeContinuousGaussianFloat (domain : RatDomain) (metric : RatAbsoluteDistan
   | some s =>
     noiseAtScale s (fun _ => makeZeroRat domain metric) (makeContinuousGaussian domain metric s)
 
-/-- The same scalar sampler serves rational and ordinary floating-point
-    locations. Infinities remain fixed under additive noise. -/
-def floatRelease [FloatCarrier A] (gaussian : Bool) (scale : Rat) (x : A) : Sampler (Model (FloatCarrier.format (A := A)).val) :=
-  match decodeLocation x with
-  | some a => Sampler.continuousRelease (FloatCarrier.format (A := A)) gaussian a scale
-  | none => Sampler.pure (FloatCarrier.encode x)
+/-- Additive noise acts on exact finite locations; nonfinite encodings stay fixed. -/
+def floatLocationRelease (gaussian : Bool) (scale : Rat) (x : FloatLocation fmt) :
+    Sampler (Model fmt.val) :=
+  match x with
+  | .inl a => Sampler.continuousRelease fmt gaussian a scale
+  | .inr word => Sampler.pure word
+
+theorem floatLocationRelease_normalized (gaussian : Bool) (scale : Rat)
+    (hs : 0 < scale) (x : FloatLocation fmt) :
+    (floatLocationRelease gaussian scale x).Normalized := by
+  cases x with
+  | inl a => exact Sampler.continuousRelease_normalized fmt gaussian a scale (ne_of_gt hs)
+  | inr word => exact Sampler.pure_normalized _
+
+def floatRelease [FloatCarrier A] (gaussian : Bool) (scale : Rat) (x : A) :
+    Sampler (Model (FloatCarrier.format (A := A)).val) :=
+  floatLocationRelease gaussian scale (floatLocation x)
 
 theorem floatRelease_normalized [FloatCarrier A] (gaussian : Bool) (scale : Rat)
-    (hs : 0 < scale) (x : A) : (floatRelease gaussian scale x).Normalized := by
-  unfold floatRelease
-  split
-  · exact Sampler.continuousRelease_normalized (FloatCarrier.format (A := A)) _ _ _ (ne_of_gt hs)
-  · exact Sampler.pure_normalized _
+    (hs : 0 < scale) (x : A) : (floatRelease gaussian scale x).Normalized :=
+  floatLocationRelease_normalized gaussian scale hs (floatLocation x)
 
 def continuousFloatMap [ExactRatCast Q] (gaussian : Bool) (scale : Rat) (d : Q) :
     PrivacyGuarantee :=
@@ -112,65 +121,78 @@ def continuousFloatMap [ExactRatCast Q] (gaussian : Bool) (scale : Rat) (d : Q) 
     if gaussian then .zCDP (q^2/(2*scale^2))
     else .pureDP (Numerics.roundUp (q/scale))
 
-theorem same_pure_zCDP (a : B) (rho : Rat) (hr : 0 ≤ rho) :
-    ZCDP.Holds rho (Sampler.pure a).law (Sampler.pure a).law := by
-  classical
-  refine ⟨hr,fun z => ⟨ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
-    ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
-  intro alpha ha
-  have he : (∑' z : B,
-      (Sampler.pure a).law z ^ alpha * (Sampler.pure a).law z ^ (1-alpha)) = 1 := by
-    rw [tsum_eq_single a]
-    · simp [Sampler.law_pure]
-    · intro b hb
-      simp [Sampler.law_pure, hb, ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
-  rw [he,← ENNReal.ofReal_one]
-  apply ENNReal.ofReal_le_ofReal
-  calc
-    (1 : ℝ) = Real.exp 0 := Real.exp_zero.symm
-    _ ≤ Real.exp ((rho : ℝ)*alpha*(alpha-1)) :=
-      Real.exp_le_exp.mpr (mul_nonneg (mul_nonneg (by exact_mod_cast hr) (by linarith)) (by linarith))
+theorem floatLocationRelease_point (scale : Rat) (hs : 0 < scale)
+    (x y : FloatLocation fmt) (d : Rat) (h : floatLocationDistance x y = some d)
+    (z : Model fmt.val) :
+    (floatLocationRelease false scale x).law z ≤
+      ENNReal.ofReal (Real.exp ((d / scale : Rat) : ℝ)) *
+        (floatLocationRelease false scale y).law z := by
+  cases x with
+  | inl a =>
+    cases y with
+    | inl b =>
+      have he : |a-b| = d := Option.some.inj h
+      subst d
+      have hp := Sampler.continuousLaplace_point fmt a b scale (ne_of_gt hs) z
+      rw [abs_div,abs_of_pos (by exact_mod_cast hs : 0 < (scale : ℝ))] at hp
+      simpa [floatLocationRelease] using hp
+    | inr b => simp [floatLocationDistance] at h
+  | inr a =>
+    cases y with
+    | inl b => simp [floatLocationDistance] at h
+    | inr b =>
+      by_cases he : a = b
+      · subst b
+        simp [floatLocationDistance] at h
+        subst d
+        simp [floatLocationRelease]
+      · simp [floatLocationDistance,he] at h
+
+theorem floatLocationRelease_zCDP (scale : Rat) (hs : 0 < scale)
+    (x y : FloatLocation fmt) (d : Rat) (h : floatLocationDistance x y = some d) :
+    ZCDP.Holds (d ^ 2 / (2*scale^2))
+      (floatLocationRelease true scale x).law (floatLocationRelease true scale y).law := by
+  cases x with
+  | inl a =>
+    cases y with
+    | inl b =>
+      have he : |a-b| = d := Option.some.inj h
+      subst d
+      simpa [floatLocationRelease,sq_abs] using
+        Sampler.continuousGaussian_zCDP fmt a b scale (ne_of_gt hs)
+    | inr b => simp [floatLocationDistance] at h
+  | inr a =>
+    cases y with
+    | inl b => simp [floatLocationDistance] at h
+    | inr b =>
+      by_cases he : a = b
+      · subst b
+        simp [floatLocationDistance] at h
+        subst d
+        exact ZCDP.pure_self _ _ (by positivity)
+      · simp [floatLocationDistance,he] at h
 
 theorem floatCoordinate_point [FloatCarrier A] (scale : Rat) (hs : 0 < scale)
-    (a b : A) (h : (floatCoordinateRadius a b).isSome = true) (z : Model (FloatCarrier.format (A := A)).val) :
+    (a b : A) (h : (floatCoordinateRadius a b).isSome = true)
+    (z : Model (FloatCarrier.format (A := A)).val) :
     (floatRelease false scale a).law z ≤
       ENNReal.ofReal (Real.exp ((floatCoordinateCost a b / scale : Rat) : ℝ)) *
         (floatRelease false scale b).law z := by
-  unfold floatCoordinateRadius at h
-  cases ha : decodeLocation a <;> cases hb : decodeLocation b
-  · simp only [ha,hb] at h
-    split at h
-    next he =>
-      simp [floatRelease,ha,hb,he,floatCoordinateCost,floatCoordinateRadius]
-    next => contradiction
-  · simp [ha,hb] at h
-  · simp [ha,hb] at h
-  · rename_i x y
-    have hp := Sampler.continuousLaplace_point (FloatCarrier.format (A := A)) x y scale (ne_of_gt hs) z
-    have hs' : 0 < (scale : ℝ) := by exact_mod_cast hs
-    simp only [floatRelease,ha,hb,floatCoordinateCost,floatCoordinateRadius,Option.getD_some]
-    push_cast
-    rw [abs_div,abs_of_pos hs'] at hp
-    exact hp
+  cases hd : floatCoordinateRadius a b with
+  | none => simp [hd] at h
+  | some d =>
+    simpa only [floatCoordinateCost,hd,Option.getD_some,floatRelease] using
+      floatLocationRelease_point scale hs (floatLocation a) (floatLocation b) d hd z
 
 theorem floatCoordinate_zCDP [FloatCarrier A] (scale : Rat) (hs : 0 < scale)
     (a b : A) (h : (floatCoordinateRadius a b).isSome = true) :
     ZCDP.Holds (floatCoordinateCost a b ^ 2 / (2*scale^2))
       (floatRelease true scale a).law (floatRelease true scale b).law := by
-  unfold floatCoordinateRadius at h
-  cases ha : decodeLocation a <;> cases hb : decodeLocation b
-  · simp only [ha,hb] at h
-    split at h
-    next he =>
-      simp only [floatRelease,ha,hb,he,floatCoordinateCost,floatCoordinateRadius,ite_true,
-        Option.getD_some]
-      exact same_pure_zCDP _ _ (by positivity)
-    next => contradiction
-  · simp [ha,hb] at h
-  · simp [ha,hb] at h
-  · rename_i x y
-    simp only [floatRelease,ha,hb,floatCoordinateCost,floatCoordinateRadius,Option.getD_some, sq_abs]
-    exact Sampler.continuousGaussian_zCDP (FloatCarrier.format (A := A)) x y scale (ne_of_gt hs)
+  cases hd : floatCoordinateRadius a b with
+  | none => simp [hd] at h
+  | some d =>
+    simpa only [floatCoordinateCost,hd,Option.getD_some,floatRelease] using
+      floatLocationRelease_zCDP scale hs (floatLocation a) (floatLocation b) d hd
 
 /-- Scalar and vector mechanisms use the same exact coordinate bounds. -/
 theorem continuousFloatMap_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool) (scale : Rat)
@@ -211,10 +233,7 @@ theorem continuousFloatMap_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : B
         have hcost := floatCoordinate_zCDP scale hs a b hc
         apply ZCDP.weaken _ _ _ _ hcost
         apply div_le_div_of_nonneg_right _ (by positivity)
-        have hn : 0 ≤ floatCoordinateCost a b := by
-          unfold floatCoordinateCost floatCoordinateRadius
-          cases decodeLocation a <;> cases decodeLocation b <;> simp
-          split <;> simp
+        have hn : 0 ≤ floatCoordinateCost a b := floatCoordinateRadius_nonneg a b
         nlinarith
       exact PrivacyGuarantee.zCDP_sound _ _ _ (bound x y hc hr) (bound y x hcr hrr)
 

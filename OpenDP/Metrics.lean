@@ -127,18 +127,58 @@ instance [ExactRatCast Q] : MetricSpace RatDomain (AbsoluteDistance Q) where
   covers a b := ⟨radiusCovers a b, fun h _ _ (x y : Rat) hc =>
     radiusCovers_weaken h (fun q => |x-y| ≤ q) (fun _ _ hle _ hp => hp.trans hle) hc⟩
 
+/-- Finite locations use exact rationals, with the two zero encodings
+    identified. Nonfinite locations retain their original representation,
+    since a finite distance requires equality at such coordinates. -/
+abbrev FloatLocation (fmt : Numerics.ReleaseFormat) := Sum Rat (FloatLib.Floats.Formats.BinaryInterchange.Model fmt.val)
+
+instance : Zero (FloatLocation fmt) := ⟨Sum.inl 0⟩
+
+def floatLocation [FloatCarrier A] (x : A) : FloatLocation (FloatCarrier.format (A := A)) :=
+  match decodeLocation x with
+  | some q => .inl q
+  | none => .inr (FloatCarrier.encode x)
+
+def floatLocationDistance (x y : FloatLocation fmt) : Option Rat :=
+  match x,y with
+  | .inl a,.inl b => some |a-b|
+  | .inr a,.inr b => if a = b then some 0 else none
+  | _,_ => none
+
+theorem floatLocationDistance_comm (x y : FloatLocation fmt) :
+    floatLocationDistance x y = floatLocationDistance y x := by
+  cases x <;> cases y <;> simp [floatLocationDistance,abs_sub_comm,eq_comm]
+
+theorem floatLocationDistance_zero (x y : FloatLocation fmt) :
+    floatLocationDistance x y = some 0 ↔ x = y := by
+  cases x <;> cases y <;> simp [floatLocationDistance,abs_eq_zero,sub_eq_zero]
+
+theorem floatLocationDistance_nonneg (x y : FloatLocation fmt) :
+    0 ≤ (floatLocationDistance x y).getD 0 := by
+  cases x <;> cases y <;> simp [floatLocationDistance]
+  split <;> simp
+
 /-- A finite distance can compare non-finite coordinates only when their
     encodings agree. A shared infinity contributes zero distance. -/
 def floatCoordinateRadius [FloatCarrier A] (x y : A) : Option Rat :=
-  match decodeLocation x, decodeLocation y with
-  | some a, some b => some |a-b|
-  | none, none => if FloatCarrier.encode x = FloatCarrier.encode y then some 0 else none
-  | _, _ => none
+  floatLocationDistance (floatLocation x) (floatLocation y)
+
+theorem floatCoordinateRadius_eq [FloatCarrier A] (x y : A) :
+    floatCoordinateRadius x y =
+      match decodeLocation x, decodeLocation y with
+      | some a, some b => some |a-b|
+      | none, none => if FloatCarrier.encode x = FloatCarrier.encode y then some 0 else none
+      | _, _ => none := by
+  unfold floatCoordinateRadius floatLocation
+  cases decodeLocation x <;> cases decodeLocation y <;> rfl
 
 theorem floatCoordinateRadius_comm [FloatCarrier A] (x y : A) :
-    floatCoordinateRadius x y = floatCoordinateRadius y x := by
-  unfold floatCoordinateRadius
-  cases decodeLocation x <;> cases decodeLocation y <;> simp [eq_comm,abs_sub_comm]
+    floatCoordinateRadius x y = floatCoordinateRadius y x :=
+  floatLocationDistance_comm _ _
+
+theorem floatCoordinateRadius_nonneg [FloatCarrier A] (x y : A) :
+    0 ≤ (floatCoordinateRadius x y).getD 0 :=
+  floatLocationDistance_nonneg _ _
 
 def floatCoordinateCost [FloatCarrier A] (x y : A) : Rat :=
   (floatCoordinateRadius x y).getD 0
@@ -1418,13 +1458,9 @@ instance [Domain K] [LE A] [IntegerCarrier A]
     classical
     exact partitionCovers_sound h hc⟩
 
-/-- Compare absent coordinates to zero. Shared exceptional encodings use
-    the same semantics as the existing floating-point vector metrics. -/
+/-- Missing entries have the same location as an explicit finite zero. -/
 def floatMapCost [FloatCarrier A] (x y : Option A) : Option Rat :=
-  match x, y with
-  | some a, some b => floatCoordinateRadius a b
-  | some a, none | none, some a => (decodeLocation a).map abs
-  | none, none => some 0
+  floatLocationDistance ((x.map floatLocation).getD 0) ((y.map floatLocation).getD 0)
 
 def floatMapClose [DecidableEq K] [FloatCarrier A] [ExactRatCast Q]
     (power : Nat) (xs ys : List (K × A)) (d : Nat × Q × Q) : Prop :=

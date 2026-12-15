@@ -56,7 +56,7 @@ theorem floatUniformCubeCoordinate_point [FloatCarrier A] (R S : Rat) (hR : 0 < 
   have hSpos := hR.trans_le hS
   have hR' : 0 < (R : ℝ) := by exact_mod_cast hR
   have hS' : (R : ℝ) ≤ S := by exact_mod_cast hS
-  unfold floatCoordinateRadius at hc
+  rw [floatCoordinateRadius_eq] at hc
   cases ha : decodeLocation a <;> cases hb : decodeLocation b
   · simp only [ha,hb] at hc
     split at hc
