@@ -53,22 +53,20 @@ theorem thresholdOutput_suppression (p : Sampler A) (hp : p.Normalized)
       _ = 1 := hp
   exact tsub_le_iff_right.mpr (by rw [add_comm, hs])
 
-/-- Sample each entry independently and drop suppressed entries. The order
-    of the supplied list is preserved; the public map release sorts first. -/
+/-- Attach public indices to retained coordinates. This is a single
+    common postprocessing function for both aligned releases. -/
+def thresholdAttach (keys : List K) (zs : List (Option B)) : List (K × B) :=
+  (keys.zip zs).filterMap (fun (k,z) => z.map (fun v => (k,v)))
+
+/-- Sample in input order, then attach the keys of retained coordinates. -/
 def thresholdEntries (noise : A → Sampler (Option B)) (xs : List (K × A)) :
     Sampler (List (K × B)) :=
-  Sampler.map (List.filterMap id) (vectorNoise
-    (fun kv => Sampler.map (fun z => z.map (fun v => (kv.1,v))) (noise kv.2)) xs)
+  Sampler.map (thresholdAttach (xs.map Prod.fst)) (vectorNoise (noise ∘ Prod.snd) xs)
 
 theorem thresholdEntries_normalized (noise : A → Sampler (Option B))
     (hn : ∀ x, (noise x).Normalized) (xs : List (K × A)) :
-    (thresholdEntries noise xs).Normalized := by
-  unfold thresholdEntries
-  apply Sampler.map_normalized
-  apply vectorNoise_normalized
-  intro kv
-  exact Sampler.map_normalized (fun z : Option B => z.map (fun v => (kv.1,v)))
-    (noise kv.2) (hn kv.2)
+    (thresholdEntries noise xs).Normalized :=
+  Sampler.map_normalized _ _ (vectorNoise_normalized (noise ∘ Prod.snd) (fun kv => hn kv.2) xs)
 
 private theorem thresholdEntries_run_cons (noise : A → Sampler (Option B))
     (x : K × A) (xs : List (K × A)) (c : Compact.Cursor) :
@@ -77,47 +75,23 @@ private theorem thresholdEntries_run_cons (noise : A → Sampler (Option B))
         ((thresholdEntries noise xs).run d).map (fun (ys,e) =>
           ((match v with | none => ys | some z => (x.1,z)::ys),e))) := by
   simp only [thresholdEntries,vectorNoise,Sampler.map,Sampler.run_bind,
-    Sampler.traverse_run_cons,Sampler.pair,Sampler.run_pure]
+    Sampler.traverse_run_cons,Sampler.pair,Sampler.run_pure,Function.comp_apply,List.map_cons]
   cases h : (noise x.2).run c with
   | none => rfl
-  | some z =>
-    obtain ⟨v,d⟩ := z
-    cases ht : (Sampler.traverse
-      (fun kv : K × A => (noise kv.2).bind fun z => Sampler.pure (z.map (fun v => (kv.1,v)))) xs).run d with
+  | some w =>
+    obtain ⟨z,d⟩ := w
+    cases ht : (Sampler.traverse (noise ∘ Prod.snd) xs).run d with
     | none => simp [ht]
     | some w =>
-      obtain ⟨ys,e⟩ := w
-      cases v <;> simp [ht]
-
-/-- Attach public indices to retained coordinates. This is a single
-    common postprocessing function for both aligned releases. -/
-def thresholdAttach (keys : List K) (zs : List (Option B)) : List (K × B) :=
-  (keys.zip zs).filterMap (fun (k,z) => z.map (fun v => (k,v)))
+      obtain ⟨zs,e⟩ := w
+      cases z <;> simp [ht,thresholdAttach]
 
 theorem thresholdEntries_attach_run (noise : A → Sampler (Option B))
     (keys : List K) (value : K → A) (c : Compact.Cursor) :
     (thresholdEntries noise (keys.map (fun k => (k,value k)))).run c =
       (Sampler.map (thresholdAttach keys) (vectorNoise (noise ∘ value) keys)).run c := by
-  induction keys generalizing c with
-  | nil =>
-    simp only [List.map_nil,thresholdEntries,vectorNoise,Sampler.map,Sampler.run_bind,
-      Sampler.traverse_run_nil,Sampler.run_pure]
-    rfl
-  | cons k ks ih =>
-    rw [List.map_cons,thresholdEntries_run_cons]
-    simp only [vectorNoise,Sampler.map,Sampler.run_bind,Sampler.traverse_run_cons,
-      Sampler.pair,Sampler.run_pure,Function.comp_apply]
-    cases h : (noise (value k)).run c with
-    | none => rfl
-    | some w =>
-      obtain ⟨z,d⟩ := w
-      simp_rw [ih]
-      simp only [Sampler.map,Sampler.run_bind,Sampler.run_pure,vectorNoise]
-      cases hh : (Sampler.traverse (noise ∘ value) ks).run d with
-      | none => simp [hh]
-      | some w =>
-        obtain ⟨zs,e⟩ := w
-        cases z <;> simp [hh,thresholdAttach]
+  simp only [thresholdEntries,vectorNoise,Sampler.map,Sampler.run_bind,
+    Sampler.traverse_map_run,List.map_map,Function.comp_def,List.map_id']
 
 theorem thresholdEntries_attach_law (noise : A → Sampler (Option B))
     (keys : List K) (value : K → A) :
@@ -165,17 +139,13 @@ theorem thresholdEntries_filter_run (noise : A → Sampler (Option B))
   have hs : skip kv.2 = true := by simpa using hk
   rw [h _ hs,Sampler.run_pure]
 
-/-- Embedding input values is a change of representation, not a change
-    to the order or number of random draws. -/
+/-- Embedding values does not change the order or number of draws. -/
 theorem thresholdEntries_map_run (noise : B → Sampler (Option C))
     (embed : A → B) (xs : List (K × A)) (c : Compact.Cursor) :
     (thresholdEntries noise (xs.map (fun kv => (kv.1,embed kv.2)))).run c =
       (thresholdEntries (noise ∘ embed) xs).run c := by
-  induction xs generalizing c with
-  | nil => simp only [List.map_nil,thresholdEntries,vectorNoise,Sampler.map,Sampler.run_bind,Sampler.traverse_run_nil,Sampler.run_pure]
-  | cons a xs ih =>
-    simp only [List.map_cons,thresholdEntries_run_cons,Function.comp_apply]
-    simp_rw [ih]
+  simp only [thresholdEntries,vectorNoise,Sampler.map,Sampler.run_bind,
+    Sampler.traverse_map_run,List.map_map,Function.comp_def]
 
 /-- Lookups agree with entries of a unique-key map. -/
 theorem mapLookup_of_mem [DecidableEq K] (xs : List (K × A))

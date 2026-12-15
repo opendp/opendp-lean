@@ -91,6 +91,12 @@ private theorem traverseSpec_run {X : Type u} (p : X → Sampler A) (xs : List X
     simp [f,List.finRange,Function.comp_def]
   rw [he]
 
+/-- Mapping input coordinates before traversal preserves its exact execution. -/
+theorem traverse_map_run {X : Type u} {Y : Type v}
+    (p : Y → Sampler A) (f : X → Y) (xs : List X) (c : Cursor) :
+    (traverse p (xs.map f)).run c = (traverse (p ∘ f) xs).run c := by
+  rw [traverseSpec_run,traverseSpec_run,traverseSpec_map]
+
 private theorem traverseSpec_law (p : X → Sampler A) (xs : List X) :
     (traverse p xs).law = (traverseSpec p xs).law := by
   unfold law
