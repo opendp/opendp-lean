@@ -1382,6 +1382,175 @@ def certifyCenteredLayout? (d : MomentCalendarDomain) {p k : Nat}
     else return CertifiedCalendarBlock.ofUnit block
   else none
 
+/-- A public row-count and magnitude budget certifies either centered
+    Gram mode on any bounded row list. -/
+def certifyCenteredRows? {A : Type} {p : Nat}
+    (row : A → Fin p → Float) (n : Nat) (R : Rat) (hR : 0 ≤ R) :
+    Option {b : Bool → MomentBounds // ∀ (xs : List A), xs.length ≤ n →
+      (∀ x ∈ xs, ∀ i, ∃ q : Rat, decodeFloat (row x i) = some q ∧ |q| ≤ R) →
+      ∀ k a c, (b k).Valid ∧
+        |momentCenteredGramExact (fun x i => (decodeFloat (row x i)).getD 0) xs k a c| ≤ (b k).ideal ∧
+        ∃ q : Rat, decodeFloat (Tensor.get2 (torchCenteredGram row xs k) a c) = some q ∧
+          |q| ≤ (b k).rounded ∧
+          |q-momentCenteredGramExact (fun x i => (decodeFloat (row x i)).getD 0) xs k a c| ≤ (b k).error} := do
+  if h : n ≤ 2^53 ∧ momentReductionFactor n ≤ 1 ∧
+      momentCoordinateRange n (MomentBounds.exact R) ≤ momentMaxFinite ∧
+      2*R+momentMeanError n R ≤ momentMaxFinite then
+    let centered := momentCenteredBounds n R
+    match hp : centered.mul? centered with
+    | none => none
+    | some prod =>
+      if hr : momentCoordinateRange n prod ≤ momentMaxFinite then
+        let mean := momentMeanBounds n R
+        match hm : mean.mul? mean with
+        | none => none
+        | some meanProd =>
+          match hw : meanProd.mul? (MomentBounds.exact (n : Rat)) with
+          | none => none
+          | some weighted =>
+            return ⟨fun k => if k then weighted else prod.reduce n,
+              fun xs hs hb k a c => torchCenteredGram_bounds row xs k a c n R hR
+                hs h.1 hb h.2.1 h.2.2.1 h.2.2.2 prod hp hr meanProd hm weighted hw⟩
+      else none
+  else none
+
+/-- Whole-unit nested scatter on bounded lists of complete leaves.
+    Leaf-level adjacency is deliberately not asserted here. -/
+def certifyNestedCentered? (d : MomentDatasetDomain (MomentDatasetDomain MomentFieldDomain))
+    (fields : List (Fin d.vector.elementDomain.vector.elementDomain.fields.size)) :
+    Option (CertifiedUnitBlock d) := do
+  let rd := d.vector.elementDomain.vector.elementDomain
+  let n := d.maxRows
+  let m := d.vector.elementDomain.maxRows
+  let N := n*m
+  let indices := fields.flatMap (momentFieldChoices rd)
+  let p := indices.length
+  let index (i : Fin p) := indices[i.val]'i.isLt
+  let Q := (fields.map fun i => (rd.fields[i.val]'i.isLt).radius^2).sum
+  let R := momentSqrtUpper Q
+  let row (xs : Array FloatArray) (i : Fin p) := momentFieldCoordinate rd xs (index i)
+  let f (xs : Array FloatArray) (i : Fin p) := (decodeFloat (row xs i)).getD 0
+  let C := (N : Rat)*Q
+  have hQ : 0 ≤ Q := by
+    apply List.sum_nonneg
+    intro q hq
+    obtain ⟨i,_,rfl⟩ := List.mem_map.mp hq
+    exact sq_nonneg _
+  have henergy (xs : Array FloatArray) (hx : Domain.member rd xs) :
+      (∑ i : Fin p, (f xs i)^2) ≤ Q := by
+    let v (i : MomentFieldIndex rd) := (decodeFloat (momentFieldCoordinate rd xs i)).getD 0
+    have hl : List.ofFn (fun i : Fin p => (f xs i)^2) =
+        indices.map (fun i => (v i)^2) := by
+      apply List.ext_getElem
+      · simp [p]
+      · intro i hi hj
+        simp [f,row,index,v]
+    rw [← List.sum_ofFn,hl]
+    exact blockSum_le fields (momentFieldChoices rd) (fun i => (v i)^2)
+      (fun i => (rd.fields[i.val]'i.isLt).radius^2) (fun i _ => by
+        rw [momentFieldChoices,List.map_ofFn]
+        exact (hx.2 i).2.2.2.1)
+  if hR : 0 ≤ R ∧ Q ≤ R^2 then do
+    have hc (x : Array FloatArray) (hx : Domain.member rd x) (a : Fin p) :
+        ∃ q : Rat, decodeFloat (row x a) = some q ∧ |q| ≤ R := by
+      let i := index a
+      have hd := momentRow_decode (rd.fields[i.1.val]'i.1.isLt)
+        (momentField x i.1.val) (hx.2 i.1) i.2
+      refine ⟨f x a,hd.1,?_⟩
+      apply (sq_le_sq₀ (abs_nonneg _) hR.1).mp
+      rw [sq_abs]
+      exact (Finset.single_le_sum (fun j _ => sq_nonneg (f x j))
+        (Finset.mem_univ a)).trans ((henergy x hx).trans hR.2)
+    let leaf ← certifyCenteredRows? row m R hR.1
+    let root ← certifyCenteredRows? row N R hR.1
+    if hpool : momentReductionFactor n ≤ 1 ∧
+        (∀ k : Bool, momentCoordinateRange n (leaf.val k) ≤ momentMaxFinite) then
+      match hmid : ((leaf.val true).reduce n).add? (root.val true) with
+      | none => none
+      | some middle => do
+        let budget (k : Fin 3) :=
+          if k.val = 0 then (leaf.val false).reduce n
+          else if k.val = 1 then middle else root.val true
+        let pick (g : Tensor Float [p,p] × Tensor Float [p,p] × Tensor Float [p,p])
+            (k : Fin 3) := if k.val = 0 then g.1 else if k.val = 1 then g.2.1 else g.2.2
+        let raw (xs : List (List (Array FloatArray))) (k : Fin 3) (a b : Fin p) :=
+          Tensor.get2 (pick (torchNestedGrams row xs) k) a b
+        have hsound (xs : List (List (Array FloatArray))) (hx : Domain.member d xs)
+            (k : Fin 3) (a b : Fin p) :
+            |momentNestedListGram f xs k a b| ≤ (budget k).ideal ∧
+              ∃ q : Rat, decodeFloat (raw xs k a b) = some q ∧
+                |q| ≤ (budget k).rounded ∧ |q-momentNestedListGram f xs k a b| ≤ (budget k).error := by
+          have hleaf (ys : List (Array FloatArray)) (hy : ys ∈ xs) (mode : Bool) :=
+            (leaf.property ys (hx.1.2 ys hy).2
+              (fun x hm i => hc x ((hx.1.2 ys hy).1.2 x hm) i) mode a b)
+          have hroot := root.property xs.flatten (d.flatten_length_le xs hx)
+            (fun x hm i => hc x (d.flatten_row_member xs hx x hm) i) true a b
+          have hv (mode : Bool) : (leaf.val mode).Valid :=
+            (leaf.property [] (Nat.zero_le _) (by simp) mode a b).1
+          have hg := torchNestedGrams_get row xs a b
+          by_cases hk : k.val = 0
+          · simp only [raw,pick,budget,momentNestedListGram,hk,ite_true,hg.1]
+            exact (torchPooledCenteredGram_bounds row xs false a b n (leaf.val false)
+              (hv false) hx.2 (fun ys hy => (hleaf ys hy false).2) hpool.1 (hpool.2 false)).2
+          · by_cases hk' : k.val = 1
+            · simp only [raw,pick,budget,momentNestedListGram,hk',ite_true]
+              exact (torchNestedBetweenGram_bounds row xs a b n (leaf.val true) (root.val true)
+                middle (hv true) hx.2 (fun ys hy => (hleaf ys hy true).2) hroot
+                hpool.1 (hpool.2 true) hmid).2
+            · simp only [raw,pick,budget,momentNestedListGram,hk,hk',ite_false,hg.2.2]
+              exact hroot.2
+        have hC : 0 ≤ C := mul_nonneg (Nat.cast_nonneg _) hQ
+        have htrace (xs : List (List (Array FloatArray))) (hx : Domain.member d xs) :
+            (∑ a, (xs.flatten.map (fun x => (f x a)^2)).sum) ≤ C := by
+          simp only [momentListMap_sum]
+          rw [Finset.sum_comm]
+          calc
+            _ ≤ ∑ _ : Fin xs.flatten.length, Q := Finset.sum_le_sum (fun i _ =>
+              henergy _ (d.flatten_row_member xs hx _ (List.getElem_mem i.isLt)))
+            _ = (xs.flatten.length : Rat)*Q := by simp
+            _ ≤ C := mul_le_mul_of_nonneg_right
+              (by exact_mod_cast d.flatten_length_le xs hx) hQ
+        let j (i : Fin (3*(p*p))) :=
+          let t := finProdFinEquiv.symm i
+          let ab := finProdFinEquiv.symm t.2
+          (t.1,ab.1,ab.2)
+        let ideal (xs : List (List (Array FloatArray))) (i : Fin (3*(p*p))) :=
+          momentNestedListGram f xs (j i).1 (j i).2.1 (j i).2.2
+        let eval (xs : List (List (Array FloatArray))) (i : Fin (3*(p*p))) :=
+          raw xs (j i).1 (j i).2.1 (j i).2.2
+        have hsum (g : Fin 3 → Fin p → Fin p → Rat) :
+            (List.ofFn (fun i : Fin (3*(p*p)) => g (j i).1 (j i).2.1 (j i).2.2)).sum =
+              ∑ k, ∑ a, ∑ b, g k a b := by
+          exact (momentProduct_sum (fun (k : Fin 3) (ab : Fin (p*p)) =>
+            g k (finProdFinEquiv.symm ab).1 (finProdFinEquiv.symm ab).2)).trans
+            (Finset.sum_congr rfl (fun k _ =>
+              List.sum_ofFn.symm.trans (momentProduct_sum (g k))))
+        let compute (xs : List (List (List (Array FloatArray)))) :=
+          let grams := xs.map (torchNestedGrams row)
+          torchMoments (fun g i => Tensor.get2 (pick g (j i).1) (j i).2.1 (j i).2.2) grams
+        have hcompute (xs : List (List (List (Array FloatArray)))) :
+            compute xs = nativeMoments eval xs := by
+          unfold compute
+          rw [torchMoments_eq]
+          simp only [nativeMoments,nativeMomentCoordinate,List.foldl_map,eval,raw]
+        return CertifiedUnitBlock.ofFn
+          (fun i => ⟨fun xs => eval xs i,fun xs => ideal xs i,budget (j i).1,
+            fun xs hx => hsound xs hx (j i).1 (j i).2.1 (j i).2.2⟩)
+          (C^2) (2*C^2)
+          (fun xs hx => by
+            change (List.ofFn (fun i => (ideal xs i)^2)).sum ≤ _
+            unfold ideal
+            rw [hsum (fun k a b => (momentNestedListGram f xs k a b)^2)]
+            exact momentNestedListGram_joint_energy_le f xs C hC (htrace xs hx))
+          (fun xs ys hx hy => by
+            change (List.ofFn (fun i => (ideal xs i-ideal ys i)^2)).sum ≤ _
+            unfold ideal
+            rw [hsum (fun k a b => (momentNestedListGram f xs k a b-momentNestedListGram f ys k a b)^2)]
+            exact momentNestedListGram_joint_replacement_le f xs ys C hC (htrace xs hx) (htrace ys hy))
+          compute hcompute
+    else none
+  else none
+
 /-- Both centered modes use one trace certificate and one dataset reduction. -/
 def certifyCalendarCentered? (d : MomentCalendarDomain)
     (fields : List (Fin d.row.fields.size)) (offScale : Option Float := none)
