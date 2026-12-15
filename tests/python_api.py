@@ -1437,3 +1437,19 @@ assert pack.map(1) == 1
 lag = pack >> dp.t.then_moments(requests=[{"groups": [(1, [(1., (0, 1)), (1., (1, 2))])]}])
 assert lag(units) == [.5]
 assert lag.map(1) < Fraction(201, 100)
+
+# The same calendar packing and moment constructors accept a public
+# roster under raw-row adjacency. Duplicate slots invalidate just one bucket.
+calendar = dp.moment_calendar_domain([(1, 1.)], slots=2, groups=2, max_rows=4)
+rows = [(0, (0, [[1.]])), (0, (1, [[.5]])), (1, (1, [[1.]]))]
+assert calendar.member(rows)
+assert not calendar.member([(2, (0, [[1.]]))])
+pack = (calendar, dp.symmetric_distance()) >> dp.t.then_calendar_pack()
+assert pack.input_domain == calendar
+assert pack.output_domain == dp.moments_domain([(1, 1.)]*2, max_rows=2)
+assert pack.map(1) == 2
+lag = pack >> dp.t.then_moments(requests=[{"groups": [(1, [(1., (0, 1))])]}])
+assert lag(rows) == [.5]
+assert lag([(0, (0, [[-1.]]))] + rows) == [0.]
+assert lag(list(reversed(rows))) == [.5]
+assert lag.map(1) < Fraction(201, 100)

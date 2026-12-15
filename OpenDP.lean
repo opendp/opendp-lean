@@ -625,6 +625,10 @@ def ffiMakeCalendarPack (s : PackedSpace) : Option Packed := do
     if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
     let t ← makeMomentCalendar? d.vector.elementDomain d.maxRows d.vector.size.isSome
     return packTransformation ⟨.momentCalendar,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t
+  | ⟨⟨.momentGroupedCalendar,.symmetric⟩,d,_,_⟩ =>
+    if d.vector.size.isSome then none else
+    let t ← makeGroupedMomentCalendar? d.vector.elementDomain d.maxRows
+    return packTransformation ⟨.momentGroupedCalendar,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t
   | _ => none
 
 end OpenDP.Dynamic
