@@ -1504,6 +1504,8 @@ def _moment_request_args(request):
         args = _polynomial_moment_request(**request)
     elif keys == {"groups"}:
         args = _aligned_moment_request(**request)
+    elif keys == {"lag"}:
+        args = (5, _encode(_Code.NAT_LIST, list(request["lag"])))
     elif keys == {"centered"}:
         fields = request["centered"]
         if isinstance(fields, int):
@@ -1530,6 +1532,8 @@ def make_moments(input_domain, input_metric=None, *, requests):
     yielding occupied within and between Gram matrices on concatenated
     fields in row-major order. A single field index is also accepted. Ordinary requests on calendars use the zero-padded slot-major
     field indices, without a separate packing transformation.
+    A request {"lag": (left_field, right_field, positive_lag)} computes
+    one cross-product matrix over aligned slots (earlier field first).
     All requests contribute to one encoded L2 transformation. Native
     certificate rules share energy within supported geometries and use
     a conservative direct sum otherwise. Output follows request order.

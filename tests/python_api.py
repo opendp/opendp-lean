@@ -1498,6 +1498,15 @@ assert len(cross_stats) == 8
 assert all(math.isclose(x, 7/6) for x in cross_stats[:4])
 assert all(math.isclose(x, 5/6) for x in cross_stats[4:])
 assert cross.map(1) < Fraction(601, 100)
+# The direct lag kernel retains the same estimand and count bound as
+# the expanded aligned-product workload without its polynomial terms.
+direct_lag = dp.t.make_moments(iv_calendar, dp.symmetric_distance(),
+    requests=[{"lag": (0, 2, 1)}])
+expanded_lag = iv_pack >> dp.t.then_moments(
+    requests=[{"groups": [(1, [(1., (0, 5)), (1., (3, 8))])]}])
+assert direct_lag(iv_units) == expanded_lag(iv_units) == [1.]
+assert direct_lag.map(1) < Fraction(201, 100)
+
 
 
 def reconstruct_iv(stats):

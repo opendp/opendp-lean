@@ -78,6 +78,19 @@ def MomentBounds.mul? (a b : MomentBounds) : Option MomentBounds :=
       a.error * b.rounded + a.ideal * b.error + e⟩
   else none
 
+theorem MomentBounds.mul_valid (a b c : MomentBounds)
+    (ha : a.Valid) (hb : b.Valid) (hc : a.mul? b = some c) : c.Valid := by
+  simp only [MomentBounds.mul?] at hc
+  split at hc
+  next _ =>
+    cases hc
+    obtain ⟨hi,hr,he⟩ := ha
+    obtain ⟨hi',hr',he'⟩ := hb
+    have hu : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
+    have ht : 0 ≤ momentUnderflow := by unfold momentUnderflow; positivity
+    exact ⟨by positivity,by positivity,by positivity⟩
+  next _ => contradiction
+
 theorem MomentBounds.mul_sound (a b c : MomentBounds)
     (ha : a.Valid) (hb : b.Valid) (hc : a.mul? b = some c)
     (x y : Float) (u v r s : Rat)
