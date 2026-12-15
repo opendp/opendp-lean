@@ -126,6 +126,12 @@ jobs:
             tests/continuous_rounding.lean experiments/NumericsAxioms.lean |
             xargs -n 1 -P 2 lake env lean
 
+      - name: Compare native L1 staircase samplers
+        timeout-minutes: 15
+        run: |
+          lake build simplexBench
+          .lake/build/bin/simplexBench
+
       - name: Compile native dependency closure
         run: |
           lake build nativeLinkInfo
