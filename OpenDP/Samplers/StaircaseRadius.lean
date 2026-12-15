@@ -174,37 +174,26 @@ theorem radiusCoin_true (n s m t : Nat) (ht : s ≤ t) :
 
 def radiusProposal (n s m en ed : Nat) (hm : 0 < m) (he : 0 < en)
     (hed : 0 < ed) : Sampler (Sum Nat Unit) :=
-  (radiusFine n m en ed hm he hed).bind fun t =>
-    map (fun b => if b then Sum.inl t else Sum.inr ()) (radiusCoin n s m t)
+  gate (radiusFine n m en ed hm he hed) (radiusCoin n s m)
 
 theorem radiusProposal_normalized (n s m en ed : Nat) (hm : 0 < m)
     (he : 0 < en) (hed : 0 < ed) :
     (radiusProposal n s m en ed hm he hed).Normalized :=
-  normalized_bind _ _ (radiusFine_normalized _ _ _ _ _ _ _) fun _ =>
-    map_normalized _ _ (radiusCoin_normalized _ _ _ _)
+  gate_normalized _ _ (radiusFine_normalized _ _ _ _ _ _ _) fun _ =>
+    radiusCoin_normalized _ _ _ _
 
 theorem radiusProposal_progress (n s m en ed : Nat) (hm : 0 < m)
     (he : 0 < en) (hed : 0 < ed) :
     Progress (fun _ : Unit => radiusProposal n s m en ed hm he hed) := by
-  intro _ c t d h
-  unfold radiusProposal radiusFine at h
-  exact bind_left_consumes _ _ (magnitudeSum_consumes _
-    (laplaceMagnitude_consumes _ _ _ _) n) c (.inr t : Sum Nat Unit) d h
+  unfold radiusProposal radiusFine
+  exact gate_progress _ _ (magnitudeSum_consumes _
+    (laplaceMagnitude_consumes _ _ _ _) n)
 
 theorem radiusProposal_accept (n s m en ed : Nat) (hm : 0 < m)
     (he : 0 < en) (hed : 0 < ed) (t : Nat) :
     (radiusProposal n s m en ed hm he hed).law (.inl t) =
-      (radiusFine n m en ed hm he hed).law t * (radiusCoin n s m t).law true := by
-  unfold radiusProposal
-  rw [law_bind,tsum_eq_single t]
-  · congr 1
-    unfold map
-    rw [law_bind,tsum_fintype,Fintype.sum_bool]
-    simp [law_pure]
-  · intro a ha
-    unfold map
-    rw [law_bind,tsum_fintype,Fintype.sum_bool]
-    simp [law_pure,Ne.symm ha]
+      (radiusFine n m en ed hm he hed).law t * (radiusCoin n s m t).law true :=
+  gate_accept _ _ _
 
 theorem radiusProposal_accept_real (n s m en ed : Nat) (hm : 0 < m)
     (he : 0 < en) (hed : 0 < ed) (t : Nat) (ht : s ≤ t) :

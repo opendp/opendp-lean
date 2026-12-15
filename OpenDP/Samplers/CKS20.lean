@@ -423,4 +423,36 @@ theorem expCoin_consumes (num den : Nat) (hd : 0 < den) (hp : 0 < num)
     exact bind_left_consumes _ _
       (expUnit_consumes 1 1 (by decide) (by decide) (by decide)) c b d h
 
+/-- Accept a draw with a value-dependent coin, retaining the original draw. -/
+def gate (p : Sampler A) (coin : A → Sampler Bool) : Sampler (Sum A Unit) :=
+  p.bind fun a => map (fun b => if b then Sum.inl a else Sum.inr ()) (coin a)
+
+theorem gate_progress (p : Sampler A) (coin : A → Sampler Bool)
+    (hp : ∀ c a d, p.run c = some (a,d) → d.view.length < c.view.length) :
+    Progress (fun _ : Unit => gate p coin) :=
+  fun _ c t d h => bind_left_consumes p
+    (fun a => map (fun b => if b then Sum.inl a else Sum.inr ()) (coin a))
+    hp c (Sum.inr t : Sum A Unit) d (by
+      change (gate p coin).run c = some (.inr t,d) at h
+      exact h)
+
+theorem gate_normalized (p : Sampler A) (coin : A → Sampler Bool)
+    (hp : p.Normalized) (hc : ∀ a, (coin a).Normalized) :
+    (gate p coin).Normalized :=
+  normalized_bind _ _ hp fun a => map_normalized _ _ (hc a)
+
+theorem gate_accept (p : Sampler A) (coin : A → Sampler Bool) (a : A) :
+    (gate p coin).law (.inl a) = p.law a * (coin a).law true := by
+  classical
+  unfold gate
+  rw [law_bind,tsum_eq_single a]
+  · congr 1
+    unfold map
+    rw [law_bind,tsum_fintype,Fintype.sum_bool]
+    simp [law_pure]
+  · intro b hb
+    unfold map
+    rw [law_bind,tsum_fintype,Fintype.sum_bool]
+    simp [law_pure,Ne.symm hb]
+
 end OpenDP.Compact.Sampler
