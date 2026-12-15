@@ -1294,4 +1294,125 @@ theorem simplexSignPairs_length_zero (xs : List Rat) (ys : List (Rat × Bool))
     (traverse (fun a => map (fun t => (a,t)) (expTrial 1 2 (by decide) 0)) xs).law ys = 0 :=
   vectorNoise_length_zero _ xs ys h
 
+/-- A law weighted by an observation is unchanged by dropping the retained
+    prefix cell. This is just the bind law for deterministic projection. -/
+theorem simplex_project_observation {A S : Type} (p : Sampler (A × S))
+    (g : A → ℝ≥0∞) :
+    (∑' a, (map Prod.fst p).law a * g a) =
+      ∑' z : A × S, p.law z * g z.1 := by
+  classical
+  unfold map
+  simp only [law_bind,← ENNReal.tsum_mul_right]
+  rw [tsum_comm]
+  apply tsum_congr
+  intro z
+  simp only [law_pure,mul_assoc]
+  rw [tsum_eq_single z.1]
+  · simp
+  · intro a ha
+    simp [ha]
+
+/-- The sign sampler is supported exactly on the signed versions of the
+    original locations. Express its law as a finite sum without indexing
+    by arbitrary lists or by arbitrary rational locations. -/
+theorem simplex_sign_expectation {n : Nat} (x : Fin n → Rat)
+    (g : List (Rat × Bool) → ℝ≥0∞) :
+    (∑' ys, (traverse (fun a => map (fun t => (a,t)) (expTrial 1 2 (by decide) 0))
+      (List.ofFn x)).law ys * g ys) =
+      (1/2 : ℝ≥0∞)^n * ∑ b : Fin n → Bool, g (List.ofFn (fun i => (x i,b i))) := by
+  classical
+  let P := traverse (fun a => map (fun t => (a,t)) (expTrial 1 2 (by decide) 0)) (List.ofFn x)
+  let e (b : Fin n → Bool) := List.ofFn (fun i => (x i,b i))
+  have hi : Function.Injective e := by
+    intro b c h
+    funext i
+    have h' := congrArg (fun l : List (Rat × Bool) => l[ i.val ]?) h
+    simpa [e] using h'
+  have hout (ys : List (Rat × Bool)) (hy : ys ∉ Set.range e) : P.law ys = 0 := by
+    by_cases hl : ys.length = n
+    · let y : Fin n → Rat × Bool := fun i => ys.get (Fin.cast hl.symm i)
+      have he : ys = List.ofFn y := by
+        simpa only [List.ofFn_get] using (List.ofFn_congr hl (fun i => ys.get i))
+      rw [he]
+      change P.law (List.ofFn (fun i => ((y i).1,(y i).2))) = 0
+      have hn : (fun i => (y i).1) ≠ x := by
+        intro h
+        apply hy
+        refine ⟨fun i => (y i).2,?_⟩
+        rw [he]
+        unfold e
+        congr 1
+        funext i
+        exact Prod.ext (congrFun h i).symm rfl
+      exact (simplexSignPairs_law x (fun i => (y i).1) (fun i => (y i).2)).trans
+        (ite_eq_right hn)
+    · exact simplexSignPairs_length_zero _ _ (by simpa [eq_comm] using hl)
+  have heq : (∑' ys, P.law ys * g ys) = ∑' b : Fin n → Bool, P.law (e b) * g (e b) := by
+    symm
+    refine hi.tsum_eq (f := fun ys => P.law ys * g ys) ?_
+    intro ys hy
+    by_contra hn
+    exact hy (by rw [hout ys hn,zero_mul])
+  rw [heq,tsum_fintype,Finset.mul_sum]
+  apply Finset.sum_congr rfl
+  intro b _
+  rw [show P.law (e b) = (1/2 : ℝ≥0∞)^n by
+    simpa [P,e] using simplexSignPairs_law x x b]
+
+/-- Complete executable uniform-ball observation law. The radius is kept
+    in the observation so the remaining geometric scaling is independent
+    of the rounding implementation. -/
+theorem simplexBallReleaseFast_integral {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (hr : radius ≠ 0) (x : Fin (n+1) → Rat)
+    (observe : List ℝ → ℝ≥0∞)
+    (hf : Measurable (fun v : Fin (n+1) → ℝ =>
+      observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(radius : ℝ)*v i))))) :
+    (∑' z : List (Model fmt.val),
+      (simplexBallReleaseFast fmt radius (List.ofFn x)).law z * observe (z.map Model.toReal)) =
+      ((1/2 : ℝ≥0∞)^(n+1) * (Fintype.card (Equiv.Perm (Fin (n+1))) : ℝ≥0∞)) *
+        ∫⁻ v, (simplexBallOpen n).indicator (fun v =>
+          observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(radius : ℝ)*v i)))) v := by
+  classical
+  let f (v : Fin (n+1) → ℝ) :=
+    observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(radius : ℝ)*v i)))
+  let g (ys : List (Rat × Bool)) :=
+    ∑' z : List (Model fmt.val) × List UniformPrefix,
+      (simplexRoundRetained fmt radius ys (List.replicate ys.length UniformPrefix.empty)).law z *
+        observe (z.1.map Model.toReal)
+  have hsign (b : Fin (n+1) → Bool) :
+      g (List.ofFn (fun i => (x i,b i))) =
+        (Fintype.card (Equiv.Perm (Fin (n+1))) : ℝ≥0∞) *
+          ∫⁻ v, (simplexOpen n).indicator (fun v => f (simplexSign b v)) v := by
+    have he (v : Fin (n+1) → ℝ) :
+        observe (List.ofFn (fun i => releaseReal fmt
+          ((x i : ℝ)+(simplexSignedScale radius (x i,b i) : ℝ)*v i))) =
+          f (simplexSign b v) := by
+      unfold f
+      congr 1
+      congr 1
+      funext i
+      cases h : b i <;> simp [simplexSignedScale,simplexSign,h]
+    have hm : Measurable (fun v : Fin (n+1) → ℝ =>
+        observe (List.ofFn (fun i => releaseReal fmt
+          ((x i : ℝ)+(simplexSignedScale radius (x i,b i) : ℝ)*v i)))) := by
+      simp_rw [he]
+      exact hf.comp (simplexSign_measurePreserving b).measurable
+    have h := simplexRoundRetained_integral fmt radius hr (fun i => (x i,b i)) observe hm
+    simp only [g,List.length_ofFn] at ⊢
+    simpa only [he] using h
+  unfold simplexBallReleaseFast
+  simp only [law_bind,← ENNReal.tsum_mul_right]
+  rw [tsum_comm]
+  simp_rw [mul_assoc,ENNReal.tsum_mul_left]
+  have hg (ys : List (Rat × Bool)) :
+      (∑' z : List (Model fmt.val),
+        (map Prod.fst (simplexRoundRetained fmt radius ys
+          (List.replicate ys.length UniformPrefix.empty))).law z * observe (z.map Model.toReal)) =
+        g ys :=
+    simplex_project_observation _ _
+  simp_rw [hg]
+  rw [simplex_sign_expectation x g]
+  simp_rw [hsign]
+  rw [← Finset.mul_sum,← mul_assoc,simplex_signed_integral f hf]
+
 end OpenDP.Compact.Sampler
