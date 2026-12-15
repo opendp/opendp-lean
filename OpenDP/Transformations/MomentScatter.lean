@@ -327,6 +327,68 @@ theorem momentNestedCenter_trace_split {g s p : Nat}
       momentModeTrace mass (fun _ a => momentWeightedMean mass mu a) = _
   linarith only [hlocal,hmean,hroot]
 
+/-- A nested within-leaf mode pools residuals across leaves. Its trace
+    is the sum of the leaf residual traces, rather than a separate
+    worst-case budget for each leaf. -/
+def momentNestedResidual {g s p : Nat} (w : Fin g → Fin s → Rat)
+    (x : Fin g → Fin s → Fin p → Rat) (i : Fin g × Fin s) (a : Fin p) : Rat :=
+  x i.1 i.2 a - momentWeightedMean (w i.1) (x i.1) a
+
+/-- The three orthogonal modes share the input trace budget. Product
+    indices flatten the within-leaf observations without changing their
+    weights, including empty leaves represented by zero mass. -/
+theorem momentNestedCenter_joint_energy_le {g s p : Nat}
+    (w : Fin g → Fin s → Rat) (x : Fin g → Fin s → Fin p → Rat)
+    (hw : ∀ k i, 0 ≤ w k i) (C : Rat) (hC : 0 ≤ C)
+    (hx : (∑ k, momentModeTrace (w k) (x k)) ≤ C) :
+    let v (i : Fin g × Fin s) := w i.1 i.2
+    let mass (k : Fin g) := ∑ i, w k i
+    let mu (k : Fin g) := momentWeightedMean (w k) (x k)
+    (∑ a, ∑ b, (momentModeGram (fun i : Fin (g*s) =>
+      v (finProdFinEquiv.symm i)) (fun i => momentNestedResidual w x
+      (finProdFinEquiv.symm i)) a b)^2) +
+    (∑ a, ∑ b, (momentModeGram mass
+      (fun k a => mu k a - momentWeightedMean mass mu a) a b)^2) +
+    (∑ a, ∑ b, (momentModeGram mass
+      (fun _ a => momentWeightedMean mass mu a) a b)^2) ≤ C^2 := by
+  dsimp only
+  let v (i : Fin (g*s)) := w (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2
+  let z (i : Fin (g*s)) := momentNestedResidual w x (finProdFinEquiv.symm i)
+  let mass (k : Fin g) := ∑ i, w k i
+  let mu (k : Fin g) := momentWeightedMean (w k) (x k)
+  let r (k : Fin g) (a : Fin p) := mu k a - momentWeightedMean mass mu a
+  let m (_ : Fin g) (a : Fin p) := momentWeightedMean mass mu a
+  have hv (i : Fin (g*s)) : 0 ≤ v i := hw _ _
+  have hm (k : Fin g) : 0 ≤ mass k := Finset.sum_nonneg (fun i _ => hw k i)
+  have ht : momentModeTrace v z =
+      ∑ k, momentModeTrace (w k) (fun i a => x k i a - mu k a) := by
+    unfold momentModeTrace
+    calc
+      _ = ∑ a, ∑ k : Fin g, ∑ i : Fin s,
+          w k i * (x k i a - mu k a)^2 := by
+        apply Finset.sum_congr rfl
+        intro a _
+        exact (Fintype.sum_equiv finProdFinEquiv.symm
+          (fun i : Fin (g*s) => v i*(z i a)^2)
+          (fun i : Fin g × Fin s => w i.1 i.2*(x i.1 i.2 a-mu i.1 a)^2)
+          (fun i => rfl)).trans (Fintype.sum_prod_type _)
+      _ = _ := Finset.sum_comm
+  have hsplit := momentNestedCenter_trace_split w x hw
+  have htr : momentModeTrace v z + momentModeTrace mass r +
+      momentModeTrace mass m ≤ C := by
+    rw [ht]
+    exact hsplit.le.trans hx
+  have hv' := momentModeTrace_nonneg v z hv
+  have hr' := momentModeTrace_nonneg mass r hm
+  have hm' := momentModeTrace_nonneg mass m hm
+  have hsq := (sq_le_sq₀ (add_nonneg (add_nonneg hv' hr') hm') hC).mpr htr
+  have h1 := momentModeGram_energy_le v z hv
+  have h2 := momentModeGram_energy_le mass r hm
+  have h3 := momentModeGram_energy_le mass m hm
+  change _ + _ + _ ≤ C^2
+  exact (add_le_add (add_le_add h1 h2) h3).trans (by
+    nlinarith only [hsq,mul_nonneg hv' hr',mul_nonneg hv' hm',mul_nonneg hr' hm'])
+
 /-- The within and between Grams partition a single trace budget.
     Both remain PSD under replacement, even for unequal occupancies.
     No independent bound on the centered rows is needed. -/
