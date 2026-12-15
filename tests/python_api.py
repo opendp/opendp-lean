@@ -1401,3 +1401,11 @@ except dp.OpenDPException:
     pass
 else:
     raise AssertionError("out-of-range polynomial coordinate accepted")
+
+# Complete product sums preserve row-major alignment and use joint energy.
+domain = dp.moments_domain([(2, 1.), (2, 1.)], max_rows=1, fixed=False)
+aligned = (domain, dp.symmetric_distance()) >> dp.t.then_aligned_moments(
+    groups=[(4, [(1., (0, 0)), (-1., (0, 1)), (-1., (1, 0)), (1., (1, 1))]),
+            (2, [])])
+assert aligned([[[1., 0.], [0., 1.]]]) == [1., -1., -1., 1., 0., 0.]
+assert aligned.map(1) < Fraction(401, 100)

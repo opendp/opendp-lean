@@ -536,4 +536,38 @@ def ffiMakePolynomialMoments (s : PackedSpace)
     return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none
 
+/-- Each group sums complete, equally wide product vectors before
+    noise. Width is explicit so a zero polynomial needs no dummy product. -/
+@[export odp_lean_make_aligned_moments]
+def ffiMakeAlignedMoments (s : PackedSpace)
+    (counts widths scales lengths indices : Value) : Option Packed := do
+  match s with
+  | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
+    let cs ← counts.as .natList
+    let ws ← widths.as .natList
+    let sc ← scales.as .f64Array
+    let ls ← lengths.as .natList
+    let ids ← indices.as .natList
+    if cs.length != ws.length || cs.sum != sc.size || sc.size != ls.length ||
+        ids.length != ls.sum then none else
+    if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
+    let domain := d.vector.elementDomain
+    let mut rest := ids
+    let mut products : Array (MomentProductBlock domain) := #[]
+    for (scale,len) in sc.data.toList.zip ls do
+      if !(decodeFloat scale).isSome then none else
+      let fields ← (rest.take len).mapM fun i =>
+        if h : i < domain.fields.size then some ⟨i,h⟩ else none
+      rest := rest.drop len
+      products := products.push ⟨scale,fields⟩
+    let mut remaining := products.toList
+    let mut blocks : Array (CertifiedMomentBlock domain) := #[]
+    for (count,width) in cs.zip ws do
+      let block ← certifyAlignedProductSum? domain width (remaining.take count)
+      remaining := remaining.drop count
+      blocks := blocks.push block
+    let t ← makeCertifiedFieldBlocks? domain d.maxRows blocks.toList d.vector.size.isSome
+    return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
+  | _ => none
+
 end OpenDP.Dynamic

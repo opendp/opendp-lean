@@ -1386,6 +1386,31 @@ def then_polynomial_moments(*, coordinates):
                     coordinates=tuple(tuple((s, tuple(fs)) for s, fs in p) for p in coordinates))
 
 
+def make_aligned_moments(input_domain, input_metric=None, *, groups):
+    """Joint sums of complete, equally wide field products.
+
+    Each group is (width, products), where products is a sequence of
+    (scale, fields) pairs. Products use row-major order; their flattened
+    widths must match width. An empty group is a zero vector of width
+    entries. Native certificates bound the entire product vectors.
+    """
+    groups = tuple((width, tuple((scale, tuple(fields)) for scale, fields in products))
+                   for width, products in groups)
+    products = [p for _, group in groups for p in group]
+    counts = _encode(_Code.NAT_LIST, [len(group) for _, group in groups])
+    widths = _encode(_Code.NAT_LIST, [width for width, _ in groups])
+    scales = _encode(_Code.F64_ARRAY, [scale for scale, _ in products])
+    lengths = _encode(_Code.NAT_LIST, [len(fields) for _, fields in products])
+    indices = _encode(_Code.NAT_LIST, [i for _, fields in products for i in fields])
+    return _construct(Transformation, "make_aligned_moments", input_domain, input_metric,
+                      counts._h, widths._h, scales._h, lengths._h, indices._h)
+
+
+def then_aligned_moments(*, groups):
+    return _Partial(make_aligned_moments,
+                    groups=tuple((w, tuple((s, tuple(fs)) for s, fs in ps)) for w, ps in groups))
+
+
 def _make_threshold(name, input_domain, input_metric, scale, threshold):
     space = _space(input_domain, input_metric)
     code = space._carrier
