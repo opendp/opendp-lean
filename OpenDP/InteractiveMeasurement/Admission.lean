@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.InteractiveMeasurement.Definitions
+public import OpenDP.InteractiveMeasurement
 public import OpenDP.Accounting.Budget
 
 @[expose] public section
@@ -36,5 +36,45 @@ def InteractiveMeasurement.StrongRenyiCost [Domain D] [Metric K] [MetricSpace D 
     (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders = some t →
     t.delta < 1 → (∀ i : Fin orders.size, Model.isFinite t.values[i.val] = true) →
     m.protocol.StrongRenyiTable (if reverse then y else x) (if reverse then x else y) t
+
+section
+variable [Domain DI] [Metric MI] [MetricSpace DI MI]
+  [Domain DO] [Metric MO] [MetricSpace DO MO]
+  (m : InteractiveMeasurement DO MO Q A) (f : VerifiedTransformation DI MI DO MO)
+  (hd : f.outputDomain = m.inputDomain) (hm : f.outputMetric = m.inputMetric)
+
+theorem InteractiveMeasurement.preprocess_strongApproxDP (hs : m.StrongApproxDPCost) :
+    (m.preprocess f hd hm).StrongApproxDPCost := by
+  intro x y d g c hxy hg hc hdelta
+  have h := f.stable x.val y.val d x.property y.property hxy
+  rw [hd,hm] at h
+  have hw := hs ⟨f.eval x.val,hd ▸ f.valid x.val x.property⟩
+    ⟨f.eval y.val,hd ▸ f.valid y.val y.property⟩ (f.map d) g c h hg hc hdelta
+  exact ⟨Protocol.contramap_strong _ _ x y _ _ hw.1,
+    Protocol.contramap_strong _ _ y x _ _ hw.2⟩
+
+theorem InteractiveMeasurement.preprocess_strongApproxZCDP (hs : m.StrongApproxZCDPCost) :
+    (m.preprocess f hd hm).StrongApproxZCDPCost := by
+  intro x y d g c hxy hg hc hdelta
+  have h := f.stable x.val y.val d x.property y.property hxy
+  rw [hd,hm] at h
+  have hw := hs ⟨f.eval x.val,hd ▸ f.valid x.val x.property⟩
+    ⟨f.eval y.val,hd ▸ f.valid y.val y.property⟩ (f.map d) g c h hg hc hdelta
+  exact ⟨Protocol.contramap_strong _ _ x y _ _ hw.1,
+    Protocol.contramap_strong _ _ y x _ _ hw.2⟩
+
+theorem InteractiveMeasurement.preprocess_strongRenyi (orders : Array Numerics.Binary64)
+    (hs : m.StrongRenyiCost orders) :
+    (m.preprocess f hd hm).StrongRenyiCost orders := by
+  intro x y d g t reverse hxy hg ht hdelta hf
+  have h := f.stable x.val y.val d x.property y.property hxy
+  rw [hd,hm] at h
+  have hw := hs ⟨f.eval x.val,hd ▸ f.valid x.val x.property⟩
+    ⟨f.eval y.val,hd ▸ f.valid y.val y.property⟩ (f.map d) g t reverse h hg ht hdelta hf
+  cases reverse
+  · exact Protocol.contramap_strong _ _ x y _ _ hw
+  · exact Protocol.contramap_strong _ _ y x _ _ hw
+
+end
 
 end OpenDP
