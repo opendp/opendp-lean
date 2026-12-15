@@ -600,6 +600,63 @@ theorem momentCenteredGramExact_cons_energy_le {A : Type} {p : Nat}
     (by apply (div_le_iff₀ (by positivity)).mpr; linarith)
     hr (momentOccupiedMean_energy_le f xs Q hQ hx)
 
+/-- The two exact scatter differences inherit the rank-one update bounds. -/
+theorem momentCenteredGramExact_cons_modes_energy_le {A : Type} {p : Nat}
+    (f : A → Fin p → Rat) (r : A) (xs : List A) (Q : Rat) (hQ : 0 ≤ Q)
+    (hr : (∑ a, (f r a)^2) ≤ Q)
+    (hx : ∀ x ∈ xs, (∑ a, (f x a)^2) ≤ Q) :
+    let v := (xs.length : Rat)/((xs.length : Rat)+1)
+    (∑ i, ∑ j, (momentCenteredGramExact f (r::xs) false i j -
+      momentCenteredGramExact f xs false i j)^2) ≤ (4*v*Q)^2 ∧
+    (∑ i, ∑ j, (momentCenteredGramExact f (r::xs) true i j -
+      momentCenteredGramExact f xs true i j)^2) ≤ ((1+2*v)*Q)^2 := by
+  dsimp only
+  simp only [momentCenteredGramExact_cons_within,momentCenteredGramExact_cons_between]
+  exact momentCenteredUpdate_modes_energy_le (f r)
+    (fun i => momentOccupiedMeanExact (fun x => f x i) xs) Q
+    ((xs.length : Rat)/((xs.length : Rat)+1)) hQ (by positivity)
+    (by apply (div_le_iff₀ (by positivity)).mpr; linarith)
+    hr (momentOccupiedMean_energy_le f xs Q hQ hx)
+
+/-- Public precision weights and a public upper envelope for occupancy
+    preserve independent sensitivity bounds for the two modes. -/
+theorem momentCenteredGramExact_cons_weighted_energy_le {A : Type} {p : Nat}
+    (f : A → Fin p → Rat) (r : A) (xs : List A) (Q : Rat) (hQ : 0 ≤ Q)
+    (hr : (∑ a, (f r a)^2) ≤ Q)
+    (hx : ∀ x ∈ xs, (∑ a, (f x a)^2) ≤ Q)
+    (a b w : Rat) (hw : (xs.length : Rat)/((xs.length : Rat)+1) ≤ w)
+    (hwn : 0 ≤ w) :
+    (List.ofFn (fun i : Fin (2*(p*p)) =>
+      ((if (momentCenteredIndex i).1 then b else a) *
+        (momentCenteredGramExact f (r::xs) (momentCenteredIndex i).1
+          (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2 -
+         momentCenteredGramExact f xs (momentCenteredIndex i).1
+          (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2))^2)).sum ≤
+      a^2*(4*w*Q)^2+b^2*((1+2*w)*Q)^2 := by
+  let v := (xs.length : Rat)/((xs.length : Rat)+1)
+  have hv : 0 ≤ v := by dsimp [v]; positivity
+  have hvw : v ≤ w := hw
+  have h1 : (4*v*Q)^2 ≤ (4*w*Q)^2 := by
+    apply (sq_le_sq₀ (by positivity) (by positivity)).mpr
+    nlinarith only [mul_nonneg (sub_nonneg.mpr hvw) hQ]
+  have h2 : ((1+2*v)*Q)^2 ≤ ((1+2*w)*Q)^2 := by
+    apply (sq_le_sq₀ (by positivity) (by positivity)).mpr
+    nlinarith only [mul_nonneg (sub_nonneg.mpr hvw) hQ]
+  have h := momentCenteredGramExact_cons_modes_energy_le f r xs Q hQ hr hx
+  let g (k : Bool) (i j : Fin p) :=
+    momentCenteredGramExact f (r::xs) k i j - momentCenteredGramExact f xs k i j
+  have hu : (∑ i, ∑ j, (g false i j)^2) ≤ (4*v*Q)^2 := h.1
+  have hb : (∑ i, ∑ j, (g true i j)^2) ≤ ((1+2*v)*Q)^2 := h.2
+  change (List.ofFn (fun i : Fin (2*(p*p)) =>
+    ((if (momentCenteredIndex i).1 then b else a) *
+      g (momentCenteredIndex i).1 (momentCenteredIndex i).2.1
+        (momentCenteredIndex i).2.2)^2)).sum ≤ _
+  rw [momentCentered_sum (fun k i j => ((if k then b else a)*g k i j)^2)]
+  simp only [Bool.false_eq_true,ite_false,ite_true,mul_pow,← Finset.mul_sum]
+  simpa only [mul_pow] using
+    (add_le_add (mul_le_mul_of_nonneg_left (hu.trans h1) (sq_nonneg a))
+      (mul_le_mul_of_nonneg_left (hb.trans h2) (sq_nonneg b)))
+
 /-- Only two oriented lag edges can touch a given calendar slot.
     Sum their vector changes before charging numerical error. -/
 theorem momentLagEdit_energy_le {k : Nat} (n lag slot : Nat)
