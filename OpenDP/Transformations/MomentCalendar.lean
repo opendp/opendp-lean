@@ -165,6 +165,47 @@ def momentCalendarRecords (slots : Nat) (xs : List (Nat × Array FloatArray)) :
   ((List.range slots).map fun slot =>
     (momentCalendarSelect xs slot).map (fun row => (slot,row))).filterMap id
 
+/-- Canonical occupied records retain exactly the selected value at
+    each in-range timestamp. Re-selecting a canonicalized group does not
+    alter any lag, centering, or other slot-based statistic. -/
+theorem momentCalendarSelect_records (slots : Nat)
+    (xs : List (Nat × Array FloatArray)) (slot : Nat) (hs : slot < slots) :
+    momentCalendarSelect (momentCalendarRecords slots xs) slot =
+      momentCalendarSelect xs slot := by
+  let emit (k : Nat) := (momentCalendarSelect xs k).map (fun row => (k,row))
+  have hf (keys : List Nat) (hk : keys.Nodup) :
+      ((keys.map emit).filterMap id).filter (fun r => r.1 == slot) =
+        if slot ∈ keys then (emit slot).toList else [] := by
+    induction keys with
+    | nil => simp
+    | cons k ks ih =>
+      have hn := List.nodup_cons.mp hk
+      have ht := ih hn.2
+      have hcons : ((k::ks).map emit).filterMap id =
+          (emit k).toList ++ (ks.map emit).filterMap id := by
+        cases h : emit k <;> simp [h]
+      rw [hcons,List.filter_append,ht]
+      by_cases h : k = slot
+      · subst k
+        have he : (emit slot).toList.filter (fun r => r.1 == slot) = (emit slot).toList := by
+          cases hs' : momentCalendarSelect xs slot <;> simp [emit,hs']
+        rw [he]
+        simp [hn.1]
+      · have he : (emit k).toList.filter (fun r => r.1 == slot) = [] := by
+          cases hs' : momentCalendarSelect xs k <;> simp [emit,hs',h]
+        rw [he,List.nil_append]
+        simp [Ne.symm h]
+  conv_lhs => unfold momentCalendarSelect
+  have he := hf (List.range slots) List.nodup_range
+  have hmem : slot ∈ List.range slots := List.mem_range.mpr hs
+  rw [show (momentCalendarRecords slots xs).filter (fun r => r.1 == slot) =
+      (emit slot).toList from by
+        simpa only [momentCalendarRecords,emit,hmem,ite_true] using he]
+  change (match (emit slot).toList with
+    | [r] => some r.2
+    | _ => none) = _
+  cases h : momentCalendarSelect xs slot <;> simp [emit,h]
+
 theorem momentCalendarRecords_member (d : MomentCalendarDomain)
     (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
     Domain.member d (momentCalendarRecords d.slots xs) := by
