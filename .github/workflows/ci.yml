@@ -46,13 +46,16 @@ jobs:
           echo "native-prefix=$prefix-native-" >> "$GITHUB_OUTPUT"
           echo "proof-prefix=$prefix-proof-" >> "$GITHUB_OUTPUT"
 
-          # Lake revalidates source and dependency hashes on every build.
-          # Keep module paths in the prefix so deleted/renamed modules cannot
-          # leave obsolete oleans accessible through the restored build tree.
-          layout="$(git ls-files -- OpenDP.lean OpenDP | grep -E '\.lean$' | LC_ALL=C sort | shasum -a 256 | cut -d ' ' -f 1)"
-          project="lean-project-v1-$BASE-${ImageOS:-unknown}-${ImageVersion:-unknown}-$LAKE_CONFIG-$layout"
-          echo "project=$project-$PROJECT_SOURCE" >> "$GITHUB_OUTPUT"
+          # Prefer the same layout, but reuse earlier layouts if they only
+          # lack newly added modules. Validate the restored manifest below.
+          git ls-files -- OpenDP.lean OpenDP | grep -E '\.lean$' | LC_ALL=C sort > "$RUNNER_TEMP/project-modules"
+          layout="$(shasum -a 256 "$RUNNER_TEMP/project-modules" | cut -d ' ' -f 1)"
+          identity="$BASE-${ImageOS:-unknown}-${ImageVersion:-unknown}-$LAKE_CONFIG"
+          project="lean-project-v2-$identity"
+          echo "project=$project-$layout-$PROJECT_SOURCE" >> "$GITHUB_OUTPUT"
+          echo "project-layout-prefix=$project-$layout-" >> "$GITHUB_OUTPUT"
           echo "project-prefix=$project-" >> "$GITHUB_OUTPUT"
+          echo "project-legacy-prefix=lean-project-v1-$identity-$layout-" >> "$GITHUB_OUTPUT"
 
       - name: Restore dependency artifacts
         id: cache
@@ -91,7 +94,25 @@ jobs:
           path: .lake/build
           key: ${{ steps.keys.outputs.project }}
           restore-keys: |
+            ${{ steps.keys.outputs.project-layout-prefix }}
+            ${{ steps.keys.outputs.project-legacy-prefix }}
             ${{ steps.keys.outputs.project-prefix }}
+
+      - name: Validate cached project module layout
+        env:
+          MATCHED_KEY: ${{ steps.project-cache.outputs.cache-matched-key }}
+          LEGACY_PREFIX: ${{ steps.keys.outputs.project-legacy-prefix }}
+        run: |
+          # A legacy cache with the exact layout is already safe. Otherwise,
+          # discard caches containing deleted or renamed source modules.
+          manifest=.lake/build/project-modules
+          if [[ -d .lake/build && "$MATCHED_KEY" != "$LEGACY_PREFIX"* ]]; then
+            if [[ ! -f "$manifest" ]] || [[ -n "$(LC_ALL=C comm -23 "$manifest" "$RUNNER_TEMP/project-modules")" ]]; then
+              rm -rf .lake/build
+            fi
+          fi
+          mkdir -p .lake/build
+          cp "$RUNNER_TEMP/project-modules" "$manifest"
 
       - name: Check proofs, mechanism tests, and numerical axioms
         run: |
@@ -107,6 +128,13 @@ jobs:
           lake build nativeLinkInfo
           du -sh .lake/build
 
+      - name: Save project artifacts
+        if: steps.project-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .lake/build
+          key: ${{ steps.keys.outputs.project }}
+
       - name: Save native dependencies
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -120,13 +148,6 @@ jobs:
       - uses: r-lib/actions/setup-r@v2
       - name: Run R framework integration tests
         run: bash scripts/build-r.sh
-
-      - name: Save project artifacts
-        if: steps.project-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .lake/build
-          key: ${{ steps.keys.outputs.project }}
 
       - uses: actions/upload-artifact@v4
         with:
