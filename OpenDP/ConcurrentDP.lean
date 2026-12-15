@@ -196,25 +196,17 @@ theorem Protocol.strongPure_to_zCDP (p : Protocol X Q A) (x y : X) (e : Rat)
     (hf : p.StrongMixture x y 0 (PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ)))))
     (hr : p.StrongMixture y x 0 (PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ))))) :
     p.StrongMixture x y 0 (ZCDP.Holds (e^2/2)) := by
-  obtain ⟨hd,hd1,v,w,hv⟩ := hf
-  refine ⟨hd,hd1,v,w,fun analyst n => ?_⟩
-  obtain ⟨hx,hy,hcore⟩ := hv analyst n
-  refine ⟨hx,hy,?_⟩
-  have hx' : p.view x analyst n = v.view false analyst n := by
-    rw [hx]
-    funext out
-    simp [Law.mixture,slack]
-  have hy' : p.view y analyst n = v.view true analyst n := by
-    rw [hy]
-    funext out
-    simp [Law.mixture,slack]
-  have hrev : PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ)))
-      (v.view true analyst n) (v.view false analyst n) := by
-    have hh := Protocol.StrongMixture.view p y x 0 _ hr analyst n
-    simpa [hy',hx'] using hh.2.2
-  exact pureDP_zCDP _ _ (v.view_probability false analyst n)
-    (v.view_probability true analyst n) e he
-    (PureRatioBound.mass _ _ _ hcore) (PureRatioBound.mass _ _ _ hrev)
+  apply Protocol.strongMixture_exact
+  intro analyst n
+  have hF := Protocol.StrongMixture.view p x y 0 _ hf analyst n
+  have hR := Protocol.StrongMixture.view p y x 0 _ hr analyst n
+  have hforward : PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ)))
+      (p.view x analyst n) (p.view y analyst n) := by simpa using hF.2.2
+  have hreverse : PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ)))
+      (p.view y analyst n) (p.view x analyst n) := by simpa using hR.2.2
+  exact pureDP_zCDP _ _ (p.view_probability x analyst n)
+    (p.view_probability y analyst n) e he
+    (PureRatioBound.mass _ _ _ hforward) (PureRatioBound.mass _ _ _ hreverse)
 
 private theorem product_ratio_bound (child : I → Protocol X Q A) (x y : X)
     (factor : I → ℝ≥0∞)
