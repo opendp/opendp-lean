@@ -647,6 +647,22 @@ assert not rdp_slots.map(1).allows(dp.PrivacyBudget(renyiDP=(4., 1., 14/64)))
 q = rdp_slots(-4)
 assert q(rdp_child) == q(rdp_child) == 0
 
+# Fixed allocations and the filter select the same witness. A tighter
+# approximate curve must not override the selected exact representation.
+dp.enable_features("honest-but-curious")
+mixed_cost = rdp_cost.with_zCDP(1.)
+mixed_child = dp.m.make_user_measurement(domain, metric, lambda _: 0,
+    lambda _: mixed_cost, TO=int)
+dp.disable_features("honest-but-curious")
+q = rdp_slots(-4)
+try:
+    q(mixed_child)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("fixed slot admitted a different mixture certificate")
+assert q(rdp_child) == q(rdp_child) == 0
+
 rdp_cap = dp.PrivacyBudget(renyiDP=(4., 1., 15/64))
 rdp_filter = dp.c.make_privacy_filter(odo, 1, rdp_cap)
 assert rdp_filter.map(1).allows(rdp_cap)

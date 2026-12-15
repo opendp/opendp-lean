@@ -592,14 +592,16 @@ noncomputable def makeRenyiAdaptiveComposition (domain : D) (metric : K)
         have hp := CompatibleQuery.map_sound domain metric dIn x y hxy q
         let g := (q.val.map dIn).withPureZCDP
         have hg' := (q.val.map dIn).withPureZCDP_sound _ _ hp (hreply x q) (hreply y q)
-        have hb : g.forward.allowsRenyiAt order e.1 e.2 = true ∧
-            g.reverse.allowsRenyiAt order e.1 e.2 = true := by
-          simpa [admit,fixedApproxRenyiAllows,g] using he
+        have hd : e.2 < 1 := of_decide_eq_true (Bool.and_eq_true_iff.mp he).1
+        obtain ⟨f,hf,hfitf⟩ := fixedApproxRenyiAllows_step order e (q.val.map dIn) he false
+        obtain ⟨r,hr,hfitr⟩ := fixedApproxRenyiAllows_step order e (q.val.map dIn) he true
         constructor
-        · exact (g.forward.allowsRenyiAt_sound order alpha e.1 e.2
-            _ _ hg'.1 (hreply x q) (hreply y q) ha ha1 hb.1)
-        · exact (g.reverse.allowsRenyiAt_sound order alpha e.1 e.2
-            _ _ hg'.2 (hreply y q) (hreply x q) ha ha1 hb.2)
+        · exact f.fits_singleton_sound order e alpha ha ha1 _ _ (hreply x q) (hreply y q)
+            (g.forward.mixtureTable_sound #[order] _ _ hg'.1 (hreply x q) (hreply y q) f hf)
+            hfitf hd.le
+        · exact r.fits_singleton_sound order e alpha ha ha1 _ _ (hreply y q) (hreply x q)
+            (g.reverse.mixtureTable_sound #[order] _ _ hg'.2 (hreply y q) (hreply x q) r hr)
+            hfitr hd.le
       have htable (u v : Law (History (CompatibleQuery domain metric A) (Option A)))
           (hu : u.IsProbability) (hv : v.IsProbability)
           (hm : WithMixture total.2 u v (RenyiAt alpha total.1)) :
