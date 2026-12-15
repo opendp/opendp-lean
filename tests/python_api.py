@@ -1532,10 +1532,14 @@ centered_only, _ = _compile_moment_views(alias_calendar, dp.symmetric_distance()
     consumers={"centered": [centered]})
 shared_centered, cv = _compile_moment_views(alias_calendar, dp.symmetric_distance(),
     consumers={"total": [total], "centered": [centered]})
-assert shared_centered.output_domain.size == centered_only.output_domain.size == 8
+assert shared_centered.output_domain.size == centered_only.output_domain.size == 6
 assert shared_centered.map(1) == centered_only.map(1)
-assert cv["total"](shared_centered(alias_data)) == [1., 2., 2., 4.]
-assert cv["total"].adjoint([1, 2, 3, 4]) == [1, 2, 3, 4]*2
+off = Fraction(math.nextafter(math.sqrt(2.), 0.))
+encoded = shared_centered(alias_data)
+assert cv["total"](encoded) == [1., 2., 2., 4.]
+assert cv["centered"](encoded) == [.5, 1., 1., 2.]*2
+assert cv["total"].adjoint([1, 2, 3, 4]) == [1, 5/off, 4]*2
+assert cv["centered"].adjoint(range(1, 9)) == [1, 5/off, 4, 5, 13/off, 8]
 
 # A local row toggle touches at most two lag products, even for long calendars.
 long_calendar = dp.moment_calendar_domain([(1, 1.)], slots=32, groups=2, max_rows=64)
