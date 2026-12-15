@@ -77,30 +77,26 @@ def makeZeroRat (domain : RatDomain) (metric : RatAbsoluteDistance) :
         linarith [h.1,h.2]
       rw [he])
 
-/-- Use the existing release rounding at finite locations, and leave
-    non-finite encodings fixed. In particular, both signed zeros agree. -/
+/-- Deterministic release of a canonical location. -/
+def zeroLocationRelease (x : FloatLocation fmt) : Model fmt.val :=
+  match x with
+  | .inl q => Numerics.roundRelease fmt q
+  | .inr word => word
+
 def zeroFloatRelease [FloatCarrier A] (x : A) : A :=
-  FloatCarrier.decode (match decodeLocation x with
-    | some q => Numerics.roundRelease (FloatCarrier.format (A := A)) q
-    | none => FloatCarrier.encode x)
+  FloatCarrier.decode (zeroLocationRelease (floatLocation x))
 
 theorem zeroFloatRelease_eq [FloatCarrier A] (x y : A)
     (hc : (floatCoordinateRadius x y).isSome = true) (h : floatCoordinateCost x y ≤ 0) :
     zeroFloatRelease x = zeroFloatRelease y := by
-  unfold floatCoordinateRadius at hc
-  cases hx : decodeLocation x <;> cases hy : decodeLocation y
-  · simp only [hx,hy] at hc
-    split at hc
-    next he => simp [zeroFloatRelease,hx,hy,he]
-    next => contradiction
-  · simp [hx,hy] at hc
-  · simp [hx,hy] at hc
-  · rename_i a b
-    simp only [floatCoordinateCost,floatCoordinateRadius,hx,hy,Option.getD_some] at h
-    have he : a = b := by
-      rw [abs_le] at h
-      linarith [h.1,h.2]
-    simp [zeroFloatRelease,hx,hy,he]
+  cases hd : floatCoordinateRadius x y with
+  | none => simp [hd] at hc
+  | some d =>
+    have hz : d = 0 := le_antisymm (by simpa [floatCoordinateCost,hd] using h)
+      (by simpa [hd] using floatCoordinateRadius_nonneg x y)
+    have he : floatLocation x = floatLocation y :=
+      (floatLocationDistance_zero _ _).mp (by simpa [floatCoordinateRadius,hz] using hd)
+    simp only [zeroFloatRelease,he]
 
 def makeZeroFloat [LE A] [FloatCarrier A] [ExactRatCast Q] (domain : FloatDomain A)
     (metric : AbsoluteDistance Q) (hc : domain.nan = false) :
@@ -165,12 +161,6 @@ def makeZeroVectorGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : 
         exact Nat.eq_zero_of_le_zero (by exact_mod_cast hle)
       rw [integerVectorZero 2 x y h.2.1 hcost])
 
-private theorem floatCoordinateCost_nonneg [FloatCarrier A] (a b : A) :
-    0 ≤ floatCoordinateCost a b := by
-  unfold floatCoordinateCost floatCoordinateRadius
-  cases decodeLocation a <;> cases decodeLocation b <;> simp
-  split <;> simp
-
 private theorem floatVectorCost_nonneg [FloatCarrier A] (power : Nat) (x y : List A) :
     0 ≤ floatVectorCost power x y := by
   induction x generalizing y with
@@ -180,7 +170,7 @@ private theorem floatVectorCost_nonneg [FloatCarrier A] (power : Nat) (x y : Lis
     | nil => simp [floatVectorCost]
     | cons b ys =>
       change 0 ≤ floatCoordinateCost a b ^ power + floatVectorCost power xs ys
-      exact add_nonneg (pow_nonneg (floatCoordinateCost_nonneg a b) _) (ih ys)
+      exact add_nonneg (pow_nonneg (floatCoordinateRadius_nonneg a b) _) (ih ys)
 
 theorem zeroFloatVector_eq [FloatCarrier A] [ExactRatCast Q] (power : Nat) (hp : 0 < power)
     (x y : List A) (d : Q) (hd : ExactRatCast.toRat? d = some 0)
@@ -196,7 +186,7 @@ theorem zeroFloatVector_eq [FloatCarrier A] [ExactRatCast Q] (power : Nat) (hp :
     | nil => simp at hlen
     | cons b ys =>
       change floatCoordinateCost a b ^ power + floatVectorCost power xs ys ≤ 0 at hcost
-      have hn := floatCoordinateCost_nonneg a b
+      have hn : 0 ≤ floatCoordinateCost a b := floatCoordinateRadius_nonneg a b
       have ht := floatVectorCost_nonneg power xs ys
       have hz : floatCoordinateCost a b ≤ 0 := by
         by_contra hn'

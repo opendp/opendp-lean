@@ -28,7 +28,7 @@ theorem canonicalLocation_close [FloatCarrier A] [ExactRatCast Q] (x y : A) (d :
     (h : floatAbsoluteClose x y d) : |canonicalLocation x-canonicalLocation y| ≤ q := by
   rw [floatAbsoluteClose,hd] at h
   obtain ⟨hq,hc,hr⟩ := h
-  unfold floatCoordinateRadius at hc
+  rw [floatCoordinateRadius_eq] at hc
   cases hx : decodeLocation x <;> cases hy : decodeLocation y
   · simp only [hx,hy] at hc
     split at hc
@@ -36,7 +36,7 @@ theorem canonicalLocation_close [FloatCarrier A] [ExactRatCast Q] (x y : A) (d :
     next => contradiction
   · simp [hx,hy] at hc
   · simp [hx,hy] at hc
-  · simpa [canonicalLocation,hx,hy,floatCoordinateCost,floatCoordinateRadius] using hr
+  · simpa [canonicalLocation,hx,hy,floatCoordinateCost,floatCoordinateRadius_eq] using hr
 
 def canonicalMap (profile : Profile) (scale d : Rat) : PrivacyGuarantee :=
   if d = 0 then .pureDP (Model.posZero FloatFormat.binary64)
