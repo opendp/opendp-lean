@@ -719,13 +719,14 @@ private def usableRenyiTable (orders : Array Numerics.Binary64)
   | some t => if t.fits caps delta then some t else none
 
 private theorem usableRenyiTable_of_admit {orders : Array Numerics.Binary64}
-    (caps : Vector Rat orders.size) (delta : Rat) (s next : MultiDPAccountant orders)
+    (caps : Vector Rat orders.size) (delta : Rat) (s next : RDPFilterState orders)
     (g : PrivacyGuarantee) (reverse : Bool)
     (h : s.addRDPWithin g caps delta = some next) :
     ∃ t, usableRenyiTable orders caps delta g reverse = some t ∧
       (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders = some t := by
-  obtain ⟨spent,t,out,_,ht,hadd,_⟩ := s.addRDPWithin_step next g caps delta h reverse
-  have hfit := (spent.addWithin_sound t out caps delta hadd).2.1
+  obtain ⟨t,ht,hadd⟩ := s.addRDPWithin_step next g caps delta h reverse
+  have hfit := ((s.directionTable reverse).addWithin_sound t
+    (next.directionTable reverse) caps delta hadd).2.1
   exact ⟨t,by simp [usableRenyiTable,ht,hfit],ht⟩
 
 /-- The optional-table closure requires no certificate for a child that
@@ -735,19 +736,18 @@ theorem concurrent_optionalAccountantRenyiFilter {orders : Array Numerics.Binary
     (caps : Vector Rat orders.size) (delta : Rat) (hd0 : 0 ≤ delta) (hd : delta < 1)
  (child : I → Protocol X Q A) (x y : X)
     (fallback : A) (reverse : Bool) (guarantee : I → PrivacyGuarantee)
-    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
-      t.fits caps delta = true)
+    (hinit : (RenyiTable.zero orders).fits caps delta = true)
     (hcost : ∀ i t, (if reverse then (guarantee i).withPureZCDP.reverse
       else (guarantee i).withPureZCDP.forward).mixtureTable orders = some t → t.fits caps delta = true →
       (child i).StrongMixture x y t.delta
         (GridRenyiBound orders (fun j => Model.toReal t.values[j.val]))) :
     (concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
-      (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
+      (RDPFilterState.zero orders)).StrongMixture x y delta
       (GridRenyiBound orders (fun j => (caps[j.val] : ℝ))) := by
   let usable := fun i => usableRenyiTable orders caps delta (guarantee i) reverse
-  let zero : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
+  let zero := RenyiTable.zero orders
   let other := availableChild child usable fallback
-  let admit := fun (s : MultiDPAccountant orders) i => s.addRDPWithin (guarantee i) caps delta
+  let admit := fun (s : RDPFilterState orders) i => s.addRDPWithin (guarantee i) caps delta
   refine concurrentProtocol_strongMixture_of_admit child other admit _ ?_ x y _ _ ?_
   · intro s i next h
     obtain ⟨t,ht,_⟩ := usableRenyiTable_of_admit caps delta s next (guarantee i) reverse h
@@ -762,7 +762,7 @@ theorem concurrent_optionalAccountantRenyiFilter {orders : Array Numerics.Binary
     | none =>
       have ha (j : RenyiGridIndex orders) :
           (1 : ℝ) < (j.val.2 : ℝ) := j.order_gt_one
-      simp only [other,availableChild,hu,Option.getD_none,zero,Vector.getElem_ofFn,
+      simp only [other,availableChild,hu,Option.getD_none,zero,RenyiTable.zero,Vector.getElem_ofFn,
         Model.toReal_posZero]
       change (revealProtocol Q (fun (_ : X) => Law.dirac fallback)
         (fun _ => Law.dirac_probability _)).StrongMixture x y 0

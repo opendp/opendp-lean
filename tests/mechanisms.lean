@@ -801,7 +801,7 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
 #eval show IO Unit from do
   let orders := #[Numerics.ofFloat 2, Numerics.ofFloat 4]
   let caps : Vector Rat orders.size := Vector.ofFn (fun i => if i.val = 0 then 1/2 else 3/4)
-  let initial := MultiDPAccountant.exactRDPZero orders
+  let initial := RDPFilterState.zero orders
   let asymmetric : PrivacyGuarantee :=
     ⟨DirectionalGuarantee.zCDP (1/8),DirectionalGuarantee.zCDP (1/4)⟩
   unless (initial.addRDPWithin asymmetric caps 0).isNone do
@@ -811,8 +811,7 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
     | throw (IO.userError "valid RDP update rejected")
   unless (next.addRDPWithin cheap caps 0).isNone do
     throw (IO.userError "higher RDP order exceeded cap")
-  let some t := next.forward.renyi
-    | throw (IO.userError "missing RDP table")
+  let t := next.1
   unless t.values[0].toNatBits == (Numerics.ofFloat 0.25).toNatBits &&
       t.values[1].toNatBits == (Numerics.ofFloat 0.5).toNatBits do
     throw (IO.userError "incorrect RDP accumulation")

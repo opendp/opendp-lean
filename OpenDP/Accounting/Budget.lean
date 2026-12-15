@@ -282,79 +282,65 @@ theorem DirectionalGuarantee.exactTable_sound (g : DirectionalGuarantee)
         exact ⟨le_rfl,by decide,by simpa using g.exactRenyi_sound p q hg hp hq c hc⟩
       exact b.tabulate_sound orders _ p q hb (by simp [b,RenyiRepresentation.tabulate,hv])
 
-/-- A transactional update of the existing directional RDP tables.
-    Only certificates covered by this accounting regime are retained. -/
-def MultiDPAccountant.addRDPWithin {orders : Array Numerics.Binary64}
-    (a : MultiDPAccountant orders) (g : PrivacyGuarantee)
-    (caps : Vector Rat orders.size) (delta : Rat) : Option (MultiDPAccountant orders) := do
-  let f ← a.forward.renyi
-  let r ← a.reverse.renyi
+/-- A filter always owns two concrete tables. Other MultiDP certificates
+    belong to independent accounting, not finite-grid admission. -/
+abbrev RDPFilterState (orders : Array Numerics.Binary64) := RenyiTable orders × RenyiTable orders
+
+def RenyiTable.zero (orders : Array Numerics.Binary64) : RenyiTable orders :=
+  ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
+
+def RDPFilterState.zero (orders : Array Numerics.Binary64) : RDPFilterState orders :=
+  (RenyiTable.zero orders,RenyiTable.zero orders)
+
+def RDPFilterState.directionTable {orders : Array Numerics.Binary64}
+    (s : RDPFilterState orders) (reverse : Bool) : RenyiTable orders :=
+  if reverse then s.2 else s.1
+
+/-- Both directional updates succeed atomically or the query is rejected. -/
+def RDPFilterState.addRDPWithin {orders : Array Numerics.Binary64}
+    (s : RDPFilterState orders) (g : PrivacyGuarantee)
+    (caps : Vector Rat orders.size) (delta : Rat) : Option (RDPFilterState orders) := do
   let g := g.withPureZCDP
   let fc ← g.forward.mixtureTable orders
   let rc ← g.reverse.mixtureTable orders
-  let fnext ← f.addWithin fc caps delta
-  let rn ← r.addWithin rc caps delta
-  return ⟨{renyi := some fnext},{renyi := some rn},none⟩
+  let f ← s.1.addWithin fc caps delta
+  let r ← s.2.addWithin rc caps delta
+  return (f,r)
 
-/-- The zero-spend state uses the same table representation as the
-    independent accountant. All coordinates start at exact zero. -/
-def MultiDPAccountant.exactRDPZero (orders : Array Numerics.Binary64) :
-    MultiDPAccountant orders :=
-  let t : RenyiTable orders :=
-    ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
-  ⟨{renyi := some t},{renyi := some t},none⟩
-
-def MultiDPAccountant.directionTable {orders : Array Numerics.Binary64}
-    (a : MultiDPAccountant orders) (reverse : Bool) : Option (RenyiTable orders) :=
-  if reverse then a.reverse.renyi else a.forward.renyi
-
-/-- Validate the public order grid and initial budget once, before accessing
-    private data. The native and typed drivers share the same validation. -/
+/-- Validate the public order grid and initial budget once. -/
 def exactRDPInitial (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) (delta : Rat := 0) :
-    Option (MultiDPAccountant orders) := do
+    Option (RDPFilterState orders) := do
   if delta < 0 || delta ≥ 1 || orders.isEmpty || !(orders.all fun a => match Model.toRat? a with
       | some r => decide (1 < r)
       | none => false) then none else
-    let initial := MultiDPAccountant.exactRDPZero orders
-    if (initial.forward.renyi.any (·.fits caps delta)) &&
-        (initial.reverse.renyi.any (·.fits caps delta)) then some initial else none
+    if (RenyiTable.zero orders).fits caps delta then some (RDPFilterState.zero orders) else none
 
-/-- Expose the two successful coordinate updates from the single admission
-    decision. A missing or overflowing table on either side rejects both. -/
-theorem MultiDPAccountant.addRDPWithin_step {orders : Array Numerics.Binary64}
-    (a next : MultiDPAccountant orders) (g : PrivacyGuarantee)
+/-- A successful atomic charge exposes the selected directional update. -/
+theorem RDPFilterState.addRDPWithin_step {orders : Array Numerics.Binary64}
+    (s next : RDPFilterState orders) (g : PrivacyGuarantee)
     (caps : Vector Rat orders.size) (delta : Rat)
-    (h : a.addRDPWithin g caps delta = some next) (reverse : Bool) :
-    ∃ spent cost out : RenyiTable orders,
-      a.directionTable reverse = some spent ∧
+    (h : s.addRDPWithin g caps delta = some next) (reverse : Bool) :
+    ∃ cost : RenyiTable orders,
       (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders = some cost ∧
-      spent.addWithin cost caps delta = some out ∧
-      next.directionTable reverse = some out := by
-  cases hf : a.forward.renyi with
-  | none => simp [MultiDPAccountant.addRDPWithin,hf] at h
-  | some f =>
-    cases hr : a.reverse.renyi with
-    | none => simp [MultiDPAccountant.addRDPWithin,hf,hr] at h
-    | some r =>
-      cases hfc : g.withPureZCDP.forward.mixtureTable orders with
-      | none => simp [MultiDPAccountant.addRDPWithin,hf,hr,hfc] at h
-      | some fc =>
-        cases hrc : g.withPureZCDP.reverse.mixtureTable orders with
-        | none => simp [MultiDPAccountant.addRDPWithin,hf,hr,hfc,hrc] at h
-        | some rc =>
-          cases hn : f.addWithin fc caps delta with
-          | none => simp [MultiDPAccountant.addRDPWithin,hf,hr,hfc,hrc,hn] at h
-          | some fn =>
-            cases hm : r.addWithin rc caps delta with
-            | none => simp [MultiDPAccountant.addRDPWithin,hf,hr,hfc,hrc,hm] at h
-            | some rn =>
-              have he : (⟨{renyi := some fn},{renyi := some rn},none⟩ :
-                  MultiDPAccountant orders) = next := by
-                simpa [MultiDPAccountant.addRDPWithin,hf,hr,hfc,hrc,hn,hm] using h
-              subst next
-              cases reverse
-              · exact ⟨f,fc,fn,by simp [MultiDPAccountant.directionTable,hf],hfc,hn,rfl⟩
-              · exact ⟨r,rc,rn,by simp [MultiDPAccountant.directionTable,hr],hrc,hm,rfl⟩
+      (s.directionTable reverse).addWithin cost caps delta = some (next.directionTable reverse) := by
+  cases hfc : g.withPureZCDP.forward.mixtureTable orders with
+  | none => simp [RDPFilterState.addRDPWithin,hfc] at h
+  | some fc =>
+    cases hrc : g.withPureZCDP.reverse.mixtureTable orders with
+    | none => simp [RDPFilterState.addRDPWithin,hfc,hrc] at h
+    | some rc =>
+      cases hf : s.1.addWithin fc caps delta with
+      | none => simp [RDPFilterState.addRDPWithin,hfc,hrc,hf] at h
+      | some f =>
+        cases hr : s.2.addWithin rc caps delta with
+        | none => simp [RDPFilterState.addRDPWithin,hfc,hrc,hr] at h
+        | some r =>
+          have he : (f,r) = next := by
+            simpa [RDPFilterState.addRDPWithin,hfc,hrc,hf,hr] using h
+          subst next
+          cases reverse
+          · exact ⟨fc,hfc,hf⟩
+          · exact ⟨rc,hrc,hr⟩
 
 /-- Report the declared cap, rather than the data-dependent spent budget. -/
 def renyiCapTable (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) :
@@ -421,6 +407,91 @@ theorem remainingMixtureSlack_charge (cap spent cost : Rat)
   unfold productSlack
   field_simp [ne_of_gt hp,hk]
   ring
+
+/-- The directional budget invariant shared by sequential and concurrent
+    filters. Successful charges already validate both directional tables. -/
+def RDPFilterState.Valid {orders : Array Numerics.Binary64}
+    (s : RDPFilterState orders) (caps : Vector Rat orders.size) (delta : Rat)
+    (reverse : Bool) : Prop := (s.directionTable reverse).fits caps delta = true
+
+noncomputable def RDPFilterState.potential {orders : Array Numerics.Binary64}
+    (s : RDPFilterState orders) (caps : Vector Rat orders.size) (reverse : Bool)
+    (i : RenyiGridIndex orders) : ℝ :=
+  ((i.val.2 : ℝ)-1)*((caps[i.val.1.val] : ℝ)-
+    Model.toReal (s.directionTable reverse).values[i.val.1.val])
+
+def RDPFilterState.slackLeft {orders : Array Numerics.Binary64}
+    (s : RDPFilterState orders) (delta : Rat) (reverse : Bool) : Rat :=
+  remainingMixtureSlack delta (s.directionTable reverse).delta
+
+theorem RDPFilterState.zero_valid {orders : Array Numerics.Binary64}
+    (caps : Vector Rat orders.size) (delta : Rat) (reverse : Bool)
+    (h : (RenyiTable.zero orders).fits caps delta = true) :
+    (RDPFilterState.zero orders).Valid caps delta reverse := by
+  cases reverse <;> exact h
+
+theorem RDPFilterState.zero_potential {orders : Array Numerics.Binary64}
+    (caps : Vector Rat orders.size) (reverse : Bool) (i : RenyiGridIndex orders) :
+    (RDPFilterState.zero orders).potential caps reverse i = ((i.val.2 : ℝ)-1)*(caps[i.val.1.val] : ℝ) := by
+  cases reverse <;> simp [RDPFilterState.potential,RDPFilterState.directionTable,
+    RDPFilterState.zero,RenyiTable.zero,Model.toReal_posZero]
+
+theorem RDPFilterState.zero_slack {orders : Array Numerics.Binary64}
+    (delta : Rat) (reverse : Bool) : (RDPFilterState.zero orders).slackLeft delta reverse = delta := by
+  cases reverse <;> simp [RDPFilterState.slackLeft,RDPFilterState.directionTable,
+    RDPFilterState.zero,RenyiTable.zero,remainingMixtureSlack]
+
+theorem RenyiTable.zero_caps_nonneg {orders : Array Numerics.Binary64}
+    (caps : Vector Rat orders.size) (delta : Rat)
+    (h : (RenyiTable.zero orders).fits caps delta = true) (i : Fin orders.size) :
+    0 ≤ caps[i.val] := by
+  have hb := ((RenyiTable.zero orders).fits_mixture_coordinate caps delta h i).2.2.2
+  simp [RenyiTable.zero,Model.toReal_posZero] at hb
+  exact_mod_cast hb
+
+theorem RDPFilterState.valid_sound {orders : Array Numerics.Binary64}
+    (s : RDPFilterState orders) (caps : Vector Rat orders.size) (delta : Rat) (reverse : Bool)
+    (hd : delta < 1) (hs : s.Valid caps delta reverse) :
+    (∀ i, 0 ≤ s.potential caps reverse i) ∧
+      0 ≤ s.slackLeft delta reverse ∧ s.slackLeft delta reverse ≤ 1 := by
+  let t := s.directionTable reverse
+  have ht : t.fits caps delta = true := hs
+  have hsl := t.fits_slack caps delta ht
+  refine ⟨?_,remainingMixtureSlack_valid delta t.delta hsl.2 hd⟩
+  intro i
+  have hc := t.fits_mixture_coordinate caps delta ht i.val.1
+  exact mul_nonneg (sub_nonneg.mpr i.order_gt_one.le) (sub_nonneg.mpr hc.2.2.2)
+
+theorem RDPFilterState.addRDPWithin_budget {orders : Array Numerics.Binary64}
+    (s next : RDPFilterState orders) (g : PrivacyGuarantee)
+    (caps : Vector Rat orders.size) (delta : Rat) (reverse : Bool)
+    (hd : delta < 1) (h : s.addRDPWithin g caps delta = some next) :
+    ∃ cost : RenyiTable orders,
+      (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders = some cost ∧
+      cost.fits caps delta = true ∧ next.Valid caps delta reverse ∧
+      (∀ i : RenyiGridIndex orders,
+        ((i.val.2 : ℝ)-1)*Model.toReal cost.values[i.val.1.val] + next.potential caps reverse i ≤
+          s.potential caps reverse i) ∧
+      productSlack cost.delta (next.slackLeft delta reverse) = s.slackLeft delta reverse := by
+  obtain ⟨cost,hcost,hadd⟩ := s.addRDPWithin_step next g caps delta h reverse
+  let spent := s.directionTable reverse
+  let out := next.directionTable reverse
+  have hadd' : spent.addWithin cost caps delta = some out := hadd
+  obtain ⟨hs,hc,hn,hdelta,_⟩ := spent.addWithin_sound cost out caps delta hadd'
+  refine ⟨cost,hcost,hc,hn,?_,?_⟩
+  · intro i
+    have hb := (spent.addWithin_mixture_coordinate cost out caps delta hadd' i.val.1).2.2.2.2
+    change ((i.val.2 : ℝ)-1)*Model.toReal cost.values[i.val.1.val] +
+      ((i.val.2 : ℝ)-1)*((caps[i.val.1.val] : ℝ)-Model.toReal out.values[i.val.1.val]) ≤
+      ((i.val.2 : ℝ)-1)*((caps[i.val.1.val] : ℝ)-Model.toReal spent.values[i.val.1.val])
+    rw [← mul_add]
+    exact mul_le_mul_of_nonneg_left hb (sub_nonneg.mpr i.order_gt_one.le)
+  · have hs' := spent.fits_slack caps delta hs
+    have ho := out.fits_slack caps delta hn
+    change productSlack cost.delta (remainingMixtureSlack delta out.delta) =
+      remainingMixtureSlack delta spent.delta
+    rw [hdelta]
+    exact remainingMixtureSlack_charge delta spent.delta cost.delta hs'.2 (hdelta ▸ ho.2) hd
 
 def exactRDPFilterMap (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size)
     (covers : T → Bool) (d : T) (delta : Rat := 0) : Option PrivacyGuarantee :=

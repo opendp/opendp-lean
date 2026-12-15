@@ -437,51 +437,29 @@ theorem approxRDPFilter_view {orders : Array Numerics.Binary64}
       (reply x q) (reply y q))
     (hcertOther : ∀ q, (if reverse then (guarantee q).forward else (guarantee q).reverse).Holds
       (reply y q) (reply x q))
-    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
-      t.fits caps delta = true)
+    (hinit : (RenyiTable.zero orders).fits caps delta = true)
     (analyst : Analyst Q (Option A)) (n : Nat) :
     let p := budgetProtocol reply hreply (fun s q => s.addRDPWithin (guarantee q) caps delta)
-      (MultiDPAccountant.exactRDPZero orders)
+      (RDPFilterState.zero orders)
     ({ renyiCapTable orders caps with delta := delta }).Holds
       (p.view x analyst n) (p.view y analyst n) := by
-  let initial := MultiDPAccountant.exactRDPZero orders
-  let admit (s : MultiDPAccountant orders) (q : Q) := s.addRDPWithin (guarantee q) caps delta
+  let initial := RDPFilterState.zero orders
+  let admit (s : RDPFilterState orders) (q : Q) := s.addRDPWithin (guarantee q) caps delta
   let p := budgetProtocol reply hreply admit initial
   let I := RenyiGridIndex orders
   let alpha (i : I) : ℝ := (i.val.2 : ℝ)
   have ha (i : I) : 1 < alpha i := i.order_gt_one
-  let valid (s : MultiDPAccountant orders) :=
-    ∃ t, s.directionTable reverse = some t ∧ t.fits caps delta = true
-  let potential (s : MultiDPAccountant orders) (i : I) : ℝ :=
-    match s.directionTable reverse with
-    | some t => (alpha i-1)*((caps[i.val.1.val] : ℝ)-Model.toReal t.values[i.val.1.val])
-    | none => 0
-  let slackLeft (s : MultiDPAccountant orders) : Rat :=
-    match s.directionTable reverse with
-    | some t => remainingMixtureSlack delta t.delta
-    | none => 0
-  have hv : valid initial := by
-    let t : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
-    have ht : initial.directionTable reverse = some t := by cases reverse <;> rfl
-    exact ⟨t,ht,hinit t ht⟩
-  have hvalid (s : MultiDPAccountant orders) (hs : valid s) :
-      (∀ i, 0 ≤ potential s i) ∧ 0 ≤ slackLeft s ∧ slackLeft s ≤ 1 := by
-    obtain ⟨t,ht,hfit⟩ := hs
-    have hsl := t.fits_slack caps delta hfit
-    refine ⟨?_,by simpa [slackLeft,ht] using remainingMixtureSlack_valid delta t.delta hsl.2 hd⟩
-    intro i
-    have hcoord := t.fits_mixture_coordinate caps delta hfit i.val.1
-    simpa [potential,ht] using mul_nonneg (sub_nonneg.mpr (ha i).le)
-      (sub_nonneg.mpr hcoord.2.2.2)
+  let valid (s : RDPFilterState orders) := s.Valid caps delta reverse
+  let potential (s : RDPFilterState orders) := s.potential caps reverse
+  let slackLeft (s : RDPFilterState orders) := s.slackLeft delta reverse
+  have hv : valid initial := RDPFilterState.zero_valid caps delta reverse hinit
+  have hvalid (s : RDPFilterState orders) (hs : valid s) :=
+    s.valid_sound caps delta reverse hd hs
   have h := budgetProtocol_run_indexedMixture reply hreply admit initial alpha ha
     potential slackLeft valid hvalid x y (by
-      intro s q next hs hadmit
-      obtain ⟨spent,cost,out,hspent,hcost,hadd,hout⟩ :=
-        s.addRDPWithin_step next (guarantee q) caps delta hadmit reverse
-      obtain ⟨t,ht,hfit⟩ := hs
-      have he : t = spent := Option.some.inj (ht.symm.trans hspent)
-      subst t
-      obtain ⟨_,_,hn,hdelta,_⟩ := spent.addWithin_sound cost out caps delta hadd
+      intro s q next _ hadmit
+      obtain ⟨cost,hcost,hfit,hn,he,hsl⟩ :=
+        s.addRDPWithin_budget next (guarantee q) caps delta reverse hd hadmit
       have hcert' : (if reverse then (guarantee q).withPureZCDP.reverse
           else (guarantee q).withPureZCDP.forward).Holds (reply x q) (reply y q) := by
         cases reverse
@@ -492,32 +470,19 @@ theorem approxRDPFilter_view {orders : Array Numerics.Binary64}
       have htable := DirectionalGuarantee.mixtureTable_sound _ orders _ _ hcert'
         (hreply x q) (hreply y q) cost hcost
       refine ⟨fun i => (alpha i-1)*Model.toReal cost.values[i.val.1.val],
-        cost.delta,⟨out,hout,hn⟩,?_,?_,?_⟩
+        cost.delta,hn,?_,he,hsl.le⟩
       · apply WithMixture.imp _ _ _ _ _ htable
         intro pg qg hg i
-        have hf := (spent.addWithin_mixture_coordinate cost out caps delta hadd i.val.1).2.2.2.1
+        have hf := (cost.fits_mixture_coordinate caps delta hfit i.val.1).2.1
         change RenyiCoreHolds (tableCurve orders cost.values) pg qg at hg
         have he : tableCurve orders cost.values orders = some cost.values := by simp [tableCurve]
         have hm := hg.2 orders cost.values he i.val.1
           i.val.2 i.property.1 i.property.2
         exact hm.2.2 _ (Model.toEReal_eq_coe_toReal_of_isFinite _ hf).le
-      · intro i
-        have hb := (spent.addWithin_mixture_coordinate cost out caps delta hadd i.val.1).2.2.2.2
-        simp only [potential,hspent,hout]
-        rw [← mul_add]
-        exact mul_le_mul_of_nonneg_left hb (sub_nonneg.mpr (ha i).le)
-      · have hs' := spent.fits_slack caps delta hfit
-        have ho := out.fits_slack caps delta hn
-        simp only [slackLeft,hspent,hout,hdelta]
-        exact (remainingMixtureSlack_charge delta spent.delta cost.delta hs'.2
-          (hdelta ▸ ho.2) hd).le)
-    analyst n initial hv []
-  have hzero (i : I) : potential initial i = (alpha i-1)*(caps[i.val.1.val] : ℝ) := by
-    cases reverse <;> simp [potential,initial,MultiDPAccountant.exactRDPZero,
-      MultiDPAccountant.directionTable,Model.toReal_posZero]
-  have hz : slackLeft initial = delta := by
-    cases reverse <;> simp [slackLeft,initial,MultiDPAccountant.exactRDPZero,
-      MultiDPAccountant.directionTable,remainingMixtureSlack]
+      ) analyst n initial hv []
+  have hzero (i : I) : potential initial i = (alpha i-1)*(caps[i.val.1.val] : ℝ) :=
+    RDPFilterState.zero_potential caps reverse i
+  have hz : slackLeft initial = delta := RDPFilterState.zero_slack delta reverse
   rw [hz] at h
   change WithMixture delta (p.view x analyst n) (p.view y analyst n)
     (RenyiCoreHolds (tableCurve orders (renyiCapTable orders caps).values))
@@ -528,12 +493,8 @@ theorem approxRDPFilter_view {orders : Array Numerics.Binary64}
           simpa [Protocol.view,budgetProtocol,Law.dirac_bind,p,admit,initial] using h)
       (p.view_probability x analyst n) (p.view_probability y analyst n))
   intro pg qg hg
-  have hnonneg (i : Fin orders.size) : 0 ≤ caps[i.val] := by
-    let t : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
-    have ht : initial.directionTable reverse = some t := by cases reverse <;> rfl
-    have hb := (t.fits_mixture_coordinate caps delta (hinit t ht) i).2.2.2
-    simp [t,Model.toReal_posZero] at hb
-    exact_mod_cast hb
+  have hnonneg (i : Fin orders.size) : 0 ≤ caps[i.val] :=
+    RenyiTable.zero_caps_nonneg caps delta hinit i
   have hcore := renyiCapTable_sound orders caps pg qg hg.1 hg.2.1 hnonneg
     (fun i a hai ha1 => by
       let j : I := ⟨(i,a),hai,ha1⟩
@@ -555,14 +516,13 @@ noncomputable def makeRDPFilter (domain : D) (metric : K)
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size)
     (delta : Rat) (hdelta : delta < 1)
-    (hinit : ∀ reverse t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
-      t.fits caps delta = true) :
+    (hinit : (RenyiTable.zero orders).fits caps delta = true) :
     InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
   let reply := fun (x : ValidInput domain) (q : CompatibleQuery domain metric A) => (q.val.eval x.val).law
   let hreply := measurementFilter_normalized (A := A) domain metric
   let cost := fun (q : CompatibleQuery domain metric A) => q.val.map dIn
   let p := budgetProtocol reply hreply (fun s q => s.addRDPWithin (cost q) caps delta)
-    (MultiDPAccountant.exactRDPZero orders)
+    (RDPFilterState.zero orders)
   InteractiveMeasurement.atRadius domain metric hc dIn covers hcover p
     (PrivacyGuarantee.symmetric {renyi := some ({ renyiCapTable orders caps with delta := delta }).representation})
     (fun d => exactRDPFilterMap orders caps covers d delta) (fun _ => rfl) (by
@@ -571,9 +531,9 @@ noncomputable def makeRDPFilter (domain : D) (metric : K)
         exact CompatibleQuery.map_sound domain metric dIn x y hxy q
       intro analyst n
       have hf := approxRDPFilter_view caps delta hdelta reply hreply cost x y false
-        (fun q => (hcost q).1) (fun q => (hcost q).2) (hinit false) analyst n
+        (fun q => (hcost q).1) (fun q => (hcost q).2) hinit analyst n
       have hr := approxRDPFilter_view caps delta hdelta reply hreply cost y x true
-        (fun q => (hcost q).2) (fun q => (hcost q).1) (hinit true) analyst n
+        (fun q => (hcost q).2) (fun q => (hcost q).1) hinit analyst n
       simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
         OptionalHolds,RenyiTable.Holds] using And.intro hf hr)
 
