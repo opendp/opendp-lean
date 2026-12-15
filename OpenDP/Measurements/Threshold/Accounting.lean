@@ -19,17 +19,20 @@ def thresholdSupportCandidates (s b n : Nat) : List Nat :=
   let hi := min n s
   (majorizingCandidates (b-1) (s-hi) (s-lo)).map (fun v => s-v)
 
+/-- Evaluate a concentrated allocation without materializing its coordinates.
+    The remainder is omitted when it has the baseline magnitude. -/
+def packedThresholdSlack (p : A → Rat) (cap base rem : A) (q n : Nat)
+    (skip : Prop) [Decidable skip] : Rat :=
+  productSlackUpper
+    (productSlackUpper (repeatedSlackUpper (p cap) q) (if skip then 0 else p rem))
+    (repeatedSlackUpper (p base) (n-q-(if skip then 0 else 1)))
+
 /-- Worst allocation at a fixed positive support size: reserve one
-    contribution for each key, then concentrate the remainder. The
-    callback is indexed by contribution magnitude, not tail offset. -/
+    contribution for each key, then concentrate the remainder. -/
 def thresholdCandidateSlack (p : Nat → Rat) (s b m : Nat) : Rat :=
   let q := (s-m)/(b-1)
   let r := (s-m)%(b-1)
-  let extra := if r = 0 then 0 else p (r+1)
-  let ones := m-q-(if r = 0 then 0 else 1)
-  productSlackUpper
-    (productSlackUpper (repeatedSlackUpper (p b) q) extra)
-    (repeatedSlackUpper (p 1) ones)
+  packedThresholdSlack p b 1 (r+1) q m (r = 0)
 
 /-- Rounded products of certified suppression factors remain conservative. -/
 theorem thresholdRepeatBound (p : Rat) (f : ℝ) (n : Nat)
@@ -61,6 +64,54 @@ theorem thresholdCombineBound (a b : Rat) (u v : ℝ)
   have hm := mul_le_mul ha.2.2 hb.2.2 hnb (hna.trans ha.2.2)
   exact ⟨h0.trans h.1,h.2,by linarith⟩
 
+theorem packedThresholdSlack_sound (p : A → Rat) (f : A → ℝ)
+    (cap base rem : A) (q n : Nat) (skip : Prop) [Decidable skip]
+    (hp : ∀ a, 0 ≤ p a ∧ p a ≤ 1)
+    (hc : 1-(p cap : ℝ) ≤ f cap) (hb : 1-(p base : ℝ) ≤ f base)
+    (hr : 1-(p rem : ℝ) ≤ f rem) :
+    let d := packedThresholdSlack p cap base rem q n skip
+    0 ≤ d ∧ d ≤ 1 ∧ 1-(d : ℝ) ≤
+      f cap^q*(if skip then 1 else f rem)*f base^(n-q-(if skip then 0 else 1)) := by
+  have he : 0 ≤ (if skip then 0 else p rem) ∧ (if skip then 0 else p rem) ≤ 1 ∧
+      1-((if skip then 0 else p rem : Rat) : ℝ) ≤ (if skip then 1 else f rem) := by
+    by_cases h : skip
+    · simp [h]
+    · simpa [h] using And.intro (hp rem).1 (And.intro (hp rem).2 hr)
+  exact thresholdCombineBound _ _ _ _
+    (thresholdCombineBound _ _ _ _ (thresholdRepeatBound _ _ _ (hp cap) hc) he)
+    (thresholdRepeatBound _ _ _ (hp base) hb)
+
+/-- The exact packed product is the exponential of its additive log cost.
+    Both discrete and rational allocations have this same identity. -/
+theorem packedSuppression_exp (a b r : ℝ) (q n : Nat)
+    (skip : Prop) [Decidable skip]
+    (ha : 0 < a) (hb : 0 < b) (hr : 0 < r) (he : skip → r = b)
+    (hn : q+(if skip then 0 else 1) ≤ n) :
+    a^q*(if skip then 1 else r)*b^(n-q-(if skip then 0 else 1)) =
+      Real.exp ((n : ℝ)*Real.log b+(q : ℝ)*(Real.log a-Real.log b)+
+        (Real.log r-Real.log b)) := by
+  let k := n-q-(if skip then 0 else 1)
+  let w : ℝ := if skip then 1 else r
+  have hw : 0 < w := by
+    by_cases h : skip <;> simp [w,h,hr]
+  have hP := mul_pos (mul_pos (pow_pos ha q) hw) (pow_pos hb k)
+  have hcount : q+(if skip then 0 else 1)+k = n := by
+    dsimp [k]
+    omega
+  have hcountR : (q : ℝ)+((if skip then 0 else 1 : Nat) : ℝ)+(k : ℝ) = n := by
+    exact_mod_cast hcount
+  change a^q*w*b^k = _
+  rw [← Real.exp_log hP]
+  congr 1
+  rw [Real.log_mul (mul_pos (pow_pos ha q) hw).ne' (pow_pos hb k).ne',
+    Real.log_mul (pow_pos ha q).ne' hw.ne',Real.log_pow,Real.log_pow]
+  by_cases h : skip
+  · simp only [w,h,ite_true,Real.log_one,add_zero,he h] at hcountR ⊢
+    push_cast at hcountR
+    nlinarith only [congrArg (fun x : ℝ => x*Real.log b) hcountR]
+  · simp only [w,h,ite_false,Nat.cast_one] at hcountR ⊢
+    nlinarith only [congrArg (fun x : ℝ => x*Real.log b) hcountR]
+
 /-- The rounded evaluation of a candidate is conservative even when
     its tail bounds are not themselves log-concave. Convexity is needed
     only for the exact suppression law, not the numerical enclosure. -/
@@ -76,19 +127,7 @@ theorem thresholdCandidateSlack_sound (p : Nat → Rat) (f : Nat → ℝ)
   let q := (s-m)/(b-1)
   let r := (s-m)%(b-1)
   let ones := m-q-(if r = 0 then 0 else 1)
-  let extra := if r = 0 then (0 : Rat) else p (r+1)
-  let w := if r = 0 then (1 : ℝ) else f (r+1)
-  have repeatBound (a n : Nat) := thresholdRepeatBound (p a) (f a) n (hp a) (hf a)
-  have he : 0 ≤ extra ∧ extra ≤ 1 ∧ 1-(extra : ℝ) ≤ w := by
-    by_cases hr : r = 0
-    · simp [extra,w,hr]
-    · simpa [extra,w,hr] using
-        (show 0 ≤ p (r+1) ∧ p (r+1) ≤ 1 ∧ 1-(p (r+1) : ℝ) ≤ f (r+1) from
-          ⟨(hp _).1,(hp _).2,hf _⟩)
-  have hcap := repeatBound b q
-  have hones := repeatBound 1 ones
-  have hfirst := thresholdCombineBound (repeatedSlackUpper (p b) q) extra (f b^q) w hcap he
-  exact thresholdCombineBound _ _ (f b^q*w) (f 1^ones) hfirst hones
+  exact packedThresholdSlack_sound p f b 1 (r+1) q m (r = 0) hp (hf b) (hf 1) (hf (r+1))
 
 /-- The exact suppression product of a feasible concentrated candidate
     is the exponential of the negative majorizing objective. This uses
@@ -109,13 +148,6 @@ theorem thresholdCandidateSlack_log_sound (p : Nat → Rat) (f : Nat → ℝ)
   let ones := m-q-(if r = 0 then 0 else 1)
   let w : ℝ := if r = 0 then 1 else f (r+1)
   let P := f b^q*w*f 1^ones
-  have hw : 0 < w := by
-    dsimp [w]
-    split
-    · norm_num
-    · exact hpos _
-  have hP : 0 < P := mul_pos (mul_pos (pow_pos (hpos _) _) hw) (pow_pos (hpos _) _)
-  have hc : 0 < b-1 := by omega
   have hqm : q ≤ m := Nat.div_le_of_le_mul (by simpa [Nat.mul_comm] using hcap)
   have hrm : r ≠ 0 → q < m := by
     intro hr
@@ -124,41 +156,28 @@ theorem thresholdCandidateSlack_log_sound (p : Nat → Rat) (f : Nat → ℝ)
     have hqr : (b-1)*q+r = s-m := Nat.div_add_mod _ _
     rw [he,Nat.mul_comm (b-1) m] at hqr
     omega
-  have hcount : q+(if r = 0 then 0 else 1)+ones = m := by
+  have hcount : q+(if r = 0 then 0 else 1) ≤ m := by
     by_cases hr : r = 0
-    · simp only [ones,hr,ite_true,Nat.sub_zero,Nat.add_zero]
+    · simpa [hr] using hqm
+    · have h := hrm hr
+      simp only [hr,ite_false]
       omega
-    · have hlt := hrm hr
-      simp only [ones,hr,ite_false]
-      omega
-  have hcountR : (q : ℝ)+((if r = 0 then 0 else 1 : Nat) : ℝ)+(ones : ℝ) = m := by
-    exact_mod_cast hcount
-  have hlog : Real.log P =
-      (q : ℝ)*Real.log (f b)+Real.log w+(ones : ℝ)*Real.log (f 1) := by
-    unfold P
-    rw [Real.log_mul (ne_of_gt (mul_pos (pow_pos (hpos _) _) hw))
-      (ne_of_gt (pow_pos (hpos _) _)),
-      Real.log_mul (ne_of_gt (pow_pos (hpos _) _)) (ne_of_gt hw),
-      Real.log_pow,Real.log_pow]
   let H (a : Nat) := -Real.log (f a)
   have hq : (b-1)+1 = b := by omega
-  have he : Real.log P = -((m : ℝ)*H 1+
-      majorizingCost (fun a => H (a+1)-H 1) (b-1) (s-m)) := by
-    rw [hlog]
-    unfold majorizingCost
-    change (q : ℝ)*Real.log (f b)+Real.log w+(ones : ℝ)*Real.log (f 1) =
-      -((m : ℝ)*H 1+((q : ℝ)*(H (b-1+1)-H 1)+(H (r+1)-H 1)))
-    rw [hq]
-    by_cases hr : r = 0
-    · simp only [hr,ite_true,Nat.cast_zero,add_zero] at hcountR
-      simp only [w,hr,ite_true,Real.log_one,Nat.zero_add,H]
-      nlinarith only [congrArg (fun x : ℝ => x*Real.log (f 1)) hcountR]
-    · simp only [hr,ite_false,Nat.cast_one] at hcountR
-      simp only [w,hr,ite_false,H]
-      nlinarith only [congrArg (fun x : ℝ => x*Real.log (f 1)) hcountR]
   have hP' : P = Real.exp (-((m : ℝ)*H 1+
       majorizingCost (fun a => H (a+1)-H 1) (b-1) (s-m))) := by
-    rw [← he,Real.exp_log hP]
+    have he := packedSuppression_exp (f b) (f 1) (f (r+1)) q m (r = 0)
+      (hpos _) (hpos _) (hpos _) (by intro hr; simp [hr]) hcount
+    change P = _ at he
+    rw [he]
+    congr 1
+    unfold majorizingCost
+    change (m : ℝ)*Real.log (f 1)+(q : ℝ)*(Real.log (f b)-Real.log (f 1))+
+      (Real.log (f (r+1))-Real.log (f 1)) =
+      -((m : ℝ)*H 1+((q : ℝ)*(H (b-1+1)-H 1)+(H (r+1)-H 1)))
+    rw [hq]
+    dsimp [H]
+    ring
   obtain ⟨hd,hd1,hbound⟩ := thresholdCandidateSlack_sound p f s b m hp hf
   exact ⟨hd,hd1,hbound.trans hP'.le⟩
 
@@ -615,10 +634,7 @@ theorem rationalThresholdPacking (A rate : ℝ) (b s : Rat) (xs : List Rat)
 def rationalThresholdSlack (p : Rat → Rat) (s b : Rat) (n : Nat) : Rat :=
   let q := ⌊s/b⌋₊
   let r := s-(q : Rat)*b
-  let extra := if r = 0 then 0 else p r
-  let zeros := n-q-(if r = 0 then 0 else 1)
-  productSlackUpper (productSlackUpper (repeatedSlackUpper (p b) q) extra)
-    (repeatedSlackUpper (p 0) zeros)
+  packedThresholdSlack p b 0 r q n (r = 0)
 
 theorem rationalThresholdSlack_sound (p : Rat → Rat) (A rate : ℝ)
     (s b : Rat) (n : Nat) (xs : List Rat)
@@ -635,7 +651,6 @@ theorem rationalThresholdSlack_sound (p : Rat → Rat) (A rate : ℝ)
   let f (a : Rat) := rationalThresholdSuppression A rate b a
   let q : Nat := ⌊s/b⌋₊
   let r : Rat := s-(q : Rat)*b
-  let extra := if r = 0 then (0 : Rat) else p r
   let zeros := n-q-(if r = 0 then 0 else 1)
   let w := if r = 0 then (1 : ℝ) else f r
   have hqint : (q : Int) = ⌊s/b⌋ := Int.toNat_of_nonneg
@@ -657,15 +672,12 @@ theorem rationalThresholdSlack_sound (p : Rat → Rat) (A rate : ℝ)
     have he : q = n := le_antisymm hq hh
     have hrle : r ≤ 0 := by unfold r; rw [he]; linarith
     exact hne (le_antisymm hrle hr0)
-  have hcount : q+(if r = 0 then 0 else 1)+zeros = n := by
+  have hcount : q+(if r = 0 then 0 else 1) ≤ n := by
     by_cases hz : r = 0
-    · simp only [zeros,hz,ite_true,Nat.sub_zero,Nat.add_zero]
+    · simpa [hz] using hq
+    · have h := hrq hz
+      simp only [hz,ite_false]
       omega
-    · have hh := hrq hz
-      simp only [zeros,hz,ite_false]
-      omega
-  have hcountR : (q : ℝ)+((if r = 0 then 0 else 1 : Nat) : ℝ)+(zeros : ℝ) = n := by
-    exact_mod_cast hcount
   have hpos (a : Rat) (ha : a ≤ b) : 0 < f a :=
     (rationalThresholdSuppression_bounds A rate b a hA hA1 hrate (by exact_mod_cast ha)).1
   have hf1 (a : Rat) (ha : a ≤ b) : f a ≤ 1 :=
@@ -673,13 +685,11 @@ theorem rationalThresholdSlack_sound (p : Rat → Rat) (A rate : ℝ)
   have hfb := hpos b le_rfl
   have hf0 := hpos 0 hb.le
   have hfr := hpos r hrb.le
-  have hwp : 0 < w := by
-    unfold w
-    split
-    · norm_num
-    · exact hfr
   let P := f b^q*w*f 0^zeros
-  have hP : 0 < P := mul_pos (mul_pos (pow_pos hfb _) hwp) (pow_pos hf0 _)
+  have hPexp : P = Real.exp ((n : ℝ)*Real.log (f 0)+
+      (q : ℝ)*(Real.log (f b)-Real.log (f 0))+(Real.log (f r)-Real.log (f 0))) :=
+    packedSuppression_exp _ _ _ q n (r = 0) hfb hf0 hfr
+      (by intro hz; simp [hz]) hcount
   have hprod (ys : List Rat) (hy : ∀ a ∈ ys, 0 ≤ a ∧ a ≤ b) :
       0 < (ys.map f).prod ∧ Real.log ((ys.map f).prod) =
         (ys.map (fun a => Real.log (f a))).sum := by
@@ -707,38 +717,16 @@ theorem rationalThresholdSlack_sound (p : Rat → Rat) (A rate : ℝ)
   have hlength : (xs.length : ℝ) ≤ n := by exact_mod_cast hlen
   have hlog0 : Real.log (f 0) ≤ 0 := Real.log_nonpos hf0.le (hf1 0 hb.le)
   have hN := mul_le_mul_of_nonpos_right hlength hlog0
-  have hlogP : Real.log P =
-      (q : ℝ)*Real.log (f b)+Real.log w+(zeros : ℝ)*Real.log (f 0) := by
-    unfold P
-    rw [Real.log_mul (mul_pos (pow_pos hfb _) hwp).ne' (pow_pos hf0 _).ne',
-      Real.log_mul (pow_pos hfb _).ne' hwp.ne',Real.log_pow,Real.log_pow]
   have hPbound : P ≤ (xs.map f).prod := by
-    apply (Real.strictMonoOn_log.le_iff_le (Set.mem_Ioi.mpr hP)
-      (Set.mem_Ioi.mpr (hprod xs hcap).1)).mp
-    rw [hlogP,(hprod xs hcap).2]
+    rw [hPexp,← Real.exp_log (hprod xs hcap).1]
+    apply Real.exp_le_exp.mpr
+    rw [(hprod xs hcap).2]
     rw [hsumlog] at hpack
-    unfold g at hpack
-    by_cases hz : r = 0
-    · simp only [hz,sub_self,add_zero] at hpack
-      simp only [w,hz,ite_true,Real.log_one,add_zero]
-      simp only [hz,ite_true,Nat.cast_zero,add_zero] at hcountR
-      nlinarith only [hpack,hN,congrArg (fun z : ℝ => z*Real.log (f 0)) hcountR]
-    · simp only [w,hz,ite_false]
-      simp only [hz,ite_false,Nat.cast_one] at hcountR
-      nlinarith only [hpack,hN,congrArg (fun z : ℝ => z*Real.log (f 0)) hcountR]
-  have repeatBound (a : Rat) (m : Nat) (ha : 0 ≤ a) (hab : a ≤ b) :=
-    thresholdRepeatBound (p a) (f a) m (hp a) (hf a ha hab)
-  have he : 0 ≤ extra ∧ extra ≤ 1 ∧ 1-(extra : ℝ) ≤ w := by
-    by_cases hz : r = 0
-    · simp [extra,w,hz]
-    · simpa [extra,w,hz] using
-        (show 0 ≤ p r ∧ p r ≤ 1 ∧ 1-(p r : ℝ) ≤ f r from
-          ⟨(hp _).1,(hp _).2,hf _ hr0 hrb.le⟩)
-  have hfirst := thresholdCombineBound (repeatedSlackUpper (p b) q) extra (f b^q) w
-    (repeatBound b q hb.le le_rfl) he
-  have hfinal := thresholdCombineBound _ _ (f b^q*w) (f 0^zeros) hfirst
-    (repeatBound 0 zeros le_rfl hb.le)
-  exact ⟨hfinal.1,hfinal.2.1,hfinal.2.2.trans hPbound⟩
+    dsimp [g] at hpack
+    nlinarith only [hpack,hN]
+  obtain ⟨hd0,hd1,hbound⟩ := packedThresholdSlack_sound p f b 0 r q n (r = 0) hp
+    (hf b hb.le le_rfl) (hf 0 le_rfl hb.le) (hf r hr0 hrb.le)
+  exact ⟨hd0,hd1,hbound.trans hPbound⟩
 
 /-- Only nonzero, nonshared keys on the specified side consume its
     exclusive-key retention budget. -/
