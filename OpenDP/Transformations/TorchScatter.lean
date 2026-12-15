@@ -305,15 +305,77 @@ theorem momentCentered_sum {p : Nat} (f : Bool → Fin p → Fin p → Rat) :
   rw [← List.sum_ofFn,← List.sum_ofFn,
     momentProduct_sum (f false),momentProduct_sum (f true)]
 
-/-- Compact centered scatter uses one triangle per mode, in within,
-    between order, with the same row-major convention as compact Grams. -/
-def momentCenteredCompactIndices (p : Nat) : List (Bool × Fin p × Fin p) :=
+/-- Compact centered scatter retains one triangle per enabled mode,
+    in within, between order. -/
+def momentCenteredCompactIndices (p : Nat)
+    (enabled : Bool → Bool := fun _ => true) : List (Bool × Fin p × Fin p) :=
   [false,true].flatMap fun k =>
-    triangularTerms (fun a => (k,a,a)) (fun a b => (k,a,b))
-      (List.ofFn (fun i : Fin p => i))
+    if enabled k then
+      triangularTerms (fun a => (k,a,a)) (fun a b => (k,a,b))
+        (List.ofFn (fun i : Fin p => i))
+    else []
 
-/-- The two triangular matrices share the existing joint Frobenius
-    bound. The actual decoded off-diagonal multiplier must satisfy s² ≤ 2. -/
+/-- Weighted full-matrix reference energy for the physical layout. -/
+def momentCenteredEnergy {p : Nat} (a : Bool → Rat)
+    (g : Bool → Fin p → Fin p → Rat) : Rat :=
+  (List.ofFn (fun i : Fin (2*(p*p)) =>
+    (a (momentCenteredIndex i).1 *
+      g (momentCenteredIndex i).1 (momentCenteredIndex i).2.1
+        (momentCenteredIndex i).2.2)^2)).sum
+
+theorem momentCenteredEnergy_le {p : Nat} (a : Bool → Rat)
+    (g : Bool → Fin p → Fin p → Rat) (M : Rat)
+    (hM : ∀ k, (a k)^2 ≤ M) :
+    momentCenteredEnergy a g ≤ M*momentCenteredEnergy (fun _ => 1) g := by
+  unfold momentCenteredEnergy
+  rw [List.sum_ofFn,List.sum_ofFn,Finset.mul_sum]
+  apply Finset.sum_le_sum
+  intro i _
+  rw [one_mul,mul_pow]
+  exact mul_le_mul_of_nonneg_right (hM (momentCenteredIndex i).1) (sq_nonneg _)
+
+/-- Each retained triangle contracts the corresponding weighted full
+    matrix. Disabled modes contribute no physical coordinates. -/
+theorem momentCenteredCompact_weighted_energy_le {p : Nat}
+    (g : Bool → Fin p → Fin p → Rat) (a s : Bool → Rat)
+    (enabled : Bool → Bool) (hs : ∀ k, (s k)^2 ≤ 2*(a k)^2)
+    (hsym : ∀ k i j, g k i j = g k j i) :
+    ((momentCenteredCompactIndices p enabled).map (fun j =>
+      (g j.1 j.2.1 j.2.2 *
+        (if j.2.1 = j.2.2 then a j.1 else s j.1))^2)).sum ≤
+      momentCenteredEnergy a g := by
+  let energy (j : Bool × Fin p × Fin p) :=
+    (g j.1 j.2.1 j.2.2*(if j.2.1 = j.2.2 then a j.1 else s j.1))^2
+  have hmode (k : Bool) :
+      ((if enabled k then
+        triangularTerms (fun i : Fin p => (k,i,i)) (fun i j => (k,i,j))
+          (List.ofFn (fun i : Fin p => i))
+        else []).map energy).sum ≤
+      ∑ i, ∑ j, (a k*g k i j)^2 := by
+    by_cases he : enabled k
+    · simp only [he,ite_true]
+      have h := triangularEnergy_le (fun i : Fin p => (k,i,i))
+        (fun i j => (k,i,j)) energy (fun i j => (a k*g k i j)^2)
+        (List.ofFn (fun i : Fin p => i))
+        (fun i j => by rw [hsym k i j])
+        (fun i => by simp [energy,mul_comm])
+        (fun i j => by
+          by_cases hij : i = j
+          · simp only [energy,hij,ite_true,mul_comm (g k j j)]
+            nlinarith only [sq_nonneg (a k*g k j j)]
+          · simp only [energy,hij,ite_false,mul_pow]
+            have h := mul_le_mul_of_nonneg_left (hs k) (sq_nonneg (g k i j))
+            linarith only [h])
+      simpa only [List.map_ofFn,Function.comp_def,List.sum_ofFn] using h
+    · simp only [he]
+      positivity
+  unfold momentCenteredEnergy
+  rw [momentCentered_sum (fun k i j => (a k*g k i j)^2)]
+  change ((momentCenteredCompactIndices p enabled).map energy).sum ≤ _
+  unfold momentCenteredCompactIndices
+  simp only [List.flatMap_cons,List.flatMap_nil,List.append_nil,List.map_append,List.sum_append]
+  exact add_le_add (hmode false) (hmode true)
+
 theorem momentCenteredCompact_energy_le {p : Nat}
     (g : Bool → Fin p → Fin p → Rat) (s : Rat) (hs : s^2 ≤ 2)
     (hsym : ∀ k a b, g k a b = g k b a) :
@@ -323,31 +385,13 @@ theorem momentCenteredCompact_energy_le {p : Nat}
       (List.ofFn (fun i : Fin (2*(p*p)) =>
         (g (momentCenteredIndex i).1 (momentCenteredIndex i).2.1
           (momentCenteredIndex i).2.2)^2)).sum := by
-  let energy (j : Bool × Fin p × Fin p) :=
-    (if j.2.1 = j.2.2 then g j.1 j.2.1 j.2.2
-      else g j.1 j.2.1 j.2.2*s)^2
-  have hmode (k : Bool) :
-      ((triangularTerms (fun a : Fin p => (k,a,a)) (fun a b => (k,a,b))
-        (List.ofFn (fun i : Fin p => i))).map energy).sum ≤
-      ∑ a, ∑ b, (g k a b)^2 := by
-    have h := triangularEnergy_le (fun a : Fin p => (k,a,a))
-      (fun a b => (k,a,b)) energy (fun a b => (g k a b)^2)
-      (List.ofFn (fun i : Fin p => i))
-      (fun a b => by rw [hsym k a b])
-      (fun a => by simp [energy])
-      (fun a b => by
-        by_cases hab : a = b
-        · simp only [energy,hab,ite_true]
-          nlinarith only [sq_nonneg (g k b b)]
-        · simp only [energy,hab,ite_false,mul_pow]
-          simpa only [mul_comm (2 : Rat)] using
-            (mul_le_mul_of_nonneg_left hs (sq_nonneg (g k a b))))
-    simpa only [List.map_ofFn,Function.comp_def,List.sum_ofFn] using h
-  rw [momentCentered_sum (fun k a b => (g k a b)^2)]
-  change ((momentCenteredCompactIndices p).map energy).sum ≤ _
-  unfold momentCenteredCompactIndices
-  simp only [List.flatMap_cons,List.flatMap_nil,List.append_nil,List.map_append,List.sum_append]
-  exact add_le_add (hmode false) (hmode true)
+  have h := momentCenteredCompact_weighted_energy_le g (fun _ => 1) (fun _ => s)
+    (fun _ => true) (fun _ => by simpa using hs) hsym
+  have he (j : Bool × Fin p × Fin p) :
+      g j.1 j.2.1 j.2.2*(if j.2.1 = j.2.2 then (1 : Rat) else s) =
+        if j.2.1 = j.2.2 then g j.1 j.2.1 j.2.2 else g j.1 j.2.1 j.2.2*s := by
+    split <;> simp
+  simpa only [he,momentCenteredEnergy,one_mul] using h
 
 theorem momentCenteredGramExact_symm {A : Type} {p : Nat}
     (f : A → Fin p → Rat) (xs : List A) (k : Bool) (a b : Fin p) :
