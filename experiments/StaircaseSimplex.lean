@@ -184,4 +184,58 @@ theorem simplex_ae_order_exists_unique (n : Nat) :
   filter_upwards [ha] with u hu
   exact simplex_order_exists_unique u hu
 
+/-- Equal-depth dyadic cells respect the order of the latent uniforms.
+    Even when two uniforms occupy the same cell, both endpoint orders
+    agree with the latent order. -/
+theorem simplex_prefix_order (p q : UniformPrefix) (u v : ℝ)
+    (hd : p.length = q.length) (hu : p.contains u) (hv : q.contains v)
+    (huv : u ≤ v) : p.lower ≤ q.lower ∧ p.upper ≤ q.upper := by
+  have hD : blockSize p.length = blockSize q.length := congrArg blockSize hd
+  have hDr : (blockSize p.length : ℝ) = (blockSize q.length : ℝ) := by exact_mod_cast hD
+  change (p.digits.val : ℝ) ≤ u * (blockSize p.length : ℝ) ∧
+    u * (blockSize p.length : ℝ) < (p.digits.val : ℝ)+1 at hu
+  change (q.digits.val : ℝ) ≤ v * (blockSize q.length : ℝ) ∧
+    v * (blockSize q.length : ℝ) < (q.digits.val : ℝ)+1 at hv
+  rw [← hDr] at hv
+  have hmul := mul_le_mul_of_nonneg_right huv (show (0 : ℝ) ≤ blockSize p.length by positivity)
+  have hdigits : p.digits.val ≤ q.digits.val := by
+    by_contra h
+    have hn : q.digits.val+1 ≤ p.digits.val := by omega
+    have hr : (q.digits.val : ℝ)+1 ≤ (p.digits.val : ℝ) := by exact_mod_cast hn
+    linarith [hu.1,hv.2]
+  have hDq : (blockSize p.length : Rat) = (blockSize q.length : Rat) := by exact_mod_cast hD
+  have hc : (p.digits.val : Rat) ≤ (q.digits.val : Rat) := by exact_mod_cast hdigits
+  constructor
+  · unfold UniformPrefix.lower
+    rw [hDq]
+    exact div_le_div_of_nonneg_right hc (by positivity)
+  · unfold UniformPrefix.upper
+    rw [hDq]
+    exact div_le_div_of_nonneg_right (add_le_add_left hc 1) (by positivity)
+
+private theorem simplex_sort_of_mono {A : Type} [LinearOrder A] {n : Nat}
+    (f : Fin n → A) (σ : Equiv.Perm (Fin n)) (h : Monotone (f ∘ σ)) :
+    (List.ofFn f).mergeSort (fun a b => decide (a ≤ b)) = List.ofFn (f ∘ σ) := by
+  apply List.Perm.eq_of_sortedLE
+  · exact List.sortedLE_mergeSort
+  · exact List.sortedLE_ofFn_iff.mpr h
+  · exact (List.mergeSort_perm _ _).trans (Equiv.Perm.ofFn_comp_perm σ f).symm
+
+/-- Sorting rational endpoints yields the endpoints of the same ordered
+    latent coordinates. The proof needs no real-valued sorting algorithm. -/
+theorem simplex_sorted_endpoints {n : Nat} (p : Fin n → UniformPrefix)
+    (u : Fin n → ℝ) (d : Nat) (σ : Equiv.Perm (Fin n))
+    (hd : ∀ i, (p i).length = d) (hu : ∀ i, (p i).contains (u i))
+    (hσ : Monotone (u ∘ σ)) :
+    ((List.ofFn p).map UniformPrefix.lower).mergeSort (fun a b => decide (a ≤ b)) =
+      List.ofFn (fun i => (p (σ i)).lower) ∧
+    ((List.ofFn p).map UniformPrefix.upper).mergeSort (fun a b => decide (a ≤ b)) =
+      List.ofFn (fun i => (p (σ i)).upper) := by
+  have h (i j : Fin n) (hij : i ≤ j) :=
+    simplex_prefix_order (p (σ i)) (p (σ j)) (u (σ i)) (u (σ j))
+      ((hd _).trans (hd _).symm) (hu _) (hu _) (hσ hij)
+  rw [List.map_ofFn,List.map_ofFn]
+  exact ⟨simplex_sort_of_mono (fun i => (p i).lower) σ (fun _ _ hij => (h _ _ hij).1),
+    simplex_sort_of_mono (fun i => (p i).upper) σ (fun _ _ hij => (h _ _ hij).2)⟩
+
 end OpenDP.Compact.Sampler
