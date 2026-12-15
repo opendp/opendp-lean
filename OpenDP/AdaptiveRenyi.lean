@@ -170,41 +170,36 @@ theorem budgetProtocol_run_indexedMixture (reply : X → Q → Law A)
     (Law.bind_probability _ _ (hreply x q) hf)
     (Law.bind_probability _ _ (hreply y q) hg) hdelta (hv r hr).2.2
 
-def MomentMixture (orders : ℝ → Prop) (exponent : ℝ → ℝ) (delta : Rat)
-    (p q : Law A) : Prop :=
-  WithMixture delta p q fun pg qg => ∀ a, orders a →
-    (∑' x, pg x^a*qg x^(1-a)) ≤ ENNReal.ofReal (Real.exp (exponent a))
-
-/-- A predicate-indexed specialization for continuous families of orders. -/
-theorem budgetProtocol_run_mixture (reply : X → Q → Law A)
+/-- A scalar cost can represent any fixed nonnegative scaling of a family
+    of Rényi moments. The accounting invariant is independent of the scale. -/
+theorem budgetProtocol_run_scalarMixture (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
     (admit : R → Q → Option R) (initial : R)
-    (orders : ℝ → Prop) (ha : ∀ a, orders a → 1 < a)
-    (exponent : R → ℝ → ℝ) (delta : R → Rat) (valid : R → Prop)
-    (hv : ∀ r, valid r → (∀ a, orders a → 0 ≤ exponent r a) ∧
-      0 ≤ delta r ∧ delta r ≤ 1)
+    (orders : I → ℝ) (scale : I → ℝ)
+    (ha : ∀ i, 1 < orders i) (hs : ∀ i, 0 ≤ scale i)
+    (remaining : R → Rat × Rat) (valid : R → Prop)
+    (hv : ∀ r, valid r → 0 ≤ (remaining r).1 ∧ 0 ≤ (remaining r).2 ∧ (remaining r).2 ≤ 1)
     (x y : X)
     (hcharge : ∀ r q next, valid r → admit r q = some next →
-      ∃ e : ℝ → ℝ, ∃ d : Rat, valid next ∧
-        MomentMixture orders e d (reply x q) (reply y q) ∧
-        (∀ a, orders a → e a+exponent next a ≤ exponent r a) ∧
-        productSlack d (delta next) ≤ delta r)
+      ∃ b : Rat × Rat, valid next ∧
+        IndexedMomentMixture orders (fun a => scale a*(b.1 : ℝ)) b.2 (reply x q) (reply y q) ∧
+        b.1+(remaining next).1 ≤ (remaining r).1 ∧
+        productSlack b.2 (remaining next).2 ≤ (remaining r).2)
     (analyst : Analyst Q (Option A)) (n : Nat)
     (r : R) (hr : valid r) (history : History Q (Option A)) :
-    MomentMixture orders (exponent r) (delta r)
+    IndexedMomentMixture orders (fun a => scale a*((remaining r).1 : ℝ)) (remaining r).2
       ((budgetProtocol reply hreply admit initial).run x analyst n r history)
       ((budgetProtocol reply hreply admit initial).run y analyst n r history) := by
-  have h := budgetProtocol_run_indexedMixture reply hreply admit initial
-    (fun i : {a : ℝ // orders a} => i.val) (fun i => ha i.val i.property)
-    (fun r i => exponent r i.val) delta valid
-    (fun r h => ⟨fun i => (hv r h).1 i.val i.property,(hv r h).2⟩)
-    x y (by
-      intro r q next hr hc
-      obtain ⟨e,d,hn,hb,he,hd⟩ := hcharge r q next hr hc
-      refine ⟨fun i => e i.val,d,hn,?_,fun i => he i.val i.property,hd⟩
-      exact WithMixture.imp _ _ _ _ _ hb (fun pg qg h i => h i.val i.property))
-    analyst n r hr history
-  exact WithMixture.imp _ _ _ _ _ h (fun pg qg h a ha => h ⟨a,ha⟩)
+  apply budgetProtocol_run_indexedMixture reply hreply admit initial orders ha
+    (fun r a => scale a*((remaining r).1 : ℝ)) (fun r => (remaining r).2) valid
+    (fun r hr => ⟨fun a => mul_nonneg (hs a) (by exact_mod_cast (hv r hr).1),
+      (hv r hr).2⟩) x y _ analyst n r hr history
+  intro r q next hr hc
+  obtain ⟨b,hn,hb,he,hd⟩ := hcharge r q next hr hc
+  refine ⟨fun a => scale a*(b.1 : ℝ),b.2,hn,hb,?_,hd⟩
+  intro a
+  rw [← mul_add]
+  exact mul_le_mul_of_nonneg_left (by exact_mod_cast he) (hs a)
 
 /-- zCDP is the full family of moment bounds with exponent rho*a*(a-1). -/
 theorem budgetProtocol_run_approxZCDP (reply : X → Q → Law A)
@@ -224,30 +219,27 @@ theorem budgetProtocol_run_approxZCDP (reply : X → Q → Law A)
     (remaining r).Holds ((budgetProtocol reply hreply admit initial).run x analyst n r history)
       ((budgetProtocol reply hreply admit initial).run y analyst n r history) := by
   let p := budgetProtocol reply hreply admit initial
-  let expn := fun r a => ((remaining r).rho : ℝ)*a*(a-1)
-  have h := budgetProtocol_run_mixture reply hreply admit initial (fun a => 1 < a)
-    (fun _ h => h) expn (fun r => (remaining r).delta) valid
-    (fun r h => ⟨fun a ha => mul_nonneg
-      (mul_nonneg (by exact_mod_cast (hv r h).1) (by linarith))
-      (by linarith), (hv r h).2⟩)
-    x y (by
+  have h := budgetProtocol_run_scalarMixture reply hreply admit initial
+    (fun a : {a : ℝ // 1 < a} => a.val) (fun a => a.val*(a.val-1))
+    (fun a => a.property)
+    (fun a => mul_nonneg (by linarith [a.property]) (by linarith [a.property]))
+    (fun r => ((remaining r).rho,(remaining r).delta)) valid hv x y (by
       intro r q next hr hc
       obtain ⟨b,hn,hb,he,hd⟩ := hcharge r q next hr hc
-      refine ⟨fun a => (b.rho : ℝ)*a*(a-1),b.delta,hn,?_,?_,hd⟩
-      · exact WithMixture.imp _ _ _ _ _ hb.2 (fun _ _ h => h.2.2)
-      · intro a ha
-        dsimp [expn]
-        have he' : (b.rho : ℝ)+(remaining next).rho ≤ (remaining r).rho := by exact_mod_cast he
-        calc
-          _ = ((b.rho : ℝ)+(remaining next).rho)*a*(a-1) := by ring
-          _ ≤ _ := mul_le_mul_of_nonneg_right
-            (mul_le_mul_of_nonneg_right he' (by linarith)) (by linarith))
+      refine ⟨(b.rho,b.delta),hn,?_,he,hd⟩
+      exact WithMixture.imp _ _ _ _ _ hb.2 (fun pg qg h a => by
+        change (∑' x, pg x^a.val*qg x^(1-a.val)) ≤
+          ENNReal.ofReal (Real.exp (a.val*(a.val-1)*(b.rho : ℝ)))
+        rw [show a.val*(a.val-1)*(b.rho : ℝ) = (b.rho : ℝ)*a.val*(a.val-1) by ring]
+        exact h.2.2 a.val a.property))
     analyst n r hr history
   refine ⟨(hv r hr).1,?_⟩
   exact WithMixture.imp _ _ _ _ _ (WithMixture.withProbability _ _ _ _ h
     (p.run_probability x analyst n r history) (p.run_probability y analyst n r history))
     (fun pg qg hg => ⟨(hv r hr).1,fun a => ⟨pg.point_ne_top hg.1 a,
-      qg.point_ne_top hg.2.1 a⟩,hg.2.2⟩)
+      qg.point_ne_top hg.2.1 a⟩,fun a ha => by
+        rw [show ((remaining r).rho : ℝ)*a*(a-1) = a*(a-1)*((remaining r).rho : ℝ) by ring]
+        exact hg.2.2 ⟨a,ha⟩⟩)
 
 /-- Ex-post Rényi accounting for an uncapped adaptive sequence.
     Compensate each transcript by its realized sum of per-query costs.
@@ -556,31 +548,18 @@ theorem fixedApproxRenyi_run (reply : X → Q → Law A)
       ((fixedSlotProtocol reply hreply admit slots).run y analyst n r history)
       (RenyiAt alpha (scalarMixtureTotal r).1) := by
   have ha' : (1 : ℝ) < (alpha : ℝ) := by exact_mod_cast ha
-  have h := budgetProtocol_run_mixture reply hreply (fixedSlotCharge admit) slots
-    (fun a => a = (alpha : ℝ)) (fun a h => by subst a; exact ha')
-    (fun r a => (a-1)*((scalarMixtureTotal r).1 : ℝ)) (fun r => (scalarMixtureTotal r).2)
-    (fun r => ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
-    (fun r h => by
-      have ht := scalarMixtureTotal_valid r h
-      refine ⟨?_,ht.2⟩
-      intro a he
-      subst a
-      exact mul_nonneg (sub_nonneg.mpr ha'.le) (by exact_mod_cast ht.1))
-    x y (by
+  have h := budgetProtocol_run_scalarMixture reply hreply (fixedSlotCharge admit) slots
+    (fun _ : Unit => (alpha : ℝ)) (fun _ => (alpha : ℝ)-1)
+    (fun _ => ha') (fun _ => sub_nonneg.mpr ha'.le)
+    scalarMixtureTotal (fun r => ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
+    scalarMixtureTotal_valid x y (by
       intro r q next hr h
       obtain ⟨b,rfl,hb⟩ := fixedSlotCharge_sound admit r next q h
-      refine ⟨fun a => (a-1)*(b.1 : ℝ),b.2,
-        fun c hc => hr c (by simp [hc]),?_,?_,le_rfl⟩
-      · exact WithMixture.imp _ _ _ _ _ (hcost b q hb)
-          (fun pg qg hm a he => by subst a; exact hm)
-      · intro a _
-        change (a-1)*(b.1 : ℝ)+(a-1)*((scalarMixtureTotal next).1 : ℝ) ≤
-          (a-1)*((b.1+(scalarMixtureTotal next).1 : Rat) : ℝ)
-        rw [Rat.cast_add]
-        ring_nf
-        exact le_rfl)
+      refine ⟨b,fun c hc => hr c (by simp [hc]),?_,le_rfl,le_rfl⟩
+      exact WithMixture.imp _ _ _ _ _ (hcost b q hb)
+        (fun _ _ hm _ => hm))
     analyst n r hr history
-  exact WithMixture.imp _ _ _ _ _ h (fun pg qg hm => hm (alpha : ℝ) rfl)
+  exact WithMixture.imp _ _ _ _ _ h (fun _ _ hm => hm ())
 
 section
 variable [Domain D] [Metric K] [MetricSpace D K]
@@ -820,10 +799,10 @@ theorem scalarMixtureOdometer_cost_bound (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
     (cost : Q → Option (Rat × Rat)) (f : Q → Rat × Rat)
     (budget : Rat × Rat) (x y : X)
-    (orders : ℝ → Prop) (scale : ℝ → ℝ)
-    (ha : ∀ a, orders a → 1 < a) (hs : ∀ a, orders a → 0 ≤ scale a)
+    (orders : I → ℝ) (scale : I → ℝ)
+    (ha : ∀ i, 1 < orders i) (hs : ∀ i, 0 ≤ scale i)
     (hcost : ∀ q c, cost q = some c →
-      MomentMixture orders (fun a => scale a*(c.1 : ℝ)) c.2 (reply x q) (reply y q))
+      IndexedMomentMixture orders (fun a => scale a*(c.1 : ℝ)) c.2 (reply x q) (reply y q))
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (analyst : Analyst Q (Option A)) (n : Nat)
     (event : History Q (Option A) → Bool)
@@ -832,7 +811,7 @@ theorem scalarMixtureOdometer_cost_bound (reply : X → Q → Law A)
         0 ≤ (f qa.1).1 ∧ 0 ≤ (f qa.1).2 ∧ (f qa.1).2 ≤ 1) ∧
       (scalarMixtureTotal (out.map fun qa => f qa.1)).1 ≤ budget.1 ∧
       (scalarMixtureTotal (out.map fun qa => f qa.1)).2 ≤ budget.2) :
-    MomentMixture orders (fun a => scale a*(budget.1 : ℝ)) budget.2
+    IndexedMomentMixture orders (fun a => scale a*(budget.1 : ℝ)) budget.2
       (((odometerProtocol reply hreply).view x analyst n).push
         (fun out => if event out then some out else none))
       (((odometerProtocol reply hreply).view y analyst n).push
@@ -845,10 +824,8 @@ theorem scalarMixtureOdometer_cost_bound (reply : X → Q → Law A)
     exact ⟨r,hr⟩
   rw [odometer_censored_eq_filter reply hreply admit budget x analyst n event he,
     odometer_censored_eq_filter reply hreply admit budget y analyst n event he]
-  have h := budgetProtocol_run_mixture reply hreply admit budget orders ha
-    (fun r a => scale a*(r.1 : ℝ)) Prod.snd
-    (fun r => 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1)
-    (fun r hr => ⟨fun a ha => mul_nonneg (hs a ha) (by exact_mod_cast hr.1),hr.2⟩)
+  have h := budgetProtocol_run_scalarMixture reply hreply admit budget orders scale ha hs id
+    (fun r => 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1) (fun _ h => h)
     x y (by
       intro r q next _ hc
       cases hq : cost q with
@@ -857,21 +834,17 @@ theorem scalarMixtureOdometer_cost_bound (reply : X → Q → Law A)
         have hcharge : scalarBudgetCharge r c = some next := by
           simpa [admit,hq] using hc
         have hn := scalarBudgetCharge_sound r c next hcharge
-        refine ⟨fun a => scale a*(c.1 : ℝ),c.2,hn.1,hcost q c hq,?_,hn.2.2.le⟩
-        intro a _
-        have heq : (c.1 : ℝ)+(next.1 : ℝ) = (r.1 : ℝ) := by
-          exact_mod_cast hn.2.1
-        rw [← mul_add,heq])
+        exact ⟨c,hn.1,hcost q c hq,hn.2.1.le,hn.2.2.le⟩)
     analyst n budget ⟨hb.1,hb.2.1,hb.2.2.le⟩ []
-  have hv : MomentMixture orders (fun a => scale a*(budget.1 : ℝ)) budget.2
+  have hv : IndexedMomentMixture orders (fun a => scale a*(budget.1 : ℝ)) budget.2
       ((budgetProtocol reply hreply admit budget).view x analyst n)
       ((budgetProtocol reply hreply admit budget).view y analyst n) := by
-    simpa only [Protocol.view,budgetProtocol,Law.dirac_bind] using h
+    simpa only [id,Protocol.view,budgetProtocol,Law.dirac_bind] using h
   apply WithMixture.push _ _ _ _ _ _ hv
     ((budgetProtocol reply hreply admit budget).view_probability x analyst n)
     ((budgetProtocol reply hreply admit budget).view_probability y analyst n)
-  intro pg qg hp hq hcore a ha'
-  exact (renyiMoment_push pg qg hp hq _ a (ha a ha')).trans (hcore a ha')
+  intro pg qg hp hq hcore i
+  exact (renyiMoment_push pg qg hp hq _ (orders i) (ha i)).trans (hcore i)
 
 /-- The public remaining-budget transition suffices for both directions.
     All costs are extracted from certified query maps. -/
@@ -1153,20 +1126,22 @@ theorem sumApproxDPCosts_history (guarantee : Q → PrivacyGuarantee)
 theorem PrivacyGuarantee.approxZCDPScalarCost_moment (g : PrivacyGuarantee)
     (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (c : Rat × Rat) (hc : g.approxZCDPScalarCost = some c) :
-    MomentMixture (fun a => 1 < a) (fun a => (a*(a-1))*(c.1 : ℝ)) c.2 p q := by
+    IndexedMomentMixture (fun a : {a : ℝ // 1 < a} => a.val)
+      (fun a => (a.val*(a.val-1))*(c.1 : ℝ)) c.2 p q := by
   have h := (g.approxZCDPScalarCost_sound p q hg hp hq c hc).1
   apply WithMixture.imp _ _ _ _ _ h.2
-  intro pg qg hm a ha
-  change _ ≤ ENNReal.ofReal (Real.exp (a*(a-1)*(c.1 : ℝ)))
-  rw [show a*(a-1)*(c.1 : ℝ) = (c.1 : ℝ)*a*(a-1) by ring]
-  exact hm.2.2 a ha
+  intro pg qg hm a
+  change _ ≤ ENNReal.ofReal (Real.exp (a.val*(a.val-1)*(c.1 : ℝ)))
+  rw [show a.val*(a.val-1)*(c.1 : ℝ) = (c.1 : ℝ)*a.val*(a.val-1) by ring]
+  exact hm.2.2 a.val a.property
 
 theorem RenyiRepresentation.scalarCost_moment (b : RenyiRepresentation)
     (order : Numerics.Binary64) (alpha : Rat)
     (ha : Model.toRat? order = some alpha) (ha1 : 1 < alpha)
     (p q : Law A) (hg : b.Holds p q)
     (c : Rat × Rat) (hc : b.scalarCost order = some c) :
-    MomentMixture (fun a => a = (alpha : ℝ)) (fun a => (a-1)*(c.1 : ℝ)) c.2 p q := by
+    IndexedMomentMixture (fun _ : Unit => (alpha : ℝ))
+      (fun _ => ((alpha : ℝ)-1)*(c.1 : ℝ)) c.2 p q := by
   cases hv : b.curve #[order] with
   | none => simp [RenyiRepresentation.scalarCost,hv] at hc
   | some v =>
@@ -1177,8 +1152,7 @@ theorem RenyiRepresentation.scalarCost_moment (b : RenyiRepresentation)
         simpa [RenyiRepresentation.scalarCost,hv,he] using hc
       subst c
       apply WithMixture.imp _ _ _ _ _ hg
-      intro pg qg hm a ha'
-      subst a
+      intro pg qg hm _
       have h := hm.2 #[order] v hv ⟨0,by simp⟩ alpha ha ha1
       exact h.2.2 _ (by rw [decode_epsilon _ _ he])
 
