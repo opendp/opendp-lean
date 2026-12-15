@@ -1,10 +1,12 @@
 import OpenDP.Samplers.PrefixRefinement
 import OpenDP.Samplers.Bulk
+import OpenDP.Samplers.JointDensity
 
 open OpenDP.Compact
 open OpenDP.Compact.Sampler
 open OpenDP.Sampling (Byte)
-open scoped ENNReal
+open scoped ENNReal BigOperators
+open MeasureTheory
 set_option warningAsError true
 
 namespace OpenDP.Compact.Sampler
@@ -234,5 +236,89 @@ theorem jointPrefix_density (decideAt : List UniformPrefix → Option A)
     calc
       _ = ((256 : ℝ≥0∞)⁻¹)^xs.length * 256^xs.length * 256^(jointPrefixDepth ps) := by ac_rfl
       _ = _ := by rw [← mul_pow,ENNReal.inv_mul_cancel (by norm_num) (by norm_num),one_pow,one_mul]
+
+theorem jointPrefixDensity_cons (p : UniformPrefix) (ps : List UniformPrefix)
+    (w : ℝ) (ws : List ℝ) :
+    jointPrefixDensity (p::ps) (w::ws) = p.density w * jointPrefixDensity ps ws := by
+  classical
+  have hc : jointPrefixContains (p::ps) (w::ws) ↔ p.contains w ∧ jointPrefixContains ps ws := by
+    constructor
+    · intro h
+      cases h with
+      | cons h₁ h₂ => exact ⟨h₁,h₂⟩
+    · rintro ⟨h₁,h₂⟩
+      exact .cons h₁ h₂
+  by_cases h₁ : p.contains w <;> by_cases h₂ : jointPrefixContains ps ws <;>
+    simp [jointPrefixDensity,UniformPrefix.density,hc,h₁,h₂,jointPrefixDepth,blockSize_eq_pow,pow_add]
+
+theorem jointPrefixDensity_ofFn {n : Nat} (p : Fin n → UniformPrefix) (w : Fin n → ℝ) :
+    jointPrefixDensity (List.ofFn p) (List.ofFn w) = ∏ i, (p i).density (w i) := by
+  induction n with
+  | zero => simp [jointPrefixDensity,jointPrefixContains,jointPrefixDepth,blockSize]
+  | succ n ih =>
+    rw [List.ofFn_succ,List.ofFn_succ,jointPrefixDensity_cons,Fin.prod_univ_succ,ih]
+
+theorem jointPrefixDensity_wrong_length (ps : List UniformPrefix) (ws : List ℝ)
+    (h : ps.length ≠ ws.length) : jointPrefixDensity ps ws = 0 := by
+  classical
+  exact ite_eq_right (fun hc : jointPrefixContains ps ws => h hc.length_eq)
+
+theorem jointPrefixDensity_measurable (n : Nat) (ps : List UniformPrefix) :
+    Measurable (fun u : Fin n → ℝ => jointPrefixDensity ps (List.ofFn u)) := by
+  by_cases h : ps.length = n
+  · subst n
+    have he : (fun u : Fin ps.length → ℝ => jointPrefixDensity ps (List.ofFn u)) =
+        fun u => ∏ i, (ps.get i).density (u i) := by
+      funext u
+      simpa only [List.ofFn_get] using jointPrefixDensity_ofFn (fun i => ps.get i) u
+    rw [he]
+    exact measurable_fin_product _ (fun i => (ps.get i).measurable_density)
+  · have he : (fun u : Fin n → ℝ => jointPrefixDensity ps (List.ofFn u)) = fun _ => 0 := by
+      funext u
+      exact jointPrefixDensity_wrong_length _ _ (by simpa using h)
+    rw [he]
+    exact measurable_const
+
+theorem jointPrefixDensity_integral (n : Nat) (ps : List UniformPrefix) (h : ps.length = n) :
+    (∫⁻ u : Fin n → ℝ, jointPrefixDensity ps (List.ofFn u)) = 1 := by
+  subst n
+  have he (u : Fin ps.length → ℝ) :
+      jointPrefixDensity ps (List.ofFn u) = ∏ i, (ps.get i).density (u i) := by
+    simpa only [List.ofFn_get] using jointPrefixDensity_ofFn (fun i => ps.get i) u
+  simp_rw [he,lintegral_fin_product _ (fun i => (ps.get i).measurable_density),
+    UniformPrefix.density_integral,Finset.prod_const_one]
+
+/-- Integrate a pointwise refinement law. The length-mismatched cells
+    have zero density; normalization follows once the output law has no
+    mass on such cells. -/
+theorem jointPrefix_integral (a : Sampler (A × List UniformPrefix))
+    (n : Nat) (ps : List UniformPrefix) (observe : A → ℝ≥0∞)
+    (target : (Fin n → ℝ) → ℝ≥0∞)
+    (hlen : ∀ z : A × List UniformPrefix, z.2.length ≠ n → a.law z = 0)
+    (hpoint : ∀ᵐ u : Fin n → ℝ ∂volume,
+      (∑' z : A × List UniformPrefix, a.law z * jointPrefixDensity z.2 (List.ofFn u) * observe z.1) =
+        jointPrefixDensity ps (List.ofFn u) * target u)
+    [Countable A] :
+    (∑' z : A × List UniformPrefix, a.law z * observe z.1) =
+      ∫⁻ u : Fin n → ℝ, jointPrefixDensity ps (List.ofFn u) * target u := by
+  calc
+    _ = ∑' z : A × List UniformPrefix, ∫⁻ u : Fin n → ℝ,
+        a.law z * jointPrefixDensity z.2 (List.ofFn u) * observe z.1 := by
+      apply tsum_congr
+      intro z
+      by_cases h : z.2.length = n
+      · have hm : Measurable (fun u : Fin n → ℝ => a.law z * jointPrefixDensity z.2 (List.ofFn u)) :=
+          measurable_const.mul (jointPrefixDensity_measurable n z.2)
+        rw [lintegral_mul_const (observe z.1) hm,
+          lintegral_const_mul _ (jointPrefixDensity_measurable n z.2),
+          jointPrefixDensity_integral n z.2 h,mul_one]
+      · simp [hlen z h]
+    _ = ∫⁻ u : Fin n → ℝ, ∑' z : A × List UniformPrefix,
+        a.law z * jointPrefixDensity z.2 (List.ofFn u) * observe z.1 := by
+      symm
+      exact lintegral_tsum (fun z =>
+        ((measurable_const.mul (jointPrefixDensity_measurable n z.2)).mul measurable_const).aemeasurable)
+    _ = _ := lintegral_congr_ae hpoint
+
 
 end OpenDP.Compact.Sampler
