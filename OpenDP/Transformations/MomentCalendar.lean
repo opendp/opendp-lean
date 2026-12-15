@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Transformations.SelectedMoments
+public import OpenDP.Transformations.MomentBlocks
 import all Init.Data.FloatArray.Basic
 
 @[expose] public section
@@ -219,6 +219,24 @@ theorem momentCalendarRecords_member (d : MomentCalendarDomain)
     simp only [hsel,Option.map_some,Option.some.injEq] at h
     subst r
     exact ⟨List.mem_range.mp hs,momentCalendarSelect_member d xs hx slot row hsel⟩
+
+/-- A calendar block carries an optional improvement over its full-unit
+    replacement bound when used under raw-row adjacency. Both bounds
+    refer to the same canonical occupied records and coordinates. -/
+structure CertifiedCalendarBlock (d : MomentCalendarDomain) where
+  unit : CertifiedUnitBlock d
+  editSqBound : Rat
+  edit_energy_le : ∀ r xs, Domain.member d (r::xs) →
+    (unit.coordinates.map (fun c =>
+      (c.ideal (momentCalendarRecords d.slots (r::xs)) -
+        c.ideal (momentCalendarRecords d.slots xs))^2)).sum ≤ editSqBound
+
+def CertifiedCalendarBlock.ofUnit {d : MomentCalendarDomain} (b : CertifiedUnitBlock d) :
+    CertifiedCalendarBlock d :=
+  ⟨b,b.replacementSqBound,fun r xs hx =>
+    b.replacement_energy_le _ _
+      (momentCalendarRecords_member d _ hx)
+      (momentCalendarRecords_member d _ (fun x hm => hx x (by simp [hm])))⟩
 
 def momentCalendarField (d : MomentCalendarDomain)
     (i : Fin (d.slots*d.row.fields.size)) : Fin d.row.fields.size :=

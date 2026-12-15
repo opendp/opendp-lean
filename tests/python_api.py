@@ -1507,6 +1507,16 @@ expanded_lag = iv_pack >> dp.t.then_moments(
 assert direct_lag(iv_units) == expanded_lag(iv_units) == [1.]
 assert direct_lag.map(1) < Fraction(201, 100)
 
+# A local row toggle touches at most two lag products, even for long calendars.
+long_calendar = dp.moment_calendar_domain([(1, 1.)], slots=32, groups=2, max_rows=64)
+local_lag = dp.t.make_moments(long_calendar, dp.symmetric_distance(),
+    requests=[{"lag": (0, 0, 1)}])
+local_rows = [(0, (0, [[1.]])), (0, (1, [[1.]])), (0, (2, [[1.]]))]
+assert local_lag(local_rows) == [2.]
+assert local_lag(local_rows + [(0, (1, [[-1.]]))]) == [0.]
+assert local_lag.map(1) < Fraction(201, 100)
+
+
 
 
 def reconstruct_iv(stats):

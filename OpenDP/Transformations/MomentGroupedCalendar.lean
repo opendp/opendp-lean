@@ -9,6 +9,8 @@ namespace OpenDP
 
 set_option warningAsError true
 
+open scoped BigOperators
+
 theorem momentCalendarSelect_perm
     (xs ys : List (Nat × Array FloatArray)) (h : xs.Perm ys) (slot : Nat) :
     momentCalendarSelect xs slot = momentCalendarSelect ys slot := by
@@ -166,6 +168,90 @@ def makeGroupedMomentCalendar? (d : MomentGroupedCalendarDomain) (n : Nat)
         (fun xs hx => momentCalendarOutput_member d.calendar zero hz occupancy xs hx hm)
         (momentCalendarOutput_perm d.calendar zero occupancy))
     else none
+  else none
+
+/-- Execute the same joint unit kernel on canonical occupied groups, but
+    account for one raw row edit using each block's local certificate. -/
+def makeGroupedCalendarBlocks? (d : MomentGroupedCalendarDomain) (n : Nat)
+    (blocks : List (CertifiedCalendarBlock d.calendar)) :
+    Option (VerifiedTransformation (MomentDatasetDomain MomentGroupedCalendarDomain)
+      SymmetricDistance FloatArrayDomain (L2Distance Rat)) := do
+  let b := CertifiedUnitBlock.concat (blocks.map CertifiedCalendarBlock.unit)
+  let k := b.coordinates.length
+  let indexed := b.indexed
+  let budget (i : Fin k) := (indexed.val i).bounds
+  let C2 := (blocks.map CertifiedCalendarBlock.editSqBound).sum
+  let E2 := (List.ofFn (fun i => (momentCoordinateError d.groups (budget i))^2)).sum
+  let C := momentSqrtUpper C2
+  let E := momentSqrtUpper E2
+  let group := makeGroupedMomentCalendarUnits d n
+  let compute (xs : List (Nat × (Nat × Array FloatArray))) : MomentOutput k :=
+    ⟨b.compute.val (group.eval xs),by rw [b.compute.property]; simp [nativeMoments,k]⟩
+  let ideal (xs : List (Nat × Array FloatArray)) : EuclideanSpace ℝ (Fin k) :=
+    WithLp.toLp 2 (fun i => ((b.coordinate i).ideal xs : ℝ))
+  let f (rs : List (Nat × (Nat × Array FloatArray))) :=
+    ideal (momentCalendarRecords d.calendar.slots (rs.map Prod.snd))
+  if h : 0 ≤ C ∧ C2 ≤ C^2 ∧ 0 ≤ E ∧ E2 ≤ E^2 ∧
+      (∀ i, 0 ≤ (budget i).rounded) ∧ (∀ i, 0 ≤ (budget i).error) ∧
+      momentReductionFactor d.groups ≤ 1 ∧
+      (∀ i, momentCoordinateRange d.groups (budget i) ≤ momentMaxFinite) then
+    have hstep (r : Nat × (Nat × Array FloatArray))
+        (rs : List (Nat × (Nat × Array FloatArray)))
+        (hr : Domain.member d r) (hs : ∀ x ∈ rs, Domain.member d x) :
+        ‖f (r::rs)-f rs‖ ≤ (C : ℝ) := by
+      have hm : Domain.member d.calendar (r.2 :: rs.map Prod.snd) := by
+        intro x hx
+        rcases List.mem_cons.mp hx with hx | hx
+        · subst x
+          exact hr.2
+        · obtain ⟨y,hy,rfl⟩ := List.mem_map.mp hx
+          exact (hs y hy).2
+      have he : (List.ofFn (fun i =>
+          ((b.coordinate i).ideal (momentCalendarRecords d.calendar.slots (r.2::rs.map Prod.snd)) -
+            (b.coordinate i).ideal (momentCalendarRecords d.calendar.slots (rs.map Prod.snd)))^2)).sum ≤ C2 := by
+        rw [b.coordinate_sum (fun c =>
+          (c.ideal (momentCalendarRecords d.calendar.slots (r.2::rs.map Prod.snd)) -
+            c.ideal (momentCalendarRecords d.calendar.slots (rs.map Prod.snd)))^2)]
+        unfold b CertifiedUnitBlock.concat C2
+        simp only [List.flatMap_map]
+        exact blockSum_le blocks (fun b => b.unit.coordinates) _
+          CertifiedCalendarBlock.editSqBound (fun b _ => b.edit_energy_le r.2 _ hm)
+      rw [List.sum_ofFn] at he
+      apply (sq_le_sq₀ (norm_nonneg _) (by exact_mod_cast h.1)).mp
+      rw [EuclideanSpace.real_norm_sq_eq]
+      change (∑ i : Fin k,
+        (((b.coordinate i).ideal (momentCalendarRecords d.calendar.slots (r.2::rs.map Prod.snd)) : ℝ) -
+          ((b.coordinate i).ideal (momentCalendarRecords d.calendar.slots (rs.map Prod.snd)) : ℝ))^2) ≤ (C : ℝ)^2
+      exact_mod_cast he.trans h.2.1
+    have hperm (xs ys : List (Nat × (Nat × Array FloatArray))) (hp : xs.Perm ys) :
+        f xs = f ys := by
+      unfold f
+      rw [momentCalendarRecords_perm d.calendar.slots _ _ (hp.map Prod.snd)]
+    have hsum (xs : List (Nat × (Nat × Array FloatArray))) :
+        ((group.eval xs).map ideal).sum =
+          (momentGroupMap (List.range d.groups) Prod.fst f xs).sum := by
+      simp only [group,makeGroupedMomentCalendarUnits,makeGroupedMomentCalendarMap,
+        momentGroupMap,List.map_map,Function.comp_def,f]
+      rfl
+    some (makeApproxMoments (momentDatasetDomain d n false) compute
+      (fun dist => (dist : Rat)*C) (fun _ => mul_nonneg (Nat.cast_nonneg _) h.1) E h.2.2.1 (by
+        refine ⟨fun xs => ((group.eval xs).map ideal).sum,?_,?_⟩
+        · intro xs ys dist hx hy hxy
+          change ‖((group.eval xs).map ideal).sum - ((group.eval ys).map ideal).sum‖ ≤ _
+          rw [hsum,hsum]
+          have hc := momentGroupSum_close (List.range d.groups) List.nodup_range
+            Prod.fst f (Domain.member d) (C : ℝ) (by exact_mod_cast h.1) hperm
+            (fun r rs hr hs _ => hstep r rs hr hs) xs ys dist hx.1.2 hy.1.2 hxy
+          simpa only [Rat.cast_mul,Rat.cast_natCast] using hc
+        · intro xs hx
+          have hg := group.valid xs hx
+          exact boundedMoments_decodedError d.calendar d.groups
+            (fun x i => (b.coordinate i).eval x)
+            (fun x i => (b.coordinate i).ideal x) budget
+            (fun x hx i => by
+              simpa only [budget,indexed.property] using (b.coordinate i).sound x hx)
+            E h.2.2.1 h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1
+            h.2.2.2.2.2.2.2 h.2.2.2.1 b.compute (group.eval xs) hg.2 hg.1.2))
   else none
 
 end OpenDP

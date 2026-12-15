@@ -415,55 +415,85 @@ def CertifiedUnitBlock.ofFn {D : Type} [Domain D] {d : D} {k : Nat}
       rw [hcompute]
       simp [nativeMoments,List.map_ofFn,Function.comp_def]⟩
 
-/-- Flatten one ordered workload and charge its joint ideal and numerical
-    bounds once. Execution retains each block's shared tensor schedule. -/
+/-- Concatenate independently certified blocks, retaining their tensor
+    schedules and adding their squared energy bounds. -/
+def CertifiedUnitBlock.concat {D : Type} [Domain D] {d : D}
+    (blocks : List (CertifiedUnitBlock d)) : CertifiedUnitBlock d :=
+  ⟨blocks.flatMap CertifiedUnitBlock.coordinates,
+    (blocks.map CertifiedUnitBlock.sqBound).sum,
+    (blocks.map CertifiedUnitBlock.replacementSqBound).sum,
+    fun x hx => blockSum_le blocks CertifiedUnitBlock.coordinates
+      (fun c => (c.ideal x)^2) CertifiedUnitBlock.sqBound
+      (fun b _ => b.energy_le x hx),
+    fun x y hx hy => blockSum_le blocks CertifiedUnitBlock.coordinates
+      (fun c => (c.ideal x-c.ideal y)^2) CertifiedUnitBlock.replacementSqBound
+      (fun b _ => b.replacement_energy_le x y hx hy),
+    fun xs => blocks.flatMap (fun b => b.run xs),
+    fun xs => by
+      induction blocks with
+      | nil => rfl
+      | cons b bs ih => simp only [List.flatMap_cons,List.map_append,b.run_sound,ih]⟩
+
+def CertifiedUnitBlock.coordinate {D : Type} [Domain D] {d : D}
+    (b : CertifiedUnitBlock d) (i : Fin b.coordinates.length) : CertifiedUnitCoordinate d :=
+  b.coordinates[i.val]'i.isLt
+
+/-- Materialize coordinates once for public certificate construction.
+    The proof-only list view and the indexed executable view agree. -/
+def CertifiedUnitBlock.indexed {D : Type} [Domain D] {d : D}
+    (b : CertifiedUnitBlock d) :
+    {f : Fin b.coordinates.length → CertifiedUnitCoordinate d // f = b.coordinate} :=
+  let cs := b.coordinates.toArray
+  ⟨fun i => cs[i.val]'(by simp [cs]), by
+    funext i
+    simp [cs,CertifiedUnitBlock.coordinate]⟩
+
+theorem CertifiedUnitBlock.coordinates_ofFn {D : Type} [Domain D] {d : D}
+    (b : CertifiedUnitBlock d) : List.ofFn b.coordinate = b.coordinates := by
+  apply List.ext_getElem
+  · simp
+  · intro i hi hj
+    simp [CertifiedUnitBlock.coordinate]
+
+theorem CertifiedUnitBlock.coordinate_sum {D : Type} [Domain D] {d : D}
+    (b : CertifiedUnitBlock d) (energy : CertifiedUnitCoordinate d → Rat) :
+    (List.ofFn (fun i => energy (b.coordinate i))).sum =
+      (b.coordinates.map energy).sum := by
+  have h := congrArg (List.map energy) b.coordinates_ofFn
+  rw [List.map_ofFn] at h
+  exact congrArg List.sum h
+
+def CertifiedUnitBlock.compute {D : Type} [Domain D] {d : D}
+    (b : CertifiedUnitBlock d) :
+    {f : List (Domain.Carrier D) → Array Float //
+      ∀ xs, f xs = nativeMoments (fun x i => (b.coordinate i).eval x) xs} :=
+  ⟨fun xs => (b.run xs).toArray,fun xs => by
+    change (b.run xs).toArray = _
+    rw [b.run_sound]
+    apply Array.ext
+    · simp [nativeMoments]
+    · intro i hi hj
+      simp [nativeMoments,CertifiedUnitBlock.coordinate]⟩
+
+/-- Charge the joint ideal and numerical bounds once. -/
 def makeCertifiedUnitBlocks? {D : Type} [Domain D] (domain : D) (n : Nat)
     (blocks : List (CertifiedUnitBlock domain)) (fixed : Bool := true) :
     Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) :=
-  let cs := (blocks.flatMap CertifiedUnitBlock.coordinates).toArray
-  let coord (i : Fin cs.size) := cs[i.val]'i.isLt
-  have hcs : List.ofFn coord = cs.toList := by
-    apply List.ext_getElem
-    · simp
-    · intro i hi hj
-      simp [coord]
-  have blockSum (energy : CertifiedUnitCoordinate domain → Rat)
-      (bound : CertifiedUnitBlock domain → Rat)
-      (hb : ∀ b, (b.coordinates.map energy).sum ≤ bound b) :
-      (List.ofFn (fun i => energy (coord i))).sum ≤ (blocks.map bound).sum := by
-    have hm := congrArg (List.map energy) hcs
-    rw [List.map_ofFn] at hm
-    change List.ofFn (fun i => energy (coord i)) = cs.toList.map energy at hm
-    rw [hm]
-    exact blockSum_le blocks CertifiedUnitBlock.coordinates energy bound (fun b _ => hb b)
-  let compute (xs : List (Domain.Carrier D)) := (blocks.flatMap (fun b => b.run xs)).toArray
-  have hcompute (xs : List (Domain.Carrier D)) :
-      compute xs = nativeMoments (fun x i => (coord i).eval x) xs := by
-    have h (bs : List (CertifiedUnitBlock domain)) :
-        bs.flatMap (fun b => b.run xs) =
-          (bs.flatMap CertifiedUnitBlock.coordinates).map
-            (fun c => nativeMomentCoordinate c.eval xs) := by
-      induction bs with
-      | nil => rfl
-      | cons b bs ih =>
-        simp only [List.flatMap_cons,List.map_append,b.run_sound,ih]
-    unfold compute
-    rw [h blocks]
-    apply Array.ext
-    · simp [cs,nativeMoments]
-    · intro i hi hj
-      simp [cs,coord,nativeMoments]
-  makeBoundedMoments? domain n fixed (fun x i => (coord i).eval x)
-    (fun x i => (coord i).ideal x) (fun i => (coord i).bounds)
-    (fun x hx i => (coord i).sound x hx)
-    (some ⟨(blocks.map CertifiedUnitBlock.sqBound).sum,fun xs hx =>
-      blockSum (fun c => (c.ideal xs)^2) CertifiedUnitBlock.sqBound
-        (fun b => b.energy_le xs hx)⟩)
-    (some ⟨(blocks.map CertifiedUnitBlock.replacementSqBound).sum,fun xs ys hx hy =>
-      blockSum (fun c => (c.ideal xs-c.ideal ys)^2) CertifiedUnitBlock.replacementSqBound
-        (fun b => b.replacement_energy_le xs ys hx hy)⟩)
-    ⟨compute,hcompute⟩
+  let b := CertifiedUnitBlock.concat blocks
+  let indexed := b.indexed
+  makeBoundedMoments? domain n fixed (fun x i => (indexed.val i).eval x)
+    (fun x i => (indexed.val i).ideal x) (fun i => (indexed.val i).bounds)
+    (fun x hx i => (indexed.val i).sound x hx)
+    (some ⟨b.sqBound,fun xs hx => by
+      rw [indexed.property,b.coordinate_sum (fun c => (c.ideal xs)^2)]
+      exact b.energy_le xs hx⟩)
+    (some ⟨b.replacementSqBound,fun xs ys hx hy => by
+      rw [indexed.property,b.coordinate_sum (fun c => (c.ideal xs-c.ideal ys)^2)]
+      exact b.replacement_energy_le xs ys hx hy⟩)
+    ⟨b.compute.val,fun xs => by
+      rw [indexed.property]
+      exact b.compute.property xs⟩
 
 /-- Lower the existing polynomial geometry and execution certificates to
     the shared unit-block representation. All bounds are public. -/
