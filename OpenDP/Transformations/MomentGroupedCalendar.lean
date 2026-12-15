@@ -9,10 +9,10 @@ namespace OpenDP
 
 set_option warningAsError true
 
-theorem momentCalendarSlot_perm (zero : Array FloatArray)
+theorem momentCalendarSelect_perm
     (xs ys : List (Nat × Array FloatArray)) (h : xs.Perm ys) (slot : Nat) :
-    momentCalendarSlot zero xs slot = momentCalendarSlot zero ys slot := by
-  unfold momentCalendarSlot
+    momentCalendarSelect xs slot = momentCalendarSelect ys slot := by
+  unfold momentCalendarSelect
   have hp := h.filter (fun r => r.1 == slot)
   cases hx : xs.filter (fun r => r.1 == slot) with
   | nil =>
@@ -46,6 +46,17 @@ theorem momentCalendarSlot_perm (zero : Array FloatArray)
         cases rest with
         | nil => simp at hl
         | cons w rest => rfl
+
+theorem momentCalendarSlot_perm (zero : Array FloatArray)
+    (xs ys : List (Nat × Array FloatArray)) (h : xs.Perm ys) (slot : Nat) :
+    momentCalendarSlot zero xs slot = momentCalendarSlot zero ys slot := by
+  simp only [momentCalendarSlot,momentCalendarSelect_perm xs ys h slot]
+
+theorem momentCalendarSlots_perm (slots : Nat)
+    (xs ys : List (Nat × Array FloatArray)) (h : xs.Perm ys) :
+    momentCalendarSlots slots xs = momentCalendarSlots slots ys := by
+  unfold momentCalendarSlots
+  exact List.map_congr_left (fun k _ => momentCalendarSelect_perm xs ys h k)
 
 theorem momentCalendarPack_perm (d : MomentCalendarDomain) (zero : Array FloatArray)
     (xs ys : List (Nat × Array FloatArray)) (h : xs.Perm ys) :

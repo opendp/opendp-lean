@@ -1399,3 +1399,14 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   unless TorchLean.Tensor.get2 gram (0 : Fin 2) (0 : Fin 1) == 0 &&
       TorchLean.Tensor.get2 gram (1 : Fin 2) (0 : Fin 1) == 25 do
     throw (IO.userError "weighted tensor cross product mismatch")
+
+-- A genuine zero observation counts as occupied, while repeated
+-- timestamps do not. This is essential to centered temporal workloads.
+#eval show IO Unit from do
+  let zero : Array FloatArray := #[⟨#[0.0]⟩]
+  let one : Array FloatArray := #[⟨#[1.0]⟩]
+  let xs := [(0,zero),(1,one),(1,zero),(3,one)]
+  let mask := (momentCalendarSlots 5 xs).map Option.isSome
+  unless mask == [true,false,false,true,false] && momentCalendarCount 5 xs == 2 &&
+      (momentCalendarSlots 5 xs.reverse).map Option.isSome == mask do
+    throw (IO.userError "calendar occupancy mismatch")

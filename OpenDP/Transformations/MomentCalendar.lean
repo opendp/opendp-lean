@@ -62,19 +62,39 @@ def MomentCalendarDomain.memberDecidable (d : MomentCalendarDomain)
   letI (r : Nat × Array FloatArray) := d.row.memberDecidable r.2
   infer_instance
 
-/-- Select a uniquely occupied slot, otherwise use the public zero row.
-    The output is invariant to permutations within each privacy unit. -/
+/-- Unique occupancy, independently of the observation's value.
+    Repeated and missing times have the same empty-slot semantics. -/
+def momentCalendarSelect (xs : List (Nat × Array FloatArray)) (slot : Nat) :
+    Option (Array FloatArray) :=
+  match xs.filter (fun r => r.1 == slot) with
+  | [r] => some r.2
+  | _ => none
+
 def momentCalendarSlot (zero : Array FloatArray)
     (xs : List (Nat × Array FloatArray)) (slot : Nat) : Array FloatArray :=
-  match xs.filter (fun r => r.1 == slot) with
-  | [r] => r.2
-  | _ => zero
+  (momentCalendarSelect xs slot).getD zero
+
+/-- The public calendar order is retained even when occupied values
+    are numerically zero. Centering must use this mask, not a test of
+    the values of the zero-padded fields. -/
+def momentCalendarSlots (slots : Nat) (xs : List (Nat × Array FloatArray)) :
+    List (Option (Array FloatArray)) :=
+  (List.range slots).map (momentCalendarSelect xs)
+
+def momentCalendarCount (slots : Nat) (xs : List (Nat × Array FloatArray)) : Nat :=
+  ((momentCalendarSlots slots xs).filter Option.isSome).length
+
+theorem momentCalendarCount_le (slots : Nat) (xs : List (Nat × Array FloatArray)) :
+    momentCalendarCount slots xs ≤ slots := by
+  unfold momentCalendarCount
+  exact (List.length_filter_le _ _).trans (by simp [momentCalendarSlots])
+
 
 theorem momentCalendarSlot_member (d : MomentCalendarDomain)
     (zero : Array FloatArray) (hz : Domain.member d.row zero)
     (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) (slot : Nat) :
     Domain.member d.row (momentCalendarSlot zero xs slot) := by
-  unfold momentCalendarSlot
+  unfold momentCalendarSlot momentCalendarSelect
   cases h : xs.filter (fun r => r.1 == slot) with
   | nil => exact hz
   | cons r tail =>
