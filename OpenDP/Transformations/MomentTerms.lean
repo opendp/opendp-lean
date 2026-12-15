@@ -68,12 +68,73 @@ structure MomentBounds where
 def MomentBounds.Valid (b : MomentBounds) : Prop :=
   0 ≤ b.ideal ∧ 0 ≤ b.rounded ∧ 0 ≤ b.error
 
-def MomentBounds.step (b : MomentBounds) (m : Rat) : Option MomentBounds :=
-  let p := b.rounded * m
+/-- Product certificates compose even when both operands are rounded
+    results of earlier tensor operations. -/
+def MomentBounds.mul? (a b : MomentBounds) : Option MomentBounds :=
+  let p := a.rounded * b.rounded
   let e := momentRoundoff * p + momentUnderflow
   if p ≤ momentMaxFinite then
-    some ⟨b.ideal * m, p + e, b.error * m + e⟩
+    some ⟨a.ideal * b.ideal, p + e,
+      a.error * b.rounded + a.ideal * b.error + e⟩
   else none
+
+theorem MomentBounds.mul_sound (a b c : MomentBounds)
+    (ha : a.Valid) (hb : b.Valid) (hc : a.mul? b = some c)
+    (x y : Float) (u v r s : Rat)
+    (hx : decodeFloat x = some r) (hy : decodeFloat y = some s)
+    (hu : |u| ≤ a.ideal) (hv : |v| ≤ b.ideal)
+    (hr : |r| ≤ a.rounded) (hs : |s| ≤ b.rounded)
+    (he : |r-u| ≤ a.error) (hf : |s-v| ≤ b.error) :
+    c.Valid ∧ |u*v| ≤ c.ideal ∧
+      ∃ q : Rat, decodeFloat (x*y) = some q ∧
+        |q| ≤ c.rounded ∧ |q-u*v| ≤ c.error := by
+  simp only [MomentBounds.mul?] at hc
+  split at hc
+  next hp =>
+    cases hc
+    obtain ⟨ha1,ha2,ha3⟩ := ha
+    obtain ⟨hb1,hb2,hb3⟩ := hb
+    have hu0 : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
+    have ht : 0 ≤ momentUnderflow := by
+      unfold momentUnderflow
+      positivity
+    have hmul := mul_nonneg ha2 hb2
+    have hepos := add_nonneg (mul_nonneg hu0 hmul) ht
+    have hmax : (a.rounded : ℝ) * (b.rounded : ℝ) ≤
+        (Model.posMaxFinite FloatFormat.binary64).toReal := by
+      rw [← momentMaxFinite_real, ← Rat.cast_mul]
+      exact_mod_cast hp
+    obtain ⟨q,hq,hqe,hqb⟩ := nativeFloatMul_bounded x y r s
+      (a.rounded : ℝ) (b.rounded : ℝ) hx hy
+      (by exact_mod_cast hr) (by exact_mod_cast hs) hmax
+    rw [← momentRoundoff_real, ← momentUnderflow_real] at hqe hqb
+    have herror : |q-r*s| ≤ momentRoundoff * (a.rounded*b.rounded) + momentUnderflow := by
+      exact_mod_cast hqe
+    have hround : |q| ≤ a.rounded*b.rounded +
+        (momentRoundoff * (a.rounded*b.rounded) + momentUnderflow) := by
+      have h : |(q : ℝ)| ≤ (a.rounded : ℝ) * (b.rounded : ℝ) +
+          ((momentRoundoff : ℝ) * ((a.rounded : ℝ) * (b.rounded : ℝ)) +
+            (momentUnderflow : ℝ)) := by linarith
+      exact_mod_cast h
+    refine ⟨⟨mul_nonneg ha1 hb1,add_nonneg hmul hepos,
+      add_nonneg (add_nonneg (mul_nonneg ha3 hb2) (mul_nonneg ha1 hb3)) hepos⟩,
+      ?_,q,hq,hround,?_⟩
+    · rw [abs_mul]
+      exact mul_le_mul hu hv (abs_nonneg _) ha1
+    · have hprod : |r*s-u*v| ≤ a.error*b.rounded+a.ideal*b.error := by
+        rw [show r*s-u*v = (r-u)*s+u*(s-v) by ring]
+        apply (abs_add_le _ _).trans
+        rw [abs_mul,abs_mul]
+        exact add_le_add
+          (mul_le_mul he hs (abs_nonneg _) ha3)
+          (mul_le_mul hu hf (abs_nonneg _) ha1)
+      exact (abs_sub_le q (r*s) (u*v)).trans (by linarith only [herror,hprod])
+  next _ => contradiction
+
+def MomentBounds.exact (m : Rat) : MomentBounds := ⟨m,m,0⟩
+
+def MomentBounds.step (b : MomentBounds) (m : Rat) : Option MomentBounds :=
+  b.mul? (MomentBounds.exact m)
 
 theorem MomentBounds.step_sound (b c : MomentBounds) (m : Rat)
     (hm : 0 ≤ m) (hv : b.Valid) (hc : b.step m = some c)
@@ -83,53 +144,61 @@ theorem MomentBounds.step_sound (b c : MomentBounds) (m : Rat)
     (he : |r-a| ≤ b.error) (hs : |s| ≤ m) :
     c.Valid ∧ |a*s| ≤ c.ideal ∧
       ∃ q : Rat, decodeFloat (x*y) = some q ∧
-        |q| ≤ c.rounded ∧ |q-a*s| ≤ c.error := by
-  simp only [MomentBounds.step] at hc
-  split at hc
-  next hp =>
-    cases hc
-    have hu : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
-    have ht : 0 ≤ momentUnderflow := by
-      unfold momentUnderflow
-      positivity
-    have hvalid : b.Valid := hv
-    obtain ⟨hi,hb,he0⟩ := hvalid
-    have hmul : 0 ≤ b.rounded * m := mul_nonneg hb hm
-    have hepos := add_nonneg (mul_nonneg hu hmul) ht
-    have hmax : (b.rounded : ℝ) * (m : ℝ) ≤
-        (Model.posMaxFinite FloatFormat.binary64).toReal := by
-      rw [← momentMaxFinite_real, ← Rat.cast_mul]
-      exact_mod_cast hp
-    obtain ⟨q,hq,hqe,hqb⟩ := nativeFloatMul_bounded x y r s
-      (b.rounded : ℝ) (m : ℝ) hx hy
-      (by exact_mod_cast hr) (by exact_mod_cast hs) hmax
-    rw [← momentRoundoff_real, ← momentUnderflow_real] at hqe hqb
-    have herror : |q-r*s| ≤ momentRoundoff * (b.rounded*m) + momentUnderflow := by
-      exact_mod_cast hqe
-    have hround : |q| ≤ b.rounded*m + (momentRoundoff * (b.rounded*m) + momentUnderflow) := by
-      have h : |(q : ℝ)| ≤ (b.rounded : ℝ) * (m : ℝ) +
-          ((momentRoundoff : ℝ) * ((b.rounded : ℝ) * (m : ℝ)) +
-            (momentUnderflow : ℝ)) := by linarith
-      exact_mod_cast h
-    refine ⟨⟨mul_nonneg hi hm,add_nonneg hmul hepos,
-      add_nonneg (mul_nonneg he0 hm) hepos⟩,?_,q,hq,hround,?_⟩
-    · rw [abs_mul]
-      exact mul_le_mul ha hs (abs_nonneg _) hi
-    · calc
-        |q-a*s| ≤ |q-r*s| + |r*s-a*s| := abs_sub_le _ _ _
-        _ ≤ momentRoundoff * (b.rounded*m) + momentUnderflow + b.error*m := by
-          apply add_le_add herror
-          rw [← sub_mul, abs_mul]
-          exact mul_le_mul he hs (abs_nonneg _) he0
-        _ = _ := by ring
-  next _ => contradiction
+        |q| ≤ c.rounded ∧ |q-a*s| ≤ c.error :=
+  b.mul_sound (MomentBounds.exact m) c hv ⟨hm,hm,le_rfl⟩ hc
+    x y a s r s hx hy ha hs hr hs he (by simp [MomentBounds.exact])
 
-/-- Certificate construction only examines public scale, coordinate bounds,
-    and selected indices. It cannot fail on private data. -/
-def MomentTerm.bounds? (t : MomentTerm I) (mag : I → Rat) :
+/-- Certificate construction examines only public bounds and indices.
+    Each input may itself be a certified approximate coordinate. -/
+def MomentTerm.boundsFor? (t : MomentTerm I) (input : I → MomentBounds) :
     Option MomentBounds := do
   let s ← decodeFloat t.scale
-  t.factors.foldlM (fun b i => b.step (mag i)) ⟨|s|,|s|,0⟩
+  t.factors.foldlM (fun b i => b.mul? (input i)) (MomentBounds.exact |s|)
+
+theorem MomentTerm.boundsFor_sound (t : MomentTerm I) (input : I → MomentBounds)
+    (hm : ∀ i, (input i).Valid) (b : MomentBounds) (hb : t.boundsFor? input = some b)
+    (x : I → Float) (a r : I → Rat)
+    (hx : ∀ i, decodeFloat (x i) = some (r i))
+    (ha : ∀ i, |a i| ≤ (input i).ideal)
+    (hr : ∀ i, |r i| ≤ (input i).rounded)
+    (he : ∀ i, |r i-a i| ≤ (input i).error) :
+    b.Valid ∧ |t.exact a| ≤ b.ideal ∧
+      ∃ q : Rat, decodeFloat (t.eval x) = some q ∧
+        |q| ≤ b.rounded ∧ |q-t.exact a| ≤ b.error := by
+  unfold MomentTerm.boundsFor? at hb
+  cases hs : decodeFloat t.scale with
+  | none => simp [hs] at hb
+  | some scale =>
+    simp only [hs] at hb
+    have loop (is : List I) (c d : MomentBounds) (f : Float) (v z : Rat)
+        (hc : c.Valid) (hf : decodeFloat f = some z)
+        (hv : |v| ≤ c.ideal) (hz : |z| ≤ c.rounded) (herr : |z-v| ≤ c.error)
+        (hd : is.foldlM (fun b i => b.mul? (input i)) c = some d) :
+        d.Valid ∧ |is.foldl (fun w i => w * a i) v| ≤ d.ideal ∧
+          ∃ q : Rat, decodeFloat (is.foldl (fun w i => w * x i) f) = some q ∧
+            |q| ≤ d.rounded ∧ |q-is.foldl (fun w i => w * a i) v| ≤ d.error := by
+      induction is generalizing c f v z with
+      | nil =>
+        simp only [List.foldlM_nil] at hd
+        cases hd
+        exact ⟨hc,hv,z,hf,hz,herr⟩
+      | cons i is ih =>
+        simp only [List.foldlM_cons] at hd
+        cases hstep : c.mul? (input i) with
+        | none => simp [hstep] at hd
+        | some e =>
+          simp only [hstep] at hd
+          obtain ⟨hv',ha',q,hq,hb',he'⟩ := c.mul_sound (input i) e hc (hm i) hstep
+            f (x i) v (a i) z (r i) hf (hx i) hv (ha i) hz (hr i) herr (he i)
+          exact ih e (f*x i) (v*a i) q hv' hq ha' hb' he' hd
+    unfold MomentTerm.eval MomentTerm.exact
+    rw [hs]
+    exact loop t.factors (MomentBounds.exact |scale|) b t.scale scale scale
+      ⟨abs_nonneg _,abs_nonneg _,le_rfl⟩ hs le_rfl le_rfl (by simp [MomentBounds.exact]) hb
+
+def MomentTerm.bounds? (t : MomentTerm I) (mag : I → Rat) :
+    Option MomentBounds :=
+  t.boundsFor? (fun i => MomentBounds.exact (mag i))
 
 theorem MomentTerm.bounds_sound (t : MomentTerm I) (mag : I → Rat)
     (hm : ∀ i, 0 ≤ mag i) (b : MomentBounds) (hb : t.bounds? mag = some b)
@@ -138,38 +207,10 @@ theorem MomentTerm.bounds_sound (t : MomentTerm I) (mag : I → Rat)
     (ha : ∀ i, |a i| ≤ mag i) :
     b.Valid ∧ |t.exact a| ≤ b.ideal ∧
       ∃ q : Rat, decodeFloat (t.eval x) = some q ∧
-        |q| ≤ b.rounded ∧ |q-t.exact a| ≤ b.error := by
-  unfold MomentTerm.bounds? at hb
-  cases hs : decodeFloat t.scale with
-  | none => simp [hs] at hb
-  | some s =>
-    simp only [hs] at hb
-    have loop (is : List I) (c d : MomentBounds) (f : Float) (v r : Rat)
-        (hc : c.Valid) (hf : decodeFloat f = some r)
-        (hv : |v| ≤ c.ideal) (hr : |r| ≤ c.rounded) (he : |r-v| ≤ c.error)
-        (hd : is.foldlM (fun z i => z.step (mag i)) c = some d) :
-        d.Valid ∧ |is.foldl (fun z i => z * a i) v| ≤ d.ideal ∧
-          ∃ q : Rat, decodeFloat (is.foldl (fun z i => z * x i) f) = some q ∧
-            |q| ≤ d.rounded ∧ |q-is.foldl (fun z i => z * a i) v| ≤ d.error := by
-      induction is generalizing c f v r with
-      | nil =>
-        simp only [List.foldlM_nil] at hd
-        cases hd
-        exact ⟨hc,hv,r,hf,hr,he⟩
-      | cons i is ih =>
-        simp only [List.foldlM_cons] at hd
-        cases hstep : c.step (mag i) with
-        | none => simp [hstep] at hd
-        | some e =>
-          simp only [hstep] at hd
-          obtain ⟨hv',ha',q,hq,hb',he'⟩ := c.step_sound e (mag i) (hm i) hc hstep
-            f (x i) v r (a i) hf (hx i) hv hr he (ha i)
-          exact ih e (f*x i) (v*a i) q hv' hq ha' hb' he' hd
-    unfold MomentTerm.eval MomentTerm.exact
-    rw [hs]
-    exact loop t.factors ⟨|s|,|s|,0⟩ b t.scale s s
-      ⟨abs_nonneg _,abs_nonneg _,le_rfl⟩ hs le_rfl le_rfl (by simp) hb
-
+        |q| ≤ b.rounded ∧ |q-t.exact a| ≤ b.error :=
+  t.boundsFor_sound (fun i => MomentBounds.exact (mag i))
+    (fun i => ⟨hm i,hm i,le_rfl⟩) b hb x a a hx ha ha
+    (fun _ => by simp [MomentBounds.exact])
 
 /-- Addition of finite native values has relative error, including
     subnormal results, and needs no separate underflow term. -/
@@ -355,13 +396,43 @@ def MomentCoordinate.exact (c : MomentCoordinate I) (row : I → Rat) : Rat :=
   | .term t => t.exact row
   | .add a b => a.exact row+b.exact row
 
-def MomentCoordinate.bounds? (c : MomentCoordinate I) (mag : I → Rat) : Option MomentBounds :=
+def MomentCoordinate.boundsFor? (c : MomentCoordinate I) (input : I → MomentBounds) : Option MomentBounds :=
   match c with
-  | .term t => t.bounds? mag
+  | .term t => t.boundsFor? input
   | .add a b => do
-    let x ← a.bounds? mag
-    let y ← b.bounds? mag
+    let x ← a.boundsFor? input
+    let y ← b.boundsFor? input
     x.add? y
+
+theorem MomentCoordinate.boundsFor_sound (c : MomentCoordinate I) (input : I → MomentBounds)
+    (hm : ∀ i, (input i).Valid) (b : MomentBounds) (hb : c.boundsFor? input = some b)
+    (x : I → Float) (a r : I → Rat)
+    (hx : ∀ i, decodeFloat (x i) = some (r i))
+    (ha : ∀ i, |a i| ≤ (input i).ideal)
+    (hr : ∀ i, |r i| ≤ (input i).rounded)
+    (he : ∀ i, |r i-a i| ≤ (input i).error) :
+    b.Valid ∧ |c.exact a| ≤ b.ideal ∧
+      ∃ q : Rat, decodeFloat (c.eval x) = some q ∧
+        |q| ≤ b.rounded ∧ |q-c.exact a| ≤ b.error := by
+  induction c generalizing b with
+  | term t => exact t.boundsFor_sound input hm b hb x a r hx ha hr he
+  | add l r ihl ihr =>
+    cases hl : l.boundsFor? input with
+    | none => simp [MomentCoordinate.boundsFor?,hl] at hb
+    | some bl =>
+      cases hr : r.boundsFor? input with
+      | none => simp [MomentCoordinate.boundsFor?,hl,hr] at hb
+      | some br =>
+        have hc : bl.add? br = some b := by
+          simpa [MomentCoordinate.boundsFor?,hl,hr] using hb
+        obtain ⟨hvl,hil,ql,hql,hml,hel⟩ := ihl bl hl
+        obtain ⟨hvr,hir,qr,hqr,hmr,her⟩ := ihr br hr
+        exact bl.add_sound br b hvl hvr hc (l.eval x) (r.eval x)
+          (l.exact a) (r.exact a) ql qr hql hqr hil hir hml hmr hel her
+
+def MomentCoordinate.bounds? (c : MomentCoordinate I) (mag : I → Rat) :
+    Option MomentBounds :=
+  c.boundsFor? (fun i => MomentBounds.exact (mag i))
 
 theorem MomentCoordinate.bounds_sound (c : MomentCoordinate I) (mag : I → Rat)
     (hm : ∀ i, 0 ≤ mag i) (b : MomentBounds) (hb : c.bounds? mag = some b)
@@ -370,22 +441,10 @@ theorem MomentCoordinate.bounds_sound (c : MomentCoordinate I) (mag : I → Rat)
     (ha : ∀ i, |a i| ≤ mag i) :
     b.Valid ∧ |c.exact a| ≤ b.ideal ∧
       ∃ q : Rat, decodeFloat (c.eval x) = some q ∧
-        |q| ≤ b.rounded ∧ |q-c.exact a| ≤ b.error := by
-  induction c generalizing b with
-  | term t => exact t.bounds_sound mag hm b hb x a hx ha
-  | add l r ihl ihr =>
-    cases hl : l.bounds? mag with
-    | none => simp [MomentCoordinate.bounds?,hl] at hb
-    | some bl =>
-      cases hr : r.bounds? mag with
-      | none => simp [MomentCoordinate.bounds?,hl,hr] at hb
-      | some br =>
-        have hc : bl.add? br = some b := by
-          simpa [MomentCoordinate.bounds?,hl,hr] using hb
-        obtain ⟨hvl,hil,ql,hql,hml,hel⟩ := ihl bl hl
-        obtain ⟨hvr,hir,qr,hqr,hmr,her⟩ := ihr br hr
-        exact bl.add_sound br b hvl hvr hc (l.eval x) (r.eval x)
-          (l.exact a) (r.exact a) ql qr hql hqr hil hir hml hmr hel her
+        |q| ≤ b.rounded ∧ |q-c.exact a| ≤ b.error :=
+  c.boundsFor_sound (fun i => MomentBounds.exact (mag i))
+    (fun i => ⟨hm i,hm i,le_rfl⟩) b hb x a a hx ha ha
+    (fun _ => by simp [MomentBounds.exact])
 
 /-- Sum a public list of monomials. The empty sum is the zero term. -/
 def MomentCoordinate.sum (ts : List (MomentTerm I)) : MomentCoordinate I :=

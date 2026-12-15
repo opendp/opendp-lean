@@ -1418,3 +1418,17 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
       decodeFloat (momentOccupancyDivisor (2^53-1)) == some (2^53-1) &&
       decodeFloat (momentOccupancyDivisor (2^53)) == some (2^53) do
     throw (IO.userError "occupancy divisor conversion mismatch")
+
+-- Both factors may have preprocessing error. A one-sided product
+-- certificate would miss the additional error of the second factor.
+#eval show IO Unit from do
+  let t : MomentCoordinate (Fin 2) := .term ⟨1,[0,1]⟩
+  let input (i : Fin 2) : MomentBounds :=
+    if i.val == 0 then ⟨2,5/2,1/2⟩ else ⟨3,7/2,1/2⟩
+  let some b := t.boundsFor? input
+    | throw (IO.userError "approximate product certificate rejected")
+  let x (i : Fin 2) : Float := if i.val == 0 then 2.5 else 3.5
+  let some q := decodeFloat (t.eval x)
+    | throw (IO.userError "approximate product not finite")
+  unless q == 35/4 && b.ideal == 6 && decide (|q-6| ≤ b.error ∧ b.error < 3) do
+    throw (IO.userError "approximate product error accounting mismatch")
