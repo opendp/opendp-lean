@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Measures
 public import OpenDP.Reporting.Search
+public import OpenDP.Reporting.Definitions
 public import OpenDP.Probability.RenyiBounds
 public import OpenDP.Probability.Testing
 public import FloatLib.Floats.Formats.BinaryInterchange.Operations.Compare.EReal
@@ -157,14 +158,6 @@ theorem ZCDP.approxDPAt (rho eps a : Rat) (b : ApproxDP) (p q : Law A)
   have hpriv := ZCDP.event_bound rho p q h (a : ℝ) eps (by exact_mod_cast ha) event
   exact hpriv.trans (add_le_add (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hle)) le_rfl)
     (ENNReal.ofReal_le_ofReal hbound))
-
-/-- A finite-query log-delta upper bound. Quantifying over finite upper
-    bounds also gives the correct meaning to negative infinity. -/
-def LogDeltaHolds (eps : Rat) (b : Numerics.Binary64) (p q : Law A) : Prop :=
-  Model.isNaN b = false ∧
-    ∀ l : ℝ, Model.toEReal b ≤ (l : EReal) → ∀ event,
-      p.mass event ≤ ENNReal.ofReal (Real.exp (eps : ℝ))*q.mass event +
-        ENNReal.ofReal (Real.exp l)
 
 private theorem logDeltaTrivial_sound (eps : Rat) (p q : Law A)
     (hp : ∀ event, p.mass event ≤ 1) :
@@ -736,14 +729,6 @@ theorem ApproxDP.allowsDirect_sound (b : ApproxDP) (g : DirectionalGuarantee)
                 (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hle)) le_rfl)
                 (mixtureSlack_le z.delta hd hd1.le _ _ hslack))
         · simp [he,hz,hv] at h
-
-/-- A finite log-delta budget and an upward epsilon certificate. As with
-    ApproxDP.Holds, positive infinity is the conservative fallback. -/
-def EpsilonHolds (logDelta : Rat) (b : Numerics.Binary64) (p q : Law A) : Prop :=
-  Model.isNaN b = false ∧ 0 ≤ Model.toEReal b ∧
-    ∀ e : ℝ, Model.toEReal b ≤ (e : EReal) → ∀ event,
-      p.mass event ≤ ENNReal.ofReal (Real.exp e)*q.mass event +
-        ENNReal.ofReal (Real.exp (logDelta : ℝ))
 
 private theorem epsilonInf_sound (l : Rat) (p q : Law A) :
     EpsilonHolds l (Model.posInf FloatFormat.binary64) p q := by
@@ -1360,11 +1345,6 @@ theorem DirectionalGuarantee.allowsApproxZCDP_sound (g : DirectionalGuarantee)
       (WithMixture.imp _ p q _ _ hz.2 (fun pg qg h => ZCDP.weaken _ _ pg qg h hc.2.1))
       hp hq hc.2.2.1 hc.2.2.2⟩
 
-/-- A fixed-order Rényi budget is a mixture bound on one moment. -/
-def RenyiAt (a e : Rat) (p q : Law A) : Prop :=
-  (∑' x, p x ^ (a : ℝ) * q x ^ (1-(a : ℝ))) ≤
-    ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(e : ℝ)))
-
 def RenyiRepresentation.allowsAt (b : RenyiRepresentation)
     (order : Numerics.Binary64) (eps delta : Rat) : Bool := Id.run do
   let xs := b.reportGrid.getD #[order]
@@ -1597,14 +1577,6 @@ theorem RenyiRepresentation.tradeoffAtSamples_sound (b : RenyiRepresentation)
           rw [ite_eq_right (fun h => ha1 h.2.2.2.2)]
           simp only [Rat.cast_zero]
           exact ENNReal.toReal_nonneg
-
-/-- Bound the type-II error of every randomized test with type-I error
-    at most alpha. This is directional: P is the null law. -/
-def TradeoffHolds (alpha : Rat) (b : Numerics.Binary64) (p q : Law A) : Prop :=
-  Model.isNaN b = false ∧
-  ∀ test : A → ℝ≥0∞, (∀ x, test x ≤ 1) →
-    (p.testMass test).toReal ≤ (alpha : ℝ) →
-    Model.toEReal b ≤ ((q.testMass (fun x => 1-test x)).toReal : EReal)
 
 private theorem tradeoffLine_sound (p q : Law A) (hp : p.IsProbability)
     (hq : q.IsProbability) (a c d : Rat) (hc : 0 < c) (hd : 0 ≤ d)

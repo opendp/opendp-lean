@@ -61,4 +61,8 @@ def Law.HockeyStickLE (p q : Law A) (u v : Law B) : Prop :=
   ∀ c : ℝ≥0∞, c ≠ ∞ →
     (∑' x, (p x-c*q x)) ≤ ∑' y, (u y-c*v y)
 
+/-- Reuse the event-level hockey-stick certificate for randomized tests. -/
+noncomputable def Law.testMass (p : Law A) (test : A → ℝ≥0∞) : ℝ≥0∞ :=
+  ∑' x, p x * test x
+
 end OpenDP

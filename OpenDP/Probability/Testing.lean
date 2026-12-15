@@ -14,10 +14,6 @@ namespace OpenDP
 
 set_option warningAsError true
 
-/-- Reuse the event-level hockey-stick certificate for randomized tests. -/
-noncomputable def Law.testMass (p : Law A) (test : A → ℝ≥0∞) : ℝ≥0∞ :=
-  ∑' x, p x * test x
-
 theorem Law.testMass_le_one (p : Law A) (hp : p.IsProbability)
     (test : A → ℝ≥0∞) (ht : ∀ x, test x ≤ 1) : p.testMass test ≤ 1 := by
   calc
