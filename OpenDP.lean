@@ -18,6 +18,7 @@ public import OpenDP.ConcurrentAccounting
 public import OpenDP.ConcurrentDP
 public import OpenDP.ConcurrentOdometer
 public import OpenDP.ConcurrentMeasurements
+public import OpenDP.ConcurrentRDP
 public import OpenDP.ConcurrentProduct
 public import OpenDP.Adaptive
 public import OpenDP.AdaptiveMeasurements
