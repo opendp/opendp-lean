@@ -1573,6 +1573,10 @@ pack = (calendar, dp.symmetric_distance()) >> dp.t.then_calendar_pack()
 assert pack.input_domain == calendar
 assert pack(units) == [[[0.], [.5], [1.]], [[0.], [0.], [0.]]]
 assert pack.map(1) == 1
+occupied = (calendar, dp.symmetric_distance()) >> dp.t.then_calendar_pack(occupancy=True)
+assert occupied([[(0, [[0.]]), (2, [[.5]]), (2, [[1.]])], []]) == [
+    [[0.], [0.], [0.], [1.], [0.], [0.]], [[0.]]*6]
+assert occupied.map(1) == 1
 lag = pack >> dp.t.then_moments(requests=[{"groups": [(1, [(1., (0, 1)), (1., (1, 2))])]}])
 assert lag(units) == [.5]
 assert lag.map(1) < Fraction(201, 100)
@@ -1587,6 +1591,11 @@ pack = (calendar, dp.symmetric_distance()) >> dp.t.then_calendar_pack()
 assert pack.input_domain == calendar
 assert pack.output_domain == dp.moments_domain([(1, 1.)]*2, max_rows=2)
 assert pack.map(1) == 2
+occupied = (calendar, dp.symmetric_distance()) >> dp.t.then_calendar_pack(occupancy=True)
+assert occupied(rows) == [[[1.], [.5], [1.], [1.]], [[0.], [1.], [0.], [1.]]]
+assert occupied([(0, (0, [[-1.]]))] + rows)[0] == [[0.], [.5], [0.], [1.]]
+assert occupied(list(reversed(rows))) == occupied(rows)
+assert occupied.map(1) == 2
 lag = pack >> dp.t.then_moments(requests=[{"groups": [(1, [(1., (0, 1))])]}])
 assert lag(rows) == [.5]
 assert lag([(0, (0, [[-1.]]))] + rows) == [0.]
