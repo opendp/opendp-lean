@@ -653,7 +653,7 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
 def certifyCalendarLag? (d : MomentCalendarDomain)
     (left right : Fin d.row.fields.size) (lag : Nat)
     (zero : Array FloatArray) (hz : Domain.member d.row zero) :
-    Option (CertifiedUnitBlock d) := do
+    Option (CertifiedCalendarBlock d) := do
   let p := (d.row.fields[left.val]'left.isLt).width
   let q := (d.row.fields[right.val]'right.isLt).width
   let L := (d.row.fields[left.val]'left.isLt).radius
@@ -788,9 +788,37 @@ def certifyCalendarLag? (d : MomentCalendarDomain)
           rw [torchMoments_eq]
           unfold nativeMoments nativeMomentCoordinate
           simp only [List.foldl_map,coord]
-        some (CertifiedUnitBlock.ofFn
+        let block := CertifiedUnitBlock.ofFn
           (fun i => ⟨fun xs => coord xs i,fun xs => ideal xs i,budget,
-            fun xs hx => hrow xs hx i⟩) C2 (4*C2) hnorm hdiam compute hcompute)
+            fun xs hx => hrow xs hx i⟩) C2 (4*C2) hnorm hdiam compute hcompute
+        if hz0 : (∀ a : Fin p, momentRowRat (momentField zero left.val) a.val = 0) ∧
+            (∀ b : Fin q, momentRowRat (momentField zero right.val) b.val = 0) then
+          have hcanon (xs : List (Nat × Array FloatArray)) (a : Fin p) (b : Fin q) :
+              exactGram (momentCalendarRecords d.slots xs) a b =
+                momentCalendarLagExact d left right lag zero xs a b := by
+            unfold exactGram pairs momentCalendarLagExact
+            rw [List.map_map]
+            congr 1
+            apply List.map_congr_left
+            intro j hj
+            have hj' := List.mem_range.mp hj
+            have h1 : j < d.slots := by omega
+            have h2 : j+lag < d.slots := by omega
+            simp only [Function.comp_def,f,g,l,r,momentRowRat,momentCalendarSlot,
+              momentCalendarSelect_records d.slots xs j h1,
+              momentCalendarSelect_records d.slots xs (j+lag) h2]
+          return ⟨block,(2*L*R)^2,fun r xs hx => by
+            simp only [block,CertifiedUnitBlock.ofFn,List.map_ofFn,Function.comp_def]
+            change ((List.ofFn (fun i : Fin (p*q) =>
+              (ideal (momentCalendarRecords d.slots (r::xs)) i -
+                ideal (momentCalendarRecords d.slots xs) i)^2)).sum) ≤ _
+            -- The coordinate map of the joint block is the row-major Gram.
+            rw [momentProduct_sum (fun a b =>
+              (exactGram (momentCalendarRecords d.slots (r::xs)) a b -
+                exactGram (momentCalendarRecords d.slots xs) a b)^2)]
+            simp only [hcanon]
+            exact momentCalendarLagCons_energy_le d left right lag zero hz hz0.1 hz0.2 r xs hx⟩
+        else return CertifiedCalendarBlock.ofUnit block
       else none
   else none
 
