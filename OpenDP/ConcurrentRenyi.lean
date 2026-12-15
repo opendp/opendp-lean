@@ -16,20 +16,27 @@ noncomputable def Protocol.renyiPrefixScore (p : Protocol X Q A) (x y : X)
     (alpha : ℝ) (h : History Q A) : ℝ≥0∞ :=
   p.prefixWeight x h^alpha * p.prefixWeight y h^(1-alpha)
 
-theorem Protocol.renyiView_leafSum (p : Protocol X Q A) (x y : X)
-    (alpha : ℝ) (ha : 1 < alpha) (analyst : Analyst Q A) (n : Nat) :
-    (∑' h, p.view x analyst n h^alpha * p.view y analyst n h^(1-alpha)) =
-      leafSum (p.renyiPrefixScore x y alpha) analyst n [] := by
+theorem Protocol.weightedRenyiView_leafSum (p : Protocol X Q A) (x y : X)
+    (alpha : ℝ) (ha : 1 < alpha) (weight : History Q A → ℝ≥0∞)
+    (analyst : Analyst Q A) (n : Nat) :
+    (∑' h, weight h * (p.view x analyst n h^alpha * p.view y analyst n h^(1-alpha))) =
+      leafSum (fun h => weight h * p.renyiPrefixScore x y alpha h) analyst n [] := by
   classical
   unfold leafSum
   apply tsum_congr
   intro out
-  change p.prefixRun x analyst n [] out^alpha *
-    p.prefixRun y analyst n [] out^(1-alpha) = _
+  change weight out * (p.prefixRun x analyst n [] out^alpha *
+    p.prefixRun y analyst n [] out^(1-alpha)) = _
   rw [p.prefixRun_leaf,p.prefixRun_leaf]
   by_cases he : transcriptLeaf analyst n [] out
   · simp [he,Protocol.renyiPrefixScore]
   · simp [he,ENNReal.zero_rpow_of_pos (by linarith : 0 < alpha)]
+
+theorem Protocol.renyiView_leafSum (p : Protocol X Q A) (x y : X)
+    (alpha : ℝ) (ha : 1 < alpha) (analyst : Analyst Q A) (n : Nat) :
+    (∑' h, p.view x analyst n h^alpha * p.view y analyst n h^(1-alpha)) =
+      leafSum (p.renyiPrefixScore x y alpha) analyst n [] := by
+  simpa only [one_mul] using p.weightedRenyiView_leafSum x y alpha ha (fun _ => 1) analyst n
 
 /-- A child's exact transcript guarantee bounds its initial worst-case
     potential, for the same order and direction. -/
@@ -46,11 +53,21 @@ theorem Protocol.renyiPrefixPotential_initial (p : Protocol X Q A) (x y : X)
   rw [← p.renyiView_leafSum x y alpha ha analyst n]
   exact h analyst n
 
-private theorem registry_prod_mono (l : List B) (f g : B → ℝ≥0∞)
+theorem registry_prod_mono (l : List B) (f g : B → ℝ≥0∞)
     (h : ∀ b, f b ≤ g b) : (l.map f).prod ≤ (l.map g).prod := by
   induction l with
   | nil => exact le_rfl
   | cons b l ih => exact mul_le_mul' (h b) ih
+
+theorem registry_prod_mul (l : List B) (f g : B → ℝ≥0∞) :
+    (l.map f).prod * (l.map g).prod = (l.map fun a => f a*g a).prod := by
+  induction l with
+  | nil => simp
+  | cons a rest ih =>
+    simp only [List.map_cons,List.prod_cons]
+    calc
+      _ = (f a*g a)*((rest.map f).prod*(rest.map g).prod) := by ac_rfl
+      _ = _ := by rw [ih]
 
 private theorem registry_prod_ne_top (l : List B) (f : B → ℝ≥0∞)
     (h : ∀ b, f b ≠ ∞) : (l.map f).prod ≠ ∞ := by
@@ -216,6 +233,68 @@ theorem concurrentPotential_step (V : I → History Q A → ℝ≥0∞)
       concurrentReplayPotential_step V remaining admit valid hstep
         (fun r i next hv ha => (hcharge r i next hv ha).2) r hs hv q
 
+/-- The same product of child prefix potentials proves filters and weighted
+    odometers. A public weight is charged once per admitted child. Invalid
+    routing prefixes contribute zero, independently of their weight. -/
+theorem concurrent_weightedRenyi_of_charge (child : I → Protocol X Q A) (x y : X)
+    (alpha : ℝ) (ha : 1 < alpha) (cost weight : I → ℝ≥0∞)
+    (remaining : R → ℝ≥0∞) (admit : R → I → Option R) (initial : R) (valid : R → Prop)
+    (hinit : valid initial)
+    (hrem : ∀ r, valid r → 1 ≤ remaining r)
+    (hcharge : ∀ r i next, valid r → admit r i = some next →
+      valid next ∧ weight i * cost i * remaining next ≤ remaining r)
+    (hcost : ∀ i analyst n, (∑' h,
+      (child i).view x analyst n h^alpha * (child i).view y analyst n h^(1-alpha)) ≤ cost i)
+    (transcriptWeight : History (ConcurrentQuery I Q) (ConcurrentAnswer A) → ℝ≥0∞)
+    (hweight : ∀ h r hs, concurrentReplay admit initial h = some (r,hs) →
+      transcriptWeight h = (hs.map fun e => weight e.1).prod)
+    (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
+    (∑' h, transcriptWeight h *
+      ((concurrentProtocol child admit initial).view x analyst n h^alpha *
+        (concurrentProtocol child admit initial).view y analyst n h^(1-alpha))) ≤
+      remaining initial := by
+  let V : I → History Q A → ℝ≥0∞ := fun i h =>
+    weight i * prefixPotential ((child i).renyiPrefixScore x y alpha) h
+  have hV0 (i : I) : V i [] ≤ weight i * cost i :=
+    mul_le_mul' le_rfl ((child i).renyiPrefixPotential_initial x y alpha ha (cost i) (hcost i))
+  have hVstep (i : I) (h : History Q A) (q : Q) : (∑' a, V i ((q,a)::h)) ≤ V i h := by
+    change (∑' a, weight i * prefixPotential ((child i).renyiPrefixScore x y alpha) ((q,a)::h)) ≤ _
+    rw [ENNReal.tsum_mul_left]
+    exact mul_le_mul' le_rfl (prefixPotential_step _ h q)
+  let P := concurrentProtocol child admit initial
+  let W : History (ConcurrentQuery I Q) (ConcurrentAnswer A) → ℝ≥0∞ :=
+    fun h => concurrentReplayPotential V remaining (concurrentReplay admit initial h)
+  let w := fun h => transcriptWeight h * P.renyiPrefixScore x y alpha h
+  have hscore (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) : w h ≤ W h := by
+    change transcriptWeight h * ((concurrentProtocol child admit initial).prefixWeight x h^alpha *
+      (concurrentProtocol child admit initial).prefixWeight y h^(1-alpha)) ≤ W h
+    rw [concurrent_prefixWeight_eq child admit initial x h,concurrent_prefixWeight_eq child admit initial y h]
+    cases hr : concurrentReplay admit initial h with
+    | none => simp [concurrentPrefixProduct,W,hr,concurrentReplayPotential,
+        ENNReal.zero_rpow_of_pos (by linarith : 0 < alpha)]
+    | some s =>
+      obtain ⟨r,hs⟩ := s
+      have hv := concurrentReplay_valid admit initial valid hinit
+        (fun r i next hv ha => (hcharge r i next hv ha).1) h r hs hr
+      simp only [concurrentPrefixProduct,W,hr,concurrentReplayPotential]
+      rw [hweight h r hs hr,concurrent_renyiPrefixProduct child x y alpha hs,registry_prod_mul]
+      calc
+        _ ≤ (hs.map (fun e => V e.1 e.2)).prod :=
+          registry_prod_mono hs _ _ (fun e => mul_le_mul' le_rfl
+            (prefixPotential_score ((child e.1).renyiPrefixScore x y alpha) e.2))
+        _ = 1 * (hs.map (fun e => V e.1 e.2)).prod := by rw [one_mul]
+        _ ≤ _ := mul_le_mul' (hrem r hv) le_rfl
+  have hWstep : ∀ h q, (∑' a, W ((q,a)::h)) ≤ W h := by
+    intro h q
+    exact concurrentPotential_step V remaining admit initial valid hinit hVstep
+      (fun r i next hv ha => ⟨(hcharge r i next hv ha).1,
+        (mul_le_mul' (hV0 i) le_rfl).trans (hcharge r i next hv ha).2⟩) h q
+  change (∑' h, transcriptWeight h * (P.view x analyst n h^alpha *
+    P.view y analyst n h^(1-alpha))) ≤ _
+  rw [P.weightedRenyiView_leafSum x y alpha ha transcriptWeight analyst n]
+  exact (leafSum_le_potential w W hscore hWstep analyst n []).trans
+    (by simp [W,concurrentReplay,concurrentReplayPotential])
+
 /-- Directional exact adaptive concurrent Rényi filter. Every accepted
     child has a transcript-level Rényi-power bound for the entire
     interaction. The multiplicative remaining budget is a public state;
@@ -233,43 +312,10 @@ theorem concurrent_exactRenyiMoment (child : I → Protocol X Q A) (x y : X)
     (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
     (∑' h, (concurrentProtocol child admit initial).view x analyst n h^alpha *
       (concurrentProtocol child admit initial).view y analyst n h^(1-alpha)) ≤ remaining initial := by
-  let V : I → History Q A → ℝ≥0∞ := fun i =>
-    prefixPotential ((child i).renyiPrefixScore x y alpha)
-  have hV0 : ∀ i, V i [] ≤ cost i := fun i =>
-    (child i).renyiPrefixPotential_initial x y alpha ha (cost i) (hcost i)
-  have hVstep : ∀ i h q, (∑' a, V i ((q,a)::h)) ≤ V i h := fun i h q =>
-    prefixPotential_step ((child i).renyiPrefixScore x y alpha) h q
-  let P := concurrentProtocol child admit initial
-  let W : History (ConcurrentQuery I Q) (ConcurrentAnswer A) → ℝ≥0∞ :=
-    fun h => concurrentReplayPotential V remaining (concurrentReplay admit initial h)
-  have hscore : ∀ h, P.renyiPrefixScore x y alpha h ≤ W h := by
-    intro h
-    change (concurrentProtocol child admit initial).prefixWeight x h^alpha *
-      (concurrentProtocol child admit initial).prefixWeight y h^(1-alpha) ≤ W h
-    rw [concurrent_prefixWeight_eq child admit initial x h,concurrent_prefixWeight_eq child admit initial y h]
-    cases hr : concurrentReplay admit initial h with
-    | none => simp [concurrentPrefixProduct,W,hr,concurrentReplayPotential,
-        ENNReal.zero_rpow_of_pos (by linarith : 0 < alpha)]
-    | some s =>
-      obtain ⟨r,hs⟩ := s
-      have hv := concurrentReplay_valid admit initial valid hinit
-        (fun r i next hv ha => (hcharge r i next hv ha).1) h r hs hr
-      simp only [concurrentPrefixProduct,W,hr,concurrentReplayPotential]
-      rw [concurrent_renyiPrefixProduct child x y alpha hs]
-      calc
-        _ ≤ (hs.map (fun e => V e.1 e.2)).prod :=
-          registry_prod_mono hs _ _ (fun e => prefixPotential_score
-            ((child e.1).renyiPrefixScore x y alpha) e.2)
-        _ = 1 * (hs.map (fun e => V e.1 e.2)).prod := by rw [one_mul]
-        _ ≤ _ := mul_le_mul' (hrem r hv) le_rfl
-  have hWstep : ∀ h q, (∑' a, W ((q,a)::h)) ≤ W h := by
-    intro h q
-    exact concurrentPotential_step V remaining admit initial valid hinit hVstep
-      (fun r i next hv ha => ⟨(hcharge r i next hv ha).1,
-        (mul_le_mul' (hV0 i) le_rfl).trans (hcharge r i next hv ha).2⟩) h q
-  change (∑' h, P.view x analyst n h^alpha * P.view y analyst n h^(1-alpha)) ≤ _
-  rw [P.renyiView_leafSum x y alpha ha analyst n]
-  exact (leafSum_le_potential (P.renyiPrefixScore x y alpha) W hscore hWstep analyst n []).trans
-    (by simp [W,concurrentReplay,concurrentReplayPotential])
+  have h := concurrent_weightedRenyi_of_charge child x y alpha ha cost (fun _ => 1)
+    remaining admit initial valid hinit hrem
+    (fun r i next hv ha => by simpa only [one_mul] using hcharge r i next hv ha)
+    hcost (fun _ => 1) (fun _ _ hs _ => by simp) analyst n
+  simpa only [one_mul] using h
 
 end OpenDP

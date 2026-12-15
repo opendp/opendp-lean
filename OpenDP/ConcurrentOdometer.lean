@@ -312,22 +312,6 @@ noncomputable def concurrentRealizedFactor (cost : I → ℝ≥0∞)
     (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) : ℝ≥0∞ :=
   ((concurrentSpawnHistory h).map fun e => cost e.1).prod
 
-private theorem listProd_mul (l : List B) (f g : B → ℝ≥0∞) :
-    (l.map f).prod * (l.map g).prod = (l.map fun a => f a*g a).prod := by
-  induction l with
-  | nil => simp
-  | cons a rest ih =>
-    simp only [List.map_cons,List.prod_cons]
-    calc
-      _ = (f a*g a)*((rest.map f).prod*(rest.map g).prod) := by ac_rfl
-      _ = _ := by rw [ih]
-
-private theorem listProd_le (l : List B) (f g : B → ℝ≥0∞)
-    (h : ∀ b, f b ≤ g b) : (l.map f).prod ≤ (l.map g).prod := by
-  induction l with
-  | nil => exact le_rfl
-  | cons b l ih => exact mul_le_mul' (h b) ih
-
 /-- Exact directional Rényi odometer inequality for arbitrary
     interleavings of capped interactive children. The inverse moment
     cost is paid once at creation. The number of children need not
@@ -342,65 +326,13 @@ theorem concurrent_odometer_weightedRenyi (child : I → Protocol X Q A) (x y : 
     (∑' out, concurrentRealizedFactor weight out *
       ((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view x analyst n out^alpha *
         (concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view y analyst n out^(1-alpha))) ≤ 1 := by
-  let V : I → History Q A → ℝ≥0∞ := fun i h =>
-    weight i*prefixPotential ((child i).renyiPrefixScore x y alpha) h
-  have hV0 (i : I) : V i [] ≤ 1 := by
-    calc
-      _ ≤ weight i*cost i := mul_le_mul' le_rfl
-        ((child i).renyiPrefixPotential_initial x y alpha ha (cost i) (hcost i))
-      _ ≤ 1 := hw i
-  have hVstep (i : I) (h : History Q A) (q : Q) :
-      (∑' a, V i ((q,a)::h)) ≤ V i h := by
-    change (∑' a, weight i*prefixPotential ((child i).renyiPrefixScore x y alpha) ((q,a)::h)) ≤ _
-    rw [ENNReal.tsum_mul_left]
-    exact mul_le_mul' le_rfl (prefixPotential_step _ h q)
-  let admit : Unit → I → Option Unit := fun _ _ => some ()
-  let p := concurrentProtocol child admit ()
-  let W : History (ConcurrentQuery I Q) (ConcurrentAnswer A) → ℝ≥0∞ :=
-    fun h => concurrentReplayPotential V (fun _ => 1) (concurrentReplay admit () h)
-  let w : History (ConcurrentQuery I Q) (ConcurrentAnswer A) → ℝ≥0∞ :=
-    fun h => concurrentRealizedFactor weight h * p.renyiPrefixScore x y alpha h
-  have hscore (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) : w h ≤ W h := by
-    change concurrentRealizedFactor weight h *
-      (p.prefixWeight x h^alpha*p.prefixWeight y h^(1-alpha)) ≤ _
-    rw [show p.prefixWeight x h = concurrentPrefixProduct child admit () x h from
-        concurrent_prefixWeight_eq child admit () x h,
-      show p.prefixWeight y h = concurrentPrefixProduct child admit () y h from
-        concurrent_prefixWeight_eq child admit () y h]
-    cases hr : concurrentReplay admit () h with
-    | none =>
-      simp [concurrentPrefixProduct,W,hr,concurrentReplayPotential,
-        ENNReal.zero_rpow_of_pos (by linarith : 0 < alpha)]
-    | some s =>
-      obtain ⟨u,hs⟩ := s
-      cases u
-      simp only [concurrentPrefixProduct,W,hr,concurrentReplayPotential,one_mul]
-      rw [concurrent_renyiPrefixProduct child x y alpha hs]
-      unfold concurrentRealizedFactor
-      rw [concurrentSpawnHistory_product weight h hs hr,listProd_mul]
-      exact listProd_le hs _ _ (fun e => mul_le_mul' le_rfl (prefixPotential_score _ e.2))
-  have hstep (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) (q : ConcurrentQuery I Q) :
-      (∑' a, W ((q,a)::h)) ≤ W h := by
-    exact concurrentPotential_step V (fun _ => 1) admit () (fun _ => True)
-      trivial hVstep (fun _ i _ _ _ => ⟨trivial,by simpa only [mul_one] using hV0 i⟩) h q
-  have he : (∑' out, concurrentRealizedFactor weight out *
-      (p.view x analyst n out^alpha*p.view y analyst n out^(1-alpha))) =
-      leafSum w analyst n [] := by
-    classical
-    unfold leafSum
-    apply tsum_congr
-    intro out
-    change concurrentRealizedFactor weight out *
-      (p.prefixRun x analyst n [] out^alpha*p.prefixRun y analyst n [] out^(1-alpha)) = _
-    rw [p.prefixRun_leaf,p.prefixRun_leaf]
-    by_cases hl : transcriptLeaf analyst n [] out
-    · simp [hl,w,Protocol.renyiPrefixScore]
-    · simp [hl,ENNReal.zero_rpow_of_pos (by linarith : 0 < alpha)]
-  change (∑' out, concurrentRealizedFactor weight out *
-    (p.view x analyst n out^alpha*p.view y analyst n out^(1-alpha))) ≤ 1
-  rw [he]
-  exact (leafSum_le_potential w W hscore hstep analyst n []).trans
-    (by simp [W,concurrentReplay,concurrentReplayPotential])
+  exact concurrent_weightedRenyi_of_charge child x y alpha ha cost weight (fun _ => 1)
+    (fun (_ : Unit) (_ : I) => some ()) () (fun _ => True) trivial (fun _ _ => le_rfl)
+    (fun _ i _ _ _ => ⟨trivial,by simpa only [mul_one] using hw i⟩)
+    hcost (concurrentRealizedFactor weight)
+    (fun h r hs hr => by
+      cases r
+      exact concurrentSpawnHistory_product weight h hs hr) analyst n
 
 /-- Exact pointwise pure-DP realized accounting. Unlike a uniform
     transcript bound, the product factor may vary with the transcript. -/
@@ -437,8 +369,8 @@ theorem concurrent_odometer_pureDP (child : I → Protocol X Q A) (x y : X)
       cases u
       simp only [concurrentPrefixProduct,hr]
       unfold concurrentRealizedFactor
-      rw [concurrentSpawnHistory_product cost out hs hr,listProd_mul]
-      exact listProd_le hs _ _ (fun e => hb e.1 e.2)
+      rw [concurrentSpawnHistory_product cost out hs hr,registry_prod_mul]
+      exact registry_prod_mono hs _ _ (fun e => hb e.1 e.2)
   · change p.prefixRun x analyst n [] out ≤
       concurrentRealizedFactor cost out * p.prefixRun y analyst n [] out
     rw [p.prefixRun_leaf,p.prefixRun_leaf]
