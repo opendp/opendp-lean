@@ -122,6 +122,7 @@ jobs:
           lake env lean tests/bulk.lean
           lake env lean tests/continuous_rounding.lean
           lake env lean experiments/NumericsAxioms.lean
+          lake env lean experiments/StaircaseSimplex.lean
 
       - name: Compile native dependency closure
         run: |
