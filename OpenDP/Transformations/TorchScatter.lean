@@ -282,6 +282,68 @@ theorem torchPooledCenteredGram_bounds {A : Type} {p : Nat} (row : A → Fin p �
   rw [torchPooledCenteredGram_get]
   exact budget.reduce_sound n hb leaves hs _ _ hrow hsmall hlimit
 
+/-- Three pooled nested scatter modes. Only the outer mean product is
+    needed at the root; there is no root residual contraction. -/
+def torchNestedGrams {A : Type} {p : Nat} (row : A → Fin p → Float)
+    (leaves : List (List A)) :
+    Tensor Float [p,p] × Tensor Float [p,p] × Tensor Float [p,p] :=
+  let pooled := torchPooledCenteredGrams row leaves
+  let xs := leaves.flatten
+  let mean := torchOccupiedMeans row xs
+  let mu (i : Fin p) := mean[i.val]'(by rw [torchOccupiedMeans_size]; exact i.isLt)
+  let outer := torchGramWithMean row xs mu true
+  (pooled.1,Tensor.ofCoordFn (fun c =>
+    Tensor.get2 pooled.2 c.1 c.2.1 - Tensor.get2 outer c.1 c.2.1),outer)
+
+theorem torchNestedGrams_get {A : Type} {p : Nat} (row : A → Fin p → Float)
+    (leaves : List (List A)) (a b : Fin p) :
+    Tensor.get2 (torchNestedGrams row leaves).1 a b =
+        Tensor.get2 (torchPooledCenteredGram row leaves false) a b ∧
+    Tensor.get2 (torchNestedGrams row leaves).2.1 a b =
+        Tensor.get2 (torchPooledCenteredGram row leaves true) a b -
+          Tensor.get2 (torchCenteredGram row leaves.flatten true) a b ∧
+    Tensor.get2 (torchNestedGrams row leaves).2.2 a b =
+        Tensor.get2 (torchCenteredGram row leaves.flatten true) a b := by
+  refine ⟨rfl,?_,rfl⟩
+  simp only [torchNestedGrams,Tensor.get2_eq_apply,Tensor.get_ofCoordFn,
+    torchPooledCenteredGram,torchCenteredGram,torchCenteredGrams,ite_true]
+
+/-- The middle mode uses the actual subtraction schedule with the same
+    absolute error envelope as an addition of the two Gram operands. -/
+theorem torchNestedBetweenGram_bounds {A : Type} {p : Nat} (row : A → Fin p → Float)
+    (leaves : List (List A)) (a b : Fin p) (n : Nat)
+    (leaf root budget : MomentBounds) (hl : leaf.Valid) (hs : leaves.length ≤ n)
+    (hrow : ∀ xs ∈ leaves,
+      |momentCenteredGramExact (fun x i => (decodeFloat (row x i)).getD 0) xs true a b| ≤
+        leaf.ideal ∧
+      ∃ q : Rat, decodeFloat (Tensor.get2 (torchCenteredGram row xs true) a b) = some q ∧
+        |q| ≤ leaf.rounded ∧
+        |q-momentCenteredGramExact (fun x i => (decodeFloat (row x i)).getD 0) xs true a b| ≤
+          leaf.error)
+    (hroot : root.Valid ∧
+      |momentCenteredGramExact (fun x i => (decodeFloat (row x i)).getD 0)
+        leaves.flatten true a b| ≤ root.ideal ∧
+      ∃ q : Rat, decodeFloat (Tensor.get2 (torchCenteredGram row leaves.flatten true) a b) = some q ∧
+        |q| ≤ root.rounded ∧
+        |q-momentCenteredGramExact (fun x i => (decodeFloat (row x i)).getD 0)
+          leaves.flatten true a b| ≤ root.error)
+    (hsmall : momentReductionFactor n ≤ 1)
+    (hlimit : momentCoordinateRange n leaf ≤ momentMaxFinite)
+    (hbudget : (leaf.reduce n).add? root = some budget) :
+    let f (x : A) (i : Fin p) := (decodeFloat (row x i)).getD 0
+    let ideal := (leaves.map (fun xs => momentCenteredGramExact f xs true a b)).sum -
+      momentCenteredGramExact f leaves.flatten true a b
+    budget.Valid ∧ |ideal| ≤ budget.ideal ∧
+      ∃ q : Rat, decodeFloat (Tensor.get2 (torchNestedGrams row leaves).2.1 a b) = some q ∧
+        |q| ≤ budget.rounded ∧ |q-ideal| ≤ budget.error := by
+  dsimp only
+  rw [(torchNestedGrams_get row leaves a b).2.1]
+  obtain ⟨hp,hi,r,hr,hm,he⟩ :=
+    torchPooledCenteredGram_bounds row leaves true a b n leaf hl hs hrow hsmall hlimit
+  obtain ⟨hv,hj,s,ht,hn,hf⟩ := hroot
+  exact (leaf.reduce n).sub_sound root budget hp hv hbudget _ _ _ _ r s
+    hr ht hi hj hm hn he hf
+
 /-- Reindex a list reduction without relying on elaborator composition matching. -/
 private theorem momentListMap_sum {A : Type} (xs : List A) (f : A → Rat) :
     (xs.map f).sum = ∑ i : Fin xs.length, f xs[i.val] := by
