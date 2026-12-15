@@ -52,32 +52,55 @@ theorem concurrent_optionalScalarDPFilter_strong (child : I → Protocol X Q A)
    concurrent_optionalScalarDPFilter child y x cost budget hb
     (fun i c hc hd => (hcost i c hc hd).2)⟩
 
+/-- Fixed scalar slots require a witness only for admitted costs. -/
+theorem concurrent_optionalFixedDP_strong (child : I → Protocol X Q A)
+    (x y : X) (cost : I → Option (Rat × Rat)) (slots : List (Rat × Rat))
+    (hv : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
+    (hcost : ∀ i c, cost i = some c → c.2 < 1 → (child i).StrongApproxDP x y c) :
+    (concurrentProtocol child
+      (fixedSlotCharge fun b i => fixedScalarSlotAllows b (cost i)) slots).StrongApproxDP
+      x y (scalarMixtureTotal slots) := by
+  let admit := fun b i => fixedScalarSlotAllows b (cost i)
+  have hvalid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1 :=
+    fun b hb => ⟨(hv b hb).1,(hv b hb).2.1,(hv b hb).2.2.le⟩
+  have hD := scalarMixtureTotal_lt_one slots (fun b hb => (hv b hb).2.2)
+  have hfit (b : Rat × Rat) (i : I) (h : admit b i = true) :
+      ((cost i).getD (0,0)).1 ≤ b.1 ∧ ((cost i).getD (0,0)).2 ≤ b.2 := by
+    obtain ⟨c,hc,hf,hd,_⟩ := fixedScalarSlotAllows_sound b (cost i) h
+    simpa [hc] using And.intro hf hd
+  have witness (i : I) (hi : CanAdmit (fixedSlotCharge admit) i) :
+      (child i).StrongApproxDP x y ((cost i).getD (0,0)) := by
+    obtain ⟨s,next,h⟩ := hi
+    obtain ⟨b,_,hb⟩ := fixedSlotCharge_sound admit s next i h
+    obtain ⟨c,hc,_,_,hd⟩ := fixedScalarSlotAllows_sound b (cost i) hb
+    simpa [hc] using hcost i c hc hd
+  exact ⟨concurrent_fixedDP child x y (fun i => (cost i).getD (0,0)) slots
+    admit hvalid hD hfit (fun i hi => (witness i hi).1),
+    concurrent_fixedDP child y x (fun i => (cost i).getD (0,0)) slots
+    admit hvalid hD hfit (fun i hi => (witness i hi).2)⟩
+
 section
 variable [Domain D] [Metric K] [MetricSpace D K]
 
 /-- A concurrent filter is an interactive measurement on the same typed
     input space. The optional costs are the public admission coordinates;
     only admitted children need privacy witnesses. -/
-noncomputable def makeConcurrentApproxDPPrivacyFilter (domain : D) (metric : K)
+noncomputable def certifyApproxDPProtocol (domain : D) (metric : K)
     (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
-    (child : I → Protocol (ValidInput domain) Q A)
-    (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
-    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
-    (hcost : ∀ x y : ValidInput domain, MetricSpace.close domain metric x.val y.val dIn →
-      ∀ i c, cost i = some c → c.2 < 1 → (child i).StrongApproxDP x y c) :
-    {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
-      m.StrongApproxDPCost} := by
+    (p : Protocol (ValidInput domain) Q A) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1)
+    (hstrong : ∀ x y : ValidInput domain, MetricSpace.close domain metric x.val y.val dIn →
+      p.StrongApproxDP x y budget) :
+    {m : InteractiveMeasurement D K Q A // m.StrongApproxDPCost} := by
   let m := InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
-    (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget)
+    p
     (.symmetric {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩})
     (approxDPBudgetMap covers budget) (fun _ => rfl) (by
       intro x y hxy
-      exact Protocol.StrongApproxDP.transcriptPrivate _ x y budget hb.1
-        (concurrent_optionalScalarDPFilter_strong child x y cost budget hb
-          (hcost x y hxy)))
+      exact Protocol.StrongApproxDP.transcriptPrivate _ x y budget hb (hstrong x y hxy))
   refine ⟨m, ?_⟩
   intro x y d g c hxy hg hc' _
   change approxDPBudgetMap covers budget d = some g at hg
@@ -97,10 +120,44 @@ noncomputable def makeConcurrentApproxDPPrivacyFilter (domain : D) (metric : K)
       have hround := Numerics.roundUp_sound budget.1
       rw [decode_epsilon _ _ hr] at hround
       exact Protocol.StrongApproxDP.weakenEpsilon _ x y budget e
-        (concurrent_optionalScalarDPFilter_strong child x y cost budget hb
-          (hcost x y (hcover d x.val y.val hd hxy))) (by exact_mod_cast hround)
+        (hstrong x y (hcover d x.val y.val hd hxy)) (by exact_mod_cast hround)
   · simp [approxDPBudgetMap,hd] at hg
 
+
+noncomputable def makeConcurrentApproxDPPrivacyFilter (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (child : I → Protocol (ValidInput domain) Q A)
+    (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (hcost : ∀ x y : ValidInput domain, MetricSpace.close domain metric x.val y.val dIn →
+      ∀ i c, cost i = some c → c.2 < 1 → (child i).StrongApproxDP x y c) :
+    {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
+      m.StrongApproxDPCost} :=
+  certifyApproxDPProtocol domain metric hc dIn covers hcover
+    (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget)
+    budget hb.1 (fun x y hxy => concurrent_optionalScalarDPFilter_strong child x y cost budget hb
+      (hcost x y hxy))
+
+noncomputable def makeConcurrentFixedApproxDP (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (child : I → Protocol (ValidInput domain) Q A)
+    (cost : I → Option (Rat × Rat)) (slots : List (Rat × Rat))
+    (hv : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
+    (hcost : ∀ x y : ValidInput domain, MetricSpace.close domain metric x.val y.val dIn →
+      ∀ i c, cost i = some c → c.2 < 1 → (child i).StrongApproxDP x y c) :
+    {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
+      m.StrongApproxDPCost} :=
+  certifyApproxDPProtocol domain metric hc dIn covers hcover
+    (concurrentProtocol child (fixedSlotCharge fun b i => fixedScalarSlotAllows b (cost i)) slots)
+    (scalarMixtureTotal slots)
+    (scalarMixtureTotal_valid slots (fun b hb => ⟨(hv b hb).1,(hv b hb).2.1,(hv b hb).2.2.le⟩)).1
+    (fun x y hxy => concurrent_optionalFixedDP_strong child x y cost slots hv (hcost x y hxy))
 end
 
 theorem Protocol.StrongApproxZCDP.transcriptPrivate (p : Protocol X Q A) (x y : X)
@@ -149,32 +206,72 @@ theorem concurrent_optionalScalarZCDPFilter_strong (child : I → Protocol X Q A
    concurrent_optionalScalarZCDPFilter_direction child y x cost budget hb
     (fun i c hc hd => (hcost i c hc hd).2)⟩
 
+/-- Fixed zCDP slots reuse the scalar Rényi composition proof at every
+    real order, with one common witness per direction. -/
+theorem concurrent_optionalFixedZCDP_strong (child : I → Protocol X Q A)
+    (x y : X) (cost : I → Option (Rat × Rat)) (slots : List (Rat × Rat))
+    (hv : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
+    (hcost : ∀ i c, cost i = some c → c.2 < 1 → (child i).StrongApproxZCDP x y c) :
+    (concurrentProtocol child
+      (fixedSlotCharge fun b i => fixedScalarSlotAllows b (cost i)) slots).StrongApproxZCDP
+      x y (scalarMixtureTotal slots) := by
+  let admit := fun b i => fixedScalarSlotAllows b (cost i)
+  let order := fun a : {a : ℝ // 1 < a} => a.val
+  let reverse := fun _ : {a : ℝ // 1 < a} => false
+  let weight := fun a : {a : ℝ // 1 < a} => a.val*(a.val-1)
+  have ha : ∀ a, 1 < order a := fun a => a.property
+  have hw : ∀ a, 0 ≤ weight a := fun a =>
+    mul_nonneg (by linarith [a.property]) (by linarith [a.property])
+  have hvalid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1 :=
+    fun b hb => ⟨(hv b hb).1,(hv b hb).2.1,(hv b hb).2.2.le⟩
+  have hD := scalarMixtureTotal_lt_one slots (fun b hb => (hv b hb).2.2)
+  have hfit (b : Rat × Rat) (i : I) (h : admit b i = true) :
+      ((cost i).getD (0,0)).1 ≤ b.1 ∧ ((cost i).getD (0,0)).2 ≤ b.2 := by
+    obtain ⟨c,hc,hf,hd,_⟩ := fixedScalarSlotAllows_sound b (cost i) h
+    simpa [hc] using And.intro hf hd
+  have direction (u v : X) (witness : ∀ i c, cost i = some c → c.2 < 1 →
+      (child i).StrongMixture u v c.2 (ZCDP.Holds c.1)) :
+      (concurrentProtocol child (fixedSlotCharge admit) slots).StrongMixture u v
+        (scalarMixtureTotal slots).2 (ZCDP.Holds (scalarMixtureTotal slots).1) := by
+    have h := concurrent_fixedScalarRenyi child u v order reverse weight ha hw
+      (fun i => (cost i).getD (0,0)) slots admit hvalid hD hfit (by
+        rintro i ⟨s,next,hs⟩
+        obtain ⟨b,_,hb⟩ := fixedSlotCharge_sound admit s next i hs
+        obtain ⟨c,hc,_,_,hd⟩ := fixedScalarSlotAllows_sound b (cost i) hb
+        simpa [hc] using Protocol.StrongMixture.imp (child i) u v c.2 _ _
+          (witness i c hc hd) (fun p q _ _ hh => by
+            simpa only [reverse,weight,mul_assoc] using ZCDP.indexedRenyiBound c.1 p q hh order ha))
+    refine Protocol.StrongMixture.imp _ u v _ _ _ h ?_
+    intro p q hp hq hm
+    refine ⟨(scalarMixtureTotal_valid slots hvalid).1,
+      fun a => ⟨p.point_ne_top hp a,q.point_ne_top hq a⟩,?_⟩
+    intro a ha'
+    simpa only [order,reverse,weight,Bool.false_eq_true,ite_false,mul_assoc] using hm ⟨a,ha'⟩
+  exact ⟨direction x y (fun i c hc hd => (hcost i c hc hd).1),
+    direction y x (fun i c hc hd => (hcost i c hc hd).2)⟩
+
 section
 variable [Domain D] [Metric K] [MetricSpace D K]
 
 /-- Concurrent approximate-zCDP composition retains the same exact
     rational scalar admission coordinates and the native privacy map. -/
-noncomputable def makeConcurrentZCDPPrivacyFilter (domain : D) (metric : K)
+noncomputable def certifyApproxZCDPProtocol (domain : D) (metric : K)
     (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
-    (child : I → Protocol (ValidInput domain) Q A)
-    (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
-    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
-    (hcost : ∀ x y : ValidInput domain, MetricSpace.close domain metric x.val y.val dIn →
-      ∀ i c, cost i = some c → c.2 < 1 → (child i).StrongApproxZCDP x y c) :
-    {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
-      m.StrongApproxZCDPCost} := by
+    (p : Protocol (ValidInput domain) Q A) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1)
+    (hstrong : ∀ x y : ValidInput domain, MetricSpace.close domain metric x.val y.val dIn →
+      p.StrongApproxZCDP x y budget) :
+    {m : InteractiveMeasurement D K Q A // m.StrongApproxZCDPCost} := by
   let m := InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
-    (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget)
+    p
     (.symmetric {zcdp := some ⟨budget.1,budget.2⟩})
     (approxZCDPBudgetMap covers budget)
     (fun _ => rfl) (by
       intro x y hxy
-      exact Protocol.StrongApproxZCDP.transcriptPrivate _ x y budget hb.1
-        (concurrent_optionalScalarZCDPFilter_strong child x y cost budget hb
-          (hcost x y hxy)))
+      exact Protocol.StrongApproxZCDP.transcriptPrivate _ x y budget hb (hstrong x y hxy))
   refine ⟨m, ?_⟩
   intro x y d g c hxy hg hc' _
   change (if covers d then some (PrivacyGuarantee.symmetric
@@ -187,10 +284,44 @@ noncomputable def makeConcurrentZCDPPrivacyFilter (domain : D) (metric : K)
       simpa [PrivacyGuarantee.approxZCDPCost,PrivacyGuarantee.withPureZCDP,
         DirectionalGuarantee.pureBound,PrivacyGuarantee.symmetric] using hc'
     subst c
-    exact concurrent_optionalScalarZCDPFilter_strong child x y cost budget hb
-      (hcost x y (hcover d x.val y.val hd hxy))
+    exact hstrong x y (hcover d x.val y.val hd hxy)
   · simp [hd] at hg
 
+
+noncomputable def makeConcurrentZCDPPrivacyFilter (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (child : I → Protocol (ValidInput domain) Q A)
+    (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (hcost : ∀ x y : ValidInput domain, MetricSpace.close domain metric x.val y.val dIn →
+      ∀ i c, cost i = some c → c.2 < 1 → (child i).StrongApproxZCDP x y c) :
+    {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
+      m.StrongApproxZCDPCost} :=
+  certifyApproxZCDPProtocol domain metric hc dIn covers hcover
+    (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget)
+    budget hb.1 (fun x y hxy => concurrent_optionalScalarZCDPFilter_strong child x y cost budget hb
+      (hcost x y hxy))
+
+noncomputable def makeConcurrentFixedZCDP (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (child : I → Protocol (ValidInput domain) Q A)
+    (cost : I → Option (Rat × Rat)) (slots : List (Rat × Rat))
+    (hv : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
+    (hcost : ∀ x y : ValidInput domain, MetricSpace.close domain metric x.val y.val dIn →
+      ∀ i c, cost i = some c → c.2 < 1 → (child i).StrongApproxZCDP x y c) :
+    {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
+      m.StrongApproxZCDPCost} :=
+  certifyApproxZCDPProtocol domain metric hc dIn covers hcover
+    (concurrentProtocol child (fixedSlotCharge fun b i => fixedScalarSlotAllows b (cost i)) slots)
+    (scalarMixtureTotal slots)
+    (scalarMixtureTotal_valid slots (fun b hb => ⟨(hv b hb).1,(hv b hb).2.1,(hv b hb).2.2.le⟩)).1
+    (fun x y hxy => concurrent_optionalFixedZCDP_strong child x y cost slots hv (hcost x y hxy))
 end
 
 section
