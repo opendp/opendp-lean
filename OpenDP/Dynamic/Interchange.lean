@@ -203,6 +203,15 @@ def ffiAsF32List (v : Value) : Except UInt64 (Array UInt64) := do
   let xs ← (v.read .f32List).mapError Error.code
   return (xs.map (fun x => x.toBits.toUInt64)).toArray
 
+/-- Bulk binary32 export preserves order and applies the same word
+    normalization as scalar interchange at each position. -/
+theorem ffiF32List_roundtrip (xs : Array UInt64)
+    (h : xs.any (· > 0xffffffff) = false) :
+    (ffiF32List xs).map ffiAsF32List =
+      some (.ok (xs.toList.map (fun w => (Float32.ofBits w.toUInt32).toBits.toUInt64)).toArray) := by
+  simp [ffiF32List, h, ffiAsF32List, Value.read, Value.as, Except.mapError,
+    List.map_map, Function.comp_def]
+
 @[export odp_lean_value_f32_array_len]
 def ffiF32ArrayLen (v : Value) : Option UInt64 := do
   let xs ← v.as .f32List
@@ -245,6 +254,20 @@ theorem float32Bits_roundtrip (bits : UInt32) :
 
 end
 
+/-- Widening a binary32 input word cannot trigger the ABI range rejection. -/
+theorem ffiFloat32Bits_roundtrip (bits : UInt32) :
+    (ffiFloat32Bits bits.toUInt64).bind ffiAsFloat32Bits =
+      some (Float32.ofBits bits).toBits.toUInt64 := by
+  have hb : ¬ bits.toUInt64 > 0xffffffff := by
+    rw [show (0xffffffff : UInt64) = (0xffffffff : UInt32).toUInt64 from rfl]
+    rw [gt_iff_lt, UInt32.toUInt64_lt]
+    intro h
+    have hn := UInt32.toNat_lt bits
+    have hm : 4294967295 < bits.toNat :=
+      UInt32.lt_iff_toNat_lt.mp h
+    omega
+  simp [ffiFloat32Bits, ffiAsFloat32Bits, hb, Value.as]
+
 @[export odp_lean_value_int64_bits]
 def ffiInt64Bits (bits : UInt64) : Value := .mk .int (intOfBits bits)
 
@@ -268,6 +291,12 @@ def ffiFirst (v : Value) : Option Value := v.first
 
 @[export odp_lean_value_second]
 def ffiSecond (v : Value) : Option Value := v.second
+
+/-- Partition projection does not reinterpret either numeric coordinate. -/
+theorem ffiPartition_projections (q : Code) (n : Nat) (a b : q.denote) :
+    ffiFirst (.mk (.partition q) (n,a,b)) = some (.mk .nat n) ∧
+    ffiSecond (.mk (.partition q) (n,a,b)) = some (.mk (.pair q q) (a,b)) :=
+  ⟨rfl,rfl⟩
 
 @[export odp_lean_value_array]
 def ffiArray (xs : FloatArray) : Value := .mk .f64Array xs
@@ -298,6 +327,46 @@ def radiusFromLimbs (xs : List Nat) : Option Nat :=
     some (xs.foldr (fun x acc => x + 2^64*acc) 0)
   else none
 
+/-- Reconstruction of a sufficiently long little-endian word sequence. -/
+private theorem radiusFold_range (k n : Nat) (h : n < (2^64)^k) :
+    ((List.range k).map (fun i => (n >>> (64*i)) % 2^64)).foldr
+      (fun x acc => x + 2^64*acc) 0 = n := by
+  induction k generalizing n with
+  | zero =>
+    have hn : n = 0 := by simpa using h
+    simp [hn]
+  | succ k ih =>
+    rw [List.range_succ_eq_map]
+    simp only [List.map_cons, List.map_map, List.foldr_cons, Function.comp_def,
+      Nat.mul_zero, Nat.shiftRight_zero]
+    have he : (fun i : Nat => (n >>> (64 * i.succ)) % 2^64) =
+        (fun i : Nat => ((n >>> 64) >>> (64*i)) % 2^64) := by
+      funext i
+      rw [show 64 * i.succ = 64 + 64*i by omega, Nat.shiftRight_add]
+    have hn : n >>> 64 < (2^64)^k := by
+      rw [Nat.shiftRight_eq_div_pow, Nat.div_lt_iff_lt_mul (by decide : 0 < 2^64)]
+      simpa only [Nat.pow_succ] using h
+    rw [he, ih _ hn, Nat.shiftRight_eq_div_pow]
+    exact Nat.mod_add_div _ _
+
+/-- The public radius representation contains every bit of the natural,
+    with no truncation at the 64-bit limb boundary. -/
+theorem radiusFromLimbs_roundtrip (n : Nat) :
+    radiusFromLimbs (radiusLimbs n) = some n := by
+  have hw : (radiusLimbs n).all (fun x => x < 2^64) = true := by
+    apply List.all_eq_true.mpr
+    intro x hx
+    obtain ⟨i,_,rfl⟩ := List.mem_map.mp hx
+    exact decide_eq_true (Nat.mod_lt _ (by decide))
+  have h : n < (2^64)^(n.log2 / 64 + 1) := by
+    rw [← Nat.pow_mul]
+    exact Nat.lt_of_lt_of_le (show n < 2^(n.log2+1) from Nat.lt_log2_self)
+      (Nat.pow_le_pow_right (by decide : 0 < 2) (by omega))
+  unfold radiusFromLimbs
+  rw [ite_eq_left hw]
+  unfold radiusLimbs
+  rw [radiusFold_range _ _ h]
+
 @[export odp_lean_value_radius_parts]
 def ffiRadiusParts (v : Value) : Option Value := do
   let q ← v.as .radius
@@ -310,6 +379,28 @@ def ffiRadiusFromParts (num den : Value) : Option Value := do
   let b ← radiusFromLimbs (← den.as .natList)
   if b = 0 then none else
     some (.mk .radius ((a : Rat) / (b : Rat)))
+
+/-- The exported numerator and denominator reconstruct the exact nonnegative
+    rational, even when either component exceeds a machine word. -/
+theorem ffiRadiusParts_roundtrip (q : Rat) (hq : 0 ≤ q) :
+    (do
+      let p ← ffiRadiusParts (.mk .radius q)
+      let num ← p.first
+      let den ← p.second
+      ffiRadiusFromParts num den) = some (.mk .radius q) := by
+  have hn : (q.num.natAbs : Int) = q.num := by
+    have h := Rat.num_nonneg.mpr hq
+    omega
+  have hp : ffiRadiusParts (.mk .radius q) =
+      some (.mk (.pair .natList .natList) (radiusLimbs q.num.natAbs,radiusLimbs q.den)) := by
+    simp [ffiRadiusParts, Value.as, not_lt.mpr hq]
+  rw [hp]
+  change ffiRadiusFromParts (.mk .natList (radiusLimbs q.num.natAbs))
+    (.mk .natList (radiusLimbs q.den)) = _
+  have hr : (q.num.natAbs : Rat) / (q.den : Rat) = q := by
+    rw [Rat.natCast_div_eq_divInt, hn, Rat.num_divInt_den]
+  simpa [ffiRadiusFromParts, Value.as, radiusFromLimbs_roundtrip, q.den_nz] using
+    congrArg (fun r : Rat => some (Value.mk .radius r)) hr
 
 /-- The mathematical value is retained until lossless foreign interchange. -/
 def natToBits (n : Nat) : Except Error UInt64 :=
@@ -370,6 +461,26 @@ def ffiAsInt64Array (v : Value) : Except UInt64 (Array UInt64) :=
 @[export odp_lean_value_as_nat64_array]
 def ffiAsNat64Array (v : Value) : Except UInt64 (Array UInt64) :=
   (v.read .natList >>= fun xs => List.toArray <$> xs.mapM natToBits).mapError Error.code
+
+/-- Bulk signed-word transport is the scalar round trip at every position. -/
+theorem ffiAsInt64Array_roundtrip (xs : Array UInt64) :
+    ffiAsInt64Array (ffiInt64Array xs) = .ok xs := by
+  have h : intToBits ∘ intOfBits = (fun w => pure w) :=
+    funext intToBits_roundtrip
+  change (List.toArray <$> (xs.toList.map intOfBits).mapM intToBits).mapError Error.code = _
+  rw [List.mapM_map, h, List.mapM_pure]
+  simp
+  rfl
+
+/-- Bulk unsigned-word transport preserves order, length, and every word. -/
+theorem ffiAsNat64Array_roundtrip (xs : Array UInt64) :
+    ffiAsNat64Array (ffiNat64Array xs) = .ok xs := by
+  have h : natToBits ∘ UInt64.toNat = (fun w => pure w) :=
+    funext natToBits_roundtrip
+  change (List.toArray <$> (xs.toList.map UInt64.toNat).mapM natToBits).mapError Error.code = _
+  rw [List.mapM_map, h, List.mapM_pure]
+  simp
+  rfl
 
 @[export odp_lean_value_list_len]
 def ffiValueListLen : Value → Option UInt64
