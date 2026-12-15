@@ -1691,6 +1691,34 @@ var_request = {"fields": (0,1,2), "partition": 2, "modes": [
 var = dp.t.make_moments(var_domain, dp.symmetric_distance(), requests=[var_request])
 assert var([[[1.,0.], [0.,1.], [1.,0.]]]) == [2.,0.,0.,1.,0.,1.,1.,0.]
 assert var.map(1) < Fraction(361, 100)
+# Shared public random-effects design: normalized intercept and slope
+# contrasts, their oriented cross moment, and a rank-two residual mode.
+# The latter needs two factors while the first three need only one.
+half = Fraction(1, 2)
+u = (half, half, half, half)
+v = (-half, -half, half, half)
+r1 = (half, -half, 0, 0)
+r2 = (0, 0, half, -half)
+slope_domain = dp.moments_domain([(1, 1.)]*4, max_rows=1, fixed=False)
+slope = dp.t.make_moments(slope_domain, dp.symmetric_distance(), requests=[{
+    "fields": (0, 1, 2, 3), "partition": Fraction(3, 2),
+    "modes": [[(1, u)], [(1, v)], [(1, u, v)], [(2, r1), (2, r2)]],
+}])
+assert slope([[[1.], [1.], [1.], [-1.]]]) == [1., 1., -1., 2.]
+assert slope.map(1) < Fraction(601, 100)
+
+# A three-cell crossed layout: the two mean projections overlap on
+# slot zero and do not commute. This is a public layout within one
+# complete privacy unit, not a claim about edits across shared groups.
+cross_domain = dp.moments_domain([(1, 1.)]*3, max_rows=1, fixed=False)
+crossed = dp.t.make_moments(cross_domain, dp.symmetric_distance(), requests=[{
+    "fields": (0, 1, 2), "partition": 2,
+    "modes": [[(2, (half, half, 0)), (1, (0, 0, 1))],
+              [(2, (half, 0, half)), (1, (0, 1, 0))]],
+}])
+assert crossed([[[1.], [-1.], [1.]]]) == [1., 3.]
+assert crossed.map(1) < Fraction(425, 100)
+
 # Opposite off-diagonal entries cancel before taking absolute values.
 # The oriented contrast has trace budget 2 rather than 4.
 domain = dp.moments_domain([(1, 1.), (1, 1.)], max_rows=1, fixed=False)
