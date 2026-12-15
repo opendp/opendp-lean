@@ -568,7 +568,7 @@ def simplexDigitSpacings (den : Rat) (digits : List Nat) : List (Rat × Rat) :=
   | [] => []
   | d::rest =>
     ((d : Rat)/den,((d : Rat)+1)/den) ::
-      List.zipWith (fun a b =>
+      List.zipWith (fun a b : Nat =>
         let gap : Rat := (b : Rat)-(a : Rat)
         ((gap-1)/den,(gap+1)/den)) digits rest
 
@@ -859,7 +859,7 @@ private theorem simplex_shape_indexed {n : Nat} (ps : List UniformPrefix)
     exact List.mem_ofFn.mpr ⟨i,rfl⟩
   · rw [he] at hc
     intro i
-    have h := hc.get (i := i.val) (by simpa using i.isLt) (by simpa using i.isLt)
+    have h := hc.get (i := i.val) (by simp) (by simp)
     simp only [List.get_ofFn] at h
     exact h
 
@@ -920,7 +920,7 @@ theorem simplex_ae_affine_coord {n : Nat} (i : Fin n) (a b : ℝ)
   have h (x : (fun t : ℝ => a+b*t) ⁻¹' S) :
       ∀ᵐ v : Fin n → ℝ ∂volume, v i ≠ x.val :=
     Measure.ae_eval_ne (fun _ : Fin n => (volume : Measure ℝ)) i x.val
-  letI : Countable ((fun t : ℝ => a+b*t) ⁻¹' S) := hc.to_subtype
+  let _ : Countable ((fun t : ℝ => a+b*t) ⁻¹' S) := hc.to_subtype
   filter_upwards [ae_all_iff.mpr h] with v hv
   intro hs
   exact hv ⟨v i,hs⟩ rfl
@@ -955,10 +955,11 @@ theorem simplex_ae_boundary {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
       filter_upwards [hcoord] with v hv
       simpa only [P,C,simplexDifference_cumulative] using hv
     have hm : MeasurableSet {u | P u} := by
-      apply MeasurableSet.compl
-      apply (releaseBoundary_countable fmt).measurableSet.preimage
-      exact measurable_const.add (measurable_const.mul
-        ((measurable_pi_apply i).comp (simplexDifference_measurable n)))
+      have hm' : Measurable (fun u : Fin (n+1) → ℝ =>
+          ((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*simplexDifference u i) :=
+        measurable_const.add (measurable_const.mul
+          ((measurable_pi_apply i).comp (simplexDifference_measurable n)))
+      exact ((releaseBoundary_countable fmt).measurableSet.preimage hm').compl
     have hu : ∀ᵐ u : Fin (n+1) → ℝ ∂volume, P u := by
       rw [← hC.map_eq]
       exact (ae_map_iff hC.measurable.aemeasurable hm).2 hpre
@@ -975,5 +976,144 @@ theorem simplex_ae_boundary {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
       rwa [hp.map_eq]
     simpa only [P,he] using hh
   exact ae_all_iff.mpr (fun σ => ae_all_iff.mpr (h σ))
+
+theorem simplex_initialShape (n : Nat) :
+    jointPrefixShape n (List.replicate n UniformPrefix.empty) := by
+  refine ⟨by simp,0,?_⟩
+  intro p hp
+  have he : p = UniformPrefix.empty := List.eq_of_mem_replicate hp
+  rw [he]
+  rfl
+
+theorem simplex_initialDensity {n : Nat} (u : Fin n → ℝ) :
+    jointPrefixDensity (List.replicate n UniformPrefix.empty) (List.ofFn u) =
+      if ∀ i, 0 ≤ u i ∧ u i < 1 then 1 else 0 := by
+  classical
+  have hc : jointPrefixContains (List.replicate n UniformPrefix.empty) (List.ofFn u) ↔
+      ∀ i, 0 ≤ u i ∧ u i < 1 := by
+    rw [← List.ofFn_const]
+    constructor
+    · intro h i
+      have he := h.get (i := i.val) (by simp) (by simp)
+      simp only [List.get_ofFn] at he
+      change UniformPrefix.empty.contains (u i) at he
+      simpa [UniformPrefix.contains,UniformPrefix.empty,blockSize] using he
+    · intro h
+      apply List.forall₂_of_length_eq_of_get (by simp)
+      intro i h₁ h₂
+      simp only [List.get_ofFn]
+      change UniformPrefix.empty.contains (u ⟨i,by simpa using h₂⟩)
+      simpa [UniformPrefix.contains,UniformPrefix.empty,blockSize] using h ⟨i,by simpa using h₂⟩
+  have hd : jointPrefixDepth (List.replicate n UniformPrefix.empty) = 0 := by
+    simp [jointPrefixDepth,UniformPrefix.empty]
+  simp [jointPrefixDensity,hc,hd,blockSize]
+
+/-- A fixed-sign release is the pushforward of the constant density on
+    the positive simplex. The observation is required to be measurable
+    only after the affine, rounded reference map. -/
+theorem simplexRoundRetained_integral {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (hr : radius ≠ 0) (x : Fin (n+1) → Rat × Bool)
+    (observe : List ℝ → ℝ≥0∞)
+    (hf : Measurable (fun v : Fin (n+1) → ℝ =>
+      observe (List.ofFn (fun i => releaseReal fmt
+        (((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*v i))))) :
+    (∑' z : List (Model fmt.val) × List UniformPrefix,
+      (simplexRoundRetained fmt radius (List.ofFn x)
+        (List.replicate (n+1) UniformPrefix.empty)).law z *
+        observe (z.1.map Model.toReal)) =
+      (Fintype.card (Equiv.Perm (Fin (n+1))) : ℝ≥0∞) *
+        ∫⁻ v, (simplexOpen n).indicator (fun v =>
+          observe (List.ofFn (fun i => releaseReal fmt
+            (((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*v i)))) v := by
+  classical
+  let _ : Countable (Model fmt.val) := Function.Injective.countable Model.toNatBits_injective
+  let ps := List.replicate (n+1) UniformPrefix.empty
+  let f (v : Fin (n+1) → ℝ) := observe (List.ofFn (fun i => releaseReal fmt
+    (((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*v i)))
+  let F (u : Fin (n+1) → ℝ) := ∑ σ : Equiv.Perm (Fin (n+1)),
+    if StrictMono (u ∘ σ) then f (simplexDifference (u ∘ σ)) else 0
+  let a := simplexRoundRetained fmt radius (List.ofFn x) ps
+  have hlen (z : List (Model fmt.val) × List UniformPrefix) (hz : z.2.length ≠ n+1) :
+      a.law z = 0 :=
+    jointPrefixShape_law_zero _ (simplexRoundDecisionFast_empty fmt radius (List.ofFn x))
+      _ ps (simplex_initialShape _) z (fun h => hz h.1)
+  have hF (u : Fin (n+1) → ℝ) (σ : Equiv.Perm (Fin (n+1))) (hσ : StrictMono (u ∘ σ))
+      (huniq : ∀ τ : Equiv.Perm (Fin (n+1)), StrictMono (u ∘ τ) → τ = σ) :
+      F u = f (simplexDifference (u ∘ σ)) := by
+    unfold F
+    rw [Finset.sum_eq_single σ]
+    · simp [hσ]
+    · intro τ _ hne
+      simp [show ¬StrictMono (u ∘ τ) from fun h => hne (huniq τ h)]
+    · simp
+  have hp : ∀ᵐ u : Fin (n+1) → ℝ ∂volume,
+      (∑' z : List (Model fmt.val) × List UniformPrefix,
+        a.law z * jointPrefixDensity z.2 (List.ofFn u) * observe (z.1.map Model.toReal)) =
+          jointPrefixDensity ps (List.ofFn u) * F u := by
+    filter_upwards [simplex_ae_order_exists_unique (n+1),
+      simplex_ae_boundary fmt radius hr x] with u hu hb
+    obtain ⟨σ,hσ,huniq⟩ := hu
+    rw [hF u σ hσ huniq]
+    exact simplexRoundRetained_density fmt radius x u σ hσ.monotone (hb σ)
+      ps (simplex_initialShape _) observe
+  have hordered (u : Fin (n+1) → ℝ) (σ : Equiv.Perm (Fin (n+1)))
+      (hσ : StrictMono (u ∘ σ)) :
+      jointPrefixDensity ps (List.ofFn u) * F u =
+        jointPrefixDensity ps (List.ofFn (u ∘ σ)) * f (simplexDifference (u ∘ σ)) := by
+    have hinj : Function.Injective u := by
+      intro i j h
+      have he : (u ∘ σ) (σ.symm i) = (u ∘ σ) (σ.symm j) := by simpa using h
+      exact σ.symm.injective (hσ.injective he)
+    obtain ⟨τ,ht,huniq⟩ := simplex_order_exists_unique u (fun i j h => hinj h)
+    have he : F u = f (simplexDifference (u ∘ σ)) := by
+      apply hF u σ hσ
+      intro ρ hρ
+      exact (huniq ρ hρ).trans (huniq σ hσ).symm
+    rw [he]
+    congr 1
+    dsimp [ps]
+    rw [simplex_initialDensity,simplex_initialDensity]
+    congr 1
+    apply propext
+    constructor
+    · intro h i
+      exact h (σ i)
+    · intro h i
+      simpa using h (σ.symm i)
+  have hm : Measurable (fun u : Fin (n+1) → ℝ =>
+      jointPrefixDensity ps (List.ofFn u) * f (simplexDifference u)) :=
+    (jointPrefixDensity_measurable _ ps).mul (hf.comp (simplexDifference_measurable n))
+  calc
+    _ = ∫⁻ u : Fin (n+1) → ℝ, jointPrefixDensity ps (List.ofFn u) * F u :=
+      jointPrefix_integral a _ ps (fun z => observe (z.map Model.toReal)) F hlen hp
+    _ = (Fintype.card (Equiv.Perm (Fin (n+1))) : ℝ≥0∞) *
+        ∫⁻ u, ({u : Fin (n+1) → ℝ | StrictMono u} : Set _).indicator
+          (fun u => jointPrefixDensity ps (List.ofFn u) * f (simplexDifference u)) u :=
+      simplex_ordered_integral _ _ hm hordered
+    _ = (Fintype.card (Equiv.Perm (Fin (n+1))) : ℝ≥0∞) *
+        ∫⁻ u, (simplexChamber n).indicator (fun u => f (simplexDifference u)) u := by
+      congr 1
+      have hz : ∀ᵐ u : Fin (n+1) → ℝ ∂volume, ∀ i, u i ≠ 0 :=
+        ae_all_iff.mpr (fun i => Measure.ae_eval_ne (fun _ : Fin (n+1) => (volume : Measure ℝ)) i 0)
+      apply lintegral_congr_ae
+      filter_upwards [hz] with u hu
+      by_cases hσ : StrictMono u <;> by_cases hb : ∀ i, 0 ≤ u i ∧ u i < 1
+      · have hpos : ∀ i, 0 < u i ∧ u i < 1 :=
+          fun i => ⟨lt_of_le_of_ne (hb i).1 (Ne.symm (hu i)),(hb i).2⟩
+        have hden : jointPrefixDensity ps (List.ofFn u) = 1 := by
+          dsimp only [ps]
+          rw [simplex_initialDensity,ite_eq_left hb]
+        rw [Set.indicator_of_mem hσ,hden,one_mul,
+          Set.indicator_of_mem (show u ∈ simplexChamber n from ⟨hσ,hpos⟩)]
+      · have hn : ¬ ∀ i, 0 < u i ∧ u i < 1 := fun h =>
+          hb (fun i => ⟨(h i).1.le,(h i).2⟩)
+        have hden : jointPrefixDensity ps (List.ofFn u) = 0 := by
+          dsimp only [ps]
+          rw [simplex_initialDensity,ite_eq_right hb]
+        rw [Set.indicator_of_mem hσ,hden,zero_mul,
+          Set.indicator_of_notMem (fun h : u ∈ simplexChamber n => hn h.2)]
+      · simp [hσ,simplexChamber]
+      · simp [hσ,simplexChamber]
+    _ = _ := by rw [simplex_chamber_integral f hf]
 
 end OpenDP.Compact.Sampler
