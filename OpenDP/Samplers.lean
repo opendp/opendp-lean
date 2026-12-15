@@ -1,7 +1,7 @@
 module
 
 public import Std
-public import OpenDP.Probability.Definitions
+public import OpenDP.Samplers.Definitions
 public meta import Mathlib.Topology.Algebra.InfiniteSum.ENNReal
 public meta import Mathlib.Tactic.NormNum
 public meta import Mathlib.Tactic.Linarith
@@ -18,18 +18,6 @@ namespace OpenDP
 
 namespace Sampling
 
-abbrev Byte := Fin 256
-abbrev Tape := StateT (List Byte) Option
-
-def readByte : Tape Byte
-  | [] => none
-  | b :: rest => some (b, rest)
-
-/-- Every successful tape evaluation has a consumed prefix, and its result
-    depends only on that prefix. In particular no unconsumed byte is read. -/
-def Causal (p : Tape α) : Prop :=
-  ∀ xs a rest, p xs = some (a, rest) →
-    ∃ used, xs = used ++ rest ∧ ∀ tail, p (used ++ tail) = some (a, tail)
 
 theorem byte_causal : Causal readByte := by
   intro xs a rest h
@@ -40,8 +28,6 @@ theorem byte_causal : Causal readByte := by
     cases h
     exact ⟨[a], rfl, fun _ => rfl⟩
 
-/-- A minimal successful trace consumes exactly all of its input. -/
-def Trace (p : Tape α) (a : α) := { u : List Byte // p u = some (a, []) }
 
 theorem trace_extend (hp : Causal p) (u : Trace p a) (v : List Byte) :
     p (u.val ++ v) = some (a, v) := by
@@ -88,14 +74,10 @@ noncomputable def traceBindEquiv (p : Tape α) (f : α → Tape β) (b : β)
       have ht : p u = some (a, []) := by simpa using hs []
       exact ⟨⟨a, ⟨u, ht⟩, ⟨s, hv⟩⟩, Subtype.ext hu.symm⟩
 
-noncomputable def weight (u : List Byte) : ℝ≥0∞ := (1 / 256) ^ u.length
 
 theorem weight_append (u v : List Byte) : weight (u ++ v) = weight u * weight v := by
   simp [weight, List.length_append, pow_add]
 
-/-- The SLang-compatible mass function. No normalization assumption. -/
-noncomputable def denote (p : Tape α) (a : α) : ℝ≥0∞ :=
-  ∑' u : Trace p a, weight u.val
 
 theorem denote_bind (p : Tape α) (f : α → Tape β) (hp : Causal p) (b : β) :
     denote (p >>= f) b = ∑' a, denote p a * denote (f a) b := by
@@ -158,7 +140,6 @@ theorem denote_readByte (a : Byte) : denote readByte a = 1 / 256 := by
       have hb : b = a := congrArg Prod.fst hp
       have hx : xs = [] := congrArg Prod.snd hp
       simp [u, hb, hx]
-
 
 
 /-- Each minimal successful input has a unique output; across all outputs
@@ -224,22 +205,6 @@ end Sampling
 namespace Compact
 open Sampling (Byte)
 
-structure Cursor where
-  bytes : ByteArray
-  pos : Nat
-  valid : pos ≤ bytes.size
-
-def Cursor.view (c : Cursor) : List Byte :=
-  (c.bytes.data.toList.drop c.pos).map fun b => ⟨b.toNat, b.toNat_lt⟩
-
-def Cursor.read (c : Cursor) : Option (Byte × Cursor) :=
-  if h : c.pos < c.bytes.size then
-    let b := c.bytes[c.pos]
-    some (⟨b.toNat,b.toNat_lt⟩, ⟨c.bytes,c.pos+1,h⟩)
-  else none
-
-def viewResult (r : Option (A × Cursor)) : Option (A × List Byte) :=
-  r.map fun (a,c) => (a,c.view)
 
 theorem read_refines (c : Cursor) :
     viewResult (c.read) = Sampling.readByte c.view := by
@@ -285,31 +250,13 @@ theorem Cursor.refill_view (c : Cursor) (more : ByteArray) :
   simp only [Cursor.view,List.drop_zero,ByteArray.toList_data_append,
     Cursor.unread_data,List.map_append]
 
-/-- A canonical representation of a finite tape, used only to define its law. -/
-def cursor (xs : List Byte) : Cursor :=
-  ⟨⟨(xs.map fun b => UInt8.ofNatLT b.val b.isLt).toArray⟩, 0, Nat.zero_le _⟩
 
 @[simp] theorem view_cursor (xs : List Byte) : (cursor xs).view = xs := by
   simp [cursor, Cursor.view, List.map_map, Function.comp_def]
 
-/-- A successful compact execution consumes a prefix. The same prefix
-    yields the same result on any cursor with any remaining suffix.
-    This also makes execution independent of the buffer representation. -/
-def Causal (run : Cursor → Option (A × Cursor)) : Prop :=
-  ∀ c a d, run c = some (a,d) →
-    ∃ used, c.view = used ++ d.view ∧
-      ∀ e tail, e.view = used ++ tail →
-        ∃ f, run e = some (a,f) ∧ f.view = tail
-
-structure FiniteSampler (A : Type) where
-  run : Cursor → Option (A × Cursor)
-  causal : Causal run
 
 namespace FiniteSampler
 
-/-- The logical tape is an observation of execution, not a second program. -/
-def logical (p : FiniteSampler A) : Sampling.Tape A :=
-  fun xs => viewResult (p.run (cursor xs))
 
 theorem logical_causal (p : FiniteSampler A) : Sampling.Causal p.logical := by
   intro xs a rest h
@@ -471,40 +418,12 @@ theorem extend (p : FiniteSampler A) {xs rest : List Byte} {a : A}
 
 end FiniteSampler
 
-/-- A completed chunk returns an output and unused cursor. A suspended
-    chunk retains the state and only the input needed to resume. -/
-abbrev Chunk (A S : Type) := Sum (A × Cursor) (S × Cursor)
-
-/-- Only a chunk transition is executable. Finite-tape semantics are
-    derived from it; there is no separately stored sampler. -/
-def Chunk.result : Chunk A S → Option (A × Cursor)
-  | .inl r => some r
-  | .inr _ => none
-
-structure Sampler (A : Type) where
-  State : Type
-  initial : State
-  step : State → Cursor → Chunk A State
-  stateCausal : ∀ s, Causal (fun c => (step s c).result)
-  resume : ∀ s c t d, step s c = .inr (t,d) →
-    ∀ tail : List Byte,
-      viewResult ((step s (cursor (c.view ++ tail))).result) =
-      viewResult ((step t (cursor (d.view ++ tail))).result)
 
 namespace Sampler
 
-/-- A view for reusing the existing probability theorems. It contains
-    exactly the projection of step, not an independent implementation. -/
-def spec (p : Sampler A) (s : p.State) : FiniteSampler A :=
-  ⟨fun c => (p.step s c).result,p.stateCausal s⟩
-
-def run (p : Sampler A) (c : Cursor) : Option (A × Cursor) :=
-  (p.step p.initial c).result
 
 theorem causal (p : Sampler A) : Causal p.run := p.stateCausal p.initial
 
-def logical (p : Sampler A) : Sampling.Tape A :=
-  fun xs => viewResult (p.run (cursor xs))
 
 theorem logical_causal (p : Sampler A) : Sampling.Causal p.logical :=
   (p.spec p.initial).logical_causal
@@ -1067,8 +986,6 @@ theorem logical_bind (p : Sampler A) (f : A → Sampler B) :
   exact congrFun (FiniteSampler.logical_bind (p.spec p.initial)
     (fun a => (f a).spec (f a).initial)) xs
 
-noncomputable def law (p : Sampler A) : A → ℝ≥0∞ :=
-  Sampling.denote p.logical
 
 theorem law_bind (p : Sampler A) (f : A → Sampler B) (b : B) :
     (p.bind f).law b = ∑' a, p.law a * (f a).law b := by
@@ -1132,7 +1049,6 @@ theorem law_byte (b : Byte) : byte.law b = 1 / 256 := by
   rw [he]
   exact Sampling.denote_readByte b
 
-def Normalized (p : Sampler A) : Prop := ∑' a, p.law a = 1
 
 theorem subprobability (p : Sampler A) : (∑' a, p.law a) ≤ 1 :=
   Sampling.subprobability p.logical p.logical_causal

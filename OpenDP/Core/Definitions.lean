@@ -2,7 +2,7 @@ module
 
 public import OpenDP.Core.Space
 public import OpenDP.Measures.Definitions
-public import OpenDP.Samplers
+public import OpenDP.Samplers.Definitions
 
 @[expose] public section
 
