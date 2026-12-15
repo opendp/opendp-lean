@@ -1410,3 +1410,11 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   unless mask == [true,false,false,true,false] && momentCalendarCount 5 xs == 2 &&
       (momentCalendarSlots 5 xs.reverse).map Option.isSome == mask do
     throw (IO.userError "calendar occupancy mismatch")
+
+-- Occupancy normalization handles an empty unit without a zero divisor,
+-- and retains the full consecutive-integer range of binary64.
+#eval show IO Unit from do
+  unless decodeFloat (momentOccupancyDivisor 0) == some 1 &&
+      decodeFloat (momentOccupancyDivisor (2^53-1)) == some (2^53-1) &&
+      decodeFloat (momentOccupancyDivisor (2^53)) == some (2^53) do
+    throw (IO.userError "occupancy divisor conversion mismatch")

@@ -3,6 +3,8 @@ module
 public import OpenDP.Transformations.NativeProduct
 public import OpenDP.Transformations.MomentTransformation
 import FloatLib.Floats.Formats.BinaryInterchange.Analysis.MixedError.Attribute
+import FloatLib.Floats.Formats.BinaryInterchange.Analysis.ExactRational
+import FloatLib.Floats.Formats.IEEE754.Native.Integer.FromInt
 
 @[expose] public section
 
@@ -229,6 +231,110 @@ theorem MomentBounds.add_sound (a b c : MomentBounds)
         rw [show r+s-(u+v) = (r-u)+(s-v) by ring]
         exact (abs_add_le _ _).trans (add_le_add he hf)
       exact (abs_sub_le q (r+s) (u+v)).trans (by linarith only [hround,hd])
+  next _ => contradiction
+
+/-- An occupancy count is converted with a native integer cast, not a
+    rational conversion or a rounded sum of arbitrary weights. -/
+theorem nativeCount_decode (n : UInt64) (hn : n.toNat ≤ 2^53) :
+    decodeFloat n.toFloat = some (n.toNat : Rat) := by
+  have hmodel : Numerics.ofFloat n.toFloat = Model.ofRat FloatFormat.binary64 (n.toNat : Rat) := by
+    have h : Numerics.ofFloat n.toFloat = Model.ofFloatModel n.toFloat.toModel := by
+      change Model.ofNatBits (Model.toNatBits (Model.ofFloatModel n.toFloat.toModel)) = _
+      exact Model.ofNatBits_toNatBits _
+    rw [h]
+    change Model.ofFloatModel (Float.Model.pack
+      (Float.Model.UnpackedFloat.ofInt Float.Model.Format.binary64 (n.toNat : Int))) = _
+    rw [Model.ofFloatModel_pack]
+    change Model.ofModel FloatFormat.binary64
+      (Float.Model.UnpackedFloat.ofInt FloatFormat.binary64.toModel (n.toNat : Int)) = _
+    rw [Model.ofModel_ofInt_eq_roundRat FloatFormat.binary64 (by decide)]
+    have hcast : ((n.toNat : Int) : Rat) = (n.toNat : Rat) := by norm_cast
+    rw [hcast,FloatLib.Numerics.SignedRat.negative_ofRat]
+    have hnonneg : ¬ (n.toNat : Rat) < 0 := not_lt.mpr (Nat.cast_nonneg _)
+    simp only [hnonneg,decide_false,Rat.num_natCast,Int.natAbs_natCast,Rat.den_natCast]
+    simpa using Model.roundRat_eq_ofRat FloatFormat.binary64 false n.toNat 1
+      (by decide) (fun _ => rfl)
+  change (Numerics.ofFloat n.toFloat).toRat? = _
+  rw [hmodel]
+  apply Model.toRat?_ofRat_natCast (by decide)
+  · change (n.toNat : ℝ) ≤ 2^53
+    exact_mod_cast hn
+  · rw [← momentMaxFinite_real]
+    have hmax : (2^53 : Rat) ≤ momentMaxFinite := by
+      set_option exponentiation.threshold 2048 in
+        norm_num [momentMaxFinite]
+    exact_mod_cast (show (n.toNat : Rat) ≤ momentMaxFinite from
+      (by exact_mod_cast hn : (n.toNat : Rat) ≤ 2^53).trans hmax)
+
+/-- A bounded calendar length permits lossless conversion of its
+    occupied count to a positive normalization divisor. Empty units
+    use denominator one; the mask still contributes no observations. -/
+def momentOccupancyDivisor (count : Nat) : Float :=
+  (max 1 count).toUInt64.toFloat
+
+theorem momentOccupancyDivisor_decode (count : Nat) (h : count ≤ 2^53) :
+    decodeFloat (momentOccupancyDivisor count) = some ((max 1 count : Nat) : Rat) := by
+  have hb : max 1 count ≤ 2^53 := max_le (by decide) h
+  have hc : max 1 count < 2^64 := hb.trans_lt (by decide)
+  have hcast : (max 1 count).toUInt64.toNat = max 1 count := by
+    change (max 1 count) % 2^64 = max 1 count
+    exact Nat.mod_eq_of_lt hc
+  unfold momentOccupancyDivisor
+  simpa only [hcast] using nativeCount_decode (max 1 count).toUInt64 (by rwa [hcast])
+
+/-- Normalize a computed coordinate by an exactly represented positive
+    divisor. The divisor may depend on occupancy, provided its lower
+    bound is public. Error in the numerator and one quotient rounding
+    are charged separately; no private rational evaluation is needed. -/
+def MomentBounds.normalize? (a : MomentBounds) (lower : Rat) : Option MomentBounds :=
+  let p := a.rounded/lower
+  let e := momentRoundoff*p+momentUnderflow
+  if 0 < lower ∧ p ≤ momentMaxFinite then
+    some ⟨a.ideal/lower,p+e,a.error/lower+e⟩
+  else none
+
+theorem MomentBounds.normalize_sound (a c : MomentBounds) (lower : Rat)
+    (ha : a.Valid) (hc : a.normalize? lower = some c)
+    (x y : Float) (u r s : Rat)
+    (hx : decodeFloat x = some r) (hy : decodeFloat y = some s)
+    (hs : lower ≤ s) (hu : |u| ≤ a.ideal) (hr : |r| ≤ a.rounded)
+    (he : |r-u| ≤ a.error) :
+    c.Valid ∧ |u/s| ≤ c.ideal ∧
+      ∃ q : Rat, decodeFloat (x/y) = some q ∧
+        |q| ≤ c.rounded ∧ |q-u/s| ≤ c.error := by
+  simp only [MomentBounds.normalize?] at hc
+  split at hc
+  next h =>
+    cases hc
+    obtain ⟨hlo,hmax⟩ := h
+    obtain ⟨ha1,ha2,ha3⟩ := ha
+    have hpos : 0 < s := hlo.trans_le hs
+    have hdiv (v b : Rat) (hv : |v| ≤ b) : |v/s| ≤ b/lower := by
+      rw [abs_div,abs_of_pos hpos]
+      exact (div_le_div_of_nonneg_right hv hpos.le).trans
+        (div_le_div_of_nonneg_left ((abs_nonneg v).trans hv) hlo hs)
+    have hmag := hdiv r a.rounded hr
+    have hroundoff : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
+    have hunderflow : 0 ≤ momentUnderflow := by unfold momentUnderflow; positivity
+    have hlim : |(r : ℝ)/(s : ℝ)| ≤ (Model.posMaxFinite FloatFormat.binary64).toReal := by
+      rw [← momentMaxFinite_real]
+      exact_mod_cast hmag.trans hmax
+    obtain ⟨q,hq,hqerr⟩ := nativeFloatDiv_error x y r s hx hy (ne_of_gt hpos) hlim
+    rw [← momentRoundoff_real,← momentUnderflow_real] at hqerr
+    have herr : |q-r/s| ≤ momentRoundoff * |r/s| + momentUnderflow := by
+      exact_mod_cast hqerr
+    have hround := herr.trans (add_le_add
+      (mul_le_mul_of_nonneg_left hmag hroundoff) le_rfl)
+    refine ⟨⟨div_nonneg ha1 hlo.le,by positivity,by positivity⟩,
+      hdiv u a.ideal hu,q,hq,?_,?_⟩
+    · calc
+        |q| ≤ |q-r/s|+|r/s| := by
+          simpa only [sub_add_cancel] using abs_add_le (q-r/s) (r/s)
+        _ ≤ _ := by linarith only [hround,hmag]
+    · have hd : |r/s-u/s| ≤ a.error/lower := by
+        rw [← sub_div]
+        exact hdiv (r-u) a.error he
+      exact (abs_sub_le q (r/s) (u/s)).trans (by linarith only [hround,hd])
   next _ => contradiction
 
 /-- A selected coordinate is a monomial or a public addition tree.
