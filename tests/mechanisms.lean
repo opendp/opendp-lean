@@ -1378,7 +1378,7 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   let d : MomentCalendarDomain := ⟨⟨#[⟨1,1,false⟩]⟩,4⟩
   let some b := certifyCalendarCentered? d [⟨0,by decide⟩]
     | throw (IO.userError "occupied centered block rejected")
-  let some t := makeCertifiedUnitBlocks? d 2 [b] false
+  let some t := makeCertifiedUnitBlocks? d 2 [b.unit] false
     | throw (IO.userError "occupied within scatter rejected")
   let xs : List (Nat × Array FloatArray) :=
     [(0,#[⟨#[0]⟩]),(1,#[⟨#[1]⟩]),(3,#[⟨#[-1]⟩]),(3,#[⟨#[1]⟩])]

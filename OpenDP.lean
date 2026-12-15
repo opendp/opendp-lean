@@ -512,7 +512,7 @@ def compileCalendarMomentRequests? (d : MomentCalendarDomain) (requests : Value)
             let fs ← fields.mapM fun i =>
               if hi : i < d.row.fields.size then some (⟨i,hi⟩ : Fin d.row.fields.size) else none
             let b ← certifyCalendarCentered? d fs
-            return [CertifiedCalendarBlock.ofUnit b]
+            return [b]
         else if kind == 5 then do
           let [arg] ← momentArgs? 1 (← r.second) | none
           let [l,r,h] ← arg.as .natList | none

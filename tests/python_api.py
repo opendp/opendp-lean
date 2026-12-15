@@ -1546,6 +1546,15 @@ assert local_lag(local_rows) == [2.]
 assert local_lag(local_rows + [(0, (1, [[-1.]]))]) == [0.]
 assert local_lag.map(1) < Fraction(201, 100)
 
+# Centered scatter also has a length-independent row-edit map, including
+# when an inserted duplicate suppresses a previously occupied slot.
+local_centered = dp.t.make_moments(long_calendar, dp.symmetric_distance(),
+    requests=[{"centered": 0}])
+center_rows = [(0, (0, [[-1.]])), (0, (1, [[1.]])), (0, (2, [[1.]]))]
+assert all(math.isclose(x, y) for x, y in zip(local_centered(center_rows), [8/3, 1/3], strict=True))
+assert local_centered(center_rows + [(0, (0, [[1.]]))]) == [0., 2.]
+assert local_centered.map(1) < Fraction(501, 100)
+
 
 
 
