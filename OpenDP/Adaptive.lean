@@ -230,6 +230,33 @@ theorem budgetProtocol_run_approxDP (reply : X → Q → Law A)
           (fun a => ih next hn ((q,some a)::history))
         exact ApproxDPBound.weaken _ _ _ _ _ _ h he hsl
 
+/-- Exact DP is the zero-slack case of the sequential budget invariant. -/
+theorem budgetProtocol_run_pureDP (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (admit : R → Q → Option R) (initial : R)
+    (eps : R → Rat) (valid : R → Prop)
+    (hv : ∀ r, valid r → 0 ≤ eps r) (x y : X)
+    (hcharge : ∀ r q next, valid r → admit r q = some next →
+      ∃ e : Rat, valid next ∧
+        (∀ a, reply x q a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) * reply y q a) ∧
+        e + eps next ≤ eps r)
+    (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : R) (hr : valid r) (history out : History Q (Option A)) :
+    (budgetProtocol reply hreply admit initial).run x analyst n r history out ≤
+      ENNReal.ofReal (Real.exp (eps r : ℝ)) *
+        (budgetProtocol reply hreply admit initial).run y analyst n r history out := by
+  have h := budgetProtocol_run_approxDP reply hreply admit initial eps (fun _ => 0) valid
+    (fun r hr => ⟨hv r hr,le_rfl,by decide⟩) x y (by
+      intro r q next hr ha
+      obtain ⟨e,hn,hb,he⟩ := hcharge r q next hr ha
+      refine ⟨e,0,hn,le_rfl,by decide,?_,he,by simp [productSlack]⟩
+      intro event
+      simpa [slack] using (Law.mass_le_mul (reply x q) (reply y q) _ hb event))
+    analyst n r hr history
+  apply Law.point_le_mul
+  intro event
+  simpa [slack] using h event
+
 /-- Pathwise remaining budget controls the entire observable transcript,
     not just the next answer. Rejections consume no budget or private draw. -/
 theorem pureDPFilter_run_bound (reply : X → Q → Law A)
@@ -243,53 +270,17 @@ theorem pureDPFilter_run_bound (reply : X → Q → Law A)
     (pureDPFilter reply hreply cost budget).run x analyst n r history out ≤
       ENNReal.ofReal (Real.exp (r : ℝ)) *
         (pureDPFilter reply hreply cost budget).run y analyst n r history out := by
-  have hone (r : Rat) (hr : 0 ≤ r) : (1 : ℝ≥0∞) ≤ ENNReal.ofReal (Real.exp (r : ℝ)) := by
-    rw [← ENNReal.ofReal_one]
-    exact ENNReal.ofReal_le_ofReal (by
-      rw [← Real.exp_zero]
-      exact Real.exp_le_exp.mpr (by exact_mod_cast hr))
-  have hrefl (p : ℝ≥0∞) (r : Rat) (hr : 0 ≤ r) :
-      p ≤ ENNReal.ofReal (Real.exp (r : ℝ)) * p := by
-    simpa only [one_mul] using mul_le_mul' (hone r hr) (le_refl p)
-  induction n generalizing r history out with
-  | zero => exact hrefl _ r hr
-  | succ n ih =>
-    let p := pureDPFilter reply hreply cost budget
-    change (match analyst history with
-      | none => Law.dirac history
-      | some q => (p.step x r q).bind fun (next,a) =>
-          p.run x analyst n next ((q,a)::history)) out ≤
-      ENNReal.ofReal (Real.exp (r : ℝ)) *
-        (match analyst history with
-        | none => Law.dirac history
-        | some q => (p.step y r q).bind fun (next,a) =>
-            p.run y analyst n next ((q,a)::history)) out
-    dsimp only [p]
-    cases hq : analyst history with
-    | none => exact hrefl _ r hr
-    | some q =>
-      cases he : cost q with
-      | none =>
-        simp only [pureDPFilter,budgetProtocol,pureDPCharge,he,Law.dirac_bind]
-        exact ih r hr ((q,none)::history) out
-      | some e =>
-        by_cases ha : 0 ≤ e ∧ e ≤ r
-        · simp only [pureDPFilter,budgetProtocol,pureDPCharge,he,ite_eq_left ha,Law.push_bind]
-          have hrem : 0 ≤ r-e := sub_nonneg.mpr ha.2
-          have h := Law.bind_point_bound (reply x q) (reply y q)
-            (fun a => (pureDPFilter reply hreply cost budget).run x analyst n
-              (r-e) ((q,some a)::history))
-            (fun a => (pureDPFilter reply hreply cost budget).run y analyst n
-              (r-e) ((q,some a)::history))
-            (ENNReal.ofReal (Real.exp (e : ℝ)))
-            (ENNReal.ofReal (Real.exp ((r-e : Rat) : ℝ)))
-            (hcost q e he)
-            (fun a b => by
-              exact ih (r-e) hrem ((q,some a)::history) b) out
-          rw [exp_factor_mul,show e+(r-e) = r by linarith] at h
-          exact h
-        · simp only [pureDPFilter,budgetProtocol,pureDPCharge,he,ite_eq_right ha,Law.dirac_bind]
-          exact ih r hr ((q,none)::history) out
+  apply budgetProtocol_run_pureDP reply hreply (fun r q => pureDPCharge r (cost q))
+    budget id (0 ≤ ·) (fun _ h => h) x y _ analyst n r hr history out
+  intro r q next _ h
+  cases hc : cost q with
+  | none => simp [pureDPCharge,hc] at h
+  | some e =>
+    by_cases he : 0 ≤ e ∧ e ≤ r
+    · have hn : r-e = next := by simpa [pureDPCharge,hc,he] using h
+      subst next
+      exact ⟨e,sub_nonneg.mpr he.2,hcost q e hc,by change e + (r-e) ≤ r; linarith⟩
+    · simp [pureDPCharge,hc,he] at h
 
 /-- Finite adaptive transcripts satisfy the fixed pure-DP budget, including
     all analyst queries and rejected requests. The reverse direction follows
