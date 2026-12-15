@@ -42,9 +42,9 @@ def renyiOrders (count : Nat) : Array Numerics.Binary64 :=
     (Array.range (min (count-7) 253)).map (fun (i : Nat) => (12 : Float)+4*Nat.toFloat i)).map
       (fun t => Numerics.ofFloat (1+Float.exp2 t))
 
-def selectRenyiOrder (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
-    (score : Float → Float → Float) : Option (Fin xs.size) := Id.run do
-  let mut best : Option (Fin xs.size) := none
+def selectRenyiOrderWithScore (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (score : Float → Float → Float) : Option (Fin xs.size × Float) := Id.run do
+  let mut best : Option (Fin xs.size × Float) := none
   let mut bound : Float := Float.inf
   for i in List.finRange xs.size do
     let a := Numerics.toFloat xs[i.val]
@@ -52,9 +52,13 @@ def selectRenyiOrder (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary
     if 1.0 < a && a < Float.inf && 0.0 ≤ g && g < Float.inf then
       let value := score a g
       if value < bound then
-        best := some i
+        best := some (i,value)
         bound := value
   return best
+
+def selectRenyiOrder (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (score : Float → Float → Float) : Option (Fin xs.size) :=
+  (selectRenyiOrderWithScore xs ys score).map Prod.fst
 
 /-- The proof field is erased. Retain the actual successful callback batch
     because curve bounds may depend on the other queries in that batch. -/
@@ -80,12 +84,10 @@ def bestRenyiCandidate (samples : Array (RenyiSample b)) (score : Float → Floa
   let mut best := none
   let mut value := Float.inf
   for sample in samples do
-    if let some i := selectRenyiOrder sample.orders sample.values score then
-      let c : RenyiCandidate b := ⟨sample,i⟩
-      let v := c.score score
+    if let some (i,v) := selectRenyiOrderWithScore sample.orders sample.values score then
       if v < value then
         value := v
-        best := some c
+        best := some ⟨sample,i⟩
   return best
 
 /-- Midpoint on the log(alpha-1) scale, without overflowing a product. -/
@@ -119,6 +121,17 @@ def refineRenyiOrders (sample : RenyiSample b) (scores : Array (Float → Float 
     if unique.back? != some a then unique := unique.push a
   return unique.map Numerics.ofFloat
 
+/-- Expand when all objectives lack a finite candidate or any objective
+    reaches the upper edge. Each objective is scanned at most once. -/
+def needsRenyiExpansion (sample : RenyiSample b) (scores : Array (Float → Float → Float)) :
+    Bool := Id.run do
+  let mut found := false
+  for score in scores do
+    if let some i := selectRenyiOrder sample.orders sample.values score then
+      if i.val+1 == sample.orders.size then return true
+      found := true
+  return !found
+
 /-- Search quality is independent of the certificate. Keep sampled batches
     rather than re-evaluating the winner in a different callback context. -/
 def searchRenyi (b : RenyiRepresentation) (scores : Array (Float → Float → Float)) :
@@ -132,12 +145,7 @@ def searchRenyi (b : RenyiRepresentation) (scores : Array (Float → Float → F
   let mut samples := #[first]
   -- The sampled objective may be nonconvex because the callback only
   -- supplies upper bounds. This stopping rule affects tightness, not soundness.
-  while current.orders.size < 260 &&
-      (scores.all (fun score => (selectRenyiOrder current.orders current.values score).isNone) ||
-        scores.any (fun score =>
-          match selectRenyiOrder current.orders current.values score with
-          | none => false
-          | some i => i.val+1 == current.orders.size)) do
+  while current.orders.size < 260 && needsRenyiExpansion current scores do
     let some next := sampleRenyi b (renyiOrders (2*current.orders.size)) | break
     samples := samples.push next
     current := next
