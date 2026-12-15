@@ -153,19 +153,14 @@ example [Domain D] [Metric K] [MetricSpace D K]
     ∃ outer : InteractiveMeasurement D K
       (ConcurrentQuery Unit (ConcurrentQuery Unit Unit)) (ConcurrentAnswer (ConcurrentAnswer A)),
       outer.StrongRenyiCost orders := by
-  let leaf := m.reveal Unit
+  let leaf : {m : InteractiveMeasurement D K Unit A // m.StrongRenyiCost orders} :=
+    ⟨m.reveal Unit,m.reveal_strongRenyiCost Unit orders⟩
   let inner := makeConcurrentRDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
     d covers hcover orders innerCaps innerDelta hi0 hi (fun (_ : Unit) => leaf)
-    (fun _ => ⟨rfl,rfl⟩) (fun _ => m.reveal_strongRenyiCost Unit orders) fallback hinner
-  have hs : inner.StrongRenyiCost orders :=
-    makeConcurrentRDPFamilyFilter_strong m.inputDomain m.inputMetric m.inputCompatible
-      d covers hcover orders innerCaps innerDelta hi0 hi (fun (_ : Unit) => leaf)
-      (fun _ => ⟨rfl,rfl⟩) (fun _ => m.reveal_strongRenyiCost Unit orders) fallback hinner
-  exact ⟨makeConcurrentRDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
+    (fun _ => ⟨rfl,rfl⟩) fallback hinner
+  let outer := makeConcurrentRDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
     d covers hcover orders caps delta hd0 hd (fun (_ : Unit) => inner)
-    (fun _ => ⟨rfl,rfl⟩) (fun _ => hs) none hinit,
-    makeConcurrentRDPFamilyFilter_strong m.inputDomain m.inputMetric m.inputCompatible
-      d covers hcover orders caps delta hd0 hd (fun (_ : Unit) => inner)
-      (fun _ => ⟨rfl,rfl⟩) (fun _ => hs) none hinit⟩
+    (fun _ => ⟨rfl,rfl⟩) none hinit
+  exact ⟨outer.val,outer.property⟩
 
 end OpenDP
