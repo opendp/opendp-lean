@@ -1440,3 +1440,14 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   let centered := torchCenterSlots (fun (x : Float) (_ : Fin 1) => x) slots
   unless centered == [some #[-3.0],none,some #[3.0],some #[0.0]] do
     throw (IO.userError "occupied tensor centering mismatch")
+
+-- The same shared occupied mean drives every coordinate of a Gram.
+#eval show IO Unit from do
+  let xs : List (Float × Float) := [(0,2),(6,4),(3,0)]
+  let row (x : Float × Float) (i : Fin 2) := if i.val == 0 then x.1 else x.2
+  let gram := torchWithinGram row xs
+  unless TorchLean.Tensor.get2 gram 0 0 == 18 &&
+      TorchLean.Tensor.get2 gram 0 1 == 6 &&
+      TorchLean.Tensor.get2 gram 1 0 == 6 &&
+      TorchLean.Tensor.get2 gram 1 1 == 8 do
+    throw (IO.userError "centered Gram mismatch")
