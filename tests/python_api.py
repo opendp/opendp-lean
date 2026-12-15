@@ -1707,6 +1707,20 @@ slope = dp.t.make_moments(slope_domain, dp.symmetric_distance(), requests=[{
 assert slope([[[1.], [1.], [1.], [-1.]]]) == [1., 1., -1., 2.]
 assert slope.map(1) < Fraction(601, 100)
 
+# Correlated random effects share the trace of the two distinct
+# channels, including the cross block. Compose through the same
+# physical request and public linear view used by other consumers.
+channel_request = {
+    "fields": (0, 1, 2, 3), "channels": [(u,), (v,)], "weights": [1],
+    "partition": 1, "selected": [(0, 0), (0, 1), (1, 1)],
+}
+channel, views = _compile_moment_views(slope_domain, dp.symmetric_distance(),
+                                      consumers={"fit": [channel_request]})
+out = channel([[[1.], [1.], [1.], [-1.]]])
+assert views["fit"](out) == [1., -1., 1.]
+assert channel.map(1) < Fraction(401, 100)
+assert channel.map(2) < Fraction(801, 100)
+
 # A three-cell crossed layout: the two mean projections overlap on
 # slot zero and do not commute. This is a public layout within one
 # complete privacy unit, not a claim about edits across shared groups.
