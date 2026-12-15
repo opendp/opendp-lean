@@ -944,26 +944,6 @@ theorem replayFrom_eq (p : Sampler A) (s : p.State) (buf : List Byte)
       rw [ih]
       simpa only [List.flatten_cons,List.append_assoc] using hc.symm
 
-/-- Same entropy refill policy as the original driver, but discard
-    committed input at each suspension. -/
-def runBuffered (p : Sampler A) (h : IO.FS.Handle)
-    (initial : Cursor) : IO (A × Cursor) := do
-  let mut c := initial
-  let mut s := p.initial
-  repeat
-    match p.step s c with
-    | .inl r => return r
-    | .inr (t,d) =>
-      s := t
-      let mut bytes := d.bytes.extract d.pos d.bytes.size
-      let mut remaining := max 4096 bytes.size
-      while remaining > 0 do
-        let more ← h.read (USize.ofNat (min remaining 1048576))
-        if more.isEmpty then throw (IO.userError "entropy source exhausted")
-        bytes := bytes ++ more
-        remaining := remaining - more.size
-      c := ⟨bytes,0,Nat.zero_le _⟩
-
 /-- A successful buffered execution, recording the aggregate bytes read at
     each suspension. The cursor update is exactly the driver's compaction
     followed by appending those bytes. The IO source itself is not modeled. -/
@@ -1023,6 +1003,68 @@ theorem BufferedRun.bind (p : Sampler A) (f : A → Sampler B)
         (BufferedRun.bindRight p f a next)
   | @resume s c t d chunk chunks a e he next ih =>
     exact .resume (by change bindStep p f (.inl s) c = _; rw [bindStep,he]; rfl) (ih hq)
+
+/-- A refill appends entropy without modifying the existing buffer.
+    The existential witness is erased; no second byte array is accumulated. -/
+private def refillBytes (h : IO.FS.Handle) (initial : ByteArray) :
+    IO { bytes : ByteArray // ∃ more : ByteArray, bytes = initial ++ more } := do
+  let mut bytes : { bytes : ByteArray // ∃ more : ByteArray, bytes = initial ++ more } :=
+    ⟨initial,⟨ByteArray.empty,ByteArray.append_empty.symm⟩⟩
+  let mut remaining := max 4096 initial.size
+  while remaining > 0 do
+    let more ← h.read (USize.ofNat (min remaining 1048576))
+    if more.isEmpty then throw (IO.userError "entropy source exhausted")
+    bytes := ⟨bytes.val ++ more, by
+      obtain ⟨extra,he⟩ := bytes.property
+      refine ⟨extra ++ more,?_⟩
+      rw [he]
+      simp only [ByteArray.ext_iff,ByteArray.data_append,Array.append_assoc]⟩
+    remaining := remaining - more.size
+  return bytes
+
+/-- The loop invariant retains the existence of a prefix of buffered
+    transitions, not the prefix itself. -/
+private def BufferedPrefix (p : Sampler A) (initial : Cursor)
+    (s : p.State) (c : Cursor) : Prop :=
+  ∃ chunks : List ByteArray, ∀ {more : List ByteArray} {a : A} {d : Cursor},
+    BufferedRun p s c more a d →
+    BufferedRun p p.initial initial (chunks ++ more) a d
+
+/-- Execute the real buffered driver, certifying every successful return.
+    OS reads and their probability law remain external to this theorem.
+    Neither the transition history nor any proof is retained at runtime. -/
+@[no_expose] def runBufferedCertified (p : Sampler A) (h : IO.FS.Handle) (initial : Cursor) :
+    IO { r : A × Cursor // ∃ chunks, BufferedRun p p.initial initial chunks r.1 r.2 } := do
+  let mut st : { z : p.State × Cursor // BufferedPrefix p initial z.1 z.2 } :=
+    ⟨(p.initial,initial),by
+      refine ⟨[],?_⟩
+      intro more a d he
+      exact he⟩
+  repeat
+    let cur := st
+    match he : p.step cur.val.1 cur.val.2 with
+    | .inl r =>
+      return ⟨r,by
+        obtain ⟨chunks,hprefix⟩ := cur.property
+        exact ⟨chunks ++ [],hprefix (.done (by cases r; exact he))⟩⟩
+    | .inr (t,d) =>
+      let bytes ← refillBytes h (d.bytes.extract d.pos d.bytes.size)
+      let next : Cursor := ⟨bytes.val,0,Nat.zero_le _⟩
+      st := ⟨(t,next),by
+        obtain ⟨chunks,hprefix⟩ := cur.property
+        obtain ⟨extra,hbytes⟩ := bytes.property
+        refine ⟨chunks ++ [extra],?_⟩
+        intro more a e hnext
+        have hn : BufferedRun p t
+            ⟨d.bytes.extract d.pos d.bytes.size ++ extra,0,Nat.zero_le _⟩ more a e := by
+          simpa only [next,hbytes] using hnext
+        rw [List.append_assoc]
+        exact hprefix (.resume he hn)⟩
+
+/-- The existing ABI-facing result is the erasure of the certified result. -/
+@[inline] def runBuffered (p : Sampler A) (h : IO.FS.Handle)
+    (initial : Cursor) : IO (A × Cursor) := do
+  return (← p.runBufferedCertified h initial).val
 
 /-- The single public sampler type derives both finite and buffered execution
     from the chunk transition. FiniteSampler is used only as a proof view. -/
