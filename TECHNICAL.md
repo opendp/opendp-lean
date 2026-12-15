@@ -208,9 +208,16 @@ Verified measurements lower to sampler chunks with only completion or
 suspension; the native buffered driver can fail on entropy IO. Normalization
 establishes almost-sure completion in the ideal tape law, not termination on
 every tape, a runtime bound or a proof about the OS entropy driver.
-Native pairing and list composition preserve the constituent release effects;
-a proof for the typed sampler alone does not establish an arbitrary effectful
-native computation's refinement.
+The buffered IO driver carries a proof-erased `BufferedRun` witness for
+each successful execution. Native pairing and list composition preserve the
+constituent release effects; `Release.Refines` relates successful native
+releases to the corresponding finite-tape computation and unused suffix.
+The constructor theorems connect that relation to descriptor compatibility
+and the typed accounting map. The invocation theorem extends it to encoded
+valid inputs. The relation existentially quantifies a tape extension: it does
+not itself identify a distribution of OS reads, prove a coupling to uniform
+entropy, or account for failure and timing channels. In particular a support
+inclusion alone does not imply differential privacy.
 
 A release can be representable in Lean but not in a host carrier: in
 particular, unbounded natural outputs can exceed the 64-bit interchange

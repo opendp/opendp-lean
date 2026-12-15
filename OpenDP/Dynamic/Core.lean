@@ -1010,10 +1010,55 @@ def runRelease (p : Release A) : EIO Error A := do
   let (a,_) ← p h c
   return a
 
+/-- Successful invocation starts with an empty cursor. Its result is a
+    successful observation of the same finite-tape sampler. This is a
+    support statement, not an equality of probability laws. -/
+theorem runRelease_refines {r : Release A} {p : Compact.Sampler A}
+    (hr : Release.Refines r p) (w : Void IO.RealWorld) (a : A)
+    (u : Void IO.RealWorld) (he : runRelease r w = .ok a u) :
+    ∃ tape rest, p.logical tape = some (a,rest) := by
+  let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
+  unfold runRelease at he
+  rw [eioBind_apply] at he
+  cases hs : IO.toEIO Error.ofEntropyError (IO.FS.Handle.mk "/dev/urandom" .read) w with
+  | error err v =>
+    rw [hs] at he
+    contradiction
+  | ok h v =>
+    rw [hs] at he
+    change ((r h c >>= fun z => Pure.pure z.1) : EIO Error A) v = .ok a u at he
+    rw [eioBind_apply] at he
+    cases ht : r h c v with
+    | error err t =>
+      rw [ht] at he
+      contradiction
+    | ok z t =>
+      obtain ⟨b,d⟩ := z
+      rw [ht] at he
+      change (Pure.pure b : EIO Error A) t = .ok a u at he
+      rw [eioPure_apply] at he
+      obtain ⟨more,hm⟩ := hr h c v b d t ht
+      cases he
+      exact ⟨c.view ++ more,d.view,hm⟩
+
 def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Value :=
   match p.inputSpace.readMember v with
   | .ok x => runRelease (p.value.eval x)
   | .error e => throw e
+
+/-- The same invocation correspondence applies to an already composed
+    measurement; no assumption that it is a single packed leaf is needed. -/
+theorem PackedMeasurement.invoke_refines (p : PackedMeasurement)
+    (x : Domain.Carrier p.input.D) (hx : Domain.member p.value.inputDomain x)
+    (sampler : Compact.Sampler Value) (hr : Release.Refines (p.value.eval x) sampler)
+    (w : Void IO.RealWorld) (a : Value) (u : Void IO.RealWorld)
+    (he : p.invoke (.mk p.input.code (cast p.input.carrier_eq x)) w = .ok a u) :
+    ∃ tape rest, sampler.logical tape = some (a,rest) := by
+  have hm := PackedSpace.readMember_encoded p.inputSpace x hx
+  change p.inputSpace.readMember (.mk p.input.code (cast p.input.carrier_eq x)) = .ok x at hm
+  unfold PackedMeasurement.invoke at he
+  rw [hm] at he
+  exact runRelease_refines hr w a u he
 
 /-- Once a verified measurement's valid input has been encoded, native
     invocation introduces no additional application-level check. The only
