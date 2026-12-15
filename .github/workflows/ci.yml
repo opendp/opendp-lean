@@ -74,7 +74,8 @@ jobs:
             ${{ steps.keys.outputs.proof-prefix }}
 
       - name: Prepare proof dependencies
-        if: steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != steps.keys.outputs.proof
+        # Diagnostic: exercise preparation even on an exact cache hit.
+        if: success()
         run: |
           lake query +OpenDP:transImports +OpenDP.Measurements.Laplace:transImports +OpenDP.Measurements.Gaussian:transImports +OpenDP.Measurements.Continuous:transImports +OpenDP.Numerics.ReleaseRounding:transImports +OpenDP.Samplers.Bulk:transImports |
             grep -E '^Mathlib(\.|$)' | LC_ALL=C sort -u > "$RUNNER_TEMP/mathlib-imports"
