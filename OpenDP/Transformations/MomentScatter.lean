@@ -288,6 +288,45 @@ theorem momentWeightedCenter_trace_split {s p : Nat} (w : Fin s → Rat)
       rw [← hm]
       ring
 
+/-- Splitting the mean component again gives a nested covariance
+    decomposition. Each subgroup contributes its occupied mass,
+    including zero for empty subgroups. -/
+theorem momentNestedCenter_trace_split {g s p : Nat}
+    (w : Fin g → Fin s → Rat) (x : Fin g → Fin s → Fin p → Rat)
+    (hw : ∀ k i, 0 ≤ w k i) :
+    let mass (k : Fin g) := ∑ i, w k i
+    let mu (k : Fin g) := momentWeightedMean (w k) (x k)
+    (∑ k, momentModeTrace (w k) (fun i a => x k i a - mu k a)) +
+      momentModeTrace mass (fun k a => mu k a - momentWeightedMean mass mu a) +
+      momentModeTrace mass (fun _ a => momentWeightedMean mass mu a) =
+        ∑ k, momentModeTrace (w k) (x k) := by
+  dsimp only
+  let mass (k : Fin g) := ∑ i, w k i
+  let mu (k : Fin g) := momentWeightedMean (w k) (x k)
+  have hmass (k : Fin g) : 0 ≤ mass k :=
+    Finset.sum_nonneg (fun i _ => hw k i)
+  have hmean : (∑ k, momentModeTrace (w k) (fun _ a => mu k a)) =
+      momentModeTrace mass mu := by
+    unfold momentModeTrace
+    rw [Finset.sum_comm]
+    apply Finset.sum_congr rfl
+    intro a _
+    apply Finset.sum_congr rfl
+    intro k _
+    simp only [mass,Finset.sum_mul]
+  have hlocal :
+      (∑ k, momentModeTrace (w k) (fun i a => x k i a - mu k a)) +
+        (∑ k, momentModeTrace (w k) (fun _ a => mu k a)) =
+          ∑ k, momentModeTrace (w k) (x k) := by
+    rw [← Finset.sum_add_distrib]
+    exact Finset.sum_congr rfl (fun k _ =>
+      momentWeightedCenter_trace_split (w k) (x k) (hw k))
+  have hroot := momentWeightedCenter_trace_split mass mu hmass
+  change (∑ k, momentModeTrace (w k) (fun i a => x k i a - mu k a)) +
+      momentModeTrace mass (fun k a => mu k a - momentWeightedMean mass mu a) +
+      momentModeTrace mass (fun _ a => momentWeightedMean mass mu a) = _
+  linarith only [hlocal,hmean,hroot]
+
 /-- The within and between Grams partition a single trace budget.
     Both remain PSD under replacement, even for unequal occupancies.
     No independent bound on the centered rows is needed. -/
