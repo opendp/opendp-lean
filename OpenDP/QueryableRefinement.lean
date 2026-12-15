@@ -304,12 +304,6 @@ def concurrentSamplerStep (child : I → Protocol X Q A)
   concurrentStep (F := Compact.Sampler) child (fun a => Compact.Sampler.pure a)
     (fun p f => Compact.Sampler.map f p) init step admit x s query
 
-private theorem samplerPureLaw (a : A) : (Compact.Sampler.pure a).law = Law.dirac a := by
-  classical
-  funext b
-  rw [Compact.Sampler.law_pure]
-  by_cases h : b = a <;> simp [Law.dirac,h]
-
 /-- Encode a completed logical budget step as the native driver's
     state-and-exception outcome. An error is not an unadmitted request. -/
 def budgetDriverOutcome (a : R × Option (Except E A)) :
@@ -344,7 +338,7 @@ theorem budgetDriverSampler_law (reply : X → Q → Compact.Sampler (Except E A
       | some next => Law.push (reply x q).law (fun a => (next,some a))
       | none => Law.dirac (r,none)) budgetDriverOutcome
   cases h : admit r q with
-  | none => simp [budgetDriverSampler,h,samplerPureLaw,Law.dirac_push,budgetDriverOutcome]
+  | none => simp [budgetDriverSampler,h,Compact.Sampler.pure_law_dirac,Law.dirac_push,budgetDriverOutcome]
   | some next =>
     simp only [budgetDriverSampler,h,Compact.Sampler.map_law_push,Law.push_comp]
     apply congrArg (Law.push (reply x q).law)
@@ -367,14 +361,14 @@ theorem concurrentSamplerStep_law (child : I → Protocol X Q A)
   | inl i =>
     cases h : admit s.1 i with
     | none =>
-      simp [concurrentSamplerStep,concurrentProtocol,concurrentStep,h,samplerPureLaw]
+      simp [concurrentSamplerStep,concurrentProtocol,concurrentStep,h,Compact.Sampler.pure_law_dirac]
     | some next =>
       simp [concurrentSamplerStep,concurrentProtocol,concurrentStep,h,
         Compact.Sampler.map_law_push,hi]
   | inr kq =>
     obtain ⟨k,q⟩ := kq
     cases h : s.2[k]? with
-    | none => simp [concurrentSamplerStep,concurrentProtocol,concurrentStep,h,samplerPureLaw]
+    | none => simp [concurrentSamplerStep,concurrentProtocol,concurrentStep,h,Compact.Sampler.pure_law_dirac]
     | some entry =>
       obtain ⟨i,t⟩ := entry
       simp [concurrentSamplerStep,concurrentProtocol,concurrentStep,h,Compact.Sampler.map_law_push,hs]
@@ -393,7 +387,7 @@ theorem concurrentSamplerView_law (child : I → Protocol X Q A)
       (concurrentProtocol child admit initial).view x analyst n :=
   viewSamplerProtocol_law (concurrentProtocol child admit initial) x
     (Compact.Sampler.pure (initial,[])) (concurrentSamplerStep child init step admit x)
-    (samplerPureLaw (initial,[]))
+    (Compact.Sampler.pure_law_dirac (initial,[]))
     (concurrentSamplerStep_law child init step hi hs admit initial x) analyst n
 
 /-- A lifted verified leaf is initialized by the original sampler; subsequent
@@ -402,7 +396,7 @@ theorem VerifiedMeasurement.reveal_samplerStep_law [Domain D] [Metric K] [Metric
     (m : VerifiedMeasurement D K A) (x : ValidInput m.inputDomain)
     (Q : Type) (a : A) (q : Q) :
     (Compact.Sampler.pure (a,a)).law = (m.reveal Q).protocol.step x a q :=
-  samplerPureLaw (a,a)
+  Compact.Sampler.pure_law_dirac (a,a)
 
 /-- The executable sampler interpretation of a lifted leaf has the same
     law as its typed interactive measurement, at every finite horizon. -/
@@ -431,6 +425,6 @@ theorem concurrentRevealSamplerView_law (reply : I → X → Compact.Sampler A)
   · intro i z
     rfl
   · intro i z a q
-    exact samplerPureLaw (a,a)
+    exact Compact.Sampler.pure_law_dirac (a,a)
 
 end OpenDP
