@@ -116,37 +116,13 @@ theorem uniformProposal_normalized (n : Nat) : (uniformProposal n).Normalized :=
 def uniformBelowRetry (n : Nat) (_hn : 0 < n) : Sampler (Fin n) :=
   retry (uniformProposal n) (uniformProposal_progress n)
 
-private theorem proposal_mass (n : Nat) :
-    ((n : ℝ≥0∞) * ((↑(blockSize (byteWidth n) / n : Nat) : ℝ≥0∞) *
-      (↑(blockSize (byteWidth n) : Nat) : ℝ≥0∞)⁻¹)) +
-      (uniformProposal n).law (.inr ()) = 1 := by
-  have h := uniformProposal_normalized n
-  change (∑' z, (uniformProposal n).law z) = 1 at h
-  rw [Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable] at h
-  simpa [uniformProposal_accept, tsum_fintype, Finset.sum_const, Finset.card_fin, nsmul_eq_mul] using h
-
 private theorem proposal_reject_lt (n : Nat) (hn : 0 < n) :
     (uniformProposal n).law (.inr ()) < 1 := by
-  let r := (uniformProposal n).law (.inr ())
-  let m := blockSize (byteWidth n)
-  let a := (n : ℝ≥0∞) * ((↑(m/n : Nat) : ℝ≥0∞) * (m : ℝ≥0∞)⁻¹)
-  have hr : r ≤ 1 := law_le_one _ _
-  have hp : a + r = 1 := proposal_mass n
-  have ha : a ≤ 1 := (le_self_add : a ≤ a+r).trans_eq hp
-  have ht : a ≠ ∞ := ne_top_of_le_ne_top (by simp) ha
-  have hrt : r ≠ ∞ := ne_top_of_le_ne_top (by simp) hr
-  have he := congrArg ENNReal.toReal hp
-  rw [ENNReal.toReal_add ht hrt, ENNReal.toReal_one] at he
-  have hm : 0 < m := hn.trans_le (byteWidth_bound n)
-  have hq : 0 < m/n := Nat.div_pos (byteWidth_bound n) hn
-  have hpos : 0 < a.toReal := by
-    dsimp only [a]
-    rw [ENNReal.toReal_mul, ENNReal.toReal_mul, ENNReal.toReal_inv,
-      ENNReal.toReal_natCast, ENNReal.toReal_natCast, ENNReal.toReal_natCast]
-    positivity
-  apply (ENNReal.toReal_lt_toReal hrt (by simp)).1
-  simp only [ENNReal.toReal_one]
-  linarith
+  apply retry_reject_lt _ (⟨0,hn⟩ : Fin n)
+  rw [uniformProposal_accept]
+  have hq : 0 < blockSize (byteWidth n)/n := Nat.div_pos (byteWidth_bound n) hn
+  exact pos_iff_ne_zero.mpr (mul_ne_zero (by exact_mod_cast Nat.ne_of_gt hq)
+    (ne_of_gt (ENNReal.inv_pos.mpr (by simp))))
 
 theorem uniformBelowRetry_normalized (n : Nat) (hn : 0 < n) : (uniformBelowRetry n hn).Normalized :=
   retry_normalized _ _ (uniformProposal_normalized _) (proposal_reject_lt n hn)
@@ -155,16 +131,10 @@ theorem uniformBelowRetry_law (n : Nat) (hn : 0 < n) (a : Fin n) :
     (uniformBelowRetry n hn).law a = (n : ℝ≥0∞)⁻¹ := by
   let p := uniformBelowRetry n hn
   have he (b : Fin n) : p.law b = p.law a := by
-    have ha := retry_law (uniformProposal n) (uniformProposal_progress n)
-      (proposal_reject_lt n hn) a
-    have hb := retry_law (uniformProposal n) (uniformProposal_progress n)
-      (proposal_reject_lt n hn) b
-    rw [uniformProposal_accept] at ha hb
-    change (p.law a).toReal = _ at ha
-    change (p.law b).toReal = _ at hb
-    have hfa : p.law a ≠ ∞ := ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-    have hfb : p.law b ≠ ∞ := ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-    rw [← ENNReal.ofReal_toReal hfb, hb.trans ha.symm, ENNReal.ofReal_toReal hfa]
+    change (retry (uniformProposal n) (uniformProposal_progress n)).law b =
+      (retry (uniformProposal n) (uniformProposal_progress n)).law a
+    rw [retry_law_ennreal _ _ (proposal_reject_lt n hn),
+      retry_law_ennreal _ _ (proposal_reject_lt n hn),uniformProposal_accept,uniformProposal_accept]
   have hnorm := uniformBelowRetry_normalized n hn
   change (∑' b, p.law b) = 1 at hnorm
   simp only [he, tsum_fintype, Finset.sum_const, Finset.card_fin, nsmul_eq_mul] at hnorm
