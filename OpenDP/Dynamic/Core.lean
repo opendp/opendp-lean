@@ -43,6 +43,14 @@ def DomainKey.accepts (k : DomainKey) (d : k.spec.D)
 def SpaceKey.accepts (k : SpaceKey) (d : k.D) (x : @Domain.Carrier k.D k.domainInst) : Bool :=
   k.domain.accepts d x
 
+/-- The executable membership decision checks the very proposition used
+    by the typed framework, including the declared foreign membership test. -/
+theorem SpaceKey.accepts_sound (k : SpaceKey) (d : k.D)
+    (x : @Domain.Carrier k.D k.domainInst) (h : k.accepts d x = true) :
+    @Domain.member k.D k.domainInst d x := by
+  exact @of_decide_eq_true _ (k.domain.spec.memberDecidable d x) h
+
+
 /-- The type indices carry the selected instances, including when a
     concrete space key is only known at runtime. Keep this dispatch local. -/
 local instance (k : SpaceKey) : Domain k.D := k.domainInst
@@ -256,9 +264,21 @@ def SpaceKey.mismatch (a b : SpaceKey) : Error :=
 /-- After the type keys have matched, check the actual descriptors.
     Foreign descriptors are compared by identity, not by a proof of equality. -/
 @[no_expose] def SpaceKey.checkDescriptors (k : SpaceKey) (d₁ d₂ : k.D) (m₁ m₂ : k.M) :
-    Except Error Unit := do
-  if !k.sameDomain d₁ d₂ then throw .domainMismatch
-  if !k.sameMetric m₁ m₂ then throw .metricMismatch
+    Except Error Unit :=
+  if !k.sameDomain d₁ d₂ then .error .domainMismatch
+  else if !k.sameMetric m₁ m₂ then .error .metricMismatch
+  else .ok ()
+
+/-- The actual dynamic compatibility check establishes typed descriptor
+    equality for built-ins, without adding a second executable check. -/
+theorem SpaceKey.checkDescriptors_sound (k : SpaceKey)
+    (hd : k.domain ≠ .host) (hm : k.metric ≠ .host)
+    (d₁ d₂ : k.D) (m₁ m₂ : k.M)
+    (h : k.checkDescriptors d₁ d₂ m₁ m₂ = .ok ()) :
+    d₁ = d₂ ∧ m₁ = m₂ := by
+  cases hD : k.sameDomain d₁ d₂ <;> cases hM : k.sameMetric m₁ m₂ <;>
+    simp [SpaceKey.checkDescriptors,hD,hM] at h
+  exact ⟨k.sameDomain_sound hd d₁ d₂ hD,k.sameMetric_sound hm m₁ m₂ hM⟩
 
 @[no_expose] def Packed.chain (p q : Packed) : Except Error Packed :=
   if h : p.output = q.input then do

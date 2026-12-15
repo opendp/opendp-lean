@@ -491,6 +491,23 @@ abbrev SpaceKey.spaceInst (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.m
 
 def SpaceKey.sameDomain (k : SpaceKey) : k.D → k.D → Bool := k.domain.spec.same
 def SpaceKey.sameMetric (k : SpaceKey) : k.M → k.M → Bool := k.metric.spec.same
+
+/-- Built-in descriptor comparisons are decidable equality. Foreign identity
+    comparison deliberately carries no equality claim about callbacks. -/
+theorem SpaceKey.sameDomain_sound (k : SpaceKey) (hn : k.domain ≠ .host)
+    (a b : k.D) (h : k.sameDomain a b = true) : a = b := by
+  rcases k with ⟨d,m⟩
+  cases d <;> first
+    | exact False.elim (hn rfl)
+    | exact of_decide_eq_true h
+
+theorem SpaceKey.sameMetric_sound (k : SpaceKey) (hn : k.metric ≠ .host)
+    (a b : k.M) (h : k.sameMetric a b = true) : a = b := by
+  rcases k with ⟨d,m⟩
+  cases m <;> first
+    | exact False.elim (hn rfl)
+    | exact of_decide_eq_true h
+
 abbrev SpaceKey.code (k : SpaceKey) : Code := k.domain.spec.code
 abbrev SpaceKey.distance (k : SpaceKey) : Code := k.metric.spec.distance
 
