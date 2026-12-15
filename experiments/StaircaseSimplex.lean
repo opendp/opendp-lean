@@ -238,4 +238,85 @@ theorem simplex_sorted_endpoints {n : Nat} (p : Fin n → UniformPrefix)
   exact ⟨simplex_sort_of_mono (fun i => (p i).lower) σ (fun _ _ hij => (h _ _ hij).1),
     simplex_sort_of_mono (fun i => (p i).upper) σ (fun _ _ hij => (h _ _ hij).2)⟩
 
+/-- Any sufficiently narrow rational enclosure determines the rounding of
+    a point outside the rounding boundaries.  The source of the enclosure
+    is irrelevant. -/
+theorem simplex_interval_eventual (fmt : ReleaseFormat) (y : ℝ)
+    (hy : y ∉ releaseBoundary fmt) :
+    ∃ e : ℝ, 0 < e ∧ ∀ lo hi : Rat,
+      (lo : ℝ) ≤ y → y ≤ (hi : ℝ) → (hi : ℝ)-(lo : ℝ) < e →
+      roundReleaseInterval fmt lo hi ≠ none := by
+  obtain ⟨l,u,hl,hu,he⟩ := releaseReal_local fmt y hy
+  let e := min (y-l) (u-y)
+  refine ⟨e,lt_min (sub_pos.mpr hl) (sub_pos.mpr hu),?_⟩
+  intro lo hi hlo hhi hw
+  have hleft : l ≤ (lo : ℝ) := by
+    have h := min_le_left (y-l) (u-y)
+    change (hi : ℝ)-(lo : ℝ) < min (y-l) (u-y) at hw
+    linarith
+  have hright : (hi : ℝ) ≤ u := by
+    have h := min_le_right (y-l) (u-y)
+    change (hi : ℝ)-(lo : ℝ) < min (y-l) (u-y) at hw
+    linarith
+  have heq : releaseReal fmt (lo : ℝ) = releaseReal fmt (hi : ℝ) :=
+    le_antisymm (releaseReal_mono fmt (hlo.trans hhi))
+      ((releaseReal_mono fmt hright).trans (he.symm.le.trans (releaseReal_mono fmt hleft)))
+  have hword := roundRelease_eq_of_real_eq fmt lo hi heq
+  simp [roundReleaseInterval,hword]
+
+/-- A spacing enclosure has width equal to the sum of the two input
+    interval widths. The same estimate applies when both uniforms lie
+    in the same prefix cell. -/
+theorem simplex_spacing_width (p q : UniformPrefix) :
+    (((q.upper-p.lower : Rat) : ℝ)-((q.lower-p.upper : Rat) : ℝ)) =
+      ((p.upper : ℝ)-(p.lower : ℝ)) + ((q.upper : ℝ)-(q.lower : ℝ)) := by
+  push_cast
+  ring
+
+theorem simplex_spacing_eventual (fmt : ReleaseFormat) (location scale : Rat)
+    (u v : ℝ)
+    (hy : (location : ℝ)+(scale : ℝ)*(v-u) ∉ releaseBoundary fmt) :
+    ∃ d : Nat, ∀ p q : UniformPrefix, p.contains u → q.contains v →
+      d ≤ p.length → d ≤ q.length →
+      simplexRoundSpacing fmt location scale (q.lower-p.upper,q.upper-p.lower) ≠ none := by
+  obtain ⟨e,he,hdecide⟩ := simplex_interval_eventual fmt _ hy
+  let tol := e/(2*(|(scale : ℝ)|+1))
+  have ht : 0 < tol := div_pos he (by positivity)
+  obtain ⟨d,hd⟩ := prefix_width_eventually tol ht
+  refine ⟨d,fun p q hp hq hdp hdq => ?_⟩
+  obtain ⟨hpl,hpu⟩ := (p.contains_bounds u).mp hp
+  obtain ⟨hql,hqu⟩ := (q.contains_bounds v).mp hq
+  have hl : (q.lower : ℝ)-(p.upper : ℝ) ≤ v-u := by linarith
+  have hh : v-u ≤ (q.upper : ℝ)-(p.lower : ℝ) := by linarith
+  have hwidth : (q.upper : ℝ)-(p.lower : ℝ) -
+      ((q.lower : ℝ)-(p.upper : ℝ)) < 2*tol := by
+    have hp' := hd p hdp
+    have hq' := hd q hdq
+    linarith
+  have hprod : |(scale : ℝ)| * (2*tol) < e := by
+    have heq : tol*(2*(|(scale : ℝ)|+1)) = e := div_mul_cancel₀ _ (by positivity)
+    nlinarith
+  unfold simplexRoundSpacing
+  apply hdecide
+  · push_cast
+    by_cases hs : 0 ≤ (scale : ℝ)
+    · exact (min_le_left _ _).trans (add_le_add_right (mul_le_mul_of_nonneg_left hl hs) _)
+    · exact (min_le_right _ _).trans (add_le_add_right (mul_le_mul_of_nonpos_left hh (le_of_not_ge hs)) _)
+  · push_cast
+    by_cases hs : 0 ≤ (scale : ℝ)
+    · exact (add_le_add_right (mul_le_mul_of_nonneg_left hh hs) _).trans (le_max_right _ _)
+    · exact (add_le_add_right (mul_le_mul_of_nonpos_left hl (le_of_not_ge hs)) _).trans (le_max_left _ _)
+  · push_cast
+    by_cases hs : 0 ≤ (scale : ℝ)
+    · have hle := add_le_add_right (mul_le_mul_of_nonneg_left (hl.trans hh) hs) (location : ℝ)
+      rw [max_eq_right hle,min_eq_left hle]
+      have hm := mul_le_mul_of_nonneg_left hwidth.le hs
+      rw [abs_of_nonneg hs] at hprod
+      linarith
+    · have hle := add_le_add_right (mul_le_mul_of_nonpos_left (hl.trans hh) (le_of_not_ge hs)) (location : ℝ)
+      rw [max_eq_left hle,min_eq_right hle]
+      have hm := mul_le_mul_of_nonneg_left hwidth.le (show 0 ≤ -(scale : ℝ) by linarith)
+      rw [abs_of_neg (lt_of_not_ge hs)] at hprod
+      linarith
+
 end OpenDP.Compact.Sampler
