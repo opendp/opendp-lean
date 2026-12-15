@@ -73,6 +73,20 @@ jobs:
             ${{ steps.keys.outputs.native-prefix }}
             ${{ steps.keys.outputs.proof-prefix }}
 
+      - name: Profile restored dependency artifacts
+        run: |
+          if [[ -d .lake/packages ]]; then
+            du -h -d 1 .lake/packages | sort -hr
+            du -h -d 1 .lake/packages/mathlib | sort -hr
+            du -h -d 2 .lake/packages/mathlib/.lake/build | sort -hr | head -n 40 || true
+            find .lake/packages -type f -printf '%f %s\n' |
+              awk '{n=split($1,a,"."); ext=(n>1?a[n]:"other"); bytes[ext]+=$2; count[ext]++}
+                   END {for (ext in bytes) printf "%12.1f MiB %8d %s\n",bytes[ext]/1048576,count[ext],ext}' |
+              sort -nr | head -n 40
+            find .lake/packages -type f -name '*.json' -printf '%s %p\n' |
+              sort -nr | sed -n '1,20p'
+          fi
+
       - name: Prepare proof dependencies
         if: steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != steps.keys.outputs.proof
         run: |
