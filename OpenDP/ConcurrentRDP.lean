@@ -166,6 +166,67 @@ theorem makeConcurrentRDPPrivacyFilter_strong (domain : D) (metric : K)
     simpa using hm.2.2 _ (Model.toEReal_eq_coe_toReal_of_isFinite _ (hfinite j.val.1)).le
   · simp [exactRDPFilterMap,hcov] at hg
 
+/-- Compose typed children using only their public privacy maps. An absent
+    map is represented by the empty guarantee, which has no RDP table. -/
+noncomputable def makeConcurrentRDPFamilyFilter (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) (delta : Rat)
+    (hd0 : 0 ≤ delta) (hd : delta < 1) (hsize : 0 < orders.size)
+    (family : I → InteractiveMeasurement D K Q A)
+    (hspace : ∀ i, (family i).inputDomain = domain ∧ (family i).inputMetric = metric)
+    (hstrong : ∀ i, (family i).StrongRenyiCost orders) (fallback : A)
+    (hinit : ∀ reverse t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
+      t.fits caps delta = true) :
+    InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) :=
+  makeConcurrentRDPPrivacyFilter domain metric hc dIn covers hcover orders caps delta hd0 hd hsize
+    (fun i => (family i).protocolOn domain (hspace i).1) fallback
+    (fun i => ((family i).map dIn).getD (PrivacyGuarantee.symmetric {})) hinit
+    (by
+      intro x y hxy i t reverse ht hfit
+      let m := family i
+      have hdom : m.inputDomain = domain := (hspace i).1
+      have hmet : m.inputMetric = metric := (hspace i).2
+      have hcert := hstrong i
+      change (if reverse then ((m.map dIn).getD (PrivacyGuarantee.symmetric {})).withPureZCDP.reverse
+        else ((m.map dIn).getD (PrivacyGuarantee.symmetric {})).withPureZCDP.forward).mixtureTable orders = some t at ht
+      change (m.protocolOn domain hdom).StrongRenyiTable
+        (if reverse then y else x) (if reverse then x else y) t
+      cases hg : m.map dIn with
+      | none =>
+        cases reverse <;> simp [hg,PrivacyGuarantee.symmetric,PrivacyGuarantee.withPureZCDP,
+          DirectionalGuarantee.pureBound,DirectionalGuarantee.mixtureTable,
+          DirectionalGuarantee.compositionRenyi,DirectionalGuarantee.exactRenyi,
+          DirectionalGuarantee.zCDPBound,intersectOptionalRenyi] at ht
+      | some g =>
+        have htable : (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders = some t := by
+          simpa [hg] using ht
+        have hdelta := ((t.fits_mixture_coordinate caps delta hfit ⟨0,hsize⟩).1.2).trans_lt hd
+        have hfinite (j : Fin orders.size) := (t.fits_mixture_coordinate caps delta hfit j).2.1
+        subst domain
+        subst metric
+        exact hcert x y dIn g t reverse hxy hg htable hdelta hfinite)
+
+theorem makeConcurrentRDPFamilyFilter_strong (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) (delta : Rat)
+    (hd0 : 0 ≤ delta) (hd : delta < 1) (hsize : 0 < orders.size)
+    (family : I → InteractiveMeasurement D K Q A)
+    (hspace : ∀ i, (family i).inputDomain = domain ∧ (family i).inputMetric = metric)
+    (hstrong : ∀ i, (family i).StrongRenyiCost orders) (fallback : A)
+    (hinit : ∀ reverse t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
+      t.fits caps delta = true) :
+    (makeConcurrentRDPFamilyFilter domain metric hc dIn covers hcover orders caps delta hd0 hd hsize
+      family hspace hstrong fallback hinit).StrongRenyiCost orders := by
+  unfold makeConcurrentRDPFamilyFilter
+  exact makeConcurrentRDPPrivacyFilter_strong domain metric hc dIn covers hcover
+    orders caps delta hd0 hd hsize _ _ _ _ _
+
 end
 
 end OpenDP
