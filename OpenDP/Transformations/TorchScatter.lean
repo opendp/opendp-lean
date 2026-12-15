@@ -199,4 +199,22 @@ theorem momentWithinGramExact_energy_le {A : Type} {p : Nat} (f : A → Fin p �
   exact (momentModeGram_energy_le w z hw).trans
     ((sq_le_sq₀ (momentModeTrace_nonneg w z hw) hC).mpr hz)
 
+/-- Centered Gram replacement reuses the PSD inner-product bound.
+    Units need not have equal occupancy counts. -/
+theorem momentWithinGramExact_replacement_le {A : Type} {p : Nat}
+    (f : A → Fin p → Rat) (xs ys : List A) (C : Rat) (hC : 0 ≤ C)
+    (hx : (∑ i : Fin xs.length, ∑ a : Fin p, (f xs[i.val] a)^2) ≤ C)
+    (hy : (∑ i : Fin ys.length, ∑ a : Fin p, (f ys[i.val] a)^2) ≤ C) :
+    (∑ a, ∑ b, (momentWithinGramExact f xs a b -
+      momentWithinGramExact f ys a b)^2) ≤ 2*C^2 := by
+  have h1 := momentWithinGramExact_energy_le f xs C hC hx
+  have h2 := momentWithinGramExact_energy_le f ys C hC hy
+  have hinner : 0 ≤ ∑ a, ∑ b,
+      momentWithinGramExact f xs a b * momentWithinGramExact f ys a b := by
+    simp only [momentWithinGramExact_eq_mode]
+    apply momentModeGram_inner_nonneg <;> intro i <;> norm_num
+  simp only [sub_sq,mul_assoc,Finset.sum_sub_distrib,Finset.sum_add_distrib,
+    ← Finset.mul_sum]
+  linarith only [h1,h2,hinner]
+
 end OpenDP
