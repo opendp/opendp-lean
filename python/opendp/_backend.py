@@ -1529,13 +1529,96 @@ def make_moments(input_domain, input_metric=None, *, requests):
     return _construct(Transformation, "make_moments", input_domain, input_metric, packed._h)
 
 
-def _compile_moment_views(input_domain, input_metric=None, *, consumers):
-    """Compile identical physical requests once, on a common preprocessed space.
+@dataclass(frozen=True)
+class _MomentView:
+    """Public linear view of the one encoded release."""
+    segments: tuple
+    size: int
 
-    Return the joint transformation and public request-order slices for each
-    named consumer. Sharing is bit-exact on the native request encoding, not
-    on algebraic equivalence. The views must be applied after noise, never
-    to a private unnoised release.
+    def __call__(self, release):
+        return [v if ratio == 1 else v * float(ratio)
+                for span, ratio in self.segments for v in release[span]]
+
+    def adjoint(self, coefficients):
+        """Exact transpose on public rational contrasts in the ideal codec."""
+        coefficients = tuple(map(Fraction, coefficients))
+        if len(coefficients) != sum(s.stop - s.start for s, _ in self.segments):
+            raise ValueError("Incorrect moment contrast width")
+        result = [Fraction(0)] * self.size
+        j = 0
+        for span, ratio in self.segments:
+            for i in range(span.start, span.stop):
+                result[i] += ratio * coefficients[j]
+                j += 1
+        return result
+
+
+def _exact_fused_scale(scales):
+    """Return the exact binary64 square root of the sum of squared scales."""
+    q = sum((Fraction(s)**2 for s in scales), Fraction(0))
+    n, d = math.isqrt(q.numerator), math.isqrt(q.denominator)
+    if n*n != q.numerator or d*d != q.denominator:
+        return None
+    try:
+        return _exact_f64(Fraction(n, d))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _fuse_moment_products(unique):
+    """Fuse only ordinary, ordered full products with exact scale geometry.
+
+    Return the compiled requests, their native layout requests, and each
+    original request's logical segments (layout index, ideal decoder scale).
+    Compact Gram, trace, polynomial and structured requests stay intact.
+    """
+    products = {}
+    logical = {}
+    opaque = []
+    for key in sorted(unique):
+        args = unique[key]
+        if key[0] == 0:
+            scales = _decode(args[1])
+            _, lengths, indices, kinds, *_ = key[1:]
+            if scales and not any(kinds) and all(s and math.isfinite(s) for s in scales):
+                start = 0
+                logical[key] = [None] * len(scales)
+                for j, (scale, length) in enumerate(zip(scales, lengths, strict=True)):
+                    fields = indices[start:start + length]
+                    start += length
+                    products.setdefault(fields, []).append((key, j, scale))
+                continue
+        opaque.append(key)
+
+    blocks = []
+    for fields, entries in products.items():
+        fused = _exact_fused_scale([s for _, _, s in entries]) if len(entries) > 1 else None
+        if fused is not None:
+            slot = len(blocks)
+            blocks.append((fused, fields))
+            for key, j, s in entries:
+                logical[key][j] = (slot, Fraction(s) / Fraction(fused))
+        else:
+            for key, j, s in entries:
+                logical[key][j] = (len(blocks), Fraction(1))
+                blocks.append((s, fields))
+
+    physical = [_field_moment_request(blocks)] if blocks else []
+    layout = [_field_moment_request([block]) for block in blocks]
+    for key in opaque:
+        logical[key] = [(len(layout), Fraction(1))]
+        layout.append(unique[key])
+        physical.append(unique[key])
+    return physical, layout, logical
+
+
+def _compile_moment_views(input_domain, input_metric=None, *, consumers):
+    """Compile shared moments on a common preprocessed space.
+
+    Deduplicate identical native encodings, then fuse compatible full
+    products. Return one transformation and public linear consumer views.
+    Apply views only after the common noise release. The adjoints describe
+    ideal encoded Gaussian noise, not exact finite-precision noise laws.
     """
     space = _space(input_domain, input_metric)
     unique = {}
@@ -1549,19 +1632,23 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
             unique.setdefault(key, args)
             keys.append(key)
         uses[name] = keys
-    ordered = sorted(unique)
-    packed = _pack_moment_requests(unique[k] for k in ordered)
+    physical, layout, logical = _fuse_moment_products(unique)
+    packed = _pack_moment_requests(physical)
     transform = _construct(Transformation, "make_moments", space, None, packed._h)
-    widths = _decode(_Value(_call("moment_request_widths", space._h, packed._h)))
-    spans = {}
+    layout_packed = _pack_moment_requests(layout)
+    widths = _decode(_Value(_call("moment_request_widths", space._h, layout_packed._h)))
+    if len(widths) != len(layout):
+        raise OpenDPException("MomentLayout", "unexpected number of native moment spans")
+    spans = []
     offset = 0
-    for key, width in zip(ordered, widths, strict=True):
+    for width in widths:
         end = offset + width
-        spans[key] = slice(offset, end)
+        spans.append(slice(offset, end))
         offset = end
     if offset != transform.output_domain.size:
         raise OpenDPException("MomentLayout", "moment request layout does not match native output")
-    return transform, {name: tuple(spans[k] for k in keys) for name, keys in uses.items()}
+    return transform, {name: _MomentView(tuple((spans[i], ratio)
+        for k in keys for i, ratio in logical[k]), offset) for name, keys in uses.items()}
 
 
 def then_moments(*, requests):

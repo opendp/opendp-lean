@@ -1430,13 +1430,26 @@ assert shared(data) == reordered(data)
 assert shared.map(1) == joint.map(1)
 assert shared.output_domain.size == 5
 def decode_views(release):
-    return {name: [v for span in spans for v in release[span]]
-            for name, spans in views.items()}
+    return {name: view(release) for name, view in views.items()}
 assert decode_views(shared(data)) == {"first": [1., 4., 0., -1., 1.], "second": [4., 0., 1.]}
 measurement = (shared >> dp.m.then_gaussian(scale=4.)).postprocess(decode_views)
 released = measurement(data)
 assert released["first"][1:3] == released["second"][:2]
 assert released["first"][0] == released["second"][2]
+# Exact 3-4-5 precision fusion, while unrelated nonrepresentable scales
+# remain independent. The logical adjoint preserves the ideal covariance.
+a = {"blocks": [(3., (0,)), (1., (1,))]}
+b = {"blocks": [(4., (0,)), (1., (1,))]}
+fused, fv = _compile_moment_views(domain, dp.symmetric_distance(),
+    consumers={"a": [a], "b": [b]})
+encoded = fused([[[.5], [-1.]]])
+assert encoded == [2.5, -1., -1.]
+assert fv["a"](encoded) == [1.5, -1.]
+assert fv["b"](encoded) == [2., -1.]
+assert fv["a"].adjoint([1, 0]) == [Fraction(3, 5), 0, 0]
+assert fv["b"].adjoint([1, 0]) == [Fraction(4, 5), 0, 0]
+assert fused.output_domain.size == 3
+assert fused.map(1) < Fraction(521, 100)
 # The omitted between-unit mode completes the energy certificate without
 # appearing in the release or being charged as a separate transformation.
 selected = dp.t.make_moments(domain, dp.symmetric_distance(),
