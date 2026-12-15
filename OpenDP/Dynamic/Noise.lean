@@ -244,10 +244,15 @@ def ffiMakeGaussianThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :
     Option PackedMeasurement :=
   ffiMakeThreshold true s bits t
 
-/-- Selection uses an explicit algorithm, independent of privacy reporting. -/
-@[export odp_lean_make_noisy_max]
-def ffiMakeNoisyMax (s : PackedSpace) (bits : UInt64) (negate algorithm : UInt8) :
-    Option PackedMeasurement := do
+/-- Max and top-k differ only in the number of selected indices and the
+    final release carrier. Keep the postprocessing on the verified leaf. -/
+@[no_expose] def packSelection (space : SpaceKey) (single : Bool)
+    (m : space.VerifiedMeas (List Nat)) : PackedMeasurement :=
+  if single then packMeasurement space .nat (m.postprocess (fun xs => xs.headD 0))
+  else packMeasurement space .natList m
+
+@[no_expose] def makeSelection (s : PackedSpace) (bits : UInt64) (k : Nat)
+    (negate algorithm : UInt8) (single : Bool) : Option PackedMeasurement := do
   let scale := Float.ofBits bits
   let neg := negate != 0
   let alg ← match algorithm with
@@ -256,50 +261,29 @@ def ffiMakeNoisyMax (s : PackedSpace) (bits : UInt64) (negate algorithm : UInt8)
     | _ => none
   match s with
   | ⟨⟨.intList,.lInf q b⟩,d,m,_⟩ =>
-    let some p := makeNoisyMaxFloatDistance d m scale neg alg
-      | none
-    return packMeasurement ⟨.intList,.lInf q b⟩ .nat p
+    (makeNoisyTopKFloatDistance d m scale k neg alg).map
+      (packSelection ⟨.intList,.lInf q b⟩ single)
   | ⟨⟨.natList,.lInf q b⟩,d,m,_⟩ =>
-    let some p := makeNatNoisyMaxFloatDistance d m scale neg alg
-      | none
-    return packMeasurement ⟨.natList,.lInf q b⟩ .nat p
+    (makeNatNoisyTopKFloatDistance d m scale k neg alg).map
+      (packSelection ⟨.natList,.lInf q b⟩ single)
   | ⟨⟨.f64Array,.lInf q b⟩,d,m,_⟩ =>
-    let some p := makeFloatArrayNoisyMax d m scale neg alg
-      | none
-    return packMeasurement ⟨.f64Array,.lInf q b⟩ .nat p
+    (makeFloatArrayNoisyTopK d m scale k neg alg).map
+      (packSelection ⟨.f64Array,.lInf q b⟩ single)
   | ⟨⟨.f32List,.lInf q b⟩,d,m,_⟩ =>
-    let some p := makeFloat32NoisyMax d m scale neg alg
-      | none
-    return packMeasurement ⟨.f32List,.lInf q b⟩ .nat p
+    (makeFloat32NoisyTopK d m scale k neg alg).map
+      (packSelection ⟨.f32List,.lInf q b⟩ single)
   | _ => none
+
+/-- Selection uses an explicit algorithm, independent of privacy reporting. -/
+@[export odp_lean_make_noisy_max]
+def ffiMakeNoisyMax (s : PackedSpace) (bits : UInt64) (negate algorithm : UInt8) :
+    Option PackedMeasurement :=
+  makeSelection s bits 1 negate algorithm true
 
 /-- Peeling retains the original indices of selected candidates. -/
 @[export odp_lean_make_noisy_top_k]
 def ffiMakeNoisyTopK (s : PackedSpace) (bits k : UInt64) (negate algorithm : UInt8) :
-    Option PackedMeasurement := do
-  let scale := Float.ofBits bits
-  let neg := negate != 0
-  let alg ← match algorithm with
-    | 0 => some SelectionAlgorithm.exponential
-    | 1 => some SelectionAlgorithm.permuteAndFlip
-    | _ => none
-  match s with
-  | ⟨⟨.intList,.lInf q b⟩,d,m,_⟩ =>
-    let some p := makeNoisyTopKFloatDistance d m scale k.toNat neg alg
-      | none
-    return packMeasurement ⟨.intList,.lInf q b⟩ .natList p
-  | ⟨⟨.natList,.lInf q b⟩,d,m,_⟩ =>
-    let some p := makeNatNoisyTopKFloatDistance d m scale k.toNat neg alg
-      | none
-    return packMeasurement ⟨.natList,.lInf q b⟩ .natList p
-  | ⟨⟨.f64Array,.lInf q b⟩,d,m,_⟩ =>
-    let some p := makeFloatArrayNoisyTopK d m scale k.toNat neg alg
-      | none
-    return packMeasurement ⟨.f64Array,.lInf q b⟩ .natList p
-  | ⟨⟨.f32List,.lInf q b⟩,d,m,_⟩ =>
-    let some p := makeFloat32NoisyTopK d m scale k.toNat neg alg
-      | none
-    return packMeasurement ⟨.f32List,.lInf q b⟩ .natList p
-  | _ => none
+    Option PackedMeasurement :=
+  makeSelection s bits k.toNat negate algorithm false
 
 end OpenDP.Dynamic
