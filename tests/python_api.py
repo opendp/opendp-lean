@@ -73,6 +73,18 @@ assert not pure.allows_zcdp(0.125)
 assert mixed.allows(0.5, 0.) and mixed.allows_zcdp(0.125)
 assert not changed.allows(0.5, 0.) and changed.allows_zcdp(0.125)
 assert not empty.with_approx_dp(Fraction(1, 2) + Fraction(1, 2**60), 0.).allows(0.5, 0.)
+# A mixed float/integer comparison must not round the original query.
+# NumPy is optional for the adapter.
+try:
+    import numpy as np
+except ImportError:
+    pass
+else:
+    e = np.int64(2**53 + 3)
+    assert empty.with_approx_dp(float(e), 0.).delta(e) > 0.
+    a = np.int64(2**53 + 1)
+    curve = empty.with_renyiDP(lambda orders: [a] * len(orders))
+    assert not curve.allows(dp.PrivacyBudget(renyiDP=(2., float(a), 0.)))
 # Exact binary64 slack must survive both budget checking and inversion.
 tiny = 2.**-100
 bound = empty.with_approx_dp(1., tiny)

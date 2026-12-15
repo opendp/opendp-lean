@@ -1141,6 +1141,19 @@ theorem DirectionalGuarantee.renyiEpsilonBatch_sound (g : DirectionalGuarantee) 
 def DirectionalGuarantee.epsilonBatch (g : DirectionalGuarantee) : Curve :=
   tighterBatch g.directEpsilonBatch g.renyiEpsilonBatch
 
+/-- Successful inversion uses only finite, nonpositive log budgets. -/
+theorem DirectionalGuarantee.epsilonBatch_valid (g : DirectionalGuarantee)
+    (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (hy : g.epsilonBatch xs = some ys) : xs.all validLogDelta = true := by
+  unfold DirectionalGuarantee.epsilonBatch tighterBatch at hy
+  cases hd : g.directEpsilonBatch xs with
+  | none => simp [hd] at hy
+  | some ds =>
+    unfold DirectionalGuarantee.directEpsilonBatch directReportingBatch at hd
+    split at hd
+    · assumption
+    · simp at hd
+
 theorem DirectionalGuarantee.epsilonBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
@@ -1245,7 +1258,7 @@ theorem PrivacyGuarantee.epsilonBatch_sound (g : PrivacyGuarantee) (p q : Law A)
 
 /-- Reuse certified reporting for positive approximate-DP budgets, without
     rounding the requested probability to binary64. -/
-private theorem LogDeltaHolds.zero_bound (eps : Rat) (p q : Law A)
+theorem LogDeltaHolds.zero_bound (eps : Rat) (p q : Law A)
     (h : LogDeltaHolds eps (Model.negInf FloatFormat.binary64) p q) (event : A → Bool) :
     p.mass event ≤ ENNReal.ofReal (Real.exp (eps : ℝ))*q.mass event := by
   have hconst : Filter.Tendsto (fun _ : ℝ => ENNReal.ofReal (Real.exp (eps : ℝ))*q.mass event)

@@ -9,7 +9,7 @@ from fractions import Fraction
 from importlib.util import module_from_spec, spec_from_file_location
 from itertools import count
 from contextlib import contextmanager
-from numbers import Real
+from numbers import Integral, Real
 from operator import index
 from pathlib import Path
 import ctypes as c
@@ -1131,6 +1131,8 @@ class PrivacyGuarantee:
                 return None
             result = [0.] * len(xs)
             for i, y in zip(order, ys):
+                if isinstance(y, Integral):
+                    y = int(y)
                 v = float(y)
                 if v < y:
                     v = math.nextafter(v, math.inf)
@@ -1199,6 +1201,8 @@ class PrivacyGuarantee:
         scalar = isinstance(xs, Real)
         values = []
         for x in [xs] if scalar else xs:
+            if isinstance(x, Integral):
+                x = int(x)
             value = float(x)
             # Round query parameters toward a stricter privacy requirement.
             # A beta query instead needs an upper bound on type-I error.
