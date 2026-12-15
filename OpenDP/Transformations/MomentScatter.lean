@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Transformations.MomentBlocks
+public import OpenDP.Transformations.CompactGram
 public import Mathlib.Algebra.Order.BigOperators.Ring.Finset
 
 @[expose] public section
@@ -987,6 +987,48 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
     else none
   else none
 
+/-- Selected entries of one symmetric matrix in global upper-triangle order.
+    Scaling after polynomial evaluation avoids requiring scaled coefficients
+    to be exactly representable as binary64. -/
+def momentCompactScatterTerms {I : Type} {p : Nat}
+    (polynomial : Fin p → Fin p → MomentCoordinate I)
+    (selected : Fin p → Fin p → Bool) (off : Float) : List (MomentCoordinate I) :=
+  (triangularTerms
+    (fun i => if selected i i then [polynomial i i] else [])
+    (fun i j => if selected i j then [.scale (polynomial i j) off] else [])
+    (List.ofFn (fun i : Fin p => i))).flatMap id
+
+theorem momentCompactScatterTerms_energy_le {I : Type} {p : Nat}
+    (polynomial : Fin p → Fin p → MomentCoordinate I)
+    (selected : Fin p → Fin p → Bool) (off : Float)
+    (contrast : MomentCoordinate I → Rat) (s : Rat)
+    (hs : s^2 ≤ 2)
+    (hscale : ∀ t, contrast (.scale t off) = contrast t*s)
+    (hsym : ∀ i j, contrast (polynomial i j) = contrast (polynomial j i)) :
+    ((momentCompactScatterTerms polynomial selected off).map
+      (fun t => (contrast t)^2)).sum ≤ ∑ i, ∑ j, (contrast (polynomial i j))^2 := by
+  unfold momentCompactScatterTerms
+  rw [momentFlatMap_sum]
+  let energy (ts : List (MomentCoordinate I)) := (ts.map (fun t => (contrast t)^2)).sum
+  have h := triangularEnergy_le
+    (fun i => if selected i i then [polynomial i i] else [])
+    (fun i j => if selected i j then [.scale (polynomial i j) off] else [])
+    energy (fun i j => (contrast (polynomial i j))^2)
+    (List.ofFn (fun i : Fin p => i))
+    (fun i j => by rw [hsym i j])
+    (fun i => by
+      unfold energy
+      split <;> simp [sq_nonneg])
+    (fun i j => by
+      unfold energy
+      split
+      · simp only [List.map_cons,List.map_nil,List.sum_cons,List.sum_nil,add_zero,hscale,mul_pow]
+        have h := mul_le_mul_of_nonneg_left hs (sq_nonneg (contrast (polynomial i j)))
+        linarith only [h]
+      · simp only [List.map_nil,List.sum_nil]
+        positivity)
+  simpa only [energy,id_eq,List.map_ofFn,List.sum_ofFn,Function.comp_def] using h
+
 /-- Compile blocks of one shared-channel Gram. The ordered channel
     pairs are enumerated once, so selection cannot duplicate a block.
     Cross-channel entries retain the PSD sensitivity certificate. -/
@@ -995,7 +1037,8 @@ def certifyChannelGram? (d : MomentFieldDomain) {m s n p : Nat}
     (hp : ∀ i, (d.fields[(fields i).val]'(fields i).isLt).width = p)
     (scales : Fin (m*m) → Fin n → Fin n → Float)
     (w : Fin s → Rat) (u : Fin m → Fin s → Fin n → Rat)
-    (c : Rat) (selected : Fin (m*m) → Bool := fun _ => true) :
+    (c : Rat) (selected : Fin (m*m) → Bool := fun _ => true)
+    (compact : Bool := false) (off : Float := 1) :
     Option (CertifiedMomentBlock d) :=
   let pair (k : Fin (m*m)) : Fin m × Fin m := finProdFinEquiv.symm k
   let left (k : Fin (m*m)) := u (pair k).1
@@ -1004,12 +1047,19 @@ def certifyChannelGram? (d : MomentFieldDomain) {m s n p : Nat}
   let A (i j : Fin n) := ∑ k, ∑ l, w l * u k l i * u k l j
   if hw : ∀ i, 0 ≤ w i then
     if 0 ≤ c ∧ (∀ i, (∑ j, |A i j|) ≤ c) then
-      if hs : ∀ k i j, decodeFloat (scales k i j) =
-          some (∑ l, w l * left k l i * right k l j) then
+      if hs : (∀ k i j, decodeFloat (scales k i j) =
+          some (∑ l, w l * left k l i * right k l j)) ∧
+          decodeFloat off = some ((decodeFloat off).getD 0) ∧
+          ((decodeFloat off).getD 0)^2 ≤ 2 then
         let idx (i : Fin n) (a : Fin p) : MomentFieldIndex d :=
           ⟨fields i,⟨a.val,by rw [hp i]; exact a.isLt⟩⟩
         let polynomial := momentScatterPolynomials idx scales
-        let terms := momentScatterTerms polynomial selected
+        let feature (i : Fin (m*p)) : Fin m × Fin p := finProdFinEquiv.symm i
+        let block (i j : Fin (m*p)) : Fin (m*m) :=
+          finProdFinEquiv ((feature i).1,(feature j).1)
+        let full (i j : Fin (m*p)) := polynomial (block i j) (feature i).2 (feature j).2
+        let terms := if compact then momentCompactScatterTerms full
+          (fun i j => selected (block i j)) off else momentScatterTerms polynomial selected
         let xval (xs : Array FloatArray) (i : MomentFieldIndex d) :=
           (decodeFloat (momentFieldCoordinate d xs i)).getD 0
         let row (xs : Array FloatArray) (i : Fin n) (a : Fin p) := xval xs (idx i a)
@@ -1031,25 +1081,52 @@ def certifyChannelGram? (d : MomentFieldDomain) {m s n p : Nat}
         have hexact (xs : Array FloatArray) (k : Fin (m*m)) (a b : Fin p) :
             (polynomial k a b).exact (xval xs) =
               momentModeCross w (z xs (pair k).1) (z xs (pair k).2) a b :=
-          momentScatterPolynomials_exact idx scales weights left right hs (xval xs) k a b
+          momentScatterPolynomials_exact idx scales weights left right hs.1 (xval xs) k a b
         have hsum (g : Fin m → Fin m → Rat) :
             (∑ k : Fin (m*m), g (pair k).1 (pair k).2) = ∑ i, ∑ j, g i j := by
           calc
             _ = ∑ ij : Fin m × Fin m, g ij.1 ij.2 :=
               finProdFinEquiv.symm.sum_comp (fun ij : Fin m × Fin m => g ij.1 ij.2)
             _ = _ := Fintype.sum_prod_type (fun ij : Fin m × Fin m => g ij.1 ij.2)
+        have hsym (xs : Array FloatArray) (i j : Fin (m*p)) :
+            (full i j).exact (xval xs) = (full j i).exact (xval xs) := by
+          simp only [full,hexact,pair,block,Equiv.symm_apply_apply]
+          unfold momentModeCross
+          apply Finset.sum_congr rfl
+          intro k _
+          ring
+        have hcontract (contrast : MomentCoordinate (MomentFieldIndex d) → Rat)
+            (hscale : ∀ t, contrast (.scale t off) = contrast t*(decodeFloat off).getD 0)
+            (hsy : ∀ i j, contrast (full i j) = contrast (full j i)) :
+            (terms.map (fun t => (contrast t)^2)).sum ≤
+              ∑ k, ∑ a, ∑ b, (contrast (polynomial k a b))^2 := by
+          by_cases hc : compact = true
+          · simp only [terms,hc,ite_true]
+            apply (momentCompactScatterTerms_energy_le full _ off contrast _ hs.2.2 hscale hsy).trans
+            change (∑ i : Fin (m*p), ∑ j : Fin (m*p),
+              (contrast (polynomial (finProdFinEquiv ((feature i).1,(feature j).1))
+                (feature i).2 (feature j).2))^2) ≤ _
+            unfold feature
+            rw [momentChannelGram_sum (fun k l a b => (contrast (polynomial (finProdFinEquiv (k,l)) a b))^2)]
+            rw [← hsum (fun k l => ∑ a, ∑ b, (contrast (polynomial (finProdFinEquiv (k,l)) a b))^2)]
+            apply Finset.sum_le_sum
+            intro k _
+            have hk : finProdFinEquiv (pair k) = k := (finProdFinEquiv : Fin m × Fin m ≃ Fin (m*m)).apply_symm_apply k
+            have hp' : ((pair k).1, (pair k).2) = pair k := Prod.eta _
+            rw [hp',hk]
+          · simp only [terms,hc]
+            exact momentScatterTerms_sum_le polynomial selected _ (fun _ => sq_nonneg _)
         some ⟨terms,C^2,2*C^2,
           (fun xs hx => by
-            apply (momentScatterTerms_sum_le polynomial selected
-              (fun t => (t.exact (xval xs))^2) (fun _ => sq_nonneg _)).trans
+            apply (hcontract (fun t => t.exact (xval xs)) (fun _ => rfl) (hsym xs)).trans
             simp only [hexact]
             rw [hsum (fun k l => ∑ a, ∑ b,
               (momentModeCross w (z xs k) (z xs l) a b)^2)]
             exact momentChannelGram_energy_le w (z xs) hw C hC (htrace xs hx)),
           (fun xs ys hx hy => by
-            apply (momentScatterTerms_sum_le polynomial selected
-              (fun t => (t.exact (xval xs)-t.exact (xval ys))^2)
-              (fun _ => sq_nonneg _)).trans
+            apply (hcontract (fun t => t.exact (xval xs)-t.exact (xval ys))
+              (fun t => by simp only [MomentCoordinate.exact]; ring)
+              (fun i j => by rw [hsym xs i j,hsym ys i j])).trans
             simp only [hexact]
             rw [hsum (fun k l => ∑ a, ∑ b,
               (momentModeCross w (z xs k) (z xs l) a b -

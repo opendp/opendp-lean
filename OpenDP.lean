@@ -156,7 +156,8 @@ def compileAlignedMoments? (domain : MomentFieldDomain)
   return blocks.toList
 
 def compileScatterMoments? (domain : MomentFieldDomain)
-    (shape indices scales numerators denominators : Value) (channels : Bool := false) :
+    (shape indices scales numerators denominators : Value) (channels : Bool := false)
+    (compact : Bool := false) (off : Float := 1) :
     Option (List (CertifiedMomentBlock domain)) := do
   let dims ← shape.as .natList
   let m :: l :: selected := dims | none
@@ -183,7 +184,7 @@ def compileScatterMoments? (domain : MomentFieldDomain)
     if hp : ∀ i : Fin n, (domain.fields[(field i).val]'(field i).isLt).width = p then
       let b ← certifyChannelGram? domain field hp
         (fun (k : Fin (m*m)) i j => momentRowCoordinate sc ((k.val*n+i.val)*n+j.val))
-        w u (q[0]?.getD 0) (fun k => selected.isEmpty || selected[k.val]? == some 1)
+        w u (q[0]?.getD 0) (fun k => selected.isEmpty || selected[k.val]? == some 1) compact off
       return [b]
     else none
   else do
@@ -222,6 +223,11 @@ def compileMomentRequest? (domain : MomentFieldDomain) (request : Value) :
   | 8 =>
     let [s,i,c,n,d] ← momentArgs? 5 args | none
     compileScatterMoments? domain s i c n d true
+  | 9 =>
+    let [s,i,c,n,d,o] ← momentArgs? 6 args | none
+    let values ← o.as .f64Array
+    let [off] := values.data.toList | none
+    compileScatterMoments? domain s i c n d true true off
   | _ => none
 
 /-- Preserve request boundaries around the common native block compiler. -/

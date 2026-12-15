@@ -1581,7 +1581,7 @@ def _moment_request_args(request):
 
 def _prune_channel_moment_request(args):
     """Restrict the PSD certificate to channels incident to released pairs."""
-    _, shape, fields, scales, nums, dens = args
+    kind, shape, fields, scales, nums, dens, *extra = args
     m, l, *mask = _decode(shape)
     pairs = [divmod(k, m) for k, enabled in enumerate(mask) if enabled]
     active = sorted({i for pair in pairs for i in pair})
@@ -1595,15 +1595,15 @@ def _prune_channel_moment_request(args):
         1+t*(1+m*n), *(2+t*(1+m*n)+k*n+j for k in active for j in range(n)))]
     new_shape = [len(active), l, *(mask[k] for k in blocks)]
     numerators, denominators = _decode(nums), _decode(dens)
-    return (8, _encode(_Code.NAT_LIST, new_shape), fields,
+    return (kind, _encode(_Code.NAT_LIST, new_shape), fields,
             _encode(_Code.F64_ARRAY, [v for k in blocks
                                      for v in coefficients[k*n*n:(k+1)*n*n]]),
             _encode(_Code.INT_LIST, [numerators[i] for i in q]),
-            _encode(_Code.NAT_LIST, [denominators[i] for i in q]))
+            _encode(_Code.NAT_LIST, [denominators[i] for i in q]), *extra)
 
 
 def _pack_moment_requests(requests):
-    requests = (_prune_channel_moment_request(a) if a[0] == 8 else a for a in requests)
+    requests = (_prune_channel_moment_request(a) if a[0] in (8, 9) else a for a in requests)
     rs = tuple(_moment_tuple((_encode(_Code.NAT, a[0]), *a[1:])) for a in requests)
     return _moment_tuple((_encode(_Code.NAT, len(rs)), *rs))
 
@@ -1722,7 +1722,8 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
     products. Negative calendar lags are transposed positive-lag views.
     Full centered Grams are decoded from a compact symmetric release.
     Shared-channel consumers release the union of unordered channel
-    pairs once; reversed pairs are transposed views.
+    pairs once in a weighted global upper triangle; all off-diagonal
+    entries use the same precision scale as compact centered Grams.
     A centered request may select a "within" or "between" view. Release
     the union of requested modes once. A "total" view aliases their sum
     only when both modes are already requested. Return one transformation
@@ -1801,7 +1802,7 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
         args = unique[key]
         shape = _encode(_Code.NAT_LIST, [m, l, *(int((a, b) in pairs)
                             for a in range(m) for b in range(m))])
-        unique[key] = (8, shape, *args[2:])
+        unique[key] = (9, shape, *args[2:], _encode(_Code.F64_ARRAY, [off]))
     physical, layout, logical = _fuse_moment_products(unique)
     packed = _pack_moment_requests(physical)
     transform = _construct(Transformation, "make_moments", space, None, packed._h)
@@ -1841,18 +1842,22 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
                     pairs = sorted(channel_pairs[key])
                     if not pairs:
                         continue
-                    width, rem = divmod(span.stop - span.start, len(pairs))
-                    side = math.isqrt(width)
-                    if rem or side*side != width:
+                    diagonal = sum(a == b for a, b in pairs)
+                    c = 2*len(pairs) - diagonal
+                    side = (math.isqrt(diagonal**2 + 8*c*(span.stop-span.start))
+                            - diagonal)//(2*c)
+                    coords = sorted((a*side+i, b*side+j) for a, b in pairs
+                                    for i in range(side) for j in range(side)
+                                    if a != b or i <= j)
+                    if len(coords) != span.stop - span.start:
                         raise OpenDPException("MomentLayout", "unexpected channel Gram width")
-                    offsets = {pair: span.start + j*width for j, pair in enumerate(pairs)}
+                    offsets = {coord: span.start + j for j, coord in enumerate(coords)}
                     for a, b in view:
-                        start = offsets[tuple(sorted((a, b)))]
-                        if a <= b:
-                            yield (slice(start, start + width),), ratio
-                        else:
+                        for i in range(side):
                             for j in range(side):
-                                yield (slice(start + j, start + width, side),), ratio
+                                lo, hi = sorted((a*side+i, b*side+j))
+                                k = offsets[lo, hi]
+                                yield (slice(k, k+1),), (ratio if lo == hi else ratio/Fraction(off))
                 elif transpose is None:
                     yield (span,), ratio
                 else:

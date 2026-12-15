@@ -1756,12 +1756,19 @@ cross_views = {"forward": [{**channel_base, "selected": [(0, 1)]}],
 shared, views = _compile_moment_views(channel_domain, dp.symmetric_distance(),
                                       consumers=cross_views)
 out = shared([[[1., 0.], [1., 0.], [0., 1.], [0., 1.]]])
-assert shared.output_domain.size == 12
+assert shared.output_domain.size == 10
 assert views["forward"](out) == [-1., 1., -1., 1.]
 assert views["reverse"](out) == [-1., -1., 1., 1.]
 assert views["full"](out) == [1., 1., 1., 1., -1., 1., -1., 1.,
                               -1., -1., 1., 1., 1., -1., -1., 1.]
 assert views["reverse"].adjoint([0, 1, 0, 0]) == views["forward"].adjoint([0, 0, 1, 0])
+# Both orientations and within-channel symmetric entries share one noise
+# coordinate; its decoded variance is half that of a diagonal entry.
+diag = views["full"].adjoint([1] + [0]*15)
+offdiag = views["full"].adjoint([0, 1] + [0]*14)
+assert offdiag == views["full"].adjoint([0, 0, 1] + [0]*13)
+assert sum(v*v for v in offdiag) < Fraction(501, 1000)*sum(v*v for v in diag)
+assert sum(v*v for v in views["forward"].adjoint([1, 0, 0, 0])) == sum(v*v for v in offdiag)
 assert shared.map(1) < Fraction(401, 100)
 
 # A noncontiguous subset of channels should charge only its incident
@@ -1778,7 +1785,7 @@ active, active_views = _compile_moment_views(active_domain, dp.symmetric_distanc
     consumers={"cross": [{**active_request, "selected": [(2, 0)]}],
                "diag": [{**active_request, "selected": [(2, 2)]}]})
 out = active(data)
-assert active.output_domain.size == 8
+assert active.output_domain.size == 7
 assert active_views["cross"](out) == [0., 0., 1., 0.]
 assert active_views["diag"](out) == direct(data)
 assert active.map(1) < Fraction(201, 100)

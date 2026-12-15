@@ -442,16 +442,19 @@ theorem MomentBounds.normalize_sound (a c : MomentBounds) (lower : Rat)
 inductive MomentCoordinate (I : Type) where
   | term (t : MomentTerm I)
   | add (a b : MomentCoordinate I)
+  | scale (a : MomentCoordinate I) (s : Float)
 
 def MomentCoordinate.eval (c : MomentCoordinate I) (row : I → Float) : Float :=
   match c with
   | .term t => t.eval row
   | .add a b => a.eval row+b.eval row
+  | .scale a s => a.eval row*s
 
 def MomentCoordinate.exact (c : MomentCoordinate I) (row : I → Rat) : Rat :=
   match c with
   | .term t => t.exact row
   | .add a b => a.exact row+b.exact row
+  | .scale a s => a.exact row*(decodeFloat s).getD 0
 
 def MomentCoordinate.boundsFor? (c : MomentCoordinate I) (input : I → MomentBounds) : Option MomentBounds :=
   match c with
@@ -460,6 +463,10 @@ def MomentCoordinate.boundsFor? (c : MomentCoordinate I) (input : I → MomentBo
     let x ← a.boundsFor? input
     let y ← b.boundsFor? input
     x.add? y
+  | .scale a s => do
+    let x ← a.boundsFor? input
+    let q ← decodeFloat s
+    x.step |q|
 
 theorem MomentCoordinate.boundsFor_sound (c : MomentCoordinate I) (input : I → MomentBounds)
     (hm : ∀ i, (input i).Valid) (b : MomentBounds) (hb : c.boundsFor? input = some b)
@@ -486,6 +493,19 @@ theorem MomentCoordinate.boundsFor_sound (c : MomentCoordinate I) (input : I →
         obtain ⟨hvr,hir,qr,hqr,hmr,her⟩ := ihr br hr
         exact bl.add_sound br b hvl hvr hc (l.eval x) (r.eval x)
           (l.exact a) (r.exact a) ql qr hql hqr hil hir hml hmr hel her
+  | scale c s ih =>
+    cases hc : c.boundsFor? input with
+    | none => simp [MomentCoordinate.boundsFor?,hc] at hb
+    | some bc =>
+      cases hs : decodeFloat s with
+      | none => simp [MomentCoordinate.boundsFor?,hc,hs] at hb
+      | some q =>
+        have hstep : bc.step |q| = some b := by
+          simpa [MomentCoordinate.boundsFor?,hc,hs] using hb
+        obtain ⟨hv,hi,v,hv',hm',he'⟩ := ih bc hc
+        simpa only [MomentCoordinate.eval,MomentCoordinate.exact,hs,Option.getD_some] using
+          bc.step_sound b |q| (abs_nonneg q) hv hstep (c.eval x) s
+            (c.exact a) v q hv' hs hi hm' he' (le_refl _)
 
 def MomentCoordinate.bounds? (c : MomentCoordinate I) (mag : I → Rat) :
     Option MomentBounds :=
