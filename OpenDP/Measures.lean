@@ -2,7 +2,7 @@ module
 
 public import FloatLib.Floats.Formats.BinaryInterchange.DirectedSemantics.Addition
 public import Mathlib.Analysis.MeanInequalities
-public import OpenDP.Measures.Definitions
+public import OpenDP.Measures.Certification
 public import OpenDP.Probability.Divergence
 public import OpenDP.Samplers
 public import OpenDP.Numerics
@@ -814,17 +814,10 @@ theorem linearRenyi_sound (p q : Law A) (intercept slope : Rat)
     rw [show Model.toRat? xs[i.val] = some a from ha]
   dsimp only
   rw [hyi]
-  refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),
-    (show (0 : EReal) ≤ (((intercept+slope*a : Rat) : ℝ) : EReal) by
-      exact_mod_cast add_nonneg hi (mul_nonneg hs (by linarith : 0 ≤ a))).trans
-        (Numerics.roundUp_sound _),?_⟩
-  intro g hg
-  have hle : ((intercept+slope*a : Rat) : ℝ) ≤ g := by
-    exact_mod_cast (Numerics.roundUp_sound (intercept+slope*a)).trans hg
-  push_cast at hle
+  apply renyiPointRoundUp_sound p q a (intercept+slope*a) ha1
+    (add_nonneg hi (mul_nonneg hs (by linarith : 0 ≤ a)))
   have ha' : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1
-  exact (h a ha').trans (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
-    (mul_le_mul_of_nonneg_left hle (sub_nonneg.mpr ha'.le))))
+  simpa only [Rat.cast_add,Rat.cast_mul] using h (a : ℝ) ha'
 
 /-- Intersect certificates about the same laws, retaining a successful
     callback when the other cannot evaluate the batch. -/

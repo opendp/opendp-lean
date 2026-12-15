@@ -654,17 +654,7 @@ theorem poissonRenyiCurveWithRate_sound (rate : Rat → Rat) (c : Curve)
       rw [← he,Vector.getElem_ofFn,show Model.toRat? inputs[i.val] = some a from ha]
     dsimp only
     rw [hi]
-    have hinf : Model.isNaN (Model.posInf FloatFormat.binary64) = false ∧
-        0 ≤ Model.toEReal (Model.posInf FloatFormat.binary64) ∧
-        ∀ g : ℝ, Model.toEReal (Model.posInf FloatFormat.binary64) ≤ (g : EReal) →
-          (∑' z, p z^(a : ℝ)*r z^(1-(a : ℝ))) ≤
-            ENNReal.ofReal (Real.exp (((a : ℝ)-1)*g)) := by
-      refine ⟨Model.isNaN_posInf _,?_,?_⟩
-      · rw [Model.toEReal_posInf _ (by decide)]
-        exact le_top
-      · intro g hg
-        rw [Model.toEReal_posInf _ (by decide)] at hg
-        simp at hg
+    have hinf := renyiPointInf_sound p r a
     unfold poissonRenyiPoint
     cases hg : Model.toRat? vs[i.val] with
     | none => exact hinf
@@ -673,16 +663,8 @@ theorem poissonRenyiCurveWithRate_sound (rate : Rat → Rat) (c : Curve)
       · simp only [ha1,hg0,and_self,ite_true]
         have hrate := hRate a ha1
         have hnum := poissonRenyiUpper_sound (rate a) a g hrate.1 hrate.2 ha1 hg0
-        refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),?_,?_⟩
-        · exact (show (0 : EReal) ≤ ((poissonRenyiUpper (rate a) a g : ℝ) : EReal) by
-            exact_mod_cast hnum.1).trans (Numerics.roundUp_sound _)
-        intro b hb
-        have ha' : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1
-        have hb' : (poissonRenyiUpper (rate a) a g : ℝ) ≤ b := by
-          exact_mod_cast (Numerics.roundUp_sound (poissonRenyiUpper (rate a) a g)).trans hb
-        exact ((hMoment inputs vs hv i a ha ha1 g hg hg0).trans hnum.2).trans
-          (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
-            (mul_le_mul_of_nonneg_left hb' (sub_nonneg.mpr ha'.le))))
+        exact renyiPointRoundUp_sound p r a _ ha1 hnum.1
+          ((hMoment inputs vs hv i a ha ha1 g hg hg0).trans hnum.2)
       · simp only [hg0,and_false,ite_false]
         exact hinf
 
