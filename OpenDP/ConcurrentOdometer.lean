@@ -413,36 +413,11 @@ theorem concurrent_odometer_pureDP (child : I → Protocol X Q A) (x y : X)
     (concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view x analyst n out ≤
       concurrentRealizedFactor cost out *
       (concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view y analyst n out := by
-  classical
-  let admit : Unit → I → Option Unit := fun _ _ => some ()
-  let p := concurrentProtocol child admit ()
-  have hb (i : I) (h : History Q A) :
-      (child i).prefixWeight x h ≤ cost i*(child i).prefixWeight y h := by
-    obtain ⟨a,ha⟩ := transcriptLeaf_exists ([] : History Q A) h.reverse
-    have hl : transcriptLeaf a h.length [] h := by simpa using ha
-    have he := hcost i a h.length h
-    rw [(child i).view_at_prefix x a h.length h hl,
-      (child i).view_at_prefix y a h.length h hl] at he
-    exact he
-  change p.view x analyst n out ≤ concurrentRealizedFactor cost out * p.view y analyst n out
-  by_cases hl : transcriptLeaf analyst n [] out
-  · rw [p.view_at_prefix x analyst n out hl,p.view_at_prefix y analyst n out hl]
-    change (concurrentProtocol child admit ()).prefixWeight x out ≤
-      concurrentRealizedFactor cost out*(concurrentProtocol child admit ()).prefixWeight y out
-    rw [concurrent_prefixWeight_eq,concurrent_prefixWeight_eq]
-    cases hr : concurrentReplay admit () out with
-    | none => simp [concurrentPrefixProduct,hr]
-    | some s =>
-      obtain ⟨u,hs⟩ := s
-      cases u
-      simp only [concurrentPrefixProduct,hr]
-      unfold concurrentRealizedFactor
-      rw [concurrentSpawnHistory_product cost out hs hr,listProd_mul]
-      exact listProd_le hs _ _ (fun e => hb e.1 e.2)
-  · change p.prefixRun x analyst n [] out ≤
-      concurrentRealizedFactor cost out * p.prefixRun y analyst n [] out
-    rw [p.prefixRun_leaf,p.prefixRun_leaf]
-    simp [hl]
+  apply concurrent_view_ratio child x y cost (fun (_ : Unit) (_ : I) => some ()) ()
+    hcost analyst n out (concurrentRealizedFactor cost out)
+  intro r hs hr
+  cases r
+  exact (concurrentSpawnHistory_product cost out hs hr).ge
 
 /-- Scalar reporting is the same sum of creation costs as before,
     with no cost incurred by a routed query. -/
