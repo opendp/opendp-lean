@@ -505,13 +505,21 @@ def compileCalendarMomentRequests? (d : MomentCalendarDomain) (requests : Value)
       let rs ← momentArgs? count (← requests.second)
       rs.mapM fun r => do
         let kind ← (← r.first).as .nat
-        if kind == 4 then do
-          let [arg] ← momentArgs? 1 (← r.second) | none
+        if kind == 4 || kind == 6 then do
+          let args ← momentArgs? (if kind == 4 then 1 else 2) (← r.second)
+          let (arg,off) ← match args with
+            | [arg] => some (arg,none)
+            | [arg,scale] => do
+              let values ← scale.as .f64Array
+              match values.data.toList with
+              | [s] => some (arg,some s)
+              | _ => none
+            | _ => none
           let fields ← arg.as .natList
           if fields.isEmpty then none else do
             let fs ← fields.mapM fun i =>
               if hi : i < d.row.fields.size then some (⟨i,hi⟩ : Fin d.row.fields.size) else none
-            let b ← certifyCalendarCentered? d fs
+            let b ← certifyCalendarCentered? d fs off
             return [b]
         else if kind == 5 then do
           let [arg] ← momentArgs? 1 (← r.second) | none

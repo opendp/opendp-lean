@@ -1555,6 +1555,20 @@ assert all(math.isclose(x, y) for x, y in zip(local_centered(center_rows), [8/3,
 assert local_centered(center_rows + [(0, (0, [[1.]]))]) == [0., 2.]
 assert local_centered.map(1) < Fraction(501, 100)
 
+# Compact centered scatter retains the joint row-edit certificate and
+# emits one representative per symmetric pair with public scaling.
+compact_domain = dp.moment_calendar_domain([(2, 3.)], slots=32, groups=2, max_rows=64)
+full_centered = dp.t.make_moments(compact_domain, dp.symmetric_distance(),
+    requests=[{"centered": 0}])
+off = math.nextafter(math.sqrt(2.), 0.)
+compact_centered = dp.t.make_moments(compact_domain, dp.symmetric_distance(),
+    requests=[{"centered": 0, "off_scale": off}])
+compact_data = [(0, (0, [[1., 2.]])), (0, (1, [[-1., 0.]]))]
+assert full_centered(compact_data) == [2., 2., 2., 2., 0., 0., 0., 2.]
+assert compact_centered(compact_data) == [2., 2.*off, 2., 0., 0., 2.]
+assert compact_centered.output_domain.size == 6
+assert compact_centered.map(1) < Fraction(451, 10)
+
 
 
 
