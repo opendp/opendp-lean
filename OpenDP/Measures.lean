@@ -337,7 +337,7 @@ theorem Law.push_mass_le_one (p : Law A) (hp : p.IsProbability) (f : A → B) (b
     p.push f b ≤ 1 :=
   (le_tsum (p.push f) b).trans (p.push_probability hp f).le
 
-theorem renyiMoment_push (p q : Law A) (_hp : p.IsProbability) (hq : q.IsProbability)
+theorem renyiMoment_push_subprobability (p q : Law A) (hq : (∑' x,q x) ≤ 1)
     (f : A → B) (a : ℝ) (ha : 1 < a) :
     (∑' b, p.push f b^a*q.push f b^(1-a)) ≤ ∑' x,p x^a*q x^(1-a) := by
   classical
@@ -348,7 +348,7 @@ theorem renyiMoment_push (p q : Law A) (_hp : p.IsProbability) (hq : q.IsProbabi
     let v : Law A := fun x => if f x = b then q x else 0
     have hv : (∑' x,v x) ≠ ∞ :=
       ne_top_of_le_ne_top (by simp : (1 : ℝ≥0∞) ≠ ∞)
-        ((tsum_le_tsum (fun x => by dsimp [v]; split <;> simp)).trans hq.le)
+        ((tsum_le_tsum (fun x => by dsimp [v]; split <;> simp)).trans hq)
     have he (x : A) : u x^a*v x^(1-a) =
         if f x = b then p x^a*q x^(1-a) else 0 := by
       by_cases h : f x = b <;> simp [u,v,h,show 0 < a by linarith]
@@ -365,6 +365,11 @@ theorem renyiMoment_push (p q : Law A) (_hp : p.IsProbability) (hq : q.IsProbabi
       · intro b hb
         simp [Ne.symm hb]
 
+theorem renyiMoment_push (p q : Law A) (_hp : p.IsProbability) (hq : q.IsProbability)
+    (f : A → B) (a : ℝ) (ha : 1 < a) :
+    (∑' b, p.push f b^a*q.push f b^(1-a)) ≤ ∑' x,p x^a*q x^(1-a) :=
+  renyiMoment_push_subprobability p q hq.le f a ha
+
 /-- Pointwise multiplicative domination is preserved by deterministic postprocessing. -/
 theorem Law.push_le_mul (p q : Law A) (f : A → B) (c : ℝ≥0∞)
     (h : ∀ a, p a ≤ c*q a) (b : B) :
@@ -378,13 +383,23 @@ theorem Law.push_le_mul (p q : Law A) (f : A → B) (c : ℝ≥0∞)
   · simpa only [he,ite_true] using h a
   · simp [he]
 
+/-- Postprocessing also preserves the certificate for subprobability laws. -/
+theorem ZCDP.push_subprobability (rho : Rat) (p q : Law A)
+    (hp : (∑' x,p x) ≤ 1) (hq : (∑' x,q x) ≤ 1)
+    (f : A → B) (h : ZCDP.Holds rho p q) :
+    ZCDP.Holds rho (p.push f) (q.push f) := by
+  have finite (r : Law A) (hr : (∑' x,r x) ≤ 1) (b : B) : r.push f b ≠ ∞ := by
+    classical
+    apply ne_top_of_le_ne_top (by simp : (1 : ℝ≥0∞) ≠ ∞)
+    unfold Law.push
+    exact (tsum_le_tsum (fun x => by split <;> simp)).trans hr
+  exact ⟨h.1,fun b => ⟨finite p hp b,finite q hq b⟩,fun a ha =>
+    (renyiMoment_push_subprobability p q hq f a ha).trans (h.2.2 a ha)⟩
+
 theorem ZCDP.push (rho : Rat) (p q : Law A) (hp : p.IsProbability)
     (hq : q.IsProbability) (f : A → B) (h : ZCDP.Holds rho p q) :
-    ZCDP.Holds rho (p.push f) (q.push f) := by
-  refine ⟨h.1,fun z => ⟨ne_top_of_le_ne_top (by simp) (p.push_mass_le_one hp f z),
-    ne_top_of_le_ne_top (by simp) (q.push_mass_le_one hq f z)⟩,?_⟩
-  intro a ha
-  exact (renyiMoment_push p q hp hq f a ha).trans (h.2.2 a ha)
+    ZCDP.Holds rho (p.push f) (q.push f) :=
+  ZCDP.push_subprobability rho p q hp.le hq.le f h
 
 theorem WithMixture.push (d : Rat) (p q : Law A) (f : A → B)
     (H : Law A → Law A → Prop) (K : Law B → Law B → Prop)
