@@ -48,6 +48,18 @@ def fixedSlotCharge (admit : R → Q → Bool) (slots : List R) (q : Q) : Option
   | [] => none
   | e::rest => if admit e q then some rest else none
 
+/-- Successful fixed-slot admission consumes exactly the head allocation. -/
+theorem fixedSlotCharge_sound (admit : R → Q → Bool) (slots next : List R) (q : Q)
+    (h : fixedSlotCharge admit slots q = some next) :
+    ∃ b, slots = b::next ∧ admit b q = true := by
+  cases slots with
+  | nil => simp [fixedSlotCharge] at h
+  | cons b rest =>
+    by_cases hb : admit b q = true
+    · have hn : rest = next := by simpa [fixedSlotCharge,hb] using h
+      exact ⟨b,by rw [hn],hb⟩
+    · simp [fixedSlotCharge,hb] at h
+
 /-- The executable map is shared by the transcript proof and native constructor. -/
 def fixedBudgetMap (covers : T → Bool) (slots : List Rat) (d : T) :
     Option PrivacyGuarantee :=
@@ -441,6 +453,45 @@ theorem scalarMixtureTotal_valid (slots : List (Rat × Rat))
     · change productSlack b.2 (scalarMixtureTotal rest).2 ≤ 1
       unfold productSlack
       nlinarith [mul_nonneg (sub_nonneg.mpr hb.2.2) (sub_nonneg.mpr ht.2.2)]
+
+/-- A fixed allocation may exceed the actual charge; unused capacity
+    is discarded. Express this in the same coordinates as scalarBudgetCharge. -/
+theorem fixedScalarCharge_sound (admit : (Rat × Rat) → I → Bool)
+    (cost : I → Rat × Rat) (slots next : List (Rat × Rat)) (i : I)
+    (hv : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
+    (hfit : ∀ b i, admit b i = true → (cost i).1 ≤ b.1 ∧ (cost i).2 ≤ b.2)
+    (h : fixedSlotCharge admit slots i = some next) :
+    (∀ b ∈ next, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1) ∧
+      (cost i).1 + (scalarMixtureTotal next).1 ≤ (scalarMixtureTotal slots).1 ∧
+      productSlack (cost i).2 (scalarMixtureTotal next).2 ≤ (scalarMixtureTotal slots).2 := by
+  obtain ⟨b,rfl,hb⟩ := fixedSlotCharge_sound admit slots next i h
+  have hn : ∀ c ∈ next, 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1 :=
+    fun c hc => hv c (by simp [hc])
+  have hf := hfit b i hb
+  refine ⟨hn,add_le_add hf.1 le_rfl,?_⟩
+  change productSlack (cost i).2 (scalarMixtureTotal next).2 ≤
+    productSlack b.2 (scalarMixtureTotal next).2
+  unfold productSlack
+  nlinarith [mul_nonneg (sub_nonneg.mpr hf.2)
+    (sub_nonneg.mpr (scalarMixtureTotal_valid next hn).2.2)]
+
+/-- Translate the rational accounting inequalities into the multiplicative
+    factors used by concurrent DP and Rényi composition. -/
+theorem scalarCharge_weight_le (r c next : Rat × Rat)
+    (hc : 0 ≤ c.2 ∧ c.2 ≤ 1) (hn : 0 ≤ next.2 ∧ next.2 ≤ 1)
+    (h : productSlack c.2 next.2 ≤ r.2) :
+    1-slack r.2 ≤ (1-slack c.2)*(1-slack next.2) := by
+  rw [← productSlack_weight _ _ hc.1 hc.2 hn.1 hn.2]
+  exact tsub_le_tsub_left (ENNReal.ofReal_le_ofReal (by exact_mod_cast h)) _
+
+theorem scalarCharge_exp_le (r c next : Rat × Rat) (w : ℝ) (hw : 0 ≤ w)
+    (h : c.1+next.1 ≤ r.1) :
+    ENNReal.ofReal (Real.exp ((c.1 : ℝ)*w)) *
+      ENNReal.ofReal (Real.exp ((next.1 : ℝ)*w)) ≤
+        ENNReal.ofReal (Real.exp ((r.1 : ℝ)*w)) := by
+  rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add,← add_mul]
+  exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
+    (mul_le_mul_of_nonneg_right (by exact_mod_cast h) hw))
 
 def fixedApproxRenyiAllows (order : Numerics.Binary64) (b : Rat × Rat)
     (g : PrivacyGuarantee) : Bool :=

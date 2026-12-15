@@ -644,23 +644,17 @@ theorem fixedApproxRenyi_run (reply : X → Q → Law A)
       exact mul_nonneg (sub_nonneg.mpr ha'.le) (by exact_mod_cast ht.1))
     x y (by
       intro r q next hr h
-      cases r with
-      | nil => simp [fixedSlotCharge] at h
-      | cons b rest =>
-        by_cases hb : admit b q = true
-        · have hn : rest = next := by simpa [fixedSlotCharge,hb] using h
-          subst next
-          refine ⟨fun a => (a-1)*(b.1 : ℝ),b.2,
-            fun c hc => hr c (by simp [hc]),?_,?_,le_rfl⟩
-          · exact WithMixture.imp _ _ _ _ _ (hcost b q hb)
-              (fun pg qg hm a he => by subst a; exact hm)
-          · intro a _
-            change (a-1)*(b.1 : ℝ)+(a-1)*((scalarMixtureTotal rest).1 : ℝ) ≤
-              (a-1)*((b.1+(scalarMixtureTotal rest).1 : Rat) : ℝ)
-            rw [Rat.cast_add]
-            ring_nf
-            exact le_rfl
-        · simp [fixedSlotCharge,hb] at h)
+      obtain ⟨b,rfl,hb⟩ := fixedSlotCharge_sound admit r next q h
+      refine ⟨fun a => (a-1)*(b.1 : ℝ),b.2,
+        fun c hc => hr c (by simp [hc]),?_,?_,le_rfl⟩
+      · exact WithMixture.imp _ _ _ _ _ (hcost b q hb)
+          (fun pg qg hm a he => by subst a; exact hm)
+      · intro a _
+        change (a-1)*(b.1 : ℝ)+(a-1)*((scalarMixtureTotal next).1 : ℝ) ≤
+          (a-1)*((b.1+(scalarMixtureTotal next).1 : Rat) : ℝ)
+        rw [Rat.cast_add]
+        ring_nf
+        exact le_rfl)
     analyst n r hr history
   exact WithMixture.imp _ _ _ _ _ h (fun pg qg hm => hm (alpha : ℝ) rfl)
 
@@ -1011,20 +1005,14 @@ theorem fixedApproxDP_run (reply : X → Q → Law A)
     (fun r => ∀ b ∈ r, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
     scalarMixtureTotal_valid x y _ analyst n r hr history
   intro r q next hr h
-  cases r with
-  | nil => simp [fixedSlotCharge] at h
-  | cons b rest =>
-    cases hc : cost q with
-    | none => simp [fixedSlotCharge,scalarSlotAllows,hc] at h
-    | some c =>
-      by_cases ha : c.1 ≤ b.1 ∧ c.2 ≤ b.2
-      · have hn : rest = next := by
-          simpa [fixedSlotCharge,scalarSlotAllows,hc,ha] using h
-        subst next
-        have hb := hr b (by simp)
-        exact ⟨b.1,b.2,fun c hc => hr c (by simp [hc]),hb.2.1,hb.2.2,
-          ApproxDPBound.weaken _ _ _ _ _ _ (hcost q c hc) ha.1 ha.2,le_rfl,le_rfl⟩
-      · simp [fixedSlotCharge,scalarSlotAllows,hc,ha] at h
+  obtain ⟨b,rfl,ha⟩ := fixedSlotCharge_sound _ r next q h
+  cases hc : cost q with
+  | none => simp [scalarSlotAllows,hc] at ha
+  | some c =>
+    have hf : c.1 ≤ b.1 ∧ c.2 ≤ b.2 := by simpa [scalarSlotAllows,hc] using ha
+    have hb := hr b (by simp)
+    exact ⟨b.1,b.2,fun c hc => hr c (by simp [hc]),hb.2.1,hb.2.2,
+      ApproxDPBound.weaken _ _ _ _ _ _ (hcost q c hc) hf.1 hf.2,le_rfl,le_rfl⟩
 
 /-- The same remaining-budget theorem handles fixed slots. Unlike the
     filter, unused allocation is discarded rather than transferred. -/
@@ -1045,20 +1033,16 @@ theorem fixedApproxZCDP_run (reply : X → Q → Law A)
     composeZCDPSlots (fun r => ∀ b ∈ r, b.Valid) composeZCDPSlots_valid
     x y _ analyst n r hr history
   intro r q next hr h
-  cases r with
-  | nil => simp [fixedSlotCharge] at h
-  | cons b rest =>
-    cases hc : cost q with
-    | none => simp [fixedSlotCharge,approxZCDPSlotAllows,scalarSlotAllows,hc] at h
-    | some c =>
-      by_cases ha : c.rho ≤ b.rho ∧ c.delta ≤ b.delta
-      · have hn : rest = next := by simpa [fixedSlotCharge,approxZCDPSlotAllows,scalarSlotAllows,hc,ha] using h
-        subst next
-        have hb := hr b (by simp)
-        refine ⟨b,fun c hc => hr c (by simp [hc]),?_,le_rfl,le_rfl⟩
-        exact ZCDPRepresentation.weaken _ _ _ _ (hreply x q) (hreply y q)
-          (hcost q c hc) ha.1 ha.2 hb.2.2
-      · simp [fixedSlotCharge,approxZCDPSlotAllows,scalarSlotAllows,hc,ha] at h
+  obtain ⟨b,rfl,ha⟩ := fixedSlotCharge_sound _ r next q h
+  cases hc : cost q with
+  | none => simp [approxZCDPSlotAllows,scalarSlotAllows,hc] at ha
+  | some c =>
+    have hf : c.rho ≤ b.rho ∧ c.delta ≤ b.delta := by
+      simpa [approxZCDPSlotAllows,scalarSlotAllows,hc] using ha
+    have hb := hr b (by simp)
+    refine ⟨b,fun c hc => hr c (by simp [hc]),?_,le_rfl,le_rfl⟩
+    exact ZCDPRepresentation.weaken _ _ _ _ (hreply x q) (hreply y q)
+      (hcost q c hc) hf.1 hf.2 hb.2.2
 
 /-- Connect the realized scalar report to the exact cost extractor used by
     both the odometer and its filter. The premise is per-query certification,
