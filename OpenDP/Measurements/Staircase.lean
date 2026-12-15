@@ -171,12 +171,10 @@ def makeVectorL1Staircase [LE A] [IntegerCarrier A] [ExactRatCast Q]
       have bound (u v : List A) (hl : u.length = v.length)
           (hb : coordinateDistance 1 u v ≤ d) :
           MaxDivergence.Holds (Numerics.roundUp (eps d)) (eval u).law (eval v).law := by
-        apply MaxDivergence.of_exp_bound
+        apply MaxDivergence.of_point_bound
         · dsimp [eps]
           positivity
-        · intro event
-          apply Law.mass_le_mul
-          intro z
+        · intro z
           have hl' : (u.map IntegerCarrier.embed).length =
               (v.map IntegerCarrier.embed).length := by simpa using hl
           have hrad := staircaseL1_radius_bound u v z hl

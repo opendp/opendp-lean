@@ -98,11 +98,9 @@ def makeVectorLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : Vecto
           MaxDivergence.Holds (Numerics.roundUp ((den : Rat)*(d : Rat)/num))
             (vectorNoise (fun a : A => laplaceAt num den hn hd (IntegerCarrier.embed a)) u).law
             (vectorNoise (fun a : A => laplaceAt num den hn hd (IntegerCarrier.embed a)) v).law := by
-        apply MaxDivergence.of_exp_bound
+        apply MaxDivergence.of_point_bound
         · positivity
-        · intro event
-          apply Law.mass_le_mul
-          intro z
+        · intro z
           apply (vectorLaplace_point num den hn hd u v hlen z).trans
           apply mul_le_mul' _ le_rfl
           apply ENNReal.ofReal_le_ofReal
@@ -180,9 +178,7 @@ private theorem vectorFloatLaplace_bound [FloatCarrier A] (scale : Rat) (hs : 0 
     MaxDivergence.Holds (Numerics.roundUp (d/scale))
       (vectorNoise (floatRelease false scale) x).law
       (vectorNoise (floatRelease false scale) y).law := by
-  apply MaxDivergence.of_exp_bound (d/scale) (div_nonneg hd hs.le)
-  intro event
-  apply Law.mass_le_mul
+  apply MaxDivergence.of_point_bound (d/scale) (div_nonneg hd hs.le)
   intro z
   let cost (a b : A) : ℝ := ((floatCoordinateCost a b / scale : Rat) : ℝ)
   have he (u v : List A) : (List.zipWith cost u v).sum =

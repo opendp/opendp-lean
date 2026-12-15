@@ -272,11 +272,9 @@ theorem continuousLInfStaircase_sound [FloatCarrier A] [ExactRatCast Q]
         MaxDivergence.Holds (Numerics.roundUp ((en : Rat)*(g : Rat)/ed))
           (continuousLInfStaircase delta r rd en ed hd he hed u).law
           (continuousLInfStaircase delta r rd en ed hd he hed v).law := by
-      apply MaxDivergence.of_exp_bound
+      apply MaxDivergence.of_point_bound
       · positivity
-      · intro event
-        apply Law.mass_le_mul
-        intro z
+      · intro z
         have hb'' (p : A × A) (hp : p ∈ u.zip v) :
             -((delta : Rat)*g/rd) ≤ floatScoreChange p.1 p.2 ∧
               floatScoreChange p.1 p.2 ≤ (delta : Rat)*g/rd :=

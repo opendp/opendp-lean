@@ -70,12 +70,10 @@ theorem staircaseLInf_private (delta r en ed d : Nat)
         Sampler.linfRadius (staircaseTranslate (u.map Neg.neg) z) + d) :
       MaxDivergence.Holds (Numerics.roundUp eps) (staircaseAt p u).law
         (staircaseAt p v).law := by
-    apply MaxDivergence.of_exp_bound
+    apply MaxDivergence.of_point_bound
     · dsimp [eps]
       positivity
-    · intro event
-      apply Law.mass_le_mul
-      intro z
+    · intro z
       have hp := staircaseAt_point p Sampler.linfRadius delta r en ed k hd hed
         (fun n => Sampler.discreteLInfStaircase_law n delta r en ed hd he hed hr)
         u v z hl ((hb z).trans (Nat.add_le_add_left (staircaseGroups_covers delta d hd) _))

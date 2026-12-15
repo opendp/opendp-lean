@@ -260,11 +260,9 @@ theorem continuousL1Staircase_sound [FloatCarrier A] [ExactRatCast Q]
         MaxDivergence.Holds (Numerics.roundUp ((en : Rat)*(g : Rat)/ed))
           (continuousL1Staircase delta r rd en ed he hed u).law
           (continuousL1Staircase delta r rd en ed he hed v).law := by
-      apply MaxDivergence.of_exp_bound
+      apply MaxDivergence.of_point_bound
       · positivity
-      · intro event
-        apply Law.mass_le_mul
-        intro z
+      · intro z
         have hp := continuousL1Staircase_point delta r rd en ed g hd hrd he hed u v hl hc' hb'' z
         push_cast
         exact hp
