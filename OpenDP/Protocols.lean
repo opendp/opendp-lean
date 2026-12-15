@@ -324,31 +324,14 @@ theorem Protocol.residualWeight_sum (p : Protocol X Q A) (x : X)
     (∑' a, p.residualWeight x v y delta ((q,a)::h)) =
       p.residualWeight x v y delta h := by
   let c := 1-slack delta
+  have hg : (∑' a, c*v.prefixWeight y ((q,a)::h)) = c*v.prefixWeight y h := by
+    rw [ENNReal.tsum_mul_left,v.prefixWeight_sum]
   have hf : c*v.prefixWeight y h ≠ ∞ :=
     ne_top_of_le_ne_top (ne_top_of_le_ne_top (by simp) (p.prefixWeight_le_one x h)) (hdom h)
-  have he :
-      c*v.prefixWeight y h + (∑' a, p.residualWeight x v y delta ((q,a)::h)) =
-      p.prefixWeight x h := by
-    calc
-      _ = ∑' a, (c*v.prefixWeight y ((q,a)::h) +
-          p.residualWeight x v y delta ((q,a)::h)) := by
-        rw [tsum_add,ENNReal.tsum_mul_left,v.prefixWeight_sum]
-      _ = ∑' a, p.prefixWeight x ((q,a)::h) := by
-        apply tsum_congr
-        intro a
-        change c*v.prefixWeight y ((q,a)::h) +
-          (p.prefixWeight x ((q,a)::h)-c*v.prefixWeight y ((q,a)::h)) =
-            p.prefixWeight x ((q,a)::h)
-        rw [add_comm]
-        exact tsub_add_cancel_of_le (hdom ((q,a)::h))
-      _ = _ := p.prefixWeight_sum x h q
-  have hh : c*v.prefixWeight y h + p.residualWeight x v y delta h =
-      p.prefixWeight x h := by
-    change c*v.prefixWeight y h +
-      (p.prefixWeight x h-c*v.prefixWeight y h) = p.prefixWeight x h
-    rw [add_comm]
-    exact tsub_add_cancel_of_le (hdom h)
-  exact (ENNReal.add_right_inj hf).mp (he.trans hh.symm)
+  change (∑' a, (p.prefixWeight x ((q,a)::h)-c*v.prefixWeight y ((q,a)::h))) =
+    p.prefixWeight x h-c*v.prefixWeight y h
+  rw [sum_dominated_residual _ _ (by rw [hg]; exact hf) (fun a => hdom ((q,a)::h)),
+    p.prefixWeight_sum,hg]
 
 /-- Normalize residual weights using the original mixture probability. -/
 theorem Protocol.residualWeight_nil (p : Protocol X Q A) (x : X)
