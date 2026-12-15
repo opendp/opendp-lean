@@ -206,8 +206,11 @@ transformation evaluation and domain-preservation proof rule out application
 errors between input validation and the encoded transformation output.
 Verified measurements lower to sampler chunks with only completion or
 suspension; the native buffered driver can fail on entropy IO. Normalization
-establishes almost-sure completion in the ideal tape law, not termination on
-every tape, a runtime bound or a proof about the OS entropy driver.
+establishes almost-sure completion in the ideal tape law: the disjoint
+minimal successful prefixes have total weight one (`Sampler.successful_mass_eq_one`).
+This is not termination on every tape, a runtime bound, or a proof about
+the OS entropy driver. Even under the ideal law, prefix length, rejection
+count and refill count need not be private.
 Native pairing and list composition preserve the constituent release effects;
 a proof for the typed sampler alone does not establish an arbitrary effectful
 native computation's refinement.

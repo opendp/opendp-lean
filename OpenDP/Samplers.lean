@@ -178,18 +178,25 @@ noncomputable def successfulEquiv (p : Tape α) :
     obtain ⟨a, ha⟩ := u.property
     exact ⟨⟨a, ⟨u.val, ha⟩⟩, rfl⟩
 
-/-- Causality alone makes every sampler a subprobability distribution.
-    Apply the existing Kraft inequality to all successful traces, not
-    separately to the traces for each output. -/
-theorem subprobability (p : Tape α) (hp : Causal p) : (∑' a, denote p a) ≤ 1 := by
-  let e := successfulEquiv p
-  have hk := (successful_prefixFree p hp).tsum_one_div_card_pow_length_le_one
-  have hs := (successful_prefixFree p hp).summable_one_div_card_pow_length
+/-- Summing over outputs counts every minimal successful prefix exactly
+    once, independently of how those outputs are represented. -/
+theorem denote_mass_successful (p : Tape α) :
+    (∑' a, denote p a) = ∑' u : Successful p, weight u.val := by
   calc
     (∑' a, denote p a) = ∑' t : Σ a, Trace p a, weight t.2.val := by
       rw [tsum_sigma']
       rfl
-    _ = ∑' u : Successful p, weight u.val := e.tsum_eq (fun u : Successful p => weight u.val)
+    _ = ∑' u : Successful p, weight u.val :=
+      (successfulEquiv p).tsum_eq (fun u : Successful p => weight u.val)
+
+/-- Causality alone makes every sampler a subprobability distribution.
+    Apply the existing Kraft inequality to all successful traces, not
+    separately to the traces for each output. -/
+theorem subprobability (p : Tape α) (hp : Causal p) : (∑' a, denote p a) ≤ 1 := by
+  have hk := (successful_prefixFree p hp).tsum_one_div_card_pow_length_le_one
+  have hs := (successful_prefixFree p hp).summable_one_div_card_pow_length
+  calc
+    (∑' a, denote p a) = ∑' u : Successful p, weight u.val := denote_mass_successful p
     _ = ENNReal.ofReal (∑' u : Successful p,
           (1 / (Fintype.card Byte : ℝ)) ^ u.val.length) := by
       rw [ENNReal.ofReal_tsum_of_nonneg (fun _ => by positivity) hs]
@@ -428,6 +435,14 @@ theorem causal (p : Sampler A) : Causal p.run := p.stateCausal p.initial
 
 theorem logical_causal (p : Sampler A) : Sampling.Causal p.logical :=
   (p.spec p.initial).logical_causal
+
+/-- The disjoint minimal successful prefixes of a normalized sampler have
+    total ideal entropy weight one. This is not a bound on prefix length
+    or a claim about the external entropy source. -/
+theorem successful_mass_eq_one (p : Sampler A) (hp : p.Normalized) :
+    (∑' u : Sampling.Successful p.logical, Sampling.weight u.val) = 1 := by
+  rw [← Sampling.denote_mass_successful]
+  exact hp
 
 theorem refines (p : Sampler A) (c : Cursor) :
     viewResult (p.run c) = p.logical c.view :=
