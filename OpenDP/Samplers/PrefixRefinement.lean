@@ -227,6 +227,65 @@ theorem refinePrefix_step (fmt : ReleaseFormat) (decideAt : UniformPrefix → Op
       rw [hpure]
       rfl
 
+private theorem prefix_refine_logical (p : UniformPrefix) (xs : List Byte) :
+    p.refine.logical xs = match xs with
+      | [] => none
+      | b::rest => some (p.append b,rest) := by
+  have hbyte : byte.logical = Sampling.readByte := by
+    funext tape
+    unfold logical
+    rw [run_byte,read_refines,view_cursor]
+  simp only [UniformPrefix.refine,map,logical_bind,hbyte]
+  cases xs with
+  | nil => rfl
+  | cons b rest =>
+    change (pure (p.append b)).logical rest = _
+    change some (p.append b,(cursor rest).view) = _
+    rw [view_cursor]
+
+private theorem prefix_refine_compatible (w : ℝ) (p q : UniformPrefix)
+    (xs tail : List Byte) (h : p.refine.logical xs = some (q,tail))
+    (hq : q.contains w) :
+    p.contains w ∧ q.length + tail.length = p.length + xs.length ∧ tail.length < xs.length := by
+  rw [prefix_refine_logical] at h
+  cases xs with
+  | nil => contradiction
+  | cons b rest =>
+    have he := Option.some.inj h
+    have hq' : p.append b = q := congrArg Prod.fst he
+    have ht : rest = tail := congrArg Prod.snd he
+    subst q
+    subst tail
+    exact ⟨p.parent_contains b w hq,by simp [UniformPrefix.append]; omega,by simp⟩
+
+private theorem prefix_refine_unique (w : ℝ) (p q q' : UniformPrefix)
+    (xs ys tail rest : List Byte)
+    (hx : p.refine.logical xs = some (q,tail))
+    (hy : p.refine.logical ys = some (q',rest))
+    (hq : q.contains w) (hq' : q'.contains w) :
+    q = q' ∧ ∃ used, xs = used ++ tail ∧ ys = used ++ rest := by
+  rw [prefix_refine_logical] at hx hy
+  cases xs with
+  | nil => contradiction
+  | cons b bs =>
+    cases ys with
+    | nil => contradiction
+    | cons c cs =>
+      have he := Option.some.inj hx
+      have he' := Option.some.inj hy
+      have hq₁ : p.append b = q := congrArg Prod.fst he
+      have hq₂ : p.append c = q' := congrArg Prod.fst he'
+      have ht : bs = tail := congrArg Prod.snd he
+      have ht' : cs = rest := congrArg Prod.snd he'
+      subst q
+      subst q'
+      subst tail
+      subst rest
+      obtain ⟨d,_,hu⟩ := p.unique_child w (p.parent_contains b w hq)
+      have hbc := (hu b hq).trans (hu c hq').symm
+      subst c
+      exact ⟨rfl,[b],rfl,rfl⟩
+
 /-- Every compatible successful trace produces the reference rounding
     and reads exactly the additional uniform digits. -/
 theorem refinePrefix_trace (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
@@ -236,27 +295,10 @@ theorem refinePrefix_trace (fmt : ReleaseFormat) (decideAt : UniformPrefix → O
     (hw : q.contains w) :
     p.contains w ∧ Model.toReal r = target w ∧
       p.length+xs.length = q.length := by
-  cases hd : decideAt p with
-  | some a =>
-    rw [refinePrefix_step,hd] at hr
-    have he := Option.some.inj hr
-    have ha : a = r := congrArg (fun z => z.1.1) he
-    have hq : p = q := congrArg (fun z => z.1.2) he
-    have hxs : xs = [] := congrArg Prod.snd he
-    subst q
-    subst a
-    subst xs
-    exact ⟨hw,sound p w r hw hd,by simp⟩
-  | none =>
-    rw [refinePrefix_step,hd] at hr
-    cases xs with
-    | nil => contradiction
-    | cons b rest =>
-      obtain ⟨hp,hr',hlen⟩ := refinePrefix_trace fmt decideAt target sound (p.append b) q rest r w hr hw
-      refine ⟨p.parent_contains b w hp,hr',?_⟩
-      simp only [UniformPrefix.append,List.length_cons] at hlen ⊢
-      omega
-termination_by xs.length
+  obtain ⟨hp,hdepth,hdec⟩ := refineUntil_trace decideAt UniformPrefix.refine
+    (fun p _ => p.refine_consumes) (fun p => p.contains w) UniformPrefix.length
+    (fun p q xs tail _ => prefix_refine_compatible w p q xs tail) p q xs r hr hw
+  exact ⟨hp,sound q w r hw hdec,hdepth.symm⟩
 
 theorem refinePrefix_trace_exists (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) (w : ℝ)
     (hp : p.contains w) (eventual : ∃ n : Nat, ∀ p : UniformPrefix, p.contains w → n ≤ p.length → decideAt p ≠ none) :
@@ -285,32 +327,15 @@ theorem refinePrefix_trace_exists (fmt : ReleaseFormat) (decideAt : UniformPrefi
 /-- The unique compatible successful trace follows the digits of the
     same real throughout refinement. -/
 theorem refinePrefix_trace_unique (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
-    (target : ℝ → ℝ) (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w) (p q q' : UniformPrefix)
+    (target : ℝ → ℝ) (_sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w) (p q q' : UniformPrefix)
     (xs ys : List Byte) (r r' : (Model fmt.val)) (w : ℝ)
     (hx : (refinePrefix fmt decideAt p).logical xs = some ((r,q),[]))
     (hy : (refinePrefix fmt decideAt p).logical ys = some ((r',q'),[]))
     (hw : q.contains w) (hw' : q'.contains w) : xs = ys := by
-  cases hd : decideAt p with
-  | some a =>
-    rw [refinePrefix_step,hd] at hx hy
-    exact (congrArg Prod.snd (Option.some.inj hx)).trans
-      (congrArg Prod.snd (Option.some.inj hy)).symm
-  | none =>
-    rw [refinePrefix_step,hd] at hx hy
-    cases xs with
-    | nil => contradiction
-    | cons a rest =>
-      cases ys with
-      | nil => contradiction
-      | cons b rest' =>
-        have ha := (refinePrefix_trace fmt decideAt target sound (p.append a) q rest r w hx hw).1
-        have hb := (refinePrefix_trace fmt decideAt target sound (p.append b) q' rest' r' w hy hw').1
-        obtain ⟨d,_,hu⟩ := p.unique_child w (p.parent_contains a w ha)
-        have he := (hu a ha).trans (hu b hb).symm
-        subst b
-        rw [refinePrefix_trace_unique fmt decideAt target sound (p.append a) q q'
-          rest rest' r r' w hx hy hw hw']
-termination_by xs.length
+  exact refineUntil_trace_unique decideAt UniformPrefix.refine
+    (fun p _ => p.refine_consumes) (fun p => p.contains w) UniformPrefix.length
+    (fun p q xs tail _ => prefix_refine_compatible w p q xs tail)
+    (prefix_refine_unique w) p q q' xs ys r r' hx hy hw hw'
 
 private theorem refinePrefix_trace_weight (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
     (target : ℝ → ℝ) (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w) (p q : UniformPrefix)
