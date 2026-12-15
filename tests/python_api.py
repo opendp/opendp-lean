@@ -1,5 +1,6 @@
 """Public Python framework smoke tests, using only the adapter API."""
 import os
+from concurrent.futures import ThreadPoolExecutor
 from inspect import signature
 from pathlib import Path
 import sys
@@ -15,7 +16,9 @@ assert str(signature(dp.m.then_noisy_top_k)) == '(*, scale, k, algorithm, negate
 # Native composition of a supported mechanism retains exact descriptors.
 domain = dp.int_domain(T=dp.i8, bounds=(-4, 4))
 space = (domain, dp.absolute_distance())
-identity = space >> (dp.t.then_identity() >> dp.t.then_identity())
+# Initialize on a worker that exits before the main thread uses its handles.
+with ThreadPoolExecutor(max_workers=1) as pool:
+    identity = pool.submit(lambda: space >> (dp.t.then_identity() >> dp.t.then_identity())).result()
 assert identity.output_space == space and identity.invoke(-4) == -4
 assert domain.member(-4) and not domain.member(5) and not domain.member(1.5)
 assert identity.check(2, 2) and not identity.check(2, 1)
@@ -88,7 +91,6 @@ for bad in (-1., float("nan"), float("inf")):
 # Python wrapper. It receives sorted queries and can run on foreign threads.
 import gc
 import weakref
-from concurrent.futures import ThreadPoolExecutor
 def rdp_curve(orders):
     assert orders == sorted(orders)
     return [a * 0.125 for a in orders]
