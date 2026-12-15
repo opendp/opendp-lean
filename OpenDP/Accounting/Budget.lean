@@ -580,10 +580,53 @@ theorem scalarCharge_exp_le (r c next : Rat × Rat) (w : ℝ) (hw : 0 ≤ w)
   exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
     (mul_le_mul_of_nonneg_right (by exact_mod_cast h) hw))
 
+/-- Fixed slots use exactly the same directional mixture selection as the
+    finite-grid accountant. A reporting predicate may use a different
+    certificate, and must not serve as the strong protocol admission rule. -/
 def fixedApproxRenyiAllows (order : Numerics.Binary64) (b : Rat × Rat)
     (g : PrivacyGuarantee) : Bool :=
   let g := g.withPureZCDP
-  g.forward.allowsRenyiAt order b.1 b.2 && g.reverse.allowsRenyiAt order b.1 b.2
+  let caps : Vector Rat 1 := ⟨#[b.1],rfl⟩
+  decide (b.2 < 1) &&
+    ((g.forward.mixtureTable #[order]).any (fun t => t.fits caps b.2) &&
+      (g.reverse.mixtureTable #[order]).any (fun t => t.fits caps b.2))
+
+theorem fixedApproxRenyiAllows_step (order : Numerics.Binary64) (b : Rat × Rat)
+    (g : PrivacyGuarantee) (h : fixedApproxRenyiAllows order b g = true)
+    (reverse : Bool) :
+    ∃ t : RenyiTable #[order],
+      (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable #[order] = some t ∧
+      t.fits (⟨#[b.1],rfl⟩ : Vector Rat 1) b.2 = true := by
+  have hh := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).2
+  cases reverse
+  · cases ht : g.withPureZCDP.forward.mixtureTable #[order] with
+    | none => simp [ht] at hh
+    | some t => exact ⟨t,ht,by simpa [ht] using hh.1⟩
+  · cases ht : g.withPureZCDP.reverse.mixtureTable #[order] with
+    | none => simp [ht] at hh
+    | some t => exact ⟨t,ht,by simpa [ht] using hh.2⟩
+
+/-- The selected singleton table supplies the ordinary one-shot
+    certificate as well as the strong protocol witness. -/
+theorem RenyiTable.fits_singleton_sound (order : Numerics.Binary64)
+    (t : RenyiTable #[order]) (b : Rat × Rat) (alpha : Rat)
+    (ha : Model.toRat? order = some alpha) (ha1 : 1 < alpha)
+    (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (ht : t.Holds p q) (hfit : t.fits (⟨#[b.1],rfl⟩ : Vector Rat 1) b.2 = true)
+    (hd : b.2 ≤ 1) : WithMixture b.2 p q (RenyiAt alpha b.1) := by
+  have hs := t.fits_slack _ _ hfit
+  apply WithMixture.weakenSlack _ _ p q _ _ hp hq hs.2 hd
+  apply WithMixture.imp _ _ _ _ _ ht
+  intro pg qg hg
+  change RenyiCoreHolds (tableCurve #[order] t.values) pg qg at hg
+  have hf := t.fits_mixture_coordinate _ _ hfit (0 : Fin 1)
+  have he : tableCurve #[order] t.values #[order] = some t.values := by simp [tableCurve]
+  have hm := hg.2 #[order] t.values he (0 : Fin 1) alpha ha ha1
+  have hfinite : Model.isFinite t.values[0] = true := hf.2.1
+  have hle : Model.toEReal t.values[0] ≤ ((b.1 : ℝ) : EReal) := by
+    rw [Model.toEReal_eq_coe_toReal_of_isFinite _ hfinite]
+    exact_mod_cast (show Model.toReal t.values[0] ≤ (b.1 : ℝ) from hf.2.2.2)
+  exact hm.2.2 _ hle
 
 def fixedApproxRenyiMap (order : Numerics.Binary64) (covers : T → Bool)
     (slots : List (Rat × Rat)) (d : T) : Option PrivacyGuarantee :=
