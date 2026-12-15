@@ -1402,3 +1402,25 @@ except dp.OpenDPException:
     pass
 else:
     raise AssertionError("out-of-range polynomial coordinate accepted")
+
+# Mix distinct geometries in one encoded experiment. The shared trace
+# budget is preserved and all other blocks use the direct sum.
+domain = dp.moments_domain([(1, 1.), (1, 1.)], max_rows=1, fixed=False)
+modes = [[(Fraction(1, 9), (3, -3))], [(Fraction(1, 9), (3, 3))]]
+requests = [
+    {"blocks": [(1., ())]},
+    {"fields": (0, 1), "modes": modes, "partition": 2},
+    {"groups": [(1, [(1., (0, 1))])]},
+    {"coordinates": [[(1., [(0, 0)])]]},
+]
+joint = (domain, dp.symmetric_distance()) >> dp.t.then_moments(requests=requests)
+assert joint([[[1.], [-1.]]]) == [1., 4., 0., -1., 1.]
+assert joint.map(1) < Fraction(437, 100)
+assert (joint >> dp.m.then_gaussian(scale=4.)).map(1).allows_zcdp(1.)
+try:
+    dp.t.make_moments(domain, dp.symmetric_distance(),
+        requests=[requests[0], {**requests[1], "partition": 1}])
+except dp.OpenDPException:
+    pass
+else:
+    raise AssertionError("invalid certificate accepted in joint workload")

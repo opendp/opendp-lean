@@ -1322,7 +1322,7 @@ def _moment_blocks(blocks):
     return tuple(result)
 
 
-def make_field_moments(input_domain, input_metric=None, *, blocks):
+def _field_moment_request(blocks):
     """Joint field products and compact symmetric moments.
 
     A (scale, fields) block requests the full ordered field product.
@@ -1353,16 +1353,10 @@ def make_field_moments(input_domain, input_metric=None, *, blocks):
     off = _encode(_Code.F64_ARRAY, [b[2] if k in (1, 2) else 0. for b, k in zip(blocks, ks)])
     trace = _encode(_Code.F64_ARRAY, [b[2][1] if k == 3 else b[3] if k == 2 else 0. for b, k in zip(blocks, ks)])
     offset = _encode(_Code.F64_ARRAY, [b[2][2] if k == 3 else b[4] if k == 2 else 0. for b, k in zip(blocks, ks)])
-    return _construct(Transformation, "make_field_moments", input_domain, input_metric,
-                      scales._h, lengths._h, indices._h, kinds._h, off._h, trace._h, offset._h)
+    return (0, scales, lengths, indices, kinds, off, trace, offset)
 
 
-def then_field_moments(*, blocks):
-    return _Partial(make_field_moments, blocks=_moment_blocks(blocks))
-
-
-
-def make_polynomial_moments(input_domain, input_metric=None, *, coordinates):
+def _polynomial_moment_request(coordinates):
     """Joint sparse polynomial moments of bounded, aligned fields.
 
     Each output coordinate is a sequence of (scale, factors) monomials.
@@ -1377,13 +1371,118 @@ def make_polynomial_moments(input_domain, input_metric=None, *, coordinates):
     scales = _encode(_Code.F64_ARRAY, [scale for scale, _ in terms])
     lengths = _encode(_Code.NAT_LIST, [len(factors) for _, factors in terms])
     indices = _encode(_Code.NAT_LIST, [i for _, factors in terms for a, b in factors for i in (a, b)])
-    return _construct(Transformation, "make_polynomial_moments", input_domain, input_metric,
-                      counts._h, scales._h, lengths._h, indices._h)
+    return (1, counts, scales, lengths, indices)
+
+
+def _aligned_moment_request(groups):
+    """Joint sums of complete, equally wide field products.
+
+    Each group is (width, products), where products is a sequence of
+    (scale, fields) pairs. Products use row-major order; their flattened
+    widths must match width. An empty group is a zero vector of width
+    entries. Native certificates bound the entire product vectors.
+    """
+    groups = tuple((width, tuple((scale, tuple(fields)) for scale, fields in products))
+                   for width, products in groups)
+    products = [p for _, group in groups for p in group]
+    counts = _encode(_Code.NAT_LIST, [len(group) for _, group in groups])
+    widths = _encode(_Code.NAT_LIST, [width for width, _ in groups])
+    scales = _encode(_Code.F64_ARRAY, [scale for scale, _ in products])
+    lengths = _encode(_Code.NAT_LIST, [len(fields) for _, fields in products])
+    indices = _encode(_Code.NAT_LIST, [i for _, fields in products for i in fields])
+    return (2, counts, widths, scales, lengths, indices)
+
+
+def _scatter_moment_request(fields, modes, partition):
+    """Joint scatter modes certified by exact rational factorizations.
+
+    Each mode is a sequence of (nonnegative weight, slot coefficients).
+    The mode coefficient matrices must sum to partition times identity.
+    All slots have equal feature width. Rational proof coefficients use
+    signed 64-bit numerators and unsigned 64-bit denominators.
+    """
+    fields = tuple(fields)
+    modes = tuple(tuple((Fraction(w), tuple(map(Fraction, u))) for w, u in mode)
+                  for mode in modes)
+    n = len(fields)
+    if not n or not modes or not modes[0]:
+        raise ValueError("Expected nonempty slots and modes")
+    l = len(modes[0])
+    if any(len(mode) != l or any(len(u) != n for _, u in mode) for mode in modes):
+        raise ValueError("Inconsistent scatter factorization shape")
+    q = [Fraction(partition)]
+    coefficients = []
+    for mode in modes:
+        for w, u in mode:
+            q.extend((w, *u))
+        for i in range(n):
+            for j in range(n):
+                c = sum((w*u[i]*u[j] for w, u in mode), Fraction(0))
+                coefficients.append(_exact_f64(c))
+    shape = _encode(_Code.NAT_LIST, [len(modes), l])
+    ids = _encode(_Code.NAT_LIST, fields)
+    scales = _encode(_Code.F64_ARRAY, coefficients)
+    nums = _encode(_Code.INT_LIST, [v.numerator for v in q])
+    dens = _encode(_Code.NAT_LIST, [v.denominator for v in q])
+    return (3, shape, ids, scales, nums, dens)
+
+
+def _moment_tuple(values):
+    result = _encode(_Code.NAT, 0)
+    for value in reversed(values):
+        result = _Value(_call("value_pair", value._h, result._h))
+    return result
+
+
+def _moment_request(request):
+    keys = set(request)
+    if keys == {"blocks"}:
+        args = _field_moment_request(**request)
+    elif keys == {"coordinates"}:
+        args = _polynomial_moment_request(**request)
+    elif keys == {"groups"}:
+        args = _aligned_moment_request(**request)
+    elif keys == {"fields", "modes", "partition"}:
+        args = _scatter_moment_request(**request)
+    else:
+        raise ValueError("Unsupported moment request")
+    return _moment_tuple((_encode(_Code.NAT, args[0]), *args[1:]))
+
+
+def make_moments(input_domain, input_metric=None, *, requests):
+    """Compile an ordered joint moment workload on bounded aligned fields.
+
+    Requests describe complete products (blocks), sparse coordinates,
+    aligned product sums (groups), or jointly factored scatter modes.
+    All requests contribute to one encoded L2 transformation. Native
+    certificate rules share energy within supported geometries and use
+    a conservative direct sum otherwise. Output follows request order.
+    """
+    rs = tuple(map(_moment_request, requests))
+    packed = _moment_tuple((_encode(_Code.NAT, len(rs)), *rs))
+    return _construct(Transformation, "make_moments", input_domain, input_metric, packed._h)
+
+
+def then_moments(*, requests):
+    from copy import deepcopy
+    return _Partial(make_moments, requests=tuple(deepcopy(r) for r in requests))
+
+
+def make_field_moments(input_domain, input_metric=None, *, blocks):
+    return make_moments(input_domain, input_metric, requests=[{"blocks": blocks}])
+
+
+def then_field_moments(*, blocks):
+    return then_moments(requests=[{"blocks": _moment_blocks(blocks)}])
+
+
+def make_polynomial_moments(input_domain, input_metric=None, *, coordinates):
+    return make_moments(input_domain, input_metric, requests=[{"coordinates": coordinates}])
 
 
 def then_polynomial_moments(*, coordinates):
-    return _Partial(make_polynomial_moments,
-                    coordinates=tuple(tuple((s, tuple(fs)) for s, fs in p) for p in coordinates))
+    return then_moments(requests=[{"coordinates": tuple(tuple((s, tuple(fs)) for s, fs in p)
+                                                        for p in coordinates)}])
 
 
 def _make_threshold(name, input_domain, input_metric, scale, threshold):

@@ -446,94 +446,172 @@ def ffiMakeNoisyTopK (s : PackedSpace) (bits k : UInt64) (negate algorithm : UIn
   | _ => none
 
 
-/-- A complete product-block workload; lengths delimit the public field
-    indices for each scale. No data or foreign callback enters construction. -/
-@[export odp_lean_make_field_moments]
-def ffiMakeFieldMoments (s : PackedSpace)
+/-- Decode a bounded public tuple using the existing pair interchange. -/
+def momentArgs? (n : Nat) (v : Value) : Option (List Value) := do
+  let mut rest := v
+  let mut args := []
+  for _ in [:n] do
+    args := args ++ [← rest.first]
+    rest ← rest.second
+  if rest.as .nat == some 0 then some args else none
+
+def compileFieldMoments? (domain : MomentFieldDomain)
     (scales lengths indices kinds offScales traceScales traceOffsets : Value) :
-    Option Packed := do
-  match s with
-  | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
-    let sc ← scales.as .f64Array
-    let ls ← lengths.as .natList
-    let ids ← indices.as .natList
-    let ks ← kinds.as .natList
-    let os ← offScales.as .f64Array
-    let ts ← traceScales.as .f64Array
-    let cs ← traceOffsets.as .f64Array
-    if sc.size != ls.length || ids.length != ls.sum || ks.length != ls.length ||
-        os.size != ls.length || ts.size != ls.length || cs.size != ls.length then none else
-    if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
-    let domain := d.vector.elementDomain
-    let mut rest := ids
-    let mut blocks : Array (AngularMomentBlock domain) := #[]
-    let specs := ((sc.data.toList.zip ls).zip ks).zip os.data.toList
-    for ((((scale,len),kind),off),(trace,offset)) in specs.zip (ts.data.toList.zip cs.data.toList) do
-      if !(decodeFloat scale).isSome then none else
-      let fields ← (rest.take len).mapM fun i =>
-        if h : i < domain.fields.size then some ⟨i,h⟩ else none
-      rest := rest.drop len
-      let block ← if kind == 0 then
-          some (MomentProductBlock.encoding ⟨scale,fields⟩).angular
-        else if kind == 3 then
-          match fields with
-          | i :: product =>
-            makeAngularTraceBlock? (MomentProductBlock.encoding ⟨scale,product⟩)
-              i trace offset
-          | [] => none
-        else if kind == 1 || kind == 2 then
-          match fields.reverse with
-          | i :: preFields => do
-            let e ← makeCompactGramEncoding? domain i scale off preFields.reverse
-            if kind == 2 then makeAngularTraceBlock? e i trace offset preFields.reverse
-            else some e.angular
-          | [] => none
+    Option (List (CertifiedMomentBlock domain)) := do
+  let sc ← scales.as .f64Array
+  let ls ← lengths.as .natList
+  let ids ← indices.as .natList
+  let ks ← kinds.as .natList
+  let os ← offScales.as .f64Array
+  let ts ← traceScales.as .f64Array
+  let cs ← traceOffsets.as .f64Array
+  if sc.size != ls.length || ids.length != ls.sum || ks.length != ls.length ||
+      os.size != ls.length || ts.size != ls.length || cs.size != ls.length then none else
+  let mut rest := ids
+  let mut blocks : Array (AngularMomentBlock domain) := #[]
+  let specs := ((sc.data.toList.zip ls).zip ks).zip os.data.toList
+  for ((((scale,len),kind),off),(trace,offset)) in specs.zip (ts.data.toList.zip cs.data.toList) do
+    if !(decodeFloat scale).isSome then none else
+    let fields ← (rest.take len).mapM fun i =>
+      if h : i < domain.fields.size then some ⟨i,h⟩ else none
+    rest := rest.drop len
+    let block ← if kind == 0 then
+        some (MomentProductBlock.encoding ⟨scale,fields⟩).angular
+      else if kind == 3 then
+        match fields with
+        | i :: product =>
+          makeAngularTraceBlock? (MomentProductBlock.encoding ⟨scale,product⟩)
+            i trace offset
+        | [] => none
+      else if kind == 1 || kind == 2 then
+        match fields.reverse with
+        | i :: preFields => do
+          let e ← makeCompactGramEncoding? domain i scale off preFields.reverse
+          if kind == 2 then makeAngularTraceBlock? e i trace offset preFields.reverse
+          else some e.angular
+        | [] => none
+      else none
+    blocks := blocks.push block
+  return certifyJointAngularMomentProducts domain blocks.toList
+
+def compilePolynomialMoments? (domain : MomentFieldDomain)
+    (counts scales lengths indices : Value) :
+    Option (List (CertifiedMomentBlock domain)) := do
+  let cs ← counts.as .natList
+  let sc ← scales.as .f64Array
+  let ls ← lengths.as .natList
+  let ids ← indices.as .natList
+  if cs.sum != sc.size || sc.size != ls.length || ids.length != 2*ls.sum then none else
+  let mut rest := ids
+  let mut terms : Array (MomentTerm (MomentFieldIndex domain)) := #[]
+  for (scale,len) in sc.data.toList.zip ls do
+    if !(decodeFloat scale).isSome then none else
+    let mut factors : Array (MomentFieldIndex domain) := #[]
+    for _ in [:len] do
+      match rest with
+      | a :: b :: tail =>
+        if ha : a < domain.fields.size then
+          if hb : b < (domain.fields[a]'ha).width then
+            factors := factors.push ⟨⟨a,ha⟩,⟨b,hb⟩⟩
+            rest := tail
+          else none
         else none
-      blocks := blocks.push block
-    let certified := certifyJointAngularMomentProducts domain blocks.toList
-    let t ← makeCertifiedFieldBlocks? domain d.maxRows certified d.vector.size.isSome
-    return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
+      | _ => none
+    terms := terms.push ⟨scale,factors.toList⟩
+  let mut remaining := terms.toList
+  let mut polys : Array (MomentCoordinate (MomentFieldIndex domain)) := #[]
+  for count in cs do
+    polys := polys.push (MomentCoordinate.sum (remaining.take count))
+    remaining := remaining.drop count
+  polys.toList.mapM (certifyPolynomialCoordinate? domain)
+
+def compileAlignedMoments? (domain : MomentFieldDomain)
+    (counts widths scales lengths indices : Value) :
+    Option (List (CertifiedMomentBlock domain)) := do
+  let cs ← counts.as .natList
+  let ws ← widths.as .natList
+  let sc ← scales.as .f64Array
+  let ls ← lengths.as .natList
+  let ids ← indices.as .natList
+  if cs.length != ws.length || cs.sum != sc.size || sc.size != ls.length ||
+      ids.length != ls.sum then none else
+  let mut rest := ids
+  let mut products : Array (MomentProductBlock domain) := #[]
+  for (scale,len) in sc.data.toList.zip ls do
+    if !(decodeFloat scale).isSome then none else
+    let fields ← (rest.take len).mapM fun i =>
+      if h : i < domain.fields.size then some ⟨i,h⟩ else none
+    rest := rest.drop len
+    products := products.push ⟨scale,fields⟩
+  let mut remaining := products.toList
+  let mut blocks : Array (CertifiedMomentBlock domain) := #[]
+  for (count,width) in cs.zip ws do
+    let block ← certifyAlignedProductSum? domain width (remaining.take count)
+    remaining := remaining.drop count
+    blocks := blocks.push block
+  return blocks.toList
+
+def compileScatterMoments? (domain : MomentFieldDomain)
+    (shape indices scales numerators denominators : Value) :
+    Option (List (CertifiedMomentBlock domain)) := do
+  let dims ← shape.as .natList
+  let [m,l] := dims | none
+  let ids ← indices.as .natList
+  let sc ← scales.as .f64Array
+  let ns ← numerators.as .intList
+  let ds ← denominators.as .natList
+  if ns.length != ds.length || ds.any (· == 0) then none else
+  let fs ← ids.mapM fun i =>
+    if h : i < domain.fields.size then some (⟨i,h⟩ : Fin domain.fields.size) else none
+  let fields := fs.toArray
+  let n := fields.size
+  let first ← fields[0]?
+  let p := (domain.fields[first.val]'first.isLt).width
+  if sc.size != m*n*n || ns.length != 1+m*l*(1+n) then none else
+  let q := (ns.zipWith (fun a b => (a : Rat)/(b : Rat)) ds).toArray
+  let field (i : Fin n) := fields[i.val]'i.isLt
+  let w (k : Fin m) (i : Fin l) := (q[1+(k.val*l+i.val)*(1+n)]?).getD 0
+  let u (k : Fin m) (i : Fin l) (j : Fin n) :=
+    (q[2+(k.val*l+i.val)*(1+n)+j.val]?).getD 0
+  if hp : ∀ i : Fin n, (domain.fields[(field i).val]'(field i).isLt).width = p then
+    let block ← certifyScatterModes? domain field hp
+      (fun (k : Fin m) i j => momentRowCoordinate sc ((k.val*n+i.val)*n+j.val))
+      w u (q[0]?.getD 0)
+    return [block]
+  else none
+
+def compileMomentRequest? (domain : MomentFieldDomain) (request : Value) :
+    Option (List (CertifiedMomentBlock domain)) := do
+  let kind ← (← request.first).as .nat
+  let args ← request.second
+  match kind with
+  | 0 =>
+    let [s,l,i,k,o,t,c] ← momentArgs? 7 args | none
+    compileFieldMoments? domain s l i k o t c
+  | 1 =>
+    let [c,s,l,i] ← momentArgs? 4 args | none
+    compilePolynomialMoments? domain c s l i
+  | 2 =>
+    let [c,w,s,l,i] ← momentArgs? 5 args | none
+    compileAlignedMoments? domain c w s l i
+  | 3 =>
+    let [s,i,c,n,d] ← momentArgs? 5 args | none
+    compileScatterMoments? domain s i c n d
   | _ => none
 
-
-/-- Public sparse polynomials in bounded aligned fields. Each output is
-    a sum of public monomials. The common constructor derives its own
-    conservative ideal energy and floating-point error certificates. -/
-@[export odp_lean_make_polynomial_moments]
-def ffiMakePolynomialMoments (s : PackedSpace)
-    (counts scales lengths indices : Value) : Option Packed := do
+/-- All requests compile to the same certified block representation.
+    Compose before numerical error accounting and noise calibration. -/
+@[export odp_lean_make_moments]
+def ffiMakeMoments (s : PackedSpace) (requests : Value) : Option Packed := do
   match s with
   | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
-    let cs ← counts.as .natList
-    let sc ← scales.as .f64Array
-    let ls ← lengths.as .natList
-    let ids ← indices.as .natList
-    if cs.sum != sc.size || sc.size != ls.length || ids.length != 2*ls.sum then none else
     if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
+    let count ← (← requests.first).as .nat
+    if count == 0 then none else
+    let rs ← momentArgs? count (← requests.second)
     let domain := d.vector.elementDomain
-    let mut rest := ids
-    let mut terms : Array (MomentTerm (MomentFieldIndex domain)) := #[]
-    for (scale,len) in sc.data.toList.zip ls do
-      if !(decodeFloat scale).isSome then none else
-      let mut factors : Array (MomentFieldIndex domain) := #[]
-      for _ in [:len] do
-        match rest with
-        | a :: b :: tail =>
-          if ha : a < domain.fields.size then
-            if hb : b < (domain.fields[a]'ha).width then
-              factors := factors.push ⟨⟨a,ha⟩,⟨b,hb⟩⟩
-              rest := tail
-            else none
-          else none
-        | _ => none
-      terms := terms.push ⟨scale,factors.toList⟩
-    let mut remaining := terms.toList
-    let mut polys : Array (MomentCoordinate (MomentFieldIndex domain)) := #[]
-    for count in cs do
-      polys := polys.push (MomentCoordinate.sum (remaining.take count))
-      remaining := remaining.drop count
-    let t ← makeFieldPolynomialMoments? domain d.maxRows
-      (fun i : Fin polys.size => polys[i.val]'i.isLt) d.vector.size.isSome
+    let blocks ← rs.mapM (compileMomentRequest? domain)
+    let t ← makeCertifiedFieldBlocks? domain d.maxRows (blocks.flatMap id) d.vector.size.isSome
     return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none
 
