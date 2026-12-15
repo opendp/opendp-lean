@@ -137,6 +137,28 @@ theorem momentCalendarOccupied_member (d : MomentCalendarDomain)
   obtain ⟨slot,_,hs⟩ := List.mem_map.mp ho
   exact momentCalendarSelect_member d xs hx slot row (hs.trans he)
 
+/-- Retain timestamps when collecting occupied rows for a complete
+    calendar unit. Unlike zero padding this representation preserves
+    the information needed by data-dependent normalization. -/
+def momentCalendarRecords (slots : Nat) (xs : List (Nat × Array FloatArray)) :
+    List (Nat × Array FloatArray) :=
+  ((List.range slots).map fun slot =>
+    (momentCalendarSelect xs slot).map (fun row => (slot,row))).filterMap id
+
+theorem momentCalendarRecords_member (d : MomentCalendarDomain)
+    (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
+    Domain.member d (momentCalendarRecords d.slots xs) := by
+  intro r hr
+  obtain ⟨o,ho,he⟩ := List.mem_filterMap.mp hr
+  obtain ⟨slot,hs,hslot⟩ := List.mem_map.mp ho
+  have h := hslot.trans he
+  cases hsel : momentCalendarSelect xs slot with
+  | none => simp [hsel] at h
+  | some row =>
+    simp only [hsel,Option.map_some,Option.some.injEq] at h
+    subst r
+    exact ⟨List.mem_range.mp hs,momentCalendarSelect_member d xs hx slot row hsel⟩
+
 def momentCalendarField (d : MomentCalendarDomain)
     (i : Fin (d.slots*d.row.fields.size)) : Fin d.row.fields.size :=
   ⟨i.val % d.row.fields.size,Nat.mod_lt _ (by
