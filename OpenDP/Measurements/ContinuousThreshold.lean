@@ -604,13 +604,7 @@ theorem floatThresholdAligned_mixture (fmt : ReleaseFormat) (gaussian : Bool)
       let k (a : A) : Rat := cost a ^ 2 / (2*scale^2)
       have hsum (ys : List A) : (ys.map k).sum =
           (ys.map (fun a => cost a^2)).sum/(2*scale^2) := by
-        induction ys with
-        | nil => simp [k]
-        | cons a ys ih =>
-          simp only [List.map_cons,List.sum_cons]
-          rw [ih]
-          unfold k
-          ring
+        simp only [k,div_eq_mul_inv,List.sum_map_mul_right]
       refine thresholdSharedZCDP_bound (noise ∘ left) (noise ∘ right) shared xs k
         (powered/(2*scale^2)) (fun _ _ => by unfold k; positivity)
         (by rw [hsum]; exact div_le_div_of_nonneg_right hcost (by positivity)) ?_

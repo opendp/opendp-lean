@@ -893,11 +893,9 @@ theorem thresholdSharedLaplace_bound (num den : Nat) (hn : 0 < num) (hd : 0 < de
   let cost (a : A) : ℝ := (den : ℝ)*((left a-right a).natAbs : ℝ)/num
   have hsum (ys : List A) : (ys.map cost).sum =
       (den : ℝ)*((ys.map (fun a => (left a-right a).natAbs)).sum : ℝ)/num := by
-    induction ys with
-    | nil => simp
-    | cons a ys ih =>
-      simp only [List.map_cons,List.sum_cons,Nat.cast_add,ih,cost]
-      ring
+    simp only [cost,div_eq_mul_inv,List.sum_map_mul_right,List.sum_map_mul_left,
+      Nat.cast_list_sum,List.map_map]
+    rfl
   refine thresholdSharedDP_bound
     (integerThresholdAt (laplaceAt num den hn hd) threshold ∘ left)
     (integerThresholdAt (laplaceAt num den hn hd) threshold ∘ right)
