@@ -400,43 +400,29 @@ theorem poissonRelease_neighbor_moment [Domain D]
       (∑' y, p y^a*r y^(1-a)) ≤ N := by
   dsimp only
   let rate : Rat := (num : Rat)/den
-  have hcons (u : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u) :
-      Domain.member m.inputDomain (x::u) := by
-    refine ⟨by simp [hsize],?_⟩
-    intro y hy
-    rcases List.mem_cons.mp hy with h | h
-    · simpa [h] using hx
-    · exact hu.2 y h
   let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
   let r : Law B := ((poissonSample num den hd hn xs).bind (fun u => m.eval (x::u))).law
-  have hp : p.IsProbability :=
-    poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hxs m.normalized
-  have hr : r.IsProbability :=
-    poissonRelease_normalized m.inputDomain hsize num den hd hn xs
-      (fun u => m.eval (x::u)) hxs (fun u hu => m.normalized _ (hcons u hu))
-  have hbase (u : List (Domain.Carrier D))
-      (hu : (poissonSample num den hd hn xs).law u ≠ 0) : Domain.member m.inputDomain u :=
-    poissonSample_member _ hsize _ _ hd hn xs u hxs hu
+  obtain ⟨hp,hr⟩ := poissonNeighbor_normalized m hsize num den hd hn x xs hx hxs
   have hnorm (u : List (Domain.Carrier D))
       (hu : (poissonSample num den hd hn xs).law u ≠ 0) : (m.eval u).Normalized :=
-    m.normalized _ (hbase u hu)
+    m.normalized _ (poissonNeighbor_supported m.inputDomain hsize num den hd hn x xs u hx hxs hu).1
   have hnorm' (u : List (Domain.Carrier D))
       (hu : (poissonSample num den hd hn xs).law u ≠ 0) : (m.eval (x::u)).Normalized :=
-    m.normalized _ (hcons u (hbase u hu))
+    m.normalized _ (poissonNeighbor_supported m.inputDomain hsize num den hd hn x xs u hx hxs hu).2.1
   have hrp : (∑' y, r y^a*p y^(1-a)) ≤ M := by
     apply poissonRelease_moment_le num den hd hn xs (fun u => m.eval (x::u)) m.eval
       hnorm' hnorm a ha M
     intro u hu
-    have hc : SymmetricClose (x::u) u 1 :=
-      ⟨u,[x],[],by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp,by simp⟩
-    exact hM _ _ (hcons u (hbase u hu)) (hbase u hu) hc
+    obtain ⟨hm,hcons,_,hc⟩ :=
+      poissonNeighbor_supported m.inputDomain hsize num den hd hn x xs u hx hxs hu
+    exact hM _ _ hcons hm hc
   have hpr : (∑' y, p y^a*r y^(1-a)) ≤ M := by
     apply poissonRelease_moment_le num den hd hn xs m.eval (fun u => m.eval (x::u))
       hnorm hnorm' a ha M
     intro u hu
-    have hc : SymmetricClose u (x::u) 1 :=
-      ⟨u,[],[x],by simp,by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp⟩
-    exact hM _ _ (hbase u hu) (hcons u (hbase u hu)) hc
+    obtain ⟨hm,hcons,hc,_⟩ :=
+      poissonNeighbor_supported m.inputDomain hsize num den hd hn x xs u hx hxs hu
+    exact hM _ _ hm hcons hc
   rw [poissonRelease_cons_mixture]
   change (∑' y, (Law.mixture rate p r) y^a*p y^(1-a)) ≤ N ∧
     (∑' y, p y^a*(Law.mixture rate p r) y^(1-a)) ≤ N

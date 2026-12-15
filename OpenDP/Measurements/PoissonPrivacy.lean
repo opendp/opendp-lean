@@ -47,6 +47,48 @@ theorem VerifiedMeasurement.perm_law [Domain D]
       1 (by simpa using hr) z
     simpa using he
 
+/-- In a variable-size domain, inserting a valid record preserves membership. -/
+theorem poissonNeighbor_cons_member [Domain D] (domain : VectorDomain D)
+    (hsize : domain.size = none) (x : Domain.Carrier D)
+    (hx : Domain.member domain.elementDomain x) (u : List (Domain.Carrier D))
+    (hu : Domain.member domain u) : Domain.member domain (x::u) := by
+  refine ⟨by simp [hsize],?_⟩
+  intro y hy
+  rcases List.mem_cons.mp hy with h | h
+  · simpa [h] using hx
+  · exact hu.2 y h
+
+/-- The shared latent subsample and its one-record extension are valid
+    neighboring inputs in both orientations. -/
+theorem poissonNeighbor_supported [Domain D] (domain : VectorDomain D)
+    (hsize : domain.size = none) (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (x : Domain.Carrier D) (xs u : List (Domain.Carrier D))
+    (hx : Domain.member domain.elementDomain x) (hxs : Domain.member domain xs)
+    (hu : (poissonSample num den hd hn xs).law u ≠ 0) :
+    Domain.member domain u ∧ Domain.member domain (x::u) ∧
+      SymmetricClose u (x::u) 1 ∧ SymmetricClose (x::u) u 1 := by
+  have hm := poissonSample_member domain hsize num den hd hn xs u hxs hu
+  refine ⟨hm,poissonNeighbor_cons_member domain hsize x hx u hm,?_,?_⟩
+  · exact ⟨u,[],[x],by simp,by simpa using
+      (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp⟩
+  · exact ⟨u,[x],[],by simpa using
+      (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp,by simp⟩
+
+/-- Both conditional releases are normalized before mixing the added record. -/
+theorem poissonNeighbor_normalized [Domain D]
+    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (hsize : m.inputDomain.size = none)
+    (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (x : Domain.Carrier D) (xs : List (Domain.Carrier D))
+    (hx : Domain.member m.inputDomain.elementDomain x)
+    (hxs : Domain.member m.inputDomain xs) :
+    ((poissonSample num den hd hn xs).bind m.eval).Normalized ∧
+      ((poissonSample num den hd hn xs).bind (fun u => m.eval (x::u))).Normalized :=
+  ⟨poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hxs m.normalized,
+    poissonRelease_normalized m.inputDomain hsize num den hd hn xs
+      (fun u => m.eval (x::u)) hxs
+      (fun u hu => m.normalized _ (poissonNeighbor_cons_member m.inputDomain hsize x hx u hu))⟩
+
 /-- Amplify any uniform neighboring event bound, independently of the
     representation used to certify it. -/
 theorem poissonRelease_neighbor_bound [Domain D]
@@ -71,35 +113,22 @@ theorem poissonRelease_neighbor_bound [Domain D]
   let q : Rat := (num : Rat)/den
   have hq : 0 ≤ q := div_nonneg (by positivity) (by positivity)
   have hq1 : q ≤ 1 := (div_le_one (by exact_mod_cast hd : (0 : Rat) < den)).mpr (by exact_mod_cast hn)
-  have hcons (u : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u) :
-      Domain.member m.inputDomain (x::u) := by
-    refine ⟨by simp [hsize],?_⟩
-    intro a ha
-    rcases List.mem_cons.mp ha with h | h
-    · simpa [h] using hx
-    · exact hu.2 a h
   have he' : 0 ≤ (e : ℝ) := by exact_mod_cast he
   let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
   let r : Law B := ((poissonSample num den hd hn xs).bind (fun u => m.eval (x::u))).law
-  have hp : p.IsProbability :=
-    poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hxs m.normalized
-  have hr : r.IsProbability :=
-    poissonRelease_normalized m.inputDomain hsize num den hd hn xs
-      (fun u => m.eval (x::u)) hxs (fun u hu => m.normalized _ (hcons u hu))
+  obtain ⟨hp,hr⟩ := poissonNeighbor_normalized m hsize num den hd hn x xs hx hxs
   have hrp : r.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*p.mass event+ENNReal.ofReal d := by
     apply poissonRelease_bound
     intro u hu
-    have hm := poissonSample_member _ hsize _ _ hd hn xs u hxs hu
-    have hc : SymmetricClose (x::u) u 1 :=
-      ⟨u,[x],[],by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp,by simp⟩
-    exact hbound _ _ (hcons u hm) hm hc event
+    obtain ⟨hm,hcons,_,hc⟩ :=
+      poissonNeighbor_supported m.inputDomain hsize num den hd hn x xs u hx hxs hu
+    exact hbound _ _ hcons hm hc event
   have hpr : p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*r.mass event+ENNReal.ofReal d := by
     apply poissonRelease_bound
     intro u hu
-    have hm := poissonSample_member _ hsize _ _ hd hn xs u hxs hu
-    have hc : SymmetricClose u (x::u) 1 :=
-      ⟨u,[],[x],by simp,by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp⟩
-    exact hbound _ _ hm (hcons u hm) hc event
+    obtain ⟨hm,hcons,hc,_⟩ :=
+      poissonNeighbor_supported m.inputDomain hsize num den hd hn x xs u hx hxs hu
+    exact hbound _ _ hm hcons hc event
   have h := Law.poissonAmplify q (Real.exp (e : ℝ)) d p r
     hq hq1 (by simpa using Real.exp_le_exp.mpr he') hdelta hp hr event hrp hpr
   rw [poissonRelease_cons_mixture]
