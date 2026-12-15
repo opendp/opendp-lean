@@ -20,8 +20,8 @@ theorem Protocol.StrongMixture.imp (p : Protocol X Q A) (x y : X) (d : Rat)
     (h : p.StrongMixture x y d H)
     (hk : ∀ u v, u.IsProbability → v.IsProbability → H u v → K u v) :
     p.StrongMixture x y d K := by
-  obtain ⟨hd,hd1,v,w,hv⟩ := h
-  refine ⟨hd,hd1,v,w,fun analyst n => ?_⟩
+  obtain ⟨hd,hd1,v,hv⟩ := h
+  refine ⟨hd,hd1,v,fun analyst n => ?_⟩
   obtain ⟨hx,hy,hH⟩ := hv analyst n
   exact ⟨hx,hy,hk _ _ (v.view_probability false analyst n)
     (v.view_probability true analyst n) hH⟩
@@ -30,18 +30,18 @@ theorem Protocol.StrongMixture.imp (p : Protocol X Q A) (x y : X) (d : Rat)
     This is needed when a symmetric admission cost takes the maximum
     of two directional slack coordinates. -/
 theorem Protocol.StrongMixture.weakenSlack {Q : Type} (p : Protocol X Q A) (x y : X)
-    (d e : Rat) (fallback : A)
+    (d e : Rat)
     (H : Law (History Q A) → Law (History Q A) → Prop)
     (h : p.StrongMixture x y d H) (hle : d ≤ e) (he : e < 1) :
     p.StrongMixture x y e H := by
-  obtain ⟨v,hx,hy,hc⟩ := Protocol.StrongMixture.prefixDomination p x y d H h
+  obtain ⟨hd,_,v,hv⟩ := h
   have hw : 1-slack e ≤ 1-slack d := by
     apply tsub_le_tsub_left
     exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hle)
-  exact p.strongMixture_of_prefixDomination x y v e fallback H
-    (h.1.trans hle) he
-    (fun h => (mul_le_mul' hw le_rfl).trans (hx h))
-    (fun h => (mul_le_mul' hw le_rfl).trans (hy h)) hc
+  refine ⟨hd.trans hle,he,v,fun analyst n => ?_⟩
+  obtain ⟨hx,hy,hc⟩ := hv analyst n
+  exact ⟨fun out => (mul_le_mul' hw le_rfl).trans (hx out),
+    fun out => (mul_le_mul' hw le_rfl).trans (hy out),hc⟩
 
 /-- A family of directional Rényi-power bounds, all on the same pair
     of laws. A symmetric certificate includes both directions. -/
@@ -287,21 +287,6 @@ theorem revealProtocol_view (Q : Type) (reply : X → Law A)
   · have hn : out ≠ revealTrace a analyst n [] := Ne.symm he
     simp [Law.dirac,he,hn]
 
-private theorem revealProtocol_mixture (Q : Type) (reply : X → Law A)
-    (hreply : ∀ x, (reply x).IsProbability) (x y : X) (delta : Rat)
-    (g b : Bool → Law A) (hg : ∀ j, (g j).IsProbability)
-    (hb : ∀ j, (b j).IsProbability)
-    (hx : reply x = Law.mixture delta (g false) (b false))
-    (hy : reply y = Law.mixture delta (g true) (b true))
-    (core : Law (History Q A) → Law (History Q A) → Prop)
-    (hd : 0 ≤ delta) (hd1 : delta < 1)
-    (hcore : ∀ f : A → History Q A, core ((g false).push f) ((g true).push f)) :
-    (revealProtocol Q reply hreply).StrongMixture x y delta core := by
-  refine ⟨hd,hd1,revealProtocol Q g hg,revealProtocol Q b hb,?_⟩
-  intro analyst n
-  simp only [revealProtocol_view]
-  exact ⟨by rw [hx,Law.push_mixture],by rw [hy,Law.push_mixture],hcore _⟩
-
 /-- Lift a noninteractive approximate certificate to a common
     mechanism-level mixture. This is the noninteractive converse in the
     strong definition, with the same slack. -/
@@ -314,22 +299,32 @@ theorem revealProtocol_strongMixture (Q : Type) (reply : X → Law A)
       ∀ f : A → History Q A, core (p.push f) (q.push f)) :
     (revealProtocol Q reply hreply).StrongMixture x y delta core := by
   have hd := h.1
-  obtain ⟨pg,qg,pb,qb,hpg,hqg,hpb,hqb,hx,hy,hH⟩ :=
-    WithMixture.components delta (reply x) (reply y) H h (hreply x) (hreply y) hd1
+  obtain ⟨pg,qg,hpg,hqg,hH,hx,hy⟩ :=
+    WithMixture.good delta (reply x) (reply y) H h (hreply x) (hreply y) hd1
   let g : Bool → Law A := fun b => if b then qg else pg
-  let b : Bool → Law A := fun b => if b then qb else pb
   have hg : ∀ b, (g b).IsProbability := by
     intro j
     cases j
     · exact hpg
     · exact hqg
-  have hb : ∀ j, (b j).IsProbability := by
-    intro j
-    cases j
-    · exact hpb
-    · exact hqb
-  exact revealProtocol_mixture Q reply hreply x y delta g b hg hb hx hy core hd hd1
-    (hpost pg qg hpg hqg hH)
+  refine ⟨hd,hd1,revealProtocol Q g hg,fun analyst n => ?_⟩
+  simp only [revealProtocol_view]
+  change (∀ out, (1-slack delta)*pg.push (fun a => revealTrace a analyst n []) out ≤
+      (reply x).push (fun a => revealTrace a analyst n []) out) ∧
+    (∀ out, (1-slack delta)*qg.push (fun a => revealTrace a analyst n []) out ≤
+      (reply y).push (fun a => revealTrace a analyst n []) out) ∧ _
+  have pushDom (p q : Law A) (f : A → History Q A)
+      (hdom : ∀ a, (1-slack delta)*p a ≤ q a) (out : History Q A) :
+      (1-slack delta)*p.push f out ≤ q.push f out := by
+    classical
+    unfold Law.push
+    rw [← ENNReal.tsum_mul_left]
+    apply tsum_le_tsum
+    intro a
+    by_cases he : f a = out
+    · simpa only [he,ite_true] using hdom a
+    · simp [he]
+  exact ⟨pushDom pg (reply x) _ hx,pushDom qg (reply y) _ hy,hpost pg qg hpg hqg hH _⟩
 
 theorem IndexedRenyiBound.push (order : J → ℝ) (reverse : J → Bool)
     (bound : J → ℝ≥0∞) (ha : ∀ j, 1 < order j) (p q : Law A)

@@ -819,44 +819,28 @@ def Protocol.TranscriptPrivate (p : Protocol X Q A) (x y : X)
     (g : PrivacyGuarantee) : Prop :=
   ∀ analyst n, g.Holds (p.view x analyst n) (p.view y analyst n)
 
-/-- A single good and bad protocol for the neighboring pair, shared by
-    every analyst and every finite horizon. The core relation may require
-    both directions and all orders simultaneously. -/
+/-- A common good protocol dominates the declared good fraction of every
+    view. The witness is fixed before the analyst and horizon are chosen. -/
 def Protocol.StrongMixture (p : Protocol X Q A) (x y : X) (delta : Rat)
     (core : Law (History Q A) → Law (History Q A) → Prop) : Prop :=
   0 ≤ delta ∧ delta < 1 ∧
-    ∃ v w : Protocol Bool Q A, ∀ analyst n,
-      p.view x analyst n = Law.mixture delta (v.view false analyst n) (w.view false analyst n) ∧
-      p.view y analyst n = Law.mixture delta (v.view true analyst n) (w.view true analyst n) ∧
+    ∃ v : Protocol Bool Q A, ∀ analyst n,
+      (∀ h, (1-slack delta)*v.view false analyst n h ≤ p.view x analyst n h) ∧
+      (∀ h, (1-slack delta)*v.view true analyst n h ≤ p.view y analyst n h) ∧
       core (v.view false analyst n) (v.view true analyst n)
 
-/-- Mechanism-level mixtures imply ordinary view-level mixtures. The
-    converse is not assumed for interactive mechanisms. -/
+/-- A common good protocol yields an ordinary mixture for every view. -/
 theorem Protocol.StrongMixture.view (p : Protocol X Q A) (x y : X) (delta : Rat)
     (core : Law (History Q A) → Law (History Q A) → Prop)
     (h : p.StrongMixture x y delta core) (analyst : Analyst Q A) (n : Nat) :
     WithMixture delta (p.view x analyst n) (p.view y analyst n) core := by
-  obtain ⟨hd,hd1,v,w,hvw⟩ := h
-  obtain ⟨hx,hy,hcore⟩ := hvw analyst n
-  refine ⟨hd,hd1.le,?_⟩
-  by_cases hz : delta = 0
-  · have hx' : p.view x analyst n = v.view false analyst n := by
-      rw [hx]
-      funext out
-      simp [Law.mixture,hz,slack]
-    have hy' : p.view y analyst n = v.view true analyst n := by
-      rw [hy]
-      funext out
-      simp [Law.mixture,hz,slack]
-    simpa [hz,hx',hy'] using hcore
-  simp only [hz,ne_of_lt hd1,ite_false]
-  exact ⟨v.view false analyst n,v.view true analyst n,
-    w.view false analyst n,w.view true analyst n,
-    v.view_probability false analyst n,v.view_probability true analyst n,
-    w.view_probability false analyst n,w.view_probability true analyst n,hx,hy,hcore⟩
+  obtain ⟨hd,hd1,v,hv⟩ := h
+  obtain ⟨hx,hy,hcore⟩ := hv analyst n
+  exact WithMixture.of_dominated delta _ _ _ _ core hd hd1.le
+    (p.view_probability x analyst n) (p.view_probability y analyst n)
+    (v.view_probability false analyst n) (v.view_probability true analyst n) hx hy hcore
 
-/-- Mechanism-level mixture witnesses dominate every prescribed prefix,
-    not just the views of any particular analyst. -/
+/-- The common good protocol dominates every prescribed prefix. -/
 theorem Protocol.StrongMixture.prefixDomination (p : Protocol X Q A) (x y : X)
     (delta : Rat) (core : Law (History Q A) → Law (History Q A) → Prop)
     (h : p.StrongMixture x y delta core) :
@@ -864,22 +848,48 @@ theorem Protocol.StrongMixture.prefixDomination (p : Protocol X Q A) (x y : X)
       (∀ h, (1-slack delta)*v.prefixWeight false h ≤ p.prefixWeight x h) ∧
       (∀ h, (1-slack delta)*v.prefixWeight true h ≤ p.prefixWeight y h) ∧
       (∀ analyst n, core (v.view false analyst n) (v.view true analyst n)) := by
-  obtain ⟨_,_,v,w,hvw⟩ := h
-  have dom (z : X) (b : Bool) (hm : ∀ analyst n,
-      p.view z analyst n = Law.mixture delta (v.view b analyst n) (w.view b analyst n))
-      (h : History Q A) :
-      (1-slack delta)*v.prefixWeight b h ≤ p.prefixWeight z h := by
+  obtain ⟨_,_,v,hv⟩ := h
+  have dom (z : X) (b : Bool) (hm : ∀ analyst n out,
+      (1-slack delta)*v.view b analyst n out ≤ p.view z analyst n out)
+      (h : History Q A) : (1-slack delta)*v.prefixWeight b h ≤ p.prefixWeight z h := by
     obtain ⟨analyst,ha⟩ := transcriptLeaf_exists ([] : History Q A) h.reverse
     have hl : transcriptLeaf analyst h.length [] h := by simpa using ha
-    have he := congrFun (hm analyst h.length) h
-    rw [p.view_at_prefix z analyst h.length h hl,
-      show Law.mixture delta (v.view b analyst h.length) (w.view b analyst h.length) h =
-        (1-slack delta)*v.view b analyst h.length h+slack delta*w.view b analyst h.length h from rfl,
-      v.view_at_prefix b analyst h.length h hl] at he
-    rw [he]
-    exact le_add_right le_rfl
-  exact ⟨v,dom x false (fun a n => (hvw a n).1),
-    dom y true (fun a n => (hvw a n).2.1),fun a n => (hvw a n).2.2⟩
+    have he := hm analyst h.length h
+    rw [v.view_at_prefix b analyst h.length h hl,p.view_at_prefix z analyst h.length h hl] at he
+    exact he
+  exact ⟨v,dom x false (fun a n => (hv a n).1),
+    dom y true (fun a n => (hv a n).2.1),fun a n => (hv a n).2.2⟩
+
+/-- A common prefix domination certificate suffices for all finite views. -/
+theorem Protocol.strongMixture_of_prefixDomination (p : Protocol X Q A) (x y : X)
+    (v : Protocol Bool Q A) (delta : Rat)
+    (core : Law (History Q A) → Law (History Q A) → Prop)
+    (hd : 0 ≤ delta) (hd1 : delta < 1)
+    (hx : ∀ h, (1-slack delta)*v.prefixWeight false h ≤ p.prefixWeight x h)
+    (hy : ∀ h, (1-slack delta)*v.prefixWeight true h ≤ p.prefixWeight y h)
+    (hc : ∀ analyst n, core (v.view false analyst n) (v.view true analyst n)) :
+    p.StrongMixture x y delta core := by
+  classical
+  have dom (z : X) (b : Bool) (hdom : ∀ h,
+      (1-slack delta)*v.prefixWeight b h ≤ p.prefixWeight z h)
+      (analyst : Analyst Q A) (n : Nat) (out : History Q A) :
+      (1-slack delta)*v.view b analyst n out ≤ p.view z analyst n out := by
+    change (1-slack delta)*v.prefixRun b analyst n [] out ≤ p.prefixRun z analyst n [] out
+    rw [v.prefixRun_leaf,p.prefixRun_leaf]
+    by_cases hl : transcriptLeaf analyst n [] out
+    · simpa only [hl,ite_true] using hdom out
+    · simp [hl]
+  exact ⟨hd,hd1,v,fun analyst n => ⟨dom x false hx analyst n,dom y true hy analyst n,hc analyst n⟩⟩
+
+/-- Explicit good and residual protocols, fixed for every analyst and
+    horizon. The residual protocol need not be constructed for composition. -/
+def Protocol.ExplicitMixture (p : Protocol X Q A) (x y : X) (delta : Rat)
+    (core : Law (History Q A) → Law (History Q A) → Prop) : Prop :=
+  0 ≤ delta ∧ delta < 1 ∧
+    ∃ v w : Protocol Bool Q A, ∀ analyst n,
+      p.view x analyst n = Law.mixture delta (v.view false analyst n) (w.view false analyst n) ∧
+      p.view y analyst n = Law.mixture delta (v.view true analyst n) (w.view true analyst n) ∧
+      core (v.view false analyst n) (v.view true analyst n)
 
 /-- Dominated normalized protocols have identical prefix weights. This
     handles zero slack without dividing by zero. -/
@@ -906,14 +916,14 @@ theorem Protocol.prefixWeight_eq_of_dominated (p : Protocol X Q A) (x : X)
 
 /-- The manuscript's sufficient condition for a mixture decomposition.
     One residual protocol works for both inputs and every analyst. -/
-theorem Protocol.strongMixture_of_prefixDomination {Q : Type} (p : Protocol X Q A) (x y : X)
+theorem Protocol.explicitMixture_of_prefixDomination {Q : Type} (p : Protocol X Q A) (x y : X)
     (v : Protocol Bool Q A) (delta : Rat) (fallback : A)
     (core : Law (History Q A) → Law (History Q A) → Prop)
     (hd : 0 ≤ delta) (hd1 : delta < 1)
     (hx : ∀ h, (1-slack delta)*v.prefixWeight false h ≤ p.prefixWeight x h)
     (hy : ∀ h, (1-slack delta)*v.prefixWeight true h ≤ p.prefixWeight y h)
     (hc : ∀ analyst n, core (v.view false analyst n) (v.view true analyst n)) :
-    p.StrongMixture x y delta core := by
+    p.ExplicitMixture x y delta core := by
   refine ⟨hd,hd1,v,?_⟩
   by_cases hz : delta = 0
   · have h₀ := p.prefixWeight_eq_of_dominated x v false
@@ -970,6 +980,28 @@ theorem Protocol.strongMixture_of_prefixDomination {Q : Type} (p : Protocol X Q 
   · funext out
     exact p.view_linear y v true bad true (1-slack delta) (slack delta)
       (he true) analyst n out
+
+/-- The primary certificate is equivalent to a full mechanism-level
+    mixture on inhabited answer types. Residual reconstruction is only
+    needed for this equivalence, not for composing certificates. -/
+theorem Protocol.strongMixture_iff_explicit {Q : Type} (p : Protocol X Q A)
+    (x y : X) (delta : Rat) (fallback : A)
+    (core : Law (History Q A) → Law (History Q A) → Prop) :
+    p.StrongMixture x y delta core ↔ p.ExplicitMixture x y delta core := by
+  constructor
+  · intro h
+    obtain ⟨v,hx,hy,hc⟩ := Protocol.StrongMixture.prefixDomination p x y delta core h
+    exact p.explicitMixture_of_prefixDomination x y v delta fallback core h.1 h.2.1 hx hy hc
+  · rintro ⟨hd,hd1,v,w,hvw⟩
+    refine ⟨hd,hd1,v,fun analyst n => ?_⟩
+    obtain ⟨hx,hy,hc⟩ := hvw analyst n
+    refine ⟨?_,?_,hc⟩
+    · intro out
+      rw [hx]
+      exact le_add_right le_rfl
+    · intro out
+      rw [hy]
+      exact le_add_right le_rfl
 
 /-- Embed executable, normalized transitions in the mathematical semantics. -/
 noncomputable def Protocol.ofSampler (init : X → Sampler S)
@@ -1056,17 +1088,10 @@ theorem Protocol.strongMixture_exact (p : Protocol X Q A) (x y : X)
     · exact Law.push_id _
     · intro s q
       exact Law.push_id _
-  refine ⟨le_rfl,by decide,v,v,fun analyst n => ?_⟩
+  refine ⟨le_rfl,by decide,v,fun analyst n => ?_⟩
   have hf : v.view false analyst n = p.view x analyst n := hv false analyst n
   have ht : v.view true analyst n = p.view y analyst n := hv true analyst n
-  refine ⟨?_,?_,?_⟩
-  · rw [hf]
-    funext a
-    simp [Law.mixture,slack]
-  · rw [ht]
-    funext a
-    simp [Law.mixture,slack]
-  · rw [hf,ht]
-    exact h analyst n
+  rw [hf,ht]
+  exact ⟨fun _ => by simp [slack],fun _ => by simp [slack],h analyst n⟩
 
 end OpenDP
