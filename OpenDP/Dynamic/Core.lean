@@ -734,7 +734,7 @@ private theorem packedLeaves_noninteractive (k : SpaceKey) (ms : List (VerifiedL
 /-- The actual flat native constructor certifies every input descriptor
     and agrees with the accounting map of heterogeneous typed composition.
     No additional descriptor checks are performed at runtime. -/
-theorem packMeasurement_compose_accounting (k : SpaceKey)
+theorem packMeasurement_compose_refinement (k : SpaceKey)
     (first : Σ a : Code, k.VerifiedMeas a.denote)
     (rest : List (Σ a : Code, k.VerifiedMeas a.denote))
     (hD : k.domain ≠ .host) (hM : k.metric ≠ .host)
@@ -746,7 +746,9 @@ theorem packMeasurement_compose_accounting (k : SpaceKey)
         let typed := composeMeasurementsCompatible first.2.inputDomain first.2.inputMetric
           first.2.inputCompatible ((first::rest).map VerifiedLeaf.erase) compat
         result.inputSpace = ⟨k,typed.inputDomain,typed.inputMetric,typed.inputCompatible⟩ ∧
-        ∀ d, (show k.Meas Value from hk ▸ result.value).map d = .ok (typed.map d) := by
+        (∀ d, (show k.Meas Value from hk ▸ result.value).map d = .ok (typed.map d)) ∧
+        ∀ x, Release.Refines ((show k.Meas Value from hk ▸ result.value).eval x)
+          (Compact.Sampler.map (fun xs => Value.list xs.toArray) (typed.eval x)) := by
   let ms : List (k.Meas Value) := (first::rest).map fun (m : VerifiedLeaf k) => m.pack.value
   have hu := unpackPackedLeaves k (first::rest)
   have he : PackedMeasurement.compose ((first::rest).map VerifiedLeaf.pack) =
@@ -783,9 +785,44 @@ theorem packMeasurement_compose_accounting (k : SpaceKey)
     exact ⟨k.sameDomain_sound hD _ _ (List.all_eq_true.mp hd _ hpacked),
       k.sameMetric_sound hM _ _ (List.all_eq_true.mp hm _ hpacked)⟩
   cases h
-  refine ⟨compat,rfl,rfl,?_⟩
-  intro d
-  exact packedLeaves_accounting k (first::rest) d
+  refine ⟨compat,rfl,rfl,?_,?_⟩
+  · intro d
+    exact packedLeaves_accounting k (first::rest) d
+  · intro x
+    let get : VerifiedLeaf k → k.Meas Value := fun m => m.pack.value
+    let p : VerifiedLeaf k → Compact.Sampler Value := fun m => m.erase.eval x
+    have hr (m : VerifiedLeaf k) : Release.Refines ((get m).eval x) (p m) := by
+      obtain ⟨hk,he⟩ := packMeasurement_eval_refines k m.1 m.2 x
+      exact he
+    have ht := Release.Refines.traverseMapped (fun (m : k.Meas Value) => m.eval x)
+      get p (first::rest) (fun m _ => hr m)
+    refine (ht.map (fun xs => Value.list xs.toArray)).congr ?_
+    have hs : (Compact.Sampler.traverse p (first::rest)).logical =
+        (Compact.Sampler.traverse (fun (m : k.VerifiedMeas Value) => m.eval x)
+          ((first::rest).map VerifiedLeaf.erase)).logical := by
+      funext tape
+      exact congrArg Compact.viewResult
+        (Compact.Sampler.traverse_map_run (fun (m : k.VerifiedMeas Value) => m.eval x)
+          VerifiedLeaf.erase (first::rest) (Compact.cursor tape)).symm
+    simp only [Compact.Sampler.map,Compact.Sampler.logical_bind,hs]
+    rfl
+
+/-- The accounting projection retains the existing public theorem. -/
+theorem packMeasurement_compose_accounting (k : SpaceKey)
+    (first : VerifiedLeaf k) (rest : List (VerifiedLeaf k))
+    (hD : k.domain ≠ .host) (hM : k.metric ≠ .host)
+    (result : PackedMeasurement)
+    (h : PackedMeasurement.compose ((first::rest).map VerifiedLeaf.pack) = .ok result) :
+    ∃ compat : ∀ m ∈ (first::rest).map VerifiedLeaf.erase,
+        first.2.inputDomain = m.inputDomain ∧ first.2.inputMetric = m.inputMetric,
+      ∃ hk : result.input = k,
+        let typed := composeMeasurementsCompatible first.2.inputDomain first.2.inputMetric
+          first.2.inputCompatible ((first::rest).map VerifiedLeaf.erase) compat
+        result.inputSpace = ⟨k,typed.inputDomain,typed.inputMetric,typed.inputCompatible⟩ ∧
+        ∀ d, (show k.Meas Value from hk ▸ result.value).map d = .ok (typed.map d) := by
+  obtain ⟨compat,hk,hspace,hmap,_⟩ :=
+    packMeasurement_compose_refinement k first rest hD hM result h
+  exact ⟨compat,hk,hspace,hmap⟩
 
 def PackedSpace.packIdentity (s : PackedSpace) : Packed :=
   packTransformation s.kind s.kind s.identity
