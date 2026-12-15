@@ -613,7 +613,7 @@ theorem simplexSpacingsFast_at (ps : List UniformPrefix) (d : Nat)
     simplexSpacingsFast ps = simplexDigitSpacings (blockSize d)
       ((ps.map (fun q => q.digits.val)).mergeSort (fun a b => decide (a ≤ b))) := by
   cases ps with
-  | nil => rfl
+  | nil => simp [simplexSpacingsFast,simplexDigitSpacings]
   | cons p ps =>
     have hp := hd p (by simp)
     simp only [simplexSpacingsFast,hp]
@@ -676,7 +676,7 @@ private theorem simplex_zipWith_ofFn_append {X Y Z : Type} {n : Nat}
 theorem simplexDigitSpacings_ofFn {n : Nat} (den : Rat) (a : Fin (n+1) → Nat) :
     simplexDigitSpacings den (List.ofFn a) = List.ofFn (simplexDigitBounds den a) := by
   have h := List.ofFn_succ' a
-  have h' := List.ofFn_succ a
+  have h' : List.ofFn a = a 0 :: List.ofFn (fun i : Fin n => a i.succ) := List.ofFn_succ
   conv_lhs => rw [h']
   conv_rhs => rw [List.ofFn_succ]
   change ((a 0 : Rat)/den,((a 0 : Rat)+1)/den) ::
@@ -749,7 +749,7 @@ private theorem simplex_mapM_ofFn {X Y : Type} {n : Nat}
   induction n generalizing z with
   | zero =>
     simp [List.ofFn_zero] at h
-    exact ⟨Fin.elim0,by simpa using h.symm,Fin.elim0⟩
+    exact ⟨Fin.elim0,by simpa using h.symm,fun i => Fin.elim0 i⟩
   | succ n ih =>
     rw [List.ofFn_succ,List.mapM_cons] at h
     cases h0 : f (x 0) with
@@ -780,7 +780,7 @@ private theorem simplex_mapM_ofFn_eventual {X Y : Type} {n : Nat}
       have ht := ih (fun i => x i.succ) (fun i => h i.succ)
       cases he : (List.ofFn (fun i : Fin n => x i.succ)).mapM f with
       | none => exact (ht he).elim
-      | some ys => simp [h0,he]
+      | some ys => simp
 
 def simplexSignedScale (radius : Rat) (x : Rat × Bool) : Rat :=
   if x.2 then -radius else radius
@@ -827,13 +827,17 @@ theorem simplexRoundDecisionFast_eventual {n : Nat} (fmt : ReleaseFormat) (radiu
     · obtain ⟨D,hD⟩ := affineDecision_eventual fmt (x 0).1
         (simplexSignedScale radius (x 0)) (u (σ 0)) (hboundary 0)
       refine ⟨D,fun p d hdd hd hu => ?_⟩
-      rw [simplexDigitBounds_zero (p ∘ σ) d (fun j => hd (σ j))]
+      have he := simplexDigitBounds_zero (p ∘ σ) d (fun j => hd (σ j))
+      simp only [Function.comp_apply] at he
+      rw [he]
       exact hD (p (σ 0)) (hu (σ 0)) (by rw [hd]; exact hdd)
     · obtain ⟨D,hD⟩ := simplex_spacing_eventual fmt (x j.succ).1
         (simplexSignedScale radius (x j.succ)) (u (σ j.castSucc)) (u (σ j.succ))
         (hboundary j.succ)
       refine ⟨D,fun p d hdd hd hu => ?_⟩
-      rw [simplexDigitBounds_adjacent (p ∘ σ) d (fun i => hd (σ i)) j]
+      have he := simplexDigitBounds_adjacent (p ∘ σ) d (fun i => hd (σ i)) j
+      simp only [Function.comp_apply] at he
+      rw [he]
       exact hD _ _ (hu _) (hu _) (by rw [hd]; exact hdd) (by rw [hd]; exact hdd)
   choose D hD using hc
   refine ⟨Finset.univ.sup D,fun p d hdd hd hu => ?_⟩

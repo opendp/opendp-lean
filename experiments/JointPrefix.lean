@@ -190,53 +190,6 @@ noncomputable def jointPrefixDensity (ps : List UniformPrefix) (ws : List ℝ) :
   classical
   exact if jointPrefixContains ps ws then (blockSize (jointPrefixDepth ps) : ℝ≥0∞) else 0
 
-/-- Joint pointwise law, conditional only on the mechanism's stop
-    decision and termination rank. -/
-theorem jointPrefix_density (decideAt : List UniformPrefix → Option A)
-    (empty : decideAt [] ≠ none) (ws : List ℝ)
-    (rank : List UniformPrefix → Nat)
-    (next : ∀ ps, jointPrefixContains ps ws → decideAt ps = none →
-      ∃ xs qs, jointPrefixTape ps xs = some (qs,[]) ∧
-        jointPrefixContains qs ws ∧ rank qs < rank ps)
-    (observe : A → ℝ≥0∞) (target : ℝ≥0∞)
-    (sound : ∀ ps a, jointPrefixContains ps ws → decideAt ps = some a → observe a = target)
-    (ps : List UniformPrefix) :
-    (∑' z : A × List UniformPrefix,
-      (refineUntil decideAt (traverse UniformPrefix.refine)
-        (jointPrefix_consumes decideAt empty) ps).law z *
-        jointPrefixDensity z.2 ws * observe z.1) = jointPrefixDensity ps ws * target := by
-  classical
-  apply refinement_trace_density _ (fun qs => jointPrefixContains qs ws)
-    (fun qs => jointPrefixDensity qs ws) ps observe target
-  · intro qs hq
-    simp [jointPrefixDensity,hq]
-  · intro hp
-    apply refineUntil_trace_exists decideAt (traverse UniformPrefix.refine)
-      (jointPrefix_consumes decideAt empty) (fun qs => jointPrefixContains qs ws)
-      rank ?_ ps hp
-    intro p h hd
-    obtain ⟨xs,q,hq,hc,hr⟩ := next p h hd
-    exact ⟨xs,q,by rw [jointPrefixTape_eq,hq],hc,hr⟩
-  · intro xs ys a a' q q' hx hy hq hq'
-    apply refineUntil_trace_unique decideAt (traverse UniformPrefix.refine)
-      (jointPrefix_consumes decideAt empty) (fun qs => jointPrefixContains qs ws)
-      jointPrefixDepth (jointPrefix_compatible decideAt empty ws) ?_ ps q q'
-      xs ys a a' hx hy hq hq'
-    intro p t u xs ys tail rest ht hu htc huc
-    rw [jointPrefixTape_eq] at ht hu
-    exact jointPrefixTape_unique _ _ _ _ _ _ _ _ ht hu htc huc
-  · intro xs a q hr hq
-    obtain ⟨hp,hdepth,hdec⟩ := refineUntil_trace decideAt (traverse UniformPrefix.refine)
-      (jointPrefix_consumes decideAt empty) (fun qs => jointPrefixContains qs ws)
-      jointPrefixDepth (jointPrefix_compatible decideAt empty ws) ps q xs a hr hq
-    refine ⟨hp,?_,sound q a hq hdec⟩
-    simp only [jointPrefixDensity,ite_eq_left hp,ite_eq_left hq,Sampling.weight,
-      blockSize_eq_pow,Nat.cast_pow,Nat.cast_ofNat,one_div,hdepth,pow_add]
-    push_cast
-    calc
-      _ = ((256 : ℝ≥0∞)⁻¹)^xs.length * 256^xs.length * 256^(jointPrefixDepth ps) := by ac_rfl
-      _ = _ := by rw [← mul_pow,ENNReal.inv_mul_cancel (by norm_num) (by norm_num),one_pow,one_mul]
-
 theorem jointPrefixDensity_cons (p : UniformPrefix) (ps : List UniformPrefix)
     (w : ℝ) (ws : List ℝ) :
     jointPrefixDensity (p::ps) (w::ws) = p.density w * jointPrefixDensity ps ws := by
@@ -334,7 +287,9 @@ theorem jointPrefixShape_round (n : Nat) (ps qs : List UniformPrefix)
   obtain ⟨hlen,d,hd⟩ := hp
   refine ⟨hrel.length_eq.trans hlen,d+1,?_⟩
   intro q hq
-  have hmem : ∀ q ∈ qs, ∃ p ∈ ps, q.length = p.length+1 := by
+  have aux (as bs : List UniformPrefix)
+      (hrel : List.Forall₂ (fun q p : UniformPrefix => q.length = p.length+1) as bs) :
+      ∀ q ∈ as, ∃ p ∈ bs, q.length = p.length+1 := by
     induction hrel with
     | nil => simp
     | cons h₁ h₂ ih =>
@@ -343,6 +298,7 @@ theorem jointPrefixShape_round (n : Nat) (ps qs : List UniformPrefix)
       · exact ⟨_,by simp,h₁⟩
       · obtain ⟨p,hp,h⟩ := ih q hq
         exact ⟨p,List.mem_cons_of_mem _ hp,h⟩
+  have hmem := aux qs ps hrel
   obtain ⟨p,hp,hqp⟩ := hmem q hq
   rw [hqp,hd p hp]
 
@@ -387,5 +343,59 @@ theorem jointPrefixShape_law_zero (decideAt : List UniformPrefix → Option A)
   apply tsum_eq_zero_iff.mpr
   intro t
   exact (hz (jointPrefixShape_trace decideAt empty n ps z.2 t.val z.1 hp t.property)).elim
+
+/-- A shape-restricted pointwise law. The invariant is needed only on
+    reachable cells, so malformed states do not constrain the decision. -/
+theorem jointPrefix_density_shape (decideAt : List UniformPrefix → Option A)
+    (empty : decideAt [] ≠ none) (n : Nat) (ws : List ℝ)
+    (rank : List UniformPrefix → Nat)
+    (next : ∀ ps, jointPrefixShape n ps → jointPrefixContains ps ws → decideAt ps = none →
+      ∃ xs qs, jointPrefixTape ps xs = some (qs,[]) ∧
+        jointPrefixContains qs ws ∧ rank qs < rank ps)
+    (observe : A → ℝ≥0∞) (target : ℝ≥0∞)
+    (sound : ∀ ps a, jointPrefixShape n ps → jointPrefixContains ps ws →
+      decideAt ps = some a → observe a = target)
+    (ps : List UniformPrefix) (hp : jointPrefixShape n ps) :
+    (∑' z : A × List UniformPrefix,
+      (refineUntil decideAt (traverse UniformPrefix.refine)
+        (jointPrefix_consumes decideAt empty) ps).law z *
+        jointPrefixDensity z.2 ws * observe z.1) = jointPrefixDensity ps ws * target := by
+  classical
+  let a := refineUntil decideAt (traverse UniformPrefix.refine)
+    (jointPrefix_consumes decideAt empty) ps
+  apply refinement_trace_density a (fun qs => jointPrefixContains qs ws)
+    (fun qs => jointPrefixDensity qs ws) ps observe target
+  · intro qs hq
+    simp [jointPrefixDensity,hq]
+  · intro hpc
+    obtain ⟨xs,r,q,hr,hq⟩ := refineUntil_trace_exists decideAt (traverse UniformPrefix.refine)
+      (jointPrefix_consumes decideAt empty)
+      (fun qs => jointPrefixShape n qs ∧ jointPrefixContains qs ws) rank
+      (fun p h hd => by
+        obtain ⟨xs,q,hq,hc,hr⟩ := next p h.1 h.2 hd
+        exact ⟨xs,q,by rw [jointPrefixTape_eq,hq],
+          ⟨jointPrefixShape_round n p q xs [] h.1 hq,hc⟩,hr⟩)
+      ps ⟨hp,hpc⟩
+    exact ⟨xs,r,q,hr,hq.2⟩
+  · intro xs ys r r' q q' hx hy hq hq'
+    apply refineUntil_trace_unique decideAt (traverse UniformPrefix.refine)
+      (jointPrefix_consumes decideAt empty) (fun qs => jointPrefixContains qs ws)
+      jointPrefixDepth (jointPrefix_compatible decideAt empty ws) ?_ ps q q'
+      xs ys r r' hx hy hq hq'
+    intro p t u xs ys tail rest ht hu htc huc
+    rw [jointPrefixTape_eq] at ht hu
+    exact jointPrefixTape_unique _ _ _ _ _ _ _ _ ht hu htc huc
+  · intro xs r q hr hq
+    obtain ⟨hpc,hdepth,hdec⟩ := refineUntil_trace decideAt (traverse UniformPrefix.refine)
+      (jointPrefix_consumes decideAt empty) (fun qs => jointPrefixContains qs ws)
+      jointPrefixDepth (jointPrefix_compatible decideAt empty ws) ps q xs r hr hq
+    have hshape := jointPrefixShape_trace decideAt empty n ps q xs r hp hr
+    refine ⟨hpc,?_,sound q r hshape hq hdec⟩
+    simp only [jointPrefixDensity,ite_eq_left hpc,ite_eq_left hq,Sampling.weight,
+      blockSize_eq_pow,Nat.cast_pow,Nat.cast_ofNat,one_div,hdepth,pow_add]
+    push_cast
+    calc
+      _ = ((256 : ℝ≥0∞)⁻¹)^xs.length * 256^xs.length * 256^(jointPrefixDepth ps) := by ac_rfl
+      _ = _ := by rw [← mul_pow,ENNReal.inv_mul_cancel (by norm_num) (by norm_num),one_pow,one_mul]
 
 end OpenDP.Compact.Sampler
