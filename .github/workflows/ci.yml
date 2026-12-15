@@ -40,9 +40,10 @@ jobs:
           LAKE_CONFIG: ${{ hashFiles('lakefile.lean', 'lakefile.toml') }}
           PROJECT_SOURCE: ${{ hashFiles('OpenDP.lean', 'OpenDP/**/*.lean') }}
         run: |
-          # Reuse dependency artifacts across proof edits. New imports can extend
-          # an older cache with the same dependency pins.
+          # Local module rearrangements do not change the external import set.
+          # New external imports can extend an older cache with the same pins.
           imports="$(git grep -h -E '^[[:space:]]*(public |private |meta )*import ' -- '*.lean' |
+            sed -E '/^[[:space:]]*(public |private |meta )*import OpenDP(\.[^[:space:]]+)?[[:space:]]*$/d' |
             LC_ALL=C sort -u | shasum -a 256 | cut -d ' ' -f 1)"
           prefix="lean-deps-v1-$BASE-${ImageOS:-unknown}"
           echo "native=$prefix-native-$imports" >> "$GITHUB_OUTPUT"
@@ -159,15 +160,20 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             git fetch --no-tags --depth=1 origin main
-            if git diff --quiet FETCH_HEAD HEAD -- r/ tests/r_api.R tests/r_parity.R ffi/ scripts/build-r.sh; then
+            if git diff --quiet FETCH_HEAD HEAD -- r/ tests/r_api.R tests/r_parity.R ffi/ scripts/build-r.sh .github/workflows/ci.yml; then
               echo "run=false" >> "$GITHUB_OUTPUT"
             else
               echo "run=true" >> "$GITHUB_OUTPUT"
             fi
           fi
 
-      - uses: r-lib/actions/setup-r@v2
+      # The bindings use base R and C headers; no CRAN check utilities are needed.
+      - name: Install R
         if: steps.r.outputs.run == 'true'
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends r-base-dev
+          R --version
       - name: Run R framework integration tests
         if: steps.r.outputs.run == 'true'
         run: bash scripts/build-r.sh
