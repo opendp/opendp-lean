@@ -1452,7 +1452,8 @@ def _scatter_moment_request(fields, modes, partition, selected=None):
     The absolute row sums of the mean of the two combined trace matrices
     must not exceed partition. Native sensitivity uses this matrix
     and individual slot radii, not the supplied upper bound.
-    All slots have equal feature width. Rational proof coefficients use
+    Modes may have different factor counts. All slots have equal feature
+    width. Rational proof coefficients use
     signed 64-bit numerators and unsigned 64-bit denominators.
     selected optionally names the emitted mode indices; omitted modes
     participate in the partition certificate but not the output.
@@ -1463,17 +1464,21 @@ def _scatter_moment_request(fields, modes, partition, selected=None):
         return Fraction(w), u, u if v is None else tuple(map(Fraction, v))
     modes = tuple(tuple(factor(*term) for term in mode) for mode in modes)
     n = len(fields)
-    if not n or not modes or not modes[0]:
+    if not n or not modes or any(not mode for mode in modes):
         raise ValueError("Expected nonempty slots and modes")
-    l = len(modes[0])
-    if any(len(mode) != l or any(len(u) != n or len(v) != n for _, u, v in mode)
-           for mode in modes):
+    if any(len(u) != n or len(v) != n for mode in modes for _, u, v in mode):
         raise ValueError("Inconsistent scatter factorization shape")
+    # The native proof uses a rectangular factor index. Zero-weight
+    # padding is public and contributes neither coefficients nor energy.
+    l = max(map(len, modes))
+    zero = (Fraction(0), (Fraction(0),)*n, (Fraction(0),)*n)
+    modes = tuple(mode + (zero,)*(l-len(mode)) for mode in modes)
+    paired = all(u == v for mode in modes for _, u, v in mode)
     q = [Fraction(partition)]
     coefficients = []
     for mode in modes:
         for w, u, v in mode:
-            q.extend((w, *u, *v))
+            q.extend((w, *u) if paired else (w, *u, *v))
         for i in range(n):
             for j in range(n):
                 c = sum((w*u[i]*v[j] for w, u, v in mode), Fraction(0))
