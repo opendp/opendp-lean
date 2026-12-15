@@ -197,11 +197,6 @@ private theorem sortedMapKeys [LinearOrder K] (xs : List (K × A))
   rw [List.pairwise_map]
   exact (hle.and hp).imp (fun h => lt_of_le_of_ne h.1 h.2)
 
-/-- The embedded value of a coordinate, with a designated missing value. -/
-def alignedMapValue [DecidableEq K] (embed : A → C) (missing : C)
-    (xs : List (K × A)) (k : K) : C :=
-  ((mapLookup xs k).map embed).getD missing
-
 /-- Align a unique-key map to a finite superset of its keys. The finite
     set is a proof-side index, not part of mechanism execution. -/
 noncomputable def alignedEntries [LinearOrder K] (keys : Finset K)

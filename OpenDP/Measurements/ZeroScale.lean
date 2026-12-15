@@ -109,27 +109,46 @@ def makeZeroFloat [LE A] [FloatCarrier A] [ExactRatCast Q] (domain : FloatDomain
       rw [floatAbsoluteClose,hd] at h
       exact zeroFloatRelease_eq x y h.2.1 h.2.2)
 
-private theorem integerVectorZero [IntegerCarrier A] (power : Nat)
-    (x y : List A) (hlen : x.length = y.length) (h : coordinateDistance power x y = 0) :
-    x.map IntegerCarrier.embed = y.map IntegerCarrier.embed := by
+/-- Nonnegative coordinate costs certify equality of deterministic releases
+    when their sum is zero. Compatibility is a separate coordinate premise. -/
+private theorem map_eq_of_zipWith_sum_nonpos [AddCommMonoid C] [LinearOrder C]
+    [IsOrderedAddMonoid C] (cost : A → A → C) (release : A → B)
+    (hn : ∀ a b, 0 ≤ cost a b)
+    (x y : List A) (hlen : x.length = y.length)
+    (h : (List.zipWith cost x y).sum ≤ 0)
+    (he : ∀ a b, (a,b) ∈ x.zip y → cost a b ≤ 0 → release a = release b) :
+    x.map release = y.map release := by
+  have nonneg (u v : List A) : 0 ≤ (List.zipWith cost u v).sum := by
+    induction u generalizing v with
+    | nil => simp
+    | cons a us ih =>
+      cases v with
+      | nil => simp
+      | cons b vs => exact add_nonneg (hn a b) (ih vs)
   induction x generalizing y with
   | nil => cases y <;> simp_all
   | cons a xs ih =>
     cases y with
     | nil => simp at hlen
     | cons b ys =>
-      simp only [coordinateDistance,List.zipWith,List.sum_cons] at h
-      have hab : (IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs = 0 := by
-        by_contra hn
-        have hh : 0 < (IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs ^ power :=
-          Nat.pow_pos (Nat.pos_of_ne_zero hn)
-        omega
-      have he : IntegerCarrier.embed a = IntegerCarrier.embed b := by omega
-      have ht : coordinateDistance power xs ys = 0 := by
-        unfold coordinateDistance
-        omega
-      simp only [List.map_cons,he]
-      rw [ih ys (by simpa using hlen) ht]
+      change cost a b + (List.zipWith cost xs ys).sum ≤ 0 at h
+      have ha := (le_add_of_nonneg_right (nonneg xs ys)).trans h
+      have ht := (le_add_of_nonneg_left (hn a b)).trans h
+      simp only [List.map_cons,he a b (by simp) ha]
+      rw [ih ys (by simpa using hlen) ht
+        (fun c d hm => he c d (List.mem_cons_of_mem _ hm))]
+
+private theorem integerVectorZero [IntegerCarrier A] (power : Nat)
+    (x y : List A) (hlen : x.length = y.length) (h : coordinateDistance power x y = 0) :
+    x.map IntegerCarrier.embed = y.map IntegerCarrier.embed := by
+  apply map_eq_of_zipWith_sum_nonpos
+    (fun a b => (IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs ^ power)
+    IntegerCarrier.embed (fun _ _ => Nat.zero_le _) x y hlen h.le
+  intro a b _ hz
+  have he : (IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs = 0 := by
+    by_contra hn
+    exact (not_lt_of_ge hz) (Nat.pow_pos (Nat.pos_of_ne_zero hn))
+  omega
 
 def makeZeroVectorLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A))
     (metric : L1Distance Q) : VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Q) (List A) :=
@@ -161,17 +180,6 @@ def makeZeroVectorGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : 
         exact Nat.eq_zero_of_le_zero (by exact_mod_cast hle)
       rw [integerVectorZero 2 x y h.2.1 hcost])
 
-private theorem floatVectorCost_nonneg [FloatCarrier A] (power : Nat) (x y : List A) :
-    0 ≤ floatVectorCost power x y := by
-  induction x generalizing y with
-  | nil => simp [floatVectorCost]
-  | cons a xs ih =>
-    cases y with
-    | nil => simp [floatVectorCost]
-    | cons b ys =>
-      change 0 ≤ floatCoordinateCost a b ^ power + floatVectorCost power xs ys
-      exact add_nonneg (pow_nonneg (floatCoordinateRadius_nonneg a b) _) (ih ys)
-
 theorem zeroFloatVector_eq [FloatCarrier A] [ExactRatCast Q] (power : Nat) (hp : 0 < power)
     (x y : List A) (d : Q) (hd : ExactRatCast.toRat? d = some 0)
     (h : floatVectorClose power x y d) :
@@ -179,26 +187,13 @@ theorem zeroFloatVector_eq [FloatCarrier A] [ExactRatCast Q] (power : Nat) (hp :
   rw [floatVectorClose,hd] at h
   obtain ⟨_,hlen,hc,hcost⟩ := h
   rw [zero_pow (Nat.ne_of_gt hp)] at hcost
-  induction x generalizing y with
-  | nil => cases y <;> simp_all
-  | cons a xs ih =>
-    cases y with
-    | nil => simp at hlen
-    | cons b ys =>
-      change floatCoordinateCost a b ^ power + floatVectorCost power xs ys ≤ 0 at hcost
-      have hn : 0 ≤ floatCoordinateCost a b := floatCoordinateRadius_nonneg a b
-      have ht := floatVectorCost_nonneg power xs ys
-      have hz : floatCoordinateCost a b ≤ 0 := by
-        by_contra hn'
-        have hh : 0 < floatCoordinateCost a b ^ power := pow_pos (lt_of_not_ge hn') _
-        linarith
-      have he := zeroFloatRelease_eq a b (hc a b (by simp)) hz
-      have htail : floatVectorCost power xs ys ≤ 0 := by
-        have hh := pow_nonneg hn power
-        linarith
-      simp only [List.map_cons,he]
-      rw [ih ys (by simpa using hlen)
-        (fun c e hm => hc c e (List.mem_cons_of_mem _ hm)) htail]
+  apply map_eq_of_zipWith_sum_nonpos (fun a b => floatCoordinateCost a b ^ power)
+    zeroFloatRelease (fun a b => pow_nonneg (floatCoordinateRadius_nonneg a b) _)
+    x y hlen hcost
+  intro a b hm hz
+  apply zeroFloatRelease_eq a b (hc a b hm)
+  by_contra hn
+  exact (not_lt_of_ge hz) (pow_pos (lt_of_not_ge hn) _)
 
 def makeZeroFloatVector [Domain D] [Metric M] [MetricSpace D M] [FloatCarrier A] [ExactRatCast Q]
     (domain : D) (metric : M) (hc : MetricSpace.compatible domain metric)

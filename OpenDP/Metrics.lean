@@ -1436,16 +1436,34 @@ def mapKeys [DecidableEq K] (xs ys : List (K × A)) : Finset K :=
 def mapLookup [DecidableEq K] (xs : List (K × A)) (k : K) : Option A :=
   (xs.find? (fun p => decide (p.1 = k))).map Prod.snd
 
+/-- The embedded value of a coordinate, with a designated missing value. -/
+def alignedMapValue [DecidableEq K] (embed : A → C) (missing : C)
+    (xs : List (K × A)) (k : K) : C :=
+  ((mapLookup xs k).map embed).getD missing
+
 /-- Missing entries are the additive identity, independently of value
     domain bounds. -/
 def mapValue [DecidableEq K] (embed : A → Rat) (xs : List (K × A)) (k : K) : Rat :=
   ((mapLookup xs k).map embed).getD 0
 
+/-- Integer-valued lookup, with zero at missing coordinates. -/
+def integerMapValue [DecidableEq K] [IntegerCarrier A] (xs : List (K × A)) (k : K) : Int :=
+  alignedMapValue IntegerCarrier.embed 0 xs k
+
+theorem integerMapValue_cast [DecidableEq K] [IntegerCarrier A]
+    (xs : List (K × A)) (k : K) :
+    (integerMapValue xs k : Rat) =
+      mapValue (fun x : A => (IntegerCarrier.embed x : Rat)) xs k := by
+  unfold integerMapValue alignedMapValue mapValue
+  cases mapLookup xs k <;> rfl
+
+def integerThresholdCost (x y : Int) : Option Rat :=
+  some ((x-y).natAbs : Rat)
+
 def integerMapClose [DecidableEq K] [IntegerCarrier A] [ExactRatCast Q]
     (power : Nat) (xs ys : List (K × A)) (d : Nat × Q × Q) : Prop :=
-  let embed : A → Rat := fun x => (IntegerCarrier.embed x : Rat)
   partitionClose power (mapKeys xs ys)
-    (fun k => some |mapValue embed xs k - mapValue embed ys k|) d
+    (fun k => integerThresholdCost (integerMapValue xs k) (integerMapValue ys k)) d
 
 instance [Domain K] [LE A] [IntegerCarrier A]
     [ExactRatCast Q] : MetricSpace (MapDomain K (IntDomain A))
