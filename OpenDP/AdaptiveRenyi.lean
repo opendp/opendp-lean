@@ -499,10 +499,25 @@ def renyiCoordinateFits (v : Numerics.Binary64) (cap : Rat) : Bool :=
   | some r => decide (0 ≤ r ∧ r ≤ cap)
   | none => false
 
+/-- Valid decoded coordinates of a public Rényi grid. -/
+abbrev RenyiGridIndex (orders : Array Numerics.Binary64) :=
+  {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2}
+
+theorem RenyiGridIndex.order_gt_one {orders : Array Numerics.Binary64}
+    (i : RenyiGridIndex orders) : (1 : ℝ) < (i.val.2 : ℝ) := by
+  exact_mod_cast i.property.2
+
 def RenyiTable.fits {orders : Array Numerics.Binary64}
     (t : RenyiTable orders) (caps : Vector Rat orders.size) (delta : Rat := 0) : Bool :=
   decide (0 ≤ t.delta ∧ t.delta ≤ delta ∧ ∀ i : Fin orders.size,
     renyiCoordinateFits t.values[i.val] caps[i.val] = true)
+
+theorem RenyiTable.fits_slack {orders : Array Numerics.Binary64}
+    (t : RenyiTable orders) (caps : Vector Rat orders.size)
+    (delta : Rat) (h : t.fits caps delta = true) : 0 ≤ t.delta ∧ t.delta ≤ delta := by
+  have hh : 0 ≤ t.delta ∧ t.delta ≤ delta ∧ ∀ i : Fin orders.size,
+      renyiCoordinateFits t.values[i.val] caps[i.val] = true := of_decide_eq_true h
+  exact ⟨hh.1,hh.2.1⟩
 
 theorem RenyiTable.fits_mixture_coordinate {orders : Array Numerics.Binary64}
     (t : RenyiTable orders) (caps : Vector Rat orders.size)
@@ -531,16 +546,14 @@ def RenyiTable.addWithin {orders : Array Numerics.Binary64}
     ⟨Vector.ofFn (fun i => addRenyi spent.values[i.val] cost.values[i.val]),productSlack spent.delta cost.delta⟩
   if spent.fits caps delta && cost.fits caps delta && next.fits caps delta then some next else none
 
-theorem RenyiTable.addWithin_mixture_coordinate {orders : Array Numerics.Binary64}
+/-- Successful admission validates both operands and the updated table. -/
+theorem RenyiTable.addWithin_sound {orders : Array Numerics.Binary64}
     (spent cost next : RenyiTable orders) (caps : Vector Rat orders.size)
-    (delta : Rat) (h : spent.addWithin cost caps delta = some next) (i : Fin orders.size) :
-    next.fits caps delta = true ∧
-      (0 ≤ cost.delta ∧ cost.delta ≤ delta) ∧
+    (delta : Rat) (h : spent.addWithin cost caps delta = some next) :
+    spent.fits caps delta = true ∧ cost.fits caps delta = true ∧
+      next.fits caps delta = true ∧
       next.delta = productSlack spent.delta cost.delta ∧
-      Model.isFinite cost.values[i.val] = true ∧
-      Model.toReal cost.values[i.val] +
-        ((caps[i.val] : ℝ) - Model.toReal next.values[i.val]) ≤
-          (caps[i.val] : ℝ) - Model.toReal spent.values[i.val] := by
+      (∀ i : Fin orders.size, next.values[i.val] = addRenyi spent.values[i.val] cost.values[i.val]) := by
   unfold RenyiTable.addWithin at h
   let out : RenyiTable orders :=
     ⟨Vector.ofFn (fun j => addRenyi spent.values[j.val] cost.values[j.val]),productSlack spent.delta cost.delta⟩
@@ -552,15 +565,26 @@ theorem RenyiTable.addWithin_mixture_coordinate {orders : Array Numerics.Binary6
     subst next
     have hb : spent.fits caps delta = true ∧ cost.fits caps delta = true ∧ out.fits caps delta = true := by
       simpa only [Bool.and_eq_true, and_assoc] using hc
-    have hs := spent.fits_mixture_coordinate caps delta hb.1 i
-    have hk := cost.fits_mixture_coordinate caps delta hb.2.1 i
-    have hn := out.fits_mixture_coordinate caps delta hb.2.2 i
-    have hv : out.values[i.val] = addRenyi spent.values[i.val] cost.values[i.val] := by
-      simp [out]
-    refine ⟨hb.2.2,hk.1,rfl,hk.2.1,?_⟩
-    rw [hv] at hn ⊢
-    exact addRenyi_spent_le _ _ hs.2.1 hk.2.1 hn.2.1 _
+    exact ⟨hb.1,hb.2.1,hb.2.2,rfl,fun i => by simp [out]⟩
   · contradiction
+
+theorem RenyiTable.addWithin_mixture_coordinate {orders : Array Numerics.Binary64}
+    (spent cost next : RenyiTable orders) (caps : Vector Rat orders.size)
+    (delta : Rat) (h : spent.addWithin cost caps delta = some next) (i : Fin orders.size) :
+    next.fits caps delta = true ∧
+      (0 ≤ cost.delta ∧ cost.delta ≤ delta) ∧
+      next.delta = productSlack spent.delta cost.delta ∧
+      Model.isFinite cost.values[i.val] = true ∧
+      Model.toReal cost.values[i.val] +
+        ((caps[i.val] : ℝ) - Model.toReal next.values[i.val]) ≤
+          (caps[i.val] : ℝ) - Model.toReal spent.values[i.val] := by
+  obtain ⟨hs,hc,hn,hd,hv⟩ := spent.addWithin_sound cost next caps delta h
+  have hspent := spent.fits_mixture_coordinate caps delta hs i
+  have hcost := cost.fits_mixture_coordinate caps delta hc i
+  have hnext := next.fits_mixture_coordinate caps delta hn i
+  refine ⟨hn,hcost.1,hd,hcost.2.1,?_⟩
+  rw [hv i] at hnext ⊢
+  exact addRenyi_spent_le _ _ hspent.2.1 hcost.2.1 hnext.2.1 _
 
 /-- Select one certified curve per direction before tabulation. -/
 def DirectionalGuarantee.mixtureTable (g : DirectionalGuarantee)
@@ -774,7 +798,7 @@ theorem remainingMixtureSlack_charge (cap spent cost : Rat)
 /-- All grid coordinates hold for a single pair of good transcript laws. -/
 theorem approxRDPFilter_view {orders : Array Numerics.Binary64}
     (caps : Vector Rat orders.size) (delta : Rat) (hd : delta < 1)
-    (hsize : 0 < orders.size)
+
     (reply : X → Q → Law A) (hreply : ∀ x q, (reply x q).IsProbability)
     (guarantee : Q → PrivacyGuarantee) (x y : X) (reverse : Bool)
     (hcert : ∀ q, (if reverse then (guarantee q).reverse else (guarantee q).forward).Holds
@@ -791,12 +815,9 @@ theorem approxRDPFilter_view {orders : Array Numerics.Binary64}
   let initial := MultiDPAccountant.exactRDPZero orders
   let admit (s : MultiDPAccountant orders) (q : Q) := s.addRDPWithin (guarantee q) caps delta
   let p := budgetProtocol reply hreply admit initial
-  let I := { ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2 }
+  let I := RenyiGridIndex orders
   let alpha (i : I) : ℝ := (i.val.2 : ℝ)
-  have ha (i : I) : 1 < alpha i := by
-    change (1 : ℝ) < (i.val.2 : ℝ)
-    exact_mod_cast i.property.2
-  let i0 : Fin orders.size := ⟨0,hsize⟩
+  have ha (i : I) : 1 < alpha i := i.order_gt_one
   let valid (s : MultiDPAccountant orders) :=
     ∃ t, s.directionTable reverse = some t ∧ t.fits caps delta = true
   let potential (s : MultiDPAccountant orders) (i : I) : ℝ :=
@@ -814,7 +835,7 @@ theorem approxRDPFilter_view {orders : Array Numerics.Binary64}
   have hvalid (s : MultiDPAccountant orders) (hs : valid s) :
       (∀ i, 0 ≤ potential s i) ∧ 0 ≤ slackLeft s ∧ slackLeft s ≤ 1 := by
     obtain ⟨t,ht,hfit⟩ := hs
-    have hsl := (t.fits_mixture_coordinate caps delta hfit i0).1
+    have hsl := t.fits_slack caps delta hfit
     refine ⟨?_,by simpa [slackLeft,ht] using remainingMixtureSlack_valid delta t.delta hsl.2 hd⟩
     intro i
     have hcoord := t.fits_mixture_coordinate caps delta hfit i.val.1
@@ -828,7 +849,7 @@ theorem approxRDPFilter_view {orders : Array Numerics.Binary64}
       obtain ⟨t,ht,hfit⟩ := hs
       have he : t = spent := Option.some.inj (ht.symm.trans hspent)
       subst t
-      obtain ⟨hn,_,hdelta,_,_⟩ := spent.addWithin_mixture_coordinate cost out caps delta hadd i0
+      obtain ⟨_,_,hn,hdelta,_⟩ := spent.addWithin_sound cost out caps delta hadd
       have hcert' : (if reverse then (guarantee q).withPureZCDP.reverse
           else (guarantee q).withPureZCDP.forward).Holds (reply x q) (reply y q) := by
         cases reverse
@@ -853,8 +874,8 @@ theorem approxRDPFilter_view {orders : Array Numerics.Binary64}
         simp only [potential,hspent,hout]
         rw [← mul_add]
         exact mul_le_mul_of_nonneg_left hb (sub_nonneg.mpr (ha i).le)
-      · have hs' := (spent.fits_mixture_coordinate caps delta hfit i0).1
-        have ho := (out.fits_mixture_coordinate caps delta hn i0).1
+      · have hs' := spent.fits_slack caps delta hfit
+        have ho := out.fits_slack caps delta hn
         simp only [slackLeft,hspent,hout,hdelta]
         exact (remainingMixtureSlack_charge delta spent.delta cost.delta hs'.2
           (hdelta ▸ ho.2) hd).le)
@@ -906,7 +927,7 @@ noncomputable def makeRDPFilter (domain : D) (metric : K)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size)
-    (delta : Rat) (hdelta : delta < 1) (hsize : 0 < orders.size)
+    (delta : Rat) (hdelta : delta < 1)
     (hinit : ∀ reverse t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
       t.fits caps delta = true) :
     InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
@@ -933,9 +954,9 @@ noncomputable def makeRDPFilter (domain : D) (metric : K)
           exact q.val.private' x.val y.val dIn
             (q.property.1.symm ▸ x.property) (q.property.1.symm ▸ y.property) hclose
         intro analyst n
-        have hf := approxRDPFilter_view caps delta hdelta hsize reply hreply cost x y false
+        have hf := approxRDPFilter_view caps delta hdelta reply hreply cost x y false
           (fun q => (hcost q).1) (fun q => (hcost q).2) (hinit false) analyst n
-        have hr := approxRDPFilter_view caps delta hdelta hsize reply hreply cost y x true
+        have hr := approxRDPFilter_view caps delta hdelta reply hreply cost y x true
           (fun q => (hcost q).2) (fun q => (hcost q).1) (hinit true) analyst n
         simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
           OptionalHolds,RenyiTable.Holds] using And.intro hf hr

@@ -50,6 +50,32 @@ def IndexedRenyiBound (order : J → ℝ) (reverse : J → Bool)
   ∀ j, (∑' a, (if reverse j then q a else p a)^(order j) *
     (if reverse j then p a else q a)^(1-order j)) ≤ bound j
 
+/-- A common moment predicate for the public finite grid. -/
+def GridRenyiBound (orders : Array Numerics.Binary64)
+    (cost : Fin orders.size → ℝ) (p q : Law A) : Prop :=
+  IndexedRenyiBound (fun j : RenyiGridIndex orders => (j.val.2 : ℝ)) (fun _ => false)
+    (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1)*cost j.val.1))) p q
+
+theorem RenyiTable.core_gridBound {orders : Array Numerics.Binary64}
+    (t : RenyiTable orders) (p q : Law A)
+    (h : RenyiCoreHolds (tableCurve orders t.values) p q)
+    (hf : ∀ i : Fin orders.size, Model.isFinite t.values[i.val] = true) :
+    GridRenyiBound orders (fun j => Model.toReal t.values[j.val]) p q := by
+  intro j
+  have hm := h.2 orders t.values (by simp [tableCurve]) j.val.1 j.val.2
+    j.property.1 j.property.2
+  simpa using hm.2.2 _ (Model.toEReal_eq_coe_toReal_of_isFinite _ (hf j.val.1)).le
+
+/-- A finite table's one-shot mixture witness covers every grid
+    coordinate simultaneously, rather than choosing witnesses per order. -/
+theorem RenyiTable.indexedMixture {orders : Array Numerics.Binary64}
+    (t : RenyiTable orders) (p q : Law A) (h : t.Holds p q)
+    (hf : ∀ i : Fin orders.size, Model.isFinite t.values[i.val] = true) :
+    WithMixture t.delta p q (GridRenyiBound orders (fun j => Model.toReal t.values[j.val])) := by
+  change WithMixture t.delta p q (RenyiCoreHolds (tableCurve orders t.values)) at h
+  apply WithMixture.imp _ _ _ _ _ h
+  exact fun u v hc => t.core_gridBound u v hc hf
+
 /-- A stronger moment budget can be weakened coordinatewise without
     changing the mechanism-level witness. -/
 theorem IndexedRenyiBound.weaken (order : J → ℝ) (reverse : J → Bool)
@@ -389,7 +415,7 @@ theorem revealProtocol_strongRenyi (Q : Type) (reply : X → Law A)
     atomically by the original admission rule. -/
 theorem concurrent_accountantRenyiFilter_of_charge {orders : Array Numerics.Binary64}
     (caps : Vector Rat orders.size) (delta : Rat) (hd0 : 0 ≤ delta) (hd : delta < 1)
-    (hsize : 0 < orders.size)
+
     (child : I → Protocol X Q A) (x y : X) (reverse : Bool)
     (guarantee : I → PrivacyGuarantee) (cost : I → RenyiTable orders)
     (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
@@ -399,23 +425,12 @@ theorem concurrent_accountantRenyiFilter_of_charge {orders : Array Numerics.Bina
     (hcostTable : ∀ s i next, admit s i = some next → (if reverse then (guarantee i).withPureZCDP.reverse
       else (guarantee i).withPureZCDP.forward).mixtureTable orders = some (cost i))
     (hcost : ∀ i, (child i).StrongMixture x y (cost i).delta
-      (IndexedRenyiBound
-        (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
-          (j.val.2 : ℝ)) (fun _ => false)
-        (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
-          Model.toReal (cost i).values[j.val.1.val]))))) :
+      (GridRenyiBound orders (fun j => Model.toReal (cost i).values[j.val]))) :
     (concurrentProtocol child admit (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
-      (IndexedRenyiBound
-        (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
-          (j.val.2 : ℝ)) (fun _ => false)
-        (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
-          (caps[j.val.1.val] : ℝ))))) := by
-  let J := {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2}
+      (GridRenyiBound orders (fun j => (caps[j.val] : ℝ))) := by
+  let J := RenyiGridIndex orders
   let alpha (i : J) : ℝ := (i.val.2 : ℝ)
-  have ha (i : J) : 1 < alpha i := by
-    change (1 : ℝ) < (i.val.2 : ℝ)
-    exact_mod_cast i.property.2
-  let i0 : Fin orders.size := ⟨0,hsize⟩
+  have ha (i : J) : 1 < alpha i := i.order_gt_one
   let initial := MultiDPAccountant.exactRDPZero orders
   let valid (s : MultiDPAccountant orders) :=
     ∃ t, s.directionTable reverse = some t ∧ t.fits caps delta = true
@@ -440,7 +455,7 @@ theorem concurrent_accountantRenyiFilter_of_charge {orders : Array Numerics.Bina
   have hvalid (s : MultiDPAccountant orders) (hs : valid s) :
       (∀ i, 0 ≤ potential s i) ∧ 0 ≤ slackLeft s ∧ slackLeft s ≤ 1 := by
     obtain ⟨t,ht,hfit⟩ := hs
-    have hsl := (t.fits_mixture_coordinate caps delta hfit i0).1
+    have hsl := t.fits_slack caps delta hfit
     refine ⟨?_,by simpa [slackLeft,ht] using remainingMixtureSlack_valid delta t.delta hsl.2 hd⟩
     intro i
     have hcoord := t.fits_mixture_coordinate caps delta hfit i.val.1
@@ -463,11 +478,12 @@ theorem concurrent_accountantRenyiFilter_of_charge {orders : Array Numerics.Bina
       obtain ⟨t,ht,hfit⟩ := hs
       have he : t = spent := Option.some.inj (ht.symm.trans hspent)
       subst t
-      obtain ⟨hn,hcδ,hdelta,_,_⟩ := spent.addWithin_mixture_coordinate (cost i) out caps delta hadd i0
+      obtain ⟨_,hcfit,hn,hdelta,_⟩ := spent.addWithin_sound (cost i) out caps delta hadd
+      have hcδ := (cost i).fits_slack caps delta hcfit
       have hvnext : valid next := ⟨out,hout,hn⟩
       refine ⟨hvnext,?_,?_⟩
-      · have hs' := (spent.fits_mixture_coordinate caps delta hfit i0).1
-        have ho := (out.fits_mixture_coordinate caps delta hn i0).1
+      · have hs' := spent.fits_slack caps delta hfit
+        have ho := out.fits_slack caps delta hn
         have hcharge := remainingMixtureSlack_charge delta spent.delta (cost i).delta hs'.2
           (hdelta ▸ ho.2) hd
         have hnext := (hvalid next hvnext).2
@@ -483,12 +499,15 @@ theorem concurrent_accountantRenyiFilter_of_charge {orders : Array Numerics.Bina
         rw [← mul_add]
         exact mul_le_mul_of_nonneg_left hb (sub_nonneg.mpr (ha j).le))
     hcost
+  change (concurrentProtocol child admit initial).StrongMixture x y delta
+    (IndexedRenyiBound alpha (fun _ => false)
+      (fun j => ENNReal.ofReal (Real.exp ((alpha j-1)*(caps[j.val.1.val] : ℝ)))))
   simpa only [hzero] using h
 
 
 theorem concurrent_accountantRenyiFilter {orders : Array Numerics.Binary64}
     (caps : Vector Rat orders.size) (delta : Rat) (hd0 : 0 ≤ delta) (hd : delta < 1)
-    (hsize : 0 < orders.size)
+
     (child : I → Protocol X Q A) (x y : X) (reverse : Bool)
     (guarantee : I → PrivacyGuarantee) (cost : I → RenyiTable orders)
     (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
@@ -496,19 +515,11 @@ theorem concurrent_accountantRenyiFilter {orders : Array Numerics.Binary64}
     (hcostTable : ∀ i, (if reverse then (guarantee i).withPureZCDP.reverse
       else (guarantee i).withPureZCDP.forward).mixtureTable orders = some (cost i))
     (hcost : ∀ i, (child i).StrongMixture x y (cost i).delta
-      (IndexedRenyiBound
-        (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
-          (j.val.2 : ℝ)) (fun _ => false)
-        (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
-          Model.toReal (cost i).values[j.val.1.val]))))) :
+      (GridRenyiBound orders (fun j => Model.toReal (cost i).values[j.val]))) :
     (concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
       (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
-      (IndexedRenyiBound
-        (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
-          (j.val.2 : ℝ)) (fun _ => false)
-        (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
-          (caps[j.val.1.val] : ℝ))))) :=
-  concurrent_accountantRenyiFilter_of_charge caps delta hd0 hd hsize child x y reverse
+      (GridRenyiBound orders (fun j => (caps[j.val] : ℝ))) :=
+  concurrent_accountantRenyiFilter_of_charge caps delta hd0 hd child x y reverse
     guarantee cost hinit _ (fun _ _ _ h => h) (fun _ i _ _ => hcostTable i) hcost
 
 
