@@ -197,11 +197,7 @@ def makeVectorL1Staircase [LE A] [IntegerCarrier A] [ExactRatCast Q]
   (m.postprocess (vectorReleaseFinish domain)).withDistance metric integralRadius True.intro
     (by
       intro x y d r hr h
-      change Q at d
-      change Nat at r
-      change integralRadiusClose d (fun n => x.length = y.length ∧ coordinateDistance 1 x y ≤ n) at h
-      change integralRadiusClose r (fun n => x.length = y.length ∧ coordinateDistance 1 x y ≤ n)
-      exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h))
+      exact integralRadiusClose_rebase (close := (fun n => x.length = y.length ∧ coordinateDistance 1 x y ≤ n)) hr h)
 
 #print axioms makeVectorL1Staircase
 

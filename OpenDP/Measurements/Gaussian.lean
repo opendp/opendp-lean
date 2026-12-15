@@ -513,11 +513,7 @@ def makeDiscreteGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : In
   (m.postprocess (IntegerCarrier.release domain.carrierBounds)).withDistance metric integralRadius True.intro
     (by
       intro x y d r hr h
-      change Q at d
-      change Nat at r
-      change integralRadiusClose d (integerAbsoluteClose x y) at h
-      change integralRadiusClose r (integerAbsoluteClose x y)
-      exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hr h))
+      exact integralRadiusClose_rebase (close := (integerAbsoluteClose x y)) hr h)
 
 def makeDiscreteGaussianFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
     (metric : AbsoluteDistance Q) (scale : Float) :
