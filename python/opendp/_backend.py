@@ -1447,7 +1447,9 @@ def _scatter_moment_request(fields, modes, partition, selected=None):
     """Joint scatter modes certified by exact rational factorizations.
 
     Each mode is a sequence of (nonnegative weight, slot coefficients).
-    The mode coefficient matrices must sum to partition times identity.
+    The absolute row sums of the combined mode coefficient matrix must
+    not exceed partition. Native sensitivity uses the combined matrix
+    and individual slot radii, not the supplied upper bound.
     All slots have equal feature width. Rational proof coefficients use
     signed 64-bit numerators and unsigned 64-bit denominators.
     selected optionally names the emitted mode indices; omitted modes

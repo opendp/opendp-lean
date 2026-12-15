@@ -222,50 +222,73 @@ theorem momentModeGram_factorized_eq {s n p : Nat} (w : Fin s → Rat)
       intro j _
       simp only [Finset.sum_mul,f]
 
-/-- The public rational identity for the sum of the mode coefficient
-    matrices is sufficient for the trace budget. It avoids a proof of
-    individual orthogonal projections, spectral decomposition or roots. -/
-theorem momentModeTrace_partition {m s n p : Nat} (w : Fin m → Fin s → Rat)
-    (u : Fin m → Fin s → Fin n → Rat) (x : Fin n → Fin p → Rat) (c : Rat)
-    (hpartition : ∀ i j, (∑ k, ∑ l, w k l * u k l i * u k l j) =
-      if j = i then c else 0) :
+/-- Combine the mode coefficient matrices before bounding the trace.
+    Cancellation between modes is retained in this public calculation. -/
+theorem momentModeTrace_matrix {m s n p : Nat} (w : Fin m → Fin s → Rat)
+    (u : Fin m → Fin s → Fin n → Rat) (x : Fin n → Fin p → Rat) :
     (∑ k, momentModeTrace (w k) (momentModeVector (u k) x)) =
-      c * ∑ i, ∑ a, (x i a)^2 := by
-  have hdiag (a : Fin p) :
-      (∑ k, momentModeGram (w k) (momentModeVector (u k) x) a a) =
-        c * ∑ i, (x i a)^2 := by
-    simp_rw [momentModeGram_factorized_eq]
-    let f (k : Fin m) (i j : Fin n) : Rat :=
-      (∑ l, w k l * u k l i * u k l j) * x i a * x j a
-    change (∑ k, ∑ i, ∑ j, f k i j) = _
-    calc
-      _ = ∑ i, ∑ k, ∑ j, f k i j := Finset.sum_comm
-      _ = ∑ i, ∑ j, ∑ k, f k i j := by
-        apply Finset.sum_congr rfl
-        intro i _
-        rw [Finset.sum_comm]
-      _ = ∑ i, c * (x i a)^2 := by
-        apply Finset.sum_congr rfl
-        intro i _
-        have h (j : Fin n) : (∑ k, f k i j) =
-            if j = i then c * (x i a)^2 else 0 := by
-          unfold f
-          rw [← Finset.sum_mul,← Finset.sum_mul,hpartition]
-          split
-          next he => subst j; ring
-          next _ => simp
-        simp_rw [h]
-        simp
-      _ = _ := by rw [Finset.mul_sum]
+      ∑ i, ∑ j, ∑ a, (∑ k, ∑ l, w k l * u k l i * u k l j) * x i a * x j a := by
   have ht (k : Fin m) : momentModeTrace (w k) (momentModeVector (u k) x) =
       ∑ a, momentModeGram (w k) (momentModeVector (u k) x) a a := by
     simp only [momentModeTrace,momentModeGram,pow_two,mul_assoc]
-  simp_rw [ht]
-  rw [Finset.sum_comm]
-  simp_rw [hdiag]
-  rw [← Finset.mul_sum]
-  congr 1
-  exact Finset.sum_comm
+  simp_rw [ht,momentModeGram_factorized_eq]
+  let f (k : Fin m) (a : Fin p) (i j : Fin n) : Rat :=
+    (∑ l, w k l * u k l i * u k l j) * x i a * x j a
+  change (∑ k, ∑ a, ∑ i, ∑ j, f k a i j) = _
+  calc
+    _ = ∑ a, ∑ k, ∑ i, ∑ j, f k a i j := Finset.sum_comm
+    _ = ∑ a, ∑ i, ∑ k, ∑ j, f k a i j := by
+      apply Finset.sum_congr rfl
+      intro a _
+      rw [Finset.sum_comm]
+    _ = ∑ a, ∑ i, ∑ j, ∑ k, f k a i j := by
+      apply Finset.sum_congr rfl
+      intro a _
+      apply Finset.sum_congr rfl
+      intro i _
+      rw [Finset.sum_comm]
+    _ = ∑ i, ∑ a, ∑ j, ∑ k, f k a i j := Finset.sum_comm
+    _ = ∑ i, ∑ j, ∑ a, ∑ k, f k a i j := by
+      apply Finset.sum_congr rfl
+      intro i _
+      rw [Finset.sum_comm]
+    _ = _ := by
+      apply Finset.sum_congr rfl
+      intro i _
+      apply Finset.sum_congr rfl
+      intro j _
+      apply Finset.sum_congr rfl
+      intro a _
+      simp only [f,Finset.sum_mul]
+
+/-- A rational entrywise matrix bound requires no eigensolver or
+    completion to an orthogonal partition. B bounds each slot energy. -/
+def momentMatrixTraceBound {n : Nat} (A : Fin n → Fin n → Rat) (B : Fin n → Rat) : Rat :=
+  ∑ i, ∑ j, |A i j| * ((B i + B j)/2)
+
+theorem momentMatrixTrace_le {n p : Nat} (A : Fin n → Fin n → Rat)
+    (x : Fin n → Fin p → Rat) (B : Fin n → Rat)
+    (hB : ∀ i, (∑ a, (x i a)^2) ≤ B i) :
+    (∑ i, ∑ j, ∑ a, A i j * x i a * x j a) ≤ momentMatrixTraceBound A B := by
+  unfold momentMatrixTraceBound
+  apply Finset.sum_le_sum
+  intro i _
+  apply Finset.sum_le_sum
+  intro j _
+  calc
+    _ ≤ ∑ a, |A i j| * (((x i a)^2+(x j a)^2)/2) := by
+      apply Finset.sum_le_sum
+      intro a _
+      have h : |x i a| * |x j a| ≤ ((x i a)^2+(x j a)^2)/2 := by
+        nlinarith only [sq_nonneg (|x i a|-|x j a|),sq_abs (x i a),sq_abs (x j a)]
+      calc
+        _ ≤ |A i j * x i a * x j a| := le_abs_self _
+        _ = |A i j| * (|x i a| * |x j a|) := by rw [abs_mul,abs_mul]; ring
+        _ ≤ _ := mul_le_mul_of_nonneg_left h (abs_nonneg _)
+    _ = |A i j| * (((∑ a, (x i a)^2)+(∑ a, (x j a)^2))/2) := by
+      rw [← Finset.mul_sum,← Finset.sum_div,Finset.sum_add_distrib]
+    _ ≤ _ := mul_le_mul_of_nonneg_left (div_le_div_of_nonneg_right
+      (add_le_add (hB i) (hB j)) (by decide)) (abs_nonneg _)
 
 
 private theorem momentFlatMap_sum {A B : Type} (xs : List A) (f : A → List B)
@@ -290,11 +313,10 @@ private theorem momentFieldEnergy_width (d : MomentFieldDomain) (i : Fin d.field
   rw [List.sum_ofFn] at h
   exact h
 
-/-- Compile a publicly certified partition of the slot energy into
-    one joint scatter workload. The caller supplies rational factors,
-    not a claimed sensitivity. Exact coefficient equality, nonnegative
-    weights and the partition identity are checked before construction.
-    Unselected modes certify the energy budget but are not evaluated. -/
+/-- Compile one joint scatter workload from public rational factors.
+    Exact coefficient equality, nonnegative weights and an absolute
+    row-sum bound on the combined matrix are checked before construction.
+    Unselected modes may complete the energy certificate but are not evaluated. -/
 def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
     (fields : Fin n → Fin d.fields.size)
     (hp : ∀ i, (d.fields[(fields i).val]'(fields i).isLt).width = p)
@@ -302,9 +324,9 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
     (w : Fin m → Fin s → Rat) (u : Fin m → Fin s → Fin n → Rat)
     (c : Rat) (selected : Fin m → Bool := fun _ => true) : Option (CertifiedMomentBlock d) :=
   if hw : ∀ k i, 0 ≤ w k i then
-    if hc : 0 ≤ c then
-      if hpartition : ∀ i j, (∑ k, ∑ l, w k l * u k l i * u k l j) =
-          if j = i then c else 0 then
+    if 0 ≤ c then
+      let A (i j : Fin n) := ∑ k, ∑ l, w k l * u k l i * u k l j
+      if ∀ i, (∑ j, |A i j|) ≤ c then
         if hs : ∀ k i j, decodeFloat (scales k i j) =
             some (∑ l, w k l * u k l i * u k l j) then
           let idx (i : Fin n) (a : Fin p) : MomentFieldIndex d :=
@@ -321,16 +343,18 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
             (decodeFloat (momentFieldCoordinate d xs i)).getD 0
           let row (xs : Array FloatArray) (i : Fin n) (a : Fin p) := xval xs (idx i a)
           let z (xs : Array FloatArray) (k : Fin m) := momentModeVector (u k) (row xs)
-          let C := c * ∑ i : Fin n, (d.fields[(fields i).val]'(fields i).isLt).radius^2
-          have hC : 0 ≤ C := mul_nonneg hc (Finset.sum_nonneg (fun _ _ => sq_nonneg _))
+          let B (i : Fin n) := (d.fields[(fields i).val]'(fields i).isLt).radius^2
+          let C := momentMatrixTraceBound A B
+          have hC : 0 ≤ C := by
+            unfold C momentMatrixTraceBound
+            exact Finset.sum_nonneg (fun i _ => Finset.sum_nonneg (fun j _ =>
+              mul_nonneg (abs_nonneg _) (div_nonneg (add_nonneg (sq_nonneg _) (sq_nonneg _)) (by decide))))
           have htrace (xs : Array FloatArray) (hx : Domain.member d xs) :
               (∑ k, momentModeTrace (w k) (z xs k)) ≤ C := by
             change (∑ k, momentModeTrace (w k) (momentModeVector (u k) (row xs))) ≤ C
-            rw [momentModeTrace_partition w u (row xs) c hpartition]
-            apply mul_le_mul_of_nonneg_left _ hc
-            apply Finset.sum_le_sum
-            intro i _
-            exact momentFieldEnergy_width d (fields i) p (hp i) xs hx
+            rw [momentModeTrace_matrix]
+            exact momentMatrixTrace_le A (row xs) B (fun i =>
+              momentFieldEnergy_width d (fields i) p (hp i) xs hx)
           have hexact (xs : Array FloatArray) (k : Fin m) (a b : Fin p) :
               (polynomial k a b).exact (xval xs) = momentModeGram (w k) (z xs k) a b := by
             unfold polynomial

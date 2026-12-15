@@ -1424,6 +1424,12 @@ selected = dp.t.make_moments(domain, dp.symmetric_distance(),
 assert selected([[[1.], [-1.]]]) == [1., 4., -1., 1.]
 assert selected([[[1.], [1.]]]) == [1., 0., 1., 1.]
 assert selected.map(1) <= joint.map(1)
+# An incomplete scatter family need not supply an unused completion.
+# Only the first slot contributes to the matrix trace bound.
+partial = dp.t.make_moments(domain, dp.symmetric_distance(), requests=[
+    {"fields": (0, 1), "modes": [[(1, (1, 0))]], "partition": 1}])
+assert partial([[[.5], [-1.]]]) == [.25]
+assert partial.map(1) < Fraction(101, 100)
 try:
     dp.t.make_moments(domain, dp.symmetric_distance(),
         requests=[requests[0], {**requests[1], "partition": 1}])
