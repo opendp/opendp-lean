@@ -1,6 +1,7 @@
 module
 
 public import Std
+public import OpenDP.Probability.Definitions
 public meta import Mathlib.Topology.Algebra.InfiniteSum.ENNReal
 public meta import Mathlib.Tactic.NormNum
 public meta import Mathlib.Tactic.Linarith
@@ -1621,10 +1622,6 @@ end Compact
 
 open Compact (Sampler)
 
-abbrev Law (A : Type u) := A → ℝ≥0∞
-
-noncomputable def Law.mass (p : Law A) (event : A → Bool) : ℝ≥0∞ :=
-  ∑' a, if event a then p a else 0
 
 /-- Pointwise domination of discrete laws implies domination of every event. -/
 theorem Law.mass_le_mul (p q : Law A) (m : ℝ≥0∞)
