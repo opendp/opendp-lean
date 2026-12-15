@@ -70,6 +70,26 @@ def momentCalendarSelect (xs : List (Nat × Array FloatArray)) (slot : Nat) :
   | [r] => some r.2
   | _ => none
 
+/-- An insertion affects only the selected slot at its timestamp. -/
+theorem momentCalendarSelect_cons_ne (r : Nat × Array FloatArray)
+    (xs : List (Nat × Array FloatArray)) (slot : Nat) (h : r.1 ≠ slot) :
+    momentCalendarSelect (r::xs) slot = momentCalendarSelect xs slot := by
+  unfold momentCalendarSelect
+  simp [h]
+
+/-- Unique-occupancy selection never directly replaces one occupied
+    value by another under an insertion. Duplicates toggle occupancy
+    off, including when the inserted value equals the previous value. -/
+theorem momentCalendarSelect_cons_empty (r : Nat × Array FloatArray)
+    (xs : List (Nat × Array FloatArray)) :
+    momentCalendarSelect (r::xs) r.1 = none ∨
+      momentCalendarSelect xs r.1 = none := by
+  unfold momentCalendarSelect
+  simp only [List.filter_cons,beq_self_eq_true,ite_true]
+  cases h : xs.filter (fun x => x.1 == r.1) with
+  | nil => exact Or.inr rfl
+  | cons x tail => exact Or.inl rfl
+
 def momentCalendarSlot (zero : Array FloatArray)
     (xs : List (Nat × Array FloatArray)) (slot : Nat) : Array FloatArray :=
   (momentCalendarSelect xs slot).getD zero

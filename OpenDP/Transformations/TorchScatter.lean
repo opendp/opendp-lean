@@ -314,6 +314,204 @@ theorem momentCentered_sum {p : Nat} (f : Bool → Fin p → Fin p → Rat) :
   rw [← List.sum_ofFn,← List.sum_ofFn,
     momentProduct_sum (f false),momentProduct_sum (f true)]
 
+/-- Only two oriented lag edges can touch a given calendar slot.
+    Sum their vector changes before charging numerical error. -/
+theorem momentLagEdit_energy_le {k : Nat} (n lag slot : Nat)
+    (delta : Nat → Fin k → Rat) (C : Rat) (hC : 0 ≤ C)
+    (hzero : ∀ j, j ≠ slot → j+lag ≠ slot → ∀ i, delta j i = 0)
+    (hbound : ∀ j < n, (List.ofFn (fun i => (delta j i)^2)).sum ≤ C^2) :
+    (List.ofFn (fun i => (((List.range n).map (fun j => delta j i)).sum)^2)).sum ≤
+      (2*C)^2 := by
+  let touched := (List.range n).filter (fun j => j == slot || j+lag == slot)
+  have hlen : touched.length ≤ 2 := by
+    have hnodup : touched.Nodup := (List.nodup_range).filter _
+    have hsub : ∀ j ∈ touched, j ∈ [slot,slot-lag] := by
+      intro j hj
+      have hm := (List.mem_filter.mp hj).2
+      simp only [Bool.or_eq_true,beq_iff_eq] at hm
+      rcases hm with h | h
+      · simp [h]
+      · have he : j = slot-lag := by omega
+        simp [he]
+    exact hnodup.length_le_of_subset hsub
+  have hsum (i : Fin k) (js : List Nat) :
+      (js.map (fun j => delta j i)).sum =
+        ((js.filter (fun j => j == slot || j+lag == slot)).map
+          (fun j => delta j i)).sum := by
+    induction js with
+    | nil => rfl
+    | cons j js ih =>
+      by_cases ht : j = slot ∨ j+lag = slot
+      · have hb : (j == slot || j+lag == slot) = true := by simpa using ht
+        simp only [List.map_cons,List.sum_cons,List.filter_cons,hb,ite_true,ih]
+      · have hb : (j == slot || j+lag == slot) = false := by
+          cases h : (j == slot || j+lag == slot)
+          · rfl
+          · exact False.elim (ht (by simpa using h))
+        have hz := hzero j (fun h => ht (Or.inl h)) (fun h => ht (Or.inr h)) i
+        simp only [List.map_cons,List.sum_cons,List.filter_cons,hb,hz,zero_add,ih,Bool.false_eq_true,ite_false]
+  have he := momentSumEnergy_le touched delta (fun _ => C) (fun _ _ => hC)
+    (fun j hj => hbound j (List.mem_range.mp (List.mem_filter.mp hj).1))
+  have hrad : (touched.map (fun _ => C)).sum ≤ 2*C := by
+    change (touched.map (Function.const Nat C)).sum ≤ 2*C
+    rw [List.map_const,List.sum_replicate,nsmul_eq_mul]
+    apply mul_le_mul_of_nonneg_right _ hC
+    exact_mod_cast hlen
+  have hnonneg : 0 ≤ (touched.map (fun _ => C)).sum := by
+    apply List.sum_nonneg
+    intro q hq
+    obtain ⟨j,_,rfl⟩ := List.mem_map.mp hq
+    exact hC
+  simp only [hsum _ (List.range n)] 
+  exact he.trans ((sq_le_sq₀ hnonneg (by positivity)).mpr hrad)
+
+/-- Squared Frobenius energy of a single outer product. -/
+theorem momentOuterProduct_energy_le {p q : Nat} (x : Fin p → Rat)
+    (y : Fin q → Rat) (L R : Rat)
+    (hx : (∑ a, (x a)^2) ≤ L^2) (hy : (∑ b, (y b)^2) ≤ R^2) :
+    (∑ a, ∑ b, (x a*y b)^2) ≤ (L*R)^2 := by
+  simp only [mul_pow,← Finset.mul_sum,← Finset.sum_mul]
+  exact mul_le_mul hx hy (Finset.sum_nonneg (fun _ _ => sq_nonneg _)) (sq_nonneg _)
+
+/-- The ideal lag workload is Lipschitz under a one-slot occupancy
+    toggle. Each affected edge has a zero endpoint on one side of the
+    edit, so its change is one outer product, not a replacement of two.
+    The hypothesis follows from unique-occupancy calendar selection. -/
+theorem momentLagToggle_energy_le {p q : Nat} (n lag slot : Nat)
+    (x x' : Nat → Fin p → Rat) (y y' : Nat → Fin q → Rat)
+    (L R : Rat) (hL : 0 ≤ L) (hR : 0 ≤ R)
+    (hx : ∀ j, (∑ a, (x j a)^2) ≤ L^2)
+    (hx' : ∀ j, (∑ a, (x' j a)^2) ≤ L^2)
+    (hy : ∀ j, (∑ b, (y j b)^2) ≤ R^2)
+    (hy' : ∀ j, (∑ b, (y' j b)^2) ≤ R^2)
+    (hsame : ∀ j, j ≠ slot → x j = x' j ∧ y j = y' j)
+    (htoggle : (x slot = 0 ∧ y slot = 0) ∨ (x' slot = 0 ∧ y' slot = 0)) :
+    (∑ a, ∑ b, (((List.range n).map
+      (fun j => x j a*y (j+lag) b-x' j a*y' (j+lag) b)).sum)^2) ≤
+        (2*L*R)^2 := by
+  let delta (j : Nat) (i : Fin (p*q)) :=
+    let a := (finProdFinEquiv.symm i).1
+    let b := (finProdFinEquiv.symm i).2
+    x j a*y (j+lag) b-x' j a*y' (j+lag) b
+  have hzero (j : Nat) (h1 : j ≠ slot) (h2 : j+lag ≠ slot) (i : Fin (p*q)) :
+      delta j i = 0 := by
+    simp [delta,(hsame j h1).1,(hsame (j+lag) h2).2]
+  have hb (j : Nat) :
+      (List.ofFn (fun i => (delta j i)^2)).sum ≤ (L*R)^2 := by
+    change (List.ofFn (fun i : Fin (p*q) =>
+      (x j (finProdFinEquiv.symm i).1*y (j+lag) (finProdFinEquiv.symm i).2 -
+        x' j (finProdFinEquiv.symm i).1*y' (j+lag) (finProdFinEquiv.symm i).2)^2)).sum ≤ _
+    rw [momentProduct_sum (fun a b =>
+      (x j a*y (j+lag) b-x' j a*y' (j+lag) b)^2)]
+    by_cases hj : j = slot ∨ j+lag = slot
+    · rcases htoggle with ⟨h1,h2⟩ | ⟨h1,h2⟩
+      · have hz (a : Fin p) (b : Fin q) : x j a*y (j+lag) b = 0 := by
+          rcases hj with h | h
+          · simp [h,h1]
+          · simp [h,h2]
+        simp only [hz,zero_sub,neg_sq]
+        exact momentOuterProduct_energy_le _ _ L R (hx' j) (hy' (j+lag))
+      · have hz (a : Fin p) (b : Fin q) : x' j a*y' (j+lag) b = 0 := by
+          rcases hj with h | h
+          · simp [h,h1]
+          · simp [h,h2]
+        simp only [hz,sub_zero]
+        exact momentOuterProduct_energy_le _ _ L R (hx j) (hy (j+lag))
+    · simp [(hsame j (fun h => hj (Or.inl h))).1,
+        (hsame (j+lag) (fun h => hj (Or.inr h))).2]
+      positivity
+  have h := momentLagEdit_energy_le n lag slot delta (L*R) (mul_nonneg hL hR)
+    hzero (fun j _ => hb j)
+  change (List.ofFn (fun i : Fin (p*q) =>
+    (((List.range n).map (fun j => x j (finProdFinEquiv.symm i).1*
+      y (j+lag) (finProdFinEquiv.symm i).2 -
+      x' j (finProdFinEquiv.symm i).1*y' (j+lag) (finProdFinEquiv.symm i).2)).sum)^2)).sum ≤ _ at h
+  rw [momentProduct_sum (fun a b =>
+    (((List.range n).map (fun j => x j a*y (j+lag) b-x' j a*y' (j+lag) b)).sum)^2)] at h
+  simpa only [mul_assoc] using h
+
+/-- The ideal positive-lag block, in the same orientation and order
+    as the native contraction. -/
+def momentCalendarLagExact (d : MomentCalendarDomain)
+    (left right : Fin d.row.fields.size) (lag : Nat) (zero : Array FloatArray)
+    (xs : List (Nat × Array FloatArray))
+    (a : Fin (d.row.fields[left.val]'left.isLt).width)
+    (b : Fin (d.row.fields[right.val]'right.isLt).width) : Rat :=
+  ((List.range (d.slots-lag)).map fun j =>
+    momentRowRat (momentField (momentCalendarSlot zero xs j) left.val) a.val *
+      momentRowRat (momentField (momentCalendarSlot zero xs (j+lag)) right.val) b.val).sum
+
+/-- Connect the local edit envelope to the actual calendar statistic.
+    Zero padding must be numerically zero, not merely a domain member. -/
+theorem momentCalendarLagCons_energy_le (d : MomentCalendarDomain)
+    (left right : Fin d.row.fields.size) (lag : Nat)
+    (zero : Array FloatArray) (hz : Domain.member d.row zero)
+    (hzL : ∀ a : Fin (d.row.fields[left.val]'left.isLt).width,
+      momentRowRat (momentField zero left.val) a.val = 0)
+    (hzR : ∀ b : Fin (d.row.fields[right.val]'right.isLt).width,
+      momentRowRat (momentField zero right.val) b.val = 0)
+    (r : Nat × Array FloatArray) (xs : List (Nat × Array FloatArray))
+    (hr : Domain.member d (r::xs)) :
+    (∑ a, ∑ b, (momentCalendarLagExact d left right lag zero (r::xs) a b -
+      momentCalendarLagExact d left right lag zero xs a b)^2) ≤
+        (2*(d.row.fields[left.val]'left.isLt).radius*
+          (d.row.fields[right.val]'right.isLt).radius)^2 := by
+  let p := (d.row.fields[left.val]'left.isLt).width
+  let q := (d.row.fields[right.val]'right.isLt).width
+  let L := (d.row.fields[left.val]'left.isLt).radius
+  let R := (d.row.fields[right.val]'right.isLt).radius
+  let f (zs : List (Nat × Array FloatArray)) (j : Nat) (a : Fin p) :=
+    momentRowRat (momentField (momentCalendarSlot zero zs j) left.val) a.val
+  let g (zs : List (Nat × Array FloatArray)) (j : Nat) (b : Fin q) :=
+    momentRowRat (momentField (momentCalendarSlot zero zs j) right.val) b.val
+  have hx : Domain.member d xs := fun x h => hr x (by simp [h])
+  have hf (zs : List (Nat × Array FloatArray)) (hs : Domain.member d zs) (j : Nat) :
+      (∑ a : Fin p, (f zs j a)^2) ≤ L^2 := by
+    have h := (momentCalendarSlot_member d zero hz zs hs j).2 left
+    exact (by
+      have he := h.2.2.2.1
+      rw [List.sum_ofFn] at he
+      exact he)
+  have hg (zs : List (Nat × Array FloatArray)) (hs : Domain.member d zs) (j : Nat) :
+      (∑ b : Fin q, (g zs j b)^2) ≤ R^2 := by
+    have h := (momentCalendarSlot_member d zero hz zs hs j).2 right
+    have he := h.2.2.2.1
+    rw [List.sum_ofFn] at he
+    exact he
+  have hsame (j : Nat) (hj : j ≠ r.1) :
+      f (r::xs) j = f xs j ∧ g (r::xs) j = g xs j := by
+    simp only [f,g,momentCalendarSlot,momentCalendarSelect_cons_ne r xs j (Ne.symm hj),and_self]
+  have hempty (zs : List (Nat × Array FloatArray))
+      (h : momentCalendarSelect zs r.1 = none) :
+      f zs r.1 = 0 ∧ g zs r.1 = 0 := by
+    constructor
+    · funext a
+      simpa [f,momentCalendarSlot,h] using hzL a
+    · funext b
+      simpa [g,momentCalendarSlot,h] using hzR b
+  have htoggle : (f (r::xs) r.1 = 0 ∧ g (r::xs) r.1 = 0) ∨
+      (f xs r.1 = 0 ∧ g xs r.1 = 0) :=
+    (momentCalendarSelect_cons_empty r xs).imp (hempty (r::xs)) (hempty xs)
+  have he := momentLagToggle_energy_le (d.slots-lag) lag r.1
+    (f (r::xs)) (f xs) (g (r::xs)) (g xs) L R
+    (hz.2 left).2.1 (hz.2 right).2.1
+    (hf (r::xs) hr) (hf xs hx) (hg (r::xs) hr) (hg xs hx) hsame htoggle
+  have hsum (a : Fin p) (b : Fin q) (js : List Nat) :
+      (js.map (fun j => f (r::xs) j a*g (r::xs) (j+lag) b)).sum -
+        (js.map (fun j => f xs j a*g xs (j+lag) b)).sum =
+        (js.map (fun j => f (r::xs) j a*g (r::xs) (j+lag) b -
+          f xs j a*g xs (j+lag) b)).sum := by
+    induction js with
+    | nil => simp
+    | cons j js ih =>
+      simp only [List.map_cons,List.sum_cons,← ih]
+      ring
+  change (∑ a : Fin p, ∑ b : Fin q,
+    (((List.range (d.slots-lag)).map (fun j => f (r::xs) j a*g (r::xs) (j+lag) b)).sum -
+      ((List.range (d.slots-lag)).map (fun j => f xs j a*g xs (j+lag) b)).sum)^2) ≤ _
+  simp only [hsum]
+  exact he
+
 /-- Both centered modes use one trace certificate and one dataset reduction. -/
 def certifyCalendarCentered? (d : MomentCalendarDomain)
     (fields : List (Fin d.row.fields.size)) : Option (CertifiedUnitBlock d) := do

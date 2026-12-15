@@ -83,6 +83,65 @@ def momentCoordinateError (n : Nat) (b : MomentBounds) : Rat :=
 def momentCoordinateRange (n : Nat) (b : MomentBounds) : Rat :=
   (1 + momentReductionFactor n) * ((n : Rat)+1) * b.rounded
 
+/-- The numerical certificate depends only on the bounded units evaluated
+    by the kernel, not on the adjacency of the original records. -/
+theorem boundedMoments_decodedError {D : Type} [Domain D] {k : Nat}
+    (domain : D) (n : Nat)
+    (row : Domain.Carrier D → Fin k → Float)
+    (idealRow : Domain.Carrier D → Fin k → Rat)
+    (b : Fin k → MomentBounds)
+    (rowcert : ∀ x, Domain.member domain x → ∀ i,
+      |idealRow x i| ≤ (b i).ideal ∧
+        ∃ q : Rat, decodeFloat (row x i) = some q ∧
+          |q| ≤ (b i).rounded ∧ |q-idealRow x i| ≤ (b i).error)
+    (E : Rat) (hE : 0 ≤ E)
+    (hB : ∀ i, 0 ≤ (b i).rounded) (he : ∀ i, 0 ≤ (b i).error)
+    (hsmall : momentReductionFactor n ≤ 1)
+    (hlimit : ∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite)
+    (hEbudget : (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum ≤ E^2)
+    (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs, f xs = nativeMoments row xs})
+    (xs : List (Domain.Carrier D)) (hs : xs.length ≤ n)
+    (hx : ∀ x ∈ xs, Domain.member domain x) :
+    ∃ q : Fin k → Rat,
+      (∀ i, decodeFloat (momentOutputAt
+        (⟨compute.val xs, by rw [compute.property]; simp [nativeMoments]⟩ : MomentOutput k) i) = some (q i)) ∧
+      ‖(WithLp.toLp 2 (fun i => (q i : ℝ)) : EuclideanSpace ℝ (Fin k)) -
+        (xs.map (fun x => (WithLp.toLp 2 (fun i => (idealRow x i : ℝ)) :
+          EuclideanSpace ℝ (Fin k)))).sum‖ ≤ (E : ℝ) := by
+  let ideal (x : Domain.Carrier D) : EuclideanSpace ℝ (Fin k) :=
+    WithLp.toLp 2 (fun i => (idealRow x i : ℝ))
+  have hlen : xs.length ≤ n := hs
+  have hsmall' : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1 := by
+    rw [← momentRoundoff_real]
+    unfold momentReductionFactor at hsmall
+    exact_mod_cast hsmall
+  have hlimit' (i : Fin k) :
+      (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
+      ((n : ℝ) + 1) * ((b i).rounded : ℝ) ≤
+      (Model.posMaxFinite FloatFormat.binary64).toReal := by
+    rw [← momentRoundoff_real, ← momentMaxFinite_real]
+    have h := hlimit i
+    unfold momentCoordinateRange momentReductionFactor at h
+    exact_mod_cast h
+  have hbudget' : ∑ i, (2 * (n : ℝ) *
+      Model.unitRoundoffIn FloatFormat.binary64 .nearest * ((n : ℝ)+1) *
+      ((b i).rounded : ℝ) + (n : ℝ) * ((b i).error : ℝ))^2 ≤ (E : ℝ)^2 := by
+    rw [← momentRoundoff_real]
+    rw [List.sum_ofFn] at hEbudget
+    unfold momentCoordinateError momentReductionFactor at hEbudget
+    exact_mod_cast hEbudget
+  simp only [momentOutputAt,compute.property,nativeMoments,Array.getElem_ofFn]
+  apply nativeMoments_error
+    row
+    ideal xs n (fun i => (b i).rounded) (fun i => ((b i).error : ℝ))
+    (E : ℝ) hlen hB (fun i => by exact_mod_cast he i) (by exact_mod_cast hE)
+    _ hsmall' hlimit' hbudget'
+  intro x hmem i
+  obtain ⟨_,q,hq,hmag,herr⟩ := rowcert x (hx x hmem) i
+  refine ⟨q,hq,hmag,?_⟩
+  change |(q : ℝ) - (idealRow x i : ℝ)| ≤ _
+  exact_mod_cast herr
+
 /-- Construct the common verified transformation for the selected
     scaled products once the public certificate checks have succeeded. -/
 def makeBoundedMoments {D : Type} [Domain D] {k : Nat}
@@ -144,37 +203,8 @@ def makeBoundedMoments {D : Type} [Domain D] {k : Nat}
             exact_mod_cast hs
           simpa [Dmax,hd] using hr
       · intro xs hx
-        have hlen : xs.length ≤ n := hx.2
-        have hsmall' : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1 := by
-          rw [← momentRoundoff_real]
-          unfold momentReductionFactor at hsmall
-          exact_mod_cast hsmall
-        have hlimit' (i : Fin k) :
-            (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-            ((n : ℝ) + 1) * ((b i).rounded : ℝ) ≤
-            (Model.posMaxFinite FloatFormat.binary64).toReal := by
-          rw [← momentRoundoff_real, ← momentMaxFinite_real]
-          have h := hlimit i
-          unfold momentCoordinateRange momentReductionFactor at h
-          exact_mod_cast h
-        have hbudget' : ∑ i, (2 * (n : ℝ) *
-            Model.unitRoundoffIn FloatFormat.binary64 .nearest * ((n : ℝ)+1) *
-            ((b i).rounded : ℝ) + (n : ℝ) * ((b i).error : ℝ))^2 ≤ (E : ℝ)^2 := by
-          rw [← momentRoundoff_real]
-          rw [List.sum_ofFn] at hEbudget
-          unfold momentCoordinateError momentReductionFactor at hEbudget
-          exact_mod_cast hEbudget
-        simp only [momentOutputAt,compute.property,nativeMoments,Array.getElem_ofFn]
-        apply nativeMoments_error
-          row
-          ideal xs n (fun i => (b i).rounded) (fun i => ((b i).error : ℝ))
-          (E : ℝ) hlen hB (fun i => by exact_mod_cast he i) (by exact_mod_cast hE)
-          _ hsmall' hlimit' hbudget'
-        intro x hmem i
-        obtain ⟨_,q,hq,hmag,herr⟩ := rowcert x (hx.1.2 x hmem) i
-        refine ⟨q,hq,hmag,?_⟩
-        change |(q : ℝ) - (idealRow x i : ℝ)| ≤ _
-        exact_mod_cast herr)
+        exact boundedMoments_decodedError domain n row idealRow b rowcert E hE
+          hB he hsmall hlimit hEbudget compute xs hx.2 hx.1.2)
 
 /-- The common constructor checks only public coordinate and workload bounds.
     Each privacy unit may use any certified native computation. -/
