@@ -1446,32 +1446,37 @@ def _aligned_moment_request(groups):
 def _scatter_moment_request(fields, modes, partition, selected=None):
     """Joint scatter modes certified by exact rational factorizations.
 
-    Each mode is a sequence of (nonnegative weight, slot coefficients).
-    The absolute row sums of the combined mode coefficient matrix must
-    not exceed partition. Native sensitivity uses the combined matrix
-    and individual slot radii, not the supplied upper bound.
+    Each mode is a sequence of (nonnegative weight, left coefficients,
+    optional right coefficients). Omitting the right coefficients uses
+    the left coefficients, producing a PSD scatter.
+    The absolute row sums of the combined left and right trace matrices
+    must each not exceed partition. Native sensitivity uses these
+    matrices and individual slot radii, not the supplied upper bound.
     All slots have equal feature width. Rational proof coefficients use
     signed 64-bit numerators and unsigned 64-bit denominators.
     selected optionally names the emitted mode indices; omitted modes
     participate in the partition certificate but not the output.
     """
     fields = tuple(fields)
-    modes = tuple(tuple((Fraction(w), tuple(map(Fraction, u))) for w, u in mode)
-                  for mode in modes)
+    def factor(w, u, v=None):
+        u = tuple(map(Fraction, u))
+        return Fraction(w), u, u if v is None else tuple(map(Fraction, v))
+    modes = tuple(tuple(factor(*term) for term in mode) for mode in modes)
     n = len(fields)
     if not n or not modes or not modes[0]:
         raise ValueError("Expected nonempty slots and modes")
     l = len(modes[0])
-    if any(len(mode) != l or any(len(u) != n for _, u in mode) for mode in modes):
+    if any(len(mode) != l or any(len(u) != n or len(v) != n for _, u, v in mode)
+           for mode in modes):
         raise ValueError("Inconsistent scatter factorization shape")
     q = [Fraction(partition)]
     coefficients = []
     for mode in modes:
-        for w, u in mode:
-            q.extend((w, *u))
+        for w, u, v in mode:
+            q.extend((w, *u, *v))
         for i in range(n):
             for j in range(n):
-                c = sum((w*u[i]*u[j] for w, u in mode), Fraction(0))
+                c = sum((w*u[i]*v[j] for w, u, v in mode), Fraction(0))
                 coefficients.append(_exact_f64(c))
     selected = set(range(len(modes))) if selected is None else set(selected)
     if not selected <= set(range(len(modes))):

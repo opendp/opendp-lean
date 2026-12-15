@@ -1430,6 +1430,16 @@ partial = dp.t.make_moments(domain, dp.symmetric_distance(), requests=[
     {"fields": (0, 1), "modes": [[(1, (1, 0))]], "partition": 1}])
 assert partial([[[.5], [-1.]]]) == [.25]
 assert partial.map(1) < Fraction(101, 100)
+
+# A scatter and oriented lag share one factored workload. Distinct
+# left/right factors must not accidentally symmetrize the cross-product.
+domain = dp.moments_domain([(2, 1.), (2, 1.)], max_rows=1, fixed=False)
+joint_lag = dp.t.make_moments(domain, dp.symmetric_distance(), requests=[{
+    "fields": (0, 1), "partition": 2,
+    "modes": [[(1, (1, 0))], [(1, (1, 0), (0, 1))]],
+}])
+assert joint_lag([[[1., 0.], [0., 1.]]]) == [1., 0., 0., 0., 0., 1., 0., 0.]
+assert joint_lag.map(1) < Fraction(201, 100)
 try:
     dp.t.make_moments(domain, dp.symmetric_distance(),
         requests=[requests[0], {**requests[1], "partition": 1}])
