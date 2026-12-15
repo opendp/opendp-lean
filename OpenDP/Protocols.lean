@@ -748,8 +748,7 @@ theorem Protocol.StrongMixture.view (p : Protocol X Q A) (x y : X) (delta : Rat)
       funext out
       simp [Law.mixture,hz,slack]
     simpa [hz,hx',hy'] using hcore
-  have ho : delta ≠ 1 := ne_of_lt hd1
-  simp only [hz,ho,ite_false]
+  simp only [hz,ne_of_lt hd1,ite_false]
   exact ⟨v.view false analyst n,v.view true analyst n,
     w.view false analyst n,w.view true analyst n,
     v.view_probability false analyst n,v.view_probability true analyst n,

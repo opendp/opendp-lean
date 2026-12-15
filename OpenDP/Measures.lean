@@ -521,25 +521,30 @@ theorem WithMixture.of_dominated (d : Rat) (p q pg qg : Law A)
   simp only [hz,ho,ite_false]
   exact ⟨pg,qg,pb,qb,hpg,hqg,hpb,hqb,hp'',hq'',hH⟩
 
+/-- Below unit slack the mixture can always be written explicitly.
+    At zero slack the original laws serve as both components. -/
+theorem WithMixture.components (d : Rat) (p q : Law A)
+    (H : Law A → Law A → Prop) (h : WithMixture d p q H)
+    (hp : p.IsProbability) (hq : q.IsProbability) (hd : d < 1) :
+    ∃ pg qg pb qb : Law A, pg.IsProbability ∧ qg.IsProbability ∧
+      pb.IsProbability ∧ qb.IsProbability ∧ p = Law.mixture d pg pb ∧
+      q = Law.mixture d qg qb ∧ H pg qg := by
+  by_cases hz : d = 0
+  · subst d
+    exact ⟨p,q,p,q,hp,hq,hp,hq,by funext a; simp [Law.mixture,slack],
+      by funext a; simp [Law.mixture,slack],by simpa using h.2.2⟩
+  · simpa [hz,ne_of_lt hd] using h.2.2
+
 /-- A nonvacuous mixture exposes a common pair of normalized good laws. -/
 theorem WithMixture.good (d : Rat) (p q : Law A)
     (H : Law A → Law A → Prop) (h : WithMixture d p q H)
     (hp : p.IsProbability) (hq : q.IsProbability) (hd : d < 1) :
     ∃ pg qg : Law A, pg.IsProbability ∧ qg.IsProbability ∧ H pg qg ∧
       (∀ x, (1-slack d)*pg x ≤ p x) ∧ (∀ x, (1-slack d)*qg x ≤ q x) := by
-  by_cases hz : d = 0
-  · subst d
-    refine ⟨p,q,hp,hq,by simpa using h.2.2,?_,?_⟩
-    · intro x; simp [slack]
-    · intro x; simp [slack]
-  · obtain ⟨pg,qg,pb,qb,hpg,hqg,_,_,hp',hq',hg⟩ :
-      ∃ (pg qg pb qb : Law A), pg.IsProbability ∧ qg.IsProbability ∧
-        pb.IsProbability ∧ qb.IsProbability ∧ p = Law.mixture d pg pb ∧
-        q = Law.mixture d qg qb ∧ H pg qg := by
-          simpa [hz,ne_of_lt hd] using h.2.2
-    refine ⟨pg,qg,hpg,hqg,hg,?_,?_⟩
-    · intro x; rw [hp']; exact le_add_right le_rfl
-    · intro x; rw [hq']; exact le_add_right le_rfl
+  obtain ⟨pg,qg,pb,qb,hpg,hqg,_,_,hp',hq',hg⟩ := WithMixture.components d p q H h hp hq hd
+  refine ⟨pg,qg,hpg,hqg,hg,?_,?_⟩
+  · intro x; rw [hp']; exact le_add_right le_rfl
+  · intro x; rw [hq']; exact le_add_right le_rfl
 
 /-- Increasing the mixture slack preserves the same good laws. -/
 theorem WithMixture.weakenSlack (d e : Rat) (p q : Law A)

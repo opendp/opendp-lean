@@ -119,23 +119,15 @@ theorem concurrent_strongRenyi (child : I → Protocol X Q A) (x y : X)
     slackRemaining valid D hD0 hD1 hinit hD hrange
     (fun r i next hv h => ⟨(hcharge r i next hv h).1,(hcharge r i next hv h).2.1⟩) hx hy
   intro analyst n j
-  cases he : reverse j with
-  | false =>
-    simpa [he] using
-      concurrent_exactRenyiMoment good false true (order j) (ha j)
-        (fun i => cost i j) (fun r => remaining r j) admit initial valid hinit
-        (fun r hv => hrem r hv j)
-        (fun r i next hv h => ⟨(hcharge r i next hv h).1,(hcharge r i next hv h).2.2 j⟩)
-        (fun i a n => by simpa [he] using hc i a n j)
-        analyst n
-  | true =>
-    simpa [he] using
-      concurrent_exactRenyiMoment good true false (order j) (ha j)
-        (fun i => cost i j) (fun r => remaining r j) admit initial valid hinit
-        (fun r hv => hrem r hv j)
-        (fun r i next hv h => ⟨(hcharge r i next hv h).1,(hcharge r i next hv h).2.2 j⟩)
-        (fun i a n => by simpa [he] using hc i a n j)
-        analyst n
+  have hh := concurrent_exactRenyiMoment good (reverse j) (!reverse j) (order j) (ha j)
+      (fun i => cost i j) (fun r => remaining r j) admit initial valid hinit
+      (fun r hv => hrem r hv j)
+      (fun r i next hv h => ⟨(hcharge r i next hv h).1,(hcharge r i next hv h).2.2 j⟩)
+      (fun i a n => by
+        have hh := hc i a n j
+        cases he : reverse j <;> simpa [he] using hh)
+      analyst n
+  cases he : reverse j <;> simpa [he] using hh
 
 /-- The additive scalar coordinate can be a single RDP parameter or a
     zCDP parameter. Nonnegative weights select the corresponding
@@ -348,25 +340,8 @@ theorem revealProtocol_strongMixture (Q : Type) (reply : X → Law A)
       ∀ f : A → History Q A, core (p.push f) (q.push f)) :
     (revealProtocol Q reply hreply).StrongMixture x y delta core := by
   have hd := h.1
-  by_cases hz : delta = 0
-  · have hcore : H (reply x) (reply y) := by simpa [hz] using h.2.2
-    let g : Bool → Law A := fun b => if b then reply y else reply x
-    have hg : ∀ b, (g b).IsProbability := by
-      intro b
-      cases b
-      · exact hreply x
-      · exact hreply y
-    refine revealProtocol_mixture Q reply hreply x y delta g g hg hg ?_ ?_ core hd hd1 ?_
-    · funext a
-      simp [g,Law.mixture,hz,slack]
-    · funext a
-      simp [g,Law.mixture,hz,slack]
-    · exact hpost (reply x) (reply y) (hreply x) (hreply y) hcore
-  obtain ⟨pg,qg,pb,qb,hpg,hqg,hpb,hqb,hx,hy,hH⟩ :
-    ∃ (pg qg pb qb : Law A),
-      pg.IsProbability ∧ qg.IsProbability ∧ pb.IsProbability ∧ qb.IsProbability ∧
-      reply x = Law.mixture delta pg pb ∧ reply y = Law.mixture delta qg qb ∧ H pg qg := by
-    simpa [hz,ne_of_lt hd1] using h.2.2
+  obtain ⟨pg,qg,pb,qb,hpg,hqg,hpb,hqb,hx,hy,hH⟩ :=
+    WithMixture.components delta (reply x) (reply y) H h (hreply x) (hreply y) hd1
   let g : Bool → Law A := fun b => if b then qg else pg
   let b : Bool → Law A := fun b => if b then qb else pb
   have hg : ∀ b, (g b).IsProbability := by
