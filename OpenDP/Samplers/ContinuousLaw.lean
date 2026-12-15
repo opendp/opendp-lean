@@ -2,6 +2,8 @@ module
 
 public import OpenDP.Samplers.ContinuousRounding
 public meta import Mathlib.MeasureTheory.Integral.Lebesgue.Map
+public meta import Mathlib.Analysis.SpecialFunctions.Gaussian.GaussianIntegral
+public meta import Mathlib.Analysis.SpecialFunctions.ImproperIntegrals
 
 @[expose] public section
 
@@ -243,16 +245,10 @@ theorem continuousLaplace_point (fmt : ReleaseFormat) (x y scale : Rat) (hs : sc
   · rw [continuousRelease_outside fmt false x scale r hr]
     exact bot_le
 
-/-- Symmetry puts exactly half of the standardized continuous noise on
-    either side of zero. Strict rounded retention at the center can
-    only reduce that mass. -/
-theorem continuousRelease_center_threshold_bound (fmt : ReleaseFormat) (gaussian upper : Bool)
-    (t scale : Rat) (hs : 0 < scale)
-    (g : ℝ → ℝ≥0∞) (hg : Measurable g) (hg1 : ∀ r, g r ≤ 1)
-    (hkeep : ∀ r, g r ≠ 0 →
-      if upper then releaseReal fmt (t : ℝ) < r else r < releaseReal fmt (t : ℝ)) :
-    (∑' r : Model fmt.val, (continuousRelease fmt gaussian t scale).law r*g (Model.toReal r)) ≤
-      ENNReal.ofReal (1/2 : ℝ) := by
+/-- Symmetry and normalization fix the mass of the positive half-line. -/
+private theorem noiseWeight_half (gaussian : Bool) :
+    noiseConstant gaussian * lintegral (volume.restrict (Set.Ioi (0 : ℝ)))
+      (noiseWeight gaussian) = ENNReal.ofReal (1/2 : ℝ) := by
   let w := noiseWeight gaussian
   let c := noiseConstant gaussian
   let m := lintegral (volume.restrict (Set.Ici (0 : ℝ))) w
@@ -281,43 +277,76 @@ theorem continuousRelease_center_threshold_bound (fmt : ReleaseFormat) (gaussian
     rw [← ENNReal.ofReal_toReal hn]
     congr 1
     linarith
-  let S := if upper then Set.Ici (0 : ℝ) else Set.Iio 0
-  have hS : MeasurableSet S := by
-    cases upper
-    · exact measurableSet_Iio
-    · exact measurableSet_Ici
-  have hm : lintegral (volume.restrict S) w = m := by
-    cases upper
-    · simpa [S] using he.symm
-    · rfl
-  have hsR : 0 < (scale : ℝ) := by exact_mod_cast hs
-  rw [continuousRelease_integral fmt gaussian t scale (ne_of_gt hs) g hg]
-  change c * lintegral volume (fun z => w z*g (releaseReal fmt ((t : ℝ)+(scale : ℝ)*z))) ≤ _
-  rw [← hhalf,← hm,← lintegral_indicator hS]
-  apply mul_le_mul' le_rfl
-  apply lintegral_mono
-  intro z
-  by_cases hz : z ∈ S
-  · rw [Set.indicator_of_mem hz]
-    simpa only [mul_one] using mul_le_mul' (le_refl (w z)) (hg1 _)
-  · rw [Set.indicator_of_notMem hz]
-    have hzero : g (releaseReal fmt ((t : ℝ)+(scale : ℝ)*z)) = 0 := by
-      by_contra hn
-      have h := hkeep _ hn
-      cases upper
-      · simp only [Bool.false_eq_true,ite_false] at h
-        have hz' : 0 ≤ z := by simpa [S] using hz
-        exact (not_le_of_gt h) (releaseReal_mono fmt (by nlinarith))
-      · simp only [ite_true] at h
-        have hz' : z < 0 := by simpa [S] using hz
-        exact (not_le_of_gt h) (releaseReal_mono fmt (by nlinarith))
-    change w z*g (releaseReal fmt ((t : ℝ)+(scale : ℝ)*z)) ≤ 0
-    rw [hzero,mul_zero]
+  rw [Measure.restrict_congr_set (Ioi_ae_eq_Ici : Set.Ioi (0 : ℝ) =ᵐ[volume] Set.Ici 0)]
+  exact hhalf
 
-/-- Strict thresholding after canonical rounding cannot retain a real
-    value on the suppressed side of a representable threshold. Comparing
-    to the law centered at that threshold bounds the retained mass
-    without evaluating a normalizing constant. -/
+private theorem gaussianWeight_tail (d : ℝ) :
+    noiseConstant true * lintegral (volume.restrict (Set.Ioi d)) (noiseWeight true) =
+      ENNReal.ofReal (FloatLib.Numerics.erfc (Real.sqrt (1/2)*d)/2) := by
+  let f (z : ℝ) := Real.exp (-(1/2 : ℝ)*z^2)
+  let w := noiseWeight true
+  let C := noiseConstant true
+  let B := ENNReal.ofReal (Real.exp (-1/2 : ℝ))
+  let Z := ENNReal.ofReal (Real.sqrt (Real.pi/(1/2)))
+  have hf : Measurable f := by dsimp [f]; fun_prop
+  have hi : Integrable f := integrable_exp_neg_mul_sq (by norm_num : (0 : ℝ) < 1/2)
+  have hw (z : ℝ) : w z = B*ENNReal.ofReal (f z) := by
+    dsimp [w,B,f,noiseWeight]
+    rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
+    congr 2
+    ring
+  have hweight (mu : Measure ℝ) (hm : Integrable f mu) :
+      lintegral mu w = B * ENNReal.ofReal (∫ z, f z ∂mu) := by
+    rw [show w = (fun z => B*ENNReal.ofReal (f z)) from funext hw]
+    rw [lintegral_const_mul B (show Measurable (fun z => ENNReal.ofReal (f z)) from
+      ENNReal.measurable_ofReal.comp hf),
+      ← ofReal_integral_eq_lintegral_ofReal hm
+        (Filter.Eventually.of_forall (fun z => Real.exp_nonneg _))]
+  have hfull : C*(B*Z) = 1 := by
+    have h := noiseWeight_normalized true
+    change C*lintegral volume w = 1 at h
+    rw [hweight volume hi] at h
+    change C*(B*ENNReal.ofReal (∫ z : ℝ, Real.exp (-(1/2 : ℝ)*z^2))) = 1 at h
+    rw [integral_gaussian] at h
+    exact h
+  let u := FloatLib.Numerics.erfc (Real.sqrt (1/2)*d)/2
+  change C * lintegral (volume.restrict (Set.Ioi d)) w = ENNReal.ofReal u
+  rw [hweight _ hi.integrableOn]
+  change C*(B*ENNReal.ofReal (∫ z in Set.Ioi d, Real.exp (-(1/2 : ℝ)*z^2))) = _
+  rw [gaussianTailIntegral _ _ (by norm_num)]
+  change C*(B*ENNReal.ofReal (Real.sqrt (Real.pi/(1/2))*u)) = _
+  rw [ENNReal.ofReal_mul (Real.sqrt_nonneg _),← mul_assoc B,← mul_assoc C]
+  change (C*(B*Z))*ENNReal.ofReal u = _
+  rw [hfull,one_mul]
+
+/-- The exact standardized upper-tail mass, before canonical rounding. -/
+noncomputable def continuousNoiseTail (gaussian : Bool) (d : ℝ) : ℝ :=
+  if gaussian then FloatLib.Numerics.erfc (Real.sqrt (1/2)*d)/2 else Real.exp (-d)/2
+
+theorem noiseWeight_tail (gaussian : Bool) (d : ℝ) (hd : 0 ≤ d) :
+    noiseConstant gaussian * lintegral (volume.restrict (Set.Ioi d)) (noiseWeight gaussian) =
+      ENNReal.ofReal (continuousNoiseTail gaussian d) := by
+  cases gaussian
+  · have hmass (a : ℝ) (ha : 0 ≤ a) :
+        lintegral (volume.restrict (Set.Ioi a)) (noiseWeight false) =
+          ENNReal.ofReal (Real.exp (-a)) := by
+      have he : noiseWeight false =ᵐ[volume.restrict (Set.Ioi a)]
+          (fun z => ENNReal.ofReal (Real.exp (-z))) := by
+        filter_upwards [ae_restrict_mem measurableSet_Ioi] with z hz
+        simp [noiseWeight,abs_of_nonneg (ha.trans hz.le)]
+      rw [lintegral_congr_ae he,← ofReal_integral_eq_lintegral_ofReal
+        (integrableOn_exp_neg_Ioi a) (Filter.Eventually.of_forall fun z => Real.exp_nonneg (-z)),
+        integral_exp_neg_Ioi]
+    have h := noiseWeight_half false
+    rw [hmass 0 le_rfl,neg_zero,Real.exp_zero,ENNReal.ofReal_one,mul_one] at h
+    rw [hmass d hd,h,continuousNoiseTail]
+    simp only [Bool.false_eq_true,ite_false,← ENNReal.ofReal_mul (by norm_num : (0 : ℝ) ≤ 1/2)]
+    congr 1
+    ring
+  · exact gaussianWeight_tail d
+
+/-- Strict canonical rounding cannot retain a point on the suppressed
+    side of the latent threshold. Use the exact standardized tail. -/
 theorem continuousRelease_threshold_bound (fmt : ReleaseFormat) (gaussian upper : Bool)
     (x t scale : Rat) (hs : 0 < scale)
     (hx : if upper then x ≤ t else t ≤ x)
@@ -325,76 +354,60 @@ theorem continuousRelease_threshold_bound (fmt : ReleaseFormat) (gaussian upper 
     (hkeep : ∀ r, g r ≠ 0 →
       if upper then releaseReal fmt (t : ℝ) < r else r < releaseReal fmt (t : ℝ)) :
     (∑' r : Model fmt.val, (continuousRelease fmt gaussian x scale).law r*g (Model.toReal r)) ≤
-      ENNReal.ofReal (Real.exp (if gaussian then
-        -(((x : ℝ)-(t : ℝ))/(scale : ℝ))^2/2 else -|((x : ℝ)-(t : ℝ))/(scale : ℝ)|))*
-        ENNReal.ofReal (1/2 : ℝ) := by
-  let d : ℝ := ((x : ℝ)-(t : ℝ))/(scale : ℝ)
-  let c := ENNReal.ofReal (Real.exp (if gaussian then -d^2/2 else -|d|))
-  let f (z : ℝ) := g (releaseReal fmt ((x : ℝ)+(scale : ℝ)*z))
-  have hf : Measurable f := hg.comp ((releaseReal_mono fmt).measurable.comp (by fun_prop))
-  have hm : Measurable (fun z : ℝ => noiseWeight gaussian (z+d)*f z) :=
-    ((noiseWeight_measurable gaussian).comp (by fun_prop)).mul hf
+      ENNReal.ofReal (continuousNoiseTail gaussian |((x : ℝ)-(t : ℝ))/(scale : ℝ)|) := by
+  let d : ℝ := |((x : ℝ)-(t : ℝ))/(scale : ℝ)|
+  let w := noiseWeight gaussian
+  let C := noiseConstant gaussian
+  let u := continuousNoiseTail gaussian d
+  have htail : C * lintegral (volume.restrict (Set.Ioi d)) w = ENNReal.ofReal u :=
+    noiseWeight_tail gaussian d (abs_nonneg _)
   have hsr : 0 < (scale : ℝ) := by exact_mod_cast hs
-  have hsign (z : ℝ) (hz : f z ≠ 0) :
-      (0 ≤ z+d ∧ d ≤ 0) ∨ (z+d ≤ 0 ∧ 0 ≤ d) := by
-    have hk := hkeep _ hz
-    have he : (scale : ℝ)*(z+d) = (x : ℝ)+(scale : ℝ)*z-(t : ℝ) := by
-      dsimp [d]
-      field_simp
-      ring
+  let obs (z : ℝ) := g (releaseReal fmt ((x : ℝ)+(scale : ℝ)*z))
+  have ho : Measurable obs := hg.comp ((releaseReal_mono fmt).measurable.comp (by fun_prop))
+  let sign (z : ℝ) := if upper then z else -z
+  have hsign : MeasurePreserving sign volume volume := by
     cases upper
-    · simp only [Bool.false_eq_true,ite_false] at hx hk
-      have hxt : (t : ℝ) ≤ (x : ℝ) := by exact_mod_cast hx
-      have h : (x : ℝ)+(scale : ℝ)*z < (t : ℝ) :=
-        lt_of_not_ge (fun h => (not_le_of_gt hk) (releaseReal_mono fmt h))
-      right
-      refine ⟨?_,div_nonneg (sub_nonneg.mpr hxt) hsr.le⟩
-      have hp : (scale : ℝ)*(z+d) ≤ 0 := by rw [he]; linarith
-      exact nonpos_of_mul_nonpos_right hp hsr
-    · simp only [ite_true] at hx hk
-      have hxt : (x : ℝ) ≤ (t : ℝ) := by exact_mod_cast hx
-      have h : (t : ℝ) < (x : ℝ)+(scale : ℝ)*z :=
-        lt_of_not_ge (fun h => (not_le_of_gt hk) (releaseReal_mono fmt h))
-      left
-      refine ⟨?_,div_nonpos_of_nonpos_of_nonneg (sub_nonpos.mpr hxt) hsr.le⟩
-      have hp : 0 ≤ (scale : ℝ)*(z+d) := by rw [he]; linarith
-      exact nonneg_of_mul_nonneg_right hp hsr
-  have hpoint (z : ℝ) : noiseWeight gaussian z*f z ≤
-      c*(noiseWeight gaussian (z+d)*f z) := by
-    by_cases hz : f z = 0
-    · simp [hz]
-    · rw [← mul_assoc]
-      apply mul_le_mul' _ le_rfl
-      have hsg := hsign z hz
-      have habs : |z| = |d|+|z+d| := by
-        rcases hsg with ⟨ha,hb⟩ | ⟨ha,hb⟩
-        · rw [abs_of_nonneg (by linarith : 0 ≤ z),abs_of_nonpos hb,abs_of_nonneg ha]
-          ring
-        · rw [abs_of_nonpos (by linarith : z ≤ 0),abs_of_nonneg hb,abs_of_nonpos ha]
-          ring
-      have hsq : d^2+(z+d)^2 ≤ z^2 := by
-        rcases hsg with ⟨ha,hb⟩ | ⟨ha,hb⟩
-        · nlinarith [mul_nonpos_of_nonpos_of_nonneg hb ha]
-        · nlinarith [mul_nonpos_of_nonneg_of_nonpos hb ha]
-      dsimp only [c]
-      rw [noiseWeight,noiseWeight,← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-      apply ENNReal.ofReal_le_ofReal
-      apply Real.exp_le_exp.mpr
-      cases gaussian
-      · simp only [Bool.false_eq_true,ite_false]
-        linarith
-      · simp only [ite_true]
-        linarith
-  have hcompare :
-      (∑' r : Model fmt.val, (continuousRelease fmt gaussian x scale).law r*g (Model.toReal r)) ≤
-        c*(∑' r : Model fmt.val, (continuousRelease fmt gaussian t scale).law r*g (Model.toReal r)) := by
-    rw [continuousRelease_integral fmt gaussian x scale (ne_of_gt hs) g hg,
-      continuousRelease_shift fmt gaussian x t scale (ne_of_gt hs) g hg]
-    change noiseConstant gaussian * lintegral volume (fun z => noiseWeight gaussian z*f z) ≤
-      c*(noiseConstant gaussian * lintegral volume (fun z => noiseWeight gaussian (z+d)*f z))
-    rw [← mul_assoc,mul_comm c,mul_assoc,← lintegral_const_mul c hm]
-    exact mul_le_mul' le_rfl (lintegral_mono hpoint)
-  exact hcompare.trans (mul_le_mul' le_rfl
-    (continuousRelease_center_threshold_bound fmt gaussian upper t scale hs g hg hg1 hkeep))
+    · exact Measure.measurePreserving_neg volume
+    · exact MeasurePreserving.id volume
+  have hpoint (z : ℝ) : w (sign z)*obs (sign z) ≤
+      Set.indicator (Set.Ioi d) w z := by
+    have hsym : w (sign z) = w z := by
+      cases upper <;> simp [sign,w,noiseWeight_neg]
+    rw [hsym]
+    by_cases hz : z ∈ Set.Ioi d
+    · rw [Set.indicator_of_mem hz]
+      simpa only [mul_one] using mul_le_mul' (le_refl (w z)) (hg1 _)
+    · rw [Set.indicator_of_notMem hz]
+      have hzero : obs (sign z) = 0 := by
+        by_contra hne
+        have hk := hkeep _ hne
+        have hzd : z ≤ d := le_of_not_gt hz
+        cases upper
+        · simp only [Bool.false_eq_true,ite_false] at hx hk
+          have hxt : (t : ℝ) ≤ x := by exact_mod_cast hx
+          have hd : d = ((x : ℝ)-(t : ℝ))/(scale : ℝ) :=
+            abs_of_nonneg (div_nonneg (sub_nonneg.mpr hxt) hsr.le)
+          rw [hd] at hzd
+          have hh := (le_div_iff₀ hsr).mp hzd
+          change releaseReal fmt ((x : ℝ)+(scale : ℝ)*(-z)) < releaseReal fmt (t : ℝ) at hk
+          exact (not_le_of_gt hk) (releaseReal_mono fmt (by linarith))
+        · simp only [ite_true] at hx hk
+          have hxt : (x : ℝ) ≤ t := by exact_mod_cast hx
+          have hd : d = ((t : ℝ)-(x : ℝ))/(scale : ℝ) := by
+            unfold d
+            rw [abs_of_nonpos (div_nonpos_of_nonpos_of_nonneg (sub_nonpos.mpr hxt) hsr.le),
+              ← neg_div,neg_sub]
+          rw [hd] at hzd
+          have hh := (le_div_iff₀ hsr).mp hzd
+          change releaseReal fmt (t : ℝ) < releaseReal fmt ((x : ℝ)+(scale : ℝ)*z) at hk
+          exact (not_le_of_gt hk) (releaseReal_mono fmt (by linarith))
+      rw [hzero,mul_zero]
+  rw [continuousRelease_integral fmt gaussian x scale (ne_of_gt hs) g hg]
+  change C*lintegral volume (fun z => w z*obs z) ≤ ENNReal.ofReal u
+  have hmeas : Measurable (fun z => w z*obs z) :=
+    (noiseWeight_measurable gaussian).mul ho
+  rw [← hsign.lintegral_comp hmeas,← htail,← lintegral_indicator measurableSet_Ioi]
+  exact mul_le_mul' le_rfl (lintegral_mono hpoint)
+
 
 end OpenDP.Compact.Sampler
