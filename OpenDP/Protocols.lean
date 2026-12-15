@@ -541,40 +541,6 @@ theorem Protocol.prefixRun_step (p : Protocol X Q A) (x : X)
       rw [ENNReal.tsum_mul_right]
       rfl
 
-/-- Linear relations between prefix weights hold for the views of every
-    analyst at every finite horizon. -/
-theorem Protocol.prefixRun_linear (p : Protocol X Q A) (x : X)
-    (v : Protocol Y Q A) (y : Y) (w : Protocol Z Q A) (z : Z)
-    (c d : ℝ≥0∞)
-    (he : ∀ h, p.prefixWeight x h = c*v.prefixWeight y h+d*w.prefixWeight z h)
-    (analyst : Analyst Q A) (n : Nat) (h out : History Q A) :
-    p.prefixRun x analyst n h out =
-      c*v.prefixRun y analyst n h out+d*w.prefixRun z analyst n h out := by
-  induction n generalizing h with
-  | zero =>
-    rw [p.prefixRun_zero,v.prefixRun_zero,w.prefixRun_zero,he h]
-    simp only [add_mul,mul_assoc]
-  | succ n ih =>
-    cases ha : analyst h with
-    | none =>
-      rw [p.prefixRun_stop x analyst n h out ha,
-        v.prefixRun_stop y analyst n h out ha,w.prefixRun_stop z analyst n h out ha,he h]
-      simp only [add_mul,mul_assoc]
-    | some q =>
-      rw [p.prefixRun_step x analyst n h out q ha,
-        v.prefixRun_step y analyst n h out q ha,w.prefixRun_step z analyst n h out q ha,
-        ← ENNReal.tsum_mul_left,← ENNReal.tsum_mul_left,← tsum_add]
-      exact tsum_congr fun a => ih ((q,a)::h)
-
-theorem Protocol.view_linear (p : Protocol X Q A) (x : X)
-    (v : Protocol Y Q A) (y : Y) (w : Protocol Z Q A) (z : Z)
-    (c d : ℝ≥0∞)
-    (he : ∀ h, p.prefixWeight x h = c*v.prefixWeight y h+d*w.prefixWeight z h)
-    (analyst : Analyst Q A) (n : Nat) (out : History Q A) :
-    p.view x analyst n out =
-      c*v.view y analyst n out+d*w.view z analyst n out :=
-  p.prefixRun_linear x v y w z c d he analyst n [] out
-
 /-- The public condition that a prescribed transcript is a leaf of an
     analyst's finite interaction tree. It does not depend on the input or
     the mechanism. -/
@@ -655,6 +621,30 @@ theorem Protocol.prefixRun_leaf (p : Protocol X Q A) (x : X)
         intro a
         rw [ih ((q,a)::h)]
         exact ite_eq_right (fun ha => he ⟨a,ha⟩)
+
+/-- Linear relations between prefix weights hold for the views of every
+    analyst at every finite horizon. -/
+theorem Protocol.prefixRun_linear (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y) (w : Protocol Z Q A) (z : Z)
+    (c d : ℝ≥0∞)
+    (he : ∀ h, p.prefixWeight x h = c*v.prefixWeight y h+d*w.prefixWeight z h)
+    (analyst : Analyst Q A) (n : Nat) (h out : History Q A) :
+    p.prefixRun x analyst n h out =
+      c*v.prefixRun y analyst n h out+d*w.prefixRun z analyst n h out := by
+  classical
+  rw [p.prefixRun_leaf,v.prefixRun_leaf,w.prefixRun_leaf]
+  by_cases hl : transcriptLeaf analyst n h out
+  · simpa only [hl,ite_true] using he out
+  · simp [hl]
+
+theorem Protocol.view_linear (p : Protocol X Q A) (x : X)
+    (v : Protocol Y Q A) (y : Y) (w : Protocol Z Q A) (z : Z)
+    (c d : ℝ≥0∞)
+    (he : ∀ h, p.prefixWeight x h = c*v.prefixWeight y h+d*w.prefixWeight z h)
+    (analyst : Analyst Q A) (n : Nat) (out : History Q A) :
+    p.view x analyst n out =
+      c*v.view y analyst n out+d*w.view z analyst n out :=
+  p.prefixRun_linear x v y w z c d he analyst n [] out
 
 theorem transcriptLeaf_congr_suffix (analyst other : Analyst Q A) (n : Nat)
     (h out : History Q A)
@@ -764,27 +754,21 @@ theorem Protocol.StrongMixture.prefixDomination (p : Protocol X Q A) (x y : X)
       (∀ h, (1-slack delta)*v.prefixWeight true h ≤ p.prefixWeight y h) ∧
       (∀ analyst n, core (v.view false analyst n) (v.view true analyst n)) := by
   obtain ⟨_,_,v,w,hvw⟩ := h
-  refine ⟨v,?_,?_,fun analyst n => (hvw analyst n).2.2⟩
-  · intro h
+  have dom (z : X) (b : Bool) (hm : ∀ analyst n,
+      p.view z analyst n = Law.mixture delta (v.view b analyst n) (w.view b analyst n))
+      (h : History Q A) :
+      (1-slack delta)*v.prefixWeight b h ≤ p.prefixWeight z h := by
     obtain ⟨analyst,ha⟩ := transcriptLeaf_exists ([] : History Q A) h.reverse
     have hl : transcriptLeaf analyst h.length [] h := by simpa using ha
-    have he := congrFun (hvw analyst h.length).1 h
-    rw [p.view_at_prefix x analyst h.length h hl,
-      show Law.mixture delta (v.view false analyst h.length) (w.view false analyst h.length) h =
-        (1-slack delta)*v.view false analyst h.length h+slack delta*w.view false analyst h.length h from rfl,
-      v.view_at_prefix false analyst h.length h hl] at he
+    have he := congrFun (hm analyst h.length) h
+    rw [p.view_at_prefix z analyst h.length h hl,
+      show Law.mixture delta (v.view b analyst h.length) (w.view b analyst h.length) h =
+        (1-slack delta)*v.view b analyst h.length h+slack delta*w.view b analyst h.length h from rfl,
+      v.view_at_prefix b analyst h.length h hl] at he
     rw [he]
     exact le_add_right le_rfl
-  · intro h
-    obtain ⟨analyst,ha⟩ := transcriptLeaf_exists ([] : History Q A) h.reverse
-    have hl : transcriptLeaf analyst h.length [] h := by simpa using ha
-    have he := congrFun (hvw analyst h.length).2.1 h
-    rw [p.view_at_prefix y analyst h.length h hl,
-      show Law.mixture delta (v.view true analyst h.length) (w.view true analyst h.length) h =
-        (1-slack delta)*v.view true analyst h.length h+slack delta*w.view true analyst h.length h from rfl,
-      v.view_at_prefix true analyst h.length h hl] at he
-    rw [he]
-    exact le_add_right le_rfl
+  exact ⟨v,dom x false (fun a n => (hvw a n).1),
+    dom y true (fun a n => (hvw a n).2.1),fun a n => (hvw a n).2.2⟩
 
 /-- Dominated normalized protocols have identical prefix weights. This
     handles zero slack without dividing by zero. -/
