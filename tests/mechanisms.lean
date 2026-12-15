@@ -1358,6 +1358,18 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
       (certifyScatterModes? domain (fun i : Fin 2 => i) (p := 1)
         (by decide) scales w u 1).isNone do
     throw (IO.userError "scatter joint trace budget or exact partition check mismatch")
+  -- A single nonzero slot pair must compile to a monomial, not a dense sum.
+  let v : Fin 1 → Fin 1 → Fin 2 → Rat := fun _ _ i => if i.val == 0 then 1 else 0
+  let s : Fin 1 → Fin 2 → Fin 2 → Float :=
+    fun _ i j => if i.val == 0 && j.val == 0 then 1 else 0
+  let some sparse := certifyScatterModes? domain (fun i : Fin 2 => i) (p := 1)
+      (by decide) s (fun _ _ => 1) v 1
+    | throw (IO.userError "sparse scatter rejected")
+  match sparse.terms with
+  | [.term t] =>
+    unless t.factors.length == 2 do
+      throw (IO.userError "sparse scatter monomial has unexpected degree")
+  | _ => throw (IO.userError "zero scatter coefficients were not pruned")
 
 -- Variable occupancy and duplicates are resolved within a complete
 -- privacy unit. Slot-major packing is exact and does not alter unit count.
