@@ -1586,6 +1586,17 @@ assert compact_centered(compact_data) == [2., 2.*off, 2., 0., 0., 2.]
 assert compact_centered.output_domain.size == 6
 assert compact_centered.map(1) < Fraction(451, 10)
 
+# Select a single mode or allocate precision unequally on the same joint statistic.
+within_only = dp.t.make_moments(compact_domain, dp.symmetric_distance(),
+    requests=[{"centered": 0, "scales": ((1., off), (0., 0.))}])
+assert within_only(compact_data) == [2., 2.*off, 2.]
+assert within_only.output_domain.size == 3
+assert within_only.map(1) < Fraction(361, 10)
+weighted_center = dp.t.make_moments(compact_domain, dp.symmetric_distance(),
+    requests=[{"centered": 0, "scales": ((1., off), (2., 2.*off))}])
+assert weighted_center(compact_data) == [2., 2.*off, 2., 0., 0., 4.]
+assert weighted_center.map(1) < 65
+
 
 
 

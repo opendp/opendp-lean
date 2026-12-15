@@ -1506,12 +1506,18 @@ def _moment_request_args(request):
         args = _aligned_moment_request(**request)
     elif keys == {"lag"}:
         args = (5, _encode(_Code.NAT_LIST, list(request["lag"])))
-    elif keys in ({"centered"}, {"centered", "off_scale"}):
+    elif keys in ({"centered"}, {"centered", "off_scale"}, {"centered", "scales"}):
         fields = request["centered"]
         if isinstance(fields, int):
             fields = [fields]
         ids = _encode(_Code.NAT_LIST, list(fields))
-        args = (6, ids, _encode(_Code.F64_ARRAY, [request["off_scale"]])) if "off_scale" in request else (4, ids)
+        if "scales" in request:
+            (aw, sw), (ab, sb) = request["scales"]
+            args = (7, ids, _encode(_Code.F64_ARRAY, [aw, sw, ab, sb]))
+        elif "off_scale" in request:
+            args = (6, ids, _encode(_Code.F64_ARRAY, [request["off_scale"]]))
+        else:
+            args = (4, ids)
     elif keys in ({"fields", "modes", "partition"}, {"fields", "modes", "partition", "selected"}):
         args = _scatter_moment_request(**request)
     else:
@@ -1533,6 +1539,10 @@ def make_moments(input_domain, input_metric=None, *, requests):
     yielding occupied within and between Gram matrices on concatenated
     fields in row-major order. An optional off_scale selects upper-triangular
     encoding with that positive scale on off-diagonals (square at most two).
+    Alternatively, scales=((within_diag, within_off), (between_diag, between_off))
+    selects weighted triangular encoding. Each off-diagonal scale squared
+    must be at most twice its diagonal scale squared. Scales are nonnegative;
+    a zero diagonal scale omits that mode entirely.
     A single field index is also accepted. Ordinary calendar requests use the zero-padded slot-major
     field indices, without a separate packing transformation.
     A request {"lag": (left_field, right_field, nonnegative_lag)} computes
