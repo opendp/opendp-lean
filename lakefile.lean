@@ -4,6 +4,8 @@ open Lake DSL System
 package opendp where
   version := v!"0.1.0"
 
+require TorchLean from git "https://github.com/lean-dojo/TorchLean.git" @ "156e6a2235666c8ed4a34eecbe7b502af2db32a8"
+  with ({} : Lean.NameMap String).insert `sharedRuntime "true"
 require mathlib from git "https://github.com/leanprover-community/mathlib4" @ "v4.36.0"
 require floatlib from git "https://github.com/lean-dojo/FloatLib" @ "b8cb1416a39d903b42bdef15e0e85a195c1129d9"
 
