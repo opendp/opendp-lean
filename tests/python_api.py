@@ -1604,6 +1604,21 @@ weighted_center = dp.t.make_moments(compact_domain, dp.symmetric_distance(),
 assert weighted_center(compact_data) == [2., 2.*off, 2., 0., 0., 4.]
 assert weighted_center.map(1) < 65
 
+# Logical consumers select a mode without paying for or disclosing the other.
+within = {"centered": 0, "view": "within"}
+between = {"centered": 0, "view": "between"}
+selected, sv = _compile_moment_views(compact_domain, dp.symmetric_distance(),
+    consumers={"within": [within]})
+assert selected(compact_data) == within_only(compact_data)
+assert selected.map(1) == within_only.map(1)
+assert sv["within"](selected(compact_data)) == [2., 2., 2., 2.]
+shared, sv = _compile_moment_views(compact_domain, dp.symmetric_distance(),
+    consumers={"within": [within], "between": [between], "total": [total]})
+assert shared(compact_data) == compact_centered(compact_data)
+assert shared.map(1) == compact_centered.map(1)
+assert sv["between"](shared(compact_data)) == [0., 0., 0., 2.]
+assert sv["between"].adjoint([1, 2, 3, 4]) == [0, 0, 0, 1, 5/Fraction(off), 4]
+
 
 
 

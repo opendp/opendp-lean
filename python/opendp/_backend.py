@@ -1640,25 +1640,27 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
     Deduplicate identical native encodings, then fuse compatible full
     products. Negative calendar lags are transposed positive-lag views.
     Full centered Grams are decoded from a compact symmetric release.
-    A {"centered": fields, "view": "total"} request aliases the sum of
-    within and between Grams, provided the same centered request is
-    also present without the view. Return one transformation and public
-    linear consumer views.
+    A centered request may select a "within" or "between" view. Release
+    the union of requested modes once. A "total" view aliases their sum
+    only when both modes are already requested. Return one transformation
+    and public linear consumer views.
     Apply views only after the common noise release. The adjoints describe
     ideal encoded Gaussian noise, not exact finite-precision noise laws.
     """
     space = _space(input_domain, input_metric)
     unique = {}
     uses = {}
+    centered_modes = {}
     totals = set()
     off = math.nextafter(math.sqrt(2.), 0.)
     for name, requests in consumers.items():
         keys = []
         for request in requests:
             transpose = None
-            total = set(request) == {"centered", "view"}
-            if total:
-                if request["view"] != "total":
+            view = None
+            if set(request) == {"centered", "view"}:
+                view = request["view"]
+                if view not in ("within", "between", "total"):
                     raise ValueError("Unsupported centered moment view")
                 request = {"centered": request["centered"]}
             if set(request) == {"lag"}:
@@ -1673,26 +1675,36 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
                     transpose = domain.row_domain.fields[left][0]
                     request = {"lag": (right, left, -index(lag))}
             args = _moment_request_args(request)
-            centered_width = None
+            p = None
+            key = (args[0], *(tuple(_bits(v) if isinstance(v, float) else v
+                                    for v in _decode(a)) for a in args[1:]))
             if args[0] == 4 and isinstance(space.domain, MomentCalendarDomain):
-                fields = _decode(args[1])
+                fields = key[1]
                 widths = space.domain.row_domain.fields
                 if any(i >= len(widths) for i in fields):
                     raise ValueError("Invalid centered field")
                 p = sum(widths[i][0] for i in fields)
-                if p > 1:
-                    centered_width = p
-                    args = _moment_request_args({"centered": fields, "off_scale": off})
-            key = (args[0], *(tuple(_bits(v) if isinstance(v, float) else v
-                                    for v in _decode(a)) for a in args[1:]))
-            if total:
-                totals.add(key)
+                modes = centered_modes.setdefault(key, set())
+                if view == "total":
+                    totals.add(key)
+                elif view == "within":
+                    modes.add(0)
+                elif view == "between":
+                    modes.add(1)
+                else:
+                    modes.update((0, 1))
+            elif view is not None:
+                raise ValueError("Centered views require a calendar domain")
             else:
                 unique.setdefault(key, args)
-            keys.append((key, transpose, total, centered_width))
+            keys.append((key, transpose, view, p))
         uses[name] = keys
-    if not totals <= unique.keys():
-        raise ValueError("Total scatter views require the corresponding centered workload")
+    if any(centered_modes[key] != {0, 1} for key in totals):
+        raise ValueError("Total scatter views require both centered modes")
+    for key, modes in centered_modes.items():
+        # Canonical logical keys are independent of the chosen physical layout.
+        scales = tuple((1., off) if m in modes else (0., 0.) for m in (0, 1))
+        unique[key] = _moment_request_args({"centered": key[1], "scales": scales})
     physical, layout, logical = _fuse_moment_products(unique)
     packed = _pack_moment_requests(physical)
     transform = _construct(Transformation, "make_moments", space, None, packed._h)
@@ -1709,24 +1721,25 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
     if offset != transform.output_domain.size:
         raise OpenDPException("MomentLayout", "moment request layout does not match native output")
     def segments(keys):
-        for key, transpose, total, p in keys:
+        for key, transpose, view, p in keys:
             for i, ratio in logical[key]:
                 span = spans[i]
                 if p is not None:
                     n = p*(p+1)//2
-                    if span.stop - span.start != 2*n:
+                    offsets = {m: span.start + k*n
+                               for k, m in enumerate(sorted(centered_modes[key]))}
+                    if span.stop - span.start != len(offsets)*n:
                         raise OpenDPException("MomentLayout", "unexpected compact scatter width")
-                    for modes in ((0, 1),) if total else ((0,), (1,)):
+                    modes = {"total": ((0, 1),), "within": ((0,),),
+                             "between": ((1,),), None: ((0,), (1,))}
+                    for group in modes[view]:
                         for a in range(p):
                             for b in range(p):
                                 lo, hi = sorted((a, b))
                                 j = lo*p - lo*(lo-1)//2 + hi-lo
-                                starts = (span.start + mode*n + j for mode in modes)
+                                starts = (offsets[mode] + j for mode in group)
                                 yield tuple(slice(k, k+1) for k in starts), (
                                     ratio if a == b else ratio / Fraction(off))
-                elif total:
-                    mid = (span.start + span.stop) // 2
-                    yield (slice(span.start, mid), slice(mid, span.stop)), ratio
                 elif transpose is None:
                     yield (span,), ratio
                 else:
