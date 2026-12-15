@@ -557,6 +557,22 @@ theorem concurrent_prefixWeight_eq (child : I → Protocol X Q A)
     simpa only [replayExpectation,concurrentPrefixProduct,hr,mul_one] using
       registryPrefixLaw_mass child x hs
 
+theorem registry_prod_mul (l : List B) (f g : B → ℝ≥0∞) :
+    (l.map f).prod * (l.map g).prod = (l.map fun a => f a*g a).prod := by
+  induction l with
+  | nil => simp
+  | cons a rest ih =>
+    simp only [List.map_cons,List.prod_cons]
+    calc
+      _ = (f a*g a)*((rest.map f).prod*(rest.map g).prod) := by ac_rfl
+      _ = _ := by rw [ih]
+
+theorem registry_prod_mono (l : List B) (f g : B → ℝ≥0∞)
+    (h : ∀ b, f b ≤ g b) : (l.map f).prod ≤ (l.map g).prod := by
+  induction l with
+  | nil => exact le_rfl
+  | cons b l ih => exact mul_le_mul' (h b) ih
+
 /-- The contribution of a fixed public routing history is a product of
     its individual child-prefix weights. This inequality is the all-good
     comparison once that factorization has been established. -/
@@ -569,15 +585,8 @@ theorem concurrent_childPrefix_product_bound
     (histories.map (fun e => 1-slack (delta e.1))).prod *
       (histories.map (fun e => (good e.1).prefixWeight b e.2)).prod ≤
       (histories.map (fun e => (child e.1).prefixWeight x e.2)).prod := by
-  induction histories with
-  | nil => simp
-  | cons e rest ih =>
-    simp only [List.map_cons,List.prod_cons]
-    calc
-      _ = ((1-slack (delta e.1))*(good e.1).prefixWeight b e.2) *
-          ((rest.map (fun j => 1-slack (delta j.1))).prod *
-            (rest.map (fun j => (good j.1).prefixWeight b j.2)).prod) := by ac_rfl
-      _ ≤ _ := mul_le_mul' (hdom e.1 e.2) ih
+  rw [registry_prod_mul]
+  exact registry_prod_mono histories _ _ (fun e => hdom e.1 e.2)
 
 private theorem map_set_same_of_lookup (f : B → C) (l : List B) (k : Nat)
     (old new : B) (hk : l[k]? = some old) (he : f new = f old) :

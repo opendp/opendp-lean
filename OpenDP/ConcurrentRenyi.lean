@@ -53,22 +53,6 @@ theorem Protocol.renyiPrefixPotential_initial (p : Protocol X Q A) (x y : X)
   rw [← p.renyiView_leafSum x y alpha ha analyst n]
   exact h analyst n
 
-theorem registry_prod_mono (l : List B) (f g : B → ℝ≥0∞)
-    (h : ∀ b, f b ≤ g b) : (l.map f).prod ≤ (l.map g).prod := by
-  induction l with
-  | nil => exact le_rfl
-  | cons b l ih => exact mul_le_mul' (h b) ih
-
-theorem registry_prod_mul (l : List B) (f g : B → ℝ≥0∞) :
-    (l.map f).prod * (l.map g).prod = (l.map fun a => f a*g a).prod := by
-  induction l with
-  | nil => simp
-  | cons a rest ih =>
-    simp only [List.map_cons,List.prod_cons]
-    calc
-      _ = (f a*g a)*((rest.map f).prod*(rest.map g).prod) := by ac_rfl
-      _ = _ := by rw [ih]
-
 private theorem registry_prod_ne_top (l : List B) (f : B → ℝ≥0∞)
     (h : ∀ b, f b ≠ ∞) : (l.map f).prod ≠ ∞ := by
   induction l with
