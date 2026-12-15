@@ -737,8 +737,10 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
   let report := fun d => do
     if let some limit := o.distance then
       if !s.covers d limit then throw .invalidDistance
-    let current ← state.atomically (m := BaseIO) get
-    let some (_,maps) := current.ready | throw .failedFunction
+    -- Admission commits the ledger before private execution. Reporting
+    -- does not need to observe whether that execution has finished.
+    let maps ← state.atomically (m := BaseIO) do
+      return (← get).budget.2
     EIO.ofExcept (reportBudgetLedger maps fun m => m d)
   return ⟨s,x,reserve,some report⟩
 

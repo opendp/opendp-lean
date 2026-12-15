@@ -552,6 +552,25 @@ except dp.OpenDPException:
 else:
     raise AssertionError("filter widened the odometer radius")
 
+# Reports see an admitted charge during private execution, without
+# exposing whether the release has finished or refunding failed releases.
+q = dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(approx_dp=(0.25, 0.)))(-4)
+observed = []
+def report_then_fail(_):
+    observed.append(q.privacy_loss(1).pure_dp())
+    raise ValueError("data-independent failure")
+
+dp.enable_features("honest-but-curious")
+reporting_child = dp.m.make_user_measurement(domain, metric, report_then_fail, cheap.map, TO=int)
+dp.disable_features("honest-but-curious")
+try:
+    q(reporting_child)
+except dp.OpenDPException as exc:
+    assert exc.variant == "Callback"
+else:
+    raise AssertionError("failed release returned a value")
+assert observed == [0.25] and q.privacy_loss(1).pure_dp() == 0.25
+
 # Positive mixture slack is charged multiplicatively, not additively.
 # A deliberately loose certificate for a data-independent release is valid.
 dp.enable_features("honest-but-curious")
