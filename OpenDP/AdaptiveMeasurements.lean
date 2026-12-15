@@ -13,37 +13,6 @@ open Compact (Sampler)
 
 set_option warningAsError true
 
-/-- A finite pure-DP cost must certify both directions. Missing certificates
-    are not treated as zero, nor converted from approximate privacy. -/
-def PrivacyGuarantee.finitePureCost (g : PrivacyGuarantee) : Option Rat := do
-  let a ← g.forward.pureBound
-  let b ← g.reverse.pureBound
-  return max a b
-
-theorem PrivacyGuarantee.finitePureCost_sound (g : PrivacyGuarantee)
-    (p q : Law A) (hg : g.Holds p q) (e : Rat) (he : g.finitePureCost = some e) :
-    0 ≤ e ∧
-      (∀ a, p a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) * q a) ∧
-      (∀ a, q a ≤ ENNReal.ofReal (Real.exp (e : ℝ)) * p a) := by
-  cases hf : g.forward.pureBound with
-  | none => simp [PrivacyGuarantee.finitePureCost,hf] at he
-  | some f =>
-    cases hr : g.reverse.pureBound with
-    | none => simp [PrivacyGuarantee.finitePureCost,hf,hr] at he
-    | some b =>
-      have hmax : max f b = e := by
-        simpa [PrivacyGuarantee.finitePureCost,hf,hr] using he
-      have h₁ := g.forward.pureBound_sound p q hg.1 f hf
-      have h₂ := g.reverse.pureBound_sound q p hg.2 b hr
-      have hfe : f ≤ e := hmax ▸ le_max_left f b
-      have hbe : b ≤ e := hmax ▸ le_max_right f b
-      have hexp (v : Rat) (hv : v ≤ e) :
-          ENNReal.ofReal (Real.exp (v : ℝ)) ≤ ENNReal.ofReal (Real.exp (e : ℝ)) :=
-        ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by exact_mod_cast hv))
-      exact ⟨h₁.1.trans hfe,
-        fun a => (Law.point_le_mul _ _ _ h₁.2 a).trans (mul_le_mul' (hexp f hfe) le_rfl),
-        fun a => (Law.point_le_mul _ _ _ h₂.2 a).trans (mul_le_mul' (hexp b hbe) le_rfl)⟩
-
 /-- The sampler-level interpretation of a completed ready-state reservation.
     Rejection does not evaluate the private sampler. -/
 def budgetSamplerStep (reply : X → Q → Sampler A)
@@ -104,8 +73,6 @@ variable [Domain D] [Metric K] [MetricSpace D K]
     accepting a query. They do not depend on the private input. -/
 abbrev CompatibleQuery (domain : D) (metric : K) (A : Type) :=
   {m : VerifiedMeasurement D K A // m.inputDomain = domain ∧ m.inputMetric = metric}
-
-abbrev ValidInput (domain : D) := {x : Domain.Carrier D // Domain.member domain x}
 
 def measurementFilterCost (domain : D) (metric : K) (d : Metric.Distance K)
     (q : CompatibleQuery domain metric A) : Option Rat :=

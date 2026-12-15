@@ -10,6 +10,7 @@ public import OpenDP.Measurements.StaircaseContinuousLInf
 public import OpenDP.Measurements.StaircaseContinuousL1Privacy
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
+public import OpenDP.Accounting.Budget
 public import OpenDP.Protocols
 public import OpenDP.Concurrent
 public import OpenDP.InteractivePotentials

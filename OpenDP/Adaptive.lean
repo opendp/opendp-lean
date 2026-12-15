@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Protocols
+public import OpenDP.Accounting.Budget
 public meta import Mathlib.Tactic.Linarith
 
 @[expose] public section
@@ -114,26 +115,6 @@ theorem Law.bind_point_bound (p q : Law A) (f g : A → Law B)
     _ ≤ (m * q a) * (n * g a b) := mul_le_mul' (hp a) (hf a b)
     _ = _ := by ac_rfl
 
-/-- Charge and record an admitted request in the same transition.
-    The ledger is in reverse chronological order. -/
-def recordBudgetCharge (charge : R → C → Option R)
-    (s : R × List I) (request : C × I) : Option (R × List I) :=
-  (charge s.1 request.1).map fun next => (next,request.2::s.2)
-
-/-- Public budget transition; missing costs are rejected. -/
-def pureDPCharge (r : Rat) (cost : Option Rat) : Option Rat :=
-  match cost with
-  | some e => if 0 ≤ e ∧ e ≤ r then some (r-e) else none
-  | none => none
-
-/-- Atomic admission transition. The first component is the mutex slot;
-    the second is the charged state owned by the reservation finalizer. -/
-def reserveBudgetStep (charge : R → C → Option R)
-    (current : Option R) (g : C) : Option R × Option R :=
-  match current.bind (fun r => charge r g) with
-  | none => (current,none)
-  | some next => (none,some next)
-
 /-- A budget policy controls admission; rejection makes no private draw. -/
 noncomputable def budgetProtocol (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
@@ -161,10 +142,6 @@ private theorem exp_factor_mul (a b : Rat) :
   rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
   push_cast
   rfl
-
-/-- Ordinary approximate DP in exact rational accounting coordinates. -/
-def ApproxDPBound (e d : Rat) (p q : Law A) : Prop :=
-  ∀ event, p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+slack d
 
 /-- The conditional bound uses the same multiplicative slack as
     independent composition. No mixture witness is required. -/
@@ -197,15 +174,6 @@ theorem ApproxDPBound.bind (e f d k : Rat) (p q : Law A) (u v : A → Law B)
     push_cast
     ring
   rwa [hslack] at hb
-
-theorem ApproxDPBound.weaken (e d E D : Rat) (p q : Law A)
-    (h : ApproxDPBound e d p q) (he : e ≤ E) (hd : d ≤ D) :
-    ApproxDPBound E D p q := by
-  intro event
-  apply (h event).trans
-  exact add_le_add
-    (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by exact_mod_cast he))) le_rfl)
-    (ENNReal.ofReal_le_ofReal (by exact_mod_cast hd))
 
 /-- A deterministic public admission transition is sufficient for an
     approximate-DP transcript bound with remaining scalar budgets. -/
