@@ -178,7 +178,8 @@ def makeGroupedCalendarBlocks? (d : MomentGroupedCalendarDomain) (n : Nat)
       SymmetricDistance FloatArrayDomain (L2Distance Rat)) := do
   let b := CertifiedUnitBlock.concat (blocks.map CertifiedCalendarBlock.unit)
   let k := b.coordinates.length
-  let budget (i : Fin k) := (b.coordinate i).bounds
+  let indexed := b.indexed
+  let budget (i : Fin k) := (indexed.val i).bounds
   let C2 := (blocks.map CertifiedCalendarBlock.editSqBound).sum
   let E2 := (List.ofFn (fun i => (momentCoordinateError d.groups (budget i))^2)).sum
   let C := momentSqrtUpper C2
@@ -245,7 +246,8 @@ def makeGroupedCalendarBlocks? (d : MomentGroupedCalendarDomain) (n : Nat)
           exact boundedMoments_decodedError d.calendar d.groups
             (fun x i => (b.coordinate i).eval x)
             (fun x i => (b.coordinate i).ideal x) budget
-            (fun x hx i => (b.coordinate i).sound x hx)
+            (fun x hx i => by
+              simpa only [budget,indexed.property] using (b.coordinate i).sound x hx)
             E h.2.2.1 h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1
             h.2.2.2.2.2.2.2 h.2.2.2.1 b.compute (group.eval xs) hg.2 hg.1.2))
   else none

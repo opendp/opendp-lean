@@ -438,6 +438,16 @@ def CertifiedUnitBlock.coordinate {D : Type} [Domain D] {d : D}
     (b : CertifiedUnitBlock d) (i : Fin b.coordinates.length) : CertifiedUnitCoordinate d :=
   b.coordinates[i.val]'i.isLt
 
+/-- Materialize coordinates once for public certificate construction.
+    The proof-only list view and the indexed executable view agree. -/
+def CertifiedUnitBlock.indexed {D : Type} [Domain D] {d : D}
+    (b : CertifiedUnitBlock d) :
+    {f : Fin b.coordinates.length → CertifiedUnitCoordinate d // f = b.coordinate} :=
+  let cs := b.coordinates.toArray
+  ⟨fun i => cs[i.val]'(by simpa [cs] using i.isLt), by
+    funext i
+    simp [cs,CertifiedUnitBlock.coordinate]⟩
+
 theorem CertifiedUnitBlock.coordinates_ofFn {D : Type} [Domain D] {d : D}
     (b : CertifiedUnitBlock d) : List.ofFn b.coordinate = b.coordinates := by
   apply List.ext_getElem
@@ -471,16 +481,19 @@ def makeCertifiedUnitBlocks? {D : Type} [Domain D] (domain : D) (n : Nat)
     Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) :=
   let b := CertifiedUnitBlock.concat blocks
-  makeBoundedMoments? domain n fixed (fun x i => (b.coordinate i).eval x)
-    (fun x i => (b.coordinate i).ideal x) (fun i => (b.coordinate i).bounds)
-    (fun x hx i => (b.coordinate i).sound x hx)
+  let indexed := b.indexed
+  makeBoundedMoments? domain n fixed (fun x i => (indexed.val i).eval x)
+    (fun x i => (indexed.val i).ideal x) (fun i => (indexed.val i).bounds)
+    (fun x hx i => (indexed.val i).sound x hx)
     (some ⟨b.sqBound,fun xs hx => by
-      rw [b.coordinate_sum (fun c => (c.ideal xs)^2)]
+      rw [indexed.property,b.coordinate_sum (fun c => (c.ideal xs)^2)]
       exact b.energy_le xs hx⟩)
     (some ⟨b.replacementSqBound,fun xs ys hx hy => by
-      rw [b.coordinate_sum (fun c => (c.ideal xs-c.ideal ys)^2)]
+      rw [indexed.property,b.coordinate_sum (fun c => (c.ideal xs-c.ideal ys)^2)]
       exact b.replacement_energy_le xs ys hx hy⟩)
-    b.compute
+    ⟨b.compute.val,fun xs => by
+      rw [indexed.property]
+      exact b.compute.property xs⟩
 
 /-- Lower the existing polynomial geometry and execution certificates to
     the shared unit-block representation. All bounds are public. -/
