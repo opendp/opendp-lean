@@ -733,4 +733,115 @@ theorem simplexDigitBounds_sound {n : Nat} (fmt : ReleaseFormat) (loc scale : Ra
       (u j.castSucc) (u j.succ) (p j.castSucc).lower (p j.castSucc).upper
       ⟨hl,hh.le⟩ ⟨hl',hh'.le⟩ z hz
 
+private theorem simplex_zip_ofFn {X Y : Type} {n : Nat}
+    (x : Fin n → X) (y : Fin n → Y) :
+    (List.ofFn x).zip (List.ofFn y) = List.ofFn (fun i => (x i,y i)) := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    simp only [List.ofFn_succ,List.zip_cons_cons]
+    rw [ih]
+
+private theorem simplex_mapM_ofFn {X Y : Type} {n : Nat}
+    (f : X → Option Y) (x : Fin n → X) (z : List Y)
+    (h : (List.ofFn x).mapM f = some z) :
+    ∃ y : Fin n → Y, z = List.ofFn y ∧ ∀ i, f (x i) = some (y i) := by
+  induction n generalizing z with
+  | zero =>
+    simp [List.ofFn_zero] at h
+    exact ⟨Fin.elim0,by simpa using h.symm,Fin.elim0⟩
+  | succ n ih =>
+    rw [List.ofFn_succ,List.mapM_cons] at h
+    cases h0 : f (x 0) with
+    | none => simp [h0] at h
+    | some y0 =>
+      cases ht : (List.ofFn (fun i : Fin n => x i.succ)).mapM f with
+      | none => simp [h0,ht] at h
+      | some ys =>
+        have he : y0::ys = z := by simpa [h0,ht] using h
+        obtain ⟨y,hy,hy'⟩ := ih (fun i => x i.succ) ys ht
+        refine ⟨Fin.cons y0 y,?_,?_⟩
+        · rw [← he,hy,List.ofFn_cons]
+        · intro i
+          refine Fin.cases ?_ (fun j => ?_) i
+          · simpa using h0
+          · simpa using hy' j
+
+private theorem simplex_mapM_ofFn_eventual {X Y : Type} {n : Nat}
+    (f : X → Option Y) (x : Fin n → X) (h : ∀ i, f (x i) ≠ none) :
+    (List.ofFn x).mapM f ≠ none := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [List.ofFn_succ,List.mapM_cons]
+    cases h0 : f (x 0) with
+    | none => exact (h 0 h0).elim
+    | some y =>
+      have ht := ih (fun i => x i.succ) (fun i => h i.succ)
+      cases he : (List.ofFn (fun i : Fin n => x i.succ)).mapM f with
+      | none => exact (ht he).elim
+      | some ys => simp [h0,he]
+
+def simplexSignedScale (radius : Rat) (x : Rat × Bool) : Rat :=
+  if x.2 then -radius else radius
+
+/-- Reference vector observation after sorting and taking adjacent spacings. -/
+noncomputable def simplexReference {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (x : Fin (n+1) → Rat × Bool) (u : Fin (n+1) → ℝ) : List ℝ :=
+  List.ofFn (fun i => releaseReal fmt
+    (((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*simplexDifference u i))
+
+theorem simplexRoundDecisionFast_sound {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (x : Fin (n+1) → Rat × Bool) (p : Fin (n+1) → UniformPrefix)
+    (u : Fin (n+1) → ℝ) (d : Nat) (σ : Equiv.Perm (Fin (n+1)))
+    (hd : ∀ i, (p i).length = d) (hu : ∀ i, (p i).contains (u i))
+    (hσ : Monotone (u ∘ σ)) (z : List (Model fmt.val))
+    (hz : simplexRoundDecisionFast fmt radius (List.ofFn x) (List.ofFn p) = some z) :
+    z.map Model.toReal = simplexReference fmt radius x (u ∘ σ) := by
+  unfold simplexRoundDecisionFast at hz
+  rw [simplexSpacingsFast_sorted p u d σ hd hu hσ,simplexDigitSpacings_ofFn,
+    simplex_zip_ofFn] at hz
+  obtain ⟨y,hy,hy'⟩ := simplex_mapM_ofFn _ _ _ hz
+  rw [hy,List.map_ofFn]
+  unfold simplexReference
+  congr 1
+  funext i
+  exact simplexDigitBounds_sound fmt (x i).1 (simplexSignedScale radius (x i))
+    (p ∘ σ) (u ∘ σ) d (fun j => hd (σ j)) (fun j => hu (σ j)) i (y i) (hy' i)
+
+/-- Once all rounded spacings are away from rounding boundaries, a
+    common finite depth suffices for the whole vector. -/
+theorem simplexRoundDecisionFast_eventual {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (x : Fin (n+1) → Rat × Bool) (u : Fin (n+1) → ℝ) (σ : Equiv.Perm (Fin (n+1)))
+    (hσ : Monotone (u ∘ σ))
+    (hboundary : ∀ i, ((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*
+      simplexDifference (u ∘ σ) i ∉ releaseBoundary fmt) :
+    ∃ D : Nat, ∀ (p : Fin (n+1) → UniformPrefix) (d : Nat),
+      D ≤ d → (∀ i, (p i).length = d) → (∀ i, (p i).contains (u i)) →
+      simplexRoundDecisionFast fmt radius (List.ofFn x) (List.ofFn p) ≠ none := by
+  have hc (i : Fin (n+1)) : ∃ D : Nat, ∀ (p : Fin (n+1) → UniformPrefix) (d : Nat),
+      D ≤ d → (∀ j, (p j).length = d) → (∀ j, (p j).contains (u j)) →
+      simplexRoundSpacing fmt (x i).1 (simplexSignedScale radius (x i))
+        (simplexDigitBounds (blockSize d) (fun j => (p (σ j)).digits.val) i) ≠ none := by
+    refine Fin.cases ?_ (fun j => ?_) i
+    · obtain ⟨D,hD⟩ := affineDecision_eventual fmt (x 0).1
+        (simplexSignedScale radius (x 0)) (u (σ 0)) (hboundary 0)
+      refine ⟨D,fun p d hdd hd hu => ?_⟩
+      rw [simplexDigitBounds_zero (p ∘ σ) d (fun j => hd (σ j))]
+      exact hD (p (σ 0)) (hu (σ 0)) (by rw [hd]; exact hdd)
+    · obtain ⟨D,hD⟩ := simplex_spacing_eventual fmt (x j.succ).1
+        (simplexSignedScale radius (x j.succ)) (u (σ j.castSucc)) (u (σ j.succ))
+        (hboundary j.succ)
+      refine ⟨D,fun p d hdd hd hu => ?_⟩
+      rw [simplexDigitBounds_adjacent (p ∘ σ) d (fun i => hd (σ i)) j]
+      exact hD _ _ (hu _) (hu _) (by rw [hd]; exact hdd) (by rw [hd]; exact hdd)
+  choose D hD using hc
+  refine ⟨Finset.univ.sup D,fun p d hdd hd hu => ?_⟩
+  unfold simplexRoundDecisionFast
+  rw [simplexSpacingsFast_sorted p u d σ hd hu hσ,simplexDigitSpacings_ofFn,
+    simplex_zip_ofFn]
+  apply simplex_mapM_ofFn_eventual
+  intro i
+  exact hD i p d ((Finset.le_sup (f := D) (Finset.mem_univ i)).trans hdd) hd hu
+
 end OpenDP.Compact.Sampler
