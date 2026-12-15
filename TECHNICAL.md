@@ -190,6 +190,24 @@ Host-language postprocessing is separate: it runs only after a private
 release and must depend solely on that release and public state. It does
 not grant access to the original private input.
 
+## Privacy reporting boundary
+
+The native reporting soundness theorems in `OpenDP/Dynamic/Reporting.lean`
+connect successful acceptance to the requested approximate-DP, zCDP or
+fixed-order Rényi proposition in both directions. Numerical reports bound
+delta and epsilon above, and tradeoff below, for the selected direction.
+Probability and log-probability queries have distinct contracts; a zero
+probability is handled through the pure-DP endpoint. The report proofs
+transport the certificate through Lean's logical binary64 encoding.
+Accountant updates and snapshots preserve the independent-composition
+guarantee on the retained order grid.
+
+These statements are conditional on the input guarantee holding for the
+pair of laws in question. In particular, foreign callbacks must supply
+valid certificates whenever they succeed. Validation of callback shapes
+and ranges is not a proof of their privacy claims. Host-language conversions,
+compiled execution and callback behavior remain outside the Lean proofs.
+
 ## Trusted execution boundary
 
 Mathematical privacy theorems apply to the stated domain, metric, and ideal

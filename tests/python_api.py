@@ -85,6 +85,7 @@ else:
     a = np.int64(2**53 + 1)
     curve = empty.with_renyiDP(lambda orders: [a] * len(orders))
     assert not curve.allows(dp.PrivacyBudget(renyiDP=(2., float(a), 0.)))
+    print("NumPy privacy-reporting rounding regressions passed")
 # Exact binary64 slack must survive both budget checking and inversion.
 tiny = 2.**-100
 bound = empty.with_approx_dp(1., tiny)

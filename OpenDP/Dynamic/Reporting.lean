@@ -125,13 +125,21 @@ def reportCurve (g : PrivacyGuarantee) (direction : UInt8)
   | 2 => some (f g.reverse)
   | _ => none
 
-@[export odp_lean_guarantee_log_delta_batch]
-def ffiGuaranteeLogDeltaBatch (v eps : Value) (direction : UInt8) : Option Value := do
-  let g ← v.as .guarantee
-  let xs ← eps.as .f64Array
+def reportLogDeltaBatch (g : PrivacyGuarantee) (direction : UInt8) : Curve := fun inputs => do
   let curve ← reportCurve g direction DirectionalGuarantee.logDeltaBatch
-  let ys ← curve (xs.data.map Numerics.ofFloat)
+  curve inputs
+
+/-- All reporting exports use the same typed input and output interchange. -/
+@[inline] def ffiReportBatch (report : PrivacyGuarantee → UInt8 → Curve)
+    (v query : Value) (direction : UInt8) : Option Value := do
+  let g ← v.as .guarantee
+  let xs ← query.as .f64Array
+  let ys ← report g direction (xs.data.map Numerics.ofFloat)
   return .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩
+
+@[export odp_lean_guarantee_log_delta_batch]
+def ffiGuaranteeLogDeltaBatch (v eps : Value) (direction : UInt8) : Option Value :=
+  ffiReportBatch reportLogDeltaBatch v eps direction
 
 /-- Tradeoff reports are lower bounds, so the symmetric report takes the minimum. -/
 def reportTradeoffBatch (g : PrivacyGuarantee) (direction : UInt8) : Curve := fun inputs =>
@@ -146,11 +154,8 @@ def reportTradeoffBatch (g : PrivacyGuarantee) (direction : UInt8) : Curve := fu
   | _ => none
 
 @[export odp_lean_guarantee_tradeoff_batch]
-def ffiGuaranteeTradeoffBatch (v alphas : Value) (direction : UInt8) : Option Value := do
-  let g ← v.as .guarantee
-  let xs ← alphas.as .f64Array
-  let ys ← reportTradeoffBatch g direction (xs.data.map Numerics.ofFloat)
-  return .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩
+def ffiGuaranteeTradeoffBatch (v alphas : Value) (direction : UInt8) : Option Value :=
+  ffiReportBatch reportTradeoffBatch v alphas direction
 
 /-- Pure DP is the zero-probability endpoint of log-delta inversion. -/
 def reportPureEpsilon (g : PrivacyGuarantee) (direction : UInt8) : Numerics.Binary64 :=
@@ -173,11 +178,8 @@ def reportEpsilonBatch (g : PrivacyGuarantee) (direction : UInt8) : Curve := fun
     if inputs[i.val] = negInf then pureEpsilon else ys[i.val]'(by simp)
 
 @[export odp_lean_guarantee_epsilon_batch]
-def ffiGuaranteeEpsilonBatch (v logs : Value) (direction : UInt8) : Option Value := do
-  let g ← v.as .guarantee
-  let xs ← logs.as .f64Array
-  let ys ← reportEpsilonBatch g direction (xs.data.map Numerics.ofFloat)
-  return .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩
+def ffiGuaranteeEpsilonBatch (v logs : Value) (direction : UInt8) : Option Value :=
+  ffiReportBatch reportEpsilonBatch v logs direction
 
 /-- Validate and decode probability budgets exactly once. -/
 def decodeProbability (x : Numerics.Binary64) : Option Rat := do
@@ -209,11 +211,8 @@ def reportEpsilonProbabilityBatch (g : PrivacyGuarantee) (direction : UInt8) : C
       tighterBound (ys[i.val]'(by simp)) (reportDirectEpsilon g direction ds[i.val])
 
 @[export odp_lean_guarantee_epsilon_probability_batch]
-def ffiGuaranteeEpsilonProbabilityBatch (v deltas : Value) (direction : UInt8) : Option Value := do
-  let g ← v.as .guarantee
-  let xs ← deltas.as .f64Array
-  let ys ← reportEpsilonProbabilityBatch g direction (xs.data.map Numerics.ofFloat)
-  return .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩
+def ffiGuaranteeEpsilonProbabilityBatch (v deltas : Value) (direction : UInt8) : Option Value :=
+  ffiReportBatch reportEpsilonProbabilityBatch v deltas direction
 
 /-- Convert an upper log-delta bound to an upper probability bound. -/
 def probabilityOfLogBound (l : Numerics.Binary64) : Option Numerics.Binary64 := do
@@ -224,16 +223,12 @@ def probabilityOfLogBound (l : Numerics.Binary64) : Option Numerics.Binary64 := 
     return if 0 ≤ q then Model.posOne FloatFormat.binary64 else Numerics.probabilityUpper q
 
 def reportDeltaBatch (g : PrivacyGuarantee) (direction : UInt8) : Curve := fun inputs => do
-  let curve ← reportCurve g direction DirectionalGuarantee.logDeltaBatch
-  let ys ← curve inputs
+  let ys ← reportLogDeltaBatch g direction inputs
   ys.mapM probabilityOfLogBound
 
 @[export odp_lean_guarantee_delta_batch]
-def ffiGuaranteeDeltaBatch (v eps : Value) (direction : UInt8) : Option Value := do
-  let g ← v.as .guarantee
-  let xs ← eps.as .f64Array
-  let ys ← reportDeltaBatch g direction (xs.data.map Numerics.ofFloat)
-  return .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩
+def ffiGuaranteeDeltaBatch (v eps : Value) (direction : UInt8) : Option Value :=
+  ffiReportBatch reportDeltaBatch v eps direction
 
 @[export odp_lean_guarantee_allows_zcdp]
 def ffiGuaranteeAllowsZCDP (v : Value) (num den : UInt64) : Option UInt64 := do
@@ -436,6 +431,23 @@ def ReportDirectionHolds (direction : UInt8) (forward reverse : Prop) : Prop :=
   (direction = 0 ∨ direction = 1 → forward) ∧
     (direction = 0 ∨ direction = 2 → reverse)
 
+/-- Transport a directional certificate through Lean's float encoding. -/
+theorem ReportDirectionHolds.interchange (direction : UInt8)
+    (P Q : Numerics.Binary64 → Prop) (x : Numerics.Binary64)
+    (hp : P x → Model.isNaN x = false) (hq : Q x → Model.isNaN x = false)
+    (h : ReportDirectionHolds direction (P x) (Q x)) :
+    ReportDirectionHolds direction (P (Numerics.ofFloat (Numerics.toFloat x)))
+      (Q (Numerics.ofFloat (Numerics.toFloat x))) := by
+  constructor
+  · intro hd
+    have hx := h.1 hd
+    rw [Numerics.ofFloat_toFloat x (hp hx)]
+    exact hx
+  · intro hd
+    have hx := h.2 hd
+    rw [Numerics.ofFloat_toFloat x (hq hx)]
+    exact hx
+
 private theorem reportCurve_sound (g : PrivacyGuarantee) (direction : UInt8)
     (f : DirectionalGuarantee → Curve) (curve : Curve)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
@@ -465,6 +477,37 @@ private theorem reportCurve_sound (g : PrivacyGuarantee) (direction : UInt8)
 
 /-- The exported log-delta result is the binary64 encoding of a pointwise
     sound batch, with the requested direction. -/
+private theorem ffiReportBatch_result (report : PrivacyGuarantee → UInt8 → Curve)
+    (v query out : Value) (direction : UInt8)
+    (g : PrivacyGuarantee) (hv : v.as .guarantee = some g)
+    (xs : FloatArray) (hx : query.as .f64Array = some xs)
+    (h : ffiReportBatch report v query direction = some out) :
+    ∃ ys : Vector Numerics.Binary64 (xs.data.map Numerics.ofFloat).size,
+      report g direction (xs.data.map Numerics.ofFloat) = some ys ∧
+      out = .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩ := by
+  cases hy : report g direction (xs.data.map Numerics.ofFloat) with
+  | none => simp [ffiReportBatch,hv,hx,hy] at h
+  | some ys =>
+    have ho : Value.mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩ = out := by
+      simpa [ffiReportBatch,hv,hx,hy] using h
+    exact ⟨ys,rfl,ho.symm⟩
+
+theorem reportLogDeltaBatch_sound (g : PrivacyGuarantee) (direction : UInt8)
+    (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (hy : reportLogDeltaBatch g direction xs = some ys) (i : Fin xs.size)
+    (e : Rat) (he : Model.toRat? xs[i.val] = some e) (he0 : 0 ≤ e) :
+    ReportDirectionHolds direction (LogDeltaHolds e ys[i.val] p q)
+      (LogDeltaHolds e ys[i.val] q p) := by
+  cases hc : reportCurve g direction DirectionalGuarantee.logDeltaBatch with
+  | none => simp [reportLogDeltaBatch,hc] at hy
+  | some curve =>
+    have hcurve : curve xs = some ys := by simpa [reportLogDeltaBatch,hc] using hy
+    exact reportCurve_sound g direction _ curve xs ys hc hcurve _ _
+      (fun h' => g.forward.logDeltaBatch_sound p q hg.1 hp hq xs ys h' i e he he0)
+      (fun h' => g.reverse.logDeltaBatch_sound q p hg.2 hq hp xs ys h' i e he he0)
+      (fun h' => g.logDeltaBatch_sound p q hg hp hq xs ys h' i e he he0)
+
 theorem ffiGuaranteeLogDeltaBatch_sound (v eps out : Value) (direction : UInt8)
     (g : PrivacyGuarantee) (hv : v.as .guarantee = some g)
     (xs : FloatArray) (hx : eps.as .f64Array = some xs)
@@ -474,23 +517,13 @@ theorem ffiGuaranteeLogDeltaBatch_sound (v eps out : Value) (direction : UInt8)
       out = .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩ ∧
       ∀ (i : Fin (xs.data.map Numerics.ofFloat).size) (e : Rat),
         Model.toRat? (xs.data.map Numerics.ofFloat)[i.val] = some e → 0 ≤ e →
-        ReportDirectionHolds direction (LogDeltaHolds e ys[i.val] p q)
-          (LogDeltaHolds e ys[i.val] q p) := by
-  let inputs := xs.data.map Numerics.ofFloat
-  cases hc : reportCurve g direction DirectionalGuarantee.logDeltaBatch with
-  | none => simp [ffiGuaranteeLogDeltaBatch,hv,hx,hc] at h
-  | some curve =>
-    cases hy : curve inputs with
-    | none => simp [ffiGuaranteeLogDeltaBatch,hv,hx,hc,inputs,hy] at h
-    | some ys =>
-      have ho : Value.mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩ = out := by
-        simpa [ffiGuaranteeLogDeltaBatch,hv,hx,hc,inputs,hy] using h
-      refine ⟨ys,ho.symm,?_⟩
-      intro i e he he0
-      exact reportCurve_sound g direction _ curve inputs ys hc hy _ _
-        (fun h' => g.forward.logDeltaBatch_sound p q hg.1 hp hq inputs ys h' i e he he0)
-        (fun h' => g.reverse.logDeltaBatch_sound q p hg.2 hq hp inputs ys h' i e he he0)
-        (fun h' => g.logDeltaBatch_sound p q hg hp hq inputs ys h' i e he he0)
+        ReportDirectionHolds direction (LogDeltaHolds e (Numerics.ofFloat (Numerics.toFloat ys[i.val])) p q)
+          (LogDeltaHolds e (Numerics.ofFloat (Numerics.toFloat ys[i.val])) q p) := by
+  obtain ⟨ys,hy,ho⟩ := ffiReportBatch_result reportLogDeltaBatch v eps out direction g hv xs hx h
+  refine ⟨ys,ho,fun i e he he0 => ?_⟩
+  exact ReportDirectionHolds.interchange direction (fun x => LogDeltaHolds e x p q)
+    (fun x => LogDeltaHolds e x q p) ys[i.val] (fun h' => h'.1) (fun h' => h'.1)
+    (reportLogDeltaBatch_sound g direction p q hg hp hq _ ys hy i e he he0)
 
 private theorem minimumTradeoff_sound (alpha : Rat) (a b : Numerics.Binary64)
     (p q : Law A) (ha : TradeoffHolds alpha a p q) (hb : TradeoffHolds alpha b q p) :
@@ -550,16 +583,13 @@ theorem ffiGuaranteeTradeoffBatch_sound (v alphas out : Value) (direction : UInt
       out = .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩ ∧
       ∀ (i : Fin (xs.data.map Numerics.ofFloat).size) (alpha : Rat),
         Model.toRat? (xs.data.map Numerics.ofFloat)[i.val] = some alpha →
-        ReportDirectionHolds direction (TradeoffHolds alpha ys[i.val] p q)
-          (TradeoffHolds alpha ys[i.val] q p) := by
-  let inputs := xs.data.map Numerics.ofFloat
-  cases hy : reportTradeoffBatch g direction inputs with
-  | none => simp [ffiGuaranteeTradeoffBatch,hv,hx,inputs,hy] at h
-  | some ys =>
-    have ho : Value.mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩ = out := by
-      simpa [ffiGuaranteeTradeoffBatch,hv,hx,inputs,hy] using h
-    exact ⟨ys,ho.symm,fun i alpha ha =>
-      reportTradeoffBatch_sound g direction p q hg hp hq inputs ys hy i alpha ha⟩
+        ReportDirectionHolds direction (TradeoffHolds alpha (Numerics.ofFloat (Numerics.toFloat ys[i.val])) p q)
+          (TradeoffHolds alpha (Numerics.ofFloat (Numerics.toFloat ys[i.val])) q p) := by
+  obtain ⟨ys,hy,ho⟩ := ffiReportBatch_result reportTradeoffBatch v alphas out direction g hv xs hx h
+  exact ⟨ys,ho,fun i alpha ha =>
+    ReportDirectionHolds.interchange direction (fun x => TradeoffHolds alpha x p q)
+      (fun x => TradeoffHolds alpha x q p) ys[i.val] (fun h' => h'.1) (fun h' => h'.1)
+      (reportTradeoffBatch_sound g direction p q hg hp hq (xs.data.map Numerics.ofFloat) ys hy i alpha ha)⟩
 
 theorem ffiAccountantNew_sound (v grid out : Value)
     (g : PrivacyGuarantee) (hv : v.as .guarantee = some g)
@@ -678,15 +708,32 @@ theorem ffiGuaranteeEpsilonBatch_sound (v logs out : Value) (direction : UInt8)
       out = .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩ ∧
       ∀ i : Fin (xs.data.map Numerics.ofFloat).size,
         ReportDirectionHolds direction
-          (EpsilonAtLogHolds (xs.data.map Numerics.ofFloat)[i.val] ys[i.val] p q)
-          (EpsilonAtLogHolds (xs.data.map Numerics.ofFloat)[i.val] ys[i.val] q p) := by
-  let inputs := xs.data.map Numerics.ofFloat
-  cases hy : reportEpsilonBatch g direction inputs with
-  | none => simp [ffiGuaranteeEpsilonBatch,hv,hx,inputs,hy] at h
-  | some ys =>
-    have ho : Value.mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩ = out := by
-      simpa [ffiGuaranteeEpsilonBatch,hv,hx,inputs,hy] using h
-    exact ⟨ys,ho.symm,fun i => reportEpsilonBatch_sound g direction p q hg hp hq inputs ys hy i⟩
+          (EpsilonAtLogHolds (xs.data.map Numerics.ofFloat)[i.val] (Numerics.ofFloat (Numerics.toFloat ys[i.val])) p q)
+          (EpsilonAtLogHolds (xs.data.map Numerics.ofFloat)[i.val] (Numerics.ofFloat (Numerics.toFloat ys[i.val])) q p) := by
+  obtain ⟨ys,hy,ho⟩ := ffiReportBatch_result reportEpsilonBatch v logs out direction g hv xs hx h
+  refine ⟨ys,ho,fun i => ?_⟩
+  have hs := reportEpsilonBatch_sound g direction p q hg hp hq (xs.data.map Numerics.ofFloat) ys hy i
+  constructor
+  · intro hd
+    constructor
+    · intro hl
+      have hb := (hs.1 hd).1 hl
+      rw [Numerics.ofFloat_toFloat _ hb.1]
+      exact hb
+    · intro r hr
+      have hb := (hs.1 hd).2 r hr
+      rw [Numerics.ofFloat_toFloat _ hb.1]
+      exact hb
+  · intro hd
+    constructor
+    · intro hl
+      have hb := (hs.2 hd).1 hl
+      rw [Numerics.ofFloat_toFloat _ hb.1]
+      exact hb
+    · intro r hr
+      have hb := (hs.2 hd).2 r hr
+      rw [Numerics.ofFloat_toFloat _ hb.1]
+      exact hb
 
 /-- A probability report bounds the event slack directly, not its logarithm. -/
 def DeltaHolds (eps : Rat) (b : Numerics.Binary64) (p q : Law A) : Prop :=
@@ -774,22 +821,15 @@ theorem reportDeltaBatch_sound (g : PrivacyGuarantee) (direction : UInt8)
     (e : Rat) (he : Model.toRat? xs[i.val] = some e) (he0 : 0 ≤ e) :
     ReportDirectionHolds direction (DeltaHolds e ys[i.val] p q)
       (DeltaHolds e ys[i.val] q p) := by
-  cases hc : reportCurve g direction DirectionalGuarantee.logDeltaBatch with
-  | none => simp [reportDeltaBatch,hc] at hy
-  | some curve =>
-    cases hl : curve xs with
-    | none => simp [reportDeltaBatch,hc,hl] at hy
-    | some logs =>
-      have hm : logs.mapM probabilityOfLogBound = some ys := by
-        simpa [reportDeltaBatch,hc,hl] using hy
-      have hpoint := vectorMapM_point probabilityOfLogBound logs ys hm i
-      have hs := reportCurve_sound g direction _ curve xs logs hc hl
-        (LogDeltaHolds e logs[i.val] p q) (LogDeltaHolds e logs[i.val] q p)
-        (fun h' => g.forward.logDeltaBatch_sound p q hg.1 hp hq xs logs h' i e he he0)
-        (fun h' => g.reverse.logDeltaBatch_sound q p hg.2 hq hp xs logs h' i e he he0)
-        (fun h' => g.logDeltaBatch_sound p q hg hp hq xs logs h' i e he he0)
-      exact ⟨fun hd => probabilityOfLogBound_sound e _ _ p q hp (hs.1 hd) hpoint,
-        fun hd => probabilityOfLogBound_sound e _ _ q p hq (hs.2 hd) hpoint⟩
+  cases hl : reportLogDeltaBatch g direction xs with
+  | none => simp [reportDeltaBatch,hl] at hy
+  | some logs =>
+    have hm : logs.mapM probabilityOfLogBound = some ys := by
+      simpa [reportDeltaBatch,hl] using hy
+    have hpoint := vectorMapM_point probabilityOfLogBound logs ys hm i
+    have hs := reportLogDeltaBatch_sound g direction p q hg hp hq xs logs hl i e he he0
+    exact ⟨fun hd => probabilityOfLogBound_sound e _ _ p q hp (hs.1 hd) hpoint,
+      fun hd => probabilityOfLogBound_sound e _ _ q p hq (hs.2 hd) hpoint⟩
 
 theorem ffiGuaranteeDeltaBatch_sound (v eps out : Value) (direction : UInt8)
     (g : PrivacyGuarantee) (hv : v.as .guarantee = some g)
@@ -800,16 +840,13 @@ theorem ffiGuaranteeDeltaBatch_sound (v eps out : Value) (direction : UInt8)
       out = .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩ ∧
       ∀ (i : Fin (xs.data.map Numerics.ofFloat).size) (e : Rat),
         Model.toRat? (xs.data.map Numerics.ofFloat)[i.val] = some e → 0 ≤ e →
-        ReportDirectionHolds direction (DeltaHolds e ys[i.val] p q)
-          (DeltaHolds e ys[i.val] q p) := by
-  let inputs := xs.data.map Numerics.ofFloat
-  cases hy : reportDeltaBatch g direction inputs with
-  | none => simp [ffiGuaranteeDeltaBatch,hv,hx,inputs,hy] at h
-  | some ys =>
-    have ho : Value.mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩ = out := by
-      simpa [ffiGuaranteeDeltaBatch,hv,hx,inputs,hy] using h
-    exact ⟨ys,ho.symm,fun i e he he0 =>
-      reportDeltaBatch_sound g direction p q hg hp hq inputs ys hy i e he he0⟩
+        ReportDirectionHolds direction (DeltaHolds e (Numerics.ofFloat (Numerics.toFloat ys[i.val])) p q)
+          (DeltaHolds e (Numerics.ofFloat (Numerics.toFloat ys[i.val])) q p) := by
+  obtain ⟨ys,hy,ho⟩ := ffiReportBatch_result reportDeltaBatch v eps out direction g hv xs hx h
+  exact ⟨ys,ho,fun i e he he0 =>
+    ReportDirectionHolds.interchange direction (fun x => DeltaHolds e x p q)
+      (fun x => DeltaHolds e x q p) ys[i.val] (fun h' => h'.1) (fun h' => h'.1)
+      (reportDeltaBatch_sound g direction p q hg hp hq (xs.data.map Numerics.ofFloat) ys hy i e he he0)⟩
 
 private theorem reportEpsilonCurve_valid (g : PrivacyGuarantee) (direction : UInt8)
     (curve : Curve) (hc : reportCurve g direction DirectionalGuarantee.epsilonBatch = some curve)
@@ -996,15 +1033,12 @@ theorem ffiGuaranteeEpsilonProbabilityBatch_sound (v deltas out : Value) (direct
       out = .mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩ ∧
       ∀ (i : Fin (xs.data.map Numerics.ofFloat).size) (d : Rat),
         Model.toRat? (xs.data.map Numerics.ofFloat)[i.val] = some d →
-        ReportDirectionHolds direction ((ApproxDP.mk ys[i.val] d).Holds p q)
-          ((ApproxDP.mk ys[i.val] d).Holds q p) := by
-  let inputs := xs.data.map Numerics.ofFloat
-  cases hy : reportEpsilonProbabilityBatch g direction inputs with
-  | none => simp [ffiGuaranteeEpsilonProbabilityBatch,hv,hx,inputs,hy] at h
-  | some ys =>
-    have ho : Value.mk .f64Array ⟨ys.toArray.map Numerics.toFloat⟩ = out := by
-      simpa [ffiGuaranteeEpsilonProbabilityBatch,hv,hx,inputs,hy] using h
-    exact ⟨ys,ho.symm,fun i d hd =>
-      reportEpsilonProbabilityBatch_sound g direction p q hg hp hq inputs ys hy i d hd⟩
+        ReportDirectionHolds direction ((ApproxDP.mk (Numerics.ofFloat (Numerics.toFloat ys[i.val])) d).Holds p q)
+          ((ApproxDP.mk (Numerics.ofFloat (Numerics.toFloat ys[i.val])) d).Holds q p) := by
+  obtain ⟨ys,hy,ho⟩ := ffiReportBatch_result reportEpsilonProbabilityBatch v deltas out direction g hv xs hx h
+  exact ⟨ys,ho,fun i d hd =>
+    ReportDirectionHolds.interchange direction (fun x => (ApproxDP.mk x d).Holds p q)
+      (fun x => (ApproxDP.mk x d).Holds q p) ys[i.val] (fun h' => h'.1) (fun h' => h'.1)
+      (reportEpsilonProbabilityBatch_sound g direction p q hg hp hq (xs.data.map Numerics.ofFloat) ys hy i d hd)⟩
 
 end OpenDP.Dynamic

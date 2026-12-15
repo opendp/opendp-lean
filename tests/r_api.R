@@ -55,6 +55,15 @@ stopifnot(fails(with_approx_dp(privacy_guarantee(), 1, 0)))
 enable_features("honest-but-curious")
 g <- with_zCDP(privacy_guarantee(), .5)
 stopifnot(allows_zcdp(g, 1), !allows_zcdp(g, .1))
+# Do not discard numeric classes with a non-binary64 representation.
+encoded <- structure(1, class = "integer64")
+stopifnot(fails(allows(g, encoded), "invalid budget"),
+          fails(allows_zcdp(g, encoded), "invalid budget"),
+          fails(privacy_budget(renyiDP = structure(c(4, 1, 0), class = "integer64")),
+                "invalid budget"))
+classed_curve <- with_renyiDP(privacy_guarantee(), function(orders)
+    structure(rep(.125, length(orders)), class = "integer64"))
+stopifnot(!allows(classed_curve, privacy_budget(renyiDP = c(4, 1, 0))))
 disable_features("honest-but-curious")
 
 # The mutable accountant shares updates across aliases; snapshots are immutable.

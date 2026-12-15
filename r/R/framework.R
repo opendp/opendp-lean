@@ -369,15 +369,16 @@ privacy_budget <- function(approx_dp = NULL, zCDP = NULL, renyiDP = NULL) {
     if (length(choices) != 1L) stop("expected one privacy budget")
     kind <- names(choices)[1L]
     p <- choices[[1L]]
-    if (!is.numeric(p) || length(p) != (if (kind == "renyiDP") 3L else 2L))
+    if (is.object(p) || !is.numeric(p) || length(p) != (if (kind == "renyiDP") 3L else 2L))
         stop("invalid budget parameters")
     if (any(!is.finite(p)) || p[length(p)-1L] < 0 || p[length(p)] < 0 || p[length(p)] > 1 ||
         (kind == "renyiDP" && p[1L] <= 1)) stop("invalid budget")
     structure(list(kind = kind, parameters = p), class = "odp_budget")
 }
 .as_budget <- function(x, delta = 0) {
-    if (inherits(x, "odp_budget")) x
-    else privacy_budget(approx_dp = if (length(x) == 1L) c(x, delta) else x)
+    if (inherits(x, "odp_budget")) return(x)
+    if (is.object(x) || is.object(delta)) stop("invalid budget parameters")
+    privacy_budget(approx_dp = if (length(x) == 1L) c(x, delta) else x)
 }
 allows <- function(guarantee, epsilon, delta = 0) {
     g <- .value(guarantee)
@@ -386,7 +387,10 @@ allows <- function(guarantee, epsilon, delta = 0) {
                    renyiDP = "guarantee_allows_renyi")
     as.logical(do.call(.status, c(list(name, g), lapply(b$parameters, .bits))))
 }
-allows_zcdp <- function(guarantee, rho) allows(guarantee, privacy_budget(zCDP = c(rho, 0)))
+allows_zcdp <- function(guarantee, rho) {
+    if (is.object(rho)) stop("invalid budget parameters")
+    allows(guarantee, privacy_budget(zCDP = c(rho, 0)))
+}
 .report <- function(name, guarantee, xs, direction = "both") {
     d <- match(match.arg(direction, c("both", "forward", "reverse")), c("both", "forward", "reverse")) - 1L
     .decode(.call(name, .value(guarantee), .encode(odp_tags[["f64Array"]], xs), d))
@@ -572,7 +576,7 @@ make_user_measurement <- function(input_domain, input_metric, function_, privacy
         xs <- .decode(v)
         i <- order(xs)
         ys <- curve(xs[i])
-        if (!is.numeric(ys) || length(ys) != length(xs)) stop("invalid curve result")
+        if (is.object(ys) || !is.numeric(ys) || length(ys) != length(xs)) stop("invalid curve result")
         result <- numeric(length(xs))
         result[i] <- ys
         .encode(odp_tags[["f64Array"]], result)
