@@ -579,6 +579,9 @@ def ffiMomentRequestWidths (s : PackedSpace) (requests : Value) : Option Value :
   | ⟨⟨.momentCalendar,.symmetric⟩,d,_,_⟩ =>
     let blocks ← compileCalendarMomentRequests? d.vector.elementDomain requests
     return .mk .natList (blocks.map fun bs => (bs.map fun b => b.coordinates.length).sum)
+  | ⟨⟨.momentGroupedCalendar,.symmetric⟩,d,_,_⟩ =>
+    let blocks ← compileCalendarMomentRequests? d.vector.elementDomain.calendar requests
+    return .mk .natList (blocks.map fun bs => (bs.map fun b => b.coordinates.length).sum)
   | _ => none
 
 /-- All requests compile to the same certified block representation.
@@ -598,6 +601,15 @@ def ffiMakeMoments (s : PackedSpace) (requests : Value) : Option Packed := do
     let blocks ← compileCalendarMomentRequests? domain requests
     let t ← makeCertifiedUnitBlocks? domain d.maxRows (blocks.flatMap id) d.vector.size.isSome
     return packTransformation ⟨.momentCalendar,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
+  | ⟨⟨.momentGroupedCalendar,.symmetric⟩,d,_,_⟩ =>
+    if d.vector.size.isSome then none else
+    let domain := d.vector.elementDomain
+    let blocks ← compileCalendarMomentRequests? domain.calendar requests
+    let t ← makeCertifiedUnitBlocks? domain.calendar domain.groups (blocks.flatMap id) true
+    let g := makeGroupedMomentCalendarUnits domain d.maxRows
+    let left := packTransformation ⟨.momentGroupedCalendar,.symmetric⟩ ⟨.momentCalendar,.symmetric⟩ g
+    let right := packTransformation ⟨.momentCalendar,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
+    (left.chain right).toOption
   | _ => none
 
 /-- Verified whole-unit packing feeds the ordinary moment compiler. -/

@@ -1614,3 +1614,11 @@ assert lag(rows) == [.5]
 assert lag([(0, (0, [[-1.]]))] + rows) == [0.]
 assert lag(list(reversed(rows))) == [.5]
 assert lag.map(1) < Fraction(201, 100)
+joint = (calendar, dp.symmetric_distance()) >> dp.t.then_moments(
+    requests=[{"centered": 0}, {"groups": [(1, [(1., (0, 1))])]}])
+assert joint(rows) == [.125, 2.125, .5]
+# Removing a duplicated slot also changes its group's occupied mean.
+assert joint([(0, (0, [[-1.]]))] + rows) == [0., 1.25, 0.]
+assert joint(list(reversed(rows))) == joint(rows)
+assert joint.map(1) < Fraction(4)
+
