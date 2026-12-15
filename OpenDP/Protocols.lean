@@ -264,6 +264,19 @@ noncomputable def Protocol.prefixState (p : Protocol X Q A) (x : X) :
   | [] => p.init x
   | (q,a)::h => fun t => ∑' s, p.prefixState x h s * p.step x s q (t,a)
 
+/-- Extend the fixed prefix by one prescribed query and response,
+    integrating any function of the new hidden state. -/
+theorem Protocol.prefixState_expectation_cons (p : Protocol X Q A) (x : X)
+    (h : History Q A) (q : Q) (a : A) (f : p.State → ℝ≥0∞) :
+    (∑' t, p.prefixState x ((q,a)::h) t * f t) =
+      ∑' s, p.prefixState x h s * ∑' t, p.step x s q (t,a) * f t := by
+  change (∑' t, (∑' s, p.prefixState x h s * p.step x s q (t,a)) * f t) = _
+  simp only [← ENNReal.tsum_mul_right]
+  rw [tsum_comm]
+  apply tsum_congr
+  intro s
+  simp only [mul_assoc,ENNReal.tsum_mul_left]
+
 /-- Probability of the prescribed responses to the prescribed queries. -/
 noncomputable def Protocol.prefixWeight (p : Protocol X Q A) (x : X)
     (h : History Q A) : ℝ≥0∞ :=
@@ -581,6 +594,32 @@ theorem transcriptLeaf_answer_unique (analyst : Analyst Q A)
   have hc := List.append_inj_right he hl
   exact congrArg Prod.snd (List.cons.inj hc).1
 
+/-- At most one answer can lead to a prescribed leaf, because the
+    transcript retains the full public history. -/
+theorem transcriptLeaf_step_sum (w : History Q A → ℝ≥0∞)
+    (analyst : Analyst Q A) (n : Nat) (h out : History Q A) (q : Q)
+    (hq : analyst h = some q) :
+    (by classical exact
+      (if transcriptLeaf analyst (n+1) h out then w out else 0) =
+        ∑' a : A, if transcriptLeaf analyst n ((q,a)::h) out then w out else 0) := by
+  classical
+  by_cases he : ∃ a, transcriptLeaf analyst n ((q,a)::h) out
+  · obtain ⟨a,ha⟩ := he
+    have hl : transcriptLeaf analyst (n+1) h out := by
+      rw [transcriptLeaf,hq]
+      exact ⟨a,ha⟩
+    rw [ite_eq_left hl,tsum_eq_single a,ite_eq_left ha]
+    intro b hb
+    exact ite_eq_right (fun hh =>
+      hb (transcriptLeaf_answer_unique analyst n h out q b a hh ha))
+  · have hl : ¬ transcriptLeaf analyst (n+1) h out := by
+      simpa only [transcriptLeaf,hq] using he
+    rw [ite_eq_right hl]
+    symm
+    apply tsum_eq_zero_iff.mpr
+    intro a
+    exact ite_eq_right (fun hh => he ⟨a,hh⟩)
+
 /-- A reachable leaf has exactly its prescribed prefix mass, and every
     other history has zero mass. This transfers pointwise Rényi factors
     to the public interaction tree. -/
@@ -604,23 +643,8 @@ theorem Protocol.prefixRun_leaf (p : Protocol X Q A) (x : X)
       · simp [transcriptLeaf,hq,Law.dirac,he]
     | some q =>
       rw [p.prefixRun_step x analyst n h out q hq]
-      by_cases he : ∃ a, transcriptLeaf analyst n ((q,a)::h) out
-      · obtain ⟨a,ha⟩ := he
-        rw [tsum_eq_single a]
-        · rw [ih ((q,a)::h)]
-          have hleaf : transcriptLeaf analyst (n+1) h out := by
-            rw [transcriptLeaf,hq]
-            exact ⟨a,ha⟩
-          rw [ite_eq_left ha,ite_eq_left hleaf]
-        · intro b hb
-          have hn : ¬ transcriptLeaf analyst n ((q,b)::h) out :=
-            fun h => hb (transcriptLeaf_answer_unique analyst n _ out q b a h ha)
-          rw [ih ((q,b)::h),ite_eq_right hn]
-      · simp only [transcriptLeaf,hq,he,ite_false]
-        apply tsum_eq_zero_iff.mpr
-        intro a
-        rw [ih ((q,a)::h)]
-        exact ite_eq_right (fun ha => he ⟨a,ha⟩)
+      simp only [ih]
+      exact (transcriptLeaf_step_sum (p.prefixWeight x) analyst n h out q hq).symm
 
 /-- Linear relations between prefix weights hold for the views of every
     analyst at every finite horizon. -/

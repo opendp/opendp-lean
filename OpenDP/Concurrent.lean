@@ -232,41 +232,20 @@ theorem registryPrefixLaw_expectation_set (child : I → Protocol X Q A) (x : X)
       subst i
       subst h
       simp only [List.set_cons_zero,registryPrefixLaw_expectation_cons]
-      change (∑' t : (child j).State, ∑' ss,
-        (∑' s : (child j).State, (child j).prefixState x g s *
-          (child j).step x s q (t,a)) * registryPrefixLaw child x rest ss *
-          f (⟨j,t⟩::ss)) = _
-      calc
-        _ = ∑' t : (child j).State, ∑' ss, ∑' s : (child j).State,
-            ((child j).prefixState x g s * (child j).step x s q (t,a)) *
-              registryPrefixLaw child x rest ss * f (⟨j,t⟩::ss) := by
-          apply tsum_congr
-          intro t
-          apply tsum_congr
-          intro ss
-          rw [ENNReal.tsum_mul_right,ENNReal.tsum_mul_right]
-        _ = ∑' s : (child j).State, ∑' t : (child j).State, ∑' ss,
-            ((child j).prefixState x g s * (child j).step x s q (t,a)) *
-              registryPrefixLaw child x rest ss * f (⟨j,t⟩::ss) := by
-          calc
-            _ = ∑' t : (child j).State, ∑' s : (child j).State, ∑' ss,
-                ((child j).prefixState x g s * (child j).step x s q (t,a)) *
-                  registryPrefixLaw child x rest ss * f (⟨j,t⟩::ss) := by
-              apply tsum_congr
-              intro t
-              exact tsum_comm
-            _ = _ := tsum_comm
-        _ = _ := by
-          apply tsum_congr
-          intro s
-          rw [tsum_comm]
-          apply tsum_congr
-          intro ss
-          simp only [registryQueryExpectation,List.getElem?_cons_zero,List.set_cons_zero,
-            ← ENNReal.tsum_mul_left]
-          apply tsum_congr
-          intro t
-          ac_rfl
+      simp only [mul_assoc,ENNReal.tsum_mul_left]
+      rw [(child j).prefixState_expectation_cons x g q a]
+      apply tsum_congr
+      intro s
+      congr 1
+      simp only [← ENNReal.tsum_mul_left]
+      rw [tsum_comm]
+      apply tsum_congr
+      intro ss
+      simp only [registryQueryExpectation,List.getElem?_cons_zero,List.set_cons_zero,
+        ← ENNReal.tsum_mul_left]
+      apply tsum_congr
+      intro t
+      ac_rfl
     | succ k =>
       have hk' : rest[k]? = some (i,h) := hk
       simp only [List.set_cons_succ,registryPrefixLaw_expectation_cons]
@@ -316,19 +295,6 @@ theorem Law.push_response_expectation (p : Law B) (g : B → S × A)
       · intro b hb
         simp [w,hb]
     _ = _ := p.push_expectation g w
-
-/-- Extend the fixed prefix by one prescribed query and response,
-    integrating any function of the new hidden state. -/
-theorem Protocol.prefixState_expectation_cons (p : Protocol X Q A) (x : X)
-    (h : History Q A) (q : Q) (a : A) (f : p.State → ℝ≥0∞) :
-    (∑' t, p.prefixState x ((q,a)::h) t * f t) =
-      ∑' s, p.prefixState x h s * ∑' t, p.step x s q (t,a) * f t := by
-  change (∑' t, (∑' s, p.prefixState x h s * p.step x s q (t,a)) * f t) = _
-  simp only [← ENNReal.tsum_mul_right]
-  rw [tsum_comm]
-  apply tsum_congr
-  intro s
-  simp only [mul_assoc,ENNReal.tsum_mul_left]
 
 private theorem dirac_response_expectation (s : S) (b a : A) (f : S → ℝ≥0∞) :
     (∑' t, Law.dirac (s,b) (t,a) * f t) =
