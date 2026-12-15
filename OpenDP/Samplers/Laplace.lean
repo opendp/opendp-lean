@@ -20,34 +20,26 @@ def laplaceBlockWidth (num den : Nat) : Nat := num/den+1
     The retry primitive requires entropy consumption on rejection. -/
 def residueProposal (width num den : Nat) (hw : 0 < width) (hn : 0 < num) :
     Sampler (Sum (Fin width) Unit) :=
-  (uniformBelowRetry width hw).bind fun u =>
-    map (fun b => if b then .inl u else .inr ()) (expCoin (den*u.val) num hn)
+  gate (uniformBelowRetry width hw) (fun u => expCoin (den*u.val) num hn)
 
 theorem residueProposal_progress (width num den : Nat) (hw : 0 < width) (hn : 0 < num) :
     Progress (fun _ : Unit => residueProposal width num den hw hn) :=
-  fun _ c t d h => bind_left_consumes (uniformBelowRetry width hw)
-    (fun u => map (fun (b : Bool) => (if b then Sum.inl u else Sum.inr () : Sum (Fin width) Unit))
-      (expCoin (den*u.val) num hn))
-    (uniformBelowRetry_consumes width hw) c (Sum.inr t) d (by change (residueProposal width num den hw hn).run c = some (.inr t,d) at h; simpa only [residueProposal] using h)
+  gate_progress _ _ (uniformBelowRetry_consumes width hw)
 
 theorem residueProposal_normalized (width num den : Nat) (hw : 0 < width) (hn : 0 < num) :
     (residueProposal width num den hw hn).Normalized :=
-  normalized_bind _ _ (uniformBelowRetry_normalized width hw)
-    fun _ => map_normalized _ _ (expCoin_normalized _ _ _)
+  gate_normalized _ _ (uniformBelowRetry_normalized width hw)
+    fun _ => expCoin_normalized _ _ _
 
 theorem residueProposal_accept (width num den : Nat) (hw : 0 < width) (hn : 0 < num)
     (a : Fin width) :
     (residueProposal width num den hw hn).law (.inl a) =
       (width : ℝ≥0∞)⁻¹ *
         ENNReal.ofReal (Real.exp (-(den : ℝ)*(a.val : ℝ)/num)) := by
-  unfold residueProposal map
-  rw [law_bind,tsum_eq_single a]
-  · rw [law_bind,tsum_fintype,Fintype.sum_bool,uniformBelowRetry_law,expCoin_true]
-    push_cast
-    simp [law_pure]
-  · intro u hu
-    rw [law_bind,tsum_fintype,Fintype.sum_bool]
-    simp [law_pure,Ne.symm hu]
+  unfold residueProposal
+  rw [gate_accept,uniformBelowRetry_law,expCoin_true]
+  push_cast
+  rw [neg_mul]
 
 /-- At least the zero residue is accepted with positive probability. -/
 theorem residueProposal_reject_lt (width num den : Nat) (hw : 0 < width) (hn : 0 < num) :

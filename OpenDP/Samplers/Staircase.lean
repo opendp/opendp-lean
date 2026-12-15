@@ -50,8 +50,7 @@ theorem staircaseLevel_bound (delta r u v k : Nat) (hd : 0 < delta)
     Rejected draws have strictly positive cost and consume entropy. -/
 def expTiltProposal (p : Sampler A) (num : A → Nat) (den : Nat)
     (hd : 0 < den) : Sampler (Sum A Unit) :=
-  p.bind fun a => map (fun b => if b then Sum.inl a else Sum.inr ())
-    (expCoin (num a) den hd)
+  gate p (fun a => expCoin (num a) den hd)
 
 theorem expTiltProposal_progress (p : Sampler A) (num : A → Nat) (den : Nat)
     (hd : 0 < den) :
@@ -82,23 +81,14 @@ theorem expTiltProposal_progress (p : Sampler A) (num : A → Nat) (den : Nat)
 theorem expTiltProposal_normalized (p : Sampler A) (num : A → Nat) (den : Nat)
     (hd : 0 < den) (hp : p.Normalized) :
     (expTiltProposal p num den hd).Normalized :=
-  normalized_bind _ _ hp fun _ => map_normalized _ _ (expCoin_normalized _ _ _)
+  gate_normalized _ _ hp fun _ => expCoin_normalized _ _ _
 
 theorem expTiltProposal_accept (p : Sampler A) (num : A → Nat) (den : Nat)
     (hd : 0 < den) (a : A) :
     (expTiltProposal p num den hd).law (.inl a) =
       p.law a * ENNReal.ofReal (Real.exp (-(num a : ℝ)/den)) := by
-  classical
   unfold expTiltProposal
-  rw [law_bind,tsum_eq_single a]
-  · congr 1
-    unfold map
-    rw [law_bind,tsum_fintype,Fintype.sum_bool]
-    simp [law_pure,expCoin_true]
-  · intro b hb
-    unfold map
-    rw [law_bind,tsum_fintype,Fintype.sum_bool]
-    simp [law_pure,Ne.symm hb]
+  rw [gate_accept,expCoin_true]
 
 theorem expTiltProposal_reject_lt (p : Sampler A) (num : A → Nat) (den : Nat)
     (hd : 0 < den) (hp : p.Normalized) :

@@ -14,42 +14,25 @@ set_option warningAsError true
     are already divided by the scale and measured from a common offset. -/
 def exponentialProposal (n : Nat) (hn : 0 < n)
     (num den : Fin n → Nat) (hd : ∀ i, 0 < den i) : Sampler (Sum (Fin n) Unit) :=
-  (uniformBelowRetry n hn).bind fun i =>
-    map (fun b => if b then Sum.inl i else Sum.inr ())
-      (expCoin (num i) (den i) (hd i))
+  gate (uniformBelowRetry n hn) (fun i => expCoin (num i) (den i) (hd i))
 
 theorem exponentialProposal_progress (n : Nat) (hn : 0 < n)
     (num den : Fin n → Nat) (hd : ∀ i, 0 < den i) :
-    Progress (fun _ : Unit => exponentialProposal n hn num den hd) := by
-  intro _ c t d h
-  exact bind_left_consumes (uniformBelowRetry n hn)
-    (fun i => map (fun b => if b then Sum.inl i else Sum.inr ())
-      (expCoin (num i) (den i) (hd i)))
-    (uniformBelowRetry_consumes n hn) c (Sum.inr t : Sum (Fin n) Unit) d
-    (by change (exponentialProposal n hn num den hd).run c = some (.inr t,d) at h; simpa only [exponentialProposal] using h)
+    Progress (fun _ : Unit => exponentialProposal n hn num den hd) :=
+  gate_progress _ _ (uniformBelowRetry_consumes n hn)
 
 theorem exponentialProposal_normalized (n : Nat) (hn : 0 < n)
     (num den : Fin n → Nat) (hd : ∀ i, 0 < den i) :
     (exponentialProposal n hn num den hd).Normalized :=
-  normalized_bind _ _ (uniformBelowRetry_normalized n hn) fun i =>
-    map_normalized _ _ (expCoin_normalized (num i) (den i) (hd i))
+  gate_normalized _ _ (uniformBelowRetry_normalized n hn)
+    fun i => expCoin_normalized (num i) (den i) (hd i)
 
 theorem exponentialProposal_accept (n : Nat) (hn : 0 < n)
     (num den : Fin n → Nat) (hd : ∀ i, 0 < den i) (a : Fin n) :
     (exponentialProposal n hn num den hd).law (.inl a) =
       (n : ℝ≥0∞)⁻¹ * ENNReal.ofReal (Real.exp (-(num a : ℝ)/(den a : ℝ))) := by
-  classical
   unfold exponentialProposal
-  rw [law_bind, tsum_eq_single a]
-  · rw [uniformBelowRetry_law]
-    congr 1
-    unfold map
-    rw [law_bind, tsum_fintype, Fintype.sum_bool]
-    simp [law_pure, expCoin_true]
-  · intro i hi
-    unfold map
-    rw [law_bind, tsum_fintype, Fintype.sum_bool]
-    simp [law_pure, Ne.symm hi]
+  rw [gate_accept,uniformBelowRetry_law,expCoin_true]
 
 private theorem exponentialProposal_reject_lt (n : Nat) (hn : 0 < n)
     (num den : Fin n → Nat) (hd : ∀ i, 0 < den i) :
