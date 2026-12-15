@@ -1,744 +1,1709 @@
 module
 
+public import OpenDP.Samplers.JointPrefix
+public import OpenDP.Measurements.Independent
 public import OpenDP.Samplers.Staircase
-public import OpenDP.Samplers.ContinuousRounding
-public meta import Mathlib.Data.Rat.Floor
-
+public import OpenDP.Samplers.JointDensity
+public import Mathlib.Data.Finset.Sort
+public import Mathlib.Data.List.FinRange
+public import Mathlib.LinearAlgebra.Matrix.Block
+public import Mathlib.MeasureTheory.Measure.Lebesgue.Basic
 @[expose] public section
 
-open scoped ENNReal
-
-namespace OpenDP.Compact.Sampler
-
+open OpenDP
+open OpenDP.Compact
+open OpenDP.Compact.Sampler
 open OpenDP.Numerics
 open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
-/-- A piecewise-constant Laplace proposal. The magnitude of a coordinate
-    in units of the grid width is k+U, where k is geometric with rate
-    epsilon/n and U is a fresh uniform. Keep U as an unrefined prefix. -/
-def staircaseCell (n en ed : Nat) (hn : 0 < n) (he : 0 < en)
-    (hed : 0 < ed) : Sampler LazyDeviate :=
-  (laplaceMagnitude (ed*n) en (Nat.mul_pos hed hn) he).bind fun k =>
-    map (fun b => ⟨b,(k,UniformPrefix.empty)⟩) (expTrial 1 2 (by decide) 0)
+namespace OpenDP.Compact.Sampler
 
-theorem staircaseCell_normalized (n en ed : Nat) (hn : 0 < n)
-    (he : 0 < en) (hed : 0 < ed) :
-    (staircaseCell n en ed hn he hed).Normalized :=
-  normalized_bind _ _ (laplaceMagnitude_normalized _ _ _ _) fun _ =>
-    map_normalized _ _ (expTrial_normalized 1 2 (by decide) (by decide) 0)
+/-- Subtract the adjacent order-statistic enclosures, then apply a signed
+    scale. No rounded intermediate spacing enters the computation. -/
+def simplexRoundSpacing (fmt : ReleaseFormat) (location scale : Rat)
+    (bounds : Rat × Rat) : Option (Model fmt.val) :=
+  let a := location+scale*bounds.1
+  let b := location+scale*bounds.2
+  roundReleaseInterval fmt (min a b) (max a b)
 
-def staircaseMagnitudeSum (zs : List LazyDeviate) : Nat :=
-  (zs.map fun z => z.magnitude.1).sum
+theorem simplexRoundSpacing_sound (fmt : ReleaseFormat) (location scale : Rat)
+    (lo hi : Rat) (u v : ℝ) (a b : Rat)
+    (hu : (a : ℝ) ≤ u ∧ u ≤ (b : ℝ))
+    (hv : (lo : ℝ) ≤ v ∧ v ≤ (hi : ℝ))
+    (z : Model fmt.val)
+    (h : simplexRoundSpacing fmt location scale (lo-b,hi-a) = some z) :
+    Model.toReal z = releaseReal fmt ((location : ℝ)+(scale : ℝ)*(v-u)) := by
+  have hl : (lo : ℝ)-(b : ℝ) ≤ v-u := by linarith [hu.2,hv.1]
+  have hh : v-u ≤ (hi : ℝ)-(a : ℝ) := by linarith [hu.1,hv.2]
+  unfold simplexRoundSpacing at h
+  apply roundReleaseInterval_sound fmt _ _ _ z _ _ h
+  · push_cast
+    by_cases hs : 0 ≤ (scale : ℝ)
+    · exact (min_le_left _ _).trans (add_le_add_right (mul_le_mul_of_nonneg_left
+        hl hs) _)
+    · exact (min_le_right _ _).trans (add_le_add_right (mul_le_mul_of_nonpos_left
+        hh (le_of_not_ge hs)) _)
+  · push_cast
+    by_cases hs : 0 ≤ (scale : ℝ)
+    · exact (add_le_add_right (mul_le_mul_of_nonneg_left
+        hh hs) _).trans (le_max_right _ _)
+    · exact (add_le_add_right (mul_le_mul_of_nonpos_left
+        hl (le_of_not_ge hs)) _).trans (le_max_left _ _)
 
-def staircaseFractionLower (zs : List LazyDeviate) : Rat :=
-  (zs.map fun z => z.magnitude.2.lower).sum
+open MeasureTheory
 
-def staircaseFractionUpper (zs : List LazyDeviate) : Rat :=
-  (zs.map fun z => z.magnitude.2.upper).sum
-
-/-- Classify a continuous L1 shell without approximating its boundary.
-    The grid width is delta/n, so only dimension and the rational
-    ratio r/delta are needed for this decision. -/
-def continuousShellLevel (n delta r : Nat) (v : Rat) : Int :=
-  (v/n+((delta-r : Nat) : Rat)/delta).floor
-
-def continuousShellDecision (n delta r : Nat) (zs : List LazyDeviate) : Option Nat :=
-  let k : Rat := staircaseMagnitudeSum zs
-  let lo := continuousShellLevel n delta r (k+staircaseFractionLower zs)
-  let hi := continuousShellLevel n delta r (k+staircaseFractionUpper zs)
-  if lo = hi then some lo.toNat else none
-
-theorem continuousShellDecision_sound (n delta r : Nat) (hn : 0 < n)
-    (zs : List LazyDeviate) (v : Rat)
-    (hv : (staircaseMagnitudeSum zs : Rat)+staircaseFractionLower zs ≤ v ∧
-      v ≤ (staircaseMagnitudeSum zs : Rat)+staircaseFractionUpper zs)
-    (k : Nat) (h : continuousShellDecision n delta r zs = some k) :
-    (continuousShellLevel n delta r v).toNat = k := by
-  unfold continuousShellDecision at h
-  dsimp only at h
-  split at h
-  next he =>
-    have hk := Option.some.inj h
-    have hnp : 0 < (n : Rat) := by positivity
-    have hlo := add_le_add_right (div_le_div_of_nonneg_right hv.1 hnp.le)
-      (((delta-r : Nat) : Rat)/delta)
-    have hhi := add_le_add_right (div_le_div_of_nonneg_right hv.2 hnp.le)
-      (((delta-r : Nat) : Rat)/delta)
-    have hmono (a b : Rat) (hab : a ≤ b) : a.floor ≤ b.floor := by
-      apply Rat.le_floor_iff.mpr
-      exact (Rat.floor_le a).trans hab
-    have h₁ := hmono _ _ (by simpa only [add_comm] using hlo : ( (staircaseMagnitudeSum zs : Rat)+staircaseFractionLower zs)/n+((delta-r : Nat) : Rat)/delta ≤ v/n+((delta-r : Nat) : Rat)/delta)
-    have h₂ := hmono _ _ (by simpa only [add_comm] using hhi : v/n+((delta-r : Nat) : Rat)/delta ≤ ((staircaseMagnitudeSum zs : Rat)+staircaseFractionUpper zs)/n+((delta-r : Nat) : Rat)/delta)
-    unfold continuousShellLevel at he hk ⊢
-    rw [← he] at h₂
-    rw [le_antisymm h₂ h₁,hk]
-  next => contradiction
-
-/-- Refine the same uniforms together, retaining their sign and integer
-    magnitude. An empty vector is deterministic and reads no bytes. -/
-def continuousShellBody (n delta r : Nat) (zs : List LazyDeviate) :
-    Sampler (Sum (Nat × List LazyDeviate) (List LazyDeviate)) :=
-  match continuousShellDecision n delta r zs with
-  | some k => pure (.inl (k,zs))
-  | none =>
-    match zs with
-    | [] => pure (.inl (0,[]))
-    | z::rest => map Sum.inr (traverse LazyDeviate.refine (z::rest))
-
-theorem continuousShellProgress (n delta r : Nat) :
-    Progress (continuousShellBody n delta r) := by
-  intro zs c t d h
-  change (continuousShellBody n delta r zs).run c = some (.inr t,d) at h
-  cases hd : continuousShellDecision n delta r zs with
-  | some k => simp [continuousShellBody,hd] at h
-  | none =>
-    cases zs with
-    | nil => simp [continuousShellBody,hd] at h
-    | cons z rest =>
-      have hconsume (a : Cursor) (q : List LazyDeviate) (b : Cursor)
-          (ht : (traverse LazyDeviate.refine (z::rest)).run a = some (q,b)) :
-          b.view.length < a.view.length := by
-        rw [traverse_run_cons] at ht
-        apply bind_left_consumes _ _ ?_ a q b ht
-        intro a v b hv
-        unfold pair at hv
-        apply bind_left_consumes _ _ ?_ a v b hv
-        intro a v b hv
-        unfold LazyDeviate.refine map at hv
-        exact bind_left_consumes _ _ z.magnitude.2.refine_consumes a v b hv
-      exact bind_left_consumes (traverse LazyDeviate.refine (z::rest))
-        (fun q => pure (Sum.inr q : Sum (Nat × List LazyDeviate) (List LazyDeviate)))
-        hconsume c (.inr t) d (by simpa [continuousShellBody,hd,map] using h)
-
-def continuousShell (n delta r : Nat) (zs : List LazyDeviate) :
-    Sampler (Nat × List LazyDeviate) :=
-  loop (continuousShellBody n delta r) (continuousShellProgress n delta r) zs
-
-/-- Once the shell is known, the piecewise-constant proposal's correction
-    is a rational exponent. No exponential factory on a sum of lazy
-    real numbers is required. The shift by one shell makes the exponent
-    nonnegative; a smaller public shift may be chosen as an optimization. -/
-def continuousL1Correction (n en : Nat) (a : Nat × List LazyDeviate) : Nat :=
-  en*(n*(a.1+1)-staircaseMagnitudeSum a.2)
-
-def continuousL1Proposal (n delta r en ed : Nat)
-    (hn : 0 < n) (he : 0 < en) (hed : 0 < ed) :
-    Sampler (Nat × List LazyDeviate) :=
-  (traverse (fun _ : Unit => staircaseCell n en ed hn he hed)
-    (List.replicate n ())).bind (continuousShell n delta r)
-
-/-- Retain the accepted latent prefixes until all coordinates can be
-    rounded at their own input locations. The normalization and joint
-    density are proved in the subsequent law modules. -/
-def continuousL1Deviates (n delta r en ed : Nat)
-    (hn : 0 < n) (he : 0 < en) (hed : 0 < ed) :
-    Sampler (List LazyDeviate) :=
-  map Prod.snd (expTilt (continuousL1Proposal n delta r en ed hn he hed)
-    (continuousL1Correction n en) (ed*n) (Nat.mul_pos hed hn))
-
-/-- Conditional on a latent prefix, continue refining for exact
-    floating-point rounding. The same uniform prefix used for the shell
-    is passed to rounding, rather than resampling a fractional part. -/
-def continuousL1Round (fmt : ReleaseFormat) (delta rd : Nat)
-    (locations : List Rat) (zs : List LazyDeviate) : Sampler (List (Model fmt.val)) :=
-  traverse (fun p => roundDeviate fmt p.1
-    ((delta : Rat)/(rd*locations.length)) p.2) (locations.zip zs)
-
-#print axioms continuousShellDecision_sound
-#print axioms continuousShellProgress
-#print axioms staircaseCell_normalized
-
-
-/-- The latent fractional coordinates are retained throughout refinement. -/
-def shellContains (zs : List LazyDeviate) (ws : List ℝ) : Prop :=
-  List.Forall₂ (fun z w => z.magnitude.2.contains w) zs ws
-
-def shellDepth (zs : List LazyDeviate) : Nat :=
-  (zs.map fun z => z.magnitude.2.length).sum
-
-def shellAppend (z : LazyDeviate) (b : Sampling.Byte) : LazyDeviate :=
-  ⟨z.negative,(z.magnitude.1,z.magnitude.2.append b)⟩
-
-/-- A refinement round consumes exactly one byte per coordinate, in order. -/
-def shellRefineTape : List LazyDeviate → Sampling.Tape (List LazyDeviate)
-  | [], xs => some ([],xs)
-  | _::_, [] => none
-  | z::zs, b::bs => (shellRefineTape zs bs).map fun (qs,rest) =>
-      (shellAppend z b::qs,rest)
-
-theorem shellRefineTape_eq (zs : List LazyDeviate) (xs : List Sampling.Byte) :
-    (traverse LazyDeviate.refine zs).logical xs = shellRefineTape zs xs := by
-  have hpure {A : Type} (a : A) (tape : List Sampling.Byte) :
-      (pure a).logical tape = some (a,tape) := by
-    change some (a,(cursor tape).view) = _
-    rw [view_cursor]
-  have hbyte : byte.logical = Sampling.readByte := by
-    funext tape
-    unfold logical
-    rw [run_byte,read_refines,view_cursor]
-  induction zs generalizing xs with
-  | nil =>
-    have h : (traverse LazyDeviate.refine []).logical xs =
-        (pure ([] : List LazyDeviate)).logical xs := by
-      unfold logical
-      rw [traverse_run_nil]
-    rw [h,hpure]
-    rfl
-  | cons z zs ih =>
-    have h : (traverse LazyDeviate.refine (z::zs)).logical xs =
-        (map (fun (a,as) => a::as) (pair z.refine (traverse LazyDeviate.refine zs))).logical xs := by
-      unfold logical
-      rw [traverse_run_cons]
-    rw [h]
-    simp only [map,pair,LazyDeviate.refine,UniformPrefix.refine,logical_bind,hbyte]
-    cases xs with
-    | nil => rfl
-    | cons b bs =>
-      change ((((pure (z.magnitude.2.append b)).logical bs >>= fun (p,tail) =>
-        (pure (⟨z.negative,(z.magnitude.1,p)⟩ : LazyDeviate)).logical tail) >>=
-        fun (a,tail) => (traverse LazyDeviate.refine zs).logical tail >>= fun (as,tail) =>
-          (pure (a,as)).logical tail) >>= fun (v,tail) =>
-        (pure (v.1::v.2)).logical tail) = _
-      rw [hpure]
-      change (((pure (shellAppend z b)).logical bs >>= fun (a,tail) =>
-        (traverse LazyDeviate.refine zs).logical tail >>= fun (as,tail) =>
-          (pure (a,as)).logical tail) >>= fun (v,tail) =>
-        (pure (v.1::v.2)).logical tail) = _
-      rw [hpure]
-      change (((traverse LazyDeviate.refine zs).logical bs >>= fun (as,tail) =>
-        (pure (shellAppend z b,as)).logical tail) >>= fun (v,tail) =>
-        (pure (v.1::v.2)).logical tail) = _
-      rw [ih]
-      cases ht : shellRefineTape zs bs with
-      | none => simp [shellRefineTape,ht]
-      | some t =>
-        obtain ⟨qs,tail⟩ := t
-        change ((pure (shellAppend z b,qs)).logical tail >>= fun (v,tail) =>
-          (pure (v.1::v.2)).logical tail) = _
-        rw [hpure]
-        change (pure (shellAppend z b::qs)).logical tail = _
-        rw [hpure]
-        simp [shellRefineTape,ht]
-
-/-- A compatible refined cell determines its parent, and the number of
-    newly revealed digits equals the number of consumed bytes. -/
-theorem shellRefineTape_spec (zs qs : List LazyDeviate) (xs rest : List Sampling.Byte)
-    (h : shellRefineTape zs xs = some (qs,rest)) :
-    qs.length = zs.length ∧ staircaseMagnitudeSum qs = staircaseMagnitudeSum zs ∧
-    shellDepth qs = shellDepth zs + zs.length ∧
-    xs.length = rest.length + zs.length ∧
-    (∀ ws, shellContains qs ws → shellContains zs ws) := by
-  induction zs generalizing qs xs rest with
-  | nil =>
-    simp only [shellRefineTape,Option.some.injEq,Prod.mk.injEq] at h
-    obtain ⟨rfl,rfl⟩ := h
+/-- Distinct coordinates have a unique ordering permutation.  Work with
+    the finite set of values instead of defining a real-valued sort. -/
+theorem simplex_order_exists_unique {n : Nat} (u : Fin n → ℝ)
+    (hu : Function.Injective u) :
+    ∃! σ : Equiv.Perm (Fin n), StrictMono (u ∘ σ) := by
+  classical
+  let S := Finset.univ.image u
+  have hs : S.card = n := by
+    rw [show S = Finset.univ.image u from rfl, Finset.card_image_of_injective _ hu]
     simp
-  | cons z zs ih =>
-    cases xs with
-    | nil => contradiction
-    | cons b bs =>
-      simp only [shellRefineTape] at h
-      cases ht : shellRefineTape zs bs with
-      | none => simp [ht] at h
-      | some t =>
-        obtain ⟨ts,tail⟩ := t
-        simp only [ht,Option.map_some,Option.some.injEq,Prod.mk.injEq] at h
-        obtain ⟨rfl,rfl⟩ := h
-        obtain ⟨hl,hm,hd,hbytes,hparent⟩ := ih ts bs tail ht
-        refine ⟨by simp [hl], ?_, ?_, by simp only [List.length_cons]; omega, ?_⟩
-        · simp [staircaseMagnitudeSum,shellAppend] at hm ⊢
-          omega
-        · simp [shellDepth,shellAppend,UniformPrefix.append] at hd ⊢
-          omega
-        · intro ws hw
-          cases hw with
-          | cons hz hws =>
-            exact List.Forall₂.cons (z.magnitude.2.parent_contains b _ hz) (hparent _ hws)
+  let f := S.orderEmbOfFin hs
+  have hex (i : Fin n) : ∃ j : Fin n, u j = f i := by
+    have hm := S.orderEmbOfFin_mem hs i
+    change f i ∈ Finset.univ.image u at hm
+    obtain ⟨j,_,hj⟩ := Finset.mem_image.mp hm
+    exact ⟨j,hj⟩
+  let g : Fin n → Fin n := fun i => Classical.choose (hex i)
+  have hg (i : Fin n) : u (g i) = f i := Classical.choose_spec (hex i)
+  have hinj : Function.Injective g := by
+    intro a b h
+    apply f.injective
+    rw [← hg a, ← hg b, h]
+  let σ := Equiv.ofBijective g ⟨hinj,Finite.surjective_of_injective hinj⟩
+  have hσ : StrictMono (u ∘ σ) := by
+    intro a b hab
+    change u (g a) < u (g b)
+    rw [hg,hg]
+    exact f.strictMono hab
+  refine ⟨σ,hσ,?_⟩
+  intro τ hτ
+  have hp := (Equiv.Perm.ofFn_comp_perm τ u).trans (Equiv.Perm.ofFn_comp_perm σ u).symm
+  have he := hp.eq_of_sortedLE (List.sortedLE_ofFn_iff.mpr hτ.monotone)
+    (List.sortedLE_ofFn_iff.mpr hσ.monotone)
+  have hf := List.ofFn_injective he
+  apply Equiv.ext
+  intro i
+  exact hu (congrFun hf i)
 
+/-- Ties have zero Lebesgue measure.  Fixing all coordinates except i
+    leaves only one possible value for that coordinate. -/
+theorem simplex_coordinate_tie_null {n : Nat} (i j : Fin n) (hij : i ≠ j) :
+    volume {u : Fin n → ℝ | u i = u j} = 0 := by
+  cases n with
+  | zero => exact Fin.elim0 i
+  | succ n =>
+    obtain ⟨k,hk⟩ := Fin.exists_succAbove_eq hij.symm
+    subst j
+    let S : Set (Fin (n+1) → ℝ) := {u | u i = u (i.succAbove k)}
+    let e := MeasurableEquiv.piFinSuccAbove (fun _ : Fin (n+1) => ℝ) i
+    have hs : MeasurableSet S :=
+      measurableSet_eq_fun (measurable_pi_apply i) (measurable_pi_apply (i.succAbove k))
+    have hp := volume_preserving_piFinSuccAbove (fun _ : Fin (n+1) => ℝ) i
+    change volume S = 0
+    rw [← hp.symm.measure_preimage hs.nullMeasurableSet]
+    change ((volume : Measure ℝ).prod (volume : Measure (Fin n → ℝ))) (e.symm ⁻¹' S) = 0
+    rw [Measure.prod_apply_symm (hs.preimage e.symm.measurable)]
+    have hz (w : Fin n → ℝ) :
+        volume ((fun v : ℝ => (v,w)) ⁻¹' (e.symm ⁻¹' S)) = 0 := by
+      have he : ((fun v : ℝ => (v,w)) ⁻¹' (e.symm ⁻¹' S)) = {w k} := by
+        ext v
+        change e.symm (v,w) i = e.symm (v,w) (i.succAbove k) ↔ v = w k
+        simp [e, MeasurableEquiv.piFinSuccAbove_symm_apply, Fin.insertNthEquiv,
+          Equiv.coe_fn_mk]
+      rw [he,measure_singleton]
+    simp_rw [hz]
+    simp
 
+theorem simplex_ae_order_exists_unique (n : Nat) :
+    ∀ᵐ u : Fin n → ℝ ∂volume, ∃! σ : Equiv.Perm (Fin n), StrictMono (u ∘ σ) := by
+  have h (i j : Fin n) : ∀ᵐ u : Fin n → ℝ ∂volume, u i = u j → i = j := by
+    by_cases he : i = j
+    · simp [he]
+    · rw [ae_iff]
+      simpa [he] using simplex_coordinate_tie_null i j he
+  have ha := ae_all_iff.mpr (fun i => ae_all_iff.mpr (h i))
+  filter_upwards [ha] with u hu
+  exact simplex_order_exists_unique u hu
 
-theorem shellContains_bounds (zs : List LazyDeviate) (ws : List ℝ)
-    (hs : shellContains zs ws) :
-    (staircaseFractionLower zs : ℝ) ≤ ws.sum ∧ ws.sum ≤ (staircaseFractionUpper zs : ℝ) := by
-  induction hs with
-  | nil => simp [staircaseFractionLower,staircaseFractionUpper]
-  | cons hz _ ih =>
-    have hb := (UniformPrefix.contains_bounds _ _).1 hz
-    simp only [staircaseFractionLower,staircaseFractionUpper,List.map_cons,List.sum_cons,
-      Rat.cast_add] at ih ⊢
-    exact ⟨add_le_add hb.1 ih.1,add_le_add hb.2.le ih.2⟩
+open scoped ENNReal BigOperators
 
-theorem shellFractionWidth (zs : List LazyDeviate) (e : ℝ)
-    (h : ∀ z ∈ zs, (z.magnitude.2.upper : ℝ) - (z.magnitude.2.lower : ℝ) ≤ e) :
-    (staircaseFractionUpper zs : ℝ) - (staircaseFractionLower zs : ℝ) ≤
-      (zs.length : ℝ)*e := by
-  induction zs with
-  | nil => simp [staircaseFractionLower,staircaseFractionUpper]
-  | cons z zs ih =>
-    have hz := h z (by simp)
-    have ht := ih (fun q hq => h q (List.mem_cons_of_mem _ hq))
-    simp only [staircaseFractionLower,staircaseFractionUpper,List.map_cons,List.sum_cons,
-      Rat.cast_add,List.length_cons,Nat.cast_add,Nat.cast_one] at ht ⊢
-    linarith
+/-- The chamber of strictly increasing tuples is measurable. -/
+theorem simplex_order_chamber_measurable (n : Nat) :
+    MeasurableSet {u : Fin n → ℝ | StrictMono u} := by
+  have he : {u : Fin n → ℝ | StrictMono u} =
+      ⋂ i : Fin n, ⋂ j : Fin n, {u | i < j → u i < u j} := by
+    ext u
+    simp [StrictMono]
+  rw [he]
+  apply MeasurableSet.iInter
+  intro i
+  apply MeasurableSet.iInter
+  intro j
+  by_cases h : i < j
+  · simpa [h] using measurableSet_lt (measurable_pi_apply i : Measurable (fun u : Fin n → ℝ => u i))
+      (measurable_pi_apply j)
+  · simp [h]
 
-theorem continuousShellLevel_cast (n delta r : Nat) (v : Rat) :
-    continuousShellLevel n delta r v =
-      ⌊(v : ℝ)/n+((delta-r : Nat) : ℝ)/delta⌋ := by
-  unfold continuousShellLevel
-  have h := Rat.floor_cast (α := ℝ) (v/n+((delta-r : Nat) : Rat)/delta)
-  change ⌊((v/n+((delta-r : Nat) : Rat)/delta : Rat) : ℝ)⌋ =
-    (v/n+((delta-r : Nat) : Rat)/delta).floor at h
+/-- Permuting coordinates preserves integrals against product Lebesgue measure. -/
+theorem simplex_permutation_integral {n : Nat} (σ : Equiv.Perm (Fin n))
+    (f : (Fin n → ℝ) → ℝ≥0∞) (hf : Measurable f) :
+    (∫⁻ u : Fin n → ℝ, f (u ∘ σ)) = ∫⁻ u : Fin n → ℝ, f u := by
+  let e := MeasurableEquiv.piCongrLeft (fun _ : Fin n => ℝ) σ
+  have hp := volume_measurePreserving_piCongrLeft (fun _ : Fin n => ℝ) σ
+  have he (u : Fin n → ℝ) : e.symm u = u ∘ σ := by
+    funext i
+    have h := congrFun (e.apply_symm_apply u) (σ i)
+    rw [show e (e.symm u) (σ i) = e.symm u i from
+      MeasurableEquiv.piCongrLeft_apply_apply (β := fun _ : Fin n => ℝ) σ (e.symm u) i] at h
+    exact h
+  have h := hp.symm.lintegral_comp hf
+  change (∫⁻ u, f (e.symm u)) = ∫⁻ u, f u at h
+  simpa only [he] using h
+
+/-- Integrating a function of the sorted tuple amounts to integrating
+    over one ordering chamber and multiplying by the number of permutations.
+    The function f can include the unit-cube indicator or any other weight
+    expressed in the sorted coordinates. -/
+theorem simplex_ordered_integral {n : Nat} (f F : (Fin n → ℝ) → ℝ≥0∞)
+    (hf : Measurable f)
+    (hF : ∀ (u : Fin n → ℝ) (σ : Equiv.Perm (Fin n)),
+      StrictMono (u ∘ σ) → F u = f (u ∘ σ)) :
+    (∫⁻ u, F u) = (Fintype.card (Equiv.Perm (Fin n)) : ℝ≥0∞) *
+      (∫⁻ u, ({u : Fin n → ℝ | StrictMono u} : Set (Fin n → ℝ)).indicator f u) := by
+  classical
+  let g := ({u : Fin n → ℝ | StrictMono u} : Set (Fin n → ℝ)).indicator f
+  have hg : Measurable g := hf.indicator (simplex_order_chamber_measurable n)
+  have he : F =ᵐ[volume] fun u => ∑ σ : Equiv.Perm (Fin n), g (u ∘ σ) := by
+    filter_upwards [simplex_ae_order_exists_unique n] with u hu
+    obtain ⟨σ,hσ,huniq⟩ := hu
+    rw [Finset.sum_eq_single σ]
+    · simpa [g,hσ] using hF u σ hσ
+    · intro τ _ hne
+      have hn : ¬StrictMono (u ∘ τ) := fun ht => hne (huniq τ ht)
+      simp [g,hn]
+    · simp
+  rw [lintegral_congr_ae he,lintegral_finsetSum Finset.univ]
+  · simp_rw [simplex_permutation_integral _ g hg]
+    simp [nsmul_eq_mul,g]
+  · intro σ _
+    exact hg.comp (measurable_pi_iff.mpr fun i => measurable_pi_apply (σ i))
+
+/-- Lower unit triangular matrix taking spacings to cumulative sums. -/
+def simplexCumulativeMatrix (n : Nat) : Matrix (Fin n) (Fin n) ℝ :=
+  Matrix.of fun i j => if j ≤ i then 1 else 0
+
+theorem simplexCumulativeMatrix_det (n : Nat) :
+    (simplexCumulativeMatrix n).det = 1 := by
+  have h : (simplexCumulativeMatrix n).IsLowerTriangular := by
+    intro i j hij
+    change i < j at hij
+    simp [simplexCumulativeMatrix,not_le.mpr hij]
+  rw [Matrix.det_of_isLowerTriangular _ h]
+  simp [simplexCumulativeMatrix]
+
+theorem simplexCumulative_apply {n : Nat} (v : Fin n → ℝ) (i : Fin n) :
+    Matrix.toLin' (simplexCumulativeMatrix n) v i =
+      ∑ j ∈ Finset.univ.filter (fun j : Fin n => j ≤ i), v j := by
+  rw [Matrix.toLin'_apply', Matrix.mulVecLin_apply, Matrix.mulVec, dotProduct,
+    Finset.sum_filter]
+  apply Finset.sum_congr rfl
+  intro j _
+  by_cases h : j ≤ i <;> simp [simplexCumulativeMatrix,h]
+
+/-- Passing between the simplex and the ordered chamber has unit Jacobian.
+    Use the general matrix change-of-variables theorem, not a custom
+    multivariate integration argument. -/
+theorem simplexCumulative_measurePreserving (n : Nat) :
+    MeasurePreserving (Matrix.toLin' (simplexCumulativeMatrix n)) volume volume := by
+  refine ⟨(LinearMap.continuous_on_pi _).measurable,?_⟩
+  rw [Real.map_matrix_volume_pi_eq_smul_volume_pi
+    (show (simplexCumulativeMatrix n).det ≠ 0 by rw [simplexCumulativeMatrix_det]; exact one_ne_zero),
+    simplexCumulativeMatrix_det]
+  simp
+
+theorem simplexCumulative_integral {n : Nat} (f : (Fin n → ℝ) → ℝ≥0∞)
+    (hf : Measurable f) :
+    (∫⁻ v, f (Matrix.toLin' (simplexCumulativeMatrix n) v)) = ∫⁻ u, f u :=
+  (simplexCumulative_measurePreserving n).lintegral_comp hf
+
+/-- Strictly positive spacings give a strictly increasing cumulative
+    vector, with its final value equal to the sum of all spacings. -/
+theorem simplexCumulative_strictMono {n : Nat} (v : Fin n → ℝ)
+    (hv : ∀ i, 0 < v i) :
+    StrictMono (Matrix.toLin' (simplexCumulativeMatrix n) v) := by
+  intro i j hij
+  rw [simplexCumulative_apply, simplexCumulative_apply]
+  apply Finset.sum_lt_sum_of_subset (i := j)
+  · intro k hk
+    simp only [Finset.mem_filter,Finset.mem_univ,true_and] at hk ⊢
+    exact hk.trans hij.le
+  · simp
+  · simp [not_le.mpr hij]
+  · exact hv j
+  · intro k _ _
+    exact (hv k).le
+
+theorem simplexCumulative_last {n : Nat} (v : Fin (n+1) → ℝ) :
+    Matrix.toLin' (simplexCumulativeMatrix (n+1)) v (Fin.last n) = ∑ i, v i := by
+  rw [simplexCumulative_apply]
+  simp [Fin.le_last]
+
+/-- Adjacent differences, including the distance from zero. -/
+def simplexDifference {n : Nat} (u : Fin (n+1) → ℝ) : Fin (n+1) → ℝ :=
+  Fin.cases (u 0) (fun i : Fin n => u i.succ - u i.castSucc)
+
+theorem simplexDifference_measurable (n : Nat) :
+    Measurable (simplexDifference : (Fin (n+1) → ℝ) → Fin (n+1) → ℝ) := by
+  apply measurable_pi_iff.mpr
+  intro i
+  refine Fin.cases ?_ (fun j => ?_) i
+  · exact measurable_pi_apply 0
+  · exact (measurable_pi_apply j.succ).sub (measurable_pi_apply j.castSucc)
+
+theorem simplexCumulative_zero {n : Nat} (v : Fin (n+1) → ℝ) :
+    Matrix.toLin' (simplexCumulativeMatrix (n+1)) v 0 = v 0 := by
+  rw [simplexCumulative_apply]
+  have h : Finset.univ.filter (fun j : Fin (n+1) => j ≤ 0) = {0} := by
+    ext j
+    simp
+  rw [h,Finset.sum_singleton]
+
+theorem simplexCumulative_succ {n : Nat} (v : Fin (n+1) → ℝ) (i : Fin n) :
+    Matrix.toLin' (simplexCumulativeMatrix (n+1)) v i.succ =
+      Matrix.toLin' (simplexCumulativeMatrix (n+1)) v i.castSucc + v i.succ := by
+  rw [simplexCumulative_apply,simplexCumulative_apply]
+  have h : Finset.univ.filter (fun j : Fin (n+1) => j ≤ i.succ) =
+      insert i.succ (Finset.univ.filter (fun j : Fin (n+1) => j ≤ i.castSucc)) := by
+    ext j
+    simp only [Finset.mem_filter,Finset.mem_univ,true_and,Finset.mem_insert]
+    change j.val ≤ i.val+1 ↔ j = i.succ ∨ j.val ≤ i.val
+    constructor
+    · intro hj
+      by_cases hji : j.val ≤ i.val
+      · exact Or.inr hji
+      · exact Or.inl (Fin.ext (by simp; omega))
+    · rintro (rfl | hj)
+      · change i.val+1 ≤ i.val+1
+        exact le_rfl
+      · omega
+  rw [h,Finset.sum_insert]
+  · ring
+  · simp [not_le.mpr (Fin.castSucc_lt_succ_iff.mpr le_rfl)]
+
+theorem simplexDifference_cumulative {n : Nat} (v : Fin (n+1) → ℝ) :
+    simplexDifference (Matrix.toLin' (simplexCumulativeMatrix (n+1)) v) = v := by
+  funext i
+  refine Fin.cases ?_ (fun j => ?_) i
+  · exact simplexCumulative_zero v
+  · change Matrix.toLin' (simplexCumulativeMatrix (n+1)) v j.succ -
+      Matrix.toLin' (simplexCumulativeMatrix (n+1)) v j.castSucc = v j.succ
+    rw [simplexCumulative_succ]
+    ring
+
+def simplexOpen (n : Nat) : Set (Fin (n+1) → ℝ) :=
+  {v | (∀ i, 0 < v i) ∧ (∑ i, v i) < 1}
+
+def simplexChamber (n : Nat) : Set (Fin (n+1) → ℝ) :=
+  {u | StrictMono u ∧ ∀ i, 0 < u i ∧ u i < 1}
+
+theorem simplexCumulative_mem_chamber {n : Nat} (v : Fin (n+1) → ℝ) :
+    Matrix.toLin' (simplexCumulativeMatrix (n+1)) v ∈ simplexChamber n ↔
+      v ∈ simplexOpen n := by
+  let u := Matrix.toLin' (simplexCumulativeMatrix (n+1)) v
+  change (StrictMono u ∧ ∀ i, 0 < u i ∧ u i < 1) ↔
+    (∀ i, 0 < v i) ∧ (∑ i, v i) < 1
+  constructor
+  · rintro ⟨hm,hb⟩
+    refine ⟨?_,?_⟩
+    · intro i
+      refine Fin.cases ?_ (fun j => ?_) i
+      · have h := (hb 0).1
+        change 0 < Matrix.toLin' (simplexCumulativeMatrix (n+1)) v 0 at h
+        rwa [simplexCumulative_zero] at h
+      · have h := hm (Fin.castSucc_lt_succ_iff.mpr (le_rfl : j ≤ j))
+        change Matrix.toLin' (simplexCumulativeMatrix (n+1)) v j.castSucc <
+          Matrix.toLin' (simplexCumulativeMatrix (n+1)) v j.succ at h
+        rw [simplexCumulative_succ] at h
+        linarith
+    · have h := (hb (Fin.last n)).2
+      change Matrix.toLin' (simplexCumulativeMatrix (n+1)) v (Fin.last n) < 1 at h
+      rwa [simplexCumulative_last] at h
+  · rintro ⟨hp,hs⟩
+    have hm : StrictMono u := simplexCumulative_strictMono v hp
+    refine ⟨hm,fun i => ⟨?_,?_⟩⟩
+    · have h : u 0 = v 0 := simplexCumulative_zero v
+      exact (by rw [h]; exact hp 0 : 0 < u 0).trans_le (hm.monotone (Fin.zero_le i))
+    · have h : u (Fin.last n) = ∑ i, v i := simplexCumulative_last v
+      exact (hm.monotone (Fin.le_last i)).trans_lt (by rw [h]; exact hs)
+
+/-- The density of ordered uniforms becomes constant on the open
+    simplex after the unit-Jacobian adjacent-difference transformation. -/
+theorem simplex_chamber_integral {n : Nat} (f : (Fin (n+1) → ℝ) → ℝ≥0∞)
+    (hf : Measurable f) :
+    (∫⁻ u, (simplexChamber n).indicator (fun u => f (simplexDifference u)) u) =
+      ∫⁻ v, (simplexOpen n).indicator f v := by
+  have hch : MeasurableSet (simplexChamber n) := by
+    have he : simplexChamber n = {u | StrictMono u} ∩
+        ⋂ i : Fin (n+1), {u | 0 < u i ∧ u i < 1} := by
+      ext u
+      simp [simplexChamber]
+    rw [he]
+    apply (simplex_order_chamber_measurable _).inter
+    apply MeasurableSet.iInter
+    intro i
+    have hi : Measurable (fun u : Fin (n+1) → ℝ => u i) := measurable_pi_apply i
+    exact (measurableSet_lt (measurable_const (a := (0 : ℝ))) hi).inter
+      (measurableSet_lt hi (measurable_const (a := (1 : ℝ))))
+  have h := simplexCumulative_integral
+    ((simplexChamber n).indicator (fun u => f (simplexDifference u)))
+    ((hf.comp (simplexDifference_measurable n)).indicator hch)
   rw [← h]
-  push_cast
+  apply lintegral_congr
+  intro v
+  by_cases hv : v ∈ simplexOpen n
+  · rw [Set.indicator_of_mem ((simplexCumulative_mem_chamber v).2 hv),
+      Set.indicator_of_mem hv,simplexDifference_cumulative]
+  · rw [Set.indicator_of_notMem (fun hc => hv ((simplexCumulative_mem_chamber v).1 hc)),
+      Set.indicator_of_notMem hv]
+
+private theorem simplex_sort_of_mono {A : Type} [LinearOrder A] {n : Nat}
+    (f : Fin n → A) (σ : Equiv.Perm (Fin n)) (h : Monotone (f ∘ σ)) :
+    (List.ofFn f).mergeSort (fun a b => decide (a ≤ b)) = List.ofFn (f ∘ σ) := by
+  apply List.Perm.eq_of_sortedLE
+  · exact List.sortedLE_mergeSort
+  · exact List.sortedLE_ofFn_iff.mpr h
+  · exact (List.mergeSort_perm _ _).trans (Equiv.Perm.ofFn_comp_perm σ f).symm
+
+/-- Any sufficiently narrow rational enclosure determines the rounding of
+    a point outside the rounding boundaries.  The source of the enclosure
+    is irrelevant. -/
+theorem simplex_interval_eventual (fmt : ReleaseFormat) (y : ℝ)
+    (hy : y ∉ releaseBoundary fmt) :
+    ∃ e : ℝ, 0 < e ∧ ∀ lo hi : Rat,
+      (lo : ℝ) ≤ y → y ≤ (hi : ℝ) → (hi : ℝ)-(lo : ℝ) < e →
+      roundReleaseInterval fmt lo hi ≠ none := by
+  obtain ⟨l,u,hl,hu,he⟩ := releaseReal_local fmt y hy
+  let e := min (y-l) (u-y)
+  refine ⟨e,lt_min (sub_pos.mpr hl) (sub_pos.mpr hu),?_⟩
+  intro lo hi hlo hhi hw
+  have hleft : l ≤ (lo : ℝ) := by
+    have h := min_le_left (y-l) (u-y)
+    change (hi : ℝ)-(lo : ℝ) < min (y-l) (u-y) at hw
+    linarith
+  have hright : (hi : ℝ) ≤ u := by
+    have h := min_le_right (y-l) (u-y)
+    change (hi : ℝ)-(lo : ℝ) < min (y-l) (u-y) at hw
+    linarith
+  have heq : releaseReal fmt (lo : ℝ) = releaseReal fmt (hi : ℝ) :=
+    le_antisymm (releaseReal_mono fmt (hlo.trans hhi))
+      ((releaseReal_mono fmt hright).trans (he.symm.le.trans (releaseReal_mono fmt hleft)))
+  have hword := roundRelease_eq_of_real_eq fmt lo hi heq
+  simp [roundReleaseInterval,hword]
+
+theorem simplex_spacing_eventual (fmt : ReleaseFormat) (location scale : Rat)
+    (u v : ℝ)
+    (hy : (location : ℝ)+(scale : ℝ)*(v-u) ∉ releaseBoundary fmt) :
+    ∃ d : Nat, ∀ p q : UniformPrefix, p.contains u → q.contains v →
+      d ≤ p.length → d ≤ q.length →
+      simplexRoundSpacing fmt location scale (q.lower-p.upper,q.upper-p.lower) ≠ none := by
+  obtain ⟨e,he,hdecide⟩ := simplex_interval_eventual fmt _ hy
+  let tol := e/(2*(|(scale : ℝ)|+1))
+  have ht : 0 < tol := div_pos he (by positivity)
+  obtain ⟨d,hd⟩ := prefix_width_eventually tol ht
+  refine ⟨d,fun p q hp hq hdp hdq => ?_⟩
+  obtain ⟨hpl,hpu⟩ := (p.contains_bounds u).mp hp
+  obtain ⟨hql,hqu⟩ := (q.contains_bounds v).mp hq
+  have hl : (q.lower : ℝ)-(p.upper : ℝ) ≤ v-u := by linarith
+  have hh : v-u ≤ (q.upper : ℝ)-(p.lower : ℝ) := by linarith
+  have hwidth : (q.upper : ℝ)-(p.lower : ℝ) -
+      ((q.lower : ℝ)-(p.upper : ℝ)) < 2*tol := by
+    have hp' := hd p hdp
+    have hq' := hd q hdq
+    linarith
+  have hprod : |(scale : ℝ)| * (2*tol) < e := by
+    have heq : tol*(2*(|(scale : ℝ)|+1)) = e := div_mul_cancel₀ _ (by positivity)
+    nlinarith
+  unfold simplexRoundSpacing
+  apply hdecide
+  · push_cast
+    by_cases hs : 0 ≤ (scale : ℝ)
+    · exact (min_le_left _ _).trans (add_le_add_right (mul_le_mul_of_nonneg_left hl hs) _)
+    · exact (min_le_right _ _).trans (add_le_add_right (mul_le_mul_of_nonpos_left hh (le_of_not_ge hs)) _)
+  · push_cast
+    by_cases hs : 0 ≤ (scale : ℝ)
+    · exact (add_le_add_right (mul_le_mul_of_nonneg_left hh hs) _).trans (le_max_right _ _)
+    · exact (add_le_add_right (mul_le_mul_of_nonpos_left hl (le_of_not_ge hs)) _).trans (le_max_left _ _)
+  · push_cast
+    by_cases hs : 0 ≤ (scale : ℝ)
+    · have hle := add_le_add_right (mul_le_mul_of_nonneg_left (hl.trans hh) hs) (location : ℝ)
+      rw [max_eq_right hle,min_eq_left hle]
+      have hm := mul_le_mul_of_nonneg_left hwidth.le hs
+      rw [abs_of_nonneg hs] at hprod
+      linarith
+    · have hle := add_le_add_right (mul_le_mul_of_nonpos_left (hl.trans hh) (le_of_not_ge hs)) (location : ℝ)
+      rw [max_eq_left hle,min_eq_right hle]
+      have hm := mul_le_mul_of_nonneg_left hwidth.le (show 0 ≤ -(scale : ℝ) by linarith)
+      rw [abs_of_neg (lt_of_not_ge hs)] at hprod
+      linarith
+
+
+/-- Spacing bounds for integer digits with a common positive denominator.
+    The first spacing has an exact zero left endpoint. -/
+def simplexDigitSpacings (den : Rat) (digits : List Nat) : List (Rat × Rat) :=
+  match digits with
+  | [] => []
+  | d::rest =>
+    ((d : Rat)/den,((d : Rat)+1)/den) ::
+      List.zipWith (fun a b : Nat =>
+        let gap : Rat := (b : Rat)-(a : Rat)
+        ((gap-1)/den,(gap+1)/den)) digits rest
+
+def simplexSpacingsFast (ps : List UniformPrefix) : List (Rat × Rat) :=
+  match ps with
+  | [] => []
+  | p::_ =>
+    simplexDigitSpacings (blockSize p.length)
+      ((ps.map (fun q => q.digits.val)).mergeSort (fun a b => decide (a ≤ b)))
+
+/-- The integer ordering agrees with the latent ordering even if two
+    distinct reals have identical revealed prefixes. -/
+theorem simplex_digits_order (p q : UniformPrefix) (u v : ℝ)
+    (hd : p.length = q.length) (hu : p.contains u) (hv : q.contains v)
+    (huv : u ≤ v) : p.digits.val ≤ q.digits.val := by
+  have hD : blockSize p.length = blockSize q.length := congrArg blockSize hd
+  have hDr : (blockSize p.length : ℝ) = (blockSize q.length : ℝ) := by exact_mod_cast hD
+  change (p.digits.val : ℝ) ≤ u * (blockSize p.length : ℝ) ∧
+    u * (blockSize p.length : ℝ) < (p.digits.val : ℝ)+1 at hu
+  change (q.digits.val : ℝ) ≤ v * (blockSize q.length : ℝ) ∧
+    v * (blockSize q.length : ℝ) < (q.digits.val : ℝ)+1 at hv
+  rw [← hDr] at hv
+  have hmul := mul_le_mul_of_nonneg_right huv (show (0 : ℝ) ≤ blockSize p.length by positivity)
+  by_contra h
+  have hn : q.digits.val+1 ≤ p.digits.val := by omega
+  have hr : (q.digits.val : ℝ)+1 ≤ (p.digits.val : ℝ) := by exact_mod_cast hn
+  linarith [hu.1,hv.2]
+
+theorem simplex_sorted_digits {n : Nat} (p : Fin n → UniformPrefix)
+    (u : Fin n → ℝ) (d : Nat) (σ : Equiv.Perm (Fin n))
+    (hd : ∀ i, (p i).length = d) (hu : ∀ i, (p i).contains (u i))
+    (hσ : Monotone (u ∘ σ)) :
+    ((List.ofFn p).map (fun q => q.digits.val)).mergeSort (fun a b => decide (a ≤ b)) =
+      List.ofFn (fun i => (p (σ i)).digits.val) := by
+  rw [List.map_ofFn]
+  exact simplex_sort_of_mono (fun i => (p i).digits.val) σ
+    (fun i j hij => simplex_digits_order (p (σ i)) (p (σ j)) (u (σ i)) (u (σ j))
+      ((hd _).trans (hd _).symm) (hu _) (hu _) (hσ hij))
+
+theorem simplexSpacingsFast_at (ps : List UniformPrefix) (d : Nat)
+    (hd : ∀ p ∈ ps, p.length = d) :
+    simplexSpacingsFast ps = simplexDigitSpacings (blockSize d)
+      ((ps.map (fun q => q.digits.val)).mergeSort (fun a b => decide (a ≤ b))) := by
+  cases ps with
+  | nil => simp [simplexSpacingsFast,simplexDigitSpacings]
+  | cons p ps =>
+    have hp := hd p (by simp)
+    simp only [simplexSpacingsFast,hp]
+
+theorem simplexSpacingsFast_sorted {n : Nat} (p : Fin n → UniformPrefix)
+    (u : Fin n → ℝ) (d : Nat) (σ : Equiv.Perm (Fin n))
+    (hd : ∀ i, (p i).length = d) (hu : ∀ i, (p i).contains (u i))
+    (hσ : Monotone (u ∘ σ)) :
+    simplexSpacingsFast (List.ofFn p) =
+      simplexDigitSpacings (blockSize d) (List.ofFn (fun i => (p (σ i)).digits.val)) := by
+  rw [simplexSpacingsFast_at _ d (fun q hq => by
+    obtain ⟨i,rfl⟩ := List.mem_ofFn.mp hq
+    exact hd i),simplex_sorted_digits p u d σ hd hu hσ]
+
+/-- The optimized decision is executed by the same stopped-refinement
+    combinator as scalar rounding. Keep the final cell for its law. -/
+def simplexRoundDecisionFast (fmt : ReleaseFormat) (radius : Rat)
+    (locations : List (Rat × Bool)) (ps : List UniformPrefix) :
+    Option (List (Model fmt.val)) :=
+  (locations.zip (simplexSpacingsFast ps)).mapM fun (x,bounds) =>
+    simplexRoundSpacing fmt x.1 (if x.2 then -radius else radius) bounds
+
+theorem simplexRoundDecisionFast_empty (fmt : ReleaseFormat) (radius : Rat)
+    (locations : List (Rat × Bool)) :
+    simplexRoundDecisionFast fmt radius locations [] ≠ none := by
+  simp [simplexRoundDecisionFast,simplexSpacingsFast]
+
+def simplexRoundRetained (fmt : ReleaseFormat) (radius : Rat)
+    (locations : List (Rat × Bool)) (ps : List UniformPrefix) :
+    Sampler (List (Model fmt.val) × List UniformPrefix) :=
+  refineUntil (simplexRoundDecisionFast fmt radius locations) (traverse UniformPrefix.refine)
+    (jointPrefix_consumes _ (simplexRoundDecisionFast_empty fmt radius locations)) ps
+
+def simplexBallReleaseFast (fmt : ReleaseFormat) (radius : Rat) (locations : List Rat) :
+    Sampler (List (Model fmt.val)) :=
+  (traverse (fun x => map (fun b => (x,b)) (expTrial 1 2 (by decide) 0)) locations).bind
+    fun xs => map Prod.fst (simplexRoundRetained fmt radius xs
+      (List.replicate xs.length UniformPrefix.empty))
+
+#guard simplexSpacingsFast [⟨1,⟨192,by decide⟩⟩,⟨1,⟨64,by decide⟩⟩] =
+  [(1/4,65/256),(127/256,129/256)]
+
+/-- Coordinate view of the one-sort spacing computation. -/
+def simplexDigitBounds {n : Nat} (den : Rat) (a : Fin (n+1) → Nat) :
+    Fin (n+1) → Rat × Rat :=
+  Fin.cases ((a 0 : Rat)/den,((a 0 : Rat)+1)/den) (fun i : Fin n =>
+    let gap : Rat := (a i.succ : Rat)-(a i.castSucc : Rat)
+    ((gap-1)/den,(gap+1)/den))
+
+private theorem simplex_zipWith_ofFn_append {X Y Z : Type} {n : Nat}
+    (f : X → Y → Z) (a : Fin n → X) (b : Fin n → Y) (x : X) :
+    List.zipWith f (List.ofFn a ++ [x]) (List.ofFn b) =
+      List.ofFn (fun i => f (a i) (b i)) := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    simp only [List.ofFn_succ,List.cons_append,List.zipWith_cons_cons]
+    rw [ih]
+
+theorem simplexDigitSpacings_ofFn {n : Nat} (den : Rat) (a : Fin (n+1) → Nat) :
+    simplexDigitSpacings den (List.ofFn a) = List.ofFn (simplexDigitBounds den a) := by
+  have h' : List.ofFn a = a 0 :: List.ofFn (fun i : Fin n => a i.succ) := List.ofFn_succ
+  have ha : List.ofFn a = (List.ofFn (fun i : Fin n => a i.castSucc)) ++ [a (Fin.last n)] := by
+    simpa only [List.concat_eq_append] using List.ofFn_succ' a
+  conv_lhs => rw [h']
+  conv_rhs => rw [List.ofFn_succ]
+  simp only [simplexDigitSpacings]
+  rw [← h',ha,simplex_zipWith_ofFn_append]
   rfl
 
-/-- The real shell index, rather than a rational approximation, is
-    certified by any successful interval comparison. -/
-theorem continuousShellDecision_real_sound (n delta r : Nat) (hn : 0 < n)
-    (zs : List LazyDeviate) (ws : List ℝ) (hs : shellContains zs ws)
-    (k : Nat) (h : continuousShellDecision n delta r zs = some k) :
-    (⌊((staircaseMagnitudeSum zs : ℝ)+ws.sum)/n+((delta-r : Nat) : ℝ)/delta⌋ : Int).toNat = k := by
-  unfold continuousShellDecision at h
-  dsimp only at h
-  split at h
-  next he =>
-    have hk := Option.some.inj h
-    rw [continuousShellLevel_cast,continuousShellLevel_cast] at he
-    rw [continuousShellLevel_cast] at hk
-    push_cast at he hk
-    obtain ⟨hlo,hhi⟩ := shellContains_bounds zs ws hs
-    have h₁ := Int.floor_mono (add_le_add_left
-      (div_le_div_of_nonneg_right (add_le_add_right hlo (staircaseMagnitudeSum zs : ℝ)) (show (0 : ℝ) ≤ n by positivity))
-      (((delta-r : Nat) : ℝ)/delta))
-    have h₂ := Int.floor_mono (add_le_add_left
-      (div_le_div_of_nonneg_right (add_le_add_right hhi (staircaseMagnitudeSum zs : ℝ)) (show (0 : ℝ) ≤ n by positivity))
-      (((delta-r : Nat) : ℝ)/delta))
-    rw [← he] at h₂
-    rw [le_antisymm h₂ h₁,hk]
-  next => contradiction
+/-- The integer formula is exactly the difference of the two rational
+    enclosures. This identity handles tied prefix digits without any
+    strict comparison of their latent coordinates. -/
+theorem simplexDigitBounds_adjacent {n : Nat} (p : Fin (n+1) → UniformPrefix)
+    (d : Nat) (hd : ∀ i, (p i).length = d) (i : Fin n) :
+    simplexDigitBounds (blockSize d) (fun j => (p j).digits.val) i.succ =
+      ((p i.succ).lower-(p i.castSucc).upper,
+        (p i.succ).upper-(p i.castSucc).lower) := by
+  change ((((p i.succ).digits.val : Rat)-((p i.castSucc).digits.val : Rat)-1)/blockSize d,
+      (((p i.succ).digits.val : Rat)-((p i.castSucc).digits.val : Rat)+1)/blockSize d) = _
+  simp only [UniformPrefix.lower,UniformPrefix.upper,hd]
+  congr 1 <;> ring
 
-/-- Away from the shell boundaries, all sufficiently fine compatible
-    prefixes decide. The excluded set depends only on the latent sum. -/
-theorem continuousShell_eventual (n delta r K : Nat) (hn : 0 < n)
-    (ws : List ℝ)
-    (hne : ((K : ℝ)+ws.sum)/n+((delta-r : Nat) : ℝ)/delta ∉ Set.range (Int.cast : Int → ℝ)) :
-    ∃ d : Nat, ∀ zs : List LazyDeviate, zs.length = n →
-      staircaseMagnitudeSum zs = K → shellContains zs ws →
-      (∀ z ∈ zs, d ≤ z.magnitude.2.length) →
-      continuousShellDecision n delta r zs ≠ none := by
-  let a : ℝ := ((K : ℝ)+ws.sum)/n+((delta-r : Nat) : ℝ)/delta
-  let e : ℝ := min (a-(⌊a⌋ : ℝ)) ((⌊a⌋ : ℝ)+1-a)/2
-  have hl : (⌊a⌋ : ℝ) < a := Int.floor_lt_self_iff.mpr hne
-  have hu := Int.lt_floor_add_one a
-  have he : 0 < e := by
-    dsimp [e]
-    exact div_pos (lt_min (sub_pos.mpr hl) (sub_pos.mpr hu)) (by norm_num)
-  have hel : e ≤ (a-(⌊a⌋ : ℝ))/2 := by
-    dsimp [e]
-    exact div_le_div_of_nonneg_right (min_le_left _ _) (by norm_num)
-  have heu : e ≤ ((⌊a⌋ : ℝ)+1-a)/2 := by
-    dsimp [e]
-    exact div_le_div_of_nonneg_right (min_le_right _ _) (by norm_num)
-  obtain ⟨d,hd⟩ := prefix_width_eventually e he
-  refine ⟨d,fun zs hlen hK hs hdepth hnone => ?_⟩
-  obtain ⟨hlo,hhi⟩ := shellContains_bounds zs ws hs
-  have hw := shellFractionWidth zs e (fun z hz => (hd z.magnitude.2 (hdepth z hz)).le)
-  rw [hlen] at hw
-  have hn' : 0 < (n : ℝ) := by exact_mod_cast hn
-  let l : ℝ := ((K : ℝ)+(staircaseFractionLower zs : ℝ))/n+((delta-r : Nat) : ℝ)/delta
-  let u : ℝ := ((K : ℝ)+(staircaseFractionUpper zs : ℝ))/n+((delta-r : Nat) : ℝ)/delta
-  have hla : l ≤ a := by
-    dsimp [l,a]
-    gcongr
-  have hau : a ≤ u := by
-    dsimp [u,a]
-    gcongr
-  have hle : a-e ≤ l := by
-    have h := (div_le_iff₀ hn').2 (show ws.sum-(staircaseFractionLower zs : ℝ) ≤ e*n by
-      rw [mul_comm]; linarith)
-    have heq : a-l = (ws.sum-(staircaseFractionLower zs : ℝ))/n := by
-      dsimp [a,l]; ring
-    linarith
-  have hue : u ≤ a+e := by
-    have h := (div_le_iff₀ hn').2 (show (staircaseFractionUpper zs : ℝ)-ws.sum ≤ e*n by
-      rw [mul_comm]; linarith)
-    have heq : u-a = ((staircaseFractionUpper zs : ℝ)-ws.sum)/n := by
-      dsimp [a,u]; ring
-    linarith
-  have hflo : ⌊l⌋ = ⌊a⌋ := Int.floor_eq_iff.mpr ⟨by linarith,by linarith⟩
-  have hfhi : ⌊u⌋ = ⌊a⌋ := Int.floor_eq_iff.mpr ⟨by linarith,by linarith⟩
-  have hf : continuousShellLevel n delta r ((staircaseMagnitudeSum zs : Rat)+staircaseFractionLower zs) =
-      continuousShellLevel n delta r ((staircaseMagnitudeSum zs : Rat)+staircaseFractionUpper zs) := by
-    rw [continuousShellLevel_cast,continuousShellLevel_cast]
-    push_cast
-    rw [hK]
-    exact hflo.trans hfhi.symm
-  simp [continuousShellDecision,hf] at hnone
+theorem simplexDigitBounds_zero {n : Nat} (p : Fin (n+1) → UniformPrefix)
+    (d : Nat) (hd : ∀ i, (p i).length = d) :
+    simplexDigitBounds (blockSize d) (fun j => (p j).digits.val) 0 =
+      ((p 0).lower,(p 0).upper) := by
+  change (((p 0).digits.val : Rat)/blockSize d,(((p 0).digits.val : Rat)+1)/blockSize d) = _
+  simp [UniformPrefix.lower,UniformPrefix.upper,hd]
 
+theorem simplexDigitBounds_sound {n : Nat} (fmt : ReleaseFormat) (loc scale : Rat)
+    (p : Fin (n+1) → UniformPrefix) (u : Fin (n+1) → ℝ) (d : Nat)
+    (hd : ∀ i, (p i).length = d) (hu : ∀ i, (p i).contains (u i))
+    (i : Fin (n+1)) (z : Model fmt.val)
+    (hz : simplexRoundSpacing fmt loc scale
+      (simplexDigitBounds (blockSize d) (fun j => (p j).digits.val) i) = some z) :
+    Model.toReal z = releaseReal fmt ((loc : ℝ)+(scale : ℝ)*simplexDifference u i) := by
+  revert hz
+  refine Fin.cases ?_ (fun j => ?_) i
+  · intro hz
+    rw [simplexDigitBounds_zero p d hd] at hz
+    obtain ⟨hl,hh⟩ := ((p 0).contains_bounds _).mp (hu 0)
+    have h := simplexRoundSpacing_sound fmt loc scale (p 0).lower (p 0).upper
+      0 (u 0) 0 0 (by simp) ⟨hl,hh.le⟩ z (by simpa using hz)
+    simpa [simplexDifference] using h
+  · intro hz
+    rw [simplexDigitBounds_adjacent p d hd j] at hz
+    obtain ⟨hl,hh⟩ := ((p j.castSucc).contains_bounds _).mp (hu j.castSucc)
+    obtain ⟨hl',hh'⟩ := ((p j.succ).contains_bounds _).mp (hu j.succ)
+    exact simplexRoundSpacing_sound fmt loc scale (p j.succ).lower (p j.succ).upper
+      (u j.castSucc) (u j.succ) (p j.castSucc).lower (p j.castSucc).upper
+      ⟨hl,hh.le⟩ ⟨hl',hh'.le⟩ z hz
 
+theorem simplex_zip_ofFn {X Y : Type} {n : Nat}
+    (x : Fin n → X) (y : Fin n → Y) :
+    (List.ofFn x).zip (List.ofFn y) = List.ofFn (fun i => (x i,y i)) := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    simp only [List.ofFn_succ,List.zip_cons_cons]
+    rw [ih]
 
-/-- A refinement does not change the sign or integer magnitude of any
-    coordinate. Only the number of observed fractional digits changes. -/
-def shellCells (zs : List LazyDeviate) : List (Bool × Nat) :=
-  zs.map fun z => (z.negative,z.magnitude.1)
+private theorem simplex_mapM_ofFn {X Y : Type} {n : Nat}
+    (f : X → Option Y) (x : Fin n → X) (z : List Y)
+    (h : (List.ofFn x).mapM f = some z) :
+    ∃ y : Fin n → Y, z = List.ofFn y ∧ ∀ i, f (x i) = some (y i) := by
+  induction n generalizing z with
+  | zero =>
+    simp [List.ofFn_zero] at h
+    exact ⟨Fin.elim0,by simpa using h.symm,fun i => Fin.elim0 i⟩
+  | succ n ih =>
+    rw [List.ofFn_succ,List.mapM_cons] at h
+    cases h0 : f (x 0) with
+    | none => simp [h0] at h
+    | some y0 =>
+      cases ht : (List.ofFn (fun i : Fin n => x i.succ)).mapM f with
+      | none => simp [h0,ht] at h
+      | some ys =>
+        have he : y0::ys = z := by simpa [h0,ht] using h
+        obtain ⟨y,hy,hy'⟩ := ih (fun i => x i.succ) ys ht
+        refine ⟨Fin.cons y0 y,?_,?_⟩
+        · rw [← he,hy,List.ofFn_cons]
+        · intro i
+          refine Fin.cases ?_ (fun j => ?_) i
+          · simpa using h0
+          · simpa using hy' j
 
-theorem shellRefineTape_cells (zs qs : List LazyDeviate)
-    (xs rest : List Sampling.Byte) (h : shellRefineTape zs xs = some (qs,rest)) :
-    shellCells qs = shellCells zs ∧
-    List.Forall₂ (fun q z : LazyDeviate => q.magnitude.2.length = z.magnitude.2.length+1)
-      qs zs := by
-  induction zs generalizing qs xs rest with
-  | nil =>
-    simp only [shellRefineTape,Option.some.injEq,Prod.mk.injEq] at h
-    obtain ⟨rfl,rfl⟩ := h
-    exact ⟨rfl,.nil⟩
-  | cons z zs ih =>
-    cases xs with
-    | nil => contradiction
-    | cons b bs =>
-      simp only [shellRefineTape] at h
-      cases ht : shellRefineTape zs bs with
-      | none => simp [ht] at h
-      | some t =>
-        obtain ⟨ts,tail⟩ := t
-        simp only [ht,Option.map_some,Option.some.injEq,Prod.mk.injEq] at h
-        obtain ⟨rfl,rfl⟩ := h
-        obtain ⟨hc,hd⟩ := ih ts bs tail ht
-        refine ⟨?_,.cons rfl hd⟩
-        change (z.negative,z.magnitude.1)::shellCells ts = (z.negative,z.magnitude.1)::shellCells zs
-        rw [hc]
+private theorem simplex_mapM_ofFn_eventual {X Y : Type} {n : Nat}
+    (f : X → Option Y) (x : Fin n → X) (h : ∀ i, f (x i) ≠ none) :
+    (List.ofFn x).mapM f ≠ none := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [List.ofFn_succ,List.mapM_cons]
+    cases h0 : f (x 0) with
+    | none => exact (h 0 h0).elim
+    | some y =>
+      have ht := ih (fun i => x i.succ) (fun i => h i.succ)
+      cases he : (List.ofFn (fun i : Fin n => x i.succ)).mapM f with
+      | none => exact (ht he).elim
+      | some ys => simp
 
-theorem shellRefineTape_exists (zs : List LazyDeviate) (ws : List ℝ)
-    (h : shellContains zs ws) :
-    ∃ (xs : List Sampling.Byte) (qs : List LazyDeviate),
-      shellRefineTape zs xs = some (qs,[]) ∧ shellContains qs ws := by
-  induction h with
-  | nil => exact ⟨[],[],rfl,.nil⟩
-  | cons hz hws ih =>
-    rename_i z w zs ws
-    obtain ⟨b,hb,_⟩ := z.magnitude.2.unique_child w hz
-    obtain ⟨xs,qs,hq,hw⟩ := ih
-    exact ⟨b::xs,shellAppend z b::qs,by simp [shellRefineTape,hq],.cons hb hw⟩
+def simplexSignedScale (radius : Rat) (x : Rat × Bool) : Rat :=
+  if x.2 then -radius else radius
 
-theorem shellRefineTape_unique (zs qs qs' : List LazyDeviate)
-    (xs ys rest rest' : List Sampling.Byte) (ws : List ℝ)
-    (hx : shellRefineTape zs xs = some (qs,rest))
-    (hy : shellRefineTape zs ys = some (qs',rest'))
-    (hq : shellContains qs ws) (hq' : shellContains qs' ws) :
-    qs = qs' ∧ ∃ used, xs = used++rest ∧ ys = used++rest' := by
-  induction zs generalizing qs qs' xs ys rest rest' ws with
-  | nil =>
-    simp only [shellRefineTape,Option.some.injEq,Prod.mk.injEq] at hx hy
-    obtain ⟨rfl,rfl⟩ := hx
-    obtain ⟨rfl,rfl⟩ := hy
-    exact ⟨rfl,[],by simp,by simp⟩
-  | cons z zs ih =>
-    cases xs with
-    | nil => contradiction
-    | cons b bs =>
-      cases ys with
-      | nil => contradiction
-      | cons c cs =>
-        simp only [shellRefineTape] at hx hy
-        cases htx : shellRefineTape zs bs with
-        | none => simp [htx] at hx
-        | some t =>
-          obtain ⟨ts,tail⟩ := t
-          simp only [htx,Option.map_some,Option.some.injEq,Prod.mk.injEq] at hx
-          obtain ⟨rfl,rfl⟩ := hx
-          cases hty : shellRefineTape zs cs with
-          | none => simp [hty] at hy
-          | some t' =>
-            obtain ⟨us,tail'⟩ := t'
-            simp only [hty,Option.map_some,Option.some.injEq,Prod.mk.injEq] at hy
-            obtain ⟨rfl,rfl⟩ := hy
-            cases hq with
-            | cons hb hbs =>
-              cases hq' with
-              | cons hc hcs =>
-                have hparent := z.magnitude.2.parent_contains b _ hb
-                obtain ⟨a,_,hu⟩ := z.magnitude.2.unique_child _ hparent
-                have he : b = c := (hu b hb).trans (hu c hc).symm
-                subst c
-                obtain ⟨rfl,used,hx,hy⟩ := ih ts us bs cs tail tail' _ htx hty hbs hcs
-                exact ⟨rfl,b::used,by simp [hx],by simp [hy]⟩
+/-- Reference vector observation after sorting and taking adjacent spacings. -/
+noncomputable def simplexReference {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (x : Fin (n+1) → Rat × Bool) (u : Fin (n+1) → ℝ) : List ℝ :=
+  List.ofFn (fun i => releaseReal fmt
+    (((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*simplexDifference u i))
 
-theorem continuousShell_step (n delta r : Nat) (zs : List LazyDeviate)
-    (xs : List Sampling.Byte) :
-    (continuousShell n delta r zs).logical xs =
-      match continuousShellDecision n delta r zs with
-      | some k => some ((k,zs),xs)
-      | none => match zs with
-        | [] => some ((0,[]),xs)
-        | _::_ => (shellRefineTape zs xs).bind fun (qs,tail) =>
-          (continuousShell n delta r qs).logical tail := by
-  let next : Sum (Nat × List LazyDeviate) (List LazyDeviate) →
-      Sampler (Nat × List LazyDeviate) := fun
-    | .inl a => pure a
-    | .inr qs => continuousShell n delta r qs
-  have he : (continuousShell n delta r zs).logical =
-      ((continuousShellBody n delta r zs).bind next).logical := by
-    funext tape
-    unfold logical
-    rw [run_bind]
-    change viewResult (loopRun (continuousShellBody n delta r)
-      (continuousShellProgress n delta r) zs (cursor tape)) = _
-    rw [loopRun_eq]
-    cases hr : (continuousShellBody n delta r zs).run (cursor tape) with
-    | none => rfl
-    | some t =>
-      obtain ⟨a,d⟩ := t
-      cases a <;> rfl
-  have hpure {A : Type} (a : A) (tape : List Sampling.Byte) :
-      (pure a).logical tape = some (a,tape) := by
-    change some (a,(cursor tape).view) = _
-    rw [view_cursor]
-  rw [he,logical_bind]
-  cases hd : continuousShellDecision n delta r zs with
-  | some k =>
-    rw [show continuousShellBody n delta r zs = pure (.inl (k,zs)) by
-      simp [continuousShellBody,hd]]
-    change ((pure (.inl (k,zs)) : Sampler (Sum (Nat × List LazyDeviate) (List LazyDeviate))).logical xs >>= fun (a,tail) => (next a).logical tail) = _
-    rw [hpure]
-    exact hpure _ _
-  | none =>
-    cases zs with
-    | nil =>
-      rw [show continuousShellBody n delta r [] = pure (.inl (0,[])) by
-        simp [continuousShellBody,hd]]
-      change ((pure (.inl (0,[])) : Sampler (Sum (Nat × List LazyDeviate) (List LazyDeviate))).logical xs >>= fun (a,tail) => (next a).logical tail) = _
-      rw [hpure]
-      exact hpure _ _
-    | cons z zs =>
-      rw [show continuousShellBody n delta r (z::zs) =
-        map Sum.inr (traverse LazyDeviate.refine (z::zs)) by simp [continuousShellBody,hd]]
-      simp only [map,logical_bind]
-      change (((traverse LazyDeviate.refine (z::zs)).logical xs >>= fun (a,tail) =>
-        (pure (Sum.inr a : Sum (Nat × List LazyDeviate) (List LazyDeviate))).logical tail)
-        >>= fun (a,tail) => (next a).logical tail) = _
-      rw [shellRefineTape_eq]
-      cases h : shellRefineTape (z::zs) xs with
-      | none => rfl
-      | some t =>
-        obtain ⟨qs,tail⟩ := t
-        change ((pure (Sum.inr qs : Sum (Nat × List LazyDeviate) (List LazyDeviate))).logical tail >>=
-          fun (a,tail) => (next a).logical tail) = _
-        rw [hpure]
-        rfl
+theorem simplexRoundDecisionFast_sound {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (x : Fin (n+1) → Rat × Bool) (p : Fin (n+1) → UniformPrefix)
+    (u : Fin (n+1) → ℝ) (d : Nat) (σ : Equiv.Perm (Fin (n+1)))
+    (hd : ∀ i, (p i).length = d) (hu : ∀ i, (p i).contains (u i))
+    (hσ : Monotone (u ∘ σ)) (z : List (Model fmt.val))
+    (hz : simplexRoundDecisionFast fmt radius (List.ofFn x) (List.ofFn p) = some z) :
+    z.map Model.toReal = simplexReference fmt radius x (u ∘ σ) := by
+  unfold simplexRoundDecisionFast at hz
+  rw [simplexSpacingsFast_sorted p u d σ hd hu hσ,simplexDigitSpacings_ofFn,
+    simplex_zip_ofFn] at hz
+  obtain ⟨y,hy,hy'⟩ := simplex_mapM_ofFn _ _ _ hz
+  rw [hy,List.map_ofFn]
+  unfold simplexReference
+  congr 1
+  funext i
+  exact simplexDigitBounds_sound fmt (x i).1 (simplexSignedScale radius (x i))
+    (p ∘ σ) (u ∘ σ) d (fun j => hd (σ j)) (fun j => hu (σ j)) i (y i) (hy' i)
 
-/-- The stopped trace retains the same cells, certifies the final shell,
-    and consumes exactly the newly revealed fractional digits. -/
-theorem continuousShell_trace (n delta r : Nat) (zs qs : List LazyDeviate)
-    (xs : List Sampling.Byte) (ws : List ℝ) (k : Nat) (hz : 0 < zs.length)
-    (hr : (continuousShell n delta r zs).logical xs = some ((k,qs),[]))
-    (hw : shellContains qs ws) :
-    shellCells qs = shellCells zs ∧ shellDepth qs = shellDepth zs + xs.length ∧
-    shellContains zs ws ∧ continuousShellDecision n delta r qs = some k := by
-  cases hd : continuousShellDecision n delta r zs with
-  | some a =>
-    rw [continuousShell_step,hd] at hr
-    have he := Option.some.inj hr
-    have ha : a = k := congrArg (fun v => v.1.1) he
-    have hq : zs = qs := congrArg (fun v => v.1.2) he
-    have hx : xs = [] := congrArg Prod.snd he
-    subst qs
-    subst xs
-    subst a
-    exact ⟨rfl,by simp,hw,hd⟩
-  | none =>
-    cases zs with
-    | nil => simp at hz
-    | cons z zs =>
-      rw [continuousShell_step,hd] at hr
-      cases ht : shellRefineTape (z::zs) xs with
-      | none => simp [ht] at hr
-      | some t =>
-        obtain ⟨ts,tail⟩ := t
-        have hrun : (continuousShell n delta r ts).logical tail = some ((k,qs),[]) := by
-          simpa [ht] using hr
-        obtain ⟨hlen,_,hdepth,hbytes,hparent⟩ := shellRefineTape_spec _ _ _ _ ht
-        obtain ⟨hc,_⟩ := shellRefineTape_cells _ _ _ _ ht
-        have hlt : tail.length < xs.length := by omega
-        obtain ⟨hc',hd',hw',hk⟩ := continuousShell_trace n delta r ts qs tail ws k
-          (by omega) hrun hw
-        exact ⟨hc'.trans hc,by omega,hparent _ hw',hk⟩
-termination_by xs.length
+/-- Once all rounded spacings are away from rounding boundaries, a
+    common finite depth suffices for the whole vector. -/
+theorem simplexRoundDecisionFast_eventual {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (x : Fin (n+1) → Rat × Bool) (u : Fin (n+1) → ℝ) (σ : Equiv.Perm (Fin (n+1)))
+    (hσ : Monotone (u ∘ σ))
+    (hboundary : ∀ i, ((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*
+      simplexDifference (u ∘ σ) i ∉ releaseBoundary fmt) :
+    ∃ D : Nat, ∀ (p : Fin (n+1) → UniformPrefix) (d : Nat),
+      D ≤ d → (∀ i, (p i).length = d) → (∀ i, (p i).contains (u i)) →
+      simplexRoundDecisionFast fmt radius (List.ofFn x) (List.ofFn p) ≠ none := by
+  have hc (i : Fin (n+1)) : ∃ D : Nat, ∀ (p : Fin (n+1) → UniformPrefix) (d : Nat),
+      D ≤ d → (∀ j, (p j).length = d) → (∀ j, (p j).contains (u j)) →
+      simplexRoundSpacing fmt (x i).1 (simplexSignedScale radius (x i))
+        (simplexDigitBounds (blockSize d) (fun j => (p (σ j)).digits.val) i) ≠ none := by
+    refine Fin.cases ?_ (fun j => ?_) i
+    · obtain ⟨D,hD⟩ := affineDecision_eventual fmt (x 0).1
+        (simplexSignedScale radius (x 0)) (u (σ 0)) (hboundary 0)
+      refine ⟨D,fun p d hdd hd hu => ?_⟩
+      have he := simplexDigitBounds_zero (p ∘ σ) d (fun j => hd (σ j))
+      simp only [Function.comp_apply] at he
+      rw [he]
+      exact hD (p (σ 0)) (hu (σ 0)) (by rw [hd]; exact hdd)
+    · obtain ⟨D,hD⟩ := simplex_spacing_eventual fmt (x j.succ).1
+        (simplexSignedScale radius (x j.succ)) (u (σ j.castSucc)) (u (σ j.succ))
+        (hboundary j.succ)
+      refine ⟨D,fun p d hdd hd hu => ?_⟩
+      have he := simplexDigitBounds_adjacent (p ∘ σ) d (fun i => hd (σ i)) j
+      simp only [Function.comp_apply] at he
+      rw [he]
+      exact hD _ _ (hu _) (hu _) (by rw [hd]; exact hdd) (by rw [hd]; exact hdd)
+  choose D hD using hc
+  refine ⟨Finset.univ.sup D,fun p d hdd hd hu => ?_⟩
+  unfold simplexRoundDecisionFast
+  rw [simplexSpacingsFast_sorted p u d σ hd hu hσ,simplexDigitSpacings_ofFn,
+    simplex_zip_ofFn]
+  apply simplex_mapM_ofFn_eventual
+  intro i
+  exact hD i p d ((Finset.le_sup (f := D) (Finset.mem_univ i)).trans hdd) hd hu
 
-theorem continuousShell_trace_unique (n delta r : Nat) (zs qs qs' : List LazyDeviate)
-    (xs ys : List Sampling.Byte) (ws : List ℝ) (k k' : Nat) (hz : 0 < zs.length)
-    (hx : (continuousShell n delta r zs).logical xs = some ((k,qs),[]))
-    (hy : (continuousShell n delta r zs).logical ys = some ((k',qs'),[]))
-    (hw : shellContains qs ws) (hw' : shellContains qs' ws) : xs = ys := by
-  cases hd : continuousShellDecision n delta r zs with
-  | some a =>
-    rw [continuousShell_step,hd] at hx hy
-    exact (congrArg Prod.snd (Option.some.inj hx)).trans
-      (congrArg Prod.snd (Option.some.inj hy)).symm
-  | none =>
-    cases zs with
-    | nil => simp at hz
-    | cons z zs =>
-      rw [continuousShell_step,hd] at hx hy
-      cases ht : shellRefineTape (z::zs) xs with
-      | none => simp [ht] at hx
-      | some t =>
-        obtain ⟨ts,tail⟩ := t
-        have hr : (continuousShell n delta r ts).logical tail = some ((k,qs),[]) := by
-          simpa [ht] using hx
-        obtain ⟨hlen,_,_,hbytes,_⟩ := shellRefineTape_spec _ _ _ _ ht
-        have hlt : tail.length < xs.length := by omega
-        cases ht' : shellRefineTape (z::zs) ys with
-        | none => simp [ht'] at hy
-        | some t' =>
-          obtain ⟨us,tail'⟩ := t'
-          have hr' : (continuousShell n delta r us).logical tail' = some ((k',qs'),[]) := by
-            simpa [ht'] using hy
-          obtain ⟨hlen',_,_,_,_⟩ := shellRefineTape_spec _ _ _ _ ht'
-          have hts := (continuousShell_trace n delta r ts qs tail ws k
-            (by omega) hr hw).2.2.1
-          have hus := (continuousShell_trace n delta r us qs' tail' ws k'
-            (by omega) hr' hw').2.2.1
-          obtain ⟨rfl,used,he,he'⟩ := shellRefineTape_unique _ _ _ _ _ _ _ _ ht ht' hts hus
-          have hh := continuousShell_trace_unique n delta r ts qs qs' tail tail' ws k k'
-            (by omega) hr hr' hw hw'
-          rw [he,he',hh]
-termination_by xs.length
+private theorem simplex_shape_indexed {n : Nat} (ps : List UniformPrefix)
+    (u : Fin n → ℝ) (hs : jointPrefixShape n ps)
+    (hc : jointPrefixContains ps (List.ofFn u)) :
+    ∃ (p : Fin n → UniformPrefix) (d : Nat),
+      ps = List.ofFn p ∧ (∀ i, (p i).length = d) ∧ (∀ i, (p i).contains (u i)) := by
+  obtain ⟨hlen,d,hd⟩ := hs
+  let p : Fin n → UniformPrefix := fun i => ps.get (Fin.cast hlen.symm i)
+  have he : ps = List.ofFn p := by
+    simpa only [List.ofFn_get] using
+      (List.ofFn_congr hlen (fun i => ps.get i))
+  refine ⟨p,d,he,?_,?_⟩
+  · intro i
+    apply hd
+    rw [he]
+    exact List.mem_ofFn.mpr ⟨i,rfl⟩
+  · rw [he] at hc
+    intro i
+    have h := hc.get (i := i.val) (by simp) (by simp)
+    simp only [List.get_ofFn] at h
+    exact h
 
+private theorem simplex_depth_eq {n : Nat} (ps : List UniformPrefix)
+    (p : Fin n → UniformPrefix) (d : Nat) (he : ps = List.ofFn p)
+    (hd : ∀ i, (p i).length = d) : jointPrefixDepth ps = n*d := by
+  rw [he]
+  unfold jointPrefixDepth
+  rw [List.map_ofFn]
+  have h : UniformPrefix.length ∘ p = fun _ => d := funext hd
+  rw [h,List.ofFn_const,List.sum_replicate,Nat.nsmul_eq_mul]
 
+/-- Pointwise law of the optimized sampler, for a latent vector whose
+    signed spacings do not hit rounding boundaries. -/
+theorem simplexRoundRetained_density {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (x : Fin (n+1) → Rat × Bool) (u : Fin (n+1) → ℝ) (σ : Equiv.Perm (Fin (n+1)))
+    (hσ : Monotone (u ∘ σ))
+    (hboundary : ∀ i, ((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*
+      simplexDifference (u ∘ σ) i ∉ releaseBoundary fmt)
+    (ps : List UniformPrefix) (hs : jointPrefixShape (n+1) ps)
+    (observe : List ℝ → ℝ≥0∞) :
+    (∑' z : List (Model fmt.val) × List UniformPrefix,
+      (simplexRoundRetained fmt radius (List.ofFn x) ps).law z *
+        jointPrefixDensity z.2 (List.ofFn u) * observe (z.1.map Model.toReal)) =
+      jointPrefixDensity ps (List.ofFn u) * observe (simplexReference fmt radius x (u ∘ σ)) := by
+  obtain ⟨D,hD⟩ := simplexRoundDecisionFast_eventual fmt radius x u σ hσ hboundary
+  unfold simplexRoundRetained
+  apply jointPrefix_density_shape _ (simplexRoundDecisionFast_empty fmt radius (List.ofFn x))
+    (n+1) (List.ofFn u) (fun qs => (n+1)*D-jointPrefixDepth qs) ?_
+    (fun z => observe (z.map Model.toReal)) (observe (simplexReference fmt radius x (u ∘ σ))) ?_ ps hs
+  · intro qs hshape hcontains hnone
+    obtain ⟨p,d,he,hd,hu⟩ := simplex_shape_indexed qs u hshape hcontains
+    have hlt : d < D := by
+      by_contra hn
+      apply hD p d (by omega) hd hu
+      rwa [← he]
+    obtain ⟨xs,rs,hr,hc⟩ := jointPrefixTape_exists qs (List.ofFn u) hcontains
+    obtain ⟨_,hdepth,_,_⟩ := jointPrefixTape_spec _ _ _ _ hr
+    have hdep := simplex_depth_eq qs p d he hd
+    have hlen := hshape.1
+    have hmul := Nat.mul_lt_mul_of_pos_left hlt (show 0 < n+1 by omega)
+    refine ⟨xs,rs,hr,hc,?_⟩
+    omega
+  · intro qs z hshape hcontains hz
+    obtain ⟨p,d,he,hd,hu⟩ := simplex_shape_indexed qs u hshape hcontains
+    rw [he] at hz
+    rw [simplexRoundDecisionFast_sound fmt radius x p u d σ hd hu hσ z hz]
 
-theorem shellRefineTape_depth (zs qs : List LazyDeviate)
-    (xs rest : List Sampling.Byte) (h : shellRefineTape zs xs = some (qs,rest))
-    (d fuel : Nat) (hd : ∀ z ∈ zs, d ≤ z.magnitude.2.length+(fuel+1)) :
-    ∀ q ∈ qs, d ≤ q.magnitude.2.length+fuel := by
-  have hp := (shellRefineTape_cells zs qs xs rest h).2
-  clear h
-  induction hp with
-  | nil => simp
-  | @cons a b l₁ l₂ he _ ih =>
-    intro q hq
-    simp only [List.mem_cons] at hq
-    rcases hq with rfl | hq
-    · have h := hd b (by simp)
-      omega
-    · exact ih (fun z hz => hd z (List.mem_cons_of_mem _ hz)) q hq
+/-- An affine image of a coordinate avoids any countable set when its
+    scale is nonzero. Product Lebesgue measure is atomless in each coordinate. -/
+theorem simplex_ae_affine_coord {n : Nat} (i : Fin n) (a b : ℝ)
+    (hb : b ≠ 0) (S : Set ℝ) (hS : S.Countable) :
+    ∀ᵐ v : Fin n → ℝ ∂volume, a+b*v i ∉ S := by
+  have hinj : Function.Injective (fun t : ℝ => a+b*t) := by
+    intro x y h
+    exact (mul_left_cancel₀ hb (add_left_cancel h))
+  have hc := hS.preimage hinj
+  have h (x : (fun t : ℝ => a+b*t) ⁻¹' S) :
+      ∀ᵐ v : Fin n → ℝ ∂volume, v i ≠ x.val :=
+    Measure.ae_eval_ne (fun _ : Fin n => (volume : Measure ℝ)) i x.val
+  let _ : Countable ((fun t : ℝ => a+b*t) ⁻¹' S) := hc.to_subtype
+  filter_upwards [ae_all_iff.mpr h] with v hv
+  intro hs
+  exact hv ⟨v i,hs⟩ rfl
 
-theorem continuousShell_trace_exists (n delta r : Nat) (hn : 0 < n)
-    (zs : List LazyDeviate) (ws : List ℝ) (hlen : zs.length = n)
-    (hw : shellContains zs ws)
-    (hne : ((staircaseMagnitudeSum zs : ℝ)+ws.sum)/n+((delta-r : Nat) : ℝ)/delta
-      ∉ Set.range (Int.cast : Int → ℝ)) :
-    ∃ (xs : List Sampling.Byte) (k : Nat) (qs : List LazyDeviate),
-      (continuousShell n delta r zs).logical xs = some ((k,qs),[]) ∧
-      shellContains qs ws := by
-  let K := staircaseMagnitudeSum zs
-  obtain ⟨d,hd⟩ := continuousShell_eventual n delta r K hn ws hne
-  have hbounded (fuel : Nat) (zs : List LazyDeviate) (hlen : zs.length = n)
-      (hK : staircaseMagnitudeSum zs = K) (hw : shellContains zs ws)
-      (hdepth : ∀ z ∈ zs, d ≤ z.magnitude.2.length+fuel) :
-      ∃ (xs : List Sampling.Byte) (k : Nat) (qs : List LazyDeviate),
-        (continuousShell n delta r zs).logical xs = some ((k,qs),[]) ∧
-        shellContains qs ws := by
-    induction fuel generalizing zs with
-    | zero =>
-      cases hd' : continuousShellDecision n delta r zs with
-      | none => exact (hd zs hlen hK hw (by simpa using hdepth) hd').elim
-      | some k => exact ⟨[],k,zs,by rw [continuousShell_step,hd'],hw⟩
-    | succ fuel ih =>
-      cases hd' : continuousShellDecision n delta r zs with
-      | some k => exact ⟨[],k,zs,by rw [continuousShell_step,hd'],hw⟩
-      | none =>
-        obtain ⟨xs,qs,hq,hqw⟩ := shellRefineTape_exists zs ws hw
-        obtain ⟨hl,hm,_,_,_⟩ := shellRefineTape_spec _ _ _ _ hq
-        have hdep := shellRefineTape_depth zs qs xs [] hq d fuel hdepth
-        obtain ⟨ys,k,ts,ht,htw⟩ := ih qs (hl.trans hlen) (hm.trans hK) hqw hdep
-        have hr : (traverse LazyDeviate.refine zs).logical xs = some (qs,[]) := by
-          rw [shellRefineTape_eq,hq]
-        have hex := Sampling.trace_extend (traverse LazyDeviate.refine zs).logical_causal
-          (⟨xs,hr⟩ : Sampling.Trace (traverse LazyDeviate.refine zs).logical qs) ys
-        rw [shellRefineTape_eq] at hex
-        refine ⟨xs++ys,k,ts,?_,htw⟩
-        cases zs with
-        | nil => simp at hlen; omega
-        | cons z rest =>
-          rw [continuousShell_step,hd']
-          simpa [hex] using ht
-  exact hbounded d zs hlen rfl hw (fun _ _ => by omega)
+/-- The cumulative transform has unit Jacobian and its left inverse is
+    adjacent differences. Thus every spacing has an atomless marginal,
+    including after a fixed permutation of the uniforms. -/
+theorem simplex_ae_boundary {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (hr : radius ≠ 0) (x : Fin (n+1) → Rat × Bool) :
+    ∀ᵐ u : Fin (n+1) → ℝ ∂volume,
+      ∀ (σ : Equiv.Perm (Fin (n+1))) (i : Fin (n+1)),
+        ((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*
+          simplexDifference (u ∘ σ) i ∉ releaseBoundary fmt := by
+  have h (σ : Equiv.Perm (Fin (n+1))) (i : Fin (n+1)) :
+      ∀ᵐ u : Fin (n+1) → ℝ ∂volume,
+        ((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*
+          simplexDifference (u ∘ σ) i ∉ releaseBoundary fmt := by
+    have hb : (simplexSignedScale radius (x i) : ℝ) ≠ 0 := by
+      have hq : simplexSignedScale radius (x i) ≠ 0 := by
+        unfold simplexSignedScale
+        split <;> simp_all
+      exact_mod_cast hq
+    have hcoord := simplex_ae_affine_coord i ((x i).1 : ℝ)
+      (simplexSignedScale radius (x i) : ℝ) hb (releaseBoundary fmt)
+      (releaseBoundary_countable fmt)
+    let P : (Fin (n+1) → ℝ) → Prop := fun u =>
+      ((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*
+        simplexDifference u i ∉ releaseBoundary fmt
+    let C := Matrix.toLin' (simplexCumulativeMatrix (n+1))
+    have hC := simplexCumulative_measurePreserving (n+1)
+    have hpre : ∀ᵐ v : Fin (n+1) → ℝ ∂volume, P (C v) := by
+      filter_upwards [hcoord] with v hv
+      simpa only [P,C,simplexDifference_cumulative] using hv
+    have hm : MeasurableSet {u | P u} := by
+      have hm' : Measurable (fun u : Fin (n+1) → ℝ =>
+          ((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*simplexDifference u i) :=
+        measurable_const.add (measurable_const.mul
+          ((measurable_pi_apply i).comp (simplexDifference_measurable n)))
+      exact ((releaseBoundary_countable fmt).measurableSet.preimage hm').compl
+    have hu : ∀ᵐ u : Fin (n+1) → ℝ ∂volume, P u := by
+      rw [← hC.map_eq]
+      exact (ae_map_iff hC.measurable.aemeasurable hm).2 hpre
+    let e := MeasurableEquiv.piCongrLeft (fun _ : Fin (n+1) => ℝ) σ
+    have hp := (volume_measurePreserving_piCongrLeft (fun _ : Fin (n+1) => ℝ) σ).symm
+    have he (u : Fin (n+1) → ℝ) : e.symm u = u ∘ σ := by
+      funext j
+      have hj := congrFun (e.apply_symm_apply u) (σ j)
+      rw [show e (e.symm u) (σ j) = e.symm u j from
+        MeasurableEquiv.piCongrLeft_apply_apply (β := fun _ : Fin (n+1) => ℝ) σ (e.symm u) j] at hj
+      exact hj
+    have hh : ∀ᵐ u : Fin (n+1) → ℝ ∂volume, P (e.symm u) := by
+      apply ae_of_ae_map hp.measurable.aemeasurable
+      rwa [hp.map_eq]
+    simpa only [P,he] using hh
+  exact ae_all_iff.mpr (fun σ => ae_all_iff.mpr (h σ))
 
-/-- Conditional joint density of the fractional coordinates. The
-    interval cells are disjoint at each fixed prefix depth. -/
-noncomputable def shellDensity (zs : List LazyDeviate) (ws : List ℝ) : ℝ≥0∞ := by
+theorem simplex_initialShape (n : Nat) :
+    jointPrefixShape n (List.replicate n UniformPrefix.empty) := by
+  refine ⟨by simp,0,?_⟩
+  intro p hp
+  have he : p = UniformPrefix.empty := List.eq_of_mem_replicate hp
+  rw [he]
+  rfl
+
+theorem simplex_initialDensity {n : Nat} (u : Fin n → ℝ) :
+    jointPrefixDensity (List.replicate n UniformPrefix.empty) (List.ofFn u) =
+      if ∀ i, 0 ≤ u i ∧ u i < 1 then 1 else 0 := by
   classical
-  exact if shellContains zs ws then (blockSize (shellDepth zs) : ℝ≥0∞) else 0
+  have hc : jointPrefixContains (List.replicate n UniformPrefix.empty) (List.ofFn u) ↔
+      ∀ i, 0 ≤ u i ∧ u i < 1 := by
+    rw [← List.ofFn_const]
+    constructor
+    · intro h i
+      have he := h.get (i := i.val) (by simp) (by simp)
+      simp only [List.get_ofFn] at he
+      change UniformPrefix.empty.contains (u i) at he
+      simpa [UniformPrefix.contains,UniformPrefix.empty,blockSize] using he
+    · intro h
+      apply List.forall₂_of_length_eq_of_get (by simp)
+      intro i h₁ h₂
+      simp only [List.get_ofFn]
+      change UniformPrefix.empty.contains (u ⟨i,by simpa using h₂⟩)
+      simpa [UniformPrefix.contains,UniformPrefix.empty,blockSize] using h ⟨i,by simpa using h₂⟩
+  have hd : jointPrefixDepth (List.replicate n UniformPrefix.empty) = 0 := by
+    simp [jointPrefixDepth,UniformPrefix.empty]
+  simp [jointPrefixDensity,hc,hd,blockSize]
 
-private theorem continuousShell_trace_weight (n delta r : Nat) (zs qs : List LazyDeviate)
-    (xs : List Sampling.Byte) (ws : List ℝ) (k : Nat) (hz : 0 < zs.length)
-    (hr : (continuousShell n delta r zs).logical xs = some ((k,qs),[]))
-    (hw : shellContains qs ws) :
-    Sampling.weight xs * shellDensity qs ws = shellDensity zs ws := by
-  obtain ⟨_,hdepth,hparent,_⟩ := continuousShell_trace n delta r zs qs xs ws k hz hr hw
-  simp only [shellDensity,ite_eq_left hw,ite_eq_left hparent,Sampling.weight,blockSize_eq_pow,
-    Nat.cast_pow,Nat.cast_ofNat,one_div,hdepth,pow_add]
-  push_cast
+/-- A fixed-sign release is the pushforward of the constant density on
+    the positive simplex. The observation is required to be measurable
+    only after the affine, rounded reference map. -/
+theorem simplexRoundRetained_integral {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (hr : radius ≠ 0) (x : Fin (n+1) → Rat × Bool)
+    (observe : List ℝ → ℝ≥0∞)
+    (hf : Measurable (fun v : Fin (n+1) → ℝ =>
+      observe (List.ofFn (fun i => releaseReal fmt
+        (((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*v i))))) :
+    (∑' z : List (Model fmt.val) × List UniformPrefix,
+      (simplexRoundRetained fmt radius (List.ofFn x)
+        (List.replicate (n+1) UniformPrefix.empty)).law z *
+        observe (z.1.map Model.toReal)) =
+      (Fintype.card (Equiv.Perm (Fin (n+1))) : ℝ≥0∞) *
+        ∫⁻ v, (simplexOpen n).indicator (fun v =>
+          observe (List.ofFn (fun i => releaseReal fmt
+            (((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*v i)))) v := by
+  classical
+  let _ : Countable (Model fmt.val) := Function.Injective.countable Model.toNatBits_injective
+  let ps := List.replicate (n+1) UniformPrefix.empty
+  let f (v : Fin (n+1) → ℝ) := observe (List.ofFn (fun i => releaseReal fmt
+    (((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*v i)))
+  let F (u : Fin (n+1) → ℝ) := ∑ σ : Equiv.Perm (Fin (n+1)),
+    if StrictMono (u ∘ σ) then f (simplexDifference (u ∘ σ)) else 0
+  let a := simplexRoundRetained fmt radius (List.ofFn x) ps
+  have hlen (z : List (Model fmt.val) × List UniformPrefix) (hz : z.2.length ≠ n+1) :
+      a.law z = 0 :=
+    jointPrefixShape_law_zero _ (simplexRoundDecisionFast_empty fmt radius (List.ofFn x))
+      _ ps (simplex_initialShape _) z (fun h => hz h.1)
+  have hF (u : Fin (n+1) → ℝ) (σ : Equiv.Perm (Fin (n+1))) (hσ : StrictMono (u ∘ σ))
+      (huniq : ∀ τ : Equiv.Perm (Fin (n+1)), StrictMono (u ∘ τ) → τ = σ) :
+      F u = f (simplexDifference (u ∘ σ)) := by
+    unfold F
+    rw [Finset.sum_eq_single σ]
+    · simp [hσ]
+    · intro τ _ hne
+      simp [show ¬StrictMono (u ∘ τ) from fun h => hne (huniq τ h)]
+    · simp
+  have hp : ∀ᵐ u : Fin (n+1) → ℝ ∂volume,
+      (∑' z : List (Model fmt.val) × List UniformPrefix,
+        a.law z * jointPrefixDensity z.2 (List.ofFn u) * observe (z.1.map Model.toReal)) =
+          jointPrefixDensity ps (List.ofFn u) * F u := by
+    filter_upwards [simplex_ae_order_exists_unique (n+1),
+      simplex_ae_boundary fmt radius hr x] with u hu hb
+    obtain ⟨σ,hσ,huniq⟩ := hu
+    rw [hF u σ hσ huniq]
+    exact simplexRoundRetained_density fmt radius x u σ hσ.monotone (hb σ)
+      ps (simplex_initialShape _) observe
+  have hordered (u : Fin (n+1) → ℝ) (σ : Equiv.Perm (Fin (n+1)))
+      (hσ : StrictMono (u ∘ σ)) :
+      jointPrefixDensity ps (List.ofFn u) * F u =
+        jointPrefixDensity ps (List.ofFn (u ∘ σ)) * f (simplexDifference (u ∘ σ)) := by
+    have hinj : Function.Injective u := by
+      intro i j h
+      have he : (u ∘ σ) (σ.symm i) = (u ∘ σ) (σ.symm j) := by simpa using h
+      exact σ.symm.injective (hσ.injective he)
+    obtain ⟨τ,ht,huniq⟩ := simplex_order_exists_unique u (fun i j h => hinj h)
+    have he : F u = f (simplexDifference (u ∘ σ)) := by
+      apply hF u σ hσ
+      intro ρ hρ
+      exact (huniq ρ hρ).trans (huniq σ hσ).symm
+    rw [he]
+    congr 1
+    dsimp [ps]
+    rw [simplex_initialDensity,simplex_initialDensity]
+    congr 1
+    apply propext
+    constructor
+    · intro h i
+      exact h (σ i)
+    · intro h i
+      simpa using h (σ.symm i)
+  have hm : Measurable (fun u : Fin (n+1) → ℝ =>
+      jointPrefixDensity ps (List.ofFn u) * f (simplexDifference u)) :=
+    (jointPrefixDensity_measurable _ ps).mul (hf.comp (simplexDifference_measurable n))
   calc
-    _ = ((256 : ℝ≥0∞)⁻¹)^xs.length * 256^xs.length * 256^(shellDepth zs) := by ac_rfl
-    _ = _ := by rw [← mul_pow,ENNReal.inv_mul_cancel (by norm_num) (by norm_num),one_pow,one_mul]
+    _ = ∫⁻ u : Fin (n+1) → ℝ, jointPrefixDensity ps (List.ofFn u) * F u :=
+      jointPrefix_integral a _ ps (fun z => observe (z.map Model.toReal)) F hlen hp
+    _ = (Fintype.card (Equiv.Perm (Fin (n+1))) : ℝ≥0∞) *
+        ∫⁻ u, ({u : Fin (n+1) → ℝ | StrictMono u} : Set _).indicator
+          (fun u => jointPrefixDensity ps (List.ofFn u) * f (simplexDifference u)) u :=
+      simplex_ordered_integral _ _ hm hordered
+    _ = (Fintype.card (Equiv.Perm (Fin (n+1))) : ℝ≥0∞) *
+        ∫⁻ u, (simplexChamber n).indicator (fun u => f (simplexDifference u)) u := by
+      congr 1
+      have hz : ∀ᵐ u : Fin (n+1) → ℝ ∂volume, ∀ i, u i ≠ 0 :=
+        ae_all_iff.mpr (fun i => Measure.ae_eval_ne (fun _ : Fin (n+1) => (volume : Measure ℝ)) i 0)
+      apply lintegral_congr_ae
+      filter_upwards [hz] with u hu
+      by_cases hσ : StrictMono u <;> by_cases hb : ∀ i, 0 ≤ u i ∧ u i < 1
+      · have hpos : ∀ i, 0 < u i ∧ u i < 1 :=
+          fun i => ⟨lt_of_le_of_ne (hb i).1 (Ne.symm (hu i)),(hb i).2⟩
+        have hden : jointPrefixDensity ps (List.ofFn u) = 1 := by
+          dsimp only [ps]
+          rw [simplex_initialDensity,ite_eq_left hb]
+        rw [Set.indicator_of_mem hσ,hden,one_mul,
+          Set.indicator_of_mem (show u ∈ simplexChamber n from ⟨hσ,hpos⟩)]
+      · have hn : ¬ ∀ i, 0 < u i ∧ u i < 1 := fun h =>
+          hb (fun i => ⟨(h i).1.le,(h i).2⟩)
+        have hden : jointPrefixDensity ps (List.ofFn u) = 0 := by
+          dsimp only [ps]
+          rw [simplex_initialDensity,ite_eq_right hb]
+        rw [Set.indicator_of_mem hσ,hden,zero_mul,
+          Set.indicator_of_notMem (fun h : u ∈ simplexChamber n => hn h.2)]
+      · simp [hσ,simplexChamber]
+      · simp [hσ,simplexChamber]
+    _ = _ := by rw [simplex_chamber_integral f hf]
 
-theorem shellCells_magnitude (zs : List LazyDeviate) :
-    staircaseMagnitudeSum zs = ((shellCells zs).map Prod.snd).sum := by
-  simp [staircaseMagnitudeSum,shellCells,List.map_map,Function.comp_def]
+/-- Each sign choice is a volume-preserving reflection of the simplex. -/
+def simplexSign {n : Nat} (b : Fin n → Bool) (v : Fin n → ℝ) : Fin n → ℝ :=
+  fun i => if b i then -v i else v i
 
-theorem shellCells_length (zs : List LazyDeviate) : (shellCells zs).length = zs.length := by
-  simp [shellCells]
+theorem simplexSign_measurePreserving {n : Nat} (b : Fin n → Bool) :
+    MeasurePreserving (simplexSign b) volume volume := by
+  let d : Fin n → ℝ := fun i => if b i then -1 else 1
+  let M := Matrix.diagonal d
+  have he : (Matrix.toLin' M : (Fin n → ℝ) → (Fin n → ℝ)) = simplexSign b := by
+    funext v i
+    rw [Matrix.toLin'_apply',Matrix.mulVecLin_apply,Matrix.mulVec, dotProduct]
+    simp only [M,Matrix.diagonal_apply]
+    rw [Finset.sum_eq_single i]
+    · cases h : b i <;> simp [d,simplexSign,h]
+    · intro j _ hj
+      simp [Ne.symm hj]
+    · simp
+  have hdet : |M.det| = 1 := by
+    rw [Matrix.det_diagonal,Finset.abs_prod]
+    apply Finset.prod_eq_one
+    intro i _
+    cases h : b i <;> simp [d,h]
+  have hn : M.det ≠ 0 := by
+    intro h
+    rw [h,abs_zero] at hdet
+    norm_num at hdet
+  rw [← he]
+  refine ⟨(LinearMap.continuous_on_pi _).measurable,?_⟩
+  rw [Real.map_matrix_volume_pi_eq_smul_volume_pi hn,abs_inv,hdet]
+  simp
 
-/-- Stopping at a shell boundary leaves exactly the original product
-    density restricted to that shell. Only the real boundary hyperplanes
-    are excluded, not any representable interval or rounding cell. -/
-theorem continuousShell_density (n delta r : Nat) (hn : 0 < n)
-    (zs : List LazyDeviate) (ws : List ℝ) (hlen : zs.length = n)
-    (k : Nat)
-    (hne : ((staircaseMagnitudeSum zs : ℝ)+ws.sum)/n+((delta-r : Nat) : ℝ)/delta
-      ∉ Set.range (Int.cast : Int → ℝ)) :
-    (∑' qs : List LazyDeviate, (continuousShell n delta r zs).law (k,qs)*shellDensity qs ws) =
-      if (⌊((staircaseMagnitudeSum zs : ℝ)+ws.sum)/n+((delta-r : Nat) : ℝ)/delta⌋ : Int).toNat = k
-      then shellDensity zs ws else 0 := by
-  classical
-  let p := continuousShell n delta r zs
-  let target := (⌊((staircaseMagnitudeSum zs : ℝ)+ws.sum)/n+
-    ((delta-r : Nat) : ℝ)/delta⌋ : Int).toNat
-  have hlevel (qs : List LazyDeviate) (xs : List Sampling.Byte) (a : Nat)
-      (hr : p.logical xs = some ((a,qs),[])) (hw : shellContains qs ws) :
-      shellContains zs ws ∧ target = a := by
-    obtain ⟨hc,_,hp,hd⟩ := continuousShell_trace n delta r zs qs xs ws a (by omega) hr hw
-    have hm : staircaseMagnitudeSum qs = staircaseMagnitudeSum zs := by
-      rw [shellCells_magnitude,shellCells_magnitude,hc]
+def simplexBallOpen (n : Nat) : Set (Fin (n+1) → ℝ) :=
+  {v | (∑ i, |v i|) < 1}
+
+def simplexOrthant (n : Nat) (b : Fin (n+1) → Bool) : Set (Fin (n+1) → ℝ) :=
+  {v | v ∈ simplexBallOpen n ∧ ∀ i, if b i then v i < 0 else 0 < v i}
+
+theorem simplexSign_mem_orthant {n : Nat} (b : Fin (n+1) → Bool) (v : Fin (n+1) → ℝ) :
+    simplexSign b v ∈ simplexOrthant n b ↔ v ∈ simplexOpen n := by
+  have hpos : (∀ i, if b i then simplexSign b v i < 0 else 0 < simplexSign b v i) ↔
+      ∀ i, 0 < v i := by
+    constructor <;> intro h i <;> specialize h i <;> cases hb : b i <;>
+      simpa [simplexSign,hb] using h
+  have habs (i : Fin (n+1)) : |simplexSign b v i| = |v i| := by
+    cases h : b i <;> simp [simplexSign,h]
+  change ((∑ i, |simplexSign b v i|) < 1 ∧ _) ↔
+    (∀ i, 0 < v i) ∧ (∑ i, v i) < 1
+  simp_rw [habs]
+  rw [hpos]
+  constructor
+  · rintro ⟨hs,hp⟩
     refine ⟨hp,?_⟩
-    change (⌊((staircaseMagnitudeSum zs : ℝ)+ws.sum)/n+
-      ((delta-r : Nat) : ℝ)/delta⌋ : Int).toNat = a
-    rw [← hm]
-    exact continuousShellDecision_real_sound n delta r hn qs ws hw a hd
-  have h := refinement_trace_density p (fun qs => shellContains qs ws)
-    (fun qs => shellDensity qs ws) zs
-    (fun a => if a = k then 1 else 0) (if target = k then 1 else 0)
-    (by intro q hq; simp [shellDensity,hq])
-    (fun hp => continuousShell_trace_exists n delta r hn zs ws hlen hp hne)
-    (fun xs ys a a' qs qs' hx hy hw hw' =>
-      continuousShell_trace_unique n delta r zs qs qs' xs ys ws a a' (by omega) hx hy hw hw')
-    (by
-      intro xs a qs hr hw
-      obtain ⟨hp,ha⟩ := hlevel qs xs a hr hw
-      exact ⟨hp,continuousShell_trace_weight n delta r zs qs xs ws a (by omega) hr hw,by rw [ha]⟩)
-  rw [tsum_prod'] at h
-  have he (a : Nat) : (∑' qs : List LazyDeviate,
-      p.law (a,qs)*shellDensity qs ws*(if a = k then 1 else 0)) =
-      if a = k then ∑' qs : List LazyDeviate, p.law (a,qs)*shellDensity qs ws else 0 := by
-    split <;> simp_all
-  simp_rw [he] at h
-  rw [tsum_eq_single k] at h
-  · by_cases hk : target = k <;> simpa [hk,target] using h
+    simpa only [abs_of_pos (hp _)] using hs
+  · rintro ⟨hp,hs⟩
+    exact ⟨by simpa only [abs_of_pos (hp _)] using hs,hp⟩
+
+theorem simplexOrthant_measurable (n : Nat) (b : Fin (n+1) → Bool) :
+    MeasurableSet (simplexOrthant n b) := by
+  have he : simplexOrthant n b = simplexBallOpen n ∩
+      ⋂ i : Fin (n+1), {v | if b i then v i < 0 else 0 < v i} := by
+    ext v
+    simp [simplexOrthant]
+  rw [he]
+  apply MeasurableSet.inter
+  · exact measurableSet_lt
+      (Finset.measurable_fun_sum _ (fun i _ =>
+        continuous_abs.measurable.comp (measurable_pi_apply i))) measurable_const
+  · apply MeasurableSet.iInter
+    intro i
+    cases h : b i
+    · simpa only [h,Bool.false_eq_true,ite_false] using
+        measurableSet_lt (measurable_const (a := (0 : ℝ))) (measurable_pi_apply i)
+    · simpa only [h,ite_true] using
+        measurableSet_lt (measurable_pi_apply i) (measurable_const (a := (0 : ℝ)))
+
+theorem simplexSign_integral {n : Nat} (b : Fin (n+1) → Bool)
+    (f : (Fin (n+1) → ℝ) → ℝ≥0∞) (hf : Measurable f) :
+    (∫⁻ v, (simplexOpen n).indicator (fun v => f (simplexSign b v)) v) =
+      ∫⁻ u, (simplexOrthant n b).indicator f u := by
+  rw [← (simplexSign_measurePreserving b).lintegral_comp
+    (hf.indicator (simplexOrthant_measurable n b))]
+  apply lintegral_congr
+  intro v
+  by_cases h : v ∈ simplexOpen n
+  · rw [Set.indicator_of_mem h,Set.indicator_of_mem ((simplexSign_mem_orthant b v).2 h)]
+  · rw [Set.indicator_of_notMem h,
+      Set.indicator_of_notMem (fun h' => h ((simplexSign_mem_orthant b v).1 h'))]
+
+/-- Summing the reflected simplex integrals covers the entire open L1
+    ball, except for coordinate hyperplanes of volume zero. -/
+theorem simplex_signed_integral {n : Nat} (f : (Fin (n+1) → ℝ) → ℝ≥0∞)
+    (hf : Measurable f) :
+    (∑ b : Fin (n+1) → Bool,
+      ∫⁻ v, (simplexOpen n).indicator (fun v => f (simplexSign b v)) v) =
+      ∫⁻ v, (simplexBallOpen n).indicator f v := by
+  classical
+  simp_rw [simplexSign_integral _ f hf]
+  rw [← lintegral_finsetSum Finset.univ (fun b _ => hf.indicator (simplexOrthant_measurable n b))]
+  apply lintegral_congr_ae
+  have hz : ∀ᵐ v : Fin (n+1) → ℝ ∂volume, ∀ i, v i ≠ 0 :=
+    ae_all_iff.mpr (fun i => Measure.ae_eval_ne (fun _ : Fin (n+1) => (volume : Measure ℝ)) i 0)
+  filter_upwards [hz] with v hv
+  by_cases h : v ∈ simplexBallOpen n
+  · let b : Fin (n+1) → Bool := fun i => decide (v i < 0)
+    have hb : v ∈ simplexOrthant n b := by
+      refine ⟨h,?_⟩
+      intro i
+      by_cases hi : v i < 0
+      · simp [b,hi]
+      · simp [b,hi,lt_of_le_of_ne (le_of_not_gt hi) (Ne.symm (hv i))]
+    rw [Finset.sum_eq_single b,Set.indicator_of_mem hb,Set.indicator_of_mem h]
+    · intro c _ hne
+      apply Set.indicator_of_notMem
+      intro hc
+      apply hne
+      funext i
+      have hi := hc.2 i
+      cases he : c i
+      · have hp : 0 < v i := by simpa [he] using hi
+        simp [b,not_lt.mpr hp.le]
+      · have hn : v i < 0 := by simpa [he] using hi
+        simp [b,hn]
+    · simp
+  · rw [Set.indicator_of_notMem h]
+    apply Finset.sum_eq_zero
+    intro b _
+    exact Set.indicator_of_notMem (fun hb : v ∈ simplexOrthant n b => h hb.1) _
+
+/-- The existing independent-coordinate law gives a uniform sign vector. -/
+theorem simplexCoin_law (b : Bool) :
+    (expTrial 1 2 (by decide) 0).law b = (1/2 : ℝ≥0∞) := by
+  cases b
+  · rw [expTrial_false 1 2 (by decide) (by decide) 0]
+    norm_num
+  · rw [expTrial_true 1 2 (by decide) (by decide) 0]
+    norm_num
+
+theorem simplexSignPair_law (a c : Rat) (b : Bool) :
+    (map (fun t => (a,t)) (expTrial 1 2 (by decide) 0)).law (c,b) =
+      if c = a then (1/2 : ℝ≥0∞) else 0 := by
+  classical
+  unfold map
+  rw [law_bind,tsum_eq_single b]
+  · simp [law_pure,simplexCoin_law,Prod.mk.injEq]
+  · intro t ht
+    have he : (c,b) ≠ (a,t) := fun h => ht (congrArg Prod.snd h).symm
+    simp [law_pure,he]
+
+theorem simplexSignPairs_law {n : Nat} (x y : Fin n → Rat)
+    (b : Fin n → Bool) :
+    (traverse (fun a => map (fun t => (a,t)) (expTrial 1 2 (by decide) 0))
+      (List.ofFn x)).law (List.ofFn (fun i => (y i,b i))) =
+      if y = x then (1/2 : ℝ≥0∞)^n else 0 := by
+  classical
+  rw [show (traverse (fun a => map (fun t => (a,t)) (expTrial 1 2 (by decide) 0))
+      (List.ofFn x)).law (List.ofFn (fun i => (y i,b i))) =
+      ∏ i, (map (fun t => (x i,t)) (expTrial 1 2 (by decide) 0)).law (y i,b i)
+    from vectorNoise_fin _ x _]
+  simp_rw [simplexSignPair_law]
+  by_cases h : y = x
+  · subst y
+    simp
+  · obtain ⟨i,hi⟩ := Function.ne_iff.mp h
+    rw [ite_eq_right h]
+    exact Finset.prod_eq_zero (Finset.mem_univ i) (by simp [hi])
+
+theorem simplexSignPairs_length_zero (xs : List Rat) (ys : List (Rat × Bool))
+    (h : xs.length ≠ ys.length) :
+    (traverse (fun a => map (fun t => (a,t)) (expTrial 1 2 (by decide) 0)) xs).law ys = 0 :=
+  vectorNoise_length_zero _ xs ys h
+
+/-- A law weighted by an observation is unchanged by dropping the retained
+    prefix cell. This is just the bind law for deterministic projection. -/
+theorem simplex_project_observation {A S : Type} (p : Sampler (A × S))
+    (g : A → ℝ≥0∞) :
+    (∑' a, (map Prod.fst p).law a * g a) =
+      ∑' z : A × S, p.law z * g z.1 := by
+  classical
+  unfold map
+  simp only [law_bind,← ENNReal.tsum_mul_right]
+  rw [tsum_comm]
+  apply tsum_congr
+  intro z
+  simp only [law_pure,mul_assoc]
+  rw [tsum_eq_single z.1]
+  · simp
   · intro a ha
     simp [ha]
 
+/-- The sign sampler is supported exactly on the signed versions of the
+    original locations. Express its law as a finite sum without indexing
+    by arbitrary lists or by arbitrary rational locations. -/
+theorem simplex_sign_expectation {n : Nat} (x : Fin n → Rat)
+    (g : List (Rat × Bool) → ℝ≥0∞) :
+    (∑' ys, (traverse (fun a => map (fun t => (a,t)) (expTrial 1 2 (by decide) 0))
+      (List.ofFn x)).law ys * g ys) =
+      (1/2 : ℝ≥0∞)^n * ∑ b : Fin n → Bool, g (List.ofFn (fun i => (x i,b i))) := by
+  classical
+  let P := traverse (fun a => map (fun t => (a,t)) (expTrial 1 2 (by decide) 0)) (List.ofFn x)
+  let e (b : Fin n → Bool) := List.ofFn (fun i => (x i,b i))
+  have hi : Function.Injective e := by
+    intro b c h
+    funext i
+    have h' := congrArg (fun l : List (Rat × Bool) => l[ i.val ]?) h
+    simpa [e] using h'
+  have hout (ys : List (Rat × Bool)) (hy : ys ∉ Set.range e) : P.law ys = 0 := by
+    by_cases hl : ys.length = n
+    · let y : Fin n → Rat × Bool := fun i => ys.get (Fin.cast hl.symm i)
+      have he : ys = List.ofFn y := by
+        simpa only [List.ofFn_get] using (List.ofFn_congr hl (fun i => ys.get i))
+      rw [he]
+      change P.law (List.ofFn (fun i => ((y i).1,(y i).2))) = 0
+      have hn : (fun i => (y i).1) ≠ x := by
+        intro h
+        apply hy
+        refine ⟨fun i => (y i).2,?_⟩
+        rw [he]
+        unfold e
+        congr 1
+        funext i
+        exact Prod.ext (congrFun h i).symm rfl
+      exact (simplexSignPairs_law x (fun i => (y i).1) (fun i => (y i).2)).trans
+        (ite_eq_right hn)
+    · exact simplexSignPairs_length_zero _ _ (by simpa [eq_comm] using hl)
+  have heq : (∑' ys, P.law ys * g ys) = ∑' b : Fin n → Bool, P.law (e b) * g (e b) := by
+    symm
+    refine hi.tsum_eq (f := fun ys => P.law ys * g ys) ?_
+    intro ys hy
+    by_contra hn
+    exact hy (show P.law ys * g ys = 0 by rw [hout ys hn,zero_mul])
+  rw [heq,tsum_fintype,Finset.mul_sum]
+  apply Finset.sum_congr rfl
+  intro b _
+  rw [show P.law (e b) = (1/2 : ℝ≥0∞)^n by
+    simpa [P,e] using simplexSignPairs_law x x b]
+
+/-- Complete executable uniform-ball observation law. The radius is kept
+    in the observation so the remaining geometric scaling is independent
+    of the rounding implementation. -/
+theorem simplexBallReleaseFast_integral {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (hr : radius ≠ 0) (x : Fin (n+1) → Rat)
+    (observe : List ℝ → ℝ≥0∞)
+    (hf : Measurable (fun v : Fin (n+1) → ℝ =>
+      observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(radius : ℝ)*v i))))) :
+    (∑' z : List (Model fmt.val),
+      (simplexBallReleaseFast fmt radius (List.ofFn x)).law z * observe (z.map Model.toReal)) =
+      ((1/2 : ℝ≥0∞)^(n+1) * (Fintype.card (Equiv.Perm (Fin (n+1))) : ℝ≥0∞)) *
+        ∫⁻ v, (simplexBallOpen n).indicator (fun v =>
+          observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(radius : ℝ)*v i)))) v := by
+  classical
+  let f (v : Fin (n+1) → ℝ) :=
+    observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(radius : ℝ)*v i)))
+  let g (ys : List (Rat × Bool)) :=
+    ∑' z : List (Model fmt.val) × List UniformPrefix,
+      (simplexRoundRetained fmt radius ys (List.replicate ys.length UniformPrefix.empty)).law z *
+        observe (z.1.map Model.toReal)
+  have hsign (b : Fin (n+1) → Bool) :
+      g (List.ofFn (fun i => (x i,b i))) =
+        (Fintype.card (Equiv.Perm (Fin (n+1))) : ℝ≥0∞) *
+          ∫⁻ v, (simplexOpen n).indicator (fun v => f (simplexSign b v)) v := by
+    have he (v : Fin (n+1) → ℝ) :
+        observe (List.ofFn (fun i => releaseReal fmt
+          ((x i : ℝ)+(simplexSignedScale radius (x i,b i) : ℝ)*v i))) =
+          f (simplexSign b v) := by
+      unfold f
+      congr 1
+      congr 1
+      funext i
+      cases h : b i <;> simp [simplexSignedScale,simplexSign,h]
+    have hm : Measurable (fun v : Fin (n+1) → ℝ =>
+        observe (List.ofFn (fun i => releaseReal fmt
+          ((x i : ℝ)+(simplexSignedScale radius (x i,b i) : ℝ)*v i)))) := by
+      simp_rw [he]
+      exact hf.comp (simplexSign_measurePreserving b).measurable
+    have h := simplexRoundRetained_integral fmt radius hr (fun i => (x i,b i)) observe hm
+    simp only [g,List.length_ofFn] at ⊢
+    simpa only [he] using h
+  unfold simplexBallReleaseFast
+  simp only [law_bind,← ENNReal.tsum_mul_right]
+  rw [tsum_comm]
+  simp_rw [mul_assoc,ENNReal.tsum_mul_left]
+  have hg (ys : List (Rat × Bool)) :
+      (∑' z : List (Model fmt.val),
+        (map Prod.fst (simplexRoundRetained fmt radius ys
+          (List.replicate ys.length UniformPrefix.empty))).law z * observe (z.map Model.toReal)) =
+        g ys :=
+    simplex_project_observation _ _
+  simp_rw [hg]
+  rw [simplex_sign_expectation x g]
+  simp_rw [hsign]
+  rw [← Finset.mul_sum,simplex_signed_integral f hf]
+
+/-- Scaling the unit ball by a positive radius multiplies volume by
+    radius to the dimension. No explicit formula for the ball's volume
+    is needed by the privacy comparison. -/
+theorem simplexScale_integral {n : Nat} (R : ℝ) (hR : 0 < R)
+    (f : (Fin n → ℝ) → ℝ≥0∞) (hf : Measurable f) :
+    (∫⁻ v : Fin n → ℝ, f (fun i => R*v i)) =
+      ENNReal.ofReal (R^n)⁻¹ * ∫⁻ u, f u := by
+  let M : Matrix (Fin n) (Fin n) ℝ := Matrix.diagonal (fun _ => R)
+  have he : (Matrix.toLin' M : (Fin n → ℝ) → (Fin n → ℝ)) = fun v i => R*v i := by
+    funext v i
+    rw [Matrix.toLin'_apply',Matrix.mulVecLin_apply,Matrix.mulVec,dotProduct]
+    simp only [M,Matrix.diagonal_apply]
+    rw [Finset.sum_eq_single i]
+    · simp
+    · intro j _ hj
+      simp [Ne.symm hj]
+    · simp
+  have hd : M.det = R^n := by simp [M,Matrix.det_diagonal]
+  have hn : M.det ≠ 0 := by rw [hd]; positivity
+  have heq : (fun v : Fin n → ℝ => f (fun i => R*v i)) = fun v => f (Matrix.toLin' M v) := by
+    funext v
+    rw [congrFun he v]
+  rw [heq,← lintegral_map hf (LinearMap.continuous_on_pi _).measurable,
+    Real.map_matrix_volume_pi_eq_smul_volume_pi hn,hd,abs_of_pos (inv_pos.mpr (pow_pos hR _)),
+    lintegral_smul_measure]
+  rfl
+
+def simplexBallRadius (n : Nat) (R : ℝ) : Set (Fin (n+1) → ℝ) :=
+  {u | (∑ i, |u i|) < R}
+
+theorem simplexBallRadius_measurable (n : Nat) (R : ℝ) :
+    MeasurableSet (simplexBallRadius n R) :=
+  measurableSet_lt (Finset.measurable_fun_sum _ (fun i _ =>
+    continuous_abs.measurable.comp (measurable_pi_apply i))) measurable_const
+
+theorem simplexBall_scale {n : Nat} (R : ℝ) (hR : 0 < R)
+    (f : (Fin (n+1) → ℝ) → ℝ≥0∞) (hf : Measurable f) :
+    (∫⁻ v, (simplexBallOpen n).indicator (fun v => f (fun i => R*v i)) v) =
+      ENNReal.ofReal (R^(n+1))⁻¹ * ∫⁻ u, (simplexBallRadius n R).indicator f u := by
+  rw [← simplexScale_integral R hR _ (hf.indicator (simplexBallRadius_measurable n R))]
+  apply lintegral_congr
+  intro v
+  have he : (fun i => R*v i) ∈ simplexBallRadius n R ↔ v ∈ simplexBallOpen n := by
+    change (∑ i, |R*v i|) < R ↔ (∑ i, |v i|) < 1
+    simp_rw [abs_mul,abs_of_pos hR,← Finset.mul_sum]
+    constructor
+    · intro h
+      by_contra hn
+      have hh := mul_le_mul_of_nonneg_left (le_of_not_gt hn) hR.le
+      linarith
+    · intro h
+      have hh := mul_lt_mul_of_pos_left h hR
+      linarith
+  by_cases hv : v ∈ simplexBallOpen n
+  · rw [Set.indicator_of_mem hv,Set.indicator_of_mem (he.mpr hv)]
+  · rw [Set.indicator_of_notMem hv,Set.indicator_of_notMem (fun h => hv (he.mp h))]
+
+/-- The geometric inclusion underlying the conditional L1 privacy bound.
+    The same lemma is valid for any nonnegative measurable observation,
+    including arbitrary rounding or deterministic coordinates. -/
+theorem simplexBall_translate {n : Nat} (R S : ℝ) (v : Fin (n+1) → ℝ)
+    (hv : ∑ i, |v i| ≤ S-R)
+    (f : (Fin (n+1) → ℝ) → ℝ≥0∞) (hf : Measurable f) :
+    (∫⁻ u, (simplexBallRadius n R).indicator (fun u => f (u+v)) u) ≤
+      ∫⁻ u, (simplexBallRadius n S).indicator f u := by
+  have hp : MeasurePreserving (fun u : Fin (n+1) → ℝ => u+v) volume volume :=
+    volume_preserving_pi (fun i => measurePreserving_add_right volume (v i))
+  rw [← hp.lintegral_comp (hf.indicator (simplexBallRadius_measurable n S))]
+  apply lintegral_mono
+  intro u
+  change (simplexBallRadius n R).indicator (fun u => f (u+v)) u ≤
+    (simplexBallRadius n S).indicator f (u+v)
+  by_cases hu : u ∈ simplexBallRadius n R
+  · have hsum : ∑ i, |(u+v) i| ≤ (∑ i, |u i|)+(∑ i, |v i|) := by
+      rw [← Finset.sum_add_distrib]
+      exact Finset.sum_le_sum (fun i _ => abs_add_le _ _)
+    have hu' : ∑ i, |u i| < R := hu
+    have hs : u+v ∈ simplexBallRadius n S := by
+      change (∑ i, |(u+v) i|) < S
+      linarith
+    rw [Set.indicator_of_mem hu,Set.indicator_of_mem hs]
+  · rw [Set.indicator_of_notMem hu]
+    exact zero_le
+
+/-- The observation comparison is independent of the representation of
+    the released coordinates. The radial mixture cancels this ratio. -/
+theorem simplexBallReleaseFast_observation_le {n : Nat} (fmt : ReleaseFormat)
+    (R S : Rat) (hR : 0 < R) (hS : 0 < S) (x y : Fin (n+1) → Rat)
+    (hxy : ∑ i, |(x i : ℝ)-(y i : ℝ)| ≤ (S : ℝ)-(R : ℝ))
+    (observe : List ℝ → ℝ≥0∞)
+    (hf : Measurable (fun u : Fin (n+1) → ℝ =>
+      observe (List.ofFn (fun i => releaseReal fmt ((y i : ℝ)+u i))))) :
+    (∑' z : List (Model fmt.val),
+      (simplexBallReleaseFast fmt R (List.ofFn x)).law z * observe (z.map Model.toReal)) ≤
+      (ENNReal.ofReal ((S : ℝ)/(R : ℝ)))^(n+1) *
+        (∑' z : List (Model fmt.val),
+          (simplexBallReleaseFast fmt S (List.ofFn y)).law z * observe (z.map Model.toReal)) := by
+  let f (u : Fin (n+1) → ℝ) := observe (List.ofFn (fun i => releaseReal fmt ((y i : ℝ)+u i)))
+  let v : Fin (n+1) → ℝ := fun i => (x i : ℝ)-(y i : ℝ)
+  let C : ℝ≥0∞ := (1/2 : ℝ≥0∞)^(n+1) * (Fintype.card (Equiv.Perm (Fin (n+1))) : ℝ≥0∞)
+  have hR' : 0 < (R : ℝ) := by exact_mod_cast hR
+  have hS' : 0 < (S : ℝ) := by exact_mod_cast hS
+  have hshift (u : Fin (n+1) → ℝ) :
+      observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+u i))) = f (u+v) := by
+    unfold f
+    congr 1
+    congr 1
+    funext i
+    congr 1
+    change (x i : ℝ)+u i = (y i : ℝ)+(u i+((x i : ℝ)-(y i : ℝ)))
+    ring
+  have hmf : Measurable (fun u : Fin (n+1) → ℝ => f (u+v)) :=
+    hf.comp (measurable_id.add measurable_const)
+  have hscale (a : ℝ) : Measurable (fun u : Fin (n+1) → ℝ => fun i => a*u i) :=
+    measurable_pi_iff.mpr (fun i => measurable_const.mul (measurable_pi_apply i))
+  have hx : Measurable (fun u : Fin (n+1) → ℝ =>
+      observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(R : ℝ)*u i)))) := by
+    have he : (fun u : Fin (n+1) → ℝ =>
+        observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(R : ℝ)*u i)))) =
+          fun u => f ((fun i => (R : ℝ)*u i)+v) := by
+      funext u
+      exact hshift _
+    rw [he]
+    exact hmf.comp (hscale _)
+  have hy : Measurable (fun u : Fin (n+1) → ℝ =>
+      observe (List.ofFn (fun i => releaseReal fmt ((y i : ℝ)+(S : ℝ)*u i)))) :=
+    hf.comp (hscale _)
+  rw [simplexBallReleaseFast_integral fmt R hR.ne' x observe hx,
+    simplexBallReleaseFast_integral fmt S hS.ne' y observe hy]
+  change C * (∫⁻ u, (simplexBallOpen n).indicator
+      (fun u => observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(R : ℝ)*u i)))) u) ≤
+    (ENNReal.ofReal ((S : ℝ)/(R : ℝ)))^(n+1) *
+      (C * ∫⁻ u, (simplexBallOpen n).indicator (fun u => f (fun i => (S : ℝ)*u i)) u)
+  have hx' : (fun u : Fin (n+1) → ℝ =>
+      observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(R : ℝ)*u i)))) =
+        fun u => f ((fun i => (R : ℝ)*u i)+v) := by
+    funext u
+    exact hshift _
+  rw [hx',simplexBall_scale (R : ℝ) hR' (fun u => f (u+v)) hmf,
+    simplexBall_scale (S : ℝ) hS' f hf]
+  have hc : ENNReal.ofReal ((R : ℝ)^(n+1))⁻¹ =
+      (ENNReal.ofReal ((S : ℝ)/(R : ℝ)))^(n+1) *
+        ENNReal.ofReal ((S : ℝ)^(n+1))⁻¹ := by
+    rw [← ENNReal.ofReal_pow (div_nonneg hS'.le hR'.le),
+      ← ENNReal.ofReal_mul (by positivity)]
+    congr 1
+    rw [div_pow]
+    field_simp
+  calc
+    _ ≤ C * (ENNReal.ofReal ((R : ℝ)^(n+1))⁻¹ *
+        ∫⁻ u, (simplexBallRadius n (S : ℝ)).indicator f u) :=
+      mul_le_mul' le_rfl (mul_le_mul' le_rfl
+        (simplexBall_translate (R : ℝ) (S : ℝ) v hxy f hf))
+    _ = _ := by rw [hc]; ac_rfl
+
+/-- Every successful rounding decision produces canonical release words. -/
+theorem simplexRoundDecision_range (fmt : ReleaseFormat) (radius : Rat)
+    (xs : List (Rat × Bool)) (ps : List UniformPrefix) (zs : List (Model fmt.val))
+    (h : simplexRoundDecisionFast fmt radius xs ps = some zs) :
+    ∀ z ∈ zs, z ∈ Set.range (roundRelease fmt) := by
+  let f (p : (Rat × Bool) × (Rat × Rat)) :=
+    simplexRoundSpacing fmt p.1.1 (if p.1.2 then -radius else radius) p.2
+  have hf (p : (Rat × Bool) × (Rat × Rat)) (z : Model fmt.val)
+      (hz : f p = some z) : z ∈ Set.range (roundRelease fmt) := by
+    have hinterval (lo hi : Rat) (h : roundReleaseInterval fmt lo hi = some z) :
+        z ∈ Set.range (roundRelease fmt) := by
+      change (if roundRelease fmt lo = roundRelease fmt hi then some (roundRelease fmt lo) else none) = some z at h
+      split at h
+      · exact ⟨lo,Option.some.inj h⟩
+      · contradiction
+    exact hinterval _ _ hz
+  have hm (ws : List ((Rat × Bool) × (Rat × Rat))) (ys : List (Model fmt.val))
+      (hy : ws.mapM f = some ys) : ∀ z ∈ ys, z ∈ Set.range (roundRelease fmt) := by
+    induction ws generalizing ys with
+    | nil =>
+      simp at hy
+      subst ys
+      simp
+    | cons w ws ih =>
+      rw [List.mapM_cons] at hy
+      cases hw : f w with
+      | none => simp [hw] at hy
+      | some a =>
+        cases ht : ws.mapM f with
+        | none => simp [hw,ht] at hy
+        | some as =>
+          have he : a::as = ys := by simpa [hw,ht] using hy
+          subst ys
+          intro z hz
+          rcases List.mem_cons.mp hz with rfl | hz
+          · exact hf w z hw
+          · exact ih as ht z hz
+  exact hm _ _ h
+
+theorem simplexRoundRetained_range (fmt : ReleaseFormat) (radius : Rat)
+    (locations : List (Rat × Bool)) (ps qs : List UniformPrefix)
+    (zs : List (Model fmt.val)) (xs : List Sampling.Byte)
+    (h : (simplexRoundRetained fmt radius locations ps).logical xs = some ((zs,qs),[])) :
+    ∀ z ∈ zs, z ∈ Set.range (roundRelease fmt) := by
+  unfold simplexRoundRetained at h
+  rw [refineUntil_step] at h
+  cases hd : simplexRoundDecisionFast fmt radius locations ps with
+  | some ys =>
+    rw [hd] at h
+    have he : ys = zs := congrArg (fun t => t.1.1) (Option.some.inj h)
+    exact he ▸ simplexRoundDecision_range fmt radius locations ps ys hd
+  | none =>
+    rw [hd,jointPrefixTape_eq] at h
+    cases ht : jointPrefixTape ps xs with
+    | none => simp [ht] at h
+    | some t =>
+      obtain ⟨p,tail⟩ := t
+      have hr : (simplexRoundRetained fmt radius locations p).logical tail = some ((zs,qs),[]) := by
+        simpa [ht,simplexRoundRetained] using h
+      obtain ⟨_,_,hbytes,_⟩ := jointPrefixTape_spec _ _ _ _ ht
+      have hpos : 0 < ps.length := by
+        cases ps with
+        | nil => exact (simplexRoundDecisionFast_empty fmt radius locations hd).elim
+        | cons p ps => simp
+      have hlt : tail.length < xs.length := by omega
+      exact simplexRoundRetained_range fmt radius locations p qs zs tail hr
+termination_by xs.length
+
+theorem simplexBallReleaseFast_outside (fmt : ReleaseFormat) (R : Rat)
+    (xs : List Rat) (zs : List (Model fmt.val))
+    (hz : ¬ ∀ z ∈ zs, z ∈ Set.range (roundRelease fmt)) :
+    (simplexBallReleaseFast fmt R xs).law zs = 0 := by
+  classical
+  unfold simplexBallReleaseFast map
+  simp only [law_bind]
+  apply tsum_eq_zero_iff.mpr
+  intro ys
+  rw [show (∑' q : List (Model fmt.val) × List UniformPrefix,
+      (simplexRoundRetained fmt R ys (List.replicate ys.length UniformPrefix.empty)).law q *
+        (pure q.1).law zs) = 0 by
+    apply tsum_eq_zero_iff.mpr
+    intro q
+    by_cases he : zs = q.1
+    · have hout : (simplexRoundRetained fmt R ys
+          (List.replicate ys.length UniformPrefix.empty)).law q = 0 := by
+        unfold law Sampling.denote
+        apply tsum_eq_zero_iff.mpr
+        intro t
+        exact (hz (he.symm ▸ simplexRoundRetained_range fmt R ys _ q.2 q.1 t.val t.property)).elim
+      rw [hout,zero_mul]
+    · simp [law_pure,he],mul_zero]
+
+/-- Canonical word lists can be recovered from their real observations. -/
+theorem simplexBallReleaseFast_word_observation (fmt : ReleaseFormat) (R : Rat)
+    (xs : List Rat) (zs : List (Model fmt.val))
+    (hz : ∀ z ∈ zs, z ∈ Set.range (roundRelease fmt)) :
+    (∑' q : List (Model fmt.val), (simplexBallReleaseFast fmt R xs).law q *
+      (if q.map Model.toReal = zs.map Model.toReal then 1 else 0)) =
+      (simplexBallReleaseFast fmt R xs).law zs := by
+  classical
+  rw [tsum_eq_single zs]
+  · simp
+  · intro q hq
+    by_cases hs : ∀ z ∈ q, z ∈ Set.range (roundRelease fmt)
+    · have hinj (u v : List (Model fmt.val))
+          (hu : ∀ z ∈ u, z ∈ Set.range (roundRelease fmt))
+          (hv : ∀ z ∈ v, z ∈ Set.range (roundRelease fmt))
+          (he : u.map Model.toReal = v.map Model.toReal) : u = v := by
+        induction u generalizing v with
+        | nil => cases v <;> simp_all
+        | cons a as ih =>
+          cases v with
+          | nil => simp at he
+          | cons b bs =>
+            simp only [List.map_cons,List.cons.injEq] at he
+            have hab := release_range_injOn fmt (hu a (by simp)) (hv b (by simp)) he.1
+            exact congrArg₂ List.cons hab (ih bs (fun z hz' => hu z (by simp [hz']))
+              (fun z hz' => hv z (by simp [hz'])) he.2)
+      have hn : q.map Model.toReal ≠ zs.map Model.toReal := fun he => hq (hinj q zs hs hz he)
+      simp [hn]
+    · rw [simplexBallReleaseFast_outside fmt R xs q hs,zero_mul]
+
+theorem simplexRoundRetained_normalized {n : Nat} (fmt : ReleaseFormat) (R : Rat)
+    (hR : R ≠ 0) (x : Fin (n+1) → Rat × Bool) :
+    (simplexRoundRetained fmt R (List.ofFn x)
+      (List.replicate (n+1) UniformPrefix.empty)).Normalized := by
+  let _ : Countable (Model fmt.val) := Function.Injective.countable Model.toNatBits_injective
+  let ps := List.replicate (n+1) UniformPrefix.empty
+  let a := simplexRoundRetained fmt R (List.ofFn x) ps
+  have hlen (z : List (Model fmt.val) × List UniformPrefix) (hz : z.2.length ≠ n+1) :
+      a.law z = 0 :=
+    jointPrefixShape_law_zero _ (simplexRoundDecisionFast_empty fmt R (List.ofFn x))
+      _ ps (simplex_initialShape _) z (fun h => hz h.1)
+  have hp : ∀ᵐ u : Fin (n+1) → ℝ ∂volume,
+      (∑' z : List (Model fmt.val) × List UniformPrefix,
+        a.law z * jointPrefixDensity z.2 (List.ofFn u) * 1) =
+          jointPrefixDensity ps (List.ofFn u) * 1 := by
+    filter_upwards [simplex_ae_order_exists_unique (n+1),simplex_ae_boundary fmt R hR x] with u hu hb
+    obtain ⟨σ,hσ,_⟩ := hu
+    exact simplexRoundRetained_density fmt R x u σ hσ.monotone (hb σ)
+      ps (simplex_initialShape _) (fun _ => 1)
+  have h := jointPrefix_integral a (n+1) ps (fun _ => 1) (fun _ => 1) hlen hp
+  simp only [mul_one] at h
+  rw [jointPrefixDensity_integral (n+1) ps (by simp [ps])] at h
+  exact h
+
+/-- The singleton observation of an ordered vector is measurable without
+    introducing a measurable-space instance on arbitrary lists of reals. -/
+theorem simplex_list_observation_measurable {n : Nat} (f : Fin n → (Fin n → ℝ) → ℝ)
+    (hf : ∀ i, Measurable (f i)) (zs : List ℝ) :
+    Measurable (fun u : Fin n → ℝ =>
+      if List.ofFn (fun i => f i u) = zs then (1 : ℝ≥0∞) else 0) := by
+  classical
+  by_cases hz : zs.length = n
+  · let z : Fin n → ℝ := fun i => zs.get (Fin.cast hz.symm i)
+    have he : List.ofFn z = zs := by
+      subst n
+      exact List.ofFn_get zs
+    have hset : MeasurableSet {u : Fin n → ℝ | List.ofFn (fun i => f i u) = zs} := by
+      rw [← he]
+      have heq : {u : Fin n → ℝ | List.ofFn (fun i => f i u) = List.ofFn z} =
+          ⋂ i : Fin n, {u | f i u = z i} := by
+        ext u
+        simp only [Set.mem_ofPred_eq,Set.mem_iInter]
+        constructor
+        · intro h i
+          exact congrFun (List.ofFn_injective h) i
+        · intro h
+          exact congrArg List.ofFn (funext h)
+      rw [heq]
+      exact MeasurableSet.iInter (fun i => (hf i) (measurableSet_singleton (z i)))
+    have heq : (fun u : Fin n → ℝ =>
+        if List.ofFn (fun i => f i u) = zs then (1 : ℝ≥0∞) else 0) =
+          {u : Fin n → ℝ | List.ofFn (fun i => f i u) = zs}.indicator (fun _ => 1) := by
+      funext u
+      by_cases hu : List.ofFn (fun i => f i u) = zs
+      · rw [ite_eq_left hu,Set.indicator_of_mem hu]
+      · rw [ite_eq_right hu,Set.indicator_of_notMem hu]
+    rw [heq]
+    exact measurable_const.indicator hset
+  · have he : (fun u : Fin n → ℝ =>
+        if List.ofFn (fun i => f i u) = zs then (1 : ℝ≥0∞) else 0) = fun _ => 0 := by
+      funext u
+      apply ite_eq_right
+      intro h
+      exact hz (by rw [← h,List.length_ofFn])
+    rw [he]
+    exact measurable_const
+
+/-- Conditional privacy for the actual canonical words, not just their
+    real interpretations. Exceptional input encodings are handled later
+    by deterministic postprocessing common to compatible inputs. -/
+theorem simplexBallReleaseFast_point {n : Nat} (fmt : ReleaseFormat)
+    (R S : Rat) (hR : 0 < R) (hS : 0 < S) (x y : Fin (n+1) → Rat)
+    (hxy : ∑ i, |(x i : ℝ)-(y i : ℝ)| ≤ (S : ℝ)-(R : ℝ))
+    (zs : List (Model fmt.val)) :
+    (simplexBallReleaseFast fmt R (List.ofFn x)).law zs ≤
+      (ENNReal.ofReal ((S : ℝ)/(R : ℝ)))^(n+1) *
+        (simplexBallReleaseFast fmt S (List.ofFn y)).law zs := by
+  classical
+  by_cases hz : ∀ z ∈ zs, z ∈ Set.range (roundRelease fmt)
+  · let observe (u : List ℝ) : ℝ≥0∞ := if u = zs.map Model.toReal then 1 else 0
+    have hm : Measurable (fun u : Fin (n+1) → ℝ =>
+        observe (List.ofFn (fun i => releaseReal fmt ((y i : ℝ)+u i)))) :=
+      simplex_list_observation_measurable _ (fun i =>
+        (releaseReal_mono fmt).measurable.comp (measurable_const.add (measurable_pi_apply i))) _
+    have h := simplexBallReleaseFast_observation_le fmt R S hR hS x y hxy observe hm
+    simpa only [observe,simplexBallReleaseFast_word_observation fmt R (List.ofFn x) zs hz,
+      simplexBallReleaseFast_word_observation fmt S (List.ofFn y) zs hz] using h
+  · rw [simplexBallReleaseFast_outside fmt R _ zs hz]
+    exact zero_le
+
+theorem simplexBallReleaseFast_normalized {n : Nat} (fmt : ReleaseFormat) (R : Rat)
+    (hR : R ≠ 0) (x : Fin (n+1) → Rat) :
+    (simplexBallReleaseFast fmt R (List.ofFn x)).Normalized := by
+  let g (ys : List (Rat × Bool)) : ℝ≥0∞ :=
+    ∑' z, (map Prod.fst (simplexRoundRetained fmt R ys
+      (List.replicate ys.length UniformPrefix.empty))).law z
+  change (∑' z, (simplexBallReleaseFast fmt R (List.ofFn x)).law z) = 1
+  unfold simplexBallReleaseFast
+  simp only [law_bind]
+  rw [tsum_comm]
+  simp_rw [ENNReal.tsum_mul_left]
+  change (∑' ys, (traverse (fun a => map (fun b => (a,b)) (expTrial 1 2 (by decide) 0))
+    (List.ofFn x)).law ys * g ys) = 1
+  rw [simplex_sign_expectation x g]
+  have hg (b : Fin (n+1) → Bool) : g (List.ofFn (fun i => (x i,b i))) = 1 := by
+    exact map_normalized _ _ (by
+      simpa only [List.length_ofFn] using
+        simplexRoundRetained_normalized fmt R hR (fun i => (x i,b i)))
+  simp_rw [hg]
+  simp only [Finset.sum_const,Finset.card_univ,nsmul_eq_mul,mul_one,Fintype.card_fun,
+    Fintype.card_bool,Fintype.card_fin,Nat.cast_pow,Nat.cast_ofNat,← mul_pow]
+  have h : (1/2 : ℝ≥0∞)*2 = 1 := ENNReal.div_mul_cancel (by norm_num) (by norm_num)
+  rw [h,one_pow]
+
+/-- Identical deterministic postprocessing preserves a pointwise bound.
+    In particular compatible exceptional coordinates can be overwritten
+    after sampling without any new privacy argument. -/
+theorem simplex_postprocess_point {A B : Type} (p q : Sampler A) (f : A → B)
+    (c : ℝ≥0∞) (h : ∀ a, p.law a ≤ c*q.law a) (z : B) :
+    (map f p).law z ≤ c*(map f q).law z := by
+  unfold map
+  rw [law_bind,law_bind,← ENNReal.tsum_mul_left]
+  apply tsum_le_tsum
+  intro a
+  change p.law a * (pure (f a)).law z ≤ c*(q.law a * (pure (f a)).law z)
+  rw [← mul_assoc]
+  exact mul_le_mul' (h a) le_rfl
 
 end OpenDP.Compact.Sampler

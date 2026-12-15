@@ -16,28 +16,212 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
-def refineBody (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) :
-    Sampler (Sum ((Model fmt.val) × UniformPrefix) UniformPrefix) :=
+/-- Refine a latent cell until an observation is decided, retaining the
+    final cell for the correctness proof. -/
+def refineUntilBody (decideAt : S → Option A) (advance : S → Sampler S) (p : S) :
+    Sampler (Sum (A × S) S) :=
   match decideAt p with
   | some r => pure (.inl (r,p))
-  | none => map Sum.inr p.refine
+  | none => map Sum.inr (advance p)
 
-theorem refineProgress (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) : Progress (refineBody fmt decideAt) := by
+theorem refineUntilProgress (decideAt : S → Option A) (advance : S → Sampler S)
+    (consume : ∀ p, decideAt p = none → ∀ c q d,
+      (advance p).run c = some (q,d) → d.view.length < c.view.length) :
+    Progress (refineUntilBody decideAt advance) := by
   intro p c q d h
-  change (refineBody fmt decideAt p).run c = some (.inr q,d) at h
+  change (refineUntilBody decideAt advance p).run c = some (.inr q,d) at h
   cases hd : decideAt p with
-  | some r => simp [refineBody,hd] at h
+  | some r => simp [refineUntilBody,hd] at h
   | none =>
-    simp only [refineBody,hd] at h
-    exact bind_left_consumes p.refine
-      (fun x => pure (Sum.inr x : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix))
-      p.refine_consumes c (.inr q) d h
+    simp only [refineUntilBody,hd] at h
+    exact bind_left_consumes (advance p)
+      (fun x => pure (Sum.inr x : Sum (A × S) S))
+      (consume p hd) c (.inr q) d h
 
-/-- The final prefix is kept internally to express the exact law of
-    stopped refinements. The public release discards it. -/
+def refineUntil (decideAt : S → Option A) (advance : S → Sampler S)
+    (consume : ∀ p, decideAt p = none → ∀ c q d,
+      (advance p).run c = some (q,d) → d.view.length < c.view.length) (p : S) :
+    Sampler (A × S) :=
+  loop (refineUntilBody decideAt advance) (refineUntilProgress decideAt advance consume) p
+
+theorem refineUntil_step (decideAt : S → Option A) (advance : S → Sampler S)
+    (consume : ∀ p, decideAt p = none → ∀ c q d,
+      (advance p).run c = some (q,d) → d.view.length < c.view.length)
+    (p : S) (xs : List Byte) :
+    (refineUntil decideAt advance consume p).logical xs =
+      match decideAt p with
+      | some r => some ((r,p),xs)
+      | none => (advance p).logical xs >>= fun (q,tail) =>
+          (refineUntil decideAt advance consume q).logical tail := by
+  let next : Sum (A × S) S → Sampler (A × S) := fun
+    | .inl v => pure v
+    | .inr q => refineUntil decideAt advance consume q
+  have he : (refineUntil decideAt advance consume p).logical =
+      ((refineUntilBody decideAt advance p).bind next).logical := by
+    funext tape
+    unfold logical
+    rw [run_bind]
+    change viewResult (loopRun (refineUntilBody decideAt advance)
+      (refineUntilProgress decideAt advance consume) p (cursor tape)) = _
+    rw [loopRun_eq]
+    cases hr : (refineUntilBody decideAt advance p).run (cursor tape) with
+    | none => rfl
+    | some t =>
+      obtain ⟨z,d⟩ := t
+      cases z <;> rfl
+  have hpure {B : Type} (b : B) (tape : List Byte) :
+      (pure b).logical tape = some (b,tape) := by
+    change some (b,(cursor tape).view) = _
+    rw [view_cursor]
+  rw [he,logical_bind]
+  cases hd : decideAt p with
+  | some r =>
+    rw [show refineUntilBody decideAt advance p = pure (.inl (r,p)) by
+      simp [refineUntilBody,hd]]
+    change ((pure (.inl (r,p)) : Sampler (Sum (A × S) S)).logical xs >>= fun (z,tail) =>
+      (next z).logical tail) = _
+    rw [hpure]
+    exact hpure _ _
+  | none =>
+    rw [show refineUntilBody decideAt advance p = map Sum.inr (advance p) by
+      simp [refineUntilBody,hd]]
+    simp only [map,logical_bind]
+    change (((advance p).logical xs >>= fun (q,tail) =>
+      (pure (Sum.inr q : Sum (A × S) S)).logical tail) >>= fun (z,tail) =>
+        (next z).logical tail) = _
+    cases h : (advance p).logical xs with
+    | none => rfl
+    | some t =>
+      obtain ⟨q,tail⟩ := t
+      change ((pure (Sum.inr q : Sum (A × S) S)).logical tail >>= fun (z,rest) =>
+        (next z).logical rest) = _
+      rw [hpure]
+      rfl
+
+/-- Compatible stopped traces inherit compatibility and the exact total
+    increase in revealed digits from a single refinement round. -/
+theorem refineUntil_trace (decideAt : S → Option A) (advance : S → Sampler S)
+    (consume : ∀ p, decideAt p = none → ∀ c q d,
+      (advance p).run c = some (q,d) → d.view.length < c.view.length)
+    (contains : S → Prop) (depth : S → Nat)
+    (step : ∀ p q xs tail, decideAt p = none →
+      (advance p).logical xs = some (q,tail) → contains q →
+      contains p ∧ depth q + tail.length = depth p + xs.length ∧ tail.length < xs.length)
+    (p q : S) (xs : List Byte) (r : A)
+    (hr : (refineUntil decideAt advance consume p).logical xs = some ((r,q),[]))
+    (hq : contains q) :
+    contains p ∧ depth q = depth p + xs.length ∧ decideAt q = some r := by
+  rw [refineUntil_step] at hr
+  cases hd : decideAt p with
+  | some a =>
+    rw [hd] at hr
+    have he := Option.some.inj hr
+    have ha : a = r := congrArg (fun z => z.1.1) he
+    have hp : p = q := congrArg (fun z => z.1.2) he
+    have hx : xs = [] := congrArg Prod.snd he
+    subst q
+    subst xs
+    subst a
+    exact ⟨hq,by simp,hd⟩
+  | none =>
+    rw [hd] at hr
+    cases ht : (advance p).logical xs with
+    | none => simp [ht] at hr
+    | some v =>
+      obtain ⟨t,tail⟩ := v
+      have hrun : (refineUntil decideAt advance consume t).logical tail = some ((r,q),[]) := by
+        simpa [ht] using hr
+      -- Progress is needed before the recursive call, independently of compatibility.
+      have hlt : tail.length < xs.length := by
+        unfold logical at ht
+        cases hh : (advance p).run (cursor xs) with
+        | none => simp [hh,viewResult] at ht
+        | some v =>
+          obtain ⟨a,d⟩ := v
+          have htail : d.view = tail := congrArg Prod.snd (Option.some.inj
+            (show some (a,d.view) = some (t,tail) by simpa [hh,viewResult] using ht))
+          rw [← htail,← view_cursor xs]
+          exact consume p hd _ _ _ hh
+      obtain ⟨htc,hdep,hdec⟩ := refineUntil_trace decideAt advance consume contains depth step
+        t q tail r hrun hq
+      obtain ⟨hp,hs,_⟩ := step p t xs tail hd ht htc
+      exact ⟨hp,by omega,hdec⟩
+termination_by xs.length
+
+/-- A compatible round is unique, so two compatible stopped traces
+    reveal the same bytes. -/
+theorem refineUntil_trace_unique (decideAt : S → Option A) (advance : S → Sampler S)
+    (consume : ∀ p, decideAt p = none → ∀ c q d,
+      (advance p).run c = some (q,d) → d.view.length < c.view.length)
+    (contains : S → Prop) (depth : S → Nat)
+    (step : ∀ p q xs tail, decideAt p = none →
+      (advance p).logical xs = some (q,tail) → contains q →
+      contains p ∧ depth q + tail.length = depth p + xs.length ∧ tail.length < xs.length)
+    (unique : ∀ p t u xs ys tail rest,
+      (advance p).logical xs = some (t,tail) →
+      (advance p).logical ys = some (u,rest) → contains t → contains u →
+      t = u ∧ ∃ used, xs = used ++ tail ∧ ys = used ++ rest)
+    (p q q' : S) (xs ys : List Byte) (r r' : A)
+    (hx : (refineUntil decideAt advance consume p).logical xs = some ((r,q),[]))
+    (hy : (refineUntil decideAt advance consume p).logical ys = some ((r',q'),[]))
+    (hq : contains q) (hq' : contains q') : xs = ys := by
+  rw [refineUntil_step] at hx hy
+  cases hd : decideAt p with
+  | some a =>
+    rw [hd] at hx hy
+    exact (congrArg Prod.snd (Option.some.inj hx)).trans
+      (congrArg Prod.snd (Option.some.inj hy)).symm
+  | none =>
+    rw [hd] at hx hy
+    cases ht : (advance p).logical xs with
+    | none => simp [ht] at hx
+    | some v =>
+      obtain ⟨t,tail⟩ := v
+      have hrun : (refineUntil decideAt advance consume t).logical tail = some ((r,q),[]) := by
+        simpa [ht] using hx
+      cases hu : (advance p).logical ys with
+      | none => simp [hu] at hy
+      | some v' =>
+        obtain ⟨u,rest⟩ := v'
+        have hrun' : (refineUntil decideAt advance consume u).logical rest = some ((r',q'),[]) := by
+          simpa [hu] using hy
+        have htc := (refineUntil_trace decideAt advance consume contains depth step t q tail r hrun hq).1
+        have huc := (refineUntil_trace decideAt advance consume contains depth step u q' rest r' hrun' hq').1
+        have hlt := (step p t xs tail hd ht htc).2.2
+        obtain ⟨rfl,used,he,he'⟩ := unique p t u xs ys tail rest ht hu htc huc
+        have hh := refineUntil_trace_unique decideAt advance consume contains depth step unique
+          t q q' tail rest r r' hrun hrun' hq hq'
+        rw [he,he',hh]
+termination_by xs.length
+
+/-- A compatible latent cell has a finite stopped trace whenever each
+    continuing refinement reduces a natural-valued bound on the remaining
+    rounds. The bound is proof-only and need not be computable by the sampler. -/
+theorem refineUntil_trace_exists (decideAt : S → Option A) (advance : S → Sampler S)
+    (consume : ∀ p, decideAt p = none → ∀ c q d,
+      (advance p).run c = some (q,d) → d.view.length < c.view.length)
+    (contains : S → Prop) (rank : S → Nat)
+    (next : ∀ p, contains p → decideAt p = none →
+      ∃ xs q, (advance p).logical xs = some (q,[]) ∧ contains q ∧ rank q < rank p)
+    (p : S) (hp : contains p) :
+    ∃ xs r q, (refineUntil decideAt advance consume p).logical xs =
+      some ((r,q),[]) ∧ contains q := by
+  cases hd : decideAt p with
+  | some r =>
+    exact ⟨[],r,p,by rw [refineUntil_step,hd],hp⟩
+  | none =>
+    obtain ⟨xs,t,ht,htc,hlt⟩ := next p hp hd
+    obtain ⟨ys,r,q,hq,hqc⟩ :=
+      refineUntil_trace_exists decideAt advance consume contains rank next t htc
+    have he := Sampling.trace_extend (advance p).logical_causal
+      (⟨xs,ht⟩ : Sampling.Trace (advance p).logical t) ys
+    exact ⟨xs++ys,r,q,by rw [refineUntil_step,hd,he]; exact hq,hqc⟩
+termination_by rank p
+
+/-- The scalar case advances by revealing one more byte. -/
 def refinePrefix (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) :
     Sampler ((Model fmt.val) × UniformPrefix) :=
-  loop (refineBody fmt decideAt) (refineProgress fmt decideAt) p
+  refineUntil decideAt UniformPrefix.refine (fun q _ => q.refine_consumes) p
 
 theorem refinePrefix_step (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) (xs : List Byte) :
     (refinePrefix fmt decideAt p).logical xs =
@@ -46,55 +230,85 @@ theorem refinePrefix_step (fmt : ReleaseFormat) (decideAt : UniformPrefix → Op
       | none => match xs with
         | a::rest => (refinePrefix fmt decideAt (p.append a)).logical rest
         | _ => none := by
-  let next : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix → Sampler ((Model fmt.val) × UniformPrefix) :=
-    fun
-    | .inl v => pure v
-    | .inr q => refinePrefix fmt decideAt q
-  have he : (refinePrefix fmt decideAt p).logical =
-      ((refineBody fmt decideAt p).bind next).logical := by
-    funext tape
-    unfold logical
-    rw [run_bind]
-    change viewResult (loopRun (refineBody fmt decideAt) (refineProgress fmt decideAt) p
-      (cursor tape)) = viewResult ((refineBody fmt decideAt p).run (cursor tape) >>= fun (z,d) =>
-        (next z).run d)
-    rw [loopRun_eq]
-    cases hr : (refineBody fmt decideAt p).run (cursor tape) with
-    | none => rfl
-    | some r =>
-      obtain ⟨z,d⟩ := r
-      cases z <;> rfl
-  have hpure {A : Type} (a : A) (tape : List Byte) :
-      (pure a).logical tape = some (a,tape) := by
-    change some (a,(cursor tape).view) = _
-    rw [view_cursor]
+  unfold refinePrefix
+  rw [refineUntil_step]
+  cases hd : decideAt p with
+  | some r => rfl
+  | none =>
+    have hbyte : byte.logical = Sampling.readByte := by
+      funext tape
+      unfold logical
+      rw [run_byte,read_refines,view_cursor]
+    simp only [UniformPrefix.refine,map,logical_bind,hbyte]
+    cases xs with
+    | nil => rfl
+    | cons b rest =>
+      change ((pure (p.append b)).logical rest >>= fun (q,tail) =>
+        (refineUntil decideAt UniformPrefix.refine (fun q _ => q.refine_consumes) q).logical tail) = _
+      have hpure : (pure (p.append b)).logical rest = some (p.append b,rest) := by
+        change some (p.append b,(cursor rest).view) = _
+        rw [view_cursor]
+      rw [hpure]
+      rfl
+
+private theorem prefix_refine_logical (p : UniformPrefix) (xs : List Byte) :
+    p.refine.logical xs = match xs with
+      | [] => none
+      | b::rest => some (p.append b,rest) := by
   have hbyte : byte.logical = Sampling.readByte := by
     funext tape
     unfold logical
     rw [run_byte,read_refines,view_cursor]
-  rw [he,logical_bind]
-  cases hd : decideAt p with
-  | some r =>
-    rw [show refineBody fmt decideAt p = pure (.inl (r,p)) by simp [refineBody,hd]]
-    change ((pure (.inl (r,p)) : Sampler (Sum ((Model fmt.val) × UniformPrefix) UniformPrefix)).logical xs >>=
-      fun (z,rest) => (next z).logical rest) = _
-    rw [hpure]
-    exact hpure _ _
-  | none =>
-    rw [show refineBody fmt decideAt p =
-      map Sum.inr (map p.append byte) by simp [refineBody,hd,UniformPrefix.refine]]
-    simp only [map,logical_bind,hbyte]
-    cases xs with
-    | nil => rfl
-    | cons a rest =>
-      change ((pure (p.append a)).logical rest >>= fun (q,tail) =>
-        (pure (Sum.inr q : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix)).logical tail) >>= (fun (z,tail) =>
-          (next z).logical tail) = _
-      rw [hpure]
-      change ((pure (Sum.inr (p.append a) : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix)).logical rest >>=
-        fun (z,tail) => (next z).logical tail) = _
-      rw [hpure]
-      rfl
+  simp only [UniformPrefix.refine,map,logical_bind,hbyte]
+  cases xs with
+  | nil => rfl
+  | cons b rest =>
+    change (pure (p.append b)).logical rest = _
+    change some (p.append b,(cursor rest).view) = _
+    rw [view_cursor]
+
+private theorem prefix_refine_compatible (w : ℝ) (p q : UniformPrefix)
+    (xs tail : List Byte) (h : p.refine.logical xs = some (q,tail))
+    (hq : q.contains w) :
+    p.contains w ∧ q.length + tail.length = p.length + xs.length ∧ tail.length < xs.length := by
+  rw [prefix_refine_logical] at h
+  cases xs with
+  | nil => contradiction
+  | cons b rest =>
+    have he := Option.some.inj h
+    have hq' : p.append b = q := congrArg Prod.fst he
+    have ht : rest = tail := congrArg Prod.snd he
+    subst q
+    subst tail
+    exact ⟨p.parent_contains b w hq,by simp [UniformPrefix.append]; omega,by simp⟩
+
+private theorem prefix_refine_unique (w : ℝ) (p q q' : UniformPrefix)
+    (xs ys tail rest : List Byte)
+    (hx : p.refine.logical xs = some (q,tail))
+    (hy : p.refine.logical ys = some (q',rest))
+    (hq : q.contains w) (hq' : q'.contains w) :
+    q = q' ∧ ∃ used, xs = used ++ tail ∧ ys = used ++ rest := by
+  rw [prefix_refine_logical] at hx hy
+  cases xs with
+  | nil => contradiction
+  | cons b bs =>
+    cases ys with
+    | nil => contradiction
+    | cons c cs =>
+      have he := Option.some.inj hx
+      have he' := Option.some.inj hy
+      have hq₁ : p.append b = q := congrArg Prod.fst he
+      have hq₂ : p.append c = q' := congrArg Prod.fst he'
+      have ht : bs = tail := congrArg Prod.snd he
+      have ht' : cs = rest := congrArg Prod.snd he'
+      subst q
+      subst q'
+      subst tail
+      subst rest
+      obtain ⟨d,_,hu⟩ := p.unique_child w (p.parent_contains b w hq)
+      have hbc := (hu b hq).trans (hu c hq').symm
+      subst c
+      exact ⟨rfl,[b],rfl,rfl⟩
 
 /-- Every compatible successful trace produces the reference rounding
     and reads exactly the additional uniform digits. -/
@@ -105,81 +319,41 @@ theorem refinePrefix_trace (fmt : ReleaseFormat) (decideAt : UniformPrefix → O
     (hw : q.contains w) :
     p.contains w ∧ Model.toReal r = target w ∧
       p.length+xs.length = q.length := by
-  cases hd : decideAt p with
-  | some a =>
-    rw [refinePrefix_step,hd] at hr
-    have he := Option.some.inj hr
-    have ha : a = r := congrArg (fun z => z.1.1) he
-    have hq : p = q := congrArg (fun z => z.1.2) he
-    have hxs : xs = [] := congrArg Prod.snd he
-    subst q
-    subst a
-    subst xs
-    exact ⟨hw,sound p w r hw hd,by simp⟩
-  | none =>
-    rw [refinePrefix_step,hd] at hr
-    cases xs with
-    | nil => contradiction
-    | cons b rest =>
-      obtain ⟨hp,hr',hlen⟩ := refinePrefix_trace fmt decideAt target sound (p.append b) q rest r w hr hw
-      refine ⟨p.parent_contains b w hp,hr',?_⟩
-      simp only [UniformPrefix.append,List.length_cons] at hlen ⊢
-      omega
-termination_by xs.length
+  obtain ⟨hp,hdepth,hdec⟩ := refineUntil_trace decideAt UniformPrefix.refine
+    (fun p _ => p.refine_consumes) (fun p => p.contains w) UniformPrefix.length
+    (fun p q xs tail _ => prefix_refine_compatible w p q xs tail) p q xs r hr hw
+  exact ⟨hp,sound q w r hw hdec,hdepth.symm⟩
 
 theorem refinePrefix_trace_exists (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) (w : ℝ)
     (hp : p.contains w) (eventual : ∃ n : Nat, ∀ p : UniformPrefix, p.contains w → n ≤ p.length → decideAt p ≠ none) :
     ∃ (xs : List Byte) (r : (Model fmt.val)) (q : UniformPrefix),
       (refinePrefix fmt decideAt p).logical xs = some ((r,q),[]) ∧ q.contains w := by
   obtain ⟨n,hn⟩ := eventual
-  have hb (fuel : Nat) (p : UniformPrefix) (hp : p.contains w)
-      (hlen : n ≤ p.length+fuel) :
-      ∃ (xs : List Byte) (r : (Model fmt.val)) (q : UniformPrefix),
-        (refinePrefix fmt decideAt p).logical xs = some ((r,q),[]) ∧ q.contains w := by
-    induction fuel generalizing p with
-    | zero =>
-      cases hd : decideAt p with
-      | none => exact (hn p hp (by simpa using hlen) hd).elim
-      | some r => exact ⟨[],r,p,by rw [refinePrefix_step,hd],hp⟩
-    | succ fuel ih =>
-      cases hd : decideAt p with
-      | some r => exact ⟨[],r,p,by rw [refinePrefix_step,hd],hp⟩
-      | none =>
-        obtain ⟨b,hb,_⟩ := p.unique_child w hp
-        obtain ⟨xs,r,q,hr,hq⟩ := ih (p.append b) hb
-          (by change n ≤ p.length+1+fuel; omega)
-        exact ⟨b::xs,r,q,by rw [refinePrefix_step,hd]; exact hr,hq⟩
-  exact hb n p hp (by omega)
+  apply refineUntil_trace_exists decideAt UniformPrefix.refine
+    (fun p _ => p.refine_consumes) (fun p => p.contains w)
+    (fun p => n-p.length) ?_ p hp
+  intro q hq hd
+  obtain ⟨b,hb,_⟩ := q.unique_child w hq
+  have hlt : q.length < n := by
+    by_contra h
+    exact hn q hq (by omega) hd
+  refine ⟨[b],q.append b,?_,hb,?_⟩
+  · rw [prefix_refine_logical]
+  · change n-(q.length+1) < n-q.length
+    omega
 
 /-- The unique compatible successful trace follows the digits of the
     same real throughout refinement. -/
 theorem refinePrefix_trace_unique (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
-    (target : ℝ → ℝ) (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w) (p q q' : UniformPrefix)
+    (target : ℝ → ℝ) (_sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w) (p q q' : UniformPrefix)
     (xs ys : List Byte) (r r' : (Model fmt.val)) (w : ℝ)
     (hx : (refinePrefix fmt decideAt p).logical xs = some ((r,q),[]))
     (hy : (refinePrefix fmt decideAt p).logical ys = some ((r',q'),[]))
     (hw : q.contains w) (hw' : q'.contains w) : xs = ys := by
-  cases hd : decideAt p with
-  | some a =>
-    rw [refinePrefix_step,hd] at hx hy
-    exact (congrArg Prod.snd (Option.some.inj hx)).trans
-      (congrArg Prod.snd (Option.some.inj hy)).symm
-  | none =>
-    rw [refinePrefix_step,hd] at hx hy
-    cases xs with
-    | nil => contradiction
-    | cons a rest =>
-      cases ys with
-      | nil => contradiction
-      | cons b rest' =>
-        have ha := (refinePrefix_trace fmt decideAt target sound (p.append a) q rest r w hx hw).1
-        have hb := (refinePrefix_trace fmt decideAt target sound (p.append b) q' rest' r' w hy hw').1
-        obtain ⟨d,_,hu⟩ := p.unique_child w (p.parent_contains a w ha)
-        have he := (hu a ha).trans (hu b hb).symm
-        subst b
-        rw [refinePrefix_trace_unique fmt decideAt target sound (p.append a) q q'
-          rest rest' r r' w hx hy hw hw']
-termination_by xs.length
+  exact refineUntil_trace_unique decideAt UniformPrefix.refine
+    (fun p _ => p.refine_consumes) (fun p => p.contains w) UniformPrefix.length
+    (fun p q xs tail _ => prefix_refine_compatible w p q xs tail)
+    (prefix_refine_unique w) p q q' xs ys r r' hx hy hw hw'
 
 private theorem refinePrefix_trace_weight (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
     (target : ℝ → ℝ) (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w) (p q : UniformPrefix)
