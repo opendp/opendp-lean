@@ -142,81 +142,15 @@ theorem vectorPointBound (p : A → Sampler B) (cost : A → A → ℝ)
         (vectorNoise p y).law z :=
   vectorPointBoundWith p p cost x y h bound z
 
-/-- List output is the disjoint union of the empty list and head/tail pairs. -/
-private def listSplit : List A ≃ Unit ⊕ (A × List A) where
-  toFun
-    | [] => .inl ()
-    | a::as => .inr (a,as)
-  invFun
-    | .inl _ => []
-    | .inr (a,as) => a::as
-  left_inv xs := by cases xs <;> rfl
-  right_inv s := by rcases s with ⟨⟩ | ⟨a,as⟩ <;> rfl
-
-/-- The Rényi moment of independent coordinate releases factors,
-    so coordinate zCDP costs add for any input and output carrier. -/
-theorem vectorZCDPWith (p q : A → Sampler B) (cost : A → A → Rat)
-    (r : List A → List A → Rat) (zero : r [] [] = 0)
-    (add : ∀ a b xs ys, r (a::xs) (b::ys) = cost a b + r xs ys)
-    (x y : List A) (h : x.length = y.length)
-    (bound : ∀ a b, (a,b) ∈ x.zip y → ZCDP.Holds (cost a b) (p a).law (q b).law) :
-    ZCDP.Holds (r x y) (vectorNoise p x).law (vectorNoise q y).law := by
-  classical
-  induction x generalizing y with
-  | nil =>
-    cases y with
-    | nil =>
-      refine ⟨by rw [zero],fun z => ⟨
-        ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
-        ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
-      intro alpha ha
-      simp only [vectorNoise,Sampler.traverse_nil]
-      change (∑' z, (Sampler.pure ([] : List B)).law z ^ alpha *
-          (Sampler.pure ([] : List B)).law z ^ (1-alpha)) ≤ _
-      rw [tsum_eq_single ([] : List B)]
-      · simp [Sampler.law_pure,zero]
-      · intro z hz
-        simp [Sampler.law_pure,hz,ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
-    | cons b ys => simp at h
-  | cons a xs ih =>
-    cases y with
-    | nil => simp at h
-    | cons b ys =>
-      have hlen : xs.length = ys.length := by simpa using h
-      have hc := bound a b (by simp)
-      have hp := ZCDP.product _ _ _ _ _ _ hc
-        (ih ys hlen (fun a b hab => bound a b (List.mem_cons_of_mem _ hab)))
-      have hr := add a b xs ys
-      refine ⟨by rw [hr]; exact hp.1,fun z => ⟨
-        ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
-        ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
-      intro alpha ha
-      let f (z : List B) := (vectorNoise p (a::xs)).law z ^ alpha *
-        (vectorNoise q (b::ys)).law z ^ (1-alpha)
-      change (∑' z, f z) ≤ _
-      have he : (∑' z, f z) =
-          ∑' ab : B × List B, (Law.product (p a).law (vectorNoise p xs).law ab)^alpha *
-            (Law.product (q b).law (vectorNoise q ys).law ab)^(1-alpha) := by
-        rw [← (listSplit.symm : (Unit ⊕ (B × List B)) ≃ List B).tsum_eq f,
-          Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable]
-        change (∑' _ : Unit, f []) + (∑' ab : B × List B, f (ab.1::ab.2)) = _
-        have hz : f [] = 0 := by
-          simp [f,vectorNoise_nil_output,ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
-        rw [hz]
-        simp only [tsum_zero,zero_add]
-        apply tsum_congr
-        rintro ⟨c,cs⟩
-        simp only [f,vectorNoise_cons_output,Law.product]
-      rw [he,hr]
-      exact hp.2.2 alpha ha
-
-theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
-    (r : List A → List A → Rat) (zero : r [] [] = 0)
-    (add : ∀ a b xs ys, r (a::xs) (b::ys) = cost a b + r xs ys)
-    (x y : List A) (h : x.length = y.length)
-    (bound : ∀ a b, (a,b) ∈ x.zip y → ZCDP.Holds (cost a b) (p a).law (p b).law) :
-    ZCDP.Holds (r x y) (vectorNoise p x).law (vectorNoise p y).law :=
-  vectorZCDPWith p p cost r zero add x y h bound
+/-- A head/tail release is the pushforward of the independent product. -/
+theorem vectorNoise_cons_law (p : A → Sampler B) (a : A) (xs : List A) :
+    (vectorNoise p (a::xs)).law =
+      Law.push (Law.product (p a).law (vectorNoise p xs).law)
+        (fun (ab : B × List B) => ab.1::ab.2) := by
+  rw [Sampler.traverse_cons,Sampler.map_law_push]
+  congr 1
+  funext ab
+  exact Sampler.pair_law _ _ ab.1 ab.2
 
 theorem ZCDP.pure_self (a : B) (rho : Rat) (hr : 0 ≤ rho) :
     ZCDP.Holds rho (Sampler.pure a).law (Sampler.pure a).law := by
@@ -236,5 +170,46 @@ theorem ZCDP.pure_self (a : B) (rho : Rat) (hr : 0 ≤ rho) :
     (1 : ℝ) = Real.exp 0 := Real.exp_zero.symm
     _ ≤ Real.exp ((rho : ℝ)*alpha*(alpha-1)) :=
       Real.exp_le_exp.mpr (mul_nonneg (mul_nonneg (by exact_mod_cast hr) (by linarith)) (by linarith))
+
+
+/-- The Rényi moment of independent coordinate releases factors,
+    so coordinate zCDP costs add for any input and output carrier. -/
+theorem vectorZCDPWith (p q : A → Sampler B) (cost : A → A → Rat)
+    (r : List A → List A → Rat) (zero : r [] [] = 0)
+    (add : ∀ a b xs ys, r (a::xs) (b::ys) = cost a b + r xs ys)
+    (x y : List A) (h : x.length = y.length)
+    (bound : ∀ a b, (a,b) ∈ x.zip y → ZCDP.Holds (cost a b) (p a).law (q b).law) :
+    ZCDP.Holds (r x y) (vectorNoise p x).law (vectorNoise q y).law := by
+  classical
+  induction x generalizing y with
+  | nil =>
+    cases y with
+    | nil =>
+      rw [zero,Sampler.traverse_nil,Sampler.traverse_nil]
+      exact ZCDP.pure_self ([] : List B) 0 le_rfl
+    | cons b ys => simp at h
+  | cons a xs ih =>
+    cases y with
+    | nil => simp at h
+    | cons b ys =>
+      have hlen : xs.length = ys.length := by simpa using h
+      have hc := bound a b (by simp)
+      have hp := ZCDP.product _ _ _ _ _ _ hc
+        (ih ys hlen (fun a b hab => bound a b (List.mem_cons_of_mem _ hab)))
+      rw [add,vectorNoise_cons_law,vectorNoise_cons_law]
+      apply ZCDP.push_subprobability _ _ _ _ _ _ hp
+      · simpa only [Law.product,← Sampler.pair_law] using
+          (Sampler.pair (p a) (vectorNoise p xs)).subprobability
+      · simpa only [Law.product,← Sampler.pair_law] using
+          (Sampler.pair (q b) (vectorNoise q ys)).subprobability
+
+theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
+    (r : List A → List A → Rat) (zero : r [] [] = 0)
+    (add : ∀ a b xs ys, r (a::xs) (b::ys) = cost a b + r xs ys)
+    (x y : List A) (h : x.length = y.length)
+    (bound : ∀ a b, (a,b) ∈ x.zip y → ZCDP.Holds (cost a b) (p a).law (p b).law) :
+    ZCDP.Holds (r x y) (vectorNoise p x).law (vectorNoise p y).law :=
+  vectorZCDPWith p p cost r zero add x y h bound
+
 
 end OpenDP

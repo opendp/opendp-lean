@@ -898,44 +898,25 @@ theorem thresholdAlignedMajorized_mixture [DecidableEq C] [Zero C]
       induction ys with
       | nil => simp [exclusiveMagnitudes]
       | cons a ys ih =>
-        let act (a : A) := !shared a && decide (f a ≠ 0)
-        let diff (a : A) := decide (f a ≠ g a)
-        have hex : exclusiveMagnitudes shared f mag (a::ys) =
-            (if act a then mag (f a) :: exclusiveMagnitudes shared f mag ys
-              else exclusiveMagnitudes shared f mag ys) := by
-          unfold exclusiveMagnitudes
-          rw [List.filter_cons]
-          change (List.map _ (if act a then a :: ys.filter act else ys.filter act)) = _
-          cases hh : act a with
-          | false => simp only [Bool.false_eq_true,ite_false]; rfl
-          | true => simp only [ite_true,List.map_cons]; rfl
-        have hdiff : (List.filter diff (a::ys)) =
-            if diff a then a :: ys.filter diff else ys.filter diff := List.filter_cons
-        change (exclusiveMagnitudes shared f mag (a::ys)).length ≤
-          (List.filter diff (a::ys)).length ∧
-          ((exclusiveMagnitudes shared f mag (a::ys)).map cost).sum ≤
-            ((a::ys).map (fun a => cost (dist (f a) (g a)))).sum
-        rw [hex,hdiff,List.map_cons,List.sum_cons]
-        change (exclusiveMagnitudes shared f mag ys).length ≤ (ys.filter diff).length ∧ _ at ih
-        cases ha : act a with
+        unfold exclusiveMagnitudes at ih ⊢
+        simp only [List.filter_cons,List.map_cons,List.sum_cons]
+        cases ha : (!shared a && decide (f a ≠ 0)) with
         | true =>
           obtain ⟨hf,hg⟩ := hactive a ha
-          have he : diff a = true := by
-            unfold diff
-            exact decide_eq_true (by simpa [hg] using hf)
-          rw [he]
-          simp only [ite_true,List.length_cons,List.map_cons,List.sum_cons,hg,hdist0]
-          exact ⟨Nat.succ_le_succ ih.1,add_le_add_right ih.2 _⟩
+          have he : decide (f a ≠ g a) = true := decide_eq_true (by simpa [hg] using hf)
+          simp only [he,ite_true,List.map_cons,List.sum_cons,List.length_cons]
+          refine ⟨Nat.succ_le_succ ih.1,?_⟩
+          rw [hg,hdist0]
+          exact add_le_add_right ih.2 _
         | false =>
           simp only [Bool.false_eq_true,ite_false]
-          have hlen : (exclusiveMagnitudes shared f mag ys).length ≤
-              (if diff a then a :: ys.filter diff else ys.filter diff).length := by
-            cases hh : diff a with
-            | false => simpa only [Bool.false_eq_true,ite_false] using ih.1
+          constructor
+          · cases hdiff : decide (f a ≠ g a) with
+            | false => simpa only [hdiff,Bool.false_eq_true,ite_false] using ih.1
             | true =>
-              simp only [ite_true,List.length_cons]
-              exact ih.1.trans (Nat.le_succ _)
-          exact ⟨hlen,ih.2.trans (by simpa only [zero_add] using add_le_add_left (hcostnonneg (f a) (g a)) _)⟩
+              simpa only [hdiff,ite_true,List.length_cons] using ih.1.trans (Nat.le_succ _)
+          · exact ih.2.trans (by
+              simpa only [zero_add] using add_le_add_left (hcostnonneg (f a) (g a)) _)
     have hb := hlist xs
     obtain ⟨hd0,hd1,hbound⟩ := hslack (exclusiveMagnitudes shared f mag xs)
       hmag (hb.1.trans hcnt) (hb.2.trans hc)
