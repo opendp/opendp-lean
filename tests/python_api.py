@@ -1524,6 +1524,19 @@ assert aliased.output_domain.size == 6 and aliased.map(1) == single.map(1)
 assert lag_views["reverse"](encoded) == [3., 6., 4., 8., 5., 10.]
 assert lag_views["reverse"].adjoint([1, 2, 3, 4, 5, 6]) == [1, 3, 5, 2, 4, 6]
 
+# Total scatter on exactly the occupied support is a linear view of the
+# joint centered release, including its covariance, not a third noisy block.
+centered = {"centered": 0}
+total = {"centered": [0], "view": "total"}
+centered_only, _ = _compile_moment_views(alias_calendar, dp.symmetric_distance(),
+    consumers={"centered": [centered]})
+shared_centered, cv = _compile_moment_views(alias_calendar, dp.symmetric_distance(),
+    consumers={"total": [total], "centered": [centered]})
+assert shared_centered.output_domain.size == centered_only.output_domain.size == 8
+assert shared_centered.map(1) == centered_only.map(1)
+assert cv["total"](shared_centered(alias_data)) == [1., 2., 2., 4.]
+assert cv["total"].adjoint([1, 2, 3, 4]) == [1, 2, 3, 4]*2
+
 # A local row toggle touches at most two lag products, even for long calendars.
 long_calendar = dp.moment_calendar_domain([(1, 1.)], slots=32, groups=2, max_rows=64)
 local_lag = dp.t.make_moments(long_calendar, dp.symmetric_distance(),
