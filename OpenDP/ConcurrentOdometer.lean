@@ -355,7 +355,7 @@ theorem concurrent_odometer_weightedRenyi (child : I → Protocol X Q A) (x y : 
   exact concurrent_weightedRenyi_of_charge child x y alpha ha cost weight (fun _ => 1)
     (fun (_ : Unit) (_ : I) => some ()) () (fun _ => True) trivial (fun _ _ => le_rfl)
     (fun _ i _ _ _ => ⟨trivial,by simpa only [mul_one] using hw i⟩)
-    hcost (concurrentRealizedFactor weight)
+    (fun i _ => hcost i) (concurrentRealizedFactor weight)
     (fun h r hs hr => by
       cases r
       exact concurrentSpawnHistory_product weight h hs hr) analyst n
@@ -372,7 +372,7 @@ theorem concurrent_odometer_pureDP (child : I → Protocol X Q A) (x y : X)
       concurrentRealizedFactor cost out *
       (concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view y analyst n out := by
   apply concurrent_view_ratio child x y cost (fun (_ : Unit) (_ : I) => some ()) ()
-    hcost analyst n out (concurrentRealizedFactor cost out)
+    (fun i _ => hcost i) analyst n out (concurrentRealizedFactor cost out)
   intro r hs hr
   cases r
   exact (concurrentSpawnHistory_product cost out hs hr).ge
@@ -419,50 +419,10 @@ theorem concurrent_odometer_weightedCost (child : I → Protocol X Q A) (x y : X
     (fun i => ENNReal.ofReal (Real.exp (-scale*(cost i : ℝ)))) hw hcost analyst n
   simpa only [concurrentRealizedFactor_exp] using h
 
-/-- For proofs in a selected measure only, replace measurements lacking
-    a certificate in that measure by a data-independent release.
-    This replacement is never executed by the native filter. -/
-noncomputable def availableChild (child : I → Protocol X Q A)
-    (cost : I → Option C) (fallback : A) (i : I) : Protocol X Q A :=
-  match cost i with
-  | some _ => child i
-  | none => revealProtocol Q (fun (_ : X) => Law.dirac fallback) (fun _ => Law.dirac_probability _)
-
-/-- The proof-only replacement supplies a zero-cost Rényi certificate. -/
-private theorem constant_strongRenyi (Q : Type) (x y : X) (fallback : A)
-    (order : J → ℝ) (reverse : J → Bool) (ha : ∀ j, 1 < order j) :
-    (revealProtocol Q (fun (_ : X) => Law.dirac fallback) (fun _ => Law.dirac_probability _)).StrongMixture x y 0 (IndexedRenyiBound order reverse (fun _ => 1)) := by
-  classical
-  refine revealProtocol_strongRenyi Q _ _ x y 0 order reverse (fun _ => 1) ha ?_ (by decide)
-  refine ⟨le_rfl,by decide,?_⟩
-  simp only [ite_true]
-  intro j
-  rw [tsum_eq_single fallback]
-  · cases reverse j <;> simp [Law.dirac]
-  · intro a hne
-    cases reverse j <;> simp [Law.dirac,hne,ENNReal.zero_rpow_of_pos (by linarith [ha j] : 0 < order j)]
-
-private theorem constant_strongDP (Q : Type) (x y : X) (fallback : A) :
-    (revealProtocol Q (fun (_ : X) => Law.dirac fallback) (fun _ => Law.dirac_probability _)).StrongMixture
-      x y 0 (PureRatioBound 1) := by
-  have h : ApproxDPBound 0 0 (Law.dirac fallback) (Law.dirac fallback) := by
-    intro event
-    simp [slack]
-  simpa using revealProtocol_strongDP Q _ (fun _ => Law.dirac_probability _) x y 0 0
-    le_rfl le_rfl (by decide) h
-
-/-- Costs with total slack cannot be admitted by a finite scalar cap.
-    Discard them only in the proof, together with unavailable certificates. -/
-private def usableScalarCost (cost : I → Option (Rat × Rat)) (i : I) :
-    Option (Rat × Rat) :=
-  match cost i with
-  | none => none
-  | some c => if c.2 < 1 then some c else none
-
-private theorem usableScalarCost_admit (cost : I → Option (Rat × Rat))
+private theorem optionalScalarCharge_sound (cost : I → Option (Rat × Rat))
     (r next : Rat × Rat) (i : I)
     (h : (cost i).bind (scalarBudgetCharge r) = some next) :
-    ∃ c, usableScalarCost cost i = some c ∧ scalarBudgetCharge r c = some next := by
+    ∃ c, cost i = some c ∧ c.2 < 1 ∧ scalarBudgetCharge r c = some next := by
   cases hc : cost i with
   | none => simp [hc] at h
   | some c =>
@@ -472,54 +432,33 @@ private theorem usableScalarCost_admit (cost : I → Option (Rat × Rat))
       split at hn
       next hfit => exact lt_of_le_of_lt hfit.2.2.2.1 hfit.2.2.2.2
       next => contradiction
-    exact ⟨c,by simp [usableScalarCost,hc,hd],hn⟩
-
-private theorem usableScalarCost_sound (cost : I → Option (Rat × Rat))
-    (i : I) (c : Rat × Rat) (h : usableScalarCost cost i = some c) :
-    cost i = some c ∧ c.2 < 1 := by
-  cases hc : cost i with
-  | none => simp [usableScalarCost,hc] at h
-  | some v =>
-    by_cases hv : v.2 < 1
-    · have he : v = c := by simpa [usableScalarCost,hc,hv] using h
-      subst c
-      exact ⟨rfl,hv⟩
-    · simp [usableScalarCost,hc,hv] at h
+    exact ⟨c,rfl,hd,hn⟩
 
 /-- Native scalar admission rejects missing certificates and full-slack
     certificates without executing the child. Only potentially usable
     children need a mechanism-level witness. -/
 theorem concurrent_optionalScalarDPFilter (child : I → Protocol X Q A) (x y : X)
-    (fallback : A) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
+    (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (hcost : ∀ i c, cost i = some c → c.2 < 1 →
       (child i).StrongMixture x y c.2
         (PureRatioBound (ENNReal.ofReal (Real.exp (c.1 : ℝ))))) :
     (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget).StrongMixture
       x y budget.2 (PureRatioBound (ENNReal.ofReal (Real.exp (budget.1 : ℝ)))) := by
-  let usable := usableScalarCost cost
-  let other := availableChild child usable fallback
   let admit := fun r i => (cost i).bind (scalarBudgetCharge r)
-  refine concurrentProtocol_strongMixture_of_admit child other admit budget ?_ x y _ _ ?_
+  refine concurrent_scalarDPFilter_of_charge child x y
+    (fun i => (cost i).getD (0,0)) budget admit ?_ hb ?_
   · intro r i next h
-    obtain ⟨c,hc,_⟩ := usableScalarCost_admit cost r next i h
-    simp [other,availableChild,usable,hc]
-  refine concurrent_scalarDPFilter_of_charge other x y
-    (fun i => (usable i).getD (0,0)) budget admit ?_ hb ?_
-  · intro r i next h
-    obtain ⟨c,hc,hn⟩ := usableScalarCost_admit cost r next i h
-    simpa [usable,hc] using hn
-  · intro i
-    cases hc : usable i with
-    | none => simpa [other,availableChild,hc] using constant_strongDP Q x y fallback
-    | some c =>
-      have h := usableScalarCost_sound cost i c hc
-      simpa [other,availableChild,hc] using hcost i c h.1 h.2
+    obtain ⟨c,hc,_,hn⟩ := optionalScalarCharge_sound cost r next i h
+    simpa [hc] using hn
+  · rintro i ⟨r,next,h⟩
+    obtain ⟨c,hc,hd,_⟩ := optionalScalarCharge_sound cost r next i h
+    simpa [hc] using hcost i c hc hd
 
 /-- The same admission rule supports all selected Rényi orders and both
     directions simultaneously, including the zCDP specialization. -/
 theorem concurrent_optionalScalarRenyiFilter (child : I → Protocol X Q A) (x y : X)
-    (fallback : A) (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
+    (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
     (ha : ∀ j, 1 < order j) (hw : ∀ j, 0 ≤ weight j)
     (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
@@ -530,30 +469,21 @@ theorem concurrent_optionalScalarRenyiFilter (child : I → Protocol X Q A) (x y
     (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget).StrongMixture
       x y budget.2 (IndexedRenyiBound order reverse
         (fun j => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*weight j)))) := by
-  let usable := usableScalarCost cost
-  let other := availableChild child usable fallback
   let admit := fun r i => (cost i).bind (scalarBudgetCharge r)
-  refine concurrentProtocol_strongMixture_of_admit child other admit budget ?_ x y _ _ ?_
+  refine concurrent_scalarRenyiFilter_of_charge child x y order reverse weight ha hw
+    (fun i => (cost i).getD (0,0)) budget admit ?_ hb ?_
   · intro r i next h
-    obtain ⟨c,hc,_⟩ := usableScalarCost_admit cost r next i h
-    simp [other,availableChild,usable,hc]
-  refine concurrent_scalarRenyiFilter_of_charge other x y order reverse weight ha hw
-    (fun i => (usable i).getD (0,0)) budget admit ?_ hb ?_
-  · intro r i next h
-    obtain ⟨c,hc,hn⟩ := usableScalarCost_admit cost r next i h
-    simpa [usable,hc] using hn
-  · intro i
-    cases hc : usable i with
-    | none => simpa [other,availableChild,hc] using constant_strongRenyi Q x y fallback order reverse ha
-    | some c =>
-      have h := usableScalarCost_sound cost i c hc
-      simpa [other,availableChild,hc] using hcost i c h.1 h.2
+    obtain ⟨c,hc,_,hn⟩ := optionalScalarCharge_sound cost r next i h
+    simpa [hc] using hn
+  · rintro i ⟨r,next,h⟩
+    obtain ⟨c,hc,hd,_⟩ := optionalScalarCharge_sound cost r next i h
+    simpa [hc] using hcost i c hc hd
 
 /-- The optional scalar costs are exactly the original accountant's
     finite-report condition. Unsupported paths may still be executed;
     their probability is sent to the censored outcome. -/
 theorem concurrent_optionalOdometerRenyi (child : I → Protocol X Q A) (x y : X)
-    (fallback : A) (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
+    (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
     (ha : ∀ j, 1 < order j) (hw : ∀ j, 0 ≤ weight j)
     (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
     (hc : ∀ i c, cost i = some c → 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1)
@@ -577,7 +507,7 @@ theorem concurrent_optionalOdometerRenyi (child : I → Protocol X Q A) (x y : X
   refine concurrent_odometer_mixture_of_filter child
     (fun r i => (cost i).bind (scalarBudgetCharge r)) budget x y budget.2
     (IndexedRenyiBound order reverse (fun j => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*weight j)))) _
-    (concurrent_optionalScalarRenyiFilter child x y fallback order reverse weight ha hw cost budget hb
+    (concurrent_optionalScalarRenyiFilter child x y order reverse weight ha hw cost budget hb
       (fun i c hi _ => hcost i c hi)) analyst n event ?_ ?_
   · intro out he
     obtain ⟨hav,⟨hs,hhs⟩,he',hd⟩ := hevent out he
@@ -587,7 +517,7 @@ theorem concurrent_optionalOdometerRenyi (child : I → Protocol X Q A) (x y : X
     exact IndexedRenyiBound.push order reverse _ ha p q hp hq hh _
 
 theorem concurrent_optionalOdometerDP (child : I → Protocol X Q A) (x y : X)
-    (fallback : A) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
+    (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
     (hc : ∀ i c, cost i = some c → 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1)
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (hcost : ∀ i c, cost i = some c → (child i).StrongMixture x y c.2
@@ -608,7 +538,7 @@ theorem concurrent_optionalOdometerDP (child : I → Protocol X Q A) (x y : X)
   refine concurrent_odometer_mixture_of_filter child
     (fun r i => (cost i).bind (scalarBudgetCharge r)) budget x y budget.2
     (PureRatioBound (ENNReal.ofReal (Real.exp (budget.1 : ℝ)))) _
-    (concurrent_optionalScalarDPFilter child x y fallback cost budget hb
+    (concurrent_optionalScalarDPFilter child x y cost budget hb
       (fun i c hi _ => hcost i c hi)) analyst n event ?_ ?_
   · intro out he
     obtain ⟨hav,⟨hs,hhs⟩,he',hd⟩ := hevent out he
@@ -708,82 +638,34 @@ theorem concurrentReplay_reportLedger (admit : R → I → Option R) (initial r 
   rw [concurrentReplay_ledger admit initial r ledger h hs hr]
   simp [reportBudgetLedger]
 
-/-- Only a table fitting the public cap can occur in an admitted RDP child. The
-    substitution is for the mathematical proof; the admission rule remains
-    exactly the original two-direction accountant transition. -/
-private def usableRenyiTable (orders : Array Numerics.Binary64)
-    (caps : Vector Rat orders.size) (delta : Rat)
-    (g : PrivacyGuarantee) (reverse : Bool) : Option (RenyiTable orders) :=
-  match (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders with
-  | none => none
-  | some t => if t.fits caps delta then some t else none
-
-private theorem usableRenyiTable_of_admit {orders : Array Numerics.Binary64}
-    (caps : Vector Rat orders.size) (delta : Rat) (s next : MultiDPAccountant orders)
-    (g : PrivacyGuarantee) (reverse : Bool)
-    (h : s.addRDPWithin g caps delta = some next) :
-    ∃ t, usableRenyiTable orders caps delta g reverse = some t ∧
-      (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders = some t := by
-  obtain ⟨spent,t,out,_,ht,hadd,_⟩ := s.addRDPWithin_step next g caps delta h reverse
-  have hfit := (spent.addWithin_sound t out caps delta hadd).2.1
-  exact ⟨t,by simp [usableRenyiTable,ht,hfit],ht⟩
-
 /-- The optional-table closure requires no certificate for a child that
     the accountant cannot admit. Both directions are still charged
     together by the original transition. -/
 theorem concurrent_optionalAccountantRenyiFilter {orders : Array Numerics.Binary64}
     (caps : Vector Rat orders.size) (delta : Rat) (hd0 : 0 ≤ delta) (hd : delta < 1)
- (child : I → Protocol X Q A) (x y : X)
-    (fallback : A) (reverse : Bool) (guarantee : I → PrivacyGuarantee)
-    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
-      t.fits caps delta = true)
+    (child : I → Protocol X Q A) (x y : X)
+    (reverse : Bool) (guarantee : I → PrivacyGuarantee)
+    (hinit : (RenyiTable.zero orders).fits caps delta = true)
     (hcost : ∀ i t, (if reverse then (guarantee i).withPureZCDP.reverse
       else (guarantee i).withPureZCDP.forward).mixtureTable orders = some t → t.fits caps delta = true →
       (child i).StrongMixture x y t.delta
         (GridRenyiBound orders (fun j => Model.toReal t.values[j.val]))) :
     (concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
-      (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
+      (RDPFilterState.zero orders)).StrongMixture x y delta
       (GridRenyiBound orders (fun j => (caps[j.val] : ℝ))) := by
-  let usable := fun i => usableRenyiTable orders caps delta (guarantee i) reverse
-  let zero : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
-  let other := availableChild child usable fallback
-  let admit := fun (s : MultiDPAccountant orders) i => s.addRDPWithin (guarantee i) caps delta
-  refine concurrentProtocol_strongMixture_of_admit child other admit _ ?_ x y _ _ ?_
+  let table := fun i => (if reverse then (guarantee i).withPureZCDP.reverse
+    else (guarantee i).withPureZCDP.forward).mixtureTable orders
+  let zero := RenyiTable.zero orders
+  let admit := fun (s : RDPFilterState orders) i => s.addRDPWithin (guarantee i) caps delta
+  refine concurrent_accountantRenyiFilter_of_charge caps delta hd0 hd child x y reverse
+    guarantee (fun i => (table i).getD zero) hinit admit (fun _ _ _ h => h) ?_ ?_
   · intro s i next h
-    obtain ⟨t,ht,_⟩ := usableRenyiTable_of_admit caps delta s next (guarantee i) reverse h
-    simp [other,availableChild,usable,ht]
-  refine concurrent_accountantRenyiFilter_of_charge caps delta hd0 hd other x y reverse
-    guarantee (fun i => (usable i).getD zero) hinit admit (fun _ _ _ h => h) ?_ ?_
-  · intro s i next h
-    obtain ⟨t,ht,htable⟩ := usableRenyiTable_of_admit caps delta s next (guarantee i) reverse h
-    simpa [usable,ht] using htable
-  · intro i
-    cases hu : usable i with
-    | none =>
-      have ha (j : RenyiGridIndex orders) :
-          (1 : ℝ) < (j.val.2 : ℝ) := j.order_gt_one
-      simp only [other,availableChild,hu,Option.getD_none,zero,Vector.getElem_ofFn,
-        Model.toReal_posZero]
-      change (revealProtocol Q (fun (_ : X) => Law.dirac fallback)
-        (fun _ => Law.dirac_probability _)).StrongMixture x y 0
-          (IndexedRenyiBound (fun j : RenyiGridIndex orders => (j.val.2 : ℝ))
-            (fun _ => false) (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1)*0))))
-      simpa only [mul_zero,Real.exp_zero,ENNReal.ofReal_one] using
-        constant_strongRenyi Q x y fallback
-          (fun j : RenyiGridIndex orders => (j.val.2 : ℝ)) (fun _ => false) ha
-    | some t =>
-      change usableRenyiTable orders caps delta (guarantee i) reverse = some t at hu
-      have ht : (if reverse then (guarantee i).withPureZCDP.reverse
-          else (guarantee i).withPureZCDP.forward).mixtureTable orders = some t ∧ t.fits caps delta = true := by
-        unfold usableRenyiTable at hu
-        split at hu
-        · contradiction
-        next v hv =>
-          split at hu
-          next hlt =>
-            cases hu
-            exact ⟨hv,hlt⟩
-          next => contradiction
-      simpa [other,availableChild,usable,hu] using hcost i t ht.1 ht.2
+    obtain ⟨t,ht,_⟩ := s.addRDPWithin_step next (guarantee i) caps delta h reverse
+    simp [table,ht]
+  · rintro i ⟨s,next,h⟩
+    obtain ⟨t,ht,hadd⟩ := s.addRDPWithin_step next (guarantee i) caps delta h reverse
+    have hf := ((s.directionTable reverse).addWithin_sound t
+      (next.directionTable reverse) caps delta hadd).2.1
+    simpa [table,ht] using hcost i t ht hf
 
 end OpenDP

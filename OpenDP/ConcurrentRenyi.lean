@@ -227,7 +227,7 @@ theorem concurrent_weightedRenyi_of_charge (child : I → Protocol X Q A) (x y :
     (hrem : ∀ r, valid r → 1 ≤ remaining r)
     (hcharge : ∀ r i next, valid r → admit r i = some next →
       valid next ∧ weight i * cost i * remaining next ≤ remaining r)
-    (hcost : ∀ i analyst n, (∑' h,
+    (hcost : ∀ i, CanAdmit admit i → ∀ analyst n, (∑' h,
       (child i).view x analyst n h^alpha * (child i).view y analyst n h^(1-alpha)) ≤ cost i)
     (transcriptWeight : History (ConcurrentQuery I Q) (ConcurrentAnswer A) → ℝ≥0∞)
     (hweight : ∀ h r hs, concurrentReplay admit initial h = some (r,hs) →
@@ -239,8 +239,8 @@ theorem concurrent_weightedRenyi_of_charge (child : I → Protocol X Q A) (x y :
       remaining initial := by
   let V : I → History Q A → ℝ≥0∞ := fun i h =>
     weight i * prefixPotential ((child i).renyiPrefixScore x y alpha) h
-  have hV0 (i : I) : V i [] ≤ weight i * cost i :=
-    mul_le_mul' le_rfl ((child i).renyiPrefixPotential_initial x y alpha ha (cost i) (hcost i))
+  have hV0 (i : I) (hi : CanAdmit admit i) : V i [] ≤ weight i * cost i :=
+    mul_le_mul' le_rfl ((child i).renyiPrefixPotential_initial x y alpha ha (cost i) (hcost i hi))
   have hVstep (i : I) (h : History Q A) (q : Q) : (∑' a, V i ((q,a)::h)) ≤ V i h := by
     change (∑' a, weight i * prefixPotential ((child i).renyiPrefixScore x y alpha) ((q,a)::h)) ≤ _
     rw [ENNReal.tsum_mul_left]
@@ -264,7 +264,7 @@ theorem concurrent_weightedRenyi_of_charge (child : I → Protocol X Q A) (x y :
       rw [hweight h r hs hr,concurrent_renyiPrefixProduct child x y alpha hs,registry_prod_mul]
       calc
         _ ≤ (hs.map (fun e => V e.1 e.2)).prod :=
-          registry_prod_mono hs _ _ (fun e => mul_le_mul' le_rfl
+          registry_prod_mono hs _ _ (fun e _ => mul_le_mul' le_rfl
             (prefixPotential_score ((child e.1).renyiPrefixScore x y alpha) e.2))
         _ = 1 * (hs.map (fun e => V e.1 e.2)).prod := by rw [one_mul]
         _ ≤ _ := mul_le_mul' (hrem r hv) le_rfl
@@ -272,7 +272,7 @@ theorem concurrent_weightedRenyi_of_charge (child : I → Protocol X Q A) (x y :
     intro h q
     exact concurrentPotential_step V remaining admit initial valid hinit hVstep
       (fun r i next hv ha => ⟨(hcharge r i next hv ha).1,
-        (mul_le_mul' (hV0 i) le_rfl).trans (hcharge r i next hv ha).2⟩) h q
+        (mul_le_mul' (hV0 i ⟨r,next,ha⟩) le_rfl).trans (hcharge r i next hv ha).2⟩) h q
   change (∑' h, transcriptWeight h * (P.view x analyst n h^alpha *
     P.view y analyst n h^(1-alpha))) ≤ _
   rw [P.weightedRenyiView_leafSum x y alpha ha transcriptWeight analyst n]
@@ -291,7 +291,7 @@ theorem concurrent_exactRenyiMoment (child : I → Protocol X Q A) (x y : X)
     (hrem : ∀ r, valid r → 1 ≤ remaining r)
     (hcharge : ∀ r i next, valid r → admit r i = some next →
       valid next ∧ cost i * remaining next ≤ remaining r)
-    (hcost : ∀ i analyst n, (∑' h,
+    (hcost : ∀ i, CanAdmit admit i → ∀ analyst n, (∑' h,
       (child i).view x analyst n h^alpha * (child i).view y analyst n h^(1-alpha)) ≤ cost i)
     (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
     (∑' h, (concurrentProtocol child admit initial).view x analyst n h^alpha *

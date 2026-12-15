@@ -536,10 +536,11 @@ theorem registry_prod_mul (l : List B) (f g : B → ℝ≥0∞) :
       _ = _ := by rw [ih]
 
 theorem registry_prod_mono (l : List B) (f g : B → ℝ≥0∞)
-    (h : ∀ b, f b ≤ g b) : (l.map f).prod ≤ (l.map g).prod := by
+    (h : ∀ b ∈ l, f b ≤ g b) : (l.map f).prod ≤ (l.map g).prod := by
   induction l with
   | nil => exact le_rfl
-  | cons b l ih => exact mul_le_mul' (h b) ih
+  | cons b l ih =>
+    exact mul_le_mul' (h b (by simp)) (ih (fun a ha => h a (by simp [ha])))
 
 /-- The contribution of a fixed public routing history is a product of
     its individual child-prefix weights. This inequality is the all-good
@@ -547,14 +548,14 @@ theorem registry_prod_mono (l : List B) (f g : B → ℝ≥0∞)
 theorem concurrent_childPrefix_product_bound
     (child : I → Protocol X Q A) (good : I → Protocol Bool Q A)
     (x : X) (b : Bool) (delta : I → Rat)
-    (hdom : ∀ i h, (1-slack (delta i))*(good i).prefixWeight b h ≤
-      (child i).prefixWeight x h)
-    (histories : List (I × History Q A)) :
+    (histories : List (I × History Q A))
+    (hdom : ∀ e ∈ histories, (1-slack (delta e.1))*(good e.1).prefixWeight b e.2 ≤
+      (child e.1).prefixWeight x e.2) :
     (histories.map (fun e => 1-slack (delta e.1))).prod *
       (histories.map (fun e => (good e.1).prefixWeight b e.2)).prod ≤
       (histories.map (fun e => (child e.1).prefixWeight x e.2)).prod := by
   rw [registry_prod_mul]
-  exact registry_prod_mono histories _ _ (fun e => hdom e.1 e.2)
+  exact registry_prod_mono histories _ _ hdom
 
 private theorem map_set_same_of_lookup (f : B → C) (l : List B) (k : Nat)
     (old new : B) (hk : l[k]? = some old) (he : f new = f old) :
@@ -640,6 +641,52 @@ theorem concurrentReplay_invariant (admit : R → I → Option R) (initial : R)
               rw [map_set_same_of_lookup Prod.fst localHistories k (i,g) (i,(q,a)::g) hk rfl]
               exact hp
 
+/-- A child needs a certificate only if some public admission succeeds. -/
+def CanAdmit (admit : R → I → Option R) (i : I) : Prop :=
+  ∃ r next, admit r i = some next
+
+theorem concurrentReplay_canAdmit (admit : R → I → Option R) (initial : R)
+    (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) (r : R)
+    (hs : List (I × History Q A)) (hr : concurrentReplay admit initial h = some (r,hs))
+    (e : I × History Q A) (he : e ∈ hs) : CanAdmit admit e.1 := by
+  have hall := concurrentReplay_invariant admit initial
+    (fun _ ids => ∀ i ∈ ids, CanAdmit admit i) (by simp) (by
+      intro r ids i next hprev ha j hj
+      simp only [List.mem_append,List.mem_singleton] at hj
+      rcases hj with hj | rfl
+      · exact hprev j hj
+      · exact ⟨r,next,ha⟩) h r hs hr
+  exact hall e.1 (List.mem_map.mpr ⟨e,he,rfl⟩)
+
+/-- Choose good protocols only for children that can be admitted. The
+    arbitrary protocol at an inadmissible identity requires no certificate. -/
+theorem concurrent_goodFamily (child : I → Protocol X Q A) (x y : X)
+    (admit : R → I → Option R) (delta : I → Rat)
+    (core : I → Law (History Q A) → Law (History Q A) → Prop)
+    (hcost : ∀ i, CanAdmit admit i → (child i).StrongMixture x y (delta i) (core i)) :
+    ∃ good : I → Protocol Bool Q A, ∀ i, CanAdmit admit i →
+      (∀ h, (1-slack (delta i))*(good i).prefixWeight false h ≤ (child i).prefixWeight x h) ∧
+      (∀ h, (1-slack (delta i))*(good i).prefixWeight true h ≤ (child i).prefixWeight y h) ∧
+      (∀ analyst n, core i ((good i).view false analyst n) ((good i).view true analyst n)) := by
+  classical
+  have hex (i : I) : ∃ v : Protocol Bool Q A, CanAdmit admit i →
+      (∀ h, (1-slack (delta i))*v.prefixWeight false h ≤ (child i).prefixWeight x h) ∧
+      (∀ h, (1-slack (delta i))*v.prefixWeight true h ≤ (child i).prefixWeight y h) ∧
+      (∀ analyst n, core i (v.view false analyst n) (v.view true analyst n)) := by
+    by_cases hi : CanAdmit admit i
+    · obtain ⟨v,hv⟩ := Protocol.StrongMixture.prefixDomination (child i) x y (delta i)
+        (core i) (hcost i hi)
+      exact ⟨v,fun _ => hv⟩
+    · let v : Protocol Bool Q A := {
+        State := (child i).State
+        init := fun _ => (child i).init x
+        step := fun _ => (child i).step x
+        init_probability := fun _ => (child i).init_probability x
+        step_probability := fun _ => (child i).step_probability x }
+      exact ⟨v,fun h => (hi h).elim⟩
+  choose good hg using hex
+  exact ⟨good,hg⟩
+
 /-- Admission preserves a pathwise lower bound on the product of the
     accepted children's good probabilities. Repeated queries do not
     charge the budget again. -/
@@ -675,8 +722,8 @@ theorem concurrent_prefix_domination (child : I → Protocol X Q A)
     (hrange : ∀ r, valid r → remaining r ≤ 1)
     (hcharge : ∀ r i next, valid r → admit r i = some next →
       valid next ∧ remaining r ≤ (1-slack (delta i))*remaining next)
-    (hdom : ∀ i h, (1-slack (delta i))*(good i).prefixWeight b h ≤
-      (child i).prefixWeight x h)
+    (hdom : ∀ i, CanAdmit admit i → ∀ h,
+      (1-slack (delta i))*(good i).prefixWeight b h ≤ (child i).prefixWeight x h)
     (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) :
     (1-slack D)*(concurrentProtocol good admit initial).prefixWeight b h ≤
       (concurrentProtocol child admit initial).prefixWeight x h := by
@@ -696,7 +743,8 @@ theorem concurrent_prefix_domination (child : I → Protocol X Q A)
           _ = _ := mul_one _))
     simp only [concurrentPrefixProduct,hr]
     exact (mul_le_mul' hw le_rfl).trans
-      (concurrent_childPrefix_product_bound child good x b delta hdom hs)
+      (concurrent_childPrefix_product_bound child good x b delta hs
+        (fun e he => hdom e.1 (concurrentReplay_canAdmit admit initial h r hs hr e he) e.2))
 
 /-- Approximate concurrent closure reduces to exact privacy of the
     all-good filter. The same good protocol witnesses every analyst and
@@ -711,10 +759,10 @@ theorem concurrent_strongMixture_of_exact (child : I → Protocol X Q A)
     (hrange : ∀ r, valid r → remaining r ≤ 1)
     (hcharge : ∀ r i next, valid r → admit r i = some next →
       valid next ∧ remaining r ≤ (1-slack (delta i))*remaining next)
-    (hx : ∀ i h, (1-slack (delta i))*(good i).prefixWeight false h ≤
-      (child i).prefixWeight x h)
-    (hy : ∀ i h, (1-slack (delta i))*(good i).prefixWeight true h ≤
-      (child i).prefixWeight y h)
+    (hx : ∀ i, CanAdmit admit i → ∀ h,
+      (1-slack (delta i))*(good i).prefixWeight false h ≤ (child i).prefixWeight x h)
+    (hy : ∀ i, CanAdmit admit i → ∀ h,
+      (1-slack (delta i))*(good i).prefixWeight true h ≤ (child i).prefixWeight y h)
     (core : Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A)) →
       Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A)) → Prop)
     (hc : ∀ analyst n, core ((concurrentProtocol good admit initial).view false analyst n)

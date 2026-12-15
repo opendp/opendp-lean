@@ -108,7 +108,7 @@ theorem VerifiedMeasurement.reveal_strongApproxZCDP [Domain D] [Metric K] [Metri
     Each parent uses only the child's rounded public map and strong
     certificate; the leaf is sampled independently at each admission. -/
 example [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (d : Metric.Distance K) (fallback : A)
+    (m : VerifiedMeasurement D K A) (d : Metric.Distance K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ r x y, covers r = true →
       MetricSpace.close m.inputDomain m.inputMetric x y r →
@@ -122,15 +122,15 @@ example [Domain D] [Metric K] [MetricSpace D K]
   let leaf : {m : InteractiveMeasurement D K Unit A // m.StrongApproxDPCost} :=
     ⟨m.reveal Unit,m.reveal_strongApproxDP Unit⟩
   let inner := makeConcurrentApproxDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
-    d covers hcover (fun (_ : Unit) => leaf) (fun _ => ⟨rfl,rfl⟩) fallback innerBudget hi
+    d covers hcover (fun (_ : Unit) => leaf) (fun _ => ⟨rfl,rfl⟩) innerBudget hi
   let outer := makeConcurrentApproxDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
-    d covers hcover (fun (_ : Unit) => inner) (fun _ => ⟨rfl,rfl⟩) none outerBudget ho
+    d covers hcover (fun (_ : Unit) => inner) (fun _ => ⟨rfl,rfl⟩) outerBudget ho
   exact ⟨outer.val,outer.property⟩
 
 /-- Exercise two levels of finite-grid composition, with the parent
     extracting the inner rounded table instead of its internal budget. -/
 example [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (d : Metric.Distance K) (fallback : A)
+    (m : VerifiedMeasurement D K A) (d : Metric.Distance K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ r x y, covers r = true →
       MetricSpace.close m.inputDomain m.inputMetric x y r →
@@ -139,10 +139,8 @@ example [Domain D] [Metric K] [MetricSpace D K]
     (caps innerCaps : Vector Rat orders.size) (delta innerDelta : Rat)
     (hd0 : 0 ≤ delta) (hd : delta < 1)
     (hi0 : 0 ≤ innerDelta) (hi : innerDelta < 1)
-    (hinit : ∀ reverse t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
-      t.fits caps delta = true)
-    (hinner : ∀ reverse t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
-      t.fits innerCaps innerDelta = true) :
+    (hinit : (RenyiTable.zero orders).fits caps delta = true)
+    (hinner : (RenyiTable.zero orders).fits innerCaps innerDelta = true) :
     ∃ outer : InteractiveMeasurement D K
       (ConcurrentQuery Unit (ConcurrentQuery Unit Unit)) (ConcurrentAnswer (ConcurrentAnswer A)),
       outer.StrongRenyiCost orders := by
@@ -150,10 +148,10 @@ example [Domain D] [Metric K] [MetricSpace D K]
     ⟨m.reveal Unit,m.reveal_strongRenyiCost Unit orders⟩
   let inner := makeConcurrentRDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
     d covers hcover orders innerCaps innerDelta hi0 hi (fun (_ : Unit) => leaf)
-    (fun _ => ⟨rfl,rfl⟩) fallback hinner
+    (fun _ => ⟨rfl,rfl⟩) hinner
   let outer := makeConcurrentRDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
     d covers hcover orders caps delta hd0 hd (fun (_ : Unit) => inner)
-    (fun _ => ⟨rfl,rfl⟩) none hinit
+    (fun _ => ⟨rfl,rfl⟩) hinit
   exact ⟨outer.val,outer.property⟩
 
 end OpenDP

@@ -54,14 +54,14 @@ def InteractiveMeasurement.StrongApproxDPCost [Domain D] [Metric K] [MetricSpace
     m.protocol.StrongApproxDP x y c
 
 theorem concurrent_optionalScalarDPFilter_strong (child : I → Protocol X Q A)
-    (x y : X) (fallback : A) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
+    (x y : X) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (hcost : ∀ i c, cost i = some c → c.2 < 1 → (child i).StrongApproxDP x y c) :
     (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget).StrongApproxDP
       x y budget :=
-  ⟨concurrent_optionalScalarDPFilter child x y fallback cost budget hb
+  ⟨concurrent_optionalScalarDPFilter child x y cost budget hb
     (fun i c hc hd => (hcost i c hc hd).1),
-   concurrent_optionalScalarDPFilter child y x fallback cost budget hb
+   concurrent_optionalScalarDPFilter child y x cost budget hb
     (fun i c hc hd => (hcost i c hc hd).2)⟩
 
 section
@@ -75,7 +75,7 @@ noncomputable def makeConcurrentApproxDPPrivacyFilter (domain : D) (metric : K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
-    (child : I → Protocol (ValidInput domain) Q A) (fallback : A)
+    (child : I → Protocol (ValidInput domain) Q A)
     (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (hcost : ∀ x y : ValidInput domain, MetricSpace.close domain metric x.val y.val dIn →
@@ -88,7 +88,7 @@ noncomputable def makeConcurrentApproxDPPrivacyFilter (domain : D) (metric : K)
     (approxDPBudgetMap covers budget) (fun _ => rfl) (by
       intro x y hxy
       exact Protocol.StrongApproxDP.transcriptPrivate _ x y budget hb.1
-        (concurrent_optionalScalarDPFilter_strong child x y fallback cost budget hb
+        (concurrent_optionalScalarDPFilter_strong child x y cost budget hb
           (hcost x y hxy)))
   refine ⟨m, ?_⟩
   intro x y d g c hxy hg hc' _
@@ -109,7 +109,7 @@ noncomputable def makeConcurrentApproxDPPrivacyFilter (domain : D) (metric : K)
       have hround := Numerics.roundUp_sound budget.1
       rw [decode_epsilon _ _ hr] at hround
       exact Protocol.StrongApproxDP.weakenEpsilon _ x y budget e
-        (concurrent_optionalScalarDPFilter_strong child x y fallback cost budget hb
+        (concurrent_optionalScalarDPFilter_strong child x y cost budget hb
           (hcost x y (hcover d x.val y.val hd hxy))) (by exact_mod_cast hround)
   · simp [approxDPBudgetMap,hd] at hg
 
@@ -139,7 +139,7 @@ def InteractiveMeasurement.StrongApproxZCDPCost [Domain D] [Metric K] [MetricSpa
     m.protocol.StrongApproxZCDP x y (c.rho,c.delta)
 
 theorem concurrent_optionalScalarZCDPFilter_direction (child : I → Protocol X Q A)
-    (x y : X) (fallback : A) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
+    (x y : X) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (hcost : ∀ i c, cost i = some c → c.2 < 1 →
       (child i).StrongMixture x y c.2 (ZCDP.Holds c.1)) :
@@ -151,7 +151,7 @@ theorem concurrent_optionalScalarZCDPFilter_direction (child : I → Protocol X 
   have ha : ∀ a, 1 < order a := fun a => a.property
   have hw : ∀ a, 0 ≤ weight a := fun a =>
     mul_nonneg (by linarith [a.property]) (by linarith [a.property])
-  have h := concurrent_optionalScalarRenyiFilter child x y fallback order reverse weight ha hw
+  have h := concurrent_optionalScalarRenyiFilter child x y order reverse weight ha hw
     cost budget hb (fun i c hi hd =>
       Protocol.StrongMixture.imp (child i) x y c.2 _ _ (hcost i c hi hd)
         (fun p q _ _ hh => by
@@ -163,14 +163,14 @@ theorem concurrent_optionalScalarZCDPFilter_direction (child : I → Protocol X 
   simpa only [order,reverse,weight,Bool.false_eq_true,ite_false,mul_assoc] using hm ⟨a,ha'⟩
 
 theorem concurrent_optionalScalarZCDPFilter_strong (child : I → Protocol X Q A)
-    (x y : X) (fallback : A) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
+    (x y : X) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (hcost : ∀ i c, cost i = some c → c.2 < 1 → (child i).StrongApproxZCDP x y c) :
     (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget).StrongApproxZCDP
       x y budget :=
-  ⟨concurrent_optionalScalarZCDPFilter_direction child x y fallback cost budget hb
+  ⟨concurrent_optionalScalarZCDPFilter_direction child x y cost budget hb
     (fun i c hc hd => (hcost i c hc hd).1),
-   concurrent_optionalScalarZCDPFilter_direction child y x fallback cost budget hb
+   concurrent_optionalScalarZCDPFilter_direction child y x cost budget hb
     (fun i c hc hd => (hcost i c hc hd).2)⟩
 
 section
@@ -183,7 +183,7 @@ noncomputable def makeConcurrentZCDPPrivacyFilter (domain : D) (metric : K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ d x y, covers d = true →
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
-    (child : I → Protocol (ValidInput domain) Q A) (fallback : A)
+    (child : I → Protocol (ValidInput domain) Q A)
     (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (hcost : ∀ x y : ValidInput domain, MetricSpace.close domain metric x.val y.val dIn →
@@ -197,7 +197,7 @@ noncomputable def makeConcurrentZCDPPrivacyFilter (domain : D) (metric : K)
     (fun _ => rfl) (by
       intro x y hxy
       exact Protocol.StrongApproxZCDP.transcriptPrivate _ x y budget hb.1
-        (concurrent_optionalScalarZCDPFilter_strong child x y fallback cost budget hb
+        (concurrent_optionalScalarZCDPFilter_strong child x y cost budget hb
           (hcost x y hxy)))
   refine ⟨m, ?_⟩
   intro x y d g c hxy hg hc' _
@@ -211,7 +211,7 @@ noncomputable def makeConcurrentZCDPPrivacyFilter (domain : D) (metric : K)
       simpa [PrivacyGuarantee.approxZCDPCost,PrivacyGuarantee.withPureZCDP,
         DirectionalGuarantee.pureBound,PrivacyGuarantee.symmetric] using hc'
     subst c
-    exact concurrent_optionalScalarZCDPFilter_strong child x y fallback cost budget hb
+    exact concurrent_optionalScalarZCDPFilter_strong child x y cost budget hb
       (hcost x y (hcover d x.val y.val hd hxy))
   · simp [hd] at hg
 
@@ -274,12 +274,12 @@ noncomputable def makeConcurrentApproxDPFamilyFilter (domain : D) (metric : K)
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (family : I → {m : InteractiveMeasurement D K Q A // m.StrongApproxDPCost})
     (hspace : ∀ i, (family i).val.inputDomain = domain ∧ (family i).val.inputMetric = metric)
-    (fallback : A) (budget : Rat × Rat)
+    (budget : Rat × Rat)
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) :
     {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
       m.StrongApproxDPCost} :=
   makeConcurrentApproxDPPrivacyFilter domain metric hc dIn covers hcover
-    (fun i => (family i).val.protocolOn domain (hspace i).1) fallback
+    (fun i => (family i).val.protocolOn domain (hspace i).1)
     (fun i => ((family i).val.map dIn).bind PrivacyGuarantee.approxDPCost) budget hb
     (fun x y hxy i c hcost hd =>
       (family i).val.strongApproxDP_on (family i).property domain metric (hspace i).1 (hspace i).2
@@ -292,12 +292,12 @@ noncomputable def makeConcurrentZCDPFamilyFilter (domain : D) (metric : K)
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (family : I → {m : InteractiveMeasurement D K Q A // m.StrongApproxZCDPCost})
     (hspace : ∀ i, (family i).val.inputDomain = domain ∧ (family i).val.inputMetric = metric)
-    (fallback : A) (budget : Rat × Rat)
+    (budget : Rat × Rat)
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) :
     {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
       m.StrongApproxZCDPCost} :=
   makeConcurrentZCDPPrivacyFilter domain metric hc dIn covers hcover
-    (fun i => (family i).val.protocolOn domain (hspace i).1) fallback
+    (fun i => (family i).val.protocolOn domain (hspace i).1)
     (fun i => (((family i).val.map dIn).bind PrivacyGuarantee.approxZCDPCost).map
       (fun z => (z.rho,z.delta))) budget hb
     (fun x y hxy i c hcost hd =>

@@ -33,25 +33,19 @@ def InteractiveMeasurement.StrongRenyiCost [Domain D] [Metric K] [MetricSpace D 
 theorem concurrent_accountantCap_strong {orders : Array Numerics.Binary64}
     (caps : Vector Rat orders.size) (delta : Rat)
     (hd0 : 0 ≤ delta) (hd : delta < 1)
-    (child : I → Protocol X Q A) (x y : X) (fallback : A) (reverse : Bool)
+    (child : I → Protocol X Q A) (x y : X) (reverse : Bool)
     (guarantee : I → PrivacyGuarantee)
-    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
-      t.fits caps delta = true)
+    (hinit : (RenyiTable.zero orders).fits caps delta = true)
     (hcost : ∀ i t, (if reverse then (guarantee i).withPureZCDP.reverse
       else (guarantee i).withPureZCDP.forward).mixtureTable orders = some t →
       t.fits caps delta = true → (child i).StrongRenyiTable x y t) :
     (concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
-      (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
+      (RDPFilterState.zero orders)).StrongMixture x y delta
       (RenyiCoreHolds (tableCurve orders (renyiCapTable orders caps).values)) := by
   have h := concurrent_optionalAccountantRenyiFilter caps delta hd0 hd child x y
-    fallback reverse guarantee hinit hcost
-  have hn (i : Fin orders.size) : 0 ≤ caps[i.val] := by
-    let t : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
-    have ht : (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t := by
-      cases reverse <;> rfl
-    have hc := (t.fits_mixture_coordinate caps delta (hinit t ht) i).2.2.2
-    simp [t,Model.toReal_posZero] at hc
-    exact_mod_cast hc
+    reverse guarantee hinit hcost
+  have hn (i : Fin orders.size) : 0 ≤ caps[i.val] :=
+    RenyiTable.zero_caps_nonneg caps delta hinit i
   refine Protocol.StrongMixture.imp _ x y delta _ _ h ?_
   intro u v hu hv hm
   have hc := renyiCapTable_sound orders caps u v hu hv hn (fun i a ha ha1 =>
@@ -87,10 +81,9 @@ noncomputable def makeConcurrentRDPPrivacyFilter (domain : D) (metric : K)
       MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
     (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) (delta : Rat)
     (hd0 : 0 ≤ delta) (hd : delta < 1)
-    (child : I → Protocol (ValidInput domain) Q A) (fallback : A)
+    (child : I → Protocol (ValidInput domain) Q A)
     (guarantee : I → PrivacyGuarantee)
-    (hinit : ∀ reverse t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
-      t.fits caps delta = true)
+    (hinit : (RenyiTable.zero orders).fits caps delta = true)
     (hcost : ∀ (x y : ValidInput domain), MetricSpace.close domain metric x.val y.val dIn →
       ∀ i t (reverse : Bool), (if reverse then (guarantee i).withPureZCDP.reverse
         else (guarantee i).withPureZCDP.forward).mixtureTable orders = some t →
@@ -101,15 +94,15 @@ noncomputable def makeConcurrentRDPPrivacyFilter (domain : D) (metric : K)
   let t := { renyiCapTable orders caps with delta := delta }
   let m := InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
     (concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
-      (MultiDPAccountant.exactRDPZero orders))
+      (RDPFilterState.zero orders))
     (.symmetric {renyi := some t.representation})
     (fun d => exactRDPFilterMap orders caps covers d delta) (fun _ => rfl) (by
       intro x y hxy
       have hh := hcost x y hxy
-      have hf := concurrent_accountantCap_strong caps delta hd0 hd child x y fallback false
-        guarantee (hinit false) (fun i t ht hfit => hh i t false ht hfit)
-      have hr := concurrent_accountantCap_strong caps delta hd0 hd child y x fallback true
-        guarantee (hinit true) (fun i t ht hfit => hh i t true ht hfit)
+      have hf := concurrent_accountantCap_strong caps delta hd0 hd child x y false
+        guarantee hinit (fun i t ht hfit => hh i t false ht hfit)
+      have hr := concurrent_accountantCap_strong caps delta hd0 hd child y x true
+        guarantee hinit (fun i t ht hfit => hh i t true ht hfit)
       intro analyst n
       have hF := Protocol.StrongMixture.view _ x y delta _ hf analyst n
       have hR := Protocol.StrongMixture.view _ y x delta _ hr analyst n
@@ -127,8 +120,8 @@ noncomputable def makeConcurrentRDPPrivacyFilter (domain : D) (metric : K)
     subst t
     have hh := hcost x y (hcover d x.val y.val hcov hxy)
     have h := concurrent_accountantCap_strong caps delta hd0 hd child
-      (if reverse then y else x) (if reverse then x else y) fallback reverse
-      guarantee (hinit reverse) (fun i t ht hfit => hh i t reverse ht hfit)
+      (if reverse then y else x) (if reverse then x else y) reverse
+      guarantee hinit (fun i t ht hfit => hh i t reverse ht hfit)
     refine Protocol.StrongMixture.imp _ _ _ delta _ _ h ?_
     exact fun u v _ _ hcore => cap.core_gridBound u v hcore hfinite
   · simp [exactRDPFilterMap,hcov] at hg
@@ -144,13 +137,12 @@ noncomputable def makeConcurrentRDPFamilyFilter (domain : D) (metric : K)
     (hd0 : 0 ≤ delta) (hd : delta < 1)
     (family : I → {m : InteractiveMeasurement D K Q A // m.StrongRenyiCost orders})
     (hspace : ∀ i, (family i).val.inputDomain = domain ∧ (family i).val.inputMetric = metric)
-    (fallback : A)
-    (hinit : ∀ reverse t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
-      t.fits caps delta = true) :
+
+    (hinit : (RenyiTable.zero orders).fits caps delta = true) :
     {m : InteractiveMeasurement D K (ConcurrentQuery I Q) (ConcurrentAnswer A) //
       m.StrongRenyiCost orders} :=
   makeConcurrentRDPPrivacyFilter domain metric hc dIn covers hcover orders caps delta hd0 hd
-    (fun i => (family i).val.protocolOn domain (hspace i).1) fallback
+    (fun i => (family i).val.protocolOn domain (hspace i).1)
     (fun i => ((family i).val.map dIn).getD (PrivacyGuarantee.symmetric {})) hinit
     (by
       intro x y hxy i t reverse ht hfit

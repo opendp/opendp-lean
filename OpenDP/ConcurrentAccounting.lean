@@ -107,24 +107,22 @@ theorem concurrent_strongRenyi (child : I → Protocol X Q A) (x y : X)
     (hcharge : ∀ r i next, valid r → admit r i = some next →
       valid next ∧ slackRemaining r ≤ (1-slack (delta i))*slackRemaining next ∧
       ∀ j, cost i j * remaining next j ≤ remaining r j)
-    (hcost : ∀ i, (child i).StrongMixture x y (delta i)
+    (hcost : ∀ i, CanAdmit admit i → (child i).StrongMixture x y (delta i)
       (IndexedRenyiBound order reverse (cost i))) :
     (concurrentProtocol child admit initial).StrongMixture x y D
       (IndexedRenyiBound order reverse (remaining initial)) := by
-  classical
-  choose good hx hy hc using fun i =>
-    Protocol.StrongMixture.prefixDomination (child i) x y (delta i)
-      (IndexedRenyiBound order reverse (cost i)) (hcost i)
+  obtain ⟨good,hgood⟩ := concurrent_goodFamily child x y admit delta
+    (fun i => IndexedRenyiBound order reverse (cost i)) hcost
   apply concurrent_strongMixture_of_exact child good x y admit initial delta
     slackRemaining valid D hD0 hD1 hinit hD hrange
-    (fun r i next hv h => ⟨(hcharge r i next hv h).1,(hcharge r i next hv h).2.1⟩) hx hy
+    (fun r i next hv h => ⟨(hcharge r i next hv h).1,(hcharge r i next hv h).2.1⟩) (fun i hi => (hgood i hi).1) (fun i hi => (hgood i hi).2.1)
   intro analyst n j
   have hh := concurrent_exactRenyiMoment good (reverse j) (!reverse j) (order j) (ha j)
       (fun i => cost i j) (fun r => remaining r j) admit initial valid hinit
       (fun r hv => hrem r hv j)
       (fun r i next hv h => ⟨(hcharge r i next hv h).1,(hcharge r i next hv h).2.2 j⟩)
-      (fun i a n => by
-        have hh := hc i a n j
+      (fun i hi a n => by
+        have hh := (hgood i hi).2.2 a n j
         cases he : reverse j <;> simpa [he] using hh)
       analyst n
   cases he : reverse j <;> simpa [he] using hh
@@ -139,7 +137,7 @@ theorem concurrent_scalarRenyiFilter_of_charge (child : I → Protocol X Q A) (x
     (admit : (Rat × Rat) → I → Option (Rat × Rat))
     (hcharge : ∀ r i next, admit r i = some next → scalarBudgetCharge r (cost i) = some next)
     (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
-    (hcost : ∀ i, (child i).StrongMixture x y (cost i).2
+    (hcost : ∀ i, CanAdmit admit i → (child i).StrongMixture x y (cost i).2
       (IndexedRenyiBound order reverse
         (fun j => ENNReal.ofReal (Real.exp (((cost i).1 : ℝ)*weight j))))) :
     (concurrentProtocol child admit budget).StrongMixture
@@ -159,7 +157,7 @@ theorem concurrent_scalarRenyiFilter_of_charge (child : I → Protocol X Q A) (x
   · intro r i next _ h
     have hn := scalarBudgetCharge_sound r (cost i) next (hcharge r i next h)
     exact ⟨hn.1,scalarCharge_weight_le r (cost i) next
-      ⟨(hcost i).1,(hcost i).2.1.le⟩ hn.1.2 hn.2.2.le,
+      ⟨(hcost i ⟨r,next,h⟩).1,(hcost i ⟨r,next,h⟩).2.1.le⟩ hn.1.2 hn.2.2.le,
       fun j => scalarCharge_exp_le r (cost i) next (weight j) (hw j) hn.2.1.le⟩
 
 theorem concurrent_scalarRenyiFilter (child : I → Protocol X Q A) (x y : X)
@@ -173,7 +171,7 @@ theorem concurrent_scalarRenyiFilter (child : I → Protocol X Q A) (x y : X)
     (concurrentProtocol child (fun r i => scalarBudgetCharge r (cost i)) budget).StrongMixture
       x y budget.2 (IndexedRenyiBound order reverse
         (fun j => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*weight j)))) :=
-  concurrent_scalarRenyiFilter_of_charge child x y order reverse weight ha hw cost budget _ (fun _ _ _ h => h) hb hcost
+  concurrent_scalarRenyiFilter_of_charge child x y order reverse weight ha hw cost budget _ (fun _ _ _ h => h) hb (fun i _ => hcost i)
 
 /-- Fixed scalar allocations pay the declared slot, not the actual
     child cost. The public admission predicate may reject a request
@@ -198,7 +196,7 @@ theorem concurrent_fixedScalarRenyi (child : I → Protocol X Q A) (x y : X)
     (fun r j => ENNReal.ofReal (Real.exp (((scalarMixtureTotal r).1 : ℝ)*weight j)))
     (fun i => (cost i).2) (fun r => 1-slack (scalarMixtureTotal r).2)
     (fixedSlotCharge admit) slots valid _ (scalarMixtureTotal_valid slots hv).2.1 hD
-    hv le_rfl (fun _ _ => tsub_le_self) ?_ ?_ hcost
+    hv le_rfl (fun _ _ => tsub_le_self) ?_ ?_ (fun i _ => hcost i)
   · intro r hr j
     rw [← ENNReal.ofReal_one]
     exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr
@@ -362,49 +360,28 @@ theorem concurrent_accountantRenyiFilter_of_charge {orders : Array Numerics.Bina
 
     (child : I → Protocol X Q A) (x y : X) (reverse : Bool)
     (guarantee : I → PrivacyGuarantee) (cost : I → RenyiTable orders)
-    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
-      t.fits caps delta = true)
-    (admit : MultiDPAccountant orders → I → Option (MultiDPAccountant orders))
+    (hinit : (RenyiTable.zero orders).fits caps delta = true)
+    (admit : RDPFilterState orders → I → Option (RDPFilterState orders))
     (hcharge : ∀ s i next, admit s i = some next → s.addRDPWithin (guarantee i) caps delta = some next)
     (hcostTable : ∀ s i next, admit s i = some next → (if reverse then (guarantee i).withPureZCDP.reverse
       else (guarantee i).withPureZCDP.forward).mixtureTable orders = some (cost i))
-    (hcost : ∀ i, (child i).StrongMixture x y (cost i).delta
+    (hcost : ∀ i, CanAdmit admit i → (child i).StrongMixture x y (cost i).delta
       (GridRenyiBound orders (fun j => Model.toReal (cost i).values[j.val]))) :
-    (concurrentProtocol child admit (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
+    (concurrentProtocol child admit (RDPFilterState.zero orders)).StrongMixture x y delta
       (GridRenyiBound orders (fun j => (caps[j.val] : ℝ))) := by
   let J := RenyiGridIndex orders
   let alpha (i : J) : ℝ := (i.val.2 : ℝ)
   have ha (i : J) : 1 < alpha i := i.order_gt_one
-  let initial := MultiDPAccountant.exactRDPZero orders
-  let valid (s : MultiDPAccountant orders) :=
-    ∃ t, s.directionTable reverse = some t ∧ t.fits caps delta = true
-  let potential (s : MultiDPAccountant orders) (i : J) : ℝ :=
-    match s.directionTable reverse with
-    | some t => (alpha i-1)*((caps[i.val.1.val] : ℝ)-Model.toReal t.values[i.val.1.val])
-    | none => 0
-  let slackLeft (s : MultiDPAccountant orders) : Rat :=
-    match s.directionTable reverse with
-    | some t => remainingMixtureSlack delta t.delta
-    | none => 0
-  have hv : valid initial := by
-    let t : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
-    have ht : initial.directionTable reverse = some t := by cases reverse <;> rfl
-    exact ⟨t,ht,hinit t ht⟩
-  have hzero (i : J) : potential initial i = (alpha i-1)*(caps[i.val.1.val] : ℝ) := by
-    cases reverse <;> simp [potential,initial,MultiDPAccountant.exactRDPZero,
-      MultiDPAccountant.directionTable,Model.toReal_posZero]
-  have hz : slackLeft initial = delta := by
-    cases reverse <;> simp [slackLeft,initial,MultiDPAccountant.exactRDPZero,
-      MultiDPAccountant.directionTable,remainingMixtureSlack]
-  have hvalid (s : MultiDPAccountant orders) (hs : valid s) :
-      (∀ i, 0 ≤ potential s i) ∧ 0 ≤ slackLeft s ∧ slackLeft s ≤ 1 := by
-    obtain ⟨t,ht,hfit⟩ := hs
-    have hsl := t.fits_slack caps delta hfit
-    refine ⟨?_,by simpa [slackLeft,ht] using remainingMixtureSlack_valid delta t.delta hsl.2 hd⟩
-    intro i
-    have hcoord := t.fits_mixture_coordinate caps delta hfit i.val.1
-    simpa [potential,ht] using mul_nonneg (sub_nonneg.mpr (ha i).le)
-      (sub_nonneg.mpr hcoord.2.2.2)
+  let initial := RDPFilterState.zero orders
+  let valid (s : RDPFilterState orders) := s.Valid caps delta reverse
+  let potential (s : RDPFilterState orders) := s.potential caps reverse
+  let slackLeft (s : RDPFilterState orders) := s.slackLeft delta reverse
+  have hv : valid initial := RDPFilterState.zero_valid caps delta reverse hinit
+  have hzero (i : J) : potential initial i = (alpha i-1)*(caps[i.val.1.val] : ℝ) :=
+    RDPFilterState.zero_potential caps reverse i
+  have hz : slackLeft initial = delta := RDPFilterState.zero_slack delta reverse
+  have hvalid (s : RDPFilterState orders) (hs : valid s) :=
+    s.valid_sound caps delta reverse hd hs
   have h := concurrent_strongRenyi child x y alpha (fun _ => false) ha
     (fun i j => ENNReal.ofReal (Real.exp ((alpha j-1)*Model.toReal (cost i).values[j.val.1.val])))
     (fun s j => ENNReal.ofReal (Real.exp (potential s j)))
@@ -414,34 +391,20 @@ theorem concurrent_accountantRenyiFilter_of_charge {orders : Array Numerics.Bina
       rw [← ENNReal.ofReal_one]
       exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr ((hvalid s hs).1 j)))
     (by
-      intro s i next hs hadmit
-      obtain ⟨spent,c,out,hspent,hc,hadd,hout⟩ :=
-        s.addRDPWithin_step next (guarantee i) caps delta (hcharge s i next hadmit) reverse
-      have he : c = cost i := Option.some.inj (hc.symm.trans (hcostTable s i next hadmit))
+      intro s i next _ hadmit
+      obtain ⟨c,hc,hfit,hn,he,hsl⟩ :=
+        s.addRDPWithin_budget next (guarantee i) caps delta reverse hd (hcharge s i next hadmit)
+      have heq : c = cost i := Option.some.inj (hc.symm.trans (hcostTable s i next hadmit))
       subst c
-      obtain ⟨t,ht,hfit⟩ := hs
-      have he : t = spent := Option.some.inj (ht.symm.trans hspent)
-      subst t
-      obtain ⟨_,hcfit,hn,hdelta,_⟩ := spent.addWithin_sound (cost i) out caps delta hadd
-      have hcδ := (cost i).fits_slack caps delta hcfit
-      have hvnext : valid next := ⟨out,hout,hn⟩
-      refine ⟨hvnext,?_,?_⟩
-      · have hs' := spent.fits_slack caps delta hfit
-        have ho := out.fits_slack caps delta hn
-        have hcharge := remainingMixtureSlack_charge delta spent.delta (cost i).delta hs'.2
-          (hdelta ▸ ho.2) hd
-        have hnext := (hvalid next hvnext).2
-        simp only [slackLeft,hspent,hout] at hnext ⊢
-        rw [hdelta] at hnext ⊢
-        rw [← hcharge,productSlack_weight _ _ hcδ.1 (hcδ.2.trans hd.le) hnext.1 hnext.2]
+      refine ⟨hn,?_,?_⟩
+      · have hcδ := (cost i).fits_slack caps delta hfit
+        have hnext := (hvalid next hn).2
+        have hsl' : productSlack (cost i).delta (slackLeft next) = slackLeft s := hsl
+        change 1-slack (slackLeft s) ≤ (1-slack (cost i).delta)*(1-slack (slackLeft next))
+        rw [← hsl',productSlack_weight _ _ hcδ.1 (hcδ.2.trans hd.le) hnext.1 hnext.2]
       · intro j
-        have hb := (spent.addWithin_mixture_coordinate (cost i) out caps delta hadd j.val.1).2.2.2.2
         rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-        apply ENNReal.ofReal_le_ofReal
-        apply Real.exp_le_exp.mpr
-        simp only [potential,hspent,hout]
-        rw [← mul_add]
-        exact mul_le_mul_of_nonneg_left hb (sub_nonneg.mpr (ha j).le))
+        exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (he j)))
     hcost
   change (concurrentProtocol child admit initial).StrongMixture x y delta
     (IndexedRenyiBound alpha (fun _ => false)
@@ -454,17 +417,16 @@ theorem concurrent_accountantRenyiFilter {orders : Array Numerics.Binary64}
 
     (child : I → Protocol X Q A) (x y : X) (reverse : Bool)
     (guarantee : I → PrivacyGuarantee) (cost : I → RenyiTable orders)
-    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
-      t.fits caps delta = true)
+    (hinit : (RenyiTable.zero orders).fits caps delta = true)
     (hcostTable : ∀ i, (if reverse then (guarantee i).withPureZCDP.reverse
       else (guarantee i).withPureZCDP.forward).mixtureTable orders = some (cost i))
     (hcost : ∀ i, (child i).StrongMixture x y (cost i).delta
       (GridRenyiBound orders (fun j => Model.toReal (cost i).values[j.val]))) :
     (concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
-      (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
+      (RDPFilterState.zero orders)).StrongMixture x y delta
       (GridRenyiBound orders (fun j => (caps[j.val] : ℝ))) :=
   concurrent_accountantRenyiFilter_of_charge caps delta hd0 hd child x y reverse
-    guarantee cost hinit _ (fun _ _ _ h => h) (fun _ i _ _ => hcostTable i) hcost
+    guarantee cost hinit _ (fun _ _ _ h => h) (fun _ i _ _ => hcostTable i) (fun i _ => hcost i)
 
 
 /-- The first response of a native interactive release may be an error.
