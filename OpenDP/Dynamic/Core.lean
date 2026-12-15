@@ -475,6 +475,110 @@ theorem packMeasurement_pair_accounting (k : SpaceKey) (a b : Code)
   cases h
   exact ⟨rfl,rfl⟩
 
+/-- Heterogeneous verified leaves share a space but not necessarily a
+    release carrier. Erasure of each release is deterministic postprocessing. -/
+abbrev VerifiedLeaf (k : SpaceKey) := Σ a : Code, k.VerifiedMeas a.denote
+
+def VerifiedLeaf.erase {k : SpaceKey} (m : VerifiedLeaf k) : k.VerifiedMeas Value :=
+  m.2.postprocess (Value.mk m.1)
+
+@[no_expose] def VerifiedLeaf.pack {k : SpaceKey} (m : VerifiedLeaf k) : PackedMeasurement :=
+  packMeasurement k m.1 m.2
+
+private theorem unpackPackedLeaves (k : SpaceKey) (ms : List (VerifiedLeaf k)) :
+    (ms.map VerifiedLeaf.pack).mapM (fun p =>
+      if h : p.input = k then Except.ok (show k.Meas Value from h ▸ p.value)
+      else Except.error (p.input.mismatch k)) =
+      .ok (ms.map fun m => m.pack.value) := by
+  induction ms with
+  | nil => rfl
+  | cons m ms ih =>
+    simp only [List.map_cons,List.mapM_cons,VerifiedLeaf.pack,packMeasurement] at ih ⊢
+    rw [ih]
+    rfl
+
+private theorem packedLeaves_accounting (k : SpaceKey) (ms : List (VerifiedLeaf k))
+    (d : Metric.Distance k.M) :
+    compositionGuaranteeM (F := Except Error) (fun m : k.Meas Value => m.map d)
+      (ms.map fun m => m.pack.value) =
+      .ok (compositionGuarantee (fun m : k.VerifiedMeas Value => m.map d)
+        (ms.map VerifiedLeaf.erase)) := by
+  induction ms with
+  | nil => rfl
+  | cons m ms ih =>
+    cases ms with
+    | nil => rfl
+    | cons n ns =>
+      simp only [List.map_cons,compositionGuaranteeM]
+      change (do
+        let b ← compositionGuaranteeM (F := Except Error)
+          (fun m : k.Meas Value => m.map d) ((n::ns).map fun (m : VerifiedLeaf k) => m.pack.value)
+        pure ((m.2.map d).product b)) = _
+      rw [ih]
+      rfl
+
+private theorem packedLeaves_noninteractive (k : SpaceKey) (ms : List (VerifiedLeaf k)) :
+    (ms.map VerifiedLeaf.pack).any (·.interactive) = false := by
+  induction ms with
+  | nil => rfl
+  | cons m ms ih => exact ih
+
+/-- The actual flat native constructor certifies every input descriptor
+    and agrees with the accounting map of heterogeneous typed composition.
+    No additional descriptor checks are performed at runtime. -/
+theorem packMeasurement_compose_accounting (k : SpaceKey)
+    (first : Σ a : Code, k.VerifiedMeas a.denote)
+    (rest : List (Σ a : Code, k.VerifiedMeas a.denote))
+    (hD : k.domain ≠ .host) (hM : k.metric ≠ .host)
+    (result : PackedMeasurement)
+    (h : PackedMeasurement.compose ((first::rest).map VerifiedLeaf.pack) = .ok result) :
+    ∃ compat : ∀ m ∈ (first::rest).map VerifiedLeaf.erase,
+        first.2.inputDomain = m.inputDomain ∧ first.2.inputMetric = m.inputMetric,
+      ∃ hk : result.input = k,
+        let typed := composeMeasurementsCompatible first.2.inputDomain first.2.inputMetric
+          first.2.inputCompatible ((first::rest).map VerifiedLeaf.erase) compat
+        result.inputSpace = ⟨k,typed.inputDomain,typed.inputMetric,typed.inputCompatible⟩ ∧
+        ∀ d, (show k.Meas Value from hk ▸ result.value).map d = .ok (typed.map d) := by
+  let ms : List (k.Meas Value) := (first::rest).map fun (m : VerifiedLeaf k) => m.pack.value
+  have hu := unpackPackedLeaves k (first::rest)
+  have he : PackedMeasurement.compose ((first::rest).map VerifiedLeaf.pack) =
+      (if !(ms.all fun m => k.sameDomain first.2.inputDomain m.inputDomain) then
+        .error .domainMismatch
+      else if !(ms.all fun m => k.sameMetric first.2.inputMetric m.inputMetric) then
+        .error .metricMismatch
+      else .ok ⟨k,(Measurement.composeUnchecked first.2.inputDomain first.2.inputMetric
+        first.2.inputCompatible ms id).postprocess (fun xs => Value.list xs.toArray),false⟩) := by
+    have hfalse := packedLeaves_noninteractive k (first::rest)
+    unfold PackedMeasurement.compose
+    change (show Except Error PackedMeasurement from do
+      let ms ← ((first::rest).map VerifiedLeaf.pack).mapM (fun (p : PackedMeasurement) =>
+        if h : p.input = k then Except.ok (show k.Meas Value from h ▸ p.value)
+        else Except.error (p.input.mismatch k))
+      if !(ms.all fun m => k.sameDomain first.2.inputDomain m.inputDomain) then
+        throw Error.domainMismatch
+      if !(ms.all fun m => k.sameMetric first.2.inputMetric m.inputMetric) then
+        throw Error.metricMismatch
+      return ⟨k,(Measurement.composeUnchecked first.2.inputDomain first.2.inputMetric
+        first.2.inputCompatible ms id).postprocess (fun xs => Value.list xs.toArray),
+        ((first::rest).map VerifiedLeaf.pack).any (·.interactive)⟩) = _
+    rw [hu,hfalse]
+    rfl
+  rw [he] at h
+  cases hd : ms.all (fun m => k.sameDomain first.2.inputDomain m.inputDomain) <;>
+    cases hm : ms.all (fun m => k.sameMetric first.2.inputMetric m.inputMetric) <;>
+    simp [hd,hm] at h
+  have compat : ∀ m ∈ (first::rest).map VerifiedLeaf.erase,
+      first.2.inputDomain = m.inputDomain ∧ first.2.inputMetric = m.inputMetric := by
+    intro m hmem
+    obtain ⟨n,hn,rfl⟩ := List.mem_map.mp hmem
+    have hpacked : n.pack.value ∈ ms := List.mem_map.mpr ⟨n,hn,rfl⟩
+    exact ⟨k.sameDomain_sound hD _ _ (List.all_eq_true.mp hd _ hpacked),
+      k.sameMetric_sound hM _ _ (List.all_eq_true.mp hm _ hpacked)⟩
+  cases h
+  refine ⟨compat,rfl,rfl,?_⟩
+  intro d
+  exact packedLeaves_accounting k (first::rest) d
+
 def PackedSpace.packIdentity (s : PackedSpace) : Packed :=
   packTransformation s.kind s.kind s.identity
 
