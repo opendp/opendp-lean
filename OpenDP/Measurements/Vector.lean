@@ -268,18 +268,28 @@ theorem floatVectorKernel_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : Bo
         (vectorFloatGaussian_bound scale hs _ _ q hlen.symm
           (floatVectorCompatible_comm hc) (by rwa [floatVectorCost_comm]))
 
-theorem floatVectorMap_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool) (scale : Rat) (hs : 0 < scale)
-    (finish : List (FloatLib.Floats.Formats.BinaryInterchange.Model
-      (FloatCarrier.format (A := A)).val) → B)
-    (x y : List A) (d : Q)
-    (h : floatVectorClose (if gaussian then 2 else 1) x y d) :
-    (continuousFloatMap gaussian scale d).Holds
-      (Sampler.map finish (vectorNoise (floatRelease gaussian scale) x)).law
-      (Sampler.map finish (vectorNoise (floatRelease gaussian scale) y)).law := by
-  apply PrivacyGuarantee.postprocess_sound
-  · exact floatVectorKernel_sound gaussian scale hs _ _ d h
-  · exact vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _
-  · exact vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _
+/-- Construct a release from a verified coordinate kernel, regardless of
+    independence of the sampled coordinates or the input container. -/
+def makeCoordinateRelease [Domain D] [Metric M] [MetricSpace D M]
+    (domain : D) (metric : M) (hc : MetricSpace.compatible domain metric)
+    (coords : Domain.Carrier D → List A) (finish : B → C)
+    (dist : Metric.Distance M → Q) (close : List A → List A → Q → Prop)
+    (hclose : ∀ x y d, MetricSpace.close domain metric x y d →
+      close (coords x) (coords y) (dist d))
+    (kernel : List A → Sampler B) (cost : Q → PrivacyGuarantee)
+    (hn : ∀ xs, (kernel xs).Normalized)
+    (hp : ∀ xs ys d, close xs ys d → (cost d).Holds (kernel xs).law (kernel ys).law) :
+    VerifiedMeasurement D M C :=
+  let m : VerifiedMeasurement D M B := {
+    inputDomain := domain
+    inputMetric := metric
+    inputCompatible := hc
+    eval x := kernel (coords x)
+    map d := cost (dist d)
+    normalized x _ := hn (coords x)
+    private' x y d _ _ h := hp (coords x) (coords y) (dist d) (hclose x y d h)
+  }
+  m.postprocess finish
 
 def floatListRelease [FloatCarrier A] (gaussian : Bool) (scale : Rat) (xs : List A) :
     Sampler (List A) :=
@@ -298,15 +308,12 @@ def makeFloatVectorNoise [Domain D] [Metric M] [MetricSpace D M]
     (dist : Metric.Distance M → Q)
     (sound : ∀ x y d, MetricSpace.close domain metric x y d →
       floatVectorClose (if gaussian then 2 else 1) (coords x) (coords y) (dist d))
-    (scale : Rat) (hs : 0 < scale) : VerifiedMeasurement D M B where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  eval x := floatCoordinatesRelease gaussian scale finish (coords x)
-  map d := continuousFloatMap gaussian scale (dist d)
-  normalized x _ := floatCoordinatesRelease_normalized gaussian scale hs finish (coords x)
-  private' x y d _ _ h := floatVectorMap_sound gaussian scale hs
-    (finish ∘ List.map FloatCarrier.decode) (coords x) (coords y) (dist d) (sound x y d h)
+    (scale : Rat) (hs : 0 < scale) : VerifiedMeasurement D M B :=
+  makeCoordinateRelease domain metric hc coords (finish ∘ List.map FloatCarrier.decode)
+    dist (floatVectorClose (if gaussian then 2 else 1)) sound
+    (vectorNoise (floatRelease gaussian scale)) (continuousFloatMap gaussian scale)
+    (vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs))
+    (floatVectorKernel_sound gaussian scale hs)
 
 /-- Decode the scale once and use the same coordinate and metric adapters
     for both deterministic and positive-scale releases. -/
