@@ -557,7 +557,8 @@ def compileScatterMoments? (domain : MomentFieldDomain)
     (shape indices scales numerators denominators : Value) :
     Option (List (CertifiedMomentBlock domain)) := do
   let dims ← shape.as .natList
-  let [m,l] := dims | none
+  let m :: l :: selected := dims | none
+  if !selected.isEmpty && (selected.length != m || selected.any (· > 1)) then none else
   let ids ← indices.as .natList
   let sc ← scales.as .f64Array
   let ns ← numerators.as .intList
@@ -578,7 +579,7 @@ def compileScatterMoments? (domain : MomentFieldDomain)
   if hp : ∀ i : Fin n, (domain.fields[(field i).val]'(field i).isLt).width = p then
     let block ← certifyScatterModes? domain field hp
       (fun (k : Fin m) i j => momentRowCoordinate sc ((k.val*n+i.val)*n+j.val))
-      w u (q[0]?.getD 0)
+      w u (q[0]?.getD 0) (fun k => selected.isEmpty || selected[k.val]? == some 1)
     return [block]
   else none
 

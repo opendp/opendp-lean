@@ -1417,6 +1417,13 @@ joint = (domain, dp.symmetric_distance()) >> dp.t.then_moments(requests=requests
 assert joint([[[1.], [-1.]]]) == [1., 4., 0., -1., 1.]
 assert joint.map(1) < Fraction(437, 100)
 assert (joint >> dp.m.then_gaussian(scale=4.)).map(1).allows_zcdp(1.)
+# The omitted between-unit mode completes the energy certificate without
+# appearing in the release or being charged as a separate transformation.
+selected = dp.t.make_moments(domain, dp.symmetric_distance(),
+    requests=[requests[0], {**requests[1], "selected": [0]}, *requests[2:]])
+assert selected([[[1.], [-1.]]]) == [1., 4., -1., 1.]
+assert selected([[[1.], [1.]]]) == [1., 0., 1., 1.]
+assert selected.map(1) <= joint.map(1)
 try:
     dp.t.make_moments(domain, dp.symmetric_distance(),
         requests=[requests[0], {**requests[1], "partition": 1}])

@@ -1443,13 +1443,15 @@ def _aligned_moment_request(groups):
     return (2, counts, widths, scales, lengths, indices)
 
 
-def _scatter_moment_request(fields, modes, partition):
+def _scatter_moment_request(fields, modes, partition, selected=None):
     """Joint scatter modes certified by exact rational factorizations.
 
     Each mode is a sequence of (nonnegative weight, slot coefficients).
     The mode coefficient matrices must sum to partition times identity.
     All slots have equal feature width. Rational proof coefficients use
     signed 64-bit numerators and unsigned 64-bit denominators.
+    selected optionally names the emitted mode indices; omitted modes
+    participate in the partition certificate but not the output.
     """
     fields = tuple(fields)
     modes = tuple(tuple((Fraction(w), tuple(map(Fraction, u))) for w, u in mode)
@@ -1469,7 +1471,10 @@ def _scatter_moment_request(fields, modes, partition):
             for j in range(n):
                 c = sum((w*u[i]*u[j] for w, u in mode), Fraction(0))
                 coefficients.append(_exact_f64(c))
-    shape = _encode(_Code.NAT_LIST, [len(modes), l])
+    selected = set(range(len(modes))) if selected is None else set(selected)
+    if not selected <= set(range(len(modes))):
+        raise ValueError("Invalid selected scatter mode")
+    shape = _encode(_Code.NAT_LIST, [len(modes), l, *(int(k in selected) for k in range(len(modes)))])
     ids = _encode(_Code.NAT_LIST, fields)
     scales = _encode(_Code.F64_ARRAY, coefficients)
     nums = _encode(_Code.INT_LIST, [v.numerator for v in q])
@@ -1492,7 +1497,7 @@ def _moment_request(request):
         args = _polynomial_moment_request(**request)
     elif keys == {"groups"}:
         args = _aligned_moment_request(**request)
-    elif keys == {"fields", "modes", "partition"}:
+    elif keys in ({"fields", "modes", "partition"}, {"fields", "modes", "partition", "selected"}):
         args = _scatter_moment_request(**request)
     else:
         raise ValueError("Unsupported moment request")
