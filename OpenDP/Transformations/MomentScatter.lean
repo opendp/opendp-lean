@@ -51,12 +51,13 @@ theorem momentModeGram_energy_le {s p : Nat} (w : Fin s → Rat) (z : Fin s → 
 
 /-- Two PSD Grams have nonnegative Frobenius inner product, even if their
     input feature vectors differ. No eigenvalue or square-root proof is needed. -/
-theorem momentModeGram_inner_nonneg {s p : Nat} (w : Fin s → Rat)
-    (x y : Fin s → Fin p → Rat) (hw : ∀ i, 0 ≤ w i) :
-    0 ≤ ∑ a, ∑ b, momentModeGram w x a b * momentModeGram w y a b := by
-  let f (a b : Fin p) (i j : Fin s) : Rat :=
-    (w i * w j) * (x i a * y j a) * (x i b * y j b)
-  have h (a b : Fin p) : momentModeGram w x a b * momentModeGram w y a b =
+theorem momentModeGram_inner_nonneg {s t p : Nat} (w : Fin s → Rat) (v : Fin t → Rat)
+    (x : Fin s → Fin p → Rat) (y : Fin t → Fin p → Rat)
+    (hw : ∀ i, 0 ≤ w i) (hv : ∀ j, 0 ≤ v j) :
+    0 ≤ ∑ a, ∑ b, momentModeGram w x a b * momentModeGram v y a b := by
+  let f (a b : Fin p) (i : Fin s) (j : Fin t) : Rat :=
+    (w i * v j) * (x i a * y j a) * (x i b * y j b)
+  have h (a b : Fin p) : momentModeGram w x a b * momentModeGram v y a b =
       ∑ i, ∑ j, f a b i j := by
     unfold momentModeGram
     rw [Finset.sum_mul]
@@ -92,7 +93,7 @@ theorem momentModeGram_inner_nonneg {s p : Nat} (w : Fin s → Rat)
   apply Finset.sum_nonneg
   intro j _
   have he : (∑ a, ∑ b, f a b i j) =
-      (w i * w j) * (∑ a, x i a * y j a)^2 := by
+      (w i * v j) * (∑ a, x i a * y j a)^2 := by
     rw [pow_two,Finset.sum_mul]
     simp only [Finset.mul_sum]
     apply Finset.sum_congr rfl
@@ -102,7 +103,7 @@ theorem momentModeGram_inner_nonneg {s p : Nat} (w : Fin s → Rat)
     unfold f
     ring
   rw [he]
-  exact mul_nonneg (mul_nonneg (hw i) (hw j)) (sq_nonneg _)
+  exact mul_nonneg (mul_nonneg (hw i) (hv j)) (sq_nonneg _)
 
 /-- The full joint energy uses the total trace budget rather than a
     separate worst-case bound for each orthogonal mode. -/
@@ -118,21 +119,70 @@ theorem momentModeJoint_energy_le {m s p : Nat} (w : Fin m → Fin s → Rat)
     _ ≤ C^2 := (sq_le_sq₀
       (Finset.sum_nonneg (fun k _ => momentModeTrace_nonneg (w k) (z k) (hw k))) hC).mpr htrace
 
-theorem momentModeJoint_replacement_le {m s p : Nat} (w : Fin m → Fin s → Rat)
-    (x y : Fin m → Fin s → Fin p → Rat) (hw : ∀ k i, 0 ≤ w k i) (C : Rat)
+theorem momentModeJoint_replacement_le {m s t p : Nat} (w : Fin m → Fin s → Rat) (v : Fin m → Fin t → Rat)
+    (x : Fin m → Fin s → Fin p → Rat) (y : Fin m → Fin t → Fin p → Rat)
+    (hw : ∀ k i, 0 ≤ w k i) (hv : ∀ k j, 0 ≤ v k j) (C : Rat)
     (hC : 0 ≤ C) (hx : (∑ k, momentModeTrace (w k) (x k)) ≤ C)
-    (hy : (∑ k, momentModeTrace (w k) (y k)) ≤ C) :
+    (hy : (∑ k, momentModeTrace (v k) (y k)) ≤ C) :
     (∑ k, ∑ a, ∑ b,
-      (momentModeGram (w k) (x k) a b - momentModeGram (w k) (y k) a b)^2) ≤ 2*C^2 := by
+      (momentModeGram (w k) (x k) a b - momentModeGram (v k) (y k) a b)^2) ≤ 2*C^2 := by
   have hinner : 0 ≤ ∑ k, ∑ a, ∑ b,
-      momentModeGram (w k) (x k) a b * momentModeGram (w k) (y k) a b :=
-    Finset.sum_nonneg (fun k _ => momentModeGram_inner_nonneg (w k) (x k) (y k) (hw k))
+      momentModeGram (w k) (x k) a b * momentModeGram (v k) (y k) a b :=
+    Finset.sum_nonneg (fun k _ => momentModeGram_inner_nonneg (w k) (v k) (x k) (y k) (hw k) (hv k))
   have h1 := momentModeJoint_energy_le w x hw C hC hx
-  have h2 := momentModeJoint_energy_le w y hw C hC hy
+  have h2 := momentModeJoint_energy_le v y hv C hC hy
   simp only [sub_sq, mul_assoc, Finset.sum_sub_distrib, Finset.sum_add_distrib,
     ← Finset.mul_sum]
   linarith only [hinner,h1,h2]
 
+
+/-- The weighted mean is an ideal statistic. Zero total weight has
+    mean zero; no native division or float-rounding claim is made here. -/
+def momentWeightedMean {s p : Nat} (w : Fin s → Rat)
+    (x : Fin s → Fin p → Rat) (a : Fin p) : Rat :=
+  (∑ i, w i * x i a) / (∑ i, w i)
+
+theorem momentWeightedMean_mass_mul {s p : Nat} (w : Fin s → Rat)
+    (x : Fin s → Fin p → Rat) (hw : ∀ i, 0 ≤ w i) (a : Fin p) :
+    (∑ i, w i) * momentWeightedMean w x a = ∑ i, w i * x i a := by
+  unfold momentWeightedMean
+  by_cases h : (∑ i, w i) = 0
+  · have hz (i : Fin s) : w i = 0 := by
+      have hi := Finset.single_le_sum (fun j _ => hw j) (Finset.mem_univ i)
+      rw [h] at hi
+      exact le_antisymm hi (hw i)
+    simp [hz]
+  · field_simp
+
+/-- Centering occupied rows before zero extension partitions the weighted
+    energy into the residual and mean components. With binary occupancy
+    weights, missing and duplicate slots contribute neither component.
+    The identity also handles zero mass. -/
+theorem momentWeightedCenter_trace_split {s p : Nat} (w : Fin s → Rat)
+    (x : Fin s → Fin p → Rat) (hw : ∀ i, 0 ≤ w i) :
+    momentModeTrace w (fun i a => x i a - momentWeightedMean w x a) +
+      momentModeTrace w (fun _ a => momentWeightedMean w x a) =
+      momentModeTrace w x := by
+  unfold momentModeTrace
+  rw [← Finset.sum_add_distrib]
+  apply Finset.sum_congr rfl
+  intro a _
+  let mu := momentWeightedMean w x a
+  have hm : (∑ i, w i) * mu = ∑ i, w i * x i a :=
+    momentWeightedMean_mass_mul w x hw a
+  change (∑ i, w i * (x i a - mu)^2) + (∑ i, w i * mu^2) =
+    ∑ i, w i * (x i a)^2
+  rw [← Finset.sum_add_distrib]
+  calc
+    _ = ∑ i, (w i * (x i a)^2 - 2 * (w i * x i a) * mu + 2 * w i * mu^2) := by
+      apply Finset.sum_congr rfl
+      intro i _
+      ring
+    _ = _ := by
+      simp only [Finset.sum_add_distrib,Finset.sum_sub_distrib,
+        ← Finset.sum_mul,← Finset.mul_sum]
+      rw [← hm]
+      ring
 
 /-- A rational factorization of a coefficient matrix supplies the
     transformed vectors only to the ideal proof. Native evaluation can
@@ -301,7 +351,7 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
               change (∑ k, ∑ a, ∑ b, ((polynomial k a b).exact (xval xs) -
                 (polynomial k a b).exact (xval ys))^2) ≤ _
               simp only [hexact]
-              exact momentModeJoint_replacement_le w (z xs) (z ys) hw C hC
+              exact momentModeJoint_replacement_le w w (z xs) (z ys) hw hw C hC
                 (htrace xs hx) (htrace ys hy))⟩
         else none
       else none
