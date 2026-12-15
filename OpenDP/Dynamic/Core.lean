@@ -454,6 +454,27 @@ def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Except Error Val
 def PackedMeasurement.inputSpace (p : PackedMeasurement) : PackedSpace :=
   ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
 
+/-- Native independent pairing checks the same input descriptors and
+    calculates the same privacy guarantee as verified typed pairing.
+    Release execution is related separately by the buffered sampler theorem. -/
+theorem packMeasurement_pair_accounting (k : SpaceKey) (a b : Code)
+    (f : k.VerifiedMeas a.denote) (g : k.VerifiedMeas b.denote)
+    (hD : k.domain ≠ .host) (hM : k.metric ≠ .host)
+    (result : PackedMeasurement)
+    (h : (packMeasurement k a f).pair (packMeasurement k b g) = .ok result) :
+    ∃ hd : f.inputDomain = g.inputDomain, ∃ hm : f.inputMetric = g.inputMetric,
+      let typed := packMeasurement k (.pair a b) (pairMeasurementCompatible f g hd hm)
+      result.inputSpace = typed.inputSpace ∧ result.map = typed.map := by
+  have hc : k.checkDescriptors f.inputDomain g.inputDomain f.inputMetric g.inputMetric = .ok () := by
+    cases he : k.checkDescriptors f.inputDomain g.inputDomain f.inputMetric g.inputMetric with
+    | error e => simp [PackedMeasurement.pair,packMeasurement,he] at h
+    | ok u => cases u; rfl
+  obtain ⟨hd,hm⟩ := k.checkDescriptors_sound hD hM _ _ _ _ hc
+  refine ⟨hd,hm,?_⟩
+  simp only [PackedMeasurement.pair,packMeasurement,dite_eq_left rfl,hc] at h
+  cases h
+  exact ⟨rfl,rfl⟩
+
 def PackedSpace.packIdentity (s : PackedSpace) : Packed :=
   packTransformation s.kind s.kind s.identity
 

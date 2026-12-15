@@ -1310,6 +1310,19 @@ theorem pure_normalized (a : A) : (pure a).Normalized := by
 @[inline] def pair (p : Sampler A) (q : Sampler B) : Sampler (A × B) :=
   p.bind fun a => q.bind fun b => pure (a,b)
 
+/-- The native driver's two successive successful releases have the exact
+    cursor-level trace of the typed independent product. -/
+theorem BufferedRun.pair (p : Sampler A) (q : Sampler B)
+    {c d e : Cursor} {chunks more : List ByteArray} {a : A} {b : B}
+    (hp : BufferedRun p p.initial c chunks a d)
+    (hq : BufferedRun q q.initial d more b e) :
+    BufferedRun (pair p q) (pair p q).initial c (chunks ++ more) (a,b) e := by
+  have hfinal : BufferedRun (pure (a,b)) (pure (a,b)).initial e [] (a,b) e :=
+    .done rfl
+  have hright := BufferedRun.bind q (fun b => pure (a,b)) hq hfinal
+  rw [List.append_nil] at hright
+  exact BufferedRun.bind p (fun a => q.bind fun b => pure (a,b)) hp hright
+
 theorem pair_normalized (p : Sampler A) (q : Sampler B)
     (hp : p.Normalized) (hq : q.Normalized) : (pair p q).Normalized :=
   normalized_bind _ _ hp fun _ =>
