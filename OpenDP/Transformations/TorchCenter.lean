@@ -190,32 +190,26 @@ theorem momentCenteredBounds_valid (n : Nat) (C : Rat) (hC : 0 ≤ C) :
   unfold momentCenteredBounds MomentBounds.Valid
   exact ⟨by positivity,by positivity,by positivity⟩
 
-/-- The actual subtraction satisfies the common approximate-input
-    certificate, with one public error bound for all occupied slots.
-    A downstream moment uses the ideal centered coordinate for sensitivity
-    and the native coordinate for execution. -/
-theorem torchCenteredCoordinate_bounds {A : Type} {k : Nat}
-    (row : A → Fin k → Float) (xs : List A) (x : A) (hx : x ∈ xs)
+/-- A shared occupied mean has its own approximate-coordinate certificate.
+    Centered and between-unit statistics reuse the same bound. -/
+theorem torchOccupiedMean_bounds {A : Type} {k : Nat}
+    (row : A → Fin k → Float) (xs : List A)
     (i : Fin k) (n : Nat) (C : Rat) (hC : 0 ≤ C) (hs : xs.length ≤ n)
     (hn : n ≤ 2^53)
     (hb : ∀ x ∈ xs, ∃ q : Rat, decodeFloat (row x i) = some q ∧ |q| ≤ C)
     (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
     (hlimit : (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-      ((n : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal)
-    (hsub : 2*C + momentMeanError n C ≤ momentMaxFinite) :
-    let f := fun x => (decodeFloat (row x i)).getD 0
-    let ideal := f x - momentOccupiedMeanExact f xs
-    let b := momentCenteredBounds n C
-    |ideal| ≤ b.ideal ∧
-      ∃ q : Rat, decodeFloat (row x i - (torchOccupiedMeans row xs)[i.val]'(by
-          rw [torchOccupiedMeans_size]; exact i.isLt)) = some q ∧
-        |q| ≤ b.rounded ∧ |q-ideal| ≤ b.error := by
+      ((n : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal) :
+    let mean := momentOccupiedMeanExact (fun x => (decodeFloat (row x i)).getD 0) xs
+    |mean| ≤ C ∧ ∃ q : Rat,
+      decodeFloat ((torchOccupiedMeans row xs)[i.val]'(by
+        rw [torchOccupiedMeans_size]; exact i.isLt)) = some q ∧
+      |q| ≤ C+momentMeanError n C ∧ |q-mean| ≤ momentMeanError n C := by
   dsimp only
   let f := fun x => (decodeFloat (row x i)).getD 0
   let mean := momentOccupiedMeanExact f xs
   let E := momentMeanError n C
   have hu : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
-  have hE := momentMeanError_nonneg n C hC
   have hu' : 0 ≤ Model.unitRoundoffIn FloatFormat.binary64 .nearest :=
     (Model.unitRoundoffIn_pos _ _).le
   have hs' : (xs.length : ℝ) ≤ n := by exact_mod_cast hs
@@ -266,12 +260,41 @@ theorem torchCenteredCoordinate_bounds {A : Type} {k : Nat}
       dsimp [E,momentMeanError]
       exact add_le_add (add_le_add he
         (mul_le_mul_of_nonneg_left (add_le_add le_rfl he) hu)) le_rfl)
-  obtain ⟨a,ha,ham⟩ := hb x hx
-  have haf : f x = a := by simp [f,ha]
   have hvm : |v| ≤ C+E := by
     calc
       |v| ≤ |v-mean|+|mean| := by simpa only [sub_add_cancel] using abs_add_le (v-mean) mean
       _ ≤ _ := by simpa only [add_comm E C] using add_le_add herror hmean
+  exact ⟨hmean,v,hv,hvm,herror⟩
+
+/-- The actual subtraction satisfies the common approximate-input
+    certificate, with one public error bound for all occupied slots.
+    A downstream moment uses the ideal centered coordinate for sensitivity
+    and the native coordinate for execution. -/
+theorem torchCenteredCoordinate_bounds {A : Type} {k : Nat}
+    (row : A → Fin k → Float) (xs : List A) (x : A) (hx : x ∈ xs)
+    (i : Fin k) (n : Nat) (C : Rat) (hC : 0 ≤ C) (hs : xs.length ≤ n)
+    (hn : n ≤ 2^53)
+    (hb : ∀ x ∈ xs, ∃ q : Rat, decodeFloat (row x i) = some q ∧ |q| ≤ C)
+    (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
+    (hlimit : (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
+      ((n : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal)
+    (hsub : 2*C + momentMeanError n C ≤ momentMaxFinite) :
+    let f := fun x => (decodeFloat (row x i)).getD 0
+    let ideal := f x - momentOccupiedMeanExact f xs
+    let b := momentCenteredBounds n C
+    |ideal| ≤ b.ideal ∧
+      ∃ q : Rat, decodeFloat (row x i - (torchOccupiedMeans row xs)[i.val]'(by
+          rw [torchOccupiedMeans_size]; exact i.isLt)) = some q ∧
+        |q| ≤ b.rounded ∧ |q-ideal| ≤ b.error := by
+  dsimp only
+  let f := fun x => (decodeFloat (row x i)).getD 0
+  let mean := momentOccupiedMeanExact f xs
+  let E := momentMeanError n C
+  have hu : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
+  obtain ⟨hmean,v,hv,hvm,herror⟩ :=
+    torchOccupiedMean_bounds row xs i n C hC hs hn hb hsmall hlimit
+  obtain ⟨a,ha,ham⟩ := hb x hx
+  have haf : f x = a := by simp [f,ha]
   have hmag : |a-v| ≤ 2*C+E := by
     exact (show |a-v| ≤ |a|+|v| from by simpa using abs_sub_le a 0 v).trans (by linarith only [ham,hvm])
   have hlim : |(a : ℝ)-(v : ℝ)| ≤ (Model.posMaxFinite FloatFormat.binary64).toReal := by
