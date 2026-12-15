@@ -256,30 +256,21 @@ theorem poissonRelease_approxRenyi [Domain D]
     let g (u : List (Domain.Carrier D)) : Law B := (m.eval (x::u)).law
     have hw : w.IsProbability := poissonSample_normalized num den hd hn population
     have hbase (u : List (Domain.Carrier D)) (hu : w u ≠ 0) :
-        Domain.member m.inputDomain u :=
-      poissonSample_member _ hsize _ _ hd hn population u hpop hu
-    have hcons (u : List (Domain.Carrier D)) (hu : w u ≠ 0) :
-        Domain.member m.inputDomain (x::u) := by
-      refine ⟨by simp [hsize],?_⟩
-      intro z hz
-      rcases List.mem_cons.mp hz with h | h
-      · simpa [h] using hx'
-      · exact (hbase u hu).2 z h
+        Domain.member m.inputDomain u ∧ Domain.member m.inputDomain (x::u) ∧
+          SymmetricClose u (x::u) 1 ∧ SymmetricClose (x::u) u 1 :=
+      poissonNeighbor_supported m.inputDomain hsize num den hd hn x population u hx' hpop hu
     have hf (u : List (Domain.Carrier D)) (hu : w u ≠ 0) : (f u).IsProbability :=
-      m.normalized _ (hbase u hu)
+      m.normalized _ (hbase u hu).1
     have hg (u : List (Domain.Carrier D)) (hu : w u ≠ 0) : (g u).IsProbability :=
-      m.normalized _ (hcons u hu)
+      m.normalized _ (hbase u hu).2.1
     have hpair (u : List (Domain.Carrier D)) (hu : w u ≠ 0) :
         WithMixture d (f u) (g u) (RenyiCoreHolds b.curve) ∧
           WithMixture d (g u) (f u) (RenyiCoreHolds b.curve) := by
-      have hc : SymmetricClose u (x::u) 1 :=
-        ⟨u,[],[x],by simp,by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp⟩
-      have hr : SymmetricClose (x::u) u 1 :=
-        ⟨u,[x],[],by simpa using (List.perm_append_comm : ([x]++u).Perm (u++[x])),by simp,by simp⟩
+      obtain ⟨hm,hcons,hc,hr⟩ := hbase u hu
       exact ⟨(m.map (1 : Nat)).forward.compositionRenyi_sound _ _
-          (m.private' u (x::u) (1 : Nat) (hbase u hu) (hcons u hu) hc).1 (hf u hu) (hg u hu) b hb,
+          (m.private' u (x::u) (1 : Nat) hm hcons hc).1 (hf u hu) (hg u hu) b hb,
         (m.map (1 : Nat)).forward.compositionRenyi_sound _ _
-          (m.private' (x::u) u (1 : Nat) (hcons u hu) (hbase u hu) hr).1 (hg u hu) (hf u hu) b hb⟩
+          (m.private' (x::u) u (1 : Nat) hcons hm hr).1 (hg u hu) (hf u hu) b hb⟩
     let p := w.bind f
     let r := w.bind g
     have hp : p.IsProbability := bind_probability_support w f hw hf
