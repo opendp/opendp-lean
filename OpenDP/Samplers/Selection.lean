@@ -54,34 +54,11 @@ theorem exponentialProposal_accept (n : Nat) (hn : 0 < n)
 private theorem exponentialProposal_reject_lt (n : Nat) (hn : 0 < n)
     (num den : Fin n → Nat) (hd : ∀ i, 0 < den i) :
     (exponentialProposal n hn num den hd).law (.inr ()) < 1 := by
-  let p := exponentialProposal n hn num den hd
-  let a := ∑' i : Fin n, p.law (.inl i)
-  let r := p.law (.inr ())
-  have hs : a + r = 1 := by
-    have h := exponentialProposal_normalized n hn num den hd
-    change (∑' z, p.law z) = 1 at h
-    rw [Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable] at h
-    simpa [a,r] using h
-  have hp : 0 < p.law (.inl ⟨0,hn⟩) := by
-    have hf : p.law (.inl ⟨0,hn⟩) ≠ ∞ :=
-      ne_top_of_le_ne_top (by simp) (law_le_one p _)
-    apply (ENNReal.toReal_lt_toReal (by simp : (0 : ℝ≥0∞) ≠ ∞) hf).1
-    rw [ENNReal.toReal_zero]
-    change 0 < ((exponentialProposal n hn num den hd).law (.inl ⟨0,hn⟩)).toReal
-    rw [exponentialProposal_accept, ENNReal.toReal_mul, ENNReal.toReal_inv,
-      ENNReal.toReal_natCast, ENNReal.toReal_ofReal (Real.exp_nonneg _)]
-    positivity
-  have ha : 0 < a := hp.trans_le (le_tsum (fun i => p.law (.inl i)) ⟨0,hn⟩)
-  have haf : a ≠ ∞ := ne_top_of_le_ne_top (by simp)
-    ((le_self_add : a ≤ a+r).trans_eq hs)
-  have hrf : r ≠ ∞ := ne_top_of_le_ne_top (by simp) (law_le_one p (.inr ()))
-  have he := congrArg ENNReal.toReal hs
-  rw [ENNReal.toReal_add haf hrf, ENNReal.toReal_one] at he
-  have hap := (ENNReal.toReal_lt_toReal (by simp : (0 : ℝ≥0∞) ≠ ∞) haf).2 ha
-  simp only [ENNReal.toReal_zero] at hap
-  apply (ENNReal.toReal_lt_toReal hrf (by simp)).1
-  simp only [ENNReal.toReal_one]
-  linarith
+  apply retry_reject_lt _ (⟨0,hn⟩ : Fin n)
+  rw [exponentialProposal_accept]
+  exact pos_iff_ne_zero.mpr (mul_ne_zero
+    (ne_of_gt (ENNReal.inv_pos.mpr (by simp)))
+    (ne_of_gt (ENNReal.ofReal_pos.mpr (Real.exp_pos _))))
 
 /-- Independent uniform proposals, retried on rejection. All finite
     gaps give positive acceptance probabilities. -/
@@ -105,11 +82,7 @@ theorem exponentialChoice_proportional (n : Nat) (hn : 0 < n)
         c * Real.exp (-(num i : ℝ)/(den i : ℝ)) := by
   let p := exponentialProposal n hn num den hd
   have hr := exponentialProposal_reject_lt n hn num den hd
-  have hrf : p.law (.inr ()) ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (law_le_one p (.inr ()))
-  have hr' := (ENNReal.toReal_lt_toReal hrf (by simp : (1 : ℝ≥0∞) ≠ ∞)).2 hr
-  rw [ENNReal.toReal_one] at hr'
-  have hpos : 0 < 1 - (p.law (.inr ())).toReal := by linarith
+  have hpos := retry_acceptance_pos p hr
   refine ⟨(n : ℝ)⁻¹/(1 - (p.law (.inr ())).toReal), by positivity, ?_⟩
   intro i
   unfold exponentialChoice
