@@ -143,8 +143,9 @@ theorem concurrent_scalarRenyiFilter_of_charge (child : I → Protocol X Q A) (x
       (mul_nonneg (by exact_mod_cast hr.1) (hw j)))
   · intro r i next _ h
     have hn := scalarBudgetCharge_sound r (cost i) next (hcharge r i next h)
-    exact ⟨hn.1,scalarCharge_weight_le r (cost i) next
-      ⟨(hcost i ⟨r,next,h⟩).1,(hcost i ⟨r,next,h⟩).2.1.le⟩ hn.1.2 hn.2.2.le,
+    have hv : 0 ≤ next.1 ∧ 0 ≤ next.2 ∧ next.2 ≤ 1 := ⟨hn.1.1,hn.1.2.1,hn.1.2.2.le⟩
+    exact ⟨hv,scalarCharge_weight_le r (cost i) next
+      ⟨(hcost i ⟨r,next,h⟩).1,(hcost i ⟨r,next,h⟩).2.1.le⟩ hv.2 hn.2.2.le,
       fun j => scalarCharge_exp_le r (cost i) next (weight j) (hw j) hn.2.1.le⟩
 
 theorem concurrent_scalarRenyiFilter (child : I → Protocol X Q A) (x y : X)

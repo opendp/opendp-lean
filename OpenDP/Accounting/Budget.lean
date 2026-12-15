@@ -739,7 +739,7 @@ def scalarBudgetCharge (r c : Rat × Rat) : Option (Rat × Rat) :=
 
 theorem scalarBudgetCharge_sound (r c next : Rat × Rat)
     (h : scalarBudgetCharge r c = some next) :
-    (0 ≤ next.1 ∧ 0 ≤ next.2 ∧ next.2 ≤ 1) ∧
+    (0 ≤ next.1 ∧ 0 ≤ next.2 ∧ next.2 < 1) ∧
       c.1+next.1 = r.1 ∧ productSlack c.2 next.2 = r.2 := by
   unfold scalarBudgetCharge at h
   split at h
@@ -749,7 +749,7 @@ theorem scalarBudgetCharge_sound (r c next : Rat × Rat)
     have hp : 0 < 1-c.2 := by linarith [hc.2.2.2.1,hc.2.2.2.2]
     refine ⟨⟨sub_nonneg.mpr hc.2.1,
       div_nonneg (sub_nonneg.mpr hc.2.2.2.1) hp.le,?_⟩,?_,?_⟩
-    · apply (div_le_iff₀ hp).mpr
+    · apply (div_lt_iff₀ hp).mpr
       linarith [hc.2.2.2.2]
     · dsimp
       ring

@@ -668,7 +668,8 @@ theorem approxDPFilter_run (reply : X → Q → Law A)
   obtain ⟨c,hc,_,hs⟩ := optionalScalarCharge_sound cost r next q h
   have hn := scalarBudgetCharge_sound r c next hs
   have hb := hcost q c hc
-  exact ⟨c.1,c.2,hn.1,hb.1.1,hb.1.2,hb.2,hn.2.1.le,hn.2.2.le⟩
+  exact ⟨c.1,c.2,⟨hn.1.1,hn.1.2.1,hn.1.2.2.le⟩,
+    hb.1.1,hb.1.2,hb.2,hn.2.1.le,hn.2.2.le⟩
 
 /-- A fixed approximate-DP cap bounds every event of uncapped transcripts
     on which the corresponding filter would have admitted all queries.
@@ -758,7 +759,7 @@ theorem scalarMixtureOdometer_cost_bound (reply : X → Q → Law A)
       intro r q next _ hc
       obtain ⟨c,hq,_,hcharge⟩ := optionalScalarCharge_sound cost r next q hc
       have hn := scalarBudgetCharge_sound r c next hcharge
-      exact ⟨c,hn.1,hcost q c hq,hn.2.1.le,hn.2.2.le⟩)
+      exact ⟨c,⟨hn.1.1,hn.1.2.1,hn.1.2.2.le⟩,hcost q c hq,hn.2.1.le,hn.2.2.le⟩)
     analyst n budget ⟨hb.1,hb.2.1,hb.2.2.le⟩ []
   have hv : IndexedMomentMixture orders (fun a => scale a*(budget.1 : ℝ)) budget.2
       ((budgetProtocol reply hreply admit budget).view x analyst n)
@@ -791,7 +792,7 @@ theorem approxZCDPFilter_run (reply : X → Q → Law A)
   intro r q next _ h
   obtain ⟨c,hc,_,hs⟩ := optionalScalarCharge_sound cost r next q h
   have hn := scalarBudgetCharge_sound r c next hs
-  exact ⟨⟨c.1,c.2⟩,hn.1,hcost q c hc,hn.2.1.le,hn.2.2.le⟩
+  exact ⟨⟨c.1,c.2⟩,⟨hn.1.1,hn.1.2.1,hn.1.2.2.le⟩,hcost q c hc,hn.2.1.le,hn.2.2.le⟩
 
 /-- Fixed approximate-DP allocations discard unused capacity. -/
 theorem fixedApproxDP_run (reply : X → Q → Law A)

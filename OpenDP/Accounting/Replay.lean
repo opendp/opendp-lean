@@ -87,14 +87,7 @@ theorem scalarReplay_of_fits (cost : Q → Option (Rat × Rat))
         simp [scalarBudgetCharge,hc'.1,hce,hc'.2.1,hcd,hv.2.2]
       let next := (r.1-c.1,(r.2-c.2)/(1-c.2))
       have hn := scalarBudgetCharge_sound r c next hcharge
-      have hlt : next.2 < 1 := by
-        by_contra! h
-        have hone : next.2 = 1 := le_antisymm hn.1.2.2 h
-        have hbad := hn.2.2
-        rw [hone] at hbad
-        simp [productSlack] at hbad
-        linarith [hv.2.2]
-      refine ⟨next,?_,⟨hn.1.1,hn.1.2.1,hlt⟩,?_,?_⟩
+      refine ⟨next,?_,hn.1,?_,?_⟩
       · change (replayBudget (fun r q => (cost q).bind (scalarBudgetCharge r))
           budget history).bind (fun r => (cost q).bind (scalarBudgetCharge r)) = some next
         rw [hr,hq.2.1]
