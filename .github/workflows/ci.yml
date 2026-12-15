@@ -3,6 +3,10 @@ on:
   push:
   workflow_dispatch:
     inputs:
+      upload_native:
+        description: Upload native library and generated bindings
+        type: boolean
+        default: false
       benchmark_canonical:
         description: Compare canonical noise against the pinned Rust reference
         type: boolean
@@ -117,11 +121,10 @@ jobs:
       - name: Check proofs, mechanism tests, and numerical axioms
         run: |
           lake build OpenDP +OpenDP.Measurements.Continuous +OpenDP.Numerics.ReleaseRounding +OpenDP.Samplers.Bulk
-          lake env lean tests/mechanisms.lean
-          lake env lean tests/lazy_uniform.lean
-          lake env lean tests/bulk.lean
-          lake env lean tests/continuous_rounding.lean
-          lake env lean experiments/NumericsAxioms.lean
+          # These independent checks use the already built modules.
+          printf '%s\n' tests/mechanisms.lean tests/lazy_uniform.lean tests/bulk.lean \
+            tests/continuous_rounding.lean experiments/NumericsAxioms.lean |
+            xargs -n 1 -P 2 lake env lean
 
       - name: Compile native dependency closure
         run: |
@@ -143,13 +146,34 @@ jobs:
           key: ${{ steps.keys.outputs.native }}
 
       - name: Link native library and run integration tests
-        run: bash scripts/build-native.sh
+        run: bash scripts/build-native.sh --skip-build
+
+      # Shared native/ABI checks still run on every push. Exercise R on
+      # integration builds and development changes to its package or generator.
+      - name: Select R integration
+        id: r
+        env:
+          FULL_R: ${{ github.ref_name == 'main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' }}
+        run: |
+          if [[ "$FULL_R" == true ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            git fetch --no-tags --depth=1 origin main
+            if git diff --quiet FETCH_HEAD HEAD -- r/ tests/r_api.R tests/r_parity.R ffi/ scripts/build-r.sh; then
+              echo "run=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "run=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
 
       - uses: r-lib/actions/setup-r@v2
+        if: steps.r.outputs.run == 'true'
       - name: Run R framework integration tests
+        if: steps.r.outputs.run == 'true'
         run: bash scripts/build-r.sh
 
       - uses: actions/upload-artifact@v4
+        if: inputs.upload_native || github.ref_type == 'tag'
         with:
           name: native-linux
           path: |
