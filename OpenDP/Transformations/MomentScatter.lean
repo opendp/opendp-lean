@@ -179,32 +179,24 @@ theorem momentMixedReplacement_le {m s p : Nat} (w : Fin m → Fin s → Rat)
     (xu xv yu yv : Fin m → Fin s → Fin p → Rat)
     (hw : ∀ k i, 0 ≤ w k i) (good : Fin m → Prop) [DecidablePred good]
     (hg : ∀ k, good k → xu k = xv k ∧ yu k = yv k)
-    (C N : Rat) (hC : 0 ≤ C) (hN : 0 ≤ N)
-    (hx : (∑ k, momentCrossTrace (w k) (xu k) (xv k)) ≤ C)
-    (hy : (∑ k, momentCrossTrace (w k) (yu k) (yv k)) ≤ C)
-    (hbx : (∑ k, if good k then 0 else momentCrossTrace (w k) (xu k) (xv k)) ≤ N)
-    (hby : (∑ k, if good k then 0 else momentCrossTrace (w k) (yu k) (yv k)) ≤ N) :
+    (C2 N2 : Rat)
+    (hx : (∑ k, (momentCrossTrace (w k) (xu k) (xv k))^2) ≤ C2)
+    (hy : (∑ k, (momentCrossTrace (w k) (yu k) (yv k))^2) ≤ C2)
+    (hbx : (∑ k, (if good k then 0 else momentCrossTrace (w k) (xu k) (xv k))^2) ≤ N2)
+    (hby : (∑ k, (if good k then 0 else momentCrossTrace (w k) (yu k) (yv k))^2) ≤ N2) :
     (∑ k, ∑ a, ∑ b,
       (momentModeCross (w k) (xu k) (xv k) a b -
-        momentModeCross (w k) (yu k) (yv k) a b)^2) ≤ 2*C^2+2*N^2 := by
+        momentModeCross (w k) (yu k) (yv k) a b)^2) ≤ 2*C2+2*N2 := by
   let x (k : Fin m) := momentCrossTrace (w k) (xu k) (xv k)
   let y (k : Fin m) := momentCrossTrace (w k) (yu k) (yv k)
   let bx (k : Fin m) := if good k then 0 else x k
   let by' (k : Fin m) := if good k then 0 else y k
-  have hnonneg (a b : Fin m → Fin s → Fin p → Rat) (k : Fin m) :
-      0 ≤ momentCrossTrace (w k) (a k) (b k) :=
-    div_nonneg (add_nonneg (momentModeTrace_nonneg (w k) (a k) (hw k))
-      (momentModeTrace_nonneg (w k) (b k) (hw k))) (by decide)
   have henergy (a b : Fin m → Fin s → Fin p → Rat) (k : Fin m) :
       (∑ i, ∑ j, (momentModeCross (w k) (a k) (b k) i j)^2) ≤
         (momentCrossTrace (w k) (a k) (b k))^2 := by
     apply (momentModeCross_energy_le (w k) (a k) (b k) (hw k)).trans
     unfold momentCrossTrace
     nlinarith only [sq_nonneg (momentModeTrace (w k) (a k)-momentModeTrace (w k) (b k))]
-  have hsquares (t : Fin m → Rat) (R : Rat) (ht : ∀ k, 0 ≤ t k)
-      (hR : 0 ≤ R) (hs : (∑ k, t k) ≤ R) : (∑ k, (t k)^2) ≤ R^2 :=
-    (Finset.sum_sq_le_sq_sum_of_nonneg (fun k _ => ht k)).trans
-      ((sq_le_sq₀ (Finset.sum_nonneg (fun k _ => ht k)) hR).mpr hs)
   have hmode (k : Fin m) :
       (∑ a, ∑ b, (momentModeCross (w k) (xu k) (xv k) a b -
         momentModeCross (w k) (yu k) (yv k) a b)^2) ≤
@@ -242,21 +234,11 @@ theorem momentMixedReplacement_le {m s p : Nat} (w : Fin m → Fin s → Rat)
           momentModeCross (w k) (yu k) (yv k) a b)]
       simp only [Finset.sum_add_distrib,← Finset.mul_sum] at he
       linarith only [he,h1,h2]
-  have h1 := hsquares x C (hnonneg xu xv) hC hx
-  have h2 := hsquares y C (hnonneg yu yv) hC hy
-  have h3 := hsquares bx N (fun k => by
-    unfold bx
-    split
-    · exact le_rfl
-    · exact hnonneg xu xv k) hN hbx
-  have h4 := hsquares by' N (fun k => by
-    unfold by'
-    split
-    · exact le_rfl
-    · exact hnonneg yu yv k) hN hby
   apply (Finset.sum_le_sum (fun k _ => hmode k)).trans
   simp only [Finset.sum_add_distrib]
-  linarith only [h1,h2,h3,h4]
+  change (∑ k, (x k)^2)+(∑ k, (y k)^2)+(∑ k, (bx k)^2)+
+    (∑ k, (by' k)^2) ≤ 2*C2+2*N2
+  linarith only [hx,hy,hbx,hby]
 
 /-- The weighted mean is an ideal statistic. Zero total weight has
     mean zero; no native division or float-rounding claim is made here. -/
@@ -556,6 +538,53 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
                 · simp [bad,h,momentCrossTrace]
               rw [he]
               exact hboth bad xs hx
+          -- The total trace budget and per-mode caps are incomparable.
+          -- Use the better bound on squared energy, without splitting the workload.
+          let one (k j : Fin m) (i : Fin s) := if j = k then w j i else 0
+          let cap (k : Fin m) := budget (one k)
+          let C2 := min (C^2) (∑ k, (cap k)^2)
+          let N2 := min (N^2) (∑ k, (if good k then 0 else cap k)^2)
+          let trace (xs : Array FloatArray) (k : Fin m) :=
+            momentCrossTrace (w k) (z u xs k) (z v xs k)
+          have htrace_nonneg (xs : Array FloatArray) (k : Fin m) : 0 ≤ trace xs k :=
+            div_nonneg (add_nonneg (momentModeTrace_nonneg (w k) (z u xs k) (hw k))
+              (momentModeTrace_nonneg (w k) (z v xs k) (hw k))) (by decide)
+          have hcap (xs : Array FloatArray) (hx : Domain.member d xs) (k : Fin m) :
+              trace xs k ≤ cap k := by
+            have h := hboth (one k) xs hx
+            have he : (∑ j, (momentModeTrace (one k j) (z u xs j) +
+                momentModeTrace (one k j) (z v xs j))/2) = trace xs k := by
+              rw [Finset.sum_eq_single k]
+              · simp [one,trace,momentCrossTrace]
+              · intro j _ hj
+                simp [one,hj,momentModeTrace]
+              · simp
+            rw [he] at h
+            exact h
+          have hsquares (t : Fin m → Rat) (R : Rat) (ht : ∀ k, 0 ≤ t k)
+              (hR : 0 ≤ R) (hs : (∑ k, t k) ≤ R) : (∑ k, (t k)^2) ≤ R^2 :=
+            (Finset.sum_sq_le_sq_sum_of_nonneg (fun k _ => ht k)).trans
+              ((sq_le_sq₀ (Finset.sum_nonneg (fun k _ => ht k)) hR).mpr hs)
+          have hC2 (xs : Array FloatArray) (hx : Domain.member d xs) :
+              (∑ k, (trace xs k)^2) ≤ C2 := by
+            apply le_min
+            · exact hsquares (trace xs) C (htrace_nonneg xs) hC (hboth w xs hx)
+            · exact Finset.sum_le_sum (fun k _ =>
+                (sq_le_sq₀ (htrace_nonneg xs k) (hbudget (one k))).mpr (hcap xs hx k))
+          have hN2 (xs : Array FloatArray) (hx : Domain.member d xs) :
+              (∑ k, (if good k then 0 else trace xs k)^2) ≤ N2 := by
+            apply le_min
+            · apply hsquares _ N _ hN (hbad xs hx)
+              intro k
+              split
+              · exact le_rfl
+              · exact htrace_nonneg xs k
+            · apply Finset.sum_le_sum
+              intro k _
+              by_cases h : good k
+              · simp [h]
+              · simp only [h,ite_false]
+                exact (sq_le_sq₀ (htrace_nonneg xs k) (hbudget (one k))).mpr (hcap xs hx k)
           have hexact (xs : Array FloatArray) (k : Fin m) (a b : Fin p) :
               (polynomial k a b).exact (xval xs) =
                 momentModeCross (w k) (z u xs k) (z v xs k) a b := by
@@ -584,18 +613,24 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
               simp only [List.map_nil,List.sum_nil]
               exact Finset.sum_nonneg (fun _ _ => Finset.sum_nonneg (fun _ _ => hg _))
           have henergy (xs : Array FloatArray) (hx : Domain.member d xs) :
-              (terms.map (fun t => (t.exact (xval xs))^2)).sum ≤ C^2 := by
+              (terms.map (fun t => (t.exact (xval xs))^2)).sum ≤ C2 := by
             apply (hsum _ (fun _ => sq_nonneg _)).trans
             simp only [hexact]
-            exact momentModeCrossJoint_energy_le w (z u xs) (z v xs) hw C hC (hboth w xs hx)
-          some ⟨terms,C^2,2*C^2+2*N^2,henergy,
+            apply le_trans _ (hC2 xs hx)
+            apply Finset.sum_le_sum
+            intro k _
+            apply (momentModeCross_energy_le (w k) (z u xs k) (z v xs k) (hw k)).trans
+            unfold trace momentCrossTrace
+            nlinarith only [sq_nonneg (momentModeTrace (w k) (z u xs k) -
+              momentModeTrace (w k) (z v xs k))]
+          some ⟨terms,C2,2*C2+2*N2,henergy,
             (fun xs ys hx hy => by
               apply (hsum _ (fun _ => sq_nonneg _)).trans
               change (∑ k, ∑ a, ∑ b, ((polynomial k a b).exact (xval xs) -
-                (polynomial k a b).exact (xval ys))^2) ≤ 2*C^2+2*N^2
+                (polynomial k a b).exact (xval ys))^2) ≤ 2*C2+2*N2
               simp only [hexact]
               apply momentMixedReplacement_le w (z u xs) (z v xs) (z u ys) (z v ys) hw good
-                _ C N hC hN (hboth w xs hx) (hboth w ys hy) (hbad xs hx) (hbad ys hy)
+                _ C2 N2 (hC2 xs hx) (hC2 ys hy) (hN2 xs hx) (hN2 ys hy)
               intro k hg
               have he : v k = u k := funext fun i => funext fun j => hg i j
               exact ⟨by unfold z; rw [he],by unfold z; rw [he]⟩),MomentProgram.scalar _⟩
