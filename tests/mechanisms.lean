@@ -1427,6 +1427,26 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
       TorchLean.Tensor.get2 gram (1 : Fin 2) (0 : Fin 1) == 25 do
     throw (IO.userError "weighted tensor cross product mismatch")
 
+-- A nested unit is one privacy record, regardless of its number of
+-- leaves. Ragged leaves produce three pooled orthogonal scatter modes.
+#eval show IO Unit from do
+  let row : MomentFieldDomain := ⟨#[⟨1,1,false⟩]⟩
+  let d := momentDatasetDomain (momentDatasetDomain row 2 false) 3 false
+  let some block := certifyNestedCentered? d [⟨0,by decide⟩]
+    | throw (IO.userError "nested scatter certificate rejected")
+  let some t := makeCertifiedUnitBlocks? d 2 [block] (fixed := false)
+    | throw (IO.userError "nested scatter transformation rejected")
+  let pos : Array FloatArray := #[⟨#[1]⟩]
+  let neg : Array FloatArray := #[⟨#[-1]⟩]
+  let xs : List (List (List (Array FloatArray))) :=
+    [[[pos,neg],[pos],[pos]],[[neg]]]
+  let radius : Rat := t.map (1 : Nat)
+  unless block.sqBound == 36 && block.replacementSqBound == 72 &&
+      (t.eval xs).data.toList == [2,1,2] &&
+      (t.eval []).data.toList == [0,0,0] &&
+      decide (6 ≤ radius ∧ radius < (601/100 : Rat)) do
+    throw (IO.userError "nested scatter modes or joint sensitivity mismatch")
+
 -- A genuine zero observation counts as occupied, while repeated
 -- timestamps do not. This is essential to centered temporal workloads.
 #eval show IO Unit from do
