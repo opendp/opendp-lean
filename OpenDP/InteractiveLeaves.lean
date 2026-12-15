@@ -119,20 +119,13 @@ example [Domain D] [Metric K] [MetricSpace D K]
     ∃ outer : InteractiveMeasurement D K
       (ConcurrentQuery Unit (ConcurrentQuery Unit Unit)) (ConcurrentAnswer (ConcurrentAnswer A)),
       outer.StrongApproxDPCost := by
-  let leaf := m.reveal Unit
-  let inner := makeConcurrentApproxDPFamilyFilter m.inputDomain m.inputMetric
-    m.inputCompatible d covers hcover (fun (_ : Unit) => leaf)
-    (fun _ => ⟨rfl,rfl⟩) (fun _ => m.reveal_strongApproxDP Unit) fallback innerBudget hi
-  have hs : inner.StrongApproxDPCost :=
-    makeConcurrentApproxDPFamilyFilter_strong m.inputDomain m.inputMetric
-      m.inputCompatible d covers hcover (fun (_ : Unit) => leaf)
-      (fun _ => ⟨rfl,rfl⟩) (fun _ => m.reveal_strongApproxDP Unit) fallback innerBudget hi
-  exact ⟨makeConcurrentApproxDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
-    d covers hcover (fun (_ : Unit) => inner) (fun _ => ⟨rfl,rfl⟩)
-    (fun _ => hs) none outerBudget ho,
-    makeConcurrentApproxDPFamilyFilter_strong m.inputDomain m.inputMetric m.inputCompatible
-      d covers hcover (fun (_ : Unit) => inner) (fun _ => ⟨rfl,rfl⟩)
-      (fun _ => hs) none outerBudget ho⟩
+  let leaf : {m : InteractiveMeasurement D K Unit A // m.StrongApproxDPCost} :=
+    ⟨m.reveal Unit,m.reveal_strongApproxDP Unit⟩
+  let inner := makeConcurrentApproxDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
+    d covers hcover (fun (_ : Unit) => leaf) (fun _ => ⟨rfl,rfl⟩) fallback innerBudget hi
+  let outer := makeConcurrentApproxDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
+    d covers hcover (fun (_ : Unit) => inner) (fun _ => ⟨rfl,rfl⟩) none outerBudget ho
+  exact ⟨outer.val,outer.property⟩
 
 /-- Exercise two levels of finite-grid composition, with the parent
     extracting the inner rounded table instead of its internal budget. -/
