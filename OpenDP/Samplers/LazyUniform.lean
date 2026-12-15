@@ -397,6 +397,20 @@ theorem prefix_width_eventually (e : ℝ) (he : 0 < e) :
   have hh := (div_lt_iff₀ he).1 (hn.trans_le hnd)
   simpa [mul_comm] using hh
 
+/-- Every sufficiently refined prefix containing an interior point lies
+    within its prescribed neighborhood. -/
+theorem prefix_inside_eventually (l w u : ℝ) (hl : l < w) (hu : w < u) :
+    ∃ n : Nat, ∀ p : UniformPrefix, p.contains w → n ≤ p.length →
+      l ≤ (p.lower : ℝ) ∧ (p.upper : ℝ) ≤ u := by
+  obtain ⟨n,hn⟩ := prefix_width_eventually (min (w-l) (u-w))
+    (lt_min (sub_pos.mpr hl) (sub_pos.mpr hu))
+  refine ⟨n,fun p hp hlen => ?_⟩
+  have h := (p.contains_bounds w).mp hp
+  have hw := hn p hlen
+  constructor
+  · linarith [min_le_left (w-l) (u-w)]
+  · linarith [min_le_right (w-l) (u-w)]
+
 /-- For a strict comparison, every sufficiently refined compatible pair
     must decide. Equality is the only possible nonterminating real pair. -/
 theorem lazyTrial_eventual (m : Nat) (hm : 0 < m) (square : Bool)
