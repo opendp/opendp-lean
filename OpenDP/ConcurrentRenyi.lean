@@ -138,8 +138,8 @@ private theorem concurrentReplay_valid (admit : R → I → Option R) (initial :
     (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) (r : R)
     (hs : List (I × History Q A)) (hr : concurrentReplay admit initial h = some (r,hs)) :
     valid r :=
-  (concurrentReplay_slack_invariant admit initial (fun _ => 0) (fun _ => 1) valid
-    hinit (fun r i next hv ha => ⟨hcharge r i next hv ha,by simp [slack]⟩) h r hs hr).1
+  concurrentReplay_invariant admit initial (fun r _ => valid r)
+    hinit (fun r _ i next hv ha => hcharge r i next hv ha) h r hs hr
 
 /-- Public admission and routed transitions preserve the global
     potential inequality. The child cost is charged only at spawn. -/

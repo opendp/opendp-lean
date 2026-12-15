@@ -593,6 +593,76 @@ private theorem map_set_same_of_lookup (f : B → C) (l : List B) (k : Nat)
       simp only [List.set_cons_succ,List.map_cons]
       rw [ih k hk]
 
+/-- Public admission invariants depend only on the sequence of spawned
+    identities, not their local transcripts. -/
+theorem concurrentReplay_invariant (admit : R → I → Option R) (initial : R)
+    (P : R → List I → Prop) (hinit : P initial [])
+    (hcharge : ∀ r ids i next, P r ids → admit r i = some next → P next (ids ++ [i]))
+    (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
+    (r : R) (hs : List (I × History Q A))
+    (hr : concurrentReplay admit initial h = some (r,hs)) :
+    P r (hs.map Prod.fst) := by
+  induction h generalizing r hs with
+  | nil =>
+    change some (initial,[]) = some (r,hs) at hr
+    cases hr
+    exact hinit
+  | cons qa h ih =>
+    obtain ⟨q,a⟩ := qa
+    rw [concurrentReplay] at hr
+    cases he : concurrentReplay admit initial h with
+    | none => simp [he] at hr
+    | some s =>
+      obtain ⟨prev,localHistories⟩ := s
+      have hp := ih prev localHistories he
+      rw [he] at hr
+      change concurrentReplayStep admit (prev,localHistories) q a = some (r,hs) at hr
+      cases q with
+      | inl i =>
+        cases hadmit : admit prev i with
+        | none =>
+          cases a with
+          | none =>
+            simp only [concurrentReplayStep,hadmit] at hr
+            cases hr
+            exact hp
+          | some a => simp [concurrentReplayStep,hadmit] at hr
+        | some next =>
+          cases a with
+          | none => simp [concurrentReplayStep,hadmit] at hr
+          | some a =>
+            cases a with
+            | inr a => simp [concurrentReplayStep,hadmit] at hr
+            | inl k =>
+              by_cases hk : k = localHistories.length
+              · have hn := hcharge prev (localHistories.map Prod.fst) i next hp hadmit
+                simp only [concurrentReplayStep,hadmit,ite_eq_left hk] at hr
+                cases hr
+                simpa only [List.map_append,List.map_cons,List.map_nil] using hn
+              · simp [concurrentReplayStep,hadmit,hk] at hr
+      | inr kq =>
+        obtain ⟨k,q⟩ := kq
+        cases hk : localHistories[k]? with
+        | none =>
+          cases a with
+          | none =>
+            simp only [concurrentReplayStep,hk] at hr
+            cases hr
+            exact hp
+          | some a => simp [concurrentReplayStep,hk] at hr
+        | some e =>
+          obtain ⟨i,g⟩ := e
+          cases a with
+          | none => simp [concurrentReplayStep,hk] at hr
+          | some a =>
+            cases a with
+            | inl a => simp [concurrentReplayStep,hk] at hr
+            | inr a =>
+              simp only [concurrentReplayStep,hk] at hr
+              cases hr
+              rw [map_set_same_of_lookup Prod.fst localHistories k (i,g) (i,(q,a)::g) hk rfl]
+              exact hp
+
 /-- Admission preserves a pathwise lower bound on the product of the
     accepted children's good probabilities. Repeated queries do not
     charge the budget again. -/
@@ -606,70 +676,17 @@ theorem concurrentReplay_slack_invariant (admit : R → I → Option R) (initial
     (hr : concurrentReplay admit initial h = some (r,hs)) :
     valid r ∧ remaining initial ≤
       (hs.map (fun e => 1-slack (delta e.1))).prod * remaining r := by
-  induction h generalizing r hs with
-  | nil =>
-    change some (initial,[]) = some (r,hs) at hr
-    cases hr
-    exact ⟨hinit,by simp⟩
-  | cons qa h ih =>
-    obtain ⟨q,a⟩ := qa
-    rw [concurrentReplay] at hr
-    cases he : concurrentReplay admit initial h with
-    | none => simp [he] at hr
-    | some s =>
-      obtain ⟨prev,localHistories⟩ := s
-      obtain ⟨hv,hprev⟩ := ih prev localHistories he
-      rw [he] at hr
-      change concurrentReplayStep admit (prev,localHistories) q a = some (r,hs) at hr
-      cases q with
-      | inl i =>
-        cases hadmit : admit prev i with
-        | none =>
-          cases a with
-          | none =>
-            simp only [concurrentReplayStep,hadmit] at hr
-            cases hr
-            exact ⟨hv,hprev⟩
-          | some a => simp [concurrentReplayStep,hadmit] at hr
-        | some next =>
-          cases a with
-          | none => simp [concurrentReplayStep,hadmit] at hr
-          | some a =>
-            cases a with
-            | inr a => simp [concurrentReplayStep,hadmit] at hr
-            | inl k =>
-              by_cases hk : k = localHistories.length
-              · simp only [concurrentReplayStep,hadmit,ite_eq_left hk] at hr
-                obtain ⟨hn,hc⟩ := hcharge prev i next hv hadmit
-                cases hr
-                refine ⟨hn,hprev.trans ?_⟩
-                rw [List.map_append,List.prod_append]
-                simp only [List.map_cons,List.map_nil,List.prod_cons,List.prod_nil,mul_one,mul_assoc]
-                exact mul_le_mul' le_rfl hc
-              · simp [concurrentReplayStep,hadmit,hk] at hr
-      | inr kq =>
-        obtain ⟨k,q⟩ := kq
-        cases hk : localHistories[k]? with
-        | none =>
-          cases a with
-          | none =>
-            simp only [concurrentReplayStep,hk] at hr
-            cases hr
-            exact ⟨hv,hprev⟩
-          | some a => simp [concurrentReplayStep,hk] at hr
-        | some e =>
-          obtain ⟨i,g⟩ := e
-          cases a with
-          | none => simp [concurrentReplayStep,hk] at hr
-          | some a =>
-            cases a with
-            | inl a => simp [concurrentReplayStep,hk] at hr
-            | inr a =>
-              simp only [concurrentReplayStep,hk] at hr
-              cases hr
-              rw [map_set_same_of_lookup (fun e : I × History Q A => 1-slack (delta e.1))
-                localHistories k (i,g) (i,(q,a)::g) hk rfl]
-              exact ⟨hv,hprev⟩
+  have hbound := concurrentReplay_invariant admit initial
+    (fun r ids => valid r ∧ remaining initial ≤
+      (ids.map fun i => 1-slack (delta i)).prod * remaining r)
+    ⟨hinit,by simp⟩ (by
+      intro r ids i next hv ha
+      obtain ⟨hn,hc⟩ := hcharge r i next hv.1 ha
+      refine ⟨hn,hv.2.trans ?_⟩
+      simp only [List.map_append,List.prod_append,List.map_cons,List.map_nil,
+        List.prod_cons,List.prod_nil,mul_one,mul_assoc]
+      exact mul_le_mul' le_rfl hc) h r hs hr
+  simpa only [List.map_map,Function.comp_def] using hbound
 
 /-- The all-good concurrent filter dominates the declared fraction of
     every prefix of the original filter, even with adaptive admission. -/
