@@ -375,6 +375,46 @@ structure CertifiedUnitBlock {D : Type} [Domain D] (d : D) where
   run : List (Domain.Carrier D) → List Float
   run_sound : ∀ xs, run xs = coordinates.map (fun c => nativeMomentCoordinate c.eval xs)
 
+/-- Reuse an existing block on a larger privacy unit via a certified
+    deterministic unit map. The computation retains the original tensor
+    schedule, and its ideal energy and numerical budgets are unchanged. -/
+def CertifiedUnitBlock.pullback {D E : Type} [Domain D] [Domain E]
+    {d : D} {e : E} (b : CertifiedUnitBlock e)
+    (f : Domain.Carrier D → Domain.Carrier E)
+    (hf : ∀ x, Domain.member d x → Domain.member e (f x)) : CertifiedUnitBlock d :=
+  let pull (c : CertifiedUnitCoordinate e) : CertifiedUnitCoordinate d :=
+    ⟨fun x => c.eval (f x),fun x => c.ideal (f x),c.bounds,
+      fun x hx => c.sound (f x) (hf x hx)⟩
+  ⟨b.coordinates.map pull,b.sqBound,b.replacementSqBound,
+    fun x hx => by
+      simpa only [List.map_map,Function.comp_def,pull] using b.energy_le (f x) (hf x hx),
+    fun x y hx hy => by
+      simpa only [List.map_map,Function.comp_def,pull] using
+        b.replacement_energy_le (f x) (f y) (hf x hx) (hf y hy),
+    fun xs => b.run (xs.map f),
+    fun xs => by
+      rw [b.run_sound]
+      simp only [List.map_map,Function.comp_def,pull,nativeMomentCoordinate,List.foldl_map]⟩
+
+/-- A fixed-width tensor workload lowers without enumerating its
+    geometry a second time or duplicating the outer reduction. -/
+def CertifiedUnitBlock.ofFn {D : Type} [Domain D] {d : D} {k : Nat}
+    (cs : Fin k → CertifiedUnitCoordinate d) (C2 D2 : Rat)
+    (hC : ∀ x, Domain.member d x →
+      (List.ofFn (fun i => ((cs i).ideal x)^2)).sum ≤ C2)
+    (hD : ∀ x y, Domain.member d x → Domain.member d y →
+      (List.ofFn (fun i => ((cs i).ideal x-(cs i).ideal y)^2)).sum ≤ D2)
+    (compute : List (Domain.Carrier D) → Array Float)
+    (hcompute : ∀ xs, compute xs = nativeMoments (fun x i => (cs i).eval x) xs) :
+    CertifiedUnitBlock d :=
+  ⟨List.ofFn cs,C2,D2,
+    fun x hx => by simpa only [List.map_ofFn,Function.comp_def] using hC x hx,
+    fun x y hx hy => by simpa only [List.map_ofFn,Function.comp_def] using hD x y hx hy,
+    fun xs => (compute xs).toList,
+    fun xs => by
+      rw [hcompute]
+      simp [nativeMoments,List.map_ofFn,Function.comp_def]⟩
+
 /-- Flatten one ordered workload and charge its joint ideal and numerical
     bounds once. Execution retains each block's shared tensor schedule. -/
 def makeCertifiedUnitBlocks? {D : Type} [Domain D] (domain : D) (n : Nat)
