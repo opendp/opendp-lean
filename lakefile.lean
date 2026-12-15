@@ -35,3 +35,7 @@ target nativeLinkInfo pkg : FilePath := do
 lean_exe alpBench where
   root := `ALPBench
   srcDir := "experiments"
+
+lean_exe scalarAccountingBench where
+  root := `ScalarAccountingBench
+  srcDir := "experiments"

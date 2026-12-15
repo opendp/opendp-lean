@@ -131,6 +131,9 @@ jobs:
           lake build nativeLinkInfo
           du -sh .lake/build
 
+      - name: Benchmark scalar accounting prototype
+        run: lake exe scalarAccountingBench
+
       - name: Save project artifacts
         if: steps.project-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4

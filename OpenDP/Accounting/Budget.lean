@@ -763,6 +763,73 @@ theorem scalarBudgetCharge_sound (r c next : Rat × Rat)
       field_simp [ne_of_gt hp]; ring
   next => contradiction
 
+/-- Experimental state: remaining additive budget and accumulated slack.
+    The cap is fixed and the initial slack is zero. -/
+def scalarAccumulatedCharge (cap : Rat) (r c : Rat × Rat) : Option (Rat × Rat) :=
+  if 0 ≤ c.1 ∧ c.1 ≤ r.1 ∧ 0 ≤ c.2 ∧ productSlack r.2 c.2 ≤ cap then
+    some (r.1-c.1,productSlack r.2 c.2)
+  else none
+
+/-- Recover the residual coordinates used by the existing privacy proof.
+    This projection is not needed by the accumulated charge algorithm. -/
+def scalarAccumulatedRemaining (cap : Rat) (r : Rat × Rat) : Rat × Rat :=
+  (r.1,remainingMixtureSlack cap r.2)
+
+theorem scalarAccumulatedCharge_valid (cap : Rat) (r c next : Rat × Rat)
+    (hr : 0 ≤ r.2 ∧ r.2 ≤ cap ∧ cap < 1)
+    (h : scalarAccumulatedCharge cap r c = some next) :
+    0 ≤ next.2 ∧ next.2 ≤ cap ∧ cap < 1 := by
+  unfold scalarAccumulatedCharge at h
+  split at h
+  next hc =>
+    cases h
+    refine ⟨?_,hc.2.2.2,hr.2.2⟩
+    change 0 ≤ productSlack r.2 c.2
+    unfold productSlack
+    nlinarith [mul_nonneg hc.2.2.1 (show 0 ≤ 1-r.2 by linarith [hr.2.1,hr.2.2])]
+  next => contradiction
+
+/-- On valid states the two accounting algorithms accept exactly the same
+    requests and their successful updates correspond. -/
+theorem scalarAccumulatedCharge_refines (cap : Rat) (r c : Rat × Rat)
+    (hr : 0 ≤ r.2 ∧ r.2 ≤ cap ∧ cap < 1) :
+    (scalarAccumulatedCharge cap r c).map (scalarAccumulatedRemaining cap) =
+      scalarBudgetCharge (scalarAccumulatedRemaining cap r) c := by
+  have hp : 0 < 1-r.2 := by linarith [hr.2.1,hr.2.2]
+  have hlt : (cap-r.2)/(1-r.2) < 1 :=
+    (div_lt_iff₀ hp).mpr (by linarith [hr.2.2])
+  have hfit : productSlack r.2 c.2 ≤ cap ↔ c.2 ≤ (cap-r.2)/(1-r.2) := by
+    rw [le_div_iff₀ hp]
+    unfold productSlack
+    constructor <;> intro hh <;> nlinarith
+  unfold scalarAccumulatedCharge scalarBudgetCharge
+  split
+  next hf =>
+    have hc := hfit.mp hf.2.2.2
+    have hcpos : 0 < 1-c.2 := by linarith
+    have hf' : 0 ≤ c.1 ∧ c.1 ≤ r.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ (cap-r.2)/(1-r.2) ∧
+        (cap-r.2)/(1-r.2) < 1 := ⟨hf.1,hf.2.1,hf.2.2.1,hc,hlt⟩
+    split
+    next _ =>
+      apply congrArg some
+      apply Prod.ext
+      · rfl
+      · change remainingMixtureSlack cap (productSlack r.2 c.2) =
+          (remainingMixtureSlack cap r.2-c.2)/(1-c.2)
+        have h := remainingMixtureSlack_charge cap r.2 c.2 hr.2.1 hf.2.2.2 hr.2.2
+        apply (eq_div_iff (ne_of_gt hcpos)).mpr
+        change 1-(1-c.2)*(1-remainingMixtureSlack cap (productSlack r.2 c.2)) =
+          remainingMixtureSlack cap r.2 at h
+        nlinarith only [h]
+    next hn => exact (hn hf').elim
+  next hf =>
+    split
+    next hs =>
+      have hs' : 0 ≤ c.1 ∧ c.1 ≤ r.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ (cap-r.2)/(1-r.2) ∧
+          (cap-r.2)/(1-r.2) < 1 := hs
+      exact (hf ⟨hs'.1,hs'.2.1,hs'.2.2.1,hfit.mpr hs'.2.2.2.1⟩).elim
+    next _ => rfl
+
 def scalarSlotAllows (b : Rat × Rat) (cost : Option (Rat × Rat)) : Bool :=
   match cost with
   | none => false
