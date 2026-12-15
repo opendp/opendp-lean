@@ -1371,3 +1371,17 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   unless packed.toList.map (fun a => a.data.toList) ==
       [[0],[0,0],[0],[0,0],[1],[0,1]] do
     throw (IO.userError "calendar duplicate exclusion or padding mismatch")
+-- Row adjacency: editing one public key changes at most one packed unit.
+-- A duplicate timestamp invalidates that slot without changing the roster.
+#eval show IO Unit from do
+  let d : MomentGroupedCalendarDomain := ⟨⟨⟨#[⟨1,1,false⟩]⟩,2⟩,2⟩
+  let some t := makeGroupedMomentCalendar? d 4
+    | throw (IO.userError "grouped calendar construction rejected")
+  let xs : List (Nat × (Nat × Array FloatArray)) :=
+    [(0, (0, #[⟨#[1]⟩])), (1, (1, #[⟨#[0.5]⟩]))]
+  let ys := (0, (0, #[⟨#[-1]⟩])) :: xs
+  let read (rs : List (Array FloatArray)) := rs.map (fun row => row.toList.map (fun f => f.data.toList))
+  unless (show Nat from t.map (1 : Nat)) == 2 && read (t.eval xs) == [[[1],[0]],[[0],[0.5]]] &&
+      read (t.eval ys) == [[[0],[0]],[[0],[0.5]]] &&
+      read (t.eval xs.reverse) == read (t.eval xs) do
+    throw (IO.userError "grouped calendar adjacency or duplicate handling mismatch")
