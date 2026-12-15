@@ -439,6 +439,21 @@ theorem Law.product_probability (p : Law A) (r : Law B)
   rw [show (∑' b, r b) = 1 from hr]
   simpa only [mul_one] using (show (∑' a, p a) = 1 from hp)
 
+/-- Summation commutes with subtracting a dominated finite-mass function.
+    Cancel the common finite mass rather than subtracting infinite sums. -/
+theorem sum_dominated_residual (p g : A → ℝ≥0∞) (hg : (∑' a, g a) ≠ ∞)
+    (h : ∀ a, g a ≤ p a) :
+    (∑' a, (p a - g a)) = (∑' a, p a) - ∑' a, g a := by
+  have he : (∑' a, g a) + (∑' a, (p a-g a)) = ∑' a, p a := by
+    rw [← tsum_add]
+    apply tsum_congr
+    intro a
+    rw [add_comm]
+    exact tsub_add_cancel_of_le (h a)
+  have hl : (∑' a, g a) ≤ ∑' a, p a := tsum_le_tsum h
+  apply (ENNReal.add_right_inj hg).mp
+  rw [he,add_comm (∑' a, g a),tsub_add_cancel_of_le hl]
+
 /-- Recover the normalized residual law from a dominated good law. -/
 private theorem Law.mixture_of_dominated (p g : Law A) (d : Rat)
     (hp : p.IsProbability) (hg : g.IsProbability) (hd : 0 < d) (hd1 : d ≤ 1)
@@ -455,20 +470,16 @@ private theorem Law.mixture_of_dominated (p g : Law A) (d : Rat)
     unfold slack
     rw [← ENNReal.ofReal_one]
     exact ENNReal.ofReal_le_ofReal (by exact_mod_cast hd1)
-  have hsum : c+(∑' x, residual x) = 1 := by
+  have hc : (∑' x, c*g x) = c := by
+    rw [ENNReal.tsum_mul_left,show (∑' x, g x) = 1 from hg,mul_one]
+  have hcf : c ≠ ∞ := ne_top_of_le_ne_top (by simp) tsub_le_self
+  have hres : (∑' x, residual x) = slack d := by
+    change (∑' x, (p x-c*g x)) = slack d
+    rw [sum_dominated_residual p (fun x => c*g x) (by rw [hc]; exact hcf) h,hc,hp]
+    apply (ENNReal.add_right_inj hcf).mp
     calc
-      _ = ∑' x, (c*g x+residual x) := by
-        rw [tsum_add,ENNReal.tsum_mul_left,show (∑' x, g x)=1 from hg,mul_one]
-      _ = ∑' x, p x := by
-        apply tsum_congr
-        intro x
-        rw [add_comm]
-        exact tsub_add_cancel_of_le (h x)
-      _ = 1 := hp
-  have hcs : c+slack d = 1 := tsub_add_cancel_of_le hdl
-  have hcf : c ≠ ∞ := ne_top_of_le_ne_top (by simp) (tsub_le_self)
-  have hres : (∑' x, residual x) = slack d :=
-    (ENNReal.add_right_inj hcf).mp (hsum.trans hcs.symm)
+      c+(1-c) = 1 := by rw [add_comm]; exact tsub_add_cancel_of_le tsub_le_self
+      _ = c+slack d := (tsub_add_cancel_of_le hdl).symm
   refine ⟨b,?_,?_⟩
   · unfold Law.IsProbability
     change (∑' x, (slack d)⁻¹*residual x) = 1
@@ -481,18 +492,8 @@ private theorem Law.mixture_of_dominated (p g : Law A) (d : Rat)
 /-- Pointwise domination of probability laws with equal total mass is equality. -/
 private theorem Law.eq_of_dominated (p g : Law A) (hp : p.IsProbability)
     (hg : g.IsProbability) (h : ∀ x, g x ≤ p x) : p = g := by
-  have hs : 1 + (∑' x, (p x-g x)) = 1 := by
-    calc
-      _ = ∑' x, (g x+(p x-g x)) := by rw [tsum_add, hg]
-      _ = ∑' x, p x := by
-        apply tsum_congr
-        intro x
-        rw [add_comm]
-        exact tsub_add_cancel_of_le (h x)
-      _ = 1 := hp
-  have hz : (∑' x, (p x-g x)) = 0 :=
-    (ENNReal.add_right_inj (by simp : (1 : ℝ≥0∞) ≠ ∞)).mp
-      (hs.trans (add_zero 1).symm)
+  have hz : (∑' x, (p x-g x)) = 0 := by
+    rw [sum_dominated_residual p g (by rw [hg]; simp) h,hp,hg,tsub_self]
   funext x
   have hx := tsub_add_cancel_of_le (h x)
   rw [tsum_eq_zero_iff.mp hz x, zero_add] at hx
