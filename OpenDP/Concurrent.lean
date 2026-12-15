@@ -20,6 +20,29 @@ abbrev ConcurrentAnswer (A : Type) := Option (Nat ⊕ A)
 abbrev ConcurrentState (child : I → Protocol X Q A) (R : Type) :=
   R × List ((i : I) × (child i).State)
 
+/-- The shared admission and routing algorithm. Only the private child
+    operations and the interpretation of pure and map depend on the
+    sampling effect. -/
+def concurrentStep {F : Type → Type v} (child : I → Protocol X Q A)
+    (pure : {B : Type} → B → F B)
+    (map : {B C : Type} → F B → (B → C) → F C)
+    (init : (i : I) → X → F (child i).State)
+    (step : (i : I) → X → (child i).State → Q → F ((child i).State × A))
+    (admit : R → I → Option R) (x : X)
+    (s : ConcurrentState child R) (query : ConcurrentQuery I Q) :
+    F (ConcurrentState child R × ConcurrentAnswer A) :=
+  match query with
+  | .inl i =>
+    match admit s.1 i with
+    | none => pure (s,none)
+    | some next => map (init i x) fun t =>
+      ((next,s.2 ++ [⟨i,t⟩]),some (.inl s.2.length))
+  | .inr (k,q) =>
+    match s.2[k]? with
+    | none => pure (s,none)
+    | some ⟨i,t⟩ => map (step i x t q) fun (u,a) =>
+      ((s.1,s.2.set k ⟨i,u⟩),some (.inr a))
+
 /-- Reserve the entire declared cost at start, independently initialize
     the selected child, and route subsequent queries to its state.
     No child must terminate before another child is started or queried. -/
@@ -28,18 +51,8 @@ noncomputable def concurrentProtocol (child : I → Protocol X Q A)
     Protocol X (ConcurrentQuery I Q) (ConcurrentAnswer A) where
   State := ConcurrentState child R
   init _ := Law.dirac (initial,[])
-  step x s query :=
-    match query with
-    | .inl i =>
-      match admit s.1 i with
-      | none => Law.dirac (s,none)
-      | some next => (child i).init x |>.push fun t =>
-        ((next,s.2 ++ [⟨i,t⟩]),some (.inl s.2.length))
-    | .inr (k,q) =>
-      match s.2[k]? with
-      | none => Law.dirac (s,none)
-      | some ⟨i,t⟩ => ((child i).step x t q).push fun (u,a) =>
-        ((s.1,s.2.set k ⟨i,u⟩),some (.inr a))
+  step := concurrentStep (F := Law) child (fun a => Law.dirac a) (fun p f => p.push f)
+    (fun i => (child i).init) (fun i => (child i).step) admit
   init_probability _ := Law.dirac_probability _
   step_probability x s query := by
     cases query with
@@ -370,7 +383,7 @@ theorem concurrentReplayStep_expectation (child : I → Protocol X Q A)
         apply tsum_congr
         intro ss
         rw [show (concurrentProtocol child admit initial).step x (r,ss) (.inl i) =
-          Law.dirac ((r,ss),none) by simp [concurrentProtocol,he]]
+          Law.dirac ((r,ss),none) by simp [concurrentProtocol,concurrentStep,he]]
         change _ = registryPrefixLaw child x hs ss *
           (∑' u : ConcurrentState child R, Law.dirac ((r,ss),(none : ConcurrentAnswer A)) (u,none) * f u)
         rw [dirac_response_expectation]
@@ -381,7 +394,7 @@ theorem concurrentReplayStep_expectation (child : I → Protocol X Q A)
         apply tsum_eq_zero_iff.mpr
         intro ss
         rw [show (concurrentProtocol child admit initial).step x (r,ss) (.inl i) =
-          Law.dirac ((r,ss),none) by simp [concurrentProtocol,he]]
+          Law.dirac ((r,ss),none) by simp [concurrentProtocol,concurrentStep,he]]
         change registryPrefixLaw child x hs ss *
           (∑' u : ConcurrentState child R, Law.dirac ((r,ss),(none : ConcurrentAnswer A)) (u,some a) * f u) = 0
         rw [dirac_response_expectation]
@@ -391,7 +404,7 @@ theorem concurrentReplayStep_expectation (child : I → Protocol X Q A)
           (concurrentProtocol child admit initial).step x (r,ss) (.inl i) =
             ((child i).init x).push (fun t =>
               ((next,ss ++ [⟨i,t⟩]),some (.inl ss.length))) := by
-        simp [concurrentProtocol,he]
+        simp [concurrentProtocol,concurrentStep,he]
       have hr :
           replayExpectation child x (some (r,hs)) (fun t =>
             ∑' u, (concurrentProtocol child admit initial).step x t (.inl i) (u,a) * f u) =
@@ -439,7 +452,7 @@ theorem concurrentReplayStep_expectation (child : I → Protocol X Q A)
         have hnone : ss[k]? = none := by
           cases he : ss[k]? <;> simp_all
         rw [show (concurrentProtocol child admit initial).step x (r,ss) (.inr (k,q)) =
-          Law.dirac ((r,ss),none) by simp [concurrentProtocol,hnone]]
+          Law.dirac ((r,ss),none) by simp [concurrentProtocol,concurrentStep,hnone]]
         change (∑' u : ConcurrentState child R, Law.dirac ((r,ss),(none : ConcurrentAnswer A)) (u,a) * f u) = _
         rw [dirac_response_expectation]
         by_cases he : a = none <;> simp [he]
@@ -465,7 +478,7 @@ theorem concurrentReplayStep_expectation (child : I → Protocol X Q A)
           obtain ⟨j,t⟩ := entry
           rw [show (concurrentProtocol child admit initial).step x (r,ss) (.inr (k,q)) =
             ((child j).step x t q).push (fun (u,b) =>
-              ((r,ss.set k ⟨j,u⟩),some (.inr b))) by simp [concurrentProtocol,hss]]
+              ((r,ss.set k ⟨j,u⟩),some (.inr b))) by simp [concurrentProtocol,concurrentStep,hss]]
           change (∑' u : ConcurrentState child R, ((child j).step x t q).push
             (fun (v,b) => ((r,ss.set k ⟨j,v⟩),some (.inr b))) (u,a) * f u) = _
           rw [Law.push_response_expectation]
