@@ -156,17 +156,11 @@ theorem concurrent_scalarRenyiFilter_of_charge (child : I → Protocol X Q A) (x
     rw [← ENNReal.ofReal_one]
     exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr
       (mul_nonneg (by exact_mod_cast hr.1) (hw j)))
-  · intro r i next hr h
+  · intro r i next _ h
     have hn := scalarBudgetCharge_sound r (cost i) next (hcharge r i next h)
-    refine ⟨hn.1,?_,?_⟩
-    · have hd := hcost i
-      rw [← hn.2.2,productSlack_weight _ _ hd.1 hd.2.1.le hn.1.2.1 hn.1.2.2]
-    · intro j
-      rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-      apply ENNReal.ofReal_le_ofReal
-      apply Real.exp_le_exp.mpr
-      have he : ((cost i).1 : ℝ)+(next.1 : ℝ) = (r.1 : ℝ) := by exact_mod_cast hn.2.1
-      rw [← add_mul,he]
+    exact ⟨hn.1,scalarCharge_weight_le r (cost i) next
+      ⟨(hcost i).1,(hcost i).2.1.le⟩ hn.1.2 hn.2.2.le,
+      fun j => scalarCharge_exp_le r (cost i) next (weight j) (hw j) hn.2.1.le⟩
 
 theorem concurrent_scalarRenyiFilter (child : I → Protocol X Q A) (x y : X)
     (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
@@ -210,31 +204,11 @@ theorem concurrent_fixedScalarRenyi (child : I → Protocol X Q A) (x y : X)
     exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr
       (mul_nonneg (by exact_mod_cast (scalarMixtureTotal_valid r hr).1) (hw j)))
   · intro r i next hr h
-    cases r with
-    | nil => simp [fixedSlotCharge] at h
-    | cons b rest =>
-      by_cases hb : admit b i = true
-      · have hn : rest = next := by simpa [fixedSlotCharge,hb] using h
-        subst next
-        have hbv := hr b (by simp)
-        have hrest : valid rest := fun c hc => hr c (by simp [hc])
-        have ht := scalarMixtureTotal_valid rest hrest
-        have hf := hfit b i hb
-        refine ⟨hrest,?_,?_⟩
-        · change 1-slack (productSlack b.2 (scalarMixtureTotal rest).2) ≤ _
-          rw [productSlack_weight _ _ hbv.2.1 hbv.2.2 ht.2.1 ht.2.2]
-          exact mul_le_mul' (tsub_le_tsub_left
-            (ENNReal.ofReal_le_ofReal (by exact_mod_cast hf.2)) _) le_rfl
-        · intro j
-          rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-          apply ENNReal.ofReal_le_ofReal
-          apply Real.exp_le_exp.mpr
-          change ((cost i).1 : ℝ)*weight j + ((scalarMixtureTotal rest).1 : ℝ)*weight j ≤
-            ((b.1+(scalarMixtureTotal rest).1 : Rat) : ℝ)*weight j
-          rw [Rat.cast_add,add_mul]
-          have hf' : ((cost i).1 : ℝ) ≤ (b.1 : ℝ) := by exact_mod_cast hf.1
-          exact add_le_add (mul_le_mul_of_nonneg_right hf' (hw j)) le_rfl
-      · simp [fixedSlotCharge,hb] at h
+    have hn := fixedScalarCharge_sound admit cost r next i hr hfit h
+    exact ⟨hn.1,scalarCharge_weight_le (scalarMixtureTotal r) (cost i) (scalarMixtureTotal next)
+      ⟨(hcost i).1,(hcost i).2.1.le⟩ (scalarMixtureTotal_valid next hn.1).2 hn.2.2,
+      fun j => scalarCharge_exp_le (scalarMixtureTotal r) (cost i) (scalarMixtureTotal next)
+        (weight j) (hw j) hn.2.1⟩
 
 /-- Full zCDP order family. The same witness must satisfy every
     directional moment in the requested family. -/

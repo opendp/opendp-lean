@@ -432,14 +432,11 @@ theorem concurrent_scalarDPFilter_of_charge (child : I → Protocol X Q A) (x y 
   · intro r hr
     rw [← ENNReal.ofReal_one]
     exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr (by exact_mod_cast hr.1))
-  · intro r i next hr h
+  · intro r i next _ h
     have hn := scalarBudgetCharge_sound r (cost i) next (hcharge r i next h)
-    refine ⟨hn.1,?_,?_⟩
-    · have hd := hcost i
-      rw [← hn.2.2,productSlack_weight _ _ hd.1 hd.2.1.le hn.1.2.1 hn.1.2.2]
-    · rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-      have he : ((cost i).1 : ℝ)+(next.1 : ℝ) = (r.1 : ℝ) := by exact_mod_cast hn.2.1
-      rw [he]
+    exact ⟨hn.1,scalarCharge_weight_le r (cost i) next
+      ⟨(hcost i).1,(hcost i).2.1.le⟩ hn.1.2 hn.2.2.le,
+      by simpa only [mul_one] using scalarCharge_exp_le r (cost i) next 1 zero_le_one hn.2.1.le⟩
 
 theorem concurrent_scalarDPFilter (child : I → Protocol X Q A) (x y : X)
     (cost : I → Rat × Rat) (budget : Rat × Rat)
@@ -475,27 +472,11 @@ theorem concurrent_fixedDP (child : I → Protocol X Q A) (x y : X)
     exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr
       (by exact_mod_cast (scalarMixtureTotal_valid r hr).1))
   · intro r i next hr h
-    cases r with
-    | nil => simp [fixedSlotCharge] at h
-    | cons b rest =>
-      by_cases hb : admit b i = true
-      · have hn : rest = next := by simpa [fixedSlotCharge,hb] using h
-        subst next
-        have hbv := hr b (by simp)
-        have hrest : valid rest := fun c hc => hr c (by simp [hc])
-        have ht := scalarMixtureTotal_valid rest hrest
-        have hf := hfit b i hb
-        refine ⟨hrest,?_,?_⟩
-        · change 1-slack (productSlack b.2 (scalarMixtureTotal rest).2) ≤ _
-          rw [productSlack_weight _ _ hbv.2.1 hbv.2.2 ht.2.1 ht.2.2]
-          exact mul_le_mul' (tsub_le_tsub_left
-            (ENNReal.ofReal_le_ofReal (by exact_mod_cast hf.2)) _) le_rfl
-        · rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-          apply ENNReal.ofReal_le_ofReal
-          apply Real.exp_le_exp.mpr
-          change ((cost i).1 : ℝ) + ((scalarMixtureTotal rest).1 : ℝ) ≤
-            ((b.1+(scalarMixtureTotal rest).1 : Rat) : ℝ)
-          exact_mod_cast (add_le_add hf.1 (le_refl (scalarMixtureTotal rest).1))
-      · simp [fixedSlotCharge,hb] at h
+    have hn := fixedScalarCharge_sound admit cost r next i hr hfit h
+    exact ⟨hn.1,scalarCharge_weight_le (scalarMixtureTotal r) (cost i) (scalarMixtureTotal next)
+      ⟨(hcost i).1,(hcost i).2.1.le⟩ (scalarMixtureTotal_valid next hn.1).2 hn.2.2,
+      by
+        simpa only [mul_one] using
+          (scalarCharge_exp_le (scalarMixtureTotal r) (cost i) (scalarMixtureTotal next) 1 zero_le_one hn.2.1)⟩
 
 end OpenDP
