@@ -3,6 +3,7 @@ module
 public import OpenDP.Core.Definitions
 public import OpenDP.Core.Transformation
 public import OpenDP.Measures
+public import OpenDP.Samplers
 
 @[expose] public section
 

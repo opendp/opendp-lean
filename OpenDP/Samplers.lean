@@ -2,6 +2,7 @@ module
 
 public import Std
 public import OpenDP.Samplers.Definitions
+public import OpenDP.Probability.Law
 public meta import Mathlib.Topology.Algebra.InfiniteSum.ENNReal
 public meta import Mathlib.Tactic.NormNum
 public meta import Mathlib.Tactic.Linarith
@@ -1539,53 +1540,24 @@ end Compact
 open Compact (Sampler)
 
 
-/-- Pointwise domination of discrete laws implies domination of every event. -/
-theorem Law.mass_le_mul (p q : Law A) (m : ℝ≥0∞)
-    (h : ∀ a, p a ≤ m * q a) (event : A → Bool) :
-    p.mass event ≤ m * q.mass event := by
-  unfold Law.mass
-  rw [← ENNReal.tsum_mul_left]
-  apply tsum_le_tsum
-  intro a
-  cases he : event a
-  · simp [he]
-  · simpa [he] using h a
-
-/-- The event formulation includes all singleton events. -/
-theorem Law.point_le_mul (p q : Law A) (m : ℝ≥0∞)
-    (h : ∀ event, p.mass event ≤ m * q.mass event) (a : A) :
-    p a ≤ m * q a := by
+theorem Compact.Sampler.map_law_push (p : Compact.Sampler A) (f : A → B) :
+    (Compact.Sampler.map f p).law = Law.push p.law f := by
   classical
-  have singleton (r : Law A) : r.mass (fun b => decide (b = a)) = r a := by
-    unfold Law.mass
-    rw [tsum_eq_single a]
-    · simp
-    · intro b hb
-      simp [hb]
-  simpa only [singleton] using h (fun b => decide (b = a))
+  funext b
+  rw [Compact.Sampler.map,Compact.Sampler.law_bind]
+  unfold Law.push
+  apply tsum_congr
+  intro x
+  rw [Compact.Sampler.law_pure]
+  by_cases h : f x = b <;> simp [h,Ne.symm]
 
 /-- Deterministic postprocessing of a sampled value has exactly the
     pushforward law, including many-to-one functions. -/
 theorem mass_bind_pure (p : Sampler A) (f : A → B) (event : B → Bool) :
     Law.mass (p.bind fun a => Sampler.pure (f a)).law event =
       Law.mass p.law (event ∘ f) := by
-  classical
-  unfold Law.mass
-  calc
-    _ = ∑' b, ∑' a, if event b then p.law a * (Sampler.pure (f a)).law b else 0 := by
-      apply tsum_congr
-      intro b
-      rw [Sampler.law_bind]
-      cases event b <;> simp
-    _ = ∑' a, ∑' b, if event b then p.law a * (Sampler.pure (f a)).law b else 0 :=
-      tsum_comm
-    _ = _ := by
-      apply tsum_congr
-      intro a
-      rw [tsum_eq_single (f a)]
-      · simp [Sampler.law_pure]
-      · intro b hb
-        simp [Sampler.law_pure,hb]
+  change Law.mass (Sampler.map f p).law event = _
+  rw [Sampler.map_law_push, Law.push_mass]
 
 
 end OpenDP
