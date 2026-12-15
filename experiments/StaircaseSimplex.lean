@@ -675,19 +675,13 @@ private theorem simplex_zipWith_ofFn_append {X Y Z : Type} {n : Nat}
 
 theorem simplexDigitSpacings_ofFn {n : Nat} (den : Rat) (a : Fin (n+1) → Nat) :
     simplexDigitSpacings den (List.ofFn a) = List.ofFn (simplexDigitBounds den a) := by
-  have h := List.ofFn_succ' a
   have h' : List.ofFn a = a 0 :: List.ofFn (fun i : Fin n => a i.succ) := List.ofFn_succ
+  have ha : List.ofFn a = (List.ofFn (fun i : Fin n => a i.castSucc)) ++ [a (Fin.last n)] := by
+    simpa only [List.concat_eq_append] using List.ofFn_succ' a
   conv_lhs => rw [h']
   conv_rhs => rw [List.ofFn_succ]
-  change ((a 0 : Rat)/den,((a 0 : Rat)+1)/den) ::
-    List.zipWith (fun x y : Nat =>
-      (((y : Rat)-(x : Rat)-1)/den,((y : Rat)-(x : Rat)+1)/den))
-      (a 0 :: List.ofFn (fun i : Fin n => a i.succ))
-      (List.ofFn (fun i : Fin n => a i.succ)) = _
-  rw [← h',h]
-  change _ :: List.zipWith _ ((List.ofFn (fun i : Fin n => a i.castSucc)) ++ [a (Fin.last n)])
-    (List.ofFn (fun i : Fin n => a i.succ)) = _
-  rw [simplex_zipWith_ofFn_append]
+  simp only [simplexDigitSpacings]
+  rw [← h',ha,simplex_zipWith_ofFn_append]
   rfl
 
 /-- The integer formula is exactly the difference of the two rational
@@ -865,8 +859,9 @@ private theorem simplex_shape_indexed {n : Nat} (ps : List UniformPrefix)
     exact List.mem_ofFn.mpr ⟨i,rfl⟩
   · rw [he] at hc
     intro i
-    have h := hc.get (Fin.cast (by simp) i) (Fin.cast (by simp) i) (by simp)
-    simpa only [List.get_ofFn,Fin.cast_cast,Fin.cast_eq_self] using h
+    have h := hc.get (i := i.val) (by simpa using i.isLt) (by simpa using i.isLt)
+    simp only [List.get_ofFn] at h
+    exact h
 
 private theorem simplex_depth_eq {n : Nat} (ps : List UniformPrefix)
     (p : Fin n → UniformPrefix) (d : Nat) (he : ps = List.ofFn p)
@@ -874,7 +869,7 @@ private theorem simplex_depth_eq {n : Nat} (ps : List UniformPrefix)
   rw [he]
   unfold jointPrefixDepth
   rw [List.map_ofFn]
-  have h : (fun i => (p i).length) = fun _ => d := funext hd
+  have h : UniformPrefix.length ∘ p = fun _ => d := funext hd
   rw [h,List.ofFn_const,List.sum_replicate,Nat.nsmul_eq_mul]
 
 /-- Pointwise law of the optimized sampler, for a latent vector whose
@@ -893,7 +888,8 @@ theorem simplexRoundRetained_density {n : Nat} (fmt : ReleaseFormat) (radius : R
   obtain ⟨D,hD⟩ := simplexRoundDecisionFast_eventual fmt radius x u σ hσ hboundary
   unfold simplexRoundRetained
   apply jointPrefix_density_shape _ (simplexRoundDecisionFast_empty fmt radius (List.ofFn x))
-    (n+1) (List.ofFn u) (fun qs => (n+1)*D-jointPrefixDepth qs) ?_ _ _ ?_ ps hs
+    (n+1) (List.ofFn u) (fun qs => (n+1)*D-jointPrefixDepth qs) ?_
+    (fun z => observe (z.map Model.toReal)) (observe (simplexReference fmt radius x (u ∘ σ))) ?_ ps hs
   · intro qs hshape hcontains hnone
     obtain ⟨p,d,he,hd,hu⟩ := simplex_shape_indexed qs u hshape hcontains
     have hlt : d < D := by
@@ -911,5 +907,73 @@ theorem simplexRoundRetained_density {n : Nat} (fmt : ReleaseFormat) (radius : R
     obtain ⟨p,d,he,hd,hu⟩ := simplex_shape_indexed qs u hshape hcontains
     rw [he] at hz
     rw [simplexRoundDecisionFast_sound fmt radius x p u d σ hd hu hσ z hz]
+
+/-- An affine image of a coordinate avoids any countable set when its
+    scale is nonzero. Product Lebesgue measure is atomless in each coordinate. -/
+theorem simplex_ae_affine_coord {n : Nat} (i : Fin n) (a b : ℝ)
+    (hb : b ≠ 0) (S : Set ℝ) (hS : S.Countable) :
+    ∀ᵐ v : Fin n → ℝ ∂volume, a+b*v i ∉ S := by
+  have hinj : Function.Injective (fun t : ℝ => a+b*t) := by
+    intro x y h
+    exact (mul_left_cancel₀ hb (add_left_cancel h))
+  have hc := hS.preimage hinj
+  have h (x : (fun t : ℝ => a+b*t) ⁻¹' S) :
+      ∀ᵐ v : Fin n → ℝ ∂volume, v i ≠ x.val :=
+    Measure.ae_eval_ne (fun _ : Fin n => (volume : Measure ℝ)) i x.val
+  letI : Countable ((fun t : ℝ => a+b*t) ⁻¹' S) := hc.to_subtype
+  filter_upwards [ae_all_iff.mpr h] with v hv
+  intro hs
+  exact hv ⟨v i,hs⟩ rfl
+
+/-- The cumulative transform has unit Jacobian and its left inverse is
+    adjacent differences. Thus every spacing has an atomless marginal,
+    including after a fixed permutation of the uniforms. -/
+theorem simplex_ae_boundary {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (hr : radius ≠ 0) (x : Fin (n+1) → Rat × Bool) :
+    ∀ᵐ u : Fin (n+1) → ℝ ∂volume,
+      ∀ (σ : Equiv.Perm (Fin (n+1))) (i : Fin (n+1)),
+        ((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*
+          simplexDifference (u ∘ σ) i ∉ releaseBoundary fmt := by
+  have h (σ : Equiv.Perm (Fin (n+1))) (i : Fin (n+1)) :
+      ∀ᵐ u : Fin (n+1) → ℝ ∂volume,
+        ((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*
+          simplexDifference (u ∘ σ) i ∉ releaseBoundary fmt := by
+    have hb : (simplexSignedScale radius (x i) : ℝ) ≠ 0 := by
+      have hq : simplexSignedScale radius (x i) ≠ 0 := by
+        unfold simplexSignedScale
+        split <;> simp_all
+      exact_mod_cast hq
+    have hcoord := simplex_ae_affine_coord i ((x i).1 : ℝ)
+      (simplexSignedScale radius (x i) : ℝ) hb (releaseBoundary fmt)
+      (releaseBoundary_countable fmt)
+    let P : (Fin (n+1) → ℝ) → Prop := fun u =>
+      ((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*
+        simplexDifference u i ∉ releaseBoundary fmt
+    let C := Matrix.toLin' (simplexCumulativeMatrix (n+1))
+    have hC := simplexCumulative_measurePreserving (n+1)
+    have hpre : ∀ᵐ v : Fin (n+1) → ℝ ∂volume, P (C v) := by
+      filter_upwards [hcoord] with v hv
+      simpa only [P,C,simplexDifference_cumulative] using hv
+    have hm : MeasurableSet {u | P u} := by
+      apply MeasurableSet.compl
+      apply (releaseBoundary_countable fmt).measurableSet.preimage
+      exact measurable_const.add (measurable_const.mul
+        ((measurable_pi_apply i).comp (simplexDifference_measurable n)))
+    have hu : ∀ᵐ u : Fin (n+1) → ℝ ∂volume, P u := by
+      rw [← hC.map_eq]
+      exact (ae_map_iff hC.measurable.aemeasurable hm).2 hpre
+    let e := MeasurableEquiv.piCongrLeft (fun _ : Fin (n+1) => ℝ) σ
+    have hp := (volume_measurePreserving_piCongrLeft (fun _ : Fin (n+1) => ℝ) σ).symm
+    have he (u : Fin (n+1) → ℝ) : e.symm u = u ∘ σ := by
+      funext j
+      have hj := congrFun (e.apply_symm_apply u) (σ j)
+      rw [show e (e.symm u) (σ j) = e.symm u j from
+        MeasurableEquiv.piCongrLeft_apply_apply (β := fun _ : Fin (n+1) => ℝ) σ (e.symm u) j] at hj
+      exact hj
+    have hh : ∀ᵐ u : Fin (n+1) → ℝ ∂volume, P (e.symm u) := by
+      apply ae_of_ae_map hp.measurable.aemeasurable
+      rwa [hp.map_eq]
+    simpa only [P,he] using hh
+  exact ae_all_iff.mpr (fun σ => ae_all_iff.mpr (h σ))
 
 end OpenDP.Compact.Sampler
