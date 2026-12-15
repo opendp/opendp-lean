@@ -14,23 +14,6 @@ open Compact (Sampler)
 
 set_option warningAsError true
 
-/-- Exact rational radius of the k-th cube. Parameters r and delta share
-    a positive denominator rd; r is strictly positive. -/
-def continuousCubeRadius (delta r rd k : Nat) : Rat :=
-  ((r+delta*k : Nat) : Rat)/rd
-
-theorem continuousCubeRadius_pos (delta r rd k : Nat) (hr : 0 < r) (hrd : 0 < rd) :
-    0 < continuousCubeRadius delta r rd k := by
-  unfold continuousCubeRadius
-  positivity
-
-theorem continuousCubeRadius_shift (delta r rd k g : Nat) :
-    continuousCubeRadius delta r rd (k+g) =
-      continuousCubeRadius delta r rd k + (delta : Rat)*g/rd := by
-  unfold continuousCubeRadius
-  push_cast
-  ring
-
 /-- Conditioning on the radius leaves independent uniform intervals.
     Equal exceptional encodings, as for other continuous kernels,
     are preserved deterministically. -/
@@ -120,7 +103,7 @@ def continuousLInfStaircase [FloatCarrier A] (delta r rd en ed : Nat)
     Sampler (List (Model (FloatCarrier.format (A := A)).val)) :=
   (Sampler.radiusIndex xs.length ((xs.length+1)*r) ((xs.length+1)*delta)
     en ed (by positivity) he hed).bind fun k =>
-      vectorNoise (floatUniformCubeCoordinate (continuousCubeRadius delta r rd k)) xs
+      vectorNoise (floatUniformCubeCoordinate (continuousStaircaseRadius delta r rd k)) xs
 
 theorem continuousLInfStaircase_normalized [FloatCarrier A] (delta r rd en ed : Nat)
     (hd : 0 < delta) (hr : 0 < r) (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed)
@@ -130,7 +113,7 @@ theorem continuousLInfStaircase_normalized [FloatCarrier A] (delta r rd en ed : 
   · exact Sampler.radiusIndex_normalized _ _ _ _ _ (by positivity) (by positivity) he hed
   · intro k
     exact vectorNoise_normalized _ (floatUniformCubeCoordinate_normalized _
-      (continuousCubeRadius_pos delta r rd k hr hrd)) _
+      (continuousStaircaseRadius_pos delta r rd k hr hrd)) _
 
 theorem continuousLInfStaircase_point [FloatCarrier A] (delta r rd en ed g : Nat)
     (hd : 0 < delta) (hr : 0 < r) (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed)
@@ -142,106 +125,26 @@ theorem continuousLInfStaircase_point [FloatCarrier A] (delta r rd en ed g : Nat
       ENNReal.ofReal (Real.exp ((en : ℝ)*g/ed)) *
         (continuousLInfStaircase delta r rd en ed hd he hed y).law z := by
   let n := x.length
-  let p := Sampler.radiusIndex n ((n+1)*r) ((n+1)*delta) en ed (by positivity) he hed
-  let R := continuousCubeRadius delta r rd
-  let E := ENNReal.ofReal (Real.exp ((en : ℝ)*g/ed))
-  obtain ⟨a,ha⟩ := Sampler.radiusIndex_law n ((n+1)*r) ((n+1)*delta) en ed
-    (by positivity) (by positivity) he hed
-  have hp (k : Nat) : p.law k =
-      a*(ENNReal.ofReal ((R k : Rat) : ℝ))^n *
-      (ENNReal.ofReal ((n+1 : Nat) : ℝ) * ENNReal.ofReal (rd : ℝ))^n *
-      ENNReal.ofReal (Real.exp (-(en : ℝ)*(k : ℝ)/ed)) := by
-    dsimp [p]
-    rw [ha]
-    have hw : (((n+1)*r+(n+1)*delta*k : Nat) : ℝ≥0∞) =
-        ENNReal.ofReal ((R k : Rat) : ℝ) *
-        (ENNReal.ofReal ((n+1 : Nat) : ℝ) * ENNReal.ofReal (rd : ℝ)) := by
-      rw [← ENNReal.ofReal_mul (by positivity),← ENNReal.ofReal_mul (by
-        exact_mod_cast (continuousCubeRadius_pos delta r rd k hr hrd).le),
-        ← ENNReal.ofReal_natCast]
-      congr 1
-      dsimp [R,continuousCubeRadius]
-      push_cast
-      have hrd' : (rd : ℝ) ≠ 0 := by positivity
-      field_simp
-    rw [hw,mul_pow]
-    ac_rfl
-  have hweight (k : Nat) :
-      p.law k * (ENNReal.ofReal ((R (k+g) : ℝ)/(R k : ℝ)))^n =
-        E*p.law (k+g) := by
-    have hR := continuousCubeRadius_pos delta r rd k hr hrd
-    have hR' : 0 < (R k : ℝ) := by exact_mod_cast hR
-    have hmul : ENNReal.ofReal (R k : ℝ) *
-        ENNReal.ofReal ((R (k+g) : ℝ)/(R k : ℝ)) =
-          ENNReal.ofReal (R (k+g) : ℝ) := by
-      rw [← ENNReal.ofReal_mul hR'.le]
-      congr 1
-      field_simp
-    have hexp : E * ENNReal.ofReal (Real.exp (-(en : ℝ)*((k+g : Nat) : ℝ)/ed)) =
-        ENNReal.ofReal (Real.exp (-(en : ℝ)*(k : ℝ)/ed)) := by
-      dsimp [E]
-      rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-      congr 2
-      push_cast
-      ring
-    rw [hp k,hp (k+g)]
-    calc
-      _ = a*(ENNReal.ofReal (R k : ℝ) *
-          ENNReal.ofReal ((R (k+g) : ℝ)/(R k : ℝ)))^n *
-          (ENNReal.ofReal ((n+1 : Nat) : ℝ)*ENNReal.ofReal (rd : ℝ))^n *
-          ENNReal.ofReal (Real.exp (-(en : ℝ)*(k : ℝ)/ed)) := by
-        simp only [mul_pow]
-        ac_rfl
-      _ = _ := by rw [hmul,← hexp]; ac_rfl
+  let R := continuousStaircaseRadius delta r rd
   let pr := fun n : Nat => Sampler.radiusIndex n ((n+1)*r) ((n+1)*delta) en ed (by positivity) he hed
-  have hyp : pr y.length = p := congrArg pr hlen.symm
-  change (p.bind fun k => vectorNoise (floatUniformCubeCoordinate (R k)) x).law z ≤
-    E*( (pr y.length).bind fun k => vectorNoise (floatUniformCubeCoordinate (R k)) y).law z
-  rw [hyp,Sampler.law_bind,Sampler.law_bind]
-  change (∑' k, p.law k * (vectorNoise (floatUniformCubeCoordinate (R k)) x).law z) ≤
-    E*(∑' k, p.law k * (vectorNoise (floatUniformCubeCoordinate (R k)) y).law z)
-  rw [← ENNReal.tsum_mul_left]
-  calc
-    _ ≤ ∑' k, E*(p.law (k+g) *
-        (vectorNoise (floatUniformCubeCoordinate (R (k+g))) y).law z) := by
-      apply tsum_le_tsum
-      intro k
-      have hR := continuousCubeRadius_pos delta r rd k hr hrd
-      have hshift : R (k+g) = R k + (delta : Rat)*g/rd :=
-        continuousCubeRadius_shift delta r rd k g
-      have hinc : R k ≤ R (k+g) := by rw [hshift]; exact le_add_of_nonneg_right (by positivity)
-      have hbound : ∀ p ∈ x.zip y, -(R (k+g)-R k) ≤ floatScoreChange p.1 p.2 ∧
-          floatScoreChange p.1 p.2 ≤ R (k+g)-R k := by
-        intro v hv
-        rw [hshift,add_sub_cancel_left]
-        exact hb v hv
-      have h := floatUniformCube_point (R k) (R (k+g)) hR hinc x y hlen hc hbound z
-      calc
-        _ ≤ p.law k * ((ENNReal.ofReal ((R (k+g) : ℝ)/(R k : ℝ)))^n *
-              (vectorNoise (floatUniformCubeCoordinate (R (k+g))) y).law z) :=
-          mul_le_mul' le_rfl h
-        _ = _ := by rw [← mul_assoc,hweight,mul_assoc]
-    _ ≤ _ := by
-      let f := fun k : Nat => E*(p.law k *
-        (vectorNoise (floatUniformCubeCoordinate (R k)) y).law z)
-      change (∑' k, f (k+g)) ≤ ∑' k, f k
-      have ht (j : Nat) : (∑' k, f (k+j)) ≤ ∑' k, f k := by
-        induction j with
-        | zero => simp
-        | succ j ih =>
-          calc
-            _ = ∑' k, f ((k+1)+j) := by
-              apply tsum_congr
-              intro k
-              congr 1
-              omega
-            _ ≤ ∑' k, f (k+j) := by
-              have hsplit : (∑' k : Nat, f (k+j)) = f (0+j) + ∑' k : Nat, f ((k+1)+j) :=
-                tsum_eq_zero_add' CompleteLattice.summable
-              rw [hsplit]
-              exact le_add_self
-            _ ≤ _ := ih
-      exact ht g
+  change ((pr x.length).bind fun k => vectorNoise (floatUniformCubeCoordinate (R k)) x).law z ≤
+    ENNReal.ofReal (Real.exp ((en : ℝ)*g/ed)) *
+      ((pr y.length).bind fun k => vectorNoise (floatUniformCubeCoordinate (R k)) y).law z
+  rw [← hlen]
+  apply continuousStaircaseMixture_point delta r rd en ed n g hd hr hrd he hed
+    (fun R => vectorNoise (floatUniformCubeCoordinate R) x)
+    (fun R => vectorNoise (floatUniformCubeCoordinate R) y) z
+  intro k
+  have hR := continuousStaircaseRadius_pos delta r rd k hr hrd
+  have hshift : R (k+g) = R k + (delta : Rat)*g/rd :=
+    continuousStaircaseRadius_shift delta r rd k g
+  have hinc : R k ≤ R (k+g) := by rw [hshift]; exact le_add_of_nonneg_right (by positivity)
+  have hbound : ∀ p ∈ x.zip y, -(R (k+g)-R k) ≤ floatScoreChange p.1 p.2 ∧
+      floatScoreChange p.1 p.2 ≤ R (k+g)-R k := by
+    intro v hv
+    rw [hshift,add_sub_cancel_left]
+    exact hb v hv
+  exact floatUniformCube_point (R k) (R (k+g)) hR hinc x y hlen hc hbound z
 
 #print axioms continuousLInfStaircase_normalized
 #print axioms continuousLInfStaircase_point
