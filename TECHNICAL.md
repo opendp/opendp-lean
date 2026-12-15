@@ -217,7 +217,17 @@ its accounting ledger and reports are related to public protocol replay.
 Mutex atomicity, single-use finalizers, fresh child allocation, and
 preservation of handle identity across the FFI remain execution assumptions.
 The logical handle model preserves allocation and alias relationships,
-not the numerical values of native pointers. The protocol's privacy
+not the numerical values of native pointers. The concurrent composition proofs for nonzero slack require a single good
+and bad protocol per ordered neighboring pair, valid for every analyst
+and finite horizon. For Rényi accounting the good protocol must satisfy
+all orders in the selected table simultaneously. A per-transcript
+privacy bound alone is not the premise of these proofs. Verified leaves
+and the typed concurrent filters supply these witnesses; exact
+certificates use the original protocol as the good protocol. Foreign
+interactive measurements are trusted to meet the applicable premise;
+native admission checks only their public accounting coordinates.
+
+The protocol's privacy
 guarantees concern logical interaction, not timing or overlapping calls
 on the same handle: a busy response may reveal completion timing. Private failures must themselves satisfy the child's
 transcript contract; retaining a charge does not establish privacy of an
