@@ -4,6 +4,8 @@ public import OpenDP.Protocols
 public import OpenDP.Accounting.Replay
 public meta import Mathlib.Tactic.Linarith
 
+public import OpenDP.Odometer.Definitions
+
 @[expose] public section
 
 open scoped ENNReal
@@ -227,11 +229,6 @@ theorem pureDPFilter_view_bound (reply : X → Q → Law A)
   simp only [Law.dirac_bind]
   exact pureDPFilter_run_bound reply hreply cost budget x y hcost analyst n budget hb [] out
 
-/-- The cost of a realized transcript is not a fixed privacy parameter.
-    Every one-shot query contributes its public cost. -/
-def transcriptCost (cost : Q → Rat) (history : History Q (Option A)) : Rat :=
-  (history.map fun qa => cost qa.1).sum
-
 /-- An uncapped sequence of one-shot queries. The query history, rather than
     a remaining budget, determines the realized accounting report. -/
 noncomputable def odometerProtocol (reply : X → Q → Law A)
@@ -340,10 +337,8 @@ theorem odometer_censored_eq_filter (reply : X → Q → Law A)
     (event : History Q (Option A) → Bool)
     (hevent : ∀ out, event out = true →
       ∃ r, replayBudget admit initial out = some r) :
-    ((odometerProtocol reply hreply).view x analyst n).push
-      (fun out => if event out then some out else none) =
-    ((budgetProtocol reply hreply admit initial).view x analyst n).push
-      (fun out => if event out then some out else none) := by
+    Odometer.censor ((odometerProtocol reply hreply).view x analyst n) event =
+    Odometer.censor ((budgetProtocol reply hreply admit initial).view x analyst n) event := by
   classical
   let p := (odometerProtocol reply hreply).view x analyst n
   let q := (budgetProtocol reply hreply admit initial).view x analyst n

@@ -10,11 +10,6 @@ namespace OpenDP
 
 set_option warningAsError true
 
-/-- Exact directional DP as a likelihood-ratio bound on probability
-    laws; the factor is public. -/
-def PureRatioBound (c : ℝ≥0∞) (p q : Law A) : Prop :=
-  ∀ a, p a ≤ c*q a
-
 theorem PureRatioBound.push (c : ℝ≥0∞) (p q : Law A)
     (h : PureRatioBound c p q) (f : A → B) :
     PureRatioBound c (p.push f) (q.push f) := by

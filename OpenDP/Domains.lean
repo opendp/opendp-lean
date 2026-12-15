@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Core
+public import OpenDP.Numerics.ReleaseRounding
 public import OpenDP.Domains.Definitions
 
 @[expose] public section

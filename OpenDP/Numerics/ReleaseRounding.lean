@@ -12,13 +12,6 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
-/-- A release format has the usual IEEE nearest-even semantics. This
-    restriction is needed by the existing FloatLib rounding theorems. -/
-abbrev ReleaseFormat := { f : FloatFormat // f.isIEEE = true }
-
-def release64 : ReleaseFormat := ⟨FloatFormat.binary64, by decide⟩
-def release32 : ReleaseFormat := ⟨FloatFormat.binary32, by decide⟩
-
 /-- Saturation is part of the release semantics, rather than a failed
     sampling attempt. This also keeps the output domain finite. -/
 def maxFiniteRat (fmt : ReleaseFormat) : Rat :=

@@ -3,6 +3,8 @@ module
 public import OpenDP.Core
 public import OpenDP.Protocols
 
+public import OpenDP.InteractiveMeasurement.Definitions
+
 @[expose] public section
 
 namespace OpenDP
@@ -11,20 +13,6 @@ set_option warningAsError true
 
 section
 variable [Domain D] [Metric K] [MetricSpace D K]
-
-/-- A proof-carrying interactive measurement has a transcript privacy map.
-    Its release is an interaction, not a law on stateful closure identities.
-    The protocol is a mathematical specification; a native driver must
-    separately refine its transitions. -/
-structure InteractiveMeasurement (D K : Type) [Domain D] [Metric K] [MetricSpace D K]
-    (Q : Type u) (A : Type) where
-  inputDomain : D
-  inputMetric : K
-  inputCompatible : MetricSpace.compatible inputDomain inputMetric
-  protocol : Protocol (ValidInput inputDomain) Q A
-  map : Metric.Distance K → Option PrivacyGuarantee
-  private' : ∀ x y d g, MetricSpace.close inputDomain inputMetric x.val y.val d →
-    map d = some g → protocol.TranscriptPrivate x y g
 
 /-- A transcript certificate at one input radius induces a partial privacy
     map on every distance covered by that radius. -/

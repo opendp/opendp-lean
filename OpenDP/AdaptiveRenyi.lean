@@ -323,9 +323,11 @@ theorem odometer_view_weighted_moment (reply : X → Q → Law A)
     (hcost : ∀ q, (∑' a, reply x q a^alpha * reply y q a^(1-alpha)) ≤
       ENNReal.ofReal (Real.exp (scale*(cost q : ℝ))))
     (analyst : Analyst Q (Option A)) (n : Nat) :
-    (∑' out, ENNReal.ofReal (Real.exp (-scale*(transcriptCost cost out : ℝ))) *
-      ((odometerProtocol reply hreply).view x analyst n out^alpha *
-       (odometerProtocol reply hreply).view y analyst n out^(1-alpha))) ≤ 1 := by
+    Odometer.WeightedRenyiHolds
+      ((odometerProtocol reply hreply).view x analyst n)
+      ((odometerProtocol reply hreply).view y analyst n)
+      alpha (fun out => ENNReal.ofReal (Real.exp (-scale*(transcriptCost cost out : ℝ)))) := by
+  unfold Odometer.WeightedRenyiHolds
   simpa only [Protocol.view,odometerProtocol,budgetProtocol,Law.dirac_bind,
     show transcriptCost cost ([] : History Q (Option A)) = 0 from rfl,sub_zero] using
     odometer_run_weighted_moment reply hreply cost x y alpha scale ha hcost analyst n []
@@ -746,8 +748,10 @@ theorem scalarMixtureOdometer_cost_bound (reply : X → Q → Law A)
     have h := hevent out ho
     obtain ⟨r,hr,_⟩ := scalarReplay_of_fits cost f budget out h.1 hb h.2.1 h.2.2
     exact ⟨r,hr⟩
-  rw [odometer_censored_eq_filter reply hreply admit budget x analyst n event he,
-    odometer_censored_eq_filter reply hreply admit budget y analyst n event he]
+  have hx := odometer_censored_eq_filter reply hreply admit budget x analyst n event he
+  have hy := odometer_censored_eq_filter reply hreply admit budget y analyst n event he
+  simp only [Odometer.censor] at hx hy
+  rw [hx,hy]
   have h := budgetProtocol_run_scalarMixture reply hreply admit budget orders scale ha hs id
     (fun r => 0 ≤ r.1 ∧ 0 ≤ r.2 ∧ r.2 ≤ 1) (fun _ h => h)
     x y (by

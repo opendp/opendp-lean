@@ -12,23 +12,6 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
-/-- A common directional witness for every coordinate of a finite table. -/
-def Protocol.StrongRenyiTable (p : Protocol X Q A) (x y : X)
-    {orders : Array Numerics.Binary64} (t : RenyiTable orders) : Prop :=
-  p.StrongMixture x y t.delta
-    (GridRenyiBound orders (fun j => Model.toReal t.values[j.val]))
-
-/-- The strong certificate concerns the accountant-selected table, not
-    independent per-order mixtures or an alternative cheaper curve. -/
-def InteractiveMeasurement.StrongRenyiCost [Domain D] [Metric K] [MetricSpace D K]
-    (m : InteractiveMeasurement D K Q A) (orders : Array Numerics.Binary64) : Prop :=
-  ∀ x y d g t (reverse : Bool),
-    MetricSpace.close m.inputDomain m.inputMetric x.val y.val d →
-    m.map d = some g →
-    (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders = some t →
-    t.delta < 1 → (∀ i : Fin orders.size, Model.isFinite t.values[i.val] = true) →
-    m.protocol.StrongRenyiTable (if reverse then y else x) (if reverse then x else y) t
-
 /-- Reconstruct the public rounded cap using the same good witness. -/
 theorem concurrent_accountantCap_strong {orders : Array Numerics.Binary64}
     (caps : Vector Rat orders.size) (delta : Rat)

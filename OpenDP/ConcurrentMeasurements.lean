@@ -3,6 +3,8 @@ module
 public import OpenDP.ConcurrentOdometer
 public import OpenDP.InteractiveMeasurement
 
+public import OpenDP.InteractiveMeasurement.Admission
+
 @[expose] public section
 
 open scoped ENNReal
@@ -12,12 +14,6 @@ namespace OpenDP
 open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
-
-/-- Both ordered privacy guarantees have mechanism-level witnesses. The
-    directional witnesses need not be the same pair of protocols. -/
-def Protocol.StrongApproxDP (p : Protocol X Q A) (x y : X) (b : Rat × Rat) : Prop :=
-  p.StrongMixture x y b.2 (PureRatioBound (ENNReal.ofReal (Real.exp (b.1 : ℝ)))) ∧
-  p.StrongMixture y x b.2 (PureRatioBound (ENNReal.ofReal (Real.exp (b.1 : ℝ))))
 
 theorem Protocol.StrongApproxDP.weakenEpsilon (p : Protocol X Q A) (x y : X)
     (b : Rat × Rat) (e : Rat) (h : p.StrongApproxDP x y b) (he : b.1 ≤ e) :
@@ -44,15 +40,6 @@ theorem Protocol.StrongApproxDP.transcriptPrivate (p : Protocol X Q A) (x y : X)
   have hR := ApproxDPBound.roundUp _ _ _ _ he h.2.1 h.2.2.1.le hr
   simpa [PrivacyGuarantee.Holds,PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,
     OptionalHolds] using And.intro hF hR
-
-/-- A finite approximate-DP map can certify nesting only when its
-    extracted cost has a mechanism-level witness, not just a private
-    view for each analyst separately. -/
-def InteractiveMeasurement.StrongApproxDPCost [Domain D] [Metric K] [MetricSpace D K]
-    (m : InteractiveMeasurement D K Q A) : Prop :=
-  ∀ x y d g c, MetricSpace.close m.inputDomain m.inputMetric x.val y.val d →
-    m.map d = some g → g.approxDPCost = some c → c.2 < 1 →
-    m.protocol.StrongApproxDP x y c
 
 theorem concurrent_optionalScalarDPFilter_strong (child : I → Protocol X Q A)
     (x y : X) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
@@ -116,12 +103,6 @@ noncomputable def makeConcurrentApproxDPPrivacyFilter (domain : D) (metric : K)
 
 end
 
-/-- A common good protocol at all real Rényi orders, separately for
-    each direction. This is the strong approximate-zCDP contract. -/
-def Protocol.StrongApproxZCDP (p : Protocol X Q A) (x y : X) (b : Rat × Rat) : Prop :=
-  p.StrongMixture x y b.2 (ZCDP.Holds b.1) ∧
-  p.StrongMixture y x b.2 (ZCDP.Holds b.1)
-
 theorem Protocol.StrongApproxZCDP.transcriptPrivate (p : Protocol X Q A) (x y : X)
     (b : Rat × Rat) (he : 0 ≤ b.1) (h : p.StrongApproxZCDP x y b) :
     p.TranscriptPrivate x y (.symmetric {zcdp := some ⟨b.1,b.2⟩}) := by
@@ -132,12 +113,6 @@ theorem Protocol.StrongApproxZCDP.transcriptPrivate (p : Protocol X Q A) (x y : 
     ⟨he,Protocol.StrongMixture.view p y x b.2 _ h.2 analyst n⟩
   simpa [PrivacyGuarantee.Holds,PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,
     OptionalHolds] using And.intro hf hr
-
-def InteractiveMeasurement.StrongApproxZCDPCost [Domain D] [Metric K] [MetricSpace D K]
-    (m : InteractiveMeasurement D K Q A) : Prop :=
-  ∀ x y d g c, MetricSpace.close m.inputDomain m.inputMetric x.val y.val d →
-    m.map d = some g → g.approxZCDPCost = some c → c.delta < 1 →
-    m.protocol.StrongApproxZCDP x y (c.rho,c.delta)
 
 theorem concurrent_optionalScalarZCDPFilter_direction (child : I → Protocol X Q A)
     (x y : X) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)

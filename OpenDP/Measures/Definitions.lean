@@ -1,7 +1,7 @@
 module
 
 public import OpenDP.Probability.Definitions
-public import OpenDP.Numerics
+public import OpenDP.Numerics.Definitions
 public import FloatLib.Floats.Formats.BinaryInterchange.DirectedSemantics.Addition
 public meta import Mathlib.Analysis.SpecialFunctions.Pow.NNReal
 public meta import Mathlib.Probability.Distributions.Gaussian.Real
@@ -161,5 +161,50 @@ def PrivacyGuarantee.pureDP (eps : Numerics.Binary64) : PrivacyGuarantee :=
 
 def PrivacyGuarantee.zCDP (rho : Rat) : PrivacyGuarantee :=
   .symmetric (DirectionalGuarantee.zCDP rho)
+
+/-- Exact directional DP as a likelihood-ratio bound on probability
+    laws; the factor is public. -/
+def PureRatioBound (c : ℝ≥0∞) (p q : Law A) : Prop :=
+  ∀ a, p a ≤ c*q a
+
+/-- A family of directional Rényi-power bounds, all on the same pair
+    of laws. A symmetric certificate includes both directions. -/
+def IndexedRenyiBound (order : J → ℝ) (reverse : J → Bool)
+    (bound : J → ℝ≥0∞) (p q : Law A) : Prop :=
+  ∀ j, (∑' a, (if reverse j then q a else p a)^(order j) *
+    (if reverse j then p a else q a)^(1-order j)) ≤ bound j
+
+/-- Ordinary approximate DP in exact rational accounting coordinates. -/
+def ApproxDPBound (e d : Rat) (p q : Law A) : Prop :=
+  ∀ event, p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+slack d
+
+/-- An accountant retains one certified batch at a fixed, public order grid.
+    Its size is independent of the number of products composed. -/
+structure RenyiTable (orders : Array Numerics.Binary64) where
+  values : Vector Numerics.Binary64 orders.size
+  delta : Rat
+
+/-- A table certifies exactly the sampled batch, not unsampled orders. -/
+def tableCurve (orders : Array Numerics.Binary64)
+    (values : Vector Numerics.Binary64 orders.size) : Curve := fun xs =>
+  if h : orders = xs then some (h ▸ values) else none
+
+def RenyiTable.representation {orders : Array Numerics.Binary64}
+    (t : RenyiTable orders) : RenyiRepresentation :=
+  ⟨tableCurve orders t.values,t.delta,some orders⟩
+
+def RenyiTable.Holds {orders : Array Numerics.Binary64}
+    (t : RenyiTable orders) (p q : Law A) : Prop :=
+  t.representation.Holds p q
+
+/-- Valid decoded coordinates of a public Rényi grid. -/
+abbrev RenyiGridIndex (orders : Array Numerics.Binary64) :=
+  {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2}
+
+/-- A common moment predicate for the public finite grid. -/
+def GridRenyiBound (orders : Array Numerics.Binary64)
+    (cost : Fin orders.size → ℝ) (p q : Law A) : Prop :=
+  IndexedRenyiBound (fun j : RenyiGridIndex orders => (j.val.2 : ℝ)) (fun _ => false)
+    (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1)*cost j.val.1))) p q
 
 end OpenDP

@@ -3,6 +3,8 @@ module
 public import OpenDP.Accounting
 public meta import Mathlib.Tactic.Linarith
 
+public import OpenDP.Odometer.Definitions
+
 @[expose] public section
 
 open scoped ENNReal
@@ -61,10 +63,6 @@ def fixedBudgetCharge (slots : List Rat) (cost : Option Rat) : Option (List Rat)
 def fixedBudgetMap (covers : T → Bool) (slots : List Rat) (d : T) :
     Option PrivacyGuarantee :=
   if covers d then some (PrivacyGuarantee.pureDP (Numerics.roundUp slots.sum)) else none
-
-/-- Ordinary approximate DP in exact rational accounting coordinates. -/
-def ApproxDPBound (e d : Rat) (p q : Law A) : Prop :=
-  ∀ event, p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+slack d
 
 theorem ApproxDPBound.weaken (e d E D : Rat) (p q : Law A)
     (h : ApproxDPBound e d p q) (he : e ≤ E) (hd : d ≤ D) :
@@ -126,10 +124,6 @@ def renyiCoordinateFits (v : Numerics.Binary64) (cap : Rat) : Bool :=
   match Model.toRat? v with
   | some r => decide (0 ≤ r ∧ r ≤ cap)
   | none => false
-
-/-- Valid decoded coordinates of a public Rényi grid. -/
-abbrev RenyiGridIndex (orders : Array Numerics.Binary64) :=
-  {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2}
 
 theorem RenyiGridIndex.order_gt_one {orders : Array Numerics.Binary64}
     (i : RenyiGridIndex orders) : (1 : ℝ) < (i.val.2 : ℝ) := by
@@ -912,14 +906,6 @@ theorem sumMixtureRenyi_eq (bs : List RenyiRepresentation)
   have hs := sumScalarCosts_eq (fun b : RenyiRepresentation => some (0,b.delta))
     bs (fun b => (0,b.delta)) (fun b hb => ⟨rfl,le_rfl,(h b hb).1,(h b hb).2⟩)
   simp [sumMixtureRenyi,hs]
-
-/-- Realized costs of an adaptive transcript. In contrast to
-    PrivacyGuarantee, these fields do not describe a pair of fixed laws. -/
-structure RealizedPrivacyLoss where
-  approxDP : Option (Rat × Rat)
-  approxZCDP : Option (Rat × Rat)
-  forward : Option RenyiRepresentation
-  reverse : Option RenyiRepresentation
 
 def RealizedPrivacyLoss.pureDP (g : RealizedPrivacyLoss) : Option Rat :=
   exactScalarCost g.approxDP

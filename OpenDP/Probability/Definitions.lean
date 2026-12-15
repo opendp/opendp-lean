@@ -34,4 +34,12 @@ noncomputable def Law.push (p : Law A) (f : A → B) : Law B :=
     classical
     exact ∑' x, if f x = b then p x else 0
 
+/-- A mathematical distribution, not necessarily the law of an executable sampler. -/
+noncomputable def Law.dirac (a : A) : Law A := by
+  classical
+  exact fun b => if b = a then 1 else 0
+
+noncomputable def Law.bind (p : Law A) (f : A → Law B) : Law B :=
+  fun b => ∑' a, p a * f a b
+
 end OpenDP

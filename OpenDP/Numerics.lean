@@ -1,6 +1,6 @@
 module
 
-public import FloatLib.Floats.Formats.BinaryInterchange.DirectedSemantics.Rational.Conversion
+public import OpenDP.Numerics.Definitions
 public import FloatLib.Numerics.Enclosure.Elementary.Image
 public import FloatLib.Numerics.Enclosure.Special.Erfcx
 public meta import Mathlib.Analysis.SpecialFunctions.Gaussian.GaussianIntegral
@@ -12,14 +12,6 @@ namespace OpenDP.Numerics
 open FloatLib.Floats.Formats.BinaryInterchange
 open FloatLib.Numerics (RationalInterval)
 open FloatLib.Numerics.RationalInterval
-
-/-- Binary64, with its exact bit-level model. No host transcendental is used
-    in a certificate. -/
-abbrev Binary64 := Model FloatFormat.binary64
-
-def ofFloat (x : Float) : Binary64 := Model.ofNatBits x.toBits.toNat
-
-def toFloat (x : Binary64) : Float := Float.ofBits x.toNatBits.toUInt64
 
 def roundUp (q : Rat) : Binary64 :=
   Model.ofRat FloatFormat.binary64 q (mode := .up)
