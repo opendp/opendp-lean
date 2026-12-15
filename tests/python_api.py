@@ -1478,6 +1478,19 @@ iv_units = [
 ]
 iv_stats = iv(iv_units)
 assert iv_stats == [2.,0.,0.,1.,1.,.25]
+# Centering and lagged products use one calendar workload, not a
+# separate measurement. Occupied counts differ across units.
+joint_iv = dp.t.make_moments(
+    iv_calendar, dp.symmetric_distance(),
+    requests=[{"centered": 0}, {"blocks": [(1., (0, 5))]}],
+)
+# Within: 2/3 + 1/2; between: 1/3 + 1/2.
+joint_stats = joint_iv(iv_units)
+assert math.isclose(joint_stats[0], 7/6)
+assert math.isclose(joint_stats[1], 5/6)
+assert joint_stats[2] == .5
+assert joint_iv.map(1) < Fraction(4)
+
 def reconstruct_iv(stats):
     a,b,c,d,u,v = stats
     det = a*d-b*c

@@ -354,60 +354,168 @@ theorem blockSum_le {B T : Type} (bs : List B) (terms : B → List T)
     simp only [List.flatMap_cons,List.map_append,List.sum_append,List.map_cons,List.sum_cons]
     exact add_le_add (hb b (by simp)) (ih (fun a ha => hb a (by simp [ha])))
 
-/-- The complete joint block workload uses one bound and one numerical
-    reduction. Its flattened terms are the same kernel used for sparse
-    selected-coordinate workloads. -/
+/-- A coordinate can use any native computation with the common numerical
+    certificate. Polynomials and occupied contractions share this interface. -/
+structure CertifiedUnitCoordinate {D : Type} [Domain D] (d : D) where
+  eval : Domain.Carrier D → Float
+  ideal : Domain.Carrier D → Rat
+  bounds : MomentBounds
+  sound : ∀ x, Domain.member d x →
+    |ideal x| ≤ bounds.ideal ∧ ∃ q : Rat, decodeFloat (eval x) = some q ∧
+      |q| ≤ bounds.rounded ∧ |q-ideal x| ≤ bounds.error
+
+structure CertifiedUnitBlock {D : Type} [Domain D] (d : D) where
+  coordinates : List (CertifiedUnitCoordinate d)
+  sqBound : Rat
+  replacementSqBound : Rat
+  energy_le : ∀ xs, Domain.member d xs →
+    (coordinates.map (fun c => (c.ideal xs)^2)).sum ≤ sqBound
+  replacement_energy_le : ∀ xs ys, Domain.member d xs → Domain.member d ys →
+    (coordinates.map (fun c => (c.ideal xs-c.ideal ys)^2)).sum ≤ replacementSqBound
+  run : List (Domain.Carrier D) → List Float
+  run_sound : ∀ xs, run xs = coordinates.map (fun c => nativeMomentCoordinate c.eval xs)
+
+/-- Reuse an existing block on a larger privacy unit via a certified
+    deterministic unit map. The computation retains the original tensor
+    schedule, and its ideal energy and numerical budgets are unchanged. -/
+def CertifiedUnitBlock.pullback {D E : Type} [Domain D] [Domain E]
+    {d : D} {e : E} (b : CertifiedUnitBlock e)
+    (f : Domain.Carrier D → Domain.Carrier E)
+    (hf : ∀ x, Domain.member d x → Domain.member e (f x)) : CertifiedUnitBlock d :=
+  let pull (c : CertifiedUnitCoordinate e) : CertifiedUnitCoordinate d :=
+    ⟨fun x => c.eval (f x),fun x => c.ideal (f x),c.bounds,
+      fun x hx => c.sound (f x) (hf x hx)⟩
+  ⟨b.coordinates.map pull,b.sqBound,b.replacementSqBound,
+    fun x hx => by
+      simpa only [List.map_map,Function.comp_def,pull] using b.energy_le (f x) (hf x hx),
+    fun x y hx hy => by
+      simpa only [List.map_map,Function.comp_def,pull] using
+        b.replacement_energy_le (f x) (f y) (hf x hx) (hf y hy),
+    fun xs => b.run (xs.map f),
+    fun xs => by
+      rw [b.run_sound]
+      simp only [List.map_map,Function.comp_def,pull,nativeMomentCoordinate,List.foldl_map]⟩
+
+/-- A fixed-width tensor workload lowers without enumerating its
+    geometry a second time or duplicating the outer reduction. -/
+def CertifiedUnitBlock.ofFn {D : Type} [Domain D] {d : D} {k : Nat}
+    (cs : Fin k → CertifiedUnitCoordinate d) (C2 D2 : Rat)
+    (hC : ∀ x, Domain.member d x →
+      (List.ofFn (fun i => ((cs i).ideal x)^2)).sum ≤ C2)
+    (hD : ∀ x y, Domain.member d x → Domain.member d y →
+      (List.ofFn (fun i => ((cs i).ideal x-(cs i).ideal y)^2)).sum ≤ D2)
+    (compute : List (Domain.Carrier D) → Array Float)
+    (hcompute : ∀ xs, compute xs = nativeMoments (fun x i => (cs i).eval x) xs) :
+    CertifiedUnitBlock d :=
+  ⟨List.ofFn cs,C2,D2,
+    fun x hx => by simpa only [List.map_ofFn,Function.comp_def] using hC x hx,
+    fun x y hx hy => by simpa only [List.map_ofFn,Function.comp_def] using hD x y hx hy,
+    fun xs => (compute xs).toList,
+    fun xs => by
+      rw [hcompute]
+      simp [nativeMoments,List.map_ofFn,Function.comp_def]⟩
+
+/-- Flatten one ordered workload and charge its joint ideal and numerical
+    bounds once. Execution retains each block's shared tensor schedule. -/
+def makeCertifiedUnitBlocks? {D : Type} [Domain D] (domain : D) (n : Nat)
+    (blocks : List (CertifiedUnitBlock domain)) (fixed : Bool := true) :
+    Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat)) :=
+  let cs := (blocks.flatMap CertifiedUnitBlock.coordinates).toArray
+  let coord (i : Fin cs.size) := cs[i.val]'i.isLt
+  have hcs : List.ofFn coord = cs.toList := by
+    apply List.ext_getElem
+    · simp
+    · intro i hi hj
+      simp [coord]
+  have blockSum (energy : CertifiedUnitCoordinate domain → Rat)
+      (bound : CertifiedUnitBlock domain → Rat)
+      (hb : ∀ b, (b.coordinates.map energy).sum ≤ bound b) :
+      (List.ofFn (fun i => energy (coord i))).sum ≤ (blocks.map bound).sum := by
+    have hm := congrArg (List.map energy) hcs
+    rw [List.map_ofFn] at hm
+    change List.ofFn (fun i => energy (coord i)) = cs.toList.map energy at hm
+    rw [hm]
+    exact blockSum_le blocks CertifiedUnitBlock.coordinates energy bound (fun b _ => hb b)
+  let compute (xs : List (Domain.Carrier D)) := (blocks.flatMap (fun b => b.run xs)).toArray
+  have hcompute (xs : List (Domain.Carrier D)) :
+      compute xs = nativeMoments (fun x i => (coord i).eval x) xs := by
+    have h (bs : List (CertifiedUnitBlock domain)) :
+        bs.flatMap (fun b => b.run xs) =
+          (bs.flatMap CertifiedUnitBlock.coordinates).map
+            (fun c => nativeMomentCoordinate c.eval xs) := by
+      induction bs with
+      | nil => rfl
+      | cons b bs ih =>
+        simp only [List.flatMap_cons,List.map_append,b.run_sound,ih]
+    unfold compute
+    rw [h blocks]
+    apply Array.ext
+    · simp [cs,nativeMoments]
+    · intro i hi hj
+      simp [cs,coord,nativeMoments]
+  makeBoundedMoments? domain n fixed (fun x i => (coord i).eval x)
+    (fun x i => (coord i).ideal x) (fun i => (coord i).bounds)
+    (fun x hx i => (coord i).sound x hx)
+    (some ⟨(blocks.map CertifiedUnitBlock.sqBound).sum,fun xs hx =>
+      blockSum (fun c => (c.ideal xs)^2) CertifiedUnitBlock.sqBound
+        (fun b => b.energy_le xs hx)⟩)
+    (some ⟨(blocks.map CertifiedUnitBlock.replacementSqBound).sum,fun xs ys hx hy =>
+      blockSum (fun c => (c.ideal xs-c.ideal ys)^2) CertifiedUnitBlock.replacementSqBound
+        (fun b => b.replacement_energy_le xs ys hx hy)⟩)
+    ⟨compute,hcompute⟩
+
+/-- Lower the existing polynomial geometry and execution certificates to
+    the shared unit-block representation. All bounds are public. -/
+def CertifiedMomentBlock.lower? {d : MomentFieldDomain} (b : CertifiedMomentBlock d)
+    (hr : ∀ i : Fin d.fields.size, 0 ≤ (d.fields[i.val]'i.isLt).radius) :
+    Option (CertifiedUnitBlock d) :=
+  let mag := momentFieldMagnitude d
+  let value (xs : Array FloatArray) := momentFieldCoordinate d xs
+  let exactValue (xs : Array FloatArray) (i : MomentFieldIndex d) :=
+    (decodeFloat (value xs i)).getD 0
+  if hbs : ∀ t ∈ b.terms, (t.bounds? mag).isSome = true then
+    let lower (t : {t // t ∈ b.terms}) : CertifiedUnitCoordinate d :=
+      let bounds := (t.val.bounds? mag).getD ⟨0,0,0⟩
+      have hb : t.val.bounds? mag = some bounds := by
+        have h := hbs t.val t.property
+        cases ht : t.val.bounds? mag <;> simp_all [bounds]
+      ⟨fun xs => t.val.eval (value xs),fun xs => t.val.exact (exactValue xs),bounds,
+        fun xs hx => ((t.val.bounds_sound mag (fun i => hr i.1) bounds hb
+          (value xs) (exactValue xs) (fun i => (momentRow_decode
+            (d.fields[i.1.val]'i.1.isLt) (momentField xs i.1.val) (hx.2 i.1) i.2).1)
+          (fun i => (momentRow_decode
+            (d.fields[i.1.val]'i.1.isLt) (momentField xs i.1.val) (hx.2 i.1) i.2).2)).2)⟩
+    let cs := b.terms.attach.map lower
+    have hmap {A : Type} (f : CertifiedUnitCoordinate d → A)
+        (g : MomentCoordinate (MomentFieldIndex d) → A)
+        (h : ∀ t, f (lower t) = g t.val) : cs.map f = b.terms.map g := by
+      apply List.ext_getElem
+      · simp [cs]
+      · intro i hi hj
+        simp [cs,h]
+    some ⟨cs,b.sqBound,b.replacementSqBound,
+      (fun xs hx => by
+        rw [hmap (fun c => (c.ideal xs)^2)
+          (fun t => (t.exact (exactValue xs))^2) (fun _ => rfl)]
+        exact b.energy_le xs hx),
+      (fun xs ys hx hy => by
+        rw [hmap (fun c => (c.ideal xs-c.ideal ys)^2)
+          (fun t => (t.exact (exactValue xs)-t.exact (exactValue ys))^2) (fun _ => rfl)]
+        exact b.replacement_energy_le xs ys hx hy),
+      b.program.run value,
+      (fun xs => by
+        rw [b.program.sound,hmap (fun c => nativeMomentCoordinate c.eval xs)
+          (fun t => nativeMomentCoordinate (fun x => t.eval (value x)) xs) (fun _ => rfl)])⟩
+  else none
+
 def makeCertifiedFieldBlocks? (domain : MomentFieldDomain) (n : Nat)
     (blocks : List (CertifiedMomentBlock domain)) (fixed : Bool := true) :
     Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
-      FloatArrayDomain (L2Distance Rat)) :=
+      FloatArrayDomain (L2Distance Rat)) := do
   if hr : ∀ i : Fin domain.fields.size, 0 ≤ (domain.fields[i.val]'i.isLt).radius then
-    let ts := (blocks.flatMap CertifiedMomentBlock.terms).toArray
-    let terms (i : Fin ts.size) := ts[i.val]'i.isLt
-    let C2 := (blocks.map CertifiedMomentBlock.sqBound).sum
-    let D2 := (blocks.map CertifiedMomentBlock.replacementSqBound).sum
-    have hts : List.ofFn (fun i : Fin ts.size => ts[i.val]'i.isLt) = ts.toList := by
-      apply List.ext_getElem
-      · simp
-      · intro i hi hj
-        simp
-    have blockSum (energy : MomentCoordinate (MomentFieldIndex domain) → Rat)
-        (bound : CertifiedMomentBlock domain → Rat)
-        (hb : ∀ b, (b.terms.map energy).sum ≤ bound b) :
-        (List.ofFn (fun i => energy (terms i))).sum ≤ (blocks.map bound).sum := by
-      have hm := congrArg (List.map energy) hts
-      rw [List.map_ofFn] at hm
-      change List.ofFn (fun i : Fin ts.size => energy (ts[i.val]'i.isLt)) =
-        ts.toList.map energy at hm
-      change (List.ofFn (fun i => energy (ts[i.val]'i.isLt))).sum ≤ _
-      rw [hm]
-      change ((blocks.flatMap CertifiedMomentBlock.terms).map energy).sum ≤ _
-      exact blockSum_le blocks CertifiedMomentBlock.terms energy bound (fun b _ => hb b)
-    have hbound (xs : Array FloatArray) (hx : Domain.member domain xs) :
-        (List.ofFn (fun i => ((terms i).exact
-          (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0))^2)).sum ≤ C2 :=
-      blockSum (fun t => (t.exact
-        (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0))^2)
-        CertifiedMomentBlock.sqBound (fun b => b.energy_le xs hx)
-    have hdiam (xs ys : Array FloatArray) (hx : Domain.member domain xs)
-        (hy : Domain.member domain ys) :
-        (List.ofFn (fun i => ((terms i).exact
-          (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0) -
-          (terms i).exact (fun j => (decodeFloat (momentFieldCoordinate domain ys j)).getD 0))^2)).sum
-          ≤ D2 :=
-      blockSum (fun t => (t.exact
-        (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0) -
-        t.exact (fun j => (decodeFloat (momentFieldCoordinate domain ys j)).getD 0))^2)
-        CertifiedMomentBlock.replacementSqBound (fun b => b.replacement_energy_le xs ys hx hy)
-    let program : MomentProgram (Array FloatArray) ts.toList := by
-      simpa only [ts,List.toList_toArray] using
-        MomentProgram.concat blocks CertifiedMomentBlock.terms CertifiedMomentBlock.program
-    makePolynomialMoments? (D := MomentFieldDomain) (I := MomentFieldIndex domain)
-      domain n fixed (momentFieldCoordinate domain)
-      (momentFieldMagnitude domain) (fun i => hr i.1)
-      (fun xs hx i => momentRow_decode (domain.fields[i.1.val]'i.1.isLt)
-        (momentField xs i.1.val) (hx.2 i.1) i.2) terms (some ⟨C2,hbound⟩) (some ⟨D2,hdiam⟩)
-      (MomentProgram.array ts program (momentFieldCoordinate domain))
+    let lowered ← blocks.mapM (fun b => b.lower? hr)
+    makeCertifiedUnitBlocks? domain n lowered fixed
   else none
 
 def makeFieldBlockMoments? (domain : MomentFieldDomain) (n : Nat)

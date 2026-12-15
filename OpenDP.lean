@@ -538,6 +538,36 @@ def compileMomentRequests? (domain : MomentFieldDomain) (requests : Value) :
   let rs ← momentArgs? count (← requests.second)
   rs.mapM (compileMomentRequest? domain)
 
+/-- Ordinary requests use the same packed slot-major layout as calendar
+    packing. Occupied statistics are evaluated on the original unit. -/
+def compileCalendarMomentRequests? (d : MomentCalendarDomain) (requests : Value) :
+    Option (List (List (CertifiedUnitBlock d))) := do
+  let zero := d.row.fields.map fun field => (⟨Array.replicate field.width 0⟩ : FloatArray)
+  letI := d.row.memberDecidable zero
+  if hz : Domain.member d.row zero then do
+    let layout := momentCalendarLayout d
+    if hr : ∀ i : Fin layout.fields.size, 0 ≤ (layout.fields[i.val]'i.isLt).radius then do
+      let count ← (← requests.first).as .nat
+      if count == 0 then none else do
+      let rs ← momentArgs? count (← requests.second)
+      rs.mapM fun r => do
+        let kind ← (← r.first).as .nat
+        if kind == 4 then do
+          let [arg] ← momentArgs? 1 (← r.second) | none
+          let field ← arg.as .natList
+          let [i] ← some field | none
+          if hi : i < d.row.fields.size then do
+            let b ← certifyCalendarCentered? d ⟨i,hi⟩
+            return [b]
+          else none
+        else do
+          let bs ← compileMomentRequest? layout r
+          let lowered ← bs.mapM (fun b => b.lower? hr)
+          return lowered.map fun b => b.pullback (momentCalendarPack d zero)
+            (fun xs hx => momentCalendarPack_member d zero hz xs hx)
+    else none
+  else none
+
 /-- Public request widths are read from the same certified blocks that
     determine the transformation's physical output. -/
 @[export odp_lean_moment_request_widths]
@@ -546,6 +576,9 @@ def ffiMomentRequestWidths (s : PackedSpace) (requests : Value) : Option Value :
   | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
     let blocks ← compileMomentRequests? d.vector.elementDomain requests
     return .mk .natList (blocks.map fun bs => (bs.map fun b => b.terms.length).sum)
+  | ⟨⟨.momentCalendar,.symmetric⟩,d,_,_⟩ =>
+    let blocks ← compileCalendarMomentRequests? d.vector.elementDomain requests
+    return .mk .natList (blocks.map fun bs => (bs.map fun b => b.coordinates.length).sum)
   | _ => none
 
 /-- All requests compile to the same certified block representation.
@@ -559,6 +592,12 @@ def ffiMakeMoments (s : PackedSpace) (requests : Value) : Option Packed := do
     let blocks ← compileMomentRequests? domain requests
     let t ← makeCertifiedFieldBlocks? domain d.maxRows (blocks.flatMap id) d.vector.size.isSome
     return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
+  | ⟨⟨.momentCalendar,.symmetric⟩,d,_,_⟩ =>
+    if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
+    let domain := d.vector.elementDomain
+    let blocks ← compileCalendarMomentRequests? domain requests
+    let t ← makeCertifiedUnitBlocks? domain d.maxRows (blocks.flatMap id) d.vector.size.isSome
+    return packTransformation ⟨.momentCalendar,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none
 
 /-- Verified whole-unit packing feeds the ordinary moment compiler. -/
