@@ -1481,6 +1481,18 @@ joint_fixed = dp.t.make_moments(fixed, dp.symmetric_distance(), requests=[{
     "modes": [[(1, (1, 0))], [(1, (1, 0), (0, 1))]],
 }])
 assert joint_fixed.map(2) < Fraction(317, 100)
+# A VAR(1) experiment requests lag-zero scatter and oriented lag-one
+# covariance together. Their mode caps are 3 and 2, while the shared
+# trace cap is 5; the direct sum of squared caps is strictly better.
+var_domain = dp.moments_domain([(2, 1.)]*3, max_rows=1, fixed=False)
+eye = [(1,0,0), (0,1,0), (0,0,1)]
+var_request = {"fields": (0,1,2), "partition": 2, "modes": [
+    [(1, e) for e in eye],
+    [(1, eye[0], eye[1]), (1, eye[1], eye[2]), (0, eye[2])],
+]}
+var = dp.t.make_moments(var_domain, dp.symmetric_distance(), requests=[var_request])
+assert var([[[1.,0.], [0.,1.], [1.,0.]]]) == [2.,0.,0.,1.,0.,1.,1.,0.]
+assert var.map(1) < Fraction(361, 100)
 # Opposite off-diagonal entries cancel before taking absolute values.
 # The oriented contrast has trace budget 2 rather than 4.
 domain = dp.moments_domain([(1, 1.), (1, 1.)], max_rows=1, fixed=False)
