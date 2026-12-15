@@ -705,58 +705,40 @@ theorem continuousShell_density (n delta r : Nat) (hn : 0 < n)
       then shellDensity zs ws else 0 := by
   classical
   let p := continuousShell n delta r zs
-  let T := Σ qs : List LazyDeviate, Sampling.Trace p.logical (k,qs)
-  let f (t : T) := Sampling.weight t.2.val * shellDensity t.1 ws
-  let ok := (⌊((staircaseMagnitudeSum zs : ℝ)+ws.sum)/n+((delta-r : Nat) : ℝ)/delta⌋ : Int).toNat = k
+  let target := (⌊((staircaseMagnitudeSum zs : ℝ)+ws.sum)/n+
+    ((delta-r : Nat) : ℝ)/delta⌋ : Int).toNat
   have hlevel (qs : List LazyDeviate) (xs : List Sampling.Byte) (a : Nat)
       (hr : p.logical xs = some ((a,qs),[])) (hw : shellContains qs ws) :
-      shellContains zs ws ∧
-        (⌊((staircaseMagnitudeSum zs : ℝ)+ws.sum)/n+((delta-r : Nat) : ℝ)/delta⌋ : Int).toNat = a := by
+      shellContains zs ws ∧ target = a := by
     obtain ⟨hc,_,hp,hd⟩ := continuousShell_trace n delta r zs qs xs ws a (by omega) hr hw
     have hm : staircaseMagnitudeSum qs = staircaseMagnitudeSum zs := by
       rw [shellCells_magnitude,shellCells_magnitude,hc]
     refine ⟨hp,?_⟩
+    change (⌊((staircaseMagnitudeSum zs : ℝ)+ws.sum)/n+
+      ((delta-r : Nat) : ℝ)/delta⌋ : Int).toNat = a
     rw [← hm]
     exact continuousShellDecision_real_sound n delta r hn qs ws hw a hd
-  have he : (∑' qs : List LazyDeviate, p.law (k,qs)*shellDensity qs ws) = ∑' t : T, f t := by
-    rw [tsum_sigma']
-    apply tsum_congr
-    intro qs
-    simp only [f,law,Sampling.denote,ENNReal.tsum_mul_right]
-  change (∑' qs : List LazyDeviate, p.law (k,qs)*shellDensity qs ws) =
-    if ok then shellDensity zs ws else 0
-  rw [he]
-  by_cases h : shellContains zs ws ∧ ok
-  · obtain ⟨xs,a,qs,hr,hw⟩ := continuousShell_trace_exists n delta r hn zs ws hlen h.1 hne
-    have ha := (hlevel qs xs a hr hw).2
-    have hk : a = k := ha.symm.trans h.2
-    rw [hk] at hr
-    let t : T := ⟨qs,⟨xs,hr⟩⟩
-    rw [tsum_eq_single t]
-    · change Sampling.weight xs * shellDensity qs ws = _
-      rw [continuousShell_trace_weight n delta r zs qs xs ws k (by omega) hr hw,ite_eq_left h.2]
-    · rintro ⟨ts,tr⟩ ht
-      by_cases hts : shellContains ts ws
-      · have hx : tr.val = xs := continuousShell_trace_unique n delta r zs ts qs tr.val xs ws k k
-          (by omega) tr.property hr hts hw
-        have hrun := tr.property
-        change p.logical tr.val = some ((k,ts),[]) at hrun
-        rw [hx,hr] at hrun
-        have hq : ts = qs := (congrArg (fun a => a.1.2) (Option.some.inj hrun)).symm
-        subst ts
-        have htr : tr = (⟨xs,hr⟩ : Sampling.Trace p.logical (k,qs)) := Subtype.ext hx
-        subst tr
-        exact (ht rfl).elim
-      · simp [f,shellDensity,hts]
-  · have hz (t : T) : f t = 0 := by
-      by_cases ht : shellContains t.1 ws
-      · exact (h (hlevel t.1 t.2.val k t.2.property ht)).elim
-      · simp [f,shellDensity,ht]
-    simp only [hz,tsum_zero]
-    by_cases hok : ok
-    · have hn' : ¬ shellContains zs ws := fun hw => h ⟨hw,hok⟩
-      simp [hok,shellDensity,hn']
-    · simp [hok]
+  have h := refinement_trace_density p (fun qs => shellContains qs ws)
+    (fun qs => shellDensity qs ws) zs
+    (fun a => if a = k then 1 else 0) (if target = k then 1 else 0)
+    (by intro q hq; simp [shellDensity,hq])
+    (fun hp => continuousShell_trace_exists n delta r hn zs ws hlen hp hne)
+    (fun xs ys a a' qs qs' hx hy hw hw' =>
+      continuousShell_trace_unique n delta r zs qs qs' xs ys ws a a' (by omega) hx hy hw hw')
+    (by
+      intro xs a qs hr hw
+      obtain ⟨hp,ha⟩ := hlevel qs xs a hr hw
+      exact ⟨hp,continuousShell_trace_weight n delta r zs qs xs ws a (by omega) hr hw,by rw [ha]⟩)
+  rw [tsum_prod'] at h
+  have he (a : Nat) : (∑' qs : List LazyDeviate,
+      p.law (a,qs)*shellDensity qs ws*(if a = k then 1 else 0)) =
+      if a = k then ∑' qs : List LazyDeviate, p.law (a,qs)*shellDensity qs ws else 0 := by
+    split <;> simp_all
+  simp_rw [he] at h
+  rw [tsum_eq_single k] at h
+  · by_cases hk : target = k <;> simpa [hk,target] using h
+  · intro a ha
+    simp [ha]
 
 
 end OpenDP.Compact.Sampler
