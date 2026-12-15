@@ -436,9 +436,13 @@ private theorem gaussianMoment (C : ℝ≥0∞) (hC0 : C ≠ 0) (hCt : C ≠ ∞
       congr 2
       ring
 
-/-- Exact rho = sensitivity^2/(2*sigma^2), with no floating rounding. -/
+/-- Exact rho from squared sensitivity, with no floating rounding. -/
+def gaussianSquaredCost (num den : Nat) (sq : Rat) : Rat :=
+  sq*den*den/(2*(num : Rat)*num)
+
+/-- Exact Gaussian cost for an integer absolute radius. -/
 def gaussianRho (num den d : Nat) : Rat :=
-  (d : Rat)*d*den*den/(2*(num : Rat)*num)
+  gaussianSquaredCost num den ((d : Rat)*d)
 
 theorem gaussianAt_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (x y : Int) (d : Nat) (h₁ : x ≤ y+(d : Int)) (h₂ : y ≤ x+(d : Int)) :
@@ -465,8 +469,8 @@ theorem gaussianAt_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den)
   have hR : c*((x : ℝ)-(y : ℝ))^2 ≤ (gaussianRho num den d : ℝ) := by
     calc
       _ ≤ c*(d : ℝ)^2 := mul_le_mul_of_nonneg_left hs hc.le
-      _ = _ := by unfold gaussianRho; dsimp [c]; push_cast; ring
-  refine ⟨by unfold gaussianRho; positivity,fun z => ⟨
+      _ = _ := by unfold gaussianRho gaussianSquaredCost; dsimp [c]; push_cast; ring
+  refine ⟨by unfold gaussianRho gaussianSquaredCost; positivity,fun z => ⟨
     ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ z),
     ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ z)⟩,?_⟩
   intro alpha ha

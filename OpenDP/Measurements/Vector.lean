@@ -3,7 +3,7 @@ module
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Continuous
-public import OpenDP.Samplers.Bulk
+public import OpenDP.Measurements.Independent
 public import Mathlib.Algebra.BigOperators.Fin
 
 @[expose] public section
@@ -16,91 +16,6 @@ open Compact (Sampler)
 open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
-
-/-- Independent coordinate sampling, preserving the order and length. -/
-abbrev vectorNoise (p : A → Sampler B) : List A → Sampler (List B) :=
-  Sampler.traverse p
-
-theorem vectorNoise_normalized (p : A → Sampler B) (hp : ∀ x, (p x).Normalized)
-    (x : List A) : (vectorNoise p x).Normalized := by
-  exact composition_normalized p x (fun a _ => hp a)
-
-private theorem vectorNoise_nil_output (p : A → Sampler B) (x : A) (xs : List A) :
-    (vectorNoise p (x::xs)).law [] = 0 := by
-  classical
-  simp only [vectorNoise,Sampler.traverse_cons,Sampler.map,Sampler.law_bind,Sampler.law_pure]
-  simp
-
-theorem vectorNoise_cons_output (p : A → Sampler B) (x : A) (xs : List A)
-    (z : B) (zs : List B) :
-    (vectorNoise p (x::xs)).law (z::zs) = (p x).law z * (vectorNoise p xs).law zs := by
-  classical
-  simp only [vectorNoise,Sampler.traverse_cons,Sampler.map,Sampler.law_bind]
-  rw [tsum_eq_single (z,zs)]
-  · rw [Sampler.law_pure,ite_eq_left rfl,mul_one,Sampler.pair_law]
-  · rintro ⟨a,b⟩ h
-    have he : z::zs ≠ a::b := by
-      intro he
-      simp only [List.cons.injEq] at he
-      exact h (Prod.ext he.1.symm he.2.symm)
-    simp [Sampler.law_pure,he]
-
-theorem vectorNoise_length_zero (p : A → Sampler B) (xs : List A) (zs : List B)
-    (h : xs.length ≠ zs.length) : (vectorNoise p xs).law zs = 0 := by
-  classical
-  induction xs generalizing zs with
-  | nil =>
-    cases zs with
-    | nil => simp at h
-    | cons z zs => simp [vectorNoise,Sampler.traverse_nil,Sampler.law_pure]
-  | cons x xs ih =>
-    cases zs with
-    | nil =>
-      exact vectorNoise_nil_output p x xs
-    | cons z zs =>
-      rw [vectorNoise_cons_output,ih zs (by simpa using h),mul_zero]
-
-theorem vectorNoise_fin (p : A → Sampler B) {n : Nat}
-    (x : Fin n → A) (z : Fin n → B) :
-    (vectorNoise p (List.ofFn x)).law (List.ofFn z) = ∏ i, (p (x i)).law (z i) := by
-  classical
-  induction n with
-  | zero => simp [vectorNoise,Sampler.traverse_nil,Sampler.law_pure]
-  | succ n ih =>
-    rw [List.ofFn_succ,List.ofFn_succ,vectorNoise_cons_output,Fin.prod_univ_succ]
-    rw [ih]
-
-/-- Coordinate-wise dominated laws give a dominated product law, with
-    the product of the individual weights. The input list is shared,
-    while the two kernels may select different coordinate distributions. -/
-theorem vectorNoise_dominated (p q : A → Sampler B) (w : A → ℝ≥0∞)
-    (xs : List A) (h : ∀ x ∈ xs, ∀ z, w x * (q x).law z ≤ (p x).law z)
-    (zs : List B) :
-    (xs.map w).prod * (vectorNoise q xs).law zs ≤ (vectorNoise p xs).law zs := by
-  classical
-  induction xs generalizing zs with
-  | nil => simp [vectorNoise,Sampler.traverse_nil]
-  | cons x xs ih =>
-    cases zs with
-    | nil => simp [vectorNoise_nil_output]
-    | cons z zs =>
-      rw [List.map_cons,List.prod_cons,vectorNoise_cons_output,vectorNoise_cons_output]
-      calc
-        _ = (w x * (q x).law z) * ((xs.map w).prod * (vectorNoise q xs).law zs) := by ac_rfl
-        _ ≤ _ := mul_le_mul' (h x (by simp) z)
-          (ih (fun a ha => h a (List.mem_cons_of_mem _ ha)) zs)
-
-/-- Independent coordinate releases all produce the designated suppression
-    outcome with at least the product of their individual lower bounds. -/
-theorem vectorNoise_constant_lower (p : A → Sampler B) (xs : List A)
-    (z : B) (c : ℝ≥0∞) (h : ∀ x ∈ xs, c ≤ (p x).law z) :
-    c^xs.length ≤ (vectorNoise p xs).law (List.replicate xs.length z) := by
-  classical
-  induction xs with
-  | nil => simp [vectorNoise,Sampler.traverse_nil,Sampler.law_pure]
-  | cons a xs ih =>
-    simp only [List.length_cons,List.replicate_succ,vectorNoise_cons_output,pow_succ']
-    exact mul_le_mul' (h a (by simp)) (ih (fun x hx => h x (List.mem_cons_of_mem _ hx)))
 
 theorem coordinateDistance_comm [IntegerCarrier A] (power : Nat) (x y : List A) :
     coordinateDistance power x y = coordinateDistance power y x := by
@@ -119,50 +34,6 @@ theorem coordinateDistance_comm [IntegerCarrier A] (power : Nat) (x y : List A) 
 private theorem coordinate_bound (x y : Int) :
     x ≤ y+((x-y).natAbs : Int) ∧ y ≤ x+((x-y).natAbs : Int) := by
   omega
-
-/-- Independent releases add their exact pointwise log-likelihood bounds.
-    The coordinate cost may depend on any input carrier. -/
-theorem vectorPointBoundWith (p q : A → Sampler B) (cost : A → A → ℝ)
-    (x y : List A) (h : x.length = y.length)
-    (bound : ∀ a b, (a,b) ∈ x.zip y → ∀ z, (p a).law z ≤
-      ENNReal.ofReal (Real.exp (cost a b)) * (q b).law z) (z : List B) :
-    (vectorNoise p x).law z ≤
-      ENNReal.ofReal (Real.exp (List.zipWith cost x y).sum) *
-        (vectorNoise q y).law z := by
-  classical
-  induction x generalizing y z with
-  | nil =>
-    cases y with
-    | nil => simp [vectorNoise,Sampler.traverse_nil]
-    | cons b ys => simp at h
-  | cons a xs ih =>
-    cases y with
-    | nil => simp at h
-    | cons b ys =>
-      have hlen : xs.length = ys.length := by simpa using h
-      cases z with
-      | nil => simp [vectorNoise_nil_output]
-      | cons c zs =>
-        rw [vectorNoise_cons_output,vectorNoise_cons_output]
-        calc
-          _ ≤ (ENNReal.ofReal (Real.exp (cost a b)) * (q b).law c) *
-              (ENNReal.ofReal (Real.exp (List.zipWith cost xs ys).sum) *
-                (vectorNoise q ys).law zs) :=
-            mul_le_mul' (bound a b (by simp) c)
-              (ih ys hlen (fun a b hab => bound a b (List.mem_cons_of_mem _ hab)) zs)
-          _ = _ := by
-            rw [List.zipWith,List.sum_cons,Real.exp_add,
-              ENNReal.ofReal_mul (Real.exp_nonneg _)]
-            ac_rfl
-
-theorem vectorPointBound (p : A → Sampler B) (cost : A → A → ℝ)
-    (x y : List A) (h : x.length = y.length)
-    (bound : ∀ a b, (a,b) ∈ x.zip y → ∀ z, (p a).law z ≤
-      ENNReal.ofReal (Real.exp (cost a b)) * (p b).law z) (z : List B) :
-    (vectorNoise p x).law z ≤
-      ENNReal.ofReal (Real.exp (List.zipWith cost x y).sum) *
-        (vectorNoise p y).law z :=
-  vectorPointBoundWith p p cost x y h bound z
 
 private theorem vectorLaplace_point [IntegerCarrier A] (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (x y : List A) (h : x.length = y.length) (z : List Int) :
@@ -190,82 +61,6 @@ private theorem vectorLaplace_point [IntegerCarrier A] (num den : Nat) (hn : 0 <
   exact Law.point_le_mul _ _ _
     (laplaceAt_bound num den hn hd (IntegerCarrier.embed a) (IntegerCarrier.embed b) (IntegerCarrier.embed a-IntegerCarrier.embed b).natAbs hb.1 hb.2) c
 
-/-- List output is the disjoint union of the empty list and head/tail pairs. -/
-private def listSplit : List A ≃ Unit ⊕ (A × List A) where
-  toFun
-    | [] => .inl ()
-    | a::as => .inr (a,as)
-  invFun
-    | .inl _ => []
-    | .inr (a,as) => a::as
-  left_inv xs := by cases xs <;> rfl
-  right_inv s := by rcases s with ⟨⟩ | ⟨a,as⟩ <;> rfl
-
-/-- The Rényi moment of independent coordinate releases factors,
-    so coordinate zCDP costs add for any input and output carrier. -/
-theorem vectorZCDPWith (p q : A → Sampler B) (cost : A → A → Rat)
-    (r : List A → List A → Rat) (zero : r [] [] = 0)
-    (add : ∀ a b xs ys, r (a::xs) (b::ys) = cost a b + r xs ys)
-    (x y : List A) (h : x.length = y.length)
-    (bound : ∀ a b, (a,b) ∈ x.zip y → ZCDP.Holds (cost a b) (p a).law (q b).law) :
-    ZCDP.Holds (r x y) (vectorNoise p x).law (vectorNoise q y).law := by
-  classical
-  induction x generalizing y with
-  | nil =>
-    cases y with
-    | nil =>
-      refine ⟨by rw [zero],fun z => ⟨
-        ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
-        ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
-      intro alpha ha
-      simp only [vectorNoise,Sampler.traverse_nil]
-      change (∑' z, (Sampler.pure ([] : List B)).law z ^ alpha *
-          (Sampler.pure ([] : List B)).law z ^ (1-alpha)) ≤ _
-      rw [tsum_eq_single ([] : List B)]
-      · simp [Sampler.law_pure,zero]
-      · intro z hz
-        simp [Sampler.law_pure,hz,ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
-    | cons b ys => simp at h
-  | cons a xs ih =>
-    cases y with
-    | nil => simp at h
-    | cons b ys =>
-      have hlen : xs.length = ys.length := by simpa using h
-      have hc := bound a b (by simp)
-      have hp := ZCDP.product _ _ _ _ _ _ hc
-        (ih ys hlen (fun a b hab => bound a b (List.mem_cons_of_mem _ hab)))
-      have hr := add a b xs ys
-      refine ⟨by rw [hr]; exact hp.1,fun z => ⟨
-        ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
-        ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
-      intro alpha ha
-      let f (z : List B) := (vectorNoise p (a::xs)).law z ^ alpha *
-        (vectorNoise q (b::ys)).law z ^ (1-alpha)
-      change (∑' z, f z) ≤ _
-      have he : (∑' z, f z) =
-          ∑' ab : B × List B, (Law.product (p a).law (vectorNoise p xs).law ab)^alpha *
-            (Law.product (q b).law (vectorNoise q ys).law ab)^(1-alpha) := by
-        rw [← (listSplit.symm : (Unit ⊕ (B × List B)) ≃ List B).tsum_eq f,
-          Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable]
-        change (∑' _ : Unit, f []) + (∑' ab : B × List B, f (ab.1::ab.2)) = _
-        have hz : f [] = 0 := by
-          simp [f,vectorNoise_nil_output,ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
-        rw [hz]
-        simp only [tsum_zero,zero_add]
-        apply tsum_congr
-        rintro ⟨c,cs⟩
-        simp only [f,vectorNoise_cons_output,Law.product]
-      rw [he,hr]
-      exact hp.2.2 alpha ha
-
-theorem vectorZCDP (p : A → Sampler B) (cost : A → A → Rat)
-    (r : List A → List A → Rat) (zero : r [] [] = 0)
-    (add : ∀ a b xs ys, r (a::xs) (b::ys) = cost a b + r xs ys)
-    (x y : List A) (h : x.length = y.length)
-    (bound : ∀ a b, (a,b) ∈ x.zip y → ZCDP.Holds (cost a b) (p a).law (p b).law) :
-    ZCDP.Holds (r x y) (vectorNoise p x).law (vectorNoise p y).law :=
-  vectorZCDPWith p p cost r zero add x y h bound
-
 private theorem vectorGaussian_zCDP [IntegerCarrier A] (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (x y : List A) (h : x.length = y.length) :
     ZCDP.Holds ((coordinateDistance 2 x y : Rat)*den*den/(2*(num : Rat)*num))
@@ -276,7 +71,7 @@ private theorem vectorGaussian_zCDP [IntegerCarrier A] (num den : Nat) (hn : 0 <
     (fun u v => (coordinateDistance 2 u v : Rat)*den*den/(2*(num : Rat)*num)) ?_ ?_ x y h ?_
   · simp [coordinateDistance]
   · intro a b xs ys
-    simp only [coordinateDistance,List.zipWith,List.sum_cons,gaussianRho,Nat.cast_add,Nat.cast_pow]
+    simp only [coordinateDistance,List.zipWith,List.sum_cons,gaussianRho,gaussianSquaredCost,Nat.cast_add,Nat.cast_pow]
     ring
   · intro a b _
     have hb := coordinate_bound (IntegerCarrier.embed a) (IntegerCarrier.embed b)
@@ -335,16 +130,17 @@ def makeVectorGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : Vect
     inputMetric := .unit
     inputCompatible := True.intro
     eval := vectorNoise (fun a => gaussianAt num den hn hd (IntegerCarrier.embed a))
-    map (q : Rat) := PrivacyGuarantee.zCDP (q*q*den*den/(2*(num : Rat)*num))
+    map (q : Rat) := PrivacyGuarantee.zCDP (gaussianSquaredCost num den (q*q))
     normalized x _ := vectorNoise_normalized _ (fun a =>
       Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized num den hn hd)) x
     private' x y (q : Rat) _ _ h := by
       have bound (u v : List A) (hlen : u.length = v.length)
           (hdist : (coordinateDistance 2 u v : Rat) ≤ q*q) :
-          ZCDP.Holds (q*q*den*den/(2*(num : Rat)*num))
+          ZCDP.Holds (gaussianSquaredCost num den (q*q))
             (vectorNoise (fun a : A => gaussianAt num den hn hd (IntegerCarrier.embed a)) u).law
             (vectorNoise (fun a : A => gaussianAt num den hn hd (IntegerCarrier.embed a)) v).law := by
         apply ZCDP.weaken _ _ _ _ (vectorGaussian_zCDP num den hn hd u v hlen)
+        unfold gaussianSquaredCost
         exact div_le_div_of_nonneg_right
           (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hdist (by positivity)) (by positivity))
           (by positivity)
@@ -428,15 +224,22 @@ private theorem vectorFloatGaussian_bound [FloatCarrier A] (scale : Rat) (hs : 0
     simp only [floatVectorCost,List.zipWith,List.sum_cons]
     ring
 
-/-- Both norm mechanisms share the same packed vector representation.
-    The scalar release is rounded once, before deterministic packing. -/
+/-- Round each coordinate once, then pack the resulting list. -/
+def floatCoordinatesRelease [FloatCarrier A] (gaussian : Bool) (scale : Rat)
+    (finish : List A → B) (xs : List A) : Sampler B :=
+  Sampler.map (finish ∘ List.map FloatCarrier.decode) (vectorNoise (floatRelease gaussian scale) xs)
+
+theorem floatCoordinatesRelease_normalized [FloatCarrier A] (gaussian : Bool) (scale : Rat)
+    (hs : 0 < scale) (finish : List A → B) (xs : List A) :
+    (floatCoordinatesRelease gaussian scale finish xs).Normalized :=
+  Sampler.map_normalized _ _ (vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) xs)
+
 def floatVectorRelease (gaussian : Bool) (scale : Rat) (x : FloatArray) : Sampler FloatArray :=
-  Sampler.map (fun zs => (zs.map Numerics.toFloat).toFloatArray)
-    (vectorNoise (floatRelease gaussian scale) x.data.toList)
+  floatCoordinatesRelease gaussian scale List.toFloatArray x.data.toList
 
 theorem floatVectorRelease_normalized (gaussian : Bool) (scale : Rat)
     (hs : 0 < scale) (x : FloatArray) : (floatVectorRelease gaussian scale x).Normalized :=
-  Sampler.map_normalized _ _ (vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _)
+  floatCoordinatesRelease_normalized gaussian scale hs _ _
 
 theorem floatVectorKernel_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool) (scale : Rat) (hs : 0 < scale)
     (x y : List A) (d : Q)
@@ -478,60 +281,75 @@ theorem floatVectorMap_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool)
   · exact vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _
   · exact vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _
 
-/-- List carriers share the same verified coordinate kernel as packed binary64. -/
 def floatListRelease [FloatCarrier A] (gaussian : Bool) (scale : Rat) (xs : List A) :
     Sampler (List A) :=
-  Sampler.map (List.map FloatCarrier.decode) (vectorNoise (floatRelease gaussian scale) xs)
+  floatCoordinatesRelease gaussian scale id xs
 
 theorem floatListRelease_normalized [FloatCarrier A] (gaussian : Bool) (scale : Rat)
     (hs : 0 < scale) (xs : List A) : (floatListRelease gaussian scale xs).Normalized :=
-  Sampler.map_normalized _ _ (vectorNoise_normalized _ (floatRelease_normalized gaussian scale hs) _)
+  floatCoordinatesRelease_normalized gaussian scale hs _ _
+
+/-- A common constructor for dense floating-point releases, independent of
+    the coordinate container and the metric's radius representation. -/
+def makeFloatVectorNoise [Domain D] [Metric M] [MetricSpace D M]
+    [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool)
+    (domain : D) (metric : M) (hc : MetricSpace.compatible domain metric)
+    (coords : Domain.Carrier D → List A) (finish : List A → B)
+    (dist : Metric.Distance M → Q)
+    (sound : ∀ x y d, MetricSpace.close domain metric x y d →
+      floatVectorClose (if gaussian then 2 else 1) (coords x) (coords y) (dist d))
+    (scale : Rat) (hs : 0 < scale) : VerifiedMeasurement D M B where
+  inputDomain := domain
+  inputMetric := metric
+  inputCompatible := hc
+  eval x := floatCoordinatesRelease gaussian scale finish (coords x)
+  map d := continuousFloatMap gaussian scale (dist d)
+  normalized x _ := floatCoordinatesRelease_normalized gaussian scale hs finish (coords x)
+  private' x y d _ _ h := floatVectorMap_sound gaussian scale hs
+    (finish ∘ List.map FloatCarrier.decode) (coords x) (coords y) (dist d) (sound x y d h)
+
+/-- Decode the scale once and use the same coordinate and metric adapters
+    for both deterministic and positive-scale releases. -/
+def makeFloatVectorNoiseFromFloat [Domain D] [Metric M] [MetricSpace D M]
+    [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool)
+    (domain : D) (metric : M) (hc : MetricSpace.compatible domain metric)
+    (coords : Domain.Carrier D → List A) (finish : List A → B)
+    (dist : Metric.Distance M → Q)
+    (sound : ∀ x y d, MetricSpace.close domain metric x y d →
+      floatVectorClose (if gaussian then 2 else 1) (coords x) (coords y) (dist d))
+    (scale : Float) : Option (VerifiedMeasurement D M B) :=
+  match decodeFloat scale with
+  | none => none
+  | some s => noiseAtScale s
+      (fun _ => makeZeroFloatVector domain metric hc coords finish
+        (if gaussian then 2 else 1) (by cases gaussian <;> decide) dist sound)
+      (makeFloatVectorNoise gaussian domain metric hc coords finish dist sound s)
 
 def makeFloatListLaplace [LE A] [FloatCarrier A] [ExactRatCast Q] (domain : VectorDomain (FloatDomain A))
     (metric : L1Distance Q) (hc : domain.elementDomain.nan = false)
     (scale : Rat) (hs : 0 < scale) :
-    VerifiedMeasurement (VectorDomain (FloatDomain A)) (L1Distance Q) (List A) where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  eval := floatListRelease false scale
-  map := continuousFloatMap false scale
-  normalized x _ := floatListRelease_normalized false scale hs x
-  private' x y d _ _ h := floatVectorMap_sound false scale hs _ x y d h
+    VerifiedMeasurement (VectorDomain (FloatDomain A)) (L1Distance Q) (List A) :=
+  makeFloatVectorNoise (Q := Q) false domain metric hc id id id
+    (fun _ _ _ h => h) scale hs
 
 def makeFloatListGaussian [LE A] [FloatCarrier A] [ExactRatCast Q] (domain : VectorDomain (FloatDomain A))
     (metric : L2Distance Q) (hc : domain.elementDomain.nan = false)
     (scale : Rat) (hs : 0 < scale) :
-    VerifiedMeasurement (VectorDomain (FloatDomain A)) (L2Distance Q) (List A) where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  eval := floatListRelease true scale
-  map := continuousFloatMap true scale
-  normalized x _ := floatListRelease_normalized true scale hs x
-  private' x y d _ _ h := floatVectorMap_sound true scale hs _ x y d h
+    VerifiedMeasurement (VectorDomain (FloatDomain A)) (L2Distance Q) (List A) :=
+  makeFloatVectorNoise (Q := Q) true domain metric hc id id id
+    (fun _ _ _ h => h) scale hs
 
 def makeFloatVectorLaplace [ExactRatCast Q] (domain : FloatArrayDomain) (metric : L1Distance Q)
     (hc : domain.elementDomain.nan = false) (scale : Rat) (hs : 0 < scale) :
-    VerifiedMeasurement FloatArrayDomain (L1Distance Q) FloatArray where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  eval := floatVectorRelease false scale
-  map := continuousFloatMap false scale
-  normalized x _ := floatVectorRelease_normalized false scale hs x
-  private' x y d _ _ h := floatVectorMap_sound false scale hs _ x.data.toList y.data.toList d h
+    VerifiedMeasurement FloatArrayDomain (L1Distance Q) FloatArray :=
+  makeFloatVectorNoise (Q := Q) false domain metric hc (fun x => x.data.toList) List.toFloatArray id
+    (fun _ _ _ h => h) scale hs
 
 def makeFloatVectorGaussian [ExactRatCast Q] (domain : FloatArrayDomain) (metric : L2Distance Q)
     (hc : domain.elementDomain.nan = false) (scale : Rat) (hs : 0 < scale) :
-    VerifiedMeasurement FloatArrayDomain (L2Distance Q) FloatArray where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  eval := floatVectorRelease true scale
-  map := continuousFloatMap true scale
-  normalized x _ := floatVectorRelease_normalized true scale hs x
-  private' x y d _ _ h := floatVectorMap_sound true scale hs _ x.data.toList y.data.toList d h
+    VerifiedMeasurement FloatArrayDomain (L2Distance Q) FloatArray :=
+  makeFloatVectorNoise (Q := Q) true domain metric hc (fun x => x.data.toList) List.toFloatArray id
+    (fun _ _ _ h => h) scale hs
 
 end OpenDP
 

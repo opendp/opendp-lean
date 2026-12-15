@@ -53,108 +53,59 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 def ffiMakeNoise (gaussian : Bool) (s : PackedSpace) (bits : UInt64) :
     Option PackedMeasurement := do
-  let scale ← decodeFloat (Float.ofBits bits)
+  let scale := Float.ofBits bits
   match s with
-  | ⟨⟨.nat,.absolute q⟩,d,m,_⟩ => do
-    let some p := integerNoiseAtScale scale (fun _ => makeZeroInteger d m)
-      (fun num den hn hd => if gaussian then makeDiscreteGaussian d m num den hn hd
-        else makeDiscreteLaplace d m num den hn hd)
-      | none
-    return packMeasurement ⟨.nat,.absolute q⟩ .nat p
-  | ⟨⟨.int,.absolute q⟩,d,m,_⟩ => do
-    let some p := integerNoiseAtScale scale (fun _ => makeZeroInteger d m)
-      (fun num den hn hd => if gaussian then makeDiscreteGaussian d m num den hn hd
-        else makeDiscreteLaplace d m num den hn hd)
-      | none
-    return packMeasurement ⟨.int,.absolute q⟩ .int p
+  | ⟨⟨.nat,.absolute q⟩,d,m,_⟩ =>
+    (if gaussian then makeDiscreteGaussianFloat d m scale else makeDiscreteLaplaceFloat d m scale).map
+      (packMeasurement ⟨.nat,.absolute q⟩ .nat)
+  | ⟨⟨.int,.absolute q⟩,d,m,_⟩ =>
+    (if gaussian then makeDiscreteGaussianFloat d m scale else makeDiscreteLaplaceFloat d m scale).map
+      (packMeasurement ⟨.int,.absolute q⟩ .int)
   | ⟨⟨.natList,.l1 q⟩,d,m,_⟩ =>
     if gaussian then none else
-      integerNoiseAtScale scale
-        (fun _ => packMeasurement ⟨.natList,.l1 q⟩ .natList (makeZeroVectorLaplace d m))
-        (fun num den hn hd =>
-          packMeasurement ⟨.natList,.l1 q⟩ .natList
-          (makeVectorLaplace d m num den hn hd))
+      (makeVectorLaplaceFloat d m scale).map (packMeasurement ⟨.natList,.l1 q⟩ .natList)
   | ⟨⟨.intList,.l1 q⟩,d,m,_⟩ =>
     if gaussian then none else
-      integerNoiseAtScale scale
-        (fun _ => packMeasurement ⟨.intList,.l1 q⟩ .intList (makeZeroVectorLaplace d m))
-        (fun num den hn hd =>
-          packMeasurement ⟨.intList,.l1 q⟩ .intList
-          (makeVectorLaplace d m num den hn hd))
+      (makeVectorLaplaceFloat d m scale).map (packMeasurement ⟨.intList,.l1 q⟩ .intList)
   | ⟨⟨.natList,.l2 q⟩,d,m,_⟩ =>
     if !gaussian then none else
-      integerNoiseAtScale scale
-        (fun _ => packMeasurement ⟨.natList,.l2 q⟩ .natList
-          (makeZeroVectorGaussian d m))
-        (fun num den hn hd =>
-          packMeasurement ⟨.natList,.l2 q⟩ .natList
-          (makeVectorGaussian d m num den hn hd))
+      (makeVectorGaussianFloat d m scale).map (packMeasurement ⟨.natList,.l2 q⟩ .natList)
   | ⟨⟨.intList,.l2 q⟩,d,m,_⟩ =>
     if !gaussian then none else
-      integerNoiseAtScale scale
-        (fun _ => packMeasurement ⟨.intList,.l2 q⟩ .intList
-          (makeZeroVectorGaussian d m))
-        (fun num den hn hd =>
-          packMeasurement ⟨.intList,.l2 q⟩ .intList
-          (makeVectorGaussian d m num den hn hd))
+      (makeVectorGaussianFloat d m scale).map (packMeasurement ⟨.intList,.l2 q⟩ .intList)
   | ⟨⟨.f64Array,.l1 q⟩,d,m,hc⟩ =>
     if gaussian then none else
-      noiseAtScale scale
-        (fun _ => packMeasurement ⟨.f64Array,.l1 q⟩ .f64Array
-          (makeZeroFloatVector (Q := q.code.denote) d m hc (fun x => x.data.toList) List.toFloatArray 1 (by decide) id
-          (fun _ _ _ h => h)))
-        (fun hs =>
-          packMeasurement ⟨.f64Array,.l1 q⟩ .f64Array
-          (makeFloatVectorLaplace d m hc scale hs))
+      (makeFloatVectorNoiseFromFloat (A := Float) (Q := q.code.denote) false d m hc
+        (fun x => x.data.toList) List.toFloatArray id (fun _ _ _ h => h) scale).map
+        (packMeasurement ⟨.f64Array,.l1 q⟩ .f64Array)
   | ⟨⟨.f64Array,.l2 q⟩,d,m,hc⟩ =>
     if !gaussian then none else
-      noiseAtScale scale
-        (fun _ => packMeasurement ⟨.f64Array,.l2 q⟩ .f64Array
-          (makeZeroFloatVector (Q := q.code.denote) d m hc (fun x => x.data.toList) List.toFloatArray 2 (by decide) id
-          (fun _ _ _ h => h)))
-        (fun hs =>
-          packMeasurement ⟨.f64Array,.l2 q⟩ .f64Array
-          (makeFloatVectorGaussian d m hc scale hs))
+      (makeFloatVectorNoiseFromFloat (A := Float) (Q := q.code.denote) true d m hc
+        (fun x => x.data.toList) List.toFloatArray id (fun _ _ _ h => h) scale).map
+        (packMeasurement ⟨.f64Array,.l2 q⟩ .f64Array)
   | ⟨⟨.f64Array,.l2Rat⟩,d,m,hc⟩ =>
     if !gaussian then none else
-      noiseAtScale scale
-        (fun _ => packMeasurement ⟨.f64Array,.l2Rat⟩ .f64Array
-          (makeZeroFloatVector (Q := Rat) d m hc (fun x => x.data.toList) List.toFloatArray 2 (by decide) id
-            (fun _ _ _ h => h)))
-        (fun hs => packMeasurement ⟨.f64Array,.l2Rat⟩ .f64Array
-          (makeFloatVectorGaussian d m hc scale hs))
-  | ⟨⟨.rat,.absoluteRat⟩,d,m,_⟩ => do
-    let some p := noiseAtScale scale (fun _ => makeZeroRat d m)
-      (fun hs => if gaussian then makeContinuousGaussian d m scale hs
-        else makeContinuousLaplace d m scale hs)
-      | none
-    return packMeasurement ⟨.rat,.absoluteRat⟩ .float (p.postprocess Numerics.toFloat)
-  | ⟨⟨.float,.absolute q⟩,d,m,hc⟩ => do
-    let some p := noiseAtScale scale (fun _ => makeZeroFloat d m hc)
-      (fun hs => makeFloatNoise gaussian d m hc scale hs)
-      | none
-    return packMeasurement ⟨.float,.absolute q⟩ .float p
-  | ⟨⟨.float32,.absolute q⟩,d,m,hc⟩ => do
-    let some p := noiseAtScale scale (fun _ => makeZeroFloat d m hc)
-      (fun hs => makeFloatNoise gaussian d m hc scale hs)
-      | none
-    return packMeasurement ⟨.float32,.absolute q⟩ .float32 p
+      (makeFloatVectorNoiseFromFloat (A := Float) (Q := Rat) true d m hc
+        (fun x => x.data.toList) List.toFloatArray id (fun _ _ _ h => h) scale).map
+        (packMeasurement ⟨.f64Array,.l2Rat⟩ .f64Array)
   | ⟨⟨.f32List,.l1 q⟩,d,m,hc⟩ =>
     if gaussian then none else
-      noiseAtScale scale
-        (fun _ => packMeasurement ⟨.f32List,.l1 q⟩ .f32List
-          (makeZeroFloatVector (A := Float32) (Q := q.code.denote) d m hc id id 1 (by decide) id (fun _ _ _ h => h)))
-        (fun hs =>
-          packMeasurement ⟨.f32List,.l1 q⟩ .f32List
-          (makeFloatListLaplace d m hc scale hs))
+      (makeFloatVectorNoiseFromFloat (A := Float32) (Q := q.code.denote) false d m hc
+        id id id (fun _ _ _ h => h) scale).map
+        (packMeasurement ⟨.f32List,.l1 q⟩ .f32List)
   | ⟨⟨.f32List,.l2 q⟩,d,m,hc⟩ =>
     if !gaussian then none else
-      noiseAtScale scale
-        (fun _ => packMeasurement ⟨.f32List,.l2 q⟩ .f32List
-          (makeZeroFloatVector (A := Float32) (Q := q.code.denote) d m hc id id 2 (by decide) id (fun _ _ _ h => h)))
-        (fun hs =>
-          packMeasurement ⟨.f32List,.l2 q⟩ .f32List
-          (makeFloatListGaussian d m hc scale hs))
+      (makeFloatVectorNoiseFromFloat (A := Float32) (Q := q.code.denote) true d m hc
+        id id id (fun _ _ _ h => h) scale).map
+        (packMeasurement ⟨.f32List,.l2 q⟩ .f32List)
+  | ⟨⟨.rat,.absoluteRat⟩,d,m,_⟩ =>
+    (if gaussian then makeContinuousGaussianFloat d m scale
+      else makeContinuousLaplaceFloat d m scale).map
+      (fun p => packMeasurement ⟨.rat,.absoluteRat⟩ .float (p.postprocess Numerics.toFloat))
+  | ⟨⟨.float,.absolute q⟩,d,m,_⟩ =>
+    (makeFloatNoiseFloat gaussian d m scale).map (packMeasurement ⟨.float,.absolute q⟩ .float)
+  | ⟨⟨.float32,.absolute q⟩,d,m,_⟩ =>
+    (makeFloatNoiseFloat gaussian d m scale).map (packMeasurement ⟨.float32,.absolute q⟩ .float32)
   | _ => none
 
 @[export odp_lean_make_laplace]
@@ -236,158 +187,130 @@ def ffiMakeKNormStaircase (s : PackedSpace) (epsBits deltaBits rBits : UInt64) :
     else none
   else none
 
-/-- Thresholds preserve the input value carrier: exact integers or a finite float. -/
-@[export odp_lean_make_laplace_threshold]
-def ffiMakeLaplaceThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :
+/-- Thresholds preserve the input value carrier: exact integers or a finite float.
+    Laplace supports L01Inf; Gaussian supports both L01Inf and L02Inf. -/
+def ffiMakeThreshold (gaussian : Bool) (s : PackedSpace) (bits : UInt64) (t : Value) :
     Option PackedMeasurement := do
   let integerThreshold := match t.as .int with
     | some x => some x
     | none => (t.as .nat).map Int.ofNat
   let scale := Float.ofBits bits
   match s with
-  | ⟨⟨.natNatMap,.l01Inf q⟩,d,m,_⟩ =>
-    let threshold ← integerThreshold
-    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
-    (makeIntegerLaplaceThresholdFloat (K := IntDomain Nat) (A := Nat)
-      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.natNatMap,.l01Inf q⟩ (.map .nat .nat))
-  | ⟨⟨.natIntMap,.l01Inf q⟩,d,m,_⟩ =>
-    let threshold ← integerThreshold
-    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
-    (makeIntegerLaplaceThresholdFloat (K := IntDomain Nat) (A := Int)
-      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.natIntMap,.l01Inf q⟩ (.map .nat .int))
-  | ⟨⟨.intNatMap,.l01Inf q⟩,d,m,_⟩ =>
-    let threshold ← integerThreshold
-    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
-    (makeIntegerLaplaceThresholdFloat (K := IntDomain Int) (A := Nat)
-      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.intNatMap,.l01Inf q⟩ (.map .int .nat))
-  | ⟨⟨.intIntMap,.l01Inf q⟩,d,m,_⟩ =>
-    let threshold ← integerThreshold
-    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
-    (makeIntegerLaplaceThresholdFloat (K := IntDomain Int) (A := Int)
-      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.intIntMap,.l01Inf q⟩ (.map .int .int))
-  | ⟨⟨.natFloatMap,.l01Inf q⟩,d,m,_⟩ =>
-    let threshold ← (t.as .float).bind decodeLocation
-    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
-    (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float)
-      (Q := q.code.denote) false (by decide) d m scale threshold).map
-      (packMeasurement ⟨.natFloatMap,.l01Inf q⟩ (.map .nat .float))
-  | ⟨⟨.natFloat32Map,.l01Inf q⟩,d,m,_⟩ =>
-    let threshold ← (t.as .float32).bind decodeLocation
-    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
-    (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float32)
-      (Q := q.code.denote) false (by decide) d m scale threshold).map
-      (packMeasurement ⟨.natFloat32Map,.l01Inf q⟩ (.map .nat .float32))
-  | ⟨⟨.intFloatMap,.l01Inf q⟩,d,m,_⟩ =>
-    let threshold ← (t.as .float).bind decodeLocation
-    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
-    (makeFloatThresholdFloat (K := IntDomain Int) (A := Float)
-      (Q := q.code.denote) false (by decide) d m scale threshold).map
-      (packMeasurement ⟨.intFloatMap,.l01Inf q⟩ (.map .int .float))
-  | ⟨⟨.intFloat32Map,.l01Inf q⟩,d,m,_⟩ =>
-    let threshold ← (t.as .float32).bind decodeLocation
-    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
-    (makeFloatThresholdFloat (K := IntDomain Int) (A := Float32)
-      (Q := q.code.denote) false (by decide) d m scale threshold).map
-      (packMeasurement ⟨.intFloat32Map,.l01Inf q⟩ (.map .int .float32))
-  | _ => none
-
-@[export odp_lean_make_gaussian_threshold]
-def ffiMakeGaussianThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :
-    Option PackedMeasurement := do
-  let integerThreshold := match t.as .int with
-    | some x => some x
-    | none => (t.as .nat).map Int.ofNat
-  let scale := Float.ofBits bits
-  match s with
-  | ⟨⟨.natNatMap,.l02Inf q⟩,d,m,_⟩ =>
-    let threshold ← integerThreshold
-    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
-    (makeIntegerGaussianThresholdFloat (K := IntDomain Nat) (A := Nat)
-      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.natNatMap,.l02Inf q⟩ (.map .nat .nat))
-  | ⟨⟨.natIntMap,.l02Inf q⟩,d,m,_⟩ =>
-    let threshold ← integerThreshold
-    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
-    (makeIntegerGaussianThresholdFloat (K := IntDomain Nat) (A := Int)
-      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.natIntMap,.l02Inf q⟩ (.map .nat .int))
-  | ⟨⟨.intNatMap,.l02Inf q⟩,d,m,_⟩ =>
-    let threshold ← integerThreshold
-    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
-    (makeIntegerGaussianThresholdFloat (K := IntDomain Int) (A := Nat)
-      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.intNatMap,.l02Inf q⟩ (.map .int .nat))
-  | ⟨⟨.intIntMap,.l02Inf q⟩,d,m,_⟩ =>
-    let threshold ← integerThreshold
-    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
-    (makeIntegerGaussianThresholdFloat (K := IntDomain Int) (A := Int)
-      (Q := q.code.denote) d m scale threshold).map (packMeasurement ⟨.intIntMap,.l02Inf q⟩ (.map .int .int))
   | ⟨⟨.natNatMap,.l01Inf q⟩,d,m,_⟩ =>
     let threshold ← integerThreshold
     letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
     (makeIntegerThresholdFloat (K := IntDomain Nat) (A := Nat)
-      (Q := q.code.denote) true (by decide) d m scale threshold).map (packMeasurement ⟨.natNatMap,.l01Inf q⟩ (.map .nat .nat))
+      (Q := q.code.denote) gaussian (Or.inl rfl) d m scale threshold).map
+      (packMeasurement ⟨.natNatMap,.l01Inf q⟩ (.map .nat .nat))
   | ⟨⟨.natIntMap,.l01Inf q⟩,d,m,_⟩ =>
     let threshold ← integerThreshold
     letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
     (makeIntegerThresholdFloat (K := IntDomain Nat) (A := Int)
-      (Q := q.code.denote) true (by decide) d m scale threshold).map (packMeasurement ⟨.natIntMap,.l01Inf q⟩ (.map .nat .int))
-  | ⟨⟨.intNatMap,.l01Inf q⟩,d,m,_⟩ =>
-    let threshold ← integerThreshold
-    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
-    (makeIntegerThresholdFloat (K := IntDomain Int) (A := Nat)
-      (Q := q.code.denote) true (by decide) d m scale threshold).map (packMeasurement ⟨.intNatMap,.l01Inf q⟩ (.map .int .nat))
-  | ⟨⟨.intIntMap,.l01Inf q⟩,d,m,_⟩ =>
-    let threshold ← integerThreshold
-    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
-    (makeIntegerThresholdFloat (K := IntDomain Int) (A := Int)
-      (Q := q.code.denote) true (by decide) d m scale threshold).map (packMeasurement ⟨.intIntMap,.l01Inf q⟩ (.map .int .int))
-  | ⟨⟨.natFloatMap,.l02Inf q⟩,d,m,_⟩ =>
-    let threshold ← (t.as .float).bind decodeLocation
-    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
-    (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float)
-      (Q := q.code.denote) true (by decide) d m scale threshold).map
-      (packMeasurement ⟨.natFloatMap,.l02Inf q⟩ (.map .nat .float))
-  | ⟨⟨.natFloat32Map,.l02Inf q⟩,d,m,_⟩ =>
-    let threshold ← (t.as .float32).bind decodeLocation
-    letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
-    (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float32)
-      (Q := q.code.denote) true (by decide) d m scale threshold).map
-      (packMeasurement ⟨.natFloat32Map,.l02Inf q⟩ (.map .nat .float32))
-  | ⟨⟨.intFloatMap,.l02Inf q⟩,d,m,_⟩ =>
-    let threshold ← (t.as .float).bind decodeLocation
-    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
-    (makeFloatThresholdFloat (K := IntDomain Int) (A := Float)
-      (Q := q.code.denote) true (by decide) d m scale threshold).map
-      (packMeasurement ⟨.intFloatMap,.l02Inf q⟩ (.map .int .float))
-  | ⟨⟨.intFloat32Map,.l02Inf q⟩,d,m,_⟩ =>
-    let threshold ← (t.as .float32).bind decodeLocation
-    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
-    (makeFloatThresholdFloat (K := IntDomain Int) (A := Float32)
-      (Q := q.code.denote) true (by decide) d m scale threshold).map
-      (packMeasurement ⟨.intFloat32Map,.l02Inf q⟩ (.map .int .float32))
+      (Q := q.code.denote) gaussian (Or.inl rfl) d m scale threshold).map
+      (packMeasurement ⟨.natIntMap,.l01Inf q⟩ (.map .nat .int))
   | ⟨⟨.natFloatMap,.l01Inf q⟩,d,m,_⟩ =>
     let threshold ← (t.as .float).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
     (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float)
-      (Q := q.code.denote) true (by decide) d m scale threshold).map
+      (Q := q.code.denote) gaussian (Or.inl rfl) d m scale threshold).map
       (packMeasurement ⟨.natFloatMap,.l01Inf q⟩ (.map .nat .float))
   | ⟨⟨.natFloat32Map,.l01Inf q⟩,d,m,_⟩ =>
     let threshold ← (t.as .float32).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
     (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float32)
-      (Q := q.code.denote) true (by decide) d m scale threshold).map
+      (Q := q.code.denote) gaussian (Or.inl rfl) d m scale threshold).map
       (packMeasurement ⟨.natFloat32Map,.l01Inf q⟩ (.map .nat .float32))
+  | ⟨⟨.intNatMap,.l01Inf q⟩,d,m,_⟩ =>
+    let threshold ← integerThreshold
+    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+    (makeIntegerThresholdFloat (K := IntDomain Int) (A := Nat)
+      (Q := q.code.denote) gaussian (Or.inl rfl) d m scale threshold).map
+      (packMeasurement ⟨.intNatMap,.l01Inf q⟩ (.map .int .nat))
+  | ⟨⟨.intIntMap,.l01Inf q⟩,d,m,_⟩ =>
+    let threshold ← integerThreshold
+    letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+    (makeIntegerThresholdFloat (K := IntDomain Int) (A := Int)
+      (Q := q.code.denote) gaussian (Or.inl rfl) d m scale threshold).map
+      (packMeasurement ⟨.intIntMap,.l01Inf q⟩ (.map .int .int))
   | ⟨⟨.intFloatMap,.l01Inf q⟩,d,m,_⟩ =>
     let threshold ← (t.as .float).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
     (makeFloatThresholdFloat (K := IntDomain Int) (A := Float)
-      (Q := q.code.denote) true (by decide) d m scale threshold).map
+      (Q := q.code.denote) gaussian (Or.inl rfl) d m scale threshold).map
       (packMeasurement ⟨.intFloatMap,.l01Inf q⟩ (.map .int .float))
   | ⟨⟨.intFloat32Map,.l01Inf q⟩,d,m,_⟩ =>
     let threshold ← (t.as .float32).bind decodeLocation
     letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
     (makeFloatThresholdFloat (K := IntDomain Int) (A := Float32)
-      (Q := q.code.denote) true (by decide) d m scale threshold).map
+      (Q := q.code.denote) gaussian (Or.inl rfl) d m scale threshold).map
       (packMeasurement ⟨.intFloat32Map,.l01Inf q⟩ (.map .int .float32))
+  | ⟨⟨.natNatMap,.l02Inf q⟩,d,m,_⟩ =>
+    if !gaussian then none else do
+      let threshold ← integerThreshold
+      letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+      (makeIntegerThresholdFloat (K := IntDomain Nat) (A := Nat)
+        (Q := q.code.denote) true (by decide) d m scale threshold).map
+        (packMeasurement ⟨.natNatMap,.l02Inf q⟩ (.map .nat .nat))
+  | ⟨⟨.natIntMap,.l02Inf q⟩,d,m,_⟩ =>
+    if !gaussian then none else do
+      let threshold ← integerThreshold
+      letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+      (makeIntegerThresholdFloat (K := IntDomain Nat) (A := Int)
+        (Q := q.code.denote) true (by decide) d m scale threshold).map
+        (packMeasurement ⟨.natIntMap,.l02Inf q⟩ (.map .nat .int))
+  | ⟨⟨.natFloatMap,.l02Inf q⟩,d,m,_⟩ =>
+    if !gaussian then none else do
+      let threshold ← (t.as .float).bind decodeLocation
+      letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+      (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float)
+        (Q := q.code.denote) true (by decide) d m scale threshold).map
+        (packMeasurement ⟨.natFloatMap,.l02Inf q⟩ (.map .nat .float))
+  | ⟨⟨.natFloat32Map,.l02Inf q⟩,d,m,_⟩ =>
+    if !gaussian then none else do
+      let threshold ← (t.as .float32).bind decodeLocation
+      letI : LinearOrder (Domain.Carrier (IntDomain Nat)) := inferInstanceAs (LinearOrder Nat)
+      (makeFloatThresholdFloat (K := IntDomain Nat) (A := Float32)
+        (Q := q.code.denote) true (by decide) d m scale threshold).map
+        (packMeasurement ⟨.natFloat32Map,.l02Inf q⟩ (.map .nat .float32))
+  | ⟨⟨.intNatMap,.l02Inf q⟩,d,m,_⟩ =>
+    if !gaussian then none else do
+      let threshold ← integerThreshold
+      letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+      (makeIntegerThresholdFloat (K := IntDomain Int) (A := Nat)
+        (Q := q.code.denote) true (by decide) d m scale threshold).map
+        (packMeasurement ⟨.intNatMap,.l02Inf q⟩ (.map .int .nat))
+  | ⟨⟨.intIntMap,.l02Inf q⟩,d,m,_⟩ =>
+    if !gaussian then none else do
+      let threshold ← integerThreshold
+      letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+      (makeIntegerThresholdFloat (K := IntDomain Int) (A := Int)
+        (Q := q.code.denote) true (by decide) d m scale threshold).map
+        (packMeasurement ⟨.intIntMap,.l02Inf q⟩ (.map .int .int))
+  | ⟨⟨.intFloatMap,.l02Inf q⟩,d,m,_⟩ =>
+    if !gaussian then none else do
+      let threshold ← (t.as .float).bind decodeLocation
+      letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+      (makeFloatThresholdFloat (K := IntDomain Int) (A := Float)
+        (Q := q.code.denote) true (by decide) d m scale threshold).map
+        (packMeasurement ⟨.intFloatMap,.l02Inf q⟩ (.map .int .float))
+  | ⟨⟨.intFloat32Map,.l02Inf q⟩,d,m,_⟩ =>
+    if !gaussian then none else do
+      let threshold ← (t.as .float32).bind decodeLocation
+      letI : LinearOrder (Domain.Carrier (IntDomain Int)) := inferInstanceAs (LinearOrder Int)
+      (makeFloatThresholdFloat (K := IntDomain Int) (A := Float32)
+        (Q := q.code.denote) true (by decide) d m scale threshold).map
+        (packMeasurement ⟨.intFloat32Map,.l02Inf q⟩ (.map .int .float32))
   | _ => none
+
+@[export odp_lean_make_laplace_threshold]
+def ffiMakeLaplaceThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :
+    Option PackedMeasurement :=
+  ffiMakeThreshold false s bits t
+
+@[export odp_lean_make_gaussian_threshold]
+def ffiMakeGaussianThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :
+    Option PackedMeasurement :=
+  ffiMakeThreshold true s bits t
 
 /-- Selection uses an explicit algorithm, independent of privacy reporting. -/
 @[export odp_lean_make_noisy_max]

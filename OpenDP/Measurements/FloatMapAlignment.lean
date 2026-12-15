@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Measurements.Threshold
+public import OpenDP.Metrics
 
 @[expose] public section
 

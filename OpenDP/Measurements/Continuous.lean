@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Measurements.ZeroScale
+public import OpenDP.Measurements.Independent
 public import OpenDP.Samplers.ContinuousGaussian
 
 @[expose] public section
@@ -112,25 +113,6 @@ def continuousFloatMap [ExactRatCast Q] (gaussian : Bool) (scale : Rat) (d : Q) 
     if gaussian then .zCDP (q^2/(2*scale^2))
     else .pureDP (Numerics.roundUp (q/scale))
 
-theorem same_pure_zCDP (a : B) (rho : Rat) (hr : 0 ≤ rho) :
-    ZCDP.Holds rho (Sampler.pure a).law (Sampler.pure a).law := by
-  classical
-  refine ⟨hr,fun z => ⟨ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _),
-    ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ _)⟩,?_⟩
-  intro alpha ha
-  have he : (∑' z : B,
-      (Sampler.pure a).law z ^ alpha * (Sampler.pure a).law z ^ (1-alpha)) = 1 := by
-    rw [tsum_eq_single a]
-    · simp [Sampler.law_pure]
-    · intro b hb
-      simp [Sampler.law_pure, hb, ENNReal.zero_rpow_of_pos (show 0 < alpha by linarith)]
-  rw [he,← ENNReal.ofReal_one]
-  apply ENNReal.ofReal_le_ofReal
-  calc
-    (1 : ℝ) = Real.exp 0 := Real.exp_zero.symm
-    _ ≤ Real.exp ((rho : ℝ)*alpha*(alpha-1)) :=
-      Real.exp_le_exp.mpr (mul_nonneg (mul_nonneg (by exact_mod_cast hr) (by linarith)) (by linarith))
-
 theorem floatCoordinate_point [FloatCarrier A] (scale : Rat) (hs : 0 < scale)
     (a b : A) (h : (floatCoordinateRadius a b).isSome = true) (z : Model (FloatCarrier.format (A := A)).val) :
     (floatRelease false scale a).law z ≤
@@ -164,7 +146,7 @@ theorem floatCoordinate_zCDP [FloatCarrier A] (scale : Rat) (hs : 0 < scale)
     next he =>
       simp only [floatRelease,ha,hb,he,floatCoordinateCost,floatCoordinateRadius,ite_true,
         Option.getD_some]
-      exact same_pure_zCDP _ _ (by positivity)
+      exact ZCDP.pure_self _ _ (by positivity)
     next => contradiction
   · simp [ha,hb] at h
   · simp [ha,hb] at h
