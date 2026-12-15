@@ -147,6 +147,88 @@ theorem momentModeJoint_replacement_le {m s t p : Nat} (w : Fin m → Fin s → 
   linarith only [hinner,h1,h2]
 
 
+/-- Joint block Grams of a shared collection of projected features.
+    A channel pair is a block of one PSD Gram, not an independent
+    bilinear mode. This retains cross-channel covariance without
+    charging the trace of a channel once per pair. -/
+def momentChannelVector {s m p : Nat} (z : Fin m → Fin s → Fin p → Rat)
+    (i : Fin s) (a : Fin (m*p)) : Rat :=
+  let j := finProdFinEquiv.symm a
+  z j.1 i j.2
+
+theorem momentChannelTrace_eq {s m p : Nat} (w : Fin s → Rat)
+    (z : Fin m → Fin s → Fin p → Rat) :
+    momentModeTrace w (momentChannelVector z) = ∑ k, momentModeTrace w (z k) := by
+  unfold momentModeTrace
+  calc
+    _ = ∑ j : Fin m × Fin p, ∑ i, w i * (z j.1 i j.2)^2 :=
+      finProdFinEquiv.symm.sum_comp (fun j => ∑ i, w i * (z j.1 i j.2)^2)
+    _ = _ := Fintype.sum_prod_type (fun j : Fin m × Fin p => ∑ i, w i * (z j.1 i j.2)^2)
+
+theorem momentChannelGram_sum {m p : Nat}
+    (g : Fin m → Fin m → Fin p → Fin p → Rat) :
+    (∑ i : Fin (m*p), ∑ j : Fin (m*p),
+      g (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm j).1
+        (finProdFinEquiv.symm i).2 (finProdFinEquiv.symm j).2) =
+      ∑ k, ∑ l, ∑ a, ∑ b, g k l a b := by
+  calc
+    _ = ∑ i : Fin m × Fin p, ∑ j : Fin (m*p),
+        g i.1 (finProdFinEquiv.symm j).1 i.2 (finProdFinEquiv.symm j).2 :=
+      finProdFinEquiv.symm.sum_comp (fun i : Fin m × Fin p => ∑ j : Fin (m*p),
+        g i.1 (finProdFinEquiv.symm j).1 i.2 (finProdFinEquiv.symm j).2)
+    _ = ∑ i : Fin m × Fin p, ∑ j : Fin m × Fin p, g i.1 j.1 i.2 j.2 := by
+      apply Finset.sum_congr rfl
+      intro i _
+      exact finProdFinEquiv.symm.sum_comp (fun j : Fin m × Fin p => g i.1 j.1 i.2 j.2)
+    _ = _ := by
+      simp only [Fintype.sum_prod_type]
+      apply Finset.sum_congr rfl
+      intro k _
+      exact Finset.sum_comm
+
+/-- All cross-channel blocks share the trace of the distinct channels.
+    The full block matrix is proof geometry; a workload may emit only
+    selected coordinates or a contracted symmetric encoding. -/
+theorem momentChannelGram_energy_le {s m p : Nat} (w : Fin s → Rat)
+    (z : Fin m → Fin s → Fin p → Rat) (hw : ∀ i, 0 ≤ w i)
+    (C : Rat) (hC : 0 ≤ C) (ht : (∑ k, momentModeTrace w (z k)) ≤ C) :
+    (∑ k, ∑ l, ∑ a, ∑ b, (momentModeCross w (z k) (z l) a b)^2) ≤ C^2 := by
+  have h := momentModeGram_energy_le w (momentChannelVector z) hw
+  rw [momentChannelTrace_eq] at h
+  change (∑ i : Fin (m*p), ∑ j : Fin (m*p),
+    (momentModeCross w (z (finProdFinEquiv.symm i).1)
+      (z (finProdFinEquiv.symm j).1)
+      (finProdFinEquiv.symm i).2 (finProdFinEquiv.symm j).2)^2) ≤ _ at h
+  rw [momentChannelGram_sum (fun k l a b => (momentModeCross w (z k) (z l) a b)^2)] at h
+  exact h.trans ((sq_le_sq₀ (Finset.sum_nonneg (fun k _ =>
+    momentModeTrace_nonneg w (z k) hw)) hC).mpr ht)
+
+/-- Cross-channel covariances inherit the full PSD replacement bound.
+    There is no extra non-PSD charge for the off-diagonal blocks. -/
+theorem momentChannelGram_replacement_le {s t m p : Nat}
+    (w : Fin s → Rat) (v : Fin t → Rat)
+    (x : Fin m → Fin s → Fin p → Rat) (y : Fin m → Fin t → Fin p → Rat)
+    (hw : ∀ i, 0 ≤ w i) (hv : ∀ i, 0 ≤ v i)
+    (C : Rat) (hC : 0 ≤ C)
+    (hx : (∑ k, momentModeTrace w (x k)) ≤ C)
+    (hy : (∑ k, momentModeTrace v (y k)) ≤ C) :
+    (∑ k, ∑ l, ∑ a, ∑ b,
+      (momentModeCross w (x k) (x l) a b-momentModeCross v (y k) (y l) a b)^2) ≤
+        2*C^2 := by
+  have hinner := momentModeGram_inner_nonneg w v (momentChannelVector x)
+    (momentChannelVector y) hw hv
+  change 0 ≤ ∑ i : Fin (m*p), ∑ j : Fin (m*p),
+    momentModeCross w (x (finProdFinEquiv.symm i).1) (x (finProdFinEquiv.symm j).1)
+      (finProdFinEquiv.symm i).2 (finProdFinEquiv.symm j).2 *
+    momentModeCross v (y (finProdFinEquiv.symm i).1) (y (finProdFinEquiv.symm j).1)
+      (finProdFinEquiv.symm i).2 (finProdFinEquiv.symm j).2 at hinner
+  rw [momentChannelGram_sum (fun k l a b =>
+    momentModeCross w (x k) (x l) a b * momentModeCross v (y k) (y l) a b)] at hinner
+  have h1 := momentChannelGram_energy_le w x hw C hC hx
+  have h2 := momentChannelGram_energy_le v y hv C hC hy
+  simp only [sub_sq,mul_assoc,Finset.sum_sub_distrib,Finset.sum_add_distrib,← Finset.mul_sum]
+  linarith only [hinner,h1,h2]
+
 /-- Cross-products and scatter share the arithmetic mean of the left
     and right trace budgets. No separate radius is needed per mode. -/
 theorem momentModeCrossJoint_energy_le {m s p : Nat} (w : Fin m → Fin s → Rat)
