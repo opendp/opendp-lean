@@ -98,6 +98,34 @@ def concurrentReplayStep (admit : R → I → Option R)
       some (s.1,s.2.set k (i,(q,a)::h))
     | _, _ => none
 
+/-- An admitted spawn has exactly one possible public response. -/
+theorem concurrentReplayStep_spawn (admit : R → I → Option R)
+    (r next : R) (hs : List (I × History Q A)) (i : I)
+    (ha : admit r i = some next) (a : ConcurrentAnswer A) :
+    concurrentReplayStep admit (r,hs) (.inl i) a =
+      (by classical exact if a = some (.inl hs.length) then some (next,hs ++ [(i,[])]) else none) := by
+  classical
+  cases a with
+  | none => simp [concurrentReplayStep,ha]
+  | some a => cases a <;> simp [concurrentReplayStep,ha]
+
+/-- Both kinds of rejected request have the same public response. -/
+theorem concurrentReplayStep_reject (admit : R → I → Option R)
+    (r : R) (hs : List (I × History Q A)) (q : ConcurrentQuery I Q)
+    (h : (match q with | .inl i => (admit r i).isNone | .inr (k,_) => (hs[k]?).isNone) = true)
+    (a : ConcurrentAnswer A) :
+    concurrentReplayStep admit (r,hs) q a = if a = none then some (r,hs) else none := by
+  cases q with
+  | inl i =>
+    cases ha : admit r i with
+    | none => cases a <;> simp [concurrentReplayStep,ha]
+    | some next => simp [ha] at h
+  | inr kq =>
+    obtain ⟨k,q⟩ := kq
+    cases hk : hs[k]? with
+    | none => cases a <;> simp [concurrentReplayStep,hk]
+    | some e => simp [hk] at h
+
 /-- Replay oldest to newest. Impossible public routing histories carry
     no probability, even when all child prefixes are individually possible. -/
 def concurrentReplay (admit : R → I → Option R) (initial : R) :
@@ -371,7 +399,7 @@ theorem concurrentReplayStep_expectation (child : I → Protocol X Q A)
     cases he : admit r i with
     | none =>
       apply rejectedStep_expectation
-      · cases a <;> simp [concurrentReplayStep,he]
+      · exact concurrentReplayStep_reject admit r hs (.inl i) (by simp [he]) a
       · intro ss _
         simp [concurrentProtocol,concurrentStep,he]
     | some next =>
@@ -398,24 +426,18 @@ theorem concurrentReplayStep_expectation (child : I → Protocol X Q A)
         have hl := registry_length_of_shape child ss hs hshape
         rw [hl]
         split <;> simp_all
-      rw [hr]
-      cases a with
-      | none => simp [concurrentReplayStep,he,replayExpectation]
-      | some a =>
-        cases a with
-        | inl k =>
-          by_cases hk : k = hs.length
-          · subst k
-            simp only [concurrentReplayStep,he,replayExpectation]
-            exact registryPrefixLaw_expectation_append child x hs i [] (fun ss => f (next,ss))
-          · simp [concurrentReplayStep,he,hk,Ne.symm hk,replayExpectation]
-        | inr a => simp [concurrentReplayStep,he,replayExpectation]
+      rw [hr,concurrentReplayStep_spawn admit r next hs i he a]
+      by_cases ha : a = some (.inl hs.length)
+      · subst a
+        simp only [ite_true,replayExpectation]
+        exact registryPrefixLaw_expectation_append child x hs i [] (fun ss => f (next,ss))
+      · simp [ha,Ne.symm ha,replayExpectation]
   | inr kq =>
     obtain ⟨k,q⟩ := kq
     cases hk : hs[k]? with
     | none =>
       apply rejectedStep_expectation
-      · cases a <;> simp [concurrentReplayStep,hk]
+      · exact concurrentReplayStep_reject admit r hs (.inr (k,q)) (by simp [hk]) a
       · intro ss hshape
         have hvalid := registry_handle_of_shape child ss hs hshape k
         have hnone : ss[k]? = none := by
@@ -594,35 +616,28 @@ theorem concurrentReplay_invariant (admit : R → I → Option R) (initial : R)
       | inl i =>
         cases hadmit : admit prev i with
         | none =>
-          cases a with
-          | none =>
-            simp only [concurrentReplayStep,hadmit] at hr
-            cases hr
+          rw [concurrentReplayStep_reject admit prev localHistories (.inl i) (by simp [hadmit]) a] at hr
+          split at hr
+          · cases hr
             exact hp
-          | some a => simp [concurrentReplayStep,hadmit] at hr
+          · contradiction
         | some next =>
-          cases a with
-          | none => simp [concurrentReplayStep,hadmit] at hr
-          | some a =>
-            cases a with
-            | inr a => simp [concurrentReplayStep,hadmit] at hr
-            | inl k =>
-              by_cases hk : k = localHistories.length
-              · have hn := hcharge prev (localHistories.map Prod.fst) i next hp hadmit
-                simp only [concurrentReplayStep,hadmit,ite_eq_left hk] at hr
-                cases hr
-                simpa only [List.map_append,List.map_cons,List.map_nil] using hn
-              · simp [concurrentReplayStep,hadmit,hk] at hr
+          classical
+          rw [concurrentReplayStep_spawn admit prev next localHistories i hadmit a] at hr
+          split at hr
+          · have hn := hcharge prev (localHistories.map Prod.fst) i next hp hadmit
+            cases hr
+            simpa only [List.map_append,List.map_cons,List.map_nil] using hn
+          · contradiction
       | inr kq =>
         obtain ⟨k,q⟩ := kq
         cases hk : localHistories[k]? with
         | none =>
-          cases a with
-          | none =>
-            simp only [concurrentReplayStep,hk] at hr
-            cases hr
+          rw [concurrentReplayStep_reject admit prev localHistories (.inr (k,q)) (by simp [hk]) a] at hr
+          split at hr
+          · cases hr
             exact hp
-          | some a => simp [concurrentReplayStep,hk] at hr
+          · contradiction
         | some e =>
           obtain ⟨i,g⟩ := e
           cases a with

@@ -27,12 +27,10 @@ private theorem concurrentReplayStep_of_admitted (admit : R → I → Option R)
   cases q with
   | inl i =>
     change admit r i = some next at hc
-    cases a with
-    | none => simp [concurrentReplayStep,hc]
-    | some a =>
-      cases a with
-      | inl k => by_cases hk : k = hs.length <;> simp [concurrentReplayStep,hc,hk]
-      | inr a => simp [concurrentReplayStep,hc]
+    classical
+    rw [concurrentReplayStep_spawn admit r next hs i hc a,
+      concurrentReplayStep_spawn (fun (_ : Unit) (_ : I) => some ()) () () hs i rfl a]
+    split <;> rfl
   | inr kq =>
     change some r = some next at hc
     cases hc
