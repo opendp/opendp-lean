@@ -7,6 +7,9 @@ import OpenDP.Measurements.PrivateCandidateRenyi
 import OpenDP.Measurements.PrivateCandidateMaximum
 import OpenDP.Measurements.PrivateCandidateGuarantee
 import OpenDP.Measurements.PrivateCandidatePoissonTightAccounting
+import all Init.System.IO
+import all Init.System.ST
+import all Init.Control.State
 
 @[expose] public section
 
@@ -19,6 +22,80 @@ open FloatLib.Floats.Formats.BinaryInterchange
 /-- A completed release commits its unused cursor. Foreign execution is
     outside the replayable finite-tape sampler. -/
 abbrev Release := ReaderT IO.FS.Handle (StateT Compact.Cursor (EIO Error))
+
+/-- These operational equations use private imports only in their proofs.
+    They describe Lean's actual monad, not a replacement IO model. -/
+private theorem ioAdapt_apply (f : IO.Error → E) (r : IO A) (w : Void IO.RealWorld) :
+    IO.toEIO f r w = (match r w with
+      | .ok a v => .ok a v
+      | .error err v => .error (f err) v) := by
+  unfold IO.toEIO EIO.adapt
+  cases r w <;> rfl
+
+private theorem eioPure_apply (a : A) (w : Void IO.RealWorld) :
+    (Pure.pure a : EIO E A) w = .ok a w := rfl
+
+private theorem eioBind_apply (r : EIO E A) (f : A → EIO E B) (w : Void IO.RealWorld) :
+    (r >>= f) w = (match r w with
+      | .ok a v => f a v
+      | .error err v => .error err v) := by
+  change EST.bind r f w = _
+  unfold EST.bind
+  cases r w <;> rfl
+
+private theorem releasePure_apply (a : A) (h : IO.FS.Handle) (c : Compact.Cursor)
+    (w : Void IO.RealWorld) : (Pure.pure a : Release A) h c w = .ok (a,c) w := rfl
+
+private theorem releaseBind_apply (r : Release A) (f : A → Release B)
+    (h : IO.FS.Handle) (c : Compact.Cursor) (w : Void IO.RealWorld) :
+    (r >>= f) h c w = (match r h c w with
+      | .ok (a,d) v => f a h d v
+      | .error err v => .error err v) := by
+  change ((r h c >>= fun z => f z.1 h z.2) : EIO Error (B × Compact.Cursor)) w = _
+  rw [eioBind_apply]
+  cases r h c w with
+  | ok z v => cases z; rfl
+  | error err v => rfl
+
+/-- Successful native execution has the finite-tape meaning of the sampler,
+    including its unused entropy. This is a statement about Lean's IO
+    result, not a probability law for the external source. -/
+def Release.Refines (r : Release A) (p : Compact.Sampler A) : Prop :=
+  ∀ (h : IO.FS.Handle) (c : Compact.Cursor) (w : Void IO.RealWorld)
+    (a : A) (d : Compact.Cursor) (u : Void IO.RealWorld),
+    r h c w = .ok (a,d) u →
+      ∃ more : List Sampling.Byte, p.logical (c.view ++ more) = some (a,d.view)
+
+theorem Release.Refines.pure (a : A) :
+    Release.Refines (pure a) (Compact.Sampler.pure a) := by
+  intro h c w b d u he
+  rw [releasePure_apply] at he
+  cases he
+  refine ⟨[],?_⟩
+  change some (a,(Compact.cursor (c.view ++ [])).view) = _
+  rw [Compact.view_cursor,List.append_nil]
+
+/-- Compose the actual effectful actions; the second action starts with
+    the cursor returned by the first. Only the proof mentions the tape. -/
+theorem Release.Refines.bind {r : Release A} {p : Compact.Sampler A}
+    {f : A → Release B} {q : A → Compact.Sampler B}
+    (hr : Release.Refines r p) (hf : ∀ a, Release.Refines (f a) (q a)) :
+    Release.Refines (r >>= f) (p.bind q) := by
+  intro h c w b e u he
+  rw [releaseBind_apply] at he
+  cases hs : r h c w with
+  | error err v => rw [hs] at he; contradiction
+  | ok z v =>
+    obtain ⟨a,d⟩ := z
+    rw [hs] at he
+    obtain ⟨xs,hx⟩ := hr h c w a d v hs
+    obtain ⟨ys,hy⟩ := hf a h d v b e u he
+    refine ⟨xs ++ ys,?_⟩
+    rw [Compact.Sampler.logical_bind,← List.append_assoc]
+    change (p.logical ((c.view ++ xs) ++ ys) >>= fun (a,rest) =>
+      (q a).logical rest) = _
+    rw [p.extend hx ys]
+    exact hy
 
 def Error.ofEntropyError : IO.Error → Error
   | .interrupted .. => .interrupted
@@ -421,6 +498,39 @@ structure PackedMeasurement where
            eval := fun x h c => IO.toEIO Error.ofEntropyError do
              let (a,next) ← (m.eval x).runBuffered h c
              return (.mk out a,next) },false⟩
+
+/-- A packed verified leaf runs the certified buffered driver. The
+    public Value encoding is deterministic and consumes no entropy. -/
+theorem packMeasurement_eval_refines (k : SpaceKey) (out : Code)
+    (m : k.VerifiedMeas out.denote) (x : Domain.Carrier k.D) :
+    ∃ hk : (packMeasurement k out m).input = k,
+      Release.Refines ((show k.Meas Value from hk ▸ (packMeasurement k out m).value).eval x)
+      (Compact.Sampler.map (Value.mk out) (m.eval x)) := by
+  refine ⟨by unfold packMeasurement; rfl,?_⟩
+  intro h c w v d u he
+  unfold packMeasurement at he
+  let p := m.eval x
+  change (IO.toEIO Error.ofEntropyError (do
+    let (a,next) ← p.runBuffered h c
+    return (Value.mk out a,next))) w = .ok (v,d) u at he
+  simp only [ioAdapt_apply,Compact.Sampler.runBuffered,eioBind_apply,eioPure_apply] at he
+  cases hs : p.runBufferedCertified h c w with
+  | error err t =>
+    rw [hs] at he
+    contradiction
+  | ok r t =>
+    rw [hs] at he
+    cases he
+    obtain ⟨chunks,hchunks⟩ := r.property
+    refine ⟨(chunks.map fun b => (⟨b,0,Nat.zero_le _⟩ : Compact.Cursor).view).flatten,?_⟩
+    have ht := hchunks.sound
+    change p.logical _ = _ at ht
+    rw [Compact.Sampler.map,Compact.Sampler.logical_bind]
+    change (p.logical _ >>= fun (a,rest) =>
+      (Compact.Sampler.pure (Value.mk out a)).logical rest) = _
+    rw [ht]
+    change some (Value.mk out r.val.1,(Compact.cursor r.val.2.view).view) = _
+    rw [Compact.view_cursor]
 
 @[no_expose] def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error PackedMeasurement :=
   if h : p.output = q.input then do
