@@ -196,40 +196,40 @@ private theorem refinePrefix_trace_weight (fmt : ReleaseFormat) (decideAt : Unif
     _ = _ := by
       rw [← mul_pow,ENNReal.inv_mul_cancel (by norm_num) (by norm_num),one_pow,one_mul]
 
-/-- Pointwise pushforward identity for any nonnegative observation of
-    the rounded real. In particular, the constant observation proves
-    normalization and singleton indicators recover output probabilities. -/
-theorem refinePrefix_density (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
-    (target : ℝ → ℝ) (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w) (p : UniformPrefix)
-    (w : ℝ) (eventual : ∃ n : Nat, ∀ p : UniformPrefix, p.contains w → n ≤ p.length → decideAt p ≠ none)
-    (g : ℝ → ℝ≥0∞) :
-    (∑' z : (Model fmt.val) × UniformPrefix, (refinePrefix fmt decideAt p).law z *
-      z.2.density w * g (Model.toReal z.1)) =
-      p.density w * g (target w) := by
+/-- A latent point determines at most one compatible stopped entropy trace.
+    Its trace weight cancels the refinement of its cell density.  This
+    converts trace correctness to a pointwise pushforward identity,
+    independent of the dimension or the representation of a cell. -/
+theorem refinement_trace_density (a : Sampler (A × S))
+    (contains : S → Prop) (density : S → ℝ≥0∞) (p : S)
+    (observe : A → ℝ≥0∞) (target : ℝ≥0∞)
+    (outside : ∀ q, ¬ contains q → density q = 0)
+    (existsTrace : contains p → ∃ xs r q,
+      a.logical xs = some ((r,q),[]) ∧ contains q)
+    (uniqueTrace : ∀ xs ys r r' q q',
+      a.logical xs = some ((r,q),[]) → a.logical ys = some ((r',q'),[]) →
+      contains q → contains q' → xs = ys)
+    (sound : ∀ xs r q, a.logical xs = some ((r,q),[]) → contains q →
+      contains p ∧ Sampling.weight xs * density q = density p ∧ observe r = target) :
+    (∑' z : A × S, a.law z * density z.2 * observe z.1) = density p * target := by
   classical
-  let a := refinePrefix fmt decideAt p
-  let T := Σ z : (Model fmt.val) × UniformPrefix, Sampling.Trace a.logical z
-  let f (z : T) := Sampling.weight z.2.val * z.1.2.density w * g (Model.toReal z.1.1)
-  have he : (∑' z : (Model fmt.val) × UniformPrefix, a.law z *
-      z.2.density w * g (Model.toReal z.1)) = ∑' z : T, f z := by
+  let T := Σ z : A × S, Sampling.Trace a.logical z
+  let f (z : T) := Sampling.weight z.2.val * density z.1.2 * observe z.1.1
+  have he : (∑' z : A × S, a.law z * density z.2 * observe z.1) = ∑' z : T, f z := by
     rw [tsum_sigma']
     apply tsum_congr
     intro z
     simp only [f,law,Sampling.denote,ENNReal.tsum_mul_right]
-  change (∑' z : (Model fmt.val) × UniformPrefix, a.law z *
-      z.2.density w * g (Model.toReal z.1)) = _
   rw [he]
-  by_cases hp : p.contains w
-  · obtain ⟨xs,r,q,hr,hq⟩ := refinePrefix_trace_exists fmt decideAt p w hp eventual
+  by_cases hp : contains p
+  · obtain ⟨xs,r,q,hr,hq⟩ := existsTrace hp
     let t : T := ⟨(r,q),⟨xs,hr⟩⟩
     rw [tsum_eq_single t]
-    · change Sampling.weight xs * q.density w * g (Model.toReal r) = _
-      rw [refinePrefix_trace_weight fmt decideAt target sound p q xs r w hr hq,
-        (refinePrefix_trace fmt decideAt target sound p q xs r w hr hq).2.1]
+    · change Sampling.weight xs * density q * observe r = _
+      rw [(sound xs r q hr hq).2.1,(sound xs r q hr hq).2.2]
     · rintro ⟨⟨r',q'⟩,tr⟩ hn
-      by_cases hq' : q'.contains w
-      · have hx : tr.val = xs := refinePrefix_trace_unique fmt decideAt target sound p q' q
-          tr.val xs r' r w tr.property hr hq' hq
+      by_cases hq' : contains q'
+      · have hx : tr.val = xs := uniqueTrace tr.val xs r' r q' q tr.property hr hq' hq
         have hrun := tr.property
         change a.logical tr.val = some ((r',q'),[]) at hrun
         rw [hx,hr] at hrun
@@ -242,13 +242,36 @@ theorem refinePrefix_density (fmt : ReleaseFormat) (decideAt : UniformPrefix →
         have htape : tr = (⟨xs,hr⟩ : Sampling.Trace a.logical (r,q)) := Subtype.ext hx
         subst tr
         exact (hn rfl).elim
-      · simp [f,UniformPrefix.density,hq']
+      · simp [f,outside q' hq']
   · have hz (z : T) : f z = 0 := by
-      by_cases hq : z.1.2.contains w
-      · exact (hp (refinePrefix_trace fmt decideAt target sound p z.1.2 z.2.val z.1.1 w
-          z.2.property hq).1).elim
-      · simp [f,UniformPrefix.density,hq]
-    simp [hz,UniformPrefix.density,hp]
+      by_cases hq : contains z.1.2
+      · exact (hp (sound z.2.val z.1.1 z.1.2 z.2.property hq).1).elim
+      · simp [f,outside _ hq]
+    simp [hz,outside p hp]
+
+/-- Pointwise pushforward identity for any nonnegative observation of
+    the rounded real. In particular, the constant observation proves
+    normalization and singleton indicators recover output probabilities. -/
+theorem refinePrefix_density (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val))
+    (target : ℝ → ℝ) (sound : ∀ p w r, p.contains w → decideAt p = some r → Model.toReal r = target w) (p : UniformPrefix)
+    (w : ℝ) (eventual : ∃ n : Nat, ∀ p : UniformPrefix, p.contains w → n ≤ p.length → decideAt p ≠ none)
+    (g : ℝ → ℝ≥0∞) :
+    (∑' z : (Model fmt.val) × UniformPrefix, (refinePrefix fmt decideAt p).law z *
+      z.2.density w * g (Model.toReal z.1)) =
+      p.density w * g (target w) := by
+  apply refinement_trace_density (refinePrefix fmt decideAt p)
+    (fun q => q.contains w) (fun q => q.density w) p
+    (fun r => g (Model.toReal r)) (g (target w))
+  · intro q hq
+    simp [UniformPrefix.density,hq]
+  · intro hp
+    exact refinePrefix_trace_exists fmt decideAt p w hp eventual
+  · intro xs ys r r' q q' hx hy hw hw'
+    exact refinePrefix_trace_unique fmt decideAt target sound p q q' xs ys r r' w hx hy hw hw'
+  · intro xs r q hr hw
+    obtain ⟨hp,hvalue,_⟩ := refinePrefix_trace fmt decideAt target sound p q xs r w hr hw
+    exact ⟨hp,refinePrefix_trace_weight fmt decideAt target sound p q xs r w hr hw,
+      congrArg g hvalue⟩
 
 /-- The executable refinement has the reference pushforward law. The
     caller proves that refinement eventually succeeds almost everywhere. -/
