@@ -261,7 +261,7 @@ theorem jointPrefixDensity_ofFn {n : Nat} (p : Fin n → UniformPrefix) (w : Fin
 theorem jointPrefixDensity_wrong_length (ps : List UniformPrefix) (ws : List ℝ)
     (h : ps.length ≠ ws.length) : jointPrefixDensity ps ws = 0 := by
   classical
-  exact if_neg (fun hc : jointPrefixContains ps ws => h hc.length_eq)
+  exact ite_eq_right (fun hc : jointPrefixContains ps ws => h hc.length_eq)
 
 theorem jointPrefixDensity_measurable (n : Nat) (ps : List UniformPrefix) :
     Measurable (fun u : Fin n → ℝ => jointPrefixDensity ps (List.ofFn u)) := by
@@ -307,7 +307,9 @@ theorem jointPrefix_integral (a : Sampler (A × List UniformPrefix))
       apply tsum_congr
       intro z
       by_cases h : z.2.length = n
-      · rw [lintegral_mul_const _ (measurable_const.mul (jointPrefixDensity_measurable n z.2)),
+      · have hm : Measurable (fun u : Fin n → ℝ => a.law z * jointPrefixDensity z.2 (List.ofFn u)) :=
+          measurable_const.mul (jointPrefixDensity_measurable n z.2)
+        rw [lintegral_mul_const (observe z.1) hm,
           lintegral_const_mul _ (jointPrefixDensity_measurable n z.2),
           jointPrefixDensity_integral n z.2 h,mul_one]
       · simp [hlen z h]

@@ -124,7 +124,9 @@ jobs:
           lake env lean experiments/NumericsAxioms.lean
 
       - name: Check joint prefix experiment
-        run: lake env lean experiments/JointPrefix.lean
+        run: |
+          lake env lean -o .lake/build/lib/lean/JointPrefix.olean experiments/JointPrefix.lean
+          lake env lean experiments/StaircaseSimplex.lean
 
       - name: Compile native dependency closure
         run: |
