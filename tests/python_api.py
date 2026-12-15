@@ -1176,6 +1176,36 @@ q = dp.c.make_adaptive_composition(host_domain, dp.absolute_distance(), 1,
 child = q(interactive)
 assert child("fresh") == ["fresh"]
 
+# Foreign interactive transcript assertions do not establish a common
+# good protocol at positive slack, even if every accounting coordinate fits.
+foreign_calls = []
+def spawn_approximate(_):
+    foreign_calls.append(True)
+    return spawn_public_queryable(None)
+
+approx_foreign = (dp.PrivacyGuarantee().with_approx_dp(0., 0.125)
+    .with_zCDP(0., 0.125).with_renyiDP(lambda orders: [0. for _ in orders], 0.125))
+approx_interactive = dp.m.make_user_measurement(
+    host_domain, dp.absolute_distance(), spawn_approximate,
+    lambda _: approx_foreign, TO=dp.UserQueryable)
+paired_interactive = dp.c.make_composition([interactive, approx_interactive])
+foreign_odo = dp.c.make_fully_adaptive_composition(host_domain, dp.absolute_distance())
+for budget in (dp.PrivacyBudget(approx_dp=(0., 0.125)),
+               dp.PrivacyBudget(zCDP=(0., 0.125)),
+               dp.PrivacyBudget(renyiDP=(4., 0., 0.125))):
+    for parent in (dp.c.make_adaptive_composition(host_domain, dp.absolute_distance(), 1, [budget]),
+                   dp.c.make_privacy_filter(foreign_odo, 1, budget)):
+        q = parent(0)
+        for child in (approx_interactive, paired_interactive):
+            try:
+                q(child)
+            except dp.OpenDPException as err:
+                assert err.variant == "FailedFunction"
+            else:
+                raise AssertionError("uncertified approximate foreign interactive admission")
+        assert q(interactive)("exact") == ["exact"]
+assert not foreign_calls
+
 # An admitted initializer error spends the cap without publishing a child.
 def fail_initializer(_):
     raise ValueError("initializer failed")

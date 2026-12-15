@@ -12,6 +12,202 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
+/-- An exact interactive Rényi certificate needs no additional mixture
+    assumption. The original protocol is the witness for every grid
+    coordinate simultaneously. -/
+theorem InteractiveMeasurement.strongExactRenyi [Domain D] [Metric K] [MetricSpace D K]
+    (m : InteractiveMeasurement D K Q A)
+    (x y : ValidInput m.inputDomain) (d : Metric.Distance K)
+    (g : PrivacyGuarantee) (orders : Array Numerics.Binary64) (t : RenyiTable orders)
+    (reverse : Bool)
+    (hxy : MetricSpace.close m.inputDomain m.inputMetric x.val y.val d)
+    (hg : m.map d = some g)
+    (ht : (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders = some t)
+    (hd : t.delta = 0) (hf : ∀ i : Fin orders.size, Model.isFinite t.values[i.val] = true) :
+    m.protocol.StrongRenyiTable (if reverse then y else x) (if reverse then x else y) t := by
+  unfold Protocol.StrongRenyiTable
+  rw [hd]
+  apply Protocol.strongMixture_exact
+  intro analyst n
+  have hp := m.protocol.view_probability x analyst n
+  have hq := m.protocol.view_probability y analyst n
+  have h := g.withPureZCDP_sound _ _ (m.private' x y d g hxy hg analyst n) hp hq
+  have htable : t.Holds (m.protocol.view (if reverse then y else x) analyst n)
+      (m.protocol.view (if reverse then x else y) analyst n) := by
+    cases reverse
+    · exact DirectionalGuarantee.mixtureTable_sound _ orders _ _ h.1 hp hq t ht
+    · exact DirectionalGuarantee.mixtureTable_sound _ orders _ _ h.2 hq hp t ht
+  simpa [WithMixture,hd] using t.indexedMixture _ _ htable hf
+
+/-- Exactness is a property of the selected accounting fields, not of
+    report-only representations. -/
+private def ExactFields (g : DirectionalGuarantee) : Prop :=
+  (∀ b, g.approxDP = some b → b.delta = 0) ∧
+  (∀ b, g.renyi = some b → b.delta = 0) ∧
+  (∀ b, g.zcdp = some b → b.delta = 0)
+
+private theorem exactFields_projection (g : DirectionalGuarantee) :
+    ExactFields g.exactAccounting :=
+  ⟨fun b h => (g.exactAccounting_fields.1 b h).2,
+    fun b h => (g.exactAccounting_fields.2.1 b h).2,
+    fun b h => (g.exactAccounting_fields.2.2 b h).2⟩
+
+private theorem exactFields_defaultZCDP (g : DirectionalGuarantee) (h : ExactFields g)
+    (z : ZCDPRepresentation) (hz : z.delta = 0) :
+    ExactFields { g with zcdp := g.zcdp.orElse (fun _ => some z) } := by
+  refine ⟨h.1,h.2.1,?_⟩
+  intro b hb
+  change g.zcdp.orElse (fun _ => some z) = some b at hb
+  cases he : g.zcdp with
+  | none =>
+    have heq : z = b := by simpa [he] using hb
+    subst b
+    exact hz
+  | some c =>
+    have heq : c = b := by simpa [he] using hb
+    subst b
+    exact h.2.2 c he
+
+private theorem exactFields_withPureZCDP (g : PrivacyGuarantee)
+    (h : ExactFields g.forward ∧ ExactFields g.reverse) :
+    ExactFields g.withPureZCDP.forward ∧ ExactFields g.withPureZCDP.reverse := by
+  cases hf : g.forward.pureBound with
+  | none => simpa [PrivacyGuarantee.withPureZCDP,hf] using h
+  | some e =>
+    cases hr : g.reverse.pureBound with
+    | none => simpa [PrivacyGuarantee.withPureZCDP,hf,hr] using h
+    | some f =>
+      simp only [PrivacyGuarantee.withPureZCDP,hf,hr]
+      exact ⟨exactFields_defaultZCDP _ h.1 _ rfl,exactFields_defaultZCDP _ h.2 _ rfl⟩
+
+private theorem exactDirectionalDPCost (g : DirectionalGuarantee) (h : ExactFields g)
+    (c : Rat × Rat) (hc : g.approxDPCost = some c) : c.2 = 0 := by
+  cases hb : g.approxDP with
+  | none => simp [DirectionalGuarantee.approxDPCost,hb] at hc
+  | some b =>
+    cases he : Model.toRat? b.epsilon with
+    | none => simp [DirectionalGuarantee.approxDPCost,hb,he] at hc
+    | some e =>
+      have heq : (e,b.delta) = c := by simpa [DirectionalGuarantee.approxDPCost,hb,he] using hc
+      subst c
+      exact h.1 b hb
+
+private theorem exactDPCost (g : PrivacyGuarantee)
+    (h : ExactFields g.forward ∧ ExactFields g.reverse)
+    (c : Rat × Rat) (hc : g.approxDPCost = some c) : c.2 = 0 := by
+  cases hf : g.forward.approxDPCost with
+  | none => simp [PrivacyGuarantee.approxDPCost,hf] at hc
+  | some f =>
+    cases hr : g.reverse.approxDPCost with
+    | none => simp [PrivacyGuarantee.approxDPCost,hf,hr] at hc
+    | some r =>
+      have heq : (max f.1 r.1,max f.2 r.2) = c := by
+        simpa [PrivacyGuarantee.approxDPCost,hf,hr] using hc
+      subst c
+      simp [exactDirectionalDPCost _ h.1 f hf,exactDirectionalDPCost _ h.2 r hr]
+
+private theorem exactZCDPCost (g : PrivacyGuarantee)
+    (h : ExactFields g.forward ∧ ExactFields g.reverse)
+    (c : ZCDPRepresentation) (hc : g.approxZCDPCost = some c) : c.delta = 0 := by
+  have hz := exactFields_withPureZCDP g h
+  cases hf : g.withPureZCDP.forward.zcdp with
+  | none => simp [PrivacyGuarantee.approxZCDPCost,hf] at hc
+  | some f =>
+    cases hr : g.withPureZCDP.reverse.zcdp with
+    | none => simp [PrivacyGuarantee.approxZCDPCost,hf,hr] at hc
+    | some r =>
+      have heq : (⟨max f.rho r.rho,max f.delta r.delta⟩ : ZCDPRepresentation) = c := by
+        simpa [PrivacyGuarantee.approxZCDPCost,hf,hr] using hc
+      subst c
+      simp [hz.1.2.2 f hf,hz.2.2.2 r hr]
+
+private theorem exactCompositionRenyi (g : DirectionalGuarantee) (h : ExactFields g)
+    (b : RenyiRepresentation) (hb : g.compositionRenyi = some b) : b.delta = 0 := by
+  cases he : g.exactRenyi with
+  | some c =>
+    have heq : (⟨c,0,none⟩ : RenyiRepresentation) = b := by
+      simpa [DirectionalGuarantee.compositionRenyi,he] using hb
+    subst b
+    rfl
+  | none =>
+    cases hr : g.renyi with
+    | some c =>
+      have heq : c = b := by simpa [DirectionalGuarantee.compositionRenyi,he,hr] using hb
+      subst b
+      exact h.2.1 c hr
+    | none =>
+      cases hz : g.zcdp with
+      | none => simp [DirectionalGuarantee.compositionRenyi,he,hr,hz] at hb
+      | some z =>
+        have heq : (⟨linearRenyi 0 z.rho,z.delta,none⟩ : RenyiRepresentation) = b := by
+          simpa [DirectionalGuarantee.compositionRenyi,he,hr,hz] using hb
+        subst b
+        exact h.2.2 z hz
+
+private theorem exactMixtureTable (g : DirectionalGuarantee) (h : ExactFields g)
+    (orders : Array Numerics.Binary64) (t : RenyiTable orders)
+    (ht : g.mixtureTable orders = some t) : t.delta = 0 := by
+  cases hb : g.compositionRenyi with
+  | none => simp [DirectionalGuarantee.mixtureTable,hb] at ht
+  | some b =>
+    cases hv : b.curve orders with
+    | none => simp [DirectionalGuarantee.mixtureTable,hb,RenyiRepresentation.tabulate,hv] at ht
+    | some v =>
+      have heq : (⟨v,b.delta⟩ : RenyiTable orders) = t := by
+        simpa [DirectionalGuarantee.mixtureTable,hb,RenyiRepresentation.tabulate,hv] using ht
+      subst t
+      exact exactCompositionRenyi g h b hb
+
+/-- The typed counterpart of the native foreign-interactive map projection
+    keeps the original protocol and weakens only its exposed certificate. -/
+noncomputable def InteractiveMeasurement.exactAccounting [Domain D] [Metric K] [MetricSpace D K]
+    (m : InteractiveMeasurement D K Q A) : InteractiveMeasurement D K Q A where
+  inputDomain := m.inputDomain
+  inputMetric := m.inputMetric
+  inputCompatible := m.inputCompatible
+  protocol := m.protocol
+  map d := (m.map d).map PrivacyGuarantee.exactAccounting
+  private' x y d g hxy hg := by
+    cases hm : m.map d with
+    | none => simp [hm] at hg
+    | some b =>
+      have heq : b.exactAccounting = g := by simpa [hm] using hg
+      subst g
+      intro analyst n
+      exact b.exactAccounting_sound _ _ (m.private' x y d b hxy hm analyst n)
+
+private theorem exactAccounting_mapFields [Domain D] [Metric K] [MetricSpace D K]
+    (m : InteractiveMeasurement D K Q A) (d : Metric.Distance K) (g : PrivacyGuarantee)
+    (hg : m.exactAccounting.map d = some g) : ExactFields g.forward ∧ ExactFields g.reverse := by
+  cases hm : m.map d with
+  | none => simp [InteractiveMeasurement.exactAccounting,hm] at hg
+  | some b =>
+    have heq : b.exactAccounting = g := by simpa [InteractiveMeasurement.exactAccounting,hm] using hg
+    subst g
+    exact ⟨exactFields_projection b.forward,exactFields_projection b.reverse⟩
+
+/-- Ordinary transcript privacy suffices for every strong cost premise
+    exposed by the actual native projection, including the selected
+    common-witness Rényi table after pure-DP conversion. -/
+theorem InteractiveMeasurement.exactAccounting_strong [Domain D] [Metric K] [MetricSpace D K]
+    (m : InteractiveMeasurement D K Q A) (orders : Array Numerics.Binary64) :
+    m.exactAccounting.StrongApproxDPCost ∧ m.exactAccounting.StrongApproxZCDPCost ∧
+      m.exactAccounting.StrongRenyiCost orders := by
+  refine ⟨?_,?_,?_⟩
+  · intro x y d g c hxy hg hc _
+    exact m.exactAccounting.strongExactDP x y d g c hxy hg hc
+      (exactDPCost g (exactAccounting_mapFields m d g hg) c hc)
+  · intro x y d g c hxy hg hc _
+    exact m.exactAccounting.strongExactZCDP x y d g c hxy hg hc
+      (exactZCDPCost g (exactAccounting_mapFields m d g hg) c hc)
+  · intro x y d g t reverse hxy hg ht _ hf
+    have h := exactFields_withPureZCDP g (exactAccounting_mapFields m d g hg)
+    have hd : t.delta = 0 := by
+      cases reverse
+      · exact exactMixtureTable _ h.1 orders t ht
+      · exact exactMixtureTable _ h.2 orders t ht
+    exact m.exactAccounting.strongExactRenyi x y d g orders t reverse hxy hg ht hd hf
+
 /-- Reconstruct the public rounded cap using the same good witness. -/
 theorem concurrent_accountantCap_strong {orders : Array Numerics.Binary64}
     (caps : Vector Rat orders.size) (delta : Rat)

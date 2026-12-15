@@ -15,6 +15,50 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
+/-- A foreign interactive transcript contract alone does not certify a
+    common good protocol at positive slack. Keep only the exact fields
+    used in native accounting; profile and GDP remain report-only. -/
+def DirectionalGuarantee.exactAccounting (g : DirectionalGuarantee) : DirectionalGuarantee :=
+  { g with
+    approxDP := g.approxDP.filter (fun b => decide (b.delta = 0))
+    renyi := g.renyi.filter (fun b => decide (b.delta = 0))
+    zcdp := g.zcdp.filter (fun b => decide (b.delta = 0)) }
+
+def PrivacyGuarantee.exactAccounting (g : PrivacyGuarantee) : PrivacyGuarantee :=
+  ⟨g.forward.exactAccounting,g.reverse.exactAccounting⟩
+
+private theorem filterExact_sound (delta : T → Rat) (o : Option T) (b : T)
+    (h : o.filter (fun c => decide (delta c = 0)) = some b) :
+    o = some b ∧ delta b = 0 := by
+  cases o with
+  | none => simp at h
+  | some c =>
+    by_cases hc : delta c = 0
+    · have he : c = b := by simpa [Option.filter,hc] using h
+      subst b
+      exact ⟨rfl,hc⟩
+    · simp [Option.filter,hc] at h
+
+/-- Projection retains valid certificates and only zero-slack accounting
+    coordinates, without changing the represented exact curves. -/
+theorem DirectionalGuarantee.exactAccounting_fields (g : DirectionalGuarantee) :
+    (∀ b, g.exactAccounting.approxDP = some b → g.approxDP = some b ∧ b.delta = 0) ∧
+    (∀ b, g.exactAccounting.renyi = some b → g.renyi = some b ∧ b.delta = 0) ∧
+    (∀ b, g.exactAccounting.zcdp = some b → g.zcdp = some b ∧ b.delta = 0) :=
+  ⟨fun b h => filterExact_sound ApproxDP.delta _ b h,
+    fun b h => filterExact_sound RenyiRepresentation.delta _ b h,
+    fun b h => filterExact_sound ZCDPRepresentation.delta _ b h⟩
+
+theorem DirectionalGuarantee.exactAccounting_sound (g : DirectionalGuarantee)
+    (p q : Law A) (h : g.Holds p q) : g.exactAccounting.Holds p q :=
+  ⟨fun b hb => h.1 b ((g.exactAccounting_fields).1 b hb).1,
+    h.2.1,fun b hb => h.2.2.1 b ((g.exactAccounting_fields).2.1 b hb).1,
+    fun b hb => h.2.2.2.1 b ((g.exactAccounting_fields).2.2 b hb).1,h.2.2.2.2⟩
+
+theorem PrivacyGuarantee.exactAccounting_sound (g : PrivacyGuarantee)
+    (p q : Law A) (h : g.Holds p q) : g.exactAccounting.Holds p q :=
+  ⟨g.forward.exactAccounting_sound p q h.1,g.reverse.exactAccounting_sound q p h.2⟩
+
 /-- Charge and record an admitted request in the same transition.
     The ledger is in reverse chronological order. -/
 def recordBudgetCharge (charge : R → C → Option R)
