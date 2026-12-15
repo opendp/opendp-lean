@@ -12,6 +12,75 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
+/-- The accountant's selected table for a zCDP-only cap uses the same
+    curve and slack, whether the cap is exact or approximate. -/
+theorem zcdpCap_mixtureTable (b : Rat × Rat) (orders : Array Numerics.Binary64)
+    (reverse : Bool) :
+    let g := PrivacyGuarantee.symmetric {zcdp := some ⟨b.1,b.2⟩}
+    (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders =
+      (⟨linearRenyi 0 b.1,b.2,none⟩ : RenyiRepresentation).tabulate orders := by
+  dsimp only
+  by_cases hd : b.2 = 0
+  all_goals
+    cases reverse <;> simp [PrivacyGuarantee.symmetric,PrivacyGuarantee.withPureZCDP,
+      DirectionalGuarantee.pureBound,DirectionalGuarantee.mixtureTable,
+      DirectionalGuarantee.compositionRenyi,DirectionalGuarantee.exactRenyi,
+      DirectionalGuarantee.zCDPBound,intersectOptionalRenyi,hd]
+
+/-- Tabulation of the linear zCDP curve preserves the original good
+    protocols at every selected order simultaneously. -/
+theorem Protocol.strongZCDP_table (p : Protocol X Q A) (x y : X)
+    (b : Rat × Rat) (orders : Array Numerics.Binary64) (t : RenyiTable orders)
+    (ht : (⟨linearRenyi 0 b.1,b.2,none⟩ : RenyiRepresentation).tabulate orders = some t)
+    (hf : ∀ i : Fin orders.size, Model.isFinite t.values[i.val] = true)
+    (h : p.StrongMixture x y b.2 (ZCDP.Holds b.1)) :
+    p.StrongRenyiTable x y t := by
+  unfold RenyiRepresentation.tabulate at ht
+  cases hv : linearRenyi 0 b.1 orders with
+  | none => simp [hv] at ht
+  | some vs =>
+    have he : (⟨vs,b.2⟩ : RenyiTable orders) = t := by simpa [hv] using ht
+    subst t
+    refine Protocol.StrongMixture.imp _ x y _ _ _ h ?_
+    intro u v hu hv' hz
+    have hc : RenyiCoreHolds (linearRenyi 0 b.1) u v := by
+      apply linearRenyi_sound u v 0 b.1 le_rfl hz.1 hz.2.1
+      intro a ha
+      simp only [Rat.cast_zero,zero_add]
+      rw [show (a-1)*((b.1 : ℝ)*a) = (b.1 : ℝ)*a*(a-1) by ring]
+      exact hz.2.2 a ha
+    intro j
+    have hm := hc.2 orders vs hv j.val.1 j.val.2 j.property.1 j.property.2
+    simpa using hm.2.2 _ (Model.toEReal_eq_coe_toReal_of_isFinite _ (hf j.val.1)).le
+
+/-- A strong zCDP-only map is a strong Rényi map on any grid. Other
+    representations may select different witnesses and are not covered
+    by this conversion. -/
+theorem InteractiveMeasurement.strongRenyi_of_zcdpMap [Domain D] [Metric K] [MetricSpace D K]
+    (m : InteractiveMeasurement D K Q A) (hs : m.StrongApproxZCDPCost)
+    (hmap : ∀ d g, m.map d = some g →
+      ∃ b : Rat × Rat, g = PrivacyGuarantee.symmetric {zcdp := some ⟨b.1,b.2⟩})
+    (orders : Array Numerics.Binary64) : m.StrongRenyiCost orders := by
+  intro x y d g t reverse hxy hg ht hd hf
+  obtain ⟨b,rfl⟩ := hmap d g hg
+  have hb : (⟨linearRenyi 0 b.1,b.2,none⟩ : RenyiRepresentation).tabulate orders = some t :=
+    (zcdpCap_mixtureTable b orders reverse).symm.trans ht
+  have hdelta : t.delta = b.2 := by
+    unfold RenyiRepresentation.tabulate at hb
+    cases hv : linearRenyi 0 b.1 orders with
+    | none => simp [hv] at hb
+    | some vs =>
+      have he : (⟨vs,b.2⟩ : RenyiTable orders) = t := by simpa [hv] using hb
+      exact (congrArg RenyiTable.delta he).symm
+  have hc : (PrivacyGuarantee.symmetric {zcdp := some ⟨b.1,b.2⟩}).approxZCDPCost =
+      some ⟨b.1,b.2⟩ := by
+    simp [PrivacyGuarantee.approxZCDPCost,PrivacyGuarantee.withPureZCDP,
+      DirectionalGuarantee.pureBound,PrivacyGuarantee.symmetric]
+  have h := hs x y d _ _ hxy hg hc (hdelta ▸ hd)
+  cases reverse
+  · exact m.protocol.strongZCDP_table x y b orders t hb hf h.1
+  · exact m.protocol.strongZCDP_table y x b orders t hb hf h.2
+
 /-- Reconstruct the public rounded cap using the same good witness. -/
 theorem concurrent_accountantCap_strong {orders : Array Numerics.Binary64}
     (caps : Vector Rat orders.size) (delta : Rat)

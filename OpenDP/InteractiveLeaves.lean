@@ -154,4 +154,37 @@ example [Domain D] [Metric K] [MetricSpace D K]
     (fun _ => ⟨rfl,rfl⟩) hinit
   exact ⟨outer.val,outer.property⟩
 
+/-- A zCDP child can enter a Rényi filter using its actual native cap
+    map, with no separately asserted mixture certificate. -/
+example [Domain D] [Metric K] [MetricSpace D K]
+    (m : VerifiedMeasurement D K A) (d : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ r x y, covers r = true →
+      MetricSpace.close m.inputDomain m.inputMetric x y r →
+      MetricSpace.close m.inputDomain m.inputMetric x y d)
+    (budget : Rat × Rat) (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size) (delta : Rat)
+    (hd0 : 0 ≤ delta) (hd : delta < 1)
+    (hinit : (RenyiTable.zero orders).fits caps delta = true) :
+    ∃ outer : InteractiveMeasurement D K
+      (ConcurrentQuery Unit (ConcurrentQuery Unit Unit)) (ConcurrentAnswer (ConcurrentAnswer A)),
+      outer.StrongRenyiCost orders := by
+  let leaf : {m : InteractiveMeasurement D K Unit A // m.StrongApproxZCDPCost} :=
+    ⟨m.reveal Unit,m.reveal_strongApproxZCDP Unit⟩
+  let inner := makeConcurrentZCDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
+    d covers hcover (fun (_ : Unit) => leaf) (fun _ => ⟨rfl,rfl⟩) budget hb
+  have hmap : ∀ r g, inner.val.map r = some g →
+      ∃ b : Rat × Rat, g = PrivacyGuarantee.symmetric {zcdp := some ⟨b.1,b.2⟩} := by
+    intro r g hg
+    change approxZCDPBudgetMap covers budget r = some g at hg
+    by_cases h : covers r = true
+    · exact ⟨budget,(by simpa [approxZCDPBudgetMap,h] using hg.symm)⟩
+    · simp [approxZCDPBudgetMap,h] at hg
+  let converted : {m : InteractiveMeasurement D K (ConcurrentQuery Unit Unit) (ConcurrentAnswer A) // m.StrongRenyiCost orders} :=
+    ⟨inner.val,inner.val.strongRenyi_of_zcdpMap inner.property hmap orders⟩
+  let outer := makeConcurrentRDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
+    d covers hcover orders caps delta hd0 hd (fun (_ : Unit) => converted)
+    (fun _ => ⟨rfl,rfl⟩) hinit
+  exact ⟨outer.val,outer.property⟩
+
 end OpenDP
