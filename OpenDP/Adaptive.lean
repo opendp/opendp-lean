@@ -1,7 +1,7 @@
 module
 
 public import OpenDP.Protocols
-public import OpenDP.Accounting.Budget
+public import OpenDP.Accounting.Replay
 public meta import Mathlib.Tactic.Linarith
 
 @[expose] public section
@@ -238,14 +238,6 @@ noncomputable def odometerProtocol (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability) : Protocol X Q (Option A) :=
   budgetProtocol reply hreply (fun (_ : Unit) _ => some ()) ()
 
-/-- Replay a public admission policy on an uncapped transcript. A rejected
-    query or an over-budget prefix makes the entire transcript inadmissible. -/
-def replayBudget (admit : R → Q → Option R) (initial : R) :
-    History Q (Option A) → Option R
-  | [] => some initial
-  | (_,none)::_ => none
-  | (q,some _)::history => (replayBudget admit initial history).bind (fun r => admit r q)
-
 private theorem Protocol.run_zero_of_failed_replay (p : Protocol X Q (Option A))
     (admit : R → Q → Option R) (initial : R) (x : X)
     (analyst : Analyst Q (Option A)) (n : Nat) (s : p.State)
@@ -338,52 +330,6 @@ theorem odometer_mass_eq_filter (reply : X → Q → Law A)
       x analyst n initial r [] out rfl hr
     simpa only [Protocol.view,odometerProtocol,budgetProtocol,Law.dirac_bind] using h.symm
   · simp [he]
-
-/-- Two normalized laws agreeing on an event remain identical after
-    censoring everything outside that event to a single outcome. -/
-theorem Law.censored_eq_of_point (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
-    (event : A → Bool) (hpoint : ∀ a, event a = true → p a = q a) :
-    p.push (fun a => if event a then some a else none) =
-      q.push (fun a => if event a then some a else none) := by
-  classical
-  have hmass : p.mass event = q.mass event := by
-    unfold Law.mass
-    apply tsum_congr
-    intro a
-    by_cases he : event a = true
-    · simp [he,hpoint a he]
-    · simp [he]
-  have hsplit (u : Law A) (hu : u.IsProbability) :
-      u.mass (fun out => !event out) + u.mass event = 1 := by
-    unfold Law.mass
-    rw [← tsum_add,← hu]
-    apply tsum_congr
-    intro out
-    cases he : event out <;> simp [he]
-  have hnot : p.mass (fun out => !event out) = q.mass (fun out => !event out) := by
-    have hs := hsplit p hp
-    rw [hmass] at hs
-    exact (ENNReal.add_right_inj
-      (ne_top_of_le_ne_top (by simp) (q.mass_le_one_of_probability hq event))).mp
-      (by simpa only [add_comm] using hs.trans (hsplit q hq).symm)
-  funext out
-  cases out with
-  | none =>
-    have hn (u : Law A) :
-        u.push (fun out => if event out then some out else none) none =
-          u.mass (fun out => !event out) := by
-      unfold Law.push Law.mass
-      apply tsum_congr
-      intro out
-      cases he : event out <;> simp [he]
-    rw [hn p,hn q,hnot]
-  | some out =>
-    unfold Law.push
-    apply tsum_congr
-    intro h
-    by_cases he : event h = true
-    · rw [hpoint h he]
-    · simp [he]
 
 /-- Censoring all inadmissible transcripts to a single outcome produces
     the same normalized law under the capped and uncapped executions. -/

@@ -1,7 +1,7 @@
 module
 
 public import OpenDP.ConcurrentRenyi
-public import OpenDP.AdaptiveRenyi
+public import OpenDP.Accounting.Budget
 
 @[expose] public section
 

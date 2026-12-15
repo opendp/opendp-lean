@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.ConcurrentOdometer
+public import OpenDP.InteractiveMeasurement
 
 @[expose] public section
 
