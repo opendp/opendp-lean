@@ -1553,20 +1553,8 @@ class _MomentView:
         return result
 
 
-def _exact_fused_scale(scales):
-    """Return the exact binary64 square root of the sum of squared scales."""
-    q = sum((Fraction(s)**2 for s in scales), Fraction(0))
-    n, d = math.isqrt(q.numerator), math.isqrt(q.denominator)
-    if n*n != q.numerator or d*d != q.denominator:
-        return None
-    try:
-        return _exact_f64(Fraction(n, d))
-    except (ValueError, OverflowError):
-        return None
-
-
 def _fuse_moment_products(unique):
-    """Fuse only ordinary, ordered full products with exact scale geometry.
+    """Fuse ordinary, ordered full products with public diagonal precision.
 
     Return the compiled requests, their native layout requests, and each
     original request's logical segments (layout index, ideal decoder scale).
@@ -1592,8 +1580,11 @@ def _fuse_moment_products(unique):
 
     blocks = []
     for fields, entries in products.items():
-        fused = _exact_fused_scale([s for _, _, s in entries]) if len(entries) > 1 else None
-        if fused is not None:
+        scales = [s for _, _, s in entries]
+        fused = math.hypot(*scales)
+        # This is a public allocation, not a proof of the ideal quotient.
+        # The native map and the decoder both use the actual binary64 scale.
+        if len(scales) > 1 and 0 < fused < math.inf:
             slot = len(blocks)
             blocks.append((fused, fields))
             for key, j, s in entries:

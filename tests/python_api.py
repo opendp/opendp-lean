@@ -1436,19 +1436,21 @@ measurement = (shared >> dp.m.then_gaussian(scale=4.)).postprocess(decode_views)
 released = measurement(data)
 assert released["first"][1:3] == released["second"][:2]
 assert released["first"][0] == released["second"][2]
-# Exact 3-4-5 precision fusion, while unrelated nonrepresentable scales
-# remain independent. The logical adjoint preserves the ideal covariance.
+# Both exact and rounded precision fusion use the actual encoded scale.
+# The logical adjoint describes the ideal covariance of that experiment.
 a = {"blocks": [(3., (0,)), (1., (1,))]}
 b = {"blocks": [(4., (0,)), (1., (1,))]}
 fused, fv = _compile_moment_views(domain, dp.symmetric_distance(),
     consumers={"a": [a], "b": [b]})
 encoded = fused([[[.5], [-1.]]])
-assert encoded == [2.5, -1., -1.]
+assert encoded[0] == 2.5 and -1.415 < encoded[1] < -1.414
 assert fv["a"](encoded) == [1.5, -1.]
 assert fv["b"](encoded) == [2., -1.]
-assert fv["a"].adjoint([1, 0]) == [Fraction(3, 5), 0, 0]
-assert fv["b"].adjoint([1, 0]) == [Fraction(4, 5), 0, 0]
-assert fused.output_domain.size == 3
+assert fv["a"].adjoint([1, 0]) == [Fraction(3, 5), 0]
+assert fv["b"].adjoint([1, 0]) == [Fraction(4, 5), 0]
+assert fv["a"].adjoint([0, 1]) == [0, -1 / Fraction(encoded[1])]
+assert fv["a"].adjoint([0, 1]) == fv["b"].adjoint([0, 1])
+assert fused.output_domain.size == 2
 assert fused.map(1) < Fraction(521, 100)
 # The omitted between-unit mode completes the energy certificate without
 # appearing in the release or being charged as a separate transformation.
