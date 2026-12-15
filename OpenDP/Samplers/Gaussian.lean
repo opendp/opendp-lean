@@ -91,45 +91,19 @@ theorem gaussianProposal_accept (num den t : Nat) (hn : 0 < num) (hd : 0 < den)
     cases n <;> simp [signedMagnitude] <;> ac_rfl
   | negSucc n => simp [signedMagnitude]; ac_rfl
 
-private theorem magnitude_zero_pos (t : Nat) (ht : 0 < t) :
-    0 < (laplaceMagnitude t 1 ht (by decide)).law 0 := by
-  let p := laplaceMagnitude t 1 ht (by decide)
-  by_contra! h
-  have hz : p.law 0 = 0 := le_antisymm h bot_le
-  have hall (n : Nat) : p.law n = 0 := by
-    rw [show p.law n = p.law 0 * _ from laplaceMagnitude_law t 1 ht (by decide) n,hz,zero_mul]
-  have hs := laplaceMagnitude_normalized t 1 ht (by decide)
-  change (∑' n, p.law n) = 1 at hs
-  simp [hall] at hs
-
 /-- Positive acceptance at zero suffices for almost-sure termination. -/
 theorem gaussianProposal_reject_lt (num den t : Nat) (hn : 0 < num) (hd : 0 < den)
     (ht : 0 < t) : (gaussianProposal num den t hn hd ht).law (.inr ()) < 1 := by
   let p := gaussianProposal num den t hn hd ht
   have ha : 0 < p.law (.inl 0) := by
     rw [gaussianProposal_accept]
-    have hm := magnitude_zero_pos t ht
+    have hm := laplaceMagnitude_zero_pos t 1 ht (by decide)
     have hc : 0 < (gaussianCoin num den t hn hd ht 0).law true := by
       unfold gaussianCoin
       rw [expCoin_true]
       exact ENNReal.ofReal_pos.mpr (Real.exp_pos _)
     exact pos_iff_ne_zero.mpr (mul_ne_zero (mul_ne_zero (by norm_num) (ne_of_gt hm)) (ne_of_gt hc))
-  have hs := gaussianProposal_normalized num den t hn hd ht
-  change (∑' a, p.law a) = 1 at hs
-  rw [Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable] at hs
-  have hb : p.law (.inl 0) + p.law (.inr ()) ≤ 1 := by
-    calc
-      _ ≤ (∑' z : Int, p.law (.inl z)) + (∑' u : Unit, p.law (.inr u)) :=
-        add_le_add (le_tsum _ 0) (le_tsum _ ())
-      _ = 1 := hs
-  have hf (a : Sum Int Unit) : p.law a ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  have hreal := ENNReal.toReal_mono (by simp : (1 : ℝ≥0∞) ≠ ∞) hb
-  rw [ENNReal.toReal_add (hf _) (hf _),ENNReal.toReal_one] at hreal
-  have hap := ENNReal.toReal_pos (ne_of_gt ha) (hf _)
-  apply (ENNReal.toReal_lt_toReal (hf _) (by simp)).1
-  simp only [ENNReal.toReal_one]
-  linarith
+  exact retry_reject_lt p 0 ha
 
 def discreteGaussian (num den : Nat) (hn : 0 < num) (hd : 0 < den) : Sampler Int :=
   let t := num/den+1
@@ -198,21 +172,8 @@ theorem discreteGaussian_law (num den : Nat) (hn : 0 < num) (hd : 0 < den) (z : 
   let t := num/den+1
   let ht : 0 < t := Nat.succ_pos _
   let p := gaussianProposal num den t hn hd ht
-  let q := discreteGaussian num den hn hd
-  have hz := retry_law p (gaussianProposal_progress num den t hn hd ht)
-    (gaussianProposal_reject_lt num den t hn hd ht) z
-  have h0 := retry_law p (gaussianProposal_progress num den t hn hd ht)
-    (gaussianProposal_reject_lt num den t hn hd ht) 0
-  change (q.law z).toReal = _ at hz
-  change (q.law 0).toReal = _ at h0
-  rw [show p.law (.inl z) = p.law (.inl 0) * _ from
-    gaussianProposal_tilt num den t hn hd ht z,ENNReal.toReal_mul,
-    ENNReal.toReal_ofReal (Real.exp_nonneg _)] at hz
-  have hf (v : Int) : q.law v ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  change q.law z = q.law 0 * _
-  apply (ENNReal.toReal_eq_toReal_iff' (hf z) (ENNReal.mul_ne_top (hf 0) (by simp))).mp
-  rw [ENNReal.toReal_mul,ENNReal.toReal_ofReal (Real.exp_nonneg _),hz,h0]
-  ring
+  exact retry_law_relative p (gaussianProposal_progress num den t hn hd ht)
+    (gaussianProposal_reject_lt num den t hn hd ht) z 0 _
+    (gaussianProposal_tilt num den t hn hd ht z)
 
 end OpenDP.Compact.Sampler
