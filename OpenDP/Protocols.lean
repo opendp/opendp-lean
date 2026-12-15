@@ -37,6 +37,70 @@ theorem Law.bind_probability (p : Law A) (f : A → Law B)
     show ∀ a, (∑' b, f a b) = 1 from hf, mul_one]
   exact hp
 
+theorem Law.dirac_bind (a : A) (f : A → Law B) :
+    (Law.dirac a).bind f = f a := by
+  classical
+  funext b
+  change (∑' x, Law.dirac a x * f x b) = f a b
+  rw [tsum_eq_single a]
+  · simp [Law.dirac]
+  · intro x hx
+    simp [Law.dirac,hx]
+
+/-- A deterministic continuation is a pushforward. -/
+theorem Law.bind_dirac (p : Law A) (f : A → B) :
+    p.bind (fun a => Law.dirac (f a)) = p.push f := by
+  classical
+  funext b
+  unfold Law.bind Law.dirac Law.push
+  apply tsum_congr
+  intro a
+  by_cases h : f a = b
+  · subst b
+    simp
+  · have hn : b ≠ f a := Ne.symm h
+    simp [h,hn]
+
+theorem Law.push_bind (p : Law A) (f : A → B) (g : B → Law C) :
+    (p.push f).bind g = p.bind (g ∘ f) := by
+  funext c
+  exact p.push_expectation f (fun b => g b c)
+
+/-- Two deterministic changes of state coordinates compose. -/
+theorem Law.push_comp (p : Law A) (f : A → B) (g : B → C) :
+    Law.push (Law.push p f) g = Law.push p (g ∘ f) := by
+  classical
+  funext c
+  change (∑' b, if g b = c then p.push f b else 0) =
+    ∑' a, if g (f a) = c then p a else 0
+  have h := p.push_expectation f (fun b => if g b = c then 1 else 0)
+  simpa only [mul_ite,mul_one,mul_zero] using h
+
+theorem Law.push_id (p : Law A) : p.push id = p := by
+  classical
+  funext a
+  unfold Law.push
+  rw [tsum_eq_single a]
+  · simp
+  · intro t ht
+    simp [ht]
+
+theorem Law.dirac_push (a : A) (f : A → B) :
+    Law.push (Law.dirac a) f = Law.dirac (f a) := by
+  rw [← Law.bind_dirac,Law.dirac_bind]
+
+theorem Law.bind_point_bound (p q : Law A) (f g : A → Law B)
+    (m n : ℝ≥0∞) (hp : ∀ a, p a ≤ m * q a)
+    (hf : ∀ a b, f a b ≤ n * g a b) (b : B) :
+    p.bind f b ≤ (m*n) * q.bind g b := by
+  change (∑' a, p a * f a b) ≤ (m*n) * ∑' a, q a * g a b
+  rw [← ENNReal.tsum_mul_left]
+  apply tsum_le_tsum
+  intro a
+  calc
+    _ ≤ (m * q a) * (n * g a b) := mul_le_mul' (hp a) (hf a b)
+    _ = _ := by ac_rfl
+
 /-- Conditional composition of mixture certificates. The continuation's
     good laws can depend on the first release, but their allocated slack
     is fixed. Their normalized bind is dominated by the original bind
@@ -256,6 +320,46 @@ theorem Protocol.view_probability (p : Protocol X Q A) (x : X)
     (p.view x analyst n).IsProbability :=
   Law.bind_probability _ _ (p.init_probability x) fun s =>
     p.run_probability x analyst n s []
+
+/-- A local state abstraction that preserves the joint next-state and
+    answer law also preserves every finite adaptive interaction. The
+    abstract state need not expose concrete allocation identities or
+    bookkeeping. -/
+theorem Protocol.run_refinement (p : Protocol X Q A) (v : Protocol Y Q A) (project : p.State → v.State)
+    (x : X) (y : Y)
+    (hstep : ∀ s q, Law.push (p.step x s q) (fun a => (project a.1,a.2)) =
+      v.step y (project s) q)
+    (analyst : Analyst Q A) (n : Nat) (s : p.State) (history : History Q A) :
+    p.run x analyst n s history = v.run y analyst n (project s) history := by
+  induction n generalizing s history with
+  | zero => rfl
+  | succ n ih =>
+    rw [Protocol.run,Protocol.run]
+    cases analyst history with
+    | none => rfl
+    | some q =>
+      change (p.step x s q).bind (fun a =>
+        p.run x analyst n a.1 ((q,a.2)::history)) =
+        (v.step y (project s) q).bind (fun a =>
+          v.run y analyst n a.1 ((q,a.2)::history))
+      rw [← hstep s q,Law.push_bind]
+      apply congrArg (Law.bind (p.step x s q))
+      funext a
+      exact ih a.1 ((q,a.2)::history)
+
+/-- The full view equality follows from the two local obligations,
+    initialization and a joint transition law, even for adaptive analysts.
+    This is a conditional simulation theorem, not an axiom about IO. -/
+theorem Protocol.view_refinement (p : Protocol X Q A) (v : Protocol Y Q A) (project : p.State → v.State)
+    (x : X) (y : Y) (hinit : Law.push (p.init x) project = v.init y)
+    (hstep : ∀ s q, Law.push (p.step x s q) (fun a => (project a.1,a.2)) =
+      v.step y (project s) q)
+    (analyst : Analyst Q A) (n : Nat) :
+    p.view x analyst n = v.view y analyst n := by
+  rw [Protocol.view,Protocol.view,← hinit,Law.push_bind]
+  apply congrArg (Law.bind (p.init x))
+  funext s
+  exact p.run_refinement v project x y hstep analyst n s []
 
 /-- Unnormalized hidden-state law after a prescribed query-response
     history. Histories are newest first; no analyst probabilities enter. -/
@@ -922,28 +1026,12 @@ theorem Protocol.strongMixture_exact (p : Protocol X Q A) (x y : X)
     step := fun b => p.step (select b)
     init_probability := fun b => p.init_probability (select b)
     step_probability := fun b => p.step_probability (select b) }
-  have hrun (b : Bool) (analyst : Analyst Q A) (n : Nat) (s : p.State)
-      (history : History Q A) :
-      v.run b analyst n s history = p.run (select b) analyst n s history := by
-    induction n generalizing s history with
-    | zero => rfl
-    | succ n ih =>
-      rw [Protocol.run,Protocol.run]
-      split
-      · rfl
-      next q _ =>
-        change (p.step (select b) s q).bind (fun z => v.run b analyst n z.1 ((q,z.2)::history)) =
-          (p.step (select b) s q).bind (fun z => p.run (select b) analyst n z.1 ((q,z.2)::history))
-        congr 1
-        funext z
-        exact ih z.1 _
   have hv (b : Bool) (analyst : Analyst Q A) (n : Nat) :
       v.view b analyst n = p.view (select b) analyst n := by
-    change (p.init (select b)).bind (fun s => v.run b analyst n s []) =
-      (p.init (select b)).bind (fun s => p.run (select b) analyst n s [])
-    congr 1
-    funext s
-    exact hrun b analyst n s []
+    refine Protocol.view_refinement v p id b (select b) ?_ ?_ analyst n
+    · exact Law.push_id _
+    · intro s q
+      exact Law.push_id _
   refine ⟨le_rfl,by decide,v,v,fun analyst n => ?_⟩
   have hf : v.view false analyst n = p.view x analyst n := hv false analyst n
   have ht : v.view true analyst n = p.view y analyst n := hv true analyst n
