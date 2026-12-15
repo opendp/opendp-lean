@@ -1382,4 +1382,75 @@ theorem simplexBall_translate {n : Nat} (R S : ℝ) (v : Fin (n+1) → ℝ)
   · rw [Set.indicator_of_notMem hu]
     exact zero_le
 
+/-- The observation comparison is independent of the representation of
+    the released coordinates. The radial mixture cancels this ratio. -/
+theorem simplexBallReleaseFast_observation_le {n : Nat} (fmt : ReleaseFormat)
+    (R S : Rat) (hR : 0 < R) (hS : 0 < S) (x y : Fin (n+1) → Rat)
+    (hxy : ∑ i, |(x i : ℝ)-(y i : ℝ)| ≤ (S : ℝ)-(R : ℝ))
+    (observe : List ℝ → ℝ≥0∞)
+    (hf : Measurable (fun u : Fin (n+1) → ℝ =>
+      observe (List.ofFn (fun i => releaseReal fmt ((y i : ℝ)+u i))))) :
+    (∑' z : List (Model fmt.val),
+      (simplexBallReleaseFast fmt R (List.ofFn x)).law z * observe (z.map Model.toReal)) ≤
+      (ENNReal.ofReal ((S : ℝ)/(R : ℝ)))^(n+1) *
+        (∑' z : List (Model fmt.val),
+          (simplexBallReleaseFast fmt S (List.ofFn y)).law z * observe (z.map Model.toReal)) := by
+  let f (u : Fin (n+1) → ℝ) := observe (List.ofFn (fun i => releaseReal fmt ((y i : ℝ)+u i)))
+  let v : Fin (n+1) → ℝ := fun i => (x i : ℝ)-(y i : ℝ)
+  let C : ℝ≥0∞ := (1/2 : ℝ≥0∞)^(n+1) * (Fintype.card (Equiv.Perm (Fin (n+1))) : ℝ≥0∞)
+  have hR' : 0 < (R : ℝ) := by exact_mod_cast hR
+  have hS' : 0 < (S : ℝ) := by exact_mod_cast hS
+  have hshift (u : Fin (n+1) → ℝ) :
+      observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+u i))) = f (u+v) := by
+    unfold f
+    congr 1
+    congr 1
+    funext i
+    congr 1
+    change (x i : ℝ)+u i = (y i : ℝ)+(u i+((x i : ℝ)-(y i : ℝ)))
+    ring
+  have hmf : Measurable (fun u : Fin (n+1) → ℝ => f (u+v)) :=
+    hf.comp (measurable_id.add measurable_const)
+  have hscale (a : ℝ) : Measurable (fun u : Fin (n+1) → ℝ => fun i => a*u i) :=
+    measurable_pi_iff.mpr (fun i => measurable_const.mul (measurable_pi_apply i))
+  have hx : Measurable (fun u : Fin (n+1) → ℝ =>
+      observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(R : ℝ)*u i)))) := by
+    have he : (fun u : Fin (n+1) → ℝ =>
+        observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(R : ℝ)*u i)))) =
+          fun u => f ((fun i => (R : ℝ)*u i)+v) := by
+      funext u
+      exact hshift _
+    rw [he]
+    exact hmf.comp (hscale _)
+  have hy : Measurable (fun u : Fin (n+1) → ℝ =>
+      observe (List.ofFn (fun i => releaseReal fmt ((y i : ℝ)+(S : ℝ)*u i)))) :=
+    hf.comp (hscale _)
+  rw [simplexBallReleaseFast_integral fmt R hR.ne' x observe hx,
+    simplexBallReleaseFast_integral fmt S hS.ne' y observe hy]
+  change C * (∫⁻ u, (simplexBallOpen n).indicator
+      (fun u => observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(R : ℝ)*u i)))) u) ≤
+    (ENNReal.ofReal ((S : ℝ)/(R : ℝ)))^(n+1) *
+      (C * ∫⁻ u, (simplexBallOpen n).indicator (fun u => f (fun i => (S : ℝ)*u i)) u)
+  have hx' : (fun u : Fin (n+1) → ℝ =>
+      observe (List.ofFn (fun i => releaseReal fmt ((x i : ℝ)+(R : ℝ)*u i)))) =
+        fun u => f ((fun i => (R : ℝ)*u i)+v) := by
+    funext u
+    exact hshift _
+  rw [hx',simplexBall_scale (R : ℝ) hR' (fun u => f (u+v)) hmf,
+    simplexBall_scale (S : ℝ) hS' f hf]
+  have hc : ENNReal.ofReal ((R : ℝ)^(n+1))⁻¹ =
+      (ENNReal.ofReal ((S : ℝ)/(R : ℝ)))^(n+1) *
+        ENNReal.ofReal ((S : ℝ)^(n+1))⁻¹ := by
+    rw [← ENNReal.ofReal_pow (div_nonneg hS'.le hR'.le),
+      ← ENNReal.ofReal_mul (by positivity)]
+    congr 1
+    rw [div_pow]
+    field_simp
+  calc
+    _ ≤ C * (ENNReal.ofReal ((R : ℝ)^(n+1))⁻¹ *
+        ∫⁻ u, (simplexBallRadius n (S : ℝ)).indicator f u) :=
+      mul_le_mul' le_rfl (mul_le_mul' le_rfl
+        (simplexBall_translate (R : ℝ) (S : ℝ) v hxy f hf))
+    _ = _ := by rw [hc]; ac_rfl
+
 end OpenDP.Compact.Sampler
