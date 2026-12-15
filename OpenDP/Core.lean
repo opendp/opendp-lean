@@ -15,6 +15,8 @@ class Domain (D : Type) where
   Carrier : Type
   member : D → Carrier → Prop
 
+abbrev ValidInput {D : Type} [Domain D] (domain : D) := {x : Domain.Carrier D // Domain.member domain x}
+
 class Metric (M : Type) where
   Distance : Type
 

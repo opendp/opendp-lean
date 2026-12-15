@@ -7,6 +7,7 @@ import OpenDP.Measurements.Gaussian
 import OpenDP.Measurements.Vector
 import OpenDP.Measurements.Staircase
 import OpenDP.Accounting
+import OpenDP.AdaptiveRenyi
 import OpenDP.Queryable
 
 open Lean Elab Command

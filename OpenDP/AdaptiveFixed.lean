@@ -10,21 +10,6 @@ namespace OpenDP
 
 set_option warningAsError true
 
-/-- Fixed-budget adaptive composition consumes the next slot only on
-    acceptance. The list of budgets is chosen before accessing the input.
-    Unlike a fully adaptive filter, unused capacity in a slot is not
-    transferred to later queries. -/
-def fixedBudgetCharge (slots : List Rat) (cost : Option Rat) : Option (List Rat) :=
-  match slots, cost with
-  | e::rest, some c => if 0 ≤ c ∧ c ≤ e then some rest else none
-  | _, _ => none
-
-/-- Shared fixed-slot protocol, parameterized only by a public admission test. -/
-def fixedSlotCharge (admit : R → Q → Bool) (slots : List R) (q : Q) : Option (List R) :=
-  match slots with
-  | [] => none
-  | e::rest => if admit e q then some rest else none
-
 noncomputable def fixedSlotProtocol (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
     (admit : R → Q → Bool) (slots : List R) : Protocol X Q (Option A) :=
@@ -144,11 +129,6 @@ structure InteractiveMeasurement (D K : Type) [Domain D] [Metric K] [MetricSpace
   map : Metric.Distance K → Option PrivacyGuarantee
   private' : ∀ x y d g, MetricSpace.close inputDomain inputMetric x.val y.val d →
     map d = some g → protocol.TranscriptPrivate x y g
-
-/-- The executable map is shared by the transcript proof and native constructor. -/
-def fixedBudgetMap (covers : T → Bool) (slots : List Rat) (d : T) :
-    Option PrivacyGuarantee :=
-  if covers d then some (PrivacyGuarantee.pureDP (Numerics.roundUp slots.sum)) else none
 
 /-- Fixed allocations define the privacy map at all distances covered by
     the constructor's public input radius. The order test is accompanied by
