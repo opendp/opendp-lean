@@ -45,22 +45,7 @@ theorem leafSum_step (w : History Q A → ℝ≥0∞) (analyst : Analyst Q A)
     _ = ∑' out, ∑' a, if transcriptLeaf analyst n ((q,a)::h) out then w out else 0 := by
       apply tsum_congr
       intro out
-      by_cases he : ∃ a, transcriptLeaf analyst n ((q,a)::h) out
-      · obtain ⟨a,ha⟩ := he
-        have hl : transcriptLeaf analyst (n+1) h out := by
-          rw [transcriptLeaf,hq]
-          exact ⟨a,ha⟩
-        rw [ite_eq_left hl,tsum_eq_single a,ite_eq_left ha]
-        intro b hb
-        exact ite_eq_right (fun hh =>
-          hb (transcriptLeaf_answer_unique analyst n h out q b a hh ha))
-      · have hl : ¬ transcriptLeaf analyst (n+1) h out := by
-          simpa only [transcriptLeaf,hq] using he
-        rw [ite_eq_right hl]
-        symm
-        apply tsum_eq_zero_iff.mpr
-        intro a
-        exact ite_eq_right (fun hh => he ⟨a,hh⟩)
+      exact transcriptLeaf_step_sum w analyst n h out q hq
     _ = _ := tsum_comm
 
 theorem leafSum_congr_suffix (w : History Q A → ℝ≥0∞)

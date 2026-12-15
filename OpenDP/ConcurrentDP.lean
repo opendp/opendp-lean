@@ -133,16 +133,8 @@ private theorem product_ratio_bound (child : I → Protocol X Q A) (x y : X)
     (hs.map (fun e => (child e.1).prefixWeight x e.2)).prod ≤
       (hs.map (fun e => factor e.1)).prod *
         (hs.map (fun e => (child e.1).prefixWeight y e.2)).prod := by
-  induction hs with
-  | nil => simp
-  | cons e rest ih =>
-    simp only [List.map_cons,List.prod_cons]
-    calc
-      _ ≤ (factor e.1*(child e.1).prefixWeight y e.2) *
-          ((rest.map (fun e => factor e.1)).prod *
-            (rest.map (fun e => (child e.1).prefixWeight y e.2)).prod) :=
-        mul_le_mul' (hbound e.1 e.2) ih
-      _ = _ := by ac_rfl
+  rw [registry_prod_mul]
+  exact registry_prod_mono hs _ _ (fun e => hbound e.1 e.2)
 
 /-- Local transcript ratios multiply over the registry. It suffices to
     bound the resulting factor on each successful public replay. -/

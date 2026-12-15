@@ -663,7 +663,7 @@ theorem concurrentProtocol_accountingRefinement (child : I → Protocol X Q A)
   let erase : ConcurrentState child T → ConcurrentState child R :=
     fun s => (project s.1,s.2)
   refine Protocol.view_refinement (concurrentProtocol child concrete initial)
-    (concurrentProtocol child admit (project initial)) erase x ?_ ?_ analyst n
+    (concurrentProtocol child admit (project initial)) erase x x ?_ ?_ analyst n
   · exact Law.dirac_push (initial,[]) erase
   intro s q
   obtain ⟨r,cs⟩ := s
