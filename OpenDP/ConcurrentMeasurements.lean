@@ -193,7 +193,7 @@ noncomputable def makeConcurrentZCDPPrivacyFilter (domain : D) (metric : K)
   let m := InteractiveMeasurement.atRadius domain metric hc dIn covers hcover
     (concurrentProtocol child (fun r i => (cost i).bind (scalarBudgetCharge r)) budget)
     (.symmetric {zcdp := some ⟨budget.1,budget.2⟩})
-    (fun d => if covers d then some (.symmetric {zcdp := some ⟨budget.1,budget.2⟩}) else none)
+    (approxZCDPBudgetMap covers budget)
     (fun _ => rfl) (by
       intro x y hxy
       exact Protocol.StrongApproxZCDP.transcriptPrivate _ x y budget hb.1
@@ -249,8 +249,7 @@ theorem InteractiveMeasurement.strongApproxZCDP_on (m : InteractiveMeasurement D
     (d : Metric.Distance K) (x y : ValidInput domain)
     (hxy : MetricSpace.close domain metric x.val y.val d)
     (c : Rat × Rat)
-    (hcost : ((m.map d).bind PrivacyGuarantee.approxZCDPCost).map
-      (fun z => (z.rho,z.delta)) = some c)
+    (hcost : (m.map d).bind PrivacyGuarantee.approxZCDPScalarCost = some c)
     (hdelta : c.2 < 1) :
     (m.protocolOn domain hd).StrongApproxZCDP x y c := by
   subst domain
@@ -259,9 +258,9 @@ theorem InteractiveMeasurement.strongApproxZCDP_on (m : InteractiveMeasurement D
   | none => simp [hg] at hcost
   | some g =>
     cases hz : g.approxZCDPCost with
-    | none => simp [hg,hz] at hcost
+    | none => simp [PrivacyGuarantee.approxZCDPScalarCost,hg,hz] at hcost
     | some z =>
-      have he : (z.rho,z.delta) = c := by simpa [hg,hz] using hcost
+      have he : (z.rho,z.delta) = c := by simpa [PrivacyGuarantee.approxZCDPScalarCost,hg,hz] using hcost
       subst c
       exact hs x y d g z hxy hg hz hdelta
 
@@ -298,8 +297,7 @@ noncomputable def makeConcurrentZCDPFamilyFilter (domain : D) (metric : K)
       m.StrongApproxZCDPCost} :=
   makeConcurrentZCDPPrivacyFilter domain metric hc dIn covers hcover
     (fun i => (family i).val.protocolOn domain (hspace i).1)
-    (fun i => (((family i).val.map dIn).bind PrivacyGuarantee.approxZCDPCost).map
-      (fun z => (z.rho,z.delta))) budget hb
+    (fun i => ((family i).val.map dIn).bind PrivacyGuarantee.approxZCDPScalarCost) budget hb
     (fun x y hxy i c hcost hd =>
       (family i).val.strongApproxZCDP_on (family i).property domain metric (hspace i).1 (hspace i).2
         dIn x y hxy c hcost hd)

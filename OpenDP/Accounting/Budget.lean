@@ -672,6 +672,25 @@ theorem PrivacyGuarantee.approxZCDPCost_sound (g : PrivacyGuarantee)
       exact ⟨ZCDPRepresentation.weaken _ _ p q hp hq hF (le_max_left _ _) (le_max_left _ _) hd,
         ZCDPRepresentation.weaken _ _ q p hq hp hR (le_max_right _ _) (le_max_right _ _) hd⟩
 
+/-- Accounting uses exact scalar coordinates, independently of the
+    semantic representation used to certify the privacy map. -/
+def PrivacyGuarantee.approxZCDPScalarCost (g : PrivacyGuarantee) : Option (Rat × Rat) :=
+  g.approxZCDPCost.map fun c => (c.rho,c.delta)
+
+theorem PrivacyGuarantee.approxZCDPScalarCost_sound (g : PrivacyGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
+    (c : Rat × Rat) (hc : g.approxZCDPScalarCost = some c) :
+    (ZCDPRepresentation.mk c.1 c.2).Holds p q ∧
+      (ZCDPRepresentation.mk c.1 c.2).Holds q p := by
+  cases hb : g.approxZCDPCost with
+  | none => simp [PrivacyGuarantee.approxZCDPScalarCost,hb] at hc
+  | some b =>
+    have he : (b.rho,b.delta) = c := by
+      simpa [PrivacyGuarantee.approxZCDPScalarCost,hb] using hc
+    subst c
+    cases b
+    exact g.approxZCDPCost_sound p q hg hp hq _ hb
+
 /-- Exact costs are the zero-slack restriction of the same extractor. -/
 def PrivacyGuarantee.finiteZCDPCost (g : PrivacyGuarantee) : Option Rat := do
   let b ← g.approxZCDPCost
@@ -722,49 +741,23 @@ theorem scalarBudgetCharge_sound (r c next : Rat × Rat)
       field_simp [ne_of_gt hp]; ring
   next => contradiction
 
-def approxZCDPCharge (r c : ZCDPRepresentation) : Option ZCDPRepresentation := do
-  let b ← scalarBudgetCharge (r.rho,r.delta) (c.rho,c.delta)
-  return ⟨b.1,b.2⟩
-
-theorem approxZCDPCharge_sound (r c next : ZCDPRepresentation)
-    (h : approxZCDPCharge r c = some next) :
-    next.Valid ∧ c.rho+next.rho = r.rho ∧ productSlack c.delta next.delta = r.delta := by
-  cases hb : scalarBudgetCharge (r.rho,r.delta) (c.rho,c.delta) with
-  | none => simp [approxZCDPCharge,hb] at h
-  | some b =>
-    have he : (⟨b.1,b.2⟩ : ZCDPRepresentation) = next := by
-      simpa [approxZCDPCharge,hb] using h
-    subst next
-    exact scalarBudgetCharge_sound _ _ _ hb
-
-/-- The zCDP slot total uses the same scalar mixture arithmetic as RDP. -/
-def composeZCDPSlots (slots : List ZCDPRepresentation) : ZCDPRepresentation :=
-  let b := scalarMixtureTotal (slots.map fun z => (z.rho,z.delta))
-  ⟨b.1,b.2⟩
-
-theorem composeZCDPSlots_valid (slots : List ZCDPRepresentation)
-    (h : ∀ b ∈ slots, b.Valid) : (composeZCDPSlots slots).Valid := by
-  apply scalarMixtureTotal_valid
-  intro b hb
-  obtain ⟨z,hz,rfl⟩ := List.mem_map.mp hb
-  exact h z hz
-
 def scalarSlotAllows (b : Rat × Rat) (cost : Option (Rat × Rat)) : Bool :=
   match cost with
   | none => false
   | some c => decide (c.1 ≤ b.1 ∧ c.2 ≤ b.2)
 
-def approxZCDPSlotAllows (b : ZCDPRepresentation) (cost : Option ZCDPRepresentation) : Bool :=
-  scalarSlotAllows (b.rho,b.delta) (cost.map fun c => (c.rho,c.delta))
-
 def fixedApproxDPMap (covers : T → Bool) (slots : List (Rat × Rat)) (d : T) :
     Option PrivacyGuarantee :=
   approxDPBudgetMap covers (scalarMixtureTotal slots) d
 
-def fixedApproxZCDPMap (covers : T → Bool) (slots : List ZCDPRepresentation) (d : T) :
+def approxZCDPBudgetMap (covers : T → Bool) (budget : Rat × Rat) (d : T) :
     Option PrivacyGuarantee :=
-  if covers d then some (PrivacyGuarantee.symmetric {zcdp := some (composeZCDPSlots slots)})
+  if covers d then some (PrivacyGuarantee.symmetric {zcdp := some ⟨budget.1,budget.2⟩})
   else none
+
+def fixedApproxZCDPMap (covers : T → Bool) (slots : List (Rat × Rat)) (d : T) :
+    Option PrivacyGuarantee :=
+  approxZCDPBudgetMap covers (scalarMixtureTotal slots) d
 
 /-- A missing or negative certificate cannot contribute a finite total.
     Rational accumulation avoids repeated floating-point rounding. -/
@@ -844,9 +837,6 @@ theorem sumApproxDPCosts_eq (gs : List PrivacyGuarantee) (f : PrivacyGuarantee �
       0 ≤ (f g).1 ∧ 0 ≤ (f g).2 ∧ (f g).2 ≤ 1) :
     sumApproxDPCosts gs = some (scalarMixtureTotal (gs.map f)) :=
   sumScalarCosts_eq _ gs f h
-
-def PrivacyGuarantee.approxZCDPScalarCost (g : PrivacyGuarantee) : Option (Rat × Rat) :=
-  g.approxZCDPCost.map fun c => (c.rho,c.delta)
 
 private theorem scalarMixtureTotal_exact (gs : List T) (f : T → Rat) :
     scalarMixtureTotal (gs.map fun g => (f g,0)) = ((gs.map f).sum,0) := by
