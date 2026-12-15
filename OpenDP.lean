@@ -570,16 +570,20 @@ def compileScatterMoments? (domain : MomentFieldDomain)
   let n := fields.size
   let first ← fields[0]?
   let p := (domain.fields[first.val]'first.isLt).width
-  if sc.size != m*n*n || ns.length != 1+m*l*(1+n) then none else
+  let paired := ns.length == 1+m*l*(1+n)
+  let stride := if paired then 1+n else 1+2*n
+  if sc.size != m*n*n || ns.length != 1+m*l*stride then none else
   let q := (ns.zipWith (fun a b => (a : Rat)/(b : Rat)) ds).toArray
   let field (i : Fin n) := fields[i.val]'i.isLt
-  let w (k : Fin m) (i : Fin l) := (q[1+(k.val*l+i.val)*(1+n)]?).getD 0
+  let w (k : Fin m) (i : Fin l) := (q[1+(k.val*l+i.val)*stride]?).getD 0
   let u (k : Fin m) (i : Fin l) (j : Fin n) :=
-    (q[2+(k.val*l+i.val)*(1+n)+j.val]?).getD 0
+    (q[2+(k.val*l+i.val)*stride+j.val]?).getD 0
+  let v (k : Fin m) (i : Fin l) (j : Fin n) :=
+    if paired then u k i j else (q[2+(k.val*l+i.val)*stride+n+j.val]?).getD 0
   if hp : ∀ i : Fin n, (domain.fields[(field i).val]'(field i).isLt).width = p then
     let block ← certifyScatterModes? domain field hp
       (fun (k : Fin m) i j => momentRowCoordinate sc ((k.val*n+i.val)*n+j.val))
-      w u (q[0]?.getD 0) (fun k => selected.isEmpty || selected[k.val]? == some 1)
+      w u (q[0]?.getD 0) (fun k => selected.isEmpty || selected[k.val]? == some 1) v
     return [block]
   else none
 
