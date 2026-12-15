@@ -757,6 +757,75 @@ theorem scalarBudgetCharge_sound (r c next : Rat × Rat)
       field_simp [ne_of_gt hp]; ring
   next => contradiction
 
+/-- Native scalar accounting stores remaining additive budget and the
+    product of accepted good masses. The fixed minimum is one minus the
+    declared slack cap. -/
+def scalarMassCharge (minimum : Rat) (r c : Rat × Rat) : Option (Rat × Rat) :=
+  let next := r.2*(1-c.2)
+  if 0 ≤ c.1 ∧ c.1 ≤ r.1 ∧ 0 ≤ c.2 ∧ minimum ≤ next then
+    some (r.1-c.1,next)
+  else none
+
+/-- Projection to the residual slack coordinates used by the proofs. -/
+def scalarMassRemaining (minimum : Rat) (r : Rat × Rat) : Rat × Rat :=
+  (r.1,1-minimum/r.2)
+
+theorem scalarMassCharge_valid (minimum : Rat) (r c next : Rat × Rat)
+    (hr : 0 < minimum ∧ minimum ≤ r.2 ∧ r.2 ≤ 1)
+    (h : scalarMassCharge minimum r c = some next) :
+    0 < minimum ∧ minimum ≤ next.2 ∧ next.2 ≤ 1 := by
+  unfold scalarMassCharge at h
+  dsimp only at h
+  split at h
+  next hc =>
+    cases h
+    refine ⟨hr.1,hc.2.2.2,?_⟩
+    have hp : 0 ≤ r.2 := by linarith [hr.1,hr.2.1]
+    change r.2*(1-c.2) ≤ 1
+    nlinarith [mul_nonneg hp hc.2.2.1,hr.2.2]
+  next => contradiction
+
+/-- Both representations make the same public admission decision and
+    conserve exactly the same remaining budget. -/
+theorem scalarMassCharge_refines (minimum : Rat) (r c : Rat × Rat)
+    (hr : 0 < minimum ∧ minimum ≤ r.2 ∧ r.2 ≤ 1) :
+    (scalarMassCharge minimum r c).map (scalarMassRemaining minimum) =
+      scalarBudgetCharge (scalarMassRemaining minimum r) c := by
+  have hp : 0 < r.2 := lt_of_lt_of_le hr.1 hr.2.1
+  have hlt : 1-minimum/r.2 < 1 := by linarith [div_pos hr.1 hp]
+  have hfit : minimum ≤ r.2*(1-c.2) ↔ c.2 ≤ 1-minimum/r.2 := by
+    constructor
+    · intro h
+      have h' := (div_le_iff₀ hp).mpr (show minimum ≤ (1-c.2)*r.2 by simpa [mul_comm] using h)
+      linarith
+    · intro h
+      have h' := (div_le_iff₀ hp).mp (show minimum/r.2 ≤ 1-c.2 by linarith)
+      simpa [mul_comm] using h'
+  unfold scalarMassCharge scalarBudgetCharge
+  dsimp only
+  split
+  next hf =>
+    have hc := hfit.mp hf.2.2.2
+    have hcp : 0 < 1-c.2 := by linarith
+    have hf' : 0 ≤ c.1 ∧ c.1 ≤ r.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1-minimum/r.2 ∧
+        1-minimum/r.2 < 1 := ⟨hf.1,hf.2.1,hf.2.2.1,hc,hlt⟩
+    split
+    next _ =>
+      apply congrArg some
+      apply Prod.ext
+      · rfl
+      · change 1-minimum/(r.2*(1-c.2)) = (1-minimum/r.2-c.2)/(1-c.2)
+        field_simp [ne_of_gt hp,ne_of_gt hcp]
+        ring
+    next hn => exact (hn hf').elim
+  next hf =>
+    split
+    next hs =>
+      have hs' : 0 ≤ c.1 ∧ c.1 ≤ r.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1-minimum/r.2 ∧
+          1-minimum/r.2 < 1 := hs
+      exact (hf ⟨hs'.1,hs'.2.1,hs'.2.2.1,hfit.mpr hs'.2.2.2.1⟩).elim
+    next _ => rfl
+
 def scalarSlotAllows (b : Rat × Rat) (cost : Option (Rat × Rat)) : Bool :=
   match cost with
   | none => false

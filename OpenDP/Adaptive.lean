@@ -35,6 +35,75 @@ noncomputable def pureDPFilter (reply : X → Q → Law A)
     (cost : Q → Option Rat) (budget : Rat) : Protocol X Q (Option A) :=
   budgetProtocol reply hreply (fun r q => pureDPCharge r (cost q)) budget
 
+/-- A state refinement preserving public admission preserves the entire
+    transcript law, including rejected requests. -/
+theorem budgetProtocol_run_refines (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (admit : R → Q → Option R) (abstract : S → Q → Option S)
+    (project : R → S) (valid : R → Prop)
+    (hvalid : ∀ r q next, valid r → admit r q = some next → valid next)
+    (hrefine : ∀ r q, valid r → (admit r q).map project = abstract (project r) q)
+    (initial : R) (x : X) (analyst : Analyst Q (Option A)) (n : Nat)
+    (r : R) (hr : valid r) (history : History Q (Option A)) :
+    (budgetProtocol reply hreply admit initial).run x analyst n r history =
+      (budgetProtocol reply hreply abstract (project initial)).run x analyst n (project r) history := by
+  induction n generalizing r history with
+  | zero => rfl
+  | succ n ih =>
+    simp only [Protocol.run]
+    cases hq : analyst history with
+    | none => rfl
+    | some q =>
+      have he := hrefine r q hr
+      cases hc : admit r q with
+      | none =>
+        have ha : abstract (project r) q = none := by simpa [hc] using he.symm
+        simp only [budgetProtocol,hc,ha,Law.dirac_bind]
+        exact ih r hr ((q,none)::history)
+      | some next =>
+        have ha : abstract (project r) q = some (project next) := by simpa [hc] using he.symm
+        simp only [budgetProtocol,hc,ha,Law.push_bind]
+        apply congrArg (Law.bind (reply x q))
+        funext v
+        exact ih next (hvalid r q next hr hc) ((q,some v)::history)
+
+/-- The native good-mass filter has exactly the existing scalar filter's
+    transcript law. Only the public accounting state representation changes. -/
+theorem scalarMassFilter_run (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option (Rat × Rat)) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.2 ∧ budget.2 < 1)
+    (x : X) (analyst : Analyst Q (Option A)) (n : Nat) :
+    (budgetProtocol reply hreply (fun r q => (cost q).bind (scalarMassCharge (1-budget.2) r))
+      (budget.1,1)).run x analyst n (budget.1,1) [] =
+    (budgetProtocol reply hreply (fun r q => (cost q).bind (scalarBudgetCharge r))
+      budget).run x analyst n budget [] := by
+  have hi : scalarMassRemaining (1-budget.2) (budget.1,1) = budget := by
+    apply Prod.ext
+    · rfl
+    · change 1-(1-budget.2)/1 = budget.2
+      ring
+  have h := budgetProtocol_run_refines reply hreply
+    (fun r q => (cost q).bind (scalarMassCharge (1-budget.2) r))
+    (fun r q => (cost q).bind (scalarBudgetCharge r))
+    (scalarMassRemaining (1-budget.2))
+    (fun r => 0 < 1-budget.2 ∧ 1-budget.2 ≤ r.2 ∧ r.2 ≤ 1)
+    (by
+      intro r q next hr hc
+      cases he : cost q with
+      | none => simp [he] at hc
+      | some c => exact scalarMassCharge_valid _ r c next hr (by simpa [he] using hc))
+    (by
+      intro r q hr
+      cases he : cost q with
+      | none => simp
+      | some c => simpa only [he,Option.bind_some] using scalarMassCharge_refines _ r c hr)
+    (budget.1,1) x analyst n (budget.1,1) (by
+      refine ⟨?_,?_,le_rfl⟩ <;> linarith [hb.1,hb.2]) []
+  exact h.trans (congrArg (fun b : Rat × Rat =>
+    (budgetProtocol reply hreply (fun r q => (cost q).bind (scalarBudgetCharge r)) b).run
+      x analyst n b []) hi)
+
 private theorem exp_factor_mul (a b : Rat) :
     ENNReal.ofReal (Real.exp (a : ℝ)) * ENNReal.ofReal (Real.exp (b : ℝ)) =
       ENNReal.ofReal (Real.exp ((a+b : Rat) : ℝ)) := by
