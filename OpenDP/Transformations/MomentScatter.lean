@@ -258,35 +258,49 @@ theorem momentWeightedMean_mass_mul {s p : Nat} (w : Fin s → Rat)
     simp [hz]
   · field_simp
 
-/-- Centering occupied rows before zero extension partitions the weighted
-    energy into the residual and mean components. With binary occupancy
-    weights, missing and duplicate slots contribute neither component.
-    The identity also handles zero mass. -/
-theorem momentWeightedCenter_trace_split {s p : Nat} (w : Fin s → Rat)
-    (x : Fin s → Fin p → Rat) (hw : ∀ i, 0 ≤ w i) :
-    momentModeTrace w (fun i a => x i a - momentWeightedMean w x a) +
-      momentModeTrace w (fun _ a => momentWeightedMean w x a) =
-      momentModeTrace w x := by
-  unfold momentModeTrace
-  rw [← Finset.sum_add_distrib]
-  apply Finset.sum_congr rfl
-  intro a _
-  let mu := momentWeightedMean w x a
-  have hm : (∑ i, w i) * mu = ∑ i, w i * x i a :=
+/-- Weighted centering splits the entire Gram, including zero mass.
+    The trace split is its diagonal sum. -/
+theorem momentWeightedCenter_gram_split {s p : Nat} (w : Fin s → Rat)
+    (x : Fin s → Fin p → Rat) (hw : ∀ i, 0 ≤ w i) (a b : Fin p) :
+    momentModeGram w (fun i k => x i k - momentWeightedMean w x k) a b +
+      momentModeGram w (fun _ k => momentWeightedMean w x k) a b =
+      momentModeGram w x a b := by
+  unfold momentModeGram momentModeCross
+  let ma := momentWeightedMean w x a
+  let mb := momentWeightedMean w x b
+  have ha : (∑ i, w i)*ma = ∑ i, w i*x i a :=
     momentWeightedMean_mass_mul w x hw a
-  change (∑ i, w i * (x i a - mu)^2) + (∑ i, w i * mu^2) =
-    ∑ i, w i * (x i a)^2
+  have hb : (∑ i, w i)*mb = ∑ i, w i*x i b :=
+    momentWeightedMean_mass_mul w x hw b
+  change (∑ i, w i*(x i a-ma)*(x i b-mb)) +
+    (∑ i, w i*ma*mb) = ∑ i, w i*x i a*x i b
   rw [← Finset.sum_add_distrib]
   calc
-    _ = ∑ i, (w i * (x i a)^2 - 2 * (w i * x i a) * mu + 2 * w i * mu^2) := by
+    _ = ∑ i, (w i*x i a*x i b-(w i*x i a)*mb-(w i*x i b)*ma+
+        2*w i*ma*mb) := by
       apply Finset.sum_congr rfl
       intro i _
       ring
     _ = _ := by
       simp only [Finset.sum_add_distrib,Finset.sum_sub_distrib,
         ← Finset.sum_mul,← Finset.mul_sum]
-      rw [← hm]
+      rw [← ha,← hb]
       ring
+
+theorem momentModeTrace_eq_gram {s p : Nat} (w : Fin s → Rat)
+    (x : Fin s → Fin p → Rat) :
+    momentModeTrace w x = ∑ a, momentModeGram w x a a := by
+  simp only [momentModeTrace,momentModeGram,momentModeCross,pow_two,mul_assoc]
+
+/-- Centering occupied rows before zero extension partitions weighted
+    energy into the residual and mean components. -/
+theorem momentWeightedCenter_trace_split {s p : Nat} (w : Fin s → Rat)
+    (x : Fin s → Fin p → Rat) (hw : ∀ i, 0 ≤ w i) :
+    momentModeTrace w (fun i a => x i a - momentWeightedMean w x a) +
+      momentModeTrace w (fun _ a => momentWeightedMean w x a) =
+      momentModeTrace w x := by
+  simp only [momentModeTrace_eq_gram,← Finset.sum_add_distrib]
+  exact Finset.sum_congr rfl (fun a _ => momentWeightedCenter_gram_split w x hw a a)
 
 /-- Splitting the mean component again gives a nested covariance
     decomposition. Each subgroup contributes its occupied mass,
@@ -355,6 +369,33 @@ def momentNestedOuterGram {g s p : Nat} (w : Fin g → Fin s → Rat)
   let mass (k : Fin g) := ∑ i, w k i
   let mu (k : Fin g) := momentWeightedMean (w k) (x k)
   momentModeGram mass (fun _ a => momentWeightedMean mass mu a)
+
+/-- Between-leaf scatter can be computed from the pooled leaf mean
+    products and the outer mean product, without materializing repeated
+    centered mean rows. -/
+theorem momentNestedBetweenGram_eq_sub {g s p : Nat}
+    (w : Fin g → Fin s → Rat) (x : Fin g → Fin s → Fin p → Rat)
+    (hw : ∀ k i, 0 ≤ w k i) (a b : Fin p) :
+    momentNestedBetweenGram w x a b =
+      (∑ k, momentModeGram (w k)
+        (fun _ j => momentWeightedMean (w k) (x k) j) a b) -
+      momentNestedOuterGram w x a b := by
+  let mass (k : Fin g) := ∑ i, w k i
+  let mu (k : Fin g) := momentWeightedMean (w k) (x k)
+  have hmass (k : Fin g) : 0 ≤ mass k := Finset.sum_nonneg (fun i _ => hw k i)
+  have h := momentWeightedCenter_gram_split mass mu hmass a b
+  have hp : momentModeGram mass mu a b =
+      ∑ k, momentModeGram (w k) (fun _ j => mu k j) a b := by
+    unfold momentModeGram momentModeCross
+    apply Finset.sum_congr rfl
+    intro k _
+    simp only [mass,Finset.sum_mul]
+  unfold momentNestedBetweenGram momentNestedOuterGram
+  change momentModeGram mass (fun k j => mu k j - momentWeightedMean mass mu j) a b =
+    (∑ k, momentModeGram (w k) (fun _ j => mu k j) a b) -
+    momentModeGram mass (fun _ j => momentWeightedMean mass mu j) a b
+  rw [hp] at h
+  linarith only [h]
 
 /-- The three orthogonal modes share the input trace budget. Product
     indices flatten the within-leaf observations without changing their
