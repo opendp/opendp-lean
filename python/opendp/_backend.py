@@ -1506,11 +1506,12 @@ def _moment_request_args(request):
         args = _aligned_moment_request(**request)
     elif keys == {"lag"}:
         args = (5, _encode(_Code.NAT_LIST, list(request["lag"])))
-    elif keys == {"centered"}:
+    elif keys in ({"centered"}, {"centered", "off_scale"}):
         fields = request["centered"]
         if isinstance(fields, int):
             fields = [fields]
-        args = (4, _encode(_Code.NAT_LIST, list(fields)))
+        ids = _encode(_Code.NAT_LIST, list(fields))
+        args = (6, ids, _encode(_Code.F64_ARRAY, [request["off_scale"]])) if "off_scale" in request else (4, ids)
     elif keys in ({"fields", "modes", "partition"}, {"fields", "modes", "partition", "selected"}):
         args = _scatter_moment_request(**request)
     else:
@@ -1530,7 +1531,9 @@ def make_moments(input_domain, input_metric=None, *, requests):
     aligned product sums (groups), or jointly factored scatter modes.
     Calendar domains additionally support {"centered": field_indices},
     yielding occupied within and between Gram matrices on concatenated
-    fields in row-major order. A single field index is also accepted. Ordinary requests on calendars use the zero-padded slot-major
+    fields in row-major order. An optional off_scale selects upper-triangular
+    encoding with that positive scale on off-diagonals (square at most two).
+    A single field index is also accepted. Ordinary calendar requests use the zero-padded slot-major
     field indices, without a separate packing transformation.
     A request {"lag": (left_field, right_field, positive_lag)} computes
     one cross-product matrix over aligned slots (earlier field first).
