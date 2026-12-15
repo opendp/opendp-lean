@@ -381,7 +381,7 @@ theorem concurrent_fixedDP (child : I → Protocol X Q A) (x y : X)
     (hv : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
     (hD : (scalarMixtureTotal slots).2 < 1)
     (hfit : ∀ b i, admit b i = true → (cost i).1 ≤ b.1 ∧ (cost i).2 ≤ b.2)
-    (hcost : ∀ i, (child i).StrongMixture x y (cost i).2
+    (hcost : ∀ i, CanAdmit (fixedSlotCharge admit) i → (child i).StrongMixture x y (cost i).2
       (PureRatioBound (ENNReal.ofReal (Real.exp ((cost i).1 : ℝ))))) :
     (concurrentProtocol child (fixedSlotCharge admit) slots).StrongMixture x y
       (scalarMixtureTotal slots).2
@@ -392,7 +392,7 @@ theorem concurrent_fixedDP (child : I → Protocol X Q A) (x y : X)
     (fun r => ENNReal.ofReal (Real.exp ((scalarMixtureTotal r).1 : ℝ)))
     (fun i => (cost i).2) (fun r => 1-slack (scalarMixtureTotal r).2)
     (fixedSlotCharge admit) slots valid _ (scalarMixtureTotal_valid slots hv).2.1 hD
-    hv le_rfl (fun _ _ => tsub_le_self) ?_ ?_ (fun i _ => hcost i)
+    hv le_rfl (fun _ _ => tsub_le_self) ?_ ?_ hcost
   · intro r hr
     rw [← ENNReal.ofReal_one]
     exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr
@@ -400,7 +400,7 @@ theorem concurrent_fixedDP (child : I → Protocol X Q A) (x y : X)
   · intro r i next hr h
     have hn := fixedScalarCharge_sound admit cost r next i hr hfit h
     exact ⟨hn.1,scalarCharge_weight_le (scalarMixtureTotal r) (cost i) (scalarMixtureTotal next)
-      ⟨(hcost i).1,(hcost i).2.1.le⟩ (scalarMixtureTotal_valid next hn.1).2 hn.2.2,
+      ⟨(hcost i ⟨r,next,h⟩).1,(hcost i ⟨r,next,h⟩).2.1.le⟩ (scalarMixtureTotal_valid next hn.1).2 hn.2.2,
       by
         simpa only [mul_one] using
           (scalarCharge_exp_le (scalarMixtureTotal r) (cost i) (scalarMixtureTotal next) 1 zero_le_one hn.2.1)⟩

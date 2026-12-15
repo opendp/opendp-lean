@@ -1656,7 +1656,7 @@ def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets deltas : Value) (con
   if ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1 then
     let cost := if concentrated != 0 then PrivacyGuarantee.approxZCDPScalarCost else PrivacyGuarantee.approxDPCost
     let report := if concentrated != 0 then fixedApproxZCDPMap covers slots else fixedApproxDPMap covers slots
-    return packBudgetComposition s dIn slots (fixedSlotCharge fun b g => scalarSlotAllows b (cost g)) report
+    return packBudgetComposition s dIn slots (fixedSlotCharge fun b g => fixedScalarSlotAllows b (cost g)) report
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- Fixed allocations at one public Rényi order. -/
