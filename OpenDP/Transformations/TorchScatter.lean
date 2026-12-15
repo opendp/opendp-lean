@@ -135,18 +135,7 @@ theorem torchWithinGram_bounds {A : Type} {p : Nat} (row : A → Fin p → Float
   have hcoord (x : A) (hx : x ∈ xs) (i : Fin p) :=
     torchCenteredCoordinate_bounds row xs x hx i n C hC hs hn
       (fun y hy => hb y hy i) hsmall' hlimit' hsub
-  have hprodValid : prod.Valid := by
-    -- Public multiplication bounds preserve nonnegativity even for
-    -- an empty occupied list, where no row certificate is available.
-    simp only [MomentBounds.mul?] at hp
-    split at hp
-    next _ =>
-      cases hp
-      obtain ⟨hi,hr,he⟩ := hc
-      have hu : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
-      have ht : 0 ≤ momentUnderflow := by unfold momentUnderflow; positivity
-      exact ⟨by positivity,by positivity,by positivity⟩
-    next _ => contradiction
+  have hprodValid := c.mul_valid c prod hc hc hp
   have hrow (x : A) (hx : x ∈ xs) : |f x a*f x b| ≤ prod.ideal ∧
       ∃ q : Rat, decodeFloat (z x a*z x b) = some q ∧
         |q| ≤ prod.rounded ∧ |q-f x a*f x b| ≤ prod.error := by
@@ -458,6 +447,153 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
                 fun xs hx => hrow xs hx i⟩) (C^2) (2*C^2) hnorm hdiam compute hcompute)
         else none
     else none
+  else none
+
+/-- A positive calendar lag is one rectangular tensor contraction,
+    with exactly the public number of possible aligned pairs. The
+    geometry uses field radii rather than expanded polynomial terms. -/
+def certifyCalendarLag? (d : MomentCalendarDomain)
+    (left right : Fin d.row.fields.size) (lag : Nat)
+    (zero : Array FloatArray) (hz : Domain.member d.row zero) :
+    Option (CertifiedUnitBlock d) := do
+  let p := (d.row.fields[left.val]'left.isLt).width
+  let q := (d.row.fields[right.val]'right.isLt).width
+  let L := (d.row.fields[left.val]'left.isLt).radius
+  let R := (d.row.fields[right.val]'right.isLt).radius
+  let n := d.slots-lag
+  let pairs (xs : List (Nat × Array FloatArray)) :=
+    (List.range n).map fun i =>
+      (momentCalendarSlot zero xs i,momentCalendarSlot zero xs (i+lag))
+  let l (x : Array FloatArray × Array FloatArray) (a : Fin p) :=
+    momentRowCoordinate (momentField x.1 left.val) a.val
+  let r (x : Array FloatArray × Array FloatArray) (b : Fin q) :=
+    momentRowCoordinate (momentField x.2 right.val) b.val
+  let f (x : Array FloatArray × Array FloatArray) (a : Fin p) := (decodeFloat (l x a)).getD 0
+  let g (x : Array FloatArray × Array FloatArray) (b : Fin q) := (decodeFloat (r x b)).getD 0
+  let exactGram (xs : List (Nat × Array FloatArray)) (a : Fin p) (b : Fin q) :=
+    ((pairs xs).map fun x => f x a*g x b).sum
+  let ideal (xs : List (Nat × Array FloatArray)) (i : Fin (p*q)) :=
+    exactGram xs (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2
+  let gram (xs : List (Nat × Array FloatArray)) := torchCrossMoments l r (pairs xs)
+  let coord (xs : List (Nat × Array FloatArray)) (i : Fin (p*q)) :=
+    Tensor.get2 (gram xs) (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2
+  let C2 := ((n : Rat)*L*R)^2
+  if lag == 0 || lag ≥ d.slots then none else
+  if hLR : 0 ≤ L ∧ 0 ≤ R then do
+    match hp : (MomentBounds.exact L).mul? (MomentBounds.exact R) with
+    | none => none
+    | some prod =>
+      if h : momentReductionFactor n ≤ 1 ∧
+          momentCoordinateRange n prod ≤ momentMaxFinite then
+        have hmem (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs)
+            (x : Array FloatArray × Array FloatArray) (hm : x ∈ pairs xs) :
+            Domain.member d.row x.1 ∧ Domain.member d.row x.2 := by
+          obtain ⟨i,_,rfl⟩ := List.mem_map.mp hm
+          exact ⟨momentCalendarSlot_member d zero hz xs hx i,
+            momentCalendarSlot_member d zero hz xs hx (i+lag)⟩
+        have hL : (MomentBounds.exact L).Valid := ⟨hLR.1,hLR.1,le_rfl⟩
+        have hR : (MomentBounds.exact R).Valid := ⟨hLR.2,hLR.2,le_rfl⟩
+        let budget := prod.reduce n
+        have hrow (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs)
+            (i : Fin (p*q)) :
+            |ideal xs i| ≤ budget.ideal ∧
+              ∃ t : Rat, decodeFloat (coord xs i) = some t ∧
+                |t| ≤ budget.rounded ∧ |t-ideal xs i| ≤ budget.error := by
+          let a := (finProdFinEquiv.symm i).1
+          let b := (finProdFinEquiv.symm i).2
+          have hm (x : Array FloatArray × Array FloatArray) (hxm : x ∈ pairs xs) :=
+            hmem xs hx x hxm
+          have hprod (x : Array FloatArray × Array FloatArray) (hxm : x ∈ pairs xs) :
+              |f x a*g x b| ≤ prod.ideal ∧
+                ∃ t : Rat, decodeFloat (l x a*r x b) = some t ∧
+                  |t| ≤ prod.rounded ∧ |t-f x a*g x b| ≤ prod.error := by
+            have hl := momentRow_decode (d.row.fields[left.val]'left.isLt)
+              (momentField x.1 left.val) ((hm x hxm).1.2 left) a
+            have hr := momentRow_decode (d.row.fields[right.val]'right.isLt)
+              (momentField x.2 right.val) ((hm x hxm).2.2 right) b
+            exact ((MomentBounds.exact L).mul_sound (MomentBounds.exact R) prod hL hR hp
+              (l x a) (r x b) (f x a) (g x b) (f x a) (g x b)
+              hl.1 hr.1 hl.2 hr.2 hl.2 hr.2 (by simp [MomentBounds.exact])
+              (by simp [MomentBounds.exact])).2
+          have hs : (pairs xs).length ≤ n := by simp [pairs]
+          have cert := prod.reduce_sound n
+            ((MomentBounds.exact L).mul_valid (MomentBounds.exact R) prod hL hR hp)
+            (pairs xs) hs (fun x => l x a*r x b) (fun x => f x a*g x b) hprod h.1 h.2
+          change |exactGram xs a b| ≤ budget.ideal ∧
+            ∃ t : Rat, decodeFloat (Tensor.get2 (gram xs) a b) = some t ∧
+              |t| ≤ budget.rounded ∧ |t-exactGram xs a b| ≤ budget.error
+          rw [show Tensor.get2 (gram xs) a b =
+            nativeMomentCoordinate (fun x => l x a*r x b) (pairs xs) from
+              torchCrossMoments_get l r (pairs xs) a b]
+          exact cert.2
+        have hnorm (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
+            (List.ofFn (fun i => (ideal xs i)^2)).sum ≤ C2 := by
+          let w (_ : Fin (pairs xs).length) : Rat := 1
+          let F (i : Fin (pairs xs).length) := f (pairs xs)[i.val]
+          let G (i : Fin (pairs xs).length) := g (pairs xs)[i.val]
+          have hleft : momentModeTrace w F ≤ (n : Rat)*L^2 := by
+            unfold momentModeTrace
+            rw [Finset.sum_comm]
+            calc
+              _ ≤ ∑ _ : Fin (pairs xs).length, L^2 := by
+                apply Finset.sum_le_sum
+                intro i _
+                have hm := hmem xs hx (pairs xs)[i.val] (List.getElem_mem i.isLt)
+                have he := (hm.1.2 left).2.2.2.1
+                rw [List.sum_ofFn] at he
+                simpa [w,F,f,l,momentRowRat] using he
+              _ = _ := by simp [pairs]
+          have hright : momentModeTrace w G ≤ (n : Rat)*R^2 := by
+            unfold momentModeTrace
+            rw [Finset.sum_comm]
+            calc
+              _ ≤ ∑ _ : Fin (pairs xs).length, R^2 := by
+                apply Finset.sum_le_sum
+                intro i _
+                have hm := hmem xs hx (pairs xs)[i.val] (List.getElem_mem i.isLt)
+                have he := (hm.2.2 right).2.2.2.1
+                rw [List.sum_ofFn] at he
+                simpa [w,G,g,r,momentRowRat] using he
+              _ = _ := by simp [pairs]
+          have he (a : Fin p) (b : Fin q) :
+              exactGram xs a b = momentModeCross w F G a b := by
+            unfold exactGram momentModeCross
+            rw [momentListMap_sum]
+            simp [w,F,G]
+          change (List.ofFn (fun i : Fin (p*q) =>
+            (exactGram xs (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2)^2)).sum ≤ C2
+          rw [momentProduct_sum (fun a b => (exactGram xs a b)^2)]
+          simp only [he]
+          exact (momentModeCross_energy_le w F G (fun _ => by decide)).trans
+            ((mul_le_mul hleft hright (momentModeTrace_nonneg w G (fun _ => by decide))
+              (mul_nonneg (Nat.cast_nonneg _) (sq_nonneg _))).trans (by dsimp [C2]; ring_nf; rfl))
+        have hdiam (xs ys : List (Nat × Array FloatArray))
+            (hx : Domain.member d xs) (hy : Domain.member d ys) :
+            (List.ofFn (fun i => (ideal xs i-ideal ys i)^2)).sum ≤ 4*C2 := by
+          have h1 := hnorm xs hx
+          have h2 := hnorm ys hy
+          rw [List.sum_ofFn] at h1 h2 ⊢
+          calc
+            _ ≤ ∑ i : Fin (p*q), (2*(ideal xs i)^2+2*(ideal ys i)^2) := by
+              apply Finset.sum_le_sum
+              intro i _
+              nlinarith only [sq_nonneg (ideal xs i+ideal ys i)]
+            _ ≤ 4*C2 := by
+              rw [Finset.sum_add_distrib,← Finset.mul_sum,← Finset.mul_sum]
+              linarith only [h1,h2]
+        let compute (xs : List (List (Nat × Array FloatArray))) :=
+          torchMoments (fun t (i : Fin (p*q)) =>
+            Tensor.get2 t (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2) (xs.map gram)
+        have hcompute (xs : List (List (Nat × Array FloatArray))) :
+            compute xs = nativeMoments coord xs := by
+          unfold compute
+          rw [torchMoments_eq]
+          unfold nativeMoments nativeMomentCoordinate
+          simp only [List.foldl_map,coord]
+        some (CertifiedUnitBlock.ofFn
+          (fun i => ⟨fun xs => coord xs i,fun xs => ideal xs i,budget,
+            fun xs hx => hrow xs hx i⟩) C2 (4*C2) hnorm hdiam compute hcompute)
+      else none
   else none
 
 end OpenDP
