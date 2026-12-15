@@ -40,3 +40,7 @@ public import OpenDP.Transformations.MomentTrace
 
 
 public import OpenDP.Transformations.MomentScatter
+
+public import OpenDP.Transformations.MomentCalendar
+
+public import OpenDP.Transformations.MomentGrouping

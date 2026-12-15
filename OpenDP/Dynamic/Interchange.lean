@@ -357,11 +357,27 @@ def ffiDomainMoments (widths radii nonnegative : Value) (n : UInt64) (fixed : UI
     else none
   return ⟨.momentRows,momentDatasetDomain ⟨fields.toArray⟩ n.toNat (fixed == 1)⟩
 
+/-- Reuse the public row descriptor, changing only the carrier geometry. -/
+@[export odp_lean_domain_moment_calendar]
+def ffiDomainMomentCalendar (domain : PackedDomain) (slots : UInt64) : Option PackedDomain := do
+  match domain with
+  | ⟨.momentRows,d⟩ =>
+    return ⟨.momentCalendar,⟨⟨⟨d.vector.elementDomain,slots.toNat⟩,d.vector.size⟩,d.maxRows⟩⟩
+  | _ => none
+
+@[export odp_lean_space_moment_calendar_slots]
+def ffiSpaceMomentCalendarSlots (s : PackedSpace) : Option Value :=
+  match s with
+  | ⟨⟨.momentCalendar,_⟩,d,_,_⟩ => some (.mk .nat d.vector.elementDomain.slots)
+  | _ => none
+
 @[export odp_lean_space_moment_widths]
 def ffiSpaceMomentWidths (s : PackedSpace) : Option Value :=
   match s with
   | ⟨⟨.momentRows,_⟩,d,_,_⟩ =>
     some (.mk .natList (d.vector.elementDomain.fields.toList.map (·.width)))
+  | ⟨⟨.momentCalendar,_⟩,d,_,_⟩ =>
+    some (.mk .natList (d.vector.elementDomain.row.fields.toList.map (·.width)))
   | _ => none
 
 @[export odp_lean_space_moment_radii]
@@ -369,6 +385,8 @@ def ffiSpaceMomentRadii (s : PackedSpace) : Option Value :=
   match s with
   | ⟨⟨.momentRows,_⟩,d,_,_⟩ =>
     some (.list (d.vector.elementDomain.fields.map fun f => .mk .radius f.radius))
+  | ⟨⟨.momentCalendar,_⟩,d,_,_⟩ =>
+    some (.list (d.vector.elementDomain.row.fields.map fun f => .mk .radius f.radius))
   | _ => none
 
 @[export odp_lean_space_moment_nonnegative]
@@ -377,12 +395,16 @@ def ffiSpaceMomentNonnegative (s : PackedSpace) : Option Value :=
   | ⟨⟨.momentRows,_⟩,d,_,_⟩ =>
     some (.mk .natList (d.vector.elementDomain.fields.toList.map
       (fun f => if f.nonnegative then 1 else 0)))
+  | ⟨⟨.momentCalendar,_⟩,d,_,_⟩ =>
+    some (.mk .natList (d.vector.elementDomain.row.fields.toList.map
+      (fun f => if f.nonnegative then 1 else 0)))
   | _ => none
 
 @[export odp_lean_space_moment_max_rows]
 def ffiSpaceMomentMaxRows (s : PackedSpace) : Option Value :=
   match s with
   | ⟨⟨.momentRows,_⟩,d,_,_⟩ => some (.mk .nat d.maxRows)
+  | ⟨⟨.momentCalendar,_⟩,d,_,_⟩ => some (.mk .nat d.maxRows)
   | _ => none
 
 /-- Row-major bulk input with explicit field widths. Shape conversion is
@@ -410,5 +432,25 @@ def ffiMomentRows (widths data : Value) (n : UInt64) : Option Value := do
 def ffiAsMomentRows (v : Value) : Option Value := do
   let rows ← v.as .momentRows
   return .list (rows.toArray.map fun row => .list (row.map fun field => .mk .f64Array field))
+
+/-- Unit lengths and integer timestamps delimit the existing bulk row carrier. -/
+@[export odp_lean_value_moment_calendar]
+def ffiMomentCalendar (lengths times rows : Value) : Option Value := do
+  let ls ← lengths.as .natList
+  let ts ← times.as .natList
+  let rs ← rows.as .momentRows
+  if ls.sum != ts.length || ts.length != rs.length then none else
+  let mut rest := ts.zip rs
+  let mut units := #[]
+  for len in ls do
+    units := units.push (rest.take len)
+    rest := rest.drop len
+  return .mk .momentCalendar units.toList
+
+@[export odp_lean_value_as_moment_calendar]
+def ffiAsMomentCalendar (v : Value) : Option Value := do
+  let units ← v.as .momentCalendar
+  return .list (units.toArray.map fun unit => .list (unit.toArray.map fun (time,row) =>
+    .product (.mk .nat time) (.list (row.map fun field => .mk .f64Array field))))
 
 end OpenDP.Dynamic

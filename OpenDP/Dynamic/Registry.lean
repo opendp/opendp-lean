@@ -3,6 +3,7 @@ module
 public import OpenDP.Metrics
 public import OpenDP.Accounting
 public import OpenDP.Transformations.MomentBlocks
+public import OpenDP.Transformations.MomentCalendar
 
 @[expose] public section
 
@@ -98,6 +99,7 @@ inductive Code where
   | hostQueryable
   | hostMetric
   | momentRows
+  | momentCalendar
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -121,6 +123,7 @@ abbrev Code.denote : Code → Type
   | .hostQueryable => HostObject → IO (Option HostObject)
   | .hostMetric => HostMetric
   | .momentRows => List (Array FloatArray)
+  | .momentCalendar => List (List (Nat × Array FloatArray))
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -144,6 +147,7 @@ def Code.tag : Code → UInt64
   | .hostQueryable => 21
   | .hostMetric => 22
   | .momentRows => 24
+  | .momentCalendar => 25
 
 /-- Domain and metric type identities are independent. -/
 inductive DomainKey where
@@ -167,6 +171,7 @@ inductive DomainKey where
   | intFloat32Map
   | host
   | momentRows
+  | momentCalendar
   deriving DecidableEq
 
 /-- Public numerical distance dtypes, independent of metric geometry. -/
@@ -382,6 +387,9 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
           (FloatDomain.memberDecidable Float32.isNaN d.valueDomain) xs) (fun _ => {})
 
   | .momentRows => registerDomain (MomentDatasetDomain MomentFieldDomain) .momentRows rfl
+      (fun d xs => d.memberDecidable d.vector.elementDomain.memberDecidable xs)
+      (fun d => {size := d.vector.size})
+  | .momentCalendar => registerDomain (MomentDatasetDomain MomentCalendarDomain) .momentCalendar rfl
       (fun d xs => d.memberDecidable d.vector.elementDomain.memberDecidable xs)
       (fun d => {size := d.vector.size})
 

@@ -1424,3 +1424,16 @@ except dp.OpenDPException:
     pass
 else:
     raise AssertionError("invalid certificate accepted in joint workload")
+
+# Variable-occupancy units compose with the same native workload compiler.
+calendar = dp.moment_calendar_domain([(1, 1.)], slots=3, max_rows=2)
+units = [[(0, [[1.]]), (0, [[-1.]]), (1, [[.5]]), (2, [[1.]])], []]
+assert calendar.member(units)
+assert not calendar.member([[(3, [[1.]])]])
+pack = (calendar, dp.symmetric_distance()) >> dp.t.then_calendar_pack()
+assert pack.input_domain == calendar
+assert pack(units) == [[[0.], [.5], [1.]], [[0.], [0.], [0.]]]
+assert pack.map(1) == 1
+lag = pack >> dp.t.then_moments(requests=[{"groups": [(1, [(1., (0, 1)), (1., (1, 2))])]}])
+assert lag(units) == [.5]
+assert lag.map(1) < Fraction(201, 100)
