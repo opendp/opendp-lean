@@ -1,5 +1,5 @@
 import JointPrefix
-import OpenDP.Measurements.Independent
+import OpenDP.Measurements.StaircaseContinuous
 import OpenDP.Samplers.StaircaseContinuousL1
 import OpenDP.Samplers.JointDensity
 import Mathlib.Data.Finset.Sort
@@ -1616,7 +1616,7 @@ theorem simplex_list_observation_measurable {n : Nat} (f : Fin n → (Fin n → 
       have heq : {u : Fin n → ℝ | List.ofFn (fun i => f i u) = List.ofFn z} =
           ⋂ i : Fin n, {u | f i u = z i} := by
         ext u
-        simp only [Set.mem_setOf_eq,Set.mem_iInter]
+        simp only [Set.mem_ofPred_eq,Set.mem_iInter]
         constructor
         · intro h i
           exact congrFun (List.ofFn_injective h) i
@@ -1624,11 +1624,19 @@ theorem simplex_list_observation_measurable {n : Nat} (f : Fin n → (Fin n → 
           exact congrArg List.ofFn (funext h)
       rw [heq]
       exact MeasurableSet.iInter (fun i => (hf i) (measurableSet_singleton (z i)))
+    have heq : (fun u : Fin n → ℝ =>
+        if List.ofFn (fun i => f i u) = zs then (1 : ℝ≥0∞) else 0) =
+          {u : Fin n → ℝ | List.ofFn (fun i => f i u) = zs}.indicator (fun _ => 1) := by
+      funext u
+      by_cases hu : List.ofFn (fun i => f i u) = zs
+      · rw [ite_eq_left hu,Set.indicator_of_mem hu]
+      · rw [ite_eq_right hu,Set.indicator_of_notMem hu]
+    rw [heq]
     exact measurable_const.indicator hset
   · have he : (fun u : Fin n → ℝ =>
         if List.ofFn (fun i => f i u) = zs then (1 : ℝ≥0∞) else 0) = fun _ => 0 := by
       funext u
-      apply if_neg
+      apply ite_eq_right
       intro h
       exact hz (by rw [← h,List.length_ofFn])
     rw [he]
@@ -1691,7 +1699,142 @@ theorem simplex_postprocess_point {A B : Type} (p q : Sampler A) (f : A → B)
   rw [law_bind,law_bind,← ENNReal.tsum_mul_left]
   apply tsum_le_tsum
   intro a
+  change p.law a * (pure (f a)).law z ≤ c*(q.law a * (pure (f a)).law z)
   rw [← mul_assoc]
   exact mul_le_mul' (h a) le_rfl
 
 end OpenDP.Compact.Sampler
+
+namespace OpenDP
+
+open Compact.Sampler
+open MeasureTheory
+
+/-- Retain the full dimension even when some locations are exceptional.
+    The corresponding latent coordinates are discarded after sampling. -/
+def simplexLocation [FloatCarrier A] (a : A) : Rat :=
+  (decodeLocation a).getD 0
+
+def simplexOverride [FloatCarrier A] (a : A) :
+    Option (Model (FloatCarrier.format (A := A)).val) :=
+  match decodeLocation a with
+  | some _ => none
+  | none => some (FloatCarrier.encode a)
+
+def simplexRestore {fmt : ReleaseFormat} (mask : List (Option (Model fmt.val)))
+    (zs : List (Model fmt.val)) : List (Model fmt.val) :=
+  mask.zipWith (fun m z => m.getD z) zs
+
+def floatSimplexBall [FloatCarrier A] (R : Rat) (xs : List A) :
+    Sampler (List (Model (FloatCarrier.format (A := A)).val)) :=
+  if xs.isEmpty then Sampler.pure [] else
+    Sampler.map (simplexRestore (xs.map simplexOverride))
+      (simplexBallReleaseFast (FloatCarrier.format (A := A)) R (xs.map simplexLocation))
+
+theorem simplex_compatible_coordinate [FloatCarrier A] (a b : A)
+    (hc : (floatCoordinateRadius a b).isSome = true) :
+    simplexOverride a = simplexOverride b ∧
+      |simplexLocation a-simplexLocation b| = floatCoordinateCost a b := by
+  rw [floatCoordinateRadius_eq] at hc
+  unfold simplexOverride simplexLocation floatCoordinateCost
+  rw [floatCoordinateRadius_eq]
+  cases ha : decodeLocation a <;> cases hb : decodeLocation b
+  · simp only [ha,hb] at hc
+    split at hc
+    next he => simp [he]
+    next => contradiction
+  · simp at hc
+  · simp [ha,hb] at hc
+  · simp [ha,hb]
+
+theorem floatSimplexBall_normalized [FloatCarrier A] (R : Rat) (hR : 0 < R)
+    (xs : List A) : (floatSimplexBall R xs).Normalized := by
+  cases xs with
+  | nil => simpa [floatSimplexBall] using Sampler.pure_normalized ([] : List (Model (FloatCarrier.format (A := A)).val))
+  | cons a as =>
+    let x : Fin (as.length+1) → A := fun i => (a::as).get (Fin.cast (by simp) i)
+    have hx : List.ofFn x = a::as := by
+      apply List.ext_get
+      · simp
+      · intro i hi hi'
+        simp [x]
+    have h := simplexBallReleaseFast_normalized (FloatCarrier.format (A := A)) R hR.ne'
+      (fun i => simplexLocation (x i))
+    have hm : List.ofFn (fun i => simplexLocation (x i)) = (a::as).map simplexLocation := by
+      rw [← hx,List.map_ofFn]
+    rw [hm] at h
+    simp only [floatSimplexBall,List.isEmpty_cons,Bool.false_eq_true,ite_false]
+    exact Sampler.map_normalized _ _ h
+
+theorem floatSimplexBall_point_fin [FloatCarrier A] {n : Nat} (R S : Rat)
+    (hR : 0 < R) (hS : 0 < S) (x y : Fin (n+1) → A)
+    (hc : ∀ i, (floatCoordinateRadius (x i) (y i)).isSome = true)
+    (hb : ∑ i, floatCoordinateCost (x i) (y i) ≤ S-R)
+    (zs : List (Model (FloatCarrier.format (A := A)).val)) :
+    (floatSimplexBall R (List.ofFn x)).law zs ≤
+      (ENNReal.ofReal ((S : ℝ)/(R : ℝ)))^(n+1) *
+        (floatSimplexBall S (List.ofFn y)).law zs := by
+  have hm : (List.ofFn x).map simplexOverride = (List.ofFn y).map simplexOverride := by
+    rw [List.map_ofFn,List.map_ofFn]
+    congr 1
+    funext i
+    exact (simplex_compatible_coordinate _ _ (hc i)).1
+  have hcost : ∑ i, |((simplexLocation (x i)) : ℝ)-((simplexLocation (y i)) : ℝ)| ≤
+      (S : ℝ)-(R : ℝ) := by
+    have h (i : Fin (n+1)) : |((simplexLocation (x i)) : ℝ)-((simplexLocation (y i)) : ℝ)| =
+        (floatCoordinateCost (x i) (y i) : ℝ) := by
+      exact_mod_cast (simplex_compatible_coordinate _ _ (hc i)).2
+    simp_rw [h]
+    exact_mod_cast hb
+  have hx : (List.ofFn x).isEmpty = false := by rw [List.ofFn_succ]; rfl
+  have hy : (List.ofFn y).isEmpty = false := by rw [List.ofFn_succ]; rfl
+  simp only [floatSimplexBall,hx,hy,Bool.false_eq_true,ite_false,hm,List.map_ofFn]
+  apply simplex_postprocess_point
+  intro z
+  exact simplexBallReleaseFast_point _ R S hR hS _ _ hcost z
+
+/-- Candidate production kernel. All radius weights and privacy accounting
+    are shared with the L-infinity mechanism. -/
+def continuousL1StaircaseRadial [FloatCarrier A] (delta r rd en ed : Nat)
+    (hd : 0 < delta) (he : 0 < en) (hed : 0 < ed) (xs : List A) :
+    Sampler (List (Model (FloatCarrier.format (A := A)).val)) :=
+  if xs.isEmpty then Sampler.pure [] else
+    (Sampler.radiusIndex xs.length ((xs.length+1)*r) ((xs.length+1)*delta)
+      en ed (by positivity) he hed).bind fun k =>
+        floatSimplexBall (continuousStaircaseRadius delta r rd k) xs
+
+theorem continuousL1StaircaseRadial_normalized [FloatCarrier A] (delta r rd en ed : Nat)
+    (hd : 0 < delta) (hr : 0 < r) (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed)
+    (xs : List A) : (continuousL1StaircaseRadial delta r rd en ed hd he hed xs).Normalized := by
+  unfold continuousL1StaircaseRadial
+  split
+  · exact Sampler.pure_normalized _
+  · apply Sampler.normalized_bind
+    · exact Sampler.radiusIndex_normalized _ _ _ _ _ (by positivity) (by positivity) he hed
+    · intro k
+      exact floatSimplexBall_normalized _ (continuousStaircaseRadius_pos delta r rd k hr hrd) xs
+
+theorem continuousL1StaircaseRadial_point_fin [FloatCarrier A] {n : Nat}
+    (delta r rd en ed g : Nat) (hd : 0 < delta) (hr : 0 < r)
+    (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed)
+    (x y : Fin (n+1) → A)
+    (hc : ∀ i, (floatCoordinateRadius (x i) (y i)).isSome = true)
+    (hb : ∑ i, floatCoordinateCost (x i) (y i) ≤ (delta : Rat)*g/rd)
+    (zs : List (Model (FloatCarrier.format (A := A)).val)) :
+    (continuousL1StaircaseRadial delta r rd en ed hd he hed (List.ofFn x)).law zs ≤
+      ENNReal.ofReal (Real.exp ((en : ℝ)*g/ed)) *
+        (continuousL1StaircaseRadial delta r rd en ed hd he hed (List.ofFn y)).law zs := by
+  have hx : (List.ofFn x).isEmpty = false := by rw [List.ofFn_succ]; rfl
+  have hy : (List.ofFn y).isEmpty = false := by rw [List.ofFn_succ]; rfl
+  simp only [continuousL1StaircaseRadial,hx,hy,Bool.false_eq_true,ite_false,List.length_ofFn]
+  apply continuousStaircaseMixture_point delta r rd en ed (n+1) g hd hr hrd he hed
+    (fun R => floatSimplexBall R (List.ofFn x))
+    (fun R => floatSimplexBall R (List.ofFn y)) zs
+  intro k
+  apply floatSimplexBall_point_fin _ _
+    (continuousStaircaseRadius_pos delta r rd k hr hrd)
+    (continuousStaircaseRadius_pos delta r rd (k+g) hr hrd) x y hc _ zs
+  rw [continuousStaircaseRadius_shift,add_sub_cancel_left]
+  exact hb
+
+end OpenDP
