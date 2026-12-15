@@ -158,7 +158,12 @@ jobs:
           key: ${{ steps.keys.outputs.native }}
 
       - name: Link native library and run integration tests
-        run: bash scripts/build-native.sh --skip-build
+        run: |
+          # Exercise NumPy scalar rounding without a runtime dependency.
+          python3 -m venv "$RUNNER_TEMP/opendp-test-python"
+          "$RUNNER_TEMP/opendp-test-python/bin/python" -m pip install numpy
+          "$RUNNER_TEMP/opendp-test-python/bin/python" -c 'import numpy'
+          PATH="$RUNNER_TEMP/opendp-test-python/bin:$PATH" bash scripts/build-native.sh --skip-build
 
       # Shared native/ABI checks still run on every push. Exercise R on
       # integration builds and development changes to its package or generator.
