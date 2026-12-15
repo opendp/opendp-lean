@@ -47,12 +47,16 @@ jobs:
           echo "proof-prefix=$prefix-proof-" >> "$GITHUB_OUTPUT"
 
           # Lake revalidates source and dependency hashes on every build.
-          # Keep module paths in the prefix so deleted/renamed modules cannot
-          # leave obsolete oleans accessible through the restored build tree.
-          layout="$(git ls-files -- OpenDP.lean OpenDP | grep -E '\.lean$' | LC_ALL=C sort | shasum -a 256 | cut -d ' ' -f 1)"
-          project="lean-project-v1-$BASE-${ImageOS:-unknown}-${ImageVersion:-unknown}-$LAKE_CONFIG-$layout"
-          echo "project=$project-$PROJECT_SOURCE" >> "$GITHUB_OUTPUT"
+          # Prefer the same layout, but reuse a different layout if it
+          # contains no removed modules (checked after restoring).
+          git ls-files -- OpenDP.lean OpenDP | grep -E '\.lean$' | LC_ALL=C sort > "$RUNNER_TEMP/project-layout"
+          layout="$(shasum -a 256 "$RUNNER_TEMP/project-layout" | cut -d ' ' -f 1)"
+          base="$BASE-${ImageOS:-unknown}-${ImageVersion:-unknown}-$LAKE_CONFIG"
+          project="lean-project-v2-$base"
+          echo "project=$project-$layout-$PROJECT_SOURCE" >> "$GITHUB_OUTPUT"
+          echo "project-layout-prefix=$project-$layout-" >> "$GITHUB_OUTPUT"
           echo "project-prefix=$project-" >> "$GITHUB_OUTPUT"
+          echo "legacy-layout-prefix=lean-project-v1-$base-$layout-" >> "$GITHUB_OUTPUT"
 
       - name: Restore dependency artifacts
         id: cache
@@ -91,7 +95,26 @@ jobs:
           path: .lake/build
           key: ${{ steps.keys.outputs.project }}
           restore-keys: |
+            ${{ steps.keys.outputs.project-layout-prefix }}
+            ${{ steps.keys.outputs.legacy-layout-prefix }}
             ${{ steps.keys.outputs.project-prefix }}
+
+      - name: Validate cached module layout
+        env:
+          MATCHED: ${{ steps.project-cache.outputs.cache-matched-key }}
+          LEGACY_PREFIX: ${{ steps.keys.outputs.legacy-layout-prefix }}
+        run: |
+          manifest=.lake/build/project-layout
+          if [[ -d .lake/build && "$MATCHED" != "$LEGACY_PREFIX"* ]]; then
+            if [[ ! -f "$manifest" ]] ||
+               ! removed="$(LC_ALL=C comm --check-order -23 "$manifest" "$RUNNER_TEMP/project-layout")" ||
+               [[ -n "$removed" ]]; then
+              echo "Discarding project artifacts: cached modules may have been removed."
+              rm -rf .lake/build
+            fi
+          fi
+          mkdir -p .lake/build
+          cp "$RUNNER_TEMP/project-layout" "$manifest"
 
       - name: Check proofs, mechanism tests, and numerical axioms
         run: |
@@ -114,19 +137,19 @@ jobs:
           path: .lake/packages
           key: ${{ steps.keys.outputs.native }}
 
-      - name: Link native library and run integration tests
-        run: bash scripts/build-native.sh
-
-      - uses: r-lib/actions/setup-r@v2
-      - name: Run R framework integration tests
-        run: bash scripts/build-r.sh
-
       - name: Save project artifacts
         if: steps.project-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .lake/build
           key: ${{ steps.keys.outputs.project }}
+
+      - name: Link native library and run integration tests
+        run: bash scripts/build-native.sh
+
+      - uses: r-lib/actions/setup-r@v2
+      - name: Run R framework integration tests
+        run: bash scripts/build-r.sh
 
       - uses: actions/upload-artifact@v4
         with:
