@@ -608,6 +608,117 @@ theorem momentNestedListBetweenGram_eq {A : Type} {p : Nat} (f : A → Fin p →
   rw [houter,momentNestedModeRows_gram] at h
   linarith only [h]
 
+/-- Exact three-mode statistic of a ragged nested unit, in within-leaf,
+    between-leaf and outer-mean order. -/
+def momentNestedListGram {A : Type} {p : Nat} (f : A → Fin p → Rat)
+    (leaves : List (List A)) (k : Fin 3) (a b : Fin p) : Rat :=
+  if k.val = 0 then (leaves.map (fun xs => momentCenteredGramExact f xs false a b)).sum
+  else if k.val = 1 then
+    (leaves.map (fun xs => momentCenteredGramExact f xs true a b)).sum -
+      momentCenteredGramExact f leaves.flatten true a b
+  else momentCenteredGramExact f leaves.flatten true a b
+
+/-- Proof-only feature rows for the three PSD modes. -/
+def momentNestedListRows {A : Type} {p : Nat} (f : A → Fin p → Rat)
+    (leaves : List (List A)) (k : Fin 3) : List (Fin p → Rat) :=
+  if k.val = 0 then momentNestedModeRows f leaves false
+  else if k.val = 1 then
+    let xs := momentNestedModeRows f leaves true
+    xs.map (fun x a => x a - momentOccupiedMeanExact (fun z => z a) xs)
+  else leaves.flatten.map (fun _ a => momentOccupiedMeanExact (fun x => f x a) leaves.flatten)
+
+theorem momentNestedListGram_eq_rows {A : Type} {p : Nat}
+    (f : A → Fin p → Rat) (leaves : List (List A)) (k : Fin 3) (a b : Fin p) :
+    momentNestedListGram f leaves k a b =
+      ((momentNestedListRows f leaves k).map (fun z => z a*z b)).sum := by
+  unfold momentNestedListGram momentNestedListRows
+  split
+  · exact (momentNestedModeRows_gram f leaves false a b).symm
+  · split
+    · rw [momentNestedListBetweenGram_eq]
+      simp only [momentCenteredGramExact,Bool.false_eq_true,ite_false,List.map_map,Function.comp_def]
+    · simp only [momentCenteredGramExact,ite_true,List.map_map,Function.comp_def]
+
+/-- Each input row contributes its energy to exactly the three pooled
+    modes combined, including when a leaf is empty. -/
+theorem momentNestedListGram_split {A : Type} {p : Nat} (f : A → Fin p → Rat)
+    (leaves : List (List A)) (a b : Fin p) :
+    (∑ k : Fin 3, momentNestedListGram f leaves k a b) =
+      (leaves.flatten.map (fun x => f x a*f x b)).sum := by
+  have h (zs : List (List A)) :
+      (zs.map (fun xs => momentCenteredGramExact f xs false a b)).sum +
+      (zs.map (fun xs => momentCenteredGramExact f xs true a b)).sum =
+        (zs.flatten.map (fun x => f x a*f x b)).sum := by
+    induction zs with
+    | nil => simp
+    | cons xs zs ih =>
+      simp only [List.map_cons,List.sum_cons,List.flatten_cons,List.map_append,List.sum_append]
+      linarith only [ih,momentCenteredGramExact_split f xs a b]
+  rw [Fin.sum_univ_succ,Fin.sum_univ_two]
+  change (leaves.map (fun xs => momentCenteredGramExact f xs false a b)).sum +
+    ((leaves.map (fun xs => momentCenteredGramExact f xs true a b)).sum -
+      momentCenteredGramExact f leaves.flatten true a b +
+      momentCenteredGramExact f leaves.flatten true a b) = _
+  linarith only [h leaves]
+
+/-- Reuse ordinary Gram energy and inner-product certificates on the
+    conceptual rows; no rectangular padding is required. -/
+theorem momentNestedListGram_joint_energy_le {A : Type} {p : Nat}
+    (f : A → Fin p → Rat) (leaves : List (List A)) (C : Rat) (hC : 0 ≤ C)
+    (hx : (∑ a, (leaves.flatten.map (fun x => (f x a)^2)).sum) ≤ C) :
+    (∑ k : Fin 3, ∑ a, ∑ b, (momentNestedListGram f leaves k a b)^2) ≤ C^2 := by
+  let rows (k : Fin 3) := momentNestedListRows f leaves k
+  let w (k : Fin 3) (_ : Fin (rows k).length) : Rat := 1
+  let z (k : Fin 3) (i : Fin (rows k).length) (a : Fin p) := (rows k)[i.val] a
+  have hg (k : Fin 3) (a b : Fin p) :
+      momentNestedListGram f leaves k a b = momentModeGram (w k) (z k) a b := by
+    rw [momentNestedListGram_eq_rows,momentListMap_sum]
+    simp only [momentModeGram,momentModeCross,w,z,rows,one_mul]
+  let T (k : Fin 3) := momentModeTrace (w k) (z k)
+  have hn (k : Fin 3) : 0 ≤ T k := momentModeTrace_nonneg _ _ (fun _ => by decide)
+  have ht : (∑ k, T k) ≤ C := by
+    have hdiag (k : Fin 3) : T k = ∑ a, momentNestedListGram f leaves k a a := by
+      simp only [hg]
+      exact momentModeTrace_eq_gram _ _
+    simp only [hdiag]
+    rw [Finset.sum_comm]
+    simp only [momentNestedListGram_split,pow_two] at hx ⊢
+    exact hx
+  calc
+    _ ≤ ∑ k, (T k)^2 := by
+      apply Finset.sum_le_sum
+      intro k _
+      simp only [hg,T]
+      exact momentModeGram_energy_le _ _ (fun _ => by decide)
+    _ ≤ (∑ k, T k)^2 := Finset.sum_sq_le_sq_sum_of_nonneg (fun k _ => hn k)
+    _ ≤ C^2 := (sq_le_sq₀ (Finset.sum_nonneg (fun k _ => hn k)) hC).mpr ht
+
+theorem momentNestedListGram_joint_replacement_le {A : Type} {p : Nat}
+    (f : A → Fin p → Rat) (xs ys : List (List A)) (C : Rat) (hC : 0 ≤ C)
+    (hx : (∑ a, (xs.flatten.map (fun x => (f x a)^2)).sum) ≤ C)
+    (hy : (∑ a, (ys.flatten.map (fun x => (f x a)^2)).sum) ≤ C) :
+    (∑ k : Fin 3, ∑ a, ∑ b,
+      (momentNestedListGram f xs k a b-momentNestedListGram f ys k a b)^2) ≤ 2*C^2 := by
+  have hinner (k : Fin 3) : 0 ≤ ∑ a, ∑ b,
+      momentNestedListGram f xs k a b*momentNestedListGram f ys k a b := by
+    let x := momentNestedListRows f xs k
+    let y := momentNestedListRows f ys k
+    have h (zs : List (List A)) (a b : Fin p) :
+        momentNestedListGram f zs k a b =
+          momentModeGram (fun _ : Fin (momentNestedListRows f zs k).length => 1)
+            (fun i j => (momentNestedListRows f zs k)[i.val] j) a b := by
+      rw [momentNestedListGram_eq_rows,momentListMap_sum]
+      simp only [momentModeGram,momentModeCross,one_mul]
+    simp only [h]
+    exact momentModeGram_inner_nonneg (fun _ : Fin x.length => 1)
+      (fun _ : Fin y.length => 1) (fun i a => x[i.val] a) (fun i a => y[i.val] a)
+      (fun _ => by decide) (fun _ => by decide)
+  have hi := Finset.sum_nonneg (fun k (_ : k ∈ (Finset.univ : Finset (Fin 3))) => hinner k)
+  have h1 := momentNestedListGram_joint_energy_le f xs C hC hx
+  have h2 := momentNestedListGram_joint_energy_le f ys C hC hy
+  simp only [sub_sq,mul_assoc,Finset.sum_sub_distrib,Finset.sum_add_distrib,← Finset.mul_sum]
+  linarith only [h1,h2,hi]
+
 /-- The mean Gram changes by the outer product of the inserted row
     minus the rank-one within-scatter update. -/
 theorem momentCenteredGramExact_cons_between {A : Type} {p : Nat}
