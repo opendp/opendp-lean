@@ -1790,6 +1790,12 @@ assert active_views["cross"](out) == [0., 0., 1., 0.]
 assert active_views["diag"](out) == direct(data)
 assert active.map(1) < Fraction(201, 100)
 
+# A two-edge cut on three channels has half the full Gram energy.
+cut, cut_views = _compile_moment_views(active_domain, dp.symmetric_distance(),
+    consumers={"cross": [{**active_request, "selected": [(0, 1), (2, 0)]}]})
+assert cut_views["cross"](cut(data)) == [0., -1., 0., 0., 0., 0., 1., 0.]
+assert cut.map(1) < Fraction(213, 100)
+
 # A three-cell crossed layout: the two mean projections overlap on
 # slot zero and do not commute. This is a public layout within one
 # complete privacy unit, not a claim about edits across shared groups.

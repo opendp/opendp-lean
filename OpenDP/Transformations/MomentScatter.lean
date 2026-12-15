@@ -229,6 +229,48 @@ theorem momentChannelGram_replacement_le {s t m p : Nat}
   simp only [sub_sq,mul_assoc,Finset.sum_sub_distrib,Finset.sum_add_distrib,← Finset.mul_sum]
   linarith only [hinner,h1,h2]
 
+/-- A cut of the channel Gram is half the difference from the Gram
+    obtained by reversing the signs on one side of the cut. -/
+theorem momentChannelGram_cut_energy_le {s m p : Nat} (w : Fin s → Rat)
+    (z : Fin m → Fin s → Fin p → Rat) (side : Fin m → Bool)
+    (hw : ∀ i, 0 ≤ w i) (C : Rat) (hC : 0 ≤ C)
+    (ht : (∑ k, momentModeTrace w (z k)) ≤ C) :
+    (∑ k, ∑ l, ∑ a, ∑ b, if side k = side l then 0 else
+      (momentModeCross w (z k) (z l) a b)^2) ≤ C^2/2 := by
+  let sign (k : Fin m) : Rat := if side k then -1 else 1
+  let flip (k : Fin m) (i : Fin s) (a : Fin p) := sign k * z k i a
+  have hs (k : Fin m) : (sign k)^2 = 1 := by
+    unfold sign
+    split <;> norm_num
+  have htrace (k : Fin m) : momentModeTrace w (flip k) = momentModeTrace w (z k) := by
+    unfold momentModeTrace
+    apply Finset.sum_congr rfl
+    intro a _
+    apply Finset.sum_congr rfl
+    intro i _
+    unfold flip
+    rw [mul_pow,hs,one_mul]
+  have ht' : (∑ k, momentModeTrace w (flip k)) ≤ C := by
+    simp only [htrace]
+    exact ht
+  have h := momentChannelGram_replacement_le w w z flip hw hw C hC ht ht'
+  have hf (k l : Fin m) (a b : Fin p) :
+      momentModeCross w (flip k) (flip l) a b =
+        sign k * sign l * momentModeCross w (z k) (z l) a b := by
+    unfold momentModeCross flip
+    rw [Finset.mul_sum]
+    apply Finset.sum_congr rfl
+    intro i _
+    ring
+  have he (k l : Fin m) (a b : Fin p) :
+      (if side k = side l then 0 else (momentModeCross w (z k) (z l) a b)^2) =
+      (momentModeCross w (z k) (z l) a b -
+        momentModeCross w (flip k) (flip l) a b)^2/4 := by
+    rw [hf]
+    cases hk : side k <;> cases hl : side l <;> simp [sign,hk,hl] <;> ring
+  simp only [he,← Finset.sum_div]
+  linarith only [h]
+
 /-- Cross-products and scatter share the arithmetic mean of the left
     and right trace budgets. No separate radius is needed per mode. -/
 theorem momentModeCrossJoint_energy_le {m s p : Nat} (w : Fin m → Fin s → Rat)
@@ -998,35 +1040,42 @@ def momentCompactScatterTerms {I : Type} {p : Nat}
     (fun i j => if selected i j then [.scale (polynomial i j) off] else [])
     (List.ofFn (fun i : Fin p => i))).flatMap id
 
-theorem momentCompactScatterTerms_energy_le {I : Type} {p : Nat}
+theorem momentCompactScatterTerms_bound {I : Type} {p : Nat}
     (polynomial : Fin p → Fin p → MomentCoordinate I)
     (selected : Fin p → Fin p → Bool) (off : Float)
     (contrast : MomentCoordinate I → Rat) (s : Rat)
     (hs : s^2 ≤ 2)
     (hscale : ∀ t, contrast (.scale t off) = contrast t*s)
-    (hsym : ∀ i j, contrast (polynomial i j) = contrast (polynomial j i)) :
+    (f : Fin p → Fin p → Rat) (hn : ∀ i j, 0 ≤ f i j)
+    (hsym : ∀ i j, f i j = f j i)
+    (hselected : ∀ i j, selected i j = true → (contrast (polynomial i j))^2 ≤ f i j) :
     ((momentCompactScatterTerms polynomial selected off).map
-      (fun t => (contrast t)^2)).sum ≤ ∑ i, ∑ j, (contrast (polynomial i j))^2 := by
+      (fun t => (contrast t)^2)).sum ≤ ∑ i, ∑ j, f i j := by
   unfold momentCompactScatterTerms
   rw [momentFlatMap_sum]
   let energy (ts : List (MomentCoordinate I)) := (ts.map (fun t => (contrast t)^2)).sum
   have h := triangularEnergy_le
     (fun i => if selected i i then [polynomial i i] else [])
     (fun i j => if selected i j then [.scale (polynomial i j) off] else [])
-    energy (fun i j => (contrast (polynomial i j))^2)
-    (List.ofFn (fun i : Fin p => i))
-    (fun i j => by rw [hsym i j])
+    energy f
+    (List.ofFn (fun i : Fin p => i)) hsym
     (fun i => by
       unfold energy
-      split <;> simp [sq_nonneg])
+      split
+      next h =>
+        simpa using hselected i i h
+      next _ =>
+        simpa using hn i i)
     (fun i j => by
       unfold energy
       split
-      · simp only [List.map_cons,List.map_nil,List.sum_cons,List.sum_nil,add_zero,hscale,mul_pow]
-        have h := mul_le_mul_of_nonneg_left hs (sq_nonneg (contrast (polynomial i j)))
-        linarith only [h]
-      · simp only [List.map_nil,List.sum_nil]
-        positivity)
+      next h =>
+        simp only [List.map_cons,List.map_nil,List.sum_cons,List.sum_nil,add_zero,hscale,mul_pow]
+        have h' := mul_le_mul_of_nonneg_left hs (sq_nonneg (contrast (polynomial i j)))
+        linarith only [h',hselected i j h]
+      next _ =>
+        simp only [List.map_nil,List.sum_nil]
+        linarith only [hn i j])
   simpa only [energy,id_eq,List.map_ofFn,List.sum_ofFn,Function.comp_def] using h
 
 /-- Compile blocks of one shared-channel Gram. The ordered channel
@@ -1038,7 +1087,8 @@ def certifyChannelGram? (d : MomentFieldDomain) {m s n p : Nat}
     (scales : Fin (m*m) → Fin n → Fin n → Float)
     (w : Fin s → Rat) (u : Fin m → Fin s → Fin n → Rat)
     (c : Rat) (selected : Fin (m*m) → Bool := fun _ => true)
-    (compact : Bool := false) (off : Float := 1) :
+    (compact : Bool := false) (off : Float := 1)
+    (side : Fin m → Bool := fun _ => false) :
     Option (CertifiedMomentBlock d) :=
   let pair (k : Fin (m*m)) : Fin m × Fin m := finProdFinEquiv.symm k
   let left (k : Fin (m*m)) := u (pair k).1
@@ -1102,7 +1152,9 @@ def certifyChannelGram? (d : MomentFieldDomain) {m s n p : Nat}
               ∑ k, ∑ a, ∑ b, (contrast (polynomial k a b))^2 := by
           by_cases hc : compact = true
           · simp only [terms,hc,ite_true]
-            apply (momentCompactScatterTerms_energy_le full _ off contrast _ hs.2.2 hscale hsy).trans
+            apply (momentCompactScatterTerms_bound full _ off contrast _ hs.2.2 hscale
+              (fun i j => (contrast (full i j))^2) (fun _ _ => sq_nonneg _)
+              (fun i j => by rw [hsy i j]) (fun _ _ _ => le_rfl)).trans
             change (∑ i : Fin (m*p), ∑ j : Fin (m*p),
               (contrast (polynomial (finProdFinEquiv ((feature i).1,(feature j).1))
                 (feature i).2 (feature j).2))^2) ≤ _
@@ -1116,13 +1168,44 @@ def certifyChannelGram? (d : MomentFieldDomain) {m s n p : Nat}
             rw [hp',hk]
           · simp only [terms,hc]
             exact momentScatterTerms_sum_le polynomial selected _ (fun _ => sq_nonneg _)
-        some ⟨terms,C^2,2*C^2,
-          (fun xs hx => by
+        let cut : Prop := compact = true ∧
+          ∀ k, selected k = true → side (pair k).1 ≠ side (pair k).2
+        letI : Decidable cut := inferInstanceAs (Decidable (compact = true ∧
+          ∀ k, selected k = true → side (pair k).1 ≠ side (pair k).2))
+        let C2 := if cut then C^2/2 else C^2
+        have henergy (xs : Array FloatArray) (hx : Domain.member d xs) :
+            (terms.map (fun t => (t.exact (xval xs))^2)).sum ≤ C2 := by
+          by_cases hc : cut
+          · simp only [C2,hc,ite_true,terms,hc.1]
+            let f (i j : Fin (m*p)) := if side (feature i).1 = side (feature j).1 then 0
+              else ((full i j).exact (xval xs))^2
+            have hn (i j : Fin (m*p)) : 0 ≤ f i j := by
+              unfold f
+              split <;> positivity
+            have hf (i j : Fin (m*p)) : f i j = f j i := by
+              unfold f
+              by_cases h : side (feature i).1 = side (feature j).1
+              · rw [ite_eq_left h,ite_eq_left h.symm]
+              · rw [ite_eq_right h,ite_eq_right (Ne.symm h),hsym xs i j]
+            have hsel (i j : Fin (m*p)) (hj : selected (block i j) = true) :
+                ((full i j).exact (xval xs))^2 ≤ f i j := by
+              have h := hc.2 (block i j) hj
+              simp only [pair,block,Equiv.symm_apply_apply] at h
+              simp only [f,h,ite_false,le_refl]
+            apply (momentCompactScatterTerms_bound full _ off (fun t => t.exact (xval xs))
+              _ hs.2.2 (fun _ => rfl) f hn hf hsel).trans
+            simp only [f,full,hexact,pair,block,Equiv.symm_apply_apply]
+            unfold feature
+            rw [momentChannelGram_sum (fun k l a b => if side k = side l then 0 else
+              (momentModeCross w (z xs k) (z xs l) a b)^2)]
+            exact momentChannelGram_cut_energy_le w (z xs) side hw C hC (htrace xs hx)
+          · simp only [C2,hc,ite_false]
             apply (hcontract (fun t => t.exact (xval xs)) (fun _ => rfl) (hsym xs)).trans
             simp only [hexact]
             rw [hsum (fun k l => ∑ a, ∑ b,
               (momentModeCross w (z xs k) (z xs l) a b)^2)]
-            exact momentChannelGram_energy_le w (z xs) hw C hC (htrace xs hx)),
+            exact momentChannelGram_energy_le w (z xs) hw C hC (htrace xs hx)
+        some ⟨terms,C2,2*C^2,henergy,
           (fun xs ys hx hy => by
             apply (hcontract (fun t => t.exact (xval xs)-t.exact (xval ys))
               (fun t => by simp only [MomentCoordinate.exact]; ring)

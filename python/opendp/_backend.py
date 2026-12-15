@@ -1602,8 +1602,36 @@ def _prune_channel_moment_request(args):
             _encode(_Code.NAT_LIST, [denominators[i] for i in q]), *extra)
 
 
+def _channel_cut(shape):
+    """Find a public bipartition; the native certificate checks it."""
+    m, _, *mask = _decode(shape)
+    neighbors = [set() for _ in range(m)]
+    for k, enabled in enumerate(mask):
+        if enabled:
+            i, j = divmod(k, m)
+            neighbors[i].add(j)
+            neighbors[j].add(i)
+    colors = {}
+    for i in range(m):
+        if i in colors:
+            continue
+        colors[i] = 0
+        pending = [i]
+        while pending:
+            j = pending.pop()
+            for k in neighbors[j]:
+                if k not in colors:
+                    colors[k] = 1-colors[j]
+                    pending.append(k)
+                elif colors[k] == colors[j]:
+                    return []
+    return [colors[i] for i in range(m)]
+
+
 def _pack_moment_requests(requests):
     requests = (_prune_channel_moment_request(a) if a[0] in (8, 9) else a for a in requests)
+    requests = ((*a, _encode(_Code.NAT_LIST, _channel_cut(a[1]))) if a[0] == 9 else a
+                for a in requests)
     rs = tuple(_moment_tuple((_encode(_Code.NAT, a[0]), *a[1:])) for a in requests)
     return _moment_tuple((_encode(_Code.NAT, len(rs)), *rs))
 
