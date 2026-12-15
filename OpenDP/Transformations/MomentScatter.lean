@@ -675,6 +675,68 @@ private theorem momentFieldEnergy_width (d : MomentFieldDomain) (i : Fin d.field
   rw [List.sum_ofFn] at h
   exact h
 
+/-- Share sparse polynomial lowering between factored geometries.
+    The public support is materialized once, before enumerating features. -/
+def momentScatterPolynomials {I : Type} {m n p : Nat}
+    (idx : Fin n → Fin p → I) (scales : Fin m → Fin n → Fin n → Float) :
+    Fin m → Fin p → Fin p → MomentCoordinate I :=
+  let pairs := (List.ofFn (fun i : Fin n =>
+    List.ofFn (fun j : Fin n => (i,j)))).flatMap id
+  let support := Array.ofFn (fun k : Fin m =>
+    pairs.filter (fun ij => decodeFloat (scales k ij.1 ij.2) != some 0))
+  fun k a b => MomentCoordinate.sum ((support[k.val]'(by simp [support])).map
+    (fun ij => ⟨scales k ij.1 ij.2,[idx ij.1 a,idx ij.2 b]⟩))
+
+theorem momentScatterPolynomials_exact {I : Type} {m s n p : Nat}
+    (idx : Fin n → Fin p → I) (scales : Fin m → Fin n → Fin n → Float)
+    (w : Fin m → Fin s → Rat) (u v : Fin m → Fin s → Fin n → Rat)
+    (hs : ∀ k i j, decodeFloat (scales k i j) =
+      some (∑ l, w k l * u k l i * v k l j))
+    (x : I → Rat) (k : Fin m) (a b : Fin p) :
+    (momentScatterPolynomials idx scales k a b).exact x =
+      momentModeCross (w k) (momentModeVector (u k) (fun i j => x (idx i j)))
+        (momentModeVector (v k) (fun i j => x (idx i j))) a b := by
+  let pairs := (List.ofFn (fun i : Fin n =>
+    List.ofFn (fun j : Fin n => (i,j)))).flatMap id
+  let term (ij : Fin n × Fin n) : MomentTerm I :=
+    ⟨scales k ij.1 ij.2,[idx ij.1 a,idx ij.2 b]⟩
+  unfold momentScatterPolynomials
+  rw [MomentCoordinate.sum_exact,List.map_map]
+  simp only [Array.getElem_ofFn,Function.comp_def]
+  change ((pairs.filter (fun ij => decodeFloat (term ij).scale != some 0)).map
+    (fun ij => (term ij).exact x)).sum = _
+  rw [momentNonzeroTerms_sum]
+  unfold pairs
+  rw [momentFlatFin_sum]
+  simp only [List.map_ofFn,List.sum_ofFn,Function.comp_def,term,MomentTerm.exact,
+    List.foldl_cons,List.foldl_nil,hs,Option.getD_some]
+  exact (momentModeCross_factorized_eq (w k) (u k) (v k)
+    (fun i j => x (idx i j)) a b).symm
+
+def momentScatterTerms {I : Type} {m p : Nat}
+    (polynomial : Fin m → Fin p → Fin p → MomentCoordinate I)
+    (selected : Fin m → Bool) : List (MomentCoordinate I) :=
+  (List.ofFn (fun k : Fin m => if selected k then
+    (List.ofFn (fun a : Fin p => List.ofFn (polynomial k a))).flatMap id
+    else [])).flatMap id
+
+theorem momentScatterTerms_sum_le {I : Type} {m p : Nat}
+    (polynomial : Fin m → Fin p → Fin p → MomentCoordinate I)
+    (selected : Fin m → Bool) (g : MomentCoordinate I → Rat)
+    (hg : ∀ t, 0 ≤ g t) :
+    ((momentScatterTerms polynomial selected).map g).sum ≤
+      ∑ k, ∑ a, ∑ b, g (polynomial k a b) := by
+  unfold momentScatterTerms
+  rw [momentFlatFin_sum]
+  apply Finset.sum_le_sum
+  intro k _
+  split
+  next _ =>
+    simp only [momentFlatFin_sum,List.map_ofFn,List.sum_ofFn,Function.comp_def,le_refl]
+  next _ =>
+    simp only [List.map_nil,List.sum_nil]
+    exact Finset.sum_nonneg (fun _ _ => Finset.sum_nonneg (fun _ _ => hg _))
+
 /-- Compile one joint bilinear workload from public rational factors.
     Equal left and right factors retain the PSD replacement certificate.
     Exact coefficient equality, nonnegative weights and an absolute
@@ -697,20 +759,8 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
             some (∑ l, w k l * u k l i * v k l j) then
           let idx (i : Fin n) (a : Fin p) : MomentFieldIndex d :=
             ⟨fields i,⟨a.val,by rw [hp i]; exact a.isLt⟩⟩
-          let pairs := (List.ofFn (fun i : Fin n =>
-            List.ofFn (fun j : Fin n => (i,j)))).flatMap id
-          -- Compute the public support once per mode, not per feature pair.
-          let support := Array.ofFn (fun k : Fin m =>
-            pairs.filter (fun ij => decodeFloat (scales k ij.1 ij.2) != some 0))
-          let term (k : Fin m) (a b : Fin p) (ij : Fin n × Fin n) :
-              MomentTerm (MomentFieldIndex d) :=
-            ⟨scales k ij.1 ij.2,[idx ij.1 a,idx ij.2 b]⟩
-          let polynomial (k : Fin m) (a b : Fin p) :=
-            MomentCoordinate.sum ((support[k.val]'(by simp [support])).map (term k a b))
-          let modeTerms (k : Fin m) :=
-            (List.ofFn (fun a : Fin p => List.ofFn (polynomial k a))).flatMap id
-          let terms := (List.ofFn (fun k : Fin m =>
-            if selected k then modeTerms k else [])).flatMap id
+          let polynomial := momentScatterPolynomials idx scales
+          let terms := momentScatterTerms polynomial selected
           let xval (xs : Array FloatArray) (i : MomentFieldIndex d) :=
             (decodeFloat (momentFieldCoordinate d xs i)).getD 0
           let row (xs : Array FloatArray) (i : Fin n) (a : Fin p) := xval xs (idx i a)
@@ -823,31 +873,11 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
                 exact (sq_le_sq₀ (htrace_nonneg xs k) (hbudget (one k))).mpr (hcap xs hx k)
           have hexact (xs : Array FloatArray) (k : Fin m) (a b : Fin p) :
               (polynomial k a b).exact (xval xs) =
-                momentModeCross (w k) (z u xs k) (z v xs k) a b := by
-            unfold polynomial
-            rw [MomentCoordinate.sum_exact,List.map_map]
-            simp only [support,Array.getElem_ofFn,Function.comp_def]
-            change ((pairs.filter (fun ij => decodeFloat (term k a b ij).scale != some 0)).map
-              (fun ij => (term k a b ij).exact (xval xs))).sum = _
-            rw [momentNonzeroTerms_sum]
-            unfold pairs
-            rw [momentFlatFin_sum]
-            simp only [List.map_ofFn,List.sum_ofFn,Function.comp_def,term,MomentTerm.exact,
-              List.foldl_cons,List.foldl_nil,hs,Option.getD_some]
-            exact (momentModeCross_factorized_eq (w k) (u k) (v k) (row xs) a b).symm
+                momentModeCross (w k) (z u xs k) (z v xs k) a b :=
+            momentScatterPolynomials_exact idx scales w u v hs (xval xs) k a b
           have hsum (g : MomentCoordinate (MomentFieldIndex d) → Rat) (hg : ∀ t, 0 ≤ g t) :
-              (terms.map g).sum ≤ ∑ k, ∑ a, ∑ b, g (polynomial k a b) := by
-            unfold terms
-            rw [momentFlatFin_sum]
-            apply Finset.sum_le_sum
-            intro k _
-            split
-            next _ =>
-              unfold modeTerms
-              simp only [momentFlatFin_sum,List.map_ofFn,List.sum_ofFn,Function.comp_def,le_refl]
-            next _ =>
-              simp only [List.map_nil,List.sum_nil]
-              exact Finset.sum_nonneg (fun _ _ => Finset.sum_nonneg (fun _ _ => hg _))
+              (terms.map g).sum ≤ ∑ k, ∑ a, ∑ b, g (polynomial k a b) :=
+            momentScatterTerms_sum_le polynomial selected g hg
           have henergy (xs : Array FloatArray) (hx : Domain.member d xs) :
               (terms.map (fun t => (t.exact (xval xs))^2)).sum ≤ C2 := by
             apply (hsum _ (fun _ => sq_nonneg _)).trans
