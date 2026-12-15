@@ -85,27 +85,27 @@ def momentCoordinateRange (n : Nat) (b : MomentBounds) : Rat :=
 
 /-- Construct the common verified transformation for the selected
     scaled products once the public certificate checks have succeeded. -/
-def makePolynomialMoments {D I : Type} [Domain D] {k : Nat}
-    (domain : D) (n : Nat) (fixed : Bool) (coordinate : Domain.Carrier D → I → Float)
-    (mag : I → Rat) (hm : ∀ i, 0 ≤ mag i)
-    (hdecode : ∀ x, Domain.member domain x → ∀ i,
-      decodeFloat (coordinate x i) = some ((decodeFloat (coordinate x i)).getD 0) ∧
-      |(decodeFloat (coordinate x i)).getD 0| ≤ mag i)
-    (terms : Fin k → MomentCoordinate I) (b : Fin k → MomentBounds)
+def makeBoundedMoments {D : Type} [Domain D] {k : Nat}
+    (domain : D) (n : Nat) (fixed : Bool)
+    (row : Domain.Carrier D → Fin k → Float)
+    (idealRow : Domain.Carrier D → Fin k → Rat)
+    (b : Fin k → MomentBounds)
+    (rowcert : ∀ x, Domain.member domain x → ∀ i,
+      |idealRow x i| ≤ (b i).ideal ∧
+        ∃ q : Rat, decodeFloat (row x i) = some q ∧
+          |q| ≤ (b i).rounded ∧ |q-idealRow x i| ≤ (b i).error)
     (C E : Rat) (hC : 0 ≤ C) (hE : 0 ≤ E)
-    (hb : ∀ i, (terms i).bounds? mag = some (b i))
     (hB : ∀ i, 0 ≤ (b i).rounded) (he : ∀ i, 0 ≤ (b i).error)
     (hsmall : momentReductionFactor n ≤ 1)
     (hlimit : ∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite)
     (hCbudget : ∀ xs, Domain.member domain xs →
-      (List.ofFn (fun i => ((terms i).exact
-        (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ C^2)
+      (List.ofFn (fun i => (idealRow xs i)^2)).sum ≤ C^2)
     (hEbudget : (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum ≤ E^2)
     (diameter : Option {R : Rat // 0 ≤ R ∧
       ∀ xs ys, Domain.member domain xs → Domain.member domain ys →
-        (List.ofFn (fun i => ((terms i).exact
-        (fun j => (decodeFloat (coordinate xs j)).getD 0) -
-        (terms i).exact (fun j => (decodeFloat (coordinate ys j)).getD 0))^2)).sum ≤ R^2}) :
+        (List.ofFn (fun i => (idealRow xs i -
+        idealRow ys i)^2)).sum ≤ R^2})
+    (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs, f xs = nativeMoments row xs}) :
     VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat) :=
   let Dmax := diameter.map Subtype.val |>.getD (2*C)
@@ -114,22 +114,16 @@ def makePolynomialMoments {D I : Type} [Domain D] {k : Nat}
     | none => simpa [Dmax,hd] using (mul_nonneg (by decide : (0 : Rat) ≤ 2) hC)
     | some r => simpa [Dmax,hd] using r.property.1
   makeCertifiedMoments (k := k) (momentDatasetDomain domain n fixed)
-    (fun xs => ⟨torchMoments (fun x i => (terms i).eval (coordinate x)) xs, by simp [torchMoments]⟩)
+    (fun xs => ⟨compute.val xs, by rw [compute.property]; simp [nativeMoments]⟩)
     C Dmax E hC hD hE (by
       let ideal (xs : Domain.Carrier D) : EuclideanSpace ℝ (Fin k) :=
-        WithLp.toLp 2 (fun i => ((terms i).exact (fun j => (decodeFloat (coordinate xs j)).getD 0) : ℝ))
-      have rowcert (xs : Domain.Carrier D) (hx : Domain.member domain xs) (i : Fin k) :=
-        (terms i).bounds_sound mag hm (b i) (hb i)
-          (coordinate xs) (fun j => (decodeFloat (coordinate xs j)).getD 0)
-          (fun j => (hdecode xs hx j).1)
-          (fun j => (hdecode xs hx j).2)
+        WithLp.toLp 2 (fun i => (idealRow xs i : ℝ))
       have hnorm (xs : Domain.Carrier D) (hx : Domain.member domain xs) : ‖ideal xs‖ ≤ (C : ℝ) := by
         have hs := hCbudget xs hx
         rw [List.sum_ofFn] at hs
         apply (sq_le_sq₀ (norm_nonneg _) (by exact_mod_cast hC)).mp
         rw [EuclideanSpace.real_norm_sq_eq]
-        change (∑ i, ((terms i).exact
-          (fun j => (decodeFloat (coordinate xs j)).getD 0) : ℝ)^2) ≤ (C : ℝ)^2
+        change (∑ i, (idealRow xs i : ℝ)^2) ≤ (C : ℝ)^2
         exact_mod_cast hs
       refine ⟨ideal,hnorm,?_,?_⟩
       · intro x y hx hy
@@ -144,9 +138,8 @@ def makePolynomialMoments {D I : Type} [Domain D] {k : Nat}
           have hr : ‖ideal x - ideal y‖ ≤ (r.val : ℝ) := by
             apply (sq_le_sq₀ (norm_nonneg _) (by exact_mod_cast r.property.1)).mp
             rw [EuclideanSpace.real_norm_sq_eq]
-            change (∑ i, (((terms i).exact
-              (fun j => (decodeFloat (coordinate x j)).getD 0) : ℝ) -
-              ((terms i).exact (fun j => (decodeFloat (coordinate y j)).getD 0) : ℝ))^2)
+            change (∑ i, ((idealRow x i : ℝ) -
+              (idealRow y i : ℝ))^2)
               ≤ (r.val : ℝ)^2
             exact_mod_cast hs
           simpa [Dmax,hd] using hr
@@ -171,17 +164,70 @@ def makePolynomialMoments {D I : Type} [Domain D] {k : Nat}
           rw [List.sum_ofFn] at hEbudget
           unfold momentCoordinateError momentReductionFactor at hEbudget
           exact_mod_cast hEbudget
-        simp only [momentOutputAt,torchMoments_eq,nativeMoments,Array.getElem_ofFn]
+        simp only [momentOutputAt,compute.property,nativeMoments,Array.getElem_ofFn]
         apply nativeMoments_error
-          (fun xs i => (terms i).eval (coordinate xs))
+          row
           ideal xs n (fun i => (b i).rounded) (fun i => ((b i).error : ℝ))
           (E : ℝ) hlen hB (fun i => by exact_mod_cast he i) (by exact_mod_cast hE)
           _ hsmall' hlimit' hbudget'
         intro x hmem i
-        obtain ⟨_,_,q,hq,hmag,herr⟩ := rowcert x (hx.1.2 x hmem) i
+        obtain ⟨_,q,hq,hmag,herr⟩ := rowcert x (hx.1.2 x hmem) i
         refine ⟨q,hq,hmag,?_⟩
-        change |(q : ℝ) - ((terms i).exact (fun j => (decodeFloat (coordinate x j)).getD 0) : ℝ)| ≤ _
+        change |(q : ℝ) - (idealRow x i : ℝ)| ≤ _
         exact_mod_cast herr)
+
+/-- The common constructor checks only public coordinate and workload bounds.
+    Each privacy unit may use any certified native computation. -/
+def makeBoundedMoments? {D : Type} [Domain D] {k : Nat}
+    (domain : D) (n : Nat) (fixed : Bool)
+    (row : Domain.Carrier D → Fin k → Float)
+    (idealRow : Domain.Carrier D → Fin k → Rat)
+    (b : Fin k → MomentBounds)
+    (rowcert : ∀ x, Domain.member domain x → ∀ i,
+      |idealRow x i| ≤ (b i).ideal ∧
+        ∃ q : Rat, decodeFloat (row x i) = some q ∧
+          |q| ≤ (b i).rounded ∧ |q-idealRow x i| ≤ (b i).error)
+    (normBound : Option {Q : Rat // ∀ xs, Domain.member domain xs →
+      (List.ofFn (fun i => (idealRow xs i)^2)).sum ≤ Q} := none)
+    (diameterBound : Option {Q : Rat // ∀ xs ys,
+      Domain.member domain xs → Domain.member domain ys →
+        (List.ofFn (fun i => (idealRow xs i -
+        idealRow ys i)^2)).sum ≤ Q} := none)
+    (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs, f xs = nativeMoments row xs} := ⟨torchMoments row,torchMoments_eq row⟩) :
+    Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat)) := do
+  let C2 := normBound.map Subtype.val |>.getD
+    (List.ofFn (fun i => (b i).ideal^2)).sum
+  have hC2 (xs : Domain.Carrier D) (hx : Domain.member domain xs) :
+      (List.ofFn (fun i => (idealRow xs i)^2)).sum ≤ C2 := by
+    cases hn : normBound with
+    | some bound => simpa [C2,hn] using bound.property xs hx
+    | none =>
+      simp only [C2,hn,Option.map_none,Option.getD_none,List.sum_ofFn]
+      apply Finset.sum_le_sum
+      intro i _
+      have h := (rowcert xs hx i).1
+      have hi := pow_le_pow_left₀ (abs_nonneg _) h 2
+      rwa [sq_abs] at hi
+  let E2 := (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum
+  let C := momentSqrtUpper C2
+  let E := momentSqrtUpper E2
+  if h : 0 ≤ C ∧ 0 ≤ E ∧ C2 ≤ C^2 ∧ E2 ≤ E^2 ∧
+      (∀ i, 0 ≤ (b i).rounded) ∧ (∀ i, 0 ≤ (b i).error) ∧
+      momentReductionFactor n ≤ 1 ∧
+      (∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite) then
+    let construct := makeBoundedMoments domain n fixed row idealRow b rowcert C E h.1 h.2.1
+      h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1 h.2.2.2.2.2.2.2
+      (fun xs hx => (hC2 xs hx).trans h.2.2.1) h.2.2.2.1
+    match diameterBound with
+    | none => some (construct none compute)
+    | some bound =>
+      let R := momentSqrtUpper bound.val
+      if hr : 0 ≤ R ∧ bound.val ≤ R^2 then
+        some (construct (some ⟨R,hr.1,fun xs ys hx hy =>
+          (bound.property xs ys hx hy).trans hr.2⟩) compute)
+      else none
+  else none
 
 /-- Public, finite construction of an ordinary selected-moment workload.
     Only the public row bound, width, count, scales and factor indices are
@@ -200,7 +246,10 @@ def makePolynomialMoments? {D I : Type} [Domain D] {k : Nat}
       Domain.member domain xs → Domain.member domain ys →
         (List.ofFn (fun i => ((terms i).exact
         (fun j => (decodeFloat (coordinate xs j)).getD 0) -
-        (terms i).exact (fun j => (decodeFloat (coordinate ys j)).getD 0))^2)).sum ≤ Q} := none) :
+        (terms i).exact (fun j => (decodeFloat (coordinate ys j)).getD 0))^2)).sum ≤ Q} := none)
+    (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs,
+      f xs = nativeMoments (fun x i => (terms i).eval (coordinate x)) xs} :=
+        ⟨torchMoments (fun x i => (terms i).eval (coordinate x)),torchMoments_eq _⟩) :
     Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) := do
   let bs (i : Fin k) := (terms i).bounds? mag
@@ -210,41 +259,12 @@ def makePolynomialMoments? {D I : Type} [Domain D] {k : Nat}
       have h := hbs i
       change bs i = some (b i)
       cases hi : bs i <;> simp_all [b]
-    let C2 := normBound.map Subtype.val |>.getD
-      (List.ofFn (fun i => (b i).ideal^2)).sum
-    have hC2 (xs : Domain.Carrier D) (hx : Domain.member domain xs) :
-        (List.ofFn (fun i => ((terms i).exact
-          (fun j => (decodeFloat (coordinate xs j)).getD 0))^2)).sum ≤ C2 := by
-      cases hn : normBound with
-      | some bound => simpa [C2,hn] using bound.property xs hx
-      | none =>
-        simp only [C2,hn,Option.map_none,Option.getD_none,List.sum_ofFn]
-        apply Finset.sum_le_sum
-        intro i _
-        have h := (terms i).bounds_sound mag hm (b i) (hb i)
-          (coordinate xs) (fun j => (decodeFloat (coordinate xs j)).getD 0)
-          (fun j => (hdecode xs hx j).1) (fun j => (hdecode xs hx j).2)
-        have hi := pow_le_pow_left₀ (abs_nonneg _) h.2.1 2
-        rwa [sq_abs] at hi
-    let E2 := (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum
-    let C := momentSqrtUpper C2
-    let E := momentSqrtUpper E2
-    if h : 0 ≤ C ∧ 0 ≤ E ∧ C2 ≤ C^2 ∧ E2 ≤ E^2 ∧
-        (∀ i, 0 ≤ (b i).rounded) ∧ (∀ i, 0 ≤ (b i).error) ∧
-        momentReductionFactor n ≤ 1 ∧
-        (∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite) then
-      let construct := makePolynomialMoments domain n fixed coordinate mag hm hdecode terms b C E h.1 h.2.1 hb
-        h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1 h.2.2.2.2.2.2.2
-        (fun xs hx => (hC2 xs hx).trans h.2.2.1) h.2.2.2.1
-      match diameterBound with
-      | none => some (construct none)
-      | some bound =>
-        let R := momentSqrtUpper bound.val
-        if hr : 0 ≤ R ∧ bound.val ≤ R^2 then
-          some (construct (some ⟨R,hr.1,fun xs ys hx hy =>
-            (bound.property xs ys hx hy).trans hr.2⟩))
-        else none
-    else none
+    makeBoundedMoments? domain n fixed (fun x i => (terms i).eval (coordinate x))
+      (fun x i => (terms i).exact (fun j => (decodeFloat (coordinate x j)).getD 0))
+      b (fun x hx i => ((terms i).bounds_sound mag hm (b i) (hb i)
+        (coordinate x) (fun j => (decodeFloat (coordinate x j)).getD 0)
+        (fun j => (hdecode x hx j).1) (fun j => (hdecode x hx j).2)).2)
+      normBound diameterBound compute
   else none
 
 /-- Monomial workloads use the polynomial constructor without an addition
