@@ -206,6 +206,72 @@ theorem momentCalendarSelect_records (slots : Nat)
     | _ => none) = _
   cases h : momentCalendarSelect xs slot <;> simp [emit,h]
 
+/-- Canonicalizing a calendar does not change its occupied rows. -/
+theorem momentCalendarOccupied_records (slots : Nat)
+    (xs : List (Nat × Array FloatArray)) :
+    momentCalendarOccupied slots (momentCalendarRecords slots xs) =
+      momentCalendarOccupied slots xs := by
+  unfold momentCalendarOccupied momentCalendarSlots
+  apply congrArg (List.filterMap id)
+  apply List.map_congr_left
+  intro j hj
+  exact momentCalendarSelect_records slots xs j (List.mem_range.mp hj)
+
+/-- A unique slot that was empty on one side can contribute at most one
+    additional occupied value on the other. The order of the occupied
+    rows may change, so the conclusion is a multiset permutation. -/
+private theorem momentOccupied_toggle {A : Type}
+    (keys : List Nat) (hk : keys.Nodup) (slot : Nat)
+    (f g : Nat → Option A) (he : f slot = none)
+    (hs : ∀ j, j ≠ slot → f j = g j) :
+    ∃ o : Option A,
+      ((keys.map g).filterMap id).Perm (o.toList ++ (keys.map f).filterMap id) := by
+  have hcons (sel : Nat → Option A) (j : Nat) (js : List Nat) :
+      ((j::js).map sel).filterMap id =
+        (sel j).toList ++ (js.map sel).filterMap id := by
+    cases h : sel j <;> simp [h]
+  induction keys with
+  | nil => exact ⟨none,by simp⟩
+  | cons j js ih =>
+    have hn := List.nodup_cons.mp hk
+    by_cases hj : j = slot
+    · subst j
+      have ht : js.map f = js.map g := by
+        apply List.map_congr_left
+        intro k h
+        exact hs k (fun e => hn.1 (e ▸ h))
+      refine ⟨g slot,?_⟩
+      rw [hcons g,hcons f,he,ht]
+      simp
+    · obtain ⟨o,ho⟩ := ih hn.2
+      refine ⟨o,?_⟩
+      rw [hcons g,hcons f,hs j hj]
+      exact (ho.append_left (g j).toList).trans
+        (by simpa only [List.append_assoc] using
+          (List.perm_append_comm :
+            ((g j).toList ++ o.toList).Perm (o.toList ++ (g j).toList)).append_right
+              ((js.map f).filterMap id))
+
+/-- Raw-row adjacency induces either an occupied-row insertion or deletion,
+    including duplicate suppression and the unchanged case. -/
+theorem momentCalendarOccupied_cons (slots : Nat)
+    (r : Nat × Array FloatArray) (xs : List (Nat × Array FloatArray)) :
+    (∃ o : Option (Array FloatArray),
+      (momentCalendarOccupied slots (r::xs)).Perm
+        (o.toList ++ momentCalendarOccupied slots xs)) ∨
+    (∃ o : Option (Array FloatArray),
+      (momentCalendarOccupied slots xs).Perm
+        (o.toList ++ momentCalendarOccupied slots (r::xs))) := by
+  rcases momentCalendarSelect_cons_empty r xs with h | h
+  · right
+    exact momentOccupied_toggle (List.range slots) List.nodup_range r.1
+      (momentCalendarSelect (r::xs)) (momentCalendarSelect xs) h
+      (fun j hj => momentCalendarSelect_cons_ne r xs j (Ne.symm hj))
+  · left
+    exact momentOccupied_toggle (List.range slots) List.nodup_range r.1
+      (momentCalendarSelect xs) (momentCalendarSelect (r::xs)) h
+      (fun j hj => (momentCalendarSelect_cons_ne r xs j (Ne.symm hj)).symm)
+
 theorem momentCalendarRecords_member (d : MomentCalendarDomain)
     (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
     Domain.member d (momentCalendarRecords d.slots xs) := by
