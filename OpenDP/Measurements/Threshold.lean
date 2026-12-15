@@ -873,15 +873,9 @@ private theorem thresholdShared_point (num den : Nat) (hn : 0 < num) (hd : 0 < d
       (integerThresholdAt (laplaceAt num den hn hd) threshold y).law z := by
   classical
   simp only [integerThresholdAt,hx,hy,ite_false,Sampler.map_law_push]
-  unfold Law.push
-  rw [← ENNReal.tsum_mul_left]
-  apply tsum_le_tsum
-  intro a
-  by_cases he : thresholdOutput (integerThresholdKeep threshold) a = z
-  · simp only [he,ite_true]
-    exact Law.point_le_mul _ _ _
-      (laplaceAt_bound num den hn hd x y (x-y).natAbs (by omega) (by omega)) a
-  · simp [he]
+  apply Law.push_le_mul
+  exact Law.point_le_mul _ _ _
+    (laplaceAt_bound num den hn hd x y (x-y).natAbs (by omega) (by omega))
 
 /-- The shared-support good laws spend at most the ordinary L1 Laplace
     cost. The index list need not be the executable map representation. -/
@@ -970,10 +964,7 @@ theorem thresholdSharedGaussian_bound (num den : Nat) (hn : 0 < num) (hd : 0 < d
   have hz := gaussianAt_zCDP num den hn hd (left a) (right a)
     (left a-right a).natAbs (by omega) (by omega)
   simp only [p,q,integerThresholdAt,hl,hr,ite_false,Sampler.map_law_push]
-  refine ⟨hz.1,fun z => ⟨ne_top_of_le_ne_top (by simp) (Law.push_mass_le_one u.law hu f z),
-    ne_top_of_le_ne_top (by simp) (Law.push_mass_le_one v.law hv f z)⟩,?_⟩
-  intro alpha ha
-  exact (renyiMoment_push u.law v.law hu hv f alpha ha).trans (hz.2.2 alpha ha)
+  exact ZCDP.push _ u.law v.law hu hv f hz
 
 /-- A geometric upper envelope for retention yields an increasing,
     discretely convex negative-log suppression cost. The amplitude is
