@@ -1336,3 +1336,25 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
       decide (radius < (401/100 : Rat)) &&
       (certifyAlignedProductSum? domain 3 blocks).isNone do
     throw (IO.userError "aligned scatter output or sensitivity mismatch")
+
+-- Two complementary modes share a single trace budget. The unnormalized
+-- coefficient matrices sum to twice the identity, not twice the budget.
+#eval show IO Unit from do
+  let domain : MomentFieldDomain := ⟨#[⟨1,1,false⟩,⟨1,1,false⟩]⟩
+  let w : Fin 2 → Fin 1 → Rat := fun _ _ => 1
+  let u : Fin 2 → Fin 1 → Fin 2 → Rat :=
+    fun k _ i => if k.val == 0 && i.val == 1 then -1 else 1
+  let scales : Fin 2 → Fin 2 → Fin 2 → Float :=
+    fun k i j => if k.val == 0 && i != j then -1 else 1
+  let some block := certifyScatterModes? domain (fun i : Fin 2 => i) (p := 1)
+      (by decide) scales w u 2
+    | throw (IO.userError "scatter partition rejected")
+  let some t := makeCertifiedFieldBlocks? domain 1 [block] (fixed := false)
+    | throw (IO.userError "scatter transformation rejected")
+  let xs : List (Array FloatArray) := [#[⟨#[1]⟩,⟨#[-1]⟩]]
+  let radius : Rat := t.map (1 : Nat)
+  unless block.sqBound == 16 && block.replacementSqBound == 32 &&
+      (t.eval xs).data.toList == [4,0] && decide (radius < (401/100 : Rat)) &&
+      (certifyScatterModes? domain (fun i : Fin 2 => i) (p := 1)
+        (by decide) scales w u 1).isNone do
+    throw (IO.userError "scatter joint trace budget or exact partition check mismatch")

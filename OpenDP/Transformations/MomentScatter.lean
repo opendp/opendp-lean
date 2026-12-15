@@ -217,4 +217,95 @@ theorem momentModeTrace_partition {m s n p : Nat} (w : Fin m → Fin s → Rat)
   congr 1
   exact Finset.sum_comm
 
+
+private theorem momentFlatMap_sum {A B : Type} (xs : List A) (f : A → List B)
+    (g : B → Rat) :
+    ((xs.flatMap f).map g).sum = (xs.map (fun x => ((f x).map g).sum)).sum := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih => simp [List.flatMap_cons,List.map_append,List.sum_append,ih]
+
+private theorem momentFlatFin_sum {B : Type} {n : Nat} (f : Fin n → List B) (g : B → Rat) :
+    (((List.ofFn f).flatMap id).map g).sum = ∑ i, ((f i).map g).sum := by
+  simpa only [List.map_ofFn,List.sum_ofFn,Function.comp_def,id_eq] using
+    momentFlatMap_sum (List.ofFn f) id g
+
+private theorem momentFieldEnergy_width (d : MomentFieldDomain) (i : Fin d.fields.size)
+    (p : Nat) (hp : (d.fields[i.val]'i.isLt).width = p)
+    (xs : Array FloatArray) (hx : Domain.member d xs) :
+    (∑ a : Fin p, (momentRowRat (momentField xs i.val) a.val)^2) ≤
+      (d.fields[i.val]'i.isLt).radius^2 := by
+  subst p
+  have h := (hx.2 i).2.2.2.1
+  rw [List.sum_ofFn] at h
+  exact h
+
+/-- Compile a publicly certified partition of the slot energy into
+    one joint scatter workload. The caller supplies rational factors,
+    not a claimed sensitivity. Exact coefficient equality, nonnegative
+    weights and the partition identity are checked before construction. -/
+def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
+    (fields : Fin n → Fin d.fields.size)
+    (hp : ∀ i, (d.fields[(fields i).val]'(fields i).isLt).width = p)
+    (scales : Fin m → Fin n → Fin n → Float)
+    (w : Fin m → Fin s → Rat) (u : Fin m → Fin s → Fin n → Rat)
+    (c : Rat) : Option (CertifiedMomentBlock d) :=
+  if hw : ∀ k i, 0 ≤ w k i then
+    if hc : 0 ≤ c then
+      if hpartition : ∀ i j, (∑ k, ∑ l, w k l * u k l i * u k l j) =
+          if j = i then c else 0 then
+        if hs : ∀ k i j, decodeFloat (scales k i j) =
+            some (∑ l, w k l * u k l i * u k l j) then
+          let idx (i : Fin n) (a : Fin p) : MomentFieldIndex d :=
+            ⟨fields i,⟨a.val,by rw [hp i]; exact a.isLt⟩⟩
+          let polynomial (k : Fin m) (a b : Fin p) :=
+            MomentCoordinate.sum ((List.ofFn (fun i : Fin n =>
+              List.ofFn (fun j : Fin n =>
+                (⟨scales k i j,[idx i a,idx j b]⟩ : MomentTerm (MomentFieldIndex d))))).flatMap id)
+          let terms := (List.ofFn (fun k : Fin m =>
+            (List.ofFn (fun a : Fin p => List.ofFn (polynomial k a))).flatMap id)).flatMap id
+          let xval (xs : Array FloatArray) (i : MomentFieldIndex d) :=
+            (decodeFloat (momentFieldCoordinate d xs i)).getD 0
+          let row (xs : Array FloatArray) (i : Fin n) (a : Fin p) := xval xs (idx i a)
+          let z (xs : Array FloatArray) (k : Fin m) := momentModeVector (u k) (row xs)
+          let C := c * ∑ i : Fin n, (d.fields[(fields i).val]'(fields i).isLt).radius^2
+          have hC : 0 ≤ C := mul_nonneg hc (Finset.sum_nonneg (fun _ _ => sq_nonneg _))
+          have htrace (xs : Array FloatArray) (hx : Domain.member d xs) :
+              (∑ k, momentModeTrace (w k) (z xs k)) ≤ C := by
+            change (∑ k, momentModeTrace (w k) (momentModeVector (u k) (row xs))) ≤ C
+            rw [momentModeTrace_partition w u (row xs) c hpartition]
+            apply mul_le_mul_of_nonneg_left _ hc
+            apply Finset.sum_le_sum
+            intro i _
+            exact momentFieldEnergy_width d (fields i) p (hp i) xs hx
+          have hexact (xs : Array FloatArray) (k : Fin m) (a b : Fin p) :
+              (polynomial k a b).exact (xval xs) = momentModeGram (w k) (z xs k) a b := by
+            unfold polynomial
+            rw [MomentCoordinate.sum_exact,momentFlatFin_sum]
+            simp only [List.map_ofFn,List.sum_ofFn,Function.comp_def,MomentTerm.exact,
+              List.foldl_cons,List.foldl_nil,hs,Option.getD_some]
+            exact (momentModeGram_factorized_eq (w k) (u k) (row xs) a b).symm
+          have hsum (g : MomentCoordinate (MomentFieldIndex d) → Rat) :
+              (terms.map g).sum = ∑ k, ∑ a, ∑ b, g (polynomial k a b) := by
+            unfold terms
+            rw [momentFlatFin_sum]
+            simp only [momentFlatFin_sum,List.map_ofFn,List.sum_ofFn,Function.comp_def]
+          some ⟨terms,C^2,2*C^2,
+            (fun xs hx => by
+              rw [hsum]
+              change (∑ k, ∑ a, ∑ b, ((polynomial k a b).exact (xval xs))^2) ≤ _
+              simp only [hexact]
+              exact momentModeJoint_energy_le w (z xs) hw C hC (htrace xs hx)),
+            (fun xs ys hx hy => by
+              rw [hsum]
+              change (∑ k, ∑ a, ∑ b, ((polynomial k a b).exact (xval xs) -
+                (polynomial k a b).exact (xval ys))^2) ≤ _
+              simp only [hexact]
+              exact momentModeJoint_replacement_le w (z xs) (z ys) hw C hC
+                (htrace xs hx) (htrace ys hy))⟩
+        else none
+      else none
+    else none
+  else none
+
 end OpenDP
