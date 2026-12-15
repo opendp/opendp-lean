@@ -1,7 +1,6 @@
 module
 
 public import OpenDP.Measurements.CanonicalEventBound
-public import OpenDP.Measurements.CanonicalMeasureShift
 public import OpenDP.Samplers.CanonicalLaw
 
 @[expose] public section

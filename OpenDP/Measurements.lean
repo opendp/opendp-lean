@@ -36,7 +36,6 @@ public import OpenDP.Measurements.CanonicalProfileReal
 public import OpenDP.Measurements.CanonicalCDFTransport
 public import OpenDP.Measurements.CanonicalVariation
 public import OpenDP.Measurements.CanonicalCDFShift
-public import OpenDP.Measurements.CanonicalMeasureShift
 public import OpenDP.Samplers.CanonicalLaw
 public import OpenDP.Measurements.CanonicalEventBound
 public import OpenDP.Measurements.CanonicalJump
