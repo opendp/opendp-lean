@@ -759,6 +759,15 @@ assert grandchild(rdp_child) == 0
 assert left.privacy_loss(1).fits(rdp_slot)
 assert parent.privacy_loss(1).approx_renyi_dp(4.) == (1., 15/64)
 
+# Cross-measure nesting: the positive-slack zCDP cap becomes a linear
+# RDP curve, and the parent's charge is independent of the child's use.
+z_inner = dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(zCDP=(0.125, 0.125)))
+q = rdp_filter(-4)
+z_child = q(z_inner)
+assert q.privacy_loss(1).approx_renyi_dp(4.) == (0.5, 0.125)
+assert z_child(mix_child) == 0
+assert q.privacy_loss(1).approx_renyi_dp(4.) == (0.5, 0.125)
+
 # Flat composition returns independent children, and its full product
 # guarantee is reserved once by an uncapped parent. Use a verified continuous
 # Gaussian, not a trusted callback, for all private releases in this test.
