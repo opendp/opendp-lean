@@ -1,40 +1,46 @@
-import OpenDP.Measurements.Gaussian
-import OpenDP.Samplers.CanonicalFast
+import OpenDP.Measurements.Threshold.Core
 
+open OpenDP
 open OpenDP.Compact
 open OpenDP.Compact.Sampler
 
-/-- Measure the actual native sampler with amortized OS entropy reads.
-    Keep the input scale fixed and retain unused entropy between draws. -/
-def bench (label : String) (p : Sampler Int) (n : Nat) : IO Unit := do
+-- Baseline from before the traversal refactor.
+def oldEntries (noise : Int → Sampler (Option Int)) (xs : List (Nat × Int)) :
+    Sampler (List (Nat × Int)) :=
+  Sampler.map (List.filterMap id) (vectorNoise
+    (fun kv => Sampler.map (fun z => z.map (fun v => (kv.1,v))) (noise kv.2)) xs)
+
+def benchEntries (label : String)
+    (release : List (Nat × Int) → Sampler (List (Nat × Int)))
+    (xs : List (Nat × Int)) (n : Nat) : IO Unit := do
   let h ← IO.FS.Handle.mk "/dev/urandom" .read
   let mut c : Cursor := ⟨ByteArray.empty, 0, Nat.zero_le _⟩
-  let mut checksum : Int := 0
+  let mut checksum : Nat := 0
   let start ← IO.monoNanosNow
   for _ in [:n] do
-    let (x, next) ← p.runBuffered h c
+    let (out, next) ← (release xs).runBuffered h c
     c := next
-    checksum := checksum + x
+    checksum := checksum + out.length
   let elapsed := (← IO.monoNanosNow) - start
-  IO.println s!"{label}: {elapsed/n} ns/draw ({n} draws), checksum {checksum}"
+  IO.println s!"{label}: {elapsed/n} ns/release; checksum {checksum}"
 
-def benchScale (num den : Nat) (hn : 0 < num) (hd : 0 < den) : IO Unit := do
-  bench s!"Laplace scale {num}/{den}" (discreteLaplace num den hn hd) 10000
-  bench s!"Gaussian scale {num}/{den}" (discreteGaussian num den hn hd) 10000
-
-def benchCanonical (a : Rat) (reference : Bool) : IO Unit := do
-  let s : OpenDP.Canonical.Constraints := ⟨⟨a,0⟩,[]⟩
-  let fmt := OpenDP.Numerics.release64
-  let p := if reference then canonicalRelease fmt s 0 1 else fastCanonicalRelease fmt s 0 1
-  let label := if reference then "reference" else "directed"
-  bench s!"Canonical {label} slope {a}" (map (fun w => Int.ofNat w.toNatBits) p) 1000
+def benchCase (size stride reps : Nat) : IO Unit := do
+  let xs : List (Nat × Int) := (List.range size).map fun i =>
+    (i, if i % stride = 0 then 1 else 0)
+  let noise : Int → Sampler (Option Int) := fun x =>
+    Sampler.pure (if x = 0 then none else some x)
+  let old := oldEntries noise
+  let new := thresholdEntries noise
+  unless (old xs).logical [] == (new xs).logical [] do
+    throw (IO.userError "traversal results differ")
+  IO.println s!"coordinates {size}, retain 1/{stride}, repetitions {reps}"
+  benchEntries "old" old xs reps
+  benchEntries "new" new xs reps
+  benchEntries "new" new xs reps
+  benchEntries "old" old xs reps
 
 def main : IO Unit := do
-  benchScale 1 10 (by decide) (by decide)
-  benchScale 1 1 (by decide) (by decide)
-  benchScale 1000 1 (by decide) (by decide)
-  benchScale (2^40) 1 (by decide) (by decide)
-  benchScale (2^100+1) (2^60) (by decide) (by decide)
-  benchCanonical 1 true
-  benchCanonical 1 false
-  benchCanonical (1/1000000000000) false
+  benchCase 1024 1 200
+  benchCase 1024 100 200
+  benchCase 32768 1 20
+  benchCase 32768 100 20
