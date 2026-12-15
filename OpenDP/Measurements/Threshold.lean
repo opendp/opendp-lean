@@ -374,23 +374,6 @@ theorem alignedEntries_law [LinearOrder K] (keys : Finset K)
   unfold Sampler.logical
   rw [alignedEntries_run keys embed missing xs hu hk noise hz]
 
-/-- Saturate only retained values, using the output carrier's bounds,
-    not the input value domain's clipping bounds. -/
-def integerThresholdMap [LE K] [DecidableRel ((· ≤ ·) : K → K → Prop)]
-    [IntegerCarrier A] (domain : IntDomain A) (noise : Int → Sampler Int)
-    (threshold : Int) (xs : List (K × A)) : Sampler (List (K × A)) :=
-  thresholdMap (fun x => Sampler.map
-    (Option.map (IntegerCarrier.release domain.carrierBounds))
-    (integerThresholdAt noise threshold (IntegerCarrier.embed x))) xs
-
-theorem integerThresholdMap_normalized
-    [LE K] [DecidableRel ((· ≤ ·) : K → K → Prop)] [IntegerCarrier A]
-    (domain : IntDomain A) (noise : Int → Sampler Int)
-    (hn : ∀ x, (noise x).Normalized) (threshold : Int) (xs : List (K × A)) :
-    (integerThresholdMap domain noise threshold xs).Normalized :=
-  thresholdMap_normalized _ (fun x => Sampler.map_normalized _ _
-    (integerThresholdAt_normalized noise hn threshold (IntegerCarrier.embed x))) xs
-
 /-- The worst exclusive-key retention probability uses the largest allowed
     magnitude, and strict integer retention adds one to the tail offset. -/
 theorem discreteLaplaceThreshold_suppression_exact
