@@ -656,4 +656,81 @@ def simplexBallReleaseFast (fmt : ReleaseFormat) (radius : Rat) (locations : Lis
 #guard simplexSpacingsFast [⟨1,⟨192,by decide⟩⟩,⟨1,⟨64,by decide⟩⟩] =
   [(1/4,65/256),(127/256,129/256)]
 
+/-- Coordinate view of the one-sort spacing computation. -/
+def simplexDigitBounds {n : Nat} (den : Rat) (a : Fin (n+1) → Nat) :
+    Fin (n+1) → Rat × Rat :=
+  Fin.cases ((a 0 : Rat)/den,((a 0 : Rat)+1)/den) (fun i : Fin n =>
+    let gap : Rat := (a i.succ : Rat)-(a i.castSucc : Rat)
+    ((gap-1)/den,(gap+1)/den))
+
+private theorem simplex_zipWith_ofFn_append {X Y Z : Type} {n : Nat}
+    (f : X → Y → Z) (a : Fin n → X) (b : Fin n → Y) (x : X) :
+    List.zipWith f (List.ofFn a ++ [x]) (List.ofFn b) =
+      List.ofFn (fun i => f (a i) (b i)) := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    simp only [List.ofFn_succ,List.cons_append,List.zipWith_cons_cons]
+    rw [ih]
+
+theorem simplexDigitSpacings_ofFn {n : Nat} (den : Rat) (a : Fin (n+1) → Nat) :
+    simplexDigitSpacings den (List.ofFn a) = List.ofFn (simplexDigitBounds den a) := by
+  have h := List.ofFn_succ' a
+  have h' := List.ofFn_succ a
+  conv_lhs => rw [h']
+  conv_rhs => rw [List.ofFn_succ]
+  change ((a 0 : Rat)/den,((a 0 : Rat)+1)/den) ::
+    List.zipWith (fun x y : Nat =>
+      (((y : Rat)-(x : Rat)-1)/den,((y : Rat)-(x : Rat)+1)/den))
+      (a 0 :: List.ofFn (fun i : Fin n => a i.succ))
+      (List.ofFn (fun i : Fin n => a i.succ)) = _
+  rw [← h',h]
+  change _ :: List.zipWith _ ((List.ofFn (fun i : Fin n => a i.castSucc)) ++ [a (Fin.last n)])
+    (List.ofFn (fun i : Fin n => a i.succ)) = _
+  rw [simplex_zipWith_ofFn_append]
+  rfl
+
+/-- The integer formula is exactly the difference of the two rational
+    enclosures. This identity handles tied prefix digits without any
+    strict comparison of their latent coordinates. -/
+theorem simplexDigitBounds_adjacent {n : Nat} (p : Fin (n+1) → UniformPrefix)
+    (d : Nat) (hd : ∀ i, (p i).length = d) (i : Fin n) :
+    simplexDigitBounds (blockSize d) (fun j => (p j).digits.val) i.succ =
+      ((p i.succ).lower-(p i.castSucc).upper,
+        (p i.succ).upper-(p i.castSucc).lower) := by
+  change ((((p i.succ).digits.val : Rat)-((p i.castSucc).digits.val : Rat)-1)/blockSize d,
+      (((p i.succ).digits.val : Rat)-((p i.castSucc).digits.val : Rat)+1)/blockSize d) = _
+  simp only [UniformPrefix.lower,UniformPrefix.upper,hd]
+  congr 1 <;> ring
+
+theorem simplexDigitBounds_zero {n : Nat} (p : Fin (n+1) → UniformPrefix)
+    (d : Nat) (hd : ∀ i, (p i).length = d) :
+    simplexDigitBounds (blockSize d) (fun j => (p j).digits.val) 0 =
+      ((p 0).lower,(p 0).upper) := by
+  change (((p 0).digits.val : Rat)/blockSize d,(((p 0).digits.val : Rat)+1)/blockSize d) = _
+  simp [UniformPrefix.lower,UniformPrefix.upper,hd]
+
+theorem simplexDigitBounds_sound {n : Nat} (fmt : ReleaseFormat) (loc scale : Rat)
+    (p : Fin (n+1) → UniformPrefix) (u : Fin (n+1) → ℝ) (d : Nat)
+    (hd : ∀ i, (p i).length = d) (hu : ∀ i, (p i).contains (u i))
+    (i : Fin (n+1)) (z : Model fmt.val)
+    (hz : simplexRoundSpacing fmt loc scale
+      (simplexDigitBounds (blockSize d) (fun j => (p j).digits.val) i) = some z) :
+    Model.toReal z = releaseReal fmt ((loc : ℝ)+(scale : ℝ)*simplexDifference u i) := by
+  revert hz
+  refine Fin.cases ?_ (fun j => ?_) i
+  · intro hz
+    rw [simplexDigitBounds_zero p d hd] at hz
+    obtain ⟨hl,hh⟩ := ((p 0).contains_bounds _).mp (hu 0)
+    have h := simplexRoundSpacing_sound fmt loc scale (p 0).lower (p 0).upper
+      0 (u 0) 0 0 (by simp) ⟨hl,hh.le⟩ z (by simpa using hz)
+    simpa [simplexDifference] using h
+  · intro hz
+    rw [simplexDigitBounds_adjacent p d hd j] at hz
+    obtain ⟨hl,hh⟩ := ((p j.castSucc).contains_bounds _).mp (hu j.castSucc)
+    obtain ⟨hl',hh'⟩ := ((p j.succ).contains_bounds _).mp (hu j.succ)
+    exact simplexRoundSpacing_sound fmt loc scale (p j.succ).lower (p j.succ).upper
+      (u j.castSucc) (u j.succ) (p j.castSucc).lower (p j.castSucc).upper
+      ⟨hl,hh.le⟩ ⟨hl',hh'.le⟩ z hz
+
 end OpenDP.Compact.Sampler
