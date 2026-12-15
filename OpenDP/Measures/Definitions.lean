@@ -66,18 +66,6 @@ structure ZCDPRepresentation where
   rho : Rat
   delta : Rat := 0
 
-/-- Approximate Rényi bounds use a common-weight mixture decomposition.
-    The same pair of good laws witnesses the entire Rényi curve, and the
-    bad laws may overlap the support of the good laws. At delta zero the
-    original laws are used, and at delta one the bound is vacuous. -/
-def WithMixture (delta : Rat) (p q : Law A) (holds : Law A → Law A → Prop) : Prop :=
-  0 ≤ delta ∧ delta ≤ 1 ∧
-    (if delta = 0 then holds p q
-     else if delta = 1 then True
-     else ∃ (pg qg pb qb : Law A),
-       pg.IsProbability ∧ qg.IsProbability ∧ pb.IsProbability ∧ qb.IsProbability ∧
-       p = Law.mixture delta pg pb ∧ q = Law.mixture delta qg qb ∧ holds pg qg)
-
 def ZCDPRepresentation.Holds (b : ZCDPRepresentation) (p q : Law A) : Prop :=
   0 ≤ b.rho ∧ WithMixture b.delta p q (ZCDP.Holds b.rho)
 

@@ -322,40 +322,26 @@ theorem conditionalRenyiCurve_sound (forward reverse : Curve) (mean : Rat)
             dsimp only
             rw [hyi]
             cases he : Model.toRat? fs[i.val] with
-            | none =>
-              refine ⟨Model.isNaN_posInf _,?_,?_⟩
-              · rw [Model.toEReal_posInf _ (by decide)]
-                exact le_top
-              · intro g hg
-                rw [Model.toEReal_posInf _ (by decide)] at hg
-                simp at hg
+            | none => exact renyiPointInf_sound _ _ a
             | some e =>
-              let cost := conditionalRenyiCost L a beta e f
-              refine ⟨Model.isNaN_ofRat_up_eq_false _ _ (by decide),?_,?_⟩
-              · exact (show (0 : EReal) ≤ ((cost : ℝ) : EReal) by
-                  exact_mod_cast (le_max_left (0 : Rat) (e+L/(a-1)+((beta-1)*f+L)/beta))).trans
-                    (Numerics.roundUp_sound cost)
-              · intro g hg
-                have hcost : (cost : ℝ) ≤ g := by
-                  exact_mod_cast (Numerics.roundUp_sound cost).trans hg
-                have ha' : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1
-                have hb' : (1 : ℝ) < (beta : ℝ) := by exact_mod_cast hb
-                have hF := (hf.2 xs fs hfs i a ha ha1).2.2 (e : ℝ)
-                  (decode_epsilon _ _ he).le
-                have hR := (hr.2 c.sample.orders c.sample.values c.sample.evaluated
-                  c.index beta hbeta hb).2.2 (f : ℝ) (decode_epsilon _ _ hfr).le
-                calc
-                  _ ≤ (1-coin.law false)⁻¹^(1+((a : ℝ)-1)/(beta : ℝ)) *
-                      (ENNReal.ofReal (Real.exp (((beta : ℝ)-1)*(f : ℝ))))^(((a : ℝ)-1)/(beta : ℝ)) *
-                      ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(e : ℝ))) :=
-                    geometricCandidate_renyi_bound p q keep coin hc hp hq hn hstop
-                      _ _ _ _ ha' hb' hF hR
-                  _ ≤ _ := (mul_le_mul' (mul_le_mul' (ENNReal.rpow_le_rpow hmean
-                    (by positivity)) le_rfl) le_rfl).trans
-                      ((conditionalRenyiCost_sound mean L a beta e f
-                        (Numerics.logUpper_sound mean hm) ha1 hb).trans
-                          (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
-                            (mul_le_mul_of_nonneg_left hcost (by linarith)))))
+              apply renyiPointRoundUp_sound _ _ a (conditionalRenyiCost L a beta e f) ha1
+                (le_max_left _ _)
+              have ha' : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1
+              have hb' : (1 : ℝ) < (beta : ℝ) := by exact_mod_cast hb
+              have hF := (hf.2 xs fs hfs i a ha ha1).2.2 (e : ℝ)
+                (decode_epsilon _ _ he).le
+              have hR := (hr.2 c.sample.orders c.sample.values c.sample.evaluated
+                c.index beta hbeta hb).2.2 (f : ℝ) (decode_epsilon _ _ hfr).le
+              calc
+                _ ≤ (1-coin.law false)⁻¹^(1+((a : ℝ)-1)/(beta : ℝ)) *
+                    (ENNReal.ofReal (Real.exp (((beta : ℝ)-1)*(f : ℝ))))^(((a : ℝ)-1)/(beta : ℝ)) *
+                    ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(e : ℝ))) :=
+                  geometricCandidate_renyi_bound p q keep coin hc hp hq hn hstop
+                    _ _ _ _ ha' hb' hF hR
+                _ ≤ _ := (mul_le_mul' (mul_le_mul' (ENNReal.rpow_le_rpow hmean
+                  (by positivity)) le_rfl) le_rfl).trans
+                    (conditionalRenyiCost_sound mean L a beta e f
+                      (Numerics.logUpper_sound mean hm) ha1 hb)
           · simp [hfs,hcs,hbeta,hfr,hb] at hy
 
 /-- Preserve the existing pure certificate and add exact directional
