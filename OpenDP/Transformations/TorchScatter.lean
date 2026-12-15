@@ -1414,6 +1414,51 @@ def certifyCenteredRows? {A : Type} {p : Nat}
       else none
   else none
 
+/-- Concatenating selected bounded fields charges their squared radii
+    once per occurrence, including repeated field selections. -/
+theorem momentSelectedField_energy_le (d : MomentFieldDomain)
+    (fields : List (Fin d.fields.size)) (xs : Array FloatArray)
+    (hx : Domain.member d xs) :
+    let indices := fields.flatMap (momentFieldChoices d)
+    (∑ i : Fin indices.length,
+      ((decodeFloat (momentFieldCoordinate d xs indices[i.val])).getD 0)^2) ≤
+      (fields.map fun i => (d.fields[i.val]'i.isLt).radius^2).sum := by
+  dsimp only
+  let indices := fields.flatMap (momentFieldChoices d)
+  let v (i : MomentFieldIndex d) := (decodeFloat (momentFieldCoordinate d xs i)).getD 0
+  change (∑ i : Fin indices.length, (v indices[i.val])^2) ≤ _
+  have hl : List.ofFn (fun i : Fin indices.length => (v indices[i.val])^2) =
+      indices.map (fun i => (v i)^2) := by
+    apply List.ext_getElem
+    · simp
+    · intro i hi hj
+      simp
+  rw [← List.sum_ofFn,hl]
+  exact blockSum_le fields (momentFieldChoices d) (fun i => (v i)^2)
+    (fun i => (d.fields[i.val]'i.isLt).radius^2) (fun i _ => by
+      rw [momentFieldChoices,List.map_ofFn]
+      exact (hx.2 i).2.2.2.1)
+
+/-- The coordinate magnitude follows from the joint row energy budget. -/
+theorem momentSelectedField_decode (d : MomentFieldDomain)
+    (fields : List (Fin d.fields.size)) (xs : Array FloatArray)
+    (hx : Domain.member d xs) (R : Rat) (hR : 0 ≤ R)
+    (hQ : (fields.map fun i => (d.fields[i.val]'i.isLt).radius^2).sum ≤ R^2)
+    (a : Fin (fields.flatMap (momentFieldChoices d)).length) :
+    ∃ q : Rat, decodeFloat (momentFieldCoordinate d xs
+      (fields.flatMap (momentFieldChoices d))[a.val]) = some q ∧ |q| ≤ R := by
+  let indices := fields.flatMap (momentFieldChoices d)
+  let i := indices[a.val]'a.isLt
+  let f (a : Fin indices.length) :=
+    (decodeFloat (momentFieldCoordinate d xs indices[a.val])).getD 0
+  have hd := momentRow_decode (d.fields[i.1.val]'i.1.isLt)
+    (momentField xs i.1.val) (hx.2 i.1) i.2
+  refine ⟨f a,hd.1,?_⟩
+  apply (sq_le_sq₀ (abs_nonneg _) hR).mp
+  rw [sq_abs]
+  exact (Finset.single_le_sum (fun j _ => sq_nonneg (f j))
+    (Finset.mem_univ a)).trans ((momentSelectedField_energy_le d fields xs hx).trans hQ)
+
 /-- Whole-unit nested scatter on bounded lists of complete leaves.
     Leaf-level adjacency is deliberately not asserted here. -/
 def certifyNestedCentered? (d : MomentDatasetDomain (MomentDatasetDomain MomentFieldDomain))
@@ -1437,30 +1482,12 @@ def certifyNestedCentered? (d : MomentDatasetDomain (MomentDatasetDomain MomentF
     obtain ⟨i,_,rfl⟩ := List.mem_map.mp hq
     exact sq_nonneg _
   have henergy (xs : Array FloatArray) (hx : Domain.member rd xs) :
-      (∑ i : Fin p, (f xs i)^2) ≤ Q := by
-    let v (i : MomentFieldIndex rd) := (decodeFloat (momentFieldCoordinate rd xs i)).getD 0
-    have hl : List.ofFn (fun i : Fin p => (f xs i)^2) =
-        indices.map (fun i => (v i)^2) := by
-      apply List.ext_getElem
-      · simp [p]
-      · intro i hi hj
-        simp [f,row,index,v]
-    rw [← List.sum_ofFn,hl]
-    exact blockSum_le fields (momentFieldChoices rd) (fun i => (v i)^2)
-      (fun i => (rd.fields[i.val]'i.isLt).radius^2) (fun i _ => by
-        rw [momentFieldChoices,List.map_ofFn]
-        exact (hx.2 i).2.2.2.1)
+      (∑ i : Fin p, (f xs i)^2) ≤ Q :=
+    momentSelectedField_energy_le rd fields xs hx
   if hR : 0 ≤ R ∧ Q ≤ R^2 then do
     have hc (x : Array FloatArray) (hx : Domain.member rd x) (a : Fin p) :
         ∃ q : Rat, decodeFloat (row x a) = some q ∧ |q| ≤ R := by
-      let i := index a
-      have hd := momentRow_decode (rd.fields[i.1.val]'i.1.isLt)
-        (momentField x i.1.val) (hx.2 i.1) i.2
-      refine ⟨f x a,hd.1,?_⟩
-      apply (sq_le_sq₀ (abs_nonneg _) hR.1).mp
-      rw [sq_abs]
-      exact (Finset.single_le_sum (fun j _ => sq_nonneg (f x j))
-        (Finset.mem_univ a)).trans ((henergy x hx).trans hR.2)
+      exact momentSelectedField_decode rd fields x hx R hR.1 hR.2 a
     let leaf ← certifyCenteredRows? row m R hR.1
     let root ← certifyCenteredRows? row N R hR.1
     if hpool : momentReductionFactor n ≤ 1 ∧
@@ -1572,19 +1599,8 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
     obtain ⟨i,_,rfl⟩ := List.mem_map.mp hq
     exact sq_nonneg _
   have henergy (xs : Array FloatArray) (hx : Domain.member d.row xs) :
-      (∑ i : Fin p, (f xs i)^2) ≤ Q := by
-    let v (i : MomentFieldIndex d.row) := (decodeFloat (momentFieldCoordinate d.row xs i)).getD 0
-    have hl : List.ofFn (fun i : Fin p => (f xs i)^2) =
-        indices.map (fun i => (v i)^2) := by
-      apply List.ext_getElem
-      · simp [p]
-      · intro i hi hj
-        simp [f,row,index,v]
-    rw [← List.sum_ofFn,hl]
-    exact blockSum_le fields (momentFieldChoices d.row) (fun i => (v i)^2)
-      (fun i => (d.row.fields[i.val]'i.isLt).radius^2) (fun i _ => by
-        rw [momentFieldChoices,List.map_ofFn]
-        exact (hx.2 i).2.2.2.1)
+      (∑ i : Fin p, (f xs i)^2) ≤ Q :=
+    momentSelectedField_energy_le d.row fields xs hx
   let coordAt (xs : List (Nat × Array FloatArray)) (j : Bool × Fin p × Fin p) :=
     Tensor.get2 (torchCenteredGram row (occupied xs) j.1) j.2.1 j.2.2
   let idealAt (xs : List (Nat × Array FloatArray)) (j : Bool × Fin p × Fin p) :=
@@ -1601,15 +1617,8 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
             |q| ≤ (budgetAt j).rounded ∧ |q-idealAt xs j| ≤ (budgetAt j).error := by
       apply cert.property (occupied xs) (momentCalendarOccupied_le d.slots xs) _ j.1 j.2.1 j.2.2
       intro x hm a
-      have hd := momentCalendarOccupied_member d xs hx x hm
-      let i := index a
-      have hd' := momentRow_decode (d.row.fields[i.1.val]'i.1.isLt)
-        (momentField x i.1.val) (hd.2 i.1) i.2
-      refine ⟨f x a,hd'.1,?_⟩
-      apply (sq_le_sq₀ (abs_nonneg _) hR.1).mp
-      rw [sq_abs]
-      exact (Finset.single_le_sum (fun j _ => sq_nonneg (f x j))
-        (Finset.mem_univ a)).trans ((henergy x hd).trans hR.2)
+      exact momentSelectedField_decode d.row fields x
+        (momentCalendarOccupied_member d xs hx x hm) R hR.1 hR.2 a
     have htrace (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
         (∑ i : Fin (occupied xs).length, ∑ a : Fin p,
           (f (occupied xs)[i.val] a)^2) ≤ C := by
