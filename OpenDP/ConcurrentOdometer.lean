@@ -8,6 +8,8 @@ open scoped ENNReal
 
 namespace OpenDP
 
+open FloatLib.Floats.Formats.BinaryInterchange
+
 set_option warningAsError true
 
 /-- Only child creation incurs a cost. Retain the creation sequence in
@@ -830,5 +832,95 @@ theorem concurrentReplay_reportLedger (admit : R → I → Option R) (initial r 
       ((hs.map Prod.fst).mapM eval).map realizedCosts := by
   rw [concurrentReplay_ledger admit initial r ledger h hs hr]
   simp [reportBudgetLedger]
+
+/-- Only a table fitting the public cap can occur in an admitted RDP child. The
+    substitution is for the mathematical proof; the admission rule remains
+    exactly the original two-direction accountant transition. -/
+private def usableRenyiTable (orders : Array Numerics.Binary64)
+    (caps : Vector Rat orders.size) (delta : Rat)
+    (g : PrivacyGuarantee) (reverse : Bool) : Option (RenyiTable orders) :=
+  match (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders with
+  | none => none
+  | some t => if t.fits caps delta then some t else none
+
+private theorem usableRenyiTable_of_admit {orders : Array Numerics.Binary64}
+    (caps : Vector Rat orders.size) (delta : Rat) (s next : MultiDPAccountant orders)
+    (g : PrivacyGuarantee) (reverse : Bool)
+    (h : s.addRDPWithin g caps delta = some next) :
+    ∃ t, usableRenyiTable orders caps delta g reverse = some t ∧
+      (if reverse then g.withPureZCDP.reverse else g.withPureZCDP.forward).mixtureTable orders = some t := by
+  obtain ⟨spent,t,out,_,ht,hadd,_⟩ := s.addRDPWithin_step next g caps delta h reverse
+  have hfit : t.fits caps delta = true := by
+    let nextTable : RenyiTable orders := ⟨Vector.ofFn (fun j => addRenyi spent.values[j.val] t.values[j.val]),productSlack spent.delta t.delta⟩
+    change (if spent.fits caps delta && t.fits caps delta && nextTable.fits caps delta then some nextTable else none) = some out at hadd
+    split at hadd
+    next hc =>
+      have hh : spent.fits caps delta = true ∧ t.fits caps delta = true ∧ nextTable.fits caps delta = true := by
+        simpa only [Bool.and_eq_true,and_assoc] using hc
+      exact hh.2.1
+    next => contradiction
+  exact ⟨t,by simp [usableRenyiTable,ht,hfit],ht⟩
+
+/-- The optional-table closure requires no certificate for a child that
+    the accountant cannot admit. Both directions are still charged
+    together by the original transition. -/
+theorem concurrent_optionalAccountantRenyiFilter {orders : Array Numerics.Binary64}
+    (caps : Vector Rat orders.size) (delta : Rat) (hd0 : 0 ≤ delta) (hd : delta < 1)
+    (hsize : 0 < orders.size) (child : I → Protocol X Q A) (x y : X)
+    (fallback : A) (reverse : Bool) (guarantee : I → PrivacyGuarantee)
+    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
+      t.fits caps delta = true)
+    (hcost : ∀ i t, (if reverse then (guarantee i).withPureZCDP.reverse
+      else (guarantee i).withPureZCDP.forward).mixtureTable orders = some t → t.fits caps delta = true →
+      (child i).StrongMixture x y t.delta
+        (IndexedRenyiBound
+          (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
+            (j.val.2 : ℝ)) (fun _ => false)
+          (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
+            Model.toReal t.values[j.val.1.val]))))) :
+    (concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
+      (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
+      (IndexedRenyiBound
+        (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
+          (j.val.2 : ℝ)) (fun _ => false)
+        (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
+          (caps[j.val.1.val] : ℝ))))) := by
+  let usable := fun i => usableRenyiTable orders caps delta (guarantee i) reverse
+  let zero : RenyiTable orders := ⟨Vector.ofFn (fun _ => Model.posZero FloatFormat.binary64),0⟩
+  let other := availableChild child usable fallback
+  let admit := fun (s : MultiDPAccountant orders) i => s.addRDPWithin (guarantee i) caps delta
+  refine concurrentProtocol_strongMixture_of_admit child other admit _ ?_ x y _ _ ?_
+  · intro s i next h
+    obtain ⟨t,ht,_⟩ := usableRenyiTable_of_admit caps delta s next (guarantee i) reverse h
+    simp [other,availableChild,usable,ht]
+  refine concurrent_accountantRenyiFilter_of_charge caps delta hd0 hd hsize other x y reverse
+    guarantee (fun i => (usable i).getD zero) hinit admit (fun _ _ _ h => h) ?_ ?_
+  · intro s i next h
+    obtain ⟨t,ht,htable⟩ := usableRenyiTable_of_admit caps delta s next (guarantee i) reverse h
+    simpa [usable,ht] using htable
+  · intro i
+    cases hu : usable i with
+    | none =>
+      have ha (j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2}) :
+          (1 : ℝ) < (j.val.2 : ℝ) := by exact_mod_cast j.property.2
+      simp only [other,availableChild,hu,Option.getD_none,zero,Vector.getElem_ofFn,
+        Model.toReal_posZero,mul_zero,Real.exp_zero,ENNReal.ofReal_one]
+      exact constant_strongRenyi Q x y fallback
+        (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
+          (j.val.2 : ℝ)) (fun _ => false) ha
+    | some t =>
+      change usableRenyiTable orders caps delta (guarantee i) reverse = some t at hu
+      have ht : (if reverse then (guarantee i).withPureZCDP.reverse
+          else (guarantee i).withPureZCDP.forward).mixtureTable orders = some t ∧ t.fits caps delta = true := by
+        unfold usableRenyiTable at hu
+        split at hu
+        · contradiction
+        next v hv =>
+          split at hu
+          next hlt =>
+            cases hu
+            exact ⟨hv,hlt⟩
+          next => contradiction
+      simpa [other,availableChild,usable,hu] using hcost i t ht.1 ht.2
 
 end OpenDP

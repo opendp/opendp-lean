@@ -387,14 +387,16 @@ theorem revealProtocol_strongRenyi (Q : Type) (reply : X → Law A)
     directional table of each child supplies one common witness at
     every requested order. Both directional tables are still charged
     atomically by the original admission rule. -/
-theorem concurrent_accountantRenyiFilter {orders : Array Numerics.Binary64}
+theorem concurrent_accountantRenyiFilter_of_charge {orders : Array Numerics.Binary64}
     (caps : Vector Rat orders.size) (delta : Rat) (hd0 : 0 ≤ delta) (hd : delta < 1)
     (hsize : 0 < orders.size)
     (child : I → Protocol X Q A) (x y : X) (reverse : Bool)
     (guarantee : I → PrivacyGuarantee) (cost : I → RenyiTable orders)
     (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
       t.fits caps delta = true)
-    (hcostTable : ∀ i, (if reverse then (guarantee i).withPureZCDP.reverse
+    (admit : MultiDPAccountant orders → I → Option (MultiDPAccountant orders))
+    (hcharge : ∀ s i next, admit s i = some next → s.addRDPWithin (guarantee i) caps delta = some next)
+    (hcostTable : ∀ s i next, admit s i = some next → (if reverse then (guarantee i).withPureZCDP.reverse
       else (guarantee i).withPureZCDP.forward).mixtureTable orders = some (cost i))
     (hcost : ∀ i, (child i).StrongMixture x y (cost i).delta
       (IndexedRenyiBound
@@ -402,8 +404,7 @@ theorem concurrent_accountantRenyiFilter {orders : Array Numerics.Binary64}
           (j.val.2 : ℝ)) (fun _ => false)
         (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
           Model.toReal (cost i).values[j.val.1.val]))))) :
-    (concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
-      (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
+    (concurrentProtocol child admit (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
       (IndexedRenyiBound
         (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
           (j.val.2 : ℝ)) (fun _ => false)
@@ -416,7 +417,6 @@ theorem concurrent_accountantRenyiFilter {orders : Array Numerics.Binary64}
     exact_mod_cast i.property.2
   let i0 : Fin orders.size := ⟨0,hsize⟩
   let initial := MultiDPAccountant.exactRDPZero orders
-  let admit (s : MultiDPAccountant orders) (i : I) := s.addRDPWithin (guarantee i) caps delta
   let valid (s : MultiDPAccountant orders) :=
     ∃ t, s.directionTable reverse = some t ∧ t.fits caps delta = true
   let potential (s : MultiDPAccountant orders) (i : J) : ℝ :=
@@ -457,8 +457,8 @@ theorem concurrent_accountantRenyiFilter {orders : Array Numerics.Binary64}
     (by
       intro s i next hs hadmit
       obtain ⟨spent,c,out,hspent,hc,hadd,hout⟩ :=
-        s.addRDPWithin_step next (guarantee i) caps delta hadmit reverse
-      have he : c = cost i := Option.some.inj (hc.symm.trans (hcostTable i))
+        s.addRDPWithin_step next (guarantee i) caps delta (hcharge s i next hadmit) reverse
+      have he : c = cost i := Option.some.inj (hc.symm.trans (hcostTable s i next hadmit))
       subst c
       obtain ⟨t,ht,hfit⟩ := hs
       have he : t = spent := Option.some.inj (ht.symm.trans hspent)
@@ -484,6 +484,32 @@ theorem concurrent_accountantRenyiFilter {orders : Array Numerics.Binary64}
         exact mul_le_mul_of_nonneg_left hb (sub_nonneg.mpr (ha j).le))
     hcost
   simpa only [hzero] using h
+
+
+theorem concurrent_accountantRenyiFilter {orders : Array Numerics.Binary64}
+    (caps : Vector Rat orders.size) (delta : Rat) (hd0 : 0 ≤ delta) (hd : delta < 1)
+    (hsize : 0 < orders.size)
+    (child : I → Protocol X Q A) (x y : X) (reverse : Bool)
+    (guarantee : I → PrivacyGuarantee) (cost : I → RenyiTable orders)
+    (hinit : ∀ t, (MultiDPAccountant.exactRDPZero orders).directionTable reverse = some t →
+      t.fits caps delta = true)
+    (hcostTable : ∀ i, (if reverse then (guarantee i).withPureZCDP.reverse
+      else (guarantee i).withPureZCDP.forward).mixtureTable orders = some (cost i))
+    (hcost : ∀ i, (child i).StrongMixture x y (cost i).delta
+      (IndexedRenyiBound
+        (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
+          (j.val.2 : ℝ)) (fun _ => false)
+        (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
+          Model.toReal (cost i).values[j.val.1.val]))))) :
+    (concurrentProtocol child (fun s i => s.addRDPWithin (guarantee i) caps delta)
+      (MultiDPAccountant.exactRDPZero orders)).StrongMixture x y delta
+      (IndexedRenyiBound
+        (fun j : {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2} =>
+          (j.val.2 : ℝ)) (fun _ => false)
+        (fun j => ENNReal.ofReal (Real.exp (((j.val.2 : ℝ)-1) *
+          (caps[j.val.1.val] : ℝ))))) :=
+  concurrent_accountantRenyiFilter_of_charge caps delta hd0 hd hsize child x y reverse
+    guarantee cost hinit _ (fun _ _ _ h => h) (fun _ i _ _ => hcostTable i) hcost
 
 
 /-- The first response of a native interactive release may be an error.
