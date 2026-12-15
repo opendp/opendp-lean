@@ -987,4 +987,77 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
     else none
   else none
 
+/-- Compile blocks of one shared-channel Gram. The ordered channel
+    pairs are enumerated once, so selection cannot duplicate a block.
+    Cross-channel entries retain the PSD sensitivity certificate. -/
+def certifyChannelGram? (d : MomentFieldDomain) {m s n p : Nat}
+    (fields : Fin n → Fin d.fields.size)
+    (hp : ∀ i, (d.fields[(fields i).val]'(fields i).isLt).width = p)
+    (scales : Fin (m*m) → Fin n → Fin n → Float)
+    (w : Fin s → Rat) (u : Fin m → Fin s → Fin n → Rat)
+    (c : Rat) (selected : Fin (m*m) → Bool := fun _ => true) :
+    Option (CertifiedMomentBlock d) :=
+  let pair (k : Fin (m*m)) : Fin m × Fin m := finProdFinEquiv.symm k
+  let left (k : Fin (m*m)) := u (pair k).1
+  let right (k : Fin (m*m)) := u (pair k).2
+  let weights (_ : Fin (m*m)) := w
+  let A (i j : Fin n) := ∑ k, ∑ l, w l * u k l i * u k l j
+  if hw : ∀ i, 0 ≤ w i then
+    if 0 ≤ c ∧ (∀ i, (∑ j, |A i j|) ≤ c) then
+      if hs : ∀ k i j, decodeFloat (scales k i j) =
+          some (∑ l, w l * left k l i * right k l j) then
+        let idx (i : Fin n) (a : Fin p) : MomentFieldIndex d :=
+          ⟨fields i,⟨a.val,by rw [hp i]; exact a.isLt⟩⟩
+        let polynomial := momentScatterPolynomials idx scales
+        let terms := momentScatterTerms polynomial selected
+        let xval (xs : Array FloatArray) (i : MomentFieldIndex d) :=
+          (decodeFloat (momentFieldCoordinate d xs i)).getD 0
+        let row (xs : Array FloatArray) (i : Fin n) (a : Fin p) := xval xs (idx i a)
+        let z (xs : Array FloatArray) (k : Fin m) := momentModeVector (u k) (row xs)
+        let B (i : Fin n) := (d.fields[(fields i).val]'(fields i).isLt).radius^2
+        let C := momentMatrixTraceBound A B
+        have hC : 0 ≤ C := by
+          unfold C momentMatrixTraceBound
+          exact Finset.sum_nonneg (fun i _ => Finset.sum_nonneg (fun j _ =>
+            mul_nonneg (abs_nonneg _) (div_nonneg
+              (add_nonneg (sq_nonneg _) (sq_nonneg _)) (by decide))))
+        have htrace (xs : Array FloatArray) (hx : Domain.member d xs) :
+            (∑ k, momentModeTrace w (z xs k)) ≤ C := by
+          change (∑ k, momentModeTrace ((fun _ : Fin m => w) k)
+            (momentModeVector (u k) (row xs))) ≤ C
+          rw [momentModeTrace_matrix]
+          exact momentMatrixTrace_le A (row xs) B (fun i =>
+            momentFieldEnergy_width d (fields i) p (hp i) xs hx)
+        have hexact (xs : Array FloatArray) (k : Fin (m*m)) (a b : Fin p) :
+            (polynomial k a b).exact (xval xs) =
+              momentModeCross w (z xs (pair k).1) (z xs (pair k).2) a b :=
+          momentScatterPolynomials_exact idx scales weights left right hs (xval xs) k a b
+        have hsum (g : Fin m → Fin m → Rat) :
+            (∑ k : Fin (m*m), g (pair k).1 (pair k).2) = ∑ i, ∑ j, g i j := by
+          calc
+            _ = ∑ ij : Fin m × Fin m, g ij.1 ij.2 :=
+              finProdFinEquiv.symm.sum_comp (fun ij : Fin m × Fin m => g ij.1 ij.2)
+            _ = _ := Fintype.sum_prod_type (fun ij : Fin m × Fin m => g ij.1 ij.2)
+        some ⟨terms,C^2,2*C^2,
+          (fun xs hx => by
+            apply (momentScatterTerms_sum_le polynomial selected
+              (fun t => (t.exact (xval xs))^2) (fun _ => sq_nonneg _)).trans
+            simp only [hexact]
+            rw [hsum (fun k l => ∑ a, ∑ b,
+              (momentModeCross w (z xs k) (z xs l) a b)^2)]
+            exact momentChannelGram_energy_le w (z xs) hw C hC (htrace xs hx)),
+          (fun xs ys hx hy => by
+            apply (momentScatterTerms_sum_le polynomial selected
+              (fun t => (t.exact (xval xs)-t.exact (xval ys))^2)
+              (fun _ => sq_nonneg _)).trans
+            simp only [hexact]
+            rw [hsum (fun k l => ∑ a, ∑ b,
+              (momentModeCross w (z xs k) (z xs l) a b -
+                momentModeCross w (z ys k) (z ys l) a b)^2)]
+            exact momentChannelGram_replacement_le w w (z xs) (z ys) hw hw C hC
+              (htrace xs hx) (htrace ys hy)),MomentProgram.scalar _⟩
+      else none
+    else none
+  else none
+
 end OpenDP
