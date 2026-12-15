@@ -1251,7 +1251,8 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
                 if hs : ∀ k, decodeFloat (diag k) = some (a k) ∧
                     decodeFloat (off k) = some (s k) ∧
                     0 ≤ a k ∧ 0 ≤ s k ∧ (s k)^2 ≤ 2*(a k)^2 then
-                  if (a false = 0 ∧ a true = 0) then none else do
+                  if (a false = 0 ∧ a true = 0) ∨
+                      (scales.isNone ∧ s false = 0) then none else do
                   let layout := momentCenteredCompactIndices p (fun k => a k != 0)
                   let j (i : Fin layout.length) := layout[i.val]'i.isLt
                   let coefficient (i : Fin layout.length) :=

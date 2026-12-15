@@ -1585,6 +1585,13 @@ assert full_centered(compact_data) == [2., 2., 2., 2., 0., 0., 0., 2.]
 assert compact_centered(compact_data) == [2., 2.*off, 2., 0., 0., 2.]
 assert compact_centered.output_domain.size == 6
 assert compact_centered.map(1) < Fraction(451, 10)
+try:
+    dp.t.make_moments(compact_domain, dp.symmetric_distance(),
+        requests=[{"centered": 0, "off_scale": 0.}])
+except dp.OpenDPException:
+    pass
+else:
+    raise AssertionError("zero legacy off-diagonal scale was accepted")
 
 # Select a single mode or allocate precision unequally on the same joint statistic.
 within_only = dp.t.make_moments(compact_domain, dp.symmetric_distance(),
