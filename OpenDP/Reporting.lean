@@ -454,13 +454,18 @@ private theorem logDeltaTrivial_sound (eps : Rat) (p q : Law A)
 def tighterBound (a b : Numerics.Binary64) : Numerics.Binary64 :=
   if Numerics.toFloat a ≤ Numerics.toFloat b then a else b
 
-theorem tighterLog_sound (eps : Rat) (a b : Numerics.Binary64) (p q : Law A)
-    (ha : LogDeltaHolds eps a p q) (hb : LogDeltaHolds eps b p q) :
-    LogDeltaHolds eps (tighterBound a b) p q := by
+private theorem tighterBound_sound (P : Numerics.Binary64 → Prop)
+    (a b : Numerics.Binary64) (ha : P a) (hb : P b) :
+    P (tighterBound a b) := by
   unfold tighterBound
   split
   · exact ha
   · exact hb
+
+theorem tighterLog_sound (eps : Rat) (a b : Numerics.Binary64) (p q : Law A)
+    (ha : LogDeltaHolds eps a p q) (hb : LogDeltaHolds eps b p q) :
+    LogDeltaHolds eps (tighterBound a b) p q :=
+  tighterBound_sound (fun v => LogDeltaHolds eps v p q) a b ha hb
 
 /-- Transfer a real bound on the mixture slack to event mass. -/
 theorem mixtureSlack_le (d : Rat) (hd : 0 ≤ d) (hd1 : d ≤ 1) (x y : ℝ)
@@ -1006,34 +1011,46 @@ theorem DirectionalGuarantee.directLogBatch_sound (g : DirectionalGuarantee) (p 
         (g.profileLogBatch_sound p q hg xs v hb i eps he he0)
   next => simp at hy
 
-def DirectionalGuarantee.logDeltaBatch (g : DirectionalGuarantee) : Curve := fun xs => do
-  let ds ← g.directLogBatch xs
-  match g.renyiLogBatch xs with
+/-- Intersect a required batch with an optional batch of independently sound bounds. -/
+def tighterBatch (f g : Curve) : Curve := fun xs => do
+  let ds ← f xs
+  match g xs with
   | none => some ds
   | some rs => some (Vector.ofFn fun i => tighterBound ds[i.val] rs[i.val])
+
+private theorem tighterBatch_sound (P : Numerics.Binary64 → Prop) (f g : Curve)
+    (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
+    (hy : tighterBatch f g xs = some ys) (i : Fin xs.size)
+    (hf : ∀ ds : Vector Numerics.Binary64 xs.size, f xs = some ds → P ds[i.val])
+    (hg : ∀ rs : Vector Numerics.Binary64 xs.size, g xs = some rs → P rs[i.val]) :
+    P ys[i.val] := by
+  unfold tighterBatch at hy
+  cases hd : f xs with
+  | none => simp [hd] at hy
+  | some ds =>
+    cases hr : g xs with
+    | none =>
+      have hys : ds = ys := by simpa [hd,hr] using hy
+      subst ys
+      exact hf ds hd
+    | some rs =>
+      have hys : Vector.ofFn (fun j : Fin xs.size => tighterBound ds[j.val] rs[j.val]) = ys := by
+        simpa [hd,hr] using hy
+      rw [← hys,Vector.getElem_ofFn]
+      exact tighterBound_sound P _ _ (hf ds hd) (hg rs hr)
+
+def DirectionalGuarantee.logDeltaBatch (g : DirectionalGuarantee) : Curve :=
+  tighterBatch g.directLogBatch g.renyiLogBatch
 
 theorem DirectionalGuarantee.logDeltaBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.logDeltaBatch xs = some ys) (i : Fin xs.size) (eps : Rat)
     (he : Model.toRat? xs[i.val] = some eps) (he0 : 0 ≤ eps) :
-    LogDeltaHolds eps ys[i.val] p q := by
-  unfold DirectionalGuarantee.logDeltaBatch at hy
-  cases hd : g.directLogBatch xs with
-  | none => simp [hd] at hy
-  | some ds =>
-    cases hr : g.renyiLogBatch xs with
-    | none =>
-      have hys : ds = ys := by simpa [hd,hr] using hy
-      subst ys
-      exact g.directLogBatch_sound p q hg (p.mass_le_one_of_probability hp) xs ds hd i eps he he0
-    | some rs =>
-      have hys : Vector.ofFn (fun j : Fin xs.size => tighterBound ds[j.val] rs[j.val]) = ys := by
-        simpa [hd,hr] using hy
-      rw [← hys,Vector.getElem_ofFn]
-      exact tighterLog_sound eps _ _ p q
-        (g.directLogBatch_sound p q hg (p.mass_le_one_of_probability hp) xs ds hd i eps he he0)
-        (g.renyiLogBatch_sound p q hg hp hq xs rs hr i eps he)
+    LogDeltaHolds eps ys[i.val] p q :=
+  tighterBatch_sound (fun v => LogDeltaHolds eps v p q) _ _ xs ys hy i
+    (fun ds hd => g.directLogBatch_sound p q hg (p.mass_le_one_of_probability hp) xs ds hd i eps he he0)
+    (fun rs hr => g.renyiLogBatch_sound p q hg hp hq xs rs hr i eps he)
 
 /-- Budget validation uses the exact rational residual probability.
     There is no need to exponentiate or invert the reported log bound. -/
@@ -1190,11 +1207,8 @@ theorem ZCDPRepresentation.epsilonAtLog_sound (b : ZCDPRepresentation) (l : Rat)
 
 theorem tighterEpsilon_sound (l : Rat) (a b : Numerics.Binary64) (p q : Law A)
     (ha : EpsilonHolds l a p q) (hb : EpsilonHolds l b p q) :
-    EpsilonHolds l (tighterBound a b) p q := by
-  unfold tighterBound
-  split
-  · exact ha
-  · exact hb
+    EpsilonHolds l (tighterBound a b) p q :=
+  tighterBound_sound (fun v => EpsilonHolds l v p q) a b ha hb
 
 def asoodehEpsilon (a g core : Rat) : Option Numerics.Binary64 :=
   (Numerics.asoodehEpsilonCore a g core).map Numerics.roundUp
@@ -1564,34 +1578,17 @@ theorem DirectionalGuarantee.renyiEpsilonBatch_sound (g : DirectionalGuarantee) 
     | none => simpa [hv] using epsilonInf_sound l p q
     | some v => simpa [hv] using b.epsilonAtSamples_sound (renyiEpsilonSamples b xs) l v p q (g.reportingRenyi_sound p q hg hp hq b hb) hp hq hv
 
-def DirectionalGuarantee.epsilonBatch (g : DirectionalGuarantee) : Curve := fun xs => do
-  let ds ← g.directEpsilonBatch xs
-  match g.renyiEpsilonBatch xs with
-  | none => some ds
-  | some rs => some (Vector.ofFn fun i => tighterBound ds[i.val] rs[i.val])
+def DirectionalGuarantee.epsilonBatch (g : DirectionalGuarantee) : Curve :=
+  tighterBatch g.directEpsilonBatch g.renyiEpsilonBatch
 
 theorem DirectionalGuarantee.epsilonBatch_sound (g : DirectionalGuarantee) (p q : Law A)
     (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability)
     (xs : Array Numerics.Binary64) (ys : Vector Numerics.Binary64 xs.size)
     (hy : g.epsilonBatch xs = some ys) (i : Fin xs.size) (l : Rat)
-    (he : Model.toRat? xs[i.val] = some l) : EpsilonHolds l ys[i.val] p q := by
-  unfold DirectionalGuarantee.epsilonBatch at hy
-  cases hd : g.directEpsilonBatch xs with
-  | none => simp [hd] at hy
-  | some ds =>
-    cases hr : g.renyiEpsilonBatch xs with
-    | none =>
-      have hys : ds = ys := by simpa [hd,hr] using hy
-      subst ys
-      exact g.directEpsilonBatch_sound p q hg (p.mass_le_one_of_probability hp) xs ds hd i l he
-    | some rs =>
-      have hys : Vector.ofFn (fun j : Fin xs.size => tighterBound ds[j.val] rs[j.val]) = ys := by
-        simpa [hd,hr] using hy
-      rw [← hys,Vector.getElem_ofFn]
-      unfold tighterBound
-      split
-      · exact g.directEpsilonBatch_sound p q hg (p.mass_le_one_of_probability hp) xs ds hd i l he
-      · exact g.renyiEpsilonBatch_sound p q hg hp hq xs rs hr i l he
+    (he : Model.toRat? xs[i.val] = some l) : EpsilonHolds l ys[i.val] p q :=
+  tighterBatch_sound (fun v => EpsilonHolds l v p q) _ _ xs ys hy i
+    (fun ds hd => g.directEpsilonBatch_sound p q hg (p.mass_le_one_of_probability hp) xs ds hd i l he)
+    (fun rs hr => g.renyiEpsilonBatch_sound p q hg hp hq xs rs hr i l he)
 
 /-- Symmetric reporting takes the maximum after all directional accounting.
     Both callbacks must succeed; a missing direction is not a certificate. -/
@@ -1616,6 +1613,17 @@ theorem symmetricBatch_values (f g : Curve) (xs : Array Numerics.Binary64)
         simpa [hf,hg] using h
       exact ⟨u,v,rfl,rfl,by rw [← hy,Vector.getElem_ofFn]⟩
 
+private theorem reportingMaximum_bounds (a b : Numerics.Binary64)
+    (ha : Model.isNaN a = false) (hb : Model.isNaN b = false) :
+    Model.isNaN (Model.maximum a b) = false ∧
+      Model.toEReal a ≤ Model.toEReal (Model.maximum a b) ∧
+      Model.toEReal b ≤ Model.toEReal (Model.maximum a b) := by
+  refine ⟨Model.isNaN_maximum_eq_false_of_isNaN_eq_false _ _ ha hb,?_,?_⟩
+  · rw [Model.toEReal_maximum_eq_max _ _ ha hb]
+    exact le_max_left _ _
+  · rw [Model.toEReal_maximum_eq_max _ _ ha hb]
+    exact le_max_right _ _
+
 def PrivacyGuarantee.logDeltaBatch (g : PrivacyGuarantee) : Curve :=
   symmetricBatch g.forward.logDeltaBatch g.reverse.logDeltaBatch
 
@@ -1629,12 +1637,7 @@ theorem PrivacyGuarantee.logDeltaBatch_sound (g : PrivacyGuarantee) (p q : Law A
   have hf := g.forward.logDeltaBatch_sound p q hg.1 hp hq xs u hu i eps he he0
   have hr := g.reverse.logDeltaBatch_sound q p hg.2 hq hp xs v hv i eps he he0
   rw [hi]
-  have hn := Model.isNaN_maximum_eq_false_of_isNaN_eq_false _ _ hf.1 hr.1
-  have hm := Model.toEReal_maximum_eq_max _ _ hf.1 hr.1
-  have hleft : Model.toEReal u[i.val] ≤ Model.toEReal (Model.maximum u[i.val] v[i.val]) := by
-    rw [hm]; exact le_max_left _ _
-  have hright : Model.toEReal v[i.val] ≤ Model.toEReal (Model.maximum u[i.val] v[i.val]) := by
-    rw [hm]; exact le_max_right _ _
+  obtain ⟨hn,hleft,hright⟩ := reportingMaximum_bounds _ _ hf.1 hr.1
   exact ⟨⟨hn,fun l hl => hf.2 l (hleft.trans hl)⟩,
     ⟨hn,fun l hl => hr.2 l (hright.trans hl)⟩⟩
 
@@ -1676,12 +1679,7 @@ theorem PrivacyGuarantee.epsilonBatch_sound (g : PrivacyGuarantee) (p q : Law A)
   have hf := g.forward.epsilonBatch_sound p q hg.1 hp hq xs u hu i l he
   have hr := g.reverse.epsilonBatch_sound q p hg.2 hq hp xs v hv i l he
   rw [hi]
-  have hn := Model.isNaN_maximum_eq_false_of_isNaN_eq_false _ _ hf.1 hr.1
-  have hm := Model.toEReal_maximum_eq_max _ _ hf.1 hr.1
-  have hleft : Model.toEReal u[i.val] ≤ Model.toEReal (Model.maximum u[i.val] v[i.val]) := by
-    rw [hm]; exact le_max_left _ _
-  have hright : Model.toEReal v[i.val] ≤ Model.toEReal (Model.maximum u[i.val] v[i.val]) := by
-    rw [hm]; exact le_max_right _ _
+  obtain ⟨hn,hleft,hright⟩ := reportingMaximum_bounds _ _ hf.1 hr.1
   exact ⟨⟨hn,hf.2.1.trans hleft,fun e he => hf.2.2 e (hleft.trans he)⟩,
     ⟨hn,hr.2.1.trans hright,fun e he => hr.2.2 e (hright.trans he)⟩⟩
 
