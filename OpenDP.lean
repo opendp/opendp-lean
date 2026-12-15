@@ -11,6 +11,7 @@ public import OpenDP.Measurements.StaircaseContinuousL1Privacy
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
 public import OpenDP.Accounting.Budget
+public import OpenDP.Accounting.Replay
 public import OpenDP.Protocols
 public import OpenDP.InteractiveMeasurement
 public import OpenDP.ProtocolMixture

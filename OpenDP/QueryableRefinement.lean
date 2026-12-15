@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Queryable
+public import OpenDP.Adaptive
 public import OpenDP.ConcurrentOdometer
 public import OpenDP.InteractiveLeaves
 
