@@ -16,28 +16,92 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
-def refineBody (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) :
-    Sampler (Sum ((Model fmt.val) × UniformPrefix) UniformPrefix) :=
+/-- Refine a latent cell until an observation is decided, retaining the
+    final cell for the correctness proof. -/
+def refineUntilBody (decideAt : S → Option A) (advance : S → Sampler S) (p : S) :
+    Sampler (Sum (A × S) S) :=
   match decideAt p with
   | some r => pure (.inl (r,p))
-  | none => map Sum.inr p.refine
+  | none => map Sum.inr (advance p)
 
-theorem refineProgress (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) : Progress (refineBody fmt decideAt) := by
+theorem refineUntilProgress (decideAt : S → Option A) (advance : S → Sampler S)
+    (consume : ∀ p, decideAt p = none → ∀ c q d,
+      (advance p).run c = some (q,d) → d.view.length < c.view.length) :
+    Progress (refineUntilBody decideAt advance) := by
   intro p c q d h
-  change (refineBody fmt decideAt p).run c = some (.inr q,d) at h
+  change (refineUntilBody decideAt advance p).run c = some (.inr q,d) at h
   cases hd : decideAt p with
-  | some r => simp [refineBody,hd] at h
+  | some r => simp [refineUntilBody,hd] at h
   | none =>
-    simp only [refineBody,hd] at h
-    exact bind_left_consumes p.refine
-      (fun x => pure (Sum.inr x : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix))
-      p.refine_consumes c (.inr q) d h
+    simp only [refineUntilBody,hd] at h
+    exact bind_left_consumes (advance p)
+      (fun x => pure (Sum.inr x : Sum (A × S) S))
+      (consume p hd) c (.inr q) d h
 
-/-- The final prefix is kept internally to express the exact law of
-    stopped refinements. The public release discards it. -/
+def refineUntil (decideAt : S → Option A) (advance : S → Sampler S)
+    (consume : ∀ p, decideAt p = none → ∀ c q d,
+      (advance p).run c = some (q,d) → d.view.length < c.view.length) (p : S) :
+    Sampler (A × S) :=
+  loop (refineUntilBody decideAt advance) (refineUntilProgress decideAt advance consume) p
+
+theorem refineUntil_step (decideAt : S → Option A) (advance : S → Sampler S)
+    (consume : ∀ p, decideAt p = none → ∀ c q d,
+      (advance p).run c = some (q,d) → d.view.length < c.view.length)
+    (p : S) (xs : List Byte) :
+    (refineUntil decideAt advance consume p).logical xs =
+      match decideAt p with
+      | some r => some ((r,p),xs)
+      | none => (advance p).logical xs >>= fun (q,tail) =>
+          (refineUntil decideAt advance consume q).logical tail := by
+  let next : Sum (A × S) S → Sampler (A × S) := fun
+    | .inl v => pure v
+    | .inr q => refineUntil decideAt advance consume q
+  have he : (refineUntil decideAt advance consume p).logical =
+      ((refineUntilBody decideAt advance p).bind next).logical := by
+    funext tape
+    unfold logical
+    rw [run_bind]
+    change viewResult (loopRun (refineUntilBody decideAt advance)
+      (refineUntilProgress decideAt advance consume) p (cursor tape)) = _
+    rw [loopRun_eq]
+    cases hr : (refineUntilBody decideAt advance p).run (cursor tape) with
+    | none => rfl
+    | some t =>
+      obtain ⟨z,d⟩ := t
+      cases z <;> rfl
+  have hpure {B : Type} (b : B) (tape : List Byte) :
+      (pure b).logical tape = some (b,tape) := by
+    change some (b,(cursor tape).view) = _
+    rw [view_cursor]
+  rw [he,logical_bind]
+  cases hd : decideAt p with
+  | some r =>
+    rw [show refineUntilBody decideAt advance p = pure (.inl (r,p)) by
+      simp [refineUntilBody,hd]]
+    change ((pure (.inl (r,p)) : Sampler (Sum (A × S) S)).logical xs >>= fun (z,tail) =>
+      (next z).logical tail) = _
+    rw [hpure]
+    exact hpure _ _
+  | none =>
+    rw [show refineUntilBody decideAt advance p = map Sum.inr (advance p) by
+      simp [refineUntilBody,hd]]
+    simp only [map,logical_bind]
+    change (((advance p).logical xs >>= fun (q,tail) =>
+      (pure (Sum.inr q : Sum (A × S) S)).logical tail) >>= fun (z,tail) =>
+        (next z).logical tail) = _
+    cases h : (advance p).logical xs with
+    | none => rfl
+    | some t =>
+      obtain ⟨q,tail⟩ := t
+      change ((pure (Sum.inr q : Sum (A × S) S)).logical tail >>= fun (z,rest) =>
+        (next z).logical rest) = _
+      rw [hpure]
+      rfl
+
+/-- The scalar case advances by revealing one more byte. -/
 def refinePrefix (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) :
     Sampler ((Model fmt.val) × UniformPrefix) :=
-  loop (refineBody fmt decideAt) (refineProgress fmt decideAt) p
+  refineUntil decideAt UniformPrefix.refine (fun q _ => q.refine_consumes) p
 
 theorem refinePrefix_step (fmt : ReleaseFormat) (decideAt : UniformPrefix → Option (Model fmt.val)) (p : UniformPrefix) (xs : List Byte) :
     (refinePrefix fmt decideAt p).logical xs =
@@ -46,53 +110,24 @@ theorem refinePrefix_step (fmt : ReleaseFormat) (decideAt : UniformPrefix → Op
       | none => match xs with
         | a::rest => (refinePrefix fmt decideAt (p.append a)).logical rest
         | _ => none := by
-  let next : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix → Sampler ((Model fmt.val) × UniformPrefix) :=
-    fun
-    | .inl v => pure v
-    | .inr q => refinePrefix fmt decideAt q
-  have he : (refinePrefix fmt decideAt p).logical =
-      ((refineBody fmt decideAt p).bind next).logical := by
-    funext tape
-    unfold logical
-    rw [run_bind]
-    change viewResult (loopRun (refineBody fmt decideAt) (refineProgress fmt decideAt) p
-      (cursor tape)) = viewResult ((refineBody fmt decideAt p).run (cursor tape) >>= fun (z,d) =>
-        (next z).run d)
-    rw [loopRun_eq]
-    cases hr : (refineBody fmt decideAt p).run (cursor tape) with
-    | none => rfl
-    | some r =>
-      obtain ⟨z,d⟩ := r
-      cases z <;> rfl
-  have hpure {A : Type} (a : A) (tape : List Byte) :
-      (pure a).logical tape = some (a,tape) := by
-    change some (a,(cursor tape).view) = _
-    rw [view_cursor]
-  have hbyte : byte.logical = Sampling.readByte := by
-    funext tape
-    unfold logical
-    rw [run_byte,read_refines,view_cursor]
-  rw [he,logical_bind]
+  unfold refinePrefix
+  rw [refineUntil_step]
   cases hd : decideAt p with
-  | some r =>
-    rw [show refineBody fmt decideAt p = pure (.inl (r,p)) by simp [refineBody,hd]]
-    change ((pure (.inl (r,p)) : Sampler (Sum ((Model fmt.val) × UniformPrefix) UniformPrefix)).logical xs >>=
-      fun (z,rest) => (next z).logical rest) = _
-    rw [hpure]
-    exact hpure _ _
+  | some r => rfl
   | none =>
-    rw [show refineBody fmt decideAt p =
-      map Sum.inr (map p.append byte) by simp [refineBody,hd,UniformPrefix.refine]]
-    simp only [map,logical_bind,hbyte]
+    have hbyte : byte.logical = Sampling.readByte := by
+      funext tape
+      unfold logical
+      rw [run_byte,read_refines,view_cursor]
+    simp only [UniformPrefix.refine,map,logical_bind,hbyte]
     cases xs with
     | nil => rfl
-    | cons a rest =>
-      change ((pure (p.append a)).logical rest >>= fun (q,tail) =>
-        (pure (Sum.inr q : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix)).logical tail) >>= (fun (z,tail) =>
-          (next z).logical tail) = _
-      rw [hpure]
-      change ((pure (Sum.inr (p.append a) : Sum ((Model fmt.val) × UniformPrefix) UniformPrefix)).logical rest >>=
-        fun (z,tail) => (next z).logical tail) = _
+    | cons b rest =>
+      change ((pure (p.append b)).logical rest >>= fun (q,tail) =>
+        (refineUntil decideAt UniformPrefix.refine (fun q _ => q.refine_consumes) q).logical tail) = _
+      have hpure : (pure (p.append b)).logical rest = some (p.append b,rest) := by
+        change some (p.append b,(cursor rest).view) = _
+        rw [view_cursor]
       rw [hpure]
       rfl
 

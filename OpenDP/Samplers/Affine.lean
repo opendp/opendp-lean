@@ -52,10 +52,11 @@ theorem affineDecision_sound (fmt : ReleaseFormat) (location scale : Rat) (p : U
 
 def affineBody (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix) :
     Sampler (Sum ((Model fmt.val) × UniformPrefix) UniformPrefix) :=
-  refineBody fmt (affineDecision fmt location scale) p
+  refineUntilBody (affineDecision fmt location scale) UniformPrefix.refine p
 
 theorem affineProgress (fmt : ReleaseFormat) (location scale : Rat) : Progress (affineBody fmt location scale) :=
-  refineProgress fmt (affineDecision fmt location scale)
+  refineUntilProgress (affineDecision fmt location scale) UniformPrefix.refine
+    (fun q _ => q.refine_consumes)
 
 def affinePrefix (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix) :
     Sampler ((Model fmt.val) × UniformPrefix) :=
