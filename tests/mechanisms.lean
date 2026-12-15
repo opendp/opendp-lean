@@ -1371,6 +1371,28 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
       throw (IO.userError "sparse scatter monomial has unexpected degree")
   | _ => throw (IO.userError "zero scatter coefficients were not pruned")
 
+-- Correlated intercept/slope effects are blocks of a single PSD
+-- Gram. Their cross covariance must not be charged as another mode.
+#eval show IO Unit from do
+  let d : MomentFieldDomain := ⟨#[⟨1,1,false⟩,⟨1,1,false⟩,⟨1,1,false⟩,⟨1,1,false⟩]⟩
+  let u (k : Fin 2) (_ : Fin 1) (i : Fin 4) : Rat :=
+    if k.val == 1 && i.val < 2 then -1/2 else 1/2
+  let f (k : Fin 2) (i : Fin 4) : Float :=
+    if k.val == 1 && i.val < 2 then -0.5 else 0.5
+  let scales (k : Fin (2*2)) (i j : Fin 4) :=
+    let ij : Fin 2 × Fin 2 := finProdFinEquiv.symm k
+    f ij.1 i * f ij.2 j
+  let some b := certifyChannelGram? d (fun i : Fin 4 => i) (p := 1)
+      (by decide) scales (fun _ : Fin 1 => 1) u 1 (fun k => k.val != 2)
+    | throw (IO.userError "shared random-effects Gram rejected")
+  let some t := makeCertifiedFieldBlocks? d 1 [b] (fixed := false)
+    | throw (IO.userError "shared random-effects transformation rejected")
+  let radius : Rat := t.map (1 : Nat)
+  unless b.sqBound == 16 && b.replacementSqBound == 32 &&
+      (t.eval [#[⟨#[1]⟩,⟨#[1]⟩,⟨#[1]⟩,⟨#[-1]⟩]]).data.toList == [1,-1,1] &&
+      decide (radius < (401/100 : Rat)) do
+    throw (IO.userError "shared random-effects Gram or sensitivity mismatch")
+
 -- Center over occupied values, including actual zero observations, but
 -- exclude duplicates and missing times. The ideal joint energy comes
 -- from the original uncentered unit rather than independent slot bounds.
