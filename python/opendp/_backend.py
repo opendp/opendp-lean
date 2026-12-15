@@ -1411,6 +1411,50 @@ def then_aligned_moments(*, groups):
                     groups=tuple((w, tuple((s, tuple(fs)) for s, fs in ps)) for w, ps in groups))
 
 
+def make_scatter_moments(input_domain, input_metric=None, *, fields, modes, partition):
+    """Joint scatter modes certified by exact rational factorizations.
+
+    Each mode is a sequence of (nonnegative weight, slot coefficients).
+    The mode coefficient matrices must sum to partition times identity.
+    All slots have equal feature width. Rational proof coefficients use
+    signed 64-bit numerators and unsigned 64-bit denominators.
+    """
+    fields = tuple(fields)
+    modes = tuple(tuple((Fraction(w), tuple(map(Fraction, u))) for w, u in mode)
+                  for mode in modes)
+    n = len(fields)
+    if not n or not modes or not modes[0]:
+        raise ValueError("Expected nonempty slots and modes")
+    l = len(modes[0])
+    if any(len(mode) != l or any(len(u) != n for _, u in mode) for mode in modes):
+        raise ValueError("Inconsistent scatter factorization shape")
+    if any(type(i) is not int or not 0 <= i < len(input_domain.fields) for i in fields):
+        raise ValueError("Invalid scatter field")
+    p = input_domain.fields[fields[0]][0]
+    q = [Fraction(partition)]
+    coefficients = []
+    for mode in modes:
+        for w, u in mode:
+            q.extend((w, *u))
+        for i in range(n):
+            for j in range(n):
+                c = sum((w*u[i]*u[j] for w, u in mode), Fraction(0))
+                coefficients.append(_exact_f64(c))
+    shape = _encode(_Code.NAT_LIST, [len(modes), l, p])
+    ids = _encode(_Code.NAT_LIST, fields)
+    scales = _encode(_Code.F64_ARRAY, coefficients)
+    nums = _encode(_Code.INT_LIST, [v.numerator for v in q])
+    dens = _encode(_Code.NAT_LIST, [v.denominator for v in q])
+    return _construct(Transformation, "make_scatter_moments", input_domain, input_metric,
+                      shape._h, ids._h, scales._h, nums._h, dens._h)
+
+
+def then_scatter_moments(*, fields, modes, partition):
+    return _Partial(make_scatter_moments, fields=tuple(fields),
+                    modes=tuple(tuple((w, tuple(u)) for w, u in mode) for mode in modes),
+                    partition=partition)
+
+
 def _make_threshold(name, input_domain, input_metric, scale, threshold):
     space = _space(input_domain, input_metric)
     code = space._carrier

@@ -1409,3 +1409,18 @@ aligned = (domain, dp.symmetric_distance()) >> dp.t.then_aligned_moments(
             (2, [])])
 assert aligned([[[1., 0.], [0., 1.]]]) == [1., -1., -1., 1., 0., 0.]
 assert aligned.map(1) < Fraction(401, 100)
+
+# Exact rational proof factors need not themselves be binary64 values.
+domain = dp.moments_domain([(1, 1.), (1, 1.)], max_rows=1, fixed=False)
+modes = [[(Fraction(1, 9), (3, -3))], [(Fraction(1, 9), (3, 3))]]
+scatter = (domain, dp.symmetric_distance()) >> dp.t.then_scatter_moments(
+    fields=(0, 1), modes=modes, partition=2)
+assert scatter([[[1.], [-1.]]]) == [4., 0.]
+assert scatter.map(1) < Fraction(401, 100)
+try:
+    dp.t.make_scatter_moments(domain, dp.symmetric_distance(),
+        fields=(0, 1), modes=modes, partition=1)
+except dp.OpenDPException:
+    pass
+else:
+    raise AssertionError("invalid scatter partition accepted")

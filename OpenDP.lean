@@ -570,4 +570,39 @@ def ffiMakeAlignedMoments (s : PackedSpace)
     return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
   | _ => none
 
+/-- Rational proof-only coefficients use signed numerators and positive
+    denominators. The executable scales must match their exact expansion. -/
+@[export odp_lean_make_scatter_moments]
+def ffiMakeScatterMoments (s : PackedSpace)
+    (shape indices scales numerators denominators : Value) : Option Packed := do
+  match s with
+  | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
+    let dims ← shape.as .natList
+    let [m,l,p] := dims | none
+    let ids ← indices.as .natList
+    let sc ← scales.as .f64Array
+    let ns ← numerators.as .intList
+    let ds ← denominators.as .natList
+    if ns.length != ds.length || ds.any (· == 0) then none else
+    if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
+    let domain := d.vector.elementDomain
+    let fs ← ids.mapM fun i =>
+      if h : i < domain.fields.size then some (⟨i,h⟩ : Fin domain.fields.size) else none
+    let fields := fs.toArray
+    let n := fields.size
+    if sc.size != m*n*n || ns.length != 1+m*l*(1+n) then none else
+    let q := (ns.zipWith (fun a b => (a : Rat)/(b : Rat)) ds).toArray
+    let field (i : Fin n) := fields[i.val]'i.isLt
+    let w (k : Fin m) (i : Fin l) := (q[1+(k.val*l+i.val)*(1+n)]?).getD 0
+    let u (k : Fin m) (i : Fin l) (j : Fin n) :=
+      (q[2+(k.val*l+i.val)*(1+n)+j.val]?).getD 0
+    if hp : ∀ i : Fin n, (domain.fields[(field i).val]'(field i).isLt).width = p then
+      let block ← certifyScatterModes? domain field hp
+        (fun (k : Fin m) i j => momentRowCoordinate sc ((k.val*n+i.val)*n+j.val))
+        w u (q[0]?.getD 0)
+      let t ← makeCertifiedFieldBlocks? domain d.maxRows [block] d.vector.size.isSome
+      return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
+    else none
+  | _ => none
+
 end OpenDP.Dynamic
