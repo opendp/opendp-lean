@@ -2,6 +2,8 @@ import OpenDP.Samplers.StaircaseContinuousL1
 import OpenDP.Samplers.JointDensity
 import Mathlib.Data.Finset.Sort
 import Mathlib.Data.List.FinRange
+import Mathlib.LinearAlgebra.Matrix.Block
+import Mathlib.MeasureTheory.Measure.Lebesgue.Basic
 
 open OpenDP
 open OpenDP.Compact
@@ -246,5 +248,65 @@ theorem simplex_ordered_integral {n : Nat} (f F : (Fin n → ℝ) → ℝ≥0∞
     simp [nsmul_eq_mul,g]
   · intro σ _
     exact hg.comp (measurable_pi_iff.mpr fun i => measurable_pi_apply (σ i))
+
+/-- Lower unit triangular matrix taking spacings to cumulative sums. -/
+def simplexCumulativeMatrix (n : Nat) : Matrix (Fin n) (Fin n) ℝ :=
+  Matrix.of fun i j => if j ≤ i then 1 else 0
+
+theorem simplexCumulativeMatrix_det (n : Nat) :
+    (simplexCumulativeMatrix n).det = 1 := by
+  have h : (simplexCumulativeMatrix n).IsLowerTriangular := by
+    intro i j hij
+    change i < j at hij
+    simp [simplexCumulativeMatrix,not_le.mpr hij]
+  rw [Matrix.det_of_isLowerTriangular _ h]
+  simp [simplexCumulativeMatrix]
+
+theorem simplexCumulative_apply {n : Nat} (v : Fin n → ℝ) (i : Fin n) :
+    Matrix.toLin' (simplexCumulativeMatrix n) v i =
+      ∑ j ∈ Finset.univ.filter (fun j : Fin n => j ≤ i), v j := by
+  rw [Matrix.toLin'_apply', Matrix.mulVecLin_apply, Matrix.mulVec, dotProduct,
+    Finset.sum_filter]
+  apply Finset.sum_congr rfl
+  intro j _
+  by_cases h : j ≤ i <;> simp [simplexCumulativeMatrix,h]
+
+/-- Passing between the simplex and the ordered chamber has unit Jacobian.
+    Use the general matrix change-of-variables theorem, not a custom
+    multivariate integration argument. -/
+theorem simplexCumulative_measurePreserving (n : Nat) :
+    MeasurePreserving (Matrix.toLin' (simplexCumulativeMatrix n)) volume volume := by
+  refine ⟨(LinearMap.continuous_on_pi _).measurable,?_⟩
+  rw [Real.map_matrix_volume_pi_eq_smul_volume_pi
+    (show (simplexCumulativeMatrix n).det ≠ 0 by rw [simplexCumulativeMatrix_det]; exact one_ne_zero),
+    simplexCumulativeMatrix_det]
+  simp
+
+theorem simplexCumulative_integral {n : Nat} (f : (Fin n → ℝ) → ℝ≥0∞)
+    (hf : Measurable f) :
+    (∫⁻ v, f (Matrix.toLin' (simplexCumulativeMatrix n) v)) = ∫⁻ u, f u :=
+  (simplexCumulative_measurePreserving n).lintegral_comp hf
+
+/-- Strictly positive spacings give a strictly increasing cumulative
+    vector, with its final value equal to the sum of all spacings. -/
+theorem simplexCumulative_strictMono {n : Nat} (v : Fin n → ℝ)
+    (hv : ∀ i, 0 < v i) :
+    StrictMono (Matrix.toLin' (simplexCumulativeMatrix n) v) := by
+  intro i j hij
+  rw [simplexCumulative_apply, simplexCumulative_apply]
+  apply Finset.sum_lt_sum_of_subset (i := j)
+  · intro k hk
+    simp only [Finset.mem_filter,Finset.mem_univ,true_and] at hk ⊢
+    exact hk.trans hij.le
+  · simp
+  · simp [not_le.mpr hij]
+  · exact hv j
+  · intro k _ _
+    exact (hv k).le
+
+theorem simplexCumulative_last {n : Nat} (v : Fin (n+1) → ℝ) :
+    Matrix.toLin' (simplexCumulativeMatrix (n+1)) v (Fin.last n) = ∑ i, v i := by
+  rw [simplexCumulative_apply]
+  simp [Fin.le_last]
 
 end OpenDP.Compact.Sampler
