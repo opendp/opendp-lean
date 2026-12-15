@@ -20,6 +20,21 @@ def replayBudget (admit : R → Q → Option R) (initial : R) :
   | (_,none)::_ => none
   | (q,some _)::history => (replayBudget admit initial history).bind (fun r => admit r q)
 
+theorem optionalScalarCharge_sound (cost : I → Option (Rat × Rat))
+    (r next : Rat × Rat) (i : I)
+    (h : (cost i).bind (scalarBudgetCharge r) = some next) :
+    ∃ c, cost i = some c ∧ c.2 < 1 ∧ scalarBudgetCharge r c = some next := by
+  cases hc : cost i with
+  | none => simp [hc] at h
+  | some c =>
+    have hn : scalarBudgetCharge r c = some next := by simpa [hc] using h
+    have hd : c.2 < 1 := by
+      unfold scalarBudgetCharge at hn
+      split at hn
+      next hfit => exact lt_of_le_of_lt hfit.2.2.2.1 hfit.2.2.2.2
+      next => contradiction
+    exact ⟨c,rfl,hd,hn⟩
+
 /-- A transcript with valid scalar costs that fits the fixed cap can
     have all of its costs charged. The residual budget is conserved
     in exact rational coordinates. -/

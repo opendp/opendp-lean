@@ -420,21 +420,6 @@ theorem concurrent_odometer_weightedCost (child : I → Protocol X Q A) (x y : X
     (fun i => ENNReal.ofReal (Real.exp (-scale*(cost i : ℝ)))) hw hcost analyst n
   simpa only [concurrentRealizedFactor_exp] using h
 
-private theorem optionalScalarCharge_sound (cost : I → Option (Rat × Rat))
-    (r next : Rat × Rat) (i : I)
-    (h : (cost i).bind (scalarBudgetCharge r) = some next) :
-    ∃ c, cost i = some c ∧ c.2 < 1 ∧ scalarBudgetCharge r c = some next := by
-  cases hc : cost i with
-  | none => simp [hc] at h
-  | some c =>
-    have hn : scalarBudgetCharge r c = some next := by simpa [hc] using h
-    have hd : c.2 < 1 := by
-      unfold scalarBudgetCharge at hn
-      split at hn
-      next hfit => exact lt_of_le_of_lt hfit.2.2.2.1 hfit.2.2.2.2
-      next => contradiction
-    exact ⟨c,rfl,hd,hn⟩
-
 /-- Native scalar admission rejects missing certificates and full-slack
     certificates without executing the child. Only potentially usable
     children need a mechanism-level witness. -/
