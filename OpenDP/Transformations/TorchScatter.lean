@@ -1100,7 +1100,8 @@ def certifyCenteredLayout? (d : MomentCalendarDomain) {p k : Nat}
 
 /-- Both centered modes use one trace certificate and one dataset reduction. -/
 def certifyCalendarCentered? (d : MomentCalendarDomain)
-    (fields : List (Fin d.row.fields.size)) (offScale : Option Float := none) :
+    (fields : List (Fin d.row.fields.size)) (offScale : Option Float := none)
+    (scales : Option (Float × Float × Float × Float) := none) :
     Option (CertifiedCalendarBlock d) := do
   let indices := fields.flatMap (momentFieldChoices d.row)
   let p := indices.length
@@ -1233,44 +1234,96 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
                 (List.ofFn (fun i : Fin (2*(p*p)) =>
                   (g (momentCenteredIndex i).1 (momentCenteredIndex i).2.1
                     (momentCenteredIndex i).2.2)^2)).sum
-              match offScale with
-              | none =>
+              match offScale,scales with
+              | none,none =>
                 certifyCenteredLayout? d row momentCenteredIndex (fun _ => False) (fun _ => 0) (fun _ => 0)
                   (fun _ h => h.elim) budgetAt hrow energy
                   (fun g _ => by simp only [ite_false]; exact le_rfl)
                   (C^2) (2*C^2) E2 hnorm hdiam hlocal
-              | some off => do
-                let s := (decodeFloat off).getD 0
-                if hs : decodeFloat off = some s ∧ 0 < s ∧ s^2 ≤ 2 then
-                  let layout := momentCenteredCompactIndices p
+              | _,_ => do
+                -- Scales are the actual encoded diagonal and off-diagonal
+                -- weights, not products of approximate public multipliers.
+                let (aw,sw,ab,sb) := scales.getD (1,offScale.getD 1,1,offScale.getD 1)
+                let diag (k : Bool) := if k then ab else aw
+                let off (k : Bool) := if k then sb else sw
+                let a (k : Bool) := (decodeFloat (diag k)).getD 0
+                let s (k : Bool) := (decodeFloat (off k)).getD 0
+                if hs : ∀ k, decodeFloat (diag k) = some (a k) ∧
+                    decodeFloat (off k) = some (s k) ∧
+                    0 ≤ a k ∧ 0 ≤ s k ∧ (s k)^2 ≤ 2*(a k)^2 then
+                  if (a false = 0 ∧ a true = 0) then none else do
+                  let layout := momentCenteredCompactIndices p (fun k => a k != 0)
                   let j (i : Fin layout.length) := layout[i.val]'i.isLt
+                  let coefficient (i : Fin layout.length) :=
+                    if (j i).2.1 = (j i).2.2 then diag (j i).1 else off (j i).1
+                  let weight (i : Fin layout.length) :=
+                    if (j i).2.1 = (j i).2.2 then a (j i).1 else s (j i).1
+                  have hscale (i : Fin layout.length) :
+                      decodeFloat (coefficient i) = some (weight i) ∧ 0 ≤ weight i := by
+                    by_cases h : (j i).2.1 = (j i).2.2
+                    · simpa only [coefficient,weight,h,ite_true] using
+                        And.intro (hs (j i).1).1 (hs (j i).1).2.2.1
+                    · simpa only [coefficient,weight,h,ite_false] using
+                        And.intro (hs (j i).1).2.1 (hs (j i).1).2.2.2.1
                   have hlist : List.ofFn j = layout := by
                     apply List.ext_getElem
                     · simp
                     · intro i hi hj
                       simp [j]
                   have hcontract (g : Bool → Fin p → Fin p → Rat)
-                      (hg : ∀ k a b, g k a b = g k b a) :
+                      (hg : ∀ k i j, g k i j = g k j i) :
                       (List.ofFn (fun i : Fin layout.length =>
-                        (if (j i).2.1 ≠ (j i).2.2 then g (j i).1 (j i).2.1 (j i).2.2*s
+                        (if weight i ≠ 1 then g (j i).1 (j i).2.1 (j i).2.2*weight i
                          else g (j i).1 (j i).2.1 (j i).2.2)^2)).sum ≤
-                      (List.ofFn (fun i : Fin (2*(p*p)) =>
-                        (g (momentCenteredIndex i).1 (momentCenteredIndex i).2.1
-                          (momentCenteredIndex i).2.2)^2)).sum := by
+                      momentCenteredEnergy a g := by
                     let e (t : Bool × Fin p × Fin p) :=
-                      (if t.2.1 = t.2.2 then g t.1 t.2.1 t.2.2 else g t.1 t.2.1 t.2.2*s)^2
+                      (g t.1 t.2.1 t.2.2*(if t.2.1 = t.2.2 then a t.1 else s t.1))^2
                     have he (i : Fin layout.length) :
-                        (if (j i).2.1 ≠ (j i).2.2 then g (j i).1 (j i).2.1 (j i).2.2*s
+                        (if weight i ≠ 1 then g (j i).1 (j i).2.1 (j i).2.2*weight i
                          else g (j i).1 (j i).2.1 (j i).2.2)^2 = e (j i) := by
-                      by_cases h : (j i).2.1 = (j i).2.2 <;> simp [e,h]
+                      by_cases h : weight i = 1
+                      · simp only [ne_eq,h,not_true_eq_false,ite_false]
+                        change _ = (g (j i).1 (j i).2.1 (j i).2.2*weight i)^2
+                        rw [h,mul_one]
+                      · simp only [ne_eq,h,not_false_eq_true,ite_true]
+                        rfl
                     simp only [he]
                     change (List.ofFn (e ∘ j)).sum ≤ _
                     rw [← List.map_ofFn,hlist]
-                    exact momentCenteredCompact_energy_le g s hs.2.2 hg
-                  certifyCenteredLayout? d row j (fun i => (j i).2.1 ≠ (j i).2.2)
-                    (fun _ => off) (fun _ => s)
-                    (fun _ _ => ⟨hs.1,hs.2.1.le⟩) budgetAt hrow energy hcontract
-                    (C^2) (2*C^2) E2 hnorm hdiam hlocal
+                    exact momentCenteredCompact_weighted_energy_le g a s _
+                      (fun k => (hs k).2.2.2.2) hg
+                  let M := max ((a false)^2) ((a true)^2)
+                  have hM (k : Bool) : (a k)^2 ≤ M := by
+                    cases k
+                    · exact le_max_left _ _
+                    · exact le_max_right _ _
+                  have hMn : 0 ≤ M := (sq_nonneg (a false)).trans (le_max_left _ _)
+                  have hnormW (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
+                      momentCenteredEnergy a (momentCenteredGramExact f (occupied xs)) ≤ M*C^2 := by
+                    apply (momentCenteredEnergy_le a _ M hM).trans
+                    apply mul_le_mul_of_nonneg_left _ hMn
+                    simpa only [momentCenteredEnergy,one_mul,ideal,idealAt] using hnorm xs hx
+                  have hdiamW (xs ys : List (Nat × Array FloatArray))
+                      (hx : Domain.member d xs) (hy : Domain.member d ys) :
+                      momentCenteredEnergy a (fun k i j =>
+                        momentCenteredGramExact f (occupied xs) k i j -
+                        momentCenteredGramExact f (occupied ys) k i j) ≤ M*(2*C^2) := by
+                    apply (momentCenteredEnergy_le a _ M hM).trans
+                    apply mul_le_mul_of_nonneg_left _ hMn
+                    simpa only [momentCenteredEnergy,one_mul,ideal,idealAt] using hdiam xs ys hx hy
+                  let EW := (a false)^2*(4*w*Q)^2+(a true)^2*((1+2*w)*Q)^2
+                  have hlocalW (r : Nat × Array FloatArray) (xs : List (Nat × Array FloatArray))
+                      (hx : Domain.member d (r::xs)) :
+                      momentCenteredEnergy a (fun k i j =>
+                        momentCenteredGramExact f (occupied (momentCalendarRecords d.slots (r::xs))) k i j -
+                        momentCenteredGramExact f (occupied (momentCalendarRecords d.slots xs)) k i j) ≤ EW := by
+                    have ha (k : Bool) : (if k then a true else a false) = a k := by cases k <;> rfl
+                    simpa only [momentCenteredEnergy,occupied,momentCalendarOccupied_records,ha,EW,w] using
+                      (momentCalendarCentered_weighted_edit_le d f Q hQ henergy (a false) (a true) r xs hx)
+                  certifyCenteredLayout? d row j (fun i => weight i ≠ 1)
+                    coefficient weight (fun i _ => hscale i) budgetAt hrow
+                    (momentCenteredEnergy a) hcontract
+                    (M*C^2) (M*(2*C^2)) EW hnormW hdiamW hlocalW
                 else none
         else none
     else none
