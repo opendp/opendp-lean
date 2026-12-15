@@ -662,9 +662,52 @@ def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Except Error Val
 def PackedMeasurement.inputSpace (p : PackedMeasurement) : PackedSpace :=
   ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
 
-/-- Native independent pairing checks the same input descriptors and
-    calculates the same privacy guarantee as verified typed pairing.
-    Release execution is related separately by the buffered sampler theorem. -/
+/-- Native independent pairing checks the same input descriptors, calculates
+    the same guarantee, and has the finite-tape behavior of typed pairing. -/
+theorem packMeasurement_pair_refinement (k : SpaceKey) (a b : Code)
+    (f : k.VerifiedMeas a.denote) (g : k.VerifiedMeas b.denote)
+    (hD : k.domain ≠ .host) (hM : k.metric ≠ .host)
+    (result : PackedMeasurement)
+    (h : (packMeasurement k a f).pair (packMeasurement k b g) = .ok result) :
+    ∃ hd : f.inputDomain = g.inputDomain, ∃ hm : f.inputMetric = g.inputMetric,
+      ∃ hk : result.input = k,
+        let typed := pairMeasurementCompatible f g hd hm
+        let packed := packMeasurement k (.pair a b) typed
+        result.inputSpace = packed.inputSpace ∧ result.map = packed.map ∧
+        ∀ x, Release.Refines ((show k.Meas Value from hk ▸ result.value).eval x)
+          (Compact.Sampler.map (Value.mk (.pair a b)) (typed.eval x)) := by
+  have hc : k.checkDescriptors f.inputDomain g.inputDomain f.inputMetric g.inputMetric = .ok () := by
+    cases he : k.checkDescriptors f.inputDomain g.inputDomain f.inputMetric g.inputMetric with
+    | error e => simp [PackedMeasurement.pair,packMeasurement,he] at h
+    | ok u => cases u; rfl
+  obtain ⟨hd,hm⟩ := k.checkDescriptors_sound hD hM _ _ _ _ hc
+  simp only [PackedMeasurement.pair,packMeasurement,dite_eq_left rfl,hc] at h
+  cases h
+  refine ⟨hd,hm,rfl,rfl,rfl,?_⟩
+  intro x
+  obtain ⟨hf,hf'⟩ := packMeasurement_eval_refines k a f x
+  obtain ⟨hg,hg'⟩ := packMeasurement_eval_refines k b g x
+  have h₁ : Release.Refines ((packMeasurement k a f).value.eval x)
+      (Compact.Sampler.map (Value.mk a) (f.eval x)) := hf'
+  have h₂ : Release.Refines ((packMeasurement k b g).value.eval x)
+      (Compact.Sampler.map (Value.mk b) (g.eval x)) := hg'
+  refine ((h₁.bind (fun u => h₂.map (fun v => (u,v)))).map
+    (fun z => z.1.pair z.2)).congr ?_
+  have hpure {T : Type} (t : T) : (Compact.Sampler.pure t).logical =
+      (pure t : Sampling.Tape T) := by
+    funext tape
+    change some (t,(Compact.cursor tape).view) = some (t,tape)
+    rw [Compact.view_cursor]
+  change (Compact.Sampler.map (fun (z : Value × Value) => z.1.pair z.2)
+      ((Compact.Sampler.map (Value.mk a) (f.eval x)).bind
+        (fun u => Compact.Sampler.map (fun v => (u,v))
+          (Compact.Sampler.map (Value.mk b) (g.eval x))))).logical =
+      (Compact.Sampler.map (Value.mk (.pair a b))
+        (Compact.Sampler.pair (f.eval x) (g.eval x))).logical
+  simp only [Compact.Sampler.map,Compact.Sampler.pair,
+    Compact.Sampler.logical_bind,hpure,bind_assoc,pure_bind,Value.pair]
+
+/-- Accounting is a projection of the full pairing correspondence. -/
 theorem packMeasurement_pair_accounting (k : SpaceKey) (a b : Code)
     (f : k.VerifiedMeas a.denote) (g : k.VerifiedMeas b.denote)
     (hD : k.domain ≠ .host) (hM : k.metric ≠ .host)
@@ -673,15 +716,8 @@ theorem packMeasurement_pair_accounting (k : SpaceKey) (a b : Code)
     ∃ hd : f.inputDomain = g.inputDomain, ∃ hm : f.inputMetric = g.inputMetric,
       let typed := packMeasurement k (.pair a b) (pairMeasurementCompatible f g hd hm)
       result.inputSpace = typed.inputSpace ∧ result.map = typed.map := by
-  have hc : k.checkDescriptors f.inputDomain g.inputDomain f.inputMetric g.inputMetric = .ok () := by
-    cases he : k.checkDescriptors f.inputDomain g.inputDomain f.inputMetric g.inputMetric with
-    | error e => simp [PackedMeasurement.pair,packMeasurement,he] at h
-    | ok u => cases u; rfl
-  obtain ⟨hd,hm⟩ := k.checkDescriptors_sound hD hM _ _ _ _ hc
-  refine ⟨hd,hm,?_⟩
-  simp only [PackedMeasurement.pair,packMeasurement,dite_eq_left rfl,hc] at h
-  cases h
-  exact ⟨rfl,rfl⟩
+  obtain ⟨hd,hm,_,hs,hmap,_⟩ := packMeasurement_pair_refinement k a b f g hD hM result h
+  exact ⟨hd,hm,hs,hmap⟩
 
 /-- Heterogeneous verified leaves share a space but not necessarily a
     release carrier. Erasure of each release is deterministic postprocessing. -/
