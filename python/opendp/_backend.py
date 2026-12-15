@@ -1535,7 +1535,7 @@ def make_moments(input_domain, input_metric=None, *, requests):
     encoding with that positive scale on off-diagonals (square at most two).
     A single field index is also accepted. Ordinary calendar requests use the zero-padded slot-major
     field indices, without a separate packing transformation.
-    A request {"lag": (left_field, right_field, positive_lag)} computes
+    A request {"lag": (left_field, right_field, nonnegative_lag)} computes
     one cross-product matrix over aligned slots (earlier field first).
     All requests contribute to one encoded L2 transformation. Native
     certificate rules share energy within supported geometries and use

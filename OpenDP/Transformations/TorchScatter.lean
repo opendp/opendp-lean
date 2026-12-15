@@ -657,16 +657,18 @@ theorem momentCenteredGramExact_cons_weighted_energy_le {A : Type} {p : Nat}
     (add_le_add (mul_le_mul_of_nonneg_left (hu.trans h1) (sq_nonneg a))
       (mul_le_mul_of_nonneg_left (hb.trans h2) (sq_nonneg b)))
 
-/-- Only two oriented lag edges can touch a given calendar slot.
-    Sum their vector changes before charging numerical error. -/
+/-- A zero lag has one incident edge; a positive lag has at most two. -/
+def momentLagDegree (lag : Nat) : Rat := if lag = 0 then 1 else 2
+
+/-- Sum incident edge changes before charging numerical error. -/
 theorem momentLagEdit_energy_le {k : Nat} (n lag slot : Nat)
     (delta : Nat → Fin k → Rat) (C : Rat) (hC : 0 ≤ C)
     (hzero : ∀ j, j ≠ slot → j+lag ≠ slot → ∀ i, delta j i = 0)
     (hbound : ∀ j < n, (List.ofFn (fun i => (delta j i)^2)).sum ≤ C^2) :
     (List.ofFn (fun i => (((List.range n).map (fun j => delta j i)).sum)^2)).sum ≤
-      (2*C)^2 := by
+      (momentLagDegree lag*C)^2 := by
   let touched := (List.range n).filter (fun j => j == slot || j+lag == slot)
-  have hlen : touched.length ≤ 2 := by
+  have hlen : touched.length ≤ (if lag = 0 then 1 else 2) := by
     have hnodup : touched.Nodup := (List.nodup_range).filter _
     have hsub : ∀ j ∈ touched, j ∈ [slot,slot-lag] := by
       intro j hj
@@ -676,7 +678,12 @@ theorem momentLagEdit_energy_le {k : Nat} (n lag slot : Nat)
       · simp [h]
       · have he : j = slot-lag := by omega
         simp [he]
-    exact hnodup.length_le_of_subset hsub
+    by_cases h : lag = 0
+    · have hsingle : ∀ j ∈ touched, j ∈ [slot] := by
+        intro j hj
+        simpa [h] using hsub j hj
+      simpa [h] using hnodup.length_le_of_subset hsingle
+    · simpa [h] using hnodup.length_le_of_subset hsub
   have hsum (i : Fin k) (js : List Nat) :
       (js.map (fun j => delta j i)).sum =
         ((js.filter (fun j => j == slot || j+lag == slot)).map
@@ -695,11 +702,15 @@ theorem momentLagEdit_energy_le {k : Nat} (n lag slot : Nat)
         simp only [List.map_cons,List.sum_cons,List.filter_cons,hb,hz,zero_add,ih,Bool.false_eq_true,ite_false]
   have he := momentSumEnergy_le touched delta (fun _ => C) (fun _ _ => hC)
     (fun j hj => hbound j (List.mem_range.mp (List.mem_filter.mp hj).1))
-  have hrad : (touched.map (fun _ => C)).sum ≤ 2*C := by
-    change (touched.map (Function.const Nat C)).sum ≤ 2*C
+  have hdeg : 0 ≤ momentLagDegree lag := by
+    unfold momentLagDegree
+    split <;> norm_num
+  have hrad : (touched.map (fun _ => C)).sum ≤ momentLagDegree lag*C := by
+    change (touched.map (Function.const Nat C)).sum ≤ momentLagDegree lag*C
     rw [List.map_const,List.sum_replicate,nsmul_eq_mul]
     apply mul_le_mul_of_nonneg_right _ hC
-    exact_mod_cast hlen
+    by_cases h : lag = 0 <;> simp only [momentLagDegree,h,ite_true,ite_false] at hlen ⊢ <;>
+      exact_mod_cast hlen
   have hnonneg : 0 ≤ (touched.map (fun _ => C)).sum := by
     apply List.sum_nonneg
     intro q hq
@@ -731,7 +742,7 @@ theorem momentLagToggle_energy_le {p q : Nat} (n lag slot : Nat)
     (htoggle : (x slot = 0 ∧ y slot = 0) ∨ (x' slot = 0 ∧ y' slot = 0)) :
     (∑ a, ∑ b, (((List.range n).map
       (fun j => x j a*y (j+lag) b-x' j a*y' (j+lag) b)).sum)^2) ≤
-        (2*L*R)^2 := by
+        (momentLagDegree lag*L*R)^2 := by
   let delta (j : Nat) (i : Fin (p*q)) :=
     let a := (finProdFinEquiv.symm i).1
     let b := (finProdFinEquiv.symm i).2
@@ -773,7 +784,7 @@ theorem momentLagToggle_energy_le {p q : Nat} (n lag slot : Nat)
     (((List.range n).map (fun j => x j a*y (j+lag) b-x' j a*y' (j+lag) b)).sum)^2)] at h
   simpa only [mul_assoc] using h
 
-/-- The ideal positive-lag block, in the same orientation and order
+/-- The ideal nonnegative-lag block, in the same orientation and order
     as the native contraction. -/
 def momentCalendarLagExact (d : MomentCalendarDomain)
     (left right : Fin d.row.fields.size) (lag : Nat) (zero : Array FloatArray)
@@ -797,7 +808,7 @@ theorem momentCalendarLagCons_energy_le (d : MomentCalendarDomain)
     (hr : Domain.member d (r::xs)) :
     (∑ a, ∑ b, (momentCalendarLagExact d left right lag zero (r::xs) a b -
       momentCalendarLagExact d left right lag zero xs a b)^2) ≤
-        (2*(d.row.fields[left.val]'left.isLt).radius*
+        (momentLagDegree lag*(d.row.fields[left.val]'left.isLt).radius*
           (d.row.fields[right.val]'right.isLt).radius)^2 := by
   let p := (d.row.fields[left.val]'left.isLt).width
   let q := (d.row.fields[right.val]'right.isLt).width
@@ -1201,7 +1212,7 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
   else none
 
 set_option maxHeartbeats 400000 in
-/-- A positive calendar lag is one rectangular tensor contraction,
+/-- A nonnegative calendar lag is one rectangular tensor contraction,
     with exactly the public number of possible aligned pairs. The
     geometry uses field radii rather than expanded polynomial terms. -/
 def certifyCalendarLag? (d : MomentCalendarDomain)
@@ -1230,7 +1241,7 @@ def certifyCalendarLag? (d : MomentCalendarDomain)
   let coord (xs : List (Nat × Array FloatArray)) (i : Fin (p*q)) :=
     Tensor.get2 (gram xs) (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2
   let C2 := ((n : Rat)*L*R)^2
-  if hlag : lag = 0 ∨ d.slots ≤ lag then none else
+  if hlag : d.slots ≤ lag then none else
   if hLR : 0 ≤ L ∧ 0 ≤ R then do
     match hp : (MomentBounds.exact L).mul? (MomentBounds.exact R) with
     | none => none
@@ -1361,7 +1372,7 @@ def certifyCalendarLag? (d : MomentCalendarDomain)
             simp only [Function.comp_def,f,g,l,r,momentRowRat,momentCalendarSlot,
               momentCalendarSelect_records d.slots xs j h1,
               momentCalendarSelect_records d.slots xs (j+lag) h2]
-          return ⟨block,(2*L*R)^2,fun r xs hx => by
+          return ⟨block,(momentLagDegree lag*L*R)^2,fun r xs hx => by
             simp only [block,CertifiedUnitBlock.ofFn,List.map_ofFn,Function.comp_def]
             change ((List.ofFn (fun i : Fin (p*q) =>
               (ideal (momentCalendarRecords d.slots (r::xs)) i -
