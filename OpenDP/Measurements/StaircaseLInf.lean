@@ -86,15 +86,15 @@ theorem staircaseLInf_private (delta r en ed d : Nat)
     (bound x y hlen (fun z => (staircaseLInf_radius_bounds x y z d hlen h).1))
     (bound y x hlen.symm (fun z => (staircaseLInf_radius_bounds x y z d hlen h).2))
 
-def makeVectorIntLInfStaircase [ExactRatCast Q]
-    (domain : VectorDomain (IntDomain Int)) (metric : LInfDistance Q)
+def staircaseLInfKernel
+    (domain : VectorDomain (IntDomain Int)) (metric : LInfDistance Nat)
     (delta r en ed : Nat) (hd : 0 < delta) (hr : 0 < r ∧ r ≤ delta)
     (he : 0 < en) (hed : 0 < ed) :
-    VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Q) (List Int) :=
+    VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) (List Int) :=
   let p := fun n => Sampler.discreteLInfStaircase n delta r en ed hd he hed
-  let m : VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) (List Int) := {
+  {
     inputDomain := domain
-    inputMetric := ⟨metric.monotonic⟩
+    inputMetric := metric
     inputCompatible := True.intro
     eval := staircaseAt p
     map d := PrivacyGuarantee.pureDP (Numerics.roundUp
@@ -102,10 +102,16 @@ def makeVectorIntLInfStaircase [ExactRatCast Q]
     normalized x _ := staircaseAt_normalized p
       (fun n => Sampler.discreteLInfStaircase_normalized n delta r en ed hd he hed) x
     private' x y d _ _ h := by
-      have h := (integralRadiusClose_nat d
-        (integerLInfClose (⟨metric.monotonic⟩ : LInfDistance Nat) x y)).mp h
+      have h := (integralRadiusClose_nat d (integerLInfClose metric x y)).mp h
       exact staircaseLInf_private delta r en ed d hd hr he hed x y h.1 h.2.1
   }
+
+def makeVectorIntLInfStaircase [ExactRatCast Q]
+    (domain : VectorDomain (IntDomain Int)) (metric : LInfDistance Q)
+    (delta r en ed : Nat) (hd : 0 < delta) (hr : 0 < r ∧ r ≤ delta)
+    (he : 0 < en) (hed : 0 < ed) :
+    VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Q) (List Int) :=
+  let m := staircaseLInfKernel domain ⟨metric.monotonic⟩ delta r en ed hd hr he hed
   (m.postprocess (vectorReleaseFinish domain)).withDistance metric integralRadius True.intro
     (by
       intro x y d r hd' h
@@ -120,23 +126,10 @@ def makeVectorNatLInfStaircase [ExactRatCast Q]
     (delta r en ed : Nat) (hd : 0 < delta) (hr : 0 < r ∧ r ≤ delta)
     (he : 0 < en) (hed : 0 < ed) :
     VerifiedMeasurement (VectorDomain (IntDomain Nat)) (LInfDistance Q) (List Nat) :=
-  let p := fun n => Sampler.discreteLInfStaircase n delta r en ed hd he hed
-  let m : VerifiedMeasurement (VectorDomain (IntDomain Nat)) (LInfDistance Nat) (List Int) := {
-    inputDomain := domain
-    inputMetric := ⟨metric.monotonic⟩
-    inputCompatible := True.intro
-    eval x := staircaseAt p (x.map Int.ofNat)
-    map d := PrivacyGuarantee.pureDP (Numerics.roundUp
-      ((en : Rat)*(staircaseGroups delta d : Rat)/ed))
-    normalized x _ := staircaseAt_normalized p
-      (fun n => Sampler.discreteLInfStaircase_normalized n delta r en ed hd he hed) _
-    private' x y d _ _ h := by
-      have h := (integralRadiusClose_nat d
-        (integerLInfClose (⟨metric.monotonic⟩ : LInfDistance Nat)
-          (x.map Int.ofNat) (y.map Int.ofNat))).mp h
-      exact staircaseLInf_private delta r en ed d hd hr he hed _ _ h.1 h.2.1
-  }
-  (m.postprocess (vectorReleaseFinish domain)).withDistance metric integralRadius True.intro
+  let target : VectorDomain (IntDomain Int) := {elementDomain := {}}
+  let m := staircaseLInfKernel target ⟨metric.monotonic⟩ delta r en ed hd hr he hed
+  let lifted := m.withInput domain metric True.intro (List.map Int.ofNat) integralRadius
+    (by intro xs _; exact ⟨True.intro, fun _ _ => ⟨⟨True.intro,True.intro⟩,⟨True.intro,True.intro⟩⟩⟩)
     (by
       intro x y d r hd' h
       change Q at d
@@ -145,6 +138,7 @@ def makeVectorNatLInfStaircase [ExactRatCast Q]
       change integralRadiusClose r (integerLInfClose (⟨metric.monotonic⟩ : LInfDistance Nat)
         (x.map Int.ofNat) (y.map Int.ofNat))
       exact (integralRadiusClose_nat r _).2 (integralRadiusClose_of_some hd' h))
+  lifted.postprocess (vectorReleaseFinish domain)
 
 #print axioms makeVectorIntLInfStaircase
 #print axioms makeVectorNatLInfStaircase

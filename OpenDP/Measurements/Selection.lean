@@ -743,23 +743,8 @@ def liftFloatSelection [ExactRatCast Q] [Domain D] [MetricSpace D (LInfDistance 
     (stable : ∀ x y d r, floatScoreRadius d = some r →
       MetricSpace.close domain metric x y d →
       MetricSpace.close m.inputDomain m.inputMetric (encode x) (encode y) r) :
-    VerifiedMeasurement D (LInfDistance Q) B where
-  inputDomain := domain
-  inputMetric := metric
-  inputCompatible := hc
-  eval x := m.eval (encode x)
-  map d := match floatScoreRadius d with
-    | some r => m.map r
-    | none => .symmetric {}
-  normalized x hx := m.normalized _ (valid x hx)
-  private' x y d hx hy h := by
-    cases hr : floatScoreRadius d with
-    | none =>
-      simp only
-      constructor <;> repeat' first | constructor | intro b hb; contradiction
-    | some r =>
-      simp only
-      exact m.private' _ _ r (valid x hx) (valid y hy) (stable x y d r hr h)
+    VerifiedMeasurement D (LInfDistance Q) B :=
+  m.withInput domain metric hc encode floatScoreRadius valid stable
 
 open FloatLib.Floats.Formats.BinaryInterchange in
 /-- The same public size and metric are used by max and top-k. -/
