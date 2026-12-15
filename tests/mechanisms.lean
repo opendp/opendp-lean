@@ -1371,3 +1371,17 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
   unless packed.toList.map (fun a => a.data.toList) ==
       [[0],[0,0],[0],[0,0],[1],[0,1]] do
     throw (IO.userError "calendar duplicate exclusion or padding mismatch")
+
+-- A rectangular cross-product workload shares one tensor contraction.
+-- This also distinguishes multiplication by row weights from weighting
+-- an already reduced Gram.
+#eval show IO Unit from do
+  let xs : List (Float × Float × Float) := [(2,3,1),(-1,4,0.5),(1,-2,2)]
+  let left (x : Float × Float × Float) (i : Fin 2) :=
+    x.2.2 * (if i.val == 0 then x.1 else x.2.1)
+  let right (x : Float × Float × Float) (j : Fin 1) :=
+    if j.val == 0 then x.2.1 else 0
+  let gram := torchCrossMoments left right xs
+  unless TorchLean.Tensor.get2 gram (0 : Fin 2) (0 : Fin 1) == 0 &&
+      TorchLean.Tensor.get2 gram (1 : Fin 2) (0 : Fin 1) == 25 do
+    throw (IO.userError "weighted tensor cross product mismatch")
