@@ -1453,4 +1453,152 @@ theorem simplexBallReleaseFast_observation_le {n : Nat} (fmt : ReleaseFormat)
         (simplexBall_translate (R : ℝ) (S : ℝ) v hxy f hf))
     _ = _ := by rw [hc]; ac_rfl
 
+/-- Every successful rounding decision produces canonical release words. -/
+theorem simplexRoundDecision_range (fmt : ReleaseFormat) (radius : Rat)
+    (xs : List (Rat × Bool)) (ps : List UniformPrefix) (zs : List (Model fmt.val))
+    (h : simplexRoundDecisionFast fmt radius xs ps = some zs) :
+    ∀ z ∈ zs, z ∈ Set.range (roundRelease fmt) := by
+  let f (p : (Rat × Bool) × (Rat × Rat)) :=
+    simplexRoundSpacing fmt p.1.1 (if p.1.2 then -radius else radius) p.2
+  have hf (p : (Rat × Bool) × (Rat × Rat)) (z : Model fmt.val)
+      (hz : f p = some z) : z ∈ Set.range (roundRelease fmt) := by
+    unfold f simplexRoundSpacing at hz
+    generalize min (p.1.1+(if p.1.2 then -radius else radius)*p.2.1)
+      (p.1.1+(if p.1.2 then -radius else radius)*p.2.2) = lo at hz
+    generalize max (p.1.1+(if p.1.2 then -radius else radius)*p.2.1)
+      (p.1.1+(if p.1.2 then -radius else radius)*p.2.2) = hi at hz
+    change (if roundRelease fmt lo = roundRelease fmt hi then some (roundRelease fmt lo) else none) = some z at hz
+    split at hz
+    · exact ⟨lo,Option.some.inj hz⟩
+    · contradiction
+  have hm (ws : List ((Rat × Bool) × (Rat × Rat))) (ys : List (Model fmt.val))
+      (hy : ws.mapM f = some ys) : ∀ z ∈ ys, z ∈ Set.range (roundRelease fmt) := by
+    induction ws generalizing ys with
+    | nil =>
+      simp at hy
+      subst ys
+      simp
+    | cons w ws ih =>
+      rw [List.mapM_cons] at hy
+      cases hw : f w with
+      | none => simp [hw] at hy
+      | some a =>
+        cases ht : ws.mapM f with
+        | none => simp [hw,ht] at hy
+        | some as =>
+          have he : a::as = ys := by simpa [hw,ht] using hy
+          subst ys
+          intro z hz
+          rcases List.mem_cons.mp hz with rfl | hz
+          · exact hf w z hw
+          · exact ih as ht z hz
+  exact hm _ _ h
+
+theorem simplexRoundRetained_range (fmt : ReleaseFormat) (radius : Rat)
+    (locations : List (Rat × Bool)) (ps qs : List UniformPrefix)
+    (zs : List (Model fmt.val)) (xs : List Sampling.Byte)
+    (h : (simplexRoundRetained fmt radius locations ps).logical xs = some ((zs,qs),[])) :
+    ∀ z ∈ zs, z ∈ Set.range (roundRelease fmt) := by
+  unfold simplexRoundRetained at h
+  rw [refineUntil_step] at h
+  cases hd : simplexRoundDecisionFast fmt radius locations ps with
+  | some ys =>
+    rw [hd] at h
+    have he : ys = zs := congrArg (fun t => t.1.1) (Option.some.inj h)
+    exact he ▸ simplexRoundDecision_range fmt radius locations ps ys hd
+  | none =>
+    rw [hd,jointPrefixTape_eq] at h
+    cases ht : jointPrefixTape ps xs with
+    | none => simp [ht] at h
+    | some t =>
+      obtain ⟨p,tail⟩ := t
+      have hr : (simplexRoundRetained fmt radius locations p).logical tail = some ((zs,qs),[]) := by
+        simpa [ht,simplexRoundRetained] using h
+      obtain ⟨_,_,hbytes,_⟩ := jointPrefixTape_spec _ _ _ _ ht
+      have hpos : 0 < ps.length := by
+        cases ps with
+        | nil => exact (simplexRoundDecisionFast_empty fmt radius locations hd).elim
+        | cons p ps => simp
+      have hlt : tail.length < xs.length := by omega
+      exact simplexRoundRetained_range fmt radius locations p qs zs tail hr
+termination_by xs.length
+
+theorem simplexBallReleaseFast_outside (fmt : ReleaseFormat) (R : Rat)
+    (xs : List Rat) (zs : List (Model fmt.val))
+    (hz : ¬ ∀ z ∈ zs, z ∈ Set.range (roundRelease fmt)) :
+    (simplexBallReleaseFast fmt R xs).law zs = 0 := by
+  classical
+  unfold simplexBallReleaseFast map
+  simp only [law_bind]
+  apply tsum_eq_zero_iff.mpr
+  intro ys
+  rw [show (∑' q : List (Model fmt.val) × List UniformPrefix,
+      (simplexRoundRetained fmt R ys (List.replicate ys.length UniformPrefix.empty)).law q *
+        (pure q.1).law zs) = 0 by
+    apply tsum_eq_zero_iff.mpr
+    intro q
+    by_cases he : zs = q.1
+    · have hout : (simplexRoundRetained fmt R ys
+          (List.replicate ys.length UniformPrefix.empty)).law q = 0 := by
+        unfold law Sampling.denote
+        apply tsum_eq_zero_iff.mpr
+        intro t
+        exact (hz (he.symm ▸ simplexRoundRetained_range fmt R ys _ q.2 q.1 t.val t.property)).elim
+      rw [hout,zero_mul]
+    · simp [law_pure,he],mul_zero]
+
+/-- Canonical word lists can be recovered from their real observations. -/
+theorem simplexBallReleaseFast_word_observation (fmt : ReleaseFormat) (R : Rat)
+    (xs : List Rat) (zs : List (Model fmt.val))
+    (hz : ∀ z ∈ zs, z ∈ Set.range (roundRelease fmt)) :
+    (∑' q : List (Model fmt.val), (simplexBallReleaseFast fmt R xs).law q *
+      (if q.map Model.toReal = zs.map Model.toReal then 1 else 0)) =
+      (simplexBallReleaseFast fmt R xs).law zs := by
+  classical
+  rw [tsum_eq_single zs]
+  · simp
+  · intro q hq
+    by_cases hs : ∀ z ∈ q, z ∈ Set.range (roundRelease fmt)
+    · have hinj (u v : List (Model fmt.val))
+          (hu : ∀ z ∈ u, z ∈ Set.range (roundRelease fmt))
+          (hv : ∀ z ∈ v, z ∈ Set.range (roundRelease fmt))
+          (he : u.map Model.toReal = v.map Model.toReal) : u = v := by
+        induction u generalizing v with
+        | nil => cases v <;> simp_all
+        | cons a as ih =>
+          cases v with
+          | nil => simp at he
+          | cons b bs =>
+            simp only [List.map_cons,List.cons.injEq] at he
+            have hab := release_range_injOn fmt (hu a (by simp)) (hv b (by simp)) he.1
+            exact congrArg₂ List.cons hab (ih bs (fun z hz' => hu z (by simp [hz']))
+              (fun z hz' => hv z (by simp [hz'])) he.2)
+      have hn : q.map Model.toReal ≠ zs.map Model.toReal := fun he => hq (hinj q zs hs hz he)
+      simp [hn]
+    · rw [simplexBallReleaseFast_outside fmt R xs q hs,zero_mul]
+
+theorem simplexRoundRetained_normalized {n : Nat} (fmt : ReleaseFormat) (R : Rat)
+    (hR : R ≠ 0) (x : Fin (n+1) → Rat × Bool) :
+    (simplexRoundRetained fmt R (List.ofFn x)
+      (List.replicate (n+1) UniformPrefix.empty)).Normalized := by
+  let _ : Countable (Model fmt.val) := Function.Injective.countable Model.toNatBits_injective
+  let ps := List.replicate (n+1) UniformPrefix.empty
+  let a := simplexRoundRetained fmt R (List.ofFn x) ps
+  have hlen (z : List (Model fmt.val) × List UniformPrefix) (hz : z.2.length ≠ n+1) :
+      a.law z = 0 :=
+    jointPrefixShape_law_zero _ (simplexRoundDecisionFast_empty fmt R (List.ofFn x))
+      _ ps (simplex_initialShape _) z (fun h => hz h.1)
+  have hp : ∀ᵐ u : Fin (n+1) → ℝ ∂volume,
+      (∑' z : List (Model fmt.val) × List UniformPrefix,
+        a.law z * jointPrefixDensity z.2 (List.ofFn u) * 1) =
+          jointPrefixDensity ps (List.ofFn u) * 1 := by
+    filter_upwards [simplex_ae_order_exists_unique (n+1),simplex_ae_boundary fmt R hR x] with u hu hb
+    obtain ⟨σ,hσ,_⟩ := hu
+    exact simplexRoundRetained_density fmt R x u σ hσ.monotone (hb σ)
+      ps (simplex_initialShape _) (fun _ => 1)
+  have h := jointPrefix_integral a (n+1) ps (fun _ => 1) (fun _ => 1) hlen hp
+  simp only [mul_one] at h
+  rw [jointPrefixDensity_integral (n+1) ps (by simp [ps])] at h
+  exact h
+
 end OpenDP.Compact.Sampler
