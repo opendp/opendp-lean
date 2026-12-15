@@ -848,4 +848,68 @@ theorem simplexRoundDecisionFast_eventual {n : Nat} (fmt : ReleaseFormat) (radiu
   intro i
   exact hD i p d ((Finset.le_sup (f := D) (Finset.mem_univ i)).trans hdd) hd hu
 
+private theorem simplex_shape_indexed {n : Nat} (ps : List UniformPrefix)
+    (u : Fin n → ℝ) (hs : jointPrefixShape n ps)
+    (hc : jointPrefixContains ps (List.ofFn u)) :
+    ∃ (p : Fin n → UniformPrefix) (d : Nat),
+      ps = List.ofFn p ∧ (∀ i, (p i).length = d) ∧ (∀ i, (p i).contains (u i)) := by
+  obtain ⟨hlen,d,hd⟩ := hs
+  let p : Fin n → UniformPrefix := fun i => ps.get (Fin.cast hlen.symm i)
+  have he : ps = List.ofFn p := by
+    simpa only [List.ofFn_get] using
+      (List.ofFn_congr hlen (fun i => ps.get i))
+  refine ⟨p,d,he,?_,?_⟩
+  · intro i
+    apply hd
+    rw [he]
+    exact List.mem_ofFn.mpr ⟨i,rfl⟩
+  · rw [he] at hc
+    intro i
+    have h := hc.get (Fin.cast (by simp) i) (Fin.cast (by simp) i) (by simp)
+    simpa only [List.get_ofFn,Fin.cast_cast,Fin.cast_eq_self] using h
+
+private theorem simplex_depth_eq {n : Nat} (ps : List UniformPrefix)
+    (p : Fin n → UniformPrefix) (d : Nat) (he : ps = List.ofFn p)
+    (hd : ∀ i, (p i).length = d) : jointPrefixDepth ps = n*d := by
+  rw [he]
+  unfold jointPrefixDepth
+  rw [List.map_ofFn]
+  have h : (fun i => (p i).length) = fun _ => d := funext hd
+  rw [h,List.ofFn_const,List.sum_replicate,Nat.nsmul_eq_mul]
+
+/-- Pointwise law of the optimized sampler, for a latent vector whose
+    signed spacings do not hit rounding boundaries. -/
+theorem simplexRoundRetained_density {n : Nat} (fmt : ReleaseFormat) (radius : Rat)
+    (x : Fin (n+1) → Rat × Bool) (u : Fin (n+1) → ℝ) (σ : Equiv.Perm (Fin (n+1)))
+    (hσ : Monotone (u ∘ σ))
+    (hboundary : ∀ i, ((x i).1 : ℝ)+(simplexSignedScale radius (x i) : ℝ)*
+      simplexDifference (u ∘ σ) i ∉ releaseBoundary fmt)
+    (ps : List UniformPrefix) (hs : jointPrefixShape (n+1) ps)
+    (observe : List ℝ → ℝ≥0∞) :
+    (∑' z : List (Model fmt.val) × List UniformPrefix,
+      (simplexRoundRetained fmt radius (List.ofFn x) ps).law z *
+        jointPrefixDensity z.2 (List.ofFn u) * observe (z.1.map Model.toReal)) =
+      jointPrefixDensity ps (List.ofFn u) * observe (simplexReference fmt radius x (u ∘ σ)) := by
+  obtain ⟨D,hD⟩ := simplexRoundDecisionFast_eventual fmt radius x u σ hσ hboundary
+  unfold simplexRoundRetained
+  apply jointPrefix_density_shape _ (simplexRoundDecisionFast_empty fmt radius (List.ofFn x))
+    (n+1) (List.ofFn u) (fun qs => (n+1)*D-jointPrefixDepth qs) ?_ _ _ ?_ ps hs
+  · intro qs hshape hcontains hnone
+    obtain ⟨p,d,he,hd,hu⟩ := simplex_shape_indexed qs u hshape hcontains
+    have hlt : d < D := by
+      by_contra hn
+      apply hD p d (by omega) hd hu
+      rwa [← he]
+    obtain ⟨xs,rs,hr,hc⟩ := jointPrefixTape_exists qs (List.ofFn u) hcontains
+    obtain ⟨_,hdepth,_,_⟩ := jointPrefixTape_spec _ _ _ _ hr
+    have hdep := simplex_depth_eq qs p d he hd
+    have hlen := hshape.1
+    have hmul := Nat.mul_lt_mul_of_pos_left hlt (show 0 < n+1 by omega)
+    refine ⟨xs,rs,hr,hc,?_⟩
+    omega
+  · intro qs z hshape hcontains hz
+    obtain ⟨p,d,he,hd,hu⟩ := simplex_shape_indexed qs u hshape hcontains
+    rw [he] at hz
+    rw [simplexRoundDecisionFast_sound fmt radius x p u d σ hd hu hσ z hz]
+
 end OpenDP.Compact.Sampler
