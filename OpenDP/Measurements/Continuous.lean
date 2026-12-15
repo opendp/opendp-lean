@@ -21,9 +21,7 @@ private theorem continuousLaplace_bound (scale : Rat) (hs : 0 < scale)
       (Sampler.continuousRelease Numerics.release64 false x scale).law
       (Sampler.continuousRelease Numerics.release64 false y scale).law := by
   have hd0 : 0 ≤ d := (abs_nonneg _).trans hd
-  apply MaxDivergence.of_exp_bound (d/scale) (div_nonneg hd0 hs.le)
-  intro event
-  apply Law.mass_le_mul
+  apply MaxDivergence.of_point_bound (d/scale) (div_nonneg hd0 hs.le)
   intro r
   apply (Sampler.continuousLaplace_point Numerics.release64 x y scale (ne_of_gt hs) r).trans
   apply mul_le_mul' _ le_rfl
@@ -215,9 +213,7 @@ theorem continuousFloatMap_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : B
           (hr : floatCoordinateCost a b ≤ q) :
           MaxDivergence.Holds (Numerics.roundUp (q/scale))
             (floatRelease false scale a).law (floatRelease false scale b).law := by
-        apply MaxDivergence.of_exp_bound (q/scale) (div_nonneg hq hs.le)
-        intro event
-        apply Law.mass_le_mul
+        apply MaxDivergence.of_point_bound (q/scale) (div_nonneg hq hs.le)
         intro z
         apply (floatCoordinate_point scale hs a b hc z).trans
         apply mul_le_mul' _ le_rfl

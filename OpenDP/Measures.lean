@@ -1199,6 +1199,15 @@ theorem MaxDivergence.of_exp_bound (e : Rat) (he : 0 ≤ e) (p q : Law A)
     exact (h event).trans (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr hle)) le_rfl)
 
 
+/-- Lift an exact rational pointwise bound to the rounded public certificate. -/
+theorem MaxDivergence.of_point_bound (e : Rat) (he : 0 ≤ e) (p q : Law A)
+    (h : ∀ z, p z ≤ ENNReal.ofReal (Real.exp (e : ℝ)) * q z) :
+    MaxDivergence.Holds (Numerics.roundUp e) p q := by
+  apply MaxDivergence.of_exp_bound e he
+  intro event
+  apply Law.mass_le_mul
+  exact h
+
 /-- A normalized law has finite point masses. -/
 theorem Law.point_ne_top (p : Law A) (h : p.IsProbability) (x : A) : p x ≠ ∞ := by
   apply ne_top_of_le_ne_top (show (1 : ℝ≥0∞) ≠ ∞ by simp)
