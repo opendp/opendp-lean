@@ -327,21 +327,43 @@ theorem momentCentered_sum {p : Nat} (f : Bool → Fin p → Fin p → Rat) :
 
 /-- Both centered modes use one trace certificate and one dataset reduction. -/
 def certifyCalendarCentered? (d : MomentCalendarDomain)
-    (field : Fin d.row.fields.size) : Option (CertifiedUnitBlock d) := do
-  let p := (d.row.fields[field.val]'field.isLt).width
-  let R := (d.row.fields[field.val]'field.isLt).radius
+    (fields : List (Fin d.row.fields.size)) : Option (CertifiedUnitBlock d) := do
+  let indices := fields.flatMap (momentFieldChoices d.row)
+  let p := indices.length
+  let index (i : Fin p) := indices[i.val]'i.isLt
+  let Q := (fields.map fun i => (d.row.fields[i.val]'i.isLt).radius^2).sum
+  let R := momentSqrtUpper Q
   let row (xs : Array FloatArray) (i : Fin p) :=
-    momentRowCoordinate (momentField xs field.val) i.val
+    momentFieldCoordinate d.row xs (index i)
   let f (xs : Array FloatArray) (i : Fin p) := (decodeFloat (row xs i)).getD 0
   let occupied := momentCalendarOccupied d.slots
-  let C := (d.slots : Rat)*R^2
+  let C := (d.slots : Rat)*Q
+  have hQ : 0 ≤ Q := by
+    apply List.sum_nonneg
+    intro q hq
+    obtain ⟨i,_,rfl⟩ := List.mem_map.mp hq
+    exact sq_nonneg _
+  have henergy (xs : Array FloatArray) (hx : Domain.member d.row xs) :
+      (∑ i : Fin p, (f xs i)^2) ≤ Q := by
+    let v (i : MomentFieldIndex d.row) := (decodeFloat (momentFieldCoordinate d.row xs i)).getD 0
+    have hl : List.ofFn (fun i : Fin p => (f xs i)^2) =
+        indices.map (fun i => (v i)^2) := by
+      apply List.ext_getElem
+      · simp [p]
+      · intro i hi hj
+        simp [f,row,index,v]
+    rw [← List.sum_ofFn,hl]
+    exact blockSum_le fields (momentFieldChoices d.row) (fun i => (v i)^2)
+      (fun i => (d.row.fields[i.val]'i.isLt).radius^2) (fun i _ => by
+        rw [momentFieldChoices,List.map_ofFn]
+        exact (hx.2 i).2.2.2.1)
   let coord (xs : List (Nat × Array FloatArray)) (i : Fin (2*(p*p))) :=
     let j := momentCenteredIndex i
     Tensor.get2 (torchCenteredGram row (occupied xs) j.1) j.2.1 j.2.2
   let ideal (xs : List (Nat × Array FloatArray)) (i : Fin (2*(p*p))) :=
     let j := momentCenteredIndex i
     momentCenteredGramExact f (occupied xs) j.1 j.2.1 j.2.2
-  if hR : 0 ≤ R then
+  if hR : 0 ≤ R ∧ Q ≤ R^2 then
     if h : d.slots ≤ 2^53 ∧ momentReductionFactor d.slots ≤ 1 ∧
         momentCoordinateRange d.slots (MomentBounds.exact R) ≤ momentMaxFinite ∧
         2*R+momentMeanError d.slots R ≤ momentMaxFinite then
@@ -364,29 +386,32 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
               have hc (x : Array FloatArray) (hm : x ∈ occupied xs) (a : Fin p) :
                   ∃ q : Rat, decodeFloat (row x a) = some q ∧ |q| ≤ R := by
                 have hd := momentCalendarOccupied_member d xs hx x hm
-                exact ⟨momentRowRat (momentField x field.val) a.val,
-                  momentRow_decode (d.row.fields[field.val]'field.isLt)
-                    (momentField x field.val) (hd.2 field) a⟩
-              exact (torchCenteredGram_bounds row (occupied xs) j.1 j.2.1 j.2.2 d.slots R hR
+                let i := index a
+                have hd' := momentRow_decode (d.row.fields[i.1.val]'i.1.isLt)
+                  (momentField x i.1.val) (hd.2 i.1) i.2
+                have hsingle : (f x a)^2 ≤ ∑ j : Fin p, (f x j)^2 :=
+                  Finset.single_le_sum (fun j _ => sq_nonneg (f x j)) (Finset.mem_univ a)
+                refine ⟨f x a,hd'.1,?_⟩
+                apply (sq_le_sq₀ (abs_nonneg _) hR.1).mp
+                rw [sq_abs]
+                exact hsingle.trans ((henergy x hd).trans hR.2)
+              exact (torchCenteredGram_bounds row (occupied xs) j.1 j.2.1 j.2.2 d.slots R hR.1
                 (momentCalendarOccupied_le d.slots xs) h.1 hc
                 h.2.1 h.2.2.1 h.2.2.2 prod hp hr weighted hw).2
             have htrace (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
                 (∑ i : Fin (occupied xs).length, ∑ a : Fin p,
                   (f (occupied xs)[i.val] a)^2) ≤ C := by
               calc
-                _ ≤ ∑ _ : Fin (occupied xs).length, R^2 := by
+                _ ≤ ∑ _ : Fin (occupied xs).length, Q := by
                   apply Finset.sum_le_sum
                   intro i _
-                  have hm := momentCalendarOccupied_member d xs hx (occupied xs)[i.val]
-                    (List.getElem_mem i.isLt)
-                  have he := (hm.2 field).2.2.2.1
-                  rw [List.sum_ofFn] at he
-                  exact he
-                _ = ((occupied xs).length : Rat)*R^2 := by simp
+                  exact henergy _ (momentCalendarOccupied_member d xs hx (occupied xs)[i.val]
+                    (List.getElem_mem i.isLt))
+                _ = ((occupied xs).length : Rat)*Q := by simp
                 _ ≤ C := by
-                  apply mul_le_mul_of_nonneg_right _ (sq_nonneg R)
+                  apply mul_le_mul_of_nonneg_right _ hQ
                   exact_mod_cast momentCalendarOccupied_le d.slots xs
-            have hC : 0 ≤ C := mul_nonneg (Nat.cast_nonneg _) (sq_nonneg _)
+            have hC : 0 ≤ C := mul_nonneg (Nat.cast_nonneg _) hQ
             have htrace' (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
                 momentModeTrace (fun _ : Fin (occupied xs).length => 1)
                   (fun i a => f (occupied xs)[i.val] a) ≤ C := by

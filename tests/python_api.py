@@ -1490,6 +1490,15 @@ assert math.isclose(joint_stats[0], 7/6)
 assert math.isclose(joint_stats[1], 5/6)
 assert joint_stats[2] == .5
 assert joint_iv.map(1) < Fraction(4)
+# Joint centered X and instrument moments include their covariance.
+cross = dp.t.make_moments(iv_calendar, dp.symmetric_distance(),
+    requests=[{"centered": (0, 1)}])
+cross_stats = cross(iv_units)
+assert len(cross_stats) == 8
+assert all(math.isclose(x, 7/6) for x in cross_stats[:4])
+assert all(math.isclose(x, 5/6) for x in cross_stats[4:])
+assert cross.map(1) < Fraction(601, 100)
+
 
 def reconstruct_iv(stats):
     a,b,c,d,u,v = stats

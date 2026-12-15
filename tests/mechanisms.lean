@@ -1377,7 +1377,7 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
 -- from the original uncentered unit rather than independent slot bounds.
 #eval show IO Unit from do
   let d : MomentCalendarDomain := ⟨⟨#[⟨1,1,false⟩]⟩,4⟩
-  let some b := certifyCalendarCentered? d ⟨0,by decide⟩
+  let some b := certifyCalendarCentered? d [⟨0,by decide⟩]
     | throw (IO.userError "occupied centered block rejected")
   let some t := makeCertifiedUnitBlocks? d 2 [b] false
     | throw (IO.userError "occupied within scatter rejected")

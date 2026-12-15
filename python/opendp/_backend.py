@@ -1505,7 +1505,10 @@ def _moment_request_args(request):
     elif keys == {"groups"}:
         args = _aligned_moment_request(**request)
     elif keys == {"centered"}:
-        args = (4, _encode(_Code.NAT_LIST, [request["centered"]]))
+        fields = request["centered"]
+        if isinstance(fields, int):
+            fields = [fields]
+        args = (4, _encode(_Code.NAT_LIST, list(fields)))
     elif keys in ({"fields", "modes", "partition"}, {"fields", "modes", "partition", "selected"}):
         args = _scatter_moment_request(**request)
     else:
@@ -1523,9 +1526,9 @@ def make_moments(input_domain, input_metric=None, *, requests):
 
     Requests describe complete products (blocks), sparse coordinates,
     aligned product sums (groups), or jointly factored scatter modes.
-    Calendar domains additionally support {"centered": field_index},
-    yielding the occupied within and between Gram matrices in row-major
-    order. Ordinary requests on calendars use the zero-padded slot-major
+    Calendar domains additionally support {"centered": field_indices},
+    yielding occupied within and between Gram matrices on concatenated
+    fields in row-major order. A single field index is also accepted. Ordinary requests on calendars use the zero-padded slot-major
     field indices, without a separate packing transformation.
     All requests contribute to one encoded L2 transformation. Native
     certificate rules share energy within supported geometries and use
