@@ -1432,3 +1432,11 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
     | throw (IO.userError "approximate product not finite")
   unless q == 35/4 && b.ideal == 6 && decide (|q-6| ≤ b.error ∧ b.error < 3) do
     throw (IO.userError "approximate product error accounting mismatch")
+
+-- Center only occupied slots. Zero is a genuine observation and the
+-- mean is shared by all occupied slots of a column.
+#eval show IO Unit from do
+  let slots : List (Option Float) := [some 0,none,some 6,some 3]
+  let centered := torchCenterSlots (fun (x : Float) (_ : Fin 1) => x) slots
+  unless centered == [some #[-3.0],none,some #[3.0],some #[0.0]] do
+    throw (IO.userError "occupied tensor centering mismatch")
