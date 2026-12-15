@@ -1566,6 +1566,12 @@ assert all(math.isclose(x, y) for x, y in zip(local_centered(center_rows), [8/3,
 assert local_centered(center_rows + [(0, (0, [[1.]]))]) == [0., 2.]
 assert local_centered.map(1) < Fraction(501, 100)
 
+# With one public slot only the between Gram changes on an occupied toggle.
+single_slot = dp.moment_calendar_domain([(1, 1.)], slots=1, groups=2, max_rows=2)
+single_center = dp.t.make_moments(single_slot, dp.symmetric_distance(), requests=[{"centered": 0}])
+assert single_center([(0, (0, [[1.]]))]) == [0., 1.]
+assert single_center.map(1) < Fraction(101, 100)
+
 # Compact centered scatter retains the joint row-edit certificate and
 # emits one representative per symmetric pair with public scaling.
 compact_domain = dp.moment_calendar_domain([(2, 3.)], slots=32, groups=2, max_rows=64)

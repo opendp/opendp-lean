@@ -657,6 +657,75 @@ theorem momentCenteredGramExact_cons_weighted_energy_le {A : Type} {p : Nat}
     (add_le_add (mul_le_mul_of_nonneg_left (hu.trans h1) (sq_nonneg a))
       (mul_le_mul_of_nonneg_left (hb.trans h2) (sq_nonneg b)))
 
+/-- The public calendar capacity bounds the mass of the smaller occupied
+    list in either direction of a raw-row toggle. -/
+def momentCalendarCenterWeight (slots : Nat) : Rat :=
+  ((slots-1 : Nat) : Rat)/(((slots-1 : Nat) : Rat)+1)
+
+theorem momentCalendarCentered_weighted_edit_le (d : MomentCalendarDomain) {p : Nat}
+    (f : Array FloatArray → Fin p → Rat) (Q : Rat) (hQ : 0 ≤ Q)
+    (henergy : ∀ x, Domain.member d.row x → (∑ i, (f x i)^2) ≤ Q)
+    (a b : Rat) (r : Nat × Array FloatArray) (xs : List (Nat × Array FloatArray))
+    (hx : Domain.member d (r::xs)) :
+    let w := momentCalendarCenterWeight d.slots
+    (List.ofFn (fun i : Fin (2*(p*p)) =>
+      ((if (momentCenteredIndex i).1 then b else a) *
+        (momentCenteredGramExact f (momentCalendarOccupied d.slots (r::xs))
+          (momentCenteredIndex i).1 (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2 -
+         momentCenteredGramExact f (momentCalendarOccupied d.slots xs)
+          (momentCenteredIndex i).1 (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2))^2)).sum ≤
+      a^2*(4*w*Q)^2+b^2*((1+2*w)*Q)^2 := by
+  dsimp only
+  let w := momentCalendarCenterWeight d.slots
+  let E := a^2*(4*w*Q)^2+b^2*((1+2*w)*Q)^2
+  let diff (us vs : List (Array FloatArray)) (i : Fin (2*(p*p))) :=
+    (if (momentCenteredIndex i).1 then b else a) *
+      (momentCenteredGramExact f us (momentCenteredIndex i).1
+        (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2 -
+       momentCenteredGramExact f vs (momentCenteredIndex i).1
+        (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2)
+  let ys := momentCalendarOccupied d.slots (r::xs)
+  let zs := momentCalendarOccupied d.slots xs
+  have hys (x : Array FloatArray) (hm : x ∈ ys) :=
+    henergy x (momentCalendarOccupied_member d _ hx x hm)
+  have hzs (x : Array FloatArray) (hm : x ∈ zs) :=
+    henergy x (momentCalendarOccupied_member d xs
+      (fun y hy => hx y (by simp [hy])) x hm)
+  have step (us vs : List (Array FloatArray)) (o : Option (Array FloatArray))
+      (hp : us.Perm (o.toList ++ vs)) (hlen : us.length ≤ d.slots)
+      (hu : ∀ x ∈ us, (∑ i, (f x i)^2) ≤ Q)
+      (hv : ∀ x ∈ vs, (∑ i, (f x i)^2) ≤ Q) :
+      (List.ofFn (fun i => (diff us vs i)^2)).sum ≤ E := by
+    cases o with
+    | none =>
+      simp only [Option.toList_none,List.nil_append] at hp
+      simp [diff,momentCenteredGramExact_perm f hp,E]; positivity
+    | some x =>
+      simp only [Option.toList_some,List.singleton_append] at hp
+      have hlen' := hp.length_eq
+      have hvlen : vs.length ≤ d.slots-1 := by simp only [List.length_cons] at hlen'; omega
+      have hvcast : (vs.length : Rat) ≤ ((d.slots-1 : Nat) : Rat) := by exact_mod_cast hvlen
+      have hw : (vs.length : Rat)/((vs.length : Rat)+1) ≤ w := by
+        unfold w momentCalendarCenterWeight
+        apply (div_le_div_iff₀ (by positivity) (by positivity)).mpr
+        nlinarith only [hvcast]
+      have hwn : 0 ≤ w := by unfold w momentCalendarCenterWeight; positivity
+      have hr := hu x (hp.mem_iff.mpr (by simp))
+      simpa only [diff,E,momentCenteredGramExact_perm f hp] using
+        (momentCenteredGramExact_cons_weighted_energy_le f x vs Q hQ hr hv a b w hw hwn)
+  change (List.ofFn (fun i => (diff ys zs i)^2)).sum ≤ E
+  rcases momentCalendarOccupied_cons d.slots r xs with ⟨o,hp⟩ | ⟨o,hp⟩
+  · exact step ys zs o hp (momentCalendarOccupied_le d.slots _) hys hzs
+  · have hs := step zs ys o hp (momentCalendarOccupied_le d.slots _) hzs hys
+    rw [List.sum_ofFn] at hs ⊢
+    calc
+      _ = ∑ i : Fin (2*(p*p)), (diff zs ys i)^2 := by
+        apply Finset.sum_congr rfl
+        intro i _
+        unfold diff
+        ring
+      _ ≤ _ := hs
+
 /-- A zero lag has one incident edge; a positive lag has at most two. -/
 def momentLagDegree (lag : Nat) : Rat := if lag = 0 then 1 else 2
 
@@ -1118,63 +1187,22 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
                     (fun _ : Fin (occupied xs).length => 1) (fun _ : Fin (occupied ys).length => 1)
                     (fun i a => f (occupied xs)[i.val] a) (fun i a => f (occupied ys)[i.val] a)
                     (fun _ => by decide) (fun _ => by decide) C hC (htrace' xs hx) (htrace' ys hy)
+              let w := momentCalendarCenterWeight d.slots
+              let E2 := (4*w*Q)^2+((1+2*w)*Q)^2
               have hlocal (r : Nat × Array FloatArray) (xs : List (Nat × Array FloatArray))
                   (hx : Domain.member d (r::xs)) :
                   (List.ofFn (fun i : Fin (2*(p*p)) =>
                     (ideal (momentCalendarRecords d.slots (r::xs)) i -
-                     ideal (momentCalendarRecords d.slots xs) i)^2)).sum ≤ 25*Q^2 := by
-                simp only [ideal,idealAt,occupied,momentCalendarOccupied_records]
-                let ys := momentCalendarOccupied d.slots (r::xs)
-                let zs := momentCalendarOccupied d.slots xs
-                have hys (x : Array FloatArray) (hm : x ∈ ys) :=
-                  henergy x (momentCalendarOccupied_member d _ hx x hm)
-                have hzs (x : Array FloatArray) (hm : x ∈ zs) :=
-                  henergy x (momentCalendarOccupied_member d xs
-                    (fun y hy => hx y (by simp [hy])) x hm)
-                have step (us vs : List (Array FloatArray))
-                    (o : Option (Array FloatArray)) (hp : us.Perm (o.toList ++ vs))
-                    (hu : ∀ x ∈ us, (∑ a, (f x a)^2) ≤ Q)
-                    (hv : ∀ x ∈ vs, (∑ a, (f x a)^2) ≤ Q) :
-                    (List.ofFn (fun i : Fin (2*(p*p)) =>
-                      (momentCenteredGramExact f us (momentCenteredIndex i).1
-                        (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2 -
-                       momentCenteredGramExact f vs (momentCenteredIndex i).1
-                        (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2)^2)).sum ≤
-                      25*Q^2 := by
-                  cases o with
-                  | none =>
-                    simp only [Option.toList_none,List.nil_append] at hp
-                    simp [momentCenteredGramExact_perm f hp,hQ]
-                  | some x =>
-                    simp only [Option.toList_some,List.singleton_append] at hp
-                    have hr := hu x (hp.mem_iff.mpr (by simp))
-                    simpa only [momentCenteredGramExact_perm f hp] using
-                      (momentCenteredGramExact_cons_energy_le f x vs Q hQ hr hv)
-                change (List.ofFn (fun i : Fin (2*(p*p)) =>
-                  (momentCenteredGramExact f ys (momentCenteredIndex i).1
-                    (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2 -
-                   momentCenteredGramExact f zs (momentCenteredIndex i).1
-                    (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2)^2)).sum ≤ _
-                rcases momentCalendarOccupied_cons d.slots r xs with ⟨o,hp⟩ | ⟨o,hp⟩
-                · exact step ys zs o hp hys hzs
-                · have hs := step zs ys o hp hzs hys
-                  rw [List.sum_ofFn] at hs ⊢
-                  calc
-                    _ = ∑ i : Fin (2*(p*p)),
-                        (momentCenteredGramExact f zs (momentCenteredIndex i).1
-                          (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2 -
-                         momentCenteredGramExact f ys (momentCenteredIndex i).1
-                          (momentCenteredIndex i).2.1 (momentCenteredIndex i).2.2)^2 := by
-                      apply Finset.sum_congr rfl
-                      intro i _
-                      ring
-                    _ ≤ _ := hs
+                     ideal (momentCalendarRecords d.slots xs) i)^2)).sum ≤ E2 := by
+                simpa only [ideal,idealAt,occupied,momentCalendarOccupied_records,
+                  ite_self,one_mul,one_pow,E2,w] using
+                  (momentCalendarCentered_weighted_edit_le d f Q hQ henergy 1 1 r xs hx)
               match offScale with
               | none =>
                 certifyCenteredLayout? d row momentCenteredIndex (fun _ => False) 0 0
                   (fun _ h => h.elim) budgetAt hrow
                   (fun g _ => by simp only [ite_false]; exact le_rfl)
-                  (C^2) (2*C^2) (25*Q^2) hnorm hdiam hlocal
+                  (C^2) (2*C^2) E2 hnorm hdiam hlocal
               | some off => do
                 let s := (decodeFloat off).getD 0
                 if hs : decodeFloat off = some s ∧ 0 < s ∧ s^2 ≤ 2 then
@@ -1205,7 +1233,7 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
                     exact momentCenteredCompact_energy_le g s hs.2.2 hg
                   certifyCenteredLayout? d row j (fun i => (j i).2.1 ≠ (j i).2.2) off s
                     (fun _ _ => ⟨hs.1,hs.2.1.le⟩) budgetAt hrow hcontract
-                    (C^2) (2*C^2) (25*Q^2) hnorm hdiam hlocal
+                    (C^2) (2*C^2) E2 hnorm hdiam hlocal
                 else none
         else none
     else none
