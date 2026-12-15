@@ -1003,6 +1003,29 @@ noncomputable def geometricThresholdSuppression (amplitude rate : ℝ) (cap a : 
 noncomputable def rationalThresholdSuppression (A rate b a : ℝ) : ℝ :=
   1-A*Real.exp (rate*(a-b))
 
+/-- Outward-rounded retention for a geometric suppression envelope. -/
+def geometricRetentionUpper (amplitude exponent : Rat) : Rat :=
+  min 1 (max 0 (amplitude*Numerics.shiftedExpUpper exponent))
+
+theorem geometricRetentionUpper_bounds (amplitude exponent : Rat) :
+    0 ≤ geometricRetentionUpper amplitude exponent ∧
+      geometricRetentionUpper amplitude exponent ≤ 1 :=
+  ⟨le_min (by norm_num) (le_max_left _ _),min_le_left _ _⟩
+
+theorem geometricRetentionUpper_sound (amplitude exponent : Rat)
+    (ha : 0 ≤ amplitude) (ha1 : amplitude ≤ 1) (he : exponent ≤ 0) :
+    (amplitude : ℝ)*Real.exp (exponent : ℝ) ≤ (geometricRetentionUpper amplitude exponent : ℝ) := by
+  have ha' : 0 ≤ (amplitude : ℝ) := by exact_mod_cast ha
+  have hE : Real.exp (exponent : ℝ) ≤ 1 := by
+    rw [← Real.exp_zero]
+    exact Real.exp_le_exp.mpr (by exact_mod_cast he)
+  unfold geometricRetentionUpper
+  push_cast
+  exact le_min ((mul_le_mul_of_nonneg_left hE ha').trans_eq (mul_one _)
+    |>.trans (by exact_mod_cast ha1))
+    ((mul_le_mul_of_nonneg_left (Numerics.shiftedExpUpper_sound exponent) ha').trans
+      (le_max_right _ _))
+
 theorem rationalThresholdSuppression_bounds (A rate b a : ℝ)
     (hA : 0 ≤ A) (hA1 : A < 1) (hr : 0 ≤ rate) (ha : a ≤ b) :
     0 < rationalThresholdSuppression A rate b a ∧
@@ -1669,7 +1692,7 @@ noncomputable def gaussianThresholdSuppression (num den T b : Nat) : Nat → ℝ
 def gaussianThresholdEnvelope (num den T b : Nat) : Nat → Rat :=
   let A := gaussianThresholdAmplitude num den T b
   let rate := gaussianThresholdRate num den T b
-  fun a => min 1 (max 0 (A*Numerics.shiftedExpUpper (-(rate*(b-a : Nat)))))
+  fun a => geometricRetentionUpper A (-(rate*(b-a : Nat)))
 
 private theorem gaussianThresholdEnvelope_params (num den T b : Nat) :
     0 ≤ (gaussianThresholdAmplitude num den T b : ℝ) ∧
@@ -1701,23 +1724,17 @@ theorem discreteGaussianMajorizedSlack_sound (num den T l0 l1 b : Nat)
   let f := geometricThresholdSuppression A rate b
   let p := gaussianThresholdEnvelope num den T b
   obtain ⟨ha,ha1,hr⟩ := gaussianThresholdEnvelope_params num den T b
-  have hp (a : Nat) : 0 ≤ p a ∧ p a ≤ 1 := by
-    unfold p gaussianThresholdEnvelope
-    exact ⟨le_min (by norm_num) (le_max_left _ _),min_le_left _ _⟩
+  have hp (a : Nat) : 0 ≤ p a ∧ p a ≤ 1 := geometricRetentionUpper_bounds _ _
   have hf (a : Nat) : 1-(p a : ℝ) ≤ f a := by
-    have h := Numerics.shiftedExpUpper_sound (-(gaussianThresholdRate num den T b*(b-a : Nat)))
+    have h := geometricRetentionUpper_sound (gaussianThresholdAmplitude num den T b)
+      (-(gaussianThresholdRate num den T b*(b-a : Nat)))
+      (by exact_mod_cast ha) (by exact_mod_cast ha1.le)
+      (neg_nonpos.mpr (mul_nonneg (by exact_mod_cast hr) (by positivity)))
+    change _ ≤ (p a : ℝ) at h
     push_cast at h
-    have h' : A*Real.exp (-rate*((b-a : Nat) : ℝ)) ≤ 1 := by
-      have he := (geometricThresholdSuppression_bounds A rate b a ha ha1 hr).1
-      unfold geometricThresholdSuppression at he
-      linarith
-    have hle : A*Real.exp (-rate*((b-a : Nat) : ℝ)) ≤ (p a : ℝ) := by
-      unfold p gaussianThresholdEnvelope
-      push_cast
-      exact le_min h' ((mul_le_mul_of_nonneg_left (by simpa only [neg_mul,rate] using h) ha).trans
-        (le_max_right _ _))
-    unfold f geometricThresholdSuppression
-    linarith
+    rw [← neg_mul] at h
+    unfold f geometricThresholdSuppression A rate
+    linarith only [h]
   have hpos (a : Nat) : 0 < f a :=
     (geometricThresholdSuppression_bounds A rate b a ha ha1 hr).1
   have hf1 (a : Nat) : f a ≤ 1 :=

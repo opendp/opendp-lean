@@ -298,8 +298,8 @@ def continuousThresholdRate (gaussian : Bool) (scale threshold b : Rat) : Rat :=
   if gaussian then (|threshold|-b)/scale^2 else 1/scale
 
 def continuousThresholdEnvelope (gaussian : Bool) (scale threshold b a : Rat) : Rat :=
-  min 1 (max 0 (continuousThresholdAmplitude gaussian scale threshold b *
-    shiftedExpUpper (continuousThresholdRate gaussian scale threshold b*(a-b))))
+  geometricRetentionUpper (continuousThresholdAmplitude gaussian scale threshold b)
+    (continuousThresholdRate gaussian scale threshold b*(a-b))
 
 theorem continuousThresholdAmplitude_bounds (gaussian : Bool) (scale threshold b : Rat) :
     0 ≤ continuousThresholdAmplitude gaussian scale threshold b ∧
@@ -586,20 +586,13 @@ theorem continuousMajorizedSlack_sound (gaussian : Bool) (power : Nat)
     apply rationalThresholdSlack_sound _ A rate s cap n xs hA hA1 hr
       (lt_of_le_of_ne hb (Ne.symm hz)) hs0 hsn _ _ _ hsum' hlen
     · intro a
-      exact ⟨le_min (by norm_num) (le_max_left _ _),min_le_left _ _⟩
+      exact geometricRetentionUpper_bounds _ _
     · intro a _ ha
-      have ha' : (a : ℝ) ≤ cap := by exact_mod_cast ha
-      have hpos := (rationalThresholdSuppression_bounds A rate cap a hA hA1 hr ha').1
-      have hle : (A : ℝ)*Real.exp ((rate : ℝ)*((a : ℝ)-cap)) ≤ 1 := by
-        unfold rationalThresholdSuppression at hpos
-        linarith
-      have h := shiftedExpUpper_sound (rate*(a-cap))
+      have h := geometricRetentionUpper_sound A (rate*(a-cap))
+        (by exact_mod_cast hA) (by exact_mod_cast hA1.le)
+        (mul_nonpos_of_nonneg_of_nonpos (by exact_mod_cast hr) (sub_nonpos.mpr ha))
+      change _ ≤ (continuousThresholdEnvelope gaussian scale threshold cap a : ℝ) at h
       push_cast at h
-      have hh : (A : ℝ)*Real.exp ((rate : ℝ)*((a : ℝ)-cap)) ≤
-          (continuousThresholdEnvelope gaussian scale threshold cap a : ℝ) := by
-        unfold continuousThresholdEnvelope
-        push_cast
-        exact le_min hle ((mul_le_mul_of_nonneg_left h hA).trans (le_max_right _ _))
       unfold rationalThresholdSuppression
       linarith
     · exact fun a ha => ⟨(hcap a ha).1.le,(hcap a ha).2⟩
