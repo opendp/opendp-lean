@@ -141,6 +141,42 @@ theorem concurrent_odometer_censored_eq (child : I → Protocol X Q A)
     (Protocol.view_probability _ x analyst n) (Protocol.view_probability _ x analyst n)
     event hpoint
 
+private theorem concurrentSpawnHistory_answer
+    (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) :
+    ∀ qa ∈ concurrentSpawnHistory h, qa.2 ≠ none := by
+  induction h with
+  | nil => simp [concurrentSpawnHistory]
+  | cons qa rest ih =>
+    obtain ⟨q,a⟩ := qa
+    cases q with
+    | inl i =>
+      intro qa hqa
+      simp only [concurrentSpawnHistory,List.mem_cons] at hqa
+      rcases hqa with rfl | hqa
+      · simp
+      · exact ih qa hqa
+    | inr kq => exact ih
+
+private theorem concurrent_optionalSpawnReplay_of_fits
+    (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
+    (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
+    (hc : ∀ i c, cost i = some c → 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (ha : ∀ i ∈ (concurrentSpawnHistory h).map Prod.fst, (cost i).isSome = true)
+    (he : (scalarMixtureTotal ((concurrentSpawnHistory h).map fun qa => (cost qa.1).getD (0,0))).1 ≤ budget.1)
+    (hd : (scalarMixtureTotal ((concurrentSpawnHistory h).map fun qa => (cost qa.1).getD (0,0))).2 ≤ budget.2) :
+    ∃ r, replayBudget (fun r i => (cost i).bind (scalarBudgetCharge r)) budget
+      (concurrentSpawnHistory h) = some r := by
+  obtain ⟨r,hr,_⟩ := scalarReplay_of_fits cost (fun i => (cost i).getD (0,0)) budget
+    (concurrentSpawnHistory h) (by
+      intro qa hqa
+      have hi := ha qa.1 (List.mem_map.mpr ⟨qa,hqa,rfl⟩)
+      refine ⟨concurrentSpawnHistory_answer h qa hqa,?_⟩
+      cases heq : cost qa.1 with
+      | none => simp [heq] at hi
+      | some c => simpa [heq] using hc qa.1 c heq) hb he hd
+  exact ⟨r,hr⟩
+
 /-- Reuse the scalar odometer's exact cost replay: only the spawn
     subsequence contributes to the realized expenditure. -/
 theorem concurrent_scalarSpawnReplay_of_fits (cost : I → Rat × Rat) (budget : Rat × Rat)
@@ -151,23 +187,8 @@ theorem concurrent_scalarSpawnReplay_of_fits (cost : I → Rat × Rat) (budget :
     (hd : (scalarMixtureTotal ((concurrentSpawnHistory h).map fun qa => cost qa.1)).2 ≤ budget.2) :
     ∃ r, replayBudget (fun r i => scalarBudgetCharge r (cost i)) budget (concurrentSpawnHistory h) =
       some r := by
-  have hn : ∀ qa ∈ concurrentSpawnHistory h, qa.2 ≠ none := by
-    clear he hd
-    induction h with
-    | nil => simp [concurrentSpawnHistory]
-    | cons qa rest ih =>
-      obtain ⟨q,a⟩ := qa
-      cases q with
-      | inl i =>
-        intro qa hqa
-        simp only [concurrentSpawnHistory,List.mem_cons] at hqa
-        rcases hqa with rfl | hqa
-        · simp
-        · exact ih qa hqa
-      | inr kq => exact ih
-  obtain ⟨r,hr,_⟩ := scalarReplay_of_fits (fun i => some (cost i)) cost budget
-    (concurrentSpawnHistory h) (fun qa hqa => ⟨hn qa hqa,rfl,hc qa.1⟩) hb he hd
-  exact ⟨r,hr⟩
+  exact concurrent_optionalSpawnReplay_of_fits (fun i => some (cost i)) budget h
+    (fun i c heq => by cases heq; exact hc i) hb (by simp) he hd
 
 /-- The uncapped concurrent odometer inherits the capped filter's
     postprocessing-closed guarantee on the censored transcript.
@@ -393,58 +414,14 @@ theorem concurrent_odometer_weightedCost (child : I → Protocol X Q A) (x y : X
     (fun i => ENNReal.ofReal (Real.exp (-scale*(cost i : ℝ)))) hw hcost analyst n
   simpa only [concurrentRealizedFactor_exp] using h
 
-/-- Replacing children that were never spawned on an event cannot
-    change its censored law. This allows a bound in one measure even
-    when the analyst may select unsupported measurements elsewhere. -/
-theorem concurrent_odometer_censored_eq_of_agree
-    (child other : I → Protocol X Q A) (x : X)
-    (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat)
-    (event : History (ConcurrentQuery I Q) (ConcurrentAnswer A) → Bool)
-    (hevent : ∀ out, event out = true →
-      ∀ i ∈ (concurrentSpawnHistory out).map Prod.fst, child i = other i) :
-    ((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view x analyst n).push
-      (fun out => if event out then some out else none) =
-    ((concurrentProtocol other (fun (_ : Unit) (_ : I) => some ()) ()).view x analyst n).push
-      (fun out => if event out then some out else none) := by
-  classical
-  let admit : Unit → I → Option Unit := fun _ _ => some ()
-  let p := concurrentProtocol child admit ()
-  let q := concurrentProtocol other admit ()
-  apply Law.censored_eq_of_point (p.view x analyst n) (q.view x analyst n)
-    (p.view_probability x analyst n) (q.view_probability x analyst n) event
-  intro out he
-  apply concurrentProtocol_view_point_congr child other admit () x analyst n out
-  intro r hs hr e he'
-  cases r
-  apply hevent out he
-  rw [concurrentSpawnHistory_ids out hs hr]
-  exact List.mem_reverse.mpr (List.mem_map.mpr ⟨e,he',rfl⟩)
-
 /-- For proofs in a selected measure only, replace measurements lacking
     a certificate in that measure by a data-independent release.
-    This replacement is never executed by the native odometer. -/
+    This replacement is never executed by the native filter. -/
 noncomputable def availableChild (child : I → Protocol X Q A)
     (cost : I → Option C) (fallback : A) (i : I) : Protocol X Q A :=
   match cost i with
   | some _ => child i
   | none => revealProtocol Q (fun (_ : X) => Law.dirac fallback) (fun _ => Law.dirac_probability _)
-
-theorem concurrent_odometer_available_eq (child : I → Protocol X Q A)
-    (cost : I → Option C) (fallback : A) (x : X)
-    (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat)
-    (event : History (ConcurrentQuery I Q) (ConcurrentAnswer A) → Bool)
-    (hevent : ∀ out, event out = true →
-      ∀ i ∈ (concurrentSpawnHistory out).map Prod.fst, (cost i).isSome = true) :
-    ((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view x analyst n).push
-      (fun out => if event out then some out else none) =
-    ((concurrentProtocol (availableChild child cost fallback) (fun (_ : Unit) (_ : I) => some ()) ()).view
-      x analyst n).push (fun out => if event out then some out else none) := by
-  apply concurrent_odometer_censored_eq_of_agree child _ x analyst n event
-  intro out he i hi
-  have hc := hevent out he i hi
-  cases h : cost i with
-  | none => simp [h] at hc
-  | some c => simp [availableChild,h]
 
 /-- The proof-only replacement supplies a zero-cost Rényi certificate. -/
 private theorem constant_strongRenyi (Q : Type) (x y : X) (fallback : A)
@@ -459,46 +436,6 @@ private theorem constant_strongRenyi (Q : Type) (x y : X) (fallback : A)
   · cases reverse j <;> simp [Law.dirac]
   · intro a hne
     cases reverse j <;> simp [Law.dirac,hne,ENNReal.zero_rpow_of_pos (by linarith [ha j] : 0 < order j)]
-
-/-- The optional scalar costs are exactly the original accountant's
-    finite-report condition. Unsupported paths may still be executed;
-    their probability is sent to the censored outcome. -/
-theorem concurrent_optionalOdometerRenyi (child : I → Protocol X Q A) (x y : X)
-    (fallback : A) (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
-    (ha : ∀ j, 1 < order j) (hw : ∀ j, 0 ≤ weight j)
-    (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
-    (hc : ∀ i c, cost i = some c → 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1)
-    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
-    (hcost : ∀ i c, cost i = some c → (child i).StrongMixture x y c.2
-      (IndexedRenyiBound order reverse
-        (fun j => ENNReal.ofReal (Real.exp ((c.1 : ℝ)*weight j)))))
-    (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat)
-    (event : History (ConcurrentQuery I Q) (ConcurrentAnswer A) → Bool)
-    (hevent : ∀ out, event out = true →
-      (∀ i ∈ (concurrentSpawnHistory out).map Prod.fst, (cost i).isSome = true) ∧
-      (∃ hs, concurrentReplay (fun (_ : Unit) (_ : I) => some ()) () out = some ((),hs)) ∧
-      (scalarMixtureTotal ((concurrentSpawnHistory out).map fun qa => (cost qa.1).getD (0,0))).1 ≤ budget.1 ∧
-      (scalarMixtureTotal ((concurrentSpawnHistory out).map fun qa => (cost qa.1).getD (0,0))).2 ≤ budget.2) :
-    WithMixture budget.2
-      (((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view x analyst n).push
-        (fun out => if event out then some out else none))
-      (((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view y analyst n).push
-        (fun out => if event out then some out else none))
-      (IndexedRenyiBound order reverse (fun j => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*weight j)))) := by
-  rw [concurrent_odometer_available_eq child cost fallback x analyst n event (fun out h => (hevent out h).1),
-    concurrent_odometer_available_eq child cost fallback y analyst n event (fun out h => (hevent out h).1)]
-  refine concurrent_scalarOdometerRenyi (availableChild child cost fallback) x y
-    order reverse weight ha hw (fun i => (cost i).getD (0,0)) budget ?_ hb ?_
-    analyst n event ?_
-  · intro i
-    cases h : cost i with
-    | none => simp
-    | some c => simpa using hc i c h
-  · intro i
-    cases h : cost i with
-    | none => simpa [availableChild,h] using constant_strongRenyi Q x y fallback order reverse ha
-    | some c => simpa [availableChild,h] using hcost i c h
-  · exact fun out h => (hevent out h).2
 
 private theorem constant_strongDP (Q : Type) (x y : X) (fallback : A) :
     (revealProtocol Q (fun (_ : X) => Law.dirac fallback) (fun _ => Law.dirac_probability _)).StrongMixture
@@ -617,6 +554,43 @@ theorem concurrent_optionalScalarRenyiFilter (child : I → Protocol X Q A) (x y
       have h := usableScalarCost_sound cost i c hc
       simpa [other,availableChild,hc] using hcost i c h.1 h.2
 
+/-- The optional scalar costs are exactly the original accountant's
+    finite-report condition. Unsupported paths may still be executed;
+    their probability is sent to the censored outcome. -/
+theorem concurrent_optionalOdometerRenyi (child : I → Protocol X Q A) (x y : X)
+    (fallback : A) (order : J → ℝ) (reverse : J → Bool) (weight : J → ℝ)
+    (ha : ∀ j, 1 < order j) (hw : ∀ j, 0 ≤ weight j)
+    (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
+    (hc : ∀ i c, cost i = some c → 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (hcost : ∀ i c, cost i = some c → (child i).StrongMixture x y c.2
+      (IndexedRenyiBound order reverse
+        (fun j => ENNReal.ofReal (Real.exp ((c.1 : ℝ)*weight j)))))
+    (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat)
+    (event : History (ConcurrentQuery I Q) (ConcurrentAnswer A) → Bool)
+    (hevent : ∀ out, event out = true →
+      (∀ i ∈ (concurrentSpawnHistory out).map Prod.fst, (cost i).isSome = true) ∧
+      (∃ hs, concurrentReplay (fun (_ : Unit) (_ : I) => some ()) () out = some ((),hs)) ∧
+      (scalarMixtureTotal ((concurrentSpawnHistory out).map fun qa => (cost qa.1).getD (0,0))).1 ≤ budget.1 ∧
+      (scalarMixtureTotal ((concurrentSpawnHistory out).map fun qa => (cost qa.1).getD (0,0))).2 ≤ budget.2) :
+    WithMixture budget.2
+      (((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view x analyst n).push
+        (fun out => if event out then some out else none))
+      (((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view y analyst n).push
+        (fun out => if event out then some out else none))
+      (IndexedRenyiBound order reverse (fun j => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*weight j)))) := by
+  refine concurrent_odometer_mixture_of_filter child
+    (fun r i => (cost i).bind (scalarBudgetCharge r)) budget x y budget.2
+    (IndexedRenyiBound order reverse (fun j => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*weight j)))) _
+    (concurrent_optionalScalarRenyiFilter child x y fallback order reverse weight ha hw cost budget hb
+      (fun i c hi _ => hcost i c hi)) analyst n event ?_ ?_
+  · intro out he
+    obtain ⟨hav,⟨hs,hhs⟩,he',hd⟩ := hevent out he
+    obtain ⟨r,hr⟩ := concurrent_optionalSpawnReplay_of_fits cost budget out hc hb hav he' hd
+    exact ⟨hs,r,hhs,hr⟩
+  · intro p q hp hq hh
+    exact IndexedRenyiBound.push order reverse _ ha p q hp hq hh _
+
 theorem concurrent_optionalOdometerDP (child : I → Protocol X Q A) (x y : X)
     (fallback : A) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
     (hc : ∀ i c, cost i = some c → 0 ≤ c.1 ∧ 0 ≤ c.2 ∧ c.2 ≤ 1)
@@ -635,19 +609,18 @@ theorem concurrent_optionalOdometerDP (child : I → Protocol X Q A) (x y : X)
         (fun out => if event out then some out else none))
       (((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view y analyst n).push
         (fun out => if event out then some out else none)) := by
-  rw [concurrent_odometer_available_eq child cost fallback x analyst n event (fun out h => (hevent out h).1),
-    concurrent_odometer_available_eq child cost fallback y analyst n event (fun out h => (hevent out h).1)]
-  refine concurrent_scalarOdometerDP (availableChild child cost fallback) x y
-    (fun i => (cost i).getD (0,0)) budget ?_ hb ?_ analyst n event ?_
-  · intro i
-    cases h : cost i with
-    | none => simp
-    | some c => simpa using hc i c h
-  · intro i
-    cases h : cost i with
-    | none => simpa [availableChild,h] using constant_strongDP Q x y fallback
-    | some c => simpa [availableChild,h] using hcost i c h
-  · exact fun out h => (hevent out h).2
+  apply WithMixture.approxDP_of_pureRatio _ _ _ _ ?_ hb.2.2
+  refine concurrent_odometer_mixture_of_filter child
+    (fun r i => (cost i).bind (scalarBudgetCharge r)) budget x y budget.2
+    (PureRatioBound (ENNReal.ofReal (Real.exp (budget.1 : ℝ)))) _
+    (concurrent_optionalScalarDPFilter child x y fallback cost budget hb
+      (fun i c hi _ => hcost i c hi)) analyst n event ?_ ?_
+  · intro out he
+    obtain ⟨hav,⟨hs,hhs⟩,he',hd⟩ := hevent out he
+    obtain ⟨r,hr⟩ := concurrent_optionalSpawnReplay_of_fits cost budget out hc hb hav he' hd
+    exact ⟨hs,r,hhs,hr⟩
+  · intro p q _ _ hh
+    exact PureRatioBound.push _ p q hh _
 
 /-- The concurrent protocol is insensitive to extra accounting state
     whenever admission commutes with erasing it. In particular, the native
