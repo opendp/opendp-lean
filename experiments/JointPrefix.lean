@@ -321,4 +321,71 @@ theorem jointPrefix_integral (a : Sampler (A × List UniformPrefix))
     _ = _ := lintegral_congr_ae hpoint
 
 
+/-- The prefix list retains its shape and uniform refinement depth
+    throughout a stopped computation. This holds for every successful
+    entropy trace, not merely almost everywhere. -/
+def jointPrefixShape (n : Nat) (ps : List UniformPrefix) : Prop :=
+  ps.length = n ∧ ∃ d : Nat, ∀ p ∈ ps, p.length = d
+
+theorem jointPrefixShape_round (n : Nat) (ps qs : List UniformPrefix)
+    (xs tail : List Byte) (hp : jointPrefixShape n ps)
+    (h : jointPrefixTape ps xs = some (qs,tail)) : jointPrefixShape n qs := by
+  obtain ⟨hrel,_,_,_⟩ := jointPrefixTape_spec _ _ _ _ h
+  obtain ⟨hlen,d,hd⟩ := hp
+  refine ⟨hrel.length_eq.trans hlen,d+1,?_⟩
+  intro q hq
+  have hmem : ∀ q ∈ qs, ∃ p ∈ ps, q.length = p.length+1 := by
+    induction hrel with
+    | nil => simp
+    | cons h₁ h₂ ih =>
+      intro q hq
+      rcases List.mem_cons.mp hq with rfl | hq
+      · exact ⟨_,by simp,h₁⟩
+      · obtain ⟨p,hp,h⟩ := ih q hq
+        exact ⟨p,List.mem_cons_of_mem _ hp,h⟩
+  obtain ⟨p,hp,hqp⟩ := hmem q hq
+  rw [hqp,hd p hp]
+
+theorem jointPrefixShape_trace (decideAt : List UniformPrefix → Option A)
+    (empty : decideAt [] ≠ none) (n : Nat) (ps qs : List UniformPrefix)
+    (xs : List Byte) (a : A) (hp : jointPrefixShape n ps)
+    (hr : (refineUntil decideAt (traverse UniformPrefix.refine)
+      (jointPrefix_consumes decideAt empty) ps).logical xs = some ((a,qs),[])) :
+    jointPrefixShape n qs := by
+  rw [refineUntil_step] at hr
+  cases hd : decideAt ps with
+  | some v =>
+    rw [hd] at hr
+    have he : ps = qs := congrArg (fun z => z.1.2) (Option.some.inj hr)
+    exact he ▸ hp
+  | none =>
+    rw [hd,jointPrefixTape_eq] at hr
+    cases ht : jointPrefixTape ps xs with
+    | none => simp [ht] at hr
+    | some t =>
+      obtain ⟨p,tail⟩ := t
+      have hrun : (refineUntil decideAt (traverse UniformPrefix.refine)
+        (jointPrefix_consumes decideAt empty) p).logical tail = some ((a,qs),[]) := by
+        simpa [ht] using hr
+      obtain ⟨_,_,hbytes,_⟩ := jointPrefixTape_spec _ _ _ _ ht
+      have hpos : 0 < ps.length := by
+        cases ps with
+        | nil => exact (empty hd).elim
+        | cons p ps => simp
+      have hlt : tail.length < xs.length := by omega
+      exact jointPrefixShape_trace decideAt empty n p qs tail a
+        (jointPrefixShape_round n ps p xs tail hp ht) hrun
+termination_by xs.length
+
+theorem jointPrefixShape_law_zero (decideAt : List UniformPrefix → Option A)
+    (empty : decideAt [] ≠ none) (n : Nat) (ps : List UniformPrefix)
+    (hp : jointPrefixShape n ps) (z : A × List UniformPrefix)
+    (hz : ¬ jointPrefixShape n z.2) :
+    (refineUntil decideAt (traverse UniformPrefix.refine)
+      (jointPrefix_consumes decideAt empty) ps).law z = 0 := by
+  unfold law Sampling.denote
+  apply tsum_eq_zero_iff.mpr
+  intro t
+  exact (hz (jointPrefixShape_trace decideAt empty n ps z.2 t.val z.1 hp t.property)).elim
+
 end OpenDP.Compact.Sampler
