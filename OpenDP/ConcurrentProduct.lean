@@ -13,9 +13,7 @@ set_option warningAsError true
 /-- Each position in a fixed public list is initialized exactly once,
     in order. No further creation is authorized after the list is spent. -/
 def fixedRosterCharge [DecidableEq I] (rest : List I) (i : I) : Option (List I) :=
-  match rest with
-  | [] => none
-  | j::js => if i = j then some js else none
+  fixedSlotCharge (fun j i => decide (i = j)) rest i
 
 def rosterSlack (delta : I → Rat) (ids : List I) : Rat :=
   (scalarMixtureTotal (ids.map fun i => (0,delta i))).2
@@ -69,17 +67,13 @@ theorem concurrent_fixedRenyiProduct [DecidableEq I]
     trivial le_rfl (fun _ _ => tsub_le_self)
     (fun rest _ j => rosterProduct_ge_one rest _ (fun i => hc i j)) ?_ hcost
   intro rest i next _ h
-  cases rest with
-  | nil => simp [fixedRosterCharge] at h
-  | cons k rest =>
-    by_cases hi : i = k
-    · subst k
-      have hn : rest = next := by simpa [fixedRosterCharge] using h
-      subst next
-      refine ⟨trivial,?_,fun j => le_rfl⟩
-      rw [rosterSlack_weight delta (i::rest) hd,rosterSlack_weight delta rest hd]
-      exact le_rfl
-    · simp [fixedRosterCharge,hi] at h
+  unfold fixedRosterCharge at h
+  obtain ⟨k,rfl,hk⟩ := fixedSlotCharge_sound _ rest next i h
+  have hi : i = k := by simpa using hk
+  subst k
+  refine ⟨trivial,?_,fun j => le_rfl⟩
+  rw [rosterSlack_weight delta (i::next) hd,rosterSlack_weight delta next hd]
+  exact le_rfl
 
 /-- The same roster argument retains the ordinary product of exact
     likelihood-ratio factors, including approximate-DP mixture slack. -/
@@ -98,16 +92,12 @@ theorem concurrent_fixedDPProduct [DecidableEq I]
     trivial le_rfl (fun _ _ => tsub_le_self)
     (fun rest _ => rosterProduct_ge_one rest cost hc) ?_ hcost
   intro rest i next _ h
-  cases rest with
-  | nil => simp [fixedRosterCharge] at h
-  | cons k rest =>
-    by_cases hi : i = k
-    · subst k
-      have hn : rest = next := by simpa [fixedRosterCharge] using h
-      subst next
-      refine ⟨trivial,?_,le_rfl⟩
-      rw [rosterSlack_weight delta (i::rest) hd,rosterSlack_weight delta rest hd]
-      exact le_rfl
-    · simp [fixedRosterCharge,hi] at h
+  unfold fixedRosterCharge at h
+  obtain ⟨k,rfl,hk⟩ := fixedSlotCharge_sound _ rest next i h
+  have hi : i = k := by simpa using hk
+  subst k
+  refine ⟨trivial,?_,le_rfl⟩
+  rw [rosterSlack_weight delta (i::next) hd,rosterSlack_weight delta next hd]
+  exact le_rfl
 
 end OpenDP

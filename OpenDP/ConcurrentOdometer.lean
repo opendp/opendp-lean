@@ -454,30 +454,20 @@ private def usableScalarCost (cost : I → Option (Rat × Rat)) (i : I) :
   | none => none
   | some c => if c.2 < 1 then some c else none
 
-private theorem usableScalarCost_charge (cost : I → Option (Rat × Rat))
-    (r : Rat × Rat) (i : I) :
-    (usableScalarCost cost i).bind (scalarBudgetCharge r) =
-      (cost i).bind (scalarBudgetCharge r) := by
-  cases h : cost i with
-  | none => simp [usableScalarCost,h]
-  | some c =>
-    by_cases hc : c.2 < 1
-    · simp [usableScalarCost,h,hc]
-    · have hn : scalarBudgetCharge r c = none := by
-        unfold scalarBudgetCharge
-        split
-        next hfit => exact (hc (lt_of_le_of_lt hfit.2.2.2.1 hfit.2.2.2.2)).elim
-        next => rfl
-      simp [usableScalarCost,h,hc,hn]
-
 private theorem usableScalarCost_admit (cost : I → Option (Rat × Rat))
     (r next : Rat × Rat) (i : I)
     (h : (cost i).bind (scalarBudgetCharge r) = some next) :
     ∃ c, usableScalarCost cost i = some c ∧ scalarBudgetCharge r c = some next := by
-  rw [← usableScalarCost_charge cost r i] at h
-  cases hc : usableScalarCost cost i with
+  cases hc : cost i with
   | none => simp [hc] at h
-  | some c => exact ⟨c,rfl,by simpa [hc] using h⟩
+  | some c =>
+    have hn : scalarBudgetCharge r c = some next := by simpa [hc] using h
+    have hd : c.2 < 1 := by
+      unfold scalarBudgetCharge at hn
+      split at hn
+      next hfit => exact lt_of_le_of_lt hfit.2.2.2.1 hfit.2.2.2.2
+      next => contradiction
+    exact ⟨c,by simp [usableScalarCost,hc,hd],hn⟩
 
 private theorem usableScalarCost_sound (cost : I → Option (Rat × Rat))
     (i : I) (c : Rat × Rat) (h : usableScalarCost cost i = some c) :
