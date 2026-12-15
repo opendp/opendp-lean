@@ -964,6 +964,66 @@ def runBuffered (p : Sampler A) (h : IO.FS.Handle)
         remaining := remaining - more.size
       c := ⟨bytes,0,Nat.zero_le _⟩
 
+/-- A successful buffered execution, recording the aggregate bytes read at
+    each suspension. The cursor update is exactly the driver's compaction
+    followed by appending those bytes. The IO source itself is not modeled. -/
+inductive BufferedRun (p : Sampler A) :
+    p.State → Cursor → List ByteArray → A → Cursor → Prop where
+  | done {s c a d} (h : p.step s c = .inl (a,d)) :
+      BufferedRun p s c [] a d
+  | resume {s c t d more chunks a e} (h : p.step s c = .inr (t,d))
+      (next : BufferedRun p t
+        ⟨d.bytes.extract d.pos d.bytes.size ++ more,0,Nat.zero_le _⟩ chunks a e) :
+      BufferedRun p s c (more :: chunks) a e
+
+/-- Every completed buffered run has its finite-tape meaning, including the
+    actual returned cursor's unused bytes. -/
+theorem BufferedRun.sound {p : Sampler A} {s c chunks a d}
+    (h : BufferedRun p s c chunks a d) :
+    (p.spec s).logical (c.view ++ (chunks.map fun b =>
+      (⟨b,0,Nat.zero_le _⟩ : Cursor).view).flatten) = some (a,d.view) := by
+  induction h with
+  | @done s c a d he =>
+    simpa only [List.map_nil,List.flatten_nil,List.append_nil,he] using p.correct s c []
+  | @resume s c t d more chunks a e he next ih =>
+    simp only [List.map_cons,List.flatten_cons]
+    have hc := p.correct s c ((⟨more,0,Nat.zero_le _⟩ : Cursor).view ++
+      (chunks.map fun b => (⟨b,0,Nat.zero_le _⟩ : Cursor).view).flatten)
+    rw [he] at hc
+    rw [hc]
+    change (p.spec t).logical (d.view ++ ((⟨more,0,Nat.zero_le _⟩ : Cursor).view ++
+      (chunks.map fun b => (⟨b,0,Nat.zero_le _⟩ : Cursor).view).flatten)) = _
+    rw [← List.append_assoc,← Cursor.refill_view]
+    exact ih
+
+private theorem BufferedRun.bindRight (p : Sampler A) (f : A → Sampler B)
+    (a : A) {s c chunks b d} (h : BufferedRun (f a) s c chunks b d) :
+    BufferedRun (p.bind f) (.inr ⟨a,s⟩) c chunks b d := by
+  induction h with
+  | done he =>
+    exact .done (by change rightStep p f a _ _ = _; rw [rightStep,he]; rfl)
+  | resume he next ih =>
+    exact .resume (by change rightStep p f a _ _ = _; rw [rightStep,he]; rfl) ih
+
+/-- Two successive buffered releases and their fused sampler consume the
+    same refill arrays in the same order and return the very same cursor.
+    No equality of effectful IO computations or entropy-source law is assumed. -/
+theorem BufferedRun.bind (p : Sampler A) (f : A → Sampler B)
+    {s c chunks a d more b e} (hp : BufferedRun p s c chunks a d)
+    (hq : BufferedRun (f a) (f a).initial d more b e) :
+    BufferedRun (p.bind f) (.inl s) c (chunks ++ more) b e := by
+  induction hp with
+  | @done s c a d he =>
+    cases hq with
+    | done hf =>
+      exact .done (by change bindStep p f (.inl s) c = _; simp [bindStep,he,hf]; rfl)
+    | resume hf next =>
+      exact .resume
+        (by change bindStep p f (.inl s) c = _; simp [bindStep,he,hf]; rfl)
+        (BufferedRun.bindRight p f a next)
+  | @resume s c t d chunk chunks a e he next ih =>
+    exact .resume (by change bindStep p f (.inl s) c = _; rw [bindStep,he]; rfl) (ih hq)
+
 /-- The single public sampler type derives both finite and buffered execution
     from the chunk transition. FiniteSampler is used only as a proof view. -/
 @[inline] def pure (a : A) : Sampler A := atomic (FiniteSampler.pure a)
