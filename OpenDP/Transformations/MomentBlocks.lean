@@ -70,6 +70,38 @@ def MomentProductBlock.terms (b : MomentProductBlock d) :
   (momentProductIndices (b.fields.map (momentFieldChoices d))).map
     (fun is => ⟨b.scale,is⟩)
 
+theorem momentProductIndices_append_one (fields : List (List I)) (right : List I) :
+    momentProductIndices (fields ++ [right]) =
+      (momentProductIndices fields).flatMap (fun is => right.map (fun j => is ++ [j])) := by
+  induction fields with
+  | nil =>
+    simp only [List.nil_append,momentProductIndices,List.flatMap_cons,List.flatMap_nil,List.append_nil]
+    induction right with
+    | nil => rfl
+    | cons j js ih =>
+      change [[j]] ++ List.flatMap (fun i => List.map (fun zs => i :: zs) [[]]) js =
+        [[j]] ++ (List.map (fun k => [k]) js)
+      exact congrArg (List.append [ [j] ]) ih
+  | cons is rest ih =>
+    simp [momentProductIndices,ih,List.flatMap_assoc,List.flatMap_map,List.map_flatMap,
+      List.map_map,Function.comp_def]
+
+/-- Keep the original rectangle rather than forming the left operand
+    again for every selected right coordinate. Counts and first
+    moments use the ordinary reduction. -/
+def MomentProductBlock.program (b : MomentProductBlock d) :
+    MomentProgram (Array FloatArray) (b.terms.map MomentCoordinate.term) :=
+  match h : b.fields.reverse with
+  | last :: next :: rest => by
+    let preFields := (next :: rest).reverse
+    have hs : b.fields = preFields ++ [last] := by
+      simpa [preFields] using congrArg List.reverse h
+    let left : MomentProductBlock d := ⟨b.scale,preFields⟩
+    simpa [momentCrossTerms,MomentProductBlock.terms,left,hs,
+      momentProductIndices_append_one,List.map_flatMap,List.flatMap_map,List.map_map,
+      Function.comp_def] using MomentProgram.cross left.terms (momentFieldChoices d last)
+  | _ => MomentProgram.scalar _
+
 def MomentProductBlock.sqBound (b : MomentProductBlock d) : Rat :=
   ((decodeFloat b.scale).getD 0)^2 *
     (b.fields.map (fun i => (d.fields[i.val]'i.isLt).radius^2)).prod
@@ -268,6 +300,7 @@ structure CertifiedMomentBlock (d : MomentFieldDomain) where
       (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) -
       t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2)).sum
       ≤ replacementSqBound
+  program : MomentProgram (Array FloatArray) terms
 
 /-- A monomial certificate lifts without any change in runtime operations
     or in its exact energy bounds. -/
@@ -284,7 +317,8 @@ def certifyMomentTerms (terms : List (MomentTerm (MomentFieldIndex d))) (C D : R
     fun xs hx => by
       simpa only [List.map_map,Function.comp_def,MomentCoordinate.exact] using hC xs hx,
     fun xs ys hx hy => by
-      simpa only [List.map_map,Function.comp_def,MomentCoordinate.exact] using hD xs ys hx hy⟩
+      simpa only [List.map_map,Function.comp_def,MomentCoordinate.exact] using hD xs ys hx hy,
+    MomentProgram.scalar _⟩
 
 /-- An ordered encoding contracts the ideal energy of one full product,
     both for a single row and for a replacement. The full product is
@@ -308,7 +342,7 @@ def MomentProductEncoding.certify (e : MomentProductEncoding d) : CertifiedMomen
     (fun xs ys hx hy => (e.replacement_energy_le _ _).trans (e.full.replacement_energy_le xs ys hx hy))
 
 def MomentProductBlock.certify (b : MomentProductBlock d) : CertifiedMomentBlock d :=
-  b.encoding.certify
+  { b.encoding.certify with program := b.program }
 
 theorem blockSum_le {B T : Type} (bs : List B) (terms : B → List T)
     (energy : T → Rat) (bound : B → Rat)
@@ -365,11 +399,15 @@ def makeCertifiedFieldBlocks? (domain : MomentFieldDomain) (n : Nat)
         (fun j => (decodeFloat (momentFieldCoordinate domain xs j)).getD 0) -
         t.exact (fun j => (decodeFloat (momentFieldCoordinate domain ys j)).getD 0))^2)
         CertifiedMomentBlock.replacementSqBound (fun b => b.replacement_energy_le xs ys hx hy)
+    let program : MomentProgram (Array FloatArray) ts.toList := by
+      simpa only [ts,List.toList_toArray] using
+        MomentProgram.concat blocks CertifiedMomentBlock.terms CertifiedMomentBlock.program
     makePolynomialMoments? (D := MomentFieldDomain) (I := MomentFieldIndex domain)
       domain n fixed (momentFieldCoordinate domain)
       (momentFieldMagnitude domain) (fun i => hr i.1)
       (fun xs hx i => momentRow_decode (domain.fields[i.1.val]'i.1.isLt)
         (momentField xs i.1.val) (hx.2 i.1) i.2) terms (some ⟨C2,hbound⟩) (some ⟨D2,hdiam⟩)
+      (MomentProgram.array ts program (momentFieldCoordinate domain))
   else none
 
 def makeFieldBlockMoments? (domain : MomentFieldDomain) (n : Nat)
@@ -491,7 +529,7 @@ def certifyAlignedProductSum? (d : MomentFieldDomain) (k : Nat)
           ((bs.map (fun b => (term b i).exact x)).sum -
             (bs.map (fun b => (term b i).exact y)).sum)^2)).sum ≤ _
         simp only [hs]
-        exact he)⟩
+        exact he),MomentProgram.scalar _⟩
   else none
 
 
@@ -526,7 +564,7 @@ def certifyPolynomialCoordinate? (d : MomentFieldDomain)
             linarith only [ht,h xs hx,h ys hy]
           have he := pow_le_pow_left₀ (abs_nonneg _) hd 2
           rw [sq_abs] at he
-          simpa using he)⟩
+          simpa using he),MomentProgram.scalar _⟩
     else none
 
 end OpenDP

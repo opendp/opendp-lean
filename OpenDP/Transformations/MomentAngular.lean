@@ -179,6 +179,12 @@ def MomentProductEncoding.angular (e : MomentProductEncoding d) : AngularMomentB
 def starPolynomial (g b t : Rat) : Rat :=
   2*(g+b)+2*b*t-2*g*t^2
 
+/-- Retain a complete product's tensor program when no coordinates
+    have been compressed or removed. -/
+def MomentProductBlock.angular (b : MomentProductBlock d) : AngularMomentBlock d :=
+  let e := b.encoding.angular
+  { e with block := { e.block with program := b.program } }
+
 /-- A contribution in the shared star angle. Constants, center Grams,
     center sums and incident cross-products need no separate kernel. -/
 structure StarContribution (d : MomentFieldDomain) (center : Fin d.fields.size) where
@@ -305,7 +311,8 @@ def makeStarMomentBlock? (d : MomentFieldDomain) (center : Fin d.fields.size)
           unfold starPolynomial at hc ih ⊢
           nlinarith only [hc,ih]
       exact (h cs).trans (momentStarDiameterSq_le g b a hg hb (abs_nonneg _)
-        (momentNormalizedDot_spec d xs ys hx hy center).1))⟩
+        (momentNormalizedDot_spec d xs ys hx hy center).1)),
+    MomentProgram.concat cs (fun c => c.encoding.block.terms) (fun c => c.encoding.block.program)⟩
 
 /-- Select the joint star certificate only when it improves the ordinary
     product certificate. Non-star workloads retain their existing bounds. -/

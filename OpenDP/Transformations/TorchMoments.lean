@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Transformations.MomentTransformation
+public import OpenDP.Transformations.MomentTerms
 public import TorchLean.Tensor.Contract
 
 @[expose] public section
@@ -104,5 +104,74 @@ theorem torchCrossMoments_error {A : Type} {p q : Nat}
           ((n : ℝ) + 1) * (C : ℝ) + (n : ℝ) * e := by
   rw [torchCrossMoments_get]
   exact nativeMomentCoordinate_totalError _ _ xs n C e hC he hs hb hsmall hlimit
+
+/-- Execution may share tensor operands but must preserve the physical
+    coordinate order and the certified floating-point schedule. -/
+structure MomentProgram (A : Type) {I : Type} (terms : List (MomentCoordinate I)) where
+  run : (A → I → Float) → List A → List Float
+  sound : ∀ (coordinate : A → I → Float) (xs : List A),
+    run coordinate xs = terms.map (fun t => nativeMomentCoordinate
+      (fun x => t.eval (coordinate x)) xs)
+
+set_option maxHeartbeats 1000000 in
+def MomentProgram.scalar {A : Type} (terms : List (MomentCoordinate I)) : MomentProgram A terms :=
+  { run := fun coordinate xs => terms.map (fun t => nativeMomentCoordinate
+      (fun x => t.eval (coordinate x)) xs)
+    sound := by intros; rfl }
+
+def MomentProgram.concat {A B I : Type} (bs : List B)
+    (terms : B → List (MomentCoordinate I))
+    (program : ∀ b, MomentProgram A (terms b)) :
+    MomentProgram A (bs.flatMap terms) :=
+  ⟨fun coordinate xs => bs.flatMap (fun b => (program b).run coordinate xs),
+    fun coordinate xs => by
+      induction bs with
+      | nil => rfl
+      | cons b bs ih =>
+        simp only [List.flatMap_cons,List.map_append,(program b).sound,ih]⟩
+
+/-- A rectangular contraction uses weighted or higher-order prefixes
+    as its left operands and the last factor as its right operand.
+    No floating-point multiplication is reassociated. -/
+def momentCrossTerms (left : List (MomentTerm I)) (right : List I) :
+    List (MomentCoordinate I) :=
+  left.flatMap (fun t => right.map (fun j => .term ⟨t.scale,t.factors ++ [j]⟩))
+
+def MomentProgram.cross {A : Type} (left : List (MomentTerm I)) (right : List I) :
+    MomentProgram A (momentCrossTerms left right) where
+  run coordinate xs :=
+    let gram := torchCrossMoments
+      (fun x (i : Fin left.length) => (left[i.val]'i.isLt).eval (coordinate x))
+      (fun x (j : Fin right.length) => coordinate x (right[j.val]'j.isLt)) xs
+    (List.finRange left.length).flatMap fun i =>
+      (List.finRange right.length).map fun j => Tensor.get2 gram i j
+  sound coordinate xs := by
+    have hl : (List.finRange left.length).map (fun i => left[i.val]'i.isLt) = left := by
+      apply List.ext_getElem
+      · simp
+      · intro i hi hj
+        simp
+    have hr : (List.finRange right.length).map (fun i => right[i.val]'i.isLt) = right := by
+      apply List.ext_getElem
+      · simp
+      · intro i hi hj
+        simp
+    simp only [torchCrossMoments_get,momentCrossTerms,List.map_flatMap,List.map_map,Function.comp_def]
+    conv_rhs => rw [← hl,← hr]
+    simp only [List.flatMap_map,List.map_map,Function.comp_def,MomentCoordinate.eval,
+      MomentTerm.eval,List.foldl_append,List.foldl_cons,List.foldl_nil]
+
+/-- The array-valued contract of the shared verified transformation. -/
+def MomentProgram.array {I A : Type} (terms : Array (MomentCoordinate I))
+    (program : MomentProgram A terms.toList) (coordinate : A → I → Float) :
+    {f : List A → Array Float // ∀ xs, f xs =
+      nativeMoments (fun x (i : Fin terms.size) => (terms[i.val]'i.isLt).eval (coordinate x)) xs} :=
+  ⟨fun xs => (program.run coordinate xs).toArray,fun xs => by
+    change (program.run coordinate xs).toArray = _
+    rw [program.sound]
+    apply Array.ext
+    · simp [nativeMoments]
+    · intro i hi hj
+      simp [nativeMoments]⟩
 
 end OpenDP

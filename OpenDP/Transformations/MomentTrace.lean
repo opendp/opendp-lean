@@ -326,7 +326,7 @@ def makeAngularTraceBlock? (e : MomentProductEncoding d) (i : Fin d.fields.size)
                   MomentCoordinate.exact]
                 linarith only [h1,h2,ht,hbound xs hx,hbound ys hy]
               let block : CertifiedMomentBlock d :=
-                ⟨ts,C,e.full.replacementSqBound,hnorm,fun xs ys hx hy => by
+                ⟨ts,C,e.full.replacementSqBound,hnorm,(fun xs ys hx hy => by
                   have h := hpair xs ys hx hy
                   unfold MomentProductBlock.replacementSqBound
                   have hne : e.full.fields ≠ [] := by
@@ -343,7 +343,7 @@ def makeAngularTraceBlock? (e : MomentProductEncoding d) (i : Fin d.fields.size)
                     have hp := momentProduct_abs_le_one e.full.fields (momentNormalizedDot d xs ys)
                       (fun j => (momentNormalizedDot_spec d xs ys hx hy j).1)
                     have hprod := mul_le_mul_of_nonneg_left (abs_le.mp hp).1 hC
-                    linarith only [h,hprod]⟩
+                    linarith only [h,hprod]),MomentProgram.scalar _⟩
               some ⟨e.full,block,hpair⟩
             else none
           else none

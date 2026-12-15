@@ -105,7 +105,9 @@ def makePolynomialMoments {D I : Type} [Domain D] {k : Nat}
       ∀ xs ys, Domain.member domain xs → Domain.member domain ys →
         (List.ofFn (fun i => ((terms i).exact
         (fun j => (decodeFloat (coordinate xs j)).getD 0) -
-        (terms i).exact (fun j => (decodeFloat (coordinate ys j)).getD 0))^2)).sum ≤ R^2}) :
+        (terms i).exact (fun j => (decodeFloat (coordinate ys j)).getD 0))^2)).sum ≤ R^2})
+    (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs, f xs =
+      nativeMoments (fun x i => (terms i).eval (coordinate x)) xs}) :
     VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat) :=
   let Dmax := diameter.map Subtype.val |>.getD (2*C)
@@ -114,7 +116,7 @@ def makePolynomialMoments {D I : Type} [Domain D] {k : Nat}
     | none => simpa [Dmax,hd] using (mul_nonneg (by decide : (0 : Rat) ≤ 2) hC)
     | some r => simpa [Dmax,hd] using r.property.1
   makeCertifiedMoments (k := k) (momentDatasetDomain domain n fixed)
-    (fun xs => ⟨torchMoments (fun x i => (terms i).eval (coordinate x)) xs, by simp [torchMoments]⟩)
+    (fun xs => ⟨compute.val xs, by rw [compute.property]; simp [nativeMoments]⟩)
     C Dmax E hC hD hE (by
       let ideal (xs : Domain.Carrier D) : EuclideanSpace ℝ (Fin k) :=
         WithLp.toLp 2 (fun i => ((terms i).exact (fun j => (decodeFloat (coordinate xs j)).getD 0) : ℝ))
@@ -171,7 +173,7 @@ def makePolynomialMoments {D I : Type} [Domain D] {k : Nat}
           rw [List.sum_ofFn] at hEbudget
           unfold momentCoordinateError momentReductionFactor at hEbudget
           exact_mod_cast hEbudget
-        simp only [momentOutputAt,torchMoments_eq,nativeMoments,Array.getElem_ofFn]
+        simp only [momentOutputAt,compute.property,nativeMoments,Array.getElem_ofFn]
         apply nativeMoments_error
           (fun xs i => (terms i).eval (coordinate xs))
           ideal xs n (fun i => (b i).rounded) (fun i => ((b i).error : ℝ))
@@ -200,7 +202,10 @@ def makePolynomialMoments? {D I : Type} [Domain D] {k : Nat}
       Domain.member domain xs → Domain.member domain ys →
         (List.ofFn (fun i => ((terms i).exact
         (fun j => (decodeFloat (coordinate xs j)).getD 0) -
-        (terms i).exact (fun j => (decodeFloat (coordinate ys j)).getD 0))^2)).sum ≤ Q} := none) :
+        (terms i).exact (fun j => (decodeFloat (coordinate ys j)).getD 0))^2)).sum ≤ Q} := none)
+    (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs, f xs =
+      nativeMoments (fun x i => (terms i).eval (coordinate x)) xs} :=
+        ⟨torchMoments (fun x i => (terms i).eval (coordinate x)),torchMoments_eq _⟩) :
     Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) := do
   let bs (i : Fin k) := (terms i).bounds? mag
@@ -237,12 +242,12 @@ def makePolynomialMoments? {D I : Type} [Domain D] {k : Nat}
         h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1 h.2.2.2.2.2.2.2
         (fun xs hx => (hC2 xs hx).trans h.2.2.1) h.2.2.2.1
       match diameterBound with
-      | none => some (construct none)
+      | none => some (construct none compute)
       | some bound =>
         let R := momentSqrtUpper bound.val
         if hr : 0 ≤ R ∧ bound.val ≤ R^2 then
           some (construct (some ⟨R,hr.1,fun xs ys hx hy =>
-            (bound.property xs ys hx hy).trans hr.2⟩))
+            (bound.property xs ys hx hy).trans hr.2⟩) compute)
         else none
     else none
   else none
