@@ -12,6 +12,7 @@ public import OpenDP.Measurements.Continuous
 public import OpenDP.Accounting
 public import OpenDP.Accounting.Budget
 public import OpenDP.Protocols
+public import OpenDP.InteractiveMeasurement
 public import OpenDP.ProtocolMixture
 public import OpenDP.Concurrent
 public import OpenDP.InteractivePotentials

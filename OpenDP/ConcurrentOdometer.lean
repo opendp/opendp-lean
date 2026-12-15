@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.ConcurrentDP
+public import OpenDP.Adaptive
 
 @[expose] public section
 
