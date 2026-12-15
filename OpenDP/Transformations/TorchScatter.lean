@@ -304,6 +304,150 @@ theorem momentCentered_sum {p : Nat} (f : Bool → Fin p → Fin p → Rat) :
   rw [← List.sum_ofFn,← List.sum_ofFn,
     momentProduct_sum (f false),momentProduct_sum (f true)]
 
+/-- Within and between scatter sum to the uncentered Gram, including
+    the empty occupied list. -/
+theorem momentCenteredGramExact_split {A : Type} {p : Nat}
+    (f : A → Fin p → Rat) (xs : List A) (a b : Fin p) :
+    momentCenteredGramExact f xs false a b + momentCenteredGramExact f xs true a b =
+      (xs.map (fun x => f x a*f x b)).sum := by
+  rw [momentCenteredGramExact_eq_mode,momentCenteredGramExact_eq_mode,momentListMap_sum]
+  let w (_ : Fin xs.length) : Rat := 1
+  let x (i : Fin xs.length) (j : Fin p) := f xs[i.val] j
+  let ma := momentWeightedMean w x a
+  let mb := momentWeightedMean w x b
+  have ha : (∑ i, w i)*ma = ∑ i, w i*x i a :=
+    momentWeightedMean_mass_mul w x (fun _ => by decide) a
+  have hb : (∑ i, w i)*mb = ∑ i, w i*x i b :=
+    momentWeightedMean_mass_mul w x (fun _ => by decide) b
+  change (∑ i, w i*(x i a-ma)*(x i b-mb)) +
+    (∑ i, w i*ma*mb) = ∑ i, x i a*x i b
+  rw [← Finset.sum_add_distrib]
+  calc
+    _ = ∑ i, (x i a*x i b-(w i*x i a)*mb-(w i*x i b)*ma+
+        2*w i*ma*mb) := by
+      apply Finset.sum_congr rfl
+      intro i _
+      change 1*(x i a-ma)*(x i b-mb)+1*ma*mb = _
+      simp only [w,one_mul]
+      ring
+    _ = _ := by
+      simp only [Finset.sum_add_distrib,Finset.sum_sub_distrib,
+        ← Finset.sum_mul,← Finset.mul_sum]
+      rw [← ha,← hb]
+      ring
+
+/-- The mean Gram changes by the outer product of the inserted row
+    minus the rank-one within-scatter update. -/
+theorem momentCenteredGramExact_cons_between {A : Type} {p : Nat}
+    (f : A → Fin p → Rat) (r : A) (xs : List A) (a b : Fin p) :
+    let mu (i : Fin p) := momentOccupiedMeanExact (fun x => f x i) xs
+    momentCenteredGramExact f (r::xs) true a b -
+      momentCenteredGramExact f xs true a b =
+        f r a*f r b - (xs.length : Rat)/((xs.length : Rat)+1)*
+          (f r a-mu a)*(f r b-mu b) := by
+  dsimp only
+  have hb (ys : List A) : momentCenteredGramExact f ys true a b =
+      (ys.length : Rat) *
+        (momentOccupiedMeanExact (fun y => f y a) ys *
+          momentOccupiedMeanExact (fun y => f y b) ys) := by
+    unfold momentCenteredGramExact
+    simp only [ite_true]
+    rw [momentListMap_sum]
+    simp [nsmul_eq_mul]
+  rw [hb,hb]
+  cases xs with
+  | nil => simp [momentOccupiedMeanExact]
+  | cons x xs =>
+    have hm : max 1 (x::xs).length = (x::xs).length := by simp
+    have hm' : max 1 (r::x::xs).length = (r::x::xs).length := by simp
+    unfold momentOccupiedMeanExact
+    rw [hm,hm']
+    simp only [List.map_cons,List.sum_cons,List.length_cons,Nat.cast_add,Nat.cast_one]
+    have hn : (xs.length : Rat)+1 ≠ 0 := by positivity
+    have hn1 : (xs.length : Rat)+1+1 ≠ 0 := by positivity
+    field_simp [hn,hn1]
+    ring
+
+theorem momentCenteredGramExact_cons_within {A : Type} {p : Nat}
+    (f : A → Fin p → Rat) (r : A) (xs : List A) (a b : Fin p) :
+    let mu (i : Fin p) := momentOccupiedMeanExact (fun x => f x i) xs
+    momentCenteredGramExact f (r::xs) false a b -
+      momentCenteredGramExact f xs false a b =
+        (xs.length : Rat)/((xs.length : Rat)+1)*(f r a-mu a)*(f r b-mu b) := by
+  dsimp only
+  have h := momentCenteredGramExact_cons_between f r xs a b
+  have hn := momentCenteredGramExact_split f (r::xs) a b
+  have ho := momentCenteredGramExact_split f xs a b
+  simp only [List.map_cons,List.sum_cons] at hn
+  linarith only [h,hn,ho]
+
+/-- For an insertion, the within update U and the raw outer product V
+    are PSD rank-one matrices. Their Frobenius inner product is
+    nonnegative, so ||U||²+||V-U||² ≤ 2||U||²+||V||².
+    Both the row and the old mean have squared norm at most Q. -/
+theorem momentCenteredUpdate_energy_le {p : Nat} (x mu : Fin p → Rat)
+    (Q w : Rat) (hQ : 0 ≤ Q) (hw : 0 ≤ w) (hw1 : w ≤ 1)
+    (hx : (∑ a, (x a)^2) ≤ Q) (hm : (∑ a, (mu a)^2) ≤ Q) :
+    let u (a b : Fin p) := w*(x a-mu a)*(x b-mu b)
+    (∑ a, ∑ b, (u a b)^2) +
+      (∑ a, ∑ b, (x a*x b-u a b)^2) ≤ 33*Q^2 := by
+  dsimp only
+  let z (a : Fin p) := x a-mu a
+  let Z := ∑ a, (z a)^2
+  let X := ∑ a, (x a)^2
+  have hZ0 : 0 ≤ Z := Finset.sum_nonneg (fun _ _ => sq_nonneg _)
+  have hX0 : 0 ≤ X := Finset.sum_nonneg (fun _ _ => sq_nonneg _)
+  have hZ : Z ≤ 4*Q := by
+    calc
+      Z ≤ ∑ a, (2*(x a)^2+2*(mu a)^2) := by
+        apply Finset.sum_le_sum
+        intro a _
+        dsimp [z]
+        nlinarith only [sq_nonneg (x a+mu a)]
+      _ ≤ 4*Q := by
+        rw [Finset.sum_add_distrib,← Finset.mul_sum,← Finset.mul_sum]
+        linarith only [hx,hm]
+  have hu : (∑ a, ∑ b, (w*z a*z b)^2) ≤ 16*Q^2 := by
+    have hz : w*Z ≤ 4*Q :=
+      (mul_le_mul_of_nonneg_right hw1 hZ0).trans (by simpa using hZ)
+    have hsq := (sq_le_sq₀ (mul_nonneg hw hZ0) (by positivity : 0 ≤ 4*Q)).mpr hz
+    simp only [mul_pow,← Finset.mul_sum,← Finset.sum_mul]
+    change w^2*Z*Z ≤ _
+    nlinarith only [hsq]
+  have hv : (∑ a, ∑ b, (x a*x b)^2) ≤ Q^2 := by
+    simp only [mul_pow,← Finset.mul_sum,← Finset.sum_mul]
+    simpa only [pow_two] using mul_le_mul hx hx hX0 hQ
+  have hi : 0 ≤ ∑ a, ∑ b, (x a*x b)*(w*z a*z b) := by
+    calc
+      _ = w*(∑ a, x a*z a)^2 := by
+        rw [pow_two]
+        simp only [Finset.mul_sum,Finset.sum_mul]
+        apply Finset.sum_congr rfl
+        intro a _
+        apply Finset.sum_congr rfl
+        intro b _
+        ring
+      _ ≥ 0 := mul_nonneg hw (sq_nonneg _)
+  have hd :
+      (∑ a, ∑ b, (x a*x b-w*z a*z b)^2) =
+      (∑ a, ∑ b, (x a*x b)^2) -
+        2*(∑ a, ∑ b, (x a*x b)*(w*z a*z b)) +
+        (∑ a, ∑ b, (w*z a*z b)^2) := by
+    calc
+      _ = ∑ a, ∑ b, ((x a*x b)^2 -
+          2*((x a*x b)*(w*z a*z b))+(w*z a*z b)^2) := by
+        apply Finset.sum_congr rfl
+        intro a _
+        apply Finset.sum_congr rfl
+        intro b _
+        ring
+      _ = _ := by
+        simp only [Finset.sum_add_distrib,Finset.sum_sub_distrib,← Finset.mul_sum]
+  change (∑ a, ∑ b, (w*z a*z b)^2) +
+    (∑ a, ∑ b, (x a*x b-w*z a*z b)^2) ≤ _
+  rw [hd]
+  linarith only [hu,hv,hi]
+
 /-- Only two oriented lag edges can touch a given calendar slot.
     Sum their vector changes before charging numerical error. -/
 theorem momentLagEdit_energy_le {k : Nat} (n lag slot : Nat)
