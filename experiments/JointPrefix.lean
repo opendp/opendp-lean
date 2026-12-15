@@ -1,0 +1,238 @@
+import OpenDP.Samplers.PrefixRefinement
+import OpenDP.Samplers.Bulk
+
+open OpenDP.Compact
+open OpenDP.Compact.Sampler
+open OpenDP.Sampling (Byte)
+open scoped ENNReal
+set_option warningAsError true
+
+namespace OpenDP.Compact.Sampler
+
+def jointPrefixContains (ps : List UniformPrefix) (ws : List ℝ) : Prop :=
+  List.Forall₂ UniformPrefix.contains ps ws
+
+def jointPrefixDepth (ps : List UniformPrefix) : Nat :=
+  (ps.map UniformPrefix.length).sum
+
+def jointPrefixTape : List UniformPrefix → Sampling.Tape (List UniformPrefix)
+  | [], xs => some ([],xs)
+  | _::_, [] => none
+  | p::ps, b::bs => (jointPrefixTape ps bs).map fun (qs,rest) => (p.append b::qs,rest)
+
+theorem jointPrefixTape_eq (ps : List UniformPrefix) (xs : List Byte) :
+    (traverse UniformPrefix.refine ps).logical xs = jointPrefixTape ps xs := by
+  have hpure {A : Type} (a : A) (tape : List Byte) :
+      (pure a).logical tape = some (a,tape) := by
+    change some (a,(cursor tape).view) = _
+    rw [view_cursor]
+  have hbyte : byte.logical = Sampling.readByte := by
+    funext tape
+    unfold logical
+    rw [run_byte,read_refines,view_cursor]
+  induction ps generalizing xs with
+  | nil =>
+    unfold logical
+    rw [traverse_run_nil]
+    change (pure ([] : List UniformPrefix)).logical xs = _
+    rw [hpure]
+    rfl
+  | cons p ps ih =>
+    have h : (traverse UniformPrefix.refine (p::ps)).logical xs =
+        (map (fun (a,as) => a::as) (pair p.refine (traverse UniformPrefix.refine ps))).logical xs := by
+      unfold logical
+      rw [traverse_run_cons]
+    rw [h]
+    simp only [map,pair,UniformPrefix.refine,logical_bind,hbyte]
+    cases xs with
+    | nil => rfl
+    | cons b bs =>
+      change (((pure (p.append b)).logical bs >>= fun (a,tail) =>
+        (traverse UniformPrefix.refine ps).logical tail >>= fun (as,tail) =>
+          (pure (a,as)).logical tail) >>= fun (v,tail) =>
+        (pure (v.1::v.2)).logical tail) = _
+      rw [hpure]
+      change (((traverse UniformPrefix.refine ps).logical bs >>= fun (as,tail) =>
+        (pure (p.append b,as)).logical tail) >>= fun (v,tail) =>
+        (pure (v.1::v.2)).logical tail) = _
+      rw [ih]
+      cases ht : jointPrefixTape ps bs with
+      | none => simp [jointPrefixTape,ht]
+      | some t =>
+        obtain ⟨qs,tail⟩ := t
+        change ((pure (p.append b,qs)).logical tail >>= fun (v,tail) =>
+          (pure (v.1::v.2)).logical tail) = _
+        rw [hpure]
+        change (pure (p.append b::qs)).logical tail = _
+        rw [hpure]
+        simp [jointPrefixTape,ht]
+
+theorem jointPrefixTape_spec (ps qs : List UniformPrefix) (xs rest : List Byte)
+    (h : jointPrefixTape ps xs = some (qs,rest)) :
+    List.Forall₂ (fun q p : UniformPrefix => q.length = p.length+1) qs ps ∧
+    jointPrefixDepth qs = jointPrefixDepth ps + ps.length ∧
+    xs.length = rest.length + ps.length ∧
+    (∀ ws, jointPrefixContains qs ws → jointPrefixContains ps ws) := by
+  induction ps generalizing qs xs rest with
+  | nil =>
+    simp only [jointPrefixTape,Option.some.injEq,Prod.mk.injEq] at h
+    obtain ⟨rfl,rfl⟩ := h
+    exact ⟨.nil,by simp,by simp,fun _ h => h⟩
+  | cons p ps ih =>
+    cases xs with
+    | nil => contradiction
+    | cons b bs =>
+      simp only [jointPrefixTape] at h
+      cases ht : jointPrefixTape ps bs with
+      | none => simp [ht] at h
+      | some t =>
+        obtain ⟨ts,tail⟩ := t
+        simp only [ht,Option.map_some,Option.some.injEq,Prod.mk.injEq] at h
+        obtain ⟨rfl,rfl⟩ := h
+        obtain ⟨hl,hd,hbytes,hparent⟩ := ih ts bs tail ht
+        refine ⟨.cons rfl hl,?_,by simp only [List.length_cons]; omega,?_⟩
+        · simp [jointPrefixDepth,UniformPrefix.append] at hd ⊢
+          omega
+        · intro ws hw
+          cases hw with
+          | cons hp hws =>
+            exact .cons (p.parent_contains b _ hp) (hparent _ hws)
+
+theorem jointPrefixTape_exists (zs : List UniformPrefix) (ws : List ℝ)
+    (h : jointPrefixContains zs ws) :
+    ∃ (xs : List Sampling.Byte) (qs : List UniformPrefix),
+      jointPrefixTape zs xs = some (qs,[]) ∧ jointPrefixContains qs ws := by
+  induction h with
+  | nil => exact ⟨[],[],rfl,.nil⟩
+  | cons hz hws ih =>
+    rename_i z w zs ws
+    obtain ⟨b,hb,_⟩ := z.unique_child w hz
+    obtain ⟨xs,qs,hq,hw⟩ := ih
+    exact ⟨b::xs,z.append b::qs,by simp [jointPrefixTape,hq],.cons hb hw⟩
+
+theorem jointPrefixTape_unique (zs qs qs' : List UniformPrefix)
+    (xs ys rest rest' : List Sampling.Byte) (ws : List ℝ)
+    (hx : jointPrefixTape zs xs = some (qs,rest))
+    (hy : jointPrefixTape zs ys = some (qs',rest'))
+    (hq : jointPrefixContains qs ws) (hq' : jointPrefixContains qs' ws) :
+    qs = qs' ∧ ∃ used, xs = used++rest ∧ ys = used++rest' := by
+  induction zs generalizing qs qs' xs ys rest rest' ws with
+  | nil =>
+    simp only [jointPrefixTape,Option.some.injEq,Prod.mk.injEq] at hx hy
+    obtain ⟨rfl,rfl⟩ := hx
+    obtain ⟨rfl,rfl⟩ := hy
+    exact ⟨rfl,[],by simp,by simp⟩
+  | cons z zs ih =>
+    cases xs with
+    | nil => contradiction
+    | cons b bs =>
+      cases ys with
+      | nil => contradiction
+      | cons c cs =>
+        simp only [jointPrefixTape] at hx hy
+        cases htx : jointPrefixTape zs bs with
+        | none => simp [htx] at hx
+        | some t =>
+          obtain ⟨ts,tail⟩ := t
+          simp only [htx,Option.map_some,Option.some.injEq,Prod.mk.injEq] at hx
+          obtain ⟨rfl,rfl⟩ := hx
+          cases hty : jointPrefixTape zs cs with
+          | none => simp [hty] at hy
+          | some t' =>
+            obtain ⟨us,tail'⟩ := t'
+            simp only [hty,Option.map_some,Option.some.injEq,Prod.mk.injEq] at hy
+            obtain ⟨rfl,rfl⟩ := hy
+            cases hq with
+            | cons hb hbs =>
+              cases hq' with
+              | cons hc hcs =>
+                have hparent := z.parent_contains b _ hb
+                obtain ⟨a,_,hu⟩ := z.unique_child _ hparent
+                have he : b = c := (hu b hb).trans (hu c hc).symm
+                subst c
+                obtain ⟨rfl,used,hx,hy⟩ := ih ts us bs cs tail tail' _ htx hty hbs hcs
+                exact ⟨rfl,b::used,by simp [hx],by simp [hy]⟩
+
+
+/-- Empty input must stop; every continuing nonempty refinement reads a byte. -/
+theorem jointPrefix_consumes (decideAt : List UniformPrefix → Option A)
+    (empty : decideAt [] ≠ none) (ps : List UniformPrefix) (hd : decideAt ps = none)
+    (c : Cursor) (qs : List UniformPrefix) (d : Cursor)
+    (h : (traverse UniformPrefix.refine ps).run c = some (qs,d)) :
+    d.view.length < c.view.length := by
+  cases ps with
+  | nil => exact (empty hd).elim
+  | cons p ps =>
+    rw [traverse_run_cons] at h
+    apply bind_left_consumes _ _ ?_ c qs d h
+    intro a v b hv
+    unfold pair at hv
+    exact bind_left_consumes _ _ p.refine_consumes a v b hv
+
+theorem jointPrefix_compatible (decideAt : List UniformPrefix → Option A)
+    (empty : decideAt [] ≠ none) (ws : List ℝ)
+    (ps qs : List UniformPrefix) (xs tail : List Byte) (hd : decideAt ps = none)
+    (h : (traverse UniformPrefix.refine ps).logical xs = some (qs,tail))
+    (hq : jointPrefixContains qs ws) :
+    jointPrefixContains ps ws ∧ jointPrefixDepth qs + tail.length =
+      jointPrefixDepth ps + xs.length ∧ tail.length < xs.length := by
+  rw [jointPrefixTape_eq] at h
+  obtain ⟨_,hdepth,hbytes,hparent⟩ := jointPrefixTape_spec _ _ _ _ h
+  have hp : 0 < ps.length := by
+    cases ps with
+    | nil => exact (empty hd).elim
+    | cons p ps => simp
+  exact ⟨hparent _ hq,by omega,by omega⟩
+
+noncomputable def jointPrefixDensity (ps : List UniformPrefix) (ws : List ℝ) : ℝ≥0∞ := by
+  classical
+  exact if jointPrefixContains ps ws then (blockSize (jointPrefixDepth ps) : ℝ≥0∞) else 0
+
+/-- Joint pointwise law, conditional only on the mechanism's stop
+    decision and termination rank. -/
+theorem jointPrefix_density (decideAt : List UniformPrefix → Option A)
+    (empty : decideAt [] ≠ none) (ws : List ℝ)
+    (rank : List UniformPrefix → Nat)
+    (next : ∀ ps, jointPrefixContains ps ws → decideAt ps = none →
+      ∃ xs qs, jointPrefixTape ps xs = some (qs,[]) ∧
+        jointPrefixContains qs ws ∧ rank qs < rank ps)
+    (observe : A → ℝ≥0∞) (target : ℝ≥0∞)
+    (sound : ∀ ps a, jointPrefixContains ps ws → decideAt ps = some a → observe a = target)
+    (ps : List UniformPrefix) :
+    (∑' z : A × List UniformPrefix,
+      (refineUntil decideAt (traverse UniformPrefix.refine)
+        (jointPrefix_consumes decideAt empty) ps).law z *
+        jointPrefixDensity z.2 ws * observe z.1) = jointPrefixDensity ps ws * target := by
+  classical
+  apply refinement_trace_density _ (fun qs => jointPrefixContains qs ws)
+    (fun qs => jointPrefixDensity qs ws) ps observe target
+  · intro qs hq
+    simp [jointPrefixDensity,hq]
+  · intro hp
+    apply refineUntil_trace_exists decideAt (traverse UniformPrefix.refine)
+      (jointPrefix_consumes decideAt empty) (fun qs => jointPrefixContains qs ws)
+      rank ?_ ps hp
+    intro p h hd
+    obtain ⟨xs,q,hq,hc,hr⟩ := next p h hd
+    exact ⟨xs,q,by rw [jointPrefixTape_eq,hq],hc,hr⟩
+  · intro xs ys a a' q q' hx hy hq hq'
+    apply refineUntil_trace_unique decideAt (traverse UniformPrefix.refine)
+      (jointPrefix_consumes decideAt empty) (fun qs => jointPrefixContains qs ws)
+      jointPrefixDepth (jointPrefix_compatible decideAt empty ws) ?_ ps q q'
+      xs ys a a' hx hy hq hq'
+    intro p t u xs ys tail rest ht hu htc huc
+    rw [jointPrefixTape_eq] at ht hu
+    exact jointPrefixTape_unique _ _ _ _ _ _ _ _ ht hu htc huc
+  · intro xs a q hr hq
+    obtain ⟨hp,hdepth,hdec⟩ := refineUntil_trace decideAt (traverse UniformPrefix.refine)
+      (jointPrefix_consumes decideAt empty) (fun qs => jointPrefixContains qs ws)
+      jointPrefixDepth (jointPrefix_compatible decideAt empty ws) ps q xs a hr hq
+    refine ⟨hp,?_,sound q a hq hdec⟩
+    simp only [jointPrefixDensity,ite_eq_left hp,ite_eq_left hq,Sampling.weight,
+      blockSize_eq_pow,Nat.cast_pow,Nat.cast_ofNat,one_div,hdepth,pow_add]
+    push_cast
+    calc
+      _ = ((256 : ℝ≥0∞)⁻¹)^xs.length * 256^xs.length * 256^(jointPrefixDepth ps) := by ac_rfl
+      _ = _ := by rw [← mul_pow,ENNReal.inv_mul_cancel (by norm_num) (by norm_num),one_pow,one_mul]
+
+end OpenDP.Compact.Sampler

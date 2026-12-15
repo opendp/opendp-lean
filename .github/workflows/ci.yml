@@ -123,6 +123,9 @@ jobs:
           lake env lean tests/continuous_rounding.lean
           lake env lean experiments/NumericsAxioms.lean
 
+      - name: Check joint prefix experiment
+        run: lake env lean experiments/JointPrefix.lean
+
       - name: Compile native dependency closure
         run: |
           lake build nativeLinkInfo
