@@ -334,6 +334,28 @@ def momentNestedResidual {g s p : Nat} (w : Fin g → Fin s → Rat)
     (x : Fin g → Fin s → Fin p → Rat) (i : Fin g × Fin s) (a : Fin p) : Rat :=
   x i.1 i.2 a - momentWeightedMean (w i.1) (x i.1) a
 
+/-- The pooled within-leaf residual Gram. -/
+def momentNestedWithinGram {g s p : Nat} (w : Fin g → Fin s → Rat)
+    (x : Fin g → Fin s → Fin p → Rat) : Fin p → Fin p → Rat :=
+  momentModeGram (fun i : Fin (g*s) =>
+    w (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2)
+    (fun i => momentNestedResidual w x (finProdFinEquiv.symm i))
+
+/-- The Gram of leaf means centered at the outer mean, weighted by
+    occupied leaf mass. -/
+def momentNestedBetweenGram {g s p : Nat} (w : Fin g → Fin s → Rat)
+    (x : Fin g → Fin s → Fin p → Rat) : Fin p → Fin p → Rat :=
+  let mass (k : Fin g) := ∑ i, w k i
+  let mu (k : Fin g) := momentWeightedMean (w k) (x k)
+  momentModeGram mass (fun k a => mu k a - momentWeightedMean mass mu a)
+
+/-- The outer mean Gram with total occupied mass. -/
+def momentNestedOuterGram {g s p : Nat} (w : Fin g → Fin s → Rat)
+    (x : Fin g → Fin s → Fin p → Rat) : Fin p → Fin p → Rat :=
+  let mass (k : Fin g) := ∑ i, w k i
+  let mu (k : Fin g) := momentWeightedMean (w k) (x k)
+  momentModeGram mass (fun _ a => momentWeightedMean mass mu a)
+
 /-- The three orthogonal modes share the input trace budget. Product
     indices flatten the within-leaf observations without changing their
     weights, including empty leaves represented by zero mass. -/
@@ -341,16 +363,10 @@ theorem momentNestedCenter_joint_energy_le {g s p : Nat}
     (w : Fin g → Fin s → Rat) (x : Fin g → Fin s → Fin p → Rat)
     (hw : ∀ k i, 0 ≤ w k i) (C : Rat) (hC : 0 ≤ C)
     (hx : (∑ k, momentModeTrace (w k) (x k)) ≤ C) :
-    let v (i : Fin g × Fin s) := w i.1 i.2
-    let mass (k : Fin g) := ∑ i, w k i
-    let mu (k : Fin g) := momentWeightedMean (w k) (x k)
-    (∑ a, ∑ b, (momentModeGram (fun i : Fin (g*s) =>
-      v (finProdFinEquiv.symm i)) (fun i => momentNestedResidual w x
-      (finProdFinEquiv.symm i)) a b)^2) +
-    (∑ a, ∑ b, (momentModeGram mass
-      (fun k a => mu k a - momentWeightedMean mass mu a) a b)^2) +
-    (∑ a, ∑ b, (momentModeGram mass
-      (fun _ a => momentWeightedMean mass mu a) a b)^2) ≤ C^2 := by
+    (∑ a, ∑ b, (momentNestedWithinGram w x a b)^2) +
+    (∑ a, ∑ b, (momentNestedBetweenGram w x a b)^2) +
+    (∑ a, ∑ b, (momentNestedOuterGram w x a b)^2) ≤ C^2 := by
+  unfold momentNestedWithinGram momentNestedBetweenGram momentNestedOuterGram
   dsimp only
   let v (i : Fin (g*s)) := w (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2
   let z (i : Fin (g*s)) := momentNestedResidual w x (finProdFinEquiv.symm i)
@@ -388,6 +404,37 @@ theorem momentNestedCenter_joint_energy_le {g s p : Nat}
   change _ + _ + _ ≤ C^2
   exact (add_le_add (add_le_add h1 h2) h3).trans (by
     nlinarith only [hsq,mul_nonneg hv' hr',mul_nonneg hv' hm',mul_nonneg hr' hm'])
+
+/-- Orthogonal nested scatter modes are PSD, so replacing an entire
+    outer unit incurs the sum of the two joint energies. The two units
+    may have different public leaf and row capacities. -/
+theorem momentNestedCenter_joint_replacement_le {g s h t p : Nat}
+    (w : Fin g → Fin s → Rat) (x : Fin g → Fin s → Fin p → Rat)
+    (v : Fin h → Fin t → Rat) (y : Fin h → Fin t → Fin p → Rat)
+    (hw : ∀ k i, 0 ≤ w k i) (hv : ∀ k i, 0 ≤ v k i)
+    (C : Rat) (hC : 0 ≤ C)
+    (hx : (∑ k, momentModeTrace (w k) (x k)) ≤ C)
+    (hy : (∑ k, momentModeTrace (v k) (y k)) ≤ C) :
+    (∑ a, ∑ b, (momentNestedWithinGram w x a b - momentNestedWithinGram v y a b)^2) +
+    (∑ a, ∑ b, (momentNestedBetweenGram w x a b - momentNestedBetweenGram v y a b)^2) +
+    (∑ a, ∑ b, (momentNestedOuterGram w x a b - momentNestedOuterGram v y a b)^2) ≤ 2*C^2 := by
+  have h1 := momentNestedCenter_joint_energy_le w x hw C hC hx
+  have h2 := momentNestedCenter_joint_energy_le v y hv C hC hy
+  have hi : 0 ≤ ∑ a, ∑ b, momentNestedWithinGram w x a b * momentNestedWithinGram v y a b := by
+    unfold momentNestedWithinGram
+    exact momentModeGram_inner_nonneg _ _ _ _ (fun _ => hw _ _) (fun _ => hv _ _)
+  have hj : 0 ≤ ∑ a, ∑ b, momentNestedBetweenGram w x a b * momentNestedBetweenGram v y a b := by
+    unfold momentNestedBetweenGram
+    exact momentModeGram_inner_nonneg _ _ _ _
+      (fun k => Finset.sum_nonneg (fun i _ => hw k i))
+      (fun k => Finset.sum_nonneg (fun i _ => hv k i))
+  have hk : 0 ≤ ∑ a, ∑ b, momentNestedOuterGram w x a b * momentNestedOuterGram v y a b := by
+    unfold momentNestedOuterGram
+    exact momentModeGram_inner_nonneg _ _ _ _
+      (fun k => Finset.sum_nonneg (fun i _ => hw k i))
+      (fun k => Finset.sum_nonneg (fun i _ => hv k i))
+  simp only [sub_sq,mul_assoc,Finset.sum_sub_distrib,Finset.sum_add_distrib,← Finset.mul_sum]
+  linarith only [h1,h2,hi,hj,hk]
 
 /-- The within and between Grams partition a single trace budget.
     Both remain PSD under replacement, even for unequal occupancies.
