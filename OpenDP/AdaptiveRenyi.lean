@@ -379,50 +379,24 @@ theorem budgetProtocol_run_moment (reply : X → Q → Law A)
     (∑' out, (budgetProtocol reply hreply admit initial).run x analyst n r history out^alpha *
       (budgetProtocol reply hreply admit initial).run y analyst n r history out^(1-alpha)) ≤
       ENNReal.ofReal (Real.exp (scale*(potential r))) := by
-  let p := budgetProtocol reply hreply admit initial
-  have hrefl (t : Law (History Q (Option A))) (ht : t.IsProbability)
-      (r : R) (hr : valid r) :
-      (∑' out, t out^alpha*t out^(1-alpha)) ≤ ENNReal.ofReal (Real.exp (scale*(potential r))) := by
-    rw [moment_reflexive t ht alpha ha,← ENNReal.ofReal_one]
-    apply ENNReal.ofReal_le_ofReal
-    rw [← Real.exp_zero]
-    exact Real.exp_le_exp.mpr (mul_nonneg hs (hvalid r hr))
-  induction n generalizing r history with
-  | zero => exact hrefl (Law.dirac history) (Law.dirac_probability _) r hr
-  | succ n ih =>
-    change (∑' out,
-      (match analyst history with
-       | none => Law.dirac history
-       | some q => (p.step x r q).bind fun (next,a) =>
-           p.run x analyst n next ((q,a)::history)) out^alpha *
-      (match analyst history with
-       | none => Law.dirac history
-       | some q => (p.step y r q).bind fun (next,a) =>
-           p.run y analyst n next ((q,a)::history)) out^(1-alpha)) ≤ _
-    dsimp only [p]
-    cases hq : analyst history with
-    | none => exact hrefl (Law.dirac history) (Law.dirac_probability _) r hr
-    | some q =>
-      cases hc : admit r q with
-      | none =>
-        simp only [budgetProtocol,hc,Law.dirac_bind]
-        exact ih r hr ((q,none)::history)
-      | some next =>
-        simp only [budgetProtocol,hc,Law.push_bind]
-        obtain ⟨e,hn,hle,he⟩ := hcharge r q next hr hc
-        have h := renyiMoment_bind_le (reply x q) (reply y q)
-          (fun a => p.run x analyst n next ((q,some a)::history))
-          (fun a => p.run y analyst n next ((q,some a)::history))
-          (hreply x q) (hreply y q)
-          (fun a => p.run_probability x analyst n next ((q,some a)::history))
-          (fun a => p.run_probability y analyst n next ((q,some a)::history))
-          alpha ha _ _ he (fun a => ih next hn ((q,some a)::history))
-        apply h.trans
-        rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
-        apply ENNReal.ofReal_le_ofReal
-        apply Real.exp_le_exp.mpr
+  have h := budgetProtocol_run_indexedMixture reply hreply admit initial
+    (fun _ : Unit => alpha) (fun _ => ha)
+    (fun r _ => scale * potential r) (fun _ => 0) valid
+    (fun r hr => ⟨fun _ => mul_nonneg hs (hvalid r hr),le_rfl,by decide⟩)
+    x y (by
+      intro r q next hr hc
+      obtain ⟨e,hn,hle,he⟩ := hcharge r q next hr hc
+      refine ⟨fun _ => scale*e,0,hn,?_,?_,by simp [productSlack]⟩
+      · refine ⟨le_rfl,by decide,?_⟩
+        intro i
+        exact he
+      · intro i
+        change scale*e + scale*potential next ≤ scale*potential r
         rw [← mul_add]
-        exact mul_le_mul_of_nonneg_left hle hs
+        exact mul_le_mul_of_nonneg_left hle hs)
+    analyst n r hr history
+  have hm := h.2.2
+  exact hm ()
 
 theorem budgetFilter_run_moment (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)

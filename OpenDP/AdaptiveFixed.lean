@@ -27,15 +27,6 @@ theorem sum_nonneg_slots (slots : List Rat)
   | cons e rest ih =>
     exact add_nonneg (h e (by simp)) (ih (fun c hc => h c (by simp [hc])))
 
-private theorem exp_mono_cost (a b : Rat) (h : a ≤ b) :
-    ENNReal.ofReal (Real.exp (a : ℝ)) ≤ ENNReal.ofReal (Real.exp (b : ℝ)) :=
-  ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (by exact_mod_cast h))
-
-private theorem exp_add_cost (a b : Rat) :
-    ENNReal.ofReal (Real.exp (a : ℝ)) * ENNReal.ofReal (Real.exp (b : ℝ)) =
-      ENNReal.ofReal (Real.exp ((a+b : Rat) : ℝ)) := by
-  rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add,Rat.cast_add]
-
 theorem fixedBudget_run_bound (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
     (cost : Q → Option Rat) (slots : List Rat) (x y : X)
@@ -47,52 +38,22 @@ theorem fixedBudget_run_bound (reply : X → Q → Law A)
     (fixedBudgetProtocol reply hreply cost slots).run x analyst n s history out ≤
       ENNReal.ofReal (Real.exp (s.sum : ℝ)) *
         (fixedBudgetProtocol reply hreply cost slots).run y analyst n s history out := by
-  let p := fixedBudgetProtocol reply hreply cost slots
-  have refl (s : List Rat) (hs : ∀ e ∈ s, 0 ≤ e) (v : ℝ≥0∞) :
-      v ≤ ENNReal.ofReal (Real.exp (s.sum : ℝ)) * v := by
-    have h := exp_mono_cost 0 s.sum (sum_nonneg_slots s hs)
-    simp only [Rat.cast_zero,Real.exp_zero,ENNReal.ofReal_one] at h
-    simpa only [one_mul] using mul_le_mul' h (le_refl v)
-  induction n generalizing s history out with
-  | zero => exact refl s hs _
-  | succ n ih =>
-    change (match analyst history with
-      | none => Law.dirac history
-      | some q => (p.step x s q).bind fun (next,a) =>
-          p.run x analyst n next ((q,a)::history)) out ≤
-      ENNReal.ofReal (Real.exp (s.sum : ℝ)) *
-        (match analyst history with
-        | none => Law.dirac history
-        | some q => (p.step y s q).bind fun (next,a) =>
-            p.run y analyst n next ((q,a)::history)) out
-    dsimp only [p]
-    cases hq : analyst history with
-    | none => exact refl s hs _
-    | some q =>
-      cases s with
-      | nil =>
-        simp only [fixedBudgetProtocol,budgetProtocol,fixedBudgetCharge,Law.dirac_bind]
-        exact ih [] hs ((q,none)::history) out
-      | cons e rest =>
-        cases hc : cost q with
-        | none =>
-          simp only [fixedBudgetProtocol,budgetProtocol,fixedBudgetCharge,hc,Law.dirac_bind]
-          exact ih (e::rest) hs ((q,none)::history) out
-        | some c =>
-          by_cases ha : 0 ≤ c ∧ c ≤ e
-          · simp only [fixedBudgetProtocol,budgetProtocol,fixedBudgetCharge,hc,ite_eq_left ha,Law.push_bind]
-            have hrest : ∀ b ∈ rest, 0 ≤ b := fun b hb => hs b (by simp [hb])
-            have h := Law.bind_point_bound (reply x q) (reply y q)
-              (fun a => p.run x analyst n rest ((q,some a)::history))
-              (fun a => p.run y analyst n rest ((q,some a)::history))
-              (ENNReal.ofReal (Real.exp (e : ℝ)))
-              (ENNReal.ofReal (Real.exp (rest.sum : ℝ)))
-              (fun a => (hcost q c hc a).trans (mul_le_mul' (exp_mono_cost c e ha.2) le_rfl))
-              (fun a b => ih rest hrest ((q,some a)::history) b) out
-            rw [exp_add_cost] at h
-            exact h
-          · simp only [fixedBudgetProtocol,budgetProtocol,fixedBudgetCharge,hc,ite_eq_right ha,Law.dirac_bind]
-            exact ih (e::rest) hs ((q,none)::history) out
+  apply budgetProtocol_run_pureDP reply hreply (fun r q => fixedBudgetCharge r (cost q))
+    slots List.sum (fun s => ∀ e ∈ s, 0 ≤ e) sum_nonneg_slots
+    x y _ analyst n s hs history out
+  intro s q next hs h
+  cases s with
+  | nil => simp [fixedBudgetCharge] at h
+  | cons e rest =>
+    cases hc : cost q with
+    | none => simp [fixedBudgetCharge,hc] at h
+    | some c =>
+      by_cases ha : 0 ≤ c ∧ c ≤ e
+      · have hn : rest = next := by simpa [fixedBudgetCharge,hc,ha] using h
+        subst next
+        exact ⟨c,fun z hz => hs z (by simp [hz]),hcost q c hc,
+          by simpa only [List.sum_cons] using add_le_add_left ha.2 rest.sum⟩
+      · simp [fixedBudgetCharge,hc,ha] at h
 
 theorem fixedBudget_view_bound (reply : X → Q → Law A)
     (hreply : ∀ x q, (reply x q).IsProbability)
