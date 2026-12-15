@@ -3,6 +3,8 @@ module
 public import OpenDP.ConcurrentOdometer
 public import OpenDP.InteractiveMeasurement
 
+public import OpenDP.InteractiveMeasurement.Admission
+
 @[expose] public section
 
 open scoped ENNReal
@@ -38,15 +40,6 @@ theorem Protocol.StrongApproxDP.transcriptPrivate (p : Protocol X Q A) (x y : X)
   have hR := ApproxDPBound.roundUp _ _ _ _ he h.2.1 h.2.2.1.le hr
   simpa [PrivacyGuarantee.Holds,PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,
     OptionalHolds] using And.intro hF hR
-
-/-- A finite approximate-DP map can certify nesting only when its
-    extracted cost has a mechanism-level witness, not just a private
-    view for each analyst separately. -/
-def InteractiveMeasurement.StrongApproxDPCost [Domain D] [Metric K] [MetricSpace D K]
-    (m : InteractiveMeasurement D K Q A) : Prop :=
-  ∀ x y d g c, MetricSpace.close m.inputDomain m.inputMetric x.val y.val d →
-    m.map d = some g → g.approxDPCost = some c → c.2 < 1 →
-    m.protocol.StrongApproxDP x y c
 
 theorem concurrent_optionalScalarDPFilter_strong (child : I → Protocol X Q A)
     (x y : X) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
@@ -120,12 +113,6 @@ theorem Protocol.StrongApproxZCDP.transcriptPrivate (p : Protocol X Q A) (x y : 
     ⟨he,Protocol.StrongMixture.view p y x b.2 _ h.2 analyst n⟩
   simpa [PrivacyGuarantee.Holds,PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,
     OptionalHolds] using And.intro hf hr
-
-def InteractiveMeasurement.StrongApproxZCDPCost [Domain D] [Metric K] [MetricSpace D K]
-    (m : InteractiveMeasurement D K Q A) : Prop :=
-  ∀ x y d g c, MetricSpace.close m.inputDomain m.inputMetric x.val y.val d →
-    m.map d = some g → g.approxZCDPCost = some c → c.delta < 1 →
-    m.protocol.StrongApproxZCDP x y (c.rho,c.delta)
 
 theorem concurrent_optionalScalarZCDPFilter_direction (child : I → Protocol X Q A)
     (x y : X) (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)

@@ -125,10 +125,6 @@ def renyiCoordinateFits (v : Numerics.Binary64) (cap : Rat) : Bool :=
   | some r => decide (0 ≤ r ∧ r ≤ cap)
   | none => false
 
-/-- Valid decoded coordinates of a public Rényi grid. -/
-abbrev RenyiGridIndex (orders : Array Numerics.Binary64) :=
-  {ia : Fin orders.size × Rat // Model.toRat? orders[ia.1] = some ia.2 ∧ 1 < ia.2}
-
 theorem RenyiGridIndex.order_gt_one {orders : Array Numerics.Binary64}
     (i : RenyiGridIndex orders) : (1 : ℝ) < (i.val.2 : ℝ) := by
   exact_mod_cast i.property.2

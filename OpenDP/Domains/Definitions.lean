@@ -1,7 +1,7 @@
 module
 
 public import OpenDP.Core.Space
-public import OpenDP.Numerics.ReleaseRounding
+public import OpenDP.Numerics.Definitions
 
 @[expose] public section
 

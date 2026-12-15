@@ -1988,25 +1988,6 @@ theorem PrivacyGuarantee.allowsZCDP_sound (g : PrivacyGuarantee) (rho : Rat) (p 
     g.reverse.allowsZCDP_sound rho q p hg.2 hr⟩
 
 
-/-- An accountant retains one certified batch at a fixed, public order grid.
-    Its size is independent of the number of products composed. -/
-structure RenyiTable (orders : Array Numerics.Binary64) where
-  values : Vector Numerics.Binary64 orders.size
-  delta : Rat
-
-/-- A table certifies exactly the sampled batch, not unsampled orders. -/
-def tableCurve (orders : Array Numerics.Binary64)
-    (values : Vector Numerics.Binary64 orders.size) : Curve := fun xs =>
-  if h : orders = xs then some (h ▸ values) else none
-
-def RenyiTable.representation {orders : Array Numerics.Binary64}
-    (t : RenyiTable orders) : RenyiRepresentation :=
-  ⟨tableCurve orders t.values,t.delta,some orders⟩
-
-def RenyiTable.Holds {orders : Array Numerics.Binary64}
-    (t : RenyiTable orders) (p q : Law A) : Prop :=
-  t.representation.Holds p q
-
 def RenyiRepresentation.tabulate (b : RenyiRepresentation)
     (orders : Array Numerics.Binary64) : Option (RenyiTable orders) := do
   let ys ← b.curve orders

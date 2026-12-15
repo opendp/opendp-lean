@@ -72,4 +72,12 @@ def Protocol.StrongApproxZCDP (p : Protocol X Q A) (x y : X) (b : Rat × Rat) : 
   p.StrongMixture x y b.2 (ZCDP.Holds b.1) ∧
   p.StrongMixture y x b.2 (ZCDP.Holds b.1)
 
+open FloatLib.Floats.Formats.BinaryInterchange
+
+/-- A common directional witness for every coordinate of a finite table. -/
+def Protocol.StrongRenyiTable (p : Protocol X Q A) (x y : X)
+    {orders : Array Numerics.Binary64} (t : RenyiTable orders) : Prop :=
+  p.StrongMixture x y t.delta
+    (GridRenyiBound orders (fun j => Model.toReal t.values[j.val]))
+
 end OpenDP
