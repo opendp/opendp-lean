@@ -57,23 +57,9 @@ theorem residueProposal_reject_lt (width num den : Nat) (hw : 0 < width) (hn : 0
   have ha : p.law (.inl z) = (width : ℝ≥0∞)⁻¹ := by
     rw [residueProposal_accept]
     simp [z]
-  have hsum := residueProposal_normalized width num den hw hn
-  change (∑' x, p.law x) = 1 at hsum
-  rw [Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable] at hsum
-  have hs : p.law (.inl z) + p.law (.inr ()) ≤ 1 := by
-    calc
-      _ ≤ (∑' a : Fin width, p.law (.inl a)) + (∑' u : Unit, p.law (.inr u)) :=
-        add_le_add (le_tsum _ z) (le_tsum _ ())
-      _ = 1 := hsum
-  have hfinite (x : Sum (Fin width) Unit) : p.law x ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  have hr := ENNReal.toReal_mono (by simp : (1 : ℝ≥0∞) ≠ ∞) hs
-  rw [ENNReal.toReal_add (hfinite _) (hfinite _),ENNReal.toReal_one,ha,
-    ENNReal.toReal_inv,ENNReal.toReal_natCast] at hr
-  have hp : 0 < ((width : ℝ)⁻¹) := by positivity
-  apply (ENNReal.toReal_lt_toReal (hfinite _) (by simp)).1
-  simp only [ENNReal.toReal_one]
-  linarith
+  apply retry_reject_lt p z
+  rw [ha]
+  exact ENNReal.inv_pos.mpr (by simp)
 
 def laplaceResidue (width num den : Nat) (hw : 0 < width) (hn : 0 < num) :
     Sampler (Fin width) :=
@@ -102,28 +88,9 @@ theorem laplaceResidue_law (width num den : Nat) (hw : 0 < width) (hn : 0 < num)
     simp
   simp only [laplaceResidue,ite_eq_right h]
   let p := residueProposal width num den hw hn
-  let q := retry p (residueProposal_progress width num den hw hn)
-  let z : Fin width := ⟨0,hw⟩
-  have hu := retry_law p (residueProposal_progress width num den hw hn)
-    (residueProposal_reject_lt width num den hw hn) u
-  have hz := retry_law p (residueProposal_progress width num den hw hn)
-    (residueProposal_reject_lt width num den hw hn) z
-  change (q.law u).toReal = _ at hu
-  change (q.law z).toReal = _ at hz
-  have ha (v : Fin width) : p.law (.inl v) =
-      (width : ℝ≥0∞)⁻¹ * ENNReal.ofReal (Real.exp (-(den : ℝ)*(v.val : ℝ)/num)) :=
-    residueProposal_accept width num den hw hn v
-  rw [ha,ENNReal.toReal_mul,ENNReal.toReal_ofReal (Real.exp_nonneg _)] at hu
-  rw [ha] at hz
-  simp [z] at hz
-  rw [ENNReal.toReal_inv, ENNReal.toReal_natCast] at hu
-  have hf (v : Fin width) : q.law v ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  change q.law u = q.law z * _
-  apply (ENNReal.toReal_eq_toReal_iff' (hf u)
-    (ENNReal.mul_ne_top (hf z) (by simp))).mp
-  rw [ENNReal.toReal_mul,ENNReal.toReal_ofReal (Real.exp_nonneg _),hu,hz]
-  ring
+  apply retry_law_relative p _ (residueProposal_reject_lt width num den hw hn)
+  rw [residueProposal_accept,residueProposal_accept width num den hw hn ⟨0,hw⟩]
+  simp
 
 /-- Exact geometric magnitude at rational scale num/den, using an
     independent geometric block index and exponentially tilted residue.
@@ -190,6 +157,18 @@ theorem laplaceMagnitude_law (num den : Nat) (hn : 0 < num) (hd : 0 < den)
         rw [← h]
         ring
       rw [he]
+
+/-- The normalized magnitude has positive mass at zero. -/
+theorem laplaceMagnitude_zero_pos (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    0 < (laplaceMagnitude num den hn hd).law 0 := by
+  let p := laplaceMagnitude num den hn hd
+  by_contra! h
+  have hz : p.law 0 = 0 := le_antisymm h bot_le
+  have hall (k : Nat) : p.law k = 0 := by
+    rw [show p.law k = p.law 0 * _ from laplaceMagnitude_law num den hn hd k,hz,zero_mul]
+  have hs := laplaceMagnitude_normalized num den hn hd
+  change (∑' k, p.law k) = 1 at hs
+  simp [hall] at hs
 
 /-- Shifting the magnitude by k multiplies its probability by exactly
     exp(-den*k/num). The inverse shift identity is the one needed by

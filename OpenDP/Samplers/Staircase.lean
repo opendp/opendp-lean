@@ -113,22 +113,7 @@ theorem expTiltProposal_reject_lt (p : Sampler A) (num : A → Nat) (den : Nat)
     rw [expTiltProposal_accept]
     exact pos_iff_ne_zero.mpr (mul_ne_zero (ne_of_gt ha)
       (ne_of_gt (ENNReal.ofReal_pos.mpr (Real.exp_pos _))))
-  have hs := expTiltProposal_normalized p num den hd hp
-  change (∑' z, q.law z) = 1 at hs
-  rw [Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable] at hs
-  have hb : q.law (.inl a) + q.law (.inr ()) ≤ 1 := by
-    calc
-      _ ≤ (∑' z : A, q.law (.inl z)) + (∑' u : Unit, q.law (.inr u)) :=
-        add_le_add (le_tsum _ a) (le_tsum _ ())
-      _ = 1 := hs
-  have hf (z : Sum A Unit) : q.law z ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  have hreal := ENNReal.toReal_mono (by simp : (1 : ℝ≥0∞) ≠ ∞) hb
-  rw [ENNReal.toReal_add (hf _) (hf _),ENNReal.toReal_one] at hreal
-  have hap := ENNReal.toReal_pos (ne_of_gt ha') (hf _)
-  apply (ENNReal.toReal_lt_toReal (hf _) (by simp)).1
-  simp only [ENNReal.toReal_one]
-  linarith
+  exact retry_reject_lt q a ha'
 
 def expTilt (p : Sampler A) (num : A → Nat) (den : Nat)
     (hd : 0 < den) : Sampler A :=
@@ -157,19 +142,9 @@ theorem expTilt_law_ennreal (p : Sampler A) (num : A → Nat) (den : Nat)
     (expTilt p num den hd).law a =
       p.law a * ENNReal.ofReal (Real.exp (-(num a : ℝ)/den)) /
         ENNReal.ofReal (1 - ((expTiltProposal p num den hd).law (.inr ())).toReal) := by
-  have hlt := expTiltProposal_reject_lt p num den hd hp
-  have hf : (expTiltProposal p num den hd).law (.inr ()) ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  have ha : 0 < 1 - ((expTiltProposal p num den hd).law (.inr ())).toReal := by
-    have h := (ENNReal.toReal_lt_toReal hf (by simp : (1 : ℝ≥0∞) ≠ ∞)).2 hlt
-    rw [ENNReal.toReal_one] at h
-    linarith
-  have he : (expTilt p num den hd).law a ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  have hpa : p.law a ≠ ∞ := ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  rw [← ENNReal.ofReal_toReal he,expTilt_law _ _ _ _ hp,
-    ENNReal.ofReal_div_of_pos ha,ENNReal.ofReal_mul ENNReal.toReal_nonneg,
-    ENNReal.ofReal_toReal hpa]
+  unfold expTilt
+  rw [retry_law_ennreal _ _ (expTiltProposal_reject_lt p num den hd hp),
+    expTiltProposal_accept]
 
 /-- The L1 norm on the integer lattice. -/
 def l1Radius (z : List Int) : Nat := (z.map Int.natAbs).sum

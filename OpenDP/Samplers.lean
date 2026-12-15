@@ -1511,6 +1511,22 @@ theorem law_le_one (p : Sampler A) (a : A) : p.law a ≤ 1 :=
 private theorem finite_of_le_one {x : ℝ≥0∞} (h : x ≤ 1) : x ≠ ∞ :=
   ne_top_of_le_ne_top (by simp) h
 
+/-- A single positive accepted mass rules out certain rejection. Normalization
+    of the proposal is not needed for this inequality. -/
+theorem retry_reject_lt (p : Sampler (Sum A Unit)) (a : A)
+    (ha : 0 < p.law (.inl a)) : p.law (.inr ()) < 1 := by
+  have hs := p.subprobability
+  rw [sum_unit] at hs
+  have hb : p.law (.inl a) + p.law (.inr ()) ≤ 1 :=
+    (add_le_add (le_tsum (fun z : A => p.law (.inl z)) a) le_rfl).trans hs
+  have hf (z : Sum A Unit) := finite_of_le_one (law_le_one p z)
+  have hr := ENNReal.toReal_mono (by simp : (1 : ℝ≥0∞) ≠ ∞) hb
+  rw [ENNReal.toReal_add (hf _) (hf _),ENNReal.toReal_one] at hr
+  have hap := ENNReal.toReal_pos (ne_of_gt ha) (hf _)
+  apply (ENNReal.toReal_lt_toReal (hf _) (by simp)).1
+  simp only [ENNReal.toReal_one]
+  linarith
+
 /-- The retry law is the accepted one-step mass divided by the probability
     of acceptance. This theorem does not require the proposal to be
     normalized: normalization is handled separately. -/
@@ -1529,6 +1545,30 @@ theorem retry_law (p : Sampler (Sum A Unit))
     simpa using (ENNReal.toReal_lt_toReal hb (by simp)).2 hr
   apply (eq_div_iff (by linarith : 1 - (p.law (.inr ())).toReal ≠ 0)).2
   nlinarith [he]
+
+/-- The acceptance denominator is strictly positive. -/
+theorem retry_acceptance_pos (p : Sampler (Sum A Unit))
+    (hr : p.law (.inr ()) < 1) : 0 < 1-(p.law (.inr ())).toReal := by
+  apply sub_pos.mpr
+  simpa using (ENNReal.toReal_lt_toReal (finite_of_le_one hr.le) (by simp)).2 hr
+
+/-- The same retry law in the native codomain of probability laws. -/
+theorem retry_law_ennreal (p : Sampler (Sum A Unit))
+    (h : Progress (fun _ : Unit => p)) (hr : p.law (.inr ()) < 1) (a : A) :
+    (retry p h).law a = p.law (.inl a) /
+      ENNReal.ofReal (1-(p.law (.inr ())).toReal) := by
+  rw [← ENNReal.ofReal_toReal (finite_of_le_one (law_le_one (retry p h) a)),
+    retry_law p h hr, ENNReal.ofReal_div_of_pos (retry_acceptance_pos p hr),
+    ENNReal.ofReal_toReal (finite_of_le_one (law_le_one p (.inl a)))]
+
+/-- A relative point-mass identity survives rejection normalization. -/
+theorem retry_law_relative (p : Sampler (Sum A Unit))
+    (h : Progress (fun _ : Unit => p)) (hr : p.law (.inr ()) < 1)
+    (a b : A) (w : ℝ≥0∞) (hw : p.law (.inl a) = p.law (.inl b)*w) :
+    (retry p h).law a = (retry p h).law b*w := by
+  rw [retry_law_ennreal p h hr a,retry_law_ennreal p h hr b,hw]
+  simp only [div_eq_mul_inv]
+  ac_rfl
 
 /-- Positive acceptance and normalized proposals imply almost-sure
     termination. No mechanism-specific trace enumeration is necessary. -/

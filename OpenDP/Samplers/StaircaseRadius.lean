@@ -91,17 +91,6 @@ private theorem laplaceMagnitude_pow (num den : Nat) (hn : 0 < num) (hd : 0 < de
   congr 2
   ring
 
-private theorem laplaceMagnitude_zero_pos (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    0 < (laplaceMagnitude num den hn hd).law 0 := by
-  let p := laplaceMagnitude num den hn hd
-  by_contra! h
-  have hz : p.law 0 = 0 := le_antisymm h bot_le
-  have hall (k : Nat) : p.law k = 0 := by
-    rw [show p.law k = p.law 0 * _ from laplaceMagnitude_law num den hn hd k,hz,zero_mul]
-  have hs := laplaceMagnitude_normalized num den hn hd
-  change (∑' k, p.law k) = 1 at hs
-  simp [hall] at hs
-
 private theorem laplaceMagnitude_consumes (num den : Nat) (hn : 0 < num) (hd : 0 < den)
     (c : Cursor) (a : Nat) (d : Cursor)
     (h : (laplaceMagnitude num den hn hd).run c = some (a,d)) :
@@ -235,8 +224,6 @@ theorem radiusProposal_reject_lt (n s m en ed : Nat) (hs : 0 < s) (hm : 0 < m)
     (he : 0 < en) (hed : 0 < ed) :
     (radiusProposal n s m en ed hm he hed).law (.inr ()) < 1 := by
   let p := radiusProposal n s m en ed hm he hed
-  have hf (a : Sum Nat Unit) : p.law a ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
   have ha : 0 < (p.law (.inl s)).toReal := by
     change 0 < ((radiusProposal n s m en ed hm he hed).law (.inl s)).toReal
     rw [radiusProposal_accept_real _ _ _ _ _ _ _ _ _ (le_refl _)]
@@ -247,19 +234,9 @@ theorem radiusProposal_reject_lt (n s m en ed : Nat) (hs : 0 < s) (hm : 0 < m)
     have hb : radiusBase s m s = s := by simp [radiusBase]
     rw [hb]
     positivity
-  have hsum := radiusProposal_normalized n s m en ed hm he hed
-  change (∑' a, p.law a) = 1 at hsum
-  rw [Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable] at hsum
-  have hb : p.law (.inl s) + p.law (.inr ()) ≤ 1 := by
-    calc
-      _ ≤ (∑' a : Nat, p.law (.inl a)) + (∑' u : Unit, p.law (.inr u)) :=
-        add_le_add (le_tsum _ s) (le_tsum _ ())
-      _ = 1 := hsum
-  have hreal := ENNReal.toReal_mono (by simp : (1 : ℝ≥0∞) ≠ ∞) hb
-  rw [ENNReal.toReal_add (hf _) (hf _),ENNReal.toReal_one] at hreal
-  apply (ENNReal.toReal_lt_toReal (hf _) (by simp)).1
-  simp only [ENNReal.toReal_one]
-  linarith
+  exact retry_reject_lt p s (pos_iff_ne_zero.mpr (fun hz => by
+    rw [hz,ENNReal.toReal_zero] at ha
+    exact (lt_irrefl 0) ha))
 
 def radiusAccepted (n s m en ed : Nat) (hm : 0 < m) (he : 0 < en)
     (hed : 0 < ed) : Sampler Nat :=

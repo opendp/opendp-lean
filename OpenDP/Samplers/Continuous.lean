@@ -294,22 +294,7 @@ theorem magnitudeProposal_reject_lt (gaussian : Bool) :
     apply (mul_ne_zero (ne_of_gt hc) (ne_of_gt hp))
     simpa using he.symm
   obtain ⟨a,ha⟩ := ha
-  have hs := magnitudeProposal_normalized gaussian
-  change (∑' z, p.law z) = 1 at hs
-  rw [Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable] at hs
-  have hb : p.law (.inl a) + p.law (.inr ()) ≤ 1 := by
-    calc
-      _ ≤ (∑' z : Magnitude, p.law (.inl z)) + (∑' u : Unit, p.law (.inr u)) :=
-        add_le_add (le_tsum _ a) (le_tsum _ ())
-      _ = 1 := hs
-  have hf (a : Sum Magnitude Unit) : p.law a ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (law_le_one _ _)
-  have hr := ENNReal.toReal_mono (by simp : (1 : ℝ≥0∞) ≠ ∞) hb
-  rw [ENNReal.toReal_add (hf _) (hf _),ENNReal.toReal_one] at hr
-  have hap := ENNReal.toReal_pos (ne_of_gt ha) (hf _)
-  apply (ENNReal.toReal_lt_toReal (hf _) (by simp)).1
-  simp only [ENNReal.toReal_one]
-  linarith
+  exact retry_reject_lt p a ha
 
 theorem continuousMagnitude_normalized (gaussian : Bool) :
     (continuousMagnitude gaussian).Normalized :=
@@ -326,24 +311,13 @@ noncomputable def magnitudeAcceptance (gaussian : Bool) : ℝ :=
   1-((magnitudeProposal gaussian).law (.inr ())).toReal
 
 theorem magnitudeAcceptance_pos (gaussian : Bool) : 0 < magnitudeAcceptance gaussian := by
-  unfold magnitudeAcceptance
-  apply sub_pos.mpr
-  have h := magnitudeProposal_reject_lt gaussian
-  simpa using (ENNReal.toReal_lt_toReal
-    (ne_top_of_le_ne_top (by simp) h.le) (by simp)).2 h
+  exact retry_acceptance_pos _ (magnitudeProposal_reject_lt gaussian)
 
 theorem continuousMagnitude_law (gaussian : Bool) (a : Magnitude) :
     (continuousMagnitude gaussian).law a =
       (magnitudeProposal gaussian).law (.inl a) /
         ENNReal.ofReal (magnitudeAcceptance gaussian) := by
-  have h := retry_law (magnitudeProposal gaussian) (magnitudeProposal_progress gaussian)
-    (magnitudeProposal_reject_lt gaussian) a
-  change ((continuousMagnitude gaussian).law a).toReal =
-    _ / magnitudeAcceptance gaussian at h
-  have hq := ne_top_of_le_ne_top (by simp) (law_le_one (continuousMagnitude gaussian) a)
-  have hp := ne_top_of_le_ne_top (by simp) (law_le_one (magnitudeProposal gaussian) (.inl a))
-  rw [← ENNReal.ofReal_toReal hq,h,
-    ENNReal.ofReal_div_of_pos (magnitudeAcceptance_pos gaussian),ENNReal.ofReal_toReal hp]
+  exact retry_law_ennreal _ _ (magnitudeProposal_reject_lt gaussian) a
 
 /-- Exact density on each unit cell of the positive half-line. Its
     constant is fixed by normalization, not a floating-point approximation. -/
