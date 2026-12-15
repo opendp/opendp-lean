@@ -143,16 +143,23 @@ class MomentDatasetDomain(Domain):
 class MomentCalendarDomain(Domain):
     row_domain: MomentDatasetDomain
     slots: int
+    groups: int | None = None
 
 
-def moment_calendar_domain(fields, *, slots, max_rows, fixed=False):
+def moment_calendar_domain(fields, *, slots, max_rows, fixed=False, groups=None):
     """Complete privacy units containing (public-offset timestamp, fields) records.
 
     Missing and duplicate timestamps are zero-filled by calendar packing.
     The declared span is public; each timestamp lies in range(slots).
-    The outer size counts complete privacy units, not observations.
+    Without groups, the outer size counts complete privacy units.
+    With a public group roster, input records are (group, (time, fields)),
+    max_rows bounds observations, and packing changes one group per row edit.
+    All groups in range(groups), including empty groups, are retained.
     """
-    return MomentCalendarDomain(moments_domain(fields, max_rows=max_rows, fixed=fixed), _word(slots))
+    if groups is not None and fixed:
+        raise ValueError("row-level grouped calendars require variable input size")
+    return MomentCalendarDomain(moments_domain(fields, max_rows=max_rows, fixed=fixed),
+                                _word(slots), None if groups is None else _word(groups))
 
 
 def moments_domain(fields, *, max_rows, fixed=True):
@@ -521,6 +528,12 @@ def _encode(code, value):
             a, b, z = (_encode(k, v) for k, v in zip((_Code.NAT, parts[0], parts[0]), (n, p, i)))
             return _Value(_call("value_partition", a._h, b._h, z._h))
         raise TypeError("unsupported compound interchange code")
+    if code == _Code.MOMENT_GROUPED_CALENDAR:
+        records = list(value)
+        groups = _encode(_Code.NAT_LIST, [g for g, _ in records])
+        times = _encode(_Code.NAT_LIST, [t for _, (t, _) in records])
+        rows = _encode(_Code.MOMENT_ROWS, [row for _, (_, row) in records])
+        return _Value(_call("value_moment_grouped_calendar", groups._h, times._h, rows._h))
     if code == _Code.MOMENT_CALENDAR:
         units = [list(unit) for unit in value]
         lengths = _encode(_Code.NAT_LIST, [len(unit) for unit in units])
@@ -639,6 +652,8 @@ def _decode(value):
         return n, p, i
     if code == _Code.PAIR:
         return tuple(_decode(_Value(_call(name, h))) for name in ("value_first", "value_second"))
+    if code == _Code.MOMENT_GROUPED_CALENDAR:
+        return _decode(_Value(_call("value_as_moment_grouped_calendar", h)))
     if code == _Code.MOMENT_CALENDAR:
         return _decode(_Value(_call("value_as_moment_calendar", h)))
     if code == _Code.MOMENT_ROWS:
@@ -794,15 +809,17 @@ class Space(_Owned):
         if isinstance(code, tuple) and code[0] == _Code.MAP:
             native = _NativeDomain(_call("space_domain", self._h))
             return map_domain(native._map_key._atomic_domain, native._map_value._atomic_domain)
-        if code in (_Code.MOMENT_ROWS, _Code.MOMENT_CALENDAR):
+        if code in (_Code.MOMENT_ROWS, _Code.MOMENT_CALENDAR, _Code.MOMENT_GROUPED_CALENDAR):
             widths = _optional_value("space_moment_widths", self._h)
             radii = _optional_value("space_moment_radii", self._h)
             cap = _optional_value("space_moment_max_rows", self._h)
             fixed = _optional_value("space_size", self._h) is not None
             nonnegative = _optional_value("space_moment_nonnegative", self._h)
             row = moments_domain(zip(widths, radii, map(bool, nonnegative)), max_rows=cap, fixed=fixed)
-            if code == _Code.MOMENT_CALENDAR:
-                return MomentCalendarDomain(row, _optional_value("space_moment_calendar_slots", self._h))
+            if code != _Code.MOMENT_ROWS:
+                slots = _optional_value("space_moment_calendar_slots", self._h)
+                groups = _optional_value("space_moment_calendar_groups", self._h)
+                return MomentCalendarDomain(row, slots, groups)
             return row
         lo = _optional_value("space_lower", self._h)
         hi = _optional_value("space_upper", self._h)
@@ -838,7 +855,10 @@ def _native_domain(domain):
         return _NativeDomain(_call("domain_map", key._h, val._h))
     if isinstance(domain, MomentCalendarDomain):
         row = _native_domain(domain.row_domain)
-        return _NativeDomain(_call("domain_moment_calendar", row._h, _word(domain.slots)))
+        calendar = _NativeDomain(_call("domain_moment_calendar", row._h, _word(domain.slots)))
+        if domain.groups is not None:
+            return _NativeDomain(_call("domain_moment_grouped_calendar", calendar._h, _word(domain.groups)))
+        return calendar
     if isinstance(domain, MomentDatasetDomain):
         widths = _encode(_Code.NAT_LIST, (w for w, _, _ in domain.fields))
         radii = _encode(_Code.F64_ARRAY, (r for _, r, _ in domain.fields))
@@ -1516,7 +1536,7 @@ def then_polynomial_moments(*, coordinates):
 
 
 def make_calendar_pack(input_domain, input_metric=None):
-    """Pack bounded calendars into aligned fields without changing privacy units."""
+    """Pack bounded calendars into aligned fields, grouping rows if requested."""
     return _construct(Transformation, "make_calendar_pack", input_domain, input_metric)
 
 

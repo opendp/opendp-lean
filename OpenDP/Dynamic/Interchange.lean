@@ -365,10 +365,26 @@ def ffiDomainMomentCalendar (domain : PackedDomain) (slots : UInt64) : Option Pa
     return ⟨.momentCalendar,⟨⟨⟨d.vector.elementDomain,slots.toNat⟩,d.vector.size⟩,d.maxRows⟩⟩
   | _ => none
 
+@[export odp_lean_domain_moment_grouped_calendar]
+def ffiDomainMomentGroupedCalendar (domain : PackedDomain) (groups : UInt64) : Option PackedDomain := do
+  match domain with
+  | ⟨.momentCalendar,d⟩ =>
+    if d.vector.size.isSome then none else
+    return ⟨.momentGroupedCalendar,momentDatasetDomain
+      ⟨d.vector.elementDomain,groups.toNat⟩ d.maxRows false⟩
+  | _ => none
+
+@[export odp_lean_space_moment_calendar_groups]
+def ffiSpaceMomentCalendarGroups (s : PackedSpace) : Option Value :=
+  match s with
+  | ⟨⟨.momentGroupedCalendar,_⟩,d,_,_⟩ => some (.mk .nat d.vector.elementDomain.groups)
+  | _ => none
+
 @[export odp_lean_space_moment_calendar_slots]
 def ffiSpaceMomentCalendarSlots (s : PackedSpace) : Option Value :=
   match s with
   | ⟨⟨.momentCalendar,_⟩,d,_,_⟩ => some (.mk .nat d.vector.elementDomain.slots)
+  | ⟨⟨.momentGroupedCalendar,_⟩,d,_,_⟩ => some (.mk .nat d.vector.elementDomain.calendar.slots)
   | _ => none
 
 @[export odp_lean_space_moment_widths]
@@ -378,6 +394,8 @@ def ffiSpaceMomentWidths (s : PackedSpace) : Option Value :=
     some (.mk .natList (d.vector.elementDomain.fields.toList.map (·.width)))
   | ⟨⟨.momentCalendar,_⟩,d,_,_⟩ =>
     some (.mk .natList (d.vector.elementDomain.row.fields.toList.map (·.width)))
+  | ⟨⟨.momentGroupedCalendar,_⟩,d,_,_⟩ =>
+    some (.mk .natList (d.vector.elementDomain.calendar.row.fields.toList.map (·.width)))
   | _ => none
 
 @[export odp_lean_space_moment_radii]
@@ -387,6 +405,8 @@ def ffiSpaceMomentRadii (s : PackedSpace) : Option Value :=
     some (.list (d.vector.elementDomain.fields.map fun f => .mk .radius f.radius))
   | ⟨⟨.momentCalendar,_⟩,d,_,_⟩ =>
     some (.list (d.vector.elementDomain.row.fields.map fun f => .mk .radius f.radius))
+  | ⟨⟨.momentGroupedCalendar,_⟩,d,_,_⟩ =>
+    some (.list (d.vector.elementDomain.calendar.row.fields.map fun f => .mk .radius f.radius))
   | _ => none
 
 @[export odp_lean_space_moment_nonnegative]
@@ -398,6 +418,9 @@ def ffiSpaceMomentNonnegative (s : PackedSpace) : Option Value :=
   | ⟨⟨.momentCalendar,_⟩,d,_,_⟩ =>
     some (.mk .natList (d.vector.elementDomain.row.fields.toList.map
       (fun f => if f.nonnegative then 1 else 0)))
+  | ⟨⟨.momentGroupedCalendar,_⟩,d,_,_⟩ =>
+    some (.mk .natList (d.vector.elementDomain.calendar.row.fields.toList.map
+      (fun f => if f.nonnegative then 1 else 0)))
   | _ => none
 
 @[export odp_lean_space_moment_max_rows]
@@ -405,6 +428,8 @@ def ffiSpaceMomentMaxRows (s : PackedSpace) : Option Value :=
   match s with
   | ⟨⟨.momentRows,_⟩,d,_,_⟩ => some (.mk .nat d.maxRows)
   | ⟨⟨.momentCalendar,_⟩,d,_,_⟩ => some (.mk .nat d.maxRows)
+  | ⟨⟨.momentGroupedCalendar,_⟩,d,_,_⟩ =>
+    some (.mk .nat d.maxRows)
   | _ => none
 
 /-- Row-major bulk input with explicit field widths. Shape conversion is
@@ -452,5 +477,20 @@ def ffiAsMomentCalendar (v : Value) : Option Value := do
   let units ← v.as .momentCalendar
   return .list (units.toArray.map fun unit => .list (unit.toArray.map fun (time,row) =>
     .product (.mk .nat time) (.list (row.map fun field => .mk .f64Array field))))
+
+@[export odp_lean_value_moment_grouped_calendar]
+def ffiMomentGroupedCalendar (groups times rows : Value) : Option Value := do
+  let gs ← groups.as .natList
+  let ts ← times.as .natList
+  let rs ← rows.as .momentRows
+  if gs.length != ts.length || ts.length != rs.length then none else
+  return .mk .momentGroupedCalendar (gs.zip (ts.zip rs))
+
+@[export odp_lean_value_as_moment_grouped_calendar]
+def ffiAsMomentGroupedCalendar (v : Value) : Option Value := do
+  let rows ← v.as .momentGroupedCalendar
+  return .list (rows.toArray.map fun (group,time,row) =>
+    .product (.mk .nat group) (.product (.mk .nat time)
+      (.list (row.map fun field => .mk .f64Array field))))
 
 end OpenDP.Dynamic
