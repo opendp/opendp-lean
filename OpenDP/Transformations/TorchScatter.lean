@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Transformations.TorchCenter
 public import OpenDP.Transformations.MomentScatter
+public import OpenDP.Transformations.CompactGram
 public import OpenDP.Transformations.MomentCalendar
 public import Mathlib.Logic.Equiv.Fin.Basic
 
@@ -303,6 +304,60 @@ theorem momentCentered_sum {p : Nat} (f : Bool → Fin p → Fin p → Rat) :
     (∑ j : Fin (p*p), f true (finProdFinEquiv.symm j).1 (finProdFinEquiv.symm j).2) = _
   rw [← List.sum_ofFn,← List.sum_ofFn,
     momentProduct_sum (f false),momentProduct_sum (f true)]
+
+/-- Compact centered scatter uses one triangle per mode, in within,
+    between order, with the same row-major convention as compact Grams. -/
+def momentCenteredCompactIndices (p : Nat) : List (Bool × Fin p × Fin p) :=
+  [false,true].flatMap fun k =>
+    triangularTerms (fun a => (k,a,a)) (fun a b => (k,a,b))
+      (List.ofFn (fun i : Fin p => i))
+
+/-- The two triangular matrices share the existing joint Frobenius
+    bound. The actual decoded off-diagonal multiplier must satisfy s² ≤ 2. -/
+theorem momentCenteredCompact_energy_le {p : Nat}
+    (g : Bool → Fin p → Fin p → Rat) (s : Rat) (hs : s^2 ≤ 2)
+    (hsym : ∀ k a b, g k a b = g k b a) :
+    ((momentCenteredCompactIndices p).map (fun j =>
+      (if j.2.1 = j.2.2 then g j.1 j.2.1 j.2.2
+       else g j.1 j.2.1 j.2.2*s)^2)).sum ≤
+      (List.ofFn (fun i : Fin (2*(p*p)) =>
+        (g (momentCenteredIndex i).1 (momentCenteredIndex i).2.1
+          (momentCenteredIndex i).2.2)^2)).sum := by
+  let energy (j : Bool × Fin p × Fin p) :=
+    (if j.2.1 = j.2.2 then g j.1 j.2.1 j.2.2
+      else g j.1 j.2.1 j.2.2*s)^2
+  have hmode (k : Bool) :
+      ((triangularTerms (fun a : Fin p => (k,a,a)) (fun a b => (k,a,b))
+        (List.ofFn (fun i : Fin p => i))).map energy).sum ≤
+      ∑ a, ∑ b, (g k a b)^2 := by
+    have h := triangularEnergy_le (fun a : Fin p => (k,a,a))
+      (fun a b => (k,a,b)) energy (fun a b => (g k a b)^2)
+      (List.ofFn (fun i : Fin p => i))
+      (fun a b => by rw [hsym k a b])
+      (fun a => by simp [energy])
+      (fun a b => by
+        by_cases hab : a = b
+        · simp only [energy,hab,ite_true]
+          nlinarith only [sq_nonneg (g k b b)]
+        · simp only [energy,hab,ite_false,mul_pow]
+          simpa only [mul_comm (2 : Rat)] using
+            (mul_le_mul_of_nonneg_left hs (sq_nonneg (g k a b))))
+    simpa only [List.map_ofFn,Function.comp_def,List.sum_ofFn] using h
+  rw [momentCentered_sum (fun k a b => (g k a b)^2)]
+  change ((momentCenteredCompactIndices p).map energy).sum ≤ _
+  unfold momentCenteredCompactIndices
+  simp only [List.flatMap_cons,List.flatMap_nil,List.append_nil,List.map_append,List.sum_append]
+  exact add_le_add (hmode false) (hmode true)
+
+theorem momentCenteredGramExact_symm {A : Type} {p : Nat}
+    (f : A → Fin p → Rat) (xs : List A) (k : Bool) (a b : Fin p) :
+    momentCenteredGramExact f xs k a b = momentCenteredGramExact f xs k b a := by
+  unfold momentCenteredGramExact
+  dsimp only
+  congr 1
+  apply List.map_congr_left
+  intro x _
+  exact mul_comm _ _
 
 /-- Within and between scatter sum to the uncentered Gram, including
     the empty occupied list. -/
