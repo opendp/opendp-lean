@@ -125,6 +125,18 @@ private theorem concurrentReplay_valid (admit : R → I → Option R) (initial :
   concurrentReplay_invariant admit initial (fun r _ => valid r)
     hinit (fun r _ i next hv ha => hcharge r i next hv ha) h r hs hr
 
+private theorem concurrentReplayPotential_reject (V : I → History Q A → ℝ≥0∞)
+    (remaining : R → ℝ≥0∞) (admit : R → I → Option R)
+    (r : R) (hs : List (I × History Q A)) (q : ConcurrentQuery I Q)
+    (h : (match q with | .inl i => (admit r i).isNone | .inr (k,_) => (hs[k]?).isNone) = true) :
+    (∑' a, concurrentReplayPotential V remaining (concurrentReplayStep admit (r,hs) q a)) =
+      concurrentReplayPotential V remaining (some (r,hs)) := by
+  rw [tsum_eq_single (none : ConcurrentAnswer A)]
+  · rw [concurrentReplayStep_reject admit r hs q h none,ite_eq_left rfl]
+  · intro a ha
+    rw [concurrentReplayStep_reject admit r hs q h a,ite_eq_right ha]
+    rfl
+
 /-- Public admission and routed transitions preserve the global
     potential inequality. The child cost is charged only at spawn. -/
 theorem concurrentReplayPotential_step (V : I → History Q A → ℝ≥0∞)
@@ -140,40 +152,22 @@ theorem concurrentReplayPotential_step (V : I → History Q A → ℝ≥0∞)
   | inl i =>
     cases ha : admit r i with
     | none =>
-      rw [tsum_eq_single (none : ConcurrentAnswer A)]
-      · simp [concurrentReplayStep,ha,concurrentReplayPotential]
-      · intro a ha'
-        cases a with
-        | none => exact (ha' rfl).elim
-        | some a => simp [concurrentReplayStep,ha,concurrentReplayPotential]
+      exact (concurrentReplayPotential_reject V remaining admit r hs (.inl i) (by simp [ha])).le
     | some next =>
       rw [tsum_eq_single (some (.inl hs.length) : ConcurrentAnswer A)]
-      · simp [concurrentReplayStep,ha,concurrentReplayPotential,List.map_append,List.prod_append]
+      · simp [concurrentReplayStep_spawn admit r next hs i ha,concurrentReplayPotential,
+          List.map_append,List.prod_append]
         calc
           _ = (V i [] * remaining next) * (hs.map (fun e => V e.1 e.2)).prod := by ac_rfl
           _ ≤ _ := mul_le_mul' (hcharge r i next hv ha) le_rfl
       · intro a hne
-        cases a with
-        | none => simp [concurrentReplayStep,ha,concurrentReplayPotential]
-        | some a =>
-          cases a with
-          | inr a => simp [concurrentReplayStep,ha,concurrentReplayPotential]
-          | inl k =>
-            have hn : k ≠ hs.length := by
-              intro he
-              subst k
-              exact hne rfl
-            simp [concurrentReplayStep,ha,hn,concurrentReplayPotential]
+        rw [concurrentReplayStep_spawn admit r next hs i ha a,ite_eq_right hne]
+        rfl
   | inr kq =>
     obtain ⟨k,q⟩ := kq
     cases hk : hs[k]? with
     | none =>
-      rw [tsum_eq_single (none : ConcurrentAnswer A)]
-      · simp [concurrentReplayStep,hk,concurrentReplayPotential]
-      · intro a ha
-        cases a with
-        | none => exact (ha rfl).elim
-        | some a => simp [concurrentReplayStep,hk,concurrentReplayPotential]
+      exact (concurrentReplayPotential_reject V remaining admit r hs (.inr (k,q)) (by simp [hk])).le
     | some e =>
       obtain ⟨i,h⟩ := e
       let f : ConcurrentAnswer A → ℝ≥0∞ := fun a =>
