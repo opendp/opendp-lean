@@ -1031,6 +1031,21 @@ theorem replay_eq (p : Sampler A) (xs : List Byte) (chunks : List (List Byte)) :
     replay p xs chunks = p.logical (xs ++ chunks.flatten) :=
   replayFrom_eq p p.initial xs chunks
 
+/-- Splitting a finite refill schedule at a completed release preserves both
+    the next release and the unused entropy. This is a replay property,
+    independent of the IO driver's choice of refill sizes. -/
+theorem replay_bind (p : Sampler A) (f : A → Sampler B)
+    (xs : List Byte) (chunks more : List (List Byte)) (a : A) (rest : List Byte)
+    (h : p.replay xs chunks = some (a,rest)) :
+    (p.bind f).replay xs (chunks ++ more) = (f a).replay rest more := by
+  rw [replay_eq] at h
+  rw [replay_eq (p.bind f), replay_eq (f a), logical_bind]
+  simp only [List.flatten_append, ← List.append_assoc]
+  change (p.logical ((xs ++ chunks.flatten) ++ more.flatten) >>= fun (b,tail) =>
+    (f b).logical tail) = (f a).logical (rest ++ more.flatten)
+  rw [p.extend h more.flatten]
+  rfl
+
 theorem law_pure [DecidableEq A] (a b : A) :
     (pure a).law b = if b = a then 1 else 0 := by
   have he : (pure a).logical = (Pure.pure a : Sampling.Tape A) := by
