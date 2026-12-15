@@ -716,8 +716,8 @@ def ffiMakeScalarPrivacyFilter (v d : Value) (bits deltaBits : UInt64)
     let cost := if concentrated != 0 then PrivacyGuarantee.approxZCDPScalarCost else PrivacyGuarantee.approxDPCost
     let report := if concentrated != 0 then approxZCDPBudgetMap covers (budget,delta)
       else approxDPBudgetMap covers (budget,delta)
-    return packOdometerFilter o dIn (budget,delta)
-      (fun r g => (cost g).bind (scalarBudgetCharge r)) report
+    return packOdometerFilter o dIn (budget,1)
+      (fun r g => (cost g).bind (scalarMassCharge (1-delta) r)) report
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- Native exact-RDP filter. Keep grid validation, admission and the
