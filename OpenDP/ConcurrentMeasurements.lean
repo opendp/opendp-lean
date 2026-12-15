@@ -341,6 +341,34 @@ noncomputable def makeConcurrentZCDPFamilyFilter (domain : D) (metric : K)
       (family i).strongApproxZCDP_on (hstrong i) domain metric (hspace i).1 (hspace i).2
         dIn x y hxy c hcost hd)
 
+theorem makeConcurrentApproxDPFamilyFilter_strong (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (family : I → InteractiveMeasurement D K Q A)
+    (hspace : ∀ i, (family i).inputDomain = domain ∧ (family i).inputMetric = metric)
+    (hstrong : ∀ i, (family i).StrongApproxDPCost)
+    (fallback : A) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) :
+    (makeConcurrentApproxDPFamilyFilter domain metric hc dIn covers hcover family hspace hstrong fallback budget hb).StrongApproxDPCost := by
+  unfold makeConcurrentApproxDPFamilyFilter
+  exact makeConcurrentApproxDPPrivacyFilter_strong domain metric hc dIn covers hcover _ _ _ _ _ _
+
+theorem makeConcurrentZCDPFamilyFilter_strong (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (family : I → InteractiveMeasurement D K Q A)
+    (hspace : ∀ i, (family i).inputDomain = domain ∧ (family i).inputMetric = metric)
+    (hstrong : ∀ i, (family i).StrongApproxZCDPCost)
+    (fallback : A) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) :
+    (makeConcurrentZCDPFamilyFilter domain metric hc dIn covers hcover family hspace hstrong fallback budget hb).StrongApproxZCDPCost := by
+  unfold makeConcurrentZCDPFamilyFilter
+  exact makeConcurrentZCDPPrivacyFilter_strong domain metric hc dIn covers hcover _ _ _ _ _ _
+
 end
 
 end OpenDP

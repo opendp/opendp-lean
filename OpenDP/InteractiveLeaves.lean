@@ -129,4 +129,34 @@ theorem VerifiedMeasurement.reveal_strongApproxZCDP [Domain D] [Metric K] [Metri
   exact ⟨revealProtocol_strongMixture Q _ (m.reveal_probability) x y c.delta _ _ h.1.2 hd post,
     revealProtocol_strongMixture Q _ (m.reveal_probability) y x c.delta _ _ h.2.2 hd post⟩
 
+/-- Two levels of typed concurrent filters over a verified measurement.
+    Each parent uses only the child's rounded public map and strong
+    certificate; the leaf is sampled independently at each admission. -/
+example [Domain D] [Metric K] [MetricSpace D K]
+    (m : VerifiedMeasurement D K A) (d : Metric.Distance K) (fallback : A)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ r x y, covers r = true →
+      MetricSpace.close m.inputDomain m.inputMetric x y r →
+      MetricSpace.close m.inputDomain m.inputMetric x y d)
+    (innerBudget outerBudget : Rat × Rat)
+    (hi : 0 ≤ innerBudget.1 ∧ 0 ≤ innerBudget.2 ∧ innerBudget.2 < 1)
+    (ho : 0 ≤ outerBudget.1 ∧ 0 ≤ outerBudget.2 ∧ outerBudget.2 < 1) :
+    ∃ outer : InteractiveMeasurement D K
+      (ConcurrentQuery Unit (ConcurrentQuery Unit Unit)) (ConcurrentAnswer (ConcurrentAnswer A)),
+      outer.StrongApproxDPCost := by
+  let leaf := m.reveal Unit
+  let inner := makeConcurrentApproxDPFamilyFilter m.inputDomain m.inputMetric
+    m.inputCompatible d covers hcover (fun (_ : Unit) => leaf)
+    (fun _ => ⟨rfl,rfl⟩) (fun _ => m.reveal_strongApproxDP Unit) fallback innerBudget hi
+  have hs : inner.StrongApproxDPCost :=
+    makeConcurrentApproxDPFamilyFilter_strong m.inputDomain m.inputMetric
+      m.inputCompatible d covers hcover (fun (_ : Unit) => leaf)
+      (fun _ => ⟨rfl,rfl⟩) (fun _ => m.reveal_strongApproxDP Unit) fallback innerBudget hi
+  exact ⟨makeConcurrentApproxDPFamilyFilter m.inputDomain m.inputMetric m.inputCompatible
+    d covers hcover (fun (_ : Unit) => inner) (fun _ => ⟨rfl,rfl⟩)
+    (fun _ => hs) none outerBudget ho,
+    makeConcurrentApproxDPFamilyFilter_strong m.inputDomain m.inputMetric m.inputCompatible
+      d covers hcover (fun (_ : Unit) => inner) (fun _ => ⟨rfl,rfl⟩)
+      (fun _ => hs) none outerBudget ho⟩
+
 end OpenDP
