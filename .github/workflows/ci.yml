@@ -123,6 +123,10 @@ jobs:
           lake env lean tests/continuous_rounding.lean
           lake env lean experiments/NumericsAxioms.lean
 
+      - name: Measure original and refactored proof elaboration
+        timeout-minutes: 15
+        run: bash experiments/refinement-proof-timing.sh
+
       - name: Compile native dependency closure
         run: |
           lake build nativeLinkInfo
