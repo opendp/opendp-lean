@@ -478,7 +478,7 @@ def compileFieldMoments? (domain : MomentFieldDomain)
       if h : i < domain.fields.size then some ⟨i,h⟩ else none
     rest := rest.drop len
     let block ← if kind == 0 then
-        some (MomentProductBlock.encoding ⟨scale,fields⟩).angular
+        some (MomentProductBlock.angular ⟨scale,fields⟩)
       else if kind == 3 then
         match fields with
         | i :: product =>

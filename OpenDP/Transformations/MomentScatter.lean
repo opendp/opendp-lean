@@ -352,7 +352,7 @@ def certifyScatterModes? (d : MomentFieldDomain) {m s n p : Nat}
                 (polynomial k a b).exact (xval ys))^2) ≤ _
               simp only [hexact]
               exact momentModeJoint_replacement_le w w (z xs) (z ys) hw hw C hC
-                (htrace xs hx) (htrace ys hy))⟩
+                (htrace xs hx) (htrace ys hy)),MomentProgram.scalar _⟩
         else none
       else none
     else none

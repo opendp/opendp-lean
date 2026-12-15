@@ -285,7 +285,8 @@ def makeTwoFieldMomentBlock? (d : MomentFieldDomain) (i j : Fin d.fields.size)
           change 2*(a*(1-u^2)+b*(1-v^2)+c*(1-u*v)+s*(1-u)+t*(1-v)) ≤ D
           unfold momentBoxQuadratic at h
           dsimp [D]
-          linarith only [h])⟩
+          linarith only [h]),
+        MomentProgram.concat es (fun e => e.block.terms) (fun e => e.block.program)⟩
     else none
   else none
 
