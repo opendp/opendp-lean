@@ -145,16 +145,104 @@ theorem momentCalendarPack_member (d : MomentCalendarDomain)
   rw [hfield,hvalue]
   exact (momentCalendarSlot_member d zero hz xs hx _).2 _
 
+/-- Concatenation preserves the componentwise field-domain contract. -/
+theorem momentFieldAppend_member (d e : MomentFieldDomain)
+    (xs ys : Array FloatArray) (hx : Domain.member d xs) (hy : Domain.member e ys) :
+    Domain.member (⟨d.fields ++ e.fields⟩ : MomentFieldDomain) (xs ++ ys) := by
+  refine ⟨by simp [hx.1,hy.1],?_⟩
+  intro i
+  by_cases h : i.val < d.fields.size
+  · have hx' : i.val < xs.size := by rw [hx.1]; exact h
+    have hd : (d.fields ++ e.fields)[i.val]'i.isLt = d.fields[i.val]'h := by
+      simp [h]
+    rw [show momentField (xs ++ ys) i.val = momentField xs i.val by
+      unfold momentField
+      rw [Array.getElem?_eq_getElem (by simp; omega),Array.getElem?_eq_getElem hx']
+      simp [hx']]
+    rw [hd]
+    exact hx.2 ⟨i.val,h⟩
+  · have he : i.val - d.fields.size < e.fields.size := by
+      have hi := i.isLt
+      simp only [Array.size_append] at hi
+      omega
+    have hy' : i.val - xs.size < ys.size := by simpa only [hx.1,hy.1] using he
+    have hd : (d.fields ++ e.fields)[i.val]'i.isLt = e.fields[i.val-d.fields.size]'he := by
+      simp [Array.getElem_append,h]
+    rw [show momentField (xs ++ ys) i.val = momentField ys (i.val-d.fields.size) by
+      unfold momentField
+      have hi : i.val < (xs ++ ys).size := by
+        simpa only [Array.size_append,hx.1,hy.1] using i.isLt
+      rw [Array.getElem?_eq_getElem hi]
+      simp only [Array.getElem_append,hx.1]
+      rw [dite_eq_right h,Array.getElem?_eq_getElem (by simpa only [hy.1] using he)]]
+    rw [hd]
+    exact hy.2 ⟨i.val-d.fields.size,he⟩
+
+def momentOccupancyDomain : L2FloatRowDomain := ⟨1,1,true⟩
+
+def momentOccupancyValue (occupied : Bool) : FloatArray :=
+  ⟨#[if occupied then 1 else 0]⟩
+
+def momentCalendarOccupancyLayout (d : MomentCalendarDomain) : MomentFieldDomain :=
+  ⟨Array.replicate d.slots momentOccupancyDomain⟩
+
+def momentCalendarOccupancy (d : MomentCalendarDomain)
+    (xs : List (Nat × Array FloatArray)) : Array FloatArray :=
+  Array.ofFn (fun k : Fin d.slots =>
+    momentOccupancyValue (momentCalendarSelect xs k.val).isSome)
+
+theorem momentCalendarOccupancy_member (d : MomentCalendarDomain)
+    (xs : List (Nat × Array FloatArray))
+    (h : ∀ b, Domain.member momentOccupancyDomain (momentOccupancyValue b)) :
+    Domain.member (momentCalendarOccupancyLayout d) (momentCalendarOccupancy d xs) := by
+  refine ⟨by simp [momentCalendarOccupancyLayout,momentCalendarOccupancy],?_⟩
+  intro i
+  have hi : i.val < d.slots := by
+    simpa [momentCalendarOccupancyLayout] using i.isLt
+  have hv : momentField (momentCalendarOccupancy d xs) i.val =
+      momentOccupancyValue (momentCalendarSelect xs i.val).isSome := by
+    unfold momentField momentCalendarOccupancy
+    rw [Array.getElem?_eq_getElem (by simpa only [Array.size_ofFn] using hi)]
+    simp
+  rw [hv]
+  simpa [momentCalendarOccupancyLayout] using h (momentCalendarSelect xs i.val).isSome
+
+def momentCalendarOutputLayout (d : MomentCalendarDomain) (occupancy : Bool) :
+    MomentFieldDomain :=
+  if occupancy then ⟨(momentCalendarLayout d).fields ++ (momentCalendarOccupancyLayout d).fields⟩
+  else momentCalendarLayout d
+
+def momentCalendarOutput (d : MomentCalendarDomain) (zero : Array FloatArray)
+    (occupancy : Bool) (xs : List (Nat × Array FloatArray)) : Array FloatArray :=
+  if occupancy then momentCalendarPack d zero xs ++ momentCalendarOccupancy d xs
+  else momentCalendarPack d zero xs
+
+theorem momentCalendarOutput_member (d : MomentCalendarDomain)
+    (zero : Array FloatArray) (hz : Domain.member d.row zero)
+    (occupancy : Bool) (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs)
+    (h : ∀ b, Domain.member momentOccupancyDomain (momentOccupancyValue b)) :
+    Domain.member (momentCalendarOutputLayout d occupancy)
+      (momentCalendarOutput d zero occupancy xs) := by
+  cases occupancy
+  · exact momentCalendarPack_member d zero hz xs hx
+  · exact momentFieldAppend_member _ _ _ _ (momentCalendarPack_member d zero hz xs hx)
+      (momentCalendarOccupancy_member d xs h)
+
 /-- Public zero padding is checked at construction, then all private
     evaluation is selection/copying of native fields, without arithmetic. -/
-def makeMomentCalendar? (d : MomentCalendarDomain) (n : Nat) (fixed : Bool := false) :
+def makeMomentCalendar? (d : MomentCalendarDomain) (n : Nat) (fixed : Bool := false)
+    (occupancy : Bool := false) :
     Option (VerifiedTransformation (MomentDatasetDomain MomentCalendarDomain) SymmetricDistance
       (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) :=
   let zero := d.row.fields.map fun field => (⟨Array.replicate field.width 0⟩ : FloatArray)
   letI := d.row.memberDecidable zero
+  letI (b : Bool) := momentOccupancyDomain.memberDecidable (momentOccupancyValue b)
   if hz : Domain.member d.row zero then
-    some (makeMomentUnitMap d (momentCalendarLayout d) n fixed
-      (momentCalendarPack d zero) (fun xs hx => momentCalendarPack_member d zero hz xs hx))
+    if hm : ∀ b, Domain.member momentOccupancyDomain (momentOccupancyValue b) then
+      some (makeMomentUnitMap d (momentCalendarOutputLayout d occupancy) n fixed
+        (momentCalendarOutput d zero occupancy)
+        (fun xs hx => momentCalendarOutput_member d zero hz occupancy xs hx hm))
+    else none
   else none
 
 end OpenDP

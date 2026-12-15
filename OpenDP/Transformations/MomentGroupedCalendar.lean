@@ -66,6 +66,20 @@ theorem momentCalendarPack_perm (d : MomentCalendarDomain) (zero : Array FloatAr
   funext i
   rw [momentCalendarSlot_perm zero xs ys h]
 
+/-- Both data and occupancy are invariant under a permutation of the calendar. -/
+theorem momentCalendarOutput_perm (d : MomentCalendarDomain) (zero : Array FloatArray)
+    (occupancy : Bool) (xs ys : List (Nat × Array FloatArray)) (h : xs.Perm ys) :
+    momentCalendarOutput d zero occupancy xs = momentCalendarOutput d zero occupancy ys := by
+  cases occupancy
+  · exact momentCalendarPack_perm d zero xs ys h
+  · unfold momentCalendarOutput
+    simp only [ite_true,momentCalendarPack_perm d zero xs ys h]
+    congr 1
+    unfold momentCalendarOccupancy
+    congr 1
+    funext k
+    rw [momentCalendarSelect_perm xs ys h]
+
 /-- The input metric counts individual rows. The output has a fixed
     public roster of group records, each with a bounded calendar span.
     A group identifier is an integer in the public range [0,groups). -/
@@ -91,39 +105,43 @@ def MomentGroupedCalendarDomain.memberDecidable (d : MomentGroupedCalendarDomain
     The output uses the existing fixed-size aligned-field domain, so
     downstream certificates charge a replacement, not two insertions.
     There is no intermediate order-sensitive grouping transformation. -/
-def makeGroupedMomentCalendar? (d : MomentGroupedCalendarDomain) (n : Nat) :
+def makeGroupedMomentCalendar? (d : MomentGroupedCalendarDomain) (n : Nat)
+    (occupancy : Bool := false) :
     Option (VerifiedTransformation (MomentDatasetDomain MomentGroupedCalendarDomain)
       SymmetricDistance (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) :=
   let zero := d.calendar.row.fields.map fun field => (⟨Array.replicate field.width 0⟩ : FloatArray)
   letI := d.calendar.row.memberDecidable zero
+  letI (b : Bool) := momentOccupancyDomain.memberDecidable (momentOccupancyValue b)
   if hz : Domain.member d.calendar.row zero then
-    let keys := List.range d.groups
-    let pack (rs : List (Nat × (Nat × Array FloatArray))) :=
-      momentCalendarPack d.calendar zero (rs.map Prod.snd)
-    some {
-      inputDomain := momentDatasetDomain d n false
-      inputMetric := .unit
-      outputDomain := momentDatasetDomain (momentCalendarLayout d.calendar) d.groups true
-      outputMetric := .unit
-      eval := momentGroupMap keys Prod.fst pack
-      map d := 2*d
-      inputCompatible := True.intro
-      outputCompatible := True.intro
-      valid xs hx := by
-        refine ⟨⟨?_,?_⟩,?_⟩
-        · simp [momentGroupMap,keys,momentDatasetDomain]
-        · intro y hy
-          change y ∈ keys.map (fun k => pack (xs.filter (fun r => r.1 == k))) at hy
-          obtain ⟨k,_,rfl⟩ := List.mem_map.mp hy
-          apply momentCalendarPack_member d.calendar zero hz
-          intro r hr
-          obtain ⟨x,hx',rfl⟩ := List.mem_map.mp hr
-          exact (hx.1.2 x (List.mem_filter.mp hx').1).2
-        · simp [momentGroupMap,keys,momentDatasetDomain]
-      stable xs ys dist _ _ h := by
-        exact momentGroupMap_close keys (List.nodup_range) Prod.fst pack
-          (fun a b h => momentCalendarPack_perm d.calendar zero _ _ (h.map Prod.snd))
-          xs ys dist h }
+    if hm : ∀ b, Domain.member momentOccupancyDomain (momentOccupancyValue b) then
+      let keys := List.range d.groups
+      let pack (rs : List (Nat × (Nat × Array FloatArray))) :=
+        momentCalendarOutput d.calendar zero occupancy (rs.map Prod.snd)
+      some {
+        inputDomain := momentDatasetDomain d n false
+        inputMetric := .unit
+        outputDomain := momentDatasetDomain (momentCalendarOutputLayout d.calendar occupancy) d.groups true
+        outputMetric := .unit
+        eval := momentGroupMap keys Prod.fst pack
+        map d := 2*d
+        inputCompatible := True.intro
+        outputCompatible := True.intro
+        valid xs hx := by
+          refine ⟨⟨?_,?_⟩,?_⟩
+          · simp [momentGroupMap,keys,momentDatasetDomain]
+          · intro y hy
+            change y ∈ keys.map (fun k => pack (xs.filter (fun r => r.1 == k))) at hy
+            obtain ⟨k,_,rfl⟩ := List.mem_map.mp hy
+            apply momentCalendarOutput_member d.calendar zero hz occupancy _ _ hm
+            intro r hr
+            obtain ⟨x,hx',rfl⟩ := List.mem_map.mp hr
+            exact (hx.1.2 x (List.mem_filter.mp hx').1).2
+          · simp [momentGroupMap,keys,momentDatasetDomain]
+        stable xs ys dist _ _ h := by
+          exact momentGroupMap_close keys (List.nodup_range) Prod.fst pack
+            (fun a b h => momentCalendarOutput_perm d.calendar zero occupancy _ _ (h.map Prod.snd))
+            xs ys dist h }
+    else none
   else none
 
 end OpenDP

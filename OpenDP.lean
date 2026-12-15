@@ -562,17 +562,24 @@ def ffiMakeMoments (s : PackedSpace) (requests : Value) : Option Packed := do
   | _ => none
 
 /-- Verified whole-unit packing feeds the ordinary moment compiler. -/
-@[export odp_lean_make_calendar_pack]
-def ffiMakeCalendarPack (s : PackedSpace) : Option Packed := do
+def ffiMakeCalendarPackWith (s : PackedSpace) (occupancy : Bool) : Option Packed := do
   match s with
   | ⟨⟨.momentCalendar,.symmetric⟩,d,_,_⟩ =>
     if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
-    let t ← makeMomentCalendar? d.vector.elementDomain d.maxRows d.vector.size.isSome
+    let t ← makeMomentCalendar? d.vector.elementDomain d.maxRows d.vector.size.isSome occupancy
     return packTransformation ⟨.momentCalendar,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t
   | ⟨⟨.momentGroupedCalendar,.symmetric⟩,d,_,_⟩ =>
     if d.vector.size.isSome then none else
-    let t ← makeGroupedMomentCalendar? d.vector.elementDomain d.maxRows
+    let t ← makeGroupedMomentCalendar? d.vector.elementDomain d.maxRows occupancy
     return packTransformation ⟨.momentGroupedCalendar,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t
   | _ => none
+
+@[export odp_lean_make_calendar_pack]
+def ffiMakeCalendarPack (s : PackedSpace) : Option Packed :=
+  ffiMakeCalendarPackWith s false
+
+@[export odp_lean_make_calendar_pack_occupied]
+def ffiMakeCalendarPackOccupied (s : PackedSpace) : Option Packed :=
+  ffiMakeCalendarPackWith s true
 
 end OpenDP.Dynamic

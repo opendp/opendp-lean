@@ -1664,13 +1664,20 @@ def then_polynomial_moments(*, coordinates):
                                                         for p in coordinates)}])
 
 
-def make_calendar_pack(input_domain, input_metric=None):
-    """Pack bounded calendars into aligned fields, grouping rows if requested."""
-    return _construct(Transformation, "make_calendar_pack", input_domain, input_metric)
+def make_calendar_pack(input_domain, input_metric=None, *, occupancy=False):
+    """Pack bounded calendars, optionally appending one indicator per slot.
+
+    Indicators distinguish uniquely occupied zero-valued records from
+    missing and duplicate slots; the original slot-major layout is unchanged.
+    """
+    if type(occupancy) is not bool:
+        raise TypeError("occupancy must be Boolean")
+    name = "make_calendar_pack_occupied" if occupancy else "make_calendar_pack"
+    return _construct(Transformation, name, input_domain, input_metric)
 
 
-def then_calendar_pack():
-    return _Partial(make_calendar_pack)
+def then_calendar_pack(*, occupancy=False):
+    return _Partial(make_calendar_pack, occupancy=occupancy)
 
 
 def _make_threshold(name, input_domain, input_metric, scale, threshold):
