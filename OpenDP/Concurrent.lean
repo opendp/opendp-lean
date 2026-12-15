@@ -327,6 +327,38 @@ private theorem registry_handle_of_shape (child : I → Protocol X Q A)
   simp only [List.getElem?_map] at h
   cases hss : ss[k]? <;> cases hhs : hs[k]? <;> simp_all
 
+/-- Rejected spawns and invalid handles have the same deterministic
+    response and preserve the hidden registry. -/
+private theorem rejectedStep_expectation (child : I → Protocol X Q A)
+    (admit : R → I → Option R) (initial : R) (x : X)
+    (r : R) (hs : List (I × History Q A))
+    (q : ConcurrentQuery I Q) (a : ConcurrentAnswer A)
+    (f : ConcurrentState child R → ℝ≥0∞)
+    (hreplay : concurrentReplayStep admit (r,hs) q a =
+      if a = none then some (r,hs) else none)
+    (hstep : ∀ ss, ss.map Sigma.fst = hs.map Prod.fst →
+      (concurrentProtocol child admit initial).step x (r,ss) q = Law.dirac ((r,ss),none)) :
+    replayExpectation child x (concurrentReplayStep admit (r,hs) q a) f =
+      replayExpectation child x (some (r,hs)) (fun t =>
+        ∑' u, (concurrentProtocol child admit initial).step x t q (u,a) * f u) := by
+  classical
+  rw [hreplay]
+  have hr :
+      replayExpectation child x (some (r,hs)) (fun t =>
+        ∑' u, (concurrentProtocol child admit initial).step x t q (u,a) * f u) =
+      ∑' ss, registryPrefixLaw child x hs ss * (if a = none then f (r,ss) else 0) := by
+    change (∑' ss, registryPrefixLaw child x hs ss *
+      ∑' u, (concurrentProtocol child admit initial).step x (r,ss) q (u,a) * f u) = _
+    apply registryPrefixLaw_expectation_congr
+    intro ss hshape
+    rw [hstep ss hshape]
+    change (∑' u : ConcurrentState child R,
+      Law.dirac ((r,ss),(none : ConcurrentAnswer A)) (u,a) * f u) = _
+    rw [dirac_response_expectation]
+    by_cases he : a = none <;> simp [he]
+  rw [hr]
+  by_cases he : a = none <;> simp [he,replayExpectation]
+
 /-- A response-conditioned transition acts on the independent registry
     exactly as public replay does. Invalid routing contributes zero. -/
 theorem concurrentReplayStep_expectation (child : I → Protocol X Q A)
@@ -343,28 +375,10 @@ theorem concurrentReplayStep_expectation (child : I → Protocol X Q A)
   | inl i =>
     cases he : admit r i with
     | none =>
-      cases a with
-      | none =>
-        simp only [concurrentReplayStep,he,replayExpectation]
-        apply tsum_congr
-        intro ss
-        rw [show (concurrentProtocol child admit initial).step x (r,ss) (.inl i) =
-          Law.dirac ((r,ss),none) by simp [concurrentProtocol,concurrentStep,he]]
-        change _ = registryPrefixLaw child x hs ss *
-          (∑' u : ConcurrentState child R, Law.dirac ((r,ss),(none : ConcurrentAnswer A)) (u,none) * f u)
-        rw [dirac_response_expectation]
-        simp
-      | some a =>
-        simp only [concurrentReplayStep,he,replayExpectation]
-        symm
-        apply tsum_eq_zero_iff.mpr
-        intro ss
-        rw [show (concurrentProtocol child admit initial).step x (r,ss) (.inl i) =
-          Law.dirac ((r,ss),none) by simp [concurrentProtocol,concurrentStep,he]]
-        change registryPrefixLaw child x hs ss *
-          (∑' u : ConcurrentState child R, Law.dirac ((r,ss),(none : ConcurrentAnswer A)) (u,some a) * f u) = 0
-        rw [dirac_response_expectation]
-        simp
+      apply rejectedStep_expectation
+      · cases a <;> simp [concurrentReplayStep,he]
+      · intro ss _
+        simp [concurrentProtocol,concurrentStep,he]
     | some next =>
       have step (ss : List ((j : I) × (child j).State)) :
           (concurrentProtocol child admit initial).step x (r,ss) (.inl i) =
@@ -405,25 +419,13 @@ theorem concurrentReplayStep_expectation (child : I → Protocol X Q A)
     obtain ⟨k,q⟩ := kq
     cases hk : hs[k]? with
     | none =>
-      have hr :
-          replayExpectation child x (some (r,hs)) (fun t =>
-            ∑' u, (concurrentProtocol child admit initial).step x t (.inr (k,q)) (u,a) * f u) =
-          ∑' ss, registryPrefixLaw child x hs ss *
-            (if a = none then f (r,ss) else 0) := by
-        change (∑' ss, registryPrefixLaw child x hs ss *
-          ∑' u, (concurrentProtocol child admit initial).step x (r,ss) (.inr (k,q)) (u,a) * f u) = _
-        apply registryPrefixLaw_expectation_congr
-        intro ss hshape
+      apply rejectedStep_expectation
+      · cases a <;> simp [concurrentReplayStep,hk]
+      · intro ss hshape
         have hvalid := registry_handle_of_shape child ss hs hshape k
         have hnone : ss[k]? = none := by
           cases he : ss[k]? <;> simp_all
-        rw [show (concurrentProtocol child admit initial).step x (r,ss) (.inr (k,q)) =
-          Law.dirac ((r,ss),none) by simp [concurrentProtocol,concurrentStep,hnone]]
-        change (∑' u : ConcurrentState child R, Law.dirac ((r,ss),(none : ConcurrentAnswer A)) (u,a) * f u) = _
-        rw [dirac_response_expectation]
-        by_cases he : a = none <;> simp [he]
-      rw [hr]
-      cases a <;> simp [concurrentReplayStep,hk,replayExpectation]
+        simp [concurrentProtocol,concurrentStep,hnone]
     | some entry =>
       obtain ⟨i,h⟩ := entry
       have hr :
