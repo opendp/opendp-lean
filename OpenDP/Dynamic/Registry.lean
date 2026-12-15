@@ -224,11 +224,13 @@ inductive MetricKey where
   | l1 (q : NumericDType)
   | l2 (q : NumericDType)
   | lInf (q : NumericDType) (monotonic : Bool)
-  | l01Inf (q : NumericDType)
-  | l02Inf (q : NumericDType)
+  | l0pInf (q : NumericDType) (squared : Bool)
   | discrete
   | host
   deriving DecidableEq
+
+@[match_pattern] abbrev MetricKey.l01Inf (q : NumericDType) := MetricKey.l0pInf q false
+@[match_pattern] abbrev MetricKey.l02Inf (q : NumericDType) := MetricKey.l0pInf q true
 
 structure SpaceKey where
   domain : DomainKey
@@ -448,10 +450,9 @@ abbrev MetricKey.spec : MetricKey → MetricSpec
       (match q with | .nat => 17 | .f64 => 5 | .f32 => 18 | _ => q.integerSelectorBase + 2) .unit
   | .lInf q b => registerMetric (LInfDistance q.code.denote) q.code rfl
       ((match q with | .nat => 11 | .f64 => 13 | .f32 => 40 | _ => 42 + 2 * ((q.integerSelectorBase - 19) / 3)) + if b then 1 else 0) ⟨b⟩
-  | .l01Inf q => registerMetric (L01InfDistance (AbsoluteDistance q.code.denote))
-      (.partition q.code) rfl q.partitionSelectorBase ⟨.unit⟩
-  | .l02Inf q => registerMetric (L02InfDistance (AbsoluteDistance q.code.denote))
-      (.partition q.code) rfl (q.partitionSelectorBase+1) ⟨.unit⟩
+  | .l0pInf q squared => registerMetric
+      (L0PInfDistance (if squared then 2 else 1) (AbsoluteDistance q.code.denote))
+      (.partition q.code) rfl (q.partitionSelectorBase + if squared then 1 else 0) ⟨.unit⟩
   | .discrete => registerMetric DiscreteDistance .bool rfl 6 .unit
 
 /-- The finite registry is the source for selector decoding and ABI metadata. -/
@@ -469,7 +470,7 @@ def MetricKey.ofSelector (n : UInt8) : Option MetricKey :=
   metricSelectors[n.toNat]!
 
 def MetricKey.upperExclusive : MetricKey → Option Nat
-  | .absolute q | .l1 q | .l2 q | .lInf q _ | .l01Inf q | .l02Inf q => q.upperExclusive
+  | .absolute q | .l1 q | .l2 q | .lInf q _ | .l0pInf q _ => q.upperExclusive
   | _ => none
 
 abbrev SpaceKey.D (k : SpaceKey) : Type := k.domain.spec.D

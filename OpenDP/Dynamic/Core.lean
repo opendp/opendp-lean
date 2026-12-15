@@ -151,13 +151,11 @@ def SpaceKey.compatibleDecidable (k : SpaceKey) (d : k.D) (m : k.M) :
     first
     | exact isTrue True.intro
     | exact isFalse (fun h => h)
-    | exact isTrue (show 0 < (1 : Nat) from by decide)
-    | exact isTrue (show 0 < (2 : Nat) from by decide)
     | change Decidable (_ = false)
       infer_instance
-    | change Decidable (0 < (1 : Nat) ∧ _ = false)
+    | change Decidable (0 < (_ : Nat))
       infer_instance
-    | change Decidable (0 < (2 : Nat) ∧ _ = false)
+    | change Decidable (0 < (_ : Nat) ∧ _ = false)
       infer_instance
 
 @[no_expose] def checkedSpace (k : SpaceKey) (d : k.D) (m : k.M) : Option PackedSpace :=
