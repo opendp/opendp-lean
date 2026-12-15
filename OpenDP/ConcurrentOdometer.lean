@@ -766,22 +766,22 @@ theorem concurrentProtocol_accountingRefinement (child : I → Protocol X Q A)
     cases hc : concrete r i with
     | none =>
       have ha : admit (project r) i = none := by simpa [hc] using h.symm
-      simp only [concurrentProtocol,hc,erase,ha]
+      simp only [concurrentProtocol,concurrentStep,hc,erase,ha]
       exact Law.dirac_push _ _
     | some next =>
       have ha : admit (project r) i = some (project next) := by
         simpa [hc] using h.symm
-      simp only [concurrentProtocol,hc,erase,ha]
+      simp only [concurrentProtocol,concurrentStep,hc,erase,ha]
       exact Law.push_comp _ _ _
   | inr kq =>
     obtain ⟨k,q⟩ := kq
     cases h : cs[k]? with
     | none =>
-      simp only [concurrentProtocol,erase,h]
+      simp only [concurrentProtocol,concurrentStep,erase,h]
       exact Law.dirac_push _ _
     | some entry =>
       obtain ⟨i,t⟩ := entry
-      simp only [concurrentProtocol,erase,h]
+      simp only [concurrentProtocol,concurrentStep,erase,h]
       exact Law.push_comp _ _ _
 
 /-- The actual odometer charges and prepends a map in one transition.

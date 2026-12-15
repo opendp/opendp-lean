@@ -596,13 +596,13 @@ theorem concurrentStartObservedChild_law
   | none =>
     unfold startObservedChild
     rw [show (concurrentProtocol child admit initial).step x s (.inl i) =
-      Law.dirac (s,none) by simp [concurrentProtocol,h],Law.dirac_bind]
+      Law.dirac (s,none) by simp [concurrentProtocol,concurrentStep,h],Law.dirac_bind]
   | some next =>
     unfold startObservedChild
     rw [show (concurrentProtocol child admit initial).step x s (.inl i) =
       ((child i).init x).push (fun t =>
         ((next,s.2 ++ [⟨i,t⟩]),some (.inl s.2.length))) by
-      simp [concurrentProtocol,h],Law.push_bind]
+      simp [concurrentProtocol,concurrentStep,h],Law.push_bind]
     change ((child i).init x).bind _ =
       ((child i).init x).push (fun t =>
         ((next,s.2 ++ [⟨i,t⟩]),(status i t).map fun _ => some s.2.length))
@@ -628,7 +628,7 @@ theorem concurrentStartObservedChild_law
     have hstep : (concurrentProtocol child admit initial).step x
         (next,registry) (.inr (s.2.length,none)) =
         Law.dirac ((next,registry),some (.inr (status i t))) := by
-      simp [concurrentProtocol,hget,hstatus,Law.dirac_push,hset]
+      simp [concurrentProtocol,concurrentStep,hget,hstatus,Law.dirac_push,hset]
     rw [hstep,Law.dirac_push]
     cases status i t <;> rfl
 

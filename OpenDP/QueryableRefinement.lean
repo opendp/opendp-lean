@@ -300,17 +300,8 @@ def concurrentSamplerStep (child : I → Protocol X Q A)
     (admit : R → I → Option R) (x : X)
     (s : ConcurrentState child R) (query : ConcurrentQuery I Q) :
     Compact.Sampler (ConcurrentState child R × ConcurrentAnswer A) :=
-  match query with
-  | .inl i =>
-    match (reserveBudgetStep admit (some s.1) i).2 with
-    | none => Compact.Sampler.pure (s,none)
-    | some next => (init i x).map fun t =>
-        ((next,s.2 ++ [⟨i,t⟩]),some (.inl s.2.length))
-  | .inr (k,q) =>
-    match s.2[k]? with
-    | none => Compact.Sampler.pure (s,none)
-    | some ⟨i,t⟩ => (step i x t q).map fun (u,a) =>
-        ((s.1,s.2.set k ⟨i,u⟩),some (.inr a))
+  concurrentStep (F := Compact.Sampler) child (fun a => Compact.Sampler.pure a)
+    (fun p f => Compact.Sampler.map f p) init step admit x s query
 
 private theorem samplerPureLaw (a : A) : (Compact.Sampler.pure a).law = Law.dirac a := by
   classical
@@ -375,17 +366,17 @@ theorem concurrentSamplerStep_law (child : I → Protocol X Q A)
   | inl i =>
     cases h : admit s.1 i with
     | none =>
-      simp [concurrentSamplerStep,reserveBudgetStep,concurrentProtocol,h,samplerPureLaw]
+      simp [concurrentSamplerStep,concurrentProtocol,concurrentStep,h,samplerPureLaw]
     | some next =>
-      simp [concurrentSamplerStep,reserveBudgetStep,concurrentProtocol,h,
+      simp [concurrentSamplerStep,concurrentProtocol,concurrentStep,h,
         Compact.Sampler.map_law_push,hi]
   | inr kq =>
     obtain ⟨k,q⟩ := kq
     cases h : s.2[k]? with
-    | none => simp [concurrentSamplerStep,concurrentProtocol,h,samplerPureLaw]
+    | none => simp [concurrentSamplerStep,concurrentProtocol,concurrentStep,h,samplerPureLaw]
     | some entry =>
       obtain ⟨i,t⟩ := entry
-      simp [concurrentSamplerStep,concurrentProtocol,h,Compact.Sampler.map_law_push,hs]
+      simp [concurrentSamplerStep,concurrentProtocol,concurrentStep,h,Compact.Sampler.map_law_push,hs]
 
 /-- Finite adaptive transcripts have the proved concurrent protocol law,
     conditional on faithful execution of the private child operations. -/
