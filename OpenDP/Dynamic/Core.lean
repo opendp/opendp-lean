@@ -395,8 +395,32 @@ structure PackedMeasurement where
     let f : p.input.Trans q.input := h ▸ p.value
     q.input.checkDescriptors f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric
     return ⟨p.input,f.thenMeasurementUnchecked q.value
-      (fun r k h c => do let x ← EIO.ofExcept r; k x h c),q.interactive⟩
+      (fun r k h c => match r with
+         | .ok x => k x h c
+         | .error e => throw e),q.interactive⟩
   else .error (p.output.mismatch q.input)
+
+/-- Preprocessing a verified measurement at the dynamic boundary agrees
+    exactly with lowering its verified typed composition. The sampler is
+    unchanged; this equality includes the native release computation. -/
+theorem packTransformation_thenMeasurement (i k : SpaceKey) (out : Code)
+    (f : i.VerifiedTrans k) (g : k.VerifiedMeas out.denote)
+    (hD : k.domain ≠ .host) (hM : k.metric ≠ .host)
+    (result : PackedMeasurement)
+    (h : (packTransformation i k f).thenMeasurement (packMeasurement k out g) = .ok result) :
+    ∃ hd : f.outputDomain = g.inputDomain, ∃ hm : f.outputMetric = g.inputMetric,
+      result = packMeasurement i out (thenMeasurementCompatible f g hd hm) := by
+  have hc : k.checkDescriptors f.outputDomain g.inputDomain f.outputMetric g.inputMetric = .ok () := by
+    cases he : k.checkDescriptors f.outputDomain g.inputDomain f.outputMetric g.inputMetric with
+    | error e =>
+      simp [Packed.thenMeasurement,packTransformation,packMeasurement,he] at h
+    | ok u => cases u; rfl
+  obtain ⟨hd,hm⟩ := k.checkDescriptors_sound hD hM _ _ _ _ hc
+  refine ⟨hd,hm,?_⟩
+  have he : (packTransformation i k f).thenMeasurement (packMeasurement k out g) =
+      .ok (packMeasurement i out (thenMeasurementCompatible f g hd hm)) := by
+    simp only [Packed.thenMeasurement,packTransformation,packMeasurement,dite_eq_left rfl,hc]; rfl
+  exact Except.ok.inj (h.symm.trans he)
 
 @[no_expose] def PackedMeasurement.pair (p q : PackedMeasurement) : Except Error PackedMeasurement :=
   if h : p.input = q.input then do
