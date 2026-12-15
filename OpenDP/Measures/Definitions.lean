@@ -162,4 +162,20 @@ def PrivacyGuarantee.pureDP (eps : Numerics.Binary64) : PrivacyGuarantee :=
 def PrivacyGuarantee.zCDP (rho : Rat) : PrivacyGuarantee :=
   .symmetric (DirectionalGuarantee.zCDP rho)
 
+/-- Exact directional DP as a likelihood-ratio bound on probability
+    laws; the factor is public. -/
+def PureRatioBound (c : ℝ≥0∞) (p q : Law A) : Prop :=
+  ∀ a, p a ≤ c*q a
+
+/-- A family of directional Rényi-power bounds, all on the same pair
+    of laws. A symmetric certificate includes both directions. -/
+def IndexedRenyiBound (order : J → ℝ) (reverse : J → Bool)
+    (bound : J → ℝ≥0∞) (p q : Law A) : Prop :=
+  ∀ j, (∑' a, (if reverse j then q a else p a)^(order j) *
+    (if reverse j then p a else q a)^(1-order j)) ≤ bound j
+
+/-- Ordinary approximate DP in exact rational accounting coordinates. -/
+def ApproxDPBound (e d : Rat) (p q : Law A) : Prop :=
+  ∀ event, p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*q.mass event+slack d
+
 end OpenDP

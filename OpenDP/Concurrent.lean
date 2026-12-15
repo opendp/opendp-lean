@@ -10,11 +10,6 @@ namespace OpenDP
 
 set_option warningAsError true
 
-/-- A request either starts a new mechanism or addresses a previously
-    allocated public handle. Rejection is represented by none. -/
-abbrev ConcurrentQuery (I Q : Type) := I ⊕ (Nat × Q)
-abbrev ConcurrentAnswer (A : Type) := Option (Nat ⊕ A)
-
 /-- The registry is heterogeneous in the hidden state of each mechanism.
     Handles are stable indices in append order. -/
 abbrev ConcurrentState (child : I → Protocol X Q A) (R : Type) :=

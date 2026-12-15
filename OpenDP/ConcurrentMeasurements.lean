@@ -13,12 +13,6 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
-/-- Both ordered privacy guarantees have mechanism-level witnesses. The
-    directional witnesses need not be the same pair of protocols. -/
-def Protocol.StrongApproxDP (p : Protocol X Q A) (x y : X) (b : Rat × Rat) : Prop :=
-  p.StrongMixture x y b.2 (PureRatioBound (ENNReal.ofReal (Real.exp (b.1 : ℝ)))) ∧
-  p.StrongMixture y x b.2 (PureRatioBound (ENNReal.ofReal (Real.exp (b.1 : ℝ))))
-
 theorem Protocol.StrongApproxDP.weakenEpsilon (p : Protocol X Q A) (x y : X)
     (b : Rat × Rat) (e : Rat) (h : p.StrongApproxDP x y b) (he : b.1 ≤ e) :
     p.StrongApproxDP x y (e,b.2) := by
@@ -115,12 +109,6 @@ noncomputable def makeConcurrentApproxDPPrivacyFilter (domain : D) (metric : K)
   · simp [approxDPBudgetMap,hd] at hg
 
 end
-
-/-- A common good protocol at all real Rényi orders, separately for
-    each direction. This is the strong approximate-zCDP contract. -/
-def Protocol.StrongApproxZCDP (p : Protocol X Q A) (x y : X) (b : Rat × Rat) : Prop :=
-  p.StrongMixture x y b.2 (ZCDP.Holds b.1) ∧
-  p.StrongMixture y x b.2 (ZCDP.Holds b.1)
 
 theorem Protocol.StrongApproxZCDP.transcriptPrivate (p : Protocol X Q A) (x y : X)
     (b : Rat × Rat) (he : 0 ≤ b.1) (h : p.StrongApproxZCDP x y b) :

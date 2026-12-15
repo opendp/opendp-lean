@@ -3,6 +3,8 @@ module
 public import OpenDP.ConcurrentDP
 public import OpenDP.Accounting.Replay
 
+public import OpenDP.Odometer.Definitions
+
 @[expose] public section
 
 open scoped ENNReal
@@ -12,14 +14,6 @@ namespace OpenDP
 open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
-
-/-- Only child creation incurs a cost. Retain the creation sequence in
-    reverse chronological order, as required by the existing budget replay. -/
-def concurrentSpawnHistory :
-    History (ConcurrentQuery I Q) (ConcurrentAnswer A) → History I (Option Unit)
-  | [] => []
-  | (.inl i,_)::h => (i,some ())::concurrentSpawnHistory h
-  | (.inr _,_)::h => concurrentSpawnHistory h
 
 /-- On an admitted step, changing the parent budget leaves the routing
     and local histories exactly as in the uncapped execution. -/
@@ -332,13 +326,6 @@ theorem concurrentSpawnHistory_product (f : I → ℝ≥0∞)
     (concurrentSpawnHistory_ids h hs hu)
   simpa only [List.map_reverse,List.prod_reverse,List.map_map,Function.comp_def] using he
 
-/-- The declared cost factor is charged once per spawn, not per
-    subsequent query. Repeated occurrences of the same identity are
-    distinct independent children. -/
-noncomputable def concurrentRealizedFactor (cost : I → ℝ≥0∞)
-    (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) : ℝ≥0∞ :=
-  ((concurrentSpawnHistory h).map fun e => cost e.1).prod
-
 /-- Exact directional Rényi odometer inequality for arbitrary
     interleavings of capped interactive children. The inverse moment
     cost is paid once at creation. The number of children need not
@@ -350,9 +337,10 @@ theorem concurrent_odometer_weightedRenyi (child : I → Protocol X Q A) (x y : 
       (child i).view x analyst n out^alpha *
       (child i).view y analyst n out^(1-alpha)) ≤ cost i)
     (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
-    (∑' out, concurrentRealizedFactor weight out *
-      ((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view x analyst n out^alpha *
-        (concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view y analyst n out^(1-alpha))) ≤ 1 := by
+    Odometer.WeightedRenyiHolds
+      ((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view x analyst n)
+      ((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view y analyst n)
+      alpha (concurrentRealizedFactor weight) := by
   exact concurrent_weightedRenyi_of_charge child x y alpha ha cost weight (fun _ => 1)
     (fun (_ : Unit) (_ : I) => some ()) () (fun _ => True) trivial (fun _ _ => le_rfl)
     (fun _ i _ _ _ => ⟨trivial,by simpa only [mul_one] using hw i⟩)
@@ -369,20 +357,15 @@ theorem concurrent_odometer_pureDP (child : I → Protocol X Q A) (x y : X)
       ((child i).view x analyst n) ((child i).view y analyst n))
     (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat)
     (out : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) :
-    (concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view x analyst n out ≤
-      concurrentRealizedFactor cost out *
-      (concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view y analyst n out := by
+    Odometer.PointwiseHolds
+      ((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view x analyst n)
+      ((concurrentProtocol child (fun (_ : Unit) (_ : I) => some ()) ()).view y analyst n)
+      (concurrentRealizedFactor cost) out := by
   apply concurrent_view_ratio child x y cost (fun (_ : Unit) (_ : I) => some ()) ()
     (fun i _ => hcost i) analyst n out (concurrentRealizedFactor cost out)
   intro r hs hr
   cases r
   exact (concurrentSpawnHistory_product cost out hs hr).ge
-
-/-- Scalar reporting is the same sum of creation costs as before,
-    with no cost incurred by a routed query. -/
-def concurrentTranscriptCost (cost : I → Rat)
-    (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) : Rat :=
-  ((concurrentSpawnHistory h).map fun e => cost e.1).sum
 
 theorem concurrentRealizedFactor_exp (cost : I → Rat) (scale : ℝ)
     (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) :
@@ -418,7 +401,7 @@ theorem concurrent_odometer_weightedCost (child : I → Protocol X Q A) (x y : X
   have h := concurrent_odometer_weightedRenyi child x y alpha ha
     (fun i => ENNReal.ofReal (Real.exp (scale*(cost i : ℝ))))
     (fun i => ENNReal.ofReal (Real.exp (-scale*(cost i : ℝ)))) hw hcost analyst n
-  simpa only [concurrentRealizedFactor_exp] using h
+  simpa only [Odometer.WeightedRenyiHolds, concurrentRealizedFactor_exp] using h
 
 /-- Native scalar admission rejects missing certificates and full-slack
     certificates without executing the child. Only potentially usable

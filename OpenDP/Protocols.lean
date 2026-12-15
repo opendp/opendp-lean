@@ -2,6 +2,8 @@ module
 
 public import OpenDP.Measures
 
+public import OpenDP.Protocols.Definitions
+
 @[expose] public section
 
 open scoped ENNReal
@@ -11,14 +13,6 @@ set_option warningAsError true
 namespace OpenDP
 
 open Compact (Sampler)
-
-/-- A mathematical distribution, not necessarily the law of an executable sampler. -/
-noncomputable def Law.dirac (a : A) : Law A := by
-  classical
-  exact fun b => if b = a then 1 else 0
-
-noncomputable def Law.bind (p : Law A) (f : A → Law B) : Law B :=
-  fun b => ∑' a, p a * f a b
 
 theorem Law.dirac_probability (a : A) : (Law.dirac a).IsProbability := by
   classical
@@ -272,31 +266,6 @@ theorem Law.HockeyStickLE.bind (p q : Law A) (u v : Law C)
       tsum_le_tsum hstep₂
     _ = _ := by simp only [Law.product]; rw [tsum_prod',tsum_comm]
 
-abbrev History (Q : Type u) (A : Type) := List (Q × A)
-
-/-- The latest query and answer are at the head of the history.
-    Returning none terminates the interaction. -/
-abbrev Analyst (Q : Type u) (A : Type) := History Q A → Option Q
-
-/-- A hidden-state interactive mechanism. The private input is fixed across
-    initialization and all transitions. Only queries and replies are visible.
-    Mathematical witnesses need not be executable. -/
-structure Protocol (X : Type) (Q : Type u) (A : Type) where
-  State : Type
-  init : X → Law State
-  step : X → State → Q → Law (State × A)
-  init_probability : ∀ x, (init x).IsProbability
-  step_probability : ∀ x s q, (step x s q).IsProbability
-
-noncomputable def Protocol.run (p : Protocol X Q A) (x : X)
-    (analyst : Analyst Q A) : Nat → p.State → History Q A → Law (History Q A)
-  | 0, _, history => Law.dirac history
-  | n+1, s, history =>
-    match analyst history with
-    | none => Law.dirac history
-    | some q => (p.step x s q).bind fun (next,a) =>
-      p.run x analyst n next ((q,a)::history)
-
 theorem Protocol.run_probability (p : Protocol X Q A) (x : X)
     (analyst : Analyst Q A) (n : Nat) (s : p.State) (history : History Q A) :
     (p.run x analyst n s history).IsProbability := by
@@ -310,10 +279,6 @@ theorem Protocol.run_probability (p : Protocol X Q A) (x : X)
       apply Law.bind_probability _ _ (p.step_probability x s q)
       rintro ⟨next,a⟩
       exact ih next ((q,a)::history)
-
-noncomputable def Protocol.view (p : Protocol X Q A) (x : X)
-    (analyst : Analyst Q A) (n : Nat) : Law (History Q A) :=
-  (p.init x).bind fun s => p.run x analyst n s []
 
 theorem Protocol.view_probability (p : Protocol X Q A) (x : X)
     (analyst : Analyst Q A) (n : Nat) :
@@ -642,22 +607,6 @@ theorem Protocol.view_at_prefix (p : Protocol X Q A) (x : X)
     p.view x analyst n h = p.prefixWeight x h := by
   change p.prefixRun x analyst n [] h = _
   rw [p.prefixRun_leaf,ite_eq_left he]
-
-/-- Ordinary finite-transcript privacy for every deterministic adaptive
-    analyst. This does not assert common mechanism-level mixture witnesses. -/
-def Protocol.TranscriptPrivate (p : Protocol X Q A) (x y : X)
-    (g : PrivacyGuarantee) : Prop :=
-  ∀ analyst n, g.Holds (p.view x analyst n) (p.view y analyst n)
-
-/-- A common good protocol dominates the declared good fraction of every
-    view. The witness is fixed before the analyst and horizon are chosen. -/
-def Protocol.StrongMixture (p : Protocol X Q A) (x y : X) (delta : Rat)
-    (core : Law (History Q A) → Law (History Q A) → Prop) : Prop :=
-  0 ≤ delta ∧ delta < 1 ∧
-    ∃ v : Protocol Bool Q A, ∀ analyst n,
-      (∀ h, (1-slack delta)*v.view false analyst n h ≤ p.view x analyst n h) ∧
-      (∀ h, (1-slack delta)*v.view true analyst n h ≤ p.view y analyst n h) ∧
-      core (v.view false analyst n) (v.view true analyst n)
 
 /-- A common good protocol yields an ordinary mixture for every view. -/
 theorem Protocol.StrongMixture.view (p : Protocol X Q A) (x y : X) (delta : Rat)

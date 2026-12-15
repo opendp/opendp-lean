@@ -43,13 +43,6 @@ theorem Protocol.StrongMixture.weakenSlack {Q : Type} (p : Protocol X Q A) (x y 
   exact ⟨fun out => (mul_le_mul' hw le_rfl).trans (hx out),
     fun out => (mul_le_mul' hw le_rfl).trans (hy out),hc⟩
 
-/-- A family of directional Rényi-power bounds, all on the same pair
-    of laws. A symmetric certificate includes both directions. -/
-def IndexedRenyiBound (order : J → ℝ) (reverse : J → Bool)
-    (bound : J → ℝ≥0∞) (p q : Law A) : Prop :=
-  ∀ j, (∑' a, (if reverse j then q a else p a)^(order j) *
-    (if reverse j then p a else q a)^(1-order j)) ≤ bound j
-
 /-- A common moment predicate for the public finite grid. -/
 def GridRenyiBound (orders : Array Numerics.Binary64)
     (cost : Fin orders.size → ℝ) (p q : Law A) : Prop :=

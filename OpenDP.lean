@@ -1,5 +1,6 @@
 module
 
+public import OpenDP.PrivacyDefinitions
 public import OpenDP.Transformations
 public import OpenDP.Measurements
 public import OpenDP.Measurements.Laplace
