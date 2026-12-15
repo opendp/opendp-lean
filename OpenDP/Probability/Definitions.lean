@@ -42,4 +42,23 @@ noncomputable def Law.dirac (a : A) : Law A := by
 noncomputable def Law.bind (p : Law A) (f : A → Law B) : Law B :=
   fun b => ∑' a, p a * f a b
 
+/-- Approximate Rényi bounds use a common-weight mixture decomposition.
+    The same pair of good laws witnesses the entire Rényi curve, and the
+    bad laws may overlap the support of the good laws. At delta zero the
+    original laws are used, and at delta one the bound is vacuous. -/
+def WithMixture (delta : Rat) (p q : Law A) (holds : Law A → Law A → Prop) : Prop :=
+  0 ≤ delta ∧ delta ≤ 1 ∧
+    (if delta = 0 then holds p q
+     else if delta = 1 then True
+     else ∃ (pg qg pb qb : Law A),
+       pg.IsProbability ∧ qg.IsProbability ∧ pb.IsProbability ∧ qb.IsProbability ∧
+       p = Law.mixture delta pg pb ∧ q = Law.mixture delta qg qb ∧ holds pg qg)
+
+/-- A dominating pair bounds the original hockey-stick curve at every
+    finite likelihood-ratio threshold, including thresholds below one.
+    This is the comparison needed for pessimistic PLD composition. -/
+def Law.HockeyStickLE (p q : Law A) (u v : Law B) : Prop :=
+  ∀ c : ℝ≥0∞, c ≠ ∞ →
+    (∑' x, (p x-c*q x)) ≤ ∑' y, (u y-c*v y)
+
 end OpenDP
