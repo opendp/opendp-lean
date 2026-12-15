@@ -72,6 +72,7 @@ fn integer_float_sensitivity() -> Fallible<()> {
     assert!(g.map(&-1.).is_err());
     let identity = make_identity(g.input_space()?.0, metric)?;
     assert!(identity.check(&1.5, &2.)?);
+    assert!(identity.check(&1.75, &1.)?); // Integer adjacency uses the floor.
     assert!(!identity.check(&2., &1.5)?);
     Ok(())
 }
@@ -204,6 +205,8 @@ fn typed_thresholded_map() -> Fallible<()> {
     assert_eq!(identity.invoke(&data)?, data);
     assert_eq!(identity.map(&(2, 3.5, 2.))?, (2, 3.5, 2.));
     assert!(!identity.check(&(2, 3.5, 2.), &(2, 4., 1.))?);
+    assert!(identity.check(&(2, 3.5, 2.), &(2, f64::INFINITY, 2.))?);
+    assert!(identity.map(&(2, 3.5, f64::NAN)).is_err());
     let zero = then_laplace_threshold(0., 3_i8).fix(domain.clone(), metric)?;
     assert_eq!(zero.input_space()?, (domain.clone(), metric));
     assert_eq!(zero.invoke(&data)?, BTreeMap::from([(1, 4)]));

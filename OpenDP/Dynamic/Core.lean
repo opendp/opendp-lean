@@ -251,6 +251,19 @@ def Value.read (v : Value) (c : Code) : Except Error c.denote :=
   | some x => .ok x
   | none => .error .type
 
+/-- Successful decoding identifies the complete tagged value, not just its ABI tag. -/
+theorem Value.read_sound (v : Value) (c : Code) (x : c.denote)
+    (h : v.read c = .ok x) : v = .mk c x := by
+  cases v with
+  | mk k y =>
+    by_cases hk : k = c
+    · subst k
+      have he : y = x := by simpa [Value.read, Value.as] using h
+      subst x
+      rfl
+    · simp [Value.read, Value.as, hk] at h
+  | _ => simp [Value.read, Value.as] at h
+
 def Value.pair (a b : Value) : Value :=
   match a,b with
   | .mk ca x,.mk cb y => .mk (.pair ca cb) (x,y)
@@ -452,11 +465,28 @@ theorem packTransformation_chain (i k o : SpaceKey)
     simp only [Packed.chain,packTransformation,dite_eq_left rfl,hc]; rfl
   exact Except.ok.inj (h.symm.trans he)
 
-def PackedSpace.readMember (s : PackedSpace) (v : Value) : Except Error (Domain.Carrier s.kind.D) := do
-  let raw ← v.read s.kind.code
-  let x := cast s.kind.carrier_eq.symm raw
-  if !s.kind.accepts s.domain x then throw .failedFunction
-  return x
+def PackedSpace.readMember (s : PackedSpace) (v : Value) : Except Error (Domain.Carrier s.kind.D) :=
+  match v.read s.kind.code with
+  | .error e => .error e
+  | .ok raw =>
+    let x := cast s.kind.carrier_eq.symm raw
+    if s.kind.accepts s.domain x then .ok x else .error .failedFunction
+
+/-- The actual boundary check establishes typed membership and the input representation. -/
+theorem PackedSpace.readMember_sound (s : PackedSpace) (v : Value)
+    (x : Domain.Carrier s.kind.D) (h : s.readMember v = .ok x) :
+    (∃ raw : s.kind.code.denote, v = .mk s.kind.code raw ∧
+      x = cast s.kind.carrier_eq.symm raw) ∧ Domain.member s.domain x := by
+  cases hr : v.read s.kind.code with
+  | error e => simp [PackedSpace.readMember, hr] at h
+  | ok raw =>
+    cases ha : s.kind.accepts s.domain (cast s.kind.carrier_eq.symm raw) with
+    | false => simp [PackedSpace.readMember, hr, ha] at h
+    | true =>
+      have hx : cast s.kind.carrier_eq.symm raw = x := by
+        simpa [PackedSpace.readMember, hr, ha] using h
+      exact ⟨⟨raw, Value.read_sound v _ raw hr, hx.symm⟩,
+        hx ▸ s.kind.accepts_sound s.domain _ ha⟩
 
 /-- Encoding a member of the typed domain cannot introduce a native input
     rejection. The membership decision is the one used by the proof. -/
@@ -470,9 +500,10 @@ theorem PackedSpace.readMember_encoded (s : PackedSpace) (x : Domain.Carrier s.k
     simp [Value.read,Value.as]
   unfold PackedSpace.readMember
   rw [hr]
-  change (if !s.kind.accepts s.domain
-      (cast s.kind.carrier_eq.symm (cast s.kind.carrier_eq x)) then Except.error Error.failedFunction
-    else Except.ok (cast s.kind.carrier_eq.symm (cast s.kind.carrier_eq x))) = Except.ok x
+  change (if s.kind.accepts s.domain
+      (cast s.kind.carrier_eq.symm (cast s.kind.carrier_eq x)) then
+      Except.ok (cast s.kind.carrier_eq.symm (cast s.kind.carrier_eq x))
+    else Except.error Error.failedFunction) = Except.ok x
   simp [ha]
 
 def Packed.inputSpace (p : Packed) : PackedSpace :=
@@ -481,10 +512,32 @@ def Packed.inputSpace (p : Packed) : PackedSpace :=
 def Packed.outputSpace (p : Packed) : PackedSpace :=
   ⟨p.output,p.value.outputDomain,p.value.outputMetric,p.value.outputCompatible⟩
 
-def Packed.invoke (p : Packed) (v : Value) : Except Error Value := do
-  let x ← p.inputSpace.readMember v
-  let y ← p.value.eval x
-  return .mk p.output.code (cast p.output.carrier_eq y)
+def Packed.invoke (p : Packed) (v : Value) : Except Error Value :=
+  match p.inputSpace.readMember v with
+  | .error e => .error e
+  | .ok x =>
+    match p.value.eval x with
+    | .error e => .error e
+    | .ok y => .ok (.mk p.output.code (cast p.output.carrier_eq y))
+
+/-- A successful invocation of a verified leaf preserves the typed output domain
+    and returns the exact tagged result of its typed evaluation. -/
+theorem packTransformation_invoke_sound (i o : SpaceKey) (t : i.VerifiedTrans o)
+    (v result : Value) (h : (packTransformation i o t).invoke v = .ok result) :
+    ∃ x : Domain.Carrier i.D,
+      (∃ raw : i.code.denote, v = .mk i.code raw ∧ x = cast i.carrier_eq.symm raw) ∧
+      Domain.member t.inputDomain x ∧ Domain.member t.outputDomain (t.eval x) ∧
+      result = .mk o.code (cast o.carrier_eq (t.eval x)) := by
+  cases hr : (packTransformation i o t).inputSpace.readMember v with
+  | error e => simp [Packed.invoke, hr] at h
+  | ok x =>
+    obtain ⟨hrep, hm⟩ := PackedSpace.readMember_sound _ _ _ hr
+    have he : Value.mk o.code (cast o.carrier_eq (t.eval x)) = result := by
+      rw [Packed.invoke, hr] at h
+      change Except.ok (Value.mk o.code (cast o.carrier_eq (t.eval x))) =
+        Except.ok result at h
+      exact Except.ok.inj h
+    exact ⟨x, hrep, hm, t.valid x hm, he.symm⟩
 
 /-- A valid, encoded input to a verified transformation produces the
     encoded typed output without an application error. The output remains
@@ -505,9 +558,9 @@ def Value.validScalarDistance (metric : MetricKey) : Value → Bool
   | .mk .nat x => (metric.upperExclusive.map (fun hi => decide (x < hi))).getD true
   | .mk .int x => decide (0 ≤ x) &&
       (metric.upperExclusive.map (fun hi => decide (x.toNat < hi))).getD true
-  | .mk .float x => decide (0 ≤ x)
-  | .mk .float32 x => decide (0 ≤ x)
-  | .mk .radius x => decide (0 ≤ x)
+  | .mk .float x => radiusCovers x x
+  | .mk .float32 x => radiusCovers x x
+  | .mk .radius x => radiusCovers x x
   | _ => true
 
 def Value.validDistance (metric : MetricKey) : Value → Bool
@@ -515,17 +568,110 @@ def Value.validDistance (metric : MetricKey) : Value → Bool
     (Value.mk q x).validScalarDistance metric && (Value.mk q y).validScalarDistance metric
   | v => v.validScalarDistance metric
 
-def Value.readDistance (d : Value) (k : SpaceKey) : Except Error k.distance.denote := do
-  let raw ← d.read k.distance
-  if !d.validDistance k.metric then throw .invalidDistance
-  return raw
+/-- Self-coverage tests precisely the radius precondition in the metric
+    semantics, independently of the coordinate cost. -/
+theorem radiusCovers_self_iff_partitionRadius [ExactRatCast Q] (x : Q) :
+    radiusCovers x x = true ↔ partitionRadius x (fun _ => True) := by
+  cases h : ExactRatCast.toRat? x <;> simp [radiusCovers, partitionRadius, h]
 
-def Packed.map (p : Packed) (d : Value) : Except Error Value := do
-  let raw ← d.readDistance p.input
-  let y ← p.value.map (cast p.input.distance_eq.symm raw)
-  let result : Value := .mk p.output.distance (cast p.output.distance_eq y)
-  if !result.validDistance p.output.metric then throw .numericError
-  return result
+theorem Value.validNatDistance_width (metric : MetricKey) (x hi : Nat)
+    (hw : metric.upperExclusive = some hi)
+    (h : (Value.mk .nat x).validScalarDistance metric = true) : x < hi := by
+  simpa [Value.validScalarDistance, hw] using h
+
+theorem Value.validIntDistance_sound (metric : MetricKey) (x : Int)
+    (h : (Value.mk .int x).validScalarDistance metric = true) :
+    0 ≤ x ∧ ∀ hi, metric.upperExclusive = some hi → x.toNat < hi := by
+  change (decide (0 ≤ x) &&
+    (metric.upperExclusive.map (fun hi => decide (x.toNat < hi))).getD true) = true at h
+  have hh : decide (0 ≤ x) = true ∧
+      (metric.upperExclusive.map (fun hi => decide (x.toNat < hi))).getD true = true := by
+    simpa only [Bool.and_eq_true] using h
+  obtain ⟨hn, hw⟩ := hh
+  refine ⟨of_decide_eq_true hn, ?_⟩
+  intro hi hhi
+  simpa [hhi] using hw
+
+/-- All registered numeric radii satisfy the typed radius precondition;
+    integer interchange additionally enforces the width restriction above. -/
+theorem Value.validNumericDistance_sound (metric : MetricKey) (q : NumericDType)
+    (x : q.code.denote)
+    (h : (Value.mk q.code x).validScalarDistance metric = true) :
+    partitionRadius x (fun _ => True) := by
+  cases q <;> first
+  | exact (radiusCovers_self_iff_partitionRadius x).mp h
+  | change 0 ≤ (x : Rat) ∧ True
+    exact ⟨by positivity, True.intro⟩
+  | have hx := (Value.validIntDistance_sound metric x h).1
+    change 0 ≤ (x : Rat) ∧ True
+    exact ⟨by exact_mod_cast hx, True.intro⟩
+
+theorem Value.validPartitionDistance_sound (metric : MetricKey) (q : NumericDType)
+    (d : Nat × q.code.denote × q.code.denote)
+    (h : (Value.mk (.partition q.code) d).validDistance metric = true) :
+    partitionRadius d.2.1 (fun _ => True) ∧ partitionRadius d.2.2 (fun _ => True) := by
+  rcases d with ⟨n,x,y⟩
+  change ((Value.mk q.code x).validScalarDistance metric &&
+    (Value.mk q.code y).validScalarDistance metric) = true at h
+  have hh : (Value.mk q.code x).validScalarDistance metric = true ∧
+      (Value.mk q.code y).validScalarDistance metric = true := by
+    simpa only [Bool.and_eq_true] using h
+  obtain ⟨hx, hy⟩ := hh
+  exact ⟨Value.validNumericDistance_sound metric q x hx,
+    Value.validNumericDistance_sound metric q y hy⟩
+
+def Value.readDistance (d : Value) (k : SpaceKey) : Except Error k.distance.denote :=
+  match d.read k.distance with
+  | .error e => .error e
+  | .ok raw =>
+    if d.validDistance k.metric then .ok raw else .error .invalidDistance
+
+/-- Successful distance decoding preserves both the full code and the
+    executable radius/width validation. -/
+theorem Value.readDistance_sound (d : Value) (k : SpaceKey)
+    (raw : k.distance.denote) (h : d.readDistance k = .ok raw) :
+    d = .mk k.distance raw ∧ d.validDistance k.metric = true := by
+  cases hr : d.read k.distance with
+  | error e => simp [Value.readDistance, hr] at h
+  | ok x =>
+    cases hv : d.validDistance k.metric with
+    | false => simp [Value.readDistance, hr, hv] at h
+    | true =>
+      have hx : x = raw := by simpa [Value.readDistance, hr, hv] using h
+      subst raw
+      exact ⟨Value.read_sound d _ x hr, rfl⟩
+
+def Packed.map (p : Packed) (d : Value) : Except Error Value :=
+  match d.readDistance p.input with
+  | .error e => .error e
+  | .ok raw =>
+    match p.value.map (cast p.input.distance_eq.symm raw) with
+    | .error e => .error e
+    | .ok y =>
+      let result := Value.mk p.output.distance (cast p.output.distance_eq y)
+      if result.validDistance p.output.metric then .ok result else .error .numericError
+
+/-- Successful native map evaluation of a verified leaf retains its exact
+    typed map output. An invalid output radius remains an error. -/
+theorem packTransformation_map_sound (i o : SpaceKey) (t : i.VerifiedTrans o)
+    (d result : Value) (h : (packTransformation i o t).map d = .ok result) :
+    ∃ raw : i.distance.denote, d = .mk i.distance raw ∧
+      d.validDistance i.metric = true ∧
+      result = .mk o.distance (cast o.distance_eq (t.map (cast i.distance_eq.symm raw))) ∧
+      result.validDistance o.metric = true := by
+  cases hr : d.readDistance i with
+  | error e => simp [Packed.map, packTransformation, hr] at h
+  | ok raw =>
+    obtain ⟨hd, hv⟩ := Value.readDistance_sound d i raw hr
+    let out := Value.mk o.distance (cast o.distance_eq (t.map (cast i.distance_eq.symm raw)))
+    simp only [Packed.map, packTransformation, hr] at h
+    change (if out.validDistance o.metric then Except.ok out else
+      Except.error Error.numericError) = Except.ok result at h
+    cases ho : out.validDistance o.metric with
+    | false => simp [ho] at h
+    | true =>
+      have he : out = result := by simpa [ho] using h
+      exact ⟨raw, hd, hv, he.symm, he ▸ ho⟩
 
 def Value.scalarDistanceLE (a b : Value) : Option Bool :=
   match a with
@@ -898,13 +1044,44 @@ def PackedSpace.compareDistance (s : PackedSpace) (a b : Value) : Option Bool :=
     let x ← a.as .host
     let y ← b.as .host
     m.le x y
-  else a.distanceLE b
+  else if s.kind.domain = .host then a.distanceLE b
+  else
+    let x ← a.as s.kind.distance
+    let y ← b.as s.kind.distance
+    return (s.kind.spaceInst.covers (cast s.kind.distance_eq.symm x)
+      (cast s.kind.distance_eq.symm y)).val
 
 def PackedSpace.covers (s : PackedSpace) (a b : Metric.Distance s.kind.M) : Bool :=
   if s.kind.metric = .host ∨ s.kind.domain = .host then
     (s.compareDistance (.mk s.kind.distance (cast s.kind.distance_eq a))
       (.mk s.kind.distance (cast s.kind.distance_eq b))).getD false
   else (s.kind.spaceInst.covers a b).val
+
+/-- Built-in runtime coverage is the existing proof-bearing weakening test.
+    No claim is made about the foreign comparator. -/
+theorem PackedSpace.covers_sound (s : PackedSpace)
+    (hd : s.kind.domain ≠ .host) (hm : s.kind.metric ≠ .host)
+    (a b : Metric.Distance s.kind.M) (h : s.covers a b = true)
+    (x y : Domain.Carrier s.kind.D)
+    (hc : MetricSpace.close s.domain s.metric x y a) :
+    MetricSpace.close s.domain s.metric x y b := by
+  have h' : (s.kind.spaceInst.covers a b).val = true := by
+    simpa [PackedSpace.covers, hd, hm] using h
+  exact (s.kind.spaceInst.covers a b).property h' _ _ _ _ hc
+
+/-- Native value comparison for built-ins uses the same typed weakening proof. -/
+theorem PackedSpace.compareDistance_sound (s : PackedSpace)
+    (hd : s.kind.domain ≠ .host) (hm : s.kind.metric ≠ .host)
+    (a b : Value) (u v : s.kind.distance.denote)
+    (ha : a.as s.kind.distance = some u) (hb : b.as s.kind.distance = some v)
+    (h : s.compareDistance a b = some true)
+    (x y : Domain.Carrier s.kind.D)
+    (hc : MetricSpace.close s.domain s.metric x y (cast s.kind.distance_eq.symm u)) :
+    MetricSpace.close s.domain s.metric x y (cast s.kind.distance_eq.symm v) := by
+  have h' : (s.kind.spaceInst.covers (cast s.kind.distance_eq.symm u)
+      (cast s.kind.distance_eq.symm v)).val = true := by
+    simpa [PackedSpace.compareDistance, PackedSpace.hostMetric?, hd, hm, ha, hb] using h
+  exact (s.kind.spaceInst.covers _ _).property h' _ _ _ _ hc
 
 @[no_expose, export odp_lean_user_domain]
 def ffiUserDomain (descriptor : Value) (member : ForeignCallback) : Option PackedDomain := do
@@ -949,11 +1126,74 @@ def ffiUserSpaceNew (d : PackedDomain) (v : Value) : Option PackedSpace := do
 def ffiSpaceUserMetric (s : PackedSpace) : Option Value :=
   s.hostMetric?.map (.mk .hostMetric)
 
-def Packed.check (p : Packed) (dIn dOut : Value) : Except Error UInt64 := do
-  let _ ← dOut.readDistance p.output
-  let actual ← p.map dIn
-  let some ok := p.outputSpace.compareDistance actual dOut | throw .type
-  return if ok then 1 else 0
+def Packed.check (p : Packed) (dIn dOut : Value) : Except Error UInt64 :=
+  match dOut.readDistance p.output with
+  | .error e => .error e
+  | .ok _ =>
+    match p.map dIn with
+    | .error e => .error e
+    | .ok actual =>
+      match p.outputSpace.compareDistance actual dOut with
+      | none => .error .type
+      | some ok => .ok (if ok then 1 else 0)
+
+/-- Successful checks use the actual map output and a decoded target. -/
+private theorem Packed.check_success (p : Packed) (dIn dOut : Value)
+    (h : p.check dIn dOut = .ok 1) :
+    ∃ b : p.output.distance.denote, ∃ actual : Value,
+      dOut.readDistance p.output = .ok b ∧
+      p.map dIn = .ok actual ∧ p.outputSpace.compareDistance actual dOut = some true := by
+  unfold Packed.check at h
+  cases hr : dOut.readDistance p.output with
+  | error e => simp [hr] at h
+  | ok b =>
+    cases ha : p.map dIn with
+    | error e => simp [hr, ha] at h
+    | ok actual =>
+      cases hc : p.outputSpace.compareDistance actual dOut with
+      | none => simp [hr, ha, hc] at h
+      | some ok =>
+        cases ok with
+        | false => simp [hr, ha, hc] at h
+        | true => exact ⟨b,actual,rfl,rfl,hc⟩
+
+/-- A successful native check of a verified transformation certifies stability
+    at the requested output distance, not merely at its computed map. -/
+theorem packTransformation_check_sound (i o : SpaceKey) (t : i.VerifiedTrans o)
+    (hd : o.domain ≠ .host) (hm : o.metric ≠ .host)
+    (dIn dOut : Value) (h : (packTransformation i o t).check dIn dOut = .ok 1) :
+    ∃ a : i.distance.denote, ∃ b : o.distance.denote,
+      dIn = .mk i.distance a ∧ dOut = .mk o.distance b ∧
+      dIn.validDistance i.metric = true ∧ dOut.validDistance o.metric = true ∧
+      ∀ x y : Domain.Carrier i.D, Domain.member t.inputDomain x →
+        Domain.member t.inputDomain y →
+        MetricSpace.close t.inputDomain t.inputMetric x y (cast i.distance_eq.symm a) →
+        MetricSpace.close t.outputDomain t.outputMetric (t.eval x) (t.eval y)
+          (cast o.distance_eq.symm b) := by
+  obtain ⟨b,actual,hr,ha,hc⟩ := Packed.check_success (packTransformation i o t) dIn dOut h
+  let s : PackedSpace := ⟨o,t.outputDomain,t.outputMetric,t.outputCompatible⟩
+  change dOut.readDistance o = .ok b at hr
+  change s.compareDistance actual dOut = some true at hc
+  obtain ⟨a, hin, hv, hout, _⟩ := packTransformation_map_sound i o t dIn actual ha
+  obtain ⟨hb, hw⟩ := Value.readDistance_sound dOut o b hr
+  refine ⟨a,b,hin,hb,hv,hw,?_⟩
+  intro x y hx hy hxy
+  let u := cast o.distance_eq (t.map (cast i.distance_eq.symm a))
+  have h₁ : actual.as s.kind.distance = some u := by
+    change actual.as o.distance = some u
+    rw [hout]
+    simp [Value.as, u]
+  have h₂ : dOut.as s.kind.distance = some b := by
+    change dOut.as o.distance = some b
+    rw [hb]
+    simp [Value.as]
+    rfl
+  have hclose : MetricSpace.close s.domain s.metric (t.eval x) (t.eval y)
+      (cast s.kind.distance_eq.symm u) := by
+    change MetricSpace.close t.outputDomain t.outputMetric (t.eval x) (t.eval y)
+      (cast o.distance_eq.symm u)
+    simpa [u] using t.stable x y _ hx hy hxy
+  exact PackedSpace.compareDistance_sound s hd hm actual dOut u b h₁ h₂ hc _ _ hclose
 
 @[no_expose, export odp_lean_make_extrinsic_transformation]
 def ffiMakeExtrinsicTransformation (input output : PackedSpace)

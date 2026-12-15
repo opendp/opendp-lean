@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Dynamic.Core
+import FloatLib.Floats.Formats.IEEE754.Native.Model.Representation
 
 @[expose] public section
 
@@ -16,8 +17,7 @@ def ffiNat (n : UInt64) : Value := .mk .nat n.toNat
 /-- Signed 64-bit interchange is two's-complement in a UInt64 word.
     The internal carrier remains an unbounded mathematical Int. -/
 def intOfBits (bits : UInt64) : Int :=
-  let n : Int := Int.ofNat bits.toNat
-  if n < 9223372036854775808 then n else n - 18446744073709551616
+  bits.toInt64.toInt
 
 /-- Public flags: bit 0 denotes a lower bound, bit 1 an upper bound. -/
 def publicBounds [LE A] [DecidableRel ((· ≤ ·) : A → A → Prop)]
@@ -179,6 +179,12 @@ def ffiValuePartition (n x y : Value) : Option Value := do
     return .mk (.partition q) (count,a,b)
   | _ => none
 
+/-- Partition packing and projection retain the same three typed coordinates. -/
+theorem ffiValuePartition_roundtrip (q : Code) (n : Nat) (a b : q.denote) :
+    ffiValuePartition (.mk .nat n) (.mk q a) (.mk q b) =
+      some (.mk (.partition q) (n,a,b)) := by
+  simp [ffiValuePartition, Value.as]
+
 @[export odp_lean_value_float32_bits]
 def ffiFloat32Bits (bits : UInt64) : Option Value :=
   if bits > 0xffffffff then none else some (.mk .float32 (Float32.ofBits bits.toUInt32))
@@ -208,6 +214,36 @@ def ffiFloatBits (bits : UInt64) : Value := .mk .float (Float.ofBits bits)
 @[export odp_lean_value_as_float_bits]
 def ffiAsFloatBits (v : Value) : Option UInt64 := do
   return (← v.as .float).toBits
+
+section
+open Float.Model.UnpackedFloat
+
+/-- Binary64 interchange preserves every bit except NaN signs and payloads,
+    which the logical Float carrier identifies with the canonical NaN. -/
+theorem ffiFloatBits_roundtrip (bits : UInt64) :
+    ffiAsFloatBits (ffiFloatBits bits) =
+      some (UInt64.ofBitVec
+        (if unpackExponent (spec := Float.Model.Format.binary64) bits.toBitVec = -1#_ ∧
+            unpackMantissa (spec := Float.Model.Format.binary64) bits.toBitVec ≠ 0#_ then
+          packedNaN Float.Model.Format.binary64
+        else bits.toBitVec)) := by
+  change some (UInt64.ofBitVec
+    (pack Float.Model.Format.binary64 (unpack Float.Model.Format.binary64 bits.toBitVec))) = _
+  rw [Model.pack_unpack_eq]
+
+/-- The same logical word correspondence holds at binary32 width. -/
+theorem float32Bits_roundtrip (bits : UInt32) :
+    (Float32.ofBits bits).toBits =
+      UInt32.ofBitVec
+        (if unpackExponent (spec := Float.Model.Format.binary32) bits.toBitVec = -1#_ ∧
+            unpackMantissa (spec := Float.Model.Format.binary32) bits.toBitVec ≠ 0#_ then
+          packedNaN Float.Model.Format.binary32
+        else bits.toBitVec) := by
+  change UInt32.ofBitVec
+    (pack Float.Model.Format.binary32 (unpack Float.Model.Format.binary32 bits.toBitVec)) = _
+  rw [Model.pack_unpack_eq]
+
+end
 
 @[export odp_lean_value_int64_bits]
 def ffiInt64Bits (bits : UInt64) : Value := .mk .int (intOfBits bits)
@@ -279,6 +315,21 @@ def ffiRadiusFromParts (num den : Value) : Option Value := do
 def natToBits (n : Nat) : Except Error UInt64 :=
   if n < 18446744073709551616 then .ok n.toUInt64 else .error .overflow
 
+/-- A successful machine-word encoding retains the mathematical natural. -/
+theorem natToBits_sound (n : Nat) (bits : UInt64) (h : natToBits n = .ok bits) :
+    bits.toNat = n := by
+  unfold natToBits at h
+  split at h
+  next hn =>
+    have hb := Except.ok.inj h
+    rw [← hb]
+    exact UInt64.toNat_ofNat_of_lt' hn
+  next => contradiction
+
+theorem natToBits_roundtrip (bits : UInt64) : natToBits bits.toNat = .ok bits := by
+  have hb : bits.toNat < 18446744073709551616 := bits.toNat_lt
+  simp [natToBits, hb]
+
 @[export odp_lean_value_as_nat]
 def ffiAsNat (v : Value) : Except UInt64 UInt64 :=
   (v.read .nat >>= natToBits).mapError Error.code
@@ -286,9 +337,27 @@ def ffiAsNat (v : Value) : Except UInt64 UInt64 :=
 /-- Failure means the already-computed value does not fit signed 64 bits;
     neither sampling nor the privacy map is restricted to that range. -/
 def intToBits (n : Int) : Except Error UInt64 :=
-  if -9223372036854775808 ≤ n ∧ n < 9223372036854775808 then
-    .ok ((if n < 0 then n + 18446744073709551616 else n).toNat.toUInt64)
-  else .error .overflow
+  if -2^63 ≤ n ∧ n < 2^63 then .ok (Int64.ofInt n).toUInt64 else .error .overflow
+
+/-- Decoding two's-complement produces an integer in the signed word range. -/
+theorem intOfBits_range (bits : UInt64) :
+    -2^63 ≤ intOfBits bits ∧ intOfBits bits < 2^63 :=
+  ⟨bits.toInt64.le_toInt, bits.toInt64.toInt_lt⟩
+
+/-- A successful signed encoding cannot truncate or wrap the mathematical integer. -/
+theorem intToBits_sound (n : Int) (bits : UInt64) (h : intToBits n = .ok bits) :
+    intOfBits bits = n := by
+  unfold intToBits at h
+  split at h
+  next hn =>
+    rw [← Except.ok.inj h, intOfBits, Int64.toInt64_toUInt64]
+    exact Int64.toInt_ofInt_of_le hn.1 hn.2
+  next => contradiction
+
+theorem intToBits_roundtrip (bits : UInt64) : intToBits (intOfBits bits) = .ok bits := by
+  unfold intToBits
+  rw [ite_eq_left (intOfBits_range bits)]
+  simp only [intOfBits, Int64.ofInt_toInt, UInt64.toUInt64_toInt64]
 
 @[export odp_lean_value_as_int64_bits]
 def ffiAsInt64Bits (v : Value) : Except UInt64 UInt64 :=
