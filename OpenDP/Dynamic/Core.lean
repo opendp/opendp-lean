@@ -287,6 +287,28 @@ theorem SpaceKey.checkDescriptors_sound (k : SpaceKey)
     return ⟨p.input,q.output,f.chainUnchecked q.value⟩
   else .error (p.output.mismatch q.input)
 
+/-- Successful native chaining of verified leaves with built-in intermediate
+    descriptors is exactly the lowering of their verified typed composition.
+    No additional membership checks or execution paths are introduced. -/
+theorem packTransformation_chain (i k o : SpaceKey)
+    (f : i.VerifiedTrans k) (g : k.VerifiedTrans o)
+    (hD : k.domain ≠ .host) (hM : k.metric ≠ .host)
+    (result : Packed)
+    (h : (packTransformation i k f).chain (packTransformation k o g) = .ok result) :
+    ∃ hd : f.outputDomain = g.inputDomain, ∃ hm : f.outputMetric = g.inputMetric,
+      result = packTransformation i o (chainCompatible f g hd hm) := by
+  have hc : k.checkDescriptors f.outputDomain g.inputDomain f.outputMetric g.inputMetric = .ok () := by
+    cases he : k.checkDescriptors f.outputDomain g.inputDomain f.outputMetric g.inputMetric with
+    | error e =>
+      simp [Packed.chain,packTransformation,he] at h
+    | ok u => cases u; rfl
+  obtain ⟨hd,hm⟩ := k.checkDescriptors_sound hD hM _ _ _ _ hc
+  refine ⟨hd,hm,?_⟩
+  have he : (packTransformation i k f).chain (packTransformation k o g) =
+      .ok (packTransformation i o (chainCompatible f g hd hm)) := by
+    simp only [Packed.chain,packTransformation,dite_eq_left rfl,hc]; rfl
+  exact Except.ok.inj (h.symm.trans he)
+
 def PackedSpace.readMember (s : PackedSpace) (v : Value) : Except Error (Domain.Carrier s.kind.D) := do
   let raw ← v.read s.kind.code
   let x := cast s.kind.carrier_eq.symm raw
