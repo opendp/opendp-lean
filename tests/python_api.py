@@ -717,9 +717,9 @@ assert isinstance(newer(cheap), int)
 assert serial_root.privacy_loss(1).approx_dp() == (0.5, 0.0)
 assert older.privacy_loss(1).approx_dp() == (0.25, 0.0)
 
-# Traverse three levels of starts. A deepest certified release and an
-# outer report determine the next branch cap and which kinds of leaves
-# to start. The report sees the earlier branch cap, not the nested spend.
+# Traverse three levels of starts. A deepest certified release and
+# reports at two different paths choose the next branch cap and leaf
+# kinds. Each report replays the addressed node's own admitted starts.
 branch_budget = dp.PrivacyBudget(approx_dp=(0.5, 0.0))
 branch_measurement = dp.c.make_privacy_filter(odo, 1, branch_budget)
 outer_root = dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(approx_dp=(1.0, 0.0)))(-4)
@@ -728,8 +728,10 @@ old_subtree = left_branch(serial_filter)
 old_leaf = old_subtree(serial_fixed)
 first_deep_reply = old_leaf(cheap)
 outer_report = outer_root.privacy_loss(1).approx_dp()
+deep_report = old_subtree.privacy_loss(1).approx_dp()
 assert outer_report == (0.5, 0.0)
-if (first_deep_reply + int(2 * outer_report[0])) % 2:
+assert deep_report == (0.25, 0.0)
+if (first_deep_reply + int(2 * outer_report[0] + 4 * deep_report[0])) % 2:
     next_left, next_right = serial_filter, serial_fixed
     right_branch, final_outer_loss = outer_root(serial_filter), 0.75
 else:
@@ -747,7 +749,7 @@ for handle, request in ((left_branch, serial_filter), (old_subtree, serial_fixed
     else:
         raise AssertionError("descendant start changed an existing exhausted budget")
 assert isinstance(right_leaf(cheap), int) and isinstance(left_leaf(cheap), int)
-assert old_subtree.privacy_loss(1).approx_dp() == (0.25, 0.0)
+assert old_subtree.privacy_loss(1).approx_dp() == deep_report
 assert left_branch.privacy_loss(1).approx_dp() == (0.5, 0.0)
 assert right_branch.privacy_loss(1).approx_dp() == (0.25, 0.0)
 assert outer_root.privacy_loss(1).approx_dp() == (final_outer_loss, 0.0)

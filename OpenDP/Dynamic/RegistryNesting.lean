@@ -125,6 +125,27 @@ theorem RegistryLevel.set_atWorld (cs : RegistryLevel H Root Below)
   cases hb
   exact (both old ho).1
 
+theorem RegistryLevel.atWorld_route (cs : RegistryLevel H Root Below)
+    (atBelow : ∀ i, Below i → Void IO.RealWorld → Prop) (k : Nat) (i : I)
+    (node : RegistryNode H (Root i) (Below i)) (hit : cs[k]? = some ⟨i,node⟩) (w : Void IO.RealWorld) :
+    cs.atWorld atBelow w ↔
+      node.binding.mutex.atState node.state.1 w ∧ atBelow i node.state.2 w ∧ cs.othersAt atBelow k w := by
+  constructor
+  · intro live
+    have observe (e : (i : I) × RegistryNode H (Root i) (Below i)) (mem : e ∈ cs) :
+        e.2.binding.mutex.atState e.2.state.1 w ∧ atBelow e.1 e.2.state.2 w := by
+      refine ⟨live.1 ⟨e.1,⟨e.2.state.1,some e.2.binding⟩⟩ ?_ e.2.binding rfl,live.2 e mem⟩
+      exact List.mem_map.mpr ⟨e,mem,rfl⟩
+    have selected := observe ⟨i,node⟩ (List.mem_of_getElem? hit)
+    exact ⟨selected.1,selected.2,fun j _ e atIndex => observe e (List.mem_of_getElem? atIndex)⟩
+  · rintro ⟨root,below,others⟩
+    obtain ⟨bounded,eq⟩ := List.getElem?_eq_some_iff.mp hit
+    have same : cs.set k ⟨i,node⟩ = cs := by
+      rw [← eq]
+      exact List.set_getElem_self bounded
+    rw [← same]
+    exact cs.set_atWorld atBelow k i node w others root below
+
 theorem RegistryLevel.names_set_state (cs : RegistryLevel H Root Below) (k : Nat) (i : I)
     (node : RegistryNode H (Root i) (Below i)) (hit : cs[k]? = some ⟨i,node⟩) (t : Root i × Below i) :
     (RegistryLevel.spine (cs.set k ⟨i,⟨node.binding,t⟩⟩)).names = cs.spine.names := by

@@ -106,6 +106,8 @@ extends that result to arbitrary finite depth of configured serial layers,
 with checked filter starts and filter or fixed-budget one-shot leaves.
 [`RecursiveRegistryReplay`](OpenDP/Dynamic/RecursiveRegistryReplay.lean)
 permits deterministic covered root-report annotations even at this depth.
+[`DescendantReports`](OpenDP/Dynamic/DescendantReports.lean) extends this
+to covered reports at configured branch roots selected by logical paths.
 Physical frees and arbitrary report scheduling remain outside these results. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 
