@@ -335,9 +335,16 @@ ledger at a single snapshot; the transcript theorem itself contains
 submissions and denials, not report requests. An uncapped odometer still
 reports realized accounting, not a fixed transcript guarantee.
 
-The global distributional correspondence for nested interactive handles
-and concurrent products is not established by these serial theorems.
-The native routing and replay facts below are separate from that claim.
+`OpenDP.Dynamic.ChildRefinement` proves a local nested spawn step: an
+admitted filter initialization on the same space charges the parent,
+creates a child on the stored input, and installs the child at the next
+logical registry index. The external allocation contract supplies
+initialization and freshness of the live identity. A successful entropy
+opening is required, but the initializer consumes no bytes.
+
+These are local spawn and serial transcript theorems. They do not yet
+establish distributional correspondence for a global history that
+interleaves operations on nested interactive handles or products.
 
 Native budget queryables share accounting state across copies, reserve
 the charge before release, and do not refund it on execution failure.
