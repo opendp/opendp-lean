@@ -554,6 +554,54 @@ def ffiDomainMomentGroupedCalendar (domain : PackedDomain) (groups : UInt64) : O
       ⟨d.vector.elementDomain,groups.toNat⟩ d.maxRows false⟩
   | _ => none
 
+/-- The outer dataset counts protected units. Each nested unit has its
+    own public observation cap; its private keys are not calendar slots. -/
+@[export odp_lean_domain_grouped_moments]
+def ffiDomainGroupedMoments (domain : PackedDomain) (cap : UInt64) : Option PackedDomain := do
+  match domain with
+  | ⟨.momentRows,d⟩ =>
+    let inner := momentDatasetDomain ({row := d.vector.elementDomain} : MomentKeyedRowDomain) cap.toNat false
+    return ⟨.momentGrouped,⟨⟨inner,d.vector.size⟩,d.maxRows⟩⟩
+  | _ => none
+
+/-- The same bounded protected units, but each row supplies a private
+    outer and inner key rather than using the protected-record identity. -/
+@[export odp_lean_domain_shared_grouped_moments]
+def ffiDomainSharedGroupedMoments (domain : PackedDomain) (cap : UInt64) : Option PackedDomain := do
+  match domain with
+  | ⟨.momentRows,d⟩ =>
+    let inner := momentDatasetDomain ({row := d.vector.elementDomain} : MomentKeyedRowDomain (List Nat)) cap.toNat false
+    return ⟨.momentShared,⟨⟨inner,d.vector.size⟩,d.maxRows⟩⟩
+  | _ => none
+
+@[export odp_lean_domain_moment_time_axis]
+def ffiDomainMomentTimeAxis (domain : PackedDomain) (index slots : UInt64) : Option PackedDomain := do
+  match domain with
+  | ⟨.momentShared,d⟩ =>
+    let inner := d.vector.elementDomain
+    let row := inner.vector.elementDomain
+    if slots == 0 || row.time.isSome then none else
+    let row := {row with time := some (.key index.toNat slots.toNat)}
+    let inner := {inner with vector := {inner.vector with elementDomain := row}}
+    return ⟨.momentShared,{d with vector := {d.vector with elementDomain := inner}}⟩
+  | _ => none
+
+@[export odp_lean_space_moment_time_axis]
+def ffiSpaceMomentTimeAxis (s : PackedSpace) : Option Value := do
+  match s with
+  | ⟨⟨.momentShared,_⟩,d,_,_⟩ =>
+    let axis ← d.vector.elementDomain.vector.elementDomain.time
+    let .key index slots := axis
+    return .mk .natList [index,slots]
+  | _ => none
+
+@[export odp_lean_space_moment_unit_cap]
+def ffiSpaceMomentUnitCap (s : PackedSpace) : Option Value :=
+  match s with
+  | ⟨⟨.momentGrouped,_⟩,d,_,_⟩ => some (.mk .nat d.vector.elementDomain.maxRows)
+  | ⟨⟨.momentShared,_⟩,d,_,_⟩ => some (.mk .nat d.vector.elementDomain.maxRows)
+  | _ => none
+
 @[export odp_lean_space_moment_calendar_groups]
 def ffiSpaceMomentCalendarGroups (s : PackedSpace) : Option Value :=
   match s with
@@ -576,6 +624,10 @@ def ffiSpaceMomentWidths (s : PackedSpace) : Option Value :=
     some (.mk .natList (d.vector.elementDomain.row.fields.toList.map (·.width)))
   | ⟨⟨.momentGroupedCalendar,_⟩,d,_,_⟩ =>
     some (.mk .natList (d.vector.elementDomain.calendar.row.fields.toList.map (·.width)))
+  | ⟨⟨.momentGrouped,_⟩,d,_,_⟩ =>
+    some (.mk .natList (d.vector.elementDomain.vector.elementDomain.row.fields.toList.map (·.width)))
+  | ⟨⟨.momentShared,_⟩,d,_,_⟩ =>
+    some (.mk .natList (d.vector.elementDomain.vector.elementDomain.row.fields.toList.map (·.width)))
   | _ => none
 
 @[export odp_lean_space_moment_radii]
@@ -587,6 +639,10 @@ def ffiSpaceMomentRadii (s : PackedSpace) : Option Value :=
     some (.list (d.vector.elementDomain.row.fields.map fun f => .mk .radius f.radius))
   | ⟨⟨.momentGroupedCalendar,_⟩,d,_,_⟩ =>
     some (.list (d.vector.elementDomain.calendar.row.fields.map fun f => .mk .radius f.radius))
+  | ⟨⟨.momentGrouped,_⟩,d,_,_⟩ =>
+    some (.list (d.vector.elementDomain.vector.elementDomain.row.fields.map fun f => .mk .radius f.radius))
+  | ⟨⟨.momentShared,_⟩,d,_,_⟩ =>
+    some (.list (d.vector.elementDomain.vector.elementDomain.row.fields.map fun f => .mk .radius f.radius))
   | _ => none
 
 @[export odp_lean_space_moment_nonnegative]
@@ -601,6 +657,12 @@ def ffiSpaceMomentNonnegative (s : PackedSpace) : Option Value :=
   | ⟨⟨.momentGroupedCalendar,_⟩,d,_,_⟩ =>
     some (.mk .natList (d.vector.elementDomain.calendar.row.fields.toList.map
       (fun f => if f.nonnegative then 1 else 0)))
+  | ⟨⟨.momentGrouped,_⟩,d,_,_⟩ =>
+    some (.mk .natList (d.vector.elementDomain.vector.elementDomain.row.fields.toList.map
+      (fun f => if f.nonnegative then 1 else 0)))
+  | ⟨⟨.momentShared,_⟩,d,_,_⟩ =>
+    some (.mk .natList (d.vector.elementDomain.vector.elementDomain.row.fields.toList.map
+      (fun f => if f.nonnegative then 1 else 0)))
   | _ => none
 
 @[export odp_lean_space_moment_max_rows]
@@ -610,6 +672,8 @@ def ffiSpaceMomentMaxRows (s : PackedSpace) : Option Value :=
   | ⟨⟨.momentCalendar,_⟩,d,_,_⟩ => some (.mk .nat d.maxRows)
   | ⟨⟨.momentGroupedCalendar,_⟩,d,_,_⟩ =>
     some (.mk .nat d.maxRows)
+  | ⟨⟨.momentGrouped,_⟩,d,_,_⟩ => some (.mk .nat d.maxRows)
+  | ⟨⟨.momentShared,_⟩,d,_,_⟩ => some (.mk .nat d.maxRows)
   | _ => none
 
 /-- Row-major bulk input with explicit field widths. Shape conversion is
@@ -672,5 +736,30 @@ def ffiAsMomentGroupedCalendar (v : Value) : Option Value := do
   return .list (rows.toArray.map fun (group,time,row) =>
     .product (.mk .nat group) (.product (.mk .nat time)
       (.list (row.map fun field => .mk .f64Array field))))
+
+@[export odp_lean_value_moment_shared_groups]
+def ffiMomentSharedGroups (lengths widths keys rows : Value) : Option Value := do
+  let ls ← lengths.as .natList
+  let ws ← widths.as .natList
+  let ks ← keys.as .natList
+  let rs ← rows.as .momentRows
+  if ls.sum != ws.length || ws.length != rs.length || ws.sum != ks.length then none else
+  let mut restKeys := ks
+  let mut keyed := #[]
+  for (width,row) in ws.zip rs do
+    keyed := keyed.push (restKeys.take width,row)
+    restKeys := restKeys.drop width
+  let mut rest := keyed.toList
+  let mut units := #[]
+  for len in ls do
+    units := units.push (rest.take len)
+    rest := rest.drop len
+  return .mk .momentSharedGroups units.toList
+
+@[export odp_lean_value_as_moment_shared_groups]
+def ffiAsMomentSharedGroups (v : Value) : Option Value := do
+  let units ← v.as .momentSharedGroups
+  return .list (units.toArray.map fun unit => .list (unit.toArray.map fun (keys,row) =>
+    .product (.mk .natList keys) (.list (row.map fun field => .mk .f64Array field))))
 
 end OpenDP.Dynamic

@@ -118,34 +118,16 @@ theorem momentGroupSum_cons {A K V : Type} [DecidableEq K] [NormedAddCommGroup V
       rw [hhead,show ∀ a b c : V, a+b-(a+c) = b-c from fun a b c => by abel]
       simpa only [List.mem_cons,he,false_or] using ht
 
-/-- Lift a per-bucket insertion certificate to multiset row adjacency.
-    The common witness is traversed without requiring an intermediate
-    dataset to satisfy a public exact-size constraint. -/
-theorem momentGroupSum_close {A K V : Type} [DecidableEq K] [NormedAddCommGroup V]
-    (keys : List K) (hk : keys.Nodup) (key : A → K) (f : List A → V)
-    (valid : A → Prop) (C : ℝ) (hC : 0 ≤ C)
-    (hf : ∀ xs ys, xs.Perm ys → f xs = f ys)
-    (hstep : ∀ r xs, valid r → (∀ x ∈ xs, valid x) → key r ∈ keys →
-      ‖f (r::xs) - f xs‖ ≤ C)
-    (xs ys : List A) (d : Nat)
-    (hx : ∀ x ∈ xs, valid x) (hy : ∀ y ∈ ys, valid y)
-    (hxy : SymmetricClose xs ys d) :
-    ‖(momentGroupMap keys key f xs).sum - (momentGroupMap keys key f ys).sum‖ ≤
-      (d : ℝ)*C := by
-  let F (zs : List A) := (momentGroupMap keys key f zs).sum
-  have hp (as bs : List A) (h : as.Perm bs) : F as = F bs := by
-    unfold F momentGroupMap
-    congr 1
-    exact List.map_congr_left (fun k _ => hf _ _ (h.filter (fun x => key x == k)))
-  have hs (r : A) (zs : List A) (hr : valid r) (hz : ∀ x ∈ zs, valid x) :
-      ‖F (r::zs)-F zs‖ ≤ C := by
-    change ‖(momentGroupMap keys key f (r::zs)).sum -
-      (momentGroupMap keys key f zs).sum‖ ≤ C
-    rw [momentGroupSum_cons keys hk key f zs r]
-    split
-    next h =>
-      exact hstep r _ hr (fun x hx => hz x (List.mem_filter.mp hx).1) h
-    next _ => simpa using hC
+/-- Lift a permutation-invariant dataset statistic's single-record insertion
+    bound through a multiset edit witness. Intermediate datasets need only
+    satisfy the individual record predicate, not an exact-size constraint. -/
+theorem momentDatasetEdit_close {A V : Type} [NormedAddCommGroup V]
+    (F : List A → V) (valid : A → Prop) (C : ℝ) (hC : 0 ≤ C)
+    (hp : ∀ as bs, as.Perm bs → F as = F bs)
+    (hs : ∀ r zs, valid r → (∀ x ∈ zs, valid x) → ‖F (r::zs)-F zs‖ ≤ C)
+    (xs ys : List A) (d : Nat) (hx : ∀ x ∈ xs, valid x)
+    (hy : ∀ y ∈ ys, valid y) (hxy : SymmetricClose xs ys d) :
+    ‖F xs-F ys‖ ≤ (d : ℝ)*C := by
   have happ (as cs : List A) (ha : ∀ x ∈ as, valid x) (hc : ∀ x ∈ cs, valid x) :
       ‖F (as++cs)-F cs‖ ≤ (as.length : ℝ)*C := by
     induction as with
@@ -179,5 +161,36 @@ theorem momentGroupSum_close {A K V : Type} [DecidableEq K] [NormedAddCommGroup 
     _ ≤ (d : ℝ)*C := by
       rw [← add_mul,← Nat.cast_add]
       exact mul_le_mul_of_nonneg_right (by exact_mod_cast hd) hC
+
+
+/-- Lift a per-bucket insertion certificate to multiset row adjacency.
+    The common witness is traversed without requiring an intermediate
+    dataset to satisfy a public exact-size constraint. -/
+theorem momentGroupSum_close {A K V : Type} [DecidableEq K] [NormedAddCommGroup V]
+    (keys : List K) (hk : keys.Nodup) (key : A → K) (f : List A → V)
+    (valid : A → Prop) (C : ℝ) (hC : 0 ≤ C)
+    (hf : ∀ xs ys, xs.Perm ys → f xs = f ys)
+    (hstep : ∀ r xs, valid r → (∀ x ∈ xs, valid x) → key r ∈ keys →
+      ‖f (r::xs) - f xs‖ ≤ C)
+    (xs ys : List A) (d : Nat)
+    (hx : ∀ x ∈ xs, valid x) (hy : ∀ y ∈ ys, valid y)
+    (hxy : SymmetricClose xs ys d) :
+    ‖(momentGroupMap keys key f xs).sum - (momentGroupMap keys key f ys).sum‖ ≤
+      (d : ℝ)*C := by
+  let F (zs : List A) := (momentGroupMap keys key f zs).sum
+  have hp (as bs : List A) (h : as.Perm bs) : F as = F bs := by
+    unfold F momentGroupMap
+    congr 1
+    exact List.map_congr_left (fun k _ => hf _ _ (h.filter (fun x => key x == k)))
+  have hs (r : A) (zs : List A) (hr : valid r) (hz : ∀ x ∈ zs, valid x) :
+      ‖F (r::zs)-F zs‖ ≤ C := by
+    change ‖(momentGroupMap keys key f (r::zs)).sum -
+      (momentGroupMap keys key f zs).sum‖ ≤ C
+    rw [momentGroupSum_cons keys hk key f zs r]
+    split
+    next h =>
+      exact hstep r _ hr (fun x hx => hz x (List.mem_filter.mp hx).1) h
+    next _ => simpa using hC
+  exact momentDatasetEdit_close F valid C hC hp hs xs ys d hx hy hxy
 
 end OpenDP

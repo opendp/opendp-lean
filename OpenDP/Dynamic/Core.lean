@@ -686,12 +686,14 @@ structure Packed where
   input : SpaceKey
   output : SpaceKey
   value : input.Trans output
+  momentViews : Option Value
   certified : Prop
   sound : certified → input.Builtin ∧ output.Builtin ∧
     ∃ t : input.VerifiedTrans output, value = lowerTransformation input output t
 
-@[no_expose] def packTransformation (i o : SpaceKey) (t : i.VerifiedTrans o) : Packed :=
-  ⟨i,o,lowerTransformation i o t,i.Builtin ∧ o.Builtin,fun h => ⟨h.1,h.2,t,rfl⟩⟩
+@[no_expose] def packTransformation (i o : SpaceKey) (t : i.VerifiedTrans o)
+    (momentViews : Option Value := none) : Packed :=
+  ⟨i,o,lowerTransformation i o t,momentViews,i.Builtin ∧ o.Builtin,fun h => ⟨h.1,h.2,t,rfl⟩⟩
 
 theorem packTransformation_certified (i o : SpaceKey) (t : i.VerifiedTrans o)
     (hi : i.Builtin) (ho : o.Builtin) : (packTransformation i o t).certified := ⟨hi,ho⟩
@@ -723,7 +725,7 @@ theorem SpaceKey.checkDescriptors_sound (k : SpaceKey)
     let f : p.input.Trans q.input := h ▸ p.value
     match hc : q.input.checkDescriptors f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric with
     | .error e => .error e
-    | .ok () => .ok ⟨p.input,q.output,f.chainUnchecked q.value,p.certified ∧ q.certified,by
+    | .ok () => .ok ⟨p.input,q.output,f.chainUnchecked q.value,none,p.certified ∧ q.certified,by
         intro ⟨hp,hq⟩
         obtain ⟨hi,_,t,ht⟩ := p.sound hp
         obtain ⟨hk,ho,u,hu⟩ := q.sound hq
@@ -1473,7 +1475,7 @@ def ffiMakeExtrinsicTransformation (input output : PackedSpace)
         let some r := map x | throw .callback
         let y ← r.readDistance output.kind
         return cast output.kind.distance_eq.symm y
-      },False,False.elim⟩
+      },none,False,False.elim⟩
 
 theorem extrinsicTransformation_not_certified (i o : PackedSpace) (f g : ForeignCallback) :
     ¬ (ffiMakeExtrinsicTransformation i o f g).certified := id

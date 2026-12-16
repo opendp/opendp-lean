@@ -14,7 +14,7 @@ python3 tests/ffi_shapes.py
 python3 ffi/generate.py build
 generated=()
 while IFS= read -r module; do
-    generated+=(".lake/build/ir/${module//./\/}.c")
+    generated+=(".lake/build/ir/${module//.//}.c")
 done < build/export-modules.txt
 lake env leanc -fsyntax-only -include "$(pwd)/build/lean-exports.h" "${generated[@]}"
 # Print actual emitted composition functions for inspection (no per-type dispatch).

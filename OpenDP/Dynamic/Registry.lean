@@ -4,6 +4,7 @@ public import OpenDP.Metrics
 public import OpenDP.Accounting
 public import OpenDP.Transformations.MomentBlocks
 public import OpenDP.Transformations.MomentGroupedCalendar
+public import OpenDP.Transformations.MomentGroupedProgram
 
 @[expose] public section
 
@@ -101,6 +102,7 @@ inductive Code where
   | momentRows
   | momentCalendar
   | momentGroupedCalendar
+  | momentSharedGroups
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -126,6 +128,7 @@ abbrev Code.denote : Code → Type
   | .momentRows => List (Array FloatArray)
   | .momentCalendar => List (List (Nat × Array FloatArray))
   | .momentGroupedCalendar => List (Nat × (Nat × Array FloatArray))
+  | .momentSharedGroups => List (List (List Nat × Array FloatArray))
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -151,6 +154,7 @@ def Code.tag : Code → UInt64
   | .momentRows => 24
   | .momentCalendar => 25
   | .momentGroupedCalendar => 26
+  | .momentSharedGroups => 27
 
 /-- Domain and metric type identities are independent. -/
 inductive DomainKey where
@@ -176,6 +180,8 @@ inductive DomainKey where
   | momentRows
   | momentCalendar
   | momentGroupedCalendar
+  | momentGrouped
+  | momentShared
   deriving DecidableEq
 
 /-- Public numerical distance dtypes, independent of metric geometry. -/
@@ -400,6 +406,14 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
       (fun d => {size := d.vector.size})
   | .momentGroupedCalendar => registerDomain (MomentDatasetDomain MomentGroupedCalendarDomain) .momentGroupedCalendar rfl
       (fun d xs => d.memberDecidable d.vector.elementDomain.memberDecidable xs)
+      (fun d => {size := d.vector.size})
+  | .momentGrouped => registerDomain MomentGroupedDomain .momentCalendar rfl
+      (fun d xs => d.memberDecidable
+        (d.vector.elementDomain.memberDecidable d.vector.elementDomain.vector.elementDomain.memberDecidable) xs)
+      (fun d => {size := d.vector.size})
+  | .momentShared => registerDomain (MomentGroupedDomain (List Nat)) .momentSharedGroups rfl
+      (fun d xs => d.memberDecidable
+        (d.vector.elementDomain.memberDecidable d.vector.elementDomain.vector.elementDomain.memberDecidable) xs)
       (fun d => {size := d.vector.size})
 
 structure MetricSpec where

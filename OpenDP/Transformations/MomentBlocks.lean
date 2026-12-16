@@ -2,6 +2,8 @@ module
 
 public import OpenDP.Transformations.SelectedMoments
 public import Mathlib.Algebra.BigOperators.Ring.List
+public import Mathlib.Algebra.BigOperators.Group.Multiset.Basic
+public import Mathlib.Algebra.BigOperators.Group.Finset.Sigma
 
 @[expose] public section
 
@@ -43,6 +45,218 @@ theorem momentFold_product {I : Type} (xs : List I) (a : Rat) (x : I → Rat) :
   | cons i xs ih =>
     simp only [List.foldl_cons,List.map_cons,List.prod_cons,ih]
     ring
+
+/-- Constructor-time symbolic terms for checking a proposed scaled alias.
+    Products commute in the ideal rational semantics; the native evaluation
+    schedule is unchanged. This check does not search for polynomial identities. -/
+def MomentCoordinate.aliasTerms {I : Type} (c : MomentCoordinate I) (q : Rat) :
+    List (Rat × Multiset I) :=
+  match c with
+  | .term t => [(q * (decodeFloat t.scale).getD 0, (t.factors : Multiset I))]
+  | .add a b => a.aliasTerms q ++ b.aliasTerms q
+  | .scale a s => a.aliasTerms (q * (decodeFloat s).getD 0)
+
+theorem MomentCoordinate.aliasTerms_exact {I : Type} (c : MomentCoordinate I)
+    (q : Rat) (x : I → Rat) :
+    ((c.aliasTerms q).map (fun t => t.1 * (t.2.map x).prod)).sum = q * c.exact x := by
+  induction c generalizing q with
+  | term t =>
+    simp [MomentCoordinate.aliasTerms,MomentCoordinate.exact,MomentTerm.exact,
+      momentFold_product,mul_assoc]
+  | add a b ha hb =>
+    simp [MomentCoordinate.aliasTerms,MomentCoordinate.exact,ha,hb,mul_add]
+  | scale a s ha =>
+    simp [MomentCoordinate.aliasTerms,MomentCoordinate.exact,ha]
+    ring
+
+/-- Check an index and its exact decoder scale against the original logical
+    coordinate. The checked view points into the actual certified terms. -/
+structure CertifiedMomentAlias {I : Type} (physical : Array (MomentCoordinate I))
+    (logical : MomentCoordinate I) where
+  index : Fin physical.size
+  ratio : Rat
+  sound : ∀ x, logical.exact x = ratio * physical[index.val].exact x
+
+def certifyMomentAlias? {I : Type} [DecidableEq I] (physical : Array (MomentCoordinate I))
+    (logical : MomentCoordinate I) (index : Nat) (ratio : Rat) :
+    Option (CertifiedMomentAlias physical logical) :=
+  if hi : index < physical.size then
+    if h : (logical.aliasTerms 1).Perm (physical[index].aliasTerms ratio) then
+      some ⟨⟨index,hi⟩,ratio,fun x => by
+        have he := (h.map (fun t => t.1 * (t.2.map x).prod)).sum_eq
+        simpa only [MomentCoordinate.aliasTerms_exact,one_mul] using he⟩
+    else none
+  else none
+
+/-- A checked per-unit alias is also exact after summing complete units. -/
+theorem CertifiedMomentAlias.sum_exact {I : Type} {physical : Array (MomentCoordinate I)}
+    {logical : MomentCoordinate I} (v : CertifiedMomentAlias physical logical)
+    (rows : List (I → Rat)) :
+    (rows.map (fun x => logical.exact x)).sum =
+      v.ratio * (rows.map (fun x => physical[v.index.val].exact x)).sum := by
+  simp only [v.sound]
+  rw [List.sum_map_mul_left]
+
+/-- Collect coefficients of equal commutative monomials. The existing
+    alias checker takes the inexpensive permutation path; this stronger
+    normalization also permits cancellation and linear combinations. -/
+def momentInsertMonomial {I : Type} [DecidableEq I] (t : Rat × Multiset I) :
+    List (Rat × Multiset I) → List (Rat × Multiset I)
+  | [] => [t]
+  | u::us => if t.2 = u.2 then (t.1+u.1,u.2)::us
+    else u::momentInsertMonomial t us
+
+def momentMonomialsValue {I : Type} (ts : List (Rat × Multiset I)) (x : I → Rat) : Rat :=
+  (ts.map (fun t => t.1*(t.2.map x).prod)).sum
+
+theorem momentInsertMonomial_exact {I : Type} [DecidableEq I] (t : Rat × Multiset I)
+    (ts : List (Rat × Multiset I)) (x : I → Rat) :
+    momentMonomialsValue (momentInsertMonomial t ts) x =
+      t.1*(t.2.map x).prod + momentMonomialsValue ts x := by
+  induction ts with
+  | nil => simp [momentInsertMonomial,momentMonomialsValue]
+  | cons u us ih =>
+    by_cases h : t.2 = u.2
+    · simp [momentInsertMonomial,momentMonomialsValue,h,add_mul]
+      ring
+    · simp only [momentInsertMonomial,h,ite_false,momentMonomialsValue,List.map_cons,List.sum_cons]
+      unfold momentMonomialsValue at ih
+      rw [ih]
+      ring
+
+def momentCollectMonomials {I : Type} [DecidableEq I] (ts : List (Rat × Multiset I)) :
+    List (Rat × Multiset I) :=
+  (ts.foldr momentInsertMonomial []).filter (fun t => t.1 != 0)
+
+theorem momentCollectMonomials_exact {I : Type} [DecidableEq I]
+    (ts : List (Rat × Multiset I)) (x : I → Rat) :
+    momentMonomialsValue (momentCollectMonomials ts) x = momentMonomialsValue ts x := by
+  have hf (us : List (Rat × Multiset I)) :
+      momentMonomialsValue (us.filter (fun t => t.1 != 0)) x = momentMonomialsValue us x := by
+    induction us with
+    | nil => rfl
+    | cons u us ih =>
+      by_cases h : u.1 = 0
+      · simp [h,momentMonomialsValue] at ih ⊢
+        exact ih
+      · simp [h,momentMonomialsValue] at ih ⊢
+        exact ih
+  unfold momentCollectMonomials
+  rw [hf]
+  induction ts with
+  | nil => rfl
+  | cons t ts ih =>
+    rw [List.foldr_cons,momentInsertMonomial_exact,ih]
+    rfl
+
+/-- Exact sparse linear reconstruction of a coordinate. The coefficients
+    are rational, including those not representable in binary64. -/
+structure CertifiedMomentLinearView {I : Type} (physical : Array (MomentCoordinate I))
+    (logical : MomentCoordinate I) where
+  weights : List (Fin physical.size × Rat)
+  sound : ∀ x, logical.exact x =
+    (weights.map (fun w => w.2*physical[w.1.val].exact x)).sum
+
+def certifyMomentLinearView? {I : Type} [DecidableEq I]
+    (physical : Array (MomentCoordinate I)) (logical : MomentCoordinate I)
+    (weights : List (Nat × Rat)) : Option (CertifiedMomentLinearView physical logical) := do
+  let ws : List (Fin physical.size × Rat) ← weights.mapM fun (j,q) => if h : j < physical.size then
+    some (⟨j,h⟩,q) else none
+  let expanded := ws.flatMap (fun (w : Fin physical.size × Rat) =>
+    physical[w.1.val].aliasTerms w.2)
+  if h : (momentCollectMonomials (logical.aliasTerms 1)).Perm
+      (momentCollectMonomials expanded) then
+    return ⟨ws,fun x => by
+      have he := (h.map (fun t => t.1*(t.2.map x).prod)).sum_eq
+      change momentMonomialsValue _ x = momentMonomialsValue _ x at he
+      rw [momentCollectMonomials_exact,momentCollectMonomials_exact] at he
+      have hl : momentMonomialsValue (logical.aliasTerms 1) x = logical.exact x := by
+        simp [momentMonomialsValue,MomentCoordinate.aliasTerms_exact]
+      have hr (ls : List (Fin physical.size × Rat)) :
+          momentMonomialsValue (ls.flatMap (fun w => physical[w.1.val].aliasTerms w.2)) x =
+            (ls.map (fun w => w.2*physical[w.1.val].exact x)).sum := by
+        induction ls with
+        | nil => rfl
+        | cons t ls ih =>
+          simp only [List.flatMap_cons,momentMonomialsValue,List.map_append,List.sum_append,
+            List.map_cons,List.sum_cons,MomentCoordinate.aliasTerms_exact]
+          unfold momentMonomialsValue at ih
+          rw [ih]
+      dsimp only [expanded] at he
+      rw [hl,hr] at he
+      exact he⟩
+  else none
+
+/-- An exact sparse per-unit view remains exact after dataset reduction. -/
+theorem CertifiedMomentLinearView.sum_exact {I : Type}
+    {physical : Array (MomentCoordinate I)} {logical : MomentCoordinate I}
+    (v : CertifiedMomentLinearView physical logical) (rows : List (I → Rat)) :
+    (rows.map (fun x => logical.exact x)).sum =
+      (v.weights.map (fun w => w.2*(rows.map
+        (fun x => physical[w.1.val].exact x)).sum)).sum := by
+  simp only [v.sound]
+  induction rows with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.map_cons,List.sum_cons]
+    rw [ih]
+    induction v.weights with
+    | nil => simp
+    | cons w ws ih' =>
+      simp only [List.map_cons,List.sum_cons] at ih' ⊢
+      rw [mul_add,← ih']
+      ring
+
+/-- One sparse row, including repeated indices, evaluates as a linear
+    form on the physical coordinates. -/
+theorem momentSparseRow_eval {n : Nat} (ws : List (Fin n × Rat)) (z : Fin n → Rat) :
+    (ws.map (fun w => w.2*z w.1)).sum =
+      ∑ j, (ws.map (fun w => if w.1 = j then w.2 else 0)).sum*z j := by
+  induction ws with
+  | nil => simp
+  | cons w ws ih =>
+    simp only [List.map_cons,List.sum_cons,add_mul,Finset.sum_add_distrib,← ih]
+    congr 1
+    rw [Finset.sum_eq_single w.1]
+    · simp
+    · intro j _ hj
+      simp [Ne.symm hj]
+    · simp
+
+/-- The adjoint of the sparse linear view is a scatter-add, not an
+    independently privatized contrast vector. -/
+theorem momentSparse_adjoint {m n : Nat} (ws : Fin m → List (Fin n × Rat))
+    (u : Fin m → Rat) (z : Fin n → Rat) :
+    (∑ i, u i*( (ws i).map (fun w => w.2*z w.1)).sum) =
+      ∑ j, (∑ i, u i*((ws i).map (fun w => if w.1 = j then w.2 else 0)).sum)*z j := by
+  calc
+    _ = ∑ i, ∑ j, u i*((ws i).map (fun w => if w.1 = j then w.2 else 0)).sum*z j := by
+      apply Finset.sum_congr rfl
+      intro i _
+      rw [momentSparseRow_eval,Finset.mul_sum]
+      apply Finset.sum_congr rfl
+      intro j _
+      ring
+    _ = ∑ j, ∑ i, u i*((ws i).map (fun w => if w.1 = j then w.2 else 0)).sum*z j :=
+      Finset.sum_comm
+    _ = _ := by simp_rw [Finset.sum_mul]
+
+/-- Sparse single-coordinate views have the scatter-add adjoint used for
+    rational contrasts. Repeated indices add to the same noise coordinate. -/
+theorem momentAlias_adjoint {m n : Nat} (ix : Fin m → Fin n) (r u : Fin m → Rat)
+    (z : Fin n → Rat) :
+    (∑ i, u i * (r i * z (ix i))) =
+      ∑ j, (∑ i, if ix i = j then r i * u i else 0) * z j := by
+  simp_rw [Finset.sum_mul]
+  rw [Finset.sum_comm]
+  apply Finset.sum_congr rfl
+  intro i _
+  simp only [ite_mul,zero_mul]
+  rw [Finset.sum_eq_single (ix i)]
+  · simp [mul_comm,mul_left_comm]
+  · intro j _ hj
+    simp [Ne.symm hj]
+  · simp
 
 theorem MomentTerm.exact_sq {I : Type} (t : MomentTerm I) (x : I → Rat) :
     (t.exact x)^2 =
