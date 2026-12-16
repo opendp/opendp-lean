@@ -1493,6 +1493,32 @@ theorem packMeasurement_invoke (k : SpaceKey) (out : Code)
       else throw .domainMismatch
     },true⟩
 
+/-- Successful composition construction preserves the exact checked input,
+    all descriptors, and the unused entropy cursor. -/
+theorem packBudgetComposition_eval_stores (s : PackedSpace)
+    (dIn : Metric.Distance s.kind.M) (initial : R)
+    (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee) :
+    ∃ hk : (packBudgetComposition s dIn initial charge privacy).input = s.kind,
+      ∀ (x : Domain.Carrier s.kind.D) (h : IO.FS.Handle) (cursor next : Compact.Cursor)
+        (w u : Void IO.RealWorld) (q : PackedQueryable),
+        (show s.kind.Meas Value from hk ▸ (packBudgetComposition s dIn initial charge privacy).value).eval x h cursor w =
+          .ok (.queryable q,next) u →
+        next = cursor ∧ ∃ hs : q.input = s, q.Stores (hs.symm ▸ x) := by
+  refine ⟨by unfold packBudgetComposition; rfl,?_⟩
+  intro x h cursor next w u q he
+  dsimp only [packBudgetComposition] at he
+  by_cases hx : s.kind.accepts s.domain x = true
+  · rw [dite_eq_left hx,eioBind_apply] at he
+    simp only [liftM,baseIOLift_apply] at he
+    cases hn : Std.Mutex.new (some initial) w with
+    | mk state v =>
+      simp only [hn,eioPure_apply] at he
+      cases he
+      exact ⟨rfl,rfl,rfl⟩
+  · rw [dite_eq_right hx,eioThrow_apply] at he
+    contradiction
+
 /-- Fixed approximate DP or zCDP allocations. -/
 @[no_expose, export odp_lean_make_adaptive_composition]
 def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets deltas : Value) (concentrated : UInt8) :
@@ -1667,6 +1693,24 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
     EIO.ofExcept (reportBudgetLedger maps fun m => m d)
   return ⟨s,x,hx,reserve,some report⟩
 
+/-- Spawning an odometer retains the exact input and public space supplied
+    by the caller, independent of the mutex allocation result. -/
+theorem PackedOdometer.spawn_stores (o : PackedOdometer)
+    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x) (initial : R)
+    (prepare : (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee) → Except Error C)
+    (charge : R → C → Option R) (w u : Void IO.RealWorld) (q : PackedQueryable)
+    (he : o.spawn x hx initial prepare charge w = .ok q u) :
+    ∃ hs : q.input = o.input, q.Stores (hs.symm ▸ x) := by
+  unfold PackedOdometer.spawn at he
+  rw [eioBind_apply] at he
+  simp only [liftM,baseIOLift_apply] at he
+  cases hn : Std.Mutex.new (some (initial,
+      ([] : List (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee)))) w with
+  | mk state v =>
+    simp only [hn,eioPure_apply] at he
+    cases he
+    exact ⟨rfl,rfl⟩
+
 @[no_expose] def PackedOdometer.invoke (o : PackedOdometer) (v : Value) : EIO Error Value := do
   match h : o.input.readMember v with
   | .error e => throw e
@@ -1718,6 +1762,35 @@ def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.c
         return (.queryable q,cursor)
       else throw .domainMismatch
     },true⟩
+
+/-- Filter construction preserves the checked input, its public space,
+    and the unused entropy cursor. -/
+theorem packOdometerFilter_eval_stores (o : PackedOdometer)
+    (dIn : Metric.Distance o.input.kind.M) (initial : R)
+    (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee) :
+    ∃ hk : (packOdometerFilter o dIn initial charge privacy).input = o.input.kind,
+      ∀ (x : Domain.Carrier o.input.kind.D) (h : IO.FS.Handle) (cursor next : Compact.Cursor)
+        (w u : Void IO.RealWorld) (q : PackedQueryable),
+        (show o.input.kind.Meas Value from hk ▸ (packOdometerFilter o dIn initial charge privacy).value).eval x h cursor w =
+          .ok (.queryable q,next) u →
+        next = cursor ∧ ∃ hs : q.input = o.input, q.Stores (hs.symm ▸ x) := by
+  refine ⟨by unfold packOdometerFilter; rfl,?_⟩
+  intro x h cursor next w u q he
+  dsimp only [packOdometerFilter] at he
+  by_cases hx : o.input.kind.accepts o.input.domain x = true
+  · rw [dite_eq_left hx,eioBind_apply] at he
+    cases hs : ({o with distance := some dIn}).spawn x
+      (o.input.kind.accepts_sound o.input.domain x hx) initial (fun m => m dIn) charge w with
+    | error e v =>
+      rw [hs] at he
+      contradiction
+    | ok r v =>
+      simp only [hs,eioPure_apply] at he
+      cases he
+      exact ⟨rfl,PackedOdometer.spawn_stores {o with distance := some dIn} _ _ _ _ _ _ _ _ hs⟩
+  · rw [dite_eq_right hx,eioThrow_apply] at he
+    contradiction
 
 /-- Fixed total approximate DP or zCDP cap. Admission spends actual certified cost. -/
 @[no_expose, export odp_lean_make_scalar_privacy_filter]
