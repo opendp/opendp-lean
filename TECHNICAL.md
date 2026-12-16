@@ -550,13 +550,26 @@ of each supported return world with the next boundary. Each experiment
 retains the actual constructed bindings, and its nonzero outcomes have
 return-world witnesses. The result transfers a verified transcript bound
 and preserves any existing common good-protocol witness. It does not
-cover physical frees, starts issued to descendants, arbitrary report
-scheduling, or visible scheduler behavior. `RegistryReplay` additionally
+cover physical frees, arbitrary report scheduling, or visible scheduler
+behavior. `RegistryReplay` additionally
 checks the root generation, ledger, and registry length at every
 positive-weight prefix. For a covered root report at such a boundary,
 the exported result is replay of the accepted start maps, independent of
 child submissions. The analyst may use deterministic annotations of
 these root reports without increasing the verified transcript bound.
+
+`TwoLevelRegistryRuntime.view_eq` extends finite adaptive refinement to
+starts through descendant filters. The odometer-backed root starts
+filters; each of these may start filter or fixed-budget grandchildren.
+The analyst can interleave those starts with certified one-shot queries
+to the grandchildren. `RegistryNesting` reuses the shared dispatcher,
+updates only the selected subtree, and observes the actual ancestor and
+sibling cells across the descendant's reservation, allocation, and
+finalization. The checked binding holds on every positive-weight prefix,
+and the theorem transfers verified privacy and common good-protocol
+witnesses. This is a two-level serial contract, not a result about
+arbitrary-depth starts, physical freeing, report calls within the nested
+transcript, or scheduler behavior.
 
 At the logical concurrency boundary, a `StateRefinement` matches joint
 next-state and answer kernels, not just response marginals.

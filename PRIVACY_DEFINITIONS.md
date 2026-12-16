@@ -97,8 +97,11 @@ fixed-budget roster under the serial boundary contract. It preserves the
 verified concurrent view, including any common good-protocol witness.
 [`RegistryReplay`](OpenDP/Dynamic/RegistryReplay.lean) also permits
 adaptation to deterministic annotations from covered root ledger reports.
-Physical frees, arbitrary report scheduling, and deeper interactive starts
-remain outside this result. See the
+[`TwoLevelRegistryRuntime.view_eq`](OpenDP/Dynamic/TwoLevelRegistry.lean)
+also covers starts through descendant filters and one-shot queries to
+filter or fixed-budget grandchildren, preserving both the verified view
+and any common good-protocol witness. Arbitrary-depth starts, physical
+frees, and arbitrary report scheduling remain outside these results. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 
 This is the mathematical review surface, not an exhaustive executable

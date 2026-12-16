@@ -717,6 +717,33 @@ assert isinstance(newer(cheap), int)
 assert serial_root.privacy_loss(1).approx_dp() == (0.5, 0.0)
 assert older.privacy_loss(1).approx_dp() == (0.25, 0.0)
 
+# A grandchild's certified release chooses which kind of grandchild a
+# live filter starts next. Starts update that filter, not a sibling or
+# the outer root, and previous grandchild bindings retain their budgets.
+branch_budget = dp.PrivacyBudget(approx_dp=(0.5, 0.0))
+branch_measurement = dp.c.make_privacy_filter(odo, 1, branch_budget)
+outer_root = dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(approx_dp=(1.0, 0.0)))(-4)
+left_branch = outer_root(branch_measurement)
+right_branch = outer_root(branch_measurement)
+old_leaf = left_branch(serial_fixed)
+if old_leaf(cheap) % 2:
+    next_left, next_right = serial_filter, serial_fixed
+else:
+    next_left, next_right = serial_fixed, serial_filter
+left_leaf = left_branch(next_left)
+right_leaf = right_branch(next_right)
+for handle, request in ((left_branch, serial_filter), (old_leaf, cheap)):
+    try:
+        handle(request)
+    except dp.OpenDPException as exc:
+        assert exc.variant == "FailedFunction"
+    else:
+        raise AssertionError("descendant start changed an existing exhausted budget")
+assert isinstance(right_leaf(cheap), int) and isinstance(left_leaf(cheap), int)
+assert left_branch.privacy_loss(1).approx_dp() == (0.5, 0.0)
+assert right_branch.privacy_loss(1).approx_dp() == (0.25, 0.0)
+assert outer_root.privacy_loss(1).approx_dp() == (1.0, 0.0)
+
 # Fixed allocations cannot transfer slack or epsilon to the following slot.
 approx_slots = dp.c.make_adaptive_composition(domain, metric, 1,
     [dp.PrivacyBudget(approx_dp=(0.5, 0.25)), dp.PrivacyBudget(approx_dp=(0.25, 0.0625))])
