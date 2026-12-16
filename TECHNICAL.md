@@ -714,10 +714,14 @@ ownership, initialization, framing, and conditional entropy contracts.
 `RecursiveRegistryReplay` also checks root generation, registry length,
 and ledger replay across all nested operations. Covered root snapshots
 return that replay, so an analyst may adapt to deterministic root-report
-annotations when choosing later starts or queries. A local snapshot at
-any bound filter has an explicit frame on ancestors and every live
-subtree. The transcript theorem does not include arbitrary descendant
-report scheduling, physical freeing, or visible scheduler behavior.
+annotations when choosing later starts or queries. `DescendantReports`
+uses the verified dispatcher’s local-history replay to do the same for
+covered reports at any configured branch root addressed by a path of
+logical indices. A snapshot uses the exact selected handle and explicit
+frames for the ancestor cells and every other live subtree. The report
+catalogue can leave a leaf unavailable; a fixed-budget leaf has no report
+ledger. These results do not cover arbitrary report scheduling, physical
+freeing, or visible scheduler behavior.
 
 `RegistryRetirement` proves the client-side half of retirement. Losing
 an addressable binding does not delete or refund its logical slot.
