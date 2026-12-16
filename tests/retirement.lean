@@ -28,3 +28,16 @@ example : ((concurrentProtocol (fun (_ : Unit) => child) (fun _ _ => some ()) ()
     Law.dirac [(.inr (0,()),none),(.inr (0,()),some (.inr true)),(.inl (),some (.inl 0))] := by
   simp [Protocol.view,Protocol.rewriteQueries,Protocol.run,concurrentProtocol,concurrentStep,
     retirementPolicy,clientIndex,roster,ask,child,Law.dirac_push,Law.dirac_bind]
+
+private noncomputable def base := concurrentProtocol (fun (_ : Unit) => child) (fun _ _ => some ()) ()
+
+private def logged : History Requests Replies :=
+  [(.inr (0,()),none),(.inr (0,()),some (.inr true)),(.inl (),some (.inl 0))]
+
+-- The underlying state weights use the out-of-range request, and not
+-- a second query to the child's frozen slot. The visible log is intact.
+example (s : base.State) : ((base.rewriteQueries (retirementPolicy roster)).prefixState () logged) (logged,s) =
+    base.prefixState () [(.inr (1,()),none),(.inr (0,()),some (.inr true)),(.inl (),some (.inl 0))] s := by
+  rw [Protocol.rewriteQueries_prefixState]
+  simp only [ite_true]
+  rfl

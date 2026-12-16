@@ -7,6 +7,8 @@ public import OpenDP.Probability.Push
 
 namespace OpenDP
 
+open scoped ENNReal
+
 set_option warningAsError true
 
 /-- A deterministic client can rewrite requests using its public
@@ -57,6 +59,55 @@ theorem Protocol.rewriteQueries_view (p : Protocol X Q A) (rewrite : History Q A
   congr 1
   funext s
   exact run [] s
+
+/-- The actual requests at a prefix, with the answers left unchanged.
+    Later rewrites are driven by the original client history. -/
+def canonicalClientQueries (rewrite : History Q A → Q → Q) : History Q A → History Q A
+  | [] => []
+  | (q,a)::h => (rewrite h q,a)::canonicalClientQueries rewrite h
+
+open Classical in
+private theorem push_leftInverse (p : Law S) (f : S → T) (g : T → S)
+    (left : Function.LeftInverse g f) (t : T) :
+    p.push f t = if f (g t) = t then p (g t) else 0 := by
+  classical
+  unfold Law.push
+  rw [tsum_eq_single (g t)]
+  intro s other
+  apply ite_eq_right
+  intro eq
+  exact other ((left s).symm.trans (congrArg g eq))
+
+open Classical in
+/-- Public retirement rewrites preserve the joint prefix weights of
+    the underlying call history, not only the final answer view. The
+    history stored by the wrapper is exactly what the analyst saw. -/
+theorem Protocol.rewriteQueries_prefixState (p : Protocol X Q A) (rewrite : History Q A → Q → Q)
+    (x : X) (h seen : History Q A) (s : p.State) :
+    (p.rewriteQueries rewrite).prefixState x h (seen,s) =
+      if seen = h then p.prefixState x (canonicalClientQueries rewrite h) s else 0 := by
+  classical
+  induction h generalizing seen s with
+  | nil =>
+    change (p.init x).push (fun t => (([] : History Q A),t)) (seen,s) = _
+    rw [push_leftInverse _ _ Prod.snd (fun _ => rfl)]
+    simp [eq_comm,Protocol.prefixState,canonicalClientQueries]
+  | cons qa h ih =>
+    obtain ⟨q,a⟩ := qa
+    have step (t : p.State) :
+        (p.rewriteQueries rewrite).step x (h,t) q ((seen,s),a) =
+          if seen = (q,a)::h then p.step x t (rewrite h q) (s,a) else 0 := by
+      dsimp only [Protocol.rewriteQueries]
+      rw [push_leftInverse _ _ (fun z => (z.1.2,z.2)) (fun _ => rfl)]
+      simp [eq_comm]
+    change (∑' z : History Q A × p.State, (p.rewriteQueries rewrite).prefixState x h z *
+      (p.rewriteQueries rewrite).step x z q ((seen,s),a)) = _
+    rw [tsum_prod']
+    rw [tsum_eq_single h]
+    · simp only [ih,ite_true,step,canonicalClientQueries,Protocol.prefixState]
+      by_cases same : seen = (q,a)::h <;> simp only [same,ite_true,ite_false,mul_zero,tsum_zero]
+    · intro prior other
+      simp only [ih,other,ite_false,zero_mul,tsum_zero]
 
 /-- A verified transcript guarantee survives public policy rewrites of
     requests. This does not implement a physical reference release. -/
