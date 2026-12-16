@@ -589,6 +589,17 @@ any bound filter has an explicit frame on ancestors and every live
 subtree. The transcript theorem does not include arbitrary descendant
 report scheduling, physical freeing, or visible scheduler behavior.
 
+`RegistryRetirement` proves the client-side half of retirement. Losing
+an addressable binding does not delete or refund its logical slot.
+Given a public roster aligned with the ghost registry, a request to a
+retired slot is rewritten to the first out-of-range index and denied
+without calling the FFI. Surviving names keep their original routes.
+The analyst's log keeps the original request, and the rewrite preserves
+verified transcript bounds (and strong witnesses with a core closed under
+deterministic postprocessing). This does not prove the native
+retain/free implementation or integrate physical frees into the
+recursive execution contract.
+
 At the logical concurrency boundary, a `StateRefinement` matches joint
 next-state and answer kernels, not just response marginals.
 `concurrentProtocol_refinement` closes these refinements under the shared
