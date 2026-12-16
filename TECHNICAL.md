@@ -344,7 +344,7 @@ public = [[1., 2.]]
 ordinary_prediction = regression.predict(public)
 projection = components.transform(public)
 standardized, = released.fit(Ridge(alpha=1., standardized=True))
-standardized_prediction = standardized.predict(scaling.transform(public))
+standardized_prediction = standardized.predict(public)
 ```
 
 Use `make_moment_measurement` to release just the reusable moments.
@@ -352,8 +352,8 @@ The tagged release includes the public domain bounds, feature and response
 roles, count convention, and Gram layout. `fit_from_moments` checks those
 descriptors against the target plan. `released.fit` uses the roles in the
 release and checks that it contains the requested statistics. A released
-scaler or PCA state transforms public rows, and a ridge state predicts on
-public rows in its fitting coordinates. Applying these operations to private
+scaler or PCA state transforms public rows, and both ridge variants predict on
+public rows in their original units. Applying these operations to private
 rows requires a protected downstream release.
 
 Reconstruction uses effective mass `m = max(1, n)`. Scaling clamps
@@ -369,14 +369,15 @@ unpenalized intercept. PCA and ordinary ridge reuse one eigensystem per fit.
 Standardized ridge uses the released scaler's actual center and scale.
 It computes the affine block products $G' = A^\top G A$ and $B' = A^\top B$
 with effective mass in $G_{00}$, in exact rational arithmetic on the
-decoded values. Ridge applies PSD repair in the standardized coordinates.
+decoded values. Ridge applies PSD repair in the standardized coordinates
+and converts its coefficients and intercept to original units before rounding.
 A new clipping pass or a nonlinear feature transform generally calls for
 different statistics or a new measurement.
 
 Lean checks the row-moment stability map, exact view ratios and rational
 decoding, and the composition of one Gaussian with deterministic native
 postprocessing. Solver accuracy is numerical. Jacobi rotates a scaled
-binary64 matrix until the absolute off-diagonal threshold is reached,
+binary64 matrix until couplings are small relative to their local diagonal scales,
 with a limit of 64 sweeps. Small gaps and badly conditioned released
 systems limit numerical accuracy. A nonfinite, unrepresentable or
 nonconvergent reconstruction yields a failure result after the Gaussian

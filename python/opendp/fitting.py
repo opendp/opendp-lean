@@ -71,7 +71,7 @@ class RidgeState:
     coef_: tuple
 
     def predict(self, X):
-        """Predict on public rows in the coordinates used for fitting."""
+        """Predict on public rows in their original feature units."""
         return [row[0] for row in _apply(1, (self.intercept_, self.coef_), X)]
 
 
@@ -229,7 +229,11 @@ class StandardScaler(_Estimator):
 
 
 class Ridge(_Estimator):
-    """Private ridge with an unpenalized intercept and positive penalty."""
+    """Private ridge with an unpenalized intercept and positive penalty.
+
+    With `standardized=True`, the penalty applies in standardized coordinates.
+    The fitted coefficients, intercept and prediction inputs use original units.
+    """
 
     def __init__(self, alpha=1., *, standardized=False):
         self.alpha = alpha

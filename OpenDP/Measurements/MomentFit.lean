@@ -72,11 +72,9 @@ def fitMatrixSet {A : Type} (a : Array (Array A)) (i j : Nat) (x : A) : Array (A
 
 /-- Standardization uses the released scaler's actual binary64 center and
     scale. These block formulas are AᵀGA and AᵀB with G₀₀ = effective mass. -/
-def fitStandardize? (s : MomentFitStatistics) (scaler : MomentScalerState) :
+def fitStandardize? (s : MomentFitStatistics) (mu scale : Array Rat) :
     Option MomentFitStatistics := do
   let q ← s.gram
-  let mu ← scaler.mean.mapM decodeFloat
-  let scale ← scaler.scale.mapM decodeFloat
   if scale.any (· ≤ 0) then none else
   let m := s.mass
   let sums := s.sum.mapIdx fun i si => (si-m*mu[i]!)/scale[i]!
@@ -99,9 +97,13 @@ def fitJacobiRotate (a v : Array (Array Float)) (i j : Nat) :
   let aij := (a[i]!)[j]!
   let aii := (a[i]!)[i]!
   let ajj := (a[j]!)[j]!
-  let delta := (ajj-aii)/2
-  let denom := delta.abs + (delta*delta+aij*aij).sqrt
-  let t := (if delta < 0 then -aij else aij)/denom
+  let delta := ajj-aii
+  -- Rescale before squaring or halving. The pivot is nonzero, and at
+  -- least one of the rescaled terms has magnitude at least 1/2.
+  let pivotScale := max delta.abs aij.abs
+  let d := (delta/pivotScale)/2
+  let b := aij/pivotScale
+  let t := (if delta < 0 then -b else b)/(d.abs+(d*d+b*b).sqrt)
   let c := 1/(1+t*t).sqrt
   let s := t*c
   let mut result := a
@@ -141,7 +143,10 @@ def fitSpectrum? (s : MomentFitStatistics) : Option (Array MomentFitEigenpair) :
     let mut rotated := false
     for i in [:p] do
       for j in [i+1:p] do
-        if ((a[i]!)[j]!).abs > tolerance then
+        -- Compare the coupling to the two participating diagonal scales.
+        -- Taking square roots separately avoids underflow in their product.
+        let localScale := (a[i]!)[i]!.abs.sqrt * (a[j]!)[j]!.abs.sqrt
+        if ((a[i]!)[j]!).abs > tolerance * localScale then
           let (nextA,nextV) := fitJacobiRotate a v i j
           a := nextA
           v := nextV
@@ -159,7 +164,7 @@ def fitDot (a b : Array Rat) : Rat :=
   (a.zipWith (· * ·) b).foldl (· + ·) 0
 
 def fitRidge? (s : MomentFitStatistics) (penalty : Rat) (spectrum : Array MomentFitEigenpair) :
-    Option MomentFitState := do
+    Option (Rat × Array Rat) := do
   let (t,c) ← s.response
   let mu := s.mean
   let rhs := c.zipWith (fun ci μ => ci-μ*t) mu
@@ -170,8 +175,10 @@ def fitRidge? (s : MomentFitStatistics) (penalty : Rat) (spectrum : Array Moment
     let v ← pair.direction.mapM decodeFloat
     let coefficient := fitDot v rhs / (max 0 pair.value + penalty)
     beta := beta.zipWith (fun b vi => b + coefficient*vi) v
-  let intercept ← fitRound? (t/s.mass-fitDot mu beta)
-  return .ridge intercept (← beta.mapM fitRound?)
+  return (t/s.mass-fitDot mu beta,beta)
+
+def fitRidgeState? (intercept : Rat) (beta : Array Rat) : Option MomentFitState := do
+  return .ridge (← fitRound? intercept) (← beta.mapM fitRound?)
 
 def fitPca? (s : MomentFitStatistics) (k : Nat) (spectrum : Array MomentFitEigenpair) :
     Option MomentFitState := do
@@ -185,15 +192,22 @@ def fitMomentStates? (s : MomentFitStatistics) (models : List MomentFitModel) :
   let scaler ← if models.any MomentFitModel.needsScaler then (fitScaler? s).map some else some none
   let spectrum ← if models.any MomentFitModel.needsRawSpectrum then (fitSpectrum? s).map some else some none
   let standardized ← if models.any (fun | .ridge _ true => true | _ => false) then do
-    let z ← fitStandardize? s (← scaler)
-    some (some (z,← fitSpectrum? z))
+    let state ← scaler
+    let mu ← state.mean.mapM decodeFloat
+    let scale ← state.scale.mapM decodeFloat
+    let z ← fitStandardize? s mu scale
+    some (some (z, ← fitSpectrum? z, mu, scale))
   else some none
   models.mapM fun
     | .scaler => scaler.map MomentFitState.scaler
-    | .ridge penalty false => do fitRidge? s penalty (← spectrum)
+    | .ridge penalty false => do
+      let (a,b) ← fitRidge? s penalty (← spectrum)
+      fitRidgeState? a b
     | .ridge penalty true => do
-      let (z,e) ← standardized
-      fitRidge? z penalty e
+      let (z,e,mu,scale) ← standardized
+      let (a,b) ← fitRidge? z penalty e
+      let beta := b.zipWith (· / ·) scale
+      fitRidgeState? (a-fitDot mu beta) beta
     | .pca k => do fitPca? s k (← spectrum)
 
 def MomentFitState.apply? (state : MomentFitState) (x : Array Rat) : Option (Array Float) := do

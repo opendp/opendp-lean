@@ -1706,6 +1706,7 @@ def test_native_fitting():
         records = [[x, [y]] for x, y in zip(X, response, strict=True)]
         domain = dp.moments_domain([(p, 6.), (1, 6.)], max_rows=4 if fixed else 6, fixed=fixed)
         scaler, ridge, pca = StandardScaler(), Ridge(1.), PCA(1)
+        standardized_ridge = Ridge(1., standardized=True)
         d_in = 2 if fixed else 1
         public_count = int(not fixed)
         alone = compile_fit(domain, fit_metric, models=[ridge], response=1)
@@ -1732,7 +1733,8 @@ def test_native_fitting():
         assert moments == alone.make_moment_measurement(scale=0.)(records)
         assert moments == reordered.make_moment_measurement(scale=0.)(records)
         assert reordered.fit_from_moments(moments) == (pca_state, ridge_state, scaler_state, ridge_state)
-        standardized, = moments.fit(Ridge(1., standardized=True))
+        standardized, = moments.fit(standardized_ridge)
+        assert standardized == standardized_ridge.make_measurement(domain, scale=0., response=1)(records)
         if "np" in globals():
             Xn, yn = np.array(X), np.array(response)
             mean, variance = Xn.mean(axis=0), Xn.var(axis=0)
@@ -1753,8 +1755,14 @@ def test_native_fitting():
             equal(ridge_state.intercept_, yn.mean()-mean @ beta)
             equal(ridge_state.predict(X), yn.mean()+centered @ beta)
             beta_z = np.linalg.solve(Z.T @ Z+np.eye(p), Z.T @ yn)
-            equal(standardized.coef_, beta_z)
-            equal(standardized.predict(scaler_state.transform(X)), yn.mean()+Z @ beta_z)
+            beta_raw = beta_z/scales
+            equal(standardized.coef_, beta_raw)
+            equal(standardized.intercept_, yn.mean()-mean @ beta_raw)
+            held_out = np.array([[.75, 0.]] if fixed else [[.75, 0., 1.]])
+            public = np.vstack((Xn, held_out))
+            equal(standardized.predict(public), yn.mean()+((public-mean)/scales) @ beta_z)
+            if fixed:
+                equal(standardized.predict(held_out), [2.])
             values, vectors = np.linalg.eigh(scatter)
             loading = np.array(pca_state.components_).T
             equal(loading @ loading.T, vectors[:, -1:] @ vectors[:, -1:].T)
@@ -1792,13 +1800,15 @@ def test_native_fitting():
         # and uses two edits when replacing a row of a fixed-size domain.
         sigma = math.nextafter(float(joint.transformation.map(d_in)), math.inf)
         base_measurement = joint.transformation >> dp.m.then_gaussian(scale=sigma)
-        joint_measurement = joint.make_measurement(scale=sigma, retain_moments=True)
+        noisy_plan = compile_fit(domain, fit_metric, models=[scaler, ridge, pca, standardized_ridge],
+                                 response=1)
+        joint_measurement = noisy_plan.make_measurement(scale=sigma, retain_moments=True)
         assert joint_measurement.check(d_in, fit_budget)
         for d in (0, 1, 2):
             assert joint_measurement.map(d).delta([0., 1., 2.]) == base_measurement.map(d).delta([0., 1., 2.])
         noisy_states, noisy_moments = joint_measurement(records)
-        assert noisy_states == joint.fit_from_moments(noisy_moments)
-        assert noisy_states == noisy_moments.fit(scaler, ridge, pca)
+        assert noisy_states == noisy_plan.fit_from_moments(noisy_moments)
+        assert noisy_states == noisy_moments.fit(scaler, ridge, pca, standardized_ridge)
 
     # Snapshot public options at measurement construction. Invalid options
     # and allowances fail without consulting the records.
@@ -1850,6 +1860,24 @@ def test_native_fitting():
     scalar_domain = dp.moments_domain([(1, 1.)], max_rows=1)
     state = PCA(1).make_measurement(scalar_domain, scale=0.)([[[1.]]])
     assert state.components_ == ((1.,),) and state.explained_variance_ == (0.,)
+
+    # An unrelated large eigenvalue must not hide the trailing rank-one block.
+    block_domain = dp.moments_domain([(3, 2.**24), (1, 1.)], max_rows=4)
+    block_plan = compile_fit(block_domain, models=[Ridge(), PCA(3)], response=1)
+    block_rows = [[[2**24, 0, 0], [0]], [[-2**24, 0, 0], [0]],
+                  [[0, 1, 1], [1]], [[0, -1, -1], [-1]]]
+    ridge_block, pca_block = block_plan.make_measurement(scale=0.)(block_rows)
+    b0, b1, b2 = ridge_block.coef_
+    assert b0 == 0.
+    assert math.isclose(3*b1+2*b2, 2., abs_tol=5e-14, rel_tol=0.)
+    assert math.isclose(2*b1+3*b2, 2., abs_tol=5e-14, rel_tol=0.)
+    if "np" in globals():
+        np.testing.assert_allclose(pca_block.explained_variance_, np.array([2**49, 4., 0.])/3,
+                                   rtol=5e-14, atol=5e-14)
+        second = np.array(pca_block.components_[1])
+        direction = np.array([0., 1., 1.])/np.sqrt(2.)
+        np.testing.assert_allclose(np.outer(second, second), np.outer(direction, direction),
+                                   rtol=0, atol=5e-14)
 
 
 test_native_fitting()
