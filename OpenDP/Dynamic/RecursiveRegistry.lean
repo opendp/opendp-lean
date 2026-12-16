@@ -59,6 +59,18 @@ theorem observedSubmissionStepLaw.witness {atState : S → Void IO.RealWorld →
     · simp
   rw [empty,measure_empty]
 
+/-- Requiring an untouched heap observation does not remove any mass
+    when it is framed by the actual call. -/
+theorem observedSubmissionStepLaw.frame_eq {cell : Std.Mutex S} (mutex : SerialMutex cell)
+    (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld) (ambient : Void IO.RealWorld → Prop)
+    (frame : ∀ᵐ ω ∂Entropy.iid, ∀ a u, call (before ω) = submissionResponse a u → ambient u) :
+    observedSubmissionStepLaw (fun t u => mutex.atState t u ∧ ambient u) call before = submissionStepLaw mutex call before := by
+  funext z
+  obtain ⟨t,a⟩ := z
+  apply measure_congr
+  filter_upwards [frame] with ω hf
+  exact ⟨fun ⟨u,ht,he⟩ => ⟨u,ht.1,he⟩,fun ⟨u,ht,he⟩ => ⟨u,⟨ht,hf a u he⟩,he⟩⟩
+
 /-- For a leaf, either certified slot mode supplies the actual local
     kernel. The externally supplied enclosing frame is a heap condition
     on return worlds, not a probability law. -/
@@ -99,12 +111,8 @@ noncomputable def RecursiveNode.leaf {o : PackedOdometer} {d : Metric.Distance o
     let action := b.queryable.submit (catalogue q).packed
     let before := plan.run.before
     let raw := observedSubmissionStepLaw (fun t u => b.mutex.atState t u ∧ frame u) action before
-    have eq : raw = submissionStepLaw b.mutex action before := by
-      funext z
-      obtain ⟨t,a⟩ := z
-      apply measure_congr
-      filter_upwards [plan.frame] with ω hf
-      exact ⟨fun ⟨u,ht,he⟩ => ⟨u,ht.1,he⟩,fun ⟨u,ht,he⟩ => ⟨u,⟨ht,hf a u he⟩,he⟩⟩
+    have eq : raw = submissionStepLaw b.mutex action before :=
+      observedSubmissionStepLaw.frame_eq b.mutex action before frame plan.frame
     refine ⟨raw.push (fun (t,a) => ((t,()),a)),?_,?_⟩
     · rw [Law.push_comp,eq]
       have localLaw := plan.run.localLaw

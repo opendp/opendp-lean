@@ -108,6 +108,8 @@ with checked filter starts and filter or fixed-budget one-shot leaves.
 permits deterministic covered root-report annotations even at this depth.
 [`DescendantReports`](OpenDP/Dynamic/DescendantReports.lean) extends this
 to covered reports at configured branch roots selected by logical paths.
+[`FilterLeafReports`](OpenDP/Dynamic/FilterLeafReports.lean) also covers
+configured filter leaves, using their accepted one-shot query maps.
 Physical frees and arbitrary report scheduling remain outside these results. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 

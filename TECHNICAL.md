@@ -719,7 +719,9 @@ uses the verified dispatcher’s local-history replay to do the same for
 covered reports at any configured branch root addressed by a path of
 logical indices. A snapshot uses the exact selected handle and explicit
 frames for the ancestor cells and every other live subtree. The report
-catalogue can leave a leaf unavailable; a fixed-budget leaf has no report
+catalogue uses `FilterLeafReports` for covered reports on one-shot filter
+leaves. It derives the accepted-query ledger from the finalized raw slot
+law rather than the projected budget. Fixed-budget leaves have no report
 ledger. These results do not cover arbitrary report scheduling, physical
 freeing, or visible scheduler behavior.
 
