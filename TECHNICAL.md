@@ -276,6 +276,8 @@ Native budget queryables share accounting state across copies, reserve
 the charge before release, and do not refund it on execution failure.
 The reservation driver has a pure state-and-exception interpretation;
 its accounting ledger and reports are related to public protocol replay.
+Native operational equations cover admission, release, and finalization,
+including failure paths, and identify the mutex transition callbacks.
 Mutex atomicity, single-use finalizers, fresh child allocation, and
 preservation of handle identity across the FFI remain execution assumptions.
 The logical handle model preserves allocation and alias relationships,

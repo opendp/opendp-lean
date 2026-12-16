@@ -24,17 +24,21 @@ def reserveBudgetQueryWith [Monad T]
   let authorized ← atomic (fun slot => reserveBudgetStep charge slot g)
   return authorized.map fun next => atomic (fun _ => (some next,()))
 
+/-- Run a pure state transition under the native mutex. -/
+@[inline] def mutexTransition (state : Std.Mutex S) (f : S → S × A) : BaseIO A :=
+  state.atomically (m := BaseIO) do
+    let current ← get
+    let (slot,result) := f current
+    set slot
+    return result
+
 /-- Reserve a budget before executing a release. The returned finalizer
     restores the charged state, even if the release fails. A busy queryable
     rejects reentrant submissions without waiting for the active release. -/
 def reserveBudgetQuery (state : Std.Mutex (Option R))
     (charge : R → C → Option R)
     (g : C) : BaseIO (Option (BaseIO Unit)) :=
-  reserveBudgetQueryWith (fun f => state.atomically (m := BaseIO) do
-    let current ← get
-    let (slot,result) := f current
-    set slot
-    return result) charge g
+  reserveBudgetQueryWith (mutexTransition state) charge g
 
 /-- Execute only after successful public admission. The reservation
     closes over the accounting type; the execution effect need not know it. -/

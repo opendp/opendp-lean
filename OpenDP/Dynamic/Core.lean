@@ -40,6 +40,146 @@ private theorem eioBind_apply (r : EIO E A) (f : A → EIO E B) (w : Void IO.Rea
   unfold EST.bind
   cases r w <;> rfl
 
+private theorem eioThrow_apply (e : E) (w : Void IO.RealWorld) :
+    (throw e : EIO E A) w = .error e w := rfl
+
+private theorem eioFinally_apply (r : EIO E A) (f : Option A → EIO E B)
+    (w : Void IO.RealWorld) :
+    (tryFinally' r f) w = (match r w with
+      | .ok a v => match f (some a) v with
+        | .ok b u => .ok (a,b) u
+        | .error e u => .error e u
+      | .error e v => match f none v with
+        | .ok _ u => .error e u
+        | .error e' u => .error e' u) := by
+  change (@MonadFinally.tryFinally' (EST E IO.RealWorld) instMonadFinallyEST A B r f) w = _
+  simp only [MonadFinally.tryFinally']
+  cases h : r w with
+  | ok a v => cases hf : f (some a) v <;> simp_all
+  | error e v => cases hf : f none v <;> simp_all
+
+/-- The native mutex adapter supplies the same admission transition as
+    the reference accounting model. Its returned token determines the
+    finalizer's restoration transition. Mutex atomicity is a runtime
+    obligation. -/
+theorem reserveBudgetQuery_apply (state : Std.Mutex (Option R))
+    (charge : R → C → Option R) (g : C) (w : Void IO.RealWorld) :
+    reserveBudgetQuery state charge g w =
+      (match mutexTransition state (fun slot => reserveBudgetStep charge slot g) w with
+        | .mk token s =>
+          .mk (token.map fun next => mutexTransition state (fun _ => (some next,()))) s) := by
+  change ST.bind (mutexTransition state (fun slot => reserveBudgetStep charge slot g))
+    (fun token => pure (token.map fun next => mutexTransition state (fun _ => (some next,())))) w = _
+  unfold ST.bind
+  cases mutexTransition state (fun slot => reserveBudgetStep charge slot g) w
+  rfl
+
+/-- The native reservation driver skips the release on failed admission and
+    finalizes an admitted reservation even when the release fails. A
+    finalizer error takes precedence over a release error. -/
+theorem runReservedQuery_apply (reserve : EIO E (Option F)) (finish : F → EIO E Unit)
+    (release : Unit → EIO E A) (w : Void IO.RealWorld) :
+    runReservedQuery reserve finish release w = (match reserve w with
+      | .error e s => .error e s
+      | .ok none s => .ok none s
+      | .ok (some t) s => match release () s with
+        | .ok a v => match finish t v with
+          | .ok _ u => .ok (some a) u
+          | .error e u => .error e u
+        | .error e v => match finish t v with
+          | .ok _ u => .error e u
+          | .error e' u => .error e' u) := by
+  unfold runReservedQuery
+  rw [eioBind_apply]
+  cases reserve w with
+  | error e s => rfl
+  | ok token s =>
+    cases token with
+    | none => rfl
+    | some t =>
+      change ((tryFinally' (release ()) (fun _ => finish t) >>= fun a => pure (some a.1)) :
+        EIO E (Option A)) s = _
+      rw [eioBind_apply,eioFinally_apply]
+      cases he : release () s with
+      | error e v => cases hf : finish t v <;> simp_all
+      | ok a v =>
+        cases hf : finish t v with
+        | error e u => simp_all
+        | ok b u => simp_all [eioPure_apply]
+
+private theorem baseIOLift_apply (r : BaseIO A) (w : Void IO.RealWorld) :
+    (monadLift r : EIO E A) w = (match r w with | .mk a s => .ok a s) := by
+  change BaseIO.toEIO r w = _
+  rfl
+
+/-- Operational correspondence of the mutex-backed budget driver: the
+    public cost selects the admission transition, and an accepted token
+    is restored after either release outcome. -/
+theorem runBudgetQuery_mutex_apply (state : Std.Mutex (Option R))
+    (charge : R → PrivacyGuarantee → Option R)
+    (cost : EIO E PrivacyGuarantee) (release : Unit → EIO E A) (w : Void IO.RealWorld) :
+    runBudgetQuery (reserveBudgetQuery state charge) cost release w =
+      (match cost w with
+        | .error e v => .error e v
+        | .ok g v => match mutexTransition state (fun slot => reserveBudgetStep charge slot g) v with
+          | .mk none s => .ok none s
+          | .mk (some next) s => match release () s with
+            | .ok a t => match mutexTransition state (fun _ => (some next,())) t with
+              | .mk _ u => .ok (some a) u
+            | .error e t => match mutexTransition state (fun _ => (some next,())) t with
+              | .mk _ u => .error e u) := by
+  unfold runBudgetQuery
+  rw [runReservedQuery_apply,eioBind_apply]
+  cases hc : cost w with
+  | error e v => simp_all
+  | ok g v =>
+    simp only [baseIOLift_apply,reserveBudgetQuery_apply]
+    cases hm : mutexTransition state (fun slot => reserveBudgetStep charge slot g) v with
+    | mk token s =>
+      cases token with
+      | none => simp_all
+      | some next =>
+        cases hr : release () s with
+        | error e t =>
+          cases hf : mutexTransition state (fun _ => (some next,())) t
+          simp_all
+        | ok a t =>
+          cases hf : mutexTransition state (fun _ => (some next,())) t
+          simp_all
+
+/-- Successful execution contains a successful reservation, release and
+    finalizer, in that order. The accounting transition is separate. -/
+theorem runReservedQuery_success (reserve : EIO E (Option F)) (finish : F → EIO E Unit)
+    (release : Unit → EIO E A) (w u : Void IO.RealWorld) (a : A)
+    (h : runReservedQuery reserve finish release w = .ok (some a) u) :
+    ∃ t s v, reserve w = .ok (some t) s ∧
+      release () s = .ok a v ∧ finish t v = .ok () u := by
+  rw [runReservedQuery_apply] at h
+  cases hr : reserve w with
+  | error e s =>
+    rw [hr] at h
+    contradiction
+  | ok token s =>
+    rw [hr] at h
+    cases token with
+    | none => cases h
+    | some t =>
+      cases he : release () s with
+      | error e v =>
+        simp only [he] at h
+        cases hf : finish t v <;> simp only [hf] at h <;> cases h
+      | ok b v =>
+        simp only [he] at h
+        cases hf : finish t v with
+        | error e z =>
+          simp only [hf] at h
+          cases h
+        | ok c z =>
+          cases c
+          simp only [hf] at h
+          cases h
+          exact ⟨t,s,v,rfl,he,hf⟩
+
 private theorem releasePure_apply (a : A) (h : IO.FS.Handle) (c : Compact.Cursor)
     (w : Void IO.RealWorld) : (Pure.pure a : Release A) h c w = .ok (a,c) w := rfl
 
@@ -216,9 +356,26 @@ structure PackedQueryable where
   private mk ::
   input : PackedSpace
   private data : Domain.Carrier input.kind.D
+  private valid : Domain.member input.domain data
   private reserve : (Metric.Distance input.kind.M → Except Error PrivacyGuarantee) →
     EIO Error (Option (BaseIO Unit))
   private privacyLoss : Option (Metric.Distance input.kind.M → EIO Error RealizedPrivacyLoss) := none
+
+/-- Logical input identity; this proposition does not expose the data
+    through an executable projection. -/
+@[no_expose] def PackedQueryable.Stores (q : PackedQueryable)
+    (x : Domain.Carrier q.input.kind.D) : Prop :=
+  q.data = x
+
+theorem PackedQueryable.stored_member (q : PackedQueryable)
+    (x : Domain.Carrier q.input.kind.D) (hx : q.Stores x) :
+    Domain.member q.input.domain x := by
+  change q.data = x at hx
+  exact hx ▸ q.valid
+
+theorem PackedQueryable.exists_stored (q : PackedQueryable) :
+    ∃ x, q.Stores x ∧ Domain.member q.input.domain x :=
+  ⟨q.data,rfl,q.valid⟩
 
 /-- An odometer is not a measurement: it has no fixed transcript guarantee.
     The optional radius restricts subsequent accounting queries. -/
@@ -1327,12 +1484,13 @@ theorem packMeasurement_invoke (k : SpaceKey) (out : Code)
       | some g => .ok g
       | none => .error .invalidDistance,
     eval := fun x _ cursor => do
-      if !s.kind.accepts s.domain x then throw .domainMismatch
-      let state ← Std.Mutex.new (some initial)
-      let reserve := fun map => do
-        let g ← EIO.ofExcept (map dIn)
-        reserveBudgetQuery state charge g
-      return (.queryable ⟨s,x,reserve,none⟩,cursor)
+      if hx : s.kind.accepts s.domain x = true then
+        let state ← Std.Mutex.new (some initial)
+        let reserve := fun map => do
+          let g ← EIO.ofExcept (map dIn)
+          reserveBudgetQuery state charge g
+        return (.queryable ⟨s,x,s.kind.accepts_sound s.domain x hx,reserve,none⟩,cursor)
+      else throw .domainMismatch
     },true⟩
 
 /-- Fixed approximate DP or zCDP allocations. -/
@@ -1388,6 +1546,87 @@ def ffiMakeAdaptiveRenyi (s : PackedSpace) (d budgets deltas : Value) (orderBits
     | none => throw .failedFunction
   else throw (p.input.mismatch q.input.kind)
 
+/-- A successful submission identifies the measurement's input key. -/
+theorem PackedQueryable.submit_key (q : PackedQueryable) (p : PackedMeasurement)
+    (w u : Void IO.RealWorld) (a : Value) (he : q.submit p w = .ok a u) :
+    p.input = q.input.kind := by
+  by_cases hk : p.input = q.input.kind
+  · exact hk
+  · unfold PackedQueryable.submit at he
+    rw [dite_eq_right hk,eioThrow_apply] at he
+    contradiction
+
+/-- A successful native submission passes the actual descriptor check,
+    reserves before releasing, and completes the finalizer. If its packed
+    release refines a sampler, its returned value has that finite-tape
+    semantics. This theorem neither assumes nor proves an entropy law
+    or correctness of the mutex implementation. -/
+theorem PackedQueryable.submit_refines (q : PackedQueryable) (p : PackedMeasurement)
+    (hk : p.input = q.input.kind) (x : Domain.Carrier q.input.kind.D) (hx : q.Stores x)
+    (sampler : Compact.Sampler Value)
+    (hr : Release.Refines ((show q.input.kind.Meas Value from hk ▸ p.value).eval x) sampler)
+    (w u : Void IO.RealWorld) (a : Value)
+    (he : q.submit p w = .ok a u) :
+    (let m : q.input.kind.Meas Value := hk ▸ p.value
+     q.input.kind.checkDescriptors m.inputDomain q.input.domain m.inputMetric q.input.metric = .ok ()) ∧
+    ∃ tape rest, sampler.logical tape = some (a,rest) := by
+  change q.data = x at hx
+  subst x
+  let m : q.input.kind.Meas Value := hk ▸ p.value
+  unfold PackedQueryable.submit at he
+  rw [dite_eq_left hk] at he
+  change ((EIO.ofExcept (q.input.kind.checkDescriptors m.inputDomain q.input.domain
+    m.inputMetric q.input.metric) >>= fun _ =>
+    runReservedQuery (q.reserve m.map) (fun finish => monadLift finish)
+      (fun _ => runRelease (m.eval q.data)) >>= fun a =>
+    match a with | some v => pure v | none => throw .failedFunction) : EIO Error Value) w = _ at he
+  rw [eioBind_apply] at he
+  cases hc : q.input.kind.checkDescriptors m.inputDomain q.input.domain
+    m.inputMetric q.input.metric with
+  | error e =>
+    simp only [hc,EIO.ofExcept,eioThrow_apply] at he
+    contradiction
+  | ok c =>
+    cases c
+    simp only [hc,EIO.ofExcept,eioPure_apply,eioBind_apply] at he
+    cases hs : (runReservedQuery (q.reserve m.map) (fun finish => monadLift finish)
+        (fun _ => runRelease (m.eval q.data))) w with
+    | error e v =>
+      rw [hs] at he
+      contradiction
+    | ok b v =>
+      rw [hs] at he
+      cases b with
+      | none =>
+        change (throw Error.failedFunction : EIO Error Value) v = _ at he
+        rw [eioThrow_apply] at he
+        contradiction
+      | some z =>
+        change (Pure.pure z : EIO Error Value) v = _ at he
+        rw [eioPure_apply] at he
+        obtain ⟨_,s,t,_,hrelease,_⟩ := runReservedQuery_success _ _ _ w v z hs
+        have hout := runRelease_refines hr s z t hrelease
+        cases he
+        exact ⟨hc,hout⟩
+
+/-- A verified leaf submitted to a built-in queryable runs on the same
+    valid input as the typed measurement. The finite-tape observation and
+    normalization follow from the leaf's existing certificates. -/
+theorem PackedQueryable.submit_verified_refines (q : PackedQueryable) (out : Code)
+    (m : q.input.kind.VerifiedMeas out.denote) (x : Domain.Carrier q.input.kind.D)
+    (hx : q.Stores x) (hd : q.input.kind.domain ≠ .host) (hm : q.input.kind.metric ≠ .host)
+    (w u : Void IO.RealWorld) (a : Value)
+    (he : q.submit (packMeasurement q.input.kind out m) w = .ok a u) :
+    (∃ tape rest, (Compact.Sampler.map (Value.mk out) (m.eval x)).logical tape = some (a,rest)) ∧
+      (m.eval x).Normalized := by
+  obtain ⟨hk,hr⟩ := packMeasurement_eval_refines q.input.kind out m x
+  obtain ⟨hc,hout⟩ := q.submit_refines _ hk x hx _ hr w u a he
+  change q.input.kind.checkDescriptors m.inputDomain q.input.domain m.inputMetric q.input.metric = .ok () at hc
+  obtain ⟨hd',_⟩ := q.input.kind.checkDescriptors_sound hd hm _ _ _ _ hc
+  refine ⟨hout,m.normalized x ?_⟩
+  rw [hd']
+  exact q.stored_member x hx
+
 @[no_expose, export odp_lean_queryable_eval]
 def ffiQueryableEval (v : Value) (p : PackedMeasurement) : EIO UInt64 Value :=
   EIO.adapt Error.code (match v with
@@ -1411,7 +1650,7 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
     public admission rule. The accounting state and map history are
     reserved together, before invoking the private computation. -/
 @[no_expose] def PackedOdometer.spawn (o : PackedOdometer)
-    (x : Domain.Carrier o.input.kind.D) (initial : R)
+    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x) (initial : R)
     (prepare : (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee) → Except Error C)
     (charge : R → C → Option R) : EIO Error PackedQueryable := do
   let s := o.input
@@ -1426,11 +1665,14 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
     let current ← state.atomically (m := BaseIO) get
     let some (_,maps) := current | throw .failedFunction
     EIO.ofExcept (reportBudgetLedger maps fun m => m d)
-  return ⟨s,x,reserve,some report⟩
+  return ⟨s,x,hx,reserve,some report⟩
 
 @[no_expose] def PackedOdometer.invoke (o : PackedOdometer) (v : Value) : EIO Error Value := do
-  let x ← EIO.ofExcept (o.input.readMember v)
-  return .queryable (← o.spawn x () (fun _ => .ok ()) (fun _ _ => some ()))
+  match h : o.input.readMember v with
+  | .error e => throw e
+  | .ok x =>
+    let hx := (PackedSpace.readMember_sound o.input v x h).2
+    return .queryable (← o.spawn x hx () (fun _ => .ok ()) (fun _ _ => some ()))
 
 @[no_expose, export odp_lean_odometer_invoke]
 def ffiOdometerInvoke (o v : Value) : EIO UInt64 Value :=
@@ -1470,9 +1712,11 @@ def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.c
       | some g => .ok g
       | none => .error .invalidDistance,
     eval := fun x _ cursor => do
-      if !s.kind.accepts s.domain x then throw .domainMismatch
-      let q ← ({o with distance := some dIn}).spawn x initial (fun m => m dIn) charge
-      return (.queryable q,cursor)
+      if hx : s.kind.accepts s.domain x = true then
+        let q ← ({o with distance := some dIn}).spawn x
+          (s.kind.accepts_sound s.domain x hx) initial (fun m => m dIn) charge
+        return (.queryable q,cursor)
+      else throw .domainMismatch
     },true⟩
 
 /-- Fixed total approximate DP or zCDP cap. Admission spends actual certified cost. -/
