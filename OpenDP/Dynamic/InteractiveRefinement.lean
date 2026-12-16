@@ -98,16 +98,28 @@ theorem PackedOdometer.serial_deny (o : PackedOdometer)
   dsimp only [m] at hreserve
   simp only [compatible,o.reserve_apply,prepared,hreserve]
 
-/-- A supported report observes one real ledger snapshot and does not
-    change it. Its calculation is public, including during a charged action. -/
+/-- A supported report observes one ledger snapshot, even during a
+    charged action, and preserves the ambient registry observation. -/
+theorem PackedOdometer.serial_report_frame (o : PackedOdometer)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (rt : SerialMutex state)
+    (d : Metric.Distance o.input.kind.M) (hd : o.covers d = true)
+    (slot : BudgetSlot (R × List o.ChildMap)) (w : Void IO.RealWorld) (entry : rt.atState slot w)
+    (ambient : Void IO.RealWorld → Prop) (frame : snapshotFrame state ambient) (entryFrame : ambient w) :
+    ∃ u, o.report state d w = EIO.ofExcept (reportBudgetLedger slot.budget.2 (· d)) u ∧
+      rt.atState slot u ∧ ambient u := by
+  obtain ⟨u,read,hu⟩ := rt.snapshot (fun s => s.budget.2) slot w entry
+  exact ⟨u,by rw [o.report_apply state d hd w,read],hu,frame _ entryFrame read⟩
+
+/-- A report does not change the slot whose ledger it reads. -/
 theorem PackedOdometer.serial_report (o : PackedOdometer)
     (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (rt : SerialMutex state)
     (d : Metric.Distance o.input.kind.M) (hd : o.covers d = true)
     (slot : BudgetSlot (R × List o.ChildMap)) (w : Void IO.RealWorld) (entry : rt.atState slot w) :
     ∃ u, o.report state d w = EIO.ofExcept (reportBudgetLedger slot.budget.2 (· d)) u ∧
       rt.atState slot u := by
-  obtain ⟨u,read,hu⟩ := rt.snapshot (fun s => s.budget.2) slot w entry
-  exact ⟨u,by rw [o.report_apply state d hd w,read],hu⟩
+  obtain ⟨u,he,hslot,_⟩ := o.serial_report_frame state rt d hd slot w entry (fun _ => True)
+    (by intro A f w u a h read; trivial) trivial
+  exact ⟨u,he,hslot⟩
 
 /-- Law of the successful tagged values of an actual call, with no
     renormalization. The corresponding completion theorem accounts for
@@ -116,15 +128,23 @@ noncomputable def submissionLaw (q : PackedQueryable) (p : PackedMeasurement)
     (before : Entropy.Stream → Void IO.RealWorld) : Law Value :=
   fun a => Entropy.iid {ω | ∃ u, q.submit p (before ω) = .ok a u}
 
-/-- Joint law at the supported call boundary. `none` decodes the budget
-    denial status. Interpreting it as admission rejection requires the
-    serialized, checked and nonfailing execution hypotheses below. -/
+/-- Decode only the two supported outcomes. An error matching this tag
+    is not necessarily a public denial without a separate phase proof. -/
+def submissionResponse (a : Option Value) (u : Void IO.RealWorld) : EST.Out Error IO.RealWorld Value :=
+  match a with
+  | none => .error .failedFunction u
+  | some v => .ok v u
+
+/-- Observe a real call's tagged outcome and a relation to its return
+    world. No normalization or conditioning on completion is performed. -/
+noncomputable def observedSubmissionStepLaw (atState : S → Void IO.RealWorld → Prop)
+    (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld) : Law (S × Option Value) :=
+  fun (s,a) => Entropy.iid {ω | ∃ u, atState s u ∧ call (before ω) = submissionResponse a u}
+
+/-- The joint call law when observing just the owned slot. -/
 noncomputable def submissionStepLaw {state : Std.Mutex S} (rt : SerialMutex state)
     (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld) : Law (S × Option Value) :=
-  fun (s,a) => Entropy.iid {ω | ∃ u, rt.atState s u ∧
-    call (before ω) = match a with
-    | none => .error .failedFunction u
-    | some v => .ok v u}
+  observedSubmissionStepLaw rt.atState call before
 
 theorem submissionStepLaw_denied {state : Std.Mutex S} (rt : SerialMutex state)
     (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld) (slot : S)

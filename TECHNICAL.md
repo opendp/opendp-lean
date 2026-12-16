@@ -391,12 +391,15 @@ append-and-route dispatcher, including root ledger erasure and arbitrary
 finite interleavings of child requests. Its result is again a local
 refinement and can be nested. `StateRefinement.strongMixture` transports
 the accountant's single good protocol for all analysts and horizons.
-These rules compose the kernels supplied to the dispatcher; they do not
-establish that an arbitrary live native registry, scheduler, or observed
-report sequence realizes that dispatcher. That further correspondence
-requires a simultaneous relation for the root and all live cells, with
-frames on untouched allocations and entropy fresh conditional on the
-whole prior history.
+`LiveRegistry` observes heterogeneous cells together in one return world.
+`routedMutexSubmissionStepLaw` lifts a real call's joint law to that
+observation: it updates the addressed cell and leaves all others fixed
+under an explicit untouched-cell frame. `report_after_prefix` proves the
+actual ledger snapshot at a reachable serial boundary returns the replayed
+public report, and frames other cells. These are local obligations for the
+logical dispatcher. A theorem covering a full native history of dynamic
+registration, calls, and reports across the live registry remains separate;
+none of these results certifies the scheduler or its visible behavior.
 
 Native budget queryables share accounting state across copies, reserve
 the charge before release, and do not refund it on execution failure.

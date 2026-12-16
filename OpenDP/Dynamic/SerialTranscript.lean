@@ -195,6 +195,29 @@ theorem SerialOdometerRuntime.prefix_badLedger {o : PackedOdometer}
       rw [show (run.protocol initial).step x t q (s,a) = 0 from run.step_badLedger x t s q a hbad, mul_zero]
     · rw [ih _ ht,zero_mul]
 
+/-- At a reachable serialized boundary, a real report returns exactly
+    the public replay of the accepted maps at the requested distance.
+    A public map error is replayed too; the report does not observe a
+    private draw and preserves the supplied observation of other cells. -/
+theorem SerialOdometerRuntime.report_after_prefix {o : PackedOdometer}
+    {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R}
+    (run : SerialOdometerRuntime o prepare charge) (initial : R) (x : ValidInput o.input.domain)
+    (h : History (SerialRequest o prepare) (Option Value)) (s : SerialBudgetState o R)
+    (reachable : (run.protocol initial).prefixState x h s ≠ 0)
+    (d : Metric.Distance o.input.kind.M) (covered : o.covers d = true)
+    (w : Void IO.RealWorld) (entry : (run.mutex x).atState (serialSlot s) w)
+    (ambient : Void IO.RealWorld → Prop) (frame : snapshotFrame (run.cell x) ambient) (preserved : ambient w) :
+    ∃ u, o.report (run.cell x) d w = EIO.ofExcept (reportBudgetLedger (serialLedger h) (· d)) u ∧
+      (run.mutex x).atState (serialSlot s) u ∧ ambient u := by
+  have ledger : s.2.2 = serialLedger h := by
+    by_contra bad
+    exact reachable (run.prefix_badLedger initial x h s bad)
+  obtain ⟨u,he,hu,hambient⟩ := o.serial_report_frame (run.cell x) (run.mutex x) d covered _ w entry
+    ambient frame preserved
+  change o.report (run.cell x) d w = EIO.ofExcept (reportBudgetLedger s.2.2 (· d)) u at he
+  rw [ledger] at he
+  exact ⟨u,he,hu,hambient⟩
+
 /-- Erasing the native generation and ledger preserves the joint
     transition, not just the distribution of the reply. -/
 theorem SerialOdometerRuntime.step_project {o : PackedOdometer}
