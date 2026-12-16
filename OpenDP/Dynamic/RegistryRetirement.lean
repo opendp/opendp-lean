@@ -1,32 +1,13 @@
 module
 
 public import OpenDP.Dynamic.RegistryNesting
+public import OpenDP.Probability.Push
 
 @[expose] public section
 
 namespace OpenDP
 
 set_option warningAsError true
-
-private theorem Law.push_bind_right (p : Law A) (f : A → Law B) (g : B → C) :
-    (p.bind f).push g = p.bind (fun a => (f a).push g) := by
-  classical
-  funext c
-  unfold Law.push Law.bind
-  calc
-    (∑' b, if g b = c then ∑' a, p a * f a b else 0) =
-        ∑' b, ∑' a, if g b = c then p a * f a b else 0 := by
-      apply tsum_congr
-      intro b
-      by_cases h : g b = c <;> simp [h]
-    _ = ∑' a, ∑' b, if g b = c then p a * f a b else 0 := tsum_comm
-    _ = ∑' a, p a * ∑' b, if g b = c then f a b else 0 := by
-      apply tsum_congr
-      intro a
-      rw [← ENNReal.tsum_mul_left]
-      apply tsum_congr
-      intro b
-      by_cases h : g b = c <;> simp [h]
 
 /-- A deterministic client can rewrite requests using its public
     history while retaining the analyst's original requests in the
@@ -91,22 +72,13 @@ theorem Protocol.rewriteQueries_strongMixture (p : Protocol X Q A) (rewrite : Hi
     (x y : X) (h : p.StrongMixture x y delta core)
     (closed : ∀ a b (f : History Q A → History Q A), a.IsProbability → b.IsProbability →
       core a b → core (a.push f) (b.push f)) : (p.rewriteQueries rewrite).StrongMixture x y delta core := by
-  have lower {L : Type} (a b : Law L) (f : L → L) (c : ENNReal) (h : ∀ t, c * a t ≤ b t) :
-      ∀ t, c * a.push f t ≤ b.push f t := by
-    classical
-    intro t
-    unfold Law.push
-    rw [← ENNReal.tsum_mul_left]
-    apply tsum_le_tsum
-    intro j
-    by_cases eq : f j = t <;> simp [eq,h]
   obtain ⟨hn,hp,good,hgood⟩ := h
   refine ⟨hn,hp,good.rewriteQueries rewrite,fun analyst n => ?_⟩
   rw [good.rewriteQueries_view,good.rewriteQueries_view,p.rewriteQueries_view,p.rewriteQueries_view]
   let restore := restoreClientQueries analyst
   let drive := fun h => (analyst (restore h)).map (rewrite (restore h))
   obtain ⟨hx,hy,hcore⟩ := hgood drive n
-  exact ⟨lower _ _ _ _ hx,lower _ _ _ _ hy,
+  exact ⟨Law.weighted_push_le _ _ _ _ hx,Law.weighted_push_le _ _ _ _ hy,
     closed _ _ restore (good.view_probability false drive n) (good.view_probability true drive n) hcore⟩
 
 end OpenDP

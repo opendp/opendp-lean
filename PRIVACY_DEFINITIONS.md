@@ -110,6 +110,8 @@ permits deterministic covered root-report annotations even at this depth.
 to covered reports at configured branch roots selected by logical paths.
 [`FilterLeafReports`](OpenDP/Dynamic/FilterLeafReports.lean) also covers
 configured filter leaves, using their accepted one-shot query maps.
+[`ReportTranscript`](OpenDP/Dynamic/ReportTranscript.lean) preserves the same
+common good protocol for the annotated view.
 Physical frees and arbitrary report scheduling remain outside these results. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 

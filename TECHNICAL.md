@@ -921,8 +921,10 @@ frames for the ancestor cells and every other live subtree. The report
 catalogue uses `FilterLeafReports` for covered reports on one-shot filter
 leaves. It derives the accepted-query ledger from the finalized raw slot
 law rather than the projected budget. Fixed-budget leaves have no report
-ledger. These results do not cover arbitrary report scheduling, physical
-freeing, or visible scheduler behavior.
+ledger. `ReportTranscript` preserves the same common good protocol under
+these annotations for approximate DP, zCDP, and the advertised fixed
+Rényi table. These results do not cover arbitrary report scheduling,
+physical freeing, or visible scheduler behavior.
 
 `RegistryRetirement` proves the client-side half of retirement. Losing
 an addressable binding does not delete or refund its logical slot.
@@ -961,9 +963,9 @@ rule or supply a strong concurrent-mixture witness from a per-view bound.
 `FilterRosterReports` reconstructs each member's ledger from the complete
 roster prefix and connects a covered report to the exported snapshot
 operation. An analyst may adapt to deterministic report annotations at
-those call boundaries without changing the transcript cap. This is not a
-theorem for arbitrary report scheduling, reports on dynamically created
-children in the growing transcript, or visible scheduler behavior.
+those call boundaries without changing the transcript cap. This
+roster-specific proof assumes already-live filters; the recursive report
+results above handle dynamically created children.
 
 Native budget queryables share accounting state across copies, reserve
 the charge before release, and do not refund it on execution failure.
