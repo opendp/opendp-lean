@@ -133,6 +133,26 @@ theorem RecursiveBranch.Context.Plan.report_consistent {o : PackedOdometer} {cfg
       exact List.getElem?_eq_none_iff.mp absent
     exact ⟨hs,by simp [concurrentReplay,replay,concurrentReplayStep,missing],aligned⟩
 
+/-- An operation outside the stateful call history may change a child
+    observation while keeping the enclosing root and the child's local
+    report prefix unchanged. -/
+theorem RecursiveBranch.ReportConsistent.set_child {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R}
+    {below : ∀ i, RecursiveReports o (cfg.child i)} {h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)}
+    {s : cfg.Snapshot} {k : Nat} {i : I} {e : RegistryNode H (cfg.child i).Slot (cfg.child i).Below}
+    (hit : s.2[k]? = some ⟨i,e⟩) (next : RegistryNode H (cfg.child i).Slot (cfg.child i).Below)
+    (localFrame : ∀ hist, (below i).consistent hist e.state → (below i).consistent hist next.state)
+    (prior : cfg.ReportConsistent below h s) : cfg.ReportConsistent below h (s.1,s.2.set k ⟨i,next⟩) := by
+  obtain ⟨⟨idle,ledger,generation,count⟩,hs,replay,aligned⟩ := prior
+  refine ⟨⟨idle,ledger,generation,by simpa only [List.length_set] using count⟩,hs,replay,?_⟩
+  obtain ⟨⟨j,hist⟩,found,eq,localAgree⟩ := related_get aligned hit
+  change i = j at eq
+  subst j
+  have same : hs.set k (i,hist) = hs := by
+    obtain ⟨valid,atIndex⟩ := List.getElem?_eq_some_iff.mp found
+    rw [← atIndex,List.set_getElem_self]
+  rw [← same]
+  exact related_set aligned k ⟨rfl,localFrame hist localAgree⟩
+
 /-- Select a branch's own ledger or descend into its live registry. -/
 def RecursiveBranch.reportStored {o : PackedOdometer} (cfg : RecursiveBranch o I Q A H R)
     (below : ∀ i, RecursiveReports o (cfg.child i)) (s : cfg.Snapshot) : List Nat → Option (ReportDescriptor o)

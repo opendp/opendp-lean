@@ -503,6 +503,12 @@ great_grandchild = result(lib.odp_queryable_eval, retained_grandchild, filter_m)
 expect_error(lib.odp_queryable_eval, 12, retained_grandchild, cheap)
 free_v(retained_grandchild)
 free_v(result(lib.odp_queryable_eval, great_grandchild, cheap))
+# A report on the live descendant still measures its own charge after
+# all three ancestor tokens have been released.
+leaf_loss = result(lib.odp_odometer_privacy_loss, great_grandchild, radius)
+assert lib.odp_realized_loss_fits(leaf_loss, 2, bits(4), bits(0.25), bits(0), c.byref(out)) == 0 and out.value == 0
+assert lib.odp_realized_loss_fits(leaf_loss, 2, bits(4), bits(0.5), bits(0), c.byref(out)) == 0 and out.value == 1
+free_v(leaf_loss)
 expect_error(lib.odp_queryable_eval, 12, great_grandchild, cheap)
 free_v(great_grandchild)
 spent = result(lib.odp_odometer_privacy_loss, retained, radius)

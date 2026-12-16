@@ -968,9 +968,15 @@ policy (for example, rewriting unavailable targets to out-of-range
 indices). At positive-weight prefixes the count replay is exact for a
 catalogue whose public admission decoder matches its checked query
 returns. The same finite transcript bounds and common good witnesses
-transfer to this view. The original root is pinned; these results do
-not certify arbitrary foreign ownership or combine ownership turns with
-standalone report turns.
+transfer to this view. `OwnershipReports` also admits standalone report
+turns in the same schedule. It replays each ledger from the effective
+stateful requests and checks the replayed token count before reading a
+descendant. A covered report can read a retained descendant through a
+retired ancestor without touching that ancestor. Missing or retired
+paths take no native report action. The original root is pinned. The
+results rely on the serial ABI ownership and framing contracts and do
+not certify reclamation, timing, raw stale calls, or arbitrary foreign
+ownership.
 
 At the logical concurrency boundary, a `StateRefinement` matches joint
 next-state and answer kernels, not just response marginals.
