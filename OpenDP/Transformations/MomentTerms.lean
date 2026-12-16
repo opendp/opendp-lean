@@ -68,6 +68,32 @@ structure MomentBounds where
 def MomentBounds.Valid (b : MomentBounds) : Prop :=
   0 ≤ b.ideal ∧ 0 ≤ b.rounded ∧ 0 ≤ b.error
 
+/-- The depth includes the zero seed, but the absolute-input budget does not. -/
+def momentPairwiseFactor (n : Nat) : Rat := 2 * (Nat.clog 2 (n + 1) : Rat) * momentRoundoff
+
+def momentPairwiseError (n : Nat) (b : MomentBounds) : Rat :=
+  momentPairwiseFactor n * ((n : Rat) * b.rounded) + (n : Rat) * b.error
+
+def momentPairwiseRange (n : Nat) (b : MomentBounds) : Rat :=
+  (1 + momentPairwiseFactor n) * ((n : Rat) * b.rounded)
+
+theorem momentPairwiseFactor_real (n : Nat) :
+    (momentPairwiseFactor n : ℝ) =
+      2 * (Nat.clog 2 (n + 1) : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest := by
+  simp [momentPairwiseFactor, momentRoundoff_real]
+
+theorem momentPairwiseError_real (n : Nat) (b : MomentBounds) :
+    (momentPairwiseError n b : ℝ) =
+      2 * (Nat.clog 2 (n + 1) : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
+        ((n : ℝ) * (b.rounded : ℝ)) + (n : ℝ) * (b.error : ℝ) := by
+  simp [momentPairwiseError, momentPairwiseFactor_real]
+
+theorem momentPairwiseRange_real (n : Nat) (b : MomentBounds) :
+    (momentPairwiseRange n b : ℝ) =
+      (1 + 2 * (Nat.clog 2 (n + 1) : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
+        ((n : ℝ) * (b.rounded : ℝ)) := by
+  simp [momentPairwiseRange, momentPairwiseFactor_real]
+
 /-- Product certificates compose even when both operands are rounded
     results of earlier tensor operations. -/
 def MomentBounds.mul? (a b : MomentBounds) : Option MomentBounds :=

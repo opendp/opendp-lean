@@ -75,24 +75,6 @@ def momentSqrtUpper (q : Rat) : Rat :=
     let r : Rat := (s : Rat) / (den : Rat)
     if r*r = q then r else ((s+1 : Nat) : Rat) / (den : Rat)
 
-/-- Sequential budget for inner reductions in centering, scatter and lag. -/
-def momentReductionFactor (n : Nat) : Rat := 2 * (n : Rat) * momentRoundoff
-
-def momentCoordinateError (n : Nat) (b : MomentBounds) : Rat :=
-  momentReductionFactor n * ((n : Rat)+1) * b.rounded + (n : Rat)*b.error
-
-def momentCoordinateRange (n : Nat) (b : MomentBounds) : Rat :=
-  (1 + momentReductionFactor n) * ((n : Rat)+1) * b.rounded
-
-/-- The depth includes the zero seed, but the absolute-input budget does not. -/
-def momentPairwiseFactor (n : Nat) : Rat := 2 * (Nat.clog 2 (n + 1) : Rat) * momentRoundoff
-
-def momentPairwiseError (n : Nat) (b : MomentBounds) : Rat :=
-  momentPairwiseFactor n * ((n : Rat) * b.rounded) + (n : Rat) * b.error
-
-def momentPairwiseRange (n : Nat) (b : MomentBounds) : Rat :=
-  (1 + momentPairwiseFactor n) * ((n : Rat) * b.rounded)
-
 /-- The numerical certificate depends only on the bounded units evaluated
     by the kernel, not on the adjacency of the original records. -/
 theorem boundedMoments_decodedError {D : Type} [Domain D] {k : Nat}
@@ -120,32 +102,18 @@ theorem boundedMoments_decodedError {D : Type} [Domain D] {k : Nat}
           EuclideanSpace ℝ (Fin k)))).sum‖ ≤ (E : ℝ) := by
   let ideal (x : Domain.Carrier D) : EuclideanSpace ℝ (Fin k) :=
     WithLp.toLp 2 (fun i => (idealRow x i : ℝ))
-  have hlen : xs.length ≤ n := hs
-  have hsmall' : 2 * (Nat.clog 2 (n + 1) : ℝ) *
-      Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1 := by
-    rw [← momentRoundoff_real]
-    unfold momentPairwiseFactor at hsmall
-    exact_mod_cast hsmall
-  have hlimit' (i : Fin k) :
-      (1 + 2 * (Nat.clog 2 (n + 1) : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-      ((n : ℝ) * ((b i).rounded : ℝ)) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal := by
-    rw [← momentRoundoff_real, ← momentMaxFinite_real]
-    have h := hlimit i
-    unfold momentPairwiseRange momentPairwiseFactor at h
-    exact_mod_cast h
-  have hbudget' : ∑ i, (2 * (Nat.clog 2 (n + 1) : ℝ) *
-      Model.unitRoundoffIn FloatFormat.binary64 .nearest * ((n : ℝ) * ((b i).rounded : ℝ)) +
-      (n : ℝ) * ((b i).error : ℝ))^2 ≤ E^2 := by
-    rw [← momentRoundoff_real]
-    rw [List.sum_ofFn] at hEbudget
-    unfold momentPairwiseError momentPairwiseFactor at hEbudget
-    exact_mod_cast hEbudget
+  have hsmall' : (momentPairwiseFactor n : ℝ) ≤ 1 := by exact_mod_cast hsmall
+  rw [momentPairwiseFactor_real] at hsmall'
+  have hlimit' (i : Fin k) : (momentPairwiseRange n (b i) : ℝ) ≤ (momentMaxFinite : ℝ) :=
+    Rat.cast_le.mpr (hlimit i)
+  simp only [List.sum_ofFn, Rat.cast_sum, Rat.cast_pow, momentPairwiseError_real] at hEbudget
   simp only [momentOutputAt,compute.property,nativeMoments,Array.getElem_ofFn]
   apply nativeMoments_error
     row
     ideal xs n (fun i => (b i).rounded) (fun i => ((b i).error : ℝ))
-    E hlen hB (fun i => by exact_mod_cast he i) hE
-    _ hsmall' hlimit' hbudget'
+    E hs hB (fun i => by exact_mod_cast he i) hE
+    _ hsmall' (fun i => by simpa only [momentPairwiseRange_real, momentMaxFinite_real] using hlimit' i)
+    hEbudget
   intro x hmem i
   obtain ⟨_,q,hq,hmag,herr⟩ := rowcert x (hx x hmem) i
   refine ⟨q,hq,hmag,?_⟩

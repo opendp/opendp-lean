@@ -66,31 +66,6 @@ theorem torchMoments_eq {A : Type} {k : Nat} (row : A → Fin k → Float)
   congrArg Array.ofFn (funext fun i =>
     (pairwiseColumnSum_eq _).trans (torchMomentColumn_eq (fun x => row x i) xs))
 
-/-- The inner centering sums retain the existing sequential kernel. -/
-def torchSequentialMoments {A : Type} {k : Nat} (row : A → Fin k → Float)
-    (xs : List A) : Array Float :=
-  let rows := xs.toArray
-  Array.ofFn fun i =>
-    (Tensor.ofFn (fun j : Fin rows.size => row rows[j.val] i)).sum
-
-private theorem torchSequentialMomentColumn_eq {A : Type} (row : A → Float) (xs : List A) :
-    (Tensor.ofFn (fun j : Fin xs.toArray.size => row xs.toArray[j.val])).sum =
-      nativeSequentialMomentCoordinate row xs := by
-  rw [Tensor.sum_eq_foldl,Tensor.foldl_ofFn,← List.foldl_map]
-  have h : (List.finRange xs.toArray.size).map
-      (fun j => row xs.toArray[j.val]) = xs.map row := by
-    apply List.ext_getElem
-    · simp
-    · intro i hi hj
-      simp
-  rw [h,List.foldl_map]
-  rfl
-
-theorem torchSequentialMoments_eq {A : Type} {k : Nat} (row : A → Fin k → Float)
-    (xs : List A) : torchSequentialMoments row xs =
-      Array.ofFn (fun i : Fin k => nativeSequentialMomentCoordinate (fun x => row x i) xs) :=
-  congrArg Array.ofFn (funext (fun i => torchSequentialMomentColumn_eq (fun x => row x i) xs))
-
 private theorem pairwiseMatmul_get {p m q : Nat} (L : Tensor Float [p,m]) (R : Tensor Float [m,q])
     (i : Fin p) (j : Fin q) :
     Tensor.get2 (Tensor.matmul L R .pairwise) i j =
@@ -144,21 +119,15 @@ private theorem pairwiseMatmulLoop_eq {p m q : Nat} (L : Tensor Float [p,m]) (R 
   rw [pairwiseMatmul_get, pairwiseMatmulLoop, Tensor.get_ofCoordFn]
   simp only [matrix_getFlat, Tensor.get2_eq_apply, Tensor.get_ofCoordFn]
 
-private def torchCrossWith {A : Type} {p q : Nat}
-    (matmul : ∀ {m : Nat}, Tensor Float [p,m] → Tensor Float [m,q] → Tensor Float [p,q])
+/-- A cross-product workload is one pairwise tensor contraction.
+    Any weighting or scaling stays in its original operand. -/
+@[no_expose] def torchCrossMoments {A : Type} {p q : Nat}
     (left : A → Fin p → Float) (right : A → Fin q → Float)
     (xs : List A) : Tensor Float [p,q] :=
   let rows := xs.toArray
   let L : Tensor Float [p,rows.size] := Tensor.ofCoordFn fun c => left rows[c.2.1.val] c.1
   let R : Tensor Float [rows.size,q] := Tensor.ofCoordFn fun c => right rows[c.1.val] c.2.1
-  matmul L R
-
-/-- A complete additive cross-product workload is one pairwise tensor
-    contraction. Weights and scaling stay in the left operand. -/
-@[no_expose] def torchCrossMoments {A : Type} {p q : Nat}
-    (left : A → Fin p → Float) (right : A → Fin q → Float)
-    (xs : List A) : Tensor Float [p,q] :=
-  torchCrossWith pairwiseMatmulLoop left right xs
+  pairwiseMatmulLoop L R
 
 /-- The typed contraction multiplies in the original operand order and
     then executes the same zero-seeded addition tree as the scalar moment. -/
@@ -167,35 +136,9 @@ theorem torchCrossMoments_get {A : Type} {p q : Nat}
     (xs : List A) (i : Fin p) (j : Fin q) :
     Tensor.get2 (torchCrossMoments left right xs) i j =
       nativeMomentCoordinate (fun x => left x i * right x j) xs := by
-  dsimp only [torchCrossMoments, torchCrossWith, nativeMomentCoordinate, nativeMomentCoordinateArray]
+  dsimp only [torchCrossMoments, nativeMomentCoordinate, nativeMomentCoordinateArray]
   rw [pairwiseMatmulLoop_eq, pairwiseMatmul_get]
   simp only [Tensor.get2_eq_apply, Tensor.get_ofCoordFn]
-
-/-- The contractions inside centered Gram and calendar lag retain their
-    sequential order and separate range and error certificates. -/
-@[no_expose] def torchSequentialCrossMoments {A : Type} {p q : Nat}
-    (left : A → Fin p → Float) (right : A → Fin q → Float)
-    (xs : List A) : Tensor Float [p,q] :=
-  torchCrossWith (fun L R => Tensor.matmul L R) left right xs
-
-theorem torchSequentialCrossMoments_get {A : Type} {p q : Nat}
-    (left : A → Fin p → Float) (right : A → Fin q → Float)
-    (xs : List A) (i : Fin p) (j : Fin q) :
-    Tensor.get2 (torchSequentialCrossMoments left right xs) i j =
-      nativeSequentialMomentCoordinate (fun x => left x i * right x j) xs := by
-  unfold torchSequentialCrossMoments torchCrossWith
-  rw [Tensor.get2_matmul]
-  simp only [Tensor.get2_eq_apply,Tensor.get_ofCoordFn]
-  rw [← List.foldl_map]
-  have h : (List.finRange xs.toArray.size).map
-      (fun k => left xs.toArray[k.val] i * right xs.toArray[k.val] j) =
-      xs.map (fun x => left x i * right x j) := by
-    apply List.ext_getElem
-    · simp
-    · intro a ha hb
-      simp
-  rw [h,List.foldl_map]
-  rfl
 
 /-- The contraction's finite-precision certificate is the existing
     row-contribution certificate followed by the common reduction

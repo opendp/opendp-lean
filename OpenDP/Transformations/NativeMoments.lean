@@ -47,29 +47,6 @@ theorem nativeMoments_map {A B : Type} {k : Nat} (row : B → Fin k → Float)
     nativeMoments row (xs.map f) = nativeMoments (fun x i => row (f x) i) xs := by
   exact congrArg Array.ofFn (funext fun i => nativeMomentCoordinate_map (fun x => row x i) f xs)
 
-/-- A sequential reduction retained inside centering, scatter and calendar
-    lag kernels. Its range and error checks use the sequential depth. -/
-def nativeSequentialMomentCoordinate {A : Type} (row : A → Float) (xs : List A) : Float :=
-  xs.foldl (fun acc x => acc + row x) 0
-
-theorem nativeSequentialMomentCoordinate_error {A : Type} (row : A → Float)
-    (xs : List A) (n : Nat) (C : Rat)
-    (hC : 0 ≤ C) (hs : xs.length ≤ n)
-    (hb : ∀ x ∈ xs, ∃ q : Rat, decodeFloat (row x) = some q ∧ |q| ≤ C)
-    (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
-    (hlimit : (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-      ((n : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal) :
-    ∃ q : Rat, decodeFloat (nativeSequentialMomentCoordinate row xs) = some q ∧
-      |(q : ℝ) - ((xs.map (fun x => (decodeFloat (row x)).getD 0)).sum : Rat)| ≤
-        2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
-          ((n : ℝ) + 1) * (C : ℝ) := by
-  have hb' (y : Float) (hy : y ∈ xs.map row) :
-      ∃ q : Rat, decodeFloat y = some q ∧ |q| ≤ C := by
-    obtain ⟨x,hx,rfl⟩ := List.mem_map.mp hy
-    exact hb x hx
-  simpa only [List.foldl_map, List.map_map, nativeSequentialMomentCoordinate, Function.comp_def] using
-    nativeListSum_error (xs.map row) n C hC (by simpa using hs) hb' hsmall hlimit
-
 /-- The zero seed is one leaf for depth, but adds nothing to the magnitude
     budget. Coverage is used only on exact real sums, not to reorder floats. -/
 theorem nativeMomentCoordinate_error {A : Type} (row : A → Float)
@@ -170,15 +147,22 @@ theorem momentError_norm {ι : Type*} [Fintype ι]
 
 /-- The row evaluation error and reduction error contribute additively.
     This covers any selected coordinate with a uniform row certificate. -/
-private theorem momentCoordinate_totalError {A : Type} (row : A → Float)
-    (ideal : A → ℝ) (xs : List A) (n : Nat) (e round : ℝ) (result : Float)
-    (he : 0 ≤ e) (hs : xs.length ≤ n)
-    (hb : ∀ x ∈ xs, ∃ q : Rat, decodeFloat (row x) = some q ∧ |(q : ℝ) - ideal x| ≤ e)
-    (hreduction : ∃ q : Rat, decodeFloat result = some q ∧
-      |(q : ℝ) - ((xs.map (fun x => (decodeFloat (row x)).getD 0)).sum : Rat)| ≤ round) :
-    ∃ q : Rat, decodeFloat result = some q ∧
-      |(q : ℝ) - (xs.map ideal).sum| ≤ round + (n : ℝ) * e := by
-  obtain ⟨q,hq,hr⟩ := hreduction
+theorem nativeMomentCoordinate_totalError {A : Type} (row : A → Float)
+    (ideal : A → ℝ) (xs : List A) (n : Nat) (C : Rat) (e : ℝ)
+    (hC : 0 ≤ C) (he : 0 ≤ e) (hs : xs.length ≤ n)
+    (hb : ∀ x ∈ xs, ∃ q : Rat, decodeFloat (row x) = some q ∧
+      |q| ≤ C ∧ |(q : ℝ) - ideal x| ≤ e)
+    (hsmall : 2 * (Nat.clog 2 (n + 1) : ℝ) *
+      Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
+    (hlimit : (1 + 2 * (Nat.clog 2 (n + 1) : ℝ) *
+      Model.unitRoundoffIn FloatFormat.binary64 .nearest) * ((n : ℝ) * C) ≤
+      (Model.posMaxFinite FloatFormat.binary64).toReal) :
+    ∃ q : Rat, decodeFloat (nativeMomentCoordinate row xs) = some q ∧
+      |(q : ℝ) - (xs.map ideal).sum| ≤
+        2 * (Nat.clog 2 (n + 1) : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
+          ((n : ℝ) * C) + (n : ℝ) * e := by
+  obtain ⟨q,hq,hr⟩ := nativeMomentCoordinate_error row xs n C hC hs
+    (fun x hx => let ⟨a, ha, hmag, _⟩ := hb x hx; ⟨a, ha, hmag⟩) hsmall hlimit
   let rounded (x : A) : ℝ := ((decodeFloat (row x)).getD 0 : Rat)
   have bound (zs : List A) (hz : ∀ x ∈ zs, |rounded x - ideal x| ≤ e) :
       |(zs.map rounded).sum - (zs.map ideal).sum| ≤ (zs.length : ℝ) * e := by
@@ -193,7 +177,7 @@ private theorem momentCoordinate_totalError {A : Type} (row : A → Float)
         (rounded x - ideal x) + ((zs.map rounded).sum - (zs.map ideal).sum) by ring]
       exact (abs_add_le _ _).trans (by linarith)
   have hrows := bound xs (fun x hx => by
-    obtain ⟨a,ha,h⟩ := hb x hx
+    obtain ⟨a,ha,_,h⟩ := hb x hx
     simpa [rounded,ha] using h)
   have hn : (xs.length : ℝ) ≤ n := by exact_mod_cast hs
   have hsum (zs : List A) : (((zs.map (fun x => (decodeFloat (row x)).getD 0)).sum : Rat) : ℝ) =
@@ -209,41 +193,5 @@ private theorem momentCoordinate_totalError {A : Type} (row : A → Float)
       |(q : ℝ) - (xs.map rounded).sum| +
         |(xs.map rounded).sum - (xs.map ideal).sum| := abs_sub_le _ _ _
     _ ≤ _ := add_le_add hr (hrows.trans (mul_le_mul_of_nonneg_right hn he))
-
-theorem nativeMomentCoordinate_totalError {A : Type} (row : A → Float)
-    (ideal : A → ℝ) (xs : List A) (n : Nat) (C : Rat) (e : ℝ)
-    (hC : 0 ≤ C) (he : 0 ≤ e) (hs : xs.length ≤ n)
-    (hb : ∀ x ∈ xs, ∃ q : Rat, decodeFloat (row x) = some q ∧
-      |q| ≤ C ∧ |(q : ℝ) - ideal x| ≤ e)
-    (hsmall : 2 * (Nat.clog 2 (n + 1) : ℝ) *
-      Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
-    (hlimit : (1 + 2 * (Nat.clog 2 (n + 1) : ℝ) *
-      Model.unitRoundoffIn FloatFormat.binary64 .nearest) * ((n : ℝ) * C) ≤
-      (Model.posMaxFinite FloatFormat.binary64).toReal) :
-    ∃ q : Rat, decodeFloat (nativeMomentCoordinate row xs) = some q ∧
-      |(q : ℝ) - (xs.map ideal).sum| ≤
-        2 * (Nat.clog 2 (n + 1) : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
-          ((n : ℝ) * C) + (n : ℝ) * e :=
-  momentCoordinate_totalError row ideal xs n e _ _ he hs
-    (fun x hx => let ⟨a, ha, _, herr⟩ := hb x hx; ⟨a, ha, herr⟩)
-    (nativeMomentCoordinate_error row xs n C hC hs
-      (fun x hx => let ⟨a, ha, hmag, _⟩ := hb x hx; ⟨a, ha, hmag⟩) hsmall hlimit)
-
-theorem nativeSequentialMomentCoordinate_totalError {A : Type} (row : A → Float)
-    (ideal : A → ℝ) (xs : List A) (n : Nat) (C : Rat) (e : ℝ)
-    (hC : 0 ≤ C) (he : 0 ≤ e) (hs : xs.length ≤ n)
-    (hb : ∀ x ∈ xs, ∃ q : Rat, decodeFloat (row x) = some q ∧
-      |q| ≤ C ∧ |(q : ℝ) - ideal x| ≤ e)
-    (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
-    (hlimit : (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-      ((n : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal) :
-    ∃ q : Rat, decodeFloat (nativeSequentialMomentCoordinate row xs) = some q ∧
-      |(q : ℝ) - (xs.map ideal).sum| ≤
-        2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
-          ((n : ℝ) + 1) * (C : ℝ) + (n : ℝ) * e :=
-  momentCoordinate_totalError row ideal xs n e _ _ he hs
-    (fun x hx => let ⟨a, ha, _, herr⟩ := hb x hx; ⟨a, ha, herr⟩)
-    (nativeSequentialMomentCoordinate_error row xs n C hC hs
-      (fun x hx => let ⟨a, ha, hmag, _⟩ := hb x hx; ⟨a, ha, hmag⟩) hsmall hlimit)
 
 end OpenDP

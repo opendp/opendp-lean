@@ -2368,6 +2368,15 @@ assert local_lag(local_rows) == [2.]
 assert local_lag(local_rows + [(0, (1, [[-1.]]))]) == [0.]
 assert local_lag.map(1) < Fraction(201, 100)
 
+# A large public span spends a small numerical allowance on both the
+# within-calendar contraction and the outer sum. Calibrate without rows.
+large_calendar = dp.moment_calendar_domain([(1, 1.)], slots=1_000_001, groups=100,
+                                           max_rows=100_000_100)
+large_lag = dp.t.make_moments(large_calendar, dp.symmetric_distance(),
+    requests=[{"lag": (0, 0, 1)}])
+assert large_lag.map(1) - large_lag.map(0) == 2
+assert 0 < large_lag.map(0) < Fraction(1, 500_000)
+
 # Zero lag is a single incident cross-product, including duplicate suppression.
 lag_zero = dp.t.make_moments(long_calendar, dp.symmetric_distance(),
     requests=[{"lag": (0, 0, 0)}])

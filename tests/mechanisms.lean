@@ -1477,13 +1477,25 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
     let tree := TorchLean.Tensor.ReduceOrder.pairwise.tree xs.length
     let expected := tree.eval (· + ·) (fun i => i.elim (0 : Float) (fun j => xs[j.val]))
     let gram := torchCrossMoments (fun x (_ : Fin 1) => x) (fun _ (_ : Fin 1) => 1) xs
+    let mean := expected / (max 1 xs.length).toFloat
     unless (scalar.run (fun x _ => x) xs).map Float.toBits == [expected.toBits] &&
         (torchMoments (fun x (_ : Fin 1) => x) xs).map Float.toBits == #[expected.toBits] &&
+        (torchOccupiedMeans (fun x (_ : Fin 1) => x) xs).map Float.toBits == #[mean.toBits] &&
         (TorchLean.Tensor.get2 gram 0 0).toBits == expected.toBits do
       throw (IO.userError s!"pairwise moment schedule mismatch at actual length {n}")
     if n == 3 then
-      unless expected == 1 && nativeSequentialMomentCoordinate id xs == 0 do
+      unless expected == 1 && xs.foldl (· + ·) 0 == 0 do
         throw (IO.userError "signed fixture must distinguish the two schedules")
+
+-- Each singleton contributes its row Gram to pooled between scatter.
+-- The pairwise tree preserves the two small off-diagonal contributions.
+#eval show IO Unit from do
+  let b : Float := 134217728 -- 2^27
+  let row (x : Float × Float) (i : Fin 2) := if i == 0 then x.1 else x.2
+  let pooled := torchPooledCenteredGrams row [[(b,b)], [(1,2)], [(1,2)]]
+  let expected := ((0 + b*b) + (1*2 + 1*2) : Float)
+  unless (TorchLean.Tensor.get2 pooled.2 0 1).toBits == expected.toBits do
+    throw (IO.userError "pooled between Gram did not use the pairwise tree")
 
 -- A nested unit is one privacy record, regardless of its number of
 -- leaves. Ragged leaves produce three pooled orthogonal scatter modes.

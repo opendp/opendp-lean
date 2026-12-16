@@ -17,17 +17,17 @@ set_option warningAsError true
 def torchOccupiedMeans {A : Type} {k : Nat} (row : A → Fin k → Float)
     (xs : List A) : Array Float :=
   let divisor := momentOccupancyDivisor xs.length
-  (torchSequentialMoments row xs).map (fun s => s / divisor)
+  (torchMoments row xs).map (fun s => s / divisor)
 
 theorem torchOccupiedMeans_size {A : Type} {k : Nat} (row : A → Fin k → Float)
     (xs : List A) : (torchOccupiedMeans row xs).size = k := by
-  simp [torchOccupiedMeans,torchSequentialMoments]
+  simp [torchOccupiedMeans,torchMoments_eq,nativeMoments]
 
 theorem torchOccupiedMeans_get {A : Type} {k : Nat} (row : A → Fin k → Float)
     (xs : List A) (i : Fin k) :
     (torchOccupiedMeans row xs)[i.val]'(by rw [torchOccupiedMeans_size]; exact i.isLt) =
-      nativeSequentialMomentCoordinate (fun x => row x i) xs / momentOccupancyDivisor xs.length := by
-  simp [torchOccupiedMeans,torchSequentialMoments_eq]
+      nativeMomentCoordinate (fun x => row x i) xs / momentOccupancyDivisor xs.length := by
+  simp [torchOccupiedMeans,torchMoments_eq,nativeMoments,nativeMomentCoordinate]
 
 /-- Shared centered operand, usable by every subsequent tensor
     contraction. A missing slot is retained as none until zero extension;
@@ -43,7 +43,7 @@ theorem torchCenterSlots_get {A : Type} {k : Nat} (row : A → Fin k → Float)
     (slots : List (Option A)) :
     torchCenterSlots row slots = slots.map (Option.map fun x =>
       Array.ofFn (fun i : Fin k => row x i -
-        nativeSequentialMomentCoordinate (fun y => row y i) (slots.filterMap id) /
+        nativeMomentCoordinate (fun y => row y i) (slots.filterMap id) /
           momentOccupancyDivisor (slots.filterMap id).length)) := by
   unfold torchCenterSlots
   apply List.map_congr_left
@@ -69,32 +69,49 @@ theorem momentOccupiedSum_abs_le {A : Type} (xs : List A)
       have ht := ih (fun y hy => h y (by simp [hy]))
       linarith only [hx,ht])
 
-/-- Certify the computed mean using the existing summation and quotient
-    certificates. The sum bound uses the occupied count rather than
-    the padded span, and division removes one factor of that count. -/
+/-- Dividing by the occupied count cancels that factor in the sum's
+    magnitude budget, leaving `momentPairwiseFactor n * C` before division
+    roundoff. The public cap `n` bounds the tree depth, not the divisor. -/
+def momentMeanError (n : Nat) (C : Rat) : Rat :=
+  let e := momentPairwiseFactor n * C
+  e + momentRoundoff * (C+e) + momentUnderflow
+
+/-- Compose the pairwise summation certificate with the quotient certificate.
+    The sum and divisor both use the actual occupied count. -/
 theorem torchOccupiedMean_error {A : Type} {k : Nat} (row : A → Fin k → Float)
-    (xs : List A) (i : Fin k) (C : Rat) (hC : 0 ≤ C)
-    (hc : xs.length ≤ 2^53)
+    (xs : List A) (i : Fin k) (n : Nat) (C : Rat) (hC : 0 ≤ C)
+    (hs : xs.length ≤ n) (hc : xs.length ≤ 2^53)
     (hb : ∀ x ∈ xs, ∃ q : Rat, decodeFloat (row x i) = some q ∧ |q| ≤ C)
-    (hsmall : 2 * (xs.length : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
-    (hlimit : (1 + 2 * (xs.length : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-      ((xs.length : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal) :
-    let u := Model.unitRoundoffIn FloatFormat.binary64 .nearest
-    let e := 2 * u * ((xs.length : ℝ) + 1) * (C : ℝ)
+    (hsmall : momentPairwiseFactor n ≤ 1)
+    (hlimit : momentPairwiseRange n (MomentBounds.exact C) ≤ momentMaxFinite) :
     ∃ q : Rat, decodeFloat ((torchOccupiedMeans row xs)[i.val]'(by
         rw [torchOccupiedMeans_size]; exact i.isLt)) = some q ∧
       |(q : ℝ) - ((xs.map (fun x => ((decodeFloat (row x i)).getD 0 : ℝ))).sum /
-        (max 1 xs.length : Nat))| ≤
-          e + u * ((C : ℝ) + e) + Model.underflowErrorIn FloatFormat.binary64 .nearest := by
-  dsimp only
+        (max 1 xs.length : Nat))| ≤ (momentMeanError n C : ℝ) := by
   let u := Model.unitRoundoffIn FloatFormat.binary64 .nearest
+  let g (k : Nat) : ℝ := 2 * (Nat.clog 2 (k + 1) : ℝ) * u
   let m : ℝ := xs.length
   let d : ℝ := (max 1 xs.length : Nat)
-  let e := 2 * u * (m+1) * (C : ℝ)
+  let e := g n * (C : ℝ)
   let S := (xs.map (fun x => ((decodeFloat (row x i)).getD 0 : ℝ))).sum
   have hu : 0 ≤ u := (Model.unitRoundoffIn_pos _ _).le
   have hCr : 0 ≤ (C : ℝ) := by exact_mod_cast hC
   have hm : 0 ≤ m := Nat.cast_nonneg _
+  have hmn : m ≤ n := by dsimp only [m]; exact_mod_cast hs
+  have hg : g xs.length ≤ g n := by
+    have h := Nat.clog_mono_right 2 (Nat.add_le_add_right hs 1)
+    exact mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left (by exact_mod_cast h) (by norm_num)) hu
+  have hsmall' : g xs.length ≤ 1 := hg.trans (by
+    dsimp only [g, u]
+    rw [← momentPairwiseFactor_real n]
+    exact_mod_cast hsmall)
+  have hcap : (1 + g n) * ((n : ℝ) * C) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal := by
+    have h : (momentPairwiseRange n (MomentBounds.exact C) : ℝ) ≤ (momentMaxFinite : ℝ) :=
+      Rat.cast_le.mpr hlimit
+    simpa only [momentPairwiseRange_real, momentMaxFinite_real, MomentBounds.exact] using h
+  have hlimit' : (1 + g xs.length) * (m * C) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal := by
+    apply le_trans _ hcap
+    gcongr
   have hd : 0 < d := by
     have h : 0 < max 1 xs.length := by omega
     dsimp [d]
@@ -112,13 +129,14 @@ theorem torchOccupiedMean_error {A : Type} {k : Nat} (row : A → Fin k → Floa
     obtain ⟨q,hq,hqC⟩ := hb x hx
     rw [hq]
     exact_mod_cast hqC
-  obtain ⟨r,hr,herr⟩ := nativeSequentialMomentCoordinate_error (fun x => row x i)
-    xs xs.length C hC le_rfl hb hsmall hlimit
+  obtain ⟨r,hr,herr⟩ := nativeMomentCoordinate_error (fun x => row x i)
+    xs xs.length C hC le_rfl hb hsmall' hlimit'
   have herr' : |(r : ℝ)-S| ≤ m*e := by
-    have hsum : (((xs.map (fun x => (decodeFloat (row x i)).getD 0)).sum : Rat) : ℝ) = S := by
-      simp [S,Rat.cast_list_sum,List.map_map,Function.comp_def]
-    rw [hsum] at herr
-    convert herr using 1; dsimp [m,e,u]; ring
+    calc
+      _ ≤ g xs.length * (m*C) := by
+        simpa only [Rat.cast_list_sum,List.map_map,Function.comp_def] using herr
+      _ ≤ g n * (m*C) := mul_le_mul_of_nonneg_right hg (mul_nonneg hm hCr)
+      _ = _ := by dsimp only [e]; ring
   have hround : |(r : ℝ)| ≤ m*((C : ℝ)+e) := by
     calc
       |(r : ℝ)| ≤ |(r : ℝ)-S|+|S| := by
@@ -135,10 +153,9 @@ theorem torchOccupiedMean_error {A : Type} {k : Nat} (row : A → Fin k → Floa
         rw [abs_div,abs_of_pos hd,div_le_iff₀ hd]
         exact le_mul_of_one_le_right (abs_nonneg _) h1d
       _ ≤ m*((C : ℝ)+e) := hround
-      _ ≤ (1+2*m*u)*(m+1)*(C : ℝ) := by
-        dsimp [e]
-        nlinarith only [hCr]
-      _ ≤ _ := hlimit
+      _ = (1+g n)*(m*C) := by dsimp only [e]; ring
+      _ ≤ (1+g n)*((n : ℝ)*C) := by gcongr
+      _ ≤ _ := hcap
   obtain ⟨q,hq,hqe⟩ := nativeFloatDiv_error _ _ r (max 1 xs.length : Nat)
     hr (momentOccupancyDivisor_decode _ hc) (by
       have h : 0 < max 1 xs.length := by omega
@@ -152,19 +169,17 @@ theorem torchOccupiedMean_error {A : Type} {k : Nat} (row : A → Fin k → Floa
   refine ⟨q,?_,?_⟩
   · rw [torchOccupiedMeans_get]
     exact hq
-  · change |(q : ℝ)-S/d| ≤ e+u*((C : ℝ)+e)+_
+  · have hE : (momentMeanError n C : ℝ) =
+        e+u*((C : ℝ)+e)+Model.underflowErrorIn FloatFormat.binary64 .nearest := by
+      simp [momentMeanError, e, g, u, momentPairwiseFactor_real, momentRoundoff_real, momentUnderflow_real]
+    rw [hE]
+    change |(q : ℝ)-S/d| ≤ _
     have hqe' : |(q : ℝ)-(r : ℝ)/d| ≤ u*|(r : ℝ)/d| +
         Model.underflowErrorIn FloatFormat.binary64 .nearest := by
       simpa only [d,u,Rat.cast_natCast] using hqe
     have hround' := hqe'.trans (add_le_add
       (mul_le_mul_of_nonneg_left hquot hu) le_rfl)
     exact (abs_sub_le _ ((r : ℝ)/d) _).trans (by linarith only [hround',hmean])
-
-/-- Public bound for an occupied mean; the ideal mean stays in the
-    original coordinate interval. This is independent of private mass. -/
-def momentMeanError (n : Nat) (C : Rat) : Rat :=
-  let e := 2 * momentRoundoff * ((n : Rat)+1) * C
-  e + momentRoundoff * (C+e) + momentUnderflow
 
 /-- The occupied mean stays within the original coordinate envelope. -/
 def momentMeanBounds (n : Nat) (C : Rat) : MomentBounds :=
@@ -185,7 +200,7 @@ theorem momentMeanError_nonneg (n : Nat) (C : Rat) (hC : 0 ≤ C) :
     0 ≤ momentMeanError n C := by
   have hu : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
   have ht : 0 ≤ momentUnderflow := by unfold momentUnderflow; positivity
-  unfold momentMeanError
+  unfold momentMeanError momentPairwiseFactor
   positivity
 
 theorem momentMeanBounds_valid (n : Nat) (C : Rat) (hC : 0 ≤ C) :
@@ -207,9 +222,8 @@ theorem torchOccupiedMean_bounds {A : Type} {k : Nat}
     (i : Fin k) (n : Nat) (C : Rat) (hC : 0 ≤ C) (hs : xs.length ≤ n)
     (hn : n ≤ 2^53)
     (hb : ∀ x ∈ xs, ∃ q : Rat, decodeFloat (row x i) = some q ∧ |q| ≤ C)
-    (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
-    (hlimit : (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-      ((n : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal) :
+    (hsmall : momentPairwiseFactor n ≤ 1)
+    (hlimit : momentPairwiseRange n (MomentBounds.exact C) ≤ momentMaxFinite) :
     let mean := momentOccupiedMeanExact (fun x => (decodeFloat (row x i)).getD 0) xs
     |mean| ≤ C ∧ ∃ q : Rat,
       decodeFloat ((torchOccupiedMeans row xs)[i.val]'(by
@@ -219,18 +233,8 @@ theorem torchOccupiedMean_bounds {A : Type} {k : Nat}
   let f := fun x => (decodeFloat (row x i)).getD 0
   let mean := momentOccupiedMeanExact f xs
   let E := momentMeanError n C
-  have hu : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
-  have hu' : 0 ≤ Model.unitRoundoffIn FloatFormat.binary64 .nearest :=
-    (Model.unitRoundoffIn_pos _ _).le
-  have hs' : (xs.length : ℝ) ≤ n := by exact_mod_cast hs
   have hCr : 0 ≤ (C : ℝ) := by exact_mod_cast hC
-  have hsmall' : 2 * (xs.length : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1 := by
-    exact (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left hs' (by norm_num)) hu').trans hsmall
-  have hlimit' : (1 + 2 * (xs.length : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-      ((xs.length : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal := by
-    apply le_trans _ hlimit
-    gcongr
-  obtain ⟨v,hv,herr⟩ := torchOccupiedMean_error row xs i C hC (hs.trans hn) hb hsmall' hlimit'
+  obtain ⟨v,hv,herr⟩ := torchOccupiedMean_error row xs i n C hC hs (hs.trans hn) hb hsmall hlimit
   have hmean : |mean| ≤ C := by
     have hS := momentOccupiedSum_abs_le xs (fun x => (f x : ℝ)) (C : ℝ)
       (fun y hy => by
@@ -250,26 +254,12 @@ theorem torchOccupiedMean_bounds {A : Type} {k : Nat}
       exact_mod_cast hr
     exact h
   have herror : |v-mean| ≤ E := by
-    have he : (2 * momentRoundoff * ((xs.length : Rat)+1) * C) ≤
-        2 * momentRoundoff * ((n : Rat)+1) * C := by
-      have hsRat : (xs.length : Rat) ≤ n := by exact_mod_cast hs
-      gcongr
-    have hr : |v-mean| ≤ momentMeanError xs.length C := by
-      dsimp [mean,momentOccupiedMeanExact,momentMeanError]
-      rw [← momentRoundoff_real,← momentUnderflow_real] at herr
-      push_cast
-      have hsum : (((xs.map f).sum : Rat) : ℝ) =
-          (xs.map (fun x => (f x : ℝ))).sum := by
-        simp [Rat.cast_list_sum,List.map_map,Function.comp_def]
-      have h' := herr
-      change |(v : ℝ)-(xs.map (fun x => (f x : ℝ))).sum /
-        (max 1 xs.length : Nat)| ≤ _ at h'
-      rw [← hsum] at h'
-      exact_mod_cast h'
-    exact hr.trans (by
-      dsimp [E,momentMeanError]
-      exact add_le_add (add_le_add he
-        (mul_le_mul_of_nonneg_left (add_le_add le_rfl he) hu)) le_rfl)
+    have hsum : (((xs.map f).sum : Rat) : ℝ) = (xs.map (fun x => (f x : ℝ))).sum := by
+      simp [Rat.cast_list_sum,List.map_map,Function.comp_def]
+    change |(v : ℝ)-(xs.map (fun x => (f x : ℝ))).sum / (max 1 xs.length : Nat)| ≤ _ at herr
+    rw [← hsum] at herr
+    unfold mean momentOccupiedMeanExact
+    exact_mod_cast herr
   have hvm : |v| ≤ C+E := by
     calc
       |v| ≤ |v-mean|+|mean| := by simpa only [sub_add_cancel] using abs_add_le (v-mean) mean
@@ -285,9 +275,8 @@ theorem torchCenteredCoordinate_bounds {A : Type} {k : Nat}
     (i : Fin k) (n : Nat) (C : Rat) (hC : 0 ≤ C) (hs : xs.length ≤ n)
     (hn : n ≤ 2^53)
     (hb : ∀ x ∈ xs, ∃ q : Rat, decodeFloat (row x i) = some q ∧ |q| ≤ C)
-    (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
-    (hlimit : (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-      ((n : ℝ) + 1) * (C : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal)
+    (hsmall : momentPairwiseFactor n ≤ 1)
+    (hlimit : momentPairwiseRange n (MomentBounds.exact C) ≤ momentMaxFinite)
     (hsub : 2*C + momentMeanError n C ≤ momentMaxFinite) :
     let f := fun x => (decodeFloat (row x i)).getD 0
     let ideal := f x - momentOccupiedMeanExact f xs
