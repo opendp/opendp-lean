@@ -347,3 +347,31 @@ cz <- make_canonical_noise(cd, cm, 0, cs)
 stopifnot(check(cn, 0, c(0, 0)), check(cn, 1, c(1, 0)),
           !check(cn, 2, c(1, 0)), is.numeric(invoke(cn, 0)),
           identical(invoke(cz, Inf), .Machine$double.xmax))
+
+# Reconstruct from the same fixed tagged moment fixture as the Python
+# test. R only marshals Value carriers through the generated ABI.
+local({
+    call <- opendplean:::.call
+    tags <- opendplean:::odp_tags
+    encode <- function(tag, x) opendplean:::.encode(tags[[tag]], x)
+    pair <- function(a, b) call("value_pair", a, b)
+    tuple <- function(...) {
+        args <- list(...)
+        value <- encode("nat", 0)
+        for (arg in rev(c(list(encode("nat", length(args))), args))) value <- pair(arg, value)
+        value
+    }
+    schema <- pair(encode("natList", c(1, 0, 2, 4, 1, 1)),
+                   tuple(pair(encode("natList", c(2, 0)), encode("radius", 6)),
+                         pair(encode("natList", c(1, 0)), encode("radius", 6))))
+    release <- pair(schema, encode("f64Array", c(3, 0, 5, -2, 2, 8, 5, -1)))
+    models <- tuple(encode("natList", 0),
+                    pair(encode("natList", c(1, 0)), encode("float", 1)),
+                    encode("natList", c(2, 1)))
+    states <- opendplean:::.decode(call("fit_released_moments", release, models))
+    stopifnot(length(states) == 3,
+              all.equal(states[[1]][[2]][[1]], c(3/4, 0), tolerance = 5e-14),
+              all.equal(states[[2]][[2]][[1]], 73/29, tolerance = 5e-14),
+              all.equal(states[[2]][[2]][[2]], c(-20, -23)/29, tolerance = 5e-14),
+              all.equal(states[[3]][[2]][[3]], (19 + sqrt(265))/24, tolerance = 5e-14))
+})

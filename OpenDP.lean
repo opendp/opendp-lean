@@ -6,6 +6,7 @@ public import OpenDP.Transformations.MomentDecoder
 public import OpenDP.Transformations.MomentLagCalendarViews
 public import OpenDP.Transformations.MomentLagJoint
 public import OpenDP.Measurements
+public import OpenDP.Measurements.MomentFitPlan
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
@@ -97,6 +98,10 @@ def compileFieldMoments? (domain : MomentFieldDomain)
           if kind == 2 then makeAngularTraceBlock? e i trace offset preFields.reverse
           else some e.angular
         | [] => none
+      else if kind == 4 then
+        match fields with
+        | [i] => some (momentDiagonalGramEncoding domain i scale).angular
+        | _ => none
       else none
     blocks := blocks.push block
   return certifyJointAngularMomentProducts domain blocks.toList
@@ -403,6 +408,15 @@ def checkMomentSparseViews? {d : MomentFieldDomain}
       Value.product (.mk .nat j.val) (momentViewRatioValue q))).toArray
   return .list checked.toArray
 
+def packRowMomentViews? (d : MomentDatasetDomain MomentFieldDomain)
+    (blocks : List (CertifiedMomentBlock d.vector.elementDomain)) (views : Option Value) :
+    Option Packed := do
+  let domain := d.vector.elementDomain
+  let t ← makeCertifiedFieldBlocks? domain d.maxRows blocks d.vector.size.isSome
+  let terms := (blocks.flatMap CertifiedMomentBlock.terms).toArray
+  return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t views
+    (some ⟨domain,terms⟩)
+
 /-- Row moment views and the transformation are compiled together. The
     public proposed layout is checked against the original logical requests;
     the physical blocks are compiled once, not recompiled to infer offsets. -/
@@ -426,9 +440,7 @@ def ffiMakeRowMomentViewsWith (s : PackedSpace) (requests logical proposals : Va
     let views ← (logicalBlocks.zip ps).mapM fun (bs,p) =>
       if sparse then checkMomentSparseViews? terms bs p
       else checkMomentAliases? terms ranges bs p
-    let t ← makeCertifiedFieldBlocks? domain d.maxRows physical d.vector.size.isSome
-    return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
-      (some (.list views.toArray))
+    packRowMomentViews? d physical (some (.list views.toArray))
   | _ => none
 
 @[export odp_lean_make_row_moment_views]
@@ -446,21 +458,238 @@ def ffiMakeSparseRowMomentViews (s : PackedSpace) (requests logical proposals : 
 @[export odp_lean_decode_sparse_moment_view]
 def ffiDecodeSparseMomentView (release rows : Value) : Option Value := do
   let z ← release.as .f64Array
-  let exact ← z.data.mapM decodeFloat
   let count ← (← rows.first).as .nat
   let rs ← momentArgs? count (← rows.second)
-  let rounded ← rs.mapM fun row => do
-    let ws ← momentViewWeights? row
-    let q ← momentDecodeSparse? exact ws
-    let r ← momentDecodeWithError? q
-    return r.val
-  return .mk .f64Array ⟨rounded.toArray⟩
+  return .mk .f64Array (← momentDecodeSparseRows? z (← rs.mapM momentViewWeights?))
 
 @[export odp_lean_moment_views]
 def ffiMomentViews (t : Packed) : Option Value := t.momentViews
 
 def momentSparseRowValue (ws : List (Nat × Rat)) : Value :=
   .list (ws.map fun (i,q) => Value.product (.mk .nat i) (momentViewRatioValue q)).toArray
+
+def fitLayoutValue (l : MomentFitLayout) : Value :=
+  .product (.mk .natList [1,l.feature,l.response.elim 0 (·+1),l.domain.maxRows,
+      l.domain.vector.size.elim 0 (fun _ => 1),l.fullGram.toNat])
+    (.list (l.fields.fields.map fun f =>
+      .product (.mk .natList [f.width,f.nonnegative.toNat]) (.mk .radius f.radius)))
+
+def fitTuple? (v : Value) : Option (List Value) := do
+  match v with
+  | .list args => return args.toList
+  | _ => momentArgs? (← (← v.first).as .nat) (← v.second)
+
+def fitLayout? (v : Value) : Option MomentFitLayout := do
+  let [1,x,y,n,fixed,full] ← (← v.first).as .natList | none
+  let fields ← fitTuple? (← v.second)
+  if fixed > 1 || full > 1 then none else
+  let fields ← fields.mapM fun f => do
+    let [w,pos] ← (← f.first).as .natList | none
+    let r ← (← f.second).as .radius
+    if pos > 1 || r < 0 then none else return (⟨w,r,pos == 1⟩ : L2FloatRowDomain)
+  let d := momentDatasetDomain (⟨fields.toArray⟩ : MomentFieldDomain) n (fixed == 1)
+  let layout : MomentFitLayout := ⟨d,x,if y = 0 then none else some (y-1),full == 1⟩
+  if layout.valid then some layout else none
+
+def fitModels? (v : Value) : Option (List MomentFitModel) := do
+  (← fitTuple? v).mapM fun m => do
+    match m.as .natList with
+    | some [0] => some .scaler
+    | some [2,k] => some (.pca k)
+    | _ =>
+      let [1, standardized] ← (← m.first).as .natList | none
+      let q ← decodeFloat (← (← m.second).as .float)
+      if standardized > 1 || q ≤ 0 then none else
+      return .ridge q (standardized == 1)
+
+def fitStateValue : MomentFitState → Value
+  | .scaler s => .product (.mk .nat 0)
+    (.list #[.mk .f64Array ⟨s.mean⟩,.mk .f64Array ⟨s.variance⟩,.mk .f64Array ⟨s.scale⟩])
+  | .ridge a b => .product (.mk .nat 1) (.list #[.mk .float a,.mk .f64Array ⟨b⟩])
+  | .pca m vs v => .product (.mk .nat 2)
+    (.list #[.mk .f64Array ⟨m⟩,.list (vs.map fun w => .mk .f64Array ⟨w⟩),.mk .f64Array ⟨v⟩])
+
+def fitState? (v : Value) : Option MomentFitState := do
+  let tag ← (← v.first).as .nat
+  let args ← fitTuple? (← v.second)
+  match tag,args with
+  | 0,[m,v,s] => return .scaler ⟨(← m.as .f64Array).data,(← v.as .f64Array).data,(← s.as .f64Array).data⟩
+  | 1,[a,b] => return .ridge (← a.as .float) (← b.as .f64Array).data
+  | 2,[m,vs,v] =>
+    let directions ← (← fitTuple? vs).mapM (fun w => (w.as .f64Array).map FloatArray.data)
+    return .pca (← m.as .f64Array).data directions.toArray (← v.as .f64Array).data
+  | _,_ => none
+
+def fitRequestedLayout? (s : PackedSpace) (roles specifications : Value) : Option MomentFitLayout := do
+  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
+  let models ← fitModels? specifications
+  let (x,y) ← match ← roles.as .natList with
+    | [x] => some (x,none)
+    | [x,y] => some (x,some y)
+    | _ => none
+  let l : MomentFitLayout := ⟨d,x,if models.any MomentFitModel.needsResponse then y else none,
+    models.any MomentFitModel.needsGram⟩
+  if l.supports models then some l else none
+
+def compileFitBlocks? (l : MomentFitLayout) (off : Float) :
+    Option (List (CertifiedMomentBlock l.fields)) :=
+  let blocks := l.blocks off
+  let zeros := FloatArray.mk (Array.replicate blocks.length 0)
+  compileFieldMoments? l.fields (.mk .f64Array ⟨Array.replicate blocks.length 1⟩)
+    (.mk .natList (blocks.map fun (_,fields,_) => fields.length))
+    (.mk .natList (blocks.flatMap fun (_,fields,_) => fields))
+    (.mk .natList (blocks.map Prod.fst))
+    (.mk .f64Array ⟨(blocks.map fun (_,_,scale) => scale).toArray⟩)
+    (.mk .f64Array zeros) (.mk .f64Array zeros)
+
+def bindFitMomentViews? (p : Packed) (l : MomentFitLayout) : Option Packed := do
+  let ⟨domain,physical⟩ ← p.rowMomentTerms
+  if h : domain = l.fields then
+    let blocks ← compileFitBlocks? l 1
+    let rows ← checkFitMomentAliases? (h ▸ physical) (blocks.flatMap CertifiedMomentBlock.terms)
+    return p.withMomentViews (.product (fitLayoutValue l) (.list (rows.map momentSparseRowValue).toArray))
+  else none
+
+@[export odp_lean_make_moment_fit_plan]
+def ffiMakeMomentFitPlan (s : PackedSpace) (roles specifications : Value) : Option Packed := do
+  let l ← fitRequestedLayout? s roles specifications
+  let blocks ← compileFitBlocks? l fitGramOffScale
+  let p ← packRowMomentViews? l.domain blocks none
+  bindFitMomentViews? p l
+
+/-- Publish the ordinary requests so a caller can share them with other
+    consumers through the general planner. -/
+@[export odp_lean_moment_fit_requests]
+def ffiMomentFitRequests (s : PackedSpace) (roles specifications : Value) : Option Value := do
+  let l ← fitRequestedLayout? s roles specifications
+  return .list ((l.blocks fitGramOffScale).map fun (kind,fields,off) =>
+    Value.product (.mk .natList (kind :: fields)) (.mk .float off)).toArray
+
+/-- Bind to the checked row transformation's own encoded coordinates.
+    A width or an unverified list of public view weights is insufficient. -/
+@[export odp_lean_bind_moment_fit]
+def ffiBindMomentFit (p : Packed) (roles specifications : Value) : Option Packed := do
+  let l ← fitRequestedLayout? p.inputSpace roles specifications
+  bindFitMomentViews? p l
+
+def fitPlan? (p : Packed) :
+    Option (MomentFitLayout × Nat × List (List (Nat × Rat))) := do
+  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
+  let ⟨⟨.f64Array,.l2Rat⟩,o,_,_⟩ := p.outputSpace | none
+  let width ← o.size
+  let m ← p.momentViews
+  let layout ← fitLayout? (← m.first)
+  if layout.domain != d then none else
+  let .list rows ← m.second | none
+  let rows ← rows.toList.mapM fun row => do
+    let .list entries := row | none
+    entries.toList.mapM fun w => do
+      let i ← (← w.first).as .nat
+      let q ← momentViewRatio? (← w.second)
+      if i < width then some (i,q) else none
+  return (layout,width,rows)
+
+def fitDecode? (width : Nat) (rows : List (List (Nat × Rat))) (v : Value) : Option FloatArray := do
+  let z ← v.as .f64Array
+  if z.size != width then none else momentDecodeSparseRows? z rows
+
+def fitReleaseValue (l : MomentFitLayout) (stats : FloatArray) : Value :=
+  .product (fitLayoutValue l) (.mk .f64Array stats)
+
+@[export odp_lean_decode_fit_moment_release]
+def ffiDecodeFitMomentRelease (p : Packed) (release : Value) : Option Value := do
+  let (l,width,rows) ← fitPlan? p
+  return fitReleaseValue l (← fitDecode? width rows release)
+
+def fitStatesValue? (layout : MomentFitLayout) (models : List MomentFitModel) (stats : FloatArray) :
+    Option Value := do
+  let fitted ← fitMomentStates? (← layout.decode? stats) models
+  return .list (fitted.map fitStateValue).toArray
+
+@[export odp_lean_fit_released_moments]
+def ffiFitReleasedMoments (release specifications : Value) : Option Value := do
+  let l ← fitLayout? (← release.first)
+  let models ← fitModels? specifications
+  if !l.supports models then none else
+  fitStatesValue? l models (← (← release.second).as .f64Array)
+
+/-- When a caller specifies a target plan, check public roles and bounds
+    as well as the presence of the requested released statistics. -/
+@[export odp_lean_fit_plan_released_moments]
+def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Option Value := do
+  let (l,_,_) ← fitPlan? p
+  let source ← fitLayout? (← release.first)
+  if source.domain != l.domain || source.feature != l.feature ||
+      !(l.response.all (fun y => source.response == some y)) then none else
+  ffiFitReleasedMoments release specifications
+
+@[export odp_lean_apply_moment_fit]
+def ffiApplyMomentFit (state records : Value) : Option Value := do
+  let fit ← fitState? state
+  let rows ← (← fitTuple? records).mapM fun r => do
+    let x ← (← r.as .f64Array).data.mapM decodeFloat
+    return Value.mk .f64Array ⟨← fit.apply? x⟩
+  return .list rows.toArray
+
+def fitGaussian? (p : Packed) (scale : UInt64) : Option PackedMeasurement := do
+  let q ← decodeFloat (Float.ofBits scale)
+  if q < 0 then none else
+  (p.thenMeasurement (← ffiMakeGaussian p.outputSpace scale)).toOption
+
+@[export odp_lean_make_fit_moment_release]
+def ffiMakeFitMomentRelease (p : Packed) (scale : UInt64) : Option PackedMeasurement := do
+  let (l,width,rows) ← fitPlan? p
+  let noisy ← fitGaussian? p scale
+  (noisy.postprocess (fun v => .optional ((fitDecode? width rows v).map (fitReleaseValue l)))).toOption
+
+def fitAfterNoise (l : MomentFitLayout) (width : Nat) (rows : List (List (Nat × Rat)))
+    (models : List MomentFitModel) (retain : Bool) (v : Value) : Value :=
+  .optional (do
+    let stats ← fitDecode? width rows v
+    let states ← fitStatesValue? l models stats
+    return if retain then .product states (fitReleaseValue l stats) else states)
+
+@[export odp_lean_make_moment_fit]
+def ffiMakeMomentFit (p : Packed) (specifications : Value) (scale : UInt64) (retain : UInt8) :
+    Option PackedMeasurement := do
+  let (l,width,rows) ← fitPlan? p
+  let models ← fitModels? specifications
+  if !l.supports models || retain > 1 then none else
+  let noisy ← fitGaussian? p scale
+  (noisy.postprocess (fitAfterNoise l width rows models (retain == 1))).toOption
+
+-- Fitting only maps the output of one compiled measurement.
+theorem momentFit_postprocess (noisy fitted : PackedMeasurement) (l : MomentFitLayout)
+    (width : Nat) (rows : List (List (Nat × Rat))) (models : List MomentFitModel) (retain : Bool)
+    (h : noisy.postprocess (fitAfterNoise l width rows models retain) = .ok fitted) (d : Value) :
+    fitted.map d = noisy.map d ∧ (fitted.certified ↔ noisy.certified) :=
+  ⟨PackedMeasurement.postprocess_map _ _ _ h _,PackedMeasurement.postprocess_certified _ _ _ h⟩
+
+private theorem fitOptionResult_ok {E A : Type} {r : Except E A} {a : A}
+    (h : r.toOption = some a) : r = .ok a := by
+  cases r <;> simp_all [Except.toOption]
+
+/-- The exported fit composes one Gaussian with the common row plan,
+    then preserves that measurement's map and certificate. -/
+theorem ffiMakeMomentFit_privacy (p : Packed) (specifications : Value) (scale : UInt64) (retain : UInt8)
+    (fitted : PackedMeasurement) (h : ffiMakeMomentFit p specifications scale retain = some fitted)
+    (d : Value) :
+    ∃ gaussian noisy, ffiMakeGaussian p.outputSpace scale = some gaussian ∧
+      p.thenMeasurement gaussian = .ok noisy ∧ fitted.map d = noisy.map d ∧
+      (fitted.certified ↔ noisy.certified) := by
+  unfold ffiMakeMomentFit at h
+  obtain ⟨⟨l,width,rows⟩,_,h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨models,_,h⟩ := Option.bind_eq_some_iff.mp h
+  split at h
+  · contradiction
+  · obtain ⟨noisy,hn,hp⟩ := Option.bind_eq_some_iff.mp h
+    have hp' := momentFit_postprocess _ _ _ _ _ _ _ (fitOptionResult_ok hp) d
+    unfold fitGaussian? at hn
+    obtain ⟨q,_,hn⟩ := Option.bind_eq_some_iff.mp hn
+    split at hn
+    · contradiction
+    · obtain ⟨gaussian,hg,hr⟩ := Option.bind_eq_some_iff.mp hn
+      exact ⟨gaussian,noisy,hg,fitOptionResult_ok hr,hp'⟩
 
 /-- Original requests specify signed axes or unscaled occupied scatter
     (within, between, both, or their sum). Each logical row is a short

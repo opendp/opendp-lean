@@ -187,4 +187,32 @@ def makeCompactGramBlock? (d : MomentFieldDomain) (i : Fin d.fields.size)
     (scale offScale : Float) : Option (CertifiedMomentBlock d) :=
   (makeCompactGramEncoding? d i scale offScale).map MomentProductEncoding.certify
 
+theorem gramDiagonal_energy_le (d : MomentFieldDomain) (i : Fin d.fields.size)
+    (scale : Float) (energy : MomentTerm (MomentFieldIndex d) → Rat)
+    (he : ∀ t, 0 ≤ energy t) :
+    (((momentFieldChoices d i).map (fun j => gramTerm scale j j)).map energy).sum ≤
+      (((⟨scale,[i,i]⟩ : MomentProductBlock d).terms).map energy).sum := by
+  have hfull := gramFull_terms d i scale []
+  simp only [List.nil_append] at hfull
+  rw [hfull]
+  simp only [List.map_nil,momentProductIndices,List.flatMap_cons,List.flatMap_nil,List.append_nil,
+    List.map_map,Function.comp_def]
+  rw [fullPairEnergy]
+  apply List.sum_le_sum
+  intro j hj
+  apply List.single_le_sum
+  · intro v hv
+    obtain ⟨k,_,rfl⟩ := List.mem_map.mp hv
+    exact he _
+  · exact List.mem_map_of_mem hj
+
+/-- The diagonal is a projection of the existing symmetric product
+    geometry. Its numerical program only evaluates diagonal terms. -/
+def momentDiagonalGramEncoding (d : MomentFieldDomain) (i : Fin d.fields.size)
+    (scale : Float) : MomentProductEncoding d :=
+  ⟨⟨scale,[i,i]⟩,(momentFieldChoices d i).map (fun j => gramTerm scale j j),
+    fun x => gramDiagonal_energy_le d i scale (fun t => (t.exact x)^2) (fun _ => sq_nonneg _),
+    fun x y => gramDiagonal_energy_le d i scale
+      (fun t => (t.exact x-t.exact y)^2) (fun _ => sq_nonneg _)⟩
+
 end OpenDP

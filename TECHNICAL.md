@@ -293,6 +293,136 @@ These statistics define estimating equations for a lag-one covariance
 basis. Higher-lag covariance terms and fitted parameters are outside
 this contract.
 
+### Native fitting from checked row moments
+
+`dp.fitting` exposes `StandardScaler`, `Ridge` and `PCA` for unweighted
+bounded row domains under symmetric distance. Declare feature and response
+fields by zero-based index. Ridge requires a distinct scalar response field.
+The measurement snapshots public settings. A direct `fit` checks the
+allowance before accessing records and replaces the estimator's learned
+state on success. It returns that state. A fixed-size row replacement
+costs two edits.
+
+For standalone scaling the planner encodes sums and diagonal squares.
+PCA adds the full symmetric Gram and ridge adds the response sum and
+feature-response products. Joint requests share these blocks, including
+the diagonal of the compact Gram. The count is public on a fixed-size
+domain. On other domains it is an encoded coordinate. Adding scaling or
+PCA to a ridge fit leaves the common physical plan and its calibration
+unchanged.
+
+The following example uses public synthetic records to demonstrate two
+ways of building a fitting measurement.
+
+```python
+import math
+import opendp.prelude as dp
+from opendp.fitting import PCA, Ridge, StandardScaler, compile_fit
+
+domain = dp.moments_domain([(2, 6.), (1, 6.)], max_rows=4)
+rows = [[[0., 1.], [1.]], [[1., 0.], [1.]], [[2., -1.], [2.]], [[0., 0.], [4.]]]
+metric = dp.symmetric_distance()
+budget = dp.PrivacyBudget(zCDP=(0.5, 0.0))
+distance = 2
+
+scaler = StandardScaler()
+single = compile_fit(domain, metric, models=[scaler], feature=0)
+sigma = math.nextafter(float(single.transformation.map(distance)), math.inf)
+state = scaler.fit(rows, domain=domain, scale=sigma, d_in=distance, budget=budget)
+
+joint = compile_fit(
+    domain, metric, models=[StandardScaler(), Ridge(alpha=1.), PCA(1)],
+    feature=0, response=1,
+)
+sigma = math.nextafter(float(joint.transformation.map(distance)), math.inf)
+measurement = joint.make_measurement(scale=sigma, retain_moments=True)
+assert measurement.check(distance, budget)
+(scaling, regression, components), released = measurement(rows)
+assert joint.fit_from_moments(released) == (scaling, regression, components)
+
+public = [[1., 2.]]
+ordinary_prediction = regression.predict(public)
+projection = components.transform(public)
+standardized, = released.fit(Ridge(alpha=1., standardized=True))
+standardized_prediction = standardized.predict(public)
+```
+
+Use `fit_moment_requests` to add the sufficient statistics to a general
+workload. A transformation from `compile_moment_views` can also be bound
+to a fit later if its existing coordinates supply the required statistics
+as exact scaled aliases. The check uses each coordinate's native terms
+and the transformation's public bounds and count convention. Requests may
+be reordered and the release may include other consumers' coordinates.
+
+```python
+import math
+import opendp.prelude as dp
+from opendp.fitting import PCA, Ridge, StandardScaler, bind_fit, fit_moment_requests
+
+domain = dp.moments_domain([(2, 3.), (1, 4.), (1, 2.)], max_rows=5, fixed=False)
+metric = dp.symmetric_distance()
+models = (Ridge(alpha=1.), PCA(1), StandardScaler())
+roles = {"feature": 0, "response": 1}
+requests = fit_moment_requests(domain, metric, models=models, **roles)
+tx, views = dp.t.compile_moment_views(domain, metric, consumers={
+    "sum_u": [{"blocks": [(1., [2])]}],
+    "model_statistics": requests,
+    "feature_sum_alias": [{"blocks": [(1., [0])]}],
+})
+fit = bind_fit(tx, models=models, **roles)
+sigma = math.nextafter(float(tx.map(1)), math.inf)
+measurement = tx >> dp.m.then_gaussian(scale=sigma)
+assert measurement.check(1, dp.PrivacyBudget(zCDP=(0.5, 0.0)))
+
+rows = [[[0., 1.], [1.], [.5]], [[1., 0.], [3.], [1.]], [[2., -1.], [2.], [-1.]]]
+draw = measurement(rows)
+sum_u, = views["sum_u"](draw)
+feature_sums = views["feature_sum_alias"](draw)
+released = fit.moments_from_release(draw)
+regression, components, scaling = fit.fit_from_moments(released)
+refitted, = released.fit(Ridge(alpha=2.))
+```
+
+Use `make_moment_measurement` to release just the reusable moments.
+The tagged release includes the public domain bounds, feature and response
+roles, count convention, and Gram layout. `moments_from_release` expects a
+draw from the exact transformation passed to `bind_fit`. `fit_from_moments` checks the tagged
+descriptors against the target plan. `released.fit` uses the roles in the
+release and checks that it contains the requested statistics. A released
+scaler or PCA state transforms public rows, and both ridge variants predict on
+public rows in their original units. Applying these operations to private
+rows requires a protected downstream release.
+
+Reconstruction uses effective mass `m = max(1, n)`. Scaling clamps
+population variances at zero and uses unit scale when the rounded variance
+is zero. PCA symmetrizes centered scatter, sorts eigenpairs by decreasing
+eigenvalue, and divides clamped eigenvalues by `max(1, m - 1)`. At ties
+the deterministic Jacobi ordering supplies a basis of the tied subspace.
+Its particular directions may change under small perturbations. Ridge uses
+the same centered eigenpairs, clips negative eigenvalues, solves in the
+resulting basis with the positive sum-of-squares penalty, and adjusts the
+unpenalized intercept. PCA and ordinary ridge reuse one eigensystem per fit.
+
+Standardized ridge uses the released scaler's actual center and scale.
+It computes the affine block products $G' = A^\top G A$ and $B' = A^\top B$
+with effective mass in $G_{00}$, in exact rational arithmetic on the
+decoded values. Ridge applies PSD repair in the standardized coordinates
+and converts its coefficients and intercept to original units before rounding.
+A new clipping pass or a nonlinear feature transform generally calls for
+different statistics or a new measurement.
+
+Lean checks the row-moment stability map, exact view ratios and rational
+decoding, and the composition of one Gaussian with deterministic native
+postprocessing. Solver accuracy is numerical. Jacobi rotates a scaled
+binary64 matrix until couplings are small relative to their local diagonal scales,
+with a limit of 64 sweeps. Small gaps and badly conditioned released
+systems limit numerical accuracy. A nonfinite, unrepresentable or
+nonconvergent reconstruction yields a failure result after the Gaussian
+release, which retains the same privacy charge. Python reports the
+failure without installing learned state. The generated
+`odp_fit_released_moments` ABI uses the same reconstruction on tagged
+released statistics. The R check exercises that ABI on a fixed fixture.
+
 ### R adapter (experimental)
 
 With R and its development headers installed, run `bash scripts/build-r.sh`

@@ -70,4 +70,13 @@ def momentDecodeWithError? (q : Rat) : Option
   if h : |q| ≤ momentMaxFinite then some ⟨momentDecodeRat q,momentDecodeRat_error q h⟩
   else none
 
+/-- Shared native decoder for a checked block of rational view rows. -/
+def momentDecodeSparseRows? (release : FloatArray) (rows : List (List (Nat × Rat))) :
+    Option FloatArray := do
+  let exact ← release.data.mapM decodeFloat
+  let rounded ← rows.mapM fun ws => do
+    let q ← momentDecodeSparse? exact ws
+    return (← momentDecodeWithError? q).val
+  return ⟨rounded.toArray⟩
+
 end OpenDP

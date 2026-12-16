@@ -1454,7 +1454,9 @@ def _moment_blocks(blocks):
     for scale, fields, *params in blocks:
         fields = tuple(fields)
         if len(params) not in (0, 1, 3) or (params and not fields):
-            raise ValueError("expected a product, compact Gram, or compact Gram with trace")
+            raise ValueError("expected a product or a supported Gram block")
+        if params == ["diagonal"] and len(fields) != 1:
+            raise ValueError("expected one field for a diagonal Gram")
         if len(params) == 1 and isinstance(params[0], (tuple, list)):
             params = [tuple(params[0])]
             if len(params[0]) != 3 or params[0][0] not in fields:
@@ -1471,6 +1473,7 @@ def _field_moment_request(blocks):
     Gram of the last field, multiplied by the ordered prefix fields.
     Each prefix coordinate has one upper-triangular row-major block.
     The off-diagonal scale's square must not exceed twice the diagonal scale's square.
+    A (scale, (field,), "diagonal") block requests only the diagonal.
     A (scale, (*prefix, field), off_scale, trace_scale, offset) block
     appends one trace deficit per prefix coordinate after the Gram.
     Prefix fields must be nonnegative. The exact deficit offset is
@@ -1485,7 +1488,13 @@ def _field_moment_request(blocks):
     blocks = _moment_blocks(blocks)
     scales = _encode(_Code.F64_ARRAY, [b[0] for b in blocks])
     def kind(b):
-        return 0 if len(b) == 2 else 2 if len(b) == 5 else 3 if isinstance(b[2], tuple) else 1
+        if len(b) == 2:
+            return 0
+        if len(b) == 5:
+            return 2
+        if isinstance(b[2], tuple):
+            return 3
+        return 4 if b[2] == "diagonal" else 1
     ks = [kind(b) for b in blocks]
     fields = [(b[2][0], *b[1]) if k == 3 else b[1] for b, k in zip(blocks, ks)]
     lengths = _encode(_Code.NAT_LIST, [len(fs) for fs in fields])
@@ -1953,20 +1962,26 @@ def _compile_sparse_row_moment_views(input_domain, input_metric=None, *, physica
 
 
 def _fuse_moment_products(unique):
-    """Fuse ordinary, ordered full products with public diagonal precision.
+    """Fuse ordinary full products and share single-field Gram blocks.
 
     Return the compiled requests, their native layout requests, and each
     original request's logical segments (layout index, ideal decoder scale).
-    Compact Gram, trace, polynomial and structured requests stay intact.
+    The common field request retains the joint angular certificate.
     """
     products = {}
     logical = {}
+    grams = {}
     opaque = []
     for key in sorted(unique):
         args = unique[key]
         if key[0] == 0:
             scales = _decode(args[1])
             _, lengths, indices, kinds, *_ = key[1:]
+            if lengths == (1,) and kinds in ((1,), (4,)):
+                [scale] = scales
+                mode = _decode(args[5])[0] if kinds == (1,) else "diagonal"
+                grams[key] = (scale, indices, mode)
+                continue
             if scales and not any(kinds) and all(s and math.isfinite(s) for s in scales):
                 start = 0
                 logical[key] = [None] * len(scales)
@@ -1993,13 +2008,28 @@ def _fuse_moment_products(unique):
                 logical[key][j] = (len(blocks), Fraction(1))
                 blocks.append((s, fields))
 
+    compact = {}
+    for key, (scale, fields, mode) in grams.items():
+        if mode != "diagonal":
+            compact.setdefault((scale, fields), key)
+    for key, block in grams.items():
+        scale, fields, mode = block
+        if mode == "diagonal" and (scale, fields) in compact:
+            continue
+        logical[key] = [(len(blocks), Fraction(1))]
+        blocks.append(block)
+    diagonal_aliases = {
+        key: (logical[compact[scale, fields]][0][0], fields[0])
+        for key, (scale, fields, mode) in grams.items()
+        if mode == "diagonal" and key not in logical
+    }
     physical = [_field_moment_request(blocks)] if blocks else []
     layout = [_field_moment_request([block]) for block in blocks]
     for key in opaque:
         logical[key] = [(len(layout), Fraction(1))]
         layout.append(unique[key])
         physical.append(unique[key])
-    return physical, layout, logical, len(blocks)
+    return physical, layout, logical, len(blocks), diagonal_aliases
 
 
 def _channel_coordinates(pairs, side):
@@ -2025,7 +2055,7 @@ def _encode_moment_view_span(ids, ratio):
 
 
 def _compile_row_moment_views(space, physical, layout, allocations, nproducts,
-                              unique, uses, channel_pairs, off):
+                              unique, uses, channel_pairs, off, diagonal_aliases):
     """Propose request-local spans; Lean checks terms and supplies offsets.
 
     Fused full products share one physical request to retain its joint
@@ -2037,6 +2067,8 @@ def _compile_row_moment_views(space, physical, layout, allocations, nproducts,
     offset = 0
     for args in layout[:nproducts]:
         width = math.prod(fields[i][0] for i in _decode(args[3]))
+        if _decode(args[4]) == [1]:
+            width = width*(width+1)//2
         locations.append((0, offset, width))
         offset += width
     locations.extend((i,) for i in range(bool(nproducts), len(physical)))
@@ -2060,6 +2092,14 @@ def _compile_row_moment_views(space, physical, layout, allocations, nproducts,
                 [request] = locations[slot]
                 for j, scale in _channel_aliases(view, side, offsets, off):
                     spans.append(_encode_moment_view_span([request, j, 1], ratio*scale))
+            elif key in diagonal_aliases:
+                logical.append(args)
+                slot, field = diagonal_aliases[key]
+                request, start, _ = locations[slot]
+                p = fields[field][0]
+                for i in range(p):
+                    spans.append(_encode_moment_view_span(
+                        [request, start + i*p - i*(i-1)//2, 1], Fraction(1)))
             else:
                 logical.append(args)
                 for slot, ratio in allocations[key]:
@@ -2224,9 +2264,9 @@ def _plan_moment_views(space, consumers):
         shape = _encode(_Code.NAT_LIST, [m, l, *(int((a, b) in pairs)
                             for a in range(m) for b in range(m))])
         unique[key] = (9, shape, *args[2:], _encode(_Code.F64_ARRAY, [off]))
-    physical, layout, logical, nproducts = _fuse_moment_products(unique)
+    physical, layout, logical, nproducts, diagonal_aliases = _fuse_moment_products(unique)
     return _compile_row_moment_views(space, physical, layout, logical, nproducts,
-                                     unique, uses, channel_pairs, off)
+                                     unique, uses, channel_pairs, off, diagonal_aliases)
 
 
 def _lower_grouped_moment_requests(domain, requests):
