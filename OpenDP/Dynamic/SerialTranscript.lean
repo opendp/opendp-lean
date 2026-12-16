@@ -93,16 +93,20 @@ noncomputable def SerialOdometerRuntime.step {o : PackedOdometer}
   (submissionStepLaw (run.mutex x) (handle.submit q.packed) (run.before x s q)).push
     (fun (slot,a) => ((slot.generation,slot.budget),a))
 
-theorem SerialOdometerRuntime.step_eq {o : PackedOdometer}
+/-- The actual joint law retains the full finalized slot, including the
+    generation and exact ledger. A routed caller can use it before choosing
+    a projection of the child's state. -/
+theorem SerialOdometerRuntime.submission_step_eq {o : PackedOdometer}
     {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R}
     (run : SerialOdometerRuntime o prepare charge) (x : ValidInput o.input.domain)
     (s : SerialBudgetState o R) (q : SerialRequest o prepare) :
-    run.step x s q = match charge s.2.1 q.cost with
-      | none => Law.dirac (s,none)
-      | some next => Law.push (q.sampler x).law (fun a => ((s.1+1,next,q.publicMap::s.2.2),some a)) := by
+    let handle := o.bindState x.val x.property prepare charge (run.cell x)
+    submissionStepLaw (run.mutex x) (handle.submit q.packed) (run.before x s q) =
+      match charge s.2.1 q.cost with
+      | none => Law.dirac (serialSlot s,none)
+      | some next => Law.push (q.sampler x).law (fun a => (serialSlot (s.1+1,next,q.publicMap::s.2.2),some a)) := by
   let handle := o.bindState x.val x.property prepare charge (run.cell x)
-  change Law.push (submissionStepLaw (run.mutex x) (handle.submit q.packed) (run.before x s q))
-    (fun (slot,a) => ((slot.generation,slot.budget),a)) = _
+  change submissionStepLaw (run.mutex x) (handle.submit q.packed) (run.before x s q) = _
   cases hc : charge s.2.1 q.cost with
   | none =>
     have denied : ∀ᵐ ω ∂Entropy.iid, ∃ u,
@@ -111,17 +115,27 @@ theorem SerialOdometerRuntime.step_eq {o : PackedOdometer}
       (run.entry x s q).mono (fun ω h => o.serial_deny x.val x.property prepare charge
         (run.cell x) (run.mutex x) q.packed q.key q.checked (serialSlot s) rfl
         q.cost q.prepared hc (run.before x s q ω) h)
-    rw [submissionStepLaw_denied _ _ _ _ denied,Law.dirac_push]
-    rfl
+    exact submissionStepLaw_denied _ _ _ _ denied
   | some next =>
     obtain ⟨_,he⟩ := o.serial_submit_law x.val x.property prepare charge (run.cell x) (run.mutex x)
       q.packed q.key q.checked (serialSlot s) rfl q.cost next q.prepared hc (q.sampler x)
       (q.normalized x) (q.refines.eval x.val) (run.before x s q) (run.entropy x s q)
       (run.entry x s q) (run.source x s q next hc) (run.frame x s q next hc)
-    change Law.push (submissionStepLaw (run.mutex x)
-      ((o.bindState x.val x.property prepare charge (run.cell x)).submit q.packed) (run.before x s q))
-      (fun (slot,a) => ((slot.generation,slot.budget),a)) = _
-    rw [he,Law.push_comp]
+    exact he
+
+theorem SerialOdometerRuntime.step_eq {o : PackedOdometer}
+    {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R}
+    (run : SerialOdometerRuntime o prepare charge) (x : ValidInput o.input.domain)
+    (s : SerialBudgetState o R) (q : SerialRequest o prepare) :
+    run.step x s q = match charge s.2.1 q.cost with
+      | none => Law.dirac (s,none)
+      | some next => Law.push (q.sampler x).law (fun a => ((s.1+1,next,q.publicMap::s.2.2),some a)) := by
+  dsimp only [SerialOdometerRuntime.step]
+  rw [run.submission_step_eq]
+  split
+  · rw [Law.dirac_push]
+    rfl
+  · rw [Law.push_comp]
     rfl
 
 /-- Iterating the actual joint call kernel, with the usual dependent
