@@ -29,6 +29,19 @@ private theorem ioAdapt_apply (f : IO.Error → E) (r : IO A) (w : Void IO.RealW
   unfold IO.toEIO EIO.adapt
   cases r w <;> rfl
 
+private theorem eioAdapt_success (f : E → F) (r : EIO E A) (w u : Void IO.RealWorld)
+    (a : A) (he : EIO.adapt f r w = .ok a u) : r w = .ok a u := by
+  unfold EIO.adapt at he
+  cases hr : r w with
+  | error e v =>
+    rw [hr] at he
+    contradiction
+  | ok b v =>
+    rw [hr] at he
+    change EST.Out.ok b v = EST.Out.ok a u at he
+    cases he
+    rfl
+
 private theorem eioPure_apply (a : A) (w : Void IO.RealWorld) :
     (Pure.pure a : EIO E A) w = .ok a w := rfl
 
@@ -1404,13 +1417,12 @@ def runRelease (p : Release A) : EIO Error A := do
   let (a,_) ← p h c
   return a
 
-/-- Successful invocation starts with an empty cursor. Its result is a
-    successful observation of the same finite-tape sampler. This is a
-    support statement, not an equality of probability laws. -/
-theorem runRelease_refines {r : Release A} {p : Compact.Sampler A}
-    (hr : Release.Refines r p) (w : Void IO.RealWorld) (a : A)
+/-- Extract the actual release evaluation from a successful invocation.
+    The entropy handle is opened first and the cursor starts empty. -/
+theorem runRelease_success (r : Release A) (w : Void IO.RealWorld) (a : A)
     (u : Void IO.RealWorld) (he : runRelease r w = .ok a u) :
-    ∃ tape rest, p.logical tape = some (a,rest) := by
+    ∃ h v d, IO.toEIO Error.ofEntropyError (IO.FS.Handle.mk "/dev/urandom" .read) w = .ok h v ∧
+      r h ⟨ByteArray.empty,0,Nat.zero_le _⟩ v = .ok (a,d) u := by
   let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
   unfold runRelease at he
   rw [eioBind_apply] at he
@@ -1431,14 +1443,41 @@ theorem runRelease_refines {r : Release A} {p : Compact.Sampler A}
       rw [ht] at he
       change (Pure.pure b : EIO Error A) t = .ok a u at he
       rw [eioPure_apply] at he
-      obtain ⟨more,hm⟩ := hr h c v b d t ht
       cases he
-      exact ⟨c.view ++ more,d.view,hm⟩
+      exact ⟨h,v,d,rfl,ht⟩
+
+/-- Successful invocation starts with an empty cursor. Its result is a
+    successful observation of the same finite-tape sampler. This is a
+    support statement, not an equality of probability laws. -/
+theorem runRelease_refines {r : Release A} {p : Compact.Sampler A}
+    (hr : Release.Refines r p) (w : Void IO.RealWorld) (a : A)
+    (u : Void IO.RealWorld) (he : runRelease r w = .ok a u) :
+    ∃ tape rest, p.logical tape = some (a,rest) := by
+  obtain ⟨h,v,d,_,ht⟩ := runRelease_success r w a u he
+  let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
+  obtain ⟨more,hm⟩ := hr h c v a d u ht
+  exact ⟨c.view ++ more,d.view,hm⟩
 
 def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Value :=
   match p.inputSpace.readMember v with
   | .ok x => runRelease (p.value.eval x)
   | .error e => throw e
+
+/-- Successful invocation identifies the actual checked input and release,
+    including when the result is an interactive handle rather than a
+    finite-tape sampler output. -/
+theorem PackedMeasurement.invoke_success (p : PackedMeasurement) (v : Value)
+    (w u : Void IO.RealWorld) (a : Value) (he : p.invoke v w = .ok a u) :
+    ∃ x, p.inputSpace.readMember v = .ok x ∧
+      runRelease (p.value.eval x) w = .ok a u := by
+  unfold PackedMeasurement.invoke at he
+  cases hr : p.inputSpace.readMember v with
+  | error e =>
+    rw [hr] at he
+    contradiction
+  | ok x =>
+    rw [hr] at he
+    exact ⟨x,rfl,he⟩
 
 /-- The same invocation correspondence applies to an already composed
     measurement; no assumption that it is a single packed leaf is needed. -/
@@ -1660,6 +1699,20 @@ def ffiQueryableEval (v : Value) (p : PackedMeasurement) : EIO UInt64 Value :=
     | _ => throw .type)
 
 
+/-- Success at the exported entry point comes from a genuine queryable
+    submission. Error-code conversion cannot introduce a successful value. -/
+theorem ffiQueryableEval_success (v : Value) (p : PackedMeasurement)
+    (w u : Void IO.RealWorld) (a : Value) (he : ffiQueryableEval v p w = .ok a u) :
+    ∃ q, v = .queryable q ∧ q.submit p w = .ok a u := by
+  unfold ffiQueryableEval at he
+  have hs := eioAdapt_success _ _ _ _ _ he
+  cases v with
+  | queryable q => exact ⟨q,rfl,hs⟩
+  | _ =>
+    change (throw Error.type : EIO Error Value) w = _ at hs
+    rw [eioThrow_apply] at hs
+    contradiction
+
 /-- Construct an uncapped odometer. Its queryable records public maps before
     invoking any child, including children whose release fails. -/
 @[no_expose, export odp_lean_make_odometer]
@@ -1718,11 +1771,52 @@ theorem PackedOdometer.spawn_stores (o : PackedOdometer)
     let hx := (PackedSpace.readMember_sound o.input v x h).2
     return .queryable (← o.spawn x hx () (fun _ => .ok ()) (fun _ _ => some ()))
 
+/-- Direct odometer invocation retains the value certified by the actual
+    interchange and membership check. -/
+theorem PackedOdometer.invoke_stores (o : PackedOdometer) (v : Value)
+    (w u : Void IO.RealWorld) (q : PackedQueryable)
+    (he : o.invoke v w = .ok (.queryable q) u) :
+    ∃ x, o.input.readMember v = .ok x ∧
+      ∃ hs : q.input = o.input, q.Stores (hs.symm ▸ x) := by
+  generalize hi : o.invoke v = action at he
+  unfold PackedOdometer.invoke at hi
+  split at hi
+  · subst action
+    rw [eioThrow_apply] at he
+    contradiction
+  · rename_i x hx
+    subst action
+    rw [eioBind_apply] at he
+    cases hs : o.spawn x (PackedSpace.readMember_sound o.input v x hx).2 ()
+      (fun _ => .ok ()) (fun _ _ => some ()) w with
+    | error e t =>
+      rw [hs] at he
+      contradiction
+    | ok r t =>
+      simp only [hs,eioPure_apply] at he
+      cases he
+      exact ⟨x,hx,o.spawn_stores _ _ _ _ _ _ _ _ hs⟩
+
 @[no_expose, export odp_lean_odometer_invoke]
 def ffiOdometerInvoke (o v : Value) : EIO UInt64 Value :=
   EIO.adapt Error.code (match o with
     | .odometer meter => meter.invoke v
     | _ => throw .type)
+
+/-- A successful native odometer entry point retains the input and
+    descriptors from the checked decoding, without exposing that input. -/
+theorem ffiOdometerInvoke_stores (o v : Value) (w u : Void IO.RealWorld)
+    (q : PackedQueryable) (he : ffiOdometerInvoke o v w = .ok (.queryable q) u) :
+    ∃ meter, o = .odometer meter ∧ ∃ x, meter.input.readMember v = .ok x ∧
+      ∃ hs : q.input = meter.input, q.Stores (hs.symm ▸ x) := by
+  unfold ffiOdometerInvoke at he
+  have hs := eioAdapt_success _ _ _ _ _ he
+  cases o with
+  | odometer meter => exact ⟨meter,rfl,meter.invoke_stores v w u q hs⟩
+  | _ =>
+    change (throw Error.type : EIO Error Value) w = _ at hs
+    rw [eioThrow_apply] at hs
+    contradiction
 
 /-- The returned parameters are realized accounting, not a uniform
     privacy guarantee for the adaptively selected transcript. -/
@@ -2044,6 +2138,14 @@ def ffiMeasurePair (p q : PackedMeasurement) : Except UInt64 PackedMeasurement :
 @[export odp_lean_measure_invoke]
 def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : EIO UInt64 Value :=
   EIO.adapt Error.code (p.invoke v)
+
+/-- Successful measurement invocation at the exported boundary preserves
+    the actual checked input and executed release. -/
+theorem ffiMeasureInvoke_success (p : PackedMeasurement) (v : Value)
+    (w u : Void IO.RealWorld) (a : Value) (he : ffiMeasureInvoke p v w = .ok a u) :
+    ∃ x, p.inputSpace.readMember v = .ok x ∧
+      runRelease (p.value.eval x) w = .ok a u :=
+  p.invoke_success v w u a (eioAdapt_success _ _ _ _ _ he)
 
 @[export odp_lean_measure_map]
 def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
