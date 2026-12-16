@@ -933,9 +933,13 @@ retired slot is rewritten to the first out-of-range index and denied
 without calling the FFI. Surviving names keep their original routes.
 The analyst's log keeps the original request, and the rewrite preserves
 verified transcript bounds (and strong witnesses with a core closed under
-deterministic postprocessing). This does not prove the native
-retain/free implementation or integrate physical frees into the
-recursive execution contract.
+deterministic postprocessing). `ReferenceBoundaries` adds a joint
+flat-registry theorem under the external ABI contract: retain leaves one
+live binding, releasing a nonfinal alias keeps its route, and releasing
+the last client token vacates that binding without changing the logical
+state. Surviving cells are framed in the return world. It distinguishes
+client ownership from native reclamation and does not prove Lean's C
+reference counting or integrate frees into the recursive transcript.
 
 At the logical concurrency boundary, a `StateRefinement` matches joint
 next-state and answer kernels, not just response marginals.

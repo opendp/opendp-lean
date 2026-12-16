@@ -481,6 +481,13 @@ v = pack_int(0)
 parent = result(lib.odp_odometer_invoke, odo, v)
 queryable = result(lib.odp_queryable_eval, parent, filter_m)
 sibling = result(lib.odp_queryable_eval, parent, filter_m)
+branch = result(lib.odp_queryable_eval, parent, filter_m)
+grandchild = result(lib.odp_queryable_eval, branch, filter_m)
+retained_grandchild = lib.odp_value_retain(grandchild)
+free_v(grandchild)
+free_v(branch)
+# Keep the descendant alive through its retained token, not through
+# either of its ancestors or its original token.
 retained = lib.odp_value_retain(queryable)
 expect_error(lib.odp_queryable_eval, 12, queryable, expensive)
 free_v(result(lib.odp_queryable_eval, queryable, cheap))
@@ -490,6 +497,9 @@ free_v(parent)
 # child. Its live sibling did not spend either coordinate.
 expect_error(lib.odp_queryable_eval, 12, retained, cheap)
 free_v(result(lib.odp_queryable_eval, sibling, cheap))
+free_v(result(lib.odp_queryable_eval, retained_grandchild, cheap))
+expect_error(lib.odp_queryable_eval, 12, retained_grandchild, cheap)
+free_v(retained_grandchild)
 spent = result(lib.odp_odometer_privacy_loss, retained, radius)
 assert lib.odp_realized_loss_fits(spent, 2, bits(4), bits(0.5), bits(0), c.byref(out)) == 0 and out.value == 1
 assert lib.odp_guarantee_allows_renyi(spent, bits(4), bits(0.5), bits(0), c.byref(out)) != 0
