@@ -218,6 +218,20 @@ noncomputable def execution : RegistryExecution (ownershipClient node.spec route
       rw [returned]
       exact run.afterOwnership x h s request entry
 
+/-- Ownership turnovers retain the exact masked successor and the
+    original request in both observed history fields. -/
+theorem ownership_step (fallback : A) (x : X) (h : OwnershipHistory Q A) (s : node.Slot × node.Below)
+    (request : OwnershipRequest) (entry : run.ready x h s) :
+    let log := (.inr request,.inr ())::h
+    (run.execution.protocol (.inl fallback)).step x (h,h,s) (.inr request) =
+      Law.dirac ((log,log,(run.ownership x h s request entry).next),.inr ()) := by
+  classical
+  dsimp only [RegistryExecution.protocol,execution]
+  rw [dite_eq_left (show h = h ∧ run.ready x h s from ⟨rfl,entry⟩)]
+  change (Law.dirac (((.inr request,.inr ())::h,(run.ownership x h s request entry).next),
+    (.inr () : OwnershipAnswer A))).push _ = _
+  rw [Law.dirac_push]
+
 /-- The actual serial experiment refines the verified adaptive view
     with public routing and standalone ownership turns. -/
 theorem view_eq (fallback : A) (x : X) (analyst : Analyst (OwnershipQuery Q) (OwnershipAnswer A)) (n : Nat) :

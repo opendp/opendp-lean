@@ -105,6 +105,47 @@ abbrev OwnedReportAnswer (A : Type) := OwnershipAnswer A ⊕ ReportReply
 noncomputable def reportTurns (decoder : run.AdmissionReplay) (reports : RecursiveReports o node) (fallback : A) :=
   (run.execution.protocol (.inl fallback)).withPublicTurns (run.ownedReportReply decoder reports)
 
+/-- Equality to the verified mixed view, not just a bound on each
+    individual reply. -/
+theorem reportTurns_view_eq (decoder : run.AdmissionReplay) (reports : RecursiveReports o node) (fallback : A)
+    (x : ValidInput o.input.domain) (analyst : Analyst (OwnedReportQuery o Q) (OwnedReportAnswer A)) (n : Nat) :
+    (run.reportTurns decoder reports fallback).view x analyst n =
+      ((ownershipClient node.spec route).withPublicTurns (run.ownedReportReply decoder reports)).view x analyst n := by
+  rw [reportTurns,Protocol.withPublicTurns_view,Protocol.withPublicTurns_view,run.view_eq]
+
+/-- An ownership turn in the combined log uses the same concrete ABI
+    event and return world even if the analyst first asked for reports.
+    The supported successor retains the reported call boundary and
+    updates only the underlying ownership state. -/
+theorem ownership_after_report_prefix (decoder : run.AdmissionReplay) (reports : RecursiveReports o node)
+    (fallback : A) (x : ValidInput o.input.domain)
+    (log : History (OwnedReportQuery o Q) (OwnedReportAnswer A)) (h stored recorded : OwnershipHistory Q A)
+    (s : node.Slot × node.Below)
+    (weight : (run.reportTurns decoder reports fallback).prefixState x log (h,stored,recorded,s) ≠ 0)
+    (request : OwnershipRequest) {name : H} {n : Nat} (selected : owner.handles s.2 request.1 = some (name,n+1)) :
+    ∃ (entry : run.ready x h s) (event : ReferenceEvent refs request.2),
+      let log' : OwnershipHistory Q A := (.inr request,.inr ())::h
+      let next := (run.ownership x h s request entry).next
+      event.name = name ∧ event.aliases = n ∧
+      (run.reportTurns decoder reports fallback).step x (h,stored,recorded,s) (.inl (.inr request)) =
+        Law.dirac ((log',log',log',next),.inl (.inr ())) ∧
+      (run.root x).mutex.atState s.1 event.after ∧ node.belowAt next.2 event.after ∧
+      refs.references name (request.2.remaining n) event.after := by
+  obtain ⟨_,base⟩ := (run.execution.protocol (.inl fallback)).withPublicTurns_prefix
+    (run.ownedReportReply decoder reports) x log h (stored,recorded,s) weight
+  obtain ⟨entry,event,named,count,root,descendants,owned⟩ :=
+    run.ownership_after_prefix fallback x h stored recorded s base request selected
+  have pref := run.execution.prefix_induction (.inl fallback) x (fun _ _ => True) trivial
+    (fun _ _ _ _ _ _ _ _ => trivial) h stored (recorded,s) base
+  obtain ⟨saved,⟨same,_⟩,_⟩ := pref
+  change recorded = h at same
+  subst stored recorded
+  refine ⟨entry,event,named,count,?_,root,descendants,owned⟩
+  change ((run.execution.protocol (.inl fallback)).step x (h,h,s) (.inr request)).push _ = _
+  rw [run.ownership_step fallback x h s request entry]
+  erw [Law.dirac_push]
+  rfl
+
 /-- Connect a covered report in the combined transcript to the actual
     framed snapshot. The public roster agrees with the masked raw tree
     at this positive-weight prefix; the handle's queryability is still
