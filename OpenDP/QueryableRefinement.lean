@@ -11,39 +11,22 @@ namespace OpenDP
 
 set_option warningAsError true
 
-/-- A busy slot cannot issue another finalizer. -/
-theorem reserveBudgetStep_busy (charge : R → C → Option R) (g : C) :
-    reserveBudgetStep charge none g = (none,none) := rfl
-
-/-- Rejection preserves the ready state and does not authorize execution. -/
-theorem reserveBudgetStep_reject (charge : R → C → Option R) (r : R) (g : C)
-    (h : charge r g = none) :
-    reserveBudgetStep charge (some r) g = (some r,none) := by
-  simp [reserveBudgetStep,h]
-
-/-- Admission transfers the entire charged state to the finalizer.
-    Restoring this token, on success or failure, cannot refund the charge. -/
-theorem reserveBudgetStep_accept (charge : R → C → Option R) (r next : R) (g : C)
-    (h : charge r g = some next) :
-    reserveBudgetStep charge (some r) g = (none,some next) := by
-  simp [reserveBudgetStep,h]
-
 /-- A successful executable admission records the charged state before
     release execution and allocates a fresh generation. -/
 theorem reserveBudgetSlot_accept (charge : R → C → Option R)
     (n : Nat) (r next : R) (g : C) (h : charge r g = some next) :
     reserveBudgetSlot charge ⟨n,false,r⟩ g = (⟨n+1,true,next⟩,some (n+1)) := by
-  simp [reserveBudgetSlot,commitBudgetSlot,BudgetSlot.ready,reserveBudgetStep,h]
+  simp [reserveBudgetSlot,commitBudgetSlot,BudgetSlot.ready,h]
 
 theorem reserveBudgetSlot_busy (charge : R → C → Option R)
     (n : Nat) (r : R) (g : C) :
     reserveBudgetSlot charge ⟨n,true,r⟩ g = (⟨n,true,r⟩,none) := by
-  simp [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep]
+  simp [reserveBudgetSlot,BudgetSlot.ready]
 
 theorem reserveBudgetSlot_reject (charge : R → C → Option R)
     (n : Nat) (r : R) (g : C) (h : charge r g = none) :
     reserveBudgetSlot charge ⟨n,false,r⟩ g = (⟨n,false,r⟩,none) := by
-  simp [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,h]
+  simp [reserveBudgetSlot,BudgetSlot.ready,h]
 
 /-- Even an arbitrary finalization cannot restore or duplicate a charge. -/
 theorem finishBudgetSlot_budget (s : BudgetSlot R) (ticket : Nat) :
@@ -76,30 +59,6 @@ theorem recordBudgetCharge_replay (charge : R → C → Option R)
       simpa [recordBudgetCharge,hc] using hcharge
     subst next
     simp [replayBudget,hledger,hprepare,hc]
-
-/-- On a ready parent, the same admission transition determines successful
-    child creation in the public concurrent replay. This lemma concerns
-    admission and handle allocation, not the law of the private initializer. -/
-theorem reserveBudgetStep_spawn (admit : R → I → Option R)
-    (s : ConcurrentReplayState I Q A R) (i : I) (next : R)
-    (h : reserveBudgetStep admit (some s.1) i = (none,some next)) :
-    concurrentReplayStep admit s (.inl i) (some (.inl s.2.length)) =
-      some (next,s.2 ++ [(i,[])]) := by
-  cases ha : admit s.1 i with
-  | none => simp [reserveBudgetStep,ha] at h
-  | some r =>
-    have hr : r = next := by simpa [reserveBudgetStep,ha] using h
-    subst next
-    simp [concurrentReplayStep,ha]
-
-/-- A rejected ready-parent reservation is a rejected protocol creation. -/
-theorem reserveBudgetStep_spawn_reject (admit : R → I → Option R)
-    (s : ConcurrentReplayState I Q A R) (i : I)
-    (h : reserveBudgetStep admit (some s.1) i = (some s.1,none)) :
-    concurrentReplayStep admit s (.inl i) none = some s := by
-  cases ha : admit s.1 i with
-  | none => simp [concurrentReplayStep,ha]
-  | some r => simp [reserveBudgetStep,ha] at h
 
 /-- A pure state-and-exception interpretation of the shared driver.
     The distinct wrapper prevents overlap with other monad instances. -/
@@ -160,7 +119,7 @@ private theorem reserveBudgetQueryWith_model (E : Type) (charge : R → C → Op
   unfold reserveBudgetQueryWith
   rw [BudgetModel.bind_run]
   simp only [BudgetModel.atomic]
-  cases h : (reserveBudgetStep charge current.ready g).2 <;>
+  cases h : current.ready.bind (charge · g) <;>
     simp only [reserveBudgetSlot,h] <;> rfl
 
 /-- The shared driver, interpreted with atomic state and exceptions,
@@ -205,10 +164,10 @@ theorem runReservedQuery_model_ready (admit : R → Q → Option R)
       | some next => (outcome.map some,⟨n+1,false,next⟩) := by
   rw [runReservedQuery_model]
   cases hc : admit r q with
-  | none => simp [reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,hc]
+  | none => rw [reserveBudgetSlot_reject admit n r q hc]
   | some next =>
-    cases outcome <;> simp [reserveBudgetSlot,commitBudgetSlot,BudgetSlot.ready,reserveBudgetStep,hc,
-      finishBudgetSlot,Except.map]
+    rw [reserveBudgetSlot_accept admit n r next q hc]
+    cases outcome <;> simp [finishBudgetSlot,Except.map]
 
 /-- Atomic histories use the actual executable slot transitions.
     Finalization may occur repeatedly or with a stale generation. -/
@@ -283,7 +242,7 @@ theorem ReservationTrace.commit (charge : R → C → Option R)
   by_cases hm : current.generation = snapshot.generation ∧ current.busy = false
   · right
     have hb := (ReservationTrace.epoch charge snapshot h).2 hm.1
-    simp [commitBudgetSlot,reserveBudgetSlot,BudgetSlot.ready,reserveBudgetStep,hm.1,hm.2,hb,hc]
+    simp [commitBudgetSlot,reserveBudgetSlot,BudgetSlot.ready,hm.1,hm.2,hb,hc]
   · left
     simp [commitBudgetSlot,hm]
 
@@ -330,7 +289,7 @@ theorem concurrentReplay_reservationTrace (admit : R → I → Option R)
   intro r ids i next htrace hadmit
   have hbusy : ReservationTrace (fun s i => recordBudgetCharge admit s (i,i))
       (BudgetSlot.initial (initial,[])) ⟨ids.length+1,true,(next,i::ids.reverse)⟩ := by
-    simpa [reserveBudgetSlot,commitBudgetSlot,BudgetSlot.ready,reserveBudgetStep,recordBudgetCharge,hadmit] using
+    simpa [reserveBudgetSlot,commitBudgetSlot,BudgetSlot.ready,recordBudgetCharge,hadmit] using
       (ReservationTrace.reserve htrace i)
   simpa [finishBudgetSlot,List.reverse_append] using
     (ReservationTrace.finish hbusy (ids.length+1))
@@ -369,23 +328,23 @@ def concurrentSamplerStep (child : I → Protocol X Q A)
 /-- Encode a completed logical budget step as the native driver's
     state-and-exception outcome. An error is not an unadmitted request. -/
 def budgetDriverOutcome (a : R × Option (Except E A)) :
-    Except E (Option A) × Option R :=
+    Except E (Option A) × R :=
   match a.2 with
-  | none => (.ok none,some a.1)
-  | some result => (result.map some,some a.1)
+  | none => (.ok none,a.1)
+  | some result => (result.map some,a.1)
 
 /-- The reference interpretation of the actual driver with a private
     sampler. Rejection makes no private draw. -/
 def budgetDriverSampler (reply : X → Q → Compact.Sampler (Except E A))
     (admit : R → Q → Option R) (x : X) (r : R) (q : Q) :
-    Compact.Sampler (Except E (Option A) × Option R) :=
+    Compact.Sampler (Except E (Option A) × R) :=
   match admit r q with
-  | none => Compact.Sampler.pure (.ok none,some r)
+  | none => Compact.Sampler.pure (.ok none,r)
   | some _ => (reply x q).map fun result =>
       let out := (runReservedQuery (T := BudgetModel E R)
         (reserveBudgetQueryWith BudgetModel.atomic admit q) id
         (fun _ => ⟨fun slot => (result,slot)⟩)).run (BudgetSlot.initial r)
-      (out.1,out.2.ready)
+      (out.1,out.2.budget)
 
 /-- The driver reference interpretation has exactly the logical budget
     step law, including exceptions, after deterministic outcome encoding.
@@ -408,7 +367,6 @@ theorem budgetDriverSampler_law (reply : X → Q → Compact.Sampler (Except E A
     funext result
     simp only [Function.comp_def,budgetDriverOutcome,BudgetSlot.initial]
     rw [runReservedQuery_model_ready,h]
-    rfl
 
 /-- Logical handle operations have the concurrent protocol law whenever
     the private child initializers and transitions have their stated laws. -/

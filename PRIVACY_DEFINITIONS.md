@@ -45,7 +45,7 @@ definitions. In particular, review these connections to the actual runtime:
 | Runtime responsibility | Implementation |
 | --- | --- |
 | Space and optional reporting radius; shared queryable identity and private state | [`PackedOdometer`, `PackedQueryable`](OpenDP/Dynamic/Core.lean) |
-| Atomic admission, charging before release, finalization even on release failure | [`reserveBudgetStep`, `recordBudgetCharge`](OpenDP/Accounting/Budget.lean), [`reserveBudgetQueryWith`, `runReservedQuery`](OpenDP/Queryable.lean) |
+| Atomic admission, charging before release, finalization even on release failure | [`recordBudgetCharge`](OpenDP/Accounting/Budget.lean), [`commitBudgetSlot`, `finishBudgetSlot`, `reserveBudgetQueryWith`, `runReservedQuery`](OpenDP/Queryable.lean) |
 | Construction of the private state, reservation and reporting closures | [`PackedOdometer.spawn`](OpenDP/Dynamic/Core.lean) |
 | Realized report from the public ledger, including missing or failed maps | [`reportBudgetLedger`, `realizedCosts`](OpenDP/Accounting/Budget.lean) |
 | Radius checks and construction of a capped filter | [`PackedOdometer.filterDistance`, `packOdometerFilter`](OpenDP/Dynamic/Core.lean) |

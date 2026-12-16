@@ -27,14 +27,6 @@ def pureDPCharge (r : Rat) (cost : Option Rat) : Option Rat :=
   | some e => if 0 ≤ e ∧ e ≤ r then some (r-e) else none
   | none => none
 
-/-- Atomic admission transition. The first component is the mutex slot;
-    the second is the charged state owned by the reservation finalizer. -/
-def reserveBudgetStep (charge : R → C → Option R)
-    (current : Option R) (g : C) : Option R × Option R :=
-  match current.bind (fun r => charge r g) with
-  | none => (current,none)
-  | some next => (none,some next)
-
 /-- Shared fixed-slot protocol, parameterized only by a public admission test. -/
 def fixedSlotCharge (admit : R → Q → Bool) (slots : List R) (q : Q) : Option (List R) :=
   match slots with

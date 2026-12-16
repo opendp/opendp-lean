@@ -34,7 +34,7 @@ def commitBudgetSlot (s : BudgetSlot R) (generation : Nat) (next : R) :
 /-- The logical atomic admission transition. -/
 def reserveBudgetSlot (charge : R → C → Option R) (s : BudgetSlot R) (g : C) :
     BudgetSlot R × Option Nat :=
-  match (reserveBudgetStep charge s.ready g).2 with
+  match s.ready.bind (charge · g) with
   | none => (s,none)
   | some next => commitBudgetSlot s s.generation next
 
@@ -54,7 +54,7 @@ def reserveBudgetQueryWith [Monad T]
   let snapshot ← atomic (fun slot => (slot,slot))
   -- Public cost extraction can invoke a host callback. Evaluate it
   -- before taking the mutex again, then reject an outdated snapshot.
-  match (reserveBudgetStep charge snapshot.ready g).2 with
+  match snapshot.ready.bind (charge · g) with
   | none => return none
   | some next =>
     let authorized ← atomic (fun slot => commitBudgetSlot slot snapshot.generation next)

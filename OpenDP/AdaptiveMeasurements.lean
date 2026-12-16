@@ -18,7 +18,7 @@ set_option warningAsError true
 def budgetSamplerStep (reply : X → Q → Sampler A)
     (admit : R → Q → Option R) (x : X) (r : R) (q : Q) :
     Sampler (R × Option A) :=
-  match (reserveBudgetStep admit (some r) q).2 with
+  match admit r q with
   | some next => Sampler.map (fun a => (next,some a)) (reply x q)
   | none => Sampler.pure (r,none)
 
@@ -34,9 +34,9 @@ theorem budgetSamplerStep_law (reply : X → Q → Sampler A)
     by_cases h : b = a <;> simp [Law.dirac,h]
   cases he : admit r q with
   | none =>
-    simpa [budgetSamplerStep,reserveBudgetStep,budgetProtocol,he] using hpure (r,none)
+    simpa [budgetSamplerStep,budgetProtocol,he] using hpure (r,none)
   | some next =>
-    simpa [budgetSamplerStep,reserveBudgetStep,budgetProtocol,he] using
+    simpa [budgetSamplerStep,budgetProtocol,he] using
       (Sampler.map_law_push (reply x q) (fun a => (next,some a)))
 
 /-- The shared admission step induces the protocol's entire finite

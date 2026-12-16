@@ -86,7 +86,7 @@ theorem reserveBudgetQuery_apply (state : Std.Mutex (BudgetSlot R))
     reserveBudgetQuery state charge g w =
       (match mutexTransition state (fun slot => (slot,slot)) w with
         | .mk snapshot v =>
-          match (reserveBudgetStep charge snapshot.ready g).2 with
+          match snapshot.ready.bind (charge · g) with
           | none => .mk none v
           | some next =>
             match mutexTransition state (fun slot => commitBudgetSlot slot snapshot.generation next) v with
@@ -97,7 +97,7 @@ theorem reserveBudgetQuery_apply (state : Std.Mutex (BudgetSlot R))
   cases hs : mutexTransition state (fun slot => (slot,slot)) w with
   | mk snapshot v =>
     simp only [hs]
-    cases hn : (reserveBudgetStep charge snapshot.ready g).2 with
+    cases hn : snapshot.ready.bind (charge · g) with
     | none => rfl
     | some next =>
       change ((mutexTransition state (fun slot => commitBudgetSlot slot snapshot.generation next)) >>=
