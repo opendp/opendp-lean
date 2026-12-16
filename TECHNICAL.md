@@ -533,7 +533,10 @@ live together after finalization. With a point-mass child initializer,
 state-and-index kernel at that boundary. For a live route,
 `LiveRegistry.routed_protocol_step` lifts a proved child submission kernel
 to the dispatcher's list update while framing other cells and any
-ancestors. A ghost drop clears a binding without renumbering other
+ancestors. `RegistryModes` instantiates that child-kernel premise with
+both actual serial filter and fixed-budget submissions, over a shared
+checked request catalogue at the same input space and radius. A ghost drop
+clears a binding without renumbering other
 members or changing their logical states; it does not verify physical
 freeing, stale-pointer behavior, or an adaptive transcript containing
 these drops and starts.
