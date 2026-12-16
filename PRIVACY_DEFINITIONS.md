@@ -84,8 +84,10 @@ before its outcome is known; retaining a charge does not certify the privacy
 of timing, resource failures or arbitrary callback outcomes. The serial
 transcript theorem covers checked, certified one-shot requests to a
 fixed-budget or odometer-backed handle with no overlapping submissions
-through any alias. Closure under logical interleaving does not establish
-that a live nested native registry implements that interleaving. See the
+through any alias. [`FilterRosterRuntime.view_eq`](OpenDP/Dynamic/FilterRoster.lean)
+also covers interleaved submissions across an already-live roster, under
+its explicit cell and entropy contracts. It does not cover dynamic
+registration and freeing within a native transcript. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 
 This is the mathematical review surface, not an exhaustive executable

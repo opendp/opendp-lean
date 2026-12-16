@@ -396,10 +396,16 @@ the accountant's single good protocol for all analysts and horizons.
 observation: it updates the addressed cell and leaves all others fixed
 under an explicit untouched-cell frame. `report_after_prefix` proves the
 actual ledger snapshot at a reachable serial boundary returns the replayed
-public report, and frames other cells. These are local obligations for the
-logical dispatcher. A theorem covering a full native history of dynamic
-registration, calls, and reports across the live registry remains separate;
-none of these results certifies the scheduler or its visible behavior.
+public report, and frames other cells. `FilterRosterRuntime.view_eq` lifts
+routed one-shot submissions across an already-live roster of filters to
+finite adaptive views. Its conditional experiments are indexed by the
+whole prior physical request and answer history, including calls to
+siblings. A certified transcript guarantee for the selected-member
+budget protocol transfers to those views. This result does not infer a
+fixed cap from an uncertified admission rule. A theorem covering dynamic
+registration, freeing, and reports in the same native transcript remains
+separate; none of these results certifies the scheduler or its visible
+behavior.
 
 Native budget queryables share accounting state across copies, reserve
 the charge before release, and do not refund it on execution failure.
