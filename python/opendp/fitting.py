@@ -4,7 +4,7 @@ import math
 import sys
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from inspect import signature
 from numbers import Real
@@ -135,6 +135,23 @@ class ReleasedMoments:
         release = self._value()
         specs = _model_args(_specifications(models))
         return _states(_decode(_Value(_call("fit_released_moments", release._h, specs._h))))
+
+
+def _restore_response_units(state, offsets):
+    if not offsets:
+        return state
+
+    def shift(intercept, offset):
+        restored = intercept + offset
+        if not math.isfinite(restored):
+            raise OpenDPException("MomentFit", "Restoring the response intercept overflowed")
+        return restored
+
+    if isinstance(state, RidgeState):
+        offset, = offsets
+        return replace(state, intercept_=shift(state.intercept_, offset))
+    intercepts = tuple(shift(a, c) for a, c in zip(state.intercept_, offsets, strict=True))
+    return replace(state, intercept_=intercepts)
 
 
 def _completed(value):
@@ -307,7 +324,7 @@ class MeasurementMixin:
         if not isinstance(input_domain, MomentDatasetDomain):
             raise TypeError("Estimator fitting requires a bounded moment row domain")
         distance = input_distance(input_domain, input_metric, d_in)
-        domain, preprocessing = self._bounded_space(input_domain, input_metric)
+        domain, preprocessing, offsets = self._bounded_space(input_domain, input_metric)
         plan = self._fit_plan(domain, input_metric)
 
         def make(scale):
@@ -317,7 +334,8 @@ class MeasurementMixin:
             return measurement
 
         measurement = calibrate(make, distance, budget)
-        return record_budget_certificate(measurement, budget).postprocess(lambda states: states[0])
+        return record_budget_certificate(measurement, budget).postprocess(
+            lambda states: _restore_response_units(states[0], offsets))
 
     def fit(self, X, y=None, *, privacy_unit, privacy_loss, domain=None):
         """Check the allowance, fit once and install the complete state on success."""
@@ -356,8 +374,23 @@ class TransformationMixin:
         return Transformation(_call("make_estimator_inference", space._h, mode._h, state._h, terms._h))
 
 
+def _centered_interval(lo, hi, radius, positive):
+    lo, hi, radius = map(Fraction, (lo, hi, radius))
+
+    def clip(q):
+        return max(lo, min(hi, q))
+
+    a, b = clip(0 if positive else -radius), clip(radius)
+    offset = float((a + b) / 2)
+    # Budget the rounded endpoint images around the *stored* offset, not
+    # around the exact midpoint. Lean checks both endpoints independently.
+    lower, upper = (float(q - Fraction(offset)) for q in (a, b))
+    return offset, max(abs(lower), abs(upper)), lower >= 0.
+
+
 class _ArrayEstimator(MeasurementMixin, TransformationMixin):
     _requires_y = False
+    _center_response = False
     y_bounds = None
 
     def _boxes(self):
@@ -407,7 +440,8 @@ class _ArrayEstimator(MeasurementMixin, TransformationMixin):
             raise ValueError("Feature width and domain disagree")
         if boxes and len(boxes) != len(fields)-1:
             raise ValueError("Response bounds and domain disagree")
-        specs = [_encode(_Code.NAT, 0) for _ in fields]
+        specs = [None] * len(fields)
+        offsets = []
         width, radius, positive = fields[0]
         if clip is not None and clip < radius:
             fields[0] = width, clip, positive
@@ -416,16 +450,21 @@ class _ArrayEstimator(MeasurementMixin, TransformationMixin):
             width, radius, positive = fields[i]
             if width != 1:
                 raise ValueError("Response bounds require scalar response fields")
-            if lo <= (0 if positive else -radius) and hi >= radius:
-                continue
-            fields[i] = 1, max(abs(lo), abs(hi)), lo >= 0
-            specs[i] = _pair(_encode(_Code.FLOAT, lo), _encode(_Code.FLOAT, hi))
+            if self._center_response:
+                offset, extent, nonnegative = _centered_interval(lo, hi, radius, positive)
+                fields[i] = 1, extent, nonnegative
+                offsets.append(offset)
+                specs[i] = _moment_list(_encode(_Code.FLOAT, q) for q in (lo, hi, offset))
+            elif not (lo <= (0 if positive else -radius) and hi >= radius):
+                fields[i] = 1, max(abs(lo), abs(hi)), lo >= 0
+                specs[i] = _pair(_encode(_Code.FLOAT, lo), _encode(_Code.FLOAT, hi))
+        if all(spec is None for spec in specs):
+            return domain, None, ()
         bounded = MomentDatasetDomain(tuple(fields), domain.max_rows, domain.fixed)
-        if bounded == domain:
-            return domain, None
         source, target = _space(domain, metric), _space(bounded, metric)
-        clips = _moment_list(specs)
-        return bounded, Transformation(_call("make_estimator_clip", source._h, target._h, clips._h))
+        clips = _moment_list(_encode(_Code.NAT, 0) if spec is None else spec for spec in specs)
+        preprocessing = Transformation(_call("make_estimator_clip", source._h, target._h, clips._h))
+        return bounded, preprocessing, tuple(offsets)
 
     def _records(self, X, y, domain):
         if y is not None:
@@ -478,8 +517,14 @@ class StandardScaler(_ArrayEstimator):
 
 
 class Ridge(_ArrayEstimator):
-    """Private ridge with positive penalty and predictions in original units."""
+    """Private ridge with a positive penalty and an unpenalized intercept.
+
+    A public y_bounds interval clips and recenters the scalar response
+    before calibration. The fitted intercept and predictions are in the
+    original response units.
+    """
     _requires_y = True
+    _center_response = True
 
     def __init__(self, alpha=1., *, standardized=False, clip_norm=None, y_bounds=None,
                  max_rows=None, n_features=None):
@@ -489,6 +534,12 @@ class Ridge(_ArrayEstimator):
         self.y_bounds = y_bounds
         self.max_rows = max_rows
         self.n_features = n_features
+
+    def _boxes(self):
+        boxes = super()._boxes()
+        if len(boxes) > 1:
+            raise ValueError("Ridge requires a single response interval")
+        return boxes
 
     def _specification(self):
         return 1, float(self.alpha), bool(self.standardized)
@@ -847,7 +898,7 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
                               max_rows=self.max_rows, fixed=False)
 
     def _bounded_space(self, domain, metric):
-        return domain, None
+        return domain, None, ()
 
     def _fit_plan(self, domain, metric):
         return compile_fit(domain, metric, models=[self])
@@ -878,8 +929,10 @@ class LinearRegression(_LinearPrediction, _ArrayEstimator):
     """Private least squares for matrix predictors and aligned responses.
 
     Public clip_norm and y_bounds activate native L2 and interval clipping.
-    Declare max_rows for a variable-size domain and n_features if the matrix
-    has no public shape attribute.
+    With fit_intercept=True, each bounded response is also recentered at a
+    public midpoint for calibration. The fitted state is in original units;
+    predictions are not clipped. Declare max_rows for a variable-size domain
+    and n_features if the matrix has no public shape attribute.
     """
     _requires_y = True
 
@@ -889,6 +942,10 @@ class LinearRegression(_LinearPrediction, _ArrayEstimator):
         self.max_rows = max_rows
         self.n_features = n_features
         self.fit_intercept = fit_intercept
+
+    @property
+    def _center_response(self):
+        return self.fit_intercept
 
     def _fit_plan(self, domain, metric):
         if len(domain.fields) < 2 or any(w != 1 for w, _, _ in domain.fields[1:]):

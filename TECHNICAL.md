@@ -318,9 +318,28 @@ matrices without a public shape attribute. The native row transformation
 clips feature vectors to the L2 ball and responses to their intervals.
 It preserves alignment and has an identity stability map under symmetric
 edits. The raw matrix domain requires finite numeric values and a bounded
-row count. The calibrated measurement includes the full moment stability
-and finite-precision map. Its final allowance check precedes the single
-invocation on records.
+row count.
+
+With a free intercept (`LinearRegression` or `Ridge`, including standardized
+ridge), explicit `y_bounds` also recenter each clipped response at a public
+midpoint. For a tighter input domain, clip both endpoints of its scalar range
+to `y_bounds` before finding the midpoint. The midpoint is rounded once to
+binary64. Lean rounds each exact clipped difference to nearest-even and
+checks the target radius and sign against the rounded endpoint images around
+that stored midpoint. For example, `[0, 100]` becomes `[-50, 50]`, and a raw
+response of `120` contributes `50`.
+
+Calibration uses the full encoded joint workload in those centered units,
+including unchanged coordinates and the finite-precision allowance. The
+final allowance check precedes the single private invocation. After solving
+(and restoring predictor units in standardized ridge), postprocessing adds
+each midpoint to its fitted intercept with one binary64 addition, rejecting
+non-finite results. This is the response shift for an unpenalized intercept;
+slopes do not need a correction. The returned state and both prediction paths
+are in original units. Predictions are not clipped.
+Without an intercept or without explicit response intervals there is no shift.
+Formula bounds remain field radii, and reusable moment plans and releases
+stay in their declared coordinates.
 
 ```python
 import pandas as pd

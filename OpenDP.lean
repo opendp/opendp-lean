@@ -506,9 +506,11 @@ def ffiMakeEstimatorClip (input output : PackedSpace) (spec : Value) : Option Pa
     | some 0 => some EstimatorClip.keep
     | some 1 => some EstimatorClip.l2
     | _ => do
-      let lo ← decodeFloat (← (← v.first).as .float)
-      let hi ← decodeFloat (← (← v.second).as .float)
-      return .interval lo hi
+      let scalar (value : Value) := value.as .float >>= decodeFloat
+      if let some lo := v.first >>= scalar then
+        return .interval lo (← scalar (← v.second))
+      let [lo, hi, offset] ← fitTuple? v | none
+      return .centered (← scalar lo) (← scalar hi) (← scalar offset)
   let t ← makeEstimatorClip? source target.vector.elementDomain clips.toArray
   return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t
 

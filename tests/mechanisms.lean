@@ -6,6 +6,7 @@ import OpenDP.Measurements.Laplace
 import OpenDP.Measurements.Gaussian
 import OpenDP.Measurements.Vector
 import OpenDP.Measurements.Staircase
+import OpenDP.Measurements.EstimatorRows
 import OpenDP.Accounting
 import OpenDP.AdaptiveRenyi
 import OpenDP.Queryable
@@ -1486,6 +1487,17 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
     if n == 3 then
       unless expected == 1 && xs.foldl (· + ·) 0 == 0 do
         throw (IO.userError "signed fixture must distinguish the two schedules")
+
+-- The public clip validator checks the centered interval, including its
+-- rounded radius and sign, before a row transformation can be constructed.
+#eval show IO Unit from do
+  let source := momentDatasetDomain (⟨#[⟨1, 100, false⟩]⟩ : MomentFieldDomain) 2 true
+  let build (radius : Rat) (positive : Bool) (spec : EstimatorClip) :=
+    (makeEstimatorClip? source ⟨#[⟨1, radius, positive⟩]⟩ #[spec]).isSome
+  let centered := EstimatorClip.centered 0 100 50
+  unless build 50 false centered && !build 49 false centered && !build 50 true centered &&
+      !build 50 false (.centered 100 0 50) do
+    throw (IO.userError "centered response bounds were not validated")
 
 -- Each singleton contributes its row Gram to pooled between scatter.
 -- The pairwise tree preserves the two small off-diagonal contributions.

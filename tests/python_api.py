@@ -2124,6 +2124,8 @@ test_linear_models()
 
 def test_estimator_api():
     from dataclasses import replace
+    from unittest.mock import patch
+    from opendp._privacy import calibrate
     from opendp.fitting import compile_fit
 
     def rejected(fn, error=(ValueError, TypeError, dp.OpenDPException)):
@@ -2153,16 +2155,39 @@ def test_estimator_api():
     model = dp.LinearRegression(clip_norm=5., y_bounds=(0., 100.), max_rows=10_000,
                                 **({} if "np" in globals() else {"n_features": 2}))
     raw_domain = model._default_domain(matrix)
-    domain, clipping = model._bounded_space(raw_domain, unit[0])
+    domain, clipping, offsets = model._bounded_space(raw_domain, unit[0])
     assert not raw_domain.fixed and raw_domain.max_rows == 10_000
-    assert clipping.map(1) == 1
-    clipped = clipping([[[*x], [response]] for x, response in zip(X, y, strict=True)])
-    assert clipped[:3] == [[[3., 4.], [2.]], [[3., 4.], [100.]], [[0., -1.], [0.]]]
+    assert domain.fields == ((2, 5., False), (1, 50., False)) and offsets == (50.,)
+    assert clipping.map(1) == 1 and clipping.map(2) == 2
+    clipped = clipping(model._records(X, y, raw_domain))
+    assert clipped == [[[3., 4.], [-48.]], [[3., 4.], [50.]], [[0., -1.], [-50.]], [[1., 0.], [-10.]]]
     assert domain.member(clipped)
     extreme = clipping([[[sys.float_info.max]*2, [sys.float_info.max]]])[0]
-    assert math.isclose(math.hypot(*extreme[0]), 5.) and extreme[1] == [100.]
+    assert math.isclose(math.hypot(*extreme[0]), 5.) and extreme[1] == [50.]
     calibrated = model.make_measurement(raw_domain, unit[0], loss[0], 1, loss[1])
     assert calibrated.check(1, loss[1]) and calibrated.input_domain == raw_domain
+
+    # Compare the same intercept workload, changing only the response coordinates.
+    unshifted = model.__sklearn_clone__().set_params(fit_intercept=False)
+    old_domain, old_clip, old_offsets = unshifted._bounded_space(raw_domain, unit[0])
+    assert old_domain.fields[-1] == (1, 100., True) and not old_offsets
+
+    def utility(estimator, target, preprocess):
+        plan = estimator._fit_plan(target, unit[0])
+        candidates = {}
+
+        def make(scale):
+            measurement = preprocess >> plan.make_measurement(scale=scale)
+            candidates[measurement] = scale
+            return measurement
+
+        passing = calibrate(make, 1, zloss[1])
+        assert passing.check(1, zloss[1])
+        return (preprocess >> plan.transformation).map(1), candidates[passing]
+
+    old_map, old_scale = utility(model, old_domain, old_clip)
+    new_map, new_scale = utility(model, domain, clipping)
+    assert 0 < new_map < old_map and 0 < new_scale < old_scale
     assert model.fit(matrix, y, privacy_unit=unit, privacy_loss=loss) is model
     assert len(model.coef_) == 2 and len(model.predict(X[:2])) == 2
     previous = model.state_
@@ -2173,6 +2198,81 @@ def test_estimator_api():
                                privacy_loss=dp.loss_of(rho=0.)))
     assert model.state_ is previous
     rejected(lambda: model.fit_predict(matrix, y, privacy_unit=unit, privacy_loss=loss), NotImplementedError)
+
+    # Exercise the real release finish on public fixtures, using the existing
+    # scale-zero measurement constructor without claiming a privacy allowance.
+    def public_measurement(estimator, source):
+        with patch("opendp.fitting.calibrate", lambda make, *_: make(0.)):
+            return estimator.make_measurement(source, unit[0], zloss[0], 1, zloss[1])
+
+    features, response = [[-1.], [0.], [1.]], [40., 50., 60.]
+    design = dict(n_features=1, clip_norm=5., max_rows=3, y_bounds=(0., 100.))
+    ols = dp.LinearRegression(**design)
+    source = ols._default_domain(features)
+    rows_ols = list(ols._records(features, response, source))
+    frozen_ols = public_measurement(ols, source)
+    translated = dp.LinearRegression(**(design | {"y_bounds": (32., 132.)}))
+    translated_rows = list(translated._records(features, [v+32. for v in response], source))
+    target, center, _ = ols._bounded_space(source, unit[0])
+    translated_target, translated_center, _ = translated._bounded_space(source, unit[0])
+    assert target == translated_target and center(rows_ols) == translated_center(translated_rows)
+    assert utility(ols, target, center) == utility(translated, translated_target, translated_center)
+    ols.set_params(y_bounds=(-100., 0.), fit_intercept=False)
+    state = frozen_ols(rows_ols)
+    assert state.coef_ == ((10.,),) and state.intercept_ == (50.,)
+    translated_state = public_measurement(translated, source)(translated_rows)
+    assert translated_state.coef_ == state.coef_
+    assert translated_state.predict([[[2.]]]) == [state.predict([[[2.]]])[0] + 32.]
+
+    multiple = dp.LinearRegression(**(design | {"y_bounds": [(0., 100.), (-40., 0.)]}))
+    multiple_source = multiple._default_domain(features)
+    rejected(lambda: dp.Ridge(y_bounds=multiple.y_bounds).fit(
+        Unreadable(), domain=multiple_source, privacy_unit=unit, privacy_loss=zloss))
+    multiple_rows = list(multiple._records(features, zip(response, [-26., -20., -14.]), multiple_source))
+    multi_state = public_measurement(multiple, multiple_source)(multiple_rows)
+    assert multi_state.intercept_ == (50., -20.) and multi_state.coef_ == ((10.,), (6.,))
+    assert [c["(Intercept)"] for c in multi_state.named_coefficients.values()] == [50., -20.]
+    assert multi_state.predict([[[6.]]]) == [[110., 16.]]  # predictions are not clipped
+    multiple._ingest_release(multi_state)
+    inference_domain = dp.moments_domain([(1, 6.), (1, 100.), (1, 40.)], max_rows=3, fixed=False)
+    rowwise = multiple._rowwise_transformation(inference_domain, unit[0], "predict")
+    assert rowwise([[[6.], [50.], [-20.]]])[0][-1] == [110., 16.]
+
+    shifted_features = [[x+2.] for (x,) in features]
+    for standardized, expected_coef, expected_intercept, predictors in (
+            (False, 20/3, 50., features), (True, 7.5, 35., shifted_features)):
+        ridge = dp.Ridge(1., standardized=standardized, **design)
+        ridge_state = public_measurement(ridge, source)(ridge._records(predictors, response, source))
+        assert math.isclose(ridge_state.coef_[0], expected_coef)
+        assert math.isclose(ridge_state.intercept_, expected_intercept)
+    through_origin = dp.LinearRegression(fit_intercept=False, **design)
+    origin_state = public_measurement(through_origin, source)(
+        through_origin._records(shifted_features, response, source))
+    assert origin_state.intercept_ == (0.,) and math.isclose(origin_state.coef_[0][0], 160/7)
+    constant = dp.LinearRegression(**(design | {"y_bounds": (3., 3.)}))
+    constant_state = public_measurement(constant, source)(rows_ols)
+    assert constant_state.intercept_ == (3.,) and constant_state.coef_ == ((0.,),)
+
+    # Use endpoints of the clipped public range, not the declared box or observed rows.
+    wide = math.ldexp(1., 1021)
+    for source_field, box, y0, offset, extent, image in (
+            ((1, 10., True), (0., 100.), 8., 5., 5., 3.),
+            ((1, 5., False), (7., 8.), 4., 7., 0., 0.),
+            ((1, 5., False), (-8., -7.), -4., -7., 0., 0.),
+            ((1, 5., False), (3., 3.), 2., 3., 0., 0.),
+            ((1, 2., False), (1., math.nextafter(1., 2.)), 2., 1., math.ulp(1.), math.ulp(1.)),
+            ((1, sys.float_info.max, False), (4*wide, 6*wide), 6*wide, 5*wide, wide, wide)):
+        explicit = dp.moments_domain([(1, 5.), source_field], max_rows=1)
+        test = dp.LinearRegression(y_bounds=box)
+        target, transform, offsets = test._bounded_space(explicit, unit[0])
+        assert target.fixed and target.max_rows == 1 and offsets == (offset,)
+        assert target.fields[-1][1] == extent and transform.map(2) == 2
+        assert transform([[[2.], [y0]]]) == [[[2.], [image]]]
+    # A plain clipping operation may change data without changing the descriptors.
+    explicit = dp.moments_domain([(1, 5.), (1, 5.)], max_rows=1)
+    no_shift = dp.LinearRegression(fit_intercept=False, y_bounds=(-2., 5.))
+    target, transform, offsets = no_shift._bounded_space(explicit, unit[0])
+    assert target == explicit and not offsets and transform([[[2.], [-5.]]]) == [[[2.], [-2.]]]
 
     try:
         import pandas as pd
@@ -2212,12 +2312,13 @@ def test_estimator_api():
     pack = dp.t.make_calendar_pack(calendar, unit[0])
     assert pack.map(1) == 2 and pack.output_domain.fixed
     context = dp.Context.compositor(calendar_rows, unit, loss, domain=calendar, split_evenly_over=3)
-    prototype = dp.LinearRegression()
+    prototype = dp.LinearRegression(y_bounds=(0., 100.))
     query = (context.query() >> pack).sklearn(prototype)
-    prototype.fit_intercept = False
+    prototype.set_params(fit_intercept=False, y_bounds=None)
     first, second = query.release(), query.release()
     assert first is not second and first.state_ is not second.state_
     assert not prototype.__sklearn_is_fitted__() and first.fit_intercept and second.fit_intercept
+    assert first.y_bounds == second.y_bounds == (0., 100.)
 
     inference = (context.query() >> pack).sklearn(first, method="predict")
     rejected(inference.release)

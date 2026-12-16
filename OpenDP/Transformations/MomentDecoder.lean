@@ -18,11 +18,10 @@ set_option warningAsError true
 def momentDecodeRat (q : Rat) : Float :=
   Numerics.toFloat (Model.ofRat FloatFormat.binary64 q)
 
-/-- The rounding certificate depends on the actual decoded magnitude, not
-    the pre-noise transformation bounds. It also covers subnormal results. -/
-theorem momentDecodeRat_error (q : Rat) (hq : |q| ≤ momentMaxFinite) :
+/-- In range, the executable decoder implements nearest-even rounding. -/
+theorem momentDecodeRat_roundAt (q : Rat) (hq : |q| ≤ momentMaxFinite) :
     ∃ r : Rat, decodeFloat (momentDecodeRat q) = some r ∧
-      |r-q| ≤ momentRoundoff*|q|+momentUnderflow := by
+      (r : ℝ) = Model.roundAt FloatFormat.binary64 (q : ℝ) := by
   let m := Model.ofRat FloatFormat.binary64 q
   have hrange : |(q : ℝ)| ≤ (Model.posMaxFinite FloatFormat.binary64).toReal := by
     rw [← momentMaxFinite_real]
@@ -34,13 +33,19 @@ theorem momentDecodeRat_error (q : Rat) (hq : |q| ≤ momentMaxFinite) :
     rw [he]
     exact hm
   obtain ⟨r,hr,hreal⟩ := nativeFloat_decode_of_finite _ hfinite
-  refine ⟨r,hr,?_⟩
   rw [he] at hreal
-  have h := (Model.mixedError_toReal_of_eq_roundAt
-    (Model.toReal_ofRat_eq_roundAt q (by decide) hm)).bound
-  rw [hreal,← Model.unitRoundoffIn_nearest,← Model.underflowErrorIn_nearest,
-    ← momentRoundoff_real,← momentUnderflow_real] at h
-  exact_mod_cast h
+  exact ⟨r, hr, hreal.symm.trans (Model.toReal_ofRat_eq_roundAt q (by decide) hm)⟩
+
+/-- The rounding certificate depends on the actual decoded magnitude, not
+    the pre-noise transformation bounds. It also covers subnormal results. -/
+theorem momentDecodeRat_error (q : Rat) (hq : |q| ≤ momentMaxFinite) :
+    ∃ r : Rat, decodeFloat (momentDecodeRat q) = some r ∧
+      |r-q| ≤ momentRoundoff*|q|+momentUnderflow := by
+  obtain ⟨r,hr,hround⟩ := momentDecodeRat_roundAt q hq
+  have h := (Model.mixedError_roundAt FloatFormat.binary64 (q : ℝ)).bound
+  rw [← hround, ← Model.unitRoundoffIn_nearest, ← Model.underflowErrorIn_nearest,
+    ← momentRoundoff_real, ← momentUnderflow_real] at h
+  exact ⟨r,hr,by exact_mod_cast h⟩
 
 /-- Exact evaluation of a sparse row on decoded finite release coordinates.
     There is no floating-point accumulation or coefficient rounding. -/
