@@ -50,15 +50,15 @@ noncomputable def FixedBudgetRuntime.step {o : PackedOdometer} {d : Metric.Dista
   (submissionStepLaw (run.mutex x) ((run.handle x).submit q.packed) (run.before x s q)).push
     (fun (slot,a) => ((slot.generation,slot.budget),a))
 
-/-- At an idle call boundary, the fixed allocation is consumed exactly
-    once if authorized. The external frame premise is on the busy slot,
-    not on whether the release succeeds or what it returns. -/
-theorem FixedBudgetRuntime.step_eq {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+/-- The actual joint call kernel includes the finalized idle slot, before
+    projecting away raw mutex fields. Denial leaves that slot unchanged. -/
+theorem FixedBudgetRuntime.submission_step_eq {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
     {charge : R → PrivacyGuarantee → Option R} (run : FixedBudgetRuntime o d charge)
     (x : ValidInput o.input.domain) (s : Nat × R) (q : SerialRequest o (· d)) :
-    run.step x s q = match charge s.2 q.cost with
-      | none => Law.dirac (s,none)
-      | some next => Law.push (q.sampler x).law (fun a => ((s.1+1,next),some a)) := by
+    submissionStepLaw (run.mutex x) ((run.handle x).submit q.packed) (run.before x s q) =
+      match charge s.2 q.cost with
+      | none => Law.dirac (⟨s.1,false,s.2⟩,none)
+      | some next => Law.push (q.sampler x).law (fun a => (⟨s.1+1,false,next⟩,some a)) := by
   let slot : BudgetSlot R := ⟨s.1,false,s.2⟩
   let rt := run.mutex x
   let m : o.input.kind.Meas Value := q.key ▸ q.packed.value
@@ -79,7 +79,7 @@ theorem FixedBudgetRuntime.step_eq {o : PackedOdometer} {d : Metric.Distance o.i
       | some finish =>
         simp only [hr]
         cases runRelease (m.eval x.val) u <;> rfl
-  change Law.push (submissionStepLaw rt call (run.before x s q)) _ = _
+  change submissionStepLaw rt call (run.before x s q) = _
   cases hcharge : charge s.2 q.cost with
   | none =>
     have denied : ∀ᵐ ω ∂Entropy.iid, ∃ u,
@@ -89,7 +89,7 @@ theorem FixedBudgetRuntime.step_eq {o : PackedOdometer} {d : Metric.Distance o.i
       change charge slot.budget q.cost = none at hcharge
       rw [hcharge] at hr
       exact ⟨u,by rw [equation,hr.1],hr.2⟩
-    rw [submissionStepLaw_denied _ _ _ _ denied,Law.dirac_push]
+    exact submissionStepLaw_denied _ _ _ _ denied
   | some next =>
     obtain ⟨_,law⟩ := submissionStepLaw_released rt (run.handle x) q.packed (run.before x s q)
       ⟨s.1+1,false,next⟩ (m.eval x.val) (q.sampler x) (q.normalized x) (q.refines.eval x.val)
@@ -107,8 +107,21 @@ theorem FixedBudgetRuntime.step_eq {o : PackedOdometer} {d : Metric.Distance o.i
         change call (run.before x s q ω) = _
         rw [equation,reserve]
         exact congrArg (fun out => submissionResult (runRelease (m.eval x.val) v) out.state) hfinish)
-    change submissionStepLaw rt call _ = _ at law
-    rw [law,Law.push_comp]
+    exact law
+
+/-- At an idle boundary the fixed allocation is consumed exactly once
+    if authorized. Both projected outcomes follow from the raw joint law. -/
+theorem FixedBudgetRuntime.step_eq {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    {charge : R → PrivacyGuarantee → Option R} (run : FixedBudgetRuntime o d charge)
+    (x : ValidInput o.input.domain) (s : Nat × R) (q : SerialRequest o (· d)) :
+    run.step x s q = match charge s.2 q.cost with
+      | none => Law.dirac (s,none)
+      | some next => Law.push (q.sampler x).law (fun a => ((s.1+1,next),some a)) := by
+  unfold FixedBudgetRuntime.step
+  rw [run.submission_step_eq]
+  split
+  · rw [Law.dirac_push]
+  · rw [Law.push_comp]
     rfl
 
 noncomputable def FixedBudgetRuntime.protocol {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
