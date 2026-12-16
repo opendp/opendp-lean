@@ -1688,6 +1688,172 @@ ols, ridge = private_reg.postprocess(reconstruct_regression)(reg_data)
 assert math.isfinite(ols) and math.isfinite(ridge)
 assert abs(ridge) <= abs(ols)
 
+# The fitting workload uses the same checked products and exactly one
+# native Gaussian. All equality checks on random states reuse one draw.
+def test_native_fitting():
+    from dataclasses import replace
+    from opendp.fitting import PCA, Ridge, StandardScaler, compile_fit
+
+    fit_metric = dp.symmetric_distance()
+    fit_budget = dp.PrivacyBudget(zCDP=(.5, 0.))
+    response = [1., 1., 2., 4.]
+    fit_rows = [
+        ([[0., 1.], [1., 0.], [2., -1.], [0., 0.]], True),
+        ([[0., -1., 1.], [1., 1., 1.], [2., 3., 1.], [3., 5., 1.]], False),
+    ]
+    for X, fixed in fit_rows:
+        p = len(X[0])
+        records = [[x, [y]] for x, y in zip(X, response, strict=True)]
+        domain = dp.moments_domain([(p, 6.), (1, 6.)], max_rows=4 if fixed else 6, fixed=fixed)
+        scaler, ridge, pca = StandardScaler(), Ridge(1.), PCA(1)
+        d_in = 2 if fixed else 1
+        public_count = int(not fixed)
+        alone = compile_fit(domain, fit_metric, models=[ridge], response=1)
+        joint = compile_fit(domain, fit_metric, models=[scaler, ridge, pca], response=1)
+        reordered = compile_fit(domain, fit_metric, models=[pca, ridge, scaler, ridge], response=1)
+        width = public_count + p + p*(p+1)//2 + 1 + p
+        encoded = alone.transformation(records)
+        for plan in (joint, reordered):
+            assert plan.transformation(records) == encoded
+            assert plan.transformation.output_domain.size == width
+            assert [plan.transformation.map(d) for d in range(3)] == [
+                alone.transformation.map(d) for d in range(3)]
+        diag = compile_fit(domain, fit_metric, models=[scaler])
+        pca_plan = compile_fit(domain, fit_metric, models=[pca])
+        assert diag.transformation.output_domain.size == public_count + 2*p
+        assert pca_plan.transformation.output_domain.size == public_count + p + p*(p+1)//2
+
+        # These exact experiments use public synthetic rows and zero scale.
+        scaler_state = scaler.make_measurement(domain, scale=0.)(records)
+        ridge_state = ridge.make_measurement(domain, scale=0., response=1)(records)
+        pca_state = pca.make_measurement(domain, scale=0.)(records)
+        exact, moments = joint.make_measurement(scale=0., retain_moments=True)(records)
+        assert exact == (scaler_state, ridge_state, pca_state)
+        assert moments == alone.make_moment_measurement(scale=0.)(records)
+        assert moments == reordered.make_moment_measurement(scale=0.)(records)
+        assert reordered.fit_from_moments(moments) == (pca_state, ridge_state, scaler_state, ridge_state)
+        standardized, = moments.fit(Ridge(1., standardized=True))
+        if "np" in globals():
+            Xn, yn = np.array(X), np.array(response)
+            mean, variance = Xn.mean(axis=0), Xn.var(axis=0)
+            scales = np.where(variance == 0, 1., np.sqrt(variance))
+            Z = (Xn-mean)/scales
+            centered = Xn-mean
+            scatter = centered.T @ centered
+            # These well-conditioned small fixtures use an absolute tolerance
+            # well above the binary64 error of the reference and Jacobi sweeps.
+            def equal(a, b):
+                np.testing.assert_allclose(a, b, rtol=0, atol=5e-12)
+            equal(scaler_state.mean_, mean)
+            equal(scaler_state.var_, variance)
+            equal(scaler_state.scale_, scales)
+            equal(scaler_state.transform(X), Z)
+            beta = np.linalg.solve(scatter+np.eye(p), centered.T @ yn)
+            equal(ridge_state.coef_, beta)
+            equal(ridge_state.intercept_, yn.mean()-mean @ beta)
+            equal(ridge_state.predict(X), yn.mean()+centered @ beta)
+            beta_z = np.linalg.solve(Z.T @ Z+np.eye(p), Z.T @ yn)
+            equal(standardized.coef_, beta_z)
+            equal(standardized.predict(scaler_state.transform(X)), yn.mean()+Z @ beta_z)
+            values, vectors = np.linalg.eigh(scatter)
+            loading = np.array(pca_state.components_).T
+            equal(loading @ loading.T, vectors[:, -1:] @ vectors[:, -1:].T)
+            equal(pca_state.explained_variance_, [values[-1]/3])
+            equal(pca_state.transform(X), centered @ loading)
+        if fixed:
+            # The R fixture below the ABI uses the same tagged moments.
+            assert moments.statistics == (3., 0., 5., -2., 2., 8., 5., -1.)
+            assert math.isclose(ridge_state.intercept_, 73/29, abs_tol=5e-14)
+            indefinite = replace(moments, statistics=(0., 0., 1., 2., 1., 0., 1., 0.))
+            repaired, principal = indefinite.fit(ridge, PCA(2))
+            assert math.isclose(repaired.coef_[0], 5/8, abs_tol=5e-14)
+            assert math.isclose(repaired.coef_[1], -3/8, abs_tol=5e-14)
+            assert all(math.isclose(a, b, abs_tol=5e-14) for a, b in
+                       zip(principal.explained_variance_, (1., 0.), strict=True))
+            overflow = replace(moments, statistics=(0., 0., -1., 0., -1., 0., 1., 0.))
+            try:
+                overflow.fit(Ridge(math.ulp(0.)))
+            except dp.OpenDPException:
+                pass
+            else:
+                raise AssertionError("unrepresentable reconstruction accepted")
+            tied = replace(moments, statistics=(0., 0., 2., 0., 2., 0., 0., 0.))
+            tied_pca, = tied.fit(PCA(2))
+            rows = tied_pca.components_
+            for i, u in enumerate(rows):
+                for j, v in enumerate(rows):
+                    assert math.isclose(sum(a*b for a,b in zip(u,v)), i == j, abs_tol=5e-14)
+            assert tied_pca.explained_variance_ == (2/3, 2/3)
+        else:
+            assert scaler_state.scale_[-1] == 1 and scaler_state.var_[-1] == 0
+            assert diag.make_measurement(scale=0.)([])[0].scale_ == (1.,)*p
+
+        # The checked allowance includes the transformation's numerical error
+        # and uses two edits when replacing a row of a fixed-size domain.
+        sigma = math.nextafter(float(joint.transformation.map(d_in)), math.inf)
+        base_measurement = joint.transformation >> dp.m.then_gaussian(scale=sigma)
+        joint_measurement = joint.make_measurement(scale=sigma, retain_moments=True)
+        assert joint_measurement.check(d_in, fit_budget)
+        for d in (0, 1, 2):
+            assert joint_measurement.map(d).delta([0., 1., 2.]) == base_measurement.map(d).delta([0., 1., 2.])
+        noisy_states, noisy_moments = joint_measurement(records)
+        assert noisy_states == joint.fit_from_moments(noisy_moments)
+        assert noisy_states == noisy_moments.fit(scaler, ridge, pca)
+
+    # Snapshot public options at measurement construction. Invalid options
+    # and allowances fail without consulting the records.
+    class UnreadableFitRows:
+        def __iter__(self):
+            raise AssertionError("fit read data before validating public options")
+
+
+    for estimator, response_field in ((Ridge(), None), (Ridge(0.), 1), (PCA(p+1), None),
+                                      (StandardScaler(), None)):
+        try:
+            estimator.fit(UnreadableFitRows(), domain=domain, scale=0., d_in=1,
+                          budget=fit_budget, response=response_field)
+        except (ValueError, dp.OpenDPException):
+            pass
+        else:
+            raise AssertionError("invalid fit accepted")
+    snapshot = ridge.make_measurement(domain, scale=0., response=1)
+    ridge.alpha = 9.
+    assert snapshot(records) == ridge_state
+    assert ridge.make_measurement(domain, scale=0., response=1)(records) != ridge_state
+    try:
+        # The response-free release cannot be interpreted as ridge statistics.
+        pca_plan.make_moment_measurement(scale=0.)(records).fit(Ridge())
+    except dp.OpenDPException:
+        pass
+    else:
+        raise AssertionError("response-free release accepted for ridge")
+    other_bounds = dp.moments_domain([(p, 7.), (1, 6.)], max_rows=6, fixed=False)
+    other_plan = compile_fit(other_bounds, models=[ridge], response=1)
+    assert other_plan.transformation.output_domain.size == alone.transformation.output_domain.size
+    try:
+        other_plan.fit_from_moments(moments)
+    except dp.OpenDPException:
+        pass
+    else:
+        raise AssertionError("release with different public bounds accepted")
+    installed = ridge.fit(records, domain=domain, scale=sigma, d_in=1, budget=fit_budget, response=1)
+    assert installed is ridge.state_
+    try:
+        ridge.fit(UnreadableFitRows(), domain=domain, scale=0., d_in=1, budget=fit_budget, response=1)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("fitting exceeded the privacy allowance")
+    assert ridge.state_ is installed
+
+    # A width-one zero-scatter fit still has one orthonormal direction.
+    scalar_domain = dp.moments_domain([(1, 1.)], max_rows=1)
+    state = PCA(1).make_measurement(scalar_domain, scale=0.)([[[1.]]])
+    assert state.components_ == ((1.,),) and state.explained_variance_ == (0.,)
+
+
+test_native_fitting()
+
 # Zero-extended temporal IV with two lags, one instrument per lag,
 # and no intercept. Each trajectory is one privacy unit. Missing
 # times remain zero, not an expanded complete-case regression.

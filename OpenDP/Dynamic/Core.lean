@@ -1270,6 +1270,13 @@ def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Except Error Val
 def PackedMeasurement.inputSpace (p : PackedMeasurement) : PackedSpace :=
   ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
 
+/-- Pure native postprocessing keeps the complete executable privacy map. -/
+theorem PackedMeasurement.postprocess_map (p r : PackedMeasurement) (f : Value → Value)
+    (h : p.postprocess f = .ok r) (d : Value) : r.map d = p.map d := by
+  unfold PackedMeasurement.postprocess at h
+  split at h <;> cases h
+  rfl
+
 def PackedSpace.packIdentity (s : PackedSpace) : Packed :=
   packTransformation s.kind s.kind s.identity
 

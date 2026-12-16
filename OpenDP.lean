@@ -6,6 +6,7 @@ public import OpenDP.Transformations.MomentDecoder
 public import OpenDP.Transformations.MomentLagCalendarViews
 public import OpenDP.Transformations.MomentLagJoint
 public import OpenDP.Measurements
+public import OpenDP.Measurements.MomentFitPlan
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
@@ -446,21 +447,196 @@ def ffiMakeSparseRowMomentViews (s : PackedSpace) (requests logical proposals : 
 @[export odp_lean_decode_sparse_moment_view]
 def ffiDecodeSparseMomentView (release rows : Value) : Option Value := do
   let z ← release.as .f64Array
-  let exact ← z.data.mapM decodeFloat
   let count ← (← rows.first).as .nat
   let rs ← momentArgs? count (← rows.second)
-  let rounded ← rs.mapM fun row => do
-    let ws ← momentViewWeights? row
-    let q ← momentDecodeSparse? exact ws
-    let r ← momentDecodeWithError? q
-    return r.val
-  return .mk .f64Array ⟨rounded.toArray⟩
+  return .mk .f64Array (← momentDecodeSparseRows? z (← rs.mapM momentViewWeights?))
 
 @[export odp_lean_moment_views]
 def ffiMomentViews (t : Packed) : Option Value := t.momentViews
 
 def momentSparseRowValue (ws : List (Nat × Rat)) : Value :=
   .list (ws.map fun (i,q) => Value.product (.mk .nat i) (momentViewRatioValue q)).toArray
+
+def fitLayoutValue (l : MomentFitLayout) : Value :=
+  .product (.mk .natList [1,l.feature,l.response.elim 0 (·+1),l.domain.maxRows,
+      l.domain.vector.size.elim 0 (fun _ => 1),l.fullGram.toNat])
+    (.list (l.fields.fields.map fun f =>
+      .product (.mk .natList [f.width,f.nonnegative.toNat]) (.mk .radius f.radius)))
+
+def fitTuple? (v : Value) : Option (List Value) := do
+  match v with
+  | .list args => return args.toList
+  | _ => momentArgs? (← (← v.first).as .nat) (← v.second)
+
+def fitLayout? (v : Value) : Option MomentFitLayout := do
+  let [1,x,y,n,fixed,full] ← (← v.first).as .natList | none
+  let fields ← fitTuple? (← v.second)
+  if fixed > 1 || full > 1 then none else
+  let fields ← fields.mapM fun f => do
+    let [w,pos] ← (← f.first).as .natList | none
+    let r ← (← f.second).as .radius
+    if pos > 1 || r < 0 then none else return (⟨w,r,pos == 1⟩ : L2FloatRowDomain)
+  let d := momentDatasetDomain (⟨fields.toArray⟩ : MomentFieldDomain) n (fixed == 1)
+  let layout : MomentFitLayout := ⟨d,x,if y = 0 then none else some (y-1),full == 1⟩
+  if layout.valid then some layout else none
+
+def fitModels? (v : Value) : Option (List MomentFitModel) := do
+  (← fitTuple? v).mapM fun m => do
+    match m.as .natList with
+    | some [0] => some .scaler
+    | some [2,k] => some (.pca k)
+    | _ =>
+      let [1, standardized] ← (← m.first).as .natList | none
+      let q ← decodeFloat (← (← m.second).as .float)
+      if standardized > 1 || q ≤ 0 then none else
+      return .ridge q (standardized == 1)
+
+def fitStateValue : MomentFitState → Value
+  | .scaler s => .product (.mk .nat 0)
+    (.list #[.mk .f64Array ⟨s.mean⟩,.mk .f64Array ⟨s.variance⟩,.mk .f64Array ⟨s.scale⟩])
+  | .ridge a b => .product (.mk .nat 1) (.list #[.mk .float a,.mk .f64Array ⟨b⟩])
+  | .pca m vs v => .product (.mk .nat 2)
+    (.list #[.mk .f64Array ⟨m⟩,.list (vs.map fun w => .mk .f64Array ⟨w⟩),.mk .f64Array ⟨v⟩])
+
+def fitState? (v : Value) : Option MomentFitState := do
+  let tag ← (← v.first).as .nat
+  let args ← fitTuple? (← v.second)
+  match tag,args with
+  | 0,[m,v,s] => return .scaler ⟨(← m.as .f64Array).data,(← v.as .f64Array).data,(← s.as .f64Array).data⟩
+  | 1,[a,b] => return .ridge (← a.as .float) (← b.as .f64Array).data
+  | 2,[m,vs,v] =>
+    let directions ← (← fitTuple? vs).mapM (fun w => (w.as .f64Array).map FloatArray.data)
+    return .pca (← m.as .f64Array).data directions.toArray (← v.as .f64Array).data
+  | _,_ => none
+
+@[export odp_lean_make_moment_fit_plan]
+def ffiMakeMomentFitPlan (s : PackedSpace) (roles specifications : Value) : Option Packed := do
+  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
+  let models ← fitModels? specifications
+  let (x,y) ← match ← roles.as .natList with
+    | [x] => some (x,none)
+    | [x,y] => some (x,some y)
+    | _ => none
+  let l : MomentFitLayout := ⟨d,x,if models.any MomentFitModel.needsResponse then y else none,
+    models.any MomentFitModel.needsGram⟩
+  if !l.supports models then none else
+  let p ← compileMomentFitPlan? l
+  return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ p.transformation
+    (some (.product (fitLayoutValue l) (.list (p.rows.map momentSparseRowValue).toArray)))
+
+def fitPlan? (p : Packed) :
+    Option (MomentFitLayout × Nat × List (List (Nat × Rat))) := do
+  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
+  let ⟨⟨.f64Array,.l2Rat⟩,o,_,_⟩ := p.outputSpace | none
+  let width ← o.size
+  let m ← p.momentViews
+  let layout ← fitLayout? (← m.first)
+  if layout.domain != d then none else
+  let .list rows ← m.second | none
+  let rows ← rows.toList.mapM fun row => do
+    let .list entries := row | none
+    entries.toList.mapM fun w => do
+      let i ← (← w.first).as .nat
+      let q ← momentViewRatio? (← w.second)
+      if i < width then some (i,q) else none
+  return (layout,width,rows)
+
+def fitDecode? (width : Nat) (rows : List (List (Nat × Rat))) (v : Value) : Option FloatArray := do
+  let z ← v.as .f64Array
+  if z.size != width then none else momentDecodeSparseRows? z rows
+
+def fitReleaseValue (l : MomentFitLayout) (stats : FloatArray) : Value :=
+  .product (fitLayoutValue l) (.mk .f64Array stats)
+
+def fitStatesValue? (layout : MomentFitLayout) (models : List MomentFitModel) (stats : FloatArray) :
+    Option Value := do
+  let fitted ← fitMomentStates? (← layout.decode? stats) models
+  return .list (fitted.map fitStateValue).toArray
+
+@[export odp_lean_fit_released_moments]
+def ffiFitReleasedMoments (release specifications : Value) : Option Value := do
+  let l ← fitLayout? (← release.first)
+  let models ← fitModels? specifications
+  if !l.supports models then none else
+  fitStatesValue? l models (← (← release.second).as .f64Array)
+
+/-- When a caller specifies a target plan, check public roles and bounds
+    as well as the presence of the requested released statistics. -/
+@[export odp_lean_fit_plan_released_moments]
+def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Option Value := do
+  let (l,_,_) ← fitPlan? p
+  let source ← fitLayout? (← release.first)
+  if source.domain != l.domain || source.feature != l.feature ||
+      !(l.response.all (fun y => source.response == some y)) then none else
+  ffiFitReleasedMoments release specifications
+
+@[export odp_lean_apply_moment_fit]
+def ffiApplyMomentFit (state records : Value) : Option Value := do
+  let fit ← fitState? state
+  let rows ← (← fitTuple? records).mapM fun r => do
+    let x ← (← r.as .f64Array).data.mapM decodeFloat
+    return Value.mk .f64Array ⟨← fit.apply? x⟩
+  return .list rows.toArray
+
+def fitGaussian? (p : Packed) (scale : UInt64) : Option PackedMeasurement := do
+  let q ← decodeFloat (Float.ofBits scale)
+  if q < 0 then none else
+  (p.thenMeasurement (← ffiMakeGaussian p.outputSpace scale)).toOption
+
+@[export odp_lean_make_fit_moment_release]
+def ffiMakeFitMomentRelease (p : Packed) (scale : UInt64) : Option PackedMeasurement := do
+  let (l,width,rows) ← fitPlan? p
+  let noisy ← fitGaussian? p scale
+  (noisy.postprocess (fun v => .optional ((fitDecode? width rows v).map (fitReleaseValue l)))).toOption
+
+def fitAfterNoise (l : MomentFitLayout) (width : Nat) (rows : List (List (Nat × Rat)))
+    (models : List MomentFitModel) (retain : Bool) (v : Value) : Value :=
+  .optional (do
+    let stats ← fitDecode? width rows v
+    let states ← fitStatesValue? l models stats
+    return if retain then .product states (fitReleaseValue l stats) else states)
+
+@[export odp_lean_make_moment_fit]
+def ffiMakeMomentFit (p : Packed) (specifications : Value) (scale : UInt64) (retain : UInt8) :
+    Option PackedMeasurement := do
+  let (l,width,rows) ← fitPlan? p
+  let models ← fitModels? specifications
+  if !l.supports models || retain > 1 then none else
+  let noisy ← fitGaussian? p scale
+  (noisy.postprocess (fitAfterNoise l width rows models (retain == 1))).toOption
+
+-- Fitting only maps the output of one compiled measurement.
+theorem momentFit_postprocess (noisy fitted : PackedMeasurement) (l : MomentFitLayout)
+    (width : Nat) (rows : List (List (Nat × Rat))) (models : List MomentFitModel) (retain : Bool)
+    (h : noisy.postprocess (fitAfterNoise l width rows models retain) = .ok fitted) (d : Value) :
+    fitted.map d = noisy.map d ∧ (fitted.certified ↔ noisy.certified) :=
+  ⟨PackedMeasurement.postprocess_map _ _ _ h _,PackedMeasurement.postprocess_certified _ _ _ h⟩
+
+private theorem fitOptionResult_ok {E A : Type} {r : Except E A} {a : A}
+    (h : r.toOption = some a) : r = .ok a := by
+  cases r <;> simp_all [Except.toOption]
+
+/-- The exported fit composes one Gaussian with the common row plan,
+    then preserves that measurement's map and certificate. -/
+theorem ffiMakeMomentFit_privacy (p : Packed) (specifications : Value) (scale : UInt64) (retain : UInt8)
+    (fitted : PackedMeasurement) (h : ffiMakeMomentFit p specifications scale retain = some fitted)
+    (d : Value) :
+    ∃ gaussian noisy, ffiMakeGaussian p.outputSpace scale = some gaussian ∧
+      p.thenMeasurement gaussian = .ok noisy ∧ fitted.map d = noisy.map d ∧
+      (fitted.certified ↔ noisy.certified) := by
+  unfold ffiMakeMomentFit at h
+  obtain ⟨⟨l,width,rows⟩,_,h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨models,_,h⟩ := Option.bind_eq_some_iff.mp h
+  split at h
+  · contradiction
+  · obtain ⟨noisy,hn,hp⟩ := Option.bind_eq_some_iff.mp h
+    have hp' := momentFit_postprocess _ _ _ _ _ _ _ (fitOptionResult_ok hp) d
+    unfold fitGaussian? at hn
+    obtain ⟨q,_,hn⟩ := Option.bind_eq_some_iff.mp hn
+    split at hn
+    · contradiction
+    · obtain ⟨gaussian,hg,hr⟩ := Option.bind_eq_some_iff.mp hn
+      exact ⟨gaussian,noisy,hg,fitOptionResult_ok hr,hp'⟩
 
 /-- Original requests specify signed axes or unscaled occupied scatter
     (within, between, both, or their sum). Each logical row is a short
