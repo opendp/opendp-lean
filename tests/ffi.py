@@ -467,7 +467,8 @@ free_v(x)
 free_v(radius)
 lib.odp_space_free(space)
 
-# Exact RDP filtering retains both order coordinates in one native state.
+# Exact RDP children retain both coordinates. Retaining a child aliases
+# that state; submitting the same constructor again allocates fresh state.
 space = make_space("int", 0, 64, 0, 0, 0)
 odo = lib.odp_make_odometer(space)
 radius = pack_nat(1)
@@ -477,18 +478,25 @@ filter_m = result(lib.odp_make_exact_rdp_filter, odo, radius, orders, caps, bits
 cheap = lib.odp_make_gaussian(space, bits(2.0))
 expensive = lib.odp_make_gaussian(space, bits(1.0))
 v = pack_int(0)
-queryable = measure_invoke(filter_m, v)
+parent = result(lib.odp_odometer_invoke, odo, v)
+queryable = result(lib.odp_queryable_eval, parent, filter_m)
+sibling = result(lib.odp_queryable_eval, parent, filter_m)
+retained = lib.odp_value_retain(queryable)
 expect_error(lib.odp_queryable_eval, 12, queryable, expensive)
 free_v(result(lib.odp_queryable_eval, queryable, cheap))
-# The next query fits order two, but not order four.
-expect_error(lib.odp_queryable_eval, 12, queryable, cheap)
-spent = result(lib.odp_odometer_privacy_loss, queryable, radius)
+free_v(queryable)
+free_v(parent)
+# The next query fits order two, but not order four of the retained
+# child. Its live sibling did not spend either coordinate.
+expect_error(lib.odp_queryable_eval, 12, retained, cheap)
+free_v(result(lib.odp_queryable_eval, sibling, cheap))
+spent = result(lib.odp_odometer_privacy_loss, retained, radius)
 assert lib.odp_realized_loss_fits(spent, 2, bits(4), bits(0.5), bits(0), c.byref(out)) == 0 and out.value == 1
 assert lib.odp_guarantee_allows_renyi(spent, bits(4), bits(0.5), bits(0), c.byref(out)) != 0
 free_v(spent)
 g = measure_map(filter_m, radius)
 assert lib.odp_guarantee_allows_renyi(g, bits(4), bits(0.75), bits(0), c.byref(out)) == 0 and out.value == 1
-for obj in (radius, orders, caps, v, queryable, g):
+for obj in (radius, orders, caps, v, retained, sibling, g):
     free_v(obj)
 for obj in (filter_m, cheap, expensive):
     free_m(obj)
