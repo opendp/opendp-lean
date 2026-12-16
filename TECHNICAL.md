@@ -536,10 +536,22 @@ to the dispatcher's list update while framing other cells and any
 ancestors. `RegistryModes` instantiates that child-kernel premise with
 both actual serial filter and fixed-budget submissions, over a shared
 checked request catalogue at the same input space and radius. A ghost drop
-clears a binding without renumbering other
-members or changing their logical states; it does not verify physical
-freeing, stale-pointer behavior, or an adaptive transcript containing
-these drops and starts.
+clears a binding without renumbering other members or changing their
+logical states; it does not verify physical freeing or stale pointers.
+
+`SerialRegistryRuntime.view_eq` proves finite adaptive view equality for
+starts and one-shot submissions in a growing registry: an analyst can
+choose which filter or fixed-budget child to start based on all earlier
+answers. The root is odometer-backed; an out-of-range logical index is
+rejected by the client without making a native call. The execution
+contract supplies the checked root boundary, primitive ownership and
+allocation frames, fresh conditional entropy sessions, and compatibility
+of each supported return world with the next boundary. Each experiment
+retains the actual constructed bindings, and its nonzero outcomes have
+return-world witnesses. The result transfers a verified transcript bound
+and preserves any existing common good-protocol witness. It does not
+cover a transcript with physical frees, starts issued to descendants,
+report requests, or visible scheduler behavior.
 
 At the logical concurrency boundary, a `StateRefinement` matches joint
 next-state and answer kernels, not just response marginals.
@@ -568,8 +580,8 @@ rule or supply a strong concurrent-mixture witness from a per-view bound.
 roster prefix and connects a covered report to the exported snapshot
 operation. An analyst may adapt to deterministic report annotations at
 those call boundaries without changing the transcript cap. This is not a
-theorem for arbitrary report scheduling, dynamic registration or freeing
-within the transcript, or visible scheduler behavior.
+theorem for report requests combined with dynamic registration or frees,
+arbitrary report scheduling, or visible scheduler behavior.
 
 Native budget queryables share accounting state across copies, reserve
 the charge before release, and do not refund it on execution failure.

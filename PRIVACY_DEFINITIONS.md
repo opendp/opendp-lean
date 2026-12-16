@@ -90,8 +90,13 @@ its explicit cell and entropy contracts. [`FilterRosterCaps`](OpenDP/Dynamic/Fil
 proves the aggregate approximate-DP and zCDP bounds for scalar filters
 with a common slack cap. [`FilterRosterReports`](OpenDP/Dynamic/FilterRosterReports.lean)
 connects covered report snapshots to the public prefix; deterministic
-report annotations preserve the transcript guarantee. This does not cover
-dynamic registration and freeing within a native transcript. See the
+report annotations preserve the transcript guarantee.
+[`SerialRegistryRuntime.view_eq`](OpenDP/Dynamic/SerialRegistry.lean)
+covers dynamic starts and routed one-shot queries for a growing filter and
+fixed-budget roster under the serial boundary contract. It preserves the
+verified concurrent view, including any common good-protocol witness.
+Physical frees, report requests within that growing transcript, and deeper
+interactive starts remain outside this result. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 
 This is the mathematical review surface, not an exhaustive executable

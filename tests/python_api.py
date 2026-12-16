@@ -689,6 +689,30 @@ assert roster_new.privacy_loss(1).approx_dp() == (0.0, 0.0)
 assert isinstance(roster_new(cheap), int)
 assert roster_right.privacy_loss(1).approx_dp() == roster_new.privacy_loss(1).approx_dp() == (0.25, 0.0)
 
+# Choose which kind of child to start from an earlier certified reply.
+# A capped root admits the first of those starts and denies the second;
+# both the earlier and the newly admitted binding keep their own budgets.
+one_call = dp.PrivacyBudget(approx_dp=(0.25, 0.0))
+serial_filter = dp.c.make_privacy_filter(odo, 1, one_call)
+serial_fixed = dp.c.make_adaptive_composition(domain, metric, 1, [one_call])
+serial_root = dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(approx_dp=(0.5, 0.0)))(-4)
+older = serial_root(serial_filter)
+if older(cheap) % 2:
+    admitted_child, denied_child = serial_fixed, serial_filter
+else:
+    admitted_child, denied_child = serial_filter, serial_fixed
+newer = serial_root(admitted_child)
+for handle, request in ((serial_root, denied_child), (older, cheap)):
+    try:
+        handle(request)
+    except dp.OpenDPException as exc:
+        assert exc.variant == "FailedFunction"
+    else:
+        raise AssertionError("adaptive registration did not preserve a capped budget")
+assert isinstance(newer(cheap), int)
+assert serial_root.privacy_loss(1).approx_dp() == (0.5, 0.0)
+assert older.privacy_loss(1).approx_dp() == (0.25, 0.0)
+
 # Fixed allocations cannot transfer slack or epsilon to the following slot.
 approx_slots = dp.c.make_adaptive_composition(domain, metric, 1,
     [dp.PrivacyBudget(approx_dp=(0.5, 0.25)), dp.PrivacyBudget(approx_dp=(0.25, 0.0625))])
