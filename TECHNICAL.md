@@ -955,9 +955,12 @@ Recursive call and report plans use that masked observation. They can
 route through retired ancestors without reading their mutexes, but an
 actual start, one-shot submission, or snapshot requires a live token for
 its final target. A retired ancestor's slot is frozen even when a
-retained descendant starts a new child. Scheduling and replaying the
-physical token updates in the complete recursive transcript remains
-separate.
+retained descendant starts a new child. `RecursiveOwnership` lifts an
+actual modeled retain or release at a scoped path through every
+ancestor. The event retains its exact target name and return world,
+updates only that path's token count, and preserves the dispatcher
+projection and all still-owned cells. Scheduling these events in the
+complete recursive transcript remains separate.
 
 At the logical concurrency boundary, a `StateRefinement` matches joint
 next-state and answer kernels, not just response marginals.
