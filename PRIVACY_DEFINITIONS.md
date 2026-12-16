@@ -114,8 +114,13 @@ configured filter leaves, using their accepted one-shot query maps.
 common good protocol for the annotated view.
 [`ReportTurns`](OpenDP/Dynamic/ReportTurns.lean) preserves these witnesses
 when the analyst schedules standalone covered reports at serial boundaries,
-including before the first stateful call. Physical frees and observable
-scheduler behavior remain outside these results. See the
+including before the first stateful call.
+[`OwnershipTranscript`](OpenDP/Dynamic/OwnershipTranscript.lean) separately
+covers retain and release of descendant client tokens under the serial ABI
+ownership and frame contracts, including client-side refusal of vacant
+paths. Neither result certifies object reclamation or observable scheduler
+behavior, and they do not yet cover schedules that mix ownership with
+standalone reports. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 
 This is the mathematical review surface, not an exhaustive executable

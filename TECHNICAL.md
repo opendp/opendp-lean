@@ -959,8 +959,18 @@ retained descendant starts a new child. `RecursiveOwnership` lifts an
 actual modeled retain or release at a scoped path through every
 ancestor. The event retains its exact target name and return world,
 updates only that path's token count, and preserves the dispatcher
-projection and all still-owned cells. Scheduling these events in the
-complete recursive transcript remains separate.
+projection and all still-owned cells. `OwnershipTranscript` iterates
+these operations and checked native submissions in one adaptive view.
+Each retain or release is a standalone public turn, with no queryable
+call or budget change. A vacant path yields a client-side no-op instead
+of accessing a stale pointer. Stateful queries use a public routing
+policy (for example, rewriting unavailable targets to out-of-range
+indices). At positive-weight prefixes the count replay is exact for a
+catalogue whose public admission decoder matches its checked query
+returns. The same finite transcript bounds and common good witnesses
+transfer to this view. The original root is pinned; these results do
+not certify arbitrary foreign ownership or combine ownership turns with
+standalone report turns.
 
 At the logical concurrency boundary, a `StateRefinement` matches joint
 next-state and answer kernels, not just response marginals.
