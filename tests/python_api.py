@@ -2522,6 +2522,142 @@ assert cv["total"].exact(noisy) == [x+y for x,y in zip(cv["within"].exact(noisy)
                                                       cv["between"].exact(noisy), strict=True)]
 assert Fraction(scale)**2 * sum(x*y for x,y in zip(a,b,strict=True)) == Fraction(scale)**2 * sum(x*x for x in u)
 
+# The covariance basis expands in Lean in T-then-D order.
+cov_design = [[], [0], [1], [2]]
+cov_components = [
+    ("unit", [(1, [], [])]),
+    ("unit", [(1, [1], []), (1, [], [1])]),
+    ("unit", [(1, [1], [1])]),
+    (0, [(1, [], [])]),
+    ("row", [(1, [], [])]),
+    ("lag_one", [(1, [], [])]),
+]
+covariance = {"covariance": (cov_design, cov_components)}
+count_site = {"lag_reduce": [(0, None, [], [], 2)]}
+average_site = {"lag_reduce": [(0, "key", [], [], 2)]}
+yy_forward = {"lag": (2, 2, 1)}
+
+
+def covariance_reference(units):
+    from collections import Counter
+
+    rows = [(p, keys[0], keys[1], (1, *[Fraction(f[0]) for f in fields]))
+            for p, unit in enumerate(units) for keys, fields in unit]
+    people = Counter(row[0] for row in rows)
+    sites = Counter(row[1] for row in rows)
+    times = Counter((row[0], row[2]) for row in rows)
+    pairs = []
+    for i, (p, s, slot, wi) in enumerate(rows):
+        for j, (q, v, time, wj) in enumerate(rows):
+            P, S = int(p == q), int(s == v)
+            L = int(P and abs(slot-time) == 1 and times[p, slot] == times[q, time] == 1)
+            k = (P, P*(wi[2]+wj[2]), P*wi[2]*wj[2], S, int(i == j), L)
+            divisors = (people[p], people[p], people[p], sites[s], 1, 1)
+            pairs.append((wi, wj, k, tuple(Fraction(x)/d for x, d in zip(k, divisors, strict=True))))
+    t = [sum(wi[l]*q[a]*wj[r] for wi, wj, _, q in pairs)
+         for a, l, r in product(range(6), range(4), range(4))]
+    d = [sum(q[a]*k[b] for _, _, k, q in pairs) for a, b in product(range(6), repeat=2)]
+    return t+d
+
+
+def cov_domain(b, slots):
+    return dp.grouped_moments_domain([(1, 3.), (1, 4.), (1, 4.)], max_units=3,
+        max_rows_per_unit=b, shared_inner=True, time_key=1, slots=slots)
+
+
+def cov_row(site, slot, x, t, y):
+    return ([site, slot], [[float(x)], [float(t)], [float(y)]])
+
+
+layouts = [
+    [[cov_row(int(s), j, x, j, y)
+      for j, (s, x, y) in enumerate(zip(site, [1, 2, 0, 3, 1], [1, -2, 4, 0, 2], strict=True))]
+     for site in sites]
+    for sites in (("00110", "11001"), ("01001", "10110"))
+]
+ragged = [
+    [cov_row(0, 0, 2, -1, 1), cov_row(1, 1, 1, 0, 2), cov_row(0, 2, 2, 1, 4)],
+    [cov_row(0, 0, 0, -1, 3), cov_row(1, 3, 1, 2, 1)],
+    [cov_row(1, 2, 1, 1, 2), cov_row(0, 3, 0, 2, -2), cov_row(1, 1, 3, 0, 1)],
+]
+duplicate = [[cov_row(0, 1, 2, -1, 1), *ragged[0][1:]], *ragged[1:]]
+ragged_domain = cov_domain(3, 4)
+d46, d64, d66, d61, d65, d56 = (96+6*a+b for a, b in [(3, 5), (5, 3), (5, 5), (5, 0), (5, 4), (4, 5)])
+a, b = map(covariance_reference, layouts)
+assert [i for i, (u, v) in enumerate(zip(a, b, strict=True)) if u != v] == [d46, d64]
+assert (a[d46], b[d46], a[d64], b[d64]) == (Fraction(8, 5), Fraction(4, 5), 8, 4)
+
+for domain, bound, fixtures in [
+    (cov_domain(5, 5), 5, layouts),
+    (ragged_domain, 3, [ragged, [], duplicate, [p[::-1] for p in ragged[::-1]],
+        *(ragged[:i] + ragged[i+1:] for i in range(len(ragged)))]),
+]:
+    consumers = {"covariance": [covariance], "forward": [yy_forward]}
+    transform, views = _compile_moment_views(domain, metric, consumers=consumers)
+    repeated, new_views = _compile_moment_views(domain, metric, consumers={
+        "traces": [average_site, count_site], "repeat": [covariance, yy_forward],
+        **dict(reversed(tuple(consumers.items()))),
+    })
+    assert transform.output_domain.size == repeated.output_domain.size
+    assert [transform.map(d) for d in range(3)] == [repeated.map(d) for d in range(3)]
+    assert views["covariance"] == new_views["covariance"]
+    isolated = dp.t.make_moments(domain, metric, requests=[average_site])
+    assert isolated.map(1)-isolated.map(0) == bound
+    assert transform.map(2)-transform.map(1) == transform.map(1)-transform.map(0)
+    direct_cov = (domain, metric) >> dp.t.then_moments(requests=[count_site, covariance, yy_forward, average_site])
+    for units in fixtures:
+        expected = covariance_reference(units)
+        z = transform(units)
+        assert z == repeated(units)
+        view = views["covariance"]
+        exact = view.exact(z)
+        decoded = view(z)
+        assert len(decoded) == 132
+        E = transform.map(0)/2
+        for e, v, native, rounding, row in zip(expected, exact, decoded,
+                view.rounding_error_bounds(z), view.rows, strict=True):
+            assert abs(v-e) <= E * sum(abs(q) for _, q in row)
+            assert abs(Fraction(native)-v) <= rounding
+        direct_z = direct_cov(units)
+        target = [expected[d64], *expected, expected[95]/2, expected[d46]]
+        assert len(direct_z) == len(target)
+        assert all(abs(Fraction(x)-y) <= direct_cov.map(0)/2
+                   for x, y in zip(direct_z, target, strict=True))
+
+    contrast = [0]*132
+    contrast[95], contrast[d66], contrast[d46], contrast[d64] = 1, 2, 3, -4
+    adjoint = views["covariance"].adjoint(contrast)
+    z = transform(fixtures[0])
+    assert sum(Fraction(v)*w for v,w in zip(z, adjoint, strict=True)) == sum(
+        q*w for q,w in zip(views["covariance"].exact(z), contrast, strict=True))
+    scale = math.nextafter(float(transform.map(1)), math.inf)
+    release = transform >> dp.m.then_gaussian(scale=scale)
+    assert release.check(1, dp.PrivacyBudget(zCDP=(.5, 0.)))
+    noisy = release(fixtures[0])
+    answer = views["covariance"].exact(noisy)
+    for view in new_views.values():
+        assert all(abs(Fraction(v)-q) <= e for v, q, e in
+                   zip(view(noisy), view.exact(noisy), view.rounding_error_bounds(noisy), strict=True))
+    decoded = views["covariance"](noisy)
+    assert new_views["traces"](noisy) == [decoded[d46], decoded[d64]]
+    assert answer[80] == answer[d66] == answer[d61]
+    assert answer[95] == 2*views["forward"].exact(noisy)[0]
+    assert answer[d56] == answer[d65] == 0
+    assert new_views["traces"].exact(noisy) == [answer[d46], answer[d64]]
+    assert new_views["repeat"].exact(noisy) == answer + views["forward"].exact(noisy)
+
+for invalid in (
+    {"lag_reduce": [(None, "key", [], [], 1)]},
+    {"lag_reduce": [(None, None, [3], [], 1)]},
+    {"covariance": (cov_design, [("all", [(1, [], [])]), cov_components[-1]])},
+):
+    try:
+        dp.t.make_moments(ragged_domain, metric, requests=[invalid])
+    except dp.OpenDPException as exc:
+        assert exc.variant == "FFI"
+    else:
+        raise AssertionError("invalid lag operation accepted")
+
 wide = dp.grouped_moments_domain([(32, 1.)], max_units=2, max_rows_per_unit=2)
 sparse_data = [[(0, [[1.] + [0.]*31]), (0, [[0.]*31 + [1.]])]]
 for outer, inner, radius in [("unit", "all", 2), (0, "unit", 2), (0, "all", 6)]:

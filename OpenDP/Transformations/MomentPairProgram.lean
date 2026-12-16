@@ -385,69 +385,52 @@ def momentPairEnergy? {K : Type} (domain : MomentGroupedDomain K) (keyCount : Op
     exact energy.sound u xs hu hx⟩
 
 set_option maxHeartbeats 2000000 in
-/-- Compile one checked exact encoding to a single vector transformation
-    on the original protected-record symmetric distance. The radius is a
-    squared direct sum; the native schedule rounds each exact output once. -/
-def compileMomentReduction? {K : Type} (domain : MomentGroupedDomain K) (keyCount : Option Nat)
-    (key : K → Nat → Nat)
-    (features : Array (MomentFieldIndex domain.vector.elementDomain.vector.elementDomain.row))
-    {logical : Array MomentPairRequest} (layout : CertifiedMomentPairLayout logical) :
-    Option (MomentDatasetProgram domain) := do
-  let _ ← if logical.all (fun r => r.all (fun t => t.valid features.size keyCount)) then some () else none
+/-- Round a fixed-width exact reduction once per coordinate, using the
+    protected-record insertion energy to certify range and joint error. -/
+def compileExactMomentDataset? {D : Type} [Domain D] (domain : MomentDatasetDomain D)
+    {k : Nat} (exact : List (Domain.Carrier D) → Fin k → Rat)
+    (computeExact : List (Domain.Carrier D) → Vector Rat k)
+    (hcompute : ∀ xs i, (computeExact xs)[i.val] = exact xs i)
+    (energy : Rat)
+    (hperm : ∀ xs ys, xs.Perm ys → exact xs = exact ys)
+    (hstep : ∀ u xs, Domain.member domain.vector.elementDomain u →
+      (∀ v ∈ xs, Domain.member domain.vector.elementDomain v) →
+      (∑ i, (exact (u::xs) i - exact xs i)^2) ≤ energy)
+    (hzero : ∀ i, exact [] i = 0) : Option (MomentDatasetProgram domain) := do
   let inner := domain.vector.elementDomain
   let n := domain.maxRows
-  let k := layout.physical.size
-  let energy ← momentPairEnergy? domain keyCount key features layout.physical.toList
-  let C := momentSqrtUpper energy.sqBound
+  let C := momentSqrtUpper energy
   let M := (n : Rat)*C
   let e := momentRoundoff*M+momentUnderflow
   let Q := momentSqrtUpper (k : Rat)
   let E := Q*e
-  if h : 0 ≤ C ∧ energy.sqBound ≤ C^2 ∧ 0 ≤ Q ∧ (k : Rat) ≤ Q^2 ∧ M ≤ momentMaxFinite then
-    let liftUnit (u : List (K × Array FloatArray)) := u.map (momentPairLift key features)
-    let lift (xs : List (List (K × Array FloatArray))) := xs.map liftUnit
-    let exact (xs : List (List (K × Array FloatArray))) (i : Fin k) :=
-      layout.physical[i.val].value (momentPairProtectedData (lift xs))
-    let F (xs : List (List (K × Array FloatArray))) : EuclideanSpace ℝ (Fin k) :=
+  if h : 0 ≤ C ∧ energy ≤ C^2 ∧ 0 ≤ Q ∧ (k : Rat) ≤ Q^2 ∧ M ≤ momentMaxFinite then
+    let F (xs : List (Domain.Carrier D)) : EuclideanSpace ℝ (Fin k) :=
       WithLp.toLp 2 (fun i => (exact xs i : ℝ))
-    let compute (xs : List (List (K × Array FloatArray))) : MomentOutput k :=
-      let v := layout.protectedEncoding (lift xs)
+    let compute (xs : List (Domain.Carrier D)) : MomentOutput k :=
+      let v := computeExact xs
       ⟨Array.ofFn (fun i : Fin k => momentDecodeRat v[i.val]),by simp⟩
     have hC : 0 ≤ C := h.1
     have hM : 0 ≤ M := by dsimp [M]; positivity
-    have hperm (xs ys : List (List (K × Array FloatArray))) (hp : xs.Perm ys) :
-        F xs = F ys := by
+    have hp (xs ys : List (Domain.Carrier D)) (hxy : xs.Perm ys) : F xs = F ys := by
       ext i
       change (exact xs i : ℝ) = (exact ys i : ℝ)
-      rw [show exact xs i = exact ys i from momentPairRequest_perm _ _ _ (hp.map liftUnit)]
-    have hstep (u : List (K × Array FloatArray))
-        (xs : List (List (K × Array FloatArray))) (hu : Domain.member inner u)
-        (hx : ∀ r ∈ xs, Domain.member inner r) : ‖F (u::xs)-F xs‖ ≤ (C : ℝ) := by
+      rw [hperm xs ys hxy]
+    have hs (u : Domain.Carrier D) (xs : List (Domain.Carrier D))
+        (hu : Domain.member inner u) (hx : ∀ r ∈ xs, Domain.member inner r) :
+        ‖F (u::xs)-F xs‖ ≤ (C : ℝ) := by
       apply (sq_le_sq₀ (norm_nonneg _) (by exact_mod_cast hC)).mp
       rw [EuclideanSpace.real_norm_sq_eq]
-      have hs := (energy.sound u xs hu hx).trans h.2.1
-      have hlist : List.ofFn (fun i : Fin k => (exact (u::xs) i-exact xs i)^2) =
-          layout.physical.toList.map (fun r =>
-            (r.value (momentPairProtectedData (lift (u::xs))) -
-              r.value (momentPairProtectedData (lift xs)))^2) := by
-        apply List.ext_getElem
-        · simp [k]
-        · intro i hi hj
-          simp [exact]
-      have hs' : (∑ i : Fin k, (exact (u::xs) i-exact xs i)^2) ≤ C^2 := by
-        rw [← List.sum_ofFn,hlist]
-        exact hs
       change (∑ i : Fin k, ((exact (u::xs) i : ℝ)-(exact xs i : ℝ))^2) ≤ (C : ℝ)^2
-      exact_mod_cast hs'
+      exact_mod_cast (hstep u xs hu hx).trans h.2.1
     have hstable := momentDatasetEdit_close F (Domain.member inner) (C : ℝ)
-      (by exact_mod_cast hC) hperm hstep
+      (by exact_mod_cast hC) hp hs
     have hz : F [] = 0 := by
       ext i
       change (exact [] i : ℝ) = 0
-      rw [show exact [] i = 0 from momentPairRequest_empty _]
-      simp
-    have hmag (xs : List (List (K × Array FloatArray)))
-        (hx : Domain.member domain xs) (i : Fin k) : |exact xs i| ≤ M := by
+      simp [hzero]
+    have hmag (xs : List (Domain.Carrier D)) (hx : Domain.member domain xs)
+        (i : Fin k) : |exact xs i| ≤ M := by
       have hclose : SymmetricClose xs [] xs.length := ⟨[],xs,[],by simp,by simp,by simp⟩
       have hn := hstable xs [] xs.length hx.1.2 (by simp) hclose
       rw [hz,sub_zero] at hn
@@ -457,20 +440,46 @@ def compileMomentReduction? {K : Type} (domain : MomentGroupedDomain K) (keyCoun
       have hm : |exact xs i| ≤ (xs.length : Rat)*C := by exact_mod_cast hv
       exact hm.trans (mul_le_mul_of_nonneg_right (by exact_mod_cast hx.2) hC)
     some (MomentDatasetProgram.ofRadius (domain := domain) compute C E (by
-        refine ⟨F,?_,?_⟩
-        · intro xs ys dist hx hy hd
-          simpa only [Rat.cast_mul,Rat.cast_natCast] using hstable xs ys dist hx.1.2 hy.1.2 hd
-        · intro xs hx
-          obtain ⟨q,hq,herror⟩ := momentRoundedVector_error (exact xs) M Q
-            (hmag xs hx) h.2.2.2.2 hM h.2.2.1 h.2.2.2.1
-          refine ⟨q,?_,herror⟩
-          intro i
-          have hh : momentOutputAt (compute xs) i = momentDecodeRat (exact xs i) := by
-            unfold compute momentOutputAt exact
-            simp only [Array.getElem_ofFn,CertifiedMomentPairLayout.protectedEncoding,
-              Vector.getElem_ofFn,MomentPairRequest.groupedValueWith_eq]
-          rw [hh]
-          exact hq i))
+      refine ⟨F,?_,?_⟩
+      · intro xs ys dist hx hy hd
+        simpa only [Rat.cast_mul,Rat.cast_natCast] using hstable xs ys dist hx.1.2 hy.1.2 hd
+      · intro xs hx
+        obtain ⟨q,hq,herror⟩ := momentRoundedVector_error (exact xs) M Q
+          (hmag xs hx) h.2.2.2.2 hM h.2.2.1 h.2.2.2.1
+        refine ⟨q,?_,herror⟩
+        intro i
+        simpa only [compute,momentOutputAt,Array.getElem_ofFn,hcompute] using hq i))
   else none
+
+/-- Compile one checked equality encoding on the protected-record metric. -/
+def compileMomentReduction? {K : Type} (domain : MomentGroupedDomain K) (keyCount : Option Nat)
+    (key : K → Nat → Nat)
+    (features : Array (MomentFieldIndex domain.vector.elementDomain.vector.elementDomain.row))
+    {logical : Array MomentPairRequest} (layout : CertifiedMomentPairLayout logical) :
+    Option (MomentDatasetProgram domain) := do
+  let _ ← if logical.all (fun r => r.all (fun t => t.valid features.size keyCount)) then some () else none
+  let energy ← momentPairEnergy? domain keyCount key features layout.physical.toList
+  let liftUnit (u : List (K × Array FloatArray)) := u.map (momentPairLift key features)
+  let lift (xs : List (List (K × Array FloatArray))) := xs.map liftUnit
+  let exact (xs : List (List (K × Array FloatArray))) (i : Fin layout.physical.size) :=
+    layout.physical[i.val].value (momentPairProtectedData (lift xs))
+  compileExactMomentDataset? domain exact (fun xs => layout.protectedEncoding (lift xs))
+    (fun xs i => by
+      simp only [exact,CertifiedMomentPairLayout.protectedEncoding,Vector.getElem_ofFn,
+        MomentPairRequest.groupedValueWith_eq])
+    energy.sqBound
+    (fun _ _ hp => funext (fun _ => momentPairRequest_perm _ _ _ (hp.map liftUnit)))
+    (fun u xs hu hx => by
+      have hlist : List.ofFn (fun i : Fin layout.physical.size => (exact (u::xs) i-exact xs i)^2) =
+          layout.physical.toList.map (fun r =>
+            (r.value (momentPairProtectedData (lift (u::xs))) -
+              r.value (momentPairProtectedData (lift xs)))^2) := by
+        apply List.ext_getElem
+        · simp
+        · intro i hi hj
+          simp [exact]
+      rw [← List.sum_ofFn,hlist]
+      exact energy.sound u xs hu hx)
+    (fun _ => momentPairRequest_empty _)
 
 end OpenDP

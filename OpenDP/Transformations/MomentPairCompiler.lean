@@ -295,45 +295,46 @@ structure CertifiedMomentPairView (physical : Array MomentPairRequest) (logical 
   sound {n : Nat} (d : MomentPairData n) :
     logical.value d = (weights.map (fun w => w.2*physical[w.1.val].value d)).sum
 
-def certifyMomentPairView? (physical : Array MomentPairRequest) (logical : MomentPairRequest)
-    (weights : List (Nat × Rat)) : Option (CertifiedMomentPairView physical logical) := do
+/-- Verify a proposed row against the symbolic expressions of the actual
+    physical coordinates, for every interpretation of their atoms. -/
+def certifyMomentSymbolicView? {A R : Type} [DecidableEq A]
+    (physical : Array R) (logical : R) (terms : R → Rat → List (Rat × Multiset A))
+    (weights : List (Nat × Rat)) :
+    Option {ws : List (Fin physical.size × Rat) // ∀ x : A → Rat,
+      momentMonomialsValue (terms logical 1) x =
+      (ws.map (fun w => momentMonomialsValue (terms physical[w.1.val] w.2) x)).sum} := do
   let ws : List (Fin physical.size × Rat) ← weights.mapM fun (j,q) =>
     if h : j < physical.size then some (⟨j,h⟩,q) else none
-  let expanded := ws.flatMap (fun (w : Fin physical.size × Rat) => physical[w.1.val].terms w.2)
-  if h : (momentCollectMonomials (logical.terms 1)).Perm
+  let expanded := ws.flatMap (fun (w : Fin physical.size × Rat) => terms physical[w.1.val] w.2)
+  if h : (momentCollectMonomials (terms logical 1)).Perm
       (momentCollectMonomials expanded) then
-    return ⟨ws,fun d => by
-      have he := (h.map (fun t => t.1*(t.2.map (fun a : MomentPairAtom => a.value d)).prod)).sum_eq
-      change momentMonomialsValue _ (fun a : MomentPairAtom => a.value d) =
-        momentMonomialsValue _ (fun a : MomentPairAtom => a.value d) at he
-      rw [momentCollectMonomials_exact,momentCollectMonomials_exact,
-        MomentPairRequest.terms_sound,one_mul] at he
-      have hr (ls : List (Fin physical.size × Rat)) :
-          momentMonomialsValue (ls.flatMap (fun w => physical[w.1.val].terms w.2))
-            (fun a : MomentPairAtom => a.value d) =
-            (ls.map (fun w => w.2*physical[w.1.val].value d)).sum := by
-        induction ls with
-        | nil => rfl
-        | cons t ls ih =>
-          simp only [List.flatMap_cons,momentMonomialsValue,List.map_append,List.sum_append,
-            List.map_cons,List.sum_cons]
-          change momentMonomialsValue (physical[t.1.val].terms t.2) _ +
-            momentMonomialsValue (ls.flatMap (fun w => physical[w.1.val].terms w.2)) _ = _
-          rw [MomentPairRequest.terms_sound,ih]
-      dsimp only [expanded] at he
-      rw [hr] at he
-      exact he⟩
+    return ⟨ws,fun x => by
+      have he := (h.map (fun t => t.1*(t.2.map x).prod)).sum_eq
+      change momentMonomialsValue _ x = momentMonomialsValue _ x at he
+      rw [momentCollectMonomials_exact,momentCollectMonomials_exact] at he
+      rw [he]
+      dsimp only [expanded]
+      clear he h
+      induction ws with
+      | nil => rfl
+      | cons w ws ih =>
+        simp only [List.flatMap_cons,momentMonomialsValue,List.map_append,List.sum_append,
+          List.map_cons,List.sum_cons] at ih ⊢
+        rw [ih]⟩
   else none
 
+def certifyMomentPairView? (physical : Array MomentPairRequest) (logical : MomentPairRequest)
+    (weights : List (Nat × Rat)) : Option (CertifiedMomentPairView physical logical) := do
+  let ws ← certifyMomentSymbolicView? physical logical MomentPairRequest.terms weights
+  return ⟨ws.val,fun d => by
+    simpa only [MomentPairRequest.terms_sound,one_mul] using ws.property (fun a => a.value d)⟩
 
-abbrev MomentPairPolynomial := List (Rat × Multiset MomentPairAtom)
-
-structure MomentPairPivot where
-  atom : Multiset MomentPairAtom
-  polynomial : MomentPairPolynomial
+structure MomentPairPivot (A : Type) where
+  atom : Multiset A
+  polynomial : List (Rat × Multiset A)
   source : List (Nat × Rat)
 
-def momentPairScale (q : Rat) (p : MomentPairPolynomial) : MomentPairPolynomial :=
+def momentPairScale {A : Type} (q : Rat) (p : List (Rat × Multiset A)) : List (Rat × Multiset A) :=
   p.map (fun t => (q*t.1,t.2))
 
 def momentPairWeightScale (q : Rat) (ws : List (Nat × Rat)) : List (Nat × Rat) :=
@@ -372,15 +373,16 @@ def MomentPairTerm.rowRepresentative (t : MomentPairTerm) : MomentPairTerm :=
     independent of consumer registration. Decoder rows are returned in
     the original logical order. This is search only; the checked layout
     below does not trust it. -/
-def proposeMomentPairViews (logical : Array MomentPairRequest) :
-    Array MomentPairRequest × Array (List (Nat × Rat)) := Id.run do
+def proposeMomentLinearViews {A R K : Type} [DecidableEq A] [Ord K]
+    (logical : Array R) (key : R → K) (terms : R → List (Rat × Multiset A))
+    (seed : Array R := #[]) : Array R × Array (List (Nat × Rat)) := Id.run do
   let mut physical := #[]
   let mut decoder := Array.replicate logical.size ([] : List (Nat × Rat))
-  let mut pivots : Array MomentPairPivot := #[]
-  let ordered := (logical.toList.map (List.map MomentPairTerm.rowRepresentative)).zipIdx.mergeSort (fun a b =>
-    (compare (momentPairRequestOrderKey a.1) (momentPairRequestOrderKey b.1)).isLE)
+  let mut pivots : Array (MomentPairPivot A) := #[]
+  let ordered := logical.toList.zipIdx.mergeSort (fun a b => (compare (key a.1) (key b.1)).isLE)
+  let ordered := (seed.toList.zipIdx.map fun (r,i) => (r,logical.size+i)) ++ ordered
   for (request,i) in ordered do
-    let mut p := momentCollectMonomials (MomentPairRequest.terms request 1)
+    let mut p := momentCollectMonomials (terms request)
     let mut ws := []
     for pivot in pivots do
       let q := ((p.find? (fun t => t.2 == pivot.atom)).map Prod.fst).getD 0
@@ -388,14 +390,21 @@ def proposeMomentPairViews (logical : Array MomentPairRequest) :
         p := momentCollectMonomials (p ++ momentPairScale (-q) pivot.polynomial)
         ws := momentPairCompactWeights (ws ++ momentPairWeightScale q pivot.source)
     match p with
-    | [] => decoder := decoder.set! i ws
+    | [] =>
+      if i < logical.size then decoder := decoder.set! i ws
+      else physical := physical.push request
     | (q,a)::_ =>
       let index := physical.size
       physical := physical.push request
-      decoder := decoder.set! i [(index,1)]
+      if i < logical.size then decoder := decoder.set! i [(index,1)]
       pivots := pivots.push ⟨a,momentPairScale (1/q) p,
         momentPairWeightScale (1/q) ((index,1)::momentPairWeightScale (-1) ws)⟩
   return (physical,decoder)
+
+def proposeMomentPairViews (logical : Array MomentPairRequest) :
+    Array MomentPairRequest × Array (List (Nat × Rat)) :=
+  proposeMomentLinearViews (logical.map (List.map MomentPairTerm.rowRepresentative))
+    momentPairRequestOrderKey (fun r => r.terms 1)
 
 structure CertifiedMomentPairLayout (logical : Array MomentPairRequest) where
   physical : Array MomentPairRequest
@@ -422,25 +431,73 @@ def compileMomentPairViews? (logical : Array MomentPairRequest) :
   else none
 
 
-/-- A covariance component is a grouping expression and a polynomial
-    pair kernel on public feature products. A basis matrix expands into
-    these terms without a model-specific case in the compiler. -/
+inductive MomentLagDivisor
+  | none
+  | person
+  | key
+  | dataset
+  deriving DecidableEq, Ord, Repr
+
+/-- One forward contraction. Symmetric lag requests are represented
+    by summing the two orientations in the forward basis. -/
+structure MomentLagAtom where
+  key : Option Nat
+  divisor : MomentLagDivisor
+  left : List Nat
+  right : List Nat
+  deriving DecidableEq, Ord, Repr
+
+abbrev MomentLagRequest := List (Rat × MomentLagAtom)
+
+inductive MomentCovarianceRequest
+  | equality (request : MomentPairRequest)
+  | lag (request : MomentLagRequest)
+  deriving Repr
+
+inductive MomentPairSupport
+  | equality (group : MomentPairGroup)
+  | lagOne
+  deriving Repr
+
+/-- A covariance component is a support and polynomial endpoint
+    features. The probe normalizes equality components by their group
+    mass. Lag one is a binary relation with no implicit divisor. -/
 structure MomentPairComponent where
-  group : MomentPairGroup
+  support : MomentPairSupport
   kernel : List (Rat × List Nat × List Nat)
   deriving Repr
 
-def momentPairT (a : MomentPairComponent) (l r : List Nat) : MomentPairRequest :=
-  a.kernel.map fun (q,u,v) => ⟨a.group,.all,u++l,v++r,q⟩
+def momentLagSymmetricTerm (key : Option Nat) (divisor : MomentLagDivisor)
+    (q : Rat) (l r : List Nat) : MomentLagRequest :=
+  [(q,⟨key,divisor,l,r⟩),(q,⟨key,divisor,r,l⟩)]
 
-def momentPairD (a b : MomentPairComponent) : MomentPairRequest :=
-  a.kernel.flatMap fun (q,u,v) => b.kernel.map fun (s,x,y) =>
-    ⟨a.group,b.group,u++y,v++x,q*s⟩
+def momentPairT (a : MomentPairComponent) (l r : List Nat) : MomentCovarianceRequest :=
+  match a.support with
+  | .equality g => .equality (a.kernel.map fun (q,u,v) => ⟨g,.all,u++l,v++r,q⟩)
+  | .lagOne => .lag (a.kernel.flatMap fun (q,u,v) => momentLagSymmetricTerm none .none q (u++l) (v++r))
 
-/-- T uses the outer component's kernel and two design monomials; D uses
+def momentPairD (a b : MomentPairComponent) : MomentCovarianceRequest :=
+  let kernel := a.kernel.flatMap fun (q,u,v) => b.kernel.map fun (s,x,y) => (q*s,u++y,v++x)
+  let lag (g : MomentPairGroup) (normalized : Bool) : MomentCovarianceRequest :=
+    match g with
+    | .singleton => .equality []
+    | .key k => .lag (kernel.flatMap fun (q,l,r) =>
+        momentLagSymmetricTerm (some k) (if normalized then .key else .none) q l r)
+    | .privacyUnit => .lag (kernel.flatMap fun (q,l,r) =>
+        momentLagSymmetricTerm none (if normalized then .person else .none) q l r)
+    | .all => .lag (kernel.flatMap fun (q,l,r) => momentLagSymmetricTerm none .none q l r)
+  match a.support,b.support with
+  | .equality g,.equality h => .equality (kernel.map fun (q,l,r) => ⟨g,h,l,r,q⟩)
+  | .lagOne,.equality g => lag g false
+  | .equality .all,.lagOne => .lag (kernel.flatMap fun (q,l,r) =>
+      momentLagSymmetricTerm none .dataset q l r)
+  | .equality g,.lagOne => lag g true
+  | .lagOne,.lagOne => lag .all false
+
+/-- T uses the outer component's kernel and two design monomials. D uses
     the oriented product of the two kernels, retaining the row denominator. -/
 def momentPairRegressionRequests (design : List (List Nat))
-    (components : List MomentPairComponent) : Array MomentPairRequest :=
+    (components : List MomentPairComponent) : Array MomentCovarianceRequest :=
   ((components.flatMap fun a => design.flatMap fun l => design.map (momentPairT a l)) ++
     (components.flatMap fun a => components.map (momentPairD a))).toArray
 

@@ -14,21 +14,30 @@ set_option warningAsError true
     projection leaves repeated times in the input to the calendar kernel,
     which implements unique occupancy. It does not change pair support. -/
 structure MomentPersonCalendar (d : MomentGroupedDomain (List Nat)) where
-  domain : MomentCalendarDomain
-  project : List (List Nat × Array FloatArray) → List (Nat × Array FloatArray)
-  valid : ∀ xs, Domain.member d.vector.elementDomain xs → Domain.member domain (project xs)
+  time : Nat
+  slots : Nat
+  time_eq : d.vector.elementDomain.vector.elementDomain.time = some (.key time slots)
+
+def MomentPersonCalendar.domain {d : MomentGroupedDomain (List Nat)} (p : MomentPersonCalendar d) :
+    MomentCalendarDomain :=
+  ⟨d.vector.elementDomain.vector.elementDomain.row,p.slots⟩
+
+def MomentPersonCalendar.project {d : MomentGroupedDomain (List Nat)} (p : MomentPersonCalendar d) :
+    List (List Nat × Array FloatArray) → List (Nat × Array FloatArray) :=
+  List.map (fun r => (r.1[p.time]?.getD p.slots,r.2))
+
+theorem MomentPersonCalendar.valid {d : MomentGroupedDomain (List Nat)} (p : MomentPersonCalendar d)
+    (xs : List (List Nat × Array FloatArray)) (hx : Domain.member d.vector.elementDomain xs) :
+    Domain.member p.domain (p.project xs) := by
+  intro r hr
+  obtain ⟨row,hm,rfl⟩ := List.mem_map.mp hr
+  have hrow := hx.1.2 row hm
+  exact ⟨hrow.2 (.key p.time p.slots) (by simp [p.time_eq]),hrow.1⟩
 
 def momentPersonCalendar? (d : MomentGroupedDomain (List Nat)) : Option (MomentPersonCalendar d) :=
   match h : d.vector.elementDomain.vector.elementDomain.time with
   | none => none
-  | some (.key i slots) => some {
-      domain := ⟨d.vector.elementDomain.vector.elementDomain.row,slots⟩
-      project := List.map (fun r => (r.1[i]?.getD slots,r.2))
-      valid := by
-        intro xs hx r hr
-        obtain ⟨row,hm,rfl⟩ := List.mem_map.mp hr
-        have hrow := hx.1.2 row hm
-        exact ⟨hrow.2 (.key i slots) (by simp [h]),hrow.1⟩ }
+  | some (.key i slots) => some ⟨i,slots,h⟩
 
 /-- Add/remove of a person changes at most one projected calendar. -/
 theorem MomentPersonCalendar.close {d : MomentGroupedDomain (List Nat)}
