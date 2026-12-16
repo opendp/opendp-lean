@@ -674,6 +674,21 @@ assert roster_parent.privacy_loss(1).approx_dp() == (0.75, 15/64)
 assert roster_left.privacy_loss(1).approx_dp() == (0.5, 0.0)
 assert roster_right.privacy_loss(1).approx_dp() == (0.25, 0.0)
 
+# Dropping a prior sibling neither refunds its declared cap nor changes
+# which live cell an older sibling reaches after another child is created.
+del handle, roster_left
+roster_new = roster_parent(dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(approx_dp=(0.25, 0.125))))
+assert roster_parent.privacy_loss(1).approx_dp() == (1.0, 169/512)
+try:
+    roster_right(cheap)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("creating a sibling reset a live filter's exhausted budget")
+assert roster_new.privacy_loss(1).approx_dp() == (0.0, 0.0)
+assert isinstance(roster_new(cheap), int)
+assert roster_right.privacy_loss(1).approx_dp() == roster_new.privacy_loss(1).approx_dp() == (0.25, 0.0)
+
 # Fixed allocations cannot transfer slack or epsilon to the following slot.
 approx_slots = dp.c.make_adaptive_composition(domain, metric, 1,
     [dp.PrivacyBudget(approx_dp=(0.5, 0.25)), dp.PrivacyBudget(approx_dp=(0.25, 0.0625))])
