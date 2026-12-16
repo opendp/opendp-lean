@@ -50,3 +50,7 @@ public import OpenDP.Transformations.MomentGroupedCalendar
 public import OpenDP.Transformations.TorchCenter
 
 public import OpenDP.Transformations.TorchScatter
+
+public import OpenDP.Transformations.MomentGrouped
+public import OpenDP.Transformations.MomentGroupedProgram
+public import OpenDP.Transformations.MomentPairProgram

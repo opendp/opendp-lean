@@ -407,12 +407,14 @@ structure Packed where
   input : SpaceKey
   output : SpaceKey
   value : input.Trans output
+  momentViews : Option Value
 
-@[no_expose] def packTransformation (i o : SpaceKey) (t : i.VerifiedTrans o) : Packed :=
+@[no_expose] def packTransformation (i o : SpaceKey) (t : i.VerifiedTrans o)
+    (momentViews : Option Value := none) : Packed :=
   ⟨i,o,{ inputDomain := t.inputDomain, inputMetric := t.inputMetric,
          outputDomain := t.outputDomain, outputMetric := t.outputMetric,
          eval := fun x => .ok (t.eval x), map := fun d => .ok (t.map d),
-         inputCompatible := t.inputCompatible, outputCompatible := t.outputCompatible }⟩
+         inputCompatible := t.inputCompatible, outputCompatible := t.outputCompatible },momentViews⟩
 
 def SpaceKey.mismatch (a b : SpaceKey) : Error :=
   if a.domain = b.domain then .metricMismatch else .domainMismatch
@@ -440,7 +442,7 @@ theorem SpaceKey.checkDescriptors_sound (k : SpaceKey)
   if h : p.output = q.input then do
     let f : p.input.Trans q.input := h ▸ p.value
     q.input.checkDescriptors f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric
-    return ⟨p.input,q.output,f.chainUnchecked q.value⟩
+    return ⟨p.input,q.output,f.chainUnchecked q.value,none⟩
   else .error (p.output.mismatch q.input)
 
 /-- Successful native chaining of verified leaves with built-in intermediate
@@ -1211,7 +1213,7 @@ def ffiMakeExtrinsicTransformation (input output : PackedSpace)
         let some r := map x | throw .callback
         let y ← r.readDistance output.kind
         return cast output.kind.distance_eq.symm y
-      }⟩
+      },none⟩
 
 @[export odp_lean_dyn_input_space]
 def ffiDynInputSpace (p : Packed) : PackedSpace := p.inputSpace

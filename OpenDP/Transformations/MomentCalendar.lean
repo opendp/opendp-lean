@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Transformations.MomentBlocks
+public import Mathlib.Logic.Equiv.Fin.Basic
 import all Init.Data.FloatArray.Basic
 
 @[expose] public section
@@ -286,6 +287,46 @@ theorem momentCalendarRecords_member (d : MomentCalendarDomain)
     subst r
     exact ⟨List.mem_range.mp hs,momentCalendarSelect_member d xs hx slot row hsel⟩
 
+/-- Canonical zero-padding used by the native calendar compiler. -/
+def momentCalendarZero (d : MomentCalendarDomain) : Array FloatArray :=
+  d.row.fields.map fun field => (⟨Array.replicate field.width 0⟩ : FloatArray)
+
+/-- A single directed aligned-slot contraction, indexed independently of
+    the order in which its logical consumer requests the matrix axes. -/
+structure CalendarLagCoordinate (d : MomentCalendarDomain) where
+  left : MomentFieldIndex d.row
+  right : MomentFieldIndex d.row
+  lag : Nat
+  deriving DecidableEq
+
+def CalendarLagCoordinate.exact {d : MomentCalendarDomain} (c : CalendarLagCoordinate d)
+    (xs : List (Nat × Array FloatArray)) : Rat :=
+  ((List.range (d.slots-c.lag)).map fun j =>
+    momentRowRat (momentField (momentCalendarSlot (momentCalendarZero d) xs j)
+      c.left.1.val) c.left.2.val *
+    momentRowRat (momentField (momentCalendarSlot (momentCalendarZero d) xs (j+c.lag))
+      c.right.1.val) c.right.2.val).sum
+
+/-- The logical order is row-major in the original left and right fields,
+    even when the requested lag is negative. -/
+def calendarLagCoordinates (d : MomentCalendarDomain)
+    (left right : Fin d.row.fields.size) (lag : Nat) (reverse : Bool) :
+    List (CalendarLagCoordinate d) :=
+  let p := (d.row.fields[left.val]'left.isLt).width
+  let q := (d.row.fields[right.val]'right.isLt).width
+  List.ofFn fun i : Fin (p*q) =>
+    let a := (finProdFinEquiv.symm i).1
+    let b := (finProdFinEquiv.symm i).2
+    if reverse then ⟨⟨right,b⟩,⟨left,a⟩,lag⟩
+    else ⟨⟨left,a⟩,⟨right,b⟩,lag⟩
+
+/-- Metadata for a direct lag block is grounded in the actual certified
+    coordinates, not an independently compiled layout. -/
+structure CalendarLagLayout {d : MomentCalendarDomain} (unit : CertifiedUnitBlock d) where
+  terms : List (CalendarLagCoordinate d)
+  sound : ∀ xs, unit.coordinates.map (fun c => c.ideal xs) =
+    terms.map (fun c => c.exact xs)
+
 /-- A calendar block carries an optional improvement over its full-unit
     replacement bound when used under raw-row adjacency. Both bounds
     refer to the same canonical occupied records and coordinates. -/
@@ -296,13 +337,14 @@ structure CertifiedCalendarBlock (d : MomentCalendarDomain) where
     (unit.coordinates.map (fun c =>
       (c.ideal (momentCalendarRecords d.slots (r::xs)) -
         c.ideal (momentCalendarRecords d.slots xs))^2)).sum ≤ editSqBound
+  lagLayout : Option (CalendarLagLayout unit) := none
 
 def CertifiedCalendarBlock.ofUnit {d : MomentCalendarDomain} (b : CertifiedUnitBlock d) :
     CertifiedCalendarBlock d :=
   ⟨b,b.replacementSqBound,fun r xs hx =>
     b.replacement_energy_le _ _
       (momentCalendarRecords_member d _ hx)
-      (momentCalendarRecords_member d _ (fun x hm => hx x (by simp [hm])))⟩
+      (momentCalendarRecords_member d _ (fun x hm => hx x (by simp [hm]))),none⟩
 
 def momentCalendarField (d : MomentCalendarDomain)
     (i : Fin (d.slots*d.row.fields.size)) : Fin d.row.fields.size :=

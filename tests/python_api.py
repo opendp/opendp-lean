@@ -1547,6 +1547,22 @@ assert encoded == single(alias_data) == [3., 4., 5., 6., 8., 10.]
 assert aliased.output_domain.size == 6 and aliased.map(1) == single.map(1)
 assert lag_views["reverse"](encoded) == [3., 6., 4., 8., 5., 10.]
 assert lag_views["reverse"].adjoint([1, 2, 3, 4, 5, 6]) == [1, 3, 5, 2, 4, 6]
+# The original signed logical request is independent of the canonical
+# physical request. A host axis error must not become a different estimand.
+from unittest.mock import patch
+from opendp import _backend
+original_request = _backend._moment_request_args
+def wrong_lag_axis(request):
+    left, right, lag = request["lag"]
+    return original_request({"lag": (right, left, lag)})
+with patch.object(_backend, "_moment_request_args", wrong_lag_axis):
+    try:
+        _compile_moment_views(alias_calendar, dp.symmetric_distance(),
+            consumers={"forward": [forward], "reverse": [reverse]})
+    except dp.OpenDPException as exc:
+        assert exc.variant == "FFI"
+    else:
+        raise AssertionError("incorrect physical lag orientation accepted")
 
 # Total scatter on exactly the occupied support is a linear view of the
 # joint centered release, including its covariance, not a third noisy block.
@@ -1564,6 +1580,16 @@ assert cv["total"](encoded) == [1., 2., 2., 4.]
 assert cv["centered"](encoded) == [.5, 1., 1., 2.]*2
 assert cv["total"].adjoint([1, 2, 3, 4]) == [1, 5/off, 4]*2
 assert cv["centered"].adjoint(range(1, 9)) == [1, 5/off, 4, 5, 13/off, 8]
+# The sum of two finite encoded off-diagonals can overflow before
+# division by the compact scale, even when the decoded result is finite.
+large = float.fromhex("0x1.fffffffffffffp1023") * .6
+synthetic = [0., large, 0., 0., large, 0.]
+ideal = [0, 2*Fraction(large)/off, 2*Fraction(large)/off, 0]
+decoded = cv["total"](synthetic)
+assert cv["total"].exact(synthetic) == ideal
+assert decoded == list(map(float, ideal))
+assert all(abs(Fraction(v)-q) <= e for v,q,e in
+           zip(decoded, ideal, cv["total"].rounding_error_bounds(synthetic), strict=True))
 
 # A local row toggle touches at most two lag products, even for long calendars.
 long_calendar = dp.moment_calendar_domain([(1, 1.)], slots=32, groups=2, max_rows=64)
@@ -1656,18 +1682,51 @@ iv_measurement = iv >> dp.m.then_gaussian(scale=iv_scale)
 assert iv_measurement.map(1).allows_zcdp(.5)
 assert all(map(math.isfinite, iv_measurement.postprocess(reconstruct_iv)(iv_units)))
 
+# Couple two scalar scatter modes at a specified public precision.
+# The trace budget is per complete calendar/person, not per raw row edit.
+coupled_domain = dp.moment_calendar_domain([(1, 1.)], slots=2, max_rows=1)
+coupled_data = [[(0, [[1.]]), (1, [[-.5]])]]
+s = math.nextafter(math.sqrt(3.)/2, 0.)
+t = .5
+separate = dp.t.make_moments(coupled_domain, dp.symmetric_distance(),
+    requests=[{"centered": 0}])
+coupled = dp.t.make_moments(coupled_domain, dp.symmetric_distance(),
+    requests=[{"centered": 0, "coupled": (s,t)}])
+w, b = separate(coupled_data)
+e0, e1 = coupled(coupled_data)
+assert (w, b) == (1.125, .125)
+assert math.isclose(e0/s, w+b) and math.isclose(e1/t, w-b)
+assert coupled.output_domain.size == 2 and 2 <= coupled.map(1) < Fraction(201,100)
+assert 2 <= separate.map(1) < Fraction(201,100)
+# Exact decoder coefficients and ideal contrast variances use the actual
+# binary64 scales. Equal weights on the three variances preserve their sum
+# up to the dyadic approximation; the worst variance falls.
+a, c = 1/(2*Fraction(s)), 1/(2*Fraction(t))
+variance = (a*a+c*c, a*a+c*c, 4*a*a)
+assert 1 < variance[0] < Fraction(667,500) and max(variance) < Fraction(667,500)
+assert 4 <= sum(variance) < Fraction(4001,1000)
+assert max(variance)*coupled.map(1)**2 < 2*separate.map(1)**2
+for bad in [(1., .5), (s, 0.)]:
+    try:
+        dp.t.make_moments(coupled_domain, dp.symmetric_distance(),
+            requests=[{"centered": 0, "coupled": bad}])
+    except dp.OpenDPException:
+        pass
+    else:
+        raise AssertionError("invalid coupled precision accepted")
+
 # Both exact and rounded precision fusion use the actual encoded scale.
 # The logical adjoint describes the ideal covariance of that experiment.
 a = {"blocks": [(3., (0,)), (1., (1,))]}
-b = {"blocks": [(4., (0,)), (1., (1,))]}
+b = {"blocks": [(-4., (0,)), (1., (1,))]}
 fused, fv = _compile_moment_views(domain, dp.symmetric_distance(),
     consumers={"a": [a], "b": [b]})
 encoded = fused([[[.5], [-1.]]])
 assert encoded[0] == 2.5 and -1.415 < encoded[1] < -1.414
 assert fv["a"](encoded) == [1.5, -1.]
-assert fv["b"](encoded) == [2., -1.]
+assert fv["b"](encoded) == [-2., -1.]
 assert fv["a"].adjoint([1, 0]) == [Fraction(3, 5), 0]
-assert fv["b"].adjoint([1, 0]) == [Fraction(4, 5), 0]
+assert fv["b"].adjoint([1, 0]) == [Fraction(-4, 5), 0]
 assert fv["a"].adjoint([0, 1]) == [0, -1 / Fraction(encoded[1])]
 assert fv["a"].adjoint([0, 1]) == fv["b"].adjoint([0, 1])
 assert fused.output_domain.size == 2
@@ -1755,7 +1814,8 @@ cross_views = {"forward": [{**channel_base, "selected": [(0, 1)]}],
                "full": [channel_base]}
 shared, views = _compile_moment_views(channel_domain, dp.symmetric_distance(),
                                       consumers=cross_views)
-out = shared([[[1., 0.], [1., 0.], [0., 1.], [0., 1.]]])
+channel_data = [[[1., 0.], [1., 0.], [0., 1.], [0., 1.]]]
+out = shared(channel_data)
 assert shared.output_domain.size == 10
 assert views["forward"](out) == [-1., 1., -1., 1.]
 assert views["reverse"](out) == [-1., -1., 1., 1.]
@@ -1770,6 +1830,94 @@ assert offdiag == views["full"].adjoint([0, 0, 1] + [0]*13)
 assert sum(v*v for v in offdiag) < Fraction(501, 1000)*sum(v*v for v in diag)
 assert sum(v*v for v in views["forward"].adjoint([1, 0, 0, 0])) == sum(v*v for v in offdiag)
 assert shared.map(1) < Fraction(401, 100)
+# Consumer order and repetition do not change the experiment.
+reordered, repeated_views = _compile_moment_views(
+    channel_domain, dp.symmetric_distance(), consumers={
+        "full": cross_views["full"], "reverse": cross_views["reverse"],
+        "twice": cross_views["forward"] * 2})
+assert reordered(channel_data) == out and reordered.output_domain.size == shared.output_domain.size
+assert reordered.map(1) == shared.map(1) and reordered.map(2) == shared.map(2)
+assert repeated_views["twice"](out) == views["forward"](out) * 2
+assert repeated_views["twice"].adjoint([1, 0, 0, 0] * 2) == [
+    2*v for v in views["forward"].adjoint([1, 0, 0, 0])]
+count = {"blocks": [(1., ())]}
+mixed, mixed_views = _compile_moment_views(channel_domain, dp.symmetric_distance(),
+    consumers={"cross_and_count": [cross_views["reverse"][0], count], "full": cross_views["full"]})
+assert mixed(channel_data) == [1.] + out
+assert mixed_views["cross_and_count"](mixed(channel_data)) == views["reverse"](out) + [1.]
+assert mixed_views["cross_and_count"].adjoint([1, 0, 0, 0, 2]) == [
+    2] + views["reverse"].adjoint([1, 0, 0, 0])
+# A host layout proposal is not a certificate. Reject a transposed axis
+# or a zero decoder scale before evaluating any private rows.
+original_aliases = _backend._channel_aliases
+for transpose in (True, False):
+    def tampered_aliases(*args):
+        aliases = list(original_aliases(*args))
+        if transpose:
+            aliases[1], aliases[2] = aliases[2], aliases[1]
+        else:
+            aliases[0] = (aliases[0][0], 0.)
+        return iter(aliases)
+    with patch.object(_backend, "_channel_aliases", tampered_aliases):
+        try:
+            _compile_moment_views(channel_domain, dp.symmetric_distance(), consumers=cross_views)
+        except dp.OpenDPException as exc:
+            assert exc.variant == "FFI"
+        else:
+            raise AssertionError("invalid host moment view accepted")
+
+# A proposed sparse quotient is checked against the original polynomial
+# workload. Two coupled coordinates reconstruct three distinct consumers
+# and the identically zero polynomial, with a non-dyadic decoder coefficient.
+from opendp._backend import _compile_sparse_row_moment_views
+sparse_domain = dp.moments_domain([(1, 1.), (1, 1.)], max_rows=2, fixed=False)
+xx, yy = [(0, 0)]*2, [(1, 0)]*2
+physical = [{"coordinates": [[(3., xx), (3., yy)], [(1., xx), (-1., yy)]]}]
+original = {"coordinates": [[(1., xx)], [(1., yy)], [(1., xx), (2., yy)],
+                             [(1., xx), (-1., xx)]]}
+rows = [[(0, Fraction(1, 6)), (1, Fraction(1, 2))],
+        [(0, Fraction(1, 6)), (1, Fraction(-1, 2))],
+        [(0, Fraction(1, 2)), (1, Fraction(-1, 2))], []]
+sparse, sparse_views = _compile_sparse_row_moment_views(
+    sparse_domain, dp.symmetric_distance(), physical=physical,
+    consumers={"logical": [(original, rows)],
+               "scaled": [({"coordinates": [[(3., xx)]]},
+                           [[(0, Fraction(1, 2)), (1, Fraction(3, 2))]])]})
+data = [[[1.], [.5]], [[.5], [0.]]]
+z = sparse(data)
+reference = dp.t.make_moments(sparse_domain, dp.symmetric_distance(), requests=[original])
+view = sparse_views["logical"]
+assert sparse.output_domain.size == 2 and z == [4.5, 1.]
+assert view(z) == reference(data) == [1.25, .25, 1.75, 0.]
+assert view.adjoint([1, 2, 3, 4]) == [2, -2]
+assert sum(x*y for x, y in zip(view.adjoint([1, 2, 3, 4]), z)) == 7.
+# A sparse decoder rounds only the final exact rational, even near
+# underflow. Its certified error depends on the actual finite release.
+for noisy in ([1., 1.], [float.fromhex("0x1.fffffffffffffp1023")]*2,
+              [float.fromhex("0x0.0000000000001p-1022"), 0.]):
+    ideal = view.exact(noisy)
+    decoded = view(noisy)
+    assert all(abs(Fraction(v)-q) <= e for v, q, e in
+               zip(decoded, ideal, view.rounding_error_bounds(noisy), strict=True))
+    assert decoded == list(map(float, ideal))
+assert view.exact([1., 1.]) == [Fraction(2, 3), Fraction(-1, 3), 0, 0]
+assert sparse_views["scaled"](z) == [3.75]
+for bad_release in ([float("inf"), 0.], [float.fromhex("0x1.fffffffffffffp1023")]*2):
+    try:
+        sparse_views["scaled"](bad_release)
+    except dp.OpenDPException as exc:
+        assert exc.variant == "FFI"
+    else:
+        raise AssertionError("nonfinite input or overflowing decoded moment accepted")
+for bad in ([[(0, Fraction(1, 6)), (1, Fraction(-1, 2))], *rows[1:]],
+            [[(2, Fraction(1, 6)), (1, Fraction(1, 2))], *rows[1:]]):
+    try:
+        _compile_sparse_row_moment_views(sparse_domain, dp.symmetric_distance(),
+            physical=physical, consumers={"logical": [(original, bad)]})
+    except dp.OpenDPException as exc:
+        assert exc.variant == "FFI"
+    else:
+        raise AssertionError("invalid sparse moment reconstruction accepted")
 
 # A noncontiguous subset of channels should charge only its incident
 # channels, and retain the original consumer's orientation and order.
@@ -1870,3 +2018,203 @@ assert joint([(0, (0, [[-1.]]))] + rows) == [0., 1.25, 0.]
 assert joint(list(reversed(rows))) == joint(rows)
 assert joint.map(1) < Fraction(4)
 
+
+# Shared outer groups: the inner key is either the protected record
+# itself or an explicit key that may coincide across records. The oracle
+# enumerates observation pairs independently of the grouping executor.
+units = [
+    [(7, [[1., 0.], [1.]]), (7, [[0., 1.], [.5]]), (10**12, [[.5, .5], [1.]])],
+    [(7, [[.5, 0.], [1.]]), (10**12, [[0., 1.], [.5]])],
+    [(10**12, [[0., .5], [1.]]), (99, [[1., 0.], [.25]])],
+    [],
+]
+# A shared inner key, a distinct sibling bucket, and a newly occupied outer group.
+inner_keys = [[2**63, 8, 2**63], [2**63, 2**63], [2**63, 8], []]
+shared_units = [[((g, h), row) for (g, row), h in zip(unit, keys)]
+                for unit, keys in zip(units, inner_keys)]
+
+def grouped_oracle(units, i, j, shared_inner):
+    observations = []
+    counts = {}
+    for person, unit in enumerate(units):
+        for key, (x, a) in unit:
+            g, h = key if shared_inner else (key, person)
+            counts[g] = counts.get(g, 0) + 1
+            observations.append((g, h, x, a))
+    return sum(
+        Fraction(x[i]) * Fraction(a[0]) * Fraction(y[j]) * Fraction(b[0]) / counts[g]
+        for g, h, x, a in observations for g2, h2, y, b in observations if (g, h) == (g2, h2))
+
+pairs = [(1, 1), (0, 1), (0, 0)]
+# Row absolute sums are 2, column absolute sums at most 1. Use
+# repeated indices and exact rational, signed coefficients.
+weights = [
+    [(0, Fraction(1, 3)), (0, Fraction(2, 3)), (1, Fraction(-1, 2)), (2, Fraction(-1, 2))],
+    [(1, Fraction(1, 2)), (2, Fraction(1, 2)), (3, 1)],
+    [],
+]
+for shared_inner, records in [(False, units), (True, shared_units)]:
+    grouped = dp.grouped_moments_domain([(2, 1.), (1, 1.)], max_units=4,
+                                        max_rows_per_unit=3, shared_inner=shared_inner)
+    assert grouped.member(records) and not grouped.member([records[0] * 2])
+    full = (grouped, dp.symmetric_distance()) >> dp.t.then_moments(requests=[{"grouped": [0, 1]}])
+    contracted = dp.t.make_moments(grouped, dp.symmetric_distance(),
+                                   requests=[{"grouped": [0, 1], "selected": pairs}])
+    weighted = (grouped, dp.symmetric_distance()) >> dp.t.then_moments(
+        requests=[{"grouped": [0, 1], "contractions": weights}])
+    assert full.input_domain == contracted.input_domain == weighted.input_domain == grouped
+    for data in [records, [list(reversed(unit)) for unit in reversed(records)],
+                 *[records[:i] + records[i+1:] for i in range(len(records))], []]:
+        ideal = [grouped_oracle(data, i, j, shared_inner) for i in range(2) for j in range(2)]
+        assert full(data) == list(map(float, ideal))
+        assert contracted(data) == [float(ideal[2*i+j]) for i, j in pairs]
+        assert weighted(data) == [float(sum(q*ideal[j] for j, q in row)) for row in weights]
+    # Mix the existing product and polynomial requests with a shared-group
+    # contraction and its transpose. The native quotient is shared across
+    # consumers, not materialized as separately calibrated transformations.
+    requests = [
+        {"blocks": [(1., [])]},
+        {"coordinates": [[(1., [(0, 0), (1, 0)])]]},
+        {"grouped": [0, 1], "selected": [(0, 1)]},
+        {"reduce": [(0, 1 if shared_inner else "unit", [1, 2], [0, 2], 1)]},
+    ]
+    joint = dp.t.make_moments(grouped, dp.symmetric_distance(), requests=requests)
+    encoded, views = _compile_moment_views(grouped, dp.symmetric_distance(),
+        consumers={"fixed": requests[:2], "grouped": requests[2:3], "transpose": requests[3:]})
+    assert joint.output_domain.size == 4 and encoded.output_domain.size == 3
+    assert encoded.input_domain == joint.input_domain == grouped
+    reordered, reordered_views = _compile_moment_views(grouped, dp.symmetric_distance(),
+        consumers={"transpose": requests[3:], "grouped": requests[2:3],
+                   "fixed": requests[:2], "fixed_alias": requests[:2]})
+    assert reordered.output_domain == encoded.output_domain
+    assert reordered.map(0) == encoded.map(0) and reordered.map(1) == encoded.map(1)
+    for data in [records, list(reversed(records)), records[1:], []]:
+        expected = [
+            sum(map(len, data)),
+            sum(Fraction(row[0][0])*Fraction(row[1][0]) for unit in data for _, row in unit),
+            grouped_oracle(data, 0, 1, shared_inner),
+        ]
+        assert joint(data) == list(map(float, expected + expected[2:]))
+        release = encoded(data)
+        assert reordered(data) == release
+        assert reordered_views["fixed_alias"](release) == reordered_views["fixed"](release) == views["fixed"](release)
+        assert reordered_views["transpose"](release) == reordered_views["grouped"](release) == views["grouped"](release)
+        assert views["fixed"](release) == list(map(float, expected[:2]))
+        assert views["grouped"](release) == views["transpose"](release) == [float(expected[2])]
+    assert views["fixed"].size == views["grouped"].size == encoded.output_domain.size
+    assert encoded.map(1) < joint.map(1)
+    # Both syntaxes compile the same sparse workload, sharing the joint
+    # contraction certificate across compatible coordinates.
+    generic_requests = [*requests[:2], {"reduce": [(0, 1 if shared_inner else "unit",
+                                                    [0, 2], [1, 2], 1)]}, requests[3]]
+    generic = dp.t.make_moments(grouped, dp.symmetric_distance(), requests=generic_requests)
+    assert generic(records) == joint(records)
+    assert generic.map(0) == joint.map(0) and generic.map(1) == joint.map(1)
+    order = [2, 0, 3, 1]
+    interleaved = dp.t.make_moments(grouped, dp.symmetric_distance(),
+        requests=[generic_requests[i] for i in order])
+    assert interleaved(records) == [generic(records)[i] for i in order]
+    assert interleaved.map(0) == generic.map(0) and interleaved.map(1) == generic.map(1)
+    C = 9 if shared_inner else 3
+    compressed, gram_views = _compile_moment_views(grouped, dp.symmetric_distance(),
+        consumers={"gram": [{"grouped": [0, 1]}]})
+    assert compressed.output_domain.size == 3
+    assert gram_views["gram"](compressed(records)) == full(records)
+    assert C <= compressed.map(1) - compressed.map(0) < C + Fraction(1, 1000)
+    # The complete outer group is also a protected unit, regardless of
+    # its statistical keys. The joint radius must not grow with width.
+    local, local_views = _compile_moment_views(grouped, dp.symmetric_distance(), consumers={
+        "gram": [{"grouped": [0, 1], "grouping": ("unit", "all")}],
+        "alias": [{"grouped": [0, 1], "grouping": ("unit", "unit")}],
+    })
+    local_expected = [float(sum(
+        sum(Fraction(row[0][i])*Fraction(row[1][0]) for _, row in unit) *
+        sum(Fraction(row[0][j])*Fraction(row[1][0]) for _, row in unit) / len(unit)
+        for unit in records if unit)) for i in range(2) for j in range(2)]
+    assert local.output_domain.size == 3
+    assert local_views["gram"](local(records)) == local_views["alias"](local(records)) == local_expected
+    assert local.map(1)-local.map(0) == 3
+    assert C <= contracted.map(1) <= full.map(1) < C + Fraction(1, 1000)
+    assert C*Fraction(1414, 1000) <= weighted.map(1) < C*Fraction(1415, 1000)
+    zero = {"grouped": [0, 1], "scale": 0.}
+    zero_tx = dp.t.make_moments(grouped, dp.symmetric_distance(), requests=[zero])
+    assert zero_tx(records) == [0.]*4 and zero_tx.map(1) == zero_tx.map(0)
+    zero_encoded, zero_views = _compile_moment_views(grouped, dp.symmetric_distance(),
+        consumers={"gram": [{"grouped": [0, 1]}], "zero": [zero]})
+    assert zero_encoded.output_domain == compressed.output_domain
+    assert zero_views["zero"](zero_encoded(records)) == [0.]*4
+    invalid = [{"selected": [(0, 0), (0, 0)]}, {"selected": [(2, 0)]},
+               {"contractions": [[(4, 1)]]}]
+    if not shared_inner:
+        invalid.append({"grouping": (1, "unit"), "scale": 0.})
+    for kwargs in invalid:
+        try:
+            dp.t.make_moments(grouped, dp.symmetric_distance(), requests=[{"grouped": [0, 1], **kwargs}])
+        except (ValueError, dp.OpenDPException):
+            pass
+        else:
+            raise AssertionError("invalid grouped contraction accepted")
+
+# A shared-existing inner bucket can actually exceed b R² under insertion.
+positive = [((7, 8), [[1., 0.], [1.]])] * 3
+negative = [((7, 8), [[-1., 0.], [1.]])] * 3
+assert full([positive]*3) == [9., 0., 0., 0.]
+assert full([positive]*3 + [negative]) == [3., 0., 0., 0.]
+assert full.map(1) >= 6 > 3
+
+
+# More than two grouping keys can coexist on one protected-unit domain.
+three_keys = [[((g, h, int(g == 7)), row) for (g,h), row in unit] for unit in shared_units]
+tx = dp.t.make_moments(grouped, dp.symmetric_distance(), requests=[
+    {"reduce": [(2, "unit", [], [], 1)]},
+    {"reduce": [(2, "all", [], [], 1)]},
+    {"blocks": [(1., [])]},
+])
+assert tx(three_keys) == [float(Fraction(5, 3) + Fraction(6, 4)), 7., 7.]
+
+optimized = dp.t.make_moments(grouped, dp.symmetric_distance(), requests=[
+    {"grouped": [], "grouping": (2, "unit")},
+    {"grouped": [], "grouping": (2, "all")},
+    {"blocks": [(1., [])]},
+])
+assert optimized(three_keys) == tx(three_keys)
+assert optimized.map(1) == tx.map(1) and optimized.map(0) == tx.map(0)
+
+# Singleton outer groups are additive row Grams. Singleton inner groups
+# preserve the outer denominator and receive the fresh-bucket bound.
+flat = [row for unit in shared_units for row in unit]
+sites = [[row for row in flat if row[0][0] == site] for site in {row[0][0] for row in flat}]
+for outer, inner, groups in [
+    ("row", "all", [[row] for row in flat]),
+    ("all", "row", [flat]),
+    (0, "row", sites),
+    ("unit", "row", shared_units),
+]:
+    singleton, singleton_views = _compile_moment_views(grouped, dp.symmetric_distance(),
+        consumers={"gram": [{"grouped": [0, 1], "grouping": (outer, inner)}]})
+    expected = [float(sum(
+        Fraction(row[0][i])*Fraction(row[0][j])*Fraction(row[1][0])**2 / len(group)
+        for group in groups for _, row in group)) for i in range(2) for j in range(2)]
+    assert singleton.output_domain.size == 3
+    assert singleton_views["gram"](singleton(shared_units)) == expected
+    assert singleton.map(1)-singleton.map(0) == 3
+
+# Only two monomials are needed, even though the complete eighth-degree
+# feature tensor would have 32**8 coordinates.
+wide = dp.grouped_moments_domain([(32, 1.)], max_units=2, max_rows_per_unit=2)
+sparse_data = [[(0, [[1.] + [0.]*31]), (0, [[0.]*31 + [1.]])]]
+for outer, inner, radius in [("unit", "all", 2), (0, "unit", 2), (0, "all", 6)]:
+    sparse_request = {"reduce": [(outer, inner, [0]*8, [31]*8, 1)]}
+    sparse = dp.t.make_moments(wide, dp.symmetric_distance(), requests=[sparse_request])
+    assert sparse(sparse_data) == [0.5]
+    assert sparse.map(1)-sparse.map(0) == radius
+    sparse_grouped_request = {"grouped": [0]*8, "grouping": (outer, inner),
+                              "selected": [(0, 32**8-1)]}
+    sparse_direct = dp.t.make_moments(wide, dp.symmetric_distance(), requests=[sparse_grouped_request])
+    assert sparse_direct(sparse_data) == sparse(sparse_data) and sparse_direct.map(1) == sparse.map(1)
+    sparse_grouped, sparse_views = _compile_moment_views(wide, dp.symmetric_distance(), consumers={
+        "grouped": [sparse_grouped_request], "pair": [sparse_request],
+    })
+    assert sparse_grouped.output_domain.size == 1
+    assert sparse_grouped(sparse_data) == sparse_views["grouped"](sparse_grouped(sparse_data)) == sparse(sparse_data)
+    assert sparse_grouped.map(1) == sparse.map(1)

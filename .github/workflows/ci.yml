@@ -135,7 +135,7 @@ jobs:
           lake build OpenDP +OpenDP.Measurements.Continuous +OpenDP.Numerics.ReleaseRounding +OpenDP.Samplers.Bulk
           # These independent checks use the already built modules.
           printf '%s\n' tests/mechanisms.lean tests/lazy_uniform.lean tests/bulk.lean \
-            tests/continuous_rounding.lean experiments/NumericsAxioms.lean |
+            tests/continuous_rounding.lean tests/moment_pair_compiler.lean experiments/NumericsAxioms.lean |
             xargs -n 1 -P 2 lake env lean
 
       - name: Compile native dependency closure

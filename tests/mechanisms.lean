@@ -1488,6 +1488,54 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
       decodeFloat (momentOccupancyDivisor (2^53)) == some (2^53) do
     throw (IO.userError "occupancy divisor conversion mismatch")
 
+-- The ideal alias checker permits commuted products and reordered sums, but
+-- rejects a different coordinate, scale, or missing physical index.
+#eval show IO Unit from do
+  let logical : MomentCoordinate (Fin 3) := .add (.term ⟨2,[0,1]⟩) (.term ⟨1,[1,2]⟩)
+  let encoded : MomentCoordinate (Fin 3) :=
+    .scale (.add (.term ⟨1,[2,1]⟩) (.term ⟨2,[1,0]⟩)) 0.75
+  let physical : Array (MomentCoordinate (Fin 3)) := #[.term ⟨1,[0,0]⟩,encoded]
+  let some view := certifyMomentAlias? physical logical 1 (4/3)
+    | throw (IO.userError "valid scaled moment alias rejected")
+  unless view.index.val == 1 && view.ratio == 4/3 &&
+      (certifyMomentAlias? physical logical 0 (4/3)).isNone &&
+      (certifyMomentAlias? physical logical 1 1).isNone &&
+      (certifyMomentAlias? physical logical 2 (4/3)).isNone do
+    throw (IO.userError "unchecked moment alias accepted")
+
+-- A coupled encoding needs two coordinates to reconstruct either mode.
+-- The proof checker collects equal monomials and cancels signed terms.
+#eval show IO Unit from do
+  let w : MomentCoordinate (Fin 2) := .term ⟨1,[0]⟩
+  let b : MomentCoordinate (Fin 2) := .term ⟨1,[1]⟩
+  let s : Float := 0.8660254037844386
+  let some a := decodeFloat s | throw (IO.userError "invalid coupled scale")
+  let encoded : Array (MomentCoordinate (Fin 2)) :=
+    #[.scale (.add w b) s,.scale (.add w (.term ⟨-1,[1]⟩)) 0.5]
+  let c := 1/(2*a)
+  unless (certifyMomentLinearView? encoded w [(0,c),(1,1)]).isSome &&
+      (certifyMomentLinearView? encoded b [(0,c),(1,-1)]).isSome &&
+      (certifyMomentLinearView? encoded (.add w b) [(0,1/a)]).isSome &&
+      (certifyMomentLinearView? encoded b [(0,c),(1,1)]).isNone &&
+      (certifyMomentLinearView? encoded w [(0,c),(2,1)]).isNone do
+    throw (IO.userError "invalid sparse coupled view check")
+
+-- One person creates new inner buckets in two occupied outer groups.
+-- The old sibling buckets retain their sums, but not their denominators.
+#eval show IO Unit from do
+  let x (q : Rat) : Fin 1 → Rat := fun _ => q
+  let first := [(0,x 1),(0,x 1),(1,x 0)]
+  let second := [(0,x (-1)),(1,x 1)]
+  let added := [(0,x (-1)),(1,x 1),(1,x 1)]
+  let keys := [0,1,2]
+  let before := momentGroupedByPrivacyUnit keys [first,second] 0
+  let after := momentGroupedByPrivacyUnit keys [first,second,added] 0
+  unless before == 13/6 && after == 11/4 && after-before == 7/12 &&
+      momentGroupedGram ([x (-1),x 1,x 1] :: [[x (-1)]]) 0 == 1/2 &&
+      momentGroupedGram ([] : List (List (Fin 1 → Rat))) 0 == 0 &&
+      momentGroupedGram [[x 1,x 1]] 0 == 2 do
+    throw (IO.userError "normalized inner-bucket Gram mismatch")
+
 -- Both factors may have preprocessing error. A one-sided product
 -- certificate would miss the additional error of the second factor.
 #eval show IO Unit from do

@@ -1,0 +1,423 @@
+module
+
+public import OpenDP.Transformations.MomentBlocks
+
+@[expose] public section
+
+namespace OpenDP
+
+open scoped BigOperators
+
+set_option warningAsError true
+
+/-- A public grouping expression. Ordinary keys may have arbitrary private
+    values; protected units and singleton groups use structural identities. -/
+inductive MomentPairGroup
+  | all
+  | key (index : Nat)
+  | privacyUnit
+  | singleton
+  deriving DecidableEq, Ord, Repr
+
+structure MomentPairData (n : Nat) where
+  keys : Nat → Fin n → Nat
+  unit : Fin n → Nat
+  values : Fin n → Nat → Rat
+
+def MomentPairGroup.at (g : MomentPairGroup) (d : MomentPairData n) (i : Fin n) : Nat :=
+  match g with
+  | .all => 0
+  | .key k => d.keys k i
+  | .privacyUnit => d.unit i
+  | .singleton => i.val
+
+def momentPairMass (d : MomentPairData n) (g : MomentPairGroup) (i : Fin n) : Rat :=
+  ((Finset.univ.filter (fun j : Fin n => g.at d j = g.at d i)).card : Rat)
+
+def momentPairProduct (d : MomentPairData n) (i : Fin n) (m : List Nat) : Rat :=
+  (m.map (d.values i)).prod
+
+def momentPairRow (d : MomentPairData n) (m : List Nat) : Rat :=
+  ∑ i, momentPairProduct d i m
+
+/-- Ordered pair semantics, with the denominator attached only to the
+    outer grouping expression. Inner equality restricts the numerator. -/
+def momentPairValue (d : MomentPairData n) (g h : MomentPairGroup) (l r : List Nat) : Rat :=
+  ∑ i, ∑ j : Fin n, if g.at d i = g.at d j ∧ h.at d i = h.at d j then
+    momentPairProduct d i l * momentPairProduct d j r / momentPairMass d g i else 0
+
+def momentPairDiagonal (d : MomentPairData n) (g : MomentPairGroup) (m : List Nat) : Rat :=
+  ∑ i, momentPairProduct d i m / momentPairMass d g i
+
+/-- The same statistic on a proof-only Cartesian roster of outer and
+    inner keys, with one outer mass for all sibling buckets. Empty
+    intersections contribute zero. -/
+def momentPairGroupedValue (d : MomentPairData n) (g h : MomentPairGroup) (l r : List Nat) : Rat :=
+  let key (i : Fin n) := (g.at d i,h.at d i)
+  ∑ k ∈ (Finset.univ.image (g.at d)) ×ˢ (Finset.univ.image (h.at d)),
+    ((∑ i ∈ Finset.univ.filter (fun i => key i = k), momentPairProduct d i l) *
+      (∑ j ∈ Finset.univ.filter (fun j => key j = k), momentPairProduct d j r)) /
+      ((Finset.univ.filter (fun i : Fin n => g.at d i = k.1)).card : Rat)
+
+theorem momentPairGroupedValue_eq (d : MomentPairData n) (g h : MomentPairGroup) (l r : List Nat) :
+    momentPairGroupedValue d g h l r = momentPairValue d g h l r := by
+  let key (i : Fin n) := (g.at d i,h.at d i)
+  unfold momentPairGroupedValue momentPairValue
+  change (∑ k ∈ (Finset.univ.image (g.at d)) ×ˢ (Finset.univ.image (h.at d)),
+    ((∑ i ∈ Finset.univ.filter (fun i => key i = k), momentPairProduct d i l) *
+     (∑ j ∈ Finset.univ.filter (fun j => key j = k), momentPairProduct d j r)) /
+      ((Finset.univ.filter (fun i : Fin n => g.at d i = k.1)).card : Rat)) = _
+  have hkey (i : Fin n) (hi : i ∈ Finset.univ) :
+      key i ∈ (Finset.univ.image (g.at d)) ×ˢ (Finset.univ.image (h.at d)) :=
+    Finset.mem_product.mpr ⟨Finset.mem_image_of_mem (g.at d) hi,
+      Finset.mem_image_of_mem (h.at d) hi⟩
+  rw [← Finset.sum_fiberwise_of_maps_to hkey]
+  apply Finset.sum_congr rfl
+  intro k _
+  rw [Finset.sum_mul_sum,Finset.sum_div]
+  apply Finset.sum_congr rfl
+  intro i hi
+  have he : key i = k := (Finset.mem_filter.mp hi).2
+  have hg : g.at d i = k.1 := congrArg Prod.fst he
+  have hh : h.at d i = k.2 := congrArg Prod.snd he
+  rw [Finset.sum_div,Finset.sum_filter]
+  apply Finset.sum_congr rfl
+  intro j _
+  have hm : momentPairMass d g i = ((Finset.univ.filter (fun z : Fin n =>
+      g.at d z = k.1)).card : Rat) := by simp [momentPairMass,hg]
+  have hc : (g.at d i = g.at d j ∧ h.at d i = h.at d j) ↔ key j = k := by
+    constructor
+    · rintro ⟨h1,h2⟩
+      exact Prod.ext (h1.symm.trans hg) (h2.symm.trans hh)
+    · intro h1
+      exact ⟨hg.trans (congrArg Prod.fst h1).symm,
+        hh.trans (congrArg Prod.snd h1).symm⟩
+  simp only [hc,hm]
+
+theorem momentPairMass_pos (d : MomentPairData n) (g : MomentPairGroup) (i : Fin n) :
+    0 < momentPairMass d g i := by
+  unfold momentPairMass
+  exact_mod_cast Finset.card_pos.mpr ⟨i,by simp⟩
+
+theorem momentPairMass_eq (d : MomentPairData n) (g : MomentPairGroup) (i j : Fin n)
+    (h : g.at d i = g.at d j) : momentPairMass d g i = momentPairMass d g j := by
+  simp [momentPairMass,h]
+
+theorem momentPairMass_singleton (d : MomentPairData n) (i : Fin n) :
+    momentPairMass d .singleton i = 1 := by
+  have he : Finset.univ.filter (fun j : Fin n => j.val = i.val) = {i} := by
+    ext j
+    simp [Fin.ext_iff]
+  unfold momentPairMass
+  change (((Finset.univ.filter (fun j : Fin n => j.val = i.val)).card : Nat) : Rat) = 1
+  rw [he]
+  simp
+
+theorem momentPairProduct_append (d : MomentPairData n) (i : Fin n) (l r : List Nat) :
+    momentPairProduct d i (l++r) = momentPairProduct d i l * momentPairProduct d i r := by
+  simp [momentPairProduct]
+
+theorem momentPairValue_swap (d : MomentPairData n) (g h : MomentPairGroup) (l r : List Nat) :
+    momentPairValue d g h l r = momentPairValue d g h r l := by
+  unfold momentPairValue
+  rw [Finset.sum_comm]
+  apply Finset.sum_congr rfl
+  intro i _
+  apply Finset.sum_congr rfl
+  intro j _
+  by_cases he : g.at d i = g.at d j ∧ h.at d i = h.at d j
+  · have he' : g.at d j = g.at d i ∧ h.at d j = h.at d i := ⟨he.1.symm,he.2.symm⟩
+    rw [ite_eq_left he',ite_eq_left he,momentPairMass_eq d g i j he.1,mul_comm]
+  · have he' : ¬ (g.at d j = g.at d i ∧ h.at d j = h.at d i) :=
+      fun h' => he ⟨h'.1.symm,h'.2.symm⟩
+    rw [ite_eq_right he',ite_eq_right he]
+
+theorem momentPairValue_same (d : MomentPairData n) (g : MomentPairGroup) (l r : List Nat) :
+    momentPairValue d g g l r = momentPairValue d g .all l r := by
+  simp [momentPairValue,MomentPairGroup.at]
+
+theorem momentPairValue_innerSingleton (d : MomentPairData n) (g : MomentPairGroup) (l r : List Nat) :
+    momentPairValue d g .singleton l r = momentPairDiagonal d g (l++r) := by
+  unfold momentPairValue momentPairDiagonal
+  apply Finset.sum_congr rfl
+  intro i _
+  rw [Finset.sum_eq_single i]
+  · simp [MomentPairGroup.at,momentPairProduct_append]
+  · intro j _ hj
+    simp [MomentPairGroup.at,show i.val ≠ j.val from fun he => hj (Fin.ext he).symm]
+  · simp
+
+theorem momentPairValue_outerSingleton (d : MomentPairData n) (h : MomentPairGroup) (l r : List Nat) :
+    momentPairValue d .singleton h l r = momentPairRow d (l++r) := by
+  unfold momentPairValue momentPairRow
+  apply Finset.sum_congr rfl
+  intro i _
+  rw [Finset.sum_eq_single i]
+  · simp [momentPairMass_singleton,momentPairProduct_append]
+  · intro j _ hj
+    simp [MomentPairGroup.at,show i.val ≠ j.val from fun he => hj (Fin.ext he).symm]
+  · simp
+
+/-- The intercept on one side of an unrestricted normalized outer group
+    cancels its mass, leaving the ordinary row moment. -/
+theorem momentPairValue_intercept (d : MomentPairData n) (g : MomentPairGroup) (l : List Nat) :
+    momentPairValue d g .all l [] = momentPairRow d l := by
+  unfold momentPairValue momentPairRow
+  apply Finset.sum_congr rfl
+  intro i _
+  simp only [MomentPairGroup.at,momentPairProduct,List.map_nil,List.prod_nil,
+    mul_one,and_true]
+  change (∑ j : Fin n, if g.at d i = g.at d j then
+    momentPairProduct d i l / momentPairMass d g i else 0) = momentPairProduct d i l
+  simp_rw [eq_comm (a := g.at d i)]
+  rw [← Finset.sum_filter]
+  simp only [Finset.sum_const,nsmul_eq_mul]
+  change momentPairMass d g i * (momentPairProduct d i l / momentPairMass d g i) = _
+  field_simp [ne_of_gt (momentPairMass_pos d g i)]
+
+
+/-- Normal forms distinguish ordinary row moments, diagonal moments with
+    an outer mass, and genuine normalized pair moments. -/
+inductive MomentPairAtom
+  | row (factors : List Nat)
+  | diagonal (outer : MomentPairGroup) (factors : List Nat)
+  | pair (outer inner : MomentPairGroup) (left right : List Nat)
+  deriving DecidableEq, Repr
+
+def MomentPairAtom.value (a : MomentPairAtom) (d : MomentPairData n) : Rat :=
+  match a with
+  | .row m => momentPairRow d m
+  | .diagonal g m => momentPairDiagonal d g m
+  | .pair g h l r => momentPairValue d g h l r
+
+def momentPairSort (m : List Nat) : List Nat :=
+  m.mergeSort (fun a b => decide (a ≤ b))
+
+theorem momentPairProduct_sort (d : MomentPairData n) (i : Fin n) (m : List Nat) :
+    momentPairProduct d i (momentPairSort m) = momentPairProduct d i m :=
+  ((List.mergeSort_perm m _).map (d.values i)).prod_eq
+
+theorem momentPairValue_sort (d : MomentPairData n) (g h : MomentPairGroup) (l r : List Nat) :
+    momentPairValue d g h (momentPairSort l) (momentPairSort r) = momentPairValue d g h l r := by
+  simp only [momentPairValue,momentPairProduct_sort]
+
+theorem momentPairRow_sort (d : MomentPairData n) (m : List Nat) :
+    momentPairRow d (momentPairSort m) = momentPairRow d m := by
+  simp only [momentPairRow,momentPairProduct_sort]
+
+theorem momentPairDiagonal_sort (d : MomentPairData n) (g : MomentPairGroup) (m : List Nat) :
+    momentPairDiagonal d g (momentPairSort m) = momentPairDiagonal d g m := by
+  simp only [momentPairDiagonal,momentPairProduct_sort]
+
+/-- A canonical representation of one normalized product. Group
+    simplifications depend only on public grouping expressions. -/
+def momentPairNormalizeSorted (g h : MomentPairGroup) (l r : List Nat) : MomentPairAtom :=
+  if g = .singleton then .row (momentPairSort (l++r))
+  else if h = .singleton then .diagonal g (momentPairSort (l++r))
+  else
+    let k := if g = h then MomentPairGroup.all else h
+    if k = .all ∧ l = [] then .row r
+    else if k = .all ∧ r = [] then .row l
+    else if compare l r = .gt then .pair g k r l
+    else .pair g k l r
+
+def momentPairNormalize (g h : MomentPairGroup) (l r : List Nat) : MomentPairAtom :=
+  momentPairNormalizeSorted g h (momentPairSort l) (momentPairSort r)
+
+theorem momentPairNormalizeSorted_sound (d : MomentPairData n) (g h : MomentPairGroup)
+    (l r : List Nat) :
+    (momentPairNormalizeSorted g h l r).value d = momentPairValue d g h l r := by
+  unfold momentPairNormalizeSorted
+  split
+  · next hg =>
+    subst g
+    simp only [MomentPairAtom.value,momentPairRow_sort,momentPairValue_outerSingleton]
+  · split
+    · next hh =>
+      subst h
+      simp only [MomentPairAtom.value,momentPairDiagonal_sort,momentPairValue_innerSingleton]
+    · let k := if g = h then MomentPairGroup.all else h
+      have hk : momentPairValue d g k l r = momentPairValue d g h l r := by
+        by_cases he : g = h
+        · subst h
+          simp [k,momentPairValue_same]
+        · simp [k,he]
+      change (if k = .all ∧ l = [] then MomentPairAtom.row r
+        else if k = .all ∧ r = [] then MomentPairAtom.row l
+        else if compare l r = .gt then MomentPairAtom.pair g k r l
+        else MomentPairAtom.pair g k l r).value d = _
+      rw [← hk]
+      split
+      · next hl =>
+        simp only [MomentPairAtom.value,hl.1,hl.2]
+        rw [momentPairValue_swap,momentPairValue_intercept]
+      · split
+        · next hr =>
+          simp only [MomentPairAtom.value,hr.1,hr.2,momentPairValue_intercept]
+        · split <;> simp [MomentPairAtom.value,momentPairValue_swap]
+
+theorem momentPairNormalize_sound (d : MomentPairData n) (g h : MomentPairGroup)
+    (l r : List Nat) :
+    (momentPairNormalize g h l r).value d = momentPairValue d g h l r := by
+  rw [momentPairNormalize,momentPairNormalizeSorted_sound,momentPairValue_sort]
+
+/-- Public polynomial terms preserve the asymmetry of the normalization
+    (outer versus inner grouping) while commuting feature products. -/
+structure MomentPairTerm where
+  outer : MomentPairGroup
+  inner : MomentPairGroup
+  left : List Nat
+  right : List Nat
+  coefficient : Rat
+  deriving DecidableEq, Repr
+
+abbrev MomentPairRequest := List MomentPairTerm
+
+def MomentPairRequest.value (r : MomentPairRequest) (d : MomentPairData n) : Rat :=
+  (r.map (fun t => t.coefficient*momentPairValue d t.outer t.inner t.left t.right)).sum
+
+/-- Reuse the sparse polynomial collection and view equality machinery.
+    Each normalized atom is a symbolic scalar, not an observed value. -/
+def MomentPairRequest.terms (r : MomentPairRequest) (q : Rat) :
+    List (Rat × Multiset MomentPairAtom) :=
+  r.map fun t => (q*t.coefficient,{momentPairNormalize t.outer t.inner t.left t.right})
+
+theorem MomentPairRequest.terms_sound (r : MomentPairRequest) (q : Rat) (d : MomentPairData n) :
+    momentMonomialsValue (r.terms q) (fun a : MomentPairAtom => a.value d) = q*r.value d := by
+  unfold MomentPairRequest.terms MomentPairRequest.value momentMonomialsValue
+  simp only [List.map_map,Function.comp_def,Multiset.map_singleton,Multiset.prod_singleton,
+    momentPairNormalize_sound,mul_assoc,List.sum_map_mul_left]
+
+/-- A checked dataset-level reconstruction. The proof applies to every
+    row count, every key assignment, and all feature values. -/
+structure CertifiedMomentPairView (physical : Array MomentPairRequest) (logical : MomentPairRequest) where
+  weights : List (Fin physical.size × Rat)
+  sound {n : Nat} (d : MomentPairData n) :
+    logical.value d = (weights.map (fun w => w.2*physical[w.1.val].value d)).sum
+
+def certifyMomentPairView? (physical : Array MomentPairRequest) (logical : MomentPairRequest)
+    (weights : List (Nat × Rat)) : Option (CertifiedMomentPairView physical logical) := do
+  let ws : List (Fin physical.size × Rat) ← weights.mapM fun (j,q) =>
+    if h : j < physical.size then some (⟨j,h⟩,q) else none
+  let expanded := ws.flatMap (fun (w : Fin physical.size × Rat) => physical[w.1.val].terms w.2)
+  if h : (momentCollectMonomials (logical.terms 1)).Perm
+      (momentCollectMonomials expanded) then
+    return ⟨ws,fun d => by
+      have he := (h.map (fun t => t.1*(t.2.map (fun a : MomentPairAtom => a.value d)).prod)).sum_eq
+      change momentMonomialsValue _ (fun a : MomentPairAtom => a.value d) =
+        momentMonomialsValue _ (fun a : MomentPairAtom => a.value d) at he
+      rw [momentCollectMonomials_exact,momentCollectMonomials_exact,
+        MomentPairRequest.terms_sound,one_mul] at he
+      have hr (ls : List (Fin physical.size × Rat)) :
+          momentMonomialsValue (ls.flatMap (fun w => physical[w.1.val].terms w.2))
+            (fun a : MomentPairAtom => a.value d) =
+            (ls.map (fun w => w.2*physical[w.1.val].value d)).sum := by
+        induction ls with
+        | nil => rfl
+        | cons t ls ih =>
+          simp only [List.flatMap_cons,momentMonomialsValue,List.map_append,List.sum_append,
+            List.map_cons,List.sum_cons]
+          change momentMonomialsValue (physical[t.1.val].terms t.2) _ +
+            momentMonomialsValue (ls.flatMap (fun w => physical[w.1.val].terms w.2)) _ = _
+          rw [MomentPairRequest.terms_sound,ih]
+      dsimp only [expanded] at he
+      rw [hr] at he
+      exact he⟩
+  else none
+
+
+abbrev MomentPairPolynomial := List (Rat × Multiset MomentPairAtom)
+
+structure MomentPairPivot where
+  atom : Multiset MomentPairAtom
+  polynomial : MomentPairPolynomial
+  source : List (Nat × Rat)
+
+def momentPairScale (q : Rat) (p : MomentPairPolynomial) : MomentPairPolynomial :=
+  p.map (fun t => (q*t.1,t.2))
+
+def momentPairWeightScale (q : Rat) (ws : List (Nat × Rat)) : List (Nat × Rat) :=
+  ws.map (fun w => (w.1,q*w.2))
+
+def momentPairCompactWeights (ws : List (Nat × Rat)) : List (Nat × Rat) :=
+  (ws.map Prod.fst).dedup.filterMap fun j =>
+    let q := ((ws.filter (fun w => w.1 == j)).map Prod.snd).sum
+    if q = 0 then none else some (j,q)
+
+attribute [local instance] lexOrd
+
+/-- Prefer simpler requested expressions, with a deterministic structural
+    tie-break. The key contains every field of a request. -/
+def momentPairRequestOrderKey (r : MomentPairRequest) :=
+  (r.length,r.map fun t =>
+    (t.outer,t.inner,t.left,t.right,t.coefficient.num,t.coefficient.den))
+
+/-- Exact incremental elimination proposes a basis of original logical
+    coordinates in a public order independent of consumer registration.
+    Decoder rows are returned in the original logical order.
+    This is search only; the checked layout below does not trust it. -/
+def proposeMomentPairViews (logical : Array MomentPairRequest) :
+    Array MomentPairRequest × Array (List (Nat × Rat)) := Id.run do
+  let mut physical := #[]
+  let mut decoder := Array.replicate logical.size ([] : List (Nat × Rat))
+  let mut pivots : Array MomentPairPivot := #[]
+  let ordered := logical.toList.zipIdx.mergeSort (fun a b =>
+    (compare (momentPairRequestOrderKey a.1) (momentPairRequestOrderKey b.1)).isLE)
+  for (request,i) in ordered do
+    let mut p := momentCollectMonomials (request.terms 1)
+    let mut ws := []
+    for pivot in pivots do
+      let q := ((p.find? (fun t => t.2 == pivot.atom)).map Prod.fst).getD 0
+      if q != 0 then
+        p := momentCollectMonomials (p ++ momentPairScale (-q) pivot.polynomial)
+        ws := momentPairCompactWeights (ws ++ momentPairWeightScale q pivot.source)
+    match p with
+    | [] => decoder := decoder.set! i ws
+    | (q,a)::_ =>
+      let index := physical.size
+      physical := physical.push request
+      decoder := decoder.set! i [(index,1)]
+      pivots := pivots.push ⟨a,momentPairScale (1/q) p,
+        momentPairWeightScale (1/q) ((index,1)::momentPairWeightScale (-1) ws)⟩
+  return (physical,decoder)
+
+structure CertifiedMomentPairLayout (logical : Array MomentPairRequest) where
+  physical : Array MomentPairRequest
+  views (i : Fin logical.size) : CertifiedMomentPairView physical logical[i.val]
+
+/-- Every logical coordinate is checked against the selected physical
+    expressions. In particular a bug in rank search cannot change an
+    estimand. These are exact linear views (zero affine offset). -/
+def compileMomentPairViews? (logical : Array MomentPairRequest) :
+    Option (CertifiedMomentPairLayout logical) := do
+  let (physical,rows) := proposeMomentPairViews logical
+  let check (i : Fin logical.size) :=
+    certifyMomentPairView? physical logical[i.val] (rows[i.val]?.getD [])
+  if h : ∀ i, (check i).isSome then
+    return ⟨physical,fun i => (check i).get (h i)⟩
+  else none
+
+
+/-- A covariance component is a grouping expression and a polynomial
+    pair kernel on public feature products. A basis matrix expands into
+    these terms without a model-specific case in the compiler. -/
+structure MomentPairComponent where
+  group : MomentPairGroup
+  kernel : List (Rat × List Nat × List Nat)
+  deriving Repr
+
+def momentPairT (a : MomentPairComponent) (l r : List Nat) : MomentPairRequest :=
+  a.kernel.map fun (q,u,v) => ⟨a.group,.all,u++l,v++r,q⟩
+
+def momentPairD (a b : MomentPairComponent) : MomentPairRequest :=
+  a.kernel.flatMap fun (q,u,v) => b.kernel.map fun (s,x,y) =>
+    ⟨a.group,b.group,u++y,v++x,q*s⟩
+
+/-- T uses the outer component's kernel and two design monomials; D uses
+    the oriented product of the two kernels, retaining the row denominator. -/
+def momentPairRegressionRequests (design : List (List Nat))
+    (components : List MomentPairComponent) : Array MomentPairRequest :=
+  ((components.flatMap fun a => design.flatMap fun l => design.map (momentPairT a l)) ++
+    (components.flatMap fun a => components.map (momentPairD a))).toArray
+
+end OpenDP
