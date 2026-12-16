@@ -89,6 +89,11 @@ theorem nativeFloat_decode_of_finite (x : Float)
   obtain ⟨q,hq,hr⟩ := Model.Algebraic.exists_toRat?_of_isFinite h
   exact ⟨q,hq,hr⟩
 
+theorem nativeFloat_decode_zero : decodeFloat (0 : Float) = some 0 := by
+  change some (FloatLib.Numerics.Dyadic.mk
+    (Model.ofNatBits (fmt := FloatFormat.binary64) 0).signBit 0 0).toRat = some 0
+  rw [FloatLib.Numerics.Dyadic.toRat_mk_zero]
+
 /-- A native list left fold stays finite and has bounded absolute error
     under public bounds on input length and exact input magnitude. The
     extra leaf in the magnitude budget is the public zero seed. -/
@@ -105,10 +110,7 @@ theorem nativeListSum_error (xs : List Float) (n : Nat) (C : Rat)
   let t := (ReductionTree.leftChain (0 : Float) xs).map Numerics.ofFloat
   have hleaves : t.leaves = ((0 : Float) :: xs).map Numerics.ofFloat := by
     simp [t, ReductionTree.leaves_leftChain]
-  have hz : decodeFloat (0 : Float) = some 0 := by
-    change some (FloatLib.Numerics.Dyadic.mk
-      (Model.ofNatBits (fmt := FloatFormat.binary64) 0).signBit 0 0).toRat = some 0
-    rw [FloatLib.Numerics.Dyadic.toRat_mk_zero]
+  have hz := nativeFloat_decode_zero
   have hinputs (x : Numerics.Binary64) (hx : x ∈ t.leaves) :
       ∃ q : Rat, x.toRat? = some q ∧ |q| ≤ C := by
     rw [hleaves] at hx

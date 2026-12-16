@@ -17,17 +17,17 @@ set_option warningAsError true
 def torchOccupiedMeans {A : Type} {k : Nat} (row : A → Fin k → Float)
     (xs : List A) : Array Float :=
   let divisor := momentOccupancyDivisor xs.length
-  (torchMoments row xs).map (fun s => s / divisor)
+  (torchSequentialMoments row xs).map (fun s => s / divisor)
 
 theorem torchOccupiedMeans_size {A : Type} {k : Nat} (row : A → Fin k → Float)
     (xs : List A) : (torchOccupiedMeans row xs).size = k := by
-  simp [torchOccupiedMeans,torchMoments]
+  simp [torchOccupiedMeans,torchSequentialMoments]
 
 theorem torchOccupiedMeans_get {A : Type} {k : Nat} (row : A → Fin k → Float)
     (xs : List A) (i : Fin k) :
     (torchOccupiedMeans row xs)[i.val]'(by rw [torchOccupiedMeans_size]; exact i.isLt) =
-      nativeMomentCoordinate (fun x => row x i) xs / momentOccupancyDivisor xs.length := by
-  simp [torchOccupiedMeans,torchMoments_eq,nativeMoments]
+      nativeSequentialMomentCoordinate (fun x => row x i) xs / momentOccupancyDivisor xs.length := by
+  simp [torchOccupiedMeans,torchSequentialMoments_eq]
 
 /-- Shared centered operand, usable by every subsequent tensor
     contraction. A missing slot is retained as none until zero extension;
@@ -43,7 +43,7 @@ theorem torchCenterSlots_get {A : Type} {k : Nat} (row : A → Fin k → Float)
     (slots : List (Option A)) :
     torchCenterSlots row slots = slots.map (Option.map fun x =>
       Array.ofFn (fun i : Fin k => row x i -
-        nativeMomentCoordinate (fun y => row y i) (slots.filterMap id) /
+        nativeSequentialMomentCoordinate (fun y => row y i) (slots.filterMap id) /
           momentOccupancyDivisor (slots.filterMap id).length)) := by
   unfold torchCenterSlots
   apply List.map_congr_left
@@ -112,7 +112,7 @@ theorem torchOccupiedMean_error {A : Type} {k : Nat} (row : A → Fin k → Floa
     obtain ⟨q,hq,hqC⟩ := hb x hx
     rw [hq]
     exact_mod_cast hqC
-  obtain ⟨r,hr,herr⟩ := nativeMomentCoordinate_error (fun x => row x i)
+  obtain ⟨r,hr,herr⟩ := nativeSequentialMomentCoordinate_error (fun x => row x i)
     xs xs.length C hC le_rfl hb hsmall hlimit
   have herr' : |(r : ℝ)-S| ≤ m*e := by
     have hsum : (((xs.map (fun x => (decodeFloat (row x i)).getD 0)).sum : Rat) : ℝ) = S := by

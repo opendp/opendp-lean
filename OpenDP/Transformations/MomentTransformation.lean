@@ -33,11 +33,14 @@ theorem nativeMoments_error {A : Type} {k : Nat}
     (hE : 0 ≤ E)
     (hb : ∀ x ∈ xs, ∀ i, ∃ q : Rat, decodeFloat (row x i) = some q ∧
       |q| ≤ B i ∧ |(q : ℝ) - ideal x i| ≤ e i)
-    (hsmall : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
-    (hlimit : ∀ i, (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-      ((n : ℝ) + 1) * (B i : ℝ) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal)
-    (hbudget : ∑ i, (2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
-      ((n : ℝ) + 1) * (B i : ℝ) + (n : ℝ) * e i)^2 ≤ E^2) :
+    (hsmall : 2 * (Nat.clog 2 (n + 1) : ℝ) *
+      Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1)
+    (hlimit : ∀ i, (1 + 2 * (Nat.clog 2 (n + 1) : ℝ) *
+      Model.unitRoundoffIn FloatFormat.binary64 .nearest) * ((n : ℝ) * (B i : ℝ)) ≤
+      (Model.posMaxFinite FloatFormat.binary64).toReal)
+    (hbudget : ∑ i, (2 * (Nat.clog 2 (n + 1) : ℝ) *
+      Model.unitRoundoffIn FloatFormat.binary64 .nearest * ((n : ℝ) * (B i : ℝ)) +
+      (n : ℝ) * e i)^2 ≤ E^2) :
     ∃ q : Fin k → Rat,
       (∀ i, decodeFloat (nativeMomentCoordinate (fun x => row x i) xs) = some (q i)) ∧
       ‖(WithLp.toLp 2 (fun i => (q i : ℝ)) : EuclideanSpace ℝ (Fin k)) -
@@ -47,9 +50,7 @@ theorem nativeMoments_error {A : Type} {k : Nat}
     (hB i) (he i) hs (fun x hx => hb x hx i) hsmall (hlimit i)
   choose q hq herror using hc
   refine ⟨q,hq,?_⟩
-  apply momentError_norm _ _ (fun i => 2 * (n : ℝ) *
-    Model.unitRoundoffIn FloatFormat.binary64 .nearest * ((n : ℝ) + 1) *
-    (B i : ℝ) + (n : ℝ) * e i) E hE _ hbudget
+  apply momentError_norm _ _ _ E hE _ hbudget
   intro i
   have hsum (zs : List A) : ((zs.map ideal).sum : EuclideanSpace ℝ (Fin k)) i =
       (zs.map (fun x => ideal x i)).sum := by

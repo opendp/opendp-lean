@@ -75,6 +75,7 @@ def momentSqrtUpper (q : Rat) : Rat :=
     let r : Rat := (s : Rat) / (den : Rat)
     if r*r = q then r else ((s+1 : Nat) : Rat) / (den : Rat)
 
+/-- Sequential budget for inner reductions in centering, scatter and lag. -/
 def momentReductionFactor (n : Nat) : Rat := 2 * (n : Rat) * momentRoundoff
 
 def momentCoordinateError (n : Nat) (b : MomentBounds) : Rat :=
@@ -82,6 +83,15 @@ def momentCoordinateError (n : Nat) (b : MomentBounds) : Rat :=
 
 def momentCoordinateRange (n : Nat) (b : MomentBounds) : Rat :=
   (1 + momentReductionFactor n) * ((n : Rat)+1) * b.rounded
+
+/-- The depth includes the zero seed, but the absolute-input budget does not. -/
+def momentPairwiseFactor (n : Nat) : Rat := 2 * (Nat.clog 2 (n + 1) : Rat) * momentRoundoff
+
+def momentPairwiseError (n : Nat) (b : MomentBounds) : Rat :=
+  momentPairwiseFactor n * ((n : Rat) * b.rounded) + (n : Rat) * b.error
+
+def momentPairwiseRange (n : Nat) (b : MomentBounds) : Rat :=
+  (1 + momentPairwiseFactor n) * ((n : Rat) * b.rounded)
 
 /-- The numerical certificate depends only on the bounded units evaluated
     by the kernel, not on the adjacency of the original records. -/
@@ -96,9 +106,9 @@ theorem boundedMoments_decodedError {D : Type} [Domain D] {k : Nat}
           |q| ≤ (b i).rounded ∧ |q-idealRow x i| ≤ (b i).error)
     (E : ℝ) (hE : 0 ≤ E)
     (hB : ∀ i, 0 ≤ (b i).rounded) (he : ∀ i, 0 ≤ (b i).error)
-    (hsmall : momentReductionFactor n ≤ 1)
-    (hlimit : ∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite)
-    (hEbudget : ((List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum : ℝ) ≤ E^2)
+    (hsmall : momentPairwiseFactor n ≤ 1)
+    (hlimit : ∀ i, momentPairwiseRange n (b i) ≤ momentMaxFinite)
+    (hEbudget : ((List.ofFn (fun i => (momentPairwiseError n (b i))^2)).sum : ℝ) ≤ E^2)
     (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs, f xs = nativeMoments row xs})
     (xs : List (Domain.Carrier D)) (hs : xs.length ≤ n)
     (hx : ∀ x ∈ xs, Domain.member domain x) :
@@ -111,24 +121,24 @@ theorem boundedMoments_decodedError {D : Type} [Domain D] {k : Nat}
   let ideal (x : Domain.Carrier D) : EuclideanSpace ℝ (Fin k) :=
     WithLp.toLp 2 (fun i => (idealRow x i : ℝ))
   have hlen : xs.length ≤ n := hs
-  have hsmall' : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1 := by
+  have hsmall' : 2 * (Nat.clog 2 (n + 1) : ℝ) *
+      Model.unitRoundoffIn FloatFormat.binary64 .nearest ≤ 1 := by
     rw [← momentRoundoff_real]
-    unfold momentReductionFactor at hsmall
+    unfold momentPairwiseFactor at hsmall
     exact_mod_cast hsmall
   have hlimit' (i : Fin k) :
-      (1 + 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
-      ((n : ℝ) + 1) * ((b i).rounded : ℝ) ≤
-      (Model.posMaxFinite FloatFormat.binary64).toReal := by
+      (1 + 2 * (Nat.clog 2 (n + 1) : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest) *
+      ((n : ℝ) * ((b i).rounded : ℝ)) ≤ (Model.posMaxFinite FloatFormat.binary64).toReal := by
     rw [← momentRoundoff_real, ← momentMaxFinite_real]
     have h := hlimit i
-    unfold momentCoordinateRange momentReductionFactor at h
+    unfold momentPairwiseRange momentPairwiseFactor at h
     exact_mod_cast h
-  have hbudget' : ∑ i, (2 * (n : ℝ) *
-      Model.unitRoundoffIn FloatFormat.binary64 .nearest * ((n : ℝ)+1) *
-      ((b i).rounded : ℝ) + (n : ℝ) * ((b i).error : ℝ))^2 ≤ (E : ℝ)^2 := by
+  have hbudget' : ∑ i, (2 * (Nat.clog 2 (n + 1) : ℝ) *
+      Model.unitRoundoffIn FloatFormat.binary64 .nearest * ((n : ℝ) * ((b i).rounded : ℝ)) +
+      (n : ℝ) * ((b i).error : ℝ))^2 ≤ E^2 := by
     rw [← momentRoundoff_real]
     rw [List.sum_ofFn] at hEbudget
-    unfold momentCoordinateError momentReductionFactor at hEbudget
+    unfold momentPairwiseError momentPairwiseFactor at hEbudget
     exact_mod_cast hEbudget
   simp only [momentOutputAt,compute.property,nativeMoments,Array.getElem_ofFn]
   apply nativeMoments_error
@@ -155,11 +165,11 @@ def makeBoundedMoments {D : Type} [Domain D] {k : Nat}
           |q| ≤ (b i).rounded ∧ |q-idealRow x i| ≤ (b i).error)
     (C E : Rat) (hC : 0 ≤ C) (hE : 0 ≤ E)
     (hB : ∀ i, 0 ≤ (b i).rounded) (he : ∀ i, 0 ≤ (b i).error)
-    (hsmall : momentReductionFactor n ≤ 1)
-    (hlimit : ∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite)
+    (hsmall : momentPairwiseFactor n ≤ 1)
+    (hlimit : ∀ i, momentPairwiseRange n (b i) ≤ momentMaxFinite)
     (hCbudget : ∀ xs, Domain.member domain xs →
       (List.ofFn (fun i => (idealRow xs i)^2)).sum ≤ C^2)
-    (hEbudget : (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum ≤ E^2)
+    (hEbudget : (List.ofFn (fun i => (momentPairwiseError n (b i))^2)).sum ≤ E^2)
     (diameter : Option {R : Rat // 0 ≤ R ∧
       ∀ xs ys, Domain.member domain xs → Domain.member domain ys →
         (List.ofFn (fun i => (idealRow xs i -
@@ -239,13 +249,13 @@ def makeBoundedMoments? {D : Type} [Domain D] {k : Nat}
       have h := (rowcert xs hx i).1
       have hi := pow_le_pow_left₀ (abs_nonneg _) h 2
       rwa [sq_abs] at hi
-  let E2 := (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum
+  let E2 := (List.ofFn (fun i => (momentPairwiseError n (b i))^2)).sum
   let C := momentSqrtUpper C2
   let E := momentSqrtUpper E2
   if h : 0 ≤ C ∧ 0 ≤ E ∧ C2 ≤ C^2 ∧ E2 ≤ E^2 ∧
       (∀ i, 0 ≤ (b i).rounded) ∧ (∀ i, 0 ≤ (b i).error) ∧
-      momentReductionFactor n ≤ 1 ∧
-      (∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite) then
+      momentPairwiseFactor n ≤ 1 ∧
+      (∀ i, momentPairwiseRange n (b i) ≤ momentMaxFinite) then
     let construct := makeBoundedMoments domain n fixed row idealRow b rowcert C E h.1 h.2.1
       h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1 h.2.2.2.2.2.2.2
       (fun xs hx => (hC2 xs hx).trans h.2.2.1) h.2.2.2.1

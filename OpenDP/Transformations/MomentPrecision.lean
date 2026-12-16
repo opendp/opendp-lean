@@ -117,8 +117,7 @@ def certifyCoupledScalarBlock? {D : Type} [Domain D] {d : D}
           let compute (xs : List (Domain.Carrier D)) := nativeMoments encode (xs.map pair)
           have hcompute (xs : List (Domain.Carrier D)) :
               compute xs = nativeMoments (fun x i => encode (pair x) i) xs := by
-            unfold compute nativeMoments nativeMomentCoordinate
-            simp only [List.foldl_map]
+            exact nativeMoments_map encode pair xs
           return CertifiedUnitBlock.ofFn
             (fun i => ⟨fun xs => encode (pair xs) i,fun xs => ideal xs i,bd i,
               fun xs hx => hsound xs hx i⟩) (C^2) (4*C^2) hnorm hdiam compute hcompute

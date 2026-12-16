@@ -181,7 +181,7 @@ def makeGroupedCalendarBlocks? (d : MomentGroupedCalendarDomain) (n : Nat)
   let indexed := b.indexed
   let budget (i : Fin k) := (indexed.val i).bounds
   let C2 := (blocks.map CertifiedCalendarBlock.editSqBound).sum
-  let E2 := (List.ofFn (fun i => (momentCoordinateError d.groups (budget i))^2)).sum
+  let E2 := (List.ofFn (fun i => (momentPairwiseError d.groups (budget i))^2)).sum
   let C := momentSqrtUpper C2
   let E := momentSqrtUpper E2
   let group := makeGroupedMomentCalendarUnits d n
@@ -193,8 +193,8 @@ def makeGroupedCalendarBlocks? (d : MomentGroupedCalendarDomain) (n : Nat)
     ideal (momentCalendarRecords d.calendar.slots (rs.map Prod.snd))
   if h : 0 ≤ C ∧ C2 ≤ C^2 ∧ 0 ≤ E ∧ E2 ≤ E^2 ∧
       (∀ i, 0 ≤ (budget i).rounded) ∧ (∀ i, 0 ≤ (budget i).error) ∧
-      momentReductionFactor d.groups ≤ 1 ∧
-      (∀ i, momentCoordinateRange d.groups (budget i) ≤ momentMaxFinite) then
+      momentPairwiseFactor d.groups ≤ 1 ∧
+      (∀ i, momentPairwiseRange d.groups (budget i) ≤ momentMaxFinite) then
     have hstep (r : Nat × (Nat × Array FloatArray))
         (rs : List (Nat × (Nat × Array FloatArray)))
         (hr : Domain.member d r) (hs : ∀ x ∈ rs, Domain.member d x) :

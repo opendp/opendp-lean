@@ -1467,6 +1467,24 @@ example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
       TorchLean.Tensor.get2 gram (1 : Fin 2) (0 : Fin 1) == 25 do
     throw (IO.userError "weighted tensor cross product mismatch")
 
+-- Compare executable backends against a materialized zero-seeded tree,
+-- including lengths on either side of powers of two in the leaf count.
+#eval show IO Unit from do
+  let scalar : MomentProgram Float ([.term ⟨1, [()]⟩] : List (MomentCoordinate Unit)) := .scalar _
+  let signed : List Float := [9007199254740992, 1, -9007199254740992]
+  for n in [0, 1, 2, 3, 4, 6, 7, 8, 14, 15, 16] do
+    let xs := ((List.replicate 6 signed).flatten).take n
+    let tree := TorchLean.Tensor.ReduceOrder.pairwise.tree xs.length
+    let expected := tree.eval (· + ·) (fun i => i.elim (0 : Float) (fun j => xs[j.val]))
+    let gram := torchCrossMoments (fun x (_ : Fin 1) => x) (fun _ (_ : Fin 1) => 1) xs
+    unless (scalar.run (fun x _ => x) xs).map Float.toBits == [expected.toBits] &&
+        (torchMoments (fun x (_ : Fin 1) => x) xs).map Float.toBits == #[expected.toBits] &&
+        (TorchLean.Tensor.get2 gram 0 0).toBits == expected.toBits do
+      throw (IO.userError s!"pairwise moment schedule mismatch at actual length {n}")
+    if n == 3 then
+      unless expected == 1 && nativeSequentialMomentCoordinate id xs == 0 do
+        throw (IO.userError "signed fixture must distinguish the two schedules")
+
 -- A nested unit is one privacy record, regardless of its number of
 -- leaves. Ragged leaves produce three pooled orthogonal scatter modes.
 #eval show IO Unit from do

@@ -22,13 +22,13 @@ def CertifiedUnitBlock.toDatasetProgram? {D : Type} [Domain D]
   let budget (i : Fin k) := (indexed.val i).bounds
   let eval (x : Domain.Carrier D) (i : Fin k) := (indexed.val i).eval x
   let ideal (x : Domain.Carrier D) (i : Fin k) := (indexed.val i).ideal x
-  let E2 := (List.ofFn fun i => (momentCoordinateError n (budget i))^2).sum
+  let E2 := (List.ofFn fun i => (momentPairwiseError n (budget i))^2).sum
   let compute : {f : List (Domain.Carrier D) → Array Float //
       ∀ xs, f xs = nativeMoments eval xs} :=
     ⟨b.compute.val,fun xs => by unfold eval; rw [indexed.property]; exact b.compute.property xs⟩
   if h : 0 ≤ b.sqBound ∧ 0 ≤ E2 ∧ (∀ i, 0 ≤ (budget i).rounded) ∧
-      (∀ i, 0 ≤ (budget i).error) ∧ momentReductionFactor n ≤ 1 ∧
-      (∀ i, momentCoordinateRange n (budget i) ≤ momentMaxFinite) then
+      (∀ i, 0 ≤ (budget i).error) ∧ momentPairwiseFactor n ≤ 1 ∧
+      (∀ i, momentPairwiseRange n (budget i) ≤ momentMaxFinite) then
     some ⟨k,(fun xs => ⟨compute.val xs,by rw [compute.property]; simp [nativeMoments]⟩),
       b.sqBound,E2,h.1,h.2.1,by
       let f (x : Domain.Carrier D) : EuclideanSpace ℝ (Fin k) :=

@@ -1597,6 +1597,21 @@ compact = (domain, dp.symmetric_distance()) >> dp.t.then_field_moments(
     blocks=[(1., ()), (1., (0,), off)])
 assert compact([[[1., 1.]]]) == [1., 1., off, 1.]
 assert compact.map(2) < 6 and compact.map(1) == compact.map(0)
+
+# Calibration uses the public cap, without constructing any private rows.
+for fixed_count in (False, True):
+    large = dp.moments_domain([(10, 1.)], max_rows=100_000_000, fixed=fixed_count)
+    gram = dp.t.make_field_moments(
+        large, dp.symmetric_distance(), blocks=[(1., (0,), off)])
+    edit = 2 if fixed_count else 1
+    assert gram.output_domain.size == 55
+    assert 0 <= gram.map(0) * 10_000 < gram.map(edit)
+    if fixed_count:
+        assert gram.map(1) == gram.map(0)
+        assert gram.map(2) < Fraction(1415, 1000)
+    else:
+        assert gram.map(1) < Fraction(1001, 1000)
+
 try:
     dp.t.make_field_moments(domain, dp.symmetric_distance(), blocks=[(1., (0,), 2.)])
 except dp.OpenDPException:

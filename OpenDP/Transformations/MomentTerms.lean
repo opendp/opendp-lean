@@ -438,7 +438,7 @@ theorem MomentBounds.normalize_sound (a c : MomentBounds) (lower : Rat)
 /-- A selected coordinate is a monomial or a public addition tree.
     Ordinary product workloads keep exactly their original evaluation.
     Trace and other scalar precision coordinates reuse the same monomials
-    and the same outer sequential reduction. -/
+    and the same outer reduction schedule. -/
 inductive MomentCoordinate (I : Type) where
   | term (t : MomentTerm I)
   | add (a b : MomentCoordinate I)

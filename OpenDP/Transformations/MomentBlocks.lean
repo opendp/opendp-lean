@@ -608,7 +608,7 @@ def CertifiedUnitBlock.pullback {D E : Type} [Domain D] [Domain E]
     fun xs => b.run (xs.map f),
     fun xs => by
       rw [b.run_sound]
-      simp only [List.map_map,Function.comp_def,pull,nativeMomentCoordinate,List.foldl_map]⟩
+      simp only [List.map_map,Function.comp_def,pull,nativeMomentCoordinate_map]⟩
 
 /-- A fixed-width tensor workload lowers without enumerating its
     geometry a second time or duplicating the outer reduction. -/
@@ -627,7 +627,7 @@ def CertifiedUnitBlock.ofFn {D : Type} [Domain D] {d : D} {k : Nat}
     fun xs => (compute xs).toList,
     fun xs => by
       rw [hcompute]
-      simp [nativeMoments,List.map_ofFn,Function.comp_def]⟩
+      simp [nativeMoments,nativeMomentCoordinate,List.map_ofFn,Function.comp_def]⟩
 
 /-- Concatenate independently certified blocks, retaining their tensor
     schedules and adding their squared energy bounds. -/
@@ -687,7 +687,7 @@ def CertifiedUnitBlock.compute {D : Type} [Domain D] {d : D}
     apply Array.ext
     · simp [nativeMoments]
     · intro i hi hj
-      simp [nativeMoments,CertifiedUnitBlock.coordinate]⟩
+      simp [nativeMoments,nativeMomentCoordinate,CertifiedUnitBlock.coordinate]⟩
 
 /-- Charge the joint ideal and numerical bounds once. -/
 def makeCertifiedUnitBlocks? {D : Type} [Domain D] (domain : D) (n : Nat)

@@ -17,8 +17,8 @@ open scoped BigOperators
 
 set_option warningAsError true
 
-/-- The inner reduction of a per-unit workload uses the same public
-    error and range accounting as the outer dataset reduction. -/
+/-- The inner reduction of these per-unit workloads remains sequential,
+    with its own range and error checks. -/
 def MomentBounds.reduce (b : MomentBounds) (n : Nat) : MomentBounds :=
   let e := momentCoordinateError n b
   ⟨(n : Rat)*b.ideal,(n : Rat)*b.ideal+e,e⟩
@@ -32,7 +32,7 @@ theorem MomentBounds.reduce_sound {A : Type} (b : MomentBounds) (n : Nat)
     (hsmall : momentReductionFactor n ≤ 1)
     (hlimit : momentCoordinateRange n b ≤ momentMaxFinite) :
     (b.reduce n).Valid ∧ |(xs.map ideal).sum| ≤ (b.reduce n).ideal ∧
-      ∃ q : Rat, decodeFloat (nativeMomentCoordinate row xs) = some q ∧
+      ∃ q : Rat, decodeFloat (nativeSequentialMomentCoordinate row xs) = some q ∧
         |q| ≤ (b.reduce n).rounded ∧ |q-(xs.map ideal).sum| ≤ (b.reduce n).error := by
   have hu : 0 ≤ momentRoundoff := by norm_num [momentRoundoff]
   obtain ⟨hi,hr,he⟩ := hb
@@ -48,7 +48,7 @@ theorem MomentBounds.reduce_sound {A : Type} (b : MomentBounds) (n : Nat)
     rw [← momentRoundoff_real,← momentMaxFinite_real]
     unfold momentCoordinateRange momentReductionFactor at hlimit
     exact_mod_cast hlimit
-  obtain ⟨q,hq,herr⟩ := nativeMomentCoordinate_totalError row
+  obtain ⟨q,hq,herr⟩ := nativeSequentialMomentCoordinate_totalError row
     (fun x => (ideal x : ℝ)) xs n b.rounded (b.error : ℝ) hr
     (by exact_mod_cast he) hs (fun x hx => by
       obtain ⟨_,v,hv,hm,hvE⟩ := hrow x hx
@@ -82,7 +82,7 @@ def torchGramWithMean {A : Type} {p : Nat} (row : A → Fin p → Float)
     Tensor.ofCoordFn (fun c => (mean c.1 * mean c.2.1) * count)
   else
     let z (x : A) (a : Fin p) := row x a - mean a
-    torchCrossMoments z z xs
+    torchSequentialCrossMoments z z xs
 
 def torchCenteredGrams {A : Type} {p : Nat} (row : A → Fin p → Float)
     (xs : List A) : Tensor Float [p,p] × Tensor Float [p,p] :=
@@ -145,8 +145,8 @@ theorem torchWithinGram_bounds {A : Type} {p : Nat} (row : A → Fin p → Float
     obtain ⟨hb,s,hs,hsb,hse⟩ := hcoord x hx b
     exact (c.mul_sound c prod hc hc hp (z x a) (z x b) (f x a) (f x b) r s
       hr hs ha hb hra hsb hre hse).2
-  rw [show torchCenteredGram row xs false = torchCrossMoments z z xs from rfl,
-    torchCrossMoments_get]
+  rw [show torchCenteredGram row xs false = torchSequentialCrossMoments z z xs from rfl,
+    torchSequentialCrossMoments_get]
   exact prod.reduce_sound n hprodValid xs hs (fun x => z x a*z x b)
     (fun x => f x a*f x b) hrow hsmall hprod
 
@@ -240,9 +240,9 @@ theorem torchCenteredGram_bounds {A : Type} {p : Nat} (row : A → Fin p → Flo
 def torchPooledCenteredGrams {A : Type} {p : Nat} (row : A → Fin p → Float)
     (leaves : List (List A)) : Tensor Float [p,p] × Tensor Float [p,p] :=
   let grams := leaves.map (torchCenteredGrams row)
-  (Tensor.ofCoordFn (fun c => nativeMomentCoordinate
+  (Tensor.ofCoordFn (fun c => nativeSequentialMomentCoordinate
       (fun g => Tensor.get2 g.1 c.1 c.2.1) grams),
-   Tensor.ofCoordFn (fun c => nativeMomentCoordinate
+   Tensor.ofCoordFn (fun c => nativeSequentialMomentCoordinate
       (fun g => Tensor.get2 g.2 c.1 c.2.1) grams))
 
 def torchPooledCenteredGram {A : Type} {p : Nat} (row : A → Fin p → Float)
@@ -253,12 +253,12 @@ def torchPooledCenteredGram {A : Type} {p : Nat} (row : A → Fin p → Float)
 theorem torchPooledCenteredGram_get {A : Type} {p : Nat} (row : A → Fin p → Float)
     (leaves : List (List A)) (between : Bool) (a b : Fin p) :
     Tensor.get2 (torchPooledCenteredGram row leaves between) a b =
-      nativeMomentCoordinate (fun xs => Tensor.get2 (torchCenteredGram row xs between) a b)
+      nativeSequentialMomentCoordinate (fun xs => Tensor.get2 (torchCenteredGram row xs between) a b)
         leaves := by
   cases between <;>
     simp only [torchPooledCenteredGram,torchPooledCenteredGrams,torchCenteredGram,
       Bool.false_eq_true,ite_false,ite_true,Tensor.get2_eq_apply,Tensor.get_ofCoordFn,
-      nativeMomentCoordinate,List.foldl_map]
+      nativeSequentialMomentCoordinate,List.foldl_map]
 
 /-- The outer reduction reuses the per-leaf numerical certificates.
     The ideal value remains the exact sum, not a Gram of rounded means. -/
@@ -1370,9 +1370,8 @@ def certifyCenteredLayout? (d : MomentCalendarDomain) {p k : Nat}
     have hcompute (xs : List (List (Nat × Array FloatArray))) :
         compute xs = nativeMoments coord xs := by
       unfold compute
-      rw [torchMoments_eq]
-      unfold nativeMoments nativeMomentCoordinate
-      simp only [List.foldl_map,coord,raw,torchCenteredGram]
+      rw [torchMoments_eq, nativeMoments_map]
+      rfl
     let block : CertifiedUnitBlock d := CertifiedUnitBlock.ofFn
       (fun i => ⟨fun xs => coord xs i,fun xs => ideal xs i,budget i,
         fun xs hx => hsound xs hx i⟩) C2 D2
@@ -1574,8 +1573,7 @@ def certifyNestedCentered? (d : MomentDatasetDomain (MomentDatasetDomain MomentF
         have hcompute (xs : List (List (List (Array FloatArray)))) :
             compute xs = nativeMoments eval xs := by
           unfold compute
-          rw [torchMoments_eq]
-          simp only [nativeMoments,nativeMomentCoordinate,List.foldl_map,eval,raw]
+          rw [torchMoments_eq, nativeMoments_map]
         return CertifiedUnitBlock.ofFn
           (fun i => ⟨fun xs => eval xs i,fun xs => ideal xs i,budget (j i).1,
             fun xs hx => hsound xs hx (j i).1 (j i).2.1 (j i).2.2⟩)
@@ -1859,7 +1857,7 @@ def certifyCalendarLag? (d : MomentCalendarDomain)
     ((pairs xs).map fun x => f x a*g x b).sum
   let ideal (xs : List (Nat × Array FloatArray)) (i : Fin (p*q)) :=
     exactGram xs (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2
-  let gram (xs : List (Nat × Array FloatArray)) := torchCrossMoments l r (pairs xs)
+  let gram (xs : List (Nat × Array FloatArray)) := torchSequentialCrossMoments l r (pairs xs)
   let coord (xs : List (Nat × Array FloatArray)) (i : Fin (p*q)) :=
     Tensor.get2 (gram xs) (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2
   let C2 := ((n : Rat)*L*R)^2
@@ -1908,8 +1906,8 @@ def certifyCalendarLag? (d : MomentCalendarDomain)
             ∃ t : Rat, decodeFloat (Tensor.get2 (gram xs) a b) = some t ∧
               |t| ≤ budget.rounded ∧ |t-exactGram xs a b| ≤ budget.error
           rw [show Tensor.get2 (gram xs) a b =
-            nativeMomentCoordinate (fun x => l x a*r x b) (pairs xs) from
-              torchCrossMoments_get l r (pairs xs) a b]
+            nativeSequentialMomentCoordinate (fun x => l x a*r x b) (pairs xs) from
+              torchSequentialCrossMoments_get l r (pairs xs) a b]
           exact cert.2
         have hnorm (xs : List (Nat × Array FloatArray)) (hx : Domain.member d xs) :
             (List.ofFn (fun i => (ideal xs i)^2)).sum ≤ C2 := by
@@ -1972,9 +1970,7 @@ def certifyCalendarLag? (d : MomentCalendarDomain)
         have hcompute (xs : List (List (Nat × Array FloatArray))) :
             compute xs = nativeMoments coord xs := by
           unfold compute
-          rw [torchMoments_eq]
-          unfold nativeMoments nativeMomentCoordinate
-          simp only [List.foldl_map,coord]
+          rw [torchMoments_eq, nativeMoments_map]
         let block : CertifiedUnitBlock d := CertifiedUnitBlock.ofFn (d := d) (k := p*q)
           (fun i => ⟨fun xs => coord xs i,fun xs => ideal xs i,budget,
             fun xs hx => hrow xs hx i⟩) C2 (4*C2) hnorm hdiam compute hcompute
