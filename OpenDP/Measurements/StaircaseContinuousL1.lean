@@ -1,231 +1,258 @@
 module
 
 public import OpenDP.Measurements.StaircaseContinuous
-public import OpenDP.Samplers.StaircaseContinuousL1AcceptedDensity
+public import OpenDP.Samplers.StaircaseContinuousL1
 
 @[expose] public section
 
 open scoped ENNReal BigOperators
-open MeasureTheory
+open OpenDP.Numerics
 open FloatLib.Floats.Formats.BinaryInterchange
+
+set_option warningAsError true
 
 namespace OpenDP
 
 open Compact (Sampler)
+open Compact.Sampler
+open MeasureTheory
 
-set_option warningAsError true
+/-- Retain the full dimension even when some locations are exceptional.
+    The corresponding latent coordinates are discarded after sampling. -/
+def simplexLocation [FloatCarrier A] (a : A) : Rat :=
+  (decodeLocation a).getD 0
 
-theorem zip_ofFn {n : Nat} (a : Fin n → A) (b : Fin n → B) :
-    (List.ofFn a).zip (List.ofFn b) = List.ofFn (fun i => (a i,b i)) := by
-  induction n with
-  | zero => rfl
-  | succ n ih =>
-    rw [List.ofFn_succ,List.ofFn_succ,List.zip_cons_cons,List.ofFn_succ,ih]
-
-def floatL1RoundCoordinate [FloatCarrier A] (scale : Rat) (p : A × Sampler.LazyDeviate) :
-    Sampler (Model (FloatCarrier.format (A := A)).val) :=
-  match decodeLocation p.1 with
-  | some loc => Sampler.roundDeviate (FloatCarrier.format (A := A)) loc scale p.2
-  | none => Sampler.pure (FloatCarrier.encode p.1)
-
-theorem floatL1RoundCoordinate_normalized [FloatCarrier A] (scale : Rat) (hs : scale ≠ 0)
-    (p : A × Sampler.LazyDeviate) :
-    (floatL1RoundCoordinate scale p).Normalized := by
-  unfold floatL1RoundCoordinate
-  split
-  · exact Sampler.roundDeviate_normalized _ _ _ hs _
-  · exact Sampler.pure_normalized _
-
-noncomputable def floatL1Observation [FloatCarrier A] (scale : Rat) (a : A)
-    (z : Model (FloatCarrier.format (A := A)).val) (u : ℝ) : ℝ≥0∞ :=
+def simplexOverride [FloatCarrier A] (a : A) :
+    Option (Model (FloatCarrier.format (A := A)).val) :=
   match decodeLocation a with
-  | some loc => Sampler.releaseWordIndicator (FloatCarrier.format (A := A)) z
-      ((loc : ℝ)+(scale : ℝ)*u)
-  | none => (Sampler.pure (FloatCarrier.encode a)).law z
+  | some _ => none
+  | none => some (FloatCarrier.encode a)
 
-theorem floatL1Observation_measurable [FloatCarrier A] (scale : Rat) (a : A)
-    (z : Model (FloatCarrier.format (A := A)).val) :
-    Measurable (floatL1Observation scale a z) := by
-  unfold floatL1Observation
-  split
-  · apply (Sampler.releaseWordIndicator_measurable _ _).comp
-    fun_prop
-  · exact measurable_const
+def simplexRestore {fmt : ReleaseFormat} (mask : List (Option (Model fmt.val)))
+    (zs : List (Model fmt.val)) : List (Model fmt.val) :=
+  mask.zipWith (fun m z => m.getD z) zs
 
-theorem floatL1RoundCoordinate_law [FloatCarrier A] (scale : Rat) (hs : scale ≠ 0)
-    (a : A) (q : Sampler.LazyDeviate) (z : Model (FloatCarrier.format (A := A)).val) :
-    (floatL1RoundCoordinate scale (a,q)).law z =
-      ∫⁻ u, q.density u * floatL1Observation scale a z u := by
-  unfold floatL1RoundCoordinate floatL1Observation
-  cases h : decodeLocation a with
-  | none =>
-    rw [lintegral_mul_const _ q.measurable_density,q.density_integral,one_mul]
-  | some loc =>
-    exact Sampler.roundDeviate_word_law _ _ _ hs _ _
-
-def continuousL1Scale (delta rd n : Nat) : Rat := (delta : Rat)/(rd*n)
-
-theorem continuousL1Scale_pos (delta rd n : Nat) (hd : 0 < delta)
-    (hrd : 0 < rd) (hn : 0 < n) : 0 < continuousL1Scale delta rd n := by
-  unfold continuousL1Scale
-  positivity
-
-/-- Sample the joint staircase noise first. Only then refine the retained
-    prefixes to round each coordinate at its actual input location. -/
-def continuousL1Staircase [FloatCarrier A] (delta r rd en ed : Nat)
-    (he : 0 < en) (hed : 0 < ed) (xs : List A) :
+def floatSimplexBall [FloatCarrier A] (R : Rat) (xs : List A) :
     Sampler (List (Model (FloatCarrier.format (A := A)).val)) :=
-  if hn : 0 < xs.length then
-    (Sampler.continuousL1Deviates xs.length delta r en ed hn he hed).bind fun qs =>
-      vectorNoise (floatL1RoundCoordinate (continuousL1Scale delta rd xs.length)) (xs.zip qs)
-  else Sampler.pure []
+  if xs.isEmpty then Sampler.pure [] else
+    Sampler.map (simplexRestore (xs.map simplexOverride))
+      (simplexBallReleaseFast (FloatCarrier.format (A := A)) R (xs.map simplexLocation))
+
+theorem simplex_compatible_coordinate [FloatCarrier A] (a b : A)
+    (hc : (floatCoordinateRadius a b).isSome = true) :
+    simplexOverride a = simplexOverride b ∧
+      |simplexLocation a-simplexLocation b| = floatCoordinateCost a b := by
+  rw [floatCoordinateRadius_eq] at hc
+  unfold simplexOverride simplexLocation floatCoordinateCost
+  rw [floatCoordinateRadius_eq]
+  cases ha : decodeLocation a <;> cases hb : decodeLocation b
+  · simp only [ha,hb] at hc
+    split at hc
+    next he => simp [he]
+    next => contradiction
+  · simp [ha,hb] at hc
+  · simp [ha,hb] at hc
+  · simp
+
+theorem floatSimplexBall_normalized [FloatCarrier A] (R : Rat) (hR : 0 < R)
+    (xs : List A) : (floatSimplexBall R xs).Normalized := by
+  cases xs with
+  | nil => simpa [floatSimplexBall] using Sampler.pure_normalized ([] : List (Model (FloatCarrier.format (A := A)).val))
+  | cons a as =>
+    let x : Fin (as.length+1) → A := fun i => (a::as).get i
+    have hx : List.ofFn x = a::as := List.ofFn_get (a::as)
+    have h := simplexBallReleaseFast_normalized (FloatCarrier.format (A := A)) R hR.ne'
+      (fun i => simplexLocation (x i))
+    have hm : List.ofFn (fun i => simplexLocation (x i)) = (a::as).map simplexLocation := by
+      simpa only [List.map_ofFn, Function.comp_def] using congrArg (List.map simplexLocation) hx
+    rw [hm] at h
+    simp only [floatSimplexBall,List.isEmpty_cons,Bool.false_eq_true,ite_false]
+    exact Sampler.map_normalized _ _ h
+
+theorem floatSimplexBall_point_fin [FloatCarrier A] {n : Nat} (R S : Rat)
+    (hR : 0 < R) (hS : 0 < S) (x y : Fin (n+1) → A)
+    (hc : ∀ i, (floatCoordinateRadius (x i) (y i)).isSome = true)
+    (hb : ∑ i, floatCoordinateCost (x i) (y i) ≤ S-R)
+    (zs : List (Model (FloatCarrier.format (A := A)).val)) :
+    (floatSimplexBall R (List.ofFn x)).law zs ≤
+      (ENNReal.ofReal ((S : ℝ)/(R : ℝ)))^(n+1) *
+        (floatSimplexBall S (List.ofFn y)).law zs := by
+  have hm : (List.ofFn x).map simplexOverride = (List.ofFn y).map simplexOverride := by
+    rw [List.map_ofFn,List.map_ofFn]
+    congr 1
+    funext i
+    exact (simplex_compatible_coordinate _ _ (hc i)).1
+  have hcost : ∑ i, |((simplexLocation (x i)) : ℝ)-((simplexLocation (y i)) : ℝ)| ≤
+      (S : ℝ)-(R : ℝ) := by
+    have h (i : Fin (n+1)) : |((simplexLocation (x i)) : ℝ)-((simplexLocation (y i)) : ℝ)| =
+        (floatCoordinateCost (x i) (y i) : ℝ) := by
+      exact_mod_cast (simplex_compatible_coordinate _ _ (hc i)).2
+    simp_rw [h]
+    exact_mod_cast hb
+  have hx : (List.ofFn x).isEmpty = false := by rw [List.ofFn_succ]; rfl
+  have hy : (List.ofFn y).isEmpty = false := by rw [List.ofFn_succ]; rfl
+  simp only [floatSimplexBall,hx,hy,Bool.false_eq_true,ite_false,hm,List.map_ofFn]
+  simp only [Sampler.map_law_push]
+  apply Law.push_le_mul
+  intro z
+  exact simplexBallReleaseFast_point _ R S hR hS _ _ hcost z
+
+/-- Draw one shared radius, then sample and round a uniform L1 ball.
+    Radius weights and privacy accounting are shared with the L-infinity mechanism. -/
+def continuousL1Staircase [FloatCarrier A] (delta r rd en ed : Nat)
+    (hd : 0 < delta) (he : 0 < en) (hed : 0 < ed) (xs : List A) :
+    Sampler (List (Model (FloatCarrier.format (A := A)).val)) :=
+  if xs.isEmpty then Sampler.pure [] else
+    (Sampler.radiusIndex xs.length ((xs.length+1)*r) ((xs.length+1)*delta)
+      en ed (by positivity) he hed).bind fun k =>
+        floatSimplexBall (continuousStaircaseRadius delta r rd k) xs
 
 theorem continuousL1Staircase_normalized [FloatCarrier A] (delta r rd en ed : Nat)
-    (hd : 0 < delta) (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed) (xs : List A) :
-    (continuousL1Staircase delta r rd en ed he hed xs).Normalized := by
+    (hd : 0 < delta) (hr : 0 < r) (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed)
+    (xs : List A) : (continuousL1Staircase delta r rd en ed hd he hed xs).Normalized := by
   unfold continuousL1Staircase
   split
-  · rename_i hn
-    apply Sampler.normalized_bind
-    · exact Sampler.continuousL1Deviates_normalized _ _ _ _ _ _ _ _
-    · intro qs
-      exact vectorNoise_normalized _
-        (floatL1RoundCoordinate_normalized _ (continuousL1Scale_pos delta rd _ hd hrd hn).ne') _
   · exact Sampler.pure_normalized _
+  · apply Sampler.normalized_bind
+    · exact Sampler.radiusIndex_normalized _ _ _ _ _ (by positivity) (by positivity) he hed
+    · intro k
+      exact floatSimplexBall_normalized _ (continuousStaircaseRadius_pos delta r rd k hr hrd) xs
 
-private theorem continuousL1Proposal_length_zero (n delta r en ed : Nat)
-    (hn : 0 < n) (he : 0 < en) (hed : 0 < ed) (k : Nat)
-    (qs : List Sampler.LazyDeviate) (h : qs.length ≠ n) :
-    (Sampler.continuousL1Proposal n delta r en ed hn he hed).law (k,qs) = 0 := by
+theorem continuousL1Staircase_point_fin [FloatCarrier A] {n : Nat}
+    (delta r rd en ed g : Nat) (hd : 0 < delta) (hr : 0 < r)
+    (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed)
+    (x y : Fin (n+1) → A)
+    (hc : ∀ i, (floatCoordinateRadius (x i) (y i)).isSome = true)
+    (hb : ∑ i, floatCoordinateCost (x i) (y i) ≤ (delta : Rat)*g/rd)
+    (zs : List (Model (FloatCarrier.format (A := A)).val)) :
+    (continuousL1Staircase delta r rd en ed hd he hed (List.ofFn x)).law zs ≤
+      ENNReal.ofReal (Real.exp ((en : ℝ)*g/ed)) *
+        (continuousL1Staircase delta r rd en ed hd he hed (List.ofFn y)).law zs := by
+  have hx : (List.ofFn x).isEmpty = false := by rw [List.ofFn_succ]; rfl
+  have hy : (List.ofFn y).isEmpty = false := by rw [List.ofFn_succ]; rfl
+  simp only [continuousL1Staircase,hx,hy,Bool.false_eq_true,ite_false,List.length_ofFn]
+  apply continuousStaircaseMixture_point delta r rd en ed (n+1) g hd hr hrd he hed
+    (fun R => floatSimplexBall R (List.ofFn x))
+    (fun R => floatSimplexBall R (List.ofFn y)) zs
+  intro k
+  apply floatSimplexBall_point_fin _ _
+    (continuousStaircaseRadius_pos delta r rd k hr hrd)
+    (continuousStaircaseRadius_pos delta r rd (k+g) hr hrd) x y hc _ zs
+  rw [continuousStaircaseRadius_shift,add_sub_cancel_left]
+  exact hb
+
+private theorem vectorCost_fin [FloatCarrier A] {n : Nat} (x y : Fin n → A) :
+    floatVectorCost 1 (List.ofFn x) (List.ofFn y) =
+      ∑ i, floatCoordinateCost (x i) (y i) := by
+  induction n with
+  | zero => simp [floatVectorCost]
+  | succ n ih =>
+    rw [List.ofFn_succ,List.ofFn_succ,Fin.sum_univ_succ]
+    change floatCoordinateCost (x 0) (y 0)^1 + floatVectorCost 1
+      (List.ofFn fun i => x i.succ) (List.ofFn fun i => y i.succ) = _
+    rw [pow_one,ih]
+
+
+theorem continuousL1Staircase_point [FloatCarrier A] (delta r rd en ed g : Nat)
+    (hd : 0 < delta) (hr : 0 < r) (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed)
+    (x y : List A) (hlen : x.length = y.length)
+    (hc : floatVectorCompatible x y) (hb : floatVectorCost 1 x y ≤ (delta : Rat)*g/rd)
+    (z : List (Model (FloatCarrier.format (A := A)).val)) :
+    (continuousL1Staircase delta r rd en ed hd he hed x).law z ≤
+      ENNReal.ofReal (Real.exp ((en : ℝ)*g/ed)) *
+        (continuousL1Staircase delta r rd en ed hd he hed y).law z := by
   classical
-  let p := Sampler.staircaseCells n en ed n hn he hed
-  let f := Sampler.continuousShell n delta r
-  change (p.bind f).law (k,qs) = 0
-  rw [Sampler.law_bind]
-  apply tsum_eq_zero_iff.mpr
-  intro zs
-  by_cases hz : zs.length = n
-  · rw [show (f zs).law (k,qs) = 0 from Sampler.continuousShell_length_zero n delta r zs qs k (by omega)
-      (by simpa [hz] using h),mul_zero]
-  · rw [show p.law zs = 0 by simp [p,Sampler.staircaseCells_law,hz],zero_mul]
+  cases x with
+  | nil =>
+    have hy : y = [] := List.length_eq_zero_iff.mp hlen.symm
+    subst y
+    simp only [continuousL1Staircase,List.isEmpty_nil,ite_true]
+    by_cases hz : z = []
+    · subst z
+      simp [Sampler.law_pure]
+      exact div_nonneg (mul_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)) (Nat.cast_nonneg _)
+    · simp [Sampler.law_pure,hz]
+  | cons a xs =>
+    let x := a::xs
+    let xf : Fin (xs.length+1) → A := fun i => x.get i
+    let yf : Fin (xs.length+1) → A := fun i => y.get (Fin.cast hlen i)
+    have hx : List.ofFn xf = a::xs := List.ofFn_get x
+    have ofFn_cast_get {B : Type} (w : List B) (m : Nat) (h : m = w.length) :
+        List.ofFn (fun i : Fin m => w.get (Fin.cast h i)) = w := by
+      subst m
+      exact List.ofFn_get w
+    have hy : List.ofFn yf = y := ofFn_cast_get y (xs.length+1) hlen
+    have hcf (i : Fin (xs.length+1)) : (floatCoordinateRadius (xf i) (yf i)).isSome = true := by
+      apply hc
+      rw [← hx,← hy,simplex_zip_ofFn]
+      exact List.mem_ofFn.mpr ⟨i,rfl⟩
+    have hbf : ∑ i, floatCoordinateCost (xf i) (yf i) ≤ (delta : Rat)*g/rd := by
+      rw [← vectorCost_fin,hx,hy]
+      exact hb
+    have h := continuousL1Staircase_point_fin delta r rd en ed g hd hr hrd he hed xf yf hcf hbf z
+    rwa [hx,hy] at h
 
-theorem continuousL1Deviates_length_zero (n delta r en ed : Nat)
-    (hn : 0 < n) (he : 0 < en) (hed : 0 < ed)
-    (qs : List Sampler.LazyDeviate) (h : qs.length ≠ n) :
-    (Sampler.continuousL1Deviates n delta r en ed hn he hed).law qs = 0 := by
-  classical
-  unfold Sampler.continuousL1Deviates Sampler.map
-  rw [Sampler.law_bind]
-  apply tsum_eq_zero_iff.mpr
-  rintro ⟨k,zs⟩
-  by_cases hz : qs = zs
-  · subst zs
-    rw [Sampler.expTilt_law_ennreal _ _ _ _ (Sampler.continuousL1Proposal_normalized _ _ _ _ _ _ _ _),
-      continuousL1Proposal_length_zero n delta r en ed hn he hed k qs h,zero_mul,ENNReal.zero_div,zero_mul]
-  · simp [Sampler.law_pure,hz]
+theorem continuousL1Staircase_sound [FloatCarrier A] [ExactRatCast Q]
+    (delta r rd en ed : Nat) (hd : 0 < delta) (hr : 0 < r) (hrd : 0 < rd)
+    (he : 0 < en) (hed : 0 < ed) (x y : List A) (d : Q)
+    (h : floatVectorClose 1 x y d) :
+    (continuousStaircaseMap delta rd en ed d).Holds
+      (continuousL1Staircase delta r rd en ed hd he hed x).law
+      (continuousL1Staircase delta r rd en ed hd he hed y).law := by
+  cases hq : ExactRatCast.toRat? d with
+  | none =>
+    simp only [continuousStaircaseMap,hq]
+    exact PrivacyGuarantee.empty_sound _ _
+  | some q =>
+    rw [floatVectorClose,hq] at h
+    obtain ⟨hn,hlen,hc,hb⟩ := h
+    simp only [continuousStaircaseMap,hq]
+    let g := continuousStaircaseGroups delta rd q
+    have hcover := continuousStaircaseGroups_covers delta rd q hd hrd hn
+    have hb' : floatVectorCost 1 x y ≤ (delta : Rat)*g/rd := (by simpa only [pow_one] using hb : floatVectorCost 1 x y ≤ q).trans hcover
+    have bound (u v : List A) (hl : u.length = v.length)
+        (hc' : floatVectorCompatible u v)
+        (hb'' : floatVectorCost 1 u v ≤ (delta : Rat)*g/rd) :
+        MaxDivergence.Holds (Numerics.roundUp ((en : Rat)*(g : Rat)/ed))
+          (continuousL1Staircase delta r rd en ed hd he hed u).law
+          (continuousL1Staircase delta r rd en ed hd he hed v).law := by
+      apply MaxDivergence.of_point_bound
+      · positivity
+      · intro z
+        have hp := continuousL1Staircase_point delta r rd en ed g hd hr hrd he hed u v hl hc' hb'' z
+        push_cast
+        exact hp
+    exact PrivacyGuarantee.pureDP_sound _ _ _
+      (bound x y hlen hc hb')
+      (bound y x hlen.symm (floatVectorCompatible_comm hc) (by rwa [floatVectorCost_comm]))
 
-theorem continuousL1Staircase_length_zero [FloatCarrier A] (delta r rd en ed : Nat)
-    (he : 0 < en) (hed : 0 < ed) (xs : List A)
-    (zs : List (Model (FloatCarrier.format (A := A)).val)) (h : xs.length ≠ zs.length) :
-    (continuousL1Staircase delta r rd en ed he hed xs).law zs = 0 := by
-  classical
-  unfold continuousL1Staircase
-  split
-  · rename_i hn
-    rw [Sampler.law_bind]
-    apply tsum_eq_zero_iff.mpr
-    intro qs
-    by_cases hq : qs.length = xs.length
-    · have hh : (xs.zip qs).length ≠ zs.length := by simpa [List.length_zip,hq] using h
-      rw [vectorNoise_length_zero _ _ _ hh,mul_zero]
-    · rw [continuousL1Deviates_length_zero _ _ _ _ _ _ _ _ qs hq,zero_mul]
-  · rename_i hn
-    have hx : xs.length = 0 := by omega
-    have hz : zs ≠ [] := by
-      intro h'
-      simp [h',hx] at h
-    simp [Sampler.law_pure,hz]
+def makeFloatListL1Staircase [LE A] [FloatCarrier A] [ExactRatCast Q]
+    (domain : VectorDomain (FloatDomain A)) (metric : L1Distance Q)
+    (hc : domain.elementDomain.nan = false)
+    (delta r rd en ed : Nat) (hd : 0 < delta) (_hr : 0 < r ∧ r ≤ delta)
+    (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed) :
+    VerifiedMeasurement (VectorDomain (FloatDomain A)) (L1Distance Q) (List A) :=
+  makeCoordinateRelease domain metric hc id (List.map FloatCarrier.decode)
+    id (floatVectorClose 1) (fun _ _ _ h => h)
+    (continuousL1Staircase delta r rd en ed hd he hed) (continuousStaircaseMap delta rd en ed)
+    (continuousL1Staircase_normalized delta r rd en ed hd _hr.1 hrd he hed)
+    (continuousL1Staircase_sound delta r rd en ed hd _hr.1 hrd he hed)
 
-noncomputable def floatL1ObservationFin [FloatCarrier A] (scale : Rat) {n : Nat}
-    (x : Fin n → A) (z : Fin n → Model (FloatCarrier.format (A := A)).val)
-    (u : Fin n → ℝ) : ℝ≥0∞ :=
-  ∏ i, floatL1Observation scale (x i) (z i) (u i)
+def makeFloatVectorL1Staircase [ExactRatCast Q]
+    (domain : FloatArrayDomain) (metric : L1Distance Q)
+    (hc : domain.elementDomain.nan = false)
+    (delta r rd en ed : Nat) (hd : 0 < delta) (_hr : 0 < r ∧ r ≤ delta)
+    (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed) :
+    VerifiedMeasurement FloatArrayDomain (L1Distance Q) FloatArray :=
+  makeCoordinateRelease domain metric hc (fun x => x.data.toList)
+    (fun zs => (zs.map Numerics.toFloat).toFloatArray)
+    id (floatVectorClose 1) (fun _ _ _ h => h)
+    (continuousL1Staircase delta r rd en ed hd he hed) (continuousStaircaseMap delta rd en ed)
+    (continuousL1Staircase_normalized delta r rd en ed hd _hr.1 hrd he hed)
+    (continuousL1Staircase_sound delta r rd en ed hd _hr.1 hrd he hed)
 
-theorem floatL1ObservationFin_measurable [FloatCarrier A] (scale : Rat) {n : Nat}
-    (x : Fin n → A) (z : Fin n → Model (FloatCarrier.format (A := A)).val) :
-    Measurable (floatL1ObservationFin scale x z) :=
-  Sampler.measurable_fin_product _ (fun i => floatL1Observation_measurable scale (x i) (z i))
 
-private theorem floatL1Conditional_fin [FloatCarrier A] (scale : Rat) (hs : scale ≠ 0)
-    {n : Nat} (x : Fin n → A) (z : Fin n → Model (FloatCarrier.format (A := A)).val)
-    (q : Fin n → Sampler.LazyDeviate) :
-    (vectorNoise (floatL1RoundCoordinate scale) ((List.ofFn x).zip (List.ofFn q))).law (List.ofFn z) =
-      ∫⁻ u, Sampler.jointDeviateDensity n (List.ofFn q) u * floatL1ObservationFin scale x z u := by
-  rw [zip_ofFn,vectorNoise_fin]
-  simp_rw [floatL1RoundCoordinate_law scale hs]
-  rw [← Sampler.lintegral_fin_product (fun i u => (q i).density u * floatL1Observation scale (x i) (z i) u)
-    (fun i => (q i).measurable_density.mul (floatL1Observation_measurable scale (x i) (z i)))]
-  apply lintegral_congr
-  intro u
-  rw [Finset.prod_mul_distrib]
-  congr 1
-  unfold Sampler.jointDeviateDensity
-  exact (Sampler.signedListDensity_ofFn_ofFn q u).symm
-
-/-- The real density of the accepted latent sample determines the
-    distribution of the actual rounded words, including saturation and
-    deterministic preservation of exceptional input encodings. -/
-theorem continuousL1Staircase_integral [FloatCarrier A] (delta r rd en ed n : Nat)
-    (hn : 0 < n) (hd : 0 < delta) (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed) :
-    ∃ c : ℝ≥0∞, ∀ (x : Fin n → A)
-      (z : Fin n → Model (FloatCarrier.format (A := A)).val),
-      (continuousL1Staircase delta r rd en ed he hed (List.ofFn x)).law (List.ofFn z) =
-        ∫⁻ u, (c*ENNReal.ofReal (Real.exp (-(en : ℝ)*(Sampler.realShell n delta r (List.ofFn u) : ℝ)/ed))) *
-          floatL1ObservationFin (continuousL1Scale delta rd n) x z u := by
-  classical
-  obtain ⟨c,hc⟩ := Sampler.continuousL1Deviates_joint_density n delta r en ed hn he hed
-  refine ⟨c,?_⟩
-  intro x z
-  let p := Sampler.continuousL1Deviates n delta r en ed hn he hed
-  let scale := continuousL1Scale delta rd n
-  let G := floatL1ObservationFin scale x z
-  have hs := (continuousL1Scale_pos delta rd n hd hrd hn).ne'
-  have hg := floatL1ObservationFin_measurable scale x z
-  have hpoint (qs : List Sampler.LazyDeviate) :
-      p.law qs * (vectorNoise (floatL1RoundCoordinate scale) ((List.ofFn x).zip qs)).law (List.ofFn z) =
-        p.law qs * ∫⁻ u, Sampler.jointDeviateDensity n qs u * G u := by
-    by_cases hq : qs.length = n
-    · let q : Fin n → Sampler.LazyDeviate := fun i => qs.get (Fin.cast hq.symm i)
-      have heq : qs = List.ofFn q := by
-        apply List.ext_get
-        · simp [hq]
-        · intro i hi hi'
-          simp [q]
-      rw [heq]
-      rw [floatL1Conditional_fin scale hs x z q]
-    · rw [show p.law qs = 0 from continuousL1Deviates_length_zero n delta r en ed hn he hed qs hq,zero_mul,zero_mul]
-  unfold continuousL1Staircase
-  simp only [List.length_ofFn,dite_eq_left hn]
-  rw [Sampler.law_bind]
-  change (∑' qs, p.law qs * (vectorNoise (floatL1RoundCoordinate scale) ((List.ofFn x).zip qs)).law (List.ofFn z)) = _
-  simp_rw [hpoint]
-  calc
-    _ = ∑' qs : List Sampler.LazyDeviate, ∫⁻ u, p.law qs * (Sampler.jointDeviateDensity n qs u * G u) := by
-      apply tsum_congr
-      intro qs
-      exact (lintegral_const_mul (p.law qs) (show Measurable (fun u => Sampler.jointDeviateDensity n qs u * G u) from
-        (Sampler.jointDeviateDensity_measurable n qs).mul hg)).symm
-    _ = ∫⁻ u, (∑' qs : List Sampler.LazyDeviate, p.law qs * Sampler.jointDeviateDensity n qs u) * G u := by
-      simp_rw [← ENNReal.tsum_mul_right,mul_assoc]
-      symm
-      exact lintegral_tsum (fun qs =>
-        (measurable_const.mul ((Sampler.jointDeviateDensity_measurable n qs).mul hg)).aemeasurable)
-    _ = _ := by
-      apply lintegral_congr_ae
-      filter_upwards [hc] with u hu
-      rw [show (∑' qs, p.law qs * Sampler.jointDeviateDensity n qs u) = _ from hu]
-
-#print axioms continuousL1Staircase_normalized
-#print axioms continuousL1Staircase_integral
+#print axioms makeFloatListL1Staircase
+#print axioms makeFloatVectorL1Staircase
 
 end OpenDP

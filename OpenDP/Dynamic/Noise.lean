@@ -7,7 +7,7 @@ public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
 public import OpenDP.Measurements.StaircaseLInf
 public import OpenDP.Measurements.StaircaseContinuousLInf
-public import OpenDP.Measurements.StaircaseContinuousL1Privacy
+public import OpenDP.Measurements.StaircaseContinuousL1
 public import OpenDP.Measurements.Continuous
 public import OpenDP.Measurements.Canonical
 public import OpenDP.Measurements.Threshold

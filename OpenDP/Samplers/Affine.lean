@@ -24,21 +24,26 @@ def affineLower (location scale : Rat) (p : UniformPrefix) : Rat :=
 def affineUpper (location scale : Rat) (p : UniformPrefix) : Rat :=
   max (location+scale*p.lower) (location+scale*p.upper)
 
+theorem affineIntervalBounds (location scale lo hi : Rat) (w : ℝ)
+    (h : (lo : ℝ) ≤ w ∧ w ≤ (hi : ℝ)) :
+    ((min (location+scale*lo) (location+scale*hi) : Rat) : ℝ) ≤ (location : ℝ)+(scale : ℝ)*w ∧
+      (location : ℝ)+(scale : ℝ)*w ≤ ((max (location+scale*lo) (location+scale*hi) : Rat) : ℝ) := by
+  push_cast
+  by_cases hs : 0 ≤ (scale : ℝ)
+  · exact ⟨(min_le_left _ _).trans (add_le_add_right
+        (mul_le_mul_of_nonneg_left h.1 hs) _),
+      (add_le_add_right (mul_le_mul_of_nonneg_left h.2 hs) _).trans (le_max_right _ _)⟩
+  · have hs' := le_of_not_ge hs
+    exact ⟨(min_le_right _ _).trans (add_le_add_right
+        (mul_le_mul_of_nonpos_left h.2 hs') _),
+      (add_le_add_right (mul_le_mul_of_nonpos_left h.1 hs') _).trans (le_max_left _ _)⟩
+
 theorem affineBounds (location scale : Rat) (p : UniformPrefix)
     (w : ℝ) (hw : p.contains w) :
     (affineLower location scale p : ℝ) ≤ (location : ℝ)+(scale : ℝ)*w ∧
       (location : ℝ)+(scale : ℝ)*w ≤ (affineUpper location scale p : ℝ) := by
   have h := (p.contains_bounds w).1 hw
-  unfold affineLower affineUpper
-  push_cast
-  by_cases hs : 0 ≤ (scale : ℝ)
-  · exact ⟨(min_le_left _ _).trans (add_le_add_right
-        (mul_le_mul_of_nonneg_left h.1 hs) _),
-      (add_le_add_right (mul_le_mul_of_nonneg_left h.2.le hs) _).trans (le_max_right _ _)⟩
-  · have hs' := le_of_not_ge hs
-    exact ⟨(min_le_right _ _).trans (add_le_add_right
-        (mul_le_mul_of_nonpos_left h.2.le hs') _),
-      (add_le_add_right (mul_le_mul_of_nonpos_left h.1 hs') _).trans (le_max_left _ _)⟩
+  exact affineIntervalBounds location scale p.lower p.upper w ⟨h.1,h.2.le⟩
 
 def affineDecision (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix) : Option (Model fmt.val) :=
   roundReleaseInterval fmt (affineLower location scale p) (affineUpper location scale p)
@@ -52,10 +57,11 @@ theorem affineDecision_sound (fmt : ReleaseFormat) (location scale : Rat) (p : U
 
 def affineBody (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix) :
     Sampler (Sum ((Model fmt.val) × UniformPrefix) UniformPrefix) :=
-  refineBody fmt (affineDecision fmt location scale) p
+  refineUntilBody (affineDecision fmt location scale) UniformPrefix.refine p
 
 theorem affineProgress (fmt : ReleaseFormat) (location scale : Rat) : Progress (affineBody fmt location scale) :=
-  refineProgress fmt (affineDecision fmt location scale)
+  refineUntilProgress (affineDecision fmt location scale) UniformPrefix.refine
+    (fun q _ => q.refine_consumes)
 
 def affinePrefix (fmt : ReleaseFormat) (location scale : Rat) (p : UniformPrefix) :
     Sampler ((Model fmt.val) × UniformPrefix) :=
@@ -136,14 +142,10 @@ theorem releaseReal_local (fmt : ReleaseFormat) (x : ℝ) (hx : x ∉ releaseBou
     (fun h => hx ⟨((m,e),true),h.symm⟩)
   exact ⟨l,u,hl,hu,hls.trans hus.symm⟩
 
-theorem affineWidth (location scale : Rat) (p : UniformPrefix) :
-    (affineUpper location scale p : ℝ) - (affineLower location scale p : ℝ) =
-      |(scale : ℝ)| * ((p.upper : ℝ)-(p.lower : ℝ)) := by
-  have hwidth := p.width
-  have hp : (p.lower : ℝ) ≤ p.upper := by
-    have hpos : 0 ≤ 1 / (blockSize p.length : ℝ) := by positivity
-    linarith
-  unfold affineUpper affineLower
+theorem affineIntervalWidth (location scale lo hi : Rat) (hp : (lo : ℝ) ≤ hi) :
+    ((max (location+scale*lo) (location+scale*hi) : Rat) : ℝ) -
+      ((min (location+scale*lo) (location+scale*hi) : Rat) : ℝ) =
+      |(scale : ℝ)| * ((hi : ℝ)-(lo : ℝ)) := by
   push_cast
   by_cases h : 0 ≤ (scale : ℝ)
   · have hle := add_le_add_right (mul_le_mul_of_nonneg_left hp h) (location : ℝ)
@@ -152,6 +154,15 @@ theorem affineWidth (location scale : Rat) (p : UniformPrefix) :
   · have hle := add_le_add_right (mul_le_mul_of_nonpos_left hp (le_of_not_ge h)) (location : ℝ)
     rw [max_eq_left hle,min_eq_right hle,abs_of_nonpos (le_of_not_ge h)]
     ring
+
+theorem affineWidth (location scale : Rat) (p : UniformPrefix) :
+    (affineUpper location scale p : ℝ) - (affineLower location scale p : ℝ) =
+      |(scale : ℝ)| * ((p.upper : ℝ)-(p.lower : ℝ)) := by
+  have hwidth := p.width
+  have hp : (p.lower : ℝ) ≤ p.upper := by
+    have hpos : 0 ≤ 1 / (blockSize p.length : ℝ) := by positivity
+    linarith
+  exact affineIntervalWidth location scale p.lower p.upper hp
 
 /-- Any sufficiently narrow rational enclosure determines the rounding of
     a point outside the rounding boundaries.  The source of the enclosure
