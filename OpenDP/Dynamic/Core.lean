@@ -2299,6 +2299,26 @@ theorem PackedOdometer.ffiReport_bound (o : PackedOdometer)
   rw [hd]
   rfl
 
+/-- The FFI tagging and error conversion are applied to the public
+    calculation from a single native ledger snapshot. -/
+theorem PackedOdometer.ffiReport_snapshot (o : PackedOdometer)
+    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (d : Value)
+    (raw : o.input.kind.distance.denote) (hd : d.readDistance o.input.kind = .ok raw)
+    (covered : o.covers (cast o.input.kind.distance_eq.symm raw) = true) (w : Void IO.RealWorld) :
+    ffiOdometerPrivacyLoss (.queryable (o.bindState x hx prepare charge state)) d w =
+      match mutexSnapshot state (fun slot => slot.budget.2) w with
+      | .mk maps u => EIO.ofExcept
+        (((reportBudgetLedger maps (· (cast o.input.kind.distance_eq.symm raw))).map Value.realizedLoss).mapError Error.code) u := by
+  rw [o.ffiReport_bound x hx prepare charge state d raw hd]
+  unfold EIO.adapt
+  rw [eioBind_apply,o.report_apply state _ covered w]
+  cases mutexSnapshot state (fun slot => slot.budget.2) w with
+  | mk maps u =>
+    dsimp only
+    cases reportBudgetLedger maps (· (cast o.input.kind.distance_eq.symm raw)) <;> rfl
+
 /-- A filter may only restrict the odometer's configured radius. -/
 @[no_expose] def PackedOdometer.filterDistance (o : PackedOdometer) (d : Value) :
     Except Error (Metric.Distance o.input.kind.M) := do
@@ -2330,6 +2350,21 @@ theorem PackedOdometer.bindFilterState_submit (o : PackedOdometer)
   unfold PackedQueryable.submit PackedOdometer.bindFilterState PackedOdometer.bindState
     PackedOdometer.reserve PackedOdometer.restrict
   rfl
+
+/-- An exported filter report uses its restricted public radius and
+    reads the exact cell captured by the filter handle. -/
+theorem PackedOdometer.ffiFilterReport_snapshot (o : PackedOdometer)
+    (radius : Metric.Distance o.input.kind.M) (x : Domain.Carrier o.input.kind.D)
+    (hx : Domain.member o.input.domain x) (charge : R → PrivacyGuarantee → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (d : Value)
+    (raw : o.input.kind.distance.denote) (hd : d.readDistance o.input.kind = .ok raw)
+    (covered : o.input.covers (cast o.input.kind.distance_eq.symm raw) radius = true)
+    (w : Void IO.RealWorld) :
+    ffiOdometerPrivacyLoss (.queryable (o.bindFilterState radius x hx charge state)) d w =
+      match mutexSnapshot state (fun slot => slot.budget.2) w with
+      | .mk maps u => EIO.ofExcept
+        (((reportBudgetLedger maps (· (cast o.input.kind.distance_eq.symm raw))).map Value.realizedLoss).mapError Error.code) u := by
+  exact (o.restrict radius).ffiReport_snapshot x hx (· radius) charge state d raw hd covered w
 
 /-- Attach a certified cap to an odometer's admission transition.
     The queryable still owns and reports its actual accepted map history. -/

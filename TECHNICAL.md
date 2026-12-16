@@ -407,10 +407,12 @@ slack cap: additive caps sum and declared good weights multiply. It uses
 the existing remaining-budget theorems and the native mass-accountant
 projection. It does not infer a fixed cap from an uncertified admission
 rule or supply a strong concurrent-mixture witness from a per-view bound.
-A theorem covering dynamic
-registration, freeing, and reports in the same native transcript remains
-separate; none of these results certifies the scheduler or its visible
-behavior.
+`FilterRosterReports` reconstructs each member's ledger from the complete
+roster prefix and connects a covered report to the exported snapshot
+operation. An analyst may adapt to deterministic report annotations at
+those call boundaries without changing the transcript cap. This is not a
+theorem for arbitrary report scheduling, dynamic registration or freeing
+within the transcript, or visible scheduler behavior.
 
 Native budget queryables share accounting state across copies, reserve
 the charge before release, and do not refund it on execution failure.
