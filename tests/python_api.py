@@ -1006,6 +1006,23 @@ def test_private_candidate_selection(gaussian):
     assert dp.c.make_select_private_candidate_best(host_base >> (lambda x: (float("nan"), x)), 1.)(0) is None
     assert dp.c.make_select_private_candidate_at_least(scored, 1., 3.)(0) is None
 
+    # Validation is ordinary rejection, including materialized host scores.
+    class InvalidScore:
+        def __float__(self):
+            raise RuntimeError("conversion failed")
+
+    for invalid in (None, (2**53 + 1, None), ("invalid", None), (InvalidScore(), None)):
+        malformed = host_base >> (lambda _, invalid=invalid: invalid)
+        assert dp.c.make_select_private_candidate_best(malformed, 1.)(0) is None
+        assert dp.c.make_select_private_candidate_at_least(malformed, 1., 0.)(0) is None
+    def invalid_postprocess(_):
+        raise ValueError("no score")
+    assert dp.c.make_select_private_candidate_best(host_base >> invalid_postprocess, 1.)(0) is None
+    for score in (float("inf"), -float("inf"), -0.0, 2**53):
+        scored_edge = host_base >> (lambda x, score=score: (score, x))
+        result = dp.c.make_select_private_candidate_best(scored_edge, 1.)(0)
+        assert result[0] == score and math.copysign(1., result[0]) == math.copysign(1., score)
+
     # A native two-element composition is also a scored pair. Integer
     # scores convert exactly and the output has the ordinary pair shape.
     composed = dp.c.make_select_private_candidate_best(

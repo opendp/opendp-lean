@@ -236,6 +236,11 @@ local({
     selected <- make_select_private_candidate_at_least(scored, 3, 2)
     result <- invoke(selected, 0)
     stopifnot(identical(result[[2L]], payload), calls == 1L, check(selected, 1, 1))
+    malformed <- postprocess(child, function(x) list("not a score", x))
+    stopifnot(is.null(invoke(make_select_private_candidate_best(malformed, 1), 0)),
+              is.null(invoke(make_select_private_candidate_at_least(malformed, 1, 0), 0)))
+    failed_score <- postprocess(child, function(x) stop("no score"))
+    stopifnot(is.null(invoke(make_select_private_candidate_best(failed_score, 1), 0)))
 })
 cat("R framework integration tests passed\n")
 

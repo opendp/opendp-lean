@@ -70,6 +70,173 @@ theorem randomMaximumFold_law [LE S] [DecidableLE S] (count : Sampler Nat)
   | succ n =>
     simp only [maximumAtCount,Sampler.map,Sampler.law_bind,positiveMaximumFold_law]
 
+/-- Execute the same maximum update with any cursor-threading draw effect.
+    The recursive call is in tail position, and the accumulator owns only
+    the current maximum. -/
+def maximumFoldRun [Monad m] [LE S] [DecidableLE S]
+    (draw : C → m (A × C)) (score : A → S) : Nat → A → C → m (A × C)
+  | 0,b,c => pure (b,c)
+  | n+1,b,c => do
+    let (a,d) ← draw c
+    maximumFoldRun draw score n (latestMaximum score b a) d
+
+theorem maximumFoldRun_refines [LE S] [DecidableLE S] (p : Sampler A)
+    (score : A → S) (n : Nat) (b : A) (c : Compact.Cursor) :
+    maximumFoldRun p.run score n b c =
+      (Sampler.repeatCount (fun a => Sampler.map (latestMaximum score a) p) n b).run c := by
+  induction n generalizing b c with
+  | zero => rw [Sampler.repeatCount_run_zero]; rfl
+  | succ n ih =>
+    rw [maximumFoldRun,Sampler.repeatCount_run_succ,Sampler.run_bind,Sampler.map,Sampler.run_bind]
+    cases he : p.run c with
+    | none => rfl
+    | some z =>
+      obtain ⟨a,d⟩ := z
+      change maximumFoldRun p.run score n (latestMaximum score b a) d =
+        ((Sampler.pure (latestMaximum score b a)).run d >>= fun (a,e) =>
+          (Sampler.repeatCount (fun b => Sampler.map (latestMaximum score b) p) n a).run e)
+      rw [Sampler.run_pure]
+      exact ih _ _
+
+def maximumAtCountRun [Monad m] [LE S] [DecidableLE S]
+    (draw : C → m (A × C)) (score : A → S) : Nat → C → m (Option A × C)
+  | 0,c => pure (none,c)
+  | n+1,c => do
+    let (a,d) ← draw c
+    let (b,e) ← maximumFoldRun draw score n a d
+    return (some b,e)
+
+theorem maximumAtCountRun_refines [LE S] [DecidableLE S] (p : Sampler A)
+    (score : A → S) (n : Nat) (c : Compact.Cursor) :
+    maximumAtCountRun p.run score n c =
+      (match n with
+        | 0 => Sampler.pure none
+        | k+1 => Sampler.map some (positiveMaximumFold p score k)).run c := by
+  cases n with
+  | zero => rfl
+  | succ n =>
+    change maximumAtCountRun p.run score (n+1) c =
+      (Sampler.map some (positiveMaximumFold p score n)).run c
+    rw [maximumAtCountRun,Sampler.map,Sampler.run_bind,positiveMaximumFold,Sampler.run_bind]
+    cases he : p.run c with
+    | none => rfl
+    | some z =>
+      obtain ⟨a,d⟩ := z
+      change (maximumFoldRun p.run score n a d >>= fun (b,e) => some (some b,e)) =
+        ((Sampler.repeatCount (fun b => Sampler.map (latestMaximum score b) p) n a).run d >>=
+          fun (b,e) => (Sampler.pure (some b)).run e)
+      rw [maximumFoldRun_refines]
+      rfl
+
+/-- No effect is invoked after the first passing release. -/
+def firstPassingAtCountRun [Monad m] (draw : C → m (A × C))
+    (keep : A → Bool) : Nat → C → m (Option A × C)
+  | 0,c => pure (none,c)
+  | n+1,c => do
+    let (a,d) ← draw c
+    if keep a then return (some a,d)
+    else firstPassingAtCountRun draw keep n d
+
+theorem firstPassingAtCountRun_refines (p : Sampler A)
+    (keep : A → Bool) (n : Nat) (c : Compact.Cursor) :
+    firstPassingAtCountRun p.run keep n c = (firstPassingAtCount p keep n).run c := by
+  induction n generalizing c with
+  | zero => rfl
+  | succ n ih =>
+    rw [firstPassingAtCountRun,firstPassingAtCount,Sampler.run_bind]
+    cases he : p.run c with
+    | none => rfl
+    | some z =>
+      obtain ⟨a,d⟩ := z
+      change (if keep a then some (some a,d) else firstPassingAtCountRun p.run keep n d) =
+        (if keep a then Sampler.pure (some a) else firstPassingAtCount p keep n).run d
+      split
+      · rfl
+      · exact ih d
+
+/-- The count is sampled once, before any private draw. -/
+def countedSelectionRun {A C S : Type} {m : Type → Type} [Monad m] [LE S] [DecidableLE S]
+    (count : C → m (Nat × C)) (draw : C → m (A × C))
+    (score : A → S) (keep : Option (A → Bool)) (c : C) : m (Option A × C) := do
+  let (n,d) ← count c
+  match keep with
+  | none => maximumAtCountRun draw score n d
+  | some f => firstPassingAtCountRun draw f n d
+
+theorem countedSelectionRun_refines [LE S] [DecidableLE S] (count : Sampler Nat)
+    (p : Sampler A) (score : A → S) (keep : Option (A → Bool)) (c : Compact.Cursor) :
+    countedSelectionRun count.run p.run score keep c =
+      (match keep with
+        | none => randomMaximumFold count p score
+        | some f => randomFirstPassing count p f).run c := by
+  cases keep with
+  | none =>
+    change countedSelectionRun count.run p.run score none c = (randomMaximumFold count p score).run c
+    rw [countedSelectionRun,randomMaximumFold,Sampler.run_bind]
+    cases h : count.run c with
+    | none => rfl
+    | some z =>
+      obtain ⟨n,d⟩ := z
+      exact maximumAtCountRun_refines p score n d
+  | some f =>
+    change countedSelectionRun count.run p.run score (some f) c = (randomFirstPassing count p f).run c
+    rw [countedSelectionRun,randomFirstPassing,Sampler.run_bind]
+    cases h : count.run c with
+    | none => rfl
+    | some z =>
+      obtain ⟨n,d⟩ := z
+      exact firstPassingAtCountRun_refines p f n d
+
+/-- A single geometric trial threads the cursor through the stop coin
+    and then the candidate draw, in that order. -/
+def geometricTrialRun {A C : Type} {m : Type → Type} [Monad m] (draw : C → m (A × C))
+    (stop : C → m (Bool × C)) (keep : A → Bool) (c : C) :
+    m (Sum (Option A) Unit × C) := do
+  let (done,d) ← stop c
+  let (a,e) ← draw d
+  return (candidateTrial keep done a,e)
+
+theorem geometricTrialRun_refines (p : Sampler A) (stop : Sampler Bool)
+    (keep : A → Bool) (c : Compact.Cursor) :
+    geometricTrialRun p.run stop.run keep c = (geometricCandidateBody p keep stop).run c := by
+  rw [geometricTrialRun,geometricCandidateBody,Sampler.run_bind]
+  cases he : stop.run c with
+  | none => rfl
+  | some z =>
+    obtain ⟨b,d⟩ := z
+    change (p.run d >>= fun (a,e) => some (candidateTrial keep b a,e)) =
+      (Sampler.map (candidateTrial keep b) p).run d
+    rw [Sampler.map,Sampler.run_bind]
+    rfl
+
+/-- Unfold one trial of the verified geometric loop on the logical tape. -/
+theorem geometricCandidate_logical_step (p : Sampler A) (keep : A → Bool) (stop : Sampler Bool)
+    (hc : ∀ c b d, stop.run c = some (b,d) → d.view.length < c.view.length)
+    (xs : List Sampling.Byte) :
+    (geometricCandidate p keep stop hc).logical xs =
+      match (geometricCandidateBody p keep stop).logical xs with
+      | none => none
+      | some (.inl a,rest) => some (a,rest)
+      | some (.inr (),rest) => (geometricCandidate p keep stop hc).logical rest := by
+  let body := geometricCandidateBody p keep stop
+  let g := geometricCandidate p keep stop hc
+  change Compact.viewResult (Sampler.loopRun (fun _ : Unit => body)
+    (geometricCandidateProgress p keep stop hc) () (Compact.cursor xs)) =
+      (match Compact.viewResult (body.run (Compact.cursor xs)) with
+      | none => none
+      | some (.inl a,rest) => some (a,rest)
+      | some (.inr (),rest) => g.logical rest)
+  rw [Sampler.loopRun_eq]
+  cases h : body.run (Compact.cursor xs) with
+  | none => rfl
+  | some z =>
+    obtain ⟨z,d⟩ := z
+    cases z with
+    | inl a => rfl
+    | inr u =>
+      cases u
+      exact g.refines d
+
 theorem randomFirstPassing_law (count : Sampler Nat) (p : Sampler A)
     (keep : A → Bool) (hp : p.Normalized) :
     (randomFirstPassing count p keep).law =
@@ -139,27 +306,25 @@ def makeCountedFirst [Domain D] [Metric M] [MetricSpace D M]
       (randomMaximum_normalized _ _ _ hc (m.normalized x hx))
       (randomMaximum_normalized _ _ _ hc (m.normalized y hy))
 
-def makePoissonCandidateBest [Domain D] [Metric M] [MetricSpace D M] [LinearOrder S]
-    (m : VerifiedMeasurement D M A) (score : A → S) (num den : Nat) (hd : 0 < den) :
-    VerifiedMeasurement D M (Option A) :=
-  makeCountedMaximum m score (Sampler.poissonCount num den hd)
-    (Sampler.poissonCount_normalized num den hd)
-    (fun g => poissonTightSelectionGuarantee g ((num : Rat)/den))
-    (fun g p q hp hq hg => poissonTightSelectionGuarantee_sound g num den hd p q score hp hq hg)
+/-- The executable public count and its privacy accountant are selected
+    together. Native and typed construction use the same certified plan. -/
+structure CandidateCountPlan where
+  count : Sampler Nat
+  normalized : count.Normalized
+  privacy : PrivacyGuarantee → PrivacyGuarantee
+  sound {A S : Type} [LinearOrder S] (g : PrivacyGuarantee) (p q : Sampler A)
+    (score : A → S) :
+    p.Normalized → q.Normalized → g.Holds p.law q.law →
+    (privacy g).Holds (randomMaximum count p score).law (randomMaximum count q score).law
 
-def makePoissonCandidateAtLeast [Domain D] [Metric M] [MetricSpace D M]
-    (m : VerifiedMeasurement D M A) (keep : A → Bool) (num den : Nat) (hd : 0 < den) :
-    VerifiedMeasurement D M (Option A) :=
-  makeCountedFirst m keep (Sampler.poissonCount num den hd)
-    (Sampler.poissonCount_normalized num den hd)
-    (fun g => poissonTightSelectionGuarantee g ((num : Rat)/den))
-    (fun g p q hp hq hg => poissonTightSelectionGuarantee_sound g num den hd p q (passScore keep) hp hq hg)
+def poissonCandidateCount (num den : Nat) (hd : 0 < den) : CandidateCountPlan where
+  count := Sampler.poissonCount num den hd
+  normalized := Sampler.poissonCount_normalized num den hd
+  privacy g := poissonTightSelectionGuarantee g ((num : Rat)/den)
+  sound g p q score hp hq hg :=
+    poissonTightSelectionGuarantee_sound g num den hd p q score hp hq hg
 
-def makeNegativeBinomialCandidateBest [Domain D] [Metric M] [MetricSpace D M] [LinearOrder S]
-    (m : VerifiedMeasurement D M A) (score : A → S) (mean eta : Rat) :
-    Option (VerifiedMeasurement D M (Option A)) := do
-  if mean < 1 || eta ≤ -1 || 1 < eta then return ← none
-  if mean = 1 then return m.postprocess some
+def negativeBinomialCandidateCount (mean eta : Rat) : Option CandidateCountPlan := do
   if hm : 0 < mean then
     if he : -1 < eta ∧ eta ≤ 1 then
       match h : Sampler.certifyNegativeBinomialRate mean eta with
@@ -167,12 +332,37 @@ def makeNegativeBinomialCandidateBest [Domain D] [Metric M] [MetricSpace D M] [L
       | some rate =>
         let hr := (Sampler.certifyNegativeBinomialRate_sound mean eta rate h).1
         let Lg := negativeBinomialLogInv rate
-        return makeCountedMaximum m score (Sampler.negativeBinomialAtRate rate eta hr he)
-          (Sampler.negativeBinomialAtRate_normalized rate eta hr he)
-          (fun g => negativeBinomialGuarantee g mean eta Lg)
-          (fun g p q hp hq hg => negativeBinomialGuarantee_sound g mean rate eta hr he h hm p q score hp hq hg)
+        return {
+          count := Sampler.negativeBinomialAtRate rate eta hr he
+          normalized := Sampler.negativeBinomialAtRate_normalized rate eta hr he
+          privacy := fun g => negativeBinomialGuarantee g mean eta Lg
+          sound := fun g p q score hp hq hg =>
+            negativeBinomialGuarantee_sound g mean rate eta hr he h hm p q score hp hq hg }
     else none
   else none
+
+def makePoissonCandidateBest [Domain D] [Metric M] [MetricSpace D M] [LinearOrder S]
+    (m : VerifiedMeasurement D M A) (score : A → S) (num den : Nat) (hd : 0 < den) :
+    VerifiedMeasurement D M (Option A) :=
+  let plan := poissonCandidateCount num den hd
+  makeCountedMaximum m score plan.count plan.normalized plan.privacy
+    (fun g p q hp hq hg => plan.sound g p q score hp hq hg)
+
+def makePoissonCandidateAtLeast [Domain D] [Metric M] [MetricSpace D M]
+    (m : VerifiedMeasurement D M A) (keep : A → Bool) (num den : Nat) (hd : 0 < den) :
+    VerifiedMeasurement D M (Option A) :=
+  let plan := poissonCandidateCount num den hd
+  makeCountedFirst m keep plan.count plan.normalized plan.privacy
+    (fun g p q hp hq hg => plan.sound g p q (passScore keep) hp hq hg)
+
+def makeNegativeBinomialCandidateBest [Domain D] [Metric M] [MetricSpace D M]
+    [LinearOrder S] (m : VerifiedMeasurement D M A) (score : A → S) (mean eta : Rat) :
+    Option (VerifiedMeasurement D M (Option A)) := do
+  if mean < 1 || eta ≤ -1 || 1 < eta then return ← none
+  if mean = 1 then return m.postprocess some
+  let plan ← negativeBinomialCandidateCount mean eta
+  return makeCountedMaximum m score plan.count plan.normalized plan.privacy
+    (fun g p q hp hq hg => plan.sound g p q score hp hq hg)
 
 def makeNegativeBinomialCandidateAtLeast [Domain D] [Metric M] [MetricSpace D M]
     (m : VerifiedMeasurement D M A) (keep : A → Bool) (mean eta : Rat) :
@@ -180,19 +370,8 @@ def makeNegativeBinomialCandidateAtLeast [Domain D] [Metric M] [MetricSpace D M]
   if mean < 1 || eta ≤ -1 || 1 < eta then return ← none
   if mean = 1 then return m.postprocess (fun a => if keep a then some a else none)
   if eta = 1 then return ← makeGeometricCandidateAtMean m keep mean
-  if hm : 0 < mean then
-    if he : -1 < eta ∧ eta ≤ 1 then
-      match h : Sampler.certifyNegativeBinomialRate mean eta with
-      | none => none
-      | some rate =>
-        let hr := (Sampler.certifyNegativeBinomialRate_sound mean eta rate h).1
-        let Lg := negativeBinomialLogInv rate
-        return makeCountedFirst m keep (Sampler.negativeBinomialAtRate rate eta hr he)
-          (Sampler.negativeBinomialAtRate_normalized rate eta hr he)
-          (fun g => negativeBinomialGuarantee g mean eta Lg)
-          (fun g p q hp hq hg => negativeBinomialGuarantee_sound g mean rate eta hr he h hm p q
-            (passScore keep) hp hq hg)
-    else none
-  else none
+  let plan ← negativeBinomialCandidateCount mean eta
+  return makeCountedFirst m keep plan.count plan.normalized plan.privacy
+    (fun g p q hp hq hg => plan.sound g p q (passScore keep) hp hq hg)
 
 end OpenDP

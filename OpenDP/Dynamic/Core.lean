@@ -3,10 +3,7 @@ module
 public import OpenDP.Queryable
 public import OpenDP.Dynamic.Registry
 public import OpenDP.Measurements.PoissonFloatArray
-import OpenDP.Measurements.PrivateCandidateRenyi
-import OpenDP.Measurements.PrivateCandidateMaximum
-import OpenDP.Measurements.PrivateCandidateGuarantee
-import OpenDP.Measurements.PrivateCandidatePoissonTightAccounting
+import OpenDP.Measurements.PrivateCandidateConstructors
 import all Init.System.IO
 import all Init.System.ST
 import all Init.Control.State
@@ -1734,114 +1731,490 @@ def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : EIO UInt64 Value :=
 @[export odp_lean_measure_map]
 def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
 
-/-- Integral scores can be converted exactly to the binary64 score type. -/
-private def exactCandidateScore (q : Rat) : Except Error Float :=
+/-- Integral scores are accepted only when exactly representable in binary64. -/
+private def exactCandidateScore (q : Rat) : Option Float :=
   let x := Numerics.roundUp q
-  if Model.toRat? x = some q then .ok (Numerics.toFloat x) else .error .numericError
+  if Model.toRat? x = some q then some (Numerics.toFloat x) else none
 
-private def candidateScore : Value → Except Error Float
-  | .mk .float x => .ok x
+private def candidateScore : Value → Option Float
+  | .mk .float x => some x
   | .mk .nat x => exactCandidateScore x
   | .mk .int x => exactCandidateScore x
-  | _ => .error .type
+  | _ => none
 
-/-- Both a pair and a two-element composition are scored candidates.
-    Inspect only the score; retain the other release without decoding it. -/
-private def scoredCandidate (a : Value) : Except Error (Float × Value) := do
+/-- Validation is total postprocessing of a child release. An invalid shape,
+    inexact integer score or NaN is an ordinary rejected candidate, not an
+    observable exception. -/
+private def scoredCandidate (a : Value) : Option (Float × Value) := do
   let (score,candidate) ← match a with
     | .list xs => do
-      if xs.size != 2 then throw .type
-      let some s := xs[0]? | throw .type
-      let some v := xs[1]? | throw .type
-      pure (s,v)
-    | _ => do
-      let some s := a.first | throw .type
-      let some v := a.second | throw .type
-      pure (s,v)
+      if xs.size != 2 then none else
+        pure (← xs[0]?, ← xs[1]?)
+    | .mk (.pair _ _) _ | .product _ _ => do
+      pure (← a.first, ← a.second)
+    | _ => none
   let score ← candidateScore score
-  return (score,Value.pair (.mk .float score) candidate)
+  if score.isNaN then none else some (score,Value.pair (.mk .float score) candidate)
 
-/-- The count is independent of the data. Every child release is executed once;
-    rejected candidates are dropped and ties select the latest maximum. -/
+private def scoredCandidateRank : Option (Float × Value) → Nat :=
+  optionalCandidateRank (fun a => candidateFloatRank a.1)
+
+private def scoredCandidatePasses (threshold : Float) (a : Option (Float × Value)) : Bool :=
+  a.any (fun b => candidatePasses threshold b.1)
+
+/-- Execute a verified sampler using the existing certified buffered driver. -/
+private def samplerRelease (p : Compact.Sampler A) : Release A :=
+  fun h c => IO.toEIO Error.ofEntropyError (p.runBuffered h c)
+
+private theorem samplerRelease_refines (p : Compact.Sampler A) :
+    Release.Refines (samplerRelease p) p := by
+  intro h c w a d u he
+  unfold samplerRelease at he
+  simp only [ioAdapt_apply,Compact.Sampler.runBuffered,eioBind_apply,eioPure_apply] at he
+  cases hs : p.runBufferedCertified h c w with
+  | error err t =>
+    rw [hs] at he
+    contradiction
+  | ok z t =>
+    obtain ⟨⟨b,e⟩,hz⟩ := z
+    rw [hs] at he
+    cases he
+    obtain ⟨chunks,hchunks⟩ := hz
+    exact ⟨(chunks.map fun b => (⟨b,0,Nat.zero_le _⟩ : Compact.Cursor).view).flatten,
+      hchunks.sound⟩
+
+open Compact (Sampler) in
+private theorem maximumFoldRelease_refines [LE S] [DecidableLE S]
+    {r : Release A} {p : Sampler A} (hr : Release.Refines r p)
+    (score : A → S) (n : Nat) (b : A) :
+    Release.Refines (fun h => maximumFoldRun (r h) score n b)
+      (Sampler.repeatCount (fun a => Sampler.map (latestMaximum score a) p) n b) := by
+  induction n generalizing b with
+  | zero =>
+    apply (Release.Refines.pure b).congr
+    funext xs
+    unfold Sampler.logical
+    rw [Sampler.run_pure,Sampler.repeatCount_run_zero]
+  | succ n ih =>
+    let step := fun b => Sampler.map (latestMaximum score b) p
+    have he : (p.bind fun a => Sampler.repeatCount step n (latestMaximum score b a)).logical =
+        (Sampler.repeatCount step (n+1) b).logical := by
+      funext xs
+      unfold Sampler.logical
+      rw [Sampler.repeatCount_run_succ,Sampler.run_bind,Sampler.run_bind]
+      unfold step Sampler.map
+      rw [Sampler.run_bind]
+      cases h : p.run (Compact.cursor xs) with
+      | none => rfl
+      | some z => obtain ⟨a,d⟩ := z; rfl
+    have hbind := hr.bind (fun a => ih (latestMaximum score b a))
+    exact hbind.congr he
+
+open Compact (Sampler) in
+private theorem maximumAtCountRelease_refines [LE S] [DecidableLE S]
+    {r : Release A} {p : Sampler A} (hr : Release.Refines r p)
+    (score : A → S) (n : Nat) :
+    Release.Refines (fun h => maximumAtCountRun (r h) score n)
+      (match n with
+      | 0 => Sampler.pure none
+      | k+1 => Sampler.map some (positiveMaximumFold p score k)) := by
+  cases n with
+  | zero => exact Release.Refines.pure none
+  | succ n =>
+    let step := fun b => Sampler.map (latestMaximum score b) p
+    have he : (p.bind fun a => Sampler.map some (Sampler.repeatCount step n a)).logical =
+        (Sampler.map some (positiveMaximumFold p score n)).logical := by
+      simp only [Sampler.map,positiveMaximumFold,Sampler.logical_bind,bind_assoc]
+      rfl
+    have hbind := hr.bind (fun a => (maximumFoldRelease_refines hr score n a).map some)
+    exact hbind.congr he
+
+open Compact (Sampler) in
+private theorem firstPassingRelease_refines
+    {r : Release A} {p : Sampler A} (hr : Release.Refines r p)
+    (keep : A → Bool) (n : Nat) :
+    Release.Refines (fun h => firstPassingAtCountRun (r h) keep n)
+      (firstPassingAtCount p keep n) := by
+  induction n with
+  | zero => exact Release.Refines.pure none
+  | succ n ih =>
+    rw [firstPassingAtCount]
+    have hbind : Release.Refines
+        (r >>= fun a => if keep a then pure (some a) else
+          (fun h => firstPassingAtCountRun (r h) keep n))
+        (p.bind fun a => if keep a then Sampler.pure (some a) else firstPassingAtCount p keep n) := by
+      apply hr.bind
+      intro a
+      cases h : keep a
+      · simpa only [h,Bool.false_eq_true,ite_false] using ih
+      · simpa only [h,ite_true] using Release.Refines.pure (some a)
+    have he : (fun h => firstPassingAtCountRun (r h) keep (n+1)) =
+        (r >>= fun a => if keep a then pure (some a) else
+          (fun h => firstPassingAtCountRun (r h) keep n)) := by
+      funext h c
+      rw [firstPassingAtCountRun]
+      change (r h c >>= fun (a,d) =>
+        if keep a then pure (some a,d) else firstPassingAtCountRun (r h) keep n d) =
+        (r h c >>= fun (a,d) =>
+          (if keep a then (pure (some a) : Release (Option A)) else
+            (fun h => firstPassingAtCountRun (r h) keep n)) h d)
+      congr 1
+      funext z
+      obtain ⟨a,d⟩ := z
+      cases ha : keep a
+      · simp [ha]
+      · simp [ha]
+        rfl
+    rw [he]
+    exact hbind
+
+open Compact (Sampler) in
+private theorem countedSelectionRelease_refines [LE S] [DecidableLE S]
+    {r : Release A} {p : Sampler A} (hr : Release.Refines r p)
+    (count : Sampler Nat) (score : A → S) (keep : Option (A → Bool)) :
+    Release.Refines (fun h => countedSelectionRun ((samplerRelease count) h) (r h) score keep)
+      (match keep with
+      | none => randomMaximumFold count p score
+      | some f => randomFirstPassing count p f) := by
+  cases keep with
+  | none =>
+    exact (samplerRelease_refines count).bind (maximumAtCountRelease_refines hr score)
+  | some f =>
+    exact (samplerRelease_refines count).bind (firstPassingRelease_refines hr f)
+
+/-- Total candidate decoding is applied to each completed child release. -/
+private def scoredCandidateRelease (draw : Release Value) : Release (Option (Float × Value)) :=
+  fun h c => do
+    let (a,d) ← draw h c
+    return (scoredCandidate a,d)
+
+/-- The generic cursor-threading loops refine the typed counted samplers
+    when each draw is interpreted as its finite-tape execution. -/
 private def countedCandidateRelease (draw : Release Value) (count : Compact.Sampler Nat)
     (threshold : Option Float) : Release (Option Value) := fun h c => do
-  let (n,c) ← IO.toEIO Error.ofEntropyError (count.runBuffered h c)
-  let mut cursor := c
-  let mut best : Option (Float × Value) := none
-  for _ in [:n] do
-    let (a,next) ← draw h cursor
-    cursor := next
-    let (score,a) ← EIO.ofExcept (scoredCandidate a)
-    match threshold with
-    | some t => if candidatePasses t score then return (some a,cursor)
+  let (result,c) ← countedSelectionRun
+    (samplerRelease count h)
+    (scoredCandidateRelease draw h) scoredCandidateRank (threshold.map scoredCandidatePasses) c
+  return (result.join.map Prod.snd,c)
+
+open Compact (Sampler) in
+/-- The actual counted IO release refines its typed sampler, conditional on
+    the child release refining its sampler. The count comes from the
+    certified driver; decoding and selecting the payload are pure maps. -/
+private theorem countedCandidateRelease_refines
+    {draw : Release Value} {p : Sampler Value} (hr : Release.Refines draw p)
+    (count : Sampler Nat) (threshold : Option Float) :
+    Release.Refines (countedCandidateRelease draw count threshold)
+      (Sampler.map (fun a => a.join.map Prod.snd)
+        (match threshold with
+        | none => randomMaximumFold count (Sampler.map scoredCandidate p) scoredCandidateRank
+        | some t => randomFirstPassing count (Sampler.map scoredCandidate p) (scoredCandidatePasses t))) := by
+  have hd : Release.Refines (scoredCandidateRelease draw) (Sampler.map scoredCandidate p) :=
+    hr.map scoredCandidate
+  cases threshold with
+  | none =>
+    exact (countedSelectionRelease_refines hd count scoredCandidateRank none).map
+      (fun a => a.join.map Prod.snd)
+  | some t =>
+    exact (countedSelectionRelease_refines hd count scoredCandidateRank
+      (some (scoredCandidatePasses t))).map (fun a => a.join.map Prod.snd)
+
+/-- A completed native action, with its evaluation witness erased at runtime. -/
+private def observedRelease (r : Release A) (h : IO.FS.Handle) (c : Compact.Cursor) :
+    EIO Error { z : A × Compact.Cursor //
+      ∃ w u : Void IO.RealWorld, r h c w = .ok z u } :=
+  fun w =>
+    match he : r h c w with
+    | .ok z u => .ok ⟨z,⟨w,u,he⟩⟩ u
+    | .error e u => .error e u
+
+/-- A successful retry consists of zero or more continuations followed by
+    a completed release. Only the proposition records the history. -/
+private inductive ReleaseRetryRun (r : Release (Sum A Unit)) (h : IO.FS.Handle) :
+    Compact.Cursor → A → Compact.Cursor → Prop where
+  | done {c a d}
+      (he : ∃ w u : Void IO.RealWorld, r h c w = .ok (.inl a,d) u) :
+      ReleaseRetryRun r h c a d
+  | next {c d a e}
+      (he : ∃ w u : Void IO.RealWorld, r h c w = .ok (.inr (),d) u)
+      (rest : ReleaseRetryRun r h d a e) : ReleaseRetryRun r h c a e
+
+/-- Retry with a proof-erased prefix invariant, using the same native
+    actions and cursor as the uncertified loop. No bound on trials is used. -/
+private def retryReleaseCertified (r : Release (Sum A Unit)) (h : IO.FS.Handle)
+    (initial : Compact.Cursor) :
+    EIO Error { z : A × Compact.Cursor // ReleaseRetryRun r h initial z.1 z.2 } :=
+  -- The loop has no fallthrough. Its monadic default cannot fabricate a
+  -- successful certified result.
+  letI : Inhabited (EIO Error { z : A × Compact.Cursor //
+      ReleaseRetryRun r h initial z.1 z.2 }) := ⟨throw .failedFunction⟩
+  do
+    let mut st : { c : Compact.Cursor // ∀ a d,
+        ReleaseRetryRun r h c a d → ReleaseRetryRun r h initial a d } :=
+      ⟨initial,fun _ _ he => he⟩
+    repeat
+      let cur := st
+      let z ← observedRelease r h cur.val
+      match he : z.val with
+      | (.inl a,d) =>
+        return ⟨(a,d),by
+          have hz := z.property
+          rw [he] at hz
+          exact cur.property a d (.done hz)⟩
+      | (.inr (),d) =>
+        st := ⟨d,by
+          have hz := z.property
+          rw [he] at hz
+          intro a e hrest
+          exact cur.property a e (.next hz hrest)⟩
+
+private def retryRelease (r : Release (Sum A Unit)) : Release A :=
+  fun h c => do
+    return (← retryReleaseCertified r h c).val
+
+open Compact (Sampler) in
+private theorem ReleaseRetryRun.sound {r : Release (Sum A Unit)} {h : IO.FS.Handle}
+    {body : Sampler (Sum A Unit)} {p : Sampler A}
+    (hr : Release.Refines r body)
+    (step : ∀ xs, p.logical xs =
+      match body.logical xs with
+      | none => none
+      | some (.inl a,rest) => some (a,rest)
+      | some (.inr (),rest) => p.logical rest)
+    {c d : Compact.Cursor} {a : A} (run : ReleaseRetryRun r h c a d) :
+    ∃ more, p.logical (c.view ++ more) = some (a,d.view) := by
+  induction run with
+  | @done c a d he =>
+    obtain ⟨w,u,he⟩ := he
+    obtain ⟨xs,hx⟩ := hr h c w (.inl a) d u he
+    exact ⟨xs,by rw [step,hx]⟩
+  | @next c d a e he rest ih =>
+    obtain ⟨w,u,he⟩ := he
+    obtain ⟨xs,hx⟩ := hr h c w (.inr ()) d u he
+    obtain ⟨ys,hy⟩ := ih
+    refine ⟨xs ++ ys,?_⟩
+    rw [← List.append_assoc,step,body.extend hx ys]
+    exact hy
+
+open Compact (Sampler) in
+private theorem retryRelease_refines {r : Release (Sum A Unit)}
+    {body : Sampler (Sum A Unit)} {p : Sampler A}
+    (hr : Release.Refines r body)
+    (step : ∀ xs, p.logical xs =
+      match body.logical xs with
+      | none => none
+      | some (.inl a,rest) => some (a,rest)
+      | some (.inr (),rest) => p.logical rest) :
+    Release.Refines (retryRelease r) p := by
+  intro h c w a d u he
+  unfold retryRelease at he
+  simp only [eioBind_apply,eioPure_apply] at he
+  cases hs : retryReleaseCertified r h c w with
+  | error err t => rw [hs] at he; contradiction
+  | ok z t =>
+    obtain ⟨⟨b,e⟩,hz⟩ := z
+    rw [hs] at he
+    cases he
+    exact hz.sound hr step
+
+private def geometricCandidateTrialRelease (draw : Release Value) (stop : Compact.Sampler Bool)
+    (threshold : Float) : Release (Sum (Option (Option (Float × Value))) Unit) :=
+  fun h => geometricTrialRun (scoredCandidateRelease draw h) (samplerRelease stop h)
+    (scoredCandidatePasses threshold)
+
+/-- Draw the stopping coin and the child once per trial, stopping immediately
+    on the first passing candidate or a true stopping coin. -/
+private def geometricCandidateRelease (draw : Release Value) (stop : Compact.Sampler Bool)
+    (threshold : Float) : Release (Option Value) := do
+  let result ← retryRelease (geometricCandidateTrialRelease draw stop threshold)
+  return result.join.map Prod.snd
+
+open Compact (Sampler) in
+private theorem geometricCandidateRelease_refines
+    {draw : Release Value} {p : Sampler Value} (hr : Release.Refines draw p)
+    (stop : Sampler Bool) (threshold : Float)
+    (hc : ∀ c b d, stop.run c = some (b,d) → d.view.length < c.view.length) :
+    Release.Refines (geometricCandidateRelease draw stop threshold)
+      (Sampler.map (fun a => a.join.map Prod.snd)
+        (geometricCandidate (Sampler.map scoredCandidate p) (scoredCandidatePasses threshold)
+          stop hc)) := by
+  have hd : Release.Refines (scoredCandidateRelease draw) (Sampler.map scoredCandidate p) :=
+    hr.map scoredCandidate
+  have ht : Release.Refines (geometricCandidateTrialRelease draw stop threshold)
+      (geometricCandidateBody (Sampler.map scoredCandidate p) (scoredCandidatePasses threshold) stop) :=
+    (samplerRelease_refines stop).bind (fun b =>
+      hd.map (candidateTrial (scoredCandidatePasses threshold) b))
+  apply (retryRelease_refines ht ?_).map
+  intro xs
+  have he := geometricCandidate_logical_step (Sampler.map scoredCandidate p)
+    (scoredCandidatePasses threshold) stop hc xs
+  cases hs : (geometricCandidateBody (Sampler.map scoredCandidate p)
+      (scoredCandidatePasses threshold) stop).logical xs with
+  | none => simpa only [hs] using he
+  | some z =>
+    obtain ⟨z,rest⟩ := z
+    cases z with
+    | inl a => simpa only [hs] using he
+    | inr u =>
+      cases u
+      simpa only [hs] using he
+
+/-- The executable selection and accountant are chosen together. The witness
+    relates them to a verified measurement for every verified child, and
+    is erased at runtime. -/
+private structure CandidateSelectionPlan where
+  select : Release Value → Release (Option Value)
+  privacy : PrivacyGuarantee → PrivacyGuarantee
+  certified : ∀ (k : SpaceKey) (m : k.VerifiedMeas Value),
+    ∃ v : k.VerifiedMeas (Option Value),
+      v.inputDomain = m.inputDomain ∧ v.inputMetric = m.inputMetric ∧
+      (∀ d, v.map d = privacy (m.map d)) ∧
+      ∀ x draw, Release.Refines draw (m.eval x) → Release.Refines (select draw) (v.eval x)
+
+private def countedSelectionPlan (plan : CandidateCountPlan) (threshold : Option Float) :
+    CandidateSelectionPlan where
+  select draw := countedCandidateRelease draw plan.count threshold
+  privacy := plan.privacy
+  certified := by
+    intro k m
+    let scored := m.postprocess scoredCandidate
+    cases threshold with
     | none =>
-      best := latestValidMaximum (fun b : Float × Value => b.1)
-        (fun b => !b.1.isNaN) best (score,a)
-  return (best.map Prod.snd,cursor)
+      let selected := makeCountedMaximum scored scoredCandidateRank plan.count plan.normalized
+        plan.privacy (fun g p q hp hq hg => plan.sound g p q scoredCandidateRank hp hq hg)
+      refine ⟨selected.postprocess (fun a => a.join.map Prod.snd),rfl,rfl,fun _ => rfl,?_⟩
+      intro x draw hr
+      exact countedCandidateRelease_refines hr plan.count none
+    | some t =>
+      let keep := scoredCandidatePasses t
+      let selected := makeCountedFirst scored keep plan.count plan.normalized
+        plan.privacy (fun g p q hp hq hg => plan.sound g p q (passScore keep) hp hq hg)
+      refine ⟨selected.postprocess (fun a => a.join.map Prod.snd),rfl,rfl,fun _ => rfl,?_⟩
+      intro x draw hr
+      exact countedCandidateRelease_refines hr plan.count (some t)
 
-/-- A geometric threshold search need not sample its entire count. The public
-    stop coin precedes the release, so private execution never needs replay. -/
-private partial def geometricCandidateRelease (draw : Release Value) (stop : Compact.Sampler Bool)
-    (threshold : Float) : Release (Option Value) := fun h c => do
-  let (done,c) ← IO.toEIO Error.ofEntropyError (stop.runBuffered h c)
-  let (a,c) ← draw h c
-  let (score,a) ← EIO.ofExcept (scoredCandidate a)
-  match candidateTrial (fun _ => candidatePasses threshold score) done a with
-  | .inl result => return (result,c)
-  | .inr () => geometricCandidateRelease draw stop threshold h c
+/-- A single repetition is just deterministic postprocessing. -/
+private def singleSelectionPlan (threshold : Option Float) : CandidateSelectionPlan :=
+  let f := fun a : Value =>
+    let candidate := scoredCandidate a
+    if threshold.any (fun t => !scoredCandidatePasses t candidate) then none
+    else candidate.map Prod.snd
+  { select := fun draw => draw >>= fun a => pure (f a)
+    privacy := id
+    certified := by
+      intro k m
+      exact ⟨m.postprocess f,rfl,rfl,fun _ => rfl,fun _ _ hr => hr.map f⟩ }
 
-private def packCandidate (p : PackedMeasurement)
-    (select : Release Value → Release (Option Value))
-    (privacy : PrivacyGuarantee → PrivacyGuarantee) : PackedMeasurement :=
+open Compact (Sampler) in
+private def geometricSelectionPlan (num den : Nat) (hd : 0 < den)
+    (hn : 0 < num ∧ num < den) (threshold : Float) : CandidateSelectionPlan where
+  select draw := geometricCandidateRelease draw (Sampler.bernoulliConsuming num den hd) threshold
+  privacy g := geometricCandidateFullGuarantee g ((den : Rat)/num)
+  certified := by
+    intro k m
+    let selected := makeGeometricCandidate (m.postprocess scoredCandidate)
+      (scoredCandidatePasses threshold) num den hd ⟨hn.1,hn.2.le⟩
+    let out := selected.postprocess (fun a => a.join.map Prod.snd)
+    have hne := Nat.ne_of_lt hn.2
+    refine ⟨out,?_,?_,?_,?_⟩
+    · simp only [out,selected,makeGeometricCandidate,hne,ite_false]
+      rfl
+    · simp only [out,selected,makeGeometricCandidate,hne,ite_false]
+      rfl
+    · intro d
+      simp only [out,selected,makeGeometricCandidate,hne,ite_false]
+      rfl
+    · intro x draw hr
+      simp only [out,selected,makeGeometricCandidate,hne,ite_false]
+      exact geometricCandidateRelease_refines hr (Sampler.bernoulliConsuming num den hd) threshold
+        (Sampler.bernoulliConsuming_consumes num den hd)
+
+private def packCandidate (p : PackedMeasurement) (plan : CandidateSelectionPlan) :
+    PackedMeasurement :=
   ⟨p.input,{
     inputDomain := p.value.inputDomain
     inputMetric := p.value.inputMetric
     inputCompatible := p.value.inputCompatible
-    map := fun d => privacy <$> p.value.map d
+    map := fun d => plan.privacy <$> p.value.map d
     eval := fun x h c => do
-      let (a,next) ← select (p.value.eval x) h c
+      let (a,next) ← plan.select (p.value.eval x) h c
       return (.optional a,next)
   },false⟩
 
-@[no_expose] def PackedMeasurement.selectPrivateCandidate (p : PackedMeasurement)
-    (mean eta : Float) (threshold : Option Float) (distribution : UInt8) :
-    Except Error PackedMeasurement := do
-  if p.interactive then throw .type
+private def candidateSelectionPlan (mean eta : Float) (threshold : Option Float)
+    (distribution : UInt8) : Except Error CandidateSelectionPlan := do
   let some m := Model.toRat? (Numerics.ofFloat mean) | throw .numericError
   if m < 1 then throw .numericError
   if threshold.any (fun t => (Model.toRat? (Numerics.ofFloat t)).isNone) then
     throw .numericError
   if distribution = 1 then
-    let num := m.num.toNat
-    let den := m.den
-    if hd : 0 < den then
-      let count := Compact.Sampler.poissonCount num den hd
-      return packCandidate p (fun draw => countedCandidateRelease draw count threshold)
-        (fun g => poissonTightSelectionGuarantee g ((num : Rat)/den))
+    if hd : 0 < m.den then
+      return countedSelectionPlan (poissonCandidateCount m.num.toNat m.den hd) threshold
     throw .numericError
   if distribution != 0 then throw .numericError
   let some e := Model.toRat? (Numerics.ofFloat eta) | throw .numericError
   if e ≤ -1 || 1 < e then throw .numericError
-  if m = 1 then
-    return packCandidate p (fun draw => countedCandidateRelease draw (Compact.Sampler.pure 1) threshold) id
+  if m = 1 then return singleSelectionPlan threshold
   if e = 1 then
     if let some t := threshold then
       let num := m.den
       let den := m.num.toNat
       if hd : 0 < den then
-        if hn : num ≤ den then
-          let stop := Compact.Sampler.bernoulli num den hd hn
-          return packCandidate p (fun draw => geometricCandidateRelease draw stop t)
-            (fun g => geometricCandidateFullGuarantee g m)
+        if hn : 0 < num ∧ num < den then
+          return geometricSelectionPlan num den hd hn t
       throw .numericError
-  let some rate := Compact.Sampler.certifyNegativeBinomialRate m e | throw .numericError
-  if hr : 0 < rate then
-    if he : -1 < e ∧ e ≤ 1 then
-      let count := Compact.Sampler.negativeBinomialAtRate rate e hr he
-      let Lg := negativeBinomialLogInv rate
-      return packCandidate p (fun draw => countedCandidateRelease draw count threshold)
-        (fun g => negativeBinomialGuarantee g m e Lg)
-  throw .numericError
+  let some plan := negativeBinomialCandidateCount m e | throw .numericError
+  return countedSelectionPlan plan threshold
+
+@[no_expose] def PackedMeasurement.selectPrivateCandidate (p : PackedMeasurement)
+    (mean eta : Float) (threshold : Option Float) (distribution : UInt8) :
+    Except Error PackedMeasurement :=
+  if p.interactive then .error .type
+  else (candidateSelectionPlan mean eta threshold distribution).map (packCandidate p)
+
+/-- The actual constructor preserves the descriptors and certified accountant
+    of the corresponding verified selection. The execution premise concerns
+    the child, not just a particular representation or a packed leaf. -/
+theorem PackedMeasurement.selectPrivateCandidate_refinement
+    (p : PackedMeasurement) (m : p.input.VerifiedMeas Value)
+    (hd : p.value.inputDomain = m.inputDomain)
+    (hm : p.value.inputMetric = m.inputMetric)
+    (hmap : ∀ d, p.value.map d = .ok (m.map d))
+    (heval : ∀ x, Release.Refines (p.value.eval x) (m.eval x))
+    (mean eta : Float) (threshold : Option Float) (distribution : UInt8)
+    (result : PackedMeasurement)
+    (h : p.selectPrivateCandidate mean eta threshold distribution = .ok result) :
+    ∃ typed : p.input.VerifiedMeas (Option Value), ∃ hk : result.input = p.input,
+      result.inputSpace = ⟨p.input,typed.inputDomain,typed.inputMetric,typed.inputCompatible⟩ ∧
+      (∀ d, (show p.input.Meas Value from hk ▸ result.value).map d = .ok (typed.map d)) ∧
+      ∀ x, Release.Refines ((show p.input.Meas Value from hk ▸ result.value).eval x)
+        (Compact.Sampler.map Value.optional (typed.eval x)) := by
+  unfold PackedMeasurement.selectPrivateCandidate at h
+  split at h
+  · contradiction
+  · cases hs : candidateSelectionPlan mean eta threshold distribution with
+    | error err =>
+      rw [hs] at h
+      change Except.error err = Except.ok result at h
+      contradiction
+    | ok plan =>
+      rw [hs] at h
+      change Except.ok (packCandidate p plan) = Except.ok result at h
+      cases h
+      obtain ⟨typed,htd,htm,htmap,htrelease⟩ := plan.certified p.input m
+      refine ⟨typed,rfl,?_,?_,?_⟩
+      · change (⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩ :
+          PackedSpace) = ⟨p.input,typed.inputDomain,typed.inputMetric,typed.inputCompatible⟩
+        congr 1
+        · exact hd.trans htd.symm
+        · exact hm.trans htm.symm
+      · intro d
+        change plan.privacy <$> p.value.map d = .ok (typed.map d)
+        calc
+          _ = plan.privacy <$> Except.ok (m.map d) := congrArg (fun a => plan.privacy <$> a) (hmap d)
+          _ = .ok (typed.map d) := congrArg Except.ok (htmap d).symm
+      · intro x
+        exact (htrelease x (p.value.eval x) (heval x)).map Value.optional
 
 @[export odp_lean_make_select_private_candidate_best]
 def ffiSelectPrivateCandidateBest (p : PackedMeasurement) (mean eta : UInt64)

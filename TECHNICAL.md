@@ -254,13 +254,14 @@ postprocessing. The typed Lean law does not certify the observable input
 rejection across that representability boundary.
 
 Private candidate selection is different from final-release decoding.
-A score conversion, shape check or materialized callback may fail during
-a trial, before the final selected output. Failure that depends solely on
-a child release can potentially be accounted for as a distinguished
-candidate (ranked above successful values for maximum selection, or
-immediately accepted for threshold selection). This requires a refinement
-of the actual selection outcome law, including errors and tie behavior.
-A guarantee for successful selected outputs alone is insufficient.
+Invalid score conversions, shapes, NaN scores and ordinary deferred
+postprocessing errors are treated as rejected candidates, rather than
+conditioning the law on successful conversion. This is deterministic
+postprocessing of a completed child release. The guarantee requires
+independent normalized child releases and no other observable private
+failure behavior. A data-independent marginal failure probability alone
+does not establish this contract. Entropy IO, runtime resource failures,
+foreign child errors and timing are outside the ideal tape law.
 
 Native callers must initialize once before concurrent use and attach and
 detach foreign threads. Returned handles are owned; input handles are

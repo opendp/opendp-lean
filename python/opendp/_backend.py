@@ -598,10 +598,19 @@ def _encode(code, value):
 
 
 def _encode_scored_candidate(value):
-    if not isinstance(value, (tuple, list)) or len(value) != 2:
-        raise TypeError("expected a (score, candidate) pair")
-    score = _encode(_Code.FLOAT, _exact_f64(value[0]))
-    candidate = _encode(_Code.HOST, value[1])
+    # Validation of a completed release is total, including user-defined
+    # sequence and numeric conversion methods. NaN encodes rejection.
+    try:
+        if not isinstance(value, (tuple, list)) or len(value) != 2:
+            return _encode(_Code.FLOAT, float("nan"))
+        raw_score, raw_candidate = value
+        score = _exact_f64(raw_score)
+    except Exception:
+        return _encode(_Code.FLOAT, float("nan"))
+    if math.isnan(score):
+        return _encode(_Code.FLOAT, score)
+    score = _encode(_Code.FLOAT, score)
+    candidate = _encode(_Code.HOST, raw_candidate)
     return _Value(_call("value_pair", score._h, candidate._h))
 
 
@@ -1011,7 +1020,15 @@ class Measurement(_Computation):
         if self._finish is None:
             return self
         finish = self._finish
-        with _callback(lambda v: encode(finish(_decode(v)))) as callback:
+        def scored(v):
+            try:
+                release = finish(_decode(v))
+            except Exception:
+                # A postprocessing exception of an already-private release
+                # is an ineligible candidate. Interrupts still propagate.
+                return encode(None)
+            return encode(release)
+        with _callback(scored) as callback:
             return Measurement(_result("measure_postprocess", self._h, callback))
 
     def __rshift__(self, function):
@@ -2035,11 +2052,13 @@ def make_select_private_candidate_best(measurement, mean_repetitions,
                                      distribution="negative_binomial", eta=None):
     """Return the highest-scoring private release, keeping the latest tie.
 
-    Each invocation must release a (binary64 score, candidate) pair.
-    NaN scores are discarded. Return None if there is no eligible release.
+    Each eligible release is a (binary64 score, candidate) pair.
+    Malformed pairs, NaN scores and scores not exactly representable in
+    binary64 are discarded. Return None if there is no eligible release.
     The expected repetition count is bounded by mean_repetitions.
     Use distribution='poisson' without eta for Poisson repetitions.
-    Only the selected output is accounted for, not timing or failures.
+    Exceptions in deferred score postprocessing also reject that candidate.
+    Child execution failures and timing are outside the selection law.
     """
     return _select_private_candidate(measurement, mean_repetitions, None, distribution, eta)
 
@@ -2048,9 +2067,13 @@ def make_select_private_candidate_at_least(measurement, mean_repetitions, min_sc
                                          distribution="negative_binomial", eta=None):
     """Return the first private release with score >= min_score, or None.
 
-    The repetition count is independent of the data. Rejected releases
-    and the count are not disclosed. Use distribution='poisson' without eta
-    for Poisson repetitions. Timing and failures are not accounted for.
+    Malformed pairs, NaN scores and scores not exactly representable in
+    binary64 are discarded. The repetition budget is sampled independently
+    of the data, but the number of child invocations may depend on the releases.
+    Rejected releases and the actual invocation count must not be disclosed.
+    Use distribution='poisson' without eta for Poisson repetitions.
+    Exceptions in deferred score postprocessing reject that candidate.
+    Child execution failures and timing are not accounted for.
     """
     return _select_private_candidate(measurement, mean_repetitions, _exact_f64(min_score),
                                      distribution, eta)

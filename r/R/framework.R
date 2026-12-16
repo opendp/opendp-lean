@@ -338,9 +338,14 @@ make_poisson <- function(measurement, sampling_probability)
 .scored_callback <- function(finish) {
     force(finish)
     function(v) {
-        value <- finish(.decode(v))
-        if (!is.list(value) || length(value) != 2L) stop("expected a (score, candidate) list")
-        .call("value_pair", .call("value_float_bits", .bits(value[[1L]])), .encode(odp_tags[["host"]], value[[2L]]))
+        value <- tryCatch(finish(.decode(v)), error = function(e) NULL)
+        # Invalid candidates are rejected by native selection, not by the callback.
+        if (!is.list(value) || length(value) != 2L)
+            return(.call("value_float_bits", .bits(NaN)))
+        score <- tryCatch(.bits(value[[1L]]), error = function(e) NULL)
+        if (is.null(score))
+            return(.call("value_float_bits", .bits(NaN)))
+        .call("value_pair", .call("value_float_bits", score), .encode(odp_tags[["host"]], value[[2L]]))
     }
 }
 .select_private_candidate <- function(measurement, mean_repetitions, min_score, distribution, eta) {

@@ -921,8 +921,13 @@ fn select_private_candidate<D: Domain, M: Metric, T: 'static>(
 ) -> Result<Measurement<D, M, Option<(f64, T)>>> {
     let decode = measurement.1.clone();
     let materialized = with_callback(move |input| {
-        let (score, candidate) = decode(input)?;
-        (score, ExtrinsicObject::new(RefCell::new(Some(candidate)))).pack()
+        // Decoding and deferred postprocessing use the completed private
+        // release. A failed conversion or NaN is an ineligible candidate.
+        match decode(input) {
+            Ok((score, candidate)) if !score.is_nan() =>
+                (score, ExtrinsicObject::new(RefCell::new(Some(candidate)))).pack(),
+            _ => f64::NAN.pack(),
+        }
     }, |callback| NativeMeasurement::new(result(|out| unsafe {
         odp_measure_postprocess(measurement.0.ptr(), callback, out)
     })?))?;

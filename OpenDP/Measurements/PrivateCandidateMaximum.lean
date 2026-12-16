@@ -18,6 +18,25 @@ set_option warningAsError true
 def latestMaximum [LE S] [DecidableLE S] (score : A → S) (a b : A) : A :=
   if score a ≤ score b then b else a
 
+/-- Order binary64 scores using a natural-number rank. NaNs are bottom,
+    signed zeros tie, and both infinities have their usual positions.
+    Privacy accounting needs only the linear order on the ranks. -/
+def candidateFloatRank (score : Float) : Nat :=
+  let bits := score.toBits.toNat
+  let midpoint : Nat := 2^63
+  if score.isNaN then 0
+  else if bits < midpoint then midpoint + bits
+  else 2*midpoint - bits
+
+/-- Rejected releases have a rank below every accepted release. -/
+def optionalCandidateRank (rank : A → Nat) : Option A → Nat
+  | none => 0
+  | some a => rank a + 1
+
+theorem latestMaximum_optional_none (rank : A → Nat) (a : Option A) :
+    latestMaximum (optionalCandidateRank rank) none a = a := by
+  cases a <;> simp [latestMaximum,optionalCandidateRank]
+
 /-- Discard invalid scores, but otherwise use the same latest-maximum
     decision in finite-tape and effectful evaluation. -/
 def latestValidMaximum [LE S] [DecidableLE S] (score : A → S)
