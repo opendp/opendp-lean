@@ -100,23 +100,20 @@ structure FilterRosterRuntime (I : Type) (o : PackedOdometer) (d : Metric.Distan
           (selected.before x (prior i) q ω) = submissionResponse a u →
       ∀ j, j ≠ i → (((runs h prior) j).mutex x).atState (serialSlot (prior j)) u
 
+/-- Public admission updates only the selected member of the roster. -/
+def filterRosterCharge {I : Type} [DecidableEq I] {o : PackedOdometer}
+    {d : Metric.Distance o.input.kind.M} (charge : R → PrivacyGuarantee → Option R)
+    (s : I → R) (iq : I × SerialRequest o (· d)) : Option (I → R) :=
+  (charge (s iq.1) iq.2.cost).map (Function.update s iq.1)
+
 /-- The existing budget protocol acts on the selected member of a fixed,
     already-live roster. This specification does not allocate children or
     assign driver behavior to an invalid or stale native name. -/
 noncomputable def filterRosterProtocol {I : Type} [DecidableEq I] {o : PackedOdometer}
     {d : Metric.Distance o.input.kind.M} (charge : R → PrivacyGuarantee → Option R) (initial : I → R) :
-    Protocol (ValidInput o.input.domain) (I × SerialRequest o (· d)) (Option Value) where
-  State := I → R
-  init _ := Law.dirac initial
-  step x s iq := Law.push
-    ((budgetProtocol (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-      (fun x q => q.normalized x) (fun r q => charge r q.cost) (initial iq.1)).step x (s iq.1) iq.2)
-    (fun (r,a) => (Function.update s iq.1 r,a))
-  init_probability _ := Law.dirac_probability _
-  step_probability x s iq := by
-    let p := budgetProtocol (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-      (fun x q => q.normalized x) (fun r q => charge r q.cost) (initial iq.1)
-    exact Law.push_probability _ (p.step_probability x (s iq.1) iq.2) _
+    Protocol (ValidInput o.input.domain) (I × SerialRequest o (· d)) (Option Value) :=
+  budgetProtocol (fun x (iq : I × SerialRequest o (· d)) => (iq.2.sampler x).law)
+    (fun x iq => iq.2.normalized x) (filterRosterCharge charge) initial
 
 /-- Iterate the observed joint call kernels. The only additional state
     is the public prefix used to select the next conditional experiment.
@@ -157,22 +154,17 @@ noncomputable def FilterRosterRuntime.refinement {I : Type} [DecidableEq I] {o :
   | none =>
     change Law.push (Law.dirac (prior,none)) _ = _
     rw [Law.dirac_push]
-    symm
-    change Law.push ((budgetProtocol (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-      (fun x q => q.normalized x) (fun r q => charge r q.cost) (initial i)).step x (charges i) q) _ = _
+    change _ = (filterRosterProtocol (d := d) charge initial).step x charges (i,q)
     have eq : charge (charges i) q.cost = none := outcome
-    simp only [budgetProtocol,eq]
-    erw [Law.dirac_push]
-    exact congrArg (fun t => Law.dirac (t,(none : Option Value))) (Function.update_eq_self i charges)
+    simp only [filterRosterProtocol,budgetProtocol,filterRosterCharge,eq,Option.map_none]
+    rfl
   | some next =>
     change Law.push (Law.push (q.sampler x).law _) _ = _
     rw [Law.push_comp]
     symm
-    change Law.push ((budgetProtocol (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-      (fun x q => q.normalized x) (fun r q => charge r q.cost) (initial i)).step x (charges i) q) _ = _
+    change (filterRosterProtocol (d := d) charge initial).step x charges (i,q) = _
     have eq : charge (charges i) q.cost = some next := outcome
-    simp only [budgetProtocol,eq]
-    erw [Law.push_comp]
+    simp only [filterRosterProtocol,budgetProtocol,filterRosterCharge,eq,Option.map_some]
     congr 1
     funext a
     change (Function.update charges i next,some a) =

@@ -401,8 +401,13 @@ routed one-shot submissions across an already-live roster of filters to
 finite adaptive views. Its conditional experiments are indexed by the
 whole prior physical request and answer history, including calls to
 siblings. A certified transcript guarantee for the selected-member
-budget protocol transfers to those views. This result does not infer a
-fixed cap from an uncertified admission rule. A theorem covering dynamic
+budget protocol transfers to those views. `FilterRosterCaps` proves
+concrete bounds for approximate DP and zCDP scalar filters with a common
+slack cap: additive caps sum and declared good weights multiply. It uses
+the existing remaining-budget theorems and the native mass-accountant
+projection. It does not infer a fixed cap from an uncertified admission
+rule or supply a strong concurrent-mixture witness from a per-view bound.
+A theorem covering dynamic
 registration, freeing, and reports in the same native transcript remains
 separate; none of these results certifies the scheduler or its visible
 behavior.

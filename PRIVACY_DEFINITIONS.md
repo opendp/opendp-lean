@@ -86,7 +86,9 @@ transcript theorem covers checked, certified one-shot requests to a
 fixed-budget or odometer-backed handle with no overlapping submissions
 through any alias. [`FilterRosterRuntime.view_eq`](OpenDP/Dynamic/FilterRoster.lean)
 also covers interleaved submissions across an already-live roster, under
-its explicit cell and entropy contracts. It does not cover dynamic
+its explicit cell and entropy contracts. [`FilterRosterCaps`](OpenDP/Dynamic/FilterRosterCaps.lean)
+proves the aggregate approximate-DP and zCDP bounds for scalar filters
+with a common slack cap. This does not cover dynamic
 registration and freeing within a native transcript. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 

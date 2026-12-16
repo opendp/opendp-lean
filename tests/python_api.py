@@ -657,6 +657,19 @@ assert loss.fits(approx_cap)
 assert not loss.fits(dp.PrivacyBudget(approx_dp=(0.5, 14/64)))
 assert loss.pure_dp() == float("inf")
 
+# A live roster can adapt which sibling to call next using a certified
+# release. Parent reports retain the declared caps, while each sibling
+# reports only its actual submissions, independent of interleaving.
+roster_parent = odo(-4)
+roster_left = roster_parent(dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(approx_dp=(0.5, 0.125))))
+roster_right = roster_parent(dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(approx_dp=(0.25, 0.125))))
+first = roster_left(cheap)
+for handle in ((roster_right, roster_left) if first % 2 else (roster_left, roster_right)):
+    assert isinstance(handle(cheap), int)
+assert roster_parent.privacy_loss(1).approx_dp() == (0.75, 15/64)
+assert roster_left.privacy_loss(1).approx_dp() == (0.5, 0.0)
+assert roster_right.privacy_loss(1).approx_dp() == (0.25, 0.0)
+
 # Fixed allocations cannot transfer slack or epsilon to the following slot.
 approx_slots = dp.c.make_adaptive_composition(domain, metric, 1,
     [dp.PrivacyBudget(approx_dp=(0.5, 0.25)), dp.PrivacyBudget(approx_dp=(0.25, 0.0625))])
