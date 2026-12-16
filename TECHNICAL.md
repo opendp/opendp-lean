@@ -525,6 +525,19 @@ consumes no bytes. `resolve_boundFilter` connects an aligned live name to
 the child's actual FFI submit and captured cell. The raw odometer FFI
 initializer likewise identifies its actual fresh cell.
 
+`OpenDP.Dynamic.RegistryGrowth` threads an entire heterogeneous live
+registry through the exported start call. Denial leaves it unchanged;
+success leaves the charged parent, old siblings, and freshly bound child
+live together after finalization. With a point-mass child initializer,
+`ffi_start_step` matches the existing concurrent dispatcher's joint
+state-and-index kernel at that boundary. For a live route,
+`LiveRegistry.routed_protocol_step` lifts a proved child submission kernel
+to the dispatcher's list update while framing other cells and any
+ancestors. A ghost drop clears a binding without renumbering other
+members or changing their logical states; it does not verify physical
+freeing, stale-pointer behavior, or an adaptive transcript containing
+these drops and starts.
+
 At the logical concurrency boundary, a `StateRefinement` matches joint
 next-state and answer kernels, not just response marginals.
 `concurrentProtocol_refinement` closes these refinements under the shared
