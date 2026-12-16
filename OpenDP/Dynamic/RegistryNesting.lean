@@ -125,6 +125,16 @@ theorem RegistryLevel.set_atWorld (cs : RegistryLevel H Root Below)
   cases hb
   exact (both old ho).1
 
+theorem RegistryLevel.names_set_state (cs : RegistryLevel H Root Below) (k : Nat) (i : I)
+    (node : RegistryNode H (Root i) (Below i)) (hit : cs[k]? = some ⟨i,node⟩) (t : Root i × Below i) :
+    (RegistryLevel.spine (cs.set k ⟨i,⟨node.binding,t⟩⟩)).names = cs.spine.names := by
+  apply List.ext_getElem?
+  intro j
+  by_cases h : k = j
+  · subst j
+    simp [LiveRegistry.names,RegistryLevel.spine,List.getElem?_map,List.getElem?_set_self',hit,Function.const]
+  · simp [LiveRegistry.names,RegistryLevel.spine,List.getElem?_map,List.getElem?_set_ne h]
+
 /-- Lift a concrete child observation (including a child start) through
     the shared outer dispatcher. Only the selected node's snapshot is
     replaced, with its existing native handle kept verbatim. -/

@@ -100,8 +100,11 @@ adaptation to deterministic annotations from covered root ledger reports.
 [`TwoLevelRegistryRuntime.view_eq`](OpenDP/Dynamic/TwoLevelRegistry.lean)
 also covers starts through descendant filters and one-shot queries to
 filter or fixed-budget grandchildren, preserving both the verified view
-and any common good-protocol witness. Arbitrary-depth starts, physical
-frees, and arbitrary report scheduling remain outside these results. See the
+and any common good-protocol witness.
+[`RecursiveRegistryRuntime.view_eq`](OpenDP/Dynamic/RecursiveRegistry.lean)
+extends that result to arbitrary finite depth of configured serial layers,
+with checked filter starts and filter or fixed-budget one-shot leaves.
+Physical frees and arbitrary report scheduling remain outside these results. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 
 This is the mathematical review surface, not an exhaustive executable

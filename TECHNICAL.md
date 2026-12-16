@@ -567,9 +567,22 @@ updates only the selected subtree, and observes the actual ancestor and
 sibling cells across the descendant's reservation, allocation, and
 finalization. The checked binding holds on every positive-weight prefix,
 and the theorem transfers verified privacy and common good-protocol
-witnesses. This is a two-level serial contract, not a result about
-arbitrary-depth starts, physical freeing, report calls within the nested
-transcript, or scheduler behavior.
+witnesses. This specialization uses two levels.
+
+`RecursiveRegistryRuntime.view_eq` extends the result to any finite
+number of configured serial layers using `RecursiveBranch.node`. A
+branch starts its checked child closure and routes through the existing
+concurrent dispatcher. Certified one-shot filter and fixed-budget
+leaves retain their own distinct accounting. Within each layer the
+children share a public request/answer interface. Each descent frames
+all ancestors and off-path branches in the actual return world; there is
+no mutex over a subtree and no second executable dispatcher.
+`prefix_aligned` verifies checked input bindings and distinct scoped live
+names throughout every reachable tree. The finite adaptive theorem
+preserves any verified common good-protocol witness, under the stated
+ownership, initialization, framing, and conditional entropy contracts.
+Physical freeing, arbitrary report scheduling, and visible scheduler
+behavior are outside this refinement.
 
 At the logical concurrency boundary, a `StateRefinement` matches joint
 next-state and answer kernels, not just response marginals.
