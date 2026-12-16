@@ -162,11 +162,52 @@ dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
              })
 }
 
-dp_lm <- function(formula, data, domain, scale, d_in, budget, alpha = 0, weight = NULL,
-                  input_metric = symmetric_distance(), retain_moments = FALSE) {
-    plan <- dp_lm_plan(formula, domain, alpha, weight, input_metric)
-    measurement <- dp_lm_measurement(plan, scale, retain_moments)
-    if (!check(measurement, d_in, budget)) stop("fitting measurement exceeds the privacy allowance")
+unit_of <- function(contributions = NULL, changes = NULL) {
+    if (is.null(contributions) == is.null(changes))
+        stop("specify exactly one of contributions and changes")
+    count <- if (is.null(changes)) contributions else changes
+    if (!is.numeric(count) || length(count) != 1L || !is.finite(count) ||
+        count < 0 || count != trunc(count)) stop("expected a nonnegative row count")
+    distance <- if (is.null(changes)) count else 2*count
+    .word(distance)
+    list(metric = symmetric_distance(), distance = distance)
+}
+
+loss_of <- function(epsilon = NULL, delta = NULL, rho = NULL) {
+    if (is.null(epsilon) == is.null(rho)) stop("specify exactly one of epsilon and rho")
+    if (!is.null(epsilon)) {
+        if (is.null(delta) || (length(delta) == 1L && isTRUE(delta == 0)))
+            stop("Gaussian fitting requires positive delta for epsilon-DP")
+        privacy_budget(approx_dp = c(epsilon, delta))
+    } else privacy_budget(zCDP = c(rho, if (is.null(delta)) 0 else delta))
+}
+
+dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,
+                  bounds = NULL, max_rows = NULL, alpha = 0, weight = NULL) {
+    unit <- unit_of(contributions = privacy_unit$distance)
+    if (!identical(privacy_unit$metric, unit$metric)) stop("expected symmetric distance")
+    distance <- unit$distance
+    budget <- privacy_loss
+    if (!inherits(budget, "odp_budget") || !budget$kind %in% c("approx_dp", "zCDP"))
+        stop("expected an approximate DP or zCDP allowance")
+    if (budget$kind == "approx_dp" && budget$parameters[2L] == 0)
+        stop("Gaussian fitting requires positive delta for epsilon-DP")
+    if (is.null(domain)) {
+        if (is.null(bounds) || is.null(max_rows)) stop("supply a domain or public bounds and max_rows")
+        domain <- moments_domain(bounds, max_rows, fixed = FALSE,
+                                 nonnegative = if (is.null(weight)) character() else weight)
+    } else if (!is.null(bounds) || !is.null(max_rows)) stop("supply a domain or bounds and max_rows")
+    space <- make_space(domain, unit$metric)
+    if (!is.null(.odp("space_size", space$handle)) && distance %% 2 != 0)
+        stop("fixed-size row replacement requires an even edit distance")
+    plan <- dp_lm_plan(formula, domain, alpha, weight, unit$metric)
+    make <- function(scale) dp_lm_measurement(plan, scale)
+    measurement <- make(0)
+    if (!check(measurement, distance, budget)) {
+        if (all(budget$parameters == 0)) stop("the declared allowance cannot cover this fitting measurement")
+        measurement <- binary_search_chain(make, distance, budget)
+    }
+    if (!check(measurement, distance, budget)) stop("fitting measurement exceeds the privacy allowance")
     if (is.data.frame(data)) data <- data[plan$columns]
     invoke(measurement, data)
 }

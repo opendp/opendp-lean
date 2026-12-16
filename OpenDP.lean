@@ -8,6 +8,7 @@ public import OpenDP.Transformations.MomentLagJoint
 public import OpenDP.Measurements
 public import OpenDP.Measurements.MomentFitPlan
 public import OpenDP.Measurements.LinearFit
+public import OpenDP.Measurements.EstimatorRows
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
@@ -491,6 +492,26 @@ def fitDomain? (v : Value) (n fixed : Nat) : Option (MomentDatasetDomain MomentF
     if pos > 1 || r < 0 then none else return (⟨w,r,pos == 1⟩ : L2FloatRowDomain)
   return momentDatasetDomain ⟨fields.toArray⟩ n (fixed == 1)
 
+@[export odp_lean_domain_moment_fields]
+def ffiDomainMomentFields (fields : Value) (n : UInt64) (fixed : UInt8) : Option PackedDomain := do
+  return ⟨.momentRows, ← fitDomain? fields n.toNat fixed.toNat⟩
+
+@[export odp_lean_make_estimator_clip]
+def ffiMakeEstimatorClip (input output : PackedSpace) (spec : Value) : Option Packed := do
+  let ⟨⟨.momentRows,.symmetric⟩,source,_,_⟩ := input | none
+  let ⟨⟨.momentRows,.symmetric⟩,target,_,_⟩ := output | none
+  if source.maxRows != target.maxRows || source.vector.size != target.vector.size then none else
+  let clips ← (← fitTuple? spec).mapM fun v => do
+    match v.as .nat with
+    | some 0 => some EstimatorClip.keep
+    | some 1 => some EstimatorClip.l2
+    | _ => do
+      let lo ← decodeFloat (← (← v.first).as .float)
+      let hi ← decodeFloat (← (← v.second).as .float)
+      return .interval lo hi
+  let t ← makeEstimatorClip? source target.vector.elementDomain clips.toArray
+  return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t
+
 def fitLayout? (v : Value) : Option MomentFitLayout := do
   let [1,x,y,n,fixed,full] ← (← v.first).as .natList | none
   if full > 1 then none else
@@ -864,18 +885,44 @@ theorem ffiMakeLinearFit_privacy (p : Packed) (penalties : Value) (scale : UInt6
       exact ⟨gaussian,noisy,hg,fitOptionResult_ok hr,
         PackedMeasurement.postprocess_map _ _ _ hp' _,PackedMeasurement.postprocess_certified _ _ _ hp'⟩
 
-@[export odp_lean_apply_linear_fit]
-def ffiApplyLinearFit (state terms rows : Value) : Option Value := do
+def linearState? (state : Value) : Option LinearFitState := do
   let rank ← (← state.first).as .nat
   let parts ← state.second
   let a ← (← parts.first).as .f64Array
   let b ← (← fitTuple? (← parts.second)).mapM (fun v => (v.as .f64Array).map FloatArray.data)
-  let state : LinearFitState := ⟨rank,a.data,b.toArray⟩
+  return ⟨rank,a.data,b.toArray⟩
+
+@[export odp_lean_apply_linear_fit]
+def ffiApplyLinearFit (state terms rows : Value) : Option Value := do
+  let state ← linearState? state
   let ts ← linearTerms? terms
   let output ← (← fitTuple? rows).mapM fun row => do
     let fields ← (← fitTuple? row).mapM (·.as .f64Array)
     return Value.mk .f64Array ⟨← state.predict? ts fields.toArray⟩
   return .list output.toArray
+
+@[export odp_lean_make_estimator_inference]
+def ffiMakeEstimatorInference (space : PackedSpace) (method state terms : Value) : Option Packed := do
+  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := space | none
+  let t ← match ← method.as .natList with
+    | [2] => do
+      let s ← linearState? state
+      let ts ← linearTerms? terms
+      let bounds ← s.rowBounds? ts d.vector.elementDomain
+      makeEstimatorInference? d bounds none (s.predict? ts)
+    | [op,feature] => do
+      let f ← d.vector.elementDomain.fields[feature]?
+      let s ← fitState? state
+      let replace ← match op,s with
+        | 0,.pca .. | 0,.scaler .. => some (some feature)
+        | 1,.ridge .. => some none
+        | _,_ => none
+      let bounds ← s.rowBounds? f
+      makeEstimatorInference? d bounds replace fun row => do
+        let x ← (momentField row feature).data.mapM decodeFloat
+        s.apply? x
+    | _ => none
+  return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t
 
 /-- Original requests specify signed axes or unscaled occupied scatter
     (within, between, both, or their sum). Each logical row is a short

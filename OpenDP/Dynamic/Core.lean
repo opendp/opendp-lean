@@ -1137,6 +1137,46 @@ theorem PackedMeasurement.postprocess_certified (p r : PackedMeasurement) (f : V
   split at hr <;> cases hr
   rfl
 
+/-- A passing executable reporting check can supply the scalar certificate
+    required by the fixed approximate-DP compositor. Retain the original
+    representations and use the original map wherever the check fails. -/
+private def recordApproxDP (b : ApproxDP) (g : PrivacyGuarantee) : PrivacyGuarantee :=
+  if g.allows b then
+    ⟨{ g.forward with approxDP := some b },{ g.reverse with approxDP := some b }⟩
+  else g
+
+private theorem recordApproxDP_sound (b : ApproxDP) (g : PrivacyGuarantee)
+    (p q : Law A) (hg : g.Holds p q) (hp : p.IsProbability) (hq : q.IsProbability) :
+    (recordApproxDP b g).Holds p q := by
+  unfold recordApproxDP
+  split
+  next h =>
+    obtain ⟨hf,hr⟩ := g.allows_sound b p q hg hp hq h
+    exact ⟨⟨fun _ he => Option.some.inj he ▸ hf,hg.1.2⟩,
+      ⟨fun _ he => Option.some.inj he ▸ hr,hg.2.2⟩⟩
+  next => exact hg
+
+@[no_expose, export odp_lean_measure_record_approx_dp]
+def ffiMeasureRecordApproxDP (p : PackedMeasurement) (epsilon delta : UInt64) :
+    Option PackedMeasurement := do
+  if p.interactive then none else
+  let d ← decodeFloat (Float.ofBits delta)
+  let e := Numerics.ofFloat (Float.ofBits epsilon)
+  let _ ← Model.toRat? e
+  let b : ApproxDP := ⟨e,d⟩
+  return p.replaceSampler { p.value with map := fun r => recordApproxDP b <$> p.value.map r } (by
+    intro m hm
+    let t : p.input.VerifiedMeas Value := { m with
+      map := fun r => recordApproxDP b (m.map r)
+      private' := fun x y r hx hy hc =>
+        recordApproxDP_sound b (m.map r) _ _ (m.private' x y r hx hy hc)
+          (m.normalized x hx) (m.normalized y hy) }
+    refine ⟨t,hm.domain,hm.metric,?_,hm.eval⟩
+    intro r
+    change recordApproxDP b <$> p.value.map r = _
+    rw [hm.map r]
+    rfl)
+
 private def PackedMeasurement.rekey (k : SpaceKey) (p : PackedMeasurement) :
     Except Error (k.Meas Value) :=
   if h : p.input = k then .ok (h ▸ p.value) else .error (p.input.mismatch k)

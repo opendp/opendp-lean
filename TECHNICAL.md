@@ -293,15 +293,109 @@ These statistics define estimating equations for a lag-one covariance
 basis. Higher-lag covariance terms and fitted parameters are outside
 this contract.
 
-### Native fitting from checked row moments
+### Private estimators and Context
+
+Use a public adjacency and privacy allowance to fit an estimator. One
+contribution is one symmetric edit. One replacement costs two edits.
+Pass an even edit bound for a fixed-size dataset. A public row cap alone
+defines a variable-size domain.
+
+```python
+import numpy as np
+import opendp.prelude as dp
+
+unit = dp.unit_of(contributions=1)
+loss = dp.loss_of(epsilon=1., delta=1e-6)
+X = np.array([[1., 2.], [4., 12.], [2., 3.], [0., 0.]])
+y = np.array([6., 120., 25., 0.])
+model = dp.LinearRegression(clip_norm=10., y_bounds=(0., 100.), max_rows=10_000)
+assert model.fit(X, y, privacy_unit=unit, privacy_loss=loss) is model
+predicted = model.predict([[1., 2.]])
+```
+
+The matrix shape supplies public feature width. Set `n_features` for
+matrices without a public shape attribute. The native row transformation
+clips feature vectors to the L2 ball and responses to their intervals.
+It preserves alignment and has an identity stability map under symmetric
+edits. The raw matrix domain requires finite numeric values and a bounded
+row count. The calibrated measurement includes the full moment stability
+and finite-precision map. Its final allowance check precedes the single
+invocation on records.
+
+```python
+import pandas as pd
+import opendp.prelude as dp
+
+df = pd.DataFrame({"x1": [0., 1., 2.], "x2": [1., 2., -1.], "y": [2., 3., 1.]})
+model = dp.LinearModel("y ~ x1 * x2", bounds={"x1": 2., "x2": 3., "y": 10.},
+                       max_rows=10_000)
+model.fit(df, privacy_unit=dp.unit_of(contributions=1),
+          privacy_loss=dp.loss_of(rho=.5))
+coefficients, intercept = model.coef_, model.intercept_
+```
+
+```r
+library(opendplean)
+
+df <- data.frame(x1=c(0,1,2), x2=c(1,2,-1), y=c(2,3,1))
+model <- dp_lm(y ~ x1 * x2, data=df,
+               bounds=c(x1=2, x2=3, y=10), max_rows=10000,
+               privacy_unit=unit_of(contributions=1),
+               privacy_loss=loss_of(epsilon=1, delta=1e-6))
+coef(model)
+predict(model, data.frame(x1=1, x2=0))
+```
+
+Formula bounds declare the permissible field values. When using an explicit
+bounded domain, supply records in its field layout or use the estimator's
+public named schema. Calibration supports approximate DP with positive
+`delta` and zCDP. R searches the actual measurement check using
+`binary_search_param` through `binary_search_chain`.
+
+```python
+import opendp.prelude as dp
+
+domain = dp.moments_domain([(2, 5.), (1, 10.)], max_rows=8, fixed=False)
+rows = [[[1., 2.], [3.]], [[0., 1.], [1.]], [[2., 1.], [4.]]]
+context = dp.Context.compositor(
+    rows, domain=domain, privacy_unit=dp.unit_of(contributions=1),
+    privacy_loss=dp.loss_of(rho=1.), split_evenly_over=2,
+)
+prototype = dp.LinearRegression()
+fitted = context.query().sklearn(prototype).release()
+
+private_predictions = context.query().sklearn(fitted, method="predict")
+count, _ = dp.t.compile_moment_views(
+    *private_predictions.output_space,
+    consumers={"count": [{"blocks": [(1., [])]}]},
+)
+released_count = (private_predictions >> (count >> dp.m.then_gaussian(scale=16.))).release()
+```
+
+Each authorized Context release spends one allocation in the native
+queryable and returns a new fitted clone for training queries. The training
+measurement uses the preceding transformation's mapped distance, and
+postprocessing failures retain their charge. The estimator prototype
+and earlier fitted clones are independent. The implementation follows
+the upstream estimator and query lifecycle on Lean row domains.
+[OpenDP estimator mixins](https://github.com/opendp/opendp/blob/1aac147934053327a47dca3f84444ae25c35d19c/python/src/opendp/extras/sklearn/_estimator.py#L18-L98),
+[OpenDP Query.sklearn](https://github.com/opendp/opendp/blob/1aac147934053327a47dca3f84444ae25c35d19c/python/src/opendp/context.py#L820-L884).
+
+Private rowwise inference uses a certified native transformation.
+Scaling and PCA replace the feature field and retain the targets.
+Prediction appends a prediction field. The output domain is computed from
+the released state, input bounds and final rounding allowance. A model whose
+range cannot be represented fails during query construction. Rowwise
+results must flow through a protected measurement before release.
+
+### Advanced fitting from checked row moments
 
 `dp.fitting` exposes `StandardScaler`, `Ridge` and `PCA` for unweighted
 bounded row domains under symmetric distance. Declare feature and response
 fields by zero-based index. Ridge requires a distinct scalar response field.
-The measurement snapshots public settings. A direct `fit` checks the
-allowance before accessing records and replaces the estimator's learned
-state on success. It returns that state. A fixed-size row replacement
-costs two edits.
+Plans snapshot public settings and can explicitly return tagged moments
+alongside fitted states. They support custom calibration and joint
+workloads with unrelated statistics.
 
 For standalone scaling the planner encodes sums and diagonal squares.
 PCA adds the full symmetric Gram and ridge adds the response sum and
@@ -328,7 +422,7 @@ distance = 2
 scaler = StandardScaler()
 single = compile_fit(domain, metric, models=[scaler], feature=0)
 sigma = math.nextafter(float(single.transformation.map(distance)), math.inf)
-state = scaler.fit(rows, domain=domain, scale=sigma, d_in=distance, budget=budget)
+state, = single.fit(rows, scale=sigma, d_in=distance, budget=budget)
 
 joint = compile_fit(
     domain, metric, models=[StandardScaler(), Ridge(alpha=1.), PCA(1)],
@@ -474,11 +568,9 @@ predictions = new_ridge.predict([{"x1": 2., "x2": -1.}])
 named = reg.named_coefficients
 ```
 
-For standalone Python fitting, `model.fit(rows, domain=domain, scale=sigma,
-d_in=distance, budget=budget, retain_moments=True)` returns a state and a
-reusable release. Calibrate using the standalone plan from `compile_fit`
-or check the estimator's measurement. The standalone `fit` also accepts
-row mappings when the schema names every coordinate.
+Use `compile_fit` for a standalone plan with explicit moment retention.
+Ordinary estimator `fit` returns the estimator itself and installs its
+released state only on success.
 
 ```r
 library(opendplean)
@@ -498,8 +590,8 @@ named <- coef(ridge)
 predictions <- predict(ridge, data.frame(x1=2, x2=-1))
 ```
 
-`dp_lm` combines R measurement construction, the allowance check and
-invocation. For an existing R monomial workload, pass its transformation
+`dp_lm_plan` and `dp_lm_measurement` expose manual calibration and moment
+retention in R. For an existing R monomial workload, pass its transformation
 to `dp_lm_plan` and tag the noisy vector with `dp_lm_moments`. A plan can
 include additional monomials through `extra`. Use `dp_moment_view` for their
 answers on that same vector. To specify weights in either language,

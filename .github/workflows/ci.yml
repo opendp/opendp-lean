@@ -162,10 +162,10 @@ jobs:
 
       - name: Link native library and run integration tests
         run: |
-          # Exercise NumPy scalar rounding without a runtime dependency.
+          # Exercise numerical and estimator adapters without runtime dependencies.
           python3 -m venv "$RUNNER_TEMP/opendp-test-python"
-          "$RUNNER_TEMP/opendp-test-python/bin/python" -m pip install numpy
-          "$RUNNER_TEMP/opendp-test-python/bin/python" -c 'import numpy'
+          "$RUNNER_TEMP/opendp-test-python/bin/python" -m pip install numpy pandas scikit-learn
+          "$RUNNER_TEMP/opendp-test-python/bin/python" -c 'import numpy, pandas, sklearn'
           PATH="$RUNNER_TEMP/opendp-test-python/bin:$PATH" bash scripts/build-native.sh --skip-build
 
       # Shared native/ABI checks still run on every push. Exercise R on

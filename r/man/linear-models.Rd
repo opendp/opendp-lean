@@ -7,6 +7,8 @@
 \alias{dp_lm}
 \alias{dp_lm_moments}
 \alias{dp_lm_refit}
+\alias{unit_of}
+\alias{loss_of}
 \title{Fit numeric linear models from bounded row moments}
 \description{
 Build a checked row-moment workload and fit least squares or ridge by
@@ -21,8 +23,10 @@ dp_lm_plan(formula, domain, alpha = 0, weight = NULL,
            input_metric = symmetric_distance(), transformation = NULL,
            extra = list())
 dp_lm_measurement(plan, scale, retain_moments = FALSE)
-dp_lm(formula, data, domain, scale, d_in, budget, alpha = 0, weight = NULL,
-      input_metric = symmetric_distance(), retain_moments = FALSE)
+unit_of(contributions = NULL, changes = NULL)
+loss_of(epsilon = NULL, delta = NULL, rho = NULL)
+dp_lm(formula, data, privacy_unit, privacy_loss, domain = NULL,
+      bounds = NULL, max_rows = NULL, alpha = 0, weight = NULL)
 dp_lm_moments(plan, release)
 dp_lm_refit(plan, moments, alpha = plan$alpha)
 }
@@ -44,8 +48,21 @@ dp_lm_refit(plan, moments, alpha = plan$alpha)
   \item{scale}{Gaussian noise standard deviation.}
   \item{retain_moments}{Whether to return the tagged moments with the fitted model.}
   \item{data}{Data frame with the declared numeric columns.}
-  \item{d_in, budget}{Public edit distance and privacy allowance.}
+  \item{contributions, changes}{Number of insertions or removals, or number of
+    replacements. One replacement counts as two symmetric edits.}
+  \item{epsilon, delta, rho}{Privacy parameters. Epsilon requires positive delta.
+    Supply either epsilon or rho.}
+  \item{privacy_unit, privacy_loss}{The public unit and allowance returned by
+    \code{unit_of} and \code{loss_of}.}
   \item{moments}{Tagged moments from a compatible plan.}
+}
+\examples{
+rows <- data.frame(x1=c(-1,0,1), x2=c(1,0,-1), y=c(2,3,1))
+model <- dp_lm(y ~ x1 * x2, rows, bounds=c(x1=2,x2=3,y=10), max_rows=10000,
+               privacy_unit=unit_of(contributions=1),
+               privacy_loss=loss_of(epsilon=1,delta=1e-6))
+coef(model)
+predict(model, data.frame(x1=1,x2=0))
 }
 \value{
 A domain, workload, decoded view, plan, measurement, tagged release or

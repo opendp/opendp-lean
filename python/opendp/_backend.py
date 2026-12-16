@@ -879,7 +879,7 @@ class Space(_Owned):
             cap = _optional_value("space_moment_max_rows", self._h)
             fixed = _optional_value("space_size", self._h) is not None
             nonnegative = _optional_value("space_moment_nonnegative", self._h)
-            row = moments_domain(zip(widths, radii, map(bool, nonnegative)), max_rows=cap, fixed=fixed)
+            row = MomentDatasetDomain(tuple(zip(widths, radii, map(bool, nonnegative))), cap, fixed)
             if code != _Code.MOMENT_ROWS:
                 unit_cap = _optional_value("space_moment_unit_cap", self._h)
                 if unit_cap is not None:
@@ -937,11 +937,13 @@ def _native_domain(domain):
             return _NativeDomain(_call("domain_moment_grouped_calendar", calendar._h, _word(domain.groups)))
         return calendar
     if isinstance(domain, MomentDatasetDomain):
-        widths = _encode(_Code.NAT_LIST, (w for w, _, _ in domain.fields))
-        radii = _encode(_Code.F64_ARRAY, (r for _, r, _ in domain.fields))
-        nonnegative = _encode(_Code.NAT_LIST, (int(n) for _, _, n in domain.fields))
-        return _NativeDomain(_call("domain_moments", widths._h, radii._h, nonnegative._h,
-                                   _word(domain.max_rows), domain.fixed))
+        def field(width, radius, nonnegative):
+            shape = _encode(_Code.NAT_LIST, [width, int(nonnegative)])
+            bound = _encode(_Code.RADIUS, radius)
+            return _Value(_call("value_pair", shape._h, bound._h))
+
+        fields = _moment_list(field(*spec) for spec in domain.fields)
+        return _NativeDomain(_call("domain_moment_fields", fields._h, _word(domain.max_rows), domain.fixed))
     if isinstance(domain, VectorDomain):
         element = _native_domain(domain.element_domain)
         size = _word(0 if domain.size is None else domain.size)

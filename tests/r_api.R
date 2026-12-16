@@ -422,8 +422,11 @@ local({
               fails(dp_lm_plan(formula, domain, weight="u", transformation=tx)),
               fails(dp_lm_plan(cbind(u,y2) ~ x1*x2, domain, weight="w", transformation=tx)))
     forced <- FALSE
-    stopifnot(fails(dp_lm(formula, { forced <- TRUE; rows }, domain, sigma, 2,
-                          privacy_budget(zCDP=c(0, 0)), weight="w")), !forced)
+    stopifnot(fails(dp_lm(formula, { forced <- TRUE; rows }, domain=domain,
+                          privacy_unit=unit_of(changes=1), privacy_loss=loss_of(rho=0), weight="w")),
+              fails(dp_lm(formula, { forced <- TRUE; rows }, domain=domain,
+                          privacy_unit=unit_of(contributions=1), privacy_loss=loss_of(rho=.5), weight="w")),
+              !forced)
     bad_formula <- y1 ~ stop("formula evaluated")
     stopifnot(fails(dp_lm_plan(bad_formula, domain)))
 
@@ -433,4 +436,14 @@ local({
     general <- dp_lm_moments(from_views, invoke(ordinary, rows))
     reference <- coef(lm(y1 ~ x1, data=rows))
     stopifnot(isTRUE(all.equal(coef(dp_lm_refit(from_views, general)), reference, tolerance=2e-12)))
+
+    # Ordinary fitting calibrates without forcing the data until after the check.
+    public <- rows[c("x1", "x2", "y1")]
+    fitted <- dp_lm(y1 ~ x1 * x2, data=public, bounds=c(x1=2, x2=2, y1=6), max_rows=10000,
+                    privacy_unit=unit_of(contributions=1), privacy_loss=loss_of(epsilon=1, delta=1e-6))
+    fixed <- dp_lm(y1 ~ x1, data=rows, domain=domain, privacy_unit=unit_of(changes=1),
+                   privacy_loss=loss_of(rho=.5))
+    stopifnot(identical(names(coef(fitted)), c("(Intercept)", "x1", "x2", "x1:x2")),
+              length(predict(fixed, data.frame(x1=1.))) == 1L,
+              fails(loss_of(epsilon=1)), fails(unit_of(contributions=1, changes=1)))
 })

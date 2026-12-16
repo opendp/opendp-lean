@@ -1760,16 +1760,17 @@ def test_native_fitting():
         assert pca_plan.transformation.output_domain.size == public_count + p + p*(p+1)//2
 
         # These exact experiments use public synthetic rows and zero scale.
-        scaler_state = scaler.make_measurement(domain, scale=0.)(records)
-        ridge_state = ridge.make_measurement(domain, scale=0., response=1)(records)
-        pca_state = pca.make_measurement(domain, scale=0.)(records)
+        scaler_state = diag.make_measurement(scale=0.)(records)[0]
+        ridge_state = alone.make_measurement(scale=0.)(records)[0]
+        pca_state = pca_plan.make_measurement(scale=0.)(records)[0]
         exact, moments = joint.make_measurement(scale=0., retain_moments=True)(records)
         assert exact == (scaler_state, ridge_state, pca_state)
         assert moments == alone.make_moment_measurement(scale=0.)(records)
         assert moments == reordered.make_moment_measurement(scale=0.)(records)
         assert reordered.fit_from_moments(moments) == (pca_state, ridge_state, scaler_state, ridge_state)
         standardized, = moments.fit(standardized_ridge)
-        assert standardized == standardized_ridge.make_measurement(domain, scale=0., response=1)(records)
+        assert standardized == compile_fit(
+            domain, models=[standardized_ridge], response=1).make_measurement(scale=0.)(records)[0]
         if "np" in globals():
             Xn, yn = np.array(X), np.array(response)
             mean, variance = Xn.mean(axis=0), Xn.var(axis=0)
@@ -1845,26 +1846,6 @@ def test_native_fitting():
         assert noisy_states == noisy_plan.fit_from_moments(noisy_moments)
         assert noisy_states == noisy_moments.fit(scaler, ridge, pca, standardized_ridge)
 
-    # Snapshot public options at measurement construction. Invalid options
-    # and allowances fail without consulting the records.
-    class UnreadableFitRows:
-        def __iter__(self):
-            raise AssertionError("fit read data before validating public options")
-
-
-    for estimator, response_field in ((Ridge(), None), (Ridge(0.), 1), (PCA(p+1), None),
-                                      (StandardScaler(), None)):
-        try:
-            estimator.fit(UnreadableFitRows(), domain=domain, scale=0., d_in=1,
-                          budget=fit_budget, response=response_field)
-        except (ValueError, dp.OpenDPException):
-            pass
-        else:
-            raise AssertionError("invalid fit accepted")
-    snapshot = ridge.make_measurement(domain, scale=0., response=1)
-    ridge.alpha = 9.
-    assert snapshot(records) == ridge_state
-    assert ridge.make_measurement(domain, scale=0., response=1)(records) != ridge_state
     try:
         # The response-free release cannot be interpreted as ridge statistics.
         pca_plan.make_moment_measurement(scale=0.)(records).fit(Ridge())
@@ -1881,19 +1862,9 @@ def test_native_fitting():
         pass
     else:
         raise AssertionError("release with different public bounds accepted")
-    installed = ridge.fit(records, domain=domain, scale=sigma, d_in=1, budget=fit_budget, response=1)
-    assert installed is ridge.state_
-    try:
-        ridge.fit(UnreadableFitRows(), domain=domain, scale=0., d_in=1, budget=fit_budget, response=1)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("fitting exceeded the privacy allowance")
-    assert ridge.state_ is installed
-
     # A width-one zero-scatter fit still has one orthonormal direction.
     scalar_domain = dp.moments_domain([(1, 1.)], max_rows=1)
-    state = PCA(1).make_measurement(scalar_domain, scale=0.)([[[1.]]])
+    state = compile_fit(scalar_domain, models=[PCA(1)]).make_measurement(scale=0.)([[[1.]]])[0]
     assert state.components_ == ((1.,),) and state.explained_variance_ == (0.,)
 
     # An unrelated large eigenvalue must not hide the trailing rank-one block.
@@ -2035,7 +2006,7 @@ def test_linear_models():
         nonpositive = plan.moments_from_release([mass]*plan.transformation.output_domain.size)
         rejected(lambda: nonpositive.fit(0.))
     mean_fit = LinearModel("y1 ~ 1", columns=columns, weight="w")
-    mean_state = mean_fit.make_measurement(domain, scale=0.)(rows)
+    mean_state = compile_fit(domain, models=[mean_fit]).make_measurement(scale=0.)(rows)[0]
     assert mean_state.rank_ == 0 and mean_state.predict([{}]) == [sum(r[2]*r[4] for r in public)/.75]
     no_intercept = [LinearModel(formula, columns=columns, weight="w")
                     for formula in ("y1 ~ 0 + x1", "y1 ~ x1 - 1")]
@@ -2048,20 +2019,20 @@ def test_linear_models():
     roles = {"x1": (0, 0), "x2": (0, 1), "y": 1}
     unweighted_rows = [[row[:2], [row[2]]] for row in public]
     ordinary = LinearModel("y ~ x1 + x2", columns=roles, alpha=.125)
-    native = ordinary.make_measurement(two_cols, scale=0.)(unweighted_rows)
-    old = Ridge(.125).make_measurement(two_cols, scale=0., response=1)(unweighted_rows)
+    native = compile_fit(two_cols, models=[ordinary]).make_measurement(scale=0.)(unweighted_rows)[0]
+    old = compile_fit(two_cols, models=[Ridge(.125)], response=1).make_measurement(scale=0.)(unweighted_rows)[0]
     assert native.coef_ == (old.coef_,) and native.intercept_ == (old.intercept_,)
     collinear = [[row[:1]*2, [row[2]]] for row in public]
-    least = LinearModel("y ~ x1 + x2", columns=roles).make_measurement(two_cols, scale=0.)(collinear)
+    least = compile_fit(two_cols, models=[LinearModel("y ~ x1 + x2", columns=roles)]).make_measurement(scale=0.)(collinear)[0]
     assert least.rank_ == 1 and math.isclose(*least.coef_[0], abs_tol=2e-14)
     xbar = sum(row[0] for row in public)/len(public)
     slope = sum((row[0]-xbar)*row[2] for row in public)/sum((row[0]-xbar)**2 for row in public)
     assert math.isclose(sum(least.coef_[0]), slope, abs_tol=2e-14)
     rank_domain = dp.moments_domain([(2, 2.**19), (1, 1.)], max_rows=2)
-    rank_fit = LinearModel("y ~ 0 + x1 + x2", columns=roles).make_measurement(rank_domain, scale=0.)
+    rank_fit = compile_fit(rank_domain, models=[LinearModel("y ~ 0 + x1 + x2", columns=roles)]).make_measurement(scale=0.)
     for shift, expected_rank in ((25, 1), (20, 2)):
         for scale in (2.**-10, 2.**18):
-            state = rank_fit([[[scale, 0.], [1.]], [[0., scale*2.**-shift], [1.]]])
+            state, = rank_fit([[[scale, 0.], [1.]], [[0., scale*2.**-shift], [1.]]])
             assert state.rank_ == expected_rank
 
     # The native plan and the independent workload describe the same statistics.
@@ -2099,17 +2070,6 @@ def test_linear_models():
         rejected(lambda: bind_fit(combined, models=[wrong_roles]))
         rejected(lambda: wrong.fit_from_moments(tagged))
 
-    class Unreadable:
-        def __iter__(self):
-            raise AssertionError("configuration or allowance checked after data access")
-
-    rejected(lambda: ols.fit(Unreadable(), domain=domain, scale=sigma, d_in=2,
-                             budget=dp.PrivacyBudget(zCDP=(0., 0.))))
-    invalid = LinearModel("y1 ~ log(x1)", columns=columns)
-    rejected(lambda: invalid.fit(Unreadable(), domain=domain, scale=sigma, d_in=2, budget=budget))
-    rejected(lambda: LinearModel("y1 ~ x1", columns=columns, alpha=-1.).fit(
-        Unreadable(), domain=domain, scale=sigma, d_in=2, budget=budget))
-
     # First physical coordinate for y*x uses scale 2^-10. The fitter must
     # bind the scale-one x*y coordinate with the lower ideal variance.
     simple = dp.moments_domain([(1, 2.), (1, 3.)], max_rows=2)
@@ -2133,6 +2093,135 @@ def test_linear_models():
 
 
 test_linear_models()
+
+
+def test_estimator_api():
+    from dataclasses import replace
+    from opendp.fitting import compile_fit
+
+    def rejected(fn, error=(ValueError, TypeError, dp.OpenDPException)):
+        try:
+            fn()
+        except error:
+            return
+        raise AssertionError("invalid estimator operation accepted")
+
+    class Unreadable:
+        def __iter__(self):
+            raise AssertionError("a public validation forced private records")
+
+    unit = dp.unit_of(contributions=1)
+    loss = dp.loss_of(epsilon=1., delta=1e-6)
+    zloss = dp.loss_of(rho=1.)
+    rejected(lambda: dp.loss_of(epsilon=1.))
+    rejected(lambda: dp.loss_of(epsilon=1., delta=0.))
+    rejected(lambda: dp.loss_of(epsilon=1., rho=.5, delta=1e-6))
+    rejected(lambda: dp.unit_of(contributions=1, changes=1))
+    assert dp.unit_of(changes=1)[1] == 2
+
+    # Only public matrix shape is needed to construct the variable-size domain.
+    X = [[3., 4.], [6., 8.], [0., -1.], [1., 0.]]
+    y = [2., 120., -1., 40.]
+    matrix = np.array(X) if "np" in globals() else X
+    model = dp.LinearRegression(clip_norm=5., y_bounds=(0., 100.), max_rows=10_000,
+                                **({} if "np" in globals() else {"n_features": 2}))
+    raw_domain = model._default_domain(matrix)
+    domain, clipping = model._bounded_space(raw_domain, unit[0])
+    assert not raw_domain.fixed and raw_domain.max_rows == 10_000
+    assert clipping.map(1) == 1
+    clipped = clipping([[[*x], [response]] for x, response in zip(X, y, strict=True)])
+    assert clipped[:3] == [[[3., 4.], [2.]], [[3., 4.], [100.]], [[0., -1.], [0.]]]
+    assert domain.member(clipped)
+    extreme = clipping([[[sys.float_info.max]*2, [sys.float_info.max]]])[0]
+    assert math.isclose(math.hypot(*extreme[0]), 5.) and extreme[1] == [100.]
+    calibrated = model.make_measurement(raw_domain, unit[0], loss[0], 1, loss[1])
+    assert calibrated.check(1, loss[1]) and calibrated.input_domain == raw_domain
+    assert model.fit(matrix, y, privacy_unit=unit, privacy_loss=loss) is model
+    assert len(model.coef_) == 2 and len(model.predict(X[:2])) == 2
+    previous = model.state_
+    assert model.fit(matrix, y, privacy_unit=unit, privacy_loss=loss) is model
+    assert model.state_ is not previous
+    previous = model.state_
+    rejected(lambda: model.fit(Unreadable(), domain=raw_domain, privacy_unit=unit,
+                               privacy_loss=dp.loss_of(rho=0.)))
+    assert model.state_ is previous
+    rejected(lambda: model.fit_predict(matrix, y, privacy_unit=unit, privacy_loss=loss), NotImplementedError)
+
+    try:
+        import pandas as pd
+        from sklearn.base import clone
+    except ImportError:
+        pd = None
+    if pd is not None:
+        frame = pd.DataFrame({"y": [2., 3., 1.], "x2": [1., 2., -1.], "x1": [0., 1., 2.]})
+        config = dp.LinearModel("y ~ x1 * x2", bounds={"x1": 2., "x2": 3., "y": 10.}, max_rows=10_000)
+        assert config.fit(frame, privacy_unit=unit, privacy_loss=loss) is config
+        assert len(config.coef_) == 3 and math.isfinite(config.intercept_)
+        assert len(config.predict(frame[["x2", "x1"]])) == 3
+        copy = clone(config)
+        assert copy.get_params() == config.get_params() and not copy.__sklearn_is_fitted__()
+        copy.bounds["x1"] = 7.
+        assert config.bounds["x1"] == 2.
+
+    fixed = dp.moments_domain([(2, 5.), (1, 5.)], max_rows=2)
+    rows = [[[1., 2.], [3.]], [[0., 1.], [1.]]]
+    rejected(lambda: dp.Ridge().fit(Unreadable(), privacy_unit=unit, privacy_loss=zloss, domain=fixed))
+    rejected(lambda: dp.Ridge(alpha=-1.).fit(Unreadable(), privacy_unit=dp.unit_of(changes=1),
+                                             privacy_loss=zloss, domain=fixed))
+    prototype = dp.PCA(1)
+    frozen = prototype.make_measurement(fixed, unit[0], zloss[0], 2, zloss[1])
+    prototype.set_params(n_components=2)
+    assert frozen.check(2, zloss[1]) and len(frozen(rows).components_) == 1
+    assert prototype.fit(rows, domain=fixed, privacy_unit=dp.unit_of(changes=1), privacy_loss=zloss) is prototype
+    assert len(prototype.components_) == 2 and len(prototype.transform(X[:1])[0]) == 2
+    transformed = prototype._rowwise_transformation(fixed, unit[0], "transform")(rows)
+    assert [row[1] for row in transformed] == [row[1] for row in rows]
+    assert [row[0] for row in transformed] == prototype.transform([row[0] for row in rows])
+
+    # A grouped calendar pack has a 2*d stability map and a fixed-size
+    # output. Calibrating at the untransformed distance would fail here.
+    calendar = dp.moment_calendar_domain([(1, 5.), (1, 5.)], slots=1, groups=2, max_rows=4)
+    calendar_rows = [(0, (0, [[1.], [3.]])), (1, (0, [[2.], [1.]]))]
+    pack = dp.t.make_calendar_pack(calendar, unit[0])
+    assert pack.map(1) == 2 and pack.output_domain.fixed
+    context = dp.Context.compositor(calendar_rows, unit, loss, domain=calendar, split_evenly_over=3)
+    prototype = dp.LinearRegression()
+    query = (context.query() >> pack).sklearn(prototype)
+    prototype.fit_intercept = False
+    first, second = query.release(), query.release()
+    assert first is not second and first.state_ is not second.state_
+    assert not prototype.__sklearn_is_fitted__() and first.fit_intercept and second.fit_intercept
+
+    inference = (context.query() >> pack).sklearn(first, method="predict")
+    rejected(inference.release)
+    check_rows = pack(calendar_rows)
+    rowwise = first._rowwise_transformation(pack.output_domain, unit[0], "predict")
+    calculated = rowwise(check_rows)
+    assert [row[:-1] for row in calculated] == check_rows
+    assert [row[-1][0] for row in calculated] == first.predict([row[0] for row in check_rows])
+    assert first.rowwise_output_domain(pack.output_domain, method="predict") == rowwise.output_domain
+    assert rowwise.output_domain.member(calculated) and rowwise.map(2) == 2
+    count = dp.t.make_moments(*inference.output_space, requests=[{"blocks": [(1., [])]}])
+    protected = count >> dp.m.then_gaussian(scale=100.)
+    assert len((inference >> protected).release()) == 1
+    rejected(query.release)
+    huge = dp.Ridge()
+    huge._ingest_release(replace(compile_fit(fixed, models=[huge], response=1)
+                                 .make_measurement(scale=0.)(rows)[0],
+                                 coef_=(sys.float_info.max, 0.)))
+    rejected(lambda: huge.rowwise_output_domain(fixed, method="predict"))
+
+    class FailedIngest(dp.StandardScaler):
+        def _ingest_release(self, state):
+            raise RuntimeError("released state could not be installed")
+
+    context = dp.Context.compositor(rows, dp.unit_of(changes=1), zloss, domain=fixed, split_evenly_over=1)
+    failed = context.query().sklearn(FailedIngest())
+    rejected(failed.release, RuntimeError)
+    rejected(failed.release, dp.OpenDPException)
+
+
+test_estimator_api()
 
 # Zero-extended temporal IV with two lags, one instrument per lag,
 # and no intercept. Each trajectory is one privacy unit. Missing

@@ -1,16 +1,24 @@
 """Fitting measurements built from one checked native moment release."""
 import ast
 import math
+import sys
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass
+from fractions import Fraction
+from inspect import signature
+from numbers import Real
 from operator import index
 
 from ._backend import (
-    Measurement, OpenDPException, Transformation, _Code, _Value, _bits, _call,
-    _decode, _encode, _moment_list, _space, compile_moment_views, symmetric_distance,
+    Measurement, MomentDatasetDomain, OpenDPException, Transformation, _Code,
+    _Value, _bits, _call, _decode, _encode, _moment_list, _space,
+    compile_moment_views, moments_domain, symmetric_distance,
 )
+from ._privacy import calibrate, input_distance, privacy_budget, record_budget_certificate
 
-__all__ = ["StandardScaler", "Ridge", "PCA", "LinearModel", "compile_fit",
+__all__ = ["MeasurementMixin", "TransformationMixin", "StandardScaler", "Ridge",
+           "PCA", "LinearModel", "LinearRegression", "compile_fit",
            "fit_moment_requests", "bind_fit"]
 
 
@@ -32,7 +40,7 @@ def _model_args(specifications):
 def _specifications(models):
     specifications = []
     for model in models:
-        if not isinstance(model, _Estimator):
+        if not isinstance(model, MeasurementMixin):
             raise TypeError("Expected a StandardScaler, Ridge or PCA")
         specifications.append(model._specification())
     return tuple(specifications)
@@ -264,8 +272,25 @@ def _checked_fit(measurement, records, d_in, budget):
     return measurement(records)
 
 
-class _Estimator:
+class MeasurementMixin:
+    """A cloneable estimator that learns from one calibrated native release."""
     _state = None
+
+    def get_params(self, deep=True):
+        return {name: getattr(self, name) for name in signature(type(self)).parameters}
+
+    def set_params(self, **parameters):
+        if parameters.keys() - self.get_params().keys():
+            raise ValueError("Unknown estimator parameter")
+        for name, value in parameters.items():
+            setattr(self, name, value)
+        return self
+
+    def __sklearn_clone__(self):
+        return type(self)(**deepcopy(self.get_params(deep=False)))
+
+    def __sklearn_is_fitted__(self):
+        return self._state is not None
 
     @property
     def state_(self):
@@ -273,57 +298,223 @@ class _Estimator:
             raise ValueError("Estimator has no fitted state")
         return self._state
 
-    def make_measurement(self, input_domain, input_metric=None, *, scale, feature=0, response=None):
-        """Snapshot configuration and construct a standalone measurement."""
-        plan = compile_fit(input_domain, input_metric, models=(self,), feature=feature, response=response)
-        measurement = plan.make_measurement(scale=scale)
-        return measurement.postprocess(lambda states: states[0])
-
-    def fit(self, records, *, domain, scale, d_in, budget, input_metric=None, feature=0, response=None):
-        """Check the allowance, then replace the learned state on success."""
-        measurement = self.make_measurement(domain, input_metric, scale=scale, feature=feature,
-                                            response=response)
-        state = _checked_fit(measurement, records, d_in, budget)
+    def _ingest_release(self, state):
         self._state = state
-        return state
+
+    def make_measurement(self, input_domain, input_metric, output_measure, d_in, d_out):
+        """Snapshot the public design and calibrate against the native privacy map."""
+        budget = privacy_budget(output_measure, d_out)
+        if not isinstance(input_domain, MomentDatasetDomain):
+            raise TypeError("Estimator fitting requires a bounded moment row domain")
+        distance = input_distance(input_domain, input_metric, d_in)
+        domain, preprocessing = self._bounded_space(input_domain, input_metric)
+        plan = self._fit_plan(domain, input_metric)
+
+        def make(scale):
+            measurement = plan.make_measurement(scale=scale)
+            if preprocessing is not None:
+                measurement = preprocessing >> measurement
+            return measurement
+
+        measurement = calibrate(make, distance, budget)
+        return record_budget_certificate(measurement, budget).postprocess(lambda states: states[0])
+
+    def fit(self, X, y=None, *, privacy_unit, privacy_loss, domain=None):
+        """Check the allowance, fit once and install the complete state on success."""
+        metric, distance = privacy_unit
+        measure, allowance = privacy_loss
+        budget = privacy_budget(measure, allowance)
+        if metric != symmetric_distance() or isinstance(distance, bool) or index(distance) < 0:
+            raise ValueError("Expected a nonnegative symmetric edit distance")
+        model = self.__sklearn_clone__()
+        if domain is None:
+            domain = model._default_domain(X)
+        if y is not None and not getattr(model, "_requires_y", False):
+            raise ValueError("Supply all fields together for this estimator")
+        measurement = model.make_measurement(domain, metric, measure, distance, budget)
+        state = _checked_fit(measurement, model._records(X, y, domain), distance, budget)
+        self._ingest_release(state)
+        return self
+
+    def fit_predict(self, *args, **kwargs):
+        raise NotImplementedError("Use a separate protected release for predictions on private rows")
+
+    def fit_transform(self, *args, **kwargs):
+        raise NotImplementedError("Use a separate protected release for transformations of private rows")
 
 
-class StandardScaler(_Estimator):
+class TransformationMixin:
+    """A fitted, bounded, rowwise estimator stage."""
+
+    def rowwise_output_domain(self, input_domain, *, method):
+        """Describe the checked row domain for a supported inference method."""
+        return self._rowwise_transformation(input_domain, symmetric_distance(), method).output_domain
+
+    def _rowwise_transformation(self, domain, metric, method):
+        mode, state, terms = self._inference_args(method)
+        space = _space(domain, metric)
+        return Transformation(_call("make_estimator_inference", space._h, mode._h, state._h, terms._h))
+
+
+class _ArrayEstimator(MeasurementMixin, TransformationMixin):
+    _requires_y = False
+    y_bounds = None
+
+    def _boxes(self):
+        if self.y_bounds is None:
+            return ()
+        options = tuple(self.y_bounds)
+        if len(options) == 2 and all(isinstance(x, Real) for x in options):
+            options = (options,)
+        boxes = tuple((float(lo), float(hi)) for lo, hi in options)
+        if not boxes or any(not math.isfinite(lo) or not math.isfinite(hi) or lo > hi
+                            for lo, hi in boxes):
+            raise ValueError("Expected finite ordered response bounds")
+        return boxes
+
+    def _clip(self):
+        if self.clip_norm is None:
+            return None
+        clip = float(self.clip_norm)
+        if not math.isfinite(clip) or clip <= 0:
+            raise ValueError("clip_norm must be finite and positive")
+        return clip
+
+    def _default_domain(self, X):
+        clip = self._clip()
+        boxes = self._boxes()
+        if self.max_rows is None or clip is None or (self._requires_y and not boxes):
+            raise ValueError("Supply a domain or public clip_norm, max_rows and any required y_bounds")
+        width = self.n_features
+        if width is None:
+            shape = getattr(X, "shape", ())
+            if len(shape) != 2:
+                raise ValueError("Supply a public feature width or a matrix with public shape")
+            width = shape[1]
+        width, cap = index(width), index(self.max_rows)
+        if width <= 0 or cap <= 0:
+            raise ValueError("Expected positive feature width and row cap")
+        largest = Fraction(sys.float_info.max)
+        return MomentDatasetDomain(((width, width*largest, False),
+                                    *((1, largest, False) for _ in boxes)), cap, False)
+
+    def _bounded_space(self, domain, metric):
+        clip, boxes = self._clip(), self._boxes()
+        fields = list(domain.fields)
+        if not fields or fields[0][0] <= 0:
+            raise ValueError("Expected a nonempty feature field")
+        if self.n_features is not None and fields[0][0] != index(self.n_features):
+            raise ValueError("Feature width and domain disagree")
+        if boxes and len(boxes) != len(fields)-1:
+            raise ValueError("Response bounds and domain disagree")
+        specs = [_encode(_Code.NAT, 0) for _ in fields]
+        width, radius, positive = fields[0]
+        if clip is not None and clip < radius:
+            fields[0] = width, clip, positive
+            specs[0] = _encode(_Code.NAT, 1)
+        for i, (lo, hi) in enumerate(boxes, 1):
+            width, radius, positive = fields[i]
+            if width != 1:
+                raise ValueError("Response bounds require scalar response fields")
+            if lo <= (0 if positive else -radius) and hi >= radius:
+                continue
+            fields[i] = 1, max(abs(lo), abs(hi)), lo >= 0
+            specs[i] = _pair(_encode(_Code.FLOAT, lo), _encode(_Code.FLOAT, hi))
+        bounded = MomentDatasetDomain(tuple(fields), domain.max_rows, domain.fixed)
+        if bounded == domain:
+            return domain, None
+        source, target = _space(domain, metric), _space(bounded, metric)
+        clips = _moment_list(specs)
+        return bounded, Transformation(_call("make_estimator_clip", source._h, target._h, clips._h))
+
+    def _records(self, X, y, domain):
+        if y is not None:
+            for x, response in zip(X, y, strict=True):
+                values = [response] if isinstance(response, Real) else response
+                yield [x, *([v] for v in values)]
+        else:
+            for row in X:
+                values = tuple(row)
+                if not self._requires_y and values and isinstance(values[0], Real):
+                    yield [values]
+                else:
+                    yield values
+
+    def _fit_plan(self, domain, metric):
+        return compile_fit(domain, metric, models=[self], response=1 if self._requires_y else None)
+
+    def _inference_args(self, method):
+        state = self.state_
+        empty = _encode(_Code.NAT, 0)
+        if method == "transform" and isinstance(state, ScalerState):
+            return (_encode(_Code.NAT_LIST, [0, 0]),
+                    _state_value(0, (state.mean_, state.var_, state.scale_)), empty)
+        if method == "transform" and isinstance(state, PCAState):
+            return (_encode(_Code.NAT_LIST, [0, 0]),
+                    _state_value(2, (state.mean_, state.components_, state.explained_variance_)), empty)
+        if method == "predict" and isinstance(state, RidgeState):
+            return (_encode(_Code.NAT_LIST, [1, 0]),
+                    _state_value(1, (state.intercept_, state.coef_)), empty)
+        raise ValueError("The fitted estimator does not support this rowwise method")
+
+
+class StandardScaler(_ArrayEstimator):
     """Private first and diagonal second moments for population scaling."""
+
+    def __init__(self, *, clip_norm=None, max_rows=None, n_features=None):
+        self.clip_norm = clip_norm
+        self.max_rows = max_rows
+        self.n_features = n_features
 
     def _specification(self):
         return 0, None, False
+
+    mean_ = property(lambda self: self.state_.mean_)
+    var_ = property(lambda self: self.state_.var_)
+    scale_ = property(lambda self: self.state_.scale_)
 
     def transform(self, X):
         return self.state_.transform(X)
 
 
-class Ridge(_Estimator):
-    """Private ridge with an unpenalized intercept and positive penalty.
+class Ridge(_ArrayEstimator):
+    """Private ridge with positive penalty and predictions in original units."""
+    _requires_y = True
 
-    With `standardized=True`, the penalty applies in standardized coordinates.
-    The fitted coefficients, intercept and prediction inputs use original units.
-    """
-
-    def __init__(self, alpha=1., *, standardized=False):
+    def __init__(self, alpha=1., *, standardized=False, clip_norm=None, y_bounds=None,
+                 max_rows=None, n_features=None):
         self.alpha = alpha
         self.standardized = standardized
+        self.clip_norm = clip_norm
+        self.y_bounds = y_bounds
+        self.max_rows = max_rows
+        self.n_features = n_features
 
     def _specification(self):
         return 1, float(self.alpha), bool(self.standardized)
+
+    coef_ = property(lambda self: self.state_.coef_)
+    intercept_ = property(lambda self: self.state_.intercept_)
 
     def predict(self, X):
         return self.state_.predict(X)
 
 
-class PCA(_Estimator):
+class PCA(_ArrayEstimator):
     """Private centered PCA with a public number of directions."""
 
-    def __init__(self, n_components):
+    def __init__(self, n_components, *, clip_norm=None, max_rows=None, n_features=None):
         self.n_components = n_components
+        self.clip_norm = clip_norm
+        self.max_rows = max_rows
+        self.n_features = n_features
 
     def _specification(self):
         return 2, index(self.n_components), False
+
+    mean_ = property(lambda self: self.state_.mean_)
+    components_ = property(lambda self: self.state_.components_)
+    explained_variance_ = property(lambda self: self.state_.explained_variance_)
 
     def transform(self, X):
         return self.state_.transform(X)
@@ -469,12 +660,15 @@ class LinearState:
                 col[j] = row[labels.get((i, j), f"x{i}[{j}]")]
             return result
 
-        state = _pair(_encode(_Code.NAT, self.rank_), _pair(
-            _encode(_Code.F64_ARRAY, self.intercept_), _moment_vectors(self.coef_)))
+        state = self._native_state()
         terms = _linear_terms_value(self._terms)
         data = _moment_list(_moment_vectors(fields(row)) for row in X)
         predictions = _decode(_Value(_call("apply_linear_fit", state._h, terms._h, data._h)))
         return [row[0] for row in predictions] if len(self.response_names_) == 1 else predictions
+
+    def _native_state(self):
+        return _pair(_encode(_Code.NAT, self.rank_), _pair(
+            _encode(_Code.F64_ARRAY, self.intercept_), _moment_vectors(self.coef_)))
 
 
 @dataclass(frozen=True)
@@ -565,7 +759,21 @@ class LinearFitPlan:
                             records, d_in, budget)
 
 
-class LinearModel(_Estimator):
+class _LinearPrediction:
+    coef_ = property(lambda self: self.state_.coef_[0] if len(self.state_.coef_) == 1 else self.state_.coef_)
+    intercept_ = property(lambda self: self.state_.intercept_[0]
+                          if len(self.state_.intercept_) == 1 else self.state_.intercept_)
+    rank_ = property(lambda self: self.state_.rank_)
+    named_coefficients = property(lambda self: self.state_.named_coefficients)
+
+    def _inference_args(self, method):
+        if method != "predict":
+            raise ValueError("A linear fit supports rowwise prediction")
+        state = self.state_
+        return _encode(_Code.NAT_LIST, [2]), state._native_state(), _linear_terms_value(state._terms)
+
+
+class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     """Bounded numeric least squares or ridge with one or more responses.
 
     Supply a numeric formula and a public schema mapping names to field or
@@ -576,7 +784,7 @@ class LinearModel(_Estimator):
     """
 
     def __init__(self, formula=None, *, columns=None, responses=None, terms=None,
-                 intercept=None, weight=None, alpha=0.):
+                 intercept=None, weight=None, alpha=0., bounds=None, max_rows=None):
         self.formula = formula
         self.columns = columns
         self.responses = responses
@@ -584,6 +792,8 @@ class LinearModel(_Estimator):
         self.intercept = intercept
         self.weight = weight
         self.alpha = alpha
+        self.bounds = bounds
+        self.max_rows = max_rows
 
     def _design(self):
         def coordinate(ref):
@@ -592,9 +802,9 @@ class LinearModel(_Estimator):
                 return index(i), index(j)
             return index(ref), 0
 
-        columns = self.columns if isinstance(self.columns, Mapping) else {
-            name: i for i, name in enumerate(() if self.columns is None else self.columns)
-        }
+        columns = self.columns if self.columns is not None else (() if self.bounds is None else self.bounds)
+        if self.columns is None or not isinstance(columns, Mapping):
+            columns = {name: i for i, name in enumerate(columns)}
         schema = {name: coordinate(ref) for name, ref in columns.items()}
 
         def resolve(ref):
@@ -625,35 +835,67 @@ class LinearModel(_Estimator):
             labels.setdefault(ref, name)
         return (int(intercept is None or bool(intercept)), *weight), ys, xs, labels, alpha
 
-    def make_measurement(self, input_domain, input_metric=None, *, scale, retain_moments=False):
-        """Build a measurement on records in the declared bounded field order."""
-        plan = compile_fit(input_domain, input_metric, models=[self])
-        measurement = plan.make_measurement(scale=scale, retain_moments=retain_moments)
-        if retain_moments:
-            return measurement.postprocess(lambda result: (result[0][0], result[1]))
-        return measurement.postprocess(lambda states: states[0])
+    def _default_domain(self, X):
+        if not isinstance(self.bounds, Mapping) or not self.bounds or self.max_rows is None:
+            raise ValueError("Supply a domain or named public bounds and max_rows")
+        if self.columns is not None and (isinstance(self.columns, Mapping) or
+                                         tuple(self.columns) != tuple(self.bounds)):
+            raise ValueError("Supply an explicit domain for a custom column layout")
+        flags, *_ = self._design()
+        weight = flags[1] if len(flags) > 1 else None
+        return moments_domain([(1, bound, i == weight) for i, bound in enumerate(self.bounds.values())],
+                              max_rows=self.max_rows, fixed=False)
 
-    def fit(self, records, *, domain, scale, d_in, budget, input_metric=None, retain_moments=False):
-        """Check the allowance, then fit bounded rows or records with named fields."""
-        plan = compile_fit(domain, input_metric, models=[self])
-        labels = dict(plan._labels)
-        widths = tuple(field[0] for field in plan.transformation.input_domain.fields)
+    def _bounded_space(self, domain, metric):
+        return domain, None
 
-        def layout_rows():
-            for row in records:
+    def _fit_plan(self, domain, metric):
+        return compile_fit(domain, metric, models=[self])
+
+    def _records(self, X, y, domain):
+        labels = self._design()[3]
+        widths = tuple(field[0] for field in domain.fields)
+        if hasattr(X, "itertuples"):
+            if any(width != 1 for width in widths):
+                raise ValueError("Dataframe fitting requires named scalar fields")
+            names = [labels[i, 0] for i in range(len(widths))]
+            for row in X[names].itertuples(index=False, name=None):
+                yield [[v] for v in row]
+        else:
+            for row in X:
                 if isinstance(row, Mapping):
                     yield [[row[labels[i, j]] for j in range(width)] for i, width in enumerate(widths)]
                 else:
                     yield row
 
-        result = plan.fit(layout_rows(), scale=scale, d_in=d_in, budget=budget,
-                          retain_moments=retain_moments)
-        if retain_moments:
-            states, released = result
-            self._state = states[0]
-            return self._state, released
-        self._state = result[0]
-        return self._state
+    def predict(self, X):
+        if hasattr(X, "itertuples"):
+            X = X.to_dict(orient="records")
+        return self.state_.predict(X)
+
+
+class LinearRegression(_LinearPrediction, _ArrayEstimator):
+    """Private least squares for matrix predictors and aligned responses.
+
+    Public clip_norm and y_bounds activate native L2 and interval clipping.
+    Declare max_rows for a variable-size domain and n_features if the matrix
+    has no public shape attribute.
+    """
+    _requires_y = True
+
+    def __init__(self, *, clip_norm=None, y_bounds=None, max_rows=None, n_features=None, fit_intercept=True):
+        self.clip_norm = clip_norm
+        self.y_bounds = y_bounds
+        self.max_rows = max_rows
+        self.n_features = n_features
+        self.fit_intercept = fit_intercept
+
+    def _fit_plan(self, domain, metric):
+        if len(domain.fields) < 2 or any(w != 1 for w, _, _ in domain.fields[1:]):
+            raise ValueError("LinearRegression requires one feature field and scalar response fields")
+        model = LinearModel(terms=[[(0, j)] for j in range(domain.fields[0][0])],
+                            responses=range(1, len(domain.fields)), intercept=self.fit_intercept)
+        return compile_fit(domain, metric, models=[model])
 
     def predict(self, X):
-        return self.state_.predict(X)
+        return self.state_.predict([row] for row in X)
