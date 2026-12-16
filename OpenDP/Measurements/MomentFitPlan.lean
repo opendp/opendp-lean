@@ -2,7 +2,7 @@ module
 
 public import OpenDP.Measurements.MomentFit
 public import OpenDP.Transformations.CompactGram
-public import OpenDP.Transformations.MomentQuadratic
+public import Std.Data.HashMap
 
 @[expose] public section
 
@@ -63,40 +63,35 @@ def MomentFitLayout.decode? (l : MomentFitLayout) (data : FloatArray) :
   else some none
   return ⟨count,sums,diag,gram,response⟩
 
-structure CertifiedMomentFitPlan (l : MomentFitLayout) where
-  transformation : VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
-    FloatArrayDomain (L2Distance Rat)
-  rows : List (List (Nat × Rat))
+/-- Requests in the tagged statistics order, expressed as ordinary field
+    blocks. Only the physical compact Gram uses an off-diagonal scale. -/
+def MomentFitLayout.blocks (l : MomentFitLayout) (off : Float) : List (Nat × List Nat × Float) :=
+  (if l.domain.vector.size.isSome then [] else [(0,[],0)]) ++
+  [(0,[l.feature],0), (if l.fullGram then (1,[l.feature],off) else (4,[l.feature],0))] ++
+  l.response.elim [] (fun y => [(0,[y],0),(0,[l.feature,y],0)])
 
-/-- Use the ordinary product layout and joint certificates for all models.
-    Check logical unit scales and positions against the actual encoding. -/
-def compileMomentFitPlan? (l : MomentFitLayout) : Option (CertifiedMomentFitPlan l) := do
-  if !l.valid then none else
-  let d := l.fields
-  let field? (i : Nat) : Option (Fin d.fields.size) :=
-    if h : i < d.fields.size then some ⟨i,h⟩ else none
-  let x ← field? l.feature
-  let y ← l.response.mapM field?
-  let fixed := l.domain.vector.size.isSome
-  let pre : List (MomentProductBlock d) := (if fixed then [] else [⟨1,[]⟩]) ++ [⟨1,[x]⟩]
-  let post : List (MomentProductBlock d) := y.elim [] (fun j => [⟨1,[j]⟩,⟨1,[x,j]⟩])
-  let diagonal := momentDiagonalGramEncoding d x 1
-  -- The same binary64 off-diagonal scale used by shared compact Grams.
-  let off := Float.ofBits 0x3ff6a09e667f3bcc
-  let gram ← if l.fullGram then makeCompactGramEncoding? d x 1 off else some diagonal
-  let blocks := certifyJointAngularMomentProducts d
-    (pre.map MomentProductBlock.angular ++ [gram.angular] ++ post.map MomentProductBlock.angular)
-  let physical := (blocks.flatMap CertifiedMomentBlock.terms).toArray
-  let unscaled := if l.fullGram then compactGramTerms d x 1 1 [] else diagonal.terms
-  let logical := pre.flatMap MomentProductBlock.terms ++ unscaled ++ post.flatMap MomentProductBlock.terms
-  if physical.size != logical.length then none else
-  let rows ← logical.zipIdx.mapM fun (term,i) => do
-    let .term actual ← physical[i]? | none
-    let q ← decodeFloat actual.scale
-    if q = 0 then none else
-    let view ← certifyMomentAlias? physical (.term term) i q⁻¹
+def fitGramOffScale : Float := Float.ofBits 0x3ff6a09e667f3bcc
+
+def fitMonomialKey {d : MomentFieldDomain} (xs : Multiset (MomentFieldIndex d)) : List Nat :=
+  (xs.map (fun i => Nat.pair i.1.val i.2.val)).sort
+
+/-- Locate candidates by their factors, then use the same exact alias
+    checker as ordinary views. Each fitting statistic must be recoverable
+    from a single physical coordinate with a nonzero rational ratio. -/
+def checkFitMomentAliases? {d : MomentFieldDomain}
+    (physical : Array (MomentCoordinate (MomentFieldIndex d)))
+    (logical : List (MomentCoordinate (MomentFieldIndex d))) : Option (List (List (Nat × Rat))) := do
+  let mut byFactors : Std.HashMap (List Nat) (Nat × Rat) := {}
+  for i in [:physical.size] do
+    let term ← physical[i]?
+    if let [(q,xs)] := term.aliasTerms 1 then
+      let key := fitMonomialKey xs
+      if q != 0 && !byFactors.contains key then
+        byFactors := byFactors.insert key (i,q)
+  logical.mapM fun term => do
+    let [(q,xs)] := term.aliasTerms 1 | none
+    let (i,s) ← byFactors[fitMonomialKey xs]?
+    let view ← certifyMomentAlias? physical term i (q/s)
     return [(view.index.val,view.ratio)]
-  let tx ← makeCertifiedFieldBlocks? d l.domain.maxRows blocks fixed
-  return ⟨tx,rows⟩
 
 end OpenDP

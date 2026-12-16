@@ -347,9 +347,46 @@ standardized, = released.fit(Ridge(alpha=1., standardized=True))
 standardized_prediction = standardized.predict(public)
 ```
 
+Use `fit_moment_requests` to add the sufficient statistics to a general
+workload. A transformation from `compile_moment_views` can also be bound
+to a fit later if its existing coordinates supply the required statistics
+as exact scaled aliases. The check uses each coordinate's native terms
+and the transformation's public bounds and count convention. Requests may
+be reordered and the release may include other consumers' coordinates.
+
+```python
+import math
+import opendp.prelude as dp
+from opendp.fitting import PCA, Ridge, StandardScaler, bind_fit, fit_moment_requests
+
+domain = dp.moments_domain([(2, 3.), (1, 4.), (1, 2.)], max_rows=5, fixed=False)
+metric = dp.symmetric_distance()
+models = (Ridge(alpha=1.), PCA(1), StandardScaler())
+roles = {"feature": 0, "response": 1}
+requests = fit_moment_requests(domain, metric, models=models, **roles)
+tx, views = dp.t.compile_moment_views(domain, metric, consumers={
+    "sum_u": [{"blocks": [(1., [2])]}],
+    "model_statistics": requests,
+    "feature_sum_alias": [{"blocks": [(1., [0])]}],
+})
+fit = bind_fit(tx, models=models, **roles)
+sigma = math.nextafter(float(tx.map(1)), math.inf)
+measurement = tx >> dp.m.then_gaussian(scale=sigma)
+assert measurement.check(1, dp.PrivacyBudget(zCDP=(0.5, 0.0)))
+
+rows = [[[0., 1.], [1.], [.5]], [[1., 0.], [3.], [1.]], [[2., -1.], [2.], [-1.]]]
+draw = measurement(rows)
+sum_u, = views["sum_u"](draw)
+feature_sums = views["feature_sum_alias"](draw)
+released = fit.moments_from_release(draw)
+regression, components, scaling = fit.fit_from_moments(released)
+refitted, = released.fit(Ridge(alpha=2.))
+```
+
 Use `make_moment_measurement` to release just the reusable moments.
 The tagged release includes the public domain bounds, feature and response
-roles, count convention, and Gram layout. `fit_from_moments` checks those
+roles, count convention, and Gram layout. `moments_from_release` expects a
+draw from the exact transformation passed to `bind_fit`. `fit_from_moments` checks the tagged
 descriptors against the target plan. `released.fit` uses the roles in the
 release and checks that it contains the requested statistics. A released
 scaler or PCA state transforms public rows, and both ridge variants predict on

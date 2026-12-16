@@ -1882,6 +1882,72 @@ def test_native_fitting():
 
 test_native_fitting()
 
+
+def test_fitting_from_checked_views():
+    from opendp.fitting import PCA, Ridge, StandardScaler, bind_fit, fit_moment_requests
+
+    domain = dp.moments_domain([(2, 3.), (1, 4.), (1, 2.)], max_rows=5, fixed=False)
+    metric = dp.symmetric_distance()
+    ridge, pca, scaler = Ridge(), PCA(2), StandardScaler()
+    roles = {"feature": 0, "response": 1}
+    requests = fit_moment_requests(domain, metric, models=[ridge], **roles)
+    ridge_tx, _ = dp.t.compile_moment_views(domain, metric, consumers={"ridge": requests})
+    consumers = {
+        "scaler": fit_moment_requests(domain, metric, models=[scaler]),
+        "pca": fit_moment_requests(domain, metric, models=[pca]),
+        "ridge": fit_moment_requests(domain, metric, models=[Ridge(3.)], **roles),
+        "duplicate": requests,
+    }
+    shared, _ = dp.t.compile_moment_views(domain, metric, consumers=consumers)
+    assert shared.output_domain.size == ridge_tx.output_domain.size == 9
+    assert [shared.map(d) for d in range(3)] == [ridge_tx.map(d) for d in range(3)]
+
+    # A preexisting workload uses a unit-scale compact Gram and computes
+    # yX in reversed factor order. Names and order do not identify roles.
+    stats = {"count": [(1., [])], "sx": [(1., [0])], "xx": [(1., [0], 1.)],
+             "sy": [(1., [1])], "yx": [(1., [1, 0])]}
+    existing = {name: [{"blocks": blocks}] for name, blocks in reversed(tuple(stats.items()))}
+    existing.update({"sum_u": [{"blocks": [(1., [2])]}], "alias": existing["sx"]})
+    tx, views = dp.t.compile_moment_views(domain, metric, consumers=existing)
+    models = (scaler, ridge, pca)
+    fit = bind_fit(tx, models=models, **roles)
+    assert fit.transformation is tx
+    assert tx.output_domain.size == 10
+    sigma = math.nextafter(float(tx.map(1)), math.inf)
+    gaussian = tx >> dp.m.then_gaussian(scale=sigma)
+    fitted_measurement = fit.make_measurement(scale=sigma, retain_moments=True)
+    assert gaussian.check(1, dp.PrivacyBudget(zCDP=(.5, 0.)))
+    for d in range(3):
+        assert fitted_measurement.map(d).delta([0., 1., 2.]) == gaussian.map(d).delta([0., 1., 2.])
+
+    records = [[[0., 1.], [1.], [.5]], [[1., 0.], [3.], [1.]], [[2., -1.], [2.], [-1.]]]
+    draw = gaussian(records)
+    moments = fit.moments_from_release(draw)
+    assert moments.statistics == tuple(q for name in stats for q in views[name](draw))
+    assert fit.fit_from_moments(moments) == moments.fit(*models)
+    assert moments.fit(Ridge(3.)) == bind_fit(tx, models=[Ridge(3.)], **roles).fit_from_moments(moments)
+    assert views["sx"].exact(draw) == views["alias"].exact(draw)
+    assert len(views["sum_u"](draw)) == 1
+    original, alias = views["sx"], views["alias"]
+    u = [1, 0]
+    cov = original.ideal_covariance(u, alias, u, scale=sigma)
+    assert original.ideal_covariance(u, original, u, scale=sigma) + \
+        alias.ideal_covariance(u, alias, u, scale=sigma) - 2*cov == 0
+
+    wrong, _ = dp.t.compile_moment_views(domain, metric, consumers={
+        **existing, "yx": [{"blocks": [(1., [2, 0])]}],
+    })
+    assert wrong.output_domain.size == tx.output_domain.size
+    try:
+        bind_fit(wrong, models=models, **roles)
+    except dp.OpenDPException:
+        pass
+    else:
+        raise AssertionError("an equally wide release with uX instead of yX was accepted")
+
+
+test_fitting_from_checked_views()
+
 # Zero-extended temporal IV with two lags, one instrument per lag,
 # and no intercept. Each trajectory is one privacy unit. Missing
 # times remain zero, not an expanded complete-case regression.

@@ -98,6 +98,10 @@ def compileFieldMoments? (domain : MomentFieldDomain)
           if kind == 2 then makeAngularTraceBlock? e i trace offset preFields.reverse
           else some e.angular
         | [] => none
+      else if kind == 4 then
+        match fields with
+        | [i] => some (momentDiagonalGramEncoding domain i scale).angular
+        | _ => none
       else none
     blocks := blocks.push block
   return certifyJointAngularMomentProducts domain blocks.toList
@@ -404,6 +408,15 @@ def checkMomentSparseViews? {d : MomentFieldDomain}
       Value.product (.mk .nat j.val) (momentViewRatioValue q))).toArray
   return .list checked.toArray
 
+def packRowMomentViews? (d : MomentDatasetDomain MomentFieldDomain)
+    (blocks : List (CertifiedMomentBlock d.vector.elementDomain)) (views : Option Value) :
+    Option Packed := do
+  let domain := d.vector.elementDomain
+  let t ← makeCertifiedFieldBlocks? domain d.maxRows blocks d.vector.size.isSome
+  let terms := (blocks.flatMap CertifiedMomentBlock.terms).toArray
+  return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t views
+    (some ⟨domain,terms⟩)
+
 /-- Row moment views and the transformation are compiled together. The
     public proposed layout is checked against the original logical requests;
     the physical blocks are compiled once, not recompiled to infer offsets. -/
@@ -427,9 +440,7 @@ def ffiMakeRowMomentViewsWith (s : PackedSpace) (requests logical proposals : Va
     let views ← (logicalBlocks.zip ps).mapM fun (bs,p) =>
       if sparse then checkMomentSparseViews? terms bs p
       else checkMomentAliases? terms ranges bs p
-    let t ← makeCertifiedFieldBlocks? domain d.maxRows physical d.vector.size.isSome
-    return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
-      (some (.list views.toArray))
+    packRowMomentViews? d physical (some (.list views.toArray))
   | _ => none
 
 @[export odp_lean_make_row_moment_views]
@@ -509,8 +520,7 @@ def fitState? (v : Value) : Option MomentFitState := do
     return .pca (← m.as .f64Array).data directions.toArray (← v.as .f64Array).data
   | _,_ => none
 
-@[export odp_lean_make_moment_fit_plan]
-def ffiMakeMomentFitPlan (s : PackedSpace) (roles specifications : Value) : Option Packed := do
+def fitRequestedLayout? (s : PackedSpace) (roles specifications : Value) : Option MomentFitLayout := do
   let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
   let models ← fitModels? specifications
   let (x,y) ← match ← roles.as .natList with
@@ -519,10 +529,48 @@ def ffiMakeMomentFitPlan (s : PackedSpace) (roles specifications : Value) : Opti
     | _ => none
   let l : MomentFitLayout := ⟨d,x,if models.any MomentFitModel.needsResponse then y else none,
     models.any MomentFitModel.needsGram⟩
-  if !l.supports models then none else
-  let p ← compileMomentFitPlan? l
-  return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ p.transformation
-    (some (.product (fitLayoutValue l) (.list (p.rows.map momentSparseRowValue).toArray)))
+  if l.supports models then some l else none
+
+def compileFitBlocks? (l : MomentFitLayout) (off : Float) :
+    Option (List (CertifiedMomentBlock l.fields)) :=
+  let blocks := l.blocks off
+  let zeros := FloatArray.mk (Array.replicate blocks.length 0)
+  compileFieldMoments? l.fields (.mk .f64Array ⟨Array.replicate blocks.length 1⟩)
+    (.mk .natList (blocks.map fun (_,fields,_) => fields.length))
+    (.mk .natList (blocks.flatMap fun (_,fields,_) => fields))
+    (.mk .natList (blocks.map Prod.fst))
+    (.mk .f64Array ⟨(blocks.map fun (_,_,scale) => scale).toArray⟩)
+    (.mk .f64Array zeros) (.mk .f64Array zeros)
+
+def bindFitMomentViews? (p : Packed) (l : MomentFitLayout) : Option Packed := do
+  let ⟨domain,physical⟩ ← p.rowMomentTerms
+  if h : domain = l.fields then
+    let blocks ← compileFitBlocks? l 1
+    let rows ← checkFitMomentAliases? (h ▸ physical) (blocks.flatMap CertifiedMomentBlock.terms)
+    return p.withMomentViews (.product (fitLayoutValue l) (.list (rows.map momentSparseRowValue).toArray))
+  else none
+
+@[export odp_lean_make_moment_fit_plan]
+def ffiMakeMomentFitPlan (s : PackedSpace) (roles specifications : Value) : Option Packed := do
+  let l ← fitRequestedLayout? s roles specifications
+  let blocks ← compileFitBlocks? l fitGramOffScale
+  let p ← packRowMomentViews? l.domain blocks none
+  bindFitMomentViews? p l
+
+/-- Publish the ordinary requests so a caller can share them with other
+    consumers through the general planner. -/
+@[export odp_lean_moment_fit_requests]
+def ffiMomentFitRequests (s : PackedSpace) (roles specifications : Value) : Option Value := do
+  let l ← fitRequestedLayout? s roles specifications
+  return .list ((l.blocks fitGramOffScale).map fun (kind,fields,off) =>
+    Value.product (.mk .natList (kind :: fields)) (.mk .float off)).toArray
+
+/-- Bind to the checked row transformation's own encoded coordinates.
+    A width or an unverified list of public view weights is insufficient. -/
+@[export odp_lean_bind_moment_fit]
+def ffiBindMomentFit (p : Packed) (roles specifications : Value) : Option Packed := do
+  let l ← fitRequestedLayout? p.inputSpace roles specifications
+  bindFitMomentViews? p l
 
 def fitPlan? (p : Packed) :
     Option (MomentFitLayout × Nat × List (List (Nat × Rat))) := do
@@ -547,6 +595,11 @@ def fitDecode? (width : Nat) (rows : List (List (Nat × Rat))) (v : Value) : Opt
 
 def fitReleaseValue (l : MomentFitLayout) (stats : FloatArray) : Value :=
   .product (fitLayoutValue l) (.mk .f64Array stats)
+
+@[export odp_lean_decode_fit_moment_release]
+def ffiDecodeFitMomentRelease (p : Packed) (release : Value) : Option Value := do
+  let (l,width,rows) ← fitPlan? p
+  return fitReleaseValue l (← fitDecode? width rows release)
 
 def fitStatesValue? (layout : MomentFitLayout) (models : List MomentFitModel) (stats : FloatArray) :
     Option Value := do

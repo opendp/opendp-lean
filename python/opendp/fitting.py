@@ -4,10 +4,10 @@ from operator import index
 
 from ._backend import (
     Measurement, OpenDPException, Transformation, _Code, _Value, _bits, _call,
-    _construct, _decode, _encode, _moment_list, symmetric_distance,
+    _decode, _encode, _moment_list, _space, compile_moment_views, symmetric_distance,
 )
 
-__all__ = ["StandardScaler", "Ridge", "PCA", "compile_fit"]
+__all__ = ["StandardScaler", "Ridge", "PCA", "compile_fit", "fit_moment_requests", "bind_fit"]
 
 
 def _pair(left, right):
@@ -136,12 +136,13 @@ class FitPlan:
     """A checked common encoding with immutable fitting requirements."""
     transformation: Transformation
     _specifications: tuple
+    _bound: Transformation
 
     def make_measurement(self, *, scale, retain_moments=False):
         """Return an ordinary fitting measurement in the model order."""
         retain_moments = bool(retain_moments)
         specs = _model_args(self._specifications)
-        handle = _call("make_moment_fit", self.transformation._h, specs._h,
+        handle = _call("make_moment_fit", self._bound._h, specs._h,
                        _bits(scale), int(retain_moments))
 
         def finish(value):
@@ -155,8 +156,14 @@ class FitPlan:
 
     def make_moment_measurement(self, *, scale):
         """Explicitly release reusable, tagged sufficient statistics."""
-        handle = _call("make_fit_moment_release", self.transformation._h, _bits(scale))
+        handle = _call("make_fit_moment_release", self._bound._h, _bits(scale))
         return Measurement(handle, lambda value: ReleasedMoments._from_value(_completed(value)))
+
+    def moments_from_release(self, release):
+        """Decode and tag a finite vector released by this plan's transformation."""
+        vector = _encode(_Code.F64_ARRAY, release)
+        decoded = _Value(_call("decode_fit_moment_release", self._bound._h, vector._h))
+        return ReleasedMoments._from_value(_decode(decoded))
 
     def fit_from_moments(self, release):
         """Reconstruct this plan's fitted states from compatible released moments."""
@@ -164,13 +171,58 @@ class FitPlan:
             raise TypeError("Expected tagged released moments")
         moments = release._value()
         specs = _model_args(self._specifications)
-        return _states(_decode(_Value(_call("fit_plan_released_moments", self.transformation._h,
+        return _states(_decode(_Value(_call("fit_plan_released_moments", self._bound._h,
                                            moments._h, specs._h))))
 
     def fit(self, records, *, scale, d_in, budget, retain_moments=False):
         """Check the privacy allowance, then run one joint fit."""
         measurement = self.make_measurement(scale=scale, retain_moments=retain_moments)
         return _checked_fit(measurement, records, d_in, budget)
+
+
+def _fit_roles(feature, response):
+    roles = [index(feature)] if response is None else [index(feature), index(response)]
+    return _encode(_Code.NAT_LIST, roles)
+
+
+def _fit_space(input_domain, input_metric):
+    metric = symmetric_distance() if input_metric is None else input_metric
+    return _space(input_domain, metric)
+
+
+def _fit_requests(space, roles, specs):
+    requirements = _decode(_Value(_call("moment_fit_requests", space._h, roles._h, specs._h)))
+    return tuple({"blocks": [(1., fields, off) if kind == 1 else
+                             (1., fields, "diagonal") if kind == 4 else (1., fields)]}
+                 for (kind, *fields), off in requirements)
+
+
+def fit_moment_requests(input_domain, input_metric=None, *, models, feature=0, response=None):
+    """Return the ordinary bounded-row requests sufficient for these models.
+
+    Pass the requests to `dp.t.compile_moment_views` alongside other consumers.
+    Field indices are zero-based. Ridge requires a distinct scalar response.
+    """
+    return _fit_requests(_fit_space(input_domain, input_metric), _fit_roles(feature, response),
+                         _model_args(_specifications(models)))
+
+
+def _bind_fit(transformation, roles, specifications, specs):
+    bound = Transformation(_call("bind_moment_fit", transformation._h, roles._h, specs._h))
+    return FitPlan(transformation, specifications, bound)
+
+
+def bind_fit(transformation, *, models, feature=0, response=None):
+    """Bind fitting to sufficient checked views of an existing row transformation.
+
+    Use the transformation from `dp.t.compile_moment_views`. Native code checks
+    the requested field roles against its encoded statistics before any release.
+    """
+    if not isinstance(transformation, Transformation):
+        raise TypeError("Expected a checked row moment transformation")
+    specifications = _specifications(models)
+    return _bind_fit(transformation, _fit_roles(feature, response),
+                     specifications, _model_args(specifications))
 
 
 def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=None):
@@ -180,12 +232,12 @@ def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=
     ridge model is requested. The plan snapshots model configuration.
     """
     specifications = _specifications(models)
-    packed = _model_args(specifications)
-    roles = [index(feature)] if response is None else [index(feature), index(response)]
-    roles = _encode(_Code.NAT_LIST, roles)
-    metric = symmetric_distance() if input_metric is None else input_metric
-    tx = _construct(Transformation, "make_moment_fit_plan", input_domain, metric, roles._h, packed._h)
-    return FitPlan(tx, specifications)
+    roles = _fit_roles(feature, response)
+    specs = _model_args(specifications)
+    space = _fit_space(input_domain, input_metric)
+    requests = _fit_requests(space, roles, specs)
+    tx, _ = compile_moment_views(space, consumers={"fit": requests})
+    return _bind_fit(tx, roles, specifications, specs)
 
 
 def _checked_fit(measurement, records, d_in, budget):
