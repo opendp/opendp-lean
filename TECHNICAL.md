@@ -948,7 +948,13 @@ live binding, releasing a nonfinal alias keeps its route, and releasing
 the last client token vacates that binding without changing the logical
 state. Surviving cells are framed in the return world. It distinguishes
 client ownership from native reclamation and does not prove Lean's C
-reference counting or integrate frees into the recursive transcript.
+reference counting. `RegistryAvailability` lifts this boundary to a
+registry level with subtrees. Dropping the final token masks that root's
+binding without changing its projected slot or removing its descendants.
+The return-world lens can observe a descendant of a retired branch
+without reading the branch's old root cell. Integrating these masked
+observations and public token updates into the complete recursive
+transcript remains separate.
 
 At the logical concurrency boundary, a `StateRefinement` matches joint
 next-state and answer kernels, not just response marginals.
