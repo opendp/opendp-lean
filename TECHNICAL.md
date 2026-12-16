@@ -282,17 +282,27 @@ finalizers cannot change the budget or unlock a later reservation. Public
 admission is evaluated outside the mutex, and stale snapshots cannot commit.
 An odometer report uses one read-only ledger snapshot, which may include an
 in-flight or failed release. Given routing and ledger agreement, that snapshot
-refines the same capped replay and gives the report of its admitted maps.
-Mutex atomicity, fresh child allocation, and preservation of handle identity
-across the FFI remain execution assumptions.
-The logical handle model preserves allocation and alias relationships,
-not the numerical values of native pointers. The concurrent composition proofs for nonzero slack require a single good
+refines capped replay of the admitted operations and gives the report of their
+public maps. Reports can reevaluate those maps at the requested radius.
+Refinement to a fixed public replay policy assumes repeatable public maps
+and curves; the ABI cannot enforce that contract for foreign callbacks.
+Lean's submission and constructor equations route a checked built-in filter
+submission to its parent's stored input and identify the allocation captured
+by the returned child's reserve and report closures. The exported operations
+use the closure from the supplied value. The C retain operation returns the
+same handle with an extra reference; it does not construct another queryable.
+The runtime must initialize distinct live allocations, synchronize their
+updates, and preserve ownership and identity through the ABI. The logical
+handle model uses live allocation identities, not numerical pointer values
+across frees and reuse. The concurrent composition proofs for nonzero slack require a single good
 and bad protocol per ordered neighboring pair, valid for every analyst
 and finite horizon. For Rényi accounting the good protocol must satisfy
-all orders in the selected table simultaneously. A per-transcript
-privacy bound alone is not the premise of these proofs. Verified leaves
-and the typed concurrent filters supply these witnesses; exact
-certificates use the original protocol as the good protocol. Foreign
+all orders in the selected table simultaneously. An ordinary positive-slack
+transcript bound alone is not this premise. Verified leaves and typed
+concurrent filters supply witnesses; fixed Rényi slots use the same witness
+selection as the grid filter, rather than the reporting predicate. The typed
+preprocessing and zCDP-to-Rényi results preserve the appropriate witness.
+Exact certificates use the original protocol as the good protocol. Foreign
 interactive measurements assert ordinary transcript privacy, so their
 native maps retain only zero-slack DP, zCDP and RDP certificates.
 Profile and GDP fields remain available for reporting, not admission.
