@@ -86,6 +86,15 @@ def RecursiveBranch.ReportAligned {o : PackedOdometer} (cfg : RecursiveBranch o 
     (below : ∀ i, RecursiveReports o (cfg.child i)) (s : cfg.Level) (hs : List (I × History Q A)) : Prop :=
   List.Forall₂ (fun e entry => e.1 = entry.1 ∧ (below e.1).consistent entry.2 e.2.state) s hs
 
+theorem RecursiveBranch.ReportAligned.lookup {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R}
+    {below : ∀ i, RecursiveReports o (cfg.child i)} {s : cfg.Level} {hs : List (I × History Q A)}
+    (aligned : cfg.ReportAligned below s hs) {k : Nat} {i : I} {e : RegistryNode H (cfg.child i).Slot (cfg.child i).Below}
+    (hit : s[k]? = some ⟨i,e⟩) : ∃ h, hs[k]? = some (i,h) ∧ (below i).consistent h e.state := by
+  obtain ⟨⟨j,h⟩,found,eq,localAgree⟩ := related_get aligned hit
+  change i = j at eq
+  subst j
+  exact ⟨h,found,localAgree⟩
+
 def RecursiveBranch.ReportConsistent {o : PackedOdometer} (cfg : RecursiveBranch o I Q A H R)
     (below : ∀ i, RecursiveReports o (cfg.child i)) (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
     (s : cfg.Snapshot) : Prop :=

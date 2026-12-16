@@ -967,7 +967,11 @@ of accessing a stale pointer. Stateful queries use a public routing
 policy (for example, rewriting unavailable targets to out-of-range
 indices). At positive-weight prefixes the count replay is exact for a
 catalogue whose public admission decoder matches its checked query
-returns. The same finite transcript bounds and common good witnesses
+returns. `AdmissionReplay` constructs that decoder for the configured
+recursive catalogue: a start records one token at its fresh scoped
+path, a one-shot leaf records none, and a routed receipt is decoded
+against the selected child's public local history. The same finite
+transcript bounds and common good witnesses
 transfer to this view. `OwnershipReports` also admits standalone report
 turns in the same schedule. It replays each ledger from the effective
 stateful requests and checks the replayed token count before reading a
