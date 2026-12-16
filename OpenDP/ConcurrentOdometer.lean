@@ -525,36 +525,9 @@ theorem concurrentProtocol_accountingRefinement (child : I → Protocol X Q A)
     (x : X) (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
     (concurrentProtocol child concrete initial).view x analyst n =
       (concurrentProtocol child admit (project initial)).view x analyst n := by
-  let erase : ConcurrentState child T → ConcurrentState child R :=
-    fun s => (project s.1,s.2)
-  refine Protocol.view_refinement (concurrentProtocol child concrete initial)
-    (concurrentProtocol child admit (project initial)) erase x x ?_ ?_ analyst n
-  · exact Law.dirac_push (initial,[]) erase
-  intro s q
-  obtain ⟨r,cs⟩ := s
-  cases q with
-  | inl i =>
-    have h := hcharge r i
-    cases hc : concrete r i with
-    | none =>
-      have ha : admit (project r) i = none := by simpa [hc] using h.symm
-      simp only [concurrentProtocol,concurrentStep,hc,erase,ha]
-      exact Law.dirac_push _ _
-    | some next =>
-      have ha : admit (project r) i = some (project next) := by
-        simpa [hc] using h.symm
-      simp only [concurrentProtocol,concurrentStep,hc,erase,ha]
-      exact Law.push_comp _ _ _
-  | inr kq =>
-    obtain ⟨k,q⟩ := kq
-    cases h : cs[k]? with
-    | none =>
-      simp only [concurrentProtocol,concurrentStep,erase,h]
-      exact Law.dirac_push _ _
-    | some entry =>
-      obtain ⟨i,t⟩ := entry
-      simp only [concurrentProtocol,concurrentStep,erase,h]
-      exact Law.push_comp _ _ _
+  let refineChild (i : I) : (child i).StateRefinement (child i) x x :=
+    ⟨id,Law.push_id _,fun s q => Law.push_id _⟩
+  exact (concurrentProtocol_refinement child child concrete admit initial project hcharge x x refineChild).view_eq analyst n
 
 /-- The actual odometer charges and prepends a map in one transition.
     Recording the admitted identities cannot change its transcript law.

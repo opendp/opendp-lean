@@ -2192,13 +2192,15 @@ theorem PackedOdometer.spawn_stores (o : PackedOdometer)
     let hx := (PackedSpace.readMember_sound o.input v x h).2
     return .queryable (← o.spawn x hx () (fun _ => .ok ()) (fun _ _ => some ()))
 
-/-- Direct odometer invocation retains the value certified by the actual
-    interchange and membership check. -/
-theorem PackedOdometer.invoke_stores (o : PackedOdometer) (v : Value)
+/-- Direct odometer invocation binds the checked input to the exact
+    allocation returned by the native initializer. -/
+theorem PackedOdometer.invoke_allocated (o : PackedOdometer) (v : Value)
     (w u : Void IO.RealWorld) (q : PackedQueryable)
     (he : o.invoke v w = .ok (.queryable q) u) :
-    ∃ x, o.input.readMember v = .ok x ∧
-      ∃ hs : q.input = o.input, q.Stores (hs.symm ▸ x) := by
+    ∃ x, ∃ checked : o.input.readMember v = .ok x,
+      ∃ cell, Std.Mutex.new (BudgetSlot.initial ((),([] : List o.ChildMap))) w = .mk cell u ∧
+        q = o.bindState x (PackedSpace.readMember_sound o.input v x checked).2
+          (fun _ => .ok ()) (fun _ _ => some ()) cell := by
   generalize hi : o.invoke v = action at he
   unfold PackedOdometer.invoke at hi
   split at hi
@@ -2216,13 +2218,41 @@ theorem PackedOdometer.invoke_stores (o : PackedOdometer) (v : Value)
     | ok r t =>
       simp only [hs,eioPure_apply] at he
       cases he
-      exact ⟨x,hx,o.spawn_stores _ _ _ _ _ _ _ _ hs⟩
+      exact ⟨x,hx,o.spawn_allocated _ _ _ _ _ _ _ _ hs⟩
+
+/-- Direct odometer invocation retains the value certified by the actual
+    interchange and membership check. -/
+theorem PackedOdometer.invoke_stores (o : PackedOdometer) (v : Value)
+    (w u : Void IO.RealWorld) (q : PackedQueryable)
+    (he : o.invoke v w = .ok (.queryable q) u) :
+    ∃ x, o.input.readMember v = .ok x ∧
+      ∃ hs : q.input = o.input, q.Stores (hs.symm ▸ x) := by
+  obtain ⟨x,hx,_,_,rfl⟩ := o.invoke_allocated v w u q he
+  exact ⟨x,hx,rfl,rfl⟩
 
 @[no_expose, export odp_lean_odometer_invoke]
 def ffiOdometerInvoke (o v : Value) : EIO UInt64 Value :=
   EIO.adapt Error.code (match o with
     | .odometer meter => meter.invoke v
     | _ => throw .type)
+
+/-- The FFI entry decodes to the same odometer initializer; retaining
+    an alias to the returned handle does not run this initializer again. -/
+theorem ffiOdometerInvoke_bound (o : PackedOdometer) (v : Value) :
+    ffiOdometerInvoke (.odometer o) v = EIO.adapt Error.code (o.invoke v) := by
+  unfold ffiOdometerInvoke
+  rfl
+
+/-- A successful exported invocation identifies the live odometer cell.
+    Its initial slot is empty and its bound admission is uncapped. -/
+theorem ffiOdometerInvoke_allocated (o : PackedOdometer) (v : Value) (w u : Void IO.RealWorld)
+    (q : PackedQueryable) (he : ffiOdometerInvoke (.odometer o) v w = .ok (.queryable q) u) :
+    ∃ x, ∃ checked : o.input.readMember v = .ok x,
+      ∃ cell, Std.Mutex.new (BudgetSlot.initial ((),([] : List o.ChildMap))) w = .mk cell u ∧
+        q = o.bindState x (PackedSpace.readMember_sound o.input v x checked).2
+          (fun _ => .ok ()) (fun _ _ => some ()) cell := by
+  rw [ffiOdometerInvoke_bound] at he
+  exact o.invoke_allocated v w u q (eioAdapt_success _ _ _ _ _ he)
 
 /-- A successful native odometer entry point retains the input and
     descriptors from the checked decoding, without exposing that input. -/
@@ -2288,6 +2318,18 @@ private def PackedOdometer.restrict (o : PackedOdometer)
     (hx : Domain.member o.input.domain x) (charge : R → PrivacyGuarantee → Option R)
     (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) : PackedQueryable :=
   (o.restrict d).bindState x hx (fun m => m d) charge state
+
+/-- Routing a subsequent submission to the child uses the same slot,
+    checked input and configured charge as `bindState`. The restriction
+    changes only what can be reported, not which submit path runs. -/
+theorem PackedOdometer.bindFilterState_submit (o : PackedOdometer)
+    (d : Metric.Distance o.input.kind.M) (x : Domain.Carrier o.input.kind.D)
+    (hx : Domain.member o.input.domain x) (charge : R → PrivacyGuarantee → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (p : PackedMeasurement) :
+    (o.bindFilterState d x hx charge state).submit p = (o.bindState x hx (· d) charge state).submit p := by
+  unfold PackedQueryable.submit PackedOdometer.bindFilterState PackedOdometer.bindState
+    PackedOdometer.reserve PackedOdometer.restrict
+  rfl
 
 /-- Attach a certified cap to an odometer's admission transition.
     The queryable still owns and reports its actual accepted map history. -/

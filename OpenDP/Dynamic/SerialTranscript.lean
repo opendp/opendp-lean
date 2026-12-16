@@ -195,31 +195,45 @@ theorem SerialOdometerRuntime.prefix_badLedger {o : PackedOdometer}
       rw [show (run.protocol initial).step x t q (s,a) = 0 from run.step_badLedger x t s q a hbad, mul_zero]
     · rw [ih _ ht,zero_mul]
 
+/-- Erasing the native generation and ledger preserves the joint
+    transition, not just the distribution of the reply. -/
+theorem SerialOdometerRuntime.step_project {o : PackedOdometer}
+    {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R}
+    (run : SerialOdometerRuntime o prepare charge) (initial : R)
+    (x : ValidInput o.input.domain) (s : SerialBudgetState o R) (q : SerialRequest o prepare) :
+    Law.push (run.step x s q) (fun a => (a.1.2.1,a.2)) =
+      (budgetProtocol (fun x q : _ => (q.sampler x).law) (fun x q => q.normalized x)
+        (fun r q => charge r q.cost) initial).step x s.2.1 q := by
+  rw [run.step_eq x s q]
+  cases hc : charge s.2.1 q.cost with
+  | none =>
+    simp only [budgetProtocol,hc]
+    exact Law.dirac_push _ _
+  | some next =>
+    simp only [budgetProtocol,hc]
+    exact Law.push_comp _ _ _
+
+/-- Joint initialization and submission refinement, for use as a child
+    of a logically interleaved dispatcher. Initialization is at the
+    freshly allocated empty slot, not an observation of a reused handle. -/
+noncomputable def SerialOdometerRuntime.refinement {o : PackedOdometer}
+    {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R}
+    (run : SerialOdometerRuntime o prepare charge) (initial : R) (x : ValidInput o.input.domain) :
+    (run.protocol initial).StateRefinement
+      (budgetProtocol (fun x (q : SerialRequest o prepare) => (q.sampler x).law) (fun x q => q.normalized x)
+        (fun r q => charge r q.cost) initial) x x :=
+  ⟨fun s => s.2.1,Law.dirac_push _ _,run.step_project initial x⟩
+
 /-- Arbitrary finite adaptive transcripts on the serial one-shot interface
-    equal the verified budget protocol. The erasure drops generations and
-    the ledger, not any part of a returned release or denial. -/
+    equal the verified budget protocol. -/
 theorem SerialOdometerRuntime.view_eq {o : PackedOdometer}
     {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R}
     (run : SerialOdometerRuntime o prepare charge) (initial : R)
     (x : ValidInput o.input.domain) (analyst : Analyst (SerialRequest o prepare) (Option Value)) (n : Nat) :
     (run.protocol initial).view x analyst n =
       (budgetProtocol (fun x q : _ => (q.sampler x).law) (fun x q => q.normalized x)
-        (fun r q => charge r q.cost) initial).view x analyst n := by
-  let logical := budgetProtocol (fun (x : ValidInput o.input.domain) (q : SerialRequest o prepare) =>
-    (q.sampler x).law) (fun x q => q.normalized x) (fun r q => charge r q.cost) initial
-  apply (run.protocol initial).view_refinement logical (fun s => s.2.1) x x _ _ analyst n
-  · exact Law.dirac_push _ _
-  · intro s q
-    change SerialBudgetState o R at s
-    change Law.push (run.step x s q) _ = logical.step x s.2.1 q
-    rw [run.step_eq x s q]
-    cases hc : charge s.2.1 q.cost with
-    | none =>
-      simp only [logical,budgetProtocol,hc]
-      exact Law.dirac_push _ _
-    | some next =>
-      simp only [logical,budgetProtocol,hc]
-      exact Law.push_comp _ _ _
+        (fun r q => charge r q.cost) initial).view x analyst n :=
+  (run.refinement initial x).view_eq analyst n
 
 /-- Changing from the native product-of-good-masses representation to
     residual slack changes neither admission nor transcripts. This equality

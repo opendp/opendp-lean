@@ -75,16 +75,17 @@ definitions. In particular, review these connections to the actual runtime:
 | Radius checks and construction of a capped filter | [`PackedOdometer.filterDistance`, `packOdometerFilter`](OpenDP/Dynamic/Core.lean) |
 | Native commit and live snapshot correspondence with replay | [`PackedOdometer.reserve_replay`, `PackedOdometer.report_replay`](OpenDP/Dynamic/QueryableRefinement.lean) |
 | Mathematical ledger erasure and report reconstruction | [`concurrentProtocol_withLedger`, `concurrentReplay_reportLedger`](OpenDP/ConcurrentOdometer.lean) |
+| Logical interleaving of refined kernels; allocation and named routing | [`concurrentProtocol_refinement`](OpenDP/Concurrent.lean), [`serial_start_filter`, `resolve_boundFilter`](OpenDP/Dynamic/ChildRefinement.lean) |
 | Actual call kernel, conditional fresh entropy, serial one-shot transcript law | [`SerialMutex`](OpenDP/Dynamic/SerialMutex.lean), [`serial_submit_law`](OpenDP/Dynamic/InteractiveRefinement.lean), [`SerialOdometerRuntime.view_eq`](OpenDP/Dynamic/SerialTranscript.lean), [`FixedBudgetRuntime.view_eq`](OpenDP/Dynamic/FixedTranscript.lean) |
 
 The native replay theorems take the mutex linearization and the routing of
 admitted operations as hypotheses. They account for an admitted release
 before its outcome is known; retaining a charge does not certify the privacy
 of timing, resource failures or arbitrary callback outcomes. The serial
-transcript theorem covers checked, certified one-shot requests to an
+transcript theorem covers checked, certified one-shot requests to a
 fixed-budget or odometer-backed handle with no overlapping submissions
-through any alias. It does not establish the transcript law for arbitrary nested interactive
-handles. See the
+through any alias. Closure under logical interleaving does not establish
+that a live nested native registry implements that interleaving. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 
 This is the mathematical review surface, not an exhaustive executable

@@ -25,6 +25,14 @@ theorem SerialMutex.unique {state : Std.Mutex S} (rt : SerialMutex state)
   obtain ⟨v,hv,_⟩ := rt.snapshot id t w ht
   exact congrArg ST.Out.val (hu.symm.trans hv)
 
+/-- External frame law for two live allocations: an atomic transition
+    of `other` does not change the tracked cell. This is a condition
+    on the logical schedule as well as on disjoint heap ownership;
+    it does not follow just from different public names. -/
+def SerialMutex.frames {state : Std.Mutex S} (rt : SerialMutex state) (other : Std.Mutex T) : Prop :=
+  ∀ {A : Type} (f : T → T × A) {s w u a}, rt.atState s w →
+    mutexTransition other f w = .mk a u → rt.atState s u
+
 /-- The reservation obtained from the actual driver when the entry slot
     is idle. Denial leaves the slot unchanged; a charge is visible before
     the release, including when that release later fails. -/

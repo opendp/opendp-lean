@@ -75,6 +75,31 @@ theorem Protocol.view_refinement (p : Protocol X Q A) (v : Protocol Y Q A) (proj
   funext s
   exact p.run_refinement v project x y hstep analyst n s []
 
+/-- The two local obligations of a state refinement, bundled so that an
+    enclosing dispatcher can consume the joint kernels, not just the
+    already-erased transcript equality. -/
+structure Protocol.StateRefinement (p : Protocol X Q A) (v : Protocol Y Q A) (x : X) (y : Y) where
+  project : p.State → v.State
+  init_eq : Law.push (p.init x) project = v.init y
+  step_eq : ∀ s q, Law.push (p.step x s q) (fun a => (project a.1,a.2)) = v.step y (project s) q
+
+/-- Bundled local refinement preserves every finite adaptive transcript. -/
+theorem Protocol.StateRefinement.view_eq {p : Protocol X Q A} {v : Protocol Y Q A} {x : X} {y : Y}
+    (r : p.StateRefinement v x y) (analyst : Analyst Q A) (n : Nat) :
+    p.view x analyst n = v.view y analyst n :=
+  p.view_refinement v r.project x y r.init_eq r.step_eq analyst n
+
+/-- Transport a single good protocol, fixed before the analyst and
+    horizon are chosen. Two separate per-view mixture proofs would not
+    suffice for subsequent concurrent composition. -/
+theorem Protocol.StateRefinement.strongMixture {p : Protocol X Q A} {v : Protocol Y Q A}
+    {x x' : X} {y y' : Y} (left : p.StateRefinement v x y) (right : p.StateRefinement v x' y')
+    (h : v.StrongMixture y y' delta core) : p.StrongMixture x x' delta core := by
+  obtain ⟨hn,hp,good,hgood⟩ := h
+  refine ⟨hn,hp,good,fun analyst n => ?_⟩
+  rw [left.view_eq analyst n,right.view_eq analyst n]
+  exact hgood analyst n
+
 /-- Joint refinement need hold only on an invariant containing the
     initial support. This permits runtime guards on unreachable states
     without imposing those guards on the abstract protocol. -/

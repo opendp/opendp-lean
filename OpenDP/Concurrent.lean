@@ -73,6 +73,43 @@ noncomputable def concurrentProtocol (child : I → Protocol X Q A)
         obtain ⟨i,t⟩ := entry
         exact Law.push_probability _ ((child i).step_probability x t q) _
 
+/-- Local joint kernel refinements compose through the existing
+    concurrent dispatcher. Child projections preserve the slot selector;
+    no equality of native addresses or order of child queries is needed.
+    The root projection can also erase public ledger bookkeeping. -/
+noncomputable def concurrentProtocol_refinement (concrete : I → Protocol X Q A) (verified : I → Protocol Y Q A)
+    (nativeCharge : T → I → Option T) (charge : R → I → Option R) (initial : T)
+    (root : T → R) (hcharge : ∀ r i, (nativeCharge r i).map root = charge (root r) i)
+    (x : X) (y : Y) (child : ∀ i, (concrete i).StateRefinement (verified i) x y) :
+    (concurrentProtocol concrete nativeCharge initial).StateRefinement
+      (concurrentProtocol verified charge (root initial)) x y := by
+  let entry : ((i : I) × (concrete i).State) → ((i : I) × (verified i).State) :=
+    fun e => ⟨e.1,(child e.1).project e.2⟩
+  let erase : ConcurrentState concrete T → ConcurrentState verified R :=
+    fun s => (root s.1,s.2.map entry)
+  refine ⟨erase,Law.dirac_push _ _,?_⟩
+  rintro ⟨r,cs⟩ (i | ⟨k,q⟩)
+  · have h := hcharge r i
+    cases hn : nativeCharge r i with
+    | none =>
+      have hv : charge (root r) i = none := by simpa [hn] using h.symm
+      simp only [concurrentProtocol,concurrentStep,erase,hn,hv]
+      exact Law.dirac_push _ _
+    | some next =>
+      have hv : charge (root r) i = some (root next) := by simpa [hn] using h.symm
+      simp only [concurrentProtocol,concurrentStep,erase,hn,hv]
+      rw [Law.push_comp,← (child i).init_eq,Law.push_comp]
+      simp only [Function.comp_def,List.map_append,List.map_cons,List.map_nil,List.length_map,entry]
+  · cases hk : cs[k]? with
+    | none =>
+      simp only [concurrentProtocol,concurrentStep,erase,hk,List.getElem?_map,Option.map_none]
+      exact Law.dirac_push _ _
+    | some e =>
+      obtain ⟨i,t⟩ := e
+      simp only [concurrentProtocol,concurrentStep,erase,hk,List.getElem?_map,Option.map_some,entry]
+      rw [Law.push_comp,← (child i).step_eq t q,Law.push_comp]
+      simp only [Function.comp_def,List.map_set]
+
 /-- Replay contains only public information: the admission state and
     each allocated child's local history, indexed by its public handle. -/
 abbrev ConcurrentReplayState (I Q A R : Type) :=

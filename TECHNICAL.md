@@ -374,13 +374,29 @@ published cap. The handle intentionally keeps no realized report ledger.
 `OpenDP.Dynamic.ChildRefinement` proves a local nested spawn step: an
 admitted filter initialization on the same space charges the parent,
 creates a child on the stored input, and installs the child at the next
-logical registry index. The external allocation contract supplies
-initialization and freshness of the live identity. A successful entropy
-opening is required, but the initializer consumes no bytes.
+logical registry index. Both cells satisfy their state relation in the
+returned world, after the actual parent finalizer. The same spawn proof
+covers a fixed-budget child, with no child report ledger. The contract supplies
+allocation initialization, freshness of the live identity, and the frame
+for that finalizer on the new cell; different names alone do not imply
+that frame. A successful source opening is required, but initialization
+consumes no bytes. `resolve_boundFilter` connects an aligned live name to
+the child's actual FFI submit and captured cell. The raw odometer FFI
+initializer likewise identifies its actual fresh cell.
 
-These are local spawn and serial transcript theorems. They do not yet
-establish distributional correspondence for a global history that
-interleaves operations on nested interactive handles or products.
+At the logical concurrency boundary, a `StateRefinement` matches joint
+next-state and answer kernels, not just response marginals.
+`concurrentProtocol_refinement` closes these refinements under the shared
+append-and-route dispatcher, including root ledger erasure and arbitrary
+finite interleavings of child requests. Its result is again a local
+refinement and can be nested. `StateRefinement.strongMixture` transports
+the accountant's single good protocol for all analysts and horizons.
+These rules compose the kernels supplied to the dispatcher; they do not
+establish that an arbitrary live native registry, scheduler, or observed
+report sequence realizes that dispatcher. That further correspondence
+requires a simultaneous relation for the root and all live cells, with
+frames on untouched allocations and entropy fresh conditional on the
+whole prior history.
 
 Native budget queryables share accounting state across copies, reserve
 the charge before release, and do not refund it on execution failure.

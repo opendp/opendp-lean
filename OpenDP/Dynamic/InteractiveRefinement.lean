@@ -51,7 +51,9 @@ theorem PackedOdometer.serial_admit (o : PackedOdometer)
         (fun s => (finishBudgetSlot s charged.generation,())))) v ∧ rt.atState charged v ∧
       (let result := runRelease (m.eval x) v
        rt.atState charged (resultWorld result) →
-       ∃ u, call w = submissionResult result u ∧ rt.atState {charged with busy := false} u) := by
+       ∃ u, call w = submissionResult result u ∧ rt.atState {charged with busy := false} u ∧
+         mutexTransition state (fun s => (finishBudgetSlot s charged.generation,()))
+           (resultWorld result) = .mk () u) := by
   let m : o.input.kind.Meas Value := hk ▸ p.value
   obtain ⟨v,hr⟩ := rt.reserve (recordBudgetCharge charge) (c,m.map) slot idle w entry
   simp only [recordBudgetCharge,admitted,Option.map_some] at hr
@@ -64,7 +66,7 @@ theorem PackedOdometer.serial_admit (o : PackedOdometer)
   dsimp only
   intro frame
   obtain ⟨u,finish,hu⟩ := rt.finish (slot.generation+1) (next,m.map::slot.budget.2) _ frame
-  refine ⟨u,?_,hu⟩
+  refine ⟨u,?_,hu,finish⟩
   rw [o.submit_apply x hx prepare charge state p hk w]
   dsimp only [m] at reserve
   rw [compatible,reserve]
@@ -263,6 +265,7 @@ theorem PackedOdometer.serial_submit_law (o : PackedOdometer)
     slot idle c next prepared admitted (before ω) atEntry
   have hv : s.before ω = v := fresh.1.trans (congrArg resultWorld reserve)
   rw [hv] at atReturn ⊢
-  exact finish atReturn
+  obtain ⟨u,hresult,hu,_⟩ := finish atReturn
+  exact ⟨u,hresult,hu⟩
 
 end OpenDP.Dynamic

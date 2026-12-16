@@ -124,30 +124,42 @@ noncomputable def FixedBudgetRuntime.protocol {o : PackedOdometer} {d : Metric.D
     · exact Law.dirac_probability _
     · exact Law.push_probability _ (q.normalized x) _
 
-/-- Forgetting the runtime generation preserves the law for every finite
-    adaptive analyst, with exact denial and release values. The logical
-    protocol depends only on the existing public charge and typed reply. -/
+/-- The verified slot protocol forgets only the runtime generation. -/
+theorem FixedBudgetRuntime.step_project {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    {charge : R → PrivacyGuarantee → Option R} (run : FixedBudgetRuntime o d charge) (initial : R)
+    (x : ValidInput o.input.domain) (s : Nat × R) (q : SerialRequest o (· d)) :
+    Law.push (run.step x s q) (fun a => (a.1.2,a.2)) =
+      (budgetProtocol (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
+        (fun x q => q.normalized x) (fun r q => charge r q.cost) initial).step x s.2 q := by
+  erw [run.step_eq x s q]
+  cases hc : charge s.2 q.cost with
+  | none =>
+    simp only [budgetProtocol,hc]
+    exact Law.dirac_push _ _
+  | some next =>
+    change ((Law.push (q.sampler x).law (fun a => ((s.1+1,next),some a))).push _) = _
+    erw [Law.push_comp]
+    simp only [budgetProtocol,hc]
+    rfl
+
+/-- The local joint refinement consumed by an enclosing dispatcher. -/
+noncomputable def FixedBudgetRuntime.refinement {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    {charge : R → PrivacyGuarantee → Option R} (run : FixedBudgetRuntime o d charge) (initial : R)
+    (x : ValidInput o.input.domain) :
+    (run.protocol initial).StateRefinement
+      (budgetProtocol (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
+        (fun x q => q.normalized x) (fun r q => charge r q.cost) initial) x x :=
+  ⟨Prod.snd,Law.dirac_push _ _,run.step_project initial x⟩
+
+/-- Forgetting the runtime generation preserves every finite adaptive
+    transcript, including the exact denial and release values. -/
 theorem FixedBudgetRuntime.view_eq {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
     {charge : R → PrivacyGuarantee → Option R} (run : FixedBudgetRuntime o d charge) (initial : R)
     (x : ValidInput o.input.domain) (analyst : Analyst (SerialRequest o (· d)) (Option Value)) (n : Nat) :
     (run.protocol initial).view x analyst n =
       (budgetProtocol (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-        (fun x q => q.normalized x) (fun r q => charge r q.cost) initial).view x analyst n := by
-  apply Protocol.view_refinement _ _ Prod.snd x x
-  · exact Law.dirac_push _ _
-  · intro s q
-    change Nat × R at s
-    change Law.push (run.step x s q) _ = _
-    erw [run.step_eq x s q]
-    cases hc : charge s.2 q.cost with
-    | none =>
-      simp only [budgetProtocol,hc]
-      exact Law.dirac_push _ _
-    | some next =>
-      change ((Law.push (q.sampler x).law (fun a => ((s.1+1,next),some a))).push _) = _
-      erw [Law.push_comp]
-      simp only [budgetProtocol,hc]
-      rfl
+        (fun x q => q.normalized x) (fun r q => charge r q.cost) initial).view x analyst n :=
+  (run.refinement initial x).view_eq analyst n
 
 /-- On reachable fixed-slot states the stricter native scalar guard is
     equivalent to the mathematical slot check. Rejection leaves the
