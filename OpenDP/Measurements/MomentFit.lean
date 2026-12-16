@@ -129,8 +129,7 @@ structure MomentFitEigenpair where
 
 /-- Centering is exact on the decoded statistics. The eigensolver itself
     is numerical postprocessing and returns failure on nonconvergence. -/
-def fitSpectrum? (s : MomentFitStatistics) : Option (Array MomentFitEigenpair) := do
-  let scatter ← s.scatter?
+def fitSymmetricSpectrum? (scatter : Array (Array Rat)) : Option (Array MomentFitEigenpair) := do
   let p := scatter.size
   let magnitude := scatter.foldl (fun m row => row.foldl (fun v q => max v |q|) m) 0
   let normalizer := if magnitude = 0 then 1 else magnitude
@@ -160,21 +159,36 @@ def fitSpectrum? (s : MomentFitStatistics) : Option (Array MomentFitEigenpair) :
     return (⟨q*normalizer,v.map (fun row => row[i]!)⟩ : MomentFitEigenpair)
   return (pairs.mergeSort (fun a b => a.value ≥ b.value)).toArray
 
+def fitSpectrum? (s : MomentFitStatistics) : Option (Array MomentFitEigenpair) :=
+  s.scatter?.bind fitSymmetricSpectrum?
+
 def fitDot (a b : Array Rat) : Rat :=
   (a.zipWith (· * ·) b).foldl (· + ·) 0
+
+/-- Spectral PSD repair for ridge, and a minimum-norm positive-eigenspace
+    solve for OLS. Right-hand sides and output slopes are response-major. -/
+def fitLinearSolve? (spectrum : Array MomentFitEigenpair) (penalty : Rat)
+    (rhs : Array (Array Rat)) : Option (Nat × Array (Array Rat)) := do
+  let magnitude := spectrum.foldl (fun m pair => max m |pair.value|) 0
+  let cutoff := magnitude * (max 1 spectrum.size : Nat) / 2^46
+  let rank := spectrum.foldl (fun n pair => if pair.value > cutoff then n+1 else n) 0
+  let mut slopes := rhs.map (fun c => Array.replicate c.size (0 : Rat))
+  for pair in spectrum do
+    if penalty > 0 || pair.value > cutoff then
+      let v ← pair.direction.mapM decodeFloat
+      let denominator := max 0 pair.value + penalty
+      slopes := slopes.zipWith (fun b c =>
+        let coefficient := fitDot v c / denominator
+        b.zipWith (fun bi vi => bi + coefficient*vi) v) rhs
+  return (rank,slopes)
 
 def fitRidge? (s : MomentFitStatistics) (penalty : Rat) (spectrum : Array MomentFitEigenpair) :
     Option (Rat × Array Rat) := do
   let (t,c) ← s.response
   let mu := s.mean
   let rhs := c.zipWith (fun ci μ => ci-μ*t) mu
-  -- Spectral solve with PSD repair. No inverse is formed. Use exact
-  -- arithmetic with the computed eigenpairs for the solve and intercept.
-  let mut beta := Array.replicate mu.size (0 : Rat)
-  for pair in spectrum do
-    let v ← pair.direction.mapM decodeFloat
-    let coefficient := fitDot v rhs / (max 0 pair.value + penalty)
-    beta := beta.zipWith (fun b vi => b + coefficient*vi) v
+  let (_,slopes) ← fitLinearSolve? spectrum penalty #[rhs]
+  let beta ← slopes[0]?
   return (t/s.mass-fitDot mu beta,beta)
 
 def fitRidgeState? (intercept : Rat) (beta : Array Rat) : Option MomentFitState := do

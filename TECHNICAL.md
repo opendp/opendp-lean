@@ -423,6 +423,113 @@ failure without installing learned state. The generated
 `odp_fit_released_moments` ABI uses the same reconstruction on tagged
 released statistics. The R check exercises that ABI on a fixed fixture.
 
+### General numeric linear models
+
+Python's `LinearModel` and R's `dp_lm` use the same native weighted
+least-squares and ridge solver. Declare the bounded fields and symmetric
+adjacency before planning. A weight is a separate nonnegative scalar
+field. Python accepts a public mapping from names to zero-based field
+indices or `(field, component)` pairs. A list of names declares scalar
+fields in order. R's named bounds declare scalar fields for a data frame.
+Numeric formula terms support `x1 + x2`, `x1 * x2` and
+`x1:x2`. Star includes the main effects and the interaction. An
+intercept is implicit. Use `1` for an intercept-only fit and
+`0 + x1` or `x1 - 1` to omit the intercept. Specify multiple responses
+with `y1 + y2` or `y1, y2` in Python and `cbind(y1, y2)` in R.
+Python also accepts explicit lists of response references and product
+terms. R inspects the formula without evaluating its expressions.
+
+The examples use public synthetic rows, an explicit privacy allowance and
+one Gaussian draw per example. Prediction takes public inputs.
+
+```python
+import math
+import opendp.prelude as dp
+from opendp.fitting import LinearModel, bind_fit, fit_moment_requests
+
+columns = ["x1", "x2", "y1", "y2", "u"]
+domain = dp.moments_domain([(1, 2.), (1, 2.), (1, 6.), (1, 3.), (1, 1.)], max_rows=4)
+ols = LinearModel("y1 + y2 ~ x1 * x2", columns=columns)
+ridge = LinearModel("y1 + y2 ~ x1 * x2", columns=columns, alpha=.125)
+requests = fit_moment_requests(domain, models=[ols])
+tx, views = dp.t.compile_moment_views(domain, dp.symmetric_distance(), consumers={
+    "linear": requests,
+    "sum_u": [{"blocks": [(1., [4])]}],
+})
+plan = bind_fit(tx, models=[ols, ridge])
+distance = 2
+budget = dp.PrivacyBudget(zCDP=(.5, 0.))
+sigma = math.nextafter(float(tx.map(distance)), math.inf)
+measurement = tx >> dp.m.then_gaussian(scale=sigma)
+assert measurement.check(distance, budget)
+
+rows = [[[-1.], [-1.], [1.], [0.], [.25]], [[-1.], [1.], [2.], [-1.], [.5]],
+        [[1.], [-1.], [4.], [3.], [0.]], [[1.], [1.], [0.], [2.], [-.5]]]
+draw = measurement(rows)
+sum_u, = views["sum_u"](draw)
+released = plan.moments_from_release(draw)
+least_squares, reg = plan.fit_from_moments(released)
+new_ridge, = released.fit(.25)
+predictions = new_ridge.predict([{"x1": 2., "x2": -1.}])
+named = reg.named_coefficients
+```
+
+For standalone Python fitting, `model.fit(rows, domain=domain, scale=sigma,
+d_in=distance, budget=budget, retain_moments=True)` returns a state and a
+reusable release. Calibrate using the standalone plan from `compile_fit`
+or check the estimator's measurement. The standalone `fit` also accepts
+row mappings when the schema names every coordinate.
+
+```r
+library(opendplean)
+
+domain <- moments_domain(c(x1=2, x2=2, y1=6, y2=3), max_rows=4)
+formula <- cbind(y1, y2) ~ x1 * x2
+plan <- dp_lm_plan(formula, domain)
+budget <- privacy_budget(zCDP=c(.5, 0))
+sigma <- binary_search_param(function(scale) dp_lm_measurement(plan, scale), 2, budget)
+measurement <- dp_lm_measurement(plan, sigma, retain_moments=TRUE)
+stopifnot(check(measurement, 2, budget))
+
+rows <- data.frame(x1=c(-1,-1,1,1), x2=c(-1,1,-1,1), y1=c(1,2,4,0), y2=c(0,-1,3,2))
+fit <- invoke(measurement, rows)
+ridge <- dp_lm_refit(plan, fit$moments, alpha=.125)
+named <- coef(ridge)
+predictions <- predict(ridge, data.frame(x1=2, x2=-1))
+```
+
+`dp_lm` combines R measurement construction, the allowance check and
+invocation. For an existing R monomial workload, pass its transformation
+to `dp_lm_plan` and tag the noisy vector with `dp_lm_moments`. A plan can
+include additional monomials through `extra`. Use `dp_moment_view` for their
+answers on that same vector. To specify weights in either language,
+declare the weight field nonnegative and pass its public name as `weight`.
+
+Fitting requests the feature Gram and feature–response cross-products.
+An intercept also requires the total weight or count and the feature and
+response sums. Fixed-size unweighted plans use their public count. Weighted
+plans use the released mass even below one. A nonpositive released weighted
+mass with an intercept is a reconstruction failure after release and carries
+the original privacy charge. R and Python surface this failure without
+retrying. Rows are never dropped.
+
+The native solver centers the released moments for an intercept, shares
+one eigensystem across responses and penalties, and clips negative scatter
+eigenvalues for ridge. The penalty applies to the sum-of-squares objective
+and the intercept is unpenalized. At zero penalty the solver returns the
+minimum-norm solution in directions with eigenvalues strictly above
+`max(1, p) * max(abs(eigenvalues)) * 2^-46` in scatter units. Effective rank
+counts those directions. Near that threshold or in ill-conditioned
+problems, numerical errors and release noise can change rank and coefficients.
+
+The native checker validates each statistic against the actual physical
+monomial and its scale, choosing the largest absolute coefficient among
+compatible single-coordinate aliases. Tagged releases record the domain,
+response and predictor roles, count convention and weight. Lean checks
+moment stability, alias semantics and preservation of the Gaussian map
+and certification. The eigensolver and accuracy of fitted parameters are
+validated numerically.
+
 ### R adapter (experimental)
 
 With R and its development headers installed, run `bash scripts/build-r.sh`

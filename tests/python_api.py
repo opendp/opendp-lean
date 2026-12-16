@@ -1983,6 +1983,157 @@ def test_fitting_from_checked_views():
 
 test_fitting_from_checked_views()
 
+
+def test_linear_models():
+    import csv
+    from opendp.fitting import LinearModel, Ridge, bind_fit, compile_fit, fit_moment_requests
+
+    def rejected(fn):
+        try:
+            fn()
+        except (ValueError, dp.OpenDPException):
+            return
+        raise AssertionError("invalid linear operation accepted")
+
+    with (Path(__file__).parent / "fixtures/linear_models.csv").open() as fixture:
+        reader = csv.reader(fixture)
+        names = next(reader)
+        public = [list(map(float, row)) for row in reader]
+    columns = [*names, "u"]
+    domain = dp.moments_domain([(1, 2.), (1, 2.), (1, 6.), (1, 3.), (1, 1., True), (1, 1., True)],
+                               max_rows=6)
+    rows = [[[v] for v in (*row, i/8)] for i, row in enumerate(public)]
+    metric = dp.symmetric_distance()
+    ols = LinearModel("y1 + y2 ~ x1 * x2", columns=columns, weight="w")
+    ridge = LinearModel("y1, y2 ~ x1 + x2 + x2:x1 + x1", columns=columns, weight="w", alpha=1/8)
+    explicit = LinearModel(columns=columns, responses=["y1", "y2"],
+                           terms=["x1", "x2", ["x1", "x2"]], weight="w")
+    models = [ols, ridge, explicit]
+    plan = compile_fit(domain, models=models)
+    states, released = plan.make_measurement(scale=0., retain_moments=True)(rows)
+    assert states[0] == states[2] and states[0].rank_ == 3
+    assert released.statistics[0] == .75
+    assert released.fit(0., .125) == states[:2]
+    assert tuple(states[0].named_coefficients["y1"]) == ("(Intercept)", "x1", "x2", "x1:x2")
+    public_x = [{"x1": 2., "x2": -1.}]
+    predictions = [state.predict(public_x)[0] for state in states[:2]]
+    for actual, expected in zip(predictions, [(449/78, 9/2), (5., 19/5)], strict=True):
+        assert all(math.isclose(a, b, rel_tol=0, abs_tol=2e-12) for a, b in zip(actual, expected, strict=True))
+    if "np" in globals():
+        x1, x2, y1, y2, w = np.array(public).T
+        X = np.column_stack((np.ones(len(w)), x1, x2, x1*x2))
+        Y = np.column_stack((y1, y2))
+        for alpha, state in zip((0., .125), states):
+            augmented = np.vstack((X*np.sqrt(w[:, None]), np.diag([0., *([alpha**.5]*3)])))
+            response = np.vstack((Y*np.sqrt(w[:, None]), np.zeros((4, 2))))
+            reference = np.linalg.lstsq(augmented, response, rcond=None)[0]
+            np.testing.assert_allclose(np.column_stack((state.intercept_, state.coef_)).T,
+                                       reference, rtol=0, atol=2e-12)
+
+    # A fixed row count does not replace a zero released weight total.
+    for mass in (0., -1.):
+        nonpositive = plan.moments_from_release([mass]*plan.transformation.output_domain.size)
+        rejected(lambda: nonpositive.fit(0.))
+    mean_fit = LinearModel("y1 ~ 1", columns=columns, weight="w")
+    mean_state = mean_fit.make_measurement(domain, scale=0.)(rows)
+    assert mean_state.rank_ == 0 and mean_state.predict([{}]) == [sum(r[2]*r[4] for r in public)/.75]
+    no_intercept = [LinearModel(formula, columns=columns, weight="w")
+                    for formula in ("y1 ~ 0 + x1", "y1 ~ x1 - 1")]
+    no_a, no_b = compile_fit(domain, models=no_intercept).make_measurement(scale=0.)(rows)
+    assert no_a == no_b and no_a.intercept_ == (0.,)
+    expected = sum(row[0]*row[2]*row[4] for row in public)/sum(row[0]**2*row[4] for row in public)
+    assert no_a.predict([{"x1": 1.}]) == [expected]
+
+    two_cols = dp.moments_domain([(2, 4.), (1, 6.)], max_rows=6)
+    roles = {"x1": (0, 0), "x2": (0, 1), "y": 1}
+    unweighted_rows = [[row[:2], [row[2]]] for row in public]
+    ordinary = LinearModel("y ~ x1 + x2", columns=roles, alpha=.125)
+    native = ordinary.make_measurement(two_cols, scale=0.)(unweighted_rows)
+    old = Ridge(.125).make_measurement(two_cols, scale=0., response=1)(unweighted_rows)
+    assert native.coef_ == (old.coef_,) and native.intercept_ == (old.intercept_,)
+    collinear = [[row[:1]*2, [row[2]]] for row in public]
+    least = LinearModel("y ~ x1 + x2", columns=roles).make_measurement(two_cols, scale=0.)(collinear)
+    assert least.rank_ == 1 and math.isclose(*least.coef_[0], abs_tol=2e-14)
+    xbar = sum(row[0] for row in public)/len(public)
+    slope = sum((row[0]-xbar)*row[2] for row in public)/sum((row[0]-xbar)**2 for row in public)
+    assert math.isclose(sum(least.coef_[0]), slope, abs_tol=2e-14)
+    rank_domain = dp.moments_domain([(2, 2.**19), (1, 1.)], max_rows=2)
+    rank_fit = LinearModel("y ~ 0 + x1 + x2", columns=roles).make_measurement(rank_domain, scale=0.)
+    for shift, expected_rank in ((25, 1), (20, 2)):
+        for scale in (2.**-10, 2.**18):
+            state = rank_fit([[[scale, 0.], [1.]], [[0., scale*2.**-shift], [1.]]])
+            assert state.rank_ == expected_rank
+
+    # The native plan and the independent workload describe the same statistics.
+    requests = fit_moment_requests(domain, models=[ols])
+    other = fit_moment_requests(domain, models=[ridge])
+    assert requests == other == fit_moment_requests(domain, models=[explicit])
+    shared, _ = dp.t.compile_moment_views(domain, metric, consumers={"ols": requests, "ridge": other})
+    assert shared.output_domain.size == plan.transformation.output_domain.size == 17
+    assert [shared.map(d) for d in range(3)] == [plan.transformation.map(d) for d in range(3)]
+    combined, views = dp.t.compile_moment_views(domain, metric, consumers={
+        "ols": requests, "ridge": other, "repeat": requests, "sum_u": [{"blocks": [(1., [5])]}],
+    })
+    assert combined.output_domain.size == 18
+    # A small noise scale on the public fixture keeps the positive mass far
+    # from the failure boundary. Use an explicit allowance for that scale.
+    sigma = 1/128
+    budget = dp.PrivacyBudget(zCDP=(2.**32, 0.))
+    base = combined >> dp.m.then_gaussian(scale=sigma)
+    bound = bind_fit(combined, models=models)
+    fit = bound.make_measurement(scale=sigma, retain_moments=True)
+    assert base.check(2, budget)
+    probes = [0., 1., 2., .5*(float(combined.map(2))/sigma)**2]
+    for d in range(3):
+        assert fit.map(d).delta(probes) == base.map(d).delta(probes)
+    draw = base(rows)
+    assert len(views["sum_u"](draw)) == 1 and views["ols"].exact(draw) == views["repeat"].exact(draw)
+    tagged = bound.moments_from_release(draw)
+    assert bound.fit_from_moments(tagged)[:2] == tagged.fit(0., .125)
+    for wrong_roles in (
+        LinearModel("u + y2 ~ x1 * x2", columns=columns, weight="w"),
+        LinearModel("y1 + y2 ~ x1 * x2", columns=columns, weight="u"),
+    ):
+        wrong = compile_fit(domain, models=[wrong_roles])
+        assert wrong.transformation.output_domain.size == shared.output_domain.size
+        rejected(lambda: bind_fit(combined, models=[wrong_roles]))
+        rejected(lambda: wrong.fit_from_moments(tagged))
+
+    class Unreadable:
+        def __iter__(self):
+            raise AssertionError("configuration or allowance checked after data access")
+
+    rejected(lambda: ols.fit(Unreadable(), domain=domain, scale=sigma, d_in=2,
+                             budget=dp.PrivacyBudget(zCDP=(0., 0.))))
+    invalid = LinearModel("y1 ~ log(x1)", columns=columns)
+    rejected(lambda: invalid.fit(Unreadable(), domain=domain, scale=sigma, d_in=2, budget=budget))
+    rejected(lambda: LinearModel("y1 ~ x1", columns=columns, alpha=-1.).fit(
+        Unreadable(), domain=domain, scale=sigma, d_in=2, budget=budget))
+
+    # First physical coordinate for y*x uses scale 2^-10. The fitter must
+    # bind the scale-one x*y coordinate with the lower ideal variance.
+    simple = dp.moments_domain([(1, 2.), (1, 3.)], max_rows=2)
+    model = LinearModel("y ~ x", columns=["x", "y"])
+    tx, aliases = dp.t.compile_moment_views(simple, metric, consumers={
+        "model": fit_moment_requests(simple, models=[Ridge()], response=1),
+        "strong": [{"blocks": [(1., [0, 1])]}], "weak": [{"blocks": [(2.**-10, [1, 0])]}],
+    })
+    assert tx.output_domain.size == 5
+    strong, weak = aliases["strong"], aliases["weak"]
+    i, j = strong.rows[0][0][0], weak.rows[0][0][0]
+    assert i != j
+    synthetic = [0.]*tx.output_domain.size
+    synthetic[i], synthetic[j] = 1., 9*2.**-10
+    original = [tx.map(d) for d in range(3)]
+    model_plan = bind_fit(tx, models=[model])
+    assert [model_plan.transformation.map(d) for d in range(3)] == original
+    assert model_plan.moments_from_release(synthetic).statistics[-1] == 1.
+    assert weak.ideal_covariance([1024], weak, [1024], scale=1.) == 2**20 * strong.ideal_covariance(
+        [1], strong, [1], scale=1.)
+
+
+test_linear_models()
+
 # Zero-extended temporal IV with two lags, one instrument per lag,
 # and no intercept. Each trajectory is one privacy unit. Missing
 # times remain zero, not an expanded complete-case regression.

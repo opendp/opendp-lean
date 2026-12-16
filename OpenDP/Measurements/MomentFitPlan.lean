@@ -86,7 +86,8 @@ def checkFitMomentAliases? {d : MomentFieldDomain}
     let term ← physical[i]?
     if let [(q,xs)] := term.aliasTerms 1 then
       let key := fitMonomialKey xs
-      if q != 0 && !byFactors.contains key then
+      -- Equal magnitudes retain the earlier physical coordinate.
+      if q != 0 && (byFactors[key]?.all fun (_,previous) => |q| > |previous|) then
         byFactors := byFactors.insert key (i,q)
   logical.mapM fun term => do
     let [(q,xs)] := term.aliasTerms 1 | none

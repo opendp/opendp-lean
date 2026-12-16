@@ -375,3 +375,62 @@ local({
               all.equal(states[[2]][[2]][[2]], c(-20, -23)/29, tolerance = 5e-14),
               all.equal(states[[3]][[2]][[3]], (19 + sqrt(265))/24, tolerance = 5e-14))
 })
+
+local({
+    rows <- read.csv("tests/fixtures/linear_models.csv")
+    rows$u <- (seq_len(nrow(rows))-1)/8
+    domain <- moments_domain(c(x1=2, x2=2, y1=6, y2=3, w=1, u=1), max_rows=6,
+                             nonnegative=c("w", "u"))
+    formula <- cbind(y1, y2) ~ x1 * x2
+    plan <- dp_lm_plan(formula, domain, weight="w")
+    # Zero noise is used only for the shared public fixture.
+    fit <- invoke(dp_lm_measurement(plan, 0, retain_moments=TRUE), rows)
+    X <- cbind(1, rows$x1, rows$x2, rows$x1 * rows$x2)
+    Y <- as.matrix(rows[c("y1", "y2")])
+    prediction <- data.frame(x1=2, x2=-1)
+    for (alpha in c(0, 1/8)) {
+        state <- if (alpha == 0) fit$model else dp_lm_refit(plan, fit$moments, alpha)
+        reference <- qr.solve(rbind(X * sqrt(rows$w), diag(c(0, rep(sqrt(alpha), 3)))),
+                              rbind(Y * sqrt(rows$w), matrix(0, 4, 2)))
+        expected <- if (alpha == 0) c(449/78, 9/2) else c(5, 19/5)
+        stopifnot(isTRUE(all.equal(unname(coef(state)), unname(reference), tolerance=2e-12)),
+                  isTRUE(all.equal(as.numeric(predict(state, prediction)), expected, tolerance=2e-12)),
+                  identical(rownames(coef(state)), c("(Intercept)", "x1", "x2", "x1:x2")))
+    }
+    equivalent <- dp_lm_plan(cbind(y1, y2) ~ x1 + x2 + x2:x1 + x1, domain, weight="w")
+    centered <- invoke(dp_lm_measurement(equivalent, 0), rows)
+    stopifnot(identical(coef(centered), coef(fit$model)))
+    no_intercept <- dp_lm_plan(y1 ~ x1 - 1, domain, weight="w")
+    stopifnot(identical(names(coef(invoke(dp_lm_measurement(no_intercept, 0), rows))), "x1"))
+    bad_rows <- rows
+    bad_rows$w <- 0
+    stopifnot(fails(invoke(dp_lm_measurement(plan, 0), bad_rows)))
+
+    combined <- dp_lm_plan(formula, domain, weight="w", extra=list(sum_u="u"))
+    tx <- combined$transformation
+    sigma <- 1/128
+    budget <- privacy_budget(zCDP=c(2^32, 0))
+    noise <- chain(tx, make_gaussian(output_space(tx), scale=sigma))
+    fitted <- dp_lm_measurement(combined, sigma)
+    stopifnot(check(noise, 2, budget))
+    for (d in 0:2)
+        stopifnot(identical(delta(map(noise, d), 0:2), delta(map(fitted, d), 0:2)))
+    draw <- invoke(noise, rows)
+    moments <- dp_lm_moments(combined, draw)
+    stopifnot(length(dp_moment_view(tx, draw, domain, list(sum_u="u"))) == 1L,
+              identical(coef(dp_lm_refit(combined, moments)), coef(dp_lm_refit(plan, moments))),
+              fails(dp_lm_plan(formula, domain, weight="u", transformation=tx)),
+              fails(dp_lm_plan(cbind(u,y2) ~ x1*x2, domain, weight="w", transformation=tx)))
+    forced <- FALSE
+    stopifnot(fails(dp_lm(formula, { forced <- TRUE; rows }, domain, sigma, 2,
+                          privacy_budget(zCDP=c(0, 0)), weight="w")), !forced)
+    bad_formula <- y1 ~ stop("formula evaluated")
+    stopifnot(fails(dp_lm_plan(bad_formula, domain)))
+
+    # Bind an existing general release with ordinary unweighted monomials.
+    ordinary <- dp_moment_workload(domain, list(x="x1", y="y1", xx=c("x1", "x1"), xy=c("x1", "y1")))
+    from_views <- dp_lm_plan(y1 ~ x1, domain, transformation=ordinary)
+    general <- dp_lm_moments(from_views, invoke(ordinary, rows))
+    reference <- coef(lm(y1 ~ x1, data=rows))
+    stopifnot(isTRUE(all.equal(coef(dp_lm_refit(from_views, general)), reference, tolerance=2e-12)))
+})

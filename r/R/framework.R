@@ -220,7 +220,12 @@ space_metric <- function(space) {
 member <- function(domain, value) {
     d <- .h(domain, "odp_domain")
     code <- .domain_code(d)
-    v <- tryCatch(.encode(code, value), error = function(e) NULL)
+    v <- tryCatch({
+        if (code[[1L]] == odp_tags[["momentRows"]]) {
+            if (is.data.frame(value) && !is.null(domain$columns)) value <- value[domain$columns]
+            .encode_in_space(make_space(domain, symmetric_distance())$handle, value)
+        } else .encode(code, value)
+    }, error = function(e) NULL)
     if (is.null(v)) return(FALSE)
     as.logical(.status("domain_member", d, v))
 }
@@ -246,13 +251,29 @@ output_metric <- function(x) space_metric(output_space(x))
     force(release)
     if (is.null(fun)) release else fun(release)
 }
+.encode_in_space <- function(s, data) {
+    code <- .carrier(s)
+    if (code[[1L]] != odp_tags[["momentRows"]]) return(.encode(code, data))
+    widths <- .decode(.call("space_moment_widths", s))
+    if (is.data.frame(data)) {
+        if (ncol(data) != length(widths) || any(widths != 1L) || !all(vapply(data, is.numeric, TRUE)))
+            stop("expected numeric data frame columns in the declared field order")
+        return(.call("value_moment_rows", .encode(odp_tags[["natList"]], widths),
+                     .encode(odp_tags[["f64Array"]], as.vector(t(as.matrix(data)))), .word(nrow(data))))
+    }
+    if (!is.list(data) || !all(vapply(data, function(row)
+        is.list(row) && length(row) == length(widths) && all(lengths(row) == widths) &&
+        all(vapply(row, is.numeric, TRUE)), TRUE))) stop("invalid bounded row layout")
+    .call("value_moment_rows", .encode(odp_tags[["natList"]], widths),
+          .encode(odp_tags[["f64Array"]], as.numeric(unlist(data, use.names = FALSE))), .word(length(data)))
+}
 invoke <- function(x, data) {
     if (inherits(x, "odp_odometer")) {
-        v <- .encode(.carrier(x$space$handle), data)
+        v <- .encode_in_space(x$space$handle, data)
         return(.wrap(.call("odometer_invoke", x$handle, v), "odp_queryable", space = x$space))
     }
     s <- input_space(x)$handle
-    v <- .encode(.carrier(s), data)
+    v <- .encode_in_space(s, data)
     .finish(x$finish, .decode(.call(paste0(.prefix(x), "_invoke"), x$handle, v)))
 }
 map <- function(x, distance) {
