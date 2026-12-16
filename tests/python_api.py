@@ -724,7 +724,12 @@ assert older.privacy_loss(1).approx_dp() == (0.25, 0.0)
 branch_budget = dp.PrivacyBudget(approx_dp=(0.5, 0.0))
 branch_measurement = dp.c.make_privacy_filter(odo, 1, branch_budget)
 outer_root = dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(approx_dp=(1.0, 0.0)))(-4)
-left_branch = outer_root(branch_measurement)
+# Consecutive standalone reads before the first submission neither make
+# a charge nor consume an allocation. Choose the first cap from the read.
+initial_outer_loss = outer_root.privacy_loss(1).approx_dp()
+assert outer_root.privacy_loss(1).approx_dp() == initial_outer_loss == (0.0, 0.0)
+first_branch = dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(approx_dp=(0.5 - initial_outer_loss[0], 0.0)))
+left_branch = outer_root(first_branch)
 old_subtree = left_branch(serial_filter)
 old_leaf = old_subtree(serial_filter)
 assert old_leaf.privacy_loss(1).approx_dp() == (0.0, 0.0)
@@ -734,6 +739,7 @@ deep_report = old_subtree.privacy_loss(1).approx_dp()
 leaf_report = old_leaf.privacy_loss(1).approx_dp()
 assert outer_report == (0.5, 0.0)
 assert deep_report == leaf_report == (0.25, 0.0)
+assert old_leaf.privacy_loss(1).approx_dp() == leaf_report
 if (first_deep_reply + int(2 * outer_report[0] + 4 * deep_report[0] + 4 * leaf_report[0])) % 2:
     next_left, next_right = serial_filter, serial_fixed
     right_branch, final_outer_loss = outer_root(serial_filter), 0.75

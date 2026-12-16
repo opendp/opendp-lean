@@ -135,7 +135,8 @@ jobs:
           lake build OpenDP +OpenDP.Measurements.Continuous +OpenDP.Numerics.ReleaseRounding \
             +OpenDP.Samplers.Bulk +OpenDP.Dynamic.FixedTranscript \
             +OpenDP.Dynamic.FilterRosterCaps +OpenDP.Dynamic.TwoLevelRegistry \
-            +OpenDP.Dynamic.FilterLeafReports +OpenDP.Dynamic.ReportTranscript +OpenDP.Dynamic.ReferenceBoundaries
+            +OpenDP.Dynamic.FilterLeafReports +OpenDP.Dynamic.ReportTranscript +OpenDP.Dynamic.ReportTurns \
+            +OpenDP.Dynamic.ReferenceBoundaries
           # These independent checks use the already built modules.
           printf '%s\n' tests/mechanisms.lean tests/lazy_uniform.lean tests/bulk.lean \
             tests/continuous_rounding.lean tests/moment_pair_compiler.lean tests/retirement.lean \

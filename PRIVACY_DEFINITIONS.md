@@ -112,7 +112,10 @@ to covered reports at configured branch roots selected by logical paths.
 configured filter leaves, using their accepted one-shot query maps.
 [`ReportTranscript`](OpenDP/Dynamic/ReportTranscript.lean) preserves the same
 common good protocol for the annotated view.
-Physical frees and arbitrary report scheduling remain outside these results. See the
+[`ReportTurns`](OpenDP/Dynamic/ReportTurns.lean) preserves these witnesses
+when the analyst schedules standalone covered reports at serial boundaries,
+including before the first stateful call. Physical frees and observable
+scheduler behavior remain outside these results. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 
 This is the mathematical review surface, not an exhaustive executable

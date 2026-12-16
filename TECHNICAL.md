@@ -923,8 +923,17 @@ leaves. It derives the accepted-query ledger from the finalized raw slot
 law rather than the projected budget. Fixed-budget leaves have no report
 ledger. `ReportTranscript` preserves the same common good protocol under
 these annotations for approximate DP, zCDP, and the advertised fixed
-Rényi table. These results do not cover arbitrary report scheduling,
-physical freeing, or visible scheduler behavior.
+Rényi table. `ReportTurns` also allows standalone reports, including
+repeated reads and reads before the first submission. A finite analyst
+may choose the path and distance after any visible reply. Each report
+counts toward the mixed horizon, but consumes no private step. The
+mixed transcript is a deterministic rendering of the underlying view,
+with the full report order and the analyst's stop decision retained.
+At supported prefixes, a checked report plan and a read frame connect
+the public reply to the native snapshot and preserve the tree. Missing
+or uncovered requests take no native action in this model. This does
+not cover physical frees, overlapping calls, raw invalid requests, or
+observable scheduler behavior.
 
 `RegistryRetirement` proves the client-side half of retirement. Losing
 an addressable binding does not delete or refund its logical slot.
