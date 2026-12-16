@@ -83,18 +83,15 @@ noncomputable def SerialRegistryRuntime.execution {o : PackedOdometer} {d : Metr
         (run.start x h s i entry)).weaken (run.afterStart x h s i entry)
     | inr kq =>
       obtain ⟨k,q⟩ := kq
-      cases hit : s.2[k]? with
-      | none =>
-        refine (RegistrySnapshot.observeMissing cfg.modes cfg.request (fun r i => cfg.charge r (cfg.cost i))
+      by_cases hit : s.2[k]? = none
+      · refine (RegistrySnapshot.observeMissing cfg.modes cfg.request (fun r i => cfg.charge r (cfg.cost i))
           cfg.initial x s k q hit).weaken ?_
         rintro t a ⟨rfl,rfl⟩
         exact run.afterMissing x h _ k q entry hit
-      | some e =>
-        have present : s.2[k]? ≠ none := by simp [hit]
-        let plan := run.query x h s k q entry present
+      · let plan := run.query x h s k q entry hit
         exact (RegistrySnapshot.observeQuery cfg.modes cfg.request (fun r i => cfg.charge r (cfg.cost i))
           cfg.initial x s (run.root x) (run.mutex x) plan.mode k plan.slot q plan.run plan.hit plan.frame).weaken
-          (run.afterQuery x h s k q entry present)
+          (run.afterQuery x h s k q entry hit)
 
 /-- For any finite adaptive analyst, the observed native starts and
     routed submissions have exactly the verified concurrent view. This

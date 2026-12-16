@@ -689,15 +689,19 @@ assert roster_new.privacy_loss(1).approx_dp() == (0.0, 0.0)
 assert isinstance(roster_new(cheap), int)
 assert roster_right.privacy_loss(1).approx_dp() == roster_new.privacy_loss(1).approx_dp() == (0.25, 0.0)
 
-# Choose which kind of child to start from an earlier certified reply.
-# A capped root admits the first of those starts and denies the second;
+# Choose which kind of child to start from an earlier certified reply
+# and a root report at the supported boundary. The capped root admits
+# the first of those starts and denies the second;
 # both the earlier and the newly admitted binding keep their own budgets.
 one_call = dp.PrivacyBudget(approx_dp=(0.25, 0.0))
 serial_filter = dp.c.make_privacy_filter(odo, 1, one_call)
 serial_fixed = dp.c.make_adaptive_composition(domain, metric, 1, [one_call])
 serial_root = dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(approx_dp=(0.5, 0.0)))(-4)
 older = serial_root(serial_filter)
-if older(cheap) % 2:
+reply = older(cheap)
+spent = serial_root.privacy_loss(1).approx_dp()
+assert spent == (0.25, 0.0)
+if (reply + int(4 * spent[0])) % 2:
     admitted_child, denied_child = serial_fixed, serial_filter
 else:
     admitted_child, denied_child = serial_filter, serial_fixed

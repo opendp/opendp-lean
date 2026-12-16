@@ -550,8 +550,13 @@ of each supported return world with the next boundary. Each experiment
 retains the actual constructed bindings, and its nonzero outcomes have
 return-world witnesses. The result transfers a verified transcript bound
 and preserves any existing common good-protocol witness. It does not
-cover a transcript with physical frees, starts issued to descendants,
-report requests, or visible scheduler behavior.
+cover physical frees, starts issued to descendants, arbitrary report
+scheduling, or visible scheduler behavior. `RegistryReplay` additionally
+checks the root generation, ledger, and registry length at every
+positive-weight prefix. For a covered root report at such a boundary,
+the exported result is replay of the accepted start maps, independent of
+child submissions. The analyst may use deterministic annotations of
+these root reports without increasing the verified transcript bound.
 
 At the logical concurrency boundary, a `StateRefinement` matches joint
 next-state and answer kernels, not just response marginals.
@@ -580,8 +585,8 @@ rule or supply a strong concurrent-mixture witness from a per-view bound.
 roster prefix and connects a covered report to the exported snapshot
 operation. An analyst may adapt to deterministic report annotations at
 those call boundaries without changing the transcript cap. This is not a
-theorem for report requests combined with dynamic registration or frees,
-arbitrary report scheduling, or visible scheduler behavior.
+theorem for arbitrary report scheduling, reports on dynamically created
+children in the growing transcript, or visible scheduler behavior.
 
 Native budget queryables share accounting state across copies, reserve
 the charge before release, and do not refund it on execution failure.

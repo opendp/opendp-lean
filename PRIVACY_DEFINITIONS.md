@@ -95,8 +95,10 @@ report annotations preserve the transcript guarantee.
 covers dynamic starts and routed one-shot queries for a growing filter and
 fixed-budget roster under the serial boundary contract. It preserves the
 verified concurrent view, including any common good-protocol witness.
-Physical frees, report requests within that growing transcript, and deeper
-interactive starts remain outside this result. See the
+[`RegistryReplay`](OpenDP/Dynamic/RegistryReplay.lean) also permits
+adaptation to deterministic annotations from covered root ledger reports.
+Physical frees, arbitrary report scheduling, and deeper interactive starts
+remain outside this result. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 
 This is the mathematical review surface, not an exhaustive executable
