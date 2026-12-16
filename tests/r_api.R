@@ -383,8 +383,19 @@ local({
                              nonnegative=c("w", "u"))
     formula <- cbind(y1, y2) ~ x1 * x2
     plan <- dp_lm_plan(formula, domain, weight="w")
+    enriched <- dp_lm_plan(formula, domain, weight="w", response_gram=TRUE)
     # Zero noise is used only for the shared public fixture.
-    fit <- invoke(dp_lm_measurement(plan, 0, retain_moments=TRUE), rows)
+    fit <- invoke(dp_lm_measurement(enriched, 0, retain_moments=TRUE), rows)
+    baseline <- dp_lm_moments(plan, invoke(plan$transformation, rows))
+    s <- fit$moments$summary
+    stopifnot(baseline$noise$size == 17, fit$moments$noise$size == 20,
+              identical(baseline$statistics, head(fit$moments$statistics, length(baseline$statistics))),
+              is.null(baseline$summary$response_gram), is.null(baseline$noise$scale),
+              fit$moments$noise$scale == 0, s$mass == 3/4, !s$mass_is_public,
+              identical(s$response_gram, matrix(c(17/4, 11/8, 11/8, 2), 2)),
+              fails(dp_lm_refit(enriched, baseline)))
+    A <- rbind(c(s$mass, s$feature_sums), cbind(s$feature_sums, s$feature_gram))
+    B <- rbind(s$response_sums, t(s$feature_response))
     X <- cbind(1, rows$x1, rows$x2, rows$x1 * rows$x2)
     Y <- as.matrix(rows[c("y1", "y2")])
     prediction <- data.frame(x1=2, x2=-1)
@@ -393,7 +404,13 @@ local({
         reference <- qr.solve(rbind(X * sqrt(rows$w), diag(c(0, rep(sqrt(alpha), 3)))),
                               rbind(Y * sqrt(rows$w), matrix(0, 4, 2)))
         expected <- if (alpha == 0) c(449/78, 9/2) else c(5, 19/5)
-        stopifnot(isTRUE(all.equal(unname(coef(state)), unname(reference), tolerance=2e-12)),
+        H <- unname(coef(state))
+        direct <- crossprod((Y - X %*% H) * sqrt(rows$w))
+        residual <- s$response_gram - crossprod(B,H) - crossprod(H,B) + crossprod(H,A %*% H)
+        oracle <- if (alpha == 0) diag(c(25/156, 0)) else matrix(c(11/54, 91/5400, 91/5400, 23/540), 2)
+        stopifnot(isTRUE(all.equal(residual, unname(direct), tolerance=2e-12)),
+                  isTRUE(all.equal(residual, oracle, tolerance=2e-12)),
+                  isTRUE(all.equal(H, unname(reference), tolerance=2e-12)),
                   isTRUE(all.equal(as.numeric(predict(state, prediction)), expected, tolerance=2e-12)),
                   identical(rownames(coef(state)), c("(Intercept)", "x1", "x2", "x1:x2")))
     }
@@ -406,17 +423,29 @@ local({
     bad_rows$w <- 0
     stopifnot(fails(invoke(dp_lm_measurement(plan, 0), bad_rows)))
 
-    combined <- dp_lm_plan(formula, domain, weight="w", extra=list(sum_u="u"))
+    covered <- dp_lm_plan(formula, domain, weight="w", response_gram=TRUE,
+                          extra=list(c("y2", "y1", "w"), c("w", "y1", "y2")))
+    stopifnot(identical(invoke(covered$transformation, rows), invoke(enriched$transformation, rows)))
+    combined <- dp_lm_plan(formula, domain, weight="w", response_gram=TRUE, extra=list(sum_u="u"))
     tx <- combined$transformation
     sigma <- 1/128
     budget <- privacy_budget(zCDP=c(2^32, 0))
     noise <- chain(tx, make_gaussian(output_space(tx), scale=sigma))
-    fitted <- dp_lm_measurement(combined, sigma)
+    fitted <- dp_lm_measurement(combined, sigma, retain_moments=TRUE)
     stopifnot(check(noise, 2, budget))
-    for (d in 0:2)
-        stopifnot(identical(delta(map(noise, d), 0:2), delta(map(fitted, d), 0:2)))
+    probes <- c(0:2, 2^(20:30))
+    covered_fit <- dp_lm_measurement(covered, sigma)
+    enriched_fit <- dp_lm_measurement(enriched, sigma)
+    for (d in 0:2) {
+        stopifnot(identical(delta(map(noise, d), probes), delta(map(fitted, d), probes)),
+                  identical(delta(map(covered_fit, d), probes), delta(map(enriched_fit, d), probes)))
+    }
     draw <- invoke(noise, rows)
-    moments <- dp_lm_moments(combined, draw)
+    moments <- dp_lm_moments(combined, draw, scale=sigma)
+    last_entry <- tail(moments$noise$rows, 1)[[1]][[1]]
+    stopifnot(identical(moments$noise, invoke(fitted, rows)$moments$noise),
+              moments$noise$size == 21, length(moments$noise$rows) == length(moments$statistics),
+              identical(last_entry$numerator, 1), identical(last_entry$denominator, 1))
     stopifnot(length(dp_moment_view(tx, draw, domain, list(sum_u="u"))) == 1L,
               identical(coef(dp_lm_refit(combined, moments)), coef(dp_lm_refit(plan, moments))),
               fails(dp_lm_plan(formula, domain, weight="u", transformation=tx)),

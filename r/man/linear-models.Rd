@@ -21,13 +21,13 @@ dp_moment_workload(domain, terms, input_metric = symmetric_distance())
 dp_moment_view(transformation, release, domain, terms)
 dp_lm_plan(formula, domain, alpha = 0, weight = NULL,
            input_metric = symmetric_distance(), transformation = NULL,
-           extra = list())
+           extra = list(), response_gram = FALSE)
 dp_lm_measurement(plan, scale, retain_moments = FALSE)
 unit_of(contributions = NULL, changes = NULL)
 loss_of(epsilon = NULL, delta = NULL, rho = NULL)
 dp_lm(formula, data, privacy_unit, privacy_loss, domain = NULL,
       bounds = NULL, max_rows = NULL, alpha = 0, weight = NULL)
-dp_lm_moments(plan, release)
+dp_lm_moments(plan, release, scale = NULL)
 dp_lm_refit(plan, moments, alpha = plan$alpha)
 }
 \arguments{
@@ -45,7 +45,10 @@ dp_lm_refit(plan, moments, alpha = plan$alpha)
   \item{alpha}{Finite nonnegative sum-of-squares ridge penalty.}
   \item{weight}{Optional name of a nonnegative scalar weight field.}
   \item{plan}{Checked plan returned by \code{dp_lm_plan}.}
-  \item{scale}{Gaussian noise standard deviation.}
+  \item{scale}{Gaussian noise standard deviation. For an external vector,
+    \code{NULL} leaves the scale unknown.}
+  \item{response_gram}{Whether to include the symmetric Gram of the
+    declared responses, using the model's weights when supplied.}
   \item{retain_moments}{Whether to return the tagged moments with the fitted model.}
   \item{data}{Data frame with the declared numeric columns.}
   \item{contributions, changes}{Number of insertions or removals, or number of
@@ -68,4 +71,15 @@ predict(model, data.frame(x1=1,x2=0))
 A domain, workload, decoded view, plan, measurement, tagged release or
 fitted state, according to the function. With \code{retain_moments = TRUE},
 the measurement returns a list with \code{model} and \code{moments}.
+A tagged release exposes \code{statistics} in release order and
+\code{summary} with \code{mass}, \code{mass_is_public},
+\code{feature_sums}, \code{feature_squares}, \code{feature_gram},
+\code{response_sums}, \code{feature_response}, and \code{response_gram}.
+Omitted blocks are \code{NULL}. Feature-response products are
+response-major. Summary values are in the units of the transformation's
+input. The \code{noise} component contains the physical \code{size},
+checked sparse decoder \code{rows} in statistics order, and \code{scale}.
+Each decoder entry gives the zero-based physical \code{index},
+\code{negative} sign flag, and exact \code{numerator} and
+\code{denominator} as little-endian 64-bit limbs.
 }

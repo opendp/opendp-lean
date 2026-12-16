@@ -90,13 +90,14 @@ dp_moment_view <- function(transformation, release, domain, terms) {
 }
 
 dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric = symmetric_distance(),
-                       transformation = NULL, extra = list()) {
+                       transformation = NULL, extra = list(), response_gram = FALSE) {
     .lm_alpha(alpha)
     columns <- domain$columns
     if (is.null(columns)) stop("expected a named moments domain")
     parsed <- .lm_formula(formula)
     if (!is.null(weight) && length(weight) != 1L) stop("expected one scalar weight column")
-    flags <- c(as.integer(parsed$intercept), .lm_refs(columns, if (is.null(weight)) character() else weight))
+    flags <- c(as.integer(parsed$intercept), .lm_refs(columns, if (is.null(weight)) character() else weight),
+               if (.flag(response_gram)) 1L)
     spec <- .fit_design(flags, .lm_refs(columns, parsed$responses), .lm_term_refs(columns, parsed$terms))
     space <- make_space(domain, input_metric)
     info <- .decode(.call("linear_fit_info", space$handle, spec))[[1L]]
@@ -150,14 +151,52 @@ predict.odp_linear_state <- function(object, newdata, ...) {
     if (ncol(out) == 1L) out[, 1L] else out
 }
 
+.lm_scale <- function(scale) {
+    if (!is.numeric(scale) || length(scale) != 1L || !is.finite(scale) || scale < 0)
+        stop("Gaussian scale must be finite and nonnegative")
+    as.double(scale)
+}
+
+.lm_fit_noise <- function(plan, scale) {
+    views <- .call("moment_views", plan$bound)
+    rows <- .call("value_second", views)
+    first <- function(x) .call("value_first", x)
+    second <- function(x) .call("value_second", x)
+    map_values <- function(xs, f) lapply(seq_len(.status("value_list_len", xs)), function(i)
+        f(.call("value_list_get", xs, .word(i - 1L))))
+    entries <- map_values(rows, function(row) map_values(row, function(entry) {
+        ratio <- second(entry)
+        parts <- .decode(.call("value_radius_parts", second(ratio)))
+        list(index = .decode(first(entry)), negative = .decode(first(ratio)),
+             numerator = parts[[1L]], denominator = parts[[2L]])
+    }))
+    width <- .decode(.call("space_size", output_space(.trans(plan$bound))$handle))
+    list(size = width, rows = entries, scale = scale)
+}
+
+.lm_released <- function(plan, value, scale) {
+    summary <- .decode(.call("fit_moment_summary", .lm_tagged(value)))
+    as_matrix <- function(rows) {
+        if (is.null(rows)) return(NULL)
+        if (!length(rows)) return(matrix(numeric(), 0L, 0L))
+        do.call(rbind, rows)
+    }
+    summary[c(5L, 7L, 8L)] <- lapply(summary[c(5L, 7L, 8L)], as_matrix)
+    names(summary) <- c("mass", "mass_is_public", "feature_sums", "feature_squares",
+                        "feature_gram", "response_sums", "feature_response", "response_gram")
+    names(value) <- c("schema", "statistics")
+    structure(c(value, list(summary = summary, noise = .lm_fit_noise(plan, scale))), class = "odp_linear_moments")
+}
+
 dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
     retain_moments <- .flag(retain_moments)
+    scale <- .lm_scale(scale)
     .measure(.call("make_linear_fit", plan$bound, .lm_alpha(plan$alpha), .bits(scale), retain_moments),
              function(value) {
                  if (is.null(value)) stop("linear reconstruction failed after release")
                  if (retain_moments) {
                      list(model = .lm_state(plan, value[[1L]][[1L]]),
-                          moments = structure(value[[2L]], class = "odp_linear_moments"))
+                          moments = .lm_released(plan, value[[2L]], scale))
                  } else .lm_state(plan, value[[1L]])
              })
 }
@@ -212,21 +251,25 @@ dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,
     invoke(measurement, data)
 }
 
-dp_lm_moments <- function(plan, release) {
+dp_lm_moments <- function(plan, release, scale = NULL) {
+    if (!is.null(scale)) scale <- .lm_scale(scale)
     value <- .decode(.call("decode_linear_release", plan$bound, .fit_encode("f64Array", release)))
-    structure(value, class = "odp_linear_moments")
+    .lm_released(plan, value, scale)
 }
 
-dp_lm_refit <- function(plan, moments, alpha = plan$alpha) {
-    if (!inherits(moments, "odp_linear_moments")) stop("expected tagged linear moments")
+.lm_tagged <- function(moments) {
     schema <- moments[[1L]]
     fields <- .fit_tuple(lapply(schema[[2L]][[1L]], function(field)
         .fit_pair(.fit_encode("natList", field[[1L]]), .fit_encode("radius", field[[2L]]))))
     design <- schema[[2L]][[2L]]
-    tagged <- .fit_pair(.fit_pair(.fit_encode("natList", schema[[1L]]),
-                                 .fit_pair(fields, .fit_design(design[[1L]], design[[2L]][[1L]],
-                                                               design[[2L]][[2L]]))),
-                        .fit_encode("f64Array", moments[[2L]]))
-    result <- .decode(.call("refit_linear", plan$bound, tagged, .lm_alpha(alpha)))
+    .fit_pair(.fit_pair(.fit_encode("natList", schema[[1L]]),
+                       .fit_pair(fields, .fit_design(design[[1L]], design[[2L]][[1L]],
+                                                     design[[2L]][[2L]]))),
+              .fit_encode("f64Array", moments[[2L]]))
+}
+
+dp_lm_refit <- function(plan, moments, alpha = plan$alpha) {
+    if (!inherits(moments, "odp_linear_moments")) stop("expected tagged linear moments")
+    result <- .decode(.call("refit_linear", plan$bound, .lm_tagged(moments), .lm_alpha(alpha)))
     .lm_state(plan, result[[1L]])
 }

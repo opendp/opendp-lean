@@ -4,14 +4,14 @@ import math
 import sys
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from inspect import signature
 from numbers import Real
 from operator import index
 
 from ._backend import (
-    Measurement, MomentDatasetDomain, OpenDPException, Transformation, _Code,
+    Measurement, MomentDatasetDomain, MomentView, OpenDPException, Transformation, _Code,
     _Value, _bits, _call, _decode, _encode, _moment_list, _space,
     compile_moment_views, moments_domain, symmetric_distance,
 )
@@ -112,16 +112,86 @@ def _states(values):
 
 
 @dataclass(frozen=True)
+class FitSummary:
+    """Selected raw moments in transformation input units.
+
+    Omitted blocks are None. Feature-response products are response-major.
+    Both Gram matrices are symmetric, and a feature Gram supplies its diagonal.
+    """
+    mass: float | int | None
+    mass_is_public: bool
+    feature_sums: tuple | None
+    feature_squares: tuple | None
+    feature_gram: tuple | None
+    response_sums: tuple | None
+    feature_response: tuple | None
+    response_gram: tuple | None
+
+
+@dataclass(frozen=True)
+class FitMomentNoise:
+    """Physical width and exact sparse rows via view, in statistics order.
+
+    Scale is the Gaussian standard deviation when known. A public mass and
+    mirrored entries use no additional coordinates in statistics.
+    """
+    view: MomentView
+    scale: float | None
+
+    def ideal_covariance(self, coefficients, other_coefficients):
+        """Ideal encoded Gaussian covariance for two contrasts of this draw.
+
+        Contrasts use statistics order. Covariance excludes sampling uncertainty
+        and numerical rounding.
+        """
+        if self.scale is None:
+            raise ValueError("Gaussian scale is unknown for this release")
+        return self.view.ideal_covariance(coefficients, self.view, other_coefficients, scale=self.scale)
+
+
+def _fit_scale(scale):
+    scale = float(scale)
+    if not math.isfinite(scale) or scale < 0:
+        raise ValueError("Gaussian scale must be finite and nonnegative")
+    return scale
+
+
+def _fit_noise(bound, scale):
+    _, rows = _decode(_Value(_call("moment_views", bound._h)))
+    rows = tuple(tuple((i, -q if negative else q) for i, (negative, q) in row) for row in rows)
+    return FitMomentNoise(MomentView(rows, bound.output_domain.size, object()), scale)
+
+
+def _fit_summary(release):
+    value = release._value()
+    mass, public, sx, dx, xx, sy, yx, yy = _decode(_Value(_call("fit_moment_summary", value._h)))
+
+    def vector(v):
+        return None if v is None else tuple(v)
+
+    def matrix(m):
+        return None if m is None else tuple(map(tuple, m))
+
+    return FitSummary(mass, public, vector(sx), vector(dx), matrix(xx), vector(sy), matrix(yx), matrix(yy))
+
+
+@dataclass(frozen=True)
 class ReleasedMoments:
     """A tagged release of the plan's decoded logical sufficient statistics."""
     _schema: tuple
     statistics: tuple
+    noise: FitMomentNoise | None = field(default=None, compare=False)
+
+    @property
+    def summary(self):
+        """Named blocks of this release, including any public count."""
+        return _fit_summary(self)
 
     @classmethod
-    def _from_value(cls, value):
+    def _from_value(cls, value, noise):
         (header, fields), statistics = value
         return cls((tuple(header), tuple((tuple(shape), radius) for shape, radius in fields)),
-                   tuple(statistics))
+                   tuple(statistics), noise)
 
     def _value(self):
         header, fields = self._schema
@@ -168,8 +238,9 @@ class FitPlan:
     _bound: Transformation
 
     def make_measurement(self, *, scale, retain_moments=False):
-        """Return an ordinary fitting measurement in the model order."""
+        """Return fitted states in model order, optionally with the selected moments."""
         retain_moments = bool(retain_moments)
+        scale = _fit_scale(scale)
         specs = _model_args(self._specifications)
         handle = _call("make_moment_fit", self._bound._h, specs._h,
                        _bits(scale), int(retain_moments))
@@ -178,25 +249,28 @@ class FitPlan:
             finished = _completed(value)
             if retain_moments:
                 states, moments = finished
-                return _states(states), ReleasedMoments._from_value(moments)
+                return _states(states), ReleasedMoments._from_value(moments, _fit_noise(self._bound, scale))
             return _states(finished)
 
         return Measurement(handle, finish)
 
     def make_moment_measurement(self, *, scale):
-        """Explicitly release reusable, tagged sufficient statistics."""
+        """Release the selected moments with their known Gaussian scale."""
+        scale = _fit_scale(scale)
         handle = _call("make_fit_moment_release", self._bound._h, _bits(scale))
-        return Measurement(handle, lambda value: ReleasedMoments._from_value(_completed(value)))
+        return Measurement(handle, lambda value: ReleasedMoments._from_value(
+            _completed(value), _fit_noise(self._bound, scale)))
 
-    def moments_from_release(self, release):
-        """Decode and tag a finite vector released by this plan's transformation."""
+    def moments_from_release(self, release, *, scale=None):
+        """Decode an external draw with an optional caller-supplied Gaussian scale."""
+        scale = None if scale is None else _fit_scale(scale)
         vector = _encode(_Code.F64_ARRAY, release)
         decoded = _Value(_call("decode_fit_moment_release", self._bound._h, vector._h))
-        return ReleasedMoments._from_value(_decode(decoded))
+        return ReleasedMoments._from_value(_decode(decoded), _fit_noise(self._bound, scale))
 
     def fit_from_moments(self, release):
         """Reconstruct this plan's fitted states from compatible released moments."""
-        if not isinstance(release, ReleasedMoments):
+        if not isinstance(release, (ReleasedMoments, ReleasedLinearMoments)):
             raise TypeError("Expected tagged released moments")
         moments = release._value()
         specs = _model_args(self._specifications)
@@ -209,8 +283,12 @@ class FitPlan:
         return _checked_fit(measurement, records, d_in, budget)
 
 
-def _fit_roles(feature, response):
+def _fit_roles(feature, response, response_gram):
     roles = [index(feature)] if response is None else [index(feature), index(response)]
+    if response_gram:
+        if response is None:
+            raise ValueError("A response Gram requires a declared response")
+        roles.append(1)
     return _encode(_Code.NAT_LIST, roles)
 
 
@@ -226,17 +304,18 @@ def _fit_requests(space, roles, specs):
                  for (kind, *fields), off in requirements)
 
 
-def fit_moment_requests(input_domain, input_metric=None, *, models, feature=0, response=None):
+def fit_moment_requests(input_domain, input_metric=None, *, models, feature=0, response=None, response_gram=False):
     """Return the ordinary bounded-row requests sufficient for these models.
 
     Pass the requests to `dp.t.compile_moment_views` alongside other consumers.
     Field indices are zero-based. Ridge requires a distinct scalar response.
+    Set response_gram=True to include all declared response cross-products.
     """
     models = tuple(models)
     space = _fit_space(input_domain, input_metric)
     if _uses_linear_models(models, feature, response):
-        return _linear_requirements(space, models)[1]
-    return _fit_requests(space, _fit_roles(feature, response),
+        return _linear_requirements(space, models, response_gram)[1]
+    return _fit_requests(space, _fit_roles(feature, response, response_gram),
                          _model_args(_specifications(models)))
 
 
@@ -245,37 +324,39 @@ def _bind_fit(transformation, roles, specifications, specs):
     return FitPlan(transformation, specifications, bound)
 
 
-def bind_fit(transformation, *, models, feature=0, response=None):
+def bind_fit(transformation, *, models, feature=0, response=None, response_gram=False):
     """Bind fitting to sufficient checked views of an existing row transformation.
 
     Use the transformation from `dp.t.compile_moment_views`. Native code checks
     the requested field roles against its encoded statistics before any release.
+    With response_gram=True, the workload must also cover the response Gram.
     """
     if not isinstance(transformation, Transformation):
         raise TypeError("Expected a checked row moment transformation")
     models = tuple(models)
     if _uses_linear_models(models, feature, response):
-        design, _, names, penalties = _linear_requirements(transformation._input_space, models)
+        design, _, names, penalties = _linear_requirements(transformation._input_space, models, response_gram)
         return _bind_linear(transformation, design, names, penalties)
     specifications = _specifications(models)
-    return _bind_fit(transformation, _fit_roles(feature, response),
+    return _bind_fit(transformation, _fit_roles(feature, response, response_gram),
                      specifications, _model_args(specifications))
 
 
-def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=None):
+def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=None, response_gram=False):
     """Plan a standalone or joint fit on bounded rows in request order.
 
     Field indices are zero-based. Supply a scalar response field when a
-    ridge model is requested. The plan snapshots model configuration.
+    ridge model is requested. The plan snapshots model configuration. Set
+    response_gram=True to include the response Gram in the measured workload.
     """
     models = tuple(models)
     if _uses_linear_models(models, feature, response):
         space = _fit_space(input_domain, input_metric)
-        design, requests, names, penalties = _linear_requirements(space, models)
+        design, requests, names, penalties = _linear_requirements(space, models, response_gram)
         tx, _ = compile_moment_views(space, consumers={"fit": requests})
         return _bind_linear(tx, design, names, penalties)
     specifications = _specifications(models)
-    roles = _fit_roles(feature, response)
+    roles = _fit_roles(feature, response, response_gram)
     specs = _model_args(specifications)
     space = _fit_space(input_domain, input_metric)
     requests = _fit_requests(space, roles, specs)
@@ -646,23 +727,35 @@ def _uses_linear_models(models, feature, response):
     return linear
 
 
-def _linear_requirements(space, models):
+def _linear_requests(blocks, monomials, *, separate=False):
+    products = [(1., fields, off) if kind == 1 else (1., fields) for (kind, *fields), off in blocks]
+    coordinates = [[(1., list(zip(term[::2], term[1::2])))] for term in monomials]
+    requests = []
+    if products:
+        requests.append({"blocks": products})
+    if separate:
+        requests.extend({"coordinates": [coordinate]} for coordinate in coordinates)
+    elif coordinates:
+        requests.append({"coordinates": coordinates})
+    return requests
+
+
+def _linear_requirements(space, models, response_gram):
     if not all(isinstance(model, LinearModel) for model in models):
         raise TypeError("A linear fit plan requires linear models with the same design")
     descriptions = [model._design() for model in models]
     canonical = None
-    for flags, responses, terms, labels, penalty in descriptions:
-        spec = _linear_design_value((flags, (responses, terms)))
-        layout, (blocks, monomials) = _decode(
-            _Value(_call("linear_fit_info", space._h, spec._h)))
+    for flags, responses, terms, labels, _ in descriptions:
+        spec = _linear_design_value(([*flags, 1] if response_gram else flags, (responses, terms)))
+        layout, info = _decode(_Value(_call("linear_fit_info", space._h, spec._h)))
         if canonical is None:
             canonical = layout
             names = labels
-            requests = [{"blocks": [(1., fields, off) if kind == 1 else (1., fields)
-                                    for (kind, *fields), off in blocks]}] if blocks else []
-            if monomials:
-                requests.append({"coordinates": [[(1., list(zip(term[::2], term[1::2])))]
-                                                for term in monomials]})
+            if response_gram:
+                base, response = info
+                requests = _linear_requests(*base) + _linear_requests(*response, separate=True)
+            else:
+                requests = _linear_requests(*info)
         elif canonical != layout:
             raise ValueError("A joint linear fit plan requires matching designs")
     return canonical, tuple(requests), names, tuple(desc[-1] for desc in descriptions)
@@ -727,6 +820,12 @@ class ReleasedLinearMoments:
     """Explicitly retained sufficient statistics with their checked design."""
     _payload: tuple
     _plan: object
+    noise: FitMomentNoise | None = field(default=None, compare=False)
+
+    @property
+    def summary(self):
+        """Named blocks of this release, including its optional response Gram."""
+        return _fit_summary(self)
 
     @property
     def statistics(self):
@@ -771,6 +870,7 @@ class LinearFitPlan:
     def make_measurement(self, *, scale, retain_moments=False):
         """Release fitted states and optionally the tagged statistics."""
         retain_moments = bool(retain_moments)
+        scale = _fit_scale(scale)
         penalties = _encode(_Code.F64_ARRAY, self._penalties)
         handle = _call("make_linear_fit", self._bound._h, penalties._h, _bits(scale),
                        int(retain_moments))
@@ -779,26 +879,28 @@ class LinearFitPlan:
             completed = _completed(value)
             if retain_moments:
                 states, release = completed
-                return self._states(states), ReleasedLinearMoments(release, self)
+                return self._states(states), ReleasedLinearMoments(release, self, _fit_noise(self._bound, scale))
             return self._states(completed)
 
         return Measurement(handle, finish)
 
     def make_moment_measurement(self, *, scale):
-        """Release tagged sufficient statistics without fitting any model."""
+        """Release the selected moments with their known Gaussian scale."""
         from .measurements import then_gaussian
+        scale = _fit_scale(scale)
         noisy = self.transformation >> then_gaussian(scale=scale)
-        return noisy.postprocess(self.moments_from_release)
+        return noisy.postprocess(lambda release: self.moments_from_release(release, scale=scale))
 
-    def moments_from_release(self, release):
-        """Decode a draw from this plan's exact transformation."""
+    def moments_from_release(self, release, *, scale=None):
+        """Decode an external draw with an optional caller-supplied Gaussian scale."""
+        scale = None if scale is None else _fit_scale(scale)
         z = _encode(_Code.F64_ARRAY, release)
         result = _decode(_Value(_call("decode_linear_release", self._bound._h, z._h)))
-        return ReleasedLinearMoments(result, self)
+        return ReleasedLinearMoments(result, self, _fit_noise(self._bound, scale))
 
     def fit_from_moments(self, release, *, penalties=None):
         """Reconstruct fitted states from a compatible tagged release."""
-        if not isinstance(release, ReleasedLinearMoments):
+        if not isinstance(release, (ReleasedMoments, ReleasedLinearMoments)):
             raise TypeError("Expected tagged linear moments")
         data = release._value()
         alphas = _encode(_Code.F64_ARRAY, self._penalties if penalties is None else penalties)

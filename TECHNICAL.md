@@ -491,7 +491,7 @@ rows = [[[0., 1.], [1.], [.5]], [[1., 0.], [3.], [1.]], [[2., -1.], [2.], [-1.]]
 draw = measurement(rows)
 sum_u, = views["sum_u"](draw)
 feature_sums = views["feature_sum_alias"](draw)
-released = fit.moments_from_release(draw)
+released = fit.moments_from_release(draw, scale=sigma)
 regression, components, scaling = fit.fit_from_moments(released)
 refitted, = released.fit(Ridge(alpha=2.))
 ```
@@ -580,7 +580,7 @@ rows = [[[-1.], [-1.], [1.], [0.], [.25]], [[-1.], [1.], [2.], [-1.], [.5]],
         [[1.], [-1.], [4.], [3.], [0.]], [[1.], [1.], [0.], [2.], [-.5]]]
 draw = measurement(rows)
 sum_u, = views["sum_u"](draw)
-released = plan.moments_from_release(draw)
+released = plan.moments_from_release(draw, scale=sigma)
 least_squares, reg = plan.fit_from_moments(released)
 new_ridge, = released.fit(.25)
 predictions = new_ridge.predict([{"x1": 2., "x2": -1.}])
@@ -640,6 +640,92 @@ response and predictor roles, count convention and weight. Lean checks
 moment stability, alias semantics and preservation of the Gaussian map
 and certification. The eigensolver and accuracy of fitted parameters are
 validated numerically.
+
+#### Selected summaries and residual cross-products
+
+Set `response_gram=True` in Python's `fit_moment_requests`, `compile_fit`
+or `bind_fit`, or `response_gram=TRUE` in R's `dp_lm_plan`, to include
+$Y^\top W Y$. The responses and weight come from the model design. Moment
+retention uses the plan's existing selection. Both bindings expose the
+same named `summary` fields. An omitted block is `None` in Python or
+`NULL` in R. `feature_squares` is available from either a diagonal-only
+release or a feature Gram. `feature_response` is response-major. Both
+Gram matrices are symmetric. `mass` is the original released count or
+weight total, or the fixed public row count when selected and unweighted.
+`mass_is_public` identifies the public count. `statistics` remains the
+flat tagged release order.
+
+The summary uses the rows entering the moment transformation, including
+any public response centering applied to those rows. Given the expanded
+design $Z$ with its fitted intercept column, form $A = Z^\top W Z$,
+$B = Z^\top W Y$ and $C = Y^\top W Y$. With one column per response in $H$,
+the residual cross-product is $C-B^\top H-H^\top B+H^\top A H$.
+A noisy residual cross-product can be indefinite. The examples use the
+public weighted fixture and a zero Gaussian scale from the repository root.
+
+```python
+import csv
+import numpy as np
+import opendp.prelude as dp
+from opendp.fitting import LinearModel, compile_fit
+
+with open("tests/fixtures/linear_models.csv", newline="") as file:
+    reader = csv.reader(file)
+    columns = next(reader)
+    rows = [[[float(value)] for value in row] for row in reader]
+domain = dp.moments_domain([(1, 2.), (1, 2.), (1, 6.), (1, 3.), (1, 1., True)], max_rows=6)
+model = LinearModel("y1 + y2 ~ x1 * x2", columns=columns, weight="w", alpha=1/8)
+plan = compile_fit(domain, models=[model], response_gram=True)
+(state,), release = plan.make_measurement(scale=0., retain_moments=True)(rows)
+s = release.summary
+sx = np.array(s.feature_sums)
+A = np.block([[np.array([[s.mass]]), sx[None, :]], [sx[:, None], np.array(s.feature_gram)]])
+B = np.vstack((s.response_sums, np.array(s.feature_response).T))
+H = np.column_stack((state.intercept_, state.coef_)).T
+residual = np.array(s.response_gram) - B.T @ H - H.T @ B + H.T @ A @ H
+np.testing.assert_allclose(residual, [[11/54, 91/5400], [91/5400, 23/540]], atol=2e-12)
+```
+
+```r
+library(opendplean)
+
+rows <- read.csv("tests/fixtures/linear_models.csv")
+domain <- moments_domain(c(x1=2, x2=2, y1=6, y2=3, w=1), max_rows=6, nonnegative="w")
+plan <- dp_lm_plan(cbind(y1, y2) ~ x1 * x2, domain, weight="w", response_gram=TRUE)
+fit <- invoke(dp_lm_measurement(plan, 0, retain_moments=TRUE), rows)
+s <- fit$moments$summary
+A <- rbind(c(s$mass, s$feature_sums), cbind(s$feature_sums, s$feature_gram))
+B <- rbind(s$response_sums, t(s$feature_response))
+H <- unname(coef(fit$model))
+residual <- s$response_gram - crossprod(B, H) - crossprod(H, B) + crossprod(H, A %*% H)
+stopifnot(isTRUE(all.equal(residual, diag(c(25/156, 0)), tolerance=2e-12)))
+```
+
+Each release carries `noise` metadata from the actual bound workload.
+In Python, `release.noise.view.size` is the physical width and
+`release.noise.view.rows` is the checked sparse decoder $L$ in
+`statistics` order, with exact rational coefficients. R provides
+`release$noise$size` and `release$noise$rows`. R entries use zero-based
+physical indices and store the coefficient sign and little-endian 64-bit
+numerator and denominator limbs. A public count contributes zero noise.
+The symmetric copies of a Gram entry use the same released scalar.
+
+`noise.scale` in Python and `noise$scale` in R record the known Gaussian
+standard deviation. For an external vector, supply `scale` to
+`moments_from_release` or `dp_lm_moments` when known. An omitted scale
+is unknown, distinct from a known scale of zero. A caller-supplied scale
+is recorded as provided. Refitting uses the released statistics alone.
+The source release carries its original noise metadata across refits.
+
+For two contrasts $u$ and $v$ of one draw, Python's
+`release.noise.ideal_covariance(u, v)` computes
+$\sigma^2\langle L^\top u,L^\top v\rangle$ using coefficients in
+`statistics` order. A physical coordinate scaled by $3/4$ has decoder
+coefficient $4/3$. Its logical variance is $16/9$ times the encoded
+variance, and the difference of two identical aliases has zero variance.
+This covariance describes ideal encoded Gaussian noise before numerical
+rounding and excludes sampling uncertainty. Independent draws have
+separate noise even when they use the same plan.
 
 ### R adapter (experimental)
 

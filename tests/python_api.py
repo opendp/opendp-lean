@@ -1917,7 +1917,7 @@ test_native_fitting()
 
 
 def test_fitting_from_checked_views():
-    from opendp.fitting import PCA, Ridge, StandardScaler, bind_fit, fit_moment_requests
+    from opendp.fitting import PCA, Ridge, StandardScaler, bind_fit, compile_fit, fit_moment_requests
 
     domain = dp.moments_domain([(2, 3.), (1, 4.), (1, 2.)], max_rows=5, fixed=False)
     metric = dp.symmetric_distance()
@@ -1955,8 +1955,36 @@ def test_fitting_from_checked_views():
 
     records = [[[0., 1.], [1.], [.5]], [[1., 0.], [3.], [1.]], [[2., -1.], [2.], [-1.]]]
     draw = gaussian(records)
-    moments = fit.moments_from_release(draw)
+    moments = fit.moments_from_release(draw, scale=sigma)
     assert moments.statistics == tuple(q for name in stats for q in views[name](draw))
+    full_scaler = bind_fit(tx, models=[scaler])
+    diagonal = compile_fit(domain, models=[scaler])
+    diag_moments = diagonal.make_moment_measurement(scale=0.)(records)
+    assert diag_moments.summary.feature_gram is None
+    assert diag_moments.summary.response_sums is None
+    assert diag_moments.summary.feature_squares == (5., 2.)
+    assert full_scaler.fit_from_moments(moments) == (fit.fit_from_moments(moments)[0],)
+    assert full_scaler.moments_from_release(draw).summary.feature_squares == moments.summary.feature_squares
+    for operation in (
+        lambda: bind_fit(tx, models=[pca]).fit_from_moments(diag_moments),
+        lambda: bind_fit(tx, models=[ridge], response=1, response_gram=True),
+        lambda: bind_fit(tx, models=[scaler], response_gram=True),
+        lambda: compile_fit(domain, models=[scaler], response_gram=True),
+        lambda: fit_moment_requests(domain, models=[scaler], response_gram=True),
+    ):
+        try:
+            operation()
+        except (ValueError, dp.OpenDPException):
+            pass
+        else:
+            raise AssertionError("accepted a missing selected block or response role")
+    response_only = compile_fit(domain, models=[scaler], response=1, response_gram=True)
+    _, response_moments = response_only.make_measurement(scale=0., retain_moments=True)(records)
+    moments_only = response_only.make_moment_measurement(scale=0.)(records)
+    assert response_moments.statistics == moments_only.statistics
+    assert response_moments.summary.response_gram == ((14.,),)
+    assert response_moments.summary.response_sums is None
+    assert response_moments.noise == moments_only.noise and moments_only.noise.scale == 0.
     assert fit.fit_from_moments(moments) == moments.fit(*models)
     assert moments.fit(Ridge(3.)) == bind_fit(tx, models=[Ridge(3.)], **roles).fit_from_moments(moments)
     assert views["sx"].exact(draw) == views["alias"].exact(draw)
@@ -1984,6 +2012,7 @@ test_fitting_from_checked_views()
 
 def test_linear_models():
     import csv
+    from dataclasses import replace
     from opendp.fitting import LinearModel, Ridge, bind_fit, compile_fit, fit_moment_requests
 
     def rejected(fn):
@@ -2010,8 +2039,19 @@ def test_linear_models():
     plan = compile_fit(domain, models=models)
     states, released = plan.make_measurement(scale=0., retain_moments=True)(rows)
     assert states[0] == states[2] and states[0].rank_ == 3
-    assert released.statistics[0] == .75
+    assert released.statistics[0] == .75 and released.summary.response_gram is None
     assert released.fit(0., .125) == states[:2]
+    enriched = compile_fit(domain, models=models, response_gram=True)
+    enriched_states, enriched_moments = enriched.make_measurement(scale=0., retain_moments=True)(rows)
+    summary = enriched_moments.summary
+    assert enriched_states == states == plan.fit_from_moments(enriched_moments)
+    assert enriched_moments.statistics == released.statistics + (17/4, 11/8, 2.)
+    assert summary.response_gram == ((17/4, 11/8), (11/8, 2.))
+    assert summary.mass == 3/4 and not summary.mass_is_public
+    assert summary.feature_squares == tuple(row[i] for i, row in enumerate(summary.feature_gram))
+    rejected(lambda: enriched.fit_from_moments(released))
+    rejected(lambda: replace(enriched_moments, _payload=(
+        enriched_moments._payload[0], enriched_moments.statistics[:-1])).fit(0.))
     assert tuple(states[0].named_coefficients["y1"]) == ("(Intercept)", "x1", "x2", "x1:x2")
     public_x = [{"x1": 2., "x2": -1.}]
     predictions = [state.predict(public_x)[0] for state in states[:2]]
@@ -2021,24 +2061,37 @@ def test_linear_models():
         x1, x2, y1, y2, w = np.array(public).T
         X = np.column_stack((np.ones(len(w)), x1, x2, x1*x2))
         Y = np.column_stack((y1, y2))
-        for alpha, state in zip((0., .125), states):
+        A = np.block([[np.array([[summary.mass]]), np.array([summary.feature_sums])],
+                      [np.array(summary.feature_sums)[:, None], np.array(summary.feature_gram)]])
+        B = np.vstack((summary.response_sums, np.array(summary.feature_response).T))
+        C = np.array(summary.response_gram)
+        expected_residuals = (np.diag([25/156, 0.]), [[11/54, 91/5400], [91/5400, 23/540]])
+        for alpha, state, expected_residual in zip((0., .125), enriched_states[:2], expected_residuals, strict=True):
             augmented = np.vstack((X*np.sqrt(w[:, None]), np.diag([0., *([alpha**.5]*3)])))
             response = np.vstack((Y*np.sqrt(w[:, None]), np.zeros((4, 2))))
             reference = np.linalg.lstsq(augmented, response, rcond=None)[0]
-            np.testing.assert_allclose(np.column_stack((state.intercept_, state.coef_)).T,
-                                       reference, rtol=0, atol=2e-12)
+            H = np.column_stack((state.intercept_, state.coef_)).T
+            np.testing.assert_allclose(H, reference, rtol=0, atol=2e-12)
+            residuals = Y - X @ H
+            recovered = C - B.T @ H - H.T @ B + H.T @ A @ H
+            np.testing.assert_allclose(recovered, residuals.T @ (w[:, None]*residuals), rtol=0, atol=2e-12)
+            np.testing.assert_allclose(recovered, expected_residual, rtol=0, atol=2e-12)
 
     # A fixed row count does not replace a zero released weight total.
     for mass in (0., -1.):
         nonpositive = plan.moments_from_release([mass]*plan.transformation.output_domain.size)
+        assert nonpositive.summary.mass == mass
         rejected(lambda: nonpositive.fit(0.))
     mean_fit = LinearModel("y1 ~ 1", columns=columns, weight="w")
     mean_state = compile_fit(domain, models=[mean_fit]).make_measurement(scale=0.)(rows)[0]
     assert mean_state.rank_ == 0 and mean_state.predict([{}]) == [sum(r[2]*r[4] for r in public)/.75]
     no_intercept = [LinearModel(formula, columns=columns, weight="w")
                     for formula in ("y1 ~ 0 + x1", "y1 ~ x1 - 1")]
-    no_a, no_b = compile_fit(domain, models=no_intercept).make_measurement(scale=0.)(rows)
+    no_plan = compile_fit(domain, models=no_intercept, response_gram=True)
+    (no_a, no_b), no_moments = no_plan.make_measurement(scale=0., retain_moments=True)(rows)
     assert no_a == no_b and no_a.intercept_ == (0.,)
+    assert no_moments.summary.mass is no_moments.summary.feature_sums is no_moments.summary.response_sums is None
+    assert no_moments.summary.response_gram == ((17/4,),)
     expected = sum(row[0]*row[2]*row[4] for row in public)/sum(row[0]**2*row[4] for row in public)
     assert no_a.predict([{"x1": 1.}]) == [expected]
 
@@ -2046,9 +2099,29 @@ def test_linear_models():
     roles = {"x1": (0, 0), "x2": (0, 1), "y": 1}
     unweighted_rows = [[row[:2], [row[2]]] for row in public]
     ordinary = LinearModel("y ~ x1 + x2", columns=roles, alpha=.125)
-    native = compile_fit(two_cols, models=[ordinary]).make_measurement(scale=0.)(unweighted_rows)[0]
-    old = compile_fit(two_cols, models=[Ridge(.125)], response=1).make_measurement(scale=0.)(unweighted_rows)[0]
+    native_plan = compile_fit(two_cols, models=[ordinary], response_gram=True)
+    vector_plan = bind_fit(native_plan.transformation, models=[Ridge(.125)], response=1, response_gram=True)
+    unweighted_draw = native_plan.transformation(unweighted_rows)
+    native_moments = native_plan.moments_from_release(unweighted_draw)
+    vector_moments = vector_plan.moments_from_release(unweighted_draw)
+    assert native_moments.summary == vector_moments.summary
+    assert vector_moments.summary.mass == 6 and vector_moments.summary.mass_is_public
+    assert len(vector_moments.noise.view) == len(vector_moments.statistics) == 9
+    native, = native_plan.fit_from_moments(vector_moments)
+    old, = vector_plan.fit_from_moments(native_moments)
     assert native.coef_ == (old.coef_,) and native.intercept_ == (old.intercept_,)
+
+    # All response components of one field use the compact response Gram.
+    vector_domain = dp.moments_domain([(2, 4.), (2, 7.)], max_rows=6)
+    vector_model = LinearModel("y1 + y2 ~ x1+x2",
+                               columns={"x1": (0, 0), "x2": (0, 1), "y1": (1, 0), "y2": (1, 1)})
+    vector_requests = fit_moment_requests(vector_domain, models=[vector_model], response_gram=True)
+    assert vector_requests[-1]["blocks"][0][1] == [1]
+    compact = compile_fit(vector_domain, models=[vector_model], response_gram=True)
+    vector_rows = [[row[:2], row[2:4]] for row in public]
+    compact_summary = compact.make_moment_measurement(scale=0.)(vector_rows).summary
+    assert compact_summary.response_gram == tuple(tuple(sum(row[i]*row[j] for row in public)
+                                                         for j in (2, 3)) for i in (2, 3))
     collinear = [[row[:1]*2, [row[2]]] for row in public]
     least = compile_fit(two_cols, models=[LinearModel("y ~ x1 + x2", columns=roles)]).make_measurement(scale=0.)(collinear)[0]
     assert least.rank_ == 1 and math.isclose(*least.coef_[0], abs_tol=2e-14)
@@ -2069,24 +2142,38 @@ def test_linear_models():
     shared, _ = dp.t.compile_moment_views(domain, metric, consumers={"ols": requests, "ridge": other})
     assert shared.output_domain.size == plan.transformation.output_domain.size == 17
     assert [shared.map(d) for d in range(3)] == [plan.transformation.map(d) for d in range(3)]
-    combined, views = dp.t.compile_moment_views(domain, metric, consumers={
-        "ols": requests, "ridge": other, "repeat": requests, "sum_u": [{"blocks": [(1., [5])]}],
+    assert tuple(float(shared.map(d)) for d in range(3)) == (5.198661249786566e-13,)*2 + (79.14543574963804,)
+    expanded = fit_moment_requests(domain, models=[ols], response_gram=True)
+    repeat, _ = dp.t.compile_moment_views(domain, metric, consumers={
+        "base": requests, "expanded": expanded, "repeat": expanded, "covered": [expanded[-1]],
     })
-    assert combined.output_domain.size == 18
+    assert repeat.output_domain.size == enriched.transformation.output_domain.size == 20
+    assert [repeat.map(d) for d in range(3)] == [enriched.transformation.map(d) for d in range(3)]
+    assert float(repeat.map(2)) > float(shared.map(2))
+    combined, views = dp.t.compile_moment_views(domain, metric, consumers={
+        "ols": expanded, "ridge": other, "repeat": expanded, "sum_u": [{"blocks": [(1., [5])]}],
+    })
+    assert combined.output_domain.size == 21
     # A small noise scale on the public fixture keeps the positive mass far
     # from the failure boundary. Use an explicit allowance for that scale.
     sigma = 1/128
     budget = dp.PrivacyBudget(zCDP=(2.**32, 0.))
     base = combined >> dp.m.then_gaussian(scale=sigma)
-    bound = bind_fit(combined, models=models)
+    bound = bind_fit(combined, models=models, response_gram=True)
     fit = bound.make_measurement(scale=sigma, retain_moments=True)
+    release_only = bound.make_moment_measurement(scale=sigma)
     assert base.check(2, budget)
     probes = [0., 1., 2., .5*(float(combined.map(2))/sigma)**2]
     for d in range(3):
-        assert fit.map(d).delta(probes) == base.map(d).delta(probes)
+        assert fit.map(d).delta(probes) == release_only.map(d).delta(probes) == base.map(d).delta(probes)
+    _, retained = fit(rows)
+    assert retained.noise == release_only(rows).noise
     draw = base(rows)
     assert len(views["sum_u"](draw)) == 1 and views["ols"].exact(draw) == views["repeat"].exact(draw)
     tagged = bound.moments_from_release(draw)
+    assert tagged.noise.scale is None
+    rejected(lambda: tagged.noise.ideal_covariance([], []))
+    assert bound.moments_from_release(draw, scale=sigma).noise == retained.noise
     assert bound.fit_from_moments(tagged)[:2] == tagged.fit(0., .125)
     for wrong_roles in (
         LinearModel("u + y2 ~ x1 * x2", columns=columns, weight="w"),
@@ -2117,6 +2204,25 @@ def test_linear_models():
     assert model_plan.moments_from_release(synthetic).statistics[-1] == 1.
     assert weak.ideal_covariance([1024], weak, [1024], scale=1.) == 2**20 * strong.ideal_covariance(
         [1], strong, [1], scale=1.)
+
+    # The fitted decoder preserves the exact inverse of an actual 3/4 scale.
+    scaled, scale_views = dp.t.compile_moment_views(simple, metric, consumers={
+        "features": [{"blocks": [(1., [0]), (1., [1]), (1., [0], 1.)]}],
+        "xy": [{"blocks": [(3/4, [0, 1])]}],
+        "alias": [{"blocks": [(3/4, [0, 1])]}],
+    })
+    scaled_plan = bind_fit(scaled, models=[model])
+    raw = scaled([[[1.], [2.]], [[-1.], [-2.]]])
+    first = scaled_plan.moments_from_release(raw, scale=1.)
+    second = scaled_plan.moments_from_release(raw, scale=1.)
+    contrast = [0., 0., 0., 1.]
+    assert first.noise.view.rows[-1] == ((scale_views["xy"].rows[0][0][0], Fraction(4, 3)),)
+    assert first.noise.ideal_covariance(contrast, contrast) == Fraction(16, 9)
+    rejected(lambda: first.noise.view.ideal_covariance(contrast, second.noise.view, contrast, scale=1.))
+    xy, alias = scale_views["xy"], scale_views["alias"]
+    u = [Fraction(4, 3)]
+    assert xy.ideal_covariance(u, xy, u, scale=1.) + alias.ideal_covariance(u, alias, u, scale=1.) == (
+        2 * xy.ideal_covariance(u, alias, u, scale=1.))
 
 
 test_linear_models()
