@@ -581,8 +581,13 @@ no mutex over a subtree and no second executable dispatcher.
 names throughout every reachable tree. The finite adaptive theorem
 preserves any verified common good-protocol witness, under the stated
 ownership, initialization, framing, and conditional entropy contracts.
-Physical freeing, arbitrary report scheduling, and visible scheduler
-behavior are outside this refinement.
+`RecursiveRegistryReplay` also checks root generation, registry length,
+and ledger replay across all nested operations. Covered root snapshots
+return that replay, so an analyst may adapt to deterministic root-report
+annotations when choosing later starts or queries. A local snapshot at
+any bound filter has an explicit frame on ancestors and every live
+subtree. The transcript theorem does not include arbitrary descendant
+report scheduling, physical freeing, or visible scheduler behavior.
 
 At the logical concurrency boundary, a `StateRefinement` matches joint
 next-state and answer kernels, not just response marginals.

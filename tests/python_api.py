@@ -717,20 +717,24 @@ assert isinstance(newer(cheap), int)
 assert serial_root.privacy_loss(1).approx_dp() == (0.5, 0.0)
 assert older.privacy_loss(1).approx_dp() == (0.25, 0.0)
 
-# Traverse three levels of starts. A deepest certified release chooses
-# the kinds of leaf started through two other subtrees. The subtrees
-# budget independently, and neither starts nor leaf queries refund a cap.
+# Traverse three levels of starts. A deepest certified release and an
+# outer report determine the next branch cap and which kinds of leaves
+# to start. The report sees the earlier branch cap, not the nested spend.
 branch_budget = dp.PrivacyBudget(approx_dp=(0.5, 0.0))
 branch_measurement = dp.c.make_privacy_filter(odo, 1, branch_budget)
 outer_root = dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(approx_dp=(1.0, 0.0)))(-4)
 left_branch = outer_root(branch_measurement)
-right_branch = outer_root(branch_measurement)
 old_subtree = left_branch(serial_filter)
 old_leaf = old_subtree(serial_fixed)
-if old_leaf(cheap) % 2:
+first_deep_reply = old_leaf(cheap)
+outer_report = outer_root.privacy_loss(1).approx_dp()
+assert outer_report == (0.5, 0.0)
+if (first_deep_reply + int(2 * outer_report[0])) % 2:
     next_left, next_right = serial_filter, serial_fixed
+    right_branch, final_outer_loss = outer_root(serial_filter), 0.75
 else:
     next_left, next_right = serial_fixed, serial_filter
+    right_branch, final_outer_loss = outer_root(branch_measurement), 1.0
 left_subtree = left_branch(serial_filter)
 right_subtree = right_branch(serial_filter)
 left_leaf = left_subtree(next_left)
@@ -746,7 +750,7 @@ assert isinstance(right_leaf(cheap), int) and isinstance(left_leaf(cheap), int)
 assert old_subtree.privacy_loss(1).approx_dp() == (0.25, 0.0)
 assert left_branch.privacy_loss(1).approx_dp() == (0.5, 0.0)
 assert right_branch.privacy_loss(1).approx_dp() == (0.25, 0.0)
-assert outer_root.privacy_loss(1).approx_dp() == (1.0, 0.0)
+assert outer_root.privacy_loss(1).approx_dp() == (final_outer_loss, 0.0)
 
 # Fixed allocations cannot transfer slack or epsilon to the following slot.
 approx_slots = dp.c.make_adaptive_composition(domain, metric, 1,

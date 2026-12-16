@@ -104,6 +104,8 @@ and any common good-protocol witness.
 [`RecursiveRegistryRuntime.view_eq`](OpenDP/Dynamic/RecursiveRegistry.lean)
 extends that result to arbitrary finite depth of configured serial layers,
 with checked filter starts and filter or fixed-budget one-shot leaves.
+[`RecursiveRegistryReplay`](OpenDP/Dynamic/RecursiveRegistryReplay.lean)
+permits deterministic covered root-report annotations even at this depth.
 Physical frees and arbitrary report scheduling remain outside these results. See the
 [trusted execution boundary](TECHNICAL.md#trusted-execution-boundary).
 
