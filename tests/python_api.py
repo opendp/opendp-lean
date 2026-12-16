@@ -1034,6 +1034,16 @@ def test_private_candidate_selection(gaussian):
     domain = dp.int_domain(T=dp.i8, bounds=(-4, 4))
     metric = dp.absolute_distance()
     host_base = dp.m.make_laplace(domain, metric, scale=2.)
+    # A heterogeneous native composition can supply the scored child directly,
+    # without materializing a foreign scoring callback.
+    identity = dp.t.make_identity(domain, metric)
+    base = (identity >> identity) >> host_base
+    selected = dp.c.make_select_private_candidate_best(base.pair(host_base), 1.)
+    nested = dp.c.make_composition([selected, base])
+    assert nested.check(1, 1.5) and not nested.check(1, 1.49)
+    (score, candidate), release = nested(0)
+    assert isinstance(score, float) and isinstance(candidate, int) and isinstance(release, int)
+
     dp.enable_features("honest-but-curious")
     host = dp.m.make_user_measurement(domain, metric, create_scored, host_base.map, TO=dp.ExtrinsicObject)
     dp.disable_features("honest-but-curious")

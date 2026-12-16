@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Dynamic.Core
+public import OpenDP.Dynamic.Reporting
 public import OpenDP.Samplers.EntropyLaw
 
 @[expose] public section
@@ -71,5 +72,61 @@ theorem packMeasurement_invoke_law (k : SpaceKey) (out : Code)
   rw [he]
   exact runRelease_law ((samplerRelease_refines (m.eval x)).map (Value.mk out))
     (Compact.Sampler.map_normalized _ _ hn) s source
+
+/-- Mass of each actual tagged result, with no conditioning on success. -/
+noncomputable def nativeReleaseLaw (m : PackedMeasurement) (v : Value) (s : Entropy.Session) : Law Value :=
+  fun a => Entropy.iid {ω | ∃ u, ffiMeasureInvoke m v (s.before ω) = .ok a u}
+
+/-- The guarantee returned by the exported map holds for the actual
+    invocation distributions on valid neighboring inputs. Each invocation
+    uses the shared ideal-source contract; the two sessions need not be coupled. -/
+theorem PackedMeasurement.native_privacy (m : PackedMeasurement) (cert : m.certified)
+    (v w d : Value) (x y : Domain.Carrier m.input.D) (raw : m.input.distance.denote)
+    (hx : m.inputSpace.readMember v = .ok x) (hy : m.inputSpace.readMember w = .ok y)
+    (hd : d.readDistance m.input = .ok raw)
+    (close : MetricSpace.close m.value.inputDomain m.value.inputMetric x y (cast m.input.distance_eq.symm raw))
+    (sx sy : Entropy.Session)
+    (sourceX : ∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (sx.before ω) (sx.handle ω) (sx.after ω) (sx.atOffset ω))
+    (sourceY : ∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (sy.before ω) (sy.handle ω) (sy.after ω) (sy.atOffset ω)) :
+    ∃ g : PrivacyGuarantee, ffiMeasureMap m d = .ok (.mk .guarantee g) ∧
+      g.Holds (nativeReleaseLaw m v sx) (nativeReleaseLaw m w sy) ∧
+      (nativeReleaseLaw m v sx).IsProbability ∧ (nativeReleaseLaw m w sy).IsProbability := by
+  obtain ⟨_,_,p,hp⟩ := m.sound cert
+  let dist := cast m.input.distance_eq.symm raw
+  have mx := (PackedSpace.readMember_sound m.inputSpace v x hx).2
+  have my := (PackedSpace.readMember_sound m.inputSpace w y hy).2
+  change Domain.member m.value.inputDomain x at mx
+  change Domain.member m.value.inputDomain y at my
+  rw [hp.domain] at mx my
+  rw [hp.domain,hp.metric] at close
+  obtain ⟨_,ex⟩ := ffiMeasureInvoke_law m v x hx _ (hp.eval x) (p.normalized x mx) sx sourceX
+  obtain ⟨_,ey⟩ := ffiMeasureInvoke_law m w y hy _ (hp.eval y) (p.normalized y my) sy sourceY
+  refine ⟨p.map dist,?_,?_,?_,?_⟩
+  · unfold ffiMeasureMap PackedMeasurement.map
+    rw [hd]
+    change Except.mapError Error.code (do
+      let g ← m.value.map dist
+      pure (Value.mk .guarantee g)) = _
+    rw [hp.map dist]; rfl
+  · rw [show nativeReleaseLaw m v sx = (p.eval x).law from funext ex,
+      show nativeReleaseLaw m w sy = (p.eval y).law from funext ey]
+    exact p.private' x y dist mx my close
+  · rw [show nativeReleaseLaw m v sx = (p.eval x).law from funext ex]
+    exact p.normalized x mx
+  · rw [show nativeReleaseLaw m w sy = (p.eval y).law from funext ey]
+    exact p.normalized y my
+
+/-- For example, the ABI's approximate-DP acceptance test applies to the
+    actual laws by using the returned guarantee as its input. Other public
+    reporting bounds consume the same `Holds` and normalization facts. -/
+theorem native_acceptedApproxDP (m : PackedMeasurement) (v w : Value) (sx sy : Entropy.Session)
+    (g : PrivacyGuarantee) (eps num den : UInt64)
+    (h : g.Holds (nativeReleaseLaw m v sx) (nativeReleaseLaw m w sy))
+    (hp : (nativeReleaseLaw m v sx).IsProbability) (hq : (nativeReleaseLaw m w sy).IsProbability)
+    (accepted : ffiGuaranteeAllows (.mk .guarantee g) eps num den = some 1) :
+    let b : ApproxDP := ⟨Numerics.ofFloat (Float.ofBits eps), (num.toNat : Rat)/(den.toNat : Rat)⟩
+    b.Holds (nativeReleaseLaw m v sx) (nativeReleaseLaw m w sy) ∧
+    b.Holds (nativeReleaseLaw m w sy) (nativeReleaseLaw m v sx) :=
+  ffiGuaranteeAllows_sound _ eps num den g (by simp [Value.as]) _ _ h hp hq accepted
 
 end OpenDP.Dynamic

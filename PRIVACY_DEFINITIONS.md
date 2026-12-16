@@ -37,7 +37,16 @@ The existing `OpenDP.Core`, `OpenDP.Domains`, `OpenDP.Metrics` and
 and derived results for compatibility. Elementary checked combinators
 and accountant-dependent composition live in separate modules.
 
-## Native entropy boundary
+## Native constructor and entropy boundary
+
+The private native handles in [`OpenDP/Dynamic/Core.lean`](OpenDP/Dynamic/Core.lean)
+carry proof-erased certification. The witness for a transformation is a
+verified typed transformation with the same execution and map. For a
+one-shot measurement, `MeasurementRefines` connects the executable map,
+descriptors and release to a typed measurement with normalization and
+privacy proofs. Checked built-in compositions preserve certification for
+arbitrary certified operands. Foreign computations and interactive state
+machines do not have this one-shot certificate.
 
 The explicit external contract is [`Reads` and `Opens`](OpenDP/Samplers/Entropy.lean):
 opening is nonfailing and each positive read advances through one ideal stream
@@ -47,6 +56,8 @@ output. The buffered driver proves `Follows` (value and unused interval of
 that stream); [`ffiMeasureInvoke_law`](OpenDP/Dynamic/EntropyLaw.lean)
 transfers the normalized sampler law to successful return events at the
 native boundary and proves completion almost surely in the ideal model.
+`PackedMeasurement.native_privacy` then relates the actual native result
+laws to the public map; reporting and acceptance apply to those same laws.
 Compiler/runtime fidelity and native value transport are still trusted.
 The theorem is not a claim about conditioning on success under real failures.
 

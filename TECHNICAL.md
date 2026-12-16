@@ -217,9 +217,33 @@ entropy. Invalid input rejection is not a private operation on a larger
 domain. Foreign execution adds the caller's asserted contracts to the
 trusted boundary.
 
-For verified built-in leaves, the typed input membership decision, pure
-transformation evaluation and domain-preservation proof rule out application
-errors between input validation and the encoded transformation output.
+For certified native transformations, `Packed.native_stability` relates the
+actual tagged invocation and stability map to domain preservation and the
+stated metric bound. `Packed.native_check` also covers an accepted public
+output-distance bound. These apply to arbitrarily chained transformations.
+
+The private `Packed` and `PackedMeasurement` constructors carry erased
+certification claims and proofs. A transformation witness is a lowering of
+verified typed evaluation and accounting; a one-shot measurement witness
+relates the native descriptors, map, and `Release.Refines` to a normalized
+verified sampler with a privacy proof. Verified leaves enter through typed
+packing. Checked chaining and preprocessing, independent pairing, flat
+composition, Poisson subsampling, and candidate selection preserve the
+claim for certified children, including nested heterogeneous releases.
+Lean-defined deterministic postprocessing preserves it as well. No
+mathematical witness or certification flag is retained in a native handle.
+The exported noise and selection leaves in `OpenDP/Dynamic/Noise.lean` and
+moment and calendar transformations in `OpenDP.lean` all use typed packing;
+`ffiSpaceIdentity` certifies identity on built-in spaces. Higher-order FFI
+constructors use the same native combinators as their preservation proofs.
+
+Host descriptor identity does not prove typed descriptor equality, and
+foreign execution and host callback postprocessing are not certified by
+this invariant. A composite with such an operand does not acquire the
+claim. Interactive measurements and odometers are a separate boundary:
+allocating a handle is not the private result, and their guarantees concern
+protocol transcripts and accounting, not a one-shot sampler law.
+
 [`Reads` and `Opens`](OpenDP/Samplers/Entropy.lean) state the external
 entropy contract: a fresh handle starts at offset zero in an ideal stream;
 each positive read returns the next nonempty slice, no longer than requested,
@@ -242,8 +266,11 @@ transcript require fresh ideal entropy relative to the prior history.
 
 [`runRelease_law` and `ffiMeasureInvoke_law`](OpenDP/Dynamic/EntropyLaw.lean)
 identify the unconditional output law of a normalized, certified release in
-that model and prove almost-sure completion. `packMeasurement_invoke_law`
-handles built-in sampler-backed measurements directly on valid input.
+that model and prove almost-sure completion. `PackedMeasurement.native_privacy`
+connects the exact guarantee returned by `ffiMeasureMap` to the actual
+result laws for valid neighboring inputs. Those laws are normalized, so
+existing numerical reporting theorems apply to the returned guarantee;
+`native_acceptedApproxDP` connects the exported approximate-DP check directly.
 Import `OpenDP.Dynamic.EntropyLaw` to use these theorems; the product
 measure formalization is not linked into the native library.
 There is no bound on time or entropy usage, and these theorems do not model
