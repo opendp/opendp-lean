@@ -362,6 +362,15 @@ ledger at a single snapshot; the transcript theorem itself contains
 submissions and denials, not report requests. An uncapped odometer still
 reports realized accounting, not a fixed transcript guarantee.
 
+`OpenDP.Dynamic.FixedTranscript` covers the separate fixed-budget handle.
+The initialization equation follows the exported measurement invocation
+into the newly allocated slot. `FixedBudgetRuntime.view_eq` relates
+serialized submissions of certified one-shot computations to the
+fixed-slot protocol: denial preserves the current slot, admission
+consumes the current slot, and unused budget does not carry forward.
+The DP, zCDP, and fixed-order Rényi corollaries use the corresponding
+published cap. The handle intentionally keeps no realized report ledger.
+
 `OpenDP.Dynamic.ChildRefinement` proves a local nested spawn step: an
 admitted filter initialization on the same space charges the parent,
 creates a child on the stored input, and installs the child at the next

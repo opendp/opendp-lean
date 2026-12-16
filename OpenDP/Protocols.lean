@@ -75,6 +75,43 @@ theorem Protocol.view_refinement (p : Protocol X Q A) (v : Protocol Y Q A) (proj
   funext s
   exact p.run_refinement v project x y hstep analyst n s []
 
+/-- Joint refinement need hold only on an invariant containing the
+    initial support. This permits runtime guards on unreachable states
+    without imposing those guards on the abstract protocol. -/
+theorem Protocol.view_refinement_on (p : Protocol X Q A) (v : Protocol Y Q A)
+    (project : p.State → v.State) (valid : p.State → Prop) (x : X) (y : Y)
+    (hinit : Law.push (p.init x) project = v.init y)
+    (hstart : ∀ s, p.init x s ≠ 0 → valid s)
+    (hstep : ∀ s q, valid s → Law.push (p.step x s q) (fun a => (project a.1,a.2)) =
+      v.step y (project s) q)
+    (hnext : ∀ s q t a, valid s → p.step x s q (t,a) ≠ 0 → valid t)
+    (analyst : Analyst Q A) (n : Nat) : p.view x analyst n = v.view y analyst n := by
+  have run (s : p.State) (hs : valid s) (h : History Q A) :
+      p.run x analyst n s h = v.run y analyst n (project s) h := by
+    induction n generalizing s h with
+    | zero => rfl
+    | succ n ih =>
+      rw [Protocol.run,Protocol.run]
+      cases analyst h with
+      | none => rfl
+      | some q =>
+        change (p.step x s q).bind _ = (v.step y (project s) q).bind _
+        rw [← hstep s q hs,Law.push_bind]
+        funext b
+        apply tsum_congr
+        rintro ⟨t,a⟩
+        by_cases zero : p.step x s q (t,a) = 0
+        · simp only [zero,zero_mul]
+        · exact congrArg (fun l : Law (History Q A) => p.step x s q (t,a) * l b)
+            (ih t (hnext s q t a hs zero) ((q,a)::h))
+  rw [Protocol.view,Protocol.view,← hinit,Law.push_bind]
+  funext b
+  apply tsum_congr
+  intro s
+  by_cases zero : p.init x s = 0
+  · simp only [zero,zero_mul]
+  · exact congrArg (fun l : Law (History Q A) => p.init x s * l b) (run s (hstart s zero) [])
+
 /-- Unnormalized hidden-state law after a prescribed query-response
     history. Histories are newest first; no analyst probabilities enter. -/
 noncomputable def Protocol.prefixState (p : Protocol X Q A) (x : X) :

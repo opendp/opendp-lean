@@ -437,6 +437,24 @@ else:
     raise AssertionError("exhausted queryable accepted a query")
 assert isinstance(comp(-4)(cheap), int)
 
+# A certified pair is one fixed-slot request, not two analyst calls. Its
+# published combined cost takes the first slot and leaves the cheaper tail.
+paired_slots = dp.c.make_adaptive_composition(domain, metric, 1, [
+    dp.PrivacyBudget(approx_dp=(0.5, 0.0)),
+    dp.PrivacyBudget(approx_dp=(0.25, 0.0)),
+])
+pair = cheap.pair(cheap)
+paired_q = paired_slots(-4)
+left, right = paired_q(pair)
+assert isinstance(left, int) and isinstance(right, int)
+assert isinstance(paired_q(cheap), int)
+try:
+    paired_q(cheap)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("paired release did not consume exactly one allocation")
+
 # A callback runs outside the queryable lock. Its allocation is reserved
 # during execution and remains spent even if it fails.
 from threading import Event

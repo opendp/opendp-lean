@@ -563,38 +563,31 @@ theorem fixedApproxRenyi_run (reply : X → Q → Law A)
     analyst n r hr history
   exact WithMixture.imp _ _ _ _ _ h (fun _ _ hm => hm ())
 
-section
-variable [Domain D] [Metric K] [MetricSpace D K]
-
-/-- A fixed-order RDP budget for each query, without pooling allocations. -/
-noncomputable def makeRenyiAdaptiveComposition (domain : D) (metric : K)
-    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
-    (covers : Metric.Distance K → Bool)
-    (hcover : ∀ d x y, covers d = true →
-      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
-    (order : Numerics.Binary64) (alpha : Rat)
-    (ha : Model.toRat? order = some alpha) (ha1 : 1 < alpha)
-    (slots : List (Rat × Rat)) (hs : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1) :
-    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
-  let reply := fun (x : ValidInput domain) (q : CompatibleQuery domain metric A) => (q.val.eval x.val).law
-  let hreply := measurementFilter_normalized (A := A) domain metric
-  let admit := fun e (q : CompatibleQuery domain metric A) => fixedApproxRenyiAllows order e (q.val.map dIn)
-  let p := fixedSlotProtocol reply hreply admit slots
-  let total := scalarMixtureTotal slots
-  let t := { renyiCapTable #[order] ⟨#[total.1],rfl⟩ with delta := total.2 }
-  InteractiveMeasurement.atRadius domain metric hc dIn covers hcover p
-    (PrivacyGuarantee.symmetric {renyi := some t.representation})
-    (fixedApproxRenyiMap order covers slots) (fun _ => rfl) (by
-      intro x y hxy
-      have hcost (e : Rat × Rat) (q : CompatibleQuery domain metric A) (he : admit e q = true) :
+/-- The fixed-order accountant uses the mixture witnesses selected by
+    its public admission test, for typed and certified native requests. -/
+theorem fixedApproxRenyi_view (reply : X → Q → Law A)
+    (hreply : ∀ x q, (reply x q).IsProbability) (cost : Q → PrivacyGuarantee)
+    (order : Numerics.Binary64) (alpha : Rat) (ha : Model.toRat? order = some alpha) (ha1 : 1 < alpha)
+    (slots : List (Rat × Rat)) (hs : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1)
+    (x y : X) (hmap : ∀ q, (cost q).Holds (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    let p := fixedSlotProtocol reply hreply (fun b q => fixedApproxRenyiAllows order b (cost q)) slots
+    let total := scalarMixtureTotal slots
+    let t := { renyiCapTable #[order] ⟨#[total.1],rfl⟩ with delta := total.2 }
+    (PrivacyGuarantee.symmetric {renyi := some t.representation}).Holds
+      (p.view x analyst n) (p.view y analyst n) := by
+      let admit := fun b q => fixedApproxRenyiAllows order b (cost q)
+      let p := fixedSlotProtocol reply hreply admit slots
+      let total := scalarMixtureTotal slots
+      let t := { renyiCapTable #[order] ⟨#[total.1],rfl⟩ with delta := total.2 }
+      have hcost (e : Rat × Rat) (q : Q) (he : admit e q = true) :
           WithMixture e.2 (reply x q) (reply y q) (RenyiAt alpha e.1) ∧
           WithMixture e.2 (reply y q) (reply x q) (RenyiAt alpha e.1) := by
-        have hp := CompatibleQuery.map_sound domain metric dIn x y hxy q
-        let g := (q.val.map dIn).withPureZCDP
-        have hg' := (q.val.map dIn).withPureZCDP_sound _ _ hp (hreply x q) (hreply y q)
+        let g := (cost q).withPureZCDP
+        have hg' := (cost q).withPureZCDP_sound _ _ (hmap q) (hreply x q) (hreply y q)
         have hd : e.2 < 1 := of_decide_eq_true (Bool.and_eq_true_iff.mp he).1
-        obtain ⟨f,hf,hfitf⟩ := fixedApproxRenyiAllows_step order e (q.val.map dIn) he false
-        obtain ⟨r,hr,hfitr⟩ := fixedApproxRenyiAllows_step order e (q.val.map dIn) he true
+        obtain ⟨f,hf,hfitf⟩ := fixedApproxRenyiAllows_step order e (cost q) he false
+        obtain ⟨r,hr,hfitr⟩ := fixedApproxRenyiAllows_step order e (cost q) he true
         constructor
         · exact f.fits_singleton_sound order e alpha ha ha1 _ _ (hreply x q) (hreply y q)
             (g.forward.mixtureTable_sound #[order] _ _ hg'.1 (hreply x q) (hreply y q) f hf)
@@ -602,7 +595,7 @@ noncomputable def makeRenyiAdaptiveComposition (domain : D) (metric : K)
         · exact r.fits_singleton_sound order e alpha ha ha1 _ _ (hreply y q) (hreply x q)
             (g.reverse.mixtureTable_sound #[order] _ _ hg'.2 (hreply y q) (hreply x q) r hr)
             hfitr hd.le
-      have htable (u v : Law (History (CompatibleQuery domain metric A) (Option A)))
+      have htable (u v : Law (History Q (Option A)))
           (hu : u.IsProbability) (hv : v.IsProbability)
           (hm : WithMixture total.2 u v (RenyiAt alpha total.1)) :
           t.Holds u v := by
@@ -627,7 +620,6 @@ noncomputable def makeRenyiAdaptiveComposition (domain : D) (metric : K)
             simpa [RenyiAt,hi] using hgood.2.2)
         simpa [RenyiTable.Holds,RenyiTable.representation,RenyiRepresentation.Holds,
           renyiCapTable,t,WithMixture] using hcore
-      intro analyst n
       have hf := htable (p.view x analyst n) (p.view y analyst n)
         (p.view_probability x analyst n) (p.view_probability y analyst n) (by
           change WithMixture total.2 ((Law.dirac slots).bind fun s => p.run x analyst n s [])
@@ -643,7 +635,33 @@ noncomputable def makeRenyiAdaptiveComposition (domain : D) (metric : K)
           exact fixedApproxRenyi_run reply hreply admit slots alpha ha1 y x
             (fun e q h => (hcost e q h).2) analyst n slots hs [])
       simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
-        OptionalHolds,RenyiTable.Holds] using And.intro hf hr)
+        OptionalHolds,RenyiTable.Holds] using And.intro hf hr
+
+section
+variable [Domain D] [Metric K] [MetricSpace D K]
+
+/-- A fixed-order RDP budget for each query, without pooling allocations. -/
+noncomputable def makeRenyiAdaptiveComposition (domain : D) (metric : K)
+    (hc : MetricSpace.compatible domain metric) (dIn : Metric.Distance K)
+    (covers : Metric.Distance K → Bool)
+    (hcover : ∀ d x y, covers d = true →
+      MetricSpace.close domain metric x y d → MetricSpace.close domain metric x y dIn)
+    (order : Numerics.Binary64) (alpha : Rat)
+    (ha : Model.toRat? order = some alpha) (ha1 : 1 < alpha)
+    (slots : List (Rat × Rat)) (hs : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1) :
+    InteractiveMeasurement D K (CompatibleQuery domain metric A) (Option A) :=
+  let reply := fun (x : ValidInput domain) (q : CompatibleQuery domain metric A) => (q.val.eval x.val).law
+  let hreply := measurementFilter_normalized (A := A) domain metric
+  let admit := fun e (q : CompatibleQuery domain metric A) => fixedApproxRenyiAllows order e (q.val.map dIn)
+  let p := fixedSlotProtocol reply hreply admit slots
+  let total := scalarMixtureTotal slots
+  let t := { renyiCapTable #[order] ⟨#[total.1],rfl⟩ with delta := total.2 }
+  InteractiveMeasurement.atRadius domain metric hc dIn covers hcover p
+    (PrivacyGuarantee.symmetric {renyi := some t.representation})
+    (fixedApproxRenyiMap order covers slots) (fun _ => rfl) (by
+      intro x y hxy analyst n
+      exact fixedApproxRenyi_view reply hreply (fun q => q.val.map dIn) order alpha ha ha1 slots hs
+        x y (CompatibleQuery.map_sound domain metric dIn x y hxy) analyst n)
 
 
 end

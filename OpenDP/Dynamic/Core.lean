@@ -1785,6 +1785,21 @@ theorem packBudgetComposition_eval_allocated (s : PackedSpace)
   cases Std.Mutex.new (BudgetSlot.initial initial) w
   rfl
 
+/-- Fixed-budget initialization opens the common release source and
+    returns the handle bound to the new slot without consuming bytes. -/
+theorem packBudgetComposition_runRelease (s : PackedSpace)
+    (dIn : Metric.Distance s.kind.M) (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
+    (x : Domain.Carrier s.kind.D) (valid : Domain.member s.domain x)
+    (w v : Void IO.RealWorld) (h : IO.FS.Handle) (opened : Entropy.openSource w = .ok h v) :
+    ∃ hk : (packBudgetComposition s dIn initial charge privacy).input = s.kind,
+      runRelease ((show s.kind.Meas Value from hk ▸ (packBudgetComposition s dIn initial charge privacy).value).eval x) w =
+        (match Std.Mutex.new (BudgetSlot.initial initial) v with
+        | .mk state u => .ok (.queryable (bindBudgetState s dIn charge x valid state)) u) := by
+  obtain ⟨hk,he⟩ := packBudgetComposition_eval_allocated s dIn initial charge privacy x valid h (Compact.cursor []) v
+  refine ⟨hk,?_⟩
+  rw [runRelease_open _ _ _ _ opened,he]
+
 /-- Successful composition construction preserves the exact checked input,
     all descriptors, and the unused entropy cursor. -/
 theorem packBudgetComposition_eval_stores (s : PackedSpace)
@@ -1894,6 +1909,56 @@ private theorem PackedQueryable.submit_apply (q : PackedQueryable) (p : PackedMe
         cases he : runRelease ((hk ▸ p.value : q.input.kind.Meas Value).eval q.data) s with
         | error e t => cases f t; simp [he,baseIOLift_apply]
         | ok a t => cases f t; simp [he,baseIOLift_apply,eioPure_apply]
+
+/-- The fixed-budget closure checks the public map and uses the shared
+    reservation driver, but stores no report ledger. -/
+private theorem bindBudgetState_reserve_apply (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (charge : R → PrivacyGuarantee → Option R)
+    (x : Domain.Carrier s.kind.D) (hx : Domain.member s.domain x)
+    (state : Std.Mutex (BudgetSlot R)) (m : Metric.Distance s.kind.M → Except Error PrivacyGuarantee)
+    (w : Void IO.RealWorld) :
+    (bindBudgetState s d charge x hx state).reserve m w = match m d with
+      | .error e => .error e w
+      | .ok g => match reserveBudgetQuery state charge g w with
+        | .mk finish u => .ok finish u := by
+  unfold bindBudgetState
+  cases hd : m d <;> simp only [hd,eioBind_apply,EIO.ofExcept,eioPure_apply,eioThrow_apply,liftM,baseIOLift_apply]
+
+/-- The actual checked fixed-budget submission. The release appears only
+    after a successful reservation, with a finalizer in both branches. -/
+theorem bindBudgetState_submit_apply (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (charge : R → PrivacyGuarantee → Option R)
+    (x : Domain.Carrier s.kind.D) (hx : Domain.member s.domain x)
+    (state : Std.Mutex (BudgetSlot R)) (p : PackedMeasurement)
+    (hk : p.input = s.kind) (w : Void IO.RealWorld) :
+    let m : s.kind.Meas Value := hk ▸ p.value
+    (bindBudgetState s d charge x hx state).submit p w =
+      match s.kind.checkDescriptors m.inputDomain s.domain m.inputMetric s.metric with
+      | .error e => .error e w
+      | .ok () => match m.map d with
+        | .error e => .error e w
+        | .ok g => match reserveBudgetQuery state charge g w with
+          | .mk none u => .error .failedFunction u
+          | .mk (some finish) u => match runRelease (m.eval x) u with
+            | .ok a t => match finish t with | .mk _ v => .ok a v
+            | .error e t => match finish t with | .mk _ v => .error e v := by
+  rw [PackedQueryable.submit_apply (bindBudgetState s d charge x hx state) p hk w]
+  dsimp only
+  erw [bindBudgetState_reserve_apply s d charge x hx state (hk ▸ p.value : s.kind.Meas Value).map w]
+  simp only [bindBudgetState]
+  let m : s.kind.Meas Value := hk ▸ p.value
+  cases s.kind.checkDescriptors m.inputDomain s.domain m.inputMetric s.metric with
+  | error e => rfl
+  | ok a =>
+    cases a
+    cases m.map d with
+    | error e => rfl
+    | ok g =>
+      cases eq : reserveBudgetQuery state charge g w with
+      | mk token u =>
+        cases token with
+        | none => simp [eq]
+        | some finish => simp [eq]; rfl
 
 /-- A successful submission identifies the measurement's input key. -/
 theorem PackedQueryable.submit_key (q : PackedQueryable) (p : PackedMeasurement)
@@ -2730,6 +2795,25 @@ theorem ffiMeasureInvoke_ok (p : PackedMeasurement) (v : Value) (x : Domain.Carr
   · intro he
     unfold EIO.adapt
     simp only [he]
+
+/-- Starting the exported fixed-budget invocation on valid encoded data
+    yields the same bound handle and new cell as the initializer. -/
+theorem ffiMeasureInvoke_budgetComposition (s : PackedSpace)
+    (d : Metric.Distance s.kind.M) (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
+    (x : Domain.Carrier s.kind.D) (valid : Domain.member s.domain x)
+    (w v u : Void IO.RealWorld) (h : IO.FS.Handle) (opened : Entropy.openSource w = .ok h v)
+    (cell : Std.Mutex (BudgetSlot R)) (allocated : Std.Mutex.new (BudgetSlot.initial initial) v = .mk cell u) :
+    ffiMeasureInvoke (packBudgetComposition s d initial charge privacy)
+      (.mk s.kind.code (cast s.kind.carrier_eq x)) w =
+        .ok (.queryable (bindBudgetState s d charge x valid cell)) u := by
+  let p := packBudgetComposition s d initial charge privacy
+  have he := PackedSpace.readMember_encoded s x valid
+  change p.inputSpace.readMember (.mk s.kind.code (cast s.kind.carrier_eq x)) = .ok x at he
+  apply (ffiMeasureInvoke_ok p _ x he w u _).mpr
+  obtain ⟨hk,hr⟩ := packBudgetComposition_runRelease s d initial charge privacy x valid w v h opened
+  rw [allocated] at hr
+  exact hr
 
 /-- Successful measurement invocation at the exported boundary preserves
     the actual checked input and executed release. -/

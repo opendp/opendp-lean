@@ -193,6 +193,33 @@ private theorem submissionStepLaw_ok {state : Std.Mutex S} (rt : SerialMutex sta
       rw [measure_congr hn]
       simp [Law.push,Ne.symm hs]
 
+/-- Lift a completed native call around a certified release to the joint
+    output and state law. The wrapper equation is deterministic; the sole
+    distributional input is the shared entropy law of the release. -/
+theorem submissionStepLaw_released {state : Std.Mutex S} (rt : SerialMutex state)
+    (q : PackedQueryable) (p : PackedMeasurement) (before : Entropy.Stream → Void IO.RealWorld)
+    (next : S) (action : Release Value) (sampler : Compact.Sampler Value)
+    (normalized : sampler.Normalized) (release : Release.Refines action sampler)
+    (s : Entropy.Session)
+    (opens : ∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω))
+    (call : ∀ᵐ ω ∂Entropy.iid, ∃ u,
+      q.submit p (before ω) = submissionResult (runRelease action (s.before ω)) u ∧ rt.atState next u) :
+    (∀ᵐ ω ∂Entropy.iid, ∃ a u, q.submit p (before ω) = .ok a u ∧ rt.atState next u) ∧
+      submissionStepLaw rt (q.submit p) before = Law.push sampler.law (fun a => (next,some a)) := by
+  obtain ⟨terminates,law⟩ := runRelease_law release normalized s opens
+  have completed : ∀ᵐ ω ∂Entropy.iid, ∃ a u, q.submit p (before ω) = .ok a u ∧ rt.atState next u := by
+    filter_upwards [call,terminates] with ω ⟨u,he,hu⟩ ⟨a,t,hr⟩
+    rw [hr] at he
+    exact ⟨a,u,he,hu⟩
+  have outputs : submissionLaw q p before = sampler.law := by
+    funext a
+    have heq : {ω | ∃ u, q.submit p (before ω) = .ok a u} =ᵐ[Entropy.iid]
+        {ω | ∃ v, runRelease action (s.before ω) = .ok a v} := by
+      filter_upwards [call,terminates] with ω ⟨u,he,_⟩ ⟨b,t,hr⟩
+      simp [he,hr,submissionResult]
+    exact (measure_congr heq).trans (law a)
+  exact ⟨completed,by rw [submissionStepLaw_ok rt q p before _ completed,outputs]⟩
+
 /-- A serialized, admitted one-shot submit has exactly the certified
     release law. Its final state contains the actual charged map and is
     idle again. This theorem does not assert privacy for execution errors
@@ -228,31 +255,14 @@ theorem PackedOdometer.serial_submit_law (o : PackedOdometer)
         (fun a => (⟨slot.generation+1,false,(next,m.map::slot.budget.2)⟩,some a)) := by
   let m : o.input.kind.Meas Value := hk ▸ p.value
   let q := o.bindState x hx prepare charge state
-  obtain ⟨terminates,law⟩ := runRelease_law release normalized s (source.mono fun _ h => h.2)
-  have call : ∀ᵐ ω ∂Entropy.iid, ∃ u,
-      q.submit p (before ω) = submissionResult (runRelease (m.eval x) (s.before ω)) u ∧
-      rt.atState ⟨slot.generation+1,false,(next,m.map::slot.budget.2)⟩ u := by
-    filter_upwards [entry,source,frame] with ω atEntry fresh atReturn
-    obtain ⟨v,reserve,_,finish⟩ := o.serial_admit x hx prepare charge state rt p hk compatible
-      slot idle c next prepared admitted (before ω) atEntry
-    have hv : s.before ω = v := fresh.1.trans (congrArg resultWorld reserve)
-    rw [hv] at atReturn ⊢
-    exact finish atReturn
-  have completed : ∀ᵐ ω ∂Entropy.iid, ∃ a u, q.submit p (before ω) = .ok a u ∧
-      rt.atState ⟨slot.generation+1,false,(next,m.map::slot.budget.2)⟩ u := by
-    filter_upwards [call,terminates] with ω ⟨u,he,hu⟩ ⟨a,t,hr⟩
-    change runRelease (m.eval x) (s.before ω) = .ok a t at hr
-    rw [hr] at he
-    exact ⟨a,u,he,hu⟩
-  have outputs : submissionLaw q p before = sampler.law := by
-    funext a
-    have heq : {ω | ∃ u, q.submit p (before ω) = .ok a u} =ᵐ[Entropy.iid]
-        {ω | ∃ v, runRelease (m.eval x) (s.before ω) = .ok a v} := by
-      filter_upwards [call,terminates] with ω ⟨u,he,_⟩ ⟨b,t,hr⟩
-      change runRelease (m.eval x) (s.before ω) = .ok b t at hr
-      simp [he,hr,submissionResult]
-    exact (measure_congr heq).trans (law a)
-  refine ⟨completed,?_⟩
-  rw [submissionStepLaw_ok rt q p before _ completed,outputs]
+  refine submissionStepLaw_released rt q p before _ (m.eval x) sampler normalized release s
+    (source.mono fun _ h => h.2) ?_
+  show ∀ᵐ ω ∂Entropy.iid, ∃ u, _
+  filter_upwards [entry,source,frame] with ω atEntry fresh atReturn
+  obtain ⟨v,reserve,_,finish⟩ := o.serial_admit x hx prepare charge state rt p hk compatible
+    slot idle c next prepared admitted (before ω) atEntry
+  have hv : s.before ω = v := fresh.1.trans (congrArg resultWorld reserve)
+  rw [hv] at atReturn ⊢
+  exact finish atReturn
 
 end OpenDP.Dynamic
