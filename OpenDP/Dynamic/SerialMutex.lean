@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Dynamic.Core
+public import OpenDP.Dynamic.StateDefinitions
 
 @[expose] public section
 
@@ -8,41 +9,11 @@ namespace OpenDP.Dynamic
 
 set_option warningAsError true
 
-/-- External semantics of one owned accounting cell, at the boundaries of
-    primitive operations. The caller supplies a relation to the runtime heap.
-    For a serialized call there is no intervening writer to this cell between
-    snapshot and commit. This contract contains no admission or release law. -/
-structure SerialMutex (state : Std.Mutex S) where
-  atState : S → Void IO.RealWorld → Prop
-  snapshot : ∀ {A : Type} (f : S → A) s w, atState s w →
-    ∃ u, mutexSnapshot state f w = .mk (f s) u ∧ atState s u
-  transition : ∀ {A : Type} (f : S → S × A) s w, atState s w →
-    ∃ u, mutexTransition state f w = .mk (f s).2 u ∧ atState (f s).1 u
-
 theorem SerialMutex.unique {state : Std.Mutex S} (rt : SerialMutex state)
     {s t : S} {w : Void IO.RealWorld} (hs : rt.atState s w) (ht : rt.atState t w) : s = t := by
   obtain ⟨u,hu,_⟩ := rt.snapshot id s w hs
   obtain ⟨v,hv,_⟩ := rt.snapshot id t w ht
   exact congrArg ST.Out.val (hu.symm.trans hv)
-
-/-- External frame law for two live allocations: an atomic transition
-    of `other` does not change the tracked cell. This is a condition
-    on the logical schedule as well as on disjoint heap ownership;
-    it does not follow just from different public names. -/
-def SerialMutex.frames {state : Std.Mutex S} (rt : SerialMutex state) (other : Std.Mutex T) : Prop :=
-  ∀ {A : Type} (f : T → T × A) {s w u a}, rt.atState s w →
-    mutexTransition other f w = .mk a u → rt.atState s u
-
-/-- A read-only snapshot preserves an ambient heap observation, e.g.
-    a simultaneous observation of the other live cells. -/
-def snapshotFrame (cell : Std.Mutex S) (ambient : Void IO.RealWorld → Prop) : Prop :=
-  ∀ {A : Type} (f : S → A) {w u a}, ambient w → mutexSnapshot cell f w = .mk a u → ambient u
-
-/-- An atomic transition on one cell preserves an ambient observation of
-    untouched cells. Aliases of the transitioned cell cannot be treated
-    as untouched allocations. -/
-def transitionFrame (cell : Std.Mutex S) (ambient : Void IO.RealWorld → Prop) : Prop :=
-  ∀ {A : Type} (f : S → S × A) {w u a}, ambient w → mutexTransition cell f w = .mk a u → ambient u
 
 /-- Thread an ambient observation through the actual primitive equations.
     This lets the same admission and finalization proofs account for all

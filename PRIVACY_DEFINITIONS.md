@@ -39,8 +39,10 @@ and accountant-dependent composition live in separate modules.
 
 ## Native constructor and entropy boundary
 
-The private native handles in [`OpenDP/Dynamic/Core.lean`](OpenDP/Dynamic/Core.lean)
-carry proof-erased certification. The witness for a transformation is a
+The private native handle definitions in
+[`OpenDP/Dynamic/Definitions.lean`](OpenDP/Dynamic/Definitions.lean) carry
+proof-erased certification; their constructors and proofs remain in
+[`OpenDP/Dynamic/Core.lean`](OpenDP/Dynamic/Core.lean). The witness for a transformation is a
 verified typed transformation with the same execution and map. For a
 one-shot measurement, `MeasurementRefines` connects the executable map,
 descriptors and release to a typed measurement with normalization and
@@ -48,9 +50,12 @@ privacy proofs. Checked built-in compositions preserve certification for
 arbitrary certified operands. Foreign computations and interactive state
 machines do not have this one-shot certificate.
 
-The explicit external contract is [`Reads` and `Opens`](OpenDP/Samplers/Entropy.lean):
+The complementary [execution review surface](EXECUTION_DEFINITIONS.md) isolates
+these correspondence specifications and distinguishes proved obligations from
+external assumptions. The explicit external contract is
+[`Reads` and `Opens`](OpenDP/Samplers/Entropy.lean):
 opening is nonfailing and each positive read advances through one ideal stream
-by the bytes it actually returns. [`iid`](OpenDP/Samplers/EntropyLaw.lean)
+by the bytes it actually returns. [`iid`](OpenDP/Samplers/EntropyLawDefinitions.lean)
 is the product law of uniform bytes, not a claim about real OS generator
 output. The buffered driver proves `Follows` (value and unused interval of
 that stream); [`ffiMeasureInvoke_law`](OpenDP/Dynamic/EntropyLaw.lean)
@@ -68,7 +73,7 @@ definitions. In particular, review these connections to the actual runtime:
 
 | Runtime responsibility | Implementation |
 | --- | --- |
-| Space and optional reporting radius; shared queryable identity and private state | [`PackedOdometer`, `PackedQueryable`](OpenDP/Dynamic/Core.lean) |
+| Space and optional reporting radius; shared queryable identity and private state | [`PackedOdometer`, `PackedQueryable`](OpenDP/Dynamic/Definitions.lean) |
 | Atomic admission, charging before release, finalization even on release failure | [`recordBudgetCharge`](OpenDP/Accounting/Budget.lean), [`commitBudgetSlot`, `finishBudgetSlot`, `reserveBudgetQueryWith`, `runReservedQuery`](OpenDP/Queryable.lean) |
 | Checked child routing and capture of the allocated state | [`PackedOdometer.spawn_allocated`, `PackedQueryable.submit_odometerFilter`](OpenDP/Dynamic/Core.lean) |
 | Realized report from the public ledger, including missing or failed maps | [`PackedOdometer.report`](OpenDP/Dynamic/Core.lean), [`reportBudgetLedger`](OpenDP/Accounting/Budget.lean) |
@@ -76,7 +81,7 @@ definitions. In particular, review these connections to the actual runtime:
 | Native commit and live snapshot correspondence with replay | [`PackedOdometer.reserve_replay`, `PackedOdometer.report_replay`](OpenDP/Dynamic/QueryableRefinement.lean) |
 | Mathematical ledger erasure and report reconstruction | [`concurrentProtocol_withLedger`, `concurrentReplay_reportLedger`](OpenDP/ConcurrentOdometer.lean) |
 | Logical interleaving of refined kernels; allocation and named routing | [`concurrentProtocol_refinement`](OpenDP/Concurrent.lean), [`serial_start_filter`, `resolve_boundFilter`](OpenDP/Dynamic/ChildRefinement.lean) |
-| Actual call kernel, conditional fresh entropy, serial one-shot transcript law | [`SerialMutex`](OpenDP/Dynamic/SerialMutex.lean), [`serial_submit_law`](OpenDP/Dynamic/InteractiveRefinement.lean), [`SerialOdometerRuntime.view_eq`](OpenDP/Dynamic/SerialTranscript.lean), [`FixedBudgetRuntime.view_eq`](OpenDP/Dynamic/FixedTranscript.lean) |
+| Actual call kernel, conditional fresh entropy, serial one-shot transcript law | [`SerialMutex`](OpenDP/Dynamic/StateDefinitions.lean), [`serial_submit_law`](OpenDP/Dynamic/InteractiveRefinement.lean), [`SerialOdometerRuntime.view_eq`](OpenDP/Dynamic/SerialTranscript.lean), [`FixedBudgetRuntime.view_eq`](OpenDP/Dynamic/FixedTranscript.lean) |
 
 The native replay theorems take the mutex linearization and the routing of
 admitted operations as hypotheses. They account for an admitted release

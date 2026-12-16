@@ -1,24 +1,13 @@
 module
 
 public import OpenDP.Dynamic.RecursiveRegistry
+public import OpenDP.Dynamic.OwnershipDefinitions
 
 @[expose] public section
 
 namespace OpenDP.Dynamic
 
 set_option warningAsError true
-
-/-- An ownership operation on an existing client token. Neither operation
-    calls the queryable or changes its slot. -/
-inductive ReferenceAction where
-  | retain
-  | release
-  deriving DecidableEq
-
-def ReferenceAction.remaining (action : ReferenceAction) (aliases : Nat) : Nat :=
-  match action with
-  | .retain => aliases + 2
-  | .release => aliases
 
 /-- The actual modeled ABI event, including its entry and return world.
     `aliases` excludes the token on which the operation is performed. -/

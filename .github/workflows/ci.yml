@@ -132,7 +132,7 @@ jobs:
 
       - name: Check proofs, mechanism tests, and numerical axioms
         run: |
-          lake build OpenDP +OpenDP.Measurements.Continuous +OpenDP.Numerics.ReleaseRounding \
+          lake build OpenDP +OpenDP.ExecutionDefinitions +OpenDP.Measurements.Continuous +OpenDP.Numerics.ReleaseRounding \
             +OpenDP.Samplers.Bulk +OpenDP.Dynamic.FixedTranscript \
             +OpenDP.Dynamic.FilterRosterCaps +OpenDP.Dynamic.TwoLevelRegistry \
             +OpenDP.Dynamic.FilterLeafReports +OpenDP.Dynamic.ReportTranscript +OpenDP.Dynamic.ReportTurns \
@@ -141,7 +141,7 @@ jobs:
           printf '%s\n' tests/mechanisms.lean tests/lazy_uniform.lean tests/bulk.lean \
             tests/continuous_rounding.lean tests/moment_pair_compiler.lean tests/retirement.lean \
             tests/report_transcript.lean tests/registry_availability.lean tests/ownership_transcript.lean \
-            tests/admission_replay.lean experiments/NumericsAxioms.lean |
+            tests/admission_replay.lean tests/execution_boundary.lean experiments/NumericsAxioms.lean |
             xargs -n 1 -P 2 lake env lean
 
       - name: Compile native dependency closure

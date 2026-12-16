@@ -707,6 +707,12 @@ compiled execution and callback behavior remain outside the Lean proofs.
 
 ## Trusted execution boundary
 
+[EXECUTION_DEFINITIONS.md](EXECUTION_DEFINITIONS.md) indexes the small execution
+specifications, checked correspondence results and external runtime contracts.
+It complements the mathematical review in
+[PRIVACY_DEFINITIONS.md](PRIVACY_DEFINITIONS.md); the coverage details below
+are not a list of additional trusted mechanisms.
+
 Mathematical privacy theorems apply to the stated domain, metric, and ideal
 release law. Native execution additionally trusts the Lean kernel and
 foundations, compiler, runtime, C shim, foreign-language adapters, and OS

@@ -12,19 +12,6 @@ local instance childRefinementDomain (k : SpaceKey) : Domain k.D := k.domainInst
 local instance childRefinementMetric (k : SpaceKey) : Metric k.M := k.metricInst
 local instance childRefinementSpace (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
 
-/-- The proof-side allocation contract for one child. The name is not a
-    pointer observation in the protocol: it is the live handle identity
-    supplied by the native representation. The contract does not specify
-    the child constructor, its public map, or its logical admission. -/
-structure ChildAllocation (S H : Type) [DecidableEq H]
-    (before : List (Option H)) (initial : S) where
-  name : Std.Mutex S → H
-  mutex : (cell : Std.Mutex S) → SerialMutex cell
-  initialized : ∀ (w u : Void IO.RealWorld) cell,
-    Std.Mutex.new initial w = .mk cell u → (mutex cell).atState initial u
-  fresh : ∀ (w u : Void IO.RealWorld) cell,
-    Std.Mutex.new initial w = .mk cell u → ∀ k : Nat, before[k]? ≠ some (some (name cell))
-
 /-- Advance both cells through an actual authorized initialization.
     `initRelease` is the constructor's deterministic IO equation, not an
     assumed transition probability. The new cell is initialized in the

@@ -8,19 +8,6 @@ namespace OpenDP.Dynamic
 
 set_option warningAsError true
 
-/-- External contract for the C ABI's `odp_value_retain` and
-    `odp_value_free` at serial call boundaries. `references` counts
-    client-owned live tokens, not Lean's physical reference count. Zero
-    client tokens neither implies reclamation nor permits a stale call.
-    The C generator calls `lean_inc`/`lean_dec`; this relation does not
-    claim to verify their compiled implementation or scheduler. -/
-structure NativeReferences (H : Type) where
-  references : H → Nat → Void IO.RealWorld → Prop
-  retain : H → Void IO.RealWorld → Void IO.RealWorld → Prop
-  release : H → Void IO.RealWorld → Void IO.RealWorld → Prop
-  retained : ∀ name n w u, references name (n+1) w → retain name w u → references name (n+2) u
-  released : ∀ name n w u, references name (n+1) w → release name w u → references name n u
-
 /-- Frame live bindings by their logical index. Declaring a slot vacant
     imposes no return-world condition on its old cell. -/
 def LiveRegistry.bindingFrame {I H : Type} {Slot : I → Type} (cs : LiveRegistry H Slot)

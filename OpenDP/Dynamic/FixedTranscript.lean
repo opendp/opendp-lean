@@ -15,26 +15,6 @@ local instance fixedTranscriptDomain (k : SpaceKey) : Domain k.D := k.domainInst
 local instance fixedTranscriptMetric (k : SpaceKey) : Metric k.M := k.metricInst
 local instance fixedTranscriptSpace (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
 
-/-- Call-boundary contract for the actual fixed-budget allocation. `o`
-    supplies the common input space and request catalogue; its reporting
-    radius and odometer implementation are not used. `before` and
-    `entropy` describe a fresh experiment conditional on the history
-    and hidden state, not a source reused across calls. -/
-structure FixedBudgetRuntime (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
-    (charge : R → PrivacyGuarantee → Option R) where
-  cell : ValidInput o.input.domain → Std.Mutex (BudgetSlot R)
-  mutex : ∀ x, SerialMutex (cell x)
-  before : ValidInput o.input.domain → Nat × R → SerialRequest o (· d) → Entropy.Stream → Void IO.RealWorld
-  entropy : ValidInput o.input.domain → Nat × R → SerialRequest o (· d) → Entropy.Session
-  entry : ∀ x s q, ∀ᵐ ω ∂Entropy.iid, (mutex x).atState ⟨s.1,false,s.2⟩ (before x s q ω)
-  source : ∀ x s (q : SerialRequest o (· d)) next, charge s.2 q.cost = some next → ∀ᵐ ω ∂Entropy.iid,
-    let e := entropy x s q
-    e.before ω = (reserveBudgetQuery (cell x) charge q.cost (before x s q ω)).state ∧
-      Entropy.Opens ω (e.before ω) (e.handle ω) (e.after ω) (e.atOffset ω)
-  frame : ∀ x s (q : SerialRequest o (· d)) next, charge s.2 q.cost = some next → ∀ᵐ ω ∂Entropy.iid,
-    let m : o.input.kind.Meas Value := q.key ▸ q.packed.value
-    (mutex x).atState ⟨s.1+1,true,next⟩ (resultWorld (runRelease (m.eval x.val) ((entropy x s q).before ω)))
-
 /-- The handle is the closure produced by the checked fixed composition
     initializer, over the input and allocation in the runtime contract. -/
 @[no_expose] def FixedBudgetRuntime.handle {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}

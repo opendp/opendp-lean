@@ -10,12 +10,6 @@ namespace OpenDP.Dynamic
 
 set_option warningAsError true
 
-/-- Observe all live cells in the same world. The index can include the
-    root as well as nested handles, and the slots need not have the same
-    type. The immutable routing metadata is kept outside these slots. -/
-def liveRegistryAt {Slot : I → Type} (observe : ∀ i, Slot i → Void IO.RealWorld → Prop)
-    (s : ∀ i, Slot i) (w : Void IO.RealWorld) : Prop := ∀ i, observe i (s i) w
-
 /-- A routed native call lifts its *joint* local kernel to the whole
     registry. The external frame is on observations of untouched cells
     in the actual return world, not on conditional response probabilities.

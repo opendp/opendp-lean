@@ -12,31 +12,6 @@ namespace OpenDP.Dynamic
 
 set_option warningAsError true
 
-abbrev OwnershipRequest := List Nat × ReferenceAction
-abbrev OwnershipQuery (Q : Type) := Q ⊕ OwnershipRequest
-abbrev OwnershipAnswer (A : Type) := A ⊕ Unit
-abbrev OwnershipHistory (Q A : Type) := History (OwnershipQuery Q) (OwnershipAnswer A)
-
-/-- Only stateful requests are rewritten. For example a client policy
-    may direct an unavailable target to the enclosing out-of-range
-    denial. Ownership requests are logged unchanged. -/
-def ownershipPolicy (route : OwnershipHistory Q A → Q → Q) (h : OwnershipHistory Q A) :
-    OwnershipQuery Q → OwnershipQuery Q
-  | .inl q => .inl (route h q)
-  | .inr act => .inr act
-
-/-- An acknowledgement records the end of an ownership turn. The
-    analyst can replay its public counts to distinguish an operation
-    from a no-op refusal; no physical reference count is returned. -/
-noncomputable def ownershipClient (p : Protocol X Q A) (route : OwnershipHistory Q A → Q → Q) :
-    Protocol X (OwnershipQuery Q) (OwnershipAnswer A) :=
-  (p.withPublicTurns (fun _ _ => ())).rewriteQueries (ownershipPolicy route)
-
-/-- Actual stateful requests, including client-side denials, in the
-    order used by the underlying verified dispatcher. -/
-def ownershipCalls (route : OwnershipHistory Q A → Q → Q) (h : OwnershipHistory Q A) : History Q A :=
-  publicTurnCalls (canonicalClientQueries (ownershipPolicy route) h)
-
 /-- Select a checked operation on a live token or refuse a vacant or
     missing path without calling the FFI. A separate observation frames
     the pinned original root. -/
@@ -61,12 +36,6 @@ theorem project_eq (turn : OwnershipBoundary owner refs root s request) : node.p
   cases turn with
   | clientDenied => rfl
   | physical plan => exact (owner.step plan).projects _
-
-/-- Public token replay, without exposing either ABI name or return
-    world in the view. An invalid ownership request is a client no-op. -/
-def replayReference (action : ReferenceAction) : Option Nat → Option Nat
-  | some (n+1) => some (action.remaining n)
-  | count => count
 
 theorem replay (turn : OwnershipBoundary owner refs root s request) (path : List Nat) :
     (owner.handles turn.next.2 path).map Prod.snd =
@@ -130,20 +99,6 @@ structure RecursiveOwnershipRuntime {node : RecursiveNode X Q A H} (owner : Recu
   ownership : ∀ x h s request, ready x h s → OwnershipBoundary owner refs (root x) s request
   afterOwnership : ∀ x h s request (entry : ready x h s),
     ready x ((.inr request,.inr ())::h) (ownership x h s request entry).next
-
-abbrev ClientCounts := List Nat → Option Nat
-
-/-- Replay a caller's public roster. The admission decoder uses only
-    public replies on stateful turns. Ownership turns use the same
-    count update as the modeled ABI boundary. -/
-def ownershipReplay (initial : ClientCounts)
-    (admission : OwnershipHistory Q A → ClientCounts → Q → A → ClientCounts) : OwnershipHistory Q A → ClientCounts
-  | [] => initial
-  | (.inl q,.inl a)::h => admission h (ownershipReplay initial admission h) q a
-  | (.inr (path,action),.inr ())::h => fun target =>
-    let counts := ownershipReplay initial admission h
-    if target = path then OwnershipBoundary.replayReference action (counts target) else counts target
-  | _::h => ownershipReplay initial admission h
 
 namespace RecursiveOwnershipRuntime
 

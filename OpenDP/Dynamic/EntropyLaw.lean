@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Dynamic.Core
+public import OpenDP.Dynamic.ObservationDefinitions
 public import OpenDP.Dynamic.Reporting
 public import OpenDP.Samplers.EntropyLaw
 
@@ -72,10 +72,6 @@ theorem packMeasurement_invoke_law (k : SpaceKey) (out : Code)
   rw [he]
   exact runRelease_law ((samplerRelease_refines (m.eval x)).map (Value.mk out))
     (Compact.Sampler.map_normalized _ _ hn) s source
-
-/-- Mass of each actual tagged result, with no conditioning on success. -/
-noncomputable def nativeReleaseLaw (m : PackedMeasurement) (v : Value) (s : Entropy.Session) : Law Value :=
-  fun a => Entropy.iid {ω | ∃ u, ffiMeasureInvoke m v (s.before ω) = .ok a u}
 
 /-- The guarantee returned by the exported map holds for the actual
     invocation distributions on valid neighboring inputs. Each invocation

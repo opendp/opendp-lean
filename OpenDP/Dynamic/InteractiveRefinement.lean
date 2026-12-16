@@ -3,6 +3,7 @@ module
 public import OpenDP.Dynamic.QueryableRefinement
 public import OpenDP.Dynamic.SerialMutex
 public import OpenDP.Dynamic.EntropyLaw
+public import OpenDP.Dynamic.ObservationDefinitions
 
 @[expose] public section
 
@@ -15,18 +16,6 @@ set_option warningAsError true
 local instance interactiveRefinementDomain (k : SpaceKey) : Domain k.D := k.domainInst
 local instance interactiveRefinementMetric (k : SpaceKey) : Metric k.M := k.metricInst
 local instance interactiveRefinementSpace (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
-
-def resultWorld (result : EST.Out E IO.RealWorld A) : Void IO.RealWorld :=
-  match result with
-  | .ok _ u | .error _ u => u
-
-/-- The outcome and final world of an admitted release, after its parent
-    finalizer. The finalizer changes neither the release value nor its error. -/
-def submissionResult (result : EST.Out Error IO.RealWorld Value)
-    (u : Void IO.RealWorld) : EST.Out Error IO.RealWorld Value :=
-  match result with
-  | .ok a _ => .ok a u
-  | .error e _ => .error e u
 
 /-- On an idle odometer-backed handle, admission uses the actual map and
     adds that map to the live ledger. A finalizer closes over that same cell.
@@ -120,31 +109,6 @@ theorem PackedOdometer.serial_report (o : PackedOdometer)
   obtain ⟨u,he,hslot,_⟩ := o.serial_report_frame state rt d hd slot w entry (fun _ => True)
     (by intro A f w u a h read; trivial) trivial
   exact ⟨u,he,hslot⟩
-
-/-- Law of the successful tagged values of an actual call, with no
-    renormalization. The corresponding completion theorem accounts for
-    the complementary error event. -/
-noncomputable def submissionLaw (q : PackedQueryable) (p : PackedMeasurement)
-    (before : Entropy.Stream → Void IO.RealWorld) : Law Value :=
-  fun a => Entropy.iid {ω | ∃ u, q.submit p (before ω) = .ok a u}
-
-/-- Decode only the two supported outcomes. An error matching this tag
-    is not necessarily a public denial without a separate phase proof. -/
-def submissionResponse (a : Option Value) (u : Void IO.RealWorld) : EST.Out Error IO.RealWorld Value :=
-  match a with
-  | none => .error .failedFunction u
-  | some v => .ok v u
-
-/-- Observe a real call's tagged outcome and a relation to its return
-    world. No normalization or conditioning on completion is performed. -/
-noncomputable def observedSubmissionStepLaw (atState : S → Void IO.RealWorld → Prop)
-    (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld) : Law (S × Option Value) :=
-  fun (s,a) => Entropy.iid {ω | ∃ u, atState s u ∧ call (before ω) = submissionResponse a u}
-
-/-- The joint call law when observing just the owned slot. -/
-noncomputable def submissionStepLaw {state : Std.Mutex S} (rt : SerialMutex state)
-    (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld) : Law (S × Option Value) :=
-  observedSubmissionStepLaw rt.atState call before
 
 theorem submissionStepLaw_denied {state : Std.Mutex S} (rt : SerialMutex state)
     (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld) (slot : S)

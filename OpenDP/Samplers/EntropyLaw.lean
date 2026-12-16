@@ -1,9 +1,7 @@
 module
 
 public import OpenDP.Samplers
-public import Mathlib.Probability.ProductMeasure
-public import Mathlib.Probability.Distributions.Uniform
-public import Mathlib.MeasureTheory.MeasurableSpace.Instances
+public import OpenDP.Samplers.EntropyLawDefinitions
 
 @[expose] public section
 
@@ -13,22 +11,6 @@ open scoped ENNReal
 open MeasureTheory Set
 
 namespace OpenDP.Entropy
-
-noncomputable def uniformByte : Measure Sampling.Byte := Measure.uniformOfFinset Finset.univ
-
-private instance : IsProbabilityMeasure uniformByte := by
-  constructor
-  simp [uniformByte, Measure.uniformOfFinset_apply, Sampling.Byte, ENNReal.div_self]
-
-/-- The ideal distribution on the source stream, not on sampler outputs. -/
-noncomputable def iid : Measure Stream := Measure.infinitePi fun _ : Nat => uniformByte
-
-instance : IsProbabilityMeasure iid := by
-  unfold iid
-  infer_instance
-
-/-- A finite observation of an entropy stream. -/
-def cylinder (xs : List Sampling.Byte) : Set Stream := {ω | slice ω 0 xs.length = xs}
 
 private theorem prefix_pi (xs : List Sampling.Byte) :
     cylinder xs = Set.pi (↑(Finset.range xs.length) : Set Nat) (fun i => {xs[i]?.getD 0}) := by

@@ -1,7 +1,7 @@
 module
 
-public import OpenDP.Queryable
-public import OpenDP.Dynamic.Registry
+public import OpenDP.Dynamic.Definitions
+import all OpenDP.Dynamic.Definitions
 public import OpenDP.Measurements.PoissonFloatArray
 import OpenDP.Measurements.PrivateCandidateConstructors
 import Init.Internal.Order.MonadTail
@@ -16,10 +16,6 @@ set_option warningAsError true
 namespace OpenDP.Dynamic
 
 open FloatLib.Floats.Formats.BinaryInterchange
-
-/-- A completed release commits its unused cursor. Foreign execution is
-    outside the replayable finite-tape sampler. -/
-abbrev Release := ReaderT IO.FS.Handle (StateT Compact.Cursor (EIO Error))
 
 /-- These operational equations use private imports only in their proofs.
     They describe Lean's actual monad, not a replacement IO model. -/
@@ -260,16 +256,6 @@ private theorem releaseBind_apply (r : Release A) (f : A → Release B)
   | ok z v => cases z; rfl
   | error err v => rfl
 
-/-- The dynamic execution certificate retains unconditional support inclusion
-    and proves pathwise execution on successful prefixes of a faithful source.
-    It does not assume an output distribution. -/
-structure Release.Refines (r : Release A) (p : Compact.Sampler A) : Prop where
-  support : ∀ (h : IO.FS.Handle) (c : Compact.Cursor) (w : Void IO.RealWorld)
-    (a : A) (d : Compact.Cursor) (u : Void IO.RealWorld),
-    r h c w = .ok (a,d) u →
-      ∃ more : List Sampling.Byte, p.logical (c.view ++ more) = some (a,d.view)
-  follows : Entropy.Follows r p.logical
-
 private theorem releaseFollows_bind {r : Release A} {p : Compact.Sampler A}
     {f : A → Release B} {q : A → Compact.Sampler B}
     (hr : Entropy.Follows r p.logical) (hf : ∀ a, Entropy.Follows (f a) (q a).logical) :
@@ -414,18 +400,6 @@ theorem samplerRelease_refines (p : Compact.Sampler A) :
     obtain ⟨d,u,k,he,hk,hd,hu⟩ := p.runBuffered_follows h ω offsets reads i j c w hc hw a t ht
     exact ⟨d,u,k,by simp only [samplerRelease,ioAdapt_apply,he],hk,hd,hu⟩
 
-abbrev SpaceKey.VerifiedTrans (i o : SpaceKey) :=
-  @VerifiedTransformation i.D i.M o.D o.M i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst
-
-abbrev SpaceKey.VerifiedMeas (i : SpaceKey) (a : Type) :=
-  @VerifiedMeasurement i.D i.M a i.domainInst i.metricInst i.spaceInst
-
-abbrev SpaceKey.Trans (i o : SpaceKey) :=
-  @Transformation i.D i.M o.D o.M (Except Error) i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst
-
-abbrev SpaceKey.Meas (i : SpaceKey) (a : Type) :=
-  @Measurement i.D i.M a (Except Error) Release i.domainInst i.metricInst i.spaceInst
-
 def DomainKey.accepts (k : DomainKey) (d : k.spec.D)
     (x : @Domain.Carrier k.spec.D k.spec.inst) : Bool :=
   @decide (@Domain.member k.spec.D k.spec.inst d x) (k.spec.memberDecidable d x)
@@ -447,30 +421,6 @@ local instance (k : SpaceKey) : Domain k.D := k.domainInst
 local instance (k : SpaceKey) : Metric k.M := k.metricInst
 local instance (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
 
-/-- A registered domain is independent of any compatible metric. -/
-structure PackedDomain where
-  kind : DomainKey
-  domain : kind.spec.D
-
-/-- A runtime space carries the actual descriptors and their compatibility,
-    independently of any transformation or measurement. -/
-structure PackedSpace where
-  kind : SpaceKey
-  domain : kind.D
-  metric : kind.M
-  compatible : MetricSpace.compatible domain metric
-
-/-- A queryable is data and shared state, not an erased recursive closure.
-    Neither its private input nor its budget is exposed by the native ABI. -/
-structure PackedQueryable where
-  private mk ::
-  input : PackedSpace
-  private data : Domain.Carrier input.kind.D
-  private valid : Domain.member input.domain data
-  private reserve : (Metric.Distance input.kind.M → Except Error PrivacyGuarantee) →
-    EIO Error (Option (BaseIO Unit))
-  private privacyLoss : Option (Metric.Distance input.kind.M → EIO Error RealizedPrivacyLoss) := none
-
 /-- Logical input identity; this proposition does not expose the data
     through an executable projection. -/
 @[no_expose] def PackedQueryable.Stores (q : PackedQueryable)
@@ -486,24 +436,6 @@ theorem PackedQueryable.stored_member (q : PackedQueryable)
 theorem PackedQueryable.exists_stored (q : PackedQueryable) :
     ∃ x, q.Stores x ∧ Domain.member q.input.domain x :=
   ⟨q.data,rfl,q.valid⟩
-
-/-- An odometer is not a measurement: it has no fixed transcript guarantee.
-    The optional radius restricts subsequent accounting queries. -/
-structure PackedOdometer where
-  private mk ::
-  input : PackedSpace
-  private distance : Option (Metric.Distance input.kind.M)
-
-/-- Typed data and heterogeneous releases. Input carrier codes do not
-    need to describe the shape of every composite release. -/
-inductive Value where
-  | mk (code : Code) (data : code.denote)
-  | list (values : Array Value)
-  | product (left right : Value)
-  | queryable (state : PackedQueryable)
-  | odometer (value : PackedOdometer)
-  | realizedLoss (value : RealizedPrivacyLoss)
-  | optional (value : Option Value)
 
 def Value.as (v : Value) (c : Code) : Option c.denote :=
   match v with
@@ -667,30 +599,9 @@ def PackedSpace.same (s t : PackedSpace) : Bool :=
   else false
 
 /-- Host descriptor checks compare identity, not mathematical equality. -/
-def SpaceKey.Builtin (k : SpaceKey) : Prop := k.domain ≠ .host ∧ k.metric ≠ .host
-
-def lowerTransformation (i o : SpaceKey) (t : i.VerifiedTrans o) : i.Trans o :=
-  { inputDomain := t.inputDomain, inputMetric := t.inputMetric,
-         outputDomain := t.outputDomain, outputMetric := t.outputMetric,
-         eval := fun x => .ok (t.eval x), map := fun d => .ok (t.map d),
-    inputCompatible := t.inputCompatible, outputCompatible := t.outputCompatible }
-
 private theorem lowerTransformation_rekey (i : SpaceKey) {k l : SpaceKey} (h : k = l)
     (t : i.VerifiedTrans k) : (show i.Trans l from h ▸ lowerTransformation i k t) =
       lowerTransformation i l (h ▸ t) := by cases h; rfl
-
-/-- The claim and its proof are erased. Keeping them at the private packing
-    boundary makes a new source of certification a proof obligation. -/
-structure Packed where
-  private mk ::
-  input : SpaceKey
-  output : SpaceKey
-  value : input.Trans output
-  momentViews : Option Value
-  rowMomentTerms : Option ((d : MomentFieldDomain) × Array (MomentCoordinate (MomentFieldIndex d)))
-  certified : Prop
-  sound : certified → input.Builtin ∧ output.Builtin ∧
-    ∃ t : input.VerifiedTrans output, value = lowerTransformation input output t
 
 @[no_expose] def packTransformation (i o : SpaceKey) (t : i.VerifiedTrans o)
     (momentViews : Option Value := none)
@@ -982,16 +893,6 @@ def Value.distanceLE (a b : Value) : Option Bool :=
 
 /-- A common witness relates the executable computation to the typed privacy
     map and sampler, without storing the typed computation in a handle. -/
-structure MeasurementRefines [Domain D] [Metric M] [MetricSpace D M]
-    (r : Measurement D M A (Except Error) Release) (m : VerifiedMeasurement D M A) : Prop where
-  domain : r.inputDomain = m.inputDomain
-  metric : r.inputMetric = m.inputMetric
-  map : ∀ d, r.map d = .ok (m.map d)
-  eval : ∀ x, Release.Refines (r.eval x) (m.eval x)
-
-abbrev SpaceKey.MeasurementRefines (k : SpaceKey) (r : k.Meas A) (m : k.VerifiedMeas A) :=
-  OpenDP.Dynamic.MeasurementRefines r m
-
 theorem MeasurementRefines.postprocess [Domain D] [Metric M] [MetricSpace D M]
     {r : Measurement D M A (Except Error) Release} {m : VerifiedMeasurement D M A}
     (h : MeasurementRefines r m) (f : A → B) :
@@ -1001,15 +902,6 @@ theorem MeasurementRefines.postprocess [Domain D] [Metric M] [MetricSpace D M]
 theorem MeasurementRefines.rekey {k l : SpaceKey} (h : k = l)
     {r : k.Meas A} {m : k.VerifiedMeas A} (hr : k.MeasurementRefines r m) :
     l.MeasurementRefines (h ▸ r) (h ▸ m) := by cases h; exact hr
-
-structure PackedMeasurement where
-  private mk ::
-  input : SpaceKey
-  value : input.Meas Value
-  interactive : Bool
-  certified : Prop
-  sound : certified → input.Builtin ∧ interactive = false ∧
-    ∃ m : input.VerifiedMeas Value, input.MeasurementRefines value m
 
 /-- Direct packing is reserved for external contracts and protocol execution
     (which must not be certified by a one-shot sampler witness). -/

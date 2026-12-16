@@ -71,6 +71,9 @@ installing R and its development headers.
 
 ## Documentation
 
+- [Mathematical privacy review](PRIVACY_DEFINITIONS.md) and
+  [execution correspondence review](EXECUTION_DEFINITIONS.md): specifications
+  requiring human review and the external trust boundary.
 - [Technical notes](TECHNICAL.md): mathematical framework, native interfaces,
   verification and trusted execution assumptions.
 - [Numerical experiments](NUMERICS.md): certified numerical arithmetic.
