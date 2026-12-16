@@ -2,7 +2,7 @@ module
 
 public import OpenDP.Samplers.ContinuousLaw
 public import OpenDP.Measures
-public meta import Mathlib.MeasureTheory.Integral.MeanInequalities
+public import OpenDP.Measures.RenyiChain
 
 @[expose] public section
 
@@ -15,53 +15,6 @@ open OpenDP.Numerics
 open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
-
-/-- Integrating over a rounding cell contracts its contribution to the
-    Renyi moment. Zero-mass cells contribute zero, even at negative
-    exponents. This lemma requires strictly positive finite densities,
-    as supplied by Gaussian noise. -/
-private theorem cellMoment (mu : Measure ℝ) (f g : ℝ → ℝ≥0∞)
-    (hf : Measurable f) (hg : Measurable g)
-    (hg0 : ∀ z, g z ≠ 0) (hgt : ∀ z, g z ≠ ∞)
-    (alpha : ℝ) (ha : 1 < alpha)
-    (hQ : lintegral mu g ≠ ∞) :
-    (lintegral mu f)^alpha * (lintegral mu g)^(1-alpha) ≤
-      lintegral mu (fun z => (f z)^alpha*(g z)^(1-alpha)) := by
-  let m (z : ℝ) := (f z)^alpha*(g z)^(1-alpha)
-  let P := lintegral mu f
-  let Q := lintegral mu g
-  let M := lintegral mu m
-  have hα : 0 < alpha := by linarith
-  have hβ : 0 ≤ 1-1/alpha := by
-    apply sub_nonneg.mpr
-    exact (div_le_iff₀ hα).2 (by linarith)
-  have hm : Measurable m := (hf.pow_const _).mul (hg.pow_const _)
-  have he (z : ℝ) : (m z)^(1/alpha)*(g z)^(1-1/alpha) = f z := by
-    dsimp [m]
-    rw [ENNReal.mul_rpow_of_nonneg _ _ (by positivity),← ENNReal.rpow_mul,
-      ← ENNReal.rpow_mul,mul_assoc,← ENNReal.rpow_add _ _ (hg0 z) (hgt z)]
-    have h1 : alpha*(1/alpha) = 1 := by field_simp
-    have h2 : (1-alpha)*(1/alpha)+(1-1/alpha) = 0 := by field_simp; ring
-    rw [h1,h2,ENNReal.rpow_one,ENNReal.rpow_zero,mul_one]
-  have h := ENNReal.lintegral_mul_norm_pow_le (μ := mu) hm.aemeasurable hg.aemeasurable
-    (show 0 ≤ 1/alpha by positivity) hβ (by ring : 1/alpha+(1-1/alpha) = 1)
-  simp_rw [he] at h
-  change P ≤ M^(1/alpha)*Q^(1-1/alpha) at h
-  have hp := (ENNReal.rpow_le_rpow_iff hα).2 h
-  rw [ENNReal.mul_rpow_of_nonneg _ _ hα.le,← ENNReal.rpow_mul,← ENNReal.rpow_mul,
-    show (1/alpha)*alpha = 1 by field_simp,
-    show (1-1/alpha)*alpha = alpha-1 by field_simp,
-    ENNReal.rpow_one] at hp
-  change P^alpha*Q^(1-alpha) ≤ M
-  by_cases hQ0 : Q = 0
-  · rw [hQ0,ENNReal.zero_rpow_of_pos (show 0 < alpha-1 by linarith),mul_zero] at hp
-    rw [le_antisymm hp bot_le,zero_mul]
-    exact bot_le
-  · calc
-      _ ≤ (M*Q^(alpha-1))*Q^(1-alpha) := mul_le_mul' hp le_rfl
-      _ = M := by
-        rw [mul_assoc,← ENNReal.rpow_add _ _ hQ0 hQ,
-          show alpha-1+(1-alpha) = 0 by ring,ENNReal.rpow_zero,mul_one]
 
 /-- Completing the square does not require the Gaussian normalizer. -/
 private theorem continuousMoment (z d alpha : ℝ) :

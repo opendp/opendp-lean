@@ -18,20 +18,21 @@ set_option warningAsError true
 /-- Bounded privacy loss implies zCDP with one eighth of its squared range.
     Apply Hoeffding under the first law at -1 (to bound the mean using
     normalization of the second law), then at alpha-1. -/
-theorem boundedRange_zCDP (p q : Law (Fin n))
-    (hp : p.IsProbability) (hq : q.IsProbability)
-    (hpos : ∀ i, p i ≠ 0) (loss : Fin n → ℝ)
-    (lo : ℝ) (width : Rat) (hw : 0 ≤ width)
-    (hRange : ∀ i, lo ≤ loss i ∧ loss i ≤ lo+(width : ℝ))
-    (hrel : ∀ i, (q i).toReal = (p i).toReal * Real.exp (-loss i)) :
-    ZCDP.Holds (width^2/8) p q := by
+theorem boundedRange_moment (p q : Law (Fin n))
+    (hp : p.IsProbability) (hq : q.IsProbability) (loss : Fin n → ℝ)
+    (lo width : ℝ) (hw : 0 ≤ width)
+    (hRange : ∀ i, lo ≤ loss i ∧ loss i ≤ lo+width)
+    (hrel : ∀ i, (q i).toReal = (p i).toReal * Real.exp (-loss i))
+    (alpha : ℝ) (ha : 1 < alpha) :
+    (∑' i, p i ^ alpha * q i ^ (1-alpha)) ≤
+      ENNReal.ofReal (Real.exp (width^2/8*alpha*(alpha-1))) := by
   classical
   have hpSum : (∑ i, p i) = 1 := by simpa only [Law.IsProbability, tsum_fintype] using hp
   have hqSum : (∑ i, q i) = 1 := by simpa only [Law.IsProbability, tsum_fintype] using hq
   let pmf := PMF.ofFintype p hpSum
   let m : ℝ := ∫ i, loss i ∂pmf.toMeasure
   let F (t : ℝ) : ℝ := ∑ i, (p i).toReal * Real.exp (t*loss i)
-  have hw' : 0 ≤ (width : ℝ) := by exact_mod_cast hw
+  have hw' : 0 ≤ (width : ℝ) := hw
   have hWidth : (((‖lo+(width : ℝ)-lo‖₊ / 2)^2 : NNReal) : ℝ) =
       (width : ℝ)^2/4 := by
     rw [add_sub_cancel_left]
@@ -78,14 +79,18 @@ theorem boundedRange_zCDP (p q : Law (Fin n))
     apply hh.trans
     apply Real.exp_le_exp.mpr
     nlinarith only [mul_le_mul_of_nonneg_left hmean ht]
-  refine ⟨by positivity, fun i => ⟨p.point_ne_top hp i,q.point_ne_top hq i⟩, ?_⟩
-  intro alpha ha
   have hterm (i : Fin n) :
       p i^alpha*q i^(1-alpha) =
         ENNReal.ofReal ((p i).toReal * Real.exp ((alpha-1)*loss i)) := by
     have hpf := p.point_ne_top hp i
     have hqf := q.point_ne_top hq i
-    have hpr := ENNReal.toReal_pos (hpos i) hpf
+    by_cases hp0 : p i = 0
+    · have hq0 : q i = 0 := by
+        have h := hrel i
+        rw [hp0,ENNReal.toReal_zero,zero_mul,ENNReal.toReal_eq_zero_iff] at h
+        exact h.resolve_right hqf
+      simp [hp0,hq0,ENNReal.zero_rpow_of_pos (by linarith : 0 < alpha)]
+    have hpr := ENNReal.toReal_pos hp0 hpf
     have hqr : 0 < (q i).toReal := by rw [hrel i]; positivity
     calc
       _ = ENNReal.ofReal ((p i).toReal^alpha * (q i).toReal^(1-alpha)) := by
@@ -107,6 +112,18 @@ theorem boundedRange_zCDP (p q : Law (Fin n))
   calc
     _ ≤ Real.exp ((width : ℝ)^2*(alpha-1)*(alpha-1+1)/8) :=
       hFbound _ (by linarith)
-    _ = _ := by congr 1; push_cast; ring
+    _ = _ := by congr 1; ring
+
+theorem boundedRange_zCDP (p q : Law (Fin n))
+    (hp : p.IsProbability) (hq : q.IsProbability) (loss : Fin n → ℝ)
+    (lo : ℝ) (width : Rat) (hw : 0 ≤ width)
+    (hRange : ∀ i, lo ≤ loss i ∧ loss i ≤ lo+(width : ℝ))
+    (hrel : ∀ i, (q i).toReal = (p i).toReal * Real.exp (-loss i)) :
+    ZCDP.Holds (width^2/8) p q := by
+  refine ⟨by positivity, fun i => ⟨p.point_ne_top hp i,q.point_ne_top hq i⟩, ?_⟩
+  intro alpha ha
+  refine (boundedRange_moment p q hp hq loss lo width (by exact_mod_cast hw) hRange hrel alpha ha).trans ?_
+  push_cast
+  exact le_rfl
 
 end OpenDP

@@ -173,11 +173,7 @@ theorem exponentialChoice_zCDP (n : Nat) (hn : 0 < n)
       linarith
   refine boundedRange_zCDP p.law q.law
     (Sampler.exponentialChoice_normalized n hn num den hd)
-    (Sampler.exponentialChoice_normalized n hn num' den' hd') ?_ loss lo D hD hRange' ?_
-  · intro i hz
-    have h := hp i
-    rw [hz, ENNReal.toReal_zero] at h
-    exact (mul_pos ha (Real.exp_pos _)).ne' h.symm
+    (Sampler.exponentialChoice_normalized n hn num' den' hd') loss lo D hD hRange' ?_
   · intro i
     rw [hp, hq]
     change b * Real.exp (v i) = a * Real.exp (u i) * Real.exp (-(Real.log a - Real.log b + u i - v i))
