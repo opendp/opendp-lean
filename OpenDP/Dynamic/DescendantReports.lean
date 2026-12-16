@@ -41,12 +41,12 @@ structure RecursiveReports (o : PackedOdometer) {Q A H : Type}
   consistent : History Q A → node.Slot × node.Below → Prop
   agree : ∀ {h s}, consistent h s → stored s = replay h
   initial : consistent [] (node.initial,node.empty)
-  preserves : ∀ {x b bound s q frame} (call : node.Plan x b bound s q frame) {h t a u},
+  preserves : ∀ {x b bound live s q frame} (call : node.Plan x b bound live s q frame) {h t a u},
     consistent h s → node.Returned call t a u → consistent ((q,a)::h) t
   Access : ∀ (x : ValidInput o.input.domain) (b : LiveBinding H node.Slot), b.queryable = node.bind x b.cell →
-    (node.Slot × node.Below) → (Void IO.RealWorld → Prop) → List Nat → Type
-  port : ∀ {x b bound s frame path}, Access x b bound s frame path →
-    RecursiveReportPort o (stored s path) (fun u => b.mutex.atState s.1 u ∧ node.belowAt s.2 u ∧ frame u)
+    Prop → (node.Slot × node.Below) → (Void IO.RealWorld → Prop) → List Nat → Type
+  port : ∀ {x b bound live s frame path}, Access x b bound live s frame path →
+    RecursiveReportPort o (stored s path) (fun u => (live → b.mutex.atState s.1 u) ∧ node.belowAt s.2 u ∧ frame u)
 
 /-- Do not expose a report at a leaf unless a report proof has been
     supplied. This includes fixed-budget leaves, which have no ledger. -/
@@ -58,7 +58,7 @@ def RecursiveReports.unavailable (o : PackedOdometer) (node : RecursiveNode (Val
   agree _ := rfl
   initial := trivial
   preserves := by intros; trivial
-  Access _ _ _ _ _ _ := Empty
+  Access _ _ _ _ _ _ _ := Empty
   port a := a.elim
 
 private theorem related_get {Rel : S → T → Prop} {xs : List S} {ys : List T} (aligned : List.Forall₂ Rel xs ys)
@@ -173,10 +173,10 @@ theorem RecursiveBranch.report_agree {o : PackedOdometer} (cfg : RecursiveBranch
     native query interpreter. -/
 inductive RecursiveBranch.Context.ReportPlan {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R}
     (ctx : cfg.Context) (below : ∀ i, RecursiveReports o (cfg.child i)) : List Nat → Type where
-  | here (frame : snapshotFrame ctx.owner.cell (fun u => cfg.belowAt ctx.state.2 u ∧ ctx.ambient u)) : ReportPlan ctx below []
+  | here (live : ctx.live) (frame : snapshotFrame ctx.owner.cell (fun u => cfg.belowAt ctx.state.2 u ∧ ctx.ambient u)) : ReportPlan ctx below []
   | down (k : Nat) (path : List Nat) (i : I) (child : RegistryNode H (cfg.child i).Slot (cfg.child i).Below)
       (hit : ctx.state.2[k]? = some ⟨i,child⟩) (bound : child.binding.queryable = (cfg.child i).bind ctx.x child.binding.cell)
-      (access : (below i).Access ctx.x child.binding bound child.state (ctx.routedFrame k) path) : ReportPlan ctx below (k::path)
+      (access : (below i).Access ctx.x child.binding bound child.IsLive child.state (ctx.routedFrame k) path) : ReportPlan ctx below (k::path)
 
 /-- The child port receives exactly the frame supplied by the outer
     registry. After the read, reassemble the same whole tree in the
@@ -185,19 +185,19 @@ def RecursiveBranch.Context.ReportPlan.port {o : PackedOdometer} {cfg : Recursiv
     {ctx : cfg.Context} {below : ∀ i, RecursiveReports o (cfg.child i)} {path : List Nat}
     (plan : ctx.ReportPlan below path) : RecursiveReportPort o (cfg.reportStored below ctx.state path) (ctx.atWorld ctx.state) := by
   cases plan with
-  | here frame =>
+  | here live frame =>
     exact ⟨(cfg.radius,ctx.state.1.budget.2),rfl,ctx.owner.queryable,fun distance raw hd cov w entry =>
-      ctx.ffiReport_snapshot distance raw hd cov w entry frame⟩
+      ctx.ffiReport_snapshot live distance raw hd cov w entry frame⟩
   | down k path i child hit bound access =>
     let childPort := (below i).port access
     refine ⟨childPort.descriptor,?_,childPort.handle,?_⟩
     · simpa only [RecursiveBranch.reportStored,hit,Option.bind_some] using childPort.located
     · intro distance raw hd cov w entry
-      have split := (ctx.state.2.atWorld_route (fun j => (cfg.child j).belowAt) k i child hit w).mp entry.2.1
+      have split := (ctx.state.2.ownedAt_route (fun j => (cfg.child j).belowAt) k i child hit w).mp entry.2.1
       obtain ⟨u,read,childAt,childBelow,root,others,ambient⟩ :=
         childPort.snapshot distance raw hd cov w ⟨split.1,split.2.1,entry.1,split.2.2,entry.2.2⟩
       refine ⟨u,read,root,?_,ambient⟩
-      exact (ctx.state.2.atWorld_route (fun j => (cfg.child j).belowAt) k i child hit u).mpr ⟨childAt,childBelow,others⟩
+      exact (ctx.state.2.ownedAt_route (fun j => (cfg.child j).belowAt) k i child hit u).mpr ⟨childAt,childBelow,others⟩
 
 /-- Add covered root and descendant reports to a recursively configured
     branch. The report proof closes under exactly the same nesting rule
@@ -210,11 +210,11 @@ def RecursiveBranch.reports {o : PackedOdometer} (cfg : RecursiveBranch o I Q A 
   agree := cfg.report_agree below
   initial := ⟨⟨rfl,rfl,rfl,rfl⟩,[],rfl,.nil⟩
   preserves := by
-    intro x b bound s q frame call h t a u prior post
+    intro x b bound live s q frame call h t a u prior post
     exact RecursiveBranch.Context.Plan.report_consistent below call prior post
-  Access x b bound s frame path := (⟨x,b,bound,s,frame⟩ : cfg.Context).ReportPlan below path
+  Access x b bound live s frame path := (⟨x,b,bound,s,frame,live⟩ : cfg.Context).ReportPlan below path
   port := by
-    intro x b bound s frame path plan
+    intro x b bound live s frame path plan
     exact RecursiveBranch.Context.ReportPlan.port plan
 
 /-- Every admissible report path agrees with replay at any nonzero-weight
@@ -238,7 +238,7 @@ theorem RecursiveRegistryRuntime.descendantReport_after_prefix {o : PackedOdomet
     {node : RecursiveNode (ValidInput o.input.domain) Q A H} (run : RecursiveRegistryRuntime node)
     (reports : RecursiveReports o node) (fallback : A) (x : ValidInput o.input.domain) (h stored : History Q A)
     (s : node.Slot × node.Below) (nz : (run.execution.protocol fallback).prefixState x h (stored,s) ≠ 0)
-    (path : List Nat) (access : reports.Access x (run.root x) (run.bound x) s (fun _ => True) path)
+    (path : List Nat) (access : reports.Access x (run.root x) (run.bound x) True s (fun _ => True) path)
     (distance : Value) (raw : o.input.kind.distance.denote) (hd : distance.readDistance o.input.kind = .ok raw)
     (covered : o.input.covers (cast o.input.kind.distance_eq.symm raw) (reports.port access).descriptor.1 = true)
     (w : Void IO.RealWorld) (entry : (run.root x).mutex.atState s.1 w ∧ node.belowAt s.2 w) :
@@ -249,8 +249,8 @@ theorem RecursiveRegistryRuntime.descendantReport_after_prefix {o : PackedOdomet
           Value.realizedLoss).mapError Error.code) u ∧ (run.root x).mutex.atState s.1 u ∧ node.belowAt s.2 u := by
   let port := reports.port access
   have agree := congrFun (run.prefix_reports reports fallback x h stored s nz) path
-  obtain ⟨u,report,root,descendants,_⟩ := port.snapshot distance raw hd covered w ⟨entry.1,entry.2,trivial⟩
-  exact ⟨agree.symm.trans port.located,u,report,root,descendants⟩
+  obtain ⟨u,report,root,descendants,_⟩ := port.snapshot distance raw hd covered w ⟨fun _ => entry.1,entry.2,trivial⟩
+  exact ⟨agree.symm.trans port.located,u,report,root trivial,descendants⟩
 
 /-- Choose a covered report from the public prefix. An unavailable path
     or uncovered request yields no annotation; it does not schedule an

@@ -41,7 +41,7 @@ theorem RecursiveRegistryRuntime.reportTurn_after_prefix {o : PackedOdometer}
     (reports : RecursiveReports o node) (fallback : A) (x : ValidInput o.input.domain)
     (log : History (Q ⊕ ReportRequest o) (A ⊕ ReportReply)) (seen stored : History Q A)
     (s : node.Slot × node.Below) (nz : (run.reportTurns reports fallback).prefixState x log (seen,stored,s) ≠ 0)
-    (path : List Nat) (access : reports.Access x (run.root x) (run.bound x) s (fun _ => True) path)
+    (path : List Nat) (access : reports.Access x (run.root x) (run.bound x) True s (fun _ => True) path)
     (distance : Value) (raw : o.input.kind.distance.denote) (hd : distance.readDistance o.input.kind = .ok raw)
     (covered : o.input.covers (cast o.input.kind.distance_eq.symm raw) (reports.port access).descriptor.1 = true)
     (w : Void IO.RealWorld) (entry : (run.root x).mutex.atState s.1 w ∧ node.belowAt s.2 w) :

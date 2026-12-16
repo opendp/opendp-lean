@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Dynamic.RegistryNesting
+public import OpenDP.Dynamic.RegistryAvailability
 public import OpenDP.Dynamic.RegistryReplay
 
 @[expose] public section
@@ -33,13 +33,15 @@ structure RecursiveNode (X Q A H : Type) where
   project : Slot × Below → spec.State
   init_eq : ∀ x, spec.init x = Law.dirac (project (initial,empty))
   Plan : ∀ (x : X) (b : LiveBinding H Slot), b.queryable = bind x b.cell →
-    Slot × Below → Q → (Void IO.RealWorld → Prop) → Type
-  Returned : ∀ {x b bound s q frame}, Plan x b bound s q frame → Slot × Below → A → Void IO.RealWorld → Prop
-  frames : ∀ {x b bound s q frame} (plan : Plan x b bound s q frame) {t a u},
-    Returned plan t a u → b.mutex.atState t.1 u ∧ belowAt t.2 u ∧ frame u
-  preserves : ∀ {x b bound s q frame} (plan : Plan x b bound s q frame) {t a u},
+    Prop → Slot × Below → Q → (Void IO.RealWorld → Prop) → Type
+  Returned : ∀ {x b bound live s q frame}, Plan x b bound live s q frame → Slot × Below → A → Void IO.RealWorld → Prop
+  frames : ∀ {x b bound live s q frame} (plan : Plan x b bound live s q frame) {t a u},
+    Returned plan t a u → (live → b.mutex.atState t.1 u) ∧ belowAt t.2 u ∧ frame u
+  freezes : ∀ {x b bound live s q frame} (plan : Plan x b bound live s q frame) {t a u},
+    ¬live → Returned plan t a u → t.1 = s.1
+  preserves : ∀ {x b bound live s q frame} (plan : Plan x b bound live s q frame) {t a u},
     aligned x s.2 → Returned plan t a u → aligned x t.2
-  observe : ∀ {x b bound s q frame} (plan : Plan x b bound s q frame),
+  observe : ∀ {x b bound live s q frame} (plan : Plan x b bound live s q frame),
     RegistryObservation project (spec.step x (project s) q) (fun t a => ∃ u, Returned plan t a u)
 
 /-- Inspect an actual observation atom without conditioning the law on
@@ -76,7 +78,8 @@ theorem observedSubmissionStepLaw.frame_eq {cell : Std.Mutex S} (mutex : SerialM
     on return worlds, not a probability law. -/
 structure RecursiveLeafPlan {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
     (m : BudgetChildMode) (x : ValidInput o.input.domain) (b : LiveBinding H m.Slot)
-    (s : m.Slot) (q : SerialRequest o (· d)) (ambient : Void IO.RealWorld → Prop) where
+    (live : Prop) (s : m.Slot) (q : SerialRequest o (· d)) (ambient : Void IO.RealWorld → Prop) where
+  liveProof : live
   run : m.Call H x s q
   sameBinding : run.binding = b
   frame : ∀ᵐ ω ∂Entropy.iid, ∀ a u, b.queryable.submit q.packed (run.before ω) = submissionResponse a u → ambient u
@@ -100,14 +103,17 @@ noncomputable def RecursiveNode.leaf {o : PackedOdometer} {d : Metric.Distance o
   spec := m.protocol catalogue
   project s := m.project s.1
   init_eq _ := rfl
-  Plan x b _ s q frame := RecursiveLeafPlan m x b s.1 (catalogue q) frame
-  Returned {_ b _ _ q frame} plan t a u :=
+  Plan x b _ live s q frame := RecursiveLeafPlan m x b live s.1 (catalogue q) frame
+  Returned {_ b _ _ _ q frame} plan t a u :=
     b.mutex.atState t.1 u ∧ frame u ∧ ∃ ω, b.queryable.submit (catalogue q).packed (plan.run.before ω) = submissionResponse a u
   frames := by
-    intro x b bound s q frame plan t a u h
-    exact ⟨h.1,trivial,h.2.1⟩
+    intro x b bound live s q frame plan t a u h
+    exact ⟨fun _ => h.1,trivial,h.2.1⟩
+  freezes := by
+    intro x b bound live s q frame plan t a u dead _
+    exact (dead plan.liveProof).elim
   preserves := by intros; trivial
-  observe {_ b _ _ q frame} plan := by
+  observe {_ b _ _ _ q frame} plan := by
     let action := b.queryable.submit (catalogue q).packed
     let before := plan.run.before
     let raw := observedSubmissionStepLaw (fun t u => b.mutex.atState t u ∧ frame u) action before
@@ -166,13 +172,13 @@ def RecursiveBranch.project {o : PackedOdometer} (cfg : RecursiveBranch o I Q A 
   (s.1.budget.1,s.2.project (fun i => (cfg.child i).project))
 
 def RecursiveBranch.belowAt {o : PackedOdometer} (cfg : RecursiveBranch o I Q A H R) (s : cfg.Level) (u : Void IO.RealWorld) :=
-  s.atWorld (fun i => (cfg.child i).belowAt) u
+  s.ownedAt (fun i => (cfg.child i).belowAt) u
 
 /-- Every reachable name is distinct in its local scope. Every child
     carries the checked input binding and its own recursive invariant. -/
 def RecursiveBranch.aligned {o : PackedOdometer} (cfg : RecursiveBranch o I Q A H R)
     (x : ValidInput o.input.domain) (s : cfg.Level) : Prop :=
-  DistinctLiveHandles s.spine.names ∧ ∀ e ∈ s,
+  DistinctLiveHandles s.ownedSpine.names ∧ ∀ e ∈ s,
     e.2.binding.queryable = (cfg.child e.1).bind x e.2.binding.cell ∧ (cfg.child e.1).aligned x e.2.state.2
 
 /-- The ambient observation is relative to the complete path from the
@@ -183,10 +189,11 @@ structure RecursiveBranch.Context {o : PackedOdometer} (cfg : RecursiveBranch o 
   bound : owner.queryable = o.bindFilterState cfg.radius x.val x.property cfg.charge owner.cell
   state : cfg.Snapshot
   ambient : Void IO.RealWorld → Prop
+  live : Prop
 
 def RecursiveBranch.Context.atWorld {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R}
     (ctx : cfg.Context) (t : cfg.Snapshot) (u : Void IO.RealWorld) : Prop :=
-  ctx.owner.mutex.atState t.1 u ∧ cfg.belowAt t.2 u ∧ ctx.ambient u
+  (ctx.live → ctx.owner.mutex.atState t.1 u) ∧ cfg.belowAt t.2 u ∧ ctx.ambient u
 
 def RecursiveBranch.Context.startFrame {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R}
     (ctx : cfg.Context) (u : Void IO.RealWorld) : Prop :=
@@ -194,7 +201,8 @@ def RecursiveBranch.Context.startFrame {o : PackedOdometer} {cfg : RecursiveBran
 
 def RecursiveBranch.Context.routedFrame {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R}
     (ctx : cfg.Context) (k : Nat) (u : Void IO.RealWorld) : Prop :=
-  ctx.owner.mutex.atState ctx.state.1 u ∧ ctx.state.2.othersAt (fun i => (cfg.child i).belowAt) k u ∧ ctx.ambient u
+  (ctx.live → ctx.owner.mutex.atState ctx.state.1 u) ∧
+    ctx.state.2.ownedOthersAt (fun i => (cfg.child i).belowAt) k u ∧ ctx.ambient u
 
 theorem RecursiveBranch.Context.ffi_eq {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R}
     (ctx : cfg.Context) (p : PackedMeasurement) :
@@ -204,7 +212,8 @@ theorem RecursiveBranch.Context.ffi_eq {o : PackedOdometer} {cfg : RecursiveBran
 
 structure RecursiveBranch.Context.Start {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R} [DecidableEq H]
     (ctx : cfg.Context) (i : I) where
-  plan : RegistrySnapshot.StartPlan (ctx.state.1,ctx.state.2.spine) i (cfg.start i) cfg.charge (cfg.cost i)
+  liveProof : ctx.live
+  plan : RegistrySnapshot.StartPlan (ctx.state.1,ctx.state.2.ownedSpine) i (cfg.start i) cfg.charge (cfg.cost i)
     ctx.owner.cell ctx.owner.mutex
   entry : ctx.startFrame plan.before
   frame : RegistryStartFrame ctx.owner.cell (cfg.start i).initial ctx.startFrame
@@ -223,9 +232,9 @@ def RecursiveBranch.Context.Start.Returned {o : PackedOdometer} {cfg : Recursive
     let b : LiveBinding H (cfg.child i).Slot := ⟨call.plan.alloc.name cell,(cfg.start i).bind ctx.x cell,cell,call.plan.alloc.mutex cell⟩
     cfg.charge ctx.state.1.budget.1 (cfg.cost i) = some next ∧ a = some (.inl ctx.state.2.length) ∧
     t.1 = ⟨ctx.state.1.generation+1,false,(next,(cfg.start i).publicMap::ctx.state.1.budget.2)⟩ ∧
-    t.2 = ctx.state.2 ++ [⟨i,⟨b,((cfg.start i).initial,(cfg.child i).empty)⟩⟩] ∧
-    eval = .ok (.queryable b.queryable) u ∧ DistinctLiveHandles t.2.spine.names ∧
-    resolveLogicalHandle t.2.spine.names b.name = some ctx.state.2.length)
+    t.2 = ctx.state.2 ++ [⟨i,⟨b,((cfg.start i).initial,(cfg.child i).empty),1⟩⟩] ∧
+    eval = .ok (.queryable b.queryable) u ∧ DistinctLiveHandles t.2.ownedSpine.names ∧
+    resolveLogicalHandle t.2.ownedSpine.names b.name = some ctx.state.2.length)
 
 noncomputable def RecursiveBranch.Context.Start.observe {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R} [DecidableEq H]
     {ctx : cfg.Context} {i : I} (call : ctx.Start i) :
@@ -238,27 +247,27 @@ noncomputable def RecursiveBranch.Context.Start.observe {o : PackedOdometer} {cf
     obtain ⟨t,a,post⟩ := plan.exists_returned (A := A) ctx.x (· cfg.radius) (cfg.prepared i)
     rcases post with ⟨denied,_,_,u,actual,⟨here,below,ambient⟩,live⟩ |
       ⟨cell,u,next,admitted,_,slot,tree,actual,⟨here,below,ambient⟩,live,valid,named⟩
-    · refine ⟨ctx.state,none,?_,u,⟨here,⟨live,below⟩,ambient⟩,Or.inl ⟨denied,rfl,rfl,?_⟩⟩
+    · refine ⟨ctx.state,none,?_,u,⟨fun _ => here,⟨live,below⟩,ambient⟩,Or.inl ⟨denied,rfl,rfl,?_⟩⟩
       · simp only [RecursiveBranch.spec,concurrentProtocol,concurrentStep,RecursiveBranch.project,denied]
       · rw [ctx.ffi_eq]
         exact actual
     · let b : LiveBinding H (cfg.child i).Slot := ⟨plan.alloc.name cell,(cfg.start i).bind ctx.x cell,cell,plan.alloc.mutex cell⟩
-      let cs := ctx.state.2 ++ [⟨i,⟨b,((cfg.start i).initial,(cfg.child i).empty)⟩⟩]
-      refine ⟨(t.1,cs),some (.inl ctx.state.2.length),?_,u,⟨here,?_,ambient⟩,
+      let fresh : RegistryNode H (cfg.child i).Slot (cfg.child i).Below := ⟨b,((cfg.start i).initial,(cfg.child i).empty),1⟩
+      let cs := ctx.state.2 ++ [⟨i,fresh⟩]
+      refine ⟨(t.1,cs),some (.inl ctx.state.2.length),?_,u,⟨fun _ => here,?_,ambient⟩,
         Or.inr ⟨cell,next,admitted,rfl,slot,rfl,?_,?_,?_⟩⟩
-      · simp only [RecursiveBranch.spec,concurrentProtocol,concurrentStep,RecursiveBranch.project,admitted,cs,
+      · simp only [RecursiveBranch.spec,concurrentProtocol,concurrentStep,RecursiveBranch.project,admitted,cs,fresh,
           RegistryLevel.project,List.map_append,List.map_cons,List.map_nil,List.length_map,slot,(cfg.child i).init_eq,
           cfg.initialized,Law.dirac_push]
-      · exact RegistryLevel.atWorld_append _ _ i ⟨b,((cfg.start i).initial,(cfg.child i).empty)⟩ u
+      · exact RegistryLevel.ownedAt_append _ _ i fresh u (Nat.succ_ne_zero 0)
           (by simpa only [tree] using live) below ((cfg.child i).emptyAt u)
       · rw [ctx.ffi_eq]
         exact actual
       · rw [tree] at valid
-        simpa only [cs,RegistryLevel.spine,List.map_append,List.map_cons,List.map_nil] using valid
+        simpa [cs,fresh,RegistryLevel.ownedSpine] using valid
       · rw [tree] at named
-        simp only [RegistryLevel.spine,List.length_map] at named
-        simpa only [cs,RegistryLevel.spine,List.map_append,List.map_cons,List.map_nil,b,plan,
-          RegistrySnapshot.StartPlan.withFrame] using named
+        simp only [RegistryLevel.ownedSpine,List.length_map] at named
+        simpa [cs,fresh,RegistryLevel.ownedSpine,b,plan,RegistrySnapshot.StartPlan.withFrame] using named
   let t := Classical.choose atom
   let a := Classical.choose (Classical.choose_spec atom)
   exact RegistryObservation.deterministic cfg.project _ _ t a (Classical.choose_spec (Classical.choose_spec atom)).1
@@ -271,9 +280,9 @@ inductive RecursiveBranch.Context.Plan {o : PackedOdometer} {cfg : RecursiveBran
     (ctx : cfg.Context) : ConcurrentQuery I Q → Type where
   | start (i : I) (call : ctx.Start i) : Plan ctx (.inl i)
   | routed (k : Nat) (q : Q) (i : I) (node : RegistryNode H (cfg.child i).Slot (cfg.child i).Below)
-      (hit : ctx.state.2[k]? = some ⟨i,node⟩) (valid : DistinctLiveHandles ctx.state.2.spine.names)
+      (hit : ctx.state.2[k]? = some ⟨i,node⟩) (valid : DistinctLiveHandles ctx.state.2.ownedSpine.names)
       (bound : node.binding.queryable = (cfg.child i).bind ctx.x node.binding.cell)
-      (call : (cfg.child i).Plan ctx.x node.binding bound node.state q (ctx.routedFrame k)) : Plan ctx (.inr (k,q))
+      (call : (cfg.child i).Plan ctx.x node.binding bound node.IsLive node.state q (ctx.routedFrame k)) : Plan ctx (.inr (k,q))
   | missing (k : Nat) (q : Q) (absent : ctx.state.2[k]? = none) (w : Void IO.RealWorld)
       (still : ctx.atWorld ctx.state w) : Plan ctx (.inr (k,q))
 
@@ -281,12 +290,13 @@ inductive RecursiveBranch.Context.Plan {o : PackedOdometer} {cfg : RecursiveBran
     plan may continue routing or submit an actual packed request there. -/
 theorem RecursiveBranch.Context.route {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R} [DecidableEq H]
     (ctx : cfg.Context) (k : Nat) (i : I) (node : RegistryNode H (cfg.child i).Slot (cfg.child i).Below)
-    (hit : ctx.state.2[k]? = some ⟨i,node⟩) (valid : DistinctLiveHandles ctx.state.2.spine.names) (p : PackedMeasurement) :
-    ((resolveLogicalHandle ctx.state.2.spine.names node.binding.name).bind (fun j => ctx.state.2.spine[j]?.bind fun e =>
+    (hit : ctx.state.2[k]? = some ⟨i,node⟩) (valid : DistinctLiveHandles ctx.state.2.ownedSpine.names)
+    (live : node.IsLive) (p : PackedMeasurement) :
+    ((resolveLogicalHandle ctx.state.2.ownedSpine.names node.binding.name).bind (fun j => ctx.state.2.ownedSpine[j]?.bind fun e =>
       e.2.binding.map (fun b => ffiQueryableEval (.queryable b.queryable) p))) =
     some (ffiQueryableEval (.queryable node.binding.queryable) p) := by
-  apply ctx.state.2.spine.route valid _ k i node.state.1 node.binding _ rfl p
-  simp [RegistryLevel.spine,List.getElem?_map,hit]
+  apply ctx.state.2.ownedSpine.route valid _ k i node.state.1 node.binding _ rfl p
+  simp [RegistryLevel.ownedSpine,List.getElem?_map,hit,live]
 
 def RecursiveBranch.Context.Plan.Returned {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R} [DecidableEq H]
     {ctx : cfg.Context} {q : ConcurrentQuery I Q} (plan : ctx.Plan q) (t : cfg.Snapshot) (a : ConcurrentAnswer A)
@@ -294,7 +304,7 @@ def RecursiveBranch.Context.Plan.Returned {o : PackedOdometer} {cfg : RecursiveB
   match plan with
   | .start _ call => call.Returned t a u
   | .routed k _ _ node _ _ _ call => ∃ next reply, a = some (.inr reply) ∧
-      t = (ctx.state.1,ctx.state.2.set k ⟨_,⟨node.binding,next⟩⟩) ∧ (cfg.child _).Returned call next reply u
+      t = (ctx.state.1,ctx.state.2.set k ⟨_,{node with state := next}⟩) ∧ (cfg.child _).Returned call next reply u
   | .missing _ _ _ w _ => t = ctx.state ∧ a = none ∧ u = w
 
 theorem RecursiveBranch.Context.Plan.frames {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R} [DecidableEq H]
@@ -305,10 +315,22 @@ theorem RecursiveBranch.Context.Plan.frames {o : PackedOdometer} {cfg : Recursiv
   | routed k q i node hit valid bound call =>
     obtain ⟨next,reply,_,rfl,localPost⟩ := h
     obtain ⟨localRoot,below,here,others,ambient⟩ := (cfg.child i).frames call localPost
-    exact ⟨here,RegistryLevel.set_atWorld ctx.state.2 _ k i ⟨node.binding,next⟩ u others localRoot below,ambient⟩
+    exact ⟨here,RegistryLevel.ownedAt_set ctx.state.2 _ k i {node with state := next} u others localRoot below,ambient⟩
   | missing k q absent w still =>
     obtain ⟨rfl,_,rfl⟩ := h
     exact still
+
+/-- A route or client denial never updates the intermediate root slot.
+    Starting there requires a live token. -/
+theorem RecursiveBranch.Context.Plan.freezes {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R} [DecidableEq H]
+    {ctx : cfg.Context} {q : ConcurrentQuery I Q} (plan : ctx.Plan q) {t : cfg.Snapshot} {a : ConcurrentAnswer A}
+    {u : Void IO.RealWorld} (dead : ¬ctx.live) (post : plan.Returned t a u) : t.1 = ctx.state.1 := by
+  cases plan with
+  | start i call => exact (dead call.liveProof).elim
+  | routed k q i node hit valid bound call =>
+    obtain ⟨_,_,_,rfl,_⟩ := post
+    rfl
+  | missing k q absent w still => exact congrArg Prod.fst post.1
 
 theorem RecursiveBranch.Context.Plan.preserves {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R} [DecidableEq H]
     {ctx : cfg.Context} {q : ConcurrentQuery I Q} (plan : ctx.Plan q) {t : cfg.Snapshot} {a : ConcurrentAnswer A}
@@ -328,8 +350,8 @@ theorem RecursiveBranch.Context.Plan.preserves {o : PackedOdometer} {cfg : Recur
   | routed k q i node hit valid bound call =>
     obtain ⟨t',reply,_,rfl,h⟩ := post
     refine ⟨?_,?_⟩
-    · change DistinctLiveHandles (RegistryLevel.spine (ctx.state.2.set k ⟨i,⟨node.binding,t'⟩⟩)).names
-      rw [ctx.state.2.names_set_state k i node hit t']
+    · change DistinctLiveHandles (RegistryLevel.ownedSpine (ctx.state.2.set k ⟨i,{node with state := t'}⟩)).names
+      rw [ctx.state.2.ownedNames_set_state k i node hit t']
       exact prior.1
     · intro e he
       rcases List.mem_or_eq_of_mem_set he with old | new
@@ -375,22 +397,25 @@ noncomputable def RecursiveBranch.node {o : PackedOdometer} (cfg : RecursiveBran
   emptyAligned _ := by
     exact ⟨by
       intro i j name h
-      simp [RegistryLevel.spine,LiveRegistry.names] at h,by
+      simp [RegistryLevel.ownedSpine,LiveRegistry.names] at h,by
       intro e he
       cases he⟩
   spec := cfg.spec
   project := cfg.project
   init_eq _ := rfl
-  Plan x b bound s q frame := (⟨x,b,bound,s,frame⟩ : cfg.Context).Plan q
-  Returned {_ _ _ _ _ _} call t a u := call.Returned t a u
+  Plan x b bound live s q frame := (⟨x,b,bound,s,frame,live⟩ : cfg.Context).Plan q
+  Returned {_ _ _ _ _ _ _} call t a u := call.Returned t a u
   frames := by
-    intro x b bound s q frame call t a u h
+    intro x b bound live s q frame call t a u h
     exact call.frames h
+  freezes := by
+    intro x b bound live s q frame call t a u dead post
+    exact call.freezes dead post
   preserves := by
-    intro x b bound s q frame call t a u prior h
+    intro x b bound live s q frame call t a u prior h
     exact call.preserves prior h
   observe := by
-    intro x b bound s q frame call
+    intro x b bound live s q frame call
     exact call.observe
 
 /-- Pack an intermediate branch using the existing bound-filter
@@ -419,7 +444,7 @@ structure RecursiveRegistryRuntime (node : RecursiveNode X Q A H) where
   bound : ∀ x, (root x).queryable = node.bind x (root x).cell
   ready : X → History Q A → node.Slot × node.Below → Prop
   afterRoot : ∀ x, ready x [] (node.initial,node.empty)
-  call : ∀ x h s q, ready x h s → node.Plan x (root x) (bound x) s q (fun _ => True)
+  call : ∀ x h s q, ready x h s → node.Plan x (root x) (bound x) True s q (fun _ => True)
   after : ∀ x h s q (entry : ready x h s) t a u, node.Returned (call x h s q entry) t a u → ready x ((q,a)::h) t
 
 noncomputable def RecursiveRegistryRuntime.execution {node : RecursiveNode X Q A H}

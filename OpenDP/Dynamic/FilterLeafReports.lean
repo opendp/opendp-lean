@@ -16,9 +16,9 @@ local instance leafReportMetric (k : SpaceKey) : Metric k.M := k.metricInst
 /-- Attach information proved on nonzero raw atoms without changing the
     observed law, its projection, or the execution of any native call. -/
 noncomputable def RecursiveNode.withPostcondition (node : RecursiveNode X Q A H)
-    (condition : ∀ {x b bound s q frame}, node.Plan x b bound s q frame → Prop)
-    (post : ∀ {x b bound s q frame}, node.Plan x b bound s q frame → node.Slot × node.Below → A → Prop)
-    (provePost : ∀ {x b bound s q frame} (p : node.Plan x b bound s q frame), condition p →
+    (condition : ∀ {x b bound live s q frame}, node.Plan x b bound live s q frame → Prop)
+    (post : ∀ {x b bound live s q frame}, node.Plan x b bound live s q frame → node.Slot × node.Below → A → Prop)
+    (provePost : ∀ {x b bound live s q frame} (p : node.Plan x b bound live s q frame), condition p →
       ∀ t a, (node.observe p).law (t,a) ≠ 0 → post p t a) : RecursiveNode X Q A H where
   Slot := node.Slot
   Below := node.Below
@@ -32,16 +32,19 @@ noncomputable def RecursiveNode.withPostcondition (node : RecursiveNode X Q A H)
   spec := node.spec
   project := node.project
   init_eq := node.init_eq
-  Plan x b bound s q frame := {p : node.Plan x b bound s q frame // condition p}
-  Returned {_ _ _ _ _ _} p t a u := node.Returned p.val t a u ∧ post p.val t a
+  Plan x b bound live s q frame := {p : node.Plan x b bound live s q frame // condition p}
+  Returned {_ _ _ _ _ _ _} p t a u := node.Returned p.val t a u ∧ post p.val t a
   frames := by
-    intro x b bound s q frame p t a u h
+    intro x b bound live s q frame p t a u h
     exact node.frames p.val h.1
+  freezes := by
+    intro x b bound live s q frame p t a u dead h
+    exact node.freezes p.val dead h.1
   preserves := by
-    intro x b bound s q frame p t a u prior h
+    intro x b bound live s q frame p t a u prior h
     exact node.preserves p.val prior h.1
   observe := by
-    intro x b bound s q frame p
+    intro x b bound live s q frame p
     let obs := node.observe p.val
     refine ⟨obs.law,obs.refines,?_⟩
     intro t a nz
@@ -68,19 +71,19 @@ noncomputable def FilterLeafReportsConfig.rawStep {o : PackedOdometer} (cfg : Fi
       (⟨s.generation+1,false,(next,(cfg.request q).publicMap::s.budget.2)⟩,some a))
 
 def FilterLeafReportsConfig.Raw {o : PackedOdometer} (cfg : FilterLeafReportsConfig o Q R) {H : Type}
-    {x b bound s q frame} (plan : (cfg.base H).Plan x b bound s q frame) : Prop :=
+    {x b bound live s q frame} (plan : (cfg.base H).Plan x b bound live s q frame) : Prop :=
   submissionStepLaw b.mutex (b.queryable.submit (cfg.request q).packed) plan.run.before = cfg.rawStep x s.1 q
 
 /-- A certified reply appends exactly one checked map; denial appends
     none. This property follows from raw support, not from the budget
     projection or from the FFI error tag alone. -/
 def FilterLeafReportsConfig.LedgerPost {o : PackedOdometer} (cfg : FilterLeafReportsConfig o Q R) {H : Type}
-    {x b bound s q frame} (_ : (cfg.base H).Plan x b bound s q frame)
+    {x b bound live s q frame} (_ : (cfg.base H).Plan x b bound live s q frame)
     (t : (cfg.base H).Slot × (cfg.base H).Below) (a : Option Value) : Prop :=
   t.1.budget.2 = (a.map fun _ => (cfg.request q).publicMap :: s.1.budget.2).getD s.1.budget.2
 
 theorem FilterLeafReportsConfig.ledger_support {o : PackedOdometer} (cfg : FilterLeafReportsConfig o Q R) {H : Type}
-    {x b bound s q frame} (plan : (cfg.base H).Plan x b bound s q frame) (raw : cfg.Raw plan)
+    {x b bound live s q frame} (plan : (cfg.base H).Plan x b bound live s q frame) (raw : cfg.Raw plan)
     (t : (cfg.base H).Slot × (cfg.base H).Below) (a : Option Value) (nz : ((cfg.base H).observe plan).law (t,a) ≠ 0) :
     cfg.LedgerPost plan t a := by
   let call := b.queryable.submit (cfg.request q).packed
@@ -120,13 +123,13 @@ noncomputable def FilterLeafReportsConfig.node {o : PackedOdometer} (cfg : Filte
 noncomputable def FilterLeafReportsConfig.planOfRuntime {o : PackedOdometer} (cfg : FilterLeafReportsConfig o Q R)
     (run : SerialOdometerRuntime o (· cfg.radius) cfg.charge) (x : ValidInput o.input.domain)
     (s : SerialBudgetState o R) (q : Q) (name : H) (ambient : Void IO.RealWorld → Prop)
-    (frame : ∀ᵐ ω ∂Entropy.iid, ∀ a u,
+    {live : Prop} (liveProof : live) (frame : ∀ᵐ ω ∂Entropy.iid, ∀ a u,
       (o.bindFilterState cfg.radius x.val x.property cfg.charge (run.cell x)).submit (cfg.request q).packed
         (run.before x s (cfg.request q) ω) = submissionResponse a u → ambient u) :
     let b := (BudgetChildMode.filterCall run cfg.initial x s (cfg.request q) name).binding
-    (cfg.node H).Plan x b rfl (serialSlot s,()) q ambient := by
+    (cfg.node H).Plan x b rfl live (serialSlot s,()) q ambient := by
   dsimp only
-  refine ⟨⟨BudgetChildMode.filterCall run cfg.initial x s (cfg.request q) name,rfl,frame⟩,?_⟩
+  refine ⟨⟨liveProof,BudgetChildMode.filterCall run cfg.initial x s (cfg.request q) name,rfl,frame⟩,?_⟩
   change submissionStepLaw (run.mutex x)
     ((o.bindFilterState cfg.radius x.val x.property cfg.charge (run.cell x)).submit (cfg.request q).packed)
     (run.before x s (cfg.request q)) = cfg.rawStep x (serialSlot s) q
@@ -140,7 +143,9 @@ def FilterLeafReportsConfig.ledger {o : PackedOdometer} (cfg : FilterLeafReports
     (h : History Q (Option Value)) : List o.ChildMap :=
   serialLedger (h.map fun (q,a) => (cfg.request q,a))
 
-structure FilterLeafReportAccess {S : Type} (b : LiveBinding H S) (ambient : Void IO.RealWorld → Prop) (path : List Nat) : Type where
+structure FilterLeafReportAccess {S : Type} (b : LiveBinding H S) (live : Prop)
+    (ambient : Void IO.RealWorld → Prop) (path : List Nat) : Type where
+  liveProof : live
   here : path = []
   frame : snapshotFrame b.cell ambient
 
@@ -160,19 +165,19 @@ def FilterLeafReportsConfig.reports {o : PackedOdometer} (cfg : FilterLeafReport
     · rfl
   initial := rfl
   preserves := by
-    intro x b bound s q frame call h t a u prior post
+    intro x b bound live s q frame call h t a u prior post
     have eq := post.2
     change t.1.budget.2 = (a.map fun _ => (cfg.request q).publicMap :: s.1.budget.2).getD s.1.budget.2 at eq
     change t.1.budget.2 = cfg.ledger ((q,a)::h)
     cases a <;> simpa [prior,FilterLeafReportsConfig.ledger,serialLedger] using eq
-  Access _ b _ _ ambient path := FilterLeafReportAccess b ambient path
+  Access _ b _ live _ ambient path := FilterLeafReportAccess b live ambient path
   port := by
-    intro x b bound s ambient path access
-    obtain ⟨rfl,frame⟩ := access
+    intro x b bound live s ambient path access
+    obtain ⟨liveProof,rfl,frame⟩ := access
     refine ⟨(cfg.radius,s.1.budget.2),by simp,b.queryable,?_⟩
     intro distance raw hd covered w entry
-    obtain ⟨u,read,here⟩ := b.mutex.snapshot (fun t => t.budget.2) s.1 w entry.1
-    refine ⟨u,?_,here,trivial,frame _ entry.2.2 read⟩
+    obtain ⟨u,read,here⟩ := b.mutex.snapshot (fun t => t.budget.2) s.1 w (entry.1 liveProof)
+    refine ⟨u,?_,fun _ => here,trivial,frame _ entry.2.2 read⟩
     change b.queryable = o.bindFilterState cfg.radius x.val x.property cfg.charge b.cell at bound
     rw [bound,o.ffiFilterReport_snapshot cfg.radius x.val x.property cfg.charge b.cell distance raw hd covered w]
     erw [read]

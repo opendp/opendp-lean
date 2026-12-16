@@ -497,9 +497,14 @@ free_v(parent)
 # child. Its live sibling did not spend either coordinate.
 expect_error(lib.odp_queryable_eval, 12, retained, cheap)
 free_v(result(lib.odp_queryable_eval, sibling, cheap))
-free_v(result(lib.odp_queryable_eval, retained_grandchild, cheap))
+# A retained descendant may also start a fresh child after both of its
+# ancestors have been freed. The start reserves its parent's full cap.
+great_grandchild = result(lib.odp_queryable_eval, retained_grandchild, filter_m)
 expect_error(lib.odp_queryable_eval, 12, retained_grandchild, cheap)
 free_v(retained_grandchild)
+free_v(result(lib.odp_queryable_eval, great_grandchild, cheap))
+expect_error(lib.odp_queryable_eval, 12, great_grandchild, cheap)
+free_v(great_grandchild)
 spent = result(lib.odp_odometer_privacy_loss, retained, radius)
 assert lib.odp_realized_loss_fits(spent, 2, bits(4), bits(0.5), bits(0), c.byref(out)) == 0 and out.value == 1
 assert lib.odp_guarantee_allows_renyi(spent, bits(4), bits(0.5), bits(0), c.byref(out)) != 0

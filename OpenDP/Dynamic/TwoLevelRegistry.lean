@@ -103,7 +103,7 @@ def TwoLevelConfig.RootStart.Returned {o : PackedOdometer} {d : Metric.Distance 
   ∃ cell u,
     let b : LiveBinding H (BudgetSlot (B × List o.ChildMap)) :=
       ⟨run.plan.alloc.name cell,(cfg.start i).bind x cell,cell,run.plan.alloc.mutex cell⟩
-    a = some (.inl s.2.length) ∧ t.2 = s.2 ++ [⟨i,⟨b,((cfg.start i).initial,[])⟩⟩] ∧
+    a = some (.inl s.2.length) ∧ t.2 = s.2 ++ [⟨i,⟨b,((cfg.start i).initial,[]),1⟩⟩] ∧
     call = .ok (.queryable b.queryable) u ∧ mutex.atState t.1 u ∧ t.2.atWorld (cfg.belowAt H) u ∧
     DistinctLiveHandles t.2.spine.names ∧ resolveLogicalHandle t.2.spine.names b.name = some s.2.length
 
@@ -127,13 +127,13 @@ noncomputable def TwoLevelConfig.RootStart.observe {o : PackedOdometer} {d : Met
       simp only [TwoLevelConfig.spec,concurrentProtocol,concurrentStep,TwoLevelConfig.project,denied]
     · let b : LiveBinding H (BudgetSlot (B × List o.ChildMap)) :=
         ⟨plan.alloc.name cell,(cfg.start i).bind x cell,cell,plan.alloc.mutex cell⟩
-      refine ⟨(t.1,s.2 ++ [⟨i,⟨b,((cfg.start i).initial,[])⟩⟩]),some (.inl s.2.length),?_,Or.inr ?_⟩
+      refine ⟨(t.1,s.2 ++ [⟨i,⟨b,((cfg.start i).initial,[]),1⟩⟩]),some (.inl s.2.length),?_,Or.inr ?_⟩
       · simp only [TwoLevelConfig.spec,concurrentProtocol,concurrentStep,TwoLevelConfig.project,h,RegistryLevel.project,
           List.map_append,List.map_cons,List.map_nil,SerialRegistryConfig.spec,Law.dirac_push]
         simp only [SerialRegistryConfig.project,RegistrySnapshot.project,slot,cfg.startsInitialized,
           BudgetSlot.initial,LiveRegistry.project,List.map_nil,List.length_map]
       · refine ⟨cell,v,rfl,rfl,call,rootAt,?_,?_,?_⟩
-        · exact RegistryLevel.atWorld_append _ _ i ⟨b,((cfg.start i).initial,[])⟩ v
+        · exact RegistryLevel.atWorld_append _ _ i ⟨b,((cfg.start i).initial,[]),1⟩ v
             (by simpa only [tree] using live) belowAt (by intro e he; cases he)
         · rw [tree] at valid
           simpa only [RegistryLevel.spine,List.map_append,List.map_cons,List.map_nil] using valid
@@ -209,7 +209,7 @@ theorem TwoLevelConfig.BranchRoute.Start.return_world {o : PackedOdometer} {d : 
     (run : route.Start j) (t : (cfg.branch route.index).Snapshot H) (a : ConcurrentAnswer A)
     (post : run.framed.Returned x (cfg.branch route.index).prepare t a) :
     ∃ u, mutex.atState s.1 u ∧
-      RegistryLevel.atWorld (s.2.set k ⟨route.index,⟨route.node.binding,t⟩⟩) (cfg.belowAt H) u ∧
+      RegistryLevel.atWorld (s.2.set k ⟨route.index,{route.node with state := t}⟩) (cfg.belowAt H) u ∧
       (let call := ffiQueryableEval (.queryable route.node.binding.queryable) ((cfg.branch route.index).start j).packed run.plan.before
        (a = none ∧ t = route.node.state ∧ call = .error Error.failedFunction.code u) ∨
        ∃ cell, a = some (.inl route.node.state.2.length) ∧
@@ -217,14 +217,14 @@ theorem TwoLevelConfig.BranchRoute.Start.return_world {o : PackedOdometer} {d : 
   have eq := route.ffi_eq ((cfg.branch route.index).start j).packed
   rcases post with ⟨_,reply,same,u,call,⟨localRoot,top,others⟩,live⟩ |
     ⟨cell,u,_,_,reply,_,_,call,⟨localRoot,top,others⟩,live,_,_⟩
-  · refine ⟨u,top,RegistryLevel.set_atWorld s.2 _ k route.index ⟨route.node.binding,t⟩ u others ?_ ?_,Or.inl ⟨reply,same,?_⟩⟩
+  · refine ⟨u,top,RegistryLevel.set_atWorld s.2 _ k route.index {route.node with state := t} u others ?_ ?_,Or.inl ⟨reply,same,?_⟩⟩
     · rw [same]
       exact localRoot
     · rw [same]
       exact live
     · rw [eq]
       exact call
-  · refine ⟨u,top,RegistryLevel.set_atWorld s.2 _ k route.index ⟨route.node.binding,t⟩ u others localRoot live,
+  · refine ⟨u,top,RegistryLevel.set_atWorld s.2 _ k route.index {route.node with state := t} u others localRoot live,
       Or.inr ⟨cell,reply,?_⟩⟩
     rw [eq]
     exact call
@@ -264,9 +264,9 @@ theorem TwoLevelConfig.BranchRoute.Leaf.return_world {o : PackedOdometer} {d : M
     {x : ValidInput o.input.domain} {k : Nat} {route : cfg.BranchRoute s root mutex x k} {j : Nat} {q : Q}
     (run : route.Leaf j q) (t : (cfg.branch route.index).Snapshot H) (a : ConcurrentAnswer (Option Value))
     (post : run.framed.Returned t a) : ∃ u, mutex.atState s.1 u ∧
-      RegistryLevel.atWorld (s.2.set k ⟨route.index,⟨route.node.binding,t⟩⟩) (cfg.belowAt H) u := by
+      RegistryLevel.atWorld (s.2.set k ⟨route.index,{route.node with state := t}⟩) (cfg.belowAt H) u := by
   obtain ⟨_,_,_,u,_,_,_,live,⟨here,top,others⟩,_⟩ := post
-  exact ⟨u,top,RegistryLevel.set_atWorld s.2 _ k route.index ⟨route.node.binding,t⟩ u others here live⟩
+  exact ⟨u,top,RegistryLevel.set_atWorld s.2 _ k route.index {route.node with state := t} u others here live⟩
 
 /-- Proof-side plans select the appropriate actual call adapter. They
     do not run the dispatcher or carry an assumed outcome distribution. -/
@@ -317,7 +317,7 @@ noncomputable def TwoLevelConfig.BranchRoute.Plan.observe {o : PackedOdometer} {
     {x : ValidInput o.input.domain} {k : Nat} {route : cfg.BranchRoute s root mutex x k} {q : ConcurrentQuery J Q}
     (plan : route.Plan q) : RegistryObservation cfg.project (cfg.spec.step x (cfg.project s) (.inr (k,q)))
       (fun t a => ∃ u reply, a = some (.inr reply) ∧
-        t = (s.1,s.2.set k ⟨route.index,⟨route.node.binding,u⟩⟩) ∧ plan.Returned u reply) := by
+        t = (s.1,s.2.set k ⟨route.index,{route.node with state := u}⟩) ∧ plan.Returned u reply) := by
   exact s.2.observeRouted (fun i => (cfg.branch i).spec) (fun i => (cfg.branch i).project)
     (fun r i => cfg.charge r (cfg.cost i)) cfg.initial (fun z : BudgetSlot (R × List o.ChildMap) => z.budget.1)
     s.1 x k route.index route.node route.hit q plan.observeLocal
@@ -342,7 +342,7 @@ def TwoLevelConfig.Plan.Returned {o : PackedOdometer} {d : Metric.Distance o.inp
   match plan with
   | .start _ run => run.Returned x t a
   | .branch k _ route run => ∃ u reply, a = some (.inr reply) ∧
-      t = (s.1,s.2.set k ⟨route.index,⟨route.node.binding,u⟩⟩) ∧ run.Returned u reply
+      t = (s.1,s.2.set k ⟨route.index,{route.node with state := u}⟩) ∧ run.Returned u reply
   | .missing _ _ _ => t = s ∧ a = none
 
 noncomputable def TwoLevelConfig.Plan.observe {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}

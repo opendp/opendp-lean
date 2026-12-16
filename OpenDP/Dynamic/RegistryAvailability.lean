@@ -214,4 +214,100 @@ theorem RegistryLevel.release_available [DecidableEq H] (refs : NativeReferences
   simp only [RegistryLevel.availableAt,cs.availableSpine_update tokens live]
   exact ⟨refs',⟨roots,descendants⟩,distinct,resolve⟩
 
+/-- Availability stored in the raw registry rather than in an external
+    mask. A zero-token node keeps its ghost slot and descendants. -/
+def RegistryLevel.ownedSpine (cs : RegistryLevel H Root Below) : LiveRegistry H Root :=
+  cs.map fun e => ⟨e.1,⟨e.2.state.1,if e.2.tokens = 0 then none else some e.2.binding⟩⟩
+
+abbrev RegistryNode.IsLive (node : RegistryNode H S T) : Prop := node.tokens ≠ 0
+
+theorem RegistryLevel.ownedSpine_eq (cs : RegistryLevel H Root Below) :
+    cs.ownedSpine = cs.availableSpine (fun k => (cs[k]?.map fun e => e.2.tokens).getD 0) := by
+  apply List.ext_getElem?
+  intro k
+  cases hit : cs[k]? <;> simp only [RegistryLevel.ownedSpine,RegistryLevel.availableSpine,List.getElem?_map,
+    List.getElem?_mapIdx,hit,Option.map_none,Option.map_some,Option.getD_some]
+
+def RegistryLevel.ownedAt (cs : RegistryLevel H Root Below)
+    (atBelow : ∀ i, Below i → Void IO.RealWorld → Prop) (w : Void IO.RealWorld) : Prop :=
+  cs.ownedSpine.atWorld w ∧ cs.belowAt atBelow w
+
+def RegistryLevel.ownedOthersAt (cs : RegistryLevel H Root Below)
+    (atBelow : ∀ i, Below i → Void IO.RealWorld → Prop) (k : Nat) (w : Void IO.RealWorld) : Prop :=
+  ∀ j, j ≠ k → ∀ (e : (i : I) × RegistryNode H (Root i) (Below i)), cs[j]? = some e →
+    (e.2.IsLive → e.2.binding.mutex.atState e.2.state.1 w) ∧ atBelow e.1 e.2.state.2 w
+
+theorem RegistryLevel.ownedAt_index (cs : RegistryLevel H Root Below)
+    (atBelow : ∀ i, Below i → Void IO.RealWorld → Prop) (w : Void IO.RealWorld) :
+    cs.ownedAt atBelow w ↔ ∀ (k : Nat) (e : (i : I) × RegistryNode H (Root i) (Below i)), cs[k]? = some e →
+      (e.2.IsLive → e.2.binding.mutex.atState e.2.state.1 w) ∧ atBelow e.1 e.2.state.2 w := by
+  unfold RegistryLevel.ownedAt
+  rw [cs.ownedSpine_eq,← RegistryLevel.availableAt,RegistryLevel.availableAt_index]
+  constructor
+  · intro each k e hit
+    simpa [hit] using each k e.1 e.2 hit
+  · intro each k i e hit
+    simpa [hit] using each k ⟨i,e⟩ hit
+
+theorem RegistryLevel.ownedAt_set (cs : RegistryLevel H Root Below)
+    (atBelow : ∀ i, Below i → Void IO.RealWorld → Prop) (k : Nat) (i : I)
+    (e : RegistryNode H (Root i) (Below i)) (w : Void IO.RealWorld)
+    (frame : cs.ownedOthersAt atBelow k w) (here : e.IsLive → e.binding.mutex.atState e.state.1 w)
+    (below : atBelow i e.state.2 w) : RegistryLevel.ownedAt (cs.set k ⟨i,e⟩) atBelow w := by
+  apply (RegistryLevel.ownedAt_index _ _ _).mpr
+  intro j node hit
+  by_cases same : j = k
+  · subst j
+    rw [List.getElem?_set_self'] at hit
+    cases prior : cs[k]? with
+    | none => simp [prior] at hit
+    | some old =>
+      have eq : (⟨i,e⟩ : (i : I) × RegistryNode H (Root i) (Below i)) = node := by
+        simpa [prior,Function.const] using hit
+      cases eq
+      exact ⟨here,below⟩
+  · rw [List.getElem?_set_ne (Ne.symm same)] at hit
+    exact frame j same node hit
+
+theorem RegistryLevel.ownedAt_route (cs : RegistryLevel H Root Below)
+    (atBelow : ∀ i, Below i → Void IO.RealWorld → Prop) (k : Nat) (i : I)
+    (e : RegistryNode H (Root i) (Below i)) (hit : cs[k]? = some ⟨i,e⟩) (w : Void IO.RealWorld) :
+    cs.ownedAt atBelow w ↔ (e.IsLive → e.binding.mutex.atState e.state.1 w) ∧
+      atBelow i e.state.2 w ∧ cs.ownedOthersAt atBelow k w := by
+  constructor
+  · intro world
+    have each := (cs.ownedAt_index atBelow w).mp world
+    exact ⟨(each k _ hit).1,(each k _ hit).2,fun j _ v found => each j v found⟩
+  · rintro ⟨here,below,frame⟩
+    obtain ⟨valid,eq⟩ := List.getElem?_eq_some_iff.mp hit
+    have unchanged : cs.set k ⟨i,e⟩ = cs := by
+      rw [← eq]
+      exact List.set_getElem_self valid
+    rw [← unchanged]
+    exact cs.ownedAt_set atBelow k i e w frame here below
+
+theorem RegistryLevel.ownedAt_append (cs : RegistryLevel H Root Below)
+    (atBelow : ∀ i, Below i → Void IO.RealWorld → Prop) (i : I) (e : RegistryNode H (Root i) (Below i))
+    (w : Void IO.RealWorld) (live : e.IsLive)
+    (roots : (cs.ownedSpine ++ [⟨i,⟨e.state.1,some e.binding⟩⟩] : LiveRegistry H Root).atWorld w)
+    (prior : cs.belowAt atBelow w) (fresh : atBelow i e.state.2 w) :
+    RegistryLevel.ownedAt (cs ++ [⟨i,e⟩]) atBelow w := by
+  refine ⟨?_,?_⟩
+  · simpa only [RegistryLevel.ownedSpine,List.map_append,List.map_cons,List.map_nil,live,ite_false] using roots
+  · intro v mem
+    rcases List.mem_append.mp mem with old | new
+    · exact prior v old
+    · obtain rfl := List.mem_singleton.mp new
+      exact fresh
+
+theorem RegistryLevel.ownedNames_set_state (cs : RegistryLevel H Root Below) (k : Nat) (i : I)
+    (e : RegistryNode H (Root i) (Below i)) (hit : cs[k]? = some ⟨i,e⟩) (s : Root i × Below i) :
+    (RegistryLevel.ownedSpine (cs.set k ⟨i,{e with state := s}⟩)).names = cs.ownedSpine.names := by
+  apply List.ext_getElem?
+  intro j
+  by_cases eq : k = j
+  · subst j
+    simp [LiveRegistry.names,RegistryLevel.ownedSpine,List.getElem?_map,List.getElem?_set_self',hit,Function.const]
+  · simp [LiveRegistry.names,RegistryLevel.ownedSpine,List.getElem?_map,List.getElem?_set_ne eq]
+
 end OpenDP.Dynamic

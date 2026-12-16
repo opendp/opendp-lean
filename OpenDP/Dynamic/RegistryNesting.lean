@@ -61,6 +61,7 @@ theorem RegistrySnapshot.StartPlan.exists_returned {I H R C A : Type} [Decidable
 structure RegistryNode (H Root Below : Type) where
   binding : LiveBinding H Root
   state : Root × Below
+  tokens : Nat := 1
 
 abbrev RegistryLevel (H : Type) (Root Below : I → Type) := List ((i : I) × RegistryNode H (Root i) (Below i))
 
@@ -148,7 +149,7 @@ theorem RegistryLevel.atWorld_route (cs : RegistryLevel H Root Below)
 
 theorem RegistryLevel.names_set_state (cs : RegistryLevel H Root Below) (k : Nat) (i : I)
     (node : RegistryNode H (Root i) (Below i)) (hit : cs[k]? = some ⟨i,node⟩) (t : Root i × Below i) :
-    (RegistryLevel.spine (cs.set k ⟨i,⟨node.binding,t⟩⟩)).names = cs.spine.names := by
+    (RegistryLevel.spine (cs.set k ⟨i,{node with state := t}⟩)).names = cs.spine.names := by
   apply List.ext_getElem?
   intro j
   by_cases h : k = j
@@ -167,9 +168,9 @@ noncomputable def RegistryLevel.observeRouted {X Q A R T : Type} (cs : RegistryL
     (obs : RegistryObservation (project i) ((child i).step x (project i node.state) q) Returned) :
     RegistryObservation (fun (s : T × RegistryLevel H Root Below) => (erase s.1,s.2.project project))
       ((concurrentProtocol child charge initial).step x (erase r,cs.project project) (.inr (k,q)))
-      (fun s a => ∃ t reply, a = some (.inr reply) ∧ s = (r,cs.set k ⟨i,⟨node.binding,t⟩⟩) ∧ Returned t reply) := by
+      (fun s a => ∃ t reply, a = some (.inr reply) ∧ s = (r,cs.set k ⟨i,{node with state := t}⟩) ∧ Returned t reply) := by
   let record : (Root i × Below i) × A → (T × RegistryLevel H Root Below) × ConcurrentAnswer A :=
-    fun (t,a) => ((r,cs.set k ⟨i,⟨node.binding,t⟩⟩),some (.inr a))
+    fun (t,a) => ((r,cs.set k ⟨i,{node with state := t}⟩),some (.inr a))
   refine ⟨obs.law.push record,?_,?_⟩
   · have found : (cs.project project)[k]? = some ⟨i,project i node.state⟩ := by
       simp [RegistryLevel.project,List.getElem?_map,hit]

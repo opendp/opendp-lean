@@ -58,7 +58,7 @@ theorem RecursiveRegistryRuntime.prefix_replayedRoot {o : PackedOdometer} {cfg :
     actual mutex and preserves its whole subtree and enclosing frame.
     This is an operation-level theorem; it does not choose report times. -/
 theorem RecursiveBranch.Context.ffiReport_snapshot {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R}
-    (ctx : cfg.Context) (distance : Value) (raw : o.input.kind.distance.denote)
+    (ctx : cfg.Context) (live : ctx.live) (distance : Value) (raw : o.input.kind.distance.denote)
     (hd : distance.readDistance o.input.kind = .ok raw)
     (covered : o.input.covers (cast o.input.kind.distance_eq.symm raw) cfg.radius = true)
     (w : Void IO.RealWorld) (entry : ctx.atWorld ctx.state w)
@@ -66,10 +66,10 @@ theorem RecursiveBranch.Context.ffiReport_snapshot {o : PackedOdometer} {cfg : R
     ∃ u, ffiOdometerPrivacyLoss (.queryable ctx.owner.queryable) distance w = EIO.ofExcept
       (((reportBudgetLedger ctx.state.1.budget.2 (· (cast o.input.kind.distance_eq.symm raw))).map
         Value.realizedLoss).mapError Error.code) u ∧ ctx.atWorld ctx.state u := by
-  obtain ⟨u,read,here⟩ := ctx.owner.mutex.snapshot (fun s => s.budget.2) ctx.state.1 w entry.1
+  obtain ⟨u,read,here⟩ := ctx.owner.mutex.snapshot (fun s => s.budget.2) ctx.state.1 w (entry.1 live)
   refine ⟨u,?_,?_⟩
   · rw [ctx.bound,o.ffiFilterReport_snapshot cfg.radius ctx.x.val ctx.x.property cfg.charge ctx.owner.cell distance raw hd covered w,read]
-  · exact ⟨here,frame _ entry.2 read⟩
+  · exact ⟨fun _ => here,frame _ entry.2 read⟩
 
 /-- At a reachable recursive boundary, the exported root report replays
     just the publicly admitted start maps at the covered distance. -/
@@ -85,14 +85,14 @@ theorem RecursiveRegistryRuntime.rootReport_after_prefix {o : PackedOdometer} {c
       (((reportBudgetLedger (cfg.rootLedger h) (· (cast o.input.kind.distance_eq.symm raw))).map Value.realizedLoss).mapError
         Error.code) u ∧ (run.root x).mutex.atState s.1 u ∧ cfg.belowAt s.2 u := by
   have ledger := (run.prefix_replayedRoot x h stored s weight).2.1
-  let ctx : cfg.Context := ⟨x,run.root x,run.bound x,s,fun _ => True⟩
-  obtain ⟨u,report,root,tree,_⟩ := ctx.ffiReport_snapshot distance raw hd covered w ⟨here,live,trivial⟩
+  let ctx : cfg.Context := ⟨x,run.root x,run.bound x,s,(fun _ => True),True⟩
+  obtain ⟨u,report,root,tree,_⟩ := ctx.ffiReport_snapshot trivial distance raw hd covered w ⟨fun _ => here,live,trivial⟩
     (by intro _ f w u a h eq; exact ⟨frame f h.1 eq,trivial⟩)
   change ffiOdometerPrivacyLoss (.queryable (run.root x).queryable) distance w = EIO.ofExcept
     (((reportBudgetLedger s.1.budget.2 (· (cast o.input.kind.distance_eq.symm raw))).map Value.realizedLoss).mapError
       Error.code) u at report
   rw [ledger] at report
-  exact ⟨u,report,root,tree⟩
+  exact ⟨u,report,root trivial,tree⟩
 
 /-- Deterministic covered root reports may guide subsequent requests
     anywhere in the recursive tree without increasing a verified bound.
