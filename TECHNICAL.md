@@ -312,6 +312,33 @@ lengths and handle kinds, and immutable or properly synchronized objects.
 The library is not a sandbox for malicious native callers. Runtime unloading
 and reinitialization are unsupported.
 
+### Serial interactive transcript refinement
+
+`OpenDP.Dynamic.SerialTranscript` relates the actual submit kernel of an
+odometer-backed handle to `budgetProtocol`. The supported interface
+serializes calls through all aliases of that handle and accepts checked,
+certified one-shot requests with repeatable public maps. For an admitted
+call it requires a fresh ideal entropy session conditional on the prior
+history and hidden state, and no intervening writes to the parent slot.
+`SerialMutex` states the external snapshot and atomic transition contract;
+it does not assume admission outcomes or probabilities. `serial_submit_law`
+proves the joint law of the returned value and finalized slot. Public cap
+denial returns without a release or a charge; admitted release errors
+still finalize the committed generation, but are not covered by the privacy law.
+
+`SerialOdometerRuntime.view_eq` composes these steps for arbitrary analysts
+and finite horizons on this interface. The scalar-cap and finite-grid
+corollaries use the existing approximate DP, zCDP and Rényi proofs.
+`prefix_badLedger` shows that a reachable logical prefix reconstructs the
+ledger of its accepted maps. `serial_report` reads exactly this kind of
+ledger at a single snapshot; the transcript theorem itself contains
+submissions and denials, not report requests. An uncapped odometer still
+reports realized accounting, not a fixed transcript guarantee.
+
+The global distributional correspondence for nested interactive handles
+and concurrent products is not established by these serial theorems.
+The native routing and replay facts below are separate from that claim.
+
 Native budget queryables share accounting state across copies, reserve
 the charge before release, and do not refund it on execution failure.
 The reservation driver also runs in Lean's pure state-and-exception monad.
@@ -334,9 +361,10 @@ same handle with an extra reference; it does not construct another queryable.
 The runtime must initialize distinct live allocations, synchronize their
 updates, and preserve ownership and identity through the ABI. The logical
 handle model uses live allocation identities, not numerical pointer values
-across frees and reuse. The concurrent composition proofs for nonzero slack require a single good
-and bad protocol per ordered neighboring pair, valid for every analyst
-and finite horizon. For Rényi accounting the good protocol must satisfy
+across frees and reuse. The concurrent composition proofs for nonzero slack
+require one common good protocol for the ordered neighboring pair, with
+pointwise domination of its transcript laws for every analyst and finite
+horizon. For Rényi accounting the good protocol must satisfy
 all orders in the selected table simultaneously. An ordinary positive-slack
 transcript bound alone is not this premise. Verified leaves and typed
 concurrent filters supply witnesses; fixed Rényi slots use the same witness

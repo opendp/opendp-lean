@@ -990,7 +990,7 @@ theorem MeasurementRefines.postprocess [Domain D] [Metric M] [MetricSpace D M]
     MeasurementRefines (r.postprocess f) (m.postprocess f) :=
   ⟨h.domain,h.metric,h.map,fun x => (h.eval x).map f⟩
 
-private theorem MeasurementRefines.rekey {k l : SpaceKey} (h : k = l)
+theorem MeasurementRefines.rekey {k l : SpaceKey} (h : k = l)
     {r : k.Meas A} {m : k.VerifiedMeas A} (hr : k.MeasurementRefines r m) :
     l.MeasurementRefines (h ▸ r) (h ▸ m) := by cases h; exact hr
 
@@ -1738,14 +1738,21 @@ private theorem packQueryable_eval (s : PackedSpace) (privacy)
   · rw [dite_eq_right hx,eioThrow_apply] at he
     contradiction
 
+/-- As with an odometer, all copies of the fixed-budget handle close over
+    the same allocation. This handle deliberately exposes no ledger report. -/
+@[no_expose] def bindBudgetState (s : PackedSpace) (dIn : Metric.Distance s.kind.M)
+    (charge : R → PrivacyGuarantee → Option R)
+    (x : Domain.Carrier s.kind.D) (hx : Domain.member s.domain x)
+    (state : Std.Mutex (BudgetSlot R)) : PackedQueryable :=
+  ⟨s,x,hx,(fun map => do
+    let g ← EIO.ofExcept (map dIn)
+    reserveBudgetQuery state charge g),none⟩
+
 private def spawnBudgetQueryable (s : PackedSpace) (dIn : Metric.Distance s.kind.M)
     (initial : R) (charge : R → PrivacyGuarantee → Option R)
     (x : Domain.Carrier s.kind.D) (hx : Domain.member s.domain x) : EIO Error PackedQueryable := do
   let state ← Std.Mutex.new (BudgetSlot.initial initial)
-  let reserve := fun map => do
-    let g ← EIO.ofExcept (map dIn)
-    reserveBudgetQuery state charge g
-  return ⟨s,x,hx,reserve,none⟩
+  return bindBudgetState s dIn charge x hx state
 
 /-- A fixed composition owns its budget without storing a report ledger. -/
 @[no_expose] def packBudgetComposition (s : PackedSpace)
@@ -1753,6 +1760,28 @@ private def spawnBudgetQueryable (s : PackedSpace) (dIn : Metric.Distance s.kind
     (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee) : PackedMeasurement :=
   packQueryable s privacy (spawnBudgetQueryable s dIn initial charge)
+
+/-- A fixed composition allocates exactly one slot and installs its
+    reservation closure. This identifies the allocation even for nesting. -/
+theorem packBudgetComposition_eval_allocated (s : PackedSpace)
+    (dIn : Metric.Distance s.kind.M) (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
+    (x : Domain.Carrier s.kind.D) (valid : Domain.member s.domain x)
+    (h : IO.FS.Handle) (cursor : Compact.Cursor) (w : Void IO.RealWorld) :
+    ∃ hk : (packBudgetComposition s dIn initial charge privacy).input = s.kind,
+      (show s.kind.Meas Value from hk ▸ (packBudgetComposition s dIn initial charge privacy).value).eval x h cursor w =
+        (match Std.Mutex.new (BudgetSlot.initial initial) w with
+        | .mk state u => .ok (.queryable (bindBudgetState s dIn charge x valid state),cursor) u) := by
+  refine ⟨by unfold packBudgetComposition; rfl,?_⟩
+  have hx : s.kind.accepts s.domain x = true :=
+    @decide_eq_true _ (s.kind.domain.spec.memberDecidable s.domain x) valid
+  dsimp only [packBudgetComposition,packQueryable]
+  rw [dite_eq_left hx,eioBind_apply]
+  unfold spawnBudgetQueryable
+  rw [eioBind_apply]
+  simp only [liftM,baseIOLift_apply]
+  cases Std.Mutex.new (BudgetSlot.initial initial) w
+  rfl
 
 /-- Successful composition construction preserves the exact checked input,
     all descriptors, and the unused entropy cursor. -/
@@ -1831,6 +1860,39 @@ def ffiMakeAdaptiveRenyi (s : PackedSpace) (d budgets deltas : Value) (orderBits
     | none => throw .failedFunction
   else throw (p.input.mismatch q.input.kind)
 
+/-- The native driver distinguishes a public preparation error, a denied
+    reservation, and an authorized release with either outcome. Once
+    authorized, both release outcomes execute the captured finalizer. -/
+private theorem PackedQueryable.submit_apply (q : PackedQueryable) (p : PackedMeasurement)
+    (hk : p.input = q.input.kind) (w : Void IO.RealWorld) :
+    let m : q.input.kind.Meas Value := hk ▸ p.value
+    q.submit p w = match q.input.kind.checkDescriptors m.inputDomain q.input.domain m.inputMetric q.input.metric with
+      | .error e => .error e w
+      | .ok () => match q.reserve m.map w with
+        | .error e s => .error e s
+        | .ok none s => .error .failedFunction s
+        | .ok (some finish) s => match runRelease (m.eval q.data) s with
+          | .ok a t => match finish t with | .mk _ u => .ok a u
+          | .error e t => match finish t with | .mk _ u => .error e u := by
+  dsimp only
+  unfold PackedQueryable.submit
+  rw [dite_eq_left hk,eioBind_apply]
+  cases q.input.kind.checkDescriptors (hk ▸ p.value : q.input.kind.Meas Value).inputDomain
+      q.input.domain (hk ▸ p.value : q.input.kind.Meas Value).inputMetric q.input.metric with
+  | error e => rfl
+  | ok v =>
+    cases v
+    simp only [EIO.ofExcept,eioPure_apply,eioBind_apply,runReservedQuery_apply]
+    cases q.reserve (hk ▸ p.value : q.input.kind.Meas Value).map w with
+    | error e s => rfl
+    | ok token s =>
+      cases token with
+      | none => rfl
+      | some f =>
+        cases he : runRelease ((hk ▸ p.value : q.input.kind.Meas Value).eval q.data) s with
+        | error e t => cases f t; simp [he,baseIOLift_apply]
+        | ok a t => cases f t; simp [he,baseIOLift_apply,eioPure_apply]
+
 /-- A successful submission identifies the measurement's input key. -/
 theorem PackedQueryable.submit_key (q : PackedQueryable) (p : PackedMeasurement)
     (w u : Void IO.RealWorld) (a : Value) (he : q.submit p w = .ok a u) :
@@ -1848,48 +1910,24 @@ private theorem PackedQueryable.submit_success (q : PackedQueryable) (p : Packed
     q.input.kind.checkDescriptors m.inputDomain q.input.domain m.inputMetric q.input.metric = .ok () ∧
     ∃ finish s t, q.reserve m.map w = .ok (some finish) s ∧
       runRelease (m.eval q.data) s = .ok a t ∧ finish t = .mk () u := by
-  let m : q.input.kind.Meas Value := hk ▸ p.value
-  unfold PackedQueryable.submit at he
-  rw [dite_eq_left hk] at he
-  change ((EIO.ofExcept (q.input.kind.checkDescriptors m.inputDomain q.input.domain
-    m.inputMetric q.input.metric) >>= fun _ =>
-    runReservedQuery (q.reserve m.map) (fun finish => monadLift finish)
-      (fun _ => runRelease (m.eval q.data)) >>= fun a =>
-    match a with | some v => pure v | none => throw .failedFunction) : EIO Error Value) w = _ at he
-  rw [eioBind_apply] at he
-  cases hc : q.input.kind.checkDescriptors m.inputDomain q.input.domain
-    m.inputMetric q.input.metric with
-  | error e =>
-    simp only [hc,EIO.ofExcept,eioThrow_apply] at he
-    contradiction
-  | ok c =>
-    cases c
-    simp only [hc,EIO.ofExcept,eioPure_apply,eioBind_apply] at he
-    cases hs : (runReservedQuery (q.reserve m.map) (fun finish => monadLift finish)
-        (fun _ => runRelease (m.eval q.data))) w with
-    | error e v =>
-      rw [hs] at he
-      contradiction
-    | ok b v =>
-      rw [hs] at he
-      cases b with
-      | none =>
-        change (throw Error.failedFunction : EIO Error Value) v = _ at he
-        rw [eioThrow_apply] at he
-        contradiction
-      | some z =>
-        change (Pure.pure z : EIO Error Value) v = _ at he
-        rw [eioPure_apply] at he
-        obtain ⟨finish,s,t,hr,hrelease,hf⟩ := runReservedQuery_success _ _ _ w v z hs
-        have hf' : finish t = .mk () v := by
-          rw [baseIOLift_apply] at hf
-          cases h : finish t with
-          | mk a b =>
-            simp only [h] at hf
-            cases hf
-            rfl
-        cases he
-        exact ⟨hc,finish,s,t,hr,hrelease,hf'⟩
+  rw [q.submit_apply p hk w] at he
+  dsimp only at he
+  split at he
+  · contradiction
+  · rename_i hc
+    split at he
+    · contradiction
+    · contradiction
+    · rename_i finish s hr
+      split at he
+      · rename_i b t hrelease
+        cases hf : finish t with
+        | mk val v =>
+          cases val
+          rw [hf] at he
+          cases he
+          exact ⟨hc,finish,s,t,hr,hrelease,hf⟩
+      · contradiction
 
 /-- A successful native submission passes the actual descriptor check and
     returns an observation of the packed release's sampler. This does not
@@ -1953,6 +1991,11 @@ def ffiQueryableEval (v : Value) (p : PackedMeasurement) : EIO UInt64 Value :=
 
 /-- Success at the exported entry point comes from a genuine queryable
     submission. Error-code conversion cannot introduce a successful value. -/
+theorem ffiQueryableEval_bound (q : PackedQueryable) (p : PackedMeasurement) :
+    ffiQueryableEval (.queryable q) p = EIO.adapt Error.code (q.submit p) := by
+  unfold ffiQueryableEval
+  rfl
+
 theorem ffiQueryableEval_success (v : Value) (p : PackedMeasurement)
     (w u : Void IO.RealWorld) (a : Value) (he : ffiQueryableEval v p w = .ok a u) :
     ∃ q, v = .queryable q ∧ q.submit p w = .ok a u := by
@@ -2188,6 +2231,33 @@ private def PackedOdometer.restrict (o : PackedOdometer)
   packQueryable o.input privacy (fun x hx =>
     (o.restrict dIn).spawn x hx initial (fun m => m dIn) charge)
 
+/-- Forward initialization equation for a checked filter. A successful
+    source opening is sufficient; the initializer consumes no bytes. -/
+theorem packOdometerFilter_runRelease (o : PackedOdometer)
+    (dIn : Metric.Distance o.input.kind.M) (initial : R)
+    (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
+    (x : Domain.Carrier o.input.kind.D) (valid : Domain.member o.input.domain x)
+    (w v : Void IO.RealWorld) (h : IO.FS.Handle) (opened : Entropy.openSource w = .ok h v) :
+    ∃ hk : (packOdometerFilter o dIn initial charge privacy).input = o.input.kind,
+      runRelease ((show o.input.kind.Meas Value from hk ▸ (packOdometerFilter o dIn initial charge privacy).value).eval x) w =
+        (match Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap))) v with
+        | .mk state u => .ok (.queryable (o.bindFilterState dIn x valid charge state)) u) := by
+  refine ⟨by unfold packOdometerFilter; rfl,?_⟩
+  have hx : o.input.kind.accepts o.input.domain x = true :=
+    @decide_eq_true _ (o.input.kind.domain.spec.memberDecidable o.input.domain x) valid
+  rw [runRelease_open _ _ _ _ opened]
+  dsimp only [packOdometerFilter,packQueryable]
+  rw [dite_eq_left hx,eioBind_apply]
+  unfold PackedOdometer.spawn
+  rw [eioBind_apply]
+  simp only [liftM,baseIOLift_apply]
+  cases hnew : Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap))) v
+  simp only [eioPure_apply]
+  unfold PackedOdometer.bindFilterState
+  exact congrArg (fun out => EST.Out.ok (Value.queryable
+    ((o.restrict dIn).bindState x valid (fun m => m dIn) charge out.val)) out.state) hnew
+
 /-- Filter construction preserves the checked input, its public space,
     and the unused entropy cursor. -/
 theorem packOdometerFilter_eval_stores (o : PackedOdometer)
@@ -2246,6 +2316,25 @@ theorem PackedQueryable.submit_odometerFilter (parent : PackedQueryable) (o : Pa
   obtain ⟨state,hnew,hq⟩ := (o.restrict dIn).spawn_allocated
     _ hx' initial (fun m => m dIn) charge v t child hs
   exact ⟨space,hx',state,v,t,hnew,hq⟩
+
+/-- The actual call on an odometer-backed handle uses the bound state
+    and the submitted map, including when rejection or release fails. -/
+theorem PackedOdometer.submit_apply (o : PackedOdometer)
+    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (p : PackedMeasurement)
+    (hk : p.input = o.input.kind) (w : Void IO.RealWorld) :
+    let m : o.input.kind.Meas Value := hk ▸ p.value
+    (o.bindState x hx prepare charge state).submit p w =
+      match o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric with
+      | .error e => .error e w
+      | .ok () => match o.reserve prepare charge state m.map w with
+        | .error e s => .error e s
+        | .ok none s => .error .failedFunction s
+        | .ok (some finish) s => match runRelease (m.eval x) s with
+          | .ok a t => match finish t with | .mk _ u => .ok a u
+          | .error e t => match finish t with | .mk _ u => .error e u :=
+  (o.bindState x hx prepare charge state).submit_apply p hk w
 
 /-- For an odometer-backed parent the successful submission uses that
     handle's exact state and the submitted child's checked map. This is
