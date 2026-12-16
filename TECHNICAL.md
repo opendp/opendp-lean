@@ -125,6 +125,33 @@ authoritative for descriptor compatibility, membership, stability and
 privacy accounting. Language adapters handle public constructor syntax,
 value interchange and release decoding.
 
+### Grouped and calendar moment support
+
+`grouped_moments_domain(..., shared_inner=True, time_key=i, slots=s)`
+adds a public time axis to the existing key vector on each row. Each
+outer record is one protected person. Key `i` must be present in every
+row and in `[0,s)`; missing grouping keys other than the time declaration
+still follow the ordinary zero-padding convention. Add/remove counts
+one person, and replacement counts two edits.
+
+On this domain, `make_moments` and `then_moments` can interleave ordinary
+products, pair reductions, signed lags and centered scatter in direct
+request order. Products and pair reductions include every row and divide
+by the original outer-group count where applicable. Only calendar
+kernels project to occupied slots: repeated and missing times contribute
+zero to aligned products and do not enter occupied centering.
+
+The internal `_compile_moment_views` planner shares one encoded vector.
+It checks signed axes and sparse centered views against the compiled
+physical blocks in Lean. A total scatter view shares the within and
+between encodings; a reversed lag shares the transposed encoding. Pair
+and calendar programs compose their squared radii and squared native
+errors on the original person metric before choosing an outward radius
+and one numerical allowance. Apply a single noise measurement to this
+vector, then decode consumers. The sparse adjoint describes covariance
+of *ideal* isotropic noise; decoder rounding is a separate numerical
+bound, not part of the transformation's stability map.
+
 ### R adapter (experimental)
 
 With R and its development headers installed, run `bash scripts/build-r.sh`

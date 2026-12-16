@@ -195,7 +195,7 @@ def momentPairScalarEnergy? {K : Type} (domain : MomentGroupedDomain K) (keyCoun
             (t : MomentPairTerm) (he : termOK t) :
             (List.ofFn (fun j => (momentPairObservationFeature t.left t.right row j)^2)).sum ≤ (R t)^2 := by
           obtain ⟨x,hx,rfl⟩ := List.mem_map.mp hm
-          exact (momentPairTermEnergy_bound B hB _ (momentPairLift_bound key features x (hv.1.2 x hx)) t).trans he.2.2
+          exact (momentPairTermEnergy_bound B hB _ (momentPairLift_bound key features x (hv.1.2 x hx).1) t).trans he.2.2
         apply List.sum_le_sum
         intro r hr
         have hok (t : MomentPairTerm) (hm : t ∈ r) := ht t (List.mem_flatten.mpr ⟨r,hr,hm⟩)
@@ -323,7 +323,7 @@ def momentPairJointEnergy? {K : Type} (domain : MomentGroupedDomain K)
             obtain ⟨x,hx,rfl⟩ := List.mem_map.mp hm
             simp only [hval]
             have he := momentProductBasis_energy feature (List.ofFn typed) hbasis.2 hfields hr.2.2
-              x.2 (hv.1.2 x hx)
+              x.2 (hv.1.2 x hx).1
             simp only [List.map_ofFn,Function.comp_def] at he
             exact he.trans hr.2.1
           have hfull := momentPairBasisGram_insert_grouping g h basis (xs.map liftUnit) (liftUnit u)

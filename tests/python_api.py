@@ -2,6 +2,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from inspect import signature
+from itertools import product
 from pathlib import Path
 import sys
 
@@ -1669,7 +1670,17 @@ assert shared.map(1) == compact_centered.map(1)
 assert sv["between"](shared(compact_data)) == [0., 0., 0., 2.]
 assert sv["between"].adjoint([1, 2, 3, 4]) == [0, 0, 0, 1, 5/Fraction(off), 4]
 
-
+# The same native checker handles lag/scatter aliases on legacy calendars,
+# without changing a literal request's explicit precision encoding.
+literal = {"centered": 0, "scales": ((2., 2.*off), (0., 0.))}
+legacy, lv = _compile_moment_views(alias_calendar, dp.symmetric_distance(), consumers={
+    "reverse": [reverse], "scatter": [centered], "literal": [literal],
+})
+z = legacy(alias_data)
+assert lv["reverse"](z) == [3., 6., 4., 8., 5., 10.]
+assert lv["scatter"](z) == [.5, 1., 1., 2.]*2
+assert lv["literal"](z) == dp.t.make_moments(alias_calendar, dp.symmetric_distance(),
+                                             requests=[literal])(alias_data)
 
 
 def reconstruct_iv(stats):
@@ -2201,6 +2212,154 @@ for outer, inner, groups in [
 
 # Only two monomials are needed, even though the complete eighth-degree
 # feature tensor would have 32**8 coordinates.
+# The proved additive representative is independent of which alias was requested.
+alias_grouped = dp.grouped_moments_domain([(1, 4.)], max_units=4, max_rows_per_unit=3)
+alias_units = [[(7, [[2.]]), (8, [[3.]])], [(7, [[1.]])]]
+count = {"blocks": [(1., [])]}
+count_alias = {"reduce": [(0, "all", [], [], 1)]}
+for plain, alias, expected in (
+    (count, count_alias, 3.),
+    ({"blocks": [(1., [0, 0])]}, {"reduce": [(0, "all", [], [0, 0], 1)]}, 14.),
+):
+    baseline, av = _compile_moment_views(alias_grouped, dp.symmetric_distance(), consumers={"a": [plain]})
+    if expected == 3.:
+        assert baseline.map(1) - baseline.map(0) == 3
+    for consumers in ({"b": [alias]}, {"a": [plain], "b": [alias]}, {"b": [alias], "a": [plain]}):
+        tx, views = _compile_moment_views(alias_grouped, dp.symmetric_distance(), consumers=consumers)
+        assert tx.output_domain.size == 1 and tx(alias_units) == [expected]
+        assert [tx.map(i) for i in range(3)] == [baseline.map(i) for i in range(3)]
+        assert all(v == av["a"] for v in views.values())
+
+# Pair support retains duplicate times; lag and scatter use unique occupancy.
+person_domain = dp.grouped_moments_domain([(2, 4.), (3, 8.)], max_units=4,
+    max_rows_per_unit=3, shared_inner=True, time_key=1, slots=2)
+people = [
+    [([0, 0], [[1., 2.], [0., 0., 0.]]), ([1, 1], [[0., 0.], [3., 4., 5.]])],
+    [([0, 0], [[2., 0.], [0., 0., 0.]]), ([0, 0], [[1., 0.], [0., 0., 0.]]),
+     ([1, 1], [[3., 0.], [0., 0., 0.]])],
+]
+squares = {"coordinates": [[(1., [(0, 0), (0, 0)])]]}
+slope = {"reduce": [("unit", "all", [0, 0], [0, 0], 1)]}
+site = {"reduce": [(0, "all", [0], [0], 1)]}
+pair_consumers = {"raw": [count, squares], "effects": [slope, site]}
+calendar_consumers = {"lag": [forward], "within": [within], "between": [between]}
+person_consumers = {**pair_consumers, **calendar_consumers}
+metric = dp.symmetric_distance()
+person_tx, pv = _compile_moment_views(person_domain, metric, consumers=person_consumers)
+combined, cv = _compile_moment_views(person_domain, metric, consumers={
+    "reverse": [reverse], "alias": [count_alias], "total": [total], "repeat": [forward, count],
+    **dict(reversed(tuple(person_consumers.items()))),
+})
+assert combined.output_domain.size == person_tx.output_domain.size == 16
+assert [combined.map(d) for d in range(3)] == [person_tx.map(d) for d in range(3)]
+assert combined.map(2) - combined.map(1) == combined.map(1) - combined.map(0)
+assert combined.input_domain == person_domain
+assert not person_domain.member([[([0], people[0][0][1])]])  # absent, not time zero
+assert not person_domain.member([[([0, 2], people[0][0][1])]])
+for bad in ({"slots": 2}, {"time_key": 1}, {"slots": 0, "time_key": 1}):
+    try:
+        dp.grouped_moments_domain([(1, 1.)], max_units=4, max_rows_per_unit=3,
+                                  shared_inner=True, **bad)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("invalid time declaration accepted")
+
+def person_reference(units):
+    from collections import defaultdict
+    sites = defaultdict(list)
+    raw, effects = [0, 0], [Fraction(0), Fraction(0)]
+    lag, w, b = [0]*6, [0]*4, [0]*4
+    for person in units:
+        buckets, xs = defaultdict(list), []
+        for (g, t), (x, y) in person:
+            x, y = tuple(map(Fraction, x)), tuple(map(Fraction, y))
+            sites[g].append(x[0])
+            xs.append(x[0]**2)
+            buckets[t].append((x, y))
+        raw[0] += len(xs)
+        raw[1] += sum(xs)
+        if xs:
+            effects[0] += sum(xs)**2 / len(xs)
+        slots = {t: rows[0] for t, rows in buckets.items() if len(rows) == 1}
+        if 0 in slots and 1 in slots:
+            lag = [z + a*c for z, (a,c) in zip(lag, product(slots[0][0], slots[1][1]), strict=True)]
+        occupied = [x for x, _ in slots.values()]
+        if occupied:
+            mu = [sum(x[j] for x in occupied)/len(occupied) for j in range(2)]
+            for i, j in product(range(2), repeat=2):
+                w[2*i+j] += sum((x[i]-mu[i])*(x[j]-mu[j]) for x in occupied)
+                b[2*i+j] += len(occupied)*mu[i]*mu[j]
+    effects[1] = sum(sum(xs)**2 / len(xs) for xs in sites.values())
+    return {"raw": raw, "effects": effects, "lag": lag, "within": w, "between": b,
+            "reverse": [lag[3*i+j] for j in range(3) for i in range(2)], "repeat": [*lag, raw[0]],
+            "alias": raw[:1], "total": [a+c for a,c in zip(w,b,strict=True)]}
+
+assert person_reference(people) == {
+    "raw": [5, 15], "effects": [Fraction(1, 2)+Fraction(196, 3), Fraction(59, 6)],
+    "lag": [3,4,5,6,8,10], "reverse": [3,6,4,8,5,10], "repeat": [3,4,5,6,8,10,5],
+    "within": [Fraction(1,2),1,1,2], "between": [Fraction(19,2),1,1,2],
+    "total": [10,2,2,4], "alias": [5],
+}
+assert person_reference(people[:1])["effects"][1] == 1
+assert person_reference(people[1:])["effects"][1] == Fraction(27, 2)
+for units in (people, people[:1], people[1:], [p[::-1] for p in people[::-1]], []):
+    encoded = combined(units)
+    assert encoded == person_tx(units)
+    expected = person_reference(units)
+    for name, view in cv.items():
+        exact, decoded = view.exact(encoded), view(encoded)
+        assert all(abs(a-b) < Fraction(1, 10**12) for a,b in zip(exact, expected[name], strict=True))
+        assert all(abs(Fraction(v)-q) <= e for v,q,e in
+                   zip(decoded, exact, view.rounding_error_bounds(encoded), strict=True))
+
+direct = (person_domain, metric) >> dp.t.then_moments(requests=[reverse, site, centered, count, forward])
+ref = person_reference(people)
+assert direct(people) == list(map(float, [*ref["reverse"], ref["effects"][1], *ref["within"],
+                                        *ref["between"], 5, *ref["lag"]]))
+with patch.object(_backend, "_moment_request_args", lambda r: wrong_lag_axis(r)
+                  if set(r) == {"lag"} else original_request(r)):
+    try:
+        _compile_moment_views(person_domain, metric, consumers=person_consumers)
+    except dp.OpenDPException as exc:
+        assert exc.variant == "FFI"
+    else:
+        raise AssertionError("incorrect physical lag orientation accepted in a mixed plan")
+try:
+    _backend._SparseMomentView((((combined.output_domain.size, Fraction(1)),),),
+                               combined.output_domain.size)(combined(people))
+except dp.OpenDPException as exc:
+    assert exc.variant == "FFI"
+else:
+    raise AssertionError("invalid native decoder index accepted")
+
+parts = [_compile_moment_views(person_domain, metric, consumers=c)[0]
+         for c in (pair_consumers, calendar_consumers)]
+for d in (0, 1):
+    actual = combined.map(d) - (combined.map(0) if d else 0)
+    energies = sum((tx.map(d) - (tx.map(0) if d else 0))**2 for tx in parts)
+    assert math.isclose(float(actual**2), float(energies), rel_tol=1e-14)
+
+# A nonsymmetric contrast is transposed by the adjoint, not independently noised.
+z = combined(people)
+u, v = [1,2,3,4,5,6], [1,4,2,5,3,6]
+a, b = cv["lag"].adjoint(u), cv["reverse"].adjoint(v)
+assert a == b
+assert sum(w*Fraction(q) for w,q in zip(a,z,strict=True)) == sum(
+    w*q for w,q in zip(v,cv["reverse"].exact(z),strict=True))
+scale = math.nextafter(float(combined.map(1)), math.inf)
+private = combined >> dp.m.then_gaussian(scale=scale)
+assert private.check(1, dp.PrivacyBudget(zCDP=(.5, 0.)))
+noisy = private(people)
+answers = {k: view(noisy) for k, view in cv.items()}
+assert {k: view(noisy) for k, view in pv.items()} == {k: answers[k] for k in pv}
+assert answers["alias"] == answers["raw"][:1]
+assert answers["repeat"] == answers["lag"] + answers["alias"]
+assert answers["reverse"] == [answers["lag"][3*i+j] for j in range(3) for i in range(2)]
+assert cv["total"].exact(noisy) == [x+y for x,y in zip(cv["within"].exact(noisy),
+                                                      cv["between"].exact(noisy), strict=True)]
+assert Fraction(scale)**2 * sum(x*y for x,y in zip(a,b,strict=True)) == Fraction(scale)**2 * sum(x*x for x in u)
+
 wide = dp.grouped_moments_domain([(32, 1.)], max_units=2, max_rows_per_unit=2)
 sparse_data = [[(0, [[1.] + [0.]*31]), (0, [[0.]*31 + [1.]])]]
 for outer, inner, radius in [("unit", "all", 2), (0, "unit", 2), (0, "all", 6)]:

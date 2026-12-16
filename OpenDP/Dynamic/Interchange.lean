@@ -560,7 +560,7 @@ def ffiDomainMomentGroupedCalendar (domain : PackedDomain) (groups : UInt64) : O
 def ffiDomainGroupedMoments (domain : PackedDomain) (cap : UInt64) : Option PackedDomain := do
   match domain with
   | ⟨.momentRows,d⟩ =>
-    let inner := momentDatasetDomain (⟨d.vector.elementDomain⟩ : MomentKeyedRowDomain) cap.toNat false
+    let inner := momentDatasetDomain ({row := d.vector.elementDomain} : MomentKeyedRowDomain) cap.toNat false
     return ⟨.momentGrouped,⟨⟨inner,d.vector.size⟩,d.maxRows⟩⟩
   | _ => none
 
@@ -570,8 +570,29 @@ def ffiDomainGroupedMoments (domain : PackedDomain) (cap : UInt64) : Option Pack
 def ffiDomainSharedGroupedMoments (domain : PackedDomain) (cap : UInt64) : Option PackedDomain := do
   match domain with
   | ⟨.momentRows,d⟩ =>
-    let inner := momentDatasetDomain (⟨d.vector.elementDomain⟩ : MomentKeyedRowDomain (List Nat)) cap.toNat false
+    let inner := momentDatasetDomain ({row := d.vector.elementDomain} : MomentKeyedRowDomain (List Nat)) cap.toNat false
     return ⟨.momentShared,⟨⟨inner,d.vector.size⟩,d.maxRows⟩⟩
+  | _ => none
+
+@[export odp_lean_domain_moment_time_axis]
+def ffiDomainMomentTimeAxis (domain : PackedDomain) (index slots : UInt64) : Option PackedDomain := do
+  match domain with
+  | ⟨.momentShared,d⟩ =>
+    let inner := d.vector.elementDomain
+    let row := inner.vector.elementDomain
+    if slots == 0 || row.time.isSome then none else
+    let row := {row with time := some (.key index.toNat slots.toNat)}
+    let inner := {inner with vector := {inner.vector with elementDomain := row}}
+    return ⟨.momentShared,{d with vector := {d.vector with elementDomain := inner}}⟩
+  | _ => none
+
+@[export odp_lean_space_moment_time_axis]
+def ffiSpaceMomentTimeAxis (s : PackedSpace) : Option Value := do
+  match s with
+  | ⟨⟨.momentShared,_⟩,d,_,_⟩ =>
+    let axis ← d.vector.elementDomain.vector.elementDomain.time
+    let .key index slots := axis
+    return .mk .natList [index,slots]
   | _ => none
 
 @[export odp_lean_space_moment_unit_cap]

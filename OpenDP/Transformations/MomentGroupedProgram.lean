@@ -11,20 +11,45 @@ open scoped BigOperators
 
 set_option warningAsError true
 
+/-- Only a key vector may have a declared time axis. A missing time key
+    fails membership: unlike grouping keys it is not zero-padded. -/
+inductive MomentTimeAxis : Type → Type
+  | key (index slots : Nat) : MomentTimeAxis (List Nat)
+
+instance {K : Type} : DecidableEq (MomentTimeAxis K) := fun a b => by
+  cases a with
+  | key i s =>
+    cases b with
+    | key j t =>
+      exact if h : i = j ∧ s = t then isTrue (by rw [h.1,h.2])
+        else isFalse (fun he => by cases he; exact h ⟨rfl,rfl⟩)
+
+def MomentTimeAxis.member : {K : Type} → MomentTimeAxis K → K → Prop
+  | _, .key i s, keys => keys[i]?.getD s < s
+
+def MomentTimeAxis.memberDecidable {K : Type} (a : MomentTimeAxis K) (k : K) :
+    Decidable (a.member k) := by
+  cases a
+  exact Nat.decLt _ _
+
 /-- The key may be private and need not lie in a small public universe.
     The enclosing nested dataset bounds protected records and their leaves. -/
 structure MomentKeyedRowDomain (K : Type := Nat) where
   row : MomentFieldDomain
+  time : Option (MomentTimeAxis K) := none
   deriving DecidableEq
 
 @[reducible]
 instance {K : Type} : Domain (MomentKeyedRowDomain K) where
   Carrier := K × Array FloatArray
-  member d r := Domain.member d.row r.2
+  member d r := Domain.member d.row r.2 ∧ (∀ a ∈ d.time, a.member r.1)
 
 def MomentKeyedRowDomain.memberDecidable {K : Type} (d : MomentKeyedRowDomain K)
-    (r : K × Array FloatArray) : Decidable (Domain.member d r) :=
-  d.row.memberDecidable r.2
+    (r : K × Array FloatArray) : Decidable (Domain.member d r) := by
+  change Decidable (Domain.member d.row r.2 ∧ (∀ a ∈ d.time, a.member r.1))
+  letI := d.row.memberDecidable r.2
+  letI (a : MomentTimeAxis K) := a.memberDecidable r.1
+  infer_instance
 
 abbrev MomentGroupedDomain (K : Type := Nat) :=
   MomentDatasetDomain (MomentDatasetDomain (MomentKeyedRowDomain K))

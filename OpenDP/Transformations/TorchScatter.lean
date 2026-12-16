@@ -1264,12 +1264,15 @@ theorem momentCalendarLagCons_energy_le (d : MomentCalendarDomain)
   simp only [hsum]
   exact he
 
+set_option maxHeartbeats 600000 in
 /-- A layout of a centered Gram workload may select and scale coordinates,
     provided its ideal energy contracts the full symmetric matrices.
     Numerical certification and the tensor reduction are shared by all
     layouts, including the original unscaled rectangular representation. -/
 def certifyCenteredLayout? (d : MomentCalendarDomain) {p k : Nat}
+    (index : Fin p → MomentFieldIndex d.row)
     (row : Array FloatArray → Fin p → Float)
+    (hindex : ∀ x i, row x i = momentFieldCoordinate d.row x (index i))
     (j : Fin k → Bool × Fin p × Fin p)
     (scaled : Fin k → Prop) [DecidablePred scaled]
     (off : Fin k → Float) (s : Fin k → Rat)
@@ -1376,11 +1379,23 @@ def certifyCenteredLayout? (d : MomentCalendarDomain) {p k : Nat}
       (fun xs hx => (contract (gram xs) (momentCenteredGramExact_symm f (occupied xs))).trans
         (hnorm xs hx))
       (fun xs ys hx hy => (hdiff xs ys).trans (hdiam xs ys hx hy)) compute hcompute
+    let terms (i : Fin k) : CalendarCenteredCoordinate d × Rat :=
+      (⟨(j i).1,index (j i).2.1,index (j i).2.2⟩, if scaled i then s i else 1)
+    let layout : CalendarCenteredLayout block := ⟨List.ofFn terms,fun xs => by
+      simp only [block,CertifiedUnitBlock.ofFn,List.map_ofFn,Function.comp_def]
+      apply congrArg List.ofFn
+      funext i
+      simp only [terms,ideal,value,gram,momentCenteredGramExact,CalendarCenteredCoordinate.exact,
+        occupied,f,hindex,momentOccupiedMeanExact]
+      by_cases hi : scaled i
+      · simp only [hi,ite_true]
+        exact mul_comm _ _
+      · simp only [hi,ite_false,one_mul]⟩
     if E2 ≤ D2 then
       return ⟨block,E2,fun r xs hx => by
         simp only [block,CertifiedUnitBlock.ofFn,List.map_ofFn,Function.comp_def]
-        exact (hdiff _ _).trans (hlocal r xs hx),none⟩
-    else return CertifiedCalendarBlock.ofUnit block
+        exact (hdiff _ _).trans (hlocal r xs hx),none,some layout⟩
+    else return {CertifiedCalendarBlock.ofUnit block with centeredLayout := some layout}
   else none
 
 /-- A public row-count and magnitude budget certifies either centered
@@ -1725,7 +1740,7 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
     else
       match offScale,scales with
       | none,none =>
-        certifyCenteredLayout? d row momentCenteredIndex (fun _ => False) (fun _ => 0) (fun _ => 0)
+        certifyCenteredLayout? d index row (fun _ _ => rfl) momentCenteredIndex (fun _ => False) (fun _ => 0) (fun _ => 0)
           (fun _ h => h.elim) budgetAt hrow energy
           (fun g _ => by simp only [ite_false]; exact le_rfl)
           (C^2) (2*C^2) E2 hnorm hdiam hlocal
@@ -1810,7 +1825,7 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
             have ha (k : Bool) : (if k then a true else a false) = a k := by cases k <;> rfl
             simpa only [momentCenteredEnergy,occupied,momentCalendarOccupied_records,ha,EW,w] using
               (momentCalendarCentered_weighted_edit_le d f Q hQ henergy (a false) (a true) r xs hx)
-          certifyCenteredLayout? d row j (fun i => weight i ≠ 1)
+          certifyCenteredLayout? d index row (fun _ _ => rfl) j (fun i => weight i ≠ 1)
             coefficient weight (fun i _ => hscale i) budgetAt hrow
             (momentCenteredEnergy a) hcontract
             (M*C^2) (M*(2*C^2)) EW hnormW hdiamW hlocalW
@@ -1999,7 +2014,7 @@ def certifyCalendarLag? (d : MomentCalendarDomain)
                 exactGram (momentCalendarRecords d.slots xs) a b)^2)]
             simp only [hcanon]
             exact momentCalendarLagCons_energy_le d left right lag zero hz hz0.1 hz0.2 r xs hx,
-              some layout⟩
+              some layout,none⟩
         else return { CertifiedCalendarBlock.ofUnit block with lagLayout := some layout }
       else none
   else none

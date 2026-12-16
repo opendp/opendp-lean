@@ -250,8 +250,8 @@ def makeGroupedCalendarBlocks? (d : MomentGroupedCalendarDomain) (n : Nat)
             (fun x i => (b.coordinate i).ideal x) budget
             (fun x hx i => by
               simpa only [budget,indexed.property] using (b.coordinate i).sound x hx)
-            E h.2.2.1 h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1
-            h.2.2.2.2.2.2.2 h.2.2.2.1 b.compute (group.eval xs) hg.2 hg.1.2))
+            E (by exact_mod_cast h.2.2.1) h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1
+            h.2.2.2.2.2.2.2 (by exact_mod_cast h.2.2.2.1) b.compute (group.eval xs) hg.2 hg.1.2))
   else none
 
 end OpenDP

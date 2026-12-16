@@ -327,6 +327,48 @@ structure CalendarLagLayout {d : MomentCalendarDomain} (unit : CertifiedUnitBloc
   sound : ∀ xs, unit.coordinates.map (fun c => c.ideal xs) =
     terms.map (fun c => c.exact xs)
 
+structure CalendarCenteredCoordinate (d : MomentCalendarDomain) where
+  between : Bool
+  left : MomentFieldIndex d.row
+  right : MomentFieldIndex d.row
+  deriving DecidableEq
+
+def CalendarCenteredCoordinate.exact {d : MomentCalendarDomain}
+    (c : CalendarCenteredCoordinate d) (xs : List (Nat × Array FloatArray)) : Rat :=
+  let occupied := momentCalendarOccupied d.slots xs
+  let f (i : MomentFieldIndex d.row) (x : Array FloatArray) :=
+    (decodeFloat (momentFieldCoordinate d.row x i)).getD 0
+  let z (i : MomentFieldIndex d.row) (x : Array FloatArray) :=
+    let mean := (occupied.map (f i)).sum / ((max 1 occupied.length : Nat) : Rat)
+    if c.between then mean else f i x - mean
+  (occupied.map (fun x => z c.left x * z c.right x)).sum
+
+def CalendarCenteredCoordinate.normalize {d : MomentCalendarDomain}
+    (c : CalendarCenteredCoordinate d) : CalendarCenteredCoordinate d :=
+  if c.left.1.val > c.right.1.val ∨
+    (c.left.1.val = c.right.1.val ∧ c.left.2.val > c.right.2.val) then
+    ⟨c.between,c.right,c.left⟩
+  else c
+
+theorem CalendarCenteredCoordinate.normalize_sound {d : MomentCalendarDomain}
+    (c : CalendarCenteredCoordinate d) (xs : List (Nat × Array FloatArray)) :
+    c.normalize.exact xs = c.exact xs := by
+  unfold normalize
+  split
+  · simp only [exact]
+    congr 1
+    apply List.map_congr_left
+    intro x _
+    exact mul_comm _ _
+  · rfl
+
+/-- Metadata is attached by the numeric kernel, with exact binary64
+    scales (including zero off-diagonals) and the actual coordinate order. -/
+structure CalendarCenteredLayout {d : MomentCalendarDomain} (unit : CertifiedUnitBlock d) where
+  terms : List (CalendarCenteredCoordinate d × Rat)
+  sound : ∀ xs, unit.coordinates.map (fun c => c.ideal xs) =
+    terms.map (fun (c,q) => q*c.exact xs)
+
 /-- A calendar block carries an optional improvement over its full-unit
     replacement bound when used under raw-row adjacency. Both bounds
     refer to the same canonical occupied records and coordinates. -/
@@ -338,13 +380,14 @@ structure CertifiedCalendarBlock (d : MomentCalendarDomain) where
       (c.ideal (momentCalendarRecords d.slots (r::xs)) -
         c.ideal (momentCalendarRecords d.slots xs))^2)).sum ≤ editSqBound
   lagLayout : Option (CalendarLagLayout unit) := none
+  centeredLayout : Option (CalendarCenteredLayout unit) := none
 
 def CertifiedCalendarBlock.ofUnit {d : MomentCalendarDomain} (b : CertifiedUnitBlock d) :
     CertifiedCalendarBlock d :=
   ⟨b,b.replacementSqBound,fun r xs hx =>
     b.replacement_energy_le _ _
       (momentCalendarRecords_member d _ hx)
-      (momentCalendarRecords_member d _ (fun x hm => hx x (by simp [hm]))),none⟩
+      (momentCalendarRecords_member d _ (fun x hm => hx x (by simp [hm]))),none,none⟩
 
 def momentCalendarField (d : MomentCalendarDomain)
     (i : Fin (d.slots*d.row.fields.size)) : Fin d.row.fields.size :=

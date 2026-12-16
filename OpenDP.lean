@@ -3,6 +3,8 @@ module
 public import OpenDP.PrivacyDefinitions
 public import OpenDP.Transformations
 public import OpenDP.Transformations.MomentDecoder
+public import OpenDP.Transformations.MomentPersonCalendar
+public import OpenDP.Transformations.MomentCalendarViews
 public import OpenDP.Measurements
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
@@ -248,18 +250,33 @@ def compileMomentRequests? (domain : MomentFieldDomain) (requests : Value)
   let rs ← momentArgs? count (← requests.second)
   rs.mapM (fun r => compileMomentRequest? domain r logical)
 
+def momentRequestList? (requests : Value) : Option (List Value) := do
+  let count ← (← requests.first).as .nat
+  momentArgs? count (← requests.second)
+
+def calendarLagRequest? (d : MomentCalendarDomain) (v : Value) :
+    Option (Fin d.row.fields.size × Fin d.row.fields.size × Nat × Bool) := do
+  let [arg] ← momentArgs? 1 (← v.second) | none
+  let (l,r,h,rev) ← match ← arg.as .natList with
+    | [l,r,h] => some (l,r,h,0)
+    | [l,r,h,rev] => some (l,r,h,rev)
+    | _ => none
+  if hl : l < d.row.fields.size then
+    if hr : r < d.row.fields.size then
+      if h ≥ d.slots || rev > 1 || (rev == 1 && h == 0) then none else
+      some (⟨l,hl⟩,⟨r,hr⟩,h,rev == 1)
+    else none
+  else none
+
 /-- Ordinary requests use the same packed slot-major layout as calendar
     packing. Occupied statistics are evaluated on the original unit. -/
-def compileCalendarMomentRequests? (d : MomentCalendarDomain) (requests : Value) :
+def compileCalendarMomentList? (d : MomentCalendarDomain) (rs : List Value) :
     Option (List (List (CertifiedCalendarBlock d))) := do
   let zero := momentCalendarZero d
   letI := d.row.memberDecidable zero
   if hz : Domain.member d.row zero then do
     let layout := momentCalendarLayout d
     if hr : ∀ i : Fin layout.fields.size, 0 ≤ (layout.fields[i.val]'i.isLt).radius then do
-      let count ← (← requests.first).as .nat
-      if count == 0 then none else do
-      let rs ← momentArgs? count (← requests.second)
       rs.mapM fun r => do
         let kind ← (← r.first).as .nat
         if kind == 4 || kind == 6 || kind == 7 || kind == 10 then do
@@ -281,13 +298,9 @@ def compileCalendarMomentRequests? (d : MomentCalendarDomain) (requests : Value)
             let b ← certifyCalendarCentered? d fs off scales coupled
             return [b]
         else if kind == 5 then do
-          let [arg] ← momentArgs? 1 (← r.second) | none
-          let [l,r,h] ← arg.as .natList | none
-          if hl : l < d.row.fields.size then
-            if hr : r < d.row.fields.size then
-              (certifyCalendarLag? d ⟨l,hl⟩ ⟨r,hr⟩ h hz).map (fun b => [b])
-            else none
-          else none
+          let (l,r,h,rev) ← calendarLagRequest? d r
+          if rev then none else
+          (certifyCalendarLag? d l r h hz).map (fun b => [b])
         else do
           let bs ← compileMomentRequest? layout r
           let lowered ← bs.mapM (fun b => b.lower? hr)
@@ -296,6 +309,11 @@ def compileCalendarMomentRequests? (d : MomentCalendarDomain) (requests : Value)
               (fun xs hx => momentCalendarPack_member d zero hz xs hx))
     else none
   else none
+
+def compileCalendarMomentRequests? (d : MomentCalendarDomain) (requests : Value) :
+    Option (List (List (CertifiedCalendarBlock d))) := do
+  let rs ← momentRequestList? requests
+  if rs.isEmpty then none else compileCalendarMomentList? d rs
 
 /-- Public request widths are read from the same certified blocks that
     determine the transformation's physical output. -/
@@ -441,42 +459,78 @@ def ffiDecodeSparseMomentView (release rows : Value) : Option Value := do
 @[export odp_lean_moment_views]
 def ffiMomentViews (t : Packed) : Option Value := t.momentViews
 
-/-- A signed logical lag is checked in its original orientation against
-    the ordered descriptors of the actual direct physical contractions.
-    No host-supplied transpose or second physical compilation is needed. -/
-def checkCalendarLagViews? (d : MomentCalendarDomain)
-    (blocks : List (CertifiedCalendarBlock d)) (logical : Value) : Option Value := do
-  let layouts ← blocks.mapM (fun b => b.lagLayout.map CalendarLagLayout.terms)
-  let terms := layouts.flatten.toArray
-  let key (c : CalendarLagCoordinate d) :=
-    (c.left.1.val,c.left.2.val,c.right.1.val,c.right.2.val,c.lag)
-  let mut offsets : Std.HashMap (Nat × Nat × Nat × Nat × Nat) Nat := {}
-  for i in [:terms.size] do
-    let c ← terms[i]?
-    offsets := offsets.insert (key c) i
-  let count ← (← logical.first).as .nat
-  let requests ← momentArgs? count (← logical.second)
-  let views ← requests.mapM fun r => do
-    let kind ← (← r.first).as .nat
-    if kind != 5 then none else do
-      let [arg] ← momentArgs? 1 (← r.second) | none
-      let [l,r,h,rev] ← arg.as .natList | none
-      if hl : l < d.row.fields.size then
-        if hr : r < d.row.fields.size then
-          if h ≥ d.slots || rev > 1 then none else do
-          let logical := calendarLagCoordinates d ⟨l,hl⟩ ⟨r,hr⟩ h (rev == 1)
-          let spans ← logical.mapM fun c => do
-            let i ← offsets[key c]?
-            if hi : i < terms.size then
-              if he : terms[i] = c then
-                let _cert : ∀ xs, terms[i].exact xs = c.exact xs := fun xs => by rw [he]
-                some (Value.product (.mk .natList [i,i+1]) (momentViewRatioValue 1))
-              else none
-            else none
-          return .list spans.toArray
-        else none
-      else none
-  return .list views.toArray
+def momentSparseRowValue (ws : List (Nat × Rat)) : Value :=
+  .list (ws.map fun (i,q) => Value.product (.mk .nat i) (momentViewRatioValue q)).toArray
+
+/-- Original requests specify signed axes or unscaled occupied scatter
+    (within, between, both, or their sum). Each logical row is a short
+    sum of exact calendar atoms, independent of the selected encoding. -/
+def calendarLogicalCoordinates? (d : MomentCalendarDomain) (v : Value) :
+    Option (List (List (CalendarViewAtom d))) := do
+  match ← (← v.first).as .nat with
+  | 5 =>
+    let (l,r,h,reverse) ← calendarLagRequest? d v
+    return (calendarLagCoordinates d l r h reverse).map (fun c => [.lag c])
+  | 12 =>
+    let [arg] ← momentArgs? 1 (← v.second) | none
+    let mode::fields ← arg.as .natList | none
+    if fields.isEmpty then none else
+    let fields ← fields.mapM fun i =>
+      if h : i < d.row.fields.size then some (⟨i,h⟩ : Fin d.row.fields.size) else none
+    let groups ← match mode with
+      | 0 => some [[false],[true]]
+      | 1 => some [[false]]
+      | 2 => some [[true]]
+      | 3 => some [[false,true]]
+      | _ => none
+    let indices := fields.flatMap (momentFieldChoices d.row)
+    return groups.flatMap fun modes => indices.flatMap fun a => indices.map fun b =>
+      modes.map fun k => .centered (CalendarCenteredCoordinate.normalize ⟨k,a,b⟩)
+  | _ => none
+
+/-- Offsets and exact inverse scales come from the actual physical
+    blocks. No second native compilation or host-side width inference. -/
+def checkCalendarMomentViews? (d : MomentCalendarDomain)
+    (blocks : List (CertifiedCalendarBlock d)) (logical : List Value) :
+    Option (List (List (List (Nat × Rat)))) := do
+  let layout ← calendarViewLayout? blocks
+  let physical := layout.terms.toArray
+  let mut offsets : Std.HashMap (Nat × Nat × Nat × Nat × Nat × Nat) Nat := {}
+  for i in [:physical.size] do
+    let (a,q) ← physical[i]?
+    if q != 0 then offsets := offsets.insert a.key i
+  logical.mapM fun r => do
+    let rows ← calendarLogicalCoordinates? d r
+    rows.mapM fun row => do
+      let cert ← certifyCalendarView? physical (fun a => offsets[a.key]?) row
+      return cert.weights.map (fun (i,q) => (i.val,q))
+
+/-- Literal (including explicitly scaled) requests are compiled from the
+    logical input itself. Their identity rows span the actual block. -/
+def compileCheckedCalendarViews? (d : MomentCalendarDomain) (physical logical : List Value)
+    (person : Bool := false) :
+    Option (List (CertifiedCalendarBlock d) × List (List (List (Nat × Rat)))) := do
+  let kinds ← logical.mapM fun r => do (← r.first).as .nat
+  let isView (k : Nat) := k == 5 || k == 12
+  let shared := (logical.zip kinds).filterMap fun (r,k) => if isView k then some r else none
+  let bs ← compileCalendarMomentList? d physical
+  let mut blocks := bs.flatten.toArray
+  let mut checked ← checkCalendarMomentViews? d bs.flatten shared
+  let mut offset := (blocks.map fun b => b.unit.coordinates.length).sum
+  let mut views := #[]
+  for (r,k) in logical.zip kinds do
+    if isView k then
+      let w::ws := checked | none
+      checked := ws
+      views := views.push w
+    else
+      if person && !(k == 6 || k == 7 || k == 10) then none else
+      let added ← compileCalendarMomentList? d [r]
+      let width := (added.flatten.map fun b => b.unit.coordinates.length).sum
+      views := views.push ((List.range width).map fun i => [(offset+i,1)])
+      blocks := blocks ++ added.flatten.toArray
+      offset := offset+width
+  return (blocks.toList,views.toList)
 
 /-- A grouped reduction uses the same scalar field order as product blocks. -/
 def momentReductionFeatures (d : MomentFieldDomain) : Array (MomentFieldIndex d) :=
@@ -516,15 +570,14 @@ def momentReductionIdentity (logical : Array MomentPairRequest) :
 
 def ffiCompileMomentReductions? {K : Type} (d : MomentGroupedDomain K)
     (keyCount : Option Nat) (key : K → Nat → Nat) (rs : List Value) (views : Bool) :
-    Option (MomentDatasetProgram d × Option Value) := do
+    Option (MomentDatasetProgram d × List (List (Nat × Rat))) := do
   let logical ← compileMomentReductions? rs
   let layout ← if views then compileMomentPairViews? logical else some (momentReductionIdentity logical)
   let t ← compileMomentReduction? d keyCount key
     (momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row) layout
-  let rows := (List.ofFn fun i : Fin logical.size =>
-    Value.list ((layout.views i).weights.map fun (j,q) =>
-      Value.product (.mk .nat j.val) (momentViewRatioValue q)).toArray).toArray
-  return (t,if views then some (.list rows) else none)
+  let rows := List.ofFn fun i : Fin logical.size =>
+    (layout.views i).weights.map fun (j,q) => (j.val,q)
+  return (t,rows)
 
 /-- Compile all grouped reductions into one checked moment program.
     Grouped product syntax is lowered to the same sparse pair requests. -/
@@ -536,15 +589,103 @@ def ffiCompileGroupedMomentRequests? {A : Type} (d : MomentGroupedDomain A)
   if count == 0 then none else
   let rs ← momentArgs? count (← requests.second)
   let (p,vs) ← ffiCompileMomentReductions? d keyCount key rs views
-  return (← p.toTransformation?,vs)
+  return (← p.toTransformation?,if views then some (.list (vs.map momentSparseRowValue).toArray) else none)
+
+def momentRequestKind? (v : Value) : Option Nat := do
+  (← v.first).as .nat
+
+def personCalendarPhysicalRequest? (d : MomentCalendarDomain) (r : Value) : Option Value := do
+  match ← momentRequestKind? r with
+  | 5 =>
+    let (l,r,h,rev) ← calendarLagRequest? d r
+    let axes := if rev then [r.val,l.val,h] else [l.val,r.val,h]
+    return .product (.mk .nat 5) (.product (.mk .natList axes) (.mk .nat 0))
+  | 4 | 6 | 7 | 10 => some r
+  | _ => none
+
+def personCalendarDirectIndices? (d : MomentCalendarDomain) (r : Value)
+    (bs : List (CertifiedCalendarBlock d)) : Option (List Nat) := do
+  if (← momentRequestKind? r) == 5 then
+    let checked ← checkCalendarMomentViews? d bs [r]
+    let [rows] := checked | none
+    rows.mapM fun row => do
+      let [(i,q)] := row | none
+      if q = 1 then some i else none
+  else
+    return List.range ((bs.map (fun b => b.unit.coordinates.length)).sum)
+
+/-- Both families execute on the original person domain. Only calendar
+    blocks project timestamps; pair reductions still see every row.
+    Direct calls preserve request order by an isometric permutation. -/
+def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Value)
+    (logical : Option Value) : Option (MomentDatasetProgram d × Option Value) := do
+  let rs ← momentRequestList? requests
+  let original ← logical.elim (some rs) momentRequestList?
+  if original.isEmpty then none else
+  let kinds ← original.mapM momentRequestKind?
+  let pairRequests := (original.zip kinds).filterMap fun (r,k) => if k == 11 then some r else none
+  let calendarRequests := (original.zip kinds).filterMap fun (r,k) => if k == 11 then none else some r
+  let (pair,pairRows) ← ffiCompileMomentReductions? d none (fun k j => k[j]?.getD 0)
+    pairRequests logical.isSome
+  let calendar ← momentPersonCalendar? d
+  if logical.isSome then
+    let physical ← rs.mapM (personCalendarPhysicalRequest? calendar.domain)
+    let (blocks,checked) ← compileCheckedCalendarViews? calendar.domain physical calendarRequests true
+    let p ← calendar.program? blocks
+    let mut rows := #[]
+    let mut pairs := pairRows
+    let mut calendars := checked
+    for kind in kinds do
+      if kind == 11 then
+        let w::ws := pairs | none
+        pairs := ws
+        rows := rows.push (.list #[momentSparseRowValue w])
+      else
+        let w::ws := calendars | none
+        calendars := ws
+        rows := rows.push (.list (w.map fun row =>
+          momentSparseRowValue (row.map fun (i,q) => (pair.width+i,q))).toArray)
+    return (pair.append p,some (.list rows))
+  else
+    let physical ← calendarRequests.mapM (personCalendarPhysicalRequest? calendar.domain)
+    let blocks ← compileCalendarMomentList? calendar.domain physical
+    let orders ← (calendarRequests.zip blocks).mapM fun (r,bs) =>
+      personCalendarDirectIndices? calendar.domain r bs
+    let p ← calendar.program? blocks.flatten
+    let mut ids := #[]
+    let mut j := 0
+    let mut offset := pair.width
+    let mut orders := orders
+    for kind in kinds do
+      if kind == 11 then
+        ids := ids.push j
+        j := j+1
+      else
+        let order::rest := orders | none
+        orders := rest
+        ids := ids ++ (order.map (offset+·)).toArray
+        offset := offset+order.length
+    return (← (pair.append p).reorder? ids,none)
+
+def ffiCalendarWorkload? (d : MomentCalendarDomain) (requests : Value) (logical : Option Value) :
+    Option (List (CertifiedCalendarBlock d) × Option Value) := do
+  match logical with
+  | none =>
+    let blocks ← compileCalendarMomentRequests? d requests
+    return (blocks.flatten,none)
+  | some logical =>
+    let (blocks,rows) ← compileCheckedCalendarViews? d (← momentRequestList? requests)
+      (← momentRequestList? logical)
+    if blocks.isEmpty then none else
+    return (blocks,some (.list (rows.map (fun r => .list (r.map momentSparseRowValue).toArray)).toArray))
 
 /-- Compile the common ordered workload on its declared input geometry.
     Compose before numerical error accounting and noise calibration. -/
 def ffiMakeMomentsWith (s : PackedSpace) (requests : Value)
-    (lagLogical : Option Value) (reductionViews : Bool := false) : Option Packed := do
+    (logical : Option Value) (reductionViews : Bool := false) : Option Packed := do
   match s with
   | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
-    if lagLogical.isSome || reductionViews then none else
+    if logical.isSome || reductionViews then none else
     if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
     let domain := d.vector.elementDomain
     let blocks ← compileMomentRequests? domain requests
@@ -554,9 +695,7 @@ def ffiMakeMomentsWith (s : PackedSpace) (requests : Value)
     if reductionViews then none else
     if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
     let domain := d.vector.elementDomain
-    let blocks ← compileCalendarMomentRequests? domain requests
-    let bs := blocks.flatMap id
-    let views ← lagLogical.mapM (checkCalendarLagViews? domain bs)
+    let (bs,views) ← ffiCalendarWorkload? domain requests logical
     let t ← makeCertifiedUnitBlocks? domain d.maxRows
       (bs.map CertifiedCalendarBlock.unit) d.vector.size.isSome
     return packTransformation ⟨.momentCalendar,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t views
@@ -564,18 +703,20 @@ def ffiMakeMomentsWith (s : PackedSpace) (requests : Value)
     if reductionViews then none else
     if d.vector.size.isSome then none else
     let domain := d.vector.elementDomain
-    let blocks ← compileCalendarMomentRequests? domain.calendar requests
-    let bs := blocks.flatMap id
-    let views ← lagLogical.mapM (checkCalendarLagViews? domain.calendar bs)
+    let (bs,views) ← ffiCalendarWorkload? domain.calendar requests logical
     let t ← makeGroupedCalendarBlocks? domain d.maxRows bs
     return packTransformation ⟨.momentGroupedCalendar,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t views
   | ⟨⟨.momentGrouped,.symmetric⟩,d,_,_⟩ =>
-    if lagLogical.isSome then none else
+    if logical.isSome then none else
     let (t,views) ← ffiCompileGroupedMomentRequests? d (some 1) (fun k _ => k) requests reductionViews
     return packTransformation ⟨.momentGrouped,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t views
   | ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ =>
-    if lagLogical.isSome then none else
-    let (t,views) ← ffiCompileGroupedMomentRequests? d none (fun k j => k[j]?.getD 0) requests reductionViews
+    let (t,views) ← if !reductionViews && d.vector.elementDomain.vector.elementDomain.time.isSome then do
+        let (p,views) ← ffiCompilePersonMoments? d requests logical
+        let t ← p.toTransformation?
+        pure (t,views)
+      else if logical.isSome then none else
+        ffiCompileGroupedMomentRequests? d none (fun k j => k[j]?.getD 0) requests reductionViews
     return packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t views
   | _ => none
 
@@ -587,8 +728,8 @@ def ffiMakeMoments (s : PackedSpace) (requests : Value) : Option Packed :=
 def ffiCompileReductionViews (s : PackedSpace) (requests : Value) : Option Packed :=
   ffiMakeMomentsWith s requests none true
 
-@[export odp_lean_make_calendar_lag_views]
-def ffiMakeCalendarLagViews (s : PackedSpace) (requests logical : Value) : Option Packed :=
+@[export odp_lean_make_calendar_moment_views]
+def ffiMakeCalendarMomentViews (s : PackedSpace) (requests logical : Value) : Option Packed :=
   ffiMakeMomentsWith s requests (some logical)
 
 /-- Verified whole-unit packing feeds the ordinary moment compiler. -/

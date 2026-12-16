@@ -38,7 +38,7 @@ private def regressionFeatures : Array (MomentFieldIndex regressionFieldDomain) 
   #[⟨⟨0,by decide⟩,⟨0,by decide⟩⟩,⟨⟨1,by decide⟩,⟨0,by decide⟩⟩,⟨⟨2,by decide⟩,⟨0,by decide⟩⟩]
 
 private def regressionDomain : MomentGroupedDomain (Vector Nat 1) :=
-  momentDatasetDomain (momentDatasetDomain ⟨regressionFieldDomain⟩ 3 false) 3 false
+  momentDatasetDomain (momentDatasetDomain {row := regressionFieldDomain} 3 false) 3 false
 
 -- An independent dense definition of K, Q, T and D. No symbolic products,
 -- grouping executor, normalized atoms or compiler decisions are reused.

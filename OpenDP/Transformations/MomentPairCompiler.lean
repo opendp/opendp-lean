@@ -352,19 +352,35 @@ def momentPairRequestOrderKey (r : MomentPairRequest) :=
   (r.length,r.map fun t =>
     (t.outer,t.inner,t.left,t.right,t.coefficient.num,t.coefficient.den))
 
-/-- Exact incremental elimination proposes a basis of original logical
-    coordinates in a public order independent of consumer registration.
-    Decoder rows are returned in the original logical order.
-    This is search only; the checked layout below does not trust it. -/
+def momentPairRowSides : List Nat → List Nat × List Nat
+  | [] => ([],[])
+  | [a] => ([a],[])
+  | a::b::xs => let (l,r) := momentPairRowSides xs; (a::l,b::r)
+
+/-- Use the same executable additive representative for every row atom.
+    In particular, a grouped intercept identity must not be calibrated
+    as a shared bucket. Alternating sorted factors preserves matching
+    field-product signatures for joint row Grams (each field occurs an
+    even number of times). Genuine pair kernels are left intact. The
+    layout checker certifies the rewrite against the original request. -/
+def MomentPairTerm.rowRepresentative (t : MomentPairTerm) : MomentPairTerm :=
+  match momentPairNormalize t.outer t.inner t.left t.right with
+  | .row m => let (l,r) := momentPairRowSides m; ⟨.singleton,.all,l,r,t.coefficient⟩
+  | _ => t
+
+/-- Exact incremental elimination proposes a basis in a public order
+    independent of consumer registration. Decoder rows are returned in
+    the original logical order. This is search only; the checked layout
+    below does not trust it. -/
 def proposeMomentPairViews (logical : Array MomentPairRequest) :
     Array MomentPairRequest × Array (List (Nat × Rat)) := Id.run do
   let mut physical := #[]
   let mut decoder := Array.replicate logical.size ([] : List (Nat × Rat))
   let mut pivots : Array MomentPairPivot := #[]
-  let ordered := logical.toList.zipIdx.mergeSort (fun a b =>
+  let ordered := (logical.toList.map (List.map MomentPairTerm.rowRepresentative)).zipIdx.mergeSort (fun a b =>
     (compare (momentPairRequestOrderKey a.1) (momentPairRequestOrderKey b.1)).isLE)
   for (request,i) in ordered do
-    let mut p := momentCollectMonomials (request.terms 1)
+    let mut p := momentCollectMonomials (MomentPairRequest.terms request 1)
     let mut ws := []
     for pivot in pivots do
       let q := ((p.find? (fun t => t.2 == pivot.atom)).map Prod.fst).getD 0
@@ -384,6 +400,14 @@ def proposeMomentPairViews (logical : Array MomentPairRequest) :
 structure CertifiedMomentPairLayout (logical : Array MomentPairRequest) where
   physical : Array MomentPairRequest
   views (i : Fin logical.size) : CertifiedMomentPairView physical logical[i.val]
+
+open scoped BigOperators in
+theorem CertifiedMomentPairLayout.adjoint {logical : Array MomentPairRequest}
+    (layout : CertifiedMomentPairLayout logical) (u : Fin logical.size → Rat)
+    (z : Fin layout.physical.size → Rat) :
+    (∑ i, u i*((layout.views i).weights.map (fun w => w.2*z w.1)).sum) =
+    ∑ j, (∑ i, u i*((layout.views i).weights.map (fun w => if w.1 = j then w.2 else 0)).sum)*z j :=
+  momentSparse_adjoint (fun i => (layout.views i).weights) u z
 
 /-- Every logical coordinate is checked against the selected physical
     expressions. In particular a bug in rank search cannot change an

@@ -94,11 +94,11 @@ theorem boundedMoments_decodedError {D : Type} [Domain D] {k : Nat}
       |idealRow x i| ≤ (b i).ideal ∧
         ∃ q : Rat, decodeFloat (row x i) = some q ∧
           |q| ≤ (b i).rounded ∧ |q-idealRow x i| ≤ (b i).error)
-    (E : Rat) (hE : 0 ≤ E)
+    (E : ℝ) (hE : 0 ≤ E)
     (hB : ∀ i, 0 ≤ (b i).rounded) (he : ∀ i, 0 ≤ (b i).error)
     (hsmall : momentReductionFactor n ≤ 1)
     (hlimit : ∀ i, momentCoordinateRange n (b i) ≤ momentMaxFinite)
-    (hEbudget : (List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum ≤ E^2)
+    (hEbudget : ((List.ofFn (fun i => (momentCoordinateError n (b i))^2)).sum : ℝ) ≤ E^2)
     (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs, f xs = nativeMoments row xs})
     (xs : List (Domain.Carrier D)) (hs : xs.length ≤ n)
     (hx : ∀ x ∈ xs, Domain.member domain x) :
@@ -134,7 +134,7 @@ theorem boundedMoments_decodedError {D : Type} [Domain D] {k : Nat}
   apply nativeMoments_error
     row
     ideal xs n (fun i => (b i).rounded) (fun i => ((b i).error : ℝ))
-    (E : ℝ) hlen hB (fun i => by exact_mod_cast he i) (by exact_mod_cast hE)
+    E hlen hB (fun i => by exact_mod_cast he i) hE
     _ hsmall' hlimit' hbudget'
   intro x hmem i
   obtain ⟨_,q,hq,hmag,herr⟩ := rowcert x (hx x hmem) i
@@ -203,8 +203,8 @@ def makeBoundedMoments {D : Type} [Domain D] {k : Nat}
             exact_mod_cast hs
           simpa [Dmax,hd] using hr
       · intro xs hx
-        exact boundedMoments_decodedError domain n row idealRow b rowcert E hE
-          hB he hsmall hlimit hEbudget compute xs hx.2 hx.1.2)
+        exact boundedMoments_decodedError domain n row idealRow b rowcert E (by exact_mod_cast hE)
+          hB he hsmall hlimit (by exact_mod_cast hEbudget) compute xs hx.2 hx.1.2)
 
 /-- The common constructor checks only public coordinate and workload bounds.
     Each privacy unit may use any certified native computation. -/
