@@ -152,6 +152,54 @@ vector, then decode consumers. The sparse adjoint describes covariance
 of *ideal* isotropic noise; decoder rounding is a separate numerical
 bound, not part of the transformation's stability map.
 
+### Lag-one covariance operations
+
+On a timed shared-person domain, a `lag_reduce` request is one scalar
+contraction. Each term has the form
+`(same_key, divisor, left, right, coefficient)`. The optional
+`same_key` is an ordinary private-key index. Use `None` for all
+within-person forward edges. The divisor is `None`, `"unit"` for the
+person's original mass, or `"key"` for the original mass of the
+specified key across the dataset. Endpoint monomials use flattened
+scalar field indices, with an empty monomial denoting the intercept.
+
+A `covariance` request takes `(design, components)`. The design lists
+the endpoint monomials of $W$. Each component is
+`(support, [(coefficient, left, right), ...])`. The support is an
+ordinary equality grouping expression or `"lag_one"`. Equality probes
+divide by the original outer mass and the lag-one probe has unit
+divisor. A dataset-wide divisor on lag edges is unsupported. The
+compiler expands $W^\top Q_a W$ in component order, row-major within
+each matrix, and then expands $D_{ab}=\operatorname{tr}(Q_aK_b)$ in
+row-major order. The second kernel exchanges endpoints and the
+outer probe retains its divisor. Lag-one covariance terms count both
+orientations. A matching ordinary forward-lag block can supply one or
+both orientations through a checked sparse view.
+
+The time bucket is selected before any key restriction. Only unique
+neighboring slots in one person's calendar create an edge. Duplicate
+slots and gaps suppress edges. All original rows count toward the
+person and key denominators, including rows with zero outgoing or
+incoming edges. The forward executor visits the original rows and
+looks up the current and next slot in that person's occupied buckets.
+It pools exact contributions across keys and rounds each selected
+physical statistic once.
+
+For a person of at most $b$ rows, the directed count changes by at
+most $2b$ on insertion or deletion. The same-key count divided by key
+mass has radius $b$. For a touched key of old mass $n$ and incoming
+mass $a$, the forward-edge contributions lie in $[0,1]$. Their
+average changes by at most $a/(n+a)$, or $a/2$ when $n+a\ge 2$.
+A newly occupied singleton key creates no same-key edge. Summing over
+touched keys and counting both orientations gives the radius $b$.
+Signed contractions have their own endpoint-product bounds. The
+compiler composes squared physical radii and numerical allowances
+before applying the existing $dC+2E$ stability map.
+
+These statistics define estimating equations for a lag-one covariance
+basis. Higher-lag covariance terms and fitted parameters are outside
+this contract.
+
 ### R adapter (experimental)
 
 With R and its development headers installed, run `bash scripts/build-r.sh`

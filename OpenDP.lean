@@ -3,8 +3,7 @@ module
 public import OpenDP.PrivacyDefinitions
 public import OpenDP.Transformations
 public import OpenDP.Transformations.MomentDecoder
-public import OpenDP.Transformations.MomentPersonCalendar
-public import OpenDP.Transformations.MomentCalendarViews
+public import OpenDP.Transformations.MomentLagCalendarViews
 public import OpenDP.Measurements
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
@@ -568,16 +567,20 @@ def momentReductionIdentity (logical : Array MomentPairRequest) :
     CertifiedMomentPairLayout logical :=
   ⟨logical,fun i => ⟨[(i,1)],by intro n d; simp⟩⟩
 
-def ffiCompileMomentReductions? {K : Type} (d : MomentGroupedDomain K)
-    (keyCount : Option Nat) (key : K → Nat → Nat) (rs : List Value) (views : Bool) :
+def compileEqualityMoments? {K : Type} (d : MomentGroupedDomain K)
+    (keyCount : Option Nat) (key : K → Nat → Nat) (logical : Array MomentPairRequest) (views : Bool) :
     Option (MomentDatasetProgram d × List (List (Nat × Rat))) := do
-  let logical ← compileMomentReductions? rs
   let layout ← if views then compileMomentPairViews? logical else some (momentReductionIdentity logical)
   let t ← compileMomentReduction? d keyCount key
     (momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row) layout
   let rows := List.ofFn fun i : Fin logical.size =>
     (layout.views i).weights.map fun (j,q) => (j.val,q)
   return (t,rows)
+
+def ffiCompileMomentReductions? {K : Type} (d : MomentGroupedDomain K)
+    (keyCount : Option Nat) (key : K → Nat → Nat) (rs : List Value) (views : Bool) :
+    Option (MomentDatasetProgram d × List (List (Nat × Rat))) := do
+  compileEqualityMoments? d keyCount key (← compileMomentReductions? rs) views
 
 /-- Compile all grouped reductions into one checked moment program.
     Grouped product syntax is lowered to the same sparse pair requests. -/
@@ -614,39 +617,120 @@ def personCalendarDirectIndices? (d : MomentCalendarDomain) (r : Value)
   else
     return List.range ((bs.map (fun b => b.unit.coordinates.length)).sum)
 
-/-- Both families execute on the original person domain. Only calendar
-    blocks project timestamps; pair reductions still see every row.
-    Direct calls preserve request order by an isometric permutation. -/
+inductive PersonMomentRequest
+  | equality (request : MomentPairRequest)
+  | lag (request : MomentLagRequest)
+  | calendar (request : Value)
+
+def personCovarianceComponent? (v : Value) : Option MomentPairComponent := do
+  let [support,kernel] ← momentArgs? 2 v | none
+  let code ← support.as .natList
+  let support ← if code == [4,0] then some MomentPairSupport.lagOne
+    else (momentReductionGroup? support).map MomentPairSupport.equality
+  let count ← (← kernel.first).as .nat
+  let terms ← momentArgs? count (← kernel.second)
+  let terms ← terms.mapM fun t => do
+    let [q,l,r] ← momentArgs? 3 t | none
+    return (← momentViewCoefficient? q,← l.as .natList,← r.as .natList)
+  return ⟨support,terms⟩
+
+def personLagTerm? (v : Value) : Option (Rat × MomentLagAtom) := do
+  let [key,divisor,left,right,coefficient] ← momentArgs? 5 v | none
+  let key ← match ← key.as .natList with
+    | [] => some none
+    | [k] => some (some k)
+    | _ => none
+  let divisor ← match ← divisor.as .nat with
+    | 0 => some MomentLagDivisor.none
+    | 1 => some MomentLagDivisor.person
+    | 2 => some MomentLagDivisor.key
+    | _ => none
+  return (← momentViewCoefficient? coefficient,⟨key,divisor,← left.as .natList,← right.as .natList⟩)
+
+def personMomentRequests? (r : Value) : Option (List PersonMomentRequest) := do
+  match ← momentRequestKind? r with
+  | 11 =>
+    let #[request] ← compileMomentReductions? [r] | none
+    return [.equality request]
+  | 13 =>
+    let [terms] ← momentArgs? 1 (← r.second) | none
+    let ts ← momentArgs? (← (← terms.first).as .nat) (← terms.second)
+    return [.lag (← ts.mapM personLagTerm?)]
+  | 14 =>
+    let [design,components] ← momentArgs? 2 (← r.second) | none
+    let ws ← momentArgs? (← (← design.first).as .nat) (← design.second)
+    let cs ← momentArgs? (← (← components.first).as .nat) (← components.second)
+    let ws ← ws.mapM (fun w => w.as .natList)
+    let cs ← cs.mapM personCovarianceComponent?
+    if ws.isEmpty || cs.isEmpty then none else
+    return (momentPairRegressionRequests ws cs).toList.map fun
+      | .equality t => .equality t
+      | .lag t => .lag t
+  | _ => return [.calendar r]
+
+/-- All reductions operate on the same original person records. Direct
+    calls preserve request order by an isometric permutation. -/
 def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Value)
     (logical : Option Value) : Option (MomentDatasetProgram d × Option Value) := do
   let rs ← momentRequestList? requests
   let original ← logical.elim (some rs) momentRequestList?
   if original.isEmpty then none else
-  let kinds ← original.mapM momentRequestKind?
-  let pairRequests := (original.zip kinds).filterMap fun (r,k) => if k == 11 then some r else none
-  let calendarRequests := (original.zip kinds).filterMap fun (r,k) => if k == 11 then none else some r
-  let (pair,pairRows) ← ffiCompileMomentReductions? d none (fun k j => k[j]?.getD 0)
-    pairRequests logical.isSome
+  let groups ← original.mapM personMomentRequests?
+  let workload := groups.flatten
+  let pairRequests := workload.filterMap fun | .equality r => some r | _ => none
+  let lagRequests := workload.filterMap fun | .lag r => some r | _ => none
+  let calendarRequests := workload.filterMap fun | .calendar r => some r | _ => none
+  let (pair,pairRows) ← compileEqualityMoments? d none (fun k j => k[j]?.getD 0)
+    pairRequests.toArray logical.isSome
+  let features := momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row
+  let _ ← if lagRequests.all (fun r => r.all (fun (_,a) => a.valid features.size)) then some () else none
   let calendar ← momentPersonCalendar? d
   if logical.isSome then
     let physical ← rs.mapM (personCalendarPhysicalRequest? calendar.domain)
     let (blocks,checked) ← compileCheckedCalendarViews? calendar.domain physical calendarRequests true
     let p ← calendar.program? blocks
+    let mut seeds : Array (Nat × MomentLagRequest) := #[]
+    let mut offset := 0
+    if !lagRequests.isEmpty then
+      for b in blocks do
+        if let some source := calendarViewLayout? [b] then
+          let reusable := momentLagCalendarSeeds calendar features source
+          seeds := seeds ++ reusable.map (fun s => (offset+s.1.val,s.2.request))
+        offset := offset+b.unit.coordinates.length
+    let proposals := seeds.map Prod.snd
+    let layout ← compileMomentLagViews? lagRequests.toArray proposals
+    if layout.physical.extract 0 proposals.size != proposals then none else
+    let lag ← compileMomentLagReduction? d features (layout.physical.extract proposals.size layout.physical.size)
+    let mut lags ← (List.finRange lagRequests.toArray.size).mapM fun i =>
+      (layout.views i).weights.mapM fun (j,q) => do
+        if j.val < seeds.size then
+          return (pair.width+lag.width+(← seeds[j.val]?).1,q)
+        else
+          return (pair.width+j.val-seeds.size,q)
     let mut rows := #[]
     let mut pairs := pairRows
     let mut calendars := checked
-    for kind in kinds do
-      if kind == 11 then
-        let w::ws := pairs | none
-        pairs := ws
-        rows := rows.push (.list #[momentSparseRowValue w])
-      else
-        let w::ws := calendars | none
-        calendars := ws
-        rows := rows.push (.list (w.map fun row =>
-          momentSparseRowValue (row.map fun (i,q) => (pair.width+i,q))).toArray)
-    return (pair.append p,some (.list rows))
+    for requests in groups do
+      let mut group := #[]
+      for request in requests do
+        match request with
+        | .equality _ =>
+          let w::ws := pairs | none
+          pairs := ws
+          group := group.push (momentSparseRowValue w)
+        | .lag _ =>
+          let w::ws := lags | none
+          lags := ws
+          group := group.push (momentSparseRowValue w)
+        | .calendar _ =>
+          let w::ws := calendars | none
+          calendars := ws
+          group := group ++ (w.map fun row =>
+            momentSparseRowValue (row.map fun (i,q) => (pair.width+lag.width+i,q))).toArray
+      rows := rows.push (.list group)
+    return ((pair.append lag).append p,some (.list rows))
   else
+    let lag ← compileMomentLagReduction? d features lagRequests.toArray
     let physical ← calendarRequests.mapM (personCalendarPhysicalRequest? calendar.domain)
     let blocks ← compileCalendarMomentList? calendar.domain physical
     let orders ← (calendarRequests.zip blocks).mapM fun (r,bs) =>
@@ -654,18 +738,23 @@ def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Va
     let p ← calendar.program? blocks.flatten
     let mut ids := #[]
     let mut j := 0
-    let mut offset := pair.width
+    let mut k := pair.width
+    let mut offset := pair.width+lag.width
     let mut orders := orders
-    for kind in kinds do
-      if kind == 11 then
+    for request in workload do
+      match request with
+      | .equality _ =>
         ids := ids.push j
         j := j+1
-      else
+      | .lag _ =>
+        ids := ids.push k
+        k := k+1
+      | .calendar _ =>
         let order::rest := orders | none
         orders := rest
         ids := ids ++ (order.map (offset+·)).toArray
         offset := offset+order.length
-    return (← (pair.append p).reorder? ids,none)
+    return (← ((pair.append lag).append p).reorder? ids,none)
 
 def ffiCalendarWorkload? (d : MomentCalendarDomain) (requests : Value) (logical : Option Value) :
     Option (List (CertifiedCalendarBlock d) × Option Value) := do

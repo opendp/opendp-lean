@@ -1,4 +1,4 @@
-import OpenDP.Transformations.MomentPairProgram
+import OpenDP.Transformations.MomentLagPair
 
 open OpenDP
 open scoped BigOperators
@@ -11,10 +11,11 @@ structure RegressionRow where
   t : Rat
   x : Rat
   y : Rat
+  slot : Nat := 0
 
 private def regressionFixture : Array RegressionRow :=
-  #[⟨0,0,-1,2,1⟩,⟨0,1,0,1,2⟩,⟨0,0,1,2,4⟩,
-    ⟨1,0,-1,0,3⟩,⟨1,1,2,1,1⟩,⟨2,1,1,1,2⟩,⟨2,0,2,0,-2⟩,⟨2,1,0,3,1⟩]
+  #[⟨0,0,-1,2,1,0⟩,⟨0,1,0,1,2,1⟩,⟨0,0,1,2,4,2⟩,
+    ⟨1,0,-1,0,3,0⟩,⟨1,1,2,1,1,3⟩,⟨2,1,1,1,2,2⟩,⟨2,0,2,0,-2,3⟩,⟨2,1,0,3,1,1⟩]
 
 -- The privacy partition is the outer list. The supplied person labels
 -- belong to the independent reference, not to the compiler's key fields.
@@ -42,42 +43,73 @@ private def regressionDomain : MomentGroupedDomain (Vector Nat 1) :=
 
 -- An independent dense definition of K, Q, T and D. No symbolic products,
 -- grouping executor, normalized atoms or compiler decisions are reused.
-private def denseRegression (rows : Array RegressionRow) : Array Rat := Id.run do
-  let same (a : Fin 5) (i j : Fin rows.size) : Bool :=
+private def denseRegression (rows : Array RegressionRow) (components : Nat := 5) : Array Rat := Id.run do
+  let unique (r : RegressionRow) := (rows.filter (fun q => q.person == r.person && q.slot == r.slot)).size == 1
+  let same (a : Fin components) (i j : Fin rows.size) : Bool :=
     if a.val < 3 then rows[i.val].person == rows[j.val].person
-    else if a.val = 3 then rows[i.val].site == rows[j.val].site else i == j
-  let K (a : Fin 5) (i j : Fin rows.size) : Rat :=
+    else if a.val = 3 then rows[i.val].site == rows[j.val].site
+    else if a.val = 4 then i == j
+    else
+      let u := rows[i.val]
+      let v := rows[j.val]
+      u.person == v.person && unique u && unique v &&
+        (u.slot + 1 == v.slot || v.slot + 1 == u.slot)
+  let K (a : Fin components) (i j : Fin rows.size) : Rat :=
     if same a i j then
       if a.val = 1 then rows[i.val].t+rows[j.val].t
       else if a.val = 2 then rows[i.val].t*rows[j.val].t else 1
     else 0
-  let Q (a : Fin 5) (i j : Fin rows.size) : Rat :=
-    K a i j / ((Finset.univ.filter (fun k => same a i k)).card : Rat)
+  let Q (a : Fin components) (i j : Fin rows.size) : Rat :=
+    if a.val = 5 then K a i j else
+      K a i j / ((Finset.univ.filter (fun k => same a i k)).card : Rat)
   let W (i : Fin rows.size) (j : Fin 4) : Rat :=
     if j.val = 0 then 1 else if j.val = 1 then rows[i.val].x
     else if j.val = 2 then rows[i.val].t else rows[i.val].y
   let mut out := #[]
-  for a in List.ofFn (fun i : Fin 5 => i) do
+  for a in List.ofFn (fun i : Fin components => i) do
     for l in List.ofFn (fun i : Fin 4 => i) do
       for r in List.ofFn (fun i : Fin 4 => i) do
         out := out.push (∑ i, ∑ j, W i l * Q a i j * W j r)
-  for a in List.ofFn (fun i : Fin 5 => i) do
-    for b in List.ofFn (fun i : Fin 5 => i) do
+  for a in List.ofFn (fun i : Fin components => i) do
+    for b in List.ofFn (fun i : Fin components => i) do
       out := out.push (∑ i, ∑ j, Q a i j * K b j i)
   return out
+
+private def twoLayout (sites : Array (Array Nat)) : Array RegressionRow :=
+  (List.range 2 |>.flatMap fun p => (List.range 5).map fun slot =>
+    ⟨p,(sites[p]!)[slot]!,slot, (#[1,2,0,3,1] : Array Rat)[slot]!,
+      (#[1,-2,4,0,2] : Array Rat)[slot]!,slot⟩).toArray
+
+private def layoutA := twoLayout #[#[0,0,1,1,0],#[1,1,0,0,1]]
+private def layoutB := twoLayout #[#[0,1,0,0,1],#[1,0,1,1,0]]
+
+#eval show IO Unit from do
+  let a := denseRegression layoutA 6
+  let b := denseRegression layoutB 6
+  let d (i j : Nat) := 96 + 6*i+j
+  let different := (List.range a.size).filter fun i => a[i]! != b[i]!
+  unless a.size == 132 && denseRegression layoutA == denseRegression layoutB &&
+      different == [d 3 5,d 5 3] &&
+      (a[d 3 5]!,b[d 3 5]!,a[d 5 3]!,b[d 5 3]!) == (8/5,4/5,8,4) do
+    throw (IO.userError "two-layout covariance reference is incorrect")
+
+private def design : List (List Nat) := [[],[0],[1],[2]]
+
+private def components : List MomentPairComponent :=
+  [⟨.equality .privacyUnit,[(1,[],[])]⟩,
+   ⟨.equality .privacyUnit,[(1,[],[1]),(1,[1],[])]⟩,
+   ⟨.equality .privacyUnit,[(1,[1],[1])]⟩,
+   ⟨.equality (.key 0),[(1,[],[])]⟩,
+   ⟨.equality .singleton,[(1,[],[])]⟩]
 
 -- Public grouping expressions and covariance basis terms generate every
 -- logical coordinate in the specified order. The compiler is not told
 -- any identities or which coordinates may be dropped.
 #eval show IO Unit from do
-  let w : List (List Nat) := [[],[0],[1],[2]]
-  let cs : List MomentPairComponent :=
-    [⟨.privacyUnit,[(1,[],[])]⟩,
-     ⟨.privacyUnit,[(1,[],[1]),(1,[1],[])]⟩,
-     ⟨.privacyUnit,[(1,[1],[1])]⟩,
-     ⟨.key 0,[(1,[],[])]⟩,
-     ⟨.singleton,[(1,[],[])]⟩]
-  let requests := momentPairRegressionRequests w cs
+  let some requests := (momentPairRegressionRequests design components).mapM fun
+      | .equality r => some r
+      | .lag _ => none
+    | throw (IO.userError "unexpected lag request")
   let some layout := compileMomentPairViews? requests
     | throw (IO.userError "symbolic compiler rejected its proposal")
   unless requests.size == 105 && layout.physical.size == 46 do
@@ -148,3 +180,65 @@ private def denseRegression (rows : Array RegressionRow) : Array Rat := Id.run d
       yy (denseRegression (regressionFixture.filter (fun r => r.person != 0))) ==
         [25/3,-16/3,11/6,35/6,19] do
     throw (IO.userError "dense fixture does not match the handoff T[y,y] entries")
+
+
+private def lagUnits (rows : Array RegressionRow) : List (List MomentLagRow) :=
+  (List.range 3).filterMap fun p =>
+    let us := (rows.filter (fun r => r.person == p)).toList.map fun r =>
+      (r.slot,⟨fun _ => r.site,fun j => if j = 0 then r.x else if j = 1 then r.t else r.y⟩)
+    if us.isEmpty then none else some us
+
+#eval show IO Unit from do
+  let requests := momentPairRegressionRequests design (components ++ [⟨.lagOne,[(1,[],[])]⟩])
+  let ordinary := requests.filterMap fun | .equality r => some r | _ => none
+  let lag := requests.filterMap fun | .lag r => some r | _ => none
+  let some ordinaryLayout := compileMomentPairViews? ordinary | throw (IO.userError "equality layout")
+  let some lagLayout := compileMomentLagViews? lag | throw (IO.userError "lag layout")
+  let invalid : MomentLagRequest := [(1,⟨some 0,.none,[],[]⟩)]
+  unless (certifyMomentLagView? #[invalid] [(1,⟨some 0,.key,[],[]⟩)] [(0,1)]).isNone &&
+      (certifyMomentLagView? #[invalid] [(1,⟨none,.none,[],[]⟩)] [(0,1)]).isNone &&
+      (certifyMomentLagView? #[[(1,⟨none,.none,[0],[1]⟩)]]
+        [(1,⟨none,.none,[1],[0]⟩)] [(0,1)]).isNone do
+    throw (IO.userError "invalid temporal alias")
+  let d (i j : Nat) := 96 + 6*i+j
+  let dense := denseRegression regressionFixture 6
+  unless (dense.toList.drop 80).take 16 == [8,11,4,12,11,14,5,18,4,5,4,3,12,18,3,16] &&
+      (dense.toList.drop (d 5 0)) == [8,8,4,2,0,8] &&
+      ((List.range 6).map fun i => dense[d i 5]!) == [8/3,8/3,4/3,1/2,0,8] do
+    throw (IO.userError "lag reference across the ragged fixture is incorrect")
+  let deleted := (List.range 3).map fun p => regressionFixture.filter (fun r => r.person != p)
+  let check (rows : Array RegressionRow) :=
+    let ref := denseRegression rows 6
+    (ref[95]!,ref[d 5 3]!,ref[d 3 5]!)
+  unless deleted.map check == [(-4,2,2/3),(16,2,2/3),(20,0,0)] do
+    throw (IO.userError "ragged fixture deletion reference is incorrect")
+  let duplicate := regressionFixture.push ⟨0,1,0,0,0,1⟩
+  unless check duplicate == (-4,2,2/5) do
+    throw (IO.userError "different-site duplicate reference is incorrect")
+  for rows in [layoutA,layoutB,regressionFixture,regressionFixture.reverse,duplicate,#[]] ++ deleted do
+    let us := lagUnits rows
+    let ordinaryUnits := us.map (List.map Prod.snd)
+    let reference := denseRegression rows 6
+    let mut a := 0
+    let mut b := 0
+    for i in [:requests.size] do
+      let exact := match requests[i]?.getD (.equality []) with
+        | .equality r => r.protectedValue ordinaryUnits
+        | .lag r => momentLagRequestValue r us
+      let decoded :=
+        match requests[i]?.getD (.equality []) with
+        | .equality _ =>
+          if h : a < ordinary.size then
+            ((ordinaryLayout.views ⟨a,h⟩).weights.map (fun (j,q) =>
+              q*ordinaryLayout.physical[j.val].protectedValue ordinaryUnits)).sum
+          else 0
+        | .lag _ =>
+          if h : b < lag.size then
+            ((lagLayout.views ⟨b,h⟩).weights.map (fun (j,q) =>
+              q*momentLagRequestValue lagLayout.physical[j.val] us)).sum
+          else 0
+      unless exact == reference[i]! && decoded == exact do
+        throw (IO.userError s!"incorrect covariance coordinate {i}")
+      match requests[i]?.getD (.equality []) with
+      | .equality _ => a := a+1
+      | .lag _ => b := b+1

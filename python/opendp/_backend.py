@@ -1631,17 +1631,46 @@ def _moment_group_arg(g):
     return _encode(_Code.NAT_LIST, [1, index(g)])
 
 
+def _moment_coefficient(q):
+    q = Fraction(q)
+    sign, magnitude = _encode(_Code.BOOL, q < 0), _encode(_Code.RADIUS, abs(q))
+    return _Value(_call("value_pair", sign._h, magnitude._h))
+
+
+def _moment_list(values):
+    values = tuple(values)
+    return _moment_tuple((_encode(_Code.NAT, len(values)), *values))
+
+
 def _moment_request_args(request):
     keys = set(request)
     if keys == {"reduce"}:
         terms = []
         for outer, inner, left, right, q in request["reduce"]:
-            q = Fraction(q)
-            sign, magnitude = _encode(_Code.BOOL, q < 0), _encode(_Code.RADIUS, abs(q))
-            coefficient = _Value(_call("value_pair", sign._h, magnitude._h))
-            terms.append(_moment_tuple((_moment_group_arg(outer), _moment_group_arg(inner), _encode(_Code.NAT_LIST, left),
-                                        _encode(_Code.NAT_LIST, right), coefficient)))
-        args = (11, _moment_tuple((_encode(_Code.NAT, len(terms)), *terms)))
+            terms.append(_moment_tuple((_moment_group_arg(outer), _moment_group_arg(inner),
+                                        _encode(_Code.NAT_LIST, left), _encode(_Code.NAT_LIST, right),
+                                        _moment_coefficient(q))))
+        args = (11, _moment_list(terms))
+    elif keys == {"lag_reduce"}:
+        terms = []
+        for key, divisor, left, right, q in request["lag_reduce"]:
+            code = {None: 0, "unit": 1, "key": 2}.get(divisor)
+            if code is None:
+                raise ValueError("invalid lag divisor")
+            terms.append(_moment_tuple((_encode(_Code.NAT_LIST, [] if key is None else [index(key)]),
+                                        _encode(_Code.NAT, code), _encode(_Code.NAT_LIST, left),
+                                        _encode(_Code.NAT_LIST, right), _moment_coefficient(q))))
+        args = (13, _moment_list(terms))
+    elif keys == {"covariance"}:
+        design, components = request["covariance"]
+        specs = []
+        for support, kernel in components:
+            group = (_encode(_Code.NAT_LIST, [4, 0]) if support == "lag_one"
+                     else _moment_group_arg(support))
+            terms = (_moment_tuple((_moment_coefficient(q), _encode(_Code.NAT_LIST, left),
+                                    _encode(_Code.NAT_LIST, right))) for q, left, right in kernel)
+            specs.append(_moment_tuple((group, _moment_list(terms))))
+        args = (14, _moment_list(_encode(_Code.NAT_LIST, m) for m in design), _moment_list(specs))
     elif keys == {"blocks"}:
         args = _field_moment_request(**request)
     elif keys == {"coordinates"}:
@@ -1772,6 +1801,16 @@ def make_moments(input_domain, input_metric=None, *, requests):
     every row and can be interleaved with occupied centered scatter and
     signed lags. A negative lag uses the first field at the later time,
     in the same row-major order as the requested axes.
+    Timed shared-person domains also accept {"lag_reduce": terms}. A term
+    is (same_key, divisor, left, right, coefficient) on unique adjacent
+    slots in forward order. Use None for unrestricted same_key or unit
+    divisor, "unit" for the original person count, or "key" for the
+    original count of the specified same_key across all people.
+    A request {"covariance": (design, components)} expands all WᵀQₐW
+    matrices, then tr(QₐKᵦ), in row-major order. Design entries are
+    endpoint monomials. Components are (support, kernel), where support
+    is an equality group or "lag_one" and kernel lists (coefficient,
+    left, right) terms. Lag-one support includes both orientations.
     All requests contribute to one encoded L2 transformation. Native
     certificate rules share energy within supported geometries and use
     a conservative direct sum otherwise. Output follows request order.
@@ -2050,7 +2089,7 @@ def _compile_checked_calendar_views(space, consumers):
                     raise ValueError("Unsupported centered moment view")
                 logical.append((12, _encode(_Code.NAT_LIST, [mode, *fields])))
                 centered.setdefault(fields, set()).update({0: (0, 1), 1: (0,), 2: (1,), 3: ()}[mode])
-            elif set(r) == {"reduce"}:
+            elif set(r) in ({"reduce"}, {"lag_reduce"}, {"covariance"}):
                 logical.append(_moment_request_args(r))
             else:
                 args = _moment_request_args(r)
@@ -2201,6 +2240,10 @@ def _lower_grouped_moment_requests(domain, requests):
 
     for request in requests:
         if set(request) == {"reduce"}:
+            yield request
+        elif set(request) in ({"lag_reduce"}, {"covariance"}):
+            if domain.time_key is None or not domain.shared_inner:
+                raise ValueError("covariance lag operations require timed shared person records")
             yield request
         elif ("centered" in request or set(request) == {"lag"}) and domain.time_key is not None:
             yield request
