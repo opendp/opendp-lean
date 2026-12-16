@@ -567,6 +567,25 @@ except dp.OpenDPException:
 else:
     raise AssertionError("filter widened the odometer radius")
 
+# Reports see an admitted charge during private execution, without
+# exposing whether the release has finished or refunding failed releases.
+q = dp.c.make_privacy_filter(odo, 1, dp.PrivacyBudget(approx_dp=(0.25, 0.)))(-4)
+observed = []
+def report_then_fail(_):
+    observed.append(q.privacy_loss(1).pure_dp())
+    raise ValueError("data-independent failure")
+
+dp.enable_features("honest-but-curious")
+reporting_child = dp.m.make_user_measurement(domain, metric, report_then_fail, cheap.map, TO=int)
+dp.disable_features("honest-but-curious")
+try:
+    q(reporting_child)
+except dp.OpenDPException as exc:
+    assert exc.variant == "Callback"
+else:
+    raise AssertionError("failed release returned a value")
+assert observed == [0.25] and q.privacy_loss(1).pure_dp() == 0.25
+
 # Positive mixture slack is charged multiplicatively, not additively.
 # A deliberately loose certificate for a data-independent release is valid.
 dp.enable_features("honest-but-curious")
@@ -676,6 +695,31 @@ assert loss.approx_renyi_dp(4.) == (1., 15/64)
 assert loss.fits(rdp_cap)
 assert not loss.fits(dp.PrivacyBudget(renyiDP=(4., 1., 14/64)))
 assert loss.renyi_dp(4.) == float("inf")
+
+# A host curve can reenter admission. Its intervening charge invalidates
+# the outer snapshot, which must neither execute nor overwrite the ledger.
+q = rdp_filter(-4)
+reentered, outer_calls = [], []
+def reentrant_rdp(orders):
+    if not reentered:
+        reentered.append(q(rdp_child))
+    return [0.5 for _ in orders]
+
+dp.enable_features("honest-but-curious")
+reentrant_cost = dp.PrivacyGuarantee().with_renyiDP(reentrant_rdp, 0.125)
+outer = dp.m.make_user_measurement(
+    domain, metric, lambda _: outer_calls.append(True) or 0, lambda _: reentrant_cost, TO=int)
+dp.disable_features("honest-but-curious")
+try:
+    q(outer)
+except dp.OpenDPException as exc:
+    assert exc.variant == "FailedFunction"
+else:
+    raise AssertionError("stale admission snapshot was accepted")
+assert reentered == [0] and not outer_calls
+assert q.privacy_loss(1).approx_renyi_dp(4.) == (0.5, 0.125)
+assert q(rdp_child) == 0
+assert q.privacy_loss(1).fits(rdp_cap)
 
 # Nested capped queryables charge declared caps at creation, even if the
 # child has not answered yet. Exhausting a parent must not revoke children.

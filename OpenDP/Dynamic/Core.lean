@@ -71,21 +71,42 @@ private theorem eioFinally_apply (r : EIO E A) (f : Option A → EIO E B)
   | ok a v => cases hf : f (some a) v <;> simp_all
   | error e v => cases hf : f none v <;> simp_all
 
-/-- The native mutex adapter supplies the same admission transition as
-    the reference accounting model. Its returned token determines the
-    finalizer's restoration transition. Mutex atomicity is a runtime
-    obligation. -/
-theorem reserveBudgetQuery_apply (state : Std.Mutex (Option R))
+private theorem baseIOBind_apply (r : BaseIO A) (f : A → BaseIO B) (w : Void IO.RealWorld) :
+    (r >>= f) w = (match r w with | .mk a v => f a v) := by
+  change ST.bind r f w = _
+  unfold ST.bind
+  cases r w
+  rfl
+
+/-- The actual native reservation first snapshots the slot, prepares its
+    charge outside the mutex, and then conditionally commits it. A finalizer
+    is tied to the committed generation. -/
+theorem reserveBudgetQuery_apply (state : Std.Mutex (BudgetSlot R))
     (charge : R → C → Option R) (g : C) (w : Void IO.RealWorld) :
     reserveBudgetQuery state charge g w =
-      (match mutexTransition state (fun slot => reserveBudgetStep charge slot g) w with
-        | .mk token s =>
-          .mk (token.map fun next => mutexTransition state (fun _ => (some next,()))) s) := by
-  change ST.bind (mutexTransition state (fun slot => reserveBudgetStep charge slot g))
-    (fun token => pure (token.map fun next => mutexTransition state (fun _ => (some next,())))) w = _
-  unfold ST.bind
-  cases mutexTransition state (fun slot => reserveBudgetStep charge slot g) w
-  rfl
+      (match mutexTransition state (fun slot => (slot,slot)) w with
+        | .mk snapshot v =>
+          match (reserveBudgetStep charge snapshot.ready g).2 with
+          | none => .mk none v
+          | some next =>
+            match mutexTransition state (fun slot => commitBudgetSlot slot snapshot.generation next) v with
+            | .mk token s => .mk (token.map fun ticket =>
+                mutexTransition state (fun slot => (finishBudgetSlot slot ticket,()))) s) := by
+  unfold reserveBudgetQuery reserveBudgetQueryWith
+  rw [baseIOBind_apply]
+  cases hs : mutexTransition state (fun slot => (slot,slot)) w with
+  | mk snapshot v =>
+    simp only [hs]
+    cases hn : (reserveBudgetStep charge snapshot.ready g).2 with
+    | none => rfl
+    | some next =>
+      change ((mutexTransition state (fun slot => commitBudgetSlot slot snapshot.generation next)) >>=
+        fun token => pure (token.map fun ticket =>
+          mutexTransition state (fun slot => (finishBudgetSlot slot ticket,())))) v = _
+      rw [baseIOBind_apply]
+      cases hc : mutexTransition state (fun slot => commitBudgetSlot slot snapshot.generation next) v
+      simp only [hc]
+      rfl
 
 /-- The native reservation driver skips the release on failed admission and
     finalizes an admitted reservation even when the release fails. A
@@ -125,39 +146,39 @@ private theorem baseIOLift_apply (r : BaseIO A) (w : Void IO.RealWorld) :
   change BaseIO.toEIO r w = _
   rfl
 
-/-- Operational correspondence of the mutex-backed budget driver: the
-    public cost selects the admission transition, and an accepted token
-    is restored after either release outcome. -/
-theorem runBudgetQuery_mutex_apply (state : Std.Mutex (Option R))
-    (charge : R → PrivacyGuarantee → Option R)
+/-- Operational correspondence of the budget driver, independent of the
+    reservation's state representation. The public cost selects the
+    reservation and an accepted token is finalized on either release outcome. -/
+theorem runBudgetQuery_apply
+    (reserve : PrivacyGuarantee → BaseIO (Option (BaseIO Unit)))
     (cost : EIO E PrivacyGuarantee) (release : Unit → EIO E A) (w : Void IO.RealWorld) :
-    runBudgetQuery (reserveBudgetQuery state charge) cost release w =
+    runBudgetQuery reserve cost release w =
       (match cost w with
         | .error e v => .error e v
-        | .ok g v => match mutexTransition state (fun slot => reserveBudgetStep charge slot g) v with
+        | .ok g v => match reserve g v with
           | .mk none s => .ok none s
-          | .mk (some next) s => match release () s with
-            | .ok a t => match mutexTransition state (fun _ => (some next,())) t with
+          | .mk (some finish) s => match release () s with
+            | .ok a t => match finish t with
               | .mk _ u => .ok (some a) u
-            | .error e t => match mutexTransition state (fun _ => (some next,())) t with
+            | .error e t => match finish t with
               | .mk _ u => .error e u) := by
   unfold runBudgetQuery
   rw [runReservedQuery_apply,eioBind_apply]
   cases hc : cost w with
   | error e v => simp_all
   | ok g v =>
-    simp only [baseIOLift_apply,reserveBudgetQuery_apply]
-    cases hm : mutexTransition state (fun slot => reserveBudgetStep charge slot g) v with
+    simp only [baseIOLift_apply]
+    cases hm : reserve g v with
     | mk token s =>
       cases token with
       | none => simp_all
-      | some next =>
+      | some finish =>
         cases hr : release () s with
         | error e t =>
-          cases hf : mutexTransition state (fun _ => (some next,())) t
+          cases hf : finish t
           simp_all
         | ok a t =>
-          cases hf : mutexTransition state (fun _ => (some next,())) t
+          cases hf : finish t
           simp_all
 
 /-- Successful execution contains a successful reservation, release and
@@ -1524,7 +1545,7 @@ theorem packMeasurement_invoke (k : SpaceKey) (out : Code)
       | none => .error .invalidDistance,
     eval := fun x _ cursor => do
       if hx : s.kind.accepts s.domain x = true then
-        let state ← Std.Mutex.new (some initial)
+        let state ← Std.Mutex.new (BudgetSlot.initial initial)
         let reserve := fun map => do
           let g ← EIO.ofExcept (map dIn)
           reserveBudgetQuery state charge g
@@ -1550,7 +1571,7 @@ theorem packBudgetComposition_eval_stores (s : PackedSpace)
   by_cases hx : s.kind.accepts s.domain x = true
   · rw [dite_eq_left hx,eioBind_apply] at he
     simp only [liftM,baseIOLift_apply] at he
-    cases hn : Std.Mutex.new (some initial) w with
+    cases hn : Std.Mutex.new (BudgetSlot.initial initial) w with
     | mk state v =>
       simp only [hn,eioPure_apply] at he
       cases he
@@ -1733,7 +1754,7 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
     (prepare : (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee) → Except Error C)
     (charge : R → C → Option R) : EIO Error PackedQueryable := do
   let s := o.input
-  let state ← Std.Mutex.new (some (initial,
+  let state ← Std.Mutex.new (BudgetSlot.initial (initial,
     ([] : List (Metric.Distance s.kind.M → Except Error PrivacyGuarantee))))
   let reserve := fun m => do
     let c ← EIO.ofExcept (prepare m)
@@ -1741,8 +1762,10 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
   let report := fun d => do
     if let some limit := o.distance then
       if !s.covers d limit then throw .invalidDistance
-    let current ← state.atomically (m := BaseIO) get
-    let some (_,maps) := current | throw .failedFunction
+    -- Admission commits the ledger before private execution. Reporting
+    -- does not need to observe whether that execution has finished.
+    let maps ← state.atomically (m := BaseIO) do
+      return (← get).budget.2
     EIO.ofExcept (reportBudgetLedger maps fun m => m d)
   return ⟨s,x,hx,reserve,some report⟩
 
@@ -1757,7 +1780,7 @@ theorem PackedOdometer.spawn_stores (o : PackedOdometer)
   unfold PackedOdometer.spawn at he
   rw [eioBind_apply] at he
   simp only [liftM,baseIOLift_apply] at he
-  cases hn : Std.Mutex.new (some (initial,
+  cases hn : Std.Mutex.new (BudgetSlot.initial (initial,
       ([] : List (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee)))) w with
   | mk state v =>
     simp only [hn,eioPure_apply] at he

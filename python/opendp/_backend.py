@@ -2248,6 +2248,8 @@ class OdometerQueryable(Queryable):
     def privacy_loss(self, d_in):
         """Report accumulated per-query privacy certificates at d_in.
 
+        The snapshot includes all admitted requests, including a request
+        whose private execution is still running or has failed.
         These are realized accounting parameters, not a fixed privacy
         guarantee on the distribution of all adaptive transcripts.
         Missing certificates are not treated as zero. A distance used in a

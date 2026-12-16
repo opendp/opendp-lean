@@ -12,17 +12,53 @@ open Compact (Sampler)
 
 set_option warningAsError true
 
+/-- The accounting state remains in its owner throughout a release.
+    Generations distinguish finalizers even across successive admissions. -/
+structure BudgetSlot (R : Type) where
+  generation : Nat
+  busy : Bool
+  budget : R
+
+def BudgetSlot.initial (r : R) : BudgetSlot R := ⟨0,false,r⟩
+
+def BudgetSlot.ready (s : BudgetSlot R) : Option R :=
+  if s.busy then none else some s.budget
+
+/-- Commit a prepared charge only if its snapshot is still current. -/
+def commitBudgetSlot (s : BudgetSlot R) (generation : Nat) (next : R) :
+    BudgetSlot R × Option Nat :=
+  if s.generation = generation ∧ s.busy = false then
+    (⟨s.generation+1,true,next⟩,some (s.generation+1))
+  else (s,none)
+
+/-- The logical atomic admission transition. -/
+def reserveBudgetSlot (charge : R → C → Option R) (s : BudgetSlot R) (g : C) :
+    BudgetSlot R × Option Nat :=
+  match (reserveBudgetStep charge s.ready g).2 with
+  | none => (s,none)
+  | some next => commitBudgetSlot s s.generation next
+
+/-- A finalizer cannot change the accounting state or unlock a later
+    reservation. Repeating a finalizer is harmless. -/
+def finishBudgetSlot (s : BudgetSlot R) (ticket : Nat) : BudgetSlot R :=
+  if s.generation = ticket then { s with busy := false } else s
+
 section
 variable [Domain D] [Metric K] [MetricSpace D K] [DecidableEq D] [DecidableEq K]
 
-/-- The shared reservation driver uses one atomic transition for admission
-    and one to restore the charged state. The atomic primitive is supplied
-    by the mutex runtime or a reference state interpreter. -/
+/-- The same atomic transitions are used by the mutex runtime and the
+    reference state interpreter. -/
 def reserveBudgetQueryWith [Monad T]
-    (atomic : {A : Type} → (Option R → Option R × A) → T A)
+    (atomic : {A : Type} → (BudgetSlot R → BudgetSlot R × A) → T A)
     (charge : R → C → Option R) (g : C) : T (Option (T Unit)) := do
-  let authorized ← atomic (fun slot => reserveBudgetStep charge slot g)
-  return authorized.map fun next => atomic (fun _ => (some next,()))
+  let snapshot ← atomic (fun slot => (slot,slot))
+  -- Public cost extraction can invoke a host callback. Evaluate it
+  -- before taking the mutex again, then reject an outdated snapshot.
+  match (reserveBudgetStep charge snapshot.ready g).2 with
+  | none => return none
+  | some next =>
+    let authorized ← atomic (fun slot => commitBudgetSlot slot snapshot.generation next)
+    return authorized.map fun ticket => atomic (fun slot => (finishBudgetSlot slot ticket,()))
 
 /-- Run a pure state transition under the native mutex. -/
 @[inline] def mutexTransition (state : Std.Mutex S) (f : S → S × A) : BaseIO A :=
@@ -32,10 +68,9 @@ def reserveBudgetQueryWith [Monad T]
     set slot
     return result
 
-/-- Reserve a budget before executing a release. The returned finalizer
-    restores the charged state, even if the release fails. A busy queryable
-    rejects reentrant submissions without waiting for the active release. -/
-def reserveBudgetQuery (state : Std.Mutex (Option R))
+/-- Reserve a budget before executing a release. A busy queryable rejects
+    reentrant submissions without waiting for the active release. -/
+def reserveBudgetQuery (state : Std.Mutex (BudgetSlot R))
     (charge : R → C → Option R)
     (g : C) : BaseIO (Option (BaseIO Unit)) :=
   reserveBudgetQueryWith (mutexTransition state) charge g
@@ -65,7 +100,7 @@ def newBudgetQueryableWith {F S : Type → Type} (domain : D) (metric : K)
     (runMap : F PrivacyGuarantee → IO PrivacyGuarantee)
     (runRelease : S A → IO A) :
     IO (Measurement D K A F S → IO (Option A)) := do
-  let state ← Std.Mutex.new (some initial)
+  let state ← Std.Mutex.new (BudgetSlot.initial initial)
   return fun m =>
     if m.inputDomain = domain ∧ m.inputMetric = metric then
       runBudgetQuery (reserveBudgetQuery state charge) (runMap (m.map d)) (fun _ => runRelease (m.eval x.val))
@@ -102,7 +137,7 @@ instance : CoeFun (VerifiedQueryable D K A) (fun _ => VerifiedMeasurement D K A 
 private def newVerifiedQueryable (domain : D) (metric : K)
     (d : Metric.Distance K) (x : ValidInput domain) (initial : R)
     (charge : R → PrivacyGuarantee → Option R) : IO (VerifiedQueryable D K A) := do
-  let state ← Std.Mutex.new (some initial)
+  let state ← Std.Mutex.new (BudgetSlot.initial initial)
   return ⟨fun dm km map release =>
     if dm = domain ∧ km = metric then
       runBudgetQuery (reserveBudgetQuery state charge) (pure (map d)) (fun _ => release x.val)
