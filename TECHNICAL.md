@@ -274,14 +274,17 @@ and reinitialization are unsupported.
 
 Native budget queryables share accounting state across copies, reserve
 the charge before release, and do not refund it on execution failure.
-The reservation driver has a pure state-and-exception interpretation;
-its accounting ledger and reports are related to public protocol replay.
-Native operational equations cover admission, release, and finalization,
-including failure paths, and identify the mutex transition callbacks.
-Generation-checked finalizers cannot change the budget or unlock a later
-reservation. Public admission is evaluated outside the mutex, and stale
-snapshots cannot commit. Mutex atomicity, fresh child allocation, and
-preservation of handle identity across the FFI remain execution assumptions.
+The reservation driver also runs in Lean's pure state-and-exception monad.
+Native operational equations identify the actual snapshot, commit and
+finalizer callbacks. Given the slot at each mutex operation's linearization
+point, those callbacks extend `ReservationTrace`. Generation-checked
+finalizers cannot change the budget or unlock a later reservation. Public
+admission is evaluated outside the mutex, and stale snapshots cannot commit.
+An odometer report uses one read-only ledger snapshot, which may include an
+in-flight or failed release. Given routing and ledger agreement, that snapshot
+refines the same capped replay and gives the report of its admitted maps.
+Mutex atomicity, fresh child allocation, and preservation of handle identity
+across the FFI remain execution assumptions.
 The logical handle model preserves allocation and alias relationships,
 not the numerical values of native pointers. The concurrent composition proofs for nonzero slack require a single good
 and bad protocol per ordered neighboring pair, valid for every analyst

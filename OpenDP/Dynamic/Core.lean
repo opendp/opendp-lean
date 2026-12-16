@@ -84,7 +84,7 @@ private theorem baseIOBind_apply (r : BaseIO A) (f : A → BaseIO B) (w : Void I
 theorem reserveBudgetQuery_apply (state : Std.Mutex (BudgetSlot R))
     (charge : R → C → Option R) (g : C) (w : Void IO.RealWorld) :
     reserveBudgetQuery state charge g w =
-      (match mutexTransition state (fun slot => (slot,slot)) w with
+      (match mutexSnapshot state id w with
         | .mk snapshot v =>
           match snapshot.ready.bind (charge · g) with
           | none => .mk none v
@@ -94,9 +94,9 @@ theorem reserveBudgetQuery_apply (state : Std.Mutex (BudgetSlot R))
                 mutexTransition state (fun slot => (finishBudgetSlot slot ticket,()))) s) := by
   unfold reserveBudgetQuery reserveBudgetQueryWith
   rw [baseIOBind_apply]
-  cases hs : mutexTransition state (fun slot => (slot,slot)) w with
+  cases mutexSnapshot state id w with
   | mk snapshot v =>
-    simp only [hs]
+    dsimp only
     cases hn : snapshot.ready.bind (charge · g) with
     | none => rfl
     | some next =>
@@ -107,6 +107,37 @@ theorem reserveBudgetQuery_apply (state : Std.Mutex (BudgetSlot R))
       cases hc : mutexTransition state (fun slot => commitBudgetSlot slot snapshot.generation next) v
       simp only [hc]
       rfl
+
+/-- An authorized release identifies the actual snapshot, charge, commit
+    and finalizer actions. The runtime must supply the mutex semantics of
+    these actions; this equation does not postulate a model of RealWorld. -/
+theorem reserveBudgetQuery_authorized (state : Std.Mutex (BudgetSlot R))
+    (charge : R → C → Option R) (g : C) (w u : Void IO.RealWorld) (finish : BaseIO Unit)
+    (he : reserveBudgetQuery state charge g w = .mk (some finish) u) :
+    ∃ snapshot v next ticket,
+      mutexSnapshot state id w = .mk snapshot v ∧
+      snapshot.ready.bind (charge · g) = some next ∧
+      mutexTransition state (fun slot => commitBudgetSlot slot snapshot.generation next) v =
+        .mk (some ticket) u ∧
+      finish = mutexTransition state (fun slot => (finishBudgetSlot slot ticket,())) := by
+  rw [reserveBudgetQuery_apply] at he
+  cases hs : mutexSnapshot state id w with
+  | mk snapshot v =>
+    simp only [hs] at he
+    cases hn : snapshot.ready.bind (charge · g) with
+    | none => simp [hn] at he
+    | some next =>
+      simp only [hn] at he
+      cases hc : mutexTransition state (fun slot => commitBudgetSlot slot snapshot.generation next) v with
+      | mk token s =>
+        simp only [hc] at he
+        cases token with
+        | none => simp at he
+        | some ticket =>
+          injection he with hf hu
+          cases hu
+          cases hf
+          exact ⟨snapshot,v,next,ticket,rfl,hn,hc,rfl⟩
 
 /-- The native reservation driver skips the release on failed admission and
     finalizes an admitted reservation even when the release fails. A
@@ -1746,6 +1777,66 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
   return .odometer ⟨s,some (cast s.kind.distance_eq.symm raw)⟩ :
     Except Error Value).mapError Error.code
 
+/-- Public maps are stored in the ledger, not their private results. -/
+abbrev PackedOdometer.ChildMap (o : PackedOdometer) :=
+  Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee
+
+/-- An unrestricted odometer accepts any distance; a restricted one
+    accepts distances covered by its declared radius. -/
+@[no_expose] def PackedOdometer.covers (o : PackedOdometer) (d : Metric.Distance o.input.kind.M) : Bool :=
+  o.distance.all (o.input.covers d)
+
+/-- Read the live ledger under the mutex, then evaluate the public maps
+    without the mutex. Admission need not have finished executing. -/
+@[no_expose] def PackedOdometer.report (o : PackedOdometer)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (d : Metric.Distance o.input.kind.M) :
+    EIO Error RealizedPrivacyLoss := do
+  if !o.covers d then throw .invalidDistance
+  let maps ← mutexSnapshot state (fun slot => slot.budget.2)
+  EIO.ofExcept (reportBudgetLedger maps fun m => m d)
+
+/-- Once the public radius check passes, the live snapshot is the only
+    input to the accounting report, even while a release is in flight. -/
+theorem PackedOdometer.report_apply (o : PackedOdometer)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (d : Metric.Distance o.input.kind.M)
+    (hd : o.covers d = true)
+    (w : Void IO.RealWorld) :
+    o.report state d w = match mutexSnapshot state (fun slot => slot.budget.2) w with
+      | .mk maps v => EIO.ofExcept (reportBudgetLedger maps (· d)) v := by
+  unfold PackedOdometer.report
+  simp only [hd, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    eioBind_apply, liftM, baseIOLift_apply]
+
+/-- Prepare the public cost before committing it and its map together. -/
+@[no_expose] def PackedOdometer.reserve (o : PackedOdometer)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (m : o.ChildMap) :
+    EIO Error (Option (BaseIO Unit)) := do
+  let c ← EIO.ofExcept (prepare m)
+  reserveBudgetQuery state (recordBudgetCharge charge) (c,m)
+
+/-- The Lean handle captures one mutex for both reservation and reporting.
+    Passing a copy of this value does not run another allocation. -/
+@[no_expose] def PackedOdometer.bindState (o : PackedOdometer)
+    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) : PackedQueryable :=
+  ⟨o.input,x,hx,o.reserve prepare charge state,some (o.report state)⟩
+
+/-- Preparation is public and successful preparation is pure at the Lean
+    IO boundary. The same prepared map and cost go to the atomic commit. -/
+theorem PackedOdometer.reserve_apply (o : PackedOdometer)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (m : o.ChildMap)
+    (w : Void IO.RealWorld) :
+    o.reserve prepare charge state m w = match prepare m with
+      | .error e => .error e w
+      | .ok c => match reserveBudgetQuery state (recordBudgetCharge charge) (c,m) w with
+        | .mk finish v => .ok finish v := by
+  unfold PackedOdometer.reserve
+  cases prepare m <;>
+    simp only [eioBind_apply,EIO.ofExcept,eioPure_apply,eioThrow_apply,liftM,baseIOLift_apply]
+
 /-- One odometer execution path, optionally constrained by a verified
     public admission rule. The accounting state and map history are
     reserved together, before invoking the private computation. -/
@@ -1753,39 +1844,36 @@ def ffiMakeOdometerAt (s : PackedSpace) (d : Value) : Except UInt64 Value := (do
     (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x) (initial : R)
     (prepare : (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee) → Except Error C)
     (charge : R → C → Option R) : EIO Error PackedQueryable := do
-  let s := o.input
-  let state ← Std.Mutex.new (BudgetSlot.initial (initial,
-    ([] : List (Metric.Distance s.kind.M → Except Error PrivacyGuarantee))))
-  let reserve := fun m => do
-    let c ← EIO.ofExcept (prepare m)
-    reserveBudgetQuery state (recordBudgetCharge charge) (c,m)
-  let report := fun d => do
-    if let some limit := o.distance then
-      if !s.covers d limit then throw .invalidDistance
-    -- Admission commits the ledger before private execution. Reporting
-    -- does not need to observe whether that execution has finished.
-    let maps ← state.atomically (m := BaseIO) do
-      return (← get).budget.2
-    EIO.ofExcept (reportBudgetLedger maps fun m => m d)
-  return ⟨s,x,hx,reserve,some report⟩
+  let state ← Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap)))
+  return o.bindState x hx prepare charge state
 
-/-- Spawning an odometer retains the exact input and public space supplied
-    by the caller, independent of the mutex allocation result. -/
-theorem PackedOdometer.spawn_stores (o : PackedOdometer)
+/-- The returned handle closes over the very allocation requested by spawn.
+    Freshness and initialization of that allocation are runtime contracts. -/
+theorem PackedOdometer.spawn_allocated (o : PackedOdometer)
     (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x) (initial : R)
-    (prepare : (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee) → Except Error C)
-    (charge : R → C → Option R) (w u : Void IO.RealWorld) (q : PackedQueryable)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (w u : Void IO.RealWorld) (q : PackedQueryable)
     (he : o.spawn x hx initial prepare charge w = .ok q u) :
-    ∃ hs : q.input = o.input, q.Stores (hs.symm ▸ x) := by
+    ∃ state, Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap))) w = .mk state u ∧
+      q = o.bindState x hx prepare charge state := by
   unfold PackedOdometer.spawn at he
   rw [eioBind_apply] at he
   simp only [liftM,baseIOLift_apply] at he
-  cases hn : Std.Mutex.new (BudgetSlot.initial (initial,
-      ([] : List (Metric.Distance o.input.kind.M → Except Error PrivacyGuarantee)))) w with
+  cases hn : Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap))) w with
   | mk state v =>
     simp only [hn,eioPure_apply] at he
     cases he
-    exact ⟨rfl,rfl⟩
+    exact ⟨state,rfl,rfl⟩
+
+/-- Spawning an odometer retains the exact checked input and public space. -/
+theorem PackedOdometer.spawn_stores (o : PackedOdometer)
+    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x) (initial : R)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (w u : Void IO.RealWorld) (q : PackedQueryable)
+    (he : o.spawn x hx initial prepare charge w = .ok q u) :
+    ∃ hs : q.input = o.input, q.Stores (hs.symm ▸ x) := by
+  obtain ⟨_,_,rfl⟩ := o.spawn_allocated x hx initial prepare charge w u q he
+  exact ⟨rfl,rfl⟩
 
 @[no_expose] def PackedOdometer.invoke (o : PackedOdometer) (v : Value) : EIO Error Value := do
   match h : o.input.readMember v with
@@ -1856,8 +1944,7 @@ def ffiOdometerPrivacyLoss (v d : Value) : EIO UInt64 Value := EIO.adapt Error.c
     Except Error (Metric.Distance o.input.kind.M) := do
   let raw ← d.readDistance o.input.kind
   let dIn := cast o.input.kind.distance_eq.symm raw
-  if let some limit := o.distance then
-    if !o.input.covers dIn limit then throw .invalidDistance
+  if !o.covers dIn then throw .invalidDistance
   return dIn
 
 /-- Attach a certified cap to an odometer's admission transition.

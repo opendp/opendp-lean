@@ -49,9 +49,10 @@ variable [Domain D] [Metric K] [MetricSpace D K] [DecidableEq D] [DecidableEq K]
 /-- The same atomic transitions are used by the mutex runtime and the
     reference state interpreter. -/
 def reserveBudgetQueryWith [Monad T]
+    (read : T (BudgetSlot R))
     (atomic : {A : Type} → (BudgetSlot R → BudgetSlot R × A) → T A)
     (charge : R → C → Option R) (g : C) : T (Option (T Unit)) := do
-  let snapshot ← atomic (fun slot => (slot,slot))
+  let snapshot ← read
   -- Public cost extraction can invoke a host callback. Evaluate it
   -- before taking the mutex again, then reject an outdated snapshot.
   match snapshot.ready.bind (charge · g) with
@@ -59,6 +60,11 @@ def reserveBudgetQueryWith [Monad T]
   | some next =>
     let authorized ← atomic (fun slot => commitBudgetSlot slot snapshot.generation next)
     return authorized.map fun ticket => atomic (fun slot => (finishBudgetSlot slot ticket,()))
+
+/-- Read a projection of the state under the mutex without writing it back. -/
+@[inline] def mutexSnapshot (state : Std.Mutex S) (project : S → A) : BaseIO A :=
+  state.atomically (m := BaseIO) do
+    return project (← get)
 
 /-- Run a pure state transition under the native mutex. -/
 @[inline] def mutexTransition (state : Std.Mutex S) (f : S → S × A) : BaseIO A :=
@@ -73,7 +79,7 @@ def reserveBudgetQueryWith [Monad T]
 def reserveBudgetQuery (state : Std.Mutex (BudgetSlot R))
     (charge : R → C → Option R)
     (g : C) : BaseIO (Option (BaseIO Unit)) :=
-  reserveBudgetQueryWith (mutexTransition state) charge g
+  reserveBudgetQueryWith (mutexSnapshot state id) (mutexTransition state) charge g
 
 /-- Execute only after successful public admission. The reservation
     closes over the accounting type; the execution effect need not know it. -/

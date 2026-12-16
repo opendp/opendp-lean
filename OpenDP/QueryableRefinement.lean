@@ -60,65 +60,24 @@ theorem recordBudgetCharge_replay (charge : R → C → Option R)
     subst next
     simp [replayBudget,hledger,hprepare,hc]
 
-/-- A pure state-and-exception interpretation of the shared driver.
-    The distinct wrapper prevents overlap with other monad instances. -/
-structure BudgetModel (E R A : Type) where
-  run : BudgetSlot R → Except E A × BudgetSlot R
+/-- Interpret the same reservation driver with the standard pure state
+    monad that preserves updates on exceptions. -/
+abbrev BudgetModel (E R : Type) := EStateM E (BudgetSlot R)
 
-namespace BudgetModel
+def reserveModel (charge : R → C → Option R) (g : C) :
+    BudgetModel E R (Option (BudgetModel E R Unit)) :=
+  reserveBudgetQueryWith get (fun f s => let (t,a) := f s; .ok a t) charge g
 
-instance : Monad (BudgetModel E R) where
-  pure a := ⟨fun s => (.ok a,s)⟩
-  bind p f := ⟨fun s =>
-    match p.run s with
-    | (.ok a,t) => (f a).run t
-    | (.error e,t) => (.error e,t)⟩
-
-instance : MonadFinally (BudgetModel E R) where
-  tryFinally' p f := ⟨fun s =>
-    match p.run s with
-    | (.ok a,t) =>
-      match (f (some a)).run t with
-      | (.ok b,u) => (.ok (a,b),u)
-      | (.error e,u) => (.error e,u)
-    | (.error e,t) =>
-      match (f none).run t with
-      | (.ok _,u) => (.error e,u)
-      | (.error e',u) => (.error e',u)⟩
-
-def atomic (f : BudgetSlot R → BudgetSlot R × A) : BudgetModel E R A :=
-  ⟨fun s => (.ok (f s).2,(f s).1)⟩
-
-theorem bind_run (p : BudgetModel E R A) (f : A → BudgetModel E R B) (s : BudgetSlot R) :
-    (p >>= f).run s =
-      match p.run s with
-      | (.ok a,t) => (f a).run t
-      | (.error e,t) => (.error e,t) := rfl
-
-theorem finally_run (p : BudgetModel E R A) (f : Option A → BudgetModel E R B)
-    (s : BudgetSlot R) :
-    (tryFinally' p f).run s =
-      match p.run s with
-      | (.ok a,t) =>
-        match (f (some a)).run t with
-        | (.ok b,u) => (.ok (a,b),u)
-        | (.error e,u) => (.error e,u)
-      | (.error e,t) =>
-        match (f none).run t with
-        | (.ok _,u) => (.error e,u)
-        | (.error e',u) => (.error e',u) := rfl
-
-end BudgetModel
-
-private theorem reserveBudgetQueryWith_model (E : Type) (charge : R → C → Option R)
+private theorem reserveModel_apply (E : Type) (charge : R → C → Option R)
     (g : C) (current : BudgetSlot R) :
-    (reserveBudgetQueryWith (T := BudgetModel E R) BudgetModel.atomic charge g).run current =
-      (.ok ((reserveBudgetSlot charge current g).2.map fun ticket =>
-        (⟨fun s => (.ok (),finishBudgetSlot s ticket)⟩ : BudgetModel E R Unit)),
-        (reserveBudgetSlot charge current g).1) := by
-  unfold reserveBudgetQueryWith
-  rw [BudgetModel.bind_run]
-  simp only [BudgetModel.atomic]
+    (reserveModel (E := E) charge g) current =
+      .ok ((reserveBudgetSlot charge current g).2.map fun ticket s =>
+        .ok () (finishBudgetSlot s ticket)) (reserveBudgetSlot charge current g).1 := by
+  unfold reserveModel reserveBudgetQueryWith
+  change (show BudgetModel E R (Option (BudgetModel E R Unit)) from
+    match current.ready.bind (charge · g) with
+    | none => pure none
+    | some next => _) current = _
   cases h : current.ready.bind (charge · g) <;>
     simp only [reserveBudgetSlot,h] <;> rfl
 
@@ -127,47 +86,47 @@ private theorem reserveBudgetQueryWith_model (E : Type) (charge : R → C → Op
     the busy flag of the matching generation, even on an exception. -/
 theorem runReservedQuery_model (charge : R → C → Option R) (g : C)
     (release : Unit → BudgetModel E R A) (current : BudgetSlot R) :
-    (runReservedQuery (T := BudgetModel E R)
-      (reserveBudgetQueryWith BudgetModel.atomic charge g) id release).run current =
+    runReservedQuery (reserveModel charge g) id release current =
       let (slot,token) := reserveBudgetSlot charge current g
       match token with
-      | none => (.ok none,slot)
+      | none => .ok none slot
       | some ticket =>
-        match (release ()).run slot with
-        | (.ok a,t) => (.ok (some a),finishBudgetSlot t ticket)
-        | (.error e,t) => (.error e,finishBudgetSlot t ticket) := by
+        match release () slot with
+        | .ok a t => .ok (some a) (finishBudgetSlot t ticket)
+        | .error e t => .error e (finishBudgetSlot t ticket) := by
   unfold runReservedQuery
-  rw [BudgetModel.bind_run,reserveBudgetQueryWith_model]
-  cases reserveBudgetSlot charge current g with
-  | mk slot token =>
-    cases token with
-    | none => rfl
-    | some ticket =>
-      change ((tryFinally' (release ())
-        (fun _ => (⟨fun s => (.ok (),finishBudgetSlot s ticket)⟩ : BudgetModel E R Unit))) >>=
-          fun a => pure (some a.1)).run slot = _
-      rw [BudgetModel.bind_run,BudgetModel.finally_run]
-      cases he : (release ()).run slot with
-      | mk result t =>
-        cases result <;> simp [he]
-        rfl
+  change EStateM.bind (reserveModel charge g) _ current = _
+  unfold EStateM.bind
+  rw [reserveModel_apply]
+  obtain ⟨slot,_ | ticket⟩ := reserveBudgetSlot charge current g
+  · rfl
+  · change EStateM.bind (tryFinally' (release ())
+        (fun _ s => EStateM.Result.ok () (finishBudgetSlot s ticket)))
+          (fun a => pure (some a.1)) slot = _
+    unfold EStateM.bind
+    simp only [MonadFinally.tryFinally']
+    cases release () slot <;> rfl
+
+def BudgetModel.outcome (result : Except E A) : BudgetModel E R A :=
+  fun slot => match result with | .ok a => .ok a slot | .error e => .error e slot
 
 /-- A ready-state invocation has the deterministic outcome of the budget
     protocol, including an admitted release that throws an exception. -/
 theorem runReservedQuery_model_ready (admit : R → Q → Option R)
     (n : Nat) (r : R) (q : Q) (outcome : Except E A) :
-    (runReservedQuery (T := BudgetModel E R)
-      (reserveBudgetQueryWith BudgetModel.atomic admit q) id
-      (fun _ => ⟨fun slot => (outcome,slot)⟩)).run ⟨n,false,r⟩ =
+    runReservedQuery (reserveModel admit q) id (fun _ => BudgetModel.outcome outcome)
+      ⟨n,false,r⟩ =
       match admit r q with
-      | none => (.ok none,⟨n,false,r⟩)
-      | some next => (outcome.map some,⟨n+1,false,next⟩) := by
+      | none => .ok none ⟨n,false,r⟩
+      | some next => match outcome with
+        | .ok a => .ok (some a) ⟨n+1,false,next⟩
+        | .error e => .error e ⟨n+1,false,next⟩ := by
   rw [runReservedQuery_model]
   cases hc : admit r q with
   | none => rw [reserveBudgetSlot_reject admit n r q hc]
   | some next =>
     rw [reserveBudgetSlot_accept admit n r next q hc]
-    cases outcome <;> simp [finishBudgetSlot,Except.map]
+    cases outcome <;> simp [BudgetModel.outcome,finishBudgetSlot]
 
 /-- Atomic histories use the actual executable slot transitions.
     Finalization may occur repeatedly or with a stale generation. -/
@@ -234,17 +193,16 @@ theorem ReservationTrace.epoch (charge : R → C → Option R)
 /-- A commit after any interleaving either rejects without changing
     accounting or performs exactly the verified admission transition. -/
 theorem ReservationTrace.commit (charge : R → C → Option R)
-    (snapshot current : BudgetSlot R) (g : C) (next : R)
-    (h : ReservationTrace charge snapshot current)
+    {initial snapshot current : BudgetSlot R} {g : C} {next : R}
+    (hcurrent : ReservationTrace charge initial current)
+    (hinterval : ReservationTrace charge snapshot current)
     (hc : charge snapshot.budget g = some next) :
-    commitBudgetSlot current snapshot.generation next = (current,none) ∨
-      commitBudgetSlot current snapshot.generation next = reserveBudgetSlot charge current g := by
+    ReservationTrace charge initial (commitBudgetSlot current snapshot.generation next).1 := by
   by_cases hm : current.generation = snapshot.generation ∧ current.busy = false
-  · right
-    have hb := (ReservationTrace.epoch charge snapshot h).2 hm.1
-    simp [commitBudgetSlot,reserveBudgetSlot,BudgetSlot.ready,hm.1,hm.2,hb,hc]
-  · left
-    simp [commitBudgetSlot,hm]
+  · have hb := (ReservationTrace.epoch charge snapshot hinterval).2 hm.1
+    simpa [commitBudgetSlot,reserveBudgetSlot,BudgetSlot.ready,hm.1,hm.2,hb,hc] using
+      (ReservationTrace.reserve hcurrent g)
+  · simpa [commitBudgetSlot,hm] using hcurrent
 
 /-- The concrete odometer prepares its public cost before reserving.
     A failed preparation issues no reservation, so the same policy
@@ -299,19 +257,20 @@ theorem concurrentReplay_reservationTrace (admit : R → I → Option R)
     Failed private initializers can be represented by hidden child
     handles; this lemma does not identify the probability law of failure.
     The routing hypothesis must be established at the handle boundary. -/
-theorem ReservationTrace.concurrentReplay (admit : R → I → Option R)
-    (initial r : R) (ledger : List I) (n : Nat)
-    (htrace : ReservationTrace (preparedBudgetCharge admit some)
-      (BudgetSlot.initial (initial,[])) ⟨n,false,(r,ledger)⟩)
+theorem ReservationTrace.concurrentReplay (charge : R → C → Option R)
+    (prepare : I → Option C) (initial : R) {slot : BudgetSlot (R × List I)}
+    (htrace : ReservationTrace (preparedBudgetCharge charge prepare)
+      (BudgetSlot.initial (initial,[])) slot)
     (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
     (hs : List (I × History Q A))
     (hu : OpenDP.concurrentReplay (fun (_ : Unit) (_ : I) => some ()) () h =
       some ((),hs))
-    (hledger : concurrentSpawnHistory h = ledger.map fun i => (i,some ())) :
-    OpenDP.concurrentReplay admit initial h = some (r,hs) := by
-  apply concurrentReplay_of_spawnReplay admit initial h hs r hu
+    (hledger : concurrentSpawnHistory h = slot.budget.2.map fun i => (i,some ())) :
+    OpenDP.concurrentReplay (fun r i => (prepare i).bind (charge r)) initial h =
+      some (slot.budget.1,hs) := by
+  apply concurrentReplay_of_spawnReplay _ initial h hs slot.budget.1 hu
   rw [hledger]
-  simpa using (ReservationTrace.ledger admit some initial htrace)
+  exact ReservationTrace.ledger charge prepare initial htrace
 
 /-- Executable interpretation of logical child handles. The registry is
     a proof model: native children own their state in independent handles.
@@ -341,10 +300,10 @@ def budgetDriverSampler (reply : X → Q → Compact.Sampler (Except E A))
   match admit r q with
   | none => Compact.Sampler.pure (.ok none,r)
   | some _ => (reply x q).map fun result =>
-      let out := (runReservedQuery (T := BudgetModel E R)
-        (reserveBudgetQueryWith BudgetModel.atomic admit q) id
-        (fun _ => ⟨fun slot => (result,slot)⟩)).run (BudgetSlot.initial r)
-      (out.1,out.2.budget)
+      match runReservedQuery (reserveModel admit q) id
+        (fun _ => BudgetModel.outcome result) (BudgetSlot.initial r) with
+      | .ok a s => (.ok a,s.budget)
+      | .error e s => (.error e,s.budget)
 
 /-- The driver reference interpretation has exactly the logical budget
     step law, including exceptions, after deterministic outcome encoding.
@@ -367,6 +326,7 @@ theorem budgetDriverSampler_law (reply : X → Q → Compact.Sampler (Except E A
     funext result
     simp only [Function.comp_def,budgetDriverOutcome,BudgetSlot.initial]
     rw [runReservedQuery_model_ready,h]
+    cases result <;> rfl
 
 /-- Logical handle operations have the concurrent protocol law whenever
     the private child initializers and transitions have their stated laws. -/
