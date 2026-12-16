@@ -1701,7 +1701,7 @@ forward = {"lag": (0, 1, 1)}
 reverse = {"lag": (1, 0, -1)}
 single, _ = _compile_moment_views(alias_calendar, dp.symmetric_distance(),
     consumers={"forward": [forward]})
-aliased, lag_views = _compile_moment_views(alias_calendar, dp.symmetric_distance(),
+aliased, lag_views = dp.t.compile_moment_views(alias_calendar, dp.symmetric_distance(),
     consumers={"forward": [forward], "reverse": [reverse]})
 alias_data = [[(0, [[1., 2.], [0., 0., 0.]]),
                (1, [[0., 0.], [3., 4., 5.]])]]
@@ -1892,7 +1892,7 @@ for bad in [(1., .5), (s, 0.)]:
 # The logical adjoint describes the ideal covariance of that experiment.
 a = {"blocks": [(3., (0,)), (1., (1,))]}
 b = {"blocks": [(-4., (0,)), (1., (1,))]}
-fused, fv = _compile_moment_views(domain, dp.symmetric_distance(),
+fused, fv = dp.t.compile_moment_views(domain, dp.symmetric_distance(),
     consumers={"a": [a], "b": [b]})
 encoded = fused([[[.5], [-1.]]])
 assert encoded[0] == 2.5 and -1.415 < encoded[1] < -1.414
@@ -2587,14 +2587,81 @@ a, b = map(covariance_reference, layouts)
 assert [i for i, (u, v) in enumerate(zip(a, b, strict=True)) if u != v] == [d46, d64]
 assert (a[d46], b[d46], a[d64], b[d64]) == (Fraction(8, 5), Fraction(4, 5), 8, 4)
 
+# Equivalent spellings use the same evaluator on either side of the
+# public row-cap / calendar-span crossover.
+forward_reduce = {"lag_reduce": [(None, None, [0], [0], 1)]}
+ordinary_forward = {"lag": (0, 0, 1)}
+forward_fixtures = [
+    ([([0], [[.5]]), ([1], [[.75]]), ([3], [[-1.]])], Fraction(3, 8)),
+    ([([0], [[.5]]), ([1], [[.75]]), ([1], [[-.5]])], 0),
+    ([([0], [[.5]]), ([2], [[.5]]), ([3], [[-.5]])], Fraction(-1, 4)),
+]
+for cap, slots in ((3, 32), (40, 4)):
+    domain = dp.grouped_moments_domain(
+        [(1, 1.)], max_units=4, max_rows_per_unit=cap, shared_inner=True, time_key=0, slots=slots)
+    a, b = {"reduction": [forward_reduce]}, {"calendar": [ordinary_forward]}
+    plans = [dp.t.compile_moment_views(domain, metric, consumers=uses)
+             for uses in (a, b, {**a, **b}, {**b, **a})]
+    baseline, _ = plans[0]
+    assert baseline.map(1)-baseline.map(0) <= 3
+    for tx, views in plans:
+        assert tx.output_domain.size == 1
+        assert [tx.map(d) for d in range(3)] == [baseline.map(d) for d in range(3)]
+        for unit, expected in [([], 0), *forward_fixtures]:
+            z = tx([unit])
+            assert z == baseline([unit])
+            for view in views.values():
+                assert isinstance(view, dp.t.MomentView) and view.size == len(view) == 1
+                assert view.exact(z) == [expected] and view(z) == [float(expected)]
+                assert view.adjoint([2]) == [2]
+
+# The executable upper-triangle encoding uses the joint field norm.
+for width in (3, 5):
+    domain = dp.grouped_moments_domain(
+        [(width, 1.)], max_units=4, max_rows_per_unit=3, shared_inner=True, time_key=1, slots=32)
+    coords = [(i, j) for i in range(width) for j in range(i, width)]
+    rows = [
+        [[.5] + [0.]*(width-1), [0., .5] + [0.]*(width-3) + [.5], [.5] + [0.]*(width-2) + [-.5]],
+        [[0., .5] + [0.]*(width-2), [.5] + [0.]*(width-1)],
+    ]
+    sites, times = [[0, 0, 1], [0, 0]], [[0, 1, 2], [2, 3]]
+    units = [[([site, time], [x]) for site, time, x in zip(ss, ts, zs, strict=True)]
+             for ss, ts, zs in zip(sites, times, rows, strict=True)]
+    site_tx, _ = dp.t.compile_moment_views(domain, metric, consumers={"site": [average_site]})
+    assert site_tx.map(1)-site_tx.map(0) == 3
+    for divisor, limit in ((None, 6), ("unit", 2)):
+        triangle = [
+            {"lag_reduce": [(0, divisor, [i], [j], 1), (0, divisor, [j], [i], 1)]}
+            for i, j in coords
+        ]
+        asymmetric = {"lag_reduce": [(0, divisor, [0], [1], 1)]}
+        tx, views = dp.t.compile_moment_views(domain, metric, consumers={"triangle": triangle})
+        mixed, mv = dp.t.compile_moment_views(domain, metric, consumers={
+            "triangle": triangle, "other": [asymmetric, average_site]})
+        assert tx.output_domain.size == len(coords)
+        assert mixed.output_domain.size == len(coords) + 2
+        for transform, bound_sq in ((tx, limit**2), (mixed, limit**2+9+(limit//2)**2)):
+            radius = transform.map(1)-transform.map(0)
+            assert bound_sq <= radius**2 <= bound_sq + Fraction(1, 10**12)
+        target = [
+            sum(Fraction(x[i])*Fraction(y[j]) / (len(unit) if divisor else 1)
+                for unit in units
+                for (ki, (x,)), (kj, (y,)) in product(unit, repeat=2)
+                if ki[0] == kj[0] and abs(ki[1]-kj[1]) == 1)
+            for i, j in coords
+        ]
+        for transform, view in ((tx, views["triangle"]), (mixed, mv["triangle"])):
+            assert all(abs(x-y) <= transform.map(0)/2
+                       for x, y in zip(view.exact(transform(units)), target, strict=True))
+
 for domain, bound, fixtures in [
     (cov_domain(5, 5), 5, layouts),
     (ragged_domain, 3, [ragged, [], duplicate, [p[::-1] for p in ragged[::-1]],
         *(ragged[:i] + ragged[i+1:] for i in range(len(ragged)))]),
 ]:
     consumers = {"covariance": [covariance], "forward": [yy_forward]}
-    transform, views = _compile_moment_views(domain, metric, consumers=consumers)
-    repeated, new_views = _compile_moment_views(domain, metric, consumers={
+    transform, views = dp.t.compile_moment_views(domain, metric, consumers=consumers)
+    repeated, new_views = dp.t.compile_moment_views(domain, metric, consumers={
         "traces": [average_site, count_site], "repeat": [covariance, yy_forward],
         **dict(reversed(tuple(consumers.items()))),
     })
@@ -2614,9 +2681,10 @@ for domain, bound, fixtures in [
         decoded = view(z)
         assert len(decoded) == 132
         E = transform.map(0)/2
-        for e, v, native, rounding, row in zip(expected, exact, decoded,
-                view.rounding_error_bounds(z), view.rows, strict=True):
-            assert abs(v-e) <= E * sum(abs(q) for _, q in row)
+        for i, (e, v, native, rounding) in enumerate(zip(expected, exact, decoded,
+                view.rounding_error_bounds(z), strict=True)):
+            loading = view.adjoint([int(i == j) for j in range(len(view))])
+            assert abs(v-e) <= E * sum(map(abs, loading))
             assert abs(Fraction(native)-v) <= rounding
         direct_z = direct_cov(units)
         target = [expected[d64], *expected, expected[95]/2, expected[d46]]
@@ -2624,6 +2692,8 @@ for domain, bound, fixtures in [
         assert all(abs(Fraction(x)-y) <= direct_cov.map(0)/2
                    for x, y in zip(direct_z, target, strict=True))
 
+    assert views["covariance"].size == transform.output_domain.size
+    assert len(views["covariance"]) == 132
     contrast = [0]*132
     contrast[95], contrast[d66], contrast[d46], contrast[d64] = 1, 2, 3, -4
     adjoint = views["covariance"].adjoint(contrast)
@@ -2634,17 +2704,43 @@ for domain, bound, fixtures in [
     release = transform >> dp.m.then_gaussian(scale=scale)
     assert release.check(1, dp.PrivacyBudget(zCDP=(.5, 0.)))
     noisy = release(fixtures[0])
-    answer = views["covariance"].exact(noisy)
+    answer = new_views["covariance"].exact(noisy)
     for view in new_views.values():
         assert all(abs(Fraction(v)-q) <= e for v, q, e in
                    zip(view(noisy), view.exact(noisy), view.rounding_error_bounds(noisy), strict=True))
-    decoded = views["covariance"](noisy)
+    decoded = new_views["covariance"](noisy)
     assert new_views["traces"](noisy) == [decoded[d46], decoded[d64]]
     assert answer[80] == answer[d66] == answer[d61]
-    assert answer[95] == 2*views["forward"].exact(noisy)[0]
+    assert answer[95] == 2*new_views["forward"].exact(noisy)[0]
     assert answer[d56] == answer[d65] == 0
     assert new_views["traces"].exact(noisy) == [answer[d46], answer[d64]]
-    assert new_views["repeat"].exact(noisy) == answer + views["forward"].exact(noisy)
+    assert new_views["repeat"].exact(noisy) == answer + new_views["forward"].exact(noisy)
+
+
+    cv, fv, tv = (new_views[name] for name in ("covariance", "forward", "traces"))
+    yy = [int(i == 95) for i in range(len(cv))]
+    site_average = [int(i == d46) for i in range(len(cv))]
+    cov = cv.ideal_covariance(yy, fv, [1], scale=scale)
+    assert cov > 0
+    assert (cv.ideal_covariance(yy, cv, yy, scale=scale)
+            + fv.ideal_covariance([2], fv, [2], scale=scale) - 4*cov) == 0
+    assert cv.ideal_covariance(site_average, tv, [1, 0], scale=scale) > 0
+    cross = cv.ideal_covariance(contrast, fv, [1], scale=scale)
+    assert 0 < cross**2 < (cv.ideal_covariance(contrast, cv, contrast, scale=scale)
+                            * fv.ideal_covariance([1], fv, [1], scale=scale))
+    for decode in (cv, cv.exact, cv.rounding_error_bounds):
+        try:
+            decode([])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("incorrect encoded width accepted")
+    try:
+        cv.ideal_covariance(yy, views["forward"], [1], scale=scale)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("ideal covariance combined separate plans")
 
 for invalid in (
     {"lag_reduce": [(None, "key", [], [], 1)]},

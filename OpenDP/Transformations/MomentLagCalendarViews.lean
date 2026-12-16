@@ -185,6 +185,25 @@ def momentLagCalendarSeed? {d : MomentGroupedDomain (List Nat)} (p : MomentPerso
             (hread l c.left hc.2.2.2.1) (hread r c.right hc.2.2.2.2))⟩
     else none
 
+/-- A scalar with these axes represents an entire ordinary lag block.
+    A coordinate selected from a wider field does not meet this condition. -/
+def CalendarLagCoordinate.scalarLagOne {d : MomentCalendarDomain} (c : CalendarLagCoordinate d) : Bool :=
+  c.lag == 1 && d.row.fields[c.left.1.val].width == 1 && d.row.fields[c.right.1.val].width == 1
+
+def momentLagScalarCoordinate? {d : MomentCalendarDomain} (features : Array (MomentFieldIndex d.row))
+    (request : MomentLagRequest) : Option (CalendarLagCoordinate d) := do
+  let [(_,⟨none,.none,[l],[r]⟩)] := request | none
+  let c : CalendarLagCoordinate d := ⟨← features[l]?,← features[r]?,1⟩
+  if c.scalarLagOne && 1 < d.slots then some c else none
+
+/-- Set the scale of a complete forward scalar coordinate to one in
+    the shared encoding. The view checker verifies the resulting ratio. -/
+def momentLagScalarRepresentative {d : MomentCalendarDomain} (features : Array (MomentFieldIndex d.row))
+    (request : MomentLagRequest) : Rat × MomentLagRequest :=
+  match request with
+  | [(q,a)] => if (momentLagScalarCoordinate? (d := d) features request).isSome then (q,[(1,a)]) else (1,request)
+  | _ => (1,request)
+
 /-- Seed the same symbolic elimination with checked coordinates of the
     calendar blocks that actually run. These coordinates lead the symbolic
     layout and reference the existing native block instead of being run again. -/

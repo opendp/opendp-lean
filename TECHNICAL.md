@@ -141,16 +141,95 @@ by the original outer-group count where applicable. Only calendar
 kernels project to occupied slots: repeated and missing times contribute
 zero to aligned products and do not enter occupied centering.
 
-The internal `_compile_moment_views` planner shares one encoded vector.
-It checks signed axes and sparse centered views against the compiled
-physical blocks in Lean. A total scatter view shares the within and
-between encodings; a reversed lag shares the transposed encoding. Pair
-and calendar programs compose their squared radii and squared native
-errors on the original person metric before choosing an outward radius
-and one numerical allowance. Apply a single noise measurement to this
-vector, then decode consumers. The sparse adjoint describes covariance
-of *ideal* isotropic noise; decoder rounding is a separate numerical
-bound, not part of the transformation's stability map.
+### Checked moment workloads in Python
+
+`dp.t.compile_moment_views(domain, metric, consumers=...)` returns one
+deterministic transformation and a mapping of consumer names to
+`MomentView` objects. It accepts the following request families on
+symmetric distance.
+
+| Domain | Requests |
+| --- | --- |
+| Bounded rows from `moments_domain` | Product blocks, polynomial coordinates, aligned groups and structured scatter or channel blocks |
+| Standalone or grouped calendars from `moment_calendar_domain` | Slot-major row requests, signed lags and occupied scatter |
+| Bounded groups from `grouped_moments_domain` | Grouped products, pair reductions, ordinary products and polynomial coordinates |
+| Timed shared-person groups | Grouped reductions interleaved with signed lags, occupied scatter, lag reductions and covariance requests |
+
+Occupied scatter supports `within`, `between` and `total` views.
+A total view requires the within and between modes in the plan. Signed
+lags preserve the caller's endpoint order. Explicit scatter precision
+requests retain the encoding specified by their request. At least one
+request is required. Unsupported domain or request combinations, invalid
+axes and rejected layout proposals fail during construction, before the
+transformation reads any records.
+
+The mapping follows the supplied name order. Each view concatenates
+logical scalars in the consumer's request order, with the ordering of
+each request defined by `make_moments`. The count is `len(view)`.
+The common encoded width is `tx.output_domain.size` or `view.size`.
+Python marshals requests and proposes sharing. Lean checks symbolic
+equivalence, actual spans and scale ratios and certifies the selected
+native evaluator and its stability map. Consumer registration order
+does not determine the physical layout.
+
+Compose the transformation with a measurement and check its privacy map
+before releasing data. Under symmetric distance, adding or removing a
+protected person costs one edit. Replacing a person costs two, including
+on fixed-size domains. This example calibrates a Gaussian for one edit
+and decodes three consumers from the same draw.
+
+```python
+import math
+import opendp.prelude as dp
+
+domain = dp.grouped_moments_domain(
+    [(1, 3.), (1, 4.), (1, 4.)],
+    max_units=4, max_rows_per_unit=3, shared_inner=True, time_key=1, slots=4,
+)
+design = [[], [0], [1], [2]]  # Intercept, x, slope covariate, response
+components = [
+    ("unit", [(1, [], [])]),
+    ("unit", [(1, [1], []), (1, [], [1])]),
+    ("unit", [(1, [1], [1])]),
+    (0, [(1, [], [])]),
+    ("row", [(1, [], [])]),
+    ("lag_one", [(1, [], [])]),
+]
+consumers = {
+    "model": [{"covariance": (design, components)}],
+    "forward": [{"lag": (2, 2, 1)}],
+    "site": [{"lag_reduce": [(0, "key", [], [], 2)]}],
+}
+tx, views = dp.t.compile_moment_views(domain, dp.symmetric_distance(), consumers=consumers)
+sigma = math.nextafter(float(tx.map(1)), math.inf)
+measurement = tx >> dp.m.then_gaussian(scale=sigma)
+assert measurement.check(1, dp.PrivacyBudget(zCDP=(0.5, 0.0)))
+
+records = [[([0, 0], [[1.], [0.], [2.]]), ([0, 1], [[2.], [1.], [3.]])]]
+z = measurement(records)
+answers = {name: view(z) for name, view in views.items()}
+site = views["site"]
+site_variance = site.ideal_covariance([1], site, [1], scale=sigma)
+```
+
+`view(z)` uses the native decoder. `view.exact(z)` evaluates the sparse
+view with exact rational arithmetic on the supplied finite binary64
+values. Both check the encoded width. The native decoder checks that the
+rounded result is representable. `view.adjoint(u)` gives the exact
+encoded coefficients of a logical contrast with `len(view)` weights.
+For views from the same plan and the same draw,
+`view.ideal_covariance(u, other, v, scale=sigma)` returns
+$\sigma^2\langle L^\top u,L_{\mathrm{other}}^\top v\rangle$.
+This is ideal isotropic noise uncertainty. Sampling uncertainty and the
+rounded sampler law are separate.
+
+The certified encoded L2 evaluation error is `E = tx.map(0) / 2`.
+For contrast `u`, a conservative rational bound is
+`E * sum(abs(w) for w in view.adjoint(u))`.
+The separate decoder rounding bound on a released vector is
+`sum(abs(ui) * ei for ui, ei in zip(u, view.rounding_error_bounds(z)))`
+for finite representable results. The privacy map already accounts for
+the native encoded error. Decoder rounding is postprocessing.
 
 ### Lag-one covariance operations
 
@@ -184,6 +263,20 @@ incoming edges. The forward executor visits the original rows and
 looks up the current and next slot in that person's occupied buckets.
 It pools exact contributions across keys and rounds each selected
 physical statistic once.
+
+A shared forward lag between two scalar fields and its equivalent
+unnormalized reduction share a unit-scale coordinate. The planner
+chooses the row-capped exact reduction when the row cap is smaller than
+the number of possible adjacent slots. Otherwise it uses the existing
+calendar block. Wider rectangular lags retain their joint field
+certificate and signed orientation.
+
+For one vector field of radius $R$, a selection of distinct unscaled
+symmetric lag entries has Frobenius insertion radius at most $2bR^2$,
+or $2R^2$ with a person divisor. Lean checks the selected coordinates,
+including the doubled diagonal, against the actual encoded polynomials.
+Other contractions use their certified scalar bounds when those bounds
+are tighter or when the projection check does not apply.
 
 For a person of at most $b$ rows, the directed count changes by at
 most $2b$ on insertion or deletion. The same-key count divided by key

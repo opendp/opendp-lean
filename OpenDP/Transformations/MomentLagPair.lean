@@ -579,11 +579,15 @@ def momentLagCanonical (r : MomentLagRequest) : MomentLagRequest :=
     let q := ((terms.filter (fun (_,b) => b == a)).map Prod.fst).sum
     if q = 0 then none else some (q,a)
 
-def compileMomentLagViews? (logical : Array MomentLagRequest) (seeds : Array MomentLagRequest := #[]) :
+def compileMomentLagViews? (logical : Array MomentLagRequest) (seeds : Array MomentLagRequest := #[])
+    (represent : MomentLagRequest → Rat × MomentLagRequest := fun r => (1,r)) :
     Option (CertifiedMomentLagLayout logical) := do
   let key (r : MomentLagRequest) := (r.length,r.map fun (q,a) => (a,q.num,q.den))
-  let (physical,rows) := proposeMomentLinearViews (logical.map momentLagCanonical) key (fun r => momentLagRequestTerms r 1) seeds
-  let check (i : Fin logical.size) := certifyMomentLagView? physical logical[i.val] (rows[i.val]?.getD [])
+  let representatives := logical.map (represent ∘ momentLagCanonical)
+  let (physical,rows) := proposeMomentLinearViews (representatives.map Prod.snd) key
+    (fun r => momentLagRequestTerms r 1) seeds
+  let check (i : Fin logical.size) := certifyMomentLagView? physical logical[i.val]
+    (momentPairWeightScale (representatives[i.val]?.getD (1,[])).1 (rows[i.val]?.getD []))
   if h : ∀ i, (check i).isSome then
     return ⟨physical,fun i => (check i).get (h i)⟩
   else none
@@ -622,66 +626,5 @@ theorem momentLagRequest_insert (r : MomentLagRequest) (B : Nat → Rat) (hB : �
 def momentLagLift {d : MomentFieldDomain} (time slots : Nat) (features : Array (MomentFieldIndex d))
     (rows : List (List Nat × Array FloatArray)) : List MomentLagRow :=
   rows.map (fun r => (r.1[time]?.getD slots,momentPairLift (fun k j => k[j]?.getD 0) features r))
-
-set_option maxHeartbeats 1000000 in
-def compileMomentLagReduction? (d : MomentGroupedDomain (List Nat))
-    (features : Array (MomentFieldIndex d.vector.elementDomain.vector.elementDomain.row))
-    (physical : Array MomentLagRequest) : Option (MomentDatasetProgram d) := do
-  let some (.key time slots) := d.vector.elementDomain.vector.elementDomain.time | none
-  let B := momentPairMagnitude features
-  let fieldOK (j : Fin features.size) : Prop :=
-    0 ≤ momentFieldMagnitude d.vector.elementDomain.vector.elementDomain.row features[j.val]
-  letI : DecidablePred fieldOK := fun _ => inferInstance
-  letI : Decidable (∀ j, fieldOK j) := Fintype.decidableForallFintype
-  let atoms := physical.toList.flatten.map Prod.snd
-  if hf : ∀ j, fieldOK j then
-    if ha : ∀ a ∈ atoms, a.valid features.size = true then
-      let radius := fun r => momentLagRequestRadius r B d.vector.elementDomain.maxRows
-      let energy := ∑ i : Fin physical.size, (radius physical[i.val])^2
-      let lift := momentLagLift time slots features
-      let exact (xs : List (List (List Nat × Array FloatArray))) (i : Fin physical.size) :=
-        momentLagRequestValue physical[i.val] (xs.map lift)
-      let hB := momentPairMagnitude_nonneg features hf
-      let compute (xs : List (List (List Nat × Array FloatArray))) :=
-        let units := (xs.map lift).map momentLagPrepare
-        Vector.ofFn (fun i : Fin physical.size => momentLagPreparedValue physical[i.val] units)
-      compileExactMomentDataset? d exact compute
-        (fun _ _ => by simp only [compute,exact,Vector.getElem_ofFn,momentLagPreparedValue_eq]) energy
-        (fun _ _ hp => funext fun i => by
-          unfold exact momentLagRequestValue
-          congr 1
-          apply List.map_congr_left
-          intro ⟨q,a⟩ _
-          exact congrArg (q * ·) (a.perm (hp.map lift)))
-        (fun u xs hu hx => by
-          apply Finset.sum_le_sum
-          intro i _
-          have hi := momentLagRequest_insert physical[i.val] B hB
-            (fun qa hqa => by
-              have hv := ha qa.2 (List.mem_map.mpr ⟨qa,
-                List.mem_flatten.mpr ⟨physical[i.val], by simp, hqa⟩,rfl⟩)
-              simp only [MomentLagAtom.valid,Bool.and_eq_true,Bool.or_eq_true,
-                bne_iff_ne] at hv
-              exact ⟨hv.1.1,fun hd => hv.1.2.resolve_left (fun h => h hd)⟩)
-            (lift u) (xs.map lift) d.vector.elementDomain.maxRows
-            (by simpa only [lift,momentLagLift,List.length_map] using hu.2)
-            (fun rows hrows r hr j => by
-              rw [← List.map_cons] at hrows
-              obtain ⟨v,hv,rfl⟩ := List.mem_map.mp hrows
-              have hdom : Domain.member d.vector.elementDomain v := by
-                rcases List.mem_cons.mp hv with rfl | hm
-                · exact hu
-                · exact hx v hm
-              change r ∈ v.map _ at hr
-              obtain ⟨x,hm,rfl⟩ := List.mem_map.mp hr
-              exact momentPairLift_bound (fun k j => k[j]?.getD 0) features x (hdom.1.2 x hm).1 j)
-          have hs := (sq_le_sq₀ (abs_nonneg _) (momentLagRequestRadius_nonneg _ B hB _)).mpr hi
-          simpa only [sq_abs,exact,List.map_cons] using hs)
-        (fun i => by
-          have hz (a : MomentLagAtom) : a.value [] = 0 := by
-            cases ha : a.divisor <;> simp [MomentLagAtom.value,MomentLagAtom.reduce,ha,momentLagKeyAverage_eq,momentLagAverage]
-          simp [exact,momentLagRequestValue,hz])
-    else none
-  else none
 
 end OpenDP

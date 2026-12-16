@@ -4,6 +4,7 @@ public import OpenDP.PrivacyDefinitions
 public import OpenDP.Transformations
 public import OpenDP.Transformations.MomentDecoder
 public import OpenDP.Transformations.MomentLagCalendarViews
+public import OpenDP.Transformations.MomentLagJoint
 public import OpenDP.Measurements
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
@@ -668,6 +669,41 @@ def personMomentRequests? (r : Value) : Option (List PersonMomentRequest) := do
       | .lag t => .lag t
   | _ => return [.calendar r]
 
+def personScalarCalendarRequest? (d : MomentCalendarDomain) (r : Value) :
+    Option (CalendarLagCoordinate d) := do
+  if (← momentRequestKind? r) != 5 then none else
+  let (l,r,h,rev) ← calendarLagRequest? d r
+  let [c] := calendarLagCoordinates d l r h rev | none
+  if c.scalarLagOne then some c else none
+
+/-- Choose the executor from its public geometry. A one-coordinate
+    calendar block can use the row cap without losing a joint field
+    bound. On shorter calendars retain the existing whole-slot block. -/
+def personSharedCalendarRequests? {d : MomentGroupedDomain (List Nat)} (p : MomentPersonCalendar d)
+    (features : Array (MomentFieldIndex p.domain.row)) (rs : List Value)
+    (lags : List MomentLagRequest) (sparse : Bool) : Option (List Value) := do
+  let rs ← rs.mapM (personCalendarPhysicalRequest? p.domain)
+  let rest := rs.filter (fun r => (personScalarCalendarRequest? p.domain r).isNone)
+  if sparse then return rest
+  let axes (c : CalendarLagCoordinate p.domain) := (c.left.1.val,c.right.1.val)
+  let ordinary := rs.filterMap (personScalarCalendarRequest? p.domain)
+  let reductions := lags.filterMap (momentLagScalarCoordinate? (d := p.domain) features ∘ momentLagCanonical)
+  let ordered := ((ordinary ++ reductions).map axes).dedup.mergeSort
+    (fun a b => decide (a.1 < b.1 ∨ a.1 = b.1 ∧ a.2 ≤ b.2))
+  return (ordered.map fun (l,r) =>
+    Value.product (.mk .nat 5) (.product (.mk .natList [l,r,1]) (.mk .nat 0))) ++ rest
+
+def personLowerScalarCalendar {d : MomentGroupedDomain (List Nat)} (p : MomentPersonCalendar d)
+    (features : Array (MomentFieldIndex p.domain.row)) (r : PersonMomentRequest) : PersonMomentRequest :=
+  match r with
+  | .calendar v =>
+    let lower := do
+      let c ← personScalarCalendarRequest? p.domain v
+      let seed ← momentLagCalendarSeed? p features (.lag c,1)
+      return PersonMomentRequest.lag seed.request
+    lower.getD r
+  | _ => r
+
 /-- All reductions operate on the same original person records. Direct
     calls preserve request order by an isometric permutation. -/
 def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Value)
@@ -675,18 +711,21 @@ def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Va
   let rs ← momentRequestList? requests
   let original ← logical.elim (some rs) momentRequestList?
   if original.isEmpty then none else
+  let calendar ← momentPersonCalendar? d
+  let features := momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row
+  let sparse := d.vector.elementDomain.maxRows < calendar.slots-1
   let groups ← original.mapM personMomentRequests?
+  let groups := if logical.isSome && sparse then groups.map (List.map (personLowerScalarCalendar calendar features))
+    else groups
   let workload := groups.flatten
   let pairRequests := workload.filterMap fun | .equality r => some r | _ => none
   let lagRequests := workload.filterMap fun | .lag r => some r | _ => none
   let calendarRequests := workload.filterMap fun | .calendar r => some r | _ => none
   let (pair,pairRows) ← compileEqualityMoments? d none (fun k j => k[j]?.getD 0)
     pairRequests.toArray logical.isSome
-  let features := momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row
   let _ ← if lagRequests.all (fun r => r.all (fun (_,a) => a.valid features.size)) then some () else none
-  let calendar ← momentPersonCalendar? d
   if logical.isSome then
-    let physical ← rs.mapM (personCalendarPhysicalRequest? calendar.domain)
+    let physical ← personSharedCalendarRequests? calendar features rs lagRequests sparse
     let (blocks,checked) ← compileCheckedCalendarViews? calendar.domain physical calendarRequests true
     let p ← calendar.program? blocks
     let mut seeds : Array (Nat × MomentLagRequest) := #[]
@@ -699,6 +738,7 @@ def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Va
         offset := offset+b.unit.coordinates.length
     let proposals := seeds.map Prod.snd
     let layout ← compileMomentLagViews? lagRequests.toArray proposals
+      (momentLagScalarRepresentative (d := calendar.domain) features)
     if layout.physical.extract 0 proposals.size != proposals then none else
     let lag ← compileMomentLagReduction? d features (layout.physical.extract proposals.size layout.physical.size)
     let mut lags ← (List.finRange lagRequests.toArray.size).mapM fun i =>

@@ -3,7 +3,7 @@
 The native library owns all computations and checked composition. Python owns
 only handles, interchange and public constructor syntax.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field, replace
 from enum import IntEnum
 from fractions import Fraction
 from importlib.util import module_from_spec, spec_from_file_location
@@ -1827,10 +1827,25 @@ def make_moments(input_domain, input_metric=None, *, requests):
 
 
 @dataclass(frozen=True)
-class _SparseMomentView:
-    """A sparse linear view with exact rational coefficients."""
+class MomentView:
+    """A checked linear view returned by :func:`compile_moment_views`.
+
+    `size` is the physical release width. `len(view)` counts the
+    consumer's logical scalars in request order. The view coefficients
+    describe the ideal linear operation on the common finite vector.
+    """
     rows: tuple
     size: int
+    _plan: object = dataclass_field(default=None, repr=False, compare=False)
+
+    def __len__(self):
+        return len(self.rows)
+
+    def _release_coordinates(self, release):
+        z = tuple(release)
+        if len(z) != self.size:
+            raise ValueError("Incorrect encoded moment width")
+        return tuple(map(float, z))
 
     @classmethod
     def from_segments(cls, segments, size):
@@ -1842,17 +1857,15 @@ class _SparseMomentView:
 
     def exact(self, release):
         """Evaluate the ideal view at the actual finite release values."""
-        z = tuple(map(Fraction, release))
-        if len(z) != self.size:
-            raise ValueError("Incorrect encoded moment width")
+        z = self._release_coordinates(release)
+        if not all(map(math.isfinite, z)):
+            raise ValueError("Encoded moments must be finite binary64 values")
+        z = tuple(map(Fraction, z))
         return [sum((q * z[j] for j, q in row), Fraction(0)) for row in self.rows]
 
     def __call__(self, release):
-        # Native exact rational evaluation followed by one certified rounding.
-        release = tuple(release)
-        if len(release) != self.size:
-            raise ValueError("Incorrect encoded moment width")
-        z = _encode(_Code.F64_ARRAY, release)
+        """Evaluate and round once using the native checked decoder."""
+        z = _encode(_Code.F64_ARRAY, self._release_coordinates(release))
         rows = tuple(map(_encode_sparse_moment_row, self.rows))
         packed = _moment_tuple((_encode(_Code.NAT, len(rows)), *rows))
         return _decode(_Value(_call("decode_sparse_moment_view", z._h, packed._h)))
@@ -1870,6 +1883,25 @@ class _SparseMomentView:
             for j, q in row:
                 result[j] += ui * q
         return result
+
+    def ideal_covariance(self, coefficients, other, other_coefficients, *, scale):
+        """Exact contrast covariance for common isotropic Gaussian noise.
+
+        Both views must come from the same compilation and refer to one
+        common draw. `scale` is the binary64 noise standard deviation.
+        The result describes ideal noise on the encoded vector.
+        """
+        if not isinstance(other, MomentView) or self._plan is None or self._plan is not other._plan:
+            raise ValueError("Moment views must come from the same compiled plan")
+        sigma = float(scale)
+        if not math.isfinite(sigma) or sigma < 0:
+            raise ValueError("Gaussian scale must be finite and nonnegative")
+        u = self.adjoint(coefficients)
+        v = other.adjoint(other_coefficients)
+        return Fraction(sigma)**2 * sum((x*y for x, y in zip(u, v, strict=True)), Fraction(0))
+
+
+_SparseMomentView = MomentView
 
 
 def _encode_sparse_moment_row(row):
@@ -2060,10 +2092,6 @@ def _signed_calendar_lag_args(request):
     return (5, _encode(_Code.NAT_LIST, [left, right, abs(lag), int(lag < 0)]))
 
 
-def _is_shared_calendar_request(request):
-    return set(request) in ({"lag"}, {"centered"}, {"centered", "view"})
-
-
 def _moment_args_key(args):
     return (args[0], *(tuple(_bits(v) if isinstance(v, float) else v for v in _decode(a))
                        for a in args[1:]))
@@ -2115,25 +2143,40 @@ def _compile_checked_calendar_views(space, consumers):
                 for name, keys in uses.items()}
 
 
-def _compile_moment_views(input_domain, input_metric=None, *, consumers):
-    """Compile shared moments on a common preprocessed space.
+def compile_moment_views(input_domain, input_metric=None, *, consumers):
+    """Compile one deterministic transformation and checked consumer views.
 
-    Deduplicate identical native encodings, then fuse compatible full
-    products. Negative calendar lags are transposed positive-lag views.
-    Full centered Grams are decoded from a compact symmetric release.
-    Shared-channel consumers release the union of unordered channel
-    pairs once in a weighted global upper triangle; all off-diagonal
-    entries use the same precision scale as compact centered Grams.
-    A centered request may select a "within" or "between" view. Release
-    the union of requested modes once. A "total" view aliases their sum
-    only when both modes are already requested. Return one transformation
-    and public linear consumer views.
-    Apply views only after the common noise release. The adjoints describe
-    ideal encoded Gaussian noise, not exact finite-precision noise laws.
+    Supply a mapping of names to ordered moment request sequences. On
+    bounded row domains, requests use the row syntax of `make_moments`.
+    Calendar domains support signed lags and occupied scatter, including
+    `view="within"`, `"between"` and `"total"` aliases. Grouped domains
+    support products and reductions. Timed shared-person domains also
+    support calendar, lag reduction and covariance requests in one plan.
+
+    Width is `tx.output_domain.size`. A view returns logical scalars in
+    its request order, using each request's ordinary output order. Names
+    and registration order are retained in the returned mapping. Invalid
+    syntax or unsupported domains raise ValueError, and a rejected native
+    certificate raises OpenDPException before any data is evaluated.
+
+    Compose the transformation with a checked noise measurement, then
+    apply views to the same finite release. `tx.map(0) / 2` is the
+    certified encoded L2 evaluation error. The view's adjoint and rounding
+    bounds describe postprocessing of that vector separately.
     """
-    space = _space(input_domain, input_metric)
+    uses = {name: tuple(requests) for name, requests in consumers.items()}
+    if not any(uses.values()):
+        raise ValueError("At least one moment request is required")
+    tx, views = _plan_moment_views(_space(input_domain, input_metric), uses)
+    plan = object()
+    return tx, {name: replace(view, _plan=plan) for name, view in views.items()}
+
+
+_compile_moment_views = compile_moment_views
+
+
+def _plan_moment_views(space, consumers):
     domain = space.domain
-    consumers = {name: tuple(requests) for name, requests in consumers.items()}
     if isinstance(domain, MomentGroupedDomain):
         uses = {name: tuple(_lower_grouped_moment_requests(domain, requests))
                 for name, requests in consumers.items()}
@@ -2148,9 +2191,10 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
                                                 for j, (negative, q) in next(rows))
                                           for _ in requests), transform.output_domain.size)
             for name, requests in uses.items()}
-    if isinstance(domain, MomentCalendarDomain) and any(
-            _is_shared_calendar_request(r) for requests in consumers.values() for r in requests):
+    if isinstance(domain, MomentCalendarDomain):
         return _compile_checked_calendar_views(space, consumers)
+    if not isinstance(domain, MomentDatasetDomain):
+        raise ValueError("Moment views require a bounded moment domain")
     unique = {}
     uses = {}
     channel_pairs = {}
@@ -2181,46 +2225,8 @@ def _compile_moment_views(input_domain, input_metric=None, *, consumers):
                             for a in range(m) for b in range(m))])
         unique[key] = (9, shape, *args[2:], _encode(_Code.F64_ARRAY, [off]))
     physical, layout, logical, nproducts = _fuse_moment_products(unique)
-    if unique and isinstance(space.domain, MomentDatasetDomain):
-        return _compile_row_moment_views(space, physical, layout, logical, nproducts,
-                                         unique, uses, channel_pairs, off)
-    packed = _pack_moment_requests(physical)
-    transform = _construct(Transformation, "make_moments", space, None, packed._h)
-    layout_packed = _pack_moment_requests(layout)
-    widths = _decode(_Value(_call("moment_request_widths", space._h, layout_packed._h)))
-    if len(widths) != len(layout):
-        raise OpenDPException("MomentLayout", "unexpected number of native moment spans")
-    spans = []
-    offset = 0
-    for width in widths:
-        end = offset + width
-        spans.append(slice(offset, end))
-        offset = end
-    if offset != transform.output_domain.size:
-        raise OpenDPException("MomentLayout", "moment request layout does not match native output")
-    def segments(keys):
-        for key, view in keys:
-            for i, ratio in logical[key]:
-                span = spans[i]
-                if key[0] == 8:
-                    pairs = sorted(channel_pairs[key])
-                    if not pairs:
-                        continue
-                    diagonal = sum(a == b for a, b in pairs)
-                    c = 2*len(pairs) - diagonal
-                    side = (math.isqrt(diagonal**2 + 8*c*(span.stop-span.start))
-                            - diagonal)//(2*c)
-                    coords = _channel_coordinates(pairs, side)
-                    if len(coords) != span.stop - span.start:
-                        raise OpenDPException("MomentLayout", "unexpected channel Gram width")
-                    offsets = {coord: span.start + j for j, coord in enumerate(coords)}
-                    for k, scale in _channel_aliases(view, side, offsets, off):
-                        yield (slice(k, k+1),), ratio * scale
-                else:
-                    yield (span,), ratio
-
-    return transform, {name: _SparseMomentView.from_segments(segments(keys), offset)
-                       for name, keys in uses.items()}
+    return _compile_row_moment_views(space, physical, layout, logical, nproducts,
+                                     unique, uses, channel_pairs, off)
 
 
 def _lower_grouped_moment_requests(domain, requests):
