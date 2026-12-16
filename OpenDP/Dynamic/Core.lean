@@ -4,6 +4,7 @@ public import OpenDP.Queryable
 public import OpenDP.Dynamic.Registry
 public import OpenDP.Measurements.PoissonFloatArray
 import OpenDP.Measurements.PrivateCandidateConstructors
+import Init.Internal.Order.MonadTail
 import all Init.System.IO
 import all Init.System.ST
 import all Init.Control.State
@@ -259,23 +260,57 @@ private theorem releaseBind_apply (r : Release A) (f : A → Release B)
   | ok z v => cases z; rfl
   | error err v => rfl
 
-/-- Successful native execution has the finite-tape meaning of the sampler,
-    including its unused entropy. This is a statement about Lean's IO
-    result, not a probability law for the external source. -/
-def Release.Refines (r : Release A) (p : Compact.Sampler A) : Prop :=
-  ∀ (h : IO.FS.Handle) (c : Compact.Cursor) (w : Void IO.RealWorld)
+/-- The dynamic execution certificate retains unconditional support inclusion
+    and proves pathwise execution on successful prefixes of a faithful source.
+    It does not assume an output distribution. -/
+structure Release.Refines (r : Release A) (p : Compact.Sampler A) : Prop where
+  support : ∀ (h : IO.FS.Handle) (c : Compact.Cursor) (w : Void IO.RealWorld)
     (a : A) (d : Compact.Cursor) (u : Void IO.RealWorld),
     r h c w = .ok (a,d) u →
       ∃ more : List Sampling.Byte, p.logical (c.view ++ more) = some (a,d.view)
+  follows : Entropy.Follows r p.logical
+
+private theorem releaseFollows_bind {r : Release A} {p : Compact.Sampler A}
+    {f : A → Release B} {q : A → Compact.Sampler B}
+    (hr : Entropy.Follows r p.logical) (hf : ∀ a, Entropy.Follows (f a) (q a).logical) :
+    Entropy.Follows (show Release B from r >>= f) (p.bind q).logical := by
+  intro h ω offsets reads i j c w hc hw b t ht
+  have htape := (congrFun (Compact.Sampler.logical_bind p q) t.val).symm.trans t.property
+  change (p.logical t.val >>= fun (a,rest) => (q a).logical rest) = some (b,[]) at htape
+  cases hp : p.logical t.val with
+  | none => simp [hp] at htape
+  | some z =>
+    obtain ⟨a,rest⟩ := z
+    have hq : (q a).logical rest = some (b,[]) := by simpa [hp] using htape
+    obtain ⟨used,hs,hu⟩ := p.logical_causal _ _ _ hp
+    let u : Sampling.Trace p.logical a := ⟨used,by simpa using hu []⟩
+    let v : Sampling.Trace (q a).logical b := ⟨rest,hq⟩
+    rw [hs,List.length_append,← Entropy.slice_append] at ht
+    obtain ⟨hu',hv'⟩ := List.append_inj ht (by simp)
+    obtain ⟨d,z,k,hrun,hjk,hd,hz⟩ := hr h ω offsets reads i j c w hc hw a u hu'
+    obtain ⟨e,y,l,he,hkl,he',hy⟩ := hf a h ω offsets reads (i+used.length) k d z hd hz b v hv'
+    refine ⟨e,y,l,?_,hjk.trans hkl,?_,hy⟩
+    · change (r >>= f) h c w = _
+      rw [releaseBind_apply,hrun]
+      exact he
+    · simpa only [hs,List.length_append, Nat.add_assoc] using he'
 
 theorem Release.Refines.pure (a : A) :
-    Release.Refines (pure a) (Compact.Sampler.pure a) := by
-  intro h c w b d u he
-  rw [releasePure_apply] at he
-  cases he
-  refine ⟨[],?_⟩
-  change some (a,(Compact.cursor (c.view ++ [])).view) = _
-  rw [Compact.view_cursor,List.append_nil]
+    Release.Refines (pure a) (Compact.Sampler.pure a) where
+  support := by
+    intro h c w b d u he
+    rw [releasePure_apply] at he
+    cases he
+    exact ⟨[],by simp [Compact.Sampler.logical, Compact.Sampler.run_pure, Compact.viewResult]⟩
+  follows := by
+    intro h ω offsets _ i j c w hc hw b t _
+    have he : some (a,t.val) = some (b,[]) := by
+      simpa [Compact.Sampler.logical, Compact.Sampler.run_pure, Compact.viewResult] using t.property
+    have hval := Option.some.inj he
+    have hab : a = b := congrArg Prod.fst hval
+    have hnil : t.val = [] := congrArg Prod.snd hval
+    subst b
+    exact ⟨c,w,j,rfl,le_rfl,by simpa [hnil] using hc,hw⟩
 
 /-- Compose the actual effectful actions; the second action starts with
     the cursor returned by the first. Only the proof mentions the tape. -/
@@ -283,6 +318,7 @@ theorem Release.Refines.bind {r : Release A} {p : Compact.Sampler A}
     {f : A → Release B} {q : A → Compact.Sampler B}
     (hr : Release.Refines r p) (hf : ∀ a, Release.Refines (f a) (q a)) :
     Release.Refines (r >>= f) (p.bind q) := by
+  refine ⟨?_,releaseFollows_bind hr.follows (fun a => (hf a).follows)⟩
   intro h c w b e u he
   rw [releaseBind_apply] at he
   cases hs : r h c w with
@@ -290,8 +326,8 @@ theorem Release.Refines.bind {r : Release A} {p : Compact.Sampler A}
   | ok z v =>
     obtain ⟨a,d⟩ := z
     rw [hs] at he
-    obtain ⟨xs,hx⟩ := hr h c w a d v hs
-    obtain ⟨ys,hy⟩ := hf a h d v b e u he
+    obtain ⟨xs,hx⟩ := hr.support h c w a d v hs
+    obtain ⟨ys,hy⟩ := (hf a).support h d v b e u he
     refine ⟨xs ++ ys,?_⟩
     rw [Compact.Sampler.logical_bind,← List.append_assoc]
     change (p.logical ((c.view ++ xs) ++ ys) >>= fun (a,rest) =>
@@ -299,56 +335,52 @@ theorem Release.Refines.bind {r : Release A} {p : Compact.Sampler A}
     rw [p.extend hx ys]
     exact hy
 
-/-- Verify the actual tail-recursive List.mapM loop rather than constructing
-    a second native traversal. Its accumulator is purely deterministic. -/
-private theorem releaseTraverseLoop (r : Y → Release A) (f : X → Y)
-    (p : X → Compact.Sampler A) (xs : List X) (acc : List A)
-    (hr : ∀ x ∈ xs, Release.Refines (r (f x)) (p x))
-    (h : IO.FS.Handle) (c : Compact.Cursor) (w : Void IO.RealWorld)
-    (as : List A) (d : Compact.Cursor) (u : Void IO.RealWorld)
-    (he : List.mapM.loop r (xs.map f) acc h c w = .ok (as,d) u) :
-    ∃ (out : List A) (more : List Sampling.Byte),
-      as = acc.reverse ++ out ∧
-      (Compact.Sampler.traverse p xs).logical (c.view ++ more) = some (out,d.view) := by
-  induction xs generalizing acc c w as d u with
-  | nil =>
-    rw [List.map_nil,List.mapM.loop] at he
-    rw [releasePure_apply] at he
-    cases he
-    refine ⟨[],[],by simp,?_⟩
-    simp only [List.append_nil]
-    unfold Compact.Sampler.logical
-    rw [Compact.Sampler.traverse_run_nil]
-    change some ([],(Compact.cursor c.view).view) = _
-    rw [Compact.view_cursor]
-  | cons x xs ih =>
-    rw [List.map_cons,List.mapM.loop] at he
-    rw [releaseBind_apply] at he
-    cases hs : r (f x) h c w with
-    | error err v => rw [hs] at he; contradiction
-    | ok z v =>
-      obtain ⟨a,e⟩ := z
-      rw [hs] at he
-      obtain ⟨head,hhead⟩ := hr x (by simp) h c w a e v hs
-      obtain ⟨out,more,hout,ht⟩ := ih (a::acc)
-        (fun y hy => hr y (by simp [hy])) e v as d u he
-      refine ⟨a::out,head ++ more,?_,?_⟩
-      · simpa [List.reverse_cons,List.append_assoc] using hout
-      · rw [← List.append_assoc]
-        exact Compact.Sampler.traverse_logical_cons p x xs _ _ a out e.view d.view hhead ht
+/-- A change of sampler representation with the same finite observation
+    does not change the native correspondence. -/
+theorem Release.Refines.congr {r : Release A} {p q : Compact.Sampler A}
+    (hr : Release.Refines r p) (he : p.logical = q.logical) :
+    Release.Refines r q where
+  support := by
+    intro h c w a d u hrun
+    obtain ⟨more,hm⟩ := hr.support h c w a d u hrun
+    exact ⟨more,he ▸ hm⟩
+  follows := he ▸ hr.follows
 
-/-- A flat native traversal refines the optimized typed sampler with its
-    actual release order and unused entropy. -/
+/-- The tail-recursive `List.mapM` loop preserves both the release order
+    and the read head. Its accumulator is only deterministic postprocessing. -/
 theorem Release.Refines.traverseMapped (r : Y → Release A) (f : X → Y)
     (p : X → Compact.Sampler A) (xs : List X)
     (hr : ∀ x ∈ xs, Release.Refines (r (f x)) (p x)) :
     Release.Refines ((xs.map f).mapM r) (Compact.Sampler.traverse p xs) := by
-  intro h c w as d u he
-  change List.mapM.loop r (xs.map f) [] h c w = _ at he
-  obtain ⟨out,more,hout,ht⟩ := releaseTraverseLoop r f p xs [] hr h c w as d u he
-  simp only [List.reverse_nil,List.nil_append] at hout
-  subst as
-  exact ⟨more,ht⟩
+  change Release.Refines (List.mapM.loop r (xs.map f) []) _
+  suffices ∀ acc : List A, Release.Refines (List.mapM.loop r (xs.map f) acc)
+      (Compact.Sampler.map (acc.reverse ++ ·) (Compact.Sampler.traverse p xs)) by
+    apply (this []).congr
+    change (Compact.Sampler.map id (Compact.Sampler.traverse p xs)).logical = _
+    exact Compact.Sampler.map_id _
+  intro acc
+  induction xs generalizing acc with
+  | nil =>
+    rw [List.map_nil,List.mapM.loop]
+    apply (Release.Refines.pure acc.reverse).congr
+    funext tape
+    simp only [Compact.Sampler.logical,Compact.Sampler.map,Compact.Sampler.run_bind,
+      Compact.Sampler.traverse_run_nil,Compact.Sampler.run_pure]
+    change Compact.viewResult (some (acc.reverse,Compact.cursor tape)) =
+      Compact.viewResult (some (acc.reverse ++ [],Compact.cursor tape))
+    rw [List.append_nil]
+  | cons x xs ih =>
+    rw [List.map_cons,List.mapM.loop]
+    apply ((hr x (by simp)).bind (fun a => ih (fun y hy => hr y (by simp [hy])) (a::acc))).congr
+    funext tape
+    simp only [Compact.Sampler.logical,Compact.Sampler.map,Compact.Sampler.pair,
+      Compact.Sampler.traverse_run_cons,Compact.Sampler.run_bind,Compact.Sampler.run_pure]
+    cases (p x).run (Compact.cursor tape) with
+    | none => rfl
+    | some z =>
+      obtain ⟨a,c⟩ := z
+      cases he : (Compact.Sampler.traverse p xs).run c <;>
+        simp [he,List.reverse_cons,List.append_assoc]
 
 /-- Deterministic postprocessing preserves the successful tape correspondence. -/
 theorem Release.Refines.map {r : Release A} {p : Compact.Sampler A}
@@ -356,18 +388,31 @@ theorem Release.Refines.map {r : Release A} {p : Compact.Sampler A}
     Release.Refines (r >>= fun a => Pure.pure (f a)) (Compact.Sampler.map f p) :=
   hr.bind (fun a => Release.Refines.pure (f a))
 
-/-- A change of sampler representation with the same finite observation
-    does not change the native correspondence. -/
-theorem Release.Refines.congr {r : Release A} {p q : Compact.Sampler A}
-    (hr : Release.Refines r p) (he : p.logical = q.logical) :
-    Release.Refines r q := by
-  intro h c w a d u hrun
-  obtain ⟨more,hm⟩ := hr h c w a d u hrun
-  exact ⟨more,he ▸ hm⟩
-
 def Error.ofEntropyError : IO.Error → Error
   | .interrupted .. => .interrupted
   | _ => .entropy
+
+/-- All sampler-backed native releases use the same entropy driver. -/
+def samplerRelease (p : Compact.Sampler A) : Release A :=
+  fun h c => IO.toEIO Error.ofEntropyError (p.runBuffered h c)
+
+theorem samplerRelease_refines (p : Compact.Sampler A) :
+    Release.Refines (samplerRelease p) p where
+  support := by
+    intro h c w a d u he
+    unfold samplerRelease at he
+    simp only [ioAdapt_apply,Compact.Sampler.runBuffered,eioBind_apply,eioPure_apply] at he
+    cases hs : p.runBufferedCertified h c w with
+    | error err t => rw [hs] at he; contradiction
+    | ok r t =>
+      rw [hs] at he
+      obtain ⟨⟨b,e⟩,chunks,hchunks⟩ := r
+      cases he
+      exact ⟨_,hchunks.sound⟩
+  follows := by
+    intro h ω offsets reads i j c w hc hw a t ht
+    obtain ⟨d,u,k,he,hk,hd,hu⟩ := p.runBuffered_follows h ω offsets reads i j c w hc hw a t ht
+    exact ⟨d,u,k,by simp only [samplerRelease,ioAdapt_apply,he],hk,hd,hu⟩
 
 abbrev SpaceKey.VerifiedTrans (i o : SpaceKey) :=
   @VerifiedTransformation i.D i.M o.D o.M i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst
@@ -926,9 +971,9 @@ structure PackedMeasurement where
   ⟨k,{ inputDomain := m.inputDomain, inputMetric := m.inputMetric,
            inputCompatible := m.inputCompatible,
            map := fun d => .ok (m.map d),
-           eval := fun x h c => IO.toEIO Error.ofEntropyError do
-             let (a,next) ← (m.eval x).runBuffered h c
-             return (.mk out a,next) },false⟩
+           eval := fun x => do
+             let a ← samplerRelease (m.eval x)
+             return .mk out a },false⟩
 
 /-- A packed verified leaf runs the certified buffered driver. The
     public Value encoding is deterministic and consumes no entropy. -/
@@ -937,31 +982,7 @@ theorem packMeasurement_eval_refines (k : SpaceKey) (out : Code)
     ∃ hk : (packMeasurement k out m).input = k,
       Release.Refines ((show k.Meas Value from hk ▸ (packMeasurement k out m).value).eval x)
       (Compact.Sampler.map (Value.mk out) (m.eval x)) := by
-  refine ⟨by unfold packMeasurement; rfl,?_⟩
-  intro h c w v d u he
-  unfold packMeasurement at he
-  let p := m.eval x
-  change (IO.toEIO Error.ofEntropyError (do
-    let (a,next) ← p.runBuffered h c
-    return (Value.mk out a,next))) w = .ok (v,d) u at he
-  simp only [ioAdapt_apply,Compact.Sampler.runBuffered,eioBind_apply,eioPure_apply] at he
-  cases hs : p.runBufferedCertified h c w with
-  | error err t =>
-    rw [hs] at he
-    contradiction
-  | ok r t =>
-    rw [hs] at he
-    cases he
-    obtain ⟨chunks,hchunks⟩ := r.property
-    refine ⟨(chunks.map fun b => (⟨b,0,Nat.zero_le _⟩ : Compact.Cursor).view).flatten,?_⟩
-    have ht := hchunks.sound
-    change p.logical _ = _ at ht
-    rw [Compact.Sampler.map,Compact.Sampler.logical_bind]
-    change (p.logical _ >>= fun (a,rest) =>
-      (Compact.Sampler.pure (Value.mk out a)).logical rest) = _
-    rw [ht]
-    change some (Value.mk out r.val.1,(Compact.cursor r.val.2.view).view) = _
-    rw [Compact.view_cursor]
+  exact ⟨by unfold packMeasurement; rfl,(samplerRelease_refines (m.eval x)).map (Value.mk out)⟩
 
 @[no_expose] def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error PackedMeasurement :=
   if h : p.output = q.input then do
@@ -1464,21 +1485,31 @@ def ffiCheck (p : Packed) (dIn dOut : Value) : Except UInt64 UInt64 :=
 
 /-- Execute one release with a fresh entropy cursor. -/
 def runRelease (p : Release A) : EIO Error A := do
-  let h ← IO.toEIO Error.ofEntropyError (IO.FS.Handle.mk "/dev/urandom" .read)
-  let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
-  let (a,_) ← p h c
+  let h ← IO.toEIO Error.ofEntropyError Entropy.openSource
+  let (a,_) ← p h (Compact.cursor [])
   return a
+
+theorem runRelease_open (r : Release A) (w v : Void IO.RealWorld) (h : IO.FS.Handle)
+    (he : Entropy.openSource w = .ok h v) :
+    runRelease r w = (match r h (Compact.cursor []) v with
+      | .ok (a,_) u => .ok a u
+      | .error err u => .error err u) := by
+  unfold runRelease
+  simp only [eioBind_apply,ioAdapt_apply,he,eioPure_apply]
+  cases ht : r h (Compact.cursor []) v with
+  | error err u => rfl
+  | ok pair u => cases pair; rfl
 
 /-- Extract the actual release evaluation from a successful invocation.
     The entropy handle is opened first and the cursor starts empty. -/
 theorem runRelease_success (r : Release A) (w : Void IO.RealWorld) (a : A)
     (u : Void IO.RealWorld) (he : runRelease r w = .ok a u) :
-    ∃ h v d, IO.toEIO Error.ofEntropyError (IO.FS.Handle.mk "/dev/urandom" .read) w = .ok h v ∧
-      r h ⟨ByteArray.empty,0,Nat.zero_le _⟩ v = .ok (a,d) u := by
-  let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
+    ∃ h v d, IO.toEIO Error.ofEntropyError Entropy.openSource w = .ok h v ∧
+      r h (Compact.cursor []) v = .ok (a,d) u := by
+  let c := Compact.cursor []
   unfold runRelease at he
   rw [eioBind_apply] at he
-  cases hs : IO.toEIO Error.ofEntropyError (IO.FS.Handle.mk "/dev/urandom" .read) w with
+  cases hs : IO.toEIO Error.ofEntropyError Entropy.openSource w with
   | error err v =>
     rw [hs] at he
     contradiction
@@ -1506,8 +1537,8 @@ theorem runRelease_refines {r : Release A} {p : Compact.Sampler A}
     (u : Void IO.RealWorld) (he : runRelease r w = .ok a u) :
     ∃ tape rest, p.logical tape = some (a,rest) := by
   obtain ⟨h,v,d,_,ht⟩ := runRelease_success r w a u he
-  let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
-  obtain ⟨more,hm⟩ := hr h c v a d u ht
+  let c := Compact.cursor []
+  obtain ⟨more,hm⟩ := hr.support h c v a d u ht
   exact ⟨c.view ++ more,d.view,hm⟩
 
 def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Value :=
@@ -1553,9 +1584,9 @@ theorem packMeasurement_invoke (k : SpaceKey) (out : Code)
     (m : k.VerifiedMeas out.denote) (x : Domain.Carrier k.D)
     (hx : Domain.member m.inputDomain x) :
     (packMeasurement k out m).invoke (.mk k.code (cast k.carrier_eq x)) =
-      runRelease (fun h c => IO.toEIO Error.ofEntropyError do
-        let (a,next) ← (m.eval x).runBuffered h c
-        return (.mk out a,next)) ∧ (m.eval x).Normalized := by
+      runRelease (do
+        let a ← samplerRelease (m.eval x)
+        return .mk out a) ∧ (m.eval x).Normalized := by
   have hr := PackedSpace.readMember_encoded (packMeasurement k out m).inputSpace x hx
   change (packMeasurement k out m).inputSpace.readMember (.mk k.code (cast k.carrier_eq x)) = .ok x at hr
   refine ⟨?_,m.normalized x hx⟩
@@ -2209,34 +2240,15 @@ def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :
     cursor. The child runs exactly once, on the sampled carrier, and receives
     the unused randomness. Entropy and child errors propagate unchanged. -/
 private def poissonSampleThen (sample : Compact.Sampler (List A))
-    (k : List A → Release B) : Release B := fun h c => do
-  let (xs,next) ← IO.toEIO Error.ofEntropyError (sample.runBuffered h c)
-  k xs h next
+    (k : List A → Release B) : Release B := samplerRelease sample >>= k
 
 /-- The native sampling continuation is sequential composition of the
     certified buffered driver and the child's release. -/
 private theorem poissonSampleThen_refines (sample : Compact.Sampler (List A))
     (k : List A → Release B) (q : List A → Compact.Sampler B)
     (hk : ∀ xs, Release.Refines (k xs) (q xs)) :
-    Release.Refines (poissonSampleThen sample k) (sample.bind q) := by
-  let r : Release (List A) := fun h c =>
-    IO.toEIO Error.ofEntropyError (sample.runBuffered h c)
-  have hr : Release.Refines r sample := by
-    intro h c w xs d u he
-    change IO.toEIO Error.ofEntropyError (sample.runBuffered h c) w = .ok (xs,d) u at he
-    simp only [ioAdapt_apply,Compact.Sampler.runBuffered,eioBind_apply,eioPure_apply] at he
-    cases hs : sample.runBufferedCertified h c w with
-    | error err t =>
-      rw [hs] at he
-      contradiction
-    | ok z t =>
-      obtain ⟨⟨ys,e⟩,hz⟩ := z
-      rw [hs] at he
-      cases he
-      obtain ⟨chunks,hchunks⟩ := hz
-      exact ⟨(chunks.map fun b => (⟨b,0,Nat.zero_le _⟩ : Compact.Cursor).view).flatten,
-        hchunks.sound⟩
-  exact Release.Refines.bind (r := r) hr hk
+    Release.Refines (poissonSampleThen sample k) (sample.bind q) :=
+  (samplerRelease_refines sample).bind hk
 
 /-- The executable counterpart of makePoissonExact. The child may itself
     be composed or trusted; its privacy contract is not established here. -/
@@ -2363,6 +2375,17 @@ def ffiMeasurePair (p q : PackedMeasurement) : Except UInt64 PackedMeasurement :
 def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : EIO UInt64 Value :=
   EIO.adapt Error.code (p.invoke v)
 
+theorem ffiMeasureInvoke_ok (p : PackedMeasurement) (v : Value) (x : Domain.Carrier p.input.D)
+    (hx : p.inputSpace.readMember v = .ok x) (w u : Void IO.RealWorld) (a : Value) :
+    ffiMeasureInvoke p v w = .ok a u ↔ runRelease (p.value.eval x) w = .ok a u := by
+  unfold ffiMeasureInvoke PackedMeasurement.invoke
+  simp only [hx]
+  constructor
+  · exact eioAdapt_success _ _ _ _ _
+  · intro he
+    unfold EIO.adapt
+    simp only [he]
+
 /-- Successful measurement invocation at the exported boundary preserves
     the actual checked input and executed release. -/
 theorem ffiMeasureInvoke_success (p : PackedMeasurement) (v : Value)
@@ -2404,27 +2427,6 @@ private def scoredCandidateRank : Option (Float × Value) → Nat :=
 
 private def scoredCandidatePasses (threshold : Float) (a : Option (Float × Value)) : Bool :=
   a.any (fun b => candidatePasses threshold b.1)
-
-/-- Execute a verified sampler using the existing certified buffered driver. -/
-private def samplerRelease (p : Compact.Sampler A) : Release A :=
-  fun h c => IO.toEIO Error.ofEntropyError (p.runBuffered h c)
-
-private theorem samplerRelease_refines (p : Compact.Sampler A) :
-    Release.Refines (samplerRelease p) p := by
-  intro h c w a d u he
-  unfold samplerRelease at he
-  simp only [ioAdapt_apply,Compact.Sampler.runBuffered,eioBind_apply,eioPure_apply] at he
-  cases hs : p.runBufferedCertified h c w with
-  | error err t =>
-    rw [hs] at he
-    contradiction
-  | ok z t =>
-    obtain ⟨⟨b,e⟩,hz⟩ := z
-    rw [hs] at he
-    cases he
-    obtain ⟨chunks,hchunks⟩ := hz
-    exact ⟨(chunks.map fun b => (⟨b,0,Nat.zero_le _⟩ : Compact.Cursor).view).flatten,
-      hchunks.sound⟩
 
 open Compact (Sampler) in
 private theorem maximumFoldRelease_refines [LE S] [DecidableLE S]
@@ -2582,34 +2584,35 @@ private inductive ReleaseRetryRun (r : Release (Sum A Unit)) (h : IO.FS.Handle) 
       (he : ∃ w u : Void IO.RealWorld, r h c w = .ok (.inr (),d) u)
       (rest : ReleaseRetryRun r h d a e) : ReleaseRetryRun r h c a e
 
-/-- Retry with a proof-erased prefix invariant, using the same native
-    actions and cursor as the uncertified loop. No bound on trials is used. -/
+private abbrev RetryCursor (r : Release (Sum A Unit)) (h : IO.FS.Handle)
+    (initial : Compact.Cursor) :=
+  { c : Compact.Cursor // ∀ a d, ReleaseRetryRun r h c a d → ReleaseRetryRun r h initial a d }
+
+local instance : Nonempty Error := ⟨.failedFunction⟩
+
+/-- Native retry uses the actual release with a proof-erased prefix invariant. -/
+private def retryLoop (r : Release (Sum A Unit)) (h : IO.FS.Handle) (initial : Compact.Cursor)
+    (cur : RetryCursor r h initial) :
+    EIO Error { z : A × Compact.Cursor // ReleaseRetryRun r h initial z.1 z.2 } := do
+  let z ← observedRelease r h cur.val
+  match he : z.val with
+  | (.inl a,d) =>
+    return ⟨(a,d),by
+      have hz := z.property
+      rw [he] at hz
+      exact cur.property a d (.done hz)⟩
+  | (.inr (),d) =>
+    retryLoop r h initial ⟨d,by
+      have hz := z.property
+      rw [he] at hz
+      intro a e hrest
+      exact cur.property a e (.next hz hrest)⟩
+partial_fixpoint
+
 private def retryReleaseCertified (r : Release (Sum A Unit)) (h : IO.FS.Handle)
     (initial : Compact.Cursor) :
     EIO Error { z : A × Compact.Cursor // ReleaseRetryRun r h initial z.1 z.2 } :=
-  -- The loop has no fallthrough. Its monadic default cannot fabricate a
-  -- successful certified result.
-  letI : Inhabited (EIO Error { z : A × Compact.Cursor //
-      ReleaseRetryRun r h initial z.1 z.2 }) := ⟨throw .failedFunction⟩
-  do
-    let mut st : { c : Compact.Cursor // ∀ a d,
-        ReleaseRetryRun r h c a d → ReleaseRetryRun r h initial a d } :=
-      ⟨initial,fun _ _ he => he⟩
-    repeat
-      let cur := st
-      let z ← observedRelease r h cur.val
-      match he : z.val with
-      | (.inl a,d) =>
-        return ⟨(a,d),by
-          have hz := z.property
-          rw [he] at hz
-          exact cur.property a d (.done hz)⟩
-      | (.inr (),d) =>
-        st := ⟨d,by
-          have hz := z.property
-          rw [he] at hz
-          intro a e hrest
-          exact cur.property a e (.next hz hrest)⟩
+  retryLoop r h initial ⟨initial,fun _ _ he => he⟩
 
 private def retryRelease (r : Release (Sum A Unit)) : Release A :=
   fun h c => do
@@ -2629,15 +2632,77 @@ private theorem ReleaseRetryRun.sound {r : Release (Sum A Unit)} {h : IO.FS.Hand
   induction run with
   | @done c a d he =>
     obtain ⟨w,u,he⟩ := he
-    obtain ⟨xs,hx⟩ := hr h c w (.inl a) d u he
+    obtain ⟨xs,hx⟩ := hr.support h c w (.inl a) d u he
     exact ⟨xs,by rw [step,hx]⟩
   | @next c d a e he rest ih =>
     obtain ⟨w,u,he⟩ := he
-    obtain ⟨xs,hx⟩ := hr h c w (.inr ()) d u he
+    obtain ⟨xs,hx⟩ := hr.support h c w (.inr ()) d u he
     obtain ⟨ys,hy⟩ := ih
     refine ⟨xs ++ ys,?_⟩
     rw [← List.append_assoc,step,body.extend hx ys]
     exact hy
+
+private theorem retryLoop_follows {r : Release (Sum A Unit)}
+    {body : Compact.Sampler (Sum A Unit)} {p : Compact.Sampler A}
+    (hr : Entropy.Follows r body.logical)
+    (step : ∀ xs, p.logical xs = match body.logical xs with
+      | none => none
+      | some (.inl a,rest) => some (a,rest)
+      | some (.inr (),rest) => p.logical rest)
+    (progress : body.logical [] ≠ some (.inr (),[]))
+    (reads : Entropy.Reads h ω offsets) (initial : Compact.Cursor) (cur : RetryCursor r h initial)
+    (i j : Nat) (w : Void IO.RealWorld) (hc : Entropy.CursorAt ω i j cur.val) (hw : offsets j w)
+    (a : A) (t : Sampling.Trace p.logical a) (ht : Entropy.slice ω i t.val.length = t.val) :
+    ∃ z u k, retryLoop r h initial cur w = .ok z u ∧ z.val.1 = a ∧ j ≤ k ∧
+      Entropy.CursorAt ω (i + t.val.length) k z.val.2 ∧ offsets k u := by
+  generalize hn : t.val.length = n
+  induction n using Nat.strong_induction_on generalizing cur i j w t with
+  | ind n ih =>
+    have htape := t.property
+    rw [step] at htape
+    cases hb : body.logical t.val with
+    | none => rw [hb] at htape; contradiction
+    | some z =>
+      obtain ⟨b,rest⟩ := z
+      obtain ⟨used,hs,hu⟩ := body.logical_causal _ _ _ hb
+      let trace : Sampling.Trace body.logical b := ⟨used,by simpa using hu []⟩
+      rw [hs,List.length_append,← Entropy.slice_append] at ht
+      obtain ⟨hused,hrest⟩ := List.append_inj ht (by simp)
+      obtain ⟨d,v,k,he,hjk,hd,hv⟩ := hr h ω offsets reads i j cur.val w hc hw b trace hused
+      have hobs : observedRelease r h cur.val w = .ok ⟨(b,d),⟨w,v,he⟩⟩ v := by
+        unfold observedRelease
+        split
+        · rename_i z u hz
+          rw [he] at hz
+          cases hz
+          rfl
+        · rename_i err u hz
+          rw [he] at hz
+          contradiction
+      rw [retryLoop,eioBind_apply,hobs]
+      rw [hb] at htape
+      cases b with
+      | inl b =>
+        have heq := Option.some.inj htape
+        have hab : b = a := congrArg Prod.fst heq
+        have hn' : rest = [] := congrArg Prod.snd heq
+        subst b
+        subst rest
+        refine ⟨_,v,k,rfl,rfl,hjk,?_,hv⟩
+        simpa only [← hn,hs,List.append_nil,trace] using hd
+      | inr cont =>
+        cases cont
+        have hpos : 0 < used.length := by
+          by_contra! hzero
+          have hnil : used = [] := List.length_eq_zero_iff.mp (by omega)
+          exact progress (by simpa only [hnil,List.nil_append] using hu [])
+        have hlt : rest.length < n := by rw [← hn,hs,List.length_append]; omega
+        let nextTrace : Sampling.Trace p.logical a := ⟨rest,htape⟩
+        let next : RetryCursor r h initial := ⟨d,fun b e ht => cur.property b e (.next ⟨w,v,he⟩ ht)⟩
+        obtain ⟨z,u,l,hrun,ha,hkl,hz,hu⟩ := ih rest.length hlt next (i+used.length) k v hd hv
+          nextTrace hrest rfl
+        refine ⟨z,u,l,hrun,ha,hjk.trans hkl,?_,hu⟩
+        simpa only [← hn,hs,List.length_append,Nat.add_assoc,nextTrace] using hz
 
 open Compact (Sampler) in
 private theorem retryRelease_refines {r : Release (Sum A Unit)}
@@ -2647,18 +2712,29 @@ private theorem retryRelease_refines {r : Release (Sum A Unit)}
       match body.logical xs with
       | none => none
       | some (.inl a,rest) => some (a,rest)
-      | some (.inr (),rest) => p.logical rest) :
+      | some (.inr (),rest) => p.logical rest)
+    (progress : body.logical [] ≠ some (.inr (),[])) :
     Release.Refines (retryRelease r) p := by
-  intro h c w a d u he
-  unfold retryRelease at he
-  simp only [eioBind_apply,eioPure_apply] at he
-  cases hs : retryReleaseCertified r h c w with
-  | error err t => rw [hs] at he; contradiction
-  | ok z t =>
-    obtain ⟨⟨b,e⟩,hz⟩ := z
-    rw [hs] at he
-    cases he
-    exact hz.sound hr step
+  constructor
+  · intro h c w a d u he
+    unfold retryRelease at he
+    simp only [eioBind_apply,eioPure_apply] at he
+    cases hs : retryReleaseCertified r h c w with
+    | error err t => rw [hs] at he; contradiction
+    | ok z t =>
+      obtain ⟨⟨b,e⟩,hz⟩ := z
+      rw [hs] at he
+      cases he
+      exact hz.sound hr step
+  · intro h ω offsets reads i j c w hc hw a t ht
+    let start : RetryCursor r h c := ⟨c,fun _ _ he => he⟩
+    obtain ⟨z,u,k,he,ha,hjk,hz,hu⟩ := retryLoop_follows hr.follows step progress reads c start
+      i j w hc hw a t ht
+    refine ⟨z.val.2,u,k,?_,hjk,hz,hu⟩
+    unfold retryRelease retryReleaseCertified
+    change ((retryLoop r h c start) >>= fun out => pure out.val) w = _
+    simp only [eioBind_apply,eioPure_apply,he]
+    exact congrArg (fun b => EST.Out.ok (b,z.val.2) u) ha
 
 private def geometricCandidateTrialRelease (draw : Release Value) (stop : Compact.Sampler Bool)
     (threshold : Float) : Release (Sum (Option (Option (Float × Value))) Unit) :=
@@ -2687,20 +2763,33 @@ private theorem geometricCandidateRelease_refines
       (geometricCandidateBody (Sampler.map scoredCandidate p) (scoredCandidatePasses threshold) stop) :=
     (samplerRelease_refines stop).bind (fun b =>
       hd.map (candidateTrial (scoredCandidatePasses threshold) b))
-  apply (retryRelease_refines ht ?_).map
-  intro xs
-  have he := geometricCandidate_logical_step (Sampler.map scoredCandidate p)
-    (scoredCandidatePasses threshold) stop hc xs
-  cases hs : (geometricCandidateBody (Sampler.map scoredCandidate p)
-      (scoredCandidatePasses threshold) stop).logical xs with
-  | none => simpa only [hs] using he
-  | some z =>
-    obtain ⟨z,rest⟩ := z
-    cases z with
-    | inl a => simpa only [hs] using he
-    | inr u =>
-      cases u
-      simpa only [hs] using he
+  apply (retryRelease_refines ht ?_ ?_).map
+  · intro xs
+    have he := geometricCandidate_logical_step (Sampler.map scoredCandidate p)
+      (scoredCandidatePasses threshold) stop hc xs
+    cases hs : (geometricCandidateBody (Sampler.map scoredCandidate p)
+        (scoredCandidatePasses threshold) stop).logical xs with
+    | none => simpa only [hs] using he
+    | some z =>
+      obtain ⟨z,rest⟩ := z
+      cases z with
+      | inl a => simpa only [hs] using he
+      | inr u =>
+        cases u
+        simpa only [hs] using he
+  · let body := geometricCandidateBody (Sampler.map scoredCandidate p) (scoredCandidatePasses threshold) stop
+    have hp := geometricCandidateProgress (Sampler.map scoredCandidate p) (scoredCandidatePasses threshold) stop hc
+    intro he
+    change body.logical [] = _ at he
+    rw [Compact.Sampler.logical] at he
+    cases hs : body.run (Compact.cursor []) with
+    | none => simp [Compact.viewResult,hs] at he
+    | some z =>
+      obtain ⟨b,d⟩ := z
+      have hb : b = .inr () := (by simpa [Compact.viewResult,hs] using he : b = .inr () ∧ d.view = []).1
+      subst b
+      have hlen := hp () (Compact.cursor []) () d hs
+      simp at hlen
 
 /-- The executable selection and accountant are chosen together. The witness
     relates them to a verified measurement for every verified child, and

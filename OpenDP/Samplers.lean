@@ -1,7 +1,10 @@
 module
 
 public import Std
-public import OpenDP.Samplers.Definitions
+public import OpenDP.Samplers.Entropy
+import Init.Internal.Order.MonadTail
+import all Init.System.ST
+import all Init.System.IO
 public import OpenDP.Probability.Law
 public meta import Mathlib.Topology.Algebra.InfiniteSum.ENNReal
 public meta import Mathlib.Tactic.NormNum
@@ -1004,23 +1007,33 @@ theorem BufferedRun.bind (p : Sampler A) (f : A → Sampler B)
   | @resume s c t d chunk chunks a e he next ih =>
     exact .resume (by change bindStep p f (.inl s) c = _; rw [bindStep,he]; rfl) (ih hq)
 
-/-- A refill appends entropy without modifying the existing buffer.
-    The existential witness is erased; no second byte array is accumulated. -/
-private def refillBytes (h : IO.FS.Handle) (initial : ByteArray) :
-    IO { bytes : ByteArray // ∃ more : ByteArray, bytes = initial ++ more } := do
-  let mut bytes : { bytes : ByteArray // ∃ more : ByteArray, bytes = initial ++ more } :=
+private abbrev Refill (initial : ByteArray) :=
+  { bytes : ByteArray // ∃ more : ByteArray, bytes = initial ++ more }
+
+private def refillAppend {initial : ByteArray} (bytes : Refill initial) (more : ByteArray) : Refill initial :=
+  ⟨bytes.val ++ more, by
+    obtain ⟨extra,he⟩ := bytes.property
+    refine ⟨extra ++ more,?_⟩
+    rw [he]
+    simp only [ByteArray.ext_iff,ByteArray.data_append,Array.append_assoc]⟩
+
+private def refillRequest (remaining : Nat) : USize :=
+  USize.ofNat (min remaining 1048576)
+
+/-- The real refill loop, including short reads. Only the byte array and
+    remaining count are carried at runtime. -/
+private def refillLoop (h : IO.FS.Handle) (initial : ByteArray) (remaining : Nat)
+    (bytes : Refill initial) : IO (Refill initial) := do
+  if remaining = 0 then return bytes
+  let more ← h.read (refillRequest remaining)
+  if _hz : more.size = 0 then throw (IO.userError "entropy source exhausted")
+  else refillLoop h initial (remaining - more.size) (refillAppend bytes more)
+termination_by remaining
+decreasing_by omega
+
+private def refillBytes (h : IO.FS.Handle) (initial : ByteArray) : IO (Refill initial) :=
+  refillLoop h initial (max 4096 initial.size)
     ⟨initial,⟨ByteArray.empty,ByteArray.append_empty.symm⟩⟩
-  let mut remaining := max 4096 initial.size
-  while remaining > 0 do
-    let more ← h.read (USize.ofNat (min remaining 1048576))
-    if more.isEmpty then throw (IO.userError "entropy source exhausted")
-    bytes := ⟨bytes.val ++ more, by
-      obtain ⟨extra,he⟩ := bytes.property
-      refine ⟨extra ++ more,?_⟩
-      rw [he]
-      simp only [ByteArray.ext_iff,ByteArray.data_append,Array.append_assoc]⟩
-    remaining := remaining - more.size
-  return bytes
 
 /-- The loop invariant retains the existence of a prefix of buffered
     transitions, not the prefix itself. -/
@@ -1030,41 +1043,212 @@ private def BufferedPrefix (p : Sampler A) (initial : Cursor)
     BufferedRun p s c more a d →
     BufferedRun p p.initial initial (chunks ++ more) a d
 
+private abbrev BufferedState (p : Sampler A) (initial : Cursor) :=
+  { z : p.State × Cursor // BufferedPrefix p initial z.1 z.2 }
+
+private abbrev BufferedResult (p : Sampler A) (initial : Cursor) :=
+  { r : A × Cursor // ∃ chunks, BufferedRun p p.initial initial chunks r.1 r.2 }
+
+@[inline] private def bufferedNext (p : Sampler A) (initial : Cursor) (cur : BufferedState p initial)
+    (z : p.State × Cursor) (he : p.step cur.val.1 cur.val.2 = .inr z)
+    (bytes : Refill (z.2.bytes.extract z.2.pos z.2.bytes.size)) : BufferedState p initial :=
+  let next : Cursor := ⟨bytes.val,0,Nat.zero_le _⟩
+  ⟨(z.1,next),by
+    obtain ⟨chunks,hprefix⟩ := cur.property
+    obtain ⟨extra,hbytes⟩ := bytes.property
+    refine ⟨chunks ++ [extra],?_⟩
+    intro more a e hnext
+    have hn : BufferedRun p z.1
+        ⟨z.2.bytes.extract z.2.pos z.2.bytes.size ++ extra,0,Nat.zero_le _⟩ more a e := by
+      simpa only [next,hbytes] using hnext
+    rw [List.append_assoc]
+    exact hprefix (.resume (by cases z; exact he) hn)⟩
+
+@[inline] private def bufferedStep (p : Sampler A) (h : IO.FS.Handle) (initial : Cursor)
+    (cur : BufferedState p initial) : IO (BufferedState p initial ⊕ BufferedResult p initial) := do
+  match he : p.step cur.val.1 cur.val.2 with
+  | .inl r =>
+    return .inr ⟨r,by
+      obtain ⟨chunks,hprefix⟩ := cur.property
+      exact ⟨chunks ++ [],hprefix (.done (by cases r; exact he))⟩⟩
+  | .inr z =>
+    let bytes ← refillBytes h (z.2.bytes.extract z.2.pos z.2.bytes.size)
+    return .inl (bufferedNext p initial cur z he bytes)
+
+private def bufferedLoop (p : Sampler A) (h : IO.FS.Handle) (initial : Cursor)
+    (cur : BufferedState p initial) : IO (BufferedResult p initial) := do
+  match ← bufferedStep p h initial cur with
+  | .inl next => bufferedLoop p h initial next
+  | .inr result => pure result
+partial_fixpoint
+
 /-- Execute the real buffered driver, certifying every successful return.
-    OS reads and their probability law remain external to this theorem.
     Neither the transition history nor any proof is retained at runtime. -/
 @[no_expose] def runBufferedCertified (p : Sampler A) (h : IO.FS.Handle) (initial : Cursor) :
-    IO { r : A × Cursor // ∃ chunks, BufferedRun p p.initial initial chunks r.1 r.2 } := do
-  let mut st : { z : p.State × Cursor // BufferedPrefix p initial z.1 z.2 } :=
-    ⟨(p.initial,initial),by
-      refine ⟨[],?_⟩
-      intro more a d he
-      exact he⟩
-  repeat
-    let cur := st
-    match he : p.step cur.val.1 cur.val.2 with
-    | .inl r =>
-      return ⟨r,by
-        obtain ⟨chunks,hprefix⟩ := cur.property
-        exact ⟨chunks ++ [],hprefix (.done (by cases r; exact he))⟩⟩
-    | .inr (t,d) =>
-      let bytes ← refillBytes h (d.bytes.extract d.pos d.bytes.size)
-      let next : Cursor := ⟨bytes.val,0,Nat.zero_le _⟩
-      st := ⟨(t,next),by
-        obtain ⟨chunks,hprefix⟩ := cur.property
-        obtain ⟨extra,hbytes⟩ := bytes.property
-        refine ⟨chunks ++ [extra],?_⟩
-        intro more a e hnext
-        have hn : BufferedRun p t
-            ⟨d.bytes.extract d.pos d.bytes.size ++ extra,0,Nat.zero_le _⟩ more a e := by
-          simpa only [next,hbytes] using hnext
-        rw [List.append_assoc]
-        exact hprefix (.resume he hn)⟩
+    IO { r : A × Cursor // ∃ chunks, BufferedRun p p.initial initial chunks r.1 r.2 } :=
+  bufferedLoop p h initial ⟨(p.initial,initial),⟨[],fun h => h⟩⟩
 
 /-- The existing ABI-facing result is the erasure of the certified result. -/
 @[inline] def runBuffered (p : Sampler A) (h : IO.FS.Handle)
     (initial : Cursor) : IO (A × Cursor) := do
   return (← p.runBufferedCertified h initial).val
+
+private theorem ioBind_apply (r : IO A) (f : A → IO B) (w : Void IO.RealWorld) :
+    (r >>= f) w = (match r w with
+      | .ok a v => f a v
+      | .error e v => .error e v) := by
+  change EST.bind r f w = _
+  unfold EST.bind
+  cases r w <;> rfl
+
+private theorem ioPure_apply (a : A) (w : Void IO.RealWorld) :
+    (pure a : IO A) w = .ok a w := rfl
+
+private def arrayView (b : ByteArray) : List Byte := (⟨b,0,Nat.zero_le _⟩ : Cursor).view
+
+private theorem arrayView_append (a b : ByteArray) :
+    arrayView (a ++ b) = arrayView a ++ arrayView b := by
+  simp [arrayView, Cursor.view]
+
+private theorem refillRequest_size (n : Nat) : (refillRequest n).toNat = min n 1048576 := by
+  unfold refillRequest
+  apply USize.toNat_ofNat_of_lt
+  exact lt_of_le_of_lt (min_le_right ..) (lt_of_lt_of_le (by decide : 1048576 < 2^32) USize.le_size)
+
+private theorem refillLoop_reads (reads : Entropy.Reads h ω atOffset) (initial : ByteArray)
+    (n k : Nat) (b : Refill initial) (w : Void IO.RealWorld) (hw : atOffset k w) :
+    ∃ out u, refillLoop h initial n b w = .ok out u ∧
+      arrayView out.val = arrayView b.val ++ Entropy.slice ω k n ∧ atOffset (k+n) u := by
+  induction n using Nat.strong_induction_on generalizing k b w with
+  | ind n ih =>
+    rw [refillLoop]
+    by_cases hn : n = 0
+    · subst n
+      exact ⟨b,w,by rw [ite_eq_left rfl]; rfl,by simp,hw⟩
+    simp only [ite_eq_right hn]
+    obtain ⟨more,v,hread,hpos,hle,hview,hv⟩ := reads k w hw (refillRequest n) (by
+      rw [refillRequest_size]; omega)
+    rw [refillRequest_size] at hle
+    simp only [ioBind_apply, hread, dite_eq_right (Nat.ne_of_gt hpos)]
+    obtain ⟨out,u,hu,hout,hoff⟩ := ih (n-more.size) (by omega) (k+more.size)
+      (refillAppend b more) v hv
+    have hn' : more.size + (n - more.size) = n := by omega
+    refine ⟨out,u,hu,?_,by simpa only [Nat.add_assoc,hn'] using hoff⟩
+    rw [hout, refillAppend, arrayView_append, List.append_assoc]
+    rw [show arrayView more = _ from hview, Entropy.slice_append, hn']
+
+private theorem refillBytes_reads (reads : Entropy.Reads h ω atOffset)
+    (c : Cursor) (k : Nat) (w : Void IO.RealWorld) (hw : atOffset k w) :
+    ∃ out u, refillBytes h (c.bytes.extract c.pos c.bytes.size) w = .ok out u ∧
+      arrayView out.val = c.view ++ Entropy.slice ω k (max 4096 (c.bytes.extract c.pos c.bytes.size).size) ∧
+      atOffset (k + max 4096 (c.bytes.extract c.pos c.bytes.size).size) u := by
+  obtain ⟨out,u,he,hout,hu⟩ := refillLoop_reads reads (c.bytes.extract c.pos c.bytes.size)
+    (max 4096 (c.bytes.extract c.pos c.bytes.size).size) k _ w hw
+  refine ⟨out,u,he,?_,hu⟩
+  simpa only [arrayView, Cursor.view, List.drop_zero, Cursor.unread_data] using hout
+
+/-- The actual loop terminates for any stream with a finite successful
+    observation. Induct on the number of bytes needed beyond the current
+    buffer, not on the number of transitions of the sampler. -/
+private theorem bufferedLoop_reads (p : Sampler A) (reads : Entropy.Reads h ω atOffset)
+    (initial : Cursor) (cur : BufferedState p initial) (n k : Nat) (w : Void IO.RealWorld)
+    (hw : atOffset k w) (a : A) (rest : List Byte)
+    (hs : (p.spec cur.val.1).logical (cur.val.2.view ++ Entropy.slice ω k n) = some (a,rest)) :
+    ∃ r u j, bufferedLoop p h initial cur w = .ok r u ∧ r.val.1 = a ∧ k ≤ j ∧
+      (p.spec cur.val.1).logical (cur.val.2.view ++ Entropy.slice ω k (j-k)) =
+        some (a,r.val.2.view) ∧ atOffset j u := by
+  induction n using Nat.strong_induction_on generalizing cur k w rest with
+  | ind n ih =>
+    have hs' := p.correct cur.val.1 cur.val.2 (Entropy.slice ω k n)
+    rw [hs] at hs'
+    rw [bufferedLoop, bufferedStep]
+    split
+    next r he =>
+      obtain ⟨b,d⟩ := r
+      rw [he] at hs'
+      have hab : a = b := congrArg Prod.fst (Option.some.inj hs')
+      subst b
+      refine ⟨_,w,k,rfl,rfl,le_rfl,?_,hw⟩
+      simpa only [Nat.sub_self,Entropy.slice_zero,List.append_nil,he] using
+        p.correct cur.val.1 cur.val.2 []
+    next z he =>
+      obtain ⟨s,d⟩ := z
+      rw [he] at hs'
+      change some (a,rest) = (p.spec s).logical (d.view ++ Entropy.slice ω k n) at hs'
+      have hn : 0 < n := by
+        by_contra! hn
+        rw [Nat.eq_zero_of_le_zero hn,Entropy.slice_zero,List.append_nil] at hs'
+        rw [p.waiting _ _ _ _ he] at hs'
+        contradiction
+      obtain ⟨out,v,hout,hview,hv⟩ := refillBytes_reads reads d k w hw
+      -- Unfold the two binds of the executable loop at the actual read result.
+      simp only [ioBind_apply, ioPure_apply, hout]
+      let len := max 4096 (d.bytes.extract d.pos d.bytes.size).size
+      have hlen : 0 < len := by dsimp [len]; omega
+      have hslice (m : Nat) : Entropy.slice ω k len ++ Entropy.slice ω (k+len) m =
+          Entropy.slice ω k (len+m) := Entropy.slice_append ..
+      have hin : (p.spec s).logical (arrayView out.val ++ Entropy.slice ω (k+len) (n-len)) =
+          some (a,rest ++ Entropy.slice ω (k+n) (len-n)) := by
+        rw [hview,List.append_assoc,hslice]
+        have heq : len + (n-len) = n + (len-n) := by omega
+        rw [heq, ← Entropy.slice_append, ← List.append_assoc]
+        exact (p.spec s).extend hs'.symm _
+      let next := bufferedNext p initial cur (s,d) he out
+      obtain ⟨r,u,j,heval,ha,hj,hr,huj⟩ := ih (n-len) (by omega) next _ _ hv _ hin
+      change k+len ≤ j at hj
+      refine ⟨r,u,j,heval,ha,by omega,?_,huj⟩
+      have heq : j-k = len+(j-(k+len)) := by omega
+      rw [p.correct,he,heq]
+      change (p.spec s).logical (d.view ++ Entropy.slice ω k (len+(j-(k+len)))) = _
+      rw [← hslice,← List.append_assoc,← hview]
+      exact hr
+
+/-- The native buffered driver returns the value of the actual consumed
+    stream prefix. The cursor is the unread interval, not a fresh buffer. -/
+theorem runBuffered_follows (p : Sampler A) : Entropy.Follows p.runBuffered p.logical := by
+  intro h ω atOffset reads i j c w hc hw a t ht
+  obtain ⟨hij,hc⟩ := hc
+  let n := t.val.length - (j-i)
+  have heq : (j-i)+n = t.val.length + ((j-i)-t.val.length) := by dsimp [n]; omega
+  have hpos : i+(j-i) = j := by omega
+  have hs : (p.spec p.initial).logical (c.view ++ Entropy.slice ω j n) =
+      some (a,Entropy.slice ω (i+t.val.length) ((j-i)-t.val.length)) := by
+    rw [hc, show Entropy.slice ω j n = Entropy.slice ω (i+(j-i)) n from by rw [hpos],
+      Entropy.slice_append,heq,← Entropy.slice_append,ht]
+    exact Sampling.trace_extend p.logical_causal t _
+  let start : BufferedState p c := ⟨(p.initial,c),⟨[],fun h => h⟩⟩
+  obtain ⟨r,u,k,he,ha,hjk,hr,hu⟩ := bufferedLoop_reads p reads c start n j w hw _ _ hs
+  have hcs : c.view ++ Entropy.slice ω j (k-j) = Entropy.slice ω i (k-i) := by
+    have he : j-i+(k-j) = k-i := by omega
+    simpa only [hc, hpos, he] using Entropy.slice_append ω i (j-i) (k-j)
+  rw [hcs] at hr
+  change p.logical (Entropy.slice ω i (k-i)) = _ at hr
+  have hle : t.val.length ≤ k-i := by
+    by_contra! hl
+    have hsplit : Entropy.slice ω i (k-i) ++ Entropy.slice ω k (t.val.length-(k-i)) = t.val := by
+      have hi : i+(k-i) = k := by omega
+      have he : k-i+(t.val.length-(k-i)) = t.val.length := by omega
+      simpa only [hi,he,ht] using Entropy.slice_append ω i (k-i) (t.val.length-(k-i))
+    have h := p.extend hr (Entropy.slice ω k (t.val.length-(k-i)))
+    rw [hsplit,t.property] at h
+    have hlen := congrArg List.length (congrArg Prod.snd (Option.some.inj h))
+    simp only [List.length_nil,List.length_append,Entropy.slice_length] at hlen
+    omega
+  have hsplit : t.val ++ Entropy.slice ω (i+t.val.length) (k-i-t.val.length) =
+      Entropy.slice ω i (k-i) := by
+    have hsum : t.val.length+(k-i-t.val.length) = k-i := by omega
+    simpa only [ht,hsum] using Entropy.slice_append ω i t.val.length (k-i-t.val.length)
+  have hd := Sampling.trace_extend p.logical_causal t (Entropy.slice ω (i+t.val.length) (k-i-t.val.length))
+  rw [hsplit,hr] at hd
+  refine ⟨r.val.2,u,k,?_,hjk,?_,hu⟩
+  · unfold runBuffered runBufferedCertified
+    change ((bufferedLoop p h c start) >>= fun z => pure z.val) w = _
+    simp only [ioBind_apply, he, ioPure_apply]
+    exact congrArg (fun b => EST.Out.ok (b,r.val.2) u) ha
+  · refine ⟨by omega,?_⟩
+    have hsub : k-(i+t.val.length) = k-i-t.val.length := by omega
+    rw [hsub]
+    exact congrArg Prod.snd (Option.some.inj hd)
 
 /-- The single public sampler type derives both finite and buffered execution
     from the chunk transition. FiniteSampler is used only as a proof view. -/

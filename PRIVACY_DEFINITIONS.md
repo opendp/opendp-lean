@@ -37,6 +37,19 @@ The existing `OpenDP.Core`, `OpenDP.Domains`, `OpenDP.Metrics` and
 and derived results for compatibility. Elementary checked combinators
 and accountant-dependent composition live in separate modules.
 
+## Native entropy boundary
+
+The explicit external contract is [`Reads` and `Opens`](OpenDP/Samplers/Entropy.lean):
+opening is nonfailing and each positive read advances through one ideal stream
+by the bytes it actually returns. [`iid`](OpenDP/Samplers/EntropyLaw.lean)
+is the product law of uniform bytes, not a claim about real OS generator
+output. The buffered driver proves `Follows` (value and unused interval of
+that stream); [`ffiMeasureInvoke_law`](OpenDP/Dynamic/EntropyLaw.lean)
+transfers the normalized sampler law to successful return events at the
+native boundary and proves completion almost surely in the ideal model.
+Compiler/runtime fidelity and native value transport are still trusted.
+The theorem is not a claim about conditioning on success under real failures.
+
 ## Native odometer boundary
 
 The executable counterpart is not covered simply by checking the mathematical

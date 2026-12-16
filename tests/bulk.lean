@@ -31,13 +31,22 @@ open OpenDP.Sampling (Byte)
 -- cursor for an independent draw. Compare both values and unread entropy
 -- against the fused finite-tape computation.
 #eval IO.FS.withTempFile fun _ path => do
-  let payload := (List.range 8192).map fun n => UInt8.ofNat n
+  let payload := (List.range 8195).map fun n => UInt8.ofNat n
   IO.FS.writeBinFile path ⟨payload.toArray⟩
   let h ← IO.FS.Handle.mk path .read
   let initial := OpenDP.Compact.cursor [17]
   let p := traverse (fun (_ : Unit) => byte) (List.replicate 4098 ())
   let (xs,c) ← p.runBuffered h initial
   let (b,d) ← byte.runBuffered h c
-  let tape := initial.view ++ (payload.map fun (b : UInt8) => (⟨b.toNat,b.toNat_lt⟩ : Byte))
+  let tape := initial.view ++ ((payload.take 8192).map fun (b : UInt8) => (⟨b.toNat,b.toNat_lt⟩ : Byte))
   unless (Sampler.pair p byte).logical tape == some ((xs,b),d.view) do
     throw (IO.userError "buffered IO lost a release or the unread suffix")
+  -- The final three bytes make a short read, followed by EOF, not an ideal
+  -- refill. It must fail rather than fabricate the rest of the refill.
+  let exhausted ← try
+    let _ ← byte.runBuffered h (OpenDP.Compact.cursor [])
+    pure false
+  catch
+    | .userError "entropy source exhausted" => pure true
+    | e => throw e
+  unless exhausted do throw (IO.userError "truncated refill was silently accepted")

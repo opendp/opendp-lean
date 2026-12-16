@@ -213,29 +213,42 @@ compiled execution and callback behavior remain outside the Lean proofs.
 Mathematical privacy theorems apply to the stated domain, metric, and ideal
 release law. Native execution additionally trusts the Lean kernel and
 foundations, compiler, runtime, C shim, foreign-language adapters, and OS
-entropy. The finite-refill theorem does not verify OS randomness,
-allocation failures, interruptions, timing or other observable resource
-behavior. Invalid input rejection is not a private operation on a larger
+entropy. Invalid input rejection is not a private operation on a larger
 domain. Foreign execution adds the caller's asserted contracts to the
 trusted boundary.
 
 For verified built-in leaves, the typed input membership decision, pure
 transformation evaluation and domain-preservation proof rule out application
 errors between input validation and the encoded transformation output.
-Verified measurements lower to sampler chunks with only completion or
-suspension; the native buffered driver can fail on entropy IO. Normalization
-establishes almost-sure completion in the ideal tape law, not termination on
-every tape, a runtime bound or a proof about the OS entropy driver.
-The buffered IO driver carries a proof-erased `BufferedRun` witness for
-each successful execution. Native pairing and list composition preserve the
-constituent release effects; `Release.Refines` relates successful native
-releases to the corresponding finite-tape computation and unused suffix.
-The constructor theorems connect that relation to descriptor compatibility
-and the typed accounting map. The invocation theorem extends it to encoded
-valid inputs. The relation existentially quantifies a tape extension: it does
-not itself identify a distribution of OS reads, prove a coupling to uniform
-entropy, or account for failure and timing channels. In particular a support
-inclusion alone does not imply differential privacy.
+[`Reads` and `Opens`](OpenDP/Samplers/Entropy.lean) state the external
+entropy contract: a fresh handle starts at offset zero in an ideal stream;
+each positive read returns the next nonempty slice, no longer than requested,
+and advances by exactly its length. The ideal stream is the product of
+uniform byte distributions. This is a model of `/dev/urandom`, not a claim
+of information-theoretic independence for the OS's cryptographic generator.
+
+`Sampler.runBuffered_follows` proves that the actual native IO loop completes
+on each successful trace of that stream. It accounts for short reads,
+compaction and read-ahead: the returned cursor contains exactly the bytes
+between the sampler's stopping position and the physical read head.
+`Release.Refines` composes this property across releases sharing a cursor;
+its separate `support` field retains the unconditional successful-run
+correspondence. Pairing, flat traversal, Poisson subsampling and candidate
+selection use this same execution certificate. The unused **logical** suffix
+has independent uniform finite prefixes jointly with the completed output
+(`trace_suffix`); the buffered bytes or physical read position need not be
+unconditionally independent. Separate fresh sessions in an interactive
+transcript require fresh ideal entropy relative to the prior history.
+
+[`runRelease_law` and `ffiMeasureInvoke_law`](OpenDP/Dynamic/EntropyLaw.lean)
+identify the unconditional output law of a normalized, certified release in
+that model and prove almost-sure completion. `packMeasurement_invoke_law`
+handles built-in sampler-backed measurements directly on valid input.
+Import `OpenDP.Dynamic.EntropyLaw` to use these theorems; the product
+measure formalization is not linked into the native library.
+There is no bound on time or entropy usage, and these theorems do not model
+allocation failure, interruptions, failing OS reads, timing or other resource
+channels. They do not condition actual executions on success.
 
 A release can be representable in Lean but not in a host carrier: in
 particular, unbounded natural outputs can exceed the 64-bit interchange
