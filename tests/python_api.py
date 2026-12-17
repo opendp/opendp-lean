@@ -4697,6 +4697,19 @@ def check_formula_residual_crossproducts():
     assert s.response_gram[0][0] - 4*s.feature_response[0][0] + 4*s.feature_gram[0][0] == 20
     with TestCase().assertRaisesRegex(ValueError, "incompatible design"):
         xm.residual_crossproducts(zfit)
+    swapped_domain = dp.moments_domain({"z": 1., "x": 1., "y": 3.}, fixed=False, max_rows=4)
+    swapped = dp.LinearModel("y ~ z", response_gram=True).plan(swapped_domain)
+    swapped_rows = [[[z], [x], [x+2*z]] for x, z in product((-1., 1.), repeat=2)]
+    swapped_moments = swapped.moments_from_release(swapped.transformation(swapped_rows))
+    swapped_fit, = swapped_moments.fit(0.)
+    assert xm._payload[0] == swapped_moments._payload[0]
+    assert swapped_moments.residual_crossproducts(swapped_fit) == ((4.,),)
+    with TestCase().assertRaisesRegex(ValueError, "incompatible design"):
+        xm.residual_crossproducts(swapped_fit)
+    with TestCase().assertRaisesRegex(ValueError, "Incompatible named columns"):
+        swapped.project_moments(xm)
+    with TestCase().assertRaisesRegex(ValueError, "Incompatible named columns"):
+        swapped.fit_from_moments(xm)
     independent = make("y ~ x", False)
     ridge, = independent.fit_from_moments(release)
     assert xm.residual_crossproducts(ridge) == ((16.,),)

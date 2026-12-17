@@ -780,6 +780,16 @@ local({
     stopifnot(close(s$response_gram[1L,1L] - 4*s$feature_response[1L,1L] + 4*s$feature_gram[1L,1L], 20))
     stopifnot(close(coef(zfit)[2L], 2), close(dp_lm_residual_crossproducts(zm, zfit), matrix(4)),
               grepl("incompatible design", as.character(try(dp_lm_residual_crossproducts(xm, zfit), silent=TRUE))))
+    swapped_domain <- moments_domain(c(z=1,x=1,y=3), 4, fixed=FALSE)
+    swapped <- dp_lm_plan(y ~ z, swapped_domain, response_gram=TRUE)
+    swapped_rows <- lapply(seq_len(nrow(rows)), function(i) list(rows$z[i], rows$x[i], rows$x[i]+2*rows$z[i]))
+    swapped_moments <- dp_lm_moments(swapped, invoke(swapped$transformation, swapped_rows))
+    swapped_fit <- dp_lm_refit(swapped, swapped_moments)
+    stopifnot(identical(xm$schema, swapped_moments$schema),
+              close(dp_lm_residual_crossproducts(swapped_moments, swapped_fit), matrix(4)),
+              grepl("incompatible design", as.character(try(dp_lm_residual_crossproducts(xm, swapped_fit), silent=TRUE))),
+              inherits(try(dp_lm_project(swapped, xm), silent=TRUE), "try-error"),
+              inherits(try(dp_lm_refit(swapped, xm), silent=TRUE), "try-error"))
     independent <- dp_lm_plan(y ~ x, d)
     stopifnot(close(dp_lm_residual_crossproducts(xm, dp_lm_refit(independent, release)), matrix(16)),
               close(dp_lm_residual_crossproducts(xm, dp_lm_refit(xp, xm, 2)), matrix(16+4/9)))

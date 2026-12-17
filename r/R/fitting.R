@@ -433,7 +433,7 @@ predict.odp_linear_state <- function(object, newdata, ...) {
     list(size = width, rows = entries, scale = scale)
 }
 
-.lm_released <- function(value, noise) {
+.lm_released <- function(value, noise, columns) {
     summary <- .decode(.call("fit_moment_summary", .lm_tagged(value)))
     as_matrix <- function(rows) {
         if (is.null(rows)) return(NULL)
@@ -453,7 +453,7 @@ predict.odp_linear_state <- function(object, newdata, ...) {
     if (base[[1L]][[1L]] == 4) base <- base[[2L]][[1L]]
     coordinates <- if (base[[1L]][[1L]] == 3) "mapped" else "original"
     structure(c(value, list(summary = summary, noise = noise, nonempty_people = people,
-                            coordinate_system = coordinates)), class = "odp_linear_moments")
+                            coordinate_system = coordinates, columns = columns)), class = "odp_linear_moments")
 }
 
 dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
@@ -464,7 +464,7 @@ dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
                  if (is.null(value)) stop("linear reconstruction failed after release")
                  if (retain_moments) {
                      list(model = .lm_state(plan, value[[1L]][[1L]]),
-                          moments = .lm_released(value[[2L]], .lm_fit_noise(plan, scale)))
+                          moments = .lm_released(value[[2L]], .lm_fit_noise(plan, scale), plan$columns))
                  } else .lm_state(plan, value[[1L]])
              }), plan$domain)
 }
@@ -567,7 +567,7 @@ dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,
 dp_lm_moments <- function(plan, release, scale = NULL) {
     if (!is.null(scale)) scale <- .lm_scale(scale)
     value <- .decode(.call("decode_fit_moment_release", plan$bound, .fit_encode("f64Array", release)))
-    .lm_released(value, .lm_fit_noise(plan, scale))
+    .lm_released(value, .lm_fit_noise(plan, scale), plan$columns)
 }
 
 .lm_schema_value <- function(schema) {
@@ -615,6 +615,7 @@ dp_lm_refit <- function(plan, moments = NULL, alpha = NULL, formula = NULL, resp
         plan <- .lm_refit_plan(plan, formula, response_gram)
     } else if (!is.null(formula) || !is.null(response_gram)) stop("supply a retained fit or an explicit target plan")
     if (!inherits(moments, "odp_linear_moments")) stop("expected tagged linear moments")
+    if (!identical(plan$columns, moments$columns)) stop("incompatible named columns in linear moments")
     if (is.null(alpha)) alpha <- plan$alpha
     if (!is.numeric(alpha) || !length(alpha) || any(!is.finite(alpha)) || any(alpha < 0))
         stop("alpha must contain finite nonnegative penalties")
@@ -630,10 +631,11 @@ dp_lm_project <- function(plan, moments = NULL, formula = NULL, response_gram = 
         plan <- .lm_refit_plan(plan, formula, response_gram)
     } else if (!is.null(formula) || !is.null(response_gram)) stop("supply a retained fit or an explicit target plan")
     if (!inherits(moments, "odp_linear_moments")) stop("expected tagged linear moments")
+    if (!identical(plan$columns, moments$columns)) stop("incompatible named columns in linear moments")
     result <- .decode(.call("project_fit_moments", plan$bound, .lm_tagged(moments)))
     noise <- moments$noise
     if (!is.null(noise)) noise$rows <- noise$rows[result[[2L]] + 1L]
-    .lm_released(result[[1L]], noise)
+    .lm_released(result[[1L]], noise, plan$columns)
 }
 
 dp_lm_residual_crossproducts <- function(moments, model = NULL) {
@@ -645,6 +647,7 @@ dp_lm_residual_crossproducts <- function(moments, model = NULL) {
         stop("expected retained linear moments and a fitted linear state")
     if (is.null(moments$summary$response_gram)) stop("residual cross-products require the response Gram")
     if (is.null(model$schema)) stop("fitted state has no design identity; refit it from tagged moments")
+    if (!identical(moments$columns, model$columns)) stop("fitted state has an incompatible design for these moments")
     state <- .fit_pair(.lm_schema_value(model$schema), .lm_native_state(model))
     rows <- .decode(.call("fit_residual_crossproducts", .lm_tagged(moments), state))
     if (is.null(rows)) stop("fitted state has an incompatible design for these moments")

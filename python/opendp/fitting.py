@@ -181,6 +181,7 @@ class ReleasedMoments:
     _schema: tuple
     statistics: tuple
     noise: FitMomentNoise | None = field(default=None, compare=False)
+    _domain_columns: tuple = field(default=(), repr=False, compare=False)
 
     @property
     def summary(self):
@@ -188,10 +189,10 @@ class ReleasedMoments:
         return _fit_summary(self)
 
     @classmethod
-    def _from_value(cls, value, noise):
+    def _from_value(cls, value, noise, domain_columns):
         (header, fields), statistics = value
         return cls((tuple(header), tuple((tuple(shape), radius) for shape, radius in fields)),
-                   tuple(statistics), noise)
+                   tuple(statistics), noise, domain_columns)
 
     def _value(self):
         header, fields = self._schema
@@ -253,7 +254,7 @@ class FitPlan:
 
     def _released_with_noise(self, value, noise):
         if self._linear_release is None:
-            return ReleasedMoments._from_value(value, noise)
+            return ReleasedMoments._from_value(value, noise, self.transformation.input_domain.columns)
         return ReleasedLinearMoments(value, self, noise)
 
     def make_measurement(self, *, scale, retain_moments=False):
@@ -290,6 +291,7 @@ class FitPlan:
         """Reconstruct this plan's fitted states from compatible released moments."""
         if not isinstance(release, (ReleasedMoments, ReleasedLinearMoments)):
             raise TypeError("Expected tagged released moments")
+        self._check_linear_names(release)
         moments = release._value()
         handle = _call("fit_plan_released_moments", self._bound._h, moments._h, self._specifications._h)
         return self._states(_decode(_Value(handle)))
@@ -302,6 +304,7 @@ class FitPlan:
         """
         if not isinstance(release, (ReleasedMoments, ReleasedLinearMoments)):
             raise TypeError("Expected tagged released moments")
+        self._check_linear_names(release)
         moments = release._value()
         value, indices = _decode(_Value(_call("project_fit_moments", self._bound._h, moments._h)))
         noise = release.noise
@@ -313,10 +316,18 @@ class FitPlan:
     def _refit_linear(self, release, penalties):
         if not isinstance(release, (ReleasedMoments, ReleasedLinearMoments)):
             raise TypeError("Expected tagged linear moments")
+        self._check_linear_names(release)
         moments = release._value()
         alphas = _encode(_Code.F64_ARRAY, penalties)
         values = _decode(_Value(_call("refit_linear", self._bound._h, moments._h, alphas._h)))
         return tuple(_linear_state(value, *self._linear_release) for value in values)
+
+    def _check_linear_names(self, release):
+        if self._linear_release is not None:
+            columns = (release._plan._linear_release[4] if isinstance(release, ReleasedLinearMoments)
+                       else release._domain_columns)
+            if self._linear_release[4] != columns:
+                raise ValueError("Incompatible named columns in linear moments")
 
     def fit(self, records, *, scale, d_in, budget, retain_moments=False):
         """Check the privacy allowance, then run one joint fit."""
@@ -359,7 +370,8 @@ def _fit_info(space, models, feature, response, response_gram, *, include_reques
             if model.design_clip is not None:
                 config = _pair(config, _design_clip_value(model.design_clip))
             formulas.append(_pair(design, config))
-            labels.append((tuple(names.items()), (factor, domain.columns) if factor else None, len(domain.fields)))
+            labels.append((tuple(names.items()), (factor, domain.columns) if factor else None,
+                           len(domain.fields), domain.columns))
         else:
             if getattr(domain, "factor", None) is not None:
                 raise ValueError("Use a formula with factor() for the declared factor column")
@@ -903,7 +915,7 @@ def _linear_schema_value(schema):
     return _pair(tag, _pair(fields_value, _linear_design_value(design)))
 
 
-def _linear_state(value, design, names, factor, field_count):
+def _linear_state(value, design, names, factor, field_count, domain_columns):
     schema, value = value
     flags, (responses, terms) = design
     response_refs = tuple(zip(responses[::2], responses[1::2]))
@@ -922,7 +934,7 @@ def _linear_state(value, design, names, factor, field_count):
     rank, (intercept, coefficients) = value
     return LinearState(tuple(intercept), tuple(map(tuple, coefficients)), rank, features,
                        tuple(map(label, response_refs)), predictors, names, bool(flags[0]), factor, columns, field_count,
-                       _schema=schema)
+                       _schema=schema, _domain_columns=domain_columns)
 
 
 @dataclass(frozen=True)
@@ -941,6 +953,7 @@ class LinearState(TransformationMixin):
     _field_count: int = 0
     variance_components: object = None
     _schema: object = field(default=None, repr=False, compare=False)
+    _domain_columns: tuple = field(default=(), repr=False, compare=False)
 
     @property
     def named_coefficients(self):
@@ -1036,11 +1049,13 @@ class ReleasedLinearMoments:
         return stats[-1] if schema[0][0] == 5 and schema[0][-1] else None
 
     def residual_crossproducts(self, state):
-        """Evaluate residual cross-products for a state with the same design."""
+        """Evaluate residual cross-products for a state with the same design and named domain."""
         if self.summary.response_gram is None:
             raise ValueError("Residual cross-products require the response Gram")
         if state._schema is None:
             raise ValueError("Fitted state has no design identity; refit it from tagged moments")
+        if self._plan._linear_release[4] != state._domain_columns:
+            raise ValueError("Fitted state has an incompatible design for these moments")
         raw = self._value()
         fitted = _pair(_linear_schema_value(state._schema), state._native_state())
         value = _Value(_call("fit_residual_crossproducts", raw._h, fitted._h))
@@ -1098,6 +1113,7 @@ class _GroupedLinearPlan(FitPlan):
     def _refit_linear(self, release, penalties):
         if not isinstance(release, ReleasedLinearMoments):
             raise TypeError("Expected tagged released linear moments")
+        self._check_linear_names(release)
         if self._random and any(float(alpha) != 0 for alpha in penalties):
             raise ValueError("Random intercept fits require unweighted OLS")
         moments = release._value()
@@ -1127,7 +1143,7 @@ def _grouped_linear_plan(model, domain, metric, random):
         base = base[1][0]
     _, checked_design = base[1]
     factor_labels = None if factor is None else (factor, rows.columns)
-    release = (checked_design, tuple(labels.items()), factor_labels, len(rows.fields))
+    release = (checked_design, tuple(labels.items()), factor_labels, len(rows.fields), rows.columns)
     return _GroupedLinearPlan(tx, tx, spec, (), release, _alpha=alpha, _random=random)
 
 
