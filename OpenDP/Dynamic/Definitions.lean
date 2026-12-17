@@ -116,8 +116,12 @@ structure MeasurementRefines [Domain D] [Metric M] [MetricSpace D M]
 abbrev SpaceKey.MeasurementRefines (k : SpaceKey) (r : k.Meas A) (m : k.VerifiedMeas A) :=
   OpenDP.Dynamic.MeasurementRefines r m
 
-/-- A one-shot certificate is a proof obligation, not a runtime trust flag.
-    Interactive and foreign constructors do not acquire it by assertion. -/
+/-- `certified` is the one-shot sampler contract: `sound` recovers the
+    typed map, normalization, and pathwise sampler refinement. It is not
+    a runtime trust flag or a characterization of private interactions.
+    A bounded native interaction is proved separately at its observation
+    boundary; neither foreign callbacks nor returned handles have a
+    one-shot sampler certificate by assertion. -/
 structure PackedMeasurement where
   private mk ::
   input : SpaceKey

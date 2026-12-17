@@ -66,6 +66,40 @@ laws to the public map; reporting and acceptance apply to those same laws.
 Compiler/runtime fidelity and native value transport are still trusted.
 The theorem is not a claim about conditioning on success under real failures.
 
+## Packed transcript claims
+
+Import `OpenDP.Dynamic.PackedMixed` for the proof-side bridges below. The
+one-shot `PackedMeasurement.certified` predicate is unchanged. A transcript
+bound is not an admission witness: a composition theorem that needs a
+common good protocol must use the selected cost, direction, slack and order
+grid. `VerifiedMeasurement.reveal_strongApproxDP`,
+`reveal_strongApproxZCDP`, and `reveal_strongRenyiCost` supply those witnesses
+for a verified ordinary draw. `Protocol.contramap_strong` transports the
+same witness; neither a native map check nor a per-view bound supplies one.
+
+| Packed operation | Checked privacy claim and scope |
+| --- | --- |
+| Certified ordinary measurement | `PackedMeasurement.oneShot_view`: all representations of a successful map for the actual ordinary answer, read once or replayed as public postprocessing. `native_privacy` still gives the direct normalized sampler law. |
+| Fixed scalar approximate-DP allocation / scalar approximate-DP filter | `FixedBudgetRuntime.packed_approxDP` / `SerialOdometerRuntime.packed_approxDP`: the actual rounded cap at covered distances, for the checked serial one-shot catalogue. `SerialChildRequest.invoke_allocated` ties initialization to the bound slot. |
+| Configured serial registry | `RecursiveRegistryRuntime.packed_view` (including `RecursiveBranch.packed_view`): either native allocation can launch the specified registry. Transfers a proof for the actual successful map and specified protocol; not an unconditional certificate for any asserted map. Existing report/ownership refinements remain separate. |
+| Capped parent, fixed child, ordinary answer | `NestedFixedSchedule.exhausted_approxDP`: the parent declares `(2,0)`, admits a fixed unit cap, spends its last unit on a certified ordinary answer, and allows subsequent serial calls to the fixed child. The child analyst may adapt to the ordinary answer or stop immediately. |
+| Verified preprocessing | `Packed.thenMeasurement_view`: the same observation and partial claim at the actual stability distance; only the launch input changes. |
+| Ordinary answer followed by fixed approximate-DP child; pair or flat two-position list | `MixedFixedRuntime.approxDP`: the **directional approximate-DP projection** of `PrivacyGuarantee.product`, including the first answer at horizon zero. Child calls use the returned slot. |
+| Two occurrences of the same scalar zCDP filter; pair or flat two-position list | `FilterRosterRuntime.packed_zCDPPair`: all fields of this specific product map (it emits only zCDP), for arbitrary finite adaptive serial interleaving of the two checked one-shot catalogues. |
+
+**Remaining product obligations.** `PackedMeasurement.pair` and
+`PackedMeasurement.compose` still emit the original `PrivacyGuarantee.product`
+map (an ordered fold for lists). For example, take scale-1 discrete Laplace
+on integers and a fixed allocation with one `(1,0)` slot at radius 1, at
+input distance 1 (including the neighbors 0 and 1). `withPureZCDP` supplies
+zCDP to both operands and the product emits Rényi via `compositionRenyi`.
+The mixed theorem above
+does not prove either of those fields. More generally, unequal or longer
+interactive rosters, other mixed layouts, and products emitting curve
+representations are not certified by these binary results. The ordered
+execution equations do not prove privacy. These are missing correspondence
+or privacy proofs, not counterexamples to the maps. No map was weakened.
+
 ## Native odometer boundary
 
 The executable counterpart is not covered simply by checking the mathematical

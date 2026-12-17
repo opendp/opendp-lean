@@ -242,10 +242,12 @@ theorem runReservedQuery_success (reserve : EIO E (Option F)) (finish : F → EI
           cases h
           exact ⟨t,s,v,rfl,he,hf⟩
 
-private theorem releasePure_apply (a : A) (h : IO.FS.Handle) (c : Compact.Cursor)
-    (w : Void IO.RealWorld) : (Pure.pure a : Release A) h c w = .ok (a,c) w := rfl
+theorem releasePure_apply (a : A) (h : IO.FS.Handle) (c : Compact.Cursor)
+    (w : Void IO.RealWorld) : (Pure.pure a : Release A) h c w = .ok (a,c) w := by
+  change (pure (a,c) : EIO Error (A × Compact.Cursor)) w = _
+  exact eioPure_apply _ _
 
-private theorem releaseBind_apply (r : Release A) (f : A → Release B)
+theorem releaseBind_apply (r : Release A) (f : A → Release B)
     (h : IO.FS.Handle) (c : Compact.Cursor) (w : Void IO.RealWorld) :
     (r >>= f) h c w = (match r h c w with
       | .ok (a,d) v => f a h d v
@@ -1212,6 +1214,146 @@ def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Except Error Val
 def PackedMeasurement.inputSpace (p : PackedMeasurement) : PackedSpace :=
   ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
 
+def PackedMeasurement.onSpace (p : PackedMeasurement) (s : PackedSpace) (space : p.inputSpace = s) :
+    s.kind.Meas Value :=
+  let key : p.input = s.kind := congrArg PackedSpace.kind space
+  key ▸ p.value
+
+theorem PackedMeasurement.inputSpace_eq (p : PackedMeasurement) (s : PackedSpace) (key : p.input = s.kind)
+    (domain : (key ▸ p.value : s.kind.Meas Value).inputDomain = s.domain)
+    (metric : (key ▸ p.value : s.kind.Meas Value).inputMetric = s.metric) : p.inputSpace = s := by
+  rcases p with ⟨k,m,_,_,_⟩
+  rcases s with ⟨l,d,m',_⟩
+  change k = l at key
+  cases key
+  change m.inputDomain = d at domain
+  change m.inputMetric = m' at metric
+  subst d; subst m'
+  rfl
+
+/-- The checked preprocessing path evaluates the verified transformation
+    once and passes its actual mapped distance to the original partial map. -/
+theorem Packed.thenMeasurement_execution (p : Packed) (q r : PackedMeasurement)
+    (builtIn : q.input.Builtin) (cert : p.certified) (h : p.thenMeasurement q = .ok r) :
+    ∃ (t : p.input.VerifiedTrans q.input) (space : r.inputSpace = p.inputSpace),
+      t.inputDomain = p.value.inputDomain ∧ t.inputMetric = p.value.inputMetric ∧
+      t.outputDomain = q.value.inputDomain ∧ t.outputMetric = q.value.inputMetric ∧
+      let m := r.onSpace p.inputSpace space
+      (∀ x, m.eval x = q.value.eval (t.eval x)) ∧ ∀ d, m.map d = q.value.map (t.map d) := by
+  unfold Packed.thenMeasurement at h
+  split at h
+  next key =>
+    dsimp only at h
+    split at h
+    next => contradiction
+    next checked =>
+      cases h
+      obtain ⟨_,_,t,ht⟩ := p.sound cert
+      let f : p.input.VerifiedTrans q.input := key ▸ t
+      have lower : (key ▸ p.value : p.input.Trans q.input) = lowerTransformation p.input q.input f :=
+        (congrArg (fun a : p.input.Trans p.output => (show p.input.Trans q.input from key ▸ a)) ht).trans
+          (lowerTransformation_rekey p.input key t)
+      rw [lower] at checked
+      obtain ⟨hd,hm⟩ := q.input.checkDescriptors_sound builtIn.1 builtIn.2 _ _ _ _ checked
+      have inDesc {k l : SpaceKey} (h : k = l) (v : p.input.VerifiedTrans k) :
+          (h ▸ v : p.input.VerifiedTrans l).inputDomain = v.inputDomain ∧
+          (h ▸ v : p.input.VerifiedTrans l).inputMetric = v.inputMetric := by cases h; exact ⟨rfl,rfl⟩
+      have nativeDesc {k l : SpaceKey} (h : k = l) (v : p.input.Trans k) :
+          let u : p.input.Trans l := h ▸ v
+          u.inputDomain = v.inputDomain ∧ u.inputMetric = v.inputMetric := by cases h; exact ⟨rfl,rfl⟩
+      have sp : (⟨p.input, (key ▸ p.value : p.input.Trans q.input).inputDomain,
+          (key ▸ p.value : p.input.Trans q.input).inputMetric,
+          (key ▸ p.value : p.input.Trans q.input).inputCompatible⟩ : PackedSpace) = p.inputSpace := by
+        rcases nativeDesc key p.value with ⟨domain,metric⟩
+        unfold Packed.inputSpace
+        congr
+      refine ⟨f,sp,?_,?_,hd,hm,?_,?_⟩
+      · rw [ht]; exact (inDesc key t).1
+      · rw [ht]; exact (inDesc key t).2
+      · intro x
+        change (show p.input.Meas Value from (key ▸ p.value : p.input.Trans q.input).thenMeasurementUnchecked q.value
+          (fun z k h c => match z with | .ok a => k a h c | .error e => throw e)).eval x = _
+        rw [lower]
+        rfl
+      · intro d
+        change (show p.input.Meas Value from (key ▸ p.value : p.input.Trans q.input).thenMeasurementUnchecked q.value
+          (fun z k h c => match z with | .ok a => k a h c | .error e => throw e)).map d = _
+        rw [lower]
+        rfl
+  next => contradiction
+
+/-- A successful pair keeps both checked operands, in left-to-right release
+    order, including when an operand returns a live handle. -/
+theorem PackedMeasurement.pair_execution (p q r : PackedMeasurement) (h : p.pair q = .ok r) :
+    ∃ (key : p.input = q.input) (out : r.input = q.input),
+      let f : q.input.Meas Value := key ▸ p.value
+      let m : q.input.Meas Value := out ▸ r.value
+      (∀ x, m.eval x = (f.pairUnchecked q.value |>.postprocess (fun (a,b) => a.pair b)).eval x) ∧
+      ∀ d, m.map d = (do let a ← f.map d; let b ← q.value.map d; pure (a.product b)) := by
+  unfold PackedMeasurement.pair at h
+  split at h <;> try contradiction
+  next key =>
+    dsimp only at h
+    split at h <;> cases h
+    exact ⟨key,rfl,fun _ => rfl,fun _ => rfl⟩
+
+theorem PackedMeasurement.pair_inputSpace (p q r : PackedMeasurement) (h : p.pair q = .ok r) :
+    r.inputSpace = p.inputSpace := by
+  have pack {k l : SpaceKey} (key : k = l) (f : k.Meas Value) :
+      let g : l.Meas Value := key ▸ f
+      (⟨l,g.inputDomain,g.inputMetric,g.inputCompatible⟩ : PackedSpace) =
+        ⟨k,f.inputDomain,f.inputMetric,f.inputCompatible⟩ := by cases key; rfl
+  unfold PackedMeasurement.pair at h
+  split at h <;> try contradiction
+  next key =>
+    dsimp only at h
+    split at h <;> cases h
+    exact pack key p.value
+
+theorem PackedMeasurement.compose_inputSpace (p : PackedMeasurement) (ps : List PackedMeasurement)
+    (r : PackedMeasurement) (h : PackedMeasurement.compose (p :: ps) = .ok r) : r.inputSpace = p.inputSpace := by
+  unfold PackedMeasurement.compose at h
+  dsimp only at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  split at h <;> cases h
+  rfl
+
+/-- The executable list retains occurrences (not just membership). The
+    same ordered list drives both the releases and the partial map fold. -/
+theorem PackedMeasurement.compose_execution (p : PackedMeasurement) (ps : List PackedMeasurement)
+    (r : PackedMeasurement) (h : PackedMeasurement.compose (p :: ps) = .ok r) :
+    ∃ (ms : List (p.input.Meas Value)) (out : r.input = p.input),
+      List.Forall₂ (fun operand m => ∃ key : operand.input = p.input, m = key ▸ operand.value) (p :: ps) ms ∧
+      let m : p.input.Meas Value := out ▸ r.value
+      (∀ x, m.eval x = (Measurement.composeUnchecked p.value.inputDomain p.value.inputMetric
+        p.value.inputCompatible ms id |>.postprocess (fun xs => Value.list xs.toArray)).eval x) ∧
+      ∀ d, m.map d = compositionGuaranteeM (fun (m : p.input.Meas Value) => m.map d) ms := by
+  have ordered : ∀ qs (ms : List (p.input.Meas Value)), qs.mapM (PackedMeasurement.rekey p.input) = .ok ms →
+      List.Forall₂ (fun operand m => ∃ key : operand.input = p.input, m = key ▸ operand.value) qs ms := by
+    intro qs
+    induction qs with
+    | nil => intro ms e; cases e; exact .nil
+    | cons q qs ih =>
+      intro ms e
+      simp only [List.mapM_cons, PackedMeasurement.rekey] at e
+      split at e
+      next key =>
+        cases tail : qs.mapM (PackedMeasurement.rekey p.input) with
+        | error err => simp [tail,Bind.bind,Except.bind] at e
+        | ok rest =>
+          simp [tail,Bind.bind,Except.bind,Pure.pure,Except.pure] at e
+          subst ms
+          exact .cons ⟨key,rfl⟩ (ih _ tail)
+      next => contradiction
+  unfold PackedMeasurement.compose at h
+  dsimp only at h
+  split at h <;> try contradiction
+  next ms collected =>
+    split at h <;> try contradiction
+    split at h <;> cases h
+    exact ⟨ms,rfl,ordered _ _ collected,fun _ => rfl,fun _ => rfl⟩
+
 /-- Pure native postprocessing keeps the complete executable privacy map. -/
 theorem PackedMeasurement.postprocess_map (p r : PackedMeasurement) (f : Value → Value)
     (h : p.postprocess f = .ok r) (d : Value) : r.map d = p.map d := by
@@ -1714,6 +1856,23 @@ private def spawnBudgetQueryable (s : PackedSpace) (dIn : Metric.Distance s.kind
 
 /-- A fixed composition allocates exactly one slot and installs its
     reservation closure. This identifies the allocation even for nesting. -/
+theorem packBudgetComposition_inputSpace (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee) :
+    (packBudgetComposition s d initial charge privacy).inputSpace = s := by
+  cases s
+  rfl
+
+theorem packBudgetComposition_map (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
+    (key : (packBudgetComposition s d initial charge privacy).input = s.kind) (e : Metric.Distance s.kind.M) :
+    (key ▸ (packBudgetComposition s d initial charge privacy).value : s.kind.Meas Value).map e =
+      match privacy e with | some g => .ok g | none => .error .invalidDistance := by
+  unfold packBudgetComposition packQueryable at *
+  change (match privacy e with | some g => Except.ok g | none => Except.error Error.invalidDistance) = _
+  rfl
+
 theorem packBudgetComposition_eval_allocated (s : PackedSpace)
     (dIn : Metric.Distance s.kind.M) (initial : R) (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
@@ -2324,6 +2483,51 @@ theorem PackedOdometer.ffiFilterReport_snapshot (o : PackedOdometer)
   packQueryable o.input privacy (fun x hx =>
     (o.restrict dIn).spawn x hx initial (fun m => m dIn) charge)
 
+theorem packOdometerFilter_inputSpace (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee) :
+    (packOdometerFilter o d initial charge privacy).inputSpace = o.input := by
+  cases o
+  cases ‹PackedSpace›
+  rfl
+
+theorem packOdometerFilter_map (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
+    (key : (packOdometerFilter o d initial charge privacy).input = o.input.kind)
+    (e : Metric.Distance o.input.kind.M) :
+    (key ▸ (packOdometerFilter o d initial charge privacy).value : o.input.kind.Meas Value).map e =
+      match privacy e with | some g => .ok g | none => .error .invalidDistance := by
+  unfold packOdometerFilter packQueryable at *
+  change (match privacy e with | some g => Except.ok g | none => Except.error Error.invalidDistance) = _
+  rfl
+
+/-- The initializer allocates a fresh slot without advancing the shared
+    cursor (which need not be empty inside a product release). -/
+theorem packOdometerFilter_eval_allocated (o : PackedOdometer)
+    (dIn : Metric.Distance o.input.kind.M) (initial : R)
+    (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
+    (x : Domain.Carrier o.input.kind.D) (valid : Domain.member o.input.domain x)
+    (h : IO.FS.Handle) (c : Compact.Cursor) (v : Void IO.RealWorld) :
+    ∃ hk : (packOdometerFilter o dIn initial charge privacy).input = o.input.kind,
+      (show o.input.kind.Meas Value from hk ▸ (packOdometerFilter o dIn initial charge privacy).value).eval x h c v =
+        (match Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap))) v with
+        | .mk state u => .ok (.queryable (o.bindFilterState dIn x valid charge state),c) u) := by
+  refine ⟨by unfold packOdometerFilter; rfl,?_⟩
+  have hx : o.input.kind.accepts o.input.domain x = true :=
+    @decide_eq_true _ (o.input.kind.domain.spec.memberDecidable o.input.domain x) valid
+  dsimp only [packOdometerFilter,packQueryable]
+  rw [dite_eq_left hx,eioBind_apply]
+  unfold PackedOdometer.spawn
+  rw [eioBind_apply]
+  simp only [liftM,baseIOLift_apply]
+  cases hnew : Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap))) v
+  simp only [eioPure_apply]
+  unfold PackedOdometer.bindFilterState
+  exact congrArg (fun out => EST.Out.ok (Value.queryable
+    ((o.restrict dIn).bindState x valid (fun m => m dIn) charge out.val),c) out.state) hnew
+
 /-- Forward initialization equation for a checked filter. A successful
     source opening is sufficient; the initializer consumes no bytes. -/
 theorem packOdometerFilter_runRelease (o : PackedOdometer)
@@ -2336,20 +2540,9 @@ theorem packOdometerFilter_runRelease (o : PackedOdometer)
       runRelease ((show o.input.kind.Meas Value from hk ▸ (packOdometerFilter o dIn initial charge privacy).value).eval x) w =
         (match Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap))) v with
         | .mk state u => .ok (.queryable (o.bindFilterState dIn x valid charge state)) u) := by
-  refine ⟨by unfold packOdometerFilter; rfl,?_⟩
-  have hx : o.input.kind.accepts o.input.domain x = true :=
-    @decide_eq_true _ (o.input.kind.domain.spec.memberDecidable o.input.domain x) valid
-  rw [runRelease_open _ _ _ _ opened]
-  dsimp only [packOdometerFilter,packQueryable]
-  rw [dite_eq_left hx,eioBind_apply]
-  unfold PackedOdometer.spawn
-  rw [eioBind_apply]
-  simp only [liftM,baseIOLift_apply]
-  cases hnew : Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap))) v
-  simp only [eioPure_apply]
-  unfold PackedOdometer.bindFilterState
-  exact congrArg (fun out => EST.Out.ok (Value.queryable
-    ((o.restrict dIn).bindState x valid (fun m => m dIn) charge out.val)) out.state) hnew
+  obtain ⟨key,he⟩ := packOdometerFilter_eval_allocated o dIn initial charge privacy x valid h (Compact.cursor []) v
+  refine ⟨key,?_⟩
+  rw [runRelease_open _ _ _ _ opened,he]
 
 /-- Filter construction preserves the checked input, its public space,
     and the unused entropy cursor. -/

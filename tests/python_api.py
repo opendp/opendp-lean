@@ -635,6 +635,22 @@ except dp.OpenDPException as exc:
 else:
     raise AssertionError("paired release did not consume exactly one allocation")
 
+# Chain a verified transformation into a mixed direct invocation. The
+# ordinary answer is available before the fixed child is used, and the
+# composed map must still reject distances outside the child's radius.
+for mixed in (cheap.pair(comp), dp.c.make_composition([cheap, comp])):
+    chained = dp.t.make_identity(domain, metric) >> mixed
+    assert chained.map(1).allows(1., 0.)
+    try:
+        chained.map(2)
+    except dp.OpenDPException as exc:
+        assert exc.variant == "InvalidDistance"
+    else:
+        raise AssertionError("chaining widened a mixed measurement's privacy radius")
+    sample, child = chained(-4)
+    assert isinstance(sample, int)
+    assert isinstance(child(cheap), int)
+
 # A callback runs outside the queryable lock. Its allocation is reserved
 # during execution and remains spent even if it fails.
 q = comp(-4)

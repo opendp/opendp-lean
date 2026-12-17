@@ -1,0 +1,313 @@
+module
+
+public import OpenDP.Dynamic.PackedNested
+public import OpenDP.Dynamic.RecursiveRegistry
+public import OpenDP.InteractiveLeaves
+
+@[expose] public section
+
+open MeasureTheory
+
+namespace OpenDP.Dynamic
+
+set_option warningAsError true
+
+local instance (k : SpaceKey) : Domain k.D := k.domainInst
+local instance (k : SpaceKey) : Metric k.M := k.metricInst
+local instance (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
+
+/-- Proof-only bridge for a selected observation of a packed measurement.
+    `observe` is constructed from the native entry point and call plans,
+    not stored on the packed value. The specification protocol remains an
+    index, so admission can refer to its actual common-good witness. -/
+structure PackedMeasurement.ViewRefines (p : PackedMeasurement) (s : PackedSpace)
+    (spec : Protocol (ValidInput s.domain) Q A)
+    (observe : ValidInput s.domain → Analyst Q A → Nat → Law (History Q A)) : Prop where
+  space : p.inputSpace = s
+  builtin : s.kind.Builtin
+  private_at : ∀ (d : Metric.Distance s.kind.M) g (x y : ValidInput s.domain),
+    (p.onSpace s space).map d = .ok g →
+    MetricSpace.close s.domain s.metric x.val y.val d → spec.TranscriptPrivate x y g
+  view_eq : ∀ x analyst n, observe x analyst n = spec.view x analyst n
+
+/-- No guarantee follows from an unsuccessful map. This implication uses
+    precisely the decoded distance that the successful native map used. -/
+theorem PackedMeasurement.ViewRefines.native_privacy {p : PackedMeasurement} {s : PackedSpace}
+    {spec : Protocol (ValidInput s.domain) Q A} {observe}
+    (h : p.ViewRefines s spec observe) (d : Value) (raw : p.input.distance.denote)
+    (decoded : d.readDistance p.input = .ok raw) {g : PrivacyGuarantee}
+    (mapped : ffiMeasureMap p d = .ok (.mk .guarantee g))
+    (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val
+      (cast (congrArg (fun s : PackedSpace => Metric.Distance s.kind.M) h.space)
+        (cast p.input.distance_eq.symm raw)))
+    (analyst : Analyst Q A) (n : Nat) : g.Holds (observe x analyst n) (observe y analyst n) := by
+  have space := h.space
+  subst s
+  rw [h.view_eq,h.view_eq]
+  apply h.private_at _ _ _ _ _ close
+  have actual : p.value.map (cast p.input.distance_eq.symm raw) = .ok g := by
+    unfold ffiMeasureMap PackedMeasurement.map at mapped
+    rw [decoded] at mapped
+    change Except.mapError Error.code (do
+      let g ← p.value.map (cast p.input.distance_eq.symm raw)
+      pure (Value.mk .guarantee g)) = .ok (.mk .guarantee g) at mapped
+    cases hm : p.value.map (cast p.input.distance_eq.symm raw) with
+    | error e => rw [hm] at mapped; contradiction
+    | ok a =>
+      rw [hm] at mapped
+      change Except.ok (Value.mk .guarantee a) = .ok (.mk .guarantee g) at mapped
+      injection mapped with he
+      cases he
+      rfl
+  exact actual
+
+/-- Under checked decoding the actual return is the state sampled by
+    `reveal`. A single public read gives the release itself; further reads
+    in this proof-side protocol only reuse it, never call the sampler again. -/
+theorem PackedMeasurement.reveal_refines (p : PackedMeasurement) (cert : p.certified) (Q : Type) :
+    ∃ m : p.input.VerifiedMeas Value, p.input.MeasurementRefines p.value m ∧
+      ∀ (x : ValidInput m.inputDomain) v (s : Entropy.Session),
+        p.inputSpace.readMember v = .ok x.val →
+        (∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω)) →
+        (show Law Value from (m.reveal Q).protocol.init x) = nativeReleaseLaw p v s ∧
+        ∀ analyst n, (m.reveal Q).protocol.view x analyst n =
+          (nativeReleaseLaw p v s).push (fun a => revealTrace a analyst n []) := by
+  obtain ⟨_,_,m,hm⟩ := p.sound cert
+  refine ⟨m,hm,?_⟩
+  intro x v s decoded source
+  have law : nativeReleaseLaw p v s = (m.eval x.val).law := funext
+    (ffiMeasureInvoke_law p v x.val decoded _ (hm.eval _) (m.reveal_probability x) s source).2
+  rw [law]
+  exact ⟨rfl,fun a n => revealProtocol_view Q _ (m.reveal_probability) x a n⟩
+
+/-- The certified one-shot case of the bridge. The native observation is
+    the returned value used for one public read (or deterministic replay
+    of that read). No native queryable is fabricated. -/
+theorem PackedMeasurement.oneShot_view (p : PackedMeasurement) (cert : p.certified) (Q : Type)
+    (value : ValidInput p.inputSpace.domain → Value)
+    (session : ValidInput p.inputSpace.domain → Entropy.Session)
+    (decoded : ∀ x, p.inputSpace.readMember (value x) = .ok x.val)
+    (source : ∀ x, ∀ᵐ ω ∂Entropy.iid, let s := session x
+      Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω)) :
+    ∃ (m : p.input.VerifiedMeas Value) (hm : p.input.MeasurementRefines p.value m),
+      let f : ValidInput p.inputSpace.domain → ValidInput m.inputDomain := fun x =>
+        ⟨x.val,hm.domain ▸ (show Domain.member p.value.inputDomain x.val from x.property)⟩
+      p.ViewRefines p.inputSpace ((m.reveal Q).protocol.contramap f)
+        (fun x analyst n => (nativeReleaseLaw p (value x) (session x)).push fun a => revealTrace a analyst n []) := by
+  obtain ⟨m,hm,reveal⟩ := p.reveal_refines cert Q
+  let f (x : ValidInput p.inputSpace.domain) : ValidInput m.inputDomain :=
+    ⟨x.val,hm.domain ▸ (show Domain.member p.value.inputDomain x.val from x.property)⟩
+  let spec : Protocol (ValidInput m.inputDomain) Q Value := (m.reveal Q).protocol
+  refine ⟨m,hm,⟨rfl,(p.sound cert).1,?_,?_⟩⟩
+  · intro d g x y claim close
+    change p.value.map d = .ok g at claim
+    let dist : Metric.Distance p.input.M := d
+    have eq : m.map dist = g := Except.ok.inj ((hm.map dist).symm.trans claim)
+    have hxy : @MetricSpace.close p.input.D p.input.M p.input.domainInst p.input.metricInst
+        p.input.spaceInst m.inputDomain m.inputMetric x.val y.val dist := by
+      rw [← hm.domain,← hm.metric]
+      exact close
+    intro analyst n
+    change g.Holds ((spec.contramap f).view x analyst n) ((spec.contramap f).view y analyst n)
+    rw [spec.contramap_view f x analyst n,spec.contramap_view f y analyst n]
+    apply (m.reveal Q).private' (f x) (f y) dist g _ (congrArg some eq) analyst n
+    change @MetricSpace.close p.input.D p.input.M p.input.domainInst p.input.metricInst
+      p.input.spaceInst m.inputDomain m.inputMetric x.val y.val dist
+    exact hxy
+  · intro x analyst n
+    change _ = (spec.contramap f).view x analyst n
+    exact ((reveal (f x) _ _ (decoded x) (source x)).2 analyst n).symm.trans
+      (spec.contramap_view f x analyst n).symm
+
+/-- A configured registry must launch the very binding that its subsequent
+    call plans address. The only extra premises are source opening and
+    physical allocation/initialization at the initial call boundary. -/
+structure RegistryLaunch {o : PackedOdometer} (start : SerialChildRequest o S)
+    (root : ValidInput o.input.domain → LiveBinding H S) where
+  before : ValidInput o.input.domain → Void IO.RealWorld
+  allocate : ∀ x, ∃ h s u, Entropy.openSource (before x) = .ok h s ∧
+    Std.Mutex.new start.initial s = .mk (root x).cell u ∧
+    ((root x).mutex).atState start.initial u
+  bound : ∀ x, (root x).queryable = start.bind x (root x).cell
+
+theorem RegistryLaunch.invoke {o : PackedOdometer} {start : SerialChildRequest o S}
+    {root : ValidInput o.input.domain → LiveBinding H S} (init : RegistryLaunch start root)
+    (x : ValidInput o.input.domain) (v : Value) (decoded : start.packed.inputSpace.readMember v =
+      .ok (show Domain.Carrier start.packed.input.D from start.key.symm ▸ x.val)) :
+    ∃ u, ffiMeasureInvoke start.packed v (init.before x) = .ok (.queryable (root x).queryable) u ∧
+      ((root x).mutex).atState start.initial u := by
+  obtain ⟨h,s,u,opened,allocated,live⟩ := init.allocate x
+  exact ⟨u,by rw [init.bound]; exact start.invoke_allocated x v decoded _ _ _ h opened _ allocated,live⟩
+
+/-- Link the root of a configured registry to the actual packed start.
+    Either native allocation mode can supply `start`; the registry can
+    be a fixed or filter leaf or a recursive filter. The mathematical
+    obligation uses the selected protocol and the start's actual map. -/
+theorem RecursiveRegistryRuntime.packed_view {o : PackedOdometer}
+    {node : RecursiveNode (ValidInput o.input.domain) Q A H}
+    (run : RecursiveRegistryRuntime node) (fallback : A)
+    (start : SerialChildRequest o node.Slot) (space : start.packed.inputSpace = o.input)
+    (initialized : start.initial = node.initial) (init : RegistryLaunch start run.root)
+    (builtin : o.input.kind.Builtin)
+    (private_at : ∀ d g (x y : ValidInput o.input.domain), start.publicMap d = .ok g →
+      MetricSpace.close o.input.domain o.input.metric x.val y.val d → node.spec.TranscriptPrivate x y g) :
+    start.packed.ViewRefines o.input node.spec ((run.execution.protocol fallback).view) ∧
+    ∀ (x : ValidInput o.input.domain) (v : Value),
+      o.input.readMember v = .ok x.val →
+      ∃ u, ffiMeasureInvoke start.packed v (init.before x) = .ok (.queryable (run.root x).queryable) u ∧
+        ((run.root x).mutex).atState node.initial u := by
+  refine ⟨⟨space,builtin,private_at,run.view_eq fallback⟩,?_⟩
+  intro x v decoded
+  obtain ⟨u,actual,live⟩ := init.invoke x v (readMember_rekey _ _ space start.key v x.val decoded)
+  exact ⟨u,actual,initialized ▸ live⟩
+
+/-- Bridge for a bounded recursive filter, in the configured serial
+    registry (starts and routed submissions). `private_at` is a mathematical
+    bound on the specified protocol at the *actual* successful native map;
+    the native observation equality is derived from the call plans. -/
+theorem RecursiveBranch.packed_view {o : PackedOdometer} (cfg : RecursiveBranch o I Q A H R)
+    [DecidableEq H] (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
+    (key : (packOdometerFilter o cfg.radius cfg.initial cfg.charge privacy).input = o.input.kind)
+    (checked : let m : o.input.kind.Meas Value := key ▸ (packOdometerFilter o cfg.radius cfg.initial cfg.charge privacy).value
+      o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ())
+    (run : RecursiveRegistryRuntime cfg.node) (init : RegistryLaunch (cfg.startRequest privacy key checked) run.root)
+    (builtin : o.input.kind.Builtin)
+    (private_at : ∀ d g (x y : ValidInput o.input.domain), privacy d = some g →
+      MetricSpace.close o.input.domain o.input.metric x.val y.val d → cfg.spec.TranscriptPrivate x y g) :
+    (packOdometerFilter o cfg.radius cfg.initial cfg.charge privacy).ViewRefines o.input cfg.spec
+      ((run.execution.protocol none).view) ∧
+    ∀ (x : ValidInput o.input.domain) (v : Value),
+      o.input.readMember v = .ok x.val →
+      ∃ u, ffiMeasureInvoke (packOdometerFilter o cfg.radius cfg.initial cfg.charge privacy) v (init.before x) =
+        .ok (.queryable (run.root x).queryable) u ∧ ((run.root x).mutex).atState cfg.node.initial u := by
+  have space := packOdometerFilter_inputSpace o cfg.radius cfg.initial cfg.charge privacy
+  refine run.packed_view none (cfg.startRequest privacy key checked) space rfl init builtin ?_
+  intro d g x y claim close
+  change (show o.input.kind.Meas Value from key ▸ (packOdometerFilter o cfg.radius cfg.initial cfg.charge privacy).value).map d = .ok g at claim
+  rw [packOdometerFilter_map] at claim
+  apply private_at d g x y _ close
+  cases hm : privacy d with
+  | none => simp [hm] at claim
+  | some a => exact congrArg some (Except.ok.inj (by simpa only [hm] using claim))
+
+private theorem viewRefines_atRadius {p : PackedMeasurement} {s : PackedSpace}
+    {spec : Protocol (ValidInput s.domain) Q A} {observe}
+    (space : p.inputSpace = s) (builtin : s.kind.Builtin)
+    (radius : Metric.Distance s.kind.M) (cap : PrivacyGuarantee)
+    (map : ∀ d, (p.onSpace s space).map d =
+      if s.covers d radius then .ok cap else .error .invalidDistance)
+    (private_at : ∀ x y : ValidInput s.domain, MetricSpace.close s.domain s.metric x.val y.val radius →
+      spec.TranscriptPrivate x y cap)
+    (view_eq : ∀ x analyst n, observe x analyst n = spec.view x analyst n) : p.ViewRefines s spec observe := by
+  refine ⟨space,builtin,?_,view_eq⟩
+  intro d g x y claim close
+  rw [map] at claim
+  by_cases covered : s.covers d radius = true
+  · have eq : cap = g := by simpa [covered] using claim
+    exact eq ▸ private_at x y (s.covers_sound builtin.1 builtin.2 d radius covered x.val y.val close)
+  · simp [covered] at claim
+
+/-- Fixed scalar allocations on a built-in space. Only the checked
+    one-shot requests in the serial catalogue are covered by this view. -/
+theorem FixedBudgetRuntime.packed_approxDP {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    (run : FixedBudgetRuntime o d fixedDPCharge) (slots : List (Rat × Rat))
+    (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) (builtin : o.input.kind.Builtin)
+    (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
+    (fixedDPStart o d slots checked).packed.ViewRefines o.input
+      ((BudgetChildMode.fixed slots fixedDPCharge).protocol id) (run.protocol slots |>.view) := by
+  let start := fixedDPStart o d slots checked
+  let cap : PrivacyGuarantee :=
+    .symmetric {approxDP := some ⟨Numerics.roundUp (scalarMixtureTotal slots).1,(scalarMixtureTotal slots).2⟩}
+  have space : start.packed.inputSpace = o.input := packBudgetComposition_inputSpace _ _ _ _ _
+  refine viewRefines_atRadius space builtin d cap ?_ ?_ (run.view_eq slots)
+  · intro e
+    change start.publicMap e = _
+    exact fixedDPStart_map o d slots checked e
+  · intro x y close analyst n
+    have hx : (run.protocol slots).view x analyst n = ((BudgetChildMode.fixed slots fixedDPCharge).protocol id).view x analyst n :=
+      run.view_eq slots x analyst n
+    have hy : (run.protocol slots).view y analyst n = ((BudgetChildMode.fixed slots fixedDPCharge).protocol id).view y analyst n :=
+      run.view_eq slots y analyst n
+    rw [← hx,← hy]
+    exact run.approxDP slots valid x y close analyst n
+
+/-- The scalar capped filter, with the native product-of-good-mass state.
+    The read-only ledger is not part of this view; report-aware registry
+    observations continue to use the corresponding replay theorems. -/
+theorem SerialOdometerRuntime.packed_approxDP {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    (budget : Rat × Rat) (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (run : SerialOdometerRuntime o (· d) (scalarDPFilterCharge budget.2)) (builtin : o.input.kind.Builtin)
+    (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
+    (scalarDPFilterStart o d budget checked).packed.ViewRefines o.input
+      ((BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)).protocol id)
+      (run.protocol (budget.1,1) |>.view) := by
+  let start := scalarDPFilterStart o d budget checked
+  let cap : PrivacyGuarantee := .symmetric {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩}
+  have space : start.packed.inputSpace = o.input := packOdometerFilter_inputSpace _ _ _ _ _
+  refine viewRefines_atRadius space builtin d cap ?_ ?_ (run.view_eq (budget.1,1))
+  · intro e
+    change start.publicMap e = _
+    exact scalarDPFilterStart_map o d budget checked e
+  · intro x y close analyst n
+    let spec := (BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)).protocol (d := d) id
+    have hx : (run.protocol (budget.1,1)).view x analyst n = spec.view x analyst n := run.view_eq (budget.1,1) x analyst n
+    have hy : (run.protocol (budget.1,1)).view y analyst n = spec.view y analyst n := run.view_eq (budget.1,1) y analyst n
+    change cap.Holds (spec.view x analyst n) (spec.view y analyst n)
+    rw [← hx,← hy]
+    exact run.approxDP o d budget valid x y close analyst n
+
+/-- The chained native initialization calls the child at the single
+    transformed input, then exposes the same handle/cursor/world. The
+    output privacy map remains partial at the actual stability distance. -/
+theorem Packed.thenMeasurement_view (p : Packed) (q r : PackedMeasurement)
+    (cert : p.certified) (made : p.thenMeasurement q = .ok r)
+    {spec : Protocol (ValidInput q.inputSpace.domain) Q A} {observe}
+    (child : q.ViewRefines q.inputSpace spec observe) :
+    ∃ (f : ValidInput p.inputSpace.domain → ValidInput q.inputSpace.domain)
+      (stability : Metric.Distance p.input.M → Metric.Distance q.input.M)
+      (space : r.inputSpace = p.inputSpace),
+      r.ViewRefines p.inputSpace (spec.contramap f) (fun x => observe (f x)) ∧
+      (∀ d, (r.onSpace p.inputSpace space).map d = q.value.map (stability d)) ∧
+      (∀ (x y : ValidInput p.inputSpace.domain) (d : Metric.Distance p.input.M),
+        @MetricSpace.close p.input.D p.input.M p.input.domainInst p.input.metricInst p.input.spaceInst
+          p.value.inputDomain p.value.inputMetric x.val y.val d →
+        @MetricSpace.close q.input.D q.input.M q.input.domainInst q.input.metricInst q.input.spaceInst
+          q.value.inputDomain q.value.inputMetric (f x).val (f y).val (stability d)) ∧
+      ∀ (x : ValidInput p.inputSpace.domain) v w (before after : Void IO.RealWorld) a,
+        p.inputSpace.readMember v = .ok x.val → q.inputSpace.readMember w = .ok (f x).val →
+        (ffiMeasureInvoke r v before = .ok a after ↔ ffiMeasureInvoke q w before = .ok a after) := by
+  obtain ⟨t,space,di,mi,doo,mo,eval,map⟩ := p.thenMeasurement_execution q r child.builtin cert made
+  let f (x : ValidInput p.inputSpace.domain) : ValidInput q.inputSpace.domain :=
+    ⟨t.eval x.val,show Domain.member q.value.inputDomain (t.eval x.val) from
+      doo ▸ t.valid x.val (di.symm ▸ (show Domain.member p.value.inputDomain x.val from x.property))⟩
+  have stable (x y : ValidInput p.inputSpace.domain) (d : Metric.Distance p.input.M)
+      (close : @MetricSpace.close p.input.D p.input.M p.input.domainInst p.input.metricInst p.input.spaceInst
+        p.value.inputDomain p.value.inputMetric x.val y.val d) :
+      @MetricSpace.close q.input.D q.input.M q.input.domainInst q.input.metricInst q.input.spaceInst
+        q.value.inputDomain q.value.inputMetric (f x).val (f y).val (t.map d) := by
+    have hx : Domain.member p.value.inputDomain x.val := x.property
+    have hy : Domain.member p.value.inputDomain y.val := y.property
+    have related := t.stable x.val y.val d (di.symm ▸ hx) (di.symm ▸ hy) (by
+      rw [di,mi]
+      exact close)
+    rw [doo,mo] at related
+    exact related
+  refine ⟨f,t.map,space,⟨space,(p.sound cert).1,?_,?_⟩,map,stable,?_⟩
+  · intro d g x y claim close
+    rw [map] at claim
+    change q.value.map (t.map d) = .ok g at claim
+    intro analyst n
+    simpa only [Protocol.contramap_view] using
+      child.private_at (t.map d) g (f x) (f y) claim (stable x y d close) analyst n
+  · intro x analyst n
+    rw [Protocol.contramap_view,child.view_eq]
+  · intro x v w before after a hx hy
+    have key : r.input = p.input := congrArg PackedSpace.kind space
+    rw [ffiMeasureInvoke_ok r v _ (readMember_rekey _ _ space key v x.val hx),
+      ffiMeasureInvoke_ok q w _ hy]
+    have hEval : (key ▸ r.value : p.input.Meas Value).eval x.val = q.value.eval (t.eval x.val) := eval x.val
+    have he := (eval_rekey key r.value x.val).symm.trans hEval
+    change runRelease (r.value.eval (show Domain.Carrier r.input.D from key.symm ▸ x.val)) before = .ok a after ↔ _
+    rw [he]
+
+end OpenDP.Dynamic

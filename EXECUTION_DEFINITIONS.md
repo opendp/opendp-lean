@@ -79,6 +79,34 @@ Adding a built-in must use typed packing or prove preservation for **any**
 certified child interpretation; a matching name, tested output or asserted output
 law is insufficient. No new execution axiom is needed for a new mechanism.
 
+### Packed interaction observations
+
+`PackedMeasurement.ViewRefines` is indexed by the packed object, typed
+space, specified protocol and observation law. It is not stored in the ABI
+object. `ViewRefines.native_privacy` uses a successful decoded map at the
+neighboring distance; it cannot certify an out-of-radius error. Review the
+following additional proof-side observations alongside the [map coverage](PRIVACY_DEFINITIONS.md#packed-transcript-claims).
+
+| Boundary | Observable behavior and execution premises |
+| --- | --- |
+| `PackedMeasurement.oneShot_view` | Actual `ffiMeasureInvoke` return value supplies `reveal` initialization and the single public read, under valid decoding and the existing ideal source. No native queryable is created. |
+| `SerialChildRequest.invoke_allocated`, `RegistryLaunch`, `RecursiveBranch.packed_view` | Opening and allocating the root returns the binding used by the configured registry. Conditional call plans, mutex and frame contracts derive later starts and routed submissions; they do not assume the desired law. Reports and ownership continue to have their own observation boundaries. |
+| `NestedFixedSchedule.boundaries`, `exhausted_approxDP` | Actual capped root and fresh fixed slot; full child cap is charged at admission, then the parent's last unit buys the ordinary release. Observe the ordinary answer and subsequent child answers/denials under conditional fresh entropy and the serial allocation and frame premises. Successful start receipts are public logical positions; no physical handle, timing or report is part of this view. |
+| `Packed.thenMeasurement_view` | Successful native start has the same value, handle and return world as the original operation at the one transformed input. Descriptors are checked; the partial map is evaluated at the stability distance. The same argument applies before any covered continuation. |
+| `PackedMeasurement.pair_execution`, `compose_execution`, `MixedFixedRuntime.view_eq` / `approxDP` | Pair order and ordered list occurrences are preserved. The binary mixed proof uses one entropy cursor, returns the ordinary answer before any child query, and couples the returned second slot to the conditional child experiment. The call-boundary premises tie that experiment to the allocated cell. |
+| `FilterRosterRuntime.packed_zCDPPair` | Two allocations in one invocation return two distinct cells in position order. The same physical slots are used by the conditional roster plans. The existing roster frames support interleaving while aliases of one position address the same cell. |
+
+No additional runtime interpreter, ABI tag, or trust flag is introduced.
+These proof additions do not expand coverage to arbitrary concurrent ABI
+calls, races through aliases, unbounded-cap claims, or foreign callbacks.
+
+Validation on macOS: the CI Lean targets (including `lake build OpenDP`)
+and proof/axiom checks, `lake build nativeLinkInfo`, native link and ABI/
+Python integration, base R integration/parity, and Rust no-default-feature
+check and all-feature tests. The new proof checks instantiate the nested
+bound with integer Laplace and check the map's extra product fields, rather
+than treating the approximate-DP projection as the full guarantee.
+
 ## What remains externally trusted
 
 * **Foundations and compilation:** Lean kernel and its logical foundations,
