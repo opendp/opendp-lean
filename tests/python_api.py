@@ -4934,10 +4934,13 @@ def check_instrumental_variables():
     import pandas as pd
     data = pd.DataFrame([[field[0] for field in row] for row in rows], columns=bounds)
     model = dp.LinearModel(formulas, bounds=bounds, max_rows=16, retain_moments=True, response_gram=True)
-    model.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e12))
+    from unittest.mock import patch
+    from opendp.fitting import _formula_designs
+    with patch("opendp.fitting._formula_designs", wraps=_formula_designs) as parse:
+        model.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e12))
+        assert parse.call_count == len(formulas)
     assert set(model.predict(data)) == set(formulas)
     assert set(model.refit()) == set(formulas)
-    from unittest.mock import patch
     with patch.object(dp.LinearModel, "plan", side_effect=AssertionError("unchanged refit replanned")):
         assert model.refit() == model.state_
     with TestCase().assertRaisesRegex(ValueError, "single formula"):

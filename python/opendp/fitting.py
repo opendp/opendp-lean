@@ -1457,6 +1457,7 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         budget = privacy_budget(output_measure, d_out)
         distance = input_distance(input_domain, input_metric, d_in)
         plan = replace(self.plan(input_domain, input_metric), _parameters=deepcopy(self.get_params(deep=False)))
+        self._record_labels = dict(plan._linear_release[1])
         retain = bool(self.retain_moments)
         measurement = calibrate(lambda scale: plan.make_measurement(scale=scale, retain_moments=retain),
                                 distance, budget)
@@ -1632,9 +1633,11 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         if domain.factor is not None:
             yield from _factor_records(domain, X)
             return
-        formula = next(iter(self.formula.values())) if isinstance(self.formula, Mapping) else self.formula
-        parsed = _formula_designs(formula)[0] if isinstance(formula, str) else None
-        labels = self._design(domain, grouped=self.person is not None, parsed=parsed)[3]
+        labels = getattr(self, "_record_labels", None)
+        if labels is None:
+            formula = next(iter(self.formula.values())) if isinstance(self.formula, Mapping) else self.formula
+            parsed = _formula_designs(formula)[0] if isinstance(formula, str) else None
+            labels = self._design(domain, grouped=self.person is not None, parsed=parsed)[3]
         widths = tuple(field[0] for field in domain.fields)
         if hasattr(X, "itertuples"):
             if any(width != 1 for width in widths):
