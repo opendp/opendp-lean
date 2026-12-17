@@ -1,8 +1,7 @@
 module
 
 public import OpenDP.Measurements.MomentFit
-public import OpenDP.Transformations.CompactGram
-public import Std.Data.HashMap
+public import OpenDP.Transformations.RowMomentPlan
 
 @[expose] public section
 
@@ -10,17 +9,11 @@ namespace OpenDP
 
 set_option warningAsError true
 
-abbrev LinearFieldRef := Nat × Nat
+abbrev LinearFieldRef := RowFieldRef
 abbrev LinearTerm := List LinearFieldRef
 
 def normalizeLinearTerm (term : LinearTerm) : LinearTerm :=
   term.mergeSort fun (a,i) (b,j) => a < b || (a == b && i ≤ j)
-
-def LinearFieldRef.index? (ref : LinearFieldRef) (d : MomentFieldDomain) :
-    Option (MomentFieldIndex d) :=
-  if h : ref.1 < d.fields.size then
-    if hw : ref.2 < (d.fields[ref.1]'h).width then some ⟨⟨ref.1,h⟩,⟨ref.2,hw⟩⟩ else none
-  else none
 
 def linearCoordinate? (d : MomentFieldDomain) (term : LinearTerm) :
     Option (MomentCoordinate (MomentFieldIndex d)) := do
@@ -169,21 +162,16 @@ def MomentFitLayout.decode? (l : MomentFitLayout) (data : FloatArray) : Option M
   (← l.summaryLayout.decode? data).vectorStatistics? l.fitResponse
 
 /-- Only the physical compact Gram uses an off-diagonal scale. -/
-def MomentFitLayout.blocks (l : MomentFitLayout) (off : Float) : List (Nat × List Nat × Float) :=
+def MomentFitLayout.blocks (l : MomentFitLayout) : List RowFieldBlock :=
   let y := l.response.getD 0
   l.summaryLayout.blocks.flatMap fun
-    | .mass => if l.domain.vector.size.isSome then [] else [(0,[],0)]
-    | .featureSums => [(0,[l.feature],0)]
-    | .featureSquares => [(4,[l.feature],0)]
-    | .featureGram => [(1,[l.feature],off)]
-    | .responseSums => [(0,[y],0)]
-    | .featureResponse => [(0,[l.feature,y],0)]
-    | .responseGram => [(1,[y],off)]
-
-def fitGramOffScale : Float := Float.ofBits 0x3ff6a09e667f3bcc
-
-def fitMonomialKey {d : MomentFieldDomain} (xs : Multiset (MomentFieldIndex d)) : List Nat :=
-  (xs.map (fun i => Nat.pair i.1.val i.2.val)).sort
+    | .mass => if l.domain.vector.size.isSome then [] else [⟨1,[],.product⟩]
+    | .featureSums => [⟨1,[l.feature],.product⟩]
+    | .featureSquares => [⟨1,[l.feature],.diagonal⟩]
+    | .featureGram => [⟨1,[l.feature],.compact rowGramOffScale⟩]
+    | .responseSums => [⟨1,[y],.product⟩]
+    | .featureResponse => [⟨1,[l.feature,y],.product⟩]
+    | .responseGram => [⟨1,[y],.compact rowGramOffScale⟩]
 
 /-- Locate candidates by their factors, then use the same exact alias
     checker as ordinary views. Each fitting statistic must be recoverable
@@ -191,18 +179,10 @@ def fitMonomialKey {d : MomentFieldDomain} (xs : Multiset (MomentFieldIndex d)) 
 def checkFitMomentAliases? {d : MomentFieldDomain}
     (physical : Array (MomentCoordinate (MomentFieldIndex d)))
     (logical : List (MomentCoordinate (MomentFieldIndex d))) : Option (List (List (Nat × Rat))) := do
-  let mut byFactors : Std.HashMap (List Nat) (Nat × Rat) := {}
-  for i in [:physical.size] do
-    let term ← physical[i]?
-    if let [(q,xs)] := term.aliasTerms 1 then
-      let key := fitMonomialKey xs
-      -- Equal magnitudes retain the earlier physical coordinate.
-      if q != 0 && (byFactors[key]?.all fun (_,previous) => |q| > |previous|) then
-        byFactors := byFactors.insert key (i,q)
+  let index := rowMonomialIndex physical
   logical.mapM fun term => do
-    let [(q,xs)] := term.aliasTerms 1 | none
-    let (i,s) ← byFactors[fitMonomialKey xs]?
-    let view ← certifyMomentAlias? physical term i (q/s)
+    let (i,q) ← index.propose? term
+    let view ← certifyMomentAlias? physical term i q
     return [(view.index.val,view.ratio)]
 
 end OpenDP

@@ -680,6 +680,14 @@ resulting transformation. `moments_from_release` tags the checked fit
 statistics from that workload's noisy vector, and the other views can
 read their coordinates from the same vector.
 
+The bounded-row planner uses the same native requests for standalone fitting
+and shared workloads. A polynomial view of a single monomial can reuse a
+coordinate already emitted by a structured block. For example, the reversed
+product `x2*x1` can read the compact Gram entry for `x1*x2`. Its decoder uses
+the exact rational inverse of the encoded off-diagonal scale. A list of
+polynomial coordinates can reuse those entries and request new ones together.
+Distinct explicit field-block allocations keep their calibrated scales.
+
 #### Selected summaries and residual cross-products
 
 Set `response_gram=True` in Python's `fit_moment_requests`, `compile_fit`

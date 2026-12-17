@@ -56,28 +56,26 @@ def LinearFitLayout.compactField (l : LinearFitLayout) (terms : List LinearTerm)
 def LinearFitLayout.compactFields (l : LinearFitLayout) : Option (List Nat) := do
   return l.design.weight.toList.map Prod.fst ++ [← l.compactField l.design.terms]
 
-def LinearFitLayout.structuredBlocks (l : LinearFitLayout) (off : Float) :
-    Option (List (Nat × List Nat × Float)) := do
+def LinearFitLayout.structuredBlocks (l : LinearFitLayout) : Option (List RowFieldBlock) := do
   let gram ← l.compactFields
   let x ← gram.getLast?
   let ys ← l.design.responses.mapM fun (i,_) => do
     let field ← l.fields.fields[i]?
     if field.width == 1 then some i else none
   let weights := l.design.weight.toList.map Prod.fst
-  let count := if l.publicMass.isSome then [] else [(0,weights,0)]
+  let product (fields : List Nat) : RowFieldBlock := ⟨1,fields,.product⟩
+  let count := if l.publicMass.isSome then [] else [product weights]
   let sums := if l.design.intercept then
-    count ++ [(0,gram,0)] ++ ys.map (fun y => (0,weights ++ [y],0)) else []
-  return sums ++ [(1,gram,off)] ++ ys.map (fun y => (0,weights ++ [x,y],0))
+    count ++ [product gram] ++ ys.map (fun y => product (weights ++ [y])) else []
+  return sums ++ [⟨1,gram,.compact rowGramOffScale⟩] ++ ys.map (fun y => product (weights ++ [x,y]))
 
-def LinearFitLayout.featureBlocks (l : LinearFitLayout) (off : Float) :
-    List (Nat × List Nat × Float) :=
-  (l.structuredBlocks off).getD (l.compactFields.toList.map (fun fields => (1,fields,off)))
+def LinearFitLayout.featureBlocks (l : LinearFitLayout) : List RowFieldBlock :=
+  l.structuredBlocks.getD (l.compactFields.toList.map (fun fields => ⟨1,fields,.compact rowGramOffScale⟩))
 
-def LinearFitLayout.responseBlocks (l : LinearFitLayout) (off : Float) :
-    List (Nat × List Nat × Float) :=
+def LinearFitLayout.responseBlocks (l : LinearFitLayout) : List RowFieldBlock :=
   if l.design.responseGram then
     (l.compactField (l.design.responses.map (fun y => [y]))).toList.map fun y =>
-      (1,l.design.weight.toList.map Prod.fst ++ [y],off)
+      ⟨1,l.design.weight.toList.map Prod.fst ++ [y],.compact rowGramOffScale⟩
   else []
 
 structure LinearFitState where
@@ -136,6 +134,23 @@ def FitLayout.domain : FitLayout → MomentDatasetDomain MomentFieldDomain
 def FitLayout.summaryLayout : FitLayout → FitSummaryLayout
   | .vector l => l.summaryLayout
   | .linear l => l.summaryLayout
+
+def fitPolynomialRequest (terms : List LinearTerm) : RowMomentRequest :=
+  .polynomials (terms.map fun t => [⟨1,t⟩])
+
+def FitLayout.requests : FitLayout → List RowMomentRequest
+  | .vector l => l.blocks.map fun b => .fields [b]
+  | .linear l =>
+    let base := { l with design := { l.design with responseGram := false } }
+    let features := l.featureBlocks
+    let featureRequests := if features.isEmpty then [] else [.fields features]
+    let fallback := if l.structuredBlocks.isSome then [] else [fitPolynomialRequest base.summaryLayout.monomials]
+    let responses := l.responseBlocks
+    let responseRequests := if !l.design.responseGram then [] else
+      if !responses.isEmpty then [.fields responses] else
+        let summary := { l.summaryLayout with blocks := [.responseGram] }
+        summary.monomials.map fun t => fitPolynomialRequest [t]
+    featureRequests ++ fallback ++ responseRequests
 
 structure FitConsumers where
   vector : Option (MomentFitLayout × List MomentFitModel)

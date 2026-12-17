@@ -423,10 +423,11 @@ local({
     bad_rows$w <- 0
     stopifnot(fails(invoke(dp_lm_measurement(plan, 0), bad_rows)))
 
-    covered <- dp_lm_plan(formula, domain, weight="w", response_gram=TRUE,
-                          extra=list(c("y2", "y1", "w"), c("w", "y1", "y2")))
+    cross <- c("y2", "y1", "w")
+    covered <- dp_lm_plan(formula, domain, weight="w", response_gram=TRUE, extra=list(cross))
     stopifnot(identical(invoke(covered$transformation, rows), invoke(enriched$transformation, rows)))
-    combined <- dp_lm_plan(formula, domain, weight="w", response_gram=TRUE, extra=list(sum_u="u"))
+    combined <- dp_lm_plan(formula, domain, weight="w", response_gram=TRUE,
+                           extra=list(cross=cross, sum_u="u"))
     tx <- combined$transformation
     sigma <- 1/128
     budget <- privacy_budget(zCDP=c(2^32, 0))
@@ -446,7 +447,11 @@ local({
     stopifnot(identical(moments$noise, invoke(fitted, rows)$moments$noise),
               moments$noise$size == 21, length(moments$noise$rows) == length(moments$statistics),
               identical(last_entry$numerator, 1), identical(last_entry$denominator, 1))
-    stopifnot(length(dp_moment_view(tx, draw, domain, list(sum_u="u"))) == 1L,
+    extras <- dp_moment_view(tx, draw, domain, list(cross=cross, sum_u="u"))
+    cross_entry <- tail(moments$noise$rows, 2)[[1]][[1]]
+    stopifnot(length(extras) == 2L, extras[["cross"]] == moments$summary$response_gram[1, 2],
+              extras[["cross"]] == draw[cross_entry$index + 1],
+              identical(cross_entry$numerator, 1), identical(cross_entry$denominator, 1),
               identical(coef(dp_lm_refit(combined, moments)), coef(dp_lm_refit(plan, moments))),
               fails(dp_lm_plan(formula, domain, weight="u", transformation=tx)),
               fails(dp_lm_plan(cbind(u,y2) ~ x1*x2, domain, weight="w", transformation=tx)))

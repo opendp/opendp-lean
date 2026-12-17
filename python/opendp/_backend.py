@@ -1963,177 +1963,6 @@ def _compile_sparse_row_moment_views(input_domain, input_metric=None, *, physica
                        for name, requests in uses.items()}
 
 
-def _fuse_moment_products(unique):
-    """Fuse ordinary full products and share single-field Gram blocks.
-
-    Return the compiled requests, their native layout requests, and each
-    original request's logical segments (layout index, ideal decoder scale).
-    The common field request retains the joint angular certificate.
-    """
-    products = {}
-    logical = {}
-    grams = {}
-    opaque = []
-    for key in sorted(unique):
-        args = unique[key]
-        if key[0] == 0:
-            scales = _decode(args[1])
-            _, lengths, indices, kinds, *_ = key[1:]
-            if lengths == (1,) and kinds in ((1,), (4,)):
-                [scale] = scales
-                mode = _decode(args[5])[0] if kinds == (1,) else "diagonal"
-                grams[key] = (scale, indices, mode)
-                continue
-            if scales and not any(kinds) and all(s and math.isfinite(s) for s in scales):
-                start = 0
-                logical[key] = [None] * len(scales)
-                for j, (scale, length) in enumerate(zip(scales, lengths, strict=True)):
-                    fields = indices[start:start + length]
-                    start += length
-                    products.setdefault(fields, []).append((key, j, scale))
-                continue
-        opaque.append(key)
-
-    blocks = []
-    for fields, entries in products.items():
-        scales = [s for _, _, s in entries]
-        fused = math.hypot(*scales)
-        # This is a public allocation, not a proof of the ideal quotient.
-        # The native map and the decoder both use the actual binary64 scale.
-        if len(scales) > 1 and 0 < fused < math.inf:
-            slot = len(blocks)
-            blocks.append((fused, fields))
-            for key, j, s in entries:
-                logical[key][j] = (slot, Fraction(s) / Fraction(fused))
-        else:
-            for key, j, s in entries:
-                logical[key][j] = (len(blocks), Fraction(1))
-                blocks.append((s, fields))
-
-    compact = {}
-    for key, (scale, fields, mode) in grams.items():
-        if mode != "diagonal":
-            compact.setdefault((scale, fields), key)
-    for key, block in grams.items():
-        scale, fields, mode = block
-        if mode == "diagonal" and (scale, fields) in compact:
-            continue
-        logical[key] = [(len(blocks), Fraction(1))]
-        blocks.append(block)
-    diagonal_aliases = {
-        key: (logical[compact[scale, fields]][0][0], fields[0])
-        for key, (scale, fields, mode) in grams.items()
-        if mode == "diagonal" and key not in logical
-    }
-    physical = [_field_moment_request(blocks)] if blocks else []
-    layout = [_field_moment_request([block]) for block in blocks]
-    for key in opaque:
-        logical[key] = [(len(layout), Fraction(1))]
-        layout.append(unique[key])
-        physical.append(unique[key])
-    return physical, layout, logical, len(blocks), diagonal_aliases
-
-
-def _pack_fit_workload(requests):
-    args = tuple(map(_moment_request_args, requests))
-    physical, *_ = _fuse_moment_products({_moment_args_key(a): a for a in args})
-    return _pack_moment_requests(physical)
-
-
-def _channel_coordinates(pairs, side):
-    return sorted((a*side+i, b*side+j) for a, b in pairs
-                  for i in range(side) for j in range(side)
-                  if a != b or i <= j)
-
-
-def _channel_aliases(view, side, offsets, off):
-    for a, b in view:
-        for i in range(side):
-            for j in range(side):
-                lo, hi = sorted((a*side+i, b*side+j))
-                yield offsets[lo, hi], Fraction(1) if lo == hi else 1 / Fraction(off)
-
-
-def _encode_moment_view_span(ids, ratio):
-    sign = _encode(_Code.BOOL, ratio < 0)
-    magnitude = _encode(_Code.RADIUS, abs(ratio))
-    scale = _Value(_call("value_pair", sign._h, magnitude._h))
-    span = _encode(_Code.NAT_LIST, ids)
-    return _Value(_call("value_pair", span._h, scale._h))
-
-
-def _compile_row_moment_views(space, physical, layout, allocations, nproducts,
-                              unique, uses, channel_pairs, off, diagonal_aliases):
-    """Propose request-local spans; Lean checks terms and supplies offsets.
-
-    Fused full products share one physical request to retain its joint
-    certificate. Other spans use whole requests unless a channel selection
-    requires individual coordinates. No second physical compilation.
-    """
-    fields = space.domain.fields
-    locations = []
-    offset = 0
-    for args in layout[:nproducts]:
-        width = math.prod(fields[i][0] for i in _decode(args[3]))
-        if _decode(args[4]) == [1]:
-            width = width*(width+1)//2
-        locations.append((0, offset, width))
-        offset += width
-    locations.extend((i,) for i in range(bool(nproducts), len(physical)))
-
-    logical = []
-    proposals = []
-    for keys in uses.values():
-        for key, view in keys:
-            args = unique[key]
-            spans = []
-            if key[0] == 8:
-                m, l = key[1]
-                selection = set(view)
-                shape = _encode(_Code.NAT_LIST, [m, l, *(int((a, b) in selection)
-                                for a in range(m) for b in range(m))])
-                logical.append((8, shape, *args[2:6]))
-                side = fields[key[2][0]][0]
-                coords = _channel_coordinates(channel_pairs[key], side)
-                offsets = {coord: j for j, coord in enumerate(coords)}
-                [(slot, ratio)] = allocations[key]
-                [request] = locations[slot]
-                for j, scale in _channel_aliases(view, side, offsets, off):
-                    spans.append(_encode_moment_view_span([request, j, 1], ratio*scale))
-            elif key in diagonal_aliases:
-                logical.append(args)
-                slot, field = diagonal_aliases[key]
-                request, start, _ = locations[slot]
-                p = fields[field][0]
-                for i in range(p):
-                    spans.append(_encode_moment_view_span(
-                        [request, start + i*p - i*(i-1)//2, 1], Fraction(1)))
-            else:
-                logical.append(args)
-                for slot, ratio in allocations[key]:
-                    spans.append(_encode_moment_view_span(locations[slot], ratio))
-            proposals.append(_moment_tuple((_encode(_Code.NAT, len(spans)), *spans)))
-
-    packed = _pack_moment_requests(physical)
-    original = _pack_moment_requests(logical, prune_channels=False)
-    proposed = _moment_tuple(proposals)
-    transform = _construct(Transformation, "make_row_moment_views", space, None,
-                           packed._h, original._h, proposed._h)
-    return transform, _checked_moment_alias_views(transform, uses)
-
-
-def _checked_moment_alias_views(transform, uses):
-    checked = iter(_decode(_Value(_call("moment_views", transform._h))))
-    size = transform.output_domain.size
-
-    def segments(keys):
-        for _ in keys:
-            for (start, stop), (negative, magnitude) in next(checked):
-                yield (slice(start, stop),), -magnitude if negative else magnitude
-
-    return {name: _SparseMomentView.from_segments(segments(keys), size) for name, keys in uses.items()}
-
-
 def _signed_calendar_lag_args(request):
     left, right, lag = request["lag"]
     lag = index(lag)
@@ -2243,38 +2072,26 @@ def _plan_moment_views(space, consumers):
         return _compile_checked_calendar_views(space, consumers)
     if not isinstance(domain, MomentDatasetDomain):
         raise ValueError("Moment views require a bounded moment domain")
-    unique = {}
-    uses = {}
-    channel_pairs = {}
-    off = math.nextafter(math.sqrt(2.), 0.)
+    def row_args(request):
+        if set(request) in ({"centered", "view"}, {"lag"}):
+            raise ValueError("Calendar views require a calendar domain")
+        return _moment_request_args(request)
+
+    packed = _pack_moment_requests((row_args(request) for requests in consumers.values()
+                                    for request in requests), prune_channels=False)
+    tx = _construct(Transformation, "compile_row_moment_views", space, None, packed._h)
+    occurrence_ids, spans = _decode(_Value(_call("moment_views", tx._h)))
+    size = tx.output_domain.size
+    unique_rows = [_SparseMomentView.from_segments(
+        (((slice(start, stop),), -magnitude if negative else magnitude)
+         for (start, stop), (negative, magnitude) in view), size).rows for view in spans]
+    occurrences = iter(occurrence_ids)
+    views = {}
     for name, requests in consumers.items():
-        keys = []
-        for request in requests:
-            view = None
-            if set(request) in ({"centered", "view"}, {"lag"}):
-                raise ValueError("Calendar views require a calendar domain")
-            args = _moment_request_args(request)
-            key = _moment_args_key(args)
-            if args[0] == 8:
-                m, l, *mask = key[1]
-                view = tuple(divmod(k, m) for k, enabled in enumerate(mask) if enabled)
-                # Selection changes the output, not the shared PSD geometry.
-                key = (8, (m, l), *key[2:])
-                channel_pairs.setdefault(key, set()).update(tuple(sorted(pair)) for pair in view)
-                unique.setdefault(key, args)
-            else:
-                unique.setdefault(key, args)
-            keys.append((key, view))
-        uses[name] = keys
-    for key, pairs in channel_pairs.items():
-        m, l = key[1]
-        args = unique[key]
-        shape = _encode(_Code.NAT_LIST, [m, l, *(int((a, b) in pairs)
-                            for a in range(m) for b in range(m))])
-        unique[key] = (9, shape, *args[2:], _encode(_Code.F64_ARRAY, [off]))
-    physical, layout, logical, nproducts, diagonal_aliases = _fuse_moment_products(unique)
-    return _compile_row_moment_views(space, physical, layout, logical, nproducts,
-                                     unique, uses, channel_pairs, off, diagonal_aliases)
+        used = tuple(unique_rows[next(occurrences)] for _ in requests)
+        rows = used[0] if len(used) == 1 else tuple(row for group in used for row in group)
+        views[name] = _SparseMomentView(rows, size)
+    return tx, views
 
 
 def _lower_grouped_moment_requests(domain, requests):

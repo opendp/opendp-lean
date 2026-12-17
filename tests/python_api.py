@@ -2187,14 +2187,37 @@ def test_linear_models():
     weighted = LinearModel("y ~ x1+x2", columns=weighted_roles, weight="w")
     rejected(lambda: compile_fit(extra_domain, models=[weighted, vector_ridge], **vector_roles))
 
-    requests = fit_moment_requests(extra_domain, models=mixed_models, **vector_roles)
-    extra_request = [{"blocks": [(1., [2])]}]
-    tx, views = dp.t.compile_moment_views(extra_domain, metric, consumers={"fit": requests, "extra": extra_request})
+    gram_entries = [[(1., [(0, 1), (0, 0)])], [(1., [(0, 0), (0, 0)])]]
+    unscale = 1 / Fraction(math.nextafter(math.sqrt(2.), 0.))
+    for fixed in (True, False):
+        domain_with_extra = dp.moments_domain(extra_domain.fields, max_rows=6, fixed=fixed)
+        uses = {
+            "fit": fit_moment_requests(domain_with_extra, models=[ordinary]),
+            "pca": fit_moment_requests(domain_with_extra, models=[pca]),
+            "entries": [{"coordinates": gram_entries}],
+        }
+        covered, covered_views = dp.t.compile_moment_views(domain_with_extra, metric, consumers=uses)
+        baseline_tx = compile_fit(domain_with_extra, models=[ordinary]).transformation
+        assert covered.output_domain.size == baseline_tx.output_domain.size == (8 if fixed else 9)
+        assert [covered.map(d) for d in range(3)] == [baseline_tx.map(d) for d in range(3)]
+        assert covered_views["entries"].adjoint([1, 0]) == covered_views["pca"].adjoint(
+            [0] * (len(covered_views["pca"]) - 2) + [unscale, 0])
+
+    extra_request = [{"coordinates": [*gram_entries, [(1., [(2, 0)])]]}]
+    reordered_uses = {**dict(reversed(tuple(uses.items()))), "extra": extra_request, "twice": uses["pca"] * 2}
+    uses["extra"] = extra_request
+    tx, views = dp.t.compile_moment_views(domain_with_extra, metric, consumers=uses)
+    reordered_tx, repeated_views = dp.t.compile_moment_views(domain_with_extra, metric, consumers=reordered_uses)
+    assert reordered_tx.output_domain.size == tx.output_domain.size == 10
+    assert [reordered_tx.map(d) for d in range(3)] == [tx.map(d) for d in range(3)]
+    extra_domain = domain_with_extra
     bound = bind_fit(tx, models=mixed_models, **vector_roles)
-    assert bound.transformation is tx and tx.output_domain.size == 9
+    assert bound.transformation is tx
     extra_rows = [[*row, [i/8]] for i, row in enumerate(unweighted_rows)]
     exact = tx(extra_rows)
-    assert views["extra"](exact) == [15/8]
+    assert exact == reordered_tx(extra_rows)
+    assert views["extra"](exact) == [*views["entries"](exact), 15/8]
+    assert repeated_views["twice"](exact) == views["pca"](exact)*2
     extra_alone = compile_fit(extra_domain, models=[ordinary])
     assert bound.moments_from_release(exact).summary == extra_alone.moments_from_release(
         extra_alone.transformation(extra_rows)).summary
@@ -2202,7 +2225,18 @@ def test_linear_models():
     draw = gaussian(extra_rows)
     source = bound.moments_from_release(draw, scale=.125)
     noise = source.noise
-    assert noise.view.size == 9 and noise.scale == .125
+    assert noise.view.size == 10 and noise.scale == .125
+    a, b = views["entries"], views["extra"]
+    u, v = [1, 0], [1, 0, 0]
+    assert a.exact(draw) == b.exact(draw)[:2]
+    assert a.adjoint(u) == b.adjoint(v)
+    assert a.ideal_covariance(u, a, u, scale=.125) + b.ideal_covariance(v, b, v, scale=.125) == (
+        2*a.ideal_covariance(u, b, v, scale=.125))
+    ((j, ratio),), _ = a.rows
+    assert ratio == unscale
+    basis = [0.] * tx.output_domain.size
+    basis[j] = 1.
+    assert a.exact(basis) == [ratio, 0]
     assert noise.view(draw) == list(source.statistics)
     assert bound.moments_from_release(draw).noise.scale is None
     assert bound.fit_from_moments(source) == compile_fit(extra_domain, models=mixed_models,
@@ -2252,14 +2286,16 @@ def test_linear_models():
     assert [shared.map(d) for d in range(3)] == [plan.transformation.map(d) for d in range(3)]
     assert tuple(float(shared.map(d)) for d in range(3)) == (5.198661249786566e-13,)*2 + (79.14543574963804,)
     expanded = fit_moment_requests(domain, models=[ols], response_gram=True)
+    weighted_cross = {"coordinates": [[(1., [(3, 0), (2, 0), (4, 0)])]]}
     repeat, _ = dp.t.compile_moment_views(domain, metric, consumers={
-        "base": requests, "expanded": expanded, "repeat": expanded, "covered": [expanded[-1]],
+        "base": requests, "expanded": expanded, "repeat": expanded, "covered": [weighted_cross],
     })
     assert repeat.output_domain.size == enriched.transformation.output_domain.size == 20
     assert [repeat.map(d) for d in range(3)] == [enriched.transformation.map(d) for d in range(3)]
     assert float(repeat.map(2)) > float(shared.map(2))
     combined, views = dp.t.compile_moment_views(domain, metric, consumers={
-        "ols": expanded, "ridge": other, "repeat": expanded, "sum_u": [{"blocks": [(1., [5])]}],
+        "ols": expanded, "ridge": other, "repeat": expanded,
+        "extra": [{"coordinates": [*weighted_cross["coordinates"], [(1., [(5, 0)])]]}],
     })
     assert combined.output_domain.size == 21
     # A small noise scale on the public fixture keeps the positive mass far
@@ -2277,8 +2313,10 @@ def test_linear_models():
     _, retained = fit(rows)
     assert retained.noise == release_only(rows).noise
     draw = base(rows)
-    assert len(views["sum_u"](draw)) == 1 and views["ols"].exact(draw) == views["repeat"].exact(draw)
+    assert views["ols"].exact(draw) == views["repeat"].exact(draw)
     tagged = bound.moments_from_release(draw)
+    assert views["extra"].rows[0] == tagged.noise.view.rows[-2]
+    assert views["extra"](draw)[0] == tagged.summary.response_gram[0][1]
     assert tagged.noise.scale is None
     rejected(lambda: tagged.noise.ideal_covariance([], []))
     assert bound.moments_from_release(draw, scale=sigma).noise == retained.noise
@@ -2833,6 +2871,17 @@ assert fv["a"].adjoint([0, 1]) == [0, -1 / Fraction(encoded[1])]
 assert fv["a"].adjoint([0, 1]) == fv["b"].adjoint([0, 1])
 assert fused.output_domain.size == 2
 assert fused.map(1) < Fraction(521, 100)
+for scale, radius, width in ((float.fromhex("0x1.fffffffffffffp1023"), 2.**-600, 2),
+                             (float.fromhex("0x0.0000000000001p-1022"), 1., 1)):
+    extreme = dp.moments_domain([(1, radius)], max_rows=1, fixed=False)
+    tx, extreme_views = dp.t.compile_moment_views(extreme, dp.symmetric_distance(), consumers={
+        "positive": [{"blocks": [(scale, [0])]}], "negative": [{"blocks": [(-scale, [0])]}],
+    })
+    z = tx([[[radius]]])
+    assert tx.output_domain.size == width
+    assert extreme_views["positive"](z) == [scale*radius]
+    assert extreme_views["negative"](z) == [-scale*radius]
+
 # The omitted between-unit mode completes the energy certificate without
 # appearing in the release or being charged as a separate transformation.
 selected = dp.t.make_moments(domain, dp.symmetric_distance(),
@@ -2949,29 +2998,23 @@ assert mixed(channel_data) == [1.] + out
 assert mixed_views["cross_and_count"](mixed(channel_data)) == views["reverse"](out) + [1.]
 assert mixed_views["cross_and_count"].adjoint([1, 0, 0, 0, 2]) == [
     2] + views["reverse"].adjoint([1, 0, 0, 0])
-# A host layout proposal is not a certificate. Reject a transposed axis
-# or a zero decoder scale before evaluating any private rows.
-original_aliases = _backend._channel_aliases
-for transpose in (True, False):
-    def tampered_aliases(*args):
-        aliases = list(original_aliases(*args))
-        if transpose:
-            aliases[1], aliases[2] = aliases[2], aliases[1]
-        else:
-            aliases[0] = (aliases[0][0], 0.)
-        return iter(aliases)
-    with patch.object(_backend, "_channel_aliases", tampered_aliases):
-        try:
-            _compile_moment_views(channel_domain, dp.symmetric_distance(), consumers=cross_views)
-        except dp.OpenDPException as exc:
-            assert exc.variant == "FFI"
-        else:
-            raise AssertionError("invalid host moment view accepted")
+# The explicit sparse proposal boundary still checks channel orientation
+# and coefficients against both actual workloads before accessing rows.
+from opendp._backend import _compile_sparse_row_moment_views
+for bad in ([(0, 1), (1, 1), (2, 1), (3, 1)],
+            [(0, 2), (2, 1), (1, 1), (3, 1)]):
+    try:
+        _compile_sparse_row_moment_views(
+            channel_domain, dp.symmetric_distance(), physical=cross_views["forward"],
+            consumers={"reverse": [(cross_views["reverse"][0], [[entry] for entry in bad])]})
+    except dp.OpenDPException as exc:
+        assert exc.variant == "FFI"
+    else:
+        raise AssertionError("invalid channel moment view accepted")
 
 # A proposed sparse quotient is checked against the original polynomial
 # workload. Two coupled coordinates reconstruct three distinct consumers
 # and the identically zero polynomial, with a non-dyadic decoder coefficient.
-from opendp._backend import _compile_sparse_row_moment_views
 sparse_domain = dp.moments_domain([(1, 1.), (1, 1.)], max_rows=2, fixed=False)
 xx, yy = [(0, 0)]*2, [(1, 0)]*2
 physical = [{"coordinates": [[(3., xx), (3., yy)], [(1., xx), (-1., yy)]]}]

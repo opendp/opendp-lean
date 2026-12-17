@@ -13,7 +13,7 @@ from operator import index
 from ._backend import (
     Measurement, MomentDatasetDomain, MomentView, OpenDPException, Transformation, _Code,
     _Value, _bits, _call, _decode, _encode, _moment_list, _space,
-    _pack_fit_workload, moments_domain, symmetric_distance,
+    moments_domain, symmetric_distance,
 )
 from ._privacy import calibrate, input_distance, privacy_budget, record_budget_certificate
 
@@ -391,10 +391,10 @@ def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=
     Set response_gram=True to include the response Gram in the workload.
     """
     space = _fit_space(input_domain, input_metric)
-    specs, schema, consumers, linear_release, requests = _fit_info(
-        space, models, feature, response, response_gram)
-    packed = _pack_fit_workload(requests)
-    tx = Transformation(_call("make_fit_layout", space._h, packed._h, schema._h))
+    specs, schema, consumers, linear_release, _ = _fit_info(
+        space, models, feature, response, response_gram, include_requests=False)
+    extra = _linear_terms_value(())
+    tx = Transformation(_call("make_fit_layout", space._h, schema._h, extra._h))
     return _fit_plan(tx, tx, specs, consumers, linear_release)
 
 

@@ -5,6 +5,7 @@ public import OpenDP.Transformations
 public import OpenDP.Transformations.MomentDecoder
 public import OpenDP.Transformations.MomentLagCalendarViews
 public import OpenDP.Transformations.MomentLagJoint
+public import OpenDP.Transformations.RowMomentPlan
 public import OpenDP.Measurements
 public import OpenDP.Measurements.MomentFitPlan
 public import OpenDP.Measurements.LinearFit
@@ -61,201 +62,117 @@ def momentArgs? (n : Nat) (v : Value) : Option (List Value) := do
   let mut rest := v
   let mut args := []
   for _ in [:n] do
-    args := args ++ [← rest.first]
+    args := (← rest.first) :: args
     rest ← rest.second
-  if rest.as .nat == some 0 then some args else none
+  if rest.as .nat == some 0 then some args.reverse else none
 
-def compileFieldMoments? (domain : MomentFieldDomain)
-    (scales lengths indices kinds offScales traceScales traceOffsets : Value) :
-    Option (List (CertifiedMomentBlock domain)) := do
-  let sc ← scales.as .f64Array
-  let ls ← lengths.as .natList
-  let ids ← indices.as .natList
+def rowRequestGroups? {α : Type} (counts : List Nat) (values : List α) : Option (List (List α)) := do
+  if counts.sum != values.length then none else
+  let mut rest := values
+  let mut groups := #[]
+  for count in counts do
+    groups := groups.push (rest.take count)
+    rest := rest.drop count
+  return groups.toList
+
+def rowFieldBlocks? (scales lengths indices kinds offScales traceScales offsets : Value) :
+    Option (List RowFieldBlock) := do
+  let sc := (← scales.as .f64Array).data.toList
+  let fs ← rowRequestGroups? (← lengths.as .natList) (← indices.as .natList)
   let ks ← kinds.as .natList
   let os ← offScales.as .f64Array
   let ts ← traceScales.as .f64Array
-  let cs ← traceOffsets.as .f64Array
-  if sc.size != ls.length || ids.length != ls.sum || ks.length != ls.length ||
-      os.size != ls.length || ts.size != ls.length || cs.size != ls.length then none else
-  let mut rest := ids
-  let mut blocks : Array (AngularMomentBlock domain) := #[]
-  let specs := ((sc.data.toList.zip ls).zip ks).zip os.data.toList
-  for ((((scale,len),kind),off),(trace,offset)) in specs.zip (ts.data.toList.zip cs.data.toList) do
-    if !(decodeFloat scale).isSome then none else
-    let fields ← (rest.take len).mapM fun i =>
-      if h : i < domain.fields.size then some ⟨i,h⟩ else none
-    rest := rest.drop len
-    let block ← if kind == 0 then
-        some (MomentProductBlock.angular ⟨scale,fields⟩)
-      else if kind == 3 then
-        match fields with
-        | i :: product =>
-          makeAngularTraceBlock? (MomentProductBlock.encoding ⟨scale,product⟩)
-            i trace offset
-        | [] => none
-      else if kind == 1 || kind == 2 then
-        match fields.reverse with
-        | i :: preFields => do
-          let e ← makeCompactGramEncoding? domain i scale off preFields.reverse
-          if kind == 2 then makeAngularTraceBlock? e i trace offset preFields.reverse
-          else some e.angular
-        | [] => none
-      else if kind == 4 then
-        match fields with
-        | [i] => some (momentDiagonalGramEncoding domain i scale).angular
-        | _ => none
-      else none
-    blocks := blocks.push block
-  return certifyJointAngularMomentProducts domain blocks.toList
-
-def compilePolynomialMoments? (domain : MomentFieldDomain)
-    (counts scales lengths indices : Value) :
-    Option (List (CertifiedMomentBlock domain)) := do
-  let cs ← counts.as .natList
-  let sc ← scales.as .f64Array
-  let ls ← lengths.as .natList
-  let ids ← indices.as .natList
-  if cs.sum != sc.size || sc.size != ls.length || ids.length != 2*ls.sum then none else
-  let mut rest := ids
-  let mut terms : Array (MomentTerm (MomentFieldIndex domain)) := #[]
-  for (scale,len) in sc.data.toList.zip ls do
-    if !(decodeFloat scale).isSome then none else
-    let mut factors : Array (MomentFieldIndex domain) := #[]
-    for _ in [:len] do
-      match rest with
-      | a :: b :: tail =>
-        if ha : a < domain.fields.size then
-          if hb : b < (domain.fields[a]'ha).width then
-            factors := factors.push ⟨⟨a,ha⟩,⟨b,hb⟩⟩
-            rest := tail
-          else none
-        else none
+  let cs ← offsets.as .f64Array
+  if [fs.length,ks.length,os.size,ts.size,cs.size].any (· != sc.length) then none else
+  let specs := (sc.zip fs).zip (ks.zip (os.data.toList.zip (ts.data.toList.zip cs.data.toList)))
+  specs.mapM fun ((scale,fields),(tag,off,trace,offset)) => do
+    let kind ← match tag with
+      | 0 => some RowFieldBlockKind.product
+      | 1 => some (.compact off)
+      | 2 => some (.compactTrace off trace offset)
+      | 3 => some (.productTrace trace offset)
+      | 4 => some .diagonal
       | _ => none
-    terms := terms.push ⟨scale,factors.toList⟩
-  let mut remaining := terms.toList
-  let mut polys : Array (MomentCoordinate (MomentFieldIndex domain)) := #[]
-  for count in cs do
-    polys := polys.push (MomentCoordinate.sum (remaining.take count))
-    remaining := remaining.drop count
-  polys.toList.mapM (certifyPolynomialCoordinate? domain)
+    return ⟨scale,fields,kind⟩
 
-def compileAlignedMoments? (domain : MomentFieldDomain)
-    (counts widths scales lengths indices : Value) :
-    Option (List (CertifiedMomentBlock domain)) := do
-  let cs ← counts.as .natList
-  let ws ← widths.as .natList
-  let sc ← scales.as .f64Array
+def rowFieldRefs? (ids : List Nat) : Option (List RowFieldRef) :=
+  collect ids []
+where
+  collect : List Nat → List RowFieldRef → Option (List RowFieldRef)
+    | [] , refs => some refs.reverse
+    | i :: j :: rest, refs => collect rest ((i,j) :: refs)
+    | [_], _ => none
+
+def rowPolynomialRequest? (counts scales lengths indices : Value) : Option RowMomentRequest := do
   let ls ← lengths.as .natList
-  let ids ← indices.as .natList
-  if cs.length != ws.length || cs.sum != sc.size || sc.size != ls.length ||
-      ids.length != ls.sum then none else
-  let mut rest := ids
-  let mut products : Array (MomentProductBlock domain) := #[]
-  for (scale,len) in sc.data.toList.zip ls do
-    if !(decodeFloat scale).isSome then none else
-    let fields ← (rest.take len).mapM fun i =>
-      if h : i < domain.fields.size then some ⟨i,h⟩ else none
-    rest := rest.drop len
-    products := products.push ⟨scale,fields⟩
-  let mut remaining := products.toList
-  let mut blocks : Array (CertifiedMomentBlock domain) := #[]
-  for (count,width) in cs.zip ws do
-    let block ← certifyAlignedProductSum? domain width (remaining.take count)
-    remaining := remaining.drop count
-    blocks := blocks.push block
-  return blocks.toList
+  let sc ← scales.as .f64Array
+  if sc.size != ls.length then none else
+  let factors ← rowFieldRefs? (← indices.as .natList)
+  let refs ← rowRequestGroups? ls factors
+  let terms := (sc.data.toList.zip refs).map fun (scale,rs) => (⟨scale,rs⟩ : MomentTerm RowFieldRef)
+  return .polynomials (← rowRequestGroups? (← counts.as .natList) terms)
 
-def compileScatterMoments? (domain : MomentFieldDomain)
-    (shape indices scales numerators denominators : Value) (channels : Bool := false)
-    (compact : Bool := false) (off : Float := 1) (cut : List Nat := [])
-    (logical : Bool := false) :
-    Option (List (CertifiedMomentBlock domain)) := do
-  let dims ← shape.as .natList
-  let m :: l :: selected := dims | none
+def rowAlignedRequest? (counts widths scales lengths indices : Value) : Option RowMomentRequest := do
+  let fs ← rowRequestGroups? (← lengths.as .natList) (← indices.as .natList)
+  let sc ← scales.as .f64Array
+  let ws ← widths.as .natList
+  let cs ← counts.as .natList
+  if cs.length != ws.length || fs.length != sc.size then none else
+  let products ← rowRequestGroups? cs (sc.data.toList.zip fs)
+  return .aligned ((ws.zip products).map fun (w,ps) => ⟨w,ps⟩)
+
+def rowScatter? (shape fields scales numerators denominators : Value) (channels : Bool) :
+    Option RowScatter := do
+  let m :: l :: selected ← shape.as .natList | none
   let count := if channels then m*m else m
   if !selected.isEmpty && (selected.length != count || selected.any (· > 1)) then none else
-  let ids ← indices.as .natList
-  let sc ← scales.as .f64Array
   let ns ← numerators.as .intList
   let ds ← denominators.as .natList
   if ns.length != ds.length || ds.any (· == 0) then none else
-  let fs ← ids.mapM fun i =>
-    if h : i < domain.fields.size then some (⟨i,h⟩ : Fin domain.fields.size) else none
-  let fields := fs.toArray
-  let n := fields.size
-  let first ← fields[0]?
-  let p := (domain.fields[first.val]'first.isLt).width
-  let q := (ns.zipWith (fun a b => (a : Rat)/(b : Rat)) ds).toArray
-  let field (i : Fin n) := fields[i.val]'i.isLt
-  if channels then do
-    if m == 0 || l == 0 || sc.size != m*m*n*n || ns.length != 1+l*(1+m*n) then none else
-    let w (i : Fin l) := (q[1+i.val*(1+m*n)]?).getD 0
-    let u (k : Fin m) (i : Fin l) (j : Fin n) :=
-      (q[2+i.val*(1+m*n)+k.val*n+j.val]?).getD 0
-    -- For a logical view, only its exact meaning is used. A conservative
-    -- public trace witness allows checking the original unpruned request.
-    let partition := if logical then
-      (sc.data.toList.map (fun f => |(decodeFloat f).getD 0|)).sum else q[0]?.getD 0
-    if hp : ∀ i : Fin n, (domain.fields[(field i).val]'(field i).isLt).width = p then
-      let b ← certifyChannelGram? domain field hp
-        (fun (k : Fin (m*m)) i j => momentRowCoordinate sc ((k.val*n+i.val)*n+j.val))
-        w u partition (fun k => selected.isEmpty || selected[k.val]? == some 1) compact off
-        (fun k => cut[k.val]? == some 1)
-      return [b]
-    else none
-  else do
-  let paired := ns.length == 1+m*l*(1+n)
-  let stride := if paired then 1+n else 1+2*n
-  if sc.size != m*n*n || ns.length != 1+m*l*stride then none else
-  let w (k : Fin m) (i : Fin l) := (q[1+(k.val*l+i.val)*stride]?).getD 0
-  let u (k : Fin m) (i : Fin l) (j : Fin n) :=
-    (q[2+(k.val*l+i.val)*stride+j.val]?).getD 0
-  let v (k : Fin m) (i : Fin l) (j : Fin n) :=
-    if paired then u k i j else (q[2+(k.val*l+i.val)*stride+n+j.val]?).getD 0
-  if hp : ∀ i : Fin n, (domain.fields[(field i).val]'(field i).isLt).width = p then
-    let block ← certifyScatterModes? domain field hp
-      (fun (k : Fin m) i j => momentRowCoordinate sc ((k.val*n+i.val)*n+j.val))
-      w u (q[0]?.getD 0) (fun k => selected.isEmpty || selected[k.val]? == some 1) v
-    return [block]
-  else none
+  return ⟨m,l,← fields.as .natList,(← scales.as .f64Array).data,
+    (ns.zipWith (fun a b => (a : Rat)/(b : Rat)) ds).toArray,
+    (selected.map (· == 1)).toArray⟩
 
-def compileMomentRequest? (domain : MomentFieldDomain) (request : Value)
-    (logical : Bool := false) :
-    Option (List (CertifiedMomentBlock domain)) := do
+def rowMomentRequest? (request : Value) : Option RowMomentRequest := do
   let kind ← (← request.first).as .nat
   let args ← request.second
   match kind with
   | 0 =>
     let [s,l,i,k,o,t,c] ← momentArgs? 7 args | none
-    compileFieldMoments? domain s l i k o t c
+    return .fields (← rowFieldBlocks? s l i k o t c)
   | 1 =>
     let [c,s,l,i] ← momentArgs? 4 args | none
-    compilePolynomialMoments? domain c s l i
+    rowPolynomialRequest? c s l i
   | 2 =>
     let [c,w,s,l,i] ← momentArgs? 5 args | none
-    compileAlignedMoments? domain c w s l i
+    rowAlignedRequest? c w s l i
   | 3 =>
     let [s,i,c,n,d] ← momentArgs? 5 args | none
-    compileScatterMoments? domain s i c n d
+    return .scatter (← rowScatter? s i c n d false)
   | 8 =>
     let [s,i,c,n,d] ← momentArgs? 5 args | none
-    compileScatterMoments? domain s i c n d true false 1 [] logical
+    return .channels (← rowScatter? s i c n d true) none
   | 9 =>
     let [s,i,c,n,d,o,b] ← momentArgs? 7 args | none
-    let values ← o.as .f64Array
-    let [off] := values.data.toList | none
+    let [off] := (← o.as .f64Array).data.toList | none
     let cut ← b.as .natList
-    compileScatterMoments? domain s i c n d true true off cut
+    return .channels (← rowScatter? s i c n d true) (some ⟨off,(cut.map (· == 1)).toArray⟩)
   | _ => none
 
-/-- Preserve request boundaries around the common native block compiler. -/
+def rowMomentRequests? (requests : Value) : Option (List RowMomentRequest) := do
+  let count ← (← requests.first).as .nat
+  if count == 0 then none else
+  (← momentArgs? count (← requests.second)).mapM rowMomentRequest?
+
+def compileMomentRequest? (d : MomentFieldDomain) (request : Value) :
+    Option (List (CertifiedMomentBlock d)) := do
+  (← rowMomentRequest? request).compile? d
+
+/-- The direct constructor and the proposal checker retain request order. -/
 def compileMomentRequests? (domain : MomentFieldDomain) (requests : Value)
     (logical : Bool := false) :
     Option (List (List (CertifiedMomentBlock domain))) := do
-  let count ← (← requests.first).as .nat
-  if count == 0 then none else
-  let rs ← momentArgs? count (← requests.second)
-  rs.mapM (fun r => compileMomentRequest? domain r logical)
+  (← rowMomentRequests? requests).mapM (fun r => r.compile? domain logical)
 
 def momentRequestList? (requests : Value) : Option (List Value) := do
   let count ← (← requests.first).as .nat
@@ -410,14 +327,31 @@ def checkMomentSparseViews? {d : MomentFieldDomain}
       Value.product (.mk .nat j.val) (momentViewRatioValue q))).toArray
   return .list checked.toArray
 
-def packRowMomentViews? (d : MomentDatasetDomain MomentFieldDomain)
-    (blocks : List (CertifiedMomentBlock d.vector.elementDomain)) (views : Option Value) :
+def packRowMomentBlocks? (d : MomentDatasetDomain MomentFieldDomain)
+    (blocks : List (CertifiedMomentBlock d.vector.elementDomain))
+    (terms : Array (MomentCoordinate (MomentFieldIndex d.vector.elementDomain))) (views : Option Value) :
     Option Packed := do
   let domain := d.vector.elementDomain
   let t ← makeCertifiedFieldBlocks? domain d.maxRows blocks d.vector.size.isSome
-  let terms := (blocks.flatMap CertifiedMomentBlock.terms).toArray
   return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t views
     (some ⟨domain,terms⟩)
+
+def packRowMomentViews? (d : MomentDatasetDomain MomentFieldDomain)
+    (blocks : List (CertifiedMomentBlock d.vector.elementDomain)) (views : Option Value) :
+    Option Packed :=
+  packRowMomentBlocks? d blocks (blocks.flatMap CertifiedMomentBlock.terms).toArray views
+
+def rowPlanValue {d : MomentFieldDomain} (plan : RowMomentPlan d) : Value :=
+  .product (.mk .natList plan.occurrences) (.list (plan.views.map fun spans =>
+    .list (spans.map fun span => .product (.mk .natList [span.start,span.stop])
+      (momentViewRatioValue span.ratio))))
+
+@[export odp_lean_compile_row_moment_views]
+def ffiCompileRowMomentViews (s : PackedSpace) (requests : Value) : Option Packed := do
+  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
+  if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
+  let plan ← planRowMoments? d.vector.elementDomain (← rowMomentRequests? requests)
+  packRowMomentBlocks? d plan.blocks plan.terms (some (rowPlanValue plan))
 
 /-- Row moment views and the transformation are compiled together. The
     public proposed layout is checked against the original logical requests;
@@ -563,16 +497,6 @@ def fitRequestedLayout? (d : MomentDatasetDomain MomentFieldDomain) (x : Nat)
     models.any MomentFitModel.needsGram,fitResponse,responseGram⟩
   if l.supports models then some l else none
 
-def compileFitFieldSpecs? (d : MomentFieldDomain) (blocks : List (Nat × List Nat × Float)) :
-    Option (List (CertifiedMomentBlock d)) :=
-  let zeros := FloatArray.mk (Array.replicate blocks.length 0)
-  compileFieldMoments? d (.mk .f64Array ⟨Array.replicate blocks.length 1⟩)
-    (.mk .natList (blocks.map fun (_,fields,_) => fields.length))
-    (.mk .natList (blocks.flatMap fun (_,fields,_) => fields))
-    (.mk .natList (blocks.map Prod.fst))
-    (.mk .f64Array ⟨(blocks.map fun (_,_,scale) => scale).toArray⟩)
-    (.mk .f64Array zeros) (.mk .f64Array zeros)
-
 def fitPlanRows? (p : Packed) : Option (Value × Nat × List (List (Nat × Rat))) := do
   let ⟨⟨.f64Array,.l2Rat⟩,o,_,_⟩ := p.outputSpace | none
   let width ← o.size
@@ -612,16 +536,11 @@ def fitGaussian? (p : Packed) (scale : UInt64) : Option PackedMeasurement := do
   if q < 0 then none else
   (p.thenMeasurement (← ffiMakeGaussian p.outputSpace scale)).toOption
 
-def linearRefs? : List Nat → Option LinearTerm
-  | [] => some []
-  | i :: j :: rest => (linearRefs? rest).map ((i,j) :: ·)
-  | [_] => none
-
 def linearTermValue (term : LinearTerm) : Value :=
   .mk .natList (term.flatMap fun (i,j) => [i,j])
 
 def linearTerms? (v : Value) : Option (List LinearTerm) := do
-  (← fitTuple? v).mapM fun term => do linearRefs? (← term.as .natList)
+  (← fitTuple? v).mapM fun term => do rowFieldRefs? (← term.as .natList)
 
 def linearTermsValue (terms : List LinearTerm) : Value :=
   .list (terms.map linearTermValue).toArray
@@ -641,7 +560,7 @@ def linearDesign? (v : Value) : Option LinearFitDesign := do
     | [i,j,1] => some (some (i,j),true)
     | _ => none
   let rest ← v.second
-  let responses ← linearRefs? (← (← rest.first).as .natList)
+  let responses ← rowFieldRefs? (← (← rest.first).as .natList)
   let terms ← linearTerms? (← rest.second)
   return (⟨responses,terms,intercept == 1,weight,responseGram⟩ : LinearFitDesign).normalize
 
@@ -694,56 +613,15 @@ def fitConsumers? (d : MomentDatasetDomain MomentFieldDomain) (specifications : 
     (fitRequestedLayout? d x response responseGram models).map (fun l => some (l,models))
   return ⟨vector,linear⟩
 
-/-- Match coverage against the emitted coordinates. Structured blocks may
-    cover only part of the selected logical summary. -/
-def linearPhysicalTerms {d : MomentFieldDomain} (blocks : List (CertifiedMomentBlock d))
-    (required : List LinearTerm) : List LinearTerm := Id.run do
-  let mut covered : Std.HashSet (List Nat) := {}
-  for term in blocks.flatMap CertifiedMomentBlock.terms do
-    if let [(q,xs)] := term.aliasTerms 1 then
-      if q != 0 then covered := covered.insert (fitMonomialKey xs)
-  let mut missing := #[]
-  for term in required do
-    let key := (term.map fun (i,j) => Nat.pair i j).mergeSort (· ≤ ·)
-    if !covered.contains key then
-      missing := missing.push (normalizeLinearTerm term)
-      covered := covered.insert key
-  return missing.toList
-
-abbrev FitFieldSpec := Nat × List Nat × Float
-
-def fitFieldSpecsValue (specs : List FitFieldSpec) : Value :=
-  .list (specs.map fun (kind,fields,off) =>
-    Value.product (.mk .natList (kind :: fields)) (.mk .float off)).toArray
-
-/-- Find the remaining polynomial coordinates using the terms emitted by
-    the structured compiler. Both the ordinary requests and the R workload
-    use this lowering, retaining their existing grouping and order. -/
-def fitPhysicalRequests? (d : MomentFieldDomain) (specs : List FitFieldSpec)
-    (terms : List LinearTerm) :
-    Option (List (CertifiedMomentBlock d) × List LinearTerm) := do
-  let physical ← compileFitFieldSpecs? d specs
-  return (physical,linearPhysicalTerms physical terms)
-
-def linearRequestGroup? (d : MomentFieldDomain) (specs : List FitFieldSpec)
-    (terms : List LinearTerm) (separate : Bool) : Option (List Value) := do
-  let (_,missing) ← fitPhysicalRequests? d specs terms
-  let blocks := if specs.isEmpty then [] else [.product (fitFieldSpecsValue specs) (.list #[])]
-  let monomials := if missing.isEmpty then [] else if separate then missing.map (fun t => [t])
-    else [missing]
-  return blocks ++ monomials.map (.product (.list #[]) ∘ linearTermsValue)
-
-def fitLayoutRequests? : FitLayout → Option (List Value)
-  | .vector l => some ((l.blocks fitGramOffScale).map fun b =>
-      .product (fitFieldSpecsValue [b]) (.list #[]))
-  | .linear l => do
-    let base := { l with design := { l.design with responseGram := false } }
-    let requests ← linearRequestGroup? l.fields (l.featureBlocks fitGramOffScale)
-      base.summaryLayout.monomials false
-    if !l.design.responseGram then some requests else
-    let response := { l.summaryLayout with blocks := [.responseGram] }
-    return requests ++ (← linearRequestGroup? l.fields (l.responseBlocks fitGramOffScale)
-      response.monomials true)
+/-- Project the typed fit requests into the existing public dictionary syntax. -/
+def fitRequestValue : RowMomentRequest → Value
+  | .fields bs =>
+    .product (.list (bs.map fun b =>
+      .product (.mk .natList (b.parameters.1 :: b.fields)) (.mk .float b.parameters.2.1)).toArray)
+      (.list #[])
+  | .polynomials ps =>
+    .product (.list #[]) (linearTermsValue (ps.map fun p => p.flatMap (·.factors)))
+  | _ => .product (.list #[]) (.list #[])
 
 @[export odp_lean_fit_plan_info]
 def ffiFitPlanInfo (s : PackedSpace) (specifications : Value) (includeRequests : UInt8) : Option Value := do
@@ -751,7 +629,7 @@ def ffiFitPlanInfo (s : PackedSpace) (specifications : Value) (includeRequests :
   let consumers ← fitConsumers? d specifications
   let l ← consumers.coveringLayout?
   let designs := consumers.linear.map fun (layout,_) => linearDesignValue layout.design
-  let requests ← if includeRequests == 1 then fitLayoutRequests? l else some []
+  let requests := if includeRequests == 1 then l.requests.map fitRequestValue else []
   return .product (fitLayoutTag l) (.product (.list designs.toArray) (.list requests.toArray))
 
 def compileLinearMonomials? (d : MomentFieldDomain) (terms : List LinearTerm) :
@@ -765,18 +643,6 @@ def ffiMakeRowMonomials (s : PackedSpace) (terms : Value) : Option Packed := do
   if ts.isEmpty || (d.vector.size.isSome && d.vector.size != some d.maxRows) then none else
   let blocks ← compileLinearMonomials? d.vector.elementDomain ((ts.map normalizeLinearTerm).eraseDups)
   packRowMomentViews? d blocks none
-
-@[export odp_lean_make_linear_workload]
-def ffiMakeLinearWorkload (s : PackedSpace) (schema extra : Value) : Option Packed := do
-  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
-  let l ← readLinearLayout? schema
-  if l.domain != d then none else
-  let terms ← linearTerms? extra
-  let _ ← terms.mapM (linearCoordinate? l.fields)
-  let specs := l.featureBlocks fitGramOffScale ++ l.responseBlocks fitGramOffScale
-  let (products,missing) ← fitPhysicalRequests? l.fields specs (l.summaryLayout.monomials ++ terms)
-  let monomials ← compileLinearMonomials? l.fields missing
-  packRowMomentViews? l.domain (products ++ monomials) none
 
 def linearViewRows? (p : Packed) (terms : List LinearTerm) : Option (List (List (Nat × Rat))) := do
   let ⟨domain,physical⟩ ← p.rowMomentTerms
@@ -799,11 +665,14 @@ def ffiBindFitLayout (p : Packed) (schema : Value) : Option Packed := do
   return p.withMomentViews (.product (fitLayoutTag l) (.list (rows.map momentSparseRowValue).toArray))
 
 @[export odp_lean_make_fit_layout]
-def ffiMakeFitLayout (s : PackedSpace) (requests schema : Value) : Option Packed := do
+def ffiMakeFitLayout (s : PackedSpace) (schema extra : Value) : Option Packed := do
   let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
-  if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
-  let blocks ← compileMomentRequests? d.vector.elementDomain requests
-  let p ← packRowMomentViews? d (blocks.flatMap id) none
+  let layout ← fitTaggedLayout? schema
+  if layout.domain != d then none else
+  let terms ← linearTerms? extra
+  let requests := layout.requests ++ if terms.isEmpty then [] else [fitPolynomialRequest terms]
+  let plan ← planRowMoments? d.vector.elementDomain requests !terms.isEmpty
+  let p ← packRowMomentBlocks? d plan.blocks plan.terms none
   ffiBindFitLayout p schema
 
 def linearPenalties? (v : Value) : Option (List Rat) := do

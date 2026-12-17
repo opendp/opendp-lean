@@ -107,13 +107,13 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
     schema <- .call("value_first", info)
     design <- .decode(schema)[[2L]][[2L]]
     if (is.null(transformation)) {
-        transformation <- .trans(.call("make_linear_workload", space$handle, schema,
-                                        .fit_terms(.lm_term_refs(columns, extra))))
+        bound <- .call("make_fit_layout", space$handle, schema, .fit_terms(.lm_term_refs(columns, extra)))
+        transformation <- .trans(bound)
     } else {
         if (length(extra)) stop("include all extra terms when compiling the existing workload")
         if (!space_equal(space, input_space(transformation))) stop("incompatible workload input space")
+        bound <- .call("bind_fit_layout", .h(transformation, "odp_transformation"), schema)
     }
-    bound <- .call("bind_fit_layout", .h(transformation, "odp_transformation"), schema)
     terms <- design[[2L]][[2L]]
     term_columns <- lapply(terms, function(term) columns[term[seq(1, length(term), by = 2)]+1L])
     list(transformation = transformation, bound = bound, alpha = alpha, columns = columns,
