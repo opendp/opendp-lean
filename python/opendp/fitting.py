@@ -904,6 +904,7 @@ def _linear_schema_value(schema):
 
 
 def _linear_state(value, design, names, factor, field_count):
+    schema, value = value
     flags, (responses, terms) = design
     response_refs = tuple(zip(responses[::2], responses[1::2]))
     predictors = tuple(tuple(zip(term[::2], term[1::2])) for term in terms)
@@ -920,7 +921,8 @@ def _linear_state(value, design, names, factor, field_count):
     features = tuple(":".join(map(label, term)) for term in predictors)
     rank, (intercept, coefficients) = value
     return LinearState(tuple(intercept), tuple(map(tuple, coefficients)), rank, features,
-                       tuple(map(label, response_refs)), predictors, names, bool(flags[0]), factor, columns, field_count)
+                       tuple(map(label, response_refs)), predictors, names, bool(flags[0]), factor, columns, field_count,
+                       _schema=schema)
 
 
 @dataclass(frozen=True)
@@ -938,6 +940,7 @@ class LinearState(TransformationMixin):
     _columns: tuple | None = None
     _field_count: int = 0
     variance_components: object = None
+    _schema: object = field(default=None, repr=False, compare=False)
 
     @property
     def named_coefficients(self):
@@ -1033,12 +1036,18 @@ class ReleasedLinearMoments:
         return stats[-1] if schema[0][0] == 5 and schema[0][-1] else None
 
     def residual_crossproducts(self, state):
-        """Evaluate the fitted residual cross-products from the released Gram."""
+        """Evaluate residual cross-products for a state with the same design."""
         if self.summary.response_gram is None:
             raise ValueError("Residual cross-products require the response Gram")
-        raw, fitted = self._value(), state._native_state()
+        if state._schema is None:
+            raise ValueError("Fitted state has no design identity; refit it from tagged moments")
+        raw = self._value()
+        fitted = _pair(_linear_schema_value(state._schema), state._native_state())
         value = _Value(_call("fit_residual_crossproducts", raw._h, fitted._h))
-        return tuple(map(tuple, _decode(value)))
+        result = _decode(value)
+        if result is None:
+            raise ValueError("Fitted state has an incompatible design for these moments")
+        return tuple(map(tuple, result))
 
     def fit(self, *penalties):
         """Refit at one or more sum-of-squares penalties using the same release."""
@@ -1149,6 +1158,8 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     declare person and public max_units and max_rows_per_unit, or supply a
     grouped domain. A matching (1 | person) adds moment variance components
     to pooled OLS. Set retain_moments to project or refit on the same draw.
+    Grouped fits use the released positive row mass for centering, including
+    after projection to a fixed-only model.
     Set response_gram to retain the block for residual cross-products.
     """
 

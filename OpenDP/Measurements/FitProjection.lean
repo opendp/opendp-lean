@@ -58,6 +58,14 @@ def FitPlanLayout.compatibleRows (source target : FitPlanLayout) : Bool :=
     !source.mapped && !target.mapped && a.features == b.features &&
       (b.responses.isEmpty || a.responses == b.responses)
 
+/-- Coefficient and response coordinates must agree in their original order. -/
+def FitPlanLayout.sameLinearAxes (a b : FitPlanLayout) : Bool :=
+  match a.source,b.source with
+  | .linear x,.linear y =>
+    a.compatibleRows b && b.compatibleRows a &&
+      { x.design with responseGram := false } == { y.design with responseGram := false }
+  | _,_ => false
+
 /-- Use the ordered expanded designs to check preprocessing provenance before
     comparing coordinates of the logical summary. -/
 def FitPlanLayout.selection? (source target : FitPlanLayout) :

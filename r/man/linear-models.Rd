@@ -198,6 +198,9 @@ Omitted blocks are \code{NULL}. Feature-response products are
 response-major. When \code{coordinate_system} is \code{"mapped"}, the feature
 statistics and their noise use the appended training coordinates. Fitted
 coefficients and prediction use the original predictor terms.
+Residual cross-products require a fitted state with the same ordered design
+and preprocessing as the moments. Grouped fits use the released positive row
+mass when centering, including after projection to a fixed-only model.
 The \code{noise} component contains the physical \code{size},
 checked sparse decoder \code{rows} in statistics order, and \code{scale}.
 Each decoder entry gives the zero-based physical \code{index},

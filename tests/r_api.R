@@ -739,6 +739,10 @@ local({
               close(unlist(model$variance_components[2:3]), c(.21197008858475774, .10046844408769004)))
     noiseless <- dp_lm_moments(plan, z)
     initial <- dp_lm_refit(plan, noiseless)
+    scaled <- dp_lm_moments(plan, z/16)
+    fixed <- dp_lm_plan(y ~ x, domain, person="person")
+    stopifnot(close(coef(dp_lm_refit(plan, scaled))[1L], .25),
+              close(coef(dp_lm_refit(fixed, dp_lm_project(fixed, scaled)))[1L], .25))
     stopifnot(noiseless$summary$mass == 8, noiseless$nonempty_people == 3,
               identical(unname(coef(initial)), c(.25,.5)),
               close(unlist(initial$variance_components[2:3]), c(17/80,1/10)),
@@ -763,6 +767,22 @@ local({
               all(is.finite(predict(fit$model, rows[c("x","g")]))))
 
     rows <- expand.grid(x=c(-1,1), z=c(-1,1))
+    d <- moments_domain(c(x=1,z=1,y=3), 4, fixed=FALSE)
+    src <- dp_lm_plan(y ~ x + z, d, response_gram=TRUE)
+    xy <- lapply(seq_len(nrow(rows)), function(i) list(rows$x[i], rows$z[i], rows$x[i]+2*rows$z[i]))
+    release <- dp_lm_moments(src, invoke(src$transformation, xy))
+    xp <- dp_lm_plan(y ~ x, d, response_gram=TRUE)
+    zp <- dp_lm_plan(y ~ z, d, response_gram=TRUE)
+    xm <- dp_lm_project(xp, release)
+    zm <- dp_lm_project(zp, release)
+    zfit <- dp_lm_refit(zp, zm)
+    s <- xm$summary
+    stopifnot(close(s$response_gram[1L,1L] - 4*s$feature_response[1L,1L] + 4*s$feature_gram[1L,1L], 20))
+    stopifnot(close(coef(zfit)[2L], 2), close(dp_lm_residual_crossproducts(zm, zfit), matrix(4)),
+              grepl("incompatible design", as.character(try(dp_lm_residual_crossproducts(xm, zfit), silent=TRUE))))
+    independent <- dp_lm_plan(y ~ x, d)
+    stopifnot(close(dp_lm_residual_crossproducts(xm, dp_lm_refit(independent, release)), matrix(16)),
+              close(dp_lm_residual_crossproducts(xm, dp_lm_refit(xp, xm, 2)), matrix(16+4/9)))
     rows$a <- with(rows, 1+x+2*z+.25*x*z)
     rows$b <- with(rows, 2-x+z)
     rows$w <- 1+(rows$x > 0)

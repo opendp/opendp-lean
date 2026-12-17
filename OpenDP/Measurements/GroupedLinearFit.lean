@@ -133,7 +133,7 @@ def GroupedLinearLayout.fit? (l : GroupedLinearLayout) (data : Array Rat) (penal
   let d ← l.linear
   if data.size != l.width || (l.random && penalties.any (· != 0)) then none else
   let s ← l.pooled.decodeBlocks? (data.extract 0 l.pooled.width)
-  (← d.fitSummary? s penalties (exactMass := l.random)).mapM fun fit => do
+  (← d.fitSummary? s penalties (exactMass := true)).mapM fun fit => do
     let variance ← if l.random then some <$> l.variance? fit s data else some none
     return (fit,variance)
 

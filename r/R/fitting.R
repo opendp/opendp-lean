@@ -335,6 +335,8 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
         variance <- list(status = status, person = estimates[1L], residual = estimates[2L])
         value <- value[[1L]]
     }
+    schema <- value[[1L]]
+    value <- value[[2L]]
     coefficients <- do.call(cbind, value[[2L]][[2L]])
     intercept <- value[[2L]][[1L]]
     labels <- vapply(plan$term_columns, paste, "", collapse = ":")
@@ -343,7 +345,7 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
         labels <- c("(Intercept)", labels)
     }
     dimnames(coefficients) <- list(labels, plan$responses)
-    structure(list(coefficients = coefficients, rank = value[[1L]], native = value, variance_components = variance,
+    structure(list(coefficients = coefficients, rank = value[[1L]], native = value, schema = schema, variance_components = variance,
                    columns = plan$columns, terms = plan$terms, term_columns = plan$term_columns,
                    factor = plan$factor),
               class = "odp_linear_state")
@@ -642,7 +644,10 @@ dp_lm_residual_crossproducts <- function(moments, model = NULL) {
     if (!inherits(moments, "odp_linear_moments") || !inherits(model, "odp_linear_state"))
         stop("expected retained linear moments and a fitted linear state")
     if (is.null(moments$summary$response_gram)) stop("residual cross-products require the response Gram")
-    rows <- .decode(.call("fit_residual_crossproducts", .lm_tagged(moments), .lm_native_state(model)))
+    if (is.null(model$schema)) stop("fitted state has no design identity; refit it from tagged moments")
+    state <- .fit_pair(.lm_schema_value(model$schema), .lm_native_state(model))
+    rows <- .decode(.call("fit_residual_crossproducts", .lm_tagged(moments), state))
+    if (is.null(rows)) stop("fitted state has an incompatible design for these moments")
     labels <- colnames(model$coefficients)
     out <- do.call(rbind, rows)
     dimnames(out) <- list(labels, labels)

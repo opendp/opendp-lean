@@ -864,7 +864,8 @@ def groupedLinearStatesValue? (l : GroupedLinearLayout) (data : FloatArray) (alp
       .product (.mk .nat (if boundary then 2 else 3))
         (Value.optional (some (.mk .f64Array ⟨#[a,b]⟩)))
   return .list (states.map (fun (state,variance) =>
-    variance.elim (linearStateValue state) (fun v => .product (linearStateValue state) (encode v)))).toArray
+    let fixed := Value.product (groupedLinearTag l) (linearStateValue state)
+    variance.elim fixed (fun v => .product fixed (encode v)))).toArray
 
 def fitDecodedRelease? (schema : Value) (width : Nat) (rows : List (List (Nat × Rat)))
     (v : Value) : Option Value := do
@@ -905,7 +906,9 @@ def fitCompatibleData? (target : FitPlanLayout) (release : Value) : Option (Arra
 def fitConsumerStatesValue? (c : FitConsumers) (source : FitPlanLayout) (s : Array Rat) :
     Option Value := do
   let (vector,linear) ← c.fit? source s
-  return .product (.list (vector.map fitStateValue).toArray) (.list (linear.map linearStateValue).toArray)
+  let tagged := (c.linear.zip linear).map fun (request,state) =>
+    Value.product (fitPlanLayoutValue request.tag) (linearStateValue state)
+  return .product (.list (vector.map fitStateValue).toArray) (.list tagged.toArray)
 
 @[export odp_lean_fit_plan_released_moments]
 def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Option Value := do
@@ -1068,16 +1071,23 @@ def linearState? (state : Value) : Option LinearFitState := do
 def ffiFitResidualCrossproducts (release state : Value) : Option Value := do
   let schema ← release.first
   let data ← (← release.second).as .f64Array
-  let fit ← linearState? state
+  let fitSchema ← state.first
+  let fit ← linearState? (← state.second)
   if let some l := readGroupedLinearTag? schema then
+    let some other := readGroupedLinearTag? fitSchema | return .optional none
+    if l.person != other.person || l.columns != other.columns || l.rowCap != other.rowCap ||
+        l.carrier != other.carrier || !l.base.sameLinearAxes other.base then
+      return .optional none
     if data.size != l.width then none else
     let s ← l.pooled.decode? ⟨data.data.extract 0 l.pooled.width⟩
-    fitSummaryMatrixValue? (← (← l.linear).residualCross? s fit)
+    return .optional (some (← fitSummaryMatrixValue? (← (← l.linear).residualCross? s fit)))
   else
     let l ← readFitPlanLayout? schema
+    let some other := readFitPlanLayout? fitSchema | return .optional none
+    if !l.sameLinearAxes other then return .optional none
     let .linear d := l.source | none
     let s ← l.moments.summaryLayout.decode? data
-    fitSummaryMatrixValue? (← d.residualCross? s fit l.clip)
+    return .optional (some (← fitSummaryMatrixValue? (← d.residualCross? s fit l.clip)))
 
 def linearPrediction? (v : Value) : Option (List LinearTerm × Option FitFactor) :=
   (linearTerms? v).map (fun ts => (ts,none)) <|>

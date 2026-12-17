@@ -4613,6 +4613,10 @@ def check_grouped_formula_fits():
     assert state.variance_components.person == 17/80 and state.variance_components.residual == 1/10
     scaled, = plan.moments_from_release([v/16 for v in expected_physical]).fit(0)
     assert scaled == state  # The released row mass is positive and below one.
+    fixed_plan = dp.LinearModel("y ~ x", **settings).plan()
+    scaled_moments = plan.moments_from_release([v/16 for v in expected_physical])
+    fixed_moments = fixed_plan.project_moments(scaled_moments)
+    assert fixed_moments.fit(0)[0].intercept_ == scaled.intercept_ == (.25,)
     indefinite = [*expected_physical[:-1], 0.]
     repaired = plan.moments_from_release(indefinite)
     assert repaired.residual_crossproducts(repaired.fit(0)[0]) == ((-2.5,),)
@@ -4678,6 +4682,26 @@ def check_grouped_formula_fits():
 
 
 def check_formula_residual_crossproducts():
+    from unittest import TestCase
+
+    domain = dp.moments_domain({"x": 1., "z": 1., "y": 3.}, fixed=False, max_rows=4)
+    make = lambda formula, gram=True: dp.LinearModel(formula, response_gram=gram).plan(domain)
+    source = make("y ~ x + z")
+    rows = [[[x], [z], [x+2*z]] for x, z in product((-1., 1.), repeat=2)]
+    release = source.moments_from_release(source.transformation(rows))
+    xplan, zplan = make("y ~ x"), make("y ~ z")
+    xm, zm = xplan.project_moments(release), zplan.project_moments(release)
+    zfit, = zm.fit(0.)
+    assert zfit.coef_ == ((2.,),) and zm.residual_crossproducts(zfit) == ((4.,),)
+    s = xm.summary
+    assert s.response_gram[0][0] - 4*s.feature_response[0][0] + 4*s.feature_gram[0][0] == 20
+    with TestCase().assertRaisesRegex(ValueError, "incompatible design"):
+        xm.residual_crossproducts(zfit)
+    independent = make("y ~ x", False)
+    ridge, = independent.fit_from_moments(release)
+    assert xm.residual_crossproducts(ridge) == ((16.,),)
+    ridge, = xm.fit(2.)
+    assert abs(xm.residual_crossproducts(ridge)[0][0] - (16 + 4/9)) < 1e-12
     if "np" not in globals():
         return
     try:
