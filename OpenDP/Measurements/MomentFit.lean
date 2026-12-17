@@ -201,10 +201,12 @@ def fitPca? (s : MomentFitStatistics) (k : Nat) (spectrum : Array MomentFitEigen
   let variances ← chosen.mapM (fun pair => fitRound? (max 0 pair.value / max 1 (s.mass-1)))
   return .pca mean (chosen.map MomentFitEigenpair.direction) variances
 
-def fitMomentStates? (s : MomentFitStatistics) (models : List MomentFitModel) :
+def fitMomentStates? (s : MomentFitStatistics) (models : List MomentFitModel)
+    (rawSpectrum : Option (Array MomentFitEigenpair) := none) :
     Option (List MomentFitState) := do
   let scaler ← if models.any MomentFitModel.needsScaler then (fitScaler? s).map some else some none
-  let spectrum ← if models.any MomentFitModel.needsRawSpectrum then (fitSpectrum? s).map some else some none
+  let spectrum ← if models.any MomentFitModel.needsRawSpectrum then
+    (rawSpectrum <|> fitSpectrum? s).map some else some none
   let standardized ← if models.any (fun | .ridge _ true => true | _ => false) then do
     let state ← scaler
     let mu ← state.mean.mapM decodeFloat

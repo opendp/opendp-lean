@@ -2034,6 +2034,12 @@ def _fuse_moment_products(unique):
     return physical, layout, logical, len(blocks), diagonal_aliases
 
 
+def _pack_fit_workload(requests):
+    args = tuple(map(_moment_request_args, requests))
+    physical, *_ = _fuse_moment_products({_moment_args_key(a): a for a in args})
+    return _pack_moment_requests(physical)
+
+
 def _channel_coordinates(pairs, side):
     return sorted((a*side+i, b*side+j) for a, b in pairs
                   for i in range(side) for j in range(side)

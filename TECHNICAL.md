@@ -641,6 +641,45 @@ moment stability, alias semantics and preservation of the Gaussian map
 and certification. The eigensolver and accuracy of fitted parameters are
 validated numerically.
 
+#### Joint vector and formula fits
+
+`compile_fit` accepts vector and formula models together when one requested
+layout covers every consumer on the same input domain. Coverage checks the
+ordered feature terms, response identities, weight and selected blocks. A
+full Gram supplies the diagonal, and a scaler or PCA can share a release
+without declaring a response. Formula models keep their declared roles.
+Vector models use `feature` and `response`, with an explicit scalar response
+required for vector ridge. An unweighted vector fit cannot share weighted
+products. Each consumer keeps its solver options, including the intercept
+and standardization. Models already covered by the selected summary add
+zero coordinates and leave calibration unchanged.
+
+```python
+import opendp.prelude as dp
+from opendp.fitting import LinearModel, PCA, Ridge, StandardScaler, compile_fit
+
+rows = [[[0., 1.], [1.]], [[1., 0.], [3.]], [[2., -1.], [2.]],
+        [[0., 0.], [0.]], [[1., 1.], [2.]], [[-1., 1.], [1.]]]
+domain = dp.moments_domain([(2, 4.), (1, 6.)], max_rows=6, fixed=True)
+linear = LinearModel("y ~ x1 + x2", columns={"x1": (0, 0), "x2": (0, 1), "y": 1},
+                     alpha=.125)
+plan = compile_fit(domain, models=[StandardScaler(), linear, PCA(1), Ridge(.125)],
+                   feature=0, response=1)
+assert plan.transformation.output_domain.size == 8
+
+# One Gaussian draw on public example rows, with optional retention.
+states, moments = plan.make_measurement(scale=.125, retain_moments=True)(rows)
+assert states == plan.fit_from_moments(moments)
+formula, = compile_fit(domain, models=[linear]).fit_from_moments(moments)
+assert formula.coef_ == (states[3].coef_,)
+```
+
+To include unrelated statistics, pass `fit_moment_requests` and the other
+consumers to `dp.t.compile_moment_views`, then call `bind_fit` on the
+resulting transformation. `moments_from_release` tags the checked fit
+statistics from that workload's noisy vector, and the other views can
+read their coordinates from the same vector.
+
 #### Selected summaries and residual cross-products
 
 Set `response_gram=True` in Python's `fit_moment_requests`, `compile_fit`

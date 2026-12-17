@@ -100,16 +100,21 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
                if (.flag(response_gram)) 1L)
     spec <- .fit_design(flags, .lm_refs(columns, parsed$responses), .lm_term_refs(columns, parsed$terms))
     space <- make_space(domain, input_metric)
-    info <- .decode(.call("linear_fit_info", space$handle, spec))[[1L]]
+    requests <- .fit_pair(.fit_encode("natList", c(0, 0, as.integer(response_gram))),
+                          .fit_pair(.fit_tuple(list()),
+                                    .fit_tuple(list(.fit_pair(spec, .fit_encode("float", alpha))))))
+    info <- .call("fit_plan_info", space$handle, requests, .flag(FALSE))
+    schema <- .call("value_first", info)
+    design <- .decode(schema)[[2L]][[2L]]
     if (is.null(transformation)) {
-        transformation <- .trans(.call("make_linear_workload", space$handle, spec,
+        transformation <- .trans(.call("make_linear_workload", space$handle, schema,
                                         .fit_terms(.lm_term_refs(columns, extra))))
     } else {
         if (length(extra)) stop("include all extra terms when compiling the existing workload")
         if (!space_equal(space, input_space(transformation))) stop("incompatible workload input space")
     }
-    bound <- .call("bind_linear_fit", .h(transformation, "odp_transformation"), spec)
-    terms <- info[[2L]][[2L]]
+    bound <- .call("bind_fit_layout", .h(transformation, "odp_transformation"), schema)
+    terms <- design[[2L]][[2L]]
     term_columns <- lapply(terms, function(term) columns[term[seq(1, length(term), by = 2)]+1L])
     list(transformation = transformation, bound = bound, alpha = alpha, columns = columns,
          terms = terms, term_columns = term_columns, responses = parsed$responses, intercept = parsed$intercept)
@@ -253,7 +258,7 @@ dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,
 
 dp_lm_moments <- function(plan, release, scale = NULL) {
     if (!is.null(scale)) scale <- .lm_scale(scale)
-    value <- .decode(.call("decode_linear_release", plan$bound, .fit_encode("f64Array", release)))
+    value <- .decode(.call("decode_fit_moment_release", plan$bound, .fit_encode("f64Array", release)))
     .lm_released(plan, value, scale)
 }
 

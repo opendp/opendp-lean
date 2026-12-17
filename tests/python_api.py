@@ -2013,7 +2013,7 @@ test_fitting_from_checked_views()
 def test_linear_models():
     import csv
     from dataclasses import replace
-    from opendp.fitting import LinearModel, Ridge, bind_fit, compile_fit, fit_moment_requests
+    from opendp.fitting import LinearModel, PCA, Ridge, StandardScaler, bind_fit, compile_fit, fit_moment_requests
 
     def rejected(fn):
         try:
@@ -2110,6 +2110,114 @@ def test_linear_models():
     native, = native_plan.fit_from_moments(vector_moments)
     old, = vector_plan.fit_from_moments(native_moments)
     assert native.coef_ == (old.coef_,) and native.intercept_ == (old.intercept_,)
+
+    scaler, pca, vector_ridge = StandardScaler(), PCA(1), Ridge(.125)
+    mixed_models = [scaler, ordinary, pca, vector_ridge]
+    vector_roles = {"feature": 0, "response": 1}
+    alone = compile_fit(two_cols, models=[ordinary])
+    standalone = (compile_fit(two_cols, models=[scaler]), alone, compile_fit(two_cols, models=[pca]),
+                  compile_fit(two_cols, models=[vector_ridge], **vector_roles))
+    assert standalone[0].transformation.output_domain.size == 4
+    assert standalone[0].make_moment_measurement(scale=0.)(unweighted_rows).summary.feature_gram is None
+    assert standalone[2].transformation.output_domain.size == 5
+    for fixed in (True, False):
+        for response_gram in (False, True):
+            mixed_domain = dp.moments_domain(two_cols.fields, max_rows=6, fixed=fixed)
+            plan_args = {**vector_roles, "response_gram": response_gram}
+            repeated = [3, 1, 0, 3, 2, 1]
+            mixed = compile_fit(mixed_domain, models=mixed_models, **plan_args)
+            reordered = compile_fit(mixed_domain, models=[mixed_models[i] for i in repeated], **plan_args)
+            formula = compile_fit(mixed_domain, models=[ordinary], response_gram=response_gram)
+            width = 8 + int(not fixed) + int(response_gram)
+            for candidate in (mixed, reordered, formula):
+                assert candidate.transformation.output_domain.size == width
+                assert [candidate.transformation.map(d) for d in range(3)] == [
+                    formula.transformation.map(d) for d in range(3)]
+
+            # Use the same physical draw for both request orders, and check
+            # the actual combined transformation against one Gaussian.
+            sigma = 1/8
+            gaussian = mixed.transformation >> dp.m.then_gaussian(scale=sigma)
+            draw = gaussian(unweighted_rows)
+            moments = mixed.moments_from_release(draw, scale=sigma)
+            assert moments.statistics == reordered.moments_from_release(draw).statistics
+            assert moments.summary.mass_is_public == fixed
+            assert (moments.summary.response_gram is not None) == response_gram
+            assert sorted(j for row in moments.noise.view.rows for j, _ in row) == list(range(width))
+            fitted = mixed.fit_from_moments(moments)
+            assert reordered.fit_from_moments(moments) == tuple(fitted[i] for i in repeated)
+            assert fitted[1].coef_ == (fitted[3].coef_,) and fitted[1].intercept_ == (fitted[3].intercept_,)
+            if fixed:
+                assert fitted == tuple(plan.fit_from_moments(moments)[0] for plan in standalone)
+            measurement = mixed.make_measurement(scale=sigma, retain_moments=True)
+            map_scale = float(mixed.transformation.map(2))
+            map_gaussian = mixed.transformation >> dp.m.then_gaussian(scale=map_scale)
+            map_fit = mixed.make_measurement(scale=map_scale, retain_moments=True)
+            moment_measurement = mixed.make_moment_measurement(scale=map_scale)
+            for d in range(3):
+                expected = map_gaussian.map(d).delta([0., 1., 2.])
+                assert map_fit.map(d).delta([0., 1., 2.]) == expected
+                assert moment_measurement.map(d).delta([0., 1., 2.]) == expected
+            states, retained = measurement(unweighted_rows)
+            assert states == mixed.fit_from_moments(retained)
+            assert retained.noise == moments.noise
+            assert mixed.make_moment_measurement(scale=sigma)(unweighted_rows).noise == retained.noise
+
+    # Scaler and PCA need no declared vector response. Each formula state
+    # keeps the labels of its own request, even when the physical terms agree.
+    relabeled = LinearModel("target ~ a + b", columns={"a": (0, 0), "b": (0, 1), "target": 1}, alpha=.125)
+    labels = compile_fit(two_cols, models=[relabeled, pca, ordinary, scaler], response_gram=True)
+    alternate, _, original, _ = labels.fit_from_moments(native_moments)
+    assert alternate.coef_ == original.coef_
+    assert alternate.response_names_ == ("target",) and original.response_names_ == ("y",)
+    assert alternate.feature_names_ == ("a", "b") and original.feature_names_ == ("x1", "x2")
+    no_intercept_linear = LinearModel("y ~ x1 + x2 - 1", columns=roles, alpha=.125)
+    no_intercept_plan = compile_fit(two_cols, models=[no_intercept_linear])
+    vector_cover = compile_fit(two_cols, models=[no_intercept_linear, vector_ridge], **vector_roles)
+    vector_states, vector_release = vector_cover.make_measurement(scale=0., retain_moments=True)(unweighted_rows)
+    assert vector_states[0] == no_intercept_plan.fit_from_moments(vector_release)[0]
+    assert vector_states[0].intercept_ == (0.,)
+    formula_cover = compile_fit(two_cols, models=[no_intercept_linear, scaler, ordinary])
+    assert formula_cover.fit_from_moments(native_moments) == (
+        vector_states[0], standalone[0].fit_from_moments(native_moments)[0], native)
+    rejected(lambda: compile_fit(two_cols, models=[no_intercept_linear, scaler]))
+    rejected(lambda: compile_fit(two_cols, models=[ordinary, vector_ridge]))
+    weighted_roles = {**roles, "w": 2}
+    extra_domain = dp.moments_domain([*two_cols.fields, (1, 1., True)], max_rows=6)
+    weighted = LinearModel("y ~ x1+x2", columns=weighted_roles, weight="w")
+    rejected(lambda: compile_fit(extra_domain, models=[weighted, vector_ridge], **vector_roles))
+
+    requests = fit_moment_requests(extra_domain, models=mixed_models, **vector_roles)
+    extra_request = [{"blocks": [(1., [2])]}]
+    tx, views = dp.t.compile_moment_views(extra_domain, metric, consumers={"fit": requests, "extra": extra_request})
+    bound = bind_fit(tx, models=mixed_models, **vector_roles)
+    assert bound.transformation is tx and tx.output_domain.size == 9
+    extra_rows = [[*row, [i/8]] for i, row in enumerate(unweighted_rows)]
+    exact = tx(extra_rows)
+    assert views["extra"](exact) == [15/8]
+    extra_alone = compile_fit(extra_domain, models=[ordinary])
+    assert bound.moments_from_release(exact).summary == extra_alone.moments_from_release(
+        extra_alone.transformation(extra_rows)).summary
+    gaussian = tx >> dp.m.then_gaussian(scale=.125)
+    draw = gaussian(extra_rows)
+    source = bound.moments_from_release(draw, scale=.125)
+    noise = source.noise
+    assert noise.view.size == 9 and noise.scale == .125
+    assert noise.view(draw) == list(source.statistics)
+    assert bound.moments_from_release(draw).noise.scale is None
+    assert bound.fit_from_moments(source) == compile_fit(extra_domain, models=mixed_models,
+                                                       **vector_roles).fit_from_moments(source)
+    assert source.noise is noise
+    for d in range(3):
+        assert bound.make_measurement(scale=.125).map(d).delta([0., 1., 2.]) == gaussian.map(d).delta([0., 1., 2.])
+    wrong_model = LinearModel("w ~ x1+x2", columns=weighted_roles)
+    wrong_requests = fit_moment_requests(extra_domain, models=[wrong_model])
+    wrong_tx, _ = dp.t.compile_moment_views(extra_domain, metric, consumers={
+        "wrong": wrong_requests, "extra": [{"blocks": [(1., [1])]}],
+    })
+    assert wrong_tx.output_domain.size == tx.output_domain.size
+    rejected(lambda: bind_fit(wrong_tx, models=mixed_models, **vector_roles))
+    rejected(lambda: bind_fit(tx, models=mixed_models, response_gram=True, **vector_roles))
 
     # All response components of one field use the compact response Gram.
     vector_domain = dp.moments_domain([(2, 4.), (2, 7.)], max_rows=6)
