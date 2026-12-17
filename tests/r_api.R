@@ -413,19 +413,28 @@ local({
               close(predict(hfit,data),c(2,8,5,2,8,5)),
               close(coef(dp_lm_refit(g,dp_lm_project(g,release))),c(11/3,8/3)),
               hm$noise$size == release$noise$size,
-              length(coef(dp_lm_refit(h,hm,1))) == 3L)
-    dp_lm_refit(dp_lm_plan(y ~ factor(g)+factor(h),domain),
-                dp_lm_project(dp_lm_plan(y ~ factor(g)+factor(h),domain),release))
-    dp_lm_project(dp_lm_plan(y ~ 1,domain),release)
-    changed <- schema
-    changed$h$levels <- c("h1","h0","h2")
-    wrong <- dp_lm_plan(y ~ factor(h),moments_domain(bounds,6,FALSE,schema=changed))
-    stopifnot(fails(dp_lm_project(wrong,release)))
+              close(coef(dp_lm_refit(h,hm,1)),c(3.8,2.8,.8)))
+    additive <- dp_lm_plan(y ~ factor(g)+factor(h),domain)
+    intercept <- dp_lm_plan(y ~ 1,domain)
+    stopifnot(close(coef(dp_lm_refit(additive,dp_lm_project(additive,release))),c(2-4/3,8/3,6,3)),
+              close(coef(dp_lm_refit(intercept,dp_lm_project(intercept,release))),5))
+    enriched <- dp_lm_plan(list(full=y ~ factor(g)*factor(h), h=y ~ factor(h)),domain)
+    stopifnot(identical(invoke(enriched$transformation,data),invoke(full$transformation,data)),
+              identical(delta(map(dp_lm_measurement(enriched,1),1),c(0,1,2)),
+                        delta(map(dp_lm_measurement(full,1),1),c(0,1,2))))
+    for (change in list(list(levels=c("h1","h0","h2")), list(reference="h1"), list(other="h1"))) {
+        changed <- schema
+        changed$h[names(change)] <- change
+        wrong <- dp_lm_plan(y ~ factor(h),moments_domain(bounds,6,FALSE,schema=changed))
+        stopifnot(fails(dp_lm_project(wrong,release)))
+    }
+    renamed <- moments_domain(c(other=NA,h=NA,y=12),6,FALSE,schema=list(other=schema$g,h=schema$h))
+    stopifnot(fails(dp_lm_project(dp_lm_plan(y ~ factor(h),renamed),release),"named columns"))
     extended <- moments_domain(c(x=2,bounds),6,FALSE,schema=schema)
     stopifnot(fails(dp_lm_plan(y ~ 0+x+x:factor(g)+x:factor(h),extended),"hierarchical"))
     dp_lm_plan(y ~ x+x:factor(g)+x:factor(h),extended)
     dp_lm_plan(y ~ 0+x+x:factor(g),extended)
-    dp_lm_plan(y ~ 0+x:factor(g),extended)
+    dp_lm_plan(list(g=y ~ 0+x:factor(g),h=y ~ 0+x:factor(h)),extended)
     joint_domain <- moments_domain(c(bounds,u=25),6,FALSE,schema=schema)
     data$u <- 2*data$y+1
     models <- list(a=y ~ factor(g),b=u ~ factor(h))
@@ -436,10 +445,12 @@ local({
               identical(invoke(reorder$transformation,data),physical),
               identical(delta(map(dp_lm_measurement(reorder,1),1),c(0,1,2)),
                         delta(map(dp_lm_measurement(joint,1),1),c(0,1,2))))
+    clean <- invoke(dp_lm_measurement(joint,0,retain_moments=TRUE),data)
+    stopifnot(identical(clean$model,dp_lm_refit(joint,clean$moments)))
     draw <- physical + seq_along(physical)/1024
     retained <- dp_lm_moments(joint,draw,scale=.25)
     states <- dp_lm_refit(joint,retained)
-    views <- list()
+    decoder_indices <- list(a=c(0,6,1,7,2), b=c(0,8,11,3,9,10,12,4,5))
     for (name in names(models)) {
         target <- dp_lm_plan(models[[name]],joint_domain)
         selected <- dp_lm_project(target,retained)
@@ -448,10 +459,12 @@ local({
         expected <- solve(gram,c(s$response_sums,s$feature_response[1,]))
         stopifnot(close(coef(dp_lm_refit(target,selected)),coef(states[[name]])),
                   close(coef(states[[name]]),expected),
-                  selected$noise$size == length(physical))
-        views[[name]] <- selected$noise$rows
+                  selected$noise$size == length(physical), length(physical) == 13L)
+        indices <- decoder_indices[[name]]
+        entry <- function(i) list(list(index=i,negative=FALSE,numerator=1,denominator=1))
+        stopifnot(identical(selected$noise$rows,lapply(indices,entry)),
+                  identical(selected$statistics,draw[indices+1L]))
     }
-    stopifnot(identical(views$a[[1L]],views$b[[1L]]),length(views$a[[1L]]) > 0L)
     workload <- dp_moment_workload(output_domain(joint$design_rows),requests=joint$mapped_requests)
     rebound <- dp_lm_plan(models,joint_domain,transformation=workload,design_rows=joint$design_rows)
     stopifnot(identical(invoke(rebound$transformation,data),physical),
@@ -475,9 +488,12 @@ local({
     clip <- list(radius=1)
     clipped <- dp_lm_plan(list(a=y ~ x,b=u ~ x),clipped_domain,design_clip=clip)
     cr <- dp_lm_moments(clipped,invoke(clipped$transformation,clipped_data))
-    stopifnot(length(dp_lm_refit(clipped,cr)) == 2L,
+    states <- dp_lm_refit(clipped,cr)
+    target <- dp_lm_plan(y ~ x,clipped_domain,design_clip=clip)
+    stopifnot(cr$coordinate_system == "mapped", close(coef(dp_lm_refit(target,dp_lm_project(target,cr))),coef(states$a)),
               fails(dp_lm_project(dp_lm_plan(y ~ x,clipped_domain,design_clip=list(radius=2)),cr)),
-              fails(dp_lm_project(dp_lm_plan(y ~ x+x:x,clipped_domain,design_clip=clip),cr)))
+              fails(dp_lm_project(dp_lm_plan(y ~ x+x:x,clipped_domain,design_clip=clip),cr)),
+              fails(dp_lm_plan(list(a=y ~ x+x:x,b=u ~ x),clipped_domain,design_clip=clip)))
     invisible(NULL)
 })
 for (i in 1:5) gc()

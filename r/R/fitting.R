@@ -145,17 +145,6 @@ grouped_moments_domain <- function(bounds, max_units, max_rows_per_unit,
     list(responses = responses, terms = terms, intercept = intercept, person = person, iv = iv)
 }
 
-.lm_iv_designs <- function(parsed) {
-    if (is.null(parsed$iv)) return(list(reduced=parsed, structural=NULL))
-    iv <- parsed$iv
-    reduced <- structural <- parsed
-    reduced$responses <- c(iv$endogenous, parsed$responses)
-    reduced$terms <- c(parsed$terms, lapply(iv$instruments, list))
-    structural$terms <- c(parsed$terms, list(list(iv$endogenous)))
-    reduced$iv <- structural$iv <- NULL
-    list(reduced=reduced, structural=structural)
-}
-
 .lm_refs <- function(columns, names) {
     if (!is.character(names) || anyNA(names)) stop("expected named numeric columns")
     ids <- match(names, columns)
@@ -290,8 +279,9 @@ dp_moment_view <- function(transformation, release, domain, terms) {
     if (!is.null(weight) && length(weight) != 1L) stop("expected one scalar weight column")
     factors <- .lm_factors(domain$factor)
     factor_name <- vapply(factors, `[[`, "", "name")
-    if (any(c(parsed$responses, weight) %in% factor_name))
-        stop("the factor column cannot be a response or weight")
+    iv_fields <- c(parsed$iv$endogenous, parsed$iv$instruments)
+    if (any(c(parsed$responses, weight, iv_fields) %in% factor_name))
+        stop("the factor column cannot be a response, weight or IV role")
     used_factor <- character()
     normalize <- function(term) vapply(term, function(node) {
         if (is.list(node)) {
@@ -312,7 +302,7 @@ dp_moment_view <- function(transformation, release, domain, terms) {
     spec <- .fit_design(flags, .lm_refs(columns, parsed$responses), .lm_term_refs(columns, terms))
     if (length(factors)) spec <- .fit_pair(spec, .fit_factor(factor))
     config <- .fit_encode("float", alpha)
-    list(parsed=parsed, columns=columns, domain=domain, grouped=grouped, random=random,
+    list(columns=columns, domain=domain, grouped=grouped, random=random,
          factors=factors, factor=factor, spec=spec, config=config)
 }
 
@@ -320,7 +310,7 @@ dp_moment_view <- function(transformation, release, domain, terms) {
     columns <- prepared$columns
     factors <- prepared$factors
     factor <- prepared$factor
-    parsed <- prepared$parsed
+    response_refs <- design[[2L]][[1L]]
     encoded_factor <- length(factors) > 0L
     terms <- design[[2L]][[2L]]
     term_columns <- lapply(terms, function(term) {
@@ -336,9 +326,14 @@ dp_moment_view <- function(transformation, release, domain, terms) {
         labels
     })
     list(columns=columns, domain=prepared$domain, factor=if (encoded_factor) factor else NULL,
-         terms=terms, term_columns=term_columns, responses=parsed$responses, intercept=parsed$intercept,
-         random=prepared$random, input_metric=prepared$input_metric,
-         request=.fit_pair(prepared$spec, prepared$config))
+         terms=terms, term_columns=term_columns, responses=columns[response_refs[seq(1, length(response_refs), by=2)] + 1L],
+         intercept=design[[1L]][[1L]] == 1L, random=prepared$random)
+}
+
+.lm_tag_adapter <- function(prepared, tag) {
+    base <- if (tag[[1L]][[1L]] == 4) tag[[2L]][[1L]] else tag
+    source <- if (base[[1L]][[1L]] == 3) base[[2L]][[1L]] else base
+    c(.lm_adapter(prepared, source[[2L]][[2L]]), list(schema=tag, input_metric=prepared$input_metric))
 }
 
 dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric = symmetric_distance(),
@@ -354,36 +349,30 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
         if (isTRUE(domain$grouped) || !is.null(person))
             stop("named and IV formula plans require an ordinary row domain")
         equations <- if (named) parsed else list(iv=parsed)
-        designs <- lapply(equations, .lm_iv_designs)
-        if (any(vapply(designs, function(d) !is.null(d$structural), TRUE)) &&
+        if (any(vapply(equations, function(p) !is.null(p$iv), TRUE)) &&
             (!is.null(weight) || alpha != 0 || !is.null(design_clip)))
             stop("IV requires unweighted unpenalized ordinary rows without design clipping")
-        prepare <- function(parsed) {
+        prepared <- lapply(equations, function(parsed) {
             p <- .lm_prepare(parsed, domain, alpha, weight, response_gram, person)
-            if (!is.null(design_clip)) p$config <- .fit_pair(p$config, .fit_design_clip(design_clip))
-            p$request <- .fit_pair(p$spec, p$config)
+            if (!is.null(parsed$iv)) {
+                refs <- .lm_refs(domain$columns, c(parsed$iv$endogenous, parsed$iv$instruments))
+                p$config <- .fit_pair(.fit_encode("natList", 8L), .fit_encode("natList", refs))
+            } else if (!is.null(design_clip)) p$config <- .fit_pair(p$config, .fit_design_clip(design_clip))
             p$input_metric <- input_metric
             p
-        }
-        primary <- lapply(designs, function(d) prepare(d$reduced))
-        output <- Map(function(p, d) if (is.null(d$structural)) p else prepare(d$structural), primary, designs)
-        requests <- Map(function(p, parsed) {
-            if (is.null(parsed$iv)) return(p$request)
-            controls <- prepare(parsed)
-            refs <- .lm_refs(domain$columns, c(parsed$iv$endogenous, parsed$iv$instruments))
-            .fit_pair(controls$spec, .fit_pair(.fit_encode("natList", 8L), .fit_encode("natList", refs)))
-        }, primary, equations)
+        })
+        requests <- lapply(prepared, function(p) .fit_pair(p$spec, p$config))
         args <- .fit_pair(.fit_encode("natList", c(0,0,as.integer(response_gram))),
                           .fit_pair(.fit_tuple(list()), .fit_tuple(requests)))
         space <- make_space(domain, input_metric)
         info <- tryCatch(.call("fit_plan_info", space$handle, args, 2L), error=function(e) {
-            if (any(vapply(primary, function(p) length(p$factors) > 1L, TRUE)))
+            if (any(vapply(prepared, function(p) length(p$factors) > 1L, TRUE)))
                 stop("invalid fit plan; multiple factors require an intercept and hierarchical interactions")
             stop(e)
         })
         schema <- .call("value_first", info)
         checked <- .decode(.call("value_first", .call("value_second", info)))
-        results <- Map(.lm_adapter, output, checked)
+        results <- Map(function(p, tags) .lm_tag_adapter(p, tags[[2L]]), prepared, checked)
         tag <- .decode(schema)
         factor_tag <- tag[[1L]][[1L]] == 4
         base <- if (factor_tag) tag[[2L]][[1L]] else tag
@@ -404,7 +393,8 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
                     columns=domain$columns, domain=domain, alpha=alpha, weight=weight, person=person,
                     design_clip=design_clip, response_gram=response_gram, joint=results, requests=args,
                     design_rows=design_rows, mapped_requests=mapped_requests,
-                    iv_single=single_iv, iv_reduced=if (single_iv) primary[[1L]] else NULL))
+                    iv_single=single_iv, iv_reduced=if (single_iv)
+                        .lm_tag_adapter(prepared[[1L]], checked[[1L]][[1L]]) else NULL))
     }
     prepared <- .lm_prepare(parsed, domain, alpha, weight, response_gram, person)
     columns <- prepared$columns
@@ -814,10 +804,7 @@ dp_lm_refit <- function(plan, moments = NULL, alpha = NULL, formula = NULL, resp
 .lm_projection_target <- function(plan) {
     if (!is.null(plan$bound)) return(plan)
     space <- make_space(plan$domain, plan$input_metric)
-    args <- .fit_pair(.fit_encode("natList", c(0,0,0)),
-                      .fit_pair(.fit_tuple(list()), .fit_tuple(list(plan$request))))
-    schema <- .call("value_first", .call("fit_plan_info", space$handle, args, 0L))
-    plan$bound <- .call("make_fit_layout", space$handle, schema, .fit_terms(list()))
+    plan$bound <- .call("make_fit_layout", space$handle, .lm_schema_value(plan$schema), .fit_terms(list()))
     plan
 }
 

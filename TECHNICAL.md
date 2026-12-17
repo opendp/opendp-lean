@@ -989,12 +989,15 @@ responses must refer to numeric columns.
 
 Ordinary row formulas can use multiple declared factors, for example
 `y ~ factor(g) * factor(h)`. These models require an intercept and
-hierarchical interactions: all lower-order terms of every interaction
-obtained by removing a factor must be present. Nonhierarchical terms and multi-factor whole-person fits
-are rejected. Named joint fits can combine equations with different factor
-subsets using one ordered union of their public vocabularies. Multi-factor
-workloads use generic polynomial moment certificates; the one-factor
-partition optimization described below applies to a single factor.
+hierarchical interactions: all lower-order terms obtained by removing a
+factor must be present. Lean checks this per equation, before building a
+joint workload. Two no-intercept equations with one factor each can share a
+joint workload even though a single equation using both would require an
+intercept. Multi-factor whole-person fits remain unsupported. Joint row
+formulas use the union of their factors in public source-column order, with
+one set of certified factor maps. Multi-factor workloads use generic
+polynomial moment certificates; the partition optimization described below
+applies to a single factor.
 
 ```python
 schema = {"g": {"levels": ["A", "B"], "other": "B"},
@@ -1093,10 +1096,12 @@ Factor terms require the same source column, vocabulary, reference and fallback.
 An unclipped formula can select any covered subset of factors, including when
 the indicators have different appended field positions in the target.
 Noncovering joint equations share the physical coordinates they request, but
-do not authorize additional cross-equation statistics. Clipped formulas must
-share the complete ordered clipping design,
-center, scales and radius. A projection can only select entries still
-present in its source.
+do not authorize additional cross-equation statistics. For example, a joint
+release for `y ~ factor(g)` and `u ~ factor(h)` does not authorize
+`y ~ factor(h)`. Clipped formulas can share a release only if the full ordered
+predictor basis, factor definitions, center, scales and radius agree. They
+share the clipping map before computing moments; projection never re-clips
+rows. A projection can only select entries still present in its source.
 
 Projection copies the logical binary64 statistics and selects the same rows
 of the source's sparse decoder. For source decoder `L` and selection `P`,

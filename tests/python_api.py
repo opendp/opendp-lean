@@ -4814,7 +4814,12 @@ def check_joint_formula_fits():
     assert list(snapped) == ["A", "B"]
     assert snapped["A"].response_names_ == ("y",) and snapped["B"].response_names_ == ("u",)
     assert len(model.refit(penalties=(0., 1.))) == 2
-    assert model.refit("y ~ x", alpha=2).feature_names_ == ("x",)
+    expected = model.refit("y ~ x", alpha=2)
+    model.set_params(formula="y ~ x", alpha=2)
+    assert model.refit() == expected == model.refit(penalties=(2.,))[0]
+    model.set_params(formula="y ~ w")
+    with TestCase().assertRaises(dp.OpenDPException):
+        model.refit()
 
 
 check_joint_formula_fits()
@@ -4955,8 +4960,8 @@ def check_instrumental_variables():
     data = pd.DataFrame([[field[0] for field in row] for row in rows], columns=bounds)
     model = dp.LinearModel(formulas, bounds=bounds, max_rows=16, retain_moments=True, response_gram=True)
     from unittest.mock import patch
-    from opendp.fitting import _formula_designs
-    with patch("opendp.fitting._formula_designs", wraps=_formula_designs) as parse:
+    from opendp.fitting import _parse_formula
+    with patch("opendp.fitting._parse_formula", wraps=_parse_formula) as parse:
         model.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e12))
         assert parse.call_count == len(formulas)
     assert set(model.predict(data)) == set(formulas)
@@ -5090,19 +5095,21 @@ def check_factor_submodel_projection():
                                            dp.LinearModel("y ~ factor(h)")])
     assert enriched.transformation(rows) == full.transformation(rows)
     assert enriched.transformation.map(1) == full.transformation.map(1)
-    for formula, coefficients, names, predictions in (
-        ("y ~ factor(h)", (2.,6.,3.), ("factor(h)[h1]", "factor(h)[h2]"), (2,8,5,2,8,5)),
-        ("y ~ factor(g)", (11/3,8/3), ("factor(g)[g1]",), (11/3,11/3,11/3,19/3,19/3,19/3))):
+    for formula, coefficients, regularized, names, predictions in (
+        ("y ~ factor(h)", (2.,6.,3.), (3.8,2.8,.8), ("factor(h)[h1]", "factor(h)[h2]"), (2,8,5,2,8,5)),
+        ("y ~ factor(g)", (11/3,8/3), (4.2,1.6), ("factor(g)[g1]",), (11/3,11/3,11/3,19/3,19/3,19/3))):
         target = dp.LinearModel(formula).plan(domain)
         projected = target.project_moments(release)
         state, ridge = projected.fit(0., 1.)
         np.testing.assert_allclose((state.intercept_[0], *state.coef_[0]), coefficients, atol=1e-12)
         assert state.feature_names_ == names and state.response_names_ == ("y",)
         np.testing.assert_allclose(state.predict(rows), predictions, atol=1e-12)
+        np.testing.assert_allclose((ridge.intercept_[0], *ridge.coef_[0]), regularized, atol=1e-12)
         assert ridge.feature_names_ == state.feature_names_
         assert projected.noise.view.size == release.noise.view.size
-    for formula in ("y ~ factor(g)+factor(h)", "y ~ 1"):
-        dp.LinearModel(formula).plan(domain).project_moments(release).fit(0.)
+    for formula, coefficients in (("y ~ factor(g)+factor(h)", (2/3,8/3,6,3)), ("y ~ 1", (5.,))):
+        state, = dp.LinearModel(formula).plan(domain).project_moments(release).fit(0.)
+        np.testing.assert_allclose((state.intercept_[0], *state.coef_[0]), coefficients, atol=1e-12)
     for changes in ({"levels": ["h1", "h0", "h2"]}, {"reference": "h1"}, {"other": "h1"}):
         changed = {**schema, "h": {**schema["h"], **changes}}
         other = dp.moments_domain(bounds, max_rows=6, fixed=False, schema=changed)
@@ -5117,7 +5124,8 @@ def check_factor_submodel_projection():
         dp.LinearModel("y ~ 0+x+x:factor(g)+x:factor(h)").plan(extended)
     dp.LinearModel("y ~ x+x:factor(g)+x:factor(h)").plan(extended)
     dp.LinearModel("y ~ 0+x+x:factor(g)").plan(extended)
-    dp.LinearModel("y ~ 0+x:factor(g)").plan(extended)
+    compile_fit(extended, models=[dp.LinearModel("y ~ 0+x:factor(g)"),
+                                  dp.LinearModel("y ~ 0+x:factor(h)")])
 
     joint_bounds = {**bounds, "u": 25.}
     joint_domain = dp.moments_domain(joint_bounds, max_rows=6, fixed=False, schema=schema)
@@ -5129,6 +5137,12 @@ def check_factor_submodel_projection():
     assert joint.design_rows is not None and joint.mapped_requests
     assert reorder.transformation(joint_rows) == physical
     assert reorder.transformation.map(1) == joint.transformation.map(1)
+    states, clean = joint.make_measurement(scale=0., retain_moments=True)(joint_rows)
+    assert states == joint.fit_from_moments(clean)
+    assert clean.statistics == joint.moments_from_release(physical).statistics
+    probabilities = [0., 1., 2.]
+    assert (joint.make_measurement(scale=100.).map(1).delta(probabilities) ==
+            joint.make_moment_measurement(scale=100.).map(1).delta(probabilities))
     workload, _ = dp.t.compile_moment_views(*joint.design_rows.output_space,
                                              consumers={"fit": joint.mapped_requests})
     bound = bind_fit(workload, models=models, design_rows=joint.design_rows)
@@ -5140,11 +5154,14 @@ def check_factor_submodel_projection():
     retained = joint.moments_from_release(draw, scale=.25)
     states = joint.fit_from_moments(retained)
     selected_views = []
-    for model, state in zip(models, states, strict=True):
+    decoder_indices = ((0, 6, 1, 7, 2), (0, 8, 11, 3, 9, 10, 12, 4, 5))
+    for model, state, indices in zip(models, states, decoder_indices, strict=True):
         target = model.plan(joint_domain)
         selected = target.project_moments(retained)
         assert selected.fit(0.)[0] == state
-        assert selected.noise.view.size == len(physical)
+        assert selected.noise.view.size == len(physical) == 13
+        assert selected.noise.view.rows == tuple(((i, 1),) for i in indices)
+        assert selected.statistics == tuple(draw[i] for i in indices)
         summary = selected.summary
         gram = np.block([[np.array([[summary.mass]]), np.array([summary.feature_sums])],
                          [np.array([summary.feature_sums]).T, np.array(summary.feature_gram)]])
@@ -5154,8 +5171,7 @@ def check_factor_submodel_projection():
     a, b = selected_views
     ca, cb = [1]+[0]*(len(a.rows)-1), [1]+[0]*(len(b.rows)-1)
     covariance = a.ideal_covariance(ca, b, cb, scale=.25)
-    assert covariance == Fraction(1, 16) * sum(x*y for x, y in zip(a.adjoint(ca), b.adjoint(cb), strict=True))
-    assert covariance > 0
+    assert covariance == Fraction(1, 16)
     with TestCase().assertRaises(dp.OpenDPException):
         dp.LinearModel("y ~ factor(h)").plan(joint_domain).project_moments(retained)
 
@@ -5181,13 +5197,20 @@ def check_factor_submodel_projection():
     clipped_models = [dp.LinearModel("y ~ x", design_clip=clip), dp.LinearModel("u ~ x", design_clip=clip)]
     clipped = compile_fit(clip_domain, models=clipped_models)
     clipped_release = clipped.moments_from_release(clipped.transformation(clip_rows))
-    assert len(clipped.fit_from_moments(clipped_release)) == 2
-    for model in clipped_models:
-        model.plan(clip_domain).project_moments(clipped_release).fit(0.)
+    clipped_workload, _ = dp.t.compile_moment_views(*clipped.design_rows.output_space,
+                                                     consumers={"fit": clipped.mapped_requests})
+    clipped_reversed = bind_fit(clipped_workload, models=clipped_models[::-1], design_rows=clipped.design_rows)
+    clipped_states = clipped.fit_from_moments(clipped_release)
+    assert clipped_reversed.fit_from_moments(clipped_release) == clipped_states[::-1]
+    for model, state in zip(clipped_models, clipped_states, strict=True):
+        assert model.plan(clip_domain).project_moments(clipped_release).fit(0.) == (state,)
     with TestCase().assertRaises(dp.OpenDPException):
         dp.LinearModel("y ~ x", design_clip={"radius": 2.}).plan(clip_domain).project_moments(clipped_release)
+    changed_basis = dp.LinearModel("y ~ x+x:x", design_clip=clip)
     with TestCase().assertRaises(dp.OpenDPException):
-        dp.LinearModel("y ~ x+x:x", design_clip=clip).plan(clip_domain).project_moments(clipped_release)
+        changed_basis.plan(clip_domain).project_moments(clipped_release)
+    with TestCase().assertRaises(dp.OpenDPException):
+        compile_fit(clip_domain, models=[changed_basis, clipped_models[1]])
 
 
 check_factor_submodel_projection()

@@ -24,10 +24,12 @@ def FitConsumers.jointLayout? (consumers : FitConsumers) : Option JointFitLayout
   if (factors.map (·.column)).eraseDups.length != factors.length then none else
   let factor := if factors.isEmpty then none else some (⟨factors⟩ : FitFactorSet)
   let domain := factor.elim input (·.domain input)
-  let seed : FitPlanLayout := ⟨.linear ⟨domain,first.layout.design⟩,none,factor⟩
-  let expanded ← seed.translateSummary? { first.tag with clip := none }
-  let anchorLayout : LinearFitLayout := ⟨domain,{ first.layout.design with terms := expanded.features }⟩
-  let anchor : FitPlanLayout := ⟨.linear anchorLayout,first.clip,factor⟩
+  -- The tag reader expects a valid linear layout. Use a deterministic
+  -- response to encode the map, without adding its statistics to the union.
+  let responses := tags.flatMap (·.source.summaryLayout.responses)
+  let y ← (responses.mergeSort (fun a b => (@compare _ lexOrd a b).isLE)).head?
+  let terms := if first.clip.isSome then first.layout.design.terms else []
+  let anchor : FitPlanLayout := ⟨.linear ⟨domain,⟨[y],terms,true,none,false⟩⟩,first.clip,factor⟩
   let layouts ← tags.mapM fun tag => do
     let .linear layout := tag.source | none
     let summary ← anchor.translateSummary? tag
@@ -69,12 +71,10 @@ def jointSelection? (first : LinearFitLayout) (entries : List FitSummaryEntry)
   target.monomials.mapM fun term => terms.findIdx? (· == term)
 
 def JointFitLayout.translated? (joint : JointFitLayout) (target : FitPlanLayout) : Option FitSummaryLayout := do
+  let .linear _ := target.source | none
   let first ← joint.layouts.head?
-  match joint.mapping with
-  | some mapping => mapping.translateSummary? target
-  | none =>
-    if target.mapped || target.inputDomain != first.domain then none else
-    some target.moments.summaryLayout
+  let source := joint.mapping.getD ⟨.linear first,none,none⟩
+  source.translateSummary? target
 
 def JointFitLayout.selection? (joint : JointFitLayout) (target : FitPlanLayout) : Option (List Nat) := do
   let first ← joint.layouts.head?

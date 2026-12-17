@@ -775,9 +775,8 @@ def fitRequestValue : RowMomentRequest → Value
 def ffiFitPlanInfo (s : PackedSpace) (specifications : Value) (includeRequests : UInt8) : Option Value := do
   let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
   let consumers ← fitConsumers? d specifications
-  let designs := consumers.linear.map fun c => match c.estimator with
-    | .leastSquares _ => linearDesignValue c.layout.design
-    | .iv structural => linearDesignValue structural.design
+  let designs := consumers.linear.map fun c =>
+    Value.product (fitPlanLayoutValue c.tag) (fitPlanLayoutValue c.outputTag)
   if let some layout := consumers.coveringLayout? then
     let requests := if includeRequests == 1 || (includeRequests == 2 && layout.mapped) then
       layout.requests.map fitRequestValue else []
@@ -1025,7 +1024,7 @@ def jointConsumerStatesValue? (c : FitConsumers) (source : JointFitLayout) (s : 
 def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Option Value := do
   if let some (joint,_,_,_) := jointFitPlan? p then
     let c ← fitConsumers? (← joint.inputDomain?) specifications
-    if c.linear.any (fun r => (joint.selection? r.tag).isNone ||
+    if c.vector.isSome || c.linear.any (fun r => (joint.selection? r.tag).isNone ||
         r.auxiliary.any (fun t => (joint.selection? t).isNone)) then none else
     let data ← (← (← release.second).as .f64Array).data.mapM decodeFloat
     if let some source := readJointFitLayout? (← release.first) then
