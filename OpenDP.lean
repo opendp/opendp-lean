@@ -961,19 +961,19 @@ def ffiProjectFitMoments (p : Packed) (release : Value) : Option Value := do
 def fitCompatibleData? (target : FitPlanLayout) (release : Value) : Option (Array Rat) :=
   (fitProjectRelease? target release (fun data => data.data.mapM decodeFloat)).map Prod.snd
 
-def fitConsumerStatesValue? (c : FitConsumers) (source : FitPlanLayout) (s : Array Rat) :
+def fitConsumerStatesValue? (c : FitConsumers) (select : FitPlanLayout → Option FitSummary) :
     Option Value := do
-  let (vector,linear) ← c.fit? source s
+  let (vector,linear) ← c.fit? select
   let tagged := (c.linear.zip linear).map fun (request,state) =>
     Value.product (fitPlanLayoutValue request.tag) (linearStateValue state)
   return .product (.list (vector.map fitStateValue).toArray) (.list tagged.toArray)
 
 def jointConsumerStatesValue? (c : FitConsumers) (source : JointFitLayout) (s : Array Rat) :
     Option Value := do
-  let states ← source.fit? c s
-  let tagged := (c.linear.zip states).map fun (request,state) =>
-    Value.product (fitPlanLayoutValue request.tag) (linearStateValue state)
-  return .product (.list #[]) (.list tagged.toArray)
+  let select ← source.selector? s
+  fitConsumerStatesValue? c fun target => do
+    let .linear layout := target.source | none
+    if target.mapped then none else select layout
 
 @[export odp_lean_fit_plan_released_moments]
 def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Option Value := do
@@ -986,11 +986,12 @@ def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Op
       return ← jointConsumerStatesValue? c source data
     let source ← readFitPlanLayout? (← release.first)
     if !c.coveredBy source then none else
-    return ← fitConsumerStatesValue? c source data
+    return ← fitConsumerStatesValue? c (fun target => source.selectSummary? target data)
   let (l,_,_,_) ← fitPlan? p
   let c ← fitConsumers? l.inputDomain specifications
   if !c.coveredBy l then none else
-  fitConsumerStatesValue? c l (← fitCompatibleData? l release)
+  let data ← fitCompatibleData? l release
+  fitConsumerStatesValue? c (fun target => l.selectSummary? target data)
 
 @[export odp_lean_refit_linear]
 def ffiRefitLinear (p : Packed) (release penalties : Value) : Option Value := do
@@ -1001,7 +1002,7 @@ def ffiRefitLinear (p : Packed) (release penalties : Value) : Option Value := do
   let .linear l := tag.source | none
   let s ← fitCompatibleData? tag release
   let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map fun q => ⟨l,q,tag.clip,tag.factor⟩⟩
-  (← fitConsumerStatesValue? c tag s).second
+  (← fitConsumerStatesValue? c (fun target => tag.selectSummary? target s)).second
 
 def fitSummaryVectorValue? (v : Array Rat) : Option Value :=
   (v.mapM fitRound?).map fun xs => .mk .f64Array ⟨xs⟩
@@ -1067,7 +1068,8 @@ def ffiMakeFit (p : Packed) (specifications : Value) (scale : UInt64) (retain : 
   let consumers ← fitConsumers? l.inputDomain specifications
   if !consumers.coveredBy l then none else
   makeFitMeasurement? p scale retain
-    (fitAfterNoise l schema width rows (fitConsumerStatesValue? consumers l))
+    (fitAfterNoise l schema width rows (fun s =>
+      fitConsumerStatesValue? consumers (fun target => l.selectSummary? target s)))
 
 @[export odp_lean_make_linear_fit]
 def ffiMakeLinearFit (p : Packed) (penalties : Value) (scale : UInt64) (retain : UInt8) :
@@ -1084,7 +1086,8 @@ def ffiMakeLinearFit (p : Packed) (penalties : Value) (scale : UInt64) (retain :
     let (tag,schema,width,rows) ← fitPlan? p
     let .linear l := tag.source | none
     let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map fun q => ⟨l,q,tag.clip,tag.factor⟩⟩
-    let solve := fun s => (fitConsumerStatesValue? c tag s).bind Value.second
+    let solve := fun s =>
+      (fitConsumerStatesValue? c (fun target => tag.selectSummary? target s)).bind Value.second
     makeFitMeasurement? p scale retain (fitAfterNoise tag schema width rows solve)
 
 private theorem fitOptionResult_ok {E A : Type} {r : Except E A} {a : A}

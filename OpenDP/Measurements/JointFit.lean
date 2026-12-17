@@ -41,17 +41,32 @@ def JointFitLayout.requests (joint : JointFitLayout) : List RowMomentRequest :=
 
 /-- Select only entries that were requested with the same statistical role.
     Physical aliases are shared after this check. -/
+def jointSelection? (first : LinearFitLayout) (entries : List FitSummaryEntry)
+    (terms : List LinearTerm) (target : LinearFitLayout) :
+    Option (List Nat) := do
+  if !target.valid || target.domain != first.domain ||
+      target.design.weight != first.design.weight then none else
+  let desired := target.summaryLayout.entries.toList
+  if !desired.all entries.contains then none else
+  target.summaryLayout.monomials.mapM fun term => terms.findIdx? (· == term)
+
 def JointFitLayout.selection? (joint : JointFitLayout) (target : LinearFitLayout) :
     Option (List Nat) := do
   let first ← joint.layouts.head?
-  if !joint.valid || !target.valid || target.domain != first.domain ||
-      target.design.weight != first.design.weight then none else
-  let layouts := joint.layouts.map LinearFitLayout.summaryLayout
-  let entries := layouts.flatMap (·.entries.toList)
-  let desired := target.summaryLayout.entries.toList
-  if !desired.all entries.contains then none else
+  if !joint.valid then none else
+  jointSelection? first (joint.layouts.flatMap (·.summaryLayout.entries.toList)) joint.monomials target
+
+/-- Prepare the joint coordinate order and roles once for all consumers. -/
+def JointFitLayout.selector? (joint : JointFitLayout) (data : Array Rat) :
+    Option (LinearFitLayout → Option FitSummary) := do
+  let first ← joint.layouts.head?
   let terms := joint.monomials
-  target.summaryLayout.monomials.mapM fun term => terms.findIdx? (· == term)
+  if !joint.valid || data.size != terms.length then none else
+  let entries := joint.layouts.flatMap (·.summaryLayout.entries.toList)
+  return fun target => do
+    let indices ← jointSelection? first entries terms target
+    let selected ← indices.toArray.mapM (data[·]?)
+    target.summaryLayout.decodeBlocks? selected
 
 def JointFitLayout.selectSummary? (joint : JointFitLayout) (target : LinearFitLayout)
     (data : Array Rat) : Option FitSummary := do
@@ -59,14 +74,5 @@ def JointFitLayout.selectSummary? (joint : JointFitLayout) (target : LinearFitLa
   let indices ← joint.selection? target
   let selected ← indices.toArray.mapM (data[·]?)
   target.summaryLayout.decodeBlocks? selected
-
-def JointFitLayout.fit? (joint : JointFitLayout) (consumers : FitConsumers) (data : Array Rat) :
-    Option (List LinearFitState) := do
-  if consumers.vector.isSome then none else
-  consumers.linear.mapM fun consumer => do
-    if consumer.clip.isSome || consumer.factor.isSome then none else
-    let summary ← joint.selectSummary? consumer.layout data
-    let [state] ← consumer.layout.fitSummary? summary [consumer.penalty] | none
-    return state
 
 end OpenDP

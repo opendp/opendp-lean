@@ -4764,6 +4764,12 @@ def check_joint_formula_fits():
     assert len(release.statistics) == 15
     fitted = plan.fit_from_moments(release)
     assert reorder.fit_from_moments(release) == (fitted[1], fitted[0], fitted[0])
+    path_models = [models[0], models[1], dp.LinearModel("y ~ x + z", alpha=2.), models[0]]
+    path = compile_fit(domain, models=path_models)
+    assert path.transformation(rows) == physical
+    path_states = path.fit_from_moments(release)
+    projected = compile_fit(domain, models=[models[0]]).project_moments(release)
+    assert path_states == (fitted[0], fitted[1], projected.fit(2.)[0], fitted[0])
     selected_views = []
     for model, state in zip(models, fitted, strict=True):
         target = compile_fit(domain, models=[model])
@@ -4895,6 +4901,9 @@ def check_instrumental_variables():
                     "y ~ iv(d, z1) + iv(d, z2)", "y ~ iv(d, missing)"):
         with TestCase().assertRaises((ValueError, dp.OpenDPException)):
             dp.LinearModel(formula).plan(domain)
+    aliases = {"x": 0, "z1": 1, "z_alias": 1, "z2": 2, "d": 3, "y": 4}
+    with TestCase().assertRaisesRegex(ValueError, "IV roles must be distinct"):
+        dp.LinearModel("y ~ x + iv(d, z1 + z_alias)", columns=aliases).plan(domain)
     for options in (dict(alpha=1), dict(weight="x"), dict(design_clip={"radius":1.})):
         with TestCase().assertRaises((ValueError, dp.OpenDPException)):
             dp.LinearModel(formulas["iv"], **options).plan(domain)
@@ -4911,6 +4920,8 @@ def check_instrumental_variables():
     model.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e12))
     assert set(model.predict(data)) == set(formulas)
     assert set(model.refit()) == set(formulas)
+    with TestCase().assertRaisesRegex(ValueError, "single formula"):
+        model.refit(formula=formulas)
     with TestCase().assertRaisesRegex(ValueError, "IV does not support penalties"):
         model.refit(penalties=(0.,))
     with TestCase().assertRaisesRegex(ValueError, "IV does not support penalties"):
@@ -4994,6 +5005,8 @@ def check_multiple_factor_interaction():
     three_bounds = {"g": None, "h": None, "k": None, "y": 40.}
     three_schema = {**schema, "k": {"levels": ["E", "F"], "other": "F"}}
     three_domain = dp.moments_domain(three_bounds, max_rows=8, fixed=False, schema=three_schema)
+    with TestCase().assertRaisesRegex(ValueError, "hierarchical"):
+        dp.LinearModel("y ~ factor(g)*factor(h) + factor(k) + factor(g):factor(h):factor(k)").plan(three_domain)
     triple = []
     for g, h, k in product((0, 1), repeat=3):
         y = 1+2*g+3*h+4*k+5*g*h+6*g*k+7*h*k+8*g*h*k

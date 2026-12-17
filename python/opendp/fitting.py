@@ -1467,6 +1467,17 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
                         raise ValueError("IV requires unweighted unpenalized ordinary rows without design clipping")
                     structural = self.__sklearn_clone__()
                     structural.formula = iv[1]
+                    # Formula names can alias the same physical component. Check
+                    # IV roles before native design normalization removes duplicates.
+                    _, ys, reduced_terms, _, _, _ = model._design(domain)
+                    _, _, structural_terms, _, _, _ = structural._design(domain)
+                    controls = structural_terms[:-1]
+                    instruments = reduced_terms[len(controls):]
+                    roles = [tuple(ys[i:i+2]) for i in range(0, len(ys), 2)]
+                    roles.extend(tuple(term) for term in instruments)
+                    control_refs = {tuple(term[i:i+2]) for term in controls for i in range(0, len(term), 2)}
+                    if len(set(roles)) != len(roles) or any(role in control_refs for role in roles):
+                        raise ValueError("IV roles must be distinct numeric columns")
                     reduced_plan = compile_fit(domain, metric, models=[model], response_gram=self.response_gram)
                     structural_plan = compile_fit(domain, metric, models=[structural], response_gram=self.response_gram)
                     iv_specs.append((position, reduced_plan, structural_plan))
@@ -1579,6 +1590,8 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         moments = getattr(self, "moments_", None)
         if moments is None:
             raise ValueError("Fit with retain_moments=True to refit a release")
+        if isinstance(formula, Mapping):
+            raise ValueError("A target refit requires a single formula")
         if formula is None and isinstance(self.formula, Mapping):
             if response_gram is not None:
                 raise ValueError("Supply a target formula when changing its response Gram")

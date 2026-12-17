@@ -374,6 +374,8 @@ local({
                      7*(h=="D")*(k=="F") + 8*(g=="B")*(h=="D")*(k=="F"))
     triple_schema <- c(schema, list(k=list(levels=c("E","F"),other="F")))
     triple_domain <- moments_domain(c(g=NA,h=NA,k=NA,y=40),8,FALSE,schema=triple_schema)
+    stopifnot(fails(dp_lm_plan(y ~ factor(g)*factor(h) + factor(k) +
+                               factor(g):factor(h):factor(k), triple_domain), "hierarchical"))
     three <- dp_lm_plan(y ~ factor(g)*factor(h)*factor(k),triple_domain)
     three_fit <- dp_lm_refit(three,dp_lm_moments(three,invoke(three$transformation,triple)))
     stopifnot(close(predict(three_fit,triple),triple$y))

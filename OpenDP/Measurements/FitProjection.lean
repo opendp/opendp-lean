@@ -109,11 +109,11 @@ def FitConsumers.coveringLayout? (c : FitConsumers) : Option FitPlanLayout :=
   let vector := c.vector.toList.map (fun (l,_) => ⟨.vector l,none,none⟩)
   (formulas ++ vector).find? c.coveredBy
 
-def FitConsumers.fit? (c : FitConsumers) (source : FitPlanLayout) (data : Array Rat) :
+def FitConsumers.fit? (c : FitConsumers) (select : FitPlanLayout → Option FitSummary) :
     Option (List MomentFitState × List LinearFitState) := do
   let vector : Option (List MomentFitState × Option (Array MomentFitEigenpair)) ←
     c.vector.mapM fun (l,models) => do
-      let summary ← source.selectSummary? ⟨.vector l,none,none⟩ data
+      let summary ← select ⟨.vector l,none,none⟩
       let stats ← summary.vectorStatistics? l.fitResponse
       let raw ← if models.any MomentFitModel.needsRawSpectrum then (fitSpectrum? stats).map some
         else some none
@@ -124,7 +124,7 @@ def FitConsumers.fit? (c : FitConsumers) (source : FitPlanLayout) (data : Array 
     if linear[i]!.isSome then continue
     let tag := request.tag
     let group := indexed.filter (fun (r,_) => r.tag == tag)
-    let summary ← source.selectSummary? tag data
+    let summary ← select tag
     let summary := request.clip.elim summary (·.rescale summary)
     -- A mixed vector fit can share the unweighted centered spectrum when
     -- it uses the same ordered feature scatter.
