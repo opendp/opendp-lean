@@ -11,6 +11,7 @@ public import OpenDP.Measurements.MomentFitPlan
 public import OpenDP.Measurements.LinearFit
 public import OpenDP.Measurements.EstimatorRows
 public import OpenDP.Measurements.FitProjection
+public import OpenDP.Measurements.GroupedLinearFit
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
@@ -819,18 +820,64 @@ def linearStateValue (s : LinearFitState) : Value :=
   .product (.mk .nat s.rank) (.product (.mk .f64Array ⟨s.intercept⟩)
     (.list (s.coefficients.map (fun b => .mk .f64Array ⟨b⟩))))
 
+def groupedLinearTag (l : GroupedLinearLayout) : Value :=
+  .product (.mk .natList [5,l.rowCap,l.carrier,l.random.toNat])
+    (.product (.product (.mk .natList l.person)
+      (.list (l.columns.map (Value.mk .natList)).toArray)) (fitPlanLayoutValue l.base))
+
+def readGroupedLinearTag? (v : Value) : Option GroupedLinearLayout := do
+  let [5,b,carrier,random] ← (← v.first).as .natList | none
+  let payload ← v.second
+  let names ← payload.first
+  let person ← (← names.first).as .natList
+  let columns ← (← fitTuple? (← names.second)).mapM (·.as .natList)
+  let base ← readFitPlanLayout? (← payload.second)
+  let l : GroupedLinearLayout := ⟨base,person,columns,b,carrier,random == 1⟩
+  if random ≤ 1 && l.valid then some l else none
+
+def groupedFitPlan? (p : Packed) :
+    Option (GroupedLinearLayout × Value × Nat × List (List (Nat × Rat))) := do
+  let (schema,width,rows) ← fitPlanRows? p
+  let l ← readGroupedLinearTag? schema
+  if rows.length != l.width then none else
+  let carrier := if l.carrier == 0 then DomainKey.momentGrouped else .momentShared
+  if p.input.domain != carrier || p.input.metric != .symmetric then none else
+  return (l,schema,width,rows)
+
+def groupedFitProject? (target : GroupedLinearLayout) (release : Value) :
+    Option (List Nat × Array Float) := do
+  let source ← readGroupedLinearTag? (← release.first)
+  let indices ← source.select? target
+  let data ← (← release.second).as .f64Array
+  if data.size != source.width || !data.data.all (fun x => (decodeFloat x).isSome) then none else
+  return (indices, ← indices.toArray.mapM (fun i => data.data[i]?))
+
+def groupedLinearStatesValue? (l : GroupedLinearLayout) (data : FloatArray) (alphas : List Rat) :
+    Option Value := do
+  let states ← l.fit? (← data.data.mapM decodeFloat) alphas
+  let encode (v : GroupedVariance) : Value :=
+    let status (n : Nat) := .product (.mk .nat n) (Value.optional none)
+    match v with
+    | .counts => status 0
+    | .design => status 1
+    | .available boundary a b =>
+      .product (.mk .nat (if boundary then 2 else 3))
+        (Value.optional (some (.mk .f64Array ⟨#[a,b]⟩)))
+  return .list (states.map (fun (state,variance) =>
+    variance.elim (linearStateValue state) (fun v => .product (linearStateValue state) (encode v)))).toArray
+
 def fitDecodedRelease? (schema : Value) (width : Nat) (rows : List (List (Nat × Rat)))
     (v : Value) : Option Value := do
   return .product schema (.mk .f64Array (← fitDecode? width rows v))
 
 @[export odp_lean_decode_fit_moment_release]
 def ffiDecodeFitMomentRelease (p : Packed) (release : Value) : Option Value := do
-  let (_,schema,width,rows) ← fitPlan? p
+  let (schema,width,rows) ← (fitPlan? p).map Prod.snd <|> (groupedFitPlan? p).map Prod.snd
   fitDecodedRelease? schema width rows release
 
 @[export odp_lean_make_fit_moment_release]
 def ffiMakeFitMomentRelease (p : Packed) (scale : UInt64) : Option PackedMeasurement := do
-  let (_,schema,width,rows) ← fitPlan? p
+  let (schema,width,rows) ← (fitPlan? p).map Prod.snd <|> (groupedFitPlan? p).map Prod.snd
   let noisy ← fitGaussian? p scale
   (noisy.postprocess (Value.optional ∘ fitDecodedRelease? schema width rows)).toOption
 
@@ -844,6 +891,9 @@ def fitProjectRelease? (target : FitPlanLayout) (release : Value)
 
 @[export odp_lean_project_fit_moments]
 def ffiProjectFitMoments (p : Packed) (release : Value) : Option Value := do
+  if let some (target,schema,_,_) := groupedFitPlan? p then
+    let (indices,data) ← groupedFitProject? target release
+    return .product (.product schema (.mk .f64Array ⟨data⟩)) (.mk .natList indices)
   let (target,schema,_,_) ← fitPlan? p
   let (indices,data) ← fitProjectRelease? target release fun data =>
     if data.data.all (fun x => (decodeFloat x).isSome) then some data.data else none
@@ -866,6 +916,9 @@ def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Op
 
 @[export odp_lean_refit_linear]
 def ffiRefitLinear (p : Packed) (release penalties : Value) : Option Value := do
+  if let some (l,_,_,_) := groupedFitPlan? p then
+    let (_,data) ← groupedFitProject? l release
+    return ← groupedLinearStatesValue? l ⟨data⟩ (← linearPenalties? penalties)
   let (tag,_,_,_) ← fitPlan? p
   let .linear l := tag.source | none
   let s ← fitCompatibleData? tag release
@@ -878,11 +931,7 @@ def fitSummaryVectorValue? (v : Array Rat) : Option Value :=
 def fitSummaryMatrixValue? (m : Array (Array Rat)) : Option Value :=
   (m.mapM fitSummaryVectorValue?).map Value.list
 
-@[export odp_lean_fit_moment_summary]
-def ffiFitMomentSummary (release : Value) : Option Value := do
-  let layout ← readFitPlanLayout? (← release.first)
-  let l := layout.moments.summaryLayout
-  let s ← l.decode? (← (← release.second).as .f64Array)
+def fitSummaryValue? (l : FitSummaryLayout) (s : FitSummary) : Option Value := do
   let optional {α : Type} (encode : α → Option Value) (v : Option α) : Option Value :=
     (v.mapM encode).map Value.optional
   let publicMass := if s.mass.isSome then l.publicMass else none
@@ -897,6 +946,17 @@ def ffiFitMomentSummary (release : Value) : Option Value := do
     ← optional fitSummaryVectorValue? s.responseSums,
     ← optional fitSummaryMatrixValue? s.featureResponse,
     ← optional fitSummaryMatrixValue? s.responseGram]
+
+@[export odp_lean_fit_moment_summary]
+def ffiFitMomentSummary (release : Value) : Option Value := do
+  let schema ← release.first
+  let data ← (← release.second).as .f64Array
+  if let some l := readGroupedLinearTag? schema then
+    if data.size != l.width then none else
+    fitSummaryValue? l.pooled (← l.pooled.decode? ⟨data.data.extract 0 l.pooled.width⟩)
+  else
+    let l := (← readFitPlanLayout? schema).moments.summaryLayout
+    fitSummaryValue? l (← l.decode? data)
 
 def fitAfterNoise (l : FitPlanLayout) (schema : Value) (width : Nat)
     (rows : List (List (Nat × Rat))) (solve : Array Rat → Option Value) (retain : Bool)
@@ -924,11 +984,20 @@ def ffiMakeFit (p : Packed) (specifications : Value) (scale : UInt64) (retain : 
 @[export odp_lean_make_linear_fit]
 def ffiMakeLinearFit (p : Packed) (penalties : Value) (scale : UInt64) (retain : UInt8) :
     Option PackedMeasurement := do
-  let (tag,schema,width,rows) ← fitPlan? p
-  let .linear l := tag.source | none
-  let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map fun q => ⟨l,q,tag.clip,tag.factor⟩⟩
-  let solve := fun s => (fitConsumerStatesValue? c tag s).bind Value.second
-  makeFitMeasurement? p scale retain (fitAfterNoise tag schema width rows solve)
+  if let some (l,schema,width,rows) := groupedFitPlan? p then
+    let alphas ← linearPenalties? penalties
+    if l.random && alphas.any (· != 0) then none else
+    makeFitMeasurement? p scale retain fun retain v =>
+      .optional (do
+        let stats ← fitDecode? width rows v
+        let states ← groupedLinearStatesValue? l stats alphas
+        return if retain then .product states (.product schema (.mk .f64Array stats)) else states)
+  else do
+    let (tag,schema,width,rows) ← fitPlan? p
+    let .linear l := tag.source | none
+    let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map fun q => ⟨l,q,tag.clip,tag.factor⟩⟩
+    let solve := fun s => (fitConsumerStatesValue? c tag s).bind Value.second
+    makeFitMeasurement? p scale retain (fitAfterNoise tag schema width rows solve)
 
 private theorem fitOptionResult_ok {E A : Type} {r : Except E A} {a : A}
     (h : r.toOption = some a) : r = .ok a := by
@@ -975,13 +1044,18 @@ theorem ffiMakeLinearFit_privacy (p : Packed) (penalties : Value) (scale : UInt6
       p.thenMeasurement gaussian = .ok noisy ∧ fitted.map d = noisy.map d ∧
       (fitted.certified ↔ noisy.certified) := by
   unfold ffiMakeLinearFit at h
-  obtain ⟨⟨l,schema,width,rows⟩,_,h⟩ := Option.bind_eq_some_iff.mp h
-  cases hs : l.source with
-  | vector => simp [hs] at h
-  | linear =>
-    simp only [hs] at h
-    obtain ⟨alphas,_,h⟩ := Option.bind_eq_some_iff.mp h
-    exact makeFitMeasurement_privacy _ _ _ _ _ h d
+  split at h
+  · obtain ⟨alphas,_,h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · contradiction
+    · exact makeFitMeasurement_privacy _ _ _ _ _ h d
+  · obtain ⟨⟨l,schema,width,rows⟩,_,h⟩ := Option.bind_eq_some_iff.mp h
+    cases hs : l.source with
+    | vector => simp [hs] at h
+    | linear =>
+      simp only [hs] at h
+      obtain ⟨alphas,_,h⟩ := Option.bind_eq_some_iff.mp h
+      exact makeFitMeasurement_privacy _ _ _ _ _ h d
 
 def linearState? (state : Value) : Option LinearFitState := do
   let rank ← (← state.first).as .nat
@@ -989,6 +1063,21 @@ def linearState? (state : Value) : Option LinearFitState := do
   let a ← (← parts.first).as .f64Array
   let b ← (← fitTuple? (← parts.second)).mapM (fun v => (v.as .f64Array).map FloatArray.data)
   return ⟨rank,a.data,b.toArray⟩
+
+@[export odp_lean_fit_residual_crossproducts]
+def ffiFitResidualCrossproducts (release state : Value) : Option Value := do
+  let schema ← release.first
+  let data ← (← release.second).as .f64Array
+  let fit ← linearState? state
+  if let some l := readGroupedLinearTag? schema then
+    if data.size != l.width then none else
+    let s ← l.pooled.decode? ⟨data.data.extract 0 l.pooled.width⟩
+    fitSummaryMatrixValue? (← (← l.linear).residualCross? s fit)
+  else
+    let l ← readFitPlanLayout? schema
+    let .linear d := l.source | none
+    let s ← l.moments.summaryLayout.decode? data
+    fitSummaryMatrixValue? (← d.residualCross? s fit l.clip)
 
 def linearPrediction? (v : Value) : Option (List LinearTerm × Option FitFactor) :=
   (linearTerms? v).map (fun ts => (ts,none)) <|>
@@ -1144,6 +1233,55 @@ def compileEqualityMoments? {K : Type} (d : MomentGroupedDomain K)
   let rows := List.ofFn fun i : Fin logical.size =>
     (layout.views i).weights.map fun (j,q) => (j.val,q)
   return (t,rows)
+
+/-- Bind one grouped formula to the existing equality workload. The optional
+    factor is appended inside each complete protected unit. -/
+def makeGroupedLinearLayout? {K : Type} (d : MomentGroupedDomain K) (carrier : Nat)
+    (key : SpaceKey) (desc : Value) (person : List Nat) (columns : List (List Nat)) (random : Bool)
+    (pack : VerifiedTransformation (MomentGroupedDomain K) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat) → Packed)
+    (packRows : VerifiedTransformation (MomentGroupedDomain K) SymmetricDistance
+      (MomentGroupedDomain K) SymmetricDistance → Packed) : Option Packed := do
+  let unit := d.vector.elementDomain
+  let row := unit.vector.elementDomain
+  if row.time.isSome || unit.vector.size.isSome || d.vector.size.isSome then none else
+  let flat := momentDatasetDomain row.row d.maxRows false
+  let readDesign (desc : Value) : Option LinearFitDesign := do
+    let s ← linearDesign? desc
+    return { s with responseGram := s.responseGram || random }
+  let (l,factor) ← (if ((← desc.first).as .natList).isSome then do
+      let s ← readDesign desc
+      let l : LinearFitLayout := ⟨flat,s⟩
+      if l.valid then some (l,none) else none
+    else do
+      let f ← fitFactor? (← desc.second)
+      pure (← f.expand? flat (← readDesign (← desc.first)),some f) : Option (LinearFitLayout × Option FitFactor))
+  let tag : GroupedLinearLayout := ⟨⟨.linear l,none,factor⟩,person,columns,unit.maxRows,carrier,random⟩
+  if !tag.valid then none else
+  let mapped ← factor.mapM (·.groupedRows? d)
+  let target := mapped.elim d (·.outputDomain)
+  let (program,rows) ← compileEqualityMoments? target none (fun _ _ => 0) (← tag.requests?) true
+  let p := pack (← program.toTransformation?)
+  let p ← mapped.elim (some p) (fun t => ((packRows t).chain p).toOption)
+  if p.input != key then none else
+  return p.withMomentViews (.product (groupedLinearTag tag) (.list (rows.map momentSparseRowValue).toArray))
+
+@[export odp_lean_make_grouped_linear_layout]
+def ffiMakeGroupedLinearLayout (s : PackedSpace) (desc spec : Value) : Option Packed := do
+  let random ← (← spec.first).as .bool
+  let names ← spec.second
+  let person ← (← names.first).as .natList
+  let columns ← (← fitTuple? (← names.second)).mapM (·.as .natList)
+  match s with
+  | ⟨⟨.momentGrouped,.symmetric⟩,d,_,_⟩ =>
+    makeGroupedLinearLayout? d 0 ⟨.momentGrouped,.symmetric⟩ desc person columns random
+      (fun t => packTransformation ⟨.momentGrouped,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t none)
+      (fun t => packTransformation ⟨.momentGrouped,.symmetric⟩ ⟨.momentGrouped,.symmetric⟩ t none)
+  | ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ =>
+    makeGroupedLinearLayout? d 1 ⟨.momentShared,.symmetric⟩ desc person columns random
+      (fun t => packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t none)
+      (fun t => packTransformation ⟨.momentShared,.symmetric⟩ ⟨.momentShared,.symmetric⟩ t none)
+  | _ => none
 
 def ffiCompileMomentReductions? {K : Type} (d : MomentGroupedDomain K)
     (keyCount : Option Nat) (key : K → Nat → Nat) (rs : List Value) (views : Bool) :

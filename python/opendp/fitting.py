@@ -11,9 +11,9 @@ from numbers import Real
 from operator import index
 
 from ._backend import (
-    Measurement, MomentDatasetDomain, MomentView, OpenDPException, Transformation, _Code,
+    Measurement, MomentDatasetDomain, MomentGroupedDomain, MomentView, OpenDPException, Transformation, _Code,
     _Value, _bits, _call, _decode, _encode, _factor_records, _moment_list, _space, _with_domain,
-    moments_domain, symmetric_distance,
+    grouped_moments_domain, moments_domain, symmetric_distance,
 )
 from ._privacy import calibrate, input_distance, privacy_budget, record_budget_certificate
 
@@ -799,6 +799,7 @@ def _linear_formula(formula):
     add_responses(left)
     terms = []
     intercept = True
+    person = None
 
     def product(node):
         match node:
@@ -812,8 +813,12 @@ def _linear_formula(formula):
                 raise ValueError("Expected a column, factor(column), or an explicit product")
 
     def add_terms(node):
-        nonlocal intercept
+        nonlocal intercept, person
         match node:
+            case ast.BinOp(left=ast.Constant(value=n), op=ast.BitOr(), right=ast.Name(id=name)) if type(n) is int and n == 1:
+                if person is not None:
+                    raise ValueError("Specify one protected-person random intercept")
+                person = name
             case ast.Constant(value=n) if type(n) is int and n in (0, 1):
                 intercept = bool(n)
             case ast.BinOp(left=a, op=ast.Add(), right=b):
@@ -829,7 +834,7 @@ def _linear_formula(formula):
                 terms.append(product(node))
 
     add_terms(right)
-    return responses, terms, intercept
+    return responses, terms, intercept, person
 
 
 def _linear_term_value(refs):
@@ -880,6 +885,11 @@ def _prediction_terms(terms, factor):
 def _linear_schema_value(schema):
     header, payload = schema
     tag = _encode(_Code.NAT_LIST, header)
+    if header[0] == 5:
+        (person, columns), source = payload
+        names = _pair(_encode(_Code.NAT_LIST, person),
+                      _moment_list(_encode(_Code.NAT_LIST, name) for name in columns))
+        return _pair(tag, _pair(names, _linear_schema_value(source)))
     if header[0] == 4:
         source, (shape, labels) = payload
         return _pair(tag, _pair(_linear_schema_value(source), _factor_wire_value(shape, labels)))
@@ -927,6 +937,7 @@ class LinearState(TransformationMixin):
     _factor: object = None
     _columns: tuple | None = None
     _field_count: int = 0
+    variance_components: object = None
 
     @property
     def named_coefficients(self):
@@ -1005,6 +1016,8 @@ class ReleasedLinearMoments:
     def coordinate_system(self):
         """Feature blocks use the mapped training coordinates for a clipped design."""
         schema = self._payload[0]
+        if schema[0][0] == 5:
+            schema = schema[1][1]
         if schema[0][0] == 4:
             schema = schema[1][0]
         return "mapped" if schema[0][0] == 3 else "original"
@@ -1013,9 +1026,100 @@ class ReleasedLinearMoments:
         schema, stats = self._payload
         return _pair(_linear_schema_value(schema), _encode(_Code.F64_ARRAY, stats))
 
+    @property
+    def nonempty_people(self):
+        """Released person count for the random-intercept workload."""
+        schema, stats = self._payload
+        return stats[-1] if schema[0][0] == 5 and schema[0][-1] else None
+
+    def residual_crossproducts(self, state):
+        """Evaluate the fitted residual cross-products from the released Gram."""
+        if self.summary.response_gram is None:
+            raise ValueError("Residual cross-products require the response Gram")
+        raw, fitted = self._value(), state._native_state()
+        value = _Value(_call("fit_residual_crossproducts", raw._h, fitted._h))
+        return tuple(map(tuple, _decode(value)))
+
     def fit(self, *penalties):
         """Refit at one or more sum-of-squares penalties using the same release."""
         return self._plan._refit_linear(self, penalties)
+
+
+@dataclass(frozen=True)
+class VarianceComponents:
+    """Person and residual variance estimates, with the native fit status."""
+    status: str
+    person: float | None = None
+    residual: float | None = None
+
+
+@dataclass(frozen=True)
+class _GroupedLinearPlan(FitPlan):
+    _alpha: float = 0.
+    _random: bool = False
+
+    def _states(self, values):
+        def state(value):
+            if not self._random:
+                return _linear_state(value, *self._linear_release)
+            fixed, (status, components) = value
+            variance = VarianceComponents(
+                ("unavailable_counts", "unavailable_design", "boundary", "interior")[status],
+                *(() if components is None else components))
+            return replace(_linear_state(fixed, *self._linear_release), variance_components=variance)
+        return tuple(map(state, values))
+
+    def make_measurement(self, *, scale, retain_moments=False):
+        scale = _fit_scale(scale)
+        alpha = _encode(_Code.F64_ARRAY, [self._alpha])
+        handle = _call("make_linear_fit", self._bound._h, alpha._h, _bits(scale), int(bool(retain_moments)))
+
+        def finish(value):
+            value = _completed(value)
+            if retain_moments:
+                states, moments = value
+                return self._states(states), self._released(moments, scale)
+            return self._states(value)
+
+        return _with_domain(Measurement(handle, finish), self.transformation.input_domain)
+
+    def fit_from_moments(self, release):
+        return self._refit_linear(release, (self._alpha,))
+
+    def _refit_linear(self, release, penalties):
+        if not isinstance(release, ReleasedLinearMoments):
+            raise TypeError("Expected tagged released linear moments")
+        if self._random and any(float(alpha) != 0 for alpha in penalties):
+            raise ValueError("Random intercept fits require unweighted OLS")
+        moments = release._value()
+        alphas = _encode(_Code.F64_ARRAY, penalties)
+        handle = _call("refit_linear", self._bound._h, moments._h, alphas._h)
+        return self._states(_decode(_Value(handle)))
+
+
+def _grouped_linear_plan(model, domain, metric, random):
+    rows = domain.row_domain
+    flags, responses, terms, labels, alpha, factor = model._design(rows, grouped=True)
+    if random and len(responses) != 2:
+        raise ValueError("Random intercept fits require one response")
+    flags = (*flags, 1) if model.response_gram else flags
+    design = _linear_design_value((flags, (responses, terms)))
+    if factor is not None:
+        design = _pair(design, _factor_value(factor))
+    columns = rows.columns or tuple(model.columns or ())
+    names = _pair(_encode(_Code.NAT_LIST, model.person.encode()),
+                  _moment_list(_encode(_Code.NAT_LIST, name.encode()) for name in columns))
+    spec = _pair(_encode(_Code.BOOL, random), names)
+    space = _space(domain, metric)
+    tx = _with_domain(Transformation(_call("make_grouped_linear_layout", space._h, design._h, spec._h)), domain)
+    schema, _ = _decode(_Value(_call("moment_views", tx._h)))
+    base = schema[1][1]
+    if base[0][0] == 4:
+        base = base[1][0]
+    _, checked_design = base[1]
+    factor_labels = None if factor is None else (factor, rows.columns)
+    release = (checked_design, tuple(labels.items()), factor_labels, len(rows.fields))
+    return _GroupedLinearPlan(tx, tx, spec, (), release, _alpha=alpha, _random=random)
 
 
 class _LinearPrediction:
@@ -1041,11 +1145,16 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     training field using a radius and ordered public center and scale.
     Use factor(column) for one named field with a public vocabulary declared
     in moments_domain. The convenience bounds route also accepts schema,
-    with None as the bound for the factor slot.
+    with None as the bound for the factor slot. For whole-person records,
+    declare person and public max_units and max_rows_per_unit, or supply a
+    grouped domain. A matching (1 | person) adds moment variance components
+    to pooled OLS. Set retain_moments to project or refit on the same draw.
+    Set response_gram to retain the block for residual cross-products.
     """
 
     def __init__(self, formula=None, *, columns=None, responses=None, terms=None,
-                 intercept=None, weight=None, alpha=0., bounds=None, max_rows=None, design_clip=None, schema=None):
+                 intercept=None, weight=None, alpha=0., bounds=None, max_rows=None, design_clip=None, schema=None,
+                 response_gram=False, retain_moments=False, person=None, max_units=None, max_rows_per_unit=None):
         self.formula = formula
         self.columns = columns
         self.responses = responses
@@ -1057,8 +1166,25 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         self.max_rows = max_rows
         self.design_clip = design_clip
         self.schema = schema
+        self.response_gram = response_gram
+        self.retain_moments = retain_moments
+        self.person = person
+        self.max_units = max_units
+        self.max_rows_per_unit = max_rows_per_unit
 
-    def _design(self, domain=None):
+    def _random_person(self):
+        random = None if self.formula is None else _linear_formula(self.formula)[3]
+        if random is not None and random != self.person:
+            raise ValueError("The random intercept must use the explicitly declared protected person")
+        if self.person is not None and (not isinstance(self.person, str) or not self.person):
+            raise ValueError("The protected person needs a nonempty column name")
+        return random
+
+    def _design(self, domain=None, *, grouped=False):
+        if not grouped and self.person is not None:
+            raise ValueError("Use a whole-person domain with a declared protected person")
+        self._random_person()
+
         def coordinate(ref):
             if isinstance(ref, (list, tuple)):
                 i, j = ref
@@ -1073,7 +1199,8 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         schema = {name: coordinate(ref) for name, ref in columns.items()}
         factor = getattr(domain, "factor", None)
         if self.schema is not None:
-            declared = self._default_domain(None).factor
+            declared_domain = self._default_domain(None)
+            declared = getattr(declared_domain, "row_domain", declared_domain).factor
             if factor != declared:
                 raise ValueError("The estimator and domain factor schemas disagree")
         factor_name = None if factor is None else factor.name
@@ -1093,7 +1220,7 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         if self.formula is not None:
             if responses is not None or terms is not None or intercept is not None:
                 raise ValueError("Supply a formula or an explicit design")
-            responses, terms, intercept = _linear_formula(self.formula)
+            responses, terms, intercept, _ = _linear_formula(self.formula)
         elif responses is None or terms is None:
             raise ValueError("An explicit design needs responses and predictor terms")
         if isinstance(responses, str):
@@ -1127,8 +1254,18 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         return (int(intercept is None or bool(intercept)), *weight), ys, xs, labels, alpha, factor
 
     def _default_domain(self, X):
-        if not isinstance(self.bounds, Mapping) or not self.bounds or self.max_rows is None:
-            raise ValueError("Supply a domain or named public bounds and max_rows")
+        self._random_person()
+        grouped = self.person is not None
+        if grouped:
+            if self.max_rows is not None or self.max_units is None or self.max_rows_per_unit is None:
+                raise ValueError("Supply public max_units and max_rows_per_unit for protected people")
+            cap = index(self.max_units)
+        else:
+            if self.max_units is not None or self.max_rows_per_unit is not None or self.max_rows is None:
+                raise ValueError("Supply a row domain or named public bounds and max_rows")
+            cap = self.max_rows
+        if not isinstance(self.bounds, Mapping) or not self.bounds:
+            raise ValueError("Supply a domain or named public bounds")
         if self.columns is not None and (isinstance(self.columns, Mapping) or
                                          tuple(self.columns) != tuple(self.bounds)):
             raise ValueError("Supply an explicit domain for a custom column layout")
@@ -1136,20 +1273,113 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         if self.weight is not None and not isinstance(self.weight, str):
             ref = self.weight[0] if isinstance(self.weight, (tuple, list)) else self.weight
             nonnegative = (tuple(self.bounds)[index(ref)],)
-        return moments_domain(self.bounds, max_rows=self.max_rows, fixed=False,
-                              schema=self.schema, nonnegative=nonnegative)
+        if grouped:
+            return grouped_moments_domain(self.bounds, max_units=cap, max_rows_per_unit=self.max_rows_per_unit,
+                                          shared_inner=True, schema=self.schema, nonnegative=nonnegative)
+        return moments_domain(self.bounds, max_rows=cap, fixed=False, schema=self.schema, nonnegative=nonnegative)
 
     def _bounded_space(self, domain, metric):
         return domain, None, ()
 
     def _fit_plan(self, domain, metric):
-        return compile_fit(domain, metric, models=[self])
+        random = self._random_person()
+        if isinstance(domain, MomentGroupedDomain):
+            if self.person is None:
+                raise ValueError("Declare the protected person column to use a grouped domain")
+            if self.design_clip is not None:
+                raise ValueError("Design clipping is available for ordinary row fits")
+            if random is not None and (self.weight is not None or self.alpha != 0):
+                raise ValueError("Random intercept fits require unweighted OLS")
+            rows = domain.row_domain
+            if self.person in (rows.columns or ()) or (self.columns is not None and self.person in self.columns):
+                raise ValueError("The protected person column cannot be a design field")
+            if domain.time_key is not None or rows.fixed:
+                raise ValueError("Grouped formulas require variable-size person records without a time axis")
+            return _grouped_linear_plan(self, domain, metric, random is not None)
+        if self.person is not None:
+            raise ValueError("Use a whole-person domain with a declared protected person")
+        return compile_fit(domain, metric, models=[self], response_gram=self.response_gram)
+
+    def plan(self, domain=None, input_metric=None):
+        """Build an explicit checked plan for the public formula and domain."""
+        domain = self._default_domain(None) if domain is None else domain
+        return self._fit_plan(domain, symmetric_distance() if input_metric is None else input_metric)
+
+    def make_measurement(self, input_domain, input_metric, output_measure, d_in, d_out):
+        budget = privacy_budget(output_measure, d_out)
+        distance = input_distance(input_domain, input_metric, d_in)
+        plan = self.plan(input_domain, input_metric)
+        retain = bool(self.retain_moments)
+        measurement = calibrate(lambda scale: plan.make_measurement(scale=scale, retain_moments=retain),
+                                distance, budget)
+        finish = (lambda x: (x[0][0], x[1])) if retain else (lambda x: x[0])
+        return _with_domain(record_budget_certificate(measurement, budget).postprocess(finish), input_domain)
+
+    def _ingest_release(self, state):
+        if self.retain_moments:
+            self._state, self.moments_ = state
+        else:
+            self._state, self.moments_ = state, None
+
+    @property
+    def variance_components_(self):
+        return self.state_.variance_components
+
+    def project(self, formula, *, response_gram=None):
+        """Select a submodel's moments on the original draw."""
+        if getattr(self, "moments_", None) is None:
+            raise ValueError("Fit with retain_moments=True to project a release")
+        submodel = self.__sklearn_clone__()
+        submodel.formula, submodel.alpha = formula, 0.
+        submodel.responses = submodel.terms = submodel.intercept = None
+        if response_gram is not None:
+            submodel.response_gram = response_gram
+        source = self.moments_._plan.transformation
+        return submodel.plan(source.input_domain, source.input_metric).project_moments(self.moments_)
+
+    def refit(self, formula=None, *, alpha=None, penalties=None, response_gram=None):
+        """Fit a projected formula or a ridge path using this one retained draw."""
+        moments = getattr(self, "moments_", None)
+        if moments is None:
+            raise ValueError("Fit with retain_moments=True to refit a release")
+        if formula is not None:
+            moments = self.project(formula, response_gram=response_gram)
+        elif response_gram is not None:
+            raise ValueError("Supply a target formula when changing its response Gram")
+        if penalties is not None:
+            if alpha is not None:
+                raise ValueError("Supply alpha or penalties")
+            return moments.fit(*penalties)
+        if alpha is None:
+            alpha = self.alpha if formula is None else 0.
+        return moments.fit(alpha)[0]
+
+    def residual_crossproducts(self):
+        if getattr(self, "moments_", None) is None:
+            raise ValueError("Fit with retain_moments=True and response_gram=True for residual cross-products")
+        return self.moments_.residual_crossproducts(self.state_)
 
     def _records(self, X, y, domain):
+        if isinstance(domain, MomentGroupedDomain):
+            if hasattr(X, "itertuples"):
+                if self.person not in X or X[self.person].isna().any():
+                    raise ValueError("Expected a nonmissing protected person column")
+                if not X.columns.is_unique:
+                    raise ValueError("Expected distinct column names")
+                if not all(name in X for name in domain.row_domain.columns):
+                    raise ValueError("Missing declared design columns")
+                groups = {}
+                key = [] if domain.shared_inner else 0
+                for person, row in zip(X[self.person], self._records(X, y, domain.row_domain), strict=True):
+                    groups.setdefault(person, []).append((key, row))
+                yield from groups.values()
+            else:
+                yield from X
+            return
         if domain.factor is not None:
             yield from _factor_records(domain, X)
             return
-        labels = self._design(domain)[3]
+        labels = self._design(domain, grouped=self.person is not None)[3]
         widths = tuple(field[0] for field in domain.fields)
         if hasattr(X, "itertuples"):
             if any(width != 1 for width in widths):

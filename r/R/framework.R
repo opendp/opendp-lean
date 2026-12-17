@@ -198,6 +198,7 @@ space_metric <- function(space) {
         host = .odp("decode_host", v),
         hostQueryable = .wrap(v, "odp_user_queryable"),
         momentRows = .decode(.call("value_as_moment_rows", v)),
+        momentSharedGroups = .decode(.call("value_as_moment_shared_groups", v)),
         f64Array = .call("decode_array", v, 2L),
         natList = .call("decode_array", v, 0L),
         intList = .call("decode_array", v, 1L),
@@ -225,6 +226,8 @@ member <- function(domain, value) {
         if (code[[1L]] == odp_tags[["momentRows"]]) {
             if (is.data.frame(value) && !is.null(domain$columns)) value <- value[domain$columns]
             value <- .lm_factor_records(value, domain)
+            .encode_in_space(make_space(domain, symmetric_distance())$handle, value)
+        } else if (code[[1L]] == odp_tags[["momentSharedGroups"]]) {
             .encode_in_space(make_space(domain, symmetric_distance())$handle, value)
         } else .encode(code, value)
     }, error = function(e) NULL)
@@ -255,7 +258,22 @@ output_metric <- function(x) space_metric(output_space(x))
 }
 .encode_in_space <- function(s, data) {
     code <- .carrier(s)
+    if (code[[1L]] == odp_tags[["momentSharedGroups"]]) {
+        if (!is.list(data) || is.data.frame(data) || !all(vapply(data, is.list, TRUE)))
+            stop("expected a list of complete person records")
+        rows <- unlist(data, recursive = FALSE)
+        if (!all(vapply(rows, function(row) is.list(row) && length(row) == 2L, TRUE)))
+            stop("expected key vectors and bounded fields in each row")
+        keys <- lapply(rows, `[[`, 1L)
+        return(.call("value_moment_shared_groups", .fit_encode("natList", lengths(data)),
+                     .fit_encode("natList", lengths(keys)),
+                     .fit_encode("natList", as.numeric(unlist(keys, use.names = FALSE))),
+                     .encode_moment_rows(s, lapply(rows, `[[`, 2L))))
+    }
     if (code[[1L]] != odp_tags[["momentRows"]]) return(.encode(code, data))
+    .encode_moment_rows(s, data)
+}
+.encode_moment_rows <- function(s, data) {
     widths <- .decode(.call("space_moment_widths", s))
     if (is.data.frame(data)) {
         if (ncol(data) != length(widths) || any(widths != 1L) || !all(vapply(data, is.numeric, TRUE)))

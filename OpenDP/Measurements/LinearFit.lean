@@ -117,7 +117,7 @@ structure LinearFitState where
     every response and requested penalty. -/
 def LinearFitLayout.fitSummary? (l : LinearFitLayout) (summary : FitSummary)
     (penalties : List Rat) (rawSpectrum : Option (Array MomentFitEigenpair) := none)
-    (center : Option (Array Rat) := none) :
+    (center : Option (Array Rat) := none) (exactMass : Bool := false) :
     Option (List LinearFitState) := do
   let s := l.design
   let p := s.terms.length
@@ -127,7 +127,8 @@ def LinearFitLayout.fitSummary? (l : LinearFitLayout) (summary : FitSummary)
   let (mass,sums,totals) ← if s.intercept then do
     let n ← summary.mass
     if s.weight.isSome && n ≤ 0 then none else
-    some (if s.weight.isSome then n else max 1 n, ← summary.featureSums, ← summary.responseSums)
+    some (if s.weight.isSome || (exactMass && 0 < n) then n else max 1 n,
+      ← summary.featureSums, ← summary.responseSums)
   else some (1, Array.replicate p 0, Array.replicate r 0)
   let scatter := gram.mapIdx fun i row =>
     row.mapIdx fun j q => q-sums[i]!*sums[j]!/mass

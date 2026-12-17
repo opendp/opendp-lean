@@ -561,6 +561,107 @@ with `y1 + y2` or `y1, y2` in Python and `cbind(y1, y2)` in R.
 Python also accepts explicit lists of response references and product
 terms. R inspects the formula without evaluating its expressions.
 
+
+#### Formula fits with a protected-person intercept
+
+Use `(1 | person)` for a pooled OLS fit with two moment variance
+components. Supply `person` separately as the public name of the
+protected person's identifier column. For a data frame, ingestion packs
+each value of that column into one outer record before invoking the
+measurement. For an already grouped carrier, each supplied outer
+record must represent one complete protected person. The formula's
+group must match that declaration. Supply public `max_units` and
+`max_rows_per_unit` or a bounded grouped domain. Symmetric distance
+counts edits of these records. The planner uses equality reductions
+on the existing grouped carrier and needs no time key.
+
+The grouped plan shares the ordinary Gram $T_I$ with the other
+consumers. For a random intercept it also includes the person-divided
+Gram $T_P$, the row count $N$, and the nonempty-person count $g$.
+Empty groups contribute zero. The fitted fixed effects come from
+the ordinary native OLS solver. With $c=(-\widehat\beta,1)$ the
+variance fit minimizes
+$\|D\theta-(c^\top T_Pc,c^\top T_Ic)^\top\|_2^2$ for
+$\theta\ge 0$ and $D=[[N,g],[N,N]]$. The native solver compares the
+feasible raw solution, both nonnegative axis solutions and zero.
+The variance result reports `interior`, `boundary`,
+`unavailable_counts` or `unavailable_design`. Counts with
+$g\le0$ or $g\ge N$ and numerical rank deficiency make the variance
+fit unavailable. The fixed fit remains available when its own solve
+succeeds. A feasible variance estimate can still have large error.
+
+The random-intercept route supports one response, public factor
+contrasts, numeric interactions and either intercept setting. It
+requires unit weights and zero penalty. Random slopes, crossed
+effects, grouped design clipping and the time-axis carrier are
+outside this interface. Prediction uses the fixed coefficients and
+requires only the public predictor inputs. The state includes no
+person identifiers or person-specific predictions.
+
+Here `rows` has columns `person`, `g`, `x` and `y`. Several
+person records can have the same factor level.
+
+```python
+import pandas as pd
+import opendp.prelude as dp
+
+rows = pd.DataFrame({
+    "person": ["A", "A", "B", "B", "C", "C", "C", "C"],
+    "g": ["low", "low", "high", "high", "low", "low", "high", "high"],
+    "x": [-1., 1.] * 4,
+    "y": [-1., .5, -.5, 0., 0., 1.5, .5, 1.],
+})
+unit = dp.unit_of(contributions=1)
+loss = dp.loss_of(rho=1e8)
+fit = dp.LinearModel(
+    "y ~ x * factor(g) + (1 | person)",
+    bounds={"x": 1., "g": None, "y": 2.},
+    schema={"g": {"levels": ["low", "high"], "other": "high"}},
+    person="person", max_units=12, max_rows_per_unit=4, retain_moments=True,
+).fit(rows, privacy_unit=unit, privacy_loss=loss)
+slope = fit.refit("y ~ x + (1 | person)")
+intercept = fit.refit("y ~ 1 + (1 | person)")
+fixed = fit.refit("y ~ x")
+ridge_path = fit.refit("y ~ x", penalties=(0., .25, 1.))
+population_mean = fit.predict(pd.DataFrame({"x": [.25], "g": ["low"]}))
+```
+
+Projection selects both Gram axes using the original roles and
+grouped schema. It keeps the source's sparse decoder, physical
+coordinates, and scale. A fixed-only projected fit selects ordinary
+moments and uses the fixed-effect solver. Explicit plans are available
+through `LinearModel.plan()` and `dp_lm_plan()` for inspecting the
+workload or binding a supplied physical release.
+
+For ordinary formulas, request `response_gram=True` or
+`response_gram=TRUE` when residual cross-products are needed.
+The additional response block is included in Gaussian calibration
+unless its coordinates already share the existing workload. The
+native postprocessor evaluates the actual residual Gram
+$Y^\top WY-B^\top X^\top WY-Y^\top WXB+B^\top X^\top WXB$ from
+the released statistics and the returned coefficients. This expression
+also applies to ridge and to clipped designs in their training
+coordinates. Noise can leave the result indefinite.
+
+```python
+from itertools import product
+
+rows = pd.DataFrame(
+    [(x, z, 1+x+2*z, 2-x+z, 1+(x > 0)) for x, z in product((-1., 1.), repeat=2)],
+    columns=["x", "z", "a", "b", "w"],
+)
+fit = dp.LinearModel(
+    "a + b ~ x * z", weight="w", bounds={"x": 1., "z": 1., "a": 5., "b": 5., "w": 2.},
+    max_rows=8, response_gram=True, retain_moments=True,
+).fit(rows, privacy_unit=unit, privacy_loss=loss)
+ridge_path = fit.refit(penalties=(.25, 2.))
+projected = fit.project("b ~ x * z", response_gram=True)
+ridge_b, = projected.fit(2.)
+residual_crossproducts = projected.residual_crossproducts(ridge_b)
+```
+
+#### Explicit row workload examples
+
 The examples use public synthetic rows, an explicit privacy allowance and
 one Gaussian draw per example. Prediction takes public inputs.
 

@@ -718,3 +718,67 @@ local({
         }
     })
 })
+
+local({
+    close <- function(x, y) isTRUE(all.equal(x, y, tolerance=2e-12, check.attributes=FALSE))
+    domain <- grouped_moments_domain(c(x=1, y=2), 12, 4)
+    plan <- dp_lm_plan(y ~ x + (1 | person), domain, person="person")
+    rows <- data.frame(person=rep(c("A","B","C","C"), each=2L), g=rep(c("A","B","A","B"), each=2L),
+                       x=rep(c(-1,1),4L))
+    rows$y <- .25 + .5*rows$x + rep(c(-.5,-.5,.5,.5), each=2L) +
+              rep(c(.25,-.25,.25,-.25), each=2L)*rows$x
+    native <- lapply(split(seq_len(nrow(rows)), rows$person), function(group)
+        lapply(group, function(i) list(integer(), as.list(rows[i,c("x","y")]))))
+    z <- invoke(plan$transformation, native)
+    stopifnot(identical(z, c(0,0,2.5,3,8,0,8,4,2,5)))
+    draw <- z + seq_along(z)/1024
+    moments <- dp_lm_moments(plan, draw, .25)
+    model <- dp_lm_refit(plan, moments)
+    stopifnot(close(coef(model), c(.2505792127794942, .5003654744143582)),
+              model$variance_components$status == "interior",
+              close(unlist(model$variance_components[2:3]), c(.21197008858475774, .10046844408769004)))
+    noiseless <- dp_lm_moments(plan, z)
+    initial <- dp_lm_refit(plan, noiseless)
+    stopifnot(noiseless$summary$mass == 8, noiseless$nonempty_people == 3,
+              identical(unname(coef(initial)), c(.25,.5)),
+              close(unlist(initial$variance_components[2:3]), c(17/80,1/10)),
+              close(dp_lm_residual_crossproducts(noiseless, initial), matrix(2.5)))
+    intercept <- dp_lm_plan(y ~ 1 + (1 | person), domain, person="person")
+    projected <- dp_lm_project(intercept, moments)
+    stopifnot(projected$noise$size == 10, projected$noise$scale == .25,
+              identical(projected$noise$rows[[1L]], moments$noise$rows[[1L]]))
+    mismatch <- dp_lm_plan(y ~ x + (1 | site), domain, person="site")
+    stopifnot(inherits(try(dp_lm_project(mismatch, moments), silent=TRUE), "try-error"))
+    fit <- dp_lm(y ~ x * factor(g) + (1 | person), rows, unit_of(contributions=1),
+                 loss_of(rho=1e8), person="person", max_units=12, max_rows_per_unit=4,
+                 bounds=c(x=1,g=NA,y=2), schema=list(g=list(levels=c("A","B"),other="B")),
+                 retain_moments=TRUE)
+    ols <- dp_lm_refit(fit, formula=y ~ x)
+    path <- dp_lm_refit(fit, formula=y ~ x, alpha=c(0,1))
+    stopifnot(dp_lm_refit(fit, formula=y ~ x + (1 | person))$variance_components$status == "interior",
+              dp_lm_refit(fit, formula=y ~ 1 + (1 | person))$rank == 0,
+              length(coef(dp_lm_refit(fit, formula=y ~ 0 + x + (1 | person)))) == 1L,
+              is.null(ols$variance_components), length(path) == 2L,
+              abs(coef(path[[2L]])[["x"]]) < abs(coef(ols)[["x"]]),
+              all(is.finite(predict(fit$model, rows[c("x","g")]))))
+
+    rows <- expand.grid(x=c(-1,1), z=c(-1,1))
+    rows$a <- with(rows, 1+x+2*z+.25*x*z)
+    rows$b <- with(rows, 2-x+z)
+    rows$w <- 1+(rows$x > 0)
+    fit <- dp_lm(cbind(a,b) ~ x * z, rows, unit_of(contributions=1), loss_of(rho=1e8),
+                 bounds=c(x=1,z=1,a=5,b=5,w=2), max_rows=8, weight="w", response_gram=TRUE,
+                 retain_moments=TRUE)
+    s <- fit$moments$summary
+    gram <- rbind(c(s$mass,s$feature_sums), cbind(s$feature_sums,s$feature_gram))
+    cross <- rbind(s$response_sums,t(s$feature_response))
+    for (state in dp_lm_refit(fit, alpha=c(.25,2))) {
+        b <- coef(state)
+        expected <- s$response_gram - crossprod(b,cross) - crossprod(cross,b) + crossprod(b,gram%*%b)
+        stopifnot(close(dp_lm_residual_crossproducts(fit$moments,state), expected))
+    }
+    projected <- dp_lm_project(fit, formula=b ~ x * z, response_gram=TRUE)
+    state <- dp_lm_refit(fit, formula=b ~ x * z, alpha=2, response_gram=TRUE)
+    stopifnot(close(dp_lm_residual_crossproducts(projected,state),
+                    dp_lm_residual_crossproducts(fit$moments,dp_lm_refit(fit,alpha=2))[2L,2L,drop=FALSE]))
+})

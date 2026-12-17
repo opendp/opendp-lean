@@ -4582,3 +4582,126 @@ def check_joint_second_moments():
 
 
 check_joint_second_moments()
+
+
+def check_grouped_formula_fits():
+    from unittest import TestCase
+
+    raises = TestCase().assertRaises
+    bounds = {"x": 1., "y": 2.}
+    settings = dict(person="person", max_units=12, max_rows_per_unit=4, bounds=bounds)
+    model = dp.LinearModel("y ~ x + (1 | person)", **settings)
+    plan = model.plan()
+
+    def rows(shifts, x=(-1., 1.), groups="ABCC"):
+        units = {}
+        for person, u, v in zip(groups, shifts, (.25, -.25, .25, -.25), strict=True):
+            units.setdefault(person, []).extend(([], [[t], [.25 + .5*t + u + v*t]]) for t in x)
+        return list(units.values())
+
+    records = rows((-.5, -.5, .5, .5))
+    expected_physical = [0., 0., 2.5, 3., 8., 0., 8., 4., 2., 5.]
+    assert plan.transformation(records) == expected_physical
+    moments = plan.moments_from_release(expected_physical, scale=0)
+    state, = moments.fit(0)
+    assert (moments.summary.mass, moments.nonempty_people) == (8, 3)
+    assert (state.intercept_, state.coef_) == ((.25,), ((.5,),))
+    n, sx, sy, xx, xy, yy, _ = moments.statistics[6:]
+    a, b = state.intercept_[0], state.coef_[0][0]
+    assert yy - 2*a*sy - 2*b*xy + a*a*n + 2*a*b*sx + b*b*xx == 2
+    assert moments.residual_crossproducts(state) == ((2.5,),)
+    assert state.variance_components.person == 17/80 and state.variance_components.residual == 1/10
+    scaled, = plan.moments_from_release([v/16 for v in expected_physical]).fit(0)
+    assert scaled == state  # The released row mass is positive and below one.
+    indefinite = [*expected_physical[:-1], 0.]
+    repaired = plan.moments_from_release(indefinite)
+    assert repaired.residual_crossproducts(repaired.fit(0)[0]) == ((-2.5,),)
+
+    for fixture, status in [
+        (rows((0., 0., 0., 0.)), "boundary"),
+        ([[row] for unit in records for row in unit], "unavailable_counts"),
+        (rows((-.5, -.5, .5, .5), x=(0., 0.)), "unavailable_design"),
+    ]:
+        fitted, = plan.moments_from_release(plan.transformation(fixture)).fit(0)
+        assert fitted.variance_components.status == status and math.isfinite(fitted.intercept_[0])
+    legacy = dp.grouped_moments_domain(bounds, max_units=12, max_rows_per_unit=4)
+    legacy_plan = model.plan(legacy)
+    assert legacy_plan.transformation([[(0, fields) for _, fields in unit] for unit in records]) == expected_physical
+
+    # Use this same nonzero physical vector in R. Refit overlapping logical
+    # consumers by selecting from the source view, including covariance.
+    draw = [v+(i+1)/1024 for i,v in enumerate(expected_physical)]
+    released = plan.moments_from_release(draw, scale=.25)
+    perturbed, = released.fit(0)
+    assert math.isclose(perturbed.variance_components.person, .21197008858475774, abs_tol=2e-13)
+    assert math.isclose(perturbed.variance_components.residual, .10046844408769004, abs_tol=2e-13)
+    intercept = dp.LinearModel("y ~ 1 + (1 | person)", **settings).plan()
+    selected = intercept.project_moments(released)
+    assert selected.noise.view.size == released.noise.view.size == 10
+    assert selected.noise.scale == released.noise.scale == .25
+    u, v = [1,0,0,0,0,0,0], [1] + [0]*12
+    assert selected.noise.view.adjoint(u) == released.noise.view.adjoint(v)
+    assert selected.noise.view.ideal_covariance(u, released.noise.view, v, scale=.25) == 1/16
+    assert selected.fit(0)[0].intercept_ == (released.summary.response_sums[0]/released.summary.mass,)
+    for wrong in [
+        dp.LinearModel("y ~ x + (1 | site)", **settings),
+        dp.LinearModel("y ~ x + (x | person)", **settings),
+        dp.LinearModel("y ~ x + (1 | person)", **settings, alpha=1),
+    ]:
+        with raises((ValueError, dp.OpenDPException)):
+            wrong.plan()
+    with raises(dp.OpenDPException):
+        dp.LinearModel("y ~ x + (1 | site)", **dict(settings, person="site")).plan().project_moments(released)
+
+    try:
+        import pandas as pd
+    except ImportError:
+        return
+    table = pd.DataFrame([
+        (name, level, x, .25+.5*x+u+v*x)
+        for name, level, u, v in zip("ABCC", "ABAB", (-.5,-.5,.5,.5), (.25,-.25,.25,-.25), strict=True)
+        for x in (-1., 1.)], columns=["person", "g", "x", "y"])
+    unit, loss = dp.unit_of(contributions=1), dp.loss_of(rho=1e8)
+    factor_fit = dp.LinearModel("y ~ x * factor(g) + (1 | person)", person="person",
+        bounds={"x":1., "g":None, "y":2.}, schema={"g":{"levels":["A","B"],"other":"B"}},
+        max_units=12, max_rows_per_unit=4, retain_moments=True)
+    factor_fit.fit(table, privacy_unit=unit, privacy_loss=loss)
+    assert factor_fit.refit("y ~ x + (1 | person)").variance_components.status == "interior"
+    assert factor_fit.refit("y ~ 1 + (1 | person)").rank_ == 0
+    assert factor_fit.refit("y ~ 0 + x + (1 | person)").intercept_ == (0.,)
+    ols, ridge = factor_fit.refit("y ~ x", penalties=(0.,1.))
+    assert ols.variance_components is None and abs(ridge.coef_[0][0]) < abs(ols.coef_[0][0])
+    assert all(math.isfinite(v) for v in factor_fit.predict(table[["x","g"]]))
+    with raises(ValueError):
+        factor_fit.fit(table.drop(columns="person"), privacy_unit=unit, privacy_loss=loss)
+    assert factor_fit.moments_.nonempty_people > 2
+
+
+def check_formula_residual_crossproducts():
+    if "np" not in globals():
+        return
+    try:
+        import pandas as pd
+    except ImportError:
+        return
+    rows = pd.DataFrame([(x,z, 1+x+2*z+.25*x*z, 2-x+z, 1+(x>0))
+                         for x,z in product((-1.,1.), repeat=2)], columns=["x","z","a","b","w"])
+    estimator = dp.LinearModel("a + b ~ x * z", bounds=dict(x=1.,z=1.,a=5.,b=5.,w=2.),
+                               max_rows=8, weight="w", response_gram=True, retain_moments=True)
+    estimator.fit(rows, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e8))
+    retained = estimator.moments_
+    s = retained.summary
+    g = np.block([[np.array([[s.mass]]), np.array([s.feature_sums])],
+                  [np.array([s.feature_sums]).T, np.array(s.feature_gram)]])
+    cross = np.vstack((s.response_sums, np.array(s.feature_response).T))
+    for fit in estimator.refit(penalties=(.25,2.)):
+        b = np.vstack((fit.intercept_, np.array(fit.coef_).T))
+        expected = np.array(s.response_gram) - b.T@cross - cross.T@b + b.T@g@b
+        np.testing.assert_allclose(retained.residual_crossproducts(fit), expected, atol=1e-12)
+    projected = estimator.project("b ~ x * z", response_gram=True)
+    np.testing.assert_allclose(projected.residual_crossproducts(projected.fit(2.)[0]),
+                               [[retained.residual_crossproducts(retained.fit(2.)[0])[1][1]]], atol=1e-12)
+
+
+check_grouped_formula_fits()
+check_formula_residual_crossproducts()

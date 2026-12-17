@@ -1,5 +1,6 @@
 \name{dp_lm}
 \alias{moments_domain}
+\alias{grouped_moments_domain}
 \alias{dp_moment_workload}
 \alias{dp_moment_view}
 \alias{dp_lm_plan}
@@ -8,6 +9,7 @@
 \alias{dp_lm_moments}
 \alias{dp_lm_refit}
 \alias{dp_lm_project}
+\alias{dp_lm_residual_crossproducts}
 \alias{dp_lm_predict_rows}
 \alias{unit_of}
 \alias{loss_of}
@@ -20,23 +22,27 @@ postprocessing a single Gaussian release. Fitted states support
 \usage{
 moments_domain(bounds, max_rows, fixed = TRUE, nonnegative = character(),
                schema = NULL)
+grouped_moments_domain(bounds, max_units, max_rows_per_unit,
+                       nonnegative = character(), schema = NULL)
 dp_moment_workload(domain, terms = list(), input_metric = symmetric_distance(),
                    requests = NULL)
 dp_moment_view(transformation, release, domain, terms)
 dp_lm_plan(formula, domain, alpha = 0, weight = NULL,
            input_metric = symmetric_distance(), transformation = NULL,
            extra = list(), response_gram = FALSE,
-           design_clip = NULL, design_rows = NULL)
+           design_clip = NULL, design_rows = NULL, person = NULL)
 dp_lm_measurement(plan, scale, retain_moments = FALSE)
 unit_of(contributions = NULL, changes = NULL, absolute = NULL, l1 = NULL,
         l2 = NULL, local = NULL, identifier = NULL, ordered = FALSE, U = NULL)
 loss_of(epsilon = NULL, delta = NULL, rho = NULL)
 dp_lm(formula, data, privacy_unit, privacy_loss, domain = NULL,
       bounds = NULL, max_rows = NULL, alpha = 0, weight = NULL,
-      design_clip = NULL, schema = NULL)
+      design_clip = NULL, schema = NULL, person = NULL, max_units = NULL,
+      max_rows_per_unit = NULL, response_gram = FALSE, retain_moments = FALSE)
 dp_lm_moments(plan, release, scale = NULL)
-dp_lm_refit(plan, moments, alpha = plan$alpha)
-dp_lm_project(plan, moments)
+dp_lm_refit(plan, moments = NULL, alpha = NULL, formula = NULL, response_gram = NULL)
+dp_lm_project(plan, moments = NULL, formula = NULL, response_gram = NULL)
+dp_lm_residual_crossproducts(moments, model = NULL)
 dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
 }
 \arguments{
@@ -51,6 +57,9 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
   \item{object}{Released fitted state. The returned row transformation
     appends predictions for use in a separately protected query.}
   \item{max_rows}{Public row cap, or public row count if \code{fixed} is true.}
+  \item{max_units, max_rows_per_unit}{Public caps on protected people and their rows.}
+  \item{person}{Public name of the identifier column for whole-person protection.}
+  \item{model}{Fitted state compatible with the tagged moments.}
   \item{fixed}{Whether the row count is public and fixed.}
   \item{nonnegative}{Names of fields restricted to nonnegative values.}
   \item{domain, input_metric}{Public bounded-row domain and symmetric distance.}
@@ -69,10 +78,13 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
   \item{release}{Finite noisy vector from the specified workload.}
   \item{formula}{Formula with numeric products, optional intercept and up to one
     \code{factor(column)} with a public schema.
-    Use \code{cbind} for multiple responses.}
-  \item{alpha}{Finite nonnegative sum-of-squares ridge penalty.}
+    Use \code{cbind} for multiple responses. \code{(1 | person)} adds
+    a random intercept for the declared protected person.}
+  \item{alpha}{Finite nonnegative sum-of-squares ridge penalty. Refit accepts
+    a vector of penalties and returns their fits in order.}
   \item{weight}{Optional name of a nonnegative scalar weight field.}
-  \item{plan}{Checked plan returned by \code{dp_lm_plan}.}
+  \item{plan}{Checked plan from \code{dp_lm_plan}, or a retained fit for
+    formula refit and projection.}
   \item{scale}{Gaussian noise standard deviation. For an external vector,
     \code{NULL} leaves the scale unknown.}
   \item{response_gram}{Whether to include the symmetric Gram of the
@@ -89,7 +101,8 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
     A missing delta denotes zero; Gaussian model fitting requires positive delta.}
   \item{privacy_unit, privacy_loss}{The public unit and allowance returned by
     \code{unit_of} and \code{loss_of}.}
-  \item{moments}{Tagged moments from a compatible plan.}
+  \item{moments}{Tagged moments from a compatible plan, or a retained fit
+    for residual cross-products.}
 }
 \details{
 Factor levels are used in public order. A factor main effect uses all levels
@@ -108,6 +121,19 @@ the complete ordered clipping design and its parameters must match.
 \code{dp_lm_project} returns the target's tagged statistics with selected
 decoder rows and the original physical width and scale. Refit and projection
 use no additional rows, noise or privacy charge.
+The grouped route estimates variance components from pooled OLS
+residual moments. It accepts one response and no weights or penalties
+on the random-intercept fit. Prediction is the population mean and
+uses only the fixed predictors. The variance status identifies
+interior, boundary and unavailable fits. A grouped carrier uses one
+outer list per protected person, with each row supplying a key vector
+and the bounded fields.
+
+Use \code{response_gram = TRUE} to retain response cross-products.
+The extra block participates in calibration. Residual cross-products
+are evaluated from the released original statistics and fitted
+coefficients, including for ridge. Noisy indefinite results are
+returned as computed.
 }
 \examples{
 rows <- data.frame(x1=c(-1,0,1), x2=c(1,0,-1), y=c(2,3,1))
@@ -131,11 +157,39 @@ source <- invoke(dp_lm_measurement(covering, .125, retain_moments=TRUE), rows)$m
 target <- dp_lm_plan(y ~ x, domain, weight="w")
 projected <- dp_lm_project(target, source)
 predict(dp_lm_refit(target, projected, alpha=1), data.frame(x=2))
+
+grouped <- data.frame(person=rep(c("A","B","C","C"), each=2),
+                      g=rep(c("low","high","low","high"), each=2),
+                      x=rep(c(-1,1),4), y=c(-1,.5,-.5,0,0,1.5,.5,1))
+unit <- unit_of(contributions=1)
+loss <- loss_of(rho=1e8)
+fit <- dp_lm(y ~ x * factor(g) + (1 | person), grouped, unit, loss,
+             person="person", max_units=12, max_rows_per_unit=4,
+             bounds=c(x=1,g=NA,y=2), schema=list(g=list(levels=c("low","high"),other="high")),
+             retain_moments=TRUE)
+dp_lm_refit(fit, formula=y ~ x + (1 | person))
+dp_lm_refit(fit, formula=y ~ 1 + (1 | person))
+dp_lm_refit(fit, formula=y ~ x)
+dp_lm_refit(fit, formula=y ~ x, alpha=c(0,.25,1))
+predict(fit$model, data.frame(x=.25,g="low"))
+
+rows <- expand.grid(x=c(-1,1), z=c(-1,1))
+rows$a <- with(rows, 1+x+2*z)
+rows$b <- with(rows, 2-x+z)
+rows$w <- 1+(rows$x > 0)
+fit <- dp_lm(cbind(a,b) ~ x * z, rows, unit, loss, weight="w",
+             bounds=c(x=1,z=1,a=5,b=5,w=2), max_rows=8,
+             response_gram=TRUE, retain_moments=TRUE)
+path <- dp_lm_refit(fit, alpha=c(.25,2))
+b <- dp_lm_project(fit, formula=b ~ x * z, response_gram=TRUE)
+fit_b <- dp_lm_refit(fit, formula=b ~ x * z, alpha=2, response_gram=TRUE)
+dp_lm_residual_crossproducts(b, fit_b)
 }
 \value{
 A domain, workload, decoded view, plan, measurement, tagged release or
 fitted state, according to the function. With \code{retain_moments = TRUE},
 the measurement returns a list with \code{model} and \code{moments}.
+The high-level call also retains the public \code{plan}.
 A tagged release exposes \code{statistics} in release order and
 \code{summary} with \code{mass}, \code{mass_is_public},
 \code{feature_sums}, \code{feature_squares}, \code{feature_gram},

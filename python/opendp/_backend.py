@@ -200,7 +200,7 @@ class MomentGroupedDomain(Domain):
 
 
 def grouped_moments_domain(fields, *, max_units, max_rows_per_unit, fixed=False,
-                           shared_inner=False, time_key=None, slots=None):
+                           shared_inner=False, time_key=None, slots=None, schema=None, nonnegative=()):
     """Bound whole protected units containing (private key, fields) rows.
 
     By default the key is an outer key and the inner bucket is the unit.
@@ -222,7 +222,8 @@ def grouped_moments_domain(fields, *, max_units, max_rows_per_unit, fixed=False,
         time_key, slots = _word(time_key), _word(slots)
         if not slots:
             raise ValueError("The calendar must have at least one slot")
-    return MomentGroupedDomain(moments_domain(fields, max_rows=max_units, fixed=fixed),
+    return MomentGroupedDomain(moments_domain(fields, max_rows=max_units, fixed=fixed,
+                                              schema=schema, nonnegative=nonnegative),
                                _word(max_rows_per_unit), bool(shared_inner), time_key, slots)
 
 
@@ -1109,7 +1110,7 @@ class _Computation(_Owned):
 
 
 def _with_domain(computation, domain):
-    if isinstance(domain, MomentDatasetDomain) and domain.factor is not None:
+    if isinstance(domain, MomentGroupedDomain) or (isinstance(domain, MomentDatasetDomain) and domain.columns):
         computation._declared_domain = domain
     return computation
 
