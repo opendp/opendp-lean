@@ -307,14 +307,6 @@ dp_moment_view <- function(transformation, release, domain, terms) {
     factor <- if (!length(factors)) NULL else if (length(factors) == 1L) factors[[1L]] else
         structure(factors, class="odp_factor_set")
     if (grouped && length(factors) > 1L) stop("multiple factors require ordinary row fits")
-    if (length(factors) > 1L) for (f in factors) for (term in terms) {
-        if (f$name %in% term) {
-            lower <- term[term != f$name]
-            present <- any(vapply(terms, function(other) identical(sort(other), sort(lower)), TRUE))
-            if ((!length(lower) && !parsed$intercept) || (length(lower) && !present))
-                stop("multiple factors require an intercept and hierarchical factor interactions")
-        }
-    }
     flags <- c(as.integer(parsed$intercept), .lm_refs(columns, if (is.null(weight)) character() else weight),
                if (.flag(response_gram)) 1L)
     spec <- .fit_design(flags, .lm_refs(columns, parsed$responses), .lm_term_refs(columns, terms))
@@ -359,8 +351,8 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
     parsed <- if (named) lapply(formula, .lm_formula) else .lm_formula(formula)
     single_iv <- !named && !is.null(parsed$iv)
     if (named || single_iv) {
-        if (isTRUE(domain$grouped) || !is.null(person) || !is.null(transformation) || length(extra) ||
-            !is.null(design_rows)) stop("named and IV formula plans require an ordinary row domain")
+        if (isTRUE(domain$grouped) || !is.null(person))
+            stop("named and IV formula plans require an ordinary row domain")
         equations <- if (named) parsed else list(iv=parsed)
         designs <- lapply(equations, .lm_iv_designs)
         if (any(vapply(designs, function(d) !is.null(d$structural), TRUE)) &&
@@ -384,16 +376,29 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
         args <- .fit_pair(.fit_encode("natList", c(0,0,as.integer(response_gram))),
                           .fit_pair(.fit_tuple(list()), .fit_tuple(requests)))
         space <- make_space(domain, input_metric)
-        info <- .call("fit_plan_info", space$handle, args, 2L)
+        info <- tryCatch(.call("fit_plan_info", space$handle, args, 2L), error=function(e) {
+            if (any(vapply(primary, function(p) length(p$factors) > 1L, TRUE)))
+                stop("invalid fit plan; multiple factors require an intercept and hierarchical interactions")
+            stop(e)
+        })
         schema <- .call("value_first", info)
         checked <- .decode(.call("value_first", .call("value_second", info)))
         results <- Map(.lm_adapter, output, checked)
-        bound <- .call("make_fit_layout", space$handle, schema, .fit_terms(list()))
         tag <- .decode(schema)
         factor_tag <- tag[[1L]][[1L]] == 4
         base <- if (factor_tag) tag[[2L]][[1L]] else tag
-        mapped <- factor_tag || base[[1L]][[1L]] == 3
-        design_rows <- if (mapped) .lm_with_domain(.trans(.call("make_design_rows", space$handle, schema)), domain)
+        mapped <- factor_tag || base[[1L]][[1L]] == 3 || identical(as.integer(tag[[1L]]), c(6L,1L))
+        if (is.null(transformation)) {
+            if (!is.null(design_rows)) stop("supply design_rows when binding an existing mapped workload")
+            bound <- .call("make_fit_layout", space$handle, schema, .fit_terms(.lm_term_refs(domain$columns, extra)))
+            design_rows <- if (mapped) .lm_with_domain(.trans(.call("make_design_rows", space$handle, schema)), domain)
+        } else {
+            if (length(extra)) stop("include all extra terms when compiling the existing workload")
+            if (mapped != !is.null(design_rows)) stop("a configured formula requires its certified design_rows for binding")
+            bound <- if (mapped) .call("bind_mapped_fit_layout", .h(design_rows, "odp_transformation"),
+                                       .h(transformation, "odp_transformation"), schema)
+                     else .call("bind_fit_layout", .h(transformation, "odp_transformation"), schema)
+        }
         mapped_requests <- .decode(.call("value_second", .call("value_second", info)))
         return(list(bound=bound, transformation=.lm_with_domain(.trans(bound), domain),
                     columns=domain$columns, domain=domain, alpha=alpha, weight=weight, person=person,
@@ -428,7 +433,11 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
         if (!is.null(design_clip)) config <- .fit_pair(config, .fit_design_clip(design_clip))
         requests <- .fit_pair(.fit_encode("natList", c(0, 0, as.integer(response_gram))),
                               .fit_pair(.fit_tuple(list()), .fit_tuple(list(.fit_pair(spec, config)))))
-        info <- .call("fit_plan_info", space$handle, requests, 2L)
+        info <- tryCatch(.call("fit_plan_info", space$handle, requests, 2L), error=function(e) {
+            if (length(factors) > 1L)
+                stop("invalid fit plan; multiple factors require an intercept and hierarchical interactions")
+            stop(e)
+        })
         schema <- .call("value_first", info)
         tag <- .decode(schema)
         encoded_factor <- tag[[1L]][[1L]] == 4
@@ -597,6 +606,7 @@ predict.odp_linear_state <- function(object, newdata, ...) {
         if (base[[1L]][[4L]] == 1) people <- tail(value$statistics, 1L)
         base <- base[[2L]][[2L]]
     }
+    if (identical(as.integer(base[[1L]]), c(6L,1L))) base <- base[[2L]][[1L]]
     if (base[[1L]][[1L]] == 4) base <- base[[2L]][[1L]]
     coordinates <- if (base[[1L]][[1L]] == 3) "mapped" else "original"
     structure(c(value, list(summary = summary, noise = noise, nonempty_people = people,
@@ -736,6 +746,9 @@ dp_lm_moments <- function(plan, release, scale = NULL) {
 .lm_schema_value <- function(schema) {
     header <- .fit_encode("natList", schema[[1L]])
     payload <- schema[[2L]]
+    if (identical(as.integer(schema[[1L]]), c(6L,1L)))
+        return(.fit_pair(header, .fit_pair(.lm_schema_value(payload[[1L]]),
+                                          .fit_tuple(lapply(payload[[2L]], .lm_schema_value)))))
     if (schema[[1L]][[1L]] == 6)
         return(.fit_pair(header, .fit_tuple(lapply(payload, .lm_schema_value))))
     if (schema[[1L]][[1L]] == 5) {

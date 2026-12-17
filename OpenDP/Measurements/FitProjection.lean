@@ -70,13 +70,43 @@ def FitPlanLayout.sameLinearAxes (a b : FitPlanLayout) : Bool :=
       { x.design with responseGram := false } == { y.design with responseGram := false }
   | _,_ => false
 
-/-- Use the ordered expanded designs to check preprocessing provenance before
-    comparing coordinates of the logical summary. -/
-def FitPlanLayout.selection? (source target : FitPlanLayout) :
-    Option (FitSummarySelection source.moments.summaryLayout target.moments.summaryLayout) :=
-  if source.compatibleRows target then
-    source.moments.summaryLayout.selection? target.moments.summaryLayout
-  else none
+/-- Translate locally appended indicator fields into the release's factor basis.
+    The original schema and each public vocabulary are checked before reading. -/
+def FitPlanLayout.translateSummary? (source target : FitPlanLayout) : Option FitSummaryLayout := do
+  if source.inputDomain != target.inputDomain || source.clip != target.clip then none else
+  if source.clip.isSome then
+    if source.compatibleRows target then some target.moments.summaryLayout else none
+  else
+    match source.source,target.source with
+    | .linear _,.linear _ =>
+      let n := source.inputDomain.vector.elementDomain.fields.size
+      let sf := source.factor.elim [] (·.factors)
+      let tf := target.factor.elim [] (·.factors)
+      let translate (ref : LinearFieldRef) : Option LinearFieldRef := do
+        if ref.1 < n then
+          if sf.any (fun f => f.column == ref.1) then none else some ref
+        else
+          let f ← tf[ref.1 - n]?
+          let found := (sf.zipIdx).filter (fun (g,_) => f == g)
+          let [(_,i)] := found | none
+          return (n+i,ref.2)
+      let s := target.moments.summaryLayout
+      return { s with
+        features := ← s.features.mapM (fun term => (term.mapM translate).map normalizeLinearTerm)
+        responses := ← s.responses.mapM translate
+        weight := ← s.weight.mapM translate }
+    | _,_ => if source.compatibleRows target then some target.moments.summaryLayout else none
+
+structure FitPlanSelection (source target : FitPlanLayout) where
+  translated : FitSummaryLayout
+  selection : FitSummarySelection source.moments.summaryLayout translated
+
+/-- Check roles in the translated basis while retaining the target axis order. -/
+def FitPlanLayout.selection? (source target : FitPlanLayout) : Option (FitPlanSelection source target) := do
+  let translated ← source.translateSummary? target
+  let selection ← source.moments.summaryLayout.selection? translated
+  if translated.width != target.moments.summaryLayout.width then none else
+  return ⟨translated,selection⟩
 
 def FitPlanLayout.covers (source target : FitPlanLayout) : Bool :=
   (source.selection? target).isSome
@@ -84,7 +114,7 @@ def FitPlanLayout.covers (source target : FitPlanLayout) : Bool :=
 def FitPlanLayout.selectSummary? (source target : FitPlanLayout) (data : Array Rat) :
     Option FitSummary := do
   let selection ← source.selection? target
-  target.moments.summaryLayout.decodeBlocks? (← selection.read? data)
+  target.moments.summaryLayout.decodeBlocks? (← selection.selection.read? data)
 
 inductive LinearEstimator where
   | leastSquares (penalty : Rat)

@@ -613,15 +613,6 @@ def fitLayoutTag : FitLayout → Value
   | .vector l => fitLayoutValue l
   | .linear l => linearLayoutValue l
 
-def jointFitLayoutValue (joint : JointFitLayout) : Value :=
-  .product (.mk .natList [6]) (.list (joint.layouts.map linearLayoutValue).toArray)
-
-def readJointFitLayout? (schema : Value) : Option JointFitLayout := do
-  if (← schema.first).as .natList != some [6] then none else
-  let layouts ← (← fitTuple? (← schema.second)).mapM readLinearLayout?
-  let joint := JointFitLayout.mk layouts
-  if joint.valid then some joint else none
-
 def designClip? (v : Value) (p : Nat) : Option DesignClip := do
   let q ← decodeFloat (← (← v.first).as .float)
   let args ← v.second
@@ -691,6 +682,22 @@ def readFitPlanLayout? (schema : Value) : Option FitPlanLayout := do
       (roles ++ l.design.terms.flatten).any (fun i => f.factors.any (fun factor => i.1 == factor.column)) then none else
   return tag
 
+def jointFitLayoutValue (joint : JointFitLayout) : Value :=
+  let layouts := .list (joint.layouts.map linearLayoutValue).toArray
+  match joint.mapping with
+  | none => .product (.mk .natList [6]) layouts
+  | some mapping => .product (.mk .natList [6,1]) (.product (fitPlanLayoutValue mapping) layouts)
+
+def readJointFitLayout? (schema : Value) : Option JointFitLayout := do
+  let header ← (← schema.first).as .natList
+  let payload ← schema.second
+  let (mapping,items) ← if header == [6] then some (none,payload)
+    else if header == [6,1] then some (some (← readFitPlanLayout? (← payload.first)),← payload.second)
+    else none
+  let layouts ← (← fitTuple? items).mapM readLinearLayout?
+  let joint : JointFitLayout := ⟨layouts,mapping⟩
+  if joint.valid then some joint else none
+
 def fitPlan? (p : Packed) : Option (FitPlanLayout × Value × Nat × List (List (Nat × Rat))) := do
   let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
   let (schema,width,rows) ← fitPlanRows? p
@@ -702,8 +709,7 @@ def jointFitPlan? (p : Packed) : Option (JointFitLayout × Value × Nat × List 
   let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
   let (schema,width,rows) ← fitPlanRows? p
   let joint ← readJointFitLayout? schema
-  let first ← joint.layouts.head?
-  if first.domain != d || rows.length != joint.monomials.length then none else
+  if joint.inputDomain? != some d || rows.length != joint.monomials.length then none else
   return (joint,schema,width,rows)
 
 def fitConsumers? (d : MomentDatasetDomain MomentFieldDomain) (specifications : Value) :
@@ -778,7 +784,8 @@ def ffiFitPlanInfo (s : PackedSpace) (specifications : Value) (includeRequests :
     return .product (fitPlanLayoutValue layout) (.product (.list designs.toArray) (.list requests.toArray))
   let joint ← consumers.jointLayout?
   if !joint.valid then none else
-  let requests := if includeRequests == 1 then joint.requests.map fitRequestValue else []
+  let requests := if includeRequests == 1 || (includeRequests == 2 && joint.mapping.isSome) then
+    joint.requests.map fitRequestValue else []
   return .product (jointFitLayoutValue joint) (.product (.list designs.toArray) (.list requests.toArray))
 
 def compileLinearMonomials? (d : MomentFieldDomain) (terms : List LinearTerm) :
@@ -826,7 +833,7 @@ def ffiBindFitLayout (p : Packed) (schema : Value) : Option Packed := do
 @[export odp_lean_make_design_rows]
 def ffiMakeDesignRows (s : PackedSpace) (schema : Value) : Option Packed := do
   let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
-  let tag ← readFitPlanLayout? schema
+  let tag ← (readJointFitLayout? schema).bind (·.mapping) <|> readFitPlanLayout? schema
   let .linear l := tag.source | none
   if tag.inputDomain != d || !tag.mapped then none else
   let build t := packTransformation ⟨.momentRows,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t none
@@ -836,10 +843,29 @@ def ffiMakeDesignRows (s : PackedSpace) (schema : Value) : Option Packed := do
     | some a,some b => (a.chain b).toOption
     | some a,none | none,some a => some a
     | none,none => none
-  return p.withMomentViews (fitPlanLayoutValue tag)
+  return p.withMomentViews schema
 
 @[export odp_lean_bind_mapped_fit_layout]
 def ffiBindMappedFitLayout (rowMap p : Packed) (schema : Value) : Option Packed := do
+  if let some joint := readJointFitLayout? schema then
+    let tag ← joint.mapping
+    let origin ← (readJointFitLayout? (← rowMap.momentViews)).bind (·.mapping)
+    if origin.factor != tag.factor || origin.clip != tag.clip || origin.inputDomain != tag.inputDomain ||
+        (tag.clip.isSome && !origin.sameDesignRows tag) ||
+        rowMap.input.domain != .momentRows || rowMap.output.domain != .momentRows then none else
+    let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
+    if d != tag.moments.domain then none else
+    let rows ← if let (some ⟨[f]⟩,none) := (tag.factor,tag.clip) then do
+        let ⟨fields,physical,_⟩ ← p.rowMomentTerms
+        let source := tag.inputDomain.vector.elementDomain
+        if hf : fields = f.fields source then
+          if ho : f.other < f.width then factorViewRows? f source ho (hf ▸ physical) joint.monomials
+          else none
+        else none
+      else linearViewRows? p joint.monomials
+    let composed ← (rowMap.chain p).toOption
+    return (composed.withRowMomentTerms p).withMomentViews
+      (.product schema (.list (rows.map momentSparseRowValue).toArray))
   let tag ← readFitPlanLayout? schema
   let origin ← readFitPlanLayout? (← rowMap.momentViews)
   if !origin.sameDesignRows tag ||
@@ -867,13 +893,14 @@ def makeFitMomentLayout? (l : FitPlanLayout) (terms : List LinearTerm) : Option 
 def ffiMakeFitLayout (s : PackedSpace) (schema extra : Value) : Option Packed := do
   let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
   if let some joint := readJointFitLayout? schema then
+    if joint.inputDomain? != some d then none else
     let first ← joint.layouts.head?
-    if first.domain != d then none else
     let extras ← linearTerms? extra
     let requests := joint.requests ++
       if extras.isEmpty then [] else [fitPolynomialRequest extras]
-    let p ← packPlannedRowMoments? d requests false !extras.isEmpty
-    return ← ffiBindFitLayout p schema
+    let p ← packPlannedRowMoments? first.domain requests false !extras.isEmpty
+    return ← if joint.mapping.isSome then ffiBindMappedFitLayout (← ffiMakeDesignRows s schema) p schema
+      else ffiBindFitLayout p schema
   let tag ← readFitPlanLayout? schema
   if tag.inputDomain != d then none else
   let p ← makeFitMomentLayout? tag (← linearTerms? extra)
@@ -955,9 +982,7 @@ def ffiMakeFitMomentRelease (p : Packed) (scale : UInt64) : Option PackedMeasure
 def fitProjectRelease? (target : FitPlanLayout) (release : Value)
     (decode : FloatArray → Option (Array α)) : Option (List Nat × Array α) := do
   if let some joint := readJointFitLayout? (← release.first) then
-    let .linear layout := target.source | none
-    if target.mapped then none else
-    let indices ← joint.selection? layout
+    let indices ← joint.selection? target
     let data ← (← release.second).as .f64Array
     if data.size != joint.monomials.length then none else
     let data ← decode data
@@ -966,7 +991,7 @@ def fitProjectRelease? (target : FitPlanLayout) (release : Value)
   let selection ← source.selection? target
   let data ← (← release.second).as .f64Array
   if data.size != source.moments.summaryLayout.width then none else
-  return (selection.indices.map Fin.val, ← selection.read? (← decode data))
+  return (selection.selection.indices.map Fin.val, ← selection.selection.read? (← decode data))
 
 @[export odp_lean_project_fit_moments]
 def ffiProjectFitMoments (p : Packed) (release : Value) : Option Value := do
@@ -994,19 +1019,14 @@ def fitConsumerStatesValue? (c : FitConsumers) (select : FitPlanLayout → Optio
 def jointConsumerStatesValue? (c : FitConsumers) (source : JointFitLayout) (s : Array Rat) :
     Option Value := do
   let select ← source.selector? s
-  fitConsumerStatesValue? c fun target => do
-    let .linear layout := target.source | none
-    if target.mapped then none else select layout
+  fitConsumerStatesValue? c select
 
 @[export odp_lean_fit_plan_released_moments]
 def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Option Value := do
   if let some (joint,_,_,_) := jointFitPlan? p then
-    let first ← joint.layouts.head?
-    let c ← fitConsumers? first.domain specifications
-    if c.linear.any (fun r => (joint.selection? r.layout).isNone ||
-        r.auxiliary.any (fun t => match t.source with
-          | .linear l => (joint.selection? l).isNone
-          | _ => true)) then none else
+    let c ← fitConsumers? (← joint.inputDomain?) specifications
+    if c.linear.any (fun r => (joint.selection? r.tag).isNone ||
+        r.auxiliary.any (fun t => (joint.selection? t).isNone)) then none else
     let data ← (← (← release.second).as .f64Array).data.mapM decodeFloat
     if let some source := readJointFitLayout? (← release.first) then
       return ← jointConsumerStatesValue? c source data
@@ -1081,13 +1101,10 @@ def makeFitMeasurement? (p : Packed) (scale : UInt64) (retain : UInt8)
 def ffiMakeFit (p : Packed) (specifications : Value) (scale : UInt64) (retain : UInt8) :
     Option PackedMeasurement := do
   if let some (joint,schema,width,rows) := jointFitPlan? p then
-    let first ← joint.layouts.head?
-    let consumers ← fitConsumers? first.domain specifications
+    let consumers ← fitConsumers? (← joint.inputDomain?) specifications
     if consumers.vector.isSome || consumers.linear.any (fun c =>
-        c.clip.isSome || c.factor.isSome || (joint.selection? c.layout).isNone ||
-        c.auxiliary.any (fun t => match t.source with
-          | .linear l => (joint.selection? l).isNone
-          | _ => true)) then none else
+        (joint.selection? c.tag).isNone ||
+        c.auxiliary.any (fun t => (joint.selection? t).isNone)) then none else
     return ← makeFitMeasurement? p scale retain fun retain v =>
       .optional (do
         let stats ← fitDecode? width rows v

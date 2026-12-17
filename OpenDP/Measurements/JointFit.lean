@@ -8,75 +8,92 @@ namespace OpenDP
 
 set_option warningAsError true
 
-/-- A joint release keeps each requested role-aware layout while sharing
-    equal physical monomials between equations. -/
+/-- Joint layouts keep role-aware requirements in the common mapped basis. -/
 structure JointFitLayout where
   layouts : List LinearFitLayout
+  mapping : Option FitPlanLayout := none
 
 def FitConsumers.jointLayout? (consumers : FitConsumers) : Option JointFitLayout := do
-  if consumers.vector.isSome || consumers.linear.any (fun c => c.clip.isSome || c.factor.isSome) then none else
-  let extras := consumers.linear.flatMap fun c => c.auxiliary.filterMap fun tag =>
-    match tag.source with
-    | .linear layout => some layout
-    | _ => none
-  let joint := JointFitLayout.mk (consumers.linear.map (·.layout) ++ extras)
-  if joint.layouts.isEmpty then none else some joint
+  if consumers.vector.isSome then none else
+  let first ← consumers.linear.head?
+  let tags := consumers.linear.map LinearFitConsumer.tag ++ consumers.linear.flatMap LinearFitConsumer.auxiliary
+  let input := first.tag.inputDomain
+  if tags.any (fun tag => tag.inputDomain != input || tag.clip != first.clip) then none else
+  let factors := tags.flatMap (fun tag => tag.factor.elim [] (·.factors))
+  let factors := (factors.mergeSort (fun a b => a.column ≤ b.column)).eraseDups
+  if (factors.map (·.column)).eraseDups.length != factors.length then none else
+  let factor := if factors.isEmpty then none else some (⟨factors⟩ : FitFactorSet)
+  let domain := factor.elim input (·.domain input)
+  let seed : FitPlanLayout := ⟨.linear ⟨domain,first.layout.design⟩,none,factor⟩
+  let expanded ← seed.translateSummary? { first.tag with clip := none }
+  let anchorLayout : LinearFitLayout := ⟨domain,{ first.layout.design with terms := expanded.features }⟩
+  let anchor : FitPlanLayout := ⟨.linear anchorLayout,first.clip,factor⟩
+  let layouts ← tags.mapM fun tag => do
+    let .linear layout := tag.source | none
+    let summary ← anchor.translateSummary? tag
+    let design := { layout.design with terms := summary.features, responses := summary.responses, weight := summary.weight }
+    let mapped : LinearFitLayout := ⟨anchor.moments.domain,design⟩
+    if mapped.valid then some mapped else none
+  return ⟨layouts, if anchor.mapped then some anchor else none⟩
 
 def JointFitLayout.valid (joint : JointFitLayout) : Bool :=
   match joint.layouts with
   | [] => false
   | first :: rest =>
-    first.valid && rest.all fun layout =>
-      layout.valid && layout.domain == first.domain &&
+    first.valid && joint.mapping.all (fun m => m.mapped && m.moments.domain == first.domain &&
+      joint.layouts.all (fun l => (l.design.responses ++ l.design.weight.toList ++ l.design.terms.flatten).all
+        (fun ref => m.factor.all (fun fs => fs.factors.all (fun f => ref.1 != f.column))))) &&
+      rest.all fun layout => layout.valid && layout.domain == first.domain &&
         layout.design.weight == first.design.weight
+
+def JointFitLayout.inputDomain? (joint : JointFitLayout) : Option (MomentDatasetDomain MomentFieldDomain) := do
+  let first ← joint.layouts.head?
+  return joint.mapping.elim first.domain (·.inputDomain)
 
 def JointFitLayout.monomials (joint : JointFitLayout) : List LinearTerm :=
   letI : Ord LinearFieldRef := lexOrd
   let terms := joint.layouts.flatMap (fun l => l.summaryLayout.monomials)
   (terms.mergeSort (fun a b => compare a b != .gt)).eraseDups
 
-/-- Retain compact field certificates, and request scalar views only for
-    coordinates that those blocks do not already provide. The row planner
-    checks and deduplicates all aliases against the physical coordinates. -/
 def JointFitLayout.requests (joint : JointFitLayout) : List RowMomentRequest :=
-  let blocks := joint.layouts.flatMap fun l => l.featureBlocks ++ l.responseBlocks
-  (blocks.map fun block => RowMomentRequest.fields [block]) ++
-    [fitPolynomialRequest joint.monomials]
+  match joint.mapping with
+  | some mapping@⟨_,none,some ⟨[_]⟩⟩ =>
+    joint.layouts.flatMap (fun l => factorFitRequests l mapping.inputDomain.vector.elementDomain.fields.size)
+  | _ =>
+    let blocks := joint.layouts.flatMap fun l => l.featureBlocks ++ l.responseBlocks
+    (blocks.map fun block => RowMomentRequest.fields [block]) ++ [fitPolynomialRequest joint.monomials]
 
-/-- Select only entries that were requested with the same statistical role.
-    Physical aliases are shared after this check. -/
 def jointSelection? (first : LinearFitLayout) (entries : List FitSummaryEntry)
-    (terms : List LinearTerm) (target : LinearFitLayout) :
-    Option (List Nat) := do
-  if !target.valid || target.domain != first.domain ||
-      target.design.weight != first.design.weight then none else
-  let desired := target.summaryLayout.entries.toList
-  if !desired.all entries.contains then none else
-  target.summaryLayout.monomials.mapM fun term => terms.findIdx? (· == term)
+    (terms : List LinearTerm) (target : FitSummaryLayout) : Option (List Nat) := do
+  if target.weight != first.design.weight || !target.entries.toList.all entries.contains then none else
+  target.monomials.mapM fun term => terms.findIdx? (· == term)
 
-def JointFitLayout.selection? (joint : JointFitLayout) (target : LinearFitLayout) :
-    Option (List Nat) := do
+def JointFitLayout.translated? (joint : JointFitLayout) (target : FitPlanLayout) : Option FitSummaryLayout := do
+  let first ← joint.layouts.head?
+  match joint.mapping with
+  | some mapping => mapping.translateSummary? target
+  | none =>
+    if target.mapped || target.inputDomain != first.domain then none else
+    some target.moments.summaryLayout
+
+def JointFitLayout.selection? (joint : JointFitLayout) (target : FitPlanLayout) : Option (List Nat) := do
   let first ← joint.layouts.head?
   if !joint.valid then none else
-  jointSelection? first (joint.layouts.flatMap (·.summaryLayout.entries.toList)) joint.monomials target
+  let summary ← joint.translated? target
+  if summary.width != target.moments.summaryLayout.width then none else
+  jointSelection? first (joint.layouts.flatMap (·.summaryLayout.entries.toList)) joint.monomials summary
 
-/-- Prepare the joint coordinate order and roles once for all consumers. -/
 def JointFitLayout.selector? (joint : JointFitLayout) (data : Array Rat) :
-    Option (LinearFitLayout → Option FitSummary) := do
+    Option (FitPlanLayout → Option FitSummary) := do
   let first ← joint.layouts.head?
   let terms := joint.monomials
   if !joint.valid || data.size != terms.length then none else
   let entries := joint.layouts.flatMap (·.summaryLayout.entries.toList)
   return fun target => do
-    let indices ← jointSelection? first entries terms target
+    let summary ← joint.translated? target
+    if summary.width != target.moments.summaryLayout.width then none else
+    let indices ← jointSelection? first entries terms summary
     let selected ← indices.toArray.mapM (data[·]?)
-    target.summaryLayout.decodeBlocks? selected
-
-def JointFitLayout.selectSummary? (joint : JointFitLayout) (target : LinearFitLayout)
-    (data : Array Rat) : Option FitSummary := do
-  if data.size != joint.monomials.length then none else
-  let indices ← joint.selection? target
-  let selected ← indices.toArray.mapM (data[·]?)
-  target.summaryLayout.decodeBlocks? selected
+    target.moments.summaryLayout.decodeBlocks? selected
 
 end OpenDP

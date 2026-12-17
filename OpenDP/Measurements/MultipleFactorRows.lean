@@ -27,7 +27,7 @@ def expandFactors? (factors : List FitFactor)
     Option LinearFitLayout := do
   let columns := factors.map (·.column)
   if factors.isEmpty || columns.eraseDups != columns ||
-      (factors.length > 1 && !factorsHierarchical factors design) ||
+      (factors.length > 1 && (!design.intercept || !factorsHierarchical factors design)) ||
       !factors.all (fun f => f.validSlot domain.vector.elementDomain) then none else
   let mut layout : LinearFitLayout := ⟨domain,design⟩
   for factor in factors do

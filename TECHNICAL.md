@@ -991,10 +991,10 @@ Ordinary row formulas can use multiple declared factors, for example
 `y ~ factor(g) * factor(h)`. These models require an intercept and
 hierarchical interactions: all lower-order terms of every interaction
 obtained by removing a factor must be present. Nonhierarchical terms and multi-factor whole-person fits
-are rejected. In a named joint fit, a requested design must cover the other
-designs when factors are used. Multi-factor workloads currently use generic
-polynomial moment certificates; the one-factor partition optimization
-described below applies to a single factor.
+are rejected. Named joint fits can combine equations with different factor
+subsets using one ordered union of their public vocabularies. Multi-factor
+workloads use generic polynomial moment certificates; the one-factor
+partition optimization described below applies to a single factor.
 
 ```python
 schema = {"g": {"levels": ["A", "B"], "other": "B"},
@@ -1089,9 +1089,12 @@ predict(dp_lm_refit(target, projected, alpha = 1), data.frame(x = 2))
 Refits and projections use the retained release alone. Lean checks the
 original domain, roles, weight, count convention and expanded design. An
 intercept requires its sums, and a response Gram requires its source block.
-Factor terms require the same vocabulary, reference and fallback. A formula
-can drop an unclipped factor when its retained terms use only numeric
-columns. Clipped formulas must share the complete ordered clipping design,
+Factor terms require the same source column, vocabulary, reference and fallback.
+An unclipped formula can select any covered subset of factors, including when
+the indicators have different appended field positions in the target.
+Noncovering joint equations share the physical coordinates they request, but
+do not authorize additional cross-equation statistics. Clipped formulas must
+share the complete ordered clipping design,
 center, scales and radius. A projection can only select entries still
 present in its source.
 

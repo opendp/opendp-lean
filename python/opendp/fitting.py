@@ -366,6 +366,7 @@ def _fit_space(input_domain, input_metric):
 def _fit_info(space, models, feature, response, response_gram, *, include_requests=True, designs=None):
     vectors, formulas, labels, order = [], [], [], []
     has_iv = False
+    multi_factor = False
     domain = space.domain
     for i, model in enumerate(models):
         linear = isinstance(model, LinearModel)
@@ -377,6 +378,7 @@ def _fit_info(space, models, feature, response, response_gram, *, include_reques
                 raise ValueError("IV requires unweighted unpenalized ordinary rows without design clipping")
             has_iv |= structural is not None
             flags, responses, terms, names, penalty, factor = model._design(domain, parsed=parsed)
+            multi_factor |= len(_factor_columns(factor)) > 1
             config = _encode(_Code.FLOAT, penalty)
             if structural is not None:
                 n_controls = len(structural[1]) - 1
@@ -402,7 +404,12 @@ def _fit_info(space, models, feature, response, response_gram, *, include_reques
     roles = _encode(_Code.NAT_LIST, [index(feature), 0 if response_id is None else response_id + 1,
                                     int(bool(response_gram))])
     specs = _pair(roles, _pair(_model_args(_specifications(vectors)), _moment_list(formulas)))
-    info = _Value(_call("fit_plan_info", space._h, specs._h, int(include_requests)))
+    try:
+        info = _Value(_call("fit_plan_info", space._h, specs._h, int(include_requests)))
+    except OpenDPException as error:
+        if multi_factor:
+            raise ValueError("Invalid fit plan; multiple factors require an intercept and hierarchical interactions") from error
+        raise
     schema, (designs, groups) = _decode(info)
     linear_adapters = tuple((design, *adapter) for design, adapter in zip(designs, labels, strict=True))
     consumers = iter(linear_adapters)
@@ -420,8 +427,9 @@ def _fit_info(space, models, feature, response, response_gram, *, include_reques
             source_adapter = next((adapter for adapter in linear_adapters
                                    if (adapter[2] is not None) == factor_tag), linear_adapters[0])
             linear_release = (source[1][1], *source_adapter[1:])
+    joint_mapped = schema[0] == [6, 1]
     return (specs, _Value(_call("value_first", info._h)), adapters, linear_release,
-            tuple(_fit_request(blocks, monomials) for blocks, monomials in groups), factor_tag or clipped, has_iv)
+            tuple(_fit_request(blocks, monomials) for blocks, monomials in groups), factor_tag or clipped or joint_mapped, has_iv)
 
 
 def _fit_request(blocks, monomials):
@@ -484,7 +492,7 @@ def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=
     Formula models keep their declared field roles. The zero-based feature
     and response arguments apply to vector models, and vector ridge requires
     an explicit scalar response. Noncovering ordinary formulas use the union
-    of their requested entries with a common weight and no mapped design.
+    of their requested entries with a common weight and compatible row maps.
     For example, a plan containing `y ~ x * factor(g)` and `y ~ x` can fit
     both from one draw. Retain the moments to fit compatible submodels later
     with their own plans' `fit_from_moments` or `project_moments` methods.
@@ -970,6 +978,10 @@ def _linear_schema_value(schema):
     header, payload = schema
     tag = _encode(_Code.NAT_LIST, header)
     if header[0] == 6:
+        if len(header) > 1:
+            mapping, layouts = payload
+            return _pair(tag, _pair(_linear_schema_value(mapping),
+                                    _moment_list(_linear_schema_value(layout) for layout in layouts)))
         return _pair(tag, _moment_list(_linear_schema_value(layout) for layout in payload))
     if header[0] == 5:
         (person, columns), source = payload
@@ -1116,6 +1128,8 @@ class ReleasedLinearMoments:
         schema = self._payload[0]
         if schema[0][0] == 5:
             schema = schema[1][1]
+        if schema[0] == [6, 1]:
+            schema = schema[1][0]
         if schema[0][0] == 4:
             schema = schema[1][0]
         return "mapped" if schema[0][0] == 3 else "original"
@@ -1373,15 +1387,6 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
                    for term in terms)
         weight = () if self.weight is None else numeric(self.weight)
         used = tuple(f for f in factors if any(i == f.column for term in xs for i in term[::2]))
-        if len(used) > 1:
-            terms_set = {tuple(sorted(zip(term[::2], term[1::2]))) for term in xs}
-            for term in xs:
-                refs = tuple(zip(term[::2], term[1::2]))
-                for f in used:
-                    if any(i == f.column for i, _ in refs):
-                        lower = tuple(sorted(ref for ref in refs if ref[0] != f.column))
-                        if (not lower and intercept is not None and not bool(intercept)) or (lower and lower not in terms_set):
-                            raise ValueError("Multiple factors require an intercept and hierarchical factor interactions")
         factor = None if not used else used[0] if len(used) == 1 else used
         alpha = float(self.alpha)
         if not math.isfinite(alpha) or alpha < 0:
@@ -1459,11 +1464,12 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         plan = replace(self.plan(input_domain, input_metric), _parameters=deepcopy(self.get_params(deep=False)))
         self._record_labels = dict(plan._linear_release[1])
         retain = bool(self.retain_moments)
+        equation_names = tuple(self.formula) if isinstance(self.formula, Mapping) else None
         measurement = calibrate(lambda scale: plan.make_measurement(scale=scale, retain_moments=retain),
                                 distance, budget)
         def result(states):
-            if isinstance(self.formula, Mapping):
-                return dict(zip(self.formula, states, strict=True))
+            if equation_names is not None:
+                return dict(zip(equation_names, states, strict=True))
             return states[0]
 
         finish = (lambda x: (result(x[0]), x[1])) if retain else result
@@ -1547,6 +1553,8 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
             try:
                 unchanged = plan._parameters is not None and plan._parameters == self.get_params(deep=False)
                 unchanged = bool(unchanged)
+                if unchanged and isinstance(self.formula, Mapping):
+                    unchanged = tuple(plan._parameters["formula"].items()) == tuple(self.formula.items())
             except (TypeError, ValueError):
                 unchanged = False
             if unchanged:

@@ -2938,7 +2938,12 @@ def test_formula_factor_rows():
         compile_fit(domain, models=[model("y ~ x")], response_gram=True),
     ):
         rejects(lambda: target.project_moments(full))
-    rejects(lambda: compile_fit(domain, models=[models[1], models[2]]))
+    separate = compile_fit(domain, models=[models[1], models[2]])
+    separate_states = separate.fit_from_moments(separate.moments_from_release(separate.transformation(rows)))
+    assert separate_states == (states[1], states[2])
+    separate_reverse = compile_fit(domain, models=[models[2], models[1], models[1]])
+    assert separate.transformation(rows) == separate_reverse.transformation(rows)
+    assert separate.transformation.map(1) == separate_reverse.transformation.map(1)
 
     def check_summary(formula, basis, data, width, public=False):
         current = compile_fit(domain_for(fixed=public), models=[model(formula, weight=None if public else "w")])
@@ -4793,6 +4798,21 @@ def check_joint_formula_fits():
     assert set(model.named_coefficients) == {"first", "second"}
     assert set(model.predict(data)) == {"first", "second"}
     assert set(model.refit()) == {"first", "second"}
+    original = model.refit()
+    model.set_params(formula={"second": "u ~ x + w", "first": "y ~ x + z"})
+    reordered = model.refit()
+    assert list(reordered) == ["second", "first"]
+    assert reordered == {name: original[name] for name in reordered}
+    names = {"A": "y ~ x + z", "B": "u ~ x + w"}
+    snapshot_model = dp.LinearModel(names)
+    metric, distance = dp.unit_of(contributions=1)
+    measure, allowance = dp.loss_of(rho=1e8)
+    measurement = snapshot_model.make_measurement(domain, metric, measure, distance, allowance)
+    names.clear()
+    names.update({"B": "u ~ x + w", "A": "y ~ x + z"})
+    snapped = measurement(rows)
+    assert list(snapped) == ["A", "B"]
+    assert snapped["A"].response_names_ == ("y",) and snapped["B"].response_names_ == ("u",)
     assert len(model.refit(penalties=(0., 1.))) == 2
     assert model.refit("y ~ x", alpha=2).feature_names_ == ("x",)
 
@@ -5051,6 +5071,126 @@ def check_multiple_factor_interaction():
     stars = dp.LinearModel("y ~ factor(g)*factor(h)*factor(k)").plan(three_domain)
     star_state, = stars.fit_from_moments(stars.moments_from_release(stars.transformation(triple)))
     np.testing.assert_allclose(star_state.predict(triple), [row["y"] for row in triple], atol=1e-10)
+
+
+def check_factor_submodel_projection():
+    from fractions import Fraction
+    from unittest import TestCase
+    from opendp.fitting import bind_fit, compile_fit
+
+    bounds = {"g": None, "h": None, "y": 12.}
+    schema = {"g": {"levels": ["g0", "g1"], "other": "g0"},
+              "h": {"levels": ["h0", "h1", "h2"], "other": "h0"}}
+    domain = dp.moments_domain(bounds, max_rows=6, fixed=False, schema=schema)
+    rows = [{"g": g, "h": h, "y": y} for g, values in (("g0", (1.,4.,6.)), ("g1", (3.,12.,4.)))
+            for h, y in zip(("h0", "h1", "h2"), values, strict=True)]
+    full = dp.LinearModel("y ~ factor(g)*factor(h)").plan(domain)
+    release = full.moments_from_release(full.transformation(rows), scale=.25)
+    enriched = compile_fit(domain, models=[dp.LinearModel("y ~ factor(g)*factor(h)"),
+                                           dp.LinearModel("y ~ factor(h)")])
+    assert enriched.transformation(rows) == full.transformation(rows)
+    assert enriched.transformation.map(1) == full.transformation.map(1)
+    for formula, coefficients, names, predictions in (
+        ("y ~ factor(h)", (2.,6.,3.), ("factor(h)[h1]", "factor(h)[h2]"), (2,8,5,2,8,5)),
+        ("y ~ factor(g)", (11/3,8/3), ("factor(g)[g1]",), (11/3,11/3,11/3,19/3,19/3,19/3))):
+        target = dp.LinearModel(formula).plan(domain)
+        projected = target.project_moments(release)
+        state, ridge = projected.fit(0., 1.)
+        np.testing.assert_allclose((state.intercept_[0], *state.coef_[0]), coefficients, atol=1e-12)
+        assert state.feature_names_ == names and state.response_names_ == ("y",)
+        np.testing.assert_allclose(state.predict(rows), predictions, atol=1e-12)
+        assert ridge.feature_names_ == state.feature_names_
+        assert projected.noise.view.size == release.noise.view.size
+    for formula in ("y ~ factor(g)+factor(h)", "y ~ 1"):
+        dp.LinearModel(formula).plan(domain).project_moments(release).fit(0.)
+    for changes in ({"levels": ["h1", "h0", "h2"]}, {"reference": "h1"}, {"other": "h1"}):
+        changed = {**schema, "h": {**schema["h"], **changes}}
+        other = dp.moments_domain(bounds, max_rows=6, fixed=False, schema=changed)
+        with TestCase().assertRaises(dp.OpenDPException):
+            dp.LinearModel("y ~ factor(h)").plan(other).project_moments(release)
+    renamed = dp.moments_domain({"other": None, "h": None, "y": 12.}, max_rows=6, fixed=False,
+                                 schema={"other": schema["g"], "h": schema["h"]})
+    with TestCase().assertRaisesRegex(ValueError, "named columns"):
+        dp.LinearModel("y ~ factor(h)").plan(renamed).project_moments(release)
+    extended = dp.moments_domain({"x": 2., **bounds}, max_rows=6, fixed=False, schema=schema)
+    with TestCase().assertRaisesRegex(ValueError, "hierarchical"):
+        dp.LinearModel("y ~ 0+x+x:factor(g)+x:factor(h)").plan(extended)
+    dp.LinearModel("y ~ x+x:factor(g)+x:factor(h)").plan(extended)
+    dp.LinearModel("y ~ 0+x+x:factor(g)").plan(extended)
+    dp.LinearModel("y ~ 0+x:factor(g)").plan(extended)
+
+    joint_bounds = {**bounds, "u": 25.}
+    joint_domain = dp.moments_domain(joint_bounds, max_rows=6, fixed=False, schema=schema)
+    joint_rows = [{**row, "u": 2*row["y"]+1} for row in rows]
+    models = [dp.LinearModel("y ~ factor(g)"), dp.LinearModel("u ~ factor(h)")]
+    joint = compile_fit(joint_domain, models=models)
+    reorder = compile_fit(joint_domain, models=[models[1], models[0], models[0]])
+    physical = joint.transformation(joint_rows)
+    assert joint.design_rows is not None and joint.mapped_requests
+    assert reorder.transformation(joint_rows) == physical
+    assert reorder.transformation.map(1) == joint.transformation.map(1)
+    workload, _ = dp.t.compile_moment_views(*joint.design_rows.output_space,
+                                             consumers={"fit": joint.mapped_requests})
+    bound = bind_fit(workload, models=models, design_rows=joint.design_rows)
+    assert bound.transformation(joint_rows) == physical
+    assert bound.transformation.map(1) == joint.transformation.map(1)
+    with TestCase().assertRaises(dp.OpenDPException):
+        bind_fit(workload, models=models, design_rows=models[0].plan(joint_domain).design_rows)
+    draw = [v + (i+1)/1024 for i, v in enumerate(physical)]
+    retained = joint.moments_from_release(draw, scale=.25)
+    states = joint.fit_from_moments(retained)
+    selected_views = []
+    for model, state in zip(models, states, strict=True):
+        target = model.plan(joint_domain)
+        selected = target.project_moments(retained)
+        assert selected.fit(0.)[0] == state
+        assert selected.noise.view.size == len(physical)
+        summary = selected.summary
+        gram = np.block([[np.array([[summary.mass]]), np.array([summary.feature_sums])],
+                         [np.array([summary.feature_sums]).T, np.array(summary.feature_gram)]])
+        rhs = np.array([summary.response_sums[0], *summary.feature_response[0]])
+        np.testing.assert_allclose((state.intercept_[0], *state.coef_[0]), np.linalg.solve(gram, rhs), atol=1e-12)
+        selected_views.append(selected.noise.view)
+    a, b = selected_views
+    ca, cb = [1]+[0]*(len(a.rows)-1), [1]+[0]*(len(b.rows)-1)
+    covariance = a.ideal_covariance(ca, b, cb, scale=.25)
+    assert covariance == Fraction(1, 16) * sum(x*y for x, y in zip(a.adjoint(ca), b.adjoint(cb), strict=True))
+    assert covariance > 0
+    with TestCase().assertRaises(dp.OpenDPException):
+        dp.LinearModel("y ~ factor(h)").plan(joint_domain).project_moments(retained)
+
+    iv_domain = dp.moments_domain({"g": None, "h": None, "z": 2., "d": 3., "y": 12., "u": 25.},
+                                  max_rows=6, fixed=False, schema=schema)
+    iv_rows = []
+    for row, z in zip(rows, (0., 1., 2., 2., 0., 1.), strict=True):
+        g = float(row["g"] == "g1")
+        d = z+g
+        y = 1+2*g+3*d
+        iv_rows.append({"g": row["g"], "h": row["h"], "z": z, "d": d, "y": y, "u": 2*y+1})
+    iv_models = [dp.LinearModel("y ~ factor(g)+iv(d,z)"), dp.LinearModel("u ~ factor(h)")]
+    iv_joint = compile_fit(iv_domain, models=iv_models, response_gram=True)
+    iv_release = iv_joint.moments_from_release(iv_joint.transformation(iv_rows))
+    iv_state, _ = iv_joint.fit_from_moments(iv_release)
+    np.testing.assert_allclose((iv_state.intercept_[0], *iv_state.coef_[0]), (1., 2., 3.), atol=1e-10)
+    structural = dp.LinearModel("y ~ factor(g)+d", response_gram=True).plan(iv_domain).project_moments(iv_release)
+    np.testing.assert_allclose(structural.residual_crossproducts(iv_state), [[0.]], atol=1e-9)
+
+    clip_domain = dp.moments_domain({"x": 3., "y": 12., "u": 25.}, max_rows=6, fixed=False)
+    clip_rows = [[[float(i-3)], [row["y"]], [2*row["y"]+1]] for i, row in enumerate(rows)]
+    clip = {"radius": 1.}
+    clipped_models = [dp.LinearModel("y ~ x", design_clip=clip), dp.LinearModel("u ~ x", design_clip=clip)]
+    clipped = compile_fit(clip_domain, models=clipped_models)
+    clipped_release = clipped.moments_from_release(clipped.transformation(clip_rows))
+    assert len(clipped.fit_from_moments(clipped_release)) == 2
+    for model in clipped_models:
+        model.plan(clip_domain).project_moments(clipped_release).fit(0.)
+    with TestCase().assertRaises(dp.OpenDPException):
+        dp.LinearModel("y ~ x", design_clip={"radius": 2.}).plan(clip_domain).project_moments(clipped_release)
+    with TestCase().assertRaises(dp.OpenDPException):
+        dp.LinearModel("y ~ x+x:x", design_clip=clip).plan(clip_domain).project_moments(clipped_release)
+
+
+check_factor_submodel_projection()
 
 
 check_multiple_factor_interaction()
