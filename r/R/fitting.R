@@ -227,6 +227,26 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
                        transformation = NULL, extra = list(), response_gram = FALSE,
                        design_clip = NULL, design_rows = NULL, person = NULL) {
     .lm_alpha(alpha)
+    if (is.list(formula) && !inherits(formula, "formula")) {
+        if (!length(formula) || is.null(names(formula)) || any(!nzchar(names(formula))) || anyDuplicated(names(formula)))
+            stop("expected a named list of formulas")
+        if (isTRUE(domain$grouped) || !is.null(person) || !is.null(transformation) || length(extra) ||
+            !is.null(design_rows)) stop("named formula plans require an ordinary row domain")
+        plans <- lapply(formula, dp_lm_plan, domain=domain, alpha=alpha, weight=weight,
+                        input_metric=input_metric, response_gram=response_gram, design_clip=design_clip)
+        args <- .fit_pair(.fit_encode("natList", c(0,0,as.integer(response_gram))),
+                          .fit_pair(.fit_tuple(list()), .fit_tuple(lapply(plans, `[[`, "request"))))
+        space <- make_space(domain, input_metric)
+        info <- .call("fit_plan_info", space$handle, args, 2L)
+        schema <- .call("value_first", info)
+        bound <- .call("make_fit_layout", space$handle, schema, .fit_terms(list()))
+        first <- plans[[1L]]
+        first$bound <- bound
+        first$transformation <- .lm_with_domain(.trans(bound), domain)
+        first$joint <- plans
+        first$requests <- args
+        return(first)
+    }
     columns <- domain$columns
     if (is.null(columns)) stop("expected a named moments domain")
     parsed <- .lm_formula(formula)
@@ -323,7 +343,8 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
          terms = terms, term_columns = term_columns, responses = parsed$responses, intercept = parsed$intercept,
          design_rows = if (mapped) .lm_with_domain(design_rows, domain),
          mapped_requests = requests, person = person, random = random, weight = weight,
-         design_clip = design_clip, response_gram = response_gram)
+         design_clip = design_clip, response_gram = response_gram,
+         request = if (!grouped) .fit_pair(spec, config) else NULL)
 }
 
 .lm_state <- function(plan, value) {
@@ -434,15 +455,18 @@ predict.odp_linear_state <- function(object, newdata, ...) {
 }
 
 .lm_released <- function(value, noise, columns) {
-    summary <- .decode(.call("fit_moment_summary", .lm_tagged(value)))
+    joint <- value[[1L]][[1L]][[1L]] == 6
+    summary <- if (joint) NULL else .decode(.call("fit_moment_summary", .lm_tagged(value)))
     as_matrix <- function(rows) {
         if (is.null(rows)) return(NULL)
         if (!length(rows)) return(matrix(numeric(), 0L, 0L))
         do.call(rbind, rows)
     }
-    summary[c(5L, 7L, 8L)] <- lapply(summary[c(5L, 7L, 8L)], as_matrix)
-    names(summary) <- c("mass", "mass_is_public", "feature_sums", "feature_squares",
-                        "feature_gram", "response_sums", "feature_response", "response_gram")
+    if (!joint) {
+        summary[c(5L, 7L, 8L)] <- lapply(summary[c(5L, 7L, 8L)], as_matrix)
+        names(summary) <- c("mass", "mass_is_public", "feature_sums", "feature_squares",
+                            "feature_gram", "response_sums", "feature_response", "response_gram")
+    }
     names(value) <- c("schema", "statistics")
     base <- value$schema
     people <- NULL
@@ -459,6 +483,16 @@ predict.odp_linear_state <- function(object, newdata, ...) {
 dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
     retain_moments <- .flag(retain_moments)
     scale <- .lm_scale(scale)
+    if (!is.null(plan$joint)) {
+        return(.lm_with_domain(.measure(.call("make_fit", plan$bound, plan$requests, .bits(scale), retain_moments),
+            function(value) {
+                if (is.null(value)) stop("linear reconstruction failed after release")
+                states <- if (retain_moments) value[[1L]][[2L]] else value[[2L]]
+                models <- Map(.lm_state, plan$joint, states)
+                if (retain_moments) list(model=models, moments=.lm_released(value[[2L]], .lm_fit_noise(plan, scale), plan$columns))
+                else models
+            }), plan$domain))
+    }
     .lm_with_domain(.measure(.call("make_linear_fit", plan$bound, .lm_alpha(plan$alpha), .bits(scale), retain_moments),
              function(value) {
                  if (is.null(value)) stop("linear reconstruction failed after release")
@@ -573,6 +607,8 @@ dp_lm_moments <- function(plan, release, scale = NULL) {
 .lm_schema_value <- function(schema) {
     header <- .fit_encode("natList", schema[[1L]])
     payload <- schema[[2L]]
+    if (schema[[1L]][[1L]] == 6)
+        return(.fit_pair(header, .fit_tuple(lapply(payload, .lm_schema_value))))
     if (schema[[1L]][[1L]] == 5) {
         names <- .fit_pair(.fit_encode("natList", payload[[1L]][[1L]]),
                            .fit_tuple(lapply(payload[[1L]][[2L]], function(name) .fit_encode("natList", name))))

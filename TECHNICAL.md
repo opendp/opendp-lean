@@ -751,6 +751,37 @@ moment stability, alias semantics and preservation of the Gaussian map
 and certification. The eigensolver and accuracy of fitted parameters are
 validated numerically.
 
+#### Joint formula fits
+
+On ordinary bounded rows, a named mapping of formulas in Python or named
+list of formulas in R can be fitted from one Gaussian moment release. If a
+requested formula covers all consumers, the existing covering plan is used.
+Otherwise the joint plan retains the union of requested role-aware entries
+and shares equal physical monomials. It selects each equation's entries
+before centering or solving. Projections require the requested roles and
+products to be present in the retained release. Noncovering joint plans
+currently require a common weight and do not support design clipping or a
+factor map.
+
+```python
+models = {"a": "y ~ x + z", "b": "u ~ x + w"}
+fit = dp.LinearModel(models, bounds=bounds, max_rows=1000, retain_moments=True)
+fit.fit(data, privacy_unit=unit, privacy_loss=loss)
+coefficients = fit.named_coefficients
+refit = fit.refit("y ~ x", alpha=1.)
+```
+
+```r
+models <- list(a = y ~ x + z, b = u ~ x + w)
+fit <- dp_lm(models, data, unit, loss, bounds=bounds, max_rows=1000, retain_moments=TRUE)
+coef(fit$model$a)
+dp_lm_refit(fit, formula=y ~ x, alpha=1)
+```
+
+Each projected noise view retains its sparse decoder into the same physical
+draw. For decoder rows `L1` and `L2` and Gaussian scale `sigma`, ideal
+cross-covariance is `sigma^2 L1 L2ᵀ`.
+
 #### Joint vector and formula fits
 
 `compile_fit` accepts vector and formula models together when one requested

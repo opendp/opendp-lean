@@ -4742,3 +4742,51 @@ def check_formula_residual_crossproducts():
 
 check_grouped_formula_fits()
 check_formula_residual_crossproducts()
+
+
+def check_joint_formula_fits():
+    from unittest import TestCase
+    from opendp.fitting import compile_fit
+
+    bounds = dict(x=1., z=1., w=1., y=4., u=4.)
+    domain = dp.moments_domain(bounds, max_rows=8, fixed=False)
+    models = [dp.LinearModel("y ~ x + z"), dp.LinearModel("u ~ x + w")]
+    plan = compile_fit(domain, models=models)
+    reorder = compile_fit(domain, models=[models[1], models[0], models[0]])
+    rows = [[[x], [z], [w], [x+z], [x+w]] for x, z, w in product((-1., 1.), repeat=3)]
+    physical = plan.transformation(rows)
+    assert len(physical) == 15 and reorder.transformation(rows) == physical
+    assert plan.transformation.map(1) == reorder.transformation.map(1)
+    dense = compile_fit(domain, models=[dp.LinearModel("y + u ~ x + z + w")])
+    assert len(dense.transformation(rows)) == 18
+    draw = [v+(i+1)/1024 for i, v in enumerate(physical)]
+    release = plan.moments_from_release(draw, scale=.25)
+    assert len(release.statistics) == 15
+    fitted = plan.fit_from_moments(release)
+    assert reorder.fit_from_moments(release) == (fitted[1], fitted[0], fitted[0])
+    selected_views = []
+    for model, state in zip(models, fitted, strict=True):
+        target = compile_fit(domain, models=[model])
+        selected = target.project_moments(release)
+        assert selected.noise.view.size == release.noise.view.size == 15
+        assert target.fit_from_moments(selected)[0] == state
+        assert selected.fit(0., 2.)[0] == state
+        selected_views.append(selected.noise.view)
+    a, b = selected_views
+    av, bv = [1]+[0]*(len(a.rows)-1), [1]+[0]*(len(b.rows)-1)
+    expected = Fraction(1, 16) * sum(x*y for x,y in zip(a.adjoint(av), b.adjoint(bv), strict=True))
+    assert a.ideal_covariance(av, b, bv, scale=.25) == expected
+    with TestCase().assertRaises(dp.OpenDPException):
+        compile_fit(domain, models=[dp.LinearModel("y ~ w")]).project_moments(release)
+
+    import pandas as pd
+    data = pd.DataFrame([(x,z,w,x+z,x+w) for x,z,w in product((-1.,1.), repeat=3)], columns=bounds)
+    model = dp.LinearModel({"first": "y ~ x + z", "second": "u ~ x + w"},
+                           bounds=bounds, max_rows=8, retain_moments=True)
+    model.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e8))
+    assert set(model.named_coefficients) == {"first", "second"}
+    assert set(model.predict(data)) == {"first", "second"}
+    assert model.refit("y ~ x", alpha=2).feature_names_ == ("x",)
+
+
+check_joint_formula_fits()

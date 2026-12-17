@@ -11,6 +11,7 @@ public import OpenDP.Measurements.MomentFitPlan
 public import OpenDP.Measurements.LinearFit
 public import OpenDP.Measurements.EstimatorRows
 public import OpenDP.Measurements.FitProjection
+public import OpenDP.Measurements.JointFit
 public import OpenDP.Measurements.GroupedLinearFit
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
@@ -608,6 +609,15 @@ def fitLayoutTag : FitLayout → Value
   | .vector l => fitLayoutValue l
   | .linear l => linearLayoutValue l
 
+def jointFitLayoutValue (joint : JointFitLayout) : Value :=
+  .product (.mk .natList [6]) (.list (joint.layouts.map linearLayoutValue).toArray)
+
+def readJointFitLayout? (schema : Value) : Option JointFitLayout := do
+  if (← schema.first).as .natList != some [6] then none else
+  let layouts ← (← fitTuple? (← schema.second)).mapM readLinearLayout?
+  let joint := JointFitLayout.mk layouts
+  if joint.valid then some joint else none
+
 def designClip? (v : Value) (p : Nat) : Option DesignClip := do
   let q ← decodeFloat (← (← v.first).as .float)
   let args ← v.second
@@ -673,6 +683,14 @@ def fitPlan? (p : Packed) : Option (FitPlanLayout × Value × Nat × List (List 
   if l.inputDomain != d || rows.length != l.moments.summaryLayout.width then none else
   return (l,schema,width,rows)
 
+def jointFitPlan? (p : Packed) : Option (JointFitLayout × Value × Nat × List (List (Nat × Rat))) := do
+  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
+  let (schema,width,rows) ← fitPlanRows? p
+  let joint ← readJointFitLayout? schema
+  let first ← joint.layouts.head?
+  if first.domain != d || rows.length != joint.monomials.length then none else
+  return (joint,schema,width,rows)
+
 def fitConsumers? (d : MomentDatasetDomain MomentFieldDomain) (specifications : Value) :
     Option FitConsumers := do
   let [x,y,selection] ← (← specifications.first).as .natList | none
@@ -721,11 +739,15 @@ def fitRequestValue : RowMomentRequest → Value
 def ffiFitPlanInfo (s : PackedSpace) (specifications : Value) (includeRequests : UInt8) : Option Value := do
   let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
   let consumers ← fitConsumers? d specifications
-  let layout ← consumers.coveringLayout?
   let designs := consumers.linear.map fun c => linearDesignValue c.layout.design
-  let requests := if includeRequests == 1 || (includeRequests == 2 && layout.mapped) then
-    layout.requests.map fitRequestValue else []
-  return .product (fitPlanLayoutValue layout) (.product (.list designs.toArray) (.list requests.toArray))
+  if let some layout := consumers.coveringLayout? then
+    let requests := if includeRequests == 1 || (includeRequests == 2 && layout.mapped) then
+      layout.requests.map fitRequestValue else []
+    return .product (fitPlanLayoutValue layout) (.product (.list designs.toArray) (.list requests.toArray))
+  let joint ← consumers.jointLayout?
+  if !joint.valid then none else
+  let requests := if includeRequests == 1 then [fitRequestValue (fitPolynomialRequest joint.monomials)] else []
+  return .product (jointFitLayoutValue joint) (.product (.list designs.toArray) (.list requests.toArray))
 
 def compileLinearMonomials? (d : MomentFieldDomain) (terms : List LinearTerm) :
     Option (List (CertifiedMomentBlock d)) :=
@@ -758,6 +780,12 @@ def fitLayoutViews? (p : Packed) (l : FitLayout) : Option Value := do
 /-- Check actual factor identities in the workload's own coordinates. -/
 @[export odp_lean_bind_fit_layout]
 def ffiBindFitLayout (p : Packed) (schema : Value) : Option Packed := do
+  if let some joint := readJointFitLayout? schema then
+    let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
+    let first ← joint.layouts.head?
+    if first.domain != d then none else
+    let rows ← linearViewRows? p joint.monomials
+    return p.withMomentViews (.product schema (.list (rows.map momentSparseRowValue).toArray))
   let l ← fitTaggedLayout? schema
   return p.withMomentViews (.product (fitLayoutTag l) (← fitLayoutViews? p l))
 
@@ -806,6 +834,14 @@ def makeFitMomentLayout? (l : FitPlanLayout) (terms : List LinearTerm) : Option 
 @[export odp_lean_make_fit_layout]
 def ffiMakeFitLayout (s : PackedSpace) (schema extra : Value) : Option Packed := do
   let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
+  if let some joint := readJointFitLayout? schema then
+    let first ← joint.layouts.head?
+    if first.domain != d then none else
+    let extras ← linearTerms? extra
+    let requests := [fitPolynomialRequest joint.monomials] ++
+      if extras.isEmpty then [] else [fitPolynomialRequest extras]
+    let p ← packPlannedRowMoments? d requests false !extras.isEmpty
+    return ← ffiBindFitLayout p schema
   let tag ← readFitPlanLayout? schema
   if tag.inputDomain != d then none else
   let p ← makeFitMomentLayout? tag (← linearTerms? extra)
@@ -873,17 +909,27 @@ def fitDecodedRelease? (schema : Value) (width : Nat) (rows : List (List (Nat ×
 
 @[export odp_lean_decode_fit_moment_release]
 def ffiDecodeFitMomentRelease (p : Packed) (release : Value) : Option Value := do
-  let (schema,width,rows) ← (fitPlan? p).map Prod.snd <|> (groupedFitPlan? p).map Prod.snd
+  let (schema,width,rows) ← (fitPlan? p).map Prod.snd <|> (groupedFitPlan? p).map Prod.snd <|>
+    (jointFitPlan? p).map Prod.snd
   fitDecodedRelease? schema width rows release
 
 @[export odp_lean_make_fit_moment_release]
 def ffiMakeFitMomentRelease (p : Packed) (scale : UInt64) : Option PackedMeasurement := do
-  let (schema,width,rows) ← (fitPlan? p).map Prod.snd <|> (groupedFitPlan? p).map Prod.snd
+  let (schema,width,rows) ← (fitPlan? p).map Prod.snd <|> (groupedFitPlan? p).map Prod.snd <|>
+    (jointFitPlan? p).map Prod.snd
   let noisy ← fitGaussian? p scale
   (noisy.postprocess (Value.optional ∘ fitDecodedRelease? schema width rows)).toOption
 
 def fitProjectRelease? (target : FitPlanLayout) (release : Value)
     (decode : FloatArray → Option (Array α)) : Option (List Nat × Array α) := do
+  if let some joint := readJointFitLayout? (← release.first) then
+    let .linear layout := target.source | none
+    if target.mapped then none else
+    let indices ← joint.selection? layout
+    let data ← (← release.second).as .f64Array
+    if data.size != joint.monomials.length then none else
+    let data ← decode data
+    return (indices, ← indices.toArray.mapM (data[·]?))
   let source ← readFitPlanLayout? (← release.first)
   let selection ← source.selection? target
   let data ← (← release.second).as .f64Array
@@ -910,8 +956,25 @@ def fitConsumerStatesValue? (c : FitConsumers) (source : FitPlanLayout) (s : Arr
     Value.product (fitPlanLayoutValue request.tag) (linearStateValue state)
   return .product (.list (vector.map fitStateValue).toArray) (.list tagged.toArray)
 
+def jointConsumerStatesValue? (c : FitConsumers) (source : JointFitLayout) (s : Array Rat) :
+    Option Value := do
+  let states ← source.fit? c s
+  let tagged := (c.linear.zip states).map fun (request,state) =>
+    Value.product (fitPlanLayoutValue request.tag) (linearStateValue state)
+  return .product (.list #[]) (.list tagged.toArray)
+
 @[export odp_lean_fit_plan_released_moments]
 def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Option Value := do
+  if let some (joint,_,_,_) := jointFitPlan? p then
+    let first ← joint.layouts.head?
+    let c ← fitConsumers? first.domain specifications
+    if c.linear.any (fun r => (joint.selection? r.layout).isNone) then none else
+    let data ← (← (← release.second).as .f64Array).data.mapM decodeFloat
+    if let some source := readJointFitLayout? (← release.first) then
+      return ← jointConsumerStatesValue? c source data
+    let source ← readFitPlanLayout? (← release.first)
+    if !c.coveredBy source then none else
+    return ← fitConsumerStatesValue? c source data
   let (l,_,_,_) ← fitPlan? p
   let c ← fitConsumers? l.inputDomain specifications
   if !c.coveredBy l then none else
@@ -978,6 +1041,16 @@ def makeFitMeasurement? (p : Packed) (scale : UInt64) (retain : UInt8)
 @[export odp_lean_make_fit]
 def ffiMakeFit (p : Packed) (specifications : Value) (scale : UInt64) (retain : UInt8) :
     Option PackedMeasurement := do
+  if let some (joint,schema,width,rows) := jointFitPlan? p then
+    let first ← joint.layouts.head?
+    let consumers ← fitConsumers? first.domain specifications
+    if consumers.vector.isSome || consumers.linear.any (fun c =>
+        c.clip.isSome || c.factor.isSome || (joint.selection? c.layout).isNone) then none else
+    return ← makeFitMeasurement? p scale retain fun retain v =>
+      .optional (do
+        let stats ← fitDecode? width rows v
+        let states ← jointConsumerStatesValue? consumers joint (← stats.data.mapM decodeFloat)
+        return if retain then .product states (.product schema (.mk .f64Array stats)) else states)
   let (l,schema,width,rows) ← fitPlan? p
   let consumers ← fitConsumers? l.inputDomain specifications
   if !consumers.coveredBy l then none else
@@ -1034,11 +1107,17 @@ theorem ffiMakeFit_privacy (p : Packed) (specifications : Value) (scale : UInt64
       p.thenMeasurement gaussian = .ok noisy ∧ fitted.map d = noisy.map d ∧
       (fitted.certified ↔ noisy.certified) := by
   unfold ffiMakeFit at h
-  obtain ⟨⟨l,schema,width,rows⟩,_,h⟩ := Option.bind_eq_some_iff.mp h
-  obtain ⟨requirements,_,h⟩ := Option.bind_eq_some_iff.mp h
   split at h
-  · contradiction
-  · exact makeFitMeasurement_privacy _ _ _ _ _ h d
+  · obtain ⟨first,_,h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨consumers,_,h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · contradiction
+    · exact makeFitMeasurement_privacy _ _ _ _ _ h d
+  · obtain ⟨⟨l,schema,width,rows⟩,_,h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨requirements,_,h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · contradiction
+    · exact makeFitMeasurement_privacy _ _ _ _ _ h d
 
 theorem ffiMakeLinearFit_privacy (p : Packed) (penalties : Value) (scale : UInt64) (retain : UInt8)
     (fitted : PackedMeasurement) (h : ffiMakeLinearFit p penalties scale retain = some fitted)

@@ -1,0 +1,64 @@
+module
+
+public import OpenDP.Measurements.FitProjection
+
+@[expose] public section
+
+namespace OpenDP
+
+set_option warningAsError true
+
+/-- A joint release keeps each requested role-aware layout while sharing
+    equal physical monomials between equations. -/
+structure JointFitLayout where
+  layouts : List LinearFitLayout
+
+def FitConsumers.jointLayout? (consumers : FitConsumers) : Option JointFitLayout := do
+  if consumers.vector.isSome || consumers.linear.any (fun c => c.clip.isSome || c.factor.isSome) then none else
+  let joint := JointFitLayout.mk (consumers.linear.map (·.layout))
+  if joint.layouts.isEmpty then none else some joint
+
+def JointFitLayout.valid (joint : JointFitLayout) : Bool :=
+  match joint.layouts with
+  | [] => false
+  | first :: rest =>
+    first.valid && rest.all fun layout =>
+      layout.valid && layout.domain == first.domain &&
+        layout.design.weight == first.design.weight
+
+def JointFitLayout.monomials (joint : JointFitLayout) : List LinearTerm :=
+  letI : Ord LinearFieldRef := lexOrd
+  let terms := joint.layouts.flatMap (fun l => l.summaryLayout.monomials)
+  (terms.mergeSort (fun a b => compare a b != .gt)).eraseDups
+
+/-- Select only entries that were requested with the same statistical role.
+    Physical aliases are shared after this check. -/
+def JointFitLayout.selection? (joint : JointFitLayout) (target : LinearFitLayout) :
+    Option (List Nat) := do
+  let first ← joint.layouts.head?
+  if !joint.valid || !target.valid || target.domain != first.domain ||
+      target.design.weight != first.design.weight then none else
+  let layouts := joint.layouts.map LinearFitLayout.summaryLayout
+  let entries := layouts.flatMap (·.entries.toList)
+  let desired := target.summaryLayout.entries.toList
+  if !desired.all entries.contains then none else
+  let terms := joint.monomials
+  target.summaryLayout.monomials.mapM fun term => terms.findIdx? (· == term)
+
+def JointFitLayout.selectSummary? (joint : JointFitLayout) (target : LinearFitLayout)
+    (data : Array Rat) : Option FitSummary := do
+  if data.size != joint.monomials.length then none else
+  let indices ← joint.selection? target
+  let selected ← indices.toArray.mapM (data[·]?)
+  target.summaryLayout.decodeBlocks? selected
+
+def JointFitLayout.fit? (joint : JointFitLayout) (consumers : FitConsumers) (data : Array Rat) :
+    Option (List LinearFitState) := do
+  if consumers.vector.isSome then none else
+  consumers.linear.mapM fun consumer => do
+    if consumer.clip.isSome || consumer.factor.isSome then none else
+    let summary ← joint.selectSummary? consumer.layout data
+    let [state] ← consumer.layout.fitSummary? summary [consumer.penalty] | none
+    return state
+
+end OpenDP

@@ -76,7 +76,8 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
     required when binding a factor or clipped formula to an existing workload
     compiled on its output domain.}
   \item{release}{Finite noisy vector from the specified workload.}
-  \item{formula}{Formula with numeric products, optional intercept and up to one
+  \item{formula}{Formula, or a named list of formulas for a joint row fit,
+    with numeric products, optional intercept and up to one
     \code{factor(column)} with a public schema.
     Use \code{cbind} for multiple responses. \code{(1 | person)} adds
     a random intercept for the declared protected person.}
@@ -121,6 +122,9 @@ the complete ordered clipping design and its parameters must match.
 \code{dp_lm_project} returns the target's tagged statistics with selected
 decoder rows and the original physical width and scale. Refit and projection
 use no additional rows, noise or privacy charge.
+Named formula lists fit their equations from one shared release. Noncovering
+joint plans require a common weight and ordinary rows without design clipping
+or a factor map. Project a target formula to inspect its individual summary.
 The grouped route estimates variance components from pooled OLS
 residual moments. It accepts one response and no weights or penalties
 on the random-intercept fit. Prediction is the population mean and

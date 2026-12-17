@@ -393,7 +393,9 @@ def _fit_info(space, models, feature, response, response_gram, *, include_reques
     clipped = base[0][0] == 3
     source = base[1][0] if clipped else base
     linear_release = None
-    if source[0][0] == 2:
+    if source[0][0] == 6:
+        linear_release = linear_adapters[0]
+    elif source[0][0] == 2:
         linear_release = next(adapter for adapter in linear_adapters if adapter[0] == source[1][1])
     return (specs, _Value(_call("value_first", info._h)), adapters, linear_release,
             tuple(_fit_request(blocks, monomials) for blocks, monomials in groups), factor_tag or clipped)
@@ -457,7 +459,8 @@ def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=
 
     Formula models keep their declared field roles. The zero-based feature
     and response arguments apply to vector models, and vector ridge requires
-    an explicit scalar response. One requested layout must cover all consumers.
+    an explicit scalar response. Noncovering ordinary formulas use the union
+    of their requested entries with a common weight and no mapped design.
     For example, a plan containing `y ~ x * factor(g)` and `y ~ x` can fit
     both from one draw. Retain the moments to fit compatible submodels later
     with their own plans' `fit_from_moments` or `project_moments` methods.
@@ -897,6 +900,8 @@ def _prediction_terms(terms, factor):
 def _linear_schema_value(schema):
     header, payload = schema
     tag = _encode(_Code.NAT_LIST, header)
+    if header[0] == 6:
+        return _pair(tag, _moment_list(_linear_schema_value(layout) for layout in payload))
     if header[0] == 5:
         (person, columns), source = payload
         names = _pair(_encode(_Code.NAT_LIST, person),
@@ -1022,6 +1027,8 @@ class ReleasedLinearMoments:
     @property
     def summary(self):
         """Named blocks of this release, including its optional response Gram."""
+        if self._payload[0][0][0] == 6:
+            raise ValueError("Project an equation before requesting its summary")
         return _fit_summary(self)
 
     @property
@@ -1161,7 +1168,7 @@ class _LinearPrediction:
 class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     """Bounded least squares or ridge with one or more numeric responses.
 
-    Supply a numeric formula and a public schema mapping names to field or
+    Supply a numeric formula or a mapping of equation names to formulas, and a public schema mapping names to field or
     (field, component) indices, or specify the responses and product terms
     explicitly. Indices are zero-based. A sequence of column names denotes
     scalar fields in order. Weight, when supplied, must be a separate
@@ -1200,7 +1207,7 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         self.max_rows_per_unit = max_rows_per_unit
 
     def _random_person(self):
-        random = None if self.formula is None else _linear_formula(self.formula)[3]
+        random = None if self.formula is None or isinstance(self.formula, Mapping) else _linear_formula(self.formula)[3]
         if random is not None and random != self.person:
             raise ValueError("The random intercept must use the explicitly declared protected person")
         if self.person is not None and (not isinstance(self.person, str) or not self.person):
@@ -1310,6 +1317,18 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
 
     def _fit_plan(self, domain, metric):
         random = self._random_person()
+        if isinstance(self.formula, Mapping):
+            if (not self.formula or any(not isinstance(name, str) or not name or not isinstance(formula, str)
+                                        for name, formula in self.formula.items())):
+                raise ValueError("Expected a nonempty mapping of equation names to formulas")
+            if isinstance(domain, MomentGroupedDomain) or self.person is not None:
+                raise ValueError("Named formula plans require an ordinary row domain")
+            models = []
+            for formula in self.formula.values():
+                model = self.__sklearn_clone__()
+                model.formula = formula
+                models.append(model)
+            return compile_fit(domain, metric, models=models, response_gram=self.response_gram)
         if isinstance(domain, MomentGroupedDomain):
             if self.person is None:
                 raise ValueError("Declare the protected person column to use a grouped domain")
@@ -1339,7 +1358,12 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         retain = bool(self.retain_moments)
         measurement = calibrate(lambda scale: plan.make_measurement(scale=scale, retain_moments=retain),
                                 distance, budget)
-        finish = (lambda x: (x[0][0], x[1])) if retain else (lambda x: x[0])
+        def result(states):
+            if isinstance(self.formula, Mapping):
+                return dict(zip(self.formula, states, strict=True))
+            return states[0]
+
+        finish = (lambda x: (result(x[0]), x[1])) if retain else result
         return _with_domain(record_budget_certificate(measurement, budget).postprocess(finish), input_domain)
 
     def _ingest_release(self, state):
@@ -1351,6 +1375,34 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     @property
     def variance_components_(self):
         return self.state_.variance_components
+
+    @property
+    def named_coefficients(self):
+        if isinstance(self.state_, dict):
+            return {name: state.named_coefficients for name, state in self.state_.items()}
+        return self.state_.named_coefficients
+
+    @property
+    def coef_(self):
+        def coefficients(state):
+            return state.coef_[0] if len(state.coef_) == 1 else state.coef_
+        if isinstance(self.state_, dict):
+            return {name: coefficients(state) for name, state in self.state_.items()}
+        return coefficients(self.state_)
+
+    @property
+    def intercept_(self):
+        def intercept(state):
+            return state.intercept_[0] if len(state.intercept_) == 1 else state.intercept_
+        if isinstance(self.state_, dict):
+            return {name: intercept(state) for name, state in self.state_.items()}
+        return intercept(self.state_)
+
+    @property
+    def rank_(self):
+        if isinstance(self.state_, dict):
+            return {name: state.rank_ for name, state in self.state_.items()}
+        return self.state_.rank_
 
     def project(self, formula, *, response_gram=None):
         """Select a submodel's moments on the original draw."""
@@ -1406,7 +1458,12 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         if domain.factor is not None:
             yield from _factor_records(domain, X)
             return
-        labels = self._design(domain, grouped=self.person is not None)[3]
+        if isinstance(self.formula, Mapping):
+            model = self.__sklearn_clone__()
+            model.formula = next(iter(self.formula.values()))
+            labels = model._design(domain)[3]
+        else:
+            labels = self._design(domain, grouped=self.person is not None)[3]
         widths = tuple(field[0] for field in domain.fields)
         if hasattr(X, "itertuples"):
             if any(width != 1 for width in widths):
@@ -1424,6 +1481,9 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     def predict(self, X):
         if hasattr(X, "itertuples"):
             X = X.to_dict(orient="records")
+        if isinstance(self.state_, dict):
+            X = list(X)
+            return {name: state.predict(X) for name, state in self.state_.items()}
         return self.state_.predict(X)
 
 

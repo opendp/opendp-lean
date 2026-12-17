@@ -218,6 +218,40 @@ local({
     disable_features("honest-but-curious")
     stopifnot(invoke(m, 1) == 1)
 })
+
+local({
+    bounds <- c(x=1,z=1,w=1,y=4,u=4)
+    domain <- moments_domain(bounds, 8, fixed=FALSE)
+    formulas <- list(first=y ~ x + z, second=u ~ x + w)
+    plan <- dp_lm_plan(formulas, domain)
+    reversed <- dp_lm_plan(list(second=u ~ x + w, first=y ~ x + z, duplicate=y ~ x + z), domain)
+    rows <- expand.grid(x=c(-1,1), z=c(-1,1), w=c(-1,1))
+    rows$y <- with(rows, x+z)
+    rows$u <- with(rows, x+w)
+    physical <- invoke(plan$transformation, rows)
+    dense <- dp_lm_plan(cbind(y,u) ~ x + z + w, domain)
+    stopifnot(length(physical) == 15L, identical(physical, invoke(reversed$transformation, rows)),
+              length(invoke(dense$transformation, rows)) == 18L)
+    draw <- physical + seq_along(physical)/1024
+    moments <- dp_lm_moments(plan, draw, .25)
+    same_draw <- invoke(dp_lm_measurement(plan, 0, TRUE), rows)
+    for (name in names(formulas)) {
+        target <- dp_lm_plan(formulas[[name]], domain)
+        projected <- dp_lm_project(target, moments)
+        state <- dp_lm_refit(target, projected)
+        direct <- dp_lm_refit(target, moments)
+        stopifnot(isTRUE(all.equal(coef(state), coef(direct))), projected$noise$size == 15L,
+                  length(dp_lm_refit(target, moments, alpha=c(0,2))) == 2L,
+                  isTRUE(all.equal(coef(same_draw$model[[name]]),
+                      coef(dp_lm_refit(target, same_draw$moments)))))
+    }
+    stopifnot(fails(dp_lm_project(dp_lm_plan(y ~ w, domain), moments)))
+    fit <- dp_lm(formulas, rows, unit_of(contributions=1), loss_of(rho=1e8),
+                 bounds=bounds, max_rows=8, retain_moments=TRUE)
+    stopifnot(identical(names(fit$model), names(formulas)),
+              length(predict(fit$model$first, rows)) == nrow(rows),
+              length(coef(dp_lm_refit(fit, formula=y ~ x, alpha=2))) == 2L)
+})
 for (i in 1:5) gc()
 stopifnot(collected)
 stopifnot(!".odp" %in% getNamespaceExports("opendplean"),
