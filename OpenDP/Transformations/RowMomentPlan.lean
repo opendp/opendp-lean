@@ -21,12 +21,29 @@ def RowFieldRef.index? (ref : RowFieldRef) (d : MomentFieldDomain) :
     else none
   else none
 
+theorem RowFieldRef.index_values {ref : RowFieldRef} {d : MomentFieldDomain} {i : MomentFieldIndex d}
+    (h : ref.index? d = some i) : (i.1.val,i.2.val) = ref := by
+  obtain ⟨a,b⟩ := ref
+  unfold RowFieldRef.index? at h
+  split at h <;> try contradiction
+  split at h <;> cases h
+  rfl
+
+def rowFieldRefs? (ids : List Nat) : Option (List RowFieldRef) :=
+  collect ids []
+where
+  collect : List Nat → List RowFieldRef → Option (List RowFieldRef)
+    | [] , refs => some refs.reverse
+    | i :: j :: rest, refs => collect rest ((i,j) :: refs)
+    | [_], _ => none
+
 inductive RowFieldBlockKind
   | product
   | compact (off : Float)
   | compactTrace (off trace offset : Float)
   | productTrace (trace offset : Float)
   | diagonal
+  | slice
   deriving Inhabited
 
 structure RowFieldBlock where
@@ -61,25 +78,76 @@ inductive RowMomentRequest
 def rowFieldIndex? (d : MomentFieldDomain) (i : Nat) : Option (Fin d.fields.size) :=
   if h : i < d.fields.size then some ⟨i,h⟩ else none
 
+private theorem momentProductIndices_sublist {I : Type} {a b : List (List I)}
+    (h : List.Forall₂ List.Sublist a b) :
+    List.Sublist (momentProductIndices a) (momentProductIndices b) := by
+  induction h with
+  | nil => exact List.Sublist.refl _
+  | @cons xs ys as bs h _ ih =>
+    simp only [momentProductIndices]
+    exact (h.flatMap _).trans (List.Sublist.flatMap_right ys (fun i _ => ih.map (i :: ·)))
+
+private theorem momentProductIndices_singletons {I : Type} (xs : List I) :
+    momentProductIndices (xs.map fun i => [i]) = [xs] := by
+  induction xs <;> simp [momentProductIndices, *]
+
+/-- A whole leading field times selected components. The full tensor occurs
+    only in the energy proof, so selecting a high-order monomial costs one
+    coordinate per leading component. -/
+def rowProductSlice (d : MomentFieldDomain) (scale : Float) (lead : Fin d.fields.size)
+    (refs : List (MomentFieldIndex d)) : AngularMomentBlock d :=
+  let full : MomentProductBlock d := ⟨scale,lead :: refs.map (·.1)⟩
+  let terms := (momentFieldChoices d lead).map (fun i => (⟨scale,i :: refs⟩ : MomentTerm _))
+  have sub : List.Sublist terms full.terms := by
+    have h : List.Forall₂ List.Sublist (refs.map fun i => [i])
+        ((refs.map (·.1)).map (momentFieldChoices d)) := by
+      induction refs with
+      | nil => exact .nil
+      | cons i is ih =>
+        refine .cons (List.singleton_sublist.mpr ?_) ih
+        exact List.mem_ofFn.mpr ⟨i.2,by cases i; rfl⟩
+    have hs := (momentProductIndices_sublist (.cons (List.Sublist.refl (momentFieldChoices d lead)) h)).map
+      (fun is => (⟨scale,is⟩ : MomentTerm (MomentFieldIndex d)))
+    have he : (momentFieldChoices d lead).flatMap (fun i => [i :: refs]) =
+        (momentFieldChoices d lead).map (fun i => i :: refs) := List.map_eq_flatMap.symm
+    simpa [full,terms,MomentProductBlock.terms,momentProductIndices,momentProductIndices_singletons,
+      he,Function.comp_def] using hs
+  have bounded (g : MomentTerm (MomentFieldIndex d) → Rat) :
+      (terms.map (fun t => (g t)^2)).sum ≤ (full.terms.map (fun t => (g t)^2)).sum := by
+    apply (sub.map _).sum_le_sum
+    intro q hq
+    obtain ⟨t,_,rfl⟩ := List.mem_map.mp hq
+    exact sq_nonneg (g t)
+  let e : MomentProductEncoding d := ⟨full,terms,
+    (fun x => bounded (fun t => t.exact x)),
+    (fun x y => bounded (fun t => t.exact x-t.exact y))⟩
+  e.angular
+
 def RowFieldBlock.compile? (b : RowFieldBlock) (d : MomentFieldDomain) :
     Option (AngularMomentBlock d) := do
   let _ ← decodeFloat b.scale
-  let fields ← b.fields.mapM (rowFieldIndex? d)
-  match b.kind with
-  | .product => some (MomentProductBlock.angular ⟨b.scale,fields⟩)
-  | .productTrace trace offset =>
-    let i :: product := fields | none
-    makeAngularTraceBlock? (MomentProductBlock.encoding ⟨b.scale,product⟩) i trace offset
-  | .compact off =>
-    let i :: leading := fields.reverse | none
-    return (← makeCompactGramEncoding? d i b.scale off leading.reverse).angular
-  | .compactTrace off trace offset =>
-    let i :: leading := fields.reverse | none
-    let encoding ← makeCompactGramEncoding? d i b.scale off leading.reverse
-    makeAngularTraceBlock? encoding i trace offset leading.reverse
-  | .diagonal =>
-    let [i] := fields | none
-    return (momentDiagonalGramEncoding d i b.scale).angular
+  if let .slice := b.kind then
+    let lead :: tail := b.fields | none
+    return rowProductSlice d b.scale (← rowFieldIndex? d lead)
+      (← (← rowFieldRefs? tail).mapM (·.index? d))
+  else
+    let fields ← b.fields.mapM (rowFieldIndex? d)
+    match b.kind with
+    | .product => some (MomentProductBlock.angular ⟨b.scale,fields⟩)
+    | .productTrace trace offset =>
+      let i :: product := fields | none
+      makeAngularTraceBlock? (MomentProductBlock.encoding ⟨b.scale,product⟩) i trace offset
+    | .compact off =>
+      let i :: leading := fields.reverse | none
+      return (← makeCompactGramEncoding? d i b.scale off leading.reverse).angular
+    | .compactTrace off trace offset =>
+      let i :: leading := fields.reverse | none
+      let encoding ← makeCompactGramEncoding? d i b.scale off leading.reverse
+      makeAngularTraceBlock? encoding i trace offset leading.reverse
+    | .diagonal =>
+      let [i] := fields | none
+      return (momentDiagonalGramEncoding d i b.scale).angular
+    | .slice => none
 
 def rowPolynomial? (d : MomentFieldDomain) (terms : List (MomentTerm RowFieldRef)) :
     Option (MomentCoordinate (MomentFieldIndex d)) := do
@@ -157,6 +225,7 @@ def RowFieldBlock.parameters (b : RowFieldBlock) : Nat × Float × Float × Floa
   | .compactTrace off trace offset => (2,off,trace,offset)
   | .productTrace trace offset => (3,0,trace,offset)
   | .diagonal => (4,0,0,0)
+  | .slice => (5,0,0,0)
 
 def RowMomentRequest.key (request : RowMomentRequest) : RowRequestKey :=
   match request with

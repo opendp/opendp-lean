@@ -12,7 +12,7 @@ from operator import index
 
 from ._backend import (
     Measurement, MomentDatasetDomain, MomentView, OpenDPException, Transformation, _Code,
-    _Value, _bits, _call, _decode, _encode, _moment_list, _space,
+    _Value, _bits, _call, _decode, _encode, _factor_records, _moment_list, _space, _with_domain,
     moments_domain, symmetric_distance,
 )
 from ._privacy import calibrate, input_distance, privacy_budget, record_budget_certificate
@@ -268,13 +268,14 @@ class FitPlan:
                 return self._states(states), self._released(moments, scale)
             return self._states(finished)
 
-        return Measurement(handle, finish)
+        return _with_domain(Measurement(handle, finish), self.transformation.input_domain)
 
     def make_moment_measurement(self, *, scale):
         """Release the selected moments with their known Gaussian scale."""
         scale = _fit_scale(scale)
         handle = _call("make_fit_moment_release", self._bound._h, _bits(scale))
-        return Measurement(handle, lambda value: self._released(_completed(value), scale))
+        return _with_domain(Measurement(handle, lambda value: self._released(_completed(value), scale)),
+                            self.transformation.input_domain)
 
     def moments_from_release(self, release, *, scale=None):
         """Decode an external draw with an optional caller-supplied Gaussian scale."""
@@ -327,18 +328,23 @@ def _fit_space(input_domain, input_metric):
 
 def _fit_info(space, models, feature, response, response_gram, *, include_requests=True):
     vectors, formulas, labels, order = [], [], [], []
+    domain = space.domain
     for model in models:
         linear = isinstance(model, LinearModel)
         order.append(linear)
         if linear:
-            flags, responses, terms, names, penalty = model._design()
+            flags, responses, terms, names, penalty, factor = model._design(domain)
             design = _linear_design_value(([*flags, 1] if response_gram else flags, (responses, terms)))
+            if factor is not None:
+                design = _pair(design, _factor_value(factor))
             config = _encode(_Code.FLOAT, penalty)
             if model.design_clip is not None:
                 config = _pair(config, _design_clip_value(model.design_clip))
             formulas.append(_pair(design, config))
-            labels.append(tuple(names.items()))
+            labels.append((tuple(names.items()), (factor, domain.columns) if factor else None, len(domain.fields)))
         else:
+            if getattr(domain, "factor", None) is not None:
+                raise ValueError("Use a formula with factor() for the declared factor column")
             vectors.append(model)
 
     response_id = None if response is None else index(response)
@@ -349,21 +355,25 @@ def _fit_info(space, models, feature, response, response_gram, *, include_reques
     specs = _pair(roles, _pair(_model_args(_specifications(vectors)), _moment_list(formulas)))
     info = _Value(_call("fit_plan_info", space._h, specs._h, int(include_requests)))
     schema, (designs, groups) = _decode(info)
-    consumers = iter(zip(designs, labels, strict=True))
+    consumers = iter((design, *adapter) for design, adapter in zip(designs, labels, strict=True))
     adapters = tuple(next(consumers) if linear else None for linear in order)
-    mapped = schema[0][0] == 3
-    source = schema[1][0] if mapped else schema
-    linear_release = (source[1][1], labels[0]) if source[0][0] == 2 else None
+    factor_tag = schema[0][0] == 4
+    base = schema[1][0] if factor_tag else schema
+    clipped = base[0][0] == 3
+    source = base[1][0] if clipped else base
+    linear_release = (source[1][1], *labels[0]) if source[0][0] == 2 else None
     return (specs, _Value(_call("value_first", info._h)), adapters, linear_release,
-            tuple(_fit_request(blocks, monomials) for blocks, monomials in groups), mapped)
+            tuple(_fit_request(blocks, monomials) for blocks, monomials in groups), factor_tag or clipped)
 
 
 def _fit_request(blocks, monomials):
     if blocks:
         return {"blocks": [(1., fields, off) if kind == 1 else
-                           (1., fields, "diagonal") if kind == 4 else (1., fields)
+                           (1., fields, "diagonal") if kind == 4 else
+                           (1., fields, "slice") if kind == 5 else (1., fields)
                            for (kind, *fields), off in blocks]}
     return {"coordinates": [[(1., list(zip(term[::2], term[1::2])))] for term in monomials]}
+
 
 
 def fit_moment_requests(input_domain, input_metric=None, *, models, feature=0, response=None, response_gram=False):
@@ -402,7 +412,8 @@ def bind_fit(transformation, *, models, feature=0, response=None, response_gram=
     if mapped != (design_rows is not None):
         raise ValueError("A configured formula requires its certified design_rows for binding")
     if mapped:
-        bound = Transformation(_call("bind_mapped_fit_layout", design_rows._h, transformation._h, schema._h))
+        bound = _with_domain(Transformation(_call("bind_mapped_fit_layout", design_rows._h, transformation._h, schema._h)),
+                             space.domain)
         return _fit_plan(bound, bound, specs, consumers, linear_release, design_rows, requests)
     bound = Transformation(_call("bind_fit_layout", transformation._h, schema._h))
     return _fit_plan(transformation, bound, specs, consumers, linear_release)
@@ -420,8 +431,9 @@ def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=
     specs, schema, consumers, linear_release, requests, mapped = _fit_info(
         space, models, feature, response, response_gram, include_requests=2)
     extra = _linear_terms_value(())
-    tx = Transformation(_call("make_fit_layout", space._h, schema._h, extra._h))
-    design_rows = Transformation(_call("make_design_rows", space._h, schema._h)) if mapped else None
+    tx = _with_domain(Transformation(_call("make_fit_layout", space._h, schema._h, extra._h)), space.domain)
+    design_rows = (_with_domain(Transformation(_call("make_design_rows", space._h, schema._h)), space.domain)
+                   if mapped else None)
     return _fit_plan(tx, tx, specs, consumers, linear_release, design_rows, requests)
 
 
@@ -495,8 +507,8 @@ class MeasurementMixin:
             return measurement
 
         measurement = calibrate(make, distance, budget)
-        return record_budget_certificate(measurement, budget).postprocess(
-            lambda states: _restore_response_units(states[0], offsets))
+        return _with_domain(record_budget_certificate(measurement, budget).postprocess(
+            lambda states: _restore_response_units(states[0], offsets)), input_domain)
 
     def fit(self, X, y=None, *, privacy_unit, privacy_loss, domain=None):
         """Check the allowance, fit once and install the complete state on success."""
@@ -532,9 +544,10 @@ class TransformationMixin:
         return self._rowwise_transformation(input_domain, symmetric_distance(), method).output_domain
 
     def _rowwise_transformation(self, domain, metric, method):
-        mode, state, terms = self._inference_args(method)
+        mode, state, terms = self._inference_args(method, domain)
         space = _space(domain, metric)
-        return Transformation(_call("make_estimator_inference", space._h, mode._h, state._h, terms._h))
+        return _with_domain(Transformation(
+            _call("make_estimator_inference", space._h, mode._h, state._h, terms._h)), domain)
 
 
 def _centered_interval(lo, hi, radius, positive):
@@ -645,7 +658,7 @@ class _ArrayEstimator(MeasurementMixin, TransformationMixin):
     def _fit_plan(self, domain, metric):
         return compile_fit(domain, metric, models=[self], response=1 if self._requires_y else None)
 
-    def _inference_args(self, method):
+    def _inference_args(self, method, _domain):
         state = self.state_
         empty = _encode(_Code.NAT, 0)
         if method == "transform" and isinstance(state, ScalerState):
@@ -739,10 +752,10 @@ def _linear_formula(formula):
         try:
             return ast.parse(text.strip().replace(":", "@"), mode="eval").body
         except SyntaxError as exc:
-            raise ValueError("Invalid numeric linear formula") from exc
+            raise ValueError("Invalid linear formula") from exc
 
     if formula.count("~") != 1 or "@" in formula:
-        raise ValueError("Expected one numeric response ~ predictors formula")
+        raise ValueError("Expected one response ~ predictors formula")
     left, right = map(parse, formula.split("~"))
     responses = []
 
@@ -763,11 +776,20 @@ def _linear_formula(formula):
     terms = []
     intercept = True
 
+    def product(node):
+        match node:
+            case ast.Name(id=name):
+                return (name,)
+            case ast.Call(func=ast.Name(id="factor"), args=[ast.Name(id=name)], keywords=[]):
+                return ((name,),)
+            case ast.BinOp(left=a, op=ast.MatMult(), right=b):
+                return (*product(a), *product(b))
+            case _:
+                raise ValueError("Expected a column, factor(column), or an explicit product")
+
     def add_terms(node):
         nonlocal intercept
         match node:
-            case ast.Name(id=name):
-                terms.append((name,))
             case ast.Constant(value=n) if type(n) is int and n in (0, 1):
                 intercept = bool(n)
             case ast.BinOp(left=a, op=ast.Add(), right=b):
@@ -776,12 +798,11 @@ def _linear_formula(formula):
             case ast.BinOp(left=a, op=ast.Sub(), right=ast.Constant(value=n)) if type(n) is int and n == 1:
                 add_terms(a)
                 intercept = False
-            case ast.BinOp(left=ast.Name(id=a), op=ast.Mult(), right=ast.Name(id=b)):
-                terms.extend(((a,), (b,), (a, b)))
-            case ast.BinOp(left=ast.Name(id=a), op=ast.MatMult(), right=ast.Name(id=b)):
-                terms.append((a, b))
+            case ast.BinOp(left=a, op=ast.Mult(), right=b):
+                left_term, right_term = product(a), product(b)
+                terms.extend((left_term, right_term, left_term + right_term))
             case _:
-                raise ValueError("Unsupported numeric formula term")
+                terms.append(product(node))
 
     add_terms(right)
     return responses, terms, intercept
@@ -817,9 +838,27 @@ def _design_clip_value(clip):
     return _pair(_encode(_Code.FLOAT, clip["radius"]), _pair(vector("center"), vector("scale")))
 
 
+def _factor_wire_value(shape, levels):
+    return _pair(_encode(_Code.NAT_LIST, shape),
+                 _moment_list(_encode(_Code.NAT_LIST, label) for label in levels))
+
+
+def _factor_value(factor):
+    return _factor_wire_value((factor.column, factor.reference, factor.other),
+                              (label.encode("utf-8") for label in (factor.name, *factor.levels)))
+
+
+def _prediction_terms(terms, factor):
+    value = _linear_terms_value(terms)
+    return value if factor is None else _pair(value, _factor_value(factor))
+
+
 def _linear_schema_value(schema):
     header, payload = schema
     tag = _encode(_Code.NAT_LIST, header)
+    if header[0] == 4:
+        source, (shape, labels) = payload
+        return _pair(tag, _pair(_linear_schema_value(source), _factor_wire_value(shape, labels)))
     if header[0] == 3:
         source, (radius, (center, scale)) = payload
         clip = _design_clip_value({"radius": radius, "center": center, "scale": scale})
@@ -830,11 +869,16 @@ def _linear_schema_value(schema):
     return _pair(tag, _pair(fields_value, _linear_design_value(design)))
 
 
-def _linear_state(value, design, names):
+def _linear_state(value, design, names, factor, field_count):
     flags, (responses, terms) = design
     response_refs = tuple(zip(responses[::2], responses[1::2]))
     predictors = tuple(tuple(zip(term[::2], term[1::2])) for term in terms)
     labels = dict(names)
+    columns = None
+    if factor is not None:
+        factor, columns = factor
+        name = columns[factor.column]
+        labels.update(((field_count, j), f"factor({name})[{level}]") for j, level in enumerate(factor.levels))
 
     def label(ref):
         return labels.get(ref, f"x{ref[0]}[{ref[1]}]")
@@ -842,11 +886,11 @@ def _linear_state(value, design, names):
     features = tuple(":".join(map(label, term)) for term in predictors)
     rank, (intercept, coefficients) = value
     return LinearState(tuple(intercept), tuple(map(tuple, coefficients)), rank, features,
-                       tuple(map(label, response_refs)), predictors, names, bool(flags[0]))
+                       tuple(map(label, response_refs)), predictors, names, bool(flags[0]), factor, columns, field_count)
 
 
 @dataclass(frozen=True)
-class LinearState:
+class LinearState(TransformationMixin):
     """Native linear coefficients in response-major order."""
     intercept_: tuple
     coef_: tuple
@@ -856,6 +900,9 @@ class LinearState:
     _terms: tuple
     _labels: tuple
     _intercept: bool
+    _factor: object = None
+    _columns: tuple | None = None
+    _field_count: int = 0
 
     @property
     def named_coefficients(self):
@@ -866,24 +913,48 @@ class LinearState:
 
     def predict(self, X):
         """Predict on public rows, as named mappings or original bounded field layout."""
+        if hasattr(X, "itertuples"):
+            X = X.to_dict(orient="records")
         labels = dict(self._labels)
         used = {ref for term in self._terms for ref in term}
+        factor = self._factor
+        if factor is not None:
+            used = {ref for ref in used if ref[0] != self._field_count}
+            used.add((factor.column, 0))
 
         def fields(row):
             if not isinstance(row, Mapping):
+                if factor is not None and len(row) != self._field_count:
+                    raise ValueError("Expected the original encoded row layout")
                 return row
-            result = [[] for _ in range(max((i for i, _ in used), default=-1)+1)]
+            count = self._field_count if factor is not None else max((i for i, _ in used), default=-1)+1
+            result = [[] for _ in range(count)]
             for i, j in sorted(used):
                 col = result[i]
                 col.extend([0.] * (j+1-len(col)))
-                col[j] = row[labels.get((i, j), f"x{i}[{j}]")]
+                col[j] = (factor.code(row[self._columns[i]]) if factor is not None and i == factor.column else
+                          row[labels.get((i, j), f"x{i}[{j}]")])
             return result
 
         state = self._native_state()
-        terms = _linear_terms_value(self._terms)
+        terms = _prediction_terms(self._terms, factor)
         data = _moment_list(_moment_vectors(fields(row)) for row in X)
         predictions = _decode(_Value(_call("apply_linear_fit", state._h, terms._h, data._h)))
         return [row[0] for row in predictions] if len(self.response_names_) == 1 else predictions
+
+    def _inference_args(self, method, domain):
+        if method != "predict":
+            raise ValueError("A linear fit supports rowwise prediction")
+        terms = self._terms
+        if self._factor is not None:
+            columns = getattr(domain, "columns", ())
+            used = {i for term in terms for i, _ in term if i != self._field_count}
+            if (getattr(domain, "factor", None) != self._factor or
+                    any(i >= len(columns) or columns[i] != self._columns[i] for i in used)):
+                raise ValueError("Prediction requires the fitted factor vocabulary and predictor positions")
+            terms = [tuple((len(columns) if i == self._field_count else i, j) for i, j in term)
+                     for term in terms]
+        return _encode(_Code.NAT_LIST, [2]), self._native_state(), _prediction_terms(terms, self._factor)
 
     def _native_state(self):
         return _pair(_encode(_Code.NAT, self.rank_), _pair(
@@ -909,7 +980,10 @@ class ReleasedLinearMoments:
     @property
     def coordinate_system(self):
         """Feature blocks use the mapped training coordinates for a clipped design."""
-        return "mapped" if self._payload[0][0][0] == 3 else "original"
+        schema = self._payload[0]
+        if schema[0][0] == 4:
+            schema = schema[1][0]
+        return "mapped" if schema[0][0] == 3 else "original"
 
     def _value(self):
         schema, stats = self._payload
@@ -927,15 +1001,12 @@ class _LinearPrediction:
     rank_ = property(lambda self: self.state_.rank_)
     named_coefficients = property(lambda self: self.state_.named_coefficients)
 
-    def _inference_args(self, method):
-        if method != "predict":
-            raise ValueError("A linear fit supports rowwise prediction")
-        state = self.state_
-        return _encode(_Code.NAT_LIST, [2]), state._native_state(), _linear_terms_value(state._terms)
+    def _inference_args(self, method, domain):
+        return self.state_._inference_args(method, domain)
 
 
 class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
-    """Bounded numeric least squares or ridge with one or more responses.
+    """Bounded least squares or ridge with one or more numeric responses.
 
     Supply a numeric formula and a public schema mapping names to field or
     (field, component) indices, or specify the responses and product terms
@@ -944,10 +1015,13 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     nonnegative scalar field. Alpha is a sum-of-squares penalty.
     An optional design_clip maps the expanded predictors into a bounded
     training field using a radius and ordered public center and scale.
+    Use factor(column) for one named field with a public vocabulary declared
+    in moments_domain. The convenience bounds route also accepts schema,
+    with None as the bound for the factor slot.
     """
 
     def __init__(self, formula=None, *, columns=None, responses=None, terms=None,
-                 intercept=None, weight=None, alpha=0., bounds=None, max_rows=None, design_clip=None):
+                 intercept=None, weight=None, alpha=0., bounds=None, max_rows=None, design_clip=None, schema=None):
         self.formula = formula
         self.columns = columns
         self.responses = responses
@@ -958,18 +1032,31 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         self.bounds = bounds
         self.max_rows = max_rows
         self.design_clip = design_clip
+        self.schema = schema
 
-    def _design(self):
+    def _design(self, domain=None):
         def coordinate(ref):
             if isinstance(ref, (list, tuple)):
                 i, j = ref
                 return index(i), index(j)
             return index(ref), 0
 
-        columns = self.columns if self.columns is not None else (() if self.bounds is None else self.bounds)
+        columns = self.columns
+        if columns is None:
+            columns = getattr(domain, "columns", ()) or (() if self.bounds is None else self.bounds)
         if self.columns is None or not isinstance(columns, Mapping):
             columns = {name: i for i, name in enumerate(columns)}
         schema = {name: coordinate(ref) for name, ref in columns.items()}
+        factor = getattr(domain, "factor", None)
+        if self.schema is not None:
+            declared = self._default_domain(None).factor
+            if factor != declared:
+                raise ValueError("The estimator and domain factor schemas disagree")
+        factor_name = None if factor is None else factor.name
+        if factor is not None and any(schema.get(name) != (i, 0)
+                 for i, (name, (width, _, _)) in enumerate(zip(domain.columns, domain.fields, strict=True))
+                 if width == 1):
+            raise ValueError("Formula columns disagree with the declared scalar column order")
 
         def resolve(ref):
             if isinstance(ref, str):
@@ -987,17 +1074,33 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
             raise ValueError("An explicit design needs responses and predictor terms")
         if isinstance(responses, str):
             responses = [responses]
-        ys = tuple(x for ref in responses for x in resolve(ref))
-        xs = tuple(tuple(x for ref in ([term] if isinstance(term, str) else term) for x in resolve(ref))
+        def numeric(ref):
+            result = resolve(ref)
+            if factor is not None and result[0] == factor.column:
+                raise ValueError("The declared factor column requires factor() and cannot be a response or weight")
+            return result
+
+        def predictor(ref):
+            if self.formula is not None and isinstance(ref, tuple):
+                name, = ref
+                if name != factor_name:
+                    raise ValueError("factor() requires its declared public vocabulary")
+                return factor.column, 0
+            return numeric(ref)
+
+        ys = tuple(x for ref in responses for x in numeric(ref))
+        xs = tuple(tuple(x for ref in ([term] if isinstance(term, str) else term) for x in predictor(ref))
                    for term in terms)
-        weight = () if self.weight is None else resolve(self.weight)
+        weight = () if self.weight is None else numeric(self.weight)
+        if factor is not None and not any(i == factor.column for term in xs for i in term[::2]):
+            factor = None
         alpha = float(self.alpha)
         if not math.isfinite(alpha) or alpha < 0:
             raise ValueError("Alpha must be finite and nonnegative")
         labels = {}
         for name, ref in schema.items():
             labels.setdefault(ref, name)
-        return (int(intercept is None or bool(intercept)), *weight), ys, xs, labels, alpha
+        return (int(intercept is None or bool(intercept)), *weight), ys, xs, labels, alpha, factor
 
     def _default_domain(self, X):
         if not isinstance(self.bounds, Mapping) or not self.bounds or self.max_rows is None:
@@ -1005,10 +1108,12 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         if self.columns is not None and (isinstance(self.columns, Mapping) or
                                          tuple(self.columns) != tuple(self.bounds)):
             raise ValueError("Supply an explicit domain for a custom column layout")
-        flags, *_ = self._design()
-        weight = flags[1] if len(flags) > 1 else None
-        return moments_domain([(1, bound, i == weight) for i, bound in enumerate(self.bounds.values())],
-                              max_rows=self.max_rows, fixed=False)
+        nonnegative = () if self.weight is None else (self.weight,)
+        if self.weight is not None and not isinstance(self.weight, str):
+            ref = self.weight[0] if isinstance(self.weight, (tuple, list)) else self.weight
+            nonnegative = (tuple(self.bounds)[index(ref)],)
+        return moments_domain(self.bounds, max_rows=self.max_rows, fixed=False,
+                              schema=self.schema, nonnegative=nonnegative)
 
     def _bounded_space(self, domain, metric):
         return domain, None, ()
@@ -1017,7 +1122,10 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         return compile_fit(domain, metric, models=[self])
 
     def _records(self, X, y, domain):
-        labels = self._design()[3]
+        if domain.factor is not None:
+            yield from _factor_records(domain, X)
+            return
+        labels = self._design(domain)[3]
         widths = tuple(field[0] for field in domain.fields)
         if hasattr(X, "itertuples"):
             if any(width != 1 for width in widths):

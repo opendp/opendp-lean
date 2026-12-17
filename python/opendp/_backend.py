@@ -6,9 +6,11 @@ only handles, interchange and public constructor syntax.
 from dataclasses import dataclass, field as dataclass_field, replace
 from enum import IntEnum
 from fractions import Fraction
+from functools import cached_property
 from importlib.util import module_from_spec, spec_from_file_location
 from itertools import count, product
 from contextlib import contextmanager
+from collections.abc import Mapping, Set
 from numbers import Integral, Real
 from operator import index
 from pathlib import Path
@@ -96,7 +98,7 @@ class Domain:
     def member(self, value):
         domain = _native_domain(self)
         try:
-            encoded = _encode(domain._carrier, value)
+            encoded = _encode(domain._carrier, _factor_records(self, value))
         except (TypeError, ValueError, OverflowError):
             return False
         return bool(_status("domain_member", domain._h, encoded._h))
@@ -133,10 +135,52 @@ class VectorDomain(Domain):
 
 
 @dataclass(frozen=True)
+class _FactorColumn:
+    column: int
+    name: str
+    levels: tuple
+    reference: int
+    other: int
+
+    @cached_property
+    def _codes(self):
+        return {label: i for i, label in enumerate(self.levels)}
+
+    def code(self, value):
+        return self._codes.get(value, self.other) if isinstance(value, str) else self.other
+
+
+@dataclass(frozen=True)
 class MomentDatasetDomain(Domain):
     fields: tuple
     max_rows: int
     fixed: bool = True
+    columns: tuple = ()
+    factor: _FactorColumn | None = None
+
+
+def _factor_records(domain, data):
+    if not isinstance(domain, MomentDatasetDomain) or domain.factor is None:
+        return data
+    factor = domain.factor
+    columns = domain.columns
+
+    def records():
+        if hasattr(data, "itertuples"):
+            if any(width != 1 for width, _, _ in domain.fields):
+                raise ValueError("Dataframe fitting requires named scalar fields")
+            for row in data[list(columns)].itertuples(index=False, name=None):
+                yield [[factor.code(value) if i == factor.column else value] for i, value in enumerate(row)]
+        else:
+            for row in data:
+                if isinstance(row, Mapping):
+                    yield [[factor.code(row[name])] if i == factor.column else
+                           [row[name]] if domain.fields[i][0] == 1 else row[name]
+                           for i, name in enumerate(columns)]
+                else:
+                    yield row
+
+    return records()
 
 
 @dataclass(frozen=True)
@@ -198,22 +242,60 @@ def moment_calendar_domain(fields, *, slots, max_rows, fixed=False, groups=None)
                                 _word(slots), None if groups is None else _word(groups))
 
 
-def moments_domain(fields, *, max_rows, fixed=True):
-    """Aligned fields described by (width, radius[, nonnegative]).
+def moments_domain(fields, *, max_rows, fixed=True, schema=None, nonnegative=()):
+    """Describe aligned bounded fields.
 
-    Nonnegative fields include weights and partition memberships.
+    Use (width, radius[, nonnegative]) tuples, or an ordered mapping of
+    names to scalar radii or (width, radius) pairs. A named field with
+    value None can declare one public factor in schema, with ordered
+    levels, optional reference and required other (the fallback label).
     """
+    columns, factor = (), None
+    nonnegative = frozenset(nonnegative)
+    if isinstance(fields, Mapping):
+        columns = tuple(fields)
+        if not columns or any(not isinstance(name, str) or not name for name in columns):
+            raise ValueError("Expected public column names")
+        if not nonnegative <= fields.keys():
+            raise ValueError("Unknown nonnegative column")
+        if schema is not None:
+            if not isinstance(schema, Mapping) or len(schema) != 1:
+                raise ValueError("Expected one public factor schema")
+            (name, spec), = schema.items()
+            if (name not in fields or fields[name] is not None or not isinstance(spec, Mapping)
+                    or not {"levels", "other"} <= spec.keys() <= {"levels", "reference", "other"}):
+                raise ValueError("Declare a factor slot with levels, reference (optional) and other")
+            levels = spec["levels"]
+            if isinstance(levels, (str, bytes, Mapping, Set)):
+                raise ValueError("Expected an ordered sequence of distinct public string levels")
+            levels = tuple(levels)
+            if not levels or any(not isinstance(label, str) for label in levels) or len(set(levels)) != len(levels):
+                raise ValueError("Expected distinct public string levels")
+            reference, other = spec.get("reference", levels[0]), spec["other"]
+            if not isinstance(reference, str) or not isinstance(other, str) or reference not in levels or other not in levels:
+                raise ValueError("Reference and fallback must be public levels")
+            factor = _FactorColumn(columns.index(name), name, levels, levels.index(reference), levels.index(other))
+        specs = []
+        for name, bound in fields.items():
+            if factor is not None and name == columns[factor.column]:
+                specs.append((1, len(factor.levels)-1, True))
+            else:
+                width, radius = bound if isinstance(bound, (list, tuple)) else (1, bound)
+                specs.append((width, radius, name in nonnegative))
+        fields = specs
+    elif schema is not None or nonnegative:
+        raise ValueError("Named fields are required for a public schema")
     result = []
-    for width, radius, *nonnegative in fields:
-        if len(nonnegative) > 1 or (nonnegative and type(nonnegative[0]) is not bool):
+    for width, radius, *positive in fields:
+        if len(positive) > 1 or (positive and type(positive[0]) is not bool):
             raise TypeError("nonnegative field constraint must be Boolean")
         radius = _exact_f64(radius)
         if not math.isfinite(radius) or radius < 0:
             raise ValueError("field radii must be finite and nonnegative")
-        result.append((_word(width), radius, nonnegative[0] if nonnegative else False))
+        result.append((_word(width), radius, positive[0] if positive else False))
     if type(fixed) is not bool:
         raise TypeError("fixed must be Boolean")
-    return MomentDatasetDomain(tuple(result), _word(max_rows), fixed)
+    return MomentDatasetDomain(tuple(result), _word(max_rows), fixed, columns, factor)
 
 
 def int_domain(T=int, *, bounds=None):
@@ -867,6 +949,9 @@ class Space(_Owned):
 
     @property
     def domain(self):
+        declared = getattr(self, "_declared_domain", None)
+        if declared is not None:
+            return declared
         code = self._carrier
         if code == _Code.HOST:
             return UserDomain(_call("space_domain", self._h))
@@ -977,7 +1062,10 @@ def make_space(domain, metric):
         return Space(_call("user_space_new", native._h, metric._value._h))
     if not isinstance(metric, Metric):
         raise TypeError("expected metric descriptor")
-    return Space(_call("space_new", native._h, metric))
+    space = Space(_call("space_new", native._h, metric))
+    if isinstance(domain, MomentDatasetDomain) and domain.columns:
+        space._declared_domain = domain
+    return space
 
 def _space(domain, metric=None):
     if isinstance(domain, Space) and metric is None:
@@ -990,7 +1078,9 @@ def _space(domain, metric=None):
 class _Computation(_Owned):
     @property
     def _input_space(self):
-        return Space(_call(self._prefix + "_input_space", self._h))
+        space = Space(_call(self._prefix + "_input_space", self._h))
+        space._declared_domain = getattr(self, "_declared_domain", None)
+        return space
 
     @property
     def input_space(self):
@@ -1006,7 +1096,8 @@ class _Computation(_Owned):
         return self._input_space.metric
 
     def invoke(self, data):
-        v = _encode(self._input_space._carrier, data)
+        space = self._input_space
+        v = _encode(space._carrier, _factor_records(space._declared_domain, data))
         return _decode(_Value(_result(self._prefix + "_invoke", self._h, v._h)))
 
     __call__ = invoke
@@ -1015,6 +1106,12 @@ class _Computation(_Owned):
         code = self._input_space._distance
         v = _encode(code, distance)
         return _decode(_Value(_result(self._prefix + "_map", self._h, v._h)))
+
+
+def _with_domain(computation, domain):
+    if isinstance(domain, MomentDatasetDomain) and domain.factor is not None:
+        computation._declared_domain = domain
+    return computation
 
 
 class Transformation(_Computation):
@@ -1049,10 +1146,12 @@ class Transformation(_Computation):
         if isinstance(other, _Partial):
             other = other(self._output_space)
         if isinstance(other, Transformation):
-            return Transformation(_result("dyn_chain", self._h, other._h))
-        if isinstance(other, Measurement):
-            return Measurement(_result("then_measurement", self._h, other._h), other._finish)
-        return NotImplemented
+            result = Transformation(_result("dyn_chain", self._h, other._h))
+        elif isinstance(other, Measurement):
+            result = Measurement(_result("then_measurement", self._h, other._h), other._finish)
+        else:
+            return NotImplemented
+        return _with_domain(result, getattr(self, "_declared_domain", None))
 
 
 class Measurement(_Computation):
@@ -1074,7 +1173,8 @@ class Measurement(_Computation):
             raise TypeError("expected a callable")
         previous = self._finish
         finish = function if previous is None else lambda value: function(previous(value))
-        return Measurement(_call("measure_retain", self._h), finish)
+        return _with_domain(Measurement(_call("measure_retain", self._h), finish),
+                            getattr(self, "_declared_domain", None))
 
     def _materialized(self, encode=_encode_scored_candidate):
         """Move deferred postprocessing inside the native release effect."""
@@ -1500,7 +1600,7 @@ def _field_moment_request(blocks):
             return 2
         if isinstance(b[2], tuple):
             return 3
-        return 4 if b[2] == "diagonal" else 1
+        return {"diagonal": 4, "slice": 5}.get(b[2], 1)
     ks = [kind(b) for b in blocks]
     fields = [(b[2][0], *b[1]) if k == 3 else b[1] for b, k in zip(blocks, ks)]
     lengths = _encode(_Code.NAT_LIST, [len(fs) for fs in fields])

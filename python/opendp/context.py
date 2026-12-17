@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import get_args, get_origin
 
 from ._backend import (Measurement, OpenDPException, PrivacyBudget, Transformation, _Partial,
-                       _budget_float, _space, absolute_distance, atom_domain, directional_distance,
+                       _budget_float, _factor_records, _space, absolute_distance, atom_domain, directional_distance,
                        discrete_distance, l01inf_distance, l02inf_distance, l1_distance, l2_distance,
                        length_distance, linf_distance, make_adaptive_composition,
                        make_fully_adaptive_composition, make_privacy_filter, map_domain,
@@ -164,8 +164,9 @@ class Context:
     """A dataset managed by a native fixed-allocation compositor or privacy filter."""
 
     def __init__(self, accountant, queryable, distance, measure, allowance, *,
-                 allocations=None, filter_budget=None, unbounded=False, total_budget=None):
+                 allocations=None, filter_budget=None, unbounded=False, total_budget=None, domain=None):
         self.accountant = accountant
+        self._domain = domain if getattr(domain, "factor", None) is not None else None
         self._queryable = queryable
         self._distance = distance
         self._measure = measure
@@ -198,17 +199,18 @@ class Context:
         if measure not in ("approx_dp", "zCDP"):
             raise ValueError("Expected approximate DP or zCDP")
         distance = input_distance(domain, metric, distance)
+        data = _factor_records(domain, data)
         if allowance == float("inf"):
             if split_evenly_over is not None or split_by_weights is not None:
                 raise ValueError("An unbounded odometer cannot have fixed allocations")
             accountant = make_fully_adaptive_composition(domain, metric, distance)
-            return cls(accountant, accountant(data), distance, measure, None, unbounded=True, total_budget=float("inf"))
+            return cls(accountant, accountant(data), distance, measure, None, unbounded=True, total_budget=float("inf"), domain=domain)
         budget = privacy_budget(measure, allowance)
         accountant, shares = _normalize_compositor(domain, metric, distance, measure, budget,
                                                     split_evenly_over, split_by_weights)
         return cls(accountant, accountant(data), distance, measure,
                    None if shares is None else shares[0], allocations=shares,
-                   filter_budget=budget if shares is None else None, total_budget=budget)
+                   filter_budget=budget if shares is None else None, total_budget=budget, domain=domain)
 
     @property
     def d_in(self):
@@ -235,7 +237,8 @@ class Context:
     @property
     def query_space(self):
         """The public metric space on which the next query is built."""
-        return self.accountant.input_space
+        domain, metric = self.accountant.input_space
+        return (self._domain if self._domain is not None else domain), metric
 
     @property
     def queryable(self):
@@ -273,6 +276,10 @@ class Context:
     def _submit(self, measurement, declared, *, record_certificate=True):
         if not isinstance(measurement, Measurement):
             raise TypeError("Expected a measurement")
+        supplied = measurement.input_domain
+        if getattr(supplied, "factor", None) is not None and (
+                self._domain is None or (supplied.factor, supplied.columns) != (self._domain.factor, self._domain.columns)):
+            raise ValueError("The context and measurement factor schemas disagree")
         if _space(measurement.input_space) != _space(self.query_space):
             raise ValueError("The context and measurement input spaces disagree")
         if self._filter_budget is not None or self._unbounded:
@@ -382,7 +389,8 @@ class Query:
     @property
     def output_space(self):
         if self._chain is None:
-            return self._context.accountant.input_space
+            return (self._context.accountant.input_space if self._standalone
+                    else self._context.query_space)
         if isinstance(self._chain, Transformation):
             return self._chain.output_space
         raise ValueError("A measurement ends the transform chain")
@@ -528,7 +536,7 @@ class Query:
         def wrap(queryable):
             return Context(accountant, queryable, distance, measure,
                            None if shares is None else shares[0], allocations=shares,
-                           filter_budget=budget if shares is None else None, total_budget=budget)
+                           filter_budget=budget if shares is None else None, total_budget=budget, domain=domain)
         return Query._bound(self._context, measurement, self._allowance, wrap, self._standalone)
 
     def resolve(self, allow_transformations=False, bounds=None, T=None):

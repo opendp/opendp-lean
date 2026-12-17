@@ -549,4 +549,105 @@ local({
     stopifnot(identical(summary(external), summary(simple)))
 })
 
+local({
+    rows <- read.csv("tests/fixtures/factor_rows.csv")
+    levels <- c("B", "C", "A")
+    schema <- list(g=list(levels=levels, reference="A", other="C"))
+    bounds <- c(g=NA, x=2, y=4, w=2)
+    domain <- moments_domain(bounds, 8, fixed=FALSE, nonnegative="w", schema=schema)
+    formula <- y ~ x * factor(g)
+    plan <- dp_lm_plan(formula, domain, weight="w")
+    close <- function(a, b) isTRUE(all.equal(a, b, tolerance=3e-13, check.attributes=FALSE))
+    fails <- function(expr) inherits(tryCatch(force(expr), error=identity), "error")
+    e <- outer(rows$g, levels, `==`) * 1
+    X <- cbind(rows$x, e[,1:2], rows$x * e[,1:2])
+    Z <- cbind(1, X)
+    A <- crossprod(Z, Z*rows$w)
+    B <- crossprod(Z, rows$y*rows$w)
+    released <- invoke(dp_lm_measurement(plan, 0, retain_moments=TRUE), rows)$moments
+    stopifnot(released$noise$size == 15, close(det(A), 64),
+              close(released$summary$feature_gram, A[-1L,-1L]),
+              close(released$summary$feature_response, t(B[-1L,,drop=FALSE])))
+    expected <- list(c(1,2,-2,3,-1,-3), c(314/271,683/542,-411/271,679/542,-126/271,-91/271))
+    for (alpha in 0:1) {
+        fitted <- dp_lm_refit(plan, released, alpha)
+        stopifnot(identical(names(coef(fitted)), c("(Intercept)", "x", "factor(g)[B]", "factor(g)[C]",
+                                                   "x:factor(g)[B]", "x:factor(g)[C]")),
+                  close(coef(fitted), expected[[alpha+1L]]),
+                  close(coef(fitted), as.vector(solve(A + alpha*diag(c(0,rep(1,5))), B))),
+                  close(predict(fitted, data.frame(g=factor(c("C", NA, "unknown"), levels=c("unknown","C")),
+                                                  x=2)), rep(c(2,2309/542)[alpha+1L], 3)))
+    }
+    Y <- dp_lm_plan(formula, domain, weight="w", response_gram=TRUE)
+    yy <- dp_lm_moments(Y, invoke(Y$transformation, rows))
+    stopifnot(yy$noise$size == 16, yy$summary$response_gram[1,1] == 47)
+    alternate <- rows
+    alternate$g <- factor(rows$g, levels=c("unused","C","A","B"))
+    stopifnot(identical(invoke(plan$transformation, alternate), invoke(plan$transformation, rows)))
+
+    repeat_B <- rbind(c(3,0), c(4,0))
+    inner <- dp_moment_workload(output_domain(plan$design_rows), list(B=repeat_B),
+                                requests=plan$mapped_requests)
+    bound <- dp_lm_plan(formula, domain, weight="w", transformation=inner, design_rows=plan$design_rows)
+    tx <- bound$transformation
+    # The exact certified L2 radii need not have a binary64 representation.
+    radius <- function(t, d) {
+        v <- opendplean:::.fit_encode("nat", d)
+        opendplean:::.decode(opendplean:::.call("value_radius_parts",
+                                               opendplean:::.call("dyn_map", t$handle, v)))
+    }
+    for (d in 0:2) stopifnot(identical(radius(tx, d), radius(plan$transformation, d)))
+    draw <- invoke(chain(tx, make_gaussian(output_space(tx), scale=.125)), rows)
+    noisy <- dp_lm_moments(bound, draw, .125)
+    stopifnot(noisy$noise$size == 15, length(noisy$noise$rows[[1L]]) == 3L,
+              identical(noisy$noise$rows[[3L]], noisy$noise$rows[[13L]]),
+              length(noisy$noise$rows[[14L]]) == 0L,
+              noisy$summary$feature_gram[2L,3L] == 0,
+              noisy$summary$feature_sums[2L] == noisy$summary$feature_gram[2L,2L],
+              noisy$summary$feature_sums[2L] == dp_moment_view(tx, draw, domain, list(repeat_B))[[1L]])
+    different <- moments_domain(bounds, 8, fixed=FALSE, nonnegative="w",
+                                schema=list(g=list(levels=rev(levels), reference="A", other="C")))
+    other_plan <- dp_lm_plan(formula, different, weight="w")
+    stopifnot(fails(dp_lm_refit(other_plan, noisy)),
+              fails(dp_lm_plan(formula, domain, weight="w", transformation=inner,
+                               design_rows=other_plan$design_rows)),
+              fails(dp_lm_plan(y ~ factor(g), domain, weight="g")))
+
+    variants <- list(y ~ 0 + factor(g) + x:factor(g), y ~ x + factor(g))
+    for (i in seq_along(variants)) {
+        d <- rows
+        if (i == 2L) d$g[d$g == "B"] <- NA
+        indicator <- outer(ifelse(is.na(d$g), "C", d$g), levels, `==`) * 1
+        design <- if (i == 1L) cbind(indicator, d$x * indicator) else cbind(d$x, indicator[,1:2])
+        p <- dp_lm_plan(variants[[i]], domain, weight="w")
+        m <- dp_lm_moments(p, invoke(p$transformation, d))
+        stopifnot(m$noise$size == c(15,11)[i], close(m$summary$feature_gram, crossprod(design, design*d$w)),
+                  close(m$summary$feature_response, t(crossprod(design, d$y*d$w))))
+    }
+
+    clip <- list(radius=1, center=c(1,.25,-.25,.5,-.5))
+    clipped <- dp_lm_plan(formula, domain, weight="w", design_clip=clip)
+    prepared <- sweep(X, 2L, clip$center)
+    prepared <- prepared / pmax(1, sqrt(rowSums(prepared^2)))
+    clipped_moments <- dp_lm_moments(clipped, invoke(clipped$transformation, rows))
+    stopifnot(clipped_moments$coordinate_system == "mapped",
+              close(clipped_moments$summary$feature_gram, crossprod(prepared, prepared*rows$w)))
+
+    unit <- unit_of(contributions=1)
+    budget <- loss_of(rho=2^32)
+    fit <- dp_lm(formula, alternate, unit, budget, bounds=bounds, max_rows=8, weight="w", schema=schema)
+    ctx <- Context$compositor(alternate, unit, budget, domain=domain, split_evenly_over=1)
+    from_ctx <- release(chain(query(ctx), dp_lm_measurement(plan, .125)))
+    stopifnot(all(is.finite(coef(fit))), all(is.finite(coef(from_ctx))))
+    estimator <- dp_lm_refit(plan, released, 0)
+    infer <- moments_domain(c(g=NA, x=2), 8, fixed=FALSE, schema=schema)
+    tx <- dp_lm_predict_rows(estimator, infer)
+    data <- data.frame(g=NA_character_, x=2)
+    stopifnot(map(tx, 2) == 2, close(invoke(tx, data)[[1L]][[3L]], 2))
+    predict_context <- Context$compositor(data, unit, loss_of(rho=.5), domain=infer, split_evenly_over=1)
+    sum <- dp_moment_workload(output_domain(tx), list(matrix(c(2,0), nrow=1L)))
+    private_prediction <- chain(chain(tx, sum), make_gaussian(output_space(sum), scale=32))
+    stopifnot(length(release(chain(query(predict_context), private_prediction))) == 1L)
+})
+
 cat("R framework integration tests passed\n")

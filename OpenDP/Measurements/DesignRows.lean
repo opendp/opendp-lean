@@ -157,32 +157,32 @@ theorem designRow_member (d : LinearFitDesign) (c : DesignClip) (row : Array Flo
     (hr : 0 ≤ c.radius) : Domain.member (c.field d.terms.length) (designRow d c row) :=
   designRoundRows_member c _ hr (designRadial_bound _ _)
 
-theorem appendDesignRow_member (l : LinearFitLayout) (c : DesignClip) (row : Array FloatArray)
-    (hr : 0 ≤ c.radius) (hx : Domain.member l.fields row) :
-    Domain.member (l.mapped c).fields (row.push (designRow l.design c row)) := by
-  let z := designRow l.design c row
-  change (row.push z).size = (l.fields.fields.push (c.field l.design.terms.length)).size ∧ _
+/-- Append a certified field without reordering or modifying the source fields. -/
+theorem momentAppendField_member (d : MomentFieldDomain) (target : L2FloatRowDomain)
+    (x : Array FloatArray) (z : FloatArray) (hx : Domain.member d x) (hz : Domain.member target z) :
+    Domain.member (⟨d.fields.push target⟩ : MomentFieldDomain) (x.push z) := by
+  change (x.push z).size = (d.fields.push target).size ∧ _
   refine ⟨by simp [hx.1],?_⟩
   intro i
-  change Domain.member (l.fields.fields.push (c.field l.design.terms.length))[i.val]
-    (momentField (row.push z) i.val)
-  by_cases h : i.val < l.fields.fields.size
-  · have hrow : i.val < row.size := hx.1 ▸ h
+  change Domain.member (d.fields.push target)[i.val] (momentField (x.push z) i.val)
+  by_cases h : i.val < d.fields.size
+  · have hr : i.val < x.size := hx.1 ▸ h
     rw [Array.getElem_push_lt h]
-    simpa only [momentField,Array.getElem?_push_lt hrow,Array.getElem?_eq_getElem hrow]
+    simpa only [momentField,Array.getElem?_push_lt hr,Array.getElem?_eq_getElem hr]
       using hx.2 ⟨i.val,h⟩
-  · have hi : i.val = l.fields.fields.size := by
+  · have hi : i.val = d.fields.size := by
       have := i.isLt
-      change i.val < (l.fields.fields.push (c.field l.design.terms.length)).size at this
+      change i.val < (d.fields.push target).size at this
       simp only [Array.size_push] at this
       omega
-    have hfield : (l.fields.fields.push (c.field l.design.terms.length))[i.val] =
-        c.field l.design.terms.length := by simp only [hi, Array.getElem_push_eq]
-    have hrow : (row.push z)[l.fields.fields.size]? = some z := by
-      rw [← hx.1,Array.getElem?_push_size]
-    rw [hfield]
-    simp only [momentField,hi,hrow,Option.getD_some]
-    exact designRow_member _ _ _ hr
+    have hf : (d.fields.push target)[i.val] = target := by simp only [hi,Array.getElem_push_eq]
+    have hr : (x.push z)[d.fields.size]? = some z := by rw [← hx.1,Array.getElem?_push_size]
+    rwa [hf,show momentField (x.push z) i.val = z by simp [momentField,hi,hr]]
+
+theorem appendDesignRow_member (l : LinearFitLayout) (c : DesignClip) (row : Array FloatArray)
+    (hr : 0 ≤ c.radius) (hx : Domain.member l.fields row) :
+    Domain.member (l.mapped c).fields (row.push (designRow l.design c row)) :=
+  momentAppendField_member _ _ _ _ hx (designRow_member _ _ _ hr)
 
 def makeDesignRows? (l : LinearFitLayout) (c : DesignClip) :
     Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance

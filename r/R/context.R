@@ -152,8 +152,10 @@ context_compositor <- function(data, privacy_unit, privacy_loss,
                                domain = NULL) {
     if (is.null(domain)) domain <- domain_of(data, infer = TRUE)
     normalized <- .normalize_context(domain, privacy_unit, privacy_loss, split_evenly_over, split_by_weights)
-    queryable <- invoke(normalized$accountant, data)
-    .context_create(normalized, queryable, privacy_unit, privacy_loss)
+    queryable <- invoke(normalized$accountant, .lm_factor_records(data, domain))
+    context <- .context_create(normalized, queryable, privacy_unit, privacy_loss)
+    if (!is.null(domain$factor)) context$factor_domain <- domain
+    context
 }
 
 Context <- new.env(parent = emptyenv())
@@ -327,6 +329,10 @@ release <- function(x, data = NULL, bounds = NULL, .T = NULL) {
         return(if (is.null(wrap)) answer else wrap(answer))
     }
     ctx <- x$context
+    declared <- measurement$factor_domain
+    if (!is.null(declared) && (!identical(declared$factor, ctx$factor_domain$factor) ||
+                              !identical(declared$columns, ctx$factor_domain$columns)))
+        stop("the context and measurement factor schemas disagree", call. = FALSE)
     if (!space_equal(ctx$query_space, input_space(measurement)))
         stop("the context and measurement input spaces disagree", call. = FALSE)
     if (isTRUE(ctx$is_filter)) {

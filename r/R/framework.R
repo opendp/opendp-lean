@@ -224,6 +224,7 @@ member <- function(domain, value) {
     v <- tryCatch({
         if (code[[1L]] == odp_tags[["momentRows"]]) {
             if (is.data.frame(value) && !is.null(domain$columns)) value <- value[domain$columns]
+            value <- .lm_factor_records(value, domain)
             .encode_in_space(make_space(domain, symmetric_distance())$handle, value)
         } else .encode(code, value)
     }, error = function(e) NULL)
@@ -274,7 +275,7 @@ invoke <- function(x, data) {
         return(.wrap(.call("odometer_invoke", x$handle, v), "odp_queryable", space = x$space))
     }
     s <- input_space(x)$handle
-    v <- .encode_in_space(s, data)
+    v <- .encode_in_space(s, .lm_factor_records(data, x$factor_domain))
     .finish(x$finish, .decode(.call(paste0(.prefix(x), "_invoke"), x$handle, v)))
 }
 map <- function(x, distance) {
@@ -328,15 +329,17 @@ chain <- function(left, right) {
         return(postprocess(left, right))
     a <- .h(left, "odp_transformation")
     if (inherits(right, "odp_partial")) right <- right(output_space(left))
-    if (inherits(right, "odp_transformation")) return(.trans(.call("dyn_chain", a, right$handle)))
-    .measure(.call("then_measurement", a, .h(right, "odp_measurement")), right$finish)
+    if (inherits(right, "odp_transformation"))
+        return(.lm_with_domain(.trans(.call("dyn_chain", a, right$handle)), left$factor_domain))
+    .lm_with_domain(.measure(.call("then_measurement", a, .h(right, "odp_measurement")), right$finish),
+                    left$factor_domain)
 }
 make_chain_tt <- function(transformation1, transformation0) chain(transformation0, transformation1)
 make_chain_mt <- function(measurement1, transformation0) chain(transformation0, measurement1)
 postprocess <- function(measurement, fun) {
     if (!is.function(fun)) stop("expected function")
     h <- .h(measurement, "odp_measurement")
-    .measure(h, .chain_finish(measurement$finish, fun))
+    .lm_with_domain(.measure(h, .chain_finish(measurement$finish, fun)), measurement$factor_domain)
 }
 .chain_finish <- function(previous, fun) {
     force(previous)

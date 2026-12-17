@@ -6,7 +6,7 @@ import sys
 from operator import index
 from numbers import Real
 
-from ._backend import (Measurement, OpenDPException, PrivacyBudget, _bits, _budget_float, _call,
+from ._backend import (Measurement, OpenDPException, PrivacyBudget, _bits, _budget_float, _call, _with_domain,
                        absolute_distance, discrete_distance, l1_distance, l2_distance,
                        symmetric_distance)
 
@@ -88,8 +88,9 @@ def record_budget_certificate(measurement, budget):
         return measurement
     e, delta = map(_budget_float, budget._parameters)
     try:
-        return Measurement(_call("measure_record_approx_dp", measurement._h,
-                                 _bits(e), _bits(delta)), measurement._finish)
+        return _with_domain(Measurement(_call("measure_record_approx_dp", measurement._h,
+                                               _bits(e), _bits(delta)), measurement._finish),
+                            getattr(measurement, "_declared_domain", None))
     except OpenDPException as error:
         # Some interactive measurements cannot carry this certificate wrapper.
         # The native accountant still independently checks the original child.

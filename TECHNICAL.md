@@ -688,6 +688,107 @@ the exact rational inverse of the encoded off-diagonal scale. A list of
 polynomial coordinates can reuse those entries and request new ones together.
 Distinct explicit field-block allocations keep their calibrated scales.
 
+#### One factor with public levels
+
+Declare one categorical slot and its ordered string vocabulary in the
+bounded-row domain. The first level is the default reference. The required
+fallback `other` can be any declared level. It receives all missing and
+unmatched labels, including labels from a dataframe categorical column.
+The adapters use labels, independent of dataframe category codes or order.
+They retain unused public levels and every row. The vocabulary and bounds
+are public and must be chosen before accessing the data.
+
+```python
+import opendp.prelude as dp
+from opendp.fitting import compile_fit
+
+schema = {"g": {"levels": ["B", "C", "A"], "reference": "A", "other": "C"}}
+bounds = {"g": None, "x": 2., "y": 4., "w": 2.}
+rows = [{"g": g, "x": float(x), "y": float(y), "w": float(w)}
+        for g, x, y, w in [("A", -1, -1, 1), ("B", 0, -1, 2), ("C", 1, 3, 1),
+                           ("A", 1, 3, 2), ("C", 0, 4, 1), ("B", 2, 1, 1)]]
+domain = dp.moments_domain(bounds, max_rows=8, fixed=False, nonnegative=["w"], schema=schema)
+model = dp.LinearModel("y ~ x * factor(g)", weight="w", alpha=1.)
+plan = compile_fit(domain, models=[model])
+assert plan.transformation.output_domain.size == 15
+model.fit(rows, domain=domain, privacy_unit=dp.unit_of(contributions=1),
+          privacy_loss=dp.loss_of(rho=2.**16))
+print(model.predict([{"g": "C", "x": 2.}]))
+```
+
+```r
+library(opendplean)
+schema <- list(g = list(levels = c("B", "C", "A"), reference = "A", other = "C"))
+rows <- data.frame(g = c("A", "B", "C", "A", "C", "B"),
+                   x = c(-1, 0, 1, 1, 0, 2), y = c(-1, -1, 3, 3, 4, 1),
+                   w = c(1, 2, 1, 2, 1, 1))
+domain <- moments_domain(c(g = NA, x = 2, y = 4, w = 2), max_rows = 8,
+                         fixed = FALSE, nonnegative = "w", schema = schema)
+model <- dp_lm(y ~ x * factor(g), rows, domain = domain, alpha = 1, weight = "w",
+               privacy_unit = unit_of(contributions = 1), privacy_loss = loss_of(rho = 2^16))
+predict(model, data.frame(g = "C", x = 2))
+```
+
+With an intercept, a factor main effect contributes nonreference indicators
+in declared level order. Without an intercept it contributes all indicators.
+A matching global numeric product makes its interaction contribute
+nonreference deviations. A standalone interaction contributes a slope for
+every level. The planner collects and normalizes terms before applying
+these rules. Predictor groups follow formula order, with `*` inserting both
+main effects before the interaction and an explicit `:` denoting a product.
+The example names are `(Intercept)`, `x`, `factor(g)[B]`, `factor(g)[C]`,
+`x:factor(g)[B]`, and `x:factor(g)[C]`. The grammar accepts one factor and
+numeric products, including repeated numeric factors. Weights and
+responses must refer to numeric columns.
+
+The adapter supplies exact binary64 codes 0 through K−1 in a dedicated
+scalar slot. Lean interprets any fractional or invalid code as the same
+public fallback. `FitFactor.makeRows?` appends a nonnegative, radius-one
+field and preserves the source fields and symmetric edit bound.
+`FitFactor.row_identities` verifies sum one, squared norm one, idempotence
+and pairwise exclusivity. The mapped fit binder checks the row-map origin,
+field positions and vocabulary before using those identities. A generic
+radius-one vector can represent soft memberships and keeps all its products.
+A tagged summary records the vocabulary, reference, fallback, field roles
+and expanded design so refits require compatible labels as well as shape.
+
+The joint workload groups required monomials by their numeric factors.
+One indicator gates the monomial, repeated occurrences of that indicator
+share a statistic, and a product involving distinct indicators uses an
+empty decoder row. Gated products use whole partition blocks with the
+existing angular and numerical bounds. Selected vector components use a
+certified slice of a product, which evaluates one coordinate per level
+and uses the full product geometry only in the certificate. Pooled-only
+terms keep their allocation. For example a main-effects fit needs level
+mass, x and y sums, plus pooled x² and xy. Fixed unweighted mass remains
+public. In the weighted example the complete interaction uses five
+coordinates per level and the pooled response Gram adds one coordinate.
+
+The exact sparse decoder lifts the partitioned statistics into the
+requested coefficient basis before solving. Pooled statistics can sum
+noisy level entries and may have greater variance than a separately
+allocated pooled statistic. Repeated entries share the physical Gaussian
+coordinate and cross-level zeros have zero ideal noise variance. These
+identities concern exact monomials and ideal noise. The native evaluation
+and final decoding have their own binary64 rounding. Ridge penalizes the
+requested coefficients with only a declared intercept exempted. The
+physical release grows linearly in K for the complete scalar interaction.
+The logical Gram and solver can still be dense.
+
+In Python use `plan.mapped_requests` with `plan.design_rows.output_space`.
+In R use `dp_moment_workload(output_domain(plan$design_rows),
+requests = plan$mapped_requests)`. The resulting workload can add consumers
+and bind back using the same certified `design_rows`. The mapped requests
+expose primitive partition coordinates for other consumers. Use the
+fitting summary to access the treatment reconstruction. For predictions
+on protected rows, Python's Context accepts `query.sklearn(model, method="predict")`
+with a fitted estimator or a refitted linear state. R exposes `dp_lm_predict_rows(model, domain)` for composition into a protected
+query. Both prediction paths use the fitted label mapping and original
+predictor terms. With `design_clip`, the factor map runs first, the complete
+expanded design is clipped, and the final vector uses the ordinary compact
+Gram without factor-specific rewrites. The clipping center and scale follow
+the same expanded predictor order.
+
 #### Bounded formula design rows
 
 Set `design_clip` to bound the expanded numeric predictors by one public L2

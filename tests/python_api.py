@@ -2709,6 +2709,222 @@ def test_formula_design_rows():
 test_formula_design_rows()
 
 
+def test_formula_factor_rows():
+    import csv
+    import math
+    from fractions import Fraction
+    from opendp.fitting import bind_fit, compile_fit
+
+    def rejects(operation):
+        try:
+            operation()
+        except (ValueError, dp.OpenDPException):
+            return
+        raise AssertionError("invalid factor schema or role accepted")
+
+    with (Path(__file__).parent / "fixtures/factor_rows.csv").open() as file:
+        rows = [dict(g=r["g"], **{k: float(r[k]) for k in ("x", "y", "w")}) for r in csv.DictReader(file)]
+
+    levels = ("B", "C", "A")
+    schema = {"g": {"levels": levels, "reference": "A", "other": "C"}}
+    bounds = {"g": None, "x": 2., "y": 4., "w": 2.}
+
+    def domain_for(*, fixed=False, vocabulary=schema):
+        return dp.moments_domain(bounds, schema=vocabulary, max_rows=len(rows) if fixed else 8,
+                                 fixed=fixed, nonnegative=("w",))
+
+    def model(formula="y ~ x * factor(g)", alpha=0., **kwargs):
+        return dp.LinearModel(formula, weight=kwargs.pop("weight", "w"), alpha=alpha, **kwargs)
+
+    metric = dp.symmetric_distance()
+    off = 1.414213562373095
+    partition = {"blocks": [(1., [4, 3]), (1., [4, 3, 1]), (1., [4, 3, 1], off),
+                            (1., [4, 3, 2]), (1., [4, 3, 1, 2])]}
+    for fixed in (False, True):
+        domain = domain_for(fixed=fixed)
+        plan = compile_fit(domain, models=[model(), model(alpha=1.)])
+        mapped = plan.design_rows
+        baseline, explicit = dp.t.compile_moment_views(*mapped.output_space, consumers={"partition": [partition]})
+        assert plan.transformation.output_domain.size == baseline.output_domain.size == 15
+        assert [plan.transformation.map(d) for d in range(3)] == [baseline.map(d) for d in range(3)]
+        physical = plan.transformation(rows)
+        assert explicit["partition"](baseline(mapped(rows))) == [3., 2., 3., 2., 1., 1., 4., 1., 3.,
+                                                                  -1., 7., 5., 2., 3., 7.]
+        moments = plan.moments_from_release(physical)
+        assert not moments.summary.mass_is_public and moments.summary.mass == 8.
+        states = moments.fit(0., 1.)
+        assert states == plan.fit_from_moments(moments)
+        ols = compile_fit(domain, models=[model()])
+        assert [ols.transformation.map(d) for d in range(3)] == [plan.transformation.map(d) for d in range(3)]
+        names = ("(Intercept)", "x", "factor(g)[B]", "factor(g)[C]", "x:factor(g)[B]", "x:factor(g)[C]")
+        for state, expected, prediction in zip(states, [(1, 2, -2, 3, -1, -3),
+                [Fraction(n, d) for n, d in [(314,271), (683,542), (-411,271), (679,542), (-126,271), (-91,271)]]],
+                [2., 2309/542], strict=True):
+            coefficients = state.named_coefficients["y"]
+            assert tuple(coefficients) == names
+            assert all(math.isclose(a, b, abs_tol=3e-13) for a, b in zip(coefficients.values(), expected, strict=True))
+            predictions = state.predict([{"x": 2., "g": g} for g in ("C", "unseen", None)])
+            assert all(math.isclose(value, prediction, abs_tol=3e-13) for value in predictions)
+
+    domain = domain_for()
+    plan = compile_fit(domain, models=[model()])
+    response = compile_fit(domain, models=[model()], response_gram=True)
+    assert response.transformation.output_domain.size == 16
+    assert response.moments_from_release(response.transformation(rows)).summary.response_gram == ((47.,),)
+    weight = (3, 0)
+    indicator = (4, 0)
+    # The extra consumer explicitly knows the primitive alias for e_B^2.
+    duplicate = {"coordinates": [[(1., [weight, indicator])]]}
+    tx, views = dp.t.compile_moment_views(*plan.design_rows.output_space, consumers={
+        "fit": plan.mapped_requests, "repeat": [duplicate]})
+    bound = bind_fit(tx, models=[model()], design_rows=plan.design_rows)
+    assert tx.output_domain.size == 15
+    assert [tx.map(d) for d in range(3)] == [plan.transformation.map(d) for d in range(3)]
+    gaussian = bound.transformation >> dp.m.then_gaussian(scale=.125)
+    fitter = bound.make_measurement(scale=.125, retain_moments=True)
+    for d in range(3):
+        assert gaussian.map(d).delta([0., 1., 512.]) == fitter.map(d).delta([0., 1., 512.])
+    draw = gaussian(rows)
+    noisy = bound.moments_from_release(draw, scale=.125)
+    fit, retained = fitter(rows)
+    assert fit == retained.fit(0.)
+    assert noisy.noise == retained.noise
+    noise_rows = noisy.noise.view.rows
+    # Mass, five feature sums, response sum, then the upper triangle.
+    assert noise_rows[2] == noise_rows[12] and noise_rows[13] == ()
+    assert noisy.summary.feature_sums[1] == noisy.summary.feature_gram[1][1] == views["repeat"](draw)[0]
+    assert noisy.summary.feature_gram[1][2] == 0.
+    directions = [[int(j == i) for j in range(len(noise_rows))] for i in (0, 2, 12, 13)]
+    adjoints = [noisy.noise.view.adjoint(v) for v in directions]
+    assert len(noise_rows[0]) == 3
+    difference = [a-b for a,b in zip(directions[1], directions[2], strict=True)]
+    assert adjoints[1] == adjoints[2] and not any(adjoints[3])
+    for direction in (difference, directions[3]):
+        assert noisy.noise.ideal_covariance(direction, direction) == 0
+    assert noisy.noise.ideal_covariance(directions[0], directions[1]) == .125**2 * sum(
+        a*b for a,b in zip(adjoints[0], adjoints[1], strict=True))
+
+    def check_summary(formula, basis, data, width, public=False):
+        current = compile_fit(domain_for(fixed=public), models=[model(formula, weight=None if public else "w")])
+        assert current.transformation.output_domain.size == width
+        s = current.moments_from_release(current.transformation(data)).summary
+        design = [basis(r["x"], r["g"]) for r in data]
+        w = [1. if public else r["w"] for r in data]
+        y = [r["y"] for r in data]
+        columns = tuple(zip(*design))
+        product_sum = lambda a, b: sum(n*u*v for n, u, v in zip(w, a, b, strict=True))
+        assert s.feature_gram == tuple(tuple(product_sum(a, b) for b in columns) for a in columns)
+        assert s.feature_response == (tuple(product_sum(a, y) for a in columns),)
+        if s.mass is not None:
+            assert s.mass == sum(w) and s.mass_is_public == public
+            assert s.response_sums == (product_sum([1.]*len(w), y),)
+            assert s.feature_sums == tuple(product_sum(a, [1.]*len(w)) for a in columns)
+        return current
+
+    def separate(x, g):
+        e = tuple(float(g == level) for level in levels)
+        return (*e, *(x*v for v in e))
+
+    def main_effects(x, g):
+        return x, float(g == "B"), float(g != "A" and g != "B")
+
+    check_summary("y ~ 0 + factor(g) + x:factor(g)", separate, rows, 15)
+    absent = [dict(r, g=None if r["g"] == "B" else r["g"]) for r in rows]
+    main = check_summary("y ~ x + factor(g)", main_effects, absent, 11)
+    assert main.fit_from_moments(main.moments_from_release(main.transformation(absent)))[0].rank_ == 2
+    fixed_unweighted = check_summary("y ~ x + factor(g)", main_effects, rows, 11, public=True)
+    mass = fixed_unweighted.moments_from_release(fixed_unweighted.transformation(rows), scale=.125)
+    assert mass.summary.mass_is_public and len(mass.statistics) == 13
+    order = compile_fit(domain, models=[model("y ~ x:factor(g) + factor(g) + x")])
+    assert order.design_terms[:2] == plan.design_terms[3:]
+    for k in (2, 5, 9):
+        labels = [str(j) for j in range(k)]
+        large = domain_for(vocabulary={"g": {"levels": labels, "other": labels[-1]}})
+        assert compile_fit(large, models=[model()]).transformation.output_domain.size == 5*k
+
+    for invalid in ({"levels": ["B", "B"], "other": "B"}, {"levels": ["B"], "other": "C"},
+                    {"levels": ["B", None], "other": "B"}, {"levels": ["B"]}):
+        rejects(lambda: domain_for(vocabulary={"g": invalid}))
+    other = domain_for(vocabulary={"g": {"levels": ("C", "B", "A"), "reference": "A", "other": "C"}})
+    incompatible = compile_fit(other, models=[model()])
+    rejects(lambda: incompatible.fit_from_moments(noisy))
+    uncertified = plan.design_rows >> dp.t.make_identity(*plan.design_rows.output_space)
+    assert uncertified.output_space == plan.design_rows.output_space
+    rejects(lambda: bind_fit(tx, models=[model()], design_rows=uncertified))
+    rejects(lambda: bind_fit(tx, models=[model(bounds=bounds, max_rows=8, schema=schema)],
+                            design_rows=incompatible.design_rows))
+    for invalid in (model("g ~ x"), model("y ~ g"), model("y ~ factor(g) + factor(x)"),
+                    model("y ~ factor(g)", weight="g")):
+        rejects(lambda: compile_fit(domain, models=[invalid]))
+    raw_rows = [[[.5], [0.], [0.], [1.]], [[0.], [0.], [0.], [1.]]]
+    assert [r[-1] for r in plan.design_rows(raw_rows)] == [[0., 1., 0.], [1., 0., 0.]]
+
+    generic = dp.moments_domain([(2,1.,True), (1,4.)], max_rows=1)
+    explicit = dp.LinearModel(terms=[[(0,0)],[(0,1)]], responses=[1])
+    raw = compile_fit(generic, models=[explicit])
+    assert raw.moments_from_release(raw.transformation([[[.5,.5], [1.]]])).summary.feature_gram[0][1] == .25
+
+    clip = {"radius": 1., "center": [1., .25, -.25, .5, -.5]}
+    clipped = compile_fit(domain, models=[model(design_clip=clip)])
+    mapped = clipped.design_rows(rows)
+    dense = dp.LinearModel(terms=[[(5,j)] for j in range(5)], responses=[2], weight=3)
+    plain = compile_fit(clipped.design_rows.output_domain, models=[dense])
+    training = clipped.moments_from_release(clipped.transformation(rows))
+    assert training.coordinate_system == "mapped"
+    assert training.summary == plain.moments_from_release(plain.transformation(mapped)).summary
+    refit = training.fit(1.)[0]
+    assert math.isclose(refit.predict([{"g": "C", "x": 2.}])[0],
+                        refit.intercept_[0] + sum(a*b for a,b in zip(refit.coef_[0], (2,0,1,0,2), strict=True)),
+                        abs_tol=3e-13)
+    for raw_row, encoded in zip(rows, mapped, strict=True):
+        x, g = raw_row["x"], raw_row["g"]
+        expanded = [x, g == "B", g == "C", x*(g == "B"), x*(g == "C")]
+        centered = [v-c for v, c in zip(expanded, clip["center"], strict=True)]
+        norm = max(1, math.hypot(*centered))
+        assert all(math.isclose(a, b/norm, abs_tol=2e-15) for a, b in zip(encoded[5], centered, strict=True))
+
+    vector_domain = dp.moments_domain({"g": None, "v": (2, 3.), "y": 4., "z": 4.},
+                                      max_rows=8, fixed=False, schema=schema)
+    mult = dp.LinearModel("y + z ~ (a:b) * factor(g)", columns={"g": 0, "a": (1,0), "b": (1,1), "y": 2, "z": 3})
+    vector = compile_fit(vector_domain, models=[mult], response_gram=True)
+    vec_rows = [dict(r, v=[r["x"], 1.], z=-r["y"]) for r in rows]
+    vec = vector.moments_from_release(vector.transformation(vec_rows)).summary
+    assert vector.transformation.output_domain.size == 3*7+3
+    assert vec.feature_response[1] == tuple(-v for v in vec.feature_response[0])
+
+    fitted = model(bounds=bounds, max_rows=8, schema=schema).fit(
+        rows, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=2.**32))
+    assert math.isfinite(fitted.predict([{"g": "C", "x": 2.}])[0])
+    train = dp.Context.compositor(rows, dp.unit_of(contributions=1), dp.loss_of(rho=2.**32),
+                                  domain=domain, split_evenly_over=1)
+    trained = train.query().sklearn(model()).release()
+    assert math.isfinite(trained.predict([{"g": "C", "x": 2.}])[0])
+    refitted = plan.moments_from_release(plan.transformation(rows)).fit(0.)[0]
+    # A prediction-only schema can omit responses and weights.
+    inference = dp.moments_domain({"g": None, "x": 2.}, max_rows=8, fixed=False, schema=schema)
+    record = [{"g": None, "x": 2.}]
+    # The private map uses the source feature positions and the same vocabulary.
+    assert math.isclose(refitted._rowwise_transformation(inference, metric, "predict")(record)[0][-1][0], 2.,
+                        abs_tol=3e-13)
+    context = dp.Context.compositor(record, dp.unit_of(contributions=1), dp.loss_of(rho=.5),
+                                    domain=inference, split_evenly_over=1)
+    query = context.query().sklearn(refitted, method="predict")
+    assert len(query.field_moments(blocks=[(1., [2])]).gaussian(scale=32.).release()) == 1
+
+    try:
+        import pandas as pd
+    except ImportError:
+        return
+    frame = pd.DataFrame(rows)
+    frame["g"] = pd.Categorical(frame["g"], categories=["unused", "C", "A", "B"])
+    assert plan.transformation(frame) == plan.transformation(rows)
+    assert refitted.predict(pd.DataFrame({"x": [2., 2.], "g": pd.Categorical(["C", None], categories=["C"])})) == (
+        refitted.predict([{"g": "C", "x": 2.}]) * 2)
+
+
+test_formula_factor_rows()
+
+
 def test_estimator_api():
     from dataclasses import replace
     from unittest.mock import patch
