@@ -70,6 +70,7 @@ grouped_moments_domain <- function(bounds, max_units, max_rows_per_unit,
     intercept <- TRUE
     terms <- list()
     person <- NULL
+    iv <- NULL
     product <- function(expr) {
         if (is.symbol(expr)) return(list(as.character(expr)))
         if (is.call(expr) && length(expr) == 2L && identical(expr[[1L]], quote(`(`)))
@@ -84,6 +85,16 @@ grouped_moments_domain <- function(bounds, max_units, max_rows_per_unit,
     add <- function(expr) {
         if (is.call(expr) && length(expr) == 2L && identical(expr[[1L]], quote(`(`))) {
             add(expr[[2L]])
+        } else if (is.call(expr) && identical(expr[[1L]], quote(iv))) {
+            if (!is.null(iv) || length(expr) != 3L || !is.symbol(expr[[2L]]))
+                stop("expected one IV term with one endogenous column")
+            instruments <- function(node) {
+                if (is.symbol(node)) return(as.character(node))
+                if (is.call(node) && length(node) == 3L && identical(node[[1L]], quote(`+`)))
+                    return(c(instruments(node[[2L]]), instruments(node[[3L]])))
+                stop("instruments must be named numeric columns")
+            }
+            iv <<- list(endogenous=as.character(expr[[2L]]), instruments=instruments(expr[[3L]]))
         } else if (is.call(expr) && length(expr) == 3L && identical(expr[[1L]], quote(`|`))) {
             if (!is.null(person) || !is.numeric(expr[[2L]]) || !identical(as.double(expr[[2L]]), 1) ||
                 !is.symbol(expr[[3L]])) stop("specify one protected-person random intercept")
@@ -106,7 +117,35 @@ grouped_moments_domain <- function(bounds, max_units, max_rows_per_unit,
         }
     }
     add(formula[[3L]])
-    list(responses = vapply(responses, as.character, ""), terms = terms, intercept = intercept, person = person)
+    responses <- vapply(responses, as.character, "")
+    if (!is.null(iv)) {
+        controls <- unlist(lapply(terms, function(term) vapply(term, function(node)
+            if (is.list(node)) node$factor else node, "")), use.names=FALSE)
+        if (length(responses) != 1L || !is.null(person) || !length(iv$instruments) ||
+            anyDuplicated(c(responses, iv$endogenous, iv$instruments)) ||
+            any(c(iv$endogenous, iv$instruments) %in% controls)) stop("IV roles must be distinct numeric columns")
+    }
+    list(responses = responses, terms = terms, intercept = intercept, person = person, iv = iv)
+}
+
+.lm_iv_formulas <- function(formula) {
+    parsed <- .lm_formula(formula)
+    if (is.null(parsed$iv)) return(NULL)
+    build <- function(responses, terms) {
+        lhs <- if (length(responses) == 1L) as.name(responses) else
+            as.call(c(list(quote(cbind)), lapply(responses, as.name)))
+        rhs <- as.double(parsed$intercept)
+        for (term in terms) {
+            parts <- lapply(term, function(node) if (is.list(node)) call("factor", as.name(node$factor)) else as.name(node))
+            value <- Reduce(function(x,y) call(":", x, y), parts)
+            rhs <- call("+", rhs, value)
+        }
+        as.formula(call("~", lhs, rhs), env=baseenv())
+    }
+    iv <- parsed$iv
+    list(reduced=build(c(iv$endogenous, parsed$responses),
+                       c(parsed$terms, lapply(iv$instruments, list))),
+         structural=build(parsed$responses, c(parsed$terms, list(list(iv$endogenous)))))
 }
 
 .lm_refs <- function(columns, names) {
@@ -227,13 +266,32 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
                        transformation = NULL, extra = list(), response_gram = FALSE,
                        design_clip = NULL, design_rows = NULL, person = NULL) {
     .lm_alpha(alpha)
+    if (inherits(formula, "formula") && !is.null(.lm_iv_formulas(formula))) {
+        result <- dp_lm_plan(list(iv=formula), domain, alpha, weight, input_metric,
+                             transformation, extra, response_gram, design_clip, design_rows, person)
+        result$iv_single <- TRUE
+        return(result)
+    }
     if (is.list(formula) && !inherits(formula, "formula")) {
         if (!length(formula) || is.null(names(formula)) || any(!nzchar(names(formula))) || anyDuplicated(names(formula)))
             stop("expected a named list of formulas")
         if (isTRUE(domain$grouped) || !is.null(person) || !is.null(transformation) || length(extra) ||
             !is.null(design_rows)) stop("named formula plans require an ordinary row domain")
-        plans <- lapply(formula, dp_lm_plan, domain=domain, alpha=alpha, weight=weight,
+        iv <- lapply(formula, .lm_iv_formulas)
+        if (any(!vapply(iv, is.null, TRUE)) && (!is.null(weight) || alpha != 0 || !is.null(design_clip)))
+            stop("IV requires unweighted unpenalized ordinary rows without design clipping")
+        reduced <- Map(function(f, spec) if (is.null(spec)) f else spec$reduced, formula, iv)
+        plans <- lapply(reduced, dp_lm_plan, domain=domain, alpha=alpha, weight=weight,
                         input_metric=input_metric, response_gram=response_gram, design_clip=design_clip)
+        iv_plans <- lapply(seq_along(iv), function(i) {
+            if (is.null(iv[[i]])) return(NULL)
+            list(index=i, reduced=plans[[i]], structural=dp_lm_plan(iv[[i]]$structural, domain,
+                 input_metric=input_metric, response_gram=response_gram))
+        })
+        iv_plans <- Filter(Negate(is.null), iv_plans)
+        result_count <- length(plans)
+        if (response_gram && length(iv_plans))
+            plans <- c(plans, lapply(iv_plans, `[[`, "structural"))
         args <- .fit_pair(.fit_encode("natList", c(0,0,as.integer(response_gram))),
                           .fit_pair(.fit_tuple(list()), .fit_tuple(lapply(plans, `[[`, "request"))))
         space <- make_space(domain, input_metric)
@@ -245,6 +303,8 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
         first$transformation <- .lm_with_domain(.trans(bound), domain)
         first$joint <- plans
         first$requests <- args
+        first$iv <- iv_plans
+        first$result_count <- result_count
         return(first)
     }
     columns <- domain$columns
@@ -484,12 +544,14 @@ dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
     retain_moments <- .flag(retain_moments)
     scale <- .lm_scale(scale)
     if (!is.null(plan$joint)) {
-        return(.lm_with_domain(.measure(.call("make_fit", plan$bound, plan$requests, .bits(scale), retain_moments),
+        native_retain <- retain_moments || length(plan$iv) > 0L
+        return(.lm_with_domain(.measure(.call("make_fit", plan$bound, plan$requests, .bits(scale), native_retain),
             function(value) {
                 if (is.null(value)) stop("linear reconstruction failed after release")
-                states <- if (retain_moments) value[[1L]][[2L]] else value[[2L]]
-                models <- Map(.lm_state, plan$joint, states)
-                if (retain_moments) list(model=models, moments=.lm_released(value[[2L]], .lm_fit_noise(plan, scale), plan$columns))
+                states <- if (native_retain) value[[1L]][[2L]] else value[[2L]]
+                moments <- if (native_retain) .lm_released(value[[2L]], .lm_fit_noise(plan, scale), plan$columns)
+                models <- .lm_joint_states(plan, states, moments)
+                if (retain_moments) list(model=models, moments=moments)
                 else models
             }), plan$domain))
     }
@@ -501,6 +563,17 @@ dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
                           moments = .lm_released(value[[2L]], .lm_fit_noise(plan, scale), plan$columns))
                  } else .lm_state(plan, value[[1L]])
              }), plan$domain)
+}
+
+.lm_joint_states <- function(plan, states, moments) {
+    models <- Map(.lm_state, plan$joint, states)
+    models <- models[seq_len(plan$result_count)]
+    for (iv in plan$iv) {
+        reduced <- dp_lm_project(iv$reduced, moments)
+        value <- .decode(.call("fit_iv", .lm_tagged(reduced), iv$structural$bound))
+        models[iv$index] <- list(if (is.null(value)) NULL else .lm_state(iv$structural, value))
+    }
+    if (isTRUE(plan$iv_single)) models[[1L]] else models
 }
 
 unit_of <- function(contributions = NULL, changes = NULL, absolute = NULL, l1 = NULL, l2 = NULL,
@@ -655,6 +728,11 @@ dp_lm_refit <- function(plan, moments = NULL, alpha = NULL, formula = NULL, resp
     if (is.null(alpha)) alpha <- plan$alpha
     if (!is.numeric(alpha) || !length(alpha) || any(!is.finite(alpha)) || any(alpha < 0))
         stop("alpha must contain finite nonnegative penalties")
+    if (!is.null(plan$joint)) {
+        if (length(alpha) != 1L || alpha != plan$alpha) stop("supply a target formula for a penalty refit")
+        states <- .decode(.call("fit_plan_released_moments", plan$bound, .lm_tagged(moments), plan$requests))[[2L]]
+        return(.lm_joint_states(plan, states, moments))
+    }
     if (isTRUE(plan$random) && any(alpha != 0)) stop("random intercept fits require unweighted OLS")
     result <- .decode(.call("refit_linear", plan$bound, .lm_tagged(moments), .fit_encode("f64Array", alpha)))
     states <- lapply(result, function(value) .lm_state(plan, value))
@@ -668,6 +746,7 @@ dp_lm_project <- function(plan, moments = NULL, formula = NULL, response_gram = 
     } else if (!is.null(formula) || !is.null(response_gram)) stop("supply a retained fit or an explicit target plan")
     if (!inherits(moments, "odp_linear_moments")) stop("expected tagged linear moments")
     if (!identical(plan$columns, moments$columns)) stop("incompatible named columns in linear moments")
+    if (isTRUE(plan$iv_single)) plan <- plan$iv[[1L]]$reduced
     result <- .decode(.call("project_fit_moments", plan$bound, .lm_tagged(moments)))
     noise <- moments$noise
     if (!is.null(noise)) noise$rows <- noise$rows[result[[2L]] + 1L]

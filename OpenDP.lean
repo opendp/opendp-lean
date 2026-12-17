@@ -12,6 +12,7 @@ public import OpenDP.Measurements.LinearFit
 public import OpenDP.Measurements.EstimatorRows
 public import OpenDP.Measurements.FitProjection
 public import OpenDP.Measurements.JointFit
+public import OpenDP.Measurements.IVFit
 public import OpenDP.Measurements.GroupedLinearFit
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
@@ -1167,6 +1168,18 @@ def ffiFitResidualCrossproducts (release state : Value) : Option Value := do
     let .linear d := l.source | none
     let s ← l.moments.summaryLayout.decode? data
     return .optional (some (← fitSummaryMatrixValue? (← d.residualCross? s fit l.clip)))
+
+/-- Solve a structural equation from a checked two-response instrument summary. -/
+@[export odp_lean_fit_iv]
+def ffiFitIV (release : Value) (target : Packed) : Option Value := do
+  let source ← readFitPlanLayout? (← release.first)
+  let .linear reduced := source.source | none
+  let (tag,schema,_,_) ← fitPlan? target
+  let .linear structural := tag.source | none
+  if source.clip.isSome || tag.clip.isSome || source.factor != tag.factor then none else
+  let summary ← reduced.summaryLayout.decode? (← (← release.second).as .f64Array)
+  return .optional ((fitIV? reduced structural summary).map fun state =>
+    .product schema (linearStateValue state))
 
 def linearPrediction? (v : Value) : Option (List LinearTerm × Option FitFactor) :=
   (linearTerms? v).map (fun ts => (ts,none)) <|>

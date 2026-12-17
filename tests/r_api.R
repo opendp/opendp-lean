@@ -252,6 +252,77 @@ local({
               length(predict(fit$model$first, rows)) == nrow(rows),
               length(coef(dp_lm_refit(fit, formula=y ~ x, alpha=2))) == 2L)
 })
+
+local({
+    bounds <- c(x=1,z1=1,z2=1,d=5,y=21)
+    domain <- moments_domain(bounds, 16, fixed=FALSE)
+    rows <- expand.grid(x=c(-1,1), z1=c(-1,1), z2=c(-1,1), v=c(-1,1))
+    rows$d <- with(rows, x+z1+2*z2+v)
+    rows$y <- with(rows, 1+2*x+3*d+2*v+2*z1-z2)
+    data <- rows[names(bounds)]
+    formulas <- list(iv=y ~ x + iv(d, z1 + z2), first=d ~ x + z1 + z2,
+                     reduced=y ~ x + z1 + z2, ols=y ~ x + d)
+    one <- dp_lm_plan(formulas$iv, domain)
+    redundant <- dp_lm_plan(formulas[1:3], domain)
+    plan <- dp_lm_plan(formulas, domain)
+    physical <- invoke(plan$transformation, data)
+    stopifnot(length(invoke(one$transformation, data)) == 18L, length(physical) == 20L,
+              identical(invoke(one$transformation, data), invoke(redundant$transformation, data)),
+              identical(delta(map(dp_lm_measurement(one,1),1),c(0,1,2)),
+                        delta(map(dp_lm_measurement(redundant,1),1),c(0,1,2))))
+    moments <- dp_lm_moments(plan, physical)
+    fitted <- dp_lm_refit(plan, moments)
+    close <- function(x,y) isTRUE(all.equal(x,y,tolerance=2e-12,check.attributes=FALSE))
+    stopifnot(close(coef(fitted$iv),c(1,2,3)), close(coef(fitted$ols),c(1,5/3,10/3)),
+              close(coef(dp_lm_refit(dp_lm_plan(y ~ x + iv(d,z1), domain), moments)),c(1,0,5)),
+              close(coef(dp_lm_refit(dp_lm_plan(y ~ 0 + x + iv(d,z1+z2), domain), moments)),c(2,3)),
+              length(coef(dp_lm_refit(dp_lm_plan(y ~ 0 + iv(d,z1+z2), domain), moments))) == 1L)
+    noisy <- dp_lm_moments(plan, physical + seq_along(physical)/1024, .25)
+    state <- dp_lm_refit(plan, noisy)$iv
+    s <- dp_lm_project(one, noisy)$summary
+    a <- rbind(c(s$mass,s$feature_sums),cbind(s$feature_sums,s$feature_gram))
+    h <- c(s$response_sums[1L],s$feature_response[1L,])
+    q <- c(s$response_sums[2L],s$feature_response[2L,])
+    b <- cbind(a[,1:2],h)
+    expected <- solve(crossprod(b,solve(a,b)),crossprod(b,solve(a,q)))
+    stopifnot(close(coef(state),as.vector(expected)))
+    bad <- dp_lm_moments(one, invoke(one$transformation,data))
+    bad$statistics[7L] <- -16
+    stopifnot(is.null(dp_lm_refit(one,bad)))
+    collinear <- data
+    collinear$z2 <- collinear$z1
+    collinear$d <- with(rows, x+3*z1+v)
+    collinear$y <- with(rows, 1+2*x+3*(x+3*z1+v)+2*v+z1)
+    stopifnot(is.null(dp_lm_refit(one,dp_lm_moments(one,invoke(one$transformation,collinear)))))
+    failed <- dp_lm_refit(plan,dp_lm_moments(plan,invoke(plan$transformation,collinear)))
+    stopifnot(is.null(failed$iv), all(vapply(failed[-1L], inherits, TRUE, "odp_linear_state")))
+    unidentified <- data
+    unidentified$d <- unidentified$x
+    unidentified$y <- 1+2*unidentified$x
+    stopifnot(is.null(dp_lm_refit(one,dp_lm_moments(one,invoke(one$transformation,unidentified)))),
+              fails(dp_lm_plan(y ~ iv(d,z1+z1),domain)),
+              fails(dp_lm_plan(y ~ z1 + iv(d,z1),domain)),
+              fails(dp_lm_plan(y ~ iv(d,z1) + iv(d,z2),domain)),
+              fails(dp_lm_plan(y ~ iv(d,missing),domain)),
+              fails(dp_lm_plan(formulas$iv,domain,alpha=1)),
+              fails(dp_lm_plan(formulas$iv,domain,weight="x")),
+              fails(dp_lm_plan(formulas$iv,domain,design_clip=list(radius=1))))
+    gram_plan <- dp_lm_plan(formulas, domain, response_gram=TRUE)
+    gram_release <- dp_lm_moments(gram_plan,invoke(gram_plan$transformation,data))
+    iv_state <- dp_lm_refit(gram_plan,gram_release)$iv
+    structural <- dp_lm_project(dp_lm_plan(y ~ x+d,domain,response_gram=TRUE),gram_release)
+    stopifnot(close(dp_lm_residual_crossproducts(structural,iv_state),matrix(144)))
+    fit <- dp_lm(formulas, data, unit_of(contributions=1), loss_of(rho=1e12),
+                 bounds=bounds, max_rows=16, retain_moments=TRUE)
+    stopifnot(identical(names(fit$model),names(formulas)),
+              length(predict(fit$model$iv,data)) == nrow(data),
+              length(coef(dp_lm_refit(fit,formula=y ~ x + iv(d,z1)))) == 3L)
+    data$g <- ifelse(rows$v < 0, "A", "B")
+    factor_fit <- dp_lm(y ~ x + factor(g) + iv(d,z1+z2), data,
+        unit_of(contributions=1), loss_of(rho=1e12), bounds=c(bounds,g=NA), max_rows=16,
+        schema=list(g=list(levels=c("A","B"),other="B")))
+    stopifnot(isTRUE(all.equal(unname(coef(factor_fit)), c(-1,2,4,3), tolerance=.01)))
+})
 for (i in 1:5) gc()
 stopifnot(collected)
 stopifnot(!".odp" %in% getNamespaceExports("opendplean"),

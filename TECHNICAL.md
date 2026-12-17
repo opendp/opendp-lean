@@ -782,6 +782,56 @@ Each projected noise view retains its sparse decoder into the same physical
 draw. For decoder rows `L1` and `L2` and Gaussian scale `sigma`, ideal
 cross-covariance is `sigma^2 L1 L2ᵀ`.
 
+#### Instrumental variables
+
+An ordinary unweighted formula may contain one `iv(d, z1 + z2)` term.
+Controls and an optional intercept enter both the structural and instrument
+designs. The endogenous field, response and excluded instruments must be
+distinct numeric columns. IV rejects weights, penalties, design clipping,
+and grouped domains. Its reduced-form summary contains only the
+instrument Gram and its cross-products with the endogenous variable and
+response. Other equations may share that release.
+
+```python
+from itertools import product
+import pandas as pd
+import opendp.prelude as dp
+
+data = pd.DataFrame(product((-1., 1.), repeat=4), columns=["x", "z1", "z2", "v"])
+data["d"] = data.x + data.z1 + 2*data.z2 + data.v
+data["y"] = 1 + 2*data.x + 3*data.d + 2*data.v + 2*data.z1 - data.z2
+bounds = {"x": 1., "z1": 1., "z2": 1., "d": 5., "y": 21.}
+equations = {"iv": "y ~ x + iv(d, z1 + z2)",
+             "first": "d ~ x + z1 + z2", "ols": "y ~ x + d"}
+fit = dp.LinearModel(equations, bounds=bounds, max_rows=16, retain_moments=True)
+fit.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e8))
+iv = fit.state_["iv"]
+one_instrument = fit.refit("y ~ x + iv(d, z1)")
+```
+
+```r
+library(opendplean)
+data <- expand.grid(x=c(-1,1), z1=c(-1,1), z2=c(-1,1), v=c(-1,1))
+data$d <- with(data, x + z1 + 2*z2 + v)
+data$y <- with(data, 1 + 2*x + 3*d + 2*v + 2*z1 - z2)
+bounds <- c(x=1, z1=1, z2=1, d=5, y=21)
+equations <- list(iv = y ~ x + iv(d, z1 + z2), first = d ~ x + z1 + z2, ols = y ~ x + d)
+fit <- dp_lm(equations, data, unit_of(contributions=1), loss_of(rho=1e8),
+             bounds=bounds, max_rows=16, retain_moments=TRUE)
+coef(fit$model$iv)
+coef(dp_lm_refit(fit, formula=y ~ x + iv(d, z1)))
+```
+
+The native solver uses symmetric eigensolves for the instrument Gram and
+projected structural Gram. Every eigenvalue must exceed the existing cutoff
+`max(abs(eigenvalue)) * max(1, dimension) / 2^46`. An indefinite or singular
+system produces an unavailable IV result while other equations remain
+available. This numerical rank check does not assess instrument strength or
+validity. Prediction uses the observed endogenous variable and controls.
+Request `response_gram` for structural residual cross-products. The original
+noisy structural Gram is retained and used for that calculation. No IV
+standard errors or weak-instrument diagnostics are provided.
+
 #### Joint vector and formula fits
 
 `compile_fit` accepts vector and formula models together when one requested

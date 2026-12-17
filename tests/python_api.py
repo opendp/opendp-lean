@@ -4786,7 +4786,101 @@ def check_joint_formula_fits():
     model.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e8))
     assert set(model.named_coefficients) == {"first", "second"}
     assert set(model.predict(data)) == {"first", "second"}
+    assert set(model.refit()) == {"first", "second"}
+    assert len(model.refit(penalties=(0., 1.))) == 2
     assert model.refit("y ~ x", alpha=2).feature_names_ == ("x",)
 
 
 check_joint_formula_fits()
+
+
+def check_instrumental_variables():
+    from dataclasses import replace
+    from unittest import TestCase
+
+    bounds = dict(x=1., z1=1., z2=1., d=5., y=21.)
+    domain = dp.moments_domain(bounds, max_rows=16, fixed=False)
+    rows = []
+    for x, z1, z2, v in product((-1., 1.), repeat=4):
+        d = x+z1+2*z2+v
+        y = 1+2*x+3*d+2*v+2*z1-z2
+        rows.append([[x], [z1], [z2], [d], [y]])
+    formulas = {"iv": "y ~ x + iv(d, z1 + z2)", "first": "d ~ x + z1 + z2",
+                "reduced": "y ~ x + z1 + z2", "ols": "y ~ x + d"}
+    one = dp.LinearModel(formulas["iv"]).plan(domain)
+    redundant = dp.LinearModel({k:v for k,v in formulas.items() if k != "ols"}).plan(domain)
+    plan = dp.LinearModel(formulas).plan(domain)
+    physical = plan.transformation(rows)
+    assert len(one.transformation(rows)) == 18 and len(physical) == 20
+    assert one.transformation(rows) == redundant.transformation(rows)
+    assert one.transformation.map(1) == redundant.transformation.map(1)
+    assert one.make_measurement(scale=1.).map(1).delta([0., 1., 2.]) == \
+           redundant.make_measurement(scale=1.).map(1).delta([0., 1., 2.])
+    release = plan.moments_from_release(physical)
+    fitted = plan.fit_from_moments(release)
+    assert np.allclose((fitted[0].intercept_[0], *fitted[0].coef_[0]), (1,2,3), rtol=0, atol=1e-12)
+    assert np.allclose((fitted[3].intercept_[0], *fitted[3].coef_[0]), (1,5/3,10/3), rtol=0, atol=1e-12)
+    single = dp.LinearModel("y ~ x + iv(d, z1)").plan(domain)
+    assert np.allclose((single.fit_from_moments(release)[0].intercept_[0],
+                        *single.fit_from_moments(release)[0].coef_[0]), (1,0,5), rtol=0, atol=1e-12)
+    no_intercept = dp.LinearModel("y ~ 0 + x + iv(d, z1 + z2)").plan(domain)
+    state = no_intercept.fit_from_moments(release)[0]
+    assert state.intercept_ == (0.,) and np.allclose(state.coef_[0], (2,3), rtol=0, atol=1e-12)
+    no_controls = dp.LinearModel("y ~ 0 + iv(d, z1 + z2)").plan(domain)
+    assert no_controls.fit_from_moments(release)[0].intercept_ == (0.,)
+
+    draw = [v+(i+1)/1024 for i,v in enumerate(physical)]
+    noisy = plan.moments_from_release(draw, scale=.25)
+    state = plan.fit_from_moments(noisy)[0]
+    reduced = plan._iv_specs[0][1].project_moments(noisy).summary
+    a = np.block([[np.array([[reduced.mass]]), np.array([reduced.feature_sums])],
+                  [np.array([reduced.feature_sums]).T, np.array(reduced.feature_gram)]])
+    h = np.array([reduced.response_sums[0], *reduced.feature_response[0]])
+    q = np.array([reduced.response_sums[1], *reduced.feature_response[1]])
+    b = np.column_stack((a[:, :2], h))
+    expected = np.linalg.solve(b.T @ np.linalg.solve(a, b), b.T @ np.linalg.solve(a, q))
+    np.testing.assert_allclose((state.intercept_[0], *state.coef_[0]), expected, rtol=0, atol=2e-12)
+
+    raw = one.moments_from_release(one.transformation(rows))
+    invalid = list(raw.statistics)
+    invalid[6] = -16.
+    assert one.fit_from_moments(replace(raw, _payload=(raw._payload[0], invalid))) == (None,)
+    collinear = [[[x], [z1], [z1], [x+z1+2*z1+v], [1+2*x+3*(x+z1+2*z1+v)+2*v+z1]]
+                 for x,z1,v in product((-1.,1.), repeat=3)]
+    assert one.fit_from_moments(one.moments_from_release(one.transformation(collinear))) == (None,)
+    mixed_failure = plan.fit_from_moments(plan.moments_from_release(plan.transformation(collinear)))
+    assert mixed_failure[0] is None and all(state is not None for state in mixed_failure[1:])
+    unidentified = [[[x], [z1], [z2], [x], [1+2*x]]
+                    for x,z1,z2 in product((-1.,1.), repeat=3)]
+    assert one.fit_from_moments(one.moments_from_release(one.transformation(unidentified))) == (None,)
+    for formula in ("y ~ iv(d, z1 + z1)", "y ~ z1 + iv(d, z1)",
+                    "y ~ iv(d, z1) + iv(d, z2)", "y ~ iv(d, missing)"):
+        with TestCase().assertRaises((ValueError, dp.OpenDPException)):
+            dp.LinearModel(formula).plan(domain)
+    for options in (dict(alpha=1), dict(weight="x"), dict(design_clip={"radius":1.})):
+        with TestCase().assertRaises((ValueError, dp.OpenDPException)):
+            dp.LinearModel(formulas["iv"], **options).plan(domain)
+
+    gram_model = dp.LinearModel(formulas, response_gram=True)
+    gram_plan = gram_model.plan(domain)
+    gram_release = gram_plan.moments_from_release(gram_plan.transformation(rows))
+    iv_state = gram_plan.fit_from_moments(gram_release)[0]
+    structural = dp.LinearModel("y ~ x + d", response_gram=True).plan(domain).project_moments(gram_release)
+    assert np.allclose(structural.residual_crossproducts(iv_state), ((144.,),), rtol=0, atol=1e-11)
+    import pandas as pd
+    data = pd.DataFrame([[field[0] for field in row] for row in rows], columns=bounds)
+    model = dp.LinearModel(formulas, bounds=bounds, max_rows=16, retain_moments=True, response_gram=True)
+    model.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e12))
+    assert set(model.predict(data)) == set(formulas)
+    assert set(model.refit()) == set(formulas)
+    assert len(model.refit("y ~ x + iv(d, z1)").coef_[0]) == 2
+    assert math.isfinite(model.residual_crossproducts("iv")[0][0])
+    data["g"] = ["A" if row[3][0] - row[0][0] - row[1][0] - 2*row[2][0] < 0 else "B" for row in rows]
+    factor_bounds = {**bounds, "g": None}
+    factor_model = dp.LinearModel("y ~ x + factor(g) + iv(d, z1 + z2)", bounds=factor_bounds,
+                                  schema={"g": {"levels": ["A", "B"], "other": "B"}}, max_rows=16)
+    factor_model.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e12))
+    assert np.allclose((factor_model.intercept_, *factor_model.coef_), (-1,2,4,3), atol=.01)
+
+
+check_instrumental_variables()

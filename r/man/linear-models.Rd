@@ -80,7 +80,8 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
     with numeric products, optional intercept and up to one
     \code{factor(column)} with a public schema.
     Use \code{cbind} for multiple responses. \code{(1 | person)} adds
-    a random intercept for the declared protected person.}
+    a random intercept for the declared protected person. A numeric IV
+    equation may include one \code{iv(d, z1 + z2)} term.}
   \item{alpha}{Finite nonnegative sum-of-squares ridge penalty. Refit accepts
     a vector of penalties and returns their fits in order.}
   \item{weight}{Optional name of a nonnegative scalar weight field.}
@@ -125,6 +126,14 @@ use no additional rows, noise or privacy charge.
 Named formula lists fit their equations from one shared release. Noncovering
 joint plans require a common weight and ordinary rows without design clipping
 or a factor map. Project a target formula to inspect its individual summary.
+IV fits use one endogenous column and one or more distinct excluded numeric
+instruments. They require ordinary unweighted, unpenalized rows without design
+clipping. A singular or indefinite instrument or structural system
+returns an unavailable IV result. The numerical rank check uses the largest
+absolute eigenvalue times the dimension divided by \eqn{2^{46}} and does not
+establish instrument strength or validity. Prediction uses the observed
+endogenous column and the controls. With \code{response_gram = TRUE}, project
+the structural formula and evaluate its residual cross-products on that view.
 The grouped route estimates variance components from pooled OLS
 residual moments. It accepts one response and no weights or penalties
 on the random-intercept fit. Prediction is the population mean and
