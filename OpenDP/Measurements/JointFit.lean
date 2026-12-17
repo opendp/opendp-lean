@@ -15,7 +15,11 @@ structure JointFitLayout where
 
 def FitConsumers.jointLayout? (consumers : FitConsumers) : Option JointFitLayout := do
   if consumers.vector.isSome || consumers.linear.any (fun c => c.clip.isSome || c.factor.isSome) then none else
-  let joint := JointFitLayout.mk (consumers.linear.map (·.layout))
+  let extras := consumers.linear.flatMap fun c => c.auxiliary.filterMap fun tag =>
+    match tag.source with
+    | .linear layout => some layout
+    | _ => none
+  let joint := JointFitLayout.mk (consumers.linear.map (·.layout) ++ extras)
   if joint.layouts.isEmpty then none else some joint
 
 def JointFitLayout.valid (joint : JointFitLayout) : Bool :=

@@ -574,7 +574,7 @@ def linearDesignValue (d : LinearFitDesign) : Value :=
       (if d.responseGram then [1] else [])))
     (.product (linearTermValue d.responses) (linearTermsValue d.terms))
 
-def linearDesign? (v : Value) : Option LinearFitDesign := do
+def linearRawDesign? (v : Value) : Option LinearFitDesign := do
   let intercept :: flags ← (← v.first).as .natList | none
   if intercept > 1 then none else
   let (weight,responseGram) ← match flags with
@@ -586,7 +586,10 @@ def linearDesign? (v : Value) : Option LinearFitDesign := do
   let rest ← v.second
   let responses ← rowFieldRefs? (← (← rest.first).as .natList)
   let terms ← linearTerms? (← rest.second)
-  return (⟨responses,terms,intercept == 1,weight,responseGram⟩ : LinearFitDesign).normalize
+  return ⟨responses,terms,intercept == 1,weight,responseGram⟩
+
+def linearDesign? (v : Value) : Option LinearFitDesign :=
+  (linearRawDesign? v).map LinearFitDesign.normalize
 
 def linearRequestedLayout? (d : MomentDatasetDomain MomentFieldDomain) (design : Value) :
     Option LinearFitLayout := do
@@ -709,26 +712,41 @@ def fitConsumers? (d : MomentDatasetDomain MomentFieldDomain) (specifications : 
   if selection > 1 then none else
   let args ← specifications.second
   let models ← fitModels? (← args.first)
-  let formulas ← (← fitTuple? (← args.second)).mapM fun spec => do
-    let desc ← spec.first
+  let readDesign : Value → Option (LinearFitDesign × Option FitFactorSet) := fun desc => do
     let head ← desc.first
-    let requested : Option (LinearFitLayout × Option FitFactorSet) :=
-      if (head.as .natList).isSome then
-        (linearRequestedLayout? d desc).map (fun l => (l,none))
-      else do
-        let f ← fitFactorSet? (← desc.second)
-        let l ← f.expand? d (← linearDesign? head)
-        some (l,some f)
-    let (l,factor) ← requested
+    if (head.as .natList).isSome then
+        some (← linearRawDesign? desc,none)
+      else some (← linearRawDesign? head,some (← fitFactorSet? (← desc.second)))
+  let layout : LinearFitDesign → Option FitFactorSet → Option LinearFitLayout := fun raw factor => do
+    match factor with
+      | none =>
+        let l : LinearFitLayout := ⟨d,raw.normalize⟩
+        if l.valid then some l else none
+      | some f => f.expand? d raw.normalize
+  let formulas ← (← fitTuple? (← args.second)).mapM fun spec => do
+    let (raw,factor) ← readDesign (← spec.first)
     let config ← spec.second
-    let (alpha,clip) ← if let some f := config.as .float then
-        some (f,none)
+    let (l,estimator,clip) ← if let some f := config.as .float then do
+        let q ← decodeFloat f
+        if q < 0 then none else some (← layout raw factor,.leastSquares q,none)
+      else if (config.first.bind (·.as .natList)) == some [8] then do
+        -- The descriptor supplies the response and controls; the payload
+        -- lists the endogenous field followed by excluded instruments.
+        let refs ← rowFieldRefs? (← (← config.second).as .natList)
+        let endogenous :: instruments := refs | none
+        let [response] := raw.responses | none
+        let reduced := { raw with responses := [endogenous,response] }
+        let reduced := { reduced with terms := raw.terms ++ instruments.map (fun ref => [ref]) }
+        let structRaw := { raw with terms := raw.terms ++ [[endogenous]] }
+        if !validIVDesigns reduced structRaw then none else
+        some (← layout reduced factor,.iv (← layout structRaw factor),none)
       else do
         let f ← (← config.first).as .float
+        let l ← layout raw factor
         let c ← designClip? (← config.second) l.design.terms.length
-        if c.valid l.design then some (f,some c) else none
-    let q ← decodeFloat alpha
-    if q < 0 then none else some (⟨l,q,clip,factor⟩ : LinearFitConsumer)
+        let q ← decodeFloat f
+        if q < 0 || !c.valid l.design then none else some (l,.leastSquares q,some c)
+    return (⟨l,estimator,clip,factor⟩ : LinearFitConsumer)
   let vector ← if models.isEmpty then do
     if x != 0 || y != 0 || formulas.isEmpty then none else some none
   else
@@ -751,7 +769,9 @@ def fitRequestValue : RowMomentRequest → Value
 def ffiFitPlanInfo (s : PackedSpace) (specifications : Value) (includeRequests : UInt8) : Option Value := do
   let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
   let consumers ← fitConsumers? d specifications
-  let designs := consumers.linear.map fun c => linearDesignValue c.layout.design
+  let designs := consumers.linear.map fun c => match c.estimator with
+    | .leastSquares _ => linearDesignValue c.layout.design
+    | .iv structural => linearDesignValue structural.design
   if let some layout := consumers.coveringLayout? then
     let requests := if includeRequests == 1 || (includeRequests == 2 && layout.mapped) then
       layout.requests.map fitRequestValue else []
@@ -964,8 +984,11 @@ def fitCompatibleData? (target : FitPlanLayout) (release : Value) : Option (Arra
 def fitConsumerStatesValue? (c : FitConsumers) (select : FitPlanLayout → Option FitSummary) :
     Option Value := do
   let (vector,linear) ← c.fit? select
-  let tagged := (c.linear.zip linear).map fun (request,state) =>
-    Value.product (fitPlanLayoutValue request.tag) (linearStateValue state)
+  let tagged ← (c.linear.zip linear).mapM fun (request,state) => do
+    let value := state.map fun s => Value.product (fitPlanLayoutValue request.outputTag) (linearStateValue s)
+    match request.estimator with
+    | .leastSquares _ => value
+    | .iv _ => some (Value.optional value)
   return .product (.list (vector.map fitStateValue).toArray) (.list tagged.toArray)
 
 def jointConsumerStatesValue? (c : FitConsumers) (source : JointFitLayout) (s : Array Rat) :
@@ -980,7 +1003,10 @@ def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Op
   if let some (joint,_,_,_) := jointFitPlan? p then
     let first ← joint.layouts.head?
     let c ← fitConsumers? first.domain specifications
-    if c.linear.any (fun r => (joint.selection? r.layout).isNone) then none else
+    if c.linear.any (fun r => (joint.selection? r.layout).isNone ||
+        r.auxiliary.any (fun t => match t.source with
+          | .linear l => (joint.selection? l).isNone
+          | _ => true)) then none else
     let data ← (← (← release.second).as .f64Array).data.mapM decodeFloat
     if let some source := readJointFitLayout? (← release.first) then
       return ← jointConsumerStatesValue? c source data
@@ -1001,7 +1027,7 @@ def ffiRefitLinear (p : Packed) (release penalties : Value) : Option Value := do
   let (tag,_,_,_) ← fitPlan? p
   let .linear l := tag.source | none
   let s ← fitCompatibleData? tag release
-  let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map fun q => ⟨l,q,tag.clip,tag.factor⟩⟩
+  let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map fun q => ⟨l,.leastSquares q,tag.clip,tag.factor⟩⟩
   (← fitConsumerStatesValue? c (fun target => tag.selectSummary? target s)).second
 
 def fitSummaryVectorValue? (v : Array Rat) : Option Value :=
@@ -1058,7 +1084,10 @@ def ffiMakeFit (p : Packed) (specifications : Value) (scale : UInt64) (retain : 
     let first ← joint.layouts.head?
     let consumers ← fitConsumers? first.domain specifications
     if consumers.vector.isSome || consumers.linear.any (fun c =>
-        c.clip.isSome || c.factor.isSome || (joint.selection? c.layout).isNone) then none else
+        c.clip.isSome || c.factor.isSome || (joint.selection? c.layout).isNone ||
+        c.auxiliary.any (fun t => match t.source with
+          | .linear l => (joint.selection? l).isNone
+          | _ => true)) then none else
     return ← makeFitMeasurement? p scale retain fun retain v =>
       .optional (do
         let stats ← fitDecode? width rows v
@@ -1085,7 +1114,7 @@ def ffiMakeLinearFit (p : Packed) (penalties : Value) (scale : UInt64) (retain :
   else do
     let (tag,schema,width,rows) ← fitPlan? p
     let .linear l := tag.source | none
-    let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map fun q => ⟨l,q,tag.clip,tag.factor⟩⟩
+    let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map fun q => ⟨l,.leastSquares q,tag.clip,tag.factor⟩⟩
     let solve := fun s =>
       (fitConsumerStatesValue? c (fun target => tag.selectSummary? target s)).bind Value.second
     makeFitMeasurement? p scale retain (fitAfterNoise tag schema width rows solve)

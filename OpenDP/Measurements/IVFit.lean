@@ -1,12 +1,25 @@
 module
 
-public import OpenDP.Measurements.JointFit
+public import OpenDP.Measurements.LinearFit
 
 @[expose] public section
 
 namespace OpenDP
 
 set_option warningAsError true
+
+/-- Validate the public roles before design normalization can merge aliases. -/
+def validIVDesigns (reduced structural : LinearFitDesign) : Bool := Id.run do
+  let [endogenous,response] := reduced.responses | return false
+  let some endogTerm := structural.terms.getLast? | return false
+  let controls := structural.terms.dropLast
+  let instruments := reduced.terms.drop controls.length
+  let roles := [endogenous,response] ++ instruments.flatten
+  return structural.responses == [response] && endogTerm == [endogenous] &&
+    reduced.weight.isNone && structural.weight.isNone &&
+    reduced.intercept == structural.intercept && reduced.terms.take controls.length == controls &&
+    !instruments.isEmpty && instruments.all (fun term => term.length == 1) &&
+    roles.eraseDups == roles && controls.flatten.all (fun ref => !roles.contains ref)
 
 /-- Require every eigenvalue to exceed the existing relative rank cutoff.
     This rejects indefinite and numerically singular systems. -/

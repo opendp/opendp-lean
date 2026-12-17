@@ -241,13 +241,19 @@ class FitPlan:
     _linear_release: tuple | None
     design_rows: Transformation | None = None
     mapped_requests: tuple = ()
+    _has_iv: bool = False
+    _parameters: object = None
 
     def _states(self, values):
         vector, linear = values
         vectors = iter(_states(vector))
         formulas = iter(linear)
-        return tuple(next(vectors) if consumer is None else _linear_state(next(formulas), *consumer)
-                     for consumer in self._consumers)
+        def state(consumer):
+            if consumer is None:
+                return next(vectors)
+            value = next(formulas)
+            return None if value is None else _linear_state(value, *consumer)
+        return tuple(map(state, self._consumers))
 
     def _released(self, value, scale):
         return self._released_with_noise(value, _fit_noise(self._bound, scale))
@@ -347,35 +353,9 @@ class LinearFitPlan(FitPlan):
     def fit_from_moments(self, release, *, penalties=None):
         if penalties is None:
             return super().fit_from_moments(release)
+        if self._has_iv:
+            raise ValueError("IV does not support penalties")
         return self._refit_linear(release, penalties)
-
-
-@dataclass(frozen=True)
-class _IVFitPlan(FitPlan):
-    _iv_specs: tuple = ()
-    _result_count: int = 0
-
-    def _iv_states(self, states, release):
-        result = list(states[:self._result_count])
-        for position, reduced, structural in self._iv_specs:
-            moments = reduced.project_moments(release)
-            raw = moments._value()
-            value = _decode(_Value(_call("fit_iv", raw._h, structural._bound._h)))
-            result[position] = None if value is None else _linear_state(value, *structural._linear_release)
-        return tuple(result)
-
-    def make_measurement(self, *, scale, retain_moments=False):
-        measurement = super().make_measurement(scale=scale, retain_moments=True)
-
-        def finish(value):
-            states, moments = value
-            fitted = self._iv_states(states, moments)
-            return (fitted, moments) if retain_moments else fitted
-
-        return measurement.postprocess(finish)
-
-    def fit_from_moments(self, release):
-        return self._iv_states(super().fit_from_moments(release), release)
 
 
 def _fit_space(input_domain, input_metric):
@@ -383,20 +363,31 @@ def _fit_space(input_domain, input_metric):
     return _space(input_domain, metric)
 
 
-def _fit_info(space, models, feature, response, response_gram, *, include_requests=True):
+def _fit_info(space, models, feature, response, response_gram, *, include_requests=True, designs=None):
     vectors, formulas, labels, order = [], [], [], []
+    has_iv = False
     domain = space.domain
-    for model in models:
+    for i, model in enumerate(models):
         linear = isinstance(model, LinearModel)
         order.append(linear)
         if linear:
-            flags, responses, terms, names, penalty, factor = model._design(domain)
+            parsed, structural = (designs[i] if designs is not None else
+                                  _formula_designs(model.formula) if isinstance(model.formula, str) else (None, None))
+            if structural is not None and (model.weight is not None or model.alpha != 0 or model.design_clip is not None):
+                raise ValueError("IV requires unweighted unpenalized ordinary rows without design clipping")
+            has_iv |= structural is not None
+            flags, responses, terms, names, penalty, factor = model._design(domain, parsed=parsed)
+            config = _encode(_Code.FLOAT, penalty)
+            if structural is not None:
+                n_controls = len(structural[1]) - 1
+                refs = (*responses[:2], *(part for term in terms[n_controls:] for part in term))
+                config = _pair(_encode(_Code.NAT_LIST, [8]), _encode(_Code.NAT_LIST, refs))
+                responses, terms = responses[2:], terms[:n_controls]
+            elif model.design_clip is not None:
+                config = _pair(config, _design_clip_value(model.design_clip))
             design = _linear_design_value(([*flags, 1] if response_gram else flags, (responses, terms)))
             if factor is not None:
                 design = _pair(design, _factor_value(factor))
-            config = _encode(_Code.FLOAT, penalty)
-            if model.design_clip is not None:
-                config = _pair(config, _design_clip_value(model.design_clip))
             formulas.append(_pair(design, config))
             labels.append((tuple(names.items()), (factor, domain.columns) if factor else None,
                            len(domain.fields), domain.columns))
@@ -424,9 +415,13 @@ def _fit_info(space, models, feature, response, response_gram, *, include_reques
     if source[0][0] == 6:
         linear_release = linear_adapters[0]
     elif source[0][0] == 2:
-        linear_release = next(adapter for adapter in linear_adapters if adapter[0] == source[1][1])
+        linear_release = next((adapter for adapter in linear_adapters if adapter[0] == source[1][1]), None)
+        if linear_release is None:
+            source_adapter = next((adapter for adapter in linear_adapters
+                                   if (adapter[2] is not None) == factor_tag), linear_adapters[0])
+            linear_release = (source[1][1], *source_adapter[1:])
     return (specs, _Value(_call("value_first", info._h)), adapters, linear_release,
-            tuple(_fit_request(blocks, monomials) for blocks, monomials in groups), factor_tag or clipped)
+            tuple(_fit_request(blocks, monomials) for blocks, monomials in groups), factor_tag or clipped, has_iv)
 
 
 def _fit_request(blocks, monomials):
@@ -446,16 +441,17 @@ def fit_moment_requests(input_domain, input_metric=None, *, models, feature=0, r
     Field indices are zero-based. Vector ridge requires a distinct scalar
     response. Set response_gram=True to include response cross-products.
     """
-    _, _, _, _, requests, mapped = _fit_info(
+    _, _, _, _, requests, mapped, _ = _fit_info(
         _fit_space(input_domain, input_metric), models, feature, response, response_gram)
     if mapped:
         raise ValueError("Use the plan's mapped_requests on design_rows.output_space")
     return requests
 
 
-def _fit_plan(transformation, bound, specifications, consumers, linear_release, design_rows=None, requests=()):
+def _fit_plan(transformation, bound, specifications, consumers, linear_release, design_rows=None, requests=(),
+              has_iv=False):
     cls = LinearFitPlan if all(c is not None for c in consumers) else FitPlan
-    return cls(transformation, bound, specifications, consumers, linear_release, design_rows, requests)
+    return cls(transformation, bound, specifications, consumers, linear_release, design_rows, requests, has_iv)
 
 
 def bind_fit(transformation, *, models, feature=0, response=None, response_gram=False, design_rows=None):
@@ -470,16 +466,16 @@ def bind_fit(transformation, *, models, feature=0, response=None, response_gram=
     if design_rows is not None and not isinstance(design_rows, Transformation):
         raise TypeError("Expected a certified design row transformation")
     space = (design_rows or transformation)._input_space
-    specs, schema, consumers, linear_release, requests, mapped = _fit_info(
+    specs, schema, consumers, linear_release, requests, mapped, has_iv = _fit_info(
         space, models, feature, response, response_gram, include_requests=2)
     if mapped != (design_rows is not None):
         raise ValueError("A configured formula requires its certified design_rows for binding")
     if mapped:
         bound = _with_domain(Transformation(_call("bind_mapped_fit_layout", design_rows._h, transformation._h, schema._h)),
                              space.domain)
-        return _fit_plan(bound, bound, specs, consumers, linear_release, design_rows, requests)
+        return _fit_plan(bound, bound, specs, consumers, linear_release, design_rows, requests, has_iv)
     bound = Transformation(_call("bind_fit_layout", transformation._h, schema._h))
-    return _fit_plan(transformation, bound, specs, consumers, linear_release)
+    return _fit_plan(transformation, bound, specs, consumers, linear_release, has_iv=has_iv)
 
 
 def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=None, response_gram=False):
@@ -492,16 +488,22 @@ def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=
     For example, a plan containing `y ~ x * factor(g)` and `y ~ x` can fit
     both from one draw. Retain the moments to fit compatible submodels later
     with their own plans' `fit_from_moments` or `project_moments` methods.
+    An IV formula may be included as an unweighted, unpenalized consumer;
+    its result is None if the IV system is unavailable.
     Set response_gram=True to include the response Gram in the workload.
     """
+    return _compile_fit(input_domain, input_metric, models, feature, response, response_gram)
+
+
+def _compile_fit(input_domain, input_metric, models, feature=0, response=None, response_gram=False, designs=None):
     space = _fit_space(input_domain, input_metric)
-    specs, schema, consumers, linear_release, requests, mapped = _fit_info(
-        space, models, feature, response, response_gram, include_requests=2)
+    specs, schema, consumers, linear_release, requests, mapped, has_iv = _fit_info(
+        space, models, feature, response, response_gram, include_requests=2, designs=designs)
     extra = _linear_terms_value(())
     tx = _with_domain(Transformation(_call("make_fit_layout", space._h, schema._h, extra._h)), space.domain)
     design_rows = (_with_domain(Transformation(_call("make_design_rows", space._h, schema._h)), space.domain)
                    if mapped else None)
-    return _fit_plan(tx, tx, specs, consumers, linear_release, design_rows, requests)
+    return _fit_plan(tx, tx, specs, consumers, linear_release, design_rows, requests, has_iv)
 
 
 def _checked_fit(measurement, records, d_in, budget):
@@ -814,7 +816,7 @@ class PCA(_ArrayEstimator):
         return self.state_.transform(X)
 
 
-def _linear_formula(formula):
+def _parse_formula(formula):
     def parse(text):
         try:
             return ast.parse(text.strip().replace(":", "@"), mode="eval").body
@@ -843,6 +845,7 @@ def _linear_formula(formula):
     terms = []
     intercept = True
     person = None
+    iv = None
 
     def product(node):
         match node:
@@ -862,7 +865,7 @@ def _linear_formula(formula):
         return [product(node)]
 
     def add_terms(node):
-        nonlocal intercept, person
+        nonlocal intercept, person, iv
         match node:
             case ast.BinOp(left=ast.Constant(value=n), op=ast.BitOr(), right=ast.Name(id=name)) if type(n) is int and n == 1:
                 if person is not None:
@@ -878,77 +881,41 @@ def _linear_formula(formula):
                 intercept = False
             case ast.BinOp(left=a, op=ast.Mult(), right=b):
                 terms.extend(star_terms(node))
+            case ast.Call(func=ast.Name(id="iv"), args=[ast.Name(id=endogenous), instruments], keywords=[]):
+                if iv is not None:
+                    raise ValueError("Expected one IV term with one endogenous column")
+                def collect(item):
+                    match item:
+                        case ast.Name(id=name):
+                            return [name]
+                        case ast.BinOp(left=a, op=ast.Add(), right=b):
+                            return collect(a) + collect(b)
+                        case _:
+                            raise ValueError("Instruments must be named numeric columns")
+                iv = (endogenous, collect(instruments))
             case _:
                 terms.append(product(node))
 
     add_terms(right)
-    return responses, terms, intercept, person
+    if iv is not None:
+        endogenous, instruments = iv
+        names = [item if isinstance(item, str) else item[0] for term in terms for item in term]
+        if (len(responses) != 1 or person is not None or not instruments or
+                len(set(instruments)) != len(instruments) or
+                len(set([responses[0], endogenous, *instruments])) != len(instruments)+2 or
+                any(name in names for name in (endogenous, *instruments))):
+            raise ValueError("IV roles must be distinct numeric columns")
+    return (responses, terms, intercept, person), iv
 
 
-def _iv_formulas(formula):
-    """Return reduced and structural formulas for a single IV term."""
-    if not isinstance(formula, str) or "iv(" not in formula.replace(" ", ""):
-        return None
-    if formula.count("~") != 1 or "@" in formula:
-        raise ValueError("Expected one response ~ predictors formula")
-    left, right = formula.split("~")
-    try:
-        expression = ast.parse(right.strip().replace(":", "@"), mode="eval").body
-    except SyntaxError as exc:
-        raise ValueError("Invalid IV formula") from exc
-    iv = []
-
-    def remove(node):
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            left, right = remove(node.left), remove(node.right)
-            if left is None:
-                return right
-            if right is None:
-                return left
-            return ast.copy_location(ast.BinOp(left=left, op=node.op, right=right), node)
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub):
-            left, right = remove(node.left), remove(node.right)
-            if right is None:
-                raise ValueError("IV must be an additive formula term")
-            if left is None:
-                left = ast.Constant(value=1)
-            return ast.copy_location(ast.BinOp(left=left, op=node.op, right=right), node)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "iv":
-            if iv or len(node.args) != 2 or node.keywords or not isinstance(node.args[0], ast.Name):
-                raise ValueError("Expected one IV term with one endogenous column")
-            instruments = []
-
-            def collect(item):
-                if isinstance(item, ast.Name):
-                    instruments.append(item.id)
-                elif isinstance(item, ast.BinOp) and isinstance(item.op, ast.Add):
-                    collect(item.left)
-                    collect(item.right)
-                else:
-                    raise ValueError("Instruments must be named numeric columns")
-
-            collect(node.args[1])
-            iv.append((node.args[0].id, instruments))
-            return None
-        if any(isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and child.func.id == "iv"
-               for child in ast.walk(node)):
-            raise ValueError("IV must be an additive formula term")
-        return node
-
-    controls_expr = remove(expression)
-    controls = "1" if controls_expr is None else ast.unparse(ast.fix_missing_locations(controls_expr)).replace("@", ":")
-    if len(iv) != 1:
-        raise ValueError("Expected one IV term")
-    endogenous, instruments = iv[0]
-    responses, terms, _, person = _linear_formula(f"{left} ~ {controls}")
-    names = [item if isinstance(item, str) else item[0] for term in terms for item in term]
-    if (len(responses) != 1 or person is not None or not instruments or
-            len(set(instruments)) != len(instruments) or
-            len(set([responses[0], endogenous, *instruments])) != len(instruments)+2 or
-            any(name in names for name in (endogenous, *instruments))):
-        raise ValueError("IV roles must be distinct numeric columns")
-    reduced = f"{endogenous} + {responses[0]} ~ {controls} + {' + '.join(instruments)}"
-    structural = f"{responses[0]} ~ {controls} + {endogenous}"
+def _formula_designs(formula):
+    parsed, iv = _parse_formula(formula)
+    if iv is None:
+        return parsed, None
+    responses, controls, intercept, person = parsed
+    endogenous, instruments = iv
+    reduced = ([endogenous, responses[0]], [*controls, *((name,) for name in instruments)], intercept, person)
+    structural = (responses, [*controls, (endogenous,)], intercept, person)
     return reduced, structural
 
 
@@ -1323,18 +1290,20 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         self.max_rows_per_unit = max_rows_per_unit
 
     def _random_person(self):
-        is_iv = isinstance(self.formula, str) and "iv(" in self.formula.replace(" ", "")
-        random = None if self.formula is None or isinstance(self.formula, Mapping) or is_iv else _linear_formula(self.formula)[3]
+        random = None if not isinstance(self.formula, str) else _parse_formula(self.formula)[0][3]
         if random is not None and random != self.person:
             raise ValueError("The random intercept must use the explicitly declared protected person")
         if self.person is not None and (not isinstance(self.person, str) or not self.person):
             raise ValueError("The protected person needs a nonempty column name")
         return random
 
-    def _design(self, domain=None, *, grouped=False):
+    def _design(self, domain=None, *, grouped=False, parsed=None):
         if not grouped and self.person is not None:
             raise ValueError("Use a whole-person domain with a declared protected person")
-        self._random_person()
+        if parsed is None:
+            self._random_person()
+        elif parsed[3] is not None and parsed[3] != self.person:
+            raise ValueError("The random intercept must use the explicitly declared protected person")
 
         def coordinate(ref):
             if isinstance(ref, (list, tuple)):
@@ -1370,10 +1339,17 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
             return coordinate(ref)
 
         responses, terms, intercept = self.responses, self.terms, self.intercept
-        if self.formula is not None:
+        if parsed is not None:
             if responses is not None or terms is not None or intercept is not None:
                 raise ValueError("Supply a formula or an explicit design")
-            responses, terms, intercept, _ = _linear_formula(self.formula)
+            responses, terms, intercept, _ = parsed
+        elif self.formula is not None:
+            if responses is not None or terms is not None or intercept is not None:
+                raise ValueError("Supply a formula or an explicit design")
+            parsed, iv = _parse_formula(self.formula)
+            if iv is not None:
+                raise ValueError("IV requires an ordinary row fit")
+            responses, terms, intercept, _ = parsed
         elif responses is None or terms is None:
             raise ValueError("An explicit design needs responses and predictor terms")
         if isinstance(responses, str):
@@ -1444,52 +1420,18 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         return domain, None, ()
 
     def _fit_plan(self, domain, metric):
-        random = self._random_person()
         named = isinstance(self.formula, Mapping)
-        iv_single = isinstance(self.formula, str) and "iv(" in self.formula.replace(" ", "")
-        if named or iv_single:
-            if named and (not self.formula or any(not isinstance(name, str) or not name or not isinstance(formula, str)
-                                                  for name, formula in self.formula.items())):
+        if named:
+            if not self.formula or any(not isinstance(name, str) or not name or not isinstance(formula, str)
+                                       for name, formula in self.formula.items()):
                 raise ValueError("Expected a nonempty mapping of equation names to formulas")
             if isinstance(domain, MomentGroupedDomain) or self.person is not None:
                 raise ValueError("Named formula plans require an ordinary row domain")
-            models = []
-            iv_specs = []
-            extra = []
-            formulas = tuple(self.formula.values()) if named else (self.formula,)
-            for position, formula in enumerate(formulas):
-                iv = _iv_formulas(formula)
-                model = self.__sklearn_clone__()
-                model.formula = formula if iv is None else iv[0]
-                models.append(model)
-                if iv is not None:
-                    if self.weight is not None or self.alpha != 0 or self.design_clip is not None:
-                        raise ValueError("IV requires unweighted unpenalized ordinary rows without design clipping")
-                    structural = self.__sklearn_clone__()
-                    structural.formula = iv[1]
-                    # Formula names can alias the same physical component. Check
-                    # IV roles before native design normalization removes duplicates.
-                    _, ys, reduced_terms, _, _, _ = model._design(domain)
-                    _, _, structural_terms, _, _, _ = structural._design(domain)
-                    controls = structural_terms[:-1]
-                    instruments = reduced_terms[len(controls):]
-                    roles = [tuple(ys[i:i+2]) for i in range(0, len(ys), 2)]
-                    roles.extend(tuple(term) for term in instruments)
-                    control_refs = {tuple(term[i:i+2]) for term in controls for i in range(0, len(term), 2)}
-                    if len(set(roles)) != len(roles) or any(role in control_refs for role in roles):
-                        raise ValueError("IV roles must be distinct numeric columns")
-                    reduced_plan = compile_fit(domain, metric, models=[model], response_gram=self.response_gram)
-                    structural_plan = compile_fit(domain, metric, models=[structural], response_gram=self.response_gram)
-                    iv_specs.append((position, reduced_plan, structural_plan))
-                    if self.response_gram:
-                        extra.append(structural)
-            plan = compile_fit(domain, metric, models=[*models, *extra], response_gram=self.response_gram)
-            if not iv_specs:
-                return plan
-            return _IVFitPlan(plan.transformation, plan._bound, plan._specifications, plan._consumers,
-                              plan._linear_release, plan.design_rows, plan.mapped_requests,
-                              tuple(iv_specs), len(formulas))
+            designs = tuple(map(_formula_designs, self.formula.values()))
+            return _compile_fit(domain, metric, [self] * len(designs), response_gram=self.response_gram,
+                                designs=designs)
         if isinstance(domain, MomentGroupedDomain):
+            random = self._random_person()
             if self.person is None:
                 raise ValueError("Declare the protected person column to use a grouped domain")
             if self.design_clip is not None:
@@ -1514,7 +1456,7 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     def make_measurement(self, input_domain, input_metric, output_measure, d_in, d_out):
         budget = privacy_budget(output_measure, d_out)
         distance = input_distance(input_domain, input_metric, d_in)
-        plan = self.plan(input_domain, input_metric)
+        plan = replace(self.plan(input_domain, input_metric), _parameters=deepcopy(self.get_params(deep=False)))
         retain = bool(self.retain_moments)
         measurement = calibrate(lambda scale: plan.make_measurement(scale=scale, retain_moments=retain),
                                 distance, budget)
@@ -1572,17 +1514,24 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
 
     def project(self, formula, *, response_gram=None):
         """Select a submodel's moments on the original draw."""
+        return self._project(formula, response_gram=response_gram)
+
+    def _project(self, formula, *, response_gram=None, structural=False):
         if getattr(self, "moments_", None) is None:
             raise ValueError("Fit with retain_moments=True to project a release")
         submodel = self.__sklearn_clone__()
+        reduced, output = _formula_designs(formula)
         submodel.formula, submodel.alpha = formula, 0.
         submodel.responses = submodel.terms = submodel.intercept = None
         if response_gram is not None:
             submodel.response_gram = response_gram
         source = self.moments_._plan.transformation
-        plan = submodel.plan(source.input_domain, source.input_metric)
-        if isinstance(plan, _IVFitPlan):
-            plan = plan._iv_specs[0][1]
+        if isinstance(source.input_domain, MomentGroupedDomain):
+            plan = submodel.plan(source.input_domain, source.input_metric)
+        else:
+            target = output if structural and output is not None else reduced
+            plan = _compile_fit(source.input_domain, source.input_metric, [submodel],
+                                response_gram=submodel.response_gram, designs=[(target, None)])
         return plan.project_moments(self.moments_)
 
     def refit(self, formula=None, *, alpha=None, penalties=None, response_gram=None):
@@ -1592,12 +1541,22 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
             raise ValueError("Fit with retain_moments=True to refit a release")
         if isinstance(formula, Mapping):
             raise ValueError("A target refit requires a single formula")
+        if formula is None and alpha is None and penalties is None and response_gram is None:
+            plan = moments._plan
+            try:
+                unchanged = plan._parameters is not None and plan._parameters == self.get_params(deep=False)
+                unchanged = bool(unchanged)
+            except (TypeError, ValueError):
+                unchanged = False
+            if unchanged:
+                states = plan.fit_from_moments(moments)
+                return dict(zip(self.formula, states, strict=True)) if isinstance(self.formula, Mapping) else states[0]
         if formula is None and isinstance(self.formula, Mapping):
             if response_gram is not None:
                 raise ValueError("Supply a target formula when changing its response Gram")
             if penalties is not None and alpha is not None:
                 raise ValueError("Supply alpha or penalties")
-            if any(_iv_formulas(f) is not None for f in self.formula.values()) and (
+            if any(_formula_designs(f)[1] is not None for f in self.formula.values()) and (
                     penalties is not None or (alpha is not None and alpha != 0)):
                 raise ValueError("IV does not support penalties")
             path = tuple(penalties) if penalties is not None else (self.alpha if alpha is None else alpha,)
@@ -1612,7 +1571,7 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
                 results.append(dict(zip(self.formula, states, strict=True)))
             return tuple(results) if penalties is not None else results[0]
         target_formula = self.formula if formula is None else formula
-        if isinstance(target_formula, str) and _iv_formulas(target_formula) is not None:
+        if isinstance(target_formula, str) and _formula_designs(target_formula)[1] is not None:
             if penalties is not None or (alpha is not None and alpha != 0):
                 raise ValueError("IV does not support penalties")
             model = self.__sklearn_clone__()
@@ -1644,13 +1603,12 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
             if self.state_[equation] is None:
                 raise ValueError("The selected IV fit is unavailable")
             formula = self.formula[equation]
-            iv = _iv_formulas(formula)
-            selected = self.project(iv[1] if iv else formula, response_gram=True)
+            selected = self._project(formula, response_gram=True, structural=True)
             return selected.residual_crossproducts(self.state_[equation])
-        if isinstance(self.formula, str) and _iv_formulas(self.formula):
+        if isinstance(self.formula, str) and _formula_designs(self.formula)[1] is not None:
             if self.state_ is None:
                 raise ValueError("The IV fit is unavailable")
-            selected = self.project(_iv_formulas(self.formula)[1], response_gram=True)
+            selected = self._project(self.formula, response_gram=True, structural=True)
             return selected.residual_crossproducts(self.state_)
         return self.moments_.residual_crossproducts(self.state_)
 
@@ -1674,16 +1632,9 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         if domain.factor is not None:
             yield from _factor_records(domain, X)
             return
-        if isinstance(self.formula, Mapping):
-            model = self.__sklearn_clone__()
-            model.formula = next(iter(self.formula.values()))
-        else:
-            model = self
-        iv = _iv_formulas(model.formula) if isinstance(model.formula, str) else None
-        if iv is not None:
-            model = model.__sklearn_clone__()
-            model.formula = iv[0]
-        labels = model._design(domain, grouped=self.person is not None)[3]
+        formula = next(iter(self.formula.values())) if isinstance(self.formula, Mapping) else self.formula
+        parsed = _formula_designs(formula)[0] if isinstance(formula, str) else None
+        labels = self._design(domain, grouped=self.person is not None, parsed=parsed)[3]
         widths = tuple(field[0] for field in domain.fields)
         if hasattr(X, "itertuples"):
             if any(width != 1 for width in widths):

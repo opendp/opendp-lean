@@ -273,6 +273,11 @@ local({
     moments <- dp_lm_moments(plan, physical)
     fitted <- dp_lm_refit(plan, moments)
     close <- function(x,y) isTRUE(all.equal(x,y,tolerance=2e-12,check.attributes=FALSE))
+    direct <- invoke(dp_lm_measurement(plan,0), data)
+    retained <- invoke(dp_lm_measurement(plan,0,TRUE), data)
+    stopifnot(close(coef(direct$iv),coef(fitted$iv)),
+              close(coef(retained$model$iv),coef(dp_lm_refit(plan,retained$moments)$iv)),
+              close(coef(invoke(dp_lm_measurement(one,0),data)),coef(fitted$iv)))
     stopifnot(close(coef(fitted$iv),c(1,2,3)), close(coef(fitted$ols),c(1,5/3,10/3)),
               close(coef(dp_lm_refit(dp_lm_plan(y ~ x + iv(d,z1), domain), moments)),c(1,0,5)),
               close(coef(dp_lm_refit(dp_lm_plan(y ~ 0 + x + iv(d,z1+z2), domain), moments)),c(2,3)),
@@ -296,6 +301,8 @@ local({
     stopifnot(is.null(dp_lm_refit(one,dp_lm_moments(one,invoke(one$transformation,collinear)))))
     failed <- dp_lm_refit(plan,dp_lm_moments(plan,invoke(plan$transformation,collinear)))
     stopifnot(is.null(failed$iv), all(vapply(failed[-1L], inherits, TRUE, "odp_linear_state")))
+    direct_failed <- invoke(dp_lm_measurement(plan,0),collinear)
+    stopifnot(is.null(direct_failed$iv), all(vapply(direct_failed[-1L], inherits, TRUE, "odp_linear_state")))
     unidentified <- data
     unidentified$d <- unidentified$x
     unidentified$y <- 1+2*unidentified$x
@@ -340,6 +347,12 @@ local({
         unit_of(contributions=1), loss_of(rho=1e12), bounds=c(bounds,g=NA), max_rows=16,
         schema=list(g=list(levels=c("A","B"),other="B")))
     stopifnot(isTRUE(all.equal(unname(coef(factor_fit)), c(-1,2,4,3), tolerance=.01)))
+    factor_domain <- moments_domain(c(bounds,g=NA),16,FALSE,
+                                    schema=list(g=list(levels=c("A","B"),other="B")))
+    mixed <- dp_lm_plan(list(ols=y ~ x, iv=y ~ x + factor(g) + iv(d,z1+z2)),factor_domain)
+    stopifnot(!is.null(mixed$design_rows), length(mixed$mapped_requests) > 0L,
+              close(coef(dp_lm_refit(mixed,dp_lm_moments(mixed,invoke(mixed$transformation,data)))$iv),
+                    c(-1,2,4,3)))
 })
 
 local({

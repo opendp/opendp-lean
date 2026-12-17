@@ -4841,6 +4841,7 @@ check_joint_compact_vector_sensitivity()
 def check_instrumental_variables():
     from dataclasses import replace
     from unittest import TestCase
+    from opendp.fitting import bind_fit, compile_fit, fit_moment_requests
 
     bounds = dict(x=1., z1=1., z2=1., d=5., y=21.)
     domain = dp.moments_domain(bounds, max_rows=16, fixed=False)
@@ -4852,16 +4853,28 @@ def check_instrumental_variables():
     formulas = {"iv": "y ~ x + iv(d, z1 + z2)", "first": "d ~ x + z1 + z2",
                 "reduced": "y ~ x + z1 + z2", "ols": "y ~ x + d"}
     one = dp.LinearModel(formulas["iv"]).plan(domain)
+    explicit = compile_fit(domain, models=[dp.LinearModel(formulas["iv"])])
+    rebound = bind_fit(one.transformation, models=[dp.LinearModel(formulas["iv"])])
     redundant = dp.LinearModel({k:v for k,v in formulas.items() if k != "ols"}).plan(domain)
     plan = dp.LinearModel(formulas).plan(domain)
     physical = plan.transformation(rows)
     assert len(one.transformation(rows)) == 18 and len(physical) == 20
     assert one.transformation(rows) == redundant.transformation(rows)
+    assert explicit.transformation(rows) == rebound.transformation(rows) == one.transformation(rows)
+    assert fit_moment_requests(domain, models=[dp.LinearModel(formulas["iv"])])
     assert one.transformation.map(1) == redundant.transformation.map(1)
     assert one.make_measurement(scale=1.).map(1).delta([0., 1., 2.]) == \
            redundant.make_measurement(scale=1.).map(1).delta([0., 1., 2.])
     release = plan.moments_from_release(physical)
     fitted = plan.fit_from_moments(release)
+    assert plan.make_measurement(scale=0.)(rows) == fitted
+    retained_states, retained_moments = plan.make_measurement(scale=0., retain_moments=True)(rows)
+    assert retained_states == fitted == plan.fit_from_moments(retained_moments)
+    assert one.make_measurement(scale=0.)(rows) == one.fit_from_moments(
+        one.moments_from_release(one.transformation(rows)))
+    assert explicit.fit_from_moments(release) == rebound.fit_from_moments(release) == (fitted[0],)
+    with TestCase().assertRaisesRegex(ValueError, "IV does not support penalties"):
+        one.fit_from_moments(release, penalties=(0.,))
     assert np.allclose((fitted[0].intercept_[0], *fitted[0].coef_[0]), (1,2,3), rtol=0, atol=1e-12)
     assert np.allclose((fitted[3].intercept_[0], *fitted[3].coef_[0]), (1,5/3,10/3), rtol=0, atol=1e-12)
     single = dp.LinearModel("y ~ x + iv(d, z1)").plan(domain)
@@ -4876,7 +4889,7 @@ def check_instrumental_variables():
     draw = [v+(i+1)/1024 for i,v in enumerate(physical)]
     noisy = plan.moments_from_release(draw, scale=.25)
     state = plan.fit_from_moments(noisy)[0]
-    reduced = plan._iv_specs[0][1].project_moments(noisy).summary
+    reduced = dp.LinearModel("d + y ~ x + z1 + z2").plan(domain).project_moments(noisy).summary
     a = np.block([[np.array([[reduced.mass]]), np.array([reduced.feature_sums])],
                   [np.array([reduced.feature_sums]).T, np.array(reduced.feature_gram)]])
     h = np.array([reduced.response_sums[0], *reduced.feature_response[0]])
@@ -4894,6 +4907,7 @@ def check_instrumental_variables():
     assert one.fit_from_moments(one.moments_from_release(one.transformation(collinear))) == (None,)
     mixed_failure = plan.fit_from_moments(plan.moments_from_release(plan.transformation(collinear)))
     assert mixed_failure[0] is None and all(state is not None for state in mixed_failure[1:])
+    assert plan.make_measurement(scale=0.)(collinear) == mixed_failure
     unidentified = [[[x], [z1], [z2], [x], [1+2*x]]
                     for x,z1,z2 in product((-1.,1.), repeat=3)]
     assert one.fit_from_moments(one.moments_from_release(one.transformation(unidentified))) == (None,)
@@ -4901,9 +4915,12 @@ def check_instrumental_variables():
                     "y ~ iv(d, z1) + iv(d, z2)", "y ~ iv(d, missing)"):
         with TestCase().assertRaises((ValueError, dp.OpenDPException)):
             dp.LinearModel(formula).plan(domain)
-    aliases = {"x": 0, "z1": 1, "z_alias": 1, "z2": 2, "d": 3, "y": 4}
-    with TestCase().assertRaisesRegex(ValueError, "IV roles must be distinct"):
-        dp.LinearModel("y ~ x + iv(d, z1 + z_alias)", columns=aliases).plan(domain)
+    aliases = {"x": 0, "x_alias": 0, "z1": 1, "z_alias": 1, "z2": 2,
+               "d": 3, "d_alias": 3, "y": 4}
+    for formula in ("y ~ x + iv(d, z1 + z_alias)", "y ~ x + iv(d, x_alias)",
+                    "y ~ x + iv(d, z1 + d_alias)"):
+        with TestCase().assertRaises((ValueError, dp.OpenDPException)):
+            dp.LinearModel(formula, columns=aliases).plan(domain)
     for options in (dict(alpha=1), dict(weight="x"), dict(design_clip={"radius":1.})):
         with TestCase().assertRaises((ValueError, dp.OpenDPException)):
             dp.LinearModel(formulas["iv"], **options).plan(domain)
@@ -4920,6 +4937,9 @@ def check_instrumental_variables():
     model.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e12))
     assert set(model.predict(data)) == set(formulas)
     assert set(model.refit()) == set(formulas)
+    from unittest.mock import patch
+    with patch.object(dp.LinearModel, "plan", side_effect=AssertionError("unchanged refit replanned")):
+        assert model.refit() == model.state_
     with TestCase().assertRaisesRegex(ValueError, "single formula"):
         model.refit(formula=formulas)
     with TestCase().assertRaisesRegex(ValueError, "IV does not support penalties"):
@@ -4933,6 +4953,9 @@ def check_instrumental_variables():
     standalone.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e12))
     assert standalone.refit() == standalone.state_
     assert standalone.refit(alpha=0) == standalone.state_
+    standalone.formula = "y ~ x + iv(d, z1)"
+    assert len(standalone.refit().coef_[0]) == 2
+    standalone.formula = formulas["iv"]
     for options in (dict(alpha=1), dict(penalties=(0,)), dict(penalties=(1,))):
         with TestCase().assertRaisesRegex(ValueError, "IV does not support penalties"):
             standalone.refit(**options)
@@ -4946,6 +4969,13 @@ def check_instrumental_variables():
                                   schema={"g": {"levels": ["A", "B"], "other": "B"}}, max_rows=16)
     factor_model.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e12))
     assert np.allclose((factor_model.intercept_, *factor_model.coef_), (-1,2,4,3), atol=.01)
+    factor_domain = dp.moments_domain(factor_bounds, max_rows=16, fixed=False,
+                                      schema={"g": {"levels": ["A", "B"], "other": "B"}})
+    mixed = compile_fit(factor_domain, models=[dp.LinearModel("y ~ x"),
+                         dp.LinearModel("y ~ x + factor(g) + iv(d, z1 + z2)")])
+    mixed_release = mixed.moments_from_release(mixed.transformation(data))
+    reduced_state, = mixed_release.fit(0.)
+    assert "factor(g)[B]" in reduced_state.feature_names_
 
 
 check_instrumental_variables()

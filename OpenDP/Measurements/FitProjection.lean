@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Measurements.MultipleFactorRows
+public import OpenDP.Measurements.IVFit
 
 @[expose] public section
 
@@ -85,14 +86,29 @@ def FitPlanLayout.selectSummary? (source target : FitPlanLayout) (data : Array R
   let selection ← source.selection? target
   target.moments.summaryLayout.decodeBlocks? (← selection.read? data)
 
+inductive LinearEstimator where
+  | leastSquares (penalty : Rat)
+  | iv (structural : LinearFitLayout)
+  deriving DecidableEq
+
 structure LinearFitConsumer where
   layout : LinearFitLayout
-  penalty : Rat
+  estimator : LinearEstimator
   clip : Option DesignClip
   factor : Option FitFactorSet
 
 def LinearFitConsumer.tag (c : LinearFitConsumer) : FitPlanLayout :=
   ⟨.linear c.layout, c.clip, c.factor⟩
+
+def LinearFitConsumer.outputTag (c : LinearFitConsumer) : FitPlanLayout :=
+  match c.estimator with
+  | .leastSquares _ => c.tag
+  | .iv structural => ⟨.linear structural,c.clip,c.factor⟩
+
+def LinearFitConsumer.auxiliary (c : LinearFitConsumer) : List FitPlanLayout :=
+  match c.estimator with
+  | .leastSquares _ => []
+  | .iv structural => if structural.design.responseGram then [c.outputTag] else []
 
 structure FitConsumers where
   vector : Option (MomentFitLayout × List MomentFitModel)
@@ -100,17 +116,17 @@ structure FitConsumers where
 
 def FitConsumers.coveredBy (c : FitConsumers) (source : FitPlanLayout) : Bool :=
   c.vector.all (fun (l,_) => source.covers ⟨.vector l,none,none⟩) &&
-    c.linear.all (fun request => source.covers request.tag)
+    c.linear.all (fun request => source.covers request.tag && request.auxiliary.all source.covers)
 
 /-- Search the requested layouts, preferring the formula encoding for
     equivalent mixed layouts. -/
 def FitConsumers.coveringLayout? (c : FitConsumers) : Option FitPlanLayout :=
-  let formulas := c.linear.map LinearFitConsumer.tag
+  let formulas := c.linear.map LinearFitConsumer.tag ++ c.linear.flatMap LinearFitConsumer.auxiliary
   let vector := c.vector.toList.map (fun (l,_) => ⟨.vector l,none,none⟩)
   (formulas ++ vector).find? c.coveredBy
 
 def FitConsumers.fit? (c : FitConsumers) (select : FitPlanLayout → Option FitSummary) :
-    Option (List MomentFitState × List LinearFitState) := do
+    Option (List MomentFitState × List (Option LinearFitState)) := do
   let vector : Option (List MomentFitState × Option (Array MomentFitEigenpair)) ←
     c.vector.mapM fun (l,models) => do
       let summary ← select ⟨.vector l,none,none⟩
@@ -118,24 +134,30 @@ def FitConsumers.fit? (c : FitConsumers) (select : FitPlanLayout → Option FitS
       let raw ← if models.any MomentFitModel.needsRawSpectrum then (fitSpectrum? stats).map some
         else some none
       return (← fitMomentStates? stats models raw, raw)
-  let mut linear : Array (Option LinearFitState) := Array.replicate c.linear.length none
+  let mut linear : Array (Option (Option LinearFitState)) := Array.replicate c.linear.length none
   let indexed := c.linear.zipIdx
   for (request,i) in indexed do
     if linear[i]!.isSome then continue
     let tag := request.tag
-    let group := indexed.filter (fun (r,_) => r.tag == tag)
     let summary ← select tag
     let summary := request.clip.elim summary (·.rescale summary)
+    if let .iv structural := request.estimator then
+      linear := linear.set! i (some (fitIV? request.layout structural summary))
+      continue
+    let group := indexed.filterMap fun (r,j) =>
+      match r.estimator with
+      | .leastSquares penalty => if r.tag == tag then some (j,penalty) else none
+      | .iv _ => none
     -- A mixed vector fit can share the unweighted centered spectrum when
     -- it uses the same ordered feature scatter.
     let design := request.layout.design
     let raw := if design.intercept && design.weight.isNone && !tag.mapped &&
         c.vector.any (fun (l,_) => l.summaryLayout.features == design.terms) then
       vector.bind Prod.snd else none
-    let states ← request.layout.fitSummary? summary (group.map (·.1.penalty)) raw
+    let states ← request.layout.fitSummary? summary (group.map (·.2)) raw
       (request.clip.map (·.center))
-    for ((_,j),state) in group.zip states do
-      linear := linear.set! j (some state)
+    for ((j,_),state) in group.zip states do
+      linear := linear.set! j (some (some state))
   return ((vector.map Prod.fst).getD [], ← linear.toList.mapM id)
 
 end OpenDP
