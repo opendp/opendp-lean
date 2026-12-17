@@ -156,13 +156,17 @@ class MomentDatasetDomain(Domain):
     max_rows: int
     fixed: bool = True
     columns: tuple = ()
-    factor: _FactorColumn | None = None
+    factor: _FactorColumn | tuple[_FactorColumn, ...] | None = None
+
+
+def _factor_columns(factor):
+    return () if factor is None else factor if isinstance(factor, tuple) else (factor,)
 
 
 def _factor_records(domain, data):
     if not isinstance(domain, MomentDatasetDomain) or domain.factor is None:
         return data
-    factor = domain.factor
+    factors = {factor.column: factor for factor in _factor_columns(domain.factor)}
     columns = domain.columns
 
     def records():
@@ -170,11 +174,11 @@ def _factor_records(domain, data):
             if any(width != 1 for width, _, _ in domain.fields):
                 raise ValueError("Dataframe fitting requires named scalar fields")
             for row in data[list(columns)].itertuples(index=False, name=None):
-                yield [[factor.code(value) if i == factor.column else value] for i, value in enumerate(row)]
+                yield [[factors[i].code(value) if i in factors else value] for i, value in enumerate(row)]
         else:
             for row in data:
                 if isinstance(row, Mapping):
-                    yield [[factor.code(row[name])] if i == factor.column else
+                    yield [[factors[i].code(row[name])] if i in factors else
                            [row[name]] if domain.fields[i][0] == 1 else row[name]
                            for i, name in enumerate(columns)]
                 else:
@@ -248,7 +252,7 @@ def moments_domain(fields, *, max_rows, fixed=True, schema=None, nonnegative=())
 
     Use (width, radius[, nonnegative]) tuples, or an ordered mapping of
     names to scalar radii or (width, radius) pairs. A named field with
-    value None can declare one public factor in schema, with ordered
+    value None can declare a public factor in schema, with ordered
     levels, optional reference and required other (the fallback label).
     """
     columns, factor = (), None
@@ -260,26 +264,30 @@ def moments_domain(fields, *, max_rows, fixed=True, schema=None, nonnegative=())
         if not nonnegative <= fields.keys():
             raise ValueError("Unknown nonnegative column")
         if schema is not None:
-            if not isinstance(schema, Mapping) or len(schema) != 1:
-                raise ValueError("Expected one public factor schema")
-            (name, spec), = schema.items()
-            if (name not in fields or fields[name] is not None or not isinstance(spec, Mapping)
-                    or not {"levels", "other"} <= spec.keys() <= {"levels", "reference", "other"}):
-                raise ValueError("Declare a factor slot with levels, reference (optional) and other")
-            levels = spec["levels"]
-            if isinstance(levels, (str, bytes, Mapping, Set)):
-                raise ValueError("Expected an ordered sequence of distinct public string levels")
-            levels = tuple(levels)
-            if not levels or any(not isinstance(label, str) for label in levels) or len(set(levels)) != len(levels):
-                raise ValueError("Expected distinct public string levels")
-            reference, other = spec.get("reference", levels[0]), spec["other"]
-            if not isinstance(reference, str) or not isinstance(other, str) or reference not in levels or other not in levels:
-                raise ValueError("Reference and fallback must be public levels")
-            factor = _FactorColumn(columns.index(name), name, levels, levels.index(reference), levels.index(other))
+            if not isinstance(schema, Mapping) or not schema:
+                raise ValueError("Expected public factor schemas")
+            factors = []
+            for name, spec in schema.items():
+                if (name not in fields or fields[name] is not None or not isinstance(spec, Mapping)
+                        or not {"levels", "other"} <= spec.keys() <= {"levels", "reference", "other"}):
+                    raise ValueError("Declare a factor slot with levels, reference (optional) and other")
+                levels = spec["levels"]
+                if isinstance(levels, (str, bytes, Mapping, Set)):
+                    raise ValueError("Expected an ordered sequence of distinct public string levels")
+                levels = tuple(levels)
+                if not levels or any(not isinstance(label, str) for label in levels) or len(set(levels)) != len(levels):
+                    raise ValueError("Expected distinct public string levels")
+                reference, other = spec.get("reference", levels[0]), spec["other"]
+                if not isinstance(reference, str) or not isinstance(other, str) or reference not in levels or other not in levels:
+                    raise ValueError("Reference and fallback must be public levels")
+                factors.append(_FactorColumn(columns.index(name), name, levels, levels.index(reference), levels.index(other)))
+            factors.sort(key=lambda f: f.column)
+            factor = factors[0] if len(factors) == 1 else tuple(factors)
+        factor_by_name = {f.name: f for f in _factor_columns(factor)}
         specs = []
         for name, bound in fields.items():
-            if factor is not None and name == columns[factor.column]:
-                specs.append((1, len(factor.levels)-1, True))
+            if name in factor_by_name:
+                specs.append((1, len(factor_by_name[name].levels)-1, True))
             else:
                 width, radius = bound if isinstance(bound, (list, tuple)) else (1, bound)
                 specs.append((width, radius, name in nonnegative))

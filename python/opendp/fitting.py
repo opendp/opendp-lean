@@ -12,7 +12,7 @@ from operator import index
 
 from ._backend import (
     Measurement, MomentDatasetDomain, MomentGroupedDomain, MomentView, OpenDPException, Transformation, _Code,
-    _Value, _bits, _call, _decode, _encode, _factor_records, _moment_list, _space, _with_domain,
+    _Value, _bits, _call, _decode, _encode, _factor_columns, _factor_records, _moment_list, _space, _with_domain,
     grouped_moments_domain, moments_domain, symmetric_distance,
 )
 from ._privacy import calibrate, input_distance, privacy_budget, record_budget_certificate
@@ -983,6 +983,8 @@ def _factor_wire_value(shape, levels):
 
 
 def _factor_value(factor):
+    if isinstance(factor, tuple):
+        return _pair(_encode(_Code.NAT_LIST, [7]), _moment_list(_factor_value(f) for f in factor))
     return _factor_wire_value((factor.column, factor.reference, factor.other),
                               (label.encode("utf-8") for label in (factor.name, *factor.levels)))
 
@@ -1004,7 +1006,10 @@ def _linear_schema_value(schema):
         return _pair(tag, _pair(names, _linear_schema_value(source)))
     if header[0] == 4:
         source, (shape, labels) = payload
-        return _pair(tag, _pair(_linear_schema_value(source), _factor_wire_value(shape, labels)))
+        factors = (_pair(_encode(_Code.NAT_LIST, shape),
+                         _moment_list(_factor_wire_value(*f) for f in labels)) if shape == [7] else
+                   _factor_wire_value(shape, labels))
+        return _pair(tag, _pair(_linear_schema_value(source), factors))
     if header[0] == 3:
         source, (radius, (center, scale)) = payload
         clip = _design_clip_value({"radius": radius, "center": center, "scale": scale})
@@ -1024,8 +1029,9 @@ def _linear_state(value, design, names, factor, field_count, domain_columns):
     columns = None
     if factor is not None:
         factor, columns = factor
-        name = columns[factor.column]
-        labels.update(((field_count, j), f"factor({name})[{level}]") for j, level in enumerate(factor.levels))
+        for offset, f in enumerate(_factor_columns(factor)):
+            name = columns[f.column]
+            labels.update(((field_count+offset, j), f"factor({name})[{level}]") for j, level in enumerate(f.levels))
 
     def label(ref):
         return labels.get(ref, f"x{ref[0]}[{ref[1]}]")
@@ -1070,8 +1076,9 @@ class LinearState(TransformationMixin):
         used = {ref for term in self._terms for ref in term}
         factor = self._factor
         if factor is not None:
-            used = {ref for ref in used if ref[0] != self._field_count}
-            used.add((factor.column, 0))
+            used = {ref for ref in used if ref[0] < self._field_count}
+            used.update((f.column, 0) for f in _factor_columns(factor))
+        by_column = {f.column: f for f in _factor_columns(factor)}
 
         def fields(row):
             if not isinstance(row, Mapping):
@@ -1083,7 +1090,7 @@ class LinearState(TransformationMixin):
             for i, j in sorted(used):
                 col = result[i]
                 col.extend([0.] * (j+1-len(col)))
-                col[j] = (factor.code(row[self._columns[i]]) if factor is not None and i == factor.column else
+                col[j] = (by_column[i].code(row[self._columns[i]]) if i in by_column else
                           row[labels.get((i, j), f"x{i}[{j}]")])
             return result
 
@@ -1099,11 +1106,12 @@ class LinearState(TransformationMixin):
         terms = self._terms
         if self._factor is not None:
             columns = getattr(domain, "columns", ())
-            used = {i for term in terms for i, _ in term if i != self._field_count}
-            if (getattr(domain, "factor", None) != self._factor or
+            used = {i for term in terms for i, _ in term if i < self._field_count}
+            declared = {f.column: f for f in _factor_columns(getattr(domain, "factor", None))}
+            if (any(declared.get(f.column) != f for f in _factor_columns(self._factor)) or
                     any(i >= len(columns) or columns[i] != self._columns[i] for i in used)):
                 raise ValueError("Prediction requires the fitted factor vocabulary and predictor positions")
-            terms = [tuple((len(columns) if i == self._field_count else i, j) for i, j in term)
+            terms = [tuple((len(columns)+i-self._field_count if i >= self._field_count else i, j) for i, j in term)
                      for term in terms]
         return _encode(_Code.NAT_LIST, [2]), self._native_state(), _prediction_terms(terms, self._factor)
 
@@ -1227,6 +1235,8 @@ class _GroupedLinearPlan(FitPlan):
 def _grouped_linear_plan(model, domain, metric, random):
     rows = domain.row_domain
     flags, responses, terms, labels, alpha, factor = model._design(rows, grouped=True)
+    if len(_factor_columns(factor)) > 1:
+        raise ValueError("Multiple factors require ordinary row fits")
     if random and len(responses) != 2:
         raise ValueError("Random intercept fits require one response")
     flags = (*flags, 1) if model.response_gram else flags
@@ -1273,9 +1283,10 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     nonnegative scalar field. Alpha is a sum-of-squares penalty.
     An optional design_clip maps the expanded predictors into a bounded
     training field using a radius and ordered public center and scale.
-    Use factor(column) for one named field with a public vocabulary declared
-    in moments_domain. The convenience bounds route also accepts schema,
-    with None as the bound for the factor slot. For whole-person records,
+    Use factor(column) for named fields with public vocabularies declared
+    in moments_domain. Multiple factors require ordinary row fits, an
+    intercept, and hierarchical interactions. The convenience bounds route
+    also accepts schema, with None as the bound for each factor slot. For whole-person records,
     declare person and public max_units and max_rows_per_unit, or supply a
     grouped domain. A matching (1 | person) adds moment variance components
     to pooled OLS. Set retain_moments to project or refit on the same draw.
@@ -1338,7 +1349,9 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
             declared = getattr(declared_domain, "row_domain", declared_domain).factor
             if factor != declared:
                 raise ValueError("The estimator and domain factor schemas disagree")
-        factor_name = None if factor is None else factor.name
+        factors = _factor_columns(factor)
+        factor_by_name = {f.name: f for f in factors}
+        factor_columns = {f.column for f in factors}
         if factor is not None and any(schema.get(name) != (i, 0)
                  for i, (name, (width, _, _)) in enumerate(zip(domain.columns, domain.fields, strict=True))
                  if width == 1):
@@ -1362,24 +1375,33 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
             responses = [responses]
         def numeric(ref):
             result = resolve(ref)
-            if factor is not None and result[0] == factor.column:
+            if result[0] in factor_columns:
                 raise ValueError("The declared factor column requires factor() and cannot be a response or weight")
             return result
 
         def predictor(ref):
             if self.formula is not None and isinstance(ref, tuple):
                 name, = ref
-                if name != factor_name:
+                if name not in factor_by_name:
                     raise ValueError("factor() requires its declared public vocabulary")
-                return factor.column, 0
+                return factor_by_name[name].column, 0
             return numeric(ref)
 
         ys = tuple(x for ref in responses for x in numeric(ref))
         xs = tuple(tuple(x for ref in ([term] if isinstance(term, str) else term) for x in predictor(ref))
                    for term in terms)
         weight = () if self.weight is None else numeric(self.weight)
-        if factor is not None and not any(i == factor.column for term in xs for i in term[::2]):
-            factor = None
+        used = tuple(f for f in factors if any(i == f.column for term in xs for i in term[::2]))
+        if len(used) > 1:
+            terms_set = {tuple(sorted(zip(term[::2], term[1::2]))) for term in xs}
+            for term in xs:
+                refs = tuple(zip(term[::2], term[1::2]))
+                for f in used:
+                    if any(i == f.column for i, _ in refs):
+                        lower = tuple(sorted(ref for ref in refs if ref[0] != f.column))
+                        if (not lower and intercept is not None and not bool(intercept)) or (lower and lower not in terms_set):
+                            raise ValueError("Multiple factors require an intercept and hierarchical factor interactions")
+        factor = None if not used else used[0] if len(used) == 1 else used
         alpha = float(self.alpha)
         if not math.isfinite(alpha) or alpha < 0:
             raise ValueError("Alpha must be finite and nonnegative")

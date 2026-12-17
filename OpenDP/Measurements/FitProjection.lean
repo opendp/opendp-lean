@@ -1,6 +1,6 @@
 module
 
-public import OpenDP.Measurements.FactorRows
+public import OpenDP.Measurements.MultipleFactorRows
 
 @[expose] public section
 
@@ -11,14 +11,16 @@ set_option warningAsError true
 structure FitPlanLayout where
   source : FitLayout
   clip : Option DesignClip := none
-  factor : Option FitFactor := none
+  factor : Option FitFactorSet := none
   deriving DecidableEq
 
 def FitPlanLayout.inputDomain (l : FitPlanLayout) : MomentDatasetDomain MomentFieldDomain :=
   let d := l.source.domain
-  if l.factor.isSome then
-    momentDatasetDomain ⟨d.vector.elementDomain.fields.pop⟩ d.maxRows d.vector.size.isSome
-  else d
+  match l.factor with
+  | none => d
+  | some fs =>
+    let fields := fs.factors.foldl (fun fields _ => fields.pop) d.vector.elementDomain.fields
+    momentDatasetDomain ⟨fields⟩ d.maxRows d.vector.size.isSome
 
 def FitPlanLayout.mapped (l : FitPlanLayout) : Bool :=
   l.clip.isSome || l.factor.isSome
@@ -30,7 +32,7 @@ def FitPlanLayout.moments (l : FitPlanLayout) : FitLayout :=
 
 def FitPlanLayout.requests (l : FitPlanLayout) : List RowMomentRequest :=
   match l.source,l.factor,l.clip with
-  | .linear source,some _,none => factorFitRequests source l.inputDomain.vector.elementDomain.fields.size
+  | .linear source,some ⟨[_]⟩,none => factorFitRequests source l.inputDomain.vector.elementDomain.fields.size
   | _,_,_ => l.moments.requests
 
 /-- Physical binding still requires the certified map for the source design. -/
@@ -49,8 +51,9 @@ def FitPlanLayout.compatibleRows (source target : FitPlanLayout) : Bool :=
     if source.clip.isSome then
       source.factor == target.factor && x.design.terms == y.design.terms
     else match source.factor,target.factor with
-    | some f, none =>
-      (y.design.responses ++ y.design.weight.toList ++ y.design.terms.flatten).all (·.1 != f.column)
+    | some fs, none =>
+      (y.design.responses ++ y.design.weight.toList ++ y.design.terms.flatten).all
+        (fun ref => fs.factors.all (fun f => ref.1 != f.column))
     | a,b => a == b
   | _,_ =>
     let a := source.source.summaryLayout
@@ -86,7 +89,7 @@ structure LinearFitConsumer where
   layout : LinearFitLayout
   penalty : Rat
   clip : Option DesignClip
-  factor : Option FitFactor
+  factor : Option FitFactorSet
 
 def LinearFitConsumer.tag (c : LinearFitConsumer) : FitPlanLayout :=
   ⟨.linear c.layout, c.clip, c.factor⟩

@@ -48,8 +48,8 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
 \arguments{
   \item{bounds}{Named numeric bounds for scalar fields. Use \code{NA} for
     the factor slot.}
-  \item{schema}{Optional one-element named list for the factor column.
-    Its ordered distinct string \code{levels}, optional \code{reference}
+  \item{schema}{Optional named list of public factor columns. Each entry's
+    ordered distinct string \code{levels}, optional \code{reference}
     (defaults to the first level), and required \code{other} label are public.
     Missing and unknown labels are pooled into \code{other}.}
   \item{requests}{Optional \code{mapped_requests} from a plan whose
@@ -78,7 +78,7 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
     compiled on its output domain.}
   \item{release}{Finite noisy vector from the specified workload.}
   \item{formula}{Formula, or a named list of formulas for a joint row fit,
-    with numeric products, optional intercept and up to one
+    with numeric products, optional intercept and
     \code{factor(column)} with a public schema.
     Use \code{cbind} for multiple responses. \code{(1 | person)} adds
     a random intercept for the declared protected person. A numeric IV
@@ -114,6 +114,10 @@ Interactions use nonreference deviations when the numeric term also
 appears globally, and include every level otherwise. These rules apply
 after term collection. The plan exposes the expanded order in
 \code{term_columns}. Ridge penalizes the requested coefficient basis.
+Multiple factors require ordinary rows, an intercept and hierarchical
+factor interactions: terms formed by removing a factor must also be present.
+Their physical workload uses generic polynomial certificates. The more
+specialized partition encoding remains available for one factor.
 For a clipped formula, training uses the complete expanded predictor
 list, and prediction uses the unclipped terms.
 

@@ -4938,3 +4938,70 @@ def check_instrumental_variables():
 
 
 check_instrumental_variables()
+
+
+def check_multiple_factor_interaction():
+    from unittest import TestCase
+
+    bounds = {"g": None, "h": None, "y": 10.}
+    schema = {"g": {"levels": ["A", "B"], "other": "B"},
+              "h": {"levels": ["C", "D"], "other": "D"}}
+    domain = dp.moments_domain(bounds, max_rows=8, fixed=False, schema=schema)
+    rows = [{"g": g, "h": h, "y": y} for g, h, y in
+            (("A", "C", 1.), ("B", "C", 2.), ("A", "D", 3.), ("B", "D", 5.))]
+    model = dp.LinearModel("y ~ factor(g) * factor(h)", response_gram=True)
+    plan = model.plan(domain)
+    release = plan.moments_from_release(plan.transformation(rows), scale=.25)
+    state, = plan.fit_from_moments(release)
+    np.testing.assert_allclose((state.intercept_[0], *state.coef_[0]), (1., 1., 2., 1.), atol=1e-12)
+    assert state.feature_names_ == ("factor(g)[B]", "factor(h)[D]", "factor(g)[B]:factor(h)[D]")
+    np.testing.assert_allclose(state.predict(rows), [1., 2., 3., 5.], atol=1e-12)
+    np.testing.assert_allclose(state.predict([{"g": None, "h": "unknown"}]), [5.], atol=1e-12)
+    np.testing.assert_allclose(release.residual_crossproducts(state), [[0.]], atol=1e-12)
+    projected = plan.project_moments(release)
+    assert projected.fit(0.)[0] == state
+    tx = state._rowwise_transformation(domain, dp.symmetric_distance(), "predict")
+    np.testing.assert_allclose([row[-1][0] for row in tx(rows)], [1., 2., 3., 5.], atol=1e-12)
+    weighted_bounds = {**bounds, "w": 2.}
+    weighted_domain = dp.moments_domain(weighted_bounds, max_rows=8, fixed=False, schema=schema,
+                                         nonnegative=["w"])
+    weighted_rows = [{**row, "w": 1.} for row in rows]
+    for options in ({"weight": "w"}, {"design_clip": {"radius": 2.}}):
+        checked = dp.LinearModel(model.formula, response_gram=True, **options).plan(weighted_domain)
+        checked_release = checked.moments_from_release(checked.transformation(weighted_rows))
+        checked_state, = checked.fit_from_moments(checked_release)
+        np.testing.assert_allclose(checked_state.predict(weighted_rows), [1., 2., 3., 5.], atol=1e-12)
+        np.testing.assert_allclose(checked_release.residual_crossproducts(checked_state), [[0.]], atol=1e-12)
+    reversed_schema = {"h": schema["h"], "g": schema["g"]}
+    same = dp.LinearModel(model.formula, response_gram=True).plan(
+        dp.moments_domain(bounds, max_rows=8, fixed=False, schema=reversed_schema))
+    assert same.fit_from_moments(release)[0] == state
+    changed = {**schema, "h": {"levels": ["D", "C"], "other": "D"}}
+    wrong = dp.LinearModel(model.formula, response_gram=True).plan(
+        dp.moments_domain(bounds, max_rows=8, fixed=False, schema=changed))
+    with TestCase().assertRaises(dp.OpenDPException):
+        wrong.fit_from_moments(release)
+    for formula in ("y ~ 0 + factor(g) + factor(h)", "y ~ factor(g):factor(h)"):
+        with TestCase().assertRaisesRegex(ValueError, "hierarchical"):
+            dp.LinearModel(formula).plan(domain)
+    import pandas as pd
+    data = pd.DataFrame(rows)
+    private = dp.LinearModel(model.formula, bounds=bounds, schema=schema, max_rows=8,
+                             response_gram=True, retain_moments=True)
+    private.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e12))
+    assert private.refit() == private.state_
+    np.testing.assert_allclose(private.predict(data), data.y, atol=.01)
+    three_bounds = {"g": None, "h": None, "k": None, "y": 40.}
+    three_schema = {**schema, "k": {"levels": ["E", "F"], "other": "F"}}
+    three_domain = dp.moments_domain(three_bounds, max_rows=8, fixed=False, schema=three_schema)
+    triple = []
+    for g, h, k in product((0, 1), repeat=3):
+        y = 1+2*g+3*h+4*k+5*g*h+6*g*k+7*h*k+8*g*h*k
+        triple.append({"g": ("A", "B")[g], "h": ("C", "D")[h], "k": ("E", "F")[k], "y": float(y)})
+    formula = "y ~ factor(g)+factor(h)+factor(k)+factor(g):factor(h)+factor(g):factor(k)+factor(h):factor(k)+factor(g):factor(h):factor(k)"
+    triple_plan = dp.LinearModel(formula).plan(three_domain)
+    triple_state, = triple_plan.fit_from_moments(triple_plan.moments_from_release(triple_plan.transformation(triple)))
+    np.testing.assert_allclose((triple_state.intercept_[0], *triple_state.coef_[0]), range(1, 9), atol=1e-10)
+
+
+check_multiple_factor_interaction()

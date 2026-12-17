@@ -18,28 +18,33 @@ moments_domain <- function(bounds, max_rows, fixed = TRUE, nonnegative = charact
         stop("expected named numeric bounds and declared nonnegative columns")
     factor <- NULL
     if (!is.null(schema)) {
-        if (!is.list(schema) || length(schema) != 1L || !isTRUE(names(schema) %in% columns))
-            stop("expected one named public factor schema")
-        column <- match(names(schema), columns)
-        spec <- schema[[1L]]
-        if (!is.na(bounds[column]) || !is.list(spec) || anyDuplicated(names(spec)) ||
-            !all(names(spec) %in% c("levels", "reference", "other")))
-            stop("declare the factor bound as NA and supply levels, reference (optional) and other")
-        levels <- spec[["levels"]]
-        if (!is.character(levels) || !length(levels) || anyNA(levels))
-            stop("expected distinct public string levels")
-        levels <- enc2utf8(levels)
-        if (anyDuplicated(levels)) stop("expected distinct public string levels")
-        lookup <- function(label) {
-            if (!is.character(label) || length(label) != 1L || is.na(label) || !(label %in% levels))
-                stop("reference and fallback must be public levels")
-            match(label, levels) - 1L
+        if (!is.list(schema) || !length(schema) || is.null(names(schema)) ||
+            any(!nzchar(names(schema))) || anyDuplicated(names(schema)) || !all(names(schema) %in% columns))
+            stop("expected named public factor schemas")
+        factors <- list()
+        for (name in columns[columns %in% names(schema)]) {
+            column <- match(name, columns)
+            spec <- schema[[name]]
+            if (!is.na(bounds[column]) || !is.list(spec) || anyDuplicated(names(spec)) ||
+                !all(names(spec) %in% c("levels", "reference", "other")))
+                stop("declare the factor bound as NA and supply levels, reference (optional) and other")
+            levels <- spec[["levels"]]
+            if (!is.character(levels) || !length(levels) || anyNA(levels))
+                stop("expected distinct public string levels")
+            levels <- enc2utf8(levels)
+            if (anyDuplicated(levels)) stop("expected distinct public string levels")
+            lookup <- function(label) {
+                if (!is.character(label) || length(label) != 1L || is.na(label) || !(label %in% levels))
+                    stop("reference and fallback must be public levels")
+                match(label, levels) - 1L
+            }
+            reference <- if (is.null(spec[["reference"]])) 0L else lookup(spec[["reference"]])
+            factors[[length(factors)+1L]] <- list(shape = c(column - 1L, reference, lookup(spec[["other"]])),
+                                                   name = columns[column], levels = levels)
+            bounds[column] <- length(levels) - 1
+            nonnegative <- union(nonnegative, columns[column])
         }
-        reference <- if (is.null(spec[["reference"]])) 0L else lookup(spec[["reference"]])
-        factor <- list(shape = c(column - 1L, reference, lookup(spec[["other"]])),
-                       name = columns[column], levels = levels)
-        bounds[column] <- length(levels) - 1
-        nonnegative <- union(nonnegative, columns[column])
+        factor <- if (length(factors) == 1L) factors[[1L]] else structure(factors, class = "odp_factor_set")
     }
     d <- .domain(.call("domain_moments", .fit_encode("natList", rep(1, length(bounds))),
                        .fit_encode("f64Array", bounds),
@@ -48,6 +53,10 @@ moments_domain <- function(bounds, max_rows, fixed = TRUE, nonnegative = charact
     d$columns <- columns
     d$factor <- factor
     d
+}
+
+.lm_factors <- function(factor) {
+    if (is.null(factor)) list() else if (inherits(factor, "odp_factor_set")) unclass(factor) else list(factor)
 }
 
 grouped_moments_domain <- function(bounds, max_units, max_rows_per_unit,
@@ -167,9 +176,12 @@ grouped_moments_domain <- function(bounds, max_units, max_rows_per_unit,
     .fit_pair(.fit_encode("natList", shape),
               .fit_tuple(lapply(levels, function(label) .fit_encode("natList", label))))
 
-.fit_factor <- function(factor)
+.fit_factor <- function(factor) {
+    if (inherits(factor, "odp_factor_set"))
+        return(.fit_pair(.fit_encode("natList", 7L), .fit_tuple(lapply(.lm_factors(factor), .fit_factor))))
     .fit_factor_wire(factor$shape, lapply(c(factor$name, factor$levels), function(label)
         as.integer(charToRaw(enc2utf8(label)))))
+}
 
 .lm_codes <- function(x, factor) {
     code <- if (is.character(x) || is.factor(x)) match(as.character(x), factor$levels) - 1L
@@ -181,8 +193,10 @@ grouped_moments_domain <- function(bounds, max_units, max_rows_per_unit,
 .lm_factor_records <- function(data, domain) {
     if (!is.null(domain$factor) && is.data.frame(data)) {
         data <- data[domain$columns]
-        slot <- domain$factor$shape[1L] + 1L
-        data[[slot]] <- .lm_codes(data[[slot]], domain$factor)
+        for (factor in .lm_factors(domain$factor)) {
+            slot <- factor$shape[1L] + 1L
+            data[[slot]] <- .lm_codes(data[[slot]], factor)
+        }
     }
     data
 }
@@ -322,25 +336,37 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
     if (random && (!is.null(weight) || alpha != 0 || length(parsed$responses) != 1L))
         stop("random intercept fits require unweighted single-response OLS")
     if (!is.null(weight) && length(weight) != 1L) stop("expected one scalar weight column")
-    factor <- domain$factor
-    factor_name <- if (is.null(factor)) character() else columns[factor$shape[1L] + 1L]
+    factors <- .lm_factors(domain$factor)
+    factor_name <- vapply(factors, `[[`, "", "name")
     if (any(c(parsed$responses, weight) %in% factor_name))
         stop("the factor column cannot be a response or weight")
-    used_factor <- FALSE
+    used_factor <- character()
     normalize <- function(term) vapply(term, function(node) {
         if (is.list(node)) {
-            if (!identical(node$factor, factor_name)) stop("factor() requires its declared public vocabulary")
-            used_factor <<- TRUE
-            return(factor_name)
+            if (!(node$factor %in% factor_name)) stop("factor() requires its declared public vocabulary")
+            used_factor <<- union(used_factor, node$factor)
+            return(node$factor)
         }
         if (node %in% factor_name) stop("the declared factor column requires factor()")
         node
     }, "")
     terms <- lapply(parsed$terms, normalize)
+    factors <- Filter(function(f) f$name %in% used_factor, factors)
+    factor <- if (!length(factors)) NULL else if (length(factors) == 1L) factors[[1L]] else
+        structure(factors, class="odp_factor_set")
+    if (grouped && length(factors) > 1L) stop("multiple factors require ordinary row fits")
+    if (length(factors) > 1L) for (f in factors) for (term in terms) {
+        if (f$name %in% term) {
+            lower <- term[term != f$name]
+            present <- any(vapply(terms, function(other) identical(sort(other), sort(lower)), TRUE))
+            if ((!length(lower) && !parsed$intercept) || (length(lower) && !present))
+                stop("multiple factors require an intercept and hierarchical factor interactions")
+        }
+    }
     flags <- c(as.integer(parsed$intercept), .lm_refs(columns, if (is.null(weight)) character() else weight),
                if (.flag(response_gram)) 1L)
     spec <- .fit_design(flags, .lm_refs(columns, parsed$responses), .lm_term_refs(columns, terms))
-    if (used_factor) spec <- .fit_pair(spec, .fit_factor(factor))
+    if (length(factors)) spec <- .fit_pair(spec, .fit_factor(factor))
     space <- make_space(domain, input_metric)
     if (grouped) {
         bytes <- function(name) .fit_encode("natList", as.integer(charToRaw(enc2utf8(name))))
@@ -393,8 +419,10 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
         labels <- columns[ids]
         if (encoded_factor && any(ids > length(columns))) {
             j <- which(ids > length(columns))
-            levels <- factor$levels[term[2L*j] + 1L]
-            labels[j] <- paste0("factor(", factor_name, ")[", levels, "]")
+            for (k in j) {
+                f <- factors[[ids[k] - length(columns)]]
+                labels[k] <- paste0("factor(", f$name, ")[", f$levels[term[2L*k] + 1L], "]")
+            }
         }
         labels
     })
@@ -451,12 +479,14 @@ dp_lm_predict_rows <- function(object, domain, input_metric = symmetric_distance
     if (!is.null(factor)) {
         used <- unique(unlist(lapply(terms, function(term) term[seq(1, length(term), by = 2)] + 1L)))
         used <- used[used <= length(object$columns)]
-        if (!identical(factor, domain$factor) ||
+        declared <- .lm_factors(domain$factor)
+        if (!all(vapply(.lm_factors(factor), function(f) any(vapply(declared, identical, TRUE, f)), TRUE)) ||
             !identical(domain$columns[used], object$columns[used]))
             stop("prediction requires the fitted factor vocabulary and predictor positions")
         terms <- lapply(terms, function(term) {
             fields <- seq(1, length(term), by = 2)
-            term[fields[term[fields] == length(object$columns)]] <- length(domain$columns)
+            mapped <- fields[term[fields] >= length(object$columns)]
+            term[mapped] <- term[mapped] - length(object$columns) + length(domain$columns)
             term
         })
     }
@@ -475,10 +505,12 @@ predict.odp_linear_state <- function(object, newdata, ...) {
         !all(vapply(newdata[used], is.numeric, TRUE))) stop("expected public numeric predictor columns")
     fields <- lapply(object$columns, function(col) if (col %in% used) newdata[[col]] else NULL)
     if (!is.null(factor)) {
-        slot <- factor$shape[1L] + 1L
-        col <- object$columns[slot]
-        if (!(col %in% names(newdata))) stop("expected the declared factor predictor column")
-        fields[[slot]] <- .lm_codes(newdata[[col]], factor)
+        for (f in .lm_factors(factor)) {
+            slot <- f$shape[1L] + 1L
+            col <- object$columns[slot]
+            if (!(col %in% names(newdata))) stop("expected the declared factor predictor column")
+            fields[[slot]] <- .lm_codes(newdata[[col]], f)
+        }
     }
     rows <- lapply(seq_len(nrow(newdata)), function(i) .fit_tuple(lapply(fields, function(field)
         .fit_encode("f64Array", if (is.null(field)) numeric() else field[[i]]))))
@@ -689,8 +721,11 @@ dp_lm_moments <- function(plan, release, scale = NULL) {
     }
     if (schema[[1L]][[1L]] == 4) {
         factor <- payload[[2L]]
+        encoded <- if (identical(as.integer(factor[[1L]]), 7L))
+            .fit_pair(.fit_encode("natList", 7L), .fit_tuple(lapply(factor[[2L]], function(f)
+                .fit_factor_wire(f[[1L]], f[[2L]])))) else .fit_factor_wire(factor[[1L]], factor[[2L]])
         return(.fit_pair(header, .fit_pair(.lm_schema_value(payload[[1L]]),
-                                          .fit_factor_wire(factor[[1L]], factor[[2L]]))))
+                                          encoded)))
     }
     if (schema[[1L]][[1L]] == 3) {
         clip <- payload[[2L]]

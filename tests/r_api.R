@@ -341,6 +341,34 @@ local({
         schema=list(g=list(levels=c("A","B"),other="B")))
     stopifnot(isTRUE(all.equal(unname(coef(factor_fit)), c(-1,2,4,3), tolerance=.01)))
 })
+
+local({
+    bounds <- c(g=NA, h=NA, y=10)
+    schema <- list(g=list(levels=c("A","B"),other="B"), h=list(levels=c("C","D"),other="D"))
+    domain <- moments_domain(bounds,8,fixed=FALSE,schema=schema)
+    data <- data.frame(g=c("A","B","A","B"), h=c("C","C","D","D"), y=c(1,2,3,5))
+    plan <- dp_lm_plan(y ~ factor(g)*factor(h),domain,response_gram=TRUE)
+    moments <- dp_lm_moments(plan,invoke(plan$transformation,data),scale=.25)
+    state <- dp_lm_refit(plan,moments)
+    close <- function(x,y) isTRUE(all.equal(x,y,tolerance=1e-12,check.attributes=FALSE))
+    stopifnot(close(coef(state),c(1,1,2,1)), close(predict(state,data),data$y),
+              close(predict(state,data.frame(g=NA,h="unknown")),5),
+              close(dp_lm_residual_crossproducts(moments,state),matrix(0)),
+              close(coef(dp_lm_refit(plan,dp_lm_project(plan,moments))),coef(state)))
+    row_predictions <- invoke(dp_lm_predict_rows(state,domain),data)
+    stopifnot(close(vapply(row_predictions, function(row) tail(row,1)[[1]], numeric(1)), data$y))
+    changed <- schema
+    changed$h$levels <- rev(changed$h$levels)
+    wrong <- dp_lm_plan(y ~ factor(g)*factor(h),moments_domain(bounds,8,FALSE,schema=changed),
+                        response_gram=TRUE)
+    stopifnot(fails(dp_lm_refit(wrong,moments)))
+    stopifnot(fails(dp_lm_plan(y ~ 0 + factor(g) + factor(h),domain),"hierarchical"),
+              fails(dp_lm_plan(y ~ factor(g):factor(h),domain),"hierarchical"))
+    private <- dp_lm(y ~ factor(g)*factor(h),data,unit_of(contributions=1),loss_of(rho=1e12),
+                     bounds=bounds,max_rows=8,schema=schema,response_gram=TRUE,retain_moments=TRUE)
+    stopifnot(close(coef(dp_lm_refit(private)),coef(private$model)),
+              isTRUE(all.equal(as.numeric(predict(private$model,data)),data$y,tolerance=.01)))
+})
 for (i in 1:5) gc()
 stopifnot(collected)
 stopifnot(!".odp" %in% getNamespaceExports("opendplean"),

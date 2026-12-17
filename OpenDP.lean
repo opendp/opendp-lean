@@ -645,6 +645,17 @@ def fitFactor? (v : Value) : Option FitFactor := do
     String.fromUTF8? ⟨(bytes.map Nat.toUInt8).toArray⟩) | none
   return ⟨column,name,levels,reference,other⟩
 
+def fitFactorSetValue (fs : FitFactorSet) : Value :=
+  match fs.factors with
+  | [f] => fitFactorValue f
+  | factors => .product (.mk .natList [7]) (.list (factors.map fitFactorValue).toArray)
+
+def fitFactorSet? (v : Value) : Option FitFactorSet := do
+  let factors ← if (← v.first).as .natList == some [7] then
+      (← fitTuple? (← v.second)).mapM fitFactor?
+    else return ⟨[← fitFactor? v]⟩
+  if factors.length < 2 then none else some ⟨factors⟩
+
 def fitPlanBaseValue (l : FitPlanLayout) : Value :=
   match l.clip with
   | none => fitLayoutTag l.source
@@ -653,7 +664,7 @@ def fitPlanBaseValue (l : FitPlanLayout) : Value :=
 def fitPlanLayoutValue (l : FitPlanLayout) : Value :=
   match l.factor with
   | none => fitPlanBaseValue l
-  | some f => .product (.mk .natList [4]) (.product (fitPlanBaseValue l) (fitFactorValue f))
+  | some f => .product (.mk .natList [4]) (.product (fitPlanBaseValue l) (fitFactorSetValue f))
 
 def readFitPlanBase? (schema : Value) : Option FitPlanLayout := do
   if (← schema.first).as .natList == some [3] then
@@ -667,14 +678,14 @@ def readFitPlanLayout? (schema : Value) : Option FitPlanLayout := do
   if (← schema.first).as .natList != some [4] then readFitPlanBase? schema else
   let payload ← schema.second
   let base ← readFitPlanBase? (← payload.first)
-  let f ← fitFactor? (← payload.second)
+  let f ← fitFactorSet? (← payload.second)
   let .linear l := base.source | none
   let tag := { base with factor := some f }
   let d := tag.inputDomain
   let roles := l.design.responses ++ l.design.weight.toList
   if !f.validSlot d.vector.elementDomain || f.domain d != l.domain ||
       roles.any (fun i => (i.index? d.vector.elementDomain).isNone) ||
-      (roles ++ l.design.terms.flatten).any (fun i => i.1 == f.column) then none else
+      (roles ++ l.design.terms.flatten).any (fun i => f.factors.any (fun factor => i.1 == factor.column)) then none else
   return tag
 
 def fitPlan? (p : Packed) : Option (FitPlanLayout × Value × Nat × List (List (Nat × Rat))) := do
@@ -701,11 +712,11 @@ def fitConsumers? (d : MomentDatasetDomain MomentFieldDomain) (specifications : 
   let formulas ← (← fitTuple? (← args.second)).mapM fun spec => do
     let desc ← spec.first
     let head ← desc.first
-    let requested : Option (LinearFitLayout × Option FitFactor) :=
+    let requested : Option (LinearFitLayout × Option FitFactorSet) :=
       if (head.as .natList).isSome then
         (linearRequestedLayout? d desc).map (fun l => (l,none))
       else do
-        let f ← fitFactor? (← desc.second)
+        let f ← fitFactorSet? (← desc.second)
         let l ← f.expand? d (← linearDesign? head)
         some (l,some f)
     let (l,factor) ← requested
@@ -813,7 +824,7 @@ def ffiBindMappedFitLayout (rowMap p : Packed) (schema : Value) : Option Packed 
   let origin ← readFitPlanLayout? (← rowMap.momentViews)
   if !origin.sameDesignRows tag ||
       rowMap.input.domain != .momentRows || rowMap.output.domain != .momentRows then none else
-  let views ← if let (some f,none) := (tag.factor,tag.clip) then do
+  let views ← if let (some ⟨[f]⟩,none) := (tag.factor,tag.clip) then do
       let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
       let ⟨fields,physical,_⟩ ← p.rowMomentTerms
       if d != tag.moments.domain || fields != d.vector.elementDomain then none else
@@ -1181,9 +1192,9 @@ def ffiFitIV (release : Value) (target : Packed) : Option Value := do
   return .optional ((fitIV? reduced structural summary).map fun state =>
     .product schema (linearStateValue state))
 
-def linearPrediction? (v : Value) : Option (List LinearTerm × Option FitFactor) :=
+def linearPrediction? (v : Value) : Option (List LinearTerm × Option FitFactorSet) :=
   (linearTerms? v).map (fun ts => (ts,none)) <|>
-    (do return (← linearTerms? (← v.first),some (← fitFactor? (← v.second))))
+    (do return (← linearTerms? (← v.first),some (← fitFactorSet? (← v.second))))
 
 @[export odp_lean_apply_linear_fit]
 def ffiApplyLinearFit (state terms rows : Value) : Option Value := do
@@ -1358,7 +1369,7 @@ def makeGroupedLinearLayout? {K : Type} (d : MomentGroupedDomain K) (carrier : N
     else do
       let f ← fitFactor? (← desc.second)
       pure (← f.expand? flat (← readDesign (← desc.first)),some f) : Option (LinearFitLayout × Option FitFactor))
-  let tag : GroupedLinearLayout := ⟨⟨.linear l,none,factor⟩,person,columns,unit.maxRows,carrier,random⟩
+  let tag : GroupedLinearLayout := ⟨⟨.linear l,none,factor.map (fun f => ⟨[f]⟩)⟩,person,columns,unit.maxRows,carrier,random⟩
   if !tag.valid then none else
   let mapped ← factor.mapM (·.groupedRows? d)
   let target := mapped.elim d (·.outputDomain)

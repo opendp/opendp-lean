@@ -934,9 +934,9 @@ the original program if a certificate fails, a fixed-size candidate
 fails to improve the one-replacement map, or the additional arithmetic
 raises the one-addition map by more than 0.1 percent.
 
-#### One factor with public levels
+#### Factors with public levels
 
-Declare one categorical slot and its ordered string vocabulary in the
+Declare each categorical slot and its ordered string vocabulary in the
 bounded-row domain. The first level is the default reference. The required
 fallback `other` can be any declared level. It receives all missing and
 unmatched labels, including labels from a dataframe categorical column.
@@ -983,9 +983,26 @@ every level. The planner collects and normalizes terms before applying
 these rules. Predictor groups follow formula order, with `*` inserting both
 main effects before the interaction and an explicit `:` denoting a product.
 The example names are `(Intercept)`, `x`, `factor(g)[B]`, `factor(g)[C]`,
-`x:factor(g)[B]`, and `x:factor(g)[C]`. The grammar accepts one factor and
+`x:factor(g)[B]`, and `x:factor(g)[C]`. The grammar accepts categorical and
 numeric products, including repeated numeric factors. Weights and
 responses must refer to numeric columns.
+
+Ordinary row formulas can use multiple declared factors, for example
+`y ~ factor(g) * factor(h)`. These models require an intercept and
+hierarchical interactions: all lower-order terms of every interaction
+obtained by removing a factor must be present. Nonhierarchical terms and multi-factor whole-person fits
+are rejected. In a named joint fit, a requested design must cover the other
+designs when factors are used. Multi-factor workloads currently use generic
+polynomial moment certificates; the one-factor partition optimization
+described below applies to a single factor.
+
+```python
+schema = {"g": {"levels": ["A", "B"], "other": "B"},
+          "h": {"levels": ["C", "D"], "other": "D"}}
+domain = dp.moments_domain({"g": None, "h": None, "y": 10.},
+                           max_rows=8, fixed=False, schema=schema)
+model = dp.LinearModel("y ~ factor(g) * factor(h)", retain_moments=True)
+```
 
 The adapter supplies exact binary64 codes 0 through K−1 in a dedicated
 scalar slot. Lean interprets any fractional or invalid code as the same
