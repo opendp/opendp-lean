@@ -1,6 +1,7 @@
 """Public Python framework smoke tests, using only the adapter API."""
 import os
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from inspect import signature
 from itertools import product
 from pathlib import Path
@@ -11,6 +12,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 import opendp.prelude as dp
 
 # Constructor generation must retain existing language-facing signatures.
+assert dp.sklearn.linear_model.LinearRegression is dp.LinearRegression
+assert dp.sklearn.linear_model.Ridge is dp.Ridge
+assert dp.sklearn.decomposition.PCA is dp.PCA
+assert dp.sklearn.preprocessing.StandardScaler is dp.StandardScaler
+assert dp.domain_of(list[int]) == dp.vector_domain(dp.int_domain())
+assert dp.domain_of("Vec<int>") == dp.domain_of(list[int])
+assert dp.domain_of(dict[int, float]) == dp.domain_of("HashMap<int, float>")
+assert dp.metric_of("AbsoluteDistance<f64>") == dp.absolute_distance(T=float)
+assert dp.metric_of("LInfDistance< f64 >") == dp.linf_distance(T=float)
+assert dp.metric_of("LengthDistance") == dp.length_distance()
+assert dp.space_of(list[int])[1] == dp.symmetric_distance()
+assert dp.space_of(float)[1] == dp.absolute_distance(T=float)
+try:
+    dp.Context.compositor([1, 2], dp.unit_of(contributions=1), dp.loss_of(epsilon=1),
+                          domain=dp.vector_domain(dp.int_domain(), size=2))
+except ValueError:
+    pass
+else:
+    raise AssertionError("fixed-size vectors require even symmetric distance")
 assert str(signature(dp.m.make_laplace)) == '(input_domain, input_metric=None, scale=None)'
 assert str(signature(dp.m.then_noisy_top_k)) == '(*, scale, k, algorithm, negate=False)'
 
@@ -158,6 +178,166 @@ dp.enable_features("unproven")
 internal = dp.t._make_user_transformation(*args)
 dp.disable_features("unproven", "honest-but-curious")
 assert (plugin >> internal)(-3) == -3
+# Search uses only public relation checks and never invokes the mechanism.
+make_noise = lambda scale: dp.m.make_laplace(d, m, scale)
+scale = dp.binary_search_param(make_noise, 1, (0.5, 0), bounds=(1., 4.))
+assert make_noise(scale).check(1, (0.5, 0))
+assert dp.binary_search_chain(make_noise, 1, (0.5, 0), bounds=(1., 4.)).check(1, (0.5, 0))
+def make_custom_laplace(input_domain, input_metric, scale):
+    assert isinstance(input_domain, type(d)) and input_metric == dp.absolute_distance()
+    return dp.m.make_laplace(input_domain, input_metric, scale=scale)
+dp.register(make_custom_laplace)
+registered_context = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(epsilon=.5),
+                                           domain=d, split_evenly_over=1)
+registered_query = registered_context.query().custom_laplace()
+assert registered_query.param(bounds=(1., 4.)) == 2.
+assert registered_query.resolve(bounds=(1., 4.)).param == 2.
+registered_query.release(bounds=(1., 4.))
+standalone = dp.Query((d, dp.absolute_distance()), "approx_dp", d_in=1, d_out=.5).laplace()
+assert standalone.param(bounds=(1., 4.)) == 2.
+assert isinstance(standalone.release(data=1, bounds=(1., 4.)), int)
+inferred_context = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(epsilon=.5),
+                                         split_evenly_over=1)
+assert inferred_context.query().laplace().param(bounds=(1., 4.)) == scale
+public_context = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(epsilon=.5),
+                                       domain=d, split_evenly_over=1)
+assert public_context.query().laplace().param(bounds=(1., 4.)) == scale
+assert isinstance(public_context.query().laplace().release(bounds=(1., 4.)), int)
+assert len(public_context.current_privacy_loss()) == 1 and not public_context.remaining_privacy_loss()
+weighted = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(epsilon=1.),
+                                 domain=d, split_by_weights=[1, 3])
+first_query = weighted.query().laplace()
+assert first_query.param(bounds=(1., 8.)) == 4.
+first_query.release(bounds=(1., 8.))
+second_query = weighted.query().laplace()
+assert second_query.resolve(bounds=(1., 8.)).check(1, weighted.remaining_privacy_loss()[0])
+second_query.release(bounds=(1., 8.))
+assert len(weighted.current_privacy_loss()) == 2 and not weighted.remaining_privacy_loss()
+assert weighted.d_in == 1 and len(weighted.d_mids_consumed) == 2
+assert weighted.query_space == (d, dp.absolute_distance())
+weighted.d_mids_consumed.clear()
+assert len(weighted.current_privacy_loss()) == 2
+weighted_descending = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(epsilon=1.),
+                                            domain=d, split_by_weights=[3, 1])
+stale = weighted_descending.query().laplace(scale=1.5)
+weighted_descending.query().laplace(scale=2.).release()
+try:
+    stale.release()
+except ValueError:
+    pass
+else:
+    raise AssertionError("stale query exceeded the next native allocation")
+assert len(weighted_descending.remaining_privacy_loss()) == 1
+other_space_measurement = dp.m.make_laplace(dp.int_domain("i32"), dp.absolute_distance(), scale=4.)
+try:
+    weighted_descending(other_space_measurement)
+except ValueError as error:
+    assert "input spaces disagree" in str(error)
+else:
+    raise AssertionError("wrong-space submission accepted")
+assert len(weighted_descending.remaining_privacy_loss()) == 1
+
+# A native callback may reenter the binding, but must not consume a second
+# slot while the first runs. Host postprocessing, by contrast, runs after admission.
+reentrant = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(epsilon=1.),
+                                 domain=d, split_evenly_over=2)
+next_release = dp.m.make_laplace(d, m, scale=2.)
+context_entered, context_resume = Event(), Event()
+def during_native(_):
+    try:
+        reentrant(next_release)
+    except dp.OpenDPException as error:
+        assert "already answering" in str(error)
+    else:
+        raise AssertionError("reentrant admission should fail")
+    assert len(reentrant.remaining_privacy_loss()) == 1
+    context_entered.set()
+    if not context_resume.wait(10):
+        raise RuntimeError("test did not resume Context callback")
+    return 0
+
+dp.enable_features("honest-but-curious")
+reentrant_measurement = dp.m.make_user_measurement(d, m, during_native, next_release.map, TO=int)
+reentrant_query = reentrant.query() >> reentrant_measurement >> (lambda _: reentrant(next_release))
+with ThreadPoolExecutor(max_workers=1) as pool:
+    pending = pool.submit(reentrant_query.release)
+    try:
+        assert context_entered.wait(10)
+        try:
+            reentrant(next_release)
+        except dp.OpenDPException as error:
+            assert "already answering" in str(error)
+        else:
+            raise AssertionError("concurrent admission should fail")
+        assert len(reentrant.remaining_privacy_loss()) == 1
+    finally:
+        context_resume.set()
+    assert isinstance(pending.result(timeout=10), int)
+dp.disable_features("honest-but-curious")
+assert len(reentrant.current_privacy_loss()) == 2
+filtered = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(epsilon=1.), domain=d)
+filtered_query = filtered.query(epsilon=.5).laplace()
+assert filtered_query.param(bounds=(1., 4.)) == 2.
+filtered_query.release(bounds=(1., 4.))
+assert filtered.current_privacy_loss().approx_dp()[0] == .5
+assert filtered.remaining_privacy_loss()._parameters[0] == .5
+filtered.query().laplace(scale=2.).release()
+assert filtered.current_privacy_loss().approx_dp()[0] == 1.
+parent = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(epsilon=2.),
+                               domain=d, split_evenly_over=2)
+child_query = parent.query().identity().compositor(split_evenly_over=2)
+assert len(parent.current_privacy_loss()) == 0
+child = child_query.release()
+assert len(parent.current_privacy_loss()) == 1
+parent.query().laplace(scale=1.).release()
+child.query().laplace(scale=2.).release()
+child.query().laplace(scale=2.).release()
+assert len(child.current_privacy_loss()) == 2
+direct_parent = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(epsilon=1.),
+                                      domain=d, split_evenly_over=1)
+interactive = dp.c.make_adaptive_composition(d, dp.absolute_distance(), 1,
+                                           [dp.PrivacyBudget(approx_dp=(.5, 0))])
+direct_child = direct_parent(interactive)
+direct_child(dp.m.make_laplace(d, dp.absolute_distance(), scale=2.))
+assert len(direct_parent.current_privacy_loss()) == 1
+filter_parent = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(epsilon=1.), domain=d)
+filter_child = filter_parent.query(epsilon=.5).compositor().release()
+filter_child.query(epsilon=.5).laplace(scale=2.).release()
+assert filter_parent.current_privacy_loss().approx_dp()[0] == .5
+failed_filter = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(epsilon=1.), domain=d)
+def fail_after_release(_):
+    raise RuntimeError("postprocessing failed")
+failed_measurement = dp.m.make_laplace(d, dp.absolute_distance(), scale=2.).postprocess(fail_after_release)
+try:
+    failed_filter.query(epsilon=.5).then(failed_measurement).release()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("postprocessing should fail")
+assert failed_filter.current_privacy_loss().approx_dp()[0] == .5
+unbounded = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(epsilon=float('inf')), domain=d)
+unbounded.query(epsilon=.5).laplace(scale=2.).release()
+unbounded.query().laplace(scale=1.).release()
+assert unbounded.current_privacy_loss().approx_dp()[0] == 1.5
+zctx = dp.Context.compositor(1, dp.unit_of(absolute=1), dp.loss_of(rho=.5), domain=d)
+zchild = zctx.query(rho=.5).compositor(split_evenly_over=1).release()
+zchild.query().gaussian(scale=1.).release()
+assert zctx.current_privacy_loss().approx_zcdp()[0] <= .5
+try:
+    unbounded.remaining_privacy_loss()
+except ValueError:
+    pass
+else:
+    raise AssertionError("an unbounded odometer has no remaining budget")
+search_budget = dp.PrivacyBudget(approx_dp=(0.5, 0))
+search_accountant = dp.c.make_adaptive_composition(d, m, 1, [search_budget])
+search_context = dp.Context(search_accountant, search_accountant(1), 1, "approx_dp", search_budget)
+search_query = search_context.query().identity().laplace()
+assert search_query.param(bounds=(1., 4.)) == scale
+assert search_query.resolve(bounds=(1., 4.)).check(1, search_budget)
+assert isinstance(search_query.release(bounds=(1., 4.)), int)
+partial_context = dp.Context(search_accountant, search_accountant(1), 1, "approx_dp", search_budget)
+assert (partial_context.query() >> dp.t.then_identity() >> dp.m.then_laplace(scale=2.)).resolve().check(1, search_budget)
 release = plugin >> dp.m.make_laplace(d, m, 2.)
 assert release.check(1, (0.5, 0))
 assert -128 <= release(1) <= 127
@@ -457,7 +637,6 @@ else:
 
 # A callback runs outside the queryable lock. Its allocation is reserved
 # during execution and remains spent even if it fails.
-from threading import Event
 q = comp(-4)
 entered, resume = Event(), Event()
 reentrant = []
@@ -2394,8 +2573,11 @@ def test_estimator_api():
     unit = dp.unit_of(contributions=1)
     loss = dp.loss_of(epsilon=1., delta=1e-6)
     zloss = dp.loss_of(rho=1.)
-    rejected(lambda: dp.loss_of(epsilon=1.))
-    rejected(lambda: dp.loss_of(epsilon=1., delta=0.))
+    assert dp.loss_of(epsilon=1.) == dp.loss_of(epsilon=1., delta=0.)
+    assert dp.unit_of(absolute=1.) == (dp.absolute_distance(T=float), 1.)
+    assert dp.unit_of(l1=2.) == (dp.l1_distance(T=float), 2.)
+    assert dp.unit_of(l2=3.) == (dp.l2_distance(T=float), 3.)
+    assert dp.unit_of(local=True) == (dp.discrete_distance(), 1)
     rejected(lambda: dp.loss_of(epsilon=1., rho=.5, delta=1e-6))
     rejected(lambda: dp.unit_of(contributions=1, changes=1))
     assert dp.unit_of(changes=1)[1] == 2
@@ -2548,6 +2730,8 @@ def test_estimator_api():
     rejected(lambda: dp.Ridge(alpha=-1.).fit(Unreadable(), privacy_unit=dp.unit_of(changes=1),
                                              privacy_loss=zloss, domain=fixed))
     prototype = dp.PCA(1)
+    assert hasattr(prototype, "fit_transform") and not hasattr(prototype, "fit_predict")
+    assert hasattr(dp.Ridge(), "fit_predict") and not hasattr(dp.Ridge(), "fit_transform")
     frozen = prototype.make_measurement(fixed, unit[0], zloss[0], 2, zloss[1])
     prototype.set_params(n_components=2)
     assert frozen.check(2, zloss[1]) and len(frozen(rows).components_) == 1
@@ -2565,7 +2749,13 @@ def test_estimator_api():
     assert pack.map(1) == 2 and pack.output_domain.fixed
     context = dp.Context.compositor(calendar_rows, unit, loss, domain=calendar, split_evenly_over=3)
     prototype = dp.LinearRegression(y_bounds=(0., 100.))
-    query = (context.query() >> pack).sklearn(prototype)
+    transform_query = context.query() >> pack
+    assert transform_query.resolve(allow_transformations=True) is pack
+    rejected(transform_query.resolve)
+    query = transform_query.sklearn(prototype)
+    assert query.resolve() is query._chain
+    assert query.param() == getattr(query._chain, "param", None)
+    # Resolution and parameter inspection do not consume a query allocation.
     prototype.set_params(fit_intercept=False, y_bounds=None)
     first, second = query.release(), query.release()
     assert first is not second and first.state_ is not second.state_
@@ -2598,6 +2788,7 @@ def test_estimator_api():
     context = dp.Context.compositor(rows, dp.unit_of(changes=1), zloss, domain=fixed, split_evenly_over=1)
     failed = context.query().sklearn(FailedIngest())
     rejected(failed.release, RuntimeError)
+    assert len(context.current_privacy_loss()) == 1 and not context.remaining_privacy_loss()
     rejected(failed.release, dp.OpenDPException)
 
 

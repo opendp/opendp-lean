@@ -404,6 +404,25 @@ def _checked_fit(measurement, records, d_in, budget):
     return measurement(records)
 
 
+class _AvailableIfMethod:
+    """Expose a sklearn convenience method only when its inference method exists."""
+    def __init__(self, method):
+        self.method = method
+
+    def __call__(self, function):
+        self.function = function
+        return self
+
+    def __get__(self, instance, owner):
+        if instance is None:
+            if not hasattr(owner, self.method):
+                raise AttributeError(self.function.__name__)
+            return self.function
+        if not callable(getattr(instance, self.method, None)):
+            raise AttributeError(self.function.__name__)
+        return self.function.__get__(instance, owner)
+
+
 class MeasurementMixin:
     """A cloneable estimator that learns from one calibrated native release."""
     _state = None
@@ -469,9 +488,11 @@ class MeasurementMixin:
         self._ingest_release(state)
         return self
 
+    @_AvailableIfMethod("predict")
     def fit_predict(self, *args, **kwargs):
         raise NotImplementedError("Use a separate protected release for predictions on private rows")
 
+    @_AvailableIfMethod("transform")
     def fit_transform(self, *args, **kwargs):
         raise NotImplementedError("Use a separate protected release for transformations of private rows")
 

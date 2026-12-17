@@ -23,7 +23,8 @@ dp_lm_plan(formula, domain, alpha = 0, weight = NULL,
            input_metric = symmetric_distance(), transformation = NULL,
            extra = list(), response_gram = FALSE)
 dp_lm_measurement(plan, scale, retain_moments = FALSE)
-unit_of(contributions = NULL, changes = NULL)
+unit_of(contributions = NULL, changes = NULL, absolute = NULL, l1 = NULL,
+        l2 = NULL, local = NULL, identifier = NULL, ordered = FALSE, U = NULL)
 loss_of(epsilon = NULL, delta = NULL, rho = NULL)
 dp_lm(formula, data, privacy_unit, privacy_loss, domain = NULL,
       bounds = NULL, max_rows = NULL, alpha = 0, weight = NULL)
@@ -53,8 +54,11 @@ dp_lm_refit(plan, moments, alpha = plan$alpha)
   \item{data}{Data frame with the declared numeric columns.}
   \item{contributions, changes}{Number of insertions or removals, or number of
     replacements. One replacement counts as two symmetric edits.}
-  \item{epsilon, delta, rho}{Privacy parameters. Epsilon requires positive delta.
-    Supply either epsilon or rho.}
+  \item{absolute, l1, l2, local}{Numeric aggregate or local privacy distance.}
+  \item{identifier, ordered}{Not currently supported.}
+  \item{U}{Optional numeric distance type.}
+  \item{epsilon, delta, rho}{Privacy parameters. Supply either epsilon or rho.
+    A missing delta denotes zero; Gaussian model fitting requires positive delta.}
   \item{privacy_unit, privacy_loss}{The public unit and allowance returned by
     \code{unit_of} and \code{loss_of}.}
   \item{moments}{Tagged moments from a compatible plan.}

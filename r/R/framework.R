@@ -287,6 +287,10 @@ check <- function(x, d_in, d_out) {
     as.logical(.status("dyn_check", x$handle, a, b))
 }
 .construct <- function(name, domain, metric, ..., transformation = FALSE) {
+    if (name %in% c("make_laplace", "make_gaussian")) {
+        scale <- .unword(list(...)[[1L]], 2L)
+        if (!is.finite(scale) || scale < 0) stop("MakeTransformation: noise scale must be finite and nonnegative", call. = FALSE)
+    }
     s <- .as_space(domain, metric)
     h <- .call(name, s$handle, ...)
     if (transformation) .trans(h) else .measure(h)
@@ -306,11 +310,13 @@ check <- function(x, d_in, d_out) {
 .partial <- function(constructor, ...) {
     args <- list(...)
     force(constructor)
-    structure(function(space) do.call(constructor, c(list(space), args)), class = c("odp_partial", "function"))
+    structure(function(space) do.call(constructor, c(list(space), args)),
+              class = c("odp_partial", "function"), constructor = constructor, arguments = args)
 }
 chain <- function(left, right) {
     force(left)
     force(right)
+    if (inherits(left, "opendp_query")) return(.query_append(left, right))
     if (inherits(left, "odp_partial")) {
         f <- function(space) chain(left(space), right)
         return(structure(f, class = c("odp_partial", "function")))
@@ -466,12 +472,19 @@ accountant_add <- function(accountant, guarantee) {
     invisible(accountant)
 }
 accountant_guarantee <- function(accountant) .decode(.call("accountant_guarantee", .h(accountant, "odp_accountant")))
-query <- function(queryable, measurement) {
+query <- function(queryable, measurement, ...) {
+    if (inherits(queryable, "opendp_context")) {
+        if (!missing(measurement)) stop("supply query privacy arguments by name", call. = FALSE)
+        return(.context_query(queryable, ...))
+    }
+    if (length(list(...))) stop("unexpected query arguments", call. = FALSE)
     if (inherits(queryable, "odp_user_queryable"))
         return(.decode(.call("user_queryable_eval", queryable$handle,
                              .encode(odp_tags[["host"]], measurement))))
-    release <- .decode(.call("queryable_eval", .h(queryable, "odp_queryable"), .h(measurement, "odp_measurement")))
-    .finish(measurement$finish, release)
+    .finish(measurement$finish, .queryable_eval(queryable, measurement))
+}
+.queryable_eval <- function(queryable, measurement) {
+    .decode(.call("queryable_eval", .h(queryable, "odp_queryable"), .h(measurement, "odp_measurement")))
 }
 .adapt_transition <- function(transition) {
     if (!is.function(transition)) stop("expected a transition function", call. = FALSE)

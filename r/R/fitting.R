@@ -206,24 +206,41 @@ dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
              })
 }
 
-unit_of <- function(contributions = NULL, changes = NULL) {
-    if (is.null(contributions) == is.null(changes))
-        stop("specify exactly one of contributions and changes")
-    count <- if (is.null(changes)) contributions else changes
-    if (!is.numeric(count) || length(count) != 1L || !is.finite(count) ||
-        count < 0 || count != trunc(count)) stop("expected a nonnegative row count")
-    distance <- if (is.null(changes)) count else 2*count
-    .word(distance)
-    list(metric = symmetric_distance(), distance = distance)
+unit_of <- function(contributions = NULL, changes = NULL, absolute = NULL, l1 = NULL, l2 = NULL,
+                    local = NULL, identifier = NULL, ordered = FALSE, U = NULL) {
+    values <- list(contributions, changes, absolute, l1, l2, local)
+    if (sum(!vapply(values, is.null, logical(1))) != 1L) stop("specify exactly one distance")
+    if (!is.null(identifier) || isTRUE(ordered)) stop("identifier and ordered metrics are not supported")
+    if (!is.null(contributions) || !is.null(changes)) {
+        if (!is.null(U)) stop("U is only supported for numeric distances")
+        count <- if (is.null(changes)) contributions else changes
+        if (!is.numeric(count) || length(count) != 1L || !is.finite(count) ||
+            count < 0 || count != trunc(count)) stop("expected a nonnegative row count")
+        distance <- if (is.null(changes)) count else 2*count
+        .word(distance)
+        return(list(metric = symmetric_distance(), distance = distance))
+    }
+    if (!is.null(local)) {
+        if (!is.logical(local) || length(local) != 1L || is.na(local) || !is.null(U))
+            stop("local must be a Boolean and the only parameter")
+        return(list(metric = discrete_distance(), distance = as.integer(local)))
+    }
+    value <- Filter(Negate(is.null), list(absolute, l1, l2))[[1L]]
+    if (!is.numeric(value) || length(value) != 1L || !is.finite(value) || value < 0)
+        stop("expected a finite nonnegative distance")
+    type <- if (!is.null(U)) U else if (is.integer(value)) "Nat" else "f64"
+    constructor <- if (!is.null(absolute)) absolute_distance else if (!is.null(l1)) l1_distance else l2_distance
+    list(metric = constructor(type), distance = value)
 }
 
 loss_of <- function(epsilon = NULL, delta = NULL, rho = NULL) {
     if (is.null(epsilon) == is.null(rho)) stop("specify exactly one of epsilon and rho")
-    if (!is.null(epsilon)) {
-        if (is.null(delta) || (length(delta) == 1L && isTRUE(delta == 0)))
-            stop("Gaussian fitting requires positive delta for epsilon-DP")
-        privacy_budget(approx_dp = c(epsilon, delta))
-    } else privacy_budget(zCDP = c(rho, if (is.null(delta)) 0 else delta))
+    value <- if (is.null(epsilon)) rho else epsilon
+    kind <- if (is.null(epsilon)) "zCDP" else "approx_dp"
+    if (length(value) == 1L && is.numeric(value) && is.infinite(value) && value > 0 &&
+        (is.null(delta) || identical(as.double(delta), 0)))
+        return(structure(list(kind = kind), class = "odp_unbounded_budget"))
+    do.call(privacy_budget, setNames(list(c(value, if (is.null(delta)) 0 else delta)), kind))
 }
 
 dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,

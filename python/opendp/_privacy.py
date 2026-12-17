@@ -1,55 +1,85 @@
 """Public privacy declarations for the Lean estimator and Context adapters."""
 
+import math
 import struct
 import sys
 from operator import index
+from numbers import Real
 
-from ._backend import Measurement, PrivacyBudget, _bits, _budget_float, _call, symmetric_distance
+from ._backend import (Measurement, OpenDPException, PrivacyBudget, _bits, _budget_float, _call,
+                       absolute_distance, discrete_distance, l1_distance, l2_distance,
+                       symmetric_distance)
 
 
-def unit_of(*, contributions=None, changes=None):
-    """Declare the number of row edits a privacy unit can cause.
+def unit_of(*, contributions=None, changes=None, absolute=None, l1=None, l2=None,
+            local=None, identifier=None, ordered=False, U=None):
+    """Declare a metric and maximum influence of one privacy unit.
 
-    A contribution is one insertion or removal. A change is a replacement
-    and costs two symmetric edits.
+    Contributions are insertions or removals. Changes are represented as two
+    symmetric edits per replacement. Numeric aggregate distances and local
+    privacy are also supported. Identifier and ordered row metrics are not yet
+    supported by this backend.
     """
-    if (contributions is None) == (changes is None):
-        raise ValueError("Specify exactly one of contributions and changes")
-    value = contributions if changes is None else changes
-    if isinstance(value, bool) or index(value) < 0:
-        raise ValueError("Expected a nonnegative row count")
-    distance = index(value) * (1 if changes is None else 2)
-    return symmetric_distance(), distance
+    values = (contributions, changes, absolute, l1, l2, local)
+    if sum(value is not None for value in values) != 1:
+        raise ValueError("Specify exactly one distance")
+    if identifier is not None or ordered:
+        raise NotImplementedError("Identifier and ordered metrics are not supported")
+    if contributions is not None or changes is not None:
+        if U is not None:
+            raise ValueError("U is only supported for numeric distances")
+        value = contributions if contributions is not None else changes
+        if isinstance(value, bool) or index(value) < 0:
+            raise ValueError("Expected a nonnegative row count")
+        return symmetric_distance(), index(value) * (1 if changes is None else 2)
+    if local is not None:
+        if not isinstance(local, bool) or U is not None:
+            raise ValueError("local must be a Boolean and the only parameter")
+        return discrete_distance(), int(local)
+    value = next(value for value in (absolute, l1, l2) if value is not None)
+    if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+        raise ValueError("Expected a finite nonnegative distance")
+    constructor = absolute_distance if absolute is not None else l1_distance if l1 is not None else l2_distance
+    return constructor(T=U if U is not None else type(value)), value
 
 
 def loss_of(*, epsilon=None, delta=None, rho=None):
-    """Declare approximate DP or zCDP using the backend's certified budget."""
+    """Declare a privacy measure and certified budget.
+
+    Specify exactly one of ``epsilon`` and ``rho``. ``epsilon`` selects
+    approximate DP (pure DP if ``delta`` is omitted or zero); ``rho`` selects
+    zCDP, with optional common-mixture slack ``delta``. Gaussian fitting may
+    require positive delta when using an epsilon budget.
+    """
     if (epsilon is None) == (rho is None):
         raise ValueError("Specify exactly one of epsilon and rho")
     if epsilon is not None:
-        if delta is None or delta == 0:
-            raise ValueError("Gaussian fitting requires positive delta for epsilon-DP")
-        return "approx_dp", PrivacyBudget(approx_dp=(epsilon, delta))
+        if epsilon == math.inf and (delta is None or delta == 0):
+            return "approx_dp", math.inf
+        return "approx_dp", PrivacyBudget(approx_dp=(epsilon, 0 if delta is None else delta))
+    if rho == math.inf and (delta is None or delta == 0):
+        return "zCDP", math.inf
     return "zCDP", PrivacyBudget(zCDP=(rho, 0 if delta is None else delta))
 
 
 def privacy_budget(measure, allowance):
     if measure not in ("approx_dp", "zCDP"):
         raise ValueError("Expected approximate DP or zCDP")
+    if not isinstance(allowance, PrivacyBudget) and isinstance(allowance, Real):
+        allowance = (allowance, 0)
     budget = allowance if isinstance(allowance, PrivacyBudget) else PrivacyBudget(**{measure: allowance})
     if budget._kind != measure:
         raise ValueError("Privacy measure and allowance disagree")
-    if measure == "approx_dp" and budget._parameters[1] == 0:
-        raise ValueError("Gaussian fitting requires positive delta for epsilon-DP")
     return budget
 
 
 def input_distance(domain, metric, distance):
-    if metric != symmetric_distance() or isinstance(distance, bool) or index(distance) < 0:
-        raise ValueError("Expected a nonnegative symmetric edit distance")
-    distance = index(distance)
-    if getattr(domain, "fixed", False) and distance % 2:
-        raise ValueError("Fixed-size row replacement requires an even edit distance")
+    if isinstance(distance, bool) or not math.isfinite(distance) or distance < 0:
+        raise ValueError("Expected a finite nonnegative input distance")
+    if metric == symmetric_distance():
+        distance = index(distance)
+        if (getattr(domain, "fixed", False) or getattr(domain, "size", None) is not None) and distance % 2:
+            raise ValueError("Fixed-size row replacement requires an even edit distance")
     return distance
 
 
@@ -57,8 +87,15 @@ def record_budget_certificate(measurement, budget):
     if budget._kind != "approx_dp":
         return measurement
     e, delta = map(_budget_float, budget._parameters)
-    return Measurement(_call("measure_record_approx_dp", measurement._h,
-                             _bits(e), _bits(delta)), measurement._finish)
+    try:
+        return Measurement(_call("measure_record_approx_dp", measurement._h,
+                                 _bits(e), _bits(delta)), measurement._finish)
+    except OpenDPException as error:
+        # Some interactive measurements cannot carry this certificate wrapper.
+        # The native accountant still independently checks the original child.
+        if error.variant != "FFI":
+            raise
+        return measurement
 
 
 def calibrate(make, distance, budget):

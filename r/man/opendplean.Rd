@@ -79,9 +79,6 @@
 \alias{metric_type}
 \alias{to_then}
 \alias{then_postprocess}
-\alias{binary_search}
-\alias{binary_search_param}
-\alias{binary_search_chain}
 \alias{laplacian_scale_to_accuracy}
 \alias{accuracy_to_laplacian_scale}
 \alias{gaussian_scale_to_accuracy}

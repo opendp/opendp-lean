@@ -1362,6 +1362,10 @@ class _Partial:
 
 
 def _construct(cls, name, input_domain, input_metric, *args):
+    if name in ("make_laplace", "make_gaussian"):
+        scale = struct.unpack("=d", struct.pack("=Q", args[0]))[0]
+        if not math.isfinite(scale) or scale < 0:
+            raise OpenDPException("MakeTransformation", "Noise scale must be finite and nonnegative")
     space = _space(input_domain, input_metric)
     return cls(_call(name, space._h, *args))
 
@@ -2367,10 +2371,13 @@ class Queryable:
     def __init__(self, value):
         self._value = value
 
-    def __call__(self, measurement):
+    def _eval(self, measurement):
         if not isinstance(measurement, Measurement):
             raise TypeError("expected Measurement")
-        release = _decode(_Value(_result("queryable_eval", self._value._h, measurement._h)))
+        return _decode(_Value(_result("queryable_eval", self._value._h, measurement._h)))
+
+    def __call__(self, measurement):
+        release = self._eval(measurement)
         return release if measurement._finish is None else measurement._finish(release)
 
 
@@ -2409,6 +2416,10 @@ class Odometer:
     """
     def __init__(self, space, value):
         self._space, self._value = space, value
+
+    @property
+    def input_space(self):
+        return self._space.domain, self._space.metric
 
     @property
     def input_domain(self):

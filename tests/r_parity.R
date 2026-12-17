@@ -5,6 +5,15 @@ fails <- function(expr, pattern) {
 }
 
 # Use the same callable/pipe conventions as the existing OpenDP R package.
+stopifnot(domain_carrier_type(domain_of("Vec<i32>")) == "Vec<i32>",
+          domain_carrier_type(domain_of("HashMap<i32, f64>")) == "Map<i32, f64>",
+          identical(metric_of("AbsoluteDistance<f64>"), absolute_distance("f64")),
+          identical(metric_of("LInfDistance< f64 >"), linf_distance("f64")),
+          identical(metric_of("LengthDistance"), length_distance()),
+          fails(space_of("HashMap<i32, f64>"), "no default metric"),
+          metric_type(space_metric(space_of("Vec<i32>"))) == "SYMMETRIC")
+stopifnot(fails(Context$compositor(c(1L, 2L), unit_of(contributions = 1), loss_of(epsilon = 1),
+                                  domain = vector_domain(int_domain(), size = 2)), "even"))
 s <- make_space(int_domain("i16", c(-5, 5)), absolute_distance())
 t <- make_identity(s)
 then_noise <- to_then(make_laplace)
@@ -27,7 +36,9 @@ stopifnot(fails(q(arg = 1), "use query="))
 
 # Passing-side calibration in both directions, including one-sided and
 # inferred bounds, and explicit errors when a bracket is not valid.
-stopifnot(identical(binary_search(function(x) x >= 7L, c(0L, 10L)), 7L),
+stopifnot(identical(exponential_bounds_search(function(x) x > 0, "int"), c(0L, 1L)),
+          identical(exponential_bounds_search(function(x) x > 0, "float"), c(0, .5)),
+          identical(binary_search(function(x) x >= 7L, c(0L, 10L)), 7L),
           identical(binary_search(function(x) x <= -5L, list(-10L, NULL), return_sign = TRUE), c(-5L, -1L)),
           binary_search(function(x) x >= 100, list(0, NULL)) == 100,
           binary_search(function(x) x <= -10) == -10,
@@ -38,11 +49,118 @@ stopifnot(identical(binary_search(function(x) x >= 7L, c(0L, 10L)), 7L),
           fails(binary_search(function(x) TRUE, c(0, 1)), "outside"),
           fails(binary_search(function(x) stop("constructor error"), c(0, 1)), "constructor error"),
           fails(binary_search(function(x) NA, c(0, 1)), "Boolean"))
+visited <- numeric()
+positive <- function(x) {
+    visited <<- c(visited, x)
+    x > 0
+}
+stopifnot(binary_search(positive, c(-.Machine$double.xmax, .Machine$double.xmax)) ==
+              .Machine$double.xmin * .Machine$double.eps,
+          length(visited) <= 66L,
+          binary_search(function(x) x < 0, c(-.Machine$double.xmax, .Machine$double.xmax)) ==
+              -.Machine$double.xmin * .Machine$double.eps)
+visited <- numeric()
+stopifnot(fails(binary_search(function(x) {
+    visited <<- c(visited, x)
+    stop("unexpected constructor failure")
+}, c(0, 1)), "unexpected constructor failure"), identical(visited, 0))
 # No private invocation is required to calibrate a certified Laplace map.
 make <- function(scale) make_laplace(s, scale = scale)
 scale <- binary_search_param(make, 1, .5, c(0, 4))
 stopifnot(scale == 2, check(binary_search_chain(make, 1, .5, c(0, 4)), 1, .5),
           !check(make(2 - .Machine$double.eps), 1, .5))
+
+ctx <- Context$compositor(1, unit_of(absolute = 1L), loss_of(epsilon = .5),
+                          domain = int_domain("i16", c(-5, 5)), split_evenly_over = 1)
+qry <- chain(query(ctx), then_laplace(auto()))
+stopifnot(param(qry, bounds = c(1, 4)) == 2,
+          check(resolve(qry, bounds = c(1, 4)), 1, loss_of(epsilon = .5)),
+          length(current_privacy_loss(ctx)) == 0L,
+          length(remaining_privacy_loss(ctx)) == 1L)
+release(qry, bounds = c(1, 4))
+stopifnot(length(current_privacy_loss(ctx)) == 1L,
+          length(remaining_privacy_loss(ctx)) == 0L,
+          fails(query(ctx), "exhausted"))
+weighted <- Context$compositor(1, unit_of(absolute = 1L), loss_of(epsilon = 1),
+                               domain = int_domain("i16", c(-5, 5)), split_by_weights = c(1, 3))
+wq <- chain(query(weighted), then_laplace(auto()))
+stopifnot(param(wq, bounds = c(1, 8)) >= 4)
+release(wq, bounds = c(1, 8))
+stopifnot(length(current_privacy_loss(weighted)) == 1L, length(remaining_privacy_loss(weighted)) == 1L)
+# A host postprocessing error occurs after the private mechanism executes.
+failed <- chain(chain(query(weighted), then_laplace(4)), function(x) stop("finish failed"))
+stopifnot(fails(release(failed), "finish failed"), length(remaining_privacy_loss(weighted)) == 0L,
+          length(current_privacy_loss(weighted)) == 2L)
+
+reentrant <- Context$compositor(1, unit_of(absolute = 1L), loss_of(epsilon = 1),
+                                domain = int_domain("i16", c(-5, 5)), split_evenly_over = 2)
+wrong_space <- make_laplace(int_domain("i32"), absolute_distance(), 2)
+stopifnot(fails(chain(query(reentrant), wrong_space), "input spaces disagree"),
+          length(remaining_privacy_loss(reentrant)) == 2L)
+next_release <- chain(query(reentrant), then_laplace(2))
+enable_features("honest-but-curious")
+reentrant_measurement <- make_user_measurement(input_domain(resolve(next_release)), absolute_distance(),
+    function(x) {
+        stopifnot(fails(release(next_release), "already answering"),
+                  length(remaining_privacy_loss(reentrant)) == 1L)
+        0L
+    }, function(d) map(resolve(next_release), d), "int")
+stopifnot(is.numeric(release(chain(chain(query(reentrant), reentrant_measurement),
+                                  function(x) release(next_release)))),
+          length(current_privacy_loss(reentrant)) == 2L)
+disable_features("honest-but-curious")
+filtered <- Context$compositor(1, unit_of(absolute = 1L), loss_of(epsilon = 1),
+                               domain = int_domain("i16", c(-5, 5)))
+fq <- query(filtered, epsilon = .5) |> then_noise(scale = auto())
+stopifnot(param(fq, bounds = c(1, 4)) == 2,
+          fails(param(chain(query(filtered), then_laplace(auto())), bounds = c(1, 4)), "allowance"))
+release(fq, bounds = c(1, 4))
+stopifnot(approx_dp(current_privacy_loss(filtered))[1L] == .5,
+          remaining_privacy_loss(filtered)$parameters[1L] <= .5)
+release(chain(query(filtered), then_laplace(2)))
+stopifnot(approx_dp(current_privacy_loss(filtered))[1L] == 1)
+unsafe_filter <- Context$compositor(1, unit_of(absolute = 1L), loss_of(epsilon = 2),
+                                    domain = int_domain("i16", c(-5, 5)))
+unsafe_query <- chain(Query(make_space(int_domain("i16", c(-5, 5)), absolute_distance()),
+                            "approx_dp", d_out = c(.1, 0), context = unsafe_filter), then_laplace(1))
+stopifnot(fails(release(unsafe_query), "exceeds"),
+          approx_dp(current_privacy_loss(unsafe_filter))[1L] == 0)
+failed_filtered <- chain(chain(query(unsafe_filter, epsilon = .5), then_laplace(2)),
+                         function(x) stop("filter finish failed"))
+stopifnot(fails(release(failed_filtered), "filter finish failed"),
+          approx_dp(current_privacy_loss(unsafe_filter))[1L] == .5)
+parent <- Context$compositor(1, unit_of(absolute = 1L), loss_of(epsilon = 2),
+                             split_evenly_over = 2, domain = int_domain("i16", c(-5, 5)))
+stopifnot(remaining_privacy_loss(parent)[[1L]]$parameters[1L] == 1)
+child_query <- compositor(chain(query(parent), then_identity()), split_evenly_over = 2)
+stopifnot(length(current_privacy_loss(parent)) == 0L)
+child <- release(child_query)
+release(chain(query(parent), then_laplace(1.1)))
+release(chain(query(child), then_laplace(2.1)))
+release(chain(query(child), then_laplace(2.1)))
+stopifnot(length(current_privacy_loss(parent)) == 2L, length(current_privacy_loss(child)) == 2L)
+odometer_ctx <- Context$compositor(1, unit_of(absolute = 1L), loss_of(epsilon = Inf),
+                                   domain = int_domain("i16", c(-5, 5)))
+release(chain(query(odometer_ctx, epsilon = .5), then_laplace(2)))
+stopifnot(approx_dp(current_privacy_loss(odometer_ctx))[1L] == .5,
+          fails(remaining_privacy_loss(odometer_ctx), "unbounded"))
+zctx <- Context$compositor(1, unit_of(absolute = 1L), loss_of(rho = .5),
+                           domain = int_domain("i16", c(-5, 5)))
+zchild <- release(compositor(query(zctx, rho = .5), split_evenly_over = 1))
+release(chain(query(zchild), then_gaussian(1)))
+stopifnot(approx_zcdp(current_privacy_loss(zctx))[1L] <= .5)
+overflow_predicate <- function(x) {
+    if (x >= 100) stop(structure(list(message = "unavailable", call = NULL),
+                                 class = c("opendp_overflow", "error", "condition")))
+    x <= 5
+}
+stopifnot(binary_search(overflow_predicate, bounds = c(0L, 1000L)) == 5L,
+          binary_search(overflow_predicate, bounds = list(0L, NULL)) == 5L)
+standalone <- chain(Query(make_space(int_domain("i16", c(-5, 5)), absolute_distance()),
+                          "approx_dp", d_in = 1L, d_out = .5), then_laplace(auto()))
+stopifnot(param(standalone, bounds = c(1, 4)) == 2,
+          attr(resolve(standalone, bounds = c(1, 4)), "param") == 2)
+release(standalone, data = 1, bounds = c(1, 4))
 
 # Public calibration estimates use the ideal laws, including small alpha
 # and tiny scale (where naive exp(1/scale) overflows).

@@ -479,5 +479,6 @@ local({
                    privacy_loss=loss_of(rho=.5))
     stopifnot(identical(names(coef(fitted)), c("(Intercept)", "x1", "x2", "x1:x2")),
               length(predict(fixed, data.frame(x1=1.))) == 1L,
-              fails(loss_of(epsilon=1)), fails(unit_of(contributions=1, changes=1)))
+              identical(loss_of(epsilon=1), loss_of(epsilon=1, delta=0)),
+              fails(unit_of(contributions=1, changes=1)))
 })
