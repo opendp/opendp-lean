@@ -13,16 +13,15 @@ set_option warningAsError true
 
 /-- The coordinate radius is the weighted sum of the certified term
     radii; no independence of terms or protected records is assumed. -/
-def momentPairRequestRadius (b : Nat) (R : MomentPairTerm → Rat) (request : MomentPairRequest) : Rat :=
-  (request.map (fun t => |t.coefficient| * momentPairInsertionFactor t.outer t.inner*(b : Rat)*(R t)^2)).sum
+def momentPairRequestRadius (R : MomentPairTerm → Rat) (request : MomentPairRequest) : Rat :=
+  (request.map (fun t => |t.coefficient| * R t)).sum
 
-theorem momentPairRequestRadius_nonneg (b : Nat) (R : MomentPairTerm → Rat) (request : MomentPairRequest) :
-    0 ≤ momentPairRequestRadius b R request := by
+theorem momentPairRequestRadius_nonneg (R : MomentPairTerm → Rat) (request : MomentPairRequest)
+    (hR : ∀ t ∈ request, 0 ≤ R t) : 0 ≤ momentPairRequestRadius R request := by
   apply List.sum_nonneg
   intro x hx
-  obtain ⟨t,_,rfl⟩ := List.mem_map.mp hx
-  exact mul_nonneg (mul_nonneg (mul_nonneg (abs_nonneg _) (momentPairInsertionFactor_nonneg _ _))
-    (Nat.cast_nonneg _)) (sq_nonneg _)
+  obtain ⟨t,ht,rfl⟩ := List.mem_map.mp hx
+  exact mul_nonneg (abs_nonneg _) (hR t ht)
 
 theorem momentPairRequest_perm (request : MomentPairRequest) (us vs : List (List MomentPairObservation))
     (hp : us.Perm vs) :
@@ -44,32 +43,27 @@ theorem momentPairRequest_empty (request : MomentPairRequest) :
 
 theorem momentPairRequest_insert (request : MomentPairRequest)
     (us : List (List MomentPairObservation)) (unit : List MomentPairObservation)
-    (b : Nat) (hb : unit.length ≤ b) (R : MomentPairTerm → Rat)
-    (hR : ∀ t ∈ request, 0 ≤ R t)
-    (ho : ∀ t ∈ request, ∀ u ∈ us, ∀ row ∈ u, (List.ofFn (fun j =>
-      (momentPairObservationFeature t.left t.right row j)^2)).sum ≤ (R t)^2)
-    (hn : ∀ t ∈ request, ∀ row ∈ unit, (List.ofFn (fun j =>
-      (momentPairObservationFeature t.left t.right row j)^2)).sum ≤ (R t)^2) :
+    (R : MomentPairTerm → Rat)
+    (hstep : ∀ t ∈ request,
+      |momentPairValue (momentPairProtectedData (unit::us)) t.outer t.inner t.left t.right -
+        momentPairValue (momentPairProtectedData us) t.outer t.inner t.left t.right| ≤ R t) :
     |request.value (momentPairProtectedData (unit::us)) - request.value (momentPairProtectedData us)|
-      ≤ momentPairRequestRadius b R request := by
+      ≤ momentPairRequestRadius R request := by
   induction request with
   | nil => simp [MomentPairRequest.value,momentPairRequestRadius]
   | cons t ts ih =>
-    have ht := momentPairProtected_insert t.outer t.inner t.left t.right us unit b hb (R t)
-      (hR t (by simp)) (ho t (by simp)) (hn t (by simp))
-    have hs := ih (fun t ht => hR t (by simp [ht])) (fun t ht => ho t (by simp [ht]))
-      (fun t ht => hn t (by simp [ht]))
+    have ht := hstep t (by simp)
+    have hs := ih (fun t ht => hstep t (by simp [ht]))
     let a := momentPairValue (momentPairProtectedData (unit::us)) t.outer t.inner t.left t.right
     let c := momentPairValue (momentPairProtectedData us) t.outer t.inner t.left t.right
     let p := MomentPairRequest.value ts (momentPairProtectedData (unit::us))
     let q := MomentPairRequest.value ts (momentPairProtectedData us)
-    change |t.coefficient*a+p-(t.coefficient*c+q)| ≤
-      |t.coefficient| * momentPairInsertionFactor t.outer t.inner*(b : Rat)*(R t)^2 +
-        momentPairRequestRadius b R ts
+    change |t.coefficient*a+p-(t.coefficient*c+q)| ≤ |t.coefficient| * R t +
+      momentPairRequestRadius R ts
     rw [show t.coefficient*a+p-(t.coefficient*c+q) = t.coefficient*(a-c)+(p-q) by ring]
     refine (abs_add_le _ _).trans (add_le_add ?_ hs)
     rw [abs_mul]
-    simpa only [mul_assoc] using mul_le_mul_of_nonneg_left ht (abs_nonneg t.coefficient)
+    exact mul_le_mul_of_nonneg_left ht (abs_nonneg t.coefficient)
 
 /-- Public coordinates refer to the existing checked field domain. The
     key projection is public, but its values are private. -/
@@ -156,6 +150,7 @@ structure MomentPairEnergy {K : Type} (domain : MomentGroupedDomain K)
     (features : Array (MomentFieldIndex domain.vector.elementDomain.vector.elementDomain.row))
     (requests : List MomentPairRequest) where
   sqBound : Rat
+  rangeSqBound : Rat
   sound (u : List (K × Array FloatArray)) (xs : List (List (K × Array FloatArray)))
     (hu : Domain.member domain.vector.elementDomain u)
     (hx : ∀ v ∈ xs, Domain.member domain.vector.elementDomain v) :
@@ -167,7 +162,7 @@ def MomentPairEnergy.append {K : Type} {domain : MomentGroupedDomain K} {key : K
     {features : Array (MomentFieldIndex domain.vector.elementDomain.vector.elementDomain.row)}
     {rs ss : List MomentPairRequest} (a : MomentPairEnergy domain key features rs)
     (b : MomentPairEnergy domain key features ss) : MomentPairEnergy domain key features (rs++ss) :=
-  ⟨a.sqBound+b.sqBound,fun u xs hu hx => by
+  ⟨a.sqBound+b.sqBound,a.rangeSqBound+b.rangeSqBound,fun u xs hu hx => by
     rw [List.map_append,List.sum_append]
     exact add_le_add (a.sound u xs hu hx) (b.sound u xs hu hx)⟩
 
@@ -178,6 +173,10 @@ def momentPairScalarEnergy? {K : Type} (domain : MomentGroupedDomain K) (keyCoun
   let b := domain.vector.elementDomain.maxRows
   let B := momentPairMagnitude features
   let R (t : MomentPairTerm) := momentSqrtUpper (momentPairTermEnergy B t)
+  let old (t : MomentPairTerm) := momentPairInsertionFactor t.outer t.inner*(b : Rat)*(R t)^2
+  let tight (t : MomentPairTerm) := momentPairScalarRadius t.outer t.inner t.left t.right b
+    (momentPairProductMagnitude B t.left) (momentPairProductMagnitude B t.right) (R t)
+  let radius (t : MomentPairTerm) := min (old t) (tight t)
   let fieldOK (j : Fin features.size) : Prop := 0 ≤
     momentFieldMagnitude domain.vector.elementDomain.vector.elementDomain.row features[j.val]
   let termOK (t : MomentPairTerm) : Prop := t.valid features.size keyCount = true ∧
@@ -188,7 +187,8 @@ def momentPairScalarEnergy? {K : Type} (domain : MomentGroupedDomain K) (keyCoun
   if hf : ∀ j, fieldOK j then
     if ht : ∀ t ∈ requests.flatten, termOK t then
       let hB := momentPairMagnitude_nonneg features hf
-      return ⟨(requests.map (fun r => (momentPairRequestRadius b R r)^2)).sum,fun u xs hu hx => by
+      return ⟨(requests.map (fun r => (momentPairRequestRadius radius r)^2)).sum,
+        (requests.map (fun r => (momentPairRequestRadius old r)^2)).sum,fun u xs hu hx => by
         let liftUnit (v : List (K × Array FloatArray)) := v.map (momentPairLift key features)
         have hleaf (v : List (K × Array FloatArray)) (hv : Domain.member domain.vector.elementDomain v)
             (row : MomentPairObservation) (hm : row ∈ liftUnit v)
@@ -199,14 +199,29 @@ def momentPairScalarEnergy? {K : Type} (domain : MomentGroupedDomain K) (keyCoun
         apply List.sum_le_sum
         intro r hr
         have hok (t : MomentPairTerm) (hm : t ∈ r) := ht t (List.mem_flatten.mpr ⟨r,hr,hm⟩)
-        have hc := momentPairRequest_insert r (xs.map liftUnit) (liftUnit u) b
-          (by simpa only [liftUnit,List.length_map] using hu.2) R
-          (fun t ht => (hok t ht).2.1)
-          (fun t ht rows hr row hrow => by
+        have hc := momentPairRequest_insert r (xs.map liftUnit) (liftUnit u) radius (by
+          intro t ht
+          have hb : (liftUnit u).length ≤ b := by simpa only [liftUnit,List.length_map] using hu.2
+          have hR := (hok t ht).2.1
+          have hnew row hr := hleaf u hu row hr t (hok t ht)
+          have hold (rows : List MomentPairObservation) (hr : rows ∈ xs.map liftUnit)
+              (row : MomentPairObservation) (hrow : row ∈ rows) :
+              (List.ofFn (fun j => (momentPairObservationFeature t.left t.right row j)^2)).sum ≤ (R t)^2 := by
             obtain ⟨v,hv,rfl⟩ := List.mem_map.mp hr
-            exact hleaf v (hx v hv) row hrow t (hok t ht))
-          (fun t ht row hr => hleaf u hu row hr t (hok t ht))
-        have hh := (sq_le_sq₀ (abs_nonneg _) (momentPairRequestRadius_nonneg _ _ _)).mpr hc
+            exact hleaf v (hx v hv) row hrow t (hok t ht)
+          refine le_min (momentPairProtected_insert _ _ _ _ _ _ b hb (R t) hR hold hnew) ?_
+          refine momentPairProtected_insert_scalar _ _ _ _ _ _ b hb _ _ (R t)
+            (momentPairProductMagnitude_nonneg B hB _) (momentPairProductMagnitude_nonneg B hB _)
+            hR hold hnew ?_
+          intro row hr
+          obtain ⟨x,hx',rfl⟩ := List.mem_map.mp hr
+          have eval := momentPairLift_bound key features x (hu.1.2 x hx').1
+          exact ⟨momentPairProductMagnitude_bound B hB _ eval _,momentPairProductMagnitude_bound B hB _ eval _⟩)
+        have hn := momentPairRequestRadius_nonneg radius r (fun t _ =>
+          le_min (mul_nonneg (mul_nonneg (momentPairInsertionFactor_nonneg _ _) (Nat.cast_nonneg _)) (sq_nonneg _))
+            (momentPairScalarRadius_nonneg _ _ _ _ _ _ _ _ (momentPairProductMagnitude_nonneg B hB _)
+              (momentPairProductMagnitude_nonneg B hB _)))
+        have hh := (sq_le_sq₀ (abs_nonneg _) hn).mpr hc
         rwa [sq_abs] at hh⟩
     else none
   else none
@@ -315,7 +330,7 @@ def momentPairJointEnergy? {K : Type} (domain : MomentGroupedDomain K)
           intro is hi
           obtain ⟨i,rfl⟩ := List.mem_ofFn.mp hi
           exact (hbasis.1 i).2
-        return ⟨C^2,fun u xs hu hx => by
+        return ⟨C^2,C^2,fun u xs hu hx => by
           let liftUnit (v : List (K × Array FloatArray)) := v.map (momentPairLift key features)
           have hleaf (v : List (K × Array FloatArray)) (hv : Domain.member domain.vector.elementDomain v)
               (row : MomentPairObservation) (hm : row ∈ liftUnit v) :
@@ -353,11 +368,13 @@ def momentPairEnergyForBlocks? {K : Type} (domain : MomentGroupedDomain K) (keyC
     (key : K → Nat → Nat)
     (features : Array (MomentFieldIndex domain.vector.elementDomain.vector.elementDomain.row)) :
     (blocks : List (List MomentPairRequest)) → Option (MomentPairEnergy domain key features blocks.flatten)
-  | [] => some ⟨0,fun _ _ _ _ => by simp⟩
+  | [] => some ⟨0,0,fun _ _ _ _ => by simp⟩
   | r::rs => do
     let scalar ← momentPairScalarEnergy? domain keyCount key features r
     let best := match momentPairJointEnergy? domain key features r with
-      | some joint => if joint.sqBound ≤ scalar.sqBound then joint else scalar
+      | some joint =>
+          let best := if joint.sqBound ≤ scalar.sqBound then joint else scalar
+          { best with rangeSqBound := min joint.rangeSqBound scalar.rangeSqBound }
       | none => scalar
     let tail ← momentPairEnergyForBlocks? domain keyCount key features rs
     return best.append tail
@@ -380,7 +397,7 @@ def momentPairEnergy? {K : Type} (domain : MomentGroupedDomain K) (keyCount : Op
     dsimp only [blocks]
     rw [List.flatten_splitBy]
     exact List.mergeSort_perm rs cmp
-  return ⟨energy.sqBound,fun u xs hu hx => by
+  return ⟨energy.sqBound,energy.rangeSqBound,fun u xs hu hx => by
     rw [← (hp.map _).sum_eq]
     exact energy.sound u xs hu hx⟩
 
@@ -396,11 +413,12 @@ def compileExactMomentDataset? {D : Type} [Domain D] (domain : MomentDatasetDoma
     (hstep : ∀ u xs, Domain.member domain.vector.elementDomain u →
       (∀ v ∈ xs, Domain.member domain.vector.elementDomain v) →
       (∑ i, (exact (u::xs) i - exact xs i)^2) ≤ energy)
-    (hzero : ∀ i, exact [] i = 0) : Option (MomentDatasetProgram domain) := do
+    (hzero : ∀ i, exact [] i = 0) (rangeEnergy : Rat := energy) : Option (MomentDatasetProgram domain) := do
   let inner := domain.vector.elementDomain
   let n := domain.maxRows
   let C := momentSqrtUpper energy
-  let M := (n : Rat)*C
+  let range := max C (momentSqrtUpper rangeEnergy)
+  let M := (n : Rat)*range
   let e := momentRoundoff*M+momentUnderflow
   let Q := momentSqrtUpper (k : Rat)
   let E := Q*e
@@ -411,7 +429,8 @@ def compileExactMomentDataset? {D : Type} [Domain D] (domain : MomentDatasetDoma
       let v := computeExact xs
       ⟨Array.ofFn (fun i : Fin k => momentDecodeRat v[i.val]),by simp⟩
     have hC : 0 ≤ C := h.1
-    have hM : 0 ≤ M := by dsimp [M]; positivity
+    have hRange : C ≤ range := le_max_left _ _
+    have hM : 0 ≤ M := mul_nonneg (Nat.cast_nonneg _) (hC.trans hRange)
     have hp (xs ys : List (Domain.Carrier D)) (hxy : xs.Perm ys) : F xs = F ys := by
       ext i
       change (exact xs i : ℝ) = (exact ys i : ℝ)
@@ -438,7 +457,8 @@ def compileExactMomentDataset? {D : Type} [Domain D] (domain : MomentDatasetDoma
       change ‖(exact xs i : ℝ)‖ ≤ (xs.length : ℝ)*(C : ℝ) at hv
       rw [Real.norm_eq_abs] at hv
       have hm : |exact xs i| ≤ (xs.length : Rat)*C := by exact_mod_cast hv
-      exact hm.trans (mul_le_mul_of_nonneg_right (by exact_mod_cast hx.2) hC)
+      exact hm.trans ((mul_le_mul_of_nonneg_right (by exact_mod_cast hx.2) hC).trans
+        (mul_le_mul_of_nonneg_left hRange (Nat.cast_nonneg _)))
     some (MomentDatasetProgram.ofRadius (domain := domain) compute C E (by
       refine ⟨F,?_,?_⟩
       · intro xs ys dist hx hy hd
@@ -480,6 +500,6 @@ def compileMomentReduction? {K : Type} (domain : MomentGroupedDomain K) (keyCoun
           simp [exact]
       rw [← List.sum_ofFn,hlist]
       exact energy.sound u xs hu hx)
-    (fun _ => momentPairRequest_empty _)
+    (fun _ => momentPairRequest_empty _) energy.rangeSqBound
 
 end OpenDP

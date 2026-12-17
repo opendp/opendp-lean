@@ -276,3 +276,42 @@ private def unitBoxIndices : List (MomentFieldIndex unitBox) :=
       throw (IO.userError "incorrect rational inverse")
     unless (certifyMomentLinearView? terms term ((6,1/1024) :: weights)).isNone do
       throw (IO.userError "incorrect inverse coefficient was accepted")
+
+private def precisionFields (x : Rat) : MomentFieldDomain := ⟨#[⟨1,x,false⟩,⟨1,3,false⟩]⟩
+
+private def precisionIndices (x : Rat) : Array (MomentFieldIndex (precisionFields x)) :=
+  #[⟨⟨0,by simp [precisionFields]⟩,⟨0,by change (0 : Nat) < 1; decide⟩⟩,
+    ⟨⟨1,by simp [precisionFields]⟩,⟨0,by change (0 : Nat) < 1; decide⟩⟩]
+
+#eval show IO Unit from do
+  let domain (x : Rat) : MomentGroupedDomain Nat :=
+    momentDatasetDomain (momentDatasetDomain {row := precisionFields x} 8 false) 16 false
+  let row (l r : List Nat) : MomentPairRequest := [⟨.singleton,.all,l,r,1⟩]
+  let pooled := [row [] [],row [0] [],row [1] [],row [0] [0],row [0] [1]].toArray
+  let requests ← (momentPairRegressionRequests [[],[0],[1]]
+    [⟨.equality .privacyUnit,[(1,[],[])]⟩,⟨.equality .singleton,[(1,[],[])]⟩]).mapM fun
+      | .equality r => pure r
+      | .lag _ => throw (IO.userError "unexpected lag")
+  let key (k _ : Nat) := k
+  let full : List (Nat × Array FloatArray) := List.replicate 8 (0,#[⟨#[1]⟩,⟨#[3]⟩])
+  for (logical,width,energy) in [(pooled,5,21*8^2),(requests,10,193*8^2+1)] do
+    let some layout := compileMomentPairViews? logical | throw (IO.userError "precision layout")
+    let some bound := momentPairEnergy? (domain 1) (some 1) key (precisionIndices 1) layout.physical.toList
+      | throw (IO.userError "precision energy")
+    let exact := (layout.protectedEncoding [(full.map (momentPairLift key (precisionIndices 1)))]).toArray
+    let some t := (compileMomentReduction? (domain 1) (some 1) key (precisionIndices 1) layout).bind
+        MomentDatasetProgram.toTransformation? | throw (IO.userError "precision transformation")
+    let eval (u : List (List (Nat × Array FloatArray))) : FloatArray := t.eval u
+    let radius (d : Nat) : Rat := t.map d
+    unless layout.physical.size == width && bound.sqBound == energy &&
+        (exact.map (·^2)).toList.sum == energy &&
+        (eval [[],full.take 3]).data == (eval [full.take 3]).data &&
+        (floatVectorCost 2 (eval []).data.toList (eval [full.take 3]).data.toList) ≤ (radius 1)^2 do
+      throw (IO.userError "incorrect grouped radius or empty/ragged release")
+  let terms : List MomentPairRequest := [row [0] [1],[⟨.privacyUnit,.key 0,[0],[1],-2⟩]]
+  let some zero := momentPairEnergy? (domain 0) (some 1) key (precisionIndices 0) terms
+    | throw (IO.userError "zero-bound precision energy")
+  let some shared := momentPairEnergy? (domain 1) (some 1) key (precisionIndices 1) [[⟨.key 0,.all,[0],[1],1⟩]]
+    | throw (IO.userError "shared-key energy")
+  unless zero.sqBound == 0 && shared.sqBound == shared.rangeSqBound do
+    throw (IO.userError "zero endpoint or shared-key bound incorrect")

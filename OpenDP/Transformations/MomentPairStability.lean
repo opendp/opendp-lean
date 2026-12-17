@@ -243,4 +243,162 @@ theorem momentPairProtected_insert (g h : MomentPairGroup) (l r : List Nat)
   case singleton.privacyUnit => exact hs .privacyUnit
   case singleton.singleton => exact hs .singleton
 
+private theorem momentAbsListSum_le {α : Type} (xs : List α) (f bound : α → Rat)
+    (h : ∀ x ∈ xs, |f x| ≤ bound x) : |(xs.map f).sum| ≤ (xs.map bound).sum := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simpa only [List.map_cons,List.sum_cons] using (abs_add_le (f x) (xs.map f).sum).trans
+      (add_le_add (h x (by simp)) (ih (fun y hy => h y (by simp [hy]))))
+
+private theorem momentGroupedGram_cross_le (bs : List (List (Fin 2 → Rat))) (A B : Rat)
+    (hA : 0 ≤ A) (hB : 0 ≤ B)
+    (hx : ∀ x ∈ bs.flatten, |x 0| ≤ A ∧ |x 1| ≤ B) :
+    |momentGroupedGram bs (finProdFinEquiv (0,1))| ≤ (bs.flatten.length : Rat)*A*B := by
+  let n : Rat := bs.flatten.length
+  by_cases hn : n = 0
+  · change |momentGroupedNumerator bs (finProdFinEquiv (0,1)) / n| ≤ n*A*B
+    simp [hn]
+  have hn' : 0 < n := lt_of_le_of_ne (by positivity) (Ne.symm hn)
+  rw [momentGroupedGram,abs_div,abs_of_nonneg (le_of_lt hn'),div_le_iff₀ hn']
+  unfold momentGroupedNumerator
+  refine (momentAbsListSum_le bs _ (fun s => (s.length : Rat)*n*A*B) ?_).trans ?_
+  · intro s hs
+    have hm : (s.length : Rat) ≤ n := by
+      have hsub : List.Sublist [s] bs := List.singleton_sublist.mpr hs
+      change (s.length : Rat) ≤ (bs.flatten.length : Rat)
+      exact_mod_cast (show s.length ≤ bs.flatten.length from by simpa using hsub.flatten.length_le)
+    have h0 := momentAbsListSum_le s (fun x => x 0) (fun _ => A) (fun x h => (hx x (List.mem_flatten.mpr ⟨s,hs,h⟩)).1)
+    have h1 := momentAbsListSum_le s (fun x => x 1) (fun _ => B) (fun x h => (hx x (List.mem_flatten.mpr ⟨s,hs,h⟩)).2)
+    simp [nsmul_eq_mul] at h0 h1
+    simp only [momentGroupedBucketLift,momentOuterProduct,Equiv.symm_apply_apply,
+      momentGroupedBucketSum,abs_mul]
+    have h := mul_le_mul h0 h1 (abs_nonneg _) (by positivity)
+    calc
+      _ ≤ ((s.length : Rat)*A)*((s.length : Rat)*B) := h
+      _ ≤ ((s.length : Rat)*A)*(n*B) :=
+        mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_right hm hB) (by positivity)
+      _ = _ := by ring
+  · clear hx
+    have hsum (ys : List (List (Fin 2 → Rat))) :
+        (ys.map (fun s => (s.length : Rat)*n*A*B)).sum =
+          (ys.flatten.length : Rat)*n*A*B := by
+      induction ys with
+      | nil => simp
+      | cons y ys ih =>
+        simp only [List.map_cons,List.sum_cons,List.flatten_cons,List.length_append,Nat.cast_add,ih]
+        ring
+    rw [hsum]
+    change n*n*A*B ≤ n*A*B*n
+    ring_nf
+    exact le_rfl
+
+def momentPairScalarRadius (g h : MomentPairGroup) (l r : List Nat) (b : Nat)
+    (A B R : Rat) : Rat :=
+  if g = .privacyUnit ∧ h = .singleton ∧ l = [] ∧ r = [] then min 1 (b : Rat)
+  else if g = .singleton ∨ g = .privacyUnit then (b : Rat)*A*B
+  else momentPairInsertionFactor g h*(b : Rat)*R^2
+
+theorem momentPairScalarRadius_nonneg (g h : MomentPairGroup) (l r : List Nat) (b : Nat)
+    (A B R : Rat) (hA : 0 ≤ A) (hB : 0 ≤ B) :
+    0 ≤ momentPairScalarRadius g h l r b A B R := by
+  unfold momentPairScalarRadius
+  split
+  · exact le_min (by decide) (Nat.cast_nonneg _)
+  split
+  · positivity
+  exact mul_nonneg (mul_nonneg (momentPairInsertionFactor_nonneg _ _) (Nat.cast_nonneg _)) (sq_nonneg _)
+
+theorem momentPairProtected_insert_scalar (g h : MomentPairGroup) (l r : List Nat)
+    (us : List (List MomentPairObservation)) (unit : List MomentPairObservation)
+    (b : Nat) (hb : unit.length ≤ b) (A B R : Rat) (hA : 0 ≤ A) (hB : 0 ≤ B) (hR : 0 ≤ R)
+    (ho : ∀ u ∈ us, ∀ row ∈ u, (List.ofFn (fun j =>
+      (momentPairObservationFeature l r row j)^2)).sum ≤ R^2)
+    (hn : ∀ row ∈ unit, (List.ofFn (fun j =>
+      (momentPairObservationFeature l r row j)^2)).sum ≤ R^2)
+    (hard : ∀ row ∈ unit, |momentPairObservationFeature l r row 0| ≤ A ∧
+      |momentPairObservationFeature l r row 1| ≤ B) :
+    |momentPairValue (momentPairProtectedData (unit::us)) g h l r -
+      momentPairValue (momentPairProtectedData us) g h l r| ≤ momentPairScalarRadius g h l r b A B R := by
+  have hb' : (unit.length : Rat) ≤ b := by exact_mod_cast hb
+  unfold momentPairScalarRadius
+  split
+  · rename_i hs
+    rcases hs with ⟨rfl,rfl,rfl,rfl⟩
+    rw [momentPairProtectedSingleton_eq,momentPairProtectedSingleton_eq]
+    simp only [List.map_cons,List.sum_cons,add_sub_cancel_right]
+    have hnum : ∀ xs : List MomentPairObservation,
+        momentGroupedNumerator (xs.map (fun row => [momentPairObservationFeature [] [] row]))
+          (finProdFinEquiv (0,1)) = (xs.length : Rat) := by
+      intro xs
+      induction xs with
+      | nil => simp [momentGroupedNumerator]
+      | cons x xs ih =>
+        simp only [momentGroupedNumerator,List.map_cons,List.sum_cons] at ih ⊢
+        rw [ih]
+        simp [momentGroupedBucketLift,momentOuterProduct,momentGroupedBucketSum,
+          momentPairObservationFeature,Nat.cast_add,add_comm]
+    have hlen : (unit.map (fun row => [momentPairObservationFeature [] [] row])).flatten.length =
+        unit.length := by simp [List.length_flatten,List.map_map,Function.comp_def]
+    rw [momentGroupedGram,hnum,hlen]
+    by_cases hu : unit.length = 0
+    · simp [hu,le_min]
+    have hpos : (1 : Rat) ≤ unit.length := by exact_mod_cast (show 1 ≤ unit.length by omega)
+    rw [div_self (by exact_mod_cast hu),abs_one]
+    exact le_min le_rfl (hpos.trans hb')
+  split
+  · rename_i hg
+    rcases hg with hg | hg <;> subst g
+    · rw [momentPairSingletonOuter_eq,momentPairSingletonOuter_eq]
+      simp only [List.flatten_cons,List.map_append,List.sum_append,add_sub_cancel_right]
+      refine (momentAbsListSum_le unit _ (fun _ => A*B) ?_).trans ?_
+      · intro row hr
+        simp only [List.prod_append,abs_mul]
+        exact mul_le_mul (hard row hr).1 (hard row hr).2 (abs_nonneg _) hA
+      · simp [List.sum_replicate,nsmul_eq_mul,mul_assoc,
+          mul_le_mul_of_nonneg_right hb' (mul_nonneg hA hB)]
+    · have hgram (bs : List (List (Fin 2 → Rat))) (hm : bs.flatten.length = unit.length)
+          (hx : ∀ x ∈ bs.flatten, |x 0| ≤ A ∧ |x 1| ≤ B) :
+          |momentGroupedGram bs (finProdFinEquiv (0,1))| ≤ (b : Rat)*A*B := by
+        refine (momentGroupedGram_cross_le bs A B hA hB hx).trans ?_
+        rw [hm]
+        exact mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right hb' hA) hB
+      have hshared (key : Option Nat) :
+          |momentPairValue (momentPairProtectedData (unit::us)) .privacyUnit (momentPairSharedGroup key) l r -
+            momentPairValue (momentPairProtectedData us) .privacyUnit (momentPairSharedGroup key) l r|
+            ≤ (b : Rat)*A*B := by
+        rw [momentPairProtectedOuter_eq,momentPairProtectedOuter_eq]
+        simp only [momentPairProtectedFeatures,List.map_cons,List.sum_cons,add_sub_cancel_right]
+        let rows := unit.map (fun row => (key.elim 0 row.key,momentPairObservationFeature l r row))
+        let keys := (rows.map Prod.fst).dedup
+        have hk : keys.Nodup := List.nodup_dedup _
+        have hc : rows.map Prod.fst ⊆ keys := fun _ h => List.mem_dedup.mpr h
+        change |momentSharedInner rows _| ≤ _
+        rw [momentSharedInner_roster rows keys hk hc]
+        apply hgram
+        · rw [momentKeyRoster_mass rows keys hk hc]
+          simp [rows]
+        intro x hm
+        obtain ⟨bucket,hb,hmem⟩ := List.mem_flatten.mp hm
+        obtain ⟨k,_,rfl⟩ := List.mem_map.mp hb
+        obtain ⟨row,hr,rfl⟩ := List.mem_map.mp hmem
+        obtain ⟨u,hu,rfl⟩ := List.mem_map.mp (List.mem_filter.mp hr).1
+        exact hard u hu
+      cases h
+      · exact hshared none
+      · exact hshared (some _)
+      · rw [momentPairValue_same,momentPairValue_same]
+        exact hshared none
+      · rw [momentPairProtectedSingleton_eq,momentPairProtectedSingleton_eq]
+        simp only [List.map_cons,List.sum_cons,add_sub_cancel_right]
+        apply hgram
+        · simp [List.length_flatten,List.map_map,Function.comp_def]
+        intro x hx
+        obtain ⟨rows,hrs,hxr⟩ := List.mem_flatten.mp hx
+        obtain ⟨row,hr,rfl⟩ := List.mem_map.mp hrs
+        simp only [List.mem_singleton] at hxr
+        rw [hxr]
+        exact hard row hr
+  exact momentPairProtected_insert g h l r us unit b hb R hR ho hn
+
 end OpenDP

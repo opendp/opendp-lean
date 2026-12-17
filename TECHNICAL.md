@@ -289,6 +289,15 @@ Signed contractions have their own endpoint-product bounds. The
 compiler composes squared physical radii and numerical allowances
 before applying the existing $dC+2E$ stability map.
 
+For equality reductions, a row product with endpoint bounds $A$ and
+$B$ changes by at most $bAB$ on a one-person edit. A person-normalized
+product obeys the same bound, including products restricted to inner
+key buckets. The squared bucket counts sum to at most the squared
+person count before normalization. The nonempty-person count changes
+by at most one. Shared outer keys retain their previous certificate.
+The evaluator, checked aliases and rounding allowance are independent
+of this selection of a tighter insertion radius.
+
 These statistics define estimating equations for a lag-one covariance
 basis. Higher-lag covariance terms and fitted parameters are outside
 this contract.
