@@ -1,4 +1,5 @@
 import OpenDP.Transformations.MomentLagPair
+import OpenDP.Transformations.MomentJoint
 
 open OpenDP
 open scoped BigOperators
@@ -242,3 +243,36 @@ private def lagUnits (rows : Array RegressionRow) : List (List MomentLagRow) :=
       match requests[i]?.getD (.equality []) with
       | .equality _ => a := a+1
       | .lag _ => b := b+1
+
+private def unitBox : MomentFieldDomain := ⟨#[⟨1,1,false⟩,⟨1,1,false⟩,⟨1,1,false⟩]⟩
+
+private def unitBoxIndices : List (MomentFieldIndex unitBox) :=
+  [⟨⟨0,by decide⟩,⟨0,by decide⟩⟩,⟨⟨1,by decide⟩,⟨0,by decide⟩⟩,⟨⟨2,by decide⟩,⟨0,by decide⟩⟩]
+
+#eval show IO Unit from do
+  let some b := certifyJointDeficit? unitBox unitBoxIndices (by decide) (by decide) (1/8) (1/4)
+    | throw (IO.userError "exact dyadic fixture was rejected")
+  let terms := b.terms.toArray
+  let logical := (jointLogicalTerms unitBoxIndices true).toArray
+  let row : Array FloatArray := #[⟨#[1]⟩,⟨#[0]⟩,⟨#[0]⟩]
+  let some t := makeCertifiedFieldBlocks? unitBox 1 [b] false
+    | throw (IO.userError "deficit program failed to lower")
+  let z ← match (t.eval [row]).data.mapM decodeFloat with
+    | some zs => pure zs
+    | none => throw (IO.userError "nonfinite deficit result")
+  unless b.sqBound == 10 && b.replacementSqBound == 40 &&
+    z == #[1,0,0,0,0,0,7/4,5/4,-1/2,-1/2] do
+    throw (IO.userError "incorrect mass/square encoding")
+  let inverse : Array (List (Nat × Rat)) := #[
+    [(6,11/20),(7,3/20),(8,3/20),(9,3/20)],
+    [(6,3/20),(7,93/140),(8,13/140),(9,13/140)],
+    [(6,3/20),(7,13/140),(8,93/140),(9,13/140)],
+    [(6,3/20),(7,13/140),(8,13/140),(9,93/140)]]
+  for k in [:4] do
+    let some term := logical[6+k]? | throw (IO.userError "missing logical coordinate")
+    let some weights := inverse[k]? | throw (IO.userError "missing inverse")
+    unless (certifyMomentLinearView? terms term weights).isSome &&
+      momentDecodeSparse? z weights == some (if k < 2 then 1 else 0) do
+      throw (IO.userError "incorrect rational inverse")
+    unless (certifyMomentLinearView? terms term ((6,1/1024) :: weights)).isNone do
+      throw (IO.userError "incorrect inverse coefficient was accepted")

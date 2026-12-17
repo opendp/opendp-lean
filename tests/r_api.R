@@ -685,3 +685,36 @@ local({
 })
 
 cat("R framework integration tests passed\n")
+
+local({
+    domain <- moments_domain(c(y=1, x1=1, x2=1), max_rows=100, fixed=FALSE)
+    terms <- list(mass=character(), y="y", x1="x1", x2="x2",
+                  yx1=c("y","x1"), yx2=c("y","x2"), x12=c("x1","x2"),
+                  yy=c("y","y"), xx1=c("x1","x1"), xx2=c("x2","x2"))
+    tx <- dp_moment_workload(domain, rev(terms), requests=list())
+    plan <- dp_lm_plan(y ~ x1 + x2, domain, response_gram=TRUE)
+    with_extra <- dp_lm_plan(y ~ x1 + x2, domain, response_gram=TRUE, extra=list(c("y", "x1")))
+    target <- dp_lm_plan(y ~ x1, domain)
+    rows <- expand.grid(y=c(-.75,.75), x1=c(-.75,.75), x2=c(-.75,.75))
+    stopifnot(check(tx, 1, 3.163), !check(tx, 1, 3.162),
+              identical(invoke(tx, rows), invoke(plan$transformation, rows)),
+              identical(invoke(tx, rows), invoke(with_extra$transformation, rows)))
+    release <- invoke(chain(tx, make_gaussian(output_space(tx), scale=1/64)), rows)
+    logical <- dp_moment_view(tx, release, domain, terms)
+    retained <- dp_lm_moments(plan, release, 1/64)
+    projected <- dp_lm_project(target, retained)
+    stopifnot(length(release) == 10L, length(retained$noise$rows[[1L]]) == 4L,
+              projected$noise$size == 10L,
+              identical(projected$noise$rows[[1L]], retained$noise$rows[[1L]]),
+              projected$summary$mass == logical[["mass"]])
+    with(as.list(logical), {
+        gram <- matrix(c(mass,x1,x2, x1,xx1+1,x12, x2,x12,xx2+1), 3L)
+        rhs <- c(y,yx1,yx2)
+        for (width in 2:3) {
+            keep <- seq_len(width)
+            actual <- if (width == 2L) dp_lm_refit(target, projected, 1) else dp_lm_refit(plan, retained, 1)
+            expected <- solve(gram[keep,keep], rhs[keep])
+            stopifnot(isTRUE(all.equal(unname(coef(actual)), expected, tolerance=2e-12)))
+        }
+    })
+})

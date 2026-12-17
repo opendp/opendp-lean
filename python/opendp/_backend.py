@@ -2184,11 +2184,17 @@ def _plan_moment_views(space, consumers):
     packed = _pack_moment_requests((row_args(request) for requests in consumers.values()
                                     for request in requests), prune_channels=False)
     tx = _construct(Transformation, "compile_row_moment_views", space, None, packed._h)
-    occurrence_ids, spans = _decode(_Value(_call("moment_views", tx._h)))
+    occurrence_ids, packed_views = _decode(_Value(_call("moment_views", tx._h)))
     size = tx.output_domain.size
-    unique_rows = [_SparseMomentView.from_segments(
-        (((slice(start, stop),), -magnitude if negative else magnitude)
-         for (start, stop), (negative, magnitude) in view), size).rows for view in spans]
+    unique_rows = []
+    for sparse, view in packed_views:
+        if sparse:
+            unique_rows.append(tuple(tuple((j, -q if negative else q)
+                                           for j, (negative, q) in row) for row in view))
+        else:
+            unique_rows.append(_SparseMomentView.from_segments(
+                (((slice(start, stop),), -magnitude if negative else magnitude)
+                 for (start, stop), (negative, magnitude) in view), size).rows)
     occurrences = iter(occurrence_ids)
     views = {}
     for name, requests in consumers.items():

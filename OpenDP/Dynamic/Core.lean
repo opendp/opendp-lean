@@ -605,7 +605,8 @@ private theorem lowerTransformation_rekey (i : SpaceKey) {k l : SpaceKey} (h : k
 
 @[no_expose] def packTransformation (i o : SpaceKey) (t : i.VerifiedTrans o)
     (momentViews : Option Value := none)
-    (rowMomentTerms : Option ((d : MomentFieldDomain) × Array (MomentCoordinate (MomentFieldIndex d))) :=
+    (rowMomentTerms : Option ((d : MomentFieldDomain) ×
+    Array (MomentCoordinate (MomentFieldIndex d)) × Std.HashMap (List Nat) (List (Nat × Rat))) :=
       none) : Packed :=
   ⟨i,o,lowerTransformation i o t,momentViews,rowMomentTerms,i.Builtin ∧ o.Builtin,fun h => ⟨h.1,h.2,t,rfl⟩⟩
 

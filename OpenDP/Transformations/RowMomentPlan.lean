@@ -4,6 +4,7 @@ public import OpenDP.Transformations.CompactGram
 public import OpenDP.Transformations.MomentQuadratic
 public import OpenDP.Transformations.MomentScatter
 public import OpenDP.Transformations.MomentTrace
+public import OpenDP.Transformations.MomentJoint
 public import Std.Data.HashMap
 
 public section
@@ -550,11 +551,16 @@ private def RowChannelPlan.view? {d : MomentFieldDomain} (plan : RowChannelPlan 
       return (start+index, if x == y then 1 else 1/off)
   checkedSpans? physical logical.terms positions
 
+inductive RowMomentView where
+  | spans (spans : Array RowViewSpan)
+  | sparse (rows : Array (List (Nat × Rat)))
+
 structure RowMomentPlan (d : MomentFieldDomain) where
   blocks : List (CertifiedMomentBlock d)
   terms : Array (MomentCoordinate (MomentFieldIndex d))
   occurrences : List Nat
-  views : Array (Array RowViewSpan)
+  views : Array RowMomentView
+  basis : Std.HashMap (List Nat) (List (Nat × Rat)) := {}
 
 /-- Choose physical blocks using only the public requests. Retain native
     certificates for all structured encodings and check every reconstructed
@@ -655,8 +661,98 @@ def planRowMoments? (d : MomentFieldDomain) (requests : List RowMomentRequest)
           let terms := bs.flatMap CertifiedMomentBlock.terms
           checkedSpans? physical terms (spanPositions start terms.length)
       viewIds := viewIds.insert key views.size
-      views := views.push spans
+      views := views.push (.spans spans)
   let occurrences ← if includeViews then keys.mapM (fun k => viewIds[k]?) else some []
-  return ⟨blocks.toList,physical,occurrences,views⟩
+  return ⟨blocks.toList,physical,occurrences,views,{}⟩
+
+/-- Restrict the candidate to literal unit monomials and ordinary compact
+    scalar squares. In particular, an explicit precision allocation or
+    a compound polynomial keeps its original interpretation. -/
+def RowMomentRequest.jointUnit (d : MomentFieldDomain) (r : RowMomentRequest) : Bool :=
+  let unitScalar (i : Nat) := d.fields[i]? == some ⟨1,1,false⟩
+  match r with
+  | .fields bs =>
+    (productRequest bs || simpleGram bs) &&
+      bs.all (fun b => b.scale == 1 && b.fields.length ≤ 2 && b.fields.all unitScalar)
+  | .polynomials ps => ps.all fun
+    | [t] => t.scale == 1 && t.factors.length ≤ 2 &&
+        t.factors.all (fun (i,j) => j == 0 && unitScalar i)
+    | _ => false
+  | _ => false
+
+/-- The distinct pairs of (1,z) precede the existing mass and square
+    positions. The inverse uses the same formulas on the released totals,
+    with parameters -a/A and -b/B. -/
+private def jointDeficitRows (n off : Nat) (a b : Rat) : List (List (Nat × Rat)) := Id.run do
+  let q : Rat := n
+  let a' := -a/jointMassScale q a
+  let b' := -b/jointContrastScale q b
+  let squares := List.range n
+  let mass := (off,1+q^2*a') :: squares.map (fun j => (off+1+j,-q*a'))
+  let rows := squares.map fun i =>
+    (off,-q*a') :: squares.map (fun j =>
+      (off+1+j,a'-b'+if i == j then jointContrastScale q b' else 0))
+  return mass :: rows
+
+/-- Match the complete physical set after ordinary canonicalization and
+    sharing. Every old position occurs once and is a unit monomial.
+    Reuse the checked ordinary reads to restore all request occurrences. -/
+def jointRowMoments? {d : MomentFieldDomain} (plan : RowMomentPlan d) (fixed : Bool) :
+    Option (RowMomentPlan d) := do
+  let mut keys : Std.HashSet (List Nat) := {}
+  let mut fields := #[]
+  for term in plan.terms do
+    let [(q,fs)] := term.aliasTerms 1 | none
+    let key := rowMonomialKey fs
+    if q != 1 || keys.contains key then none else
+    keys := keys.insert key
+    if let [i] := key then
+      fields := fields.push (Nat.unpair i).1
+  let n := fields.size
+  if n < 3 || keys.size != n*(n+3)/2+(if fixed then 0 else 1) then none else
+  let ids := fields.toList.mergeSort (· ≤ ·)
+  let is ← ids.mapM (fun j => RowFieldRef.index? (j,0) d)
+  if hu : ∀ i ∈ is, d.fields[i.1.val]'i.1.isLt = ⟨1,1,false⟩ then
+    let logical := jointLogicalTerms is !fixed
+    let expected ← logical.mapM rowMonomial?
+    if expected.length != keys.size || !expected.all (fun (key,_) => keys.contains key) then none else
+    have hm (i) (hi : i ∈ is) : momentFieldMagnitude d i = 1 := by
+      simp [momentFieldMagnitude,hu i hi]
+    let count := n*(n+1)/2
+    let candidate : CertifiedMomentBlock d × List (List (Nat × Rat)) ← (if fixed then do
+        let (b,s) ← planJointReplacement? d is hm
+        pure (b,(List.range n).map (fun i => [(count+i,1/s)]))
+      else do
+        let (block,a,b) ← planJointDeficit? d is hm
+        pure (block,jointDeficitRows n count a b))
+    let (block,tail) := candidate
+    let physical := block.terms.toArray
+    let proposed := (List.range count).map (fun i => [(i,(1 : Rat))]) ++ tail
+    if physical.size != logical.length || logical.length != proposed.length then none else
+    let mut basis : Std.HashMap (List Nat) (List (Nat × Rat)) := {}
+    for ((term,(key,_)),weights) in (logical.zip expected).zip proposed do
+      let weights := weights.filter (fun w => w.2 != 0)
+      let weights ← match weights with
+        | [(i,q)] => do
+          let r ← certifyMomentAlias? physical term i q
+          pure [(r.index.val,r.ratio)]
+        | _ => do
+          let r ← certifyMomentLinearView? physical term weights
+          pure (r.weights.map (fun (j,q) => (j.val,q)))
+      basis := basis.insert key weights
+    let oldRows ← plan.terms.mapM fun t => do
+      let (key,_) ← rowMonomial? t
+      basis[key]?
+    let views : Array RowMomentView ← plan.views.mapM fun
+      | .spans spans => do
+        let mut rows := #[]
+        for span in spans do
+          for i in [span.start:span.stop] do
+            let row ← oldRows[i]?
+            rows := rows.push (row.map (fun (j,q) => (j,span.ratio*q)))
+        return .sparse rows
+      | .sparse _ => none
+    return ⟨[block],physical,plan.occurrences,views,basis⟩
+  else none
 
 end OpenDP

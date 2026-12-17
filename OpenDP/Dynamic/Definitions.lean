@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Queryable
 public import OpenDP.Dynamic.Registry
+public import Std.Data.HashMap
 
 @[expose] public section
 
@@ -97,7 +98,8 @@ structure Packed where
   output : SpaceKey
   value : input.Trans output
   momentViews : Option Value
-  rowMomentTerms : Option ((d : MomentFieldDomain) × Array (MomentCoordinate (MomentFieldIndex d)))
+  rowMomentTerms : Option ((d : MomentFieldDomain) ×
+    Array (MomentCoordinate (MomentFieldIndex d)) × Std.HashMap (List Nat) (List (Nat × Rat)))
   certified : Prop
   sound : certified → input.Builtin ∧ output.Builtin ∧
     ∃ t : input.VerifiedTrans output, value = lowerTransformation input output t

@@ -688,6 +688,61 @@ the exact rational inverse of the encoded off-diagonal scale. A list of
 polynomial coordinates can reuse those entries and request new ones together.
 Distinct explicit field-block allocations keep their calibrated scales.
 
+#### Precision for complete scalar second moments
+
+The bounded-row view and fit planners can share a joint certificate when
+the whole deduplicated workload contains each sum, square and distinct
+pair product for at least three signed scalar fields with bounds
+$[-1,1]$. Variable-size workloads also need one unit mass coordinate.
+Fixed-size workloads use the public count. The planner checks unit
+coefficients, field bounds and all monomial identities after normal
+sharing, including squares from separate compact scalar Grams. The
+physical order follows field indices. Consumer order, repeated reads
+and fit summary layouts follow the original requests. Incomplete or
+incompatible workloads, explicit precision allocations, weighted and
+interacted designs, and grouped or temporal programs retain their
+ordinary plans.
+
+Write $q$ for the number of scalar fields, including the responses.
+Under replacement, the sums and distinct products keep unit scale
+and the squares share a binary64 scale $s$. Lean checks $s^2 \le
+(q+3)/2-\epsilon/q$, with $\epsilon=1$ for even $q$ and $0$ for odd
+$q$. The squared diameter is $(q+1)^2-\epsilon$, attained by
+balanced sign flips between corners. The proof expands the distance
+between the distinct pairs of $(1,z)$ and bounds the contributions of
+the deficits $1-z_i^2$. For even $q$, a nearest-sign bound supplies
+the parity correction when the total deficit is below one. The
+program also certifies the squared row radius $q(q+1)/2+qs^2$.
+
+Under add/remove, the squared row radius remains $(q+1)(q+2)/2$.
+The slack in the original energy bounds the joint deficits and the
+differences between them. With $M$ the mass, $T=\sum_i S_i$ the sum
+of squares and $L=T-qM$, the same positions store
+$M'=M-q\alpha L$ and $S_i'=S_i+\alpha L+\beta(qS_i-T)$.
+The sums and distinct products are unchanged. The total $M+T$ stays
+fixed, the mass contrast $L$ scales by $A=1+q(q+1)\alpha$, and
+the square contrasts scale by $B=1+q\beta$. Lean checks the actual
+dyadics against $A^2 \le 1+(q+1)(q+3)/2$ and $B^2 \le q+5/2$
+and certifies a conservative squared replacement bound of four times
+the squared row radius.
+
+The fixed-size inverse divides each square by the exact rational
+value of $s$. The variable-size inverse uses parameters
+$-\alpha/A$ and $-\beta/B$. Lean checks each inverse row against
+the physical polynomials and shares those reads across the generic and
+fit paths. Sparse decoding accumulates rational products and rounds
+once to binary64. Retained covariance, adjoints, and projected refits
+use the inverse for the original physical release.
+
+The evaluator checks that each assembled coefficient is exactly
+representable. The stability map includes the certified error from
+intermediate products and sums and balanced reduction up to the public
+row cap. It keeps its error allowance at distance zero. The decoder
+certifies the final binary64 conversion separately. The planner keeps
+the original program if a certificate fails, a fixed-size candidate
+fails to improve the one-replacement map, or the additional arithmetic
+raises the one-addition map by more than 0.1 percent.
+
 #### One factor with public levels
 
 Declare one categorical slot and its ordered string vocabulary in the

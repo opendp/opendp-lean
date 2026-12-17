@@ -284,16 +284,27 @@ def MomentFitLayout.blocks (l : MomentFitLayout) : List RowFieldBlock :=
     | .featureResponse => [⟨1,[l.feature,y],.product⟩]
     | .responseGram => [⟨1,[y],.compact rowGramOffScale⟩]
 
-/-- Locate candidates by their factors, then use the same exact alias
-    checker as ordinary views. Each fitting statistic must be recoverable
-    from a single physical coordinate with a nonzero rational ratio. -/
-def checkFitMomentAliases? {d : MomentFieldDomain}
+/-- Rebind by logical monomial identity through the workload's checked
+    basis. Ordinary workloads use the original single-coordinate aliases. -/
+def checkFitMomentRows? {d : MomentFieldDomain}
     (physical : Array (MomentCoordinate (MomentFieldIndex d)))
+    (basis : Std.HashMap (List Nat) (List (Nat × Rat)))
     (logical : List (MomentCoordinate (MomentFieldIndex d))) : Option (List (List (Nat × Rat))) := do
-  let index := rowMonomialIndex physical
+  let index := if basis.isEmpty then rowMonomialIndex physical else {}
   logical.mapM fun term => do
-    let (i,q) ← index.propose? term
-    let view ← certifyMomentAlias? physical term i q
-    return [(view.index.val,view.ratio)]
+    if basis.isEmpty then
+      let (i,q) ← index.propose? term
+      let view ← certifyMomentAlias? physical term i q
+      return [(view.index.val,view.ratio)]
+    else
+      let (key,scale) ← rowMonomial? term
+      let weights ← basis[key]?
+      match weights with
+      | [(i,q)] =>
+        let view ← certifyMomentAlias? physical term i (scale*q)
+        return [(view.index.val,view.ratio)]
+      | _ =>
+        let view ← certifyMomentLinearView? physical term (weights.map fun (i,q) => (i,scale*q))
+        return view.weights.map (fun (j,q) => (j.val,q))
 
 end OpenDP

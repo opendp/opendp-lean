@@ -328,24 +328,54 @@ def packRowMomentBlocks? (d : MomentDatasetDomain MomentFieldDomain)
   let domain := d.vector.elementDomain
   let t ← makeCertifiedFieldBlocks? domain d.maxRows blocks d.vector.size.isSome
   return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t views
-    (some ⟨domain,terms⟩)
+    (some ⟨domain,terms,{}⟩)
 
 def packRowMomentViews? (d : MomentDatasetDomain MomentFieldDomain)
     (blocks : List (CertifiedMomentBlock d.vector.elementDomain)) (views : Option Value) :
     Option Packed :=
   packRowMomentBlocks? d blocks (blocks.flatMap CertifiedMomentBlock.terms).toArray views
 
+def momentSparseRowValue (ws : List (Nat × Rat)) : Value :=
+  .list (ws.map fun (i,q) => Value.product (.mk .nat i) (momentViewRatioValue q)).toArray
+
 def rowPlanValue {d : MomentFieldDomain} (plan : RowMomentPlan d) : Value :=
-  .product (.mk .natList plan.occurrences) (.list (plan.views.map fun spans =>
-    .list (spans.map fun span => .product (.mk .natList [span.start,span.stop])
-      (momentViewRatioValue span.ratio))))
+  .product (.mk .natList plan.occurrences) (.list (plan.views.map fun
+    | .spans spans => .product (.mk .bool false) (.list (spans.map fun span =>
+      .product (.mk .natList [span.start,span.stop]) (momentViewRatioValue span.ratio)))
+    | .sparse rows => .product (.mk .bool true) (.list (rows.map momentSparseRowValue))))
+
+def packPlannedRowMoments? (d : MomentDatasetDomain MomentFieldDomain)
+    (requests : List RowMomentRequest) (views : Bool) (checkViews : Bool := views) : Option Packed := do
+  let domain := d.vector.elementDomain
+  let fixed := d.vector.size.isSome
+  let attempt := requests.all (RowMomentRequest.jointUnit domain)
+  let base ← planRowMoments? domain requests (checkViews || attempt)
+  let build (p : RowMomentPlan domain) := makeCertifiedFieldBlocks? domain d.maxRows p.blocks fixed
+  let baseline ← build base
+  let pack (p : RowMomentPlan domain)
+      (t : VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+        FloatArrayDomain (L2Distance Rat)) :=
+    packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
+      (if views then some (rowPlanValue p) else none) (some ⟨domain,p.terms,p.basis⟩)
+  if attempt then
+    if let some (candidate,t) := do
+      let candidate ← jointRowMoments? base fixed
+      let t ← build candidate
+      let distance : Nat := if fixed then 2 else 1
+      let old : Rat := baseline.map distance
+      let new : Rat := t.map distance
+      -- Add/remove keeps its ideal radius. Allow a small numerical margin
+      -- for the additional arithmetic at the supplied public row cap.
+      if (if fixed then new ≥ old else new > old + old/1000) then failure
+      some (candidate,t)
+    then return pack candidate t
+  return pack base baseline
 
 @[export odp_lean_compile_row_moment_views]
 def ffiCompileRowMomentViews (s : PackedSpace) (requests : Value) : Option Packed := do
   let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
   if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
-  let plan ← planRowMoments? d.vector.elementDomain (← rowMomentRequests? requests)
-  packRowMomentBlocks? d plan.blocks plan.terms (some (rowPlanValue plan))
+  packPlannedRowMoments? d (← rowMomentRequests? requests) true
 
 /-- Row moment views and the transformation are compiled together. The
     public proposed layout is checked against the original logical requests;
@@ -394,9 +424,6 @@ def ffiDecodeSparseMomentView (release rows : Value) : Option Value := do
 
 @[export odp_lean_moment_views]
 def ffiMomentViews (t : Packed) : Option Value := t.momentViews
-
-def momentSparseRowValue (ws : List (Nat × Rat)) : Value :=
-  .list (ws.map fun (i,q) => Value.product (.mk .nat i) (momentViewRatioValue q)).toArray
 
 def fitFieldsValue (d : MomentFieldDomain) : Value :=
   .list (d.fields.map fun f =>
@@ -712,8 +739,8 @@ def ffiMakeRowMonomials (s : PackedSpace) (terms : Value) : Option Packed := do
   packRowMomentViews? d blocks none
 
 def linearViewRows? (p : Packed) (terms : List LinearTerm) : Option (List (List (Nat × Rat))) := do
-  let ⟨domain,physical⟩ ← p.rowMomentTerms
-  checkFitMomentAliases? physical (← terms.mapM (linearCoordinate? domain))
+  let ⟨domain,physical,basis⟩ ← p.rowMomentTerms
+  checkFitMomentRows? physical basis (← terms.mapM (linearCoordinate? domain))
 
 @[export odp_lean_decode_row_monomials]
 def ffiDecodeRowMonomials (p : Packed) (terms release : Value) : Option Value := do
@@ -758,7 +785,7 @@ def ffiBindMappedFitLayout (rowMap p : Packed) (schema : Value) : Option Packed 
       rowMap.input.domain != .momentRows || rowMap.output.domain != .momentRows then none else
   let views ← if let (some f,none) := (tag.factor,tag.clip) then do
       let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
-      let ⟨fields,physical⟩ ← p.rowMomentTerms
+      let ⟨fields,physical,_⟩ ← p.rowMomentTerms
       if d != tag.moments.domain || fields != d.vector.elementDomain then none else
       let source := tag.inputDomain.vector.elementDomain
       if hf : fields = f.fields source then
@@ -773,9 +800,7 @@ def ffiBindMappedFitLayout (rowMap p : Packed) (schema : Value) : Option Packed 
 
 def makeFitMomentLayout? (l : FitPlanLayout) (terms : List LinearTerm) : Option Packed := do
   let requests := l.requests ++ if terms.isEmpty then [] else [fitPolynomialRequest terms]
-  let d := l.moments.domain
-  let plan ← planRowMoments? d.vector.elementDomain requests !terms.isEmpty
-  packRowMomentBlocks? d plan.blocks plan.terms none
+  packPlannedRowMoments? l.moments.domain requests false !terms.isEmpty
 
 @[export odp_lean_make_fit_layout]
 def ffiMakeFitLayout (s : PackedSpace) (schema extra : Value) : Option Packed := do

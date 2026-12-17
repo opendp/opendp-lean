@@ -4442,3 +4442,143 @@ for outer, inner, radius in [("unit", "all", 2), (0, "unit", 2), (0, "all", 6)]:
     assert sparse_grouped.output_domain.size == 1
     assert sparse_grouped(sparse_data) == sparse_views["grouped"](sparse_grouped(sparse_data)) == sparse(sparse_data)
     assert sparse_grouped.map(1) == sparse.map(1)
+
+
+def check_joint_second_moments():
+    from itertools import combinations
+    from math import isclose, sqrt
+    from opendp.fitting import bind_fit, compile_fit
+
+    def polynomial(terms):
+        return {"coordinates": [[(1., t)] for t in terms]}
+
+    def records(z):
+        return [[v] for v in z]
+
+    def assert_rounding(tx, view, rows, terms):
+        physical = tx(rows)
+        exact = view.exact(physical)
+        rounded = view(physical)
+        for t, weights, a, b, r in zip(terms, view.rows, exact, rounded,
+                                        view.rounding_error_bounds(physical), strict=True):
+            reference = sum((math.prod(Fraction(row[i][j]) for i, j in t) for row in rows), Fraction())
+            assert (a-reference)**2 <= (tx.map(0)/2)**2 * sum(w*w for _, w in weights)
+            assert abs(Fraction(b)-a) <= r
+
+    for q in (3, 4, 17):
+        names = ("y", *(f"x{i}" for i in range(1, q)))
+        indices = [(i, 0) for i in range(q)]
+        sums = [(i,) for i in indices]
+        squares = [(i, i) for i in indices]
+        pairs = list(combinations(indices, 2))
+        model = dp.LinearModel("y ~ " + " + ".join(names[1:]), alpha=1.)
+        for fixed in (True, False):
+            cap = 2 if fixed else 10**8
+            domain = dp.moments_domain(dict.fromkeys(names, 1.), fixed=fixed, max_rows=cap)
+            # Put the response square in a separate compact Gram and reverse
+            # both the logical request list and the order of each pair.
+            terms = [*(() if fixed else ((),)), *sums, *pairs, *squares]
+            body = polynomial([t[::-1] for t in reversed(terms[:-q] + squares[1:])])
+            gram = {"blocks": [(1., (0,), 1.414213562373095)]}
+            tx, views = dp.t.compile_moment_views(domain, dp.symmetric_distance(), consumers={
+                "all": [polynomial(terms)], "reordered": [gram, body, gram],
+            })
+            plan = compile_fit(domain, models=[model], response_gram=True)
+            baseline = plan.transformation
+            assert tx.output_domain.size == baseline.output_domain.size == len(terms)
+            assert [tx.map(d) for d in range(3)] == [baseline.map(d) for d in range(3)]
+            v = views["all"]
+            assert views["reordered"].rows == (v.rows[-q], *v.rows[-1:-q:-1],
+                                                  *v.rows[:-q][::-1], v.rows[-q])
+            a = records([1.] * q)
+            b = records([-1.] * ((q+1)//2) + [1.] * (q-(q+1)//2))
+            interior = records([.3, -.25, .75] + [0.]*(q-3))
+            inputs = [a, interior]
+            assert baseline(inputs) == tx(inputs)
+            assert_rounding(tx, v, inputs, terms)
+            if fixed:
+                old, new = tx([a, a]), tx([a, b])
+                dist_sq = sum((Fraction(l)-Fraction(r))**2 for l, r in zip(old, new, strict=True))
+                expected = 4 * ((q+1)**2//4)
+                assert dist_sq == expected
+                assert tx.map(1) == tx.map(0)
+                assert isclose(float(tx.map(2)-tx.map(0)), sqrt(expected), rel_tol=1e-15)
+                k = 1 / v.rows[-1][0][1]**2
+                limit = Fraction(q+3, 2) - Fraction(int(q % 2 == 0), q)
+                assert 0 <= limit-k <= Fraction(1, 10**13)
+                continue
+
+            offset = q*(q+1)//2
+            at_zero = tx([records([0.]*q)])
+            at_axis = tx([records([1.] + [0.]*(q-1))])
+            alpha = (Fraction(at_zero[offset])-1)/q**2
+            B = Fraction(at_axis[offset+1])-Fraction(at_axis[offset+2])
+            A = 1+q*(q+1)*alpha
+            assert 0 < alpha and 1 < B and A*A <= 1+Fraction((q+1)*(q+3),2)
+            assert B*B <= q+Fraction(5,2)
+            assert sum(map(Fraction, at_axis[offset:])) == 2
+            assert sum(map(Fraction, at_axis[offset+1:])) - q*Fraction(at_axis[offset]) == A*(1-q)
+            radius_sq = (q+1)*(q+2)//2
+            assert isclose(float(tx.map(1)-tx.map(0)), sqrt(radius_sq), rel_tol=1e-15)
+            assert sum(Fraction(j)**2 for j in tx([a])) == radius_sq
+            assert all(v.rows[j] == ((j-1, Fraction(1)),) for j in range(1, offset+1))
+            e = lambda i: [int(j == i) for j in range(len(terms))]
+            mass, square = e(0), e(len(terms)-q)
+            contrast = [a-b for a, b in zip(square, e(len(terms)-q+1), strict=True)]
+            covariance = lambda l, r: v.ideal_covariance(l, v, r, scale=1.)
+            assert covariance(mass, mass) == Fraction(1,q+1) * (1+q/A**2)
+            assert covariance(square, square) == Fraction(1,q+1)*(1+1/(q*A**2)) + Fraction(q-1,q)/B**2
+            assert covariance(contrast, contrast)/2 == 1/B**2
+            assert covariance(mass, square) == Fraction(1,q+1)*(1-1/A**2)
+            if q != 3:
+                continue
+            for corner in product((0., 1., -1.), repeat=q):
+                assert sum(Fraction(vv)**2 for vv in tx([records(corner)])) <= radius_sq
+
+            # Both full and projected fits use one nonzero draw. Decode it
+            # independently with the inverse on the mass and square totals.
+            rows = [records(z) for z in product((-.75, .75), repeat=q)]
+            sigma = 1/64
+            release = (tx >> dp.m.then_gaussian(scale=sigma))(rows)
+            retained = plan.moments_from_release(release, scale=sigma)
+            named = dp.LinearModel("y ~ x1 + x2", alpha=1., columns=dict(zip(names, range(q), strict=True)))
+            bound = bind_fit(tx, models=[named], response_gram=True)
+            assert bound.moments_from_release(release, scale=sigma).statistics == retained.statistics
+            m, *squares_release = map(Fraction, release[offset:])
+            T = sum(squares_release)
+            L = T-q*m
+            m_original = m+q*alpha/A*L
+            beta = (B-1)/q
+            s0, s1, s2 = [s-alpha/A*L-beta/B*(q*s-T) for s in squares_release]
+            sy, sx1, sx2, xy1, xy2, x12 = map(Fraction, release[:offset])
+            assert v.exact(release) == [m_original, sy, sx1, sx2, xy1, xy2, x12, s0, s1, s2]
+            target = compile_fit(domain, models=[dp.LinearModel("y ~ x1", alpha=1.)])
+            projected = target.project_moments(retained)
+            assert projected.noise.view.size == retained.noise.view.size == 10
+            assert projected.noise.view.adjoint([1,0,0,0,0]) == v.adjoint(mass)
+            if "np" in globals():
+                gram = np.array([[m_original,sx1,sx2],[sx1,s1+1,x12],[sx2,x12,s2+1]], dtype=float)
+                rhs = np.array([sy,xy1,xy2], dtype=float)
+                for use, moments, width in ((plan,retained,3),(target,projected,2)):
+                    state, = use.fit_from_moments(moments)
+                    independent = np.linalg.solve(gram[:width,:width], rhs[:width])
+                    np.testing.assert_allclose((*state.intercept_, *state.coef_[0]), independent,
+                                               rtol=0, atol=2e-12)
+
+    # Structural exclusions and a large rounding allowance keep alias reads.
+    domain = dp.moments_domain({"y":1., "x1":1., "x2":1.}, fixed=False, max_rows=8)
+    terms = [(), *[(i,) for i in indices[:3]], *[(i,i) for i in indices[:3]],
+             *combinations(indices[:3], 2)]
+    ordinary = polynomial(terms)
+    scaled = {"coordinates": [[(2. if j == 0 else 1., t)] for j, t in enumerate(terms)]}
+    incompatible = dp.moments_domain({"y":1., "x1":1., "x2":2.}, fixed=False, max_rows=8)
+    large_cap = dp.moments_domain([(1,1.)]*3, fixed=False, max_rows=10**11)
+    for d, request in ((domain, polynomial(terms[:-1])), (domain, scaled), (incompatible, ordinary),
+                       (large_cap, ordinary)):
+        transformation, views = dp.t.compile_moment_views(d, dp.symmetric_distance(), consumers={"raw": [request]})
+        view = views["raw"]
+        assert len(view) == transformation.output_domain.size
+        assert all(len(row) == 1 for row in view.rows)
+
+
+check_joint_second_moments()
