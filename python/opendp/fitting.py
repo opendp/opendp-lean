@@ -1557,6 +1557,9 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
                 raise ValueError("Supply a target formula when changing its response Gram")
             if penalties is not None and alpha is not None:
                 raise ValueError("Supply alpha or penalties")
+            if any(_iv_formulas(f) is not None for f in self.formula.values()) and (
+                    penalties is not None or (alpha is not None and alpha != 0)):
+                raise ValueError("IV does not support penalties")
             path = tuple(penalties) if penalties is not None else (self.alpha if alpha is None else alpha,)
             if not path:
                 raise ValueError("Supply at least one penalty")
@@ -1568,11 +1571,14 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
                 states = model.plan(source.input_domain, source.input_metric).fit_from_moments(moments)
                 results.append(dict(zip(self.formula, states, strict=True)))
             return tuple(results) if penalties is not None else results[0]
-        if formula is not None and _iv_formulas(formula) is not None:
+        target_formula = self.formula if formula is None else formula
+        if isinstance(target_formula, str) and _iv_formulas(target_formula) is not None:
             if penalties is not None or (alpha is not None and alpha != 0):
                 raise ValueError("IV does not support penalties")
             model = self.__sklearn_clone__()
-            model.formula, model.alpha = formula, 0.
+            if formula is None and response_gram is not None:
+                raise ValueError("Supply a target formula when changing its response Gram")
+            model.formula, model.alpha = target_formula, 0.
             if response_gram is not None:
                 model.response_gram = response_gram
             source = moments._plan.transformation

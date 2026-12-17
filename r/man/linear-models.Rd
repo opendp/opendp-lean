@@ -59,7 +59,8 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
   \item{max_rows}{Public row cap, or public row count if \code{fixed} is true.}
   \item{max_units, max_rows_per_unit}{Public caps on protected people and their rows.}
   \item{person}{Public name of the identifier column for whole-person protection.}
-  \item{model}{Fitted state compatible with the tagged moments.}
+  \item{model}{Fitted state compatible with the tagged moments, or the name
+    of an equation when supplying a retained named joint fit.}
   \item{fixed}{Whether the row count is public and fixed.}
   \item{nonnegative}{Names of fields restricted to nonnegative values.}
   \item{domain, input_metric}{Public bounded-row domain and symmetric distance.}
@@ -132,8 +133,9 @@ clipping. A singular or indefinite instrument or structural system
 returns an unavailable IV result. The numerical rank check uses the largest
 absolute eigenvalue times the dimension divided by \eqn{2^{46}} and does not
 establish instrument strength or validity. Prediction uses the observed
-endogenous column and the controls. With \code{response_gram = TRUE}, project
-the structural formula and evaluate its residual cross-products on that view.
+endogenous column and the controls. With \code{response_gram = TRUE},
+\code{dp_lm_residual_crossproducts} projects the structural moments from a
+retained IV fit. For a named joint fit, pass the equation name as \code{model}.
 The grouped route estimates variance components from pooled OLS
 residual moments. It accepts one response and no weights or penalties
 on the random-intercept fit. Prediction is the population mean and

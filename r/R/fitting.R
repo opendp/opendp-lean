@@ -755,8 +755,27 @@ dp_lm_project <- function(plan, moments = NULL, formula = NULL, response_gram = 
 
 dp_lm_residual_crossproducts <- function(moments, model = NULL) {
     if (inherits(moments, "odp_retained_linear_fit")) {
-        model <- moments$model
-        moments <- moments$moments
+        fit <- moments
+        plan <- fit$plan
+        if (!is.null(plan$joint)) {
+            if (isTRUE(plan$iv_single)) {
+                if (!is.null(model)) stop("the standalone IV fit has no named equation")
+                index <- 1L
+                model <- fit$model
+            } else {
+                if (!is.character(model) || length(model) != 1L || is.na(model) ||
+                    !(model %in% names(fit$model))) stop("select a fitted equation by name")
+                index <- match(model, names(fit$model))
+                model <- fit$model[[index]]
+            }
+            if (is.null(model)) stop("the selected IV fit is unavailable")
+            target <- plan$joint[[index]]
+            for (iv in plan$iv) if (iv$index == index) target <- iv$structural
+            moments <- dp_lm_project(target, fit$moments)
+        } else {
+            model <- fit$model
+            moments <- fit$moments
+        }
     }
     if (!inherits(moments, "odp_linear_moments") || !inherits(model, "odp_linear_state"))
         stop("expected retained linear moments and a fitted linear state")

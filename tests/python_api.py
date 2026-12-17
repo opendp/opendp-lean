@@ -4794,6 +4794,44 @@ def check_joint_formula_fits():
 check_joint_formula_fits()
 
 
+def check_joint_compact_vector_sensitivity():
+    from opendp.fitting import compile_fit, fit_moment_requests
+
+    columns = {**{f"x{i}": (0, i) for i in range(8)}, "y": (1, 0), "u": (2, 0)}
+    domain = dp.moments_domain([(8, 1.), (1, 1.), (1, 1.)], max_rows=20, fixed=False)
+    models = [dp.LinearModel("y ~ " + " + ".join(f"x{i}" for i in range(8)), columns=columns),
+              dp.LinearModel("u ~ x0", columns=columns)]
+    requests = fit_moment_requests(domain, models=models)
+    assert any("blocks" in request and request["blocks"][0][2:] for request in requests)
+    joint = compile_fit(domain, models=models)
+    reordered = compile_fit(domain, models=[models[1], models[0], models[0]])
+    scalar = dp.t.make_moments(domain, dp.symmetric_distance(), requests=[requests[-1]])
+    assert joint.transformation.output_domain.size == scalar.output_domain.size == 56
+    assert joint.transformation.map(1) < scalar.map(1) / 2
+    assert joint.transformation.map(1) == reordered.transformation.map(1)
+    rows = [[[0.5 * float(i == j or i == (j+1) % 8) for i in range(8)], [0.25], [-0.5]]
+            for j in range(8)]
+    physical = joint.transformation(rows)
+    assert physical == reordered.transformation(rows)
+    release = joint.moments_from_release(physical, scale=.25)
+    for model in models:
+        target = compile_fit(domain, models=[model])
+        projected = target.project_moments(release)
+        selected = projected.summary
+        direct = target.moments_from_release(target.transformation(rows)).summary
+        np.testing.assert_allclose(selected.feature_gram, direct.feature_gram, rtol=1e-14, atol=1e-14)
+        np.testing.assert_allclose(selected.feature_response, direct.feature_response, rtol=1e-14, atol=1e-14)
+        np.testing.assert_allclose(projected.noise.view(physical), projected.statistics, rtol=1e-14, atol=1e-14)
+    full = compile_fit(domain, models=[models[0]]).project_moments(release).summary
+    x = np.array([row[0] for row in rows])
+    np.testing.assert_allclose(full.feature_gram, x.T @ x, rtol=1e-14, atol=1e-14)
+    rebound, _ = dp.t.compile_moment_views(domain, dp.symmetric_distance(), consumers={"fit": requests})
+    assert rebound(rows) == physical and rebound.map(1) == joint.transformation.map(1)
+
+
+check_joint_compact_vector_sensitivity()
+
+
 def check_instrumental_variables():
     from dataclasses import replace
     from unittest import TestCase
@@ -4873,8 +4911,24 @@ def check_instrumental_variables():
     model.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e12))
     assert set(model.predict(data)) == set(formulas)
     assert set(model.refit()) == set(formulas)
+    with TestCase().assertRaisesRegex(ValueError, "IV does not support penalties"):
+        model.refit(penalties=(0.,))
+    with TestCase().assertRaisesRegex(ValueError, "IV does not support penalties"):
+        model.refit(alpha=1.)
     assert len(model.refit("y ~ x + iv(d, z1)").coef_[0]) == 2
     assert math.isfinite(model.residual_crossproducts("iv")[0][0])
+    standalone = dp.LinearModel(formulas["iv"], bounds=bounds, max_rows=16,
+                                retain_moments=True, response_gram=True)
+    standalone.fit(data, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e12))
+    assert standalone.refit() == standalone.state_
+    assert standalone.refit(alpha=0) == standalone.state_
+    for options in (dict(alpha=1), dict(penalties=(0,)), dict(penalties=(1,))):
+        with TestCase().assertRaisesRegex(ValueError, "IV does not support penalties"):
+            standalone.refit(**options)
+    gram_single = dp.LinearModel(formulas["iv"], response_gram=True).plan(domain)
+    unavailable = gram_single.moments_from_release(gram_single.transformation(collinear))
+    standalone._ingest_release((None, unavailable))
+    assert standalone.state_ is None and standalone.refit() is None
     data["g"] = ["A" if row[3][0] - row[0][0] - row[1][0] - 2*row[2][0] < 0 else "B" for row in rows]
     factor_bounds = {**bounds, "g": None}
     factor_model = dp.LinearModel("y ~ x + factor(g) + iv(d, z1 + z2)", bounds=factor_bounds,

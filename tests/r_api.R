@@ -312,6 +312,24 @@ local({
     iv_state <- dp_lm_refit(gram_plan,gram_release)$iv
     structural <- dp_lm_project(dp_lm_plan(y ~ x+d,domain,response_gram=TRUE),gram_release)
     stopifnot(close(dp_lm_residual_crossproducts(structural,iv_state),matrix(144)))
+    retained <- structure(list(model=dp_lm_refit(gram_plan,gram_release), moments=gram_release,
+                               plan=gram_plan), class="odp_retained_linear_fit")
+    stopifnot(close(dp_lm_residual_crossproducts(retained,"iv"),matrix(144)),
+              close(dp_lm_residual_crossproducts(retained,"ols"),
+                    dp_lm_residual_crossproducts(structural,retained$model$ols)),
+              fails(dp_lm_residual_crossproducts(retained)))
+    gram_one <- dp_lm_plan(formulas$iv,domain,response_gram=TRUE)
+    one_release <- dp_lm_moments(gram_one,invoke(gram_one$transformation,data))
+    retained_one <- structure(list(model=dp_lm_refit(gram_one,one_release), moments=one_release,
+                                   plan=gram_one), class="odp_retained_linear_fit")
+    stopifnot(close(dp_lm_residual_crossproducts(retained_one),matrix(144)))
+    retained_one$model <- NULL
+    stopifnot(fails(dp_lm_residual_crossproducts(retained_one)))
+    public_iv <- dp_lm(formulas$iv, data, unit_of(contributions=1), loss_of(rho=1e12),
+                       bounds=bounds, max_rows=16, retain_moments=TRUE, response_gram=TRUE)
+    public_structural <- dp_lm_project(dp_lm_plan(y ~ x+d,domain,response_gram=TRUE),public_iv$moments)
+    stopifnot(close(dp_lm_residual_crossproducts(public_iv),
+                    dp_lm_residual_crossproducts(public_structural,public_iv$model)))
     fit <- dp_lm(formulas, data, unit_of(contributions=1), loss_of(rho=1e12),
                  bounds=bounds, max_rows=16, retain_moments=TRUE)
     stopifnot(identical(names(fit$model),names(formulas)),

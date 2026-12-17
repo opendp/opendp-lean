@@ -31,6 +31,14 @@ def JointFitLayout.monomials (joint : JointFitLayout) : List LinearTerm :=
   let terms := joint.layouts.flatMap (fun l => l.summaryLayout.monomials)
   (terms.mergeSort (fun a b => compare a b != .gt)).eraseDups
 
+/-- Retain compact field certificates, and request scalar views only for
+    coordinates that those blocks do not already provide. The row planner
+    checks and deduplicates all aliases against the physical coordinates. -/
+def JointFitLayout.requests (joint : JointFitLayout) : List RowMomentRequest :=
+  let blocks := joint.layouts.flatMap fun l => l.featureBlocks ++ l.responseBlocks
+  (blocks.map fun block => RowMomentRequest.fields [block]) ++
+    [fitPolynomialRequest joint.monomials]
+
 /-- Select only entries that were requested with the same statistical role.
     Physical aliases are shared after this check. -/
 def JointFitLayout.selection? (joint : JointFitLayout) (target : LinearFitLayout) :

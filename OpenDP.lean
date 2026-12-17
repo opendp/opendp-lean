@@ -747,7 +747,7 @@ def ffiFitPlanInfo (s : PackedSpace) (specifications : Value) (includeRequests :
     return .product (fitPlanLayoutValue layout) (.product (.list designs.toArray) (.list requests.toArray))
   let joint ← consumers.jointLayout?
   if !joint.valid then none else
-  let requests := if includeRequests == 1 then [fitRequestValue (fitPolynomialRequest joint.monomials)] else []
+  let requests := if includeRequests == 1 then joint.requests.map fitRequestValue else []
   return .product (jointFitLayoutValue joint) (.product (.list designs.toArray) (.list requests.toArray))
 
 def compileLinearMonomials? (d : MomentFieldDomain) (terms : List LinearTerm) :
@@ -839,7 +839,7 @@ def ffiMakeFitLayout (s : PackedSpace) (schema extra : Value) : Option Packed :=
     let first ← joint.layouts.head?
     if first.domain != d then none else
     let extras ← linearTerms? extra
-    let requests := [fitPolynomialRequest joint.monomials] ++
+    let requests := joint.requests ++
       if extras.isEmpty then [] else [fitPolynomialRequest extras]
     let p ← packPlannedRowMoments? d requests false !extras.isEmpty
     return ← ffiBindFitLayout p schema
