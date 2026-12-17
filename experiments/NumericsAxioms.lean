@@ -7,6 +7,7 @@ run_cmd do
   for (name, _) in env.constants.toList do
     let factorChecks := [``OpenDP.FitFactor.row_identities, ``OpenDP.FitFactor.makeRows?,
       ``OpenDP.rowProductSlice, ``OpenDP.certifyFactorView?, ``OpenDP.Dynamic.ffiBindMappedFitLayout,
+      ``OpenDP.FitSummarySelection.read_entry, ``OpenDP.FitSummarySelection.read_statistics,
       ``OpenDP.Dynamic.ffiMakeFit_privacy, ``OpenDP.Dynamic.ffiMakeLinearFit_privacy]
     if name.toString.startsWith "OpenDP.Numerics." || factorChecks.contains name ||
         (name.toString.startsWith "OpenDP.Dynamic.ffi" && name.toString.endsWith "_sound") then

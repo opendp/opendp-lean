@@ -10,7 +10,7 @@ public import OpenDP.Measurements
 public import OpenDP.Measurements.MomentFitPlan
 public import OpenDP.Measurements.LinearFit
 public import OpenDP.Measurements.EstimatorRows
-public import OpenDP.Measurements.FactorRows
+public import OpenDP.Measurements.FitProjection
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
@@ -606,41 +606,6 @@ def fitFactor? (v : Value) : Option FitFactor := do
     String.fromUTF8? ⟨(bytes.map Nat.toUInt8).toArray⟩) | none
   return ⟨column,name,levels,reference,other⟩
 
-structure FitPlanLayout where
-  source : FitLayout
-  clip : Option DesignClip := none
-  factor : Option FitFactor := none
-
-def FitPlanLayout.inputDomain (l : FitPlanLayout) : MomentDatasetDomain MomentFieldDomain :=
-  let d := l.source.domain
-  if l.factor.isSome then
-    momentDatasetDomain ⟨d.vector.elementDomain.fields.pop⟩ d.maxRows d.vector.size.isSome
-  else d
-
-def FitPlanLayout.mapped (l : FitPlanLayout) : Bool :=
-  l.clip.isSome || l.factor.isSome
-
-def FitPlanLayout.moments (l : FitPlanLayout) : FitLayout :=
-  match l.source,l.clip with
-  | .linear source,some c => .linear (source.mapped c)
-  | source,_ => source
-
-def FitPlanLayout.requests (l : FitPlanLayout) : List RowMomentRequest :=
-  match l.source,l.factor,l.clip with
-  | .linear source,some _,none => factorFitRequests source l.inputDomain.vector.elementDomain.fields.size
-  | _,_,_ => l.moments.requests
-
-def FitPlanLayout.covers (source target : FitPlanLayout) : Bool :=
-  source.clip == target.clip && source.factor == target.factor &&
-    source.source.covers target.source && source.moments.covers target.moments
-
-def FitPlanLayout.sameDesignRows (a b : FitPlanLayout) : Bool :=
-  match a.source,b.source with
-  | .linear x,.linear y =>
-    a.mapped && a.factor == b.factor && a.clip == b.clip && x.domain == y.domain &&
-      { x.design with responseGram := false } == { y.design with responseGram := false }
-  | _,_ => false
-
 def fitPlanBaseValue (l : FitPlanLayout) : Value :=
   match l.clip with
   | none => fitLayoutTag l.source
@@ -681,7 +646,7 @@ def fitPlan? (p : Packed) : Option (FitPlanLayout × Value × Nat × List (List 
   return (l,schema,width,rows)
 
 def fitConsumers? (d : MomentDatasetDomain MomentFieldDomain) (specifications : Value) :
-    Option (FitConsumers × Option DesignClip × Option FitFactor) := do
+    Option FitConsumers := do
   let [x,y,selection] ← (← specifications.first).as .natList | none
   if selection > 1 then none else
   let args ← specifications.second
@@ -705,21 +670,14 @@ def fitConsumers? (d : MomentDatasetDomain MomentFieldDomain) (specifications : 
         let c ← designClip? (← config.second) l.design.terms.length
         if c.valid l.design then some (f,some c) else none
     let q ← decodeFloat alpha
-    if q < 0 then none else some ((l,q),clip,factor)
-  let clip := formulas.head?.bind (·.2.1)
-  let factor := formulas.head?.bind (·.2.2)
-  if !formulas.all (fun entry => entry.2 == (clip,factor)) ||
-      ((clip.isSome || factor.isSome) && !models.isEmpty) then none else
-  let linear := formulas.map Prod.fst
+    if q < 0 then none else some (⟨l,q,clip,factor⟩ : LinearFitConsumer)
   let vector ← if models.isEmpty then do
-    if x != 0 || y != 0 || linear.isEmpty then none else
-    let (first,_) :: rest := linear | none
-    if !rest.all (fun (l,_) => l.design == first.design) then none else some none
+    if x != 0 || y != 0 || formulas.isEmpty then none else some none
   else
     let response := if y == 0 then none else some (y-1)
-    let responseGram := selection == 1 && (linear.isEmpty || response.isSome)
+    let responseGram := selection == 1 && (formulas.isEmpty || response.isSome)
     (fitRequestedLayout? d x response responseGram models).map (fun l => some (l,models))
-  return (⟨vector,linear⟩,clip,factor)
+  return ⟨vector,formulas⟩
 
 /-- Project the typed fit requests into the existing public dictionary syntax. -/
 def fitRequestValue : RowMomentRequest → Value
@@ -734,9 +692,9 @@ def fitRequestValue : RowMomentRequest → Value
 @[export odp_lean_fit_plan_info]
 def ffiFitPlanInfo (s : PackedSpace) (specifications : Value) (includeRequests : UInt8) : Option Value := do
   let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
-  let (consumers,clip,factor) ← fitConsumers? d specifications
-  let layout : FitPlanLayout := ⟨← consumers.coveringLayout?,clip,factor⟩
-  let designs := consumers.linear.map fun (l,_) => linearDesignValue l.design
+  let consumers ← fitConsumers? d specifications
+  let layout ← consumers.coveringLayout?
+  let designs := consumers.linear.map fun c => linearDesignValue c.layout.design
   let requests := if includeRequests == 1 || (includeRequests == 2 && layout.mapped) then
     layout.requests.map fitRequestValue else []
   return .product (fitPlanLayoutValue layout) (.product (.list designs.toArray) (.list requests.toArray))
@@ -851,29 +809,43 @@ def ffiMakeFitMomentRelease (p : Packed) (scale : UInt64) : Option PackedMeasure
   let noisy ← fitGaussian? p scale
   (noisy.postprocess (Value.optional ∘ fitDecodedRelease? schema width rows)).toOption
 
-def fitCompatibleSummary? (target : FitPlanLayout) (release : Value) : Option FitSummary := do
+def fitProjectRelease? (target : FitPlanLayout) (release : Value)
+    (decode : FloatArray → Option (Array α)) : Option (List Nat × Array α) := do
   let source ← readFitPlanLayout? (← release.first)
-  if !source.covers target then none else
-  source.moments.summaryLayout.decode? (← (← release.second).as .f64Array)
+  let selection ← source.selection? target
+  let data ← (← release.second).as .f64Array
+  if data.size != source.moments.summaryLayout.width then none else
+  return (selection.indices.map Fin.val, ← selection.read? (← decode data))
 
-def fitConsumerStatesValue? (c : FitConsumers) (clip : Option DesignClip) (s : FitSummary) : Option Value := do
-  let (vector,linear) ← c.fit? s clip
+@[export odp_lean_project_fit_moments]
+def ffiProjectFitMoments (p : Packed) (release : Value) : Option Value := do
+  let (target,schema,_,_) ← fitPlan? p
+  let (indices,data) ← fitProjectRelease? target release fun data =>
+    if data.data.all (fun x => (decodeFloat x).isSome) then some data.data else none
+  return .product (.product schema (.mk .f64Array ⟨data⟩)) (.mk .natList indices)
+
+def fitCompatibleData? (target : FitPlanLayout) (release : Value) : Option (Array Rat) :=
+  (fitProjectRelease? target release (fun data => data.data.mapM decodeFloat)).map Prod.snd
+
+def fitConsumerStatesValue? (c : FitConsumers) (source : FitPlanLayout) (s : Array Rat) :
+    Option Value := do
+  let (vector,linear) ← c.fit? source s
   return .product (.list (vector.map fitStateValue).toArray) (.list (linear.map linearStateValue).toArray)
 
 @[export odp_lean_fit_plan_released_moments]
 def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Option Value := do
   let (l,_,_,_) ← fitPlan? p
-  let (c,clip,factor) ← fitConsumers? l.inputDomain specifications
-  if factor != l.factor || clip != l.clip || !c.coveredBy l.source then none else
-  fitConsumerStatesValue? c clip (← fitCompatibleSummary? l release)
+  let c ← fitConsumers? l.inputDomain specifications
+  if !c.coveredBy l then none else
+  fitConsumerStatesValue? c l (← fitCompatibleData? l release)
 
 @[export odp_lean_refit_linear]
 def ffiRefitLinear (p : Packed) (release penalties : Value) : Option Value := do
   let (tag,_,_,_) ← fitPlan? p
   let .linear l := tag.source | none
-  let s ← fitCompatibleSummary? tag release
-  let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map fun q => (l,q)⟩
-  (← fitConsumerStatesValue? c tag.clip s).second
+  let s ← fitCompatibleData? tag release
+  let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map fun q => ⟨l,q,tag.clip,tag.factor⟩⟩
+  (← fitConsumerStatesValue? c tag s).second
 
 def fitSummaryVectorValue? (v : Array Rat) : Option Value :=
   (v.mapM fitRound?).map fun xs => .mk .f64Array ⟨xs⟩
@@ -901,13 +873,12 @@ def ffiFitMomentSummary (release : Value) : Option Value := do
     ← optional fitSummaryMatrixValue? s.featureResponse,
     ← optional fitSummaryMatrixValue? s.responseGram]
 
-def fitAfterNoise (l : FitLayout) (schema : Value) (width : Nat)
-    (rows : List (List (Nat × Rat))) (solve : FitSummary → Option Value) (retain : Bool)
+def fitAfterNoise (l : FitPlanLayout) (schema : Value) (width : Nat)
+    (rows : List (List (Nat × Rat))) (solve : Array Rat → Option Value) (retain : Bool)
     (v : Value) : Value :=
   .optional (do
     let stats ← fitDecode? width rows v
-    let summary ← l.summaryLayout.decode? stats
-    let states ← solve summary
+    let states ← solve (← l.moments.summaryLayout.decodeStatistics? stats)
     return if retain then .product states (.product schema (.mk .f64Array stats)) else states)
 
 def makeFitMeasurement? (p : Packed) (scale : UInt64) (retain : UInt8)
@@ -920,19 +891,19 @@ def makeFitMeasurement? (p : Packed) (scale : UInt64) (retain : UInt8)
 def ffiMakeFit (p : Packed) (specifications : Value) (scale : UInt64) (retain : UInt8) :
     Option PackedMeasurement := do
   let (l,schema,width,rows) ← fitPlan? p
-  let requirements ← fitConsumers? l.inputDomain specifications
-  if requirements.2 != (l.clip,l.factor) || !requirements.1.coveredBy l.source then none else
+  let consumers ← fitConsumers? l.inputDomain specifications
+  if !consumers.coveredBy l then none else
   makeFitMeasurement? p scale retain
-    (fitAfterNoise l.moments schema width rows (fitConsumerStatesValue? requirements.1 requirements.2.1))
+    (fitAfterNoise l schema width rows (fitConsumerStatesValue? consumers l))
 
 @[export odp_lean_make_linear_fit]
 def ffiMakeLinearFit (p : Packed) (penalties : Value) (scale : UInt64) (retain : UInt8) :
     Option PackedMeasurement := do
   let (tag,schema,width,rows) ← fitPlan? p
   let .linear l := tag.source | none
-  let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map fun q => (l,q)⟩
-  let solve := fun s => (fitConsumerStatesValue? c tag.clip s).bind Value.second
-  makeFitMeasurement? p scale retain (fitAfterNoise tag.moments schema width rows solve)
+  let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map fun q => ⟨l,q,tag.clip,tag.factor⟩⟩
+  let solve := fun s => (fitConsumerStatesValue? c tag s).bind Value.second
+  makeFitMeasurement? p scale retain (fitAfterNoise tag schema width rows solve)
 
 private theorem fitOptionResult_ok {E A : Type} {r : Except E A} {a : A}
     (h : r.toOption = some a) : r = .ok a := by

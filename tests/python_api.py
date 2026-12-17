@@ -2144,6 +2144,10 @@ def test_fitting_from_checked_views():
     assert diag_moments.summary.feature_squares == (5., 2.)
     assert full_scaler.fit_from_moments(moments) == (fit.fit_from_moments(moments)[0],)
     assert full_scaler.moments_from_release(draw).summary.feature_squares == moments.summary.feature_squares
+    projected = diagonal.project_moments(moments)
+    assert projected.summary.feature_squares == moments.summary.feature_squares
+    assert projected.summary.feature_gram is None and projected.noise.view.size == 10
+    assert projected.fit(scaler) == full_scaler.fit_from_moments(moments)
     for operation in (
         lambda: bind_fit(tx, models=[pca]).fit_from_moments(diag_moments),
         lambda: bind_fit(tx, models=[ridge], response=1, response_gram=True),
@@ -2440,9 +2444,49 @@ def test_linear_models():
     assert vector_requests[-1]["blocks"][0][1] == [1]
     compact = compile_fit(vector_domain, models=[vector_model], response_gram=True)
     vector_rows = [[row[:2], row[2:4]] for row in public]
-    compact_summary = compact.make_moment_measurement(scale=0.)(vector_rows).summary
+    compact_release = compact.make_moment_measurement(scale=0.)(vector_rows)
+    compact_summary = compact_release.summary
     assert compact_summary.response_gram == tuple(tuple(sum(row[i]*row[j] for row in public)
                                                          for j in (2, 3)) for i in (2, 3))
+    permuted = LinearModel("y2 + y1 ~ x2 + x1", columns=vector_model.columns)
+    subset = LinearModel("y2 ~ 0 + x1", columns=vector_model.columns)
+    reverse = compile_fit(vector_domain, models=[permuted], response_gram=True)
+    smaller = compile_fit(vector_domain, models=[subset], response_gram=True)
+    reverse_summary = reverse.project_moments(compact_release).summary
+    assert reverse_summary.mass_is_public and reverse_summary.mass == len(public)
+    for block in ("feature_gram", "feature_response", "response_gram"):
+        assert getattr(reverse_summary, block) == tuple(row[::-1] for row in getattr(compact_summary, block)[::-1])
+    smaller_summary = smaller.project_moments(compact_release).summary
+    assert smaller_summary.mass is smaller_summary.feature_sums is smaller_summary.response_sums is None
+    assert smaller_summary.feature_response == ((compact_summary.feature_response[1][0],),)
+    assert smaller_summary.response_gram == ((compact_summary.response_gram[1][1],),)
+    joint = compile_fit(vector_domain, models=[subset, vector_model, permuted], response_gram=True)
+    (sub_state, full_state, rev_state), retained = joint.make_measurement(scale=0., retain_moments=True)(vector_rows)
+    assert retained.statistics == compact_release.statistics
+    assert sub_state == smaller.fit_from_moments(compact_release)[0]
+    assert tuple(rev_state.named_coefficients) == ("y2", "y1")
+    assert tuple(rev_state.named_coefficients["y2"]) == ("(Intercept)", "x2", "x1")
+    assert math.isclose(rev_state.coef_[0][0], full_state.coef_[1][1], abs_tol=2e-14)
+    wrong_roles = LinearModel("y1 ~ y2", columns=vector_model.columns)
+    rejected(lambda: compile_fit(vector_domain, models=[wrong_roles]).project_moments(compact_release))
+
+    from dataclasses import replace
+    no_intercept = LinearModel("y1 ~ 0 + x1 + x2", columns=vector_model.columns)
+    base = compile_fit(vector_domain, models=[no_intercept]).make_moment_measurement(scale=0.)(vector_rows)
+    # The source Gram has eigenvalues 3 and -1. Repairing it first would
+    # change the first diagonal from 1 to 1.5 and the target slope to 2/3.
+    indefinite = replace(base, _payload=(base._payload[0], (1., 2., 1., 1., 1.)))
+    one = compile_fit(vector_domain, models=[LinearModel("y1 ~ 0 + x1", columns=vector_model.columns)])
+    assert one.fit_from_moments(indefinite)[0].coef_ == ((1.,),)
+    with_intercept = compile_fit(vector_domain, models=[LinearModel("y1 ~ x1", columns=vector_model.columns)])
+    squared_term = compile_fit(vector_domain, models=[LinearModel("y1 ~ x1:x1", columns=vector_model.columns)])
+    rejected(lambda: with_intercept.project_moments(indefinite))
+    rejected(lambda: squared_term.project_moments(compact_release))
+    malformed = replace(indefinite, _payload=(base._payload[0], (1., float("nan"), 1., 1., 1.)))
+    rejected(lambda: one.project_moments(malformed))
+    rejected(lambda: one.fit_from_moments(malformed))
+    signed_zero = replace(indefinite, _payload=(base._payload[0], (1., 2., 1., -0., 1.)))
+    assert math.copysign(1., one.project_moments(signed_zero).statistics[-1]) == -1.
     collinear = [[row[:1]*2, [row[2]]] for row in public]
     least = compile_fit(two_cols, models=[LinearModel("y ~ x1 + x2", columns=roles)]).make_measurement(scale=0.)(collinear)[0]
     assert least.rank_ == 1 and math.isclose(*least.coef_[0], abs_tol=2e-14)
@@ -2673,6 +2717,16 @@ def test_formula_design_rows():
     multi_base = compile_fit(multi_domain, models=[multi])
     assert multi_base.fit_from_moments(multi_release) == (multi_state,)
     rejects(lambda: multi_plan.fit_from_moments(multi_base.make_moment_measurement(scale=0.)(multi_rows)))
+    response_subset = LinearModel("other ~ x1*x2", columns=[*columns, "other"], weight="w", design_clip=clip)
+    subset_plan = compile_fit(multi_domain, models=[response_subset], response_gram=True)
+    projected = subset_plan.project_moments(multi_release)
+    assert projected.coordinate_system == "mapped"
+    assert projected.summary.feature_response == multi_release.summary.feature_response[1:]
+    assert projected.fit(0.)[0].coef_ == multi_state.coef_[1:]
+    smaller_clip = LinearModel("y ~ x1", columns=[*columns, "other"], weight="w",
+                               design_clip={"radius": clip["radius"]})
+    rejects(lambda: compile_fit(multi_domain, models=[smaller_clip]).project_moments(multi_release))
+    rejects(lambda: compile_fit(multi_domain, models=[smaller_clip, multi]))
 
     through_origin = LinearModel("y ~ x1 - 1", columns=columns, design_clip={"radius": 1.5, "scale": [2.]})
     state, = compile_fit(domain, models=[through_origin]).make_measurement(scale=0.)(rows)
@@ -2736,6 +2790,9 @@ def test_formula_factor_rows():
     def model(formula="y ~ x * factor(g)", alpha=0., **kwargs):
         return dp.LinearModel(formula, weight=kwargs.pop("weight", "w"), alpha=alpha, **kwargs)
 
+    names = ("(Intercept)", "x", "factor(g)[B]", "factor(g)[C]", "x:factor(g)[B]", "x:factor(g)[C]")
+    full_solutions = ((1, 2, -2, 3, -1, -3), tuple(
+        Fraction(n, d) for n, d in [(314,271), (683,542), (-411,271), (679,542), (-126,271), (-91,271)]))
     metric = dp.symmetric_distance()
     off = 1.414213562373095
     partition = {"blocks": [(1., [4, 3]), (1., [4, 3, 1]), (1., [4, 3, 1], off),
@@ -2756,10 +2813,7 @@ def test_formula_factor_rows():
         assert states == plan.fit_from_moments(moments)
         ols = compile_fit(domain, models=[model()])
         assert [ols.transformation.map(d) for d in range(3)] == [plan.transformation.map(d) for d in range(3)]
-        names = ("(Intercept)", "x", "factor(g)[B]", "factor(g)[C]", "x:factor(g)[B]", "x:factor(g)[C]")
-        for state, expected, prediction in zip(states, [(1, 2, -2, 3, -1, -3),
-                [Fraction(n, d) for n, d in [(314,271), (683,542), (-411,271), (679,542), (-126,271), (-91,271)]]],
-                [2., 2309/542], strict=True):
+        for state, expected, prediction in zip(states, full_solutions, [2., 2309/542], strict=True):
             coefficients = state.named_coefficients["y"]
             assert tuple(coefficients) == names
             assert all(math.isclose(a, b, abs_tol=3e-13) for a, b in zip(coefficients.values(), expected, strict=True))
@@ -2803,6 +2857,88 @@ def test_formula_factor_rows():
         assert noisy.noise.ideal_covariance(direction, direction) == 0
     assert noisy.noise.ideal_covariance(directions[0], directions[1]) == .125**2 * sum(
         a*b for a,b in zip(adjoints[0], adjoints[1], strict=True))
+
+    formulas = ("y ~ 1", "y ~ x", "y ~ factor(g)", "y ~ x + factor(g)", "y ~ x * factor(g)")
+    models = [model(formula) for formula in formulas]
+    targets = [compile_fit(domain, models=[m]) for m in models]
+    joint = compile_fit(domain, models=models)
+    reverse = compile_fit(domain, models=models[::-1])
+    assert joint.transformation.output_domain.size == reverse.transformation.output_domain.size == 15
+    for d in range(3):
+        assert joint.transformation.map(d) == reverse.transformation.map(d) == plan.transformation.map(d)
+    states, full = joint.make_measurement(scale=0., retain_moments=True)(rows)
+    expected = [
+        [(11/8,), (11/8,)],
+        [(5/6,13/12), (51/56,13/14)],
+        [(5/3,-2,11/6), (85/53,-77/53,67/53)],
+        [(26/21,9/7,-17/7,34/21), (214/183,383/366,-302/183,147/122)],
+        full_solutions,
+    ]
+    predictors = ((), (0,), (1,2), (0,1,2), (0,1,2,3,4))
+    for target, state, pair, selected in zip(targets, states, expected, predictors, strict=True):
+        fitted = target.fit_from_moments(full, penalties=(0., 1.))
+        assert fitted[:1] == target.fit_from_moments(full) == (state,)
+        for actual, solution in zip(fitted, pair, strict=True):
+            coefficients = actual.named_coefficients["y"]
+            assert tuple(coefficients) == ("(Intercept)", *(names[i+1] for i in selected))
+            assert all(math.isclose(a, b, abs_tol=3e-13)
+                       for a,b in zip(coefficients.values(), solution, strict=True))
+    only_mass = targets[0].project_moments(full).summary
+    assert only_mass.feature_sums == only_mass.feature_gram == () and only_mass.feature_response == ((),)
+    no_intercept = compile_fit(domain, models=[model("y ~ 0 + x")])
+    assert no_intercept.fit_from_moments(full)[0].coef_ == ((1.5,),)
+    assert math.isclose(states[1].predict([{"x": 2.}])[0], 3., abs_tol=3e-13)
+    assert full.fit(0.) == (states[-1],) and tuple(full.fit(1.)[0].named_coefficients["y"]) == names
+
+    sigma = 1/64
+    joint_measurement = joint.make_measurement(scale=sigma, retain_moments=True)
+    baseline = plan.transformation >> dp.m.then_gaussian(scale=sigma)
+    for d in range(3):
+        probes = [0., 1., .5*(float(plan.transformation.map(d))/sigma)**2]
+        assert joint_measurement.map(d).delta(probes) == baseline.map(d).delta(probes)
+    joint_states, same_draw = joint_measurement(rows)
+    assert reverse.fit_from_moments(same_draw) == joint_states[::-1]
+    for target, state in zip(targets, joint_states, strict=True):
+        assert target.fit_from_moments(same_draw) == (state,)
+        if "np" in globals():
+            s = target.project_moments(same_draw).summary
+            p = len(s.feature_sums)
+            gram = np.empty((p+1, p+1))
+            gram[0,0] = s.mass
+            gram[0,1:] = gram[1:,0] = s.feature_sums
+            gram[1:,1:] = np.array(s.feature_gram).reshape(p, p)
+            rhs = [s.response_sums[0], *s.feature_response[0]]
+            for alpha in (0., 1.):
+                independent = np.linalg.solve(gram + alpha*np.diag([0., *[1.]*p]), rhs)
+                refit, = target.fit_from_moments(same_draw, penalties=[alpha])
+                np.testing.assert_allclose((*refit.intercept_, *refit.coef_[0]), independent, rtol=0, atol=2e-12)
+
+    from dataclasses import replace
+    x_plan = targets[1]
+    projected = x_plan.project_moments(same_draw)
+    chained = x_plan.project_moments(targets[3].project_moments(same_draw))
+    source_view, target_view = same_draw.noise.view, projected.noise.view
+    indices = (0,1,6,7,22)
+    assert projected.statistics == tuple(same_draw.statistics[i] for i in indices) == chained.statistics
+    assert len(target_view) == 5 and target_view.size == 15
+    assert projected.noise == chained.noise and projected.noise.scale == sigma
+    assert target_view.rows == tuple(source_view.rows[i] for i in indices)
+    a = [j == 7 for j in range(len(source_view))]
+    b = [0, 0, 0, 1, 0]
+    assert source_view.adjoint(a) == target_view.adjoint(b)
+    cross = source_view.ideal_covariance(a, chained.noise.view, b, scale=sigma)
+    assert same_draw.noise.ideal_covariance(a, a) + projected.noise.ideal_covariance(b, b) - 2*cross == 0
+    assert x_plan.project_moments(replace(same_draw, noise=None)).noise is None
+    assert x_plan.project_moments(plan.moments_from_release(draw)).noise.scale is None
+    assert projected.fit(0.) == (joint_states[1],)
+    rejects(lambda: plan.fit_from_moments(projected))
+    for target in (
+        compile_fit(domain, models=[model("y ~ 0 + factor(g)")]),
+        compile_fit(domain, models=[model("y ~ x", weight=None)]),
+        compile_fit(domain, models=[model("y ~ x")], response_gram=True),
+    ):
+        rejects(lambda: target.project_moments(full))
+    rejects(lambda: compile_fit(domain, models=[models[1], models[2]]))
 
     def check_summary(formula, basis, data, width, public=False):
         current = compile_fit(domain_for(fixed=public), models=[model(formula, weight=None if public else "w")])

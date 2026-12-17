@@ -644,8 +644,8 @@ validated numerically.
 #### Joint vector and formula fits
 
 `compile_fit` accepts vector and formula models together when one requested
-layout covers every consumer on the same input domain. Coverage checks the
-ordered feature terms, response identities, weight and selected blocks. A
+layout covers every consumer on the same input domain. Vector and mixed
+coverage checks the ordered feature terms, response identities, weight and selected blocks. A
 full Gram supplies the diagonal, and a scaler or PCA can share a release
 without declaring a response. Formula models keep their declared roles.
 Vector models use `feature` and `response`, with an explicit scalar response
@@ -788,6 +788,57 @@ predictor terms. With `design_clip`, the factor map runs first, the complete
 expanded design is clipped, and the final vector uses the ordinary compact
 Gram without factor-specific rewrites. The clipping center and scale follow
 the same expanded predictor order.
+
+#### Fit submodels from a retained release
+
+A covering formula can supply compatible predictor and response selections
+in any target order. The planner chooses a covering formula from the
+requested models, wherever it appears, and retains its layout as the release
+tag. Each fit selects the needed sums and matrix entries before centering
+and spectral repair. Equal target layouts share an eigensystem across penalties.
+In R, make one covering release and pass it to each target plan.
+
+Using the public weighted factor example above, the full interaction covers
+the numeric-only model, the factor main effects and the intercept alone.
+
+```python
+smaller = dp.LinearModel("y ~ x", weight="w")
+joint = compile_fit(domain, models=[smaller, model])
+states, source = joint.make_measurement(scale=.125, retain_moments=True)(rows)
+target = compile_fit(domain, models=[smaller])
+assert target.fit_from_moments(source) == states[:1]
+projected = target.project_moments(source)
+assert len(projected.statistics) == 5 and projected.noise.view.size == 15
+(slope_fit,) = projected.fit(1.)
+predictions = slope_fit.predict([{"x": 2.}])
+```
+
+```r
+covering <- dp_lm_plan(y ~ x * factor(g), domain, weight = "w")
+source <- invoke(dp_lm_measurement(covering, .125, retain_moments = TRUE), rows)$moments
+target <- dp_lm_plan(y ~ x, domain, weight = "w")
+fitted <- dp_lm_refit(target, source)
+projected <- dp_lm_project(target, source)
+stopifnot(length(projected$statistics) == 5, projected$noise$size == 15)
+predict(dp_lm_refit(target, projected, alpha = 1), data.frame(x = 2))
+```
+
+Refits and projections use the retained release alone. Lean checks the
+original domain, roles, weight, count convention and expanded design. An
+intercept requires its sums, and a response Gram requires its source block.
+Factor terms require the same vocabulary, reference and fallback. A formula
+can drop an unclipped factor when its retained terms use only numeric
+columns. Clipped formulas must share the complete ordered clipping design,
+center, scales and radius. A projection can only select entries still
+present in its source.
+
+Projection copies the logical binary64 statistics and selects the same rows
+of the source's sparse decoder. For source decoder `L` and selection `P`,
+the projected decoder is `PL`, with the original physical width and Gaussian
+scale. Projections from the same draw have ideal cross-covariance
+`sigma² P1 L Lᵀ P2ᵀ`. Their pooled statistics can retain noise from several
+factor levels. The standalone target workload can allocate different
+coordinates and have a different covariance.
 
 #### Bounded formula design rows
 

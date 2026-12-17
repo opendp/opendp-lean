@@ -605,6 +605,40 @@ local({
               noisy$summary$feature_gram[2L,3L] == 0,
               noisy$summary$feature_sums[2L] == noisy$summary$feature_gram[2L,2L],
               noisy$summary$feature_sums[2L] == dp_moment_view(tx, draw, domain, list(repeat_B))[[1L]])
+    targets <- list(y ~ 1, y ~ x, y ~ factor(g), y ~ x + factor(g))
+    indices <- list(1L, 1:2, c(1L,3:4), 1:4)
+    for (i in seq_along(targets)) {
+        target <- dp_lm_plan(targets[[i]], domain, weight="w")
+        keep <- indices[[i]]
+        projected <- dp_lm_project(target, released)
+        for (alpha in 0:1) {
+            fit <- dp_lm_refit(target, released, alpha)
+            penalty <- diag(c(0, rep(1, length(keep)-1L)), nrow=length(keep))
+            expected <- solve(A[keep,keep,drop=FALSE] + alpha*penalty,
+                              B[keep,,drop=FALSE])
+            stopifnot(close(coef(fit), as.vector(expected)),
+                      identical(coef(fit), coef(dp_lm_refit(target, projected, alpha))))
+        }
+    }
+    x_plan <- dp_lm_plan(y ~ x, domain, weight="w")
+    main_plan <- dp_lm_plan(y ~ x + factor(g), domain, weight="w")
+    projected <- dp_lm_project(x_plan, noisy)
+    keep <- c(1L,2L,7L,8L,23L)
+    stopifnot(identical(projected, dp_lm_project(x_plan, dp_lm_project(main_plan, noisy))),
+              identical(projected$statistics, noisy$statistics[keep]),
+              identical(projected$noise$rows, noisy$noise$rows[keep]),
+              projected$noise$size == 15, projected$noise$scale == .125,
+              is.finite(predict(dp_lm_refit(x_plan, projected), data.frame(x=2))),
+              fails(dp_lm_refit(plan, projected)),
+              fails(dp_lm_project(dp_lm_plan(y ~ 0 + factor(g), domain, weight="w"), noisy)))
+    s <- projected$summary
+    independent <- solve(matrix(c(s$mass, s$feature_sums, s$feature_sums, s$feature_gram), 2L),
+                         c(s$response_sums, s$feature_response))
+    stopifnot(close(coef(dp_lm_refit(x_plan, noisy)), independent))
+    absent_noise <- noisy
+    absent_noise$noise <- NULL
+    stopifnot(is.null(dp_lm_project(x_plan, absent_noise)$noise),
+              is.null(dp_lm_project(x_plan, dp_lm_moments(bound, draw))$noise$scale))
     different <- moments_domain(bounds, 8, fixed=FALSE, nonnegative="w",
                                 schema=list(g=list(levels=rev(levels), reference="A", other="C")))
     other_plan <- dp_lm_plan(formula, different, weight="w")

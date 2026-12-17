@@ -379,7 +379,7 @@ predict.odp_linear_state <- function(object, newdata, ...) {
     list(size = width, rows = entries, scale = scale)
 }
 
-.lm_released <- function(plan, value, scale) {
+.lm_released <- function(value, noise) {
     summary <- .decode(.call("fit_moment_summary", .lm_tagged(value)))
     as_matrix <- function(rows) {
         if (is.null(rows)) return(NULL)
@@ -392,7 +392,7 @@ predict.odp_linear_state <- function(object, newdata, ...) {
     names(value) <- c("schema", "statistics")
     base <- if (value$schema[[1L]][[1L]] == 4) value$schema[[2L]][[1L]] else value$schema
     coordinates <- if (base[[1L]][[1L]] == 3) "mapped" else "original"
-    structure(c(value, list(summary = summary, noise = .lm_fit_noise(plan, scale),
+    structure(c(value, list(summary = summary, noise = noise,
                             coordinate_system = coordinates)), class = "odp_linear_moments")
 }
 
@@ -404,7 +404,7 @@ dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
                  if (is.null(value)) stop("linear reconstruction failed after release")
                  if (retain_moments) {
                      list(model = .lm_state(plan, value[[1L]][[1L]]),
-                          moments = .lm_released(plan, value[[2L]], scale))
+                          moments = .lm_released(value[[2L]], .lm_fit_noise(plan, scale)))
                  } else .lm_state(plan, value[[1L]])
              }), plan$domain)
 }
@@ -479,7 +479,7 @@ dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,
 dp_lm_moments <- function(plan, release, scale = NULL) {
     if (!is.null(scale)) scale <- .lm_scale(scale)
     value <- .decode(.call("decode_fit_moment_release", plan$bound, .fit_encode("f64Array", release)))
-    .lm_released(plan, value, scale)
+    .lm_released(value, .lm_fit_noise(plan, scale))
 }
 
 .lm_schema_value <- function(schema) {
@@ -509,4 +509,12 @@ dp_lm_refit <- function(plan, moments, alpha = plan$alpha) {
     if (!inherits(moments, "odp_linear_moments")) stop("expected tagged linear moments")
     result <- .decode(.call("refit_linear", plan$bound, .lm_tagged(moments), .lm_alpha(alpha)))
     .lm_state(plan, result[[1L]])
+}
+
+dp_lm_project <- function(plan, moments) {
+    if (!inherits(moments, "odp_linear_moments")) stop("expected tagged linear moments")
+    result <- .decode(.call("project_fit_moments", plan$bound, .lm_tagged(moments)))
+    noise <- moments$noise
+    if (!is.null(noise)) noise$rows <- noise$rows[result[[2L]] + 1L]
+    .lm_released(result[[1L]], noise)
 }

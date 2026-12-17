@@ -249,7 +249,9 @@ class FitPlan:
                      for consumer in self._consumers)
 
     def _released(self, value, scale):
-        noise = _fit_noise(self._bound, scale)
+        return self._released_with_noise(value, _fit_noise(self._bound, scale))
+
+    def _released_with_noise(self, value, noise):
         if self._linear_release is None:
             return ReleasedMoments._from_value(value, noise)
         return ReleasedLinearMoments(value, self, noise)
@@ -291,6 +293,22 @@ class FitPlan:
         moments = release._value()
         handle = _call("fit_plan_released_moments", self._bound._h, moments._h, self._specifications._h)
         return self._states(_decode(_Value(handle)))
+
+    def project_moments(self, release):
+        """Select this plan's tagged statistics from a compatible retained draw.
+
+        The projected release keeps the source's physical noise coordinates
+        and scale. Further projections can use the statistics retained here.
+        """
+        if not isinstance(release, (ReleasedMoments, ReleasedLinearMoments)):
+            raise TypeError("Expected tagged released moments")
+        moments = release._value()
+        value, indices = _decode(_Value(_call("project_fit_moments", self._bound._h, moments._h)))
+        noise = release.noise
+        if noise is not None:
+            view = replace(noise.view, rows=tuple(noise.view.rows[i] for i in indices))
+            noise = replace(noise, view=view)
+        return self._released_with_noise(value, noise)
 
     def _refit_linear(self, release, penalties):
         if not isinstance(release, (ReleasedMoments, ReleasedLinearMoments)):
@@ -355,13 +373,16 @@ def _fit_info(space, models, feature, response, response_gram, *, include_reques
     specs = _pair(roles, _pair(_model_args(_specifications(vectors)), _moment_list(formulas)))
     info = _Value(_call("fit_plan_info", space._h, specs._h, int(include_requests)))
     schema, (designs, groups) = _decode(info)
-    consumers = iter((design, *adapter) for design, adapter in zip(designs, labels, strict=True))
+    linear_adapters = tuple((design, *adapter) for design, adapter in zip(designs, labels, strict=True))
+    consumers = iter(linear_adapters)
     adapters = tuple(next(consumers) if linear else None for linear in order)
     factor_tag = schema[0][0] == 4
     base = schema[1][0] if factor_tag else schema
     clipped = base[0][0] == 3
     source = base[1][0] if clipped else base
-    linear_release = (source[1][1], *labels[0]) if source[0][0] == 2 else None
+    linear_release = None
+    if source[0][0] == 2:
+        linear_release = next(adapter for adapter in linear_adapters if adapter[0] == source[1][1])
     return (specs, _Value(_call("value_first", info._h)), adapters, linear_release,
             tuple(_fit_request(blocks, monomials) for blocks, monomials in groups), factor_tag or clipped)
 
@@ -425,6 +446,9 @@ def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=
     Formula models keep their declared field roles. The zero-based feature
     and response arguments apply to vector models, and vector ridge requires
     an explicit scalar response. One requested layout must cover all consumers.
+    For example, a plan containing `y ~ x * factor(g)` and `y ~ x` can fit
+    both from one draw. Retain the moments to fit compatible submodels later
+    with their own plans' `fit_from_moments` or `project_moments` methods.
     Set response_gram=True to include the response Gram in the workload.
     """
     space = _fit_space(input_domain, input_metric)

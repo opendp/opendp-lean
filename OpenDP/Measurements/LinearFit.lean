@@ -158,6 +158,7 @@ def LinearFitState.predict? (state : LinearFitState) (terms : List LinearTerm)
 inductive FitLayout
   | vector (layout : MomentFitLayout)
   | linear (layout : LinearFitLayout)
+  deriving DecidableEq
 
 def FitLayout.domain : FitLayout → MomentDatasetDomain MomentFieldDomain
   | .vector l => l.domain
@@ -183,46 +184,5 @@ def FitLayout.requests : FitLayout → List RowMomentRequest
         let summary := { l.summaryLayout with blocks := [.responseGram] }
         summary.monomials.map fun t => fitPolynomialRequest [t]
     featureRequests ++ fallback ++ responseRequests
-
-structure FitConsumers where
-  vector : Option (MomentFitLayout × List MomentFitModel)
-  linear : List (LinearFitLayout × Rat)
-
-def FitLayout.covers (source target : FitLayout) : Bool :=
-  source.domain == target.domain && source.summaryLayout.covers target.summaryLayout
-
-def FitConsumers.coveredBy (c : FitConsumers) (source : FitLayout) : Bool :=
-  c.vector.all (fun (l,_) => source.covers (.vector l)) &&
-    c.linear.all (fun (l,_) => source.covers (.linear l))
-
-/-- Retain the formula encoding for equivalent mixed layouts. In a compatible
-    mixed list the formula layouts can differ only in the intercept blocks,
-    so all covering formula candidates describe the same ordered summary. -/
-def FitConsumers.coveringLayout? (c : FitConsumers) : Option FitLayout :=
-  let formulas := c.linear.map (fun pair => FitLayout.linear pair.1)
-  let vector := c.vector.toList.map (fun pair => FitLayout.vector pair.1)
-  (formulas ++ vector).find? c.coveredBy
-
-def FitConsumers.fit? (c : FitConsumers) (s : FitSummary) (clip : Option DesignClip := none) :
-    Option (List MomentFitState × List LinearFitState) := do
-  if clip.isSome && c.vector.isSome then none else
-  let s := clip.elim s (·.rescale s)
-  let vector : Option (List MomentFitState × Option (Array MomentFitEigenpair)) ←
-    c.vector.mapM fun (l,models) => do
-      let stats ← s.vectorStatistics? l.fitResponse
-      let raw ← if models.any MomentFitModel.needsRawSpectrum then (fitSpectrum? stats).map some
-        else some none
-      return (← fitMomentStates? stats models raw, raw)
-  let mut linear : Array (Option LinearFitState) := Array.replicate c.linear.length none
-  -- Coverage fixes the feature, response and weight identities. Only the
-  -- intercept option can change the scatter within the formula requests.
-  for intercept in [false,true] do
-    let requests := c.linear.zipIdx |>.filter (fun ((l,_),_) => l.design.intercept == intercept)
-    if let ((layout,_),_) :: _ := requests then
-      let raw := if intercept then vector.bind Prod.snd else none
-      let states ← layout.fitSummary? s (requests.map fun ((_,q),_) => q) raw (clip.map (·.center))
-      for (((_,_),i),state) in requests.zip states do
-        linear := linear.set! i (some state)
-  return ((vector.map Prod.fst).getD [], ← linear.toList.mapM id)
 
 end OpenDP

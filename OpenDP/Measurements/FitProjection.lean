@@ -1,0 +1,130 @@
+module
+
+public import OpenDP.Measurements.FactorRows
+
+@[expose] public section
+
+namespace OpenDP
+
+set_option warningAsError true
+
+structure FitPlanLayout where
+  source : FitLayout
+  clip : Option DesignClip := none
+  factor : Option FitFactor := none
+  deriving DecidableEq
+
+def FitPlanLayout.inputDomain (l : FitPlanLayout) : MomentDatasetDomain MomentFieldDomain :=
+  let d := l.source.domain
+  if l.factor.isSome then
+    momentDatasetDomain ⟨d.vector.elementDomain.fields.pop⟩ d.maxRows d.vector.size.isSome
+  else d
+
+def FitPlanLayout.mapped (l : FitPlanLayout) : Bool :=
+  l.clip.isSome || l.factor.isSome
+
+def FitPlanLayout.moments (l : FitPlanLayout) : FitLayout :=
+  match l.source,l.clip with
+  | .linear source,some c => .linear (source.mapped c)
+  | source,_ => source
+
+def FitPlanLayout.requests (l : FitPlanLayout) : List RowMomentRequest :=
+  match l.source,l.factor,l.clip with
+  | .linear source,some _,none => factorFitRequests source l.inputDomain.vector.elementDomain.fields.size
+  | _,_,_ => l.moments.requests
+
+/-- Physical binding still requires the certified map for the source design. -/
+def FitPlanLayout.sameDesignRows (a b : FitPlanLayout) : Bool :=
+  match a.source,b.source with
+  | .linear x,.linear y =>
+    a.mapped && a.factor == b.factor && a.clip == b.clip && x.domain == y.domain &&
+      { x.design with responseGram := false } == { y.design with responseGram := false }
+  | _,_ => false
+
+def FitPlanLayout.compatibleRows (source target : FitPlanLayout) : Bool :=
+  source.inputDomain == target.inputDomain &&
+  match source.source,target.source with
+  | .linear x,.linear y =>
+    source.clip == target.clip &&
+    if source.clip.isSome then
+      source.factor == target.factor && x.design.terms == y.design.terms
+    else match source.factor,target.factor with
+    | some f, none =>
+      (y.design.responses ++ y.design.weight.toList ++ y.design.terms.flatten).all (·.1 != f.column)
+    | a,b => a == b
+  | _,_ =>
+    let a := source.source.summaryLayout
+    let b := target.source.summaryLayout
+    !source.mapped && !target.mapped && a.features == b.features &&
+      (b.responses.isEmpty || a.responses == b.responses)
+
+/-- Use the ordered expanded designs to check preprocessing provenance before
+    comparing coordinates of the logical summary. -/
+def FitPlanLayout.selection? (source target : FitPlanLayout) :
+    Option (FitSummarySelection source.moments.summaryLayout target.moments.summaryLayout) :=
+  if source.compatibleRows target then
+    source.moments.summaryLayout.selection? target.moments.summaryLayout
+  else none
+
+def FitPlanLayout.covers (source target : FitPlanLayout) : Bool :=
+  (source.selection? target).isSome
+
+def FitPlanLayout.selectSummary? (source target : FitPlanLayout) (data : Array Rat) :
+    Option FitSummary := do
+  let selection ← source.selection? target
+  target.moments.summaryLayout.decodeBlocks? (← selection.read? data)
+
+structure LinearFitConsumer where
+  layout : LinearFitLayout
+  penalty : Rat
+  clip : Option DesignClip
+  factor : Option FitFactor
+
+def LinearFitConsumer.tag (c : LinearFitConsumer) : FitPlanLayout :=
+  ⟨.linear c.layout, c.clip, c.factor⟩
+
+structure FitConsumers where
+  vector : Option (MomentFitLayout × List MomentFitModel)
+  linear : List LinearFitConsumer
+
+def FitConsumers.coveredBy (c : FitConsumers) (source : FitPlanLayout) : Bool :=
+  c.vector.all (fun (l,_) => source.covers ⟨.vector l,none,none⟩) &&
+    c.linear.all (fun request => source.covers request.tag)
+
+/-- Search the requested layouts, preferring the formula encoding for
+    equivalent mixed layouts. -/
+def FitConsumers.coveringLayout? (c : FitConsumers) : Option FitPlanLayout :=
+  let formulas := c.linear.map LinearFitConsumer.tag
+  let vector := c.vector.toList.map (fun (l,_) => ⟨.vector l,none,none⟩)
+  (formulas ++ vector).find? c.coveredBy
+
+def FitConsumers.fit? (c : FitConsumers) (source : FitPlanLayout) (data : Array Rat) :
+    Option (List MomentFitState × List LinearFitState) := do
+  let vector : Option (List MomentFitState × Option (Array MomentFitEigenpair)) ←
+    c.vector.mapM fun (l,models) => do
+      let summary ← source.selectSummary? ⟨.vector l,none,none⟩ data
+      let stats ← summary.vectorStatistics? l.fitResponse
+      let raw ← if models.any MomentFitModel.needsRawSpectrum then (fitSpectrum? stats).map some
+        else some none
+      return (← fitMomentStates? stats models raw, raw)
+  let mut linear : Array (Option LinearFitState) := Array.replicate c.linear.length none
+  let indexed := c.linear.zipIdx
+  for (request,i) in indexed do
+    if linear[i]!.isSome then continue
+    let tag := request.tag
+    let group := indexed.filter (fun (r,_) => r.tag == tag)
+    let summary ← source.selectSummary? tag data
+    let summary := request.clip.elim summary (·.rescale summary)
+    -- A mixed vector fit can share the unweighted centered spectrum when
+    -- it uses the same ordered feature scatter.
+    let design := request.layout.design
+    let raw := if design.intercept && design.weight.isNone && !tag.mapped &&
+        c.vector.any (fun (l,_) => l.summaryLayout.features == design.terms) then
+      vector.bind Prod.snd else none
+    let states ← request.layout.fitSummary? summary (group.map (·.1.penalty)) raw
+      (request.clip.map (·.center))
+    for ((_,j),state) in group.zip states do
+      linear := linear.set! j (some state)
+  return ((vector.map Prod.fst).getD [], ← linear.toList.mapM id)
+
+end OpenDP

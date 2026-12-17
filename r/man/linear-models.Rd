@@ -7,6 +7,7 @@
 \alias{dp_lm}
 \alias{dp_lm_moments}
 \alias{dp_lm_refit}
+\alias{dp_lm_project}
 \alias{dp_lm_predict_rows}
 \alias{unit_of}
 \alias{loss_of}
@@ -35,6 +36,7 @@ dp_lm(formula, data, privacy_unit, privacy_loss, domain = NULL,
       design_clip = NULL, schema = NULL)
 dp_lm_moments(plan, release, scale = NULL)
 dp_lm_refit(plan, moments, alpha = plan$alpha)
+dp_lm_project(plan, moments)
 dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
 }
 \arguments{
@@ -98,6 +100,14 @@ after term collection. The plan exposes the expanded order in
 \code{term_columns}. Ridge penalizes the requested coefficient basis.
 For a clipped formula, training uses the complete expanded predictor
 list, and prediction uses the unclipped terms.
+
+Use \code{dp_lm_refit} to fit a compatible target plan from retained
+moments alone. The target may select and reorder predictors and responses
+given the required source blocks, weight and preprocessing. With clipping,
+the complete ordered clipping design and its parameters must match.
+\code{dp_lm_project} returns the target's tagged statistics with selected
+decoder rows and the original physical width and scale. Refit and projection
+use no additional rows, noise or privacy charge.
 }
 \examples{
 rows <- data.frame(x1=c(-1,0,1), x2=c(1,0,-1), y=c(2,3,1))
@@ -115,6 +125,12 @@ domain <- moments_domain(c(g=NA,x=2,y=4,w=2), 8, fixed=FALSE,
 fit <- dp_lm(y ~ x * factor(g), rows, unit_of(contributions=1), loss_of(rho=2^16),
              domain=domain, weight="w", alpha=1)
 predict(fit, data.frame(g="C", x=2))
+
+covering <- dp_lm_plan(y ~ x * factor(g), domain, weight="w")
+source <- invoke(dp_lm_measurement(covering, .125, retain_moments=TRUE), rows)$moments
+target <- dp_lm_plan(y ~ x, domain, weight="w")
+projected <- dp_lm_project(target, source)
+predict(dp_lm_refit(target, projected, alpha=1), data.frame(x=2))
 }
 \value{
 A domain, workload, decoded view, plan, measurement, tagged release or

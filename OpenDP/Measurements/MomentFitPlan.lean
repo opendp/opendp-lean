@@ -45,27 +45,50 @@ structure FitSummary where
   featureResponse : Option (Array (Array Rat)) := none
   responseGram : Option (Array (Array Rat)) := none
 
-def FitSummaryLayout.covers (source target : FitSummaryLayout) : Bool :=
-  source.features == target.features && source.weight == target.weight &&
-    (target.responses.isEmpty || source.responses == target.responses) &&
-    (target.publicMass.isNone || source.publicMass == target.publicMass) &&
-    target.blocks.all (fun b =>
-      source.blocks.contains b || (b == .featureSquares && source.blocks.contains .featureGram))
+/-- Keep the column identities and their roles even when distinct entries
+    share a polynomial (for example, a squared predictor and a predictor sum). -/
+inductive FitSummaryEntry
+  | mass
+  | featureSum (x : LinearTerm)
+  | featureProduct (x y : LinearTerm)
+  | responseSum (y : LinearFieldRef)
+  | featureResponse (x : LinearTerm) (y : LinearFieldRef)
+  | responseProduct (y z : LinearFieldRef)
+  deriving DecidableEq, BEq, Hashable
 
-def FitSummaryLayout.termsFor (l : FitSummaryLayout) (block : FitSummaryBlock) : List LinearTerm :=
+def FitSummaryEntry.term : FitSummaryEntry → LinearTerm
+  | .mass => []
+  | .featureSum x => x
+  | .featureProduct x y => x ++ y
+  | .responseSum y => [y]
+  | .featureResponse x y => x ++ [y]
+  | .responseProduct y z => [y,z]
+
+def FitSummaryLayout.entriesFor (l : FitSummaryLayout) (block : FitSummaryBlock) :
+    List FitSummaryEntry :=
+  letI : Ord LinearFieldRef := lexOrd
   let xs := l.features.toArray
   let ys := l.responses.toArray
   match block with
-  | .mass => if l.publicMass.isSome then [] else [[]]
-  | .featureSums => l.features
-  | .featureSquares => l.features.map (fun t => t ++ t)
-  | .featureGram => (fitUpperPairs xs.size).map fun (i,j) => xs[i]! ++ xs[j]!
-  | .responseSums => l.responses.map (fun y => [y])
-  | .featureResponse => l.responses.flatMap fun y => l.features.map fun x => x ++ [y]
-  | .responseGram => (fitUpperPairs ys.size).map fun (i,j) => [ys[i]!,ys[j]!]
+  | .mass => if l.publicMass.isSome then [] else [.mass]
+  | .featureSums => l.features.map .featureSum
+  | .featureSquares => l.features.map (fun x => .featureProduct x x)
+  | .featureGram => (fitUpperPairs xs.size).map fun (i,j) =>
+    let x := xs[i]!
+    let y := xs[j]!
+    if compare x y == .gt then .featureProduct y x else .featureProduct x y
+  | .responseSums => l.responses.map .responseSum
+  | .featureResponse => l.responses.flatMap fun y => l.features.map fun x => .featureResponse x y
+  | .responseGram => (fitUpperPairs ys.size).map fun (i,j) =>
+    let y := ys[i]!
+    let z := ys[j]!
+    if compare y z == .gt then .responseProduct z y else .responseProduct y z
+
+def FitSummaryLayout.entries (l : FitSummaryLayout) : Array FitSummaryEntry :=
+  (l.blocks.flatMap l.entriesFor).toArray
 
 def FitSummaryLayout.monomials (l : FitSummaryLayout) : List LinearTerm :=
-  (l.blocks.flatMap l.termsFor).map fun t => normalizeLinearTerm (l.weight.toList ++ t)
+  l.entries.toList.map fun e => normalizeLinearTerm (l.weight.toList ++ e.term)
 
 def FitSummaryLayout.blockWidth (l : FitSummaryLayout) (block : FitSummaryBlock) : Nat :=
   let p := l.features.length
@@ -81,6 +104,88 @@ def FitSummaryLayout.blockWidth (l : FitSummaryLayout) (block : FitSummaryBlock)
 def FitSummaryLayout.width (l : FitSummaryLayout) : Nat :=
   (l.blocks.map l.blockWidth).sum
 
+/-- Flat read indices, with their role-aware entries checked in target order.
+    A public mass uses the tag, so it has no read index. -/
+structure FitSummarySelection (source target : FitSummaryLayout) where
+  indices : List (Fin source.width)
+  reads : indices.map (fun i => source.entries[i.val]?) = target.entries.toList.map some
+  source_width_eq : source.entries.size = source.width
+  width_eq : indices.length = target.width
+  weight_eq : source.weight = target.weight
+  publicMass_eq : source.publicMass = target.publicMass
+
+def FitSummaryLayout.selection? (source target : FitSummaryLayout) :
+    Option (FitSummarySelection source target) := do
+  if !target.features.all source.features.contains || !target.responses.all source.responses.contains ||
+      target.features.eraseDups != target.features || target.responses.eraseDups != target.responses ||
+      !target.blocks.all (fun b => source.blocks.contains b ||
+        (b == .featureSquares && source.blocks.contains .featureGram)) then none else
+  if hw : source.weight = target.weight then
+    if hm : source.publicMass = target.publicMass then
+      let entries := source.entries
+      let desired := target.entries.toList
+      let width := source.width
+      let index := (entries.toList.zipIdx).foldl
+        (fun (m : Std.HashMap FitSummaryEntry Nat) (entry,i) => m.insert entry i) {}
+      let indices ← desired.mapM fun e => do
+        let i ← index[e]?
+        if h : i < width then some (⟨i,h⟩ : Fin source.width) else none
+      if hr : indices.map (fun i => entries[i.val]?) = desired.map some then
+        if hn : entries.size = width ∧ indices.length = target.width then
+          some ⟨indices,hr,hn.1,hn.2,hw,hm⟩ else none
+      else none
+    else none
+  else none
+
+def FitSummaryLayout.covers (source target : FitSummaryLayout) : Bool :=
+  (source.selection? target).isSome
+
+def FitSummarySelection.read {source target : FitSummaryLayout} (p : FitSummarySelection source target)
+    (data : Array α) (h : data.size = source.width) : Array α :=
+  (p.indices.map fun i => data[i.val]'(Nat.lt_of_lt_of_eq i.isLt h.symm)).toArray
+
+theorem FitSummarySelection.read_size {source target : FitSummaryLayout}
+    (p : FitSummarySelection source target) (data : Array α) (h : data.size = source.width) :
+    (p.read data h).size = target.width := by
+  simpa [read] using p.width_eq
+
+/-- The read operation preserves the source entry at each checked index. -/
+theorem FitSummarySelection.read_entry {source target : FitSummaryLayout}
+    (p : FitSummarySelection source target) (data : Array α) (h : data.size = source.width)
+    (j : Nat) (hj : j < p.indices.length) :
+    (p.read data h)[j]'(by simpa [read] using hj) =
+      data[p.indices[j].val]'(Nat.lt_of_lt_of_eq p.indices[j].isLt h.symm) := by
+  simp [read]
+
+def FitSummarySelection.read? {source target : FitSummaryLayout}
+    (p : FitSummarySelection source target) (data : Array α) : Option (Array α) :=
+  if h : data.size = source.width then some (p.read data h) else none
+
+def FitSummaryEntry.statistic (entry : FitSummaryEntry) (weight : Option LinearFieldRef)
+    (rows : List (LinearFieldRef → Rat)) : Rat :=
+  (rows.map fun row => ((weight.toList ++ entry.term).map row).prod).sum
+
+/-- Each selected entry denotes the corresponding weighted row statistic
+    in target order. A symmetric block uses one key per unordered pair. -/
+theorem FitSummarySelection.statistic_reads {source target : FitSummaryLayout}
+    (p : FitSummarySelection source target) (rows : List (LinearFieldRef → Rat)) :
+    p.indices.map (fun i => source.entries[i.val]?.map (·.statistic source.weight rows)) =
+      target.entries.toList.map (fun e => some (e.statistic target.weight rows)) := by
+  rw [p.weight_eq]
+  simpa [List.map_map, Function.comp_def] using
+    congrArg (List.map (Option.map (·.statistic target.weight rows))) p.reads
+
+theorem FitSummarySelection.read_statistics {source target : FitSummaryLayout}
+    (p : FitSummarySelection source target) (rows : List (LinearFieldRef → Rat)) :
+    p.read (source.entries.map (·.statistic source.weight rows)) (by simpa using p.source_width_eq) =
+      target.entries.map (·.statistic target.weight rows) := by
+  have entry (i : Fin source.width) : i.val < source.entries.size := p.source_width_eq.symm ▸ i.isLt
+  have lookup (i : Fin source.width) : source.entries[i.val]? = some (source.entries[i.val]'(entry i)) :=
+    getElem?_pos _ _ _
+  apply Array.toList_inj.mp
+  simpa [read, List.map_map, Function.comp_def, lookup] using
+    congrArg (List.map (·.getD (0 : Rat))) (p.statistic_reads rows)
+
 def fitSymmetricBlock (p : Nat) (values : Array Rat) : Array (Array Rat) := Id.run do
   let mut matrix := Array.replicate p (Array.replicate p 0)
   for ((i,j),v) in (fitUpperPairs p).toArray.zip values do
@@ -88,9 +193,12 @@ def fitSymmetricBlock (p : Nat) (values : Array Rat) : Array (Array Rat) := Id.r
   return matrix
 
 /-- Reconstruct selected blocks before applying any solver safeguards. -/
-def FitSummaryLayout.decode? (l : FitSummaryLayout) (data : FloatArray) : Option FitSummary := do
+def FitSummaryLayout.decodeStatistics? (l : FitSummaryLayout) (data : FloatArray) : Option (Array Rat) :=
   if data.size != l.width then none else
-  let z ← data.data.mapM decodeFloat
+  data.data.mapM decodeFloat
+
+def FitSummaryLayout.decodeBlocks? (l : FitSummaryLayout) (z : Array Rat) : Option FitSummary := do
+  if z.size != l.width then none else
   let p := l.features.length
   let r := l.responses.length
   let mut offset := 0
@@ -114,6 +222,9 @@ def FitSummaryLayout.decode? (l : FitSummaryLayout) (data : FloatArray) : Option
       | .responseGram => pure { summary with responseGram := some (fitSymmetricBlock r q) }
     offset := stop
   return summary
+
+def FitSummaryLayout.decode? (l : FitSummaryLayout) (data : FloatArray) : Option FitSummary := do
+  l.decodeBlocks? (← l.decodeStatistics? data)
 
 /-- The vector fit's public roles and observation support. Solver options do
     not affect the encoding. -/
