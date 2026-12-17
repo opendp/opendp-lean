@@ -79,6 +79,33 @@ Adding a built-in must use typed packing or prove preservation for **any**
 certified child interpretation; a matching name, tested output or asserted output
 law is insufficient. No new execution axiom is needed for a new mechanism.
 
+### Packed interaction observations
+
+`PackedMeasurement.ViewRefines` is indexed by the packed object, typed
+space, specified protocol and observation law. It is not stored in the ABI
+object. `ViewRefines.native_privacy` uses a successful decoded map at the
+neighboring distance; it cannot certify an out-of-radius error. Review the
+following additional proof-side observations alongside the [map coverage](PRIVACY_DEFINITIONS.md#packed-transcript-claims).
+
+| Boundary | Observable behavior and execution premises |
+| --- | --- |
+| `PackedMeasurement.oneShot_view` | Actual `ffiMeasureInvoke` return value supplies `reveal` initialization and the single public read, under valid decoding and the existing ideal source. No native queryable is created. |
+| `SerialChildRequest.invoke_allocated`, `RegistryLaunch`, `RecursiveBranch.packed_scalarApproxDP` | Opening and allocating the root returns the binding used by the configured registry. Conditional call plans, mutex and frame contracts derive later starts and routed submissions; they do not assume the desired law. The reachable scalar root uses remaining additive budget and retained good mass. Direct root submissions, reports, and ownership have separate observation boundaries. |
+| `NestedFixedSchedule.boundaries`, `approxDP` | Actual capped root and fresh fixed slot; charge the full child cap once at admission, then charge the ordinary release to the remaining parent ledger while preserving the child's cell. Observe the ordinary answer and subsequent child answers/denials under the conditional source, allocation, and frame premises. Successful start receipts are public logical positions; no physical handle, timing or report is part of this view. `exhausted_additive` derives rejection of further positive additive cost from the two charges and exact exhaustion. |
+| `Packed.thenMeasurement_view` | Successful native start has the same value, handle and return world as the original operation at the one transformed input. Descriptors are checked; the partial map is evaluated at the stability distance. The same argument applies before any covered continuation. |
+| `PackedMeasurement.pair_execution`, `ordered_execution`, `ordered_invoke`; `MixedFixedRuntime.view_eq` / `privacy` | The flat list uses the native ordered `Release` traversal and `compositionGuaranteeM` on the same operands rekeyed to a common space. A successful startup gives the exact sequence of occurrence outputs, cursors, and worlds. This trace alone does not prove entropy or heap frames across the actions. The pair keeps its own encoding and map. The mixed proof exposes the ordinary answer before any child query (even at horizon zero), and ties the returned second slot to the conditional child experiment using the allocation and mutex premises. |
+| `FilterRosterRuntime.packed_zCDPPair` | Two allocations in one invocation return two distinct cells in position order. The same physical slots are used by the conditional roster plans. The existing roster frames support interleaving while aliases of one position address the same cell. |
+
+No additional runtime interpreter, ABI tag, or trust flag is introduced.
+These proof additions do not expand coverage to arbitrary concurrent ABI
+calls, races through aliases, unbounded-cap claims, or foreign callbacks.
+
+The packed proof suite checks the nested bound with integer Laplace at zero
+and positive slack and checks full `Holds` for the mixed product. It also
+checks the additional fields actually emitted by that product. The
+three-position test has a fixed allocation, an ordinary answer, and a
+capped filter at startup; it does not certify their joint continuation.
+
 ## What remains externally trusted
 
 * **Foundations and compilation:** Lean kernel and its logical foundations,

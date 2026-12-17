@@ -89,6 +89,100 @@ theorem ZCDPRepresentation.bind (b c : ZCDPRepresentation)
     (fun pg qg fg gg hpg hqg hfg hgg hb hc =>
       ZCDP.bind b.rho c.rho pg qg fg gg hpg hqg hfg hgg hb hc hrho)
 
+/-- The executable curve product also bounds an answer-dependent bind.
+    The good kernels are chosen before quantifying over the order queries. -/
+theorem RenyiRepresentation.bind (b c : RenyiRepresentation)
+    (p q : Law A) (f g : A → Law B)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (hf : ∀ a, (f a).IsProbability) (hg : ∀ a, (g a).IsProbability)
+    (h : b.Holds p q) (k : ∀ a, c.Holds (f a) (g a))
+    (hd : 0 ≤ c.delta) (hd1 : c.delta ≤ 1) :
+    (RenyiRepresentation.mk (productRenyi b.curve c.curve) (productSlack b.delta c.delta) none).Holds
+      (p.bind f) (q.bind g) := by
+  have inhabited : Nonempty A := by
+    by_contra hn
+    have : IsEmpty A := not_nonempty_iff.mp hn
+    simp [Law.IsProbability] at hp
+  let a₀ := Classical.choice inhabited
+  apply WithMixture.bind _ _ p q f g _ _ _ h k hp hq hf hg hd hd1
+  intro pg qg fg gg hpg hqg hfg hgg hb hc
+  refine productRenyi_core_sound _ _ _ _ (fun x =>
+    ⟨(pg.bind fg).point_ne_top (pg.bind_probability fg hpg hfg) x,
+      (qg.bind gg).point_ne_top (qg.bind_probability gg hqg hgg) x⟩) ?_
+  intro xs us vs hu hv i a ha ha1
+  obtain ⟨hnu,hu0,hm⟩ := hb.2 xs us hu i a ha ha1
+  obtain ⟨hnv,hv0,_⟩ := (hc a₀).2 xs vs hv i a ha ha1
+  refine ⟨hnu,hu0,hnv,hv0,?_⟩
+  intro e t he ht
+  exact renyiMoment_bind_le pg qg fg gg hpg hqg hfg hgg (a : ℝ) (by exact_mod_cast ha1)
+    _ _ (hm e he) (fun x => ((hc x).2 xs vs hv i a ha ha1).2.2 t ht)
+
+/-- Follow the actual product map for a completed first release and a
+    uniformly certified conditional continuation. This is not a rule for
+    interleaving two live children. -/
+theorem DirectionalGuarantee.bind_product_sound (g h : DirectionalGuarantee)
+    (p q : Law A) (f k : A → Law B)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (hf : ∀ a, (f a).IsProbability) (hk : ∀ a, (k a).IsProbability)
+    (first : g.Holds p q) (next : ∀ a, h.Holds (f a) (k a)) :
+    (g.product h).Holds (p.bind f) (q.bind k) := by
+  have inhabited : Nonempty A := by
+    by_contra hn
+    have : IsEmpty A := not_nonempty_iff.mp hn
+    simp [Law.IsProbability] at hp
+  let a₀ := Classical.choice inhabited
+  refine ⟨?_,?_,?_,?_,?_⟩
+  · intro b hb
+    cases he : g.approxDP with
+    | none => simp [DirectionalGuarantee.product,he] at hb
+    | some c =>
+      cases hd : h.approxDP with
+      | none => simp [DirectionalGuarantee.product,he,hd] at hb
+      | some d =>
+        exact c.bind_sound d b p q f k hp hq hf (first.1 c he)
+          (fun a => (next a).1 d hd) (by simpa [DirectionalGuarantee.product,he,hd] using hb)
+  · intro b hb; contradiction
+  · intro b hb
+    by_cases redundant : (g.approxDP.isNone && h.approxDP.isNone && g.renyi.isNone && h.renyi.isNone) = true
+    · simp [DirectionalGuarantee.product,redundant] at hb
+    · cases he : g.compositionRenyi with
+      | none => simp [DirectionalGuarantee.product,redundant,he] at hb
+      | some c =>
+        cases hd : h.compositionRenyi with
+        | none => simp [DirectionalGuarantee.product,redundant,he,hd] at hb
+        | some d =>
+          have eq : b = ⟨productRenyi c.curve d.curve,productSlack c.delta d.delta,none⟩ := by
+            simpa [DirectionalGuarantee.product,redundant,he,hd] using hb.symm
+          subst b
+          have hc := g.compositionRenyi_sound p q first hp hq c he
+          have hnext a := h.compositionRenyi_sound (f a) (k a) (next a) (hf a) (hk a) d hd
+          exact c.bind d p q f k hp hq hf hk hc hnext (hnext a₀).1 (hnext a₀).2.1
+  · intro b hb
+    cases he : g.zcdp with
+    | none => simp [DirectionalGuarantee.product,he] at hb
+    | some c =>
+      cases hd : h.zcdp with
+      | none => simp [DirectionalGuarantee.product,he,hd] at hb
+      | some d =>
+        have eq : b = ⟨c.rho+d.rho,productSlack c.delta d.delta⟩ := by
+          simpa [DirectionalGuarantee.product,he,hd] using hb.symm
+        subst b
+        have hnext a := (next a).2.2.2.1 d hd
+        exact c.bind d p q f k hp hq hf hk (first.2.2.2.1 c he) hnext
+          (hnext a₀).1 (hnext a₀).2.1 (hnext a₀).2.2.1
+  · intro b hb; contradiction
+
+theorem PrivacyGuarantee.bind_product_sound (g h : PrivacyGuarantee)
+    (p q : Law A) (f k : A → Law B)
+    (hp : p.IsProbability) (hq : q.IsProbability)
+    (hf : ∀ a, (f a).IsProbability) (hk : ∀ a, (k a).IsProbability)
+    (first : g.Holds p q) (next : ∀ a, h.Holds (f a) (k a)) :
+    (g.product h).Holds (p.bind f) (q.bind k) := by
+  have hfirst := g.withPureZCDP_sound p q first hp hq
+  have hnext a := h.withPureZCDP_sound (f a) (k a) (next a) (hf a) (hk a)
+  exact ⟨DirectionalGuarantee.bind_product_sound _ _ p q f k hp hq hf hk hfirst.1 (fun a => (hnext a).1),
+    DirectionalGuarantee.bind_product_sound _ _ q p k f hq hp hk hf hfirst.2 (fun a => (hnext a).2)⟩
+
 private theorem moment_reflexive (p : Law A) (hp : p.IsProbability)
     (a : ℝ) (ha : 1 < a) : (∑' x, p x^a*p x^(1-a)) = 1 := by
   calc

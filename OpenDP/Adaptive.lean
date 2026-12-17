@@ -12,6 +12,8 @@ open scoped ENNReal
 
 namespace OpenDP
 
+open FloatLib.Floats.Formats.BinaryInterchange
+
 set_option warningAsError true
 
 /-- A budget policy controls admission; rejection makes no private draw. -/
@@ -142,6 +144,46 @@ theorem ApproxDPBound.bind (e f d k : Rat) (p q : Law A) (u v : A → Law B)
     push_cast
     ring
   rwa [hslack] at hb
+
+/-- The approximate-DP projection of the public product map also bounds
+    sequential composition with an answer-dependent continuation. -/
+theorem ApproxDP.bind_sound (b c out : ApproxDP) (p q : Law A) (u v : A → Law B)
+    (hp : p.IsProbability) (hq : q.IsProbability) (hu : ∀ a, (u a).IsProbability)
+    (hb : b.Holds p q) (hc : ∀ a, c.Holds (u a) (v a)) (map : b.product c = some out) :
+    out.Holds (p.bind u) (q.bind v) := by
+  unfold ApproxDP.product at map
+  cases he : Model.toRat? b.epsilon with
+  | none => simp [he] at map
+  | some e =>
+    cases hf : Model.toRat? c.epsilon with
+    | none => simp [he,hf] at map
+    | some f =>
+      have hout : ⟨Numerics.roundUp (e+f),productSlack b.delta c.delta⟩ = out := by
+        simpa [he,hf] using map
+      subst out
+      have hE := decode_epsilon _ _ he
+      have hF := decode_epsilon _ _ hf
+      have hb0 := hb.2.2.1
+      have hb1 := hb.2.2.2.1
+      have inhabited : Nonempty A := by
+        by_contra hn
+        have : IsEmpty A := not_nonempty_iff.mp hn
+        simp [Law.IsProbability] at hp
+      let a : A := Classical.choice inhabited
+      have hc0 := (hc a).2.2.1
+      have hc1 := (hc a).2.2.2.1
+      have he0 : 0 ≤ e := by
+        have h := hb.2.1
+        rw [hE] at h
+        exact_mod_cast h
+      have hf0 : 0 ≤ f := by
+        have h := (hc a).2.1
+        rw [hF] at h
+        exact_mod_cast h
+      obtain ⟨hd0,hd1⟩ := productSlack_bounds b.delta c.delta hb0 hb1 hc0 hc1
+      exact ApproxDPBound.roundUp _ _ _ _ (add_nonneg he0 hf0) hd0 hd1
+        (ApproxDPBound.bind e f b.delta c.delta p q u v hp hq hu hb0 hb1 hc0 hc1
+          (hb.2.2.2.2 e hE.le) (fun a => (hc a).2.2.2.2 f hF.le))
 
 /-- Public admission needs only a relation on transcript laws, its
     deterministic stopping case, and its conditional bind rule. Rejection

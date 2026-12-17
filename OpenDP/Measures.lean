@@ -982,11 +982,19 @@ def productRenyi (f g : Curve) : Curve := fun xs => do
   let v ← g xs
   return Vector.ofFn fun i => addRenyi u[i.val] v[i.val]
 
-theorem productRenyi_sound (f g : Curve) (p q : Law A) (r s : Law B)
-    (hf : RenyiCoreHolds f p q) (hg : RenyiCoreHolds g r s) :
-    RenyiCoreHolds (productRenyi f g) (p.product r) (q.product s) := by
-  refine ⟨fun ab => ⟨ENNReal.mul_ne_top (hf.1 ab.1).1 (hg.1 ab.2).1,
-    ENNReal.mul_ne_top (hf.1 ab.1).2 (hg.1 ab.2).2⟩,?_⟩
+/-- Soundness of the shared rounded curve addition. The caller supplies the
+    moment inequality for its execution (independent, conditional, or routed). -/
+theorem productRenyi_core_sound (f g : Curve) (p q : Law A)
+    (finite : ∀ x, p x ≠ ∞ ∧ q x ≠ ∞)
+    (moment : ∀ xs us vs, f xs = some us → g xs = some vs →
+      ∀ (i : Fin xs.size) (a : Rat), Model.toRat? xs[i] = some a → 1 < a →
+      Model.isNaN us[i.val] = false ∧ 0 ≤ Model.toEReal us[i.val] ∧
+      Model.isNaN vs[i.val] = false ∧ 0 ≤ Model.toEReal vs[i.val] ∧
+      ∀ e t : ℝ, Model.toEReal us[i.val] ≤ (e : EReal) → Model.toEReal vs[i.val] ≤ (t : EReal) →
+        (∑' x, p x ^ (a : ℝ) * q x ^ (1-(a : ℝ))) ≤
+          ENNReal.ofReal (Real.exp (((a : ℝ)-1)*e)) * ENNReal.ofReal (Real.exp (((a : ℝ)-1)*t))) :
+    RenyiCoreHolds (productRenyi f g) p q := by
+  refine ⟨finite,?_⟩
   intro xs ys hy i a ha ha1
   unfold productRenyi at hy
   cases hu : f xs with
@@ -1001,20 +1009,17 @@ theorem productRenyi_sound (f g : Curve) (p q : Law A) (r s : Law B)
         rw [← hys,Vector.getElem_ofFn]
       dsimp only
       rw [hyi]
-      have h1 := hf.2 xs u hu i a ha ha1
-      have h2 := hg.2 xs v hv i a ha ha1
+      obtain ⟨_,h1,_,h2,hm⟩ := moment xs u v hu hv i a ha ha1
       by_cases hfin : Model.isFinite u[i.val] = true ∧ Model.isFinite v[i.val] = true
       · obtain ⟨he,hd⟩ := hfin
         have hE := Model.toEReal_eq_coe_toReal_of_isFinite _ he
         have hD := Model.toEReal_eq_coe_toReal_of_isFinite _ hd
         have he0 : 0 ≤ Model.toReal u[i.val] := by
-          have hh := h1.2.1
-          rw [hE] at hh
-          exact_mod_cast hh
+          rw [hE] at h1
+          exact_mod_cast h1
         have hd0 : 0 ≤ Model.toReal v[i.val] := by
-          have hh := h2.2.1
-          rw [hD] at hh
-          exact_mod_cast hh
+          rw [hD] at h2
+          exact_mod_cast h2
         have hsum := addRenyi_finite u[i.val] v[i.val] he hd
         refine ⟨addRenyi_notNaN _ _,
           (show (0 : EReal) ≤ ((Model.toReal u[i.val]+Model.toReal v[i.val] : ℝ) : EReal) by
@@ -1023,11 +1028,10 @@ theorem productRenyi_sound (f g : Curve) (p q : Law A) (r s : Law B)
         have hle : Model.toReal u[i.val]+Model.toReal v[i.val] ≤ b := by
           exact_mod_cast hsum.trans hb
         have ha' : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1
-        rw [renyiMoment_product p q r s a hf.1 hg.1]
         calc
           _ ≤ ENNReal.ofReal (Real.exp (((a : ℝ)-1)*Model.toReal u[i.val])) *
               ENNReal.ofReal (Real.exp (((a : ℝ)-1)*Model.toReal v[i.val])) :=
-            mul_le_mul' (h1.2.2 _ hE.le) (h2.2.2 _ hD.le)
+            hm _ _ hE.le hD.le
           _ = ENNReal.ofReal (Real.exp (((a : ℝ)-1)*
               (Model.toReal u[i.val]+Model.toReal v[i.val]))) := by
             rw [← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add]
@@ -1045,6 +1049,20 @@ theorem productRenyi_sound (f g : Curve) (p q : Law A) (r s : Law B)
           rw [Model.toEReal_posInf _ (by decide)] at hb
           simp at hb
 
+
+theorem productRenyi_sound (f g : Curve) (p q : Law A) (r s : Law B)
+    (hf : RenyiCoreHolds f p q) (hg : RenyiCoreHolds g r s) :
+    RenyiCoreHolds (productRenyi f g) (p.product r) (q.product s) := by
+  refine productRenyi_core_sound f g _ _ (fun ab =>
+    ⟨ENNReal.mul_ne_top (hf.1 ab.1).1 (hg.1 ab.2).1,
+      ENNReal.mul_ne_top (hf.1 ab.1).2 (hg.1 ab.2).2⟩) ?_
+  intro xs us vs hu hv i a ha ha1
+  obtain ⟨hnu,hu0,hm⟩ := hf.2 xs us hu i a ha ha1
+  obtain ⟨hnv,hv0,hn⟩ := hg.2 xs vs hv i a ha ha1
+  refine ⟨hnu,hu0,hnv,hv0,?_⟩
+  intro e t he ht
+  rw [renyiMoment_product p q r s a hf.1 hg.1]
+  exact mul_le_mul' (hm e he) (hn t ht)
 
 def ApproxDP.product (b c : ApproxDP) : Option ApproxDP := do
   let e ← Model.toRat? b.epsilon

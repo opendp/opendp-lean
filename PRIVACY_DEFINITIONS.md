@@ -66,6 +66,44 @@ laws to the public map; reporting and acceptance apply to those same laws.
 Compiler/runtime fidelity and native value transport are still trusted.
 The theorem is not a claim about conditioning on success under real failures.
 
+## Packed transcript claims
+
+Import `OpenDP.Dynamic.PackedMixed` for the proof-side bridges below. The
+one-shot `PackedMeasurement.certified` predicate is unchanged. A transcript
+bound is not an admission witness: a composition theorem that needs a
+common good protocol must use the selected cost, direction, slack and order
+grid. `VerifiedMeasurement.reveal_strongApproxDP`,
+`reveal_strongApproxZCDP`, and `reveal_strongRenyiCost` supply those witnesses
+for a verified ordinary draw. `Protocol.contramap_strong` transports the
+same witness; neither a native map check nor a per-view bound supplies one.
+
+| Packed operation | Checked privacy claim and scope |
+| --- | --- |
+| Certified ordinary measurement | `PackedMeasurement.oneShot_view`: all representations of a successful map for the actual ordinary answer, read once or replayed as public postprocessing. `native_privacy` still gives the direct normalized sampler law. |
+| Fixed scalar approximate-DP allocation / scalar approximate-DP filter | `FixedBudgetRuntime.packed_approxDP` / `SerialOdometerRuntime.packed_approxDP`: the actual rounded cap at covered distances, for the checked serial one-shot catalogue. `SerialChildRequest.invoke_allocated` ties initialization to the bound slot. |
+| Configured serial registry | `RecursiveRegistryRuntime.packed_view` transfers a proof for the actual successful map and specified protocol. `RecursiveBranch.packed_scalarApproxDP` derives that proof from the actual scalar good-mass charge and strong evidence at each configured child's selected cost. It covers arbitrary finite sequences of checked starts and routed calls; direct ordinary submissions on the root are not part of this registry view. Report and ownership refinements remain separate. |
+| Capped scalar approximate-DP parent, fixed approximate-DP child, ordinary answer | `NestedFixedSchedule.approxDP`: for valid budgets, including positive slack, the child's declared map and the ordinary submission's actual cost must both be admitted by the native good-mass accountant. The parent cap bounds the ordinary answer and subsequent child calls, including immediate stopping. `exhausted_approxDP` specializes to the original `(2,0)` parent and fixed `(1,0)` slot. |
+| Verified preprocessing | `Packed.thenMeasurement_view`: the same observation and partial claim at the actual stability distance; only the launch input changes. |
+| Ordinary answer followed by fixed approximate-DP child; pair or flat two-position list | `MixedFixedRuntime.privacy`: full `Holds` of the successful decoded native map in both directions, including the first answer at horizon zero. Conditional composition follows `withPureZCDP` and `compositionRenyi`, using a common good law for each entire emitted curve. Child calls use the returned slot. |
+| Two occurrences of the same scalar zCDP filter; pair or flat two-position list | `FilterRosterRuntime.packed_zCDPPair`: all fields of this specific product map (it emits only zCDP), for arbitrary finite adaptive serial interleaving of the two checked one-shot catalogues. |
+
+**Remaining product obligations.** `PackedMeasurement.pair` and
+`PackedMeasurement.compose` keep their original map (an ordered fold for
+lists). The scale-1 discrete Laplace and fixed `(1,0)` example now has
+approximate DP, zCDP, and Rényi proofs. Its proof uses conditional bind
+because the ordinary release completes before any interactive turns; it
+cannot justify interleaving multiple live children. For a mathematical
+fixed roster, `concurrent_composition_approxDP` and
+`concurrent_composition_zCDP` follow the ordered fold for those fields,
+assuming the stated directional strong leaf evidence. These results do not
+by themselves relate native startup and routed calls to that roster, and
+do not certify the fold's Rényi curve for an interleaving. Other layouts
+and unequal or longer live rosters still need that correspondence and the
+remaining field proofs. The nested view with a direct ordinary submission
+on the parent still covers one admission, one parent submission, and then
+child calls, rather than arbitrary interleavings with direct root submissions. These are proof gaps,
+not counterexamples. No map was weakened.
+
 ## Native odometer boundary
 
 The executable counterpart is not covered simply by checking the mathematical
