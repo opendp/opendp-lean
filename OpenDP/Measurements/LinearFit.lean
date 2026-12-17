@@ -78,6 +78,36 @@ def LinearFitLayout.responseBlocks (l : LinearFitLayout) : List RowFieldBlock :=
       ⟨1,l.design.weight.toList.map Prod.fst ++ [y],.compact rowGramOffScale⟩
   else []
 
+structure DesignClip where
+  radius : Rat
+  center : Array Rat
+  scale : Array Rat
+  deriving DecidableEq
+
+def DesignClip.valid (c : DesignClip) (design : LinearFitDesign) : Bool :=
+  let p := design.terms.length
+  0 < c.radius && c.radius ≤ momentMaxFinite && 0 < p &&
+    c.center.size == p && c.scale.size == p && c.scale.all (0 < ·) &&
+    (design.intercept || c.center.all (· == 0))
+
+def DesignClip.field (c : DesignClip) (p : Nat) : L2FloatRowDomain :=
+  ⟨p,c.radius,false⟩
+
+def LinearFitLayout.mapped (l : LinearFitLayout) (c : DesignClip) : LinearFitLayout :=
+  let p := l.design.terms.length
+  let i := l.fields.fields.size
+  let fields : MomentFieldDomain := ⟨l.fields.fields.push (c.field p)⟩
+  ⟨momentDatasetDomain fields l.domain.maxRows l.domain.vector.size.isSome,
+    { l.design with terms := (List.range p).map (fun j => [(i,j)]) }⟩
+
+def DesignClip.rescale (c : DesignClip) (summary : FitSummary) : FitSummary :=
+  let linear (xs : Array Rat) := xs.zipWith (· * ·) c.scale
+  { summary with
+    featureSums := summary.featureSums.map linear
+    featureGram := summary.featureGram.map (fun g => g.mapIdx fun i row =>
+      (linear row).map (· * c.scale[i]!))
+    featureResponse := summary.featureResponse.map (·.map linear) }
+
 structure LinearFitState where
   rank : Nat
   intercept : Array Float
@@ -86,7 +116,8 @@ structure LinearFitState where
 /-- Decode the common statistics once and diagonalize the scatter once for
     every response and requested penalty. -/
 def LinearFitLayout.fitSummary? (l : LinearFitLayout) (summary : FitSummary)
-    (penalties : List Rat) (rawSpectrum : Option (Array MomentFitEigenpair) := none) :
+    (penalties : List Rat) (rawSpectrum : Option (Array MomentFitEigenpair) := none)
+    (center : Option (Array Rat) := none) :
     Option (List LinearFitState) := do
   let s := l.design
   let p := s.terms.length
@@ -105,7 +136,8 @@ def LinearFitLayout.fitSummary? (l : LinearFitLayout) (summary : FitSummary)
   let spectrum ← rawSpectrum <|> fitSymmetricSpectrum? scatter
   penalties.mapM fun penalty => do
     let (rank,slopes) ← fitLinearSolve? spectrum penalty rhs
-    let intercept ← (totals.zipWith (fun t b => (t-fitDot sums b)/mass) slopes).mapM fitRound?
+    let intercept ← (totals.zipWith (fun t b =>
+      (t-fitDot sums b)/mass - (center.map (fitDot · b)).getD 0) slopes).mapM fitRound?
     let coefficients ← slopes.mapM (·.mapM fitRound?)
     return ⟨rank,intercept,coefficients⟩
 
@@ -171,8 +203,10 @@ def FitConsumers.coveringLayout? (c : FitConsumers) : Option FitLayout :=
   let vector := c.vector.toList.map (fun pair => FitLayout.vector pair.1)
   (formulas ++ vector).find? c.coveredBy
 
-def FitConsumers.fit? (c : FitConsumers) (s : FitSummary) :
+def FitConsumers.fit? (c : FitConsumers) (s : FitSummary) (clip : Option DesignClip := none) :
     Option (List MomentFitState × List LinearFitState) := do
+  if clip.isSome && c.vector.isSome then none else
+  let s := clip.elim s (·.rescale s)
   let vector : Option (List MomentFitState × Option (Array MomentFitEigenpair)) ←
     c.vector.mapM fun (l,models) => do
       let stats ← s.vectorStatistics? l.fitResponse
@@ -186,7 +220,7 @@ def FitConsumers.fit? (c : FitConsumers) (s : FitSummary) :
     let requests := c.linear.zipIdx |>.filter (fun ((l,_),_) => l.design.intercept == intercept)
     if let ((layout,_),_) :: _ := requests then
       let raw := if intercept then vector.bind Prod.snd else none
-      let states ← layout.fitSummary? s (requests.map fun ((_,q),_) => q) raw
+      let states ← layout.fitSummary? s (requests.map fun ((_,q),_) => q) raw (clip.map (·.center))
       for (((_,_),i),state) in requests.zip states do
         linear := linear.set! i (some state)
   return ((vector.map Prod.fst).getD [], ← linear.toList.mapM id)

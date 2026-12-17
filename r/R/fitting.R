@@ -68,7 +68,26 @@ moments_domain <- function(bounds, max_rows, fixed = TRUE, nonnegative = charact
 }
 .lm_term_refs <- function(columns, terms) {
     if (!is.list(terms)) stop("expected a list of numeric product terms")
-    lapply(terms, function(term) .lm_refs(columns, term))
+    lapply(terms, function(term) {
+        if (is.matrix(term) && ncol(term) == 2L && is.numeric(term))
+            as.vector(t(term))
+        else .lm_refs(columns, term)
+    })
+}
+
+.fit_design_clip <- function(spec) {
+    allowed <- c("radius", "center", "scale")
+    if (!is.list(spec) || is.null(names(spec)) || anyDuplicated(names(spec)) ||
+        !all(names(spec) %in% allowed) || !is.numeric(spec$radius) || length(spec$radius) != 1L)
+        stop("design_clip needs a radius and optional ordered center and scale vectors")
+    vector <- function(value) {
+        if (is.null(value)) return(.fit_encode("nat", 0L))
+        if (!is.numeric(value) || !is.null(dim(value)) || !is.null(names(value)))
+            stop("design_clip center and scale must follow the normalized predictor order")
+        .fit_encode("f64Array", value)
+    }
+    .fit_pair(.fit_encode("float", spec$radius),
+              .fit_pair(vector(spec$center), vector(spec$scale)))
 }
 .lm_alpha <- function(alpha) {
     if (!is.numeric(alpha) || length(alpha) != 1L || !is.finite(alpha) || alpha < 0)
@@ -90,7 +109,8 @@ dp_moment_view <- function(transformation, release, domain, terms) {
 }
 
 dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric = symmetric_distance(),
-                       transformation = NULL, extra = list(), response_gram = FALSE) {
+                       transformation = NULL, extra = list(), response_gram = FALSE,
+                       design_clip = NULL, design_rows = NULL) {
     .lm_alpha(alpha)
     columns <- domain$columns
     if (is.null(columns)) stop("expected a named moments domain")
@@ -100,24 +120,38 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
                if (.flag(response_gram)) 1L)
     spec <- .fit_design(flags, .lm_refs(columns, parsed$responses), .lm_term_refs(columns, parsed$terms))
     space <- make_space(domain, input_metric)
+    config <- .fit_encode("float", alpha)
+    if (!is.null(design_clip)) config <- .fit_pair(config, .fit_design_clip(design_clip))
     requests <- .fit_pair(.fit_encode("natList", c(0, 0, as.integer(response_gram))),
-                          .fit_pair(.fit_tuple(list()),
-                                    .fit_tuple(list(.fit_pair(spec, .fit_encode("float", alpha))))))
+                          .fit_pair(.fit_tuple(list()), .fit_tuple(list(.fit_pair(spec, config)))))
     info <- .call("fit_plan_info", space$handle, requests, .flag(FALSE))
     schema <- .call("value_first", info)
-    design <- .decode(schema)[[2L]][[2L]]
+    tag <- .decode(schema)
+    mapped <- tag[[1L]][[1L]] == 3
+    source <- if (mapped) tag[[2L]][[1L]] else tag
+    design <- source[[2L]][[2L]]
     if (is.null(transformation)) {
+        if (!is.null(design_rows)) stop("supply design_rows when binding an existing mapped workload")
         bound <- .call("make_fit_layout", space$handle, schema, .fit_terms(.lm_term_refs(columns, extra)))
         transformation <- .trans(bound)
+        if (mapped) design_rows <- .trans(.call("make_design_rows", space$handle, schema))
     } else {
         if (length(extra)) stop("include all extra terms when compiling the existing workload")
-        if (!space_equal(space, input_space(transformation))) stop("incompatible workload input space")
-        bound <- .call("bind_fit_layout", .h(transformation, "odp_transformation"), schema)
+        if (mapped != !is.null(design_rows)) stop("a configured formula requires its certified design_rows for binding")
+        if (mapped) {
+            bound <- .call("bind_mapped_fit_layout", .h(design_rows, "odp_transformation"),
+                           .h(transformation, "odp_transformation"), schema)
+            transformation <- .trans(bound)
+        } else {
+            if (!space_equal(space, input_space(transformation))) stop("incompatible workload input space")
+            bound <- .call("bind_fit_layout", .h(transformation, "odp_transformation"), schema)
+        }
     }
     terms <- design[[2L]][[2L]]
     term_columns <- lapply(terms, function(term) columns[term[seq(1, length(term), by = 2)]+1L])
     list(transformation = transformation, bound = bound, alpha = alpha, columns = columns,
-         terms = terms, term_columns = term_columns, responses = parsed$responses, intercept = parsed$intercept)
+         terms = terms, term_columns = term_columns, responses = parsed$responses, intercept = parsed$intercept,
+         design_rows = design_rows)
 }
 
 .lm_state <- function(plan, value) {
@@ -190,7 +224,9 @@ predict.odp_linear_state <- function(object, newdata, ...) {
     names(summary) <- c("mass", "mass_is_public", "feature_sums", "feature_squares",
                         "feature_gram", "response_sums", "feature_response", "response_gram")
     names(value) <- c("schema", "statistics")
-    structure(c(value, list(summary = summary, noise = .lm_fit_noise(plan, scale))), class = "odp_linear_moments")
+    coordinates <- if (value$schema[[1L]][[1L]] == 3) "mapped" else "original"
+    structure(c(value, list(summary = summary, noise = .lm_fit_noise(plan, scale),
+                            coordinate_system = coordinates)), class = "odp_linear_moments")
 }
 
 dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
@@ -244,7 +280,7 @@ loss_of <- function(epsilon = NULL, delta = NULL, rho = NULL) {
 }
 
 dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,
-                  bounds = NULL, max_rows = NULL, alpha = 0, weight = NULL) {
+                  bounds = NULL, max_rows = NULL, alpha = 0, weight = NULL, design_clip = NULL) {
     unit <- unit_of(contributions = privacy_unit$distance)
     if (!identical(privacy_unit$metric, unit$metric)) stop("expected symmetric distance")
     distance <- unit$distance
@@ -261,7 +297,7 @@ dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,
     space <- make_space(domain, unit$metric)
     if (!is.null(.odp("space_size", space$handle)) && distance %% 2 != 0)
         stop("fixed-size row replacement requires an even edit distance")
-    plan <- dp_lm_plan(formula, domain, alpha, weight, unit$metric)
+    plan <- dp_lm_plan(formula, domain, alpha, weight, unit$metric, design_clip = design_clip)
     make <- function(scale) dp_lm_measurement(plan, scale)
     measurement <- make(0)
     if (!check(measurement, distance, budget)) {
@@ -279,15 +315,22 @@ dp_lm_moments <- function(plan, release, scale = NULL) {
     .lm_released(plan, value, scale)
 }
 
-.lm_tagged <- function(moments) {
-    schema <- moments[[1L]]
-    fields <- .fit_tuple(lapply(schema[[2L]][[1L]], function(field)
+.lm_schema_value <- function(schema) {
+    header <- .fit_encode("natList", schema[[1L]])
+    payload <- schema[[2L]]
+    if (schema[[1L]][[1L]] == 3) {
+        clip <- payload[[2L]]
+        config <- list(radius = clip[[1L]], center = clip[[2L]][[1L]], scale = clip[[2L]][[2L]])
+        return(.fit_pair(header, .fit_pair(.lm_schema_value(payload[[1L]]), .fit_design_clip(config))))
+    }
+    fields <- .fit_tuple(lapply(payload[[1L]], function(field)
         .fit_pair(.fit_encode("natList", field[[1L]]), .fit_encode("radius", field[[2L]]))))
-    design <- schema[[2L]][[2L]]
-    .fit_pair(.fit_pair(.fit_encode("natList", schema[[1L]]),
-                       .fit_pair(fields, .fit_design(design[[1L]], design[[2L]][[1L]],
-                                                     design[[2L]][[2L]]))),
-              .fit_encode("f64Array", moments[[2L]]))
+    design <- payload[[2L]]
+    .fit_pair(header, .fit_pair(fields, .fit_design(design[[1L]], design[[2L]][[1L]], design[[2L]][[2L]])))
+}
+
+.lm_tagged <- function(moments) {
+    .fit_pair(.lm_schema_value(moments[[1L]]), .fit_encode("f64Array", moments[[2L]]))
 }
 
 dp_lm_refit <- function(plan, moments, alpha = plan$alpha) {

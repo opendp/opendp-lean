@@ -688,6 +688,62 @@ the exact rational inverse of the encoded off-diagonal scale. A list of
 polynomial coordinates can reuse those entries and request new ones together.
 Distinct explicit field-block allocations keep their calibrated scales.
 
+#### Bounded formula design rows
+
+Set `design_clip` to bound the expanded numeric predictors by one public L2
+radius before computing moments. Expansion happens first, so `x1*x2` can
+contribute the three ordered predictors `x1`, `x2`, and `x1:x2`. Supply center
+and scale vectors in that normalized order. Defaults are zero center and
+unit scale. Python exposes the order in `plan.design_terms` as field/component
+pairs. R exposes it in `plan$term_columns`. The original rows still need to
+satisfy the declared source domain.
+
+```python
+import opendp.prelude as dp
+from opendp.fitting import LinearModel, bind_fit, compile_fit
+
+domain = dp.moments_domain([(1, 3.), (1, 2.), (1, 7.), (1, 2., True)], max_rows=5)
+model = LinearModel("y ~ x1*x2", columns=["x1", "x2", "y", "w"], weight="w",
+                    design_clip={"radius": 1.5, "center": [1., 0., 2.],
+                                 "scale": [2., 1., 2.]})
+plan = compile_fit(domain, models=[model])
+raw = [[[3.], [2.], [7.], [1.]]] * 5
+assert plan.design_rows(raw)[0][-1] == [.5, 1., 1.]
+
+# The mapped product reads a weighted entry of the compact feature Gram.
+mapped_cross = {"coordinates": [[(1., [(3, 0), (4, 0), (4, 1)])]]}
+workload, views = dp.t.compile_moment_views(*plan.design_rows.output_space,
+    consumers={"fit": plan.mapped_requests, "cross": [mapped_cross]})
+joint = bind_fit(workload, models=[model], design_rows=plan.design_rows)
+assert joint.transformation.output_domain.size == plan.transformation.output_domain.size
+```
+
+In R use `dp_lm_plan(y ~ x1*x2, domain, weight="w", design_clip=list(radius=1.5,
+center=c(1,0,2), scale=c(2,1,2)))`. The same option is available in `dp_lm`.
+A configured plan exposes its row transformation as `plan$design_rows`.
+Additional requests can refer to original fields or to the appended field.
+When binding an existing mapped workload, supply the certified row
+transformation explicitly. Matching field shapes alone cannot establish
+which design produced a workload or a retained summary.
+
+For the expanded row `z`, the transformation computes `u = D⁻¹(z − c)` in
+exact rationals, where `D` contains the public scales and `c` is the center.
+Outside the radius, it contracts all coordinates by the same factor using
+an outward rational square root. Each coordinate is rounded toward zero
+to binary64. The resulting vector `t` belongs to the L2 ball and the effective
+training row in original units is `c + Dt`. The rounded contraction can be
+slightly smaller than the exact Euclidean projection. A smaller radius can
+reduce sensitivity and increase clipping bias, changing the training
+estimand. The intercept, responses and weight stay outside the design clip.
+
+A clipped release has `coordinate_system` equal to `"mapped"`. Its summary
+and exact noise views describe `t`. The solver applies the selected feature
+scales before fitting so ridge penalizes original-unit slopes. The returned
+intercept includes the public center adjustment. Prediction evaluates
+the original terms, including interactions, on inference rows. For residual
+diagnostics in the mapped coordinates, use intercept `a + cᵀβ` and slopes
+`Dβ`, where `(a, β)` is the returned fit.
+
 #### Selected summaries and residual cross-products
 
 Set `response_gram=True` in Python's `fit_moment_requests`, `compile_fit`

@@ -21,13 +21,15 @@ dp_moment_workload(domain, terms, input_metric = symmetric_distance())
 dp_moment_view(transformation, release, domain, terms)
 dp_lm_plan(formula, domain, alpha = 0, weight = NULL,
            input_metric = symmetric_distance(), transformation = NULL,
-           extra = list(), response_gram = FALSE)
+           extra = list(), response_gram = FALSE,
+           design_clip = NULL, design_rows = NULL)
 dp_lm_measurement(plan, scale, retain_moments = FALSE)
 unit_of(contributions = NULL, changes = NULL, absolute = NULL, l1 = NULL,
         l2 = NULL, local = NULL, identifier = NULL, ordered = FALSE, U = NULL)
 loss_of(epsilon = NULL, delta = NULL, rho = NULL)
 dp_lm(formula, data, privacy_unit, privacy_loss, domain = NULL,
-      bounds = NULL, max_rows = NULL, alpha = 0, weight = NULL)
+      bounds = NULL, max_rows = NULL, alpha = 0, weight = NULL,
+      design_clip = NULL)
 dp_lm_moments(plan, release, scale = NULL)
 dp_lm_refit(plan, moments, alpha = plan$alpha)
 }
@@ -38,8 +40,17 @@ dp_lm_refit(plan, moments, alpha = plan$alpha)
   \item{nonnegative}{Names of fields restricted to nonnegative values.}
   \item{domain, input_metric}{Public bounded-row domain and symmetric distance.}
   \item{terms, extra}{Lists of character vectors. Each vector names the
-    factors of one product. An empty vector requests a count.}
+    factors of one product. An empty vector requests a count. A two-column
+    numeric matrix can instead supply zero-based field and component
+    indices, including references to the appended design field.}
   \item{transformation}{Compatible checked row-moment workload.}
+  \item{design_clip}{Optional list with a positive \code{radius} and
+    optional \code{center} and positive \code{scale} vectors in the
+    normalized predictor order. The plan exposes that order in
+    \code{term_columns}. Defaults are zero center and unit scale.}
+  \item{design_rows}{Certified row transformation from a configured plan,
+    required when binding a clipped formula to an existing workload
+    compiled on its output domain.}
   \item{release}{Finite noisy vector from the specified workload.}
   \item{formula}{Numeric formula with optional interactions and intercept.
     Use \code{cbind} for multiple responses.}
@@ -80,8 +91,10 @@ A tagged release exposes \code{statistics} in release order and
 \code{feature_sums}, \code{feature_squares}, \code{feature_gram},
 \code{response_sums}, \code{feature_response}, and \code{response_gram}.
 Omitted blocks are \code{NULL}. Feature-response products are
-response-major. Summary values are in the units of the transformation's
-input. The \code{noise} component contains the physical \code{size},
+response-major. When \code{coordinate_system} is \code{"mapped"}, the feature
+statistics and their noise use the appended training coordinates. Fitted
+coefficients and prediction use the original predictor terms.
+The \code{noise} component contains the physical \code{size},
 checked sparse decoder \code{rows} in statistics order, and \code{scale}.
 Each decoder entry gives the zero-based physical \code{index},
 \code{negative} sign flag, and exact \code{numerator} and

@@ -612,6 +612,9 @@ private theorem lowerTransformation_rekey (i : SpaceKey) {k l : SpaceKey} (h : k
 @[no_expose] def Packed.withMomentViews (p : Packed) (views : Value) : Packed :=
   { p with momentViews := some views }
 
+@[no_expose] def Packed.withRowMomentTerms (p source : Packed) : Packed :=
+  { p with rowMomentTerms := source.rowMomentTerms }
+
 theorem packTransformation_certified (i o : SpaceKey) (t : i.VerifiedTrans o)
     (hi : i.Builtin) (ho : o.Builtin) : (packTransformation i o t).certified := ⟨hi,ho⟩
 

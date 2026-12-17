@@ -242,7 +242,6 @@ local({
     failed_score <- postprocess(child, function(x) stop("no score"))
     stopifnot(is.null(invoke(make_select_private_candidate_best(failed_score, 1), 0)))
 })
-cat("R framework integration tests passed\n")
 
 # Arbitrary host objects and NULL must be distinct from callback failures.
 enable_features("honest-but-curious")
@@ -482,3 +481,72 @@ local({
               identical(loss_of(epsilon=1), loss_of(epsilon=1, delta=0)),
               fails(unit_of(contributions=1, changes=1)))
 })
+
+local({
+    rows <- read.csv("tests/fixtures/design_rows.csv")
+    fixed <- moments_domain(c(x1=3, x2=2, y=7, w=2), max_rows=5, nonnegative="w")
+    clip <- list(radius=1.5, center=c(1,0,2), scale=c(2,1,2))
+    formula <- y ~ x1*x2
+    plan <- dp_lm_plan(formula, fixed, weight="w", design_clip=clip)
+    mapped <- invoke(plan$design_rows, rows)
+    expected_t <- rbind(c(0,1,-.5), c(.5,1,0), c(0,.5,-.75), c(-.5,1,-1), c(.5,1,1))
+    stopifnot(identical(do.call(rbind, lapply(mapped, function(row) row[[5L]])), expected_t),
+              member(output_domain(plan$design_rows), mapped), map(plan$design_rows, 2) == 2,
+              identical(plan$term_columns, list("x1", "x2", c("x1","x2"))))
+    public <- invoke(dp_lm_measurement(plan, 0, retain_moments=TRUE), rows)
+    Z <- cbind(1, sweep(sweep(expected_t, 2, clip$scale, "*"), 2, clip$center, "+"))
+    A <- crossprod(Z, Z * rows$w)
+    B <- crossprod(Z, rows$y * rows$w)
+    stopifnot(isTRUE(all.equal(det(A), 20)), public$moments$coordinate_system == "mapped",
+              public$moments$noise$size == 14)
+    for (alpha in c(0, .5)) {
+        fit <- dp_lm_refit(plan, public$moments, alpha)
+        expected <- if (alpha == 0) c(2,2,-3,1) else c(5/18,283/159,-140/159,479/477)
+        target <- if (alpha == 0) 8 else 9427/954
+        stopifnot(isTRUE(all.equal(unname(coef(fit)), expected, tolerance=3e-13)),
+                  isTRUE(all.equal(unname(coef(fit)), as.vector(solve(A+alpha*diag(c(0,1,1,1)), B)),
+                                   tolerance=3e-13)),
+                  isTRUE(all.equal(as.numeric(predict(fit, rows[5L,])), target, tolerance=3e-13)))
+    }
+
+    # A mapped Gram entry is covered while the raw product is an extra.
+    gram <- rbind(c(3,0), c(4,0), c(4,1))
+    combined <- dp_lm_plan(formula, fixed, weight="w", design_clip=clip,
+                           extra=list(mapped_cross=gram, raw=c("x1","x2")))
+    tx <- combined$transformation
+    values <- dp_moment_view(tx, invoke(tx, rows), fixed, list(mapped_cross=gram, raw=c("x1","x2")))
+    stopifnot(isTRUE(all.equal(unname(values), c(.5,9.5))))
+    gaussian <- chain(tx, make_gaussian(output_space(tx), scale=.125))
+    measurement <- dp_lm_measurement(combined, .125, retain_moments=TRUE)
+    for (d in 0:2) {
+        probes <- c(0:2, 2^(8:20))
+        stopifnot(identical(delta(map(gaussian, d), probes), delta(map(measurement, d), probes)))
+    }
+    realized <- invoke(measurement, rows)
+    stopifnot(identical(coef(realized$model), coef(dp_lm_refit(plan, realized$moments))))
+    draw <- invoke(gaussian, rows)
+    noisy <- dp_lm_moments(combined, draw, .125)
+    alias <- dp_moment_view(tx, draw, fixed, list(mapped_cross=gram))
+    stopifnot(identical(noisy$noise, realized$moments$noise), noisy$noise$size == 15,
+              unname(alias) == noisy$summary$feature_gram[1,2])
+    other <- dp_lm_plan(formula, fixed, weight="w", design_clip=list(radius=1.5))
+    fails <- function(expr) inherits(tryCatch(force(expr), error=identity), "error")
+    stopifnot(fails(dp_lm_refit(other, noisy)),
+              fails(dp_lm_plan(formula, fixed, weight="w", design_clip=clip, transformation=tx)),
+              fails(dp_lm_plan(y ~ x1 - 1, fixed, design_clip=list(radius=1, center=1))))
+    calibrated <- dp_lm(formula, rows, unit_of(changes=1), loss_of(rho=2^32),
+                        domain=fixed, weight="w", design_clip=clip)
+    stopifnot(all(is.finite(coef(calibrated))))
+
+    simple <- dp_lm_plan(y ~ x1, fixed, design_clip=list(radius=1.5))
+    x <- matrix(c(4,0), nrow=1)
+    y <- matrix(c(2,0), nrow=1)
+    mapped_workload <- dp_moment_workload(output_domain(simple$design_rows),
+                                          list(x, y, rbind(x,x), rbind(x,y)))
+    external <- dp_lm_plan(y ~ x1, fixed, design_clip=list(radius=1.5),
+                          transformation=mapped_workload, design_rows=simple$design_rows)
+    summary <- function(p) dp_lm_moments(p, invoke(p$transformation, rows))$summary
+    stopifnot(identical(summary(external), summary(simple)))
+})
+
+cat("R framework integration tests passed\n")

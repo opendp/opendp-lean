@@ -238,6 +238,8 @@ class FitPlan:
     _specifications: _Value
     _consumers: tuple
     _linear_release: tuple | None
+    design_rows: Transformation | None = None
+    mapped_requests: tuple = ()
 
     def _states(self, values):
         vector, linear = values
@@ -306,6 +308,12 @@ class FitPlan:
 class LinearFitPlan(FitPlan):
     """A formula fit plan also supports refitting at caller-supplied penalties."""
 
+    @property
+    def design_terms(self):
+        """Ordered normalized predictors as tuples of original field/component pairs."""
+        terms = self._linear_release[0][1][1]
+        return tuple(tuple(zip(term[::2], term[1::2])) for term in terms)
+
     def fit_from_moments(self, release, *, penalties=None):
         if penalties is None:
             return super().fit_from_moments(release)
@@ -325,7 +333,10 @@ def _fit_info(space, models, feature, response, response_gram, *, include_reques
         if linear:
             flags, responses, terms, names, penalty = model._design()
             design = _linear_design_value(([*flags, 1] if response_gram else flags, (responses, terms)))
-            formulas.append(_pair(design, _encode(_Code.FLOAT, penalty)))
+            config = _encode(_Code.FLOAT, penalty)
+            if model.design_clip is not None:
+                config = _pair(config, _design_clip_value(model.design_clip))
+            formulas.append(_pair(design, config))
             labels.append(tuple(names.items()))
         else:
             vectors.append(model)
@@ -340,9 +351,11 @@ def _fit_info(space, models, feature, response, response_gram, *, include_reques
     schema, (designs, groups) = _decode(info)
     consumers = iter(zip(designs, labels, strict=True))
     adapters = tuple(next(consumers) if linear else None for linear in order)
-    linear_release = (schema[1][1], labels[0]) if schema[0][0] == 2 else None
+    mapped = schema[0][0] == 3
+    source = schema[1][0] if mapped else schema
+    linear_release = (source[1][1], labels[0]) if source[0][0] == 2 else None
     return (specs, _Value(_call("value_first", info._h)), adapters, linear_release,
-            tuple(_fit_request(blocks, monomials) for blocks, monomials in groups))
+            tuple(_fit_request(blocks, monomials) for blocks, monomials in groups), mapped)
 
 
 def _fit_request(blocks, monomials):
@@ -360,24 +373,37 @@ def fit_moment_requests(input_domain, input_metric=None, *, models, feature=0, r
     Field indices are zero-based. Vector ridge requires a distinct scalar
     response. Set response_gram=True to include response cross-products.
     """
-    return _fit_info(_fit_space(input_domain, input_metric), models, feature, response, response_gram)[-1]
+    _, _, _, _, requests, mapped = _fit_info(
+        _fit_space(input_domain, input_metric), models, feature, response, response_gram)
+    if mapped:
+        raise ValueError("Use the plan's mapped_requests on design_rows.output_space")
+    return requests
 
 
-def _fit_plan(transformation, bound, specifications, consumers, linear_release):
+def _fit_plan(transformation, bound, specifications, consumers, linear_release, design_rows=None, requests=()):
     cls = LinearFitPlan if all(c is not None for c in consumers) else FitPlan
-    return cls(transformation, bound, specifications, consumers, linear_release)
+    return cls(transformation, bound, specifications, consumers, linear_release, design_rows, requests)
 
 
-def bind_fit(transformation, *, models, feature=0, response=None, response_gram=False):
+def bind_fit(transformation, *, models, feature=0, response=None, response_gram=False, design_rows=None):
     """Bind fitting to sufficient checked views of an existing row transformation.
 
-    Native code checks the requested field roles against the encoded statistics
-    before any release. Extra physical coordinates remain in the workload.
+    For a configured formula, pass the plan's certified design_rows and a
+    workload compiled on its output space. The bound plan accepts original rows.
+    Extra physical coordinates remain available to other consumers.
     """
     if not isinstance(transformation, Transformation):
         raise TypeError("Expected a checked row moment transformation")
-    specs, schema, consumers, linear_release, _ = _fit_info(
-        transformation._input_space, models, feature, response, response_gram, include_requests=False)
+    if design_rows is not None and not isinstance(design_rows, Transformation):
+        raise TypeError("Expected a certified design row transformation")
+    space = (design_rows or transformation)._input_space
+    specs, schema, consumers, linear_release, requests, mapped = _fit_info(
+        space, models, feature, response, response_gram, include_requests=2)
+    if mapped != (design_rows is not None):
+        raise ValueError("A configured formula requires its certified design_rows for binding")
+    if mapped:
+        bound = Transformation(_call("bind_mapped_fit_layout", design_rows._h, transformation._h, schema._h))
+        return _fit_plan(bound, bound, specs, consumers, linear_release, design_rows, requests)
     bound = Transformation(_call("bind_fit_layout", transformation._h, schema._h))
     return _fit_plan(transformation, bound, specs, consumers, linear_release)
 
@@ -391,11 +417,12 @@ def compile_fit(input_domain, input_metric=None, *, models, feature=0, response=
     Set response_gram=True to include the response Gram in the workload.
     """
     space = _fit_space(input_domain, input_metric)
-    specs, schema, consumers, linear_release, _ = _fit_info(
-        space, models, feature, response, response_gram, include_requests=False)
+    specs, schema, consumers, linear_release, requests, mapped = _fit_info(
+        space, models, feature, response, response_gram, include_requests=2)
     extra = _linear_terms_value(())
     tx = Transformation(_call("make_fit_layout", space._h, schema._h, extra._h))
-    return _fit_plan(tx, tx, specs, consumers, linear_release)
+    design_rows = Transformation(_call("make_design_rows", space._h, schema._h)) if mapped else None
+    return _fit_plan(tx, tx, specs, consumers, linear_release, design_rows, requests)
 
 
 def _checked_fit(measurement, records, d_in, budget):
@@ -775,6 +802,34 @@ def _linear_design_value(design):
         _moment_list(_encode(_Code.NAT_LIST, term) for term in terms)))
 
 
+def _design_clip_value(clip):
+    if not isinstance(clip, Mapping) or "radius" not in clip or clip.keys() - {"radius", "center", "scale"}:
+        raise ValueError("design_clip needs a radius and optional ordered center and scale sequences")
+
+    def vector(name):
+        values = clip.get(name)
+        if values is None:
+            return _encode(_Code.NAT, 0)
+        if isinstance(values, (Mapping, str, bytes)):
+            raise ValueError(f"design_clip {name} must follow the normalized predictor order")
+        return _encode(_Code.F64_ARRAY, values)
+
+    return _pair(_encode(_Code.FLOAT, clip["radius"]), _pair(vector("center"), vector("scale")))
+
+
+def _linear_schema_value(schema):
+    header, payload = schema
+    tag = _encode(_Code.NAT_LIST, header)
+    if header[0] == 3:
+        source, (radius, (center, scale)) = payload
+        clip = _design_clip_value({"radius": radius, "center": center, "scale": scale})
+        return _pair(tag, _pair(_linear_schema_value(source), clip))
+    fields, design = payload
+    fields_value = _moment_list(_pair(_encode(_Code.NAT_LIST, shape), _encode(_Code.RADIUS, radius))
+                                for shape, radius in fields)
+    return _pair(tag, _pair(fields_value, _linear_design_value(design)))
+
+
 def _linear_state(value, design, names):
     flags, (responses, terms) = design
     response_refs = tuple(zip(responses[::2], responses[1::2]))
@@ -851,14 +906,14 @@ class ReleasedLinearMoments:
     def statistics(self):
         return tuple(self._payload[1])
 
+    @property
+    def coordinate_system(self):
+        """Feature blocks use the mapped training coordinates for a clipped design."""
+        return "mapped" if self._payload[0][0][0] == 3 else "original"
+
     def _value(self):
-        (header, (fields, design)), stats = self._payload
-        fields_value = _moment_list(_pair(_encode(_Code.NAT_LIST, shape),
-                                         _encode(_Code.RADIUS, radius))
-                                    for shape, radius in fields)
-        schema = _pair(_encode(_Code.NAT_LIST, header),
-                       _pair(fields_value, _linear_design_value(design)))
-        return _pair(schema, _encode(_Code.F64_ARRAY, stats))
+        schema, stats = self._payload
+        return _pair(_linear_schema_value(schema), _encode(_Code.F64_ARRAY, stats))
 
     def fit(self, *penalties):
         """Refit at one or more sum-of-squares penalties using the same release."""
@@ -887,10 +942,12 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     explicitly. Indices are zero-based. A sequence of column names denotes
     scalar fields in order. Weight, when supplied, must be a separate
     nonnegative scalar field. Alpha is a sum-of-squares penalty.
+    An optional design_clip maps the expanded predictors into a bounded
+    training field using a radius and ordered public center and scale.
     """
 
     def __init__(self, formula=None, *, columns=None, responses=None, terms=None,
-                 intercept=None, weight=None, alpha=0., bounds=None, max_rows=None):
+                 intercept=None, weight=None, alpha=0., bounds=None, max_rows=None, design_clip=None):
         self.formula = formula
         self.columns = columns
         self.responses = responses
@@ -900,6 +957,7 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         self.alpha = alpha
         self.bounds = bounds
         self.max_rows = max_rows
+        self.design_clip = design_clip
 
     def _design(self):
         def coordinate(ref):

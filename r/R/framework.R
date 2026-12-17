@@ -197,6 +197,7 @@ space_metric <- function(space) {
         bool = as.logical(.status("value_as_bool", v)),
         host = .odp("decode_host", v),
         hostQueryable = .wrap(v, "odp_user_queryable"),
+        momentRows = .decode(.call("value_as_moment_rows", v)),
         f64Array = .call("decode_array", v, 2L),
         natList = .call("decode_array", v, 0L),
         intList = .call("decode_array", v, 1L),

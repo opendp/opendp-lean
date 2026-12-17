@@ -2553,6 +2553,162 @@ def test_linear_models():
 test_linear_models()
 
 
+def test_formula_design_rows():
+    import csv
+    from opendp.fitting import LinearModel, bind_fit, compile_fit, fit_moment_requests
+
+    def rejects(operation):
+        try:
+            operation()
+        except (ValueError, dp.OpenDPException):
+            return
+        raise AssertionError("accepted an invalid formula design")
+
+    with (Path(__file__).parent / "fixtures/design_rows.csv").open() as f:
+        reader = csv.reader(f)
+        columns = next(reader)
+        rows = [[[float(x)] for x in row] for row in reader]
+    fields = [(1, 3.), (1, 2.), (1, 7.), (1, 2., True)]
+    metric = dp.symmetric_distance()
+    clip = {"radius": 1.5, "center": [1., 0., 2.], "scale": [2., 1., 2.]}
+
+    def model(alpha=0., design_clip=clip):
+        return LinearModel("y ~ x1*x2", columns=columns, weight="w", alpha=alpha, design_clip=design_clip)
+
+    models = [model(), model(.5)]
+    expected_t = [[0., 1., -.5], [.5, 1., 0.], [0., .5, -.75], [-.5, 1., -1.], [.5, 1., 1.]]
+    expected = [(2., 2., -3., 1.), (5/18, 283/159, -140/159, 479/477)]
+    for fixed in (True, False):
+        domain = dp.moments_domain(fields, max_rows=5, fixed=fixed)
+        plan = compile_fit(domain, models=models)
+        assert plan.design_terms == (((0, 0),), ((1, 0),), ((0, 0), (1, 0)))
+        design_rows = plan.design_rows
+        mapped = design_rows(rows)
+        assert [row[:-1] for row in mapped] == rows
+        assert [row[-1] for row in mapped] == expected_t
+        assert design_rows.output_domain.member(mapped)
+        assert [design_rows.map(d) for d in (0, 1, 2)] == [0, 1, 2]
+        explicit = LinearModel(responses=[2], terms=[[(4, j)] for j in range(3)], weight=3)
+        baseline = compile_fit(design_rows.output_domain, models=[explicit])
+        assert plan.transformation.output_domain.size == baseline.transformation.output_domain.size == 14
+        assert [plan.transformation.map(d) for d in range(3)] == [
+            baseline.transformation.map(d) for d in range(3)]
+        states, moments = plan.make_measurement(scale=0., retain_moments=True)(rows)
+        assert moments.coordinate_system == "mapped"
+        assert moments.summary == baseline.make_moment_measurement(scale=0.)(mapped).summary
+        assert moments.fit(0., .5) == states == plan.fit_from_moments(moments)
+        for fitted, coefficients, prediction in zip(states, expected, [8., 9427/954], strict=True):
+            assert all(math.isclose(a, b, rel_tol=0, abs_tol=3e-13)
+                       for a, b in zip((*fitted.intercept_, *fitted.coef_[0]), coefficients, strict=True))
+            assert math.isclose(fitted.predict([rows[-1]])[0], prediction, rel_tol=0, abs_tol=3e-13)
+
+    if "np" in globals():
+        effective = np.array(expected_t)*clip["scale"] + clip["center"]
+        design = np.column_stack((np.ones(len(rows)), effective))
+        weights = np.array([row[3][0] for row in rows])
+        response = np.array([row[2][0] for row in rows])
+        gram = design.T @ (weights[:, None]*design)
+        assert math.isclose(np.linalg.det(gram), 20., rel_tol=0, abs_tol=1e-11)
+        assert math.isclose(design[-1] @ expected[0], 7.)
+        for penalty, coefficients in zip((0., .5), expected, strict=True):
+            independent = np.linalg.solve(gram + penalty*np.diag([0, 1, 1, 1]), design.T @ (weights*response))
+            np.testing.assert_allclose(independent, coefficients, rtol=0, atol=3e-13)
+
+    # The extra weighted Gram entry aliases the same noisy coordinate. A
+    # raw interaction remains an independent statistic on the source fields.
+    gram = {"coordinates": [[(1., [(3, 0), (4, 0), (4, 1)])]]}
+    raw = {"coordinates": [[(1., [(0, 0), (1, 0)])]]}
+    mapped_space = design_rows.output_space
+    covered, _ = dp.t.compile_moment_views(*mapped_space, consumers={"fit": plan.mapped_requests, "gram": [gram]})
+    tx, views = dp.t.compile_moment_views(*mapped_space, consumers={
+        "fit": plan.mapped_requests, "gram": [gram], "raw": [raw]})
+    bound = bind_fit(tx, models=models, design_rows=design_rows)
+    assert covered.output_domain.size == 14 and tx.output_domain.size == 15
+    assert [covered.map(d) for d in range(3)] == [plan.transformation.map(d) for d in range(3)]
+    finite = bound.transformation(rows)
+    assert views["raw"](finite) == [9.5]
+    assert views["gram"](finite) == [0.5]
+    gaussian = bound.transformation >> dp.m.then_gaussian(scale=.125)
+    measurement = bound.make_measurement(scale=.125, retain_moments=True)
+    for d in range(3):
+        probes = [0., 1., .5*(float(bound.transformation.map(d))/.125)**2]
+        assert gaussian.map(d).delta(probes) == measurement.map(d).delta(probes)
+    noisy_states, retained = measurement(rows)
+    assert noisy_states == retained.fit(0., .5)
+    draw = gaussian(rows)
+    noisy = bound.moments_from_release(draw, scale=.125)
+    assert noisy.noise == retained.noise
+    assert bound.fit_from_moments(noisy) == plan.fit_from_moments(noisy)
+    # Weight, three sums, response sum, then the feature upper triangle.
+    off_diagonal = 6
+    assert views["gram"].rows[0] == noisy.noise.view.rows[off_diagonal]
+    assert views["gram"](draw)[0] == noisy.summary.feature_gram[0][1]
+    assert noisy.noise.view.rows[off_diagonal][0][1] == 1 / Fraction(math.nextafter(math.sqrt(2.), 0.))
+
+    different = model(design_clip={**clip, "center": [1., 0., 1.]})
+    other_plan = compile_fit(domain, models=[different])
+    rejects(lambda: other_plan.fit_from_moments(noisy))
+    rejects(lambda: baseline.fit_from_moments(noisy))
+    rejects(lambda: bind_fit(tx, models=[different], design_rows=design_rows))
+    rejects(lambda: bind_fit(tx, models=models, design_rows=dp.t.make_identity(*mapped_space)))
+    rejects(lambda: bind_fit(tx, models=models))
+    rejects(lambda: fit_moment_requests(domain, models=models))
+    for bad in ({"radius": 0.}, {"radius": float("inf")}, {**clip, "center": [1.]},
+                {**clip, "scale": [1., 0., 1.]}, {**clip, "center": [0., float("nan"), 0.]}):
+        rejects(lambda: compile_fit(domain, models=[model(design_clip=bad)]))
+    ordinary = compile_fit(domain, models=[model(design_clip=None)])
+    assert ordinary.design_rows is None
+    rejects(lambda: ordinary.fit_from_moments(noisy))
+    intercept_only = LinearModel("y ~ 1", columns=columns, design_clip=clip)
+    rejects(lambda: compile_fit(domain, models=[intercept_only]))
+
+    multi_domain = dp.moments_domain([*fields, (1, 7.)], max_rows=5)
+    multi = LinearModel("y + other ~ x1*x2", columns=[*columns, "other"], weight="w", design_clip=clip)
+    multi_rows = [row + [[-row[2][0]]] for row in rows]
+    multi_plan = compile_fit(multi_domain, models=[multi], response_gram=True)
+    (multi_state,), multi_release = multi_plan.make_measurement(scale=0., retain_moments=True)(multi_rows)
+    assert multi_release.summary.response_gram == ((114., -114.), (-114., 114.))
+    assert multi_state.coef_[0] == tuple(-v for v in multi_state.coef_[1])
+    assert multi_release.fit(0.) == (multi_state,)
+    multi_base = compile_fit(multi_domain, models=[multi])
+    assert multi_base.fit_from_moments(multi_release) == (multi_state,)
+    rejects(lambda: multi_plan.fit_from_moments(multi_base.make_moment_measurement(scale=0.)(multi_rows)))
+
+    through_origin = LinearModel("y ~ x1 - 1", columns=columns, design_clip={"radius": 1.5, "scale": [2.]})
+    state, = compile_fit(domain, models=[through_origin]).make_measurement(scale=0.)(rows)
+    assert state.intercept_ == (0.,)
+    through_origin.design_clip = {"radius": 1.5, "center": [1.]}
+    rejects(lambda: compile_fit(domain, models=[through_origin]))
+
+    huge = math.ldexp(1., 600)
+    extreme = dp.moments_domain([(1, huge), (1, 1.)], max_rows=2)
+    squared = LinearModel(columns=["x", "y"], responses=["y"], terms=[["x", "x"]],
+                          design_clip={"radius": 1.})
+    extreme_plan = compile_fit(extreme, models=[squared])
+    extreme_rows = extreme_plan.design_rows([[[0.], [0.]], [[huge], [1.]]])
+    assert [row[-1] for row in extreme_rows] == [[0.], [1.]]
+
+    # Protected rowwise prediction uses the original inference schema with
+    # no appended design field and needs no response or weight values.
+    inference_domain = dp.moments_domain(fields[:2], max_rows=1)
+    record = [rows[-1][:2]]
+    train = dp.Context.compositor(rows, dp.unit_of(changes=1), dp.loss_of(rho=2.**32),
+                                  domain=domain, split_evenly_over=1)
+    private_fit = train.query().sklearn(models[0]).release()
+    assert private_fit is not models[0] and math.isfinite(private_fit.intercept_)
+    models[0]._ingest_release(states[0])
+    rowwise = models[0]._rowwise_transformation(inference_domain, metric, "predict")
+    assert math.isclose(rowwise(record)[0][-1][0], 8., rel_tol=0, abs_tol=3e-13)
+    context = dp.Context.compositor(record, dp.unit_of(changes=1), dp.loss_of(rho=.5),
+                                    domain=inference_domain, split_evenly_over=1)
+    query = context.query().sklearn(models[0], method="predict")
+    count = dp.t.make_moments(*query.output_space, requests=[{"blocks": [(1., [])]}])
+    assert len((query >> (count >> dp.m.then_gaussian(scale=2.))).release()) == 1
+
+
+test_formula_design_rows()
+
+
 def test_estimator_api():
     from dataclasses import replace
     from unittest.mock import patch
