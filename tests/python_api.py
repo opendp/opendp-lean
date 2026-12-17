@@ -5002,6 +5002,9 @@ def check_multiple_factor_interaction():
     triple_plan = dp.LinearModel(formula).plan(three_domain)
     triple_state, = triple_plan.fit_from_moments(triple_plan.moments_from_release(triple_plan.transformation(triple)))
     np.testing.assert_allclose((triple_state.intercept_[0], *triple_state.coef_[0]), range(1, 9), atol=1e-10)
+    stars = dp.LinearModel("y ~ factor(g)*factor(h)*factor(k)").plan(three_domain)
+    star_state, = stars.fit_from_moments(stars.moments_from_release(stars.transformation(triple)))
+    np.testing.assert_allclose(star_state.predict(triple), [row["y"] for row in triple], atol=1e-10)
 
 
 check_multiple_factor_interaction()

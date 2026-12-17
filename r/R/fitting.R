@@ -91,6 +91,16 @@ grouped_moments_domain <- function(bounds, max_units, max_rows_per_unit,
             return(c(product(expr[[2L]]), product(expr[[3L]])))
         stop("expected a column, factor(column), or an explicit product")
     }
+    star_terms <- function(expr) {
+        if (is.call(expr) && length(expr) == 2L && identical(expr[[1L]], quote(`(`)))
+            return(star_terms(expr[[2L]]))
+        if (is.call(expr) && length(expr) == 3L && identical(expr[[1L]], quote(`*`))) {
+            a <- star_terms(expr[[2L]])
+            b <- star_terms(expr[[3L]])
+            return(c(a, b, unlist(lapply(a, function(x) lapply(b, function(y) c(x, y))), recursive=FALSE)))
+        }
+        list(product(expr))
+    }
     add <- function(expr) {
         if (is.call(expr) && length(expr) == 2L && identical(expr[[1L]], quote(`(`))) {
             add(expr[[2L]])
@@ -118,9 +128,7 @@ grouped_moments_domain <- function(bounds, max_units, max_rows_per_unit,
             add(expr[[2L]])
             intercept <<- FALSE
         } else if (is.call(expr) && length(expr) == 3L && identical(expr[[1L]], quote(`*`))) {
-            a <- product(expr[[2L]])
-            b <- product(expr[[3L]])
-            terms <<- c(terms, list(a, b, c(a, b)))
+            terms <<- c(terms, star_terms(expr))
         } else {
             terms[[length(terms)+1L]] <<- product(expr)
         }

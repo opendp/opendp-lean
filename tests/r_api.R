@@ -368,6 +368,15 @@ local({
                      bounds=bounds,max_rows=8,schema=schema,response_gram=TRUE,retain_moments=TRUE)
     stopifnot(close(coef(dp_lm_refit(private)),coef(private$model)),
               isTRUE(all.equal(as.numeric(predict(private$model,data)),data$y,tolerance=.01)))
+    triple <- expand.grid(g=c("A","B"),h=c("C","D"),k=c("E","F"))
+    triple$y <- with(triple, 1 + 2*(g=="B") + 3*(h=="D") + 4*(k=="F") +
+                     5*(g=="B")*(h=="D") + 6*(g=="B")*(k=="F") +
+                     7*(h=="D")*(k=="F") + 8*(g=="B")*(h=="D")*(k=="F"))
+    triple_schema <- c(schema, list(k=list(levels=c("E","F"),other="F")))
+    triple_domain <- moments_domain(c(g=NA,h=NA,k=NA,y=40),8,FALSE,schema=triple_schema)
+    three <- dp_lm_plan(y ~ factor(g)*factor(h)*factor(k),triple_domain)
+    three_fit <- dp_lm_refit(three,dp_lm_moments(three,invoke(three$transformation,triple)))
+    stopifnot(close(predict(three_fit,triple),triple$y))
 })
 for (i in 1:5) gc()
 stopifnot(collected)

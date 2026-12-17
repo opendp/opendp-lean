@@ -855,6 +855,12 @@ def _linear_formula(formula):
             case _:
                 raise ValueError("Expected a column, factor(column), or an explicit product")
 
+    def star_terms(node):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+            left, right = star_terms(node.left), star_terms(node.right)
+            return [*left, *right, *(a + b for a in left for b in right)]
+        return [product(node)]
+
     def add_terms(node):
         nonlocal intercept, person
         match node:
@@ -871,8 +877,7 @@ def _linear_formula(formula):
                 add_terms(a)
                 intercept = False
             case ast.BinOp(left=a, op=ast.Mult(), right=b):
-                left_term, right_term = product(a), product(b)
-                terms.extend((left_term, right_term, left_term + right_term))
+                terms.extend(star_terms(node))
             case _:
                 terms.append(product(node))
 
