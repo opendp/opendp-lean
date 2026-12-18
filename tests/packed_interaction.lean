@@ -2,6 +2,7 @@ module
 
 import OpenDP.Dynamic.PackedMixed
 import OpenDP.ConcurrentProduct
+import OpenDP.InteractiveLeaves
 import OpenDP.Measurements.Laplace
 import all OpenDP.Dynamic.Core
 import all OpenDP.Dynamic.Definitions
@@ -146,6 +147,78 @@ example (r : PackedMeasurement)
   rw [allocL] at left
   rw [allocR] at right
   exact (invoke x.val v h w z u _ decoded opened).mpr ⟨_,c,.cons left (.cons draw (.cons right .nil)),rfl⟩
+
+private def rosterRenyiLeaf (i : Fin 3) : RenyiRepresentation :=
+  ⟨linearRenyi 0 (i.val + 1 : Nat),1/4,none⟩
+
+private def rosterRenyiMap (i : Fin 3) : PrivacyGuarantee :=
+  .symmetric {renyi := some (rosterRenyiLeaf i)}
+
+-- Positive slack keeps the emitted intermediate native curve as the
+-- selected operand. The test asks for the actual emitted representation,
+-- not a vacuous OptionalHolds statement about a missing field.
+example (child : Fin 3 → Protocol X Q A) (x y : X)
+    (h : ∀ i, (child i).StrongMixture x y (rosterRenyiLeaf i).delta
+      (RenyiCoreHolds (rosterRenyiLeaf i).curve))
+    (analyst : Analyst (ConcurrentQuery (Fin 3) Q) (ConcurrentAnswer A)) (n : Nat) :
+    let out := compositionGuarantee rosterRenyiMap [2,0,1]
+    let cfg := concurrentProtocol child fixedRosterCharge [2,0,1]
+    ∃ r, out.forward.renyi = some r ∧ r.delta = 37/64 ∧
+      r.Holds (cfg.view x analyst n) (cfg.view y analyst n) := by
+  dsimp only
+  have bound := concurrent_composition_renyi child x y 2 0 [1] rosterRenyiMap false rosterRenyiLeaf
+    (by
+      intro i
+      simp [rosterRenyiMap,rosterRenyiLeaf,PrivacyGuarantee.symmetric,PrivacyGuarantee.withPureZCDP,
+        DirectionalGuarantee.compositionRenyi,DirectionalGuarantee.exactRenyi,DirectionalGuarantee.pureBound,
+        DirectionalGuarantee.zCDPBound,intersectOptionalRenyi])
+    (by intro i; rfl)
+    (by
+      intro k l rest suffix
+      have eq := suffix.eq_of_length_le (by simp)
+      rw [eq]
+      apply Option.eq_none_of_isNone
+      decide +kernel)
+    (by intro i; change 0 ≤ (1/4 : Rat) ∧ (1/4 : Rat) ≤ 1; decide +kernel) (fun _ => h) analyst n
+  cases eq : (compositionGuarantee rosterRenyiMap [2,0,1]).forward.renyi with
+  | none =>
+    have existsField : ((compositionGuarantee rosterRenyiMap [2,0,1]).forward.renyi).isSome = true := by
+      decide +kernel
+    simp [eq] at existsField
+  | some r =>
+    refine ⟨r,rfl,?_,bound r eq⟩
+    have slackValue : ((compositionGuarantee rosterRenyiMap [2,0,1]).forward.renyi.map (·.delta)) = some (37/64) := by
+      decide +kernel
+    simpa [eq] using slackValue
+
+-- Repeating a verified ordinary constructor at two positions needs no
+-- new mathematical roster theorem. Here the leaf uses exact selection.
+example (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val d)
+    (b : RenyiRepresentation) (hb : (laplace.map d).withPureZCDP.forward.compositionRenyi = some b)
+    (zero : b.delta = 0) (analyst : Analyst (ConcurrentQuery (Fin 2) Unit) (ConcurrentAnswer Int)) (n : Nat) :
+    let cfg := concurrentProtocol (fun _ : Fin 2 => (laplace.reveal Unit).protocol) fixedRosterCharge [0,1]
+    let out := (laplace.map d).product (laplace.map d)
+    OptionalHolds out.forward.renyi (fun r => r.Holds (cfg.view x analyst n) (cfg.view y analyst n)) := by
+  apply concurrent_composition_renyi _ x y 0 1 [] (fun _ => laplace.map d) false (fun _ => b)
+    (fun _ => hb) (by intro _; decide +kernel)
+  · intro i j rest suffix
+    have lengths := suffix.length_le
+    simp at lengths
+  · intro _
+    rw [zero]
+    decide
+  · intro _ _
+    apply laplace.reveal_strongCompositionRenyi Unit x y d close false b hb
+    rw [zero]
+    decide
+
+/-- info: 'OpenDP.concurrent_composition_renyi' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms concurrent_composition_renyi
+
+/-- info: 'OpenDP.VerifiedMeasurement.reveal_strongCompositionRenyi' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms VerifiedMeasurement.reveal_strongCompositionRenyi
 
 /-- info: 'OpenDP.Dynamic.PackedMeasurement.oneShot_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

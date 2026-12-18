@@ -966,7 +966,7 @@ theorem addRenyi_finite (x y : Numerics.Binary64)
     exact le_top
   · exact Model.le_toEReal_add_up x y (by decide) hx hy
 
-private theorem addRenyi_notNaN (x y : Numerics.Binary64) :
+theorem addRenyi_notNaN (x y : Numerics.Binary64) :
     Model.isNaN (addRenyi x y) = false := by
   unfold addRenyi
   split

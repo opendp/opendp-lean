@@ -310,4 +310,262 @@ theorem concurrent_composition_approxDP [DecidableEq I]
     have hmass := (cfg.view x analyst n).mass_le_one_of_probability (cfg.view_probability x analyst n) event
     exact hmass.trans (by simp [slack])
 
+private noncomputable def renyiFactor (a : ℝ) (e : EReal) : ℝ≥0∞ :=
+  if e = ⊤ then ⊤ else ENNReal.ofReal (Real.exp ((a-1)*max 0 e.toReal))
+
+private theorem renyiFactor_mono {a : ℝ} (ha : 1 < a) {e f : EReal}
+    (he : 0 ≤ e) (hef : e ≤ f) : renyiFactor a e ≤ renyiFactor a f := by
+  by_cases hf : f = ⊤
+  · simp [renyiFactor,hf]
+  have he' : e ≠ ⊤ := fun h => hf (top_le_iff.mp (h ▸ hef))
+  have coe (g : EReal) (hg : 0 ≤ g) (ht : g ≠ ⊤) : (g.toReal : EReal) = g :=
+    EReal.coe_toReal ht (ne_of_gt ((show (⊥ : EReal) < 0 by simp).trans_le hg))
+  have h : e.toReal ≤ f.toReal := EReal.coe_le_coe_iff.mp
+    ((coe e he he').trans_le (hef.trans_eq (coe f (he.trans hef) hf).symm))
+  simpa only [renyiFactor,he',hf,ite_false] using ENNReal.ofReal_le_ofReal
+    (Real.exp_le_exp.mpr (mul_le_mul_of_nonneg_left (max_le_max le_rfl h) (sub_nonneg.mpr ha.le)))
+
+private theorem renyiFactor_real (a e : ℝ) (he : 0 ≤ e) :
+    renyiFactor a (e : EReal) = ENNReal.ofReal (Real.exp ((a-1)*e)) := by
+  simp [renyiFactor,max_eq_right he]
+
+private theorem renyiFactor_add (a : ℝ) (ha : 1 < a) (u v : Numerics.Binary64)
+    (hu : 0 ≤ Model.toEReal u) (hv : 0 ≤ Model.toEReal v) :
+    0 ≤ Model.toEReal (addRenyi u v) ∧
+      renyiFactor a (Model.toEReal u) * renyiFactor a (Model.toEReal v) ≤
+        renyiFactor a (Model.toEReal (addRenyi u v)) := by
+  cases eu : Model.isFinite u <;> cases ev : Model.isFinite v
+  all_goals try
+    rw [addRenyi,eu,ev]
+    simp only [Bool.false_and,Bool.and_false,Bool.false_eq_true,ite_false]
+    rw [Model.toEReal_posInf _ (by decide)]
+    simp [renyiFactor]
+  · have h := addRenyi_finite u v eu ev
+    rw [Model.toEReal_eq_coe_toReal_of_isFinite _ eu] at hu ⊢
+    rw [Model.toEReal_eq_coe_toReal_of_isFinite _ ev] at hv ⊢
+    have u0 : 0 ≤ Model.toReal u := by exact_mod_cast hu
+    have v0 : 0 ≤ Model.toReal v := by exact_mod_cast hv
+    have s0 : (0 : EReal) ≤ ((Model.toReal u+Model.toReal v : ℝ) : EReal) := by
+      exact_mod_cast add_nonneg u0 v0
+    refine ⟨s0.trans h,?_⟩
+    calc
+      _ = renyiFactor a ((Model.toReal u+Model.toReal v : ℝ) : EReal) := by
+        rw [renyiFactor_real _ _ u0,renyiFactor_real _ _ v0,renyiFactor_real _ _ (add_nonneg u0 v0),
+          ← ENNReal.ofReal_mul (Real.exp_nonneg _),← Real.exp_add,mul_add]
+      _ ≤ _ := renyiFactor_mono ha s0 h
+
+private structure RenyiQuery where
+  xs : Array Numerics.Binary64
+  i : Fin xs.size
+  a : Rat
+  decoded : Model.toRat? xs[i] = some a
+  strict : 1 < a
+
+private def RenyiQuery.order (q : RenyiQuery) : ℝ := q.a
+
+private theorem RenyiQuery.order_gt (q : RenyiQuery) : 1 < q.order := by
+  change (1 : ℝ) < (q.a : ℝ)
+  exact_mod_cast q.strict
+
+private noncomputable def curveFactor (f : Curve) (q : RenyiQuery) : ℝ≥0∞ :=
+  match f q.xs with
+  | none => ⊤
+  | some ys => renyiFactor q.order (Model.toEReal ys[q.i.val])
+
+private theorem curveFactor_ge_one (f : Curve) (q : RenyiQuery) : 1 ≤ curveFactor f q := by
+  unfold curveFactor
+  split
+  · exact le_top
+  · unfold renyiFactor
+    split
+    · exact le_top
+    · rw [← ENNReal.ofReal_one]
+      exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr
+        (mul_nonneg (sub_nonneg.mpr q.order_gt.le) (le_max_left _ _)))
+
+private theorem RenyiCoreHolds.indexed_curveFactor {f : Curve} {p q : Law A}
+    (h : RenyiCoreHolds f p q) : IndexedRenyiBound RenyiQuery.order (fun _ => false) (curveFactor f) p q := by
+  intro j
+  simp only [Bool.false_eq_true,ite_false]
+  unfold curveFactor
+  split
+  · exact le_top
+  · rename_i ys eq
+    obtain ⟨_, nonneg, bound⟩ := h.2 j.xs ys eq j.i j.a j.decoded j.strict
+    let e := Model.toEReal ys[j.i.val]
+    change _ ≤ renyiFactor j.order e
+    unfold renyiFactor
+    split
+    · exact le_top
+    · rename_i finite
+      have coe := EReal.coe_toReal finite (ne_of_gt ((show (⊥ : EReal) < 0 by simp).trans_le nonneg))
+      exact (bound e.toReal coe.ge).trans (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
+        (mul_le_mul_of_nonneg_left (le_max_right _ _) (sub_nonneg.mpr j.order_gt.le))))
+
+/-- A nonempty right-associated curve fold. Unlike a sum of real bounds,
+    this retains batch failures and every intermediate directed rounding. -/
+private def rosterCurve (f : I → Curve) (i : I) : List I → Curve
+  | [] => f i
+  | j :: ids => productRenyi (f i) (rosterCurve f j ids)
+
+private theorem rosterCurve_bound (f : I → Curve) (i : I) (ids : List I) (q : RenyiQuery)
+    (valid : ∀ k ys, f k q.xs = some ys →
+      Model.isNaN ys[q.i.val] = false ∧ 0 ≤ Model.toEReal ys[q.i.val])
+    (ys : Vector Numerics.Binary64 q.xs.size) (eq : rosterCurve f i ids q.xs = some ys) :
+    Model.isNaN ys[q.i.val] = false ∧ 0 ≤ Model.toEReal ys[q.i.val] ∧
+      ((i :: ids).map (fun k => curveFactor (f k) q)).prod ≤ renyiFactor q.order (Model.toEReal ys[q.i.val]) := by
+  induction ids generalizing i ys with
+  | nil =>
+    obtain ⟨hn,h0⟩ := valid i ys eq
+    exact ⟨hn,h0,by simp [curveFactor,show f i q.xs = some ys from eq]⟩
+  | cons j ids ih =>
+    cases hu : f i q.xs with
+    | none => simp [rosterCurve,productRenyi,hu] at eq
+    | some u =>
+      cases hv : rosterCurve f j ids q.xs with
+      | none => simp [rosterCurve,productRenyi,hu,hv] at eq
+      | some v =>
+        have result : (Vector.ofFn fun k : Fin q.xs.size => addRenyi u[k.val] v[k.val]) = ys := by
+          simpa [rosterCurve,productRenyi,hu,hv] using eq
+        have elem : ys[q.i.val] = addRenyi u[q.i.val] v[q.i.val] := by
+          rw [← result,Vector.getElem_ofFn]
+        have ⟨_,h0,hprod⟩ := ih j v hv
+        have ⟨hadd,hfactor⟩ := renyiFactor_add q.order q.order_gt _ _ (valid i u hu).2 h0
+        refine ⟨elem ▸ addRenyi_notNaN _ _,elem ▸ hadd,?_⟩
+        rw [elem,List.map_cons,List.prod_cons]
+        simp only [curveFactor,hu]
+        exact (mul_le_mul' le_rfl hprod).trans hfactor
+
+/-- A single good protocol accounts for the entire rounded roster curve:
+    all successful batches, including different bounds for the same order
+    in different batches. The leaf hypothesis is likewise a common-good
+    guarantee, not a family of per-view or per-order mixtures. -/
+private theorem concurrent_rosterCurve [DecidableEq I]
+    (child : I → Protocol X Q A) (x y : X) (i : I) (ids : List I)
+    (f : I → Curve) (delta : I → Rat) (hd : ∀ k, 0 ≤ delta k ∧ delta k ≤ 1)
+    (hcost : rosterSlack delta (i :: ids) < 1 →
+      ∀ k, (child k).StrongMixture x y (delta k) (RenyiCoreHolds (f k)))
+    (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
+    let cfg := concurrentProtocol child fixedRosterCharge (i :: ids)
+    let b : RenyiRepresentation := ⟨rosterCurve f i ids,rosterSlack delta (i :: ids),none⟩
+    b.Holds (cfg.view x analyst n) (cfg.view y analyst n) := by
+  by_cases strict : rosterSlack delta (i :: ids) < 1
+  · have strong := concurrent_fixedRenyiProduct child x y (i :: ids)
+      RenyiQuery.order (fun _ => false) RenyiQuery.order_gt (fun k => curveFactor (f k)) delta
+      (fun k => curveFactor_ge_one (f k)) strict (fun k =>
+        Protocol.StrongMixture.imp _ x y _ _ _ (hcost strict k) (fun _ _ _ _ h => h.indexed_curveFactor))
+    apply Protocol.StrongMixture.view _ x y _ _ _ analyst n
+    apply Protocol.StrongMixture.imp _ x y _ _ _ strong
+    intro p q hp hq h
+    refine ⟨?_,?_⟩
+    · exact fun a => ⟨p.point_ne_top hp a,q.point_ne_top hq a⟩
+    · intro xs ys eq j a ha ha1
+      let query : RenyiQuery := ⟨xs,j,a,ha,ha1⟩
+      obtain ⟨hn,h0,hprod⟩ := rosterCurve_bound f i ids query (fun k zs hz => by
+        obtain ⟨_,_,good,hgood⟩ := hcost strict k
+        have valid := (hgood (fun _ => none) 0).2.2.2 xs zs hz j a ha ha1
+        exact ⟨valid.1,valid.2.1⟩) ys eq
+      refine ⟨hn,h0,fun t ht => ?_⟩
+      have ht0 : 0 ≤ t := by exact_mod_cast h0.trans ht
+      have upper := (h query).trans (hprod.trans (renyiFactor_mono query.order_gt h0 ht))
+      simpa only [renyiFactor_real _ _ ht0,Bool.false_eq_true,ite_false,RenyiQuery.order,query] using upper
+  · have one := le_antisymm (rosterSlack_valid delta (i :: ids) hd).2 (le_of_not_gt strict)
+    simp [RenyiRepresentation.Holds,one,WithMixture]
+
+private theorem renyi_kept (g : PrivacyGuarantee) (rev : Bool) :
+    (if rev then g.withPureZCDP.reverse else g.withPureZCDP.forward).renyi =
+      (if rev then g.reverse else g.forward).renyi := by
+  cases rev <;> cases hf : g.forward.pureBound <;> cases hr : g.reverse.pureBound <;>
+    simp [PrivacyGuarantee.withPureZCDP,hf,hr]
+
+private theorem composition_renyi_operand (g : I → PrivacyGuarantee) (rev : Bool)
+    (b : I → RenyiRepresentation)
+    (selected : ∀ i, (if rev then (g i).withPureZCDP.reverse else (g i).withPureZCDP.forward).compositionRenyi =
+      some (b i))
+    (emit : ∀ i, let d := if rev then (g i).withPureZCDP.reverse else (g i).withPureZCDP.forward
+      (d.approxDP.isNone && d.renyi.isNone) = false)
+    (i : I) (ids : List I)
+    (native : ∀ k l rest, List.IsSuffix (k :: l :: rest) (i :: ids) →
+      let out := (compositionGuarantee g (k :: l :: rest)).withPureZCDP
+      (if rev then out.reverse else out.forward).exactRenyi = none) :
+    let out := (compositionGuarantee g (i :: ids)).withPureZCDP
+    (if rev then out.reverse else out.forward).compositionRenyi =
+      some (if ids.isEmpty then b i else
+        ⟨rosterCurve (fun k => (b k).curve) i ids,rosterSlack (fun k => (b k).delta) (i :: ids),none⟩) := by
+  induction ids generalizing i with
+  | nil => exact selected i
+  | cons j ids ih =>
+    let p := compositionGuarantee g (j :: ids)
+    let e := if rev then (g i).withPureZCDP.reverse else (g i).withPureZCDP.forward
+    let f := if rev then p.withPureZCDP.reverse else p.withPureZCDP.forward
+    let tail := if ids.isEmpty then b j else
+      ⟨rosterCurve (fun k => (b k).curve) j ids,rosterSlack (fun k => (b k).delta) (j :: ids),none⟩
+    have hn : (e.approxDP.isNone && f.approxDP.isNone && e.renyi.isNone && f.renyi.isNone) = false := by
+      have h := emit i
+      change (e.approxDP.isNone && e.renyi.isNone) = false at h
+      cases a : e.approxDP.isNone <;> cases r : e.renyi.isNone <;> simp_all
+    have hs := ih j (fun k l rest suffix => native k l rest (suffix.trans (List.suffix_cons _ _)))
+    have hr : (e.product f).renyi = some
+        ⟨productRenyi (b i).curve tail.curve,productSlack (b i).delta tail.delta,none⟩ := by
+      simp [DirectionalGuarantee.product,hn,show e.compositionRenyi = some (b i) from selected i,
+        show f.compositionRenyi = some tail from hs]
+    change (if rev then ((g i).product p).withPureZCDP.reverse else
+      ((g i).product p).withPureZCDP.forward).compositionRenyi = _
+    have hx := native i j ids (List.suffix_refl _)
+    change (if rev then ((g i).product p).withPureZCDP.reverse else
+      ((g i).product p).withPureZCDP.forward).exactRenyi = none at hx
+    rw [DirectionalGuarantee.compositionRenyi,hx]
+    have renyi : (if rev then ((g i).product p).reverse else ((g i).product p).forward).renyi =
+        (e.product f).renyi := by cases rev <;> rfl
+    rw [renyi_kept,renyi,hr]
+    cases ids <;> simp [tail,rosterCurve,rosterSlack,scalarMixtureTotal,productSlack]
+
+/-- The emitted directional Rényi representation for a non-singleton
+    mathematical roster when the head operands keep Rényi enabled at
+    each product node. `selected` follows the executable representation
+    choice. Each proper non-singleton suffix must reuse its emitted
+    native curve. An exact-curve intersection or aggregate zCDP fallback
+    on such a suffix is not covered by this theorem. -/
+theorem concurrent_composition_renyi [DecidableEq I]
+    (child : I → Protocol X Q A) (x y : X) (i j : I) (ids : List I)
+    (g : I → PrivacyGuarantee) (rev : Bool) (b : I → RenyiRepresentation)
+    (selected : ∀ k, (if rev then (g k).withPureZCDP.reverse else (g k).withPureZCDP.forward).compositionRenyi =
+      some (b k))
+    (emit : ∀ k, let d := if rev then (g k).withPureZCDP.reverse else (g k).withPureZCDP.forward
+      (d.approxDP.isNone && d.renyi.isNone) = false)
+    (native : ∀ k l rest, List.IsSuffix (k :: l :: rest) (j :: ids) →
+      let out := (compositionGuarantee g (k :: l :: rest)).withPureZCDP
+      (if rev then out.reverse else out.forward).exactRenyi = none)
+    (hd : ∀ k, 0 ≤ (b k).delta ∧ (b k).delta ≤ 1)
+    (hcost : rosterSlack (fun k => (b k).delta) (i :: j :: ids) < 1 →
+      ∀ k, (child k).StrongMixture x y (b k).delta (RenyiCoreHolds (b k).curve))
+    (analyst : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
+    let cfg := concurrentProtocol child fixedRosterCharge (i :: j :: ids)
+    let out := compositionGuarantee g (i :: j :: ids)
+    OptionalHolds (if rev then out.reverse else out.forward).renyi
+      (fun r => r.Holds (cfg.view x analyst n) (cfg.view y analyst n)) := by
+  dsimp only
+  intro r hr
+  let out := compositionGuarantee g (i :: j :: ids)
+  let p := compositionGuarantee g (j :: ids)
+  let e := if rev then (g i).withPureZCDP.reverse else (g i).withPureZCDP.forward
+  let f := if rev then p.withPureZCDP.reverse else p.withPureZCDP.forward
+  let tail := if ids.isEmpty then b j else
+    ⟨rosterCurve (fun k => (b k).curve) j ids,rosterSlack (fun k => (b k).delta) (j :: ids),none⟩
+  have hs : f.compositionRenyi = some tail := composition_renyi_operand g rev b selected emit j ids native
+  have hn : (e.approxDP.isNone && f.approxDP.isNone && e.renyi.isNone && f.renyi.isNone) = false := by
+    have h := emit i
+    change (e.approxDP.isNone && e.renyi.isNone) = false at h
+    cases a : e.approxDP.isNone <;> cases r : e.renyi.isNone <;> simp_all
+  have heq : (if rev then out.reverse else out.forward).renyi = (e.product f).renyi := by
+    cases rev <;> rfl
+  change (if rev then out.reverse else out.forward).renyi = some r at hr
+  rw [heq] at hr
+  have eq : r = ⟨rosterCurve (fun k => (b k).curve) i (j :: ids),
+      rosterSlack (fun k => (b k).delta) (i :: j :: ids),none⟩ := by
+    cases ids <;> simpa [DirectionalGuarantee.product,hn,show e.compositionRenyi = some (b i) from selected i,
+      hs,tail,rosterCurve,rosterSlack,scalarMixtureTotal,productSlack] using hr.symm
+  subst r
+  exact concurrent_rosterCurve child x y i (j :: ids) (fun k => (b k).curve) (fun k => (b k).delta) hd hcost analyst n
+
 end OpenDP

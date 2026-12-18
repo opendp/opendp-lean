@@ -81,6 +81,30 @@ theorem VerifiedMeasurement.reveal_strongRenyiCost [Domain D] [Metric K] [Metric
   exact revealProtocol_strongRenyi Q _ (m.reveal_probability)
     _ _ t.delta _ _ _ ha (t.indexedMixture _ _ htable hf) hd
 
+/-- Lift the executable composition curve as a whole, rather than
+    extracting a separate table and good witness for each order grid. -/
+theorem VerifiedMeasurement.reveal_strongCompositionRenyi [Domain D] [Metric K] [MetricSpace D K]
+    (m : VerifiedMeasurement D K A) (Q : Type) (x y : ValidInput m.inputDomain)
+    (d : Metric.Distance K) (close : MetricSpace.close m.inputDomain m.inputMetric x.val y.val d)
+    (reverse : Bool) (b : RenyiRepresentation)
+    (selected : (if reverse then (m.map d).withPureZCDP.reverse else
+      (m.map d).withPureZCDP.forward).compositionRenyi = some b)
+    (strict : b.delta < 1) :
+    (m.reveal Q).protocol.StrongMixture (if reverse then y else x) (if reverse then x else y) b.delta
+      (RenyiCoreHolds b.curve) := by
+  have hp := m.reveal_probability x
+  have hq := m.reveal_probability y
+  have h := (m.map d).withPureZCDP_sound _ _ (m.private' x.val y.val d x.property y.property close) hp hq
+  have hb : b.Holds (m.eval (if reverse then y else x).val).law (m.eval (if reverse then x else y).val).law := by
+    cases reverse
+    · exact DirectionalGuarantee.compositionRenyi_sound _ _ _ h.1 hp hq b selected
+    · exact DirectionalGuarantee.compositionRenyi_sound _ _ _ h.2 hq hp b selected
+  apply revealProtocol_strongMixture Q _ (m.reveal_probability) _ _ b.delta _ _ hb strict
+  intro u v hu hv hc f
+  let exactCurve : RenyiRepresentation := ⟨b.curve,0,none⟩
+  have exactH : exactCurve.Holds u v := by simpa [exactCurve,RenyiRepresentation.Holds,WithMixture] using hc
+  simpa [exactCurve,RenyiRepresentation.Holds,WithMixture] using exactCurve.push u v hu hv f exactH
+
 /-- The same one-shot release supports every concentrated-DP order
     with one common witness per direction. -/
 theorem VerifiedMeasurement.reveal_strongApproxZCDP [Domain D] [Metric K] [MetricSpace D K]

@@ -96,10 +96,18 @@ cannot justify interleaving multiple live children. For a mathematical
 fixed roster, `concurrent_composition_approxDP` and
 `concurrent_composition_zCDP` follow the ordered fold for those fields,
 assuming the stated directional strong leaf evidence. These results do not
-by themselves relate native startup and routed calls to that roster, and
-do not certify the fold's Rényi curve for an interleaving. Other layouts
-and unequal or longer live rosters still need that correspondence and the
-remaining field proofs. The nested view with a direct ordinary submission
+by themselves relate native startup and routed calls to that roster.
+`concurrent_composition_renyi` proves the mathematical roster's emitted
+curve with a common good protocol across all supported batch queries,
+when each proper non-singleton suffix reuses its native Rényi curve and
+the head operands keep the field enabled. `VerifiedMeasurement.reveal_strongCompositionRenyi`
+supplies this whole-curve guarantee for ordinary leaves directly from the
+selected map, without choosing a fixed grid.
+For a pure-DP suffix, `compositionRenyi` instead selects an exact curve
+that can intersect the suffix's rounded native Rényi, pure-DP, and zCDP
+curves. That intersection, and fallback to an aggregate zCDP curve when
+an intermediate Rényi field is absent, still need a roster proof. The
+native startup and routing correspondence remains open for general rosters. The nested view with a direct ordinary submission
 on the parent still covers one admission, one parent submission, and then
 child calls, rather than arbitrary interleavings with direct root submissions. These are proof gaps,
 not counterexamples. No map was weakened.
