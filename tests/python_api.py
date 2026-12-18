@@ -367,10 +367,18 @@ assert joint.check(1, (1., 0.))
 assert len(joint(0)) == 2 and len(calls) == 2
 assert len(joint(0)) == 2 and len(calls) == 4
 dp.enable_features("unproven")
-internal_measurement = dp.m._make_user_measurement(
-    d, m, verified.invoke, lambda s: dp.PrivacyGuarantee()._with_approx_dp(s / 2, 0.), TO=int)
-bad_map = dp.m._make_user_measurement(d, m, verified.invoke, lambda _: 0.5, TO=int)
+for register in (dp.m.make_user_measurement, dp.m._make_user_measurement):
+    try:
+        register(d, m, verified.invoke, verified.map, TO=int)
+    except dp.OpenDPException as exc:
+        assert exc.variant == "Feature"
+    else:
+        raise AssertionError("unproven feature authorized a measurement plugin")
 dp.disable_features("unproven")
+dp.enable_features("honest-but-curious")
+internal_measurement = dp.m._make_user_measurement(d, m, verified.invoke, verified.map, TO=int)
+bad_map = dp.m.make_user_measurement(d, m, verified.invoke, lambda _: 0.5, TO=int)
+dp.disable_features("honest-but-curious")
 assert internal_measurement.check(1, (0.5, 0.))
 try:
     bad_map.map(1)

@@ -929,6 +929,14 @@ private abbrev PackedMeasurement.replaceSampler (p : PackedMeasurement) (r : p.i
       ∃ t, p.input.MeasurementRefines r t) : PackedMeasurement :=
   replaceSamplerAt p.input (fun h => ⟨(p.sound h).1,(p.sound h).2.2⟩) r preserves
 
+/-- The verified sampler path requires unconditional agreement of the
+    executable map and release with the verified sampler. `Builtin` is
+    still tracked by the legacy certificate for descriptor consumers; it
+    is not a precondition of this construction proof. -/
+@[no_expose] def PackedMeasurement.ofVerifiedSampler (k : SpaceKey) (r : k.Meas Value)
+    (refines : ∃ m : k.VerifiedMeas Value, k.MeasurementRefines r m) : PackedMeasurement :=
+  ⟨k,r,false,k.Builtin,fun hk => ⟨hk,rfl,refines⟩⟩
+
 /-- Lower a verified leaf once. All subsequent composition uses the same
     executable computation type as a trusted foreign leaf. -/
 @[no_expose] def packMeasurement (k : SpaceKey) (out : Code) (m : k.VerifiedMeas out.denote) :
@@ -937,10 +945,9 @@ private abbrev PackedMeasurement.replaceSampler (p : PackedMeasurement) (r : p.i
     { inputDomain := m.inputDomain, inputMetric := m.inputMetric,
       inputCompatible := m.inputCompatible, map := fun d => .ok (m.map d),
       eval := fun x => samplerRelease (m.eval x) }
-  ⟨k,r.postprocess (Value.mk out),false,k.Builtin,fun hk =>
-    ⟨hk,rfl,m.postprocess (Value.mk out),
-      (show k.MeasurementRefines r m from
-        ⟨rfl,rfl,fun _ => rfl,fun x => samplerRelease_refines (m.eval x)⟩).postprocess _⟩⟩
+  .ofVerifiedSampler k (r.postprocess (Value.mk out))
+    ⟨m.postprocess (Value.mk out), (show k.MeasurementRefines r m from
+      ⟨rfl,rfl,fun _ => rfl,fun x => samplerRelease_refines (m.eval x)⟩).postprocess _⟩
 
 theorem packMeasurement_certified (k : SpaceKey) (out : Code) (m : k.VerifiedMeas out.denote)
     (hk : k.Builtin) : (packMeasurement k out m).certified := hk

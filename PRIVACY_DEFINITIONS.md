@@ -88,8 +88,9 @@ same witness; neither a native map check nor a per-view bound supplies one.
 | Two occurrences of the same scalar zCDP filter; pair or flat two-position list | `FilterRosterRuntime.packed_zCDPPair`: all fields of this specific product map (it emits only zCDP), for arbitrary finite adaptive serial interleaving of the two checked one-shot catalogues. |
 
 **Remaining product obligations.** `PackedMeasurement.pair` and
-`PackedMeasurement.compose` keep their original map (an ordered fold for
-lists). The scale-1 discrete Laplace and fixed `(1,0)` example now has
+`PackedMeasurement.compose` keep their original maps (an ordered fold for
+lists). Their exports can still construct products whose full transcript
+proof is missing. A plugin's opt-in does not stand in for that proof. The scale-1 discrete Laplace and fixed `(1,0)` example now has
 approximate DP, zCDP, and Rényi proofs. Its proof uses conditional bind
 because the ordinary release completes before any interactive turns; it
 cannot justify interleaving multiple live children. For a mathematical
@@ -97,6 +98,10 @@ fixed roster, `concurrent_composition_approxDP` and
 `concurrent_composition_zCDP` follow the ordered fold for those fields,
 assuming the stated directional strong leaf evidence. These results do not
 by themselves relate native startup and routed calls to that roster.
+`ViewRefines.native_startup_privacy` preserves all fields of the successful
+native map when exposing a fixed initialization prefix and the subsequent
+adaptive history. Its premise must still be established for the actual
+joint invocation and continuation.
 `concurrent_composition_renyi` proves the mathematical roster's emitted
 curve with a common good protocol across all supported batch queries,
 when each proper non-singleton suffix reuses its native Rényi curve and
@@ -111,6 +116,40 @@ native startup and routing correspondence remains open for general rosters. The 
 on the parent still covers one admission, one parent submission, and then
 child calls, rather than arbitrary interleavings with direct root submissions. These are proof gaps,
 not counterexamples. No map was weakened.
+
+### Target: seal public measurement construction
+
+The public measurement contract is the same for all constructors: every
+successful map bounds the initial observations and every finite adaptive
+continuation of the actual execution. An ordinary measurement is a release
+with no live continuation; `VerifiedMeasurement.reveal` embeds its sampler
+proof in this observation model. The one-shot implementation can keep its
+existing fast path.
+
+Keep the raw executable representation internal. A built-in must establish
+this contract before publishing a measurement. In particular, `ViewRefines`
+is useful only when its observation is tied to native invocation and routed
+calls by execution lemmas. A mathematical specification or an arbitrary
+observation supplied by the caller is not a publication witness. Sealing
+construction is a Lean invariant, not a new runtime tag or ABI field.
+
+External plugin registration under `honest-but-curious` is the explicit
+assumption boundary for the same contract. A compositor must establish its
+own correctness with that contract as a premise; registering a plugin
+neither proves the callback correct nor bypasses the compositor's proof.
+The origin of a contract does not require different runtime measurement
+types. Separate strong leaf premises (for example, a common-good protocol
+for a mixture) cannot be inferred from a weaker transcript claim merely
+because either was trusted.
+
+`PackedMeasurement.ofVerifiedSampler` is the proof-requiring construction
+path used by `packMeasurement` for verified ordinary leaves. Its erased
+witness proves agreement with a verified sampler, including the actual map
+and pathwise execution. Python and R callback-measurement registration
+(including the internal spelling) requires `honest-but-curious`;
+`unproven` alone is not an opt-in to the privacy contract. This is not yet
+an invariant of all native publication paths: bounded interactive builders,
+composition, and host callbacks still need to be migrated to the shared gate.
 
 ## Native odometer boundary
 

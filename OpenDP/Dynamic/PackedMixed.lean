@@ -154,6 +154,117 @@ theorem Release.traverses_iff (h : IO.FS.Handle) (f : X → Release A) (rs : Lis
         apply (ih _ _ _ _ _ _).mpr
         exact ⟨_,rest,by simpa only [List.reverse_cons,List.append_assoc,List.cons_append,List.nil_append] using eq⟩
 
+/-- A successful ordered traversal returns one result per occurrence. -/
+theorem Release.Traverses.length_eq {rs : List (Release A)} {as : List A}
+    (run : Release.Traverses h rs as c w e u) : as.length = rs.length := by
+  induction run with
+  | nil => rfl
+  | cons _ _ ih => simp [ih]
+
+/-- A frame proved for every single startup action is preserved by their
+    actual ordered execution. The relation can describe an earlier live
+    cell, or a whole registry of earlier cells. -/
+theorem Release.Traverses.frame {rs : List (Release A)} {as : List A}
+    (run : Release.Traverses h rs as c w e u) (frame : Compact.Cursor → Void IO.RealWorld → Prop)
+    (step : ∀ r ∈ rs, ∀ c w a d v, r h c w = .ok (a,d) v → frame c w → frame d v)
+    (initial : frame c w) : frame e u := by
+  induction run with
+  | nil => exact initial
+  | cons first rest ih =>
+    exact ih (fun r hr => step r (List.mem_cons_of_mem _ hr))
+      (step _ List.mem_cons_self _ _ _ _ _ first initial)
+
+/-- Split the *same* native execution immediately before and after a
+    logical position. In particular, a repeated constructor is associated
+    with the cursor and world at that occurrence, not with the first run
+    of an equal action. The suffix can use `frame` to preserve allocations
+    made at the selected position. -/
+theorem Release.Traverses.splitAt {rs : List (Release A)} {as : List A}
+    (run : Release.Traverses h rs as c w e u) (i : Nat) (hi : i < rs.length) :
+    ∃ d v d' v',
+      Release.Traverses h (rs.take i) (as.take i) c w d v ∧
+      rs[i] h d v = .ok (as[i]'(by rw [run.length_eq]; exact hi),d') v' ∧
+      Release.Traverses h (rs.drop (i+1)) (as.drop (i+1)) d' v' e u := by
+  induction run generalizing i with
+  | nil => simp at hi
+  | cons first rest ih =>
+    cases i with
+    | zero => exact ⟨_,_,_,_,.nil,first,rest⟩
+    | succ i =>
+      obtain ⟨d,v,d',v',before,atPos,after⟩ := ih i (Nat.lt_of_succ_lt_succ hi)
+      exact ⟨d,v,d',v',.cons first before,atPos,after⟩
+
+def rosterVisible : Value → Option Value
+  | .queryable _ => none
+  | a => some a
+
+/-- Interpret a proof-only list of startup results: the initial values
+    are visible even when there are no subsequent calls. A live child is
+    named by its occurrence, never by a host handle identity. -/
+def rosterInitial (xs : List Value) : List (Nat × Value) :=
+  xs.zipIdx.filterMap fun (a,i) => (rosterVisible a).map (i, ·)
+
+theorem rosterInitial_at {xs : List Value} {i : Nat} (hi : i < xs.length)
+    (visible : rosterVisible xs[i] = some a) : (i,a) ∈ rosterInitial xs := by
+  have hz : i < xs.zipIdx.length := by simpa using hi
+  have hm := List.getElem_mem (l := xs.zipIdx) hz
+  rw [List.getElem_zipIdx] at hm
+  exact List.mem_filterMap.mpr ⟨_,hm,by simp [visible]⟩
+
+/-- A logical slot addresses the exact native queryable returned there.
+    Reading the slot does not start a new measurement or copy its ledger. -/
+def rosterChild (xs : List Value) (i : Nat) : Option PackedQueryable :=
+  match xs[i]? with
+  | some (.queryable q) => some q
+  | _ => none
+
+theorem rosterChild_at {xs : List Value} {i : Nat} (hi : i < xs.length)
+    {q : PackedQueryable} (returned : xs[i] = .queryable q) : rosterChild xs i = some q := by
+  simp [rosterChild,List.getElem?_eq_getElem hi,returned]
+
+/-- When a caller selects a live position, its plan is the existing
+    exported call on that very returned object. There is no scheduler or
+    replacement implementation of submission in the observation. -/
+def rosterCall (xs : List Value) (i : Nat) (request : PackedMeasurement) : Option (EIO UInt64 Value) :=
+  (rosterChild xs i).map fun q => ffiQueryableEval (.queryable q) request
+
+theorem rosterCall_at {xs : List Value} {i : Nat} (hi : i < xs.length)
+    {q : PackedQueryable} (returned : xs[i] = .queryable q) (request : PackedMeasurement) :
+    rosterCall xs i request = some (EIO.adapt Error.code (q.submit request)) := by
+  rw [rosterCall,rosterChild_at hi returned]
+  exact congrArg some (ffiQueryableEval_bound q request)
+
+private theorem invoke_traversal (r : PackedMeasurement) (x : Domain.Carrier r.input.D) (v : Value)
+    (decoded : r.inputSpace.readMember v = .ok x) (f : X → Release Value) (rs : List X)
+    (encode : List Value → Value)
+    (eval : r.value.eval x = (do let xs ← rs.mapM f; pure (encode xs)))
+    (opened : Entropy.openSource w = .ok h z) :
+    ffiMeasureInvoke r v w = .ok a u ↔ ∃ xs c,
+      Release.Traverses h (rs.map f) xs (Compact.cursor []) z c u ∧ a = encode xs := by
+  rw [ffiMeasureInvoke_ok r v x decoded,runRelease_open _ _ _ _ opened,eval,releaseBind_apply]
+  have trace xs c := Release.traverses_iff h f rs xs (Compact.cursor []) c z u
+  cases done : rs.mapM f h (Compact.cursor []) z with
+  | error _ _ =>
+    constructor
+    · intro he; contradiction
+    · rintro ⟨xs,c,steps,_⟩
+      have he := (trace xs c).mp steps
+      rw [done] at he
+      contradiction
+  | ok bc t =>
+    obtain ⟨b,d⟩ := bc
+    dsimp only
+    rw [releasePure_apply]
+    constructor
+    · intro he
+      cases he
+      exact ⟨b,d,(trace b d).mpr done,rfl⟩
+    · rintro ⟨xs,c,steps,rfl⟩
+      have he := (trace xs c).mp steps
+      rw [done] at he
+      cases he
+      rfl
+
 /-- Identify every successful native flat-list startup with its ordered
     leaf evaluations, including their exact output positions. -/
 theorem PackedMeasurement.ordered_invoke (s : SpaceKey)
@@ -171,32 +282,11 @@ theorem PackedMeasurement.ordered_invoke (s : SpaceKey)
   obtain ⟨key,eval,_⟩ := PackedMeasurement.ordered_execution s p ps r made
   refine ⟨key,?_⟩
   intro x v h w z u a decoded opened
-  rw [ffiMeasureInvoke_ok r v _ decoded,← eval_rekey key,runRelease_open _ _ _ _ opened,eval,releaseBind_apply]
   let ms : List (s.Meas Value) := (p :: ps).map
     (fun (q : {p : PackedMeasurement // p.input = s}) => q.property ▸ q.val.value)
-  have trace xs c := Release.traverses_iff h (fun (m : s.Meas Value) => m.eval x) ms xs
-    (Compact.cursor []) c z u
-  cases done : ms.mapM (fun (m : s.Meas Value) => m.eval x) h (Compact.cursor []) z with
-  | error e t =>
-    constructor
-    · intro he; contradiction
-    · rintro ⟨xs,c,steps,_⟩
-      have he := (trace xs c).mp (by simpa only [ms,List.map_map,Function.comp_def] using steps)
-      rw [done] at he
-      contradiction
-  | ok bc t =>
-    obtain ⟨b,d⟩ := bc
-    dsimp only
-    rw [releasePure_apply]
-    constructor
-    · intro he
-      cases he
-      exact ⟨b,d,by simpa only [ms,List.map_map,Function.comp_def] using (trace b d).mpr done,rfl⟩
-    · rintro ⟨xs,c,steps,rfl⟩
-      have he := (trace xs c).mp (by simpa only [ms,List.map_map,Function.comp_def] using steps)
-      rw [done] at he
-      cases he
-      rfl
+  have run := invoke_traversal (a := a) (u := u) r _ v decoded (fun (m : s.Meas Value) => m.eval x) ms
+    (fun xs => .list xs.toArray) ((eval_rekey key _ _).symm.trans (eval x)) opened
+  simpa only [ms,List.map_map,Function.comp_def] using run
 
 /-- Specialize the ordered traversal to two operands, but select the
     same input space and same positional observation for both layouts. -/
@@ -243,6 +333,36 @@ private theorem binary_execution (p q r : PackedMeasurement) (s : SpaceKey)
       pure (Value.list z.toArray)) = _
     exact release_binary ((hp ▸ p.value : s.Meas Value).eval x) ((hq ▸ q.value : s.Meas Value).eval x)
       (fun a b => [a,b]) (fun z => .list z.toArray)
+
+/-- Binary products use the same positional traversal as flat rosters.
+    Only the final output encoding is different for `pair`. -/
+theorem PackedMeasurement.binary_invoke (p q r : PackedMeasurement) (s : SpaceKey)
+    (hp : p.input = s) (hq : q.input = s) (list : Bool)
+    (made : (if list then PackedMeasurement.compose [p,q] else p.pair q) = .ok r) :
+    ∃ key : r.input = s,
+      ∀ (x : Domain.Carrier s.D) v h w z u a,
+      r.inputSpace.readMember v = .ok (show Domain.Carrier r.input.D from key.symm ▸ x) →
+      Entropy.openSource w = .ok h z →
+      (ffiMeasureInvoke r v w = .ok a u ↔ ∃ left right c,
+        Release.Traverses h [(hp ▸ p.value : s.Meas Value).eval x,
+          (hq ▸ q.value : s.Meas Value).eval x] [left,right] (Compact.cursor []) z c u ∧
+        a = binaryResult list left right) := by
+  obtain ⟨key,eval,_⟩ := binary_execution p q r s hp hq list made
+  refine ⟨key,fun x v h w z u a decoded opened => ?_⟩
+  let rs := [(hp ▸ p.value : s.Meas Value).eval x,(hq ▸ q.value : s.Meas Value).eval x]
+  let encode : List Value → Value
+    | [left,right] => binaryResult list left right
+    | xs => .list xs.toArray
+  have eq : r.value.eval (key.symm ▸ x) = (do let xs ← rs.mapM id; pure (encode xs)) := by
+    rw [← eval_rekey key,eval]
+    exact (release_binary _ _ (fun a b => [a,b]) encode).symm
+  rw [invoke_traversal r _ v decoded id rs encode eq opened]
+  constructor
+  · rintro ⟨xs,c,run,rfl⟩
+    obtain ⟨l,r,rfl⟩ := List.length_eq_two.mp run.length_eq
+    exact ⟨l,r,c,run,rfl⟩
+  · rintro ⟨l,r,c,run,rfl⟩
+    exact ⟨[l,r],c,run,rfl⟩
 
 /-- Actual shared-cursor initialization of a mixed binary result. This
     is a single native invocation, not two calls to `ffiMeasureInvoke`.
@@ -541,7 +661,8 @@ theorem FilterRosterRuntime.packed_zCDPPair {o : PackedOdometer} {d : Metric.Dis
   let p := packOdometerFilter o d (budget.1,1) (zCDPFilterCharge budget.2) privacy
   have ps : p.inputSpace = o.input := packOdometerFilter_inputSpace _ _ _ _ _
   let pk : p.input = o.input.kind := congrArg PackedSpace.kind ps
-  obtain ⟨key,eval,map⟩ := binary_execution p p r o.input.kind pk pk list made
+  obtain ⟨key,_,map⟩ := binary_execution p p r o.input.kind pk pk list made
+  obtain ⟨_,invoke⟩ := PackedMeasurement.binary_invoke p p r o.input.kind pk pk list made
   have space : r.inputSpace = o.input := by
     apply Eq.trans _ ps
     cases list
@@ -574,8 +695,7 @@ theorem FilterRosterRuntime.packed_zCDPPair {o : PackedOdometer} {d : Metric.Dis
   · intro x v decoded
     obtain ⟨h,s,t,u,opened,left,right,distinct,live⟩ := init.open_allocate x
     refine ⟨u,?_,distinct,live⟩
-    apply (ffiMeasureInvoke_ok r v _ (readMember_rekey _ _ space key v x.val decoded) _ _ _).mpr
-    rw [← eval_rekey key,runRelease_open _ _ _ _ opened,eval,releaseBind_apply]
+    apply (invoke x.val v h (init.before x) s u _ (readMember_rekey _ _ space key v x.val decoded) opened).mpr
     have allocated w : (pk ▸ p.value : o.input.kind.Meas Value).eval x.val h (Compact.cursor []) w =
         match Std.Mutex.new (BudgetSlot.initial ((budget.1,1),([] : List o.ChildMap))) w with
         | .mk cell u => .ok (.queryable (o.bindFilterState d x.val x.property (zCDPFilterCharge budget.2) cell),
@@ -583,10 +703,7 @@ theorem FilterRosterRuntime.packed_zCDPPair {o : PackedOdometer} {d : Metric.Dis
       obtain ⟨_,eq⟩ := packOdometerFilter_eval_allocated o d (budget.1,1) (zCDPFilterCharge budget.2)
         privacy x.val x.property h (Compact.cursor []) w
       exact eq
-    rw [allocated,left]
-    dsimp only
-    rw [releaseBind_apply,allocated,right]
-    dsimp only
-    rw [releasePure_apply]
+    exact ⟨_,_,Compact.cursor [],.cons ((allocated s).trans (by rw [left]))
+      (.cons ((allocated t).trans (by rw [right])) .nil),rfl⟩
 
 end OpenDP.Dynamic

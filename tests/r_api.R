@@ -113,6 +113,10 @@ stopifnot(identical(sort(invoke(top, c("18446744073709551615", "1844674407370955
 d <- int_domain("i8", c(-4, 4))
 metric <- absolute_distance()
 stopifnot(fails(make_user_transformation(d, metric, d, metric, function(x) -x, identity)))
+enable_features("unproven")
+stopifnot(fails(opendplean:::.make_user_measurement(d, metric, identity, identity, "int"),
+                "honest-but-curious"))
+disable_features("unproven")
 enable_features("honest-but-curious")
 plugin <- make_user_transformation(d, metric, d, metric, function(x) -x, identity)
 verified <- make_laplace(d, metric, 2)

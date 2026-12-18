@@ -3,6 +3,7 @@ module
 public import OpenDP.Dynamic.ObservationDefinitions
 public import OpenDP.Dynamic.Reporting
 public import OpenDP.Samplers.EntropyLaw
+import all OpenDP.Dynamic.Core
 
 @[expose] public section
 
@@ -73,21 +74,26 @@ theorem packMeasurement_invoke_law (k : SpaceKey) (out : Code)
   exact runRelease_law ((samplerRelease_refines (m.eval x)).map (Value.mk out))
     (Compact.Sampler.map_normalized _ _ hn) s source
 
-/-- The guarantee returned by the exported map holds for the actual
-    invocation distributions on valid neighboring inputs. Each invocation
-    uses the shared ideal-source contract; the two sessions need not be coupled. -/
-theorem PackedMeasurement.native_privacy (m : PackedMeasurement) (cert : m.certified)
-    (v w d : Value) (x y : Domain.Carrier m.input.D) (raw : m.input.distance.denote)
-    (hx : m.inputSpace.readMember v = .ok x) (hy : m.inputSpace.readMember w = .ok y)
-    (hd : d.readDistance m.input = .ok raw)
-    (close : MetricSpace.close m.value.inputDomain m.value.inputMetric x y (cast m.input.distance_eq.symm raw))
-    (sx sy : Entropy.Session)
-    (sourceX : ∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (sx.before ω) (sx.handle ω) (sx.after ω) (sx.atOffset ω))
-    (sourceY : ∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (sy.before ω) (sy.handle ω) (sy.after ω) (sy.atOffset ω)) :
+/-- In the zero-continuation case, the actual exported release is the
+    entire observation. Sessions obey the existing ideal-source contract
+    and need not be coupled. This definition does not take an observation
+    function from the constructor. -/
+def PackedMeasurement.NativeReleaseContract (m : PackedMeasurement) : Prop :=
+  ∀ (v w d : Value) (x y : Domain.Carrier m.input.D) (raw : m.input.distance.denote),
+    m.inputSpace.readMember v = .ok x → m.inputSpace.readMember w = .ok y →
+    d.readDistance m.input = .ok raw →
+    MetricSpace.close m.value.inputDomain m.value.inputMetric x y (cast m.input.distance_eq.symm raw) →
+    ∀ (sx sy : Entropy.Session),
+    (∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (sx.before ω) (sx.handle ω) (sx.after ω) (sx.atOffset ω)) →
+    (∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (sy.before ω) (sy.handle ω) (sy.after ω) (sy.atOffset ω)) →
     ∃ g : PrivacyGuarantee, ffiMeasureMap m d = .ok (.mk .guarantee g) ∧
       g.Holds (nativeReleaseLaw m v sx) (nativeReleaseLaw m w sy) ∧
-      (nativeReleaseLaw m v sx).IsProbability ∧ (nativeReleaseLaw m w sy).IsProbability := by
-  obtain ⟨_,_,p,hp⟩ := m.sound cert
+      (nativeReleaseLaw m v sx).IsProbability ∧ (nativeReleaseLaw m w sy).IsProbability
+
+theorem PackedMeasurement.native_privacy_of_refines (m : PackedMeasurement)
+    {p : m.input.VerifiedMeas Value} (hp : m.input.MeasurementRefines m.value p) :
+    m.NativeReleaseContract := by
+  intro v w d x y raw hx hy hd close sx sy sourceX sourceY
   let dist := cast m.input.distance_eq.symm raw
   have mx := (PackedSpace.readMember_sound m.inputSpace v x hx).2
   have my := (PackedSpace.readMember_sound m.inputSpace w y hy).2
@@ -111,6 +117,31 @@ theorem PackedMeasurement.native_privacy (m : PackedMeasurement) (cert : m.certi
     exact p.normalized x mx
   · rw [show nativeReleaseLaw m w sy = (p.eval y).law from funext ey]
     exact p.normalized y my
+
+/-- A legacy sampler certificate discharges the native one-shot contract.
+    The built-in descriptor predicate is not needed in the actual-law proof. -/
+theorem PackedMeasurement.native_privacy (m : PackedMeasurement) (cert : m.certified) :
+    m.NativeReleaseContract := by
+  obtain ⟨_,_,_,hp⟩ := m.sound cert
+  exact m.native_privacy_of_refines hp
+
+theorem PackedMeasurement.ofVerifiedSampler_native_privacy (k : SpaceKey) (r : k.Meas Value)
+    (refines : ∃ m : k.VerifiedMeas Value, k.MeasurementRefines r m) :
+    (ofVerifiedSampler k r refines).NativeReleaseContract := by
+  obtain ⟨m, hm⟩ := refines
+  exact (ofVerifiedSampler k r ⟨m,hm⟩).native_privacy_of_refines hm
+
+/-- The ordinary list proof covers the actual map of the entire successful
+    native construction, with any roster length and repeated occurrences. -/
+theorem ffiMeasureCompose_nativeReleaseContract (ps : Array PackedMeasurement) (r : PackedMeasurement)
+    (made : ffiMeasureCompose ps = .ok r) (children : ∀ p ∈ ps.toList, p.certified) :
+    r.NativeReleaseContract :=
+  r.native_privacy ((ffiMeasureCompose_certified ps r made).mpr children)
+
+theorem ffiMeasurePair_nativeReleaseContract (p q r : PackedMeasurement)
+    (made : ffiMeasurePair p q = .ok r) (hp : p.certified) (hq : q.certified) :
+    r.NativeReleaseContract :=
+  r.native_privacy ((ffiMeasurePair_certified p q r made).mpr ⟨hp,hq⟩)
 
 /-- For example, the ABI's approximate-DP acceptance test applies to the
     actual laws by using the returned guarantee as its input. Other public

@@ -24,6 +24,32 @@ private def p : PackedMeasurement := packMeasurement k .int laplace
 private abbrev o : PackedOdometer := ⟨s,none⟩
 private def d : Metric.Distance o.input.kind.M := by exact (1 : Nat)
 
+-- The proof-requiring packer establishes privacy for the real return,
+-- without a separate assumption that this descriptor is built-in.
+example : p.NativeReleaseContract := by
+  unfold p packMeasurement
+  exact PackedMeasurement.ofVerifiedSampler_native_privacy _ _ _
+
+-- Repeated occurrences get the full actual-map contract from the native
+-- list constructor, not from a new hypothesis about the resulting handle.
+example (r : PackedMeasurement) (made : ffiMeasureCompose #[p,p,p] = .ok r) :
+    r.NativeReleaseContract := by
+  apply ffiMeasureCompose_nativeReleaseContract _ _ made
+  intro child h
+  have hc : child = p := by simpa using h
+  subst child
+  exact packMeasurement_certified k .int laplace ⟨by decide,by decide⟩
+
+-- Zero continuation calls still observe the one initial Laplace sample,
+-- regardless of which requests the caller would have chosen afterward.
+example (x : ValidInput laplace.inputDomain) (later : Option Int → Analyst Unit Int) :
+    (laplace.reveal Unit).protocol.startupView x [()] (fun log => log.head?.map Prod.snd) later 0 =
+      Law.push (laplace.eval x.val).law (fun a => (some a,[])) := by
+  change (revealProtocol Unit _ laplace.reveal_probability).startupView x _ _ _ _ = _
+  rw [Protocol.startupView_zero]
+  rw [revealProtocol_view,Law.push_comp]
+  rfl
+
 example : ffiMakeOdometer s = .odometer o := rfl
 
 private def query : SerialRequest o (· d) where
@@ -125,14 +151,19 @@ private def rightStart := scalarDPFilterStart o d (3,1/4) checked
 example (r : PackedMeasurement)
     (made : PackedMeasurement.compose [leftStart.packed,p,rightStart.packed] = .ok r) :
     ∃ key : r.input = k,
-      ∀ (x : ValidInput s.domain) v h w z z₁ z₂ u c a lcell rcell,
+      ∀ (x : ValidInput s.domain) v h w z z₁ z₂ u c (a : Int) lcell rcell,
         r.inputSpace.readMember v = .ok (show Domain.Carrier r.input.D from key.symm ▸ x.val) →
         Entropy.openSource w = .ok h z →
         Std.Mutex.new leftStart.initial z = .mk lcell z₁ →
-        p.value.eval x.val h (Compact.cursor []) z₁ = .ok (a,c) z₂ →
+        p.value.eval x.val h (Compact.cursor []) z₁ = .ok (.mk .int a,c) z₂ →
         Std.Mutex.new rightStart.initial z₂ = .mk rcell u →
-        ffiMeasureInvoke r v w = .ok (.list #[.queryable (leftStart.bind x lcell),a,
-          .queryable (rightStart.bind x rcell)]) u := by
+        let left := leftStart.bind x lcell
+        let right := rightStart.bind x rcell
+        let results : List Value := [.queryable left,.mk .int a,.queryable right]
+        ffiMeasureInvoke r v w = .ok (.list results.toArray) u ∧
+        rosterInitial results = [(1,.mk .int a)] ∧
+        ∀ request, rosterCall results (if a < 0 then 0 else 2) request =
+          some (EIO.adapt Error.code ((if a < 0 then left else right).submit request)) := by
   obtain ⟨key,invoke⟩ := PackedMeasurement.ordered_invoke k ⟨leftStart.packed,leftStart.key⟩
     [⟨p,rfl⟩,⟨rightStart.packed,rightStart.key⟩] r made
   refine ⟨key,fun x v h w z z₁ z₂ u c a lcell rcell decoded opened allocL draw allocR => ?_⟩
@@ -146,7 +177,10 @@ example (r : PackedMeasurement)
     | .mk cell t => EST.Out.ok (Value.queryable (rightStart.bind x cell),c) t) at right
   rw [allocL] at left
   rw [allocR] at right
-  exact (invoke x.val v h w z u _ decoded opened).mpr ⟨_,c,.cons left (.cons draw (.cons right .nil)),rfl⟩
+  refine ⟨(invoke x.val v h w z u _ decoded opened).mpr
+    ⟨_,c,.cons left (.cons draw (.cons right .nil)),rfl⟩,rfl,?_⟩
+  intro request
+  split <;> exact rosterCall_at (by simp) rfl request
 
 private def rosterRenyiLeaf (i : Fin 3) : RenyiRepresentation :=
   ⟨linearRenyi 0 (i.val + 1 : Nat),1/4,none⟩
@@ -220,6 +254,16 @@ example (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric
 #guard_msgs in
 #print axioms VerifiedMeasurement.reveal_strongCompositionRenyi
 
+/-- info: 'OpenDP.Dynamic.PackedMeasurement.ofVerifiedSampler_native_privacy' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms PackedMeasurement.ofVerifiedSampler_native_privacy
+
+/-- info: 'OpenDP.Dynamic.ffiMeasureCompose_nativeReleaseContract' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms ffiMeasureCompose_nativeReleaseContract
+
 /-- info: 'OpenDP.Dynamic.PackedMeasurement.oneShot_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms PackedMeasurement.oneShot_view
@@ -243,6 +287,12 @@ example (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric
 /-- info: 'OpenDP.Dynamic.PackedMeasurement.ordered_execution' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms PackedMeasurement.ordered_execution
+
+/-- info: 'OpenDP.Dynamic.PackedMeasurement.ViewRefines.native_startup_privacy' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in
+#print axioms PackedMeasurement.ViewRefines.native_startup_privacy
 
 /-- info: 'OpenDP.Dynamic.PackedMeasurement.ordered_invoke' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

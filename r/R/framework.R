@@ -604,8 +604,8 @@ make_user_transformation <- function(input_domain, input_metric, output_domain, 
                                       function_, stability_map)
     .extrinsic_transformation(input_domain, input_metric, output_domain, output_metric,
                               function_, stability_map, "unproven")
-.extrinsic_measurement <- function(input_domain, input_metric, function_, privacy_map, TO, feature) {
-    assert_features(feature)
+.extrinsic_measurement <- function(input_domain, input_metric, function_, privacy_map, TO) {
+    assert_features("honest-but-curious")
     s <- make_space(input_domain, input_metric)$handle
     codes <- setNames(odp_tags[c("int", "nat", "bool", "float", "float32",
                                  "intList", "natList", "f64Array", "f32List", "host", "hostQueryable")],
@@ -623,9 +623,8 @@ make_user_transformation <- function(input_domain, input_metric, output_domain, 
     }
 }
 make_user_measurement <- function(input_domain, input_metric, function_, privacy_map, TO)
-    .extrinsic_measurement(input_domain, input_metric, function_, privacy_map, TO, "honest-but-curious")
-.make_user_measurement <- function(input_domain, input_metric, function_, privacy_map, TO)
-    .extrinsic_measurement(input_domain, input_metric, function_, privacy_map, TO, "unproven")
+    .extrinsic_measurement(input_domain, input_metric, function_, privacy_map, TO)
+.make_user_measurement <- make_user_measurement
 .with_curve <- function(guarantee, curve, delta, profile) {
     assert_features("honest-but-curious")
     if (!is.function(curve)) stop("expected a curve function")

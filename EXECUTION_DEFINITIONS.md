@@ -93,7 +93,9 @@ following additional proof-side observations alongside the [map coverage](PRIVAC
 | `SerialChildRequest.invoke_allocated`, `RegistryLaunch`, `RecursiveBranch.packed_scalarApproxDP` | Opening and allocating the root returns the binding used by the configured registry. Conditional call plans, mutex and frame contracts derive later starts and routed submissions; they do not assume the desired law. The reachable scalar root uses remaining additive budget and retained good mass. Direct root submissions, reports, and ownership have separate observation boundaries. |
 | `NestedFixedSchedule.boundaries`, `approxDP` | Actual capped root and fresh fixed slot; charge the full child cap once at admission, then charge the ordinary release to the remaining parent ledger while preserving the child's cell. Observe the ordinary answer and subsequent child answers/denials under the conditional source, allocation, and frame premises. Successful start receipts are public logical positions; no physical handle, timing or report is part of this view. `exhausted_additive` derives rejection of further positive additive cost from the two charges and exact exhaustion. |
 | `Packed.thenMeasurement_view` | Successful native start has the same value, handle and return world as the original operation at the one transformed input. Descriptors are checked; the partial map is evaluated at the stability distance. The same argument applies before any covered continuation. |
-| `PackedMeasurement.pair_execution`, `ordered_execution`, `ordered_invoke`; `MixedFixedRuntime.view_eq` / `privacy` | The flat list uses the native ordered `Release` traversal and `compositionGuaranteeM` on the same operands rekeyed to a common space. A successful startup gives the exact sequence of occurrence outputs, cursors, and worlds. This trace alone does not prove entropy or heap frames across the actions. The pair keeps its own encoding and map. The mixed proof exposes the ordinary answer before any child query (even at horizon zero), and ties the returned second slot to the conditional child experiment using the allocation and mutex premises. |
+| `PackedMeasurement.ordered_invoke`, `binary_invoke`; `Release.Traverses.splitAt`, `frame` | The flat list and pair use the same positional traversal with their own encodings and maps. At any occurrence the trace splits into exact before and after cursors and worlds, and gives the actual output at that position. A frame proved by each remaining action propagates to the final world; the trace alone does not establish the local frame premises or entropy freshness. |
+| `rosterInitial`, `rosterCall`; `Protocol.startupView` | Immediate values retain their positions; a call plan for a native child uses the `ffiQueryableEval` of the object returned at that position. A fixed proof-side startup prefix is part of the view even at zero continuation calls. After initialization, the translated analyst uses the initial observation and subsequent responses without replaying startup. This does not by itself connect the joint native laws to the mathematical roster. |
+| `MixedFixedRuntime.view_eq` / `privacy` | The mixed proof exposes the ordinary answer before any child query (even at horizon zero), and ties the returned second slot to the conditional child experiment using the allocation and mutex premises. |
 | `FilterRosterRuntime.packed_zCDPPair` | Two allocations in one invocation return two distinct cells in position order. The same physical slots are used by the conditional roster plans. The existing roster frames support interleaving while aliases of one position address the same cell. |
 
 No additional runtime interpreter, ABI tag, or trust flag is introduced.
@@ -104,7 +106,9 @@ The packed proof suite checks the nested bound with integer Laplace at zero
 and positive slack and checks full `Holds` for the mixed product. It also
 checks the additional fields actually emitted by that product. The
 three-position test has a fixed allocation, an ordinary answer, and a
-capped filter at startup; it does not certify their joint continuation.
+capped filter at startup. It checks that a call selected by that answer
+addresses the correct returned child, not a newly started instance.
+It does not certify the joint adaptive law of those children.
 
 ## What remains externally trusted
 

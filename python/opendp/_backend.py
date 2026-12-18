@@ -1512,8 +1512,8 @@ def make_user_transformation(input_domain, input_metric, output_domain, output_m
                                           function, stability_map, feature="honest-but-curious")
 
 
-def _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map, *, TO, feature):
-    assert_features(feature)
+def _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map, *, TO):
+    assert_features("honest-but-curious")
     space = make_space(input_domain, input_metric)
     if not callable(function) or not callable(privacy_map):
         raise TypeError("expected callable function and privacy map")
@@ -1543,9 +1543,8 @@ def _make_extrinsic_measurement(input_domain, input_metric, function, privacy_ma
 
 
 def _make_user_measurement(input_domain, input_metric, function, privacy_map, *, TO):
-    """Library-maintained extrinsic measurement."""
-    return _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map,
-                                       TO=TO, feature="unproven")
+    """Internal spelling of the trusted foreign measurement constructor."""
+    return make_user_measurement(input_domain, input_metric, function, privacy_map, TO=TO)
 
 
 def make_user_measurement(input_domain, input_metric, function, privacy_map, *, TO):
@@ -1560,8 +1559,7 @@ def make_user_measurement(input_domain, input_metric, function, privacy_map, *, 
     foreign interactive measurements. Trusted constructors
     invoked by either callback require their own construction-time opt-in.
     """
-    return _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map,
-                                       TO=TO, feature="honest-but-curious")
+    return _make_extrinsic_measurement(input_domain, input_metric, function, privacy_map, TO=TO)
 
 
 def _moment_blocks(blocks):

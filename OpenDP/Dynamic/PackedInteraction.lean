@@ -3,6 +3,7 @@ module
 public import OpenDP.Dynamic.PackedNested
 public import OpenDP.Dynamic.RecursiveRegistry
 public import OpenDP.InteractiveLeaves
+public import OpenDP.Protocols.Startup
 
 @[expose] public section
 
@@ -72,6 +73,27 @@ theorem PackedMeasurement.ViewRefines.native_privacy {p : PackedMeasurement} {s 
     (analyst : Analyst Q A) (n : Nat) : g.Holds (observe x analyst n) (observe y analyst n) := by
   rw [h.view_eq,h.view_eq]
   exact h.private_at _ _ _ _ ((p.nativeMap_iff s h.space d raw decoded g).mp mapped) close analyst n
+
+/-- Expose the startup observations before running the caller's adaptive
+    continuation, without dropping any emitted representation. The
+    `ViewRefines` premise still has to be discharged by the constructor's
+    native initialization and routing proofs. -/
+theorem PackedMeasurement.ViewRefines.native_startup_privacy {p : PackedMeasurement} {s : PackedSpace}
+    {spec : Protocol (ValidInput s.domain) Q A} {observe}
+    (h : p.ViewRefines s spec observe) (d : Value) (raw : p.input.distance.denote)
+    (decoded : d.readDistance p.input = .ok raw) {g : PrivacyGuarantee}
+    (mapped : ffiMeasureMap p d = .ok (.mk .guarantee g))
+    (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val
+      (cast (congrArg (fun s : PackedSpace => Metric.Distance s.kind.M) h.space)
+        (cast p.input.distance_eq.symm raw)))
+    (requests : List Q) (initial : History Q A → B) (later : B → Analyst Q A) (n : Nat) :
+    let view z := (observe z (startupAnalyst requests initial later) (requests.length+n)).push
+      (startupObservation requests.length initial)
+    g.Holds (view x) (view y) := by
+  dsimp only
+  rw [h.view_eq,h.view_eq]
+  exact (h.private_at _ _ _ _ ((p.nativeMap_iff s h.space d raw decoded g).mp mapped) close).startupView
+    requests initial later n
 
 /-- Under checked decoding the actual return is the state sampled by
     `reveal`. A single public read gives the release itself; further reads
