@@ -1,5 +1,6 @@
 import OpenDP.Transformations.MomentLagPair
 import OpenDP.Transformations.MomentJoint
+import OpenDP.Measurements.MixedCovariance
 
 open OpenDP
 open scoped BigOperators
@@ -315,3 +316,29 @@ private def precisionIndices (x : Rat) : Array (MomentFieldIndex (precisionField
     | throw (IO.userError "shared-key energy")
   unless zero.sqBound == 0 && shared.sqBound == shared.rangeSqBound do
     throw (IO.userError "zero endpoint or shared-key bound incorrect")
+
+namespace MixedCovarianceTests
+
+private def close (a b : Array Float) : Bool :=
+  a.size == b.size && (a.zipWith (fun x y => decide ((x-y).abs < 1e-8)) b).all id
+
+-- Weighted loss: on the PSD boundary the block minimizes
+-- 2(t-1)^2 + 4(t-2)^2. A one-shot Frobenius projection gives 3/2 instead.
+private def constrainedCheck : Option Bool := do
+  let d : Array (Array Rat) := #[#[1,0,0,0,0],#[0,2,0,0,0],#[0,0,1,0,0],
+    #[0,0,0,1,0],#[0,0,0,0,2]]
+  let feasible ← fitMixedCovariance? [2] true d #[2,2,2,3,-1]
+  let constrained ← fitMixedCovariance? [2] true d #[1,4,1,3,-1]
+  let singular ← fitMixedCovariance? [] true #[#[1,1],#[2,2]] #[1,2]
+  let stopped ← fitMixedCovariance? [2] true d #[2,2,2,3,-1] 0
+  return feasible.parameters.any (close #[2,1,2,3,-0.5]) && !feasible.boundary &&
+    constrained.parameters.any (close #[5.0/3,5.0/3,5.0/3,3,-0.5]) && constrained.boundary &&
+    singular.rank == 1 && singular.parameters.isNone && stopped.rank == 5 && stopped.parameters.isNone
+
+#guard constrainedCheck == some true
+
+-- Independent projection onto v ≥ 2|h| under the original loss.
+#guard (fitMixedCovariance? [] true #[#[1,0],#[0,1]] #[0,5]).any
+  (fun result => result.boundary && result.parameters.any (close #[2,1]))
+
+end MixedCovarianceTests

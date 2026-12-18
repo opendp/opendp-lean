@@ -214,6 +214,37 @@ stopifnot(utils::numhash(out) == 2, identical(utils::gethash(out, wide), 7),
           identical(utils::gethash(out, 3), -2),
           utils::numhash(as_hashtab(id(arg = new_hashtab(list(), list())))) == 0,
           fails(new_hashtab(1:2, 3), "same length"))
+# Ragged covariance fixture and deterministic physical perturbation from python_api.py.
+local({
+    frame <- data.frame(id=c(0,0,0,1,1,2,2,2),site=c(0,1,0,0,1,1,0,1),slot=c(0,1,2,0,3,2,3,1),
+                        x=c(2,1,2,0,1,1,0,3),t=c(-1,0,1,-1,2,1,2,0),y=c(1,2,4,3,1,2,-2,1))
+    f <- y ~ x+t+(1+t | id)+(1 | site)
+    bounds <- c(x=3,t=4,y=4)
+    domain <- grouped_moments_domain(bounds,3,3,slots=4)
+    plan <- dp_lm_plan(f,domain,person="id",time="slot",slots=4,residual_covariance="lag_one")
+    rows <- lapply(split(seq_len(nrow(frame)),frame$id),function(indices) lapply(indices,function(i)
+        list(as.numeric(frame[i,c("slot","site")]),as.list(frame[i,names(bounds)]))))
+    physical <- invoke(plan$transformation,unname(rows))
+    nearby <- dp_lm_moments(plan,physical+seq_along(physical)/8192,scale=1e-6)
+    state <- dp_lm_refit(plan,nearby)
+    fit <- structure(list(model=state,plan=plan,moments=nearby),class="odp_retained_linear_fit")
+    v <- state$variance_components
+    close <- function(x,y) max(abs(x-y)) < 1e-8
+    stopifnot(length(physical) == 61, identical(names(coef(state)),c("(Intercept)","x","t")),
+              close(coef(state),c(1.4580840768397805,0.253360735017887,-0.5493931690968857)),
+              identical(names(v$blocks),c("id","site")), v$rank == 6, v$status == "boundary",
+              close(c(v$blocks$id[1,1],v$blocks$id[1,2],v$blocks$id[2,2],v$residual,v$lag_one),
+                    c(.1034290419483711,.111270174075199,.119705755806047,1.72136814875228,-.860684074376138)),
+              close(predict(state,data.frame(x=1,t=1)),1.1620516427607817),
+              close(dp_lm_refit(fit,formula=y ~ t+(1 | site))$variance_components$residual,2.177897999455957),
+              is.null(dp_lm_refit(fit,formula=y ~ t)$variance_components),
+              close(coef(dp_lm_refit(fit,panel="within")$within),c(.4441049368230479,-.2743441114651229)),
+              length(dp_lm_panel_moments(nearby,"within")$statistics) == 6L,
+              fails(dp_lm_refit(fit,formula=y ~ x+(1 | undeclared)),"grouping role"))
+    private <- dp_lm(f,frame,unit_of(contributions=1),loss_of(rho=1e30),domain=domain,
+                     person="id",time="slot",slots=4,residual_covariance="lag_one",retain_moments=TRUE)
+    stopifnot(close(coef(private$model),coef(lm(y ~ x+t,frame))), !is.null(private$moments$noise$scale))
+})
 cat("R framework parity tests passed\n")
 
 

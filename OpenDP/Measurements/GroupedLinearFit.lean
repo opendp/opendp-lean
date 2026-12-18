@@ -224,8 +224,7 @@ def FitFactor.groupedRows? {K : Type} (f : FitFactor) (d : MomentGroupedDomain K
       (MomentGroupedDomain K) SymmetricDistance) := do
   let unit := d.vector.elementDomain
   let row := unit.vector.elementDomain
-  if row.time.isSome || unit.vector.size.isSome ||
-      d.vector.size.isSome || !f.validSlot row.row then none else
+  if unit.vector.size.isSome || d.vector.size.isSome || !f.validSlot row.row then none else
   if h : f.other < f.width then
     let target : MomentKeyedRowDomain K := { row with row := f.fields row.row }
     let leaf (x : K × Array FloatArray) := (x.1,f.append x.2)

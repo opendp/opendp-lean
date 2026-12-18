@@ -23,14 +23,16 @@ postprocessing a single Gaussian release. Fitted states support
 moments_domain(bounds, max_rows, fixed = TRUE, nonnegative = character(),
                schema = NULL)
 grouped_moments_domain(bounds, max_units, max_rows_per_unit,
-                       nonnegative = character(), schema = NULL)
+                       nonnegative = character(), schema = NULL, slots = NULL)
 dp_moment_workload(domain, terms = list(), input_metric = symmetric_distance(),
                    requests = NULL)
 dp_moment_view(transformation, release, domain, terms)
 dp_lm_plan(formula, domain, alpha = 0, weight = NULL,
            input_metric = symmetric_distance(), transformation = NULL,
            extra = list(), response_gram = FALSE,
-           design_clip = NULL, design_rows = NULL, person = NULL)
+           design_clip = NULL, design_rows = NULL, person = NULL,
+           panel = NULL, penalty_matrix = NULL, time = NULL, slots = NULL,
+           residual_covariance = NULL)
 dp_lm_measurement(plan, scale, retain_moments = FALSE)
 unit_of(contributions = NULL, changes = NULL, absolute = NULL, l1 = NULL,
         l2 = NULL, local = NULL, identifier = NULL, ordered = FALSE, U = NULL)
@@ -38,9 +40,12 @@ loss_of(epsilon = NULL, delta = NULL, rho = NULL)
 dp_lm(formula, data, privacy_unit, privacy_loss, domain = NULL,
       bounds = NULL, max_rows = NULL, alpha = 0, weight = NULL,
       design_clip = NULL, schema = NULL, person = NULL, max_units = NULL,
-      max_rows_per_unit = NULL, response_gram = FALSE, retain_moments = FALSE)
+      max_rows_per_unit = NULL, response_gram = FALSE, retain_moments = FALSE,
+      panel = NULL, penalty_matrix = NULL, time = NULL, slots = NULL,
+      residual_covariance = NULL)
 dp_lm_moments(plan, release, scale = NULL)
-dp_lm_refit(plan, moments = NULL, alpha = NULL, formula = NULL, response_gram = NULL)
+dp_lm_refit(plan, moments = NULL, alpha = NULL, formula = NULL,
+            response_gram = NULL, penalty_matrix = NULL, panel = NULL)
 dp_lm_project(plan, moments = NULL, formula = NULL, response_gram = NULL)
 dp_lm_residual_crossproducts(moments, model = NULL)
 dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
@@ -59,6 +64,15 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
   \item{max_rows}{Public row cap, or public row count if \code{fixed} is true.}
   \item{max_units, max_rows_per_unit}{Public caps on protected people and their rows.}
   \item{person}{Public name of the identifier column for whole-person protection.}
+  \item{time, slots, residual_covariance}{For tridiagonal lag-one residual
+    covariance, set \code{residual_covariance = "lag_one"}, give the time
+    column name and its public slot count, and encode times as integers in
+    \code{0:(slots - 1)}. Gaps and duplicates suppress adjacency edges.}
+  \item{panel}{Optional selection of pooled, within or between fits. On a
+    retained composed fit the corresponding person-intercept products
+    must be covered.}
+  \item{penalty_matrix}{Optional symmetric positive semidefinite penalty
+    on the ordered expanded slope coefficients.}
   \item{model}{Fitted state compatible with the tagged moments, or the name
     of an equation when supplying a retained named joint fit.}
   \item{fixed}{Whether the row count is public and fixed.}
@@ -81,7 +95,11 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
     with numeric products, optional intercept and
     \code{factor(column)} with a public schema.
     Use \code{cbind} for multiple responses. \code{(1 | person)} adds
-    a random intercept for the declared protected person. A numeric IV
+    a random intercept for the declared protected person. Experimental
+    composed covariance terms, such as \code{(1 + t | id) + (1 | site)},
+    support bounded numeric random slopes and crossed or nested grouping.
+    These require one unweighted response without offsets or penalties.
+    A numeric IV
     equation may include one \code{iv(d, z1 + z2)} term.}
   \item{alpha}{Finite nonnegative sum-of-squares ridge penalty. Refit accepts
     a vector of penalties and returns their fits in order.}

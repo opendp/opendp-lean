@@ -9,7 +9,8 @@ run_cmd do
       ``OpenDP.rowProductSlice, ``OpenDP.certifyFactorView?, ``OpenDP.Dynamic.ffiBindMappedFitLayout,
       ``OpenDP.certifyJointReplacement, ``OpenDP.certifyJointDeficit?, ``OpenDP.jointRowMoments?,
       ``OpenDP.checkFitMomentRows?, ``OpenDP.FitSummarySelection.read_entry, ``OpenDP.FitSummarySelection.read_statistics,
-      ``OpenDP.Dynamic.ffiMakeFit_privacy, ``OpenDP.Dynamic.ffiMakeLinearFit_privacy]
+      ``OpenDP.Dynamic.ffiMakeFit_privacy, ``OpenDP.Dynamic.ffiMakeLinearFit_privacy,
+      ``OpenDP.Dynamic.ffiMakeMixedFit_privacy]
     if name.toString.startsWith "OpenDP.Numerics." || momentChecks.contains name ||
         (name.toString.startsWith "OpenDP.Dynamic.ffi" && name.toString.endsWith "_sound") then
       for ax in ← Lean.collectAxioms name do

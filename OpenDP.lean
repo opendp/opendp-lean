@@ -15,6 +15,7 @@ public import OpenDP.Measurements.JointFit
 public import OpenDP.Measurements.IVFit
 public import OpenDP.Measurements.GroupedLinearFit
 public import OpenDP.Measurements.LinearContrast
+public import OpenDP.Measurements.MixedCovariance
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
@@ -1737,14 +1738,15 @@ def personLowerScalarCalendar {d : MomentGroupedDomain (List Nat)} (p : MomentPe
 /-- All reductions operate on the same original person records. Direct
     calls preserve request order by an isometric permutation. -/
 def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Value)
-    (logical : Option Value) : Option (MomentDatasetProgram d × Option Value) := do
+    (logical : Option Value) (parsed : Option (List (List PersonMomentRequest)) := none) :
+    Option (MomentDatasetProgram d × Option Value) := do
   let rs ← momentRequestList? requests
   let original ← logical.elim (some rs) momentRequestList?
-  if original.isEmpty then none else
+  let groups ← parsed <|> original.mapM personMomentRequests?
+  if groups.isEmpty then none else
   let calendar ← momentPersonCalendar? d
   let features := momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row
   let sparse := d.vector.elementDomain.maxRows < calendar.slots-1
-  let groups ← original.mapM personMomentRequests?
   let groups := if logical.isSome && sparse then groups.map (List.map (personLowerScalarCalendar calendar features))
     else groups
   let workload := groups.flatten
@@ -1825,6 +1827,233 @@ def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Va
         ids := ids ++ (order.map (offset+·)).toArray
         offset := offset+order.length
     return (← ((pair.append lag).append p).reorder? ids,none)
+
+structure MixedFitLayout where
+  fixed : LinearFitLayout
+  blocks : List (Nat × List LinearTerm)
+  lag : Bool
+  factor : Option FitFactor
+
+def MixedFitLayout.base (l : MixedFitLayout) : FitPlanLayout :=
+  ⟨.linear l.fixed,none,l.factor.map (fun f => ⟨[f]⟩)⟩
+
+def MixedFitLayout.endpoints (l : MixedFitLayout) : List LinearTerm :=
+  (if l.fixed.design.intercept then [[]] else []) ++ l.fixed.design.terms ++ l.fixed.design.responses.map (fun y => [y])
+
+def MixedFitLayout.residualIndex (l : MixedFitLayout) : Nat :=
+  (l.blocks.map fun (_,terms) => (mixedTriangle terms.length).size).sum
+
+def MixedFitLayout.count (l : MixedFitLayout) : Nat := l.residualIndex + 1 + l.lag.toNat
+
+def readMixedFitLayout? (tag : Value) : Option MixedFitLayout := do
+  let [11,lag] ← (← tag.first).as .natList | none
+  let body ← tag.second
+  let p ← readFitPlanLayout? (← body.first)
+  let .linear fixed := p.source | none
+  let vs ← fitTuple? (← body.second)
+  let blocks ← vs.mapM fun v => do
+    let g ← (← v.first).as .nat
+    return (g, ← linearTerms? (← v.second))
+  let factor ← p.factor.mapM fun s => do
+    let [f] := s.factors | none
+    some f
+  return ⟨fixed,blocks,lag == 1,factor⟩
+
+def makeMixedFitLayout? (d : MomentGroupedDomain (List Nat)) (design blocks : Value) (lag : Bool) :
+    Option (MixedFitLayout × Value) := do
+  let unit := d.vector.elementDomain
+  let row := unit.vector.elementDomain
+  let domain := momentDatasetDomain row.row d.maxRows false
+  let read (v : Value) := (linearDesign? v).map (fun s => { s with responseGram := true })
+  let (fixed,factor) ← if let some s := read design then some ((⟨domain,s⟩ : LinearFitLayout),none) else do
+    let f ← fitFactor? (← design.second)
+    let s ← read (← design.first)
+    pure (← f.expand? domain s,some f)
+  let s := fixed.design
+  let base : FitPlanLayout := ⟨.linear fixed,none,factor.map (fun f => ⟨[f]⟩)⟩
+  let tag := Value.product (.mk .natList [11,lag.toNat]) (.product (fitPlanLayoutValue base) blocks)
+  let l ← readMixedFitLayout? tag
+  let validBlock (b : Nat × List LinearTerm) : Bool :=
+    !b.2.isEmpty && (b.2.map normalizeLinearTerm).eraseDups.length == b.2.length &&
+      b.2.flatten.all (fun ref => !s.responses.contains ref && (ref.index? row.row).isSome &&
+        factor.all (fun f => ref.1 != f.column)) &&
+      row.time.all (fun | .key i _ => b.1 == 0 || b.1 - 1 != i)
+  let axes := l.blocks.flatMap fun (g,terms) => terms.map (fun t => (g,normalizeLinearTerm t))
+  if !fixed.valid || s.responses.length != 1 || s.weight.isSome ||
+      axes.eraseDups.length != axes.length || !l.blocks.all validBlock ||
+      (lag && row.time.isNone) || unit.vector.size.isSome || d.vector.size.isSome then none else
+  return (l,tag)
+
+def MixedFitLayout.requests? (l : MixedFitLayout) : Option (Array MomentCovarianceRequest) := do
+  let indices (term : LinearTerm) := term.mapM fun ref => do
+    let _ ← ref.index? l.fixed.fields
+    return ((l.fixed.fields.fields.toList.take ref.1).map (·.width)).sum+ref.2
+  let groups ← l.blocks.mapM fun (g,terms) => do
+    let a ← terms.mapM indices
+    return mixedRandomComponents (.equality (if g == 0 then .privacyUnit else .key (g-1))) a.toArray
+  let residual : MomentPairComponent := ⟨.equality .singleton,[(1,[],[])]⟩
+  let adjacent : MomentPairComponent := ⟨.lagOne,[(1,[],[])]⟩
+  let cs := groups.toArray.flatten.toList ++ [residual] ++ (if l.lag then [adjacent] else [])
+  return momentPairRegressionRequests (← l.endpoints.mapM indices) cs
+
+@[export odp_lean_make_mixed_fit_layout]
+def ffiMakeMixedFitLayout (s : PackedSpace) (design blocks : Value) (lag : UInt8) : Option Packed := do
+  let ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ := s | none
+  if lag > 1 then none else
+  let (layout,tag) ← makeMixedFitLayout? d design blocks (lag == 1)
+  if layout.blocks.isEmpty then none else
+  let mapped ← layout.factor.mapM (·.groupedRows? d)
+  let target := mapped.elim d (·.outputDomain)
+  let logical ← layout.requests?
+  let (program,rows) ← if layout.lag then do
+    let empty := Value.product (.mk .nat 0) (.mk .nat 0)
+    let parsed := logical.toList.map fun | .equality r => PersonMomentRequest.equality r | .lag r => .lag r
+    let (p,vs) ← ffiCompilePersonMoments? target empty (some empty) (some [parsed])
+    let [rows] ← fitTuple? (← vs) | none
+    pure (p,rows)
+  else do
+    let pairs ← logical.mapM fun | .equality r => some r | _ => none
+    let (p,rows) ← compileEqualityMoments? target none (fun k j => k[j]?.getD 0) pairs true
+    pure (p,.list (rows.map momentSparseRowValue).toArray)
+  let tx ← program.toTransformation?
+  let p := packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ tx none
+  let p ← mapped.elim (some p) (fun t =>
+    ((packTransformation ⟨.momentShared,.symmetric⟩ ⟨.momentShared,.symmetric⟩ t none).chain p).toOption)
+  return p.withMomentViews (.product tag rows)
+
+def MixedFitLayout.fitValue? (l : MixedFitLayout) (data : Array Rat)
+    (rows : Array (List (Nat × Rat))) (scale : UInt64) : Option Value := do
+  let n := l.endpoints.length
+  let q := l.count
+  if data.size != q*n*n + q*q then none else
+  let ids := (List.range n).toArray
+  let t := (List.range q).toArray.map fun a => ids.map fun i => ids.map fun j => data[a*n*n+i*n+j]!
+  let d := (List.range q).toArray.map fun i => (List.range q).toArray.map fun j => data[q*n*n+i*q+j]!
+  let g := t[l.residualIndex]!
+  let start := l.fixed.design.intercept.toNat
+  let sums := if start == 0 then none else some (g[0]!.extract start (n-1))
+  let first := g[0]!
+  let last := g[n-1]!
+  let summary : FitSummary := {
+    mass := if start == 0 then none else some (first[0]!)
+    featureSums := sums
+    featureGram := some ((g.extract start (n-1)).map (·.extract start (n-1)))
+    responseSums := if start == 0 then none else some #[first[n-1]!]
+    featureResponse := some #[last.extract start (n-1)]
+    responseGram := some #[#[last[n-1]!]] }
+  let [fit] ← l.fixed.fitSummary? summary [0] (exactMass := true) | none
+  let coefficients ← (← fit.coefficients[0]?).mapM decodeFloat
+  let intercept ← decodeFloat (← fit.intercept[0]?)
+  let c := (if start == 0 then #[] else #[-intercept]) ++ coefficients.map Neg.neg ++ #[1]
+  let r := t.map (fun a => fitDot c (a.map (fitDot c)))
+  let noise := (decodeFloat (Float.ofBits scale)).filter (· ≥ 0) |>.map (·, rows.extract (q*n*n) rows.size)
+  let report := if (l.blocks.isEmpty && !l.lag) || fit.rank != l.fixed.design.terms.length then none else
+    fitMixedCovariance? (l.blocks.map (·.2.length)) l.lag d r (noise := noise)
+  let legacy := !l.lag && l.blocks == [(0,[[]])]
+  let first := d[0]!
+  let mass := first[0]!
+  let people := first[1]?.getD 0
+  let counts := decide (0 < people ∧ people < mass)
+  let report := report.map fun a =>
+    if legacy && counts && a.rank == q && !a.noiseRatio.any (· ≥ 1) then
+      let (v,e) := GroupedLinearLayout.nonnegativeTwoColumn mass people r[0]! r[1]!
+      let parameters := do pure #[← fitRound? v, ← fitRound? e]
+      { a with parameters := parameters, boundary := v == 0 || e == 0 }
+    else if legacy && !counts then { a with parameters := none } else a
+  let status := if fit.rank != l.fixed.design.terms.length then 0 else
+    if legacy && !counts then 6 else
+    if let some a := report then if a.rank != q then 1 else
+      if a.noiseRatio.any (· ≥ 1) then 5 else
+      if a.parameters.isNone then 2 else if a.boundary then 3 else 4 else 2
+  let out := .list #[.mk .nat status, .optional (report.map fun a => .mk .nat a.rank),
+    .optional (report.bind (fun a => a.condition.map (.mk .float))),
+    .optional (report.bind (fun a => a.noiseRatio.map (.mk .float))),
+    .optional (report.bind (fun a => a.parameters.map (fun p => .mk .f64Array ⟨p⟩)))]
+  return .product (.product (fitPlanLayoutValue l.base) (linearStateValue fit)) out
+
+def mixedDecode? (width : Nat) (rows : List (List (Nat × Rat))) (physical : Value) : Option (Array Rat) := do
+  let data ← (← physical.as .f64Array).data.mapM decodeFloat
+  if data.size != width then none else
+  rows.toArray.mapM fun row => do
+    let values ← row.mapM fun (i,w) => (data[i]?).map (· * w)
+    return values.sum
+
+inductive MixedComponentAxis where
+  | random (key : Nat) (left right : LinearTerm)
+  | residual
+  | lag
+  deriving DecidableEq
+
+def MixedFitLayout.axes (l : MixedFitLayout) : List MixedComponentAxis :=
+  (l.blocks.flatMap fun (g,terms) => (mixedTriangle terms.length).toList.map fun (i,j) =>
+    .random g (normalizeLinearTerm terms[i]!) (normalizeLinearTerm terms[j]!)) ++
+    [.residual] ++ if l.lag then [.lag] else []
+
+def MixedFitLayout.select? (source target : MixedFitLayout) : Option (List Nat) := do
+  let w := source.endpoints
+  let a := source.axes
+  let n := w.length
+  let q := a.length
+  if target.factor.any (fun f => source.factor != some f) ||
+      source.fixed.design.responses != target.fixed.design.responses then none else
+  let ws ← target.endpoints.mapM (fun t => w.findIdx? (· == t))
+  let cs ← target.axes.mapM fun axis => a.findIdx? fun x => x == axis || match axis with
+    | .random k l r => x == .random k r l
+    | _ => false
+  return (cs.flatMap fun k => ws.flatMap fun i => ws.map (fun j => k*n*n+i*n+j)) ++
+    (cs.flatMap fun i => cs.map fun j => q*n*n+i*q+j)
+
+@[export odp_lean_refit_mixed_covariance]
+def ffiRefitMixedCovariance (p : Packed) (physical : Value) (scale : UInt64)
+    (target : Value) : Option Value := do
+  let (schema,width,rows) ← fitPlanRows? p
+  let source ← readMixedFitLayout? schema
+  let (l,selected) ← if let some [design,blocks,lag] := fitTuple? target then do
+    let ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
+    let (l,_) ← makeMixedFitLayout? d design blocks (← lag.as .bool)
+    let indices ← source.select? l
+    pure (l, ← indices.mapM (rows[·]?))
+  else if target.as .nat == some 0 then some (source,rows) else none
+  let state := Value.optional (do l.fitValue? (← mixedDecode? width selected physical) selected.toArray scale)
+  return .product state (.list (selected.map momentSparseRowValue).toArray)
+
+@[export odp_lean_mixed_panel_projection]
+def ffiMixedPanelProjection (p : Packed) (physical : Value) (panel : UInt8) : Option Value := do
+  let (schema,width,rows) ← fitPlanRows? p
+  let source ← readMixedFitLayout? schema
+  let ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
+  let l : GroupedLinearLayout := ⟨source.base,[0],[],
+    d.vector.elementDomain.maxRows,1,false,panel.toNat⟩
+  if panel == 0 || !l.valid || (l.personGram && !(source.axes.contains (.random 0 [] []))) then none else
+  let logical := (← source.requests?).map fun | .equality r => r | .lag _ => []
+  let selected ← (← l.requests?).mapM fun r => do
+    let j ← logical.findIdx? (fun v => (momentCollectMonomials (v.terms 1)).Perm
+      (momentCollectMonomials (r.terms 1)))
+    let _ ← certifyMomentPairView? logical r [(j,1)]
+    rows[j]?
+  let z ← mixedDecode? width selected.toList physical
+  let stats : FloatArray := ⟨← z.mapM fitRound?⟩
+  let states ← groupedLinearStatesValue? l stats [0]
+  return .product states (.product (.product (groupedLinearTag l) (.mk .f64Array stats))
+    (.list (selected.map momentSparseRowValue)))
+
+@[export odp_lean_make_mixed_fit]
+def ffiMakeMixedFit (p : Packed) (scale : UInt64) (retain : UInt8) : Option PackedMeasurement := do
+  let (schema,width,rows) ← fitPlanRows? p
+  let l ← readMixedFitLayout? schema
+  makeFitMeasurement? p scale retain fun keep physical =>
+    let state := Value.optional (do l.fitValue? (← mixedDecode? width rows physical) rows.toArray scale)
+    if keep then .product state physical else state
+
+theorem ffiMakeMixedFit_privacy (p : Packed) (scale : UInt64) (retain : UInt8)
+    (fitted : PackedMeasurement) (h : ffiMakeMixedFit p scale retain = some fitted) (d : Value) :
+    ∃ gaussian noisy, ffiMakeGaussian p.outputSpace scale = some gaussian ∧
+      p.thenMeasurement gaussian = .ok noisy ∧ fitted.map d = noisy.map d ∧
+      (fitted.certified ↔ noisy.certified) := by
+  unfold ffiMakeMixedFit at h
+  obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+  exact makeFitMeasurement_privacy _ _ _ _ _ h d
 
 def ffiCalendarWorkload? (d : MomentCalendarDomain) (requests : Value) (logical : Option Value) :
     Option (List (CertifiedCalendarBlock d) × Option Value) := do

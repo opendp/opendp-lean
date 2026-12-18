@@ -4279,6 +4279,113 @@ a, b = map(covariance_reference, layouts)
 assert [i for i, (u, v) in enumerate(zip(a, b, strict=True)) if u != v] == [d46, d64]
 assert (a[d46], b[d46], a[d64], b[d64]) == (Fraction(8, 5), Fraction(4, 5), 8, 4)
 
+def check_mixed_covariance():
+    from unittest import TestCase
+
+    formula = "y ~ x + t + (1+t | id) + (1 | site)"
+    config = dict(columns=("x","t","y"), person="id", retain_moments=True)
+    calendar = dict(time="slot", slots=4, residual_covariance="lag_one")
+    timed = dp.LinearModel(formula, **calendar, **config)
+    plain = dp.LinearModel(formula, **config)
+    untimed = dp.grouped_moments_domain([(1,3.),(1,4.),(1,4.)],max_units=3,max_rows_per_unit=3,shared_inner=True)
+    low, views = dp.t.compile_moment_views(ragged_domain, metric, consumers={"covariance": [covariance]})
+    for model, domain, q in ((timed,ragged_domain,6),(plain,untimed,5)):
+        plan = model.plan(domain)
+        if q == 6:
+            assert plan.transformation.output_domain.size == low.output_domain.size
+            assert [plan.transformation.map(i) for i in range(3)] == [low.map(i) for i in range(3)]
+            from opendp._privacy import calibrate
+            budget = dp.PrivacyBudget(zCDP=(1.,0.))
+            high_m = calibrate(lambda s: plan.make_measurement(scale=s, retain_moments=True),1,budget)
+            scale = high_m(ragged)[1].noise.scale
+            raw_at = lambda s: low >> dp.m.then_gaussian(scale=s)
+            prev = math.nextafter(scale, 0.)
+            assert raw_at(scale).check(1, budget)
+            assert not raw_at(prev).check(1, budget)
+            assert not plan.make_measurement(scale=prev).check(1, budget)
+        for units in (ragged, ragged[1:], [[ragged[0][0]],*ragged[1:]], duplicate):
+            carrier = units if q == 6 else [[([key[0]], row) for key,row in unit] for unit in units]
+            draw = plan.transformation(carrier)
+            release = plan.moments_from_release(draw, scale=0.)
+            expected = covariance_reference(units)
+            if q == 5:
+                expected = expected[:80] + [expected[96+6*i+j] for i,j in product(range(5), repeat=2)]
+            else:
+                assert draw == low(carrier)
+                assert release.noise.view.rows == views["covariance"].rows
+            np.testing.assert_allclose(release.noise.view(draw), [float(v) for v in expected], rtol=1e-14, atol=1e-14)
+        data = ragged if q == 6 else [[([k[0]], r) for k,r in unit] for unit in ragged]
+        draw = plan.transformation(data)
+        initial = covariance_reference(ragged)
+        assert initial[96+3] == Fraction(13,3) and initial[96+18] == 3
+        assert np.linalg.matrix_rank(np.array(initial[96:], dtype=float).reshape(6,6)[:q,:q]) == q
+        delta = [(i+1)/8192 for i in range(len(draw))]
+        release = plan.moments_from_release([z+e for z,e in zip(draw,delta,strict=True)],scale=1e-6)
+        state, = plan.fit_from_moments(release)
+        model._ingest_release((state,release))
+        assert model.refit() == state and model.contrast([1,0,0])["unavailable"]
+        sub = model.refit("y ~ t + (1 | site)")
+        selected = model.project("y ~ t + (1 | site)")
+        assert selected.noise.view.size == release.noise.view.size and model.refit("y ~ t").variance_components is None
+        assert len(selected.noise.view.rows) == (3 if q == 6 else 2)*9 + (3 if q == 6 else 2)**2
+        assert sub.rank_ == 1 and state.variance_components.rank == q
+        if q == 6:
+            v = state.variance_components
+            np.testing.assert_allclose([*v.blocks["id"].values(),v.residual,v.lag_one],
+                [.1034290419483711,.111270174075199,.119705755806047,1.72136814875228,-.860684074376138],atol=1e-8,rtol=0)
+            np.testing.assert_allclose(state.predict([{"x":1.,"t":1.}]),[1.1620516427607817],atol=1e-8,rtol=0)
+            assert abs(sub.variance_components.residual - 2.177897999455957) < 1e-8
+        assert model.refit(panel=("pooled","within"))["pooled"].coef_ == state.coef_
+        reorder = dp.LinearModel("y ~ t+x+(1 | site)+(0+t+1 | id)",
+                                 **(calendar if q == 6 else {}), **config).plan(domain)
+        assert reorder.transformation(data) == draw
+        assert reorder.transformation.map(1) == plan.transformation.map(1)
+        swapped, = reorder.fit_from_moments(release)
+        assert swapped.named_coefficients["y"].keys() == state.named_coefficients["y"].keys()
+        np.testing.assert_allclose(swapped.coef_[0],state.coef_[0][::-1],atol=1e-12)
+        assert len(release.panel_moments("within")[0]) == 6
+        with TestCase().assertRaises(ValueError):
+            model.refit("y ~ x + (1 | unknown)")
+        noisy = plan.moments_from_release(draw,scale=1e6)
+        assert plan.fit_from_moments(noisy)[0].variance_components.status == "noise_dominated"
+    nested = dp.LinearModel("y ~ x+t+(1 | site)+(1 | site:team)", **config).plan(untimed)
+    import pandas as pd
+    df = pd.DataFrame(dict(id=[0,0,1],site=["a","a","b"],team=["x","y","x"],
+                                            x=[0.,1.,1.],t=[1.,2.,3.],y=[1.,2.,3.]))
+    model = dp.LinearModel("y ~ x+t+(1 | site)+(1 | site:team)", **config)
+    encoded = list(model._records(df,None,untimed))
+    assert encoded[0][0][0][0] == encoded[0][1][0][0] != encoded[1][0][0][0]
+    assert encoded[0][0][0][1] != encoded[1][0][0][1]
+    nested.transformation(encoded)
+    dp.LinearModel("y ~ x+t+(1 | id)+(0+t | id)",**config).plan(untimed)
+    with TestCase().assertRaises(dp.OpenDPException):
+        dp.LinearModel("y ~ x+t+(1+t | id)+(1 | id)",**config).plan(untimed)
+    legacy = dp.LinearModel("y ~ x+t+(1 | id)", **config).plan(untimed)
+    ordinary, = legacy.make_measurement(scale=0.)(data)
+    plain._ingest_release(plain.plan(untimed).make_measurement(scale=0., retain_moments=True)(data))
+    reduced = plain.refit("y ~ x+t+(1 | id)").variance_components
+    np.testing.assert_allclose([reduced.blocks["id"]["(Intercept)","(Intercept)"], reduced.residual],
+                              [ordinary.variance_components.person, ordinary.variance_components.residual])
+    timed.slots = 5
+    with TestCase().assertRaises(ValueError):
+        timed.refit()
+    timed.slots = 4
+    constant = [[(k, [r[0],[1.],r[2]]) for k,r in unit] for unit in ragged]
+    constant_model = dp.LinearModel("y ~ x+(1+t | id)+(1 | site)", **calendar, **config)
+    constant_plan = constant_model.plan(ragged_domain)
+    state, = constant_plan.make_measurement(scale=0.)(constant)
+    assert state.variance_components.status == "component_rank"
+    unit, loss = dp.unit_of(contributions=1), dp.loss_of(rho=1e20)
+    context = dp.Context.compositor(constant,unit,loss,domain=ragged_domain,split_evenly_over=1)
+    fitted = context.query().sklearn(constant_model).release()
+    assert fitted.refit("y ~ x").rank_ == 1
+    with TestCase().assertRaises((ValueError, dp.OpenDPException)):
+        context.query().sklearn(timed).release()
+
+
+check_mixed_covariance()
+
+
 # Equivalent spellings use the same evaluator on either side of the
 # public row-cap / calendar-span crossover.
 forward_reduce = {"lag_reduce": [(None, None, [0], [0], 1)]}
@@ -4669,8 +4776,7 @@ def check_grouped_formula_fits():
     assert selected.noise.view.ideal_covariance(u, released.noise.view, v, scale=.25) == 1/16
     assert selected.fit(0)[0].intercept_ == (released.summary.response_sums[0]/released.summary.mass,)
     for wrong in [
-        dp.LinearModel("y ~ x + (1 | site)", **settings),
-        dp.LinearModel("y ~ x + (x | person)", **settings),
+        dp.LinearModel("y ~ x + (1 | x)", **settings),
         dp.LinearModel("y ~ x + (1 | person)", **settings, alpha=1),
     ]:
         with raises((ValueError, dp.OpenDPException)):
@@ -5077,6 +5183,35 @@ def check_configured_equations():
 
 
 check_configured_equations()
+
+
+def check_offset_column_layout():
+    import pandas as pd
+    from unittest import TestCase
+
+    domain = dp.moments_domain(dict.fromkeys(("x", "o", "z", "y"), 4.), max_rows=3, fixed=True)
+    formula = "y ~ x + offset(o)"
+    rows = pd.DataFrame({"x": [-1., 0., 1.], "o": [-1., 0., 1.],
+                         "z": [-3., 0., 3.], "y": [-2., 1., 4.]})
+    model = dp.LinearModel(formula, columns=("x", "z", "o", "y"), alpha=2.,
+                           response_gram=True, retain_moments=True)
+    plan = model.plan(domain)
+    (state,), moments = plan.make_measurement(scale=0., retain_moments=True)(list(model._records(rows, None, domain)))
+    model._ingest_release((state, moments))
+    assert state.coef_ == ((1.,),) and model.refit() == state
+    selected = moments.offset_moments(state)[0]
+    assert selected[-1] == 11.
+    assert model.residual_crossproducts() == ((2.,),)
+    zero = model.refit(formula)
+    assert zero.coef_ == ((2.,),) and model.refit(formula, alpha=2.) == state
+    np.testing.assert_array_equal(zero.predict(rows.to_dict("records")), rows.y)
+    ambiguous = dp.moments_domain([(1, 4.), (2, 4.), (1, 4.)], max_rows=3, fixed=True)
+    with TestCase().assertRaisesRegex(ValueError, "unambiguous"):
+        dp.LinearModel(formula, columns={"x": 0, "o": 1, "y": 2}).plan(ambiguous)
+    dp.LinearModel(formula, columns={"x": 0, "o": (1, 1), "y": 2}).plan(ambiguous)
+
+
+check_offset_column_layout()
 
 
 def check_regression_views():

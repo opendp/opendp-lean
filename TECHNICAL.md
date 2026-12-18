@@ -592,9 +592,9 @@ succeeds. A feasible variance estimate can still have large error.
 
 The random-intercept route supports one response, public factor
 contrasts, numeric interactions and either intercept setting. It
-requires unit weights and zero penalty. Random slopes, crossed
-effects, grouped design clipping and the time-axis carrier are
-outside this interface. Prediction uses the fixed coefficients and
+requires unit weights and zero penalty. For random slopes, crossed effects,
+and timed residual covariance use the composed fit below. Grouped design
+clipping is not supported. Prediction uses the fixed coefficients and
 requires only the public predictor inputs. The state includes no
 person identifiers or person-specific predictions.
 
@@ -632,6 +632,97 @@ coordinates, and scale. A fixed-only projected fit selects ordinary
 moments and uses the fixed-effect solver. Explicit plans are available
 through `LinearModel.plan()` and `dp_lm_plan()` for inspecting the
 workload or binding a supplied physical release.
+
+#### Experimental composed covariance fits
+
+`y ~ x + t + (1 + t | id) + (1 | site)` fits one correlated person
+block and one independent site block. `0 + t` makes a slope-only block;
+`site:team` uses tuple equality, so teams with the same label in different
+sites are distinct. A person can visit several sites, and sites can recur
+across people. `person` still declares the protected outer record, not the
+statistical grouping. Use numeric products for random terms; fixed terms
+can include one declared categorical factor via `factor(g)`. These fits require one
+unweighted response, pooled OLS, and no offset, penalty or design clipping.
+
+Supply `time`, public `slots` and `residual_covariance="lag_one"` to add
+adjacency of uniquely occupied consecutive slots of the same person.
+Missing or duplicated slots suppress edges, not equality products. Time and
+random slope values need not be the same. This is **tridiagonal residual
+covariance**, not AR(1) or response-lag regression. Group keys are only
+used for equality; no private labels, counts or group coefficients are
+returned as fit outputs. An opt-in retained draw contains *noisy* aggregates
+and the decoder, including trace entries that depend on group sizes.
+
+The checked pair/calendar workload measures one sparse physical basis for
+$T_a=W^\top Q_a W$ and $D_{ab}=\operatorname{tr}(Q_aK_b)$, where $W=[X,y]$.
+Equality probes $Q_a$ divide by the original group size. The identity
+probe gives pooled OLS. The generally nonsymmetric $D$ is not averaged
+with its transpose. The fit minimizes $\|D\theta-r\|_2^2$, with
+$r_a=c^\top T_a c$ and $c=(-\widehat\beta,1)$. The objective constrains
+random blocks to PSD and residual variance to $v\ge 0$ (or $v\ge2|h|$
+with lag covariance $h$). The latter bound suffices for any allowed
+occupancy but is conservative. Plugging in fitted rather than true fixed
+effects, then using noisy $T$ and $D$, introduces bias. This is not
+REML, GLS, unbiased estimation or a posterior.
+
+Inspect status, component rank and column-scaled conditioning before
+interpreting covariance estimates. The noise ratio compares decoder-implied
+RMS perturbation of the weakest normalized $D$ direction with its singular
+value, accounting for reused physical coordinates. A ratio of one or more
+withholds the estimates; smaller values do not establish identification or
+inference validity. The solver also reports insufficient fixed/component
+rank, nonconvergence and boundary solutions. Usable fixed estimates survive
+covariance failure. Correlations require positive marginal variances.
+Only population predictions are returned. See the
+[public utility experiment](experiments/mixed_regression_simulation.md).
+
+```python
+import pandas as pd
+import opendp.prelude as dp
+
+rows = pd.DataFrame({
+    "id": [0,0,0,1,1,2,2,2], "site": [0,1,0,0,1,1,0,1],
+    "slot": [0,1,2,0,3,2,3,1], "x": [2,1,2,0,1,1,0,3],
+    "t": [-1,0,1,-1,2,1,2,0], "y": [1,2,4,3,1,2,-2,1],
+})
+fit = dp.LinearModel(
+    "y ~ x + t + (1 + t | id) + (1 | site)", person="id",
+    bounds={"x": 3., "t": 4., "y": 4.}, max_units=3, max_rows_per_unit=3,
+    time="slot", slots=4, residual_covariance="lag_one", retain_moments=True,
+).fit(rows, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e8))
+print(fit.variance_components_)
+print(fit.predict(pd.DataFrame({"x": [1.], "t": [1.]})))
+fixed = fit.refit("y ~ t")                 # no further privacy charge
+effects = fit.refit(panel=("within", "between"))
+```
+
+```r
+library(opendplean)
+rows <- data.frame(id=c(0,0,0,1,1,2,2,2), site=c(0,1,0,0,1,1,0,1),
+                   slot=c(0,1,2,0,3,2,3,1), x=c(2,1,2,0,1,1,0,3),
+                   t=c(-1,0,1,-1,2,1,2,0), y=c(1,2,4,3,1,2,-2,1))
+fit <- dp_lm(y ~ x + t + (1 + t | id) + (1 | site), rows,
+             unit_of(contributions=1), loss_of(rho=1e8), person="id",
+             bounds=c(x=3,t=4,y=4), max_units=3, max_rows_per_unit=3,
+             time="slot", slots=4, residual_covariance="lag_one", retain_moments=TRUE)
+summary(fit)
+predict(fit$model, data.frame(x=1,t=1))
+fixed <- dp_lm_refit(fit, formula=y ~ t)
+effects <- dp_lm_refit(fit, panel=c("within", "between"))
+```
+
+Refitting selects both $D$ axes and the covered $T$ entries on the original
+physical draw. A fixed-only formula selects the pooled Gram. Panel views
+require the pooled and person-intercept products; an external group
+intercept or person slope alone does not cover them. Retained projections
+keep physical coordinate identities and the release scale.
+
+On the ragged calendar test fixture, the high-level plan and the low-level
+covariance workload both produce 61 physical coordinates and identical
+sparse decoder rows. Their sensitivity maps at distances 0, 1 and 2 are
+approximately `1.9132e-11`, `1876.40534` and `3752.81068`. At whole-person
+add/remove distance one and ρ=1, both checks pass at Gaussian scale
+`1326.8189401723341` and fail at the preceding binary64 value.
 
 For ordinary formulas, request `response_gram=True` or
 `response_gram=TRUE` when residual cross-products are needed.
@@ -850,6 +941,7 @@ standard errors or weak-instrument diagnostics are provided.
 | Offset | `"y ~ x + offset(o)"` | `y ~ x + offset(o)` | Ordinary single-response least squares, numeric bounded offset |
 | Quadratic penalty | `LinearModel(..., penalty_matrix=P)` | `dp_lm(..., penalty_matrix=P)` | Finite symmetric PSD matrix in ordered expanded slope axes |
 | Person panel | `panel=("pooled", "within", "between")` | `panel=c("pooled", "within", "between")` | One unweighted response on a protected-person domain |
+| Composed covariance (experimental) | `LinearModel("y ~ x+t+(1+t \| id)+(1 \| site)", person="id", ...)` | `dp_lm(y ~ x+t+(1+t \| id)+(1 \| site), ..., person="id")` | Unweighted pooled OLS; private numeric slopes, crossed and nested grouping, optional lag-one residual covariance |
 
 An offset fits the contrast `y - o` of the released response columns and
 adds `o` back for public named-row prediction. It has no coefficient axis.
