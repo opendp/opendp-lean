@@ -10,15 +10,16 @@ set_option warningAsError true
 
 /-- Validate the public roles before design normalization can merge aliases. -/
 def validIVDesigns (reduced structural : LinearFitDesign) : Bool := Id.run do
-  let [endogenous,response] := reduced.responses | return false
-  let some endogTerm := structural.terms.getLast? | return false
-  let controls := structural.terms.dropLast
+  let some response := reduced.responses.getLast? | return false
+  let endogenous := reduced.responses.dropLast
+  let controls := structural.terms.take (structural.terms.length - endogenous.length)
   let instruments := reduced.terms.drop controls.length
-  let roles := [endogenous,response] ++ instruments.flatten
-  return structural.responses == [response] && endogTerm == [endogenous] &&
+  let roles := reduced.responses ++ instruments.flatten
+  return !endogenous.isEmpty && structural.responses == [response] &&
+    structural.terms == controls ++ endogenous.map (fun ref => [ref]) &&
     reduced.weight.isNone && structural.weight.isNone &&
     reduced.intercept == structural.intercept && reduced.terms.take controls.length == controls &&
-    !instruments.isEmpty && instruments.all (fun term => term.length == 1) &&
+    endogenous.length ≤ instruments.length && instruments.all (fun term => term.length == 1) &&
     roles.eraseDups == roles && controls.flatten.all (fun ref => !roles.contains ref)
 
 /-- Require every eigenvalue to exceed the existing relative rank cutoff.
@@ -31,35 +32,24 @@ def fitPositiveSolve? (matrix rhs : Array (Array Rat)) : Option (Array (Array Ra
   let (rank,solution) ← fitLinearSolve? spectrum 0 rhs
   if rank != matrix.size then none else some solution
 
-/-- Fit 2SLS using the instrument Gram and both reduced-form cross-products.
-    The first response is endogenous and the second is the structural response. -/
+/-- Fit 2SLS using the instrument Gram and the reduced-form cross-products.
+    The endogenous responses precede the structural response. -/
 def fitIV? (reduced structural : LinearFitLayout) (summary : FitSummary) : Option LinearFitState := do
-  let [endogenous,response] := reduced.design.responses | none
-  let structuralTerms := structural.design.terms
-  let endogTerm ← structuralTerms.getLast?
-  let controls := structuralTerms.dropLast
-  let instruments := reduced.design.terms.drop controls.length
-  if reduced.domain != structural.domain || reduced.design.weight.isSome ||
-      structural.design.weight.isSome || structural.design.responses != [response] ||
-      endogTerm != [endogenous] || reduced.design.intercept != structural.design.intercept ||
-      reduced.design.terms.take controls.length != controls || instruments.isEmpty ||
-      instruments.eraseDups != instruments || instruments.any (fun term => term.length != 1) then none else
+  if reduced.domain != structural.domain || !validIVDesigns reduced.design structural.design then none else
   let gram ← summary.featureGram
   let cross ← summary.featureResponse
-  let hd ← cross[0]?
-  let q ← cross[1]?
-  let (a,h,q) ← if reduced.design.intercept then do
+  let (a,cross) ← if reduced.design.intercept then do
     let mass ← summary.mass
     let sums ← summary.featureSums
     let totals ← summary.responseSums
-    let sd ← totals[0]?
-    let sy ← totals[1]?
     pure (#[#[mass] ++ sums] ++ gram.mapIdx (fun i row => #[sums[i]!] ++ row),
-      #[sd] ++ hd, #[sy] ++ q)
-  else some (gram,hd,q)
-  let count := controls.length + reduced.design.intercept.toNat
+      totals.zipWith (fun t row => #[t] ++ row) cross)
+  else some (gram,cross)
+  let n := reduced.design.responses.length - 1
+  let q ← cross[n]?
+  let count := structural.design.terms.length - n + reduced.design.intercept.toNat
   let columns := (List.range count).toArray.map fun i => a.map (·[i]!)
-  let b := columns.push h
+  let b := columns ++ cross.extract 0 n
   let solved ← fitPositiveSolve? a (b.push q)
   let u := solved.extract 0 b.size
   let v ← solved[b.size]?

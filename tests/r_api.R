@@ -496,6 +496,38 @@ local({
               fails(dp_lm_plan(list(a=y ~ x+x:x,b=u ~ x),clipped_domain,design_clip=clip)))
     invisible(NULL)
 })
+local({
+    data <- expand.grid(x=c(-1,1),z1=c(-1,1),z2=c(-1,1),z3=c(-1,1))
+    data <- transform(data,d1=z1+z3+x*z1,d2=z2-z3+x*z2,g=ifelse(z3<0,"lo","hi"))
+    data <- transform(data,y=1+x+2*d1-3*d2+x*z1*z2)
+    data$u <- 2*data$y+1
+    domain <- moments_domain(c(x=1,z1=1,z2=1,z3=1,d1=3,d2=3,y=18,u=37,g=NA),16,FALSE,
+                             schema=list(g=list(levels=c("lo","hi"),other="lo")))
+    equations <- list(base=y ~ x, adjusted=dp_equation(y ~ x+d1,response_gram=TRUE),
+                      ridge=dp_equation(y ~ x+d1,alpha=2),iv=y ~ x+iv(d1+d2,z1+z2+z3),
+                      second=u ~ x*factor(g))
+    plan <- dp_lm_plan(equations,domain)
+    fit <- invoke(dp_lm_measurement(plan,0,retain_moments=TRUE),data)
+    Q <- qr.Q(qr(model.matrix(~x+z1+z2+z3,data)))
+    expected <- qr.solve(crossprod(Q,model.matrix(~x+d1+d2,data)),crossprod(Q,data$y))
+    stopifnot(identical(names(coef(fit$model$iv)),c("(Intercept)","x","d1","d2")),
+              max(abs(coef(fit$model$iv)-expected)) < 1e-12,
+              identical(dp_lm_refit(plan,fit$moments),fit$model))
+    iv <- dp_lm_plan(equations$iv,domain,response_gram=TRUE)
+    gram <- invoke(dp_lm_measurement(iv,0,retain_moments=TRUE),data)
+    class(gram) <- "odp_retained_linear_fit"
+    gram$plan <- iv
+    residual <- data$y - drop(model.matrix(~x+d1+d2,data) %*% expected)
+    stopifnot(abs(summary(gram)$residual_crossproducts[1,1] - sum(residual^2)) < 1e-10,
+              fails(dp_lm_project(dp_lm_plan(y ~ x+d1+d2,domain,response_gram=TRUE),fit$moments)))
+    equations$ridge <- dp_equation(y ~ x+d1,alpha=3)
+    reorder <- dp_lm_plan(rev(equations),domain)
+    stopifnot(identical(invoke(reorder$transformation,data),invoke(plan$transformation,data)),
+              identical(dp_lm_refit(reorder,fit$moments)$base,fit$model$base),
+              !identical(dp_lm_refit(reorder,fit$moments)$ridge,fit$model$ridge),
+              fails(dp_lm_plan(y ~ iv(d1+d2,z1),domain),"at least as many instruments"))
+})
+
 for (i in 1:5) gc()
 stopifnot(collected)
 stopifnot(!".odp" %in% getNamespaceExports("opendplean"),
@@ -1089,4 +1121,50 @@ local({
     state <- dp_lm_refit(fit, formula=b ~ x * z, alpha=2, response_gram=TRUE)
     stopifnot(close(dp_lm_residual_crossproducts(projected,state),
                     dp_lm_residual_crossproducts(fit$moments,dp_lm_refit(fit,alpha=2))[2L,2L,drop=FALSE]))
+})
+
+local({
+    close <- function(x,y) isTRUE(all.equal(x,y,tolerance=2e-12,check.attributes=FALSE))
+    rows <- data.frame(x=-2:3,z=c(1,-1,2,0,1,-1),w=1:6)
+    rows$o <- rows$z+1
+    rows$y <- with(rows,1+2*x-z+o+c(0,1,-.25,.5,-.5,1))
+    d <- moments_domain(c(x=3,z=2,w=6,o=3,y=12),6,nonnegative="w",fixed=TRUE)
+    P <- matrix(c(2,1,1,2),2)
+    f <- y ~ x+z+offset(o)-1
+    p <- dp_lm_plan(list(offset=dp_equation(f,penalty_matrix=P,response_gram=TRUE),base=y ~ x+z),d,weight="w")
+    m <- dp_lm_moments(p,invoke(p$transformation,rows),scale=0)
+    states <- dp_lm_refit(p,m)
+    fit <- structure(list(plan=p,moments=m,model=states),class="odp_retained_linear_fit")
+    X <- as.matrix(rows[c("x","z")])
+    beta <- qr.solve(rbind(X*sqrt(rows$w),chol(P)),c(with(rows,(y-o)*sqrt(w)),0,0))
+    pred <- drop(X%*%beta)+rows$o
+    view <- dp_lm_offset_moments(m,states$offset)
+    stopifnot(close(tail(view$statistics,1L),with(rows,sum(w*(y-o)^2))),
+              length(tail(view$noise$rows,1L)[[1L]]) == 3L,
+              close(predict(states$offset,rows),pred), close(dp_lm_residual_crossproducts(fit,"offset"),
+              matrix(sum(rows$w*(rows$y-pred)^2))),
+              close(predict(dp_lm_refit(fit,formula=f,penalty_matrix=P),rows),pred),
+              inherits(try(dp_lm_plan(y ~ x+z,d,penalty_matrix=matrix(c(1,2,2,1),2)),silent=TRUE),"try-error"))
+    p <- dp_lm_plan(y ~ x+z,d,response_gram=TRUE)
+    m <- dp_lm_moments(p,invoke(p$transformation,rows),scale=0)
+    fit <- structure(list(plan=p,moments=m,model=dp_lm_refit(p,m)),class="odp_retained_linear_fit")
+    out <- dp_lm_contrast(fit,c(0,1,0))
+    classic <- summary(lm(y ~ x+z,rows))$coefficients["x",]
+    stopifnot(close(out$estimate,classic[[1L]]),close(out$sampling_se,classic[[2L]]),
+              close(out$interval,classic[[1L]]+c(-1,1)*qt(.975,3)*classic[[2L]]),
+              out$noise_se == 0, out$mass_kind == "public")
+    g <- grouped_moments_domain(c(x=3,z=3,y=12),4,3)
+    panel <- dp_lm_plan(y ~ x+z,g,person="id",panel=c("pooled","between","within"),response_gram=TRUE)
+    random <- dp_lm_plan(y ~ x+z+(1 | id),g,person="id")
+    groups <- list(rbind(c(-1,0,1),c(1,0,5),c(2,0,7)),rbind(c(0,1,6),c(2,1,10)),rbind(c(3,2,12)))
+    data <- lapply(groups,function(group) lapply(seq_len(nrow(group)),function(i) list(integer(),as.list(group[i,]))))
+    source <- dp_lm_moments(random,invoke(random$transformation,data),scale=0)
+    states <- dp_lm_refit(panel,source)
+    m <- dp_lm_project(panel,source)
+    means <- t(vapply(groups,colMeans,numeric(3)))
+    stopifnot(states$within$rank == 1, close(coef(states$within),c(2,0)),
+              close(dp_lm_predict_group_means(states$between,means[,1:2]),means[,3]),
+              close(dp_lm_predict_change(states$within,data.frame(x=2,z=0),data.frame(x=1,z=0)),2),
+              inherits(try(predict(states$within,data.frame(x=2,z=0)),silent=TRUE),"try-error"),
+              dp_lm_panel_moments(m,"within")$noise$size == source$noise$size)
 })

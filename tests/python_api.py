@@ -5009,6 +5009,162 @@ def check_instrumental_variables():
 check_instrumental_variables()
 
 
+def check_configured_equations():
+    from itertools import product
+    from unittest import TestCase
+    import pandas as pd
+
+    base = np.array(list(product((-1., 1.), repeat=4)))
+    x, z1, z2, z3 = base.T
+    d1, d2 = z1 + z3 + x*z1, z2 - z3 + x*z2
+    y = 1 + x + 2*d1 - 3*d2 + x*z1*z2
+    data = pd.DataFrame(dict(x=x, z1=z1, z2=z2, z3=z3, d1=d1, d2=d2, y=y, u=2*y+1,
+                             g=np.where(z3 < 0, "lo", "hi")))
+    bounds = dict(x=1., z1=1., z2=1., z3=1., d1=3., d2=3., y=18., u=37., g=None)
+    schema = {"g": {"levels": ["lo", "hi"], "other": "lo"}}
+    domain = dp.moments_domain(bounds, max_rows=16, fixed=False, schema=schema)
+    ridge = dp.LinearModel("y ~ x+d1", alpha=2.)
+    equations = {"base": "y ~ x", "adjusted": dp.LinearModel("y ~ x+d1", response_gram=True),
+                 "ridge": ridge, "iv": "y ~ x+iv(d1+d2,z1+z2+z3)", "second": "u ~ x*factor(g)"}
+    model = dp.LinearModel(equations, retain_moments=True)
+    plan = model.plan(domain)
+    records = data.to_dict("records")
+    states, release = plan.make_measurement(scale=0., retain_moments=True)(records)
+    coef = lambda state: (state.intercept_[0], *state.coef_[0])
+    Q, _ = np.linalg.qr(np.column_stack((np.ones(16), base)))
+    X = np.column_stack((np.ones(16), x, d1, d2))
+    expected = np.linalg.lstsq(Q.T @ X, Q.T @ y, rcond=None)[0]
+    np.testing.assert_allclose(coef(states[3]), expected, atol=1e-12)
+    assert states[3].feature_names_ == ("x", "d1", "d2")
+    assert plan.fit_from_moments(release) == states
+    ridge.alpha = 3.
+    reordered = dp.LinearModel(dict(reversed(tuple(equations.items())))).plan(domain)
+    assert reordered.transformation(records) == plan.transformation(records)
+    assert reordered.transformation.map(1) == plan.transformation.map(1)
+    assert reordered.fit_from_moments(release)[-1] == states[0]
+    assert reordered.fit_from_moments(release)[2] != states[2]
+    physical = plan.transformation(records)
+    noisy = plan.moments_from_release([v + (i+1)/8192 for i,v in enumerate(physical)], scale=.125)
+    assert reordered.fit_from_moments(noisy)[-1] == plan.fit_from_moments(noisy)[0]
+    requested = dp.LinearModel(equations["iv"], response_gram=True, retain_moments=True)
+    checked = requested.plan(domain)
+    full = checked.moments_from_release(checked.transformation(records),scale=0.)
+    checked_state, = checked.fit_from_moments(full)
+    requested._ingest_release((checked_state,full))
+    np.testing.assert_allclose(requested.summary()["residual_crossproducts"], [[np.sum((y-X@expected)**2)]], atol=1e-10)
+    with TestCase().assertRaises(dp.OpenDPException):
+        dp.LinearModel("y ~ x+d1+d2",response_gram=True).plan(domain).project_moments(noisy)
+    with TestCase().assertRaisesRegex(ValueError, "at least as many instruments"):
+        dp.LinearModel("y ~ iv(d1+d2,z1)").plan(domain)
+    with TestCase().assertRaisesRegex(ValueError, "shared model"):
+        dp.LinearModel({"bad": dp.LinearModel("y ~ x", retain_moments=True)}).plan(domain)
+
+
+check_configured_equations()
+
+
+def check_regression_views():
+    from unittest import TestCase
+
+    x = np.array([-2., -1., 0., 1., 2., 3.])
+    z = np.array([1., -1., 2., 0., 1., -1.])
+    o = z + 1
+    y = 1 + 2*x - z + o + np.array([0., 1., -.25, .5, -.5, 1.])
+    w = np.arange(1., 7.)
+    bounds = {"x": 3., "z": 2., "o": 3., "y": 12., "w": 6.}
+    records = [dict(zip(bounds, map(float,r))) for r in zip(x,z,o,y,w)]
+    encoded = [[[v] for v in row.values()] for row in records]
+    domain = dp.moments_domain(bounds, max_rows=6, fixed=True, nonnegative=["w"])
+    penalty = np.array([[2., 1.], [1., 2.]])
+    for intercept in (True, False):
+        formula = "y ~ x+z+offset(o)" + ("" if intercept else " - 1")
+        model = dp.LinearModel({"offset": dp.LinearModel(formula, penalty_matrix=penalty, response_gram=True),
+                                "base": "y ~ x+z"}, weight="w", retain_moments=True)
+        plan = model.plan(domain)
+        states, release = plan.make_measurement(scale=0., retain_moments=True)(encoded)
+        model._ingest_release((dict(zip(model.formula,states)),release))
+        X = np.column_stack((np.ones(6),x,z)) if intercept else np.column_stack((x,z))
+        L = np.linalg.cholesky(penalty).T
+        L = np.column_stack((np.zeros(2),L)) if intercept else L
+        expected = np.linalg.lstsq(np.vstack((X*np.sqrt(w[:,None]),L)),
+                                   np.r_[(y-o)*np.sqrt(w),0.,0.], rcond=None)[0]
+        pred = states[0].predict(records)
+        np.testing.assert_allclose(pred,X@expected+o,atol=1e-12)
+        np.testing.assert_allclose(model.residual_crossproducts("offset"),[[np.dot(w,(y-pred)**2)]],atol=1e-12)
+        stats, noise = release.offset_moments(states[0])
+        assert math.isclose(stats[-1],np.dot(w,(y-o)**2))
+        assert noise.view.size == release.noise.view.size and len(noise.view.rows[-1]) == 3
+        np.testing.assert_allclose(model.refit(formula,penalty_matrix=penalty).predict(records),pred,atol=1e-12)
+    ridge = dp.LinearModel("y ~ x+z", alpha=2).plan(domain)
+    matrix_ridge = dp.LinearModel("y ~ x+z", penalty_matrix=2*np.eye(2)).plan(domain)
+    release = ridge.moments_from_release(ridge.transformation(encoded))
+    assert ridge.fit_from_moments(release) == matrix_ridge.fit_from_moments(release)
+    for bad in ([[1.,2.],[2.,1.]], [[2.,0.],[1.,2.]], [[2.]]):
+        with TestCase().assertRaises(dp.OpenDPException):
+            dp.LinearModel("y ~ x+z",penalty_matrix=bad).plan(domain)
+
+    X = np.column_stack((np.ones(6),x,z))
+    beta = np.linalg.lstsq(X,y,rcond=None)[0]
+    a = np.array([.25,1.,-.5])
+    for fixed in (True,False):
+        checked = dp.moments_domain(bounds,max_rows=6,fixed=fixed)
+        model = dp.LinearModel("y ~ x+z",response_gram=True,retain_moments=True)
+        plan = model.plan(checked)
+        physical = np.array(plan.transformation(encoded))
+        def contrast(draw, scale, weights=a):
+            retained = plan.moments_from_release(draw,scale=scale)
+            model._ingest_release((plan.fit_from_moments(retained)[0],retained))
+            return model.contrast(weights)
+        out = contrast(physical,0.)
+        assert out["mass_kind"] == ("public" if fixed else "released")
+        assert out["df"] == 3 and out["noise_se"] == 0.
+        ref = np.sqrt(np.sum((y-X@beta)**2)/3 * (a@np.linalg.solve(X.T@X,a)))
+        np.testing.assert_allclose((out["estimate"],out["sampling_se"]),(a@beta,ref),atol=1e-12)
+        g = dict(out["physical_gradient"])
+        for j in range(physical.size):
+            step = np.zeros_like(physical)
+            step[j] = 1e-4
+            numeric = (contrast(physical+step,None)["estimate"]-contrast(physical-step,None)["estimate"])/2e-4
+            np.testing.assert_allclose(numeric,float(g.get(j,0.)),atol=1e-7)
+        assert contrast(physical,.001,a-a)["physical_gradient"] == ()
+        assert contrast(physical,100.)["interval"] is None
+
+    settings = dict(bounds={"x": 3., "z": 3., "y": 12.}, person="id",max_units=4,max_rows_per_unit=3)
+    groups = [np.array([[-1.,0.,1.],[1.,0.,5.],[2.,0.,7.]]),
+              np.array([[0.,1.,6.],[2.,1.,10.]]), np.array([[3.,2.,12.]])]
+    units = [[([],[[float(v)] for v in row]) for row in group] for group in groups]
+    model = dp.LinearModel("y ~ x+z",panel=("pooled","within","between"),response_gram=True,retain_moments=True,**settings)
+    plan = model.plan()
+    random = dp.LinearModel("y ~ x+z+(1 | id)",**settings).plan()
+    release = random.moments_from_release(random.transformation(units),scale=0.)
+    projected = plan.project_moments(release)
+    pooled, within, between = plan.fit_from_moments(release)
+    assert within.rank_ == 1 and not within._intercept
+    np.testing.assert_allclose(within.coef_, ((2.,0.),), atol=1e-12)
+    np.testing.assert_allclose(within.predict_change([{"x":2.,"z":0.}],[{"x":1.,"z":0.}]), [2.])
+    with TestCase().assertRaisesRegex(ValueError,"predict_change"):
+        within.predict([{"x":2.,"z":0.}])
+    means = [group.mean(axis=0) for group in groups]
+    np.testing.assert_allclose(between.predict_group_means([r[:2] for r in means]),[r[2] for r in means],atol=1e-12)
+    assert projected.noise.view.size == release.noise.view.size
+    stats, noise = projected.panel_moments("within")
+    assert noise.view.size == release.noise.view.size and noise.scale == 0
+    assert stats == plan.moments_from_release(plan.transformation(units)).panel_moments("within")[0]
+    no_person = dp.LinearModel("y ~ x+z",response_gram=True,**settings).plan()
+    with TestCase().assertRaises(dp.OpenDPException):
+        plan.fit_from_moments(no_person.moments_from_release(no_person.transformation(units)))
+    within_only = dp.LinearModel("y ~ x",panel="within",response_gram=True,retain_moments=True,**settings)
+    target = within_only.plan()
+    m = target.moments_from_release(target.transformation(units),scale=2.)
+    within_only._ingest_release(({"within":target.fit_from_moments(m)[0]},m))
+    desc = within_only.summary("within")
+    assert m.summary.mass is None and m.nonempty_people is None and desc["gram_noise_ratio"] > .1
+    assert "noise dominated" in desc["rank_warning"]
+
+
+check_regression_views()
+
+
 def check_multiple_factor_interaction():
     from unittest import TestCase
 

@@ -759,12 +759,19 @@ requested formula covers all consumers, the existing covering plan is used.
 Otherwise the joint plan retains the union of requested role-aware entries
 and shares equal physical monomials. It selects each equation's entries
 before centering or solving. Projections require the requested roles and
-products to be present in the retained release. Noncovering joint plans
-currently require a common weight and do not support design clipping or a
-factor map.
+products to be present in the retained release. Joint equations share a
+common weight and may use different subsets of the public factor columns.
+A clipped union requires an identical ordered basis and clipping map.
+
+Bare formulas inherit the outer `alpha`, `penalty_matrix` and `response_gram`.
+A Python single-formula `LinearModel` or an R `dp_equation()` owns those
+options, including zero and false. Other settings belong on the shared fit.
+Configured equation results are named in plan order, and a numerical failure
+is represented by `None`/`NULL` without retrying or disturbing other solves.
 
 ```python
-models = {"a": "y ~ x + z", "b": "u ~ x + w"}
+models = {"a": dp.LinearModel("y ~ x + z", response_gram=True),
+          "b": "u ~ x + w", "ridge": dp.LinearModel("y ~ x + z", alpha=2)}
 fit = dp.LinearModel(models, bounds=bounds, max_rows=1000, retain_moments=True)
 fit.fit(data, privacy_unit=unit, privacy_loss=loss)
 coefficients = fit.named_coefficients
@@ -772,7 +779,8 @@ refit = fit.refit("y ~ x", alpha=1.)
 ```
 
 ```r
-models <- list(a = y ~ x + z, b = u ~ x + w)
+models <- list(a = dp_equation(y ~ x + z, response_gram=TRUE),
+               b = u ~ x + w, ridge = dp_equation(y ~ x + z, alpha=2))
 fit <- dp_lm(models, data, unit, loss, bounds=bounds, max_rows=1000, retain_moments=TRUE)
 coef(fit$model$a)
 dp_lm_refit(fit, formula=y ~ x, alpha=1)
@@ -784,10 +792,11 @@ cross-covariance is `sigma^2 L1 L2ᵀ`.
 
 #### Instrumental variables
 
-An ordinary unweighted formula may contain one `iv(d, z1 + z2)` term.
-Controls and an optional intercept enter both the structural and instrument
-designs. The endogenous field, response and excluded instruments must be
-distinct numeric columns. IV rejects weights, penalties, design clipping,
+An ordinary unweighted formula may contain one `iv(d, z1 + z2)` or
+`iv(d1 + d2, z1 + z2 + z3)` term. Controls and an optional intercept enter
+both designs. Endogenous fields, response and excluded instruments must be
+distinct numeric columns, with at least as many excluded instruments as
+endogenous fields. IV rejects weights, penalties, design clipping,
 and grouped domains. Its reduced-form summary contains only the
 instrument Gram and its cross-products with the endogenous variable and
 response. Other equations may share that release.
@@ -831,6 +840,67 @@ validity. Prediction uses the observed endogenous variable and controls.
 Request `response_gram` for structural residual cross-products. The original
 noisy structural Gram is retained and used for that calculation. No IV
 standard errors or weak-instrument diagnostics are provided.
+
+#### Additional regression consumers
+
+| Consumer | Python | R | Requirements |
+| --- | --- | --- | --- |
+| Descriptive summary | `fit.summary("a")` | `summary(fit, equation="a")` | Retention for conditioning; equation-local response Gram for residuals and R² |
+| Prespecified linear contrast | `fit.contrast([0, 1, 0], equation="a")` | `dp_lm_contrast(fit, c(0,1,0), equation="a")` | Retained, full-rank, ordinary unweighted OLS; positive residual degrees of freedom and response Gram for intervals |
+| Offset | `"y ~ x + offset(o)"` | `y ~ x + offset(o)` | Ordinary single-response least squares, numeric bounded offset |
+| Quadratic penalty | `LinearModel(..., penalty_matrix=P)` | `dp_lm(..., penalty_matrix=P)` | Finite symmetric PSD matrix in ordered expanded slope axes |
+| Person panel | `panel=("pooled", "within", "between")` | `panel=c("pooled", "within", "between")` | One unweighted response on a protected-person domain |
+
+An offset fits the contrast `y - o` of the released response columns and
+adds `o` back for public named-row prediction. It has no coefficient axis.
+`offset_moments(state)` / `dp_lm_offset_moments(moments, model)` provide the
+selected contrast statistics and their composed decoder. Certified rowwise
+offset prediction is not supported. The response Gram, if
+requested, includes the cross-product needed to evaluate the residual on
+that same contrast. The quadratic penalty uses the ordinary repaired
+scatter, unpenalized intercept, and solver rank cutoff. Symmetry and PSD
+are checked **exactly** on the supplied binary64 matrix, with no PSD
+validation tolerance. Scalar multiples of the identity use the scalar
+ridge path. Changing only the penalty consumes no extra privacy budget.
+
+Panel fits use the same grouped protection and caps as `(1 | person)`.
+Between replaces the within-row Gram by the person-sum Gram weighted by
+inverse group size; its regression on group means is weighted by group
+size. Within subtracts those products from pooled products and drops the
+intercept algebraically. No person coefficients or identifiers are
+returned. Within only predicts paired changes (`predict_change` /
+`dp_lm_predict_change`); between predicts from means of **expanded design
+columns** (`predict_group_means` / `dp_lm_predict_group_means`), not from
+products of raw means. A matching retained random-intercept release can
+supply all three. A pooled-only release cannot supply person products.
+Within summaries report deficient rank and, when the retained decoder and
+scale are available, the relative Gram-noise diagnostic. This implementation
+does not directly measure precomputed demeaned cross-products, so no such
+equal-budget utility comparison is reported.
+
+Contrasts target the regression of the bounded training variables and
+assume a fixed design specification, independent homoskedastic rows, and
+independent mechanism noise. Weights follow coefficient order (intercept
+first). The native solver differentiates against the selected upper
+triangle, scatter-adds through the retained decoder, and returns the
+physical derivative; these derivatives add for contrasts of the same draw
+before squaring for noise variance. No cross-equation sampling covariance
+is estimated. The DP component needs no response Gram. Sampling variance
+needs public or retained mass (no-intercept variable-size plans do not
+retain mass) and a usable response Gram. Unknown noise scale is not zero.
+The plug-in interval is first-order normal at nonzero scale and Student at
+known zero scale under Gaussian errors (Python uses optional SciPy).
+
+The screen requires an unchanged full-rank positive solve, and rejects a
+contrast when the RMS Frobenius Gram perturbation is above 5% of the
+smallest eigenvalue after diagonal equilibration. It also withholds
+intervals when the first-order residual scatter noise SD exceeds 10% of
+released residual scatter. These are observable heuristic screens and
+can affect coverage; they do not establish finite-sample coverage or
+support adaptive inference. See the [simulation report](experiments/regression_contrast_simulation.md).
+Raw residuals can be indefinite; descriptive
+R² is unavailable for invalid scatter, and uses uncentered response
+squares for no-intercept fits.
 
 #### Joint vector and formula fits
 

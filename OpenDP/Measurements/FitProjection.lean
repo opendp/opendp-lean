@@ -118,6 +118,7 @@ def FitPlanLayout.selectSummary? (source target : FitPlanLayout) (data : Array R
 
 inductive LinearEstimator where
   | leastSquares (penalty : Rat)
+  | quadratic (penalty : Array (Array Rat))
   | iv (structural : LinearFitLayout)
   deriving DecidableEq
 
@@ -126,23 +127,26 @@ structure LinearFitConsumer where
   estimator : LinearEstimator
   clip : Option DesignClip
   factor : Option FitFactorSet
+  offset : Bool
 
 def LinearFitConsumer.tag (c : LinearFitConsumer) : FitPlanLayout :=
   ⟨.linear c.layout, c.clip, c.factor⟩
 
 def LinearFitConsumer.outputTag (c : LinearFitConsumer) : FitPlanLayout :=
   match c.estimator with
-  | .leastSquares _ => c.tag
   | .iv structural => ⟨.linear structural,c.clip,c.factor⟩
+  | _ => if c.offset then { c.tag with source := .linear { c.layout with
+      design := { c.layout.design with responses := c.layout.design.responses.dropLast } } } else c.tag
 
 def LinearFitConsumer.auxiliary (c : LinearFitConsumer) : List FitPlanLayout :=
   match c.estimator with
-  | .leastSquares _ => []
   | .iv structural => if structural.design.responseGram then [c.outputTag] else []
+  | _ => []
 
 structure FitConsumers where
   vector : Option (MomentFitLayout × List MomentFitModel)
   linear : List LinearFitConsumer
+  allowUnavailable : Bool
 
 def FitConsumers.coveredBy (c : FitConsumers) (source : FitPlanLayout) : Bool :=
   c.vector.all (fun (l,_) => source.covers ⟨.vector l,none,none⟩) &&
@@ -174,20 +178,30 @@ def FitConsumers.fit? (c : FitConsumers) (select : FitPlanLayout → Option FitS
     if let .iv structural := request.estimator then
       linear := linear.set! i (some (fitIV? request.layout structural summary))
       continue
-    let group := indexed.filterMap fun (r,j) =>
-      match r.estimator with
-      | .leastSquares penalty => if r.tag == tag then some (j,penalty) else none
-      | .iv _ => none
+    let selected : List (Nat × Rat) × Option (Array (Array Rat)) := match request.estimator with
+      | .quadratic m => ([(i,0)],some m)
+      | .leastSquares q => if request.offset then ([(i,q)],none) else
+          (indexed.filterMap (fun (r,j) => match r.estimator with
+            | .leastSquares penalty => if !r.offset && r.tag == tag then some (j,penalty) else none
+            | _ => none),none)
+      | _ => ([],none)
+    let (group,matrix) := selected
+    let summary ← if request.offset then summary.subtractOffset? else some summary
+    let .linear output := request.outputTag.source | none
     -- A mixed vector fit can share the unweighted centered spectrum when
     -- it uses the same ordered feature scatter.
     let design := request.layout.design
     let raw := if design.intercept && design.weight.isNone && !tag.mapped &&
         c.vector.any (fun (l,_) => l.summaryLayout.features == design.terms) then
       vector.bind Prod.snd else none
-    let states ← request.layout.fitSummary? summary (group.map (·.2)) raw
-      (request.clip.map (·.center))
+    let solutions := output.fitSummaries? summary (group.map (·.2)) raw
+      (request.clip.map (·.center)) (matrix := matrix)
+    let states ← if c.allowUnavailable then some (solutions.getD (group.map fun _ => none))
+      else do
+        let states ← solutions
+        if states.any Option.isNone then none else some states
     for ((j,_),state) in group.zip states do
-      linear := linear.set! j (some (some state))
+      linear := linear.set! j (some state)
   return ((vector.map Prod.fst).getD [], ← linear.toList.mapM id)
 
 end OpenDP

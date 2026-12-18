@@ -108,17 +108,60 @@ def DesignClip.rescale (c : DesignClip) (summary : FitSummary) : FitSummary :=
       (linear row).map (· * c.scale[i]!))
     featureResponse := summary.featureResponse.map (·.map linear) }
 
+/-- Apply the response contrast [1,-1] to all selected response blocks. -/
+def FitSummary.subtractOffset? (s : FitSummary) : Option FitSummary := do
+  let difference (a : Array Rat) : Option (Array Rat) := do return #[ (← a[0]?) - (← a[1]?) ]
+  let sums ← s.responseSums.mapM difference
+  let cross ← s.featureResponse.mapM fun a => do
+    return #[(← a[0]?).zipWith (· - ·) (← a[1]?)]
+  let gram ← s.responseGram.mapM fun a => do
+    let y ← a[0]?
+    let o ← a[1]?
+    return #[#[ (← y[0]?) - 2*(← y[1]?) + (← o[1]?) ]]
+  return { s with responseSums := sums, featureResponse := cross, responseGram := gram }
+
 structure LinearFitState where
   rank : Nat
   intercept : Array Float
   coefficients : Array (Array Float)
 
+/-- Check the public matrix exactly over decoded binary64 rationals. A zero
+    pivot in a PSD Schur complement must have a zero remaining row. -/
+def validQuadraticPenalty (p : Nat) (penalty : Array (Array Rat)) : Bool := Id.run do
+  if penalty.size != p || penalty.any (·.size != p) then return false
+  let mut a := penalty
+  for i in [:p] do
+    for j in [i+1:p] do
+      if (penalty[i]!)[j]! != (penalty[j]!)[i]! then return false
+    let pivot := (a[i]!)[i]!
+    if pivot < 0 then return false
+    if pivot == 0 then
+      if (a[i]!.extract (i+1) p).any (· != 0) then return false
+    else
+      for j in [i+1:p] do
+        a := a.modify j fun row => row.mapIdx fun k q =>
+          if i < k then q - row[i]! * (a[i]!)[k]! / pivot else q
+  return true
+
+def fitQuadraticSolve? (spectrum : Array MomentFitEigenpair) (penalty rhs : Array (Array Rat)) :
+    Option (Nat × Array (Array Rat)) := do
+  let alpha := penalty[0]?.bind (·[0]?) |>.getD 0
+  if (penalty.mapIdx fun i row => row.mapIdx fun j q => q == (if i == j then alpha else 0)).all (·.all id) then
+    return ← fitLinearSolve? spectrum alpha rhs
+  let (rank,_) ← fitLinearSolve? spectrum 0 #[]
+  let basis ← spectrum.mapM fun pair => do
+    return (max 0 pair.value, ← pair.direction.mapM decodeFloat)
+  let system := penalty.mapIdx fun i row => row.mapIdx fun j q =>
+    basis.foldl (fun a (value,v) => a + value*v[i]!*v[j]!) q
+  let (_,slopes) ← fitLinearSolve? (← fitSymmetricSpectrum? system) 0 rhs
+  return (rank,slopes)
+
 /-- Decode the common statistics once and diagonalize the scatter once for
     every response and requested penalty. -/
-def LinearFitLayout.fitSummary? (l : LinearFitLayout) (summary : FitSummary)
+def LinearFitLayout.fitSummaries? (l : LinearFitLayout) (summary : FitSummary)
     (penalties : List Rat) (rawSpectrum : Option (Array MomentFitEigenpair) := none)
-    (center : Option (Array Rat) := none) (exactMass : Bool := false) :
-    Option (List LinearFitState) := do
+    (center : Option (Array Rat) := none) (exactMass : Bool := false)
+    (matrix : Option (Array (Array Rat)) := none) : Option (List (Option LinearFitState)) := do
   let s := l.design
   let p := s.terms.length
   let r := s.responses.length
@@ -135,12 +178,18 @@ def LinearFitLayout.fitSummary? (l : LinearFitLayout) (summary : FitSummary)
   let rhs := cross.mapIdx fun j row =>
     row.mapIdx fun i b => b-sums[i]!*totals[j]!/mass
   let spectrum ← rawSpectrum <|> fitSymmetricSpectrum? scatter
-  penalties.mapM fun penalty => do
-    let (rank,slopes) ← fitLinearSolve? spectrum penalty rhs
+  return penalties.map fun penalty => do
+    let (rank,slopes) ← matrix.elim (fitLinearSolve? spectrum penalty rhs) (fun m => fitQuadraticSolve? spectrum m rhs)
     let intercept ← (totals.zipWith (fun t b =>
       (t-fitDot sums b)/mass - (center.map (fitDot · b)).getD 0) slopes).mapM fitRound?
     let coefficients ← slopes.mapM (·.mapM fitRound?)
     return ⟨rank,intercept,coefficients⟩
+
+def LinearFitLayout.fitSummary? (l : LinearFitLayout) (summary : FitSummary)
+    (penalties : List Rat) (rawSpectrum : Option (Array MomentFitEigenpair) := none)
+    (center : Option (Array Rat) := none) (exactMass : Bool := false) :
+    Option (List LinearFitState) := do
+  (← l.fitSummaries? summary penalties rawSpectrum center exactMass).mapM id
 
 def LinearFitLayout.fit? (l : LinearFitLayout) (data : FloatArray) (penalties : List Rat) :
     Option (List LinearFitState) := do

@@ -37,6 +37,39 @@ def LinearFitLayout.residualCross? (l : LinearFitLayout) (s : FitSummary)
   return yy.mapIdx fun i row => row.mapIdx fun j q =>
     q - fitDot b[i]! yx[j]! - fitDot b[j]! yx[i]! + fitDot b[j]! fitted[i]!
 
+/-- Slope-design condition number on its positive, estimable subspace.
+    For a design with an intercept, use the centered slope Gram. -/
+def LinearFitLayout.condition? (l : LinearFitLayout) (s : FitSummary)
+    (clip : Option DesignClip) (grouped : Bool) : Option Float := do
+  let s := clip.elim s (·.rescale s)
+  let gram ← s.featureGram
+  let scatter ← if l.design.intercept then do
+    let n ← s.mass
+    if n ≤ 0 && l.design.weight.isSome then none else
+    let n := if l.design.weight.isSome || (grouped && 0 < n) then n else max 1 n
+    let sums ← s.featureSums
+    some (gram.mapIdx fun i row => row.mapIdx fun j v => v - sums[i]! * sums[j]! / n)
+  else some gram
+  let spectrum ← fitSymmetricSpectrum? scatter
+  let magnitude := spectrum.foldl (fun m pair => max m |pair.value|) (0 : Rat)
+  let cutoff : Rat := magnitude * (max 1 spectrum.size : Nat) / 2^46
+  let positive := spectrum.filter (fun pair => pair.value > cutoff)
+  let q ← fitRound? ((← positive[0]?).value / (← positive.back?).value)
+  return q.sqrt
+
+def LinearFitLayout.rSquared? (l : LinearFitLayout) (s : FitSummary) (residual : Array (Array Rat)) :
+    Option (Array (Option Rat)) := do
+  let gram ← s.responseGram
+  let total := gram.mapIdx fun i row => row[i]!
+  let total ← if l.design.intercept then do
+    let n ← s.mass
+    let y ← s.responseSums
+    if n ≤ 0 then none else some (total.zipWith (fun c t => c - t^2/n) y)
+  else some total
+  return total.mapIdx fun j t => do
+    let rss ← (← residual[j]?)[j]?
+    if t ≤ 0 || rss < 0 then none else some (1-rss/t)
+
 structure GroupedLinearLayout where
   base : FitPlanLayout
   person : List Nat
@@ -44,6 +77,7 @@ structure GroupedLinearLayout where
   rowCap : Nat
   carrier : Nat
   random : Bool
+  panel : Nat
   deriving DecidableEq
 
 def GroupedLinearLayout.linear (l : GroupedLinearLayout) : Option LinearFitLayout :=
@@ -54,18 +88,34 @@ def GroupedLinearLayout.linear (l : GroupedLinearLayout) : Option LinearFitLayou
 def GroupedLinearLayout.valid (l : GroupedLinearLayout) : Bool :=
   l.linear.any (fun d =>
     !l.person.isEmpty && l.carrier ≤ 1 && l.base.clip.isNone && d.domain.vector.size.isNone &&
-      (!l.random || (d.design.weight.isNone && d.design.responses.length == 1 && d.design.responseGram)))
+      l.panel ≤ 7 && (!l.random || (l.panel == 0 && d.design.responseGram)) &&
+      (!(l.random || l.panel != 0) || (d.design.weight.isNone && d.design.responses.length == 1)) &&
+      (!l.panel.testBit 1 || !d.design.terms.isEmpty))
+
+def GroupedLinearLayout.personGram (l : GroupedLinearLayout) : Bool :=
+  l.random || l.panel.testBit 1 || l.panel.testBit 2
 
 def GroupedLinearLayout.pooled (l : GroupedLinearLayout) : FitSummaryLayout :=
   let s := l.base.moments.summaryLayout
-  if l.random && !s.blocks.contains .mass then { s with blocks := .mass :: s.blocks } else s
+  if l.random && !s.blocks.contains .mass then { s with blocks := .mass :: s.blocks }
+  else if l.panel == 2 then { s with blocks := s.blocks.filter fun b =>
+    [FitSummaryBlock.featureGram,.featureResponse,.responseGram].contains b }
+  else if l.panel == 4 then { s with blocks := s.blocks.filter fun b =>
+    [FitSummaryBlock.mass,.featureSums,.responseSums].contains b }
+  else s
 
 def GroupedLinearLayout.endpoints (l : GroupedLinearLayout) : List LinearTerm :=
   let s := l.base.moments.summaryLayout
-  (if s.blocks.contains .featureSums then [[]] else []) ++ s.features ++ s.responses.map (fun y => [y])
+  (if l.random && s.blocks.contains .featureSums then [[]] else []) ++ s.features ++ s.responses.map (fun y => [y])
+
+def GroupedLinearLayout.personPairs (l : GroupedLinearLayout) : List (Nat × Nat) :=
+  if !l.personGram then [] else
+  let p := l.endpoints.length
+  (fitUpperPairs p).filter fun (i,j) =>
+    i != p-1 || j != p-1 || l.base.moments.summaryLayout.blocks.contains .responseGram
 
 def GroupedLinearLayout.width (l : GroupedLinearLayout) : Nat :=
-  l.pooled.width + if l.random then (fitUpperPairs l.endpoints.length).length + 1 else 0
+  l.pooled.width + l.personPairs.length + l.random.toNat
 
 def GroupedLinearLayout.requests? (l : GroupedLinearLayout) :
     Option (Array MomentPairRequest) := do
@@ -75,27 +125,58 @@ def GroupedLinearLayout.requests? (l : GroupedLinearLayout) :
     return ((d.fields.fields.toList.take ref.1).map (·.width)).sum+ref.2
   let pooled : List MomentPairRequest ← l.pooled.monomials.mapM fun term => do
     return [⟨.singleton,.all,← indices term,[],1⟩]
-  if !l.random then return pooled.toArray
+  if !l.personGram then return pooled.toArray
   let endpoints ← l.endpoints.mapM indices
-  let person : List MomentPairRequest ← (fitUpperPairs endpoints.length).mapM fun (i,j) => do
+  let person : List MomentPairRequest ← l.personPairs.mapM fun (i,j) => do
     return [⟨.privacyUnit,.all,← endpoints[i]?,← endpoints[j]?,1⟩]
   let count : MomentPairRequest := [⟨.privacyUnit,.singleton,[],[],1⟩]
-  return (pooled ++ person ++ [count]).toArray
+  return (pooled ++ person ++ if l.random then [count] else []).toArray
 
 def GroupedLinearLayout.select? (source target : GroupedLinearLayout) : Option (List Nat) := do
   if source.person != target.person || source.columns != target.columns || source.rowCap != target.rowCap ||
       source.carrier != target.carrier || !source.base.compatibleRows target.base then none else
   let selection ← source.pooled.selection? target.pooled
   let pooled := selection.indices.map Fin.val
-  if !target.random then return pooled
-  if !source.random then none else
+  if !target.personGram then return pooled
+  if !source.personGram || (target.random && !source.random) then none else
   let endpoints ← target.endpoints.mapM fun t => source.endpoints.findIdx? (· == t)
-  let pairs := fitUpperPairs source.endpoints.length
-  let selected ← (fitUpperPairs target.endpoints.length).mapM fun (i,j) => do
+  let pairs := source.personPairs
+  let selected ← target.personPairs.mapM fun (i,j) => do
     let a ← endpoints[i]?
     let b ← endpoints[j]?
     return source.pooled.width + (← pairs.findIdx? (· == (min a b,max a b)))
-  return pooled ++ selected ++ [source.pooled.width + pairs.length]
+  return pooled ++ selected ++ if target.random then [source.pooled.width + pairs.length] else []
+
+/-- A panel view is a sparse linear map on the checked logical release.
+    Person products replace pooled products for between and subtract for within. -/
+def GroupedLinearLayout.panelView? (source : GroupedLinearLayout) (effect : Nat) :
+    Option (LinearFitLayout × List (List (Nat × Rat))) := do
+  let d ← source.linear
+  if effect > 2 || (effect != 0 && (!source.personGram || d.design.weight.isSome ||
+      d.design.responses.length != 1)) then none else
+  let d := if effect == 1 then { d with design := { d.design with intercept := false } } else d
+  if !d.valid then none else
+  let personRows := source.personPairs
+  let entries := source.pooled.entries.toList
+  let product (x y : LinearTerm) : Option (Nat × Rat) := do
+    let i ← source.endpoints.findIdx? (· == x)
+    let j ← source.endpoints.findIdx? (· == y)
+    let k ← personRows.findIdx? (· == (min i j,max i j))
+    return (source.pooled.width+k,if effect == 1 then -1 else 1)
+  let rows ← d.summaryLayout.entries.toList.mapM fun e => do
+    let p ← if effect == 0 then some none else match e with
+      | .featureProduct x y => some <$> product x y
+      | .featureResponse x y => some <$> product x [y]
+      | .responseProduct y z => some <$> product [y] [z]
+      | _ => some none
+    if effect == 2 && p.isSome then return p.toList
+    return (← entries.findIdx? (· == e),1) :: p.toList
+  return (d,rows)
+
+def groupedPanelData? (rows : List (List (Nat × Rat))) (data : Array Rat) : Option (Array Rat) := do
+  rows.toArray.mapM fun row => do
+    let terms ← row.mapM fun (i,c) => do return c * (← data[i]?)
+    return terms.sum
 
 inductive GroupedVariance
   | counts
