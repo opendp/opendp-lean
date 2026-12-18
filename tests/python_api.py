@@ -4444,6 +4444,26 @@ def check_mixed_covariance():
 
 check_mixed_covariance()
 
+# Heterogeneous grouped product: both coordinates reuse one occupied inner
+# bucket, while the other outer groups must contribute no change.
+product_domain = dp.grouped_moments_domain(
+    [(1, 1.), (1, 3.)], max_units=100, max_rows_per_unit=1, shared_inner=True)
+product_tx = dp.t.make_moments(product_domain, metric, requests=[
+    {"reduce": [(0, 1, [0], [1], 1)]}])
+positive, negative = [([0, 0], [[1.], [3.]])], [([0, 0], [[-1.], [-3.]])]
+old = [positive]*63 + [[([1, 0], [[1.], [-3.]])]]
+assert product_tx.map(1) - product_tx.map(0) == 9
+assert product_tx.map(2) - product_tx.map(1) == 9
+assert product_tx([negative])[0] == 3.
+assert product_tx(old + [negative])[0] - product_tx(old)[0] == -8.8125
+assert abs(product_tx([*old, [([0, 1], [[-1.], [3.]])]])[0] - product_tx(old)[0]) <= 9
+scale = float(product_tx.map(1))
+if Fraction(scale) < product_tx.map(1):
+    scale = math.nextafter(scale, math.inf)
+product_budget = dp.PrivacyBudget(zCDP=(.5, 0.))
+assert (product_tx >> dp.m.then_gaussian(scale=scale)).check(1, product_budget)
+assert not (product_tx >> dp.m.then_gaussian(scale=math.nextafter(scale, 0.))).check(1, product_budget)
+
 
 # Equivalent spellings use the same evaluator on either side of the
 # public row-cap / calendar-span crossover.

@@ -71,7 +71,7 @@ def interval(x, rng):
     return np.round(np.quantile(means,[.025,.975]),4).tolist()
 
 
-def run(n, imbalance, crossing, span, h, rho, trials, seed, bound, audit, direct):
+def run(n, imbalance, crossing, span, h, rho, trials, seed, bound, audit, direct, output):
     lag = h != 0
     q = 5+lag
     identity = 4
@@ -238,6 +238,9 @@ def run(n, imbalance, crossing, span, h, rho, trials, seed, bound, audit, direct
               'shared n',int(shared.sum()),'shared RMSE',np.round(np.sqrt(np.mean(residual[shared]**2,axis=0)),4).tolist() if shared.any() else None,
               'shared mean squared error delta 95% CI',interval(paired,boot) if len(paired)>1 else None)
     print('substitution stages',dict(stages),flush=True)
+    if output:
+        np.savez(output, **{f'prediction_{k}': v for k,v in errors.items()},
+                 **{f'covariance_{k}': v for k,v in cov.items()})
 
 
 if __name__ == '__main__':
@@ -249,9 +252,10 @@ if __name__ == '__main__':
     parser.add_argument('--scenario', choices=['balanced','ragged','slope','crossing','imbalance','tight'],default='balanced')
     parser.add_argument('--audit', action='store_true')
     parser.add_argument('--direct', action='store_true',help='Run each candidate native encoder on every trial')
+    parser.add_argument('--output', help='Save per-trial errors as NPZ for paired comparisons across builds')
     args = parser.parse_args()
     config = {'balanced': (24,False,False,1.,0.,1.), 'ragged': (96,True,True,.3,.1,1.),
               'slope': (96,True,True,1.,.1,1.), 'crossing': (96,True,False,.3,.1,1.),
               'imbalance': (96,False,True,.3,.1,1.), 'tight': (96,True,True,.3,.1,.3)}
     n,b,c,t,h,bound = config[args.scenario]
-    run(args.person_count or n,b,c,t,h,args.rho,args.trials,args.seed,bound,args.audit,args.direct)
+    run(args.person_count or n,b,c,t,h,args.rho,args.trials,args.seed,bound,args.audit,args.direct,args.output)

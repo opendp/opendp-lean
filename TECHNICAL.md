@@ -689,6 +689,13 @@ The supported gain interval is `[2^-32, 2^32]`, subject to the scaled domain's
 finite-range check. See the [precision experiment](experiments/mixed_precision_simulation.md)
 and the [original utility experiment](experiments/mixed_regression_simulation.md).
 
+For a scalar product with shared outer and inner keys, the insertion
+certificate uses $3bAB$, where $b$ bounds rows per person and $A,B$
+bound the two feature products separately. It bounds the normalized Gram
+entry directly instead of projecting a whole-Gram norm bound. The compiler
+still compares applicable joint certificates, and the finite-range and
+rounding checks are unchanged. See the [equal-privacy comparison](experiments/mixed_product_sensitivity.md).
+
 ```python
 import pandas as pd
 import opendp.prelude as dp

@@ -293,10 +293,110 @@ private theorem momentGroupedGram_cross_le (bs : List (List (Fin 2 → Rat))) (A
     ring_nf
     exact le_rfl
 
+/-- Entrywise insertion certificate. Unlike the Gram energy bound, each
+    term in the numerator difference is a left–right product. -/
+private theorem momentGroupedGram_insert_cross (bucket : List (Fin 2 → Rat))
+    (rest : List (List (Fin 2 → Rat))) (x : Fin 2 → Rat) (A B : Rat)
+    (hA : 0 ≤ A) (hB : 0 ≤ B) (hx : |x 0| ≤ A ∧ |x 1| ≤ B)
+    (ho : ∀ y ∈ (bucket::rest).flatten, |y 0| ≤ A ∧ |y 1| ≤ B) :
+    |momentGroupedGram ((x::bucket)::rest) (finProdFinEquiv (0,1)) -
+      momentGroupedGram (bucket::rest) (finProdFinEquiv (0,1))| ≤ 3*A*B := by
+  let i : Fin (2*2) := finProdFinEquiv (0,1)
+  let n : Rat := (bucket::rest).flatten.length
+  have hn : 0 ≤ n := by dsimp [n]; positivity
+  have hm : (((x::bucket)::rest).flatten.length : Rat) = n+1 := by
+    simp only [n,List.flatten_cons,List.length_append,List.length_cons,Nat.cast_add,Nat.cast_one]
+    ring
+  let s := momentGroupedBucketSum bucket
+  let G := momentGroupedGram (bucket::rest) i
+  have hG : |G| ≤ n*A*B := momentGroupedGram_cross_le _ A B hA hB ho
+  let q := x 0*s 1 + s 0*x 1 + x 0*x 1
+  have hnum : momentGroupedNumerator ((x::bucket)::rest) i =
+      momentGroupedNumerator (bucket::rest) i + q := by
+    simp only [i,q,s,momentGroupedNumerator,List.map_cons,List.sum_cons,
+      momentGroupedBucketLift,momentOuterProduct,momentGroupedBucketSum,Equiv.symm_apply_apply,
+      List.sum_cons,List.map_cons]
+    ring
+  have hsum (j : Fin 2) (M : Rat) (hM : 0 ≤ M)
+      (hb : ∀ y ∈ bucket, |y j| ≤ M) : |s j| ≤ n*M := by
+    have h := momentAbsListSum_le bucket (fun y => y j) (fun _ => M) hb
+    simp [nsmul_eq_mul] at h
+    refine h.trans (mul_le_mul_of_nonneg_right ?_ hM)
+    simp only [n,List.flatten_cons,List.length_append,Nat.cast_add]
+    exact le_add_of_nonneg_right (by positivity)
+  have h0 := hsum 0 A hA (fun y hy => (ho y (by simp [hy])).1)
+  have h1 := hsum 1 B hB (fun y hy => (ho y (by simp [hy])).2)
+  have hq : |q| ≤ (2*n+1)*A*B := by
+    dsimp [q]
+    refine (abs_add_le _ _).trans (add_le_add (abs_add_le _ _) le_rfl) |>.trans ?_
+    simp only [abs_mul]
+    calc
+      _ ≤ A*(n*B)+(n*A)*B+A*B := add_le_add
+        (add_le_add (mul_le_mul hx.1 h1 (abs_nonneg _) hA)
+          (mul_le_mul h0 hx.2 (abs_nonneg _) (by positivity)))
+        (mul_le_mul hx.1 hx.2 (abs_nonneg _) hA)
+      _ = _ := by ring
+  have hu : momentGroupedNumerator (bucket::rest) i = n*G := by
+    by_cases hz : n = 0
+    · have hf : (bucket::rest).flatten = [] := List.length_eq_zero_iff.mp (by
+        dsimp [n] at hz
+        exact_mod_cast hz)
+      have hzero (bs : List (List (Fin 2 → Rat))) (h : bs.flatten = []) :
+          momentGroupedNumerator bs i = 0 := by
+        induction bs with
+        | nil => rfl
+        | cons ys b ih =>
+          simp only [List.flatten_cons,List.append_eq_nil_iff] at h
+          change momentGroupedBucketLift ys i + momentGroupedNumerator b i = 0
+          rw [h.1,ih h.2]
+          simp [momentGroupedBucketLift,momentOuterProduct,momentGroupedBucketSum]
+      rw [hzero _ hf,hz,zero_mul]
+    · change _ = n*(momentGroupedNumerator (bucket::rest) i / n)
+      field_simp
+  change |momentGroupedGram ((x::bucket)::rest) i - G| ≤ _
+  rw [momentGroupedGram,hm,hnum,hu,show (n*G+q)/(n+1)-G = (q-G)/(n+1) by
+    have hp : 0 < n+1 := by positivity
+    field_simp; ring]
+  rw [abs_div,abs_of_nonneg (by positivity : 0 ≤ n+1),div_le_iff₀ (by positivity)]
+  calc
+    _ ≤ |q|+|G| := by simpa only [sub_eq_add_neg,abs_neg] using abs_add_le q (-G)
+    _ ≤ (2*n+1)*A*B+n*A*B := add_le_add hq hG
+    _ ≤ 3*A*B*(n+1) := by nlinarith only [mul_nonneg hA hB]
+
+private theorem momentSharedGram_append_cross (unit rows : List (Nat × (Nat × (Fin 2 → Rat))))
+    (A B : Rat) (hA : 0 ≤ A) (hB : 0 ≤ B)
+    (hu : ∀ x ∈ unit, |x.2.2 0| ≤ A ∧ |x.2.2 1| ≤ B)
+    (ho : ∀ x ∈ rows, |x.2.2 0| ≤ A ∧ |x.2.2 1| ≤ B) :
+    |momentSharedGram (unit++rows) (finProdFinEquiv (0,1)) -
+      momentSharedGram rows (finProdFinEquiv (0,1))| ≤ 3*(unit.length : Rat)*A*B := by
+  let i : Fin (2*2) := finProdFinEquiv (0,1)
+  induction unit with
+  | nil => simp
+  | cons r rs ih =>
+    have ht := ih (fun x hx => hu x (by simp [hx]))
+    have hl : |momentSharedGram (r::(rs++rows)) i - momentSharedGram (rs++rows) i| ≤ 3*A*B := by
+      rw [momentSharedGram_cons_eq]
+      obtain ⟨bucket,rest,hdiff,hsub⟩ := momentSharedInner_insert_eq (momentKeyBucket r.1 (rs++rows)) r.2
+      rw [hdiff]
+      apply momentGroupedGram_insert_cross _ _ _ _ _ hA hB (hu r (by simp))
+      intro x hx
+      obtain ⟨y,hy,rfl⟩ := hsub x hx
+      obtain ⟨z,hz,rfl⟩ := List.mem_map.mp hy
+      exact (List.mem_append.mp (List.mem_filter.mp hz).1).elim
+        (fun hz => hu z (by simp [hz])) (ho z)
+    change |momentSharedGram (r::(rs++rows)) i - momentSharedGram rows i| ≤ _
+    rw [← sub_add_sub_cancel (momentSharedGram (r::(rs++rows)) i)
+      (momentSharedGram (rs++rows) i) (momentSharedGram rows i)]
+    refine (abs_add_le _ _).trans ((add_le_add hl ht).trans ?_)
+    simp only [List.length_cons,Nat.cast_add,Nat.cast_one]
+    ring_nf
+    exact le_rfl
+
 def momentPairScalarRadius (g h : MomentPairGroup) (l r : List Nat) (b : Nat)
     (A B R : Rat) : Rat :=
   if g = .privacyUnit ∧ h = .singleton ∧ l = [] ∧ r = [] then min 1 (b : Rat)
   else if g = .singleton ∨ g = .privacyUnit then (b : Rat)*A*B
+  else if !h.structural then 3*(b : Rat)*A*B
   else momentPairInsertionFactor g h*(b : Rat)*R^2
 
 theorem momentPairScalarRadius_nonneg (g h : MomentPairGroup) (l r : List Nat) (b : Nat)
@@ -305,6 +405,8 @@ theorem momentPairScalarRadius_nonneg (g h : MomentPairGroup) (l r : List Nat) (
   unfold momentPairScalarRadius
   split
   · exact le_min (by decide) (Nat.cast_nonneg _)
+  split
+  · positivity
   split
   · positivity
   exact mul_nonneg (mul_nonneg (momentPairInsertionFactor_nonneg _ _) (Nat.cast_nonneg _)) (sq_nonneg _)
@@ -317,6 +419,8 @@ theorem momentPairProtected_insert_scalar (g h : MomentPairGroup) (l r : List Na
     (hn : ∀ row ∈ unit, (List.ofFn (fun j =>
       (momentPairObservationFeature l r row j)^2)).sum ≤ R^2)
     (hard : ∀ row ∈ unit, |momentPairObservationFeature l r row 0| ≤ A ∧
+      |momentPairObservationFeature l r row 1| ≤ B)
+    (hold : ∀ u ∈ us, ∀ row ∈ u, |momentPairObservationFeature l r row 0| ≤ A ∧
       |momentPairObservationFeature l r row 1| ≤ B) :
     |momentPairValue (momentPairProtectedData (unit::us)) g h l r -
       momentPairValue (momentPairProtectedData us) g h l r| ≤ momentPairScalarRadius g h l r b A B R := by
@@ -399,6 +503,33 @@ theorem momentPairProtected_insert_scalar (g h : MomentPairGroup) (l r : List Na
         simp only [List.mem_singleton] at hxr
         rw [hxr]
         exact hard row hr
-  exact momentPairProtected_insert g h l r us unit b hb R hR ho hn
+  rename_i hg
+  split
+  · rename_i hinner
+    have hshared (g h : Option Nat) :
+        |momentPairValue (momentPairProtectedData (unit::us)) (momentPairSharedGroup g)
+            (momentPairSharedGroup h) l r -
+          momentPairValue (momentPairProtectedData us) (momentPairSharedGroup g)
+            (momentPairSharedGroup h) l r| ≤ 3*(b : Rat)*A*B := by
+      rw [momentPairOrdinary_eq,momentPairOrdinary_eq]
+      let f (row : MomentPairObservation) := (g.elim 0 row.key,h.elim 0 row.key,
+        momentPairObservationFeature l r row)
+      change |momentSharedGram ((unit++us.flatten).map f) _ - momentSharedGram (us.flatten.map f) _| ≤ _
+      rw [List.map_append]
+      have hc := momentSharedGram_append_cross (unit.map f) (us.flatten.map f) A B hA hB
+        (fun x hx => by obtain ⟨row,hr,rfl⟩ := List.mem_map.mp hx; exact hard row hr)
+        (fun x hx => by
+          obtain ⟨row,hr,rfl⟩ := List.mem_map.mp hx
+          obtain ⟨u,hu,hrow⟩ := List.mem_flatten.mp hr
+          exact hold u hu row hrow)
+      simp only [List.length_map] at hc
+      exact hc.trans (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right
+        (mul_le_mul_of_nonneg_left hb' (by decide)) hA) hB)
+    cases g <;> cases h <;> simp [MomentPairGroup.structural] at hg hinner
+    · exact hshared none none
+    · exact hshared none (some _)
+    · exact hshared (some _) none
+    · exact hshared (some _) (some _)
+  · exact momentPairProtected_insert g h l r us unit b hb R hR ho hn
 
 end OpenDP
