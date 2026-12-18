@@ -5603,3 +5603,7 @@ check_factor_submodel_projection()
 
 
 check_multiple_factor_interaction()
+
+from temporal_regression import check_temporal_regression
+
+check_temporal_regression()

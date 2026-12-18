@@ -153,7 +153,7 @@ symmetric distance.
 | Bounded rows from `moments_domain` | Product blocks, polynomial coordinates, aligned groups and structured scatter or channel blocks |
 | Standalone or grouped calendars from `moment_calendar_domain` | Slot-major row requests, signed lags and occupied scatter |
 | Bounded groups from `grouped_moments_domain` | Grouped products, pair reductions, ordinary products and polynomial coordinates |
-| Timed shared-person groups | Grouped reductions interleaved with signed lags, occupied scatter, lag reductions and covariance requests |
+| Timed shared-person groups | Grouped reductions interleaved with signed lags, occupied scatter, lag reductions and covariance requests; separate complete-window workload |
 
 Occupied scatter supports `within`, `between` and `total` views.
 A total view requires the within and between modes in the plan. Signed
@@ -961,7 +961,70 @@ standard errors or weak-instrument diagnostics are provided.
 | Offset | `"y ~ x + offset(o)"` | `y ~ x + offset(o)` | Ordinary single-response least squares, numeric bounded offset |
 | Quadratic penalty | `LinearModel(..., penalty_matrix=P)` | `dp_lm(..., penalty_matrix=P)` | Finite symmetric PSD matrix in ordered expanded slope axes |
 | Person panel | `panel=("pooled", "within", "between")` | `panel=c("pooled", "within", "between")` | One unweighted response on a protected-person domain |
+| Conditional temporal regression | `LinearModel("y ~ lag(y, 1) + x", person="id", time="slot", slots=12, ...)` | `dp_lm(y ~ lag(y, 1) + x, ..., person="id", time="slot", slots=12)` | Whole-person adjacency; complete windows; numeric OLS, ridge and 2SLS; public history prediction only |
 | Composed covariance (experimental) | `LinearModel("y ~ x+t+(1+t \| id)+(1 \| site)", person="id", ...)` | `dp_lm(y ~ x+t+(1+t \| id)+(1 \| site), ..., person="id")` | Unweighted pooled OLS; private numeric slopes, crossed and nested grouping, optional lag-one residual covariance |
+
+### Conditional temporal regression
+
+`lag(y, 2)` means the value exactly two public slots earlier in the same
+protected person's record, not two rows earlier. Every required slot,
+including the target, must occur exactly once. A lag of two does not by
+itself require lag one. Equations with different required offsets use
+separate samples, but share one calibrated Gaussian release. This is not
+`residual_covariance="lag_one"`, raw pairwise occupancy, or Yule–Walker.
+
+Lean aligns each person independently, using a sparse occupied-slot
+index with duplicate markers. For positive offsets `L`, public row cap
+`b` and slot count `S`, the aligned cap is `min(S - max(L), b - |L|)`
+(with subtraction truncated at zero and `max(∅) = 0`). The earliest usable
+target has `|L|` distinct predecessors before every usable target. The
+aligned row count is private. The checked grouped moment compiler
+shares selected products within each offset set and combines the plans
+on the input person domain before calibration. Python's
+`compile_moment_views` also accepts `{"window": (lags, factors)}` on that
+domain, where a factor is `(field_index, component_index, offset)` and an
+empty factor list requests complete-window mass. Compile these separately
+from raw calendar requests.
+
+```python
+fit = dp.LinearModel(
+    {"arx": "y ~ lag(y, 1) + x", "ar2": dp.LinearModel("y ~ lag(y, 1) + lag(y, 2)", alpha=.25)},
+    person="id", time="slot", slots=12, max_units=1000, max_rows_per_unit=8,
+    bounds={"y": 4., "x": 1.}, response_gram=True, retain_moments=True,
+).fit(rows, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1.))
+fit.predict_temporal([(4, {"x": .2})], [(3, {"y": 1.})], equation="arx")
+fit.refit("y ~ lag(y, 1) + x", alpha=.5)
+```
+
+```r
+fit <- dp_lm(list(arx=y ~ lag(y,1) + x, ar2=dp_equation(y ~ lag(y,1) + lag(y,2), alpha=.25)),
+             rows, unit_of(contributions=1), loss_of(rho=1),
+             person="id", time="slot", slots=12, max_units=1000, max_rows_per_unit=8,
+             bounds=c(y=4,x=1), response_gram=TRUE, retain_moments=TRUE)
+dp_lm_predict_temporal(fit, data.frame(slot=4,x=.2), data.frame(slot=3,y=1), equation="arx")
+dp_lm_refit(fit, formula=y ~ lag(y,1) + x, alpha=.5)
+```
+
+Numeric interactions, multiple responses, contemporaneous nonnegative
+weights and quadratic penalties use the existing least-squares semantics.
+Temporal IV is unweighted and unpenalized; `first_stage=True` (R: `TRUE`)
+in a retained IV refit uses the same windows. Lagging a regressor or
+instrument does not establish exogeneity or remove omitted-person bias.
+A natural AR(1) refit cannot reuse an AR(2)-only draw: it needs its own
+window support. Compatible projections preserve the original draw,
+decoder and scale. Summaries describe the released conditional fit;
+`invalid_mass` flags a nonpositive noisy mass. Independent-row contrasts
+and private rowwise prediction are unavailable.
+
+Public forecasts accept explicit target times, exogenous inputs and
+history, return results in input target order, and flag missing or
+ambiguous history. Opt-in recursive prediction feeds back earlier
+predicted responses within the same equation, not observed responses at
+forecast slots. It uses no retained histories and does not imply
+stationarity. No joint random effects, dynamic-panel correction or
+confidence intervals are provided for temporal formulas. See the
+[paired joint-versus-split simulation](experiments/temporal_regression_simulation.md)
+for utility at equal whole-person privacy loss.
 
 An offset fits the contrast `y - o` of the released response columns and
 adds `o` back for public named-row prediction. It has no coefficient axis.

@@ -2142,6 +2142,10 @@ def compile_moment_views(input_domain, input_metric=None, *, consumers):
     `view="within"`, `"between"` and `"total"` aliases. Grouped domains
     support products and reductions. Timed shared-person domains also
     support calendar, lag reduction and covariance requests in one plan.
+    A separate complete-window workload uses `{"window": (lags, factors)}`
+    for one sum of products: `lags` are required positive offsets in
+    addition to zero, and each factor is `(field, component, offset)`.
+    Empty factors request the (private) complete-window mass.
 
     Width is `tx.output_domain.size`. A view returns logical scalars in
     its request order, using each request's ordinary output order. Names
@@ -2190,8 +2194,55 @@ def _compile_shared_pair_views(domain, requests, *, metric=None, priority=None, 
     return tx, views, audit
 
 
+def _compile_window_moment_views(space, consumers):
+    domain = space.domain
+    if not isinstance(domain, MomentGroupedDomain) or domain.time_key is None:
+        raise ValueError('Complete windows require timed protected-person records')
+    groups = {}
+    uses = {}
+    for name, requests in consumers.items():
+        uses[name] = []
+        for request in requests:
+            if set(request) != {'window'}:
+                raise ValueError('Compile complete-window views separately from raw calendar or grouped views')
+            lags, factors = request['window']
+            lags = tuple(sorted({_word(h) for h in lags}))
+            if any(not 0 < h < domain.slots for h in lags):
+                raise ValueError('Window horizons must be positive and smaller than the public calendar')
+            factors = tuple(sorted(tuple(map(_word, ref)) for ref in factors))
+            if any(h and h not in lags for _, _, h in factors):
+                raise ValueError('A factor must use a required window offset')
+            groups.setdefault(lags, set()).add(factors)
+            uses[name].append((lags, factors))
+
+    def pair(a, b):
+        return _Value(_call('value_pair', a._h, b._h))
+
+    def nats(xs):
+        return _encode(_Code.NAT_LIST, xs)
+
+    parts, keys = [], []
+    for lags, terms in sorted(groups.items()):
+        refs = sorted({(i,h) for term in terms for i,_,h in term})
+        def mapped(term):
+            return tuple(sorted((refs.index((i,h)),j) for i,j,h in term))
+        terms = sorted(terms, key=mapped)
+        keys.extend((lags,term) for term in terms)
+        header = pair(nats(lags), nats([x for ref in refs for x in ref]))
+        parts.append(pair(header, _moment_list(nats([x for ref in mapped(term) for x in ref]) for term in terms)))
+    args = _moment_list(parts)
+    tx = _construct(Transformation, 'make_temporal_moment_views', space, None, args._h)
+    _, rows = _decode(_Value(_call('moment_views', tx._h)))
+    rows = {key: tuple((j, -q if neg else q) for j, (neg, q) in row)
+            for key, row in zip(keys, rows, strict=True)}
+    return tx, {name: _SparseMomentView(tuple(rows[key] for key in used), tx.output_domain.size)
+                for name, used in uses.items()}
+
+
 def _plan_moment_views(space, consumers):
     domain = space.domain
+    if any('window' in r for requests in consumers.values() for r in requests):
+        return _compile_window_moment_views(space, consumers)
     if isinstance(domain, MomentGroupedDomain):
         uses = {name: tuple(_lower_grouped_moment_requests(domain, requests))
                 for name, requests in consumers.items()}

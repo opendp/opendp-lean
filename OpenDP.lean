@@ -5,6 +5,7 @@ public import OpenDP.Transformations
 public import OpenDP.Transformations.MomentDecoder
 public import OpenDP.Transformations.MomentLagCalendarViews
 public import OpenDP.Transformations.MomentLagJoint
+public import OpenDP.Transformations.MomentTemporal
 public import OpenDP.Transformations.RowMomentPlan
 public import OpenDP.Measurements
 public import OpenDP.Measurements.MomentFitPlan
@@ -1362,6 +1363,15 @@ def ffiLinearOffsetMoments (release tag offset : Value) : Option Value := do
   let rows ← rows.mapM (·.mapM fun (i,q) => do return (← indices[i]?,q))
   return .product (.mk .f64Array ⟨values⟩) (.list (rows.map momentSparseRowValue).toArray)
 
+def linearDiagnosticsValue (d : LinearFitLayout) (s : FitSummary) (fit : LinearFitState)
+    (clip : Option DesignClip) (grouped : Bool) : Value :=
+  let residual := d.residualCross? s fit clip
+  .list #[.optional ((d.condition? s clip grouped).map (Value.mk .float)),
+    .optional (residual.bind fitSummaryMatrixValue?),
+    .optional ((residual.bind (d.rSquared? s)).map fun ratios =>
+      .list (ratios.map fun v => .optional ((v.bind fitRound?).map (Value.mk .float)))),
+    .mk .bool d.design.intercept]
+
 @[export odp_lean_linear_fit_diagnostics]
 def ffiLinearFitDiagnostics (release state offset : Value) (panel : UInt8) : Option Value := do
   let refs ← rowFieldRefs? (← offset.as .natList)
@@ -1385,12 +1395,7 @@ def ffiLinearFitDiagnostics (release state offset : Value) (panel : UInt8) : Opt
     let s ← source.moments.summaryLayout.decodeBlocks? data
     let s ← if refs.isEmpty then some s else s.subtractOffset?
     some (d,s,target.clip,false)
-  let residual := d.residualCross? s fit clip
-  return .list #[.optional ((d.condition? s clip grouped).map (Value.mk .float)),
-    .optional (residual.bind fitSummaryMatrixValue?),
-    .optional ((residual.bind (d.rSquared? s)).map fun ratios =>
-      .list (ratios.map fun v => .optional ((v.bind fitRound?).map (Value.mk .float)))),
-    .mk .bool d.design.intercept]
+  return linearDiagnosticsValue d s fit clip grouped
 
 /-- Solve a structural equation from a checked instrument summary. -/
 @[export odp_lean_fit_iv]
@@ -1589,6 +1594,163 @@ def compileEqualityMoments? {K : Type} (d : MomentGroupedDomain K)
     Option (MomentDatasetProgram d × List (List (Nat × Rat))) := do
   let (t,rows,_) ← compileEqualityMomentsProfile? d keyCount key logical views allocation false
   return (t,rows)
+
+structure TemporalFitPart where
+  lags : List Nat
+  refs : List (Nat × Nat)
+  joint : JointFitLayout
+  consumers : FitConsumers
+
+def temporalFitParts? (schema : Value) : Option (List TemporalFitPart) := do
+  (← fitTuple? schema).mapM fun item => do
+    let header ← item.first
+    let lags ← (← header.first).as .natList
+    let refs ← rowFieldRefs? (← (← header.second).as .natList)
+    let payload ← item.second
+    let joint ← readJointFitLayout? (← payload.first)
+    let consumers ← fitConsumers? (← joint.inputDomain?) (← payload.second)
+    return ⟨lags,refs,joint,consumers⟩
+
+def compileTemporalMoments? (s : PackedSpace) (partitions : Value) (fit : Bool) : Option Packed := do
+  let ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ := s | none
+  let p ← momentPersonCalendar? d
+  if d.vector.size.isSome || d.vector.elementDomain.vector.size.isSome then none else
+  let head::rest ← fitTuple? partitions | none
+  let compile := fun item => do
+    let header ← Value.first item
+    let lags ← (← header.first).as .natList
+    let pairs ← rowFieldRefs? (← (← header.second).as .natList)
+    if lags != lags.mergeSort (· ≤ ·) ||
+        (fit && lags != (((pairs.map Prod.snd).filter (· != 0)).mergeSort (· ≤ ·)).eraseDups) ||
+        pairs != (pairs.mergeSort (fun a b => (@compare _ lexOrd a b).isLE)).eraseDups then none else
+    if hw : lags.Nodup ∧ ∀ h ∈ lags, 0 < h then
+      let w : MomentWindow := ⟨lags,hw.1,hw.2⟩
+      let refs ← pairs.toArray.mapM fun (field,offset) => do
+        if h : field < p.domain.row.fields.size ∧ (offset = 0 ∨ offset ∈ w.lags) then
+          some (⟨⟨field,h.1⟩,offset,h.2⟩ : MomentWindowField p.domain.row w)
+        else none
+      if w.cap p.slots d.vector.elementDomain.maxRows == 0 then none else
+      let align := p.windowMap w refs false
+      let flat := momentDatasetDomain (w.fields refs) d.maxRows false
+      let specs ← item.second
+      let (terms,tag) ← if fit then do
+        let c ← fitConsumers? flat specs
+        let joint ← c.jointLayout?
+        if !joint.valid || joint.mapping.isSome || c.linear.any (fun consumer =>
+          match consumer.outputTag.source with
+          | .linear l => l.design.terms.flatten.any l.design.responses.contains ||
+              (consumer.offset && consumer.layout.design.responses.getLast?.any l.design.responses.contains)
+          | _ => true) then none else
+        let used := (joint.layouts.flatMap fun l =>
+          (l.design.responses ++ l.design.weight.toList ++ l.design.terms.flatten).map Prod.fst).eraseDups
+        if used.length != pairs.length then none else
+        some (joint.monomials,Value.product header (.product (jointFitLayoutValue joint) specs))
+      else some (← linearTerms? specs,.mk .nat 0)
+      let (program,rows) ← compileEqualityMoments? align.outputDomain none (fun _ _ => 0)
+        (← terms.toArray.mapM fun term => do
+          let indices ← term.mapM fun ref => do
+            let _ ← ref.index? flat.vector.elementDomain
+            return ((flat.vector.elementDomain.fields.toList.take ref.1).map (·.width)).sum + ref.2
+          return [⟨.singleton,.all,indices,[],1⟩]) true
+      let program : MomentDatasetProgram d := program.pullback align.eval
+        (fun xs hx => align.valid xs ⟨⟨trivial,hx.1.2⟩,hx.2⟩)
+        (fun h => h.mapUnits _)
+      return (program,rows,tag,lags)
+    else none
+  let (first,rows,tag,lags) ← compile head
+  let (program,rows,tags,_) ← rest.foldlM (fun (program,rows,tags,seen) item => do
+    let (next,more,tag,lags) ← compile item
+    if seen.contains lags then none else
+    return (program.append next,rows ++ more.map (·.map fun (i,q) => (program.width+i,q)),
+      tags.push tag,lags::seen)) (first,rows,#[tag],[lags])
+  return packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩
+    (← program.toTransformation?) (some (.product (.list tags) (.list (rows.map momentSparseRowValue).toArray)))
+
+@[export odp_lean_make_temporal_fit_layout]
+def ffiMakeTemporalFitLayout (s : PackedSpace) (partitions : Value) : Option Packed :=
+  compileTemporalMoments? s partitions true
+
+@[export odp_lean_make_temporal_moment_views]
+def ffiMakeTemporalMomentViews (s : PackedSpace) (partitions : Value) : Option Packed :=
+  compileTemporalMoments? s partitions false
+
+def TemporalFitPart.translate? (source target : TemporalFitPart) (tag : FitPlanLayout) :
+    Option FitPlanLayout := do
+  let .linear l := tag.source | none
+  let d ← source.joint.inputDomain?
+  let translate : LinearFieldRef → Option LinearFieldRef := fun (i,j) => do
+    let ref ← target.refs[i]?
+    return (← source.refs.findIdx? (· == ref),j)
+  let design := l.design
+  let responses ← design.responses.mapM translate
+  let terms ← design.terms.mapM (·.mapM translate)
+  let weight ← design.weight.mapM translate
+  let design := { design with responses,terms,weight }
+  let layout : LinearFitLayout := ⟨d,design⟩
+  if !layout.valid then none else some ⟨.linear layout,none,none⟩
+
+def temporalFitSelect? (source target : Packed) :
+    Option (List (TemporalFitPart × TemporalFitPart × Nat) × Nat × List (List (Nat × Rat))) := do
+  let ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ := source.inputSpace | none
+  let ⟨⟨.momentShared,.symmetric⟩,e,_,_⟩ := target.inputSpace | none
+  if d != e then none else
+  let (schema,width,rows) ← fitPlanRows? source
+  let (tags,_,_) ← fitPlanRows? target
+  let source ← temporalFitParts? schema
+  let target ← temporalFitParts? tags
+  let indexed := (source.foldl (fun (start,parts) p =>
+    (start+p.joint.monomials.length,(p,start)::parts)) (0,[])).2
+  let selected ← target.mapM fun t => do
+    let (s,start) ← indexed.find? (fun (p,_) => p.lags == t.lags)
+    let required := t.consumers.linear.flatMap fun c => c.tag :: c.auxiliary
+    let _ ← required.mapM fun r => do s.joint.selection? (← s.translate? t r)
+    return (s,t,start)
+  return (selected,width,rows)
+
+@[export odp_lean_fit_temporal_release]
+def ffiFitTemporalRelease (source target : Packed) (release : Value) (firstStage : UInt8) : Option Value := do
+  if firstStage > 1 then none else
+  let (selected,width,rows) ← temporalFitSelect? source target
+  let data ← (← fitDecode? width rows release).data.mapM decodeFloat
+  let results ← selected.mapM fun (s,t,start) => do
+    let get ← s.joint.selector? (data.extract start (start+s.joint.monomials.length))
+    let select := fun r => (s.translate? t r).bind get
+    let stages := t.consumers.linear.map fun c =>
+      if firstStage == 0 then some c else match c.estimator with
+      | .iv _ =>
+        let layout := { c.layout with design := { c.layout.design with responses := c.layout.design.responses.dropLast } }
+        some { c with layout, estimator := .leastSquares 0 }
+      | _ => none
+    let (_,states) ← ({ t.consumers with linear := stages.filterMap id, allowUnavailable := true }).fit? select
+    let entries := (stages.foldl (fun (out,rest) c => match c,rest with
+      | some request,state::rest => (out.push (some (request,state)),rest)
+      | _,_ => (out.push none,rest)) (#[],states)).1
+    return .list (entries.map fun entry => match entry with
+    | none => .product (.optional none) (.product (.mk .bool false) (.optional none))
+    | some (c,state) =>
+      let mass := (select c.tag).bind (·.mass)
+      let diagnostics := do
+        let f ← state
+        let .linear l := c.outputTag.source | none
+        let summary ← match c.estimator with
+          | .iv _ => select c.outputTag
+          | _ => if c.offset then (select c.tag).bind FitSummary.subtractOffset? else select c.tag
+        return linearDiagnosticsValue l summary f none false
+      Value.product (.optional (state.map fun f => .product (fitPlanLayoutValue c.outputTag) (linearStateValue f)))
+        (.product (.mk .bool (mass.any (· ≤ 0))) (.optional diagnostics)))
+  return .list results.toArray
+
+@[export odp_lean_temporal_fit_selection]
+def ffiTemporalFitSelection (source target : Packed) : Option Value := do
+  let (selected,_,_) ← temporalFitSelect? source target
+  let all ← selected.mapM fun (s,t,start) => do
+    let remap (term : LinearTerm) := term.mapM fun (i,j) => do
+      let ref ← t.refs[i]?
+      return (← s.refs.findIdx? (· == ref),j)
+    t.joint.monomials.mapM fun term => do
+      let mapped ← remap term
+      return start + (← s.joint.monomials.findIdx? (· == mapped))
+  return .mk .natList all.flatten
 
 /-- Bind one grouped formula to the existing equality workload. The optional
     factor is appended inside each complete protected unit. -/
