@@ -303,6 +303,13 @@ local({
     gap_forecast <- dp_lm_predict_temporal(retained,data.frame(slot=c(1,3)),
         data.frame(slot=c(0,2),y=c(1,99)),recursive=TRUE,equation='ar1')
     stopifnot(identical(gap_forecast[[2]]$reason,'missing y at slot 2'))
+    forecast <- function(targets, history, recursive=FALSE) {
+        dp_lm_predict_temporal(retained,targets,history,recursive=recursive,equation='ar1')
+    }
+    stopifnot(close(forecast(data.frame(slot=1,id='a'),data.frame(slot=0,id='a',y=1))[[1]]$value,32/15-.15),
+              inherits(try(forecast(data.frame(slot=1,id='a'),data.frame(slot=0,id='b',y=1)),silent=TRUE),'try-error'),
+              inherits(try(forecast(data.frame(slot=2),data.frame(slot=0:1,id=1:2,y=1:2),TRUE),silent=TRUE),'try-error'),
+              inherits(try(forecast(data.frame(slot=1,id=NA_character_),data.frame(slot=0,y=1)),silent=TRUE),'try-error'))
 
     # Independently aligned 2SLS and first-stage references.
     set.seed(23)

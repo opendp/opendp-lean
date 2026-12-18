@@ -1130,6 +1130,7 @@ class LinearState(TransformationMixin):
     temporal_slots: int | None = None
     temporal_offsets: tuple = ()
     temporal_diagnostics: tuple | None = None
+    _temporal_person: str | None = None
 
     @property
     def named_coefficients(self):
@@ -1187,7 +1188,11 @@ class LinearState(TransformationMixin):
         return [row[0] for row in predictions] if len(self.response_names_) == 1 else predictions
 
     def predict_temporal(self, targets, history, *, recursive=False):
-        """Predict at public (slot, fields) targets using public (slot, fields) history."""
+        """Predict from public (slot, fields) pairs for one trajectory per call.
+
+        Person IDs may be omitted. If supplied under the fitted person column,
+        they must be nonmissing and agree across targets and history.
+        """
         if self.temporal_slots is None:
             raise ValueError('Expected a temporal state')
         return _predict_temporal(self, targets, history, recursive)
@@ -1627,11 +1632,23 @@ def _mixed_fit_plan(model, domain, metric, blocks, source=None, *, physical_gain
 
 
 def _predict_temporal(state, targets, history, recursive):
+    people = set()
+
     def record(pair):
         t, fields = pair
         t = index(t)
         if not 0 <= t < state.temporal_slots or not isinstance(fields, Mapping):
             raise ValueError('Expected an in-range integer slot and named public fields')
+        if state._temporal_person in fields:
+            person = fields[state._temporal_person]
+            try:
+                if person is None or not bool(person == person):
+                    raise ValueError
+                people.add(person)
+            except (TypeError, ValueError) as err:
+                raise ValueError('Expected a nonmissing hashable public person identifier') from err
+            if len(people) > 1:
+                raise ValueError('Temporal prediction requires a single person per call')
         return t, fields
 
     targets = list(map(record, targets))
@@ -1747,6 +1764,7 @@ class _TemporalFitPlan(FitPlan):
                 if first_stage:
                     label = (value[0][1][1], *label[1:])
                 states[position] = replace(_linear_state(value, *label), temporal_slots=self._roles[2],
+                                           _temporal_person=self._roles[0],
                                            temporal_offsets=(0, *offsets), temporal_diagnostics=diagnostics,
                                            fixed_status=('invalid_mass',) if invalid_mass else ())
         return tuple(states)
@@ -1757,8 +1775,12 @@ def _temporal_fit_plan(model, domain, metric):
             or domain.row_domain.fixed or domain.row_domain.factor is not None or model.schema is not None
             or model.design_clip is not None or model.panel is not None or model.residual_covariance is not None):
         raise ValueError('Temporal formulas need variable-size timed person records and numeric fields')
+    if any(v is not None for v in (model.responses, model.terms, model.intercept)):
+        raise ValueError('Supply a formula or an explicit design; timed fits require a formula')
     params = model._parameter_snapshot()
     formula = params['formula']
+    if not isinstance(formula, (str, Mapping)):
+        raise ValueError('Timed fits require a formula')
     equations = tuple(formula.values()) if isinstance(formula, Mapping) else (formula,)
     source = domain.row_domain
     _, aliases = model._column_refs(source)
@@ -2574,6 +2596,7 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
                     yield row
 
     def predict_temporal(self, targets, history, *, recursive=False, equation=None):
+        """Predict for one public trajectory; see :meth:`LinearState.predict_temporal`."""
         state = self.state_
         if isinstance(state, dict):
             if equation not in state:

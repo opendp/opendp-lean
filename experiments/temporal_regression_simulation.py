@@ -1,6 +1,8 @@
-"""Paired utility experiment: identical complete windows, joint vs equal-split zCDP."""
+"""Paired complete-window geometry, zCDP allocation and fixed public ridge audit."""
 import argparse
 import json
+import math
+from fractions import Fraction
 
 import numpy as np
 import opendp.prelude as dp
@@ -16,9 +18,39 @@ def simulate(people, cap, order, ragged, trials, rho):
     joint = dp.LinearModel(formulas,**settings).plan()
     split = [dp.LinearModel(f,**settings).plan() for f in formulas.values()]
     plans = [joint,*split]
-    budgets = [dp.PrivacyBudget(zCDP=(b,0.)) for b in (rho,rho/2,rho/2)]
-    scales = [dp.binary_search_param(lambda scale: p.make_measurement(scale=scale),1,b)
-              for p,b in zip(plans,budgets,strict=True)]
+    maps = [p.transformation.map(1) for p in plans]
+    proportional = maps[1]**2 / (maps[1]**2 + maps[2]**2)
+
+    def calibrate(p, budget):
+        b = float(budget)
+        if Fraction(b) > budget:
+            b = math.nextafter(b, 0.)
+        return dp.binary_search_param(lambda scale: p.make_measurement(scale=scale),1,
+                                      dp.PrivacyBudget(zCDP=(b,0.)))
+
+    def allocate(short_share):
+        return [calibrate(p, Fraction(rho)*share) for p,share in
+                zip(split,(short_share,1-short_share),strict=True)]
+
+    joint_scale = calibrate(joint,Fraction(rho))
+    allocations = {name: allocate(share) for name,share in (
+        ('split', Fraction(1,2)), ('proportional', proportional),
+        ('long75', Fraction(1,4)), ('long90', Fraction(1,10)))}
+    np.testing.assert_allclose(allocations['proportional'], joint_scale, rtol=1e-11, atol=0)
+    # Each short/long block attains its coordinatewise endpoint simultaneously.
+    witness = [[([t],[[1.],[1.]]) for t in range(cap)]]
+    witness_norms = [np.linalg.norm(p.transformation(witness)) for p in plans]
+    np.testing.assert_allclose(witness_norms, np.asarray(maps,dtype=float), rtol=1e-11, atol=0)
+    # This restricted model has the SAME support as the long model; dropping
+    # x does not change eligibility, because it is contemporaneous and bounded.
+    restricted = formulas['long'].removesuffix(' + x')
+    restricted_plan = dp.LinearModel(restricted,**settings).plan()
+    shared = dp.LinearModel({'long':formulas['long'],'restricted':restricted},**settings).plan()
+    assert shared.transformation(witness) == split[1].transformation(witness)
+    assert shared.transformation.map(1) == maps[2]
+    shared_split = math.hypot(float(maps[2]),float(restricted_plan.transformation.map(1)))/math.sqrt(2*rho)
+    # With this unit decoder, the encoded SD is also each decoded entry's SD.
+    ridge = {f'ridge{k}sd':dp.LinearModel(formulas,alpha=k*joint_scale,**settings).plan() for k in (1,4,16)}
 
     def data(n, sparse):
         rows, references = [], [[],[]]
@@ -52,30 +84,57 @@ def simulate(people, cap, order, ragged, trials, rho):
     for i,s in enumerate(clean_states):
         np.testing.assert_allclose(clean[i],[s.intercept_[0],*s.coef_[0]],atol=1e-12)
     truth = [[0,.45,.3],[0,.45,-.15,*([0]*(order-2)),.3]]
-    metrics = {k:[[],[]] for k in ('joint','split')}
+    np.testing.assert_array_equal(shared.transformation(rows),zb)
+    shared_states = fit(shared,zb)
+    assert shared_states[0] == fit(split[1],zb)[0]
+    restricted_fit = fit(restricted_plan,restricted_plan.transformation(rows))[0]
+    assert shared_states[1].rank_ == restricted_fit.rank_
+    np.testing.assert_array_equal(shared_states[1].intercept_,restricted_fit.intercept_)
+    np.testing.assert_array_equal(shared_states[1].coef_,restricted_fit.coef_)
+    noise_view = joint.moments_from_release(z).noise.view
+    assert all(len(row) == 1 and row[0][1] == 1 for row in noise_view.rows)
+    metrics = {k:[[],[]] for k in ('joint',*allocations,*ridge)}
+    deficient = {k:[0,0] for k in metrics}
     for _ in range(trials):
         ga,gb = rng.normal(size=len(za)),rng.normal(size=len(zb))
-        pairs = (fit(joint,z+scales[0]*np.r_[ga,gb]),
-                 (fit(split[0],za+scales[1]*ga)[0],fit(split[1],zb+scales[2]*gb)[0]))
-        for method,states in zip(metrics,pairs,strict=True):
+        draw = joint.moments_from_release(z+joint_scale*np.r_[ga,gb],scale=joint_scale)
+        pairs = {'joint':joint.fit_from_moments(draw)}
+        pairs.update({k:(fit(split[0],za+sa*ga)[0],fit(split[1],zb+sb*gb)[0])
+                      for k,(sa,sb) in allocations.items()})
+        pairs.update({k:p.fit_from_moments(draw) for k,p in ridge.items()})
+        for method,states in pairs.items():
             for i,s in enumerate(states):
-                if s is None or s.rank_ != len(clean[i])-1 or s.fixed_status:
+                bad_mass_or_solve = s is None or bool(s.fixed_status)
+                rank_deficient = not bad_mass_or_solve and s.rank_ != len(clean[i])-1
+                deficient[method][i] += int(rank_deficient)
+                if bad_mass_or_solve or (rank_deficient and method not in ridge):
                     metrics[method][i].append(None)
                     continue
                 beta = np.array([s.intercept_[0],*s.coef_[0]])
                 error = beta-clean[i]
-                metrics[method][i].append([np.linalg.norm(error),np.mean((test[i][:,:-1]@error)**2)**.5])
+                x,y = test[i][:,:-1],test[i][:,-1]
+                metrics[method][i].append([np.linalg.norm(error),np.mean((x@error)**2)**.5,
+                                           np.mean((x@beta-y)**2)**.5])
     print(json.dumps(dict(people=people,cap=cap,slots=slots,order=order,ragged=ragged,trials=trials,rho=rho,
         targets=list(map(len,train)),possible=[people*(slots-h) for h in (1,order)],
-        width=list(map(len,(z,za,zb))),map1=[float(p.transformation.map(1)) for p in plans],scale=scales,
+        width=list(map(len,(z,za,zb))),map1=list(map(float,maps)),witness_norms=witness_norms,
+        scale=[joint_scale,*allocations['split']],allocations=allocations,
+        shared_window=dict(width=[len(zb),len(restricted_plan.transformation(witness))],
+                           scale=[calibrate(shared,Fraction(rho)),shared_split]),
         clean_coefficient_error=[np.linalg.norm(a-b) for a,b in zip(clean,truth,strict=True)],
         clean_prediction_rmse=[np.mean((t[:,:-1]@a-t[:,-1])**2)**.5 for a,t in zip(clean,test,strict=True)],
-        noise_results={method:[summarize(vals) for vals in result] for method,result in metrics.items()})))
+        zero_prediction_rmse=[np.mean(t[:,-1]**2)**.5 for t in test],
+        persistence_prediction_rmse=[np.mean((t[:,1]-t[:,-1])**2)**.5 for t in test],
+        rank_deficient=deficient,
+        noise_results={k:[summarize(v,b) for v,b in zip(result,metrics['joint'],strict=True)]
+                       for k,result in metrics.items()})))
 
 
-def summarize(values):
+def summarize(values, baseline):
     ok = [v for v in values if v is not None]
-    return dict(failed=len(values)-len(ok),median_error=np.median(ok,axis=0).tolist() if ok else None)
+    paired = [v[2]-b[2] for v,b in zip(values,baseline,strict=True) if v is not None and b is not None]
+    return dict(failed=len(values)-len(ok),median_error=np.median(ok,axis=0).tolist() if ok else None,
+                paired_n=len(paired),median_paired_prediction_delta=float(np.median(paired)) if paired else None)
 
 
 if __name__ == '__main__':

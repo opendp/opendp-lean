@@ -82,10 +82,20 @@ def check_temporal_regression():
     rejects(lambda: dp.LinearModel('y ~ lag(y, 6)',**options).plan())
     rejects(lambda: dp.LinearModel('y ~ lag(y, 1.0)',**options).plan())
     rejects(lambda: dp.LinearModel('y ~ y + lag(y, 1)',**options).plan())
+    for formula in (ar1, formulas):
+        for explicit in (dict(intercept=False), dict(responses=['y']), dict(terms=[])):
+            rejects(lambda: dp.LinearModel(formula, **options, **explicit).plan())
+    no_intercept = dp.LinearModel(ar1 + ' - 1', **options).plan()
+    assert no_intercept.make_measurement(scale=0)(rows)[0].intercept_ == (0.,)
 
     history = [(0,{'y':1}),(3,{'y':6}),(3,{'y':9})]
     preds = states[0].predict_temporal([(2,{}),(1,{}),(4,{})],history)
     assert [x['reason'] for x in preds] == ['missing y at slot 1',None,'ambiguous history at slot 3']
+    predict = states[0].predict_temporal
+    assert predict([(1,{'id':'a'})],[(0,{'id':'a','y':1})]) == [preds[1]]
+    rejects(lambda: predict([(1,{'id':'a'})],[(0,{'id':'b','y':1})]))
+    rejects(lambda: predict([(2,{})],[(0,{'id':'a','y':1}),(1,{'id':'b','y':2})],recursive=True))
+    rejects(lambda: predict([(1,{'id':None})],[(0,{'y':1})]))
     recursive = states[0].predict_temporal([(2,{'y':99}),(1,{'y':-99})],history+[(1,{'y':100})],recursive=True)
     np.testing.assert_allclose([x['value'] for x in recursive], [32/15-.15*(32/15-.15),32/15-.15])
     assert states[0].predict_temporal([(1,{}),(3,{})],[(0,{'y':1}),(2,{'y':99})],
@@ -102,7 +112,9 @@ def check_temporal_regression():
     context = dp.Context.compositor(rows,dp.unit_of(contributions=1),dp.loss_of(rho=1.),
                                     domain=tx.input_domain,split_evenly_over=1)
     fitted = context.query().sklearn(model).release()
-    fitted.refit(ar1)
+    refitted = fitted.refit(ar1)
+    rejects(lambda: fitted.predict_temporal([(1,{'id':'a'})],[(0,{'id':'b','y':1})],equation='ar1'))
+    rejects(lambda: refitted.predict_temporal([(1,{'id':'a'})],[(0,{'id':'b','y':1})]))
     rejects(lambda: fitted.refit('y ~ lag(y,3)'))
     assert len(context.current_privacy_loss()) == 1 and not context.remaining_privacy_loss()
 

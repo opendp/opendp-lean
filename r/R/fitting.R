@@ -845,6 +845,18 @@ dp_lm_predict_temporal <- function(object, targets, history, recursive = FALSE, 
     }
     ts <- check(targets)
     hs <- check(history)
+    person <- object$temporal_person
+    people <- lapply(list(targets, history), function(data) {
+        if (!person %in% names(data)) return(list())
+        ids <- data[[person]]
+        if (!is.atomic(ids) || !is.null(dim(ids)) || anyNA(ids))
+            stop('expected nonmissing scalar public person identifiers')
+        if (is.factor(ids)) ids <- as.character(ids)
+        if (is.integer(ids)) ids <- as.double(ids)
+        as.list(unique(ids))
+    })
+    if (length(unique(c(people[[1L]], people[[2L]]))) > 1L)
+        stop('temporal prediction requires a single person per call')
     recursive <- .flag(recursive)
     seen <- split(seq_along(hs), sprintf('%.0f', hs))
     forecast <- list()
@@ -965,6 +977,7 @@ dp_lm_predict_temporal <- function(object, targets, history, recursive = FALSE, 
         }
         model <- .lm_state(p, item[[1L]])
         model[c('temporal_slots','temporal_time','temporal_offsets')] <- p[c('temporal_slots','temporal_time','temporal_offsets')]
+        model$temporal_person <- plan$person
         model$temporal_invalid_mass <- item[[2L]][[1L]]
         model$temporal_diagnostics <- item[[2L]][[2L]]
         model

@@ -70,7 +70,9 @@ dp_lm_predict_temporal(object, targets, history, recursive = FALSE, equation = N
   \item{object}{Released fitted state. For temporal prediction this may also
     be a named fit or a retained fit.}
   \item{targets, history}{Explicit public data frames for one trajectory, each
-    with the declared time column. Targets require current predictors, not responses.}
+    with the declared time column. The person column may be omitted; if supplied,
+    its identifiers must be nonmissing and agree across both frames.
+    Targets require current predictors, not responses.}
   \item{recursive}{Feed earlier predicted responses into later targets in slot
     order instead of using observed responses at forecast slots.}
   \item{equation}{Name to select from a joint fit.}

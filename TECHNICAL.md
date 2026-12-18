@@ -1017,7 +1017,9 @@ decoder and scale. Summaries describe the released conditional fit;
 and private rowwise prediction are unavailable.
 
 Public forecasts accept explicit target times, exogenous inputs and
-history, return results in input target order, and flag missing or
+history for one trajectory per call. If the declared person column is
+supplied, its identifiers must agree across targets and history. The
+forecasts return results in input target order and flag missing or
 ambiguous history. Opt-in recursive prediction feeds back earlier
 predicted responses within the same equation, not observed responses at
 forecast slots. It uses no retained histories and does not imply
