@@ -369,7 +369,7 @@ dp_moment_view <- function(transformation, release, domain, terms) {
     c(.lm_adapter(prepared, source[[2L]][[2L]]), list(schema=tag, input_metric=prepared$input_metric, ols=prepared$ols))
 }
 
-.lm_mixed_plan <- function(parsed, formula, domain, metric, person, time, slots, source = NULL) {
+.lm_mixed_plan <- function(parsed, formula, domain, metric, person, time, slots, source = NULL, pooled_gain = 1) {
     blocks <- parsed$random
     parsed$random <- list()
     prepared <- .lm_prepare(parsed,domain,0,NULL,TRUE,person)
@@ -408,7 +408,7 @@ dp_moment_view <- function(transformation, release, domain, terms) {
         return(source)
     }
     space <- make_space(domain,metric)
-    bound <- .call("make_mixed_fit_layout",space$handle,prepared$spec,specs,!is.null(time))
+    bound <- .call("make_mixed_fit_layout",space$handle,prepared$spec,specs,.fit_encode("float",pooled_gain),!is.null(time))
     schema <- .decode(.call("value_first",.call("moment_views",bound)))
     tag <- schema[[2L]][[1L]]
     c(.lm_tag_adapter(prepared,tag),list(bound=bound,alpha=0,person=person,time=time,slots=slots,
@@ -440,8 +440,10 @@ dp_equation <- function(formula, alpha = 0, response_gram = FALSE, penalty_matri
 dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric = symmetric_distance(),
                        transformation = NULL, extra = list(), response_gram = FALSE,
                        design_clip = NULL, design_rows = NULL, person = NULL, panel = NULL, penalty_matrix = NULL,
-                       time = NULL, slots = NULL, residual_covariance = NULL) {
+                       time = NULL, slots = NULL, residual_covariance = NULL, pooled_gain = 1) {
     .lm_alpha(alpha)
+    if (!is.numeric(pooled_gain) || length(pooled_gain) != 1L || !is.finite(pooled_gain) ||
+        pooled_gain < 2^-32 || pooled_gain > 2^32) stop("pooled_gain must be a number in [2^-32, 2^32]")
     if (!is.null(panel)) {
         if (!isTRUE(domain$grouped) || !is.character(panel) || !length(panel) || anyNA(panel) ||
             anyDuplicated(panel) || any(!panel %in% .lm_panel_effects) || !is.null(weight) || alpha != 0)
@@ -464,8 +466,9 @@ dp_lm_plan <- function(formula, domain, alpha = 0, weight = NULL, input_metric =
         if (!is.null(panel) || !is.null(weight) || !is.null(design_clip) || !is.null(design_rows) ||
             !is.null(transformation) || length(extra) || !is.null(penalty_matrix) || alpha != 0)
             stop("composed covariance uses one checked unweighted OLS plan")
-        return(.lm_mixed_plan(parsed,formula,domain,input_metric,person,time,slots))
+        return(.lm_mixed_plan(parsed,formula,domain,input_metric,person,time,slots,pooled_gain=pooled_gain))
     }
+    if (pooled_gain != 1) stop("pooled_gain is only available on composed covariance fits")
     single_iv <- !named && !is.null(parsed$iv)
     special_single <- !named && (single_iv || !is.null(parsed$offset) || !is.null(penalty_matrix))
     if (named || special_single) {
@@ -811,10 +814,12 @@ dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
 .lm_mixed_state <- function(plan, value) {
     if (is.null(value)) return(NULL)
     model <- .lm_state(.lm_tag_adapter(plan$prepared,value[[1L]][[1L]]),value[[1L]])
-    if (!length(plan$blocks) && is.null(plan$time)) return(model)
     parts <- value[[2L]]
+    model$fixed_status <- c("invalid_mass","fixed_rank")[c(parts[[6L]],parts[[7L]])]
+    if (!length(plan$blocks) && is.null(plan$time)) return(model)
+    model$mixed <- TRUE
     variance <- list(status=c("fixed_rank","component_rank","nonconvergence","boundary","interior","noise_dominated",
-                             "unavailable_counts")[parts[[1L]]+1L],
+                             "unavailable_counts","invalid_mass")[parts[[1L]]+1L],
                      rank=parts[[2L]],condition=parts[[3L]],noise_ratio=parts[[4L]])
     parameters <- parts[[5L]]
     if (!is.null(parameters)) {
@@ -845,7 +850,6 @@ dp_lm_measurement <- function(plan, scale, retain_moments = FALSE) {
         if (!is.null(plan$time)) variance$lag_one <- parameters[[offset+2L]]
     }
     model$variance_components <- variance
-    model$mixed <- TRUE
     model
 }
 
@@ -909,7 +913,7 @@ dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,
                   bounds = NULL, max_rows = NULL, alpha = 0, weight = NULL, design_clip = NULL, schema = NULL,
                   person = NULL, max_units = NULL, max_rows_per_unit = NULL, response_gram = FALSE,
                   retain_moments = FALSE, panel = NULL, penalty_matrix = NULL, time = NULL, slots = NULL,
-                  residual_covariance = NULL) {
+                  residual_covariance = NULL, pooled_gain = 1) {
     unit <- unit_of(contributions = privacy_unit$distance)
     if (!identical(privacy_unit$metric, unit$metric)) stop("expected symmetric distance")
     distance <- unit$distance
@@ -937,7 +941,7 @@ dp_lm <- function(formula, data, privacy_unit, privacy_loss, domain = NULL,
         stop("fixed-size row replacement requires an even edit distance")
     plan <- dp_lm_plan(formula, domain, alpha, weight, unit$metric, response_gram = response_gram,
                        design_clip = design_clip, person = person, panel = panel, penalty_matrix = penalty_matrix,
-                       time = time, slots = slots, residual_covariance = residual_covariance)
+                       time = time, slots = slots, residual_covariance = residual_covariance, pooled_gain = pooled_gain)
     make <- function(scale) dp_lm_measurement(plan, scale, retain_moments)
     measurement <- make(0)
     if (!check(measurement, distance, budget)) {
@@ -1194,8 +1198,8 @@ dp_lm_summary <- function(object, equation = NULL) {
     if (is.null(model)) return(list(unavailable="the equation solve was unavailable"))
     if (!inherits(model, "odp_linear_state")) stop("expected a fitted equation")
     out <- list(coefficients=coef(model), rank=model$rank)
-    if (isTRUE(model$mixed))
-        return(c(out,list(variance_components=model$variance_components)))
+    if (!is.null(model$fixed_status))
+        return(c(out,list(variance_components=model$variance_components, fixed_status=model$fixed_status)))
     if (!retained) return(c(out,list(unavailable="fit with retain_moments=TRUE for moment diagnostics")))
     if (!identical(object$moments$columns, model$columns)) stop("incompatible named columns")
     state <- .fit_pair(.lm_schema_value(model$schema), .lm_native_state(model))

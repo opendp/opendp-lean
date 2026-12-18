@@ -388,6 +388,8 @@ def _fit_info(space, models, feature, response, response_gram, *, include_reques
         linear = isinstance(model, LinearModel)
         order.append(linear)
         if linear:
+            if model.pooled_gain != 1:
+                raise ValueError("pooled_gain is only available on composed covariance fits")
             if model.panel is not None:
                 raise ValueError("Panel fits require a whole-person plan")
             parsed, iv = _parse_formula(model.formula) if isinstance(model.formula, str) else (None, None)
@@ -1110,6 +1112,7 @@ class LinearState(TransformationMixin):
     _panel_effect: str | None = None
     _offset: str | None = None
     _offset_ref: tuple | None = None
+    fixed_status: tuple = ()
 
     @property
     def named_coefficients(self):
@@ -1456,7 +1459,8 @@ class _MixedFitPlan(FitPlan):
     def _states(self, result):
         if result is None:
             return (None,)
-        fixed, (status, rank, condition, noise_ratio, parameters) = result
+        fixed, (status, rank, condition, noise_ratio, parameters, invalid_mass, fixed_rank) = result
+        fixed_status = tuple(name for name, flag in (("invalid_mass", invalid_mass), ("fixed_rank", fixed_rank)) if flag)
         blocks = residual = lag = None
         if parameters is not None:
             blocks = {}
@@ -1469,14 +1473,16 @@ class _MixedFitPlan(FitPlan):
                 blocks[label] = cov
             residual = next(coefficients)
             lag = next(coefficients) if self._lag else None
-        names = ("fixed_rank", "component_rank", "nonconvergence", "boundary", "interior", "noise_dominated", "unavailable_counts")
+        names = ("fixed_rank", "component_rank", "nonconvergence", "boundary", "interior", "noise_dominated",
+                 "unavailable_counts", "invalid_mass")
         variance = MixedVarianceComponents(names[status], rank, condition, noise_ratio, blocks, residual, lag)
         tag = fixed[0]
         factored = tag[0][0] == 4
         base = tag[1][0] if factored else tag
         _, labels, factor, width, columns = self._linear_release
         adapter = (base[1][1], labels, factor if factored else None, width, columns)
-        return (replace(_linear_state(fixed, *adapter), variance_components=variance if self._blocks or self._lag else None),)
+        return (replace(_linear_state(fixed, *adapter), fixed_status=fixed_status,
+                        variance_components=variance if self._blocks or self._lag else None),)
 
     def moments_from_release(self, physical, *, scale=None):
         physical = tuple(map(float, physical))
@@ -1530,7 +1536,7 @@ class _MixedFitPlan(FitPlan):
         return replace(release, _plan=target, noise=replace(release.noise, view=replace(release.noise.view, rows=rows)))
 
 
-def _mixed_fit_plan(model, domain, metric, blocks, source=None):
+def _mixed_fit_plan(model, domain, metric, blocks, source=None, *, physical_gains=None):
     rows = domain.row_domain
     design = model._design(rows, grouped=True)
     flags, responses, terms, labels, _, factor, _ = design
@@ -1580,7 +1586,10 @@ def _mixed_fit_plan(model, domain, metric, blocks, source=None):
         specs = _moment_list((value, desc, _encode(_Code.BOOL, lag)))
         return replace(source, _specifications=specs, _blocks=tuple(label_blocks), _lag=lag)
     space = _space(domain, metric)
-    tx = _with_domain(Transformation(_call("make_mixed_fit_layout", space._h, value._h, desc._h, int(lag))), domain)
+    allocation = (_encode(_Code.FLOAT, float(model.pooled_gain)) if physical_gains is None else
+                  _encode(_Code.F64_ARRAY, physical_gains))
+    tx = _with_domain(Transformation(_call("make_mixed_fit_layout", space._h, value._h, desc._h, allocation._h,
+                                          int(lag))), domain)
     schema, _ = _decode(_Value(_call("moment_views", tx._h)))
     base = schema[1][0]
     if base[0][0] == 4:
@@ -1625,6 +1634,8 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     to pooled OLS. Use (1 + t | id) for a correlated random block and add
     blocks with distinct axes, including crossed keys or nested key tuples.
     Experimental residual_covariance='lag_one' requires time and slots.
+    On a composed fit, pooled_gain is a positive public gain on the physical
+    coordinates used by the pooled normal equations, before calibration.
     Set retain_moments to project or refit on the same draw. Grouped fits use the released positive row mass for centering, including
     after projection to a fixed-only model.
     Set response_gram to retain the block for residual cross-products.
@@ -1635,7 +1646,8 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
     def __init__(self, formula=None, *, columns=None, responses=None, terms=None,
                  intercept=None, weight=None, alpha=0., bounds=None, max_rows=None, design_clip=None, schema=None,
                  response_gram=False, retain_moments=False, person=None, max_units=None, max_rows_per_unit=None,
-                 panel=None, penalty_matrix=None, time=None, slots=None, residual_covariance=None):
+                 panel=None, penalty_matrix=None, time=None, slots=None, residual_covariance=None, pooled_gain=1.):
+        self.pooled_gain = pooled_gain
         self.time, self.slots = time, slots
         self.residual_covariance = residual_covariance
         self.formula = formula
@@ -1836,6 +1848,12 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
         return type(self)(**params)
 
     def _fit_plan(self, domain, metric):
+        if (not isinstance(self.pooled_gain, Real) or isinstance(self.pooled_gain, bool)
+                or not 2.**-32 <= self.pooled_gain <= 2.**32):
+            raise ValueError("pooled_gain must be a number in [2^-32, 2^32]")
+        if self.pooled_gain != 1 and not (isinstance(domain, MomentGroupedDomain) and
+                (blocks := self._random_blocks()) and not self._legacy_random(blocks)):
+            raise ValueError("pooled_gain is only available on composed covariance fits")
         if isinstance(self.formula, Mapping):
             if (isinstance(domain, MomentGroupedDomain) or self.person is not None or self.panel is not None
                     or any(v is not None for v in (self.time, self.slots, self.residual_covariance))):
@@ -2115,7 +2133,7 @@ class LinearModel(_LinearPrediction, MeasurementMixin, TransformationMixin):
             return {"unavailable": "The equation solve was unavailable"}
         result = {"coefficients": state.named_coefficients, "rank": state.rank_}
         if isinstance(state.variance_components, MixedVarianceComponents):
-            return {**result, "variance_components": state.variance_components}
+            return {**result, "variance_components": state.variance_components, "fixed_status": state.fixed_status}
         moments = getattr(self, "moments_", None)
         if moments is None:
             return {**result, "unavailable": "Fit with retain_moments=True for moment diagnostics"}

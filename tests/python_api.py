@@ -4281,6 +4281,8 @@ assert (a[d46], b[d46], a[d64], b[d64]) == (Fraction(8, 5), Fraction(4, 5), 8, 4
 
 def check_mixed_covariance():
     from unittest import TestCase
+    from opendp._backend import _compile_shared_pair_views
+    from opendp._privacy import calibrate
 
     formula = "y ~ x + t + (1+t | id) + (1 | site)"
     config = dict(columns=("x","t","y"), person="id", retain_moments=True)
@@ -4294,7 +4296,6 @@ def check_mixed_covariance():
         if q == 6:
             assert plan.transformation.output_domain.size == low.output_domain.size
             assert [plan.transformation.map(i) for i in range(3)] == [low.map(i) for i in range(3)]
-            from opendp._privacy import calibrate
             budget = dp.PrivacyBudget(zCDP=(1.,0.))
             high_m = calibrate(lambda s: plan.make_measurement(scale=s, retain_moments=True),1,budget)
             scale = high_m(ragged)[1].noise.scale
@@ -4348,6 +4349,58 @@ def check_mixed_covariance():
             model.refit("y ~ x + (1 | unknown)")
         noisy = plan.moments_from_release(draw,scale=1e6)
         assert plan.fit_from_moments(noisy)[0].variance_components.status == "noise_dominated"
+        # Match the low-level checked encoder and use the old decoder to
+        # independently identify every scaled physical coordinate and alias.
+        options = (calendar if q == 6 else {}) | config
+        precise = dp.LinearModel(formula,pooled_gain=8.,**options)
+        weighted = precise.plan(domain)
+        g = (q-1-int(q == 6))*16
+        req = covariance if q == 6 else {"covariance": (cov_design,cov_components[:-1])}
+        tx, (view,), audit = _compile_shared_pair_views(domain,[req],priority=(range(g,g+15),8.),profile=True)
+        assert sorted(i for ids,*_ in audit for i in ids) == list(range(len(draw)))
+        p = {i for row in release.noise.view.rows[g:g+15] for i,_ in row}
+        assert any(i in p for row in release.noise.view.rows[16*q:] for i,_ in row)
+        gains = np.array([8. if i in p else 1. for i in range(len(draw))])
+        weighted_raw = weighted.transformation(data)
+        assert weighted_raw == tx(data) == list(gains*draw)
+        assert [weighted.transformation.map(i) for i in range(3)] == [tx.map(i) for i in range(3)]
+        assert tx.map(1) > plan.transformation.map(1)
+        budget = dp.PrivacyBudget(zCDP=(1.,0.))
+        measured = calibrate(lambda s: weighted.make_measurement(scale=s,retain_moments=True),1,budget)(data)[1]
+        assert (tx >> dp.m.then_gaussian(scale=measured.noise.scale)).check(1,budget)
+        assert not (tx >> dp.m.then_gaussian(scale=math.nextafter(measured.noise.scale,0.))).check(1,budget)
+        check = weighted.moments_from_release(np.array(release.statistics)*gains,scale=1e-6)
+        assert check.noise.view.rows == view.rows
+        assert check.noise.view(check.statistics) == release.noise.view(release.statistics)
+        weighted_state, = weighted.fit_from_moments(check)
+        assert weighted_state.coef_ == state.coef_
+        assert weighted_state.variance_components.blocks == state.variance_components.blocks
+        dense = np.zeros((16*q+q*q,len(draw)))
+        for j, row in enumerate(view.rows):
+            for i, w in row:
+                dense[j,i] += float(w)
+        direction = np.linspace(1,-1,len(dense))
+        np.testing.assert_allclose(list(map(float, view.adjoint(direction))), direction@dense, atol=1e-14)
+        d = (dense@check.statistics)[16*q:].reshape(q,q)
+        norms = np.linalg.norm(d,axis=0)
+        _, singular, vt = np.linalg.svd(d/norms)
+        projected = np.einsum("abj,b->aj",dense[16*q:].reshape(q,q,-1),vt[-1]/norms)
+        np.testing.assert_allclose(weighted_state.variance_components.noise_ratio,
+                                   1e-6*np.linalg.norm(projected)/singular[-1],rtol=1e-9)
+        np.testing.assert_allclose(reorder.fit_from_moments(check)[0].coef_[0], weighted_state.coef_[0][::-1], atol=1e-12)
+        precise._ingest_release((weighted_state,check))
+        assert precise.refit("y ~ t + (1 | site)").coef_ == sub.coef_
+        assert precise.refit(panel=("pooled","within")) == model.refit(panel=("pooled","within"))
+        bad = np.array(weighted_raw)
+        for i, w in view.rows[g]:
+            bad[i] = -abs(bad[i]) if w > 0 else abs(bad[i])
+        fallback, = weighted.fit_from_moments(weighted.moments_from_release(bad))
+        assert "invalid_mass" in fallback.fixed_status and fallback.variance_components.status == "invalid_mass"
+        with TestCase().assertRaises((ValueError,dp.OpenDPException)):
+            dp.LinearModel(formula,pooled_gain=float.fromhex("0x1.fffffffffffffp1023"),**options).plan(domain)
+    for gain in (0.,-1.,math.nan,math.inf):
+        with TestCase().assertRaises(ValueError):
+            dp.LinearModel(formula,pooled_gain=gain,**config).plan(untimed)
     nested = dp.LinearModel("y ~ x+t+(1 | site)+(1 | site:team)", **config).plan(untimed)
     import pandas as pd
     df = pd.DataFrame(dict(id=[0,0,1],site=["a","a","b"],team=["x","y","x"],
@@ -4357,6 +4410,12 @@ def check_mixed_covariance():
     assert encoded[0][0][0][0] == encoded[0][1][0][0] != encoded[1][0][0][0]
     assert encoded[0][0][0][1] != encoded[1][0][0][1]
     nested.transformation(encoded)
+    mapped_domain = dp.grouped_moments_domain(dict(x=3.,t=4.,y=4.,g=None),max_units=3,max_rows_per_unit=3,
+        shared_inner=True,schema={"g":dict(levels=("A","B"),reference="A",other="B")})
+    carrier = [[([k[0]],r+[[i%2]]) for i,(k,r) in enumerate(unit)] for unit in ragged]
+    mapped = [dp.LinearModel("y ~ x+t+factor(g)+(1+t | id)+(1 | site)",person="id",pooled_gain=g).plan(mapped_domain)
+              for g in (1.,8.)]
+    assert mapped[0].make_measurement(scale=0.)(carrier) == mapped[1].make_measurement(scale=0.)(carrier)
     dp.LinearModel("y ~ x+t+(1 | id)+(0+t | id)",**config).plan(untimed)
     with TestCase().assertRaises(dp.OpenDPException):
         dp.LinearModel("y ~ x+t+(1+t | id)+(1 | id)",**config).plan(untimed)
@@ -4371,7 +4430,7 @@ def check_mixed_covariance():
         timed.refit()
     timed.slots = 4
     constant = [[(k, [r[0],[1.],r[2]]) for k,r in unit] for unit in ragged]
-    constant_model = dp.LinearModel("y ~ x+(1+t | id)+(1 | site)", **calendar, **config)
+    constant_model = dp.LinearModel("y ~ x+(1+t | id)+(1 | site)", pooled_gain=8., **calendar, **config)
     constant_plan = constant_model.plan(ragged_domain)
     state, = constant_plan.make_measurement(scale=0.)(constant)
     assert state.variance_components.status == "component_rank"

@@ -673,8 +673,21 @@ withholds the estimates; smaller values do not establish identification or
 inference validity. The solver also reports insufficient fixed/component
 rank, nonconvergence and boundary solutions. Usable fixed estimates survive
 covariance failure. Correlations require positive marginal variances.
-Only population predictions are returned. See the
-[public utility experiment](experiments/mixed_regression_simulation.md).
+Only population predictions are returned. `fixed_status` reports an
+`invalid_mass` (the intercept fit used its nonpositive-mass fallback),
+`fixed_rank`, or both. These flags do not remove the returned population
+coefficients, but either one withholds covariance estimates.
+
+Composed fits accept the experimental public option `pooled_gain`.
+The compiler scales every physical coordinate supporting the pooled normal
+equations, including mass and intercept sums, and globally updates all
+aliases of those coordinates. This happens **before** rounding and Gaussian
+calibration; the same checked release remains the source for refits and
+panels. A gain larger than 1 generally buys better fixed-effect precision at
+the expense of other moments. The default 1 retains the original encoding.
+The supported gain interval is `[2^-32, 2^32]`, subject to the scaled domain's
+finite-range check. See the [precision experiment](experiments/mixed_precision_simulation.md)
+and the [original utility experiment](experiments/mixed_regression_simulation.md).
 
 ```python
 import pandas as pd

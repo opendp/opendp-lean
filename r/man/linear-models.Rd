@@ -32,7 +32,7 @@ dp_lm_plan(formula, domain, alpha = 0, weight = NULL,
            extra = list(), response_gram = FALSE,
            design_clip = NULL, design_rows = NULL, person = NULL,
            panel = NULL, penalty_matrix = NULL, time = NULL, slots = NULL,
-           residual_covariance = NULL)
+           residual_covariance = NULL, pooled_gain = 1)
 dp_lm_measurement(plan, scale, retain_moments = FALSE)
 unit_of(contributions = NULL, changes = NULL, absolute = NULL, l1 = NULL,
         l2 = NULL, local = NULL, identifier = NULL, ordered = FALSE, U = NULL)
@@ -42,7 +42,7 @@ dp_lm(formula, data, privacy_unit, privacy_loss, domain = NULL,
       design_clip = NULL, schema = NULL, person = NULL, max_units = NULL,
       max_rows_per_unit = NULL, response_gram = FALSE, retain_moments = FALSE,
       panel = NULL, penalty_matrix = NULL, time = NULL, slots = NULL,
-      residual_covariance = NULL)
+      residual_covariance = NULL, pooled_gain = 1)
 dp_lm_moments(plan, release, scale = NULL)
 dp_lm_refit(plan, moments = NULL, alpha = NULL, formula = NULL,
             response_gram = NULL, penalty_matrix = NULL, panel = NULL)
@@ -68,6 +68,12 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
     covariance, set \code{residual_covariance = "lag_one"}, give the time
     column name and its public slot count, and encode times as integers in
     \code{0:(slots - 1)}. Gaps and duplicates suppress adjacency edges.}
+  \item{pooled_gain}{Experimental public gain on the checked physical
+    coordinates used by pooled normal equations in composed covariance
+    fits. The default 1 leaves the encoding unchanged. Larger gains may
+    improve fixed coefficients at the cost of more noise elsewhere.
+    The gain must be between \code{2^-32} and \code{2^32}, inclusive; the
+    scaled domain must still admit a finite certified representation.}
   \item{panel}{Optional selection of pooled, within or between fits. On a
     retained composed fit the corresponding person-intercept products
     must be covered.}

@@ -418,12 +418,35 @@ theorem CertifiedMomentPairLayout.adjoint {logical : Array MomentPairRequest}
     ∑ j, (∑ i, u i*((layout.views i).weights.map (fun w => if w.1 = j then w.2 else 0)).sum)*z j :=
   momentSparse_adjoint (fun i => (layout.views i).weights) u z
 
-/-- Every logical coordinate is checked against the selected physical
-    expressions. In particular a bug in rank search cannot change an
-    estimand. These are exact linear views (zero affine offset). -/
-def compileMomentPairViews? (logical : Array MomentPairRequest) :
-    Option (CertifiedMomentPairLayout logical) := do
+/-- Allocation is relative to the selected basis. Priorities name logical
+    rows; a physical coordinate used by any of them is scaled just once. -/
+inductive MomentPairAllocation where
+  | priority (rows : List Nat) (gain : Rat)
+  | physical (gains : Array Rat)
+
+def MomentPairAllocation.gains? (allocation : MomentPairAllocation) (width : Nat)
+    (rows : Array (List (Nat × Rat))) : Option (Array Rat) := do
+  let gains ← match allocation with
+    | .priority ids gain => do
+      if gain ≤ 0 then none else
+      let support ← ids.mapM (rows[·]?)
+      let used := (support.flatten.map Prod.fst).eraseDups
+      pure ((List.range width).toArray.map fun i => if used.contains i then gain else 1)
+    | .physical gs => some gs
+  -- Keep inverse coefficients representable in both bindings. Compilation
+  -- still checks the scaled range against the actual public domain.
+  if gains.size == width && gains.all (fun g => decide (1/2^32 ≤ g ∧ g ≤ 2^32)) then some gains else none
+
+/-- Every logical coordinate is checked against the selected (and optionally
+    scaled) physical expressions. Rescaling does not re-run basis selection
+    and the inverse scale applies to all aliases, not just the priority rows. -/
+def compileMomentPairViews? (logical : Array MomentPairRequest)
+    (allocation : Option MomentPairAllocation := none) : Option (CertifiedMomentPairLayout logical) := do
   let (physical,rows) := proposeMomentPairViews logical
+  let (physical,rows) ← allocation.elim (some (physical,rows)) fun a => do
+    let gs ← a.gains? physical.size rows
+    pure (physical.mapIdx (fun i p => p.map fun t => {t with coefficient := gs[i]!*t.coefficient}),
+      rows.map (fun r => r.map fun (i,q) => (i,q/gs[i]!)))
   let check (i : Fin logical.size) :=
     certifyMomentPairView? physical logical[i.val] (rows[i.val]?.getD [])
   if h : ∀ i, (check i).isSome then

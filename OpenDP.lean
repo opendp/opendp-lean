@@ -1549,14 +1549,45 @@ def momentReductionIdentity (logical : Array MomentPairRequest) :
     CertifiedMomentPairLayout logical :=
   ⟨logical,fun i => ⟨[(i,1)],by intro n d; simp⟩⟩
 
-def compileEqualityMoments? {K : Type} (d : MomentGroupedDomain K)
-    (keyCount : Option Nat) (key : K → Nat → Nat) (logical : Array MomentPairRequest) (views : Bool) :
-    Option (MomentDatasetProgram d × List (List (Nat × Rat))) := do
-  let layout ← if views then compileMomentPairViews? logical else some (momentReductionIdentity logical)
-  let t ← compileMomentReduction? d keyCount key
-    (momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row) layout
+def momentPrecisionGroups {R S : Type} [DecidableEq S] (physical : Array R) (signature : R → S) :
+    List (List (R × Nat)) :=
+  let indexed := physical.toList.zipIdx
+  ((physical.toList.map signature).eraseDups).map fun s => indexed.filter (fun r => signature r.1 == s)
+
+/-- Optional public audit data: ordered physical indices, the certified
+    insertion energy of their common block, and squared rounding error per
+    coordinate from the enclosing final-rounding pass. -/
+def momentPrecisionBlock (ids : List Nat) (energy errorSq : Rat) (magnitudes : List Rat := []) : Value :=
+  .list #[.mk .natList ids, .mk .radius energy, .mk .radius errorSq,
+    .list (magnitudes.map (.mk .radius ·)).toArray]
+
+def compileEqualityMomentsProfile? {K : Type} (d : MomentGroupedDomain K)
+    (keyCount : Option Nat) (key : K → Nat → Nat) (logical : Array MomentPairRequest) (views : Bool)
+    (allocation : Option MomentPairAllocation) (profile : Bool) :
+    Option (MomentDatasetProgram d × List (List (Nat × Rat)) × List Value) := do
+  let layout ← if views then compileMomentPairViews? logical allocation else some (momentReductionIdentity logical)
+  let features := momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row
+  let t ← compileMomentReduction? d keyCount key features layout
   let rows := List.ofFn fun i : Fin logical.size =>
     (layout.views i).weights.map fun (j,q) => (j.val,q)
+  let audit ← if profile then (momentPrecisionGroups layout.physical (momentPairJointSignature features)).flatMapM fun b => do
+    let rs := b.map Prod.fst
+    let scalar ← momentPairScalarEnergy? d keyCount key features rs
+    let blocks := if (momentPairJointEnergy? d key features rs).any (·.sqBound ≤ scalar.sqBound) then [b]
+      else b.map ([·])
+    blocks.mapM fun b => do
+      let e ← momentPairEnergy? d keyCount key features (b.map Prod.fst)
+      let magnitudes := b.map fun (r,_) => (r.map fun t => |t.coefficient| *
+        momentPairProductMagnitude (momentPairMagnitude features) (t.left++t.right)).sum
+      pure (momentPrecisionBlock (b.map Prod.snd) e.sqBound (t.errorSq/(momentSqrtUpper t.width)^2) magnitudes)
+    else some []
+  return (t,rows,audit)
+
+def compileEqualityMoments? {K : Type} (d : MomentGroupedDomain K)
+    (keyCount : Option Nat) (key : K → Nat → Nat) (logical : Array MomentPairRequest) (views : Bool)
+    (allocation : Option MomentPairAllocation := none) :
+    Option (MomentDatasetProgram d × List (List (Nat × Rat))) := do
+  let (t,rows,_) ← compileEqualityMomentsProfile? d keyCount key logical views allocation false
   return (t,rows)
 
 /-- Bind one grouped formula to the existing equality workload. The optional
@@ -1738,8 +1769,9 @@ def personLowerScalarCalendar {d : MomentGroupedDomain (List Nat)} (p : MomentPe
 /-- All reductions operate on the same original person records. Direct
     calls preserve request order by an isometric permutation. -/
 def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Value)
-    (logical : Option Value) (parsed : Option (List (List PersonMomentRequest)) := none) :
-    Option (MomentDatasetProgram d × Option Value) := do
+    (logical : Option Value) (parsed : Option (List (List PersonMomentRequest)) := none)
+    (allocation : Option MomentPairAllocation := none) (profile : Bool := false) :
+    Option (MomentDatasetProgram d × Option Value × List Value) := do
   let rs ← momentRequestList? requests
   let original ← logical.elim (some rs) momentRequestList?
   let groups ← parsed <|> original.mapM personMomentRequests?
@@ -1753,8 +1785,8 @@ def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Va
   let pairRequests := workload.filterMap fun | .equality r => some r | _ => none
   let lagRequests := workload.filterMap fun | .lag r => some r | _ => none
   let calendarRequests := workload.filterMap fun | .calendar r => some r | _ => none
-  let (pair,pairRows) ← compileEqualityMoments? d none (fun k j => k[j]?.getD 0)
-    pairRequests.toArray logical.isSome
+  let (pair,pairRows,pairAudit) ← compileEqualityMomentsProfile? d none (fun k j => k[j]?.getD 0)
+    pairRequests.toArray logical.isSome allocation profile
   let _ ← if lagRequests.all (fun r => r.all (fun (_,a) => a.valid features.size)) then some () else none
   if logical.isSome then
     let physical ← personSharedCalendarRequests? calendar features rs lagRequests sparse
@@ -1800,7 +1832,23 @@ def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Va
           group := group ++ (w.map fun row =>
             momentSparseRowValue (row.map fun (i,q) => (pair.width+lag.width+i,q))).toArray
       rows := rows.push (.list group)
-    return ((pair.append lag).append p,some (.list rows))
+    let lagAudit ← if profile then
+      if h : ∀ f : Fin features.size, 0 ≤ momentFieldMagnitude calendar.domain.row features[f.val] then do
+        let physical := layout.physical.extract proposals.size layout.physical.size
+        (momentPrecisionGroups physical (momentLagJointSignature features)).mapM fun b => do
+          let e ← momentLagEnergy? calendar features (momentPairMagnitude_nonneg features h) (b.map Prod.fst)
+          pure (momentPrecisionBlock (b.map (pair.width+·.2)) e.sqBound (lag.errorSq/(momentSqrtUpper lag.width)^2))
+      else none
+      else some []
+    let mut calendarAudit := []
+    if profile then
+      let mut first := pair.width+lag.width
+      for b in blocks do
+        let width := b.unit.coordinates.length
+        calendarAudit := calendarAudit ++ [momentPrecisionBlock ((List.range width).map (first+·))
+          b.unit.sqBound p.errorSq]
+        first := first+width
+    return ((pair.append lag).append p,some (.list rows),pairAudit ++ lagAudit ++ calendarAudit)
   else
     let lag ← compileMomentLagReduction? d features lagRequests.toArray
     let physical ← calendarRequests.mapM (personCalendarPhysicalRequest? calendar.domain)
@@ -1826,7 +1874,7 @@ def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Va
         orders := rest
         ids := ids ++ (order.map (offset+·)).toArray
         offset := offset+order.length
-    return (← ((pair.append lag).append p).reorder? ids,none)
+    return (← ((pair.append lag).append p).reorder? ids,none,[])
 
 structure MixedFitLayout where
   fixed : LinearFitLayout
@@ -1896,8 +1944,41 @@ def MixedFitLayout.requests? (l : MixedFitLayout) : Option (Array MomentCovarian
   let cs := groups.toArray.flatten.toList ++ [residual] ++ (if l.lag then [adjacent] else [])
   return momentPairRegressionRequests (← l.endpoints.mapM indices) cs
 
+def compileSharedPairViews? (d : MomentGroupedDomain (List Nat))
+    (groups : List (List PersonMomentRequest)) (allocation : Option MomentPairAllocation) (profile : Bool := false) :
+    Option (MomentDatasetProgram d × Value × List Value) := do
+  if d.vector.elementDomain.vector.elementDomain.time.isSome then
+    let empty := Value.product (.mk .nat 0) (.mk .nat 0)
+    let (p,vs,audit) ← ffiCompilePersonMoments? d empty (some empty) (some groups) allocation profile
+    return (p, ← vs, audit)
+  else
+    let groups ← groups.mapM (List.mapM fun | .equality r => some r | _ => none)
+    let (p,rows,audit) ← compileEqualityMomentsProfile? d none (fun k j => k[j]?.getD 0)
+      groups.flatten.toArray true allocation profile
+    let mut rest := rows
+    let mut views := #[]
+    for g in groups do
+      views := views.push (.list ((rest.take g.length).map momentSparseRowValue).toArray)
+      rest := rest.drop g.length
+    return (p,.list views,audit)
+
+@[export odp_lean_compile_shared_pair_views]
+def ffiCompileSharedPairViews (s : PackedSpace) (requests scaling : Value) (profile : UInt8) : Option Packed := do
+  let ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ := s | none
+  let groups ← (← momentRequestList? requests).mapM personMomentRequests?
+  if profile > 1 || groups.isEmpty || groups.flatten.any (fun | .calendar _ => true | _ => false) then none else
+  let allocation ← if let some g := scaling.as .f64Array then
+      some (some (.physical (← g.data.mapM decodeFloat)))
+    else if scaling.as .nat == some 0 then some none else do
+      let ids ← (← scaling.first).as .natList
+      let gain ← decodeFloat (← (← scaling.second).as .float)
+      pure (some (.priority ids gain))
+  let (p,rows,audit) ← compileSharedPairViews? d groups allocation (profile == 1)
+  return packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ (← p.toTransformation?)
+    (some (.product rows (.list audit.toArray)))
+
 @[export odp_lean_make_mixed_fit_layout]
-def ffiMakeMixedFitLayout (s : PackedSpace) (design blocks : Value) (lag : UInt8) : Option Packed := do
+def ffiMakeMixedFitLayout (s : PackedSpace) (design blocks scaling : Value) (lag : UInt8) : Option Packed := do
   let ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ := s | none
   if lag > 1 then none else
   let (layout,tag) ← makeMixedFitLayout? d design blocks (lag == 1)
@@ -1905,16 +1986,17 @@ def ffiMakeMixedFitLayout (s : PackedSpace) (design blocks : Value) (lag : UInt8
   let mapped ← layout.factor.mapM (·.groupedRows? d)
   let target := mapped.elim d (·.outputDomain)
   let logical ← layout.requests?
-  let (program,rows) ← if layout.lag then do
-    let empty := Value.product (.mk .nat 0) (.mk .nat 0)
-    let parsed := logical.toList.map fun | .equality r => PersonMomentRequest.equality r | .lag r => .lag r
-    let (p,vs) ← ffiCompilePersonMoments? target empty (some empty) (some [parsed])
-    let [rows] ← fitTuple? (← vs) | none
-    pure (p,rows)
-  else do
-    let pairs ← logical.mapM fun | .equality r => some r | _ => none
-    let (p,rows) ← compileEqualityMoments? target none (fun k j => k[j]?.getD 0) pairs true
-    pure (p,.list (rows.map momentSparseRowValue).toArray)
+  let n := layout.endpoints.length
+  let g := layout.residualIndex*n*n
+  let priority := (List.range (n*n-1)).map (g+·)
+  let allocation ← if let some gains := scaling.as .f64Array then
+      some (some (.physical (← gains.data.mapM decodeFloat)))
+    else do
+      let gain ← decodeFloat (← scaling.as .float)
+      pure (if gain == 1 then none else some (.priority priority gain))
+  let parsed := logical.toList.map fun | .equality r => PersonMomentRequest.equality r | .lag r => .lag r
+  let (program,vs,_) ← compileSharedPairViews? target [parsed] allocation
+  let [rows] ← fitTuple? vs | none
   let tx ← program.toTransformation?
   let p := packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ tx none
   let p ← mapped.elim (some p) (fun t =>
@@ -1947,7 +2029,9 @@ def MixedFitLayout.fitValue? (l : MixedFitLayout) (data : Array Rat)
   let c := (if start == 0 then #[] else #[-intercept]) ++ coefficients.map Neg.neg ++ #[1]
   let r := t.map (fun a => fitDot c (a.map (fitDot c)))
   let noise := (decodeFloat (Float.ofBits scale)).filter (· ≥ 0) |>.map (·, rows.extract (q*n*n) rows.size)
-  let report := if (l.blocks.isEmpty && !l.lag) || fit.rank != l.fixed.design.terms.length then none else
+  let invalidMass := summary.mass.any (· ≤ 0)
+  let fixedRank := fit.rank != l.fixed.design.terms.length
+  let report := if (l.blocks.isEmpty && !l.lag) || fixedRank || invalidMass then none else
     fitMixedCovariance? (l.blocks.map (·.2.length)) l.lag d r (noise := noise)
   let legacy := !l.lag && l.blocks == [(0,[[]])]
   let first := d[0]!
@@ -1960,7 +2044,7 @@ def MixedFitLayout.fitValue? (l : MixedFitLayout) (data : Array Rat)
       let parameters := do pure #[← fitRound? v, ← fitRound? e]
       { a with parameters := parameters, boundary := v == 0 || e == 0 }
     else if legacy && !counts then { a with parameters := none } else a
-  let status := if fit.rank != l.fixed.design.terms.length then 0 else
+  let status := if invalidMass then 7 else if fixedRank then 0 else
     if legacy && !counts then 6 else
     if let some a := report then if a.rank != q then 1 else
       if a.noiseRatio.any (· ≥ 1) then 5 else
@@ -1968,7 +2052,8 @@ def MixedFitLayout.fitValue? (l : MixedFitLayout) (data : Array Rat)
   let out := .list #[.mk .nat status, .optional (report.map fun a => .mk .nat a.rank),
     .optional (report.bind (fun a => a.condition.map (.mk .float))),
     .optional (report.bind (fun a => a.noiseRatio.map (.mk .float))),
-    .optional (report.bind (fun a => a.parameters.map (fun p => .mk .f64Array ⟨p⟩)))]
+    .optional (report.bind (fun a => a.parameters.map (fun p => .mk .f64Array ⟨p⟩))),
+    .mk .bool invalidMass, .mk .bool fixedRank]
   return .product (.product (fitPlanLayoutValue l.base) (linearStateValue fit)) out
 
 def mixedDecode? (width : Nat) (rows : List (List (Nat × Rat))) (physical : Value) : Option (Array Rat) := do
@@ -2100,7 +2185,7 @@ def ffiMakeMomentsWith (s : PackedSpace) (requests : Value)
     return packTransformation ⟨.momentGrouped,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t views
   | ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ =>
     let (t,views) ← if !reductionViews && d.vector.elementDomain.vector.elementDomain.time.isSome then do
-        let (p,views) ← ffiCompilePersonMoments? d requests logical
+        let (p,views,_) ← ffiCompilePersonMoments? d requests logical
         let t ← p.toTransformation?
         pure (t,views)
       else if logical.isSome then none else

@@ -2165,6 +2165,31 @@ def compile_moment_views(input_domain, input_metric=None, *, consumers):
 _compile_moment_views = compile_moment_views
 
 
+def _compile_shared_pair_views(domain, requests, *, metric=None, priority=None, gains=None, profile=False):
+    """Checked low-level equality/lag workload with optional equality-basis gains.
+
+    Priority is (equality logical row indices, gain), or pass one gain per
+    physical equality coordinate. Lag coordinates and calendar seeds are not
+    rescaled. Used to compare encodings without changing the statistical fit.
+    """
+    if priority is not None and gains is not None:
+        raise ValueError("Specify either priority rows or physical equality gains")
+    scale = _encode(_Code.NAT, 0)
+    if priority is not None:
+        indices, gain = priority
+        a, b = _encode(_Code.NAT_LIST, indices), _encode(_Code.FLOAT, gain)
+        scale = _Value(_call("value_pair", a._h, b._h))
+    elif gains is not None:
+        scale = _encode(_Code.F64_ARRAY, gains)
+    wire = _pack_moment_requests(_moment_request_args(r) for r in requests)
+    space = _space(domain, symmetric_distance() if metric is None else metric)
+    tx = _construct(Transformation, "compile_shared_pair_views", space, None, wire._h, scale._h, int(profile))
+    groups, audit = _decode(_Value(_call("moment_views", tx._h)))
+    views = tuple(_SparseMomentView(tuple(tuple((i, -q if neg else q) for i, (neg, q) in row)
+                                          for row in group), tx.output_domain.size) for group in groups)
+    return tx, views, audit
+
+
 def _plan_moment_views(space, consumers):
     domain = space.domain
     if isinstance(domain, MomentGroupedDomain):

@@ -241,8 +241,23 @@ local({
               close(coef(dp_lm_refit(fit,panel="within")$within),c(.4441049368230479,-.2743441114651229)),
               length(dp_lm_panel_moments(nearby,"within")$statistics) == 6L,
               fails(dp_lm_refit(fit,formula=y ~ x+(1 | undeclared)),"grouping role"))
+    weighted <- dp_lm_plan(f,domain,person="id",time="slot",slots=4,residual_covariance="lag_one",pooled_gain=8)
+    priority <- unique(unlist(lapply(nearby$noise$rows[65:79],function(row) vapply(row,`[[`,0,"index"))))
+    gains <- rep(1,length(physical)); gains[priority+1] <- 8
+    stopifnot(identical(as.numeric(invoke(weighted$transformation,unname(rows))),physical*gains),
+              fails(dp_lm_plan(f,domain,person="id",time="slot",slots=4,residual_covariance="lag_one",pooled_gain=0),"pooled_gain"))
+    weighted_moments <- dp_lm_moments(weighted,nearby$statistics*gains,scale=1e-6)
+    weighted_state <- dp_lm_refit(weighted,weighted_moments)
+    stopifnot(close(coef(weighted_state),coef(state)),
+              close(weighted_state$variance_components$blocks$id,v$blocks$id),
+              close(weighted_state$variance_components$residual,v$residual),
+              close(coef(dp_lm_refit(plan,weighted_moments)),coef(state)))
+    bad <- physical*gains
+    bad[unlist(lapply(weighted_moments$noise$rows[[65L]],`[[`,"index"))+1] <- -8
+    fallback <- dp_lm_refit(weighted,dp_lm_moments(weighted,bad))
+    stopifnot("invalid_mass" %in% fallback$fixed_status, fallback$variance_components$status == "invalid_mass")
     private <- dp_lm(f,frame,unit_of(contributions=1),loss_of(rho=1e30),domain=domain,
-                     person="id",time="slot",slots=4,residual_covariance="lag_one",retain_moments=TRUE)
+                     person="id",time="slot",slots=4,residual_covariance="lag_one",retain_moments=TRUE,pooled_gain=8)
     stopifnot(close(coef(private$model),coef(lm(y ~ x+t,frame))), !is.null(private$moments$noise$scale))
 })
 cat("R framework parity tests passed\n")
