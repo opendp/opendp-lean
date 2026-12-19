@@ -61,6 +61,31 @@ theorem Protocol.run_refinement (p : Protocol X Q A) (v : Protocol Y Q A) (proje
       funext a
       exact ih a.1 ((q,a.2)::history)
 
+/-- Local refinement on reachable states. The invariant can mention the
+    complete call history (for example, live mutex ownership in a native
+    execution). Only transitions of nonzero mass must preserve it. -/
+theorem Protocol.run_refinement_on (p : Protocol X Q A) (v : Protocol Y Q A)
+    (project : p.State → v.State) (x : X) (y : Y)
+    (valid : p.State → History Q A → Prop)
+    (step : ∀ s h q, valid s h →
+      (p.step x s q).push (fun a => (project a.1,a.2)) = v.step y (project s) q)
+    (closed : ∀ s h q a, valid s h → p.step x s q a ≠ 0 → valid a.1 ((q,a.2)::h))
+    (analyst : Analyst Q A) (n : Nat) (s : p.State) (h : History Q A) (hs : valid s h) :
+    p.run x analyst n s h = v.run y analyst n (project s) h := by
+  induction n generalizing s h with
+  | zero => rfl
+  | succ n ih =>
+    rw [Protocol.run,Protocol.run]
+    cases analyst h with
+    | none => rfl
+    | some q =>
+      change (p.step x s q).bind (fun a => p.run x analyst n a.1 ((q,a.2)::h)) =
+        (v.step y (project s) q).bind (fun a => v.run y analyst n a.1 ((q,a.2)::h))
+      rw [← step s h q hs,Law.push_bind]
+      apply Law.bind_congr_support
+      intro a ha
+      exact ih a.1 ((q,a.2)::h) (closed s h q a hs ha)
+
 /-- The full view equality follows from the two local obligations,
     initialization and a joint transition law, even for adaptive analysts.
     This is a conditional simulation theorem, not an axiom about IO. -/

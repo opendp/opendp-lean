@@ -227,7 +227,7 @@ theorem RecursiveBranch.packed_view {o : PackedOdometer} (cfg : RecursiveBranch 
 /-- The native mass ledger has the same budget invariant as the residual
     slack ledger on every reachable state. This applies to arbitrarily
     many certified starts, not just to a single exhausted schedule. -/
-private theorem scalarMassBranchStrong (child : I → Protocol X Q A) (x y : X)
+theorem scalarMassBranchStrong (child : I → Protocol X Q A) (x y : X)
     (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
     (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (witness : ∀ i c, cost i = some c → (∃ r next, scalarMassCharge (1-budget.2) r c = some next) →
@@ -388,9 +388,55 @@ theorem SerialOdometerRuntime.packed_approxDP {o : PackedOdometer} {d : Metric.D
     rw [← hx,← hy]
     exact run.approxDP o d budget valid x y close analyst n
 
-/-- The chained native initialization calls the child at the single
-    transformed input, then exposes the same handle/cursor/world. The
-    output privacy map remains partial at the actual stability distance. -/
+/-- Checked deterministic preprocessing calls the child's executable
+    release on the transformed input. It preserves the entire result,
+    including the return world on success or failure, and composes the
+    partial privacy map with the verified stability map. No child
+    privacy or observation equivalence is a premise. -/
+theorem Packed.thenMeasurement_start (p : Packed) (q r : PackedMeasurement)
+    (cert : p.certified) (made : p.thenMeasurement q = .ok r) (builtin : q.input.Builtin) :
+    ∃ (f : ValidInput p.inputSpace.domain → ValidInput q.inputSpace.domain)
+      (stability : Metric.Distance p.input.M → Metric.Distance q.input.M)
+      (space : r.inputSpace = p.inputSpace),
+      (∀ d, (r.onSpace p.inputSpace space).map d = q.value.map (stability d)) ∧
+      (∀ (x y : ValidInput p.inputSpace.domain) (d : Metric.Distance p.input.M),
+        @MetricSpace.close p.input.D p.input.M p.input.domainInst p.input.metricInst p.input.spaceInst
+          p.value.inputDomain p.value.inputMetric x.val y.val d →
+        @MetricSpace.close q.input.D q.input.M q.input.domainInst q.input.metricInst q.input.spaceInst
+          q.value.inputDomain q.value.inputMetric (f x).val (f y).val (stability d)) ∧
+      ∀ (x : ValidInput p.inputSpace.domain) v w,
+        p.inputSpace.readMember v = .ok x.val → q.inputSpace.readMember w = .ok (f x).val →
+        ffiMeasureInvoke r v = ffiMeasureInvoke q w := by
+  obtain ⟨t,space,di,mi,doo,mo,eval,map⟩ := p.thenMeasurement_execution q r builtin cert made
+  let f (x : ValidInput p.inputSpace.domain) : ValidInput q.inputSpace.domain :=
+    ⟨t.eval x.val,show Domain.member q.value.inputDomain (t.eval x.val) from
+      doo ▸ t.valid x.val (di.symm ▸ (show Domain.member p.value.inputDomain x.val from x.property))⟩
+  have stable (x y : ValidInput p.inputSpace.domain) (d : Metric.Distance p.input.M)
+      (close : @MetricSpace.close p.input.D p.input.M p.input.domainInst p.input.metricInst p.input.spaceInst
+        p.value.inputDomain p.value.inputMetric x.val y.val d) :
+      @MetricSpace.close q.input.D q.input.M q.input.domainInst q.input.metricInst q.input.spaceInst
+        q.value.inputDomain q.value.inputMetric (f x).val (f y).val (t.map d) := by
+    have hx : Domain.member p.value.inputDomain x.val := x.property
+    have hy : Domain.member p.value.inputDomain y.val := y.property
+    have related := t.stable x.val y.val d (di.symm ▸ hx) (di.symm ▸ hy) (by
+      rw [di,mi]
+      exact close)
+    rw [doo,mo] at related
+    exact related
+  refine ⟨f,t.map,space,map,stable,?_⟩
+  intro x v w hx hy
+  have key : r.input = p.input := congrArg PackedSpace.kind space
+  have hr := readMember_rekey _ _ space key v x.val hx
+  unfold ffiMeasureInvoke PackedMeasurement.invoke
+  simp only [hr,hy]
+  have hEval : (key ▸ r.value : p.input.Meas Value).eval x.val = q.value.eval (t.eval x.val) := eval x.val
+  have he := (eval_rekey key r.value x.val).symm.trans hEval
+  change EIO.adapt Error.code (runRelease (r.value.eval (show Domain.Carrier r.input.D from key.symm ▸ x.val))) =
+    EIO.adapt Error.code (runRelease (q.value.eval (t.eval x.val)))
+  exact congrArg (fun rel => EIO.adapt Error.code (runRelease rel)) he
+
+/-- Preprocess a child observation without altering its adaptive
+    continuation, partial map or return world. -/
 theorem Packed.thenMeasurement_view (p : Packed) (q r : PackedMeasurement)
     (cert : p.certified) (made : p.thenMeasurement q = .ok r)
     {spec : Protocol (ValidInput q.inputSpace.domain) Q A} {observe}
@@ -408,38 +454,51 @@ theorem Packed.thenMeasurement_view (p : Packed) (q r : PackedMeasurement)
       ∀ (x : ValidInput p.inputSpace.domain) v w (before after : Void IO.RealWorld) a,
         p.inputSpace.readMember v = .ok x.val → q.inputSpace.readMember w = .ok (f x).val →
         (ffiMeasureInvoke r v before = .ok a after ↔ ffiMeasureInvoke q w before = .ok a after) := by
-  obtain ⟨t,space,di,mi,doo,mo,eval,map⟩ := p.thenMeasurement_execution q r child.builtin cert made
-  let f (x : ValidInput p.inputSpace.domain) : ValidInput q.inputSpace.domain :=
-    ⟨t.eval x.val,show Domain.member q.value.inputDomain (t.eval x.val) from
-      doo ▸ t.valid x.val (di.symm ▸ (show Domain.member p.value.inputDomain x.val from x.property))⟩
-  have stable (x y : ValidInput p.inputSpace.domain) (d : Metric.Distance p.input.M)
-      (close : @MetricSpace.close p.input.D p.input.M p.input.domainInst p.input.metricInst p.input.spaceInst
-        p.value.inputDomain p.value.inputMetric x.val y.val d) :
-      @MetricSpace.close q.input.D q.input.M q.input.domainInst q.input.metricInst q.input.spaceInst
-        q.value.inputDomain q.value.inputMetric (f x).val (f y).val (t.map d) := by
-    have hx : Domain.member p.value.inputDomain x.val := x.property
-    have hy : Domain.member p.value.inputDomain y.val := y.property
-    have related := t.stable x.val y.val d (di.symm ▸ hx) (di.symm ▸ hy) (by
-      rw [di,mi]
-      exact close)
-    rw [doo,mo] at related
-    exact related
-  refine ⟨f,t.map,space,⟨space,(p.sound cert).1,?_,?_⟩,map,stable,?_⟩
+  obtain ⟨f,stability,space,map,stable,start⟩ := p.thenMeasurement_start q r cert made child.builtin
+  refine ⟨f,stability,space,⟨space,(p.sound cert).1,?_,?_⟩,map,stable,?_⟩
   · intro d g x y claim close
     rw [map] at claim
-    change q.value.map (t.map d) = .ok g at claim
     intro analyst n
     simpa only [Protocol.contramap_view] using
-      child.private_at (t.map d) g (f x) (f y) claim (stable x y d close) analyst n
+      child.private_at (stability d) g (f x) (f y) claim (stable x y d close) analyst n
   · intro x analyst n
     rw [Protocol.contramap_view,child.view_eq]
   · intro x v w before after a hx hy
-    have key : r.input = p.input := congrArg PackedSpace.kind space
-    rw [ffiMeasureInvoke_ok r v _ (readMember_rekey _ _ space key v x.val hx),
-      ffiMeasureInvoke_ok q w _ hy]
-    have hEval : (key ▸ r.value : p.input.Meas Value).eval x.val = q.value.eval (t.eval x.val) := eval x.val
-    have he := (eval_rekey key r.value x.val).symm.trans hEval
-    change runRelease (r.value.eval (show Domain.Carrier r.input.D from key.symm ▸ x.val)) before = .ok a after ↔ _
-    rw [he]
+    rw [start x v w hx hy]
+
+/-- Transport a native observation across a verified preprocessor. The
+    experiment takes the invocation to run, rather than a new proof of
+    the observation's equality. It can inspect the complete return,
+    run the same serial continuation, and integrate on the same streams. -/
+theorem Packed.thenMeasurement_nativeObservation (p : Packed) (q r : PackedMeasurement)
+    (cert : p.certified) (made : ffiThenMeasurement p q = .ok r) (builtin : q.input.Builtin)
+    (observe : ValidInput q.inputSpace.domain → EIO UInt64 Value → Law B)
+    (input : ValidInput q.inputSpace.domain → Value)
+    (read : ∀ z, q.inputSpace.readMember (input z) = .ok z.val)
+    (privateChild : ∀ d g (x y : ValidInput q.inputSpace.domain), q.value.map d = .ok g →
+      @MetricSpace.close q.input.D q.input.M q.input.domainInst q.input.metricInst q.input.spaceInst
+        q.value.inputDomain q.value.inputMetric x.val y.val d →
+      g.Holds (observe x (ffiMeasureInvoke q (input x))) (observe y (ffiMeasureInvoke q (input y)))) :
+    ∃ (f : ValidInput p.inputSpace.domain → ValidInput q.inputSpace.domain) (space : r.inputSpace = p.inputSpace),
+      ∀ (d : Value) (raw : r.input.distance.denote) (g : PrivacyGuarantee)
+        (x y : ValidInput p.inputSpace.domain) (v w : Value),
+      d.readDistance r.input = .ok raw → ffiMeasureMap r d = .ok (.mk .guarantee g) →
+      @MetricSpace.close p.input.D p.input.M p.input.domainInst p.input.metricInst p.input.spaceInst
+        p.value.inputDomain p.value.inputMetric x.val y.val
+        (cast (congrArg (fun s : PackedSpace => Metric.Distance s.kind.M) space) (cast r.input.distance_eq.symm raw)) →
+      p.inputSpace.readMember v = .ok x.val → p.inputSpace.readMember w = .ok y.val →
+      g.Holds (observe (f x) (ffiMeasureInvoke r v)) (observe (f y) (ffiMeasureInvoke r w)) := by
+  have built : p.thenMeasurement q = .ok r := by
+    unfold ffiThenMeasurement at made
+    cases h : p.thenMeasurement q with
+    | error e => simp [h,Except.mapError] at made
+    | ok a => simpa [h,Except.mapError] using made
+  obtain ⟨f,stab,space,map,stable,start⟩ := p.thenMeasurement_start q r cert built builtin
+  refine ⟨f,space,?_⟩
+  intro d raw g x y v w decoded mapped close vx wy
+  have claim := (r.nativeMap_iff p.inputSpace space d raw decoded g).mp mapped
+  rw [map] at claim
+  rw [start x v _ vx (read (f x)),start y w _ wy (read (f y))]
+  exact privateChild _ g (f x) (f y) claim (stable x y _ close)
 
 end OpenDP.Dynamic

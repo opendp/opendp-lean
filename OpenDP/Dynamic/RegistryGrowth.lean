@@ -242,10 +242,19 @@ structure SerialChildRequest (o : PackedOdometer) (S : Type) where
     o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ()
   initial : S
   bind : (x : ValidInput o.input.domain) → Std.Mutex S → PackedQueryable
-  run : ∀ (x : ValidInput o.input.domain) (s v : Void IO.RealWorld) (h : IO.FS.Handle),
-    Entropy.openSource s = .ok h v →
-    runRelease ((key ▸ packed.value : o.input.kind.Meas Value).eval x.val) s =
-      match Std.Mutex.new initial v with | .mk cell t => .ok (.queryable (bind x cell)) t
+  eval_allocated : ∀ (x : ValidInput o.input.domain) (h : IO.FS.Handle)
+    (c : Compact.Cursor) (w : Void IO.RealWorld),
+    (key ▸ packed.value : o.input.kind.Meas Value).eval x.val h c w =
+      match Std.Mutex.new initial w with | .mk cell t => .ok (.queryable (bind x cell),c) t
+
+/-- A standalone start opens its own session; a roster can instead use
+    `eval_allocated` at the cursor left by the preceding occurrence. -/
+theorem SerialChildRequest.run {o : PackedOdometer} {S : Type} (q : SerialChildRequest o S)
+    (x : ValidInput o.input.domain) (s v : Void IO.RealWorld) (h : IO.FS.Handle)
+    (opened : Entropy.openSource s = .ok h v) :
+    runRelease ((q.key ▸ q.packed.value : o.input.kind.Meas Value).eval x.val) s =
+      match Std.Mutex.new q.initial v with | .mk cell t => .ok (.queryable (q.bind x cell)) t := by
+  rw [runRelease_open _ _ _ _ opened,q.eval_allocated]
 
 def SerialChildRequest.publicMap {o : PackedOdometer} {T : Type} (q : SerialChildRequest o T) : o.ChildMap :=
   (q.key ▸ q.packed.value : o.input.kind.Meas Value).map
@@ -264,8 +273,8 @@ def SerialChildRequest.filter (o : PackedOdometer) (d : Metric.Distance o.input.
   compatible := compatible
   initial := BudgetSlot.initial (initial,[])
   bind x := o.bindFilterState d x.val x.property charge
-  run x s v h opened := by
-    obtain ⟨_,hr⟩ := packOdometerFilter_runRelease o d initial charge privacy x.val x.property s v h opened
+  eval_allocated x h c w := by
+    obtain ⟨_,hr⟩ := packOdometerFilter_eval_allocated o d initial charge privacy x.val x.property h c w
     exact hr
 
 /-- Fixed-budget children use the same registration boundary, but the
@@ -282,8 +291,8 @@ def SerialChildRequest.fixed (o : PackedOdometer) (d : Metric.Distance o.input.k
   compatible := compatible
   initial := BudgetSlot.initial initial
   bind x := bindBudgetState o.input d charge x.val x.property
-  run x s v h opened := by
-    obtain ⟨_,hr⟩ := packBudgetComposition_runRelease o.input d initial charge privacy x.val x.property s v h opened
+  eval_allocated x h c w := by
+    obtain ⟨_,hr⟩ := packBudgetComposition_eval_allocated o.input d initial charge privacy x.val x.property h c w
     exact hr
 
 /-- Frame the old registry through each actual primitive of an admitted

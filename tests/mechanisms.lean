@@ -836,6 +836,45 @@ example : integerLInfClose ({ monotonic := true } : LInfDistance Nat) [1,0] [0,0
     throw (IO.userError "incorrect RDP accumulation")
 
 
+-- The repeated-direct catalogue used by the mixed privacy regression:
+-- scale-one Laplace charges 1 at order 2 and 2 at order 4 each time.
+#eval show IO Unit from do
+  let orders := #[Numerics.ofFloat 2,Numerics.ofFloat 4]
+  let caps : Vector Rat orders.size := .ofFn (fun i => if i.val = 0 then 2 else 4)
+  let m := makeDiscreteLaplace (Q := Nat) ({} : IntDomain Int) .unit 1 1 (by decide) (by decide)
+  let some initial := exactRDPInitial orders caps (1/4)
+    | throw (IO.userError "mixed RDP grid rejected")
+  let cost := m.map (1 : Nat)
+  let some first := initial.addRDPWithin cost caps (1/4)
+    | throw (IO.userError "first mixed RDP charge rejected")
+  let some second := first.addRDPWithin cost caps (1/4)
+    | throw (IO.userError "second mixed RDP charge rejected")
+  unless (second.addRDPWithin cost caps (1/4)).isNone do
+    throw (IO.userError "mixed RDP grid allowed an over-cap repeat")
+
+-- A live child's published grid cap is charged at its declared slack.
+-- The same child can occupy two positions (slack 7/16), but a third
+-- exceeds 1/2. A different grid cannot silently reinterpret its table.
+#eval show IO Unit from do
+  let orders := #[Numerics.ofFloat 2,Numerics.ofFloat 4]
+  let childCaps : Vector Rat orders.size := .ofFn (fun i => if i.val = 0 then 2 else 4)
+  let parentCaps : Vector Rat orders.size := .ofFn (fun _ => 16)
+  let some child := exactRDPFilterMap orders childCaps (fun (_ : Unit) => true) () (1/4)
+    | throw (IO.userError "exact RDP child map absent")
+  let some initial := exactRDPInitial orders parentCaps (1/2)
+    | throw (IO.userError "exact RDP parent grid rejected")
+  let some first := initial.addRDPWithin child parentCaps (1/2)
+    | throw (IO.userError "first grid child rejected")
+  let some second := first.addRDPWithin child parentCaps (1/2)
+    | throw (IO.userError "repeated grid child rejected")
+  unless second.1.delta == 7/16 && second.2.delta == 7/16 &&
+      (second.addRDPWithin child parentCaps (1/2)).isNone do
+    throw (IO.userError "repeated grid child did not charge its declared slack")
+  let other := #[Numerics.ofFloat 2,Numerics.ofFloat 8]
+  let otherCaps : Vector Rat other.size := .ofFn (fun _ => 16)
+  unless ((RDPFilterState.zero other).addRDPWithin child otherCaps (1/2)).isNone do
+    throw (IO.userError "parent accepted an unsupported child grid")
+
 -- Four quarter-ULP costs must add exactly one ULP, rather than rounding
 -- each addition up to a full ULP. A missing coordinate must not become zero.
 #eval show IO Unit from do

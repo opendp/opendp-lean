@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.ConcurrentRDP
+public import OpenDP.ConcurrentProduct
 
 @[expose] public section
 
@@ -41,6 +42,30 @@ noncomputable def VerifiedMeasurement.reveal [Domain D] [Metric K] [MetricSpace 
       (m.private' x.val y.val d x.property y.property hxy)
       (m.normalized x.val x.property) (m.normalized y.val y.property)
     simpa only [Sampler.map_law_push] using h
+
+/-- Singleton composition with an ordinary child never samples again
+    after startup. Its entire serial observation obeys the original
+    (unpromoted) map of the verified sampler. -/
+theorem VerifiedMeasurement.reveal_singleton_startup_holds [Domain D] [Metric K] [MetricSpace D K]
+    [DecidableEq I] (m : VerifiedMeasurement D K A) (i : I) (q : Q)
+    (x y : ValidInput m.inputDomain) (d : Metric.Distance K)
+    (close : MetricSpace.close m.inputDomain m.inputMetric x.val y.val d)
+    (later : List (Option A) → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
+    let child := fun _ : I => (m.reveal Q).protocol
+    let cfg := concurrentProtocol child fixedRosterCharge [i]
+    let view z := cfg.startupView z (rosterStartupRequests (fun _ => some q) 0 [i])
+      (rosterStartupVisible (fun _ => some q) [i]) later n
+    (m.map d).Holds (view x) (view y) := by
+  let reply : ValidInput m.inputDomain → Law A := fun z => (m.eval z.val).law
+  let child := fun _ : I => revealProtocol Q reply m.reveal_probability
+  let view z := (concurrentProtocol child fixedRosterCharge [i]).startupView z
+    (rosterStartupRequests (fun _ => some q) 0 [i]) (rosterStartupVisible (fun _ => some q) [i]) later n
+  change (m.map d).Holds (view x) (view y)
+  have eq z : view z = (reply z).push (fun a => ([some a],singletonRevealTrace a (later [some a]) n [])) :=
+    concurrent_singleton_reveal_startup reply m.reveal_probability i q z later n
+  rw [eq x,eq y]
+  exact (m.map d).push_sound _ _ _ (m.private' x.val y.val d x.property y.property close)
+    (m.reveal_probability x) (m.reveal_probability y)
 
 /-- Noninteractive approximate DP has a mechanism-level mixture
     decomposition, without increasing the declared slack. -/
@@ -127,6 +152,44 @@ theorem VerifiedMeasurement.reveal_strongApproxZCDP [Domain D] [Metric K] [Metri
     exact (renyiMoment_push u v hu hv f a ha).trans (hc.2.2 a ha)
   exact ⟨revealProtocol_strongMixture Q _ (m.reveal_probability) x y c.delta _ _ h.1.2 hd post,
     revealProtocol_strongMixture Q _ (m.reveal_probability) y x c.delta _ _ h.2.2 hd post⟩
+
+/-- One-shot leaves meet the flat roster's field-by-field contract for
+    their actual map, not just for the accountant's selected scalar cost.
+    All witnesses lift the same single sample used by `reveal`. -/
+theorem VerifiedMeasurement.reveal_rosterLeafPrivacy [Domain D] [Metric K] [MetricSpace D K]
+    (m : VerifiedMeasurement D K A) (Q : Type) (x y : ValidInput m.inputDomain)
+    (d : Metric.Distance K) (close : MetricSpace.close m.inputDomain m.inputMetric x.val y.val d) :
+    RosterLeafPrivacy (m.reveal Q).protocol x y (m.map d) := by
+  have both := (m.map d).withPureZCDP_sound _ _ (m.private' x.val y.val d x.property y.property close)
+    (m.reveal_probability x) (m.reveal_probability y)
+  have directional (rev : Bool) : (renyiOperand (m.map d) rev).Holds
+      (m.eval (if rev then y else x).val).law (m.eval (if rev then x else y).val).law := by
+    cases rev
+    · exact both.1
+    · exact both.2
+  refine ⟨(m.reveal Q).private' x y d _ close rfl,?_,?_,?_⟩
+  · intro rev b e hb he _ strict
+    have h := (directional rev).1 b hb
+    have eps := decode_epsilon _ _ he
+    have nonneg := h.2.1
+    rw [eps] at nonneg
+    apply revealProtocol_strongDP Q _ (m.reveal_probability) _ _ e b.delta (by exact_mod_cast nonneg) h.2.2.1 strict
+    exact h.2.2.2.2 (e : ℝ) eps.le
+  · intro rev b hb _ strict
+    have h := (directional rev).2.2.1 b hb
+    apply revealProtocol_strongMixture Q _ (m.reveal_probability) _ _ b.delta _ _ h strict
+    intro u v hu hv hc f
+    let exactCurve : RenyiRepresentation := ⟨b.curve,0,none⟩
+    have exactH : exactCurve.Holds u v := by simpa [exactCurve,RenyiRepresentation.Holds,WithMixture] using hc
+    simpa [exactCurve,RenyiRepresentation.Holds,WithMixture] using exactCurve.push u v hu hv f exactH
+  · intro rev b hb _ strict
+    have h := (directional rev).2.2.2.1 b hb
+    apply revealProtocol_strongMixture Q _ (m.reveal_probability) _ _ b.delta _ _ h.2 strict
+    intro u v hu hv hc f
+    refine ⟨hc.1,fun a => ⟨ne_top_of_le_ne_top (by simp) (u.push_mass_le_one hu f a),
+      ne_top_of_le_ne_top (by simp) (v.push_mass_le_one hv f a)⟩,?_⟩
+    intro a ha
+    exact (renyiMoment_push u v hu hv f a ha).trans (hc.2.2 a ha)
 
 /-- Two levels of typed concurrent filters over a verified measurement.
     Each parent uses only the child's rounded public map and strong

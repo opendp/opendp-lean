@@ -96,19 +96,141 @@ following additional proof-side observations alongside the [map coverage](PRIVAC
 | `PackedMeasurement.ordered_invoke`, `binary_invoke`; `Release.Traverses.splitAt`, `frame` | The flat list and pair use the same positional traversal with their own encodings and maps. At any occurrence the trace splits into exact before and after cursors and worlds, and gives the actual output at that position. A frame proved by each remaining action propagates to the final world; the trace alone does not establish the local frame premises or entropy freshness. |
 | `rosterInitial`, `rosterCall`; `Protocol.startupView` | Immediate values retain their positions; a call plan for a native child uses the `ffiQueryableEval` of the object returned at that position. A fixed proof-side startup prefix is part of the view even at zero continuation calls. After initialization, the translated analyst uses the initial observation and subsequent responses without replaying startup. This does not by itself connect the joint native laws to the mathematical roster. |
 | `MixedFixedRuntime.view_eq` / `privacy` | The mixed proof exposes the ordinary answer before any child query (even at horizon zero), and ties the returned second slot to the conditional child experiment using the allocation and mutex premises. |
-| `FilterRosterRuntime.packed_zCDPPair` | Two allocations in one invocation return two distinct cells in position order. The same physical slots are used by the conditional roster plans. The existing roster frames support interleaving while aliases of one position address the same cell. |
+| `SerialChildRequest.startupStep`, `Release.Traverses.startup`, `PackedMeasurement.listStartup_law`, `binaryStartup_law` | With local heap frames and an ideal source, the actual flat-list or binary invocation realizes the visible product startup law. Each allocation preserves the cursor it receives and contributes no visible value. Each ordinary release uses the cursor from the preceding occurrence. The result retains the raw roster and final frame for subsequent routing; it does not yet establish the joint law of routed continuations. |
+| `PackedMeasurement.listStartup_jointLaw`, `LiveRegistry.rosterCall_protocol_step`, `Protocol.startupView_refinement` | A startup frame that determines the initial logical state gives a joint law of visible output and projected state. Each routed step can be lifted from the selected child's joint kernel to the actual ABI call, using that returned queryable and a frame for the other cells. `LiveRegistry.AlignedRoster` preserves this positional connection when a call updates its slot, including when the roster has ordinary values between live children. Matching the joint startup law and the local kernels on reachable states suffices for all finite adaptive continuations, including when the first query depends on a startup answer. The constructor must still establish those local premises. |
+| `FlatRosterRuntime.run_eq`, `startupView_refines`; `PackedMeasurement.flatRoster_nativePrivacy` | A conditional plan receives the exact raw registry at the complete continuation history. The live branch measures the selected ABI call and frames the untouched slots; an ordinary read reuses its startup value. All witnesses in a joint startup fiber have the same continuation law, so the startup marginalization need not put a discrete distribution on host handles or real-world tokens. This gives full mapped privacy for the flat-list observation under local primitive startup and call contracts. It does not establish those contracts for every constructor. |
+| `FilterRosterRuntime.packed_zCDPRoster`, `packed_zCDPPair` | An actual mutex-allocation trace and final ownership premises establish the native startup result. The positional call plan equals the actual exported submission for the same cell at every prior history. This covers arbitrary nonempty flat lists of scalar zCDP filters with distinct allocations, possibly unequal rho caps, and a shared slack; the paired encoding is also covered for the two equal-cap case. The existing roster frames support interleaving while aliases of one position address the same cell. |
+
+`RecursiveBranch.mixed_view_eq` extends recursive execution correspondence
+ to arbitrary finite interleavings of checked direct root submissions,
+child starts, and routed calls. The direct plan uses the existing serial
+filter theorem at the same root binding and retains the exact finalized
+slot and ABI return. `mixed_prefix_replayedRoot` reconstructs the public
+ledger at every supported prefix: direct releases advance the generation
+and add their maps, but do not create child positions.
+`RecursiveBranch.mixedAccounting_view_eq` matches this logical view to a
+proof-only concurrent roster, using a public table to route around the
+internal one-shot slots. Its admission and immediate reveal simulate one
+logical direct submission even when the next query depends on its answer.
+`mixed_packed_view` provides the same native execution and checked-map
+bridge to `mixed_packed_scalarApproxDP`, `mixed_packed_scalarZCDP`,
+and `mixed_packed_exactRDP`. Only the accounting proof depends on the
+chosen cap.
 
 No additional runtime interpreter, ABI tag, or trust flag is introduced.
 These proof additions do not expand coverage to arbitrary concurrent ABI
 calls, races through aliases, unbounded-cap claims, or foreign callbacks.
 
-The packed proof suite checks the nested bound with integer Laplace at zero
-and positive slack and checks full `Holds` for the mixed product. It also
-checks the additional fields actually emitted by that product. The
-three-position test has a fixed allocation, an ordinary answer, and a
-capped filter at startup. It checks that a call selected by that answer
-addresses the correct returned child, not a newly started instance.
-It does not certify the joint adaptive law of those children.
+### Fixed-roster proof boundary
+
+**Serialized composition: done under the stated contracts. Deployed-runtime
+verification: done: no; out of scope.**
+
+`PackedMeasurement.flatRoster_nativePrivacyWithin` is the endpoint: a
+successful ABI privacy map bounds startup and every finite adaptive sequence
+of serialized direct calls to the returned child handles. A roster position
+identifies an actual returned child, not a route through a native parent.
+Calls must not overlap; this is not an API-wide publication guarantee.
+
+The proof unfolds the Lean code down to its opaque runtime primitives.
+Their effects and the source law are premises, not further verification targets:
+
+- **Allocation, refs, and mutexes.** `NativeHeapSteps` states their effects
+  on a common heap view at the relevant return boundaries. The Lean proof
+  derives startup initialization and freshness, reservation and finalization,
+  and preservation of the other children. It does not assume a whole-roster
+  frame or a separate name-freshness law.
+- **Source open and read.** `NativeEntropyHeap` states how successful open
+  and read affect the same heap view. Allocation must preserve the source
+  offset. `RefillsWithin` supplies the driver's successful read schedule
+  for the terminating trace only. The Lean driver reuses prefetched bytes.
+  Denied calls need no entropy. The Lean proof derives the startup and
+  submission laws and their observable fibers, rather than assuming them.
+- **Ideal entropy.** The source law is coupled to the open after the actual
+  reservation on an admitted call. `WorldLink` anchors the next experiment
+  to the actual predecessor and preserves its live heap observations; it is
+  not equality of complete world tokens. `Session.not_opensFor_identityResume`
+  explains why equality is insufficient when successful traces need entropy.
+  This is an assumption about the ideal experiment, not a property of the OS.
+
+The mixed Laplace regression in `tests/packed_interaction.lean` checks
+`[fixed, ordinary, fixed, filter]` with one shared heap contract for startup
+and direct calls. It discharges the sampler execution bound in Lean. The
+source contract allows short reads and covers only the successful trace
+rounded up to whole 4096-byte refills; it is not a cap on invocation length.
+The proof adds no native checks or bookkeeping.
+
+`Entropy.DiscreteObservation` records countable, almost-sure measurable
+fibers from finite sampler traces. The startup traversal now proves
+this property for the joint visible/initial-state observation. The
+`integrateStartup_eq` and `RosterCallPlan.lintegral_return` lemmas integrate
+continuations evaluated at the actual return world, then eliminate world
+tokens using pointwise refinement on each observed fiber. `worldRun_eq`
+iterates the one-call integral for a finite adaptive run, and
+`worldStartupView_eq` puts it under the native startup integral. The
+proof integrates the recursive tail at each exact return world before
+forgetting it. It transports probability mass, not just support.
+`Packed.thenMeasurement_start` proves equality of complete invocations
+on checked inputs after a verified deterministic transformation. The
+list and binary startup predicates accept the invocation as an effect,
+so this equality preserves the returned registry and the actual world
+used for every subsequent call, without resampling or a new coupling.
+For an ordinary roster position, `StartupRoster.ordinaryStep_encoded`
+uses the sampler's pathwise range to show that a non-live encoder cannot
+install a queryable. `revealProtocol_rosterStartupLeaf_encoded` identifies
+the startup law when the public read agrees with the model on encoded
+values, without requiring injectivity. The same adapter handles a
+checked in-session callback whose result is an ordinary value.
+For the implementation path, `LiveRegistry.heapAlloc` follows
+`Std.Mutex.new` through `IO.mkRef` and `Std.BaseMutex.new` and derives
+fresh binding names from typed refs. `LiveRegistry.heapExperimentWithin`
+follows reservation for the selected cell and uses the shared open/read
+frame. `LiveRegistry.RosterCallPlan.ofBudgetFrameWithin` then uses the
+constructor's finalizer equation to derive the joint return and slot law.
+At a completed serialized boundary, a lock has been restored, so the
+call frame needs distinct budget refs, not distinct locks.
+
+### Native integration evidence
+
+This evidence is not a refinement proof. In the pinned Lean 4.36.0
+runtime ([`io.cpp`](https://github.com/leanprover/lean4/blob/611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9/src/runtime/io.cpp),
+[`mutex.cpp`](https://github.com/leanprover/lean4/blob/611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9/src/runtime/mutex.cpp)),
+`lean_st_mk_ref` allocates and initializes a reference object; `Ref.set`
+uses `lean_st_ref_swap` on that object. On the multithreaded reference
+path, `lean_st_ref_get` temporarily takes the value and restores it
+before returning. The observation of preservation is at the primitive
+return, not at every C++ instruction. `lean_io_basemutex_new` wraps a
+new mutex, and lock/unlock act on that mutex. Open uses `open` and
+`fdopen`; read uses `fread` into a separate byte array and can return
+an error or zero bytes at EOF. This inspection supports the direction
+of the serialized heap contracts, not the success, nonempty progress,
+or IID clauses of the entropy model. It is not a verification of object
+lifetimes, the allocator, or the C++ runtime.
+
+`tests/ffi.py` also exercises the native flat list `[fixed, ordinary,
+fixed, filter]`, using the same measurement pointer twice. It checks the
+map and takes direct calls through the returned children after freeing the
+result list and composite. Spending through a retained alias exhausts its
+original handle but not its sibling; the filter has its own budget. These
+checks cover concrete admission and lifetime behavior, not statistical
+privacy or the universal runtime contracts.
+
+### Flat and binary correspondence lemmas
+
+`PackedMeasurement.flatRoster_views_eq` isolates execution correspondence
+from map accounting. It applies to any nonempty native list composition,
+including a singleton or a list that allocates the same child more than
+once. It equates both the world-indexed execution and its discrete
+observation with the same abstract startup and continuation, without
+asserting privacy. Separately, `flatRoster_nativePrivacy` proves the
+bound for lists of two or more occurrences, including repeated labels.
+Accounting tags occurrences by position only in the proof and then
+removes the tags from the view; the native handles are unchanged.
+`PackedMeasurement.binaryRoster_nativePrivacy` uses the same proof-side
+selection by position for both native binary encodings. `binaryStartup_rosterLaw` recovers the
+joint startup law from the original traversal and retains the actual
+pair return token; it neither invokes a shadow list nor reconstructs
+raw allocations by decoding the pair value.
 
 ## What remains externally trusted
 
@@ -116,11 +238,12 @@ It does not certify the joint adaptive law of those children.
   imported mathematical semantics, proof erasure, compiler, native code,
   runtime/GC and standard-library primitive implementations. Kernel checking
   does not verify the compiler or OS.
-* **Entropy:** `/dev/urandom` opening succeeds and reads meet `Reads`/`Opens`
-  almost surely under `iid`; interactive sessions are fresh conditional on
-  previous observations and hidden state. Real OS entropy is cryptographic,
-  not literally an information-theoretic product stream. Nonfailing ideal
-  reads may be short; their lengths need not be independently distributed.
+* **Entropy:** Successful opens and reads realize the theorem's source
+  contract under the ideal IID law (`Opens` in unrestricted results;
+  `OpensForAt` at the fixed-roster boundary). Interactive sessions need
+  the stated coupling to the actual predecessors. The file API alone
+  does not establish IID behavior. Reads may be short; their lengths
+  need not be independently distributed.
 * **State and allocation:** mutex primitive semantics, correct aliasing and
   initialization, fresh live identities, synchronization/serial scheduling,
   and the explicitly supplied heap frames. Different public names alone do
@@ -136,7 +259,14 @@ It does not certify the joint adaptive law of those children.
   transformations, measurement callbacks and host callback postprocessing
   require the caller's asserted contracts, including private failure behavior.
   They do not acquire the one-shot certificate; compositions do not repair
-  an uncertified operand. Feature opt-ins are policy, not privacy proofs.
+  an uncertified operand. `ffiMeasurementPostprocess_native` transports a
+  certified return observation when the callback agrees with a total function
+  of that return, at the actual return world. It permits merging output
+  fibers without imposing a measurable structure on values or worlds.
+  `ffiMeasurementPostprocess_refines` additionally requires a callback
+  continuation that preserves the live entropy session. Neither callback
+  premise is established by the current publication path. Feature opt-ins
+  are policy, not privacy proofs.
 
 ## Applying the guarantee
 

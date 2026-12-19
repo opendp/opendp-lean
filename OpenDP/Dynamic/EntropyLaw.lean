@@ -18,19 +18,16 @@ local instance entropyLawDomain (k : SpaceKey) : Domain k.D := k.domainInst
 local instance entropyLawMetric (k : SpaceKey) : Metric k.M := k.metricInst
 local instance entropyLawSpace (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
 
-/-- The distributional interpretation of a native release uses a fresh
-    ideal entropy session. This is not a law conditioned on IO success. -/
-theorem runRelease_law {r : Release A} {p : Compact.Sampler A}
-    (hr : Release.Refines r p) (hn : p.Normalized) (s : Entropy.Session)
-    (source : ∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω)) :
+private theorem runRelease_transfer (r : Release A) (p : Compact.Sampler A) (s : Entropy.Session)
+    (source : ∀ᵐ ω ∂Entropy.iid, Entropy.openSource (s.before ω) = .ok (s.handle ω) (s.after ω))
+    (fresh : (∀ᵐ ω ∂Entropy.iid, ∃ a d u, r (s.handle ω) (Compact.cursor []) (s.after ω) = .ok (a,d) u) ∧
+      ∀ a, Entropy.iid {ω | ∃ d u, r (s.handle ω) (Compact.cursor []) (s.after ω) = .ok (a,d) u} = p.law a) :
     (∀ᵐ ω ∂Entropy.iid, ∃ a u, runRelease r (s.before ω) = .ok a u) ∧
     ∀ a, Entropy.iid {ω | ∃ u, runRelease r (s.before ω) = .ok a u} = p.law a := by
-  have fresh := Entropy.Follows.law r p.logical hr.follows p.logical_causal hn
-    s.handle s.after s.atOffset (source.mono fun _ h => h.2)
-  have eq (ω : Entropy.Stream) (h : Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω))
+  have eq (ω : Entropy.Stream) (h : Entropy.openSource (s.before ω) = .ok (s.handle ω) (s.after ω))
       (a : A) : (∃ u, runRelease r (s.before ω) = .ok a u) ↔
         (∃ d u, r (s.handle ω) (Compact.cursor []) (s.after ω) = .ok (a,d) u) := by
-    rw [runRelease_open r _ _ _ h.1]
+    rw [runRelease_open r _ _ _ h]
     cases e : r (s.handle ω) (Compact.cursor []) (s.after ω) with
     | error err u => simp
     | ok z u =>
@@ -45,6 +42,141 @@ theorem runRelease_law {r : Release A} {p : Compact.Sampler A}
       source.mono (fun ω h => eq ω h a)
     rw [measure_congr heq]
     exact fresh.2 a
+
+/-- The distributional interpretation of a native release uses a fresh
+    ideal entropy session. This is not a law conditioned on IO success. -/
+theorem runRelease_law {r : Release A} {p : Compact.Sampler A}
+    (hr : Release.Refines r p) (hn : p.Normalized) (s : Entropy.Session)
+    (source : ∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω)) :
+    (∀ᵐ ω ∂Entropy.iid, ∃ a u, runRelease r (s.before ω) = .ok a u) ∧
+    ∀ a, Entropy.iid {ω | ∃ u, runRelease r (s.before ω) = .ok a u} = p.law a :=
+  runRelease_transfer r p s (source.mono fun _ h => h.1)
+    (Entropy.Follows.law r p.logical hr.follows p.logical_causal hn
+      s.handle s.after s.atOffset (source.mono fun _ h => h.2))
+
+/-- A finite-prefix source for a release, including prefetch. -/
+def _root_.OpenDP.Entropy.Session.OpensForAt (s : Entropy.Session) (p : Sampling.Tape A) (cap : Nat)
+    (ω : Entropy.Stream) : Prop :=
+    Entropy.openSource (s.before ω) = .ok (s.handle ω) (s.after ω) ∧ s.atOffset ω 0 (s.after ω) ∧
+    ∀ a (t : Sampling.Trace p a), ω ∈ Entropy.cylinder t.val →
+      Entropy.RefillsWithin (s.handle ω) ω (s.atOffset ω) cap (Entropy.readHorizon cap t.val.length 0)
+
+def _root_.OpenDP.Entropy.Session.OpensFor (s : Entropy.Session) (p : Sampling.Tape A) (cap : Nat) : Prop :=
+  ∀ᵐ ω ∂Entropy.iid, s.OpensForAt p cap ω
+
+/-- Record the physical refill grid without changing the native open,
+    the handle, or any complete world. This is a proof-side invariant. -/
+def _root_.OpenDP.Entropy.Session.aligned4096 (s : Entropy.Session) : Entropy.Session :=
+  {s with atOffset := fun ω k w => s.atOffset ω k w ∧ k % 4096 = 0}
+
+/-- Readiness for a driver whose refills all request 4096 bytes. Short
+    primitive reads inside each refill are still allowed. -/
+def _root_.OpenDP.Entropy.Session.OpensRounded4096At (s : Entropy.Session)
+    (p : Sampling.Tape A) (ω : Entropy.Stream) : Prop :=
+  Entropy.openSource (s.before ω) = .ok (s.handle ω) (s.after ω) ∧ s.atOffset ω 0 (s.after ω) ∧
+  ∀ a (t : Sampling.Trace p a), ω ∈ Entropy.cylinder t.val →
+    Entropy.RefillsWithin (s.handle ω) ω (s.atOffset ω) 4096 (Entropy.roundedRefill4096 t.val.length)
+
+theorem _root_.OpenDP.Entropy.Session.opensForAt_ofRounded4096 (s : Entropy.Session)
+    (p : Sampling.Tape A) (ω : Entropy.Stream)
+    (opened : Entropy.openSource (s.before ω) = .ok (s.handle ω) (s.after ω))
+    (zero : s.atOffset ω 0 (s.after ω))
+    (reads : ∀ a (t : Sampling.Trace p a), ω ∈ Entropy.cylinder t.val →
+      Entropy.RefillsWithin (s.handle ω) ω (s.atOffset ω) 4096 (Entropy.roundedRefill4096 t.val.length)) :
+    s.aligned4096.OpensForAt p 4096 ω :=
+  ⟨opened,⟨zero,rfl⟩,fun a t ht => (reads a t ht).ofRounded4096⟩
+
+theorem _root_.OpenDP.Entropy.Session.OpensRounded4096At.aligned {s : Entropy.Session}
+    {p : Sampling.Tape A} {ω : Entropy.Stream} (h : s.OpensRounded4096At p ω) :
+    s.aligned4096.OpensForAt p 4096 ω :=
+  s.opensForAt_ofRounded4096 p ω h.1 h.2.1 h.2.2
+
+theorem _root_.OpenDP.Entropy.Session.opensFor_of_readsWithin (s : Entropy.Session)
+    (p : Sampling.Tape A) (cap : Nat)
+    (source : ∀ᵐ ω ∂Entropy.iid,
+      Entropy.openSource (s.before ω) = .ok (s.handle ω) (s.after ω) ∧ s.atOffset ω 0 (s.after ω) ∧
+      ∀ a (t : Sampling.Trace p a), ω ∈ Entropy.cylinder t.val →
+        Entropy.ReadsWithin (s.handle ω) ω (s.atOffset ω) (Entropy.readHorizon cap t.val.length 0)) :
+    s.OpensFor p cap :=
+  source.mono fun _ ⟨opened,zero,reads⟩ => ⟨opened,zero,fun a t trace => (reads a t trace).refillsWithin cap⟩
+
+/-- A positive trace has enough budget for the first whole refill, even
+    if all subsequent reads are left unspecified. -/
+theorem _root_.OpenDP.Entropy.Session.OpensForAt.firstRefill {s : Entropy.Session}
+    {p : Sampling.Tape A} {cap : Nat} {ω : Entropy.Stream} (opened : s.OpensForAt p cap ω)
+    (minCap : 4096 ≤ cap) {a : A} (t : Sampling.Trace p a) (onTrace : ω ∈ Entropy.cylinder t.val)
+    (positive : 0 < t.val.length) : s.RefillAt 4096 ω := by
+  have fits : 4096 ≤ Entropy.readHorizon cap t.val.length 0 := by
+    unfold Entropy.readHorizon
+    split <;> omega
+  obtain ⟨u,path,_⟩ := opened.2.2 a t onTrace 4096 0 _ opened.2.1 le_rfl minCap (by simpa using fits)
+  exact ⟨opened.1,u,path⟩
+
+/-- If the rounded contract holds almost surely for an entropy-consuming
+    normalized tape, a finite set of possible full entry worlds must
+    support at least the mass of all first-refill prefixes. -/
+theorem _root_.OpenDP.Entropy.Session.rounded4096_worlds_bound (s : Entropy.Session)
+    (p : Sampling.Tape A) (causal : Sampling.Causal p) (normalized : ∑' a, Sampling.denote p a = 1)
+    (consumes : ∀ a (t : Sampling.Trace p a), 0 < t.val.length)
+    (worlds : Finset (Void IO.RealWorld))
+    (source : ∀ᵐ ω ∂Entropy.iid, s.before ω ∈ worlds ∧ s.OpensRounded4096At p ω) :
+    1 ≤ (worlds.card : ℝ≥0∞) * (1 / 256) ^ (4096 : Nat) := by
+  have all : {ω | s.before ω ∈ worlds ∧ s.RefillAt 4096 ω} =ᵐ[Entropy.iid] Set.univ := by
+    filter_upwards [source,Entropy.ae_trace p causal normalized] with ω ⟨mem,opened⟩ ⟨a,t,onTrace⟩
+    have refill := opened.aligned.firstRefill le_rfl t onTrace (consumes a t)
+    have actual : s.RefillAt 4096 ω := refill
+    simp [mem,actual]
+  simpa only [measure_congr all,measure_univ] using s.iid_refillAt_worlds_le 4096 worlds
+
+/-- Finite-prefix sessions for a normalized tape that consumes entropy
+    still cannot reuse a fixed full entry world. The first native-size
+    refill is enough for this obstruction; no one-byte probes are needed. -/
+theorem _root_.OpenDP.Entropy.Session.not_opensFor_fixedWorld (s : Entropy.Session)
+    (p : Sampling.Tape A) (cap : Nat) (causal : Sampling.Causal p)
+    (normalized : ∑' a, Sampling.denote p a = 1)
+    (minCap : 4096 ≤ cap) (consumes : ∀ a (t : Sampling.Trace p a), 0 < t.val.length)
+    (w : Void IO.RealWorld) (same : ∀ᵐ ω ∂Entropy.iid, s.before ω = w) :
+    ¬ s.OpensFor p cap := by
+  intro source
+  apply s.not_ae_refillAt_fixedWorld 4096 (by decide) w
+  filter_upwards [same,source,Entropy.ae_trace p causal normalized] with ω atWorld opened ⟨a,t,onTrace⟩
+  exact ⟨atWorld,opened.firstRefill minCap t onTrace (consumes a t)⟩
+
+/-- The same obstruction applies after a deterministic reservation. A
+    proof-side resume that is almost surely identity at the predecessor
+    cannot provide a fresh positive prefix for an admitted call. -/
+theorem _root_.OpenDP.Entropy.Session.not_opensFor_identityResume (s : Entropy.Session)
+    (p : Sampling.Tape A) (cap : Nat) (causal : Sampling.Causal p)
+    (normalized : ∑' a, Sampling.denote p a = 1)
+    (minCap : 4096 ≤ cap) (consumes : ∀ a (t : Sampling.Trace p a), 0 < t.val.length)
+    (w : Void IO.RealWorld) (resume : Void IO.RealWorld → Entropy.Stream → Void IO.RealWorld)
+    (reserve : Void IO.RealWorld → Void IO.RealWorld)
+    (entry : ∀ᵐ ω ∂Entropy.iid, s.before ω = reserve (resume w ω))
+    (identity : ∀ᵐ ω ∂Entropy.iid, resume w ω = w) :
+    ¬ s.OpensFor p cap := by
+  apply s.not_opensFor_fixedWorld p cap causal normalized minCap consumes (reserve w)
+  filter_upwards [entry,identity] with ω atReserve h
+  exact atReserve.trans (congrArg reserve h)
+
+theorem release_realizesWithin {r : Release A} {p : Sampling.Tape A} {cap : Nat}
+    (follows : Entropy.FollowsWithin r p cap) (s : Entropy.Session) (source : s.OpensFor p cap) :
+    ∀ᵐ ω ∂Entropy.iid, ∀ a (t : Sampling.Trace p a), ω ∈ Entropy.cylinder t.val →
+      ∃ d u, r (s.handle ω) (Compact.cursor []) (s.after ω) = .ok (a,d) u := by
+  filter_upwards [source] with ω hω a t ht
+  have start : Entropy.CursorAt ω 0 0 (Compact.cursor []) := ⟨le_rfl, by simp⟩
+  obtain ⟨d,u,_,ok,_,_,_,_⟩ := follows _ _ _ _ (hω.2.2 a t ht) 0 0 _ _ start hω.2.1 a t ht (by simp)
+  exact ⟨d,u,ok⟩
+
+/-- A release using the shared native cursor can use a trace-dependent
+    source prefix. This retains the actual open and native return world. -/
+theorem runRelease_lawWithin {r : Release A} {p : Compact.Sampler A} {cap : Nat}
+    (follows : Entropy.FollowsWithin r p.logical cap) (hn : p.Normalized) (s : Entropy.Session)
+    (source : s.OpensFor p.logical cap) :
+    (∀ᵐ ω ∂Entropy.iid, ∃ a u, runRelease r (s.before ω) = .ok a u) ∧
+    ∀ a, Entropy.iid {ω | ∃ u, runRelease r (s.before ω) = .ok a u} = p.law a := by
+  apply runRelease_transfer r p s (source.mono fun _ h => h.1)
+  exact Entropy.Follows.law_of_trace r p.logical p.logical_causal hn s.handle s.after
+    (release_realizesWithin follows s source)
 
 /-- Value transport and membership checking at the exported invocation
     boundary add no entropy effects. A composite uses the same statement

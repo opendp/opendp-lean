@@ -51,6 +51,28 @@ structure ChildAllocation (S H : Type) [DecidableEq H]
   fresh : ∀ (w u : Void IO.RealWorld) cell,
     Std.Mutex.new initial w = .mk cell u → ∀ k : Nat, before[k]? ≠ some (some (name cell))
 
+/-- Allocation against a live heap observation. Freshness is required only
+    when the prior registry is realized in the allocation's entry world. -/
+structure FramedChildAllocation (S H : Type) [DecidableEq H]
+    (before : List (Option H)) (initial : S) (ambient : Void IO.RealWorld → Prop) where
+  name : Std.Mutex S → H
+  mutex : (cell : Std.Mutex S) → SerialMutex cell
+  initialized : ∀ (w u : Void IO.RealWorld) cell, ambient w →
+    Std.Mutex.new initial w = .mk cell u → (mutex cell).atState initial u
+  fresh : ∀ (w u : Void IO.RealWorld) cell, ambient w →
+    Std.Mutex.new initial w = .mk cell u → ∀ k : Nat, before[k]? ≠ some (some (name cell))
+
+/-- Use an allocation certificate in a stronger startup invariant. The
+    actual reference name and observer are unchanged. -/
+def FramedChildAllocation.restrict {S H : Type} [DecidableEq H] {before : List (Option H)}
+    {ambient stronger : Void IO.RealWorld → Prop} {initial : S}
+    (alloc : FramedChildAllocation S H before initial ambient) (implies : ∀ w, stronger w → ambient w) :
+    FramedChildAllocation S H before initial stronger where
+  name := alloc.name
+  mutex := alloc.mutex
+  initialized w u cell prior h := alloc.initialized w u cell (implies w prior) h
+  fresh w u cell prior h := alloc.fresh w u cell (implies w prior) h
+
 /-- External contract for the C ABI's `odp_value_retain` and
     `odp_value_free` at serial call boundaries. `references` counts
     client-owned live tokens, not Lean's physical reference count. Zero

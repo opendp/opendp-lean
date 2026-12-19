@@ -58,6 +58,14 @@ def laplaceResidue (width num den : Nat) (hw : 0 < width) (hn : 0 < num) :
   if width = 1 then pure ⟨0,hw⟩
   else retry (residueProposal width num den hw hn) (residueProposal_progress width num den hw hn)
 
+theorem laplaceResidue_refillBound (width num den : Nat) (hw : 0 < width) (hn : 0 < num) :
+    (laplaceResidue width num den hw hn).RefillBound 4096 := by
+  unfold laplaceResidue
+  split
+  · exact pure_refillBound _ _
+  · apply RefillBound.retry _ (residueProposal_progress width num den hw hn)
+    exact (uniformBelowRetry_refillBound width hw).bind (fun u => (expCoin_refillBound (den*u.val) num hn).map _)
+
 theorem laplaceResidue_normalized (width num den : Nat) (hw : 0 < width) (hn : 0 < num) :
     (laplaceResidue width num den hw hn).Normalized := by
   unfold laplaceResidue
@@ -93,6 +101,11 @@ def laplaceMagnitude (num den : Nat) (hn : 0 < num) (hd : 0 < den) : Sampler Nat
   map (fun (k,u) => k*w+u.val)
     (pair (geometricExp (den*w) num hn (Nat.mul_pos hd hw))
       (laplaceResidue w num den hw hn))
+
+theorem laplaceMagnitude_refillBound (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    (laplaceMagnitude num den hn hd).RefillBound 4096 :=
+  ((geometricExp_refillBound _ _ hn (Nat.mul_pos hd (Nat.succ_pos _))).pair
+    (laplaceResidue_refillBound _ num den (Nat.succ_pos _) hn)).map _
 
 theorem laplaceMagnitude_normalized (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     (laplaceMagnitude num den hn hd).Normalized := by
@@ -190,6 +203,10 @@ theorem laplaceMagnitude_shift (num den : Nat) (hn : 0 < num) (hd : 0 < den)
 def discreteLaplace (num den : Nat) (hn : 0 < num) (hd : 0 < den) : Sampler Int :=
   map (fun (a,b) => (a : Int) - (b : Int))
     (pair (laplaceMagnitude num den hn hd) (laplaceMagnitude num den hn hd))
+
+theorem discreteLaplace_refillBound (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
+    (discreteLaplace num den hn hd).RefillBound 4096 :=
+  ((laplaceMagnitude_refillBound num den hn hd).pair (laplaceMagnitude_refillBound num den hn hd)).map _
 
 theorem discreteLaplace_normalized (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
     (discreteLaplace num den hn hd).Normalized :=

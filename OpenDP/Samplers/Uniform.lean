@@ -116,6 +116,10 @@ theorem uniformProposal_normalized (n : Nat) : (uniformProposal n).Normalized :=
 def uniformBelowRetry (n : Nat) (_hn : 0 < n) : Sampler (Fin n) :=
   retry (uniformProposal n) (uniformProposal_progress n)
 
+theorem uniformBelowRetry_refillBound (n : Nat) (hn : 0 < n) :
+    (uniformBelowRetry n hn).RefillBound 4096 :=
+  ((uniformBlock_refillBound (byteWidth n)).map (acceptBelow n)).retry (uniformProposal_progress n)
+
 private theorem proposal_reject_lt (n : Nat) (hn : 0 < n) :
     (uniformProposal n).law (.inr ()) < 1 := by
   apply retry_reject_lt _ (⟨0,hn⟩ : Fin n)
@@ -224,6 +228,9 @@ theorem lazyCoinProgress (den : Nat) : Progress (lazyCoinBody den) :=
 def lazyBernoulli (num den : Nat) : Sampler Bool :=
   loop (lazyCoinBody den) (lazyCoinProgress den) num
 
+theorem lazyBernoulli_refillBound (num den : Nat) : (lazyBernoulli num den).RefillBound 4096 :=
+  RefillBound.loop (fun n => ((uniformBlock_refillBound 1).map _).map (lazyCoinStep den n)) (lazyCoinProgress den) num
+
 theorem lazyBernoulli_consumes (num den : Nat) (c : Cursor) (a : Bool) (d : Cursor)
     (h : (lazyBernoulli num den).run c = some (a,d)) : d.view.length < c.view.length :=
   loop_consumes _ _ (lazyCoinBody_consumes den) num c a d h
@@ -323,6 +330,13 @@ theorem lazyBernoulli_normalized (num den : Nat) (hd : 0 < den) (hn : num ≤ de
 def bernoulliConsuming (num den : Nat) (hd : 0 < den) : Sampler Bool :=
   if den ≤ 256 then threshold num (uniformBelowRetry den hd)
   else lazyBernoulli num den
+
+theorem bernoulliConsuming_refillBound (num den : Nat) (hd : 0 < den) :
+    (bernoulliConsuming num den hd).RefillBound 4096 := by
+  unfold bernoulliConsuming
+  split
+  · exact (uniformBelowRetry_refillBound den hd).map _
+  · exact lazyBernoulli_refillBound num den
 
 theorem bernoulliConsuming_consumes (num den : Nat) (hd : 0 < den)
     (c : Cursor) (a : Bool) (d : Cursor)

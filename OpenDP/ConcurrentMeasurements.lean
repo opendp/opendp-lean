@@ -79,6 +79,27 @@ theorem concurrent_optionalFixedDP_strong (child : I → Protocol X Q A)
     concurrent_fixedDP child y x (fun i => (cost i).getD (0,0)) slots
     admit hvalid hD hfit (fun i hi => (witness i hi).2)⟩
 
+/-- Select the rounded epsilon of the public map, keeping the same
+    pair of good protocols. If epsilon overflows the finite selector
+    returns no charge and this implication cannot be used to admit. -/
+theorem Protocol.StrongApproxDP.ofRoundedCost (p : Protocol X Q A) (x y : X)
+    (budget c : Rat × Rat) (strong : p.StrongApproxDP x y budget)
+    (selected : (PrivacyGuarantee.symmetric
+      {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩}).approxDPCost = some c) :
+    p.StrongApproxDP x y c := by
+  cases hr : Model.toRat? (Numerics.roundUp budget.1) with
+  | none =>
+    simp [PrivacyGuarantee.approxDPCost,DirectionalGuarantee.approxDPCost,
+      PrivacyGuarantee.symmetric,hr] at selected
+  | some e =>
+    have eq : (e,budget.2) = c := by
+      simpa [PrivacyGuarantee.approxDPCost,DirectionalGuarantee.approxDPCost,
+        PrivacyGuarantee.symmetric,hr] using selected
+    subst c
+    have round := Numerics.roundUp_sound budget.1
+    rw [decode_epsilon _ _ hr] at round
+    exact Protocol.StrongApproxDP.weakenEpsilon p x y budget e strong (by exact_mod_cast round)
+
 section
 variable [Domain D] [Metric K] [MetricSpace D K]
 
@@ -108,19 +129,8 @@ noncomputable def certifyApproxDPProtocol (domain : D) (metric : K)
   · have he : PrivacyGuarantee.symmetric {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩} = g := by
       simpa [approxDPBudgetMap,hd] using hg
     subst g
-    cases hr : Model.toRat? (Numerics.roundUp budget.1) with
-    | none =>
-      simp [PrivacyGuarantee.approxDPCost,DirectionalGuarantee.approxDPCost,
-        PrivacyGuarantee.symmetric,hr] at hc'
-    | some e =>
-      have hcoord : (e,budget.2) = c := by
-        simpa [PrivacyGuarantee.approxDPCost,DirectionalGuarantee.approxDPCost,
-          PrivacyGuarantee.symmetric,hr] using hc'
-      subst c
-      have hround := Numerics.roundUp_sound budget.1
-      rw [decode_epsilon _ _ hr] at hround
-      exact Protocol.StrongApproxDP.weakenEpsilon _ x y budget e
-        (hstrong x y (hcover d x.val y.val hd hxy)) (by exact_mod_cast hround)
+    exact Protocol.StrongApproxDP.ofRoundedCost _ x y budget c
+      (hstrong x y (hcover d x.val y.val hd hxy)) hc'
   · simp [approxDPBudgetMap,hd] at hg
 
 

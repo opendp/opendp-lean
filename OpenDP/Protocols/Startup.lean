@@ -81,6 +81,112 @@ noncomputable def Protocol.startupView (p : Protocol X Q A) (x : X)
   (p.view x (startupAnalyst requests initial later) (requests.length+n)).push
     (startupObservation requests.length initial)
 
+/-- Execute the prescribed startup requests, retaining the post-startup
+    state together with the reverse-chronological prefix. -/
+noncomputable def Protocol.runStartup (p : Protocol X Q A) (x : X) :
+    List Q → p.State → History Q A → Law (p.State × History Q A)
+  | [], s, h => Law.dirac (s,h)
+  | q::qs, s, h => (p.step x s q).bind fun (t,a) => p.runStartup x qs t ((q,a)::h)
+
+private theorem Protocol.runStartup_support (p : Protocol X Q A) (x : X)
+    (qs : List Q) (s : p.State) (h : History Q A) (out : p.State × History Q A)
+    (live : p.runStartup x qs s h out ≠ 0) : out.2.length = h.length + qs.length := by
+  induction qs generalizing s h with
+  | nil =>
+    by_cases eq : (s,h) = out
+    · simp [← eq]
+    · exact False.elim (live (by simp [Protocol.runStartup,Law.dirac,Ne.symm eq]))
+  | cons q qs ih =>
+    by_contra bad
+    apply live
+    change (∑' a, p.step x s q a * p.runStartup x qs a.1 ((q,a.2)::h) out) = 0
+    rw [← tsum_zero]
+    apply tsum_congr
+    intro a
+    have zero : p.runStartup x qs a.1 ((q,a.2)::h) out = 0 := by
+      by_contra nz
+      have eq := ih a.1 ((q,a.2)::h) nz
+      simp only [List.length_cons] at eq bad
+      omega
+    rw [zero,mul_zero]
+
+private theorem Protocol.run_splitStartup (p : Protocol X Q A) (x : X)
+    (requests : List Q) (initial : History Q A → B) (later : B → Analyst Q A)
+    (pending : List Q) (n : Nat) (s : p.State) (h : History Q A)
+    (suffix : requests.drop h.length = pending) :
+    p.run x (startupAnalyst requests initial later) (pending.length+n) s h =
+      (p.runStartup x pending s h).bind fun (t,pre) =>
+        p.run x (startupAnalyst requests initial later) n t pre := by
+  induction pending generalizing s h with
+  | nil => simp only [List.length_nil,Nat.zero_add,Protocol.runStartup,Law.dirac_bind]
+  | cons q qs ih =>
+    have lt : h.length < requests.length := by
+      have len := congrArg List.length suffix
+      simp only [List.length_drop,List.length_cons] at len
+      omega
+    have head : requests[h.length] = q := by
+      have eq := congrArg List.head? suffix
+      simpa only [List.head?_drop,List.head?_cons,List.getElem?_eq_getElem lt,Option.some.injEq] using eq
+    have next : requests.drop (h.length+1) = qs := by
+      rw [← List.drop_drop,suffix]
+      rfl
+    simp only [List.length_cons,Protocol.runStartup,Law.bind_assoc]
+    rw [show qs.length+1+n = (qs.length+n)+1 by omega,Protocol.run,
+      startupAnalyst_during _ _ _ _ lt,head]
+    apply congrArg (Law.bind (p.step x s q))
+    funext a
+    exact ih a.1 ((q,a.2)::h) next
+
+/-- Joint law of the post-startup state and visible initialization. A
+    startup marginal alone does not retain correlations needed by later calls. -/
+noncomputable def Protocol.startupStateLaw (p : Protocol X Q A) (x : X)
+    (requests : List Q) (initial : History Q A → B) : Law (B × p.State) :=
+  ((p.init x).bind fun s => p.runStartup x requests s []).push fun (s,h) => (initial h.reverse,s)
+
+/-- The fixed prefix and a native one-shot startup can be compared at
+    the joint state law. The continuation uses the resulting state and
+    may choose its very first query based on the visible startup. -/
+theorem Protocol.startupView_bind (p : Protocol X Q A) (x : X)
+    (requests : List Q) (initial : History Q A → B) (later : B → Analyst Q A) (n : Nat) :
+    p.startupView x requests initial later n =
+      (p.startupStateLaw x requests initial).bind fun (b,s) => (p.run x (later b) n s []).push (b, ·) := by
+  rw [Protocol.startupView,Protocol.startupStateLaw,Protocol.view,Law.push_bind,push_after_bind,Law.bind_assoc]
+  apply congrArg (Law.bind (p.init x))
+  funext s
+  rw [p.run_splitStartup x requests initial later requests n s [] rfl,push_after_bind]
+  apply Law.bind_congr_support
+  rintro ⟨t,pre⟩ live
+  have len := p.runStartup_support x requests s [] (t,pre) live
+  simp only [List.length_nil,Nat.zero_add] at len
+  change (p.run x (startupAnalyst requests initial later) n t pre).push _ = _
+  rw [show pre = [] ++ pre by rfl, p.run_after_startup x requests initial later pre len t [] n, Law.push_comp]
+  congr 1
+  funext log
+  simpa only [Function.comp_def,List.nil_append,← len] using startupObservation_after initial pre log
+
+/-- Assemble a startup experiment and its conditional native call
+    kernels. The startup premise is a joint law after state projection,
+    not a family of equalities conditioned on individual visible answers.
+    The local premises concern only live executions, not fabricated
+    combinations of handles and worlds. -/
+theorem Protocol.startupView_refinement (p : Protocol X Q A) (v : Protocol Y Q A)
+    (x : X) (y : Y) (startup : Law (B × p.State)) (project : p.State → v.State)
+    (requests : List Q) (initial : History Q A → B)
+    (start : startup.push (fun (b,s) => (b,project s)) = v.startupStateLaw y requests initial)
+    (valid : B → p.State → History Q A → Prop)
+    (live : ∀ b s, startup (b,s) ≠ 0 → valid b s [])
+    (step : ∀ b s h q, valid b s h →
+      (p.step x s q).push (fun a => (project a.1,a.2)) = v.step y (project s) q)
+    (closed : ∀ b s h q a, valid b s h → p.step x s q a ≠ 0 → valid b a.1 ((q,a.2)::h))
+    (later : B → Analyst Q A) (n : Nat) :
+    startup.bind (fun (b,s) => (p.run x (later b) n s []).push (b, ·)) =
+      v.startupView y requests initial later n := by
+  rw [v.startupView_bind,← start,Law.push_bind]
+  apply Law.bind_congr_support
+  rintro ⟨b,s⟩ hs
+  change (p.run x (later b) n s []).push _ = (v.run y (later b) n (project s) []).push _
+  rw [p.run_refinement_on v project x y (valid b) (step b) (closed b) (later b) n s [] (live b s hs)]
+
 private theorem run_congr_bounded (p : Protocol X Q A) (x : X) (first second : Analyst Q A)
     (n : Nat) (s : p.State) (history : History Q A)
     (agree : ∀ log, log.length < history.length+n → first log = second log) :

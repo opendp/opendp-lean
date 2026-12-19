@@ -182,17 +182,17 @@ private theorem submissionStepLaw_ok {state : Std.Mutex S} (rt : SerialMutex sta
 /-- Lift a completed native call around a certified release to the joint
     output and state law. The wrapper equation is deterministic; the sole
     distributional input is the shared entropy law of the release. -/
-theorem submissionStepLaw_released {state : Std.Mutex S} (rt : SerialMutex state)
+theorem submissionStepLaw_ofReleaseLaw {state : Std.Mutex S} (rt : SerialMutex state)
     (q : PackedQueryable) (p : PackedMeasurement) (before : Entropy.Stream → Void IO.RealWorld)
     (next : S) (action : Release Value) (sampler : Compact.Sampler Value)
-    (normalized : sampler.Normalized) (release : Release.Refines action sampler)
     (s : Entropy.Session)
-    (opens : ∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω))
+    (released : (∀ᵐ ω ∂Entropy.iid, ∃ a u, runRelease action (s.before ω) = .ok a u) ∧
+      ∀ a, Entropy.iid {ω | ∃ u, runRelease action (s.before ω) = .ok a u} = sampler.law a)
     (call : ∀ᵐ ω ∂Entropy.iid, ∃ u,
       q.submit p (before ω) = submissionResult (runRelease action (s.before ω)) u ∧ rt.atState next u) :
     (∀ᵐ ω ∂Entropy.iid, ∃ a u, q.submit p (before ω) = .ok a u ∧ rt.atState next u) ∧
       submissionStepLaw rt (q.submit p) before = Law.push sampler.law (fun a => (next,some a)) := by
-  obtain ⟨terminates,law⟩ := runRelease_law release normalized s opens
+  obtain ⟨terminates,law⟩ := released
   have completed : ∀ᵐ ω ∂Entropy.iid, ∃ a u, q.submit p (before ω) = .ok a u ∧ rt.atState next u := by
     filter_upwards [call,terminates] with ω ⟨u,he,hu⟩ ⟨a,t,hr⟩
     rw [hr] at he
@@ -205,6 +205,102 @@ theorem submissionStepLaw_released {state : Std.Mutex S} (rt : SerialMutex state
       simp [he,hr,submissionResult]
     exact (measure_congr heq).trans (law a)
   exact ⟨completed,by rw [submissionStepLaw_ok rt q p before _ completed,outputs]⟩
+
+theorem submissionStepLaw_released {state : Std.Mutex S} (rt : SerialMutex state)
+    (q : PackedQueryable) (p : PackedMeasurement) (before : Entropy.Stream → Void IO.RealWorld)
+    (next : S) (action : Release Value) (sampler : Compact.Sampler Value)
+    (normalized : sampler.Normalized) (release : Release.Refines action sampler)
+    (s : Entropy.Session)
+    (opens : ∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω))
+    (call : ∀ᵐ ω ∂Entropy.iid, ∃ u,
+      q.submit p (before ω) = submissionResult (runRelease action (s.before ω)) u ∧ rt.atState next u) :
+    (∀ᵐ ω ∂Entropy.iid, ∃ a u, q.submit p (before ω) = .ok a u ∧ rt.atState next u) ∧
+      submissionStepLaw rt (q.submit p) before = Law.push sampler.law (fun a => (next,some a)) :=
+  submissionStepLaw_ofReleaseLaw rt q p before next action sampler s
+    (runRelease_law release normalized s opens) call
+
+/-- Pointwise completion of the reservation and finalizer around the
+    actual release. Denial never invokes the release. The admitted case
+    retains the coupling to the release session before taking any law. -/
+def SubmissionFrame {state : Std.Mutex S} (rt : SerialMutex state)
+    (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld)
+    (initial : S) (grant : Option R) (finish : R → S) (action : Release Value) (session : Entropy.Session) : Prop :=
+  match grant with
+  | none => ∀ᵐ ω ∂Entropy.iid, ∃ u, call (before ω) = .error .failedFunction u ∧ rt.atState initial u
+  | some next => ∀ᵐ ω ∂Entropy.iid, ∃ u,
+      call (before ω) = submissionResult (runRelease action (session.before ω)) u ∧ rt.atState (finish next) u
+
+/-- A denial retains the slot; a grant pairs a single release with the
+    constructor's finalized slot, including the exact ledger. -/
+noncomputable def budgetFinalizedLaw (grant : Option R) (draw : Law Value) (old : S)
+    (finish : R → S) : Law (S × Option Value) :=
+  match grant with
+  | none => Law.dirac (old,none)
+  | some n => draw.push (fun a => (finish n,some a))
+
+/-- The pointwise frame yields the unprojected joint call law. -/
+theorem SubmissionFrame.law {state : Std.Mutex S} (rt : SerialMutex state)
+    (handle : PackedQueryable) (request : PackedMeasurement) (before : Entropy.Stream → Void IO.RealWorld)
+    (initial : S) (grant : Option R) (finish : R → S) (action : Release Value) (session : Entropy.Session)
+    (sampler : Compact.Sampler Value) (normalized : sampler.Normalized) (refines : action.Refines sampler)
+    (opens : ∀ next, grant = some next → ∀ᵐ ω ∂Entropy.iid,
+      Entropy.Opens ω (session.before ω) (session.handle ω) (session.after ω) (session.atOffset ω))
+    (wrapped : SubmissionFrame rt (handle.submit request) before initial grant finish action session) :
+    submissionStepLaw rt (handle.submit request) before = budgetFinalizedLaw grant sampler.law initial finish := by
+  cases grant with
+  | none => exact submissionStepLaw_denied _ _ _ _ wrapped
+  | some next => exact (submissionStepLaw_released rt handle request before _ action sampler normalized refines
+      session (opens next rfl) wrapped).2
+
+/-- A direct submission's joint output and finalized-slot law needs only
+    the finite source prefix of an admitted release. A denial needs no source. -/
+theorem SubmissionFrame.lawWithin {state : Std.Mutex S} (rt : SerialMutex state)
+    (handle : PackedQueryable) (request : PackedMeasurement) (before : Entropy.Stream → Void IO.RealWorld)
+    (initial : S) (grant : Option R) (finish : R → S) (action : Release Value) (session : Entropy.Session)
+    (sampler : Compact.Sampler Value) (normalized : sampler.Normalized) {cap : Nat}
+    (follows : Entropy.FollowsWithin action sampler.logical cap)
+    (opens : ∀ next, grant = some next → session.OpensFor sampler.logical cap)
+    (wrapped : SubmissionFrame rt (handle.submit request) before initial grant finish action session) :
+    submissionStepLaw rt (handle.submit request) before = budgetFinalizedLaw grant sampler.law initial finish := by
+  cases grant with
+  | none => exact submissionStepLaw_denied _ _ _ _ wrapped
+  | some next => exact (submissionStepLaw_ofReleaseLaw rt handle request before _ action sampler session
+      (runRelease_lawWithin follows normalized session (opens next rfl)) wrapped).2
+
+/-- The actual admitted submission reserves once and finalizes at the
+    release's return world, preserving the exact ledger. -/
+theorem PackedOdometer.serial_release_frame (o : PackedOdometer)
+    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap))) (rt : SerialMutex state)
+    (p : PackedMeasurement) (hk : p.input = o.input.kind)
+    (compatible : let m : o.input.kind.Meas Value := hk ▸ p.value
+      o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ())
+    (slot : BudgetSlot (R × List o.ChildMap)) (idle : slot.busy = false)
+    (c : C) (next : R)
+    (prepared : prepare (show o.input.kind.Meas Value from hk ▸ p.value).map = .ok c)
+    (admitted : charge slot.budget.1 c = some next)
+    (before : Entropy.Stream → Void IO.RealWorld) (s : Entropy.Session)
+    (entry : ∀ᵐ ω ∂Entropy.iid, rt.atState slot (before ω))
+    (source : ∀ᵐ ω ∂Entropy.iid,
+      let map := (show o.input.kind.Meas Value from hk ▸ p.value).map
+      s.before ω = resultWorld (o.reserve prepare charge state map (before ω)))
+    (frame : ∀ᵐ ω ∂Entropy.iid,
+      let m : o.input.kind.Meas Value := hk ▸ p.value
+      rt.atState ⟨slot.generation+1,true,(next,m.map::slot.budget.2)⟩
+        (resultWorld (runRelease (m.eval x) (s.before ω)))) :
+    let m : o.input.kind.Meas Value := hk ▸ p.value
+    let q := o.bindState x hx prepare charge state
+    ∀ᵐ ω ∂Entropy.iid, ∃ u,
+      q.submit p (before ω) = submissionResult (runRelease (m.eval x) (s.before ω)) u ∧
+      rt.atState ⟨slot.generation+1,false,(next,m.map::slot.budget.2)⟩ u := by
+  filter_upwards [entry,source,frame] with ω atEntry fresh atReturn
+  obtain ⟨v,reserve,_,finish⟩ := o.serial_admit x hx prepare charge state rt p hk compatible
+    slot idle c next prepared admitted (before ω) atEntry
+  have hv : s.before ω = v := fresh.trans (congrArg resultWorld reserve)
+  rw [hv] at atReturn ⊢
+  obtain ⟨u,hresult,hu,_⟩ := finish atReturn
+  exact ⟨u,hresult,hu⟩
 
 /-- A serialized, admitted one-shot submit has exactly the certified
     release law. Its final state contains the actual charged map and is
@@ -242,14 +338,7 @@ theorem PackedOdometer.serial_submit_law (o : PackedOdometer)
   let m : o.input.kind.Meas Value := hk ▸ p.value
   let q := o.bindState x hx prepare charge state
   refine submissionStepLaw_released rt q p before _ (m.eval x) sampler normalized release s
-    (source.mono fun _ h => h.2) ?_
-  show ∀ᵐ ω ∂Entropy.iid, ∃ u, _
-  filter_upwards [entry,source,frame] with ω atEntry fresh atReturn
-  obtain ⟨v,reserve,_,finish⟩ := o.serial_admit x hx prepare charge state rt p hk compatible
-    slot idle c next prepared admitted (before ω) atEntry
-  have hv : s.before ω = v := fresh.1.trans (congrArg resultWorld reserve)
-  rw [hv] at atReturn ⊢
-  obtain ⟨u,hresult,hu,_⟩ := finish atReturn
-  exact ⟨u,hresult,hu⟩
+    (source.mono fun _ h => h.2) (o.serial_release_frame x hx prepare charge state rt p hk compatible
+      slot idle c next prepared admitted before s entry (source.mono fun _ h => h.1) frame)
 
 end OpenDP.Dynamic

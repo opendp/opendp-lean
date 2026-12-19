@@ -96,6 +96,11 @@ theorem geometric_normalized (p : Sampler Bool)
 def geometricExp (num den : Nat) (hd : 0 < den) (hn : 0 < num) : Sampler Nat :=
   geometric (expCoin num den hd) (expCoin_consumes num den hd hn)
 
+theorem geometricExp_refillBound (num den : Nat) (hd : 0 < den) (hn : 0 < num) :
+    (geometricExp num den hd hn).RefillBound 4096 :=
+  RefillBound.loop (fun _ => (expCoin_refillBound num den hd).map _)
+    (geometricProgress _ (expCoin_consumes num den hd hn)) 0
+
 theorem expCoin_lt_one (num den : Nat) (hd : 0 < den) (hn : 0 < num) :
     (expCoin num den hd).law true < 1 := by
   rw [expCoin_true,← ENNReal.ofReal_one]

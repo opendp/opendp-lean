@@ -42,6 +42,29 @@ theorem Law.push_mass_le_one (p : Law A) (hp : p.IsProbability) (f : A → B) (b
     p.push f b ≤ 1 :=
   (le_tsum (p.push f) b).trans (p.push_probability hp f).le
 
+/-- A nonzero pushed outcome has a nonzero-mass preimage. -/
+theorem Law.exists_of_push_ne_zero (p : Law A) (f : A → B) (b : B) (h : p.push f b ≠ 0) :
+    ∃ a, f a = b ∧ p a ≠ 0 := by
+  classical
+  by_contra no
+  apply h
+  unfold Law.push
+  exact tsum_eq_zero_iff.mpr fun a => by
+    by_cases he : f a = b
+    · simp [he,show p a = 0 from by by_contra ha; exact no ⟨a,he,ha⟩]
+    · simp [he]
+
+/-- A nonzero mass after binding has a supported intermediate outcome. -/
+theorem Law.exists_of_bind_ne_zero (p : Law A) (f : A → Law B) (b : B) (h : p.bind f b ≠ 0) :
+    ∃ a, p a ≠ 0 ∧ f a b ≠ 0 := by
+  classical
+  by_contra no
+  apply h
+  exact tsum_eq_zero_iff.mpr fun a => by
+    by_cases ha : p a = 0
+    · rw [ha,zero_mul]
+    · rw [show f a b = 0 from by by_contra hb; exact no ⟨a,ha,hb⟩,mul_zero]
+
 /-- Pointwise multiplicative domination is preserved by deterministic postprocessing. -/
 theorem Law.push_le_mul (p q : Law A) (f : A → B) (c : ℝ≥0∞)
     (h : ∀ a, p a ≤ c*q a) (b : B) :
@@ -146,6 +169,34 @@ theorem Law.bind_dirac (p : Law A) (f : A → B) :
     simp
   · have hn : b ≠ f a := Ne.symm h
     simp [h,hn]
+
+/-- Only states of nonzero weight constrain a conditional continuation. -/
+theorem Law.bind_congr_support (p : Law A) (f g : A → Law B)
+    (agree : ∀ a, p a ≠ 0 → f a = g a) : p.bind f = p.bind g := by
+  funext b
+  unfold Law.bind
+  apply tsum_congr
+  intro a
+  by_cases h : p a = 0
+  · simp [h]
+  · rw [agree a h]
+
+theorem Law.bind_assoc (p : Law A) (f : A → Law B) (g : B → Law C) :
+    (p.bind f).bind g = p.bind (fun a => (f a).bind g) := by
+  funext c
+  change (∑' b : B, (∑' a : A, p a * f a b) * g b c) =
+    ∑' a : A, p a * ∑' b : B, f a b * g b c
+  calc
+    _ = ∑' b : B, ∑' a : A, p a * (f a b * g b c) := by
+      apply tsum_congr
+      intro b
+      rw [← ENNReal.tsum_mul_right]
+      exact tsum_congr (fun a => mul_assoc _ _ _)
+    _ = ∑' a : A, ∑' b : B, p a * (f a b * g b c) := tsum_comm
+    _ = _ := by
+      apply tsum_congr
+      intro a
+      rw [ENNReal.tsum_mul_left]
 
 theorem Law.push_bind (p : Law A) (f : A → B) (g : B → Law C) :
     (p.push f).bind g = p.bind (g ∘ f) := by

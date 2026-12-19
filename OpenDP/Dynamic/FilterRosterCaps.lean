@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Dynamic.FilterRoster
+public import OpenDP.AdaptiveStrong
 
 @[expose] public section
 
@@ -167,5 +168,71 @@ theorem FilterRosterRuntime.approxZCDP {I : Type} [Fintype I] [DecidableEq I] {o
   simpa [filterRosterProtocol,Protocol.view,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
     PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds,remaining,initial,minimum,reply,admit,cap]
     using And.intro hf hr
+
+/-- The checked roster itself is reusable as a child: one good protocol
+    works across all supported queries, even at positive slack. -/
+theorem filterRosterProtocol_strongZCDP {I : Type} [Fintype I] [DecidableEq I] {o : PackedOdometer}
+    {d : Metric.Distance o.input.kind.M} (delta : Rat) (validDelta : 0 ≤ delta ∧ delta < 1)
+    (rho : I → Rat) (validRho : ∀ i, 0 ≤ rho i)
+    (x y : ValidInput o.input.domain) (close : MetricSpace.close o.input.domain o.input.metric x.val y.val d) :
+    let p := filterRosterProtocol (I := I) (d := d)
+      (fun r g => g.approxZCDPScalarCost.bind (scalarMassCharge (1-delta) r)) (fun i => (rho i,1))
+    p.StrongMixture x y (1-∏ _ : I, (1-delta)) (ZCDP.Holds (∑ i, rho i)) ∧
+    p.StrongMixture y x (1-∏ _ : I, (1-delta)) (ZCDP.Holds (∑ i, rho i)) := by
+  let initial := fun i => (rho i,(1 : Rat))
+  let minimum := 1-delta
+  let admit := filterRosterCharge (I := I) (d := d) (fun r g => g.approxZCDPScalarCost.bind (scalarMassCharge minimum r))
+  let reply := fun (z : ValidInput o.input.domain) (iq : I × SerialRequest o (· d)) => (iq.2.sampler z).law
+  let cap := fun s : I → Rat × Rat => ZCDPRepresentation.mk (remaining minimum s).1 (remaining minimum s).2
+  let cost := fun (iq : I × SerialRequest o (· d)) =>
+    (iq.2.cost.approxZCDPScalarCost.map fun c => ZCDPRepresentation.mk c.1 c.2).getD ⟨0,0⟩
+  have valid : liveMass minimum initial := fun i => ⟨validRho i,sub_pos.mpr validDelta.2,
+    sub_le_self _ validDelta.1,le_rfl⟩
+  have caps (s : I → Rat × Rat) (hs : liveMass minimum s) :
+      0 ≤ (cap s).rho ∧ 0 ≤ (cap s).delta ∧ (cap s).delta < 1 := by
+    have h := remaining_valid minimum s hs
+    exact ⟨h.1,h.2.1,sub_lt_self _ (Finset.prod_pos fun i _ =>
+      div_pos (hs i).2.1 ((hs i).2.1.trans_le (hs i).2.2.1))⟩
+  have accounting (s : I → Rat × Rat) (iq : I × SerialRequest o (· d)) (next : I → Rat × Rat)
+      (hs : liveMass minimum s) (h : admit s iq = some next) :
+      liveMass minimum next ∧ (cost iq).rho + (cap next).rho ≤ (cap s).rho ∧
+        productSlack (cost iq).delta (cap next).delta ≤ (cap s).delta := by
+    obtain ⟨c,hc,hn,he,hd⟩ := rosterCharge_sound minimum PrivacyGuarantee.approxZCDPScalarCost s next iq hs h
+    simpa [cost,hc,cap] using And.intro hn (And.intro he.le hd.le)
+  have kernels (iq : I × SerialRequest o (· d)) (h : ∃ s next, liveMass minimum s ∧ admit s iq = some next) :
+      (cost iq).delta < 1 ∧ (cost iq).Holds (reply x iq) (reply y iq) ∧
+        (cost iq).Holds (reply y iq) (reply x iq) := by
+    obtain ⟨s,next,hs,ha⟩ := h
+    obtain ⟨c,hc,_,_,_⟩ := rosterCharge_sound minimum PrivacyGuarantee.approxZCDPScalarCost s next iq hs ha
+    have good := iq.2.cost.approxZCDPScalarCost_sound _ _ (iq.2.map_holds d x y close)
+      (iq.2.normalized x) (iq.2.normalized y) c hc
+    have le : (cost iq).delta ≤ 1 := by simpa [cost,hc] using good.1.2.2.1
+    have strict : (cost iq).delta < 1 := lt_of_le_of_ne le (by
+      intro eq
+      have h := (accounting s iq next hs ha).2.2
+      rw [eq] at h
+      simp [productSlack] at h
+      exact (not_lt_of_ge h) (caps s hs).2.2)
+    exact ⟨strict,by simpa [cost,hc,reply] using good⟩
+  have f := budgetProtocol_strongZCDP reply (fun z iq => iq.2.normalized z) admit initial
+    cap cost (liveMass minimum) caps x y (fun iq h => ⟨(kernels iq h).1,(kernels iq h).2.1⟩) accounting valid
+  have r := budgetProtocol_strongZCDP reply (fun z iq => iq.2.normalized z) admit initial
+    cap cost (liveMass minimum) caps y x (fun iq h => ⟨(kernels iq h).1,(kernels iq h).2.2⟩) accounting valid
+  simpa [filterRosterProtocol,cap,remaining,initial,minimum,reply,admit] using And.intro f r
+
+/-- Transfer the same common-good protocol through the native roster's
+    state refinement, without selecting new witnesses per view. -/
+theorem FilterRosterRuntime.strongZCDP {I : Type} [Fintype I] [DecidableEq I] {o : PackedOdometer}
+    {d : Metric.Distance o.input.kind.M} (delta : Rat) (validDelta : 0 ≤ delta ∧ delta < 1)
+    (run : FilterRosterRuntime I o d (fun r g => g.approxZCDPScalarCost.bind (scalarMassCharge (1-delta) r)))
+    (rho : I → Rat) (validRho : ∀ i, 0 ≤ rho i)
+    (x y : ValidInput o.input.domain) (close : MetricSpace.close o.input.domain o.input.metric x.val y.val d) :
+    let p := run.protocol (fun i => (rho i,1))
+    p.StrongMixture x y (1-∏ _ : I, (1-delta)) (ZCDP.Holds (∑ i, rho i)) ∧
+    p.StrongMixture y x (1-∏ _ : I, (1-delta)) (ZCDP.Holds (∑ i, rho i)) := by
+  obtain ⟨f,r⟩ := filterRosterProtocol_strongZCDP (I := I) delta validDelta rho validRho x y close
+  have fx := run.refinement (fun i => (rho i,1)) x
+  have fy := run.refinement (fun i => (rho i,1)) y
+  exact ⟨fx.strongMixture fy f,fy.strongMixture fx r⟩
 
 end OpenDP.Dynamic

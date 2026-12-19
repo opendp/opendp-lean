@@ -321,6 +321,24 @@ def exactRDPInitial (orders : Array Numerics.Binary64) (caps : Vector Rat orders
       | none => false) then none else
     if (RenyiTable.zero orders).fits caps delta then some (RDPFilterState.zero orders) else none
 
+/-- Extract the accounting premises from the actual checked initialization. -/
+theorem exactRDPInitial_sound {orders : Array Numerics.Binary64} {caps : Vector Rat orders.size}
+    {delta : Rat} {s : RDPFilterState orders} (h : exactRDPInitial orders caps delta = some s) :
+    0 ≤ delta ∧ delta < 1 ∧ (RenyiTable.zero orders).fits caps delta = true ∧
+      s = RDPFilterState.zero orders := by
+  by_cases nonneg : 0 ≤ delta
+  · by_cases strict : delta < 1
+    · by_cases fit : (RenyiTable.zero orders).fits caps delta = true
+      · refine ⟨nonneg,strict,fit,?_⟩
+        unfold exactRDPInitial at h
+        split at h
+        · contradiction
+        · simpa [fit,eq_comm] using h
+      · unfold exactRDPInitial at h
+        split at h <;> simp_all
+    · simp [exactRDPInitial,le_of_not_gt strict] at h
+  · simp [exactRDPInitial,lt_of_not_ge nonneg] at h
+
 /-- A successful atomic charge exposes the selected directional update. -/
 theorem RDPFilterState.addRDPWithin_step {orders : Array Numerics.Binary64}
     (s next : RDPFilterState orders) (g : PrivacyGuarantee)

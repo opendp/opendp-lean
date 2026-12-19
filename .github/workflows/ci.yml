@@ -136,7 +136,8 @@ jobs:
             +OpenDP.Samplers.Bulk +OpenDP.Dynamic.FixedTranscript \
             +OpenDP.Dynamic.FilterRosterCaps +OpenDP.Dynamic.TwoLevelRegistry \
             +OpenDP.Dynamic.FilterLeafReports +OpenDP.Dynamic.ReportTranscript +OpenDP.Dynamic.ReportTurns \
-            +OpenDP.Dynamic.AdmissionReplay +OpenDP.Dynamic.PackedMixed
+            +OpenDP.Dynamic.AdmissionReplay +OpenDP.Dynamic.PackedFilterRoster +OpenDP.Dynamic.PackedRosterRun \
+            +OpenDP.Dynamic.PackedRDPLeaves +OpenDP.Dynamic.PackedPostprocess
           # These independent checks use the already built modules.
           printf '%s\n' tests/mechanisms.lean tests/lazy_uniform.lean tests/bulk.lean \
             tests/continuous_rounding.lean tests/moment_pair_compiler.lean tests/retirement.lean \

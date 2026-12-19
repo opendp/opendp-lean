@@ -40,6 +40,13 @@ def uniformBlock : (k : Nat) → Sampler (Fin (blockSize k))
   | 0 => pure ⟨0, by decide⟩
   | k+1 => map appendByte (pair (uniformBlock k) byte)
 
+/-- A wide block is consumed byte by byte by the native driver. Its
+    logical width does not increase the maximum size of a single refill. -/
+theorem uniformBlock_refillBound (k : Nat) : (uniformBlock k).RefillBound 4096 := by
+  induction k with
+  | zero => exact pure_refillBound _ _
+  | succ k ih => exact (ih.pair byte_refillBound).map appendByte
+
 theorem uniformBlock_law (k : Nat) (a : Fin (blockSize k)) :
     (uniformBlock k).law a = (↑(blockSize k : Nat) : ℝ≥0∞)⁻¹ := by
   induction k with

@@ -32,62 +32,95 @@ noncomputable def FixedBudgetRuntime.step {o : PackedOdometer} {d : Metric.Dista
 
 /-- The actual joint call kernel includes the finalized idle slot, before
     projecting away raw mutex fields. Denial leaves that slot unchanged. -/
-theorem FixedBudgetRuntime.submission_step_eq {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
-    {charge : R → PrivacyGuarantee → Option R} (run : FixedBudgetRuntime o d charge)
-    (x : ValidInput o.input.domain) (s : Nat × R) (q : SerialRequest o (· d)) :
-    submissionStepLaw (run.mutex x) ((run.handle x).submit q.packed) (run.before x s q) =
-      match charge s.2 q.cost with
-      | none => Law.dirac (⟨s.1,false,s.2⟩,none)
-      | some next => Law.push (q.sampler x).law (fun a => (⟨s.1+1,false,next⟩,some a)) := by
+theorem fixed_submission_frame {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    {ready : Entropy.Stream → Prop} (charge : R → PrivacyGuarantee → Option R)
+    (x : ValidInput o.input.domain) (s : Nat × R) (q : SerialRequest o (· d))
+    (cell : Std.Mutex (BudgetSlot R)) (rt : SerialMutex cell)
+    (before : Entropy.Stream → Void IO.RealWorld) (entropy : Entropy.Session)
+    (entry : ∀ᵐ ω ∂Entropy.iid, rt.atState ⟨s.1,false,s.2⟩ (before ω))
+    (source : ∀ next, charge s.2 q.cost = some next → ∀ᵐ ω ∂Entropy.iid,
+      entropy.before ω = (reserveBudgetQuery cell charge q.cost (before ω)).state ∧ ready ω)
+    (frame : ∀ next, charge s.2 q.cost = some next → ∀ᵐ ω ∂Entropy.iid,
+      let m : o.input.kind.Meas Value := q.key ▸ q.packed.value
+      rt.atState ⟨s.1+1,true,next⟩ (resultWorld (runRelease (m.eval x.val) (entropy.before ω)))) :
+    SubmissionFrame rt ((bindBudgetState o.input d charge x.val x.property cell).submit q.packed) before
+      ⟨s.1,false,s.2⟩ (charge s.2 q.cost) (fun n => ⟨s.1+1,false,n⟩)
+      ((q.key ▸ q.packed.value : o.input.kind.Meas Value).eval x.val) entropy := by
   let slot : BudgetSlot R := ⟨s.1,false,s.2⟩
-  let rt := run.mutex x
   let m : o.input.kind.Meas Value := q.key ▸ q.packed.value
-  let call := (run.handle x).submit q.packed
+  let handle := bindBudgetState o.input d charge x.val x.property cell
+  let call := handle.submit q.packed
   have equation (w : Void IO.RealWorld) : call w =
-      match reserveBudgetQuery (run.cell x) charge q.cost w with
+      match reserveBudgetQuery cell charge q.cost w with
       | .mk none u => .error .failedFunction u
       | .mk (some finish) u => submissionResult (runRelease (m.eval x.val) u)
           (finish (resultWorld (runRelease (m.eval x.val) u))).state := by
-    change (bindBudgetState o.input d charge x.val x.property (run.cell x)).submit q.packed w = _
-    rw [bindBudgetState_submit_apply o.input d charge x.val x.property (run.cell x) q.packed q.key w]
+    change (bindBudgetState o.input d charge x.val x.property cell).submit q.packed w = _
+    rw [bindBudgetState_submit_apply o.input d charge x.val x.property cell q.packed q.key w]
     dsimp only
     rw [q.checked,q.prepared]
-    cases hr : reserveBudgetQuery (run.cell x) charge q.cost w with
+    cases hr : reserveBudgetQuery cell charge q.cost w with
     | mk token u =>
       cases token with
       | none => simp [hr]
       | some finish =>
         simp only [hr]
         cases runRelease (m.eval x.val) u <;> rfl
-  change submissionStepLaw rt call (run.before x s q) = _
+  change SubmissionFrame rt call before slot _ _ (m.eval x.val) entropy
   cases hcharge : charge s.2 q.cost with
   | none =>
     have denied : ∀ᵐ ω ∂Entropy.iid, ∃ u,
-        call (run.before x s q ω) = .error .failedFunction u ∧ rt.atState slot u := by
-      filter_upwards [run.entry x s q] with ω hentry
+        call (before ω) = .error .failedFunction u ∧ rt.atState slot u := by
+      filter_upwards [entry] with ω hentry
       obtain ⟨u,hr⟩ := rt.reserve charge q.cost slot rfl _ hentry
       change charge slot.budget q.cost = none at hcharge
       rw [hcharge] at hr
       exact ⟨u,by rw [equation,hr.1],hr.2⟩
-    exact submissionStepLaw_denied _ _ _ _ denied
+    exact denied
   | some next =>
-    obtain ⟨_,law⟩ := submissionStepLaw_released rt (run.handle x) q.packed (run.before x s q)
-      ⟨s.1+1,false,next⟩ (m.eval x.val) (q.sampler x) (q.normalized x) (q.refines.eval x.val)
-      (run.entropy x s q) ((run.source x s q next hcharge).mono fun _ h => h.2) (by
-        filter_upwards [run.entry x s q,run.source x s q next hcharge,run.frame x s q next hcharge]
-          with ω hentry hf hframe
-        obtain ⟨v,hr⟩ := rt.reserve charge q.cost slot rfl _ hentry
-        change charge slot.budget q.cost = some next at hcharge
-        rw [hcharge] at hr
-        obtain ⟨reserve,_⟩ := hr
-        have hv : (run.entropy x s q).before ω = v := hf.1.trans (congrArg ST.Out.state reserve)
-        rw [hv] at hframe ⊢
-        obtain ⟨u,hfinish,hu⟩ := rt.finish (s.1+1) next _ hframe
-        refine ⟨u,?_,hu⟩
-        change call (run.before x s q ω) = _
-        rw [equation,reserve]
-        exact congrArg (fun out => submissionResult (runRelease (m.eval x.val) v) out.state) hfinish)
-    exact law
+    change ∀ᵐ ω ∂Entropy.iid, ∃ u, call (before ω) = submissionResult (runRelease (m.eval x.val) (entropy.before ω)) u ∧
+      rt.atState ⟨s.1+1,false,next⟩ u
+    filter_upwards [entry,source next hcharge,frame next hcharge] with ω hentry hf hframe
+    obtain ⟨v,hr⟩ := rt.reserve charge q.cost slot rfl _ hentry
+    change charge slot.budget q.cost = some next at hcharge
+    rw [hcharge] at hr
+    obtain ⟨reserve,_⟩ := hr
+    have hv : entropy.before ω = v := hf.1.trans (congrArg ST.Out.state reserve)
+    rw [hv] at hframe ⊢
+    obtain ⟨u,hfinish,hu⟩ := rt.finish (s.1+1) next _ hframe
+    refine ⟨u,?_,hu⟩
+    rw [equation,reserve]
+    exact congrArg (fun out => submissionResult (runRelease (m.eval x.val) v) out.state) hfinish
+
+theorem fixed_submission_step_eq {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    (charge : R → PrivacyGuarantee → Option R)
+    (x : ValidInput o.input.domain) (s : Nat × R) (q : SerialRequest o (· d))
+    (cell : Std.Mutex (BudgetSlot R)) (rt : SerialMutex cell)
+    (before : Entropy.Stream → Void IO.RealWorld) (entropy : Entropy.Session)
+    (entry : ∀ᵐ ω ∂Entropy.iid, rt.atState ⟨s.1,false,s.2⟩ (before ω))
+    (source : ∀ next, charge s.2 q.cost = some next → ∀ᵐ ω ∂Entropy.iid,
+      entropy.before ω = (reserveBudgetQuery cell charge q.cost (before ω)).state ∧
+      Entropy.Opens ω (entropy.before ω) (entropy.handle ω) (entropy.after ω) (entropy.atOffset ω))
+    (frame : ∀ next, charge s.2 q.cost = some next → ∀ᵐ ω ∂Entropy.iid,
+      let m : o.input.kind.Meas Value := q.key ▸ q.packed.value
+      rt.atState ⟨s.1+1,true,next⟩ (resultWorld (runRelease (m.eval x.val) (entropy.before ω)))) :
+    submissionStepLaw rt ((bindBudgetState o.input d charge x.val x.property cell).submit q.packed) before =
+      match charge s.2 q.cost with
+      | none => Law.dirac (⟨s.1,false,s.2⟩,none)
+      | some next => Law.push (q.sampler x).law (fun a => (⟨s.1+1,false,next⟩,some a)) :=
+  SubmissionFrame.law rt _ q.packed before _ _ _ _ entropy _ (q.normalized x) (q.refines.eval x.val)
+    (fun n hn => (source n hn).mono fun _ h => h.2)
+    (fixed_submission_frame charge x s q cell rt before entropy entry source frame)
+
+theorem FixedBudgetRuntime.submission_step_eq {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    {charge : R → PrivacyGuarantee → Option R} (run : FixedBudgetRuntime o d charge)
+    (x : ValidInput o.input.domain) (s : Nat × R) (q : SerialRequest o (· d)) :
+    submissionStepLaw (run.mutex x) ((run.handle x).submit q.packed) (run.before x s q) =
+      match charge s.2 q.cost with
+      | none => Law.dirac (⟨s.1,false,s.2⟩,none)
+      | some next => Law.push (q.sampler x).law (fun a => (⟨s.1+1,false,next⟩,some a)) :=
+  fixed_submission_step_eq charge x s q (run.cell x) (run.mutex x) (run.before x s q)
+    (run.entropy x s q) (run.entry x s q) (run.source x s q) (run.frame x s q)
 
 /-- At an idle boundary the fixed allocation is consumed exactly once
     if authorized. Both projected outcomes follow from the raw joint law. -/

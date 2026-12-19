@@ -63,6 +63,34 @@ theorem RenyiTable.indexedMixture {orders : Array Numerics.Binary64}
   apply WithMixture.imp _ _ _ _ _ h
   exact fun u v hc => t.core_gridBound u v hc hf
 
+/-- Restrict a common-good curve contract to the exact table selected by
+    admission. In particular, tabulation does not pick a new witness. -/
+theorem Protocol.StrongMixture.tabulateRenyi (p : Protocol X Q A) (x y : X)
+    (b : RenyiRepresentation) {orders : Array Numerics.Binary64} (t : RenyiTable orders)
+    (selected : b.tabulate orders = some t)
+    (finite : ∀ j : Fin orders.size, Model.isFinite t.values[j.val])
+    (h : p.StrongMixture x y b.delta (RenyiCoreHolds b.curve)) :
+    p.StrongMixture x y t.delta (GridRenyiBound orders (fun j => Model.toReal t.values[j.val])) := by
+  cases curve : b.curve orders with
+  | none => simp [RenyiRepresentation.tabulate,curve] at selected
+  | some values =>
+    have eq : (⟨values,b.delta⟩ : RenyiTable orders) = t := by
+      simpa [RenyiRepresentation.tabulate,curve] using selected
+    subst t
+    exact Protocol.StrongMixture.imp _ _ _ _ _ _ h fun _ _ _ _ core j => by
+      have hm := core.2 orders values curve j.val.1 j.val.2 j.property.1 j.property.2
+      exact hm.2.2 _ (Model.toEReal_eq_coe_toReal_of_isFinite _ (finite j.val.1)).le
+
+/-- Turn a simultaneous grid bound into the core of the actual rounded
+    cap table without selecting another mixture witness. -/
+theorem GridRenyiBound.capCore {orders : Array Numerics.Binary64}
+    (caps : Vector Rat orders.size) (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
+    (nonneg : ∀ i : Fin orders.size, 0 ≤ caps[i.val])
+    (h : GridRenyiBound orders (fun j => (caps[j.val] : ℝ)) p q) :
+    RenyiCoreHolds (tableCurve orders (renyiCapTable orders caps).values) p q := by
+  have core := renyiCapTable_sound orders caps p q hp hq nonneg (fun i a hai ha => h ⟨(i,a),hai,ha⟩)
+  simpa [RenyiTable.Holds,RenyiTable.representation,RenyiRepresentation.Holds,renyiCapTable,WithMixture] using core
+
 /-- A stronger moment budget can be weakened coordinatewise without
     changing the mechanism-level witness. -/
 theorem IndexedRenyiBound.weaken (order : J → ℝ) (reverse : J → Bool)
@@ -211,6 +239,51 @@ theorem concurrent_zCDPFilter (child : I → Protocol X Q A) (x y : X)
     (fun a => a.val*(a.val-1)) (fun a => a.property)
     (fun a => mul_nonneg (by linarith [a.property]) (by linarith [a.property]))
     cost budget hb (fun i => by simpa only [mul_assoc] using hcost i)
+
+/-- An optional scalar cost with an exact mass ledger can account for
+    an entire family of moments using a single good protocol. -/
+theorem concurrent_scalarMassRenyi (child : I → Protocol X Q A) (x y : X)
+    (order : J → ℝ) (weight : J → ℝ) (ha : ∀ j, 1 < order j) (hw : ∀ j, 0 ≤ weight j)
+    (cost : I → Option (Rat × Rat)) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (good : ∀ i c, cost i = some c → (∃ r next, scalarMassCharge (1-budget.2) r c = some next) →
+      (child i).StrongMixture x y c.2 (IndexedRenyiBound order (fun _ => false)
+        (fun j => ENNReal.ofReal (Real.exp ((c.1 : ℝ)*weight j))))) :
+    (concurrentProtocol child (fun r i => (cost i).bind (scalarMassCharge (1-budget.2) r))
+      (budget.1,1)).StrongMixture x y budget.2 (IndexedRenyiBound order (fun _ => false)
+        (fun j => ENNReal.ofReal (Real.exp ((budget.1 : ℝ)*weight j)))) := by
+  let charge r i := (cost i).bind (scalarMassCharge (1-budget.2) r)
+  let project := scalarMassRemaining (1-budget.2)
+  let fits (r : Rat × Rat) := 0 < 1-budget.2 ∧ 1-budget.2 ≤ r.2 ∧ r.2 ≤ 1
+  let valid (r : Rat × Rat) := fits r ∧ 0 ≤ r.1
+  have checked r i next (h : charge r i = some next) : ∃ c, cost i = some c ∧
+      scalarMassCharge (1-budget.2) r c = some next := by
+    cases hc : cost i with
+    | none => simp [charge,hc] at h
+    | some c => exact ⟨c,rfl,by simpa [charge,hc] using h⟩
+  apply concurrent_strongRenyi child x y order (fun _ => false) ha
+    (fun i j => ENNReal.ofReal (Real.exp ((((cost i).getD (0,0)).1 : ℝ)*weight j)))
+    (fun r j => ENNReal.ofReal (Real.exp ((r.1 : ℝ)*weight j)))
+    (fun i => ((cost i).getD (0,0)).2) (fun r => 1-slack (project r).2)
+    charge (budget.1,1) valid budget.2 hb.2.1 hb.2.2
+    ⟨⟨sub_pos.mpr hb.2.2,sub_le_self _ hb.2.1,le_rfl⟩,hb.1⟩
+    (by simp [project,scalarMassRemaining]) (fun _ _ => tsub_le_self) ?_ ?_ ?_
+  · intro r hr j
+    rw [← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (Real.one_le_exp_iff.mpr (mul_nonneg (by exact_mod_cast hr.2) (hw j)))
+  · intro r i next hr h
+    obtain ⟨c,hc,charged⟩ := checked r i next h
+    have step := scalarMassCharge_refines (1-budget.2) r c hr.1
+    rw [charged] at step
+    have hn := scalarBudgetCharge_sound (project r) c (project next) step.symm
+    have hd := good i c hc ⟨r,next,charged⟩
+    simp only [hc,Option.getD_some]
+    exact ⟨⟨scalarMassCharge_valid _ _ _ _ hr.1 charged,hn.1.1⟩,
+      scalarCharge_weight_le _ _ _ ⟨hd.1,hd.2.1.le⟩ hn.1.2 hn.2.2.le,
+      fun j => scalarCharge_exp_le (project r) c (project next) (weight j) (hw j) hn.2.1.le⟩
+  · rintro i ⟨r,next,h⟩
+    obtain ⟨c,hc,charged⟩ := checked r i next h
+    simpa only [hc,Option.getD_some] using good i c hc ⟨r,next,charged⟩
 
 /-- A one-shot release can be represented as an interactive protocol
     that samples once and only repeats that sample. -/

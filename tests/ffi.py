@@ -467,6 +467,50 @@ free_v(x)
 free_v(radius)
 lib.odp_space_free(space)
 
+# Mixed flat startup returns direct handles. Two occurrences of the same
+# fixed constructor must allocate separate budgets. Retaining one handle
+# aliases that budget, and retaining the children outlives the output list.
+space = make_space("int", 0, 64, 0, 0, 0)
+odo = lib.odp_make_odometer(space)
+radius, v = pack_nat(1), pack_int(0)
+fixed_caps = pack_array((c.c_double * 1)(0.25), 1)
+deltas = pack_array((c.c_double * 1)(0.0), 1)
+fixed = result(lib.odp_make_adaptive_composition, space, radius, fixed_caps, deltas, 0)
+ordinary = lib.odp_make_laplace(space, bits(4.0))
+filter_m = result(lib.odp_make_scalar_privacy_filter, odo, radius, bits(0.5), bits(0), 0)
+measurement = type(fixed)
+roster = result(lib.odp_measure_compose, (measurement * 4)(fixed, ordinary, fixed, filter_m), 4)
+g = measure_map(roster, radius)
+assert allows(g, 1.25) and not allows(g, 1.249)
+free_v(g)
+outputs = measure_invoke(roster, v)
+assert lib.odp_value_list_len(outputs, c.byref(out)) == 0 and out.value == 4
+left, sample, right, filt = [lib.odp_value_list_get(outputs, i) for i in range(4)]
+assert left and right and filt
+alias = lib.odp_value_retain(left)
+assert alias
+free_v(outputs)
+unpack(sample, lib.odp_value_as_int64_bits)
+free_m(roster)
+free_m(fixed)
+free_m(filter_m)
+
+# Spend through the retained alias. The original is exhausted; the other
+# fixed position and the filter are still usable via their own handles.
+free_v(result(lib.odp_queryable_eval, alias, ordinary))
+free_v(alias)
+expect_error(lib.odp_queryable_eval, 12, left, ordinary)
+free_v(result(lib.odp_queryable_eval, filt, ordinary))
+free_v(result(lib.odp_queryable_eval, right, ordinary))
+expect_error(lib.odp_queryable_eval, 12, right, ordinary)
+free_v(result(lib.odp_queryable_eval, filt, ordinary))
+expect_error(lib.odp_queryable_eval, 12, filt, ordinary)
+for obj in (left, right, filt, fixed_caps, deltas, radius, v):
+    free_v(obj)
+free_m(ordinary)
+free_v(odo)
+lib.odp_space_free(space)
+
 # Exact RDP children retain both coordinates. Retaining a child aliases
 # that state; submitting the same constructor again allocates fresh state.
 space = make_space("int", 0, 64, 0, 0, 0)

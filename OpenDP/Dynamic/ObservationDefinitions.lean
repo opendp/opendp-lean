@@ -3,6 +3,7 @@ module
 public import OpenDP.Dynamic.Core
 public import OpenDP.Dynamic.StateDefinitions
 public import OpenDP.Samplers.EntropyLawDefinitions
+import all Init.System.IO
 
 @[expose] public section
 
@@ -41,6 +42,24 @@ def submissionResponse (a : Option Value) (u : Void IO.RealWorld) : EST.Out Erro
   match a with
   | none => .error .failedFunction u
   | some v => .ok v u
+
+/-- The ABI encodes a checked submission's denial with its existing
+    error code; all successful answers and worlds are unchanged. -/
+def nativeSubmissionResponse (a : Option Value) (u : Void IO.RealWorld) :
+    EST.Out UInt64 IO.RealWorld Value :=
+  match a with
+  | none => .error Error.failedFunction.code u
+  | some v => .ok v u
+
+theorem adapt_submission_iff (call : EIO Error Value) (w u : Void IO.RealWorld) (a : Option Value) :
+    EIO.adapt Error.code call w = nativeSubmissionResponse a u ↔ call w = submissionResponse a u := by
+  unfold EIO.adapt
+  cases hr : call w with
+  | ok value z => cases a <;> simp [nativeSubmissionResponse,submissionResponse]
+  | error err z =>
+    cases a with
+    | some value => simp [nativeSubmissionResponse,submissionResponse]
+    | none => cases err <;> simp [nativeSubmissionResponse,submissionResponse,Error.code,Error.codeNat]
 
 /-- Observe a real call's tagged outcome and a relation to its return
     world. No normalization or conditioning on completion is performed. -/

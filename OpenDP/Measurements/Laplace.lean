@@ -20,6 +20,10 @@ set_option warningAsError true
 def laplaceAt (num den : Nat) (hn : 0 < num) (hd : 0 < den) (x : Int) : Sampler Int :=
   Sampler.map (fun z => x+z) (Sampler.discreteLaplace num den hn hd)
 
+theorem laplaceAt_refillBound (num den : Nat) (hn : 0 < num) (hd : 0 < den) (x : Int) :
+    (laplaceAt num den hn hd x).RefillBound 4096 :=
+  (Sampler.discreteLaplace_refillBound num den hn hd).map _
+
 theorem laplaceAt_normalized (num den : Nat) (hn : 0 < num) (hd : 0 < den) (x : Int) :
     (laplaceAt num den hn hd x).Normalized :=
   Sampler.map_normalized _ _ (Sampler.discreteLaplace_normalized _ _ _ _)
@@ -753,6 +757,11 @@ def makeDiscreteLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : Int
     (by
       intro x y d r hr h
       exact integralRadiusClose_rebase (close := (integerAbsoluteClose x y)) hr h)
+
+theorem makeDiscreteLaplace_eval_refillBound [LE A] [IntegerCarrier A] [ExactRatCast Q]
+    (domain : IntDomain A) (metric : AbsoluteDistance Q) (num den : Nat) (hn : 0 < num) (hd : 0 < den) (x : A) :
+    ((makeDiscreteLaplace domain metric num den hn hd).eval x).RefillBound 4096 :=
+  (laplaceAt_refillBound num den hn hd (IntegerCarrier.embed x)).map (IntegerCarrier.release domain.carrierBounds)
 
 /-- A finite positive binary64 scale is an exact positive rational.
     The denominator invariant is supplied by Rat, not a second runtime check.

@@ -174,6 +174,22 @@ theorem Release.Traverses.frame {rs : List (Release A)} {as : List A}
     exact ih (fun r hr => step r (List.mem_cons_of_mem _ hr))
       (step _ List.mem_cons_self _ _ _ _ _ first initial)
 
+/-- Reuse a successful startup when each occurrence's local execution
+    establishes the corresponding encoded result. No equality of outputs
+    or heap handles across occurrences is needed. -/
+theorem Release.Traverses.mapOccurrences {ids : List I} {f : I → Release A} {a : I → A}
+    (run : Release.Traverses h (ids.map f) (ids.map a) c w e u)
+    (g : I → Release B) (b : I → B)
+    (step : ∀ i ∈ ids, ∀ c w d v, f i h c w = .ok (a i,d) v → g i h c w = .ok (b i,d) v) :
+    Release.Traverses h (ids.map g) (ids.map b) c w e u := by
+  induction ids generalizing c w with
+  | nil => cases run; exact .nil
+  | cons i ids ih =>
+    cases run with
+    | cons first rest =>
+      exact .cons (step i List.mem_cons_self _ _ _ _ first)
+        (ih rest (fun j hj => step j (List.mem_cons_of_mem _ hj)))
+
 /-- Split the *same* native execution immediately before and after a
     logical position. In particular, a repeated constructor is associated
     with the cursor and world at that occurrence, not with the first run
@@ -705,5 +721,82 @@ theorem FilterRosterRuntime.packed_zCDPPair {o : PackedOdometer} {d : Metric.Dis
       exact eq
     exact ⟨_,_,Compact.cursor [],.cons ((allocated s).trans (by rw [left]))
       (.cons ((allocated t).trans (by rw [right])) .nil),rfl⟩
+
+/-- Invert the actual checked map of a native list, without identifying
+    repeated occurrences or changing the order of the privacy fold. -/
+theorem PackedMeasurement.listRoster_checkedMap (s : PackedSpace)
+    (p : I → {p : PackedMeasurement // p.input = s.kind}) (i : I) (ids : List I)
+    (r : PackedMeasurement) (made : PackedMeasurement.compose ((i::ids).map fun k => (p k).val) = .ok r)
+    (space : r.inputSpace = s) (d : Metric.Distance s.kind.M) (g : PrivacyGuarantee)
+    (mapped : (r.onSpace s space).map d = .ok g) :
+    ∃ costs : I → PrivacyGuarantee,
+      (∀ k ∈ i::ids, (show s.kind.Meas Value from (p k).property ▸ (p k).val.value).map d = .ok (costs k)) ∧
+      compositionGuarantee costs (i::ids) = g := by
+  obtain ⟨key,_,fold⟩ := ordered_execution s.kind (p i) (ids.map p) r (by
+    simpa only [List.map_cons,List.map_map,Function.comp_def] using made)
+  change (show s.kind.Meas Value from key ▸ r.value).map d = .ok g at mapped
+  rw [fold] at mapped
+  let f k := (show s.kind.Meas Value from (p k).property ▸ (p k).val.value).map d
+  rw [show p i :: ids.map p = (i::ids).map p from rfl,List.map_map,compositionGuaranteeM_map] at mapped
+  exact ⟨_,(compositionGuaranteeM_ok_iff f (i::ids) g).mp mapped⟩
+
+/-- Complete the map/accounting half of the native roster bridge.
+    Successful native decoding yields the actual checked leaf maps at
+    their logical positions; the pure right fold is then a theorem, not
+    an extra premise. `observe` still requires a native execution proof. -/
+theorem PackedMeasurement.listRoster_viewRefines [DecidableEq I] (s : PackedSpace)
+    (p : I → {p : PackedMeasurement // p.input = s.kind}) (i j : I) (ids : List I)
+    (distinct : (i::j::ids).Nodup) (r : PackedMeasurement)
+    (made : PackedMeasurement.compose ((i::j::ids).map fun k => (p k).val) = .ok r)
+    (space : r.inputSpace = s) (builtin : s.kind.Builtin)
+    (child : I → Protocol (ValidInput s.domain) Q A)
+    (observe : ValidInput s.domain → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A) → Nat →
+      Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A)))
+    (view_eq : ∀ x h n, observe x h n = (concurrentProtocol child fixedRosterCharge (i::j::ids)).view x h n)
+    (leaves : ∀ k ∈ i::j::ids, ∀ d g (x y : ValidInput s.domain),
+      (show s.kind.Meas Value from (p k).property ▸ (p k).val.value).map d = .ok g →
+      MetricSpace.close s.domain s.metric x.val y.val d → RosterLeafPrivacy (child k) x y g) :
+    r.ViewRefines s (concurrentProtocol child fixedRosterCharge (i::j::ids)) observe := by
+  refine ⟨space,builtin,?_,view_eq⟩
+  intro d g x y good close
+  obtain ⟨costs,maps,eq⟩ := listRoster_checkedMap s p i (j::ids) r made space d g good
+  rw [← eq]
+  exact concurrent_composition_holds child x y _ i j ids distinct
+    (fun k hk => leaves k hk _ _ x y (maps k hk) close)
+
+/-- Pair and two-element list return the same checked product, with
+    both leaf maps evaluated in the original order. -/
+theorem PackedMeasurement.binary_checkedMap (s : PackedSpace) (p q r : PackedMeasurement)
+    (hp : p.input = s.kind) (hq : q.input = s.kind) (list : Bool)
+    (made : (if list then PackedMeasurement.compose [p,q] else p.pair q) = .ok r)
+    (space : r.inputSpace = s) (d : Metric.Distance s.kind.M) (g : PrivacyGuarantee)
+    (mapped : (r.onSpace s space).map d = .ok g) :
+    ∃ a b, (show s.kind.Meas Value from hp ▸ p.value).map d = .ok a ∧
+      (show s.kind.Meas Value from hq ▸ q.value).map d = .ok b ∧ a.product b = g := by
+  obtain ⟨key,_,fold⟩ := binary_execution p q r s.kind hp hq list made
+  change (show s.kind.Meas Value from key ▸ r.value).map d = .ok g at mapped
+  rw [fold] at mapped
+  cases hl : (show s.kind.Meas Value from hp ▸ p.value).map d with
+  | error e => simp [hl,Bind.bind,Except.bind] at mapped
+  | ok a =>
+    cases hr : (show s.kind.Meas Value from hq ▸ q.value).map d with
+    | error e => simp [hl,hr,Bind.bind,Except.bind] at mapped
+    | ok b => exact ⟨a,b,rfl,rfl,by simpa [hl,hr,Bind.bind,Except.bind,Pure.pure,Except.pure] using mapped⟩
+
+/-- A successful singleton list map returns its leaf's actual map,
+    with no promotion, summation, or rounding. -/
+theorem PackedMeasurement.singletonList_nativeMap_iff (s : PackedSpace)
+    (p r : PackedMeasurement) (key : p.input = s.kind) (made : PackedMeasurement.compose [p] = .ok r)
+    (space : r.inputSpace = s) (d : Value) (raw : r.input.distance.denote)
+    (decoded : d.readDistance r.input = .ok raw) (g : PrivacyGuarantee) :
+    ffiMeasureMap r d = .ok (.mk .guarantee g) ↔
+      (show s.kind.Meas Value from key ▸ p.value).map
+        (cast (congrArg (fun s : PackedSpace => Metric.Distance s.kind.M) space)
+          (cast r.input.distance_eq.symm raw)) = .ok g := by
+  obtain ⟨_,_,fold⟩ := ordered_execution s.kind ⟨p,key⟩ [] r made
+  rw [r.nativeMap_iff s space d raw decoded g]
+  dsimp only [PackedMeasurement.onSpace]
+  rw [fold]
+  rfl
 
 end OpenDP.Dynamic

@@ -47,6 +47,72 @@ def compositionGuaranteeM [Monad F] (g : X → F PrivacyGuarantee) :
 abbrev compositionGuarantee (g : X → PrivacyGuarantee) :=
   compositionGuaranteeM (F := Id) g
 
+theorem compositionGuaranteeM_map [Monad F] (f : X → Y) (g : Y → F PrivacyGuarantee) (xs : List X) :
+    compositionGuaranteeM g (xs.map f) = compositionGuaranteeM (g ∘ f) xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    cases xs with
+    | nil => rfl
+    | cons y ys =>
+      change (do
+        let a ← g (f x)
+        let b ← compositionGuaranteeM g ((y :: ys).map f)
+        pure (a.product b)) = (do
+        let a ← g (f x)
+        let b ← compositionGuaranteeM (g ∘ f) (y :: ys)
+        pure (a.product b))
+      rw [ih]
+
+/-- A successful checked fold reads a successful map at every occurrence
+    and returns the exact pure right fold of those values. The default is
+    only a total extension outside the successful positions. -/
+theorem compositionGuaranteeM_ok_iff (f : X → Except E PrivacyGuarantee) (ids : List X)
+    (out : PrivacyGuarantee) :
+    let cost := fun i => match f i with
+      | .ok g => g
+      | .error _ => PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+    compositionGuaranteeM f ids = .ok out ↔
+      (∀ i ∈ ids, f i = .ok (cost i)) ∧ compositionGuarantee cost ids = out := by
+  let cost := fun i => match f i with
+    | .ok g => g
+    | .error _ => PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+  change compositionGuaranteeM f ids = .ok out ↔ _ ∧ compositionGuarantee cost ids = out
+  induction ids generalizing out with
+  | nil =>
+    change Except.ok (PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)) = .ok out ↔
+      (∀ i ∈ ([] : List X), f i = .ok (cost i)) ∧ PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64) = out
+    simp
+  | cons i ids ih =>
+    cases ids with
+    | nil => cases he : f i <;> simp [compositionGuaranteeM,he,cost]
+    | cons j js =>
+      cases he : f i with
+      | error e => simp [compositionGuaranteeM,he,cost,Bind.bind,Except.bind]
+      | ok g =>
+        have hg : cost i = g := by simp [cost,he]
+        change (do let a ← f i; let b ← compositionGuaranteeM f (j::js); pure (a.product b)) = .ok out ↔
+          (∀ k ∈ i::j::js, f k = .ok (cost k)) ∧ (cost i).product (compositionGuarantee cost (j::js)) = out
+        rw [hg]
+        conv_lhs => rw [he]
+        simp only [Bind.bind,Except.bind]
+        constructor
+        · intro done
+          cases hs : compositionGuaranteeM f (j::js) with
+          | error e => simp [hs] at done
+          | ok val =>
+            rw [hs] at done
+            have ⟨all,eq⟩ := (ih val).mp hs
+            refine ⟨?_,eq.symm ▸ Except.ok.inj done⟩
+            intro k hk
+            rcases List.mem_cons.mp hk with rfl | hk
+            · simpa only [hg] using he
+            · exact all k hk
+        · rintro ⟨all,eq⟩
+          have ret := (ih (compositionGuarantee cost (j::js))).mpr ⟨fun k hk => all k (List.mem_cons_of_mem _ hk),rfl⟩
+          rw [ret]
+          exact congrArg Except.ok eq
+
 theorem composition_normalized (p : X → Sampler A) (xs : List X)
     (h : ∀ x ∈ xs, (p x).Normalized) : (Sampler.traverse p xs).Normalized := by
   induction xs with

@@ -283,6 +283,51 @@ private theorem releaseFollows_bind {r : Release A} {p : Compact.Sampler A}
       exact he
     · simpa only [hs,List.length_append, Nat.add_assoc] using he'
 
+theorem Release.followsWithin_bind {r : Release A} {p : Compact.Sampler A}
+    {f : A → Release B} {q : A → Compact.Sampler B} {cap : Nat}
+    (hr : Entropy.FollowsWithin r p.logical cap)
+    (hf : ∀ a, Entropy.FollowsWithin (f a) (q a).logical cap) :
+    Entropy.FollowsWithin (show Release B from r >>= f) (p.bind q).logical cap := by
+  intro h ω offsets limit reads i j c w hc hw b t ht budget
+  have htape := (congrFun (Compact.Sampler.logical_bind p q) t.val).symm.trans t.property
+  change (p.logical t.val >>= fun (a,rest) => (q a).logical rest) = some (b,[]) at htape
+  cases hp : p.logical t.val with
+  | none => simp [hp] at htape
+  | some z =>
+    obtain ⟨a,rest⟩ := z
+    have hq : (q a).logical rest = some (b,[]) := by simpa [hp] using htape
+    obtain ⟨used,hs,hu⟩ := p.logical_causal _ _ _ hp
+    let u : Sampling.Trace p.logical a := ⟨used,by simpa using hu []⟩
+    let v : Sampling.Trace (q a).logical b := ⟨rest,hq⟩
+    rw [hs,List.length_append,← Entropy.slice_append] at ht
+    rw [hs,List.length_append,← Nat.add_assoc] at budget
+    obtain ⟨hu',hv'⟩ := List.append_inj ht (by simp)
+    have endpoints : i+used.length ≤ i+used.length+rest.length := Nat.le_add_right ..
+    obtain ⟨d,z,k,hrun,hjk,hk,hd,hz⟩ := hr h ω offsets limit reads i j c w hc hw a u hu'
+      ((Entropy.readHorizon_target_mono cap j endpoints).trans budget)
+    have next := Entropy.readHorizon_chain endpoints hjk hk
+    obtain ⟨e,y,l,he,hkl,hl,he',hy⟩ := hf a h ω offsets limit reads (i+used.length) k d z hd hz b v hv'
+      (next.trans budget)
+    refine ⟨e,y,l,?_,hjk.trans hkl,?_,?_,hy⟩
+    · change (r >>= f) h c w = _
+      rw [releaseBind_apply,hrun]
+      exact he
+    · simpa only [hs,List.length_append,Nat.add_assoc] using hl.trans next
+    · simpa only [hs,List.length_append, Nat.add_assoc] using he'
+
+theorem Release.followsWithin_pure (a : A) (cap : Nat) :
+    Entropy.FollowsWithin (pure a : Release A) (Compact.Sampler.pure a).logical cap := by
+  intro h ω offsets limit _ i j c w hc hw b t _ _
+  have he : some (a,t.val) = some (b,[]) := by
+    simpa [Compact.Sampler.logical, Compact.Sampler.run_pure, Compact.viewResult] using t.property
+  obtain ⟨rfl,hnil⟩ := Prod.mk.inj (Option.some.inj he)
+  exact ⟨c,w,j,releasePure_apply a h c w,le_rfl,Entropy.le_readHorizon ..,by simpa [hnil] using hc,hw⟩
+
+theorem Release.followsWithin_map {r : Release A} {p : Compact.Sampler A} {cap : Nat}
+    (h : Entropy.FollowsWithin r p.logical cap) (f : A → B) :
+    Entropy.FollowsWithin (show Release B from r >>= fun a => pure (f a)) (p.map f).logical cap :=
+  Release.followsWithin_bind h (fun a => Release.followsWithin_pure (f a) cap)
+
 theorem Release.Refines.pure (a : A) :
     Release.Refines (pure a) (Compact.Sampler.pure a) where
   support := by
@@ -376,6 +421,25 @@ theorem Release.Refines.map {r : Release A} {p : Compact.Sampler A}
     Release.Refines (r >>= fun a => Pure.pure (f a)) (Compact.Sampler.map f p) :=
   hr.bind (fun a => Release.Refines.pure (f a))
 
+/-- Successful sampler-backed returns lie in the range of the encoder.
+    This is pointwise, not merely an almost-sure property of the law. -/
+theorem Release.Refines.map_return {r : Release B} {p : Compact.Sampler A} {f : A → B}
+    (hr : Release.Refines r (p.map f)) (h : IO.FS.Handle) (c : Compact.Cursor) (w : Void IO.RealWorld)
+    (b : B) (d : Compact.Cursor) (u : Void IO.RealWorld) (ok : r h c w = .ok (b,d) u) :
+    ∃ a, b = f a := by
+  obtain ⟨more,support⟩ := hr.support h c w b d u ok
+  unfold Compact.Sampler.map at support
+  rw [Compact.Sampler.logical_bind] at support
+  change (p.logical (c.view ++ more) >>= fun (a,tail) => (Compact.Sampler.pure (f a)).logical tail) = _ at support
+  cases hlogical : p.logical (c.view ++ more) with
+  | none => simp [hlogical] at support
+  | some result =>
+    obtain ⟨a,tail⟩ := result
+    rw [hlogical] at support
+    change some (f a,(Compact.cursor tail).view) = some (b,d.view) at support
+    rw [Compact.view_cursor] at support
+    exact ⟨a,(congrArg Prod.fst (Option.some.inj support)).symm⟩
+
 def Error.ofEntropyError : IO.Error → Error
   | .interrupted .. => .interrupted
   | _ => .entropy
@@ -383,6 +447,13 @@ def Error.ofEntropyError : IO.Error → Error
 /-- All sampler-backed native releases use the same entropy driver. -/
 def samplerRelease (p : Compact.Sampler A) : Release A :=
   fun h c => IO.toEIO Error.ofEntropyError (p.runBuffered h c)
+
+theorem samplerRelease_followsWithin (p : Compact.Sampler A) {cap : Nat} (bound : p.RefillBound cap) :
+    Entropy.FollowsWithin (samplerRelease p) p.logical cap := by
+  intro h ω offsets limit reads i j c w hc hw a t ht budget
+  obtain ⟨d,u,k,he,hk,within,hd,hu⟩ := p.runBuffered_followsHorizon bound (reads.mono budget)
+    i j c w hc hw a t ht le_rfl
+  exact ⟨d,u,k,by simp only [samplerRelease,ioAdapt_apply,he],hk,within,hd,hu⟩
 
 theorem samplerRelease_refines (p : Compact.Sampler A) :
     Release.Refines (samplerRelease p) p where
@@ -960,6 +1031,14 @@ theorem packMeasurement_eval_refines (k : SpaceKey) (out : Code)
       Release.Refines ((show k.Meas Value from hk ▸ (packMeasurement k out m).value).eval x)
       (Compact.Sampler.map (Value.mk out) (m.eval x)) := by
   exact ⟨by unfold packMeasurement; rfl,(samplerRelease_refines (m.eval x)).map (Value.mk out)⟩
+
+theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
+    (m : k.VerifiedMeas out.denote) (x : Domain.Carrier k.D) {cap : Nat}
+    (bound : (m.eval x).RefillBound cap) :
+    ∃ hk : (packMeasurement k out m).input = k,
+      Entropy.FollowsWithin ((show k.Meas Value from hk ▸ (packMeasurement k out m).value).eval x)
+        ((m.eval x).map (Value.mk out)).logical cap :=
+  ⟨by unfold packMeasurement; rfl, Release.followsWithin_map (samplerRelease_followsWithin (m.eval x) bound) _⟩
 
 @[no_expose] def Packed.thenMeasurement (p : Packed) (q : PackedMeasurement) : Except Error PackedMeasurement :=
   if h : p.output = q.input then do
@@ -2720,6 +2799,87 @@ def ffiMakeExtrinsicQueryableMeasurement (input : PackedSpace) (eval : ForeignIO
     (map : ForeignCallback) : PackedMeasurement :=
   makeExtrinsicMeasurement input eval map true
 
+/-- The host continuation consumes no bytes through the release cursor.
+    Its external effects are not assumed to preserve an entropy session. -/
+def hostPostprocessStep (f : ForeignIOCallback) (a : Value) : Release Value := fun _ c => do
+  let b ← IO.toEIO (fun _ => Error.callback) (f a)
+  let some b := b | throw .callback
+  return (b,c)
+
+theorem hostPostprocessStep_apply (f : ForeignIOCallback) (a : Value) (h : IO.FS.Handle)
+    (c : Compact.Cursor) (w : Void IO.RealWorld) :
+    hostPostprocessStep f a h c w = (match f a w with
+      | .ok (some b) u => .ok (b,c) u
+      | .ok none u | .error _ u => .error .callback u) := by
+  simp only [hostPostprocessStep,eioBind_apply,ioAdapt_apply]
+  cases hf : f a w with
+  | error e u => rfl
+  | ok b u => cases b <;> rfl
+
+theorem hostPostprocessStep_pure (finish : Value → Value) (a : Value) :
+    Release.Refines (hostPostprocessStep (fun v => pure (some (finish v))) a)
+      (Compact.Sampler.pure (finish a)) := by
+  have eq : hostPostprocessStep (fun v => pure (some (finish v))) a =
+      (pure (finish a) : Release Value) := by
+    funext h c w
+    rw [hostPostprocessStep_apply,releasePure_apply]
+    rfl
+  rw [eq]
+  exact Release.Refines.pure _
+
+/-- Running a terminal callback starts at the parent's actual return
+    world, not at the input world of the release. -/
+theorem runRelease_hostPostprocess (r : Release Value) (f : ForeignIOCallback) (w : Void IO.RealWorld) :
+    runRelease (r >>= hostPostprocessStep f) w = (match runRelease r w with
+      | .error e u => .error e u
+      | .ok a u => match f a u with
+        | .ok (some b) v => .ok b v
+        | .ok none v | .error _ v => .error .callback v) := by
+  cases opened : Entropy.openSource w with
+  | error e u => simp [runRelease,eioBind_apply,ioAdapt_apply,opened]
+  | ok h u =>
+    rw [runRelease_open _ _ _ _ opened,runRelease_open _ _ _ _ opened,releaseBind_apply]
+    cases result : r h (Compact.cursor []) u with
+    | error e v => rfl
+    | ok pair v =>
+      obtain ⟨a,c⟩ := pair
+      simp only [hostPostprocessStep_apply]
+      cases f a v with
+      | error e z => rfl
+      | ok b z => cases b <;> rfl
+
+/-- The same executable postprocessing is used with or without a
+    sampler witness. The callback runs inside the parent's session. -/
+@[no_expose] def PackedMeasurement.hostPostprocessValue (p : PackedMeasurement)
+    (f : ForeignIOCallback) : p.input.Meas Value where
+  inputDomain := p.value.inputDomain
+  inputMetric := p.value.inputMetric
+  inputCompatible := p.value.inputCompatible
+  map := p.value.map
+  eval := fun x => p.value.eval x >>= hostPostprocessStep f
+
+/-- A callback checked against a pure continuation can be composed inside
+    a certified sampler; terminal agreement only at the outer ABI does
+    not suffice. -/
+theorem PackedMeasurement.hostPostprocessValue_refines (p : PackedMeasurement) (f : ForeignIOCallback)
+    {m : p.input.VerifiedMeas Value} (parent : p.input.MeasurementRefines p.value m)
+    (finish : Value → Value)
+    (callback : ∀ a, Release.Refines (hostPostprocessStep f a) (Compact.Sampler.pure (finish a))) :
+    p.input.MeasurementRefines (p.hostPostprocessValue f) (m.postprocess finish) :=
+  ⟨parent.domain,parent.metric,parent.map,fun x => (parent.eval x).bind callback⟩
+
+/-- Internal checked host postprocessing. It adds no new executable
+    check or provenance bit; a caller must supply the live-session
+    refinement of the callback. The foreign ABI does not supply it. -/
+@[no_expose] def PackedMeasurement.postprocessVerifiedCallback (p : PackedMeasurement)
+    (f : ForeignIOCallback) (finish : Value → Value)
+    (parent : ∃ m, p.input.MeasurementRefines p.value m)
+    (callback : ∀ a, Release.Refines (hostPostprocessStep f a) (Compact.Sampler.pure (finish a))) :
+    PackedMeasurement :=
+  .ofVerifiedSampler p.input (p.hostPostprocessValue f) (by
+    obtain ⟨m,hm⟩ := parent
+    exact ⟨m.postprocess finish,p.hostPostprocessValue_refines f hm finish callback⟩)
+
 /-- Materialize deterministic host postprocessing inside the release
     effect. Higher-order mechanisms must see the postprocessed value on
     every invocation; no extra privacy cost is charged. -/
@@ -2727,17 +2887,35 @@ def ffiMakeExtrinsicQueryableMeasurement (input : PackedSpace) (eval : ForeignIO
 def ffiMeasurementPostprocess (p : PackedMeasurement) (f : ForeignIOCallback) :
     Except UInt64 PackedMeasurement := ((do
   if p.interactive then throw Error.type
-  return PackedMeasurement.withoutSamplerCertificate p.input {
-    inputDomain := p.value.inputDomain
-    inputMetric := p.value.inputMetric
-    inputCompatible := p.value.inputCompatible
-    map := p.value.map
-    eval := fun x h c => do
-      let (a,next) ← p.value.eval x h c
-      let b ← IO.toEIO (fun _ => Error.callback) (f a)
-      let some b := b | throw .callback
-      return (b,next)
-  } false) : Except Error PackedMeasurement).mapError Error.code
+  return PackedMeasurement.withoutSamplerCertificate p.input (p.hostPostprocessValue f) false) :
+    Except Error PackedMeasurement).mapError Error.code
+
+/-- Certified packing does not change the foreign builder's executable
+    result. This equality also covers unsuccessful invocations and maps. -/
+theorem PackedMeasurement.postprocessVerifiedCallback_execution (p r : PackedMeasurement)
+    (f : ForeignIOCallback) (made : ffiMeasurementPostprocess p f = .ok r)
+    (finish : Value → Value) (parent : ∃ m, p.input.MeasurementRefines p.value m)
+    (callback : ∀ a, Release.Refines (hostPostprocessStep f a) (Compact.Sampler.pure (finish a))) :
+    let s := p.postprocessVerifiedCallback f finish parent callback
+    r.invoke = s.invoke ∧ r.map = s.map := by
+  unfold ffiMeasurementPostprocess at made
+  cases hi : p.interactive <;> simp [hi,Bind.bind,Except.bind,throw,Pure.pure,Except.pure,Except.mapError] at made
+  subst r
+  unfold postprocessVerifiedCallback ofVerifiedSampler withoutSamplerCertificate
+    PackedMeasurement.invoke PackedMeasurement.map PackedMeasurement.inputSpace
+  constructor
+  · funext v
+    dsimp only
+    split <;> rename_i h <;> simp only [h]
+  · rfl
+
+/-- Built-in descriptors also keep the existing fast-path certificate. -/
+theorem PackedMeasurement.postprocessVerifiedCallback_certified (p : PackedMeasurement)
+    (f : ForeignIOCallback) (finish : Value → Value)
+    (parent : ∃ m, p.input.MeasurementRefines p.value m)
+    (callback : ∀ a, Release.Refines (hostPostprocessStep f a) (Compact.Sampler.pure (finish a)))
+    (builtin : p.input.Builtin) : (p.postprocessVerifiedCallback f finish parent callback).certified :=
+  builtin
 
 theorem extrinsicMeasurement_not_certified (s : PackedSpace) (f : ForeignIOCallback) (g : ForeignCallback) :
     ¬ (ffiMakeExtrinsicMeasurement s f g).certified := id
@@ -2751,6 +2929,21 @@ theorem ffiMeasurementPostprocess_not_certified (p r : PackedMeasurement) (f : F
   cases hi : p.interactive <;> simp [hi,Bind.bind,Except.bind,throw,Pure.pure,Except.pure,Except.mapError] at h
   subst r
   exact id
+
+/-- A host postprocessor is usable inside certified release composition
+    only if its own continuation refines a pure sampler on the live
+    entropy session. A deterministic answer alone does not imply this
+    framing property. This premise is not asserted by the ABI. -/
+theorem ffiMeasurementPostprocess_refines (p r : PackedMeasurement) (f : ForeignIOCallback)
+    (made : ffiMeasurementPostprocess p f = .ok r)
+    (m : p.input.VerifiedMeas Value) (parent : p.input.MeasurementRefines p.value m)
+    (finish : Value → Value)
+    (callback : ∀ a, Release.Refines (hostPostprocessStep f a) (Compact.Sampler.pure (finish a))) :
+    ∃ n : r.input.VerifiedMeas Value, r.input.MeasurementRefines r.value n := by
+  unfold ffiMeasurementPostprocess at made
+  cases hi : p.interactive <;> simp [hi,Bind.bind,Except.bind,throw,Pure.pure,Except.pure,Except.mapError] at made
+  subst r
+  exact ⟨m.postprocess finish,p.hostPostprocessValue_refines f parent finish callback⟩
 
 @[export odp_lean_then_measurement]
 def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :

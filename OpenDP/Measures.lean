@@ -838,6 +838,15 @@ theorem linearRenyi_sound (p q : Law A) (intercept slope : Rat)
   have ha' : (1 : ℝ) < (a : ℝ) := by exact_mod_cast ha1
   simpa only [Rat.cast_add,Rat.cast_mul] using h (a : ℝ) ha'
 
+/-- Embed a zCDP core in the executable batch interface. In particular,
+    this does not change which pair of good laws the bound applies to. -/
+theorem ZCDP.Holds.linearRenyi {rho : Rat} {p q : Law A} (h : ZCDP.Holds rho p q) :
+    RenyiCoreHolds (linearRenyi 0 rho) p q := by
+  apply linearRenyi_sound p q 0 rho le_rfl h.1 h.2.1
+  intro a ha
+  rw [Rat.cast_zero,zero_add,show (a-1)*((rho : ℝ)*a) = (rho : ℝ)*a*(a-1) by ring]
+  exact h.2.2 a ha
+
 /-- Intersect certificates about the same laws, retaining a successful
     callback when the other cannot evaluate the batch. -/
 def intersectRenyi (f g : Curve) : Curve := fun xs =>
@@ -939,14 +948,7 @@ theorem DirectionalGuarantee.exactRenyi_sound (g : DirectionalGuarantee) (p q : 
       | some rho =>
         have hh : linearRenyi 0 rho = v := by simpa [hr] using hv
         subst v
-        have hz := g.zCDPBound_sound p q hg rho hr
-        apply linearRenyi_sound p q 0 rho le_rfl hz.1 hz.2.1
-        intro a ha
-        simpa only [Rat.cast_zero,zero_add] using
-          (show (∑' x, p x^a*q x^(1-a)) ≤
-            ENNReal.ofReal (Real.exp ((a-1)*((rho : ℝ)*a))) from by
-              rw [show (a-1)*((rho : ℝ)*a) = (rho : ℝ)*a*(a-1) by ring]
-              exact hz.2.2 a ha)
+        exact (g.zCDPBound_sound p q hg rho hr).linearRenyi
 
 /-- Directed binary64 addition uses FloatLib's executable dyadic kernel.
     Nonfinite inputs and any NaN result conservatively return infinity. -/
@@ -1145,16 +1147,8 @@ theorem DirectionalGuarantee.compositionRenyi_sound (g : DirectionalGuarantee) (
       | some z =>
         have hh : b = ⟨linearRenyi 0 z.rho,z.delta,none⟩ := by simpa [he,hr,hz] using hb.symm
         subst b
-        have h := hg.2.2.2.1 z hz
-        apply WithMixture.imp z.delta p q (ZCDP.Holds z.rho) _ h.2
-        intro pg qg hz
-        apply linearRenyi_sound pg qg 0 z.rho le_rfl hz.1 hz.2.1
-        intro a ha
-        simpa only [Rat.cast_zero,zero_add] using
-          (show (∑' x, pg x^a*qg x^(1-a)) ≤
-            ENNReal.ofReal (Real.exp ((a-1)*((z.rho : ℝ)*a))) from by
-              rw [show (a-1)*((z.rho : ℝ)*a) = (z.rho : ℝ)*a*(a-1) by ring]
-              exact hz.2.2 a ha)
+        exact WithMixture.imp z.delta p q (ZCDP.Holds z.rho) _ (hg.2.2.2.1 z hz).2
+          (fun _ _ h => h.linearRenyi)
 
 /-- Compose common representations, embedding pure DP and zCDP in Rényi
     curves without discarding positive mixture slack. -/

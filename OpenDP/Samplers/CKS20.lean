@@ -74,6 +74,15 @@ def expUnit (num den : Nat) (hden : 0 < den) (_hnum : num ≤ den) : Sampler Boo
   if num = 0 then pure true
   else expUnitFrom num den hden (if num = den then 1 else 0)
 
+theorem expUnit_refillBound (num den : Nat) (hd : 0 < den) (hn : num ≤ den) :
+    (expUnit num den hd hn).RefillBound 4096 := by
+  unfold expUnit
+  split
+  · exact pure_refillBound _ _
+  · apply RefillBound.loop _ (expUnitProgress num den hd)
+    intro k
+    exact (bernoulliConsuming_refillBound num (den*(k+1)) (by positivity)).map _
+
 theorem expUnitFrom_run (num den : Nat) (hden : 0 < den) (k : Nat) (c : Cursor) :
     (expUnitFrom num den hden k).run c =
       ((expTrial num den hden k).run c >>= fun (b,d) =>
@@ -346,6 +355,17 @@ def repeatCoin (p q : Sampler Bool) : Nat → Sampler Bool
   | 0 => q
   | n+1 => p.bind fun b => if b then repeatCoin p q n else pure false
 
+theorem RefillBound.repeatCoin {p q : Sampler Bool} {cap : Nat}
+    (hp : p.RefillBound cap) (hq : q.RefillBound cap) (n : Nat) : (repeatCoin p q n).RefillBound cap := by
+  induction n with
+  | zero => exact hq
+  | succ n ih =>
+    apply hp.bind
+    intro b
+    cases b
+    · exact pure_refillBound false cap
+    · exact ih
+
 theorem repeatCoin_normalized (p q : Sampler Bool)
     (hp : p.Normalized) (hq : q.Normalized) (n : Nat) :
     (repeatCoin p q n).Normalized := by
@@ -368,6 +388,9 @@ theorem repeatCoin_true (p q : Sampler Bool) (n : Nat) :
 def expCoin (num den : Nat) (hd : 0 < den) : Sampler Bool :=
   repeatCoin (expUnit 1 1 (by decide) (by decide))
     (expUnit (num%den) den hd (Nat.mod_lt _ hd).le) (num/den)
+
+theorem expCoin_refillBound (num den : Nat) (hd : 0 < den) : (expCoin num den hd).RefillBound 4096 :=
+  (expUnit_refillBound 1 1 (by decide) (by decide)).repeatCoin (expUnit_refillBound _ _ _ _) _
 
 theorem expCoin_normalized (num den : Nat) (hd : 0 < den) :
     (expCoin num den hd).Normalized :=
