@@ -241,9 +241,93 @@ local({
               close(coef(dp_lm_refit(fit,panel="within")$within),c(.4441049368230479,-.2743441114651229)),
               length(dp_lm_panel_moments(nearby,"within")$statistics) == 6L,
               fails(dp_lm_refit(fit,formula=y ~ x+(1 | undeclared)),"grouping role"))
+    weighted <- dp_lm_plan(f,domain,person="id",time="slot",slots=4,residual_covariance="lag_one",pooled_gain=8)
+    priority <- unique(unlist(lapply(nearby$noise$rows[65:79],function(row) vapply(row,`[[`,0,"index"))))
+    gains <- rep(1,length(physical)); gains[priority+1] <- 8
+    stopifnot(identical(as.numeric(invoke(weighted$transformation,unname(rows))),physical*gains),
+              fails(dp_lm_plan(f,domain,person="id",time="slot",slots=4,residual_covariance="lag_one",pooled_gain=0),"pooled_gain"))
+    weighted_moments <- dp_lm_moments(weighted,nearby$statistics*gains,scale=1e-6)
+    weighted_state <- dp_lm_refit(weighted,weighted_moments)
+    stopifnot(close(coef(weighted_state),coef(state)),
+              close(weighted_state$variance_components$blocks$id,v$blocks$id),
+              close(weighted_state$variance_components$residual,v$residual),
+              close(coef(dp_lm_refit(plan,weighted_moments)),coef(state)))
+    bad <- physical*gains
+    bad[unlist(lapply(weighted_moments$noise$rows[[65L]],`[[`,"index"))+1] <- -8
+    fallback <- dp_lm_refit(weighted,dp_lm_moments(weighted,bad))
+    stopifnot("invalid_mass" %in% fallback$fixed_status, fallback$variance_components$status == "invalid_mass")
     private <- dp_lm(f,frame,unit_of(contributions=1),loss_of(rho=1e30),domain=domain,
-                     person="id",time="slot",slots=4,residual_covariance="lag_one",retain_moments=TRUE)
+                     person="id",time="slot",slots=4,residual_covariance="lag_one",retain_moments=TRUE,pooled_gain=8)
     stopifnot(close(coef(private$model),coef(lm(y ~ x+t,frame))), !is.null(private$moments$noise$scale))
+})
+local({
+    close <- function(x,y) isTRUE(all.equal(as.numeric(x),as.numeric(y),tolerance=1e-10))
+    domain <- grouped_moments_domain(c(y=9),4,6,slots=6)
+    make <- function(f) dp_lm_plan(f,domain,person='id',time='slot',slots=6,response_gram=TRUE)
+    a <- y ~ lag(y,1); b <- y ~ lag(y,2); c <- y ~ lag(y,1)+lag(y,2)
+    p <- make(list(ar1=a,gap=b,ar2=c))
+    units <- list(rbind(c(0,1),c(1,2),c(2,4),c(4,8)),rbind(c(0,3),c(2,5),c(3,6),c(3,9),c(4,7),c(5,0)),
+                  rbind(c(0,-1),c(1,0),c(2,3),c(3,2)))
+    rows <- lapply(units,function(u) lapply(seq_len(nrow(u)),function(i) list(u[i,1],list(u[i,2]))))
+    raw <- invoke(p$transformation,rows)
+    stopifnot(identical(raw,c(6,11,33,16,12,64,3,9,29,14,1,5,13,2,0,2,6,29,167,83,12,52)))
+    fit <- invoke(dp_lm_measurement(p,0,retain_moments=TRUE),rows)
+    frame0 <- do.call(rbind,Map(function(id,u) data.frame(id,slot=u[,1],y=u[,2]),seq_along(units),units))
+    retained <- dp_lm(list(ar1=a,gap=b,ar2=c),frame0,unit_of(contributions=1),loss_of(rho=1e30),
+                      domain=domain,person='id',time='slot',slots=6,response_gram=TRUE,retain_moments=TRUE)
+    stopifnot(close(coef(fit$model$ar1),c(32/15,-3/20)),close(coef(fit$model$gap),c(64/21,25/28)),
+              close(coef(fit$model$ar2),c(17/4,-3/4,5/4)),
+              close(summary(retained,equation='ar1')$residual_crossproducts,179/15),
+              !is.null(dp_lm_contrast(retained,c(1,0),equation='ar1')$unavailable))
+    draw <- raw+seq_along(raw)/1000
+    moments <- dp_lm_moments(p,draw,scale=1)
+    reordered <- make(list(dup=a,rev=y~lag(y,2)+lag(y,1),gap=b,ar1=a))
+    stopifnot(identical(invoke(reordered$transformation,rows),raw))
+    refit <- dp_lm_refit(reordered,moments)
+    single <- make(a)
+    projected <- dp_lm_project(single,moments)
+    stopifnot(identical(projected$draw,draw),identical(projected$noise$rows,moments$noise$rows[1:6]),
+              projected$noise$size==length(draw),projected$noise$scale==1,
+              identical(coef(refit$dup),coef(refit$ar1)),
+              close(unname(coef(dp_lm_refit(single,projected))[2]),(draw[1]*draw[4]-draw[5]*draw[2])/(draw[1]*draw[6]-draw[5]^2)),
+              inherits(try(dp_lm_refit(make(c),projected),silent=TRUE),'try-error'),
+              inherits(try(dp_lm_refit(retained,formula=y~lag(y,3)),silent=TRUE),'try-error'))
+    predictions <- dp_lm_predict_temporal(retained,data.frame(slot=c(2,1,4)),
+        data.frame(slot=c(0,3,3),y=c(1,6,9)),equation='ar1')
+    stopifnot(identical(predictions[[1]]$reason,'missing y at slot 1'),
+              close(predictions[[2]]$value,32/15-.15),
+              identical(predictions[[3]]$reason,'ambiguous history at slot 3'))
+    forecasts <- dp_lm_predict_temporal(retained,data.frame(slot=c(2,1),y=c(99,-99)),
+        data.frame(slot=c(0,1),y=c(1,100)),recursive=TRUE,equation='ar1')
+    stopifnot(close(forecasts[[1]]$value,32/15-.15*(32/15-.15)))
+    gap_forecast <- dp_lm_predict_temporal(retained,data.frame(slot=c(1,3)),
+        data.frame(slot=c(0,2),y=c(1,99)),recursive=TRUE,equation='ar1')
+    stopifnot(identical(gap_forecast[[2]]$reason,'missing y at slot 2'))
+    forecast <- function(targets, history, recursive=FALSE) {
+        dp_lm_predict_temporal(retained,targets,history,recursive=recursive,equation='ar1')
+    }
+    stopifnot(close(forecast(data.frame(slot=1,id='a'),data.frame(slot=0,id='a',y=1))[[1]]$value,32/15-.15),
+              inherits(try(forecast(data.frame(slot=1,id='a'),data.frame(slot=0,id='b',y=1)),silent=TRUE),'try-error'),
+              inherits(try(forecast(data.frame(slot=2),data.frame(slot=0:1,id=1:2,y=1:2),TRUE),silent=TRUE),'try-error'),
+              inherits(try(forecast(data.frame(slot=1,id=NA_character_),data.frame(slot=0,y=1)),silent=TRUE),'try-error'))
+
+    # Independently aligned 2SLS and first-stage references.
+    set.seed(23)
+    frame <- do.call(rbind,lapply(seq_len(20),function(id) {
+        x <- runif(6,-1,1); z <- runif(6,-1,1); d <- 2*z+runif(6,-.3,.3)
+        y <- .7*x+1.5*c(0,head(d,-1))+runif(6,-.2,.2)
+        data.frame(id,slot=0:5,x,z,d,y)
+    }))
+    iv <- dp_lm(y~x+iv(lag(d,1),lag(z,1)+lag(z,2)),frame,unit_of(contributions=1),loss_of(rho=1e30),
+                bounds=c(x=1,z=1,d=3,y=5),person='id',time='slot',slots=6,max_units=20,max_rows_per_unit=6,
+                response_gram=TRUE,retain_moments=TRUE)
+    at <- which(frame$slot>=2)
+    Z <- cbind(1,frame$x[at],frame$z[at-1],frame$z[at-2]); X <- cbind(Z[,1:2],frame$d[at-1]); Y <- frame$y[at]
+    Q <- qr.Q(qr(Z))
+    stage <- dp_lm_refit(iv,first_stage=TRUE)
+    stopifnot(close(unname(coef(iv$model)),qr.solve(crossprod(Q,X),crossprod(Q,Y))),
+              close(unname(coef(stage)),qr.solve(Z,frame$d[at-1])),
+              identical(colnames(stage$coefficients),'lag(d, 1)'))
 })
 cat("R framework parity tests passed\n")
 

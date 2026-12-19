@@ -312,10 +312,17 @@ private def precisionIndices (x : Rat) : Array (MomentFieldIndex (precisionField
   let terms : List MomentPairRequest := [row [0] [1],[⟨.privacyUnit,.key 0,[0],[1],-2⟩]]
   let some zero := momentPairEnergy? (domain 0) (some 1) key (precisionIndices 0) terms
     | throw (IO.userError "zero-bound precision energy")
-  let some shared := momentPairEnergy? (domain 1) (some 1) key (precisionIndices 1) [[⟨.key 0,.all,[0],[1],1⟩]]
-    | throw (IO.userError "shared-key energy")
-  unless zero.sqBound == 0 && shared.sqBound == shared.rangeSqBound do
-    throw (IO.userError "zero endpoint or shared-key bound incorrect")
+  unless zero.sqBound == 0 do
+    throw (IO.userError "zero endpoint bound incorrect")
+  for (g,h) in [(MomentPairGroup.key 0,.all),(.all,.key 0),(.key 0,.key 0),(.all,.all)] do
+    let requests : List MomentPairRequest := [[⟨g,h,[0],[1],1⟩]]
+    let some shared := momentPairEnergy? (domain 1) (some 1) key (precisionIndices 1) requests
+      | throw (IO.userError "shared-key energy")
+    let some sharedZero := momentPairEnergy? (domain 0) (some 1) key (precisionIndices 0) requests
+      | throw (IO.userError "zero shared-key energy")
+    unless shared.sqBound == (3*8*1*3)^2 && shared.rangeSqBound > shared.sqBound &&
+        sharedZero.sqBound == 0 do
+      throw (IO.userError "incorrect shared-key product bound")
 
 namespace MixedCovarianceTests
 

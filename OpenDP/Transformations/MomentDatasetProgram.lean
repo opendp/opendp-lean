@@ -105,6 +105,20 @@ def MomentDatasetProgram.append {D : Type} [Domain D] {domain : MomentDatasetDom
         rw [hq,momentVectorAppend_distance,Rat.cast_add]
         exact add_le_add ha hb⟩
 
+/-- Pull a certified workload back through a stable domain map without
+    rounding any of its physical coordinates or composing privacy budgets. -/
+def MomentDatasetProgram.pullback {D E : Type} [Domain D] [Domain E]
+    {d : MomentDatasetDomain D} {e : MomentDatasetDomain E}
+    (p : MomentDatasetProgram e)
+    (f : List (Domain.Carrier D) → List (Domain.Carrier E))
+    (valid : ∀ xs, Domain.member d xs → Domain.member e (f xs))
+    (close : ∀ {xs ys k}, SymmetricClose xs ys k → SymmetricClose (f xs) (f ys) k) :
+    MomentDatasetProgram d :=
+  ⟨p.width,p.compute ∘ f,p.radiusSq,p.errorSq,p.radius_nonneg,p.error_nonneg,by
+    obtain ⟨ideal,stable,numeric⟩ := p.cert
+    exact ⟨ideal ∘ f,fun xs ys k hx hy h => stable (f xs) (f ys) k (valid xs hx) (valid ys hy) (close h),
+      fun xs hx => numeric (f xs) (valid xs hx)⟩⟩
+
 /-- One stability map and one uniform numerical allowance for the
     composed dataset program. Outward square-root candidates are checked. -/
 def MomentDatasetProgram.toTransformation? {D : Type} [Domain D] {domain : MomentDatasetDomain D}

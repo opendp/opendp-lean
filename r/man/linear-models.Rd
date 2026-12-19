@@ -11,13 +11,19 @@
 \alias{dp_lm_project}
 \alias{dp_lm_residual_crossproducts}
 \alias{dp_lm_predict_rows}
+\alias{dp_lm_predict_temporal}
 \alias{unit_of}
 \alias{loss_of}
 \title{Fit linear models from bounded row moments}
 \description{
-Build a checked row-moment workload and fit least squares or ridge by
-postprocessing a single Gaussian release. Fitted states support
-\code{coef} and \code{predict} on public data.
+Build a checked row-moment workload and fit least squares, ridge or 2SLS
+by postprocessing a single Gaussian release. Temporal equations fit the
+empirical conditional regression on each equation's complete windows;
+lagging does not establish exogeneity or correct for omitted person effects.
+Refits require the same window support and covered statistics. Temporal
+inference intervals are unavailable. Use \code{dp_lm_predict_temporal}
+for public time-series prediction; it returns a value or missing reason
+for each target in the supplied order.
 }
 \usage{
 moments_domain(bounds, max_rows, fixed = TRUE, nonnegative = character(),
@@ -32,7 +38,7 @@ dp_lm_plan(formula, domain, alpha = 0, weight = NULL,
            extra = list(), response_gram = FALSE,
            design_clip = NULL, design_rows = NULL, person = NULL,
            panel = NULL, penalty_matrix = NULL, time = NULL, slots = NULL,
-           residual_covariance = NULL)
+           residual_covariance = NULL, pooled_gain = 1)
 dp_lm_measurement(plan, scale, retain_moments = FALSE)
 unit_of(contributions = NULL, changes = NULL, absolute = NULL, l1 = NULL,
         l2 = NULL, local = NULL, identifier = NULL, ordered = FALSE, U = NULL)
@@ -42,13 +48,15 @@ dp_lm(formula, data, privacy_unit, privacy_loss, domain = NULL,
       design_clip = NULL, schema = NULL, person = NULL, max_units = NULL,
       max_rows_per_unit = NULL, response_gram = FALSE, retain_moments = FALSE,
       panel = NULL, penalty_matrix = NULL, time = NULL, slots = NULL,
-      residual_covariance = NULL)
+      residual_covariance = NULL, pooled_gain = 1)
 dp_lm_moments(plan, release, scale = NULL)
 dp_lm_refit(plan, moments = NULL, alpha = NULL, formula = NULL,
-            response_gram = NULL, penalty_matrix = NULL, panel = NULL)
+            response_gram = NULL, penalty_matrix = NULL, panel = NULL,
+            first_stage = FALSE)
 dp_lm_project(plan, moments = NULL, formula = NULL, response_gram = NULL)
 dp_lm_residual_crossproducts(moments, model = NULL)
 dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
+dp_lm_predict_temporal(object, targets, history, recursive = FALSE, equation = NULL)
 }
 \arguments{
   \item{bounds}{Named numeric bounds for scalar fields. Use \code{NA} for
@@ -59,15 +67,33 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
     Missing and unknown labels are pooled into \code{other}.}
   \item{requests}{Optional \code{mapped_requests} from a plan whose
     \code{design_rows} output domain matches \code{domain}.}
-  \item{object}{Released fitted state. The returned row transformation
-    appends predictions for use in a separately protected query.}
+  \item{object}{Released fitted state. For temporal prediction this may also
+    be a named fit or a retained fit.}
+  \item{targets, history}{Explicit public data frames for one trajectory, each
+    with the declared time column. The person column may be omitted; if supplied,
+    its identifiers must be nonmissing and agree across both frames.
+    Targets require current predictors, not responses.}
+  \item{recursive}{Feed earlier predicted responses into later targets in slot
+    order instead of using observed responses at forecast slots.}
+  \item{equation}{Name to select from a joint fit.}
+  \item{first_stage}{For temporal IV, reconstruct the first-stage regression
+    of the endogenous fields on controls and instruments on the IV sample.}
   \item{max_rows}{Public row cap, or public row count if \code{fixed} is true.}
   \item{max_units, max_rows_per_unit}{Public caps on protected people and their rows.}
   \item{person}{Public name of the identifier column for whole-person protection.}
   \item{time, slots, residual_covariance}{For tridiagonal lag-one residual
     covariance, set \code{residual_covariance = "lag_one"}, give the time
     column name and its public slot count, and encode times as integers in
-    \code{0:(slots - 1)}. Gaps and duplicates suppress adjacency edges.}
+    \code{0:(slots - 1)}. Gaps and duplicates suppress adjacency edges.
+    Temporal formula regression uses \code{time} and \code{slots} with
+    \code{residual_covariance = NULL}, and requires exactly one row at
+    every required slot within each person.}
+  \item{pooled_gain}{Experimental public gain on the checked physical
+    coordinates used by pooled normal equations in composed covariance
+    fits. The default 1 leaves the encoding unchanged. Larger gains may
+    improve fixed coefficients at the cost of more noise elsewhere.
+    The gain must be between \code{2^-32} and \code{2^32}, inclusive; the
+    scaled domain must still admit a finite certified representation.}
   \item{panel}{Optional selection of pooled, within or between fits. On a
     retained composed fit the corresponding person-intercept products
     must be covered.}
@@ -100,7 +126,9 @@ dp_lm_predict_rows(object, domain, input_metric = symmetric_distance())
     support bounded numeric random slopes and crossed or nested grouping.
     These require one unweighted response without offsets or penalties.
     A numeric IV
-    equation may include one \code{iv(d, z1 + z2)} term.}
+    equation may include one \code{iv(d, z1 + z2)} term. With a timed
+    protected-person domain, RHS terms (including IV roles) may use
+    \code{lag(column, k)} with a positive integer literal below \code{slots}.}
   \item{alpha}{Finite nonnegative sum-of-squares ridge penalty. Refit accepts
     a vector of penalties and returns their fits in order.}
   \item{weight}{Optional name of a nonnegative scalar weight field.}

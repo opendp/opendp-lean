@@ -136,14 +136,13 @@ theorem momentSharedInner_perm {p : Nat} (xs ys : List (Nat × (Fin p → Rat)))
   | nil => exact .nil
   | cons k ks ih => exact .cons (momentKeyBucket_perm xs ys hp k) ih
 
-/-- Insert a row into a possibly occupied inner bucket, retaining every
-    other bucket and allowing newly occupied keys. -/
-theorem momentSharedInner_insert_energy {p : Nat} (rows : List (Nat × (Fin p → Rat)))
-    (r : Nat × (Fin p → Rat)) (R : Rat) (hR : 0 ≤ R)
-    (hr : (List.ofFn (fun i => (r.2 i)^2)).sum ≤ R^2)
-    (ho : ∀ x ∈ rows, (List.ofFn (fun i => (x.2 i)^2)).sum ≤ R^2) :
-    (List.ofFn (fun i => (momentSharedInner (r::rows) i-momentSharedInner rows i)^2)).sum ≤
-      (3*R^2)^2 := by
+/-- Put the edited inner bucket (possibly empty) first on a shared roster. -/
+theorem momentSharedInner_insert_eq {p : Nat} (rows : List (Nat × (Fin p → Rat)))
+    (r : Nat × (Fin p → Rat)) :
+    ∃ (bucket : List (Fin p → Rat)) (rest : List (List (Fin p → Rat))),
+      (∀ i, momentSharedInner (r::rows) i - momentSharedInner rows i =
+        momentGroupedGram ((r.2::bucket)::rest) i - momentGroupedGram (bucket::rest) i) ∧
+      (∀ x ∈ (bucket::rest).flatten, ∃ y ∈ rows, y.2 = x) := by
   let ks := ((rows.map Prod.fst).dedup).filter (· != r.1)
   let keys := r.1 :: ks
   have hnot : r.1 ∉ ks := by simp [ks]
@@ -171,16 +170,27 @@ theorem momentSharedInner_insert_energy {p : Nat} (rows : List (Nat × (Fin p �
         momentGroupedGram ((r.2::bucket)::rest) i-momentGroupedGram (bucket::rest) i := by
     rw [momentSharedInner_roster _ keys hk hc',momentSharedInner_roster _ keys hk hc]
     simp only [keys,List.map_cons,hhead,hrest,bucket,rest]
-  simp only [hdiff]
-  apply momentGroupedGram_insert_energy bucket rest r.2 R hR hr
+  refine ⟨bucket,rest,hdiff,?_⟩
   intro x hx
   obtain ⟨bs,hbs,hx'⟩ := List.mem_flatten.mp hx
   have hb : bs ∈ keys.map (fun k => momentKeyBucket k rows) := by
     simpa only [keys,List.map_cons,bucket,rest] using hbs
   obtain ⟨k,_,rfl⟩ := List.mem_map.mp hb
   obtain ⟨y,hy,rfl⟩ := List.mem_map.mp hx'
-  exact ho y (List.mem_filter.mp hy).1
+  exact ⟨y,(List.mem_filter.mp hy).1,rfl⟩
 
+theorem momentSharedInner_insert_energy {p : Nat} (rows : List (Nat × (Fin p → Rat)))
+    (r : Nat × (Fin p → Rat)) (R : Rat) (hR : 0 ≤ R)
+    (hr : (List.ofFn (fun i => (r.2 i)^2)).sum ≤ R^2)
+    (ho : ∀ x ∈ rows, (List.ofFn (fun i => (x.2 i)^2)).sum ≤ R^2) :
+    (List.ofFn (fun i => (momentSharedInner (r::rows) i-momentSharedInner rows i)^2)).sum ≤
+      (3*R^2)^2 := by
+  obtain ⟨bucket,rest,hdiff,hsub⟩ := momentSharedInner_insert_eq rows r
+  simp only [hdiff]
+  apply momentGroupedGram_insert_energy bucket rest r.2 R hR hr
+  intro x hx
+  obtain ⟨y,hy,rfl⟩ := hsub x hx
+  exact ho y hy
 
 /-- Sum one scalar per occupied bucket, with a proof-only roster. -/
 theorem momentKeySum_roster {A : Type} (rows : List (Nat × A)) (keys : List Nat)
@@ -227,27 +237,30 @@ theorem momentSharedGram_empty {p : Nat} (i : Fin (p*p)) : momentSharedGram [] i
   rw [momentSharedGram_roster [] [] (by simp) (by simp)]
   rfl
 
-/-- One row changes only its outer group. A change to an existing inner
-    bucket invokes the general normalized Gram insertion bound. -/
+/-- One row changes only its outer group. -/
+theorem momentSharedGram_cons_eq {p : Nat} (rows : List (Nat × (Nat × (Fin p → Rat))))
+    (r : Nat × (Nat × (Fin p → Rat))) (i : Fin (p*p)) :
+    momentSharedGram (r::rows) i - momentSharedGram rows i =
+      momentSharedInner (r.2 :: momentKeyBucket r.1 rows) i -
+        momentSharedInner (momentKeyBucket r.1 rows) i := by
+  let keys := ((r::rows).map Prod.fst).dedup
+  have hc : (r::rows).map Prod.fst ⊆ keys := fun _ h => List.mem_dedup.mpr h
+  have ho' : rows.map Prod.fst ⊆ keys := fun _ h => hc (by simp [h])
+  have hk : r.1 ∈ keys := hc (by simp)
+  rw [momentSharedGram_roster _ keys (List.nodup_dedup _) hc,
+    momentSharedGram_roster _ keys (List.nodup_dedup _) ho']
+  let f (rs : List (Nat × (Nat × (Fin p → Rat)))) := momentSharedInner (rs.map Prod.snd) i
+  have h := momentGroupSum_cons keys (List.nodup_dedup _) Prod.fst f rows r
+  have he (a b : Nat) : (a == b) = decide (a = b) := by by_cases h : a = b <;> simp [h]
+  simpa only [hk,ite_true,momentGroupMap,f,momentKeyBucket,he,List.map_cons] using h
+
 theorem momentSharedGram_cons_energy {p : Nat} (rows : List (Nat × (Nat × (Fin p → Rat))))
     (r : Nat × (Nat × (Fin p → Rat))) (R : Rat) (hR : 0 ≤ R)
     (hr : (List.ofFn (fun i => (r.2.2 i)^2)).sum ≤ R^2)
     (ho : ∀ x ∈ rows, (List.ofFn (fun i => (x.2.2 i)^2)).sum ≤ R^2) :
     (List.ofFn (fun i => (momentSharedGram (r::rows) i-momentSharedGram rows i)^2)).sum ≤
       (3*R^2)^2 := by
-  let keys := ((r::rows).map Prod.fst).dedup
-  have hc : (r::rows).map Prod.fst ⊆ keys := fun _ h => List.mem_dedup.mpr h
-  have ho' : rows.map Prod.fst ⊆ keys := fun _ h => hc (by simp [h])
-  have hk : r.1 ∈ keys := hc (by simp)
-  have hdiff (i : Fin (p*p)) : momentSharedGram (r::rows) i-momentSharedGram rows i =
-      momentSharedInner (r.2 :: momentKeyBucket r.1 rows) i-momentSharedInner (momentKeyBucket r.1 rows) i := by
-    rw [momentSharedGram_roster _ keys (List.nodup_dedup _) hc,
-      momentSharedGram_roster _ keys (List.nodup_dedup _) ho']
-    let f (rs : List (Nat × (Nat × (Fin p → Rat)))) := momentSharedInner (rs.map Prod.snd) i
-    have h := momentGroupSum_cons keys (List.nodup_dedup _) Prod.fst f rows r
-    have he (a b : Nat) : (a == b) = decide (a = b) := by by_cases h : a = b <;> simp [h]
-    simpa only [hk,ite_true,momentGroupMap,f,momentKeyBucket,he,List.map_cons] using h
-  simp only [hdiff]
+  simp only [momentSharedGram_cons_eq]
   apply momentSharedInner_insert_energy _ _ R hR hr
   intro x hx
   obtain ⟨y,hy,rfl⟩ := List.mem_map.mp hx

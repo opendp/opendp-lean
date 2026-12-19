@@ -209,14 +209,20 @@ def momentPairScalarEnergy? {K : Type} (domain : MomentGroupedDomain K) (keyCoun
               (List.ofFn (fun j => (momentPairObservationFeature t.left t.right row j)^2)).sum ≤ (R t)^2 := by
             obtain ⟨v,hv,rfl⟩ := List.mem_map.mp hr
             exact hleaf v (hx v hv) row hrow t (hok t ht)
+          have hcross (v : List (K × Array FloatArray)) (hv : Domain.member domain.vector.elementDomain v)
+              (row : MomentPairObservation) (hr : row ∈ liftUnit v) :
+              |momentPairObservationFeature t.left t.right row 0| ≤ momentPairProductMagnitude B t.left ∧
+              |momentPairObservationFeature t.left t.right row 1| ≤ momentPairProductMagnitude B t.right := by
+            obtain ⟨x,hx',rfl⟩ := List.mem_map.mp hr
+            have eval := momentPairLift_bound key features x (hv.1.2 x hx').1
+            exact ⟨momentPairProductMagnitude_bound B hB _ eval _,momentPairProductMagnitude_bound B hB _ eval _⟩
           refine le_min (momentPairProtected_insert _ _ _ _ _ _ b hb (R t) hR hold hnew) ?_
           refine momentPairProtected_insert_scalar _ _ _ _ _ _ b hb _ _ (R t)
             (momentPairProductMagnitude_nonneg B hB _) (momentPairProductMagnitude_nonneg B hB _)
-            hR hold hnew ?_
-          intro row hr
-          obtain ⟨x,hx',rfl⟩ := List.mem_map.mp hr
-          have eval := momentPairLift_bound key features x (hu.1.2 x hx').1
-          exact ⟨momentPairProductMagnitude_bound B hB _ eval _,momentPairProductMagnitude_bound B hB _ eval _⟩)
+            hR hold hnew (hcross u hu) ?_
+          intro rows hr row hrow
+          obtain ⟨v,hv,rfl⟩ := List.mem_map.mp hr
+          exact hcross v (hx v hv) row hrow)
         have hn := momentPairRequestRadius_nonneg radius r (fun t _ =>
           le_min (mul_nonneg (mul_nonneg (momentPairInsertionFactor_nonneg _ _) (Nat.cast_nonneg _)) (sq_nonneg _))
             (momentPairScalarRadius_nonneg _ _ _ _ _ _ _ _ (momentPairProductMagnitude_nonneg B hB _)
