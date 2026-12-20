@@ -110,18 +110,19 @@ theorem PackedOdometer.serial_report (o : PackedOdometer)
     (by intro A f w u a h read; trivial) trivial
   exact ⟨u,he,hslot⟩
 
-theorem submissionStepLaw_denied {state : Std.Mutex S} (rt : SerialMutex state)
-    (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld) (slot : S)
-    (h : ∀ᵐ ω ∂Entropy.iid, ∃ u, call (before ω) = .error .failedFunction u ∧ rt.atState slot u) :
-    submissionStepLaw rt call before = Law.dirac (slot,none) := by
+theorem observedSubmissionStepLawOn_denied {Ω : Type} [MeasurableSpace Ω]
+    (μ : Measure Ω) [IsProbabilityMeasure μ] {state : Std.Mutex S} (rt : SerialMutex state)
+    (call : EIO Error Value) (before : Ω → Void IO.RealWorld) (slot : S)
+    (h : ∀ᵐ ω ∂μ, ∃ u, call (before ω) = .error .failedFunction u ∧ rt.atState slot u) :
+    observedSubmissionStepLawOn μ rt.atState call before = Law.dirac (slot,none) := by
   classical
   funext z
   obtain ⟨s,a⟩ := z
-  change Entropy.iid {ω | ∃ u, rt.atState s u ∧ call (before ω) = (match a with
+  change μ {ω | ∃ u, rt.atState s u ∧ call (before ω) = (match a with
     | none => .error .failedFunction u | some b => .ok b u)} = _
   have heq : {ω | ∃ u, rt.atState s u ∧ call (before ω) = (match a with
-      | none => .error .failedFunction u | some b => .ok b u)} =ᵐ[Entropy.iid]
-        {ω : Entropy.Stream | (s,a) = (slot,none)} := by
+      | none => .error .failedFunction u | some b => .ok b u)} =ᵐ[μ]
+        {ω : Ω | (s,a) = (slot,none)} := by
     filter_upwards [h] with ω ⟨u,he,hu⟩
     cases a with
     | some a => simp [he]
@@ -140,48 +141,81 @@ theorem submissionStepLaw_denied {state : Std.Mutex S} (rt : SerialMutex state)
   rw [measure_congr heq]
   by_cases hs : (s,a) = (slot,none) <;> simp [hs,Law.dirac]
 
-private theorem submissionStepLaw_ok {state : Std.Mutex S} (rt : SerialMutex state)
-    (q : PackedQueryable) (p : PackedMeasurement) (before : Entropy.Stream → Void IO.RealWorld)
-    (next : S) (h : ∀ᵐ ω ∂Entropy.iid, ∃ a u, q.submit p (before ω) = .ok a u ∧ rt.atState next u) :
-    submissionStepLaw rt (q.submit p) before = (submissionLaw q p before).push (fun a => (next,some a)) := by
+private theorem observedSubmissionStepLawOn_ok {Ω : Type} [MeasurableSpace Ω]
+    (μ : Measure Ω) {state : Std.Mutex S} (rt : SerialMutex state)
+    (call : EIO Error Value) (before : Ω → Void IO.RealWorld)
+    (next : S) (h : ∀ᵐ ω ∂μ, ∃ a u, call (before ω) = .ok a u ∧ rt.atState next u) :
+    observedSubmissionStepLawOn μ rt.atState call before =
+      Law.push (fun a => μ {ω | ∃ u, call (before ω) = .ok a u}) (fun a => (next,some a)) := by
   classical
   funext z
   obtain ⟨s,_ | a⟩ := z
-  · have hn : {ω | ∃ u, rt.atState s u ∧ q.submit p (before ω) = .error .failedFunction u} =ᵐ[Entropy.iid]
-        (∅ : Set Entropy.Stream) := by
+  · have hn : {ω | ∃ u, rt.atState s u ∧ call (before ω) = .error .failedFunction u} =ᵐ[μ]
+        (∅ : Set Ω) := by
       filter_upwards [h] with ω ⟨a,u,he,_⟩
       simp [he]
-    change Entropy.iid {ω | ∃ u, rt.atState s u ∧ q.submit p (before ω) = .error .failedFunction u} = _
+    change μ {ω | ∃ u, rt.atState s u ∧ call (before ω) = .error .failedFunction u} = _
     rw [measure_congr hn]
     simp [Law.push]
   · by_cases hs : s = next
     · subst s
-      have heq : {ω | ∃ u, rt.atState next u ∧ q.submit p (before ω) = .ok a u} =ᵐ[Entropy.iid]
-          {ω | ∃ u, q.submit p (before ω) = .ok a u} := by
+      have heq : {ω | ∃ u, rt.atState next u ∧ call (before ω) = .ok a u} =ᵐ[μ]
+          {ω | ∃ u, call (before ω) = .ok a u} := by
         filter_upwards [h] with ω ⟨b,u,he,hu⟩
         simp [he,hu]
-      change Entropy.iid {ω | ∃ u, rt.atState next u ∧ q.submit p (before ω) = .ok a u} = _
+      change μ {ω | ∃ u, rt.atState next u ∧ call (before ω) = .ok a u} = _
       rw [measure_congr heq]
       simp only [Law.push,Prod.mk.injEq, true_and,Option.some.injEq]
       rw [tsum_eq_single a]
-      · simp [submissionLaw]
+      · simp
       · intro b hb
         simp [hb]
-    · have hn : {ω | ∃ u, rt.atState s u ∧ q.submit p (before ω) = .ok a u} =ᵐ[Entropy.iid]
-          (∅ : Set Entropy.Stream) := by
+    · have hn : {ω | ∃ u, rt.atState s u ∧ call (before ω) = .ok a u} =ᵐ[μ]
+          (∅ : Set Ω) := by
         filter_upwards [h] with ω ⟨b,u,he,hu⟩
         simp only [Set.mem_empty_iff_false,iff_false]
         rintro ⟨v,hv,hcall⟩
         rw [he] at hcall
         cases hcall
         exact hs (rt.unique hv hu)
-      change Entropy.iid {ω | ∃ u, rt.atState s u ∧ q.submit p (before ω) = .ok a u} = _
+      change μ {ω | ∃ u, rt.atState s u ∧ call (before ω) = .ok a u} = _
       rw [measure_congr hn]
       simp [Law.push,Ne.symm hs]
 
 /-- Lift a completed native call around a certified release to the joint
     output and state law. The wrapper equation is deterministic; the sole
     distributional input is the shared entropy law of the release. -/
+theorem observedSubmissionStepLawOn_ofRelease {Ω : Type} [MeasurableSpace Ω]
+    (μ : Measure Ω) {state : Std.Mutex S} (rt : SerialMutex state)
+    (call : EIO Error Value) (before : Ω → Void IO.RealWorld)
+    (next : S) (action : Release Value) (draw : Law Value)
+    (releaseWorld : Ω → Void IO.RealWorld)
+    (released : (∀ᵐ ω ∂μ, ∃ a u, runRelease action (releaseWorld ω) = .ok a u) ∧
+      ∀ a, μ {ω | ∃ u, runRelease action (releaseWorld ω) = .ok a u} = draw a)
+    (wrapped : ∀ᵐ ω ∂μ, ∃ u,
+      call (before ω) = submissionResult (runRelease action (releaseWorld ω)) u ∧ rt.atState next u) :
+    (∀ᵐ ω ∂μ, ∃ a u, call (before ω) = .ok a u ∧ rt.atState next u) ∧
+      observedSubmissionStepLawOn μ rt.atState call before = Law.push draw (fun a => (next,some a)) := by
+  obtain ⟨terminates,law⟩ := released
+  have completed : ∀ᵐ ω ∂μ, ∃ a u, call (before ω) = .ok a u ∧ rt.atState next u := by
+    filter_upwards [wrapped,terminates] with ω ⟨u,he,hu⟩ ⟨a,t,hr⟩
+    rw [hr] at he
+    exact ⟨a,u,he,hu⟩
+  have outputs : (fun a => μ {ω | ∃ u, call (before ω) = .ok a u}) = draw := by
+    funext a
+    have heq : {ω | ∃ u, call (before ω) = .ok a u} =ᵐ[μ]
+        {ω | ∃ v, runRelease action (releaseWorld ω) = .ok a v} := by
+      filter_upwards [wrapped,terminates] with ω ⟨u,he,_⟩ ⟨b,t,hr⟩
+      simp [he,hr,submissionResult]
+    exact (measure_congr heq).trans (law a)
+  exact ⟨completed,by rw [observedSubmissionStepLawOn_ok μ rt call before _ completed,outputs]⟩
+
+theorem submissionStepLaw_denied {state : Std.Mutex S} (rt : SerialMutex state)
+    (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld) (slot : S)
+    (h : ∀ᵐ ω ∂Entropy.iid, ∃ u, call (before ω) = .error .failedFunction u ∧ rt.atState slot u) :
+    submissionStepLaw rt call before = Law.dirac (slot,none) :=
+  observedSubmissionStepLawOn_denied Entropy.iid rt call before slot h
+
 theorem submissionStepLaw_ofReleaseLaw {state : Std.Mutex S} (rt : SerialMutex state)
     (q : PackedQueryable) (p : PackedMeasurement) (before : Entropy.Stream → Void IO.RealWorld)
     (next : S) (action : Release Value) (sampler : Compact.Sampler Value)
@@ -191,20 +225,9 @@ theorem submissionStepLaw_ofReleaseLaw {state : Std.Mutex S} (rt : SerialMutex s
     (call : ∀ᵐ ω ∂Entropy.iid, ∃ u,
       q.submit p (before ω) = submissionResult (runRelease action (s.before ω)) u ∧ rt.atState next u) :
     (∀ᵐ ω ∂Entropy.iid, ∃ a u, q.submit p (before ω) = .ok a u ∧ rt.atState next u) ∧
-      submissionStepLaw rt (q.submit p) before = Law.push sampler.law (fun a => (next,some a)) := by
-  obtain ⟨terminates,law⟩ := released
-  have completed : ∀ᵐ ω ∂Entropy.iid, ∃ a u, q.submit p (before ω) = .ok a u ∧ rt.atState next u := by
-    filter_upwards [call,terminates] with ω ⟨u,he,hu⟩ ⟨a,t,hr⟩
-    rw [hr] at he
-    exact ⟨a,u,he,hu⟩
-  have outputs : submissionLaw q p before = sampler.law := by
-    funext a
-    have heq : {ω | ∃ u, q.submit p (before ω) = .ok a u} =ᵐ[Entropy.iid]
-        {ω | ∃ v, runRelease action (s.before ω) = .ok a v} := by
-      filter_upwards [call,terminates] with ω ⟨u,he,_⟩ ⟨b,t,hr⟩
-      simp [he,hr,submissionResult]
-    exact (measure_congr heq).trans (law a)
-  exact ⟨completed,by rw [submissionStepLaw_ok rt q p before _ completed,outputs]⟩
+      submissionStepLaw rt (q.submit p) before = Law.push sampler.law (fun a => (next,some a)) :=
+  observedSubmissionStepLawOn_ofRelease Entropy.iid rt (q.submit p) before next action sampler.law s.before
+    released call
 
 theorem submissionStepLaw_released {state : Std.Mutex S} (rt : SerialMutex state)
     (q : PackedQueryable) (p : PackedMeasurement) (before : Entropy.Stream → Void IO.RealWorld)
@@ -222,13 +245,21 @@ theorem submissionStepLaw_released {state : Std.Mutex S} (rt : SerialMutex state
 /-- Pointwise completion of the reservation and finalizer around the
     actual release. Denial never invokes the release. The admitted case
     retains the coupling to the release session before taking any law. -/
+def SubmissionFrameOn {Ω : Type} [MeasurableSpace Ω] (μ : Measure Ω)
+    {state : Std.Mutex S} (rt : SerialMutex state)
+    (call : EIO Error Value) (before : Ω → Void IO.RealWorld)
+    (initial : S) (grant : Option R) (finish : R → S) (action : Release Value)
+    (releaseWorld : Ω → Void IO.RealWorld) : Prop :=
+  match grant with
+  | none => ∀ᵐ ω ∂μ, ∃ u, call (before ω) = .error .failedFunction u ∧ rt.atState initial u
+  | some next => ∀ᵐ ω ∂μ, ∃ u,
+      call (before ω) = submissionResult (runRelease action (releaseWorld ω)) u ∧ rt.atState (finish next) u
+
 def SubmissionFrame {state : Std.Mutex S} (rt : SerialMutex state)
     (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld)
-    (initial : S) (grant : Option R) (finish : R → S) (action : Release Value) (session : Entropy.Session) : Prop :=
-  match grant with
-  | none => ∀ᵐ ω ∂Entropy.iid, ∃ u, call (before ω) = .error .failedFunction u ∧ rt.atState initial u
-  | some next => ∀ᵐ ω ∂Entropy.iid, ∃ u,
-      call (before ω) = submissionResult (runRelease action (session.before ω)) u ∧ rt.atState (finish next) u
+    (initial : S) (grant : Option R) (finish : R → S) (action : Release Value) (session : Entropy.Session) :
+    Prop :=
+  SubmissionFrameOn Entropy.iid rt call before initial grant finish action session.before
 
 /-- A denial retains the slot; a grant pairs a single release with the
     constructor's finalized slot, including the exact ledger. -/
@@ -237,6 +268,21 @@ noncomputable def budgetFinalizedLaw (grant : Option R) (draw : Law Value) (old 
   match grant with
   | none => Law.dirac (old,none)
   | some n => draw.push (fun a => (finish n,some a))
+
+theorem SubmissionFrameOn.law {Ω : Type} [MeasurableSpace Ω] (μ : Measure Ω)
+    [IsProbabilityMeasure μ] {state : Std.Mutex S} (rt : SerialMutex state)
+    (call : EIO Error Value) (before : Ω → Void IO.RealWorld)
+    (initial : S) (grant : Option R) (finish : R → S) (action : Release Value)
+    (releaseWorld : Ω → Void IO.RealWorld) (draw : Law Value)
+    (released : ∀ n, grant = some n →
+      (∀ᵐ ω ∂μ, ∃ a u, runRelease action (releaseWorld ω) = .ok a u) ∧
+      ∀ a, μ {ω | ∃ u, runRelease action (releaseWorld ω) = .ok a u} = draw a)
+    (wrapped : SubmissionFrameOn μ rt call before initial grant finish action releaseWorld) :
+    observedSubmissionStepLawOn μ rt.atState call before = budgetFinalizedLaw grant draw initial finish := by
+  cases grant with
+  | none => exact observedSubmissionStepLawOn_denied μ rt call before initial wrapped
+  | some n => exact (observedSubmissionStepLawOn_ofRelease μ rt call before (finish n) action draw
+      releaseWorld (released n rfl) wrapped).2
 
 /-- The pointwise frame yields the unprojected joint call law. -/
 theorem SubmissionFrame.law {state : Std.Mutex S} (rt : SerialMutex state)

@@ -16,18 +16,18 @@ set_option warningAsError true
 
 /-- Pure privacy of selection with the executable negative-binomial count.
     The shape is represented as the positive rational shift/shapeDen. -/
-theorem negativeBinomialMaximum_pure [LinearOrder S] (p q : Sampler A)
-    (score : A → S) (hp : p.Normalized) (hq : q.Normalized)
+theorem negativeBinomialMaximum_pure [LinearOrder S] (p q : Law A)
+    (score : A → S) (hp : p.IsProbability) (hq : q.IsProbability)
     (num rateDen shift shapeDen : Nat)
     (hr : 0 < rateDen) (hn : 0 < num) (hs : 0 < shapeDen)
     (hle : shift ≤ 2*shapeDen)
     (ef er : ℝ) (hef : 0 ≤ ef) (her : 0 ≤ er)
-    (hf : ∀ a, p.law a ≤ ENNReal.ofReal (Real.exp ef)*q.law a)
-    (hb : ∀ a, q.law a ≤ ENNReal.ofReal (Real.exp er)*p.law a) :
+    (hf : ∀ a, p a ≤ ENNReal.ofReal (Real.exp ef)*q a)
+    (hb : ∀ a, q a ≤ ENNReal.ofReal (Real.exp er)*p a) :
     let count := Sampler.negativeBinomialExp num rateDen shift shapeDen hr hn hs
-    ∀ z, (randomMaximum count p score).law z ≤
+    ∀ z, (randomMaximumLaw count.law p score) z ≤
       ENNReal.ofReal (Real.exp (ef+((shift : ℝ)/(shapeDen : ℝ))*er)) *
-        (randomMaximum count q score).law z := by
+        (randomMaximumLaw count.law q score) z := by
   dsimp only
   let count := Sampler.negativeBinomialExp num rateDen shift shapeDen hr hn hs
   let r := Real.exp (-(num : ℝ)/(rateDen : ℝ))

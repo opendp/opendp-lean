@@ -48,47 +48,47 @@ theorem maximumWeight_moment_le (u v m c : ℝ≥0∞)
 /-- A positive random count and uniform bounds on its maximum weights
     imply a Rényi moment bound. All support-zero cases are handled in
     ENNReal, without division by output probabilities. -/
-theorem randomMaximum_moment_le [LinearOrder S] (count : Sampler Nat)
-    (p q : Sampler A) (score : A → S) (a : ℝ) (ha : 1 < a)
+theorem randomMaximum_moment_le {A : Type} [LinearOrder S] (count : Sampler Nat)
+    (p q : Law A) (score : A → S) (hp : p.IsProbability) (hq : q.IsProbability) (a : ℝ) (ha : 1 < a)
     (m c : ℝ≥0∞) (hm : m ≠ ∞) (hc : c ≠ ∞) (hz : count.law 0 = 0)
     (hcap : ∀ z, randomMaximumWeight count
-        (Law.mass p.law (fun x => decide (score x < score z)))
-        (Law.mass p.law (fun x => decide (score x ≤ score z))) ≤ m)
+        (Law.mass p (fun x => decide (score x < score z)))
+        (Law.mass p (fun x => decide (score x ≤ score z))) ≤ m)
     (hfinite : ∀ z, randomMaximumWeight count
-        (Law.mass q.law (fun x => decide (score x < score z)))
-        (Law.mass q.law (fun x => decide (score x ≤ score z))) ≠ ∞)
+        (Law.mass q (fun x => decide (score x < score z)))
+        (Law.mass q (fun x => decide (score x ≤ score z))) ≠ ∞)
     (hratio : ∀ z, randomMaximumWeight count
-        (Law.mass p.law (fun x => decide (score x < score z)))
-        (Law.mass p.law (fun x => decide (score x ≤ score z))) ≤ c *
+        (Law.mass p (fun x => decide (score x < score z)))
+        (Law.mass p (fun x => decide (score x ≤ score z))) ≤ c *
       randomMaximumWeight count
-        (Law.mass q.law (fun x => decide (score x < score z)))
-        (Law.mass q.law (fun x => decide (score x ≤ score z)))) :
-    (∑' z, (randomMaximum count p score).law z^a*
-      (randomMaximum count q score).law z^(1-a)) ≤
-      m*c^(a-1)*(∑' z,p.law z^a*q.law z^(1-a)) := by
-  let w (v : Sampler A) (z : A) := randomMaximumWeight count
-        (Law.mass v.law (fun x => decide (score x < score z)))
-        (Law.mass v.law (fun x => decide (score x ≤ score z)))
+        (Law.mass q (fun x => decide (score x < score z)))
+        (Law.mass q (fun x => decide (score x ≤ score z)))) :
+    (∑' z, (randomMaximumLaw count.law p score) z^a*
+      (randomMaximumLaw count.law q score) z^(1-a)) ≤
+      m*c^(a-1)*(∑' z,p z^a*q z^(1-a)) := by
+  let w (v : Law A) (z : A) := randomMaximumWeight count
+        (Law.mass v (fun x => decide (score x < score z)))
+        (Law.mass v (fun x => decide (score x ≤ score z)))
   rw [← (Equiv.optionEquivSumPUnit.{0,0} A).symm.tsum_eq
-    (fun z => (randomMaximum count p score).law z^a*(randomMaximum count q score).law z^(1-a))]
+    (fun z => (randomMaximumLaw count.law p score) z^a*(randomMaximumLaw count.law q score) z^(1-a))]
   rw [Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable]
   simp only [Equiv.optionEquivSumPUnit_symm_inl,Equiv.optionEquivSumPUnit_symm_inr,
-    randomMaximum_none,hz,ENNReal.zero_rpow_of_pos (show 0 < a by linarith),
+    randomMaximumLaw_none,hz,ENNReal.zero_rpow_of_pos (show 0 < a by linarith),
     zero_mul,tsum_zero,add_zero]
   rw [← ENNReal.tsum_mul_left]
   apply tsum_le_tsum
   intro z
-  change (randomMaximum count p score).law (some z)^a*
-    (randomMaximum count q score).law (some z)^(1-a) ≤ _
-  rw [randomMaximum_some,randomMaximum_some]
-  change (p.law z*w p z)^a*(q.law z*w q z)^(1-a) ≤
-    m*c^(a-1)*(p.law z^a*q.law z^(1-a))
-  rw [ENNReal.mul_rpow_of_ne_top (ne_top_of_le_ne_top (by simp) (Sampler.law_le_one p z))
+  change (randomMaximumLaw count.law p score) (some z)^a*
+    (randomMaximumLaw count.law q score) (some z)^(1-a) ≤ _
+  rw [randomMaximumLaw_some,randomMaximumLaw_some]
+  change (p z*w p z)^a*(q z*w q z)^(1-a) ≤
+    m*c^(a-1)*(p z^a*q z^(1-a))
+  rw [ENNReal.mul_rpow_of_ne_top (Law.point_ne_top p hp z)
     (ne_top_of_le_ne_top hm (hcap z)),
-    ENNReal.mul_rpow_of_ne_top (ne_top_of_le_ne_top (by simp) (Sampler.law_le_one q z))
+    ENNReal.mul_rpow_of_ne_top (Law.point_ne_top q hq z)
       (hfinite z)]
   calc
-    _ = (w p z^a*w q z^(1-a))*(p.law z^a*q.law z^(1-a)) := by dsimp only [w]; ac_rfl
+    _ = (w p z^a*w q z^(1-a))*(p z^a*q z^(1-a)) := by dsimp only [w]; ac_rfl
     _ ≤ _ := mul_le_mul' (maximumWeight_moment_le _ _ m c hm (hfinite z) hc
       (hcap z) (hratio z) a ha) le_rfl
 

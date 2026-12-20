@@ -128,7 +128,7 @@ theorem FitFactor.append_rat (f : FitFactor) (x : Array FloatArray) {d : MomentF
   exact f.row_rat x hj
 
 def FitFactor.makeRows? (f : FitFactor) (d : MomentDatasetDomain MomentFieldDomain) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) :=
   if f.validSlot d.vector.elementDomain then
     if h : f.other < f.width then

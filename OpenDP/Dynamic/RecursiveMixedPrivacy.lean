@@ -10,6 +10,10 @@ public import OpenDP.Protocols.PositionalLayout
 
 namespace OpenDP.Dynamic.RecursiveBranch
 
+open MeasureTheory
+
+variable {Ω : Type} [MeasurableSpace Ω] {μ : Measure Ω}
+
 open scoped ENNReal
 
 set_option warningAsError true
@@ -23,14 +27,14 @@ variable {o : PackedOdometer} {I Q A H R P : Type} (cfg : RecursiveBranch o I Q 
 /-- The proof-side concurrent roster has one kind of occurrence for live
     children and one for ordinary draws. Ordinary draws are sampled on
     admission and the next internal query reveals precisely that draw. -/
-noncomputable def mixedAccountingChild (catalogue : P → SerialRequest o (· cfg.radius)) :
+noncomputable def mixedAccountingChild (catalogue : P → MixedDirectRequest o cfg.radius) :
     I ⊕ P → Protocol (ValidInput o.input.domain) (Q ⊕ Unit) (A ⊕ Value)
   | .inl i => (cfg.child i).spec.withPublicTurns (fun _ _ => .optional none)
   | .inr p => revealProtocol (Q ⊕ Unit)
-      (fun x => Law.push ((catalogue p).sampler x).law Sum.inr)
+      (fun x => Law.push ((catalogue p).reply x) Sum.inr)
       (fun x => Law.push_probability _ ((catalogue p).normalized x) _)
 
-def mixedAccountingCost (catalogue : P → SerialRequest o (· cfg.radius)) : I ⊕ P → PrivacyGuarantee
+def mixedAccountingCost (catalogue : P → MixedDirectRequest o cfg.radius) : I ⊕ P → PrivacyGuarantee
   | .inl i => cfg.cost i
   | .inr p => (catalogue p).cost
 
@@ -53,18 +57,18 @@ def mixedAccountingBlock (I Q A P : Type) : Protocol.Block (Nat × List Nat)
         ((c.1+1,c.2),.inr (match reply with | some (.inr (.inr v)) => some v | _ => none)))
     | .inr _, _ => .inl (c,.inr none)
 
-noncomputable def mixedAccountingProtocol (catalogue : P → SerialRequest o (· cfg.radius)) :=
+noncomputable def mixedAccountingProtocol (catalogue : P → MixedDirectRequest o cfg.radius) :=
   (mixedAccountingBlock I Q A P).protocol
     (concurrentProtocol (cfg.mixedAccountingChild catalogue)
       (fun r i => cfg.charge r (cfg.mixedAccountingCost catalogue i)) cfg.initial)
 
-private def decodeAccountingSlot (catalogue : P → SerialRequest o (· cfg.radius)) :
+private def decodeAccountingSlot (catalogue : P → MixedDirectRequest o cfg.radius) :
     ((i : I ⊕ P) × (cfg.mixedAccountingChild catalogue i).State) →
       Option ((i : I) × (cfg.child i).spec.State)
   | ⟨.inl i,s⟩ => some ⟨i,s.2⟩
   | ⟨.inr _,_⟩ => none
 
-private def AccountingAligned (catalogue : P → SerialRequest o (· cfg.radius))
+private def AccountingAligned (catalogue : P → MixedDirectRequest o cfg.radius)
     (s : (cfg.mixedAccountingProtocol catalogue).State) (t : (cfg.mixedSpec catalogue).State) : Prop :=
   s.1.1 = s.2.2.length ∧ s.2.1 = t.1 ∧ PositionalLayout (cfg.decodeAccountingSlot catalogue) s.2.2 s.1.2 t.2
 
@@ -74,7 +78,7 @@ set_option allowUnsafeReducibility true in
 attribute [local reducible] mixedAccountingProtocol Protocol.Block.protocol mixedSpec RecursiveBranch.spec
   concurrentProtocol mixedAccountingChild Protocol.withPublicTurns revealProtocol
 
-private theorem mixedAccounting_step (catalogue : P → SerialRequest o (· cfg.radius))
+private theorem mixedAccounting_step (catalogue : P → MixedDirectRequest o cfg.radius)
     (x : ValidInput o.input.domain) (j : MixedQuery I Q P)
     (s : (cfg.mixedAccountingProtocol catalogue).State) (t : (cfg.mixedSpec catalogue).State)
     (aligned : cfg.AccountingAligned catalogue s t)
@@ -141,13 +145,13 @@ private theorem mixedAccounting_step (catalogue : P → SerialRequest o (· cfg.
     cases admits : cfg.charge r (catalogue p).cost with
     | none =>
       simp only [mixedAccountingProtocol,Protocol.Block.protocol,mixedAccountingBlock,mixedAccountingCost,
-        concurrentProtocol,concurrentStep,admits,Law.dirac_bind,mixedSpec,BudgetChildMode.protocol,
-        BudgetChildMode.filter,budgetProtocol,Law.dirac_push]
+        concurrentProtocol,concurrentStep,admits,Law.dirac_bind,mixedSpec,
+        budgetProtocol,Law.dirac_push]
       exact next _ _ _ ⟨rfl,rfl,layout⟩
     | some r₁ =>
       simp only [mixedAccountingProtocol,Protocol.Block.protocol,mixedAccountingBlock,mixedAccountingCost,
-        concurrentProtocol,concurrentStep,admits,Law.push_bind,mixedSpec,BudgetChildMode.protocol,
-        BudgetChildMode.filter,budgetProtocol,Law.push_comp,mixedAccountingChild,revealProtocol]
+        concurrentProtocol,concurrentStep,admits,Law.push_bind,mixedSpec,
+        budgetProtocol,Law.push_comp,mixedAccountingChild,revealProtocol]
       simp only [Law.bind_assoc]
       congr 1
       funext v
@@ -163,7 +167,7 @@ private theorem mixedAccounting_step (catalogue : P → SerialRequest o (· cfg.
       rw [keeps]
       exact ⟨by simp,rfl,layout.appendHidden entry⟩
 
-private theorem mixedAccounting_run (catalogue : P → SerialRequest o (· cfg.radius))
+private theorem mixedAccounting_run (catalogue : P → MixedDirectRequest o cfg.radius)
     (x : ValidInput o.input.domain) (analyst : Analyst (MixedQuery I Q P) (MixedAnswer A))
     (n : Nat) (s : (cfg.mixedAccountingProtocol catalogue).State) (t : (cfg.mixedSpec catalogue).State)
     (h : History (MixedQuery I Q P) (MixedAnswer A)) (align : cfg.AccountingAligned catalogue s t) :
@@ -182,7 +186,7 @@ private theorem mixedAccounting_run (catalogue : P → SerialRequest o (· cfg.r
 /-- The internal accounting turns give exactly the same visible view as
     a checked submission at the root. In particular they do not consume
     a public child slot or an extra analyst turn. -/
-theorem mixedAccounting_view_eq (catalogue : P → SerialRequest o (· cfg.radius))
+theorem mixedAccounting_view_eq (catalogue : P → MixedDirectRequest o cfg.radius)
     (x : ValidInput o.input.domain) (analyst : Analyst (MixedQuery I Q P) (MixedAnswer A)) (n : Nat) :
     (cfg.mixedAccountingProtocol catalogue).view x analyst n = (cfg.mixedSpec catalogue).view x analyst n := by
   simp only [Protocol.view,mixedAccountingProtocol,Protocol.Block.protocol,mixedAccountingBlock,
@@ -193,7 +197,7 @@ theorem mixedAccounting_view_eq (catalogue : P → SerialRequest o (· cfg.radiu
 end
 
 /-- Change the observation protocol without changing its good witness. -/
-theorem mixedAccounting_strongMixture (catalogue : P → SerialRequest o (· cfg.radius))
+theorem mixedAccounting_strongMixture (catalogue : P → MixedDirectRequest o cfg.radius)
     (x y : ValidInput o.input.domain) (delta : Rat)
     (core : Law (History (MixedQuery I Q P) (MixedAnswer A)) →
       Law (History (MixedQuery I Q P) (MixedAnswer A)) → Prop)
@@ -206,12 +210,12 @@ theorem mixedAccounting_strongMixture (catalogue : P → SerialRequest o (· cfg
 
 /-- The shared native bridge for a mixed root. Only the accounting theorem
     for a successful cap is specific to the chosen budget representation. -/
-theorem mixed_packed_view [DecidableEq H] (catalogue : P → SerialRequest o (· cfg.radius))
+theorem mixed_packed_view [DecidableEq H] (catalogue : P → MixedDirectRequest o cfg.radius)
     (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
     (key : (packOdometerFilter o cfg.radius cfg.initial cfg.charge privacy).input = o.input.kind)
     (checked : let m : o.input.kind.Meas Value := key ▸ (packOdometerFilter o cfg.radius cfg.initial cfg.charge privacy).value
       o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ())
-    (run : RecursiveRegistryRuntime (cfg.mixedNode catalogue))
+    (run : RecursiveRegistryRuntime (cfg.mixedNode μ catalogue))
     (init : RegistryLaunch (cfg.startRequest privacy key checked) run.root)
     (builtin : o.input.kind.Builtin)
     (private_at : ∀ d g (x y : ValidInput o.input.domain), privacy d = some g →
@@ -220,7 +224,7 @@ theorem mixed_packed_view [DecidableEq H] (catalogue : P → SerialRequest o (·
       ((run.execution.protocol (.inr none)).view) ∧
     ∀ (x : ValidInput o.input.domain) (v : Value), o.input.readMember v = .ok x.val →
       ∃ u, ffiMeasureInvoke (packOdometerFilter o cfg.radius cfg.initial cfg.charge privacy) v (init.before x) =
-        .ok (.queryable (run.root x).queryable) u ∧ (run.root x).mutex.atState (cfg.mixedNode catalogue).initial u := by
+        .ok (.queryable (run.root x).queryable) u ∧ (run.root x).mutex.atState (cfg.mixedNode μ catalogue).initial u := by
   have space := packOdometerFilter_inputSpace o cfg.radius cfg.initial cfg.charge privacy
   refine run.packed_view (.inr none) (cfg.startRequest privacy key checked) space rfl init builtin ?_
   intro d g x y mapped close
@@ -236,7 +240,7 @@ variable {cfg} in
     mixed schedules in the accounting representation. Both kinds of
     occurrence use the same exact mass-ledger charge. -/
 theorem mixedAccounting_strongDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)}
-    (catalogue : P → SerialRequest o (· cfg.radius)) (budget : Rat × Rat)
+    (catalogue : P → MixedDirectRequest o cfg.radius) (budget : Rat × Rat)
     (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (initial : cfg.initial = (budget.1,1)) (charge : cfg.charge = scalarDPFilterCharge budget.2)
     (x y : ValidInput o.input.domain)
@@ -260,16 +264,16 @@ theorem mixedAccounting_strongDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)}
     | inr p =>
       change (catalogue p).cost.approxDPCost = some c at hc
       let q := catalogue p
-      obtain ⟨⟨e,d,hle⟩,fwd,rev⟩ := q.cost.approxDPCost_sound _ _ (q.map_holds cfg.radius x y close) c hc
+      obtain ⟨⟨e,d,hle⟩,fwd,rev⟩ := q.cost.approxDPCost_sound _ _ (q.map_holds x y close) c hc
       have hlt : c.2 < 1 := by
         apply lt_of_le_of_ne hle
         intro eq
         obtain ⟨r,next,h⟩ := started
         simp [scalarMassCharge,eq,not_le_of_gt (show 0 < 1-budget.2 by linarith [valid.2.2])] at h
       let reply : ValidInput o.input.domain → Law (A ⊕ Value) :=
-        fun z => Law.push (q.sampler z).law Sum.inr
+        fun z => Law.push (q.reply z) Sum.inr
       have prob z : (reply z).IsProbability := Law.push_probability _ (q.normalized z) Sum.inr
-      have lift (u v : ValidInput o.input.domain) (dp : ApproxDPBound c.1 c.2 (q.sampler u).law (q.sampler v).law) :=
+      have lift (u v : ValidInput o.input.domain) (dp : ApproxDPBound c.1 c.2 (q.reply u) (q.reply v)) :=
         WithMixture.push c.2 _ _ (Sum.inr : Value → A ⊕ Value) _ _
           (WithMixture.of_approxDP c.1 c.2 _ _ e d hlt (q.normalized u) (q.normalized v) dp)
           (q.normalized u) (q.normalized v) (fun a b _ _ core => PureRatioBound.push _ a b core Sum.inr)
@@ -286,7 +290,7 @@ theorem mixedAccounting_strongDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)}
 /-- The mixed specification itself has the child-level common-good
     contract, so it can be used as a leaf premise by another accountant. -/
 theorem mixed_strongDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)}
-    (catalogue : P → SerialRequest o (· cfg.radius)) (budget : Rat × Rat)
+    (catalogue : P → MixedDirectRequest o cfg.radius) (budget : Rat × Rat)
     (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (initial : cfg.initial = (budget.1,1)) (charge : cfg.charge = scalarDPFilterCharge budget.2)
     (x y : ValidInput o.input.domain)
@@ -303,7 +307,7 @@ theorem mixed_strongDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)}
     child cap, direct submissions use their checked maps, and routing
     spends no second root charge. -/
 theorem mixed_packed_scalarApproxDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)} [DecidableEq H]
-    (catalogue : P → SerialRequest o (· cfg.radius)) (budget : Rat × Rat)
+    (catalogue : P → MixedDirectRequest o cfg.radius) (budget : Rat × Rat)
     (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (initial : cfg.initial = (budget.1,1)) (charge : cfg.charge = scalarDPFilterCharge budget.2)
     (key : (packOdometerFilter o cfg.radius cfg.initial cfg.charge
@@ -311,7 +315,7 @@ theorem mixed_packed_scalarApproxDP {cfg : RecursiveBranch o I Q A H (Rat × Rat
     (checked : let m : o.input.kind.Meas Value := key ▸ (packOdometerFilter o cfg.radius cfg.initial cfg.charge
       (approxDPBudgetMap (fun d => o.input.covers d cfg.radius) budget)).value
       o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ())
-    (run : RecursiveRegistryRuntime (cfg.mixedNode catalogue))
+    (run : RecursiveRegistryRuntime (cfg.mixedNode μ catalogue))
     (init : RegistryLaunch
       (cfg.startRequest (approxDPBudgetMap (fun d => o.input.covers d cfg.radius) budget) key checked) run.root)
     (builtin : o.input.kind.Builtin)
@@ -323,7 +327,7 @@ theorem mixed_packed_scalarApproxDP {cfg : RecursiveBranch o I Q A H (Rat × Rat
     p.ViewRefines o.input (cfg.mixedSpec catalogue) ((run.execution.protocol (.inr none)).view) ∧
     ∀ (x : ValidInput o.input.domain) (v : Value), o.input.readMember v = .ok x.val →
       ∃ u, ffiMeasureInvoke p v (init.before x) = .ok (.queryable (run.root x).queryable) u ∧
-        (run.root x).mutex.atState (cfg.mixedNode catalogue).initial u := by
+        (run.root x).mutex.atState (cfg.mixedNode μ catalogue).initial u := by
   let privacy := approxDPBudgetMap (fun d => o.input.covers d cfg.radius) budget
   refine cfg.mixed_packed_view catalogue privacy key checked run init builtin ?_
   intro d g x y mapped close
@@ -341,7 +345,7 @@ theorem mixed_packed_scalarApproxDP {cfg : RecursiveBranch o I Q A H (Rat × Rat
     scalar extractor. Every good protocol controls all real orders at
     once, even when the analyst switches between ordinary and live calls. -/
 theorem mixed_strongZCDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)}
-    (catalogue : P → SerialRequest o (· cfg.radius)) (budget : Rat × Rat)
+    (catalogue : P → MixedDirectRequest o cfg.radius) (budget : Rat × Rat)
     (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (initial : cfg.initial = (budget.1,1)) (charge : cfg.charge = zCDPFilterCharge budget.2)
     (x y : ValidInput o.input.domain)
@@ -356,7 +360,7 @@ theorem mixed_strongZCDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)}
   let cost i := (cfg.mixedAccountingCost catalogue i).approxZCDPScalarCost
   let fits (c : Rat × Rat) := ∃ r next, scalarMassCharge (1-budget.2) r c = some next
   have lift (p : P) (c : Rat × Rat) (h : fits c) (u v : ValidInput o.input.domain)
-      (bound : (ZCDPRepresentation.mk c.1 c.2).Holds ((catalogue p).sampler u).law ((catalogue p).sampler v).law) :
+      (bound : (ZCDPRepresentation.mk c.1 c.2).Holds ((catalogue p).reply u) ((catalogue p).reply v)) :
       (child (.inr p)).StrongMixture u v c.2 (ZCDP.Holds c.1) := by
     have strict : c.2 < 1 := by
       apply lt_of_le_of_ne bound.2.2.1
@@ -364,7 +368,7 @@ theorem mixed_strongZCDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)}
       change c.2 = 1 at eq
       obtain ⟨r,next,h⟩ := h
       simp [scalarMassCharge,eq,not_le_of_gt (sub_pos.mpr valid.2.2)] at h
-    let reply : ValidInput o.input.domain → Law (A ⊕ Value) := fun z => Law.push ((catalogue p).sampler z).law Sum.inr
+    let reply : ValidInput o.input.domain → Law (A ⊕ Value) := fun z => Law.push ((catalogue p).reply z) Sum.inr
     have prob z : (reply z).IsProbability := Law.push_probability _ ((catalogue p).normalized z) Sum.inr
     have mixture : WithMixture c.2 (reply u) (reply v) (ZCDP.Holds c.1) :=
       WithMixture.push c.2 _ _ (Sum.inr : Value → A ⊕ Value) _ _ bound.2
@@ -381,7 +385,7 @@ theorem mixed_strongZCDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)}
         Protocol.withPublicTurns_strongMixture _ _ y x h.2 (fun a b f ha hb h => ZCDP.push _ a b ha hb f h)⟩
     | inr p =>
       let q := catalogue p
-      have h := q.cost.approxZCDPScalarCost_sound _ _ (q.map_holds cfg.radius x y close)
+      have h := q.cost.approxZCDPScalarCost_sound _ _ (q.map_holds x y close)
         (q.normalized x) (q.normalized y) c hc
       exact ⟨lift p c started x y h.1,lift p c started y x h.2⟩
   have direction (u v : ValidInput o.input.domain)
@@ -406,7 +410,7 @@ theorem mixed_strongZCDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)}
 /-- Full privacy of the emitted scalar zCDP map for the configured mixed
     native view. The checked numerator and slack are unchanged. -/
 theorem mixed_packed_scalarZCDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)} [DecidableEq H]
-    (catalogue : P → SerialRequest o (· cfg.radius)) (budget : Rat × Rat)
+    (catalogue : P → MixedDirectRequest o cfg.radius) (budget : Rat × Rat)
     (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (initial : cfg.initial = (budget.1,1)) (charge : cfg.charge = zCDPFilterCharge budget.2)
     (key : (packOdometerFilter o cfg.radius cfg.initial cfg.charge
@@ -414,7 +418,7 @@ theorem mixed_packed_scalarZCDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)} [
     (checked : let m : o.input.kind.Meas Value := key ▸ (packOdometerFilter o cfg.radius cfg.initial cfg.charge
       (approxZCDPBudgetMap (fun d => o.input.covers d cfg.radius) budget)).value
       o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ())
-    (run : RecursiveRegistryRuntime (cfg.mixedNode catalogue))
+    (run : RecursiveRegistryRuntime (cfg.mixedNode μ catalogue))
     (init : RegistryLaunch
       (cfg.startRequest (approxZCDPBudgetMap (fun d => o.input.covers d cfg.radius) budget) key checked) run.root)
     (builtin : o.input.kind.Builtin)
@@ -428,7 +432,7 @@ theorem mixed_packed_scalarZCDP {cfg : RecursiveBranch o I Q A H (Rat × Rat)} [
     p.ViewRefines o.input (cfg.mixedSpec catalogue) ((run.execution.protocol (.inr none)).view) ∧
     ∀ (x : ValidInput o.input.domain) (v : Value), o.input.readMember v = .ok x.val →
       ∃ u, ffiMeasureInvoke p v (init.before x) = .ok (.queryable (run.root x).queryable) u ∧
-        (run.root x).mutex.atState (cfg.mixedNode catalogue).initial u := by
+        (run.root x).mutex.atState (cfg.mixedNode μ catalogue).initial u := by
   let privacy := approxZCDPBudgetMap (fun d => o.input.covers d cfg.radius) budget
   refine cfg.mixed_packed_view catalogue privacy key checked run init builtin ?_
   intro d g x y mapped close

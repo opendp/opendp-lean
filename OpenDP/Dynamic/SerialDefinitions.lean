@@ -21,7 +21,7 @@ local instance serialSpace (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.
 structure SerialRequest (o : PackedOdometer) (prepare : o.ChildMap → Except Error C) where
   packed : PackedMeasurement
   key : packed.input = o.input.kind
-  typed : o.input.kind.VerifiedMeas Value
+  typed : o.input.kind.SamplerMeas Value
   refines : o.input.kind.MeasurementRefines (key ▸ packed.value) typed
   domain : typed.inputDomain = o.input.domain
   metric : typed.inputMetric = o.input.metric

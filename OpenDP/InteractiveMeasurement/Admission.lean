@@ -40,7 +40,7 @@ def InteractiveMeasurement.StrongRenyiCost [Domain D] [Metric K] [MetricSpace D 
 section
 variable [Domain DI] [Metric MI] [MetricSpace DI MI]
   [Domain DO] [Metric MO] [MetricSpace DO MO]
-  (m : InteractiveMeasurement DO MO Q A) (f : VerifiedTransformation DI MI DO MO)
+  (m : InteractiveMeasurement DO MO Q A) (f : Transformation DI MI DO MO)
   (hd : f.outputDomain = m.inputDomain) (hm : f.outputMetric = m.inputMetric)
 
 theorem InteractiveMeasurement.preprocess_strongApproxDP (hs : m.StrongApproxDPCost) :

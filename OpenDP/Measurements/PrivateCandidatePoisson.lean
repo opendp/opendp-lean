@@ -18,12 +18,12 @@ set_option warningAsError true
 /-- The generic Poisson bound follows from independent-count composition,
     not from an approximation to the implemented count distribution. -/
 theorem poissonMaximum_renyiMoment [LinearOrder S] (num den : Nat) (hd : 0 < den)
-    (p q : Sampler A) (score : A → S) (hp : p.Normalized) (hq : q.Normalized)
+    (p q : Law A) (score : A → S) (hp : p.IsProbability) (hq : q.IsProbability)
     (a : ℝ) (ha : 1 < a) (e : ℝ)
-    (hF : (∑' z,p.law z^a*q.law z^(1-a)) ≤ ENNReal.ofReal (Real.exp ((a-1)*e))) :
+    (hF : (∑' z,p z^a*q z^(1-a)) ≤ ENNReal.ofReal (Real.exp ((a-1)*e))) :
     let count := Sampler.poissonCount num den hd
-    (∑' z,(randomMaximum count p score).law z^a*
-      (randomMaximum count q score).law z^(1-a)) ≤
+    (∑' z,(randomMaximumLaw count.law p score) z^a*
+      (randomMaximumLaw count.law q score) z^(1-a)) ≤
       ENNReal.ofReal (Real.exp (((num : ℝ)/den)*(Real.exp ((a-1)*e)-1))) := by
   dsimp only
   let count := Sampler.poissonCount num den hd
@@ -87,16 +87,18 @@ def poissonSelectionCurve (f : Curve) (mean : Rat) : Curve := fun xs => do
     poissonSelectionCoordinate mean (Model.toRat? xs[i.val]) (Model.toRat? ys[i.val])
 
 theorem poissonSelectionCurve_sound [LinearOrder S] (f : Curve)
-    (num den : Nat) (hd : 0 < den) (p q : Sampler A) (score : A → S)
-    (hp : p.Normalized) (hq : q.Normalized) (hf : RenyiCoreHolds f p.law q.law) :
+    (num den : Nat) (hd : 0 < den) (p q : Law A) (score : A → S)
+    (hp : p.IsProbability) (hq : q.IsProbability) (hf : RenyiCoreHolds f p q) :
     let count := Sampler.poissonCount num den hd
     RenyiCoreHolds (poissonSelectionCurve f ((num : Rat)/den))
-      (randomMaximum count p score).law (randomMaximum count q score).law := by
+      (randomMaximumLaw count.law p score) (randomMaximumLaw count.law q score) := by
   dsimp only
   let count := Sampler.poissonCount num den hd
   let mean : Rat := (num : Rat)/den
-  refine ⟨fun z => ⟨ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ z),
-    ne_top_of_le_ne_top (by simp) (Sampler.law_le_one _ z)⟩,?_⟩
+  have hc : count.Normalized := Sampler.poissonCount_normalized num den hd
+  have hP := randomMaximumLaw_probability count.law p score hc hp
+  have hQ := randomMaximumLaw_probability count.law q score hc hq
+  refine ⟨fun z => ⟨Law.point_ne_top _ hP z,Law.point_ne_top _ hQ z⟩,?_⟩
   intro xs ys hy i a ha ha1
   unfold poissonSelectionCurve at hy
   cases hfs : f xs with
@@ -112,8 +114,8 @@ theorem poissonSelectionCurve_sound [LinearOrder S] (f : Curve)
     have hInf : Model.isNaN (Model.posInf FloatFormat.binary64) = false ∧
         0 ≤ Model.toEReal (Model.posInf FloatFormat.binary64) ∧
         ∀ g : ℝ, Model.toEReal (Model.posInf FloatFormat.binary64) ≤ g →
-          (∑' z,(randomMaximum count p score).law z^(a : ℝ) *
-            (randomMaximum count q score).law z^(1-(a : ℝ))) ≤
+          (∑' z,(randomMaximumLaw count.law p score) z^(a : ℝ) *
+            (randomMaximumLaw count.law q score) z^(1-(a : ℝ))) ≤
             ENNReal.ofReal (Real.exp (((a : ℝ)-1)*g)) := by
       refine ⟨Model.isNaN_posInf _,?_,?_⟩
       · rw [Model.toEReal_posInf _ (by decide)]
@@ -154,25 +156,25 @@ def poissonSelectionGuarantee (g : PrivacyGuarantee) (mean : Rat) : PrivacyGuara
     {renyi := g.reverse.exactRenyi.map fun f => ⟨poissonSelectionCurve f mean,0,none⟩}⟩
 
 theorem poissonSelectionGuarantee_sound [LinearOrder S] (g : PrivacyGuarantee)
-    (num den : Nat) (hd : 0 < den) (p q : Sampler A) (score : A → S)
-    (hp : p.Normalized) (hq : q.Normalized) (hg : g.Holds p.law q.law) :
+    (num den : Nat) (hd : 0 < den) (p q : Law A) (score : A → S)
+    (hp : p.IsProbability) (hq : q.IsProbability) (hg : g.Holds p q) :
     let count := Sampler.poissonCount num den hd
     (poissonSelectionGuarantee g ((num : Rat)/den)).Holds
-      (randomMaximum count p score).law (randomMaximum count q score).law := by
+      (randomMaximumLaw count.law p score) (randomMaximumLaw count.law q score) := by
   dsimp only
-  have hdir (g : DirectionalGuarantee) (p q : Sampler A)
-      (hp : p.Normalized) (hq : q.Normalized) (hg : g.Holds p.law q.law) :
+  have hdir (g : DirectionalGuarantee) (p q : Law A)
+      (hp : p.IsProbability) (hq : q.IsProbability) (hg : g.Holds p q) :
       (show DirectionalGuarantee from
         {renyi := g.exactRenyi.map fun f => ⟨poissonSelectionCurve f ((num : Rat)/den),0,none⟩}).Holds
-      (randomMaximum (Sampler.poissonCount num den hd) p score).law
-      (randomMaximum (Sampler.poissonCount num den hd) q score).law := by
+      (randomMaximumLaw (Sampler.poissonCount num den hd).law p score)
+      (randomMaximumLaw (Sampler.poissonCount num den hd).law q score) := by
     refine ⟨?_,?_,?_,?_,?_⟩
     all_goals try (intro b hb; contradiction)
     intro b hb
     cases he : g.exactRenyi with
     | none => simp [he] at hb
     | some f =>
-      have h := g.exactRenyi_sound p.law q.law hg hp hq f he
+      have h := g.exactRenyi_sound p q hg hp hq f he
       have hb' : ⟨poissonSelectionCurve f ((num : Rat)/den),0,none⟩ = b := by
         simpa [he] using hb
       subst b

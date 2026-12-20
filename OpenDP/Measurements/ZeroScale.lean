@@ -31,28 +31,30 @@ def makeZeroScale [Domain D] [Metric M] [MetricSpace D M]
     (domain : D) (metric : M) (hc : MetricSpace.compatible domain metric)
     (release : Domain.Carrier D → B) (zero : Metric.Distance M → Bool)
     (sound : ∀ x y d, zero d = true → MetricSpace.close domain metric x y d →
-      release x = release y) : VerifiedMeasurement D M B where
+      release x = release y) : Measurement D M B Id Compact.Sampler where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
   eval x := Sampler.pure (release x)
   map d := if zero d then PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
     else .symmetric {}
-  normalized x _ := Sampler.pure_normalized _
-  private' x y d _ _ h := by
-    change (if zero d then PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
-      else .symmetric {}).Holds (Sampler.pure (release x)).law (Sampler.pure (release y)).law
-    split
-    next hz =>
-      have he := sound x y d hz h
-      rw [he]
-      exact PrivacyGuarantee.pureDP_sound _ _ _
-        (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
-    next =>
-      exact PrivacyGuarantee.empty_sound _ _
+  checked := fun _ _ => {
+    normalized x _ := Sampler.pure_normalized _
+    private' x y d _ _ h := by
+      change (if zero d then PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+        else .symmetric {}).Holds (Sampler.pure (release x)).law (Sampler.pure (release y)).law
+      split
+      next hz =>
+        have he := sound x y d hz h
+        rw [he]
+        exact PrivacyGuarantee.pureDP_sound _ _ _
+          (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
+      next =>
+        exact PrivacyGuarantee.empty_sound _ _
+  }
 
 def makeZeroInteger [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
-    (metric : AbsoluteDistance Q) : VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A :=
+    (metric : AbsoluteDistance Q) : Measurement (IntDomain A) (AbsoluteDistance Q) A Id Compact.Sampler :=
   makeZeroScale domain metric True.intro
     (fun x => IntegerCarrier.release domain.carrierBounds (IntegerCarrier.embed x))
     (fun d => integralRadius d == some 0) (by
@@ -65,7 +67,7 @@ def makeZeroInteger [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDoma
       rw [he])
 
 def makeZeroRat (domain : RatDomain) (metric : RatAbsoluteDistance) :
-    VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64 :=
+    Measurement RatDomain RatAbsoluteDistance Numerics.Binary64 Id Compact.Sampler :=
   makeZeroScale domain metric True.intro (Numerics.roundRelease Numerics.release64)
     (fun (d : Rat) => d == 0) (by
       intro x y d hz h
@@ -100,7 +102,7 @@ theorem zeroFloatRelease_eq [FloatCarrier A] (x y : A)
 
 def makeZeroFloat [LE A] [FloatCarrier A] [ExactRatCast Q] (domain : FloatDomain A)
     (metric : AbsoluteDistance Q) (hc : domain.nan = false) :
-    VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A :=
+    Measurement (FloatDomain A) (AbsoluteDistance Q) A Id Compact.Sampler :=
   makeZeroScale domain metric hc zeroFloatRelease
     (fun d => ExactRatCast.toRat? d == some 0) (by
       intro x y d hz h
@@ -151,7 +153,7 @@ private theorem integerVectorZero [IntegerCarrier A] (power : Nat)
   omega
 
 def makeZeroVectorLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A))
-    (metric : L1Distance Q) : VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Q) (List A) :=
+    (metric : L1Distance Q) : Measurement (VectorDomain (IntDomain A)) (L1Distance Q) (List A) Id Compact.Sampler :=
   makeZeroScale domain metric True.intro
     (fun xs => (xs.map IntegerCarrier.embed).map (IntegerCarrier.release domain.elementDomain.carrierBounds))
     (fun d => integralRadius d == some 0) (by
@@ -163,7 +165,7 @@ def makeZeroVectorLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : V
       rw [integerVectorZero 1 x y h.1 (Nat.eq_zero_of_le_zero h.2)])
 
 def makeZeroVectorGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : VectorDomain (IntDomain A))
-    (metric : L2Distance Q) : VerifiedMeasurement (VectorDomain (IntDomain A)) (L2Distance Q) (List A) :=
+    (metric : L2Distance Q) : Measurement (VectorDomain (IntDomain A)) (L2Distance Q) (List A) Id Compact.Sampler :=
   makeZeroScale domain metric True.intro
     (fun xs => (xs.map IntegerCarrier.embed).map (IntegerCarrier.release domain.elementDomain.carrierBounds))
     (fun d => ExactRatCast.toRat? d == some 0) (by
@@ -201,7 +203,7 @@ def makeZeroFloatVector [Domain D] [Metric M] [MetricSpace D M] [FloatCarrier A]
     (power : Nat) (hp : 0 < power) (dist : Metric.Distance M → Q)
     (sound : ∀ x y d, MetricSpace.close domain metric x y d →
       floatVectorClose power (coords x) (coords y) (dist d)) :
-    VerifiedMeasurement D M B :=
+    Measurement D M B Id Compact.Sampler :=
   makeZeroScale domain metric hc (fun x => finish ((coords x).map zeroFloatRelease))
     (fun d => ExactRatCast.toRat? (dist d) == some 0) (by
       intro x y d hz h

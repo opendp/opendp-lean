@@ -66,17 +66,13 @@ theorem renyiMoment_commonWeights (w : Law A) (f g : A → Law B)
 /-- Specialize the shared latent draw to a sample from a common
     population. This inequality is valid for both orientations. -/
 theorem poissonRelease_moment (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (xs : List A) (f g : List A → Sampler B)
-    (hf : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (f u).Normalized)
-    (hg : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (g u).Normalized)
+    (xs : List A) (f g : List A → Law B)
+    (hf : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (f u).IsProbability)
+    (hg : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (g u).IsProbability)
     (a : ℝ) (ha : 1 < a) :
-    (∑' y, ((poissonSample num den hd hn xs).bind f).law y^a*
-      ((poissonSample num den hd hn xs).bind g).law y^(1-a)) ≤
-      poissonExpectation num den hd hn xs
-        (fun u => ∑' y, (f u).law y^a*(g u).law y^(1-a)) := by
-  simp only [Sampler.law_bind,poissonExpectation]
-  exact renyiMoment_commonWeights (poissonSample num den hd hn xs).law
-    (fun u => (f u).law) (fun u => (g u).law)
+    (∑' y, poissonKernel num den hd hn xs f y^a*poissonKernel num den hd hn xs g y^(1-a)) ≤
+      poissonExpectation num den hd hn xs (fun u => ∑' y, f u y^a*g u y^(1-a)) :=
+  renyiMoment_commonWeights (poissonSample num den hd hn xs).law f g
     (poissonSample_normalized num den hd hn xs) hf hg a ha
 
 /-- Joint convexity of the exponentiated Rényi divergence, with the
@@ -163,14 +159,13 @@ theorem renyiMoment_poisson (rate : Rat) (p r : Law B)
 /-- A uniform conditional moment bound also holds after forgetting
     the shared sample. -/
 theorem poissonRelease_moment_le (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (xs : List A) (f g : List A → Sampler B)
-    (hf : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (f u).Normalized)
-    (hg : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (g u).Normalized)
+    (xs : List A) (f g : List A → Law B)
+    (hf : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (f u).IsProbability)
+    (hg : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 → (g u).IsProbability)
     (a : ℝ) (ha : 1 < a) (M : ℝ≥0∞)
     (hM : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 →
-      (∑' y, (f u).law y^a*(g u).law y^(1-a)) ≤ M) :
-    (∑' y, ((poissonSample num den hd hn xs).bind f).law y^a*
-      ((poissonSample num den hd hn xs).bind g).law y^(1-a)) ≤ M := by
+      (∑' y, f u y^a*g u y^(1-a)) ≤ M) :
+    (∑' y, poissonKernel num den hd hn xs f y^a*poissonKernel num den hd hn xs g y^(1-a)) ≤ M := by
   apply (poissonRelease_moment num den hd hn xs f g hf hg a ha).trans
   unfold poissonExpectation
   calc
@@ -380,12 +375,12 @@ theorem poissonMomentTwo_bound (q : Rat) (p r : Law B)
     its extension by one record. Uniform child certificates are only
     used on valid sampled populations. -/
 theorem poissonRelease_neighbor_moment [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m : PoissonAccountingInput D B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (a : ℝ) (ha : 1 < a) (M : ℝ≥0∞)
     (hM : ∀ u v, Domain.member m.inputDomain u → Domain.member m.inputDomain v →
-      SymmetricClose u v 1 → (∑' y, (m.eval u).law y^a*(m.eval v).law y^(1-a)) ≤ M)
+      SymmetricClose u v 1 → (∑' y, m.eval u y^a*m.eval v y^(1-a)) ≤ M)
     (N : ℝ≥0∞)
     (hAmp : ∀ p r : Law B, p.IsProbability → r.IsProbability →
       (∑' y, r y^a*p y^(1-a)) ≤ M → (∑' y, p y^a*r y^(1-a)) ≤ M →
@@ -394,20 +389,20 @@ theorem poissonRelease_neighbor_moment [Domain D]
     (x : Domain.Carrier D) (xs : List (Domain.Carrier D))
     (hx : Domain.member m.inputDomain.elementDomain x)
     (hxs : Domain.member m.inputDomain xs) :
-    let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
-    let r : Law B := ((poissonSample num den hd hn (x::xs)).bind m.eval).law
+    let p := poissonKernel num den hd hn xs m.eval
+    let r := poissonKernel num den hd hn (x::xs) m.eval
     (∑' y, r y^a*p y^(1-a)) ≤ N ∧
       (∑' y, p y^a*r y^(1-a)) ≤ N := by
   dsimp only
   let rate : Rat := (num : Rat)/den
-  let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
-  let r : Law B := ((poissonSample num den hd hn xs).bind (fun u => m.eval (x::u))).law
+  let p := poissonKernel num den hd hn xs m.eval
+  let r := poissonKernel num den hd hn xs (fun u => m.eval (x::u))
   obtain ⟨hp,hr⟩ := poissonNeighbor_normalized m hsize num den hd hn x xs hx hxs
   have hnorm (u : List (Domain.Carrier D))
-      (hu : (poissonSample num den hd hn xs).law u ≠ 0) : (m.eval u).Normalized :=
+      (hu : (poissonSample num den hd hn xs).law u ≠ 0) : (m.eval u).IsProbability :=
     m.normalized _ (poissonNeighbor_supported m.inputDomain hsize num den hd hn x xs u hx hxs hu).1
   have hnorm' (u : List (Domain.Carrier D))
-      (hu : (poissonSample num den hd hn xs).law u ≠ 0) : (m.eval (x::u)).Normalized :=
+      (hu : (poissonSample num den hd hn xs).law u ≠ 0) : (m.eval (x::u)).IsProbability :=
     m.normalized _ (poissonNeighbor_supported m.inputDomain hsize num den hd hn x xs u hx hxs hu).2.1
   have hrp : (∑' y, r y^a*p y^(1-a)) ≤ M := by
     apply poissonRelease_moment_le num den hd hn xs (fun u => m.eval (x::u)) m.eval
@@ -423,7 +418,7 @@ theorem poissonRelease_neighbor_moment [Domain D]
     obtain ⟨hm,hcons,hc,_⟩ :=
       poissonNeighbor_supported m.inputDomain hsize num den hd hn x xs u hx hxs hu
     exact hM _ _ hm hcons hc
-  rw [poissonRelease_cons_mixture]
+  rw [poissonKernel_cons_mixture]
   change (∑' y, (Law.mixture rate p r) y^a*p y^(1-a)) ≤ N ∧
     (∑' y, p y^a*(Law.mixture rate p r) y^(1-a)) ≤ N
   exact hAmp p r hp hr hrp hpr
@@ -431,7 +426,7 @@ theorem poissonRelease_neighbor_moment [Domain D]
 /-- Transfer a relation on release laws from a single insertion/deletion
     and reflexive pairs to all unit symmetric-distance pairs. -/
 theorem poissonRelease_unit_relation [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m : PoissonAccountingInput D B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
@@ -439,19 +434,17 @@ theorem poissonRelease_unit_relation [Domain D]
     (hrefl : ∀ p : Law B, p.IsProbability → H p p)
     (hneighbor : ∀ x xs, Domain.member m.inputDomain.elementDomain x →
       Domain.member m.inputDomain xs →
-      let p := ((poissonSample num den hd hn xs).bind m.eval).law
-      let r := ((poissonSample num den hd hn (x::xs)).bind m.eval).law
+      let p := poissonKernel num den hd hn xs m.eval
+      let r := poissonKernel num den hd hn (x::xs) m.eval
       H r p ∧ H p r)
     (xs ys : List (Domain.Carrier D))
     (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
     (hxy : SymmetricClose xs ys 1) :
-    H ((poissonSample num den hd hn xs).bind m.eval).law
-      ((poissonSample num den hd hn ys).bind m.eval).law := by
-  let release (u : List (Domain.Carrier D)) : Law B :=
-    ((poissonSample num den hd hn u).bind m.eval).law
+    H (poissonKernel num den hd hn xs m.eval) (poissonKernel num den hd hn ys m.eval) := by
+  let release (u : List (Domain.Carrier D)) := poissonKernel num den hd hn u m.eval
   have perm (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
       (h : u.Perm v) : release u = release v :=
-    poissonRelease_perm_member _ hsize _ _ hd hn u v hu h m.eval (m.perm_law hzero hsize)
+    poissonKernel_perm_member _ hsize _ _ hd hn u v hu h m.eval (m.perm_law hzero hsize)
   obtain ⟨c,u,v,hxu,hyv,hlen⟩ := hxy
   have hc : Domain.member m.inputDomain c := by
     refine ⟨by simp [hsize],?_⟩
@@ -464,7 +457,7 @@ theorem poissonRelease_unit_relation [Domain D]
     cases v with
     | nil =>
       simp only [List.append_nil]
-      exact hrefl (release c) (poissonRelease_normalized _ hsize _ _ hd hn c m.eval hc m.normalized)
+      exact hrefl (release c) (poissonKernel_normalized _ hsize _ _ hd hn c m.eval hc m.normalized)
     | cons b bs =>
       have hbs : bs = [] := List.length_eq_zero_iff.mp (by change 0 + (bs.length+1) ≤ 1 at hlen; omega)
       subst bs
@@ -496,13 +489,13 @@ theorem poissonRelease_unit_relation [Domain D]
     population and at most one inserted record. The equal-population
     case has moment one. -/
 theorem poissonRelease_unit_moment [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m : PoissonAccountingInput D B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
     (a : ℝ) (ha : 1 < a) (M : ℝ≥0∞)
     (hM : ∀ u v, Domain.member m.inputDomain u → Domain.member m.inputDomain v →
-      SymmetricClose u v 1 → (∑' y, (m.eval u).law y^a*(m.eval v).law y^(1-a)) ≤ M)
+      SymmetricClose u v 1 → (∑' y, m.eval u y^a*m.eval v y^(1-a)) ≤ M)
     (N : ℝ≥0∞)
     (hAmp : ∀ p r : Law B, p.IsProbability → r.IsProbability →
       (∑' y, r y^a*p y^(1-a)) ≤ M → (∑' y, p y^a*r y^(1-a)) ≤ M →
@@ -512,8 +505,8 @@ theorem poissonRelease_unit_moment [Domain D]
     (xs ys : List (Domain.Carrier D))
     (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
     (hxy : SymmetricClose xs ys 1) :
-    (∑' z, ((poissonSample num den hd hn xs).bind m.eval).law z^a*
-      ((poissonSample num den hd hn ys).bind m.eval).law z^(1-a)) ≤ N := by
+    (∑' z, poissonKernel num den hd hn xs m.eval z^a*
+      poissonKernel num den hd hn ys m.eval z^(1-a)) ≤ N := by
   apply poissonRelease_unit_relation m hsize num den hd hn hzero
     (fun p r => (∑' z, p z^a*r z^(1-a)) ≤ N) ?_ ?_ xs ys hx hy hxy
   · intro p hp
@@ -665,7 +658,7 @@ theorem poissonRenyiCurveWithRate_sound (rate : Rat → Rat) (c : Curve)
 /-- A finite reported child moment is transferred to every unit-distance
     pair of sampled releases. Infinite child bounds remain vacuous. -/
 theorem poissonRenyiCurve_sound [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m : PoissonAccountingInput D B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
@@ -674,15 +667,15 @@ theorem poissonRenyiCurve_sound [Domain D]
     (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
     (hxy : SymmetricClose xs ys 1) :
     RenyiCoreHolds (poissonRenyiCurve ((num : Rat)/den) c)
-      ((poissonSample num den hd hn xs).bind m.eval).law
-      ((poissonSample num den hd hn ys).bind m.eval).law := by
+      (poissonKernel num den hd hn xs m.eval)
+      (poissonKernel num den hd hn ys m.eval) := by
   let q : Rat := (num : Rat)/den
-  let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
-  let r : Law B := ((poissonSample num den hd hn ys).bind m.eval).law
+  let p := poissonKernel num den hd hn xs m.eval
+  let r := poissonKernel num den hd hn ys m.eval
   have hp : p.IsProbability :=
-    poissonRelease_normalized _ hsize _ _ hd hn xs m.eval hx m.normalized
+    poissonKernel_normalized _ hsize _ _ hd hn xs m.eval hx m.normalized
   have hr : r.IsProbability :=
-    poissonRelease_normalized _ hsize _ _ hd hn ys m.eval hy m.normalized
+    poissonKernel_normalized _ hsize _ _ hd hn ys m.eval hy m.normalized
   have hq : 0 ≤ q := div_nonneg (by positivity) (by positivity)
   have hq1 : q ≤ 1 :=
     (div_le_one (by exact_mod_cast hd : (0 : Rat) < den)).mpr (by exact_mod_cast hn)
@@ -701,7 +694,7 @@ theorem poissonRenyiCurve_sound [Domain D]
         (mul_nonneg (sub_nonneg.mpr ha'.le) hg'))
   have hbase (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
       (hv' : Domain.member m.inputDomain v) (huv : SymmetricClose u v 1) :
-      (∑' z, (m.eval u).law z^(a : ℝ)*(m.eval v).law z^(1-(a : ℝ))) ≤
+      (∑' z, m.eval u z^(a : ℝ)*m.eval v z^(1-(a : ℝ))) ≤
         ENNReal.ofReal (Real.exp (((a : ℝ)-1)*(g : ℝ))) := by
     have h := (m.map (1 : Nat)).forward.exactRenyi_sound _ _
       (m.private' u v (1 : Nat) hu hv' huv).1

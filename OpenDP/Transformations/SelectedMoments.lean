@@ -143,7 +143,7 @@ def makeBoundedMoments {D : Type} [Domain D] {k : Nat}
         (List.ofFn (fun i => (idealRow xs i -
         idealRow ys i)^2)).sum ≤ R^2})
     (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs, f xs = nativeMoments row xs}) :
-    VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
+    Transformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat) :=
   let Dmax := diameter.map Subtype.val |>.getD (2*C)
   have hD : 0 ≤ Dmax := by
@@ -202,7 +202,7 @@ def makeBoundedMoments? {D : Type} [Domain D] {k : Nat}
         (List.ofFn (fun i => (idealRow xs i -
         idealRow ys i)^2)).sum ≤ Q} := none)
     (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs, f xs = nativeMoments row xs} := ⟨torchMoments row,torchMoments_eq row⟩) :
-    Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) := do
   let C2 := normBound.map Subtype.val |>.getD
     (List.ofFn (fun i => (b i).ideal^2)).sum
@@ -258,7 +258,7 @@ def makePolynomialMoments? {D I : Type} [Domain D] {k : Nat}
     (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs,
       f xs = nativeMoments (fun x i => (terms i).eval (coordinate x)) xs} :=
         ⟨torchMoments (fun x i => (terms i).eval (coordinate x)),torchMoments_eq _⟩) :
-    Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) := do
   let bs (i : Fin k) := (terms i).bounds? mag
   if hbs : ∀ i, (bs i).isSome = true then
@@ -292,7 +292,7 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
         (List.ofFn (fun i => ((terms i).exact
           (fun j => (decodeFloat (coordinate xs j)).getD 0) -
           (terms i).exact (fun j => (decodeFloat (coordinate ys j)).getD 0))^2)).sum ≤ Q} := none) :
-    Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) :=
   makePolynomialMoments? domain n fixed coordinate mag hm hdecode
     (fun i => .term (terms i)) normBound diameterBound
@@ -300,7 +300,7 @@ def makeCoordinateMoments? {D I : Type} [Domain D] {k : Nat}
 /-- Single-field convenience wrapper. -/
 def makeSelectedMoments? {k : Nat} (domain : L2FloatRowDomain) (n : Nat)
     (terms : Fin k → MomentTerm (Fin domain.width)) (fixed : Bool := true) :
-    Option (VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain L2FloatRowDomain) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) :=
   if hR : 0 ≤ domain.radius then
     makeCoordinateMoments? (D := L2FloatRowDomain) (I := Fin domain.width)
@@ -346,7 +346,7 @@ def momentFieldMagnitude (d : MomentFieldDomain) (i : MomentFieldIndex d) : Rat 
 
 def makeFieldPolynomialMoments? {k : Nat} (domain : MomentFieldDomain) (n : Nat)
     (terms : Fin k → MomentCoordinate (MomentFieldIndex domain)) (fixed : Bool := true) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) :=
   if hr : ∀ i : Fin domain.fields.size, 0 ≤ (domain.fields[i.val]'i.isLt).radius then
     makePolynomialMoments? (D := MomentFieldDomain) (I := MomentFieldIndex domain)
@@ -358,7 +358,7 @@ def makeFieldPolynomialMoments? {k : Nat} (domain : MomentFieldDomain) (n : Nat)
 
 def makeFieldMoments? {k : Nat} (domain : MomentFieldDomain) (n : Nat)
     (terms : Fin k → MomentTerm (MomentFieldIndex domain)) (fixed : Bool := true) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) :=
   makeFieldPolynomialMoments? domain n (fun i => .term (terms i)) fixed
 

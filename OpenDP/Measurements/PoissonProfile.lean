@@ -156,7 +156,7 @@ set_option maxHeartbeats 1000000 in
 /-- Every finite epsilon query of the sampled profile is valid at the
     actual symmetric input distance, not just at neighboring datasets. -/
 theorem poissonProfilePoint_sound [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m : PoissonAccountingInput D B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
@@ -164,15 +164,14 @@ theorem poissonProfilePoint_sound [Domain D]
     (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
     (hxy : SymmetricClose xs ys n) (e : Rat) (he : 0 ≤ e) :
     LogDeltaHolds e (poissonProfilePoint (m.map (1 : Nat)).forward ((num : Rat)/den) n e)
-      ((poissonSample num den hd hn xs).bind m.eval).law
-      ((poissonSample num den hd hn ys).bind m.eval).law := by
+      (poissonKernel num den hd hn xs m.eval) (poissonKernel num den hd hn ys m.eval) := by
   let q : Rat := (num : Rat)/den
-  let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
-  let r : Law B := ((poissonSample num den hd hn ys).bind m.eval).law
+  let p := poissonKernel num den hd hn xs m.eval
+  let r := poissonKernel num den hd hn ys m.eval
   have hq : 0 ≤ q := div_nonneg (by positivity) (by positivity)
   have hq1 : q ≤ 1 := (div_le_one (by exact_mod_cast hd : (0 : Rat) < den)).mpr (by exact_mod_cast hn)
   have hp : p.IsProbability :=
-    poissonRelease_normalized _ hsize _ _ hd hn xs m.eval hx m.normalized
+    poissonKernel_normalized _ hsize _ _ hd hn xs m.eval hx m.normalized
   have htriv (l : ℝ) (hl : 0 ≤ l) (event : B → Bool) :
       p.mass event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*r.mass event+
         ENNReal.ofReal (Real.exp l) := by
@@ -196,8 +195,8 @@ theorem poissonProfilePoint_sound [Domain D]
     intro l _ event
     have hb (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
         (_ : Domain.member m.inputDomain v) (_ : SymmetricClose u v 1) (ev : B → Bool) :
-        Law.mass (m.eval u).law ev ≤ ENNReal.ofReal (Real.exp ((0 : Rat) : ℝ)) *
-          Law.mass (m.eval v).law ev+ENNReal.ofReal (1 : ℝ) := by
+        Law.mass (m.eval u) ev ≤ ENNReal.ofReal (Real.exp ((0 : Rat) : ℝ)) *
+          Law.mass (m.eval v) ev+ENNReal.ofReal (1 : ℝ) := by
       exact (Law.mass_le_one_of_probability _ (m.normalized u hu) ev).trans
         (by simp)
     have hh := poissonRelease_group_bound m hsize num den hd hn hzero 0 0
@@ -247,10 +246,10 @@ theorem poissonProfilePoint_sound [Domain D]
       · exact htriv l hl0 event
       have hb (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
           (hv' : Domain.member m.inputDomain v) (hclose : SymmetricClose u v 1) (ev : B → Bool) :
-          Law.mass (m.eval u).law ev ≤ ENNReal.ofReal (Real.exp (a : ℝ)) *
-            Law.mass (m.eval v).law ev+ENNReal.ofReal (Real.exp t) := by
+          Law.mass (m.eval u) ev ≤ ENNReal.ofReal (Real.exp (a : ℝ)) *
+            Law.mass (m.eval v) ev+ENNReal.ofReal (Real.exp t) := by
         have hreport := (m.map (1 : Nat)).forward.logDeltaBatch_sound
-          (m.eval u).law (m.eval v).law (m.private' u v (1 : Nat) hu hv' hclose).1
+          (m.eval u) (m.eval v) (m.private' u v (1 : Nat) hu hv' hclose).1
           (m.normalized u hu) (m.normalized v hv') #[x] vs hv ⟨0,by simp⟩ a
           hcut.1 hcut.2.1
         exact hreport.2 t ht ev
@@ -301,7 +300,7 @@ theorem capProfileLog_sound (e : Rat) (v : Numerics.Binary64)
   next _ => exact ⟨hz.le,ht⟩
 
 theorem poissonProfile_sound [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m : PoissonAccountingInput D B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
@@ -309,14 +308,13 @@ theorem poissonProfile_sound [Domain D]
     (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
     (hxy : SymmetricClose xs ys n) :
     (poissonProfile (m.map (1 : Nat)).forward ((num : Rat)/den) n).Holds
-      ((poissonSample num den hd hn xs).bind m.eval).law
-      ((poissonSample num den hd hn ys).bind m.eval).law := by
-  let p : Law B := ((poissonSample num den hd hn xs).bind m.eval).law
-  let r : Law B := ((poissonSample num den hd hn ys).bind m.eval).law
+      (poissonKernel num den hd hn xs m.eval) (poissonKernel num den hd hn ys m.eval) := by
+  let p := poissonKernel num den hd hn xs m.eval
+  let r := poissonKernel num den hd hn ys m.eval
   let g := (m.map (1 : Nat)).forward
   let q : Rat := (num : Rat)/den
   have hp : p.IsProbability :=
-    poissonRelease_normalized _ hsize _ _ hd hn xs m.eval hx m.normalized
+    poissonKernel_normalized _ hsize _ _ hd hn xs m.eval hx m.normalized
   change (poissonProfile g q n).Holds p r
   unfold poissonProfile Profile.Holds
   refine ⟨by change (0 : Rat) ≤ 0; decide,by change (0 : Rat) ≤ 1; decide,?_⟩
@@ -378,14 +376,13 @@ theorem poissonProfile_sound [Domain D]
       simpa [hr,slack] using h.2.2 l hl event
 
 theorem poissonRelease_zero [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m : PoissonAccountingInput D B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
     (xs ys : List (Domain.Carrier D))
     (hx : Domain.member m.inputDomain xs) (hxy : SymmetricClose xs ys 0) :
-    ((poissonSample num den hd hn xs).bind m.eval).law =
-      ((poissonSample num den hd hn ys).bind m.eval).law := by
+    poissonKernel num den hd hn xs m.eval = poissonKernel num den hd hn ys m.eval := by
   obtain ⟨s,a,b,ha,hb,hn'⟩ := hxy
   have ha0 : a = [] := List.length_eq_zero_iff.mp (by omega)
   have hb0 : b = [] := List.length_eq_zero_iff.mp (by omega)
@@ -393,18 +390,17 @@ theorem poissonRelease_zero [Domain D]
     have h₁ : xs.Perm s := by simpa [ha0] using ha
     have h₂ : ys.Perm s := by simpa [hb0] using hb
     exact h₁.trans h₂.symm
-  exact poissonRelease_perm_member _ hsize _ _ hd hn xs ys hx hp m.eval
+  exact poissonKernel_perm_member _ hsize _ _ hd hn xs ys hx hp m.eval
     (m.perm_law hzero hsize)
 
 /-- At zero rate every population induces the same release law. -/
 theorem poissonRelease_rate_zero (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (hq : (num : Rat)/den = 0) (xs : List A) (m : List A → Sampler B) :
-    ((poissonSample num den hd hn xs).bind m).law =
-      ((poissonSample num den hd hn ([] : List A)).bind m).law := by
+    (hq : (num : Rat)/den = 0) (xs : List A) (m : List A → Law B) :
+    poissonKernel num den hd hn xs m = poissonKernel num den hd hn [] m := by
   induction xs with
   | nil => rfl
   | cons x xs ih =>
-    rw [poissonRelease_cons_mixture,hq]
+    rw [poissonKernel_cons_mixture,hq]
     funext z
     simp only [Law.mixture,slack,Rat.cast_zero,ENNReal.ofReal_zero,tsub_zero,one_mul,zero_mul,add_zero]
     exact congrFun ih z
@@ -441,7 +437,7 @@ def poissonMap (g : DirectionalGuarantee) (q : Rat) (n : Nat) : PrivacyGuarantee
     renyi := poissonRenyiCertificate g q n }
 
 theorem poissonMap_sound [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m : PoissonAccountingInput D B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
@@ -449,16 +445,15 @@ theorem poissonMap_sound [Domain D]
     (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
     (hxy : SymmetricClose xs ys n) :
     (poissonMap (m.map (1 : Nat)).forward ((num : Rat)/den) n).Holds
-      ((poissonSample num den hd hn xs).bind m.eval).law
-      ((poissonSample num den hd hn ys).bind m.eval).law := by
+      (poissonKernel num den hd hn xs m.eval) (poissonKernel num den hd hn ys m.eval) := by
   let q : Rat := (num : Rat)/den
   let g := (m.map (1 : Nat)).forward
-  let release (u : List (Domain.Carrier D)) := (poissonSample num den hd hn u).bind m.eval
-  change (poissonMap g q n).Holds (release xs).law (release ys).law
+  let release (u : List (Domain.Carrier D)) := poissonKernel num den hd hn u m.eval
+  change (poissonMap g q n).Holds (release xs) (release ys)
   unfold poissonMap
   by_cases hz : n = 0 ∨ q = 0
   · rw [ite_eq_left hz]
-    have he : (release xs).law = (release ys).law := by
+    have he : release xs = release ys := by
       rcases hz with hn0 | hq0
       · subst n
         exact poissonRelease_zero m hsize num den hd hn hzero xs ys hx hxy
@@ -471,13 +466,13 @@ theorem poissonMap_sound [Domain D]
   have profile (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
       (hv : Domain.member m.inputDomain v) (hc : SymmetricClose u v n)
       (b : Profile) (hb : some (poissonProfile g q n) = some b) :
-      b.Holds (release u).law (release v).law := by
+      b.Holds (release u) (release v) := by
     rw [← Option.some.inj hb]
     exact poissonProfile_sound m hsize num den hd hn hzero u v n hu hv hc
   have direct (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
       (hv : Domain.member m.inputDomain v) (hc : SymmetricClose u v n)
       (b : ApproxDP) (hb : poissonDirectCertificate g q n = some b) :
-      b.Holds (release u).law (release v).law := by
+      b.Holds (release u) (release v) := by
     unfold poissonDirectCertificate at hb
     cases hbase : g.approxDP with
     | none => simp [hbase] at hb
@@ -495,7 +490,7 @@ theorem poissonMap_sound [Domain D]
   have renyi (u v : List (Domain.Carrier D)) (hu : Domain.member m.inputDomain u)
       (hv : Domain.member m.inputDomain v) (hdist : SymmetricClose u v n)
       (b : RenyiRepresentation) (hb : poissonRenyiCertificate g q n = some b) :
-      b.Holds (release u).law (release v).law := by
+      b.Holds (release u) (release v) := by
     by_cases hunit : n = 1
     · cases hc : g.exactRenyi with
       | none =>
@@ -544,9 +539,9 @@ theorem poissonRate_le (rate : Rat) (h : 0 ≤ rate) (h' : rate ≤ 1) :
 
 /-- The zero-rate release uses the empty population, with no sampling or
     evaluation of the child's unit-distance map. -/
-def Measurement.poissonZeroUnchecked [Domain D] [MetricSpace D SymmetricDistance] [Pure F]
-    (m : Measurement D SymmetricDistance B F S) (empty : Domain.Carrier D) :
-    Measurement D SymmetricDistance B F S :=
+def Internal.MeasurementProgram.poissonZeroUnchecked [Domain D] [MetricSpace D SymmetricDistance] [Pure F]
+    (m : Internal.MeasurementProgram D SymmetricDistance B F S) (empty : Domain.Carrier D) :
+    Internal.MeasurementProgram D SymmetricDistance B F S :=
   { m with
     eval := fun _ => m.eval empty
     map := fun _ => pure (PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)) }
@@ -554,13 +549,13 @@ def Measurement.poissonZeroUnchecked [Domain D] [MetricSpace D SymmetricDistance
 /-- Shared higher-order sampled release and accounting. The caller supplies
     the carrier conversions and the interpretation of sequential sampling
     in its release effect. -/
-def Measurement.poissonInteriorUnchecked [Domain D] [MetricSpace D SymmetricDistance] [Pure F]
-    (m : Measurement D SymmetricDistance B F S)
+def Internal.MeasurementProgram.poissonInteriorUnchecked [Domain D] [MetricSpace D SymmetricDistance] [Pure F]
+    (m : Internal.MeasurementProgram D SymmetricDistance B F S)
     (unpack : Domain.Carrier D → List A) (pack : List A → Domain.Carrier D)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (unit : DirectionalGuarantee)
     (sampleThen : Sampler (List A) → (List A → S B) → S B) :
-    Measurement D SymmetricDistance B F S :=
+    Internal.MeasurementProgram D SymmetricDistance B F S :=
   { m with
     eval := fun xs => sampleThen (poissonSample num den hd hn (unpack xs))
       (fun ys => m.eval (pack ys))
@@ -568,55 +563,65 @@ def Measurement.poissonInteriorUnchecked [Domain D] [MetricSpace D SymmetricDist
 
 /-- The executable constructor after certificate acquisition. Endpoint
     releases ignore the unit certificate and do not sample. -/
-def Measurement.poissonUnchecked [Domain D] [MetricSpace D SymmetricDistance] [Pure F]
-    (m : Measurement D SymmetricDistance B F S)
+def Internal.MeasurementProgram.poissonUnchecked [Domain D] [MetricSpace D SymmetricDistance] [Pure F]
+    (m : Internal.MeasurementProgram D SymmetricDistance B F S)
     (unpack : Domain.Carrier D → List A) (pack : List A → Domain.Carrier D)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den) (unit : DirectionalGuarantee)
     (sampleThen : Sampler (List A) → (List A → S B) → S B) :
-    Measurement D SymmetricDistance B F S :=
+    Internal.MeasurementProgram D SymmetricDistance B F S :=
   if num = den then m
   else if num = 0 then m.poissonZeroUnchecked (pack [])
   else m.poissonInteriorUnchecked unpack pack num den hd hn unit sampleThen
 
 def makePoissonExact [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m : Measurement (VectorDomain D) SymmetricDistance B Id Compact.Sampler)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true) :
-    VerifiedMeasurement (VectorDomain D) SymmetricDistance B :=
+    Measurement (VectorDomain D) SymmetricDistance B Id Compact.Sampler :=
   if num = den then m
   else if num = 0 then {
-    toMeasurement := m.toMeasurement.poissonZeroUnchecked []
-    normalized := fun _ _ => m.normalized [] ⟨by simp [hsize],by simp⟩
-    private' := fun _ _ _ _ _ _ => PrivacyGuarantee.pureDP_sound _ _ _
-      (MaxDivergence.reflexive _) (MaxDivergence.reflexive _) }
+    toProgram := m.toProgram.poissonZeroUnchecked []
+    checked := fun _ _ => {
+      normalized := fun _ _ => m.normalized [] ⟨by simp [hsize],by simp⟩
+      private' := fun _ _ _ _ _ _ => PrivacyGuarantee.pureDP_sound _ _ _
+        (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
+    }
+    }
   else {
-    toMeasurement := m.toMeasurement.poissonInteriorUnchecked id id num den hd hn
+    toProgram := m.toProgram.poissonInteriorUnchecked id id num den hd hn
       (m.map (1 : Nat)).forward (fun s k => s.bind k)
-    normalized xs hx :=
-      poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hx m.normalized
-    private' xs ys n hx hy hxy :=
-      poissonMap_sound m hsize num den hd hn hzero xs ys n hx hy hxy }
+    checked := fun _ _ => {
+      normalized xs hx :=
+        poissonRelease_normalized m.inputDomain hsize num den hd hn xs m.eval hx m.normalized
+      private' xs ys n hx hy hxy := by
+        change (poissonMap (m.map (1 : Nat)).forward ((num : Rat)/den) n).Holds
+          ((poissonSample num den hd hn xs).bind m.eval).law
+          ((poissonSample num den hd hn ys).bind m.eval).law
+        rw [poissonRelease_eq_kernel,poissonRelease_eq_kernel]
+        exact poissonMap_sound m.poissonAccountingInput hsize num den hd hn hzero xs ys n hx hy hxy
+    }
+    }
 
 /-- The verified constructor is precisely the pure interpretation of
     the common executable constructor. -/
-theorem makePoissonExact_toMeasurement [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+theorem makePoissonExact_toProgram [Domain D]
+    (m : Measurement (VectorDomain D) SymmetricDistance B Id Compact.Sampler)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true) :
-    (makePoissonExact m hsize num den hd hn hzero).toMeasurement =
-      m.toMeasurement.poissonUnchecked id id num den hd hn (m.map (1 : Nat)).forward
+    (makePoissonExact m hsize num den hd hn hzero).toProgram =
+      m.toProgram.poissonUnchecked id id num den hd hn (m.map (1 : Nat)).forward
         (fun s k => s.bind k) := by
   by_cases hf : num = den
-  · simp [makePoissonExact,Measurement.poissonUnchecked,hf]
+  · simp [makePoissonExact,Internal.MeasurementProgram.poissonUnchecked,hf]
   · by_cases hz : num = 0
-    · simp [makePoissonExact,Measurement.poissonUnchecked,hz,Ne.symm (Nat.ne_of_gt hd)]
-    · simp [makePoissonExact,Measurement.poissonUnchecked,hf,hz]
+    · simp [makePoissonExact,Internal.MeasurementProgram.poissonUnchecked,hz,Ne.symm (Nat.ne_of_gt hd)]
+    · simp [makePoissonExact,Internal.MeasurementProgram.poissonUnchecked,hf,hz]
 
 def makePoisson [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
-    (num den : Nat) : Option (VerifiedMeasurement (VectorDomain D) SymmetricDistance B) :=
+    (m : Measurement (VectorDomain D) SymmetricDistance B Id Compact.Sampler)
+    (num den : Nat) : Option (Measurement (VectorDomain D) SymmetricDistance B Id Compact.Sampler) :=
   if hs : m.inputDomain.size = none then
     if hd : 0 < den then
       if hn : num ≤ den then
@@ -628,7 +633,7 @@ def makePoisson [Domain D]
   else none
 
 theorem makePoisson_inputDomain [Domain D]
-    (m out : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m out : Measurement (VectorDomain D) SymmetricDistance B Id Compact.Sampler)
     (num den : Nat) (h : makePoisson m num den = some out) :
     out.inputDomain = m.inputDomain := by
   unfold makePoisson at h

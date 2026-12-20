@@ -2,6 +2,7 @@ module
 
 public import OpenDP.Dynamic.Definitions
 import all OpenDP.Dynamic.Definitions
+import all OpenDP.Dynamic.Release
 public import OpenDP.Measurements.PoissonFloatArray
 import OpenDP.Measurements.PrivateCandidateConstructors
 import Init.Internal.Order.MonadTail
@@ -17,15 +18,6 @@ namespace OpenDP.Dynamic
 
 open FloatLib.Floats.Formats.BinaryInterchange
 
-/-- These operational equations use private imports only in their proofs.
-    They describe Lean's actual monad, not a replacement IO model. -/
-private theorem ioAdapt_apply (f : IO.Error → E) (r : IO A) (w : Void IO.RealWorld) :
-    IO.toEIO f r w = (match r w with
-      | .ok a v => .ok a v
-      | .error err v => .error (f err) v) := by
-  unfold IO.toEIO EIO.adapt
-  cases r w <;> rfl
-
 private theorem eioAdapt_success (f : E → F) (r : EIO E A) (w u : Void IO.RealWorld)
     (a : A) (he : EIO.adapt f r w = .ok a u) : r w = .ok a u := by
   unfold EIO.adapt at he
@@ -38,17 +30,6 @@ private theorem eioAdapt_success (f : E → F) (r : EIO E A) (w u : Void IO.Real
     change EST.Out.ok b v = EST.Out.ok a u at he
     cases he
     rfl
-
-private theorem eioPure_apply (a : A) (w : Void IO.RealWorld) :
-    (Pure.pure a : EIO E A) w = .ok a w := rfl
-
-private theorem eioBind_apply (r : EIO E A) (f : A → EIO E B) (w : Void IO.RealWorld) :
-    (r >>= f) w = (match r w with
-      | .ok a v => f a v
-      | .error err v => .error err v) := by
-  change EST.bind r f w = _
-  unfold EST.bind
-  cases r w <;> rfl
 
 private theorem eioThrow_apply (e : E) (w : Void IO.RealWorld) :
     (throw e : EIO E A) w = .error e w := rfl
@@ -242,237 +223,6 @@ theorem runReservedQuery_success (reserve : EIO E (Option F)) (finish : F → EI
           cases h
           exact ⟨t,s,v,rfl,he,hf⟩
 
-theorem releasePure_apply (a : A) (h : IO.FS.Handle) (c : Compact.Cursor)
-    (w : Void IO.RealWorld) : (Pure.pure a : Release A) h c w = .ok (a,c) w := by
-  change (pure (a,c) : EIO Error (A × Compact.Cursor)) w = _
-  exact eioPure_apply _ _
-
-theorem releaseBind_apply (r : Release A) (f : A → Release B)
-    (h : IO.FS.Handle) (c : Compact.Cursor) (w : Void IO.RealWorld) :
-    (r >>= f) h c w = (match r h c w with
-      | .ok (a,d) v => f a h d v
-      | .error err v => .error err v) := by
-  change ((r h c >>= fun z => f z.1 h z.2) : EIO Error (B × Compact.Cursor)) w = _
-  rw [eioBind_apply]
-  cases r h c w with
-  | ok z v => cases z; rfl
-  | error err v => rfl
-
-private theorem releaseFollows_bind {r : Release A} {p : Compact.Sampler A}
-    {f : A → Release B} {q : A → Compact.Sampler B}
-    (hr : Entropy.Follows r p.logical) (hf : ∀ a, Entropy.Follows (f a) (q a).logical) :
-    Entropy.Follows (show Release B from r >>= f) (p.bind q).logical := by
-  intro h ω offsets reads i j c w hc hw b t ht
-  have htape := (congrFun (Compact.Sampler.logical_bind p q) t.val).symm.trans t.property
-  change (p.logical t.val >>= fun (a,rest) => (q a).logical rest) = some (b,[]) at htape
-  cases hp : p.logical t.val with
-  | none => simp [hp] at htape
-  | some z =>
-    obtain ⟨a,rest⟩ := z
-    have hq : (q a).logical rest = some (b,[]) := by simpa [hp] using htape
-    obtain ⟨used,hs,hu⟩ := p.logical_causal _ _ _ hp
-    let u : Sampling.Trace p.logical a := ⟨used,by simpa using hu []⟩
-    let v : Sampling.Trace (q a).logical b := ⟨rest,hq⟩
-    rw [hs,List.length_append,← Entropy.slice_append] at ht
-    obtain ⟨hu',hv'⟩ := List.append_inj ht (by simp)
-    obtain ⟨d,z,k,hrun,hjk,hd,hz⟩ := hr h ω offsets reads i j c w hc hw a u hu'
-    obtain ⟨e,y,l,he,hkl,he',hy⟩ := hf a h ω offsets reads (i+used.length) k d z hd hz b v hv'
-    refine ⟨e,y,l,?_,hjk.trans hkl,?_,hy⟩
-    · change (r >>= f) h c w = _
-      rw [releaseBind_apply,hrun]
-      exact he
-    · simpa only [hs,List.length_append, Nat.add_assoc] using he'
-
-theorem Release.followsWithin_bind {r : Release A} {p : Compact.Sampler A}
-    {f : A → Release B} {q : A → Compact.Sampler B} {cap : Nat}
-    (hr : Entropy.FollowsWithin r p.logical cap)
-    (hf : ∀ a, Entropy.FollowsWithin (f a) (q a).logical cap) :
-    Entropy.FollowsWithin (show Release B from r >>= f) (p.bind q).logical cap := by
-  intro h ω offsets limit reads i j c w hc hw b t ht budget
-  have htape := (congrFun (Compact.Sampler.logical_bind p q) t.val).symm.trans t.property
-  change (p.logical t.val >>= fun (a,rest) => (q a).logical rest) = some (b,[]) at htape
-  cases hp : p.logical t.val with
-  | none => simp [hp] at htape
-  | some z =>
-    obtain ⟨a,rest⟩ := z
-    have hq : (q a).logical rest = some (b,[]) := by simpa [hp] using htape
-    obtain ⟨used,hs,hu⟩ := p.logical_causal _ _ _ hp
-    let u : Sampling.Trace p.logical a := ⟨used,by simpa using hu []⟩
-    let v : Sampling.Trace (q a).logical b := ⟨rest,hq⟩
-    rw [hs,List.length_append,← Entropy.slice_append] at ht
-    rw [hs,List.length_append,← Nat.add_assoc] at budget
-    obtain ⟨hu',hv'⟩ := List.append_inj ht (by simp)
-    have endpoints : i+used.length ≤ i+used.length+rest.length := Nat.le_add_right ..
-    obtain ⟨d,z,k,hrun,hjk,hk,hd,hz⟩ := hr h ω offsets limit reads i j c w hc hw a u hu'
-      ((Entropy.readHorizon_target_mono cap j endpoints).trans budget)
-    have next := Entropy.readHorizon_chain endpoints hjk hk
-    obtain ⟨e,y,l,he,hkl,hl,he',hy⟩ := hf a h ω offsets limit reads (i+used.length) k d z hd hz b v hv'
-      (next.trans budget)
-    refine ⟨e,y,l,?_,hjk.trans hkl,?_,?_,hy⟩
-    · change (r >>= f) h c w = _
-      rw [releaseBind_apply,hrun]
-      exact he
-    · simpa only [hs,List.length_append,Nat.add_assoc] using hl.trans next
-    · simpa only [hs,List.length_append, Nat.add_assoc] using he'
-
-theorem Release.followsWithin_pure (a : A) (cap : Nat) :
-    Entropy.FollowsWithin (pure a : Release A) (Compact.Sampler.pure a).logical cap := by
-  intro h ω offsets limit _ i j c w hc hw b t _ _
-  have he : some (a,t.val) = some (b,[]) := by
-    simpa [Compact.Sampler.logical, Compact.Sampler.run_pure, Compact.viewResult] using t.property
-  obtain ⟨rfl,hnil⟩ := Prod.mk.inj (Option.some.inj he)
-  exact ⟨c,w,j,releasePure_apply a h c w,le_rfl,Entropy.le_readHorizon ..,by simpa [hnil] using hc,hw⟩
-
-theorem Release.followsWithin_map {r : Release A} {p : Compact.Sampler A} {cap : Nat}
-    (h : Entropy.FollowsWithin r p.logical cap) (f : A → B) :
-    Entropy.FollowsWithin (show Release B from r >>= fun a => pure (f a)) (p.map f).logical cap :=
-  Release.followsWithin_bind h (fun a => Release.followsWithin_pure (f a) cap)
-
-theorem Release.Refines.pure (a : A) :
-    Release.Refines (pure a) (Compact.Sampler.pure a) where
-  support := by
-    intro h c w b d u he
-    rw [releasePure_apply] at he
-    cases he
-    exact ⟨[],by simp [Compact.Sampler.logical, Compact.Sampler.run_pure, Compact.viewResult]⟩
-  follows := by
-    intro h ω offsets _ i j c w hc hw b t _
-    have he : some (a,t.val) = some (b,[]) := by
-      simpa [Compact.Sampler.logical, Compact.Sampler.run_pure, Compact.viewResult] using t.property
-    have hval := Option.some.inj he
-    have hab : a = b := congrArg Prod.fst hval
-    have hnil : t.val = [] := congrArg Prod.snd hval
-    subst b
-    exact ⟨c,w,j,rfl,le_rfl,by simpa [hnil] using hc,hw⟩
-
-/-- Compose the actual effectful actions; the second action starts with
-    the cursor returned by the first. Only the proof mentions the tape. -/
-theorem Release.Refines.bind {r : Release A} {p : Compact.Sampler A}
-    {f : A → Release B} {q : A → Compact.Sampler B}
-    (hr : Release.Refines r p) (hf : ∀ a, Release.Refines (f a) (q a)) :
-    Release.Refines (r >>= f) (p.bind q) := by
-  refine ⟨?_,releaseFollows_bind hr.follows (fun a => (hf a).follows)⟩
-  intro h c w b e u he
-  rw [releaseBind_apply] at he
-  cases hs : r h c w with
-  | error err v => rw [hs] at he; contradiction
-  | ok z v =>
-    obtain ⟨a,d⟩ := z
-    rw [hs] at he
-    obtain ⟨xs,hx⟩ := hr.support h c w a d v hs
-    obtain ⟨ys,hy⟩ := (hf a).support h d v b e u he
-    refine ⟨xs ++ ys,?_⟩
-    rw [Compact.Sampler.logical_bind,← List.append_assoc]
-    change (p.logical ((c.view ++ xs) ++ ys) >>= fun (a,rest) =>
-      (q a).logical rest) = _
-    rw [p.extend hx ys]
-    exact hy
-
-/-- A change of sampler representation with the same finite observation
-    does not change the native correspondence. -/
-theorem Release.Refines.congr {r : Release A} {p q : Compact.Sampler A}
-    (hr : Release.Refines r p) (he : p.logical = q.logical) :
-    Release.Refines r q where
-  support := by
-    intro h c w a d u hrun
-    obtain ⟨more,hm⟩ := hr.support h c w a d u hrun
-    exact ⟨more,he ▸ hm⟩
-  follows := he ▸ hr.follows
-
-/-- The tail-recursive `List.mapM` loop preserves both the release order
-    and the read head. Its accumulator is only deterministic postprocessing. -/
-theorem Release.Refines.traverseMapped (r : Y → Release A) (f : X → Y)
-    (p : X → Compact.Sampler A) (xs : List X)
-    (hr : ∀ x ∈ xs, Release.Refines (r (f x)) (p x)) :
-    Release.Refines ((xs.map f).mapM r) (Compact.Sampler.traverse p xs) := by
-  change Release.Refines (List.mapM.loop r (xs.map f) []) _
-  suffices ∀ acc : List A, Release.Refines (List.mapM.loop r (xs.map f) acc)
-      (Compact.Sampler.map (acc.reverse ++ ·) (Compact.Sampler.traverse p xs)) by
-    apply (this []).congr
-    change (Compact.Sampler.map id (Compact.Sampler.traverse p xs)).logical = _
-    exact Compact.Sampler.map_id _
-  intro acc
-  induction xs generalizing acc with
-  | nil =>
-    rw [List.map_nil,List.mapM.loop]
-    apply (Release.Refines.pure acc.reverse).congr
-    funext tape
-    simp only [Compact.Sampler.logical,Compact.Sampler.map,Compact.Sampler.run_bind,
-      Compact.Sampler.traverse_run_nil,Compact.Sampler.run_pure]
-    change Compact.viewResult (some (acc.reverse,Compact.cursor tape)) =
-      Compact.viewResult (some (acc.reverse ++ [],Compact.cursor tape))
-    rw [List.append_nil]
-  | cons x xs ih =>
-    rw [List.map_cons,List.mapM.loop]
-    apply ((hr x (by simp)).bind (fun a => ih (fun y hy => hr y (by simp [hy])) (a::acc))).congr
-    funext tape
-    simp only [Compact.Sampler.logical,Compact.Sampler.map,Compact.Sampler.pair,
-      Compact.Sampler.traverse_run_cons,Compact.Sampler.run_bind,Compact.Sampler.run_pure]
-    cases (p x).run (Compact.cursor tape) with
-    | none => rfl
-    | some z =>
-      obtain ⟨a,c⟩ := z
-      cases he : (Compact.Sampler.traverse p xs).run c <;>
-        simp [he,List.reverse_cons,List.append_assoc]
-
-/-- Deterministic postprocessing preserves the successful tape correspondence. -/
-theorem Release.Refines.map {r : Release A} {p : Compact.Sampler A}
-    (hr : Release.Refines r p) (f : A → B) :
-    Release.Refines (r >>= fun a => Pure.pure (f a)) (Compact.Sampler.map f p) :=
-  hr.bind (fun a => Release.Refines.pure (f a))
-
-/-- Successful sampler-backed returns lie in the range of the encoder.
-    This is pointwise, not merely an almost-sure property of the law. -/
-theorem Release.Refines.map_return {r : Release B} {p : Compact.Sampler A} {f : A → B}
-    (hr : Release.Refines r (p.map f)) (h : IO.FS.Handle) (c : Compact.Cursor) (w : Void IO.RealWorld)
-    (b : B) (d : Compact.Cursor) (u : Void IO.RealWorld) (ok : r h c w = .ok (b,d) u) :
-    ∃ a, b = f a := by
-  obtain ⟨more,support⟩ := hr.support h c w b d u ok
-  unfold Compact.Sampler.map at support
-  rw [Compact.Sampler.logical_bind] at support
-  change (p.logical (c.view ++ more) >>= fun (a,tail) => (Compact.Sampler.pure (f a)).logical tail) = _ at support
-  cases hlogical : p.logical (c.view ++ more) with
-  | none => simp [hlogical] at support
-  | some result =>
-    obtain ⟨a,tail⟩ := result
-    rw [hlogical] at support
-    change some (f a,(Compact.cursor tail).view) = some (b,d.view) at support
-    rw [Compact.view_cursor] at support
-    exact ⟨a,(congrArg Prod.fst (Option.some.inj support)).symm⟩
-
-def Error.ofEntropyError : IO.Error → Error
-  | .interrupted .. => .interrupted
-  | _ => .entropy
-
-/-- All sampler-backed native releases use the same entropy driver. -/
-def samplerRelease (p : Compact.Sampler A) : Release A :=
-  fun h c => IO.toEIO Error.ofEntropyError (p.runBuffered h c)
-
-theorem samplerRelease_followsWithin (p : Compact.Sampler A) {cap : Nat} (bound : p.RefillBound cap) :
-    Entropy.FollowsWithin (samplerRelease p) p.logical cap := by
-  intro h ω offsets limit reads i j c w hc hw a t ht budget
-  obtain ⟨d,u,k,he,hk,within,hd,hu⟩ := p.runBuffered_followsHorizon bound (reads.mono budget)
-    i j c w hc hw a t ht le_rfl
-  exact ⟨d,u,k,by simp only [samplerRelease,ioAdapt_apply,he],hk,within,hd,hu⟩
-
-theorem samplerRelease_refines (p : Compact.Sampler A) :
-    Release.Refines (samplerRelease p) p where
-  support := by
-    intro h c w a d u he
-    unfold samplerRelease at he
-    simp only [ioAdapt_apply,Compact.Sampler.runBuffered,eioBind_apply,eioPure_apply] at he
-    cases hs : p.runBufferedCertified h c w with
-    | error err t => rw [hs] at he; contradiction
-    | ok r t =>
-      rw [hs] at he
-      obtain ⟨⟨b,e⟩,chunks,hchunks⟩ := r
-      cases he
-      exact ⟨_,hchunks.sound⟩
-  follows := by
-    intro h ω offsets reads i j c w hc hw a t ht
-    obtain ⟨d,u,k,he,hk,hd,hu⟩ := p.runBuffered_follows h ω offsets reads i j c w hc hw a t ht
-    exact ⟨d,u,k,by simp only [samplerRelease,ioAdapt_apply,he],hk,hd,hu⟩
-
 def DomainKey.accepts (k : DomainKey) (d : k.spec.D)
     (x : @Domain.Carrier k.spec.D k.spec.inst) : Bool :=
   @decide (@Domain.member k.spec.D k.spec.inst d x) (k.spec.memberDecidable d x)
@@ -662,7 +412,7 @@ def ffiSpaceIntegerWidth (s : PackedSpace) : Option UInt64 := some s.info.intege
 @[export odp_lean_space_nan]
 def ffiSpaceNan (s : PackedSpace) : Option UInt64 := some (if s.info.nan then 1 else 0)
 
-def PackedSpace.identity (s : PackedSpace) : s.kind.VerifiedTrans s.kind :=
+def PackedSpace.identity (s : PackedSpace) : s.kind.PureTrans s.kind :=
   OpenDP.identity s.domain s.metric s.compatible
 
 def PackedSpace.same (s t : PackedSpace) : Bool :=
@@ -673,15 +423,16 @@ def PackedSpace.same (s t : PackedSpace) : Bool :=
 
 /-- Host descriptor checks compare identity, not mathematical equality. -/
 private theorem lowerTransformation_rekey (i : SpaceKey) {k l : SpaceKey} (h : k = l)
-    (t : i.VerifiedTrans k) : (show i.Trans l from h ▸ lowerTransformation i k t) =
-      lowerTransformation i l (h ▸ t) := by cases h; rfl
+    (t : i.PureTrans k) (p : Prop) : (show i.Trans l from h ▸ lowerTransformation i k t p) =
+      lowerTransformation i l (h ▸ t) p := by cases h; rfl
 
-@[no_expose] def packTransformation (i o : SpaceKey) (t : i.VerifiedTrans o)
+@[no_expose] def packTransformation (i o : SpaceKey) (t : i.PureTrans o)
     (momentViews : Option Value := none)
     (rowMomentTerms : Option ((d : MomentFieldDomain) ×
     Array (MomentCoordinate (MomentFieldIndex d)) × Std.HashMap (List Nat) (List (Nat × Rat))) :=
       none) : Packed :=
-  ⟨i,o,lowerTransformation i o t,momentViews,rowMomentTerms,i.Builtin ∧ o.Builtin,fun h => ⟨h.1,h.2,t,rfl⟩⟩
+  ⟨i,o,lowerTransformation i o t,momentViews,rowMomentTerms,i.Builtin ∧ o.Builtin,
+    fun h => ⟨h.1,h.2,t,True,rfl⟩⟩
 
 @[no_expose] def Packed.withMomentViews (p : Packed) (views : Value) : Packed :=
   { p with momentViews := some views }
@@ -689,7 +440,7 @@ private theorem lowerTransformation_rekey (i : SpaceKey) {k l : SpaceKey} (h : k
 @[no_expose] def Packed.withRowMomentTerms (p source : Packed) : Packed :=
   { p with rowMomentTerms := source.rowMomentTerms }
 
-theorem packTransformation_certified (i o : SpaceKey) (t : i.VerifiedTrans o)
+theorem packTransformation_certified (i o : SpaceKey) (t : i.PureTrans o)
     (hi : i.Builtin) (ho : o.Builtin) : (packTransformation i o t).certified := ⟨hi,ho⟩
 
 def SpaceKey.mismatch (a b : SpaceKey) : Error :=
@@ -714,21 +465,50 @@ theorem SpaceKey.checkDescriptors_sound (k : SpaceKey)
     simp [SpaceKey.checkDescriptors,hD,hM] at h
   exact ⟨k.sameDomain_sound hd d₁ d₂ hD,k.sameMetric_sound hm m₁ m₂ hM⟩
 
+/-- Built-in checks establish descriptor equality; host token identity does
+    not by itself establish equality of the typed descriptor callbacks. -/
+def SpaceKey.DescriptorAgreement (k : SpaceKey) (d e : k.D) (m n : k.M) : Prop :=
+  ¬ k.Builtin → d = e ∧ m = n
+
+theorem SpaceKey.DescriptorAgreement.ofBuiltin {k : SpaceKey} {d e : k.D} {m n : k.M}
+    (h : k.Builtin) : k.DescriptorAgreement d e m n := fun hn => (hn h).elim
+
+private theorem checkDescriptors_eq {k : SpaceKey} {d e : k.D} {m n : k.M}
+    (h : k.checkDescriptors d e m n = .ok ()) (he : k.DescriptorAgreement d e m n) :
+    d = e ∧ m = n := by
+  classical
+  by_cases hk : k.Builtin
+  · exact k.checkDescriptors_sound hk.1 hk.2 _ _ _ _ h
+  · exact he hk
+
+private theorem transform_assumptions_rekey {i k l : SpaceKey} (h : k = l) (t : i.Trans k) :
+    (show i.Trans l from h ▸ t).assumptions = t.assumptions := by cases h; rfl
+
 @[no_expose] def Packed.chain (p q : Packed) : Except Error Packed :=
   if h : p.output = q.input then do
     let f : p.input.Trans q.input := h ▸ p.value
     match hc : q.input.checkDescriptors f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric with
     | .error e => .error e
-    | .ok () => .ok ⟨p.input,q.output,f.chainUnchecked q.value,none,none,p.certified ∧ q.certified,by
+    | .ok () =>
+      let premise := f.assumptions ∧ q.assumptions ∧ q.input.DescriptorAgreement
+        f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric
+      let z := f.chainWith q.value premise (fun ⟨hp,hq,he⟩ =>
+        ⟨hp,hq,checkDescriptors_eq hc he⟩)
+      .ok ⟨p.input,q.output,z,none,none,p.certified ∧ q.certified,by
         intro ⟨hp,hq⟩
-        obtain ⟨hi,_,t,ht⟩ := p.sound hp
-        obtain ⟨hk,ho,u,hu⟩ := q.sound hq
-        have ht' : f = lowerTransformation p.input q.input (h ▸ t) :=
+        obtain ⟨hi,_,t,pt,ht⟩ := p.sound hp
+        obtain ⟨hk,ho,u,pu,hu⟩ := q.sound hq
+        have ht' : f = lowerTransformation p.input q.input (h ▸ t) pt :=
           (congrArg (fun a : p.input.Trans p.output => (show p.input.Trans q.input from h ▸ a)) ht).trans
-            (lowerTransformation_rekey p.input h t)
-        rw [ht',hu] at hc ⊢
+            (lowerTransformation_rekey p.input h t pt)
+        rw [ht',hu] at hc
         obtain ⟨hd,hm⟩ := q.input.checkDescriptors_sound hk.1 hk.2 _ _ _ _ hc
-        exact ⟨hi,ho,chainCompatible (h ▸ t) u hd hm,rfl⟩⟩
+        refine ⟨hi,ho,chainCompatible (h ▸ t) u hd hm,premise,?_⟩
+        dsimp only [z, Transformation.chainWith, lowerTransformation, Transformation.ofChecked, chainCompatible]
+        congr 1 <;> simp only [congrArg Transformation.inputDomain ht',
+          congrArg Transformation.inputMetric ht', congrArg Transformation.outputDomain hu,
+          congrArg Transformation.outputMetric hu, congrArg Transformation.eval ht',
+          congrArg Transformation.map ht', congrArg Transformation.eval hu, congrArg Transformation.map hu] <;> rfl⟩
   else .error (p.output.mismatch q.input)
 
 theorem Packed.chain_certified (p q r : Packed) (hr : p.chain q = .ok r) :
@@ -780,6 +560,17 @@ theorem PackedSpace.readMember_encoded (s : PackedSpace) (x : Domain.Carrier s.k
     else Except.error Error.failedFunction) = Except.ok x
   simp [ha]
 
+theorem Packed.chain_assumptions (p q r : Packed) (hr : p.chain q = .ok r)
+    (hk : q.input.Builtin) : r.assumptions ↔ p.assumptions ∧ q.assumptions := by
+  unfold Packed.chain at hr
+  split at hr <;> try contradiction
+  rename_i key
+  dsimp only at hr
+  split at hr <;> cases hr
+  have he := transform_assumptions_rekey key p.value
+  exact ⟨fun ⟨hp,hq,_⟩ => ⟨Eq.mp he hp,hq⟩,
+    fun ⟨hp,hq⟩ => ⟨Eq.mpr he hp,hq,SpaceKey.DescriptorAgreement.ofBuiltin hk⟩⟩
+
 def Packed.inputSpace (p : Packed) : PackedSpace :=
   ⟨p.input,p.value.inputDomain,p.value.inputMetric,p.value.inputCompatible⟩
 
@@ -796,7 +587,7 @@ def Packed.invoke (p : Packed) (v : Value) : Except Error Value :=
 
 /-- A successful invocation of a verified leaf preserves the typed output domain
     and returns the exact tagged result of its typed evaluation. -/
-theorem packTransformation_invoke_sound (i o : SpaceKey) (t : i.VerifiedTrans o)
+theorem packTransformation_invoke_sound (i o : SpaceKey) (t : i.PureTrans o)
     (v result : Value) (h : (packTransformation i o t).invoke v = .ok result) :
     ∃ x : Domain.Carrier i.D,
       (∃ raw : i.code.denote, v = .mk i.code raw ∧ x = cast i.carrier_eq.symm raw) ∧
@@ -816,7 +607,7 @@ theorem packTransformation_invoke_sound (i o : SpaceKey) (t : i.VerifiedTrans o)
 /-- A valid, encoded input to a verified transformation produces the
     encoded typed output without an application error. The output remains
     in the domain required by subsequent typed computations. -/
-theorem packTransformation_invoke (i o : SpaceKey) (t : i.VerifiedTrans o)
+theorem packTransformation_invoke (i o : SpaceKey) (t : i.PureTrans o)
     (x : Domain.Carrier i.D) (hx : Domain.member t.inputDomain x) :
     (packTransformation i o t).invoke (.mk i.code (cast i.carrier_eq x)) =
       .ok (.mk o.code (cast o.carrier_eq (t.eval x))) ∧
@@ -927,7 +718,7 @@ def Packed.map (p : Packed) (d : Value) : Except Error Value :=
 
 /-- Successful native map evaluation of a verified leaf retains its exact
     typed map output. An invalid output radius remains an error. -/
-theorem packTransformation_map_sound (i o : SpaceKey) (t : i.VerifiedTrans o)
+theorem packTransformation_map_sound (i o : SpaceKey) (t : i.PureTrans o)
     (d result : Value) (h : (packTransformation i o t).map d = .ok result) :
     ∃ raw : i.distance.denote, d = .mk i.distance raw ∧
       d.validDistance i.metric = true ∧
@@ -971,46 +762,68 @@ def Value.distanceLE (a b : Value) : Option Bool :=
 /-- A common witness relates the executable computation to the typed privacy
     map and sampler, without storing the typed computation in a handle. -/
 theorem MeasurementRefines.postprocess [Domain D] [Metric M] [MetricSpace D M]
-    {r : Measurement D M A (Except Error) Release} {m : VerifiedMeasurement D M A}
+    {r : Internal.MeasurementProgram D M A (Except Error) Release} {m : Measurement D M A Id Compact.Sampler}
     (h : MeasurementRefines r m) (f : A → B) :
     MeasurementRefines (r.postprocess f) (m.postprocess f) :=
   ⟨h.domain,h.metric,h.map,fun x => (h.eval x).map f⟩
 
 theorem MeasurementRefines.rekey {k l : SpaceKey} (h : k = l)
-    {r : k.Meas A} {m : k.VerifiedMeas A} (hr : k.MeasurementRefines r m) :
+    {r : k.Meas A} {m : k.SamplerMeas A} (hr : k.MeasurementRefines r m) :
     l.MeasurementRefines (h ▸ r) (h ▸ m) := by cases h; exact hr
+
+theorem MeasurementRefines.contextual {k : SpaceKey} {r : k.Meas A} {m : k.SamplerMeas A}
+    (h : k.MeasurementRefines r m) (g : NativeSession.Guard) : Contextual.Sound g r :=
+  Contextual.samplerSound m r h.domain h.metric h.map h.eval
+
+private theorem contextual_rekey {k l : SpaceKey} (h : k = l) {r : k.Meas A}
+    {g : NativeSession.Guard} (hr : Contextual.Sound g r) :
+    Contextual.Sound g (show l.Meas A from h ▸ r) := by
+  cases h
+  exact hr
+
+private abbrev PackedMeasurement.rekeyLive (p : PackedMeasurement) {k : SpaceKey} (h : p.input = k) :
+    k.LiveMeasurement Value :=
+  ⟨h ▸ p.value, p.assumptions, fun g hp => contextual_rekey h (p.measurement.checked g hp)⟩
 
 /-- Direct packing is reserved for external contracts and protocol execution
     (which must not be certified by a one-shot sampler witness). -/
 private abbrev PackedMeasurement.withoutSamplerCertificate (k : SpaceKey)
     (value : k.Meas Value) (interactive : Bool) : PackedMeasurement :=
-  ⟨k,value,interactive,False,False.elim⟩
+  if interactive then
+    .ofProgram k value true False False.elim (fun _ => False) (fun _ => False.elim)
+  else
+    ⟨k, Contextual.ofCallback value, false, False, False.elim, fun _ _ => rfl⟩
 
-/-- When a higher-order mechanism transforms both execution and accounting,
-    it must do so for any certified interpretation of its child. -/
-private def replaceSamplerAt (k : SpaceKey) {old : k.Meas Value} {cert : Prop}
+/-- Pack the resulting program once. The live proof is independent of any
+    finite-tape witness; the replay proof separately transforms a child witness. -/
+private def packDerivedMeasurement (k : SpaceKey) {old : k.Meas Value} {cert : Prop}
     (sound : cert → k.Builtin ∧ ∃ m, k.MeasurementRefines old m) (r : k.Meas Value)
-    (preserves : ∀ m, k.MeasurementRefines old m → ∃ t, k.MeasurementRefines r t) : PackedMeasurement :=
-  ⟨k,r,false,cert,fun hp => by
+    (preserves : ∀ m, k.MeasurementRefines old m → ∃ t, k.MeasurementRefines r t)
+    (premise : NativeSession.Guard → Prop)
+    (valid : ∀ g, premise g → Contextual.Sound g r) : PackedMeasurement :=
+  .ofProgram k r false cert (fun hp => by
     obtain ⟨hk,m,hm⟩ := sound hp
-    exact ⟨hk,rfl,preserves m hm⟩⟩
+    exact ⟨hk,rfl,preserves m hm⟩) premise (fun g h => ⟨rfl,valid g h⟩)
 
-private abbrev PackedMeasurement.replaceSampler (p : PackedMeasurement) (r : p.input.Meas Value)
+private abbrev PackedMeasurement.derive (p : PackedMeasurement) (r : p.input.Meas Value)
     (preserves : ∀ m, p.input.MeasurementRefines p.value m →
-      ∃ t, p.input.MeasurementRefines r t) : PackedMeasurement :=
-  replaceSamplerAt p.input (fun h => ⟨(p.sound h).1,(p.sound h).2.2⟩) r preserves
+      ∃ t, p.input.MeasurementRefines r t)
+    (valid : ∀ g, p.assumptions g → Contextual.Sound g r) : PackedMeasurement :=
+  packDerivedMeasurement p.input (fun h => ⟨(p.sound h).1,(p.sound h).2.2⟩) r preserves p.assumptions valid
 
 /-- The verified sampler path requires unconditional agreement of the
     executable map and release with the verified sampler. `Builtin` is
     still tracked by the legacy certificate for descriptor consumers; it
     is not a precondition of this construction proof. -/
 @[no_expose] def PackedMeasurement.ofVerifiedSampler (k : SpaceKey) (r : k.Meas Value)
-    (refines : ∃ m : k.VerifiedMeas Value, k.MeasurementRefines r m) : PackedMeasurement :=
-  ⟨k,r,false,k.Builtin,fun hk => ⟨hk,rfl,refines⟩⟩
+    (refines : ∃ m : k.SamplerMeas Value, k.MeasurementRefines r m) : PackedMeasurement :=
+  .ofProgram k r false k.Builtin (fun hk => ⟨hk,rfl,refines⟩) (fun _ => True) (fun g _ => by
+    obtain ⟨_, hr⟩ := refines
+    exact ⟨rfl, hr.contextual g⟩)
 
 /-- Lower a verified leaf once. All subsequent composition uses the same
     executable computation type as a trusted foreign leaf. -/
-@[no_expose] def packMeasurement (k : SpaceKey) (out : Code) (m : k.VerifiedMeas out.denote) :
+@[no_expose] def packMeasurement (k : SpaceKey) (out : Code) (m : k.SamplerMeas out.denote) :
     PackedMeasurement :=
   let r : k.Meas out.denote :=
     { inputDomain := m.inputDomain, inputMetric := m.inputMetric,
@@ -1020,20 +833,25 @@ private abbrev PackedMeasurement.replaceSampler (p : PackedMeasurement) (r : p.i
     ⟨m.postprocess (Value.mk out), (show k.MeasurementRefines r m from
       ⟨rfl,rfl,fun _ => rfl,fun x => samplerRelease_refines (m.eval x)⟩).postprocess _⟩
 
-theorem packMeasurement_certified (k : SpaceKey) (out : Code) (m : k.VerifiedMeas out.denote)
+theorem packMeasurement_assumptions (k : SpaceKey) (out : Code) (m : k.SamplerMeas out.denote)
+    (g : NativeSession.Guard) : (packMeasurement k out m).assumptions g := by
+  unfold packMeasurement PackedMeasurement.ofVerifiedSampler
+  exact trivial
+
+theorem packMeasurement_certified (k : SpaceKey) (out : Code) (m : k.SamplerMeas out.denote)
     (hk : k.Builtin) : (packMeasurement k out m).certified := hk
 
 /-- A packed verified leaf runs the certified buffered driver. The
     public Value encoding is deterministic and consumes no entropy. -/
 theorem packMeasurement_eval_refines (k : SpaceKey) (out : Code)
-    (m : k.VerifiedMeas out.denote) (x : Domain.Carrier k.D) :
+    (m : k.SamplerMeas out.denote) (x : Domain.Carrier k.D) :
     ∃ hk : (packMeasurement k out m).input = k,
       Release.Refines ((show k.Meas Value from hk ▸ (packMeasurement k out m).value).eval x)
       (Compact.Sampler.map (Value.mk out) (m.eval x)) := by
   exact ⟨by unfold packMeasurement; rfl,(samplerRelease_refines (m.eval x)).map (Value.mk out)⟩
 
 theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
-    (m : k.VerifiedMeas out.denote) (x : Domain.Carrier k.D) {cap : Nat}
+    (m : k.SamplerMeas out.denote) (x : Domain.Carrier k.D) {cap : Nat}
     (bound : (m.eval x).RefillBound cap) :
     ∃ hk : (packMeasurement k out m).input = k,
       Entropy.FollowsWithin ((show k.Meas Value from hk ▸ (packMeasurement k out m).value).eval x)
@@ -1045,19 +863,20 @@ theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
     let f : p.input.Trans q.input := h ▸ p.value
     match hc : q.input.checkDescriptors f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric with
     | .error e => .error e
-    | .ok () => .ok ⟨p.input,f.thenMeasurementUnchecked q.value
-        (fun r k h c => match r with
-          | .ok x => k x h c
-          | .error e => throw e),q.interactive,p.certified ∧ q.certified,by
+    | .ok () => .ok ⟨p.input, Contextual.preprocess f q.measurement
+        (q.input.DescriptorAgreement f.outputDomain q.value.inputDomain f.outputMetric q.value.inputMetric)
+        (checkDescriptors_eq hc),
+        q.interactive, p.certified ∧ q.certified, (by
         intro ⟨hp,hq⟩
-        obtain ⟨hi,_,t,ht⟩ := p.sound hp
+        obtain ⟨hi,_,t,pt,ht⟩ := p.sound hp
         obtain ⟨hk,hni,u,hu⟩ := q.sound hq
-        have ht' : f = lowerTransformation p.input q.input (h ▸ t) :=
+        have ht' : f = lowerTransformation p.input q.input (h ▸ t) pt :=
           (congrArg (fun a : p.input.Trans p.output => (show p.input.Trans q.input from h ▸ a)) ht).trans
-            (lowerTransformation_rekey p.input h t)
+            (lowerTransformation_rekey p.input h t pt)
         rw [ht',hu.domain,hu.metric] at hc
         obtain ⟨hd,hm⟩ := q.input.checkDescriptors_sound hk.1 hk.2 _ _ _ _ hc
         refine ⟨hi,hni,thenMeasurementCompatible (h ▸ t) u hd hm,?_⟩
+        change p.input.MeasurementRefines (f.thenMeasurementUnchecked q.value Contextual.liftEval) _
         rw [ht']
         refine ⟨rfl,rfl,?_,?_⟩
         · intro d
@@ -1065,7 +884,8 @@ theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
           exact hu.map _
         · intro x
           change Release.Refines (q.value.eval ((h ▸ t).eval x)) (u.eval ((h ▸ t).eval x))
-          exact hu.eval _⟩
+          exact hu.eval _),
+        (fun g ⟨_,hq,_⟩ => (q.valid g hq).1)⟩
   else .error (p.output.mismatch q.input)
 
 @[no_expose] def PackedMeasurement.pair (p q : PackedMeasurement) : Except Error PackedMeasurement :=
@@ -1073,8 +893,11 @@ theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
     let f : q.input.Meas Value := h ▸ p.value
     match hc : q.input.checkDescriptors f.inputDomain q.value.inputDomain f.inputMetric q.value.inputMetric with
     | .error e => .error e
-    | .ok () => .ok ⟨q.input,(f.pairUnchecked q.value).postprocess (fun (a,b) => a.pair b),
-        p.interactive || q.interactive,p.certified ∧ q.certified,by
+    | .ok () => .ok ⟨q.input, Contextual.postprocess
+        (Contextual.pair (p.rekeyLive h) q.measurement
+          (q.input.DescriptorAgreement f.inputDomain q.value.inputDomain f.inputMetric q.value.inputMetric)
+          (checkDescriptors_eq hc)) (fun (a,b) => a.pair b),
+        p.interactive || q.interactive, p.certified ∧ q.certified, (by
         intro ⟨hp,hq⟩
         obtain ⟨_,hnp,t,ht⟩ := p.sound hp
         obtain ⟨hk,hnq,u,hu⟩ := q.sound hq
@@ -1088,7 +911,8 @@ theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
           change (do let a ← f.map d; let b ← q.value.map d; pure (a.product b)) = _
           rw [ht'.map d,hu.map d]; rfl
         · intro x
-          exact (ht'.eval x).bind (fun a => (hu.eval x).bind (fun b => Release.Refines.pure (a,b)))⟩
+          exact (ht'.eval x).bind (fun a => (hu.eval x).bind (fun b => Release.Refines.pure (a,b)))),
+        (fun g ⟨hp,hq,_⟩ => by simp [(p.valid g hp).1,(q.valid g hq).1])⟩
   else .error (p.input.mismatch q.input)
 
 theorem Packed.thenMeasurement_certified (p : Packed) (q r : PackedMeasurement)
@@ -1107,16 +931,45 @@ theorem PackedMeasurement.pair_certified (p q r : PackedMeasurement) (hr : p.pai
   split at hr <;> cases hr
   rfl
 
+theorem Packed.thenMeasurement_assumptions (p : Packed) (q r : PackedMeasurement)
+    (hr : p.thenMeasurement q = .ok r) (hk : q.input.Builtin) (g : NativeSession.Guard) :
+    r.assumptions g ↔ p.assumptions ∧ q.assumptions g := by
+  unfold Packed.thenMeasurement at hr
+  split at hr <;> try contradiction
+  rename_i h
+  dsimp only at hr
+  split at hr <;> cases hr
+  have ht := transform_assumptions_rekey h p.value
+  exact ⟨fun ⟨hp,hq,_⟩ => ⟨Eq.mp ht hp,hq⟩,
+    fun ⟨hp,hq⟩ => ⟨Eq.mpr ht hp,hq,SpaceKey.DescriptorAgreement.ofBuiltin hk⟩⟩
+
+theorem PackedMeasurement.pair_assumptions (p q r : PackedMeasurement)
+    (hr : p.pair q = .ok r) (hk : q.input.Builtin) (g : NativeSession.Guard) :
+    r.assumptions g ↔ p.assumptions g ∧ q.assumptions g := by
+  unfold PackedMeasurement.pair at hr
+  split at hr <;> try contradiction
+  dsimp only at hr
+  split at hr <;> cases hr
+  exact ⟨fun ⟨hp,hq,_⟩ => ⟨hp,hq⟩,
+    fun ⟨hp,hq⟩ => ⟨hp,hq,SpaceKey.DescriptorAgreement.ofBuiltin hk⟩⟩
+
 /-- Lean-defined deterministic postprocessing has a verified pure semantics.
     The exported host-callback operation below deliberately does not use it. -/
 @[no_expose] def PackedMeasurement.postprocess (p : PackedMeasurement) (f : Value → Value) :
     Except Error PackedMeasurement :=
   if p.interactive then .error .type
-  else .ok (p.replaceSampler (p.value.postprocess f)
-    (fun m hm => ⟨m.postprocess f,hm.postprocess f⟩))
+  else .ok (p.derive (p.value.postprocess f) (fun m hm => ⟨m.postprocess f,hm.postprocess f⟩)
+    (fun g h => Contextual.postprocessSound (p.valid g h).2 f))
 
 theorem PackedMeasurement.postprocess_certified (p r : PackedMeasurement) (f : Value → Value)
     (hr : p.postprocess f = .ok r) : r.certified ↔ p.certified := by
+  unfold PackedMeasurement.postprocess at hr
+  split at hr <;> cases hr
+  rfl
+
+theorem PackedMeasurement.postprocess_assumptions (p r : PackedMeasurement) (f : Value → Value)
+    (hr : p.postprocess f = .ok r) (g : NativeSession.Guard) :
+    r.assumptions g ↔ p.assumptions g := by
   unfold PackedMeasurement.postprocess at hr
   split at hr <;> cases hr
   rfl
@@ -1148,18 +1001,40 @@ def ffiMeasureRecordApproxDP (p : PackedMeasurement) (epsilon delta : UInt64) :
   let e := Numerics.ofFloat (Float.ofBits epsilon)
   let _ ← Model.toRat? e
   let b : ApproxDP := ⟨e,d⟩
-  return p.replaceSampler { p.value with map := fun r => recordApproxDP b <$> p.value.map r } (by
+  return p.derive { p.value with map := fun r => recordApproxDP b <$> p.value.map r } (by
     intro m hm
-    let t : p.input.VerifiedMeas Value := { m with
+    let t : p.input.SamplerMeas Value := { m with
       map := fun r => recordApproxDP b (m.map r)
-      private' := fun x y r hx hy hc =>
+      checked := fun _ _ => ⟨m.normalized, fun x y r hx hy hc =>
         recordApproxDP_sound b (m.map r) _ _ (m.private' x y r hx hy hc)
-          (m.normalized x hx) (m.normalized y hy) }
+          (m.normalized x hx) (m.normalized y hy)⟩ }
     refine ⟨t,hm.domain,hm.metric,?_,hm.eval⟩
     intro r
     change recordApproxDP b <$> p.value.map r = _
     rw [hm.map r]
     rfl)
+    (fun g hp => Contextual.transferSound (p.valid g hp).2 rfl rfl rfl (by
+      intro r bound hb
+      change recordApproxDP b <$> p.value.map r = .ok bound at hb
+      cases he : p.value.map r with
+      | error e => simp [he, Functor.map, Except.map] at hb
+      | ok a =>
+        have hba : recordApproxDP b a = bound := Except.ok.inj (he ▸ hb)
+        exact ⟨a, rfl, fun lp lq h => hba ▸ recordApproxDP_sound b a lp lq h lp.tsum_coe lq.tsum_coe⟩))
+
+theorem ffiMeasureRecordApproxDP_assumptions (p r : PackedMeasurement) (epsilon delta : UInt64)
+    (hr : ffiMeasureRecordApproxDP p epsilon delta = some r) (g : NativeSession.Guard) :
+    r.assumptions g ↔ p.assumptions g := by
+  unfold ffiMeasureRecordApproxDP at hr
+  split at hr
+  · contradiction
+  · cases hd : decodeFloat (Float.ofBits delta) <;> rw [hd] at hr
+    · contradiction
+    · cases he : Model.toRat? (Numerics.ofFloat (Float.ofBits epsilon)) <;>
+        simp only [Option.bind_eq_bind, Option.bind, he, Option.pure_def, Option.some.injEq] at hr
+      · contradiction
+      subst r
+      exact Iff.rfl
 
 private def PackedMeasurement.rekey (k : SpaceKey) (p : PackedMeasurement) :
     Except Error (k.Meas Value) :=
@@ -1191,15 +1066,23 @@ private theorem mapM_ok_mem {f : A → Except E B} {xs : List A} {ys : List B}
 
 private theorem PackedMeasurement.rekey_refines (k : SpaceKey) (p : PackedMeasurement)
     (hp : p.certified) {r : k.Meas Value} (hr : p.rekey k = .ok r) :
-    ∃ t : k.VerifiedMeas Value, k.MeasurementRefines r t := by
+    ∃ t : k.SamplerMeas Value, k.MeasurementRefines r t := by
   obtain ⟨_,_,t,ht⟩ := p.sound hp
   unfold PackedMeasurement.rekey at hr
   split at hr
   next h => cases h; cases hr; exact ⟨t,ht⟩
   next => contradiction
 
+private theorem PackedMeasurement.rekey_contextual (k : SpaceKey) (p : PackedMeasurement)
+    {g : NativeSession.Guard} (hp : p.assumptions g) {r : k.Meas Value} (hr : p.rekey k = .ok r) :
+    Contextual.Sound g r := by
+  unfold PackedMeasurement.rekey at hr
+  split at hr
+  next h => cases hr; exact contextual_rekey h (p.valid g hp).2
+  next => contradiction
+
 private theorem composeMaps (k : SpaceKey) (d : Metric.Distance k.M)
-    (rs : List (k.Meas Value)) (ts : List (k.VerifiedMeas Value))
+    (rs : List (k.Meas Value)) (ts : List (k.SamplerMeas Value))
     (h : List.Forall₂ (fun r t => r.map d = .ok (t.map d)) rs ts) :
     compositionGuaranteeM (F := Except Error) (fun r => r.map d) rs =
       .ok (compositionGuarantee (fun t => t.map d) ts) := by
@@ -1213,17 +1096,17 @@ private theorem composeMaps (k : SpaceKey) (d : Metric.Distance k.M)
         let a ← r.map d
         let b ← compositionGuaranteeM (F := Except Error) (fun (m : k.Meas Value) => m.map d) (u :: rs)
         pure (a.product b)) = .ok ((t.map d).product
-          (compositionGuarantee (fun (m : k.VerifiedMeas Value) => m.map d) (v :: ts)))
+          (compositionGuarantee (fun (m : k.SamplerMeas Value) => m.map d) (v :: ts)))
       rw [hm,ih]; rfl
 
 private theorem composeRefines (k : SpaceKey) (first : k.Meas Value)
     (hk : k.Builtin) (ms : List (k.Meas Value))
     (hd : (ms.all fun m => k.sameDomain first.inputDomain m.inputDomain) = true)
     (hm : (ms.all fun m => k.sameMetric first.inputMetric m.inputMetric) = true)
-    (hs : ∀ m ∈ ms, ∃ t : k.VerifiedMeas Value, k.MeasurementRefines m t) :
-    ∃ t : k.VerifiedMeas (List Value),
+    (hs : ∀ m ∈ ms, ∃ t : k.SamplerMeas Value, k.MeasurementRefines m t) :
+    ∃ t : k.SamplerMeas (List Value),
       k.MeasurementRefines
-        (Measurement.composeUnchecked first.inputDomain first.inputMetric first.inputCompatible ms id) t := by
+        (Internal.MeasurementProgram.composeUnchecked first.inputDomain first.inputMetric first.inputCompatible ms id) t := by
   classical
   let witness (r : {r // r ∈ ms}) := (hs r.val r.property).choose
   have hw (r : {r // r ∈ ms}) : k.MeasurementRefines r.val (witness r) :=
@@ -1249,7 +1132,7 @@ private theorem composeRefines (k : SpaceKey) (first : k.Meas Value)
     exact ht.congr (by
       funext tape
       exact congrArg Compact.viewResult
-        (Compact.Sampler.traverse_map_run (fun (t : k.VerifiedMeas Value) => t.eval x)
+        (Compact.Sampler.traverse_map_run (fun (t : k.SamplerMeas Value) => t.eval x)
           witness ms.attach (Compact.cursor tape)).symm)
 
 /-- A flat composition uses the same executable list traversal for certified
@@ -1265,9 +1148,10 @@ private theorem composeRefines (k : SpaceKey) (first : k.Meas Value)
     | .ok ms =>
       if hd : (ms.all fun m => k.sameDomain first.value.inputDomain m.inputDomain) = true then
         if hm : (ms.all fun m => k.sameMetric first.value.inputMetric m.inputMetric) = true then
-          .ok ⟨k,(Measurement.composeUnchecked first.value.inputDomain first.value.inputMetric
-            first.value.inputCompatible ms id).postprocess (fun xs => Value.list xs.toArray),
-            (first :: rest).any (·.interactive),∀ p ∈ first :: rest, p.certified,by
+          .ok (.ofProgram k
+            ((Internal.MeasurementProgram.composeUnchecked first.value.inputDomain first.value.inputMetric
+              first.value.inputCompatible ms id).postprocess (fun xs => Value.list xs.toArray))
+            ((first :: rest).any (·.interactive)) (∀ p ∈ first :: rest, p.certified) (by
             intro hps
             have hk := (first.sound (hps first List.mem_cons_self)).1
             have hni : (first :: rest).any (·.interactive) = false :=
@@ -1276,7 +1160,21 @@ private theorem composeRefines (k : SpaceKey) (first : k.Meas Value)
               intro r hr
               obtain ⟨p,hp,he⟩ := mapM_ok_mem hu hr
               exact p.rekey_refines k (hps p hp) he)
-            exact ⟨hk,hni,t.postprocess _,ht.postprocess _⟩⟩
+            exact ⟨hk,hni,t.postprocess _,ht.postprocess _⟩)
+            (fun g => (∀ p ∈ first :: rest, p.assumptions g) ∧ ∀ r ∈ ms,
+              k.DescriptorAgreement first.value.inputDomain r.inputDomain
+                first.value.inputMetric r.inputMetric)
+            (fun g ⟨hps,hdesc⟩ => by
+              have hni : (first :: rest).any (·.interactive) = false :=
+                List.any_eq_false.mpr (fun p hp => by simp [(p.valid g (hps p hp)).1])
+              refine ⟨hni,Contextual.postprocessSound (Contextual.composeSound _ _ _ _ ?_) _⟩
+              intro r hr
+              have hc : k.checkDescriptors first.value.inputDomain r.inputDomain
+                  first.value.inputMetric r.inputMetric = .ok () := by
+                simp [SpaceKey.checkDescriptors,List.all_eq_true.mp hd r hr,List.all_eq_true.mp hm r hr]
+              obtain ⟨hd',hm'⟩ := checkDescriptors_eq hc (hdesc r hr)
+              obtain ⟨p,hp,he⟩ := mapM_ok_mem hu hr
+              exact ⟨hd',hm',p.rekey_contextual k (hps p hp) he⟩))
         else .error .metricMismatch
       else .error .domainMismatch
 
@@ -1291,6 +1189,19 @@ theorem PackedMeasurement.compose_certified (ps : List PackedMeasurement) (r : P
     split at hr <;> try contradiction
     split at hr <;> cases hr
     rfl
+
+theorem PackedMeasurement.compose_assumptions (ps : List PackedMeasurement) (r : PackedMeasurement)
+    (hr : PackedMeasurement.compose ps = .ok r) (hk : r.input.Builtin) (g : NativeSession.Guard) :
+    r.assumptions g ↔ ∀ p ∈ ps, p.assumptions g := by
+  cases ps with
+  | nil => contradiction
+  | cons first rest =>
+    unfold PackedMeasurement.compose at hr
+    dsimp only at hr
+    split at hr <;> try contradiction
+    split at hr <;> try contradiction
+    split at hr <;> cases hr
+    exact ⟨And.left, fun hp => ⟨hp, fun _ _ => SpaceKey.DescriptorAgreement.ofBuiltin hk⟩⟩
 
 def PackedMeasurement.map (p : PackedMeasurement) (d : Value) : Except Error Value := do
   let raw ← d.readDistance p.input
@@ -1308,7 +1219,7 @@ def PackedMeasurement.onSpace (p : PackedMeasurement) (s : PackedSpace) (space :
 theorem PackedMeasurement.inputSpace_eq (p : PackedMeasurement) (s : PackedSpace) (key : p.input = s.kind)
     (domain : (key ▸ p.value : s.kind.Meas Value).inputDomain = s.domain)
     (metric : (key ▸ p.value : s.kind.Meas Value).inputMetric = s.metric) : p.inputSpace = s := by
-  rcases p with ⟨k,m,_,_,_⟩
+  rcases p with ⟨k,m,_,_,_,_⟩
   rcases s with ⟨l,d,m',_⟩
   change k = l at key
   cases key
@@ -1321,7 +1232,7 @@ theorem PackedMeasurement.inputSpace_eq (p : PackedMeasurement) (s : PackedSpace
     once and passes its actual mapped distance to the original partial map. -/
 theorem Packed.thenMeasurement_execution (p : Packed) (q r : PackedMeasurement)
     (builtIn : q.input.Builtin) (cert : p.certified) (h : p.thenMeasurement q = .ok r) :
-    ∃ (t : p.input.VerifiedTrans q.input) (space : r.inputSpace = p.inputSpace),
+    ∃ (t : p.input.PureTrans q.input) (space : r.inputSpace = p.inputSpace),
       t.inputDomain = p.value.inputDomain ∧ t.inputMetric = p.value.inputMetric ∧
       t.outputDomain = q.value.inputDomain ∧ t.outputMetric = q.value.inputMetric ∧
       let m := r.onSpace p.inputSpace space
@@ -1334,16 +1245,16 @@ theorem Packed.thenMeasurement_execution (p : Packed) (q r : PackedMeasurement)
     next => contradiction
     next checked =>
       cases h
-      obtain ⟨_,_,t,ht⟩ := p.sound cert
-      let f : p.input.VerifiedTrans q.input := key ▸ t
-      have lower : (key ▸ p.value : p.input.Trans q.input) = lowerTransformation p.input q.input f :=
+      obtain ⟨_,_,t,pt,ht⟩ := p.sound cert
+      let f : p.input.PureTrans q.input := key ▸ t
+      have lower : (key ▸ p.value : p.input.Trans q.input) = lowerTransformation p.input q.input f pt :=
         (congrArg (fun a : p.input.Trans p.output => (show p.input.Trans q.input from key ▸ a)) ht).trans
-          (lowerTransformation_rekey p.input key t)
+          (lowerTransformation_rekey p.input key t pt)
       rw [lower] at checked
       obtain ⟨hd,hm⟩ := q.input.checkDescriptors_sound builtIn.1 builtIn.2 _ _ _ _ checked
-      have inDesc {k l : SpaceKey} (h : k = l) (v : p.input.VerifiedTrans k) :
-          (h ▸ v : p.input.VerifiedTrans l).inputDomain = v.inputDomain ∧
-          (h ▸ v : p.input.VerifiedTrans l).inputMetric = v.inputMetric := by cases h; exact ⟨rfl,rfl⟩
+      have inDesc {k l : SpaceKey} (h : k = l) (v : p.input.PureTrans k) :
+          (h ▸ v : p.input.PureTrans l).inputDomain = v.inputDomain ∧
+          (h ▸ v : p.input.PureTrans l).inputMetric = v.inputMetric := by cases h; exact ⟨rfl,rfl⟩
       have nativeDesc {k l : SpaceKey} (h : k = l) (v : p.input.Trans k) :
           let u : p.input.Trans l := h ▸ v
           u.inputDomain = v.inputDomain ∧ u.inputMetric = v.inputMetric := by cases h; exact ⟨rfl,rfl⟩
@@ -1358,12 +1269,12 @@ theorem Packed.thenMeasurement_execution (p : Packed) (q r : PackedMeasurement)
       · rw [ht]; exact (inDesc key t).2
       · intro x
         change (show p.input.Meas Value from (key ▸ p.value : p.input.Trans q.input).thenMeasurementUnchecked q.value
-          (fun z k h c => match z with | .ok a => k a h c | .error e => throw e)).eval x = _
+          Contextual.liftEval).eval x = _
         rw [lower]
         rfl
       · intro d
         change (show p.input.Meas Value from (key ▸ p.value : p.input.Trans q.input).thenMeasurementUnchecked q.value
-          (fun z k h c => match z with | .ok a => k a h c | .error e => throw e)).map d = _
+          Contextual.liftEval).map d = _
         rw [lower]
         rfl
   next => contradiction
@@ -1412,7 +1323,7 @@ theorem PackedMeasurement.compose_execution (p : PackedMeasurement) (ps : List P
     ∃ (ms : List (p.input.Meas Value)) (out : r.input = p.input),
       List.Forall₂ (fun operand m => ∃ key : operand.input = p.input, m = key ▸ operand.value) (p :: ps) ms ∧
       let m : p.input.Meas Value := out ▸ r.value
-      (∀ x, m.eval x = (Measurement.composeUnchecked p.value.inputDomain p.value.inputMetric
+      (∀ x, m.eval x = (Internal.MeasurementProgram.composeUnchecked p.value.inputDomain p.value.inputMetric
         p.value.inputCompatible ms id |>.postprocess (fun xs => Value.list xs.toArray)).eval x) ∧
       ∀ d, m.map d = compositionGuaranteeM (fun (m : p.input.Meas Value) => m.map d) ms := by
   have ordered : ∀ qs (ms : List (p.input.Meas Value)), qs.mapM (PackedMeasurement.rekey p.input) = .ok ms →
@@ -1479,7 +1390,7 @@ def ffiUserQueryableEval (v q : Value) : EIO UInt64 Value :=
   else none
 
 /-- The foreign comparator is trusted runtime evidence only. It never
-    constructs a proof or a VerifiedTransformation/Measurement. -/
+    constructs a proof or a Transformation/Measurement. -/
 def PackedSpace.compareDistance (s : PackedSpace) (a b : Value) : Option Bool := do
   if let some m := s.hostMetric? then
     let x ← a.as .host
@@ -1600,7 +1511,7 @@ private theorem Packed.check_success (p : Packed) (dIn dOut : Value)
 
 /-- A successful native check of a verified transformation certifies stability
     at the requested output distance, not merely at its computed map. -/
-theorem packTransformation_check_sound (i o : SpaceKey) (t : i.VerifiedTrans o)
+theorem packTransformation_check_sound (i o : SpaceKey) (t : i.PureTrans o)
     (hd : o.domain ≠ .host) (hm : o.metric ≠ .host)
     (dIn dOut : Value) (h : (packTransformation i o t).check dIn dOut = .ok 1) :
     ∃ a : i.distance.denote, ∃ b : o.distance.denote,
@@ -1639,20 +1550,22 @@ theorem packTransformation_check_sound (i o : SpaceKey) (t : i.VerifiedTrans o)
 @[no_expose, export odp_lean_make_extrinsic_transformation]
 def ffiMakeExtrinsicTransformation (input output : PackedSpace)
     (eval map : ForeignCallback) : Packed :=
-  ⟨input.kind,output.kind,{
-      inputDomain := input.domain, inputMetric := input.metric,
-      outputDomain := output.domain, outputMetric := output.metric,
-      inputCompatible := input.compatible, outputCompatible := output.compatible,
-      eval := fun x => do
-        let some y := eval (.mk input.kind.code (cast input.kind.carrier_eq x)) | throw .callback
-        output.readMember y,
-      map := fun d => do
-        let x : Value := .mk input.kind.distance (cast input.kind.distance_eq d)
-        if !x.validDistance input.kind.metric then throw .invalidDistance
-        let some r := map x | throw .callback
-        let y ← r.readDistance output.kind
-        return cast output.kind.distance_eq.symm y
-      },none,none,False,False.elim⟩
+  let t : input.kind.Trans output.kind := .callback input.domain input.metric output.domain output.metric
+    (fun x => do
+      let some y := eval (.mk input.kind.code (cast input.kind.carrier_eq x)) | throw .callback
+      output.readMember y)
+    (fun d => do
+      let x : Value := .mk input.kind.distance (cast input.kind.distance_eq d)
+      if !x.validDistance input.kind.metric then throw .invalidDistance
+      let some r := map x | throw .callback
+      let y ← r.readDistance output.kind
+      return cast output.kind.distance_eq.symm y)
+    input.compatible output.compatible
+  ⟨input.kind,output.kind,t,none,none,False,False.elim⟩
+
+theorem extrinsicTransformation_assumptions (i o : PackedSpace) (f g : ForeignCallback) :
+    (ffiMakeExtrinsicTransformation i o f g).assumptions ↔
+      (ffiMakeExtrinsicTransformation i o f g).value.IsSound := Iff.rfl
 
 theorem extrinsicTransformation_not_certified (i o : PackedSpace) (f g : ForeignCallback) :
     ¬ (ffiMakeExtrinsicTransformation i o f g).certified := id
@@ -1707,7 +1620,7 @@ theorem Packed.native_stability (p : Packed) (cert : p.certified)
       mapped = .mk p.output.distance (cast p.output.distance_eq r) ∧
       Domain.member p.value.outputDomain a ∧ Domain.member p.value.outputDomain b ∧
       MetricSpace.close p.value.outputDomain p.value.outputMetric a b r := by
-  obtain ⟨_,_,t,ht⟩ := p.sound cert
+  obtain ⟨_,_,t,_,ht⟩ := p.sound cert
   have mx := (PackedSpace.readMember_sound p.inputSpace v x hx).2
   have my := (PackedSpace.readMember_sound p.inputSpace w y hy).2
   change Domain.member p.value.inputDomain x at mx
@@ -1717,10 +1630,10 @@ theorem Packed.native_stability (p : Packed) (cert : p.certified)
   refine ⟨t.eval x,t.eval y,r,?_,?_,?_,?_,?_,?_⟩
   · unfold ffiInvoke Packed.invoke
     rw [hx]
-    simp [ht,lowerTransformation,Except.mapError]
+    simp [ht,lowerTransformation,Transformation.ofChecked,Except.mapError]
   · unfold ffiInvoke Packed.invoke
     rw [hy]
-    simp [ht,lowerTransformation,Except.mapError]
+    simp [ht,lowerTransformation,Transformation.ofChecked,Except.mapError]
   · unfold ffiMap Packed.map at hmap
     rw [hd,ht] at hmap
     let out := Value.mk p.output.distance (cast p.output.distance_eq r)
@@ -1769,64 +1682,6 @@ theorem Packed.native_check (p : Packed) (cert : p.certified) (dIn dOut v w : Va
     (cast p.output.distance_eq.symm (cast p.output.distance_eq r))
   simpa only [cast_cast,cast_eq] using hstable
 
-/-- Execute one release with a fresh entropy cursor. -/
-def runRelease (p : Release A) : EIO Error A := do
-  let h ← IO.toEIO Error.ofEntropyError Entropy.openSource
-  let (a,_) ← p h (Compact.cursor [])
-  return a
-
-theorem runRelease_open (r : Release A) (w v : Void IO.RealWorld) (h : IO.FS.Handle)
-    (he : Entropy.openSource w = .ok h v) :
-    runRelease r w = (match r h (Compact.cursor []) v with
-      | .ok (a,_) u => .ok a u
-      | .error err u => .error err u) := by
-  unfold runRelease
-  simp only [eioBind_apply,ioAdapt_apply,he,eioPure_apply]
-  cases ht : r h (Compact.cursor []) v with
-  | error err u => rfl
-  | ok pair u => cases pair; rfl
-
-/-- Extract the actual release evaluation from a successful invocation.
-    The entropy handle is opened first and the cursor starts empty. -/
-theorem runRelease_success (r : Release A) (w : Void IO.RealWorld) (a : A)
-    (u : Void IO.RealWorld) (he : runRelease r w = .ok a u) :
-    ∃ h v d, IO.toEIO Error.ofEntropyError Entropy.openSource w = .ok h v ∧
-      r h (Compact.cursor []) v = .ok (a,d) u := by
-  let c := Compact.cursor []
-  unfold runRelease at he
-  rw [eioBind_apply] at he
-  cases hs : IO.toEIO Error.ofEntropyError Entropy.openSource w with
-  | error err v =>
-    rw [hs] at he
-    contradiction
-  | ok h v =>
-    rw [hs] at he
-    change ((r h c >>= fun z => Pure.pure z.1) : EIO Error A) v = .ok a u at he
-    rw [eioBind_apply] at he
-    cases ht : r h c v with
-    | error err t =>
-      rw [ht] at he
-      contradiction
-    | ok z t =>
-      obtain ⟨b,d⟩ := z
-      rw [ht] at he
-      change (Pure.pure b : EIO Error A) t = .ok a u at he
-      rw [eioPure_apply] at he
-      cases he
-      exact ⟨h,v,d,rfl,ht⟩
-
-/-- Successful invocation starts with an empty cursor. Its result is a
-    successful observation of the same finite-tape sampler. This is a
-    support statement, not an equality of probability laws. -/
-theorem runRelease_refines {r : Release A} {p : Compact.Sampler A}
-    (hr : Release.Refines r p) (w : Void IO.RealWorld) (a : A)
-    (u : Void IO.RealWorld) (he : runRelease r w = .ok a u) :
-    ∃ tape rest, p.logical tape = some (a,rest) := by
-  obtain ⟨h,v,d,_,ht⟩ := runRelease_success r w a u he
-  let c := Compact.cursor []
-  obtain ⟨more,hm⟩ := hr.support h c v a d u ht
-  exact ⟨c.view ++ more,d.view,hm⟩
-
 def PackedMeasurement.invoke (p : PackedMeasurement) (v : Value) : EIO Error Value :=
   match p.inputSpace.readMember v with
   | .ok x => runRelease (p.value.eval x)
@@ -1867,7 +1722,7 @@ theorem PackedMeasurement.invoke_refines (p : PackedMeasurement)
     remaining effect is the buffered sampler and its entropy IO. Its law is
     normalized on this input; normalization is not a runtime or timing bound. -/
 theorem packMeasurement_invoke (k : SpaceKey) (out : Code)
-    (m : k.VerifiedMeas out.denote) (x : Domain.Carrier k.D)
+    (m : k.SamplerMeas out.denote) (x : Domain.Carrier k.D)
     (hx : Domain.member m.inputDomain x) :
     (packMeasurement k out m).invoke (.mk k.code (cast k.carrier_eq x)) =
       runRelease (do
@@ -1886,7 +1741,7 @@ private def packQueryable (s : PackedSpace)
     (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
     (spawn : (x : Domain.Carrier s.kind.D) → Domain.member s.domain x → EIO Error PackedQueryable) :
     PackedMeasurement :=
-  PackedMeasurement.withoutSamplerCertificate s.kind {
+  .ofProgram s.kind {
     inputDomain := s.domain, inputMetric := s.metric, inputCompatible := s.compatible,
     map := fun d => match privacy d with
       | some g => .ok g
@@ -1896,7 +1751,7 @@ private def packQueryable (s : PackedSpace)
         let q ← spawn x (s.kind.accepts_sound s.domain x hx)
         return (.queryable q,cursor)
       else throw .domainMismatch
-    } true
+    } true False False.elim (fun _ => False) (fun _ => False.elim)
 
 private theorem packQueryable_eval (s : PackedSpace) (privacy)
     (spawn : (x : Domain.Carrier s.kind.D) → Domain.member s.domain x → EIO Error PackedQueryable)
@@ -2211,7 +2066,7 @@ theorem PackedQueryable.submit_refines (q : PackedQueryable) (p : PackedMeasurem
     valid input as the typed measurement. The finite-tape observation and
     normalization follow from the leaf's existing certificates. -/
 theorem PackedQueryable.submit_verified_refines (q : PackedQueryable) (out : Code)
-    (m : q.input.kind.VerifiedMeas out.denote) (x : Domain.Carrier q.input.kind.D)
+    (m : q.input.kind.SamplerMeas out.denote) (x : Domain.Carrier q.input.kind.D)
     (hx : q.Stores x) (hd : q.input.kind.domain ≠ .host) (hm : q.input.kind.metric ≠ .host)
     (w u : Void IO.RealWorld) (a : Value)
     (he : q.submit (packMeasurement q.input.kind out m) w = .ok a u) :
@@ -2232,11 +2087,11 @@ theorem PackedQueryable.submit_certified_refines (q : PackedQueryable) (p : Pack
     (cert : p.certified) (hk : p.input = q.input.kind)
     (x : Domain.Carrier q.input.kind.D) (hx : q.Stores x)
     (w u : Void IO.RealWorld) (a : Value) (he : q.submit p w = .ok a u) :
-    ∃ m : q.input.kind.VerifiedMeas Value,
+    ∃ m : q.input.kind.SamplerMeas Value,
       q.input.kind.MeasurementRefines (hk ▸ p.value) m ∧ (m.eval x).Normalized ∧
       ∃ tape rest, (m.eval x).logical tape = some (a,rest) := by
   obtain ⟨hb,_,m,hm⟩ := p.sound cert
-  let t : q.input.kind.VerifiedMeas Value := hk ▸ m
+  let t : q.input.kind.SamplerMeas Value := hk ▸ m
   have ht : q.input.kind.MeasurementRefines (hk ▸ p.value) t := hm.rekey hk
   obtain ⟨hc,hout⟩ := q.submit_refines p hk x hx _ (ht.eval x) w u a he
   have hkey : q.input.kind.Builtin := hk ▸ hb
@@ -2816,15 +2671,16 @@ theorem hostPostprocessStep_apply (f : ForeignIOCallback) (a : Value) (h : IO.FS
   | error e u => rfl
   | ok b u => cases b <;> rfl
 
+theorem hostPostprocessStep_eq_pure (finish : Value → Value) (a : Value) :
+    hostPostprocessStep (fun v => pure (some (finish v))) a = pure (finish a) := by
+  funext h c w
+  rw [hostPostprocessStep_apply,releasePure_apply]
+  rfl
+
 theorem hostPostprocessStep_pure (finish : Value → Value) (a : Value) :
     Release.Refines (hostPostprocessStep (fun v => pure (some (finish v))) a)
       (Compact.Sampler.pure (finish a)) := by
-  have eq : hostPostprocessStep (fun v => pure (some (finish v))) a =
-      (pure (finish a) : Release Value) := by
-    funext h c w
-    rw [hostPostprocessStep_apply,releasePure_apply]
-    rfl
-  rw [eq]
+  rw [hostPostprocessStep_eq_pure]
   exact Release.Refines.pure _
 
 /-- Running a terminal callback starts at the parent's actual return
@@ -2862,7 +2718,7 @@ theorem runRelease_hostPostprocess (r : Release Value) (f : ForeignIOCallback) (
     a certified sampler; terminal agreement only at the outer ABI does
     not suffice. -/
 theorem PackedMeasurement.hostPostprocessValue_refines (p : PackedMeasurement) (f : ForeignIOCallback)
-    {m : p.input.VerifiedMeas Value} (parent : p.input.MeasurementRefines p.value m)
+    {m : p.input.SamplerMeas Value} (parent : p.input.MeasurementRefines p.value m)
     (finish : Value → Value)
     (callback : ∀ a, Release.Refines (hostPostprocessStep f a) (Compact.Sampler.pure (finish a))) :
     p.input.MeasurementRefines (p.hostPostprocessValue f) (m.postprocess finish) :=
@@ -2880,6 +2736,22 @@ theorem PackedMeasurement.hostPostprocessValue_refines (p : PackedMeasurement) (
     obtain ⟨m,hm⟩ := parent
     exact ⟨m.postprocess finish,p.hostPostprocessValue_refines f hm finish callback⟩)
 
+/-- A host renderer must realize a single deterministic function of its
+    argument and restore the session invariant. Installing it proves neither. -/
+abbrev HostPostprocessContract (g : NativeSession.Guard) (f : ForeignIOCallback) : Prop :=
+  Contextual.PostprocessContract g (hostPostprocessStep f)
+
+theorem HostPostprocessContract.pure (g : NativeSession.Guard) (finish : Value → Value) :
+    HostPostprocessContract g (fun v => pure (some (finish v))) := by
+  refine ⟨finish, fun a => ?_⟩
+  rw [hostPostprocessStep_eq_pure]
+  exact NativeSession.local_pure _
+
+private def PackedMeasurement.withHostPostprocess (p : PackedMeasurement) (f : ForeignIOCallback) :
+    PackedMeasurement :=
+  ⟨p.input, Contextual.postprocessWith p.measurement (hostPostprocessStep f),
+    false, False, False.elim, fun _ _ => rfl⟩
+
 /-- Materialize deterministic host postprocessing inside the release
     effect. Higher-order mechanisms must see the postprocessed value on
     every invocation; no extra privacy cost is charged. -/
@@ -2887,8 +2759,15 @@ theorem PackedMeasurement.hostPostprocessValue_refines (p : PackedMeasurement) (
 def ffiMeasurementPostprocess (p : PackedMeasurement) (f : ForeignIOCallback) :
     Except UInt64 PackedMeasurement := ((do
   if p.interactive then throw Error.type
-  return PackedMeasurement.withoutSamplerCertificate p.input (p.hostPostprocessValue f) false) :
-    Except Error PackedMeasurement).mapError Error.code
+  return p.withHostPostprocess f) : Except Error PackedMeasurement).mapError Error.code
+
+theorem ffiMeasurementPostprocess_assumptions (p r : PackedMeasurement) (f : ForeignIOCallback)
+    (h : ffiMeasurementPostprocess p f = .ok r) (g : NativeSession.Guard) :
+    r.assumptions g ↔ p.assumptions g ∧ HostPostprocessContract g f := by
+  unfold ffiMeasurementPostprocess at h
+  cases hi : p.interactive <;> simp [hi,Bind.bind,Except.bind,throw,Pure.pure,Except.pure,Except.mapError] at h
+  subst r
+  rfl
 
 /-- Certified packing does not change the foreign builder's executable
     result. This equality also covers unsuccessful invocations and maps. -/
@@ -2901,13 +2780,14 @@ theorem PackedMeasurement.postprocessVerifiedCallback_execution (p r : PackedMea
   unfold ffiMeasurementPostprocess at made
   cases hi : p.interactive <;> simp [hi,Bind.bind,Except.bind,throw,Pure.pure,Except.pure,Except.mapError] at made
   subst r
-  unfold postprocessVerifiedCallback ofVerifiedSampler withoutSamplerCertificate
-    PackedMeasurement.invoke PackedMeasurement.map PackedMeasurement.inputSpace
-  constructor
-  · funext v
-    dsimp only
-    split <;> rename_i h <;> simp only [h]
-  · rfl
+  refine ⟨?_,rfl⟩
+  funext v
+  unfold PackedMeasurement.invoke
+  generalize he : p.inputSpace.readMember v = decoded
+  have live : (p.withHostPostprocess f).inputSpace.readMember v = decoded := he
+  have replay : (p.postprocessVerifiedCallback f finish parent callback).inputSpace.readMember v = decoded := he
+  rw [live,replay]
+  cases decoded <;> rfl
 
 /-- Built-in descriptors also keep the existing fast-path certificate. -/
 theorem PackedMeasurement.postprocessVerifiedCallback_certified (p : PackedMeasurement)
@@ -2916,6 +2796,11 @@ theorem PackedMeasurement.postprocessVerifiedCallback_certified (p : PackedMeasu
     (callback : ∀ a, Release.Refines (hostPostprocessStep f a) (Compact.Sampler.pure (finish a)))
     (builtin : p.input.Builtin) : (p.postprocessVerifiedCallback f finish parent callback).certified :=
   builtin
+
+theorem extrinsicMeasurement_assumptions (s : PackedSpace) (f : ForeignIOCallback) (map : ForeignCallback)
+    (g : NativeSession.Guard) : (ffiMakeExtrinsicMeasurement s f map).assumptions g ↔
+      Contextual.CallbackContract g (ffiMakeExtrinsicMeasurement s f map).value := by
+  rfl
 
 theorem extrinsicMeasurement_not_certified (s : PackedSpace) (f : ForeignIOCallback) (g : ForeignCallback) :
     ¬ (ffiMakeExtrinsicMeasurement s f g).certified := id
@@ -2936,10 +2821,10 @@ theorem ffiMeasurementPostprocess_not_certified (p r : PackedMeasurement) (f : F
     framing property. This premise is not asserted by the ABI. -/
 theorem ffiMeasurementPostprocess_refines (p r : PackedMeasurement) (f : ForeignIOCallback)
     (made : ffiMeasurementPostprocess p f = .ok r)
-    (m : p.input.VerifiedMeas Value) (parent : p.input.MeasurementRefines p.value m)
+    (m : p.input.SamplerMeas Value) (parent : p.input.MeasurementRefines p.value m)
     (finish : Value → Value)
     (callback : ∀ a, Release.Refines (hostPostprocessStep f a) (Compact.Sampler.pure (finish a))) :
-    ∃ n : r.input.VerifiedMeas Value, r.input.MeasurementRefines r.value n := by
+    ∃ n : r.input.SamplerMeas Value, r.input.MeasurementRefines r.value n := by
   unfold ffiMeasurementPostprocess at made
   cases hi : p.interactive <;> simp [hi,Bind.bind,Except.bind,throw,Pure.pure,Except.pure,Except.mapError] at made
   subst r
@@ -2955,6 +2840,30 @@ def ffiThenMeasurement (p : Packed) (q : PackedMeasurement) :
 private def poissonSampleThen (sample : Compact.Sampler (List A))
     (k : List A → Release B) : Release B := samplerRelease sample >>= k
 
+/-- The live law of the shared Poisson executor is a mixture over the
+    sampled population. The child only needs a contextual law on members of
+    its input domain; the arbitrary extension off that domain is never used. -/
+theorem poissonSampleThen_contextual [Domain D] (domain : VectorDomain D)
+    (hsize : domain.size = none) (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (xs : List (Domain.Carrier D)) (hx : Domain.member domain xs)
+    (draw : List (Domain.Carrier D) → Release B) (p : List (Domain.Carrier D) → PMF B)
+    {g : NativeSession.Guard}
+    (hp : ∀ ys, Domain.member domain ys → NativeSession.Realizes
+      (NativeSession.observe NativeSession.coins g) (draw ys) (p ys)) :
+    NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+      (samplerRelease (poissonSample num den hd hn xs) >>= draw)
+      ((NativeSession.normalized _ (poissonSample_normalized num den hd hn xs)).bind p) :=
+  NativeSession.sampler_seq_on_support _ _ draw p fun ys hy =>
+    hp ys (poissonSample_member domain hsize num den hd hn xs ys hx hy)
+
+/-- The live PMF and the native sampler proof use the same mixture law. -/
+theorem poissonSampleThen_law (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (xs : List A) (p : List A → PMF B) :
+    ((NativeSession.normalized _ (poissonSample_normalized num den hd hn xs)).bind p : Law B) =
+      poissonKernel num den hd hn xs (fun ys => p ys) := by
+  funext z
+  exact PMF.bind_apply _ _ _
+
 /-- The native sampling continuation is sequential composition of the
     certified buffered driver and the child's release. -/
 private theorem poissonSampleThen_refines (sample : Compact.Sampler (List A))
@@ -2966,10 +2875,10 @@ private theorem poissonSampleThen_refines (sample : Compact.Sampler (List A))
 /-- The executable counterpart of makePoissonExact. The child may itself
     be composed or trusted; its privacy contract is not established here. -/
 private def poissonRuntime [Domain D] [MetricSpace D SymmetricDistance]
-    (m : Measurement D SymmetricDistance Value (Except Error) Release)
+    (m : Internal.MeasurementProgram D SymmetricDistance Value (Except Error) Release)
     (size : Option Nat) (unpack : Domain.Carrier D → List A)
     (pack : List A → Domain.Carrier D) (rate : Rat) :
-    Except Error (Measurement D SymmetricDistance Value (Except Error) Release) := do
+    Except Error (Internal.MeasurementProgram D SymmetricDistance Value (Except Error) Release) := do
   if size.isSome then throw .domainMismatch
   if hr : 0 ≤ rate ∧ rate ≤ 1 then
     let zero ← m.map (0 : Nat)
@@ -2985,8 +2894,8 @@ private def poissonRuntime [Domain D] [MetricSpace D SymmetricDistance]
     its pure interpretation, conditional on agreement of the child maps.
     The sequential buffered execution contract is separate. -/
 private theorem poissonRuntime_map [Domain D] [MetricSpace D SymmetricDistance]
-    (m : Measurement D SymmetricDistance Value (Except Error) Release)
-    (g : Measurement D SymmetricDistance B Id Compact.Sampler)
+    (m : Internal.MeasurementProgram D SymmetricDistance Value (Except Error) Release)
+    (g : Internal.MeasurementProgram D SymmetricDistance B Id Compact.Sampler)
     (hzeroMap : m.map (0 : Nat) = .ok (g.map (0 : Nat)))
     (size : Option Nat) (hsize : size = none)
     (unpack : Domain.Carrier D → List A) (pack : List A → Domain.Carrier D)
@@ -3002,28 +2911,28 @@ private theorem poissonRuntime_map [Domain D] [MetricSpace D SymmetricDistance]
         (poissonRate_le rate hr.1 hr.2) (g.map (1 : Nat)).forward
         (fun s k => s.bind k)).map n) := by
   by_cases hf : rate.num.toNat = rate.den
-  · simp_all [poissonRuntime,Measurement.poissonUnchecked,Bind.bind,Pure.pure,Except.bind,Except.pure]
+  · simp_all [poissonRuntime,Internal.MeasurementProgram.poissonUnchecked,Bind.bind,Pure.pure,Except.bind,Except.pure]
   · by_cases hz : rate.num.toNat = 0
-    · simp_all [poissonRuntime,Measurement.poissonUnchecked,Measurement.poissonZeroUnchecked,
+    · simp_all [poissonRuntime,Internal.MeasurementProgram.poissonUnchecked,Internal.MeasurementProgram.poissonZeroUnchecked,
         Bind.bind,Pure.pure,Except.bind,Except.pure,Ne.symm (Nat.ne_of_gt rate.den_pos)]
       have hnum : rate.num.toNat = 0 := by simpa using hz
       have hne : rate.num.toNat ≠ rate.den := by
         rw [hnum]
         exact Ne.symm (Nat.ne_of_gt rate.den_pos)
       simp only [hne,ite_false]
-    · simp_all [poissonRuntime,Measurement.poissonUnchecked,Measurement.poissonInteriorUnchecked,
+    · simp_all [poissonRuntime,Internal.MeasurementProgram.poissonUnchecked,Internal.MeasurementProgram.poissonInteriorUnchecked,
         Bind.bind,Pure.pure,Except.bind,Except.pure]
       simp only [not_le.mpr hz,ite_false]
 
 /-- On successful native construction, release execution refines the same
     typed constructor, provided the child's release has that correspondence. -/
 private theorem poissonRuntime_eval_refines [Domain D] [MetricSpace D SymmetricDistance]
-    (m : Measurement D SymmetricDistance Value (Except Error) Release)
-    (g : Measurement D SymmetricDistance Value Id Compact.Sampler)
+    (m : Internal.MeasurementProgram D SymmetricDistance Value (Except Error) Release)
+    (g : Internal.MeasurementProgram D SymmetricDistance Value Id Compact.Sampler)
     (size : Option Nat) (hsize : size = none)
     (unpack : Domain.Carrier D → List A) (pack : List A → Domain.Carrier D)
     (rate : Rat) (hr : 0 ≤ rate ∧ rate ≤ 1)
-    (out : Measurement D SymmetricDistance Value (Except Error) Release)
+    (out : Internal.MeasurementProgram D SymmetricDistance Value (Except Error) Release)
     (h : poissonRuntime m size unpack pack rate = .ok out)
     (hg : ∀ x, Release.Refines (m.eval x) (g.eval x))
     (x : Domain.Carrier D) :
@@ -3037,31 +2946,31 @@ private theorem poissonRuntime_eval_refines [Domain D] [MetricSpace D SymmetricD
   | ok zero =>
     by_cases hzcert : zero.forward.zeroBound = true
     · by_cases hf : rate.num.toNat = rate.den
-      · simp_all [poissonRuntime,Measurement.poissonUnchecked,Bind.bind,Pure.pure,Except.bind,Except.pure]
+      · simp_all [poissonRuntime,Internal.MeasurementProgram.poissonUnchecked,Bind.bind,Pure.pure,Except.bind,Except.pure]
       · by_cases hz : rate.num.toNat = 0
-        · simp only [Measurement.poissonUnchecked,hz,Ne.symm (Nat.ne_of_gt rate.den_pos),
-            ite_false,ite_true,Measurement.poissonZeroUnchecked]
+        · simp only [Internal.MeasurementProgram.poissonUnchecked,hz,Ne.symm (Nat.ne_of_gt rate.den_pos),
+            ite_false,ite_true,Internal.MeasurementProgram.poissonZeroUnchecked]
           simp [poissonRuntime,hsize,hr,hzero,hzcert,Bind.bind,Pure.pure,Except.bind,
             Except.pure,hz,Ne.symm (Nat.ne_of_gt rate.den_pos),
-            Measurement.poissonUnchecked,Measurement.poissonZeroUnchecked] at h
+            Internal.MeasurementProgram.poissonUnchecked,Internal.MeasurementProgram.poissonZeroUnchecked] at h
           subst out
           exact hg (pack [])
         · cases hu : m.map (1 : Nat) with
           | error e =>
             simp_all [poissonRuntime,Bind.bind,Except.bind]
           | ok unit =>
-            simp only [Measurement.poissonUnchecked,hf,hz,ite_false,
-              Measurement.poissonInteriorUnchecked]
+            simp only [Internal.MeasurementProgram.poissonUnchecked,hf,hz,ite_false,
+              Internal.MeasurementProgram.poissonInteriorUnchecked]
             simp [poissonRuntime,hsize,hr,hzero,hzcert,Bind.bind,Pure.pure,Except.bind,
-              Except.pure,hf,hz,hu,Measurement.poissonUnchecked,
-              Measurement.poissonInteriorUnchecked] at h
+              Except.pure,hf,hz,hu,Internal.MeasurementProgram.poissonUnchecked,
+              Internal.MeasurementProgram.poissonInteriorUnchecked] at h
             subst out
             exact poissonSampleThen_refines _ _ _ (fun ys => hg (pack ys))
     · have hzfalse : zero.forward.zeroBound = false := Bool.eq_false_of_not_eq_true hzcert
       simp [poissonRuntime,hsize,hr,hzero,hzfalse,Bind.bind,Pure.pure,Except.bind,Except.pure] at h
 
 private theorem poissonRuntime_shape [Domain D] [MetricSpace D SymmetricDistance]
-    {m out : Measurement D SymmetricDistance Value (Except Error) Release}
+    {m out : Internal.MeasurementProgram D SymmetricDistance Value (Except Error) Release}
     {size : Option Nat} {unpack : Domain.Carrier D → List A} {pack : List A → Domain.Carrier D}
     {rate : Rat} (he : poissonRuntime m size unpack pack rate = .ok out) :
     size = none ∧ (0 ≤ rate ∧ rate ≤ 1) ∧
@@ -3083,7 +2992,7 @@ private theorem poissonRuntime_shape [Domain D] [MetricSpace D SymmetricDistance
                 (poissonRate_le rate hr.1 hr.2) u poissonSampleThen).inputDomain = m.inputDomain ∧
               (m.poissonUnchecked unpack pack rate.num.toNat rate.den rate.den_pos
                 (poissonRate_le rate hr.1 hr.2) u poissonSampleThen).inputMetric = m.inputMetric := by
-            unfold Measurement.poissonUnchecked
+            unfold Internal.MeasurementProgram.poissonUnchecked
             split
             · exact ⟨rfl,rfl⟩
             · split <;> exact ⟨rfl,rfl⟩
@@ -3099,15 +3008,133 @@ private theorem poissonRuntime_shape [Domain D] [MetricSpace D SymmetricDistance
               exact shape _
     · simp [poissonRuntime,hr,throw] at he
 
+private theorem poissonRuntime_endpoint_sound [Domain D] [MetricSpace D SymmetricDistance]
+    {m out : Internal.MeasurementProgram D SymmetricDistance Value (Except Error) Release}
+    {size : Option Nat} {unpack : Domain.Carrier D → List A} {pack : List A → Domain.Carrier D}
+    {rate : Rat} (he : poissonRuntime m size unpack pack rate = .ok out)
+    (hempty : size = none → Domain.member m.inputDomain (pack []))
+    (hend : rate.num.toNat = rate.den ∨ rate.num.toNat = 0)
+    {g : NativeSession.Guard} (hm : Contextual.Sound g m) : Contextual.Sound g out := by
+  obtain ⟨hs,hr,⟨zero,hz,hb⟩,_,_⟩ := poissonRuntime_shape he
+  by_cases hf : rate.num.toNat = rate.den
+  · have eq : m = out := by
+      simpa [poissonRuntime,hs,hr,hz,hb,hf,Internal.MeasurementProgram.poissonUnchecked,
+        Bind.bind,Except.bind,Pure.pure,Except.pure] using he
+    exact eq ▸ hm
+  · have h0 := hend.resolve_left hf
+    have eq : m.poissonZeroUnchecked (pack []) = out := by
+      simpa [poissonRuntime,hs,hr,hz,hb,h0,Ne.symm (Nat.ne_of_gt rate.den_pos),
+        Internal.MeasurementProgram.poissonUnchecked,Bind.bind,Except.bind,Pure.pure,Except.pure] using he
+    obtain ⟨p,hp,_⟩ := hm
+    rw [← eq]
+    refine ⟨fun _ _ => p _ (hempty hs),fun _ _ => hp _ (hempty hs),?_⟩
+    intro x y d b hx hy hxy hb'
+    change Except.ok (PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)) = .ok b at hb'
+    cases hb'
+    exact PrivacyGuarantee.pureDP_sound _ _ _ (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
+
+/-- Lossless population view for the list and packed-array carriers. -/
+private structure PoissonPopulation (D E : Type) [Domain D] [Domain E]
+    [MetricSpace D SymmetricDistance] where
+  domain : D → VectorDomain E
+  unpack : Domain.Carrier D → List (Domain.Carrier E)
+  pack : List (Domain.Carrier E) → Domain.Carrier D
+  unpack_pack : ∀ xs, unpack (pack xs) = xs
+  member : ∀ d xs, Domain.member d xs ↔ Domain.member (domain d) (unpack xs)
+  close : ∀ (d : D) (m : SymmetricDistance) xs ys (n : Nat),
+    MetricSpace.close d m xs ys n ↔ SymmetricClose (unpack xs) (unpack ys) n
+
+private def PoissonPopulation.vector [Domain E] : PoissonPopulation (VectorDomain E) E :=
+  ⟨id,id,id,fun _ => rfl,fun _ _ => Iff.rfl,fun _ _ _ _ _ => Iff.rfl⟩
+
+private def PoissonPopulation.floatArray : PoissonPopulation FloatArrayDomain (FloatDomain Float) :=
+  ⟨FloatArrayDomain.asVector,(·.data.toList),packFloatPopulation,packFloatPopulation_toList,
+    FloatArrayDomain.member_asVector,fun _ _ _ _ _ => Iff.rfl⟩
+
+private theorem poissonRuntime_sound [Domain D] [Domain E] [MetricSpace D SymmetricDistance]
+    (v : PoissonPopulation D E)
+    {m out : Internal.MeasurementProgram D SymmetricDistance Value (Except Error) Release}
+    {rate : Rat} (he : poissonRuntime m (v.domain m.inputDomain).size v.unpack v.pack rate = .ok out)
+    {g : NativeSession.Guard} (hm : Contextual.Sound g m) : Contextual.Sound g out := by
+  have mem (ys) : Domain.member m.inputDomain (v.pack ys) ↔ Domain.member (v.domain m.inputDomain) ys := by
+    rw [v.member, v.unpack_pack]
+  by_cases hend : rate.num.toNat = rate.den ∨ rate.num.toNat = 0
+  · exact poissonRuntime_endpoint_sound he (fun hs => (mem []).mpr ⟨by simp [hs],by simp⟩) hend hm
+  have hf : rate.num.toNat ≠ rate.den := fun h => hend (.inl h)
+  have h0 : rate.num.toNat ≠ 0 := fun h => hend (.inr h)
+  obtain ⟨hs,hr,⟨zero,hz,hzb⟩,_,_⟩ := poissonRuntime_shape he
+  cases hu : m.map (1 : Nat) with
+  | error e =>
+    simp only [poissonRuntime,hs,Option.isSome_none,Bool.false_eq_true,ite_false,dite_eq_left hr,
+      hz,hzb,Bool.not_true,Bind.bind,Except.bind,Pure.pure,Except.pure,ite_eq_right hend,hu] at he
+    contradiction
+  | ok unit =>
+    let num := rate.num.toNat
+    let den := rate.den
+    let hn := poissonRate_le rate hr.1 hr.2
+    have eq : m.poissonInteriorUnchecked v.unpack v.pack num den rate.den_pos hn unit.forward
+        poissonSampleThen = out := by
+      apply Except.ok.inj
+      simpa only [poissonRuntime,hs,Option.isSome_none,Bool.false_eq_true,ite_false,dite_eq_left hr,
+        hz,hzb,Bool.not_true,Bind.bind,Except.bind,Pure.pure,Except.pure,ite_eq_right hend,hu,
+        Internal.MeasurementProgram.poissonUnchecked,ite_eq_right hf,ite_eq_right h0] using he
+    rw [← eq]
+    obtain ⟨p,hp,hpriv⟩ := hm
+    classical
+    let q (ys : List (Domain.Carrier E)) : PMF Value :=
+      if hy : Domain.member (v.domain m.inputDomain) ys then p (v.pack ys) ((mem ys).mpr hy)
+      else PMF.pure (.optional none)
+    have qmem (ys) (hy : Domain.member (v.domain m.inputDomain) ys) :
+        q ys = p (v.pack ys) ((mem ys).mpr hy) := dite_eq_left hy
+    let account : PoissonAccountingInput E Value := {
+      inputDomain := v.domain m.inputDomain
+      eval := fun ys => q ys
+      -- A rejected child map supplies no claim. Construction has already
+      -- acquired the actual zero and unit certificates used by the accountant.
+      map := fun n => (m.map n).toOption.getD (.symmetric {})
+      normalized := fun ys _ => (q ys).tsum_coe
+      private' := by
+        intro xs ys n hx hy hc
+        rw [qmem xs hx,qmem ys hy]
+        have close := (v.close m.inputDomain m.inputMetric (v.pack xs) (v.pack ys) n).mpr
+          (by simpa only [v.unpack_pack] using hc)
+        cases hd : m.map n with
+        | error e =>
+          change (PrivacyGuarantee.symmetric {}).Holds _ _
+          refine ⟨⟨?_,?_,?_,?_,?_⟩,⟨?_,?_,?_,?_,?_⟩⟩ <;> intro b hb <;> cases hb
+        | ok b => exact hpriv _ _ _ _ ((mem xs).mpr hx) ((mem ys).mpr hy) close hd }
+    have az : (account.map 0).forward.zeroBound = true := by
+      change ((m.map (0 : Nat)).toOption.getD (.symmetric {})).forward.zeroBound = true
+      rw [hz]
+      exact hzb
+    have au : account.map 1 = unit := by
+      change (m.map (1 : Nat)).toOption.getD (.symmetric {}) = unit
+      rw [hu]
+      rfl
+    refine ⟨fun x _ => (NativeSession.normalized _
+      (poissonSample_normalized num den rate.den_pos hn (v.unpack x))).bind q, ?_, ?_⟩
+    · intro x hx
+      apply poissonSampleThen_contextual (v.domain m.inputDomain) hs num den rate.den_pos hn
+        (v.unpack x) ((v.member _ _).mp hx)
+      intro ys hy
+      rw [qmem ys hy]
+      exact hp _ _
+    · intro x y n b hx hy hc hb
+      change Except.ok (poissonMap unit.forward ((num : Rat)/den) n) = .ok b at hb
+      cases hb
+      rw [poissonSampleThen_law,poissonSampleThen_law,← au]
+      exact poissonMap_sound account hs num den rate.den_pos hn az (v.unpack x) (v.unpack y) n
+        ((v.member _ _).mp hx) ((v.member _ _).mp hy) ((v.close _ _ _ _ _).mp hc)
+
 private theorem poissonRuntime_certifies [Domain D] [MetricSpace D SymmetricDistance]
-    {m out : Measurement D SymmetricDistance Value (Except Error) Release}
-    {g : VerifiedMeasurement D SymmetricDistance Value} (hg : MeasurementRefines m g)
+    {m out : Internal.MeasurementProgram D SymmetricDistance Value (Except Error) Release}
+    {g : Measurement D SymmetricDistance Value Id Compact.Sampler} (hg : MeasurementRefines m g)
     (size : D → Option Nat) (unpack : Domain.Carrier D → List A) (pack : List A → Domain.Carrier D)
     (rate : Rat) (he : poissonRuntime m (size m.inputDomain) unpack pack rate = .ok out)
     (typed : ∀ (_ : size g.inputDomain = none) (hr : 0 ≤ rate ∧ rate ≤ 1)
       (_ : (g.map (0 : Nat)).forward.zeroBound = true),
-      ∃ t : VerifiedMeasurement D SymmetricDistance Value,
-        t.toMeasurement = g.toMeasurement.poissonUnchecked unpack pack rate.num.toNat rate.den
+      ∃ t : Measurement D SymmetricDistance Value Id Compact.Sampler,
+        t.toProgram = g.toProgram.poissonUnchecked unpack pack rate.num.toNat rate.den
           rate.den_pos (poissonRate_le rate hr.1 hr.2) (g.map (1 : Nat)).forward (fun s k => s.bind k)) :
     ∃ t, MeasurementRefines out t := by
   obtain ⟨hs,hr,⟨zero,hz,hz'⟩,hd,hm⟩ := poissonRuntime_shape he
@@ -3118,48 +3145,61 @@ private theorem poissonRuntime_certifies [Domain D] [MetricSpace D SymmetricDist
   obtain ⟨t,ht⟩ := typed (hg.domain ▸ hs) hr hz''
   have desc : t.inputDomain = g.inputDomain ∧ t.inputMetric = g.inputMetric := by
     rw [ht]
-    unfold Measurement.poissonUnchecked
+    unfold Internal.MeasurementProgram.poissonUnchecked
     split
     · exact ⟨rfl,rfl⟩
     · split <;> exact ⟨rfl,rfl⟩
   refine ⟨t,hd.trans (hg.domain.trans desc.1.symm),hm.trans (hg.metric.trans desc.2.symm),?_,?_⟩
   · intro d
-    have map := poissonRuntime_map m g.toMeasurement (hg.map (0 : Nat)) _ hs unpack pack rate hr hz'' d
+    have map := poissonRuntime_map m g.toProgram (hg.map (0 : Nat)) _ hs unpack pack rate hr hz'' d
       (fun _ => hg.map d) (fun _ _ => hg.map (1 : Nat))
     rw [he,← ht] at map
     exact map
   · intro x
-    have ev := poissonRuntime_eval_refines m g.toMeasurement _ hs unpack pack rate hr out he hg.eval x
+    have ev := poissonRuntime_eval_refines m g.toProgram _ hs unpack pack rate hr out he hg.eval x
     rw [← ht] at ev
     exact ev
 
 private def PackedMeasurement.poisson (p : PackedMeasurement) (rate : Rat) :
-    Except Error {r : PackedMeasurement // r.certified ↔ p.certified} :=
+    Except Error {r : PackedMeasurement // (r.certified ↔ p.certified) ∧
+      ∀ g, r.assumptions g ↔ p.assumptions g} :=
   match p with
-  | ⟨⟨.natList,.symmetric⟩,m,_,_,sound⟩ =>
-    match he : poissonRuntime m m.inputDomain.size id id rate with
+  | ⟨⟨.natList,.symmetric⟩,m,_,_,sound,_⟩ =>
+    match he : poissonRuntime m.toProgram m.inputDomain.size id id rate with
     | .error e => throw e
-    | .ok r => return ⟨replaceSamplerAt ⟨.natList,.symmetric⟩ (fun h => ⟨(sound h).1,(sound h).2.2⟩) r (fun t ht =>
-      poissonRuntime_certifies ht (·.size) id id rate he (fun hs hr hz =>
-        ⟨_,makePoissonExact_toMeasurement t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩)),Iff.rfl⟩
-  | ⟨⟨.intList,.symmetric⟩,m,_,_,sound⟩ =>
-    match he : poissonRuntime m m.inputDomain.size id id rate with
+    | .ok r =>
+      let out := packDerivedMeasurement ⟨.natList,.symmetric⟩ (fun h => ⟨(sound h).1,(sound h).2.2⟩) r
+        (fun t ht => poissonRuntime_certifies ht (·.size) id id rate he (fun hs hr hz =>
+          ⟨_,makePoissonExact_toProgram t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩))
+        m.assumptions (fun g h => poissonRuntime_sound PoissonPopulation.vector he (m.checked g h))
+      return ⟨out,Iff.rfl,fun _ => Iff.rfl⟩
+  | ⟨⟨.intList,.symmetric⟩,m,_,_,sound,_⟩ =>
+    match he : poissonRuntime m.toProgram m.inputDomain.size id id rate with
     | .error e => throw e
-    | .ok r => return ⟨replaceSamplerAt ⟨.intList,.symmetric⟩ (fun h => ⟨(sound h).1,(sound h).2.2⟩) r (fun t ht =>
-      poissonRuntime_certifies ht (·.size) id id rate he (fun hs hr hz =>
-        ⟨_,makePoissonExact_toMeasurement t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩)),Iff.rfl⟩
-  | ⟨⟨.f32List,.symmetric⟩,m,_,_,sound⟩ =>
-    match he : poissonRuntime m m.inputDomain.size id id rate with
+    | .ok r =>
+      let out := packDerivedMeasurement ⟨.intList,.symmetric⟩ (fun h => ⟨(sound h).1,(sound h).2.2⟩) r
+        (fun t ht => poissonRuntime_certifies ht (·.size) id id rate he (fun hs hr hz =>
+          ⟨_,makePoissonExact_toProgram t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩))
+        m.assumptions (fun g h => poissonRuntime_sound PoissonPopulation.vector he (m.checked g h))
+      return ⟨out,Iff.rfl,fun _ => Iff.rfl⟩
+  | ⟨⟨.f32List,.symmetric⟩,m,_,_,sound,_⟩ =>
+    match he : poissonRuntime m.toProgram m.inputDomain.size id id rate with
     | .error e => throw e
-    | .ok r => return ⟨replaceSamplerAt ⟨.f32List,.symmetric⟩ (fun h => ⟨(sound h).1,(sound h).2.2⟩) r (fun t ht =>
-      poissonRuntime_certifies ht (·.size) id id rate he (fun hs hr hz =>
-        ⟨_,makePoissonExact_toMeasurement t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩)),Iff.rfl⟩
-  | ⟨⟨.f64Array,.symmetric⟩,m,_,_,sound⟩ =>
-    match he : poissonRuntime m m.inputDomain.size (fun xs => xs.data.toList) packFloatPopulation rate with
+    | .ok r =>
+      let out := packDerivedMeasurement ⟨.f32List,.symmetric⟩ (fun h => ⟨(sound h).1,(sound h).2.2⟩) r
+        (fun t ht => poissonRuntime_certifies ht (·.size) id id rate he (fun hs hr hz =>
+          ⟨_,makePoissonExact_toProgram t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩))
+        m.assumptions (fun g h => poissonRuntime_sound PoissonPopulation.vector he (m.checked g h))
+      return ⟨out,Iff.rfl,fun _ => Iff.rfl⟩
+  | ⟨⟨.f64Array,.symmetric⟩,m,_,_,sound,_⟩ =>
+    match he : poissonRuntime m.toProgram m.inputDomain.size (fun xs => xs.data.toList) packFloatPopulation rate with
     | .error e => throw e
-    | .ok r => return ⟨replaceSamplerAt ⟨.f64Array,.symmetric⟩ (fun h => ⟨(sound h).1,(sound h).2.2⟩) r (fun t ht =>
-      poissonRuntime_certifies ht (·.size) (fun xs => xs.data.toList) packFloatPopulation rate he (fun hs hr hz =>
-        ⟨_,makePoissonFloatArrayExact_toMeasurement t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩)),Iff.rfl⟩
+    | .ok r =>
+      let out := packDerivedMeasurement ⟨.f64Array,.symmetric⟩ (fun h => ⟨(sound h).1,(sound h).2.2⟩) r
+        (fun t ht => poissonRuntime_certifies ht (·.size) (fun xs => xs.data.toList) packFloatPopulation rate he
+          (fun hs hr hz => ⟨_,makePoissonFloatArrayExact_toProgram t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩))
+        m.assumptions (fun g h => poissonRuntime_sound PoissonPopulation.floatArray he (m.checked g h))
+      return ⟨out,Iff.rfl,fun _ => Iff.rfl⟩
   | _ => throw .type
 
 @[no_expose, export odp_lean_make_poisson]
@@ -3179,7 +3219,21 @@ theorem ffiMakePoisson_certified (p r : PackedMeasurement) (bits : UInt64)
   | ok q =>
     simp [hp,Pure.pure,Except.pure] at he
     subst r
-    exact q.property
+    exact q.property.1
+
+theorem ffiMakePoisson_assumptions (p r : PackedMeasurement) (bits : UInt64)
+    (he : ffiMakePoisson p bits = .ok r) (g : NativeSession.Guard) :
+    r.assumptions g ↔ p.assumptions g := by
+  unfold ffiMakePoisson at he
+  cases hi : p.interactive <;> cases hb : Model.toRat? (Numerics.ofFloat (Float.ofBits bits)) <;>
+    simp [hi,hb,Bind.bind,Except.bind,throw,Except.mapError] at he
+  rename_i rate
+  cases hp : p.poisson rate with
+  | error e => simp [hp] at he
+  | ok q =>
+    simp [hp,Pure.pure,Except.pure] at he
+    subst r
+    exact q.property.2 g
 
 @[export odp_lean_measure_compose]
 def ffiMeasureCompose (ps : Array PackedMeasurement) : Except UInt64 PackedMeasurement :=
@@ -3215,6 +3269,25 @@ theorem ffiMeasureInvoke_ok (p : PackedMeasurement) (v : Value) (x : Domain.Carr
     unfold EIO.adapt
     simp only [he]
 
+/-- At the actual exported boundary, successful decoding selects the one-shot
+    law proved by `valid`. The source and the callback premises are separate. -/
+theorem ffiMeasureInvoke_contextual (p : PackedMeasurement) {g : NativeSession.Guard}
+    (hp : p.assumptions g) :
+    ∃ law : Contextual.InputLaw p.value, Contextual.Private p.value law ∧
+      ∀ env, NativeSession.Opened g env → ∀ v x (hx : p.inputSpace.readMember v = .ok x) test,
+        NativeSession.coins {z | ∃ a u, ffiMeasureInvoke p v ((env z.2).before z.1) = .ok a u ∧
+          test a = true} = ((law x (PackedSpace.readMember_sound p.inputSpace v x hx).2).map test) true := by
+  obtain ⟨law,hpriv,hobs⟩ := Contextual.observed (p.valid g hp).2
+  refine ⟨law,hpriv,fun env he v x hx test => ?_⟩
+  have heq : {z : NativeSession.Sources | ∃ a u,
+        ffiMeasureInvoke p v ((env z.2).before z.1) = .ok a u ∧ test a = true} =
+      NativeSession.event env (p.value.eval x) test := by
+    ext z
+    exact exists_congr (fun a => exists_congr (fun u =>
+      and_congr_left' (ffiMeasureInvoke_ok p v x hx _ u a)))
+  rw [heq]
+  exact hobs env he x (PackedSpace.readMember_sound p.inputSpace v x hx).2 test
+
 /-- Starting the exported fixed-budget invocation on valid encoded data
     yields the same bound handle and new cell as the initializer. -/
 theorem ffiMeasureInvoke_budgetComposition (s : PackedSpace)
@@ -3244,6 +3317,58 @@ theorem ffiMeasureInvoke_success (p : PackedMeasurement) (v : Value)
 
 @[export odp_lean_measure_map]
 def ffiMeasureMap (p : PackedMeasurement) (d : Value) : Except UInt64 Value := (p.map d).mapError Error.code
+
+theorem ffiMeasureMap_ok (p : PackedMeasurement) (d : Value) (raw : p.input.distance.denote)
+    (hd : d.readDistance p.input = .ok raw) (b : PrivacyGuarantee) :
+    ffiMeasureMap p d = .ok (.mk .guarantee b) ↔
+      p.value.map (cast p.input.distance_eq.symm raw) = .ok b := by
+  unfold ffiMeasureMap PackedMeasurement.map
+  cases hm : p.value.map (cast p.input.distance_eq.symm raw) <;>
+    simp [Bind.bind,Except.bind,hd,hm,Pure.pure,Except.pure,Except.mapError]
+
+/-- Unconditional mass of each successful return at the exported boundary.
+    Errors are not counted as values or conditioned away. -/
+noncomputable def contextualInvokeLaw (p : PackedMeasurement) (v : Value) (env : Entropy.Stream → Entropy.Session) :
+    Law Value := fun a => NativeSession.coins
+      {z | ∃ u, ffiMeasureInvoke p v ((env z.2).before z.1) = .ok a u}
+
+/-- The PMF that justifies successful map results also gives the mass of
+    every actual return after checked input decoding. -/
+theorem ffiMeasureInvoke_contextual_law (p : PackedMeasurement) {g : NativeSession.Guard}
+    (hp : p.assumptions g) :
+    ∃ law : Contextual.InputLaw p.value, Contextual.Private p.value law ∧
+      ∀ env, NativeSession.Opened g env → ∀ v x (hx : p.inputSpace.readMember v = .ok x),
+        contextualInvokeLaw p v env = law x (PackedSpace.readMember_sound p.inputSpace v x hx).2 := by
+  classical
+  obtain ⟨law,hpriv,hobs⟩ := ffiMeasureInvoke_contextual p hp
+  refine ⟨law,hpriv,fun env he v x hx => ?_⟩
+  funext a
+  have h := hobs env he v x hx (fun b => decide (b = a))
+  have eventEq : {s : NativeSession.Sources | ∃ b t,
+      ffiMeasureInvoke p v ((env s.2).before s.1) = .ok b t ∧ decide (b = a) = true} =
+      {s | ∃ t, ffiMeasureInvoke p v ((env s.2).before s.1) = .ok a t} := by
+    ext s
+    exact ⟨fun ⟨b,t,hb,ha⟩ => ⟨t,of_decide_eq_true ha ▸ hb⟩,fun ⟨t,ht⟩ => ⟨a,t,ht,by simp⟩⟩
+  rw [eventEq,PMF.map_apply,tsum_eq_single a] at h
+  · simpa [contextualInvokeLaw] using h
+  · intro i hi
+    simp [hi]
+
+/-- Successful ABI decoding and mapping give the advertised guarantee on
+    the actual return laws, under explicit callback and source assumptions. -/
+theorem ffiMeasureInvoke_contextual_privacy (p : PackedMeasurement) {g : NativeSession.Guard}
+    (hp : p.assumptions g) (v w d : Value) (x y : Domain.Carrier p.input.D)
+    (raw : p.input.distance.denote) (hx : p.inputSpace.readMember v = .ok x)
+    (hy : p.inputSpace.readMember w = .ok y) (hd : d.readDistance p.input = .ok raw)
+    (hc : MetricSpace.close p.value.inputDomain p.value.inputMetric x y
+      (cast p.input.distance_eq.symm raw))
+    (b : PrivacyGuarantee) (hb : ffiMeasureMap p d = .ok (.mk .guarantee b))
+    (sx sy : Entropy.Stream → Entropy.Session) (hsx : NativeSession.Opened g sx) (hsy : NativeSession.Opened g sy) :
+    b.Holds (contextualInvokeLaw p v sx) (contextualInvokeLaw p w sy) ∧
+      (contextualInvokeLaw p v sx).IsProbability ∧ (contextualInvokeLaw p w sy).IsProbability := by
+  obtain ⟨law,hpriv,hobs⟩ := ffiMeasureInvoke_contextual_law p hp
+  rw [hobs sx hsx v x hx,hobs sy hsy w y hy]
+  exact ⟨hpriv x y _ b _ _ hc ((ffiMeasureMap_ok p d raw hd b).1 hb), PMF.tsum_coe _, PMF.tsum_coe _⟩
 
 /-- Integral scores are accepted only when exactly representable in binary64. -/
 private def exactCandidateScore (q : Rat) : Option Float :=
@@ -3322,6 +3447,25 @@ private theorem maximumAtCountRelease_refines [LE S] [DecidableLE S]
     have hbind := hr.bind (fun a => (maximumFoldRelease_refines hr score n a).map some)
     exact hbind.congr he
 
+private theorem firstPassingRelease_succ (r : Release A) (keep : A → Bool) (n : Nat) :
+    (fun h => firstPassingAtCountRun (r h) keep (n+1)) =
+      (r >>= fun a => if keep a then pure (some a) else
+        (fun h => firstPassingAtCountRun (r h) keep n)) := by
+  funext h c
+  rw [firstPassingAtCountRun]
+  change (r h c >>= fun (a,d) =>
+    if keep a then pure (some a,d) else firstPassingAtCountRun (r h) keep n d) =
+    (r h c >>= fun (a,d) =>
+      (if keep a then (pure (some a) : Release (Option A)) else
+        (fun h => firstPassingAtCountRun (r h) keep n)) h d)
+  congr 1
+  funext z
+  obtain ⟨a,d⟩ := z
+  cases ha : keep a
+  · simp [ha]
+  · simp [ha]
+    rfl
+
 open Compact (Sampler) in
 private theorem firstPassingRelease_refines
     {r : Release A} {p : Sampler A} (hr : Release.Refines r p)
@@ -3341,24 +3485,7 @@ private theorem firstPassingRelease_refines
       cases h : keep a
       · simpa only [h,Bool.false_eq_true,ite_false] using ih
       · simpa only [h,ite_true] using Release.Refines.pure (some a)
-    have he : (fun h => firstPassingAtCountRun (r h) keep (n+1)) =
-        (r >>= fun a => if keep a then pure (some a) else
-          (fun h => firstPassingAtCountRun (r h) keep n)) := by
-      funext h c
-      rw [firstPassingAtCountRun]
-      change (r h c >>= fun (a,d) =>
-        if keep a then pure (some a,d) else firstPassingAtCountRun (r h) keep n d) =
-        (r h c >>= fun (a,d) =>
-          (if keep a then (pure (some a) : Release (Option A)) else
-            (fun h => firstPassingAtCountRun (r h) keep n)) h d)
-      congr 1
-      funext z
-      obtain ⟨a,d⟩ := z
-      cases ha : keep a
-      · simp [ha]
-      · simp [ha]
-        rfl
-    rw [he]
+    rw [firstPassingRelease_succ]
     exact hbind
 
 open Compact (Sampler) in
@@ -3375,6 +3502,57 @@ private theorem countedSelectionRelease_refines [LE S] [DecidableLE S]
   | some f =>
     exact (samplerRelease_refines count).bind (firstPassingRelease_refines hr f)
 
+private theorem maximumFoldRelease_realizes [LE S] [DecidableLE S]
+    {O : NativeSession.Observer Release} {r : Release A} {p : PMF A}
+    (hr : NativeSession.Realizes O r p) (score : A → S) (n : Nat) (b : A) :
+    NativeSession.Realizes O (fun h => maximumFoldRun (r h) score n b)
+      (maximumFoldKernel p score n b) := by
+  induction n generalizing b with
+  | zero => exact NativeSession.ret b
+  | succ n ih => exact NativeSession.seq hr (fun a => ih (latestMaximum score b a))
+
+private theorem maximumAtCountRelease_realizes [LE S] [DecidableLE S]
+    {O : NativeSession.Observer Release} {r : Release A} {p : PMF A}
+    (hr : NativeSession.Realizes O r p) (score : A → S) (n : Nat) :
+    NativeSession.Realizes O (fun h => maximumAtCountRun (r h) score n)
+      (maximumAtCountKernel p score n) := by
+  cases n with
+  | zero => exact NativeSession.ret none
+  | succ n => exact NativeSession.seq hr (fun a =>
+      NativeSession.Realizes.map (maximumFoldRelease_realizes hr score n a) some)
+
+private theorem firstPassingRelease_realizes
+    {O : NativeSession.Observer Release} {r : Release A} {p : PMF A}
+    (hr : NativeSession.Realizes O r p) (keep : A → Bool) (n : Nat) :
+    NativeSession.Realizes O (fun h => firstPassingAtCountRun (r h) keep n)
+      (firstPassingAtCountKernel p keep n) := by
+  induction n with
+  | zero => exact NativeSession.ret none
+  | succ n ih =>
+    rw [firstPassingRelease_succ, firstPassingAtCountKernel]
+    apply NativeSession.seq hr
+    intro a
+    cases keep a
+    · simp only [Bool.false_eq_true,ite_false]
+      exact ih
+    · simp only [ite_true]
+      exact NativeSession.ret (some a)
+
+/-- The shared counted driver realizes its kernel when the child does, without a
+    finite-tape representation for the child. The cursor is committed by the actual loop. -/
+private theorem countedSelectionRelease_contextual [LE S] [DecidableLE S]
+    {r : Release A} {p : PMF A} {g : NativeSession.Guard}
+    (hr : NativeSession.Realizes (NativeSession.observe NativeSession.coins g) r p)
+    (count : Compact.Sampler Nat) (hc : count.Normalized) (score : A → S) (keep : Option (A → Bool)) :
+    NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+      (fun h => countedSelectionRun (samplerRelease count h) (r h) score keep)
+      (countedSelectionKernel (NativeSession.normalized count hc) p score keep) := by
+  cases keep with
+  | none =>
+    exact NativeSession.seq (NativeSession.sampler_realizes count hc) (maximumAtCountRelease_realizes hr score)
+  | some f =>
+    exact NativeSession.seq (NativeSession.sampler_realizes count hc) (firstPassingRelease_realizes hr f)
+
 /-- Total candidate decoding is applied to each completed child release. -/
 private def scoredCandidateRelease (draw : Release Value) : Release (Option (Float × Value)) :=
   fun h c => do
@@ -3389,6 +3567,26 @@ private def countedCandidateRelease (draw : Release Value) (count : Compact.Samp
     (samplerRelease count h)
     (scoredCandidateRelease draw h) scoredCandidateRank (threshold.map scoredCandidatePasses) c
   return (result.join.map Prod.snd,c)
+
+/-- Scoring and payload decoding are deterministic maps around the live counted kernel. -/
+private theorem countedCandidateRelease_contextual
+    {draw : Release Value} {p : PMF Value} {g : NativeSession.Guard}
+    (hr : NativeSession.Realizes (NativeSession.observe NativeSession.coins g) draw p)
+    (count : Compact.Sampler Nat) (hc : count.Normalized) (threshold : Option Float) :
+    NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+      (countedCandidateRelease draw count threshold)
+      ((countedSelectionKernel (NativeSession.normalized count hc) (p.map scoredCandidate)
+        scoredCandidateRank (threshold.map scoredCandidatePasses)).map (fun a => a.join.map Prod.snd)) := by
+  have hs : NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+      (scoredCandidateRelease draw) (p.map scoredCandidate) := NativeSession.Realizes.map hr _
+  let run : Release (Option (Option (Float × Value))) := fun h =>
+    countedSelectionRun (samplerRelease count h) (scoredCandidateRelease draw h)
+      scoredCandidateRank (threshold.map scoredCandidatePasses)
+  have he : countedCandidateRelease draw count threshold = (fun a => a.join.map Prod.snd) <$> run := rfl
+  rw [he]
+  apply NativeSession.Realizes.map
+  exact countedSelectionRelease_contextual hs count hc scoredCandidateRank
+    (threshold.map scoredCandidatePasses)
 
 open Compact (Sampler) in
 /-- The actual counted IO release refines its typed sampler, conditional on
@@ -3466,6 +3664,117 @@ private def retryRelease (r : Release (Sum A Unit)) : Release A :=
   fun h c => do
     return (← retryReleaseCertified r h c).val
 
+/-- Diagnostic bounded stage: only acceptance after exactly n retries is a hit.
+    It is used in the proof of the unbounded runner, not on the invocation path. -/
+private def retryStage (r : Release (Sum A Unit)) : Nat → Release (Option A)
+  | 0 => (Sum.elim some (fun _ => none)) <$> r
+  | n+1 => r >>= Sum.elim (fun _ => pure none) (fun _ => retryStage r n)
+
+private theorem retryStage_realizes {O : NativeSession.Observer Release}
+    {r : Release (Sum A Unit)} {p : PMF (Sum A Unit)} (hr : NativeSession.Realizes O r p) (n : Nat) :
+    NativeSession.Realizes O (retryStage r n) (NativeSession.retryStageLaw p n) := by
+  induction n with
+  | zero => exact NativeSession.Realizes.map hr _
+  | succ n ih =>
+    apply NativeSession.seq hr
+    intro a
+    cases a with
+    | inl _ => exact NativeSession.ret none
+    | inr _ => exact ih
+
+private theorem retryStage_zero_ok {r : Release (Sum A Unit)} {h : IO.FS.Handle}
+    {c d : Compact.Cursor} {w u : Void IO.RealWorld} {a : A}
+    (he : retryStage r 0 h c w = .ok (some a,d) u) : r h c w = .ok (.inl a,d) u := by
+  rw [retryStage] at he
+  change ((r >>= fun b => pure (Sum.elim some (fun _ => none) b)) h c w) = _ at he
+  rw [releaseBind_apply] at he
+  cases hs : r h c w with
+  | error e v => rw [hs] at he; contradiction
+  | ok z v =>
+    obtain ⟨b,e⟩ := z
+    rw [hs] at he
+    cases b with
+    | inr b => change EST.Out.ok (none,e) v = _ at he; cases he
+    | inl b => change EST.Out.ok (some b,e) v = _ at he; cases he; rfl
+
+private theorem retryStage_succ_ok {r : Release (Sum A Unit)} {h : IO.FS.Handle}
+    {c d : Compact.Cursor} {w u : Void IO.RealWorld} {a : A} {n : Nat}
+    (he : retryStage r (n+1) h c w = .ok (some a,d) u) :
+    ∃ b v, r h c w = .ok (.inr (),b) v ∧ retryStage r n h b v = .ok (some a,d) u := by
+  rw [retryStage,releaseBind_apply] at he
+  cases hs : r h c w with
+  | error e v => rw [hs] at he; contradiction
+  | ok z v =>
+    obtain ⟨b,e⟩ := z
+    rw [hs] at he
+    cases b with
+    | inl b => change EST.Out.ok (none,e) v = _ at he; cases he
+    | inr b => cases b; exact ⟨e,v,rfl,he⟩
+
+private theorem observedRelease_ok {r : Release A} {h : IO.FS.Handle}
+    {c : Compact.Cursor} {w u : Void IO.RealWorld} {z : A × Compact.Cursor}
+    (he : r h c w = .ok z u) : observedRelease r h c w = .ok ⟨z,⟨w,u,he⟩⟩ u := by
+  unfold observedRelease
+  split
+  · rename_i a v ha
+    rw [he] at ha
+    cases ha
+    rfl
+  · rename_i e v ha
+    rw [he] at ha
+    contradiction
+
+private theorem retryStage_success {r : Release (Sum A Unit)} {h : IO.FS.Handle}
+    {initial : Compact.Cursor} (cur : RetryCursor r h initial) (n : Nat)
+    {w u : Void IO.RealWorld} {a : A} {d : Compact.Cursor}
+    (he : retryStage r n h cur.val w = .ok (some a,d) u) :
+    ∃ z, retryLoop r h initial cur w = .ok z u ∧ z.val = (a,d) := by
+  induction n generalizing cur w with
+  | zero =>
+    rw [retryLoop,eioBind_apply,observedRelease_ok (retryStage_zero_ok he)]
+    exact ⟨_,rfl,rfl⟩
+  | succ n ih =>
+    obtain ⟨e,v,hs,ht⟩ := retryStage_succ_ok he
+    rw [retryLoop,eioBind_apply,observedRelease_ok hs]
+    exact ih ⟨e,fun _ _ rest => cur.property _ _ (.next ⟨w,v,hs⟩ rest)⟩ ht
+
+private theorem retryStage_exclusive {r : Release (Sum A Unit)} {h : IO.FS.Handle}
+    {c d e : Compact.Cursor} {w u v : Void IO.RealWorld} {a b : A} {n m : Nat}
+    (hn : retryStage r n h c w = .ok (some a,d) u)
+    (hm : retryStage r m h c w = .ok (some b,e) v) : n = m := by
+  induction n generalizing m c w with
+  | zero =>
+    cases m with
+    | zero => rfl
+    | succ m =>
+      obtain ⟨f,t,hs,_⟩ := retryStage_succ_ok hm
+      rw [retryStage_zero_ok hn] at hs
+      cases hs
+  | succ n ih =>
+    obtain ⟨f,t,hs,ht⟩ := retryStage_succ_ok hn
+    cases m with
+    | zero => rw [retryStage_zero_ok hm] at hs; cases hs
+    | succ m =>
+      obtain ⟨f',t',hs',ht'⟩ := retryStage_succ_ok hm
+      rw [hs] at hs'
+      cases hs'
+      exact congrArg Nat.succ (ih ht ht')
+
+private theorem retryRelease_contextual {r : Release (Sum A Unit)} {p : PMF (Sum A Unit)}
+    {g : NativeSession.Guard} (hr : NativeSession.Realizes (NativeSession.observe NativeSession.coins g) r p)
+    (hp : p (.inr ()) < 1) :
+    NativeSession.Realizes (NativeSession.observe NativeSession.coins g) (retryRelease r)
+      (NativeSession.retryLaw p hp) := by
+  apply NativeSession.retry_realizes hp (retryStage r) (retryStage_realizes hr)
+  · intro n m f a b d e w u hn hm
+    exact retryStage_exclusive hn hm
+  · intro n f a d u he
+    let start : RetryCursor r f.handle f.cursor := ⟨f.cursor,fun _ _ h => h⟩
+    obtain ⟨z,hz,heq⟩ := retryStage_success start n he
+    unfold retryRelease retryReleaseCertified
+    change (retryLoop r f.handle f.cursor start >>= fun out => pure out.val) f.world = _
+    simp only [eioBind_apply,hz,eioPure_apply,heq]
+
 open Compact (Sampler) in
 private theorem ReleaseRetryRun.sound {r : Release (Sum A Unit)} {h : IO.FS.Handle}
     {body : Sampler (Sum A Unit)} {p : Sampler A}
@@ -3517,17 +3826,7 @@ private theorem retryLoop_follows {r : Release (Sum A Unit)}
       rw [hs,List.length_append,← Entropy.slice_append] at ht
       obtain ⟨hused,hrest⟩ := List.append_inj ht (by simp)
       obtain ⟨d,v,k,he,hjk,hd,hv⟩ := hr h ω offsets reads i j cur.val w hc hw b trace hused
-      have hobs : observedRelease r h cur.val w = .ok ⟨(b,d),⟨w,v,he⟩⟩ v := by
-        unfold observedRelease
-        split
-        · rename_i z u hz
-          rw [he] at hz
-          cases hz
-          rfl
-        · rename_i err u hz
-          rw [he] at hz
-          contradiction
-      rw [retryLoop,eioBind_apply,hobs]
+      rw [retryLoop,eioBind_apply,observedRelease_ok he]
       rw [hb] at htape
       cases b with
       | inl b =>
@@ -3589,12 +3888,63 @@ private def geometricCandidateTrialRelease (draw : Release Value) (stop : Compac
   fun h => geometricTrialRun (scoredCandidateRelease draw h) (samplerRelease stop h)
     (scoredCandidatePasses threshold)
 
+private theorem geometricCandidateTrialRelease_contextual
+    {draw : Release Value} {p : PMF Value} {g : NativeSession.Guard}
+    (hr : NativeSession.Realizes (NativeSession.observe NativeSession.coins g) draw p)
+    (coin : Compact.Sampler Bool) (hc : coin.Normalized) (threshold : Float) :
+    NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+      (geometricCandidateTrialRelease draw coin threshold)
+      (geometricTrialKernel (p.map scoredCandidate) (NativeSession.normalized coin hc)
+        (scoredCandidatePasses threshold)) := by
+  have hs : NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+      (scoredCandidateRelease draw) (p.map scoredCandidate) := NativeSession.Realizes.map hr _
+  let run := fun stop => candidateTrial (scoredCandidatePasses threshold) stop <$> scoredCandidateRelease draw
+  have he : geometricCandidateTrialRelease draw coin threshold = (samplerRelease coin >>= run) := by
+    funext h c w
+    unfold geometricCandidateTrialRelease geometricTrialRun
+    rw [releaseBind_apply, eioBind_apply]
+    cases samplerRelease coin h c w with
+    | ok z _ => cases z; rfl
+    | error _ _ => rfl
+  rw [he,geometricTrialKernel]
+  apply NativeSession.seq (NativeSession.sampler_realizes coin hc)
+  intro stop
+  exact NativeSession.Realizes.map hs (candidateTrial (scoredCandidatePasses threshold) stop)
+
 /-- Draw the stopping coin and the child once per trial, stopping immediately
     on the first passing candidate or a true stopping coin. -/
 private def geometricCandidateRelease (draw : Release Value) (stop : Compact.Sampler Bool)
     (threshold : Float) : Release (Option Value) := do
   let result ← retryRelease (geometricCandidateTrialRelease draw stop threshold)
   return result.join.map Prod.snd
+
+private noncomputable def geometricCandidatePMF (p : PMF Value) (coin : Compact.Sampler Bool)
+    (hc : coin.Normalized) (ht : coin.law false < 1) (threshold : Float) :=
+  NativeSession.retryLaw (geometricTrialKernel (p.map scoredCandidate) (NativeSession.normalized coin hc)
+    (scoredCandidatePasses threshold)) ((geometricTrialKernel_reject_le _ _ _).trans_lt ht)
+
+private theorem geometricCandidatePMF_law (p : PMF Value) (coin : Compact.Sampler Bool)
+    (hc : coin.Normalized) (ht : coin.law false < 1) (threshold : Float) :
+    (geometricCandidatePMF p coin hc ht threshold : Law _) =
+      geometricCandidateLaw (p.map scoredCandidate) coin.law (scoredCandidatePasses threshold) := by
+  unfold geometricCandidatePMF geometricCandidateLaw
+  let trial := geometricTrialKernel (p.map scoredCandidate) (NativeSession.normalized coin hc)
+    (scoredCandidatePasses threshold)
+  change conditionAccepted (trial : Law _) = _
+  rw [geometricTrialKernel_eq_law]
+  rfl
+
+private theorem geometricCandidateRelease_contextual
+    {draw : Release Value} {p : PMF Value} {g : NativeSession.Guard}
+    (hr : NativeSession.Realizes (NativeSession.observe NativeSession.coins g) draw p)
+    (coin : Compact.Sampler Bool) (hc : coin.Normalized) (ht : coin.law false < 1)
+    (threshold : Float) :
+    NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+      (geometricCandidateRelease draw coin threshold)
+      ((geometricCandidatePMF p coin hc ht threshold).map (fun a => a.join.map Prod.snd)) := by
+  apply NativeSession.Realizes.map
+  apply retryRelease_contextual
+  exact geometricCandidateTrialRelease_contextual hr coin hc threshold
 
 open Compact (Sampler) in
 private theorem geometricCandidateRelease_refines
@@ -3639,22 +3989,77 @@ private theorem geometricCandidateRelease_refines
       have hlen := hp () (Compact.cursor []) () d hs
       simp at hlen
 
-/-- The executable selection and accountant are chosen together. The witness
-    relates them to a verified measurement for every verified child, and
-    is erased at runtime. -/
+private def candidateProgram (p : PackedMeasurement)
+    (select : Release Value → Release (Option Value)) (privacy : PrivacyGuarantee → PrivacyGuarantee) :
+    p.input.Meas Value where
+  inputDomain := p.value.inputDomain
+  inputMetric := p.value.inputMetric
+  inputCompatible := p.value.inputCompatible
+  map d := privacy <$> p.value.map d
+  eval x h c := do
+    let (a,next) ← select (p.value.eval x) h c
+    return (.optional a,next)
+
+private theorem candidateProgram_eval (p : PackedMeasurement)
+    (select : Release Value → Release (Option Value)) (privacy : PrivacyGuarantee → PrivacyGuarantee)
+    (x : Domain.Carrier p.input.D) :
+    (candidateProgram p select privacy).eval x = Value.optional <$> select (p.value.eval x) := by
+  funext h c w
+  change ((select (p.value.eval x) h c >>= fun (a,next) => pure (Value.optional a,next)) : EIO Error _) w =
+    ((select (p.value.eval x) h c >>= fun z => pure (Value.optional z.1,z.2)) : EIO Error _) w
+  rfl
+
+/-- Each plan verifies live execution under the child contract, and separately
+    preserves finite-tape replay evidence when the child provides it. -/
 private structure CandidateSelectionPlan where
   select : Release Value → Release (Option Value)
   privacy : PrivacyGuarantee → PrivacyGuarantee
-  certified : ∀ (k : SpaceKey) (m : k.VerifiedMeas Value),
-    ∃ v : k.VerifiedMeas (Option Value),
+  certified : ∀ (k : SpaceKey) (m : k.SamplerMeas Value),
+    ∃ v : k.SamplerMeas (Option Value),
       v.inputDomain = m.inputDomain ∧ v.inputMetric = m.inputMetric ∧
       (∀ d, v.map d = privacy (m.map d)) ∧
       ∀ x draw, Release.Refines draw (m.eval x) → Release.Refines (select draw) (v.eval x)
+  contextual : ∀ p g, p.assumptions g → Contextual.Sound g (candidateProgram p select privacy)
 
 private def countedSelectionPlan (plan : CandidateCountPlan) (threshold : Option Float) :
     CandidateSelectionPlan where
   select draw := countedCandidateRelease draw plan.count threshold
   privacy := plan.privacy
+  contextual := by
+    intro p g h
+    let c := NativeSession.normalized plan.count plan.normalized
+    let keep := threshold.map scoredCandidatePasses
+    let finish := fun a : Option (Option (Float × Value)) => Value.optional (a.join.map Prod.snd)
+    obtain ⟨law,exec,priv⟩ := (p.valid g h).2
+    let select := fun q : PMF Value => countedSelectionKernel c (q.map scoredCandidate)
+      scoredCandidateRank keep
+    refine ⟨fun x hx => (select (law x hx)).map finish, ?_, ?_⟩
+    · intro x hx
+      rw [candidateProgram_eval]
+      have hm : (select (law x hx)).map finish =
+          ((select (law x hx)).map (fun a => a.join.map Prod.snd)).map Value.optional :=
+        (PMF.map_comp ..).symm
+      dsimp only
+      rw [hm]
+      apply NativeSession.Realizes.map
+      exact countedCandidateRelease_contextual (exec x hx) plan.count plan.normalized threshold
+    · intro x y d b hx hy hclose hb
+      change plan.privacy <$> p.value.map d = .ok b at hb
+      cases hd : p.value.map d with
+      | error e => simp [hd,Functor.map,Except.map] at hb
+      | ok base =>
+        have eq := Except.ok.inj (hd ▸ hb)
+        subst b
+        have scored : base.Holds ((law x hx).map scoredCandidate) ((law y hy).map scoredCandidate) := by
+          rw [Contextual.push_eq,Contextual.push_eq]
+          exact base.push_sound _ _ scoredCandidate (priv _ _ _ _ hx hy hclose hd)
+            (law x hx).tsum_coe (law y hy).tsum_coe
+        let X := select (law x hx)
+        let Y := select (law y hy)
+        have amp : (plan.privacy base).Holds X Y := plan.kernel_sound rfl base _ _ _ _ scored
+        change (plan.privacy base).Holds (X.map finish) (Y.map finish)
+        rw [Contextual.push_eq,Contextual.push_eq]
+        exact (plan.privacy base).push_sound _ _ finish amp X.tsum_coe Y.tsum_coe
   certified := by
     intro k m
     let scored := m.postprocess scoredCandidate
@@ -3681,15 +4086,71 @@ private def singleSelectionPlan (threshold : Option Float) : CandidateSelectionP
     else candidate.map Prod.snd
   { select := fun draw => draw >>= fun a => pure (f a)
     privacy := id
-    certified := by
-      intro k m
-      exact ⟨m.postprocess f,rfl,rfl,fun _ => rfl,fun _ _ hr => hr.map f⟩ }
+    certified := fun _ m => ⟨m.postprocess f,rfl,rfl,fun _ => rfl,fun _ _ hr => hr.map f⟩
+    contextual := by
+      intro p g hp
+      refine Contextual.transferSound
+        (Contextual.postprocessSound (p.valid g hp).2 (fun a => .optional (f a))) rfl rfl ?_ ?_
+      · funext x h c w
+        change ((p.value.eval x h c >>= fun (a,s) => pure (f a,s)) >>= fun (b,s) =>
+          pure (Value.optional b,s)) w =
+          (p.value.eval x h c >>= fun (a,s) => pure (Value.optional (f a),s)) w
+        simp only [eioBind_apply,eioPure_apply]
+        cases p.value.eval x h c w <;> rfl
+      · intro d b hb
+        change id <$> p.value.map d = .ok b at hb
+        cases he : p.value.map d with
+        | error e => simp [he, Functor.map, Except.map] at hb
+        | ok a => exact ⟨a,he,fun _ _ hl => Except.ok.inj (he ▸ hb) ▸ hl⟩ }
 
 open Compact (Sampler) in
 private def geometricSelectionPlan (num den : Nat) (hd : 0 < den)
     (hn : 0 < num ∧ num < den) (threshold : Float) : CandidateSelectionPlan where
   select draw := geometricCandidateRelease draw (Sampler.bernoulliConsuming num den hd) threshold
   privacy g := geometricCandidateFullGuarantee g ((den : Rat)/num)
+  contextual := by
+    intro p g h
+    let coin := Sampler.bernoulliConsuming num den hd
+    have hc : coin.Normalized := Sampler.bernoulliConsuming_normalized num den hd hn.2.le
+    have ht : coin.law false < 1 := stoppingCoin_false_lt_one num den hd ⟨hn.1,hn.2.le⟩
+    let finish := fun a : Option (Option (Float × Value)) => Value.optional (a.join.map Prod.snd)
+    -- Use the very same child PMFs for scoring, execution, and accounting.
+    obtain ⟨law,exec,priv⟩ := (p.valid g h).2
+    refine ⟨fun x hx => (geometricCandidatePMF (law x hx) coin hc ht threshold).map finish, ?_,?_⟩
+    · intro x hx
+      rw [candidateProgram_eval]
+      have hmap : (geometricCandidatePMF (law x hx) coin hc ht threshold).map finish =
+          ((geometricCandidatePMF (law x hx) coin hc ht threshold).map
+            (fun a => a.join.map Prod.snd)).map Value.optional := (PMF.map_comp ..).symm
+      dsimp only
+      rw [hmap]
+      apply NativeSession.Realizes.map
+      exact geometricCandidateRelease_contextual (exec x hx) coin hc ht threshold
+    · intro x y d b hx hy hclose hb
+      change (geometricCandidateFullGuarantee · ((den : Rat)/num)) <$> p.value.map d = .ok b at hb
+      cases hd' : p.value.map d with
+      | error e => simp [hd',Functor.map,Except.map] at hb
+      | ok base =>
+        have eq := Except.ok.inj (hd' ▸ hb)
+        subst b
+        let X := geometricCandidatePMF (law x hx) coin hc ht threshold
+        let Y := geometricCandidatePMF (law y hy) coin hc ht threshold
+        have scored : base.Holds ((law x hx).map scoredCandidate) ((law y hy).map scoredCandidate) := by
+          rw [Contextual.push_eq,Contextual.push_eq]
+          exact base.push_sound _ _ scoredCandidate (priv _ _ _ _ hx hy hclose hd')
+            (law x hx).tsum_coe (law y hy).tsum_coe
+        have amp : (geometricCandidateFullGuarantee base ((den : Rat)/num)).Holds X Y := by
+          dsimp only [X,Y]
+          rw [geometricCandidatePMF_law,geometricCandidatePMF_law]
+          apply geometricCandidateFullGuarantee_law_sound _ _ _ _ _ _
+            ((law x hx).map scoredCandidate).tsum_coe ((law y hy).map scoredCandidate).tsum_coe hc ht
+          · exact div_pos (by exact_mod_cast hd) (by exact_mod_cast hn.1)
+          · exact (stoppingCoin_mean num den hd ⟨hn.1,hn.2.le⟩).le
+          · exact scored
+        change (geometricCandidateFullGuarantee base ((den : Rat)/num)).Holds (X.map finish) (Y.map finish)
+        rw [Contextual.push_eq,Contextual.push_eq]
+        exact (geometricCandidateFullGuarantee base ((den : Rat)/num)).push_sound _ _ finish amp
+          X.tsum_coe Y.tsum_coe
   certified := by
     intro k m
     let selected := makeGeometricCandidate (m.postprocess scoredCandidate)
@@ -3711,15 +4172,7 @@ private def geometricSelectionPlan (num den : Nat) (hd : 0 < den)
 
 private def packCandidate (p : PackedMeasurement) (plan : CandidateSelectionPlan) :
     PackedMeasurement :=
-  p.replaceSampler {
-    inputDomain := p.value.inputDomain
-    inputMetric := p.value.inputMetric
-    inputCompatible := p.value.inputCompatible
-    map := fun d => plan.privacy <$> p.value.map d
-    eval := fun x h c => do
-      let (a,next) ← plan.select (p.value.eval x) h c
-      return (.optional a,next)
-  } (by
+  p.derive (candidateProgram p plan.select plan.privacy) (by
     intro m hm
     obtain ⟨t,hd,hk,hmap,heval⟩ := plan.certified p.input m
     refine ⟨t.postprocess Value.optional,hm.domain.trans hd.symm,hm.metric.trans hk.symm,?_,?_⟩
@@ -3728,6 +4181,7 @@ private def packCandidate (p : PackedMeasurement) (plan : CandidateSelectionPlan
       rw [hm.map d,hmap d]; rfl
     · intro x
       exact (heval x _ (hm.eval x)).map Value.optional)
+    (fun g hp => plan.contextual p g hp)
 
 private def candidateSelectionPlan (mean eta : Float) (threshold : Option Float)
     (distribution : UInt8) : Except Error CandidateSelectionPlan := do
@@ -3770,6 +4224,16 @@ theorem PackedMeasurement.selectPrivateCandidate_certified (p r : PackedMeasurem
     rw [he] at hr <;> cases hr
   rfl
 
+theorem PackedMeasurement.selectPrivateCandidate_assumptions (p r : PackedMeasurement)
+    (mean eta : Float) (threshold : Option Float) (distribution : UInt8)
+    (hr : p.selectPrivateCandidate mean eta threshold distribution = .ok r) (g : NativeSession.Guard) :
+    r.assumptions g ↔ p.assumptions g := by
+  unfold PackedMeasurement.selectPrivateCandidate at hr
+  split at hr <;> try contradiction
+  cases he : candidateSelectionPlan mean eta threshold distribution <;>
+    rw [he] at hr <;> cases hr
+  rfl
+
 @[export odp_lean_make_select_private_candidate_best]
 def ffiSelectPrivateCandidateBest (p : PackedMeasurement) (mean eta : UInt64)
     (distribution : UInt8) : Except UInt64 PackedMeasurement :=
@@ -3789,5 +4253,15 @@ theorem ffiSelectPrivateCandidateAtLeast_certified (p r : PackedMeasurement)
     (mean threshold eta : UInt64) (distribution : UInt8)
     (h : ffiSelectPrivateCandidateAtLeast p mean threshold eta distribution = .ok r) :
     r.certified ↔ p.certified := p.selectPrivateCandidate_certified r _ _ _ _ (mapError_ok h)
+
+theorem ffiSelectPrivateCandidateBest_assumptions (p r : PackedMeasurement) (mean eta : UInt64)
+    (distribution : UInt8) (h : ffiSelectPrivateCandidateBest p mean eta distribution = .ok r)
+    (g : NativeSession.Guard) : r.assumptions g ↔ p.assumptions g :=
+  p.selectPrivateCandidate_assumptions r _ _ _ _ (mapError_ok h) g
+
+theorem ffiSelectPrivateCandidateAtLeast_assumptions (p r : PackedMeasurement) (mean threshold eta : UInt64)
+    (distribution : UInt8) (h : ffiSelectPrivateCandidateAtLeast p mean threshold eta distribution = .ok r)
+    (g : NativeSession.Guard) : r.assumptions g ↔ p.assumptions g :=
+  p.selectPrivateCandidate_assumptions r _ _ _ _ (mapError_ok h) g
 
 end OpenDP.Dynamic

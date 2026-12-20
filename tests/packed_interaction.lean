@@ -31,7 +31,7 @@ example {P I Q A H R : Type} (cfg : RecursiveBranch o I Q A H R)
     let h : History (RecursiveBranch.MixedQuery I Q P) (RecursiveBranch.MixedAnswer A) :=
       [(.inl (.inr (0,r)),.inl (some (.inr a))),(.inr q,.inr none),
         (.inr q,.inr (some v₂)),(.inl (.inl i),.inl (some (.inl 0))),(.inr q,.inr (some v₁))]
-    cfg.mixedRootLedger requests h = [(requests q).publicMap,(cfg.start i).publicMap,(requests q).publicMap] ∧
+    cfg.mixedRootLedger (fun p => (requests p).toMixed) h = [(requests q).publicMap,(cfg.start i).publicMap,(requests q).publicMap] ∧
       RecursiveBranch.mixedStarts h = 1 := ⟨rfl,rfl⟩
 
 /-- info: 'OpenDP.Dynamic.RecursiveBranch.mixed_view_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -42,7 +42,7 @@ example {P I Q A H R : Type} (cfg : RecursiveBranch o I Q A H R)
 #guard_msgs in
 #print axioms RecursiveBranch.mixed_prefix_replayedRoot
 
-private def laplace : k.VerifiedMeas Int :=
+private def laplace : k.SamplerMeas Int :=
   makeDiscreteLaplace s.domain s.metric 1 1 (by decide) (by decide)
 private def p : PackedMeasurement := packMeasurement k .int laplace
 
@@ -176,9 +176,29 @@ example {I Q A H : Type} (cfg : RecursiveBranch o I Q A H (Rat × Rat)) (hd : d 
     (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val cfg.radius)
     (leaves : ∀ i c, (cfg.cost i).approxDPCost = some c →
       (∃ r next, cfg.charge r (cfg.cost i) = some next) → (cfg.child i).spec.StrongApproxDP x y c) :
-    (cfg.mixedSpec (fun _ : Unit => hd ▸ query)).StrongApproxDP x y (4,1/2) :=
-  RecursiveBranch.mixed_strongDP (cfg := cfg) (fun _ : Unit => hd ▸ query) (4,1/2)
+    (cfg.mixedSpec (fun _ : Unit => SerialRequest.toMixed (hd ▸ query))).StrongApproxDP x y (4,1/2) :=
+  RecursiveBranch.mixed_strongDP (cfg := cfg) (fun _ : Unit => SerialRequest.toMixed (hd ▸ query)) (4,1/2)
     (by decide +kernel) initial charge x y close leaves
+
+-- One root catalogue can charge both a replay-certified and a live direct
+-- request with the same accountant. No replay proof is required of the live one.
+example {I Q A H : Type} (cfg : RecursiveBranch o I Q A H (Rat × Rat)) (hd : d = cfg.radius)
+    (live : ContextualSerialRequest o.input g (· cfg.radius))
+    (initial : cfg.initial = (4,1)) (charge : cfg.charge = scalarDPFilterCharge (1/2))
+    (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val cfg.radius)
+    (leaves : ∀ i c, (cfg.cost i).approxDPCost = some c →
+      (∃ r next, cfg.charge r (cfg.cost i) = some next) → (cfg.child i).spec.StrongApproxDP x y c) :
+    (cfg.mixedSpec (fun useLive : Bool => if useLive then live.toMixed
+      else SerialRequest.toMixed (hd ▸ query))).StrongApproxDP x y (4,1/2) :=
+  RecursiveBranch.mixed_strongDP _ (4,1/2) (by decide +kernel) initial charge x y close leaves
+
+/--
+info: 'OpenDP.Dynamic.RecursiveBranch.Context.Direct.ofContextualFilter' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms RecursiveBranch.Context.Direct.ofContextualFilter
 
 -- A mixed scalar parent can use both kinds of bounded DP child at the
 -- rounded cost selected by its own admission rule.
@@ -191,7 +211,7 @@ example {H : Type} (cfg : RecursiveBranch o Bool Unit (Option Value) H (Rat × R
     (mapFixed : (fixedDPStart o d [(1,1/8)] checked).publicMap cfg.radius = .ok (cfg.cost true))
     (mapFilter : (scalarDPFilterStart o d (3/2,1/4) checked).publicMap cfg.radius = .ok (cfg.cost false))
     (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val cfg.radius) :
-    (cfg.mixedSpec (fun _ : Unit => hd ▸ query)).StrongApproxDP x y (4,1/2) := by
+    (cfg.mixedSpec (fun _ : Unit => SerialRequest.toMixed (hd ▸ query))).StrongApproxDP x y (4,1/2) := by
   apply RecursiveBranch.mixed_strongDP _ (4,1/2) (by decide +kernel) initial charge x y close
   intro i c selected _
   cases i
@@ -201,6 +221,49 @@ example {H : Type} (cfg : RecursiveBranch o Bool Unit (Option Value) H (Rat × R
   · rw [fixed]
     exact fixedDPStart_asChild (fun _ : Unit => query) [(1,1/8)] (by simp; decide +kernel) checked
       ⟨by decide,by decide⟩ _ mapFixed x y close c selected
+
+private def liveDPRootMap (radius : Metric.Distance o.input.kind.M) :=
+  approxDPBudgetMap (fun e => o.input.covers e radius) (4,1/2)
+
+-- Check the packed parent boundary, not just its ideal protocol: direct
+-- and routed live requests supply the accounting premises from their maps.
+example {H : Type} [DecidableEq H] (cfg : RecursiveBranch o Bool Unit (Option Value) H (Rat × Rat))
+    (root : Unit → ContextualSerialRequest o.input rootGuard (· cfg.radius))
+    (live : Unit → ContextualSerialRequest o.input childGuard (· d))
+    (initial : cfg.initial = (4,1)) (charge : cfg.charge = scalarDPFilterCharge (1/2))
+    (spaceChecked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
+    (fixed : (cfg.child true).spec = ((RecursiveNode.contextualFixedLeaf o.input d [(1/3,1/8)]
+      fixedDPCharge live : RecursiveNode _ _ _ H).spec))
+    (filter : (cfg.child false).spec = ((RecursiveNode.contextualFilterLeaf o d (3/2,1)
+      (scalarDPFilterCharge (1/4)) live : RecursiveNode _ _ _ H).spec))
+    (mappedFixed : (fixedDPStart o d [(1/3,1/8)] spaceChecked).publicMap cfg.radius = .ok (cfg.cost true))
+    (mappedFilter : (scalarDPFilterStart o d (3/2,1/4) spaceChecked).publicMap cfg.radius = .ok (cfg.cost false))
+    (key : (packOdometerFilter o cfg.radius cfg.initial cfg.charge (liveDPRootMap cfg.radius)).input = o.input.kind)
+    (checked : let m : o.input.kind.Meas Value := key ▸
+        (packOdometerFilter o cfg.radius cfg.initial cfg.charge (liveDPRootMap cfg.radius)).value
+      o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ())
+    (run : RecursiveRegistryRuntime (cfg.mixedNode NativeSession.coins (fun q => (root q).toMixed)))
+    (launch : RegistryLaunch (cfg.startRequest (liveDPRootMap cfg.radius) key checked) run.root) :
+    (packOdometerFilter o cfg.radius cfg.initial cfg.charge (liveDPRootMap cfg.radius)).ViewRefines
+      o.input (cfg.mixedSpec (fun q => (root q).toMixed)) ((run.execution.protocol (.inr none)).view) := by
+  refine (RecursiveBranch.mixed_packed_scalarApproxDP _ (4,1/2) (by decide +kernel) initial charge
+    key checked run launch ⟨by decide, by decide⟩ ?_).1
+  intro i c x y selected _ close
+  cases i
+  · rw [filter]
+    exact scalarDPFilterStart_contextualAsChild live (3/2,1/4) (by decide +kernel) spaceChecked
+      ⟨by decide,by decide⟩ mappedFilter x y close selected
+  · rw [fixed]
+    exact fixedDPStart_contextualAsChild live [(1/3,1/8)] (by simp; decide +kernel) spaceChecked
+      ⟨by decide,by decide⟩ mappedFixed x y close selected
+
+/-- info: 'OpenDP.Dynamic.fixedDPStart_contextualAsChild' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms fixedDPStart_contextualAsChild
+
+/-- info: 'OpenDP.Dynamic.scalarDPFilterStart_contextualAsChild' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms scalarDPFilterStart_contextualAsChild
 
 /-- info: 'OpenDP.Dynamic.fixedDPStart_asChild' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -218,27 +281,32 @@ example {H : Type} (cfg : RecursiveBranch o Bool Unit (Option Value) H (Rat × R
 -- through the same pure-DP promotion used by native admission.
 example : query.cost.approxZCDPScalarCost = some (1/2,0) := by decide +kernel
 
--- Reuse the standalone concentrated filter at two parent positions,
--- while the parent also admits direct Laplace requests. No child
--- transcript bound or precomputed parent charge is a premise.
-example {H : Type} (cfg : RecursiveBranch o (Fin 2) Unit (Option Value) H (Rat × Rat))
+-- A fixed live allocation and a live filter can share a concentrated
+-- parent with direct Laplace requests. The startup maps, not assumed
+-- transcript bounds, determine the two routed costs.
+example {H : Type} (cfg : RecursiveBranch o Bool Unit (Option Value) H (Rat × Rat))
     (hd : d = cfg.radius) (initial : cfg.initial = (4,1))
     (charge : cfg.charge = zCDPFilterCharge (1/2))
     (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
-    (same : ∀ i, (cfg.child i).spec =
-      (BudgetChildMode.filter o (3/2,1) (zCDPFilterCharge (1/4))).protocol (fun _ : Unit => query))
-    (mapped : ∀ i, (scalarZCDPFilterStart o d (3/2,1/4) checked).publicMap cfg.radius = .ok (cfg.cost i))
+    (live : Unit → ContextualSerialRequest o.input childGuard (· d))
+    (filter : (cfg.child true).spec = ((RecursiveNode.contextualFilterLeaf o d (3/2,1)
+      (zCDPFilterCharge (1/4)) live : RecursiveNode _ _ _ H).spec))
+    (fixed : (cfg.child false).spec = ((RecursiveNode.contextualFixedLeaf o.input d [(1,1/8)]
+      fixedZCDPCharge live : RecursiveNode _ _ _ H).spec))
+    (mappedFilter : (scalarZCDPFilterStart o d (3/2,1/4) checked).publicMap cfg.radius = .ok (cfg.cost true))
+    (mappedFixed : (fixedZCDPStart o d [(1,1/8)] checked).publicMap cfg.radius = .ok (cfg.cost false))
     (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val cfg.radius) :
-    let m := cfg.mixedSpec (fun _ : Unit => hd ▸ query)
+    let m := cfg.mixedSpec (fun _ : Unit => SerialRequest.toMixed (hd ▸ query))
     m.StrongMixture x y (1/2) (ZCDP.Holds 4) ∧ m.StrongMixture y x (1/2) (ZCDP.Holds 4) := by
   apply RecursiveBranch.mixed_strongZCDP (cfg := cfg) _ (4,1/2) (by decide +kernel) initial charge x y close
   intro i c selected _
-  obtain ⟨cost,good⟩ := scalarZCDPFilterStart_asChild (fun _ : Unit => query) (3/2,1/4)
-    (by decide +kernel) checked ⟨by decide,by decide⟩ _ (mapped i) x y close
-  rw [cost] at selected
-  cases Option.some.inj selected
-  rw [same i]
-  exact good
+  cases i
+  · rw [fixed]
+    exact fixedZCDPStart_contextualAsChild live [(1,1/8)] (by simp; decide +kernel) checked
+      ⟨by decide,by decide⟩ mappedFixed x y close selected
+  · rw [filter]
+    exact scalarZCDPFilterStart_contextualAsChild live (3/2,1/4) (by decide +kernel) checked
+      ⟨by decide,by decide⟩ mappedFilter x y close selected
 
 /-- info: 'OpenDP.Dynamic.scalarZCDPFilterStart_rosterLeaf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -302,11 +370,11 @@ example {I Q A H : Type} (cfg : RecursiveBranch o I Q A H (RDPFilterState mixedG
       (∃ s next, cfg.charge s (cfg.cost i) = some next) →
       (cfg.child i).spec.StrongMixture (if rev then y else x) (if rev then x else y) t.delta
         (GridRenyiBound mixedGrid (fun j => Model.toReal t.values[j.val]))) :
-    let m := cfg.mixedSpec (fun _ : Unit => hd ▸ query)
+    let m := cfg.mixedSpec (fun _ : Unit => SerialRequest.toMixed (hd ▸ query))
     let core := RenyiCoreHolds (A := History (RecursiveBranch.MixedQuery I Q Unit) (RecursiveBranch.MixedAnswer A))
       (tableCurve mixedGrid (renyiCapTable mixedGrid mixedCaps).values)
     m.StrongMixture x y (1/4) core ∧ m.StrongMixture y x (1/4) core :=
-  RecursiveBranch.mixed_strongRDP (cfg := cfg) (fun _ : Unit => hd ▸ query) mixedCaps (1/4)
+  RecursiveBranch.mixed_strongRDP (cfg := cfg) (fun _ : Unit => SerialRequest.toMixed (hd ▸ query)) mixedCaps (1/4)
     initial charge x y close leaves
 
 -- A standalone exact grid filter needs no assumed child transcript
@@ -338,6 +406,51 @@ example (initial : RDPFilterState mixedGrid)
 
 private def singleGrid := #[Numerics.ofFloat 2]
 
+-- A live filter and a live fixed child can share an exact-grid parent
+-- on the same order. Both use the table selected by the actual charge.
+example {H : Type}
+    (cfg : RecursiveBranch o Bool Unit (Option Value) H (RDPFilterState singleGrid))
+    (root : Unit → ContextualSerialRequest o.input rootGuard (· cfg.radius))
+    (live : Unit → ContextualSerialRequest o.input childGuard (· d))
+    (caps childCaps : Vector Rat singleGrid.size) (childInitial : RDPFilterState singleGrid)
+    (initial : exactRDPInitial singleGrid caps (1/2) = some cfg.initial)
+    (charge : cfg.charge = fun s g => s.addRDPWithin g caps (1/2))
+    (validated : exactRDPInitial singleGrid childCaps (1/4) = some childInitial)
+    (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
+    (filter : (cfg.child true).spec = ((RecursiveNode.contextualFilterLeaf o d childInitial
+      (fun s g => s.addRDPWithin g childCaps (1/4)) live : RecursiveNode _ _ _ H).spec))
+    (fixed : (cfg.child false).spec = ((RecursiveNode.contextualFixedLeaf o.input d [(1,1/8)]
+      (fixedSlotCharge (fixedApproxRenyiAllows (Numerics.ofFloat 2))) live : RecursiveNode _ _ _ H).spec))
+    (mappedFilter : (exactRDPFilterStart o d childCaps (1/4) childInitial checked).publicMap cfg.radius = .ok (cfg.cost true))
+    (mappedFixed : (fixedRDPStart o d (Numerics.ofFloat 2) [(1,1/8)] checked).publicMap cfg.radius = .ok (cfg.cost false))
+    (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val cfg.radius) :
+    let m := cfg.mixedSpec (fun q => (root q).toMixed)
+    let core := RenyiCoreHolds (tableCurve singleGrid (renyiCapTable singleGrid caps).values)
+    m.StrongMixture x y (1/2) core ∧ m.StrongMixture y x (1/2) core := by
+  apply RecursiveBranch.mixed_strongRDP _ caps (1/2) initial charge x y close
+  intro rev i t selected admitted
+  rw [charge] at admitted
+  cases i
+  · rw [fixed]
+    exact fixedRDPStart_contextualAsChild live (Numerics.ofFloat 2) [(1,1/8)] (by simp; decide +kernel)
+      checked ⟨by decide,by decide⟩ mappedFixed x y close rev selected caps (1/2) (by decide +kernel) admitted
+  · rw [filter]
+    exact exactRDPFilterStart_contextualAsChild live childCaps (1/4) childInitial validated checked
+      ⟨by decide,by decide⟩ mappedFilter x y close rev selected caps (1/2) (by decide +kernel) admitted
+
+-- A two-order cap table does not certify even the one-order sub-batch.
+example (reverse : Bool) (t : RenyiTable singleGrid)
+    (selected : (RecursiveBranch.rdpDirection (.symmetric
+      {renyi := some (RecursiveBranch.rdpCap mixedGrid mixedCaps (1/4)).representation})
+      reverse).mixtureTable singleGrid = some t) : False := by
+  have eq := RecursiveBranch.rdpCap_selected_grid mixedCaps (1/4) reverse t selected
+  have bad : (2 : Nat) = 1 := congrArg Array.size eq
+  contradiction
+
+/-- info: 'OpenDP.Dynamic.fixedRDPStart_contextualAsChild' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms fixedRDPStart_contextualAsChild
+
 -- Different bounded children can participate in the same exact-grid
 -- parent when they support its batch. The parent supplies finiteness
 -- from its actual checked charge, not a separate child witness.
@@ -355,7 +468,7 @@ example {H : Type}
     (mapFixed : (fixedRDPStart o d (Numerics.ofFloat 2) [(1,1/8)] checked).publicMap cfg.radius = .ok (cfg.cost true))
     (mapFilter : (exactRDPFilterStart o d childCaps (1/4) inner checked).publicMap cfg.radius = .ok (cfg.cost false))
     (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val cfg.radius) :
-    let m := cfg.mixedSpec (fun _ : Unit => hd ▸ query)
+    let m := cfg.mixedSpec (fun _ : Unit => SerialRequest.toMixed (hd ▸ query))
     m.StrongMixture x y (1/2) (RenyiCoreHolds (tableCurve singleGrid (renyiCapTable singleGrid caps).values)) ∧
       m.StrongMixture y x (1/2) (RenyiCoreHolds (tableCurve singleGrid (renyiCapTable singleGrid caps).values)) := by
   apply RecursiveBranch.mixed_strongRDP _ caps (1/2) initial charge x y close
@@ -395,7 +508,7 @@ example {I Q A H : Type}
     (initialOuter : exactRDPInitial mixedGrid parentCaps (1/2) = some outer.initial)
     (chargeInner : inner.charge = fun s g => s.addRDPWithin g mixedCaps (1/4))
     (chargeOuter : outer.charge = fun s g => s.addRDPWithin g parentCaps (1/2))
-    (same : ∀ i, (outer.child i).spec = inner.mixedSpec (fun _ : Unit => hi ▸ query))
+    (same : ∀ i, (outer.child i).spec = inner.mixedSpec (fun _ : Unit => SerialRequest.toMixed (hi ▸ query)))
     (mapped : ∀ i, outer.cost i = .symmetric
       {renyi := some (RecursiveBranch.rdpCap mixedGrid mixedCaps (1/4)).representation})
     (x y : ValidInput s.domain)
@@ -405,7 +518,7 @@ example {I Q A H : Type}
       (∃ s next, inner.charge s (inner.cost i) = some next) →
       (inner.child i).spec.StrongMixture (if rev then y else x) (if rev then x else y) t.delta
         (GridRenyiBound mixedGrid (fun j => Model.toReal t.values[j.val]))) :
-    let m := outer.mixedSpec (fun _ : Unit => ho ▸ query)
+    let m := outer.mixedSpec (fun _ : Unit => SerialRequest.toMixed (ho ▸ query))
     m.StrongMixture x y (1/2) (RenyiCoreHolds (tableCurve mixedGrid (renyiCapTable mixedGrid parentCaps).values)) ∧
     m.StrongMixture y x (1/2) (RenyiCoreHolds (tableCurve mixedGrid (renyiCapTable mixedGrid parentCaps).values)) := by
   apply RecursiveBranch.mixed_strongRDP _ parentCaps (1/2) initialOuter chargeOuter x y closeOuter
@@ -1425,16 +1538,13 @@ private theorem repeatedLaplaceRosterPrivacy_primitiveHeapWithin
     (fun x _ => queryFollowsWithin x) (fun z => .ofRounded4096 (startup z)) input decodedInput
     dVal raw decoded g mapped x y close later n
 
-private def zeroTransform : k.VerifiedTrans k :=
-  { s.identity with
-    eval := fun _ => (0 : Int)
-    map := fun _ => (0 : Nat)
-    valid := by intros; trivial
-    stable := by
+private def zeroTransform : k.PureTrans k :=
+  .ofPure s.domain s.metric s.domain s.metric (fun _ => (0 : Int)) (fun _ => (0 : Nat))
+    s.compatible s.compatible (by intros; trivial) (by
       intros
       apply (integralRadiusClose_nat 0 (integerAbsoluteClose (0 : Int) 0)).2
       unfold integerAbsoluteClose
-      decide }
+      decide)
 
 private def packedZero := packTransformation k k zeroTransform
 private abbrev repeatedRoster : List MixedPosition := [.fixed,.ordinary,.fixed,.filter]
@@ -2279,9 +2389,9 @@ example : singletonRevealTrace (3 : Int)
       | _ => none) 3 [] =
     [(.inl (),none),(.inr (1,()),none),(.inr (0,()),some (.inr 3))] := by decide
 
-/-- info: 'OpenDP.VerifiedMeasurement.reveal_singleton_startup_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'OpenDP.Measurement.reveal_singleton_startup_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms VerifiedMeasurement.reveal_singleton_startup_holds
+#print axioms Measurement.reveal_singleton_startup_holds
 
 /-- info: 'OpenDP.concurrent_singleton_startup_zero_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -2510,9 +2620,9 @@ info: '_private.tests.packed_interaction.0.fixedCallFromDistinctRefs' depends on
 #guard_msgs in
 #print axioms concurrent_composition_holds
 
-/-- info: 'OpenDP.VerifiedMeasurement.reveal_rosterLeafPrivacy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'OpenDP.Measurement.reveal_rosterLeafPrivacy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms VerifiedMeasurement.reveal_rosterLeafPrivacy
+#print axioms Measurement.reveal_rosterLeafPrivacy
 
 /-- info: 'OpenDP.concurrent_composition_renyi_plan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -2538,9 +2648,9 @@ info: '_private.tests.packed_interaction.0.fixedCallFromDistinctRefs' depends on
 #guard_msgs in
 #print axioms concurrent_composition_renyi
 
-/-- info: 'OpenDP.VerifiedMeasurement.reveal_strongCompositionRenyi' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'OpenDP.Measurement.reveal_strongCompositionRenyi' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms VerifiedMeasurement.reveal_strongCompositionRenyi
+#print axioms Measurement.reveal_strongCompositionRenyi
 
 /-- info: 'OpenDP.Dynamic.PackedMeasurement.ofVerifiedSampler_native_privacy' depends on axioms: [propext,
  Classical.choice,
@@ -2555,6 +2665,28 @@ info: '_private.tests.packed_interaction.0.fixedCallFromDistinctRefs' depends on
 /-- info: 'OpenDP.Dynamic.PackedMeasurement.oneShot_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms PackedMeasurement.oneShot_view
+
+-- A proved renderer can be observed through an adaptive reveal protocol,
+-- using the actual callback-backed return and the parent's live premise.
+example (p r : PackedMeasurement) (finish : Value → Value)
+    (made : ffiMeasurementPostprocess p (fun a => pure (some (finish a))) = .ok r)
+    {g : NativeSession.Guard} (hp : p.assumptions g) (builtin : r.input.Builtin)
+    (value : ValidInput r.inputSpace.domain → Value)
+    (env : ValidInput r.inputSpace.domain → Entropy.Stream → Entropy.Session)
+    (decoded : ∀ x, r.inputSpace.readMember (value x) = .ok x.val)
+    (source : ∀ x, NativeSession.Opened g (env x)) :
+    (¬ r.certified) ∧ ∃ spec : Protocol (ValidInput r.inputSpace.domain) Bool Value,
+      r.ViewRefines r.inputSpace spec
+        (fun x analyst n => (contextualInvokeLaw r (value x) (env x)).push
+          fun a => revealTrace a analyst n []) := by
+  have hr := (ffiMeasurementPostprocess_assumptions p r _ made g).2
+    ⟨hp,HostPostprocessContract.pure g finish⟩
+  exact ⟨ffiMeasurementPostprocess_not_certified p r _ made,
+    r.oneShot_contextual_view Bool hr builtin value env decoded source⟩
+
+/-- info: 'OpenDP.Dynamic.PackedMeasurement.oneShot_contextual_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms PackedMeasurement.oneShot_contextual_view
 
 /-- info: 'OpenDP.Dynamic.NestedFixedSchedule.exhausted_approxDP' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

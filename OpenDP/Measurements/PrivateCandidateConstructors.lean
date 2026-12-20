@@ -4,6 +4,7 @@ public import OpenDP.Measurements.PrivateCandidateFirst
 public import OpenDP.Measurements.PrivateCandidatePoissonTightAccounting
 public import OpenDP.Measurements.PrivateCandidateGuarantee
 public import OpenDP.Measurements.PrivateCandidateRenyi
+public import Mathlib.Probability.ProbabilityMassFunction.Constructions
 
 @[expose] public section
 
@@ -69,6 +70,106 @@ theorem randomMaximumFold_law [LE S] [DecidableLE S] (count : Sampler Nat)
   | zero => rfl
   | succ n =>
     simp only [maximumAtCount,Sampler.map,Sampler.law_bind,positiveMaximumFold_law]
+
+/-- Law of the accumulator loop, with a fresh draw from the same law at each step. -/
+noncomputable def maximumFoldKernel [LE S] [DecidableLE S] (p : PMF A)
+    (score : A → S) : Nat → A → PMF A
+  | 0,b => PMF.pure b
+  | n+1,b => p.bind fun a => maximumFoldKernel p score n (latestMaximum score b a)
+
+noncomputable def maximumAtCountKernel [LE S] [DecidableLE S] (p : PMF A)
+    (score : A → S) : Nat → PMF (Option A)
+  | 0 => PMF.pure none
+  | n+1 => p.bind fun a => (maximumFoldKernel p score n a).map some
+
+/-- Law of the early-stopping loop: a passing draw contributes immediately. -/
+noncomputable def firstPassingAtCountKernel (p : PMF A) (keep : A → Bool) : Nat → PMF (Option A)
+  | 0 => PMF.pure none
+  | n+1 => p.bind fun a => if keep a then PMF.pure (some a) else firstPassingAtCountKernel p keep n
+
+noncomputable def countedSelectionKernel [LE S] [DecidableLE S]
+    (count : PMF Nat) (p : PMF A) (score : A → S) (keep : Option (A → Bool)) : PMF (Option A) :=
+  count.bind (match keep with
+    | none => maximumAtCountKernel p score
+    | some f => firstPassingAtCountKernel p f)
+
+private theorem candidateMap_eq_push (p : PMF A) (f : A → B) :
+    (p.map f : Law B) = Law.push p f := by
+  classical
+  funext b
+  rw [PMF.map_apply,Law.push]
+  apply tsum_congr
+  intro a
+  by_cases h : f a = b
+  · simp [h]
+  · simp [h,Ne.symm h]
+
+private theorem candidatePure_eq_dirac (a : A) : (PMF.pure a : Law A) = Law.dirac a := by
+  classical
+  funext z
+  simp [PMF.pure_apply,Law.dirac]
+
+private theorem maximumKernel_last [LE S] [DecidableLE S] (p : PMF A)
+    (score : A → S) (n : Nat) (b : A) :
+    maximumFoldKernel p score (n+1) b =
+      (maximumFoldKernel p score n b).bind (fun a => p.map (latestMaximum score a)) := by
+  induction n generalizing b with
+  | zero =>
+    rw [maximumFoldKernel,maximumFoldKernel,PMF.pure_bind,← PMF.bind_pure_comp]
+    rfl
+  | succ n ih =>
+    rw [maximumFoldKernel, maximumFoldKernel, PMF.bind_bind]
+    exact congrArg (PMF.bind p) (funext fun a => ih (latestMaximum score b a))
+
+private theorem positiveMaximumKernel_eq_law [LE S] [DecidableLE S] (p : PMF A)
+    (score : A → S) (n : Nat) :
+    (p.bind (maximumFoldKernel p score n) : Law A) = positiveMaximumLaw p score n := by
+  induction n with
+  | zero => exact congrArg (fun q : PMF A => (q : Law A)) (PMF.bind_pure p)
+  | succ n ih =>
+    have he : p.bind (maximumFoldKernel p score (n+1)) =
+        (p.bind (maximumFoldKernel p score n)).bind (fun a => p.map (latestMaximum score a)) := by
+      rw [PMF.bind_bind]
+      exact congrArg (PMF.bind p) (funext (maximumKernel_last p score n))
+    rw [he,positiveMaximumLaw,independentMaximumLaw,← ih]
+    change Law.bind (p.bind (maximumFoldKernel p score n) : Law A)
+      (fun a => (p.map (latestMaximum score a) : Law A)) = _
+    simp only [candidateMap_eq_push]
+
+private theorem maximumAtCountKernel_eq_law [LE S] [DecidableLE S] (p : PMF A)
+    (score : A → S) (n : Nat) : (maximumAtCountKernel p score n : Law _) = maximumAtCountLaw p score n := by
+  cases n with
+  | zero => exact candidatePure_eq_dirac none
+  | succ n =>
+    rw [maximumAtCountKernel,← PMF.map_bind,candidateMap_eq_push,positiveMaximumKernel_eq_law,maximumAtCountLaw]
+
+private theorem firstPassingAtCountKernel_eq_law (p : PMF A) (keep : A → Bool) (n : Nat) :
+    (firstPassingAtCountKernel p keep n : Law _) = firstPassingAtCountLaw p keep n := by
+  induction n with
+  | zero => exact candidatePure_eq_dirac none
+  | succ n ih =>
+    rw [firstPassingAtCountKernel,firstPassingAtCountLaw]
+    change Law.bind (p : Law A) (fun a => ((if keep a then PMF.pure (some a)
+      else firstPassingAtCountKernel p keep n : PMF (Option A)) : Law (Option A))) = _
+    congr 1
+    funext a
+    cases keep a
+    · exact ih
+    · exact candidatePure_eq_dirac (some a)
+
+theorem countedSelectionKernel_maximum [LE S] [DecidableLE S]
+    (count : PMF Nat) (p : PMF A) (score : A → S) :
+    (countedSelectionKernel count p score none : Law _) = randomMaximumLaw count p score := by
+  change Law.bind (count : Law Nat) (fun n => (maximumAtCountKernel p score n : Law _)) = _
+  simp only [randomMaximumLaw,maximumAtCountKernel_eq_law]
+
+theorem countedSelectionKernel_first [LE S] [DecidableLE S]
+    (count : PMF Nat) (p : PMF A) (score : A → S) (keep : A → Bool) :
+    (countedSelectionKernel count p score (some keep) : Law _) =
+      (randomMaximumLaw count p (passScore keep)).push (filterCandidate keep) := by
+  change Law.bind (count : Law Nat) (fun n => (firstPassingAtCountKernel p keep n : Law _)) = _
+  simp only [firstPassingAtCountKernel_eq_law,firstPassingAtCountLaw_eq_push _ _ p.tsum_coe]
+  simp only [randomMaximumLaw,← Law.bind_dirac,Law.bind_assoc]
 
 /-- Execute the same maximum update with any cursor-threading draw effect.
     The recursive call is in tail position, and the accumulator owns only
@@ -187,6 +288,31 @@ theorem countedSelectionRun_refines [LE S] [DecidableLE S] (count : Sampler Nat)
       obtain ⟨n,d⟩ := z
       exact firstPassingAtCountRun_refines p f n d
 
+/-- One geometric trial with a fresh stop coin and child draw. A successful
+    threshold check takes precedence over the stop bit. -/
+noncomputable def geometricTrialKernel (draw : PMF A) (coin : PMF Bool)
+    (keep : A → Bool) : PMF (Sum (Option A) Unit) :=
+  coin.bind fun stop => draw.map (candidateTrial keep stop)
+
+theorem geometricTrialKernel_eq_law (draw : PMF A) (coin : PMF Bool) (keep : A → Bool) :
+    (geometricTrialKernel draw coin keep : Law (Sum (Option A) Unit)) = geometricTrialLaw draw coin keep := by
+  classical
+  funext z
+  rw [geometricTrialKernel,PMF.bind_apply,geometricTrialLaw,Law.push,tsum_prod']
+  apply tsum_congr
+  intro b
+  rw [PMF.map_apply,← ENNReal.tsum_mul_left]
+  apply tsum_congr
+  intro a
+  by_cases h : candidateTrial keep b a = z
+  · simp [Law.product,h]
+  · simp [h,Ne.symm h]
+
+theorem geometricTrialKernel_reject_le (draw : PMF A) (coin : PMF Bool) (keep : A → Bool) :
+    geometricTrialKernel draw coin keep (.inr ()) ≤ coin false := by
+  rw [geometricTrialKernel_eq_law]
+  exact geometricTrialLaw_reject draw.tsum_coe coin keep
+
 /-- A single geometric trial threads the cursor through the stop coin
     and then the candidate draw, in that order. -/
 def geometricTrialRun {A C : Type} {m : Type → Type} [Monad m] (draw : C → m (A × C))
@@ -241,70 +367,67 @@ theorem randomFirstPassing_law (count : Sampler Nat) (p : Sampler A)
     (keep : A → Bool) (hp : p.Normalized) :
     (randomFirstPassing count p keep).law =
       (Sampler.map (filterCandidate keep) (randomMaximum count p (passScore keep))).law := by
-  funext z
-  rw [randomFirstPassing,Sampler.law_bind]
-  simp only [firstPassingAtCount_law p keep hp,Sampler.map,Sampler.law_bind,randomMaximum]
-  calc
-    _ = ∑' n, ∑' a, count.law n * (maximumAtCount p (passScore keep) n).law a *
-        (Sampler.pure (filterCandidate keep a)).law z := by
-      apply tsum_congr
-      intro n
-      rw [← ENNReal.tsum_mul_left]
-      apply tsum_congr
-      intro a
-      ac_rfl
-    _ = _ := by
-      rw [tsum_comm]
-      apply tsum_congr
-      intro a
-      rw [← ENNReal.tsum_mul_right]
+  rw [Sampler.map_law_push,randomMaximum_eq_law]
+  have he : (randomFirstPassing count p keep).law =
+      Law.bind count.law (fun n => (firstPassingAtCount p keep n).law) := by
+    funext z
+    rw [randomFirstPassing,Sampler.law_bind,Law.bind]
+  rw [he]
+  simp only [firstPassingAtCount_eq_law,firstPassingAtCountLaw_eq_push _ _ hp]
+  simp only [randomMaximumLaw,← Law.bind_dirac,Law.bind_assoc]
 
 def makeCountedMaximum [Domain D] [Metric M] [MetricSpace D M]
-    [LinearOrder S] (m : VerifiedMeasurement D M A) (score : A → S)
+    [LinearOrder S] (m : Measurement D M A Id Compact.Sampler) (score : A → S)
     (count : Sampler Nat) (hc : count.Normalized)
     (privacy : PrivacyGuarantee → PrivacyGuarantee)
-    (sound : ∀ (g : PrivacyGuarantee) (p q : Sampler A),
-      p.Normalized → q.Normalized → g.Holds p.law q.law →
-      (privacy g).Holds (randomMaximum count p score).law (randomMaximum count q score).law) :
-    VerifiedMeasurement D M (Option A) where
+    (sound : ∀ (g : PrivacyGuarantee) (p q : Law A),
+      p.IsProbability → q.IsProbability → g.Holds p q →
+      (privacy g).Holds (randomMaximumLaw count.law p score) (randomMaximumLaw count.law q score)) :
+    Measurement D M (Option A) Id Compact.Sampler where
   inputDomain := m.inputDomain
   inputMetric := m.inputMetric
   inputCompatible := m.inputCompatible
   eval x := randomMaximumFold count (m.eval x) score
   map d := privacy (m.map d)
-  normalized x hx := by
-    change (∑' z, (randomMaximumFold count (m.eval x) score).law z) = 1
-    rw [randomMaximumFold_law]
-    exact randomMaximum_normalized _ _ _ hc (m.normalized x hx)
-  private' x y d hx hy hxy := by
-    rw [randomMaximumFold_law,randomMaximumFold_law]
-    exact sound _ _ _ (m.normalized x hx) (m.normalized y hy) (m.private' x y d hx hy hxy)
+  checked := fun _ _ => {
+    normalized x hx := by
+      change (∑' z, (randomMaximumFold count (m.eval x) score).law z) = 1
+      rw [randomMaximumFold_law]
+      exact randomMaximum_normalized _ _ _ hc (m.normalized x hx)
+    private' x y d hx hy hxy := by
+      rw [randomMaximumFold_law,randomMaximumFold_law,randomMaximum_eq_law,randomMaximum_eq_law]
+      exact sound _ _ _ (m.normalized x hx) (m.normalized y hy) (m.private' x y d hx hy hxy)
+  }
 
 /-- The first-passing sampler stops before any unused child invocation.
     Its privacy guarantee is the binary-score maximum followed by filtering. -/
 def makeCountedFirst [Domain D] [Metric M] [MetricSpace D M]
-    (m : VerifiedMeasurement D M A) (keep : A → Bool)
+    (m : Measurement D M A Id Compact.Sampler) (keep : A → Bool)
     (count : Sampler Nat) (hc : count.Normalized)
     (privacy : PrivacyGuarantee → PrivacyGuarantee)
-    (sound : ∀ (g : PrivacyGuarantee) (p q : Sampler A),
-      p.Normalized → q.Normalized → g.Holds p.law q.law →
-      (privacy g).Holds (randomMaximum count p (passScore keep)).law
-        (randomMaximum count q (passScore keep)).law) :
-    VerifiedMeasurement D M (Option A) where
+    (sound : ∀ (g : PrivacyGuarantee) (p q : Law A),
+      p.IsProbability → q.IsProbability → g.Holds p q →
+      (privacy g).Holds (randomMaximumLaw count.law p (passScore keep))
+        (randomMaximumLaw count.law q (passScore keep))) :
+    Measurement D M (Option A) Id Compact.Sampler where
   inputDomain := m.inputDomain
   inputMetric := m.inputMetric
   inputCompatible := m.inputCompatible
   eval x := randomFirstPassing count (m.eval x) keep
   map d := privacy (m.map d)
-  normalized x hx := Sampler.normalized_bind _ _ hc
-    (firstPassingAtCount_normalized _ _ (m.normalized x hx))
-  private' x y d hx hy hxy := by
-    rw [randomFirstPassing_law _ _ _ (m.normalized x hx),
-      randomFirstPassing_law _ _ _ (m.normalized y hy)]
-    exact (privacy (m.map d)).postprocess_sound _ _ (filterCandidate keep)
-      (sound _ _ _ (m.normalized x hx) (m.normalized y hy) (m.private' x y d hx hy hxy))
-      (randomMaximum_normalized _ _ _ hc (m.normalized x hx))
-      (randomMaximum_normalized _ _ _ hc (m.normalized y hy))
+  checked := fun _ _ => {
+    normalized x hx := Sampler.normalized_bind _ _ hc
+      (firstPassingAtCount_normalized _ _ (m.normalized x hx))
+    private' x y d hx hy hxy := by
+      rw [randomFirstPassing_law _ _ _ (m.normalized x hx),
+        randomFirstPassing_law _ _ _ (m.normalized y hy)]
+      exact (privacy (m.map d)).postprocess_sound _ _ (filterCandidate keep)
+        (by
+          rw [randomMaximum_eq_law,randomMaximum_eq_law]
+          exact sound _ _ _ (m.normalized x hx) (m.normalized y hy) (m.private' x y d hx hy hxy))
+        (randomMaximum_normalized _ _ _ hc (m.normalized x hx))
+        (randomMaximum_normalized _ _ _ hc (m.normalized y hy))
+  }
 
 /-- The executable public count and its privacy accountant are selected
     together. Native and typed construction use the same certified plan. -/
@@ -312,10 +435,27 @@ structure CandidateCountPlan where
   count : Sampler Nat
   normalized : count.Normalized
   privacy : PrivacyGuarantee → PrivacyGuarantee
-  sound {A S : Type} [LinearOrder S] (g : PrivacyGuarantee) (p q : Sampler A)
+  sound {A S : Type} [LinearOrder S] (g : PrivacyGuarantee) (p q : Law A)
     (score : A → S) :
-    p.Normalized → q.Normalized → g.Holds p.law q.law →
-    (privacy g).Holds (randomMaximum count p score).law (randomMaximum count q score).law
+    p.IsProbability → q.IsProbability → g.Holds p q →
+    (privacy g).Holds (randomMaximumLaw count.law p score) (randomMaximumLaw count.law q score)
+
+theorem CandidateCountPlan.kernel_sound {A S : Type} (plan : CandidateCountPlan) {c : PMF Nat}
+    (hc : (c : Law Nat) = plan.count.law) (g : PrivacyGuarantee) (p q : PMF A)
+    [LinearOrder S] (score : A → S) (keep : Option (A → Bool)) (hg : g.Holds p q) :
+    (plan.privacy g).Holds (countedSelectionKernel c p score keep) (countedSelectionKernel c q score keep) := by
+  have hp : Law.IsProbability p := p.tsum_coe
+  have hq : Law.IsProbability q := q.tsum_coe
+  cases keep with
+  | none =>
+    rw [countedSelectionKernel_maximum,countedSelectionKernel_maximum,hc]
+    exact plan.sound g p q score hp hq hg
+  | some f =>
+    rw [countedSelectionKernel_first,countedSelectionKernel_first,hc]
+    exact (plan.privacy g).push_sound _ _ (filterCandidate f)
+      (plan.sound g p q (passScore f) hp hq hg)
+      (randomMaximumLaw_probability _ _ _ plan.normalized hp)
+      (randomMaximumLaw_probability _ _ _ plan.normalized hq)
 
 def poissonCandidateCount (num den : Nat) (hd : 0 < den) : CandidateCountPlan where
   count := Sampler.poissonCount num den hd
@@ -342,22 +482,22 @@ def negativeBinomialCandidateCount (mean eta : Rat) : Option CandidateCountPlan 
   else none
 
 def makePoissonCandidateBest [Domain D] [Metric M] [MetricSpace D M] [LinearOrder S]
-    (m : VerifiedMeasurement D M A) (score : A → S) (num den : Nat) (hd : 0 < den) :
-    VerifiedMeasurement D M (Option A) :=
+    (m : Measurement D M A Id Compact.Sampler) (score : A → S) (num den : Nat) (hd : 0 < den) :
+    Measurement D M (Option A) Id Compact.Sampler :=
   let plan := poissonCandidateCount num den hd
   makeCountedMaximum m score plan.count plan.normalized plan.privacy
     (fun g p q hp hq hg => plan.sound g p q score hp hq hg)
 
 def makePoissonCandidateAtLeast [Domain D] [Metric M] [MetricSpace D M]
-    (m : VerifiedMeasurement D M A) (keep : A → Bool) (num den : Nat) (hd : 0 < den) :
-    VerifiedMeasurement D M (Option A) :=
+    (m : Measurement D M A Id Compact.Sampler) (keep : A → Bool) (num den : Nat) (hd : 0 < den) :
+    Measurement D M (Option A) Id Compact.Sampler :=
   let plan := poissonCandidateCount num den hd
   makeCountedFirst m keep plan.count plan.normalized plan.privacy
     (fun g p q hp hq hg => plan.sound g p q (passScore keep) hp hq hg)
 
 def makeNegativeBinomialCandidateBest [Domain D] [Metric M] [MetricSpace D M]
-    [LinearOrder S] (m : VerifiedMeasurement D M A) (score : A → S) (mean eta : Rat) :
-    Option (VerifiedMeasurement D M (Option A)) := do
+    [LinearOrder S] (m : Measurement D M A Id Compact.Sampler) (score : A → S) (mean eta : Rat) :
+    Option (Measurement D M (Option A) Id Compact.Sampler) := do
   if mean < 1 || eta ≤ -1 || 1 < eta then return ← none
   if mean = 1 then return m.postprocess some
   let plan ← negativeBinomialCandidateCount mean eta
@@ -365,8 +505,8 @@ def makeNegativeBinomialCandidateBest [Domain D] [Metric M] [MetricSpace D M]
     (fun g p q hp hq hg => plan.sound g p q score hp hq hg)
 
 def makeNegativeBinomialCandidateAtLeast [Domain D] [Metric M] [MetricSpace D M]
-    (m : VerifiedMeasurement D M A) (keep : A → Bool) (mean eta : Rat) :
-    Option (VerifiedMeasurement D M (Option A)) := do
+    (m : Measurement D M A Id Compact.Sampler) (keep : A → Bool) (mean eta : Rat) :
+    Option (Measurement D M (Option A) Id Compact.Sampler) := do
   if mean < 1 || eta ≤ -1 || 1 < eta then return ← none
   if mean = 1 then return m.postprocess (fun a => if keep a then some a else none)
   if eta = 1 then return ← makeGeometricCandidateAtMean m keep mean

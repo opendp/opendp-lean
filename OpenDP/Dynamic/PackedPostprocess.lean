@@ -24,7 +24,7 @@ def PackedMeasurement.NativeReleaseFibers (m : PackedMeasurement) : Prop :=
       Entropy.DiscreteObservation (fun ω a => ∃ u, ffiMeasureInvoke m v (s.before ω) = .ok a u)
 
 theorem PackedMeasurement.nativeReleaseFibers_of_refines (m : PackedMeasurement)
-    {p : m.input.VerifiedMeas Value} (hp : m.input.MeasurementRefines m.value p) :
+    {p : m.input.SamplerMeas Value} (hp : m.input.MeasurementRefines m.value p) :
     m.NativeReleaseFibers := by
   intro v x hx s source
   have member := (PackedSpace.readMember_sound m.inputSpace v x hx).2
@@ -54,7 +54,7 @@ theorem ffiMeasurementPostprocess_native (p r : PackedMeasurement) (f : ForeignI
   unfold ffiMeasurementPostprocess at made
   cases hi : p.interactive <;> simp [hi,Bind.bind,Except.bind,throw,Pure.pure,Except.pure,Except.mapError] at made
   subst r
-  let r := PackedMeasurement.withoutSamplerCertificate p.input (p.hostPostprocessValue f) false
+  let r := p.withHostPostprocess f
   change r.NativeReleaseContract ∧ r.NativeReleaseFibers
   have render (v : Value) (x : Domain.Carrier p.input.D) (hx : p.inputSpace.readMember v = .ok x)
       (s : Entropy.Session)

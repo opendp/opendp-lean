@@ -683,8 +683,8 @@ def makeFloatThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
     (domain : MapDomain K (FloatDomain A))
     (metric : L0PInfDistance power (AbsoluteDistance Q))
     (hc : domain.valueDomain.nan = false) (scale threshold : Rat) (hs : 0 ≤ scale) :
-    VerifiedMeasurement (MapDomain K (FloatDomain A))
-      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+    Measurement (MapDomain K (FloatDomain A))
+      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) Id Compact.Sampler :=
   let fmt := FloatCarrier.format (A := A)
   let noise := floatThresholdAt fmt gaussian scale threshold
   let hp : power = 1 ∨ power = 2 := hpower.imp id And.right
@@ -719,8 +719,8 @@ def makeFloatThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
     (domain : MapDomain K (FloatDomain A))
     (metric : L0PInfDistance power (AbsoluteDistance Q))
     (scale : Float) (threshold : Rat) :
-    Option (VerifiedMeasurement (MapDomain K (FloatDomain A))
-      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × A))) :=
+    Option (Measurement (MapDomain K (FloatDomain A))
+      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) Id Compact.Sampler) :=
   match decodeFloat scale with
   | none => none
   | some s =>

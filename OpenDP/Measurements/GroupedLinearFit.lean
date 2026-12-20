@@ -220,7 +220,7 @@ def GroupedLinearLayout.fit? (l : GroupedLinearLayout) (data : Array Rat) (penal
 
 /-- The factor map acts on fields inside one complete protected record. -/
 def FitFactor.groupedRows? {K : Type} (f : FitFactor) (d : MomentGroupedDomain K) :
-    Option (VerifiedTransformation (MomentGroupedDomain K) SymmetricDistance
+    Option (Transformation (MomentGroupedDomain K) SymmetricDistance
       (MomentGroupedDomain K) SymmetricDistance) := do
   let unit := d.vector.elementDomain
   let row := unit.vector.elementDomain

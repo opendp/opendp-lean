@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Core
+public import OpenDP.Probability.Conditioning
 public import OpenDP.Samplers.Uniform
 
 @[expose] public section
@@ -126,110 +127,101 @@ theorem geometricCandidate_expected_bound (draw : Sampler A) (keep : A → Bool)
       exact ENNReal.inv_div (Or.inl (ENNReal.natCast_ne_top den))
         (Or.inl (by exact_mod_cast Nat.ne_of_gt hd))
 
-/-- Independent public coins and deterministic trial decisions preserve
-    directional pointwise domination of the base releases. -/
-theorem geometricCandidateBody_dom (p q : Sampler A) (keep : A → Bool)
-    (coin : Sampler Bool) (c : ℝ≥0∞) (h : ∀ a, p.law a ≤ c*q.law a)
-    (z : Sum (Option A) Unit) :
-    (geometricCandidateBody p keep coin).law z ≤
-      c*(geometricCandidateBody q keep coin).law z := by
+/-- The public coin is independent of the child, followed by the actual
+    deterministic stopping decision. -/
+noncomputable def geometricTrialLaw (p : Law A) (coin : Law Bool) (keep : A → Bool) :
+    Law (Sum (Option A) Unit) :=
+  (Law.product coin p).push (fun ba => candidateTrial keep ba.1 ba.2)
+
+theorem geometricCandidateBody_law (p : Sampler A) (coin : Sampler Bool) (keep : A → Bool) :
+    (geometricCandidateBody p keep coin).law = geometricTrialLaw p.law coin.law keep := by
   classical
-  simp only [geometricCandidateBody,Sampler.map,Sampler.law_bind]
-  rw [← ENNReal.tsum_mul_left]
-  apply tsum_le_tsum
+  funext z
+  rw [geometricCandidateBody,Sampler.law_bind,geometricTrialLaw,Law.push,tsum_prod']
+  apply tsum_congr
   intro b
-  dsimp only
-  rw [mul_left_comm c]
-  apply mul_le_mul' le_rfl
-  rw [← ENNReal.tsum_mul_left]
-  apply tsum_le_tsum
-  intro a
-  dsimp only
+  rw [Sampler.map,Sampler.law_bind,← ENNReal.tsum_mul_left]
+  apply tsum_congr
+  intro x
+  by_cases he : candidateTrial keep b x = z
+  · simp [Law.product,Sampler.law_pure,he]
+  · simp [Sampler.law_pure,he,Ne.symm he]
+
+theorem geometricTrialLaw_probability {p : Law A} {coin : Law Bool} (hp : p.IsProbability)
+    (hc : coin.IsProbability) (keep : A → Bool) : (geometricTrialLaw p coin keep).IsProbability :=
+  Law.push_probability _ (Law.product_probability _ _ hc hp) _
+
+theorem geometricTrialLaw_reject {p : Law A} (hp : p.IsProbability) (coin : Law Bool)
+    (keep : A → Bool) : geometricTrialLaw p coin keep (.inr ()) ≤ coin false := by
+  classical
+  rw [geometricTrialLaw,Law.push,tsum_prod',tsum_fintype,Fintype.sum_bool]
   calc
-    _ ≤ (c*q.law a)*(Sampler.pure (candidateTrial keep b a)).law z :=
-      mul_le_mul' (h a) le_rfl
-    _ = _ := by ac_rfl
+    _ ≤ (∑' _ : A, (0 : ℝ≥0∞)) + ∑' a, Law.product coin p (false,a) := by
+      apply add_le_add <;> apply tsum_le_tsum <;> intro a
+      · cases ha : keep a <;> simp [candidateTrial,ha]
+      · dsimp only
+        split <;> simp
+    _ = coin false := by
+      change (∑' a, p a) = 1 at hp
+      simp only [tsum_zero,zero_add,Law.product, ENNReal.tsum_mul_left,hp,mul_one]
 
-/-- Total accepted mass of a normalized one-step proposal. -/
-theorem acceptedMass (p : Sampler (Sum A Unit)) (hp : p.Normalized)
-    (hr : p.law (.inr ()) < 1) :
-    (∑' a : A, p.law (.inl a)) = 1-p.law (.inr ()) := by
-  change (∑' z, p.law z) = 1 at hp
-  rw [Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable] at hp
-  have hs : (∑' a : A, p.law (.inl a)) + p.law (.inr ()) = 1 := by
-    simpa using hp
-  exact ENNReal.eq_sub_of_add_eq (ne_top_of_le_ne_top (by simp) hr.le) hs
+noncomputable def geometricCandidateLaw (p : Law A) (coin : Law Bool) (keep : A → Bool) :
+    Law (Option A) := conditionAccepted (geometricTrialLaw p coin keep)
 
-/-- Rejection conditioning costs the forward likelihood bound on the
-    accepted points and the reverse bound on total acceptance. -/
-theorem retry_directional_dom (p q : Sampler (Sum A Unit))
-    (pp : Sampler.Progress (fun _ : Unit => p))
-    (pq : Sampler.Progress (fun _ : Unit => q))
-    (hp : p.Normalized) (hq : q.Normalized)
-    (hrp : p.law (.inr ()) < 1) (hrq : q.law (.inr ()) < 1)
-    (e f : ℝ) (he : 0 ≤ e) (hf : 0 ≤ f)
-    (h : ∀ a : A, p.law (.inl a) ≤ ENNReal.ofReal e*q.law (.inl a))
-    (hrev : ∀ a : A, q.law (.inl a) ≤ ENNReal.ofReal f*p.law (.inl a))
-    (a : A) :
-    (Sampler.retry p pp).law a ≤ ENNReal.ofReal (e*f)*(Sampler.retry q pq).law a := by
-  have finite {T : Type} (s : Sampler T) (b : T) : s.law b ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (Sampler.law_le_one s b)
-  have hsum : 1-q.law (.inr ()) ≤ ENNReal.ofReal f*(1-p.law (.inr ())) := by
+/-- Rejection conditioning costs the forward likelihood bound on accepted
+    points and the reverse bound on total acceptance. -/
+theorem conditionAccepted_dom (p q : Law (Sum A Unit)) (hp : p.IsProbability) (hq : q.IsProbability)
+    (hrp : p (.inr ()) < 1) (hrq : q (.inr ()) < 1) (c e : ℝ≥0∞)
+    (h : ∀ a, p (.inl a) ≤ c*q (.inl a)) (hr : ∀ a, q (.inl a) ≤ e*p (.inl a)) (a : A) :
+    conditionAccepted p a ≤ (c*e)*conditionAccepted q a := by
+  let P := 1-p (.inr ())
+  let Q := 1-q (.inr ())
+  have hsum : Q ≤ e*P := by
+    dsimp [P,Q]
     rw [← acceptedMass q hq hrq,← acceptedMass p hp hrp,← ENNReal.tsum_mul_left]
-    exact tsum_le_tsum hrev
-  have hsum' := ENNReal.toReal_mono
-    (ENNReal.mul_ne_top (by simp) (ENNReal.sub_ne_top (by simp))) hsum
-  rw [ENNReal.toReal_mul,ENNReal.toReal_ofReal hf,
-    ENNReal.toReal_sub_of_le hrp.le (by simp),ENNReal.toReal_sub_of_le hrq.le (by simp),
-    ENNReal.toReal_one] at hsum'
-  have hp' : 0 < 1-(p.law (.inr ())).toReal := by
-    have hlt := (ENNReal.toReal_lt_toReal (finite p _) (by simp)).2 hrp
-    simpa using sub_pos.mpr hlt
-  have hq' : 0 < 1-(q.law (.inr ())).toReal := by
-    have hlt := (ENNReal.toReal_lt_toReal (finite q _) (by simp)).2 hrq
-    simpa using sub_pos.mpr hlt
-  have hpoint := ENNReal.toReal_mono (ENNReal.mul_ne_top (by simp) (finite q _)) (h a)
-  rw [ENNReal.toReal_mul,ENNReal.toReal_ofReal he] at hpoint
-  have hout : ((Sampler.retry p pp).law a).toReal ≤
-      (e*f)*((Sampler.retry q pq).law a).toReal := by
-    rw [Sampler.retry_law p pp hrp,Sampler.retry_law q pq hrq]
-    calc
-      _ ≤ (e*(q.law (.inl a)).toReal)/(1-(p.law (.inr ())).toReal) :=
-        div_le_div_of_nonneg_right hpoint hp'.le
-      _ = (e*((q.law (.inl a)).toReal/(1-(q.law (.inr ())).toReal)))*
-          ((1-(q.law (.inr ())).toReal)/(1-(p.law (.inr ())).toReal)) := by
-        field_simp [ne_of_gt hp',ne_of_gt hq']
-      _ ≤ (e*((q.law (.inl a)).toReal/(1-(q.law (.inr ())).toReal)))*f :=
-        mul_le_mul_of_nonneg_left ((div_le_iff₀ hp').2 hsum') (by positivity)
-      _ = _ := by ring
-  have hh := ENNReal.ofReal_le_ofReal hout
-  rw [ENNReal.ofReal_toReal (finite _ _),ENNReal.ofReal_mul (mul_nonneg he hf),
-    ENNReal.ofReal_toReal (finite _ _)] at hh
-  exact hh
+    exact tsum_le_tsum hr
+  have cancelP : P * P⁻¹ = 1 := ENNReal.mul_inv_cancel (ne_of_gt (tsub_pos_of_lt hrp))
+    (ENNReal.sub_ne_top (by simp))
+  have cancelQ : Q * Q⁻¹ = 1 := ENNReal.mul_inv_cancel (ne_of_gt (tsub_pos_of_lt hrq))
+    (ENNReal.sub_ne_top (by simp))
+  change p (.inl a)*P⁻¹ ≤ (c*e)*(q (.inl a)*Q⁻¹)
+  calc
+    _ ≤ (c*q (.inl a))*P⁻¹ := mul_le_mul' (h a) le_rfl
+    _ = (c*q (.inl a)*Q⁻¹)*(Q*P⁻¹) := by
+      rw [show (c*q (.inl a)*Q⁻¹)*(Q*P⁻¹) = (c*q (.inl a))*P⁻¹*(Q*Q⁻¹) by ac_rfl,cancelQ,mul_one]
+    _ ≤ (c*q (.inl a)*Q⁻¹)*((e*P)*P⁻¹) := mul_le_mul' le_rfl (mul_le_mul' hsum le_rfl)
+    _ = _ := by rw [mul_assoc e,cancelP,mul_one]; ac_rfl
 
-theorem geometricCandidate_pure (p q : Sampler A) (keep : A → Bool)
-    (coin : Sampler Bool)
-    (hc : ∀ c b d, coin.run c = some (b,d) → d.view.length < c.view.length)
-    (hp : p.Normalized) (hq : q.Normalized) (hn : coin.Normalized)
-    (hr : coin.law false < 1) (e f : Rat)
-    (he : ∀ event, Law.mass p.law event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*Law.mass q.law event)
-    (hf : ∀ event, Law.mass q.law event ≤ ENNReal.ofReal (Real.exp (f : ℝ))*Law.mass p.law event)
+private theorem geometricTrialLaw_dom (p q : Law A) (coin : Law Bool) (keep : A → Bool)
+    (c : ℝ≥0∞) (h : ∀ a, p a ≤ c*q a) (z : Sum (Option A) Unit) :
+    geometricTrialLaw p coin keep z ≤ c*geometricTrialLaw q coin keep z := by
+  classical
+  rw [geometricTrialLaw,geometricTrialLaw,Law.push,Law.push,← ENNReal.tsum_mul_left]
+  apply tsum_le_tsum
+  intro ba
+  dsimp only
+  split
+  · exact (mul_le_mul' le_rfl (h ba.2)).trans_eq (by unfold Law.product; ac_rfl)
+  · simp
+
+theorem geometricCandidateLaw_pure (p q : Law A) (keep : A → Bool) (coin : Law Bool)
+    (hp : p.IsProbability) (hq : q.IsProbability) (hn : coin.IsProbability)
+    (hr : coin false < 1) (e f : Rat)
+    (he : ∀ event, Law.mass p event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*Law.mass q event)
+    (hf : ∀ event, Law.mass q event ≤ ENNReal.ofReal (Real.exp (f : ℝ))*Law.mass p event)
     (event : Option A → Bool) :
-    Law.mass (geometricCandidate p keep coin hc).law event ≤
-      ENNReal.ofReal (Real.exp ((e+f : Rat) : ℝ))*
-        Law.mass (geometricCandidate q keep coin hc).law event := by
+    Law.mass (geometricCandidateLaw p coin keep) event ≤
+      ENNReal.ofReal (Real.exp ((e+f : Rat) : ℝ))* Law.mass (geometricCandidateLaw q coin keep) event := by
   apply Law.mass_le_mul
   intro a
   push_cast
-  rw [Real.exp_add]
-  exact retry_directional_dom _ _ _ _
-    (geometricCandidateBody_normalized p keep coin hp hn)
-    (geometricCandidateBody_normalized q keep coin hq hn)
-    ((geometricCandidateBody_reject p keep coin).trans_lt hr)
-    ((geometricCandidateBody_reject q keep coin).trans_lt hr)
-    _ _ (Real.exp_nonneg _) (Real.exp_nonneg _)
-    (fun a => geometricCandidateBody_dom p q keep coin _ (Law.point_le_mul _ _ _ he) (.inl a))
-    (fun a => geometricCandidateBody_dom q p keep coin _ (Law.point_le_mul _ _ _ hf) (.inl a)) a
+  rw [Real.exp_add,ENNReal.ofReal_mul (Real.exp_nonneg _)]
+  exact conditionAccepted_dom _ _ (geometricTrialLaw_probability hp hn keep)
+    (geometricTrialLaw_probability hq hn keep)
+    ((geometricTrialLaw_reject hp coin keep).trans_lt hr)
+    ((geometricTrialLaw_reject hq coin keep).trans_lt hr) _ _
+    (fun a => geometricTrialLaw_dom p q coin keep _ (Law.point_le_mul _ _ _ he) (.inl a))
+    (fun a => geometricTrialLaw_dom q p coin keep _ (Law.point_le_mul _ _ _ hf) (.inl a)) a
 
 /-- Conditioning needs both directions. Unsupported base certificates
     contribute no finite pure-DP bound. -/
@@ -239,23 +231,22 @@ def geometricCandidateGuarantee (g : PrivacyGuarantee) : PrivacyGuarantee :=
   | _,_ => .symmetric {}
 
 theorem geometricCandidateGuarantee_sound (g : PrivacyGuarantee)
-    (p q : Sampler A) (keep : A → Bool) (coin : Sampler Bool)
-    (hc : ∀ c b d, coin.run c = some (b,d) → d.view.length < c.view.length)
-    (hp : p.Normalized) (hq : q.Normalized) (hn : coin.Normalized)
-    (hr : coin.law false < 1) (hg : g.Holds p.law q.law) :
-    (geometricCandidateGuarantee g).Holds (geometricCandidate p keep coin hc).law
-      (geometricCandidate q keep coin hc).law := by
+    (p q : Law A) (keep : A → Bool) (coin : Law Bool)
+    (hp : p.IsProbability) (hq : q.IsProbability) (hn : coin.IsProbability)
+    (hr : coin false < 1) (hg : g.Holds p q) :
+    (geometricCandidateGuarantee g).Holds (geometricCandidateLaw p coin keep)
+      (geometricCandidateLaw q coin keep) := by
   unfold geometricCandidateGuarantee
   cases he : g.forward.pureBound <;> cases hf : g.reverse.pureBound
   case some.some e f =>
-    obtain ⟨he0,hevent⟩ := g.forward.pureBound_sound p.law q.law hg.1 e he
-    obtain ⟨hf0,hfevent⟩ := g.reverse.pureBound_sound q.law p.law hg.2 f hf
+    obtain ⟨he0,hevent⟩ := g.forward.pureBound_sound p q hg.1 e he
+    obtain ⟨hf0,hfevent⟩ := g.reverse.pureBound_sound q p hg.2 f hf
     apply PrivacyGuarantee.pureDP_sound
     · exact MaxDivergence.of_exp_bound _ (add_nonneg he0 hf0) _ _
-        (geometricCandidate_pure p q keep coin hc hp hq hn hr e f hevent hfevent)
+        (geometricCandidateLaw_pure p q keep coin hp hq hn hr e f hevent hfevent)
     · rw [add_comm e f]
       exact MaxDivergence.of_exp_bound _ (add_nonneg hf0 he0) _ _
-        (geometricCandidate_pure q p keep coin hc hq hp hn hr f e hfevent hevent)
+        (geometricCandidateLaw_pure q p keep coin hq hp hn hr f e hfevent hevent)
   all_goals
     constructor <;> repeat' first | constructor | intro b hb; contradiction
 

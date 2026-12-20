@@ -216,7 +216,7 @@ def makeFloatListLInfStaircase [LE A] [FloatCarrier A] [ExactRatCast Q]
     (hc : domain.elementDomain.nan = false)
     (delta r rd en ed : Nat) (hd : 0 < delta) (hr : 0 < r ∧ r ≤ delta)
     (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed) :
-    VerifiedMeasurement (VectorDomain (FloatDomain A)) (LInfDistance Q) (List A) :=
+    Measurement (VectorDomain (FloatDomain A)) (LInfDistance Q) (List A) Id Compact.Sampler :=
   makeCoordinateRelease domain metric hc id (List.map FloatCarrier.decode)
     id (floatLInfClose metric) (fun _ _ _ h => h)
     (continuousLInfStaircase delta r rd en ed hd he hed) (continuousStaircaseMap delta rd en ed)
@@ -228,7 +228,7 @@ def makeFloatVectorLInfStaircase [ExactRatCast Q]
     (hc : domain.elementDomain.nan = false)
     (delta r rd en ed : Nat) (hd : 0 < delta) (hr : 0 < r ∧ r ≤ delta)
     (hrd : 0 < rd) (he : 0 < en) (hed : 0 < ed) :
-    VerifiedMeasurement FloatArrayDomain (LInfDistance Q) FloatArray :=
+    Measurement FloatArrayDomain (LInfDistance Q) FloatArray Id Compact.Sampler :=
   makeCoordinateRelease domain metric hc (fun x => x.data.toList)
     (fun zs => (zs.map Numerics.toFloat).toFloatArray)
     id (floatLInfClose metric) (fun _ _ _ h => h)

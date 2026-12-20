@@ -14,16 +14,16 @@ set_option warningAsError true
 
 /-- Account for the exact rational-rate count sampler. The public mean
     bound is the same certificate used to admit the count distribution. -/
-theorem negativeBinomialAtRateMaximum_renyi [LinearOrder S] (p q : Sampler A)
-    (score : A → S) (hp : p.Normalized) (hq : q.Normalized)
+theorem negativeBinomialAtRateMaximum_renyi {A : Type} [LinearOrder S] (p q : Law A)
+    (score : A → S) (hp : p.IsProbability) (hq : q.IsProbability)
     (mean rate eta : Rat) (hr : 0 < rate) (he : -1 < eta ∧ eta ≤ 1)
     (hm : Sampler.certifyNegativeBinomialRate mean eta = some rate)
     (a b : ℝ) (ha : 1 < a) (hb : 1 < b) (F R : ℝ≥0∞) (hRf : R ≠ ∞)
-    (hF : (∑' z,p.law z^a*q.law z^(1-a)) ≤ F)
-    (hR : (∑' z,q.law z^b*p.law z^(1-b)) ≤ R) :
+    (hF : (∑' z,p z^a*q z^(1-a)) ≤ F)
+    (hR : (∑' z,q z^b*p z^(1-b)) ≤ R) :
     let count := Sampler.negativeBinomialAtRate rate eta hr he
-    (∑' z,(randomMaximum count p score).law z^a*
-      (randomMaximum count q score).law z^(1-a)) ≤
+    (∑' z,(randomMaximumLaw count.law p score) z^a*
+      (randomMaximumLaw count.law q score) z^(1-a)) ≤
       ENNReal.ofReal (mean : ℝ) *
         (ENNReal.ofReal (1-Real.exp (-(rate : ℝ))))⁻¹^(((eta : ℝ)+1)*(a-1)/b) *
         R^(((eta : ℝ)+1)*(a-1)/b)*F := by

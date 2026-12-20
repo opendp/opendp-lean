@@ -152,15 +152,16 @@ theorem poissonWeight_moment_le (num den : Nat) (hd : 0 < den) (hn : 0 < num)
 
 /-- Unlike a positive count, Poisson selection contributes an additional
     common atom at zero. Retain it explicitly in the moment calculation. -/
-theorem poissonMaximum_tailMoment [LinearOrder S] (num den : Nat) (hd : 0 < den)
-    (hn : 0 < num) (p q : Sampler A) (score : A → S) (a delta : ℝ) (ha : 1 < a)
+theorem poissonMaximum_tailMoment {A : Type} [LinearOrder S] (num den : Nat) (hd : 0 < den)
+    (hn : 0 < num) (p q : Law A) (score : A → S)
+    (hp : p.IsProbability) (hq : q.IsProbability) (a delta : ℝ) (ha : 1 < a)
     (htail : ∀ e : A → Bool,
-      (a-1)*(1-(Law.mass q.law e).toReal)-a*(1-(Law.mass p.law e).toReal) ≤ (a-1)*delta) :
+      (a-1)*(1-(Law.mass q e).toReal)-a*(1-(Law.mass p e).toReal) ≤ (a-1)*delta) :
     let count := Sampler.poissonCount num den hd
     let m : ℝ := (num : ℝ)/den
-    (∑' z, (randomMaximum count p score).law z^a*
-      (randomMaximum count q score).law z^(1-a)) ≤
-      ENNReal.ofReal (m*Real.exp (m*(a-1)*delta))*(∑' z,p.law z^a*q.law z^(1-a)) +
+    (∑' z, (randomMaximumLaw count.law p score) z^a*
+      (randomMaximumLaw count.law q score) z^(1-a)) ≤
+      ENNReal.ofReal (m*Real.exp (m*(a-1)*delta))*(∑' z,p z^a*q z^(1-a)) +
       ENNReal.ofReal (Real.exp (-m)) := by
   dsimp only
   let count := Sampler.poissonCount num den hd
@@ -174,10 +175,10 @@ theorem poissonMaximum_tailMoment [LinearOrder S] (num den : Nat) (hd : 0 < den)
     rw [hzero]
     exact (ENNReal.ofReal_pos.mpr (Real.exp_pos _)).ne'
   rw [← (Equiv.optionEquivSumPUnit.{0,0} A).symm.tsum_eq
-    (fun z => (randomMaximum count p score).law z^a*(randomMaximum count q score).law z^(1-a))]
+    (fun z => (randomMaximumLaw count.law p score) z^a*(randomMaximumLaw count.law q score) z^(1-a))]
   rw [Summable.tsum_sum CompleteLattice.summable CompleteLattice.summable]
   simp only [Equiv.optionEquivSumPUnit_symm_inl,Equiv.optionEquivSumPUnit_symm_inr,
-    randomMaximum_none]
+    randomMaximumLaw_none]
   have he : (∑' _ : PUnit, count.law 0^a*count.law 0^(1-a)) =
       ENNReal.ofReal (Real.exp (-m)) := by
     rw [tsum_eq_single PUnit.unit]
@@ -191,10 +192,10 @@ theorem poissonMaximum_tailMoment [LinearOrder S] (num den : Nat) (hd : 0 < den)
   intro z
   let el : A → Bool := fun x => decide (score x < score z)
   let eu : A → Bool := fun x => decide (score x ≤ score z)
-  let l (v : Sampler A) := Law.mass v.law el
-  let u (v : Sampler A) := Law.mass v.law eu
-  let w (v : Sampler A) := randomMaximumWeight count (l v) (u v)
-  have hlu (v : Sampler A) : l v ≤ u v := by
+  let l (v : Law A) := Law.mass v el
+  let u (v : Law A) := Law.mass v eu
+  let w (v : Law A) := randomMaximumWeight count (l v) (u v)
+  have hlu (v : Law A) : l v ≤ u v := by
     unfold l u Law.mass
     apply tsum_le_tsum
     intro x
@@ -202,34 +203,34 @@ theorem poissonMaximum_tailMoment [LinearOrder S] (num den : Nat) (hd : 0 < den)
     · simp [el,eu,hx,hx.le]
     · simp [el,hx]
   obtain ⟨hpf,hqf,hw⟩ := poissonWeight_moment_le num den hd hn a delta ha
-    (l p) (u p) (l q) (u q) ⟨hlu p,candidateMass_le_one p eu⟩
-    ⟨hlu q,candidateMass_le_one q eu⟩ (htail el) (htail eu)
-  change (randomMaximum count p score).law (some z)^a *
-    (randomMaximum count q score).law (some z)^(1-a) ≤ _
-  rw [randomMaximum_some,randomMaximum_some]
-  change (p.law z*w p)^a*(q.law z*w q)^(1-a) ≤ _
-  rw [ENNReal.mul_rpow_of_ne_top (ne_top_of_le_ne_top (by simp) (Sampler.law_le_one p z)) hpf,
-    ENNReal.mul_rpow_of_ne_top (ne_top_of_le_ne_top (by simp) (Sampler.law_le_one q z)) hqf]
+    (l p) (u p) (l q) (u q) ⟨hlu p,p.mass_le_one_of_probability hp eu⟩
+    ⟨hlu q,q.mass_le_one_of_probability hq eu⟩ (htail el) (htail eu)
+  change (randomMaximumLaw count.law p score) (some z)^a *
+    (randomMaximumLaw count.law q score) (some z)^(1-a) ≤ _
+  rw [randomMaximumLaw_some,randomMaximumLaw_some]
+  change (p z*w p)^a*(q z*w q)^(1-a) ≤ _
+  rw [ENNReal.mul_rpow_of_ne_top (Law.point_ne_top p hp z) hpf,
+    ENNReal.mul_rpow_of_ne_top (Law.point_ne_top q hq z) hqf]
   calc
-    _ = (w p^a*w q^(1-a))*(p.law z^a*q.law z^(1-a)) := by dsimp only [w,count]; ac_rfl
+    _ = (w p^a*w q^(1-a))*(p z^a*q z^(1-a)) := by dsimp only [w,count]; ac_rfl
     _ ≤ _ := mul_le_mul' hw le_rfl
 
 /-- The reverse Rényi moment gives the required tail inequalities.
     No admissibility threshold on the reverse cost is needed: above
     the threshold the exponential correction simply becomes larger. -/
-theorem poissonMaximum_renyiTailMoment [LinearOrder S] (num den : Nat) (hd : 0 < den)
-    (hn : 0 < num) (p q : Sampler A) (score : A → S)
-    (hp : p.Normalized) (hq : q.Normalized) (a er : ℝ) (ha : 1 < a)
-    (hr : (∑' z,q.law z^a*p.law z^(1-a)) ≤ ENNReal.ofReal (Real.exp ((a-1)*er))) :
+theorem poissonMaximum_renyiTailMoment {A : Type} [LinearOrder S] (num den : Nat) (hd : 0 < den)
+    (hn : 0 < num) (p q : Law A) (score : A → S)
+    (hp : p.IsProbability) (hq : q.IsProbability) (a er : ℝ) (ha : 1 < a)
+    (hr : (∑' z,q z^a*p z^(1-a)) ≤ ENNReal.ofReal (Real.exp ((a-1)*er))) :
     let count := Sampler.poissonCount num den hd
     let m : ℝ := (num : ℝ)/den
     let delta := Real.exp ((a-1)*(er+2*Real.log ((a-1)/a))-Real.log a)
-    (∑' z, (randomMaximum count p score).law z^a*
-      (randomMaximum count q score).law z^(1-a)) ≤
-      ENNReal.ofReal (m*Real.exp (m*(a-1)*delta))*(∑' z,p.law z^a*q.law z^(1-a)) +
+    (∑' z, (randomMaximumLaw count.law p score) z^a*
+      (randomMaximumLaw count.law q score) z^(1-a)) ≤
+      ENNReal.ofReal (m*Real.exp (m*(a-1)*delta))*(∑' z,p z^a*q z^(1-a)) +
       ENNReal.ofReal (Real.exp (-m)) := by
   dsimp only
-  apply poissonMaximum_tailMoment num den hd hn p q score a _ ha
+  apply poissonMaximum_tailMoment num den hd hn p q score hp hq a _ ha
   intro e
   let r := (a-1)/a
   have ha0 : 0 < a := by linarith
@@ -238,13 +239,13 @@ theorem poissonMaximum_renyiTailMoment [LinearOrder S] (num den : Nat) (hd : 0 <
     rw [Real.exp_neg,Real.exp_log hr0]
     dsimp [r]
     field_simp
-  have h := renyiMoment_event_bound q.law p.law a (-Real.log r) ((a-1)*er) ha
-    (fun z => ⟨ne_top_of_le_ne_top (by simp) (Sampler.law_le_one q z),
-      ne_top_of_le_ne_top (by simp) (Sampler.law_le_one p z)⟩) hr (fun z => !e z)
+  have h := renyiMoment_event_bound q p a (-Real.log r) ((a-1)*er) ha
+    (fun z => ⟨Law.point_ne_top q hq z,
+      Law.point_ne_top p hp z⟩) hr (fun z => !e z)
   rw [hc,show (a-1)*er+renyiLogFactor a (-Real.log r) =
     (a-1)*(er+2*Real.log r)-Real.log a by unfold renyiLogFactor r; ring] at h
-  have hpfin := ne_top_of_le_ne_top (by simp) (candidateMass_le_one p (fun z => !e z))
-  have hmul : ENNReal.ofReal (a/(a-1))*Law.mass p.law (fun z => !e z) ≠ ∞ :=
+  have hpfin := ne_top_of_le_ne_top (by simp) (p.mass_le_one_of_probability hp (fun z => !e z))
+  have hmul : ENNReal.ofReal (a/(a-1))*Law.mass p (fun z => !e z) ≠ ∞ :=
     ENNReal.mul_ne_top ENNReal.ofReal_ne_top hpfin
   have hreal := ENNReal.toReal_mono (ENNReal.add_ne_top.mpr ⟨hmul,ENNReal.ofReal_ne_top⟩) h
   rw [ENNReal.toReal_add hmul ENNReal.ofReal_ne_top,ENNReal.toReal_mul,

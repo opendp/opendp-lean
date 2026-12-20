@@ -76,7 +76,10 @@ jobs:
       - name: Prepare proof dependencies
         if: steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != steps.keys.outputs.proof
         run: |
-          lake query +OpenDP:transImports +OpenDP.Measurements.Laplace:transImports +OpenDP.Measurements.Gaussian:transImports +OpenDP.Measurements.Continuous:transImports +OpenDP.Numerics.ReleaseRounding:transImports +OpenDP.Samplers.Bulk:transImports |
+          lake query +OpenDP:transImports +OpenDP.ExecutionDefinitions:transImports \
+            +OpenDP.Measurements.Laplace:transImports +OpenDP.Measurements.Gaussian:transImports \
+            +OpenDP.Measurements.Continuous:transImports +OpenDP.Numerics.ReleaseRounding:transImports \
+            +OpenDP.Samplers.Bulk:transImports |
             grep -E '^Mathlib(\.|$)' | LC_ALL=C sort -u > "$RUNNER_TEMP/mathlib-imports"
           # A restored dependency cache may already contain the entire closure.
           # The subsequent Lake build still validates all artifacts.
@@ -137,12 +140,14 @@ jobs:
             +OpenDP.Dynamic.FilterRosterCaps +OpenDP.Dynamic.TwoLevelRegistry \
             +OpenDP.Dynamic.FilterLeafReports +OpenDP.Dynamic.ReportTranscript +OpenDP.Dynamic.ReportTurns \
             +OpenDP.Dynamic.AdmissionReplay +OpenDP.Dynamic.PackedFilterRoster +OpenDP.Dynamic.PackedRosterRun \
-            +OpenDP.Dynamic.PackedRDPLeaves +OpenDP.Dynamic.PackedPostprocess
+            +OpenDP.Dynamic.PackedRDPLeaves +OpenDP.Dynamic.PackedPostprocess \
+            +OpenDP.Dynamic.NativeSession
           # These independent checks use the already built modules.
           printf '%s\n' tests/mechanisms.lean tests/lazy_uniform.lean tests/bulk.lean \
             tests/continuous_rounding.lean tests/moment_pair_compiler.lean tests/retirement.lean \
             tests/report_transcript.lean tests/registry_availability.lean tests/ownership_transcript.lean \
-            tests/admission_replay.lean tests/execution_boundary.lean tests/packed_interaction.lean experiments/NumericsAxioms.lean |
+            tests/admission_replay.lean tests/execution_boundary.lean tests/native_session.lean \
+            tests/contextual_measurement.lean tests/packed_interaction.lean experiments/NumericsAxioms.lean |
             xargs -n 1 -P 2 lake env lean
 
       - name: Compile native dependency closure

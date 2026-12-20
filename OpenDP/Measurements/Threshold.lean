@@ -679,8 +679,8 @@ def makeIntegerThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
     (domain : MapDomain K (IntDomain A))
     (metric : L0PInfDistance power (AbsoluteDistance Q))
     (num den : Nat) (hd : 0 < den) (threshold : Int) :
-    VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+    Measurement (MapDomain K (IntDomain A))
+      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) Id Compact.Sampler :=
   let noise := integerThresholdNoise gaussian num den hd threshold
   let m := makeThresholdMap (power := power)
     hpower gaussian true domain metric
@@ -721,16 +721,16 @@ def makeIntegerLaplaceThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain K (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
     (num den : Nat) (_hn : 0 < num) (hd : 0 < den) (threshold : Int) :
-    VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+    Measurement (MapDomain K (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) Id Compact.Sampler :=
   makeIntegerThreshold false (by decide) domain metric num den hd threshold
 
 def makeIntegerGaussianThreshold [Domain K] [LinearOrder (Domain.Carrier K)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain K (IntDomain A)) (metric : L02InfDistance (AbsoluteDistance Q))
     (num den : Nat) (_hn : 0 < num) (hd : 0 < den) (threshold : Int) :
-    VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L02InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) :=
+    Measurement (MapDomain K (IntDomain A))
+      (L02InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) Id Compact.Sampler :=
   makeIntegerThreshold true (by decide) domain metric num den hd threshold
 
 def makeIntegerThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
@@ -738,8 +738,8 @@ def makeIntegerThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
     {power : Nat} (hpower : power = 1 ∨ power = 2)
     (domain : MapDomain K (IntDomain A)) (metric : L0PInfDistance power (AbsoluteDistance Q))
     (scale : Float) (threshold : Int) :
-    Option (VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × A))) :=
+    Option (Measurement (MapDomain K (IntDomain A))
+      (L0PInfDistance power (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) Id Compact.Sampler) :=
   match decodeFloat scale with
   | none => none
   | some s =>
@@ -751,16 +751,16 @@ def makeIntegerLaplaceThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain K (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
     (scale : Float) (threshold : Int) :
-    Option (VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A))) :=
+    Option (Measurement (MapDomain K (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) Id Compact.Sampler) :=
   makeIntegerThresholdFloat false (by decide) domain metric scale threshold
 
 def makeIntegerGaussianThresholdFloat [Domain K] [LinearOrder (Domain.Carrier K)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain K (IntDomain A)) (metric : L02InfDistance (AbsoluteDistance Q))
     (scale : Float) (threshold : Int) :
-    Option (VerifiedMeasurement (MapDomain K (IntDomain A))
-      (L02InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A))) :=
+    Option (Measurement (MapDomain K (IntDomain A))
+      (L02InfDistance (AbsoluteDistance Q)) (List (Domain.Carrier K × A)) Id Compact.Sampler) :=
   makeIntegerThresholdFloat true (by decide) domain metric scale threshold
 
 end OpenDP

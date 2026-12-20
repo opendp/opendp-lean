@@ -30,6 +30,72 @@ noncomputable def FixedBudgetRuntime.step {o : PackedOdometer} {d : Metric.Dista
   (submissionStepLaw (run.mutex x) ((run.handle x).submit q.packed) (run.before x s q)).push
     (fun (slot,a) => ((slot.generation,slot.budget),a))
 
+/-- The native fixed-budget driver uses the same reserve and finalize
+    equations under a single-stream or a contextual source observation. -/
+theorem fixed_submission_frameOn {Ω : Type} [MeasurableSpace Ω] (μ : Measure Ω)
+    {space : PackedSpace} {d : Metric.Distance space.kind.M}
+    (charge : R → PrivacyGuarantee → Option R)
+    (x : ValidInput space.domain) (s : Nat × R) (p : PackedMeasurement) (key : p.input = space.kind)
+    (checked : let m : space.kind.Meas Value := key ▸ p.value
+      space.kind.checkDescriptors m.inputDomain space.domain m.inputMetric space.metric = .ok ())
+    (cost : PrivacyGuarantee) (prepared : (key ▸ p.value : space.kind.Meas Value).map d = .ok cost)
+    (cell : Std.Mutex (BudgetSlot R)) (rt : SerialMutex cell)
+    (before releaseWorld : Ω → Void IO.RealWorld)
+    (entry : ∀ᵐ ω ∂μ, rt.atState ⟨s.1,false,s.2⟩ (before ω))
+    (source : ∀ next, charge s.2 cost = some next → ∀ᵐ ω ∂μ,
+      releaseWorld ω = (reserveBudgetQuery cell charge cost (before ω)).state)
+    (frame : ∀ next, charge s.2 cost = some next → ∀ᵐ ω ∂μ,
+      let m : space.kind.Meas Value := key ▸ p.value
+      rt.atState ⟨s.1+1,true,next⟩ (resultWorld (runRelease (m.eval x.val) (releaseWorld ω)))) :
+    SubmissionFrameOn μ rt ((bindBudgetState space d charge x.val x.property cell).submit p) before
+      ⟨s.1,false,s.2⟩ (charge s.2 cost) (fun n => ⟨s.1+1,false,n⟩)
+      ((key ▸ p.value : space.kind.Meas Value).eval x.val) releaseWorld := by
+  let slot : BudgetSlot R := ⟨s.1,false,s.2⟩
+  let m : space.kind.Meas Value := key ▸ p.value
+  let handle := bindBudgetState space d charge x.val x.property cell
+  let call := handle.submit p
+  have equation (w : Void IO.RealWorld) : call w =
+      match reserveBudgetQuery cell charge cost w with
+      | .mk none u => .error .failedFunction u
+      | .mk (some finish) u => submissionResult (runRelease (m.eval x.val) u)
+          (finish (resultWorld (runRelease (m.eval x.val) u))).state := by
+    change (bindBudgetState space d charge x.val x.property cell).submit p w = _
+    rw [bindBudgetState_submit_apply space d charge x.val x.property cell p key w]
+    dsimp only
+    rw [checked,prepared]
+    cases hr : reserveBudgetQuery cell charge cost w with
+    | mk token u =>
+      cases token with
+      | none => simp [hr]
+      | some finish =>
+        simp only [hr]
+        cases runRelease (m.eval x.val) u <;> rfl
+  change SubmissionFrameOn μ rt call before slot _ _ (m.eval x.val) releaseWorld
+  cases hcharge : charge s.2 cost with
+  | none =>
+    have denied : ∀ᵐ ω ∂μ, ∃ u,
+        call (before ω) = .error .failedFunction u ∧ rt.atState slot u := by
+      filter_upwards [entry] with ω hentry
+      obtain ⟨u,hr⟩ := rt.reserve charge cost slot rfl _ hentry
+      change charge slot.budget cost = none at hcharge
+      rw [hcharge] at hr
+      exact ⟨u,by rw [equation,hr.1],hr.2⟩
+    exact denied
+  | some next =>
+    change ∀ᵐ ω ∂μ, ∃ u, call (before ω) = submissionResult (runRelease (m.eval x.val) (releaseWorld ω)) u ∧
+      rt.atState ⟨s.1+1,false,next⟩ u
+    filter_upwards [entry,source next hcharge,frame next hcharge] with ω hentry hf hframe
+    obtain ⟨v,hr⟩ := rt.reserve charge cost slot rfl _ hentry
+    change charge slot.budget cost = some next at hcharge
+    rw [hcharge] at hr
+    obtain ⟨reserve,_⟩ := hr
+    have hv : releaseWorld ω = v := hf.trans (congrArg ST.Out.state reserve)
+    rw [hv] at hframe ⊢
+    obtain ⟨u,hfinish,hu⟩ := rt.finish (s.1+1) next _ hframe
+    refine ⟨u,?_,hu⟩
+    rw [equation,reserve]
+    exact congrArg (fun out => submissionResult (runRelease (m.eval x.val) v) out.state) hfinish
+
 /-- The actual joint call kernel includes the finalized idle slot, before
     projecting away raw mutex fields. Denial leaves that slot unchanged. -/
 theorem fixed_submission_frame {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
@@ -45,52 +111,9 @@ theorem fixed_submission_frame {o : PackedOdometer} {d : Metric.Distance o.input
       rt.atState ⟨s.1+1,true,next⟩ (resultWorld (runRelease (m.eval x.val) (entropy.before ω)))) :
     SubmissionFrame rt ((bindBudgetState o.input d charge x.val x.property cell).submit q.packed) before
       ⟨s.1,false,s.2⟩ (charge s.2 q.cost) (fun n => ⟨s.1+1,false,n⟩)
-      ((q.key ▸ q.packed.value : o.input.kind.Meas Value).eval x.val) entropy := by
-  let slot : BudgetSlot R := ⟨s.1,false,s.2⟩
-  let m : o.input.kind.Meas Value := q.key ▸ q.packed.value
-  let handle := bindBudgetState o.input d charge x.val x.property cell
-  let call := handle.submit q.packed
-  have equation (w : Void IO.RealWorld) : call w =
-      match reserveBudgetQuery cell charge q.cost w with
-      | .mk none u => .error .failedFunction u
-      | .mk (some finish) u => submissionResult (runRelease (m.eval x.val) u)
-          (finish (resultWorld (runRelease (m.eval x.val) u))).state := by
-    change (bindBudgetState o.input d charge x.val x.property cell).submit q.packed w = _
-    rw [bindBudgetState_submit_apply o.input d charge x.val x.property cell q.packed q.key w]
-    dsimp only
-    rw [q.checked,q.prepared]
-    cases hr : reserveBudgetQuery cell charge q.cost w with
-    | mk token u =>
-      cases token with
-      | none => simp [hr]
-      | some finish =>
-        simp only [hr]
-        cases runRelease (m.eval x.val) u <;> rfl
-  change SubmissionFrame rt call before slot _ _ (m.eval x.val) entropy
-  cases hcharge : charge s.2 q.cost with
-  | none =>
-    have denied : ∀ᵐ ω ∂Entropy.iid, ∃ u,
-        call (before ω) = .error .failedFunction u ∧ rt.atState slot u := by
-      filter_upwards [entry] with ω hentry
-      obtain ⟨u,hr⟩ := rt.reserve charge q.cost slot rfl _ hentry
-      change charge slot.budget q.cost = none at hcharge
-      rw [hcharge] at hr
-      exact ⟨u,by rw [equation,hr.1],hr.2⟩
-    exact denied
-  | some next =>
-    change ∀ᵐ ω ∂Entropy.iid, ∃ u, call (before ω) = submissionResult (runRelease (m.eval x.val) (entropy.before ω)) u ∧
-      rt.atState ⟨s.1+1,false,next⟩ u
-    filter_upwards [entry,source next hcharge,frame next hcharge] with ω hentry hf hframe
-    obtain ⟨v,hr⟩ := rt.reserve charge q.cost slot rfl _ hentry
-    change charge slot.budget q.cost = some next at hcharge
-    rw [hcharge] at hr
-    obtain ⟨reserve,_⟩ := hr
-    have hv : entropy.before ω = v := hf.1.trans (congrArg ST.Out.state reserve)
-    rw [hv] at hframe ⊢
-    obtain ⟨u,hfinish,hu⟩ := rt.finish (s.1+1) next _ hframe
-    refine ⟨u,?_,hu⟩
-    rw [equation,reserve]
-    exact congrArg (fun out => submissionResult (runRelease (m.eval x.val) v) out.state) hfinish
+      ((q.key ▸ q.packed.value : o.input.kind.Meas Value).eval x.val) entropy :=
+  fixed_submission_frameOn Entropy.iid charge x s q.packed q.key q.checked q.cost q.prepared cell rt
+    before entropy.before entry (fun n hn => (source n hn).mono fun _ h => h.1) frame
 
 theorem fixed_submission_step_eq {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
     (charge : R → PrivacyGuarantee → Option R)
@@ -188,8 +211,26 @@ theorem FixedBudgetRuntime.view_eq {o : PackedOdometer} {d : Metric.Distance o.i
   (run.refinement initial x).view_eq analyst n
 
 /-- On reachable fixed-slot states the stricter native scalar guard is
-    equivalent to the mathematical slot check. Rejection leaves the
-    remaining list unchanged, and admission drops its head. -/
+    equivalent to the mathematical slot check. Both checks retain the
+    list on rejection and remove its head on admission. -/
+theorem fixedScalarBudget_view_eq (reply : X → Q → Law A) (normalized : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option (Rat × Rat)) (slots : List (Rat × Rat))
+    (valid : ∀ b ∈ slots, b.2 < 1) (x : X) (analyst : Analyst Q (Option A)) (n : Nat) :
+    (budgetProtocol reply normalized (fixedSlotCharge fun b q => fixedScalarSlotAllows b (cost q)) slots).view x analyst n =
+      (fixedSlotProtocol reply normalized (fun b q => scalarSlotAllows b (cost q)) slots).view x analyst n := by
+  simp only [Protocol.view, fixedSlotProtocol, budgetProtocol, Law.dirac_bind]
+  apply budgetProtocol_run_refines reply normalized _ _ id
+    (fun rest : List (Rat × Rat) => ∀ b ∈ rest, b.2 < 1) _ _ slots x analyst n slots valid []
+  · intro rest q next hvalid hnext
+    obtain ⟨b,rfl,_⟩ := fixedSlotCharge_sound _ rest next q hnext
+    exact fun c hc => hvalid c (List.mem_cons_of_mem _ hc)
+  · intro rest q hvalid
+    cases rest with
+    | nil => rfl
+    | cons b tail =>
+      simp only [id_eq,fixedSlotCharge,fixedScalarSlotAllows_eq _ _ (hvalid b (List.mem_cons_self ..))]
+      split <;> rfl
+
 theorem FixedBudgetRuntime.scalar_view_eq {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
     (cost : PrivacyGuarantee → Option (Rat × Rat))
     (run : FixedBudgetRuntime o d (fixedSlotCharge fun b g => fixedScalarSlotAllows b (cost g)))
@@ -199,55 +240,35 @@ theorem FixedBudgetRuntime.scalar_view_eq {o : PackedOdometer} {d : Metric.Dista
       (fixedSlotProtocol (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
         (fun x q => q.normalized x) (fun b q => scalarSlotAllows b (cost q.cost)) slots).view x analyst n := by
   rw [run.view_eq]
-  let p := budgetProtocol (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-    (fun x q => q.normalized x) (fun r q => fixedSlotCharge (fun b g => fixedScalarSlotAllows b (cost g)) r q.cost) slots
-  let v := fixedSlotProtocol (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-    (fun x q => q.normalized x) (fun b q => scalarSlotAllows b (cost q.cost)) slots
-  let invariant (rest : List (Rat × Rat)) := ∀ b ∈ rest, b.2 < 1
-  apply Protocol.view_refinement_on p v (fun r => r) (show p.State → Prop from invariant) x x
-  · exact Law.dirac_push _ _
-  · intro rest hw
-    change List (Rat × Rat) at rest
-    change Law.dirac slots rest ≠ 0 at hw
-    have he : rest = slots := by
-      by_contra h
-      exact hw (by simp [Law.dirac,h])
-    exact he.symm ▸ valid
-  · intro rest q hr
-    change List (Rat × Rat) at rest
-    change invariant rest at hr
-    have eq : fixedSlotCharge (fun b (g : PrivacyGuarantee) => fixedScalarSlotAllows b (cost g)) rest q.cost =
-        fixedSlotCharge (fun b (r : SerialRequest o (· d)) => scalarSlotAllows b (cost r.cost)) rest q := by
-      cases rest with
-      | nil => rfl
-      | cons b tail =>
-        simp only [fixedSlotCharge,fixedScalarSlotAllows_eq _ _ (hr b (List.mem_cons_self ..))]
-    change Law.push (p.step x rest q) id = _
-    rw [Law.push_id]
-    dsimp only [p,v,budgetProtocol,fixedSlotProtocol]
-    erw [eq]
-  · intro rest q t a hr hn
-    change List (Rat × Rat) at rest t
-    change invariant rest at hr
-    change invariant t
-    dsimp only [p,budgetProtocol] at hn
-    cases hc : fixedSlotCharge (fun b (g : PrivacyGuarantee) => fixedScalarSlotAllows b (cost g)) rest q.cost with
-    | none =>
-      rw [hc] at hn
-      have he : (t,a) = (rest,none) := by
-        by_contra hne
-        exact hn (by simp [Law.dirac,hne])
-      have ht : t = rest := congrArg Prod.fst he
-      exact ht.symm ▸ hr
-    | some next =>
-      rw [hc] at hn
-      have ht : t = next := by
-        by_contra hne
-        apply hn
-        simp [Law.push,Prod.mk.injEq,Ne.symm hne]
-      subst t
-      obtain ⟨b,rfl,_⟩ := fixedSlotCharge_sound _ rest next q.cost hc
-      exact fun c h => hr c (List.mem_cons_of_mem _ h)
+  exact fixedScalarBudget_view_eq _ _ _ slots valid x analyst n
+
+/-- The rounded approximate-DP cap for the actual scalar slot guard. -/
+theorem fixedScalarBudget_approxDP (reply : X → Q → Law A) (normalized : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → PrivacyGuarantee) (slots : List (Rat × Rat))
+    (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) (x y : X)
+    (private' : ∀ q, (cost q).Holds (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    let p := budgetProtocol reply normalized
+      (fixedSlotCharge fun b q => fixedScalarSlotAllows b (cost q).approxDPCost) slots
+    let total := scalarMixtureTotal slots
+    (PrivacyGuarantee.symmetric {approxDP := some ⟨Numerics.roundUp total.1,total.2⟩}).Holds (p.view x analyst n) (p.view y analyst n) := by
+  dsimp only
+  have hv b h := (valid b h).2.2
+  rw [fixedScalarBudget_view_eq reply normalized _ slots hv x analyst n,
+    fixedScalarBudget_view_eq reply normalized _ slots hv y analyst n]
+  have hs (b : Rat × Rat) (h : b ∈ slots) : 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1 :=
+    ⟨(valid b h).1,(valid b h).2.1,(valid b h).2.2.le⟩
+  have costs (q : Q) (c : Rat × Rat) (hc : (cost q).approxDPCost = some c) :=
+    (cost q).approxDPCost_sound _ _ (private' q) c hc
+  have h := fixedApproxDP_run reply normalized (fun q => (cost q).approxDPCost) slots x y
+    (fun q c hc => (costs q c hc).2.1) analyst n slots hs []
+  have hr := fixedApproxDP_run reply normalized (fun q => (cost q).approxDPCost) slots y x
+    (fun q c hc => (costs q c hc).2.2) analyst n slots hs []
+  have hb := scalarMixtureTotal_valid slots hs
+  simpa [Protocol.view,fixedSlotProtocol,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
+    PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using
+      And.intro (ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 h)
+        (ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hr)
 
 /-- The same rounded fixed approximate-DP cap advertised by the native
     constructor bounds its finite serial transcript in both directions. -/
@@ -259,22 +280,34 @@ theorem FixedBudgetRuntime.approxDP {o : PackedOdometer} {d : Metric.Distance o.
     let total := scalarMixtureTotal slots
     (PrivacyGuarantee.symmetric {approxDP := some ⟨Numerics.roundUp total.1,total.2⟩}).Holds
       ((run.protocol slots).view x analyst n) ((run.protocol slots).view y analyst n) := by
+  rw [run.view_eq,run.view_eq]
+  exact fixedScalarBudget_approxDP _ _ SerialRequest.cost slots valid x y
+    (fun q => q.map_holds d x y close) analyst n
+
+/-- The approximate zCDP cap for the actual scalar slot guard. -/
+theorem fixedScalarBudget_approxZCDP (reply : X → Q → Law A) (normalized : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → PrivacyGuarantee) (slots : List (Rat × Rat))
+    (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) (x y : X)
+    (private' : ∀ q, (cost q).Holds (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    let p := budgetProtocol reply normalized
+      (fixedSlotCharge fun b q => fixedScalarSlotAllows b (cost q).approxZCDPScalarCost) slots
+    let total := scalarMixtureTotal slots
+    (PrivacyGuarantee.symmetric {zcdp := some ⟨total.1,total.2⟩}).Holds (p.view x analyst n) (p.view y analyst n) := by
+  dsimp only
   have hv b h := (valid b h).2.2
-  rw [run.scalar_view_eq _ slots hv x analyst n,run.scalar_view_eq _ slots hv y analyst n]
-  have hs (b : Rat × Rat) (h : b ∈ slots) : 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1 := ⟨(valid b h).1,(valid b h).2.1,(valid b h).2.2.le⟩
-  have costs (q : SerialRequest o (· d)) (c : Rat × Rat) (hc : q.cost.approxDPCost = some c) :=
-    q.cost.approxDPCost_sound _ _ (q.map_holds d x y close) c hc
-  have h := fixedApproxDP_run (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-    (fun x q => q.normalized x) (fun q => q.cost.approxDPCost) slots x y
-    (fun q c hc => (costs q c hc).2.1) analyst n slots hs []
-  have hr := fixedApproxDP_run (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-    (fun x q => q.normalized x) (fun q => q.cost.approxDPCost) slots y x
-    (fun q c hc => (costs q c hc).2.2) analyst n slots hs []
-  have hb := scalarMixtureTotal_valid slots hs
+  rw [fixedScalarBudget_view_eq reply normalized _ slots hv x analyst n,
+    fixedScalarBudget_view_eq reply normalized _ slots hv y analyst n]
+  have hs (b : Rat × Rat) (h : b ∈ slots) : 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1 :=
+    ⟨(valid b h).1,(valid b h).2.1,(valid b h).2.2.le⟩
+  have costs (q : Q) (c : Rat × Rat) (hc : (cost q).approxZCDPScalarCost = some c) :=
+    (cost q).approxZCDPScalarCost_sound _ _ (private' q) (normalized x q) (normalized y q) c hc
+  have h := fixedApproxZCDP_run reply normalized (fun q => (cost q).approxZCDPScalarCost) slots x y
+    (fun q c hc => (costs q c hc).1) analyst n slots hs []
+  have hr := fixedApproxZCDP_run reply normalized (fun q => (cost q).approxZCDPScalarCost) slots y x
+    (fun q c hc => (costs q c hc).2) analyst n slots hs []
   simpa [Protocol.view,fixedSlotProtocol,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
-    PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using
-      And.intro (ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 h)
-        (ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2 hr)
+    PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro h hr
 
 /-- Fixed zCDP slots use the product of their good weights, with no
     transfer of unused capacity and no realized report on the handle. -/
@@ -286,19 +319,9 @@ theorem FixedBudgetRuntime.approxZCDP {o : PackedOdometer} {d : Metric.Distance 
     let total := scalarMixtureTotal slots
     (PrivacyGuarantee.symmetric {zcdp := some ⟨total.1,total.2⟩}).Holds
       ((run.protocol slots).view x analyst n) ((run.protocol slots).view y analyst n) := by
-  have hv b h := (valid b h).2.2
-  rw [run.scalar_view_eq _ slots hv x analyst n,run.scalar_view_eq _ slots hv y analyst n]
-  have hs (b : Rat × Rat) (h : b ∈ slots) : 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1 := ⟨(valid b h).1,(valid b h).2.1,(valid b h).2.2.le⟩
-  have costs (q : SerialRequest o (· d)) (c : Rat × Rat) (hc : q.cost.approxZCDPScalarCost = some c) :=
-    q.cost.approxZCDPScalarCost_sound _ _ (q.map_holds d x y close) (q.normalized x) (q.normalized y) c hc
-  have h := fixedApproxZCDP_run (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-    (fun x q => q.normalized x) (fun q => q.cost.approxZCDPScalarCost) slots x y
-    (fun q c hc => (costs q c hc).1) analyst n slots hs []
-  have hr := fixedApproxZCDP_run (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-    (fun x q => q.normalized x) (fun q => q.cost.approxZCDPScalarCost) slots y x
-    (fun q c hc => (costs q c hc).2) analyst n slots hs []
-  simpa [Protocol.view,fixedSlotProtocol,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.Holds,
-    PrivacyGuarantee.symmetric,DirectionalGuarantee.Holds,OptionalHolds] using And.intro h hr
+  rw [run.view_eq,run.view_eq]
+  exact fixedScalarBudget_approxZCDP _ _ SerialRequest.cost slots valid x y
+    (fun q => q.map_holds d x y close) analyst n
 
 /-- The fixed Rényi order uses exactly the mixture certificate selected
     by the slot's existing admission rule. -/

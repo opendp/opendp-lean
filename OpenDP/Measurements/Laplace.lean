@@ -717,8 +717,8 @@ theorem discreteLaplaceProfile_sound (num den : Nat) (hn : 0 < num) (hd : 0 < de
     outward rounding of the exact sensitivity/scale quotient. -/
 def makeDiscreteLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
     (metric : AbsoluteDistance Q) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A :=
-  let m : VerifiedMeasurement (IntDomain A) AbsoluteDistance Int := {
+    Measurement (IntDomain A) (AbsoluteDistance Q) A Id Compact.Sampler :=
+  let m : Measurement (IntDomain A) AbsoluteDistance Int Id Compact.Sampler := {
     inputDomain := domain
     inputMetric := .unit
     inputCompatible := True.intro
@@ -726,32 +726,34 @@ def makeDiscreteLaplace [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : Int
     map d := PrivacyGuarantee.symmetric
       { DirectionalGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num)) with
         profile := some (discreteLaplaceProfile num den d) }
-    normalized x _ := laplaceAt_normalized num den hn hd (IntegerCarrier.embed x)
-    private' x y d _ _ h := by
-      have h := (integralRadiusClose_nat d (integerAbsoluteClose x y)).mp h
-      have pure (u v : Int) (hu : u ≤ v+(d : Int)) (hv : v ≤ u+(d : Int)) :
-          (DirectionalGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))).Holds
-            (laplaceAt num den hn hd u).law (laplaceAt num den hn hd v).law := by
-        apply DirectionalGuarantee.pureDP_sound
-        apply MaxDivergence.of_exp_bound
-        · positivity
-        · intro event
-          have hb := laplaceAt_bound num den hn hd u v d hu hv event
-          push_cast
-          exact hb
-      constructor
-      · have hp := pure (IntegerCarrier.embed x) (IntegerCarrier.embed y) h.1 h.2
-        refine ⟨hp.1,?_,hp.2.2⟩
-        intro b hb
-        have he : b = discreteLaplaceProfile num den d := (Option.some.inj hb).symm
-        subst b
-        exact discreteLaplaceProfile_sound num den hn hd d (IntegerCarrier.embed x) (IntegerCarrier.embed y) h.1 h.2
-      · have hp := pure (IntegerCarrier.embed y) (IntegerCarrier.embed x) h.2 h.1
-        refine ⟨hp.1,?_,hp.2.2⟩
-        intro b hb
-        have he : b = discreteLaplaceProfile num den d := (Option.some.inj hb).symm
-        subst b
-        exact discreteLaplaceProfile_sound num den hn hd d (IntegerCarrier.embed y) (IntegerCarrier.embed x) h.2 h.1
+    checked := fun _ _ => {
+      normalized x _ := laplaceAt_normalized num den hn hd (IntegerCarrier.embed x)
+      private' x y d _ _ h := by
+        have h := (integralRadiusClose_nat d (integerAbsoluteClose x y)).mp h
+        have pure (u v : Int) (hu : u ≤ v+(d : Int)) (hv : v ≤ u+(d : Int)) :
+            (DirectionalGuarantee.pureDP (Numerics.roundUp ((den : Rat)*(d : Rat)/num))).Holds
+              (laplaceAt num den hn hd u).law (laplaceAt num den hn hd v).law := by
+          apply DirectionalGuarantee.pureDP_sound
+          apply MaxDivergence.of_exp_bound
+          · positivity
+          · intro event
+            have hb := laplaceAt_bound num den hn hd u v d hu hv event
+            push_cast
+            exact hb
+        constructor
+        · have hp := pure (IntegerCarrier.embed x) (IntegerCarrier.embed y) h.1 h.2
+          refine ⟨hp.1,?_,hp.2.2⟩
+          intro b hb
+          have he : b = discreteLaplaceProfile num den d := (Option.some.inj hb).symm
+          subst b
+          exact discreteLaplaceProfile_sound num den hn hd d (IntegerCarrier.embed x) (IntegerCarrier.embed y) h.1 h.2
+        · have hp := pure (IntegerCarrier.embed y) (IntegerCarrier.embed x) h.2 h.1
+          refine ⟨hp.1,?_,hp.2.2⟩
+          intro b hb
+          have he : b = discreteLaplaceProfile num den d := (Option.some.inj hb).symm
+          subst b
+          exact discreteLaplaceProfile_sound num den hn hd d (IntegerCarrier.embed y) (IntegerCarrier.embed x) h.2 h.1
+    }
   }
   (m.postprocess (IntegerCarrier.release domain.carrierBounds)).withDistance metric integralRadius True.intro
     (by
@@ -768,7 +770,7 @@ theorem makeDiscreteLaplace_eval_refillBound [LE A] [IntegerCarrier A] [ExactRat
     Reject negative scales, infinities and NaNs. -/
 def makeDiscreteLaplaceFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
     (metric : AbsoluteDistance Q) (scale : Float) :
-    Option (VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A) :=
+    Option (Measurement (IntDomain A) (AbsoluteDistance Q) A Id Compact.Sampler) :=
   match decodeFloat scale with
   | none => none
   | some s =>

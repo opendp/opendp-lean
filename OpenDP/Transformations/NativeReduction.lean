@@ -195,17 +195,17 @@ def makeNativeFloatSum (lo hi : Float) (a b : Rat)
       (Model.posMaxFinite FloatFormat.binary64).toReal)
     (hE : 2 * (n : ℝ) * Model.unitRoundoffIn FloatFormat.binary64 .nearest *
       ((n : ℝ) + 1) * (↑(max |a| |b|) : ℝ) ≤ (E : ℝ)) :
-    VerifiedTransformation FloatArrayDomain SymmetricDistance RatDomain RatAbsoluteDistance where
-  inputDomain := ⟨{bounds := ⟨some lo,some hi⟩},some n⟩
-  inputMetric := .unit
-  outputDomain := {}
-  outputMetric := .unit
-  eval xs := (decodeFloat (nativeLeftSum xs)).getD 0
-  map (d : Nat) := (d : Rat) * max |a| |b| + 2 * E
-  inputCompatible := True.intro
-  outputCompatible := True.intro
-  valid _ _ := ⟨True.intro,True.intro⟩
-  stable (xs : FloatArray) (ys : FloatArray) (d : Nat) hx hy hxy := by
+    Transformation FloatArrayDomain SymmetricDistance RatDomain RatAbsoluteDistance := .ofPure
+  (⟨{bounds := ⟨some lo,some hi⟩},some n⟩)
+  (.unit)
+  ({})
+  (.unit)
+  (fun xs => (decodeFloat (nativeLeftSum xs)).getD 0)
+  (fun (d : Nat) => (d : Rat) * max |a| |b| + 2 * E)
+  (True.intro)
+  (True.intro)
+  (fun _ _ => ⟨True.intro,True.intro⟩)
+  (fun (xs : FloatArray) (ys : FloatArray) (d : Nat) hx hy hxy => by
     let C := max |a| |b|
     have hC : 0 ≤ C := (abs_nonneg a).trans (le_max_left _ _)
     let exactSum := makeBoundedFloatSum lo hi a b ha hb (some n)
@@ -225,7 +225,7 @@ def makeNativeFloatSum (lo hi : Float) (a b : Rat)
     have hy' := abs_le.mp (err ys hy)
     have h' := abs_le.mp h
     apply abs_le.mpr
-    constructor <;> linarith
+    constructor <;> linarith)
 
 private theorem binary64Roundoff :
     Model.unitRoundoffIn FloatFormat.binary64 .nearest = ((1 / 2^53 : Rat) : ℝ) := by
@@ -242,7 +242,7 @@ private theorem binary64MaxFinite :
 
 /-- Compute the certificates using public rational arithmetic only. -/
 def makeNativeFloatSum? (lo hi : Float) (n : Nat) :
-    Option (VerifiedTransformation FloatArrayDomain SymmetricDistance RatDomain RatAbsoluteDistance) :=
+    Option (Transformation FloatArrayDomain SymmetricDistance RatDomain RatAbsoluteDistance) :=
   match ha : decodeFloat lo, hb : decodeFloat hi with
   | some a, some b =>
     let C := max |a| |b|

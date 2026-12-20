@@ -38,7 +38,7 @@ def expandFactors? (factors : List FitFactor)
     symmetric distance, including on fixed-size datasets. -/
 def makeFactorRows? (factors : List FitFactor)
     (domain : MomentDatasetDomain MomentFieldDomain) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) := do
   let f :: rest := factors | none
   let columns := factors.map (·.column)

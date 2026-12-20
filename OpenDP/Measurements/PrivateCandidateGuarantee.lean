@@ -50,11 +50,11 @@ def negativeBinomialPureGuarantee (g : PrivacyGuarantee) (eta : Rat) : PrivacyGu
 
 theorem negativeBinomialPureGuarantee_sound (g : PrivacyGuarantee) (rate eta : Rat)
     (hr : 0 < rate) (he : -1 < eta ∧ eta ≤ 1)
-    (p q : Sampler A) [LinearOrder S] (score : A → S)
-    (hp : p.Normalized) (hq : q.Normalized) (hg : g.Holds p.law q.law) :
+    (p q : Law A) [LinearOrder S] (score : A → S)
+    (hp : p.IsProbability) (hq : q.IsProbability) (hg : g.Holds p q) :
     let count := Sampler.negativeBinomialAtRate rate eta hr he
     (negativeBinomialPureGuarantee g eta).Holds
-      (randomMaximum count p score).law (randomMaximum count q score).law := by
+      (randomMaximumLaw count.law p score) (randomMaximumLaw count.law q score) := by
   dsimp only
   let count := Sampler.negativeBinomialAtRate rate eta hr he
   let r := Real.exp (-(rate : ℝ))
@@ -72,12 +72,12 @@ theorem negativeBinomialPureGuarantee_sound (g : PrivacyGuarantee) (rate eta : R
     change 0 ≤ Sampler.negativeBinomialMeanReal rate eta
     rw [← hmean.tsum_eq]
     exact tsum_nonneg fun _ => by positivity
-  have hdir (v w : Sampler A) (hv : v.Normalized) (hw : w.Normalized) (e f : Rat)
+  have hdir (v w : Law A) (hv : v.IsProbability) (hw : w.IsProbability) (e f : Rat)
       (he0 : 0 ≤ e) (hf0 : 0 ≤ f)
-      (hf : ∀ event, Law.mass v.law event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*Law.mass w.law event)
-      (hb : ∀ event, Law.mass w.law event ≤ ENNReal.ofReal (Real.exp (f : ℝ))*Law.mass v.law event) :
+      (hf : ∀ event, Law.mass v event ≤ ENNReal.ofReal (Real.exp (e : ℝ))*Law.mass w event)
+      (hb : ∀ event, Law.mass w event ≤ ENNReal.ofReal (Real.exp (f : ℝ))*Law.mass v event) :
       MaxDivergence.Holds (Numerics.roundUp (e+(eta+1)*f))
-        (randomMaximum count v score).law (randomMaximum count w score).law := by
+        (randomMaximumLaw count.law v score) (randomMaximumLaw count.law w score) := by
     apply MaxDivergence.of_exp_bound _ (add_nonneg he0 (mul_nonneg hsrat hf0))
     have h := randomMaximum_pure count v w score hv hw r s m
       (Real.exp (e : ℝ)) (Real.exp (f : ℝ)) ⟨Real.exp_nonneg _,hr1⟩ hs0 hm0
@@ -93,8 +93,8 @@ theorem negativeBinomialPureGuarantee_sound (g : PrivacyGuarantee) (rate eta : R
   unfold negativeBinomialPureGuarantee
   cases hf : g.forward.pureBound <;> cases hb : g.reverse.pureBound
   case some.some e f =>
-    obtain ⟨he0,hevent⟩ := g.forward.pureBound_sound p.law q.law hg.1 e hf
-    obtain ⟨hf0,hfevent⟩ := g.reverse.pureBound_sound q.law p.law hg.2 f hb
+    obtain ⟨he0,hevent⟩ := g.forward.pureBound_sound p q hg.1 e hf
+    obtain ⟨hf0,hfevent⟩ := g.reverse.pureBound_sound q p hg.2 f hb
     exact ⟨DirectionalGuarantee.pureDP_sound _ _ _ (hdir p q hp hq e f he0 hf0 hevent hfevent),
       DirectionalGuarantee.pureDP_sound _ _ _ (hdir q p hq hp f e hf0 he0 hfevent hevent)⟩
   all_goals
@@ -117,19 +117,19 @@ def negativeBinomialLogInv (rate : Rat) : Option Rat :=
   let gamma := negativeBinomialGammaLower rate
   if 0 < gamma then some (Numerics.logUpper (1/gamma)) else none
 
-theorem negativeBinomialGuarantee_sound (g : PrivacyGuarantee) (mean rate eta : Rat)
+theorem negativeBinomialGuarantee_sound {A : Type} (g : PrivacyGuarantee) (mean rate eta : Rat)
     (hr : 0 < rate) (he : -1 < eta ∧ eta ≤ 1)
     (hm : Sampler.certifyNegativeBinomialRate mean eta = some rate) (hmpos : 0 < mean)
-    (p q : Sampler A) [LinearOrder S] (score : A → S)
-    (hp : p.Normalized) (hq : q.Normalized) (hg : g.Holds p.law q.law) :
+    (p q : Law A) [LinearOrder S] (score : A → S)
+    (hp : p.IsProbability) (hq : q.IsProbability) (hg : g.Holds p q) :
     let count := Sampler.negativeBinomialAtRate rate eta hr he
     (negativeBinomialGuarantee g mean eta (negativeBinomialLogInv rate)).Holds
-      (randomMaximum count p score).law (randomMaximum count q score).law := by
+      (randomMaximumLaw count.law p score) (randomMaximumLaw count.law q score) := by
   dsimp only
   let count := Sampler.negativeBinomialAtRate rate eta hr he
   have h := negativeBinomialPureGuarantee_sound g rate eta hr he p q score hp hq hg
   unfold negativeBinomialGuarantee
-  apply selectionPreserveZero_sound g _ p q _ _ hp hq hg (randomMaximum_congr count p q score)
+  apply selectionPreserveZero_law_sound g _ p q _ _ hp hq hg (congrArg fun v => randomMaximumLaw count.law v score)
   cases hl : negativeBinomialLogInv rate <;> cases hf : g.forward.exactRenyi <;>
     cases hb : g.reverse.exactRenyi
   case some.some.some Lg f r =>
@@ -144,19 +144,19 @@ theorem negativeBinomialGuarantee_sound (g : PrivacyGuarantee) (mean rate eta : 
         exact negativeBinomialLogInv_sound rate _ hg rfl
       next => contradiction
     have hs : 0 ≤ eta+1 := by linarith [he.1]
-    have hF := g.forward.exactRenyi_sound p.law q.law hg.1 hp hq f hf
-    have hR := g.reverse.exactRenyi_sound q.law p.law hg.2 hq hp r hb
-    have hpc := randomMaximum_normalized count p score
+    have hF := g.forward.exactRenyi_sound p q hg.1 hp hq f hf
+    have hR := g.reverse.exactRenyi_sound q p hg.2 hq hp r hb
+    have hpc := randomMaximumLaw_probability count.law p score
       (Sampler.negativeBinomialAtRate_normalized rate eta hr he) hp
-    have hqc := randomMaximum_normalized count q score
+    have hqc := randomMaximumLaw_probability count.law q score
       (Sampler.negativeBinomialAtRate_normalized rate eta hr he) hq
-    have hcurve (v w : Sampler A) (hv : v.Normalized) (hw : w.Normalized)
-        (hvc : (randomMaximum count v score).Normalized) (hwc : (randomMaximum count w score).Normalized)
-        (forward reverse : Curve) (hforward : RenyiCoreHolds forward v.law w.law)
-        (hreverse : RenyiCoreHolds reverse w.law v.law) :
+    have hcurve (v w : Law A) (hv : v.IsProbability) (hw : w.IsProbability)
+        (hvc : (randomMaximumLaw count.law v score).IsProbability) (hwc : (randomMaximumLaw count.law w score).IsProbability)
+        (forward reverse : Curve) (hforward : RenyiCoreHolds forward v w)
+        (hreverse : RenyiCoreHolds reverse w v) :
         RenyiCoreHolds (selectionRenyiCurve forward reverse (Numerics.logUpper mean) Lg (eta+1))
-          (randomMaximum count v score).law (randomMaximum count w score).law := by
-      apply selectionRenyiCurve_sound forward reverse mean _ _ _ _ v.law w.law _ _
+          (randomMaximumLaw count.law v score) (randomMaximumLaw count.law w score) := by
+      apply selectionRenyiCurve_sound forward reverse mean _ _ _ _ v w _ _
         hvc hwc (Numerics.logUpper_sound mean hmpos) hLg hs _ hforward hreverse
       intro a b ha hb F R hRf hF hR
       simpa only [Rat.cast_add,Rat.cast_one] using

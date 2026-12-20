@@ -185,7 +185,7 @@ theorem appendDesignRow_member (l : LinearFitLayout) (c : DesignClip) (row : Arr
   momentAppendField_member _ _ _ _ hx (designRow_member _ _ _ hr)
 
 def makeDesignRows? (l : LinearFitLayout) (c : DesignClip) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) :=
   if l.valid then
     if h : 0 < c.radius ∧ c.valid l.design then

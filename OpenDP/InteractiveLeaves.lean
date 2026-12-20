@@ -14,14 +14,14 @@ open Compact (Sampler)
 
 set_option warningAsError true
 
-theorem VerifiedMeasurement.reveal_probability [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (x : ValidInput m.inputDomain) :
+theorem Measurement.reveal_probability [Domain D] [Metric K] [MetricSpace D K]
+    (m : Measurement D K A Id Compact.Sampler) (x : ValidInput m.inputDomain) :
     Law.IsProbability (m.eval x.val).law := m.normalized x.val x.property
 
 /-- Sample a verified measurement once. Every query returns the same
     sample, so arbitrary adaptive interaction is public postprocessing. -/
-noncomputable def VerifiedMeasurement.reveal [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (Q : Type) : InteractiveMeasurement D K Q A where
+noncomputable def Measurement.reveal [Domain D] [Metric K] [MetricSpace D K]
+    (m : Measurement D K A Id Compact.Sampler) (Q : Type) : InteractiveMeasurement D K Q A where
   inputDomain := m.inputDomain
   inputMetric := m.inputMetric
   inputCompatible := m.inputCompatible
@@ -46,8 +46,8 @@ noncomputable def VerifiedMeasurement.reveal [Domain D] [Metric K] [MetricSpace 
 /-- Singleton composition with an ordinary child never samples again
     after startup. Its entire serial observation obeys the original
     (unpromoted) map of the verified sampler. -/
-theorem VerifiedMeasurement.reveal_singleton_startup_holds [Domain D] [Metric K] [MetricSpace D K]
-    [DecidableEq I] (m : VerifiedMeasurement D K A) (i : I) (q : Q)
+theorem Measurement.reveal_singleton_startup_holds [Domain D] [Metric K] [MetricSpace D K]
+    [DecidableEq I] (m : Measurement D K A Id Compact.Sampler) (i : I) (q : Q)
     (x y : ValidInput m.inputDomain) (d : Metric.Distance K)
     (close : MetricSpace.close m.inputDomain m.inputMetric x.val y.val d)
     (later : List (Option A) → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
@@ -69,8 +69,8 @@ theorem VerifiedMeasurement.reveal_singleton_startup_holds [Domain D] [Metric K]
 
 /-- Noninteractive approximate DP has a mechanism-level mixture
     decomposition, without increasing the declared slack. -/
-theorem VerifiedMeasurement.reveal_strongApproxDP [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (Q : Type) :
+theorem Measurement.reveal_strongApproxDP [Domain D] [Metric K] [MetricSpace D K]
+    (m : Measurement D K A Id Compact.Sampler) (Q : Type) :
     (m.reveal Q).StrongApproxDPCost := by
   intro x y d g c hxy hg hcost hd
   change some (m.map d) = some g at hg
@@ -85,8 +85,8 @@ theorem VerifiedMeasurement.reveal_strongApproxDP [Domain D] [Metric K] [MetricS
 
 /-- The actual accountant's selected directional table, including any
     certified pure-DP conversion, determines the lifted child's cost. -/
-theorem VerifiedMeasurement.reveal_strongRenyiCost [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (Q : Type) (orders : Array Numerics.Binary64) :
+theorem Measurement.reveal_strongRenyiCost [Domain D] [Metric K] [MetricSpace D K]
+    (m : Measurement D K A Id Compact.Sampler) (Q : Type) (orders : Array Numerics.Binary64) :
     (m.reveal Q).StrongRenyiCost orders := by
   intro x y d g t reverse hxy hg ht hd hf
   change some (m.map d) = some g at hg
@@ -108,8 +108,8 @@ theorem VerifiedMeasurement.reveal_strongRenyiCost [Domain D] [Metric K] [Metric
 
 /-- Lift the executable composition curve as a whole, rather than
     extracting a separate table and good witness for each order grid. -/
-theorem VerifiedMeasurement.reveal_strongCompositionRenyi [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (Q : Type) (x y : ValidInput m.inputDomain)
+theorem Measurement.reveal_strongCompositionRenyi [Domain D] [Metric K] [MetricSpace D K]
+    (m : Measurement D K A Id Compact.Sampler) (Q : Type) (x y : ValidInput m.inputDomain)
     (d : Metric.Distance K) (close : MetricSpace.close m.inputDomain m.inputMetric x.val y.val d)
     (reverse : Bool) (b : RenyiRepresentation)
     (selected : (if reverse then (m.map d).withPureZCDP.reverse else
@@ -132,8 +132,8 @@ theorem VerifiedMeasurement.reveal_strongCompositionRenyi [Domain D] [Metric K] 
 
 /-- The same one-shot release supports every concentrated-DP order
     with one common witness per direction. -/
-theorem VerifiedMeasurement.reveal_strongApproxZCDP [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (Q : Type) :
+theorem Measurement.reveal_strongApproxZCDP [Domain D] [Metric K] [MetricSpace D K]
+    (m : Measurement D K A Id Compact.Sampler) (Q : Type) :
     (m.reveal Q).StrongApproxZCDPCost := by
   intro x y d g c hxy hg hcost hd
   change some (m.map d) = some g at hg
@@ -156,8 +156,8 @@ theorem VerifiedMeasurement.reveal_strongApproxZCDP [Domain D] [Metric K] [Metri
 /-- One-shot leaves meet the flat roster's field-by-field contract for
     their actual map, not just for the accountant's selected scalar cost.
     All witnesses lift the same single sample used by `reveal`. -/
-theorem VerifiedMeasurement.reveal_rosterLeafPrivacy [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (Q : Type) (x y : ValidInput m.inputDomain)
+theorem Measurement.reveal_rosterLeafPrivacy [Domain D] [Metric K] [MetricSpace D K]
+    (m : Measurement D K A Id Compact.Sampler) (Q : Type) (x y : ValidInput m.inputDomain)
     (d : Metric.Distance K) (close : MetricSpace.close m.inputDomain m.inputMetric x.val y.val d) :
     RosterLeafPrivacy (m.reveal Q).protocol x y (m.map d) := by
   have both := (m.map d).withPureZCDP_sound _ _ (m.private' x.val y.val d x.property y.property close)
@@ -195,7 +195,7 @@ theorem VerifiedMeasurement.reveal_rosterLeafPrivacy [Domain D] [Metric K] [Metr
     Each parent uses only the child's rounded public map and strong
     certificate; the leaf is sampled independently at each admission. -/
 example [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (d : Metric.Distance K)
+    (m : Measurement D K A Id Compact.Sampler) (d : Metric.Distance K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ r x y, covers r = true →
       MetricSpace.close m.inputDomain m.inputMetric x y r →
@@ -217,7 +217,7 @@ example [Domain D] [Metric K] [MetricSpace D K]
 /-- Exercise two levels of finite-grid composition, with the parent
     extracting the inner rounded table instead of its internal budget. -/
 example [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (d : Metric.Distance K)
+    (m : Measurement D K A Id Compact.Sampler) (d : Metric.Distance K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ r x y, covers r = true →
       MetricSpace.close m.inputDomain m.inputMetric x y r →
@@ -244,7 +244,7 @@ example [Domain D] [Metric K] [MetricSpace D K]
 /-- A zCDP child can enter a Rényi filter using its actual native cap
     map, with no separately asserted mixture certificate. -/
 example [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (d : Metric.Distance K)
+    (m : Measurement D K A Id Compact.Sampler) (d : Metric.Distance K)
     (covers : Metric.Distance K → Bool)
     (hcover : ∀ r x y, covers r = true →
       MetricSpace.close m.inputDomain m.inputMetric x y r →

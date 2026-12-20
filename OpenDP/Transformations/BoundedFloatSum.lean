@@ -84,17 +84,17 @@ theorem boundedFloatArray_decode (lo hi : Float) (a b : Rat)
 def makeBoundedFloatSum (lo hi : Float) (a b : Rat)
     (ha : decodeFloat lo = some a) (hb : decodeFloat hi = some b)
     (size : Option Nat := none) :
-    VerifiedTransformation FloatArrayDomain SymmetricDistance RatDomain RatAbsoluteDistance where
-  inputDomain := ⟨{bounds := ⟨some lo,some hi⟩},size⟩
-  inputMetric := .unit
-  outputDomain := {}
-  outputMetric := .unit
-  eval := exactFloatSum
-  map (d : Nat) := (d : Rat)*max |a| |b|
-  inputCompatible := True.intro
-  outputCompatible := True.intro
-  valid _ _ := ⟨True.intro,True.intro⟩
-  stable (xs : FloatArray) (ys : FloatArray) (d : Nat) hx hy hxy := by
+    Transformation FloatArrayDomain SymmetricDistance RatDomain RatAbsoluteDistance := .ofPure
+  (⟨{bounds := ⟨some lo,some hi⟩},size⟩)
+  (.unit)
+  ({})
+  (.unit)
+  (exactFloatSum)
+  (fun (d : Nat) => (d : Rat)*max |a| |b|)
+  (True.intro)
+  (True.intro)
+  (fun _ _ => ⟨True.intro,True.intro⟩)
+  (fun (xs : FloatArray) (ys : FloatArray) (d : Nat) hx hy hxy => by
     let C := max |a| |b|
     have hC : 0 ≤ C := (abs_nonneg a).trans (le_max_left _ _)
     have bound (zs : FloatArray) (hz : Domain.member
@@ -106,6 +106,6 @@ def makeBoundedFloatSum (lo hi : Float) (a b : Rat)
     change |exactFloatSum xs-exactFloatSum ys| ≤ (d : Rat)*C
     rw [exactFloatSum_eq,exactFloatSum_eq]
     exact boundedRowSum (fun x => (decodeFloat x).getD 0) C hC
-      xs.data.toList ys.data.toList d (bound xs hx) (bound ys hy) hxy
+      xs.data.toList ys.data.toList d (bound xs hx) (bound ys hy) hxy)
 
 end OpenDP

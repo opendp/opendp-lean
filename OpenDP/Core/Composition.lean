@@ -284,58 +284,60 @@ end
 /-- Independent composition retains a flat list of computations. The
     projection lets verified callers retain their proof-bearing views
     without copying the list or introducing another composition rule. -/
-def Measurement.composeUnchecked [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
+def Internal.MeasurementProgram.composeUnchecked [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
     (domain : D) (metric : K) (hc : MetricSpace.compatible domain metric)
-    (ms : List X) (get : X → Measurement D K A F S)
+    (ms : List X) (get : X → Internal.MeasurementProgram D K A F S)
     (config : Option CompositionAccounting := none)
-    (traverse : (X → S A) → List X → S (List A) := fun p xs => xs.mapM p) : Measurement D K (List A) F S where
+    (traverse : (X → S A) → List X → S (List A) := fun p xs => xs.mapM p) : Internal.MeasurementProgram D K (List A) F S where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := hc
   eval x := traverse (fun m => (get m).eval x) ms
   map d := compositionGuaranteeConfiguredM config (fun m => (get m).map d) ms
 
-@[inline] def Measurement.compose [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
+@[inline] def Internal.MeasurementProgram.compose [Domain D] [Metric K] [MetricSpace D K] [Monad F] [Monad S]
     (domain : D) (metric : K) (hc : MetricSpace.compatible domain metric)
-    (ms : List X) (get : X → Measurement D K A F S)
+    (ms : List X) (get : X → Internal.MeasurementProgram D K A F S)
     (_h : ∀ m ∈ ms, domain = (get m).inputDomain ∧ metric = (get m).inputMetric)
     (config : Option CompositionAccounting := none)
     (traverse : (X → S A) → List X → S (List A) := fun p xs => xs.mapM p) :
-    Measurement D K (List A) F S :=
-  Measurement.composeUnchecked domain metric hc ms get config traverse
+    Internal.MeasurementProgram D K (List A) F S :=
+  Internal.MeasurementProgram.composeUnchecked domain metric hc ms get config traverse
 
 /-- Verified list composition is a proof-bearing view of the same operation. -/
 def composeMeasurementsCompatible [Domain D] [Metric K] [MetricSpace D K]
     (domain : D) (metric : K) (hc : MetricSpace.compatible domain metric)
-    (ms : List (VerifiedMeasurement D K A))
+    (ms : List (Measurement D K A Id Compact.Sampler))
     (h : ∀ m ∈ ms, domain = m.inputDomain ∧ metric = m.inputMetric)
     (config : Option CompositionAccounting := none) :
-    VerifiedMeasurement D K (List A) where
-  toMeasurement := Measurement.compose domain metric hc ms (·.toMeasurement) h config Sampler.traverse
-  normalized x hx := by
-    change (Sampler.traverse (fun (m : VerifiedMeasurement D K A) => m.eval x) ms).Normalized
-    exact composition_normalized _ _ fun m hm => m.normalized x ((h m hm).1 ▸ hx)
-  private' x y d hx hy hxy := by
-    change (compositionGuaranteeConfigured config (fun (m : VerifiedMeasurement D K A) => m.map d) ms).Holds
-      (Sampler.traverse (fun (m : VerifiedMeasurement D K A) => m.eval x) ms).law
-      (Sampler.traverse (fun (m : VerifiedMeasurement D K A) => m.eval y) ms).law
-    apply compositionGuaranteeConfigured_sound
-    · intro m hm
-      exact m.normalized x ((h m hm).1 ▸ hx)
-    · intro m hm
-      exact m.normalized y ((h m hm).1 ▸ hy)
-    · intro m hm
-      have he := h m hm
-      change MetricSpace.close domain metric x y d at hxy
-      rw [he.1,he.2] at hxy
-      exact m.private' x y d (he.1 ▸ hx) (he.1 ▸ hy) hxy
+    Measurement D K (List A) Id Compact.Sampler where
+  toProgram := Internal.MeasurementProgram.compose domain metric hc ms (·.toProgram) h config Sampler.traverse
+  checked := fun _ _ => {
+    normalized x hx := by
+      change (Sampler.traverse (fun (m : Measurement D K A Id Compact.Sampler) => m.eval x) ms).Normalized
+      exact composition_normalized _ _ fun m hm => m.normalized x ((h m hm).1 ▸ hx)
+    private' x y d hx hy hxy := by
+      change (compositionGuaranteeConfigured config (fun (m : Measurement D K A Id Compact.Sampler) => m.map d) ms).Holds
+        (Sampler.traverse (fun (m : Measurement D K A Id Compact.Sampler) => m.eval x) ms).law
+        (Sampler.traverse (fun (m : Measurement D K A Id Compact.Sampler) => m.eval y) ms).law
+      apply compositionGuaranteeConfigured_sound
+      · intro m hm
+        exact m.normalized x ((h m hm).1 ▸ hx)
+      · intro m hm
+        exact m.normalized y ((h m hm).1 ▸ hy)
+      · intro m hm
+        have he := h m hm
+        change MetricSpace.close domain metric x y d at hxy
+        rw [he.1,he.2] at hxy
+        exact m.private' x y d (he.1 ▸ hx) (he.1 ▸ hy) hxy
+  }
 
 /-- The inferred input space must be shared by every measurement.
     Reject empty input rather than inventing a space. -/
 def composeMeasurements [Domain D] [Metric K] [MetricSpace D K]
-    [DecidableEq D] [DecidableEq K] (ms : List (VerifiedMeasurement D K A))
+    [DecidableEq D] [DecidableEq K] (ms : List (Measurement D K A Id Compact.Sampler))
     (config : Option CompositionAccounting := none) :
-    Option (VerifiedMeasurement D K (List A)) :=
+    Option (Measurement D K (List A) Id Compact.Sampler) :=
   match ms with
   | [] => none
   | m::_ =>
@@ -345,9 +347,9 @@ def composeMeasurements [Domain D] [Metric K] [MetricSpace D K]
 
 /-- Recover the verified evaluation plan of a checked list composition. -/
 theorem composeMeasurements_eval [Domain D] [Metric K] [MetricSpace D K]
-    [DecidableEq D] [DecidableEq K] (ms : List (VerifiedMeasurement D K A))
-    (m : VerifiedMeasurement D K (List A)) (h : composeMeasurements ms = some m)
-    (x : Domain.Carrier D) : m.eval x = Sampler.traverse (fun (q : VerifiedMeasurement D K A) => q.eval x) ms := by
+    [DecidableEq D] [DecidableEq K] (ms : List (Measurement D K A Id Compact.Sampler))
+    (m : Measurement D K (List A) Id Compact.Sampler) (h : composeMeasurements ms = some m)
+    (x : Domain.Carrier D) : m.eval x = Sampler.traverse (fun (q : Measurement D K A Id Compact.Sampler) => q.eval x) ms := by
   cases ms with
   | nil => contradiction
   | cons q qs =>

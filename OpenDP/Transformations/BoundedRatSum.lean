@@ -82,17 +82,17 @@ theorem boundedApproxRowSum {A : Type} (row : A → Rat) (C E : Rat)
 /-- Exact bounded sum under unordered insertion/deletion adjacency.
     The output carrier retains its exact rational value. -/
 def makeBoundedRatSum (lo hi : Rat) (size : Option Nat := none) :
-    VerifiedTransformation (VectorDomain RatDomain) SymmetricDistance RatDomain RatAbsoluteDistance where
-  inputDomain := ⟨⟨⟨some lo,some hi⟩⟩,size⟩
-  inputMetric := .unit
-  outputDomain := {}
-  outputMetric := .unit
-  eval (xs : List Rat) := xs.sum
-  map (d : Nat) := (d : Rat)*max |lo| |hi|
-  inputCompatible := True.intro
-  outputCompatible := True.intro
-  valid _ _ := ⟨True.intro,True.intro⟩
-  stable (xs : List Rat) (ys : List Rat) (d : Nat) hx hy hxy := by
+    Transformation (VectorDomain RatDomain) SymmetricDistance RatDomain RatAbsoluteDistance := .ofPure
+  (⟨⟨⟨some lo,some hi⟩⟩,size⟩)
+  (.unit)
+  ({})
+  (.unit)
+  (fun (xs : List Rat) => xs.sum)
+  (fun (d : Nat) => (d : Rat)*max |lo| |hi|)
+  (True.intro)
+  (True.intro)
+  (fun _ _ => ⟨True.intro,True.intro⟩)
+  (fun (xs : List Rat) (ys : List Rat) (d : Nat) hx hy hxy => by
     let C := max |lo| |hi|
     have hC : 0 ≤ C := (abs_nonneg lo).trans (le_max_left _ _)
     have bounded (r : Rat) (h : lo ≤ r ∧ r ≤ hi) : |r| ≤ C := by
@@ -105,6 +105,6 @@ def makeBoundedRatSum (lo hi : Rat) (size : Option Nat := none) :
     simpa only [List.map_id] using
       boundedRowSum id C hC xs ys d
         (fun r hr => bounded r (hx.2 r hr))
-        (fun r hr => bounded r (hy.2 r hr)) hxy
+        (fun r hr => bounded r (hy.2 r hr)) hxy)
 
 end OpenDP

@@ -12,9 +12,11 @@ namespace OpenDP
 
 open Compact (Sampler)
 
-/-- An executable measurement. F is the map effect; S is the release
-    effect. Neither determines whether the privacy contract has been proven. -/
-structure Measurement (DI MI A : Type) (F : Type → Type) (S : Type → Type u)
+namespace Internal
+
+/-- Executable fields used to state and prove contracts. A program is not a
+    certified measurement and cannot be installed as one without a proof. -/
+structure MeasurementProgram (DI MI A : Type) (F : Type → Type) (S : Type → Type u)
     [Domain DI] [Metric MI] [MetricSpace DI MI] where
   inputDomain : DI
   inputMetric : MI
@@ -22,19 +24,57 @@ structure Measurement (DI MI A : Type) (F : Type → Type) (S : Type → Type u)
   map : Metric.Distance MI → F PrivacyGuarantee
   inputCompatible : MetricSpace.compatible inputDomain inputMetric
 
-structure VerifiedMeasurement (DI MI A : Type)
-    [Domain DI] [Metric MI] [MetricSpace DI MI]
-    extends Measurement DI MI A Id Sampler where
-  normalized : ∀ x, Domain.member inputDomain x → (eval x).Normalized
-  private' : ∀ x y d, Domain.member inputDomain x → Domain.member inputDomain y →
-    MetricSpace.close inputDomain inputMetric x y d →
-    (map d).Holds (eval x).law (eval y).law
+end Internal
 
-def Measurement.IsSound [Domain DI] [Metric MI] [MetricSpace DI MI]
-    (m : Measurement DI MI A Id Sampler) : Prop :=
-  (∀ x, Domain.member m.inputDomain x → (m.eval x).Normalized) ∧
-  (∀ x y d, Domain.member m.inputDomain x → Domain.member m.inputDomain y →
+open Internal (MeasurementProgram)
+
+/-- The correctness contract and external execution context for a measurement
+    backend. The contract concerns the exact program that is executed. -/
+class MeasurementEffect (F : Type → Type) (S : Type → Type u) where
+  Context : Type
+  Premise : Prop → Prop
+  Sound {D M A : Type} [Domain D] [Metric M] [MetricSpace D M] :
+    Context → MeasurementProgram D M A F S → Prop
+
+/-- Finite-tape evidence for the native sampler backend. -/
+structure SamplerSound [Domain D] [Metric M] [MetricSpace D M]
+    (m : MeasurementProgram D M A Id Sampler) : Prop where
+  normalized : ∀ x, Domain.member m.inputDomain x → (m.eval x).Normalized
+  private' : ∀ x y d, Domain.member m.inputDomain x → Domain.member m.inputDomain y →
     MetricSpace.close m.inputDomain m.inputMetric x y d →
-    (m.map d).Holds (m.eval x).law (m.eval y).law)
+    (m.map d).Holds (m.eval x).law (m.eval y).law
 
+instance : MeasurementEffect Id Sampler where
+  Context := Unit
+  Premise _ := True
+  Sound _ := SamplerSound
+
+/-- A measurement owns the executed evaluator and map, and an erased theorem
+    connecting them to its backend's correctness contract. -/
+structure Measurement (DI MI A : Type) (F : Type → Type) (S : Type → Type u)
+    [Domain DI] [Metric MI] [MetricSpace DI MI] [e : MeasurementEffect F S]
+    extends toProgram : MeasurementProgram DI MI A F S where
+  obligation : e.Context → Prop := fun _ => True
+  checked : ∀ ctx, e.Premise (obligation ctx) → e.Sound ctx toProgram
+
+namespace Measurement
+
+variable [Domain D] [Metric M] [MetricSpace D M]
+
+abbrev assumptions [e : MeasurementEffect F S] (m : Measurement D M A F S) (ctx : e.Context) : Prop :=
+  e.Premise (m.obligation ctx)
+
+abbrev IsSound [e : MeasurementEffect F S] (m : Measurement D M A F S) (ctx : e.Context) : Prop :=
+  e.Sound ctx m.toProgram
+
+theorem normalized (m : Measurement D M A Id Sampler) (x : Domain.Carrier D)
+    (hx : Domain.member m.inputDomain x) : (m.eval x).Normalized :=
+  (m.checked () trivial).normalized x hx
+
+theorem private' (m : Measurement D M A Id Sampler) (x y : Domain.Carrier D) (d : Metric.Distance M)
+    (hx : Domain.member m.inputDomain x) (hy : Domain.member m.inputDomain y)
+    (h : MetricSpace.close m.inputDomain m.inputMetric x y d) : (m.map d).Holds (m.eval x).law (m.eval y).law :=
+  (m.checked () trivial).private' x y d hx hy h
+
+end Measurement
 end OpenDP

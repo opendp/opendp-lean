@@ -247,7 +247,7 @@ def ffiMakeGaussianThreshold (s : PackedSpace) (bits : UInt64) (t : Value) :
 /-- Max and top-k differ only in the number of selected indices and the
     final release carrier. Keep the postprocessing on the verified leaf. -/
 @[no_expose] def packSelection (space : SpaceKey) (single : Bool)
-    (m : space.VerifiedMeas (List Nat)) : PackedMeasurement :=
+    (m : space.SamplerMeas (List Nat)) : PackedMeasurement :=
   if single then packMeasurement space .nat (m.postprocess (fun xs => xs.headD 0))
   else packMeasurement space .natList m
 

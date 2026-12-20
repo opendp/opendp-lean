@@ -497,18 +497,20 @@ theorem gaussianAt_zCDP (num den : Nat) (hn : 0 < num) (hd : 0 < den)
 
 def makeDiscreteGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
     (metric : AbsoluteDistance Q) (num den : Nat) (hn : 0 < num) (hd : 0 < den) :
-    VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A :=
-  let m : VerifiedMeasurement (IntDomain A) AbsoluteDistance Int := {
+    Measurement (IntDomain A) (AbsoluteDistance Q) A Id Compact.Sampler :=
+  let m : Measurement (IntDomain A) AbsoluteDistance Int Id Compact.Sampler := {
     inputDomain := domain
     inputMetric := .unit
     inputCompatible := True.intro
     eval x := gaussianAt num den hn hd (IntegerCarrier.embed x)
     map d := PrivacyGuarantee.zCDP (gaussianRho num den d)
-    normalized x _ := Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
-    private' x y d _ _ h := by
-      have h := (integralRadiusClose_nat d (integerAbsoluteClose x y)).mp h
-      exact PrivacyGuarantee.zCDP_sound _ _ _ (gaussianAt_zCDP num den hn hd (IntegerCarrier.embed x) (IntegerCarrier.embed y) d h.1 h.2)
-        (gaussianAt_zCDP num den hn hd (IntegerCarrier.embed y) (IntegerCarrier.embed x) d h.2 h.1)
+    checked := fun _ _ => {
+      normalized x _ := Sampler.map_normalized _ _ (Sampler.discreteGaussian_normalized _ _ _ _)
+      private' x y d _ _ h := by
+        have h := (integralRadiusClose_nat d (integerAbsoluteClose x y)).mp h
+        exact PrivacyGuarantee.zCDP_sound _ _ _ (gaussianAt_zCDP num den hn hd (IntegerCarrier.embed x) (IntegerCarrier.embed y) d h.1 h.2)
+          (gaussianAt_zCDP num den hn hd (IntegerCarrier.embed y) (IntegerCarrier.embed x) d h.2 h.1)
+    }
   }
   (m.postprocess (IntegerCarrier.release domain.carrierBounds)).withDistance metric integralRadius True.intro
     (by
@@ -517,7 +519,7 @@ def makeDiscreteGaussian [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : In
 
 def makeDiscreteGaussianFloat [LE A] [IntegerCarrier A] [ExactRatCast Q] (domain : IntDomain A)
     (metric : AbsoluteDistance Q) (scale : Float) :
-    Option (VerifiedMeasurement (IntDomain A) (AbsoluteDistance Q) A) :=
+    Option (Measurement (IntDomain A) (AbsoluteDistance Q) A Id Compact.Sampler) :=
   match decodeFloat scale with
   | none => none
   | some s =>

@@ -206,7 +206,7 @@ private theorem mixture_self (q : Rat) (p : Law B) (hq : q ≤ 1) :
     semantics. The certificate is unit-distance, with slack q*d and
     the conditional inclusion rate on the good event. -/
 theorem poissonRelease_approxRenyi [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m : PoissonAccountingInput D B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
@@ -216,8 +216,8 @@ theorem poissonRelease_approxRenyi [Domain D]
     (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
     (hxy : SymmetricClose xs ys 1) :
     WithMixture (((num : Rat)/den)*b.delta)
-      ((poissonSample num den hd hn xs).bind m.eval).law
-      ((poissonSample num den hd hn ys).bind m.eval).law
+      (poissonKernel num den hd hn xs m.eval)
+      (poissonKernel num den hd hn ys m.eval)
       (RenyiCoreHolds (poissonRenyiCurveWithRate
         (fun _ => poissonGoodRate ((num : Rat)/den) b.delta) b.curve)) := by
   let q : Rat := (num : Rat)/den
@@ -252,8 +252,8 @@ theorem poissonRelease_approxRenyi [Domain D]
       _ ≤ _ := add_le_add le_rfl (by simpa using mul_le_mul' (le_rfl : slack rate ≤ slack rate) hM)
   · intro x population hx' hpop
     let w : Law (List (Domain.Carrier D)) := (poissonSample num den hd hn population).law
-    let f (u : List (Domain.Carrier D)) : Law B := (m.eval u).law
-    let g (u : List (Domain.Carrier D)) : Law B := (m.eval (x::u)).law
+    let f := m.eval
+    let g := fun u => m.eval (x::u)
     have hw : w.IsProbability := poissonSample_normalized num den hd hn population
     have hbase (u : List (Domain.Carrier D)) (hu : w u ≠ 0) :
         Domain.member m.inputDomain u ∧ Domain.member m.inputDomain (x::u) ∧
@@ -275,20 +275,14 @@ theorem poissonRelease_approxRenyi [Domain D]
     let r := w.bind g
     have hp : p.IsProbability := bind_probability_support w f hw hf
     have hr : r.IsProbability := bind_probability_support w g hw hg
-    have hp' : ((poissonSample num den hd hn population).bind m.eval).law = p := by
-      funext y
-      rw [Sampler.law_bind]
-      rfl
-    have hr' : ((poissonSample num den hd hn population).bind (fun u => m.eval (x::u))).law = r := by
-      funext y
-      rw [Sampler.law_bind]
-      rfl
+    have hp' : poissonKernel num den hd hn population m.eval = p := rfl
+    have hr' : poissonKernel num den hd hn population (fun u => m.eval (x::u)) = r := rfl
     have hpr := renyiMixture_bind_common w f g hw hf hg d hb0 hb1 b.curve
       (fun u hu => (hpair u hu).1)
     have hrp := renyiMixture_bind_common w g f hw hg hf d hb0 hb1 b.curve
       (fun u hu => (hpair u hu).2)
     dsimp only
-    rw [poissonRelease_cons_mixture,hp',hr']
+    rw [poissonKernel_cons_mixture,hp',hr']
     have hforward := poissonRenyiMixture_common q d b.curve p r p hq hq1 hb1 hp hr hp hrp
     have hreverse := poissonRenyiMixture_common q d b.curve p p r hq hq1 hb1 hp hp hr hpr
     rw [mixture_self q p hq1] at hforward hreverse

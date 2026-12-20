@@ -692,7 +692,7 @@ def CertifiedUnitBlock.compute {D : Type} [Domain D] {d : D}
 /-- Charge the joint ideal and numerical bounds once. -/
 def makeCertifiedUnitBlocks? {D : Type} [Domain D] (domain : D) (n : Nat)
     (blocks : List (CertifiedUnitBlock domain)) (fixed : Bool := true) :
-    Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) :=
   let b := CertifiedUnitBlock.concat blocks
   let indexed := b.indexed
@@ -755,7 +755,7 @@ def CertifiedMomentBlock.lower? {d : MomentFieldDomain} (b : CertifiedMomentBloc
 
 def makeCertifiedFieldBlocks? (domain : MomentFieldDomain) (n : Nat)
     (blocks : List (CertifiedMomentBlock domain)) (fixed : Bool := true) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) := do
   if hr : ∀ i : Fin domain.fields.size, 0 ≤ (domain.fields[i.val]'i.isLt).radius then
     let lowered ← blocks.mapM (fun b => b.lower? hr)
@@ -764,7 +764,7 @@ def makeCertifiedFieldBlocks? (domain : MomentFieldDomain) (n : Nat)
 
 def makeFieldBlockMoments? (domain : MomentFieldDomain) (n : Nat)
     (blocks : List (MomentProductBlock domain)) (fixed : Bool := true) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) :=
   makeCertifiedFieldBlocks? domain n (blocks.map MomentProductBlock.certify) fixed
 

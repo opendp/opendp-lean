@@ -36,18 +36,20 @@ private theorem continuousLaplace_bound (scale : Rat) (hs : 0 < scale)
 /-- Continuous Laplace with exact rational location, positive scale and
     one canonical binary64 release. -/
 def makeContinuousLaplace (domain : RatDomain) (metric : RatAbsoluteDistance) (scale : Rat) (hs : 0 < scale) :
-    VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64 where
+    Measurement RatDomain RatAbsoluteDistance Numerics.Binary64 Id Compact.Sampler where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := True.intro
   eval x := Sampler.continuousRelease Numerics.release64 false x scale
   map (d : Rat) := PrivacyGuarantee.pureDP (Numerics.roundUp (d/scale))
-  normalized x _ := Sampler.continuousRelease_normalized Numerics.release64 false x scale (ne_of_gt hs)
-  private' (x : Rat) (y : Rat) (d : Rat) _ _ h := by
-    change |x-y| ≤ d at h
-    apply PrivacyGuarantee.pureDP_sound
-    · exact continuousLaplace_bound scale hs x y d h
-    · exact continuousLaplace_bound scale hs y x d (by rwa [abs_sub_comm])
+  checked := fun _ _ => {
+    normalized x _ := Sampler.continuousRelease_normalized Numerics.release64 false x scale (ne_of_gt hs)
+    private' (x : Rat) (y : Rat) (d : Rat) _ _ h := by
+      change |x-y| ≤ d at h
+      apply PrivacyGuarantee.pureDP_sound
+      · exact continuousLaplace_bound scale hs x y d h
+      · exact continuousLaplace_bound scale hs y x d (by rwa [abs_sub_comm])
+  }
 
 private theorem continuousGaussian_bound (scale : Rat) (hs : 0 < scale)
     (x y d : Rat) (hd : |x-y| ≤ d) :
@@ -62,28 +64,30 @@ private theorem continuousGaussian_bound (scale : Rat) (hs : 0 < scale)
 
 /-- Continuous Gaussian has the exact zCDP map d²/(2σ²). -/
 def makeContinuousGaussian (domain : RatDomain) (metric : RatAbsoluteDistance) (scale : Rat) (hs : 0 < scale) :
-    VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64 where
+    Measurement RatDomain RatAbsoluteDistance Numerics.Binary64 Id Compact.Sampler where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := True.intro
   eval x := Sampler.continuousRelease Numerics.release64 true x scale
   map (d : Rat) := PrivacyGuarantee.zCDP (d^2/(2*scale^2))
-  normalized x _ := Sampler.continuousRelease_normalized Numerics.release64 true x scale (ne_of_gt hs)
-  private' (x : Rat) (y : Rat) (d : Rat) _ _ h := by
-    change |x-y| ≤ d at h
-    apply PrivacyGuarantee.zCDP_sound
-    · exact continuousGaussian_bound scale hs x y d h
-    · exact continuousGaussian_bound scale hs y x d (by rwa [abs_sub_comm])
+  checked := fun _ _ => {
+    normalized x _ := Sampler.continuousRelease_normalized Numerics.release64 true x scale (ne_of_gt hs)
+    private' (x : Rat) (y : Rat) (d : Rat) _ _ h := by
+      change |x-y| ≤ d at h
+      apply PrivacyGuarantee.zCDP_sound
+      · exact continuousGaussian_bound scale hs x y d h
+      · exact continuousGaussian_bound scale hs y x d (by rwa [abs_sub_comm])
+  }
 
 def makeContinuousLaplaceFloat (domain : RatDomain) (metric : RatAbsoluteDistance) (scale : Float) :
-    Option (VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64) :=
+    Option (Measurement RatDomain RatAbsoluteDistance Numerics.Binary64 Id Compact.Sampler) :=
   match decodeFloat scale with
   | none => none
   | some s =>
     noiseAtScale s (fun _ => makeZeroRat domain metric) (makeContinuousLaplace domain metric s)
 
 def makeContinuousGaussianFloat (domain : RatDomain) (metric : RatAbsoluteDistance) (scale : Float) :
-    Option (VerifiedMeasurement RatDomain RatAbsoluteDistance Numerics.Binary64) :=
+    Option (Measurement RatDomain RatAbsoluteDistance Numerics.Binary64 Id Compact.Sampler) :=
   match decodeFloat scale with
   | none => none
   | some s =>
@@ -238,20 +242,23 @@ theorem continuousFloatMap_sound [FloatCarrier A] [ExactRatCast Q] (gaussian : B
 def makeFloatNoise [LE A] [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool) (domain : FloatDomain A)
     (metric : AbsoluteDistance Q) (hc : domain.nan = false)
     (scale : Rat) (hs : 0 < scale) :
-    VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A :=
-  let m : VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) (Model (FloatCarrier.format (A := A)).val) :=
+    Measurement (FloatDomain A) (AbsoluteDistance Q) A Id Compact.Sampler :=
+  let m : Measurement (FloatDomain A) (AbsoluteDistance Q) (Model (FloatCarrier.format (A := A)).val) Id Compact.Sampler :=
     { inputDomain := domain
       inputMetric := metric
       inputCompatible := hc
       eval := floatRelease gaussian scale
       map := continuousFloatMap gaussian scale
-      normalized x _ := floatRelease_normalized gaussian scale hs x
-      private' x y d _ _ h := continuousFloatMap_sound gaussian scale hs x y d h }
+      checked := fun _ _ => {
+        normalized x _ := floatRelease_normalized gaussian scale hs x
+        private' x y d _ _ h := continuousFloatMap_sound gaussian scale hs x y d h
+      }
+      }
   m.postprocess FloatCarrier.decode
 
 def makeFloatNoiseFloat [LE A] [FloatCarrier A] [ExactRatCast Q] (gaussian : Bool) (domain : FloatDomain A)
     (metric : AbsoluteDistance Q) (scale : Float) :
-    Option (VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A) :=
+    Option (Measurement (FloatDomain A) (AbsoluteDistance Q) A Id Compact.Sampler) :=
   match decodeFloat scale with
   | none => none
   | some s =>

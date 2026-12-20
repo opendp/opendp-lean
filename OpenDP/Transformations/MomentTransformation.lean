@@ -147,17 +147,17 @@ def makeApproxMoments {D : Type} [Domain D] {k : Nat}
           (∀ i, decodeFloat (momentOutputAt (compute xs) i) = some (q i)) ∧
           ‖(WithLp.toLp 2 (fun i => (q i : ℝ)) : EuclideanSpace ℝ (Fin k)) -
             ideal xs‖ ≤ (E : ℝ)) :
-    VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
-      FloatArrayDomain (L2Distance Rat) where
-  inputDomain := domain
-  inputMetric := .unit
-  outputDomain := ⟨{},some k⟩
-  outputMetric := .unit
-  eval xs := ⟨(compute xs).val⟩
-  map d := radius d + 2*E
-  inputCompatible := True.intro
-  outputCompatible := rfl
-  valid xs hx := by
+    Transformation (MomentDatasetDomain D) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat) := .ofPure
+  (domain)
+  (.unit)
+  (⟨{},some k⟩)
+  (.unit)
+  (fun xs => ⟨(compute xs).val⟩)
+  (fun d => radius d + 2*E)
+  (True.intro)
+  (rfl)
+  (fun xs hx => by
     obtain ⟨_,_,herr⟩ := cert
     obtain ⟨q,hq,_⟩ := herr xs hx
     have hsize : (compute xs).val.size = k := (compute xs).property
@@ -168,8 +168,8 @@ def makeApproxMoments {D : Type} [Domain D] {k : Nat}
     intro i
     let j : Fin k := ⟨i.val, by simpa only [hsize] using i.isLt⟩
     change (if (momentOutputAt (compute xs) j).isNaN then false = true else True ∧ True)
-    simp [decodedFloat_not_nan _ _ (hq j)]
-  stable xs ys d hx hy hxy := by
+    simp [decodedFloat_not_nan _ _ (hq j)])
+  (fun xs ys d hx hy hxy => by
     obtain ⟨ideal,hstable,herr⟩ := cert
     obtain ⟨a,ha,hax⟩ := herr xs hx
     obtain ⟨b,hb,hby⟩ := herr ys hy
@@ -182,7 +182,7 @@ def makeApproxMoments {D : Type} [Domain D] {k : Nat}
     · exact hb
     · have h := approxVectorDistance (ideal xs) (ideal ys) _ _ (radius d : ℝ) (E : ℝ)
         (hstable xs ys d hx hy hxy) hax hby
-      simpa only [Rat.cast_add,Rat.cast_mul,Rat.cast_ofNat] using h
+      simpa only [Rat.cast_add,Rat.cast_mul,Rat.cast_ofNat] using h)
 
 /-- Ordinary additive moments use the existing insertion or replacement
     bound as their ideal dataset-level certificate. -/
@@ -198,7 +198,7 @@ def makeCertifiedMoments {D : Type} [Domain D] {k : Nat}
           (∀ i, decodeFloat (momentOutputAt (compute xs) i) = some (q i)) ∧
           ‖(WithLp.toLp 2 (fun i => (q i : ℝ)) : EuclideanSpace ℝ (Fin k)) -
             (xs.map ideal).sum‖ ≤ (E : ℝ)) :
-    VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
+    Transformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat) :=
   let radius (d : Nat) := match domain.vector.size with
     | none => (d : Rat)*C

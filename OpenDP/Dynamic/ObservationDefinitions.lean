@@ -63,6 +63,29 @@ theorem adapt_submission_iff (call : EIO Error Value) (w u : Void IO.RealWorld) 
 
 /-- Observe a real call's tagged outcome and a relation to its return
     world. No normalization or conditioning on completion is performed. -/
+noncomputable def observedSubmissionStepLawOn {Ω : Type} [MeasurableSpace Ω]
+    (μ : Measure Ω) (atState : S → Void IO.RealWorld → Prop)
+    (call : EIO Error Value) (before : Ω → Void IO.RealWorld) : Law (S × Option Value) :=
+  fun (s,a) => μ {ω | ∃ u, atState s u ∧ call (before ω) = submissionResponse a u}
+
+/-- Observe the exported response and the owned state in its return world. -/
+noncomputable def ffiQueryableEvalStepLaw {Ω : Type} [MeasurableSpace Ω]
+    (μ : Measure Ω) (atState : S → Void IO.RealWorld → Prop)
+    (handle : PackedQueryable) (request : PackedMeasurement) (before : Ω → Void IO.RealWorld) :
+    Law (S × Option Value) :=
+  fun (s,a) => μ {ω | ∃ u, atState s u ∧
+    ffiQueryableEval (.queryable handle) request (before ω) = nativeSubmissionResponse a u}
+
+theorem ffiQueryableEvalStepLaw_eq {Ω : Type} [MeasurableSpace Ω]
+    (μ : Measure Ω) (atState : S → Void IO.RealWorld → Prop)
+    (handle : PackedQueryable) (request : PackedMeasurement) (before : Ω → Void IO.RealWorld) :
+    ffiQueryableEvalStepLaw μ atState handle request before =
+      observedSubmissionStepLawOn μ atState (handle.submit request) before := by
+  funext z
+  obtain ⟨slot,a⟩ := z
+  simp only [ffiQueryableEvalStepLaw,observedSubmissionStepLawOn,ffiQueryableEval_bound,adapt_submission_iff]
+
+/-- Single-source observation of a submission. -/
 noncomputable def observedSubmissionStepLaw (atState : S → Void IO.RealWorld → Prop)
     (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld) : Law (S × Option Value) :=
   fun (s,a) => Entropy.iid {ω | ∃ u, atState s u ∧ call (before ω) = submissionResponse a u}

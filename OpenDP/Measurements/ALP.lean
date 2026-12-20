@@ -1011,8 +1011,8 @@ theorem integerMapL1 [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain D (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
     (p : Parameters) (s : Nat) (encode : Domain.Carrier D → H)
     (hashes : List (H → Nat)) (_hs : 0 < s) :
-    VerifiedMeasurement (MapDomain D (IntDomain A))
-      (L01InfDistance (AbsoluteDistance Q)) (List Bool) where
+    Measurement (MapDomain D (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (List Bool) Id Compact.Sampler where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := show 0 < (1 : Nat) from by decide
@@ -1020,58 +1020,60 @@ theorem integerMapL1 [LinearOrder K] [IntegerCarrier A] [ExactRatCast Q]
   map d := match ExactRatCast.toRat? d.2.1 with
     | some l1 => PrivacyGuarantee.pureDP (Numerics.roundUp (p.scale * max 0 l1))
     | none => .symmetric {}
-  normalized xs _ := by
-    unfold Sampler.Normalized
-    rw [releaseMapFastBy_law]
-    exact releaseMap_normalized _ _ _ _
-  private' xs ys d hx hy h := by
-    simp only [releaseMapFastBy_law]
-    let hs := hashes.map (fun h => h ∘ encode)
-    have hclose : integerMapClose 1 xs ys d := by
-      have hc : (letI : DecidableEq (Domain.Carrier D) := Classical.decEq _;
-          integerMapClose 1 xs ys d) := h
-      have he : Classical.decEq (Domain.Carrier D) = (inferInstance : DecidableEq (Domain.Carrier D)) :=
-        Subsingleton.elim _ _
-      rwa [he] at hc
-    split
-    next l1 h1 =>
-      have hb := integerMapL1 xs ys d l1 h1 hclose
-      rw [max_eq_right hb.1]
-      have bound (u v : List (Domain.Carrier D × A))
-          (hu : u.Pairwise (fun a b => a.1 ≠ b.1))
-          (hv : v.Pairwise (fun a b => a.1 ≠ b.1))
-          (hc : (((mapKeys u v).sort.map (fun k =>
-            (integerMapValue u k-integerMapValue v k).natAbs)).sum : Rat) ≤ l1) :
-          MaxDivergence.Holds (Numerics.roundUp (p.scale*l1))
-            (releaseMap p s hs u).law (releaseMap p s hs v).law := by
-        apply MaxDivergence.of_exp_bound
-        · exact mul_nonneg p.scale_pos.le hb.1
-        · intro event
-          apply Law.mass_le_mul
-          intro z
-          apply (releaseMap_point p s hs u v hu hv z).trans
-          apply mul_le_mul' _ le_rfl
-          apply ENNReal.ofReal_le_ofReal
-          apply Real.exp_le_exp.mpr
-          have hc' : (((mapKeys u v).sort.map (fun k =>
-            (integerMapValue u k-integerMapValue v k).natAbs)).sum : ℝ) ≤ (l1 : ℝ) := by
-            exact_mod_cast hc
-          rw [Rat.cast_mul]
-          exact mul_le_mul_of_nonneg_left hc' (by exact_mod_cast p.scale_pos.le)
-      have hkeys : mapKeys ys xs = mapKeys xs ys := by simp [mapKeys,Finset.union_comm]
-      have hdist (k : Domain.Carrier D) : (integerMapValue ys k-integerMapValue xs k).natAbs =
-          (integerMapValue xs k-integerMapValue ys k).natAbs := by omega
-      exact PrivacyGuarantee.pureDP_sound _ _ _ (bound xs ys hx.1 hy.1 hb.2)
-        (bound ys xs hy.1 hx.1 (by simpa only [hkeys,hdist] using hb.2))
-    next _ =>
-      constructor <;> repeat' first | constructor | intro b hb; contradiction
+  checked := fun _ _ => {
+    normalized xs _ := by
+      unfold Sampler.Normalized
+      rw [releaseMapFastBy_law]
+      exact releaseMap_normalized _ _ _ _
+    private' xs ys d hx hy h := by
+      simp only [releaseMapFastBy_law]
+      let hs := hashes.map (fun h => h ∘ encode)
+      have hclose : integerMapClose 1 xs ys d := by
+        have hc : (letI : DecidableEq (Domain.Carrier D) := Classical.decEq _;
+            integerMapClose 1 xs ys d) := h
+        have he : Classical.decEq (Domain.Carrier D) = (inferInstance : DecidableEq (Domain.Carrier D)) :=
+          Subsingleton.elim _ _
+        rwa [he] at hc
+      split
+      next l1 h1 =>
+        have hb := integerMapL1 xs ys d l1 h1 hclose
+        rw [max_eq_right hb.1]
+        have bound (u v : List (Domain.Carrier D × A))
+            (hu : u.Pairwise (fun a b => a.1 ≠ b.1))
+            (hv : v.Pairwise (fun a b => a.1 ≠ b.1))
+            (hc : (((mapKeys u v).sort.map (fun k =>
+              (integerMapValue u k-integerMapValue v k).natAbs)).sum : Rat) ≤ l1) :
+            MaxDivergence.Holds (Numerics.roundUp (p.scale*l1))
+              (releaseMap p s hs u).law (releaseMap p s hs v).law := by
+          apply MaxDivergence.of_exp_bound
+          · exact mul_nonneg p.scale_pos.le hb.1
+          · intro event
+            apply Law.mass_le_mul
+            intro z
+            apply (releaseMap_point p s hs u v hu hv z).trans
+            apply mul_le_mul' _ le_rfl
+            apply ENNReal.ofReal_le_ofReal
+            apply Real.exp_le_exp.mpr
+            have hc' : (((mapKeys u v).sort.map (fun k =>
+              (integerMapValue u k-integerMapValue v k).natAbs)).sum : ℝ) ≤ (l1 : ℝ) := by
+              exact_mod_cast hc
+            rw [Rat.cast_mul]
+            exact mul_le_mul_of_nonneg_left hc' (by exact_mod_cast p.scale_pos.le)
+        have hkeys : mapKeys ys xs = mapKeys xs ys := by simp [mapKeys,Finset.union_comm]
+        have hdist (k : Domain.Carrier D) : (integerMapValue ys k-integerMapValue xs k).natAbs =
+            (integerMapValue xs k-integerMapValue ys k).natAbs := by omega
+        exact PrivacyGuarantee.pureDP_sound _ _ _ (bound xs ys hx.1 hy.1 hb.2)
+          (bound ys xs hy.1 hx.1 (by simpa only [hkeys,hdist] using hb.2))
+      next _ =>
+        constructor <;> repeat' first | constructor | intro b hb; contradiction
+  }
 
 def makeWithHashers [Domain D] [LinearOrder (Domain.Carrier D)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain D (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
     (p : Parameters) (s : Nat) (hs : List (Domain.Carrier D → Nat)) (hs_pos : 0 < s) :
-    VerifiedMeasurement (MapDomain D (IntDomain A))
-      (L01InfDistance (AbsoluteDistance Q)) (List Bool) :=
+    Measurement (MapDomain D (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (List Bool) Id Compact.Sampler :=
   makeWithHashersBy domain metric p s id hs hs_pos
 
 /-! Public sizing and hash generation. Nat sizing deliberately does not
@@ -1226,8 +1228,8 @@ def makeStateWithSeeds [Domain D] [LinearOrder (Domain.Carrier D)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain D (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
     (c : Config) (prehash : Domain.Carrier D → UInt64) (seeds : List HashSeed) :
-    VerifiedMeasurement (MapDomain D (IntDomain A))
-      (L01InfDistance (AbsoluteDistance Q)) State :=
+    Measurement (MapDomain D (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) State Id Compact.Sampler :=
   (makeWithHashersBy domain metric c.params c.s prehash
     (seeds.map (hash c.l)) c.s_pos).postprocess (fun bits => State.mk seeds bits.toArray)
 
@@ -1243,8 +1245,8 @@ def makeQueryableWithSeeds [Domain D] [LinearOrder (Domain.Carrier D)]
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain D (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
     (c : Config) (prehash : Domain.Carrier D → UInt64) (seeds : List HashSeed) :
-    VerifiedMeasurement (MapDomain D (IntDomain A))
-      (L01InfDistance (AbsoluteDistance Q)) (Domain.Carrier D → Rat) :=
+    Measurement (MapDomain D (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (Domain.Carrier D → Rat) Id Compact.Sampler :=
   (makeStateWithSeeds domain metric c prehash seeds).postprocess
     (fun state key => estimate c.params c.l prehash state key)
 
@@ -1262,15 +1264,15 @@ def HashSeed.valid (seed : HashSeed) : Bool :=
     [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : MapDomain D (IntDomain A)) (metric : L01InfDistance (AbsoluteDistance Q))
     (c : Config) (prehash : Domain.Carrier D → UInt64) (seeds : List HashSeed) :
-    Option (VerifiedMeasurement (MapDomain D (IntDomain A))
-      (L01InfDistance (AbsoluteDistance Q)) (Domain.Carrier D → Rat)) :=
+    Option (Measurement (MapDomain D (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (Domain.Carrier D → Rat) Id Compact.Sampler) :=
   if c.valid && seeds.length == c.m && seeds.all HashSeed.valid then
     some (makeQueryableWithSeeds domain metric c prehash seeds)
   else none
 
 /-- Ordinary ALP construction: validate sizing, sample the public family
     once, and pass the verified measurement and remaining entropy cursor to
-    the caller. The continuation is used because VerifiedMeasurement is
+    the caller. The continuation is used because Measurement is
     universe-polymorphic above IO's result universe. No private input is
     needed during construction. -/
 @[no_expose] def withQueryable [Domain D] [LinearOrder (Domain.Carrier D)]
@@ -1279,8 +1281,8 @@ def HashSeed.valid (seed : HashSeed) : Bool :=
     (scale : Float) (totalLimit : A) (valueLimit : Option A)
     (sizeFactor alpha : Option UInt32) (prehash : Domain.Carrier D → UInt64)
     (entropy : IO.FS.Handle) (cursor : Compact.Cursor)
-    (use : VerifiedMeasurement (MapDomain D (IntDomain A))
-      (L01InfDistance (AbsoluteDistance Q)) (Domain.Carrier D → Rat) → Compact.Cursor → IO R) :
+    (use : Measurement (MapDomain D (IntDomain A))
+      (L01InfDistance (AbsoluteDistance Q)) (Domain.Carrier D → Rat) Id Compact.Sampler → Compact.Cursor → IO R) :
     IO R := do
   let some c := config domain scale totalLimit valueLimit sizeFactor alpha
     | throw (IO.userError "invalid ALP parameters or sizing")

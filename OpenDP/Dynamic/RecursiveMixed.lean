@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Dynamic.RecursiveRegistry
+public import OpenDP.Dynamic.ContextualTranscript
 import OpenDP.Dynamic.SerialTranscript
 
 @[expose] public section
@@ -13,6 +14,32 @@ set_option warningAsError true
 
 local instance mixedBranchDomain (k : SpaceKey) : Domain k.D := k.domainInst
 local instance mixedBranchMetric (k : SpaceKey) : Metric k.M := k.metricInst
+local instance mixedBranchSpace (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
+
+/-- The mixed registry uses the same request law and charge whether the
+    underlying call has replay evidence or a contextual live proof. -/
+structure MixedDirectRequest (o : PackedOdometer) (d : Metric.Distance o.input.kind.M) where
+  packed : PackedMeasurement
+  key : packed.input = o.input.kind
+  cost : PrivacyGuarantee
+  prepared : (key ▸ packed.value : o.input.kind.Meas Value).map d = .ok cost
+  reply : ValidInput o.input.domain → Law Value
+  normalized : ∀ x, (reply x).IsProbability
+  map_holds : ∀ x y : ValidInput o.input.domain,
+    MetricSpace.close o.input.domain o.input.metric x.val y.val d → cost.Holds (reply x) (reply y)
+
+def MixedDirectRequest.publicMap {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    (q : MixedDirectRequest o d) : o.ChildMap :=
+  (q.key ▸ q.packed.value : o.input.kind.Meas Value).map
+
+noncomputable def SerialRequest.toMixed {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    (q : SerialRequest o (· d)) : MixedDirectRequest o d :=
+  ⟨q.packed,q.key,q.cost,q.prepared,fun x => (q.sampler x).law,q.normalized,q.map_holds d⟩
+
+noncomputable def ContextualSerialRequest.toMixed {o : PackedOdometer} {g : NativeSession.Guard}
+    {d : Metric.Distance o.input.kind.M} (q : ContextualSerialRequest o.input g (· d)) :
+    MixedDirectRequest o d :=
+  ⟨q.packed,q.key,q.cost,q.prepared,fun x => q.reply x,fun x => (q.reply x).tsum_coe,q.map_holds⟩
 
 /-- Root submissions use the same checked request as a serial filter.
     The other branch uses the existing start/route dispatcher. -/
@@ -26,30 +53,34 @@ variable {o : PackedOdometer} (cfg : RecursiveBranch o I Q A H R)
 
 /-- A direct release spends from the very same root budget as a child
     start, but leaves the whole subtree registry untouched. -/
-noncomputable def mixedSpec {P : Type} (catalogue : P → SerialRequest o (· cfg.radius)) :
+noncomputable def mixedSpec {P : Type} (catalogue : P → MixedDirectRequest o cfg.radius) :
     Protocol (ValidInput o.input.domain) (MixedQuery I Q P) (MixedAnswer A) where
   State := cfg.spec.State
   init := cfg.spec.init
   step x s
     | .inl q => (cfg.spec.step x s q).push fun (t,a) => (t,.inl a)
-    | .inr q => (((BudgetChildMode.filter o cfg.initial cfg.charge).protocol catalogue).step x s.1 q).push
+    | .inr q => ((budgetProtocol (fun x q => (catalogue q).reply x) (fun x q => (catalogue q).normalized x)
+        (fun r q => cfg.charge r (catalogue q).cost) cfg.initial).step x s.1 q).push
         fun (r,a) => ((r,s.2),.inr a)
   init_probability := cfg.spec.init_probability
   step_probability x s
     | .inl q => Law.push_probability _ (cfg.spec.step_probability x s q) _
-    | .inr q => Law.push_probability _ (((BudgetChildMode.filter o cfg.initial cfg.charge).protocol catalogue).step_probability x s.1 q) _
+    | .inr q => Law.push_probability _ ((budgetProtocol (fun x q => (catalogue q).reply x)
+        (fun x q => (catalogue q).normalized x) (fun r q => cfg.charge r (catalogue q).cost)
+        cfg.initial).step_probability x s.1 q) _
 
-variable {cfg}
+variable {cfg} {Ω : Type} [MeasurableSpace Ω] {μ : Measure Ω}
 
 /-- The direct call uses the actual bound root, not a newly allocated
     filter. Its frame includes every existing subtree and the ambient heap. -/
-structure Context.Direct (ctx : cfg.Context) (q : SerialRequest o (· cfg.radius)) where
+structure Context.Direct (μ : Measure Ω) (ctx : cfg.Context) (q : MixedDirectRequest o cfg.radius) where
   liveProof : ctx.live
-  before : Entropy.Stream → Void IO.RealWorld
-  localLaw : submissionStepLaw ctx.owner.mutex (ctx.owner.queryable.submit q.packed) before =
-    budgetFinalizedLaw (cfg.charge ctx.state.1.budget.1 q.cost) (q.sampler ctx.x).law ctx.state.1
+  before : Ω → Void IO.RealWorld
+  localLaw : observedSubmissionStepLawOn μ ctx.owner.mutex.atState
+    (ctx.owner.queryable.submit q.packed) before =
+    budgetFinalizedLaw (cfg.charge ctx.state.1.budget.1 q.cost) (q.reply ctx.x) ctx.state.1
       (fun next => ⟨ctx.state.1.generation+1,false,(next,q.publicMap::ctx.state.1.budget.2)⟩)
-  frame : ∀ᵐ ω ∂Entropy.iid, ∀ a u,
+  frame : ∀ᵐ ω ∂μ, ∀ a u,
     ctx.owner.queryable.submit q.packed (before ω) = submissionResponse a u → cfg.belowAt ctx.state.2 u ∧ ctx.ambient u
 
 /-- Build a direct plan from the existing serial filter call theorem.
@@ -61,7 +92,7 @@ noncomputable def Context.Direct.ofFilter {ctx : cfg.Context} (q : SerialRequest
     (sameBinding : (BudgetChildMode.filterCall run cfg.initial ctx.x s q ctx.owner.name).binding = ctx.owner)
     (frame : ∀ᵐ ω ∂Entropy.iid, ∀ a u,
       ctx.owner.queryable.submit q.packed (run.before ctx.x s q ω) = submissionResponse a u →
-      cfg.belowAt ctx.state.2 u ∧ ctx.ambient u) : ctx.Direct q where
+      cfg.belowAt ctx.state.2 u ∧ ctx.ambient u) : Context.Direct Entropy.iid ctx q.toMixed where
   liveProof := live
   before := run.before ctx.x s q
   localLaw := by
@@ -69,24 +100,53 @@ noncomputable def Context.Direct.ofFilter {ctx : cfg.Context} (q : SerialRequest
     change submissionStepLaw (run.mutex ctx.x)
       ((o.bindFilterState cfg.radius ctx.x.val ctx.x.property cfg.charge (run.cell ctx.x)).submit q.packed) _ = _
     rw [o.bindFilterState_submit,run.submission_step_eq]
-    cases h : cfg.charge s.2.1 q.cost <;> simp [serialSlot,budgetFinalizedLaw,h]
+    rfl
+  frame := frame
+
+/-- Derive the live direct plan from the same bound filter call used by a
+    serial contextual runtime, retaining its return and heap frame. -/
+noncomputable def Context.Direct.ofContextualFilter {ctx : cfg.Context} {g : NativeSession.Guard}
+    (q : ContextualSerialRequest o.input g (· cfg.radius))
+    (run : ContextualOdometerRuntime o g (· cfg.radius) cfg.charge) (s : SerialBudgetState o R)
+    (sameSlot : serialSlot s = ctx.state.1) (live : ctx.live)
+    (binding : (⟨ctx.owner.name,o.bindFilterState cfg.radius ctx.x.val ctx.x.property cfg.charge (run.cell ctx.x),
+      run.cell ctx.x,run.mutex ctx.x⟩ : LiveBinding H _) = ctx.owner)
+    (frame : ∀ᵐ z ∂NativeSession.coins, ∀ a u,
+      ctx.owner.queryable.submit q.packed (run.before ctx.x s q z) = submissionResponse a u →
+      cfg.belowAt ctx.state.2 u ∧ ctx.ambient u) :
+    Context.Direct NativeSession.coins ctx (q.toMixed (o := o)) where
+  liveProof := live
+  before := run.before ctx.x s q
+  localLaw := by
+    rw [← sameSlot,← binding]
+    change observedSubmissionStepLawOn NativeSession.coins (run.mutex ctx.x).atState
+      ((o.bindFilterState cfg.radius ctx.x.val ctx.x.property cfg.charge (run.cell ctx.x)).submit q.packed) _ = _
+    rw [← ffiQueryableEvalStepLaw_eq]
+    change _ = budgetFinalizedLaw (cfg.charge s.2.1 q.cost) (q.reply ctx.x) (serialSlot s) _
+    have eq : ffiQueryableEvalStepLaw NativeSession.coins (run.mutex ctx.x).atState
+        (o.bindFilterState cfg.radius ctx.x.val ctx.x.property cfg.charge (run.cell ctx.x)) q.packed
+        (run.before ctx.x s q) = run.rawStep ctx.x s q := by
+      unfold ContextualOdometerRuntime.rawStep ffiQueryableEvalStepLaw
+      simp only [run.filter_submit]
+    rw [eq,run.rawStep_eq]
+    rfl
   frame := frame
 
 /-- Exact finalized root state for a supported direct submission. -/
-def Context.directFinalized (ctx : cfg.Context) (q : SerialRequest o (· cfg.radius))
+def Context.directFinalized (ctx : cfg.Context) (q : MixedDirectRequest o cfg.radius)
     (t : BudgetSlot (R × List o.ChildMap)) (a : Option Value) : Prop :=
   match cfg.charge ctx.state.1.budget.1 q.cost with
   | none => t = ctx.state.1 ∧ a = none
   | some next => t = ⟨ctx.state.1.generation+1,false,(next,q.publicMap::ctx.state.1.budget.2)⟩ ∧ a.isSome
 
-def Context.Direct.Returned {ctx : cfg.Context} {q} (plan : ctx.Direct q)
+def Context.Direct.Returned {ctx : cfg.Context} {q} (plan : Context.Direct μ ctx q)
     (t : cfg.Snapshot) (a : Option Value) (u : Void IO.RealWorld) : Prop :=
   t.2 = ctx.state.2 ∧ ctx.owner.mutex.atState t.1 u ∧ (cfg.belowAt ctx.state.2 u ∧ ctx.ambient u) ∧
     ctx.directFinalized q t.1 a ∧ ∃ ω, ctx.owner.queryable.submit q.packed (plan.before ω) = submissionResponse a u
 
 /-- The supported direct return is from `ffiQueryableEval` on the
     actual root, including the native denial error code. -/
-theorem Context.Direct.ffi_return {ctx : cfg.Context} {q} {plan : ctx.Direct q}
+theorem Context.Direct.ffi_return {ctx : cfg.Context} {q} {plan : Context.Direct μ ctx q}
     {t : cfg.Snapshot} {a : Option Value} {u : Void IO.RealWorld} (ret : plan.Returned t a u) :
     ∃ ω, ffiQueryableEval (.queryable ctx.owner.queryable) q.packed (plan.before ω) = nativeSubmissionResponse a u := by
   obtain ⟨ω,call⟩ := ret.2.2.2.2
@@ -97,28 +157,32 @@ theorem Context.Direct.ffi_return {ctx : cfg.Context} {q} {plan : ctx.Direct q}
 /-- Derive the direct call's observation without projecting away the
     finalized ledger or the original return witness. -/
 noncomputable def Context.Direct.observe {P : Type} {ctx : cfg.Context}
-    (catalogue : P → SerialRequest o (· cfg.radius)) (q : P) (plan : ctx.Direct (catalogue q)) :
+    (catalogue : P → MixedDirectRequest o cfg.radius) (q : P) (plan : Context.Direct μ ctx (catalogue q)) :
     RegistryObservation cfg.project ((cfg.mixedSpec catalogue).step ctx.x (cfg.project ctx.state) (.inr q))
       (fun t a => ∃ u b, a = .inr b ∧ plan.Returned t b u) := by
   let action := ctx.owner.queryable.submit (catalogue q).packed
-  let raw := observedSubmissionStepLaw (fun t u => ctx.owner.mutex.atState t u ∧ (cfg.belowAt ctx.state.2 u ∧ ctx.ambient u)) action plan.before
+  let raw := observedSubmissionStepLawOn μ
+    (fun t u => ctx.owner.mutex.atState t u ∧ (cfg.belowAt ctx.state.2 u ∧ ctx.ambient u)) action plan.before
+  have raw_eq : raw = observedSubmissionStepLawOn μ ctx.owner.mutex.atState action plan.before :=
+    observedSubmissionStepLawOn.frame_eq μ ctx.owner.mutex action _ _ plan.frame
   let lift := fun (z : BudgetSlot (R × List o.ChildMap) × Option Value) =>
     ((z.1,ctx.state.2),(Sum.inr z.2 : MixedAnswer A))
   refine ⟨raw.push lift,?_,?_⟩
-  · rw [Law.push_comp,show raw = submissionStepLaw ctx.owner.mutex action plan.before from
-      observedSubmissionStepLaw.frame_eq ctx.owner.mutex action _ _ plan.frame]
+  · rw [Law.push_comp,raw_eq]
     dsimp only [action]
     rw [plan.localLaw]
-    change _ = (((BudgetChildMode.filter o cfg.initial cfg.charge).protocol catalogue).step ctx.x
-      ctx.state.1.budget.1 q).push _
-    simp only [budgetFinalizedLaw,BudgetChildMode.protocol,budgetProtocol,BudgetChildMode.filter]
+    change _ = ((budgetProtocol (fun x q => (catalogue q).reply x) (fun x q => (catalogue q).normalized x)
+      (fun r q => cfg.charge r (catalogue q).cost) cfg.initial).step ctx.x ctx.state.1.budget.1 q).push _
+    simp only [budgetFinalizedLaw,budgetProtocol]
     cases cfg.charge ctx.state.1.budget.1 (catalogue q).cost <;> simp only [Law.dirac_push,Law.push_comp] <;> rfl
   · intro t a nz
     obtain ⟨⟨s,b⟩,eq,mass⟩ := RegistryObservation.witness_of_push (p := raw) (f := lift) nz
-    obtain ⟨ω,u,⟨atSlot,fr⟩,actual⟩ := observedSubmissionStepLaw.witness (show raw (s,b) ≠ 0 from mass)
+    obtain ⟨ω,u,⟨atSlot,fr⟩,actual⟩ := observedSubmissionStepLawOn.witness (show raw (s,b) ≠ 0 from mass)
     have final : ctx.directFinalized (catalogue q) s b := by
-      rw [show raw = submissionStepLaw ctx.owner.mutex (ctx.owner.queryable.submit (catalogue q).packed) plan.before from
-        observedSubmissionStepLaw.frame_eq ctx.owner.mutex action _ _ plan.frame,plan.localLaw] at mass
+      rw [raw_eq] at mass
+      change observedSubmissionStepLawOn μ ctx.owner.mutex.atState
+        (ctx.owner.queryable.submit (catalogue q).packed) plan.before (s,b) ≠ 0 at mass
+      rw [plan.localLaw] at mass
       cases h : cfg.charge ctx.state.1.budget.1 (catalogue q).cost with
       | none =>
         classical
@@ -142,7 +206,7 @@ variable (cfg) [DecidableEq H]
 
 /-- Extend the proof-side recursive node, keeping the actual captured
     root closure, child routing, and heap representation unchanged. -/
-noncomputable def mixedNode {P : Type} (catalogue : P → SerialRequest o (· cfg.radius)) :
+noncomputable def mixedNode {P : Type} (μ : Measure Ω) (catalogue : P → MixedDirectRequest o cfg.radius) :
     RecursiveNode (ValidInput o.input.domain) (MixedQuery I Q P) (MixedAnswer A) H where
   Slot := cfg.node.Slot
   Below := cfg.node.Below
@@ -160,7 +224,7 @@ noncomputable def mixedNode {P : Type} (catalogue : P → SerialRequest o (· cf
     let ctx : cfg.Context := ⟨x,b,bound,s,frame,live⟩
     match q with
     | .inl q => ctx.Plan q
-    | .inr q => ctx.Direct (catalogue q)
+    | .inr q => Context.Direct μ ctx (catalogue q)
   Returned {_ _ _ _ _ q _} plan t a u :=
     match q with
     | .inl _ => ∃ b, a = .inl b ∧ Context.Plan.Returned plan t b u
@@ -214,7 +278,7 @@ noncomputable def mixedNode {P : Type} (catalogue : P → SerialRequest o (· cf
 
 /-- Newest-first replay of all successful root charges. Direct releases
     add a map, but never allocate a child position. -/
-def mixedRootLedger {P : Type} (catalogue : P → SerialRequest o (· cfg.radius)) :
+def mixedRootLedger {P : Type} (catalogue : P → MixedDirectRequest o cfg.radius) :
     History (MixedQuery I Q P) (MixedAnswer A) → List o.ChildMap
   | [] => []
   | (.inl (.inl i),.inl (some (.inl _)))::h => (cfg.start i).publicMap :: mixedRootLedger catalogue h
@@ -228,17 +292,17 @@ def mixedStarts {P : Type} : History (MixedQuery I Q P) (MixedAnswer A) → Nat
   | (.inl (.inl _),.inl (some (.inl _)))::h => mixedStarts h + 1
   | _::h => mixedStarts h
 
-def MixedRootReplayed {P : Type} (catalogue : P → SerialRequest o (· cfg.radius))
+def MixedRootReplayed {P : Type} (catalogue : P → MixedDirectRequest o cfg.radius)
     (h : History (MixedQuery I Q P) (MixedAnswer A)) (s : cfg.Snapshot) : Prop :=
   s.1.busy = false ∧ s.1.budget.2 = cfg.mixedRootLedger catalogue h ∧
     s.1.generation = (cfg.mixedRootLedger catalogue h).length ∧ s.2.length = mixedStarts h
 
-theorem mixed_root_replay_step {P : Type} (catalogue : P → SerialRequest o (· cfg.radius))
+theorem mixed_root_replay_step {P : Type} (catalogue : P → MixedDirectRequest o cfg.radius)
     {ctx : cfg.Context} {q : MixedQuery I Q P}
-    (plan : (cfg.mixedNode catalogue).Plan ctx.x ctx.owner ctx.bound ctx.live ctx.state q ctx.ambient)
+    (plan : (cfg.mixedNode μ catalogue).Plan ctx.x ctx.owner ctx.bound ctx.live ctx.state q ctx.ambient)
     {t : cfg.Snapshot} {a : MixedAnswer A} {u : Void IO.RealWorld}
     {h : History (MixedQuery I Q P) (MixedAnswer A)} (prior : cfg.MixedRootReplayed catalogue h ctx.state)
-    (post : (cfg.mixedNode catalogue).Returned plan t a u) : cfg.MixedRootReplayed catalogue ((q,a)::h) t := by
+    (post : (cfg.mixedNode μ catalogue).Returned plan t a u) : cfg.MixedRootReplayed catalogue ((q,a)::h) t := by
   obtain ⟨idle,ledger,generation,count⟩ := prior
   cases q with
   | inl q =>
@@ -270,23 +334,23 @@ theorem mixed_root_replay_step {P : Type} (catalogue : P → SerialRequest o (·
 
 /-- Every supported boundary has the actual mixed root ledger. A release
     adds one entry and advances the generation, never the slot count. -/
-theorem mixed_prefix_replayedRoot {P : Type} (catalogue : P → SerialRequest o (· cfg.radius))
-    (run : RecursiveRegistryRuntime (cfg.mixedNode catalogue)) (x : ValidInput o.input.domain)
+theorem mixed_prefix_replayedRoot {P : Type} (catalogue : P → MixedDirectRequest o cfg.radius)
+    (run : RecursiveRegistryRuntime (cfg.mixedNode μ catalogue)) (x : ValidInput o.input.domain)
     (h stored : History (MixedQuery I Q P) (MixedAnswer A)) (s : cfg.Snapshot)
     (nz : (run.execution.protocol (.inr none)).prefixState x h (stored,s) ≠ 0) : cfg.MixedRootReplayed catalogue h s := by
   apply (run.execution.prefix_induction (.inr none) x (cfg.MixedRootReplayed catalogue) ?_ ?_ h stored s nz).2.2
   · exact ⟨rfl,rfl,rfl,rfl⟩
   · intro hist prior q entry out a inv weight
     let plan := run.call x hist prior q entry
-    obtain ⟨u,ret⟩ := ((cfg.mixedNode catalogue).observe plan).support out a weight
+    obtain ⟨u,ret⟩ := ((cfg.mixedNode μ catalogue).observe plan).support out a weight
     exact cfg.mixed_root_replay_step catalogue (ctx := ⟨x,run.root x,run.bound x,prior,fun _ => True,True⟩)
       plan inv ret
 
 /-- One arbitrary finite analyst can interleave direct submissions,
     admissions, and recursively routed calls. The runtime supplies only
     conditional local plans, not a separate mixed observation law. -/
-theorem mixed_view_eq {P : Type} (catalogue : P → SerialRequest o (· cfg.radius))
-    (run : RecursiveRegistryRuntime (cfg.mixedNode catalogue))
+theorem mixed_view_eq {P : Type} (catalogue : P → MixedDirectRequest o cfg.radius)
+    (run : RecursiveRegistryRuntime (cfg.mixedNode μ catalogue))
     (x : ValidInput o.input.domain) (analyst : Analyst (MixedQuery I Q P) (MixedAnswer A)) (n : Nat) :
     (run.execution.protocol (.inr none)).view x analyst n = (cfg.mixedSpec catalogue).view x analyst n :=
   run.view_eq (.inr none) x analyst n

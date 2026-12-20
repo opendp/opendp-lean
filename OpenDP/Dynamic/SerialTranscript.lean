@@ -140,15 +140,15 @@ def serialLedger {o : PackedOdometer} {prepare : o.ChildMap → Except Error C}
     (h : History (SerialRequest o prepare) (Option Value)) : List o.ChildMap :=
   h.filterMap fun (q,a) => a.map fun _ => q.publicMap
 
-private theorem SerialOdometerRuntime.step_badLedger {o : PackedOdometer}
-    {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R}
-    (run : SerialOdometerRuntime o prepare charge) (x : ValidInput o.input.domain)
-    (s t : SerialBudgetState o R) (q : SerialRequest o prepare) (a : Option Value)
-    (bad : t.2.2 ≠ (a.map (fun _ => q.publicMap::s.2.2)).getD s.2.2) :
-    run.step x s q (t,a) = 0 := by
+theorem serialLedger_step_zero {o : PackedOdometer} {R : Type}
+    (publicMap : o.ChildMap) (reply : Law Value) (grant : Option R)
+    (t s : SerialBudgetState o R) (a : Option Value)
+    (bad : s.2.2 ≠ (a.map (fun _ => publicMap::t.2.2)).getD t.2.2) :
+    (match grant with
+      | none => Law.dirac (t,none)
+      | some next => Law.push reply (fun b => ((t.1+1,next,publicMap::t.2.2),some b))) (s,a) = 0 := by
   classical
-  rw [run.step_eq]
-  cases hc : charge s.2.1 q.cost with
+  cases grant with
   | none =>
     simp only [Law.dirac]
     split
@@ -161,32 +161,48 @@ private theorem SerialOdometerRuntime.step_badLedger {o : PackedOdometer}
     next he => cases he; exact False.elim (bad rfl)
     next => rfl
 
-/-- Every nonzero-weight prefix has the ledger reconstructed from its
-    admissions. Together with `serial_report`, this makes the value (or
-    public map error) of a boundary report a function of public history. -/
-theorem SerialOdometerRuntime.prefix_badLedger {o : PackedOdometer}
-    {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R}
-    (run : SerialOdometerRuntime o prepare charge) (initial : R) (x : ValidInput o.input.domain)
-    (h : History (SerialRequest o prepare) (Option Value)) (s : SerialBudgetState o R)
-    (bad : s.2.2 ≠ serialLedger h) : (run.protocol initial).prefixState x h s = 0 := by
+/-- The ledger of a nonzero-weight prefix is determined by its accepted maps.
+    The argument uses only the joint idle transition and works for either
+    the finite-tape or the contextual release law. -/
+theorem serialPrefix_badLedger {o : PackedOdometer}
+    (p : Protocol X Q (Option Value)) (project : p.State → List o.ChildMap)
+    (publicMap : Q → o.ChildMap)
+    (x : X) (initial : p.State) (init : p.init x = Law.dirac initial) (empty : project initial = [])
+    (step_bad : ∀ t s q a, project s ≠ (a.map (fun _ => publicMap q::project t)).getD (project t) →
+      p.step x t q (s,a) = 0)
+    (h : History Q (Option Value)) (s : p.State)
+    (bad : project s ≠ h.filterMap (fun (q,a) => a.map fun _ => publicMap q)) :
+    p.prefixState x h s = 0 := by
+  classical
   induction h generalizing s with
   | nil =>
-    classical
-    change Law.dirac ((0,initial,[]) : SerialBudgetState o R) s = 0
+    rw [Protocol.prefixState,init]
     unfold Law.dirac
     split
-    next he => cases he; exact False.elim (bad rfl)
+    next he => cases he; exact False.elim (bad empty)
     next => rfl
   | cons qa h ih =>
     obtain ⟨q,a⟩ := qa
     rw [Protocol.prefixState,tsum_eq_zero_iff]
     intro t
-    by_cases ht : t.2.2 = serialLedger h
-    · have hbad : s.2.2 ≠ (a.map (fun _ => q.publicMap::t.2.2)).getD t.2.2 := by
+    by_cases ht : project t = h.filterMap (fun (q,a) => a.map fun _ => publicMap q)
+    · have hbad : project s ≠ (a.map (fun _ => publicMap q::project t)).getD (project t) := by
         rw [ht]
         cases a <;> exact bad
-      rw [show (run.protocol initial).step x t q (s,a) = 0 from run.step_badLedger x t s q a hbad, mul_zero]
+      rw [step_bad t s q a hbad,mul_zero]
     · rw [ih _ ht,zero_mul]
+
+theorem SerialOdometerRuntime.prefix_badLedger {o : PackedOdometer}
+    {prepare : o.ChildMap → Except Error C} {charge : R → C → Option R}
+    (run : SerialOdometerRuntime o prepare charge) (initial : R) (x : ValidInput o.input.domain)
+    (h : History (SerialRequest o prepare) (Option Value)) (s : SerialBudgetState o R)
+    (bad : s.2.2 ≠ serialLedger h) : (run.protocol initial).prefixState x h s = 0 := by
+  refine serialPrefix_badLedger (run.protocol initial) (fun t => t.2.2)
+    SerialRequest.publicMap x (0,initial,[]) rfl rfl (fun t u q a hm => ?_) h s bad
+  change SerialBudgetState o R at t u
+  change run.step x t q (u,a) = 0
+  rw [run.step_eq]
+  exact serialLedger_step_zero q.publicMap (q.sampler x).law _ t u a hm
 
 /-- At a reachable serialized boundary, a real report returns exactly
     the public replay of the accepted maps at the requested distance.
@@ -251,6 +267,18 @@ theorem SerialOdometerRuntime.view_eq {o : PackedOdometer}
         (fun r q => charge r q.cost) initial).view x analyst n :=
   (run.refinement initial x).view_eq analyst n
 
+/-- The native retained-mass and mathematical residual-slack policies
+    give the same public transcript. -/
+theorem serialScalarFilter_view_eq (reply : X → Q → Law A) (normalized : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → Option (Rat × Rat)) (budget : Rat × Rat) (hb : 0 ≤ budget.2 ∧ budget.2 < 1)
+    (x : X) (analyst : Analyst Q (Option A)) (n : Nat) :
+    (budgetProtocol reply normalized
+      (fun r q => (cost q).bind (scalarMassCharge (1-budget.2) r)) (budget.1,1)).view x analyst n =
+    (budgetProtocol reply normalized
+      (fun r q => (cost q).bind (scalarBudgetCharge r)) budget).view x analyst n := by
+  simpa only [Protocol.view,budgetProtocol,Law.dirac_bind] using
+    scalarMassFilter_run reply normalized cost budget hb x analyst n
+
 /-- Changing from the native product-of-good-masses representation to
     residual slack changes neither admission nor transcripts. This equality
     is independent of whether the cost records DP or zCDP. -/
@@ -263,9 +291,7 @@ theorem SerialOdometerRuntime.scalar_view_eq (o : PackedOdometer)
       (budgetProtocol (fun x q : _ => (q.sampler x).law) (fun x q => q.normalized x)
         (fun r q => (cost q.cost).bind (scalarBudgetCharge r)) budget).view x analyst n := by
   rw [run.view_eq]
-  simpa only [Protocol.view,budgetProtocol,Law.dirac_bind] using
-    scalarMassFilter_run (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-      (fun x q => q.normalized x) (fun q => cost q.cost) budget hb x analyst n
+  exact serialScalarFilter_view_eq _ _ (fun q => cost q.cost) budget hb x analyst n
 
 theorem SerialRequest.map_holds {o : PackedOdometer} (d : Metric.Distance o.input.kind.M)
     (q : SerialRequest o (· d)) (x y : ValidInput o.input.domain)
@@ -275,6 +301,30 @@ theorem SerialRequest.map_holds {o : PackedOdometer} (d : Metric.Distance o.inpu
   rw [equ]
   exact q.typed.private' x.val y.val d (q.domain.symm ▸ x.property) (q.domain.symm ▸ y.property)
     (q.domain.symm ▸ q.metric.symm ▸ close)
+
+/-- The approximate DP cap for the actual scalar retained-mass admission rule. -/
+theorem serialScalarFilter_approxDP (reply : X → Q → Law A) (normalized : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → PrivacyGuarantee) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) (x y : X)
+    (private' : ∀ q, (cost q).Holds (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    let p := budgetProtocol reply normalized
+      (fun r q => (cost q).approxDPCost.bind (scalarMassCharge (1-budget.2) r)) (budget.1,1)
+    (PrivacyGuarantee.symmetric {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩}).Holds (p.view x analyst n) (p.view y analyst n) := by
+  dsimp only
+  rw [serialScalarFilter_view_eq reply normalized (fun q => (cost q).approxDPCost) budget hb.2 x analyst n,
+    serialScalarFilter_view_eq reply normalized (fun q => (cost q).approxDPCost) budget hb.2 y analyst n]
+  have costs (q : Q) (c : Rat × Rat) (hc : (cost q).approxDPCost = some c) :=
+    (cost q).approxDPCost_sound _ _ (private' q) c hc
+  have hb' : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 ≤ 1 := ⟨hb.1,hb.2.1,hb.2.2.le⟩
+  have h := approxDPFilter_run reply normalized (fun q => (cost q).approxDPCost) budget x y
+    (fun q c hc => ⟨(costs q c hc).1.2,(costs q c hc).2.1⟩) analyst n budget hb' []
+  have hr := approxDPFilter_run reply normalized (fun q => (cost q).approxDPCost) budget y x
+    (fun q c hc => ⟨(costs q c hc).1.2,(costs q c hc).2.2⟩) analyst n budget hb' []
+  simpa [Protocol.view,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.symmetric,
+    PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,OptionalHolds] using
+      And.intro (ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2.le h)
+        (ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2.le hr)
 
 /-- The actual one-shot serial scalar DP filter has its declared (rounded)
     cap on the whole transcript, not only a bound on a realized ledger. -/
@@ -287,20 +337,31 @@ theorem SerialOdometerRuntime.approxDP (o : PackedOdometer)
     (analyst : Analyst (SerialRequest o (· d)) (Option Value)) (n : Nat) :
     (PrivacyGuarantee.symmetric {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩}).Holds
       ((run.protocol (budget.1,1)).view x analyst n) ((run.protocol (budget.1,1)).view y analyst n) := by
-  rw [run.scalar_view_eq o d budget hb.2 _ x analyst n,run.scalar_view_eq o d budget hb.2 _ y analyst n]
-  have costs (q : SerialRequest o (· d)) (c : Rat × Rat) (hc : q.cost.approxDPCost = some c) :=
-    q.cost.approxDPCost_sound _ _ (q.map_holds d x y close) c hc
+  rw [run.view_eq,run.view_eq]
+  exact serialScalarFilter_approxDP _ _ SerialRequest.cost budget hb x y
+    (fun q => q.map_holds d x y close) analyst n
+
+/-- The approximate zCDP cap for the actual scalar retained-mass admission rule. -/
+theorem serialScalarFilter_approxZCDP (reply : X → Q → Law A) (normalized : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → PrivacyGuarantee) (budget : Rat × Rat)
+    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) (x y : X)
+    (private' : ∀ q, (cost q).Holds (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    let p := budgetProtocol reply normalized
+      (fun r q => (cost q).approxZCDPScalarCost.bind (scalarMassCharge (1-budget.2) r)) (budget.1,1)
+    (PrivacyGuarantee.symmetric {zcdp := some ⟨budget.1,budget.2⟩}).Holds (p.view x analyst n) (p.view y analyst n) := by
+  dsimp only
+  rw [serialScalarFilter_view_eq reply normalized (fun q => (cost q).approxZCDPScalarCost) budget hb.2 x analyst n,
+    serialScalarFilter_view_eq reply normalized (fun q => (cost q).approxZCDPScalarCost) budget hb.2 y analyst n]
+  have costs (q : Q) (c : Rat × Rat) (hc : (cost q).approxZCDPScalarCost = some c) :=
+    (cost q).approxZCDPScalarCost_sound _ _ (private' q) (normalized x q) (normalized y q) c hc
   have hb' : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 ≤ 1 := ⟨hb.1,hb.2.1,hb.2.2.le⟩
-  have h := approxDPFilter_run (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-    (fun x q => q.normalized x) (fun q => q.cost.approxDPCost) budget x y
-    (fun q c hc => ⟨(costs q c hc).1.2,(costs q c hc).2.1⟩) analyst n budget hb' []
-  have hr := approxDPFilter_run (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-    (fun x q => q.normalized x) (fun q => q.cost.approxDPCost) budget y x
-    (fun q c hc => ⟨(costs q c hc).1.2,(costs q c hc).2.2⟩) analyst n budget hb' []
+  have h := approxZCDPFilter_run reply normalized (fun q => (cost q).approxZCDPScalarCost) budget x y
+    (fun q c hc => (costs q c hc).1) analyst n budget hb' []
+  have hr := approxZCDPFilter_run reply normalized (fun q => (cost q).approxZCDPScalarCost) budget y x
+    (fun q c hc => (costs q c hc).2) analyst n budget hb' []
   simpa [Protocol.view,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.symmetric,
-    PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,OptionalHolds] using
-      And.intro (ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2.le h)
-        (ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2.le hr)
+    PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,OptionalHolds] using And.intro h hr
 
 /-- The same native call and scalar admission refinement preserves the
     approximate zCDP representation, rather than converting it to DP. -/
@@ -313,18 +374,27 @@ theorem SerialOdometerRuntime.approxZCDP (o : PackedOdometer)
     (analyst : Analyst (SerialRequest o (· d)) (Option Value)) (n : Nat) :
     (PrivacyGuarantee.symmetric {zcdp := some ⟨budget.1,budget.2⟩}).Holds
       ((run.protocol (budget.1,1)).view x analyst n) ((run.protocol (budget.1,1)).view y analyst n) := by
-  rw [run.scalar_view_eq o d budget hb.2 _ x analyst n,run.scalar_view_eq o d budget hb.2 _ y analyst n]
-  have costs (q : SerialRequest o (· d)) (c : Rat × Rat) (hc : q.cost.approxZCDPScalarCost = some c) :=
-    q.cost.approxZCDPScalarCost_sound _ _ (q.map_holds d x y close) (q.normalized x) (q.normalized y) c hc
-  have hb' : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 ≤ 1 := ⟨hb.1,hb.2.1,hb.2.2.le⟩
-  have h := approxZCDPFilter_run (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-    (fun x q => q.normalized x) (fun q => q.cost.approxZCDPScalarCost) budget x y
-    (fun q c hc => (costs q c hc).1) analyst n budget hb' []
-  have hr := approxZCDPFilter_run (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-    (fun x q => q.normalized x) (fun q => q.cost.approxZCDPScalarCost) budget y x
-    (fun q c hc => (costs q c hc).2) analyst n budget hb' []
-  simpa [Protocol.view,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.symmetric,
-    PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,OptionalHolds] using And.intro h hr
+  rw [run.view_eq,run.view_eq]
+  exact serialScalarFilter_approxZCDP _ _ SerialRequest.cost budget hb x y
+    (fun q => q.map_holds d x y close) analyst n
+
+/-- The cap on the common finite Rényi grid for the actual admission rule. -/
+theorem serialRenyiFilter_view (reply : X → Q → Law A) (normalized : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → PrivacyGuarantee) (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size)
+    (delta : Rat) (hd : delta < 1) (hinit : (RenyiTable.zero orders).fits caps delta = true)
+    (x y : X) (private' : ∀ q, (cost q).Holds (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    let p := budgetProtocol reply normalized (fun s q => RDPFilterState.addRDPWithin s (cost q) caps delta)
+      (RDPFilterState.zero orders)
+    (PrivacyGuarantee.symmetric {renyi := some ({renyiCapTable orders caps with delta := delta}).representation}).Holds
+      (p.view x analyst n) (p.view y analyst n) := by
+  dsimp only
+  have h := approxRDPFilter_view caps delta hd reply normalized cost x y false
+    (fun q => (private' q).1) (fun q => (private' q).2) hinit analyst n
+  have hr := approxRDPFilter_view caps delta hd reply normalized cost y x true
+    (fun q => (private' q).2) (fun q => (private' q).1) hinit analyst n
+  simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
+    OptionalHolds,RenyiTable.Holds] using And.intro h hr
 
 /-- Finite-grid filtering preserves the joint Rényi-table certificate of
     the existing accountant; no per-coordinate choice of good law is used. -/
@@ -338,14 +408,8 @@ theorem SerialOdometerRuntime.renyiTable (o : PackedOdometer)
     (PrivacyGuarantee.symmetric {renyi := some ({renyiCapTable orders caps with delta := delta}).representation}).Holds
       ((run.protocol (RDPFilterState.zero orders)).view x analyst n)
       ((run.protocol (RDPFilterState.zero orders)).view y analyst n) := by
-  rw [run.view_eq, run.view_eq]
-  have h := approxRDPFilter_view caps delta hd (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-    (fun x q => q.normalized x) SerialRequest.cost x y false
-    (fun q => (q.map_holds d x y close).1) (fun q => (q.map_holds d x y close).2) hinit analyst n
-  have hr := approxRDPFilter_view caps delta hd (fun x (q : SerialRequest o (· d)) => (q.sampler x).law)
-    (fun x q => q.normalized x) SerialRequest.cost y x true
-    (fun q => (q.map_holds d x y close).2) (fun q => (q.map_holds d x y close).1) hinit analyst n
-  simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
-    OptionalHolds,RenyiTable.Holds] using And.intro h hr
+  rw [run.view_eq,run.view_eq]
+  exact serialRenyiFilter_view _ _ SerialRequest.cost orders caps delta hd hinit x y
+    (fun q => q.map_holds d x y close) analyst n
 
 end OpenDP.Dynamic

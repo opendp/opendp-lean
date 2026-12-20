@@ -192,7 +192,7 @@ theorem ffiMeasureInvoke_law (m : PackedMeasurement) (v : Value) (x : Domain.Car
 /-- A verified built-in lowered by `packMeasurement` needs no execution
     hypothesis other than the shared ideal source and valid input. -/
 theorem packMeasurement_invoke_law (k : SpaceKey) (out : Code)
-    (m : k.VerifiedMeas out.denote) (x : Domain.Carrier k.D) (hx : Domain.member m.inputDomain x)
+    (m : k.SamplerMeas out.denote) (x : Domain.Carrier k.D) (hx : Domain.member m.inputDomain x)
     (s : Entropy.Session)
     (source : ∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω)) :
     let v := Value.mk k.code (cast k.carrier_eq x)
@@ -223,7 +223,7 @@ def PackedMeasurement.NativeReleaseContract (m : PackedMeasurement) : Prop :=
       (nativeReleaseLaw m v sx).IsProbability ∧ (nativeReleaseLaw m w sy).IsProbability
 
 theorem PackedMeasurement.native_privacy_of_refines (m : PackedMeasurement)
-    {p : m.input.VerifiedMeas Value} (hp : m.input.MeasurementRefines m.value p) :
+    {p : m.input.SamplerMeas Value} (hp : m.input.MeasurementRefines m.value p) :
     m.NativeReleaseContract := by
   intro v w d x y raw hx hy hd close sx sy sourceX sourceY
   let dist := cast m.input.distance_eq.symm raw
@@ -258,7 +258,7 @@ theorem PackedMeasurement.native_privacy (m : PackedMeasurement) (cert : m.certi
   exact m.native_privacy_of_refines hp
 
 theorem PackedMeasurement.ofVerifiedSampler_native_privacy (k : SpaceKey) (r : k.Meas Value)
-    (refines : ∃ m : k.VerifiedMeas Value, k.MeasurementRefines r m) :
+    (refines : ∃ m : k.SamplerMeas Value, k.MeasurementRefines r m) :
     (ofVerifiedSampler k r refines).NativeReleaseContract := by
   obtain ⟨m, hm⟩ := refines
   exact (ofVerifiedSampler k r ⟨m,hm⟩).native_privacy_of_refines hm

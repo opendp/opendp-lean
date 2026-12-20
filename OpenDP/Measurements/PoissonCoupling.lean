@@ -77,19 +77,30 @@ theorem poissonRelease_insert (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
   rw [poissonExpectation_cons]
   rfl
 
-/-- Event mass of a sampled release is the expectation of conditional
-    event mass. This uses the law of the canonical sequential bind. -/
-theorem poissonRelease_mass (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (xs : List A) (m : List A → Sampler B) (event : B → Bool) :
-    Law.mass ((poissonSample num den hd hn xs).bind m).law event =
-      poissonExpectation num den hd hn xs (fun u => Law.mass (m u).law event) := by
-  unfold Law.mass poissonExpectation
+/-- The law of a Poisson sample followed by any output kernel. Only the
+    native subsampler contributes a finite-tape law here. -/
+noncomputable def poissonKernel (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (xs : List A) (p : List A → Law B) : Law B :=
+  fun z => poissonExpectation num den hd hn xs (fun u => p u z)
+
+theorem poissonRelease_eq_kernel (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (xs : List A) (m : List A → Sampler B) :
+    ((poissonSample num den hd hn xs).bind m).law =
+      poissonKernel num den hd hn xs (fun u => (m u).law) := by
+  funext z
+  exact Sampler.law_bind _ _ _
+
+/-- Event mass of a sampled release is the expectation of conditional event mass. -/
+theorem poissonKernel_mass (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (xs : List A) (p : List A → Law B) (event : B → Bool) :
+    Law.mass (poissonKernel num den hd hn xs p) event =
+      poissonExpectation num den hd hn xs (fun u => Law.mass (p u) event) := by
+  unfold Law.mass poissonKernel poissonExpectation
   calc
     _ = ∑' z, ∑' u, if event z then
-        (poissonSample num den hd hn xs).law u * (m u).law z else 0 := by
+        (poissonSample num den hd hn xs).law u * p u z else 0 := by
       apply tsum_congr
       intro z
-      rw [Sampler.law_bind]
       cases event z <;> simp
     _ = _ := by
       rw [tsum_comm]
@@ -102,29 +113,29 @@ theorem poissonRelease_mass (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
 
 /-- Integrate a uniform conditional event bound over the common sample.
     The hypothesis is required only on the support of the sampling law. -/
-theorem poissonRelease_bound (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (xs : List A) (m n : List A → Sampler B) (event : B → Bool)
+theorem poissonKernel_bound (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (xs : List A) (m n : List A → Law B) (event : B → Bool)
     (c d : ℝ≥0∞)
     (h : ∀ u, (poissonSample num den hd hn xs).law u ≠ 0 →
-      Law.mass (m u).law event ≤ c*Law.mass (n u).law event+d) :
-    Law.mass ((poissonSample num den hd hn xs).bind m).law event ≤
-      c*Law.mass ((poissonSample num den hd hn xs).bind n).law event+d := by
-  rw [poissonRelease_mass,poissonRelease_mass]
+      Law.mass (m u) event ≤ c*Law.mass (n u) event+d) :
+    Law.mass (poissonKernel num den hd hn xs m) event ≤
+      c*Law.mass (poissonKernel num den hd hn xs n) event+d := by
+  rw [poissonKernel_mass,poissonKernel_mass]
   unfold poissonExpectation
   let p := (poissonSample num den hd hn xs).law
   have hp : (∑' u, p u) = 1 := poissonSample_normalized num den hd hn xs
   calc
-    _ ≤ ∑' u, p u*(c*Law.mass (n u).law event+d) := by
+    _ ≤ ∑' u, p u*(c*Law.mass (n u) event+d) := by
       apply tsum_le_tsum
       intro u
       by_cases hu : p u = 0
       · change p u * _ ≤ p u * _
         rw [hu,zero_mul,zero_mul]
       · exact mul_le_mul' le_rfl (h u hu)
-    _ = c*(∑' u, p u*Law.mass (n u).law event)+d := by
+    _ = c*(∑' u, p u*Law.mass (n u) event)+d := by
       simp only [mul_add,tsum_add]
-      rw [show (∑' u, p u*(c*Law.mass (n u).law event)) =
-          c*(∑' u, p u*Law.mass (n u).law event) by
+      rw [show (∑' u, p u*(c*Law.mass (n u) event)) =
+          c*(∑' u, p u*Law.mass (n u) event) by
         rw [← ENNReal.tsum_mul_left]
         apply tsum_congr
         intro u

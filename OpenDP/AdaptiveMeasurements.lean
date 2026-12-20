@@ -72,7 +72,7 @@ variable [Domain D] [Metric K] [MetricSpace D K]
 /-- The native boundary establishes these descriptor equalities before
     accepting a query. They do not depend on the private input. -/
 abbrev CompatibleQuery (domain : D) (metric : K) (A : Type) :=
-  {m : VerifiedMeasurement D K A // m.inputDomain = domain ∧ m.inputMetric = metric}
+  {m : Measurement D K A Id Compact.Sampler // m.inputDomain = domain ∧ m.inputMetric = metric}
 
 def measurementFilterCost (domain : D) (metric : K) (d : Metric.Distance K)
     (q : CompatibleQuery domain metric A) : Option Rat :=

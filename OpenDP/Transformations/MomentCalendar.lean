@@ -25,24 +25,24 @@ def makeMomentUnitMap {D E : Type} [Domain D] [Domain E]
     (domain : D) (target : E) (n : Nat) (fixed : Bool)
     (f : Domain.Carrier D → Domain.Carrier E)
     (hf : ∀ x, Domain.member domain x → Domain.member target (f x)) :
-    VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
-      (MomentDatasetDomain E) SymmetricDistance where
-  inputDomain := momentDatasetDomain domain n fixed
-  inputMetric := .unit
-  outputDomain := momentDatasetDomain target n fixed
-  outputMetric := .unit
-  eval xs := xs.map f
-  map d := d
-  inputCompatible := True.intro
-  outputCompatible := True.intro
-  valid xs hx := by
+    Transformation (MomentDatasetDomain D) SymmetricDistance
+      (MomentDatasetDomain E) SymmetricDistance := .ofPure
+  (momentDatasetDomain domain n fixed)
+  (.unit)
+  (momentDatasetDomain target n fixed)
+  (.unit)
+  (fun xs => xs.map f)
+  (fun d => d)
+  (True.intro)
+  (True.intro)
+  (fun xs hx => by
     refine ⟨⟨?_,?_⟩,?_⟩
     · simpa [momentDatasetDomain] using hx.1.1
     · intro y hy
       obtain ⟨x,hx',rfl⟩ := List.mem_map.mp hy
       exact hf x (hx.1.2 x hx')
-    · simpa [momentDatasetDomain] using hx.2
-  stable _ _ _ _ _ h := h.mapUnits f
+    · simpa [momentDatasetDomain] using hx.2)
+  (fun _ _ _ _ _ h => h.mapUnits f)
 
 /-- Each input record is already one complete privacy unit, with a public
     finite calendar span. Repeated occupied times contribute nothing.
@@ -517,7 +517,7 @@ theorem momentCalendarOutput_member (d : MomentCalendarDomain)
     evaluation is selection/copying of native fields, without arithmetic. -/
 def makeMomentCalendar? (d : MomentCalendarDomain) (n : Nat) (fixed : Bool := false)
     (occupancy : Bool := false) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentCalendarDomain) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain MomentCalendarDomain) SymmetricDistance
       (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) :=
   let zero := d.row.fields.map fun field => (⟨Array.replicate field.width 0⟩ : FloatArray)
   letI := d.row.memberDecidable zero

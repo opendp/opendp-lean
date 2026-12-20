@@ -7,6 +7,10 @@ public import OpenDP.ConcurrentProduct
 
 namespace OpenDP.Dynamic.RecursiveBranch
 
+open MeasureTheory
+
+variable {Ω : Type} [MeasurableSpace Ω] {μ : Measure Ω}
+
 open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
@@ -26,14 +30,14 @@ abbrev rdpDirection (g : PrivacyGuarantee) (reverse : Bool) : DirectionalGuarant
     The supplied child contracts cover only admitted children; a direct
     release supplies its grid mixture from the checked sampler map. -/
 theorem mixed_strongRDP_direction {cfg : RecursiveBranch o I Q A H (RDPFilterState orders)}
-    (catalogue : P → SerialRequest o (· cfg.radius)) (caps : Vector Rat orders.size) (delta : Rat)
+    (catalogue : P → MixedDirectRequest o cfg.radius) (caps : Vector Rat orders.size) (delta : Rat)
     (nonneg : 0 ≤ delta) (strict : delta < 1)
     (fits : (RenyiTable.zero orders).fits caps delta = true)
     (initial : cfg.initial = RDPFilterState.zero orders)
     (charge : cfg.charge = fun s g => s.addRDPWithin g caps delta)
     (x y : ValidInput o.input.domain) (reverse : Bool)
     (direct : ∀ p, (rdpDirection (catalogue p).cost reverse).Holds
-      ((catalogue p).sampler x).law ((catalogue p).sampler y).law)
+      ((catalogue p).reply x) ((catalogue p).reply y))
     (leaves : ∀ i t, (rdpDirection (cfg.cost i) reverse).mixtureTable orders = some t →
       (∃ s next, cfg.charge s (cfg.cost i) = some next) →
       (cfg.child i).spec.StrongMixture x y t.delta
@@ -67,7 +71,7 @@ theorem mixed_strongRDP_direction {cfg : RecursiveBranch o I Q A H (RDPFilterSta
       let t := cost (.inr p)
       have h := (rdpDirection req.cost reverse).mixtureTable_sound orders _ _ (direct p) (req.normalized x) (req.normalized y) t table
       have mix := t.indexedMixture _ _ h (fun j => (t.fits_mixture_coordinate caps delta fit j).2.1)
-      let reply : ValidInput o.input.domain → Law (A ⊕ Value) := fun z => Law.push (req.sampler z).law Sum.inr
+      let reply : ValidInput o.input.domain → Law (A ⊕ Value) := fun z => Law.push (req.reply z) Sum.inr
       have prob z : (reply z).IsProbability := Law.push_probability _ (req.normalized z) Sum.inr
       have lifted : WithMixture t.delta (reply x) (reply y) bound :=
         WithMixture.push t.delta _ _ (Sum.inr : Value → A ⊕ Value) _ _ mix
@@ -91,7 +95,7 @@ theorem mixed_strongRDP_direction {cfg : RecursiveBranch o I Q A H (RDPFilterSta
 /-- The selected tables may differ by direction. Ordinary requests need
     no extra premise: their certified maps supply both ordered bounds. -/
 theorem mixed_strongRDP {cfg : RecursiveBranch o I Q A H (RDPFilterState orders)}
-    (catalogue : P → SerialRequest o (· cfg.radius)) (caps : Vector Rat orders.size) (delta : Rat)
+    (catalogue : P → MixedDirectRequest o cfg.radius) (caps : Vector Rat orders.size) (delta : Rat)
     (initial : exactRDPInitial orders caps delta = some cfg.initial)
     (charge : cfg.charge = fun s g => s.addRDPWithin g caps delta)
     (x y : ValidInput o.input.domain)
@@ -105,7 +109,7 @@ theorem mixed_strongRDP {cfg : RecursiveBranch o I Q A H (RDPFilterState orders)
     (cfg.mixedSpec catalogue).StrongMixture y x delta
       (RenyiCoreHolds (tableCurve orders (renyiCapTable orders caps).values)) := by
   obtain ⟨nonneg,strict,fits,zero⟩ := exactRDPInitial_sound initial
-  have h p := (catalogue p).cost.withPureZCDP_sound _ _ ((catalogue p).map_holds cfg.radius x y close)
+  have h p := (catalogue p).cost.withPureZCDP_sound _ _ ((catalogue p).map_holds x y close)
     ((catalogue p).normalized x) ((catalogue p).normalized y)
   exact ⟨mixed_strongRDP_direction catalogue caps delta nonneg strict fits zero charge x y false
       (fun p => (h p).1) (leaves false),
@@ -159,6 +163,17 @@ theorem rdpCap_selected {childOrders parentOrders : Array Numerics.Binary64}
     DirectionalGuarantee.exactRenyi,DirectionalGuarantee.zCDPBound,intersectOptionalRenyi,
     RenyiRepresentation.tabulate,RenyiTable.representation,rdpCap,zero] using selected
 
+/-- A declared cap table certifies its exact batch. In particular, even a
+    proper subset of the child's orders is not selected from this table. -/
+theorem rdpCap_selected_grid {childOrders parentOrders : Array Numerics.Binary64}
+    (caps : Vector Rat childOrders.size) (delta : Rat) (reverse : Bool)
+    (t : RenyiTable parentOrders)
+    (selected : (rdpDirection (.symmetric {renyi := some (rdpCap childOrders caps delta).representation})
+      reverse).mixtureTable parentOrders = some t) : childOrders = parentOrders := by
+  by_contra h
+  have ht := rdpCap_selected caps delta reverse t selected
+  simp [RenyiRepresentation.tabulate,RenyiTable.representation,tableCurve,h] at ht
+
 /-- A native grid-cap witness is usable at the parent's selected finite
     table. It uses the child's exact declared batch, without extrapolation. -/
 theorem rdpCap_asChild {X A : Type} {Q : Type u} (p : Protocol X Q A) (x y : X)
@@ -173,11 +188,25 @@ theorem rdpCap_asChild {X A : Type} {Q : Type u} (p : Protocol X Q A) (x y : X)
   subst g
   exact Protocol.StrongMixture.tabulateRenyi _ _ _ _ t (rdpCap_selected caps delta reverse t selected) finite strong
 
+/-- An exact filter admits only finite coordinates in the selected
+    direction-specific table. The public charge is the witness. -/
+theorem rdp_selected_finite {orders : Array Numerics.Binary64}
+    (caps : Vector Rat orders.size) (slack : Rat) (strict : slack < 1)
+    {g : PrivacyGuarantee} {reverse : Bool} {t : RenyiTable orders}
+    (selected : (rdpDirection g reverse).mixtureTable orders = some t)
+    (admitted : ∃ s next : RDPFilterState orders, s.addRDPWithin g caps slack = some next) :
+    ∀ j : Fin orders.size, Model.isFinite t.values[j.val] = true := by
+  obtain ⟨s,next,h⟩ := admitted
+  obtain ⟨charged,eq,fit,_,_,_⟩ := s.addRDPWithin_budget next g caps slack reverse strict h
+  rw [selected] at eq
+  cases Option.some.inj eq
+  exact fun j => (t.fits_mixture_coordinate caps slack fit j).2.1
+
 /-- Reuse the output contract of a mixed exact grid filter at a parent's
     actual checked admission. No new evidence about its interleaving or
     Rényi orders is needed when the child is used again. -/
 theorem mixed_strongRDP_asChild {cfg : RecursiveBranch o I Q A H (RDPFilterState orders)}
-    (catalogue : P → SerialRequest o (· cfg.radius)) (caps : Vector Rat orders.size) (delta : Rat)
+    (catalogue : P → MixedDirectRequest o cfg.radius) (caps : Vector Rat orders.size) (delta : Rat)
     (initial : exactRDPInitial orders caps delta = some cfg.initial)
     (charge : cfg.charge = fun s g => s.addRDPWithin g caps delta)
     (x y : ValidInput o.input.domain)
@@ -193,12 +222,8 @@ theorem mixed_strongRDP_asChild {cfg : RecursiveBranch o I Q A H (RDPFilterState
     (admitted : ∃ s next : RDPFilterState parentOrders, s.addRDPWithin g parentCaps parentSlack = some next) :
     (cfg.mixedSpec catalogue).StrongMixture (if reverse then y else x) (if reverse then x else y) t.delta
       (GridRenyiBound parentOrders (fun j => Model.toReal t.values[j.val])) := by
-  obtain ⟨s,next,admitted⟩ := admitted
-  obtain ⟨charged,eq,fit,_,_,_⟩ := s.addRDPWithin_budget next g parentCaps parentSlack reverse strict admitted
-  rw [selected] at eq
-  cases Option.some.inj eq
   apply rdpCap_asChild _ x y caps delta g mapped reverse t selected
-    (fun j => (t.fits_mixture_coordinate parentCaps parentSlack fit j).2.1)
+    (rdp_selected_finite parentCaps parentSlack strict selected admitted)
   obtain ⟨f,r⟩ := mixed_strongRDP catalogue caps delta initial charge x y close leaves
   cases reverse
   · exact f
@@ -208,7 +233,7 @@ theorem mixed_strongRDP_asChild {cfg : RecursiveBranch o I Q A H (RDPFilterState
     recursive view. The emitted table is the declared, rounded cap table,
     not one reconstructed from the realized spend or admitted children. -/
 theorem mixed_packed_exactRDP {cfg : RecursiveBranch o I Q A H (RDPFilterState orders)} [DecidableEq H]
-    (catalogue : P → SerialRequest o (· cfg.radius)) (caps : Vector Rat orders.size) (delta : Rat)
+    (catalogue : P → MixedDirectRequest o cfg.radius) (caps : Vector Rat orders.size) (delta : Rat)
     (initial : exactRDPInitial orders caps delta = some cfg.initial)
     (charge : cfg.charge = fun s g => s.addRDPWithin g caps delta)
     (key : (packOdometerFilter o cfg.radius cfg.initial cfg.charge
@@ -216,7 +241,7 @@ theorem mixed_packed_exactRDP {cfg : RecursiveBranch o I Q A H (RDPFilterState o
     (checked : let m : o.input.kind.Meas Value := key ▸ (packOdometerFilter o cfg.radius cfg.initial cfg.charge
       (fun d => exactRDPFilterMap orders caps (fun e => o.input.covers e cfg.radius) d delta)).value
       o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ())
-    (run : RecursiveRegistryRuntime (cfg.mixedNode catalogue))
+    (run : RecursiveRegistryRuntime (cfg.mixedNode μ catalogue))
     (init : RegistryLaunch (cfg.startRequest
       (fun d => exactRDPFilterMap orders caps (fun e => o.input.covers e cfg.radius) d delta) key checked) run.root)
     (builtin : o.input.kind.Builtin)
@@ -231,7 +256,7 @@ theorem mixed_packed_exactRDP {cfg : RecursiveBranch o I Q A H (RDPFilterState o
     p.ViewRefines o.input (cfg.mixedSpec catalogue) ((run.execution.protocol (.inr none)).view) ∧
     ∀ (x : ValidInput o.input.domain) (v : Value), o.input.readMember v = .ok x.val →
       ∃ u, ffiMeasureInvoke p v (init.before x) = .ok (.queryable (run.root x).queryable) u ∧
-        (run.root x).mutex.atState (cfg.mixedNode catalogue).initial u := by
+        (run.root x).mutex.atState (cfg.mixedNode μ catalogue).initial u := by
   let privacy d := exactRDPFilterMap orders caps (fun e => o.input.covers e cfg.radius) d delta
   refine cfg.mixed_packed_view catalogue privacy key checked run init builtin ?_
   intro d g x y mapped close

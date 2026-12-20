@@ -46,13 +46,14 @@ structure RecursiveNode (X Q A H : Type) where
 
 /-- Inspect an actual observation atom without conditioning the law on
     finding a witness. A nonzero event cannot be empty. -/
-theorem observedSubmissionStepLaw.witness {atState : S → Void IO.RealWorld → Prop}
-    {call : EIO Error Value} {before : Entropy.Stream → Void IO.RealWorld} {t : S} {a : Option Value}
-    (nonzero : observedSubmissionStepLaw atState call before (t,a) ≠ 0) :
+theorem observedSubmissionStepLawOn.witness {Ω : Type} [MeasurableSpace Ω]
+    {μ : Measure Ω} {atState : S → Void IO.RealWorld → Prop}
+    {call : EIO Error Value} {before : Ω → Void IO.RealWorld} {t : S} {a : Option Value}
+    (nonzero : observedSubmissionStepLawOn μ atState call before (t,a) ≠ 0) :
     ∃ ω u, atState t u ∧ call (before ω) = submissionResponse a u := by
   by_contra no
   apply nonzero
-  change Entropy.iid {ω | ∃ u, atState t u ∧ call (before ω) = submissionResponse a u} = 0
+  change μ {ω | ∃ u, atState t u ∧ call (before ω) = submissionResponse a u} = 0
   have empty : {ω | ∃ u, atState t u ∧ call (before ω) = submissionResponse a u} = ∅ := by
     ext ω
     constructor
@@ -63,15 +64,33 @@ theorem observedSubmissionStepLaw.witness {atState : S → Void IO.RealWorld →
 
 /-- Requiring an untouched heap observation does not remove any mass
     when it is framed by the actual call. -/
-theorem observedSubmissionStepLaw.frame_eq {cell : Std.Mutex S} (mutex : SerialMutex cell)
-    (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld) (ambient : Void IO.RealWorld → Prop)
-    (frame : ∀ᵐ ω ∂Entropy.iid, ∀ a u, call (before ω) = submissionResponse a u → ambient u) :
-    observedSubmissionStepLaw (fun t u => mutex.atState t u ∧ ambient u) call before = submissionStepLaw mutex call before := by
+theorem observedSubmissionStepLawOn.frame_eq {Ω : Type} [MeasurableSpace Ω]
+    (μ : Measure Ω) {cell : Std.Mutex S} (mutex : SerialMutex cell)
+    (call : EIO Error Value) (before : Ω → Void IO.RealWorld) (ambient : Void IO.RealWorld → Prop)
+    (frame : ∀ᵐ ω ∂μ, ∀ a u, call (before ω) = submissionResponse a u → ambient u) :
+    observedSubmissionStepLawOn μ (fun t u => mutex.atState t u ∧ ambient u) call before =
+      observedSubmissionStepLawOn μ mutex.atState call before := by
   funext z
   obtain ⟨t,a⟩ := z
   apply measure_congr
   filter_upwards [frame] with ω hf
   exact ⟨fun ⟨u,ht,he⟩ => ⟨u,ht.1,he⟩,fun ⟨u,ht,he⟩ => ⟨u,⟨ht,hf a u he⟩,he⟩⟩
+
+/-- Inspect an actual observation atom without conditioning the law on
+    finding a witness. A nonzero event cannot be empty. -/
+theorem observedSubmissionStepLaw.witness {atState : S → Void IO.RealWorld → Prop}
+    {call : EIO Error Value} {before : Entropy.Stream → Void IO.RealWorld} {t : S} {a : Option Value}
+    (nonzero : observedSubmissionStepLaw atState call before (t,a) ≠ 0) :
+    ∃ ω u, atState t u ∧ call (before ω) = submissionResponse a u :=
+  observedSubmissionStepLawOn.witness nonzero
+
+/-- Requiring an untouched heap observation does not remove any mass
+    when it is framed by the actual call. -/
+theorem observedSubmissionStepLaw.frame_eq {cell : Std.Mutex S} (mutex : SerialMutex cell)
+    (call : EIO Error Value) (before : Entropy.Stream → Void IO.RealWorld) (ambient : Void IO.RealWorld → Prop)
+    (frame : ∀ᵐ ω ∂Entropy.iid, ∀ a u, call (before ω) = submissionResponse a u → ambient u) :
+    observedSubmissionStepLaw (fun t u => mutex.atState t u ∧ ambient u) call before = submissionStepLaw mutex call before :=
+  observedSubmissionStepLawOn.frame_eq Entropy.iid mutex call before ambient frame
 
 /-- For a leaf, either certified slot mode supplies the actual local
     kernel. The externally supplied enclosing frame is a heap condition
@@ -84,13 +103,23 @@ structure RecursiveLeafPlan {o : PackedOdometer} {d : Metric.Distance o.input.ki
   sameBinding : run.binding = b
   frame : ∀ᵐ ω ∂Entropy.iid, ∀ a u, b.queryable.submit q.packed (run.before ω) = submissionResponse a u → ambient u
 
-/-- A serial filter or fixed-slot leaf, with a checked one-shot catalogue.
-    Both use the existing `BudgetChildMode` laws; the binding function
-    must be the one captured by the parent's actual packed initializer. -/
-noncomputable def RecursiveNode.leaf {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
-    (m : BudgetChildMode) (catalogue : Q → SerialRequest o (· d))
-    (bind : ValidInput o.input.domain → Std.Mutex m.Slot → PackedQueryable) :
-    RecursiveNode (ValidInput o.input.domain) Q (Option Value) H where
+/-- Build a routed leaf from a conditional source and the law of submitting
+    to the actual registered child. The enclosing frame is checked in the
+    same world as the reply and finalized slot. -/
+noncomputable def RecursiveNode.leafOn {Ω : Type} [MeasurableSpace Ω] (μ : Measure Ω)
+    (m : BudgetChildMode) (request : Q → PackedMeasurement)
+    (spec : Protocol X Q (Option Value)) (project : m.Slot → spec.State)
+    (init_eq : ∀ x, spec.init x = Law.dirac (project (BudgetSlot.initial m.initial)))
+    (bind : X → Std.Mutex m.Slot → PackedQueryable)
+    (Plan : X → LiveBinding H m.Slot → Prop → m.Slot → Q → (Void IO.RealWorld → Prop) → Type)
+    (before : ∀ {x b live s q ambient}, Plan x b live s q ambient → Ω → Void IO.RealWorld)
+    (liveProof : ∀ {x b live s q ambient}, Plan x b live s q ambient → live)
+    (frameProof : ∀ {x b live s q ambient} (plan : Plan x b live s q ambient),
+      ∀ᵐ ω ∂μ, ∀ a u, b.queryable.submit (request q) (before plan ω) = submissionResponse a u → ambient u)
+    (localLaw : ∀ {x b live s q ambient} (plan : Plan x b live s q ambient),
+      (observedSubmissionStepLawOn μ b.mutex.atState (b.queryable.submit (request q)) (before plan)).push
+        (fun (t,a) => (project t,a)) = spec.step x (project s) q) :
+    RecursiveNode X Q (Option Value) H where
   Slot := m.Slot
   Below := Unit
   initial := BudgetSlot.initial m.initial
@@ -100,36 +129,48 @@ noncomputable def RecursiveNode.leaf {o : PackedOdometer} {d : Metric.Distance o
   emptyAt _ := trivial
   aligned _ _ := True
   emptyAligned _ := trivial
-  spec := m.protocol catalogue
-  project s := m.project s.1
-  init_eq _ := rfl
-  Plan x b _ live s q frame := RecursiveLeafPlan m x b live s.1 (catalogue q) frame
+  spec := spec
+  project s := project s.1
+  init_eq := init_eq
+  Plan x b _ live s q frame := Plan x b live s.1 q frame
   Returned {_ b _ _ _ q frame} plan t a u :=
-    b.mutex.atState t.1 u ∧ frame u ∧ ∃ ω, b.queryable.submit (catalogue q).packed (plan.run.before ω) = submissionResponse a u
+    b.mutex.atState t.1 u ∧ frame u ∧ ∃ ω, b.queryable.submit (request q) (before plan ω) = submissionResponse a u
   frames := by
     intro x b bound live s q frame plan t a u h
     exact ⟨fun _ => h.1,trivial,h.2.1⟩
   freezes := by
     intro x b bound live s q frame plan t a u dead _
-    exact (dead plan.liveProof).elim
+    exact (dead (liveProof plan)).elim
   preserves := by intros; trivial
   observe {_ b _ _ _ q frame} plan := by
-    let action := b.queryable.submit (catalogue q).packed
-    let before := plan.run.before
-    let raw := observedSubmissionStepLaw (fun t u => b.mutex.atState t u ∧ frame u) action before
-    have eq : raw = submissionStepLaw b.mutex action before :=
-      observedSubmissionStepLaw.frame_eq b.mutex action before frame plan.frame
+    let action := b.queryable.submit (request q)
+    let entry := before plan
+    let raw := observedSubmissionStepLawOn μ (fun t u => b.mutex.atState t u ∧ frame u) action entry
+    have eq : raw = observedSubmissionStepLawOn μ b.mutex.atState action entry :=
+      observedSubmissionStepLawOn.frame_eq μ b.mutex action entry frame (frameProof plan)
     refine ⟨raw.push (fun (t,a) => ((t,()),a)),?_,?_⟩
     · rw [Law.push_comp,eq]
-      have localLaw := plan.run.localLaw
-      rw [plan.sameBinding] at localLaw
-      exact localLaw
+      exact localLaw plan
     · intro t a hn
       obtain ⟨⟨v,b'⟩,same,nz⟩ := RegistryObservation.witness_of_push hn
       change ((v,()),b') = (t,a) at same
       cases same
-      obtain ⟨ω,u,⟨here,around⟩,call⟩ := observedSubmissionStepLaw.witness nz
+      obtain ⟨ω,u,⟨here,around⟩,call⟩ := observedSubmissionStepLawOn.witness nz
       exact ⟨u,here,around,ω,call⟩
+
+/-- A serial filter or fixed-slot leaf, with a checked one-shot catalogue.
+    Both use the existing `BudgetChildMode` laws; the binding function
+    must be the one captured by the parent's actual packed initializer. -/
+noncomputable def RecursiveNode.leaf {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    (m : BudgetChildMode) (catalogue : Q → SerialRequest o (· d))
+    (bind : ValidInput o.input.domain → Std.Mutex m.Slot → PackedQueryable) :
+    RecursiveNode (ValidInput o.input.domain) Q (Option Value) H :=
+  .leafOn Entropy.iid m (fun q => (catalogue q).packed) (m.protocol catalogue) m.project
+    (fun _ => rfl) bind (fun x b live s q frame => RecursiveLeafPlan m x b live s (catalogue q) frame)
+    (fun plan => plan.run.before) (fun plan => plan.liveProof) (fun plan => plan.frame) (fun plan => by
+      have h := plan.run.localLaw
+      rw [plan.sameBinding] at h
+      exact h)
 
 /-- Serial filter leaf using the native bound-filter closure. -/
 noncomputable def RecursiveNode.filterLeaf (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)

@@ -79,7 +79,7 @@ variable [Domain DI] [Metric MI] [MetricSpace DI MI]
     input; the original child protocol and its privacy map are unchanged
     except for transport along the stability map. -/
 def InteractiveMeasurement.preprocess (m : InteractiveMeasurement DO MO Q A)
-    (f : VerifiedTransformation DI MI DO MO)
+    (f : Transformation DI MI DO MO)
     (hd : f.outputDomain = m.inputDomain) (hm : f.outputMetric = m.inputMetric) :
     InteractiveMeasurement DI MI Q A where
   inputDomain := f.inputDomain

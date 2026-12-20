@@ -374,16 +374,16 @@ theorem concurrentSamplerView_law (child : I → Protocol X Q A)
 
 /-- A lifted verified leaf is initialized by the original sampler; subsequent
     queries return the stored release without another draw. -/
-theorem VerifiedMeasurement.reveal_samplerStep_law [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (x : ValidInput m.inputDomain)
+theorem Measurement.reveal_samplerStep_law [Domain D] [Metric K] [MetricSpace D K]
+    (m : Measurement D K A Id Compact.Sampler) (x : ValidInput m.inputDomain)
     (Q : Type) (a : A) (q : Q) :
     (Compact.Sampler.pure (a,a)).law = (m.reveal Q).protocol.step x a q :=
   Compact.Sampler.pure_law_dirac (a,a)
 
 /-- The executable sampler interpretation of a lifted leaf has the same
     law as its typed interactive measurement, at every finite horizon. -/
-theorem VerifiedMeasurement.reveal_samplerView_law [Domain D] [Metric K] [MetricSpace D K]
-    (m : VerifiedMeasurement D K A) (x : ValidInput m.inputDomain)
+theorem Measurement.reveal_samplerView_law [Domain D] [Metric K] [MetricSpace D K]
+    (m : Measurement D K A Id Compact.Sampler) (x : ValidInput m.inputDomain)
     (analyst : Analyst Q A) (n : Nat) :
     (viewSamplerProtocol (m.eval x.val) (fun a (_ : Q) => Compact.Sampler.pure (a,a))
       analyst n).law = (m.reveal Q).protocol.view x analyst n :=

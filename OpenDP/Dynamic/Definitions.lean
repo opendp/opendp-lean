@@ -1,7 +1,7 @@
 module
 
 public import OpenDP.Queryable
-public import OpenDP.Dynamic.Registry
+public import OpenDP.Dynamic.ContextualLaw
 public import Std.Data.HashMap
 
 @[expose] public section
@@ -10,31 +10,20 @@ set_option warningAsError true
 
 namespace OpenDP.Dynamic
 
-/-- A completed release commits its unused cursor. Foreign execution is
-    outside the replayable finite-tape sampler. -/
-abbrev Release := ReaderT IO.FS.Handle (StateT Compact.Cursor (EIO Error))
+abbrev SpaceKey.PureTrans (i o : SpaceKey) :=
+  @Transformation i.D i.M o.D o.M Id i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst _
 
-/-- The dynamic execution certificate retains unconditional support inclusion
-    and proves pathwise execution on successful prefixes of a faithful source.
-    It does not assume an output distribution. -/
-structure Release.Refines (r : Release A) (p : Compact.Sampler A) : Prop where
-  support : ∀ (h : IO.FS.Handle) (c : Compact.Cursor) (w : Void IO.RealWorld)
-    (a : A) (d : Compact.Cursor) (u : Void IO.RealWorld),
-    r h c w = .ok (a,d) u →
-      ∃ more : List Sampling.Byte, p.logical (c.view ++ more) = some (a,d.view)
-  follows : Entropy.Follows r p.logical
-
-abbrev SpaceKey.VerifiedTrans (i o : SpaceKey) :=
-  @VerifiedTransformation i.D i.M o.D o.M i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst
-
-abbrev SpaceKey.VerifiedMeas (i : SpaceKey) (a : Type) :=
-  @VerifiedMeasurement i.D i.M a i.domainInst i.metricInst i.spaceInst
+abbrev SpaceKey.SamplerMeas (i : SpaceKey) (a : Type) :=
+  @Measurement i.D i.M a Id Compact.Sampler i.domainInst i.metricInst i.spaceInst _
 
 abbrev SpaceKey.Trans (i o : SpaceKey) :=
-  @Transformation i.D i.M o.D o.M (Except Error) i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst
+  @Transformation i.D i.M o.D o.M (Except Error) i.domainInst i.metricInst i.spaceInst o.domainInst o.metricInst o.spaceInst _
 
 abbrev SpaceKey.Meas (i : SpaceKey) (a : Type) :=
-  @Measurement i.D i.M a (Except Error) Release i.domainInst i.metricInst i.spaceInst
+  @Internal.MeasurementProgram i.D i.M a (Except Error) Release i.domainInst i.metricInst i.spaceInst
+
+abbrev SpaceKey.LiveMeasurement (i : SpaceKey) (a : Type) :=
+  @Contextual.LiveMeasurement i.D i.M a i.domainInst i.metricInst i.spaceInst
 
 local instance (k : SpaceKey) : Domain k.D := k.domainInst
 local instance (k : SpaceKey) : Metric k.M := k.metricInst
@@ -84,11 +73,13 @@ inductive Value where
 
 def SpaceKey.Builtin (k : SpaceKey) : Prop := k.domain ≠ .host ∧ k.metric ≠ .host
 
-def lowerTransformation (i o : SpaceKey) (t : i.VerifiedTrans o) : i.Trans o :=
-  { inputDomain := t.inputDomain, inputMetric := t.inputMetric,
-         outputDomain := t.outputDomain, outputMetric := t.outputMetric,
-         eval := fun x => .ok (t.eval x), map := fun d => .ok (t.map d),
-    inputCompatible := t.inputCompatible, outputCompatible := t.outputCompatible }
+def lowerTransformation (i o : SpaceKey) (t : i.PureTrans o) (premise : Prop := True) : i.Trans o :=
+  .ofChecked t.inputDomain t.inputMetric t.outputDomain t.outputMetric
+    (fun x => .ok (t.eval x)) (fun d => .ok (t.map d)) t.inputCompatible t.outputCompatible premise
+    (fun _ => ⟨fun x hx => ⟨t.eval x,rfl,t.valid x hx⟩, by
+      intro x y d a b s hx hy hc ha hb hs
+      cases ha; cases hb; cases hs
+      exact t.stable x y d hx hy hc⟩)
 
 /-- The claim and its proof are erased. Keeping them at the private packing
     boundary makes a new source of certification a proof obligation. -/
@@ -102,18 +93,22 @@ structure Packed where
     Array (MomentCoordinate (MomentFieldIndex d)) × Std.HashMap (List Nat) (List (Nat × Rat)))
   certified : Prop
   sound : certified → input.Builtin ∧ output.Builtin ∧
-    ∃ t : input.VerifiedTrans output, value = lowerTransformation input output t
+    ∃ (t : input.PureTrans output) (premise : Prop), value = lowerTransformation input output t premise
+
+abbrev Packed.assumptions (p : Packed) : Prop := p.value.assumptions
+
+theorem Packed.valid (p : Packed) (h : p.assumptions) : p.value.IsSound := p.value.checked h
 
 /-- Descriptor and public-map agreement, with pathwise release correspondence.
     Constructors prove this contract; it is not an external assumption. -/
 structure MeasurementRefines [Domain D] [Metric M] [MetricSpace D M]
-    (r : Measurement D M A (Except Error) Release) (m : VerifiedMeasurement D M A) : Prop where
+    (r : Internal.MeasurementProgram D M A (Except Error) Release) (m : Measurement D M A Id Compact.Sampler) : Prop where
   domain : r.inputDomain = m.inputDomain
   metric : r.inputMetric = m.inputMetric
   map : ∀ d, r.map d = .ok (m.map d)
   eval : ∀ x, Release.Refines (r.eval x) (m.eval x)
 
-abbrev SpaceKey.MeasurementRefines (k : SpaceKey) (r : k.Meas A) (m : k.VerifiedMeas A) :=
+abbrev SpaceKey.MeasurementRefines (k : SpaceKey) (r : k.Meas A) (m : k.SamplerMeas A) :=
   OpenDP.Dynamic.MeasurementRefines r m
 
 /-- `certified` is the one-shot sampler contract: `sound` recovers the
@@ -125,10 +120,28 @@ abbrev SpaceKey.MeasurementRefines (k : SpaceKey) (r : k.Meas A) (m : k.Verified
 structure PackedMeasurement where
   private mk ::
   input : SpaceKey
-  value : input.Meas Value
+  measurement : input.LiveMeasurement Value
   interactive : Bool
   certified : Prop
   sound : certified → input.Builtin ∧ interactive = false ∧
-    ∃ m : input.VerifiedMeas Value, input.MeasurementRefines value m
+    ∃ m : input.SamplerMeas Value, input.MeasurementRefines measurement.toProgram m
+  private noninteractive : ∀ g, measurement.assumptions g → interactive = false
+
+/-- Projection used to state pathwise replay and execution equations. -/
+abbrev PackedMeasurement.value (p : PackedMeasurement) : p.input.Meas Value := p.measurement.toProgram
+
+abbrev PackedMeasurement.assumptions (p : PackedMeasurement) (g : NativeSession.Guard) : Prop :=
+  p.measurement.assumptions g
+
+theorem PackedMeasurement.valid (p : PackedMeasurement) (g : NativeSession.Guard)
+    (h : p.assumptions g) : p.interactive = false ∧ Contextual.Sound g p.value :=
+  ⟨p.noninteractive g h, p.measurement.checked g h⟩
+
+private abbrev PackedMeasurement.ofProgram (k : SpaceKey) (r : k.Meas Value) (interactive : Bool)
+    (cert : Prop) (sound : cert → k.Builtin ∧ interactive = false ∧
+      ∃ m : k.SamplerMeas Value, k.MeasurementRefines r m)
+    (premise : NativeSession.Guard → Prop)
+    (valid : ∀ g, premise g → interactive = false ∧ Contextual.Sound g r) : PackedMeasurement :=
+  ⟨k, ⟨r, premise, fun g h => (valid g h).2⟩, interactive, cert, sound, fun g h => (valid g h).1⟩
 
 end OpenDP.Dynamic

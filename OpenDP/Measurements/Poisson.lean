@@ -19,7 +19,7 @@ set_option warningAsError true
     extension is independent of whether the bound came from a profile,
     approximate DP, or a Rényi-to-profile conversion. -/
 theorem poissonRelease_group_bound [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m : PoissonAccountingInput D B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
@@ -28,21 +28,21 @@ theorem poissonRelease_group_bound [Domain D]
     (hcut : 1+(((num : Rat)/den : Rat) : ℝ)*(Real.exp (a : ℝ)-1) ≤ Real.exp (e : ℝ))
     (hbound : ∀ u v, Domain.member m.inputDomain u → Domain.member m.inputDomain v →
       SymmetricClose u v 1 → ∀ event,
-      Law.mass (m.eval u).law event ≤ ENNReal.ofReal (Real.exp (a : ℝ)) *
-        Law.mass (m.eval v).law event+ENNReal.ofReal d)
+      Law.mass (m.eval u) event ≤ ENNReal.ofReal (Real.exp (a : ℝ)) *
+        Law.mass (m.eval v) event+ENNReal.ofReal d)
     (xs ys : List (Domain.Carrier D)) (n : Nat)
     (hx : Domain.member m.inputDomain xs) (hy : Domain.member m.inputDomain ys)
     (hxy : SymmetricClose xs ys n) (event : B → Bool) :
     let q : Rat := (num : Rat)/den
-    let p := ((poissonSample num den hd hn xs).bind m.eval).law
-    let r := ((poissonSample num den hd hn ys).bind m.eval).law
+    let p := poissonKernel num den hd hn xs m.eval
+    let r := poissonKernel num den hd hn ys m.eval
     Law.mass p event ≤ ENNReal.ofReal (Real.exp ((n : ℝ)*(e : ℝ))) * Law.mass r event +
       ENNReal.ofReal ((q : ℝ)*(n : ℝ)*d*Real.exp ((↑(n-1) : ℝ)*(e : ℝ))) := by
   dsimp only
   let q : Rat := (num : Rat)/den
   let c := ENNReal.ofReal (Real.exp (e : ℝ))
   let s := ENNReal.ofReal ((q : ℝ)*d)
-  let release (u : List (Domain.Carrier D)) := (poissonSample num den hd hn u).bind m.eval
+  let release (u : List (Domain.Carrier D)) := poissonKernel num den hd hn u m.eval
   have hq : 0 ≤ (q : ℝ) := by dsimp [q]; positivity
   have hc : 1 ≤ c := by
     dsimp [c]
@@ -50,14 +50,14 @@ theorem poissonRelease_group_bound [Domain D]
     apply ENNReal.ofReal_le_ofReal
     have he' : 0 ≤ (e : ℝ) := by exact_mod_cast he
     simpa using Real.exp_le_exp.mpr he'
-  have hgroup : Law.mass (release xs).law event ≤
-      groupEventBound c s n (Law.mass (release ys).law event) := by
+  have hgroup : Law.mass (release xs) event ≤
+      groupEventBound c s n (Law.mass (release ys) event) := by
     apply symmetricGroupBound (Domain.member m.inputDomain.elementDomain)
-      (fun w => Law.mass (release w).law event) c s hc
+      (fun w => Law.mass (release w) event) c s hc
     · intro w z hp hw
       have hm : Domain.member m.inputDomain w := ⟨by simp [hsize],hw⟩
       exact congrArg (fun l : Law B => l.mass event)
-        (poissonRelease_perm_member _ hsize _ _ hd hn w z hm hp m.eval
+        (poissonKernel_perm_member _ hsize _ _ hd hn w z hm hp m.eval
           (m.perm_law hzero hsize))
     · intro x w hx' hw
       have hm : Domain.member m.inputDomain w := ⟨by simp [hsize],hw⟩
@@ -130,7 +130,7 @@ private theorem groupCertificate_sound (a d : Rat) (n : Nat) (ha : 0 ≤ a)
 /-- The direct approximate-DP certificate for a sampled release, using
     the same group-distance proof as the amplified profile. -/
 theorem poissonDirect_sound [Domain D]
-    (m : VerifiedMeasurement (VectorDomain D) SymmetricDistance B)
+    (m : PoissonAccountingInput D B)
     (hsize : m.inputDomain.size = none)
     (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (hzero : (m.map (0 : Nat)).forward.zeroBound = true)
@@ -141,8 +141,8 @@ theorem poissonDirect_sound [Domain D]
     (hu : Domain.member m.inputDomain u) (hv : Domain.member m.inputDomain v)
     (h : SymmetricClose u v n) :
     (poissonGroupCertificate ((num : Rat)/den) e b.delta n).Holds
-      ((poissonSample num den hd hn u).bind m.eval).law
-      ((poissonSample num den hd hn v).bind m.eval).law := by
+      (poissonKernel num den hd hn u m.eval)
+      (poissonKernel num den hd hn v m.eval) := by
   let q : Rat := (num : Rat)/den
   let a := poissonEpsilonUpper q e
   let d := q*b.delta
@@ -151,13 +151,13 @@ theorem poissonDirect_sound [Domain D]
   have ha := poissonEpsilonUpper_sound q e hq hq1 he0
   have hd' : 0 ≤ d := mul_nonneg hq hd0
   apply groupCertificate_sound a d n ha.1 hd' _ _
-    (poissonRelease_normalized _ hsize _ _ hd hn u m.eval hu m.normalized)
+    (poissonKernel_normalized _ hsize _ _ hd hn u m.eval hu m.normalized)
   intro event
   have hbound (x y : List (Domain.Carrier D))
       (hx : Domain.member m.inputDomain x) (hy : Domain.member m.inputDomain y)
       (hc : SymmetricClose x y 1) (ev : B → Bool) :
-      Law.mass (m.eval x).law ev ≤ ENNReal.ofReal (Real.exp (e : ℝ)) *
-        Law.mass (m.eval y).law ev+ENNReal.ofReal (b.delta : ℝ) :=
+      Law.mass (m.eval x) ev ≤ ENNReal.ofReal (Real.exp (e : ℝ)) *
+        Law.mass (m.eval y) ev+ENNReal.ofReal (b.delta : ℝ) :=
     ((m.private' x y (1 : Nat) hx hy hc).1.1 b hb).2.2.2.2 _
       (by rw [decode_epsilon _ _ he]) ev
   have hh := poissonRelease_group_bound m hsize num den hd hn hzero e a

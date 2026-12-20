@@ -117,20 +117,20 @@ def makeGroupedMomentCalendarMap {E : Type} [Domain E]
     (pack : List (Nat × Array FloatArray) → Domain.Carrier E)
     (hpack : ∀ xs, Domain.member d.calendar xs → Domain.member target (pack xs))
     (hperm : ∀ xs ys, xs.Perm ys → pack xs = pack ys) :
-    VerifiedTransformation (MomentDatasetDomain MomentGroupedCalendarDomain)
+    Transformation (MomentDatasetDomain MomentGroupedCalendarDomain)
       SymmetricDistance (MomentDatasetDomain E) SymmetricDistance :=
   let keys := List.range d.groups
   let f (rs : List (Nat × (Nat × Array FloatArray))) := pack (rs.map Prod.snd)
-  {
-    inputDomain := momentDatasetDomain d n false
-    inputMetric := .unit
-    outputDomain := momentDatasetDomain target d.groups true
-    outputMetric := .unit
-    eval := momentGroupMap keys Prod.fst f
-    map dist := 2*dist
-    inputCompatible := True.intro
-    outputCompatible := True.intro
-    valid xs hx := by
+  .ofPure
+    (momentDatasetDomain d n false)
+    (.unit)
+    (momentDatasetDomain target d.groups true)
+    (.unit)
+    (momentGroupMap keys Prod.fst f)
+    (fun dist => 2*dist)
+    (True.intro)
+    (True.intro)
+    (fun xs hx => by
       refine ⟨⟨?_,?_⟩,?_⟩
       · simp [momentGroupMap,keys,momentDatasetDomain]
       · intro y hy
@@ -140,15 +140,15 @@ def makeGroupedMomentCalendarMap {E : Type} [Domain E]
         intro r hr
         obtain ⟨x,hx',rfl⟩ := List.mem_map.mp hr
         exact (hx.1.2 x (List.mem_filter.mp hx').1).2
-      · simp [momentGroupMap,keys,momentDatasetDomain]
-    stable xs ys dist _ _ h := by
+      · simp [momentGroupMap,keys,momentDatasetDomain])
+    (fun xs ys dist _ _ h => by
       exact momentGroupMap_close keys List.nodup_range Prod.fst f
-        (fun a b h => hperm _ _ (h.map Prod.snd)) xs ys dist h }
+        (fun a b h => hperm _ _ (h.map Prod.snd)) xs ys dist h)
 
 /-- Complete occupied units can feed centered and uncentered workloads
     together, while each raw row edit still changes at most one group. -/
 def makeGroupedMomentCalendarUnits (d : MomentGroupedCalendarDomain) (n : Nat) :
-    VerifiedTransformation (MomentDatasetDomain MomentGroupedCalendarDomain)
+    Transformation (MomentDatasetDomain MomentGroupedCalendarDomain)
       SymmetricDistance (MomentDatasetDomain MomentCalendarDomain) SymmetricDistance :=
   makeGroupedMomentCalendarMap d n d.calendar (momentCalendarRecords d.calendar.slots)
     (momentCalendarRecords_member d.calendar) (momentCalendarRecords_perm d.calendar.slots)
@@ -156,7 +156,7 @@ def makeGroupedMomentCalendarUnits (d : MomentGroupedCalendarDomain) (n : Nat) :
 /-- Ordinary packing retains the optional occupancy layout. -/
 def makeGroupedMomentCalendar? (d : MomentGroupedCalendarDomain) (n : Nat)
     (occupancy : Bool := false) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentGroupedCalendarDomain)
+    Option (Transformation (MomentDatasetDomain MomentGroupedCalendarDomain)
       SymmetricDistance (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) :=
   let zero := d.calendar.row.fields.map fun field => (⟨Array.replicate field.width 0⟩ : FloatArray)
   letI := d.calendar.row.memberDecidable zero
@@ -174,7 +174,7 @@ def makeGroupedMomentCalendar? (d : MomentGroupedCalendarDomain) (n : Nat)
     account for one raw row edit using each block's local certificate. -/
 def makeGroupedCalendarBlocks? (d : MomentGroupedCalendarDomain) (n : Nat)
     (blocks : List (CertifiedCalendarBlock d.calendar)) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentGroupedCalendarDomain)
+    Option (Transformation (MomentDatasetDomain MomentGroupedCalendarDomain)
       SymmetricDistance FloatArrayDomain (L2Distance Rat)) := do
   let b := CertifiedUnitBlock.concat (blocks.map CertifiedCalendarBlock.unit)
   let k := b.coordinates.length
@@ -231,7 +231,7 @@ def makeGroupedCalendarBlocks? (d : MomentGroupedCalendarDomain) (n : Nat)
         ((group.eval xs).map ideal).sum =
           (momentGroupMap (List.range d.groups) Prod.fst f xs).sum := by
       simp only [group,makeGroupedMomentCalendarUnits,makeGroupedMomentCalendarMap,
-        momentGroupMap,List.map_map,Function.comp_def,f]
+        Transformation.ofPure,momentGroupMap,List.map_map,Function.comp_def,f]
       rfl
     some (makeApproxMoments (momentDatasetDomain d n false) compute
       (fun dist => (dist : Rat)*C) (fun _ => mul_nonneg (Nat.cast_nonneg _) h.1) E h.2.2.1 (by

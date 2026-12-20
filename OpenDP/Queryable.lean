@@ -100,7 +100,7 @@ def runBudgetQuery [Monad T] [MonadLiftT BaseIO T] [MonadFinally T]
 /-- Shared stateful driver. The caller must establish the query contracts
     at construction and supply faithful execution of the two effects.
     The remaining budget belongs to the closure, not to its copies. -/
-def newBudgetQueryableWith {F S : Type → Type} (domain : D) (metric : K)
+def newBudgetQueryableWith {F S : Type → Type} [MeasurementEffect F S] (domain : D) (metric : K)
     (d : Metric.Distance K) (x : ValidInput domain) (initial : R)
     (charge : R → PrivacyGuarantee → Option R)
     (runMap : F PrivacyGuarantee → IO PrivacyGuarantee)
@@ -113,7 +113,7 @@ def newBudgetQueryableWith {F S : Type → Type} (domain : D) (metric : K)
     else pure none
 
 /-- A fully adaptive pure-DP filter. -/
-def newPureDPQueryableWith {F S : Type → Type} (domain : D) (metric : K)
+def newPureDPQueryableWith {F S : Type → Type} [MeasurementEffect F S] (domain : D) (metric : K)
     (d : Metric.Distance K) (x : ValidInput domain) (budget : Rat)
     (runMap : F PrivacyGuarantee → IO PrivacyGuarantee)
     (runRelease : S A → IO A) :
@@ -130,14 +130,14 @@ structure VerifiedQueryable (D K A : Type) [Domain D] [Metric K] where
     (Domain.Carrier D → IO A) → IO (Option A)
 
 @[no_expose] def VerifiedQueryable.query (q : VerifiedQueryable D K A)
-    (m : VerifiedMeasurement D K A) : IO (Option A) :=
+    (m : Measurement D K A Id Compact.Sampler) : IO (Option A) :=
   q.execute m.inputDomain m.inputMetric m.map (fun x => do
     let h ← IO.FS.Handle.mk "/dev/urandom" .read
     let c : Compact.Cursor := ⟨ByteArray.empty,0,Nat.zero_le _⟩
     let (a,_) ← (m.eval x).runBuffered h c
     return a)
 
-instance : CoeFun (VerifiedQueryable D K A) (fun _ => VerifiedMeasurement D K A → IO (Option A)) :=
+instance : CoeFun (VerifiedQueryable D K A) (fun _ => Measurement D K A Id Compact.Sampler → IO (Option A)) :=
   ⟨VerifiedQueryable.query⟩
 
 private def newVerifiedQueryable (domain : D) (metric : K)

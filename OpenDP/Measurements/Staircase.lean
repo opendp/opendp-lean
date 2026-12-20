@@ -153,46 +153,48 @@ def makeVectorL1Staircase [LE A] [IntegerCarrier A] [ExactRatCast Q]
     (domain : VectorDomain (IntDomain A)) (metric : L1Distance Q)
     (delta r en ed : Nat) (hd : 0 < delta) (hr : 0 < r ∧ r ≤ delta)
     (he : 0 < en) (hed : 0 < ed) :
-    VerifiedMeasurement (VectorDomain (IntDomain A)) (L1Distance Q) (List A) :=
+    Measurement (VectorDomain (IntDomain A)) (L1Distance Q) (List A) Id Compact.Sampler :=
   let p := fun n => Sampler.discreteL1Staircase n delta r en ed hd he hed
   let eval := fun (x : List A) => staircaseAt p (x.map IntegerCarrier.embed)
   let eps := fun d => (en : Rat)*(staircaseGroups delta d : Rat)/ed
-  let m : VerifiedMeasurement (VectorDomain (IntDomain A)) L1Distance (List Int) := {
+  let m : Measurement (VectorDomain (IntDomain A)) L1Distance (List Int) Id Compact.Sampler := {
     inputDomain := domain
     inputMetric := .unit
     inputCompatible := True.intro
     eval := eval
     map d := PrivacyGuarantee.pureDP (Numerics.roundUp (eps d))
-    normalized x _ := staircaseAt_normalized p
-      (fun n => Sampler.discreteL1Staircase_normalized n delta r en ed hd he hed) _
-    private' x y d _ _ h := by
-      have h := (integralRadiusClose_nat d
-        (fun r => x.length = y.length ∧ coordinateDistance 1 x y ≤ r)).mp h
-      have bound (u v : List A) (hl : u.length = v.length)
-          (hb : coordinateDistance 1 u v ≤ d) :
-          MaxDivergence.Holds (Numerics.roundUp (eps d)) (eval u).law (eval v).law := by
-        apply MaxDivergence.of_point_bound
-        · dsimp [eps]
-          positivity
-        · intro z
-          have hl' : (u.map IntegerCarrier.embed).length =
-              (v.map IntegerCarrier.embed).length := by simpa using hl
-          have hrad := staircaseL1_radius_bound u v z hl
-          have hrad' : Sampler.l1Radius
-              (staircaseTranslate ((v.map IntegerCarrier.embed).map Neg.neg) z) ≤
-              Sampler.l1Radius
-                (staircaseTranslate ((u.map IntegerCarrier.embed).map Neg.neg) z) +
-                delta*staircaseGroups delta d :=
-            hrad.trans (Nat.add_le_add_left (hb.trans (staircaseGroups_covers delta d hd)) _)
-          have hp := staircaseAt_point p Sampler.l1Radius delta r en ed
-            (staircaseGroups delta d) hd hed
-            (fun n => Sampler.discreteL1Staircase_law n delta r en ed hd he hed hr.2)
-            (u.map IntegerCarrier.embed) (v.map IntegerCarrier.embed) z hl' hrad'
-          dsimp [eval,eps]
-          push_cast
-          exact hp
-      exact PrivacyGuarantee.pureDP_sound _ _ _ (bound x y h.1 h.2)
-        (bound y x h.1.symm (by rw [coordinateDistance_comm 1 y x]; exact h.2))
+    checked := fun _ _ => {
+      normalized x _ := staircaseAt_normalized p
+        (fun n => Sampler.discreteL1Staircase_normalized n delta r en ed hd he hed) _
+      private' x y d _ _ h := by
+        have h := (integralRadiusClose_nat d
+          (fun r => x.length = y.length ∧ coordinateDistance 1 x y ≤ r)).mp h
+        have bound (u v : List A) (hl : u.length = v.length)
+            (hb : coordinateDistance 1 u v ≤ d) :
+            MaxDivergence.Holds (Numerics.roundUp (eps d)) (eval u).law (eval v).law := by
+          apply MaxDivergence.of_point_bound
+          · dsimp [eps]
+            positivity
+          · intro z
+            have hl' : (u.map IntegerCarrier.embed).length =
+                (v.map IntegerCarrier.embed).length := by simpa using hl
+            have hrad := staircaseL1_radius_bound u v z hl
+            have hrad' : Sampler.l1Radius
+                (staircaseTranslate ((v.map IntegerCarrier.embed).map Neg.neg) z) ≤
+                Sampler.l1Radius
+                  (staircaseTranslate ((u.map IntegerCarrier.embed).map Neg.neg) z) +
+                  delta*staircaseGroups delta d :=
+              hrad.trans (Nat.add_le_add_left (hb.trans (staircaseGroups_covers delta d hd)) _)
+            have hp := staircaseAt_point p Sampler.l1Radius delta r en ed
+              (staircaseGroups delta d) hd hed
+              (fun n => Sampler.discreteL1Staircase_law n delta r en ed hd he hed hr.2)
+              (u.map IntegerCarrier.embed) (v.map IntegerCarrier.embed) z hl' hrad'
+            dsimp [eval,eps]
+            push_cast
+            exact hp
+        exact PrivacyGuarantee.pureDP_sound _ _ _ (bound x y h.1 h.2)
+          (bound y x h.1.symm (by rw [coordinateDistance_comm 1 y x]; exact h.2))
+    }
   }
   (m.postprocess (vectorReleaseFinish domain)).withDistance metric integralRadius True.intro
     (by

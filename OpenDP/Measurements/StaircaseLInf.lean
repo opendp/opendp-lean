@@ -88,7 +88,7 @@ def staircaseLInfKernel
     (domain : VectorDomain (IntDomain Int)) (metric : LInfDistance Nat)
     (delta r en ed : Nat) (hd : 0 < delta) (hr : 0 < r ∧ r ≤ delta)
     (he : 0 < en) (hed : 0 < ed) :
-    VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) (List Int) :=
+    Measurement (VectorDomain (IntDomain Int)) (LInfDistance Nat) (List Int) Id Compact.Sampler :=
   let p := fun n => Sampler.discreteLInfStaircase n delta r en ed hd he hed
   {
     inputDomain := domain
@@ -97,18 +97,20 @@ def staircaseLInfKernel
     eval := staircaseAt p
     map d := PrivacyGuarantee.pureDP (Numerics.roundUp
       ((en : Rat)*(staircaseGroups delta d : Rat)/ed))
-    normalized x _ := staircaseAt_normalized p
-      (fun n => Sampler.discreteLInfStaircase_normalized n delta r en ed hd he hed) x
-    private' x y d _ _ h := by
-      have h := (integralRadiusClose_nat d (integerLInfClose metric x y)).mp h
-      exact staircaseLInf_private delta r en ed d hd hr he hed x y h.1 h.2.1
+    checked := fun _ _ => {
+      normalized x _ := staircaseAt_normalized p
+        (fun n => Sampler.discreteLInfStaircase_normalized n delta r en ed hd he hed) x
+      private' x y d _ _ h := by
+        have h := (integralRadiusClose_nat d (integerLInfClose metric x y)).mp h
+        exact staircaseLInf_private delta r en ed d hd hr he hed x y h.1 h.2.1
+    }
   }
 
 def makeVectorIntLInfStaircase [ExactRatCast Q]
     (domain : VectorDomain (IntDomain Int)) (metric : LInfDistance Q)
     (delta r en ed : Nat) (hd : 0 < delta) (hr : 0 < r ∧ r ≤ delta)
     (he : 0 < en) (hed : 0 < ed) :
-    VerifiedMeasurement (VectorDomain (IntDomain Int)) (LInfDistance Q) (List Int) :=
+    Measurement (VectorDomain (IntDomain Int)) (LInfDistance Q) (List Int) Id Compact.Sampler :=
   let m := staircaseLInfKernel domain ⟨metric.monotonic⟩ delta r en ed hd hr he hed
   (m.postprocess (vectorReleaseFinish domain)).withDistance metric integralRadius True.intro
     (by
@@ -119,7 +121,7 @@ def makeVectorNatLInfStaircase [ExactRatCast Q]
     (domain : VectorDomain (IntDomain Nat)) (metric : LInfDistance Q)
     (delta r en ed : Nat) (hd : 0 < delta) (hr : 0 < r ∧ r ≤ delta)
     (he : 0 < en) (hed : 0 < ed) :
-    VerifiedMeasurement (VectorDomain (IntDomain Nat)) (LInfDistance Q) (List Nat) :=
+    Measurement (VectorDomain (IntDomain Nat)) (LInfDistance Q) (List Nat) Id Compact.Sampler :=
   let target : VectorDomain (IntDomain Int) := {elementDomain := {}}
   let m := staircaseLInfKernel target ⟨metric.monotonic⟩ delta r en ed hd hr he hed
   let lifted := m.withInput domain metric True.intro (List.map Int.ofNat) integralRadius

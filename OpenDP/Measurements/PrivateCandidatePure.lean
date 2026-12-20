@@ -13,48 +13,39 @@ open Compact (Sampler)
 
 set_option warningAsError true
 
-theorem candidateMass_le_one (p : Sampler A) (e : A → Bool) :
-    Law.mass p.law e ≤ 1 := by
-  apply le_trans _ p.subprobability
-  unfold Law.mass
-  apply tsum_le_tsum
-  intro a
-  change (if e a then p.law a else 0) ≤ p.law a
-  split <;> simp
-
-theorem candidateMass_complement (p : Sampler A) (hp : p.Normalized) (e : A → Bool) :
-    (Law.mass p.law (fun a => !e a)).toReal = 1-(Law.mass p.law e).toReal := by
-  have h : Law.mass p.law e + Law.mass p.law (fun a => !e a) = 1 := by
+theorem candidateMass_complement (p : Law A) (hp : p.IsProbability) (e : A → Bool) :
+    (Law.mass p (fun a => !e a)).toReal = 1-(Law.mass p e).toReal := by
+  have h : Law.mass p e + Law.mass p (fun a => !e a) = 1 := by
     unfold Law.mass
     rw [← tsum_add]
-    change (∑' a, p.law a) = 1 at hp
+    change (∑' a, p a) = 1 at hp
     rw [← hp]
     apply tsum_congr
     intro a
     cases he : e a <;> simp [he]
-  have hf (f : A → Bool) : Law.mass p.law f ≠ ∞ :=
-    ne_top_of_le_ne_top (by simp) (candidateMass_le_one p f)
+  have hf (f : A → Bool) : Law.mass p f ≠ ∞ :=
+    ne_top_of_le_ne_top (by simp) (p.mass_le_one_of_probability hp f)
   have hr := congrArg ENNReal.toReal h
   rw [ENNReal.toReal_add (hf e) (hf _),ENNReal.toReal_one] at hr
   linarith
 
-theorem candidateMass_real_dom (p q : Sampler A) (c : ℝ) (hc : 0 ≤ c)
-    (h : ∀ a, p.law a ≤ ENNReal.ofReal c*q.law a) (e : A → Bool) :
-    (Law.mass p.law e).toReal ≤ c*(Law.mass q.law e).toReal := by
-  have hm := Law.mass_le_mul p.law q.law _ h e
-  have hf : ENNReal.ofReal c*Law.mass q.law e ≠ ∞ :=
+theorem candidateMass_real_dom (p q : Law A) (hq : q.IsProbability) (c : ℝ) (hc : 0 ≤ c)
+    (h : ∀ a, p a ≤ ENNReal.ofReal c*q a) (e : A → Bool) :
+    (Law.mass p e).toReal ≤ c*(Law.mass q e).toReal := by
+  have hm := Law.mass_le_mul p q _ h e
+  have hf : ENNReal.ofReal c*Law.mass q e ≠ ∞ :=
     ENNReal.mul_ne_top ENNReal.ofReal_ne_top
-      (ne_top_of_le_ne_top (by simp) (candidateMass_le_one q e))
+      (ne_top_of_le_ne_top (by simp) (q.mass_le_one_of_probability hq e))
   have hr := ENNReal.toReal_mono hf hm
   simpa [ENNReal.toReal_mul,ENNReal.toReal_ofReal hc] using hr
 
 /-- A normalized discrete law supplies both score CDFs and their
     complements. The reverse privacy direction controls the complements. -/
-theorem candidateMass_tail_dom (p q : Sampler A) (hp : p.Normalized) (hq : q.Normalized)
+theorem candidateMass_tail_dom (p q : Law A) (hp : p.IsProbability) (hq : q.IsProbability)
     (c : ℝ) (hc : 0 ≤ c)
-    (h : ∀ a, q.law a ≤ ENNReal.ofReal c*p.law a) (e : A → Bool) :
-    1-(Law.mass q.law e).toReal ≤ c*(1-(Law.mass p.law e).toReal) := by
-  have hm := candidateMass_real_dom q p c hc h (fun a => !e a)
+    (h : ∀ a, q a ≤ ENNReal.ofReal c*p a) (e : A → Bool) :
+    1-(Law.mass q e).toReal ≤ c*(1-(Law.mass p e).toReal) := by
+  have hm := candidateMass_real_dom q p hp c hc h (fun a => !e a)
   rw [candidateMass_complement q hq e,candidateMass_complement p hp e] at hm
   exact hm
 
@@ -180,18 +171,18 @@ theorem candidateWeight_cap (count : Sampler Nat) (r s m : ℝ) (l u : ℝ≥0�
 /-- Directional privacy of a random maximum with negative-binomial
     derivative shape. Forward and reverse bounds need not coincide.
     The count-zero output has the same mass on both datasets. -/
-theorem randomMaximum_pure [LinearOrder S] (count : Sampler Nat) (p q : Sampler A)
-    (score : A → S) (hp : p.Normalized) (hq : q.Normalized)
+theorem randomMaximum_pure [LinearOrder S] (count : Sampler Nat) (p q : Law A)
+    (score : A → S) (hp : p.IsProbability) (hq : q.IsProbability)
     (r s m cf cr : ℝ)
     (hr : 0 ≤ r ∧ r < 1) (hs : 0 ≤ s) (hm : 0 ≤ m)
     (hf : 1 ≤ cf) (hb : 1 ≤ cr)
-    (hforward : ∀ a, p.law a ≤ ENNReal.ofReal cf*q.law a)
-    (hreverse : ∀ a, q.law a ≤ ENNReal.ofReal cr*p.law a)
+    (hforward : ∀ a, p a ≤ ENNReal.ofReal cf*q a)
+    (hreverse : ∀ a, q a ≤ ENNReal.ofReal cr*p a)
     (hderiv : ∀ t ∈ Set.Icc (0 : ℝ) 1,
       HasSum (fun n : Nat => (n+1 : ℝ)*(count.law (n+1)).toReal*t^n)
         (m*((1-r)/(1-r*t))^s)) :
-    ∀ z, (randomMaximum count p score).law z ≤
-      ENNReal.ofReal (cf*cr^s)*(randomMaximum count q score).law z := by
+    ∀ z, (randomMaximumLaw count.law p score) z ≤
+      ENNReal.ofReal (cf*cr^s)*(randomMaximumLaw count.law q score) z := by
   have hc : 0 ≤ cf := by linarith
   have hd : 0 ≤ cr := by linarith
   have hk : 1 ≤ cr^s := by
@@ -199,7 +190,7 @@ theorem randomMaximum_pure [LinearOrder S] (count : Sampler Nat) (p q : Sampler 
   intro z
   cases z with
   | none =>
-    rw [randomMaximum_none,randomMaximum_none]
+    rw [randomMaximumLaw_none,randomMaximumLaw_none]
     have h1 : 1 ≤ cf*cr^s := by nlinarith [mul_nonneg (sub_nonneg.mpr hf) (sub_nonneg.mpr hk)]
     have h2 : (1 : ℝ≥0∞) ≤ ENNReal.ofReal (cf*cr^s) := by
       exact_mod_cast (ENNReal.ofReal_le_ofReal h1)
@@ -207,18 +198,18 @@ theorem randomMaximum_pure [LinearOrder S] (count : Sampler Nat) (p q : Sampler 
   | some z =>
     let el : A → Bool := fun a => decide (score a < score z)
     let eu : A → Bool := fun a => decide (score a ≤ score z)
-    let l (v : Sampler A) := Law.mass v.law el
-    let u (v : Sampler A) := Law.mass v.law eu
-    have hlu (v : Sampler A) : l v ≤ u v := by
+    let l (v : Law A) := Law.mass v el
+    let u (v : Law A) := Law.mass v eu
+    have hlu (v : Law A) : l v ≤ u v := by
       unfold l u Law.mass
       apply tsum_le_tsum
       intro a
       by_cases ha : score a < score z
       · simp [el,eu,ha,ha.le]
       · simp [el,ha]
-    have hu (v : Sampler A) : u v ≤ 1 := candidateMass_le_one v eu
+    have hu (v : Law A) (hv : v.IsProbability) : u v ≤ 1 := v.mass_le_one_of_probability hv eu
     have hw' := candidateWeight_dom count r s m cr (l p) (u p) (l q) (u q)
-      hr hs hm hd ⟨hlu p,hu p⟩ ⟨hlu q,hu q⟩
+      hr hs hm hd ⟨hlu p,hu p hp⟩ ⟨hlu q,hu q hq⟩
       (by
         have h := mul_le_mul_of_nonneg_left
           (candidateMass_tail_dom p q hp hq cr hd hreverse el) hr.1
@@ -233,12 +224,12 @@ theorem randomMaximum_pure [LinearOrder S] (count : Sampler Nat) (p q : Sampler 
         change 1-r*(u q).toReal ≤ cr*(1-r*(u p).toReal)
         change r*(1-(u q).toReal) ≤ r*(cr*(1-(u p).toReal)) at h
         nlinarith only [h,h']) hderiv
-    rw [randomMaximum_some,randomMaximum_some]
-    change p.law z * randomMaximumWeight count (l p) (u p) ≤
-      ENNReal.ofReal (cf*cr^s)*(q.law z*randomMaximumWeight count (l q) (u q))
+    rw [randomMaximumLaw_some,randomMaximumLaw_some]
+    change p z * randomMaximumWeight count (l p) (u p) ≤
+      ENNReal.ofReal (cf*cr^s)*(q z*randomMaximumWeight count (l q) (u q))
     rw [ENNReal.ofReal_mul hc]
     calc
-      _ ≤ (ENNReal.ofReal cf*q.law z) *
+      _ ≤ (ENNReal.ofReal cf*q z) *
           (ENNReal.ofReal (cr^s)*randomMaximumWeight count (l q) (u q)) :=
         mul_le_mul' (hforward z) hw'
       _ = _ := by ac_rfl

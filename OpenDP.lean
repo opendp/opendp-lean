@@ -359,7 +359,7 @@ def packPlannedRowMoments? (d : MomentDatasetDomain MomentFieldDomain)
   let build (p : RowMomentPlan domain) := makeCertifiedFieldBlocks? domain d.maxRows p.blocks fixed
   let baseline ← build base
   let pack (p : RowMomentPlan domain)
-      (t : VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+      (t : Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
         FloatArrayDomain (L2Distance Rat)) :=
     packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
       (if views then some (rowPlanValue p) else none) (some ⟨domain,p.terms,p.basis⟩)
@@ -1756,9 +1756,9 @@ def ffiTemporalFitSelection (source target : Packed) : Option Value := do
     factor is appended inside each complete protected unit. -/
 def makeGroupedLinearLayout? {K : Type} (d : MomentGroupedDomain K) (carrier : Nat)
     (key : SpaceKey) (desc : Value) (person : List Nat) (columns : List (List Nat)) (random : Bool) (panel : Nat)
-    (pack : VerifiedTransformation (MomentGroupedDomain K) SymmetricDistance
+    (pack : Transformation (MomentGroupedDomain K) SymmetricDistance
       FloatArrayDomain (L2Distance Rat) → Packed)
-    (packRows : VerifiedTransformation (MomentGroupedDomain K) SymmetricDistance
+    (packRows : Transformation (MomentGroupedDomain K) SymmetricDistance
       (MomentGroupedDomain K) SymmetricDistance → Packed) : Option Packed := do
   let unit := d.vector.elementDomain
   let row := unit.vector.elementDomain
@@ -1811,7 +1811,7 @@ def ffiCompileMomentReductions? {K : Type} (d : MomentGroupedDomain K)
     Grouped product syntax is lowered to the same sparse pair requests. -/
 def ffiCompileGroupedMomentRequests? {A : Type} (d : MomentGroupedDomain A)
     (keyCount : Option Nat) (key : A → Nat → Nat) (requests : Value) (views : Bool) :
-    Option (VerifiedTransformation (MomentGroupedDomain A) SymmetricDistance
+    Option (Transformation (MomentGroupedDomain A) SymmetricDistance
       FloatArrayDomain (L2Distance Rat) × Option Value) := do
   let count ← (← requests.first).as .nat
   if count == 0 then none else

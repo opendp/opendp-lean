@@ -42,7 +42,7 @@ def estimatorCenterValid (before after : L2FloatRowDomain) (lo hi offset : Rat) 
     The output guard is internal and cannot disclose a record's validity. -/
 def makeEstimatorRowMap? (d : MomentDatasetDomain MomentFieldDomain) (target : MomentFieldDomain)
     (eval : Array FloatArray → Array FloatArray) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) :=
   if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
   let zero := target.fields.map fun field => FloatArray.mk (Array.replicate field.width 0)
@@ -195,7 +195,7 @@ theorem estimatorClipRow_member (before after : MomentFieldDomain) (specs : Arra
 
 def makeEstimatorClip? (d : MomentDatasetDomain MomentFieldDomain) (target : MomentFieldDomain)
     (specs : Array EstimatorClip) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) :=
   if estimatorClipsValid d.vector.elementDomain target specs then
     makeEstimatorRowMap? d target (estimatorClipRow target specs)
@@ -234,7 +234,7 @@ def LinearFitState.rowBounds? (state : LinearFitState) (terms : List LinearTerm)
     selected carrier's L2 radius uses the sum of the coordinate bounds. -/
 def makeEstimatorInference? (d : MomentDatasetDomain MomentFieldDomain) (bounds : Array Rat)
     (replace : Option Nat) (eval : Array FloatArray → Option (Array Float)) :
-    Option (VerifiedTransformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) := do
   if bounds.isEmpty || bounds.any (· > momentMaxFinite) then none else
   let radius := bounds.foldl (fun total b => total + (b + momentRoundoff*b + momentUnderflow)) 0

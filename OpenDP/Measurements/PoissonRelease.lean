@@ -14,15 +14,14 @@ open Compact (Sampler)
 set_option warningAsError true
 
 /-- A sequential release need only be normalized on reachable samples. -/
-theorem poissonRelease_normalized [Domain D] (domain : VectorDomain D)
+theorem poissonKernel_normalized [Domain D] (domain : VectorDomain D)
     (hsize : domain.size = none) (num den : Nat) (hd : 0 < den)
     (hn : num ≤ den) (xs : List (Domain.Carrier D))
-    (m : List (Domain.Carrier D) → Sampler B)
+    (m : List (Domain.Carrier D) → Law B)
     (hx : Domain.member domain xs)
-    (hm : ∀ u, Domain.member domain u → (m u).Normalized) :
-    ((poissonSample num den hd hn xs).bind m).Normalized := by
-  change (∑' z, ((poissonSample num den hd hn xs).bind m).law z) = 1
-  simp only [Sampler.law_bind]
+    (hm : ∀ u, Domain.member domain u → (m u).IsProbability) :
+    (poissonKernel num den hd hn xs m).IsProbability := by
+  change (∑' z, ∑' u, (poissonSample num den hd hn xs).law u * m u z) = 1
   rw [tsum_comm]
   simp only [ENNReal.tsum_mul_left]
   calc
@@ -31,9 +30,20 @@ theorem poissonRelease_normalized [Domain D] (domain : VectorDomain D)
       intro u
       by_cases hu : (poissonSample num den hd hn xs).law u = 0
       · simp [hu]
-      · rw [show (∑' z, (m u).law z) = 1 from
+      · rw [show (∑' z, m u z) = 1 from
           hm u (poissonSample_member domain hsize num den hd hn xs u hx hu),mul_one]
     _ = 1 := poissonSample_normalized num den hd hn xs
+
+theorem poissonRelease_normalized [Domain D] (domain : VectorDomain D)
+    (hsize : domain.size = none) (num den : Nat) (hd : 0 < den)
+    (hn : num ≤ den) (xs : List (Domain.Carrier D))
+    (m : List (Domain.Carrier D) → Sampler B)
+    (hx : Domain.member domain xs)
+    (hm : ∀ u, Domain.member domain u → (m u).Normalized) :
+    ((poissonSample num den hd hn xs).bind m).Normalized := by
+  change Law.IsProbability ((poissonSample num den hd hn xs).bind m).law
+  rw [poissonRelease_eq_kernel]
+  exact poissonKernel_normalized domain hsize num den hd hn xs _ hx hm
 
 /-- Restrict permutation invariance to the domain rather than assuming
     anything about the behavior of the underlying release outside it. -/
@@ -68,24 +78,22 @@ theorem poissonExpectation_perm_member [Domain D] (domain : VectorDomain D)
   rw [he xs hx,he ys (permMember h hx)]
   exact poissonExpectation_perm num den hd hn h g hg
 
-theorem poissonRelease_perm_member [Domain D] (domain : VectorDomain D)
+theorem poissonKernel_perm_member [Domain D] (domain : VectorDomain D)
     (hsize : domain.size = none) (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
     (xs ys : List (Domain.Carrier D)) (hx : Domain.member domain xs)
-    (h : xs.Perm ys) (m : List (Domain.Carrier D) → Sampler B)
-    (hm : ∀ u v, u.Perm v → Domain.member domain u → (m u).law = (m v).law) :
-    ((poissonSample num den hd hn xs).bind m).law =
-      ((poissonSample num den hd hn ys).bind m).law := by
+    (h : xs.Perm ys) (p : List (Domain.Carrier D) → Law B)
+    (hp : ∀ u v, u.Perm v → Domain.member domain u → p u = p v) :
+    poissonKernel num den hd hn xs p = poissonKernel num den hd hn ys p := by
   funext z
-  simp only [Sampler.law_bind]
   exact poissonExpectation_perm_member domain hsize num den hd hn xs ys hx h
-    (fun u => (m u).law z) (fun u v hp hu => congrFun (hm u v hp hu) z)
+    (fun u => p u z) (fun u v huv hu => congrFun (hp u v huv hu) z)
 
 /-- Exact Bernoulli weights coincide with the rational mixture coefficient. -/
-theorem poissonRelease_cons_mixture (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
-    (x : A) (xs : List A) (m : List A → Sampler B) :
-    ((poissonSample num den hd hn (x::xs)).bind m).law =
-      Law.mixture ((num : Rat)/den) ((poissonSample num den hd hn xs).bind m).law
-        ((poissonSample num den hd hn xs).bind (fun u => m (x::u))).law := by
+theorem poissonKernel_cons_mixture (num den : Nat) (hd : 0 < den) (hn : num ≤ den)
+    (x : A) (xs : List A) (p : List A → Law B) :
+    poissonKernel num den hd hn (x::xs) p =
+      Law.mixture ((num : Rat)/den) (poissonKernel num den hd hn xs p)
+        (poissonKernel num den hd hn xs (fun u => p (x::u))) := by
   have hden : (0 : ℝ) < (den : ℝ) := by exact_mod_cast hd
   have hle : (num : ℝ) ≤ (den : ℝ) := by exact_mod_cast hn
   have ht : (Sampler.bernoulli num den hd hn).law true = slack ((num : Rat)/den) := by
@@ -105,8 +113,7 @@ theorem poissonRelease_cons_mixture (num den : Nat) (hd : 0 < den) (hn : num ≤
     rw [he,ENNReal.ofReal_div_of_pos hden]
     simp
   funext z
-  simp only [Sampler.law_bind,Law.mixture]
-  change poissonExpectation num den hd hn (x::xs) (fun u => (m u).law z) = _
+  change poissonExpectation num den hd hn (x::xs) (fun u => p u z) = _
   rw [poissonExpectation_cons,ht,hf]
   rfl
 

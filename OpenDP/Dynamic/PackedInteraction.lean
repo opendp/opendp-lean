@@ -99,7 +99,7 @@ theorem PackedMeasurement.ViewRefines.native_startup_privacy {p : PackedMeasurem
     `reveal`. A single public read gives the release itself; further reads
     in this proof-side protocol only reuse it, never call the sampler again. -/
 theorem PackedMeasurement.reveal_refines (p : PackedMeasurement) (cert : p.certified) (Q : Type) :
-    ∃ m : p.input.VerifiedMeas Value, p.input.MeasurementRefines p.value m ∧
+    ∃ m : p.input.SamplerMeas Value, p.input.MeasurementRefines p.value m ∧
       ∀ (x : ValidInput m.inputDomain) v (s : Entropy.Session),
         p.inputSpace.readMember v = .ok x.val →
         (∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω)) →
@@ -123,7 +123,7 @@ theorem PackedMeasurement.oneShot_view (p : PackedMeasurement) (cert : p.certifi
     (decoded : ∀ x, p.inputSpace.readMember (value x) = .ok x.val)
     (source : ∀ x, ∀ᵐ ω ∂Entropy.iid, let s := session x
       Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω)) :
-    ∃ (m : p.input.VerifiedMeas Value) (hm : p.input.MeasurementRefines p.value m),
+    ∃ (m : p.input.SamplerMeas Value) (hm : p.input.MeasurementRefines p.value m),
       let f : ValidInput p.inputSpace.domain → ValidInput m.inputDomain := fun x =>
         ⟨x.val,hm.domain ▸ (show Domain.member p.value.inputDomain x.val from x.property)⟩
       p.ViewRefines p.inputSpace ((m.reveal Q).protocol.contramap f)
@@ -152,6 +152,30 @@ theorem PackedMeasurement.oneShot_view (p : PackedMeasurement) (cert : p.certifi
     change _ = (spec.contramap f).view x analyst n
     exact ((reveal (f x) _ _ (decoded x) (source x)).2 analyst n).symm.trans
       (spec.contramap_view f x analyst n).symm
+
+/-- A live release can initialize the same reveal protocol. Subsequent
+    public reads reuse the actual FFI return, including for host-backed
+    measurements whose callback premises have been proved. -/
+theorem PackedMeasurement.oneShot_contextual_view (p : PackedMeasurement) (Q : Type)
+    {g : NativeSession.Guard} (hp : p.assumptions g) (builtin : p.input.Builtin)
+    (value : ValidInput p.inputSpace.domain → Value)
+    (env : ValidInput p.inputSpace.domain → Entropy.Stream → Entropy.Session)
+    (decoded : ∀ x, p.inputSpace.readMember (value x) = .ok x.val)
+    (source : ∀ x, NativeSession.Opened g (env x)) :
+    ∃ spec : Protocol (ValidInput p.inputSpace.domain) Q Value,
+      p.ViewRefines p.inputSpace spec
+        (fun x analyst n => (contextualInvokeLaw p (value x) (env x)).push
+          fun a => revealTrace a analyst n []) := by
+  obtain ⟨law,privateLaw,observed⟩ := ffiMeasureInvoke_contextual_law p hp
+  let reply (x : ValidInput p.inputSpace.domain) : Law Value := law x.val x.property
+  have normalized (x : ValidInput p.inputSpace.domain) : (reply x).IsProbability := PMF.tsum_coe _
+  refine ⟨revealProtocol Q reply normalized,⟨rfl,builtin,?_,?_⟩⟩
+  · intro d b x y claim close analyst n
+    rw [revealProtocol_view,revealProtocol_view]
+    exact b.push_sound _ _ _ (privateLaw x.val y.val d b x.property y.property close claim)
+      (normalized x) (normalized y)
+  · intro x analyst n
+    rw [revealProtocol_view,observed _ (source x) _ _ (decoded x)]
 
 /-- A configured registry must launch the very binding that its subsequent
     call plans address. The only extra premises are source opening and

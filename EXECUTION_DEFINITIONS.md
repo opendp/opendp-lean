@@ -5,6 +5,24 @@ The mathematical review asks **whether the stated law is private**. This review
 asks **whether the modeled native observation has that law**, and which external
 contracts are needed to apply that result. Neither is a whole-system security claim.
 
+## Unified measurement design: implemented scope
+
+- `Measurement` and `Transformation` each retain executable fields with erased
+  correctness proofs. Packing retains the typed object; the boundary checks
+  descriptors before using the shared combinators.
+- `extrinsicMeasurement_assumptions` and `extrinsicTransformation_assumptions`
+  state what the supplied host code owes. FFI admission does not discharge
+  either premise. `ffiMeasureInvoke_contextual_privacy` relates the actual
+  one-shot ABI return to the law used by a successful privacy-map claim under
+  `NativeSession.Opened` and the packed measurement's assumptions.
+- Native finite-tape replay remains separate evidence. It is neither an admission
+  requirement for live callbacks nor a substitute for the live-session contract.
+
+These are the core migration claims. The checked serial and routed transcript
+results below extend that interface to particular interactive protocols. They
+are not prerequisites for one-shot composition and do not cover arbitrary
+host errors, unmodeled effects, or overlapping submissions.
+
 ## Human-reviewed specifications
 
 Import `OpenDP.ExecutionDefinitions` for the execution definitions together.
@@ -17,7 +35,8 @@ Existing imports and declaration names remain available.
 | [Samplers/Definitions.lean](OpenDP/Samplers/Definitions.lean) | `Sampling.Byte`, `Tape`, `readByte`, `Causal`, `Trace`, `weight`, `denote`; `Compact.Cursor`, `Cursor.view`, `Cursor.read`, `cursor`, `viewResult`, `Causal`, `FiniteSampler.logical`; `Chunk`, `Chunk.result`, `Sampler` (especially `stateCausal`, `resume`), `Sampler.spec`, `run`, `logical`, `law`, `Normalized` | Finite bytes, consumed prefixes, unused suffixes, resumable execution and the induced subprobability law. Shared with the mathematical review; no second sampler specification. |
 | [Samplers/Entropy.lean](OpenDP/Samplers/Entropy.lean) | `openSource`, `Stream`, `slice`, `Reads`, `Opens`, `Session`, `CursorAt`, `Follows` | Primitive entropy contract and pathwise observation. `Reads`/`Opens` are external premises; `Follows` is proved for built-ins, not assumed per mechanism. |
 | [Samplers/EntropyLawDefinitions.lean](OpenDP/Samplers/EntropyLawDefinitions.lean) | `uniformByte`, `iid`, `cylinder` | Independent uniform bytes and finite-prefix events. The ideal distribution is specified on the **source**, not assumed on the output. |
-| [Dynamic/Definitions.lean](OpenDP/Dynamic/Definitions.lean) | `Release`, `Release.Refines`, `MeasurementRefines`, `SpaceKey.MeasurementRefines`; typed/executable `SpaceKey` aliases; `Builtin`, `lowerTransformation`, `Packed.sound`, `PackedMeasurement.sound` | Actual effect type, pathwise correspondence, descriptor/map agreement and proof-erased certification. These are constructor proof obligations, not external assertions. |
+| [Dynamic/Release.lean](OpenDP/Dynamic/Release.lean) | `Release`, `Release.Refines`, `samplerRelease`, `runRelease` | Actual release effect, buffered driver and pathwise correspondence. |
+| [Dynamic/Definitions.lean](OpenDP/Dynamic/Definitions.lean) | `MeasurementRefines`, `SpaceKey.MeasurementRefines`, `lowerTransformation`, `Packed.assumptions`/`valid`, `PackedMeasurement.assumptions`/`valid`; sampler-specific `.sound` witnesses | Packed typed payload, descriptor/map agreement and erased premises and theorems. |
 | Same module | `PackedDomain`, `PackedSpace`, `PackedQueryable`, `PackedOdometer`, `Value` | Selected descriptors, stored private input, shared reservation action and tagged releases. An interactive handle is not a one-shot private release. |
 | [Dynamic/StateDefinitions.lean](OpenDP/Dynamic/StateDefinitions.lean) | `SerialMutex`, `SerialMutex.frames`, `snapshotFrame`, `transitionFrame`, `ChildAllocation`, `NativeReferences` | External cell semantics, noninterference of untouched allocations, initialization/fresh names, and client-token retain/release semantics. These do not assert admission, output laws or privacy. |
 | [Dynamic/ObservationDefinitions.lean](OpenDP/Dynamic/ObservationDefinitions.lean) | `nativeReleaseLaw`, `resultWorld`, `submissionResult`, `submissionLaw`, `submissionResponse`, `observedSubmissionStepLaw`, `submissionStepLaw`, `liveRegistryAt` | Actual return events and joint state/answer observations, without conditioning on success. `none` represents the supported denial tag only after its phase has been established. |
@@ -79,6 +98,112 @@ Adding a built-in must use typed packing or prove preservation for **any**
 certified child interpretation; a matching name, tested output or asserted output
 law is insufficient. No new execution axiom is needed for a new mechanism.
 
+### Mixed native and callback releases
+
+Import [`OpenDP.Dynamic.NativeSession`](OpenDP/Dynamic/NativeSession.lean) for the
+contextual contract for normalized discrete releases. `Realizes` composes using
+ordinary `Release` bind. `Good` tracks the live cursor, including prefetch, and
+asserts the joint law of unused native and host prefixes on each measurable
+history. `of_refines` lifts an existing native `Release.Refines` certificate
+with a normalization proof. `of_local` requires the callback to realize its
+conditional law and restore the invariant; agreement on the callback's output
+marginal alone is not enough (`peek_marginal`, `peek_fails`).
+
+`Opened` couples two ideal streams to the entry worlds: it is an external
+premise, not a claim about the OS. `sandwich_law` relates the actual `runRelease`
+result to the joint PMF for a native draw, a host callback and a second native
+draw depending on both prior answers. `successful` proves almost-sure success,
+not a law conditioned on success. `supported_sandwich` handles pointwise support
+separately. Public errors with positive probability and other observable effects
+need separate modeling. This is an execution proof, not a privacy accountant or
+an unconditional certificate for FFI callbacks.
+
+Run the integration check with `lake build +OpenDP.Dynamic.NativeSession` and
+`lake env lean tests/native_session.lean`. It exercises the live entropy driver
+and `hostPostprocessStep`; the runtime test checks cursor/answer threading, not
+statistical independence.
+
+### Proof-bearing transformations and measurements at the FFI
+
+[`Transformation`](OpenDP/Core/TransformationDefinitions.lean) owns both the
+executable functions and their erased membership and stability theorem. Native
+constructors use the `Id` specialization and prove that theorem unconditionally.
+Checked code uses `Except` and can carry a premise about successful evaluation
+and mapping. The host constructor takes no proof: it records the exact stability
+contract for the adapted callbacks. `Transformation.chainWith` supplies the same
+chaining rule in both cases. Dynamic packing retains the typed theorem rather
+than duplicating it.
+
+[`Measurement`](OpenDP/Core/Definitions.lean) likewise owns the program and
+its erased theorem. The `Id`/`Sampler` specialization proves normalization and
+privacy for the sampler law directly. In the checked `Release` specialization,
+[`ContextualLaw.lean`](OpenDP/Dynamic/ContextualLaw.lean) ties one `PMF` per valid
+input to execution and to the full directional `PrivacyGuarantee` for every
+successful map result. `PackedMeasurement` retains that typed measurement under
+its space key; it does not store a second contextual theorem. The internal
+program projection is used to state execution and refinement equations.
+Native leaves derive the live contract from sampler evidence. Foreign leaves
+record `CallbackContract`, which asks for the local execution law and the
+privacy map claim. Installing a callback proves neither.
+The FFI delegates proof-bearing construction to `Contextual.ofCallback`,
+`Contextual.preprocess`, `Contextual.pair` and `Contextual.postprocessWith`
+after adapting the inputs and checking descriptors. These typed operations
+carry the transformation, measurement and renderer premises into the result.
+Successful preprocessing requires output membership and stability. Pairing
+and flat composition use the existing `PrivacyGuarantee.product` accounting.
+Flat composition proves the law of the existing list traversal, including its
+singleton case, and requires the premises of each child. Recording an
+approximate-DP reporting bound preserves the original execution law and premises.
+
+Packing retains the typed object under its space key. A successful chain checks
+both the key and the descriptors. For built-ins, these checks prove typed
+equality. For host descriptors, token identity alone does not prove equality:
+`SpaceKey.DescriptorAgreement` records it as an additional premise.
+`ffiMeasureInvoke_contextual` connects a successfully decoded invocation at the
+exported entry point to the same private law under `Opened`.
+`ffiMeasureInvoke_contextual_privacy` states the resulting guarantee directly:
+a successful `ffiMeasureMap` bounds the normalized actual return laws on two
+valid, close inputs under the explicit source and callback premises.
+`ffiMeasureInvoke_contextual_kernel` expresses the same observation as a
+Mathlib Markov kernel and measures actual successful returns in each measurable
+set. [Kernel.lean](OpenDP/Probability/Kernel.lean) checks that this
+interpretation agrees with discrete event bounds and PMF sequencing.
+It also proves pure-DP composition for kernels whose continuation may depend
+on both the private input and the preceding answer. The runtime bridge takes
+its kernel from a PMF, including mechanisms that round a continuous draw.
+A live contract for genuinely continuous outputs still needs a measurable
+execution model and an observable output representation.
+
+The one-shot law measures successful returns without conditioning on success.
+A release that declares public errors can carry `Except Error A` as its output.
+`runTerminalOutcome` translates those errors at the terminal IO boundary and
+`Contextual.observedTerminalOutcome` accounts for both tags. For the packed
+ABI, `packOutcomeMeasurement` encodes a declared outcome as a boolean tag and
+a payload. `ffiMeasureMap_outcome` checks that the public map is the typed
+measurement's map, and `ffiMeasureInvoke_outcome` relates its law to the tagged
+returns. An exception from an existing foreign callback still follows the
+ordinary ABI error path.
+
+Single-attempt candidate selection preserves the child's live premise:
+it runs the child once and postprocesses the result. Poisson sampling at every
+supported rate also preserves the child's live premise. At interior rates,
+`poissonSampleThen_contextual` establishes the execution law using only the
+child's law on reachable samples. `poissonSampleThen_law` identifies the
+resulting PMF with the mixture used by the common privacy accountant, including
+its profile and Rényi bounds. Native children additionally retain finite-tape
+replay evidence. All supported candidate-selection plans preserve the child's
+live premise, as stated by `PackedMeasurement.selectPrivateCandidate_assumptions`.
+For Poisson and negative-binomial counts, `countedCandidateRelease_contextual`
+proves the actual maximum and early-stopping loops, and
+`CandidateCountPlan.kernel_sound` applies the shared law-level accountant.
+First passing has the law of a binary-score maximum followed by filtering;
+execution still stops at the first hit. For geometric threshold selection,
+`NativeSession.retry_realizes` proves that the actual retry loop has
+the shared conditioned law: the disjoint first-acceptance stages account for
+all probability and agree with the runner on its returned value and cursor.
+The same law feeds the pure-DP and directional Rényi accountant. Native
+children retain their separate replay evidence.
+
 ### Packed interaction observations
 
 `PackedMeasurement.ViewRefines` is indexed by the packed object, typed
@@ -90,6 +215,11 @@ following additional proof-side observations alongside the [map coverage](PRIVAC
 | Boundary | Observable behavior and execution premises |
 | --- | --- |
 | `PackedMeasurement.oneShot_view` | Actual `ffiMeasureInvoke` return value supplies `reveal` initialization and the single public read, under valid decoding and the existing ideal source. No native queryable is created. |
+| `PackedMeasurement.oneShot_contextual_view` | The live contract supplies the same reveal protocol for native and host-backed releases under `Opened`. Repeated reads use the first returned value. |
+| `ContextualQuery.filter_view_bound` | The proof-side serial filter uses successful exported maps to price queries. It bounds the entire finite transcript, including denials, when each admitted request invokes its one-shot measurement in a fresh coupled session. |
+| `ContextualFixedRuntime.rawStep_eq`, `approxDP`, `approxZCDP`, `renyi` | The exported queryable call observes the live release and the finalized allocation jointly. With the actual descriptor check, successful public map, independent conditional sources and the parent-cell frame, admission finalizes one charge and denial preserves the idle slot without running the release. These steps give the native fixed cap on every finite adaptive transcript for the corresponding accountant. |
+| `ContextualOdometerRuntime.odometer_startup`, `filter_startup`, `rawStep_eq`, `ffiReport_after_prefix` | The exported constructors initialize the slot each serial session actually uses. Each admitted live release records its public map before finalization. An exported odometer report at a reachable idle boundary replays those maps and propagates a public map error. The uncapped pure-DP theorem bounds each transcript by its realized costs. The capped approximate-DP, approximate-zCDP and common-grid Rényi filters bound every finite adaptive transcript using their native admission rules. |
+| `packOutcomeMeasurement`, `ffiMeasureInvoke_outcome` | A typed measurement can invoke through the existing Value ABI with a tagged pair carrying either the answer or the declared error code. Both tags are outcomes in the same law used by the public map, and ordinary source and evaluator failures remain at the ABI error boundary. |
 | `SerialChildRequest.invoke_allocated`, `RegistryLaunch`, `RecursiveBranch.packed_scalarApproxDP` | Opening and allocating the root returns the binding used by the configured registry. Conditional call plans, mutex and frame contracts derive later starts and routed submissions; they do not assume the desired law. The reachable scalar root uses remaining additive budget and retained good mass. Direct root submissions, reports, and ownership have separate observation boundaries. |
 | `NestedFixedSchedule.boundaries`, `approxDP` | Actual capped root and fresh fixed slot; charge the full child cap once at admission, then charge the ordinary release to the remaining parent ledger while preserving the child's cell. Observe the ordinary answer and subsequent child answers/denials under the conditional source, allocation, and frame premises. Successful start receipts are public logical positions; no physical handle, timing or report is part of this view. `exhausted_additive` derives rejection of further positive additive cost from the two charges and exact exhaustion. |
 | `Packed.thenMeasurement_view` | Successful native start has the same value, handle and return world as the original operation at the one transformed input. Descriptors are checked; the partial map is evaluated at the stability distance. The same argument applies before any covered continuation. |
@@ -101,11 +231,41 @@ following additional proof-side observations alongside the [map coverage](PRIVAC
 | `FlatRosterRuntime.run_eq`, `startupView_refines`; `PackedMeasurement.flatRoster_nativePrivacy` | A conditional plan receives the exact raw registry at the complete continuation history. The live branch measures the selected ABI call and frames the untouched slots; an ordinary read reuses its startup value. All witnesses in a joint startup fiber have the same continuation law, so the startup marginalization need not put a discrete distribution on host handles or real-world tokens. This gives full mapped privacy for the flat-list observation under local primitive startup and call contracts. It does not establish those contracts for every constructor. |
 | `FilterRosterRuntime.packed_zCDPRoster`, `packed_zCDPPair` | An actual mutex-allocation trace and final ownership premises establish the native startup result. The positional call plan equals the actual exported submission for the same cell at every prior history. This covers arbitrary nonempty flat lists of scalar zCDP filters with distinct allocations, possibly unequal rho caps, and a shared slack; the paired encoding is also covered for the two equal-cap case. The existing roster frames support interleaving while aliases of one position address the same cell. |
 
+`ContextualOdometerRuntime.report_pureDP` identifies the reported pure-DP
+cost with the exponent in the transcript bound when each submitted query
+was admitted and supplies a finite pure-DP map at the reported distance.
+
+For scalar approximate DP and approximate zCDP, the `strongApproxDP` and
+`strongApproxZCDP` theorems for `ContextualFixedRuntime` and
+`ContextualOdometerRuntime` give one good protocol per direction before the
+analyst or horizon is selected. The witnesses use the public slot or filter
+admission rule, including denials. The same accounting lemmas apply to both
+live requests and finite-tape requests. The `strongRenyi` and
+`strongRenyiTable` theorems give the corresponding witnesses for fixed
+single-order slots and validated common-grid filters. The grid theorem uses
+the same witness at every order in the grid.
+
+`RecursiveNode.contextualFixedLeaf` and `contextualFilterLeaf` connect live
+releases to the recursive registry. Each call uses the selected child's
+bound handle and observes its reply and finalized slot in the same world.
+The ancestor and sibling frame extends that observation to the full registry.
+The two `strongApproxDP` leaf theorems supply the child premise of
+`RecursiveBranch.packed_scalarApproxDP`, which accounts for starts and
+routed calls together. The routed fixed and filter leaves also supply both
+strong approximate-zCDP bounds. For a routed Rényi filter, the strong grid
+bound retains the exact coordinate caps. A parent can charge an enclosing
+table on the same grid with the child's configured slack without choosing
+new witnesses per order, analyst, or horizon.
+
 `RecursiveBranch.mixed_view_eq` extends recursive execution correspondence
  to arbitrary finite interleavings of checked direct root submissions,
-child starts, and routed calls. The direct plan uses the existing serial
-filter theorem at the same root binding and retains the exact finalized
-slot and ABI return. `mixed_prefix_replayedRoot` reconstructs the public
+child starts, and routed calls. `MixedDirectRequest` ties the direct charge
+and ledger entry to the actual packed map and carries the normalized reply
+law used by accounting. `Context.Direct.ofFilter` and `ofContextualFilter`
+derive the same observation interface from the replay and live serial
+runtimes, respectively, at the root's actual binding. The live plan assumes
+fresh coupled sources and a frame for the installed subtrees. It retains the
+exact finalized slot and ABI return. `mixed_prefix_replayedRoot` reconstructs the public
 ledger at every supported prefix: direct releases advance the generation
 and add their maps, but do not create child positions.
 `RecursiveBranch.mixedAccounting_view_eq` matches this logical view to a
@@ -117,9 +277,12 @@ bridge to `mixed_packed_scalarApproxDP`, `mixed_packed_scalarZCDP`,
 and `mixed_packed_exactRDP`. Only the accounting proof depends on the
 chosen cap.
 
-No additional runtime interpreter, ABI tag, or trust flag is introduced.
-These proof additions do not expand coverage to arbitrary concurrent ABI
-calls, races through aliases, unbounded-cap claims, or foreign callbacks.
+The contextual serial results require a checked public map, successful
+conditional source opening and the parent-cell frame. Foreign releases also
+require their local callback contract. Routed live leaves additionally
+require the enclosing frame in the child's return world. The mixed-root and
+flat-roster results use their native call premises. Concurrent calls and
+races through aliases remain deployment concerns.
 
 ### Fixed-roster proof boundary
 
@@ -258,15 +421,16 @@ raw allocations by decoding the pair value.
 * **Explicitly trusted computations:** extrinsic domains/metrics, foreign
   transformations, measurement callbacks and host callback postprocessing
   require the caller's asserted contracts, including private failure behavior.
-  They do not acquire the one-shot certificate; compositions do not repair
-  an uncertified operand. `ffiMeasurementPostprocess_native` transports a
-  certified return observation when the callback agrees with a total function
-  of that return, at the actual return world. It permits merging output
-  fibers without imposing a measurable structure on values or worlds.
-  `ffiMeasurementPostprocess_refines` additionally requires a callback
-  continuation that preserves the live entropy session. Neither callback
-  premise is established by the current publication path. Feature opt-ins
-  are policy, not privacy proofs.
+  They do not acquire a finite-tape certificate merely by being installed.
+  `ffiMeasurementPostprocess_assumptions` splits the live premise into the
+  parent's premise and a local contract for the renderer: it must realize a
+  single total function of the released value and restore the session
+  invariant. The parent's privacy map is unchanged. For terminal use,
+  `ffiMeasurementPostprocess_native` needs only agreement with that function
+  at the parent's actual return world; it does not justify chaining inside
+  the session. `ffiMeasurementPostprocess_refines` separately states the
+  conditions for finite-tape replay. Feature opt-ins establish none of
+  these callback premises.
 
 ## Applying the guarantee
 

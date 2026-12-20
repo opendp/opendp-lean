@@ -115,24 +115,27 @@ theorem rrPrivacy (num : Nat) (hlo : bernoulliGrid ≤ 2*num)
 /-- All grid thresholds corresponding to binary64 probabilities in [1/2,1]. -/
 def makeRandomizedResponse64 (num : Nat) (hlo : bernoulliGrid ≤ 2*num)
     (hhi : num ≤ bernoulliGrid) :
-    VerifiedMeasurement BoolDomain DiscreteDistance Bool :=
+    Measurement BoolDomain DiscreteDistance Bool Id Compact.Sampler :=
   let eps := rrEpsilon num
   { inputDomain := .all
     inputMetric := .unit
     inputCompatible := True.intro
     eval := rrExact num
     map := fun (d : Bool) => PrivacyGuarantee.pureDP (if d then eps else Model.posZero FloatFormat.binary64)
-    normalized := fun x _ => rrExact_normalized num x
-    private' := fun x y d _ _ h => PrivacyGuarantee.pureDP_sound _ _ _
-      (rrPrivacy num hlo hhi x y d h)
-      (rrPrivacy num hlo hhi y x d (h.imp id Eq.symm)) }
+    checked := fun _ _ => {
+      normalized := fun x _ => rrExact_normalized num x
+      private' := fun x y d _ _ h => PrivacyGuarantee.pureDP_sound _ _ _
+        (rrPrivacy num hlo hhi x y d h)
+        (rrPrivacy num hlo hhi y x d (h.imp id Eq.symm))
+    }
+    }
 
 /-- Decode the public probability exactly; reject invalid inputs and
     check grid representability, rather than relying on floating arithmetic.
     Completeness of the grid check for every binary64 in [1/2,1] is a
     separate representation lemma, not an assumption of privacy. -/
 def makeRandomizedResponseBool (prob : Float) :
-    Option (VerifiedMeasurement BoolDomain DiscreteDistance Bool) :=
+    Option (Measurement BoolDomain DiscreteDistance Bool Id Compact.Sampler) :=
   match Model.toRat? (Numerics.ofFloat prob) with
   | none => none
   | some p =>

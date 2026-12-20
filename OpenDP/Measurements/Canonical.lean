@@ -85,13 +85,13 @@ def makeCanonicalPositive [LE A] [FloatCarrier A] [ExactRatCast Q]
     (domain : FloatDomain A) (metric : AbsoluteDistance Q) (hn : domain.nan = false)
     (s : Constraints Rat) (hs : s.Valid) (hc0 : 0 < s.fixed) (hc : s.fixed < 1/2)
     (scale : Rat) (hscale : 0 < scale) :
-    VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A :=
+    Measurement (FloatDomain A) (AbsoluteDistance Q) A Id Compact.Sampler :=
   let fmt := FloatCarrier.format (A := A)
   let profile := compiledProfile s
   let t := prune s
   have ht := prune_valid s hs hc0
   have htc : t.fixed < 1/2 := by simpa only [t,prune_fixed s hs hc0] using hc
-  let m : VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) (Model fmt.val) :=
+  let m : Measurement (FloatDomain A) (AbsoluteDistance Q) (Model fmt.val) Id Compact.Sampler :=
     { inputDomain := domain
       inputMetric := metric
       inputCompatible := hn
@@ -99,19 +99,24 @@ def makeCanonicalPositive [LE A] [FloatCarrier A] [ExactRatCast Q]
       map d := match ExactRatCast.toRat? d with
         | some q => canonicalMap profile scale q
         | none => .symmetric {}
-      normalized x _ := Sampler.fastCanonicalRelease_normalized fmt t ht htc _ scale hscale
-      private' x y d _ _ h := by
-        change floatAbsoluteClose x y d at h
-        cases hd : ExactRatCast.toRat? d with
-        | none =>
-          exact PrivacyGuarantee.empty_sound _ _
-        | some q =>
-          rw [Sampler.fastCanonicalRelease_law fmt t ht htc _ scale hscale,
-            Sampler.fastCanonicalRelease_law fmt t ht htc _ scale hscale,
-            Sampler.canonicalRelease_prune fmt s hs hc0 hc,
-            Sampler.canonicalRelease_prune fmt s hs hc0 hc]
-          exact canonicalMap_sound fmt s hs hc0 hc scale hscale _ _ q
-            (canonicalLocation_close x y d q hd h) }
+      checked := fun _ _ => {
+        normalized x _ := Sampler.fastCanonicalRelease_normalized fmt t ht htc _ scale hscale
+        private' x y d _ _ h := by
+          change floatAbsoluteClose x y d at h
+          change (match ExactRatCast.toRat? d with
+            | some q => canonicalMap profile scale q
+            | none => .symmetric {}).Holds _ _
+          cases hd : ExactRatCast.toRat? d with
+          | none =>
+            exact PrivacyGuarantee.empty_sound _ _
+          | some q =>
+            rw [Sampler.fastCanonicalRelease_law fmt t ht htc _ scale hscale,
+              Sampler.fastCanonicalRelease_law fmt t ht htc _ scale hscale,
+              Sampler.canonicalRelease_prune fmt s hs hc0 hc,
+              Sampler.canonicalRelease_prune fmt s hs hc0 hc]
+            exact canonicalMap_sound fmt s hs hc0 hc scale hscale _ _ q
+              (canonicalLocation_close x y d q hd h)
+      } }
   m.postprocess FloatCarrier.decode
 
 def canonicalZeroRelease [FloatCarrier A] (x : A) : A :=
@@ -119,7 +124,7 @@ def canonicalZeroRelease [FloatCarrier A] (x : A) : A :=
 
 def makeCanonicalZero [LE A] [FloatCarrier A] [ExactRatCast Q]
     (domain : FloatDomain A) (metric : AbsoluteDistance Q) (hn : domain.nan = false) :
-    VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A :=
+    Measurement (FloatDomain A) (AbsoluteDistance Q) A Id Compact.Sampler :=
   makeZeroScale domain metric hn canonicalZeroRelease
     (fun d => ExactRatCast.toRat? d == some 0) (by
       intro x y d hz h
@@ -135,7 +140,7 @@ def makeCanonicalZero [LE A] [FloatCarrier A] [ExactRatCast Q]
 def makeCanonicalNoise [LE A] [FloatCarrier A] [ExactRatCast Q]
     (domain : FloatDomain A) (metric : AbsoluteDistance Q) (scale : Rat)
     (specification : PrivacyGuarantee) :
-    Option (VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A) :=
+    Option (Measurement (FloatDomain A) (AbsoluteDistance Q) A Id Compact.Sampler) :=
   match constraintsFromSpecification specification with
   | none => none
   | some s =>
@@ -155,7 +160,7 @@ def makeCanonicalNoise [LE A] [FloatCarrier A] [ExactRatCast Q]
 def makeCanonicalNoiseFloat [LE A] [FloatCarrier A] [ExactRatCast Q]
     (domain : FloatDomain A) (metric : AbsoluteDistance Q) (scale : Float)
     (specification : PrivacyGuarantee) :
-    Option (VerifiedMeasurement (FloatDomain A) (AbsoluteDistance Q) A) :=
+    Option (Measurement (FloatDomain A) (AbsoluteDistance Q) A Id Compact.Sampler) :=
   if scale.toBits ≥ 0x8000000000000000 then none else
     match decodeFloat scale with
     | none => none

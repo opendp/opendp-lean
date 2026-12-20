@@ -123,7 +123,7 @@ def MomentDatasetProgram.pullback {D E : Type} [Domain D] [Domain E]
     composed dataset program. Outward square-root candidates are checked. -/
 def MomentDatasetProgram.toTransformation? {D : Type} [Domain D] {domain : MomentDatasetDomain D}
     (p : MomentDatasetProgram domain) :
-    Option (VerifiedTransformation (MomentDatasetDomain D) SymmetricDistance
+    Option (Transformation (MomentDatasetDomain D) SymmetricDistance
       FloatArrayDomain (L2Distance Rat)) :=
   let C := momentSqrtUpper p.radiusSq
   let E := momentSqrtUpper p.errorSq

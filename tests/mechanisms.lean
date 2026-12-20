@@ -1203,7 +1203,7 @@ run_cmd do
   unless actual == 1/7 && bound == 6 do
     throw (IO.userError "exact bounded sum or sensitivity mismatch")
 
-example : VerifiedMeasurement (VectorDomain RatDomain) SymmetricDistance Numerics.Binary64 :=
+example : Measurement (VectorDomain RatDomain) SymmetricDistance Numerics.Binary64 Id Compact.Sampler :=
   thenMeasurementCompatible (makeBoundedRatSum (-3/2) 2)
     (makeContinuousGaussian {} .unit 1 (by decide)) rfl rfl
 
@@ -1228,7 +1228,7 @@ example : VerifiedMeasurement (VectorDomain RatDomain) SymmetricDistance Numeric
 
 example (lo hi : Float) (a b : Rat)
     (ha : decodeFloat lo = some a) (hb : decodeFloat hi = some b) :
-    VerifiedMeasurement FloatArrayDomain SymmetricDistance Numerics.Binary64 :=
+    Measurement FloatArrayDomain SymmetricDistance Numerics.Binary64 Id Compact.Sampler :=
   thenMeasurementCompatible (makeBoundedFloatSum lo hi a b ha hb)
     (makeContinuousGaussian {} .unit 1 (by decide)) rfl rfl
 
@@ -1303,9 +1303,9 @@ example (lo hi : Float) (a b : Rat)
 
 -- The certified transformation's actual carrier and descriptors match the
 -- existing native Gaussian without an unverified conversion.
-example (t : VerifiedTransformation (MomentDatasetDomain L2FloatRowDomain)
+example (t : Transformation (MomentDatasetDomain L2FloatRowDomain)
     SymmetricDistance FloatArrayDomain (L2Distance Rat)) :
-    VerifiedMeasurement (MomentDatasetDomain L2FloatRowDomain) SymmetricDistance FloatArray :=
+    Measurement (MomentDatasetDomain L2FloatRowDomain) SymmetricDistance FloatArray Id Compact.Sampler :=
   thenMeasurementCompatible t
     (makeFloatVectorGaussian (Q := Rat) t.outputDomain t.outputMetric t.outputCompatible 1 (by decide))
     rfl rfl

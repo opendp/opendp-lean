@@ -72,7 +72,7 @@ Import `OpenDP.Dynamic.PackedMixed` for the proof-side bridges below. The
 one-shot `PackedMeasurement.certified` predicate is unchanged. A transcript
 bound is not an admission witness: a composition theorem that needs a
 common good protocol must use the selected cost, direction, slack and order
-grid. `VerifiedMeasurement.reveal_strongApproxDP`,
+grid. `Measurement.reveal_strongApproxDP`,
 `reveal_strongApproxZCDP`, and `reveal_strongRenyiCost` supply those witnesses
 for a verified ordinary draw. `Protocol.contramap_strong` transports the
 same witness; neither a native map check nor a per-view bound supplies one.
@@ -107,7 +107,7 @@ joint invocation and continuation.
 `concurrent_composition_renyi` proves the mathematical roster's emitted
 curve with a common good protocol across all supported batch queries,
 when each proper non-singleton suffix reuses its native Rényi curve and
-the head operands keep the field enabled. `VerifiedMeasurement.reveal_strongCompositionRenyi`
+the head operands keep the field enabled. `Measurement.reveal_strongCompositionRenyi`
 supplies this whole-curve guarantee for ordinary leaves directly from the
 selected map, without choosing a fixed grid.
 `Protocol.strongCompositionRenyi` handles selection on a suffix whose
@@ -151,7 +151,7 @@ field-presence premise, or regrouped composite protocol is required.
 `RosterRenyiPlan.holds` handles the emitted Rényi field at all valid
 slacks, including one. `concurrent_composition_holds` combines all
 emitted fields and both directions for mathematical rosters of two or
-more occurrences. `VerifiedMeasurement.reveal_rosterLeafPrivacy` derives
+more occurrences. `Measurement.reveal_rosterLeafPrivacy` derives
 the required leaf contract for ordinary measurements from their one-shot
 certificate. `PackedMeasurement.listRoster_viewRefines` connects the
 accounting theorem to the actual checked list map: successful decoding
@@ -271,6 +271,11 @@ position or exposes an intermediate turn to the analyst. Both start
 kinds use the same exact root charge; routing never charges it again.
 `mixed_strongDP` gives one good protocol per direction for all analysts
 and horizons, so another accountant can use it as a child contract.
+For live fixed-slot and filter children, `fixedDPStart_contextualAsChild`
+and `scalarDPFilterStart_contextualAsChild` supply that contract at the
+parent's selected approximate-DP cost. The child's successful startup map
+establishes distance coverage and can round epsilon upward; the weakening
+keeps the same good protocols.
 `mixed_packed_scalarZCDP` uses the same execution bridge and exact mass
 ledger with the native zCDP cost extractor. Its `mixed_strongZCDP`
 contract uses one good protocol per direction that bounds all real
@@ -281,13 +286,24 @@ uses one good protocol for the entire grid, not one per order. The
 resulting native map contains the declared rounded cap table, not the
 realized ledger. `mixed_strongRDP_asChild` restricts that same common-good
 contract to the parent's successfully selected table. A grid that the
-child's curve cannot tabulate is not admitted. `rdpCap_rosterLeaf` also
+child's curve cannot tabulate is not admitted. For a declared cap table,
+`rdpCap_selected_grid` requires the exact batch: even a proper subset
+of those orders is not supported by that table. `rdpCap_rosterLeaf` also
 supplies the full leaf contract for positional pair/list composition.
 For a standalone exact-RDP filter over certified ordinary submissions,
 `exactRDPFilterStart_rosterLeaf` derives that contract directly from the
 checked catalogue and native grid initialization, with no assumed
 transcript witness. `exactRDPFilterStart_builder` identifies the same
 packed initializer at the ABI constructor on checked arguments.
+For routed live requests, `scalarZCDPFilterStart_contextualAsChild` and
+`fixedZCDPStart_contextualAsChild` derive the two-direction bound at the
+cost the parent selects from the actual startup map. The exact-grid
+counterpart, `exactRDPFilterStart_contextualAsChild`, gets finiteness from
+successful parent admission and transports the child's common good protocol
+to the selected table, including its slack. None of these adapters requires
+finite-tape replay for the live child requests. `fixedRDPStart_contextualAsChild`
+uses the same admission proof for a live fixed single-order child whose
+configured order matches the parent's singleton grid.
 `fixedRDPStart_rosterLeaf` covers the separate fixed-budget ABI with a
 single public Rényi order: each direction's selected request table fixes
 one good kernel per admissible query, and the emitted table accounts for
@@ -311,7 +327,7 @@ backend or establish API-wide publication.
 The public measurement contract is the same for all constructors: every
 successful map bounds the initial observations and every finite adaptive
 continuation of the actual execution. An ordinary measurement is a release
-with no live continuation; `VerifiedMeasurement.reveal` embeds its sampler
+with no live continuation; `Measurement.reveal` embeds its sampler
 proof in this observation model. The one-shot implementation can keep its
 existing fast path.
 

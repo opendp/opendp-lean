@@ -429,8 +429,8 @@ def makeThresholdMap [Domain K] [Domain V] [LinearOrder (Domain.Carrier K)]
       (∀ k ∈ keys, ∃ v, cost (left k) (right k) = some v ∧ v ≤ b.cap) →
       0 ≤ e ∧ WithMixture delta (vectorNoise (noise ∘ left) keys).law
         (vectorNoise (noise ∘ right) keys).law (thresholdCore gaussian e)) :
-    VerifiedMeasurement (MapDomain K V) (L0PInfDistance power (AbsoluteDistance Q))
-      (List (Domain.Carrier K × B)) where
+    Measurement (MapDomain K V) (L0PInfDistance power (AbsoluteDistance Q))
+      (List (Domain.Carrier K × B)) Id Compact.Sampler where
   inputDomain := domain
   inputMetric := metric
   inputCompatible := compatible
@@ -444,68 +444,78 @@ def makeThresholdMap [Domain K] [Domain V] [LinearOrder (Domain.Carrier K)]
       else match calibrate d.1 b with
       | none => .symmetric {}
       | some (e,delta) => thresholdGuarantee gaussian e delta
-  normalized x _ := thresholdMap_normalized _ (fun _ => hnorm _) x
-  private' x y d hx hy h := by
-    let S := mapKeys x y
-    let keys := S.sort
-    let left := alignedMapValue embed 0 x
-    let right := alignedMapValue embed 0 y
-    let c (k : Domain.Carrier K) := cost (left k) (right k)
-    have hpart : partitionClose power S c d := hclose x y d h
-    split
-    next => constructor <;> repeat' first | constructor | intro b hb; contradiction
-    next raw he =>
-      let b := raw.round integral
-      have hb : b.Holds power S c :=
-        PartitionBounds.round_sound raw integral power S c
-          (partitionBounds_sound power hpower S c d (fun _ _ => hnonneg _ _) hpart raw he)
-          (fun hi k _ => hintegral hi (left k) (right k))
-      change (if b.isZero then PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
-        else match calibrate d.1 b with
-        | none => .symmetric {}
-        | some (e,delta) => thresholdGuarantee gaussian e delta).Holds
-        (thresholdMap (noise ∘ embed) x).law (thresholdMap (noise ∘ embed) y).law
+  checked := fun _ _ => {
+    normalized x _ := thresholdMap_normalized _ (fun _ => hnorm _) x
+    private' x y d hx hy h := by
+      let S := mapKeys x y
+      let keys := S.sort
+      let left := alignedMapValue embed 0 x
+      let right := alignedMapValue embed 0 y
+      let c (k : Domain.Carrier K) := cost (left k) (right k)
+      have hpart : partitionClose power S c d := hclose x y d h
+      change (match partitionBounds power d with
+        | none => PrivacyGuarantee.symmetric {}
+        | some raw =>
+          let b := raw.round integral
+          if b.isZero then .pureDP (Model.posZero FloatFormat.binary64)
+          else match calibrate d.1 b with
+          | none => .symmetric {}
+          | some (e,delta) => thresholdGuarantee gaussian e delta).Holds _ _
       split
-      next hz =>
-        have hpow : 0 < power := by rcases hpower with rfl | rfl <;> decide
-        have hEq (k : Domain.Carrier K) (hk : k ∈ S) : left k = right k :=
-          (hzero _ _).mp (b.zero_sound power hpow S c hb hz (fun _ _ => hnonneg _ _) k hk)
-        rw [thresholdMap_law_eq_of_values embed 0 x y hx.1 hy.1 hEq noise hmissing]
-        exact PrivacyGuarantee.pureDP_sound _ _ _
-          (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
-      next _ =>
-        cases hcal : calibrate d.1 b with
-        | none =>
-          simp only
-          constructor <;> repeat' first | constructor | intro b hb; contradiction
-        | some pair =>
-          rcases pair with ⟨e,delta⟩
-          simp only
-          have hsum : (keys.map (fun k => (c k).getD 0 ^ power)).sum ≤ b.powered := by
-            have h := List.sum_toFinset (fun k => (c k).getD 0 ^ power) (Finset.sort_nodup S (· ≤ ·))
-            rw [Finset.sort_toFinset] at h
-            rw [← h]
-            exact hb.2.2.1
-          have hfilter : (keys.filter (fun k => decide (left k ≠ right k))).toFinset =
-              S.filter (fun k => c k ≠ some 0) := by
-            ext k
-            simp [keys,c,hzero]
-          have hcount : (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 := by
-            rw [← List.toFinset_card_of_nodup ((Finset.sort_nodup S (· ≤ ·)).filter _),hfilter]
-            exact hpart.1
-          have hcap : ∀ k ∈ keys, ∃ v, c k = some v ∧ v ≤ b.cap :=
-            fun k hk => hb.2.2.2 k (by simpa [keys] using hk)
-          have hswap (k : Domain.Carrier K) : cost (right k) (left k) = c k := hcomm _ _
-          obtain ⟨hE,hm⟩ := hcalibrate keys left right d.1 b e delta hb.1 hb.2.1
-            hcal hcount hsum hcap
-          obtain ⟨_,hm'⟩ := hcalibrate keys right left d.1 b e delta hb.1 hb.2.1
-            hcal (by simpa [ne_comm] using hcount) (by simpa only [hswap] using hsum)
-            (fun k hk => by simpa only [hswap] using hcap k hk)
-          exact thresholdMap_aligned_bound embed 0 noise hnorm hmissing x y hx.1 hy.1
-            (thresholdGuarantee gaussian e delta)
-            ⟨thresholdMixture_sound gaussian e delta hE _ _
-              (vectorNoise_normalized _ (fun _ => hnorm _) _) hm,
-             thresholdMixture_sound gaussian e delta hE _ _
-              (vectorNoise_normalized _ (fun _ => hnorm _) _) hm'⟩
+      next => constructor <;> repeat' first | constructor | intro b hb; contradiction
+      next raw he =>
+        let b := raw.round integral
+        have hb : b.Holds power S c :=
+          PartitionBounds.round_sound raw integral power S c
+            (partitionBounds_sound power hpower S c d (fun _ _ => hnonneg _ _) hpart raw he)
+            (fun hi k _ => hintegral hi (left k) (right k))
+        change (if b.isZero then PrivacyGuarantee.pureDP (Model.posZero FloatFormat.binary64)
+          else match calibrate d.1 b with
+          | none => .symmetric {}
+          | some (e,delta) => thresholdGuarantee gaussian e delta).Holds
+          (thresholdMap (noise ∘ embed) x).law (thresholdMap (noise ∘ embed) y).law
+        split
+        next hz =>
+          have hpow : 0 < power := by rcases hpower with rfl | rfl <;> decide
+          have hEq (k : Domain.Carrier K) (hk : k ∈ S) : left k = right k :=
+            (hzero _ _).mp (b.zero_sound power hpow S c hb hz (fun _ _ => hnonneg _ _) k hk)
+          rw [thresholdMap_law_eq_of_values embed 0 x y hx.1 hy.1 hEq noise hmissing]
+          exact PrivacyGuarantee.pureDP_sound _ _ _
+            (MaxDivergence.reflexive _) (MaxDivergence.reflexive _)
+        next _ =>
+          cases hcal : calibrate d.1 b with
+          | none =>
+            simp only
+            constructor <;> repeat' first | constructor | intro b hb; contradiction
+          | some pair =>
+            rcases pair with ⟨e,delta⟩
+            simp only
+            have hsum : (keys.map (fun k => (c k).getD 0 ^ power)).sum ≤ b.powered := by
+              have h := List.sum_toFinset (fun k => (c k).getD 0 ^ power) (Finset.sort_nodup S (· ≤ ·))
+              rw [Finset.sort_toFinset] at h
+              rw [← h]
+              exact hb.2.2.1
+            have hfilter : (keys.filter (fun k => decide (left k ≠ right k))).toFinset =
+                S.filter (fun k => c k ≠ some 0) := by
+              ext k
+              simp [keys,c,hzero]
+            have hcount : (keys.filter (fun k => decide (left k ≠ right k))).length ≤ d.1 := by
+              rw [← List.toFinset_card_of_nodup ((Finset.sort_nodup S (· ≤ ·)).filter _),hfilter]
+              exact hpart.1
+            have hcap : ∀ k ∈ keys, ∃ v, c k = some v ∧ v ≤ b.cap :=
+              fun k hk => hb.2.2.2 k (by simpa [keys] using hk)
+            have hswap (k : Domain.Carrier K) : cost (right k) (left k) = c k := hcomm _ _
+            obtain ⟨hE,hm⟩ := hcalibrate keys left right d.1 b e delta hb.1 hb.2.1
+              hcal hcount hsum hcap
+            obtain ⟨_,hm'⟩ := hcalibrate keys right left d.1 b e delta hb.1 hb.2.1
+              hcal (by simpa [ne_comm] using hcount) (by simpa only [hswap] using hsum)
+              (fun k hk => by simpa only [hswap] using hcap k hk)
+            exact thresholdMap_aligned_bound embed 0 noise hnorm hmissing x y hx.1 hy.1
+              (thresholdGuarantee gaussian e delta)
+              ⟨thresholdMixture_sound gaussian e delta hE _ _
+                (vectorNoise_normalized _ (fun _ => hnorm _) _) hm,
+               thresholdMixture_sound gaussian e delta hE _ _
+                (vectorNoise_normalized _ (fun _ => hnorm _) _) hm'⟩
+  }
 
 end OpenDP

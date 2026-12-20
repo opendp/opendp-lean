@@ -406,7 +406,7 @@ local instance startupSpace (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k
     the model answer and the packed value have different encodings. The
     verified sampler supplies both the reveal and its common witnesses. -/
 theorem MeasurementRefines.encoded_rosterLeafPrivacy {k : SpaceKey} {B A Q : Type}
-    {r : k.Meas Value} {m : k.VerifiedMeas B} {encode : B → Value}
+    {r : k.Meas Value} {m : k.SamplerMeas B} {encode : B → Value}
     (refines : k.MeasurementRefines r (m.postprocess encode)) (render : B → A)
     (x y : ValidInput m.inputDomain) (d : Metric.Distance k.M) (g : PrivacyGuarantee)
     (mapped : r.map d = .ok g) (near : MetricSpace.close m.inputDomain m.inputMetric x.val y.val d) :
