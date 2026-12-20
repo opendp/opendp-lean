@@ -1366,6 +1366,9 @@ private def reportResult (loss : Except Error RealizedPrivacyLoss) (w : World) :
     EST.Out UInt64 IO.RealWorld Value :=
   EIO.ofExcept ((loss.map Value.realizedLoss).mapError Error.code) w
 
+private theorem reportResult_world (loss : Except Error RealizedPrivacyLoss) (w : World) :
+    resultWorld (reportResult loss w) = w := by cases loss <;> rfl
+
 -- Invalid logical tokens are rejected by the client before crossing the ABI.
 -- Retention has an abstract host event. The token and closure mapping is fixed
 -- by startup and the logical token list.
@@ -1388,9 +1391,13 @@ private def NativeCall (cells : NativeCells) (x : Input) (refs : NativeReference
 private structure NativePort (cells : NativeCells) (view : NativeHeapView) (x : Input)
     (refs : NativeReferences (Owner × Value)) (reachable : State → World → Prop) : Prop where
   retain : ∀ s w token i, reachable s w → s.resolve token = some i →
-    ∃ u, refs.retain (i,cells.handle x i) w u ∧ RefFrame cells view x refs s (s.retain i) i w u
+    ∃ u, refs.retain (i,cells.handle x i) w u
   drop : ∀ s w token i, reachable s w → s.resolve token = some i →
-    ∃ u, refs.release (i,cells.handle x i) w u ∧ RefFrame cells view x refs s (s.drop token) i w u
+    ∃ u, refs.release (i,cells.handle x i) w u
+  retainFrame : ∀ s w u token i, reachable s w → s.resolve token = some i →
+    refs.retain (i,cells.handle x i) w u → RefFrame cells view x refs s (s.retain i) i w u
+  dropFrame : ∀ s w u token i, reachable s w → s.resolve token = some i →
+    refs.release (i,cells.handle x i) w u → RefFrame cells view x refs s (s.drop token) i w u
   submitTokens : ∀ s q i a w u, reachable s w → some i ∈ s.tokens →
     ffiQueryableEval (cells.handle x i) (request q).packed w = submittedResult a u →
     cells.Owns x refs s w → cells.Owns x refs s u
@@ -1458,8 +1465,9 @@ private theorem nativeTurn (cells : NativeCells) (heap : NativeHeapStepsWithin v
     | some i =>
       simp only [plan,turn,route] at picked
       cases picked
-      obtain ⟨u,event,frame⟩ := port.retain s w token i atEntry route
-      obtain ⟨_,after,counts⟩ := nativeRetain cells view x refs s token i route w u own event frame
+      obtain ⟨u,event⟩ := port.retain s w token i atEntry route
+      obtain ⟨_,after,counts⟩ := nativeRetain cells view x refs s token i route w u own event
+        (port.retainFrame s w u token i atEntry route event)
       exact ⟨u,by simpa [NativeCall,route] using event,after,counts⟩
   | drop token =>
     cases route : s.resolve token with
@@ -1470,8 +1478,9 @@ private theorem nativeTurn (cells : NativeCells) (heap : NativeHeapStepsWithin v
     | some i =>
       simp only [plan,turn,route] at picked
       cases picked
-      obtain ⟨u,event,frame⟩ := port.drop s w token i atEntry route
-      obtain ⟨_,after,counts⟩ := nativeDrop cells view x refs s token i route w u own event frame
+      obtain ⟨u,event⟩ := port.drop s w token i atEntry route
+      obtain ⟨_,after,counts⟩ := nativeDrop cells view x refs s token i route w u own event
+        (port.dropFrame s w u token i atEntry route event)
       exact ⟨u,by simpa [NativeCall,route] using event,after,counts⟩
   | report token =>
     cases route : s.resolve token with
@@ -1486,6 +1495,73 @@ private theorem nativeTurn (cells : NativeCells) (heap : NativeHeapStepsWithin v
       have event : NativeCall cells x refs s (.report token) (report s i) w u := by
         simpa [NativeCall,route,reportResult] using done
       refine ⟨u,event,after,port.reportTokens s token w u (report s i) atEntry (by simp [route]) event own⟩
+
+/-- A completed call at this entry cannot escape the planned observation.
+    Actual submission/report returns are deterministic at a fixed world;
+    client reference operations instead have to frame every permitted return. -/
+private theorem nativeTurn_sound (cells : NativeCells) (x : Input)
+    (refs : NativeReferences (Owner × Value)) (port : NativePort cells view x refs reachable)
+    (s t : State) (call : Call) (a b : Reply) (w u v : World)
+    (atEntry : reachable s w) (own : cells.Owns x refs s w)
+    (ω : Entropy.Stream) (picked : Pick x ω (plan s call) t a)
+    (expected : NativeCall cells x refs s call a w u)
+    (after : cells.Live view t u) (owned : cells.Owns x refs t u)
+    (actual : NativeCall cells x refs s call b w v) :
+    b = a ∧ cells.Live view t v ∧ cells.Owns x refs t v := by
+  cases call with
+  | submit token q =>
+    cases route : s.resolve token with
+    | none =>
+      simp only [NativeCall,route] at expected actual
+      cases actual.2.trans expected.2.symm
+      exact ⟨actual.1.trans expected.1.symm,after,owned⟩
+    | some i =>
+      simp only [NativeCall,route] at expected actual
+      obtain ⟨p,rfl,first⟩ := expected
+      obtain ⟨q,rfl,second⟩ := actual
+      have eq := first.symm.trans second
+      cases p <;> cases q <;> cases eq <;> exact ⟨rfl,after,owned⟩
+  | retain token =>
+    cases route : s.resolve token with
+    | none =>
+      simp only [NativeCall,route] at expected actual
+      cases actual.2.trans expected.2.symm
+      exact ⟨actual.1.trans expected.1.symm,after,owned⟩
+    | some i =>
+      simp only [plan,turn,route] at picked
+      cases picked
+      simp only [NativeCall,route] at actual
+      obtain ⟨_,frame,counts⟩ := nativeRetain cells view x refs s token i route w v own actual.2
+        (port.retainFrame s w v token i atEntry route actual.2)
+      exact ⟨actual.1,frame,counts⟩
+  | drop token =>
+    cases route : s.resolve token with
+    | none =>
+      simp only [NativeCall,route] at expected actual
+      cases actual.2.trans expected.2.symm
+      exact ⟨actual.1.trans expected.1.symm,after,owned⟩
+    | some i =>
+      simp only [plan,turn,route] at picked
+      cases picked
+      simp only [NativeCall,route] at actual
+      obtain ⟨_,frame,counts⟩ := nativeDrop cells view x refs s token i route w v own actual.2
+        (port.dropFrame s w v token i atEntry route actual.2)
+      exact ⟨actual.1,frame,counts⟩
+  | report token =>
+    cases route : s.resolve token with
+    | none =>
+      simp only [NativeCall,route] at expected actual
+      cases actual.2.trans expected.2.symm
+      exact ⟨actual.1.trans expected.1.symm,after,owned⟩
+    | some i =>
+      simp only [NativeCall,route] at expected actual
+      cases returned : report s i <;>
+        simp only [returned] at expected actual <;>
+        have eq := congrArg resultWorld (expected.2.symm.trans actual.2)
+      all_goals
+        have same : u = v := by first | exact eq | simpa only [reportResult_world] using eq
+        subst v
+        exact ⟨actual.1.trans expected.1.symm,after,owned⟩
 
 private theorem Pick.idle (x : Input) (ω : Entropy.Stream) (s : State) (call : Call)
     (t : State) (a : Reply) (h : Pick x ω (plan s call) t a) (idle : s.idle) : t.idle := by
@@ -1652,7 +1728,7 @@ private structure TurnBackend (cells : NativeCells) (heap : NativeHeapStepsWithi
   source : ∀ s h w call i q t, NativeReached cells x refs analyst link initial start s h w →
     analyst h = some call → plan s call = .draw i q t →
     cells.Live view s w → cells.Owns x refs s w →
-    ∀ᵐ ω ∂Entropy.iid, ∃ entry, link w ω entry ∧
+    ∀ᵐ ω ∂Entropy.iid, (∃ entry, link w ω entry) ∧ ∀ entry, link w ω entry →
       cells.Live view s entry ∧ cells.Owns x refs s entry ∧ TurnSource cells heap x s call entry ω
 
 private structure TurnReturn where
@@ -1666,6 +1742,27 @@ private def turnReturns (cells : NativeCells) (view : NativeHeapView) (x : Input
     NativeCall cells x refs s call ret.observed.2 entry ret.world ∧
     cells.Live view ret.observed.1 ret.world ∧ cells.Owns x refs ret.observed.1 ret.world
 
+private theorem turnEntries (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope) (x : Input)
+    (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink)
+    (initial : State) (start : World) (backend : TurnBackend cells heap x refs analyst link initial start)
+    (s : State) (h : Log) (w : World) (call : Call)
+    (reached : NativeReached cells x refs analyst link initial start s h w) (decision : analyst h = some call)
+    (live : cells.Live view s w) (owns : cells.Owns x refs s w) :
+    ∀ᵐ ω ∂Entropy.iid, (∃ entry, turnEntry link (plan s call) w ω entry) ∧
+      ∀ entry, turnEntry link (plan s call) w ω entry →
+        cells.Live view s entry ∧ cells.Owns x refs s entry ∧ TurnSource cells heap x s call entry ω := by
+  cases planned : plan s call with
+  | answer t a =>
+    have noDraw (ω : Entropy.Stream) : TurnSource cells heap x s call w ω := by
+      cases call with
+      | submit token q =>
+        intro i route next grant
+        simp [plan,route,grant] at planned
+      | retain | drop | report => trivial
+    exact Filter.Eventually.of_forall fun ω => ⟨⟨w,rfl⟩,fun _ eq => eq ▸ ⟨live,owns,noDraw ω⟩⟩
+  | draw i q t =>
+    simpa only [turnEntry,planned] using backend.source s h w call i q t reached decision planned live owns
+
 private theorem turnReturns_total (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope) (x : Input)
     (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink)
     (initial : State) (start : World) (backend : TurnBackend cells heap x refs analyst link initial start)
@@ -1673,24 +1770,55 @@ private theorem turnReturns_total (cells : NativeCells) (heap : NativeHeapStepsW
     (reached : NativeReached cells x refs analyst link initial start s h w) (decision : analyst h = some call)
     (live : cells.Live view s w) (owns : cells.Owns x refs s w) (idle : s.idle) :
     ∀ᵐ ω ∂Entropy.iid, ∃ ret, turnReturns cells view x refs link s call w ω ret := by
-  have entries : ∀ᵐ ω ∂Entropy.iid, ∃ entry, turnEntry link (plan s call) w ω entry ∧
-      cells.Live view s entry ∧ cells.Owns x refs s entry ∧ TurnSource cells heap x s call entry ω := by
-    cases planned : plan s call with
-    | answer t a =>
-      have noDraw (ω : Entropy.Stream) : TurnSource cells heap x s call w ω := by
-        cases call with
-        | submit token q =>
-          intro i route next grant
-          simp [plan,route,grant] at planned
-        | retain | drop | report => trivial
-      exact Filter.Eventually.of_forall fun ω => ⟨w,rfl,live,owns,noDraw ω⟩
-    | draw i q t =>
-      simpa only [turnEntry,planned] using backend.source s h w call i q t reached decision planned live owns
   obtain ⟨_,_,total⟩ := (pickDiscrete x (plan s call)).countablyTotal
-  filter_upwards [entries,total] with ω ⟨entry,anchor,liveEntry,ownEntry,source⟩ ⟨z,_,picked⟩
+  filter_upwards [turnEntries cells heap x refs analyst link initial start backend s h w call reached decision live owns,
+    total] with ω ⟨⟨entry,anchor⟩,valid⟩ ⟨z,_,picked⟩
+  obtain ⟨liveEntry,ownEntry,source⟩ := valid entry anchor
   obtain ⟨u,event,after,owned⟩ := nativeTurn cells heap x refs backend.port s z.1 call z.2 entry
     ⟨h,w,call,ω,reached,decision,anchor,liveEntry,ownEntry⟩ liveEntry ownEntry idle ω picked source
   exact ⟨⟨z,u⟩,entry,anchor,picked,event,after,owned⟩
+
+private def plannedState : Plan → State
+  | .answer t _ | .draw _ _ t => t
+
+private theorem Pick.state_eq {x : Input} {ω : Entropy.Stream} {p : Plan} {s : State} {a : Reply}
+    (picked : Pick x ω p s a) : s = plannedState p := by cases picked <;> rfl
+
+-- The environment supplies an entry allowed by the link and a completed ABI
+-- or client operation there. Do not filter on the ideal reply or on framing.
+-- The state label keeps only the planned public ledger/slot update.
+private def actualTurnReturns (cells : NativeCells) (x : Input)
+    (refs : NativeReferences (Owner × Value)) (link : TurnLink)
+    (s : State) (call : Call) (w : World) (ω : Entropy.Stream) (ret : TurnReturn) : Prop :=
+  ∃ entry, turnEntry link (plan s call) w ω entry ∧ ret.observed.1 = plannedState (plan s call) ∧
+    NativeCall cells x refs s call ret.observed.2 entry ret.world
+
+private theorem turnReturns_ae_eq (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope) (x : Input)
+    (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink)
+    (initial : State) (start : World) (backend : TurnBackend cells heap x refs analyst link initial start)
+    (s : State) (h : Log) (w : World) (call : Call)
+    (reached : NativeReached cells x refs analyst link initial start s h w) (decision : analyst h = some call)
+    (live : cells.Live view s w) (owns : cells.Owns x refs s w) (idle : s.idle) :
+    ∀ᵐ ω ∂Entropy.iid, actualTurnReturns cells x refs link s call w ω =
+      turnReturns cells view x refs link s call w ω := by
+  obtain ⟨_,_,total⟩ := (pickDiscrete x (plan s call)).countablyTotal
+  filter_upwards [turnEntries cells heap x refs analyst link initial start backend s h w call reached decision live owns,
+    total] with ω ⟨_,valid⟩ ⟨z,_,picked⟩
+  funext ret
+  apply propext
+  constructor
+  · rintro ⟨entry,anchor,next,actual⟩
+    obtain ⟨liveEntry,ownEntry,source⟩ := valid entry anchor
+    have atEntry : NativeReached.callEntry cells view x refs analyst link initial start s entry :=
+      ⟨h,w,call,ω,reached,decision,anchor,liveEntry,ownEntry⟩
+    obtain ⟨u,event,after,owned⟩ := nativeTurn cells heap x refs backend.port s z.1 call z.2 entry
+      atEntry liveEntry ownEntry idle ω picked source
+    obtain ⟨reply,frame,counts⟩ := nativeTurn_sound cells x refs backend.port s z.1 call z.2 ret.observed.2 entry u
+      ret.world atEntry ownEntry ω picked event after owned actual
+    have state := next.trans picked.state_eq.symm
+    exact ⟨entry,anchor,state.symm ▸ reply.symm ▸ picked,actual,state.symm ▸ frame,state.symm ▸ counts⟩
+  · rintro ⟨entry,anchor,picked,event,_⟩
+    exact ⟨entry,anchor,picked.state_eq,event⟩
 
 private noncomputable def nativeTurns (cells : NativeCells) (view : NativeHeapView) (x : Input)
     (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink) :
@@ -1699,7 +1827,7 @@ private noncomputable def nativeTurns (cells : NativeCells) (view : NativeHeapVi
   | n+1,s,h,w => match analyst h with
     | none => Law.dirac (s,h)
     | some call => fun out =>
-      Entropy.integrateReturns (R := TurnReturn) (turnReturns cells view x refs link s call w)
+      Entropy.integrateReturns (R := TurnReturn) (actualTurnReturns cells x refs link s call w)
         (fun ret => nativeTurns cells view x refs analyst link n ret.observed.1
           ((call,ret.observed.2)::h) ret.world out)
 
@@ -1723,6 +1851,17 @@ private theorem nativeTurns_eq (cells : NativeCells) (heap : NativeHeapStepsWith
         (fun (t,a) => runTurns (step x) analyst n t ((call,a)::h))).law
       rw [Compact.Sampler.bind_law]
       funext out
+      let cont := fun ret : TurnReturn => nativeTurns cells view x refs analyst link n ret.observed.1
+        ((call,ret.observed.2)::h) ret.world out
+      have raw : Entropy.integrateReturns (actualTurnReturns cells x refs link s call w) cont =
+          Entropy.integrateReturns (turnReturns cells view x refs link s call w) cont := by
+        classical
+        unfold Entropy.integrateReturns
+        apply lintegral_congr_ae
+        filter_upwards [turnReturns_ae_eq cells heap x refs analyst link initial start backend s h w call
+          reached decision live owns idle] with ω eq
+        simp only [eq]
+      rw [raw]
       have equality := (pickDiscrete x (plan s call)).integrateReturns_eq (R := TurnReturn) _
         (turnReturns cells view x refs link s call w) TurnReturn.observed
         (turnReturns_total cells heap x refs analyst link initial start backend s h w call

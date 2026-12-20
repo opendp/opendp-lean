@@ -385,11 +385,18 @@ to that same joint law, without identifying physical cursors or world tokens.
 The difference between the two runs remains explicit: `StartupSource` supplies
 the actual open/read schedule and its frames across allocations;
 `ExperimentBackend.owns` relates the three returned closures to the initial
-native token store; `NativePort` supplies native retain/release and token
-preservation on submissions and reports; and `TurnBackend.source` couples
-only a reached, admitted submission to fresh bytes, with a frame anchored at
-the preceding ABI return. `NativeHeapStepsWithin` supplies the primitive effects
-of `Std.Mutex.new`, lock/unlock and reference get/set. `fixedAliasCalls` checks
+native token store; `NativePort` requires every permitted retain/release
+return to preserve its frame, and submissions and reports to preserve tokens.
+For reached admitted draws, `TurnBackend.source` requires at least one linked
+entry and couples **every** linked entry to the fresh stream, relative to the
+preceding ABI return. `actualTurnReturns` records completed calls at these
+entries without filtering on ideal replies or return frames.
+`turnReturns_ae_eq` derives the planned reply and frame for every such return
+almost surely, and `nativeTurns_eq` integrates the unfiltered relation. This
+still assumes the deployment's resumption behavior is represented by the link
+and satisfies these premises; it is not a joint witness for the native
+contracts. `NativeHeapStepsWithin` supplies the primitive effects of
+`Std.Mutex.new`, lock/unlock and reference get/set. `fixedAliasCalls` checks
 two successive exported submissions through aliases under those premises;
 it does not justify native retention, source coupling, or the heap model.
 Raw addresses, identity beyond modeled aliasing, overlapping calls, and

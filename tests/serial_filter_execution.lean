@@ -23,7 +23,7 @@ private def readOdometer (v : Value) :
 private abbrev odometer := readOdometer (ffiMakeOdometer space) trivial
 private def radius : Metric.Distance odometer.input.kind.M := (2 : Nat)
 private def reportRadius : Metric.Distance odometer.input.kind.M := (1 : Nat)
-private def cap : Rat × Rat := (4,0)
+private def cap : Rat × Rat := (6,0)
 private def charge := scalarDPFilterCharge cap.2
 
 private inductive Request where
@@ -37,7 +37,11 @@ private def render : Request → Int → Value
 private def laplace : key.SamplerMeas Int :=
   makeDiscreteLaplace space.domain space.metric 1 1 (by decide) (by decide)
 
-private def typed (q : Request) : key.SamplerMeas Value := laplace.postprocess (render q)
+private def answerLaplace : key.SamplerMeas Int :=
+  makeDiscreteLaplace space.domain space.metric 1 2 (by decide) (by decide)
+
+private def typed (q : Request) : key.SamplerMeas Value :=
+  (match q with | .taggedFailure => laplace | .answer => answerLaplace).postprocess (render q)
 
 private def lowered (q : Request) : key.Meas Value where
   inputDomain := (typed q).inputDomain
@@ -54,9 +58,9 @@ private def request (q : Request) : SerialRequest odometer (· radius) where
   key := rfl
   typed := typed q
   refines := lowered_refines q
-  domain := rfl
-  metric := rfl
-  checked := rfl
+  domain := by cases q <;> rfl
+  metric := by cases q <;> rfl
+  checked := by cases q <;> rfl
   cost := (typed q).map radius
   prepared := rfl
 
@@ -174,11 +178,11 @@ private theorem runCall_eq (x : Input) (s : State) (q : Request) (c : Compact.Cu
       simp [Bind.bind,Option.bind,Except.map,finishBudgetSlot]
 
 private def zeroInput : Input := ⟨(0 : Int),⟨⟨trivial,trivial⟩,⟨trivial,trivial⟩⟩⟩
-private def tape := Compact.cursor [255,128,255,128,255,128,255,128,3,5]
-private def failedState : State := (1,(2,1),[(request .taggedFailure).publicMap])
+private def tape := Compact.cursor [255,128,255,128,255,255,3,5]
+private def failedState : State := (1,(4,1),[(request .taggedFailure).publicMap])
 private def failedHistory : History Request (Option Value) := [(.taggedFailure,some (.optional none))]
 
-private theorem failedCharge : charge start.2.1 (request .taggedFailure).cost = some (2,1) := by
+private theorem failedCharge : charge start.2.1 (request .taggedFailure).cost = some (4,1) := by
   decide +kernel
 
 private theorem failedAdmission : admit start .taggedFailure = some failedState := by
@@ -190,11 +194,12 @@ private def observedRun := do
   let tagged := match a with | some (.optional none) => true | _ => false
   let loss := (reportBudgetLedger s.2.2 (· reportRadius)).toOption.bind RealizedPrivacyLoss.pureDP
   let ((t,b),d) ← observeCall (runCall zeroInput s .answer c)
-  return (tagged,s.2.1,loss,c.pos,b.bind (·.as .int),t.2.1,t.2.2.length,d.pos,d.view)
+  let finalLoss := (reportBudgetLedger t.2.2 (· reportRadius)).toOption.bind RealizedPrivacyLoss.pureDP
+  return (tagged,s.2.1,loss,c.pos,b.bind (·.as .int),t.2.1,t.2.2.length,finalLoss,d.pos,d.view)
 
 -- A tagged failure is an admitted result. Both Laplace draws advance the
 -- same cursor, and the intervening report uses precisely the first map.
-#guard observedRun == some (true,(2,1),some 1,4,some 0,(0,1),2,8,[3,5])
+#guard observedRun == some (true,(4,1),some 1,4,some 0,(0,1),2,some 3,6,[3,5])
 
 example : (report failedHistory ()).map RealizedPrivacyLoss.pureDP = .ok (some 1) := by
   change Except.ok ((realizedCosts [laplace.map reportRadius]).pureDP) = _
