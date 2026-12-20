@@ -353,7 +353,12 @@ A deployment still needs evidence that they hold together for one execution mode
 - **Ideal entropy.** The source law is coupled to the open after the actual
   reservation on an admitted call. `WorldLink` anchors the next experiment
   to the actual predecessor and preserves its live heap observations; it is
-  not equality of complete world tokens. `Session.not_opensFor_identityResume`
+  not equality of complete world tokens. The flat-roster runner integrates
+  raw results from all linked entries, not just from the entry chosen by its
+  reference plan. `WorldCall.allLinked` requires each such call to yield the
+  same discrete outcome and a framed successor. The exact return worlds may
+  differ; each continuation starts at its own return world.
+  `Session.not_opensFor_identityResume`
   explains why equality is insufficient when successful traces need entropy.
   This is an assumption about the ideal experiment, not a property of the OS.
 

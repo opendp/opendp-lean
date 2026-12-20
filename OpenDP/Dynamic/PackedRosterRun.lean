@@ -184,8 +184,9 @@ theorem LiveRegistry.RosterCallPlan.supportedCall {I H X Q A : Type} {Slot : I �
   change Entropy.iid event = 0
   rw [measure_congr empty,measure_empty]
 
-/-- The raw ABI event retains the exact return world without assigning a
-    density or probability mass to that token. -/
+/-- The certified observation pairs an exact ABI return with the finalized
+    registry. Neither the mutable registry nor the world token is observable
+    as a raw ABI result. -/
 def LiveRegistry.RosterCallPlan.Returns {I H X Q A : Type} {Slot : I → Type}
     {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
     {child : I → Protocol X Q A} {project : ∀ j, Slot j → (child j).State} {x : X} {q : Q}
@@ -526,6 +527,52 @@ structure WorldCall {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b
   raw_eq : plan.raw = reference.raw
   observation : Entropy.DiscreteObservation (fun ω z => ∃ u, plan.Returns ω z u)
   anchor : ∀ᵐ ω ∂Entropy.iid, link w ω (plan.before ω)
+  allLinked : ∀ᵐ ω ∂Entropy.iid, ∀ v, link w ω v →
+    ∃ (z : Slot i × Option Value), ∃ u, (∃ u₀, plan.Returns ω z u₀) ∧
+      LiveRegistry.atWorld (cs.set k ⟨i,⟨z.1,some b⟩⟩) u ∧
+      EIO.adapt Error.code (b.queryable.submit plan.request) v = nativeSubmissionResponse z.2 u
+
+/-- All raw ABI results at linked entries, including errors and their exact
+    return worlds. Membership does not require a finalized-slot witness. -/
+def WorldCall.RawReturns {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
+    {x : X} {q : Q} {reference : cs.RosterCallPlan k i s b child project x q}
+    {link : WorldLink} {w : Void IO.RealWorld} (call : WorldCall reference link w)
+    (ω : Entropy.Stream) (out : EST.Out UInt64 IO.RealWorld Value) : Prop :=
+  ∃ v, link w ω v ∧ EIO.adapt Error.code (b.queryable.submit call.plan.request) v = out
+
+/-- The certified interpretation retains the actual return world, which may
+    differ from the one in the observation used to assign the discrete mass. -/
+def WorldCall.Finalizes {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
+    {x : X} {q : Q} {reference : cs.RosterCallPlan k i s b child project x q}
+    {link : WorldLink} {w : Void IO.RealWorld} (call : WorldCall reference link w)
+    (ω : Entropy.Stream) (z : Slot i × Option Value) (u : Void IO.RealWorld) : Prop :=
+  (∃ u₀, call.plan.Returns ω z u₀) ∧ LiveRegistry.atWorld (cs.set k ⟨i,⟨z.1,some b⟩⟩) u ∧
+    call.RawReturns ω (nativeSubmissionResponse z.2 u)
+
+noncomputable def WorldCall.integrateReturn {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i}
+    {b : LiveBinding H (Slot i)} {x : X} {q : Q} {reference : cs.RosterCallPlan k i s b child project x q}
+    {link : WorldLink} {w : Void IO.RealWorld} (call : WorldCall reference link w)
+    (tail : Slot i × Option Value → Void IO.RealWorld → ℝ≥0∞) : ℝ≥0∞ :=
+  Entropy.integrateLiftedReturns call.RawReturns
+    (fun ω (ret : (Slot i × Option Value) × Void IO.RealWorld) => call.Finalizes ω ret.1 ret.2)
+    (fun ret => nativeSubmissionResponse ret.1.2 ret.2) (fun ret => tail ret.1 ret.2)
+
+omit [DecidableEq I] in
+theorem WorldCall.lintegral_return {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i}
+    {b : LiveBinding H (Slot i)} {x : X} {q : Q} {reference : cs.RosterCallPlan k i s b child project x q}
+    {link : WorldLink} {w : Void IO.RealWorld} (call : WorldCall reference link w)
+    (tail : Slot i × Option Value → Void IO.RealWorld → ℝ≥0∞) (weight : Slot i × Option Value → ℝ≥0∞)
+    (agrees : ∀ᵐ ω ∂Entropy.iid, ∀ z u, call.Finalizes ω z u → tail z u = weight z) :
+    call.integrateReturn tail = ∑' z, call.plan.raw z * weight z := by
+  unfold WorldCall.integrateReturn
+  rw [call.observation.integrateLiftedReturns_eq _ _ _ _ Prod.fst ?_
+    (fun _ _ h => h.1) _ weight (agrees.mono fun _ h r => h r.1 r.2)]
+  · rfl
+  · filter_upwards [call.anchor,call.allLinked] with ω anchor all
+    refine ⟨⟨_,call.plan.before ω,anchor,rfl⟩,?_⟩
+    rintro raw ⟨v,linked,ran⟩
+    obtain ⟨z,u,observed,frame,abi⟩ := all v linked
+    exact ⟨(z,u),⟨observed,frame,v,linked,abi⟩,abi.symm.trans ran⟩
 
 /-- Two fresh experiments of the same constructor can be compared by
     their finalized-slot laws. In particular no equality of their world
@@ -541,13 +588,19 @@ def WorldCall.ofFinalizedLaw {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : S
     (actLaw : submissionStepLaw (b.mutex.withFrame _ actual.read actual.write)
       (b.queryable.submit actual.request) actual.before = finalized)
     (obs : Entropy.DiscreteObservation (fun ω z => ∃ u, actual.Returns ω z u))
-    (anchor : ∀ᵐ ω ∂Entropy.iid, link w ω (actual.before ω)) : WorldCall reference link w where
+    (anchor : ∀ᵐ ω ∂Entropy.iid, link w ω (actual.before ω))
+    (allLinked : ∀ᵐ ω ∂Entropy.iid, ∀ v, link w ω v →
+      ∃ (z : Slot i × Option Value), ∃ u, (∃ u₀, actual.Returns ω z u₀) ∧
+        LiveRegistry.atWorld (cs.set k ⟨i,⟨z.1,some b⟩⟩) u ∧
+        EIO.adapt Error.code (b.queryable.submit actual.request) v = nativeSubmissionResponse z.2 u) :
+    WorldCall reference link w where
   plan := actual
   request_eq := request
   answer_eq := answer
   raw_eq := ((actual.raw_eq xs entry aligned).2.trans actLaw).trans (((reference.raw_eq xs entry aligned).2.trans refLaw).symm)
   observation := obs
   anchor := anchor
+  allLinked := allLinked
 
 /-- Backend primitive for each selected live slot of the world-indexed
     runner. No new assumption is needed for no-call branches. -/
@@ -634,21 +687,21 @@ noncomputable def kernel (run : FlatRosterRuntime (H := H) child project) (ids :
         let eval {link} (calls : run.WorldCalls link) w (world : cs.atWorld w)
             (tail : LiveRegistry H Slot × ConcurrentAnswer A → Void IO.RealWorld → ℝ≥0∞) :=
           let actual := calls x h xs cs prior owned k i s b entry q w world
-          actual.plan.integrateReturn (fun (t,a) u =>
+          actual.integrateReturn (fun (t,a) u =>
             tail (cs.set k ⟨i,⟨t,some b⟩⟩,some (.inr (actual.plan.answer a))) u)
         refine ⟨plan.raw.push update,?_,@eval,?_⟩
         swap
         · intro link calls w hw tail weight refines
           let actual := calls x h xs cs prior owned k i s b entry q w hw
-          change actual.plan.integrateReturn (fun (t,a) u =>
+          change actual.integrateReturn (fun (t,a) u =>
             tail (cs.set k ⟨i,⟨t,some b⟩⟩,some (.inr (actual.plan.answer a))) u) = _
           rw [actual.answer_eq]
-          change actual.plan.integrateReturn (fun z u => tail (update z) u) = _
-          rw [actual.plan.lintegral_return actual.observation _ (weight ∘ update),actual.raw_eq]
+          change actual.integrateReturn (fun z u => tail (update z) u) = _
+          rw [actual.lintegral_return _ (weight ∘ update),actual.raw_eq]
           · exact (plan.raw.push_expectation update weight).symm
-          · filter_upwards [actual.observation.ae_positive,actual.anchor] with ω hp _anchor z u returned
-            apply refines (update z) u _ returned.1
-            have hz := hp z ⟨u,returned⟩
+          · filter_upwards [actual.observation.ae_positive] with ω hp z u returned
+            apply refines (update z) u _ returned.2.1
+            have hz := hp z returned.1
             change actual.plan.raw z ≠ 0 at hz
             rw [actual.raw_eq] at hz
             have le : plan.raw z ≤ plan.raw.push update (update z) := by

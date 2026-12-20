@@ -1401,6 +1401,10 @@ info: 'OpenDP.Dynamic.LiveRegistry.RosterCallPlan.answerUnique_atFixedWorld' dep
 #guard_msgs in
 #print axioms LiveRegistry.RosterCallPlan.lintegral_return
 
+/-- info: 'OpenDP.Dynamic.FlatRosterRuntime.WorldCall.lintegral_return' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms FlatRosterRuntime.WorldCall.lintegral_return
+
 -- A singleton ordinary continuation neither admits another startup nor
 -- mistakes a missing position for the original sample. The analyst can
 -- use the replay when choosing its next public action.
