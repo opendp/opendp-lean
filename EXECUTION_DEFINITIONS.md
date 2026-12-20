@@ -337,7 +337,8 @@ identifies an actual returned child, not a route through a native parent.
 Calls must not overlap; this is not an API-wide publication guarantee.
 
 The proof unfolds the Lean code down to its opaque runtime primitives.
-Their effects and the source law are premises, not further verification targets:
+Their effects and the source law are premises, not conclusions of this proof.
+A deployment still needs evidence that they hold together for one execution model:
 
 - **Allocation, refs, and mutexes.** The scoped proof derives initialization
   and freshness, reservation and finalization, and preservation of other live
@@ -385,8 +386,13 @@ to that same joint law, without identifying physical cursors or world tokens.
 The difference between the two runs remains explicit: `StartupSource` supplies
 the actual open/read schedule and its frames across allocations;
 `ExperimentBackend.owns` relates the three returned closures to the initial
-native token store; `NativePort` requires every permitted retain/release
-return to preserve its frame, and submissions and reports to preserve tokens.
+native token store. The startup integral first takes the raw ABI result and
+only then interprets its handles using a certificate for that exact value and
+return world. The trace proof and determinism of `ffiMeasureInvoke` establish
+almost-sure success and coverage for every raw completion; the raw relation
+itself admits errors. `NativePort` requires every
+permitted retain/release return to preserve its frame, and submissions and
+reports to preserve tokens.
 For reached admitted draws, `TurnBackend.source` requires at least one linked
 entry and couples **every** linked entry to the fresh stream, relative to the
 preceding ABI return. `actualTurnReturns` records completed calls at these

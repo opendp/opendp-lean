@@ -1926,6 +1926,13 @@ private structure StartupReturn where
   cells : NativeCells
   world : World
 
+private def rawStartupReturns (r : PackedMeasurement) (v : Value) (before : Entropy.Stream → World)
+    (ω : Entropy.Stream) (ret : EST.Out UInt64 IO.RealWorld Value) : Prop :=
+  ffiMeasureInvoke r v (before ω) = ret
+
+private def StartupReturn.returned (x : Input) (ret : StartupReturn) : EST.Out UInt64 IO.RealWorld Value :=
+  .ok (startupValue ret.cells x ret.ordinary) ret.world
+
 private def startupReturns (r : PackedMeasurement) (view : NativeHeapView) (x : Input) (v : Value)
     (before : Entropy.Stream → World) (refs : NativeReferences (Owner × Value))
     (ω : Entropy.Stream) (ret : StartupReturn) : Prop :=
@@ -1948,7 +1955,8 @@ private structure ExperimentBackend (r : PackedMeasurement) (heap : NativeHeapSt
 private noncomputable def nativeExperiment (r : PackedMeasurement) (view : NativeHeapView)
     (x : Input) (v : Value) (before : Entropy.Stream → World) (refs : NativeReferences (Owner × Value))
     (analyst : AnalystWithStartup) (link : TurnLink) (n : Nat) : Law (List Start × State × Log) :=
-  fun out => Entropy.integrateReturns (R := StartupReturn) (startupReturns r view x v before refs) fun ret =>
+  fun out => Entropy.integrateLiftedReturns (rawStartupReturns r v before)
+    (startupReturns r view x v before refs) (StartupReturn.returned x) fun ret =>
     let initial := started ret.ordinary
     (nativeTurns ret.cells x refs (analyst initial.1) link n initial.2 [] ret.world).push
       (fun z => (initial.1,z)) out
@@ -1967,14 +1975,20 @@ private theorem nativeExperiment_eq (r : PackedMeasurement) (made : PackedMeasur
     obtain ⟨src⟩ := source a t onTrace
     obtain ⟨cells,w,ran,live⟩ := startupOnTrace r made heap x v (before ω) decoded ω a t onTrace src
     exact ⟨⟨a,cells,w⟩,⟨t,onTrace⟩,ran,live,backend.owns ω a cells w ⟨t,onTrace⟩ ran live⟩
+  have covered : ∀ᵐ ω ∂Entropy.iid, (∃ raw, rawStartupReturns r v before ω raw) ∧
+      ∀ raw, rawStartupReturns r v before ω raw → ∃ ret, startupReturns r view x v before refs ω ret ∧
+        StartupReturn.returned x ret = raw := by
+    filter_upwards [total] with ω ⟨ret,certified⟩
+    have actual : rawStartupReturns r v before ω (ret.returned x) := certified.2.1
+    exact ⟨⟨_,actual⟩,fun _ ran => ⟨ret,certified,actual.symm.trans ran⟩⟩
   have startupLaw (a : Int) : Entropy.iid {ω | traceOutput p ω a} = p.law a := by
     exact (Entropy.law_of_realizes p.logical p.logical_causal normal (traceOutput p)
       (traceOutput_unique p) (Filter.Eventually.of_forall fun _ _ t ht => ⟨t,ht⟩)).2 a
   rw [experiment,Compact.Sampler.bind_law,startup,Compact.Sampler.map_law_push,Law.push_bind]
   funext out
   unfold nativeExperiment
-  rw [(traceOutput_discrete p normal).integrateReturns_eq _ _ StartupReturn.ordinary total
-    (fun _ _ ret => ret.1) _
+  rw [(traceOutput_discrete p normal).integrateLiftedReturns_eq _ _ _ (StartupReturn.returned x)
+    StartupReturn.ordinary covered (fun _ _ ret => ret.1) _
     (fun a => Law.push (runTurns (step x) (analyst (started a).1) n (started a).2 []).law
       (fun z => ((started a).1,z)) out) (Filter.Eventually.of_forall (by
         intro ω ret returned

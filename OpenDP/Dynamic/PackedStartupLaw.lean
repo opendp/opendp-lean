@@ -92,6 +92,38 @@ theorem DiscreteObservation.integrateReturns_eq {R : Type*} (observes : Stream �
   rw [dite_eq_left returnsHere, same _ (Classical.choose_spec returnsHere),
     obs.unique _ _ _ (observed _ _ (Classical.choose_spec returnsHere)) here]
 
+/-- Integrate a raw return, then interpret it using a certified witness for
+    that exact return. The outer relation does not test for a certificate.
+    A missing return or missing interpretation contributes zero. -/
+noncomputable def integrateLiftedReturns {R C : Type*} (raw : Stream → R → Prop)
+    (certified : Stream → C → Prop) (returned : C → R) (continueWith : C → ℝ≥0∞) : ℝ≥0∞ := by
+  classical
+  exact ∫⁻ ω, if actual : ∃ r, raw ω r then
+    if lifted : ∃ c, certified ω c ∧ returned c = Classical.choose actual then
+      continueWith (Classical.choose lifted)
+    else 0
+  else 0 ∂iid
+
+/-- The raw experiment is almost surely total and every completed return
+    can be interpreted. The interpretation may use an exact world and private
+    representation witnesses; agreement is required for all such witnesses. -/
+theorem DiscreteObservation.integrateLiftedReturns_eq {R C : Type*} (observes : Stream → A → Prop)
+    (obs : DiscreteObservation observes) (raw : Stream → R → Prop)
+    (certified : Stream → C → Prop) (returned : C → R) (project : C → A)
+    (covered : ∀ᵐ ω ∂iid, (∃ r, raw ω r) ∧ ∀ r, raw ω r → ∃ c, certified ω c ∧ returned c = r)
+    (observed : ∀ ω c, certified ω c → observes ω (project c))
+    (continueWith : C → ℝ≥0∞) (weight : A → ℝ≥0∞)
+    (agrees : ∀ᵐ ω ∂iid, ∀ c, certified ω c → continueWith c = weight (project c)) :
+    integrateLiftedReturns raw certified returned continueWith = ∑' a, iid {ω | observes ω a} * weight a := by
+  classical
+  unfold integrateLiftedReturns
+  apply obs.lintegral
+  filter_upwards [covered,agrees] with ω ⟨actual,cover⟩ same a here
+  rw [dite_eq_left actual]
+  have lifted := cover _ (Classical.choose_spec actual)
+  have certifiedHere := (Classical.choose_spec lifted).1
+  rw [dite_eq_left lifted,same _ certifiedHere,obs.unique _ _ _ (observed _ _ certifiedHere) here]
+
 /-- Run a finite adaptive analyst using the supplied step. The public history
     and successor state are kept, including when the analyst stops early. -/
 def runTurns [Monad M] (step : S → Q → M (S × B)) (analyst : Analyst Q B) :
