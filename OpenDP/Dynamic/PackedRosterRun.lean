@@ -276,14 +276,6 @@ theorem LiveRegistry.RosterCallPlan.discrete_released {I H X Q A : Type} {Slot :
   plan.discrete_ofReleasedObservation entry finish action session
     (Entropy.runRelease_discrete refines normalized session source) wrapper
 
-noncomputable def LiveRegistry.RosterCallPlan.integrateReturn {I H X Q A : Type} {Slot : I → Type}
-    {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
-    {child : I → Protocol X Q A} {project : ∀ j, Slot j → (child j).State} {x : X} {q : Q}
-    (plan : cs.RosterCallPlan k i s b child project x q)
-    (continued : (Slot i × Option Value) → Void IO.RealWorld → ℝ≥0∞) : ℝ≥0∞ :=
-  Entropy.integrateReturns (fun ω (ret : (Slot i × Option Value) × Void IO.RealWorld) =>
-    plan.Returns ω ret.1 ret.2) (fun ret => continued ret.1 ret.2)
-
 /-- Countable fibers are inherited from the same primitive experiment
     that proves the finalized-slot law. No ABI measurability premise is
     needed from a bounded constructor. -/
@@ -390,25 +382,6 @@ noncomputable def LiveRegistry.RosterCallPlan.ofBudgetFrameWithin
   let plan := built.val
   exact ⟨plan,built.property,rfl,rfl,rfl,(plan.raw_eq xs entry aligned).2.trans law,
     plan.discrete_frameWithin entry grant finish action sampler follows norm e.entropy source frame⟩
-
-/-- Integrate the result of continuing at the exact ABI return world.
-    The continuation's pointwise refinement lets the integral collapse
-    to a bind over the countable observable fibers. In particular, a
-    replacement world with the same raw registry is not used. -/
-theorem LiveRegistry.RosterCallPlan.lintegral_return {I H X Q A : Type} {Slot : I → Type}
-    {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
-    {child : I → Protocol X Q A} {project : ∀ j, Slot j → (child j).State} {x : X} {q : Q}
-    (plan : cs.RosterCallPlan k i s b child project x q)
-    (obs : Entropy.DiscreteObservation (fun ω z => ∃ u, plan.Returns ω z u))
-    (continued : (Slot i × Option Value) → Void IO.RealWorld → ℝ≥0∞)
-    (weight : (Slot i × Option Value) → ℝ≥0∞)
-    (refines : ∀ᵐ ω ∂Entropy.iid, ∀ z u, plan.Returns ω z u → continued z u = weight z) :
-    plan.integrateReturn continued = ∑' z, plan.raw z * weight z := by
-  obtain ⟨_,_,total⟩ := obs.countablyTotal
-  refine obs.integrateReturns_eq _ _ Prod.fst ?_ (fun _ ret h => ⟨ret.2,h⟩) _ weight ?_
-  · filter_upwards [total] with ω ⟨z,_,u,call⟩
-    exact ⟨(z,u),call⟩
-  · exact refines.mono fun _ law ret => law ret.1 ret.2
 
 /-- A coupling that fixes the *entire* entry token cannot account for
     two different answers: the ABI call is a function of the complete
@@ -810,17 +783,12 @@ noncomputable def worldRun (run : FlatRosterRuntime (H := H) child project) {lin
     (calls : run.WorldCalls link) (ids : List I) (x : X) (xs : List Value)
     (next : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) :
     Nat → LiveRegistry H Slot → Void IO.RealWorld → History (ConcurrentQuery I Q) (ConcurrentAnswer A) →
-      Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A))
-  | 0, _, _, h => Law.dirac h
-  | n+1, cs, w, h => by
-    classical
-    exact match next h with
-    | none => Law.dirac h
-    | some q => fun out =>
-      if ready : (cs.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) cs) ∧ cs.atWorld w then
-        (run.kernel ids xs x h cs ready.1.1 ready.1.2 q).eval calls w ready.2
-          (fun (ds,a) u => worldRun run calls ids x xs next n ds u ((q,a)::h) out)
-      else 0
+      Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A)) := by
+  classical
+  exact fun n cs w h => Entropy.runTurnIntegrals (fun ds log q u tail =>
+    if ready : (ds.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) ds) ∧ ds.atWorld u then
+      (run.kernel ids xs x log ds ready.1.1 ready.1.2 q).eval calls u ready.2 tail
+    else 0) next (fun _ log => Law.dirac log) n cs h w
 
 /-- The next experiment can vary with the entire return token. Induction
     removes that token only after integrating the recursively evaluated
@@ -833,22 +801,32 @@ theorem worldRun_eq (run : FlatRosterRuntime (H := H) child project) {link : Wor
     (ready : cs.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) cs) (world : cs.atWorld w) :
     run.worldRun calls ids x xs next n cs w h = (run.protocol ids).run x next n (xs,cs,h) h := by
   classical
-  induction n generalizing cs w h with
-  | zero => rfl
-  | succ n ih =>
-    cases ask : next h with
-    | none => simp only [worldRun,Protocol.run,ask]
-    | some q =>
-      have valid := And.intro ready world
-      simp only [worldRun,Protocol.run,ask,dite_eq_left valid,protocol,dite_eq_left ready]
-      let k := run.kernel ids xs x h cs ready.1 ready.2 q
-      let append : LiveRegistry H Slot × ConcurrentAnswer A → State I H Q A Slot × ConcurrentAnswer A :=
-        fun (ds,a) => ((xs,ds,(q,a)::h),a)
-      rw [show (k.val.push append).bind _ = _ from Law.push_bind k.val append _]
-      funext out
-      apply k.eval_eq link calls w world
-      intro z u nz atWorld
-      exact congrFun (ih z.1 u ((q,z.2)::h) (k.property.2.1 z nz) atWorld) out
+  unfold worldRun
+  let rosterReady (ds : LiveRegistry H Slot) := ds.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) ds
+  let step (ds : LiveRegistry H Slot) log q := if hr : rosterReady ds then
+    (run.kernel ids xs x log ds hr.1 hr.2 q).val else Law.dirac (ds,none)
+  refine Entropy.runTurnIntegrals_eq _ next _ (fun ds _ u => rosterReady ds ∧ ds.atWorld u) step
+    (fun m ds log => (run.protocol ids).run x next m (xs,ds,log) log)
+    (fun _ _ => rfl) ?_ ?_ ?_ n cs h w ⟨ready,world⟩
+  · intro m ds log ask
+    simp only [Protocol.run,ask]
+  · intro m ds log u q valid ask
+    have readyAt : ds.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) ds := valid.1
+    simp only [Protocol.run,ask,protocol,dite_eq_left readyAt,step,dite_eq_left valid.1]
+    let k := run.kernel ids xs x log ds readyAt.1 readyAt.2 q
+    let append : LiveRegistry H Slot × ConcurrentAnswer A → State I H Q A Slot × ConcurrentAnswer A :=
+      fun (es,a) => ((xs,es,(q,a)::log),a)
+    change (k.val.push append).bind _ = _
+    rw [Law.push_bind]
+    rfl
+  · intro ds log u q valid _ tail weight agrees
+    have readyAt : ds.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) ds := valid.1
+    have validAt := And.intro readyAt valid.2
+    simp only [dite_eq_left validAt,step,dite_eq_left valid.1]
+    let k := run.kernel ids xs x log ds readyAt.1 readyAt.2 q
+    apply k.eval_eq link calls u valid.2 tail weight
+    intro z v nz atWorld
+    exact agrees z v (by simpa only [step,dite_eq_left valid.1] using nz) ⟨k.property.2.1 z nz,atWorld⟩
 
 /-- A finite analyst-directed execution, threading the precise return
     world through both native calls and logical (no-call) observations. -/

@@ -139,15 +139,66 @@ structure TurnReturn (S B W : Type) where
   observed : S × B
   world : W
 
+/-- Discard zero-mass fibers simultaneously on almost every stream.
+    The observation need not have a countable ambient codomain. -/
+theorem DiscreteObservation.ae_positive (observes : Stream → A → Prop) (obs : DiscreteObservation observes) :
+    ∀ᵐ ω ∂iid, ∀ a, observes ω a → iid {v | observes v a} ≠ 0 := by
+  obtain ⟨s,hs,total⟩ := obs.countablyTotal
+  let _ : Countable s := hs.to_subtype
+  have exclude : ∀ a : s, ∀ᵐ ω ∂iid, observes ω a.val → iid {v | observes v a.val} ≠ 0 := by
+    intro a
+    by_cases mass : iid {v | observes v a.val} = 0
+    · have no : ∀ᵐ ω ∂iid, ¬ observes ω a.val := by simpa only [ae_iff,not_not] using mass
+      exact no.mono (fun _ h ha => (h ha).elim)
+    · exact Filter.Eventually.of_forall (fun _ _ => mass)
+  filter_upwards [total,ae_all_iff.mpr exclude] with ω ⟨a,ha,here⟩ all b other
+  rw [obs.unique ω b a other here]
+  exact all ⟨a,ha⟩ here
+
+/-- Iterate one-turn integrals. The evaluator, not the analyst, chooses
+    the return world passed to the continuation. -/
+noncomputable def runTurnIntegrals (eval : S → History Q B → Q → W → ((S × B) → W → ℝ≥0∞) → ℝ≥0∞)
+    (analyst : Analyst Q B) (finish : S → History Q B → Law O) : Nat → S → History Q B → W → Law O
+  | 0, s, h, _ => finish s h
+  | n+1, s, h, w => match analyst h with
+    | none => finish s h
+    | some q => fun out => eval s h q w fun (t,a) u =>
+      runTurnIntegrals eval analyst finish n t ((q,a)::h) u out
+
+/-- If every reached integral agrees with its discrete step on supported,
+    ready successors, an ideal recursion with that step has the same law. -/
+theorem runTurnIntegrals_eq (eval : S → History Q B → Q → W → ((S × B) → W → ℝ≥0∞) → ℝ≥0∞)
+    (analyst : Analyst Q B) (finish : S → History Q B → Law O)
+    (ready : S → History Q B → W → Prop)
+    (step : S → History Q B → Q → Law (S × B)) (ideal : Nat → S → History Q B → Law O)
+    (zero : ∀ s h, ideal 0 s h = finish s h)
+    (stop : ∀ n s h, analyst h = none → ideal (n+1) s h = finish s h)
+    (advance : ∀ n s h w q, ready s h w → analyst h = some q →
+      ideal (n+1) s h = (step s h q).bind (fun (t,a) => ideal n t ((q,a)::h)))
+    (refines : ∀ s h w q, ready s h w → analyst h = some q →
+      ∀ (tail : (S × B) → W → ℝ≥0∞) (weight : S × B → ℝ≥0∞),
+      (∀ z u, step s h q z ≠ 0 → ready z.1 ((q,z.2)::h) u → tail z u = weight z) →
+      eval s h q w tail = ∑' z, step s h q z * weight z)
+    (n : Nat) (s : S) (h : History Q B) (w : W) (start : ready s h w) :
+    runTurnIntegrals eval analyst finish n s h w = ideal n s h := by
+  induction n generalizing s h w with
+  | zero => exact (zero s h).symm
+  | succ n ih =>
+    cases decision : analyst h with
+    | none => rw [runTurnIntegrals,decision,stop n s h decision]
+    | some q =>
+      rw [runTurnIntegrals,decision,advance n s h w q start decision]
+      funext out
+      apply refines s h w q start decision
+      intro z u _ reached
+      exact congrFun (ih z.1 ((q,z.2)::h) u reached) out
+
 /-- Run the same analyst on completed returns, starting each continuation
     at the exact world returned by the preceding call. -/
 noncomputable def runWorldTurns (returns : S → Q → W → Stream → TurnReturn S B W → Prop)
-    (analyst : Analyst Q B) : Nat → S → History Q B → W → Law (S × History Q B)
-  | 0, s, h, _ => Law.dirac (s,h)
-  | n+1, s, h, w => match analyst h with
-    | none => Law.dirac (s,h)
-    | some q => fun out => integrateReturns (returns s q w) fun ret =>
-      runWorldTurns returns analyst n ret.observed.1 ((q,ret.observed.2)::h) ret.world out
+    (analyst : Analyst Q B) : Nat → S → History Q B → W → Law (S × History Q B) :=
+  runTurnIntegrals (fun s _ q w tail => integrateReturns (returns s q w) fun ret => tail ret.observed ret.world)
+    analyst (fun s h => Law.dirac (s,h))
 
 /-- One reached call is enough for the finite-turn induction. The actual
     relation need not contain proof predicates about the reply or frame;
@@ -172,42 +223,26 @@ theorem runWorldTurns_eq (returns : S → Q → W → Stream → TurnReturn S B 
         (fun ret => ready ret.observed.1 ((q,ret.observed.2)::h) ret.world))
     (n : Nat) (s : S) (h : History Q B) (w : W) (start : ready s h w) :
     runWorldTurns returns analyst n s h w = (runTurns step analyst n s h).law := by
-  induction n generalizing s h w with
-  | zero => exact (Compact.Sampler.pure_law_dirac _).symm
-  | succ n ih =>
-    cases decision : analyst h with
-    | none =>
-      simp only [runWorldTurns,runTurns,decision]
-      exact (Compact.Sampler.pure_law_dirac _).symm
-    | some q =>
-      obtain ⟨observes,certified,obs,same,total,mass,reaches⟩ := refines s h w q start decision
-      simp only [runWorldTurns,runTurns,decision]
-      change _ = ((step s q).bind (fun (t,a) => runTurns step analyst n t ((q,a)::h))).law
-      rw [Compact.Sampler.bind_law]
-      funext out
-      let cont := fun ret : TurnReturn S B W => runWorldTurns returns analyst n ret.observed.1
-        ((q,ret.observed.2)::h) ret.world out
-      rw [integrateReturns_congr same cont, obs.integrateReturns_eq observes certified TurnReturn.observed total
-        (fun ω ret event => (reaches ω ret event).1) cont
-        (fun (t,a) => (runTurns step analyst n t ((q,a)::h)).law out)
-        (Filter.Eventually.of_forall fun ω ret event => congrFun (ih _ _ _ (reaches ω ret event).2) out)]
-      simp only [mass,Law.bind]
-
-/-- Discard zero-mass fibers simultaneously on almost every stream.
-    The observation need not have a countable ambient codomain. -/
-theorem DiscreteObservation.ae_positive (observes : Stream → A → Prop) (obs : DiscreteObservation observes) :
-    ∀ᵐ ω ∂iid, ∀ a, observes ω a → iid {v | observes v a} ≠ 0 := by
-  obtain ⟨s,hs,total⟩ := obs.countablyTotal
-  let _ : Countable s := hs.to_subtype
-  have exclude : ∀ a : s, ∀ᵐ ω ∂iid, observes ω a.val → iid {v | observes v a.val} ≠ 0 := by
-    intro a
-    by_cases mass : iid {v | observes v a.val} = 0
-    · have no : ∀ᵐ ω ∂iid, ¬ observes ω a.val := by simpa only [ae_iff,not_not] using mass
-      exact no.mono (fun _ h ha => (h ha).elim)
-    · exact Filter.Eventually.of_forall (fun _ _ => mass)
-  filter_upwards [total,ae_all_iff.mpr exclude] with ω ⟨a,ha,here⟩ all b other
-  rw [obs.unique ω b a other here]
-  exact all ⟨a,ha⟩ here
+  unfold runWorldTurns
+  refine runTurnIntegrals_eq _ analyst _ ready (fun s _ q => (step s q).law)
+    (fun n s h => (runTurns step analyst n s h).law)
+    (fun _ _ => Compact.Sampler.pure_law_dirac _) ?_ ?_ ?_ n s h w start
+  · intro n s h decision
+    simp only [runTurns,decision]
+    exact Compact.Sampler.pure_law_dirac (s,h)
+  · intro n s h w q _ decision
+    simp only [runTurns,decision]
+    exact Compact.Sampler.bind_law _ _
+  · intro s h w q reached decision tail weight agrees
+    obtain ⟨observes,certified,obs,same,total,mass,reaches⟩ := refines s h w q reached decision
+    rw [integrateReturns_congr same _, obs.integrateReturns_eq observes certified TurnReturn.observed total
+      (fun ω ret event => (reaches ω ret event).1) _ weight]
+    · simp only [mass]
+    · filter_upwards [obs.ae_positive observes] with ω positive ret event
+      have hret := reaches ω ret event
+      apply agrees _ _ _ hret.2
+      rw [← mass]
+      exact positive _ hret.1
 
 /-- A known projection determines the extra coordinate of a native
     observation, even when the witness producing that coordinate is

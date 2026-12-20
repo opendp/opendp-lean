@@ -411,10 +411,12 @@ entries without filtering on ideal replies or return frames.
 almost surely. The roster supplies a one-turn `Entropy.TurnRefines` proof at
 reached entries. `Entropy.runWorldTurns_eq` then integrates the unfiltered
 relation and proves the finite adaptive law, passing the exact return world
-to each continuation. The iteration does not depend on the roster layout,
-charging rule, or command type. This still assumes the deployment's
-resumption behavior is represented by the link
-and satisfies these premises; it is not a joint witness for the native
+to each continuation. The mixed experiment and the flat roster both use
+`Entropy.runTurnIntegrals_eq` for finite adaptive iteration. They supply their
+own one-turn laws and successor invariants; the shared proof does not depend
+on the roster layout, charging rule, or command type. This still assumes the
+deployment's resumption behavior is represented by the link and satisfies
+these premises; it is not a joint witness for the native
 contracts. `NativeHeapStepsWithin` supplies the primitive effects of
 `Std.Mutex.new`, lock/unlock and reference get/set. `fixedAliasCalls` checks
 two successive exported submissions through aliases under those premises;
