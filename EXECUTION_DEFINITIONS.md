@@ -335,7 +335,9 @@ successful ABI privacy map bounds startup and every finite adaptive sequence
 of serialized direct calls to the returned child handles. Its `worldStartupView`
 starts from the unfiltered result of `ffiMeasureInvoke`. The startup fibers and
 determinism show that almost every raw result has a roster interpretation at
-that same return world. Deterministic preprocessing uses the same raw boundary. A roster position
+that same return world. Flat lists and typed pairs share `worldStartupRaw`;
+the runner takes the encoding-specific reconstruction of the ABI value from the
+positional results. Deterministic preprocessing uses the same raw boundary. A roster position
 identifies an actual returned child, not a route through a native parent.
 Calls must not overlap; this is not an API-wide publication guarantee.
 

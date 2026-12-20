@@ -981,117 +981,68 @@ noncomputable def startupView (run : FlatRosterRuntime (H := H) child project)
     Entropy.iid {ω | ∃ xs cs, owns ω xs cs ∧ xs.map visible = z.1 ∧ cs.project project = z.2})
     (run.continueFrom x ids visible owns later n)
 
-/-- The conditional continuation is evaluated at the actual startup
-    return, before integrating over the startup stream. Choice only
-    selects an ownership witness for that stream; the invocation fixes
-    the returned values and world. -/
-noncomputable def integrateStartup (visible : Value → Option A)
-    (owns : Entropy.Stream → List Value → LiveRegistry H Slot → Void IO.RealWorld → Prop)
-    (continued : List Value → LiveRegistry H Slot → Void IO.RealWorld → Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A))) :
-    Law (List (Option A) × History (ConcurrentQuery I Q) (ConcurrentAnswer A)) := by
-  classical
-  exact fun (bs,log) => ∫⁻ ω, if h : ∃ z : List Value × LiveRegistry H Slot × Void IO.RealWorld,
-      owns ω z.1 z.2.1 z.2.2 ∧ z.1.map visible = bs then
-    let z := Classical.choose h
-    continued z.1 z.2.1 z.2.2 log
-  else 0 ∂Entropy.iid
-
-/-- Eliminate the world only after evaluating the continuation at that
-    world. The remaining obligation is pointwise refinement of the
-    conditional, world-indexed continuation, not a measurability or
-    countability requirement on worlds. -/
-theorem integrateStartup_eq (run : FlatRosterRuntime (H := H) child project)
-    (x : X) (ids : List I) (visible : Value → Option A)
-    (owns : Entropy.Stream → List Value → LiveRegistry H Slot → Void IO.RealWorld → Prop)
-    (ready : ∀ ω xs cs w, owns ω xs cs w → cs.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) cs)
-    (obs : Entropy.DiscreteObservation (fun ω (z : List (Option A) × List ((i : I) × (child i).State)) =>
-      ∃ xs cs, (∃ w, owns ω xs cs w) ∧ xs.map visible = z.1 ∧ cs.project project = z.2))
-    (later : List (Option A) → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat)
-    (continued : List Value → LiveRegistry H Slot → Void IO.RealWorld → Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A)))
-    (refines : ∀ ω xs cs w, owns ω xs cs w → continued xs cs w =
-      (run.protocol ids).run x (later (xs.map visible)) n (xs,cs,[]) []) :
-    integrateStartup visible owns continued = run.startupView x ids visible (fun ω xs cs => ∃ w, owns ω xs cs w) later n := by
-  classical
-  funext out
-  obtain ⟨bs,log⟩ := out
-  apply obs.lintegral
-  filter_upwards with ω
-  rintro ⟨out,state⟩ ⟨xs,cs,⟨w,hw⟩,first,second⟩
-  dsimp only at first second
-  subst out state
-  let own ω xs cs := ∃ u, owns ω xs cs u
-  have ready' ω xs cs (h : own ω xs cs) : cs.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) cs := by
-    obtain ⟨u,hu⟩ := h
-    exact ready ω xs cs u hu
-  have pairPush (p : Law (History (ConcurrentQuery I Q) (ConcurrentAnswer A))) (b : List (Option A)) :
-      p.push (b, ·) (bs,log) = if b = bs then p log else 0 := by
-    unfold Law.push
-    rw [tsum_eq_single log]
-    · simp
-    · intro l ne
-      simp [ne]
-  change (if h : ∃ z : List Value × LiveRegistry H Slot × Void IO.RealWorld,
-      owns ω z.1 z.2.1 z.2.2 ∧ z.1.map visible = bs then
-    let z := Classical.choose h
-    continued z.1 z.2.1 z.2.2 log else 0) = run.continueFrom x ids visible own later n
-      (xs.map visible,cs.project project) (bs,log)
-  by_cases agree : xs.map visible = bs
-  · have existsWorld : ∃ z : List Value × LiveRegistry H Slot × Void IO.RealWorld,
-        owns ω z.1 z.2.1 z.2.2 ∧ z.1.map visible = bs := ⟨(xs,cs,w),hw,agree⟩
-    rw [dite_eq_left existsWorld]
-    let z := Classical.choose existsWorld
-    have chosen := Classical.choose_spec existsWorld
-    have same : (xs.map visible,cs.project project) = (z.1.map visible,z.2.1.project project) :=
-      obs.unique ω _ _ ⟨xs,cs,⟨w,hw⟩,rfl,rfl⟩ ⟨z.1,z.2.1,⟨z.2.2,chosen.1⟩,rfl,rfl⟩
-    change continued z.1 z.2.1 z.2.2 log = _
-    rw [same,run.continueFrom_eq x ids visible own ready' later n ω z.1 z.2.1 ⟨z.2.2,chosen.1⟩,
-      pairPush,ite_eq_left chosen.2,refines ω z.1 z.2.1 z.2.2 chosen.1]
-  · have absent : ¬ ∃ z : List Value × LiveRegistry H Slot × Void IO.RealWorld,
-        owns ω z.1 z.2.1 z.2.2 ∧ z.1.map visible = bs := by
-      rintro ⟨⟨ys,ds,u⟩,ownership,visible'⟩
-      have same : (xs.map visible,cs.project project) = (ys.map visible,ds.project project) :=
-        obs.unique ω _ _ ⟨xs,cs,⟨w,hw⟩,rfl,rfl⟩ ⟨ys,ds,⟨u,ownership⟩,rfl,rfl⟩
-      exact agree ((congrArg Prod.fst same).trans visible')
-    rw [dite_eq_right absent,run.continueFrom_eq x ids visible own ready' later n ω xs cs ⟨w,hw⟩,pairPush,ite_eq_right agree]
-
-/-- Interpret an exact startup return relation, independently of the
-    container used to encode the native result. -/
-noncomputable def worldStartupViewFrom (run : FlatRosterRuntime (H := H) child project) {link : WorldLink}
-    (calls : run.WorldCalls link) (x : X) (ids : List I) (visible : Value → Option A)
-    (owns : Entropy.Stream → List Value → LiveRegistry H Slot → Void IO.RealWorld → Prop)
-    (later : List (Option A) → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :=
-  integrateStartup (Q := Q) visible owns
-    (fun xs cs w => run.worldRun calls ids x xs (later (xs.map visible)) n cs w [])
-
-theorem worldStartupViewFrom_eq (run : FlatRosterRuntime (H := H) child project) {link : WorldLink}
-    (calls : run.WorldCalls link) (x : X) (ids : List I) (visible : Value → Option A)
-    (owns : Entropy.Stream → List Value → LiveRegistry H Slot → Void IO.RealWorld → Prop)
-    (ready : ∀ ω xs cs u, owns ω xs cs u →
-      cs.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) cs ∧ cs.atWorld u)
-    (later : List (Option A) → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat)
-    (obs : Entropy.DiscreteObservation (fun ω (z : List (Option A) × List ((i : I) × (child i).State)) =>
-      ∃ xs cs, (∃ u, owns ω xs cs u) ∧ xs.map visible = z.1 ∧ cs.project project = z.2)) :
-    run.worldStartupViewFrom calls x ids visible owns later n =
-      run.startupView x ids visible (fun ω xs cs => ∃ u, owns ω xs cs u) later n := by
-  apply run.integrateStartup_eq x ids visible _ (fun ω xs cs u h => ⟨(ready ω xs cs u h).1,(ready ω xs cs u h).2.1⟩) obs later n
-  intro ω xs cs u h
-  obtain ⟨aligned,good,atWorld⟩ := ready ω xs cs u h
-  exact run.worldRun_eq calls ids x xs _ n cs u [] ⟨aligned,good⟩ atWorld
-
 /-- Integrate the unfiltered startup result before the finite sequence of
     world-indexed call integrals. A roster interpretation must match the exact
     ABI value and world; the first turn starts at that world. -/
+noncomputable def worldStartupRaw (run : FlatRosterRuntime (H := H) child project) {link : WorldLink}
+    (calls : run.WorldCalls link) (x : X) (ids : List I) (visible : Value → Option A)
+    (invoke : EIO UInt64 Value) (session : Entropy.Session) (encode : List Value → Value)
+    (owns : Entropy.Stream → List Value → LiveRegistry H Slot → Void IO.RealWorld → Prop)
+    (later : List (Option A) → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :=
+  fun out => Entropy.integrateLiftedReturns
+    (fun ω raw => invoke (session.before ω) = raw)
+    (fun ω (ret : List Value × LiveRegistry H Slot × Void IO.RealWorld) => owns ω ret.1 ret.2.1 ret.2.2)
+    (fun ret => .ok (encode ret.1) ret.2.2) (fun ret =>
+      (run.worldRun calls ids x ret.1 (later (ret.1.map visible)) n ret.2.1 ret.2.2 []).push
+        (ret.1.map visible, ·) out)
+
+theorem worldStartupRaw_eq (run : FlatRosterRuntime (H := H) child project) {link : WorldLink}
+    (calls : run.WorldCalls link) (x : X) (ids : List I) (visible : Value → Option A)
+    (invoke : EIO UInt64 Value) (session : Entropy.Session) (encode : List Value → Value)
+    (ownsAt : Entropy.Stream → List Value → LiveRegistry H Slot → Void IO.RealWorld → Prop)
+    (actual : ∀ ω xs cs w, ownsAt ω xs cs w → invoke (session.before ω) = .ok (encode xs) w)
+    (readyAt : ∀ ω xs cs w, ownsAt ω xs cs w →
+      cs.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) cs ∧ cs.atWorld w)
+    (later : List (Option A) → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat)
+    (obs : Entropy.DiscreteObservation (fun ω (z : List (Option A) × List ((i : I) × (child i).State)) =>
+      ∃ xs cs, (∃ w, ownsAt ω xs cs w) ∧ xs.map visible = z.1 ∧ cs.project project = z.2)) :
+    run.worldStartupRaw calls x ids visible invoke session encode ownsAt later n =
+      run.startupView x ids visible (fun ω xs cs => ∃ w, ownsAt ω xs cs w) later n := by
+  let owns ω xs cs := ∃ w, ownsAt ω xs cs w
+  let cert ω (ret : List Value × LiveRegistry H Slot × Void IO.RealWorld) := ownsAt ω ret.1 ret.2.1 ret.2.2
+  let raw ω (ret : EST.Out UInt64 IO.RealWorld Value) := invoke (session.before ω) = ret
+  let returned (ret : List Value × LiveRegistry H Slot × Void IO.RealWorld) : EST.Out UInt64 IO.RealWorld Value :=
+    .ok (encode ret.1) ret.2.2
+  let observe (ret : List Value × LiveRegistry H Slot × Void IO.RealWorld) :=
+    (ret.1.map visible,ret.2.1.project project)
+  have ready ω xs cs (h : owns ω xs cs) : cs.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) cs := by
+    obtain ⟨w,hw⟩ := h
+    exact ⟨(readyAt ω xs cs w hw).1,(readyAt ω xs cs w hw).2.1⟩
+  obtain ⟨_,_,total⟩ := obs.countablyTotal
+  have covered : ∀ᵐ ω ∂Entropy.iid, (∃ v, raw ω v) ∧
+      ∀ v, raw ω v → ∃ ret, cert ω ret ∧ returned ret = v := by
+    filter_upwards [total] with ω ⟨_,_,xs,cs,⟨w,h⟩,_,_⟩
+    exact ⟨⟨_,rfl⟩,fun _ hv => ⟨(xs,cs,w),h,(actual ω xs cs w h).symm.trans hv⟩⟩
+  funext out
+  unfold worldStartupRaw
+  change Entropy.integrateLiftedReturns raw cert returned _ = _
+  rw [obs.integrateLiftedReturns_eq _ raw cert returned observe covered
+    (fun ω ret h => ⟨ret.1,ret.2.1,⟨ret.2.2,h⟩,rfl,rfl⟩) _
+    (fun z => run.continueFrom x ids visible owns later n z out)]
+  · rfl
+  · filter_upwards with ω ret h
+    have certHere : owns ω ret.1 ret.2.1 := ⟨ret.2.2,h⟩
+    have eq := run.worldRun_eq calls ids x ret.1 (later (ret.1.map visible)) n ret.2.1 ret.2.2 []
+      (ready _ _ _ certHere) (readyAt _ _ _ _ h).2.2
+    rw [run.continueFrom_eq x ids visible owns ready later n ω ret.1 ret.2.1 certHere]
+    rw [eq]
+
 noncomputable def worldStartupViewInvoke (run : FlatRosterRuntime (H := H) child project) {link : WorldLink}
     (calls : run.WorldCalls link) (x : X) (ids : List I) (visible : Value → Option A)
     (invoke : EIO UInt64 Value) (session : Entropy.Session) (slot : ∀ i, Option A → (child i).State)
     (later : List (Option A) → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :=
-  fun out => Entropy.integrateLiftedReturns
-    (fun ω raw => invoke (session.before ω) = raw)
-    (fun ω (ret : List Value × LiveRegistry H Slot × Void IO.RealWorld) =>
-      StartupAtInvoke (project := project) invoke session visible ids slot (run.good x) ω ret.1 ret.2.1 ret.2.2)
-    (fun ret => .ok (.list ret.1.toArray) ret.2.2) (fun ret =>
-      (run.worldRun calls ids x ret.1 (later (ret.1.map visible)) n ret.2.1 ret.2.2 []).push
-        (ret.1.map visible, ·) out)
+  run.worldStartupRaw calls x ids visible invoke session (fun xs => .list xs.toArray)
+    (StartupAtInvoke (project := project) invoke session visible ids slot (run.good x)) later n
 
 noncomputable def worldStartupView (run : FlatRosterRuntime (H := H) child project) {link : WorldLink}
     (calls : run.WorldCalls link) (x : X) (ids : List I) (visible : Value → Option A)
@@ -1108,35 +1059,10 @@ theorem worldStartupView_eq (run : FlatRosterRuntime (H := H) child project) {li
         xs.map visible = z.1 ∧ cs.project project = z.2)) :
     run.worldStartupView calls x ids visible r v session slot later n =
       run.startupView x ids visible (StartupWitness (project := project) r v session visible ids slot (run.good x)) later n := by
-  let owns := StartupWitness (H := H) (project := project) r v session visible ids slot (run.good x)
-  let cert ω (ret : List Value × LiveRegistry H Slot × Void IO.RealWorld) :=
-    StartupAt (project := project) r v session visible ids slot (run.good x) ω ret.1 ret.2.1 ret.2.2
-  let raw ω (ret : EST.Out UInt64 IO.RealWorld Value) := ffiMeasureInvoke r v (session.before ω) = ret
-  let returned (ret : List Value × LiveRegistry H Slot × Void IO.RealWorld) : EST.Out UInt64 IO.RealWorld Value :=
-    .ok (.list ret.1.toArray) ret.2.2
-  let observe (ret : List Value × LiveRegistry H Slot × Void IO.RealWorld) :=
-    (ret.1.map visible,ret.2.1.project project)
-  have ready ω xs cs (h : owns ω xs cs) : cs.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) cs := by
-    obtain ⟨w,_,roster,atWorld,names,good⟩ := h
-    exact ⟨⟨roster.aligned,names,w,atWorld⟩,good⟩
-  obtain ⟨_,_,total⟩ := obs.countablyTotal
-  have covered : ∀ᵐ ω ∂Entropy.iid, (∃ v, raw ω v) ∧
-      ∀ v, raw ω v → ∃ ret, cert ω ret ∧ returned ret = v := by
-    filter_upwards [total] with ω ⟨_,_,xs,cs,⟨w,h⟩,_,_⟩
-    exact ⟨⟨_,rfl⟩,fun _ hv => ⟨(xs,cs,w),h,h.1.symm.trans hv⟩⟩
-  funext out
   unfold worldStartupView worldStartupViewInvoke
-  change Entropy.integrateLiftedReturns raw cert returned _ = _
-  rw [obs.integrateLiftedReturns_eq _ raw cert returned observe covered
-    (fun ω ret h => ⟨ret.1,ret.2.1,⟨ret.2.2,h⟩,rfl,rfl⟩) _
-    (fun z => run.continueFrom x ids visible owns later n z out)]
-  · rfl
-  · filter_upwards with ω ret h
-    have certHere : owns ω ret.1 ret.2.1 := ⟨ret.2.2,h⟩
-    have eq := run.worldRun_eq calls ids x ret.1 (later (ret.1.map visible)) n ret.2.1 ret.2.2 []
-      (ready _ _ _ certHere) h.2.2.1
-    rw [run.continueFrom_eq x ids visible owns ready later n ω ret.1 ret.2.1 certHere]
-    rw [eq]
+  exact run.worldStartupRaw_eq calls x ids visible (ffiMeasureInvoke r v) session (fun xs => .list xs.toArray)
+    (StartupAt (project := project) r v session visible ids slot (run.good x)) (fun _ _ _ _ h => h.1)
+    (fun _ _ _ w h => ⟨⟨h.2.1.aligned,h.2.2.2.1,w,h.2.2.1⟩,h.2.2.2.2,h.2.2.1⟩) later n obs
 
 omit [DecidableEq I] in
 private theorem startupFiber_witness (visible : Value → Option A)
@@ -1569,6 +1495,22 @@ def PackedMeasurement.BinaryStartupAt {I H X Q A : Type} {Slot : I → Type}
     (good : ∀ k, LiveEntry H (Slot k) → Prop) :=
   binaryStartupAtInvoke (ffiMeasureInvoke r v) session left right list i j visible project slot good
 
+/-- Reassemble the exact ABI value from the two positional results. The
+    fallback is unreachable for a certified binary startup. -/
+def binaryRosterResult (list : Bool) : List Value → Value
+  | [a,b] => binaryResult list a b
+  | _ => .list #[]
+
+theorem binaryStartupAtInvoke_result {I H X Q A : Type} {Slot : I → Type}
+    {child : I → Protocol X Q A} {invoke : EIO UInt64 Value} {session : Entropy.Session}
+    {left right : Release Value} {list : Bool} {i j : I} {visible : Value → Option A}
+    {project : ∀ k, Slot k → (child k).State} {slot : ∀ k, Option A → (child k).State}
+    {good : ∀ k, LiveEntry H (Slot k) → Prop} {ω xs cs u}
+    (h : binaryStartupAtInvoke invoke session left right list i j visible project slot good ω xs cs u) :
+    invoke (session.before ω) = .ok (binaryRosterResult list xs) u := by
+  obtain ⟨a,b,c,rfl,_,ran⟩ := h.1
+  exact ran
+
 /-- Full privacy for the checked typed map of either native binary encoding.
     The typed distance need not be re-encoded as an ABI value, so the theorem
     also applies at a verified preprocessor's stability distance. -/
@@ -1604,7 +1546,8 @@ theorem PackedMeasurement.binaryRoster_checkedPrivacy {I H Q A : Type} {Slot : I
       list i j visible project slot (run.good z)
     let view z := run.startupView z [i,j] visible (fun ω xs cs => ∃ u, owns z ω xs cs u) later n
     g.Holds (view x) (view y) ∧ ∀ link (calls : run.WorldCalls link),
-      let worldView z := run.worldStartupViewFrom calls z [i,j] visible (owns z) later n
+      let worldView z := run.worldStartupRaw calls z [i,j] visible (ffiMeasureInvoke r (input z))
+        (session z) (binaryRosterResult list) (owns z) later n
       g.Holds (worldView x) (worldView y) := by
   let eval (z : ValidInput s.domain) k := ((leaf k).property ▸ (leaf k).val.value : s.kind.Meas Value).eval z.val
   let owns z := r.BinaryStartupAt (child := child) (input z) (session z) (eval z i) (eval z j)
@@ -1613,7 +1556,8 @@ theorem PackedMeasurement.binaryRoster_checkedPrivacy {I H Q A : Type} {Slot : I
   let model z := cfg.startupView z (rosterStartupRequests read 0 [i,j]) (rosterStartupVisible read [i,j]) later n
   have views z : run.startupView z [i,j] visible (fun ω xs cs => ∃ u, owns z ω xs cs u) later n = model z ∧
       ∀ link (calls : run.WorldCalls link),
-        run.worldStartupViewFrom calls z [i,j] visible (owns z) later n = model z := by
+        run.worldStartupRaw calls z [i,j] visible (ffiMeasureInvoke r (input z))
+          (session z) (binaryRosterResult list) (owns z) later n = model z := by
     let obs ω (a : List (Option A) × List ((k : I) × (child k).State)) :=
       ∃ xs cs, (∃ u, owns z ω xs cs u) ∧ xs.map visible = a.1 ∧ cs.project project = a.2
     have obsEq : obs = (fun ω (a : List (Option A) × List ((k : I) × (child k).State)) =>
@@ -1636,7 +1580,8 @@ theorem PackedMeasurement.binaryRoster_checkedPrivacy {I H Q A : Type} {Slot : I
       ⟨⟨h.2.1.aligned,h.2.2.2.1,u,h.2.2.1⟩,h.2.2.2.2,h.2.2.1⟩
     have eq := run.startupView_refines z [i,j] visible (fun ω xs cs => ∃ u, owns z ω xs cs u)
       (fun ω xs cs ⟨u,h⟩ => ⟨(ready ω xs cs u h).1,(ready ω xs cs u h).2.1⟩) read obsLaw later n
-    exact ⟨eq,fun _ calls => (run.worldStartupViewFrom_eq calls z [i,j] visible (owns z) ready later n discrete).trans eq⟩
+    exact ⟨eq,fun _ calls => (run.worldStartupRaw_eq calls z [i,j] visible _ (session z) _ (owns z)
+      (fun _ _ _ _ h => binaryStartupAtInvoke_result h) ready later n discrete).trans eq⟩
   let cost k := (show s.kind.Meas Value from (leaf k).property ▸ (leaf k).val.value).map distance
   obtain ⟨a,b,ha,hb,ab⟩ := PackedMeasurement.binary_checkedMap s (leaf i).val (leaf j).val r (leaf i).property
     (leaf j).property list made space distance g mapped
@@ -1704,7 +1649,8 @@ theorem PackedMeasurement.binaryRoster_nativePrivacy {I H Q A : Type} {Slot : I 
       list i j visible project slot (run.good z)
     let view z := run.startupView z [i,j] visible (fun ω xs cs => ∃ u, owns z ω xs cs u) later n
     g.Holds (view x) (view y) ∧ ∀ link (calls : run.WorldCalls link),
-      let worldView z := run.worldStartupViewFrom calls z [i,j] visible (owns z) later n
+      let worldView z := run.worldStartupRaw calls z [i,j] visible (ffiMeasureInvoke r (input z))
+        (session z) (binaryRosterResult list) (owns z) later n
       g.Holds (worldView x) (worldView y) :=
   r.binaryRoster_checkedPrivacy s leaf i j list made space child leaves project run read visible slot
     sampler localLaw normalized input session decodedInput source _ g ((r.nativeMap_iff s space d raw decoded g).mp mapped)
@@ -1728,7 +1674,7 @@ theorem Packed.thenMeasurement_worldBinaryRoster {I H Q A : Type} {Slot : I → 
     (input : ValidInput q.inputSpace.domain → Value) (session : ValidInput q.inputSpace.domain → Entropy.Session)
     (read : ∀ z, q.inputSpace.readMember (input z) = .ok z.val)
     (later : List (Option A) → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
-    let observe z invoke := run.worldStartupViewFrom calls z [i,j] visible
+    let observe z invoke := run.worldStartupRaw calls z [i,j] visible invoke (session z) (binaryRosterResult list)
       (binaryStartupAtInvoke invoke (session z) (eval z i) (eval z j) list i j visible project slot (run.good z)) later n
     (∀ d g (x y : ValidInput q.inputSpace.domain), q.value.map d = .ok g →
       @MetricSpace.close q.input.D q.input.M q.input.domainInst q.input.metricInst q.input.spaceInst
@@ -1745,7 +1691,7 @@ theorem Packed.thenMeasurement_worldBinaryRoster {I H Q A : Type} {Slot : I → 
       g.Holds (observe (f x) (ffiMeasureInvoke r v)) (observe (f y) (ffiMeasureInvoke r w)) := by
   dsimp only
   exact p.thenMeasurement_nativeObservation q r cert made builtin
-    (fun z invoke => run.worldStartupViewFrom calls z [i,j] visible
+    (fun z invoke => run.worldStartupRaw calls z [i,j] visible invoke (session z) (binaryRosterResult list)
       (binaryStartupAtInvoke invoke (session z) (eval z i) (eval z j) list i j visible project slot (run.good z)) later n)
     input read
 
