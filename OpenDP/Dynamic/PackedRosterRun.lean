@@ -1078,15 +1078,26 @@ theorem worldStartupViewFrom_eq (run : FlatRosterRuntime (H := H) child project)
   obtain ⟨aligned,good,atWorld⟩ := ready ω xs cs u h
   exact run.worldRun_eq calls ids x xs _ n cs u [] ⟨aligned,good⟩ atWorld
 
-/-- The startup stream is integrated outside the finite sequence of
-    world-indexed call integrals. The first call uses the actual startup
-    return and every later live call consumes its own fresh stream. -/
+/-- Integrate the unfiltered startup result before the finite sequence of
+    world-indexed call integrals. A roster interpretation must match the exact
+    ABI value and world; the first turn starts at that world. -/
+noncomputable def worldStartupViewInvoke (run : FlatRosterRuntime (H := H) child project) {link : WorldLink}
+    (calls : run.WorldCalls link) (x : X) (ids : List I) (visible : Value → Option A)
+    (invoke : EIO UInt64 Value) (session : Entropy.Session) (slot : ∀ i, Option A → (child i).State)
+    (later : List (Option A) → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :=
+  fun out => Entropy.integrateLiftedReturns
+    (fun ω raw => invoke (session.before ω) = raw)
+    (fun ω (ret : List Value × LiveRegistry H Slot × Void IO.RealWorld) =>
+      StartupAtInvoke (project := project) invoke session visible ids slot (run.good x) ω ret.1 ret.2.1 ret.2.2)
+    (fun ret => .ok (.list ret.1.toArray) ret.2.2) (fun ret =>
+      (run.worldRun calls ids x ret.1 (later (ret.1.map visible)) n ret.2.1 ret.2.2 []).push
+        (ret.1.map visible, ·) out)
+
 noncomputable def worldStartupView (run : FlatRosterRuntime (H := H) child project) {link : WorldLink}
     (calls : run.WorldCalls link) (x : X) (ids : List I) (visible : Value → Option A)
     (r : PackedMeasurement) (v : Value) (session : Entropy.Session) (slot : ∀ i, Option A → (child i).State)
     (later : List (Option A) → Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :=
-  run.worldStartupViewFrom calls x ids visible
-    (StartupAt (project := project) r v session visible ids slot (run.good x)) later n
+  run.worldStartupViewInvoke calls x ids visible (ffiMeasureInvoke r v) session slot later n
 
 theorem worldStartupView_eq (run : FlatRosterRuntime (H := H) child project) {link : WorldLink}
     (calls : run.WorldCalls link) (x : X) (ids : List I) (visible : Value → Option A)
@@ -1097,8 +1108,35 @@ theorem worldStartupView_eq (run : FlatRosterRuntime (H := H) child project) {li
         xs.map visible = z.1 ∧ cs.project project = z.2)) :
     run.worldStartupView calls x ids visible r v session slot later n =
       run.startupView x ids visible (StartupWitness (project := project) r v session visible ids slot (run.good x)) later n := by
-  exact run.worldStartupViewFrom_eq calls x ids visible _
-    (fun _ _ _ w h => ⟨⟨h.2.1.aligned,h.2.2.2.1,w,h.2.2.1⟩,h.2.2.2.2,h.2.2.1⟩) later n obs
+  let owns := StartupWitness (H := H) (project := project) r v session visible ids slot (run.good x)
+  let cert ω (ret : List Value × LiveRegistry H Slot × Void IO.RealWorld) :=
+    StartupAt (project := project) r v session visible ids slot (run.good x) ω ret.1 ret.2.1 ret.2.2
+  let raw ω (ret : EST.Out UInt64 IO.RealWorld Value) := ffiMeasureInvoke r v (session.before ω) = ret
+  let returned (ret : List Value × LiveRegistry H Slot × Void IO.RealWorld) : EST.Out UInt64 IO.RealWorld Value :=
+    .ok (.list ret.1.toArray) ret.2.2
+  let observe (ret : List Value × LiveRegistry H Slot × Void IO.RealWorld) :=
+    (ret.1.map visible,ret.2.1.project project)
+  have ready ω xs cs (h : owns ω xs cs) : cs.RosterReady xs ∧ StartupRoster.LiveRegistrySlots (run.good x) cs := by
+    obtain ⟨w,_,roster,atWorld,names,good⟩ := h
+    exact ⟨⟨roster.aligned,names,w,atWorld⟩,good⟩
+  obtain ⟨_,_,total⟩ := obs.countablyTotal
+  have covered : ∀ᵐ ω ∂Entropy.iid, (∃ v, raw ω v) ∧
+      ∀ v, raw ω v → ∃ ret, cert ω ret ∧ returned ret = v := by
+    filter_upwards [total] with ω ⟨_,_,xs,cs,⟨w,h⟩,_,_⟩
+    exact ⟨⟨_,rfl⟩,fun _ hv => ⟨(xs,cs,w),h,h.1.symm.trans hv⟩⟩
+  funext out
+  unfold worldStartupView worldStartupViewInvoke
+  change Entropy.integrateLiftedReturns raw cert returned _ = _
+  rw [obs.integrateLiftedReturns_eq _ raw cert returned observe covered
+    (fun ω ret h => ⟨ret.1,ret.2.1,⟨ret.2.2,h⟩,rfl,rfl⟩) _
+    (fun z => run.continueFrom x ids visible owns later n z out)]
+  · rfl
+  · filter_upwards with ω ret h
+    have certHere : owns ω ret.1 ret.2.1 := ⟨ret.2.2,h⟩
+    have eq := run.worldRun_eq calls ids x ret.1 (later (ret.1.map visible)) n ret.2.1 ret.2.2 []
+      (ready _ _ _ certHere) h.2.2.1
+    rw [run.continueFrom_eq x ids visible owns ready later n ω ret.1 ret.2.1 certHere]
+    rw [eq]
 
 omit [DecidableEq I] in
 private theorem startupFiber_witness (visible : Value → Option A)
@@ -1505,8 +1543,7 @@ theorem Packed.thenMeasurement_worldRoster {I H Q A : Type} {Slot : I → Type}
       g.Holds (run.worldStartupView calls (f x) ids visible r v (session (f x)) slot later n)
         (run.worldStartupView calls (f y) ids visible r w (session (f y)) slot later n) := by
   exact p.thenMeasurement_nativeObservation q r cert made builtin
-    (fun z invoke => run.worldStartupViewFrom calls z ids visible
-      (FlatRosterRuntime.StartupAtInvoke (project := project) invoke (session z) visible ids slot (run.good z)) later n)
+    (fun z invoke => run.worldStartupViewInvoke calls z ids visible invoke (session z) slot later n)
     input read privateChild
 
 end PreprocessedRoster

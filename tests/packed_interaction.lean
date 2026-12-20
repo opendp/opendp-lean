@@ -1397,6 +1397,10 @@ info: 'OpenDP.Dynamic.LiveRegistry.RosterCallPlan.answerUnique_atFixedWorld' dep
 #guard_msgs in
 #print axioms FlatRosterRuntime.integrateStartup_eq
 
+/-- info: 'OpenDP.Dynamic.FlatRosterRuntime.worldStartupView_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms FlatRosterRuntime.worldStartupView_eq
+
 /-- info: 'OpenDP.Dynamic.LiveRegistry.RosterCallPlan.lintegral_return' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms LiveRegistry.RosterCallPlan.lintegral_return
