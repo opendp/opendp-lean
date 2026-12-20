@@ -5,6 +5,7 @@ public import OpenDP.Transformations.MomentQuadratic
 public import OpenDP.Transformations.MomentScatter
 public import OpenDP.Transformations.MomentTrace
 public import OpenDP.Transformations.MomentJoint
+public import OpenDP.Transformations.MomentFieldSlices
 public import Std.Data.HashMap
 
 public section
@@ -29,6 +30,31 @@ theorem RowFieldRef.index_values {ref : RowFieldRef} {d : MomentFieldDomain} {i 
   split at h <;> try contradiction
   split at h <;> cases h
   rfl
+
+/-- Bind terms against this field layout, not the transport layout. The
+    caller supplies raw or expanded fields after any role translation. -/
+def MomentFieldDomain.bindCoordinates (d : MomentFieldDomain) : RowFieldRef → Option Nat :=
+  let slices := momentFieldSlices (d.fields.toList.map (·.width))
+  fun ref => do
+    let i ← ref.index? d
+    let (start,_) ← slices[i.1.val]?
+    return start + i.2.val
+
+theorem MomentFieldDomain.bindCoordinates_eq (d : MomentFieldDomain) (ref : RowFieldRef) :
+    d.bindCoordinates ref = (ref.index? d).map (fun _ =>
+      ((d.fields.toList.take ref.1).map (·.width)).sum + ref.2) := by
+  unfold MomentFieldDomain.bindCoordinates
+  rw [momentFieldSlices_eq]
+  cases h : ref.index? d with
+  | none => rfl
+  | some i =>
+    let widths := d.fields.toList.map (·.width)
+    let slices := Array.ofFn (fun k : Fin widths.length => ((widths.take k.val).sum,widths[k]))
+    have hi : i.1.val < slices.size := by simp [slices,widths]
+    have href := RowFieldRef.index_values h
+    change (do let (start,_) ← slices[i.1.val]?; pure (start + i.2.val)) = _
+    rw [getElem?_pos slices i.1.val hi]
+    simp [slices,widths, ← List.map_take, ← congrArg Prod.fst href, ← congrArg Prod.snd href]
 
 def rowFieldRefs? (ids : List Nat) : Option (List RowFieldRef) :=
   collect ids []

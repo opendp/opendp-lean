@@ -303,7 +303,8 @@ def momentSharedSummaries {p : Nat} (rows : List (Nat × (Nat × (Fin p → Rat)
 theorem momentSharedContractExact_eq {p : Nat} (rows : List (Nat × (Nat × (Fin p → Rat))))
     (i : Fin (p*p)) :
     momentGroupedContractExact (momentSharedSummaries rows) i = momentSharedGram rows i := by
-  unfold momentGroupedContractExact momentSharedSummaries momentSharedGram momentSharedInner
+  rw [momentGroupedContractExact_eq_sum]
+  unfold momentSharedSummaries momentSharedGram momentSharedInner
   simp only [List.map_map,Function.comp_def]
   congr 1
   apply List.map_congr_left

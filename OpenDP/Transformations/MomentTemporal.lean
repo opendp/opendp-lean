@@ -17,12 +17,12 @@ structure MomentWindow where
 
 /-- An occupied key stores one row or a duplicate marker, never a dense
     calendar or the additional rows from a duplicated slot. -/
-abbrev MomentSlotIndex := Std.TreeMap Nat (Option (Array FloatArray))
+abbrev MomentSlotIndex (A : Type) := Std.TreeMap Nat (Option A)
 
-def momentSlotIndex (xs : List (Nat × Array FloatArray)) : MomentSlotIndex :=
+def momentSlotIndex {A : Type} (xs : List (Nat × A)) : MomentSlotIndex A :=
   xs.foldr (fun (t,row) m => m.insert t (if (m[t]?).isNone then some row else none)) ∅
 
-theorem momentSlotIndex_lookup (xs : List (Nat × Array FloatArray)) (t : Nat) :
+theorem momentSlotIndex_lookup {A : Type} (xs : List (Nat × A)) (t : Nat) :
     (momentSlotIndex xs)[t]? = match xs.filter (fun r => r.1 == t) with
       | [] => none
       | [r] => some (some r.2)
@@ -44,7 +44,30 @@ theorem momentSlotIndex_lookup (xs : List (Nat × Array FloatArray)) (t : Nat) :
       rw [ite_eq_right hc,ih]
       simp [he]
 
-def momentSlotLookup (m : MomentSlotIndex) (t : Nat) : Option (Array FloatArray) := (m[t]?).join
+def momentSlotLookup {A : Type} (m : MomentSlotIndex A) (t : Nat) : Option A := (m[t]?).join
+
+theorem momentSlotIndex_map_get {A B : Type} (f : A → B) (xs : List (Nat × A)) (t : Nat) :
+    (momentSlotIndex (xs.map (fun (k,v) => (k,f v))))[t]? =
+      ((momentSlotIndex xs)[t]?).map (Option.map f) := by
+  induction xs with
+  | nil => rfl
+  | cons r xs ih =>
+    rcases r with ⟨k,v⟩
+    simp only [List.map_cons,momentSlotIndex,List.foldr_cons] at ih ⊢
+    rw [Std.TreeMap.getElem?_insert,Std.TreeMap.getElem?_insert]
+    by_cases he : k = t
+    · subst k
+      rw [ite_eq_left (compare_eq_iff_eq.mpr rfl),ite_eq_left (compare_eq_iff_eq.mpr rfl),ih]
+      simp only [Option.isNone_map,Option.map_some]
+      split <;> rfl
+    · have hc : compare k t ≠ .eq := by simpa [compare_eq_iff_eq] using he
+      rw [ite_eq_right hc,ite_eq_right hc,ih]
+
+theorem momentSlotLookup_map {A B : Type} (f : A → B) (xs : List (Nat × A)) (t : Nat) :
+    momentSlotLookup (momentSlotIndex (xs.map (fun (k,v) => (k,f v)))) t =
+      (momentSlotLookup (momentSlotIndex xs) t).map f := by
+  rw [momentSlotLookup,momentSlotIndex_map_get,momentSlotLookup]
+  cases (momentSlotIndex xs)[t]? <;> rfl
 
 theorem momentSlotLookup_eq (xs : List (Nat × Array FloatArray)) (t : Nat) :
     momentSlotLookup (momentSlotIndex xs) t = momentCalendarSelect xs t := by
@@ -63,12 +86,26 @@ theorem momentCalendarSelect_present (xs : List (Nat × Array FloatArray)) (t : 
     obtain ⟨hm,he⟩ := List.mem_filter.mp hr
     exact List.mem_map.mpr ⟨r,hm,beq_iff_eq.mp he⟩
 
-def MomentWindow.accepts (w : MomentWindow) (slots : Nat) (m : MomentSlotIndex) (t : Nat) : Bool :=
+def MomentWindow.accepts {A : Type} (w : MomentWindow) (slots : Nat) (m : MomentSlotIndex A) (t : Nat) : Bool :=
   t < slots && (momentSlotLookup m t).isSome &&
     w.lags.all (fun h => h ≤ t && (momentSlotLookup m (t-h)).isSome)
 
-def MomentWindow.targets (w : MomentWindow) (slots : Nat) (m : MomentSlotIndex) : List Nat :=
+def MomentWindow.targets {A : Type} (w : MomentWindow) (slots : Nat) (m : MomentSlotIndex A) : List Nat :=
   m.keys.filter (w.accepts slots m)
+
+theorem MomentWindow.targets_map {A B : Type} (w : MomentWindow) (slots : Nat)
+    (f : A → B) (xs : List (Nat × A)) :
+    w.targets slots (momentSlotIndex (xs.map (fun (k,v) => (k,f v)))) =
+      w.targets slots (momentSlotIndex xs) := by
+  have he : Std.TreeMap.Equiv (momentSlotIndex (xs.map (fun (k,v) => (k,f v))))
+      ((momentSlotIndex xs).map (fun _ => Option.map f)) :=
+    Std.TreeMap.Equiv.of_forall_constGet?_eq (fun t => by
+      rw [Std.TreeMap.getElem?_map, momentSlotIndex_map_get])
+  unfold targets
+  rw [he.keys_eq,Std.TreeMap.keys_map]
+  congr 1
+  funext t
+  simp [accepts,momentSlotLookup_map]
 
 theorem MomentWindow.mem_targets (w : MomentWindow) (slots : Nat)
     (xs : List (Nat × Array FloatArray)) (t : Nat) :

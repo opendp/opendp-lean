@@ -31,14 +31,15 @@ def MomentLagEnergy.append {d : MomentGroupedDomain (List Nat)} {lift rs ss}
 
 def momentLagScalarEnergy? {d : MomentGroupedDomain (List Nat)} (p : MomentPersonCalendar d)
     (features : Array (MomentFieldIndex p.domain.row))
-    (hB : ∀ j, 0 ≤ momentPairMagnitude features j) (requests : List MomentLagRequest) :
-    Option (MomentLagEnergy d (momentLagLift p.time p.slots features) requests) := do
+    (hB : ∀ j, 0 ≤ momentPairMagnitude features j) (requests : List MomentLagRequest)
+    (readKey : List Nat → Nat → Nat := fun k j => k[j]?.getD 0) :
+    Option (MomentLagEnergy d (fun rows => momentLagLift p.time p.slots features rows readKey) requests) := do
   let B := momentPairMagnitude features
   let b := d.vector.elementDomain.maxRows
   let radius := fun r => momentLagRequestRadius r B b
   let atoms := requests.flatten.map Prod.snd
   if ha : ∀ a ∈ atoms, a.valid features.size = true then
-    let lift := momentLagLift p.time p.slots features
+    let lift := fun rows => momentLagLift p.time p.slots features rows readKey
     return ⟨(requests.map (fun r => (radius r)^2)).sum,fun u xs hu hx => by
       apply List.sum_le_sum
       intro r hr
@@ -57,7 +58,7 @@ def momentLagScalarEnergy? {d : MomentGroupedDomain (List Nat)} (p : MomentPerso
             · exact hx v hm
           change r ∈ v.map _ at hr
           obtain ⟨x,hm,rfl⟩ := List.mem_map.mp hr
-          exact momentPairLift_bound (fun k j => k[j]?.getD 0) features x (hdom.1.2 x hm).1 j)
+          exact momentPairLift_bound readKey features x (hdom.1.2 x hm).1 j)
       have hs := (sq_le_sq₀ (abs_nonneg _) (momentLagRequestRadius_nonneg _ B hB _)).mpr hi
       simpa only [sq_abs,radius] using hs⟩
   else none
@@ -173,8 +174,9 @@ def momentLagCoordinateView? {d : MomentFieldDomain} {w : Nat} (features : Array
 set_option maxHeartbeats 1800000 in
 def momentLagJointEnergy? {d : MomentGroupedDomain (List Nat)} (p : MomentPersonCalendar d)
     (features : Array (MomentFieldIndex p.domain.row)) (signature : MomentLagSignature p.domain.row)
-    (requests : List MomentLagRequest) :
-    Option (MomentLagEnergy d (momentLagLift p.time p.slots features) requests) := do
+    (requests : List MomentLagRequest)
+    (readKey : List Nat → Nat → Nat := fun k j => k[j]?.getD 0) :
+    Option (MomentLagEnergy d (fun rows => momentLagLift p.time p.slots features rows readKey) requests) := do
   let (f,key,person) := signature
   let field := p.domain.row.fields[f.val]
   let w := field.width
@@ -194,7 +196,7 @@ def momentLagJointEnergy? {d : MomentGroupedDomain (List Nat)} (p : MomentPerson
       if hn : (List.ofFn idx).Nodup then
         let b := d.vector.elementDomain.maxRows
         let C := if person then 2*R*R else 2*b*R*R
-        let lift := momentLagLift p.time p.slots features
+        let lift := fun rows => momentLagLift p.time p.slots features rows readKey
         return ⟨C^2,fun u xs hu _ => by
           let z (x : MomentPairObservation) (j : Fin w) := x.value (ids j)
           let full (j : Fin (w*w)) :=
@@ -206,14 +208,14 @@ def momentLagJointEnergy? {d : MomentGroupedDomain (List Nat)} (p : MomentPerson
             obtain ⟨v,hv,rfl⟩ := List.mem_map.mp hx
             have hv' := ((hu.1.2 v hv).1.2 f).2.2.2.1
             have hread (j : Fin w) :
-                (momentPairLift (fun (k : List Nat) n => k[n]?.getD 0) features v).value (ids j) =
+                (momentPairLift readKey features v).value (ids j) =
                   momentRowRat (momentField v.2 f.val) j.val := by
               obtain ⟨hj,he⟩ := Array.getElem?_eq_some_iff.mp (hg.1 j)
               simp only [momentPairLift,dite_eq_left hj]
               rw [he]
               rfl
             change (List.ofFn (fun j : Fin w =>
-              ((momentPairLift (fun (k : List Nat) n => k[n]?.getD 0) features v).value (ids j))^2)).sum ≤ R^2
+              ((momentPairLift readKey features v).value (ids j))^2)).sum ≤ R^2
             simp_rw [hread]
             exact hv'
           have hfull : (List.ofFn (fun i => (full i)^2)).sum ≤ C^2 := by
@@ -270,32 +272,33 @@ def momentLagJointEnergy? {d : MomentGroupedDomain (List Nat)} (p : MomentPerson
   else none
 
 def momentLagEnergyForBlocks? {d : MomentGroupedDomain (List Nat)} (p : MomentPersonCalendar d)
-    (features : Array (MomentFieldIndex p.domain.row)) (hB : ∀ j, 0 ≤ momentPairMagnitude features j) :
-    (blocks : List (List MomentLagRequest)) →
-      Option (MomentLagEnergy d (momentLagLift p.time p.slots features) blocks.flatten)
+    (features : Array (MomentFieldIndex p.domain.row)) (hB : ∀ j, 0 ≤ momentPairMagnitude features j)
+    (readKey : List Nat → Nat → Nat) : (blocks : List (List MomentLagRequest)) →
+      Option (MomentLagEnergy d (fun rows => momentLagLift p.time p.slots features rows readKey) blocks.flatten)
   | [] => some ⟨0,fun _ _ _ _ => by simp⟩
   | r::rs => do
-    let scalar ← momentLagScalarEnergy? p features hB r
+    let scalar ← momentLagScalarEnergy? p features hB r readKey
     let joint := do
       let first ← r.head?
       let sig ← momentLagJointSignature features first
-      momentLagJointEnergy? p features sig r
+      momentLagJointEnergy? p features sig r readKey
     let best := match joint with
       | some j => if j.sqBound ≤ scalar.sqBound then j else scalar
       | none => scalar
-    let tail ← momentLagEnergyForBlocks? p features hB rs
+    let tail ← momentLagEnergyForBlocks? p features hB readKey rs
     return best.append tail
 
 attribute [local instance] lexOrd
 
 def momentLagEnergy? {d : MomentGroupedDomain (List Nat)} (p : MomentPersonCalendar d)
     (features : Array (MomentFieldIndex p.domain.row)) (hB : ∀ j, 0 ≤ momentPairMagnitude features j)
-    (requests : List MomentLagRequest) : Option (MomentLagEnergy d (momentLagLift p.time p.slots features) requests) := do
+    (requests : List MomentLagRequest) (readKey : List Nat → Nat → Nat := fun k j => k[j]?.getD 0) :
+    Option (MomentLagEnergy d (fun rows => momentLagLift p.time p.slots features rows readKey) requests) := do
   let signature := momentLagJointSignature features
   let cmp (a b : MomentLagRequest) := (compare (signature a) (signature b)).isLE
   let ordered := requests.mergeSort cmp
   let blocks := ordered.splitBy (fun a b => decide (signature a = signature b))
-  let energy ← momentLagEnergyForBlocks? p features hB blocks
+  let energy ← momentLagEnergyForBlocks? p features hB readKey blocks
   have hp : blocks.flatten.Perm requests := by
     dsimp only [blocks]
     rw [List.flatten_splitBy]
@@ -304,25 +307,38 @@ def momentLagEnergy? {d : MomentGroupedDomain (List Nat)} (p : MomentPersonCalen
     rw [← (hp.map _).sum_eq]
     exact energy.sound u xs hu hx⟩
 
-set_option maxHeartbeats 1000000 in
-def compileMomentLagReduction? (d : MomentGroupedDomain (List Nat))
+def momentLagEncoding (physical : Array MomentLagRequest) (rows : List (List MomentLagRow)) :
+    Vector Rat physical.size :=
+  let units := rows.map momentLagPrepare
+  Vector.ofFn (fun i : Fin physical.size => momentLagPreparedValue physical[i.val] units)
+
+structure MomentLagProgram (d : MomentGroupedDomain (List Nat))
     (features : Array (MomentFieldIndex d.vector.elementDomain.vector.elementDomain.row))
-    (physical : Array MomentLagRequest) : Option (MomentDatasetProgram d) := do
+    (readKey : List Nat → Nat → Nat := fun k j => k[j]?.getD 0) where
+  calendar : MomentPersonCalendar d
+  program : MomentDatasetProgram d
+  run : List (List MomentLagRow) → Array Float
+  sound : ∀ xs, run (xs.map (fun rows => momentLagLift calendar.time calendar.slots features rows readKey)) = (program.compute xs).val
+
+set_option maxHeartbeats 1000000 in
+def compileMomentLagReductionWithEval? (d : MomentGroupedDomain (List Nat))
+    (features : Array (MomentFieldIndex d.vector.elementDomain.vector.elementDomain.row))
+    (physical : Array MomentLagRequest) (readKey : List Nat → Nat → Nat := fun k j => k[j]?.getD 0) :
+    Option (MomentLagProgram d features readKey) := do
   let p ← momentPersonCalendar? d
   let fieldOK (j : Fin features.size) : Prop :=
     0 ≤ momentFieldMagnitude p.domain.row features[j.val]
   letI : DecidablePred fieldOK := fun _ => inferInstance
   letI : Decidable (∀ j, fieldOK j) := Fintype.decidableForallFintype
   if hf : ∀ j, fieldOK j then do
-    let energy ← momentLagEnergy? p features (momentPairMagnitude_nonneg features hf) physical.toList
-    let lift := momentLagLift p.time p.slots features
+    let energy ← momentLagEnergy? p features (momentPairMagnitude_nonneg features hf) physical.toList readKey
+    let lift := fun rows => momentLagLift p.time p.slots features rows readKey
     let exact (xs : List MomentPersonRows) (i : Fin physical.size) :=
       momentLagRequestValue physical[i.val] (xs.map lift)
-    let compute (xs : List MomentPersonRows) :=
-      let units := (xs.map lift).map momentLagPrepare
-      Vector.ofFn (fun i : Fin physical.size => momentLagPreparedValue physical[i.val] units)
-    compileExactMomentDataset? d exact compute
-      (fun _ _ => by simp only [compute,exact,Vector.getElem_ofFn,momentLagPreparedValue_eq]) energy.sqBound
+    let compute (xs : List MomentPersonRows) := momentLagEncoding physical (xs.map lift)
+    let t ← compileExactMomentDatasetWithEval? d exact compute
+      (fun _ _ => by simp only [compute,exact,momentLagEncoding,Vector.getElem_ofFn,momentLagPreparedValue_eq])
+      energy.sqBound
       (fun _ _ hp => funext fun i => by
         unfold exact momentLagRequestValue
         congr 1
@@ -343,6 +359,13 @@ def compileMomentLagReduction? (d : MomentGroupedDomain (List Nat))
         have hz (a : MomentLagAtom) : a.value [] = 0 := by
           cases ha : a.divisor <;> simp [MomentLagAtom.value,MomentLagAtom.reduce,ha,momentLagKeyAverage_eq,momentLagAverage]
         simp [exact,momentLagRequestValue,hz])
+    return ⟨p,t.val,fun rows => (momentRoundVector (momentLagEncoding physical rows)).val,
+      fun xs => (t.property xs).symm⟩
   else none
+
+@[inline] def compileMomentLagReduction? (d : MomentGroupedDomain (List Nat))
+    (features : Array (MomentFieldIndex d.vector.elementDomain.vector.elementDomain.row))
+    (physical : Array MomentLagRequest) : Option (MomentDatasetProgram d) :=
+  (compileMomentLagReductionWithEval? d features physical).map (·.program)
 
 end OpenDP

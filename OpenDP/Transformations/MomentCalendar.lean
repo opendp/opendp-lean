@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Transformations.MomentBlocks
+public import OpenDP.Transformations.TorchMoments
 public import Mathlib.Logic.Equiv.Fin.Basic
 import all Init.Data.FloatArray.Basic
 
@@ -369,6 +370,42 @@ structure CalendarCenteredLayout {d : MomentCalendarDomain} (unit : CertifiedUni
   sound : ∀ xs, unit.coordinates.map (fun c => c.ideal xs) =
     terms.map (fun (c,q) => q*c.exact xs)
 
+/-- Geometry for the native rectangular lag contraction. Unlike the sparse
+rational lag reducer, it retains every possible slot pair in the inner fold. -/
+structure CalendarNativeLag (d : MomentCalendarDomain) where
+  left : Fin d.row.fields.size
+  right : Fin d.row.fields.size
+  lag : Nat
+
+open TorchLean in
+def CalendarNativeLag.finish {d : MomentCalendarDomain} (l : CalendarNativeLag d)
+    (grams : List (Tensor Float [(d.row.fields[l.left.val]'l.left.isLt).width,
+                                 (d.row.fields[l.right.val]'l.right.isLt).width])) : Array Float :=
+  torchMoments (fun t i => Tensor.get2 t (finProdFinEquiv.symm i).1 (finProdFinEquiv.symm i).2) grams
+
+def CalendarNativeLag.run {d : MomentCalendarDomain} (l : CalendarNativeLag d)
+    (units : List (List (Nat × Array FloatArray))) : Array Float :=
+  let zero := momentCalendarZero d
+  l.finish (units.map fun xs =>
+    torchCrossMoments (fun r a => momentFieldCoordinate d.row r.1 ⟨l.left,a⟩)
+      (fun r b => momentFieldCoordinate d.row r.2 ⟨l.right,b⟩)
+      ((List.range (d.slots-l.lag)).map fun k =>
+        (momentCalendarSlot zero xs k,momentCalendarSlot zero xs (k+l.lag))))
+
+/-- An executor on occupied rows that depends on a row reference only through
+its field coordinates. `map_eq` permits packed source-row indices without
+changing the order of occupied rows or any floating-point operation. -/
+structure CalendarNativeOccupied (d : MomentCalendarDomain) where
+  run : (Nat → MomentFieldIndex d.row → Float) → List (List Nat) → Array Float
+  reference : List (List (Array FloatArray)) → Array Float
+  map_eq : ∀ (fields : Nat → Array FloatArray) xs,
+    reference (xs.map (List.map fields)) = run (fun a i => momentFieldCoordinate d.row (fields a) i) xs
+
+/-- Ordinary slot-major execution retains every person, including empty units.
+A slot lookup selects a source row or the logical zero field. -/
+abbrev CalendarSlotRun (d : MomentCalendarDomain) :=
+  (Option Nat → MomentFieldIndex d.row → Float) → List (Nat → Option Nat) → List Float
+
 /-- A calendar block carries an optional improvement over its full-unit
     replacement bound when used under raw-row adjacency. Both bounds
     refer to the same canonical occupied records and coordinates. -/
@@ -381,13 +418,23 @@ structure CertifiedCalendarBlock (d : MomentCalendarDomain) where
         c.ideal (momentCalendarRecords d.slots xs))^2)).sum ≤ editSqBound
   lagLayout : Option (CalendarLagLayout unit) := none
   centeredLayout : Option (CalendarCenteredLayout unit) := none
+  nativeLag : Option {l : CalendarNativeLag d // ∀ xs, (l.run xs).toList = unit.run xs} := none
+  nativeOccupied : Option {o : CalendarNativeOccupied d // ∀ xs,
+    (o.reference (xs.map (momentCalendarOccupied d.slots))).toList =
+      unit.run xs} := none
+  nativeSlot : Option {run : CalendarSlotRun d // ∀ (fields : Nat → Array FloatArray)
+    (lookup : List (Nat × Nat) → Nat → Option Nat),
+    (∀ xs k, ((lookup xs k).map fields).getD (momentCalendarZero d) =
+      momentCalendarSlot (momentCalendarZero d) (xs.map fun (t,a) => (t,fields a)) k) →
+    ∀ (xs : List (List (Nat × Nat))), run (fun r => momentFieldCoordinate d.row ((r.map fields).getD (momentCalendarZero d)))
+      (xs.map lookup) = unit.run (xs.map (List.map fun (t,a) => (t,fields a)))} := none
 
 def CertifiedCalendarBlock.ofUnit {d : MomentCalendarDomain} (b : CertifiedUnitBlock d) :
     CertifiedCalendarBlock d :=
   ⟨b,b.replacementSqBound,fun r xs hx =>
     b.replacement_energy_le _ _
       (momentCalendarRecords_member d _ hx)
-      (momentCalendarRecords_member d _ (fun x hm => hx x (by simp [hm]))),none,none⟩
+      (momentCalendarRecords_member d _ (fun x hm => hx x (by simp [hm]))),none,none,none,none,none⟩
 
 def momentCalendarField (d : MomentCalendarDomain)
     (i : Fin (d.slots*d.row.fields.size)) : Fin d.row.fields.size :=
@@ -429,6 +476,49 @@ theorem momentCalendarPack_member (d : MomentCalendarDomain)
     simp [j,momentField]
   rw [hfield,hvalue]
   exact (momentCalendarSlot_member d zero hz xs hx _).2 _
+
+def momentCalendarSource (d : MomentCalendarDomain) (i : MomentFieldIndex (momentCalendarLayout d)) :
+    Nat × MomentFieldIndex d.row :=
+  let j : Fin (d.slots*d.row.fields.size) := ⟨i.1.val,by simpa [momentCalendarLayout] using i.1.isLt⟩
+  let f := momentCalendarField d j
+  (j.val / d.row.fields.size,⟨f,⟨i.2.val,by simpa [momentCalendarLayout,j,f] using i.2.isLt⟩⟩)
+
+theorem momentCalendarSource_coordinate (d : MomentCalendarDomain) (zero : Array FloatArray)
+    (xs : List (Nat × Array FloatArray)) (i : MomentFieldIndex (momentCalendarLayout d)) :
+    momentFieldCoordinate (momentCalendarLayout d) (momentCalendarPack d zero xs) i =
+      momentFieldCoordinate d.row (momentCalendarSlot zero xs (momentCalendarSource d i).1)
+        (momentCalendarSource d i).2 := by
+  unfold momentFieldCoordinate momentCalendarPack momentCalendarSource
+  congr 1
+  unfold momentField
+  rw [Array.getElem?_eq_getElem (by simpa [momentCalendarLayout] using i.1.isLt)]
+  simp
+
+/-- Lower ordinary polynomial requests without allocating slot-major field arrays
+in the packed path. The same program runs over the same sequence of persons. -/
+def certifyCalendarSlotMajor? (d : MomentCalendarDomain)
+    (hz : Domain.member d.row (momentCalendarZero d))
+    (b : CertifiedMomentBlock (momentCalendarLayout d))
+    (hr : ∀ i : Fin (momentCalendarLayout d).fields.size,
+      0 ≤ ((momentCalendarLayout d).fields[i.val]'i.isLt).radius) : Option (CertifiedCalendarBlock d) := do
+  let l ← b.lowerWithRun? hr
+  let unit := l.val.pullback (momentCalendarPack d (momentCalendarZero d))
+    (fun xs hx => momentCalendarPack_member d _ hz xs hx)
+  let run : CalendarSlotRun d := fun read => b.program.run (fun ref i =>
+    let (slot,f) := momentCalendarSource d i
+    read (ref slot) f)
+  return { CertifiedCalendarBlock.ofUnit unit with nativeSlot := some ⟨run,by
+    intro fields lookup h xs
+    dsimp only [CertifiedCalendarBlock.ofUnit,unit,CertifiedUnitBlock.pullback]
+    rw [l.property]
+    simp only [run,MomentProgram.sound,List.map_map,nativeMomentCoordinate_map,Function.comp_def]
+    apply List.map_congr_left
+    intro t _
+    congr 1
+    funext a
+    congr 1
+    funext i
+    rw [h, momentCalendarSource_coordinate]⟩ }
 
 /-- Concatenation preserves the componentwise field-domain contract. -/
 theorem momentFieldAppend_member (d e : MomentFieldDomain)

@@ -16,7 +16,7 @@ def generate_r(out, signatures, handles, errors, metrics, carrier_tags, partitio
     for name, ret, args in signatures:
         if (name in ("init", "thread_attach", "thread_detach", "measure_compose")
                 or name.endswith(("_free", "_retain"))
-                or any(t in ("buffer", "words", "in_buffer", "in_words", "measurements", "size") for t in args)):
+                or any(t in ("buffer", "words", "in_buffer", "in_words", "in_bytes", "measurements", "size") for t in args)):
             continue
         output = args[-1] if ret == "status" else None
         if output:

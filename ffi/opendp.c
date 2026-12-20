@@ -171,6 +171,12 @@ LEAN_EXPORT odp_value *odp_value_array(const double *data, size_t n) {
     if (n) copy_floats(lean_float_array_cptr(array), data, n);
     return (odp_value *)publish(odp_lean_value_array(array));
 }
+LEAN_EXPORT odp_value *odp_value_bytes(const uint8_t *data, size_t n) {
+    if ((n && !data) || lean_alloc_sarray_would_overflow(1, n)) return NULL;
+    lean_object *array = lean_alloc_sarray(1, n, n);
+    if (n) __builtin_memcpy(lean_sarray_cptr(array), data, n);
+    return (odp_value *)publish(odp_lean_value_bytes(array));
+}
 LEAN_EXPORT int odp_value_copy_array(const odp_value *v, double *out, size_t n) {
     if (!v || (n && !out)) return 2;
     lean_inc((lean_object *)v);

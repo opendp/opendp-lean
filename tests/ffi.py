@@ -39,6 +39,10 @@ first = lib.odp_value_first
 second = lib.odp_value_second
 pack_bool = lib.odp_value_bool
 as_bool = lib.odp_value_as_bool
+# Reject length overflow before copying, even with a non-null pointer.
+byte = c.c_uint8(1)
+assert not lib.odp_value_bytes(c.byref(byte), c.c_size_t(-1).value)
+assert not lib.odp_value_bytes(None, 1)
 def then_measure(*args):
     return result(lib.odp_then_measurement, *args)
 def measure_invoke(*args):

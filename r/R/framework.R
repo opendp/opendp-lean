@@ -227,6 +227,9 @@ member <- function(domain, value) {
             if (is.data.frame(value) && !is.null(domain$columns)) value <- value[domain$columns]
             value <- .lm_factor_records(value, domain)
             .encode_in_space(make_space(domain, symmetric_distance())$handle, value)
+        } else if (code[[1L]] == odp_tags[["momentBatch"]]) {
+            .encode_in_space(make_space(domain, symmetric_distance())$handle,
+                             .lm_factor_records(value, domain), domain)
         } else if (code[[1L]] == odp_tags[["momentSharedGroups"]]) {
             .encode_in_space(make_space(domain, symmetric_distance())$handle, value)
         } else .encode(code, value)
@@ -248,7 +251,15 @@ input_space <- function(x) {
     .space(.call(paste0(.prefix(x), "_input_space"), x$handle))
 }
 output_space <- function(x) .space(.call("dyn_output_space", .h(x, "odp_transformation")))
-input_domain <- function(x) space_domain(input_space(x))
+input_domain <- function(x) {
+    space <- input_space(x)
+    domain <- space_domain(space)
+    if (!is.null(x$factor_domain) && .carrier(space$handle)[[1L]] == odp_tags[["momentBatch"]]) {
+        domain$factor <- x$factor_domain$factor
+        domain$columns <- x$factor_domain$columns
+    }
+    domain
+}
 input_metric <- function(x) space_metric(input_space(x))
 output_domain <- function(x) space_domain(output_space(x))
 output_metric <- function(x) space_metric(output_space(x))
@@ -256,8 +267,9 @@ output_metric <- function(x) space_metric(output_space(x))
     force(release)
     if (is.null(fun)) release else fun(release)
 }
-.encode_in_space <- function(s, data) {
+.encode_in_space <- function(s, data, domain = NULL) {
     code <- .carrier(s)
+    if (code[[1L]] == odp_tags[["momentBatch"]]) return(.encode_moment_batch(s, data, domain))
     if (code[[1L]] == odp_tags[["momentSharedGroups"]]) {
         if (!is.list(data) || is.data.frame(data) || !all(vapply(data, is.list, TRUE)))
             stop("expected a list of complete person records")
@@ -272,6 +284,55 @@ output_metric <- function(x) space_metric(output_space(x))
     }
     if (code[[1L]] != odp_tags[["momentRows"]]) return(.encode(code, data))
     .encode_moment_rows(s, data)
+}
+.encode_moment_batch <- function(s, data, domain) {
+    schema <- .decode(.call("space_moment_batch_schema", s))
+    widths <- schema[[2L]][[1L]]
+    roles <- schema[[2L]][[2L]][[1L]]
+    factor_slots <- schema[[2L]][[2L]][[2L]]
+    pack <- function(words) .odp("pack_signed_words", if (!length(words)) integer() else words)
+    factor_fields <- factor_slots + 1L
+    if (length(factor_fields) != sum(roles == 2L)) stop("missing bounded factor fields")
+    columns <- rep(list(raw()), length(roles))
+    offsets <- NULL
+    if (schema[[1L]]) {
+        if (!is.list(data) || is.data.frame(data) || !all(vapply(data, is.list, TRUE)))
+            stop("expected a list of complete person records")
+        offsets <- pack(c(0, cumsum(as.double(lengths(data)))))
+        rows <- unlist(data, recursive = FALSE)
+        if (!all(vapply(rows, function(row) is.list(row) && length(row) == 2L &&
+                        (!sum(roles != 2L) || length(row[[1L]]) == sum(roles != 2L)), TRUE)))
+            stop("expected one key per declared discrete column and bounded fields in each row")
+        key_rows <- lapply(rows, `[[`, 1L)
+        columns[roles != 2L] <- lapply(seq_len(sum(roles != 2L)), function(j)
+            pack(unlist(lapply(key_rows, `[[`, j), use.names = FALSE)))
+        data <- lapply(rows, `[[`, 2L)
+    }
+    pack_factor <- function(levels) {
+        levels[!is.finite(levels) | levels != trunc(levels) | abs(levels) > 2^53 - 1] <- -1
+        pack(levels)
+    }
+    if (is.data.frame(data)) {
+        if (ncol(data) != length(widths) || any(widths[setdiff(seq_along(widths), factor_fields)] != 1L) ||
+            !all(vapply(data, is.numeric, TRUE)))
+            stop("expected numeric data frame columns in the declared field order")
+        n <- nrow(data)
+        columns[roles == 2L] <- lapply(data[factor_fields], pack_factor)
+        if (length(factor_fields)) data <- data[-factor_fields]
+        numbers <- as.vector(t(as.matrix(data)))
+    } else {
+        logical_widths <- widths
+        logical_widths[factor_fields] <- 1L
+        if (!is.list(data) || !all(vapply(data, function(row)
+            is.list(row) && length(row) == length(widths) && all(lengths(row) == logical_widths) &&
+            all(vapply(row, is.numeric, TRUE)), TRUE))) stop("invalid bounded row layout")
+        n <- length(data)
+        columns[roles == 2L] <- lapply(factor_fields, function(j)
+            pack_factor(unlist(lapply(data, `[[`, j), use.names = FALSE)))
+        if (length(factor_fields)) data <- lapply(data, function(row) row[-factor_fields])
+        numbers <- as.numeric(unlist(data, use.names = FALSE))
+    }
+    .moment_batch_value(n, widths, roles, numbers, do.call(c, c(list(raw()), columns)), offsets, factor_slots)
 }
 .encode_moment_rows <- function(s, data) {
     widths <- .decode(.call("space_moment_widths", s))
@@ -289,11 +350,11 @@ output_metric <- function(x) space_metric(output_space(x))
 }
 invoke <- function(x, data) {
     if (inherits(x, "odp_odometer")) {
-        v <- .encode_in_space(x$space$handle, data)
+        v <- .encode_in_space(x$space$handle, .lm_factor_records(data, x$factor_domain), x$factor_domain)
         return(.wrap(.call("odometer_invoke", x$handle, v), "odp_queryable", space = x$space))
     }
     s <- input_space(x)$handle
-    v <- .encode_in_space(s, .lm_factor_records(data, x$factor_domain))
+    v <- .encode_in_space(s, .lm_factor_records(data, x$factor_domain), x$factor_domain)
     .finish(x$finish, .decode(.call(paste0(.prefix(x), "_invoke"), x$handle, v)))
 }
 map <- function(x, distance) {

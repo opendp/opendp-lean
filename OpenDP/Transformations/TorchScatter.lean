@@ -83,6 +83,39 @@ def torchCenteredGrams {A : Type} {p : Nat} (row : A → Fin p → Float)
   let mu (a : Fin p) := mean[a.val]'(by rw [torchOccupiedMeans_size]; exact a.isLt)
   (torchGramWithMean row xs mu false, torchGramWithMean row xs mu true)
 
+theorem torchCenteredGrams_map {A B : Type} {p : Nat} (row : B → Fin p → Float)
+    (f : A → B) (xs : List A) :
+    torchCenteredGrams row (xs.map f) = torchCenteredGrams (fun x => row (f x)) xs := by
+  let a := torchCenteredGrams row (xs.map f)
+  let b := torchCenteredGrams (fun x => row (f x)) xs
+  have hmean (i : Fin p) :
+      (torchOccupiedMeans row (xs.map f))[i.val]'(by rw [torchOccupiedMeans_size]; exact i.isLt) =
+      (torchOccupiedMeans (fun x => row (f x)) xs)[i.val]'(by rw [torchOccupiedMeans_size]; exact i.isLt) := by
+    rw [torchOccupiedMeans_get,torchOccupiedMeans_get,List.length_map,nativeMomentCoordinate_map]
+  refine Prod.ext ?_ ?_
+  · apply Tensor.ext
+    rintro ⟨i,j,⟨⟩⟩
+    change Tensor.get2 a.1 i j = Tensor.get2 b.1 i j
+    simp only [a,b,torchCenteredGrams,torchGramWithMean,Bool.false_eq_true,ite_false]
+    rw [torchCrossMoments_get,torchCrossMoments_get,nativeMomentCoordinate_map]
+    simp only [hmean]
+  · apply Tensor.ext
+    rintro ⟨i,j,⟨⟩⟩
+    change Tensor.get2 a.2 i j = Tensor.get2 b.2 i j
+    simp only [a,b,torchCenteredGrams,torchGramWithMean,ite_true,
+      Tensor.get2_eq_apply,Tensor.get_ofCoordFn,hmean,List.length_map]
+
+/-- Reuse the original centered contraction and output encoding on typed row
+references. In particular, centering does not include inserted zero rows. -/
+def calendarCenteredExecutor (d : MomentCalendarDomain) {p : Nat}
+    (index : Fin p → MomentFieldIndex d.row)
+    (finish : List (Tensor Float [p,p] × Tensor Float [p,p]) → Array Float) :
+    CalendarNativeOccupied d where
+  run read units := finish (units.map (torchCenteredGrams (fun r i => read r (index i))))
+  reference units := finish (units.map (torchCenteredGrams (fun r i =>
+    momentFieldCoordinate d.row r (index i))))
+  map_eq f units := by simp only [List.map_map,Function.comp_def,torchCenteredGrams_map]
+
 def torchCenteredGram {A : Type} {p : Nat} (row : A → Fin p → Float)
     (xs : List A) (between : Bool) : Tensor Float [p,p] :=
   if between then (torchCenteredGrams row xs).2 else (torchCenteredGrams row xs).1
@@ -1336,15 +1369,15 @@ def certifyCenteredLayout? (d : MomentCalendarDomain) {p k : Nat}
         split <;> ring
       simp only [he]
       exact contract g hg
+    let finish := torchMoments (fun (g : Tensor Float [p,p] × Tensor Float [p,p]) (i : Fin k) =>
+      let t := j i
+      let v := Tensor.get2 (if t.1 then g.2 else g.1) t.2.1 t.2.2
+      if scaled i then v*off i else v)
     let compute (xs : List (List (Nat × Array FloatArray))) :=
-      let grams := xs.map (fun x => torchCenteredGrams row (occupied x))
-      torchMoments (fun g (i : Fin k) =>
-        let t := j i
-        let v := Tensor.get2 (if t.1 then g.2 else g.1) t.2.1 t.2.2
-        if scaled i then v*off i else v) grams
+      finish (xs.map (fun x => torchCenteredGrams row (occupied x)))
     have hcompute (xs : List (List (Nat × Array FloatArray))) :
         compute xs = nativeMoments coord xs := by
-      unfold compute
+      unfold compute finish
       rw [torchMoments_eq, nativeMoments_map]
       rfl
     let block : CertifiedUnitBlock d := CertifiedUnitBlock.ofFn
@@ -1365,11 +1398,23 @@ def certifyCenteredLayout? (d : MomentCalendarDomain) {p k : Nat}
       · simp only [hi,ite_true]
         exact mul_comm _ _
       · simp only [hi,ite_false,one_mul]⟩
+    let native := calendarCenteredExecutor d index finish
+    have hnative (xs : List (List (Nat × Array FloatArray))) :
+        (native.reference (xs.map occupied)).toList = block.run xs := by
+      change (finish ((xs.map occupied).map
+        (torchCenteredGrams (fun x i => momentFieldCoordinate d.row x (index i))))).toList =
+        (compute xs).toList
+      have hr : row = fun x i => momentFieldCoordinate d.row x (index i) := funext fun x => funext (hindex x)
+      dsimp only [compute]
+      rw [hr,List.map_map]
+      rfl
     if E2 ≤ D2 then
       return ⟨block,E2,fun r xs hx => by
         simp only [block,CertifiedUnitBlock.ofFn,List.map_ofFn,Function.comp_def]
-        exact (hdiff _ _).trans (hlocal r xs hx),none,some layout⟩
-    else return {CertifiedCalendarBlock.ofUnit block with centeredLayout := some layout}
+        exact (hdiff _ _).trans (hlocal r xs hx),none,some layout,none,some ⟨native,hnative⟩,none⟩
+    else return { CertifiedCalendarBlock.ofUnit block with
+      centeredLayout := some layout
+      nativeOccupied := some ⟨native,hnative⟩ }
   else none
 
 /-- A public row-count and magnitude budget certifies either centered
@@ -1678,9 +1723,9 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
           intro r hr
           simp at hr
         have hv (k : Bool) : (cs k).bounds.Valid := (hrow [] hempty (k,i,i)).1
-        let pair (xs : List (Nat × Array FloatArray)) :=
-          let gs := torchCenteredGrams row (occupied xs)
+        let readPair (gs : Tensor Float [p,p] × Tensor Float [p,p]) :=
           (Tensor.get2 gs.1 i i,Tensor.get2 gs.2 i i)
+        let pair (xs : List (Nat × Array FloatArray)) := readPair (torchCenteredGrams row (occupied xs))
         have hpair (xs : List (Nat × Array FloatArray)) :
             pair xs = ((cs false).eval xs,(cs true).eval xs) := rfl
         have hpos (xs : List (Nat × Array FloatArray)) (k : Bool) :
@@ -1706,9 +1751,15 @@ def certifyCalendarCentered? (d : MomentCalendarDomain)
               exact Finset.single_le_sum (fun a _ => sq_nonneg (f (occupied xs)[j.val] a))
                 (Finset.mem_univ i)
             _ ≤ C := htrace xs hx
-        let block ← certifyCoupledScalarBlock? (cs false) (cs true) (hv false) (hv true)
+        let ⟨block,hrun⟩ ← certifyCoupledScalarBlockWithRun? (cs false) (cs true) (hv false) (hv true)
           pair hpair C hC hscalar s t
-        return CertifiedCalendarBlock.ofUnit block
+        let native := calendarCenteredExecutor d index
+          (fun gs => nativeMoments (momentCoupledScalarEncode s t) (gs.map readPair))
+        have hnative (xs : List (List (Nat × Array FloatArray))) :
+            (native.reference (xs.map occupied)).toList = block.run xs := by
+          rw [hrun]
+          simp only [native,calendarCenteredExecutor,List.map_map,Function.comp_def,pair,row]
+        return { CertifiedCalendarBlock.ofUnit block with nativeOccupied := some ⟨native,hnative⟩ }
       else none
     else
       match offScale,scales with
@@ -1958,6 +2009,8 @@ def certifyCalendarLag? (d : MomentCalendarDomain)
             unfold ideal exactGram pairs CalendarLagCoordinate.exact
             rw [List.map_map]
             rfl⟩
+        let nativeLag : {l : CalendarNativeLag d // ∀ xs, (l.run xs).toList = block.run xs} :=
+          ⟨⟨left,right,lag⟩,fun _ => rfl⟩
         if hz0 : (∀ a : Fin p, momentRowRat (momentField zero left.val) a.val = 0) ∧
             (∀ b : Fin q, momentRowRat (momentField zero right.val) b.val = 0) then
           have hcanon (xs : List (Nat × Array FloatArray)) (a : Fin p) (b : Fin q) :
@@ -1985,8 +2038,8 @@ def certifyCalendarLag? (d : MomentCalendarDomain)
                 exactGram (momentCalendarRecords d.slots xs) a b)^2)]
             simp only [hcanon]
             exact momentCalendarLagCons_energy_le d left right lag zero hz hz0.1 hz0.2 r xs hx,
-              some layout,none⟩
-        else return { CertifiedCalendarBlock.ofUnit block with lagLayout := some layout }
+              some layout,none,some nativeLag,none,none⟩
+        else return { CertifiedCalendarBlock.ofUnit block with lagLayout := some layout, nativeLag := some nativeLag }
       else none
   else none
 

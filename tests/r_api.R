@@ -757,7 +757,14 @@ local({
     draw <- invoke(noise, rows)
     moments <- dp_lm_moments(combined, draw, scale=sigma)
     last_entry <- tail(moments$noise$rows, 1)[[1]][[1]]
-    stopifnot(identical(moments$noise, invoke(fitted, rows)$moments$noise),
+    measured <- invoke(fitted, rows)$moments
+    again <- dp_lm_moments(combined, draw, scale=sigma)
+    projected <- dp_lm_project(plan, moments)
+    stopifnot(identical(moments$noise[c('size','rows','scale')], measured$noise[c('size','rows','scale')]),
+              identical(moments$statistics, again$statistics),
+              !identical(moments$noise$draw_identity, again$noise$draw_identity),
+              identical(moments$noise$draw_identity, projected$noise$draw_identity),
+              projected$noise$scale_source == 'external', measured$noise$scale_source == 'measurement',
               moments$noise$size == 21, length(moments$noise$rows) == length(moments$statistics),
               identical(last_entry$numerator, 1), identical(last_entry$denominator, 1))
     extras <- dp_moment_view(tx, draw, domain, list(cross=cross, sum_u="u"))
@@ -841,7 +848,8 @@ local({
     draw <- invoke(gaussian, rows)
     noisy <- dp_lm_moments(combined, draw, .125)
     alias <- dp_moment_view(tx, draw, fixed, list(mapped_cross=gram))
-    stopifnot(identical(noisy$noise, realized$moments$noise), noisy$noise$size == 15,
+    geometry <- c('size','rows','scale')
+    stopifnot(identical(noisy$noise[geometry], realized$moments$noise[geometry]), noisy$noise$size == 15,
               unname(alias) == noisy$summary$feature_gram[1,2])
     other <- dp_lm_plan(formula, fixed, weight="w", design_clip=list(radius=1.5))
     fails <- function(expr) inherits(tryCatch(force(expr), error=identity), "error")
@@ -984,8 +992,11 @@ local({
     unit <- unit_of(contributions=1)
     budget <- loss_of(rho=2^32)
     fit <- dp_lm(formula, alternate, unit, budget, bounds=bounds, max_rows=8, weight="w", schema=schema)
-    ctx <- Context$compositor(alternate, unit, budget, domain=domain, split_evenly_over=1)
-    from_ctx <- release(chain(query(ctx), dp_lm_measurement(plan, .125)))
+    measurement <- dp_lm_measurement(plan, .125)
+    packed_domain <- input_domain(measurement)
+    stopifnot(member(packed_domain, alternate))
+    ctx <- Context$compositor(alternate, unit, budget, domain=packed_domain, split_evenly_over=1)
+    from_ctx <- release(chain(query(ctx), measurement))
     stopifnot(all(is.finite(coef(fit))), all(is.finite(coef(from_ctx))))
     estimator <- dp_lm_refit(plan, released, 0)
     infer <- moments_domain(c(g=NA, x=2), 8, fixed=FALSE, schema=schema)

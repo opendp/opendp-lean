@@ -3,6 +3,7 @@
 The native library owns all computations and checked composition. Python owns
 only handles, interchange and public constructor syntax.
 """
+from array import array
 from dataclasses import dataclass, field as dataclass_field, replace
 from enum import IntEnum
 from fractions import Fraction
@@ -636,6 +637,79 @@ def _f32_value(bits):
     return struct.unpack("=f", struct.pack("=I", bits))[0]
 
 
+def _pack_moment_words(values):
+    """Little-endian signed Int64 without passing through binary64."""
+    buf = bytearray()
+    for value in values:
+        buf.extend(struct.pack("<Q", _word(value, signed=True)))
+    return buf
+
+
+def _moment_batch_value(n, fields, roles, numeric, keys, offsets=None, *, factors=()):
+    def raw(buf):
+        if not isinstance(buf, bytearray):
+            buf = bytearray(buf)
+        data = (c.c_uint8 * len(buf)).from_buffer(buf)
+        return _Value(_call("value_bytes", data, len(buf)))
+
+    fs, rs = (_encode(_Code.NAT_LIST, a) for a in (fields, roles))
+    if factors:
+        fields_by_lane = _encode(_Code.NAT_LIST, factors)
+        rs = _Value(_call("value_pair", rs._h, fields_by_lane._h))
+    schema = _Value(_call("value_pair", fs._h, rs._h))
+    if isinstance(numeric, array) and numeric.typecode == 'd' and numeric.itemsize == c.sizeof(c.c_double):
+        # The public batch encoder has already checked and converted each field.
+        data = (c.c_double * len(numeric)).from_buffer(numeric)
+        xs = _Value(_call("value_array", data, len(numeric)))
+    else:
+        xs = _encode(_Code.F64_ARRAY, numeric)
+    ks = raw(keys)
+    os = _encode(_Code.NAT, 0) if offsets is None else raw(offsets)
+    return _Value(_call("value_moment_batch", _word(n), schema._h, xs._h, ks._h, os._h))
+
+
+def _encode_moment_batch(space, data):
+    segmented, (widths, (roles, factor_slots)) = _decode(_Value(_call("space_moment_batch_schema", space._h)))
+    data = _factor_records(space._declared_domain, data)
+    factor_columns = dict(zip(factor_slots, (i for i, role in enumerate(roles) if role == 2), strict=True))
+    if not segmented and hasattr(data, "itertuples"):
+        declared = getattr(space._declared_domain, "columns", ())
+        if any(width != 1 for width in widths) or not data.columns.is_unique:
+            raise ValueError("Dataframe fitting requires distinct scalar fields")
+        if declared:
+            data = data[list(declared)]
+        data = (([v] for v in row) for row in data.itertuples(index=False, name=None))
+    numeric = array('d')
+    columns = [bytearray() for _ in roles]
+    key_columns = [column for column, role in zip(columns, roles, strict=True) if role != 2]
+    offsets = [0] if segmented else None
+    n = 0
+    for unit in data if segmented else (data,):
+        for record in unit:
+            keys, fields = record if segmented else ((), record)
+            if key_columns and len(keys) != len(key_columns):
+                raise ValueError("Expected one key per declared discrete column")
+            for column, key in zip(key_columns, keys if key_columns else (), strict=True):
+                column.extend(struct.pack("<Q", _word(key, signed=True)))
+            for i, (width, field) in enumerate(zip(widths, fields, strict=True)):
+                if i in factor_columns:
+                    level, = field
+                    if not isinstance(level, Integral):
+                        level = int(level) if math.isfinite(level) and level == int(level) else -1
+                    if not -(1 << 63) <= level < (1 << 63):
+                        level = -1
+                    columns[factor_columns[i]].extend(struct.pack("<Q", _word(level, signed=True)))
+                    continue
+                if len(field) != width:
+                    raise ValueError("Inconsistent moment row layout")
+                numeric.extend(_exact_f64(x) for x in field)
+            n += 1
+        if segmented:
+            offsets.append(n)
+    return _moment_batch_value(n, widths, roles, numeric, bytearray().join(columns),
+                               None if offsets is None else _pack_moment_words(offsets), factors=factor_slots)
+
+
 def _encode(code, value):
     if code == _Code.HOST_QUERYABLE:
         if not isinstance(value, UserQueryable):
@@ -1084,6 +1158,18 @@ def _space(domain, metric=None):
     return make_space(domain, metric)
 
 
+def _moment_batch_space(space, roles=(), *, factors=()):
+    roles = (*roles, *((2,) * len(factors)))
+    schema = _encode(_Code.NAT_LIST, roles)
+    if factors:
+        fields = _encode(_Code.NAT_LIST, factors)
+        schema = _Value(_call("value_pair", schema._h, fields._h))
+    domain = _call("domain_moment_batch", _call("space_domain", space._h), schema._h)
+    packed = Space(_call("space_new", domain, space.metric))
+    packed._declared_domain = space.domain
+    return packed
+
+
 class _Computation(_Owned):
     @property
     def _input_space(self):
@@ -1106,7 +1192,10 @@ class _Computation(_Owned):
 
     def invoke(self, data):
         space = self._input_space
-        v = _encode(space._carrier, _factor_records(space._declared_domain, data))
+        if space._carrier == _Code.MOMENT_BATCH:
+            v = data if isinstance(data, _Value) else _encode_moment_batch(space, data)
+        else:
+            v = _encode(space._carrier, _factor_records(space._declared_domain, data))
         return _decode(_Value(_result(self._prefix + "_invoke", self._h, v._h)))
 
     __call__ = invoke
@@ -1118,7 +1207,7 @@ class _Computation(_Owned):
 
 
 def _with_domain(computation, domain):
-    if isinstance(domain, MomentGroupedDomain) or (isinstance(domain, MomentDatasetDomain) and domain.columns):
+    if isinstance(domain, (MomentGroupedDomain, MomentDatasetDomain)):
         computation._declared_domain = domain
     return computation
 
@@ -1476,7 +1565,10 @@ def _construct(cls, name, input_domain, input_metric, *args):
         if not math.isfinite(scale) or scale < 0:
             raise OpenDPException("MakeTransformation", "Noise scale must be finite and nonnegative")
     space = _space(input_domain, input_metric)
-    return cls(_call(name, space._h, *args))
+    computation = cls(_call(name, space._h, *args))
+    if getattr(space, "_declared_domain", None) is not None and space._carrier == _Code.MOMENT_BATCH:
+        return _with_domain(computation, space.domain)
+    return computation
 
 
 def _make_extrinsic_transformation(input_domain, input_metric, output_domain, output_metric,

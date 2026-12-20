@@ -90,11 +90,7 @@ def fitMixedCovariance? (blocks : List Nat) (lag : Bool) (d : Array (Array Rat))
     let u := u.mapIdx (fun j v => v/(magnitudes[j]!*norms[j]!))
     let mut variance := 0
     for i in [:d.size] do
-      let mut row : Std.HashMap Nat Rat := {}
-      for j in [:q] do
-        for (k,w) in rows[i*q+j]! do
-          row := row.insert k (row.getD k 0 + w*u[j]!)
-      variance := row.fold (fun s _ v => s+v^2) variance
+      variance := variance + momentSparseAdjointEnergy rows u (i*q)
     if let some v := fitRound? (sigma^2*variance/weakest.value) then some v.sqrt else some Float.inf
   let failed : MixedCovarianceResult := ⟨rank,some condition,none,false,noiseRatio⟩
   if noiseRatio.any (· ≥ 1) then return failed

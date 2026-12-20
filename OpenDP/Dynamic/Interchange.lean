@@ -301,6 +301,22 @@ theorem ffiPartition_projections (q : Code) (n : Nat) (a b : q.denote) :
 @[export odp_lean_value_array]
 def ffiArray (xs : FloatArray) : Value := .mk .f64Array xs
 
+@[export odp_lean_value_bytes]
+def ffiBytes (bytes : ByteArray) : Value := .mk .bytes bytes
+
+def momentBatchRoles? (roles : Value) : Option (List Nat × List Nat) :=
+  (roles.as .natList).map (·,[]) <|> (do
+    return (← (← roles.first).as .natList, ← (← roles.second).as .natList))
+
+@[export odp_lean_value_moment_batch]
+def ffiMomentBatch (n : UInt64) (schema numeric keys offsets : Value) : Option Value := do
+  let fields ← (← schema.first).as .natList
+  let (kinds,factors) ← momentBatchRoles? (← schema.second)
+  let s ← MomentInputSchema.ofCodes? fields kinds factors
+  let os ← if offsets.as .nat == some 0 then some none else some <$> offsets.as .bytes
+  let b ← MomentBatch.decode? s n.toNat (← numeric.as .f64Array) (← keys.as .bytes) os
+  return .mk .momentBatch b
+
 /-- Binary64 radius interchange is exact, including subnormals.
     Reject nonfinite and negative radii rather than silently changing the budget. -/
 @[export odp_lean_value_radius]
@@ -574,6 +590,30 @@ def ffiDomainSharedGroupedMoments (domain : PackedDomain) (cap : UInt64) : Optio
     return ⟨.momentShared,⟨⟨inner,d.vector.size⟩,d.maxRows⟩⟩
   | _ => none
 
+/-- Attach the public discrete roles and factor field assignments to the domain. -/
+@[export odp_lean_domain_moment_batch]
+def ffiDomainMomentBatch (domain : PackedDomain) (roles : Value) : Option PackedDomain := do
+  let (kinds,factors) ← momentBatchRoles? roles
+  let raw (d : MomentFieldDomain) : Option MomentFieldDomain := do
+    if factors.eraseDups != factors || !factors.all (fun i => d.fields[i]?.any (·.width == 1)) ||
+        (!factors.isEmpty && factors.length != (kinds.filter (· == 2)).length) then none else
+    return ⟨factors.foldl (fun fields i => fields.set! i ⟨0,0,false⟩) d.fields⟩
+  let schema (d : MomentFieldDomain) := MomentInputSchema.ofCodes? (d.fields.toList.map (·.width)) kinds factors
+  match domain with
+  | ⟨.momentRows,d⟩ =>
+    let fields ← raw d.vector.elementDomain
+    return ⟨.momentBatch,.rows {d with vector := {d.vector with elementDomain := fields}} (← schema fields)⟩
+  | ⟨.momentShared,d⟩ =>
+    let unit := d.vector.elementDomain
+    let row := unit.vector.elementDomain
+    let fields ← raw row.row
+    let s ← schema fields
+    if !row.time.all (fun | .key i _ => s.discrete[i]?.isSome &&
+        (s.discrete[i]?.map (fun k => decide (k = .index))).getD false) then none else
+    let unit := {unit with vector := {unit.vector with elementDomain := {row with row := fields}}}
+    return ⟨.momentBatch,.units {d with vector := {d.vector with elementDomain := unit}} s⟩
+  | _ => none
+
 @[export odp_lean_domain_moment_time_axis]
 def ffiDomainMomentTimeAxis (domain : PackedDomain) (index slots : UInt64) : Option PackedDomain := do
   match domain with
@@ -594,6 +634,16 @@ def ffiSpaceMomentTimeAxis (s : PackedSpace) : Option Value := do
     let .key index slots := axis
     return .mk .natList [index,slots]
   | _ => none
+
+@[export odp_lean_space_moment_batch_schema]
+def ffiSpaceMomentBatchSchema (space : PackedSpace) : Option Value := do
+  let ⟨⟨.momentBatch,_⟩,d,_,_⟩ := space | none
+  let (schema,segmented) := match d with
+    | .rows _ schema => (schema,false)
+    | .units _ schema => (schema,true)
+  let roles := schema.discrete.map fun | .equality => 0 | .index => 1 | .factor => 2
+  return .product (.mk .bool segmented)
+    (.product (.mk .natList schema.fields) (.product (.mk .natList roles) (.mk .natList schema.factorFields)))
 
 @[export odp_lean_space_moment_unit_cap]
 def ffiSpaceMomentUnitCap (s : PackedSpace) : Option Value :=
@@ -746,7 +796,7 @@ def ffiMomentSharedGroups (lengths widths keys rows : Value) : Option Value := d
   if ls.sum != ws.length || ws.length != rs.length || ws.sum != ks.length then none else
   let mut restKeys := ks
   let mut keyed := #[]
-  for (width,row) in ws.zip rs do
+  for (width,row) in ws.zipWithTR Prod.mk rs do
     keyed := keyed.push (restKeys.take width,row)
     restKeys := restKeys.drop width
   let mut rest := keyed.toList

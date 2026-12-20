@@ -120,9 +120,8 @@ def GroupedLinearLayout.width (l : GroupedLinearLayout) : Nat :=
 def GroupedLinearLayout.requests? (l : GroupedLinearLayout) :
     Option (Array MomentPairRequest) := do
   let d ← l.linear
-  let indices (ts : LinearTerm) := ts.mapM fun ref => do
-    let _ ← ref.index? d.fields
-    return ((d.fields.fields.toList.take ref.1).map (·.width)).sum+ref.2
+  let coordinate := d.fields.bindCoordinates
+  let indices (ts : LinearTerm) := ts.mapM coordinate
   let pooled : List MomentPairRequest ← l.pooled.monomials.mapM fun term => do
     return [⟨.singleton,.all,← indices term,[],1⟩]
   if !l.personGram then return pooled.toArray
@@ -173,10 +172,11 @@ def GroupedLinearLayout.panelView? (source : GroupedLinearLayout) (effect : Nat)
     return (← entries.findIdx? (· == e),1) :: p.toList
   return (d,rows)
 
-def groupedPanelData? (rows : List (List (Nat × Rat))) (data : Array Rat) : Option (Array Rat) := do
-  rows.toArray.mapM fun row => do
-    let terms ← row.mapM fun (i,c) => do return c * (← data[i]?)
-    return terms.sum
+def groupedPanelRead? (rows : List (List (Nat × Rat))) (read : Nat → Option Rat) : Option (Array Rat) :=
+  rows.toArray.mapM (momentReadSparse? read)
+
+def groupedPanelData? (rows : List (List (Nat × Rat))) (data : Array Rat) : Option (Array Rat) :=
+  groupedPanelRead? rows (data[·]?)
 
 inductive GroupedVariance
   | counts
@@ -209,14 +209,21 @@ def GroupedLinearLayout.variance? (l : GroupedLinearLayout) (fit : LinearFitStat
   let (v,e) := GroupedLinearLayout.nonnegativeTwoColumn n g rp ri
   return .available (v == 0 || e == 0) (← fitRound? v) (← fitRound? e)
 
-def GroupedLinearLayout.fit? (l : GroupedLinearLayout) (data : Array Rat) (penalties : List Rat) :
-    Option (List (LinearFitState × Option GroupedVariance)) := do
+/-- Share the eigensystem across penalties without requiring every result to
+    round. An unavailable read or shared eigensystem leaves all fits absent. -/
+def GroupedLinearLayout.fitStates? (l : GroupedLinearLayout) (data : Array (Option Rat))
+    (penalties : List Rat) : Option (List (Option (LinearFitState × Option GroupedVariance))) := do
   let d ← l.linear
   if data.size != l.width || (l.random && penalties.any (· != 0)) then none else
-  let s ← l.pooled.decodeBlocks? (data.extract 0 l.pooled.width)
-  (← d.fitSummary? s penalties (exactMass := true)).mapM fun fit => do
-    let variance ← if l.random then some <$> l.variance? fit s data else some none
-    return (fit,variance)
+  let states := do
+    let s ← l.pooled.decodeBlocks? (← (data.extract 0 l.pooled.width).mapM id)
+    let fits ← d.fitSummaries? s penalties (exactMass := true)
+    let varianceData := if l.random then data.mapM id else none
+    return fits.map fun state => do
+      let fit ← state
+      let variance ← if l.random then some <$> l.variance? fit s (← varianceData) else some none
+      return (fit,variance)
+  return states.getD (penalties.map fun _ => none)
 
 /-- The factor map acts on fields inside one complete protected record. -/
 def FitFactor.groupedRows? {K : Type} (f : FitFactor) (d : MomentGroupedDomain K) :

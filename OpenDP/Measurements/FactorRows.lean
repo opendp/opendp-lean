@@ -55,26 +55,33 @@ theorem FitFactor.level_lt (f : FitFactor) (x : Float) (h : f.other < f.width) :
     · exact h
   · exact h
 
+def FitFactor.indicators (f : FitFactor) (level : Nat) : FloatArray :=
+  ⟨Array.ofFn (fun j : Fin f.width => if j.val = level then 1 else 0)⟩
+
 def FitFactor.row (f : FitFactor) (x : Array FloatArray) : FloatArray :=
-  let k := f.level (momentRowCoordinate (momentField x f.column) 0)
-  ⟨Array.ofFn (fun j : Fin f.width => if j.val = k then 1 else 0)⟩
+  f.indicators (f.level (momentRowCoordinate (momentField x f.column) 0))
+
+theorem FitFactor.indicators_coordinate (f : FitFactor) (level j : Nat) (hj : j < f.width) :
+    momentRowCoordinate (f.indicators level) j = if j = level then 1 else 0 := by
+  simp [momentRowCoordinate,FitFactor.indicators,FloatArray.get?,FloatArray.size,hj,FloatArray.get]
 
 private theorem factorDecodeOne : decodeFloat (1 : Float) = some 1 := by
   change some (FloatLib.Numerics.Dyadic.mk false (2^52) (-52)).toRat = some 1
   rw [FloatLib.Numerics.Dyadic.toRat_mk_false]
   norm_num
 
+theorem FitFactor.indicators_decode (f : FitFactor) (level : Nat) {j : Nat} (hj : j < f.width) :
+    decodeFloat (momentRowCoordinate (f.indicators level) j) = some (if j = level then 1 else 0) := by
+  rw [f.indicators_coordinate _ _ hj]
+  by_cases h : j = level
+  · simp [h,factorDecodeOne]
+  · simp [h,nativeFloat_decode_zero]
+
 theorem FitFactor.row_decode (f : FitFactor) (x : Array FloatArray) {j : Nat}
     (hj : j < f.width) :
     decodeFloat (momentRowCoordinate (f.row x) j) =
-      some (if j = f.level (momentRowCoordinate (momentField x f.column) 0) then 1 else 0) := by
-  have hc : momentRowCoordinate (f.row x) j =
-      (if j = f.level (momentRowCoordinate (momentField x f.column) 0) then 1 else 0) := by
-    simp [momentRowCoordinate, FitFactor.row, FloatArray.get?, FloatArray.size, hj, FloatArray.get]
-  rw [hc]
-  by_cases h : j = f.level (momentRowCoordinate (momentField x f.column) 0)
-  · simp [h,factorDecodeOne]
-  · simp [h,nativeFloat_decode_zero]
+      some (if j = f.level (momentRowCoordinate (momentField x f.column) 0) then 1 else 0) :=
+  f.indicators_decode _ hj
 
 theorem FitFactor.row_rat (f : FitFactor) (x : Array FloatArray) {j : Nat}
     (hj : j < f.width) :
@@ -82,13 +89,13 @@ theorem FitFactor.row_rat (f : FitFactor) (x : Array FloatArray) {j : Nat}
       if j = f.level (momentRowCoordinate (momentField x f.column) 0) then 1 else 0 := by
   rw [momentRowRat,f.row_decode x hj,Option.getD_some]
 
-theorem FitFactor.row_identities (f : FitFactor) (x : Array FloatArray) (h : f.other < f.width) :
-    let e := fun j : Fin f.width => momentRowRat (f.row x) j.val
+theorem FitFactor.indicators_identities (f : FitFactor) (level : Nat) (h : level < f.width) :
+    let e := fun j : Fin f.width => momentRowRat (f.indicators level) j.val
     (∑ j, e j) = 1 ∧ (∀ j, e j ^ 2 = e j) ∧
       (∀ j k, j ≠ k → e j * e k = 0) ∧ (∑ j, e j ^ 2) = 1 := by
-  let k : Fin f.width := ⟨f.level (momentRowCoordinate (momentField x f.column) 0), f.level_lt _ h⟩
-  have he (j : Fin f.width) : momentRowRat (f.row x) j.val = if j = k then 1 else 0 := by
-    rw [f.row_rat x j.isLt]
+  let k : Fin f.width := ⟨level,h⟩
+  have he (j : Fin f.width) : momentRowRat (f.indicators level) j.val = if j = k then 1 else 0 := by
+    rw [momentRowRat,f.indicators_decode _ j.isLt,Option.getD_some]
     simp only [← Fin.val_inj]
     rfl
   dsimp
@@ -103,18 +110,28 @@ theorem FitFactor.row_identities (f : FitFactor) (x : Array FloatArray) (h : f.o
     simp [hi,hj]
   · simp [hi]
 
-theorem FitFactor.row_member (f : FitFactor) (x : Array FloatArray) (h : f.other < f.width) :
-    Domain.member f.field (f.row x) := by
-  refine ⟨by simp [FitFactor.row,FitFactor.field,FloatArray.size],by norm_num [FitFactor.field],?_,?_,?_⟩
+theorem FitFactor.row_identities (f : FitFactor) (x : Array FloatArray) (h : f.other < f.width) :
+    let e := fun j : Fin f.width => momentRowRat (f.row x) j.val
+    (∑ j, e j) = 1 ∧ (∀ j, e j ^ 2 = e j) ∧
+      (∀ j k, j ≠ k → e j * e k = 0) ∧ (∑ j, e j ^ 2) = 1 :=
+  f.indicators_identities _ (f.level_lt _ h)
+
+theorem FitFactor.indicators_member (f : FitFactor) (level : Nat) (h : level < f.width) :
+    Domain.member f.field (f.indicators level) := by
+  refine ⟨by simp [FitFactor.indicators,FitFactor.field,FloatArray.size],by norm_num [FitFactor.field],?_,?_,?_⟩
   · intro j
-    rw [f.row_decode x j.isLt]
+    rw [f.indicators_decode _ j.isLt]
     rfl
-  · change (List.ofFn (fun j : Fin f.width => momentRowRat (f.row x) j.val ^ 2)).sum ≤ 1^2
-    rw [List.sum_ofFn,(f.row_identities x h).2.2.2]
+  · change (List.ofFn (fun j : Fin f.width => momentRowRat (f.indicators level) j.val ^ 2)).sum ≤ 1^2
+    rw [List.sum_ofFn,(f.indicators_identities level h).2.2.2]
     decide
   · intro _ j
-    rw [f.row_rat x j.isLt]
+    rw [momentRowRat,f.indicators_decode _ j.isLt,Option.getD_some]
     split <;> decide
+
+theorem FitFactor.row_member (f : FitFactor) (x : Array FloatArray) (h : f.other < f.width) :
+    Domain.member f.field (f.row x) :=
+  f.indicators_member _ (f.level_lt _ h)
 
 def FitFactor.append (f : FitFactor) (x : Array FloatArray) : Array FloatArray :=
   x.push (f.row x)
@@ -298,7 +315,7 @@ theorem FitFactor.append_oneHot (f : FitFactor) (d : MomentFieldDomain)
   · have hk := f.level_lt (momentRowCoordinate (momentField x f.column) 0) ho
     have hn : j ≠ f.level (momentRowCoordinate (momentField x f.column) 0) := by omega
     have hz : momentRowCoordinate (f.row x) j = 0 := by
-      simp [momentRowCoordinate,FloatArray.get?,FloatArray.size,FitFactor.row,hj]
+      simp [momentRowCoordinate,FloatArray.get?,FloatArray.size,FitFactor.row,FitFactor.indicators,hj]
     have hm : momentField (f.append x) d.fields.size = f.row x := by
       simp [FitFactor.append,momentField,← hx.1]
     simp only [factorRead,hm,momentRowRat,hz,nativeFloat_decode_zero,Option.getD_some,ite_eq_right (fun he => False.elim (hn he))]

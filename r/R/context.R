@@ -152,7 +152,8 @@ context_compositor <- function(data, privacy_unit, privacy_loss,
                                domain = NULL) {
     if (is.null(domain)) domain <- domain_of(data, infer = TRUE)
     normalized <- .normalize_context(domain, privacy_unit, privacy_loss, split_evenly_over, split_by_weights)
-    queryable <- invoke(normalized$accountant, .lm_factor_records(data, domain))
+    normalized$accountant <- .lm_with_domain(normalized$accountant, domain)
+    queryable <- invoke(normalized$accountant, data)
     context <- .context_create(normalized, queryable, privacy_unit, privacy_loss)
     if (!is.null(domain$factor)) context$factor_domain <- domain
     context

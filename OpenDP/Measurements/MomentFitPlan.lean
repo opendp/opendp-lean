@@ -45,8 +45,7 @@ structure FitSummary where
   featureResponse : Option (Array (Array Rat)) := none
   responseGram : Option (Array (Array Rat)) := none
 
-/-- Keep the column identities and their roles even when distinct entries
-    share a polynomial (for example, a squared predictor and a predictor sum). -/
+/-- Roles specify the block order, not the identity of a statistic. -/
 inductive FitSummaryEntry
   | mass
   | featureSum (x : LinearTerm)
@@ -54,7 +53,7 @@ inductive FitSummaryEntry
   | responseSum (y : LinearFieldRef)
   | featureResponse (x : LinearTerm) (y : LinearFieldRef)
   | responseProduct (y z : LinearFieldRef)
-  deriving DecidableEq, BEq, Hashable
+  deriving BEq
 
 def FitSummaryEntry.term : FitSummaryEntry → LinearTerm
   | .mass => []
@@ -104,87 +103,90 @@ def FitSummaryLayout.blockWidth (l : FitSummaryLayout) (block : FitSummaryBlock)
 def FitSummaryLayout.width (l : FitSummaryLayout) : Nat :=
   (l.blocks.map l.blockWidth).sum
 
-/-- Flat read indices, with their role-aware entries checked in target order.
-    A public mass uses the tag, so it has no read index. -/
-structure FitSummarySelection (source target : FitSummaryLayout) where
-  indices : List (Fin source.width)
-  reads : indices.map (fun i => source.entries[i.val]?) = target.entries.toList.map some
-  source_width_eq : source.entries.size = source.width
+/-- A read from a single summary or a joint union. Public mass comes from
+    the common checked domain and occupies no coordinate here. -/
+structure FitSummarySelection (terms : List LinearTerm) (width : Nat) (target : FitSummaryLayout) where
+  indices : List (Fin width)
+  reads : indices.map (fun i => terms[i.val]?) = target.monomials.map some
+  source_width_eq : terms.length = width
   width_eq : indices.length = target.width
-  weight_eq : source.weight = target.weight
-  publicMass_eq : source.publicMass = target.publicMass
 
-def FitSummaryLayout.selection? (source target : FitSummaryLayout) :
-    Option (FitSummarySelection source target) := do
-  if !target.features.all source.features.contains || !target.responses.all source.responses.contains ||
-      target.features.eraseDups != target.features || target.responses.eraseDups != target.responses ||
-      !target.blocks.all (fun b => source.blocks.contains b ||
-        (b == .featureSquares && source.blocks.contains .featureGram)) then none else
-  if hw : source.weight = target.weight then
-    if hm : source.publicMass = target.publicMass then
-      let entries := source.entries
-      let desired := target.entries.toList
-      let width := source.width
-      let index := (entries.toList.zipIdx).foldl
-        (fun (m : Std.HashMap FitSummaryEntry Nat) (entry,i) => m.insert entry i) {}
-      let indices ← desired.mapM fun e => do
-        let i ← index[e]?
-        if h : i < width then some (⟨i,h⟩ : Fin source.width) else none
-      if hr : indices.map (fun i => entries[i.val]?) = desired.map some then
-        if hn : entries.size = width ∧ indices.length = target.width then
-          some ⟨indices,hr,hn.1,hn.2,hw,hm⟩ else none
-      else none
+/-- Compile a source's ordered term index once. Aliases keep the first
+    coordinate; readers still certify the actual ordered terms they select. -/
+structure FitTermIndex (terms : List LinearTerm) where
+  ordered : Array LinearTerm
+  ordered_eq : ordered = terms.toArray
+  positions : Std.HashMap LinearTerm Nat
+
+def FitTermIndex.build (terms : List LinearTerm) : FitTermIndex terms :=
+  ⟨terms.toArray,rfl,terms.zipIdx.foldl
+    (fun (m : Std.HashMap LinearTerm Nat) (term,i) => if m.contains term then m else m.insert term i) {}⟩
+
+/-- Locate a term in the source order, verifying the candidate coordinate. -/
+def FitTermIndex.find? {terms : List LinearTerm} (index : FitTermIndex terms)
+    (term : LinearTerm) : Option Nat := do
+  let i ← index.positions[term]?
+  if index.ordered[i]? == some term then some i else none
+
+def FitTermIndex.check? {terms : List LinearTerm} (index : FitTermIndex terms)
+    (width : Nat) (target : FitSummaryLayout) : Option (FitSummarySelection terms width target) := do
+  let desired := target.monomials
+  let indices ← desired.mapM fun term => do
+    let i ← index.positions[term]?
+    if h : i < width then some (⟨i,h⟩ : Fin width) else none
+  if hr : indices.map (fun i => index.ordered[i.val]?) = desired.map some then
+    if hn : index.ordered.size = width ∧ indices.length = target.width then
+      some ⟨indices,by simpa [index.ordered_eq] using hr,by simpa [index.ordered_eq] using hn.1,hn.2⟩
     else none
   else none
 
-def FitSummaryLayout.covers (source target : FitSummaryLayout) : Bool :=
-  (source.selection? target).isSome
+def FitSummaryLayout.selection? (source target : FitSummaryLayout) :=
+  (FitTermIndex.build source.monomials).check? source.width target
 
-def FitSummarySelection.read {source target : FitSummaryLayout} (p : FitSummarySelection source target)
-    (data : Array α) (h : data.size = source.width) : Array α :=
+section
+
+variable {terms : List LinearTerm} {width : Nat} {target : FitSummaryLayout}
+
+def FitSummarySelection.read (p : FitSummarySelection terms width target)
+    (data : Array α) (h : data.size = width) : Array α :=
   (p.indices.map fun i => data[i.val]'(Nat.lt_of_lt_of_eq i.isLt h.symm)).toArray
 
-theorem FitSummarySelection.read_size {source target : FitSummaryLayout}
-    (p : FitSummarySelection source target) (data : Array α) (h : data.size = source.width) :
-    (p.read data h).size = target.width := by
+theorem FitSummarySelection.read_size (p : FitSummarySelection terms width target)
+    (data : Array α) (h : data.size = width) : (p.read data h).size = target.width := by
   simpa [read] using p.width_eq
 
-/-- The read operation preserves the source entry at each checked index. -/
-theorem FitSummarySelection.read_entry {source target : FitSummaryLayout}
-    (p : FitSummarySelection source target) (data : Array α) (h : data.size = source.width)
-    (j : Nat) (hj : j < p.indices.length) :
+theorem FitSummarySelection.read_entry (p : FitSummarySelection terms width target)
+    (data : Array α) (h : data.size = width) (j : Nat) (hj : j < p.indices.length) :
     (p.read data h)[j]'(by simpa [read] using hj) =
       data[p.indices[j].val]'(Nat.lt_of_lt_of_eq p.indices[j].isLt h.symm) := by
   simp [read]
 
-def FitSummarySelection.read? {source target : FitSummaryLayout}
-    (p : FitSummarySelection source target) (data : Array α) : Option (Array α) :=
-  if h : data.size = source.width then some (p.read data h) else none
+def FitSummarySelection.read? (p : FitSummarySelection terms width target) (data : Array α) : Option (Array α) :=
+  if h : data.size = width then some (p.read data h) else none
 
-def FitSummaryEntry.statistic (entry : FitSummaryEntry) (weight : Option LinearFieldRef)
-    (rows : List (LinearFieldRef → Rat)) : Rat :=
-  (rows.map fun row => ((weight.toList ++ entry.term).map row).prod).sum
+def LinearTerm.statistic (term : LinearTerm) (rows : List (LinearFieldRef → Rat)) : Rat :=
+  (rows.map fun row => (term.map row).prod).sum
 
-/-- Each selected entry denotes the corresponding weighted row statistic
-    in target order. A symmetric block uses one key per unordered pair. -/
-theorem FitSummarySelection.statistic_reads {source target : FitSummaryLayout}
-    (p : FitSummarySelection source target) (rows : List (LinearFieldRef → Rat)) :
-    p.indices.map (fun i => source.entries[i.val]?.map (·.statistic source.weight rows)) =
-      target.entries.toList.map (fun e => some (e.statistic target.weight rows)) := by
-  rw [p.weight_eq]
-  simpa [List.map_map, Function.comp_def] using
-    congrArg (List.map (Option.map (·.statistic target.weight rows))) p.reads
+theorem normalizeLinearTerm_statistic (term : LinearTerm) (rows : List (LinearFieldRef → Rat)) :
+    (normalizeLinearTerm term).statistic rows = term.statistic rows := by
+  unfold LinearTerm.statistic
+  congr 1
+  apply List.map_congr_left
+  intro row _
+  exact ((List.mergeSort_perm term _).map row).prod_eq
 
-theorem FitSummarySelection.read_statistics {source target : FitSummaryLayout}
-    (p : FitSummarySelection source target) (rows : List (LinearFieldRef → Rat)) :
-    p.read (source.entries.map (·.statistic source.weight rows)) (by simpa using p.source_width_eq) =
-      target.entries.map (·.statistic target.weight rows) := by
-  have entry (i : Fin source.width) : i.val < source.entries.size := p.source_width_eq.symm ▸ i.isLt
-  have lookup (i : Fin source.width) : source.entries[i.val]? = some (source.entries[i.val]'(entry i)) :=
+/-- Weighted products are preserved in target block order. -/
+theorem FitSummarySelection.read_statistics (p : FitSummarySelection terms width target)
+    (rows : List (LinearFieldRef → Rat)) :
+    p.read (terms.map (·.statistic rows)).toArray (by simpa using p.source_width_eq) =
+      target.entries.map (fun e => LinearTerm.statistic (target.weight.toList ++ e.term) rows) := by
+  have lookup (i : Fin width) : terms[i.val]? = some (terms[i.val]'(p.source_width_eq.symm ▸ i.isLt)) :=
     getElem?_pos _ _ _
   apply Array.toList_inj.mp
-  simpa [read, List.map_map, Function.comp_def, lookup] using
-    congrArg (List.map (·.getD (0 : Rat))) (p.statistic_reads rows)
+  simpa [read, FitSummaryLayout.monomials, List.map_map, Function.comp_def, lookup, normalizeLinearTerm_statistic] using
+    congrArg (List.map (fun t => (t.map (·.statistic rows)).getD 0)) p.reads
+
+end
 
 def fitSymmetricBlock (p : Nat) (values : Array Rat) : Array (Array Rat) := Id.run do
   let mut matrix := Array.replicate p (Array.replicate p 0)

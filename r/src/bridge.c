@@ -217,6 +217,29 @@ static SEXP bulk(const char *name, SEXP args) {
         UNPROTECT(1);
         return result;
     }
+    if (!strcmp(name, "encode_bytes")) {
+        arity(args, 1);
+        SEXP x = VECTOR_ELT(args, 0);
+        if (TYPEOF(x) != RAWSXP) Rf_error("expected raw bytes");
+        SEXP result = PROTECT(new_handle("V", free_V));
+        odp_value *v = odp_value_bytes(RAW(x), XLENGTH(x));
+        if (!v) Rf_error("native byte allocation failed");
+        R_SetExternalPtrAddr(result, v);
+        UNPROTECT(1);
+        return result;
+    }
+    if (!strcmp(name, "pack_signed_words")) {
+        arity(args, 1);
+        SEXP x = VECTOR_ELT(args, 0);
+        if (Rf_isObject(x) || (TYPEOF(x) != REALSXP && TYPEOF(x) != INTSXP && TYPEOF(x) != STRSXP))
+            Rf_error("expected an integer vector or exact integer strings");
+        R_xlen_t n = XLENGTH(x);
+        if (n > R_XLEN_T_MAX / 8) Rf_error("word buffer too long");
+        SEXP out = PROTECT(Rf_allocVector(RAWSXP, 8*n));
+        for (R_xlen_t i = 0; i < n; ++i) store_word(RAW(out)+8*i, integer_word(x, i, 1));
+        UNPROTECT(1);
+        return out;
+    }
     if (!strcmp(name, "encode_words") || !strcmp(name, "encode_float_words")) {
         arity(args, 3);
         SEXP x = VECTOR_ELT(args, 0);

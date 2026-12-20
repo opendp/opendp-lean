@@ -11,9 +11,7 @@ set_option warningAsError true
 /-- Scatter-add through the selected sparse decoder, including aliases. -/
 def fitPhysicalGradient (rows : Array (List (Nat × Rat))) (gradient : Array Rat) :
     List (Nat × Rat) :=
-  let weights : Std.HashMap Nat Rat := (rows.zip gradient).foldl (fun m (row,g) =>
-    row.foldl (fun m (i,q) => m.insert i (m[i]?.getD 0 + q*g)) m) {}
-  (weights.toList.filter (fun (_,q) => q != 0)).mergeSort (fun a b => a.1 ≤ b.1)
+  ((momentSparseAdjoint rows gradient).toList.filter (fun (_,q) => q != 0)).mergeSort (fun a b => a.1 ≤ b.1)
 
 def fitGradientVariance (rows : List (Nat × Rat)) : Rat :=
   rows.foldl (fun s (_,q) => s+q*q) 0

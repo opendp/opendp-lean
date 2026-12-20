@@ -95,26 +95,44 @@ def FitPlanLayout.translateSummary? (source target : FitPlanLayout) : Option Fit
         features := ← s.features.mapM (fun term => (term.mapM translate).map normalizeLinearTerm)
         responses := ← s.responses.mapM translate
         weight := ← s.weight.mapM translate }
-    | _,_ => if source.compatibleRows target then some target.moments.summaryLayout else none
+    | _,_ => if !source.mapped && !target.mapped then some target.moments.summaryLayout else none
 
 structure FitPlanSelection (source target : FitPlanLayout) where
   translated : FitSummaryLayout
-  selection : FitSummarySelection source.moments.summaryLayout translated
+  selection : FitSummarySelection source.moments.summaryLayout.monomials source.moments.summaryLayout.width translated
 
-/-- Check roles in the translated basis while retaining the target axis order. -/
-def FitPlanLayout.selection? (source target : FitPlanLayout) : Option (FitPlanSelection source target) := do
-  let translated ← source.translateSummary? target
-  let selection ← source.moments.summaryLayout.selection? translated
-  if translated.width != target.moments.summaryLayout.width then none else
-  return ⟨translated,selection⟩
+/-- Match weighted terms in the translated basis, retaining the target axis order. -/
+def FitPlanLayout.bindSelection (source : FitPlanLayout) :
+    (target : FitPlanLayout) → Option (FitPlanSelection source target) :=
+  let summary := source.moments.summaryLayout
+  let index := FitTermIndex.build summary.monomials
+  fun target => do
+    let translated ← source.translateSummary? target
+    if translated.width != target.moments.summaryLayout.width ||
+        !translated.publicMass.all (fun n => source.inputDomain.vector.size == some n) then none else
+    return ⟨translated, ← index.check? summary.width translated⟩
 
-def FitPlanLayout.covers (source target : FitPlanLayout) : Bool :=
-  (source.selection? target).isSome
+def FitPlanLayout.selection? (source target : FitPlanLayout) : Option (FitPlanSelection source target) :=
+  source.bindSelection target
 
-def FitPlanLayout.selectSummary? (source target : FitPlanLayout) (data : Array Rat) :
-    Option FitSummary := do
-  let selection ← source.selection? target
-  target.moments.summaryLayout.decodeBlocks? (← selection.selection.read? data)
+/-- The outer option checks coverage without looking at a draw. The bound
+    read checks numerical availability only when supplied with release slots. -/
+structure FitSummaryReader where
+  width : Nat
+  bind : FitPlanLayout → Option (Array (Option Rat) → Option FitSummary)
+
+def FitSummaryReader.selector? (source : FitSummaryReader) (data : Array (Option Rat)) :
+    Option (FitPlanLayout → Option FitSummary) :=
+  if data.size != source.width then none else
+    some fun target => (source.bind target).bind (· data)
+
+def FitPlanLayout.summaryReader (source : FitPlanLayout) : FitSummaryReader :=
+  let bind := source.bindSelection
+  ⟨source.moments.summaryLayout.width, fun target => do
+    let selected ← bind target
+    return fun data => do
+      let xs ← selected.selection.read? data
+      target.moments.summaryLayout.decodeBlocks? (← xs.mapM id)⟩
 
 inductive LinearEstimator where
   | leastSquares (penalty : Rat)
@@ -148,9 +166,13 @@ structure FitConsumers where
   linear : List LinearFitConsumer
   allowUnavailable : Bool
 
+def FitConsumers.coveredByReader (c : FitConsumers) (source : FitSummaryReader) : Bool :=
+  let covers := fun target => (source.bind target).isSome
+  c.vector.all (fun (l,_) => covers ⟨.vector l,none,none⟩) &&
+    c.linear.all (fun request => covers request.tag && request.auxiliary.all covers)
+
 def FitConsumers.coveredBy (c : FitConsumers) (source : FitPlanLayout) : Bool :=
-  c.vector.all (fun (l,_) => source.covers ⟨.vector l,none,none⟩) &&
-    c.linear.all (fun request => source.covers request.tag && request.auxiliary.all source.covers)
+  c.coveredByReader source.summaryReader
 
 /-- Search the requested layouts, preferring the formula encoding for
     equivalent mixed layouts. -/
@@ -160,23 +182,34 @@ def FitConsumers.coveringLayout? (c : FitConsumers) : Option FitPlanLayout :=
   (formulas ++ vector).find? c.coveredBy
 
 def FitConsumers.fit? (c : FitConsumers) (select : FitPlanLayout → Option FitSummary) :
-    Option (List MomentFitState × List (Option LinearFitState)) := do
-  let vector : Option (List MomentFitState × Option (Array MomentFitEigenpair)) ←
-    c.vector.mapM fun (l,models) => do
-      let summary ← select ⟨.vector l,none,none⟩
-      let stats ← summary.vectorStatistics? l.fitResponse
-      let raw ← if models.any MomentFitModel.needsRawSpectrum then (fitSpectrum? stats).map some
-        else some none
-      return (← fitMomentStates? stats models raw, raw)
+    Option (List (Option MomentFitState) × List (Option LinearFitState)) := do
+  let vector ← c.vector.mapM fun (l,models) => do
+    let results := match (select ⟨.vector l,none,none⟩).bind
+        (·.vectorStatistics? l.fitResponse) with
+      | some stats => fitMomentStates stats models
+      | none =>
+        -- Keep the batched path for a fully available union. If a row does
+        -- not round, retry only the smaller reads (not the measurement).
+        let states := models.map fun model => do
+          let fitResponse := model.needsResponse
+          let layout := { l with
+            fullGram := model.needsGram
+            fitResponse := fitResponse
+            responseGram := false
+            response := if fitResponse then l.response else none }
+          let summary ← select ⟨.vector layout,none,none⟩
+          let stats ← summary.vectorStatistics? fitResponse
+          ((fitMomentStates stats [model]).1.head?).join
+        (states,none)
+    if !c.allowUnavailable && results.1.any Option.isNone then none else some results
   let mut linear : Array (Option (Option LinearFitState)) := Array.replicate c.linear.length none
   let indexed := c.linear.zipIdx
   for (request,i) in indexed do
     if linear[i]!.isSome then continue
     let tag := request.tag
-    let summary ← select tag
-    let summary := request.clip.elim summary (·.rescale summary)
+    let summary := (select tag).map fun s => request.clip.elim s (·.rescale s)
     if let .iv structural := request.estimator then
-      linear := linear.set! i (some (fitIV? request.layout structural summary))
+      linear := linear.set! i (some (summary.bind (fitIV? request.layout structural)))
       continue
     let selected : List (Nat × Rat) × Option (Array (Array Rat)) := match request.estimator with
       | .quadratic m => ([(i,0)],some m)
@@ -186,7 +219,7 @@ def FitConsumers.fit? (c : FitConsumers) (select : FitPlanLayout → Option FitS
             | _ => none),none)
       | _ => ([],none)
     let (group,matrix) := selected
-    let summary ← if request.offset then summary.subtractOffset? else some summary
+    let summary := if request.offset then summary.bind FitSummary.subtractOffset? else summary
     let .linear output := request.outputTag.source | none
     -- A mixed vector fit can share the unweighted centered spectrum when
     -- it uses the same ordered feature scatter.
@@ -194,7 +227,7 @@ def FitConsumers.fit? (c : FitConsumers) (select : FitPlanLayout → Option FitS
     let raw := if design.intercept && design.weight.isNone && !tag.mapped &&
         c.vector.any (fun (l,_) => l.summaryLayout.features == design.terms) then
       vector.bind Prod.snd else none
-    let solutions := output.fitSummaries? summary (group.map (·.2)) raw
+    let solutions := summary.bind fun s => output.fitSummaries? s (group.map (·.2)) raw
       (request.clip.map (·.center)) (matrix := matrix)
     let states ← if c.allowUnavailable then some (solutions.getD (group.map fun _ => none))
       else do

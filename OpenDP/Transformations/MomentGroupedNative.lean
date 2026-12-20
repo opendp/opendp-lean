@@ -186,8 +186,16 @@ def momentGroupedSummaries {p : Nat} (units : List (List (Nat × (Fin p → Rat)
 def momentGroupedContractExact {p : Nat} (gs : List (Nat × List (Vector Rat p)))
     (i : Fin (p*p)) : Rat :=
   let ab := finProdFinEquiv.symm i
+  gs.foldl (fun total (mass,bs) =>
+    total + bs.foldl (fun inner b => inner + b[ab.1.val] * b[ab.2.val]) 0 / (mass : Rat)) 0
+
+theorem momentGroupedContractExact_eq_sum {p : Nat} (gs : List (Nat × List (Vector Rat p)))
+    (i : Fin (p*p)) :
+    momentGroupedContractExact gs i =
+  let ab := finProdFinEquiv.symm i
   (gs.map fun (mass,bs) =>
-    (bs.map fun b => b[ab.1.val] * b[ab.2.val]).sum / (mass : Rat)).sum
+    (bs.map fun b => b[ab.1.val] * b[ab.2.val]).sum / (mass : Rat)).sum := by
+  simp only [momentGroupedContractExact, List.sum_eq_foldl, List.foldl_map]
 
 theorem momentGroupedContractExact_eq {p : Nat} (units : List (List (Nat × (Fin p → Rat))))
     (i : Fin (p*p)) :
@@ -195,7 +203,8 @@ theorem momentGroupedContractExact_eq {p : Nat} (units : List (List (Nat × (Fin
   let m := momentNestedKeyBuckets units
   rw [momentGroupedOccupied,← momentGroupedRoster_eq m.keys m.nodup_keys units
     (momentNestedKeyBuckets_cover units)]
-  unfold momentGroupedContractExact momentGroupedSummaries momentGroupedByPrivacyUnit momentGroupedPooled
+  rw [momentGroupedContractExact_eq_sum]
+  unfold momentGroupedSummaries momentGroupedByPrivacyUnit momentGroupedPooled
   simp only [List.map_map,Function.comp_def]
   rw [← Std.TreeMap.map_fst_toList_eq_keys]
   simp only [List.map_map,Function.comp_def]

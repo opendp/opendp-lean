@@ -42,11 +42,13 @@ theorem momentCoupledScalar_reconstruct (w b s t : Rat) (hs : s ≠ 0) (ht : t �
     ring
   · field_simp
 
-/-- Compile two scalar statistics into a sum/difference encoding using
-    a certified shared computation of the original modes. Positivity and
-    the trace bound concern ideal per-unit values, not rounded values.
-    The replacement bound is a separate conservative two-sided bound. -/
-def certifyCoupledScalarBlock? {D : Type} [Domain D] {d : D}
+def momentCoupledScalarEncode (s t : Float) (z : Float × Float) (i : Fin 2) : Float :=
+  (if i = 0 then z.1+z.2 else z.1-z.2) * (if i = 0 then s else t)
+
+/-- Compile a sum/difference encoding using a certified shared computation
+    of the two modes. The trace bound concerns ideal, not rounded, values;
+    the separate replacement bound is conservative and two-sided. -/
+def certifyCoupledScalarBlockWithRun? {D : Type} [Domain D] {d : D}
     (within between : CertifiedUnitCoordinate d)
     (hw : within.bounds.Valid) (hb : between.bounds.Valid)
     (pair : Domain.Carrier D → Float × Float)
@@ -54,7 +56,8 @@ def certifyCoupledScalarBlock? {D : Type} [Domain D] {d : D}
     (C : Rat) (hC : 0 ≤ C)
     (htrace : ∀ xs, Domain.member d xs →
       0 ≤ within.ideal xs ∧ 0 ≤ between.ideal xs ∧ within.ideal xs+between.ideal xs ≤ C)
-    (s t : Float) : Option (CertifiedUnitBlock d) := do
+    (s t : Float) : Option {b : CertifiedUnitBlock d // ∀ xs,
+      b.run xs = (nativeMoments (momentCoupledScalarEncode s t) (xs.map pair)).toList} := do
   let a ← decodeFloat s
   let b ← decodeFloat t
   if hs : 0 < a ∧ 0 < b ∧ a^2+b^2 ≤ 1 then
@@ -69,7 +72,7 @@ def certifyCoupledScalarBlock? {D : Type} [Domain D] {d : D}
         let base (xs : Domain.Carrier D) (i : Fin 2) :=
           if i = 0 then within.ideal xs+between.ideal xs else within.ideal xs-between.ideal xs
         let ideal (xs : Domain.Carrier D) (i : Fin 2) := base xs i*scale i
-        let encode (z : Float × Float) (i : Fin 2) := value z i*coeff i
+        let encode := momentCoupledScalarEncode s t
         let bound? (i : Fin 2) := budget.step (scale i)
         if hbounds : ∀ i, (bound? i).isSome = true then
           let bd (i : Fin 2) := (bound? i).getD ⟨0,0,0⟩
@@ -118,11 +121,23 @@ def certifyCoupledScalarBlock? {D : Type} [Domain D] {d : D}
           have hcompute (xs : List (Domain.Carrier D)) :
               compute xs = nativeMoments (fun x i => encode (pair x) i) xs := by
             exact nativeMoments_map encode pair xs
-          return CertifiedUnitBlock.ofFn
+          return ⟨CertifiedUnitBlock.ofFn
             (fun i => ⟨fun xs => encode (pair xs) i,fun xs => ideal xs i,bd i,
-              fun xs hx => hsound xs hx i⟩) (C^2) (4*C^2) hnorm hdiam compute hcompute
+              fun xs hx => hsound xs hx i⟩) (C^2) (4*C^2) hnorm hdiam compute hcompute,
+            fun _ => rfl⟩
         else none
     else none
   else none
+
+def certifyCoupledScalarBlock? {D : Type} [Domain D] {d : D}
+    (within between : CertifiedUnitCoordinate d)
+    (hw : within.bounds.Valid) (hb : between.bounds.Valid)
+    (pair : Domain.Carrier D → Float × Float)
+    (hpair : ∀ xs, pair xs = (within.eval xs,between.eval xs))
+    (C : Rat) (hC : 0 ≤ C)
+    (htrace : ∀ xs, Domain.member d xs →
+      0 ≤ within.ideal xs ∧ 0 ≤ between.ideal xs ∧ within.ideal xs+between.ideal xs ≤ C)
+    (s t : Float) : Option (CertifiedUnitBlock d) :=
+  (certifyCoupledScalarBlockWithRun? within between hw hb pair hpair C hC htrace s t).map Subtype.val
 
 end OpenDP

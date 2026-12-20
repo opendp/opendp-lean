@@ -5,6 +5,7 @@ public import OpenDP.Accounting
 public import OpenDP.Transformations.MomentBlocks
 public import OpenDP.Transformations.MomentGroupedCalendar
 public import OpenDP.Transformations.MomentGroupedProgram
+public import OpenDP.Transformations.MomentBatchReference
 
 @[expose] public section
 
@@ -103,6 +104,8 @@ inductive Code where
   | momentCalendar
   | momentGroupedCalendar
   | momentSharedGroups
+  | momentBatch
+  | bytes
   deriving DecidableEq
 
 abbrev Code.denote : Code → Type
@@ -129,6 +132,8 @@ abbrev Code.denote : Code → Type
   | .momentCalendar => List (List (Nat × Array FloatArray))
   | .momentGroupedCalendar => List (Nat × (Nat × Array FloatArray))
   | .momentSharedGroups => List (List (List Nat × Array FloatArray))
+  | .momentBatch => MomentBatch
+  | .bytes => ByteArray
 
 /-- Stable public interchange tags, independent of Lean's constructor layout. -/
 def Code.tag : Code → UInt64
@@ -155,6 +160,8 @@ def Code.tag : Code → UInt64
   | .momentCalendar => 25
   | .momentGroupedCalendar => 26
   | .momentSharedGroups => 27
+  | .momentBatch => 28
+  | .bytes => 29
 
 /-- Domain and metric type identities are independent. -/
 inductive DomainKey where
@@ -182,6 +189,7 @@ inductive DomainKey where
   | momentGroupedCalendar
   | momentGrouped
   | momentShared
+  | momentBatch
   deriving DecidableEq
 
 /-- Public numerical distance dtypes, independent of metric geometry. -/
@@ -415,6 +423,10 @@ abbrev DomainKey.spec : DomainKey → DomainSpec
       (fun d xs => d.memberDecidable
         (d.vector.elementDomain.memberDecidable d.vector.elementDomain.vector.elementDomain.memberDecidable) xs)
       (fun d => {size := d.vector.size})
+  | .momentBatch => registerDomain MomentBatchDomain .momentBatch rfl
+      MomentBatchDomain.memberDecidable (fun
+        | .rows d _ => {size := d.vector.size}
+        | .units d _ => {size := d.vector.size})
 
 structure MetricSpec where
   M : Type

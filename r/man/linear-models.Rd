@@ -80,7 +80,10 @@ dp_lm_predict_temporal(object, targets, history, recursive = FALSE, equation = N
     of the endogenous fields on controls and instruments on the IV sample.}
   \item{max_rows}{Public row cap, or public row count if \code{fixed} is true.}
   \item{max_units, max_rows_per_unit}{Public caps on protected people and their rows.}
-  \item{person}{Public name of the identifier column for whole-person protection.}
+  \item{person}{Public name of the identifier column for whole-person protection.
+    Statistical grouping columns in data-frame fits use exact signed 64-bit
+    integers. Supply canonical decimal strings for IDs outside the safe R
+    numeric range. The protected person identifier may also be a label.}
   \item{time, slots, residual_covariance}{For tridiagonal lag-one residual
     covariance, set \code{residual_covariance = "lag_one"}, give the time
     column name and its public slot count, and encode times as integers in
@@ -94,9 +97,11 @@ dp_lm_predict_temporal(object, targets, history, recursive = FALSE, equation = N
     improve fixed coefficients at the cost of more noise elsewhere.
     The gain must be between \code{2^-32} and \code{2^32}, inclusive; the
     scaled domain must still admit a finite certified representation.}
-  \item{panel}{Optional selection of pooled, within or between fits. On a
-    retained composed fit the corresponding person-intercept products
-    must be covered.}
+  \item{panel}{Optional selection of pooled, within or between fits. With a
+    composed covariance formula, planning panels adds any missing person
+    products to the same release and returns a named list with \code{mixed}
+    and the selected effects. A post hoc panel refit requires the original
+    retained release to cover the selected products.}
   \item{penalty_matrix}{Optional symmetric positive semidefinite penalty
     on the ordered expanded slope coefficients.}
   \item{model}{Fitted state compatible with the tagged moments, or the name
@@ -130,7 +135,8 @@ dp_lm_predict_temporal(object, targets, history, recursive = FALSE, equation = N
     protected-person domain, RHS terms (including IV roles) may use
     \code{lag(column, k)} with a positive integer literal below \code{slots}.}
   \item{alpha}{Finite nonnegative sum-of-squares ridge penalty. Refit accepts
-    a vector of penalties and returns their fits in order.}
+    a vector of penalties and returns their fits in order, using \code{NULL}
+    for any numerically unavailable fit in the path.}
   \item{weight}{Optional name of a nonnegative scalar weight field.}
   \item{plan}{Checked plan from \code{dp_lm_plan}, or a retained fit for
     formula refit and projection.}
@@ -168,15 +174,22 @@ For a clipped formula, training uses the complete expanded predictor
 list, and prediction uses the unclipped terms.
 
 Use \code{dp_lm_refit} to fit a compatible target plan from retained
-moments alone. The target may select and reorder predictors and responses
-given the required source blocks, weight and preprocessing. With clipping,
+moments alone. The target may reassign or reorder predictors and responses
+when all required weighted products are present and preprocessing matches. With clipping,
 the complete ordered clipping design and its parameters must match.
+For a context that releases a fitted model, pass the measurement's
+\code{input_domain(measurement)} as the domain to \code{Context$compositor}.
 \code{dp_lm_project} returns the target's tagged statistics with selected
 decoder rows and the original physical width and scale. Refit and projection
 use no additional rows, noise or privacy charge.
-Named formula lists fit their equations from one shared release. Noncovering
-joint plans require a common weight and ordinary rows without design clipping
-or a factor map. Project a target formula to inspect its individual summary.
+Named formula lists fit their equations from one shared release. A numerically
+unavailable equation has a \code{NULL} result without discarding other fits
+or the requested retained moments, even if every equation is unavailable.
+A standalone fit with \code{retain_moments = TRUE} also returns its valid
+moments with a \code{NULL} model if numerical reconstruction fails.
+Ordinary row equations can override the shared weight using \code{dp_equation(..., weight = "w")},
+or opt out with \code{weight = NULL}. Omission inherits the outer weight.
+Project a target plan to inspect its individual summary.
 IV fits use one endogenous column and one or more distinct excluded numeric
 instruments. They require ordinary unweighted, unpenalized rows without design
 clipping. A singular or indefinite instrument or structural system
@@ -259,8 +272,11 @@ A tagged release exposes \code{statistics} in release order and
 \code{summary} with \code{mass}, \code{mass_is_public},
 \code{feature_sums}, \code{feature_squares}, \code{feature_gram},
 \code{response_sums}, \code{feature_response}, and \code{response_gram}.
-Omitted blocks are \code{NULL}. Feature-response products are
-response-major. When \code{coordinate_system} is \code{"mapped"}, the feature
+Omitted blocks are \code{NULL}. If decoding a finite draw produces an
+out-of-range statistic, the affected slot is \code{NaN} and a complete
+\code{summary} is unavailable. That slot cannot be projected as a number,
+but refits and projections that do not require it remain available.
+Feature-response products are response-major. When \code{coordinate_system} is \code{"mapped"}, the feature
 statistics and their noise use the appended training coordinates. Fitted
 coefficients and prediction use the original predictor terms.
 Residual cross-products require a fitted state with the same ordered design
@@ -269,6 +285,11 @@ also require the same named columns. Grouped fits use the released positive row
 mass when centering, including after projection to a fixed-only model.
 The \code{noise} component contains the physical \code{size},
 checked sparse decoder \code{rows} in statistics order, and \code{scale}.
+The \code{scale_source} is \code{"measurement"} for a native measurement,
+\code{"external"} for a caller-supplied scale, or \code{NULL} when unknown.
+Projections of one retained draw share the same in-memory \code{draw_identity};
+separate imports or measurement invocations do not, even if their values match.
+Neither an imported draw nor its scale establishes that a budget was spent.
 Each decoder entry gives the zero-based physical \code{index},
 \code{negative} sign flag, and exact \code{numerator} and
 \code{denominator} as little-endian 64-bit limbs.

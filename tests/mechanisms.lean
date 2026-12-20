@@ -1510,7 +1510,7 @@ example (t : Transformation (MomentDatasetDomain L2FloatRowDomain)
 -- Compare executable backends against a materialized zero-seeded tree,
 -- including lengths on either side of powers of two in the leaf count.
 #eval show IO Unit from do
-  let scalar : MomentProgram Float ([.term ⟨1, [()]⟩] : List (MomentCoordinate Unit)) := .scalar _
+  let scalar : MomentProgram ([.term ⟨1, [()]⟩] : List (MomentCoordinate Unit)) := .scalar _
   let signed : List Float := [9007199254740992, 1, -9007199254740992]
   for n in [0, 1, 2, 3, 4, 6, 7, 8, 14, 15, 16] do
     let xs := ((List.replicate 6 signed).flatten).take n

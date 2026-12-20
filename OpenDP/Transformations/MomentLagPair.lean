@@ -186,6 +186,23 @@ def MomentLagAtom.reduce (a : MomentLagAtom) (samples : List (List (Nat × Rat))
   | .key => momentLagKeyAverage samples.flatten
   | .dataset => momentLagAverage (samples.flatten.map Prod.snd)
 
+/-- Keep the executable sparse lag reduction stack-bounded as the row,
+    person and key counts grow. -/
+def MomentLagAtom.reduceTR (a : MomentLagAtom) (samples : List (List (Nat × Rat))) : Rat :=
+  let addValues := fun total rows => rows.foldl (fun sum r => sum + r.2) total
+  let average := fun rows : List (Nat × Rat) => addValues 0 rows / (rows.length : Rat)
+  match a.divisor with
+  | .none => samples.foldl addValues 0
+  | .person => samples.foldl (fun sum rows => sum + average rows) 0
+  | .key => (momentKeyBuckets samples.flatten).toList.foldl (fun sum (_,rows) =>
+      sum + rows.foldl (· + ·) 0 / (rows.length : Rat)) 0
+  | .dataset => average samples.flatten
+
+@[csimp] theorem MomentLagAtom.reduce_eq_reduceTR : @MomentLagAtom.reduce = @MomentLagAtom.reduceTR := by
+  funext a samples
+  cases h : a.divisor <;> simp only [MomentLagAtom.reduce,MomentLagAtom.reduceTR,h,
+    momentLagKeyAverage,momentLagAverage,List.sum_eq_foldl,List.foldl_map,List.foldl_flatten,List.length_map]
+
 def MomentLagAtom.value (a : MomentLagAtom) (units : List (List MomentLagRow)) : Rat :=
   a.reduce (units.map a.samples)
 
@@ -624,7 +641,8 @@ theorem momentLagRequest_insert (r : MomentLagRequest) (B : Nat → Rat) (hB : �
     exact mul_le_mul_of_nonneg_left ha (abs_nonneg _)
 
 def momentLagLift {d : MomentFieldDomain} (time slots : Nat) (features : Array (MomentFieldIndex d))
-    (rows : List (List Nat × Array FloatArray)) : List MomentLagRow :=
-  rows.map (fun r => (r.1[time]?.getD slots,momentPairLift (fun k j => k[j]?.getD 0) features r))
+    (rows : List (List Nat × Array FloatArray))
+    (key : List Nat → Nat → Nat := fun k j => k[j]?.getD 0) : List MomentLagRow :=
+  rows.map (fun r => (r.1[time]?.getD slots,momentPairLift key features r))
 
 end OpenDP

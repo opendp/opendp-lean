@@ -38,6 +38,20 @@ def estimatorCenterValid (before after : L2FloatRowDomain) (lo hi offset : Rat) 
   | some l, some h => decide (max |l| |h| ≤ after.radius ∧ (after.nonnegative = true → 0 ≤ l))
   | _, _ => false
 
+def estimatorZeroRow (target : MomentFieldDomain) : Array FloatArray :=
+  target.fields.map fun field => FloatArray.mk (Array.replicate field.width 0)
+
+/-- The same whole-row fallback is used by logical and packed preprocessing. -/
+def estimatorGuardRow (target : MomentFieldDomain) (y : Array FloatArray) : Array FloatArray :=
+  letI : DecidablePred (Domain.member target) := target.memberDecidable
+  if Domain.member target y then y else estimatorZeroRow target
+
+theorem estimatorGuardRow_member (target : MomentFieldDomain)
+    (zero : Domain.member target (estimatorZeroRow target)) (y : Array FloatArray) :
+    Domain.member target (estimatorGuardRow target y) := by
+  unfold estimatorGuardRow
+  split <;> assumption
+
 /-- A finite, row-local change is 1-stable under multiset adjacency.
     The output guard is internal and cannot disclose a record's validity. -/
 def makeEstimatorRowMap? (d : MomentDatasetDomain MomentFieldDomain) (target : MomentFieldDomain)
@@ -45,12 +59,10 @@ def makeEstimatorRowMap? (d : MomentDatasetDomain MomentFieldDomain) (target : M
     Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
       (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) :=
   if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
-  let zero := target.fields.map fun field => FloatArray.mk (Array.replicate field.width 0)
   letI : DecidablePred (Domain.member target) := target.memberDecidable
-  if hz : Domain.member target zero then
-    let f := fun row => let y := eval row; if Domain.member target y then y else zero
-    some (makeMomentUnitMap d.vector.elementDomain target d.maxRows d.vector.size.isSome f
-      (fun row _ => by dsimp [f]; split <;> assumption))
+  if hz : Domain.member target (estimatorZeroRow target) then
+    some (makeMomentUnitMap d.vector.elementDomain target d.maxRows d.vector.size.isSome
+      (fun row => estimatorGuardRow target (eval row)) (fun row _ => estimatorGuardRow_member target hz (eval row)))
   else none
 
 def estimatorClipField (d : L2FloatRowDomain) (clip : EstimatorClip) (xs : FloatArray) : FloatArray :=

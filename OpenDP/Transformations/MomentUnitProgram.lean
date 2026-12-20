@@ -64,6 +64,16 @@ def CertifiedUnitBlock.toDatasetProgram? {D : Type} [Domain D]
         exact ⟨q,hq,by simpa only [hsE] using pow_le_pow_left₀ (norm_nonneg _) he 2⟩⟩
   else none
 
+theorem CertifiedUnitBlock.toDatasetProgram_compute {D : Type} [Domain D]
+    {d : MomentDatasetDomain D} {b : CertifiedUnitBlock d.vector.elementDomain}
+    {p : MomentDatasetProgram d} (h : b.toDatasetProgram? d = some p) (xs : List (Domain.Carrier D)) :
+    (p.compute xs).val = (b.run xs).toArray := by
+  dsimp only [CertifiedUnitBlock.toDatasetProgram?] at h
+  split at h
+  · cases h
+    rfl
+  · contradiction
+
 set_option maxHeartbeats 800000 in
 /-- Changing direct request order is an isometry of the encoded space.
     The forward permutation is public and executable; its inverse is

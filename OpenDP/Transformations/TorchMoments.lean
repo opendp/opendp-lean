@@ -2,7 +2,7 @@ module
 
 public import OpenDP.Transformations.MomentTerms
 public import TorchLean.Tensor.Contract
-import TorchLean.Tensor.Reduce.Order
+public import TorchLean.Tensor.Reduce.Order
 
 @[expose] public section
 
@@ -121,13 +121,25 @@ private theorem pairwiseMatmulLoop_eq {p m q : Nat} (L : Tensor Float [p,m]) (R 
 
 /-- A cross-product workload is one pairwise tensor contraction.
     Any weighting or scaling stays in its original operand. -/
+@[no_expose] def torchCrossMomentsIndexed {n p q : Nat}
+    (left : Fin n → Fin p → Float) (right : Fin n → Fin q → Float) : Tensor Float [p,q] :=
+  let L : Tensor Float [p,n] := Tensor.ofCoordFn fun c => left c.2.1 c.1
+  let R : Tensor Float [n,q] := Tensor.ofCoordFn fun c => right c.1 c.2.1
+  pairwiseMatmulLoop L R
+
+theorem torchCrossMomentsIndexed_get {n p q : Nat}
+    (left : Fin n → Fin p → Float) (right : Fin n → Fin q → Float) (i : Fin p) (j : Fin q) :
+    Tensor.get2 (torchCrossMomentsIndexed left right) i j =
+      Tensor.ReduceOrder.pairwise.fold n (· + ·) 0 (fun r => left r i * right r j) := by
+  dsimp only [torchCrossMomentsIndexed]
+  rw [pairwiseMatmulLoop_eq, pairwiseMatmul_get]
+  simp only [Tensor.get2_eq_apply, Tensor.get_ofCoordFn]
+
 @[no_expose] def torchCrossMoments {A : Type} {p q : Nat}
     (left : A → Fin p → Float) (right : A → Fin q → Float)
     (xs : List A) : Tensor Float [p,q] :=
   let rows := xs.toArray
-  let L : Tensor Float [p,rows.size] := Tensor.ofCoordFn fun c => left rows[c.2.1.val] c.1
-  let R : Tensor Float [rows.size,q] := Tensor.ofCoordFn fun c => right rows[c.1.val] c.2.1
-  pairwiseMatmulLoop L R
+  torchCrossMomentsIndexed (n := rows.size) (fun i => left rows[i.val]) (fun i => right rows[i.val])
 
 /-- The typed contraction multiplies in the original operand order and
     then executes the same zero-seeded addition tree as the scalar moment. -/
@@ -137,8 +149,7 @@ theorem torchCrossMoments_get {A : Type} {p q : Nat}
     Tensor.get2 (torchCrossMoments left right xs) i j =
       nativeMomentCoordinate (fun x => left x i * right x j) xs := by
   dsimp only [torchCrossMoments, nativeMomentCoordinate, nativeMomentCoordinateArray]
-  rw [pairwiseMatmulLoop_eq, pairwiseMatmul_get]
-  simp only [Tensor.get2_eq_apply, Tensor.get_ofCoordFn]
+  rw [torchCrossMomentsIndexed_get]
 
 /-- The contraction's finite-precision certificate is the existing
     row-contribution certificate followed by the common reduction
@@ -165,29 +176,39 @@ theorem torchCrossMoments_error {A : Type} {p q : Nat}
 
 /-- Execution may share tensor operands but must preserve the physical
     coordinate order and the certified floating-point schedule. -/
-structure MomentProgram (A : Type) {I : Type} (terms : List (MomentCoordinate I)) where
-  run : (A → I → Float) → List A → List Float
-  sound : ∀ (coordinate : A → I → Float) (xs : List A),
-    run coordinate xs = terms.map (fun t => nativeMomentCoordinate
-      (fun x => t.eval (coordinate x)) xs)
+structure MomentProgram {I : Type} (terms : List (MomentCoordinate I)) where
+  runIndexed : {n : Nat} → (Fin n → I → Float) → List Float
+  soundIndexed : ∀ {n : Nat} (coordinate : Fin n → I → Float),
+    runIndexed coordinate = terms.map (fun t =>
+      Tensor.ReduceOrder.pairwise.fold n (· + ·) 0 (fun i => t.eval (coordinate i)))
 
-set_option maxHeartbeats 1000000 in
-def MomentProgram.scalar {A : Type} (terms : List (MomentCoordinate I)) : MomentProgram A terms :=
-  { run := fun coordinate xs =>
-      let rows := xs.toArray
-      terms.map (fun t => nativeMomentCoordinateArray (fun x => t.eval (coordinate x)) rows)
-    sound := by intros; rfl }
+def MomentProgram.run {A : Type} {terms : List (MomentCoordinate I)}
+    (p : MomentProgram terms) (coordinate : A → I → Float) (xs : List A) : List Float :=
+  let rows := xs.toArray
+  p.runIndexed (n := rows.size) (fun i => coordinate rows[i.val])
 
-def MomentProgram.concat {A B I : Type} (bs : List B)
+theorem MomentProgram.sound {A : Type} {terms : List (MomentCoordinate I)}
+    (p : MomentProgram terms) (coordinate : A → I → Float) (xs : List A) :
+    p.run coordinate xs = terms.map (fun t => nativeMomentCoordinate
+      (fun x => t.eval (coordinate x)) xs) := by
+  unfold run
+  rw [p.soundIndexed]
+  rfl
+
+def MomentProgram.scalar (terms : List (MomentCoordinate I)) : MomentProgram terms :=
+  ⟨fun coordinate => terms.map (fun t => Tensor.ReduceOrder.pairwise.fold _ (· + ·) 0
+    (fun i => t.eval (coordinate i))), fun _ => rfl⟩
+
+def MomentProgram.concat {B I : Type} (bs : List B)
     (terms : B → List (MomentCoordinate I))
-    (program : ∀ b, MomentProgram A (terms b)) :
-    MomentProgram A (bs.flatMap terms) :=
-  ⟨fun coordinate xs => bs.flatMap (fun b => (program b).run coordinate xs),
-    fun coordinate xs => by
+    (program : ∀ b, MomentProgram (terms b)) :
+    MomentProgram (bs.flatMap terms) :=
+  ⟨fun coordinate => bs.flatMap (fun b => (program b).runIndexed coordinate),
+    fun coordinate => by
       induction bs with
       | nil => rfl
       | cons b bs ih =>
-        simp only [List.flatMap_cons,List.map_append,(program b).sound,ih]⟩
+        simp only [List.flatMap_cons,List.map_append,(program b).soundIndexed,ih]⟩
 
 /-- A rectangular contraction uses weighted or higher-order prefixes
     as its left operands and the last factor as its right operand.
@@ -196,15 +217,15 @@ def momentCrossTerms (left : List (MomentTerm I)) (right : List I) :
     List (MomentCoordinate I) :=
   left.flatMap (fun t => right.map (fun j => .term ⟨t.scale,t.factors ++ [j]⟩))
 
-def MomentProgram.cross {A : Type} (left : List (MomentTerm I)) (right : List I) :
-    MomentProgram A (momentCrossTerms left right) where
-  run coordinate xs :=
-    let gram := torchCrossMoments
+def MomentProgram.cross (left : List (MomentTerm I)) (right : List I) :
+    MomentProgram (momentCrossTerms left right) where
+  runIndexed coordinate :=
+    let gram := torchCrossMomentsIndexed
       (fun x (i : Fin left.length) => (left[i.val]'i.isLt).eval (coordinate x))
-      (fun x (j : Fin right.length) => coordinate x (right[j.val]'j.isLt)) xs
+      (fun x (j : Fin right.length) => coordinate x (right[j.val]'j.isLt))
     (List.finRange left.length).flatMap fun i =>
       (List.finRange right.length).map fun j => Tensor.get2 gram i j
-  sound coordinate xs := by
+  soundIndexed coordinate := by
     have hl : (List.finRange left.length).map (fun i => left[i.val]'i.isLt) = left := by
       apply List.ext_getElem
       · simp
@@ -215,14 +236,14 @@ def MomentProgram.cross {A : Type} (left : List (MomentTerm I)) (right : List I)
       · simp
       · intro i hi hj
         simp
-    simp only [torchCrossMoments_get,momentCrossTerms,List.map_flatMap,List.map_map,Function.comp_def]
+    simp only [torchCrossMomentsIndexed_get,momentCrossTerms,List.map_flatMap,List.map_map,Function.comp_def]
     conv_rhs => rw [← hl,← hr]
     simp only [List.flatMap_map,List.map_map,Function.comp_def,MomentCoordinate.eval,
       MomentTerm.eval,List.foldl_append,List.foldl_cons,List.foldl_nil]
 
 /-- The array-valued contract of the shared verified transformation. -/
 def MomentProgram.array {I A : Type} (terms : Array (MomentCoordinate I))
-    (program : MomentProgram A terms.toList) (coordinate : A → I → Float) :
+    (program : MomentProgram terms.toList) (coordinate : A → I → Float) :
     {f : List A → Array Float // ∀ xs, f xs =
       nativeMoments (fun x (i : Fin terms.size) => (terms[i.val]'i.isLt).eval (coordinate x)) xs} :=
   ⟨fun xs => (program.run coordinate xs).toArray,fun xs => by

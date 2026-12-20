@@ -23,6 +23,7 @@ def operations(out):
             raise ValueError(f"bulk export {name}: expected {expected}, got {actual}")
 
     bulk("value_array", ("V", "array"))
+    bulk("value_bytes", ("V", "bytes"))
     bulk("value_as_array", ("?array", "V"))
     for kind in ("int64", "nat64", "f32"):
         bulk(f"value_{kind}_array", ("?V" if kind == "f32" else "V", "words"))
@@ -44,6 +45,7 @@ CTYPES = {"u64": "c.c_uint64", "u8": "c.c_uint8", "status": "c.c_int",
           "size": "c.c_size_t", "out64": "c.POINTER(c.c_uint64)",
           "buffer": "c.POINTER(c.c_double)", "words": "c.POINTER(c.c_uint64)",
           "in_buffer": "c.POINTER(c.c_double)", "in_words": "c.POINTER(c.c_uint64)",
+          "in_bytes": "c.POINTER(c.c_uint8)",
           "measurements": "c.POINTER(odp_measurement)", "void": "None"}
 
 def ctype(t, arg=False):
@@ -55,7 +57,7 @@ def ctype(t, arg=False):
         return "const odp_callback *"
     return {"u64": "uint64_t", "u8": "uint8_t", "status": "int", "size": "size_t",
             "out64": "uint64_t *", "buffer": "double *", "words": "uint64_t *",
-            "in_buffer": "const double *", "in_words": "const uint64_t *",
+            "in_buffer": "const double *", "in_words": "const uint64_t *", "in_bytes": "const uint8_t *",
             "measurements": "const odp_measurement *const *", "void": "void"}[t]
 
 def pytype(t):
@@ -146,6 +148,7 @@ def main(out):
     declare("thread_attach", "void", [])
     declare("thread_detach", "void", [])
     declare("value_array", "V", [("in_buffer","data"),("size","n")])
+    declare("value_bytes", "V", [("in_bytes","data"),("size","n")])
     declare("value_copy_array", "status", [("V","v"),("buffer","out"),("size","n")])
     for kind in ("int64", "nat64", "f32"):
         declare(f"value_{kind}_array", "V", [("in_words", "data"), ("size", "n")])
@@ -172,7 +175,7 @@ def main(out):
         + "\n".join(header) + "\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
     (out / "wrappers.inc").write_text("\n\n".join(wrappers) + "\n")
     # Bulk operations all take one owned Lean array or Value.
-    for name in ["value_array", "value_as_array", "measure_compose"] + [
+    for name in ["value_array", "value_as_array", "value_bytes", "measure_compose"] + [
         f"value_{prefix}{kind}_array" for kind in ("int64", "nat64", "f32")
         for prefix in ("", "as_")
     ]:
@@ -214,7 +217,7 @@ def main(out):
             return "*const odp_callback"
         return {"u64": "u64", "u8": "u8", "size": "usize", "status": "i32",
                 "out64": "*mut u64", "words": "*mut u64", "buffer": "*mut f64",
-                "in_words": "*const u64", "in_buffer": "*const f64",
+                "in_words": "*const u64", "in_buffer": "*const f64", "in_bytes": "*const u8",
                 "measurements": "*const *const odp_measurement", "void": "()"}[t]
 
     rust = ["#[derive(Debug, Clone, Copy, PartialEq, Eq)]", "pub enum Error {", "    FFI,"]

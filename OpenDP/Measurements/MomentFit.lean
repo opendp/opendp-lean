@@ -201,20 +201,20 @@ def fitPca? (s : MomentFitStatistics) (k : Nat) (spectrum : Array MomentFitEigen
   let variances ← chosen.mapM (fun pair => fitRound? (max 0 pair.value / max 1 (s.mass-1)))
   return .pca mean (chosen.map MomentFitEigenpair.direction) variances
 
-def fitMomentStates? (s : MomentFitStatistics) (models : List MomentFitModel)
-    (rawSpectrum : Option (Array MomentFitEigenpair) := none) :
-    Option (List MomentFitState) := do
-  let scaler ← if models.any MomentFitModel.needsScaler then (fitScaler? s).map some else some none
-  let spectrum ← if models.any MomentFitModel.needsRawSpectrum then
-    (rawSpectrum <|> fitSpectrum? s).map some else some none
-  let standardized ← if models.any (fun | .ridge _ true => true | _ => false) then do
+/-- Share numerical preparation without making one unavailable estimator
+    invalidate consumers that do not depend on it. -/
+def fitMomentStates (s : MomentFitStatistics) (models : List MomentFitModel)
+    : List (Option MomentFitState) × Option (Array MomentFitEigenpair) := Id.run do
+  let scaler := if models.any MomentFitModel.needsScaler then fitScaler? s else none
+  let spectrum := if models.any MomentFitModel.needsRawSpectrum then fitSpectrum? s else none
+  let standardized := if models.any (fun | .ridge _ true => true | _ => false) then do
     let state ← scaler
     let mu ← state.mean.mapM decodeFloat
     let scale ← state.scale.mapM decodeFloat
     let z ← fitStandardize? s mu scale
-    some (some (z, ← fitSpectrum? z, mu, scale))
-  else some none
-  models.mapM fun
+    some (z, ← fitSpectrum? z, mu, scale)
+  else none
+  let states := models.map fun
     | .scaler => scaler.map MomentFitState.scaler
     | .ridge penalty false => do
       let (a,b) ← fitRidge? s penalty (← spectrum)
@@ -225,6 +225,11 @@ def fitMomentStates? (s : MomentFitStatistics) (models : List MomentFitModel)
       let beta := b.zipWith (· / ·) scale
       fitRidgeState? (a-fitDot mu beta) beta
     | .pca k => do fitPca? s k (← spectrum)
+  return (states,spectrum)
+
+def fitMomentStates? (s : MomentFitStatistics) (models : List MomentFitModel) :
+    Option (List MomentFitState) :=
+  (fitMomentStates s models).1.mapM id
 
 def MomentFitState.apply? (state : MomentFitState) (x : Array Rat) : Option (Array Float) := do
   match state with

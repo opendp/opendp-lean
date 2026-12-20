@@ -410,7 +410,10 @@ def momentPairEnergy? {K : Type} (domain : MomentGroupedDomain K) (keyCount : Op
 set_option maxHeartbeats 2000000 in
 /-- Round a fixed-width exact reduction once per coordinate, using the
     protected-record insertion energy to certify range and joint error. -/
-def compileExactMomentDataset? {D : Type} [Domain D] (domain : MomentDatasetDomain D)
+def momentRoundVector {k : Nat} (v : Vector Rat k) : MomentOutput k :=
+  ⟨Array.ofFn (fun i : Fin k => momentDecodeRat v[i.val]),by simp⟩
+
+def compileExactMomentDatasetWithEval? {D : Type} [Domain D] (domain : MomentDatasetDomain D)
     {k : Nat} (exact : List (Domain.Carrier D) → Fin k → Rat)
     (computeExact : List (Domain.Carrier D) → Vector Rat k)
     (hcompute : ∀ xs i, (computeExact xs)[i.val] = exact xs i)
@@ -419,7 +422,9 @@ def compileExactMomentDataset? {D : Type} [Domain D] (domain : MomentDatasetDoma
     (hstep : ∀ u xs, Domain.member domain.vector.elementDomain u →
       (∀ v ∈ xs, Domain.member domain.vector.elementDomain v) →
       (∑ i, (exact (u::xs) i - exact xs i)^2) ≤ energy)
-    (hzero : ∀ i, exact [] i = 0) (rangeEnergy : Rat := energy) : Option (MomentDatasetProgram domain) := do
+    (hzero : ∀ i, exact [] i = 0) (rangeEnergy : Rat := energy) :
+    Option {p : MomentDatasetProgram domain // ∀ xs, (p.compute xs).val =
+      (momentRoundVector (computeExact xs)).val} := do
   let inner := domain.vector.elementDomain
   let n := domain.maxRows
   let C := momentSqrtUpper energy
@@ -432,8 +437,7 @@ def compileExactMomentDataset? {D : Type} [Domain D] (domain : MomentDatasetDoma
     let F (xs : List (Domain.Carrier D)) : EuclideanSpace ℝ (Fin k) :=
       WithLp.toLp 2 (fun i => (exact xs i : ℝ))
     let compute (xs : List (Domain.Carrier D)) : MomentOutput k :=
-      let v := computeExact xs
-      ⟨Array.ofFn (fun i : Fin k => momentDecodeRat v[i.val]),by simp⟩
+      momentRoundVector (computeExact xs)
     have hC : 0 ≤ C := h.1
     have hRange : C ≤ range := le_max_left _ _
     have hM : 0 ≤ M := mul_nonneg (Nat.cast_nonneg _) (hC.trans hRange)
@@ -465,7 +469,7 @@ def compileExactMomentDataset? {D : Type} [Domain D] (domain : MomentDatasetDoma
       have hm : |exact xs i| ≤ (xs.length : Rat)*C := by exact_mod_cast hv
       exact hm.trans ((mul_le_mul_of_nonneg_right (by exact_mod_cast hx.2) hC).trans
         (mul_le_mul_of_nonneg_left hRange (Nat.cast_nonneg _)))
-    some (MomentDatasetProgram.ofRadius (domain := domain) compute C E (by
+    some ⟨MomentDatasetProgram.ofRadius (domain := domain) compute C E (by
       refine ⟨F,?_,?_⟩
       · intro xs ys dist hx hy hd
         simpa only [Rat.cast_mul,Rat.cast_natCast] using hstable xs ys dist hx.1.2 hy.1.2 hd
@@ -474,22 +478,24 @@ def compileExactMomentDataset? {D : Type} [Domain D] (domain : MomentDatasetDoma
           (hmag xs hx) h.2.2.2.2 hM h.2.2.1 h.2.2.2.1
         refine ⟨q,?_,herror⟩
         intro i
-        simpa only [compute,momentOutputAt,Array.getElem_ofFn,hcompute] using hq i))
+        simpa only [compute,momentRoundVector,momentOutputAt,Array.getElem_ofFn,hcompute] using hq i),
+      fun _ => rfl⟩
   else none
 
 /-- Compile one checked equality encoding on the protected-record metric. -/
-def compileMomentReduction? {K : Type} (domain : MomentGroupedDomain K) (keyCount : Option Nat)
+def compileMomentReductionWithEval? {K : Type} (domain : MomentGroupedDomain K) (keyCount : Option Nat)
     (key : K → Nat → Nat)
     (features : Array (MomentFieldIndex domain.vector.elementDomain.vector.elementDomain.row))
     {logical : Array MomentPairRequest} (layout : CertifiedMomentPairLayout logical) :
-    Option (MomentDatasetProgram domain) := do
+    Option {p : MomentDatasetProgram domain // ∀ xs, (p.compute xs).val =
+      (momentRoundVector (layout.protectedEncoding (xs.map (List.map (momentPairLift key features))))).val} := do
   let _ ← if logical.all (fun r => r.all (fun t => t.valid features.size keyCount)) then some () else none
   let energy ← momentPairEnergy? domain keyCount key features layout.physical.toList
   let liftUnit (u : List (K × Array FloatArray)) := u.map (momentPairLift key features)
   let lift (xs : List (List (K × Array FloatArray))) := xs.map liftUnit
   let exact (xs : List (List (K × Array FloatArray))) (i : Fin layout.physical.size) :=
     layout.physical[i.val].value (momentPairProtectedData (lift xs))
-  compileExactMomentDataset? domain exact (fun xs => layout.protectedEncoding (lift xs))
+  compileExactMomentDatasetWithEval? domain exact (fun xs => layout.protectedEncoding (lift xs))
     (fun xs i => by
       simp only [exact,CertifiedMomentPairLayout.protectedEncoding,Vector.getElem_ofFn,
         MomentPairRequest.groupedValueWith_eq])
@@ -507,5 +513,12 @@ def compileMomentReduction? {K : Type} (domain : MomentGroupedDomain K) (keyCoun
       rw [← List.sum_ofFn,hlist]
       exact energy.sound u xs hu hx)
     (fun _ => momentPairRequest_empty _) energy.rangeSqBound
+
+@[inline] def compileMomentReduction? {K : Type} (domain : MomentGroupedDomain K) (keyCount : Option Nat)
+    (key : K → Nat → Nat)
+    (features : Array (MomentFieldIndex domain.vector.elementDomain.vector.elementDomain.row))
+    {logical : Array MomentPairRequest} (layout : CertifiedMomentPairLayout logical) :
+    Option (MomentDatasetProgram domain) :=
+  (compileMomentReductionWithEval? domain keyCount key features layout).map Subtype.val
 
 end OpenDP

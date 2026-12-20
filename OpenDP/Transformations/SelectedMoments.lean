@@ -28,6 +28,14 @@ def momentRowCoordinate (xs : FloatArray) (i : Nat) : Float :=
 def momentRowRat (xs : FloatArray) (i : Nat) : Rat :=
   (decodeFloat (momentRowCoordinate xs i)).getD 0
 
+def L2FloatRowDomain.memberIndexed (d : L2FloatRowDomain) (width : Nat)
+    (read : Nat → Float) : Prop :=
+  let q := fun i => decodeFloat (read i)
+  width = d.width ∧ 0 ≤ d.radius ∧
+    (∀ i : Fin d.width, (q i.val).isSome = true) ∧
+    (List.ofFn (fun i : Fin d.width => ((q i.val).getD 0)^2)).sum ≤ d.radius^2 ∧
+    (d.nonnegative = true → ∀ i : Fin d.width, 0 ≤ (q i.val).getD 0)
+
 @[reducible]
 instance : Domain L2FloatRowDomain where
   Carrier := FloatArray
@@ -37,13 +45,14 @@ instance : Domain L2FloatRowDomain where
     (List.ofFn (fun i : Fin d.width => (momentRowRat xs i.val)^2)).sum ≤ d.radius^2 ∧
     (d.nonnegative = true → ∀ i : Fin d.width, 0 ≤ momentRowRat xs i.val)
 
-def L2FloatRowDomain.memberDecidable (d : L2FloatRowDomain) (xs : FloatArray) :
-    Decidable (Domain.member d xs) := by
-  change Decidable (xs.size = d.width ∧ 0 ≤ d.radius ∧
-    (∀ i : Fin d.width, (decodeFloat (momentRowCoordinate xs i.val)).isSome = true) ∧
-    (List.ofFn (fun i : Fin d.width => (momentRowRat xs i.val)^2)).sum ≤ d.radius^2 ∧
-    (d.nonnegative = true → ∀ i : Fin d.width, 0 ≤ momentRowRat xs i.val))
+def L2FloatRowDomain.memberIndexedDecidable (d : L2FloatRowDomain) (width : Nat)
+    (read : Nat → Float) : Decidable (d.memberIndexed width read) := by
+  unfold memberIndexed
   infer_instance
+
+def L2FloatRowDomain.memberDecidable (d : L2FloatRowDomain) (xs : FloatArray) :
+    Decidable (Domain.member d xs) :=
+  d.memberIndexedDecidable xs.size (momentRowCoordinate xs)
 
 theorem momentRow_decode (domain : L2FloatRowDomain) (xs : FloatArray)
     (hx : Domain.member domain xs) (i : Fin domain.width) :
@@ -186,7 +195,7 @@ def makeBoundedMoments {D : Type} [Domain D] {k : Nat}
 
 /-- The common constructor checks only public coordinate and workload bounds.
     Each privacy unit may use any certified native computation. -/
-def makeBoundedMoments? {D : Type} [Domain D] {k : Nat}
+def makeBoundedMomentsWithEval? {D : Type} [Domain D] {k : Nat}
     (domain : D) (n : Nat) (fixed : Bool)
     (row : Domain.Carrier D → Fin k → Float)
     (idealRow : Domain.Carrier D → Fin k → Rat)
@@ -202,8 +211,8 @@ def makeBoundedMoments? {D : Type} [Domain D] {k : Nat}
         (List.ofFn (fun i => (idealRow xs i -
         idealRow ys i)^2)).sum ≤ Q} := none)
     (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs, f xs = nativeMoments row xs} := ⟨torchMoments row,torchMoments_eq row⟩) :
-    Option (Transformation (MomentDatasetDomain D) SymmetricDistance
-      FloatArrayDomain (L2Distance Rat)) := do
+    Option {t : Transformation (MomentDatasetDomain D) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat) // ∀ xs, t.eval xs = ⟨compute.val xs⟩} := do
   let C2 := normBound.map Subtype.val |>.getD
     (List.ofFn (fun i => (b i).ideal^2)).sum
   have hC2 (xs : Domain.Carrier D) (hx : Domain.member domain xs) :
@@ -228,14 +237,32 @@ def makeBoundedMoments? {D : Type} [Domain D] {k : Nat}
       h.2.2.2.2.1 h.2.2.2.2.2.1 h.2.2.2.2.2.2.1 h.2.2.2.2.2.2.2
       (fun xs hx => (hC2 xs hx).trans h.2.2.1) h.2.2.2.1
     match diameterBound with
-    | none => some (construct none compute)
+    | none => some ⟨construct none compute, fun _ => rfl⟩
     | some bound =>
       let R := momentSqrtUpper bound.val
       if hr : 0 ≤ R ∧ bound.val ≤ R^2 then
-        some (construct (some ⟨R,hr.1,fun xs ys hx hy =>
-          (bound.property xs ys hx hy).trans hr.2⟩) compute)
+        some ⟨construct (some ⟨R,hr.1,fun xs ys hx hy =>
+          (bound.property xs ys hx hy).trans hr.2⟩) compute, fun _ => rfl⟩
       else none
   else none
+
+@[inline] def makeBoundedMoments? {D : Type} [Domain D] {k : Nat}
+    (domain : D) (n : Nat) (fixed : Bool)
+    (row : Domain.Carrier D → Fin k → Float)
+    (idealRow : Domain.Carrier D → Fin k → Rat) (b : Fin k → MomentBounds)
+    (rowcert : ∀ x, Domain.member domain x → ∀ i,
+      |idealRow x i| ≤ (b i).ideal ∧
+        ∃ q : Rat, decodeFloat (row x i) = some q ∧
+          |q| ≤ (b i).rounded ∧ |q-idealRow x i| ≤ (b i).error)
+    (normBound : Option {Q : Rat // ∀ xs, Domain.member domain xs →
+      (List.ofFn (fun i => (idealRow xs i)^2)).sum ≤ Q} := none)
+    (diameterBound : Option {Q : Rat // ∀ xs ys, Domain.member domain xs → Domain.member domain ys →
+      (List.ofFn (fun i => (idealRow xs i - idealRow ys i)^2)).sum ≤ Q} := none)
+    (compute : {f : List (Domain.Carrier D) → Array Float // ∀ xs, f xs = nativeMoments row xs} :=
+      ⟨torchMoments row,torchMoments_eq row⟩) :
+    Option (Transformation (MomentDatasetDomain D) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat)) :=
+  (makeBoundedMomentsWithEval? domain n fixed row idealRow b rowcert normBound diameterBound compute).map Subtype.val
 
 /-- Public, finite construction of an ordinary selected-moment workload.
     Only the public row bound, width, count, scales and factor indices are

@@ -141,6 +141,200 @@ by the original outer-group count where applicable. Only calendar
 kernels project to occupied slots: repeated and missing times contribute
 zero to aligned products and do not enter occupied centering.
 
+The [packed `MomentBatch` spike](experiments/moment_batch_transport.md) exercises
+one carrier through the generated Python and R bindings for ordinary rows and
+whole-person mixed workloads. Packed membership checks field bounds and
+slot keys in place, with a proof that it accepts exactly the same inputs as
+the logical-row check. Ordinary packed execution and the mixed
+rational reducers read tensor coordinates without constructing logical rows
+in the fold. Mixed execution reads exact discrete keys by column and preserves
+person and row encounter order. Sparse timed mixed fits use the indexed lag
+reducer. For a shared plan with native calendar lag blocks, the checked lag
+certificates bind an indexed evaluator that reads packed operands by row
+number. It preserves the original binary64 pairwise contraction, including
+zero operands at gaps and duplicate slots. Native centered blocks instead
+share a lazy list of occupied source rows in calendar order, excluding gaps
+and duplicate slots from means and scatter. Full, compact scaled, and coupled
+encodings reuse the original contractions and rounding, directly reading the
+selected packed coordinates. Ordinary slot-major blocks resolve each
+field to a public slot and an original field, then read the packed value
+or the logical zero. They keep all persons in the original reduction tree,
+including empty persons. Packed binding rejects calendar blocks without a
+native execution witness; the logical calendar program still accepts them.
+The slot-major executor does not extend the requests accepted by public
+person fitting. Packed complete-window regression and moment views cache
+source row indices for the selected slots. The unchanged exact reducer reads
+operands directly from the packed buffer, without copying aligned numeric
+rows. Lean proves that the observations and their order match the
+logical-row path. Grouped, mixed, and complete-window planners bind field
+references with `MomentFieldDomain.bindCoordinates`. A shared prefix scan
+supplies offsets for both binding and packed row reads, using the relevant
+layout's widths (including zero-width fields). The scan is proved equal to
+the original field offsets; it does not change the released coordinate order.
+Internal packed equality and lag view planners check
+logical key slots against explicit projections and accept only equality lanes in
+a projection. Balanced natural-number pairing preserves tuple equality without
+hashing or truncating wide IDs. In lag views, the time axis still binds a
+separate physical index lane; tuple projection changes neither duplicate-slot
+handling nor which lag edges are available. Separate factor lanes use the
+public fallback for invalid positions without changing equality keys or
+calendar indices. The internal packed mixed-fit builder also accepts these
+projections for random-effect grouping, shares the same covariance and panel
+release, and retains the logical slot definitions for projection and refitting.
+Ordinary packed formula plans use zero-width numeric placeholders for factor
+markers and bind each discrete factor lane to a declared field. The indexed
+fold reads the same treatment indicators as the logical expansion, including
+multiple factors and chained interactions. A clipped design is computed once
+per row. Explicit design transformations can still emit logical rows for
+composition. Row adjacency counts changes to factor lanes even when the
+numeric payload is identical. Packed mixed fits can also use their existing
+single fixed factor with physical or checked tuple grouping and a separate
+calendar lane. Packed grouped OLS, person-intercept, panel, and mixed
+covariance workloads read fixed-factor coordinates directly inside each
+protected slice. Mixed equality, sparse lag, and native dense calendar
+reducers share a checked reader that keeps keys and slots on the original
+batch. Packed calendar binding checks that every physical block has a
+certified indexed executor. The logical mapping supplies the validity and
+stability reference, not a runtime fallback. A custom Lean block without an
+indexed executor can still use the explicit logical calendar program.
+
+Python and R formula plans use packed input for ordinary rows and shared-person
+fits, including mixed and temporal plans. Python direct array fits also use
+packed input. Their clipping stage caches each guarded row once and emits a
+contiguous batch with unchanged row order and schema. The fold reads that
+batch directly. This removes the intermediate logical row list, not the
+clipping workspace or the second numeric buffer. Python estimator
+`make_measurement` continues to accept the declared logical domain for existing
+`Context` compositions. The accountant and any preceding transformation use
+that native carrier: equal field bounds do not make a packed measurement
+chainable to a logical transformation. Changing the Python default would
+require a checked carrier conversion or an explicitly packed input space, not
+just replacing the host domain metadata. The Python estimator fixture checks
+both a standalone query and one following a calendar pack with a `2*d`
+stability map. They match the packed direct fit's privacy map at the same
+allowance and effective distance, but native chaining rejects substituting
+the packed fit for the logical stage. Resolving a query reserves nothing;
+each authorized execution reserves one allocation. An explicit R packed plan's
+measurement exposes its checked packed domain through `input_domain(measurement)`;
+use that domain when creating a `Context` for that measurement.
+
+The remaining logical private-input routes are intentional:
+
+| Caller | Why the logical carrier remains |
+| --- | --- |
+| Python estimator `make_measurement`, including `Context` | It must compose with the caller's declared native domain and preceding transformations. |
+| Non-shared grouped fits in Python and R | They use the existing grouped carrier, not the packed shared-person slice layout. |
+| Explicit logical workload constructors and custom Lean calendar blocks | Callers select those carriers explicitly; custom calendar blocks may have no certified indexed executor. A packed calendar never falls back to them. |
+
+Python and R construct fitted measurements through `make_checked_fit`. Lean
+binds the requested reader to the checked layout before constructing the
+measurement, then attaches it to one Gaussian. `ffiMakeCheckedFit_privacy`
+proves that the resulting map and certificate are those of that Gaussian
+composed with the original transformation. Ordinary/vector, grouped,
+mixed covariance/panel, and complete-window fits still have distinct layout
+checks and solver results. Complete-window fits now solve inside the native
+measurement; the host only formats the results and optionally keeps the draw.
+Temporal refits and IV first stages reuse the same native reader and solver.
+Moment-only measurements still do not fit a model. Retained projections check
+coverage and preserve the source coordinates without running the destination
+solver. An imported raw draw and scale do not establish a fresh measurement
+or shared draw identity. Retained noise metadata distinguishes measured scales
+from caller-supplied ones. Projections preserve the root's in-memory identity;
+separate imports receive different identities, even for bit-identical draws.
+Python's `FitMomentNoise.shares_draw` checks identity separately from geometry,
+and R carries the opaque identity in `noise$draw_identity`.
+
+The fitting boundary now has one fresh-fit constructor (`make_checked_fit`).
+`make_fit_layout`, `make_grouped_linear_layout`, `make_mixed_fit_layout` /
+`make_projected_mixed_fit_layout`, and `make_temporal_fit_layout` still compile
+private-input transformations. A plan may instead bind an existing ordinary
+workload (`bind_fit_layout` or `bind_mapped_fit_layout`). Statistics-only
+execution uses `make_fit_moment_release` or a compiled transformation followed
+by Gaussian noise. Retained-data operations are separate: `project_fit_moments`,
+`mixed_fit_selection`, `mixed_panel_projection`, and `temporal_fit_selection`
+do not solve; `fit_plan_released_moments`, `refit_linear`, `refit_mixed_release`,
+`refit_mixed_panel`, and `fit_temporal_release` solve without reading private
+input or drawing noise. Ordinary covering and joint refits check all consumer
+requirements against the visible tag before solving and read the summaries
+in that release's basis, without first materializing a target projection.
+The standalone Python vector `ReleasedMoments.fit`
+uses `fit_released_moments` for a decoded vector summary without a plan
+handle; it uses the same vector solver and cannot open a measurement. IV is
+an ordinary checked consumer on both fresh and retained paths; the unused
+standalone `fit_iv` wire entry point was removed, not the IV solver.
+`OpenDP/Measurements/MixedFitLayout.lean` owns the typed covariance axes,
+request order, covariance selection and panel coverage. When binding a planned panel mask, it
+records the panel slots as it reconstructs the source workload: a reused
+statistic has a certified alias, and a new statistic reads its appended slot.
+An alternate mask must match requests in that same workload. Fresh mixed
+fits and combined refits bind covariance and panel reads to one parsed
+root decoder before decoding the physical draw once. Both paths return
+independent result slots. A restricted covariance read composes its
+visible-to-root indices before selecting decoder rows, and a covariance-only
+projection cannot reopen panel access.
+Temporal projection and refitting share the checked partition binding in
+`OpenDP/Measurements/TemporalFitLayout.lean`. The wire layer parses the schema;
+the typed binding checks decoder width and window coverage. Each partition
+records its logical offset and term index; the field remap
+for a matching window is reused to check consumer coverage and select slots
+in target order. A refit checks the target against the visible windows, then
+composes that selection with the root decoder. It rounds only the requested
+target statistics and uses the bound readers for fitting and diagnostics,
+just as a fresh fit does. It needs no host projection call and cannot reopen
+a dropped window or a dropped term within an otherwise matching window.
+`MomentDecoder` supplies the exact sparse read and binary64 rounding used by
+projections and grouped panel reads. A finite physical draw can yield a
+logical statistic outside binary64 range. Decoded ordinary and grouped
+releases mark that slot as NaN, not as a saturated number. A projection requiring the unavailable slot fails, but disjoint
+projections and refits still work. A multi-consumer fit reports unavailability
+per consumer; for example, a scaler may still read the diagonal when PCA
+cannot read an off-diagonal. The marker never passes as a physical input or
+as a number in a summary. Mixed covariance, within-panel noise,
+and ordinary contrasts share physical alias accumulation; each diagnostic
+keeps its own scaling and availability policy.
+
+**Revision 2 acceptance evidence.**
+
+- **A — Packed execution.** `check_packed_moment_batch` in `tests/python_api.py`
+  exercises the generated ABI with signed/wide keys, malformed buffers,
+  same-width schema mismatch, offsets and insertion of an earlier unit.
+  `tests/moment_pair_compiler.lean` checks indexed versus logical execution
+  and maps, including factor, clipping, lag, occupied and slot-major paths.
+  The fixed-factor tests cover untimed, dense and sparse calendars. The
+  calendar fixture rejects a logical-only block at packed binding.
+  [`moment_batch_transport.md`](experiments/moment_batch_transport.md)
+  separates packing, copy, membership, reduction and fitting. Native
+  intra-call allocation peaks remain deferred; the stage timings and live
+  snapshots are not peak measurements.
+- **B — Binding and release.** `experiments/NumericsAxioms.lean` audits the
+  exported routes transitively. The Lean fixtures check sparse cancellation
+  and local overflow, and compare the privacy map at a test scale and its
+  binary64 predecessor. The Python and R parity fixtures check same-draw
+  refits, solver-independent projection, restricted visibility, draw
+  identity and retention when every equation is unavailable. Temporal
+  fixtures check both dropped fields within a window and dropped windows
+  that shift the offsets of the remaining partitions. The logical routes
+  described above are deliberate exceptions to one packed private-input
+  carrier.
+- **C — Ordinary coverage.** Python and R check distinct weight fields,
+  inherited and explicit unweighted equations, public versus private mass,
+  noisy fits against independently decoded equations, and reverse regression
+  with and without the required square. Reordering equations preserves the
+  encoding; repeating an equation does not add a coordinate or privacy cost.
+  The vector/formula fixtures check the requested compact union and isolation
+  of an unavailable PCA fit.
+- **D — Grouped composition.** The four-row oracle checks contiguous and
+  interleaved assignments in Lean, Python and R. The person-intercept
+  workload already covers the panel reads; the site workload needs three
+  additional person products. The Lean certificate fixture rejects using a
+  row product in place of a normalized person product, or vice versa, even
+  with identical operands. The mixed fixtures check independent result
+  slots and direct versus nested restricted reads.
+  [`mixed_panel_composition.md`](experiments/mixed_panel_composition.md)
+  compares fused, direct-sum and split releases at equal privacy loss. It
+  reports availability and errors, including the noisy between-fit outlier;
+  no utility improvement is assumed from a smaller width alone.
+
 ### Checked moment workloads in Python
 
 `dp.t.compile_moment_views(domain, metric, consumers=...)` returns one
@@ -732,10 +926,28 @@ effects <- dp_lm_refit(fit, panel=c("within", "between"))
 ```
 
 Refitting selects both $D$ axes and the covered $T$ entries on the original
-physical draw. A fixed-only formula selects the pooled Gram. Panel views
-require the pooled and person-intercept products; an external group
-intercept or person slope alone does not cover them. Retained projections
-keep physical coordinate identities and the release scale.
+physical draw. A fixed-only formula selects the pooled Gram. Within and
+between views require person-intercept products; an external group
+intercept or person slope alone does not cover them. Projection does not
+run a solver. A mixed formula projection narrows coverage for subsequent
+refits and keeps the original draw, decoder coordinates and scale. Use
+the original mixed release for panel requests. For a panel refit, an
+out-of-range rounded statistic makes only dependent effects unavailable.
+
+To fit covariance and panels together, supply `panel=("pooled", "within", "between")`
+in Python or `panel=c("pooled", "within", "between")` in R when planning the
+composed covariance formula. The result is named `mixed`, `pooled`, `within`,
+and `between` (or just the requested subset following `mixed`). All consume
+one draw. A covariance failure does not discard the panel fits. The planner
+adds only uncovered person products; it does not add a person random effect
+to the covariance model. For `y ~ x + (1 | site)` in the four-row test, three
+person products extend the release from 10 to 13 coordinates. At two rows per
+person and bounds 4 and 16, the distance-one certified bound is 1672.31 for
+site-only and 1753.90 jointly. For `y ~ x + (1 + x | id)`, adding the three
+panels leaves the encoding, decoder and privacy map unchanged. An
+[equal-loss simulation](experiments/mixed_panel_composition.md) compares
+fusing with direct-sum and separately accounted releases. The fused release
+improved covariance RMSE on that seed but had a large between-slope outlier.
 
 On the ragged calendar test fixture, the high-level plan and the low-level
 covariance workload both produce 61 physical coordinates and identical
@@ -867,16 +1079,20 @@ validated numerically.
 On ordinary bounded rows, a named mapping of formulas in Python or named
 list of formulas in R can be fitted from one Gaussian moment release. If a
 requested formula covers all consumers, the existing covering plan is used.
-Otherwise the joint plan retains the union of requested role-aware entries
-and shares equal physical monomials. It selects each equation's entries
-before centering or solving. Projections require the requested roles and
-products to be present in the retained release. Joint equations share a
-common weight and may use different subsets of the public factor columns.
+Otherwise the joint plan retains the union of requested weighted products.
+Term identity includes all factors and their multiplicities, including any
+weight, but does not depend on predictor or response roles. For example,
+`y ~ x` with a retained response square can supply `x ~ y` on the same rows.
+Joint equations may use different weights and different subsets of the public
+factor columns. A public row count never substitutes for a private weight sum.
 A clipped union requires an identical ordered basis and clipping map.
 
 Bare formulas inherit the outer `alpha`, `penalty_matrix` and `response_gram`.
 A Python single-formula `LinearModel` or an R `dp_equation()` owns those
-options, including zero and false. Other settings belong on the shared fit.
+options, including zero and false. A configured equation inherits the shared
+weight unless it selects another declared nonnegative scalar field or opts out
+with `weight=False` in Python or `weight=NULL` in R. Other settings belong on
+the shared fit.
 Configured equation results are named in plan order, and a numerical failure
 is represented by `None`/`NULL` without retrying or disturbing other solves.
 
@@ -1081,16 +1297,25 @@ squares for no-intercept fits.
 
 #### Joint vector and formula fits
 
-`compile_fit` accepts vector and formula models together when one requested
-layout covers every consumer on the same input domain. Vector and mixed
-coverage checks the ordered feature terms, response identities, weight and selected blocks. A
-full Gram supplies the diagonal, and a scaler or PCA can share a release
-without declaring a response. Formula models keep their declared roles.
-Vector models use `feature` and `response`, with an explicit scalar response
-required for vector ridge. An unweighted vector fit cannot share weighted
-products. Each consumer keeps its solver options, including the intercept
-and standardization. Models already covered by the selected summary add
-zero coordinates and leave calibration unchanged.
+`compile_fit` accepts vector and formula models together on ordinary rows
+without factor expansion or design clipping. If no requested layout covers
+all consumers, the planner compiles one union of their weighted products.
+A full Gram supplies its diagonal without adding duplicate squares. A
+scaler or PCA can share a release without declaring a response. Vector
+models use `feature` and `response`, with an explicit scalar response
+required for vector ridge. A weighted formula can share the release, but
+its weighted products do not stand in for unweighted products. Each
+consumer keeps its ordered axes and solver options, including the intercept
+and standardization. Fresh fits and refits of multi-consumer plans keep
+unavailable estimators (such as a PCA variance outside binary64 range or a
+fit with nonpositive noisy weight mass) as `None` in their original positions.
+This also applies to vector-only and formula-only collections (R named
+formula lists use `NULL`). A valid requested retained draw is returned even if
+all fits are unavailable, including for standalone strict fits. In that case a
+strict fit without retention still errors; a malformed physical result is not
+returned as a retained draw. Nothing is sampled again. A projected summary
+can refit only the consumers it still covers; it keeps the original draw's
+decoder coordinates and scale.
 
 ```python
 import opendp.prelude as dp
@@ -1307,8 +1532,16 @@ the same expanded predictor order.
 A covering formula can supply compatible predictor and response selections
 in any target order. The planner chooses a covering formula from the
 requested models, wherever it appears, and retains its layout as the release
-tag. Each fit selects the needed sums and matrix entries before centering
-and spectral repair. Equal target layouts share an eigensystem across penalties.
+tag. A covering or joint source builds one term index for its consumers.
+Coverage checks and fits share that index, but each read still verifies the
+ordered weighted products it selects. An exact duplicate term resolves to
+the first source slot. Each fit selects the needed sums and matrix entries
+before centering and spectral repair. Equal target layouts share an
+eigensystem across penalties.
+Ordinary and grouped linear penalty paths preserve their order and report
+unavailable fits as `None` (Python) or `NULL` (R). For example, an OLS
+coefficient outside binary64 range does not prevent a finite ridge fit
+on the same draw. A strict single-penalty refit can still raise.
 In R, make one covering release and pass it to each target plan.
 
 Using the public weighted factor example above, the full interaction covers

@@ -50,6 +50,7 @@ def abiType : Expr → Except String String
     else if n == ``UInt8 then .ok "u8"
     else if n == ``Unit then .ok "unit"
     else if n == ``FloatArray then .ok "array"
+    else if n == ``ByteArray then .ok "bytes"
     else .error s!"unsupported ABI type {n}"
   | .app (.const ``Array _) (.const ``UInt64 _) => .ok "words"
   | .app (.const ``Array _) (.const ``OpenDP.Dynamic.PackedMeasurement _) => .ok "measurements"
@@ -109,7 +110,7 @@ run_cmd do
      ("accountant", .accountant), ("rat", .rat),
      ("pair", .pair .nat .nat), ("radius", .radius), ("float", .float),
      ("float32", .float32), ("f32List", .f32List), ("map", .map .nat .nat),
-     ("partition", .partition .nat), ("host", .host), ("hostQueryable", .hostQueryable), ("hostMetric", .hostMetric), ("momentRows", .momentRows), ("momentCalendar", .momentCalendar), ("momentGroupedCalendar", .momentGroupedCalendar), ("momentSharedGroups", .momentSharedGroups)]
+     ("partition", .partition .nat), ("host", .host), ("hostQueryable", .hostQueryable), ("hostMetric", .hostMetric), ("momentRows", .momentRows), ("momentCalendar", .momentCalendar), ("momentGroupedCalendar", .momentGroupedCalendar), ("momentSharedGroups", .momentSharedGroups), ("momentBatch", .momentBatch), ("bytes", .bytes)]
   let tags := codes.map (fun (name, code) => s!"{name}\t{code.tag}") ++
     [s!"list\t{OpenDP.Dynamic.Value.listTag}", s!"queryable\t{OpenDP.Dynamic.Value.queryableTag}", s!"optional\t{OpenDP.Dynamic.Value.optionalTag}"]
   let carrierTags := codes.map (fun (_, code) => code.tag) ++

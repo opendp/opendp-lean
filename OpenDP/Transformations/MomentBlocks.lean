@@ -304,7 +304,7 @@ theorem momentProductIndices_append_one (fields : List (List I)) (right : List I
     again for every selected right coordinate. Counts and first
     moments use the ordinary reduction. -/
 def MomentProductBlock.program (b : MomentProductBlock d) :
-    MomentProgram (Array FloatArray) (b.terms.map MomentCoordinate.term) :=
+    MomentProgram (b.terms.map MomentCoordinate.term) :=
   match h : b.fields.reverse with
   | last :: next :: rest => by
     let preFields := (next :: rest).reverse
@@ -514,7 +514,7 @@ structure CertifiedMomentBlock (d : MomentFieldDomain) where
       (fun i => (decodeFloat (momentFieldCoordinate d xs i)).getD 0) -
       t.exact (fun i => (decodeFloat (momentFieldCoordinate d ys i)).getD 0))^2)).sum
       ≤ replacementSqBound
-  program : MomentProgram (Array FloatArray) terms
+  program : MomentProgram terms
 
 /-- A monomial certificate lifts without any change in runtime operations
     or in its exact energy bounds. -/
@@ -690,13 +690,13 @@ def CertifiedUnitBlock.compute {D : Type} [Domain D] {d : D}
       simp [nativeMoments,nativeMomentCoordinate,CertifiedUnitBlock.coordinate]⟩
 
 /-- Charge the joint ideal and numerical bounds once. -/
-def makeCertifiedUnitBlocks? {D : Type} [Domain D] (domain : D) (n : Nat)
+def makeCertifiedUnitBlocksWithEval? {D : Type} [Domain D] (domain : D) (n : Nat)
     (blocks : List (CertifiedUnitBlock domain)) (fixed : Bool := true) :
-    Option (Transformation (MomentDatasetDomain D) SymmetricDistance
-      FloatArrayDomain (L2Distance Rat)) :=
+    Option {t : Transformation (MomentDatasetDomain D) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat) // ∀ xs, t.eval xs = ⟨(blocks.flatMap fun b => b.run xs).toArray⟩} :=
   let b := CertifiedUnitBlock.concat blocks
   let indexed := b.indexed
-  makeBoundedMoments? domain n fixed (fun x i => (indexed.val i).eval x)
+  makeBoundedMomentsWithEval? domain n fixed (fun x i => (indexed.val i).eval x)
     (fun x i => (indexed.val i).ideal x) (fun i => (indexed.val i).bounds)
     (fun x hx i => (indexed.val i).sound x hx)
     (some ⟨b.sqBound,fun xs hx => by
@@ -709,11 +709,17 @@ def makeCertifiedUnitBlocks? {D : Type} [Domain D] (domain : D) (n : Nat)
       rw [indexed.property]
       exact b.compute.property xs⟩
 
+@[inline] def makeCertifiedUnitBlocks? {D : Type} [Domain D] (domain : D) (n : Nat)
+    (blocks : List (CertifiedUnitBlock domain)) (fixed : Bool := true) :
+    Option (Transformation (MomentDatasetDomain D) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat)) :=
+  (makeCertifiedUnitBlocksWithEval? domain n blocks fixed).map Subtype.val
+
 /-- Lower the existing polynomial geometry and execution certificates to
     the shared unit-block representation. All bounds are public. -/
-def CertifiedMomentBlock.lower? {d : MomentFieldDomain} (b : CertifiedMomentBlock d)
+def CertifiedMomentBlock.lowerWithRun? {d : MomentFieldDomain} (b : CertifiedMomentBlock d)
     (hr : ∀ i : Fin d.fields.size, 0 ≤ (d.fields[i.val]'i.isLt).radius) :
-    Option (CertifiedUnitBlock d) :=
+    Option {l : CertifiedUnitBlock d // l.run = b.program.run (momentFieldCoordinate d)} :=
   let mag := momentFieldMagnitude d
   let value (xs : Array FloatArray) := momentFieldCoordinate d xs
   let exactValue (xs : Array FloatArray) (i : MomentFieldIndex d) :=
@@ -738,7 +744,7 @@ def CertifiedMomentBlock.lower? {d : MomentFieldDomain} (b : CertifiedMomentBloc
       · simp [cs]
       · intro i hi hj
         simp [cs,h]
-    some ⟨cs,b.sqBound,b.replacementSqBound,
+    some ⟨⟨cs,b.sqBound,b.replacementSqBound,
       (fun xs hx => by
         rw [hmap (fun c => (c.ideal xs)^2)
           (fun t => (t.exact (exactValue xs))^2) (fun _ => rfl)]
@@ -750,17 +756,43 @@ def CertifiedMomentBlock.lower? {d : MomentFieldDomain} (b : CertifiedMomentBloc
       b.program.run value,
       (fun xs => by
         rw [b.program.sound,hmap (fun c => nativeMomentCoordinate c.eval xs)
-          (fun t => nativeMomentCoordinate (fun x => t.eval (value x)) xs) (fun _ => rfl)])⟩
+          (fun t => nativeMomentCoordinate (fun x => t.eval (value x)) xs) (fun _ => rfl)]
+        rfl)⟩,rfl⟩
   else none
 
-def makeCertifiedFieldBlocks? (domain : MomentFieldDomain) (n : Nat)
+@[inline] def CertifiedMomentBlock.lower? {d : MomentFieldDomain} (b : CertifiedMomentBlock d)
+    (hr : ∀ i : Fin d.fields.size, 0 ≤ (d.fields[i.val]'i.isLt).radius) :
+    Option (CertifiedUnitBlock d) :=
+  (b.lowerWithRun? hr).map Subtype.val
+
+def lowerFieldBlocks? {d : MomentFieldDomain}
+    (hr : ∀ i : Fin d.fields.size, 0 ≤ (d.fields[i.val]'i.isLt).radius)
+    (blocks : List (CertifiedMomentBlock d)) :
+    Option {ls : List (CertifiedUnitBlock d) // ∀ xs, (ls.flatMap fun l => l.run xs) =
+      (blocks.flatMap fun b => b.program.run (momentFieldCoordinate d) xs)} :=
+  match blocks with
+  | [] => some ⟨[], fun _ => rfl⟩
+  | b :: bs => do
+    let l ← b.lowerWithRun? hr
+    let ls ← lowerFieldBlocks? hr bs
+    return ⟨l.val :: ls.val, fun xs => by simp only [List.flatMap_cons,l.property,ls.property]⟩
+
+def makeCertifiedFieldBlocksWithEval? (domain : MomentFieldDomain) (n : Nat)
+    (blocks : List (CertifiedMomentBlock domain)) (fixed : Bool := true) :
+    Option {t : Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat) // ∀ xs, t.eval xs =
+        ⟨(blocks.flatMap fun b => b.program.run (momentFieldCoordinate domain) xs).toArray⟩} := do
+  if hr : ∀ i : Fin domain.fields.size, 0 ≤ (domain.fields[i.val]'i.isLt).radius then
+    let lowered ← lowerFieldBlocks? hr blocks
+    let t ← makeCertifiedUnitBlocksWithEval? domain n lowered.val fixed
+    return ⟨t.val, fun xs => by rw [t.property,lowered.property]⟩
+  else none
+
+@[inline] def makeCertifiedFieldBlocks? (domain : MomentFieldDomain) (n : Nat)
     (blocks : List (CertifiedMomentBlock domain)) (fixed : Bool := true) :
     Option (Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
-      FloatArrayDomain (L2Distance Rat)) := do
-  if hr : ∀ i : Fin domain.fields.size, 0 ≤ (domain.fields[i.val]'i.isLt).radius then
-    let lowered ← blocks.mapM (fun b => b.lower? hr)
-    makeCertifiedUnitBlocks? domain n lowered fixed
-  else none
+      FloatArrayDomain (L2Distance Rat)) :=
+  (makeCertifiedFieldBlocksWithEval? domain n blocks fixed).map Subtype.val
 
 def makeFieldBlockMoments? (domain : MomentFieldDomain) (n : Nat)
     (blocks : List (MomentProductBlock domain)) (fixed : Bool := true) :

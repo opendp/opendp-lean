@@ -121,14 +121,14 @@ def MomentDatasetProgram.pullback {D E : Type} [Domain D] [Domain E]
 
 /-- One stability map and one uniform numerical allowance for the
     composed dataset program. Outward square-root candidates are checked. -/
-def MomentDatasetProgram.toTransformation? {D : Type} [Domain D] {domain : MomentDatasetDomain D}
+def MomentDatasetProgram.toTransformationWithEval? {D : Type} [Domain D] {domain : MomentDatasetDomain D}
     (p : MomentDatasetProgram domain) :
-    Option (Transformation (MomentDatasetDomain D) SymmetricDistance
-      FloatArrayDomain (L2Distance Rat)) :=
+    Option {t : Transformation (MomentDatasetDomain D) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat) // ∀ xs, t.eval xs = ⟨(p.compute xs).val⟩} :=
   let C := momentSqrtUpper p.radiusSq
   let E := momentSqrtUpper p.errorSq
   if h : 0 ≤ C ∧ p.radiusSq ≤ C^2 ∧ 0 ≤ E ∧ p.errorSq ≤ E^2 then
-    some (makeApproxMoments domain p.compute (fun d => (d : Rat)*C)
+    some ⟨makeApproxMoments domain p.compute (fun d => (d : Rat)*C)
       (fun _ => mul_nonneg (Nat.cast_nonneg _) h.1) E h.2.2.1 (by
       obtain ⟨ideal,hstable,herr⟩ := p.cert
       refine ⟨ideal,?_,?_⟩
@@ -143,7 +143,13 @@ def MomentDatasetProgram.toTransformation? {D : Type} [Domain D] {domain : Momen
         obtain ⟨q,hq,he⟩ := herr xs hx
         have hE : 0 ≤ (E : ℝ) := by exact_mod_cast h.2.2.1
         have hs : (p.errorSq : ℝ) ≤ (E : ℝ)^2 := by exact_mod_cast h.2.2.2
-        exact ⟨q,hq,(sq_le_sq₀ (norm_nonneg _) hE).mp (he.trans hs)⟩))
+        exact ⟨q,hq,(sq_le_sq₀ (norm_nonneg _) hE).mp (he.trans hs)⟩), fun _ => rfl⟩
   else none
+
+@[inline] def MomentDatasetProgram.toTransformation? {D : Type} [Domain D] {domain : MomentDatasetDomain D}
+    (p : MomentDatasetProgram domain) :
+    Option (Transformation (MomentDatasetDomain D) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat)) :=
+  p.toTransformationWithEval?.map Subtype.val
 
 end OpenDP

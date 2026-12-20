@@ -5,7 +5,9 @@ public import OpenDP.Transformations
 public import OpenDP.Transformations.MomentDecoder
 public import OpenDP.Transformations.MomentLagCalendarViews
 public import OpenDP.Transformations.MomentLagJoint
-public import OpenDP.Transformations.MomentTemporal
+public import OpenDP.Transformations.MomentBatchFactors
+public import OpenDP.Transformations.MomentBatchMap
+public import OpenDP.Transformations.MomentBatchTemporal
 public import OpenDP.Transformations.RowMomentPlan
 public import OpenDP.Measurements
 public import OpenDP.Measurements.MomentFitPlan
@@ -16,7 +18,8 @@ public import OpenDP.Measurements.JointFit
 public import OpenDP.Measurements.IVFit
 public import OpenDP.Measurements.GroupedLinearFit
 public import OpenDP.Measurements.LinearContrast
-public import OpenDP.Measurements.MixedCovariance
+public import OpenDP.Measurements.MixedFitLayout
+public import OpenDP.Measurements.TemporalFitLayout
 public import OpenDP.Measurements.Laplace
 public import OpenDP.Measurements.Gaussian
 public import OpenDP.Measurements.Vector
@@ -227,10 +230,7 @@ def compileCalendarMomentList? (d : MomentCalendarDomain) (rs : List Value) :
           (certifyCalendarLag? d l r h hz).map (fun b => [b])
         else do
           let bs ← compileMomentRequest? layout r
-          let lowered ← bs.mapM (fun b => b.lower? hr)
-          return lowered.map fun b => CertifiedCalendarBlock.ofUnit
-            (b.pullback (momentCalendarPack d zero)
-              (fun xs hx => momentCalendarPack_member d zero hz xs hx))
+          bs.mapM (fun b => certifyCalendarSlotMajor? d hz b hr)
     else none
   else none
 
@@ -327,19 +327,53 @@ def checkMomentSparseViews? {d : MomentFieldDomain}
       Value.product (.mk .nat j.val) (momentViewRatioValue q))).toArray
   return .list checked.toArray
 
+def momentRowSpace? (s : PackedSpace) : Option (MomentDatasetDomain MomentFieldDomain × Option MomentInputSchema) :=
+  match s with
+  | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ => some (d,none)
+  | ⟨⟨.momentBatch,.symmetric⟩,.rows d schema,_,_⟩ => some (d,some schema)
+  | _ => none
+
+/-- All row inputs lower through the same physical blocks and certificate. -/
+inductive RowMomentInput (target : MomentFieldDomain) where
+  | logical
+  | batch (schema : MomentInputSchema)
+  | mapped {schema source} (mapping : MomentBatchRowMap schema source target)
+
+def packRowMomentInput? (d : MomentDatasetDomain MomentFieldDomain)
+    (blocks : List (CertifiedMomentBlock d.vector.elementDomain))
+    (input : RowMomentInput d.vector.elementDomain)
+    (t : Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat))
+    (sound : ∀ xs, t.eval xs = ⟨(blocks.flatMap fun b => b.program.run
+      (momentFieldCoordinate d.vector.elementDomain) xs).toArray⟩)
+    (views : Option Value) (terms : Option ((d : MomentFieldDomain) ×
+      Array (MomentCoordinate (MomentFieldIndex d)) × Std.HashMap (List Nat) (List (Nat × Rat)))) : Option Packed :=
+  match input with
+  | .logical => some (packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t views terms)
+  | .batch s => some (packTransformation ⟨.momentBatch,.symmetric⟩ ⟨.f64Array,.l2Rat⟩
+      (MomentBatchDomain.liftRowsWith s t (MomentBatchDomain.runRows s blocks)
+        (fun b h => (MomentBatchDomain.runRows_eq s blocks b h).trans (sound b.rows).symm)) views terms)
+  | .mapped m =>
+    if ht : t.inputDomain = momentDatasetDomain d.vector.elementDomain d.maxRows d.vector.size.isSome then
+      some (packTransformation ⟨.momentBatch,.symmetric⟩ ⟨.f64Array,.l2Rat⟩
+        (m.lift d.maxRows d.vector.size.isSome blocks t ht sound) views terms)
+    else none
+
 def packRowMomentBlocks? (d : MomentDatasetDomain MomentFieldDomain)
     (blocks : List (CertifiedMomentBlock d.vector.elementDomain))
-    (terms : Array (MomentCoordinate (MomentFieldIndex d.vector.elementDomain))) (views : Option Value) :
+    (terms : Array (MomentCoordinate (MomentFieldIndex d.vector.elementDomain))) (views : Option Value)
+    (batch : Option MomentInputSchema := none) :
     Option Packed := do
   let domain := d.vector.elementDomain
-  let t ← makeCertifiedFieldBlocks? domain d.maxRows blocks d.vector.size.isSome
-  return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t views
+  let t ← makeCertifiedFieldBlocksWithEval? domain d.maxRows blocks d.vector.size.isSome
+  packRowMomentInput? d blocks (batch.elim .logical .batch) t.val t.property views
     (some ⟨domain,terms,{}⟩)
 
 def packRowMomentViews? (d : MomentDatasetDomain MomentFieldDomain)
-    (blocks : List (CertifiedMomentBlock d.vector.elementDomain)) (views : Option Value) :
+    (blocks : List (CertifiedMomentBlock d.vector.elementDomain)) (views : Option Value)
+    (batch : Option MomentInputSchema := none) :
     Option Packed :=
-  packRowMomentBlocks? d blocks (blocks.flatMap CertifiedMomentBlock.terms).toArray views
+  packRowMomentBlocks? d blocks (blocks.flatMap CertifiedMomentBlock.terms).toArray views batch
 
 def momentSparseRowValue (ws : List (Nat × Rat)) : Value :=
   .list (ws.map fun (i,q) => Value.product (.mk .nat i) (momentViewRatioValue q)).toArray
@@ -351,63 +385,64 @@ def rowPlanValue {d : MomentFieldDomain} (plan : RowMomentPlan d) : Value :=
     | .sparse rows => .product (.mk .bool true) (.list (rows.map momentSparseRowValue))))
 
 def packPlannedRowMoments? (d : MomentDatasetDomain MomentFieldDomain)
-    (requests : List RowMomentRequest) (views : Bool) (checkViews : Bool := views) : Option Packed := do
+    (requests : List RowMomentRequest) (views : Bool) (checkViews : Bool := views)
+    (input : RowMomentInput d.vector.elementDomain := .logical) : Option Packed := do
   let domain := d.vector.elementDomain
   let fixed := d.vector.size.isSome
   let attempt := requests.all (RowMomentRequest.jointUnit domain)
   let base ← planRowMoments? domain requests (checkViews || attempt)
-  let build (p : RowMomentPlan domain) := makeCertifiedFieldBlocks? domain d.maxRows p.blocks fixed
+  let build (p : RowMomentPlan domain) := makeCertifiedFieldBlocksWithEval? domain d.maxRows p.blocks fixed
   let baseline ← build base
   let pack (p : RowMomentPlan domain)
-      (t : Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
-        FloatArrayDomain (L2Distance Rat)) :=
-    packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
-      (if views then some (rowPlanValue p) else none) (some ⟨domain,p.terms,p.basis⟩)
+      (t : {t : Transformation (MomentDatasetDomain MomentFieldDomain) SymmetricDistance
+        FloatArrayDomain (L2Distance Rat) // ∀ xs, t.eval xs =
+          ⟨(p.blocks.flatMap fun b => b.program.run (momentFieldCoordinate domain) xs).toArray⟩}) : Option Packed :=
+    let metadata := if views then some (rowPlanValue p) else none
+    let terms := some ⟨domain,p.terms,p.basis⟩
+    packRowMomentInput? d p.blocks input t.val t.property metadata terms
   if attempt then
-    if let some (candidate,t) := do
+    if let some joint := do
       let candidate ← jointRowMoments? base fixed
       let t ← build candidate
       let distance : Nat := if fixed then 2 else 1
-      let old : Rat := baseline.map distance
-      let new : Rat := t.map distance
+      let old : Rat := baseline.val.map distance
+      let new : Rat := t.val.map distance
       -- Add/remove keeps its ideal radius. Allow a small numerical margin
       -- for the additional arithmetic at the supplied public row cap.
       if (if fixed then new ≥ old else new > old + old/1000) then failure
-      some (candidate,t)
-    then return pack candidate t
-  return pack base baseline
+      pack candidate t
+    then return joint
+  pack base baseline
 
 @[export odp_lean_compile_row_moment_views]
 def ffiCompileRowMomentViews (s : PackedSpace) (requests : Value) : Option Packed := do
-  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
+  let (d,batch) ← momentRowSpace? s
   if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
-  packPlannedRowMoments? d (← rowMomentRequests? requests) true
+  packPlannedRowMoments? d (← rowMomentRequests? requests) true true (batch.elim .logical .batch)
 
 /-- Row moment views and the transformation are compiled together. The
     public proposed layout is checked against the original logical requests;
     the physical blocks are compiled once, not recompiled to infer offsets. -/
 def ffiMakeRowMomentViewsWith (s : PackedSpace) (requests logical proposals : Value)
     (sparse : Bool) : Option Packed := do
-  match s with
-  | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
-    if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
-    let domain := d.vector.elementDomain
-    let blocks ← compileMomentRequests? domain requests
-    let physical := blocks.flatMap id
-    let logicalBlocks ← compileMomentRequests? domain logical true
-    let ps ← momentArgs? logicalBlocks.length proposals
-    let terms := (physical.flatMap CertifiedMomentBlock.terms).toArray
-    let mut ranges : Array (Nat × Nat) := #[]
-    let mut offset := 0
-    for bs in blocks do
-      let width := (bs.map fun b => b.terms.length).sum
-      ranges := ranges.push (offset,width)
-      offset := offset+width
-    let views ← (logicalBlocks.zip ps).mapM fun (bs,p) =>
-      if sparse then checkMomentSparseViews? terms bs p
-      else checkMomentAliases? terms ranges bs p
-    packRowMomentViews? d physical (some (.list views.toArray))
-  | _ => none
+  let (d,batch) ← momentRowSpace? s
+  if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
+  let domain := d.vector.elementDomain
+  let blocks ← compileMomentRequests? domain requests
+  let physical := blocks.flatMap id
+  let logicalBlocks ← compileMomentRequests? domain logical true
+  let ps ← momentArgs? logicalBlocks.length proposals
+  let terms := (physical.flatMap CertifiedMomentBlock.terms).toArray
+  let mut ranges : Array (Nat × Nat) := #[]
+  let mut offset := 0
+  for bs in blocks do
+    let width := (bs.map fun b => b.terms.length).sum
+    ranges := ranges.push (offset,width)
+    offset := offset+width
+  let views ← (logicalBlocks.zip ps).mapM fun (bs,p) =>
+    if sparse then checkMomentSparseViews? terms bs p
+    else checkMomentAliases? terms ranges bs p
+  packRowMomentViews? d physical (some (.list views.toArray)) batch
 
 @[export odp_lean_make_row_moment_views]
 def ffiMakeRowMomentViews (s : PackedSpace) (requests logical proposals : Value) :
@@ -460,7 +495,7 @@ def ffiDomainMomentFields (fields : Value) (n : UInt64) (fixed : UInt8) : Option
 
 @[export odp_lean_make_estimator_clip]
 def ffiMakeEstimatorClip (input output : PackedSpace) (spec : Value) : Option Packed := do
-  let ⟨⟨.momentRows,.symmetric⟩,source,_,_⟩ := input | none
+  let (source,batch) ← momentRowSpace? input
   let ⟨⟨.momentRows,.symmetric⟩,target,_,_⟩ := output | none
   if source.maxRows != target.maxRows || source.vector.size != target.vector.size then none else
   let clips ← (← fitTuple? spec).mapM fun v => do
@@ -473,8 +508,26 @@ def ffiMakeEstimatorClip (input output : PackedSpace) (spec : Value) : Option Pa
         return .interval lo (← scalar (← v.second))
       let [lo, hi, offset] ← fitTuple? v | none
       return .centered (← scalar lo) (← scalar hi) (← scalar offset)
-  let t ← makeEstimatorClip? source target.vector.elementDomain clips.toArray
-  return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t
+  let fields := target.vector.elementDomain
+  if let some schema := batch then
+    let fixed := source.vector.size.isSome
+    let raw := source.vector.elementDomain
+    if source != momentDatasetDomain raw source.maxRows fixed ||
+        target != momentDatasetDomain fields source.maxRows fixed ||
+        schema.fields != raw.fields.toList.map (·.width) ||
+        !estimatorClipsValid raw fields clips.toArray then none else
+    letI : DecidablePred (Domain.member fields) := fields.memberDecidable
+    if hz : Domain.member fields (estimatorZeroRow fields) then
+      if hs : schema.fields = fields.fields.toList.map (·.width) then
+        let f := fun row => estimatorGuardRow fields (estimatorClipRow fields clips.toArray row)
+        let t := MomentBatchDomain.mapRowsWith schema raw fields source.maxRows fixed f hs
+          (fun row _ => estimatorGuardRow_member fields hz (estimatorClipRow fields clips.toArray row))
+        return packTransformation ⟨.momentBatch,.symmetric⟩ ⟨.momentBatch,.symmetric⟩ t
+      else none
+    else none
+  else
+    let t ← makeEstimatorClip? source fields clips.toArray
+    return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t
 
 def fitLayout? (v : Value) : Option MomentFitLayout := do
   let 1 :: x :: y :: n :: fixed :: full :: selection ← (← v.first).as .natList | none
@@ -687,32 +740,46 @@ def readFitPlanLayout? (schema : Value) : Option FitPlanLayout := do
 
 def jointFitLayoutValue (joint : JointFitLayout) : Value :=
   let layouts := .list (joint.layouts.map linearLayoutValue).toArray
-  match joint.mapping with
-  | none => .product (.mk .natList [6]) layouts
-  | some mapping => .product (.mk .natList [6,1]) (.product (fitPlanLayoutValue mapping) layouts)
+  match joint.mapping, joint.vector with
+  | some mapping, _ => .product (.mk .natList [6,1]) (.product (fitPlanLayoutValue mapping) layouts)
+  | none, some vector => .product (.mk .natList [6,2]) (.product (fitLayoutValue vector) layouts)
+  | none, none => .product (.mk .natList [6]) layouts
 
 def readJointFitLayout? (schema : Value) : Option JointFitLayout := do
   let header ← (← schema.first).as .natList
   let payload ← schema.second
-  let (mapping,items) ← if header == [6] then some (none,payload)
-    else if header == [6,1] then some (some (← readFitPlanLayout? (← payload.first)),← payload.second)
-    else none
+  let (mapping,vector,items) ← match header with
+    | [6] => some (none,none,payload)
+    | [6,1] => some (some (← readFitPlanLayout? (← payload.first)),none,← payload.second)
+    | [6,2] => some (none,some (← fitLayout? (← payload.first)),← payload.second)
+    | _ => none
   let layouts ← (← fitTuple? items).mapM readLinearLayout?
-  let joint : JointFitLayout := ⟨layouts,mapping⟩
+  let joint : JointFitLayout := ⟨layouts,mapping,vector⟩
   if joint.valid then some joint else none
 
+def packedFactorInput? (d : MomentDatasetDomain MomentFieldDomain) (s : MomentInputSchema)
+    (tag : FitPlanLayout) : Option (Transformation MomentBatchDomain SymmetricDistance
+      (MomentDatasetDomain MomentFieldDomain) SymmetricDistance) := do
+  let fs ← tag.factor
+  makePackedFactorRows? d tag.inputDomain s fs (← s.factorLanesFor? (fs.factors.map (·.column)))
+
+def fitInputMatches (d logical : MomentDatasetDomain MomentFieldDomain) (batch : Option MomentInputSchema)
+    (tag : Option FitPlanLayout) : Bool :=
+  d == logical || ((do packedFactorInput? d (← batch) (← tag)) : Option _).isSome
+
 def fitPlan? (p : Packed) : Option (FitPlanLayout × Value × Nat × List (List (Nat × Rat))) := do
-  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
+  let (d,batch) ← momentRowSpace? p.inputSpace
   let (schema,width,rows) ← fitPlanRows? p
   let l ← readFitPlanLayout? schema
-  if l.inputDomain != d || rows.length != l.moments.summaryLayout.width then none else
+  if !fitInputMatches d l.inputDomain batch (some l) || rows.length != l.moments.summaryLayout.width then none else
   return (l,schema,width,rows)
 
 def jointFitPlan? (p : Packed) : Option (JointFitLayout × Value × Nat × List (List (Nat × Rat))) := do
-  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
+  let (d,batch) ← momentRowSpace? p.inputSpace
   let (schema,width,rows) ← fitPlanRows? p
   let joint ← readJointFitLayout? schema
-  if joint.inputDomain? != some d || rows.length != joint.monomials.length then none else
+  let logical ← joint.inputDomain?
+  if !fitInputMatches d logical batch joint.mapping || rows.length != joint.monomials.length then none else
   return (joint,schema,width,rows)
 
 def fitConsumers? (d : MomentDatasetDomain MomentFieldDomain) (specifications : Value) :
@@ -800,7 +867,7 @@ def fitRequestValue : RowMomentRequest → Value
 
 @[export odp_lean_fit_plan_info]
 def ffiFitPlanInfo (s : PackedSpace) (specifications : Value) (includeRequests : UInt8) : Option Value := do
-  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
+  let (d,_) ← momentRowSpace? s
   let consumers ← fitConsumers? d specifications
   let designs := consumers.linear.map fun c =>
     Value.product (fitPlanLayoutValue c.tag) (fitPlanLayoutValue c.outputTag)
@@ -820,11 +887,11 @@ def compileLinearMonomials? (d : MomentFieldDomain) (terms : List LinearTerm) :
 
 @[export odp_lean_make_row_monomials]
 def ffiMakeRowMonomials (s : PackedSpace) (terms : Value) : Option Packed := do
-  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
+  let (d,batch) ← momentRowSpace? s
   let ts ← linearTerms? terms
   if ts.isEmpty || (d.vector.size.isSome && d.vector.size != some d.maxRows) then none else
   let blocks ← compileLinearMonomials? d.vector.elementDomain ((ts.map normalizeLinearTerm).eraseDups)
-  packRowMomentViews? d blocks none
+  packRowMomentViews? d blocks none batch
 
 def linearViewRows? (p : Packed) (terms : List LinearTerm) : Option (List (List (Nat × Rat))) := do
   let ⟨domain,physical,basis⟩ ← p.rowMomentTerms
@@ -837,7 +904,7 @@ def ffiDecodeRowMonomials (p : Packed) (terms release : Value) : Option Value :=
   return .mk .f64Array (← fitDecode? (← o.size) rows release)
 
 def fitLayoutViews? (p : Packed) (l : FitLayout) : Option Value := do
-  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
+  let (d,_) ← momentRowSpace? p.inputSpace
   if l.domain != d then none else
   let rows ← linearViewRows? p l.summaryLayout.monomials
   return .list (rows.map momentSparseRowValue).toArray
@@ -846,9 +913,8 @@ def fitLayoutViews? (p : Packed) (l : FitLayout) : Option Value := do
 @[export odp_lean_bind_fit_layout]
 def ffiBindFitLayout (p : Packed) (schema : Value) : Option Packed := do
   if let some joint := readJointFitLayout? schema then
-    let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
-    let first ← joint.layouts.head?
-    if first.domain != d then none else
+    let (d,_) ← momentRowSpace? p.inputSpace
+    if joint.domain? != some d || joint.mapping.isSome then none else
     let rows ← linearViewRows? p joint.monomials
     return p.withMomentViews (.product schema (.list (rows.map momentSparseRowValue).toArray))
   let l ← fitTaggedLayout? schema
@@ -858,10 +924,15 @@ def ffiBindFitLayout (p : Packed) (schema : Value) : Option Packed := do
     Ordinary transformation composition drops moment-view metadata. -/
 @[export odp_lean_make_design_rows]
 def ffiMakeDesignRows (s : PackedSpace) (schema : Value) : Option Packed := do
-  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
+  let (raw,batch) ← momentRowSpace? s
   let tag ← (readJointFitLayout? schema).bind (·.mapping) <|> readFitPlanLayout? schema
   let .linear l := tag.source | none
-  if tag.inputDomain != d || !tag.mapped then none else
+  if !tag.mapped then none else
+  let bridge ← batch.mapM fun b =>
+    if tag.factor.isSome && !b.factorLanes.isEmpty then packedFactorInput? raw b tag
+    else some (MomentBatchDomain.unpackRows b raw)
+  let d := bridge.elim raw (·.outputDomain)
+  if tag.inputDomain != d then none else
   let build t := packTransformation ⟨.momentRows,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t none
   let factor ← tag.factor.mapM fun f => return build (← f.makeRows? d)
   let clip ← tag.clip.mapM fun c => return build (← makeDesignRows? l c)
@@ -869,17 +940,15 @@ def ffiMakeDesignRows (s : PackedSpace) (schema : Value) : Option Packed := do
     | some a,some b => (a.chain b).toOption
     | some a,none | none,some a => some a
     | none,none => none
+  let p ← bridge.elim (some p) (fun t =>
+    ((packTransformation ⟨.momentBatch,.symmetric⟩ ⟨.momentRows,.symmetric⟩ t none).chain p).toOption)
   return p.withMomentViews schema
 
-@[export odp_lean_bind_mapped_fit_layout]
-def ffiBindMappedFitLayout (rowMap p : Packed) (schema : Value) : Option Packed := do
+/-- Read the fitted views from the physical terms of a checked mapped design. -/
+def mappedFitViews? (p : Packed) (d : MomentDatasetDomain MomentFieldDomain) (schema : Value) :
+    Option Value := do
   if let some joint := readJointFitLayout? schema then
     let tag ← joint.mapping
-    let origin ← (readJointFitLayout? (← rowMap.momentViews)).bind (·.mapping)
-    if origin.factor != tag.factor || origin.clip != tag.clip || origin.inputDomain != tag.inputDomain ||
-        (tag.clip.isSome && !origin.sameDesignRows tag) ||
-        rowMap.input.domain != .momentRows || rowMap.output.domain != .momentRows then none else
-    let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
     if d != tag.moments.domain then none else
     let rows ← if let (some ⟨[f]⟩,none) := (tag.factor,tag.clip) then do
         let ⟨fields,physical,_⟩ ← p.rowMomentTerms
@@ -889,17 +958,12 @@ def ffiBindMappedFitLayout (rowMap p : Packed) (schema : Value) : Option Packed 
           else none
         else none
       else linearViewRows? p joint.monomials
-    let composed ← (rowMap.chain p).toOption
-    return (composed.withRowMomentTerms p).withMomentViews
-      (.product schema (.list (rows.map momentSparseRowValue).toArray))
+    return .product schema (.list (rows.map momentSparseRowValue).toArray)
   let tag ← readFitPlanLayout? schema
-  let origin ← readFitPlanLayout? (← rowMap.momentViews)
-  if !origin.sameDesignRows tag ||
-      rowMap.input.domain != .momentRows || rowMap.output.domain != .momentRows then none else
+  if d != tag.moments.domain then none else
   let views ← if let (some ⟨[f]⟩,none) := (tag.factor,tag.clip) then do
-      let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
       let ⟨fields,physical,_⟩ ← p.rowMomentTerms
-      if d != tag.moments.domain || fields != d.vector.elementDomain then none else
+      if fields != d.vector.elementDomain then none else
       let source := tag.inputDomain.vector.elementDomain
       if hf : fields = f.fields source then
         if ho : f.other < f.width then
@@ -907,31 +971,88 @@ def ffiBindMappedFitLayout (rowMap p : Packed) (schema : Value) : Option Packed 
           pure (Value.list (rows.map momentSparseRowValue).toArray)
         else none
       else none
-    else fitLayoutViews? p tag.moments
+    else do
+      let rows ← linearViewRows? p tag.moments.summaryLayout.monomials
+      pure (.list (rows.map momentSparseRowValue).toArray)
+  return .product (fitPlanLayoutValue tag) views
+
+@[export odp_lean_bind_mapped_fit_layout]
+def ffiBindMappedFitLayout (rowMap p : Packed) (schema : Value) : Option Packed := do
+  if (rowMap.input.domain != .momentRows && rowMap.input.domain != .momentBatch) ||
+      rowMap.output.domain != .momentRows then none else
+  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
+  let origin ← rowMap.momentViews
+  if let some joint := readJointFitLayout? schema then
+    let tag ← joint.mapping
+    let origin ← (readJointFitLayout? origin).bind (·.mapping)
+    if origin.factor != tag.factor || origin.clip != tag.clip || origin.inputDomain != tag.inputDomain ||
+        (tag.clip.isSome && !origin.sameDesignRows tag) then failure
+  else
+    let tag ← readFitPlanLayout? schema
+    let origin ← readFitPlanLayout? origin
+    if !origin.sameDesignRows tag then failure
+  let views ← mappedFitViews? p d schema
   let composed ← (rowMap.chain p).toOption
-  return (composed.withRowMomentTerms p).withMomentViews (.product (fitPlanLayoutValue tag) views)
+  return (composed.withRowMomentTerms p).withMomentViews views
 
-def makeFitMomentLayout? (l : FitPlanLayout) (terms : List LinearTerm) : Option Packed := do
+def makeFitMomentLayout? (l : FitPlanLayout) (terms : List LinearTerm)
+    (batch : Option MomentInputSchema := none) : Option Packed := do
   let requests := l.requests ++ if terms.isEmpty then [] else [fitPolynomialRequest terms]
-  packPlannedRowMoments? l.moments.domain requests false !terms.isEmpty
+  packPlannedRowMoments? l.moments.domain requests false (!terms.isEmpty) (batch.elim .logical .batch)
 
-@[export odp_lean_make_fit_layout]
-def ffiMakeFitLayout (s : PackedSpace) (schema extra : Value) : Option Packed := do
-  let ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ := s | none
+def makeFitLayoutOnRows? (s : PackedSpace) (schema extra : Value) : Option Packed := do
+  let (d,batch) ← momentRowSpace? s
   if let some joint := readJointFitLayout? schema then
     if joint.inputDomain? != some d then none else
-    let first ← joint.layouts.head?
+    let domain ← joint.domain?
     let extras ← linearTerms? extra
     let requests := joint.requests ++
       if extras.isEmpty then [] else [fitPolynomialRequest extras]
-    let p ← packPlannedRowMoments? first.domain requests false !extras.isEmpty
+    let p ← packPlannedRowMoments? domain requests false (!extras.isEmpty)
+      (if joint.mapping.isSome then .logical else batch.elim .logical .batch)
     return ← if joint.mapping.isSome then ffiBindMappedFitLayout (← ffiMakeDesignRows s schema) p schema
       else ffiBindFitLayout p schema
   let tag ← readFitPlanLayout? schema
   if tag.inputDomain != d then none else
-  let p ← makeFitMomentLayout? tag (← linearTerms? extra)
+  let p ← makeFitMomentLayout? tag (← linearTerms? extra) (if tag.mapped then none else batch)
   if tag.mapped then ffiBindMappedFitLayout (← ffiMakeDesignRows s schema) p schema
   else ffiBindFitLayout p schema
+
+def packMappedFitLayout? (raw : MomentDatasetDomain MomentFieldDomain) (s : MomentInputSchema)
+    (tag : FitPlanLayout) (joint : Option JointFitLayout) (schema extra : Value) : Option Packed := do
+  let .linear l := tag.source | none
+  let d := tag.moments.domain
+  if raw.maxRows != d.maxRows || raw.vector.size != d.vector.size ||
+      (raw.vector.size.isSome && raw.vector.size != some raw.maxRows) then none else
+  let m ← if let some fs := tag.factor then do
+      let lanes ← s.factorLanesFor? (fs.factors.map (·.column))
+      packedFactorDesign? raw.vector.elementDomain tag.inputDomain.vector.elementDomain l.fields s fs lanes
+    else if h : raw.vector.elementDomain = l.fields then
+      some (h ▸ MomentBatchRowMap.identity s raw.vector.elementDomain)
+    else none
+  let terms ← linearTerms? extra
+  let requests := joint.elim tag.requests (·.requests) ++ if terms.isEmpty then [] else [fitPolynomialRequest terms]
+  let pack {target} (m : MomentBatchRowMap s raw.vector.elementDomain target) :=
+    if h : target = d.vector.elementDomain then
+      packPlannedRowMoments? d requests false (!terms.isEmpty) (.mapped (h ▸ m))
+    else none
+  let p ← if let some c := tag.clip then
+      if h : 0 ≤ c.radius then
+        pack (m.append (c.field l.design.terms.length) (designRow l.design c)
+          (fun row => designRow_member l.design c row h))
+      else none
+    else pack m
+  return p.withMomentViews (← mappedFitViews? p d schema)
+
+@[export odp_lean_make_fit_layout]
+def ffiMakeFitLayout (s : PackedSpace) (schema extra : Value) : Option Packed := do
+  let (raw,batch) ← momentRowSpace? s
+  if let some b := batch then
+    let joint := readJointFitLayout? schema
+    let tag := joint.bind (·.mapping) <|> readFitPlanLayout? schema
+    if let some tag := tag.filter (fun t => if t.factor.isSome then !b.factorLanes.isEmpty else t.clip.isSome) then
+      return ← packMappedFitLayout? raw b tag joint schema extra
+  makeFitLayoutOnRows? s schema extra
 
 def linearPenalties? (v : Value) : Option (List Rat) := do
   let penalties ← (← v.as .f64Array).data.toList.mapM decodeFloat
@@ -966,29 +1087,37 @@ def groupedFitPlan? (p : Packed) :
   let l ← readGroupedLinearTag? schema
   if rows.length != l.width then none else
   let carrier := if l.carrier == 0 then DomainKey.momentGrouped else .momentShared
-  if p.input.domain != carrier || p.input.metric != .symmetric then none else
+  if !(p.input.domain == carrier || (l.carrier == 1 && p.input.domain == .momentBatch)) ||
+      p.input.metric != .symmetric then none else
   return (l,schema,width,rows)
 
-def groupedFitProject? (target : GroupedLinearLayout) (release : Value) :
-    Option (List Nat × Array Float) := do
+def groupedFitProject? (target : GroupedLinearLayout) (release : Value)
+    (allowUnavailable : Bool := false) : Option (List Nat × Array Float) := do
   let source ← readGroupedLinearTag? (← release.first)
   let indices ← source.select? target
   let data ← (← release.second).as .f64Array
-  if data.size != source.width || !data.data.all (fun x => (decodeFloat x).isSome) then none else
-  return (indices, ← indices.toArray.mapM (fun i => data.data[i]?))
+  if data.size != source.width || !data.data.all momentSlotValid then none else
+  let selected ← indices.toArray.mapM (data.data[·]?)
+  if !allowUnavailable && !selected.all (fun x => (decodeFloat x).isSome) then none else
+  return (indices,selected)
+
+def groupedPanelStatesValue? (l : GroupedLinearLayout) (read : Nat → Option Rat) : Option Value := do
+  let states ← ([0,1,2].filter l.panel.testBit).mapM fun effect => do
+    let (d,rows) ← l.panelView? effect
+    let state := do
+      let s ← d.summaryLayout.decodeBlocks? (← groupedPanelRead? rows read)
+      let fits ← d.fitSummary? s [0] (exactMass := true)
+      return .product (groupedLinearTag l) (linearStateValue (← fits.head?))
+    return Value.optional state
+  return .list states.toArray
 
 def groupedLinearStatesValue? (l : GroupedLinearLayout) (data : FloatArray) (alphas : List Rat) :
     Option Value := do
-  let data ← data.data.mapM decodeFloat
   if l.panel != 0 then
     if alphas != [0] || data.size != l.width then none else
-    let states ← ([0,1,2].filter l.panel.testBit).mapM fun effect => do
-      let (d,rows) ← l.panelView? effect
-      let s ← d.summaryLayout.decodeBlocks? (← groupedPanelData? rows data)
-      let state := (d.fitSummary? s [0] (exactMass := true)).bind List.head?
-      return Value.optional (state.map (fun fit => .product (groupedLinearTag l) (linearStateValue fit)))
-    return .list states.toArray
-  let states ← l.fit? data alphas
+    let slots := data.data.map decodeFloat
+    return ← groupedPanelStatesValue? l (fun i => slots[i]?.join)
+  let states ← l.fitStates? (data.data.map decodeFloat) alphas
   let encode (v : GroupedVariance) : Value :=
     let status (n : Nat) := .product (.mk .nat n) (Value.optional none)
     match v with
@@ -997,46 +1126,29 @@ def groupedLinearStatesValue? (l : GroupedLinearLayout) (data : FloatArray) (alp
     | .available boundary a b =>
       .product (.mk .nat (if boundary then 2 else 3))
         (Value.optional (some (.mk .f64Array ⟨#[a,b]⟩)))
-  return .list (states.map (fun (state,variance) =>
+  let values := states.map (Option.map fun (state,variance) =>
     let fixed := Value.product (groupedLinearTag l) (linearStateValue state)
-    variance.elim fixed (fun v => .product fixed (encode v)))).toArray
+    variance.elim fixed (fun v => .product fixed (encode v)))
+  let values ← if alphas.length > 1 then some (values.map Value.optional) else values.mapM id
+  return .list values.toArray
 
 @[export odp_lean_grouped_panel_moments]
 def ffiGroupedPanelMoments (release : Value) (effect : UInt8) : Option Value := do
   let l ← readGroupedLinearTag? (← release.first)
   let (_,rows) ← l.panelView? effect.toNat
-  let data ← (← (← release.second).as .f64Array).data.mapM decodeFloat
-  if data.size != l.width then none else
-  let stats ← (← groupedPanelData? rows data).mapM fitRound?
+  let data := (← (← release.second).as .f64Array).data
+  if data.size != l.width || !data.all momentSlotValid then none else
+  let slots := data.map decodeFloat
+  let stats ← (← groupedPanelRead? rows (fun i => slots[i]?.join)).mapM fitRound?
   return .product (.mk .f64Array ⟨stats⟩) (.list (rows.map momentSparseRowValue).toArray)
 
-@[export odp_lean_grouped_within_noise_ratio]
-def ffiGroupedWithinNoiseRatio (p : Packed) (release : Value) (scale : UInt64) : Option Value := do
-  let (schema,_,decoder) ← fitPlanRows? p
-  let l ← readGroupedLinearTag? schema
-  let source ← readGroupedLinearTag? (← release.first)
-  if l != source then none else
-  let sigma ← decodeFloat (Float.ofBits scale)
-  let data ← (← (← release.second).as .f64Array).data.mapM decodeFloat
-  if data.size != decoder.length || sigma < 0 then none else
-  let (d,rows) ← l.panelView? 1
-  let summary ← d.summaryLayout.decodeBlocks? (← groupedPanelData? rows data)
-  let (diag,_,spectrum) ← fitEquilibrate? (← summary.featureGram)
-  let lambda := (← spectrum.back?).value
-  if lambda ≤ 0 then none else
-  let entries := d.summaryLayout.entries.toList
-  let variance ← (entries.zip rows).foldlM (init := (0 : Rat)) fun acc (entry,row) => do
-    let .featureProduct x z := entry | return acc
-    let pieces ← row.mapM fun (i,q) => do return (← decoder[i]?,q)
-    let physical := fitPhysicalGradient (pieces.map Prod.fst).toArray (pieces.map Prod.snd).toArray
-    let i := d.design.terms.idxOf x
-    let j := d.design.terms.idxOf z
-    return acc + (if i == j then 1 else 2) * fitGradientVariance physical / (diag[i]! * diag[j]!)
-  return .mk .float (← fitRound? (sigma*sigma*variance/lambda^2)).sqrt
+def fitDecodeSlots? (width : Nat) (rows : List (List (Nat × Rat))) (v : Value) : Option FloatArray := do
+  let z ← v.as .f64Array
+  if z.size != width then none else momentDecodeSparseSlots? z rows
 
 def fitDecodedRelease? (schema : Value) (width : Nat) (rows : List (List (Nat × Rat)))
     (v : Value) : Option Value := do
-  return .product schema (.mk .f64Array (← fitDecode? width rows v))
+  return .product schema (.mk .f64Array (← fitDecodeSlots? width rows v))
 
 @[export odp_lean_decode_fit_moment_release]
 def ffiDecodeFitMomentRelease (p : Packed) (release : Value) : Option Value := do
@@ -1053,17 +1165,18 @@ def ffiMakeFitMomentRelease (p : Packed) (scale : UInt64) : Option PackedMeasure
 
 def fitProjectRelease? (target : FitPlanLayout) (release : Value)
     (decode : FloatArray → Option (Array α)) : Option (List Nat × Array α) := do
+  let data ← (← release.second).as .f64Array
+  if !data.data.all momentSlotValid then none else
   if let some joint := readJointFitLayout? (← release.first) then
-    let indices ← joint.selection? target
-    let data ← (← release.second).as .f64Array
-    if data.size != joint.monomials.length then none else
-    let data ← decode data
-    return (indices, ← indices.toArray.mapM (data[·]?))
+    let binding ← joint.bindSelection?
+    let ⟨_,selection⟩ ← binding.select target
+    let selected ← selection.read? data.data
+    return (selection.indices.map Fin.val, ← decode ⟨selected⟩)
   let source ← readFitPlanLayout? (← release.first)
   let selection ← source.selection? target
-  let data ← (← release.second).as .f64Array
   if data.size != source.moments.summaryLayout.width then none else
-  return (selection.selection.indices.map Fin.val, ← selection.selection.read? (← decode data))
+  let selected ← selection.selection.read? data.data
+  return (selection.selection.indices.map Fin.val, ← decode ⟨selected⟩)
 
 @[export odp_lean_project_fit_moments]
 def ffiProjectFitMoments (p : Packed) (release : Value) : Option Value := do
@@ -1086,41 +1199,58 @@ def fitConsumerStatesValue? (c : FitConsumers) (select : FitPlanLayout → Optio
     match request.estimator with
     | .iv _ => some (Value.optional value)
     | _ => if c.allowUnavailable then some (Value.optional value) else value
-  return .product (.list (vector.map fitStateValue).toArray) (.list tagged.toArray)
+  let vector ← vector.mapM fun state =>
+    if c.allowUnavailable then some (Value.optional (state.map fitStateValue))
+    else state.map fitStateValue
+  return .product (.list vector.toArray) (.list tagged.toArray)
 
-def jointConsumerStatesValue? (c : FitConsumers) (source : JointFitLayout) (s : Array Rat) :
+/-- Reuse the bound source index across consumers in fresh fits and refits. -/
+def readerConsumerStatesValue? (c : FitConsumers) (source : FitSummaryReader) (stats : FloatArray) :
     Option Value := do
-  let select ← source.selector? s
+  let select ← source.selector? (stats.data.map decodeFloat)
   fitConsumerStatesValue? c select
+
+def linearFitConsumers? (tag : FitPlanLayout) (penalties : Value) : Option FitConsumers := do
+  let .linear l := tag.source | none
+  let alphas ← linearPenalties? penalties
+  return ⟨none,alphas.map (fun q => ⟨l,.leastSquares q,tag.clip,tag.factor,false⟩),alphas.length > 1⟩
+
+def linearConsumerStatesValue? (c : FitConsumers) (reader : FitSummaryReader) (data : FloatArray) :
+    Option Value := do
+  (← readerConsumerStatesValue? c reader data).second
+
+/-- Check every requested read against the visible release before running any
+    consumer. Read summaries directly in that release's basis; refitting does
+    not require constructing an intermediate projection in the plan's layout. -/
+def fitReleasedConsumerStatesValue? (c : FitConsumers) (release : Value) : Option Value := do
+  let schema ← release.first
+  let stats ← (← release.second).as .f64Array
+  if !stats.data.all momentSlotValid then none else
+  let reader ← if let some source := readJointFitLayout? schema then source.summaryReader? else
+    (readFitPlanLayout? schema).map (·.summaryReader)
+  if !c.coveredByReader reader then none else
+  readerConsumerStatesValue? c reader stats
 
 @[export odp_lean_fit_plan_released_moments]
 def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Option Value := do
-  if let some (joint,_,_,_) := jointFitPlan? p then
-    let c ← fitConsumers? (← joint.inputDomain?) specifications
-    if c.vector.isSome || c.linear.any (fun r => (joint.selection? r.tag).isNone ||
-        r.auxiliary.any (fun t => (joint.selection? t).isNone)) then none else
-    let data ← (← (← release.second).as .f64Array).data.mapM decodeFloat
-    if let some source := readJointFitLayout? (← release.first) then
-      return ← jointConsumerStatesValue? c source data
-    let source ← readFitPlanLayout? (← release.first)
-    if !c.coveredBy source then none else
-    return ← fitConsumerStatesValue? c (fun target => source.selectSummary? target data)
-  let (l,_,_,_) ← fitPlan? p
-  let c ← fitConsumers? l.inputDomain specifications
-  if !c.coveredBy l then none else
-  let data ← fitCompatibleData? l release
-  fitConsumerStatesValue? c (fun target => l.selectSummary? target data)
+  let c ← if let some (joint,_,_,_) := jointFitPlan? p then do
+      let c ← fitConsumers? (← joint.inputDomain?) specifications
+      if joint.covers c then some c else none
+    else do
+      let (l,_,_,_) ← fitPlan? p
+      let c ← fitConsumers? l.inputDomain specifications
+      if c.coveredBy l then some c else none
+  fitReleasedConsumerStatesValue? c release
 
 @[export odp_lean_refit_linear]
 def ffiRefitLinear (p : Packed) (release penalties : Value) : Option Value := do
   if let some (l,_,_,_) := groupedFitPlan? p then
-    let (_,data) ← groupedFitProject? l release
-    return ← groupedLinearStatesValue? l ⟨data⟩ (← linearPenalties? penalties)
+    let alphas ← linearPenalties? penalties
+    let (_,data) ← groupedFitProject? l release (allowUnavailable := l.panel != 0 || alphas.length > 1)
+    return ← groupedLinearStatesValue? l ⟨data⟩ alphas
   let (tag,_,_,_) ← fitPlan? p
-  let .linear l := tag.source | none
-  let s ← fitCompatibleData? tag release
-  let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map (fun q => ⟨l,.leastSquares q,tag.clip,tag.factor,false⟩),false⟩
-  (← fitConsumerStatesValue? c (fun target => tag.selectSummary? target s)).second
+  let c ← linearFitConsumers? tag penalties
+  (← fitReleasedConsumerStatesValue? c release).second
 
 def fitSummaryVectorValue? (v : Array Rat) : Option Value :=
   (v.mapM fitRound?).map fun xs => .mk .f64Array ⟨xs⟩
@@ -1155,13 +1285,17 @@ def ffiFitMomentSummary (release : Value) : Option Value := do
     let l := (← readFitPlanLayout? schema).moments.summaryLayout
     fitSummaryValue? l (← l.decode? data)
 
-def fitAfterNoise (l : FitPlanLayout) (schema : Value) (width : Nat)
-    (rows : List (List (Nat × Rat))) (solve : Array Rat → Option Value) (retain : Bool)
-    (v : Value) : Value :=
+abbrev FitPostprocess := Bool → Value → Value
+
+def fitAfterNoise (schema : Value) (width : Nat) (rows : List (List (Nat × Rat)))
+    (solve : FloatArray → Option Value) : FitPostprocess := fun retain v =>
   .optional (do
-    let stats ← fitDecode? width rows v
-    let states ← solve (← l.moments.summaryLayout.decodeStatistics? stats)
-    return if retain then .product states (.product schema (.mk .f64Array stats)) else states)
+    let stats ← fitDecodeSlots? width rows v
+    -- A valid decoded draw remains useful even when a strict solver cannot
+    -- return a state. A malformed physical draw still fails before fitting.
+    if retain then
+      return .product (.optional (solve stats)) (.product schema (.mk .f64Array stats))
+    else solve stats)
 
 def makeFitMeasurement? (p : Packed) (scale : UInt64) (retain : UInt8)
     (postprocess : Bool → Value → Value) : Option PackedMeasurement := do
@@ -1169,44 +1303,28 @@ def makeFitMeasurement? (p : Packed) (scale : UInt64) (retain : UInt8)
   let noisy ← fitGaussian? p scale
   (noisy.postprocess (postprocess (retain == 1))).toOption
 
-@[export odp_lean_make_fit]
-def ffiMakeFit (p : Packed) (specifications : Value) (scale : UInt64) (retain : UInt8) :
-    Option PackedMeasurement := do
+def fitPostprocess? (p : Packed) (specifications : Value) : Option FitPostprocess := do
   if let some (joint,schema,width,rows) := jointFitPlan? p then
     let consumers ← fitConsumers? (← joint.inputDomain?) specifications
-    if consumers.vector.isSome || consumers.linear.any (fun c =>
-        (joint.selection? c.tag).isNone ||
-        c.auxiliary.any (fun t => (joint.selection? t).isNone)) then none else
-    return ← makeFitMeasurement? p scale retain fun retain v =>
-      .optional (do
-        let stats ← fitDecode? width rows v
-        let states ← jointConsumerStatesValue? consumers joint (← stats.data.mapM decodeFloat)
-        return if retain then .product states (.product schema (.mk .f64Array stats)) else states)
+    let reader ← joint.summaryReader?
+    if !consumers.coveredByReader reader then none else
+    return fitAfterNoise schema width rows (readerConsumerStatesValue? consumers reader)
   let (l,schema,width,rows) ← fitPlan? p
   let consumers ← fitConsumers? l.inputDomain specifications
-  if !consumers.coveredBy l then none else
-  makeFitMeasurement? p scale retain
-    (fitAfterNoise l schema width rows (fun s =>
-      fitConsumerStatesValue? consumers (fun target => l.selectSummary? target s)))
+  let reader := l.summaryReader
+  if !consumers.coveredByReader reader then none else
+  return fitAfterNoise schema width rows (readerConsumerStatesValue? consumers reader)
 
-@[export odp_lean_make_linear_fit]
-def ffiMakeLinearFit (p : Packed) (penalties : Value) (scale : UInt64) (retain : UInt8) :
-    Option PackedMeasurement := do
+def linearFitPostprocess? (p : Packed) (penalties : Value) : Option FitPostprocess := do
   if let some (l,schema,width,rows) := groupedFitPlan? p then
     let alphas ← linearPenalties? penalties
     if (l.random || l.panel != 0) && alphas.any (· != 0) then none else
-    makeFitMeasurement? p scale retain fun retain v =>
-      .optional (do
-        let stats ← fitDecode? width rows v
-        let states ← groupedLinearStatesValue? l stats alphas
-        return if retain then .product states (.product schema (.mk .f64Array stats)) else states)
+    return fitAfterNoise schema width rows (groupedLinearStatesValue? l · alphas)
   else do
     let (tag,schema,width,rows) ← fitPlan? p
-    let .linear l := tag.source | none
-    let c : FitConsumers := ⟨none,(← linearPenalties? penalties).map (fun q => ⟨l,.leastSquares q,tag.clip,tag.factor,false⟩),false⟩
-    let solve := fun s =>
-      (fitConsumerStatesValue? c (fun target => tag.selectSummary? target s)).bind Value.second
-    makeFitMeasurement? p scale retain (fitAfterNoise tag schema width rows solve)
+    let c ← linearFitConsumers? tag penalties
+    let reader := tag.summaryReader
+    return fitAfterNoise schema width rows (linearConsumerStatesValue? c reader)
 
 private theorem fitOptionResult_ok {E A : Type} {r : Except E A} {a : A}
     (h : r.toOption = some a) : r = .ok a := by
@@ -1232,45 +1350,6 @@ theorem makeFitMeasurement_privacy (p : Packed) (scale : UInt64) (retain : UInt8
     · obtain ⟨gaussian,hg,hr⟩ := Option.bind_eq_some_iff.mp hn
       exact ⟨gaussian,noisy,hg,fitOptionResult_ok hr,
         PackedMeasurement.postprocess_map _ _ _ hp' _,PackedMeasurement.postprocess_certified _ _ _ hp'⟩
-
-theorem ffiMakeFit_privacy (p : Packed) (specifications : Value) (scale : UInt64) (retain : UInt8)
-    (fitted : PackedMeasurement) (h : ffiMakeFit p specifications scale retain = some fitted)
-    (d : Value) :
-    ∃ gaussian noisy, ffiMakeGaussian p.outputSpace scale = some gaussian ∧
-      p.thenMeasurement gaussian = .ok noisy ∧ fitted.map d = noisy.map d ∧
-      (fitted.certified ↔ noisy.certified) := by
-  unfold ffiMakeFit at h
-  split at h
-  · obtain ⟨first,_,h⟩ := Option.bind_eq_some_iff.mp h
-    obtain ⟨consumers,_,h⟩ := Option.bind_eq_some_iff.mp h
-    split at h
-    · contradiction
-    · exact makeFitMeasurement_privacy _ _ _ _ _ h d
-  · obtain ⟨⟨l,schema,width,rows⟩,_,h⟩ := Option.bind_eq_some_iff.mp h
-    obtain ⟨requirements,_,h⟩ := Option.bind_eq_some_iff.mp h
-    split at h
-    · contradiction
-    · exact makeFitMeasurement_privacy _ _ _ _ _ h d
-
-theorem ffiMakeLinearFit_privacy (p : Packed) (penalties : Value) (scale : UInt64) (retain : UInt8)
-    (fitted : PackedMeasurement) (h : ffiMakeLinearFit p penalties scale retain = some fitted)
-    (d : Value) :
-    ∃ gaussian noisy, ffiMakeGaussian p.outputSpace scale = some gaussian ∧
-      p.thenMeasurement gaussian = .ok noisy ∧ fitted.map d = noisy.map d ∧
-      (fitted.certified ↔ noisy.certified) := by
-  unfold ffiMakeLinearFit at h
-  split at h
-  · obtain ⟨alphas,_,h⟩ := Option.bind_eq_some_iff.mp h
-    split at h
-    · contradiction
-    · exact makeFitMeasurement_privacy _ _ _ _ _ h d
-  · obtain ⟨⟨l,schema,width,rows⟩,_,h⟩ := Option.bind_eq_some_iff.mp h
-    cases hs : l.source with
-    | vector => simp [hs] at h
-    | linear =>
-      simp only [hs] at h
-      obtain ⟨alphas,_,h⟩ := Option.bind_eq_some_iff.mp h
-      exact makeFitMeasurement_privacy _ _ _ _ _ h d
 
 def linearState? (state : Value) : Option LinearFitState := do
   let rank ← (← state.first).as .nat
@@ -1308,7 +1387,7 @@ def ffiLinearFitContrast (p : Packed) (release state options : Value) (approxGra
   -- compiled workload. Cross-equation physical indices stay comparable.
   let source ← release.first
   let same := if let some l := readJointFitLayout? schema then
-      (readJointFitLayout? source).any (fun s => s.layouts == l.layouts && s.mapping == l.mapping)
+      readJointFitLayout? source == some l
     else if let some l := readFitPlanLayout? schema then readFitPlanLayout? source == some l else false
   if !same then none else
   let target ← readFitPlanLayout? (← state.first)
@@ -1378,13 +1457,17 @@ def ffiLinearFitDiagnostics (release state offset : Value) (panel : UInt8) : Opt
   let tag ← state.first
   let fit ← linearState? (← state.second)
   let (d,s,clip,grouped) ← if let some target := readGroupedLinearTag? tag then do
-    let (_,data) ← groupedFitProject? target release
     if panel > 0 then
-      let (d,rows) ← target.panelView? (panel.toNat-1)
-      let data ← data.mapM decodeFloat
-      let s ← d.summaryLayout.decodeBlocks? (← groupedPanelData? rows data)
+      let effect := panel.toNat-1
+      if !target.panel.testBit effect then none else
+      let target := { target with panel := 2^effect }
+      let (_,data) ← groupedFitProject? target release (allowUnavailable := true)
+      let (d,rows) ← target.panelView? effect
+      let slots := data.map decodeFloat
+      let s ← d.summaryLayout.decodeBlocks? (← groupedPanelRead? rows (fun i => slots[i]?.join))
       some (d,s,none,true)
     else
+      let (_,data) ← groupedFitProject? target release
       let s ← target.pooled.decode? ⟨data.extract 0 target.pooled.width⟩
       some (← target.linear,s,none,true)
   else do
@@ -1396,18 +1479,6 @@ def ffiLinearFitDiagnostics (release state offset : Value) (panel : UInt8) : Opt
     let s ← if refs.isEmpty then some s else s.subtractOffset?
     some (d,s,target.clip,false)
   return linearDiagnosticsValue d s fit clip grouped
-
-/-- Solve a structural equation from a checked instrument summary. -/
-@[export odp_lean_fit_iv]
-def ffiFitIV (release : Value) (target : Packed) : Option Value := do
-  let source ← readFitPlanLayout? (← release.first)
-  let .linear reduced := source.source | none
-  let (tag,schema,_,_) ← fitPlan? target
-  let .linear structural := tag.source | none
-  if source.clip.isSome || tag.clip.isSome || source.factor != tag.factor then none else
-  let summary ← reduced.summaryLayout.decode? (← (← release.second).as .f64Array)
-  return .optional ((fitIV? reduced structural summary).map fun state =>
-    .product schema (linearStateValue state))
 
 def linearPrediction? (v : Value) : Option (List LinearTerm × Option FitFactorSet) :=
   (linearTerms? v).map (fun ts => (ts,none)) <|>
@@ -1566,13 +1637,19 @@ def momentPrecisionBlock (ids : List Nat) (energy errorSq : Rat) (magnitudes : L
   .list #[.mk .natList ids, .mk .radius energy, .mk .radius errorSq,
     .list (magnitudes.map (.mk .radius ·)).toArray]
 
-def compileEqualityMomentsProfile? {K : Type} (d : MomentGroupedDomain K)
+structure EqualityMomentProgram {K : Type} (d : MomentGroupedDomain K) (key : K → Nat → Nat) where
+  program : MomentDatasetProgram d
+  run : List (List MomentPairObservation) → FloatArray
+  sound : ∀ xs, run (xs.map (List.map (momentPairLift key
+    (momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row)))) = ⟨(program.compute xs).val⟩
+
+def compileEqualityMomentsProfileWithEval? {K : Type} (d : MomentGroupedDomain K)
     (keyCount : Option Nat) (key : K → Nat → Nat) (logical : Array MomentPairRequest) (views : Bool)
     (allocation : Option MomentPairAllocation) (profile : Bool) :
-    Option (MomentDatasetProgram d × List (List (Nat × Rat)) × List Value) := do
+    Option (EqualityMomentProgram d key × List (List (Nat × Rat)) × List Value) := do
   let layout ← if views then compileMomentPairViews? logical allocation else some (momentReductionIdentity logical)
   let features := momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row
-  let t ← compileMomentReduction? d keyCount key features layout
+  let t ← compileMomentReductionWithEval? d keyCount key features layout
   let rows := List.ofFn fun i : Fin logical.size =>
     (layout.views i).weights.map fun (j,q) => (j.val,q)
   let audit ← if profile then (momentPrecisionGroups layout.physical (momentPairJointSignature features)).flatMapM fun b => do
@@ -1584,9 +1661,39 @@ def compileEqualityMomentsProfile? {K : Type} (d : MomentGroupedDomain K)
       let e ← momentPairEnergy? d keyCount key features (b.map Prod.fst)
       let magnitudes := b.map fun (r,_) => (r.map fun t => |t.coefficient| *
         momentPairProductMagnitude (momentPairMagnitude features) (t.left++t.right)).sum
-      pure (momentPrecisionBlock (b.map Prod.snd) e.sqBound (t.errorSq/(momentSqrtUpper t.width)^2) magnitudes)
+      pure (momentPrecisionBlock (b.map Prod.snd) e.sqBound
+        (t.val.errorSq/(momentSqrtUpper t.val.width)^2) magnitudes)
     else some []
-  return (t,rows,audit)
+  return (⟨t.val,fun obs => ⟨(momentRoundVector (layout.protectedEncoding obs)).val⟩,
+    fun xs => congrArg FloatArray.mk (t.property xs).symm⟩,rows,audit)
+
+def packedUnitSchemaMatches (d : MomentGroupedDomain (List Nat)) (s : MomentInputSchema) : Bool :=
+  let row := d.vector.elementDomain.vector.elementDomain
+  s.fields == row.row.fields.toList.map (·.width) &&
+    row.time.all (fun | .key col _ => s.discrete[col]? == some .index)
+
+/-- Checked packed equality planning over explicit logical key projections.
+This internal entry point does not publish a host transport or infer tuple roles. -/
+def compilePackedEqualityViews? (d : MomentGroupedDomain (List Nat)) (s : MomentInputSchema)
+    (slots : List (List Nat)) (logical : Array MomentPairRequest)
+    (allocation : Option MomentPairAllocation := none) :
+    Option (Transformation MomentBatchDomain SymmetricDistance FloatArrayDomain (L2Distance Rat) ×
+      List (List (Nat × Rat))) := do
+  if !packedUnitSchemaMatches d s then none else
+  let ps ← s.keyProjections? slots
+  let (p,rows,_) ← compileEqualityMomentsProfileWithEval? d (some ps.val.size)
+    (MomentKeyProjection.logicalKey ps.val) logical true allocation false
+  let t ← p.program.toTransformationWithEval?
+  let features := momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row
+  return (MomentBatchDomain.liftUnitsWith s t.val (fun b => p.run (b.projectedPairRows s ps.val features))
+    (fun b h => by rw [b.projectedPairRows_eq s ps.val features h,p.sound,t.property]),rows)
+
+def compileEqualityMomentsProfile? {K : Type} (d : MomentGroupedDomain K)
+    (keyCount : Option Nat) (key : K → Nat → Nat) (logical : Array MomentPairRequest) (views : Bool)
+    (allocation : Option MomentPairAllocation) (profile : Bool) :
+    Option (MomentDatasetProgram d × List (List (Nat × Rat)) × List Value) := do
+  let (p,rows,audit) ← compileEqualityMomentsProfileWithEval? d keyCount key logical views allocation profile
+  return (p.program,rows,audit)
 
 def compileEqualityMoments? {K : Type} (d : MomentGroupedDomain K)
     (keyCount : Option Nat) (key : K → Nat → Nat) (logical : Array MomentPairRequest) (views : Bool)
@@ -1594,12 +1701,6 @@ def compileEqualityMoments? {K : Type} (d : MomentGroupedDomain K)
     Option (MomentDatasetProgram d × List (List (Nat × Rat))) := do
   let (t,rows,_) ← compileEqualityMomentsProfile? d keyCount key logical views allocation false
   return (t,rows)
-
-structure TemporalFitPart where
-  lags : List Nat
-  refs : List (Nat × Nat)
-  joint : JointFitLayout
-  consumers : FitConsumers
 
 def temporalFitParts? (schema : Value) : Option (List TemporalFitPart) := do
   (← fitTuple? schema).mapM fun item => do
@@ -1609,11 +1710,29 @@ def temporalFitParts? (schema : Value) : Option (List TemporalFitPart) := do
     let payload ← item.second
     let joint ← readJointFitLayout? (← payload.first)
     let consumers ← fitConsumers? (← joint.inputDomain?) (← payload.second)
+    if joint.vector.isSome || consumers.vector.isSome then none else
     return ⟨lags,refs,joint,consumers⟩
 
+def momentUnitSpace? (s : PackedSpace) : Option (MomentGroupedDomain (List Nat) × Option MomentInputSchema) :=
+  match s with
+  | ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ => some (d,none)
+  | ⟨⟨.momentBatch,.symmetric⟩,.units d schema,_,_⟩ => some (d,some schema)
+  | _ => none
+
+structure TemporalMomentProgram (d : MomentGroupedDomain (List Nat)) where
+  program : MomentDatasetProgram d
+  run : MomentBatch → Array Float
+  sound : ∀ b, run b = (program.compute b.units).val
+
+def TemporalMomentProgram.append {d : MomentGroupedDomain (List Nat)}
+    (p q : TemporalMomentProgram d) : TemporalMomentProgram d :=
+  ⟨p.program.append q.program, fun b => p.run b ++ q.run b, fun b => by
+    rw [p.sound,q.sound]; rfl⟩
+
 def compileTemporalMoments? (s : PackedSpace) (partitions : Value) (fit : Bool) : Option Packed := do
-  let ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ := s | none
+  let (d,batch) ← momentUnitSpace? s
   let p ← momentPersonCalendar? d
+  if !batch.all (fun s => decide (s.discrete[p.time]? = some .index)) then none else
   if d.vector.size.isSome || d.vector.elementDomain.vector.size.isSome then none else
   let head::rest ← fitTuple? partitions | none
   let compile := fun item => do
@@ -1636,7 +1755,7 @@ def compileTemporalMoments? (s : PackedSpace) (partitions : Value) (fit : Bool) 
       let (terms,tag) ← if fit then do
         let c ← fitConsumers? flat specs
         let joint ← c.jointLayout?
-        if !joint.valid || joint.mapping.isSome || c.linear.any (fun consumer =>
+        if !joint.valid || joint.mapping.isSome || joint.vector.isSome || c.linear.any (fun consumer =>
           match consumer.outputTag.source with
           | .linear l => l.design.terms.flatten.any l.design.responses.contains ||
               (consumer.offset && consumer.layout.design.responses.getLast?.any l.design.responses.contains)
@@ -1646,25 +1765,34 @@ def compileTemporalMoments? (s : PackedSpace) (partitions : Value) (fit : Bool) 
         if used.length != pairs.length then none else
         some (joint.monomials,Value.product header (.product (jointFitLayoutValue joint) specs))
       else some (← linearTerms? specs,.mk .nat 0)
-      let (program,rows) ← compileEqualityMoments? align.outputDomain none (fun _ _ => 0)
+      let coordinate := flat.vector.elementDomain.bindCoordinates
+      let (program,rows,_) ← compileEqualityMomentsProfileWithEval? align.outputDomain none (fun _ _ => 0)
         (← terms.toArray.mapM fun term => do
-          let indices ← term.mapM fun ref => do
-            let _ ← ref.index? flat.vector.elementDomain
-            return ((flat.vector.elementDomain.fields.toList.take ref.1).map (·.width)).sum + ref.2
-          return [⟨.singleton,.all,indices,[],1⟩]) true
-      let program : MomentDatasetProgram d := program.pullback align.eval
+          return [⟨.singleton,.all,← term.mapM coordinate,[],1⟩]) true none false
+      let logical : MomentDatasetProgram d := program.program.pullback align.eval
         (fun xs hx => align.valid xs ⟨⟨trivial,hx.1.2⟩,hx.2⟩)
         (fun h => h.mapUnits _)
-      return (program,rows,tag,lags)
+      let features := momentReductionFeatures (w.fields refs)
+      let temporal : TemporalMomentProgram d :=
+        ⟨logical,fun b => (program.run (b.windowPairRows p w refs features)).data,fun b => by
+          rw [b.windowPairRows_eq]
+          exact congrArg FloatArray.data (program.sound (align.eval b.units))⟩
+      return (temporal,rows,tag,lags)
     else none
   let (first,rows,tag,lags) ← compile head
   let (program,rows,tags,_) ← rest.foldlM (fun (program,rows,tags,seen) item => do
     let (next,more,tag,lags) ← compile item
     if seen.contains lags then none else
-    return (program.append next,rows ++ more.map (·.map fun (i,q) => (program.width+i,q)),
+    return (program.append next,rows ++ more.map (·.map fun (i,q) => (program.program.width+i,q)),
       tags.push tag,lags::seen)) (first,rows,#[tag],[lags])
-  return packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩
-    (← program.toTransformation?) (some (.product (.list tags) (.list (rows.map momentSparseRowValue).toArray)))
+  let tx ← program.program.toTransformationWithEval?
+  let views := some (.product (.list tags) (.list (rows.map momentSparseRowValue).toArray))
+  match batch with
+  | none => return packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ tx.val views
+  | some schema =>
+    let lifted := MomentBatchDomain.liftUnitsWith schema tx.val (fun b => ⟨program.run b⟩)
+      (fun b _ => (congrArg FloatArray.mk (program.sound b)).trans (tx.property b.units).symm)
+    return packTransformation ⟨.momentBatch,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ lifted views
 
 @[export odp_lean_make_temporal_fit_layout]
 def ffiMakeTemporalFitLayout (s : PackedSpace) (partitions : Value) : Option Packed :=
@@ -1674,49 +1802,18 @@ def ffiMakeTemporalFitLayout (s : PackedSpace) (partitions : Value) : Option Pac
 def ffiMakeTemporalMomentViews (s : PackedSpace) (partitions : Value) : Option Packed :=
   compileTemporalMoments? s partitions false
 
-def TemporalFitPart.translate? (source target : TemporalFitPart) (tag : FitPlanLayout) :
-    Option FitPlanLayout := do
-  let .linear l := tag.source | none
-  let d ← source.joint.inputDomain?
-  let translate : LinearFieldRef → Option LinearFieldRef := fun (i,j) => do
-    let ref ← target.refs[i]?
-    return (← source.refs.findIdx? (· == ref),j)
-  let design := l.design
-  let responses ← design.responses.mapM translate
-  let terms ← design.terms.mapM (·.mapM translate)
-  let weight ← design.weight.mapM translate
-  let design := { design with responses,terms,weight }
-  let layout : LinearFitLayout := ⟨d,design⟩
-  if !layout.valid then none else some ⟨.linear layout,none,none⟩
+def bindTemporalFit? (p : Packed) : Option BoundTemporalFit := do
+  let (domain,_) ← momentUnitSpace? p.inputSpace
+  let (schema,width,rows) ← fitPlanRows? p
+  BoundTemporalFit.bind? domain (← temporalFitParts? schema) width rows
 
-def temporalFitSelect? (source target : Packed) :
-    Option (List (TemporalFitPart × TemporalFitPart × Nat) × Nat × List (List (Nat × Rat))) := do
-  let ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ := source.inputSpace | none
-  let ⟨⟨.momentShared,.symmetric⟩,e,_,_⟩ := target.inputSpace | none
-  if d != e then none else
-  let (schema,width,rows) ← fitPlanRows? source
-  let (tags,_,_) ← fitPlanRows? target
-  let source ← temporalFitParts? schema
-  let target ← temporalFitParts? tags
-  let indexed := (source.foldl (fun (start,parts) p =>
-    (start+p.joint.monomials.length,(p,start)::parts)) (0,[])).2
-  let selected ← target.mapM fun t => do
-    let (s,start) ← indexed.find? (fun (p,_) => p.lags == t.lags)
-    let required := t.consumers.linear.flatMap fun c => c.tag :: c.auxiliary
-    let _ ← required.mapM fun r => do s.joint.selection? (← s.translate? t r)
-    return (s,t,start)
-  return (selected,width,rows)
-
-@[export odp_lean_fit_temporal_release]
-def ffiFitTemporalRelease (source target : Packed) (release : Value) (firstStage : UInt8) : Option Value := do
-  if firstStage > 1 then none else
-  let (selected,width,rows) ← temporalFitSelect? source target
-  let data ← (← fitDecode? width rows release).data.mapM decodeFloat
-  let results ← selected.mapM fun (s,t,start) => do
-    let get ← s.joint.selector? (data.extract start (start+s.joint.monomials.length))
-    let select := fun r => (s.translate? t r).bind get
+def temporalFitRead? (spans : List BoundTemporalPart) (width : Nat)
+    (rows : List (List (Nat × Rat))) (release : Value) (firstStage : Bool) : Option Value := do
+  let data := (← fitDecodeSlots? width rows release).data.map decodeFloat
+  let results ← spans.mapM fun ⟨t,binding,start⟩ => do
+    let select ← binding.summaryReader.selector? (data.extract start (start+binding.width))
     let stages := t.consumers.linear.map fun c =>
-      if firstStage == 0 then some c else match c.estimator with
+      if !firstStage then some c else match c.estimator with
       | .iv _ =>
         let layout := { c.layout with design := { c.layout.design with responses := c.layout.design.responses.dropLast } }
         some { c with layout, estimator := .leastSquares 0 }
@@ -1740,26 +1837,36 @@ def ffiFitTemporalRelease (source target : Packed) (release : Value) (firstStage
         (.product (.mk .bool (mass.any (· ≤ 0))) (.optional diagnostics)))
   return .list results.toArray
 
+/-- Refit only through the visible temporal view, while reading the original
+    physical draw once. Matching a hidden root window is not sufficient. -/
+@[export odp_lean_fit_temporal_release]
+def ffiFitTemporalRelease (source visible target : Packed) (release : Value) (firstStage : UInt8) : Option Value := do
+  if firstStage > 1 then none else
+  let view ← bindTemporalFit? visible
+  let target ← bindTemporalFit? target
+  let targetIndices ← view.selection? target
+  let root ← bindTemporalFit? source
+  let viewIndices := (← root.selection? view).toArray
+  let rootRows := root.rows.toArray
+  let targetRows ← targetIndices.mapM fun i => do rootRows[← viewIndices[i]?]?
+  temporalFitRead? target.parts root.physicalWidth targetRows release (firstStage == 1)
+
+def temporalFitPostprocess? (p : Packed) : Option FitPostprocess := do
+  let bound ← bindTemporalFit? p
+  let _ ← bound.selection? bound
+  return fun keep draw => .optional (do
+    let states ← temporalFitRead? bound.parts bound.physicalWidth bound.rows draw false
+    return if keep then .product states draw else states)
+
 @[export odp_lean_temporal_fit_selection]
 def ffiTemporalFitSelection (source target : Packed) : Option Value := do
-  let (selected,_,_) ← temporalFitSelect? source target
-  let all ← selected.mapM fun (s,t,start) => do
-    let remap (term : LinearTerm) := term.mapM fun (i,j) => do
-      let ref ← t.refs[i]?
-      return (← s.refs.findIdx? (· == ref),j)
-    t.joint.monomials.mapM fun term => do
-      let mapped ← remap term
-      return start + (← s.joint.monomials.findIdx? (· == mapped))
-  return .mk .natList all.flatten
+  let source ← bindTemporalFit? source
+  let target ← bindTemporalFit? target
+  return .mk .natList (← source.selection? target)
 
-/-- Bind one grouped formula to the existing equality workload. The optional
-    factor is appended inside each complete protected unit. -/
-def makeGroupedLinearLayout? {K : Type} (d : MomentGroupedDomain K) (carrier : Nat)
-    (key : SpaceKey) (desc : Value) (person : List Nat) (columns : List (List Nat)) (random : Bool) (panel : Nat)
-    (pack : Transformation (MomentGroupedDomain K) SymmetricDistance
-      FloatArrayDomain (L2Distance Rat) → Packed)
-    (packRows : Transformation (MomentGroupedDomain K) SymmetricDistance
-      (MomentGroupedDomain K) SymmetricDistance → Packed) : Option Packed := do
+def groupedLinearLayout? {K : Type} (d : MomentGroupedDomain K) (carrier : Nat)
+    (desc : Value) (person : List Nat) (columns : List (List Nat)) (random : Bool) (panel : Nat) :
+    Option (GroupedLinearLayout × Option FitFactor) := do
   let unit := d.vector.elementDomain
   let row := unit.vector.elementDomain
   if row.time.isSome || unit.vector.size.isSome || d.vector.size.isSome then none else
@@ -1775,7 +1882,17 @@ def makeGroupedLinearLayout? {K : Type} (d : MomentGroupedDomain K) (carrier : N
       let f ← fitFactor? (← desc.second)
       pure (← f.expand? flat (← readDesign (← desc.first)),some f) : Option (LinearFitLayout × Option FitFactor))
   let tag : GroupedLinearLayout := ⟨⟨.linear l,none,factor.map (fun f => ⟨[f]⟩)⟩,person,columns,unit.maxRows,carrier,random,panel⟩
-  if !tag.valid then none else
+  if tag.valid then some (tag,factor) else none
+
+/-- Bind one grouped formula to the existing equality workload. The optional
+    factor is appended inside each complete protected unit. -/
+def makeGroupedLinearLayout? {K : Type} (d : MomentGroupedDomain K) (carrier : Nat)
+    (key : SpaceKey) (desc : Value) (person : List Nat) (columns : List (List Nat)) (random : Bool) (panel : Nat)
+    (pack : Transformation (MomentGroupedDomain K) SymmetricDistance
+      FloatArrayDomain (L2Distance Rat) → Packed)
+    (packRows : Transformation (MomentGroupedDomain K) SymmetricDistance
+      (MomentGroupedDomain K) SymmetricDistance → Packed) : Option Packed := do
+  let (tag,factor) ← groupedLinearLayout? d carrier desc person columns random panel
   let mapped ← factor.mapM (·.groupedRows? d)
   let target := mapped.elim d (·.outputDomain)
   let (program,rows) ← compileEqualityMoments? target none (fun _ _ => 0) (← tag.requests?) true
@@ -1783,6 +1900,54 @@ def makeGroupedLinearLayout? {K : Type} (d : MomentGroupedDomain K) (carrier : N
   let p ← mapped.elim (some p) (fun t => ((packRows t).chain p).toOption)
   if p.input != key then none else
   return p.withMomentViews (.product (groupedLinearTag tag) (.list (rows.map momentSparseRowValue).toArray))
+
+def packedGroupedFactorFields? (raw : MomentFieldDomain) (s : MomentInputSchema)
+    (f : FitFactor) : Option (MomentFieldDomain × List Nat) := do
+  let _ ← raw.fields[f.column]?
+  return (⟨raw.fields.set! f.column ⟨1,(f.width-1 : Nat),true⟩⟩,← s.factorLanesFor? [f.column])
+
+def packedGroupedFactorDomain? (raw : MomentGroupedDomain (List Nat)) (s : MomentInputSchema)
+    (f : FitFactor) : Option (MomentGroupedDomain (List Nat) × List Nat) := do
+  let unit := raw.vector.elementDomain
+  let row := unit.vector.elementDomain
+  if unit.vector.size.isSome || raw.vector.size.isSome then none else
+  let (logical,lanes) ← packedGroupedFactorFields? row.row s f
+  let _ ← packedFactorRow? row.row logical s ⟨[f]⟩ lanes
+  return ({raw with vector := {raw.vector with elementDomain :=
+    {unit with vector := {unit.vector with elementDomain := {row with row := logical}}}}},lanes)
+
+/-- The same expanded domain certifies the grouped workload, but the runtime
+    reads each required operand from the packed coordinates. -/
+def compilePackedGroupedFactor? (raw : MomentGroupedDomain (List Nat)) (s : MomentInputSchema)
+    (desc : Value) (person : List Nat) (columns : List (List Nat)) (random : Bool) (panel : Nat)
+    (f : FitFactor) : Option Packed := do
+  let fields := raw.vector.elementDomain.vector.elementDomain.row
+  -- Restore the logical marker domain for public binding, but do not build
+  -- that intermediate carrier when evaluating the transformation.
+  let (logicalInput,lanes) ← packedGroupedFactorDomain? raw s f
+  let logical := logicalInput.vector.elementDomain.vector.elementDomain.row
+  let factors : FitFactorSet := ⟨[f]⟩
+  let (tag,some checkedFactor) ← groupedLinearLayout? logicalInput 1 desc person columns random panel | none
+  if checkedFactor != f then none else
+  let design ← packedFactorDesign? fields logical (factors.fields logical) s factors lanes
+  let bridge ← design.unitTransformation? raw
+  let target := bridge.val.outputDomain
+  let key : List Nat → Nat → Nat := fun _ _ => 0
+  let (p,rows,_) ← compileEqualityMomentsProfileWithEval? target none key (← tag.requests?) true none false
+  let t ← p.program.toTransformationWithEval?
+  let features := momentReductionFeatures target.vector.elementDomain.vector.elementDomain.row
+  let mapped : MomentBatchRowMap s fields target.vector.elementDomain.vector.elementDomain.row :=
+    bridge.property.2.1.symm ▸ design
+  let run b := if h : b.schema = s then p.run ((mapped.unitReader b h).pairRows b features (fun _ _ => 0))
+    else ⟨#[]⟩
+  have sound b (h : b.schema = s) : run b = t.val.eval (bridge.val.eval b) := by
+    dsimp only [run]
+    rw [dite_eq_left h, MomentBatchUnitReader.pairRows_eq _ b features key _ (fun _ => rfl),
+      t.property, ← p.sound, bridge.property.2.2]
+    simp [MomentBatchUnitReader.units,MomentBatchRowMap.unitReader,mapped,MomentBatchRowMap.cast_row,features]
+  let tx ← MomentBatchDomain.runUnitsAfter? raw s bridge.val bridge.property.1 t.val run sound
+  return packTransformation ⟨.momentBatch,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ tx
+    (some (.product (groupedLinearTag tag) (.list (rows.map momentSparseRowValue).toArray)))
 
 @[export odp_lean_make_grouped_linear_layout]
 def ffiMakeGroupedLinearLayout (s : PackedSpace) (desc spec : Value) : Option Packed := do
@@ -1800,6 +1965,14 @@ def ffiMakeGroupedLinearLayout (s : PackedSpace) (desc spec : Value) : Option Pa
     makeGroupedLinearLayout? d 1 ⟨.momentShared,.symmetric⟩ desc person columns random panel
       (fun t => packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t none)
       (fun t => packTransformation ⟨.momentShared,.symmetric⟩ ⟨.momentShared,.symmetric⟩ t none)
+  | ⟨⟨.momentBatch,.symmetric⟩,.units d schema,_,_⟩ =>
+    if let some f := (desc.second.bind fitFactor?) then
+      compilePackedGroupedFactor? d schema desc person columns random panel f
+    else
+      let (tag,none) ← groupedLinearLayout? d 1 desc person columns random panel | none
+      let (tx,rows) ← compilePackedEqualityViews? d schema [] (← tag.requests?)
+      return packTransformation ⟨.momentBatch,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ tx
+        (some (.product (groupedLinearTag tag) (.list (rows.map momentSparseRowValue).toArray)))
   | _ => none
 
 def ffiCompileMomentReductions? {K : Type} (d : MomentGroupedDomain K)
@@ -1928,12 +2101,98 @@ def personLowerScalarCalendar {d : MomentGroupedDomain (List Nat)} (p : MomentPe
     lower.getD r
   | _ => r
 
+/-- Checked packed lag planning. The time slot still identifies a physical
+index lane; only equality atoms use the logical key projection. Validate even
+atoms removed by canonicalization, so a cancelled atom cannot hide a bad slot. -/
+def compilePackedLagViews? (d : MomentGroupedDomain (List Nat)) (s : MomentInputSchema)
+    (slots : List (List Nat)) (logical : Array MomentLagRequest) :
+    Option (Transformation MomentBatchDomain SymmetricDistance FloatArrayDomain (L2Distance Rat) ×
+      List (List (Nat × Rat))) := do
+  if !packedUnitSchemaMatches d s then none else
+  let ps ← s.keyProjections? slots
+  let p ← momentPersonCalendar? d
+  let features := momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row
+  if !logical.all (fun r => r.all (fun (_,a) =>
+      a.valid features.size && a.key.all (fun j => j < ps.val.size))) then none else
+  let layout ← compileMomentLagViews? logical #[] (momentLagScalarRepresentative (d := p.domain) features)
+  let l ← compileMomentLagReductionWithEval? d features layout.physical (MomentKeyProjection.logicalKey ps.val)
+  let t ← l.program.toTransformationWithEval?
+  let rows := List.ofFn fun i : Fin logical.size =>
+    (layout.views i).weights.map fun (j,q) => (j.val,q)
+  let run b := ⟨l.run (b.projectedLagRows s ps.val features l.calendar.time l.calendar.slots)⟩
+  return (MomentBatchDomain.liftUnitsWith s t.val run (fun b h => by
+    dsimp only [run]
+    rw [b.projectedLagRows_eq s ps.val features h,l.sound,t.property]),rows)
+
+structure PersonMomentProgram (d : MomentGroupedDomain (List Nat)) where
+  program : MomentDatasetProgram d
+  batch : Option {run : MomentBatch → MomentBatchUnitReader d.vector.elementDomain.vector.elementDomain.row → FloatArray //
+    ∀ b reader, run b reader = ⟨(program.compute (reader.units b)).val⟩} := none
+
+/-- `none` keeps legacy physical slot numbering; an explicit plan uses
+    logical slots, even when the projection array is empty. -/
+abbrev PersonKeyPlan := Option (Array MomentKeyProjection)
+
+def personKeyRead (keys : PersonKeyPlan) : List Nat → Nat → Nat :=
+  keys.elim (fun k j => k[j]?.getD 0) MomentKeyProjection.logicalKey
+
+def personPackedKey (keys : PersonKeyPlan) (b : MomentBatch) (row slot : Nat) : Nat :=
+  match keys with
+  | none => b.keyAt row slot 0
+  | some ps => (MomentKeyProjection.read? ps (fun j => b.keyAt row j 0) slot).getD 0
+
+theorem personPackedKey_eq (keys : PersonKeyPlan) (b : MomentBatch) (row : Nat) :
+    personPackedKey keys b row = personKeyRead keys (b.keyedAt row).1 := by
+  funext slot
+  cases keys with
+  | none => exact b.keyAt_eq row slot 0
+  | some ps => exact congrArg (·.getD 0) (b.projectedKey_eq ps row slot)
+
+def personPairReader {d : MomentFieldDomain} (keys : PersonKeyPlan)
+    (features : Array (MomentFieldIndex d)) (b : MomentBatch) (reader : MomentBatchUnitReader d) :=
+  reader.pairRows b features (personPackedKey keys b)
+
+theorem personPairReader_eq {d : MomentFieldDomain} (keys : PersonKeyPlan)
+    (features : Array (MomentFieldIndex d)) (b : MomentBatch) (reader : MomentBatchUnitReader d) :
+    personPairReader keys features b reader = (reader.units b).map
+      (List.map (momentPairLift (personKeyRead keys) features)) :=
+  reader.pairRows_eq b features _ _ (personPackedKey_eq keys b)
+
+def personLagReader {d : MomentFieldDomain} (keys : PersonKeyPlan)
+    (features : Array (MomentFieldIndex d)) (b : MomentBatch) (reader : MomentBatchUnitReader d) (time slots : Nat) :=
+  let observe := reader.observe features (personPackedKey keys b)
+  b.mapUnitRows fun row => (b.keyAt row time slots,observe row)
+
+theorem personLagReader_eq {d : MomentFieldDomain} (keys : PersonKeyPlan)
+    (features : Array (MomentFieldIndex d)) (b : MomentBatch) (reader : MomentBatchUnitReader d) (time slots : Nat) :
+    personLagReader keys features b reader time slots = (reader.units b).map
+      (fun rows => momentLagLift time slots features rows (personKeyRead keys)) := by
+  simp only [personLagReader,momentLagLift,MomentBatchUnitReader.units,MomentBatch.mapUnitRows,List.map_map,
+    Function.comp_def,reader.observe_eq b features _ _ (personPackedKey_eq keys b),b.keyAt_eq]
+
+def personMomentProgramWithEval {d : MomentGroupedDomain (List Nat)}
+    (features : Array (MomentFieldIndex d.vector.elementDomain.vector.elementDomain.row)) (keys : PersonKeyPlan)
+    (pair : EqualityMomentProgram d (personKeyRead keys))
+    (lag : MomentLagProgram d features (personKeyRead keys)) (calendar : MomentDatasetProgram d)
+    (calendarRun : {f : MomentBatch → MomentBatchUnitReader d.vector.elementDomain.vector.elementDomain.row → Array Float //
+      ∀ b reader, f b reader = (calendar.compute (reader.units b)).val}) :
+    PersonMomentProgram d :=
+  let pairFeatures := momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row
+  ⟨(pair.program.append lag.program).append calendar,
+    some ⟨fun b reader => ⟨(pair.run (personPairReader keys pairFeatures b reader)).data ++
+      lag.run (personLagReader keys features b reader lag.calendar.time lag.calendar.slots) ++ calendarRun.val b reader⟩,
+      fun b reader => by
+        dsimp only
+        rw [personPairReader_eq,personLagReader_eq,pair.sound,lag.sound,calendarRun.property]
+        rfl⟩⟩
+
 /-- All reductions operate on the same original person records. Direct
     calls preserve request order by an isometric permutation. -/
-def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Value)
+def ffiCompilePersonMomentsWithEval? (d : MomentGroupedDomain (List Nat)) (requests : Value)
     (logical : Option Value) (parsed : Option (List (List PersonMomentRequest)) := none)
-    (allocation : Option MomentPairAllocation := none) (profile : Bool := false) :
-    Option (MomentDatasetProgram d × Option Value × List Value) := do
+    (allocation : Option MomentPairAllocation := none) (profile : Bool := false)
+    (keys : PersonKeyPlan := none) : Option (PersonMomentProgram d × Option Value × List Value) := do
+  if keys.isSome && logical.isNone then none else
   let rs ← momentRequestList? requests
   let original ← logical.elim (some rs) momentRequestList?
   let groups ← parsed <|> original.mapM personMomentRequests?
@@ -1947,13 +2206,15 @@ def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Va
   let pairRequests := workload.filterMap fun | .equality r => some r | _ => none
   let lagRequests := workload.filterMap fun | .lag r => some r | _ => none
   let calendarRequests := workload.filterMap fun | .calendar r => some r | _ => none
-  let (pair,pairRows,pairAudit) ← compileEqualityMomentsProfile? d none (fun k j => k[j]?.getD 0)
-    pairRequests.toArray logical.isSome allocation profile
-  let _ ← if lagRequests.all (fun r => r.all (fun (_,a) => a.valid features.size)) then some () else none
+  let (pairEval,pairRows,pairAudit) ← compileEqualityMomentsProfileWithEval? d (keys.map (·.size))
+    (personKeyRead keys) pairRequests.toArray logical.isSome allocation profile
+  let pair := pairEval.program
+  if !lagRequests.all (fun r => r.all (fun (_,a) =>
+      a.valid features.size && a.key.all (fun j => keys.all (fun ps => j < ps.size)))) then none else
   if logical.isSome then
     let physical ← personSharedCalendarRequests? calendar features rs lagRequests sparse
     let (blocks,checked) ← compileCheckedCalendarViews? calendar.domain physical calendarRequests true
-    let p ← calendar.program? blocks
+    let ⟨p,calendarRun⟩ ← calendar.programWithReader? blocks
     let mut seeds : Array (Nat × MomentLagRequest) := #[]
     let mut offset := 0
     if !lagRequests.isEmpty then
@@ -1966,7 +2227,9 @@ def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Va
     let layout ← compileMomentLagViews? lagRequests.toArray proposals
       (momentLagScalarRepresentative (d := calendar.domain) features)
     if layout.physical.extract 0 proposals.size != proposals then none else
-    let lag ← compileMomentLagReduction? d features (layout.physical.extract proposals.size layout.physical.size)
+    let lagEval ← compileMomentLagReductionWithEval? d features
+      (layout.physical.extract proposals.size layout.physical.size) (personKeyRead keys)
+    let lag := lagEval.program
     let mut lags ← (List.finRange lagRequests.toArray.size).mapM fun i =>
       (layout.views i).weights.mapM fun (j,q) => do
         if j.val < seeds.size then
@@ -1999,6 +2262,7 @@ def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Va
         let physical := layout.physical.extract proposals.size layout.physical.size
         (momentPrecisionGroups physical (momentLagJointSignature features)).mapM fun b => do
           let e ← momentLagEnergy? calendar features (momentPairMagnitude_nonneg features h) (b.map Prod.fst)
+            (personKeyRead keys)
           pure (momentPrecisionBlock (b.map (pair.width+·.2)) e.sqBound (lag.errorSq/(momentSqrtUpper lag.width)^2))
       else none
       else some []
@@ -2010,7 +2274,8 @@ def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Va
         calendarAudit := calendarAudit ++ [momentPrecisionBlock ((List.range width).map (first+·))
           b.unit.sqBound p.errorSq]
         first := first+width
-    return ((pair.append lag).append p,some (.list rows),pairAudit ++ lagAudit ++ calendarAudit)
+    return (personMomentProgramWithEval features keys pairEval lagEval p calendarRun,
+      some (.list rows),pairAudit ++ lagAudit ++ calendarAudit)
   else
     let lag ← compileMomentLagReduction? d features lagRequests.toArray
     let physical ← calendarRequests.mapM (personCalendarPhysicalRequest? calendar.domain)
@@ -2036,40 +2301,41 @@ def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Va
         orders := rest
         ids := ids ++ (order.map (offset+·)).toArray
         offset := offset+order.length
-    return (← ((pair.append lag).append p).reorder? ids,none,[])
+    return (⟨← ((pair.append lag).append p).reorder? ids,none⟩,none,[])
 
-structure MixedFitLayout where
-  fixed : LinearFitLayout
-  blocks : List (Nat × List LinearTerm)
-  lag : Bool
-  factor : Option FitFactor
-
-def MixedFitLayout.base (l : MixedFitLayout) : FitPlanLayout :=
-  ⟨.linear l.fixed,none,l.factor.map (fun f => ⟨[f]⟩)⟩
-
-def MixedFitLayout.endpoints (l : MixedFitLayout) : List LinearTerm :=
-  (if l.fixed.design.intercept then [[]] else []) ++ l.fixed.design.terms ++ l.fixed.design.responses.map (fun y => [y])
-
-def MixedFitLayout.residualIndex (l : MixedFitLayout) : Nat :=
-  (l.blocks.map fun (_,terms) => (mixedTriangle terms.length).size).sum
-
-def MixedFitLayout.count (l : MixedFitLayout) : Nat := l.residualIndex + 1 + l.lag.toNat
+def ffiCompilePersonMoments? (d : MomentGroupedDomain (List Nat)) (requests : Value)
+    (logical : Option Value) (parsed : Option (List (List PersonMomentRequest)) := none)
+    (allocation : Option MomentPairAllocation := none) (profile : Bool := false) :
+    Option (MomentDatasetProgram d × Option Value × List Value) := do
+  let (p,vs,audit) ← ffiCompilePersonMomentsWithEval? d requests logical parsed allocation profile
+  return (p.program,vs,audit)
 
 def readMixedFitLayout? (tag : Value) : Option MixedFitLayout := do
-  let [11,lag] ← (← tag.first).as .natList | none
+  let (lag,panel,projected) ← match (← tag.first).as .natList with
+    | some [11,lag] => some (lag,0,false)
+    | some [11,lag,panel] => some (lag,panel,false)
+    | some [11,lag,panel,1] => some (lag,panel,true)
+    | _ => none
+  if lag > 1 || panel > 7 then none else
   let body ← tag.second
   let p ← readFitPlanLayout? (← body.first)
   let .linear fixed := p.source | none
-  let vs ← fitTuple? (← body.second)
+  let data ← body.second
+  let (blocks,keySlots) ← if projected then do
+    let keys ← (← fitTuple? (← data.second)).mapM (·.as .natList)
+    pure (← data.first,some keys)
+    else some (data,none)
+  let vs ← fitTuple? blocks
   let blocks ← vs.mapM fun v => do
     let g ← (← v.first).as .nat
     return (g, ← linearTerms? (← v.second))
   let factor ← p.factor.mapM fun s => do
     let [f] := s.factors | none
     some f
-  return ⟨fixed,blocks,lag == 1,factor⟩
+  return ⟨fixed,blocks,lag == 1,factor,panel,keySlots⟩
 
-def makeMixedFitLayout? (d : MomentGroupedDomain (List Nat)) (design blocks : Value) (lag : Bool) :
+def makeMixedFitLayout? (d : MomentGroupedDomain (List Nat)) (design blocks : Value) (lag : Bool)
+    (panel : Nat := 0) (keySlots : Option (List (List Nat)) := none) :
     Option (MixedFitLayout × Value) := do
   let unit := d.vector.elementDomain
   let row := unit.vector.elementDomain
@@ -2079,50 +2345,46 @@ def makeMixedFitLayout? (d : MomentGroupedDomain (List Nat)) (design blocks : Va
     let f ← fitFactor? (← design.second)
     let s ← read (← design.first)
     pure (← f.expand? domain s,some f)
-  let s := fixed.design
   let base : FitPlanLayout := ⟨.linear fixed,none,factor.map (fun f => ⟨[f]⟩)⟩
-  let tag := Value.product (.mk .natList [11,lag.toNat]) (.product (fitPlanLayoutValue base) blocks)
+  let header := [11,lag.toNat] ++ (if let some _ := keySlots then [panel,1]
+    else if panel == 0 then [] else [panel])
+  let data := keySlots.elim blocks (fun ks => .product blocks (.list (ks.map (.mk .natList ·)).toArray))
+  let tag := Value.product (.mk .natList header) (.product (fitPlanLayoutValue base) data)
   let l ← readMixedFitLayout? tag
-  let validBlock (b : Nat × List LinearTerm) : Bool :=
-    !b.2.isEmpty && (b.2.map normalizeLinearTerm).eraseDups.length == b.2.length &&
-      b.2.flatten.all (fun ref => !s.responses.contains ref && (ref.index? row.row).isSome &&
-        factor.all (fun f => ref.1 != f.column)) &&
-      row.time.all (fun | .key i _ => b.1 == 0 || b.1 - 1 != i)
-  let axes := l.blocks.flatMap fun (g,terms) => terms.map (fun t => (g,normalizeLinearTerm t))
-  if !fixed.valid || s.responses.length != 1 || s.weight.isSome ||
-      axes.eraseDups.length != axes.length || !l.blocks.all validBlock ||
-      (lag && row.time.isNone) || unit.vector.size.isSome || d.vector.size.isSome then none else
-  return (l,tag)
+  if !l.validFor d then none else some (l,tag)
 
-def MixedFitLayout.requests? (l : MixedFitLayout) : Option (Array MomentCovarianceRequest) := do
-  let indices (term : LinearTerm) := term.mapM fun ref => do
-    let _ ← ref.index? l.fixed.fields
-    return ((l.fixed.fields.fields.toList.take ref.1).map (·.width)).sum+ref.2
-  let groups ← l.blocks.mapM fun (g,terms) => do
-    let a ← terms.mapM indices
-    return mixedRandomComponents (.equality (if g == 0 then .privacyUnit else .key (g-1))) a.toArray
-  let residual : MomentPairComponent := ⟨.equality .singleton,[(1,[],[])]⟩
-  let adjacent : MomentPairComponent := ⟨.lagOne,[(1,[],[])]⟩
-  let cs := groups.toArray.flatten.toList ++ [residual] ++ (if l.lag then [adjacent] else [])
-  return momentPairRegressionRequests (← l.endpoints.mapM indices) cs
+def compileSharedEqualityViews? (d : MomentGroupedDomain (List Nat))
+    (groups : List (List PersonMomentRequest)) (allocation : Option MomentPairAllocation) (profile : Bool)
+    (keys : PersonKeyPlan := none) : Option (EqualityMomentProgram d (personKeyRead keys) × Value × List Value) := do
+  let groups ← groups.mapM (List.mapM fun | .equality r => some r | _ => none)
+  let (p,rows,audit) ← compileEqualityMomentsProfileWithEval? d (keys.map (·.size))
+    (personKeyRead keys) groups.flatten.toArray true allocation profile
+  let mut rest := rows
+  let mut views := #[]
+  for g in groups do
+    views := views.push (.list ((rest.take g.length).map momentSparseRowValue).toArray)
+    rest := rest.drop g.length
+  return (p,.list views,audit)
+
+def compileSharedPairViewsWithEval? (d : MomentGroupedDomain (List Nat))
+    (groups : List (List PersonMomentRequest)) (allocation : Option MomentPairAllocation) (profile : Bool := false)
+    (keys : PersonKeyPlan := none) : Option (PersonMomentProgram d × Value × List Value) := do
+  if d.vector.elementDomain.vector.elementDomain.time.isSome then
+    let empty := Value.product (.mk .nat 0) (.mk .nat 0)
+    let (p,vs,audit) ← ffiCompilePersonMomentsWithEval? d empty (some empty) (some groups) allocation profile keys
+    return (p, ← vs, audit)
+  else
+    let (p,views,audit) ← compileSharedEqualityViews? d groups allocation profile keys
+    let features := momentReductionFeatures d.vector.elementDomain.vector.elementDomain.row
+    return (⟨p.program,some ⟨fun b reader => p.run (personPairReader keys features b reader),fun b reader => by
+      dsimp only
+      rw [personPairReader_eq, p.sound]⟩⟩,views,audit)
 
 def compileSharedPairViews? (d : MomentGroupedDomain (List Nat))
     (groups : List (List PersonMomentRequest)) (allocation : Option MomentPairAllocation) (profile : Bool := false) :
     Option (MomentDatasetProgram d × Value × List Value) := do
-  if d.vector.elementDomain.vector.elementDomain.time.isSome then
-    let empty := Value.product (.mk .nat 0) (.mk .nat 0)
-    let (p,vs,audit) ← ffiCompilePersonMoments? d empty (some empty) (some groups) allocation profile
-    return (p, ← vs, audit)
-  else
-    let groups ← groups.mapM (List.mapM fun | .equality r => some r | _ => none)
-    let (p,rows,audit) ← compileEqualityMomentsProfile? d none (fun k j => k[j]?.getD 0)
-      groups.flatten.toArray true allocation profile
-    let mut rest := rows
-    let mut views := #[]
-    for g in groups do
-      views := views.push (.list ((rest.take g.length).map momentSparseRowValue).toArray)
-      rest := rest.drop g.length
-    return (p,.list views,audit)
+  let (p,views,audit) ← compileSharedPairViewsWithEval? d groups allocation profile
+  return (p.program,views,audit)
 
 @[export odp_lean_compile_shared_pair_views]
 def ffiCompileSharedPairViews (s : PackedSpace) (requests scaling : Value) (profile : UInt8) : Option Packed := do
@@ -2139,15 +2401,33 @@ def ffiCompileSharedPairViews (s : PackedSpace) (requests scaling : Value) (prof
   return packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ (← p.toTransformation?)
     (some (.product rows (.list audit.toArray)))
 
-@[export odp_lean_make_mixed_fit_layout]
-def ffiMakeMixedFitLayout (s : PackedSpace) (design blocks scaling : Value) (lag : UInt8) : Option Packed := do
-  let ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ := s | none
-  if lag > 1 then none else
-  let (layout,tag) ← makeMixedFitLayout? d design blocks (lag == 1)
+def mixedFitBatchKeys? (l : MixedFitLayout) (batch : Option MomentInputSchema) : Option PersonKeyPlan :=
+  match l.keySlots, batch with
+  | none, none => some none
+  | none, some b =>
+    if l.blocks.all (fun (g,_) => g == 0 || b.discrete[g-1]? == some .equality)
+    then some none else none
+  | some slots, some b => do
+    if !l.blocks.all (fun (g,_) => g ≤ slots.length) then none else
+    return some (← b.keyProjections? slots).val
+  | some _, none => none
+
+/-- Internal mixed-fit builder; the existing export keeps physical key numbering.
+    Checked projections are part of the retained layout, not supplied at refit. -/
+def makeMixedFitWithKeys? (s : PackedSpace) (design blocks scaling : Value) (mode : UInt8)
+    (keySlots : Option (List (List Nat))) : Option Packed := do
+  let (raw,batch) ← momentUnitSpace? s
+  if !batch.all (packedUnitSchemaMatches raw) then none else
+  let factor := if (linearDesign? design).isSome then none else design.second.bind fitFactor?
+  let (d,factorLanes) ← match batch, factor with
+    | some s, some f => packedGroupedFactorDomain? raw s f
+    | _, _ => some (raw,[])
+  let (layout,tag) ← makeMixedFitLayout? d design blocks (mode.toNat.testBit 0) (mode.toNat / 2) keySlots
   if layout.blocks.isEmpty then none else
+  let keys ← mixedFitBatchKeys? layout batch
   let mapped ← layout.factor.mapM (·.groupedRows? d)
   let target := mapped.elim d (·.outputDomain)
-  let logical ← layout.requests?
+  let logical ← layout.workload? d.vector.elementDomain.maxRows
   let n := layout.endpoints.length
   let g := layout.residualIndex*n*n
   let priority := (List.range (n*n-1)).map (g+·)
@@ -2157,15 +2437,45 @@ def ffiMakeMixedFitLayout (s : PackedSpace) (design blocks scaling : Value) (lag
       let gain ← decodeFloat (← scaling.as .float)
       pure (if gain == 1 then none else some (.priority priority gain))
   let parsed := logical.toList.map fun | .equality r => PersonMomentRequest.equality r | .lag r => .lag r
-  let (program,vs,_) ← compileSharedPairViews? target [parsed] allocation
+  let (program,vs,_) ← compileSharedPairViewsWithEval? target [parsed] allocation false keys
   let [rows] ← fitTuple? vs | none
-  let tx ← program.toTransformation?
-  let p := packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ tx none
-  let p ← mapped.elim (some p) (fun t =>
-    ((packTransformation ⟨.momentShared,.symmetric⟩ ⟨.momentShared,.symmetric⟩ t none).chain p).toOption)
-  return p.withMomentViews (.product tag rows)
+  let tx ← program.program.toTransformationWithEval?
+  let views := some (.product tag rows)
+  match batch with
+  | none =>
+    let p := packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ tx.val none
+    let p ← mapped.elim (some p) (fun t =>
+      ((packTransformation ⟨.momentShared,.symmetric⟩ ⟨.momentShared,.symmetric⟩ t none).chain p).toOption)
+    return p.withMomentViews (.product tag rows)
+  | some schema =>
+    let run ← program.batch
+    let out ← match layout.factor with
+      | none => some (MomentBatchDomain.liftUnitsWith schema tx.val (fun b => run.val b (b.unitReader _))
+          (fun b _ => by simpa using (run.property b (b.unitReader _)).trans (tx.property _).symm))
+      | some f => do
+        let rawFields := raw.vector.elementDomain.vector.elementDomain.row
+        let logicalFields := d.vector.elementDomain.vector.elementDomain.row
+        let targetFields := target.vector.elementDomain.vector.elementDomain.row
+        let design ← packedFactorDesign? rawFields logicalFields targetFields schema ⟨[f]⟩ factorLanes
+        let input ← design.unitTransformation? raw
+        let eval b := if h : b.schema = schema then run.val b (design.unitReader b h) else ⟨#[]⟩
+        MomentBatchDomain.runUnitsAfter? raw schema input.val input.property.1 tx.val eval (fun b h => by
+          dsimp only [eval]
+          rw [dite_eq_left h,run.property,tx.property,input.property.2.2]
+          rfl)
+    return packTransformation ⟨.momentBatch,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ out views
 
-def MixedFitLayout.fitValue? (l : MixedFitLayout) (data : Array Rat)
+@[export odp_lean_make_mixed_fit_layout]
+def ffiMakeMixedFitLayout (s : PackedSpace) (design blocks scaling : Value) (mode : UInt8) : Option Packed :=
+  makeMixedFitWithKeys? s design blocks scaling mode none
+
+@[export odp_lean_make_projected_mixed_fit_layout]
+def ffiMakeProjectedMixedFitLayout (s : PackedSpace) (design spec scaling : Value) (mode : UInt8) :
+    Option Packed := do
+  let slots ← (← fitTuple? (← spec.second)).mapM (·.as .natList)
+  makeMixedFitWithKeys? s design (← spec.first) scaling mode (some slots)
+
+def mixedFitValue? (l : MixedFitLayout) (data : Array Rat)
     (rows : Array (List (Nat × Rat))) (scale : UInt64) : Option Value := do
   let n := l.endpoints.length
   let q := l.count
@@ -2218,87 +2528,174 @@ def MixedFitLayout.fitValue? (l : MixedFitLayout) (data : Array Rat)
     .mk .bool invalidMass, .mk .bool fixedRank]
   return .product (.product (fitPlanLayoutValue l.base) (linearStateValue fit)) out
 
-def mixedDecode? (width : Nat) (rows : List (List (Nat × Rat))) (physical : Value) : Option (Array Rat) := do
+def mixedPhysical? (width : Nat) (physical : Value) : Option (Array Rat) := do
   let data ← (← physical.as .f64Array).data.mapM decodeFloat
-  if data.size != width then none else
-  rows.toArray.mapM fun row => do
-    let values ← row.mapM fun (i,w) => (data[i]?).map (· * w)
-    return values.sum
+  if data.size != width then none else some data
 
-inductive MixedComponentAxis where
-  | random (key : Nat) (left right : LinearTerm)
-  | residual
-  | lag
-  deriving DecidableEq
+def mixedFitTarget? (raw : MomentGroupedDomain (List Nat)) (batch : Option MomentInputSchema)
+    (root : MixedFitLayout) (spec : Value) : Option MixedFitLayout := do
+  if spec.as .nat == some 0 then return root
+  let some [design,blocks,lag] := fitTuple? spec | none
+  let d ← match batch, root.factor with
+    | some s, some f => (packedGroupedFactorDomain? raw s f).map Prod.fst
+    | _, _ => some raw
+  let l := (← makeMixedFitLayout? d design blocks (← lag.as .bool) 0 root.keySlots).1
+  let _ ← mixedFitBatchKeys? l batch
+  return l
 
-def MixedFitLayout.axes (l : MixedFitLayout) : List MixedComponentAxis :=
-  (l.blocks.flatMap fun (g,terms) => (mixedTriangle terms.length).toList.map fun (i,j) =>
-    .random g (normalizeLinearTerm terms[i]!) (normalizeLinearTerm terms[j]!)) ++
-    [.residual] ++ if l.lag then [.lag] else []
+structure BoundMixedRelease where
+  root : MixedFitLayout
+  physicalWidth : Nat
+  rows : Array (List (Nat × Rat))
+  domain : MomentGroupedDomain (List Nat)
+  batch : Option MomentInputSchema
 
-def MixedFitLayout.select? (source target : MixedFitLayout) : Option (List Nat) := do
-  let w := source.endpoints
-  let a := source.axes
-  let n := w.length
-  let q := a.length
-  if target.factor.any (fun f => source.factor != some f) ||
-      source.fixed.design.responses != target.fixed.design.responses then none else
-  let ws ← target.endpoints.mapM (fun t => w.findIdx? (· == t))
-  let cs ← target.axes.mapM fun axis => a.findIdx? fun x => x == axis || match axis with
-    | .random k l r => x == .random k r l
-    | _ => false
-  return (cs.flatMap fun k => ws.flatMap fun i => ws.map (fun j => k*n*n+i*n+j)) ++
-    (cs.flatMap fun i => cs.map fun j => q*n*n+i*q+j)
+def bindMixedRelease? (p : Packed) : Option BoundMixedRelease := do
+  let (d,batch) ← momentUnitSpace? p.inputSpace
+  let (tag,width,rows) ← fitPlanRows? p
+  let root ← readMixedFitLayout? tag
+  if rows.length < root.covarianceRows then none else
+  return ⟨root,width,rows.toArray,d,batch⟩
 
-@[export odp_lean_refit_mixed_covariance]
-def ffiRefitMixedCovariance (p : Packed) (physical : Value) (scale : UInt64)
-    (target : Value) : Option Value := do
-  let (schema,width,rows) ← fitPlanRows? p
-  let source ← readMixedFitLayout? schema
-  let (l,selected) ← if let some [design,blocks,lag] := fitTuple? target then do
-    let ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
-    let (l,_) ← makeMixedFitLayout? d design blocks (← lag.as .bool)
-    let indices ← source.select? l
-    pure (l, ← indices.mapM (rows[·]?))
-  else if target.as .nat == some 0 then some (source,rows) else none
-  let state := Value.optional (do l.fitValue? (← mixedDecode? width selected physical) selected.toArray scale)
-  return .product state (.list (selected.map momentSparseRowValue).toArray)
+def BoundMixedRelease.covarianceRows (source : BoundMixedRelease) : Array (List (Nat × Rat)) :=
+  source.rows.extract 0 source.root.covarianceRows
+
+/-- Bind against the visible layout, then follow its checked references to the root decoder. -/
+def BoundMixedRelease.covarianceSelection? (bound : BoundMixedRelease) (visible target : Value) :
+    Option (MixedFitLayout × Array (List (Nat × Rat))) := do
+  let resolve := fun spec =>
+    ((some spec).filter (fun v => v.as .nat != some 0)).mapM
+      (mixedFitTarget? bound.domain bound.batch bound.root)
+  let source ← resolve visible
+  let chosen ← resolve target
+  let rows ← bound.root.covarianceSelection? bound.rows source chosen
+  return (chosen.getD bound.root,rows)
+
+def mixedFitSelection? (p : Packed) (visible target : Value) :
+    Option (MixedFitLayout × Nat × List (List (Nat × Rat))) := do
+  let bound ← bindMixedRelease? p
+  let (layout,rows) ← bound.covarianceSelection? visible target
+  return (layout,bound.physicalWidth,rows.toList)
+
+@[export odp_lean_mixed_fit_selection]
+def ffiMixedFitSelection (p : Packed) (visible target : Value) : Option Value := do
+  let (_,_,rows) ← mixedFitSelection? p visible target
+  return .list (rows.map momentSparseRowValue).toArray
+
+def mixedFitRead? (l : MixedFitLayout) (rows : Array (List (Nat × Rat)))
+    (scale : UInt64) (data : Array Rat) : Option Value := do
+  mixedFitValue? l (← rows.mapM (momentDecodeSparse? data)) rows scale
+
+def BoundMixedRelease.panelSelection? (source : BoundMixedRelease) (mask : Nat) :
+    Option (GroupedLinearLayout × List (List (Nat × Rat))) := do
+  let (layout,indices) ← source.root.panelSelection? source.domain.vector.elementDomain.maxRows mask
+  let selected ← indices.mapM (source.rows[·]?)
+  return (layout,selected.toList)
+
+def mixedPanelSelection? (p : Packed) (panel : UInt8) :
+    Option (GroupedLinearLayout × Nat × List (List (Nat × Rat))) := do
+  let bound ← bindMixedRelease? p
+  let (layout,rows) ← bound.panelSelection? panel.toNat
+  return (layout,bound.physicalWidth,rows)
+
+@[export odp_lean_grouped_within_noise_ratio]
+def ffiGroupedWithinNoiseRatio (p : Packed) (release : Value) (scale : UInt64) : Option Value := do
+  let (schema,_,rows) ← fitPlanRows? p
+  let l ← readGroupedLinearTag? (← release.first)
+  let decoder ← if let some root := readGroupedLinearTag? schema then
+      if root != l then none else some rows
+    else do
+      let (panel,_,decoder) ← mixedPanelSelection? p l.panel.toUInt8
+      if panel != l then none else some decoder
+  let sigma ← decodeFloat (Float.ofBits scale)
+  let data := (← (← release.second).as .f64Array).data
+  if data.size != decoder.length || !data.all momentSlotValid || sigma < 0 then none else
+  let slots := data.map decodeFloat
+  let (d,rows) ← l.panelView? 1
+  let summary ← d.summaryLayout.decodeBlocks? (← groupedPanelRead? rows (fun i => slots[i]?.join))
+  let (diag,_,spectrum) ← fitEquilibrate? (← summary.featureGram)
+  let lambda := (← spectrum.back?).value
+  if lambda ≤ 0 then none else
+  let entries := d.summaryLayout.entries.toList
+  let variance ← (entries.zip rows).foldlM (init := (0 : Rat)) fun acc (entry,row) => do
+    let .featureProduct x z := entry | return acc
+    let pieces ← row.mapM fun (i,q) => do return (← decoder[i]?,q)
+    let energy := momentSparseAdjointEnergy (pieces.map Prod.fst).toArray (pieces.map Prod.snd).toArray
+    let i := d.design.terms.idxOf x
+    let j := d.design.terms.idxOf z
+    return acc + (if i == j then 1 else 2) * energy / (diag[i]! * diag[j]!)
+  return .mk .float (← fitRound? (sigma*sigma*variance/lambda^2)).sqrt
 
 @[export odp_lean_mixed_panel_projection]
 def ffiMixedPanelProjection (p : Packed) (physical : Value) (panel : UInt8) : Option Value := do
-  let (schema,width,rows) ← fitPlanRows? p
-  let source ← readMixedFitLayout? schema
-  let ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ := p.inputSpace | none
-  let l : GroupedLinearLayout := ⟨source.base,[0],[],
-    d.vector.elementDomain.maxRows,1,false,panel.toNat⟩
-  if panel == 0 || !l.valid || (l.personGram && !(source.axes.contains (.random 0 [] []))) then none else
-  let logical := (← source.requests?).map fun | .equality r => r | .lag _ => []
-  let selected ← (← l.requests?).mapM fun r => do
-    let j ← logical.findIdx? (fun v => (momentCollectMonomials (v.terms 1)).Perm
-      (momentCollectMonomials (r.terms 1)))
-    let _ ← certifyMomentPairView? logical r [(j,1)]
-    rows[j]?
-  let z ← mixedDecode? width selected.toList physical
-  let stats : FloatArray := ⟨← z.mapM fitRound?⟩
-  let states ← groupedLinearStatesValue? l stats [0]
-  return .product states (.product (.product (groupedLinearTag l) (.mk .f64Array stats))
-    (.list (selected.map momentSparseRowValue)))
+  let (l,width,rows) ← mixedPanelSelection? p panel
+  let stats ← fitDecode? width rows physical
+  return .product (.product (groupedLinearTag l) (.mk .f64Array stats))
+    (.list (rows.map momentSparseRowValue).toArray)
 
-@[export odp_lean_make_mixed_fit]
-def ffiMakeMixedFit (p : Packed) (scale : UInt64) (retain : UInt8) : Option PackedMeasurement := do
-  let (schema,width,rows) ← fitPlanRows? p
-  let l ← readMixedFitLayout? schema
-  makeFitMeasurement? p scale retain fun keep physical =>
-    let state := Value.optional (do l.fitValue? (← mixedDecode? width rows physical) rows.toArray scale)
+def mixedPanelStates? (l : GroupedLinearLayout) (rows : List (List (Nat × Rat))) (data : Array Rat) : Option Value :=
+  -- Keep the historical binary64 boundary, but fail only the readers of an overflowing row.
+  let rounded := rows.toArray.map fun row => (momentRoundSparse? data row).bind decodeFloat
+  groupedPanelStatesValue? l (fun i => rounded[i]?.join)
+
+@[export odp_lean_refit_mixed_panel]
+def ffiRefitMixedPanel (p : Packed) (physical : Value) (panel : UInt8) : Option Value := do
+  let (l,width,rows) ← mixedPanelSelection? p panel
+  mixedPanelStates? l rows (← mixedPhysical? width physical)
+
+def mixedFitStatesValue (l : MixedFitLayout) (covarianceRows : Array (List (Nat × Rat)))
+    (panel : Option (GroupedLinearLayout × List (List (Nat × Rat))))
+    (scale : UInt64) (data : Option (Array Rat)) : Value :=
+  let covariance := Value.optional (data.bind (mixedFitRead? l covarianceRows scale))
+  panel.elim covariance fun (plan,rows) =>
+    .product covariance (.optional (data.bind (mixedPanelStates? plan rows)))
+
+/-- Bind covariance and any requested panels before decoding the physical draw once.
+    A covariance projection cannot recover panel access from its hidden root. -/
+@[export odp_lean_refit_mixed_release]
+def ffiRefitMixedRelease (p : Packed) (physical : Value) (scale : UInt64)
+    (visible target : Value) (mask : UInt8) : Option Value := do
+  let bound ← bindMixedRelease? p
+  let (l,rows) ← bound.covarianceSelection? visible target
+  let panel ← if mask == 0 then some none else do
+    if visible.as .nat != some 0 then none else
+    let (plan,panelRows) ← bound.panelSelection? mask.toNat
+    if plan.base != l.base then none else
+    some (some (plan,panelRows))
+  return mixedFitStatesValue l rows panel scale (mixedPhysical? bound.physicalWidth physical)
+
+def mixedFitPostprocess? (p : Packed) (scale : UInt64) : Option FitPostprocess := do
+  let bound ← bindMixedRelease? p
+  let l := bound.root
+  let panel ← ((some l.panel).filter (· != 0)).mapM bound.panelSelection?
+  let covarianceRows := bound.covarianceRows
+  let width := bound.physicalWidth
+  return fun keep physical =>
+    let state := mixedFitStatesValue l covarianceRows panel scale (mixedPhysical? width physical)
     if keep then .product state physical else state
 
-theorem ffiMakeMixedFit_privacy (p : Packed) (scale : UInt64) (retain : UInt8)
-    (fitted : PackedMeasurement) (h : ffiMakeMixedFit p scale retain = some fitted) (d : Value) :
+def checkedFitPostprocess? (p : Packed) (specification : Value) (scale : UInt64)
+    (kind : UInt8) : Option FitPostprocess :=
+  match kind with
+  | 0 => fitPostprocess? p specification
+  | 1 => linearFitPostprocess? p specification
+  | 2 => (specification.as .nat).filter (· == 0) >>= fun _ => mixedFitPostprocess? p scale
+  | 3 => (specification.as .nat).filter (· == 0) >>= fun _ => temporalFitPostprocess? p
+  | _ => none
+
+/-- Bind the requested fitting read before building a single Gaussian measurement.
+    The kind distinguishes wire result shapes, not unchecked layout assertions. -/
+@[export odp_lean_make_checked_fit]
+def ffiMakeCheckedFit (p : Packed) (specification : Value) (scale : UInt64) (retain kind : UInt8) :
+    Option PackedMeasurement := do
+  makeFitMeasurement? p scale retain (← checkedFitPostprocess? p specification scale kind)
+
+theorem ffiMakeCheckedFit_privacy (p : Packed) (specification : Value) (scale : UInt64) (retain kind : UInt8)
+    (fitted : PackedMeasurement) (h : ffiMakeCheckedFit p specification scale retain kind = some fitted)
+    (d : Value) :
     ∃ gaussian noisy, ffiMakeGaussian p.outputSpace scale = some gaussian ∧
       p.thenMeasurement gaussian = .ok noisy ∧ fitted.map d = noisy.map d ∧
       (fitted.certified ↔ noisy.certified) := by
-  unfold ffiMakeMixedFit at h
-  obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
   obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
   exact makeFitMeasurement_privacy _ _ _ _ _ h d
 
@@ -2318,14 +2715,14 @@ def ffiCalendarWorkload? (d : MomentCalendarDomain) (requests : Value) (logical 
     Compose before numerical error accounting and noise calibration. -/
 def ffiMakeMomentsWith (s : PackedSpace) (requests : Value)
     (logical : Option Value) (reductionViews : Bool := false) : Option Packed := do
-  match s with
-  | ⟨⟨.momentRows,.symmetric⟩,d,_,_⟩ =>
+  if let some (d,batch) := momentRowSpace? s then
     if logical.isSome || reductionViews then none else
     if d.vector.size.isSome && d.vector.size != some d.maxRows then none else
     let domain := d.vector.elementDomain
-    let blocks ← compileMomentRequests? domain requests
-    let t ← makeCertifiedFieldBlocks? domain d.maxRows (blocks.flatMap id) d.vector.size.isSome
-    return packTransformation ⟨.momentRows,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t
+    let blocks := (← compileMomentRequests? domain requests).flatten
+    let t ← makeCertifiedFieldBlocksWithEval? domain d.maxRows blocks d.vector.size.isSome
+    return ← packRowMomentInput? d blocks (batch.elim .logical .batch) t.val t.property none none
+  match s with
   | ⟨⟨.momentCalendar,.symmetric⟩,d,_,_⟩ =>
     if reductionViews then none else
     if d.vector.size.isSome && d.vector.size != some d.maxRows then none else

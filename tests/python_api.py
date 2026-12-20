@@ -2370,6 +2370,30 @@ def test_linear_models():
             assert retained.noise == moments.noise
             assert mixed.make_moment_measurement(scale=sigma)(unweighted_rows).noise == retained.noise
 
+    # An unrepresentable PCA variance on a finite joint draw does not
+    # suppress a scaler or a formula reading the same immutable release.
+    tiny = dp.moments_domain(two_cols.fields, max_rows=1, fixed=True)
+    mean_model = LinearModel("y ~ 1", columns={"y": 1})
+    joint = compile_fit(tiny, models=[pca, scaler, mean_model])
+    pca_only = compile_fit(tiny, models=[pca])
+    mean_only = compile_fit(tiny, models=[mean_model])
+    draw = joint.transformation([[[0., 0.], [3.]]])
+    layout = pca_only.project_moments(joint.moments_from_release(draw)).noise.view
+    for row in layout.rows[2:]:
+        ((j, _),) = row
+        draw[j] = sys.float_info.max
+    root = joint.moments_from_release(draw, scale=.125)
+    before = root.statistics
+    selected = pca_only.project_moments(root)
+    assert selected.summary.mass == 1 and selected.summary.mass_is_public
+    assert selected.summary.feature_squares == (sys.float_info.max,) * 2
+    rejected(lambda: pca_only.fit_from_moments(root))
+    unavailable, scaled, mean = joint.fit_from_moments(root)
+    assert unavailable is None and scaled.mean_ == (0., 0.)
+    assert (mean,) == mean_only.fit_from_moments(root)
+    assert mean.predict([{}]) == [3.] and root.statistics == before
+    assert joint.fit_from_moments(root) == (None, scaled, mean)
+
     # Scaler and PCA need no declared vector response. Each formula state
     # keeps the labels of its own request, even when the physical terms agree.
     relabeled = LinearModel("target ~ a + b", columns={"a": (0, 0), "b": (0, 1), "target": 1}, alpha=.125)
@@ -2387,12 +2411,83 @@ def test_linear_models():
     formula_cover = compile_fit(two_cols, models=[no_intercept_linear, scaler, ordinary])
     assert formula_cover.fit_from_moments(native_moments) == (
         vector_states[0], standalone[0].fit_from_moments(native_moments)[0], native)
-    rejected(lambda: compile_fit(two_cols, models=[no_intercept_linear, scaler]))
-    rejected(lambda: compile_fit(two_cols, models=[ordinary, vector_ridge]))
+    rejected(lambda: compile_fit(two_cols, models=[ordinary, vector_ridge]))  # No vector response.
     weighted_roles = {**roles, "w": 2}
     extra_domain = dp.moments_domain([*two_cols.fields, (1, 1., True)], max_rows=6)
     weighted = LinearModel("y ~ x1+x2", columns=weighted_roles, weight="w")
-    rejected(lambda: compile_fit(extra_domain, models=[weighted, vector_ridge], **vector_roles))
+    for fixed in (True, False):
+        d = dp.moments_domain(extra_domain.fields, max_rows=6, fixed=fixed)
+        data = [r + [[p[4]]] for r, p in zip(unweighted_rows, public, strict=True)]
+        # The weighted formula and unweighted vector ridge have disjoint
+        # terms. Neither release covers the other, even at a public row count.
+        union_models = [weighted, vector_ridge, pca, scaler]
+        union = compile_fit(d, models=union_models, **vector_roles)
+        reordered = compile_fit(d, models=union_models[::-1], **vector_roles)
+        roles_by_model = ({}, vector_roles, {}, {})
+        parts = [compile_fit(d, models=[model], **args) for model, args in zip(union_models, roles_by_model, strict=True)]
+        requested = {str(i): fit_moment_requests(d, models=[model], **args)
+                     for i, (model, args) in enumerate(zip(union_models, roles_by_model, strict=True))}
+        expected, _ = dp.t.compile_moment_views(d, metric, consumers=requested)
+        tx = union.transformation
+        assert tx.output_domain.size == 17 + int(not fixed)
+        exact = tx(data)
+        external = expected(data)
+        assert exact == reordered.transformation(data) == external
+        for distance in range(3):
+            assert tx.map(distance) == reordered.transformation.map(distance) == expected.map(distance)
+        states, clean = union.make_measurement(scale=0., retain_moments=True)(data)
+        assert states == tuple(p.make_measurement(scale=0.)(data)[0] for p in parts)
+        assert states == union.fit_from_moments(clean)
+        bound = bind_fit(expected, models=union_models, **vector_roles)
+        external_release = bound.moments_from_release(external)
+        assert external_release.statistics == clean.statistics
+        assert external_release.noise.view == clean.noise.view
+        assert bound.fit_from_moments(external_release) == states
+        scale = .125
+        draw = [x + (i % 5 - 2)*scale for i, x in enumerate(exact)]
+        retained = union.moments_from_release(draw, scale=scale)
+        fitted = union.fit_from_moments(retained)
+        assert reordered.fit_from_moments(retained) == fitted[::-1]
+        for part, state in zip(parts, fitted, strict=True):
+            selected = part.project_moments(retained)
+            assert part.fit_from_moments(selected) == (state,)
+            assert selected.noise.scale == scale and selected.noise.view.size == len(draw)
+            rejected(lambda: union.fit_from_moments(selected))
+
+        # A private weighted mass can fail even when the unweighted mass is
+        # public. Withhold only the weighted fit from this finite draw.
+        weighted_view = parts[0].project_moments(retained).noise.view
+        ((mass_j, mass_coefficient),) = weighted_view.rows[0]
+        assert mass_coefficient == 1
+        bad_mass = draw.copy()
+        bad_mass[mass_j] = -1.
+        bad_root = union.moments_from_release(bad_mass, scale=scale)
+        assert parts[0].project_moments(bad_root).summary.mass == -1.
+        assert union.fit_from_moments(bad_root) == (None, *fitted[1:])
+        assert reordered.fit_from_moments(bad_root) == (*fitted[:0:-1], None)
+        assert union.fit_from_moments(retained) == fitted
+        sigma = float(tx.map(2))
+        gaussian = tx >> dp.m.then_gaussian(scale=sigma)
+        fit = union.make_measurement(scale=sigma, retain_moments=True)
+        release = union.make_moment_measurement(scale=sigma)
+        for distance in range(3):
+            epsilons = [0., 1., 2.]
+            assert fit.map(distance).delta(epsilons) == gaussian.map(distance).delta(epsilons)
+            assert release.map(distance).delta(epsilons) == gaussian.map(distance).delta(epsilons)
+
+        # A compact shared Gram supplies the diagonal without adding a
+        # second square, and the no-intercept formula adds just x₁y, x₂y.
+        pca_union = compile_fit(d, models=[no_intercept_linear, pca, scaler])
+        assert pca_union.transformation.output_domain.size == 7 + int(not fixed)
+        mixed_scaler = compile_fit(d, models=[no_intercept_linear, scaler])
+        assert mixed_scaler.transformation.output_domain.size == 7 + int(not fixed)
+        moments = pca_union.make_moment_measurement(scale=0.)(data)
+        full = compile_fit(d, models=[pca]).project_moments(moments)
+        diagonal = compile_fit(d, models=[scaler]).project_moments(moments)
+        assert full.summary.feature_squares == diagonal.summary.feature_squares
+        assert full.noise.view.rows[-3::2] == diagonal.noise.view.rows[-2:]
+    clipped = LinearModel("y ~ x1+x2", columns=roles, design_clip={"radius": 2.})
+    rejected(lambda: compile_fit(two_cols, models=[clipped, pca]))
 
     gram_entries = [[(1., [(0, 1), (0, 0)])], [(1., [(0, 0), (0, 0)])]]
     unscale = 1 / Fraction(math.nextafter(math.sqrt(2.), 0.))
@@ -2491,8 +2586,9 @@ def test_linear_models():
     assert tuple(rev_state.named_coefficients) == ("y2", "y1")
     assert tuple(rev_state.named_coefficients["y2"]) == ("(Intercept)", "x2", "x1")
     assert math.isclose(rev_state.coef_[0][0], full_state.coef_[1][1], abs_tol=2e-14)
-    wrong_roles = LinearModel("y1 ~ y2", columns=vector_model.columns)
-    rejected(lambda: compile_fit(vector_domain, models=[wrong_roles]).project_moments(compact_release))
+    swapped_roles = LinearModel("y1 ~ y2", columns=vector_model.columns)
+    swapped = compile_fit(vector_domain, models=[swapped_roles])
+    assert swapped.project_moments(compact_release).summary == swapped.make_moment_measurement(scale=0.)(vector_rows).summary
 
     from dataclasses import replace
     no_intercept = LinearModel("y1 ~ 0 + x1 + x2", columns=vector_model.columns)
@@ -2506,7 +2602,7 @@ def test_linear_models():
     squared_term = compile_fit(vector_domain, models=[LinearModel("y1 ~ x1:x1", columns=vector_model.columns)])
     rejected(lambda: with_intercept.project_moments(indefinite))
     rejected(lambda: squared_term.project_moments(compact_release))
-    malformed = replace(indefinite, _payload=(base._payload[0], (1., float("nan"), 1., 1., 1.)))
+    malformed = replace(indefinite, _payload=(base._payload[0], (1., float("inf"), 1., 1., 1.)))
     rejected(lambda: one.project_moments(malformed))
     rejected(lambda: one.fit_from_moments(malformed))
     signed_zero = replace(indefinite, _payload=(base._payload[0], (1., 2., 1., -0., 1.)))
@@ -2661,6 +2757,7 @@ def test_formula_design_rows():
         assert plan.transformation.output_domain.size == baseline.transformation.output_domain.size == 14
         assert [plan.transformation.map(d) for d in range(3)] == [
             baseline.transformation.map(d) for d in range(3)]
+        assert plan.transformation(rows) == baseline.transformation(mapped)
         states, moments = plan.make_measurement(scale=0., retain_moments=True)(rows)
         assert moments.coordinate_system == "mapped"
         assert moments.summary == baseline.make_moment_measurement(scale=0.)(mapped).summary
@@ -2946,9 +3043,16 @@ def test_formula_factor_rows():
     assert projected.statistics == tuple(same_draw.statistics[i] for i in indices) == chained.statistics
     assert len(target_view) == 5 and target_view.size == 15
     assert projected.noise == chained.noise and projected.noise.scale == sigma
+    assert projected.noise.scale_source == 'measurement' and same_draw.noise.shares_draw(chained.noise)
+    imported = x_plan.project_moments(plan.moments_from_release(draw, scale=sigma))
+    duplicate = x_plan.project_moments(plan.moments_from_release(draw, scale=sigma))
+    assert imported.statistics == duplicate.statistics and imported.noise == duplicate.noise
+    assert imported.noise.scale_source == 'external' and not imported.noise.shares_draw(duplicate.noise)
+    assert not projected.noise.shares_draw(imported.noise)
     assert target_view.rows == tuple(source_view.rows[i] for i in indices)
     a = [j == 7 for j in range(len(source_view))]
     b = [0, 0, 0, 1, 0]
+    rejects(lambda: imported.noise.view.ideal_covariance(b, duplicate.noise.view, b, scale=sigma))
     assert source_view.adjoint(a) == target_view.adjoint(b)
     cross = source_view.ideal_covariance(a, chained.noise.view, b, scale=sigma)
     assert same_draw.noise.ideal_covariance(a, a) + projected.noise.ideal_covariance(b, b) - 2*cross == 0
@@ -3132,11 +3236,43 @@ def test_estimator_api():
     assert clipping.map(1) == 1 and clipping.map(2) == 2
     clipped = clipping(model._records(X, y, raw_domain))
     assert clipped == [[[3., 4.], [-48.]], [[3., 4.], [50.]], [[0., -1.], [-50.]], [[1., 0.], [-10.]]]
+    from opendp._backend import _Code
+
+    _, packed_clip, _ = model._bounded_space(raw_domain, unit[0], packed=True)
+    assert packed_clip._output_space._carrier == _Code.MOMENT_BATCH
+    assert [packed_clip.map(d) for d in range(3)] == [clipping.map(d) for d in range(3)]
+    packed_plan = model._fit_plan(domain, unit[0], packed=True)
+    logical_plan = model._fit_plan(domain, unit[0])
+    packed_fold = packed_clip >> packed_plan.transformation
+    logical_fold = clipping >> logical_plan.transformation
+    records = list(model._records(X, y, raw_domain))
+    edge_rows = [[[-0., math.ulp(0.)], [50.]], [[sys.float_info.max]*2, [sys.float_info.max]]]
+    for rows in ([], records, records + edge_rows):
+        assert tuple(map(float.hex, packed_fold(rows))) == tuple(map(float.hex, logical_fold(rows)))
+    assert [packed_fold.map(d) for d in range(3)] == [logical_fold.map(d) for d in range(3)]
+    packed_fit = packed_clip >> packed_plan.make_measurement(scale=0.)
+    logical_fit = clipping >> logical_plan.make_measurement(scale=0.)
+    assert packed_fit(records) == logical_fit(records)
     assert domain.member(clipped)
     extreme = clipping([[[sys.float_info.max]*2, [sys.float_info.max]]])[0]
     assert math.isclose(math.hypot(*extreme[0]), 5.) and extreme[1] == [50.]
     calibrated = model.make_measurement(raw_domain, unit[0], loss[0], 1, loss[1])
     assert calibrated.check(1, loss[1]) and calibrated.input_domain == raw_domain
+    direct = model._make_direct_measurement(raw_domain, unit[0], loss[0], 1, loss[1])
+    assert direct._input_space._carrier == _Code.MOMENT_BATCH and direct.input_domain == raw_domain
+    probes = [0., 1., 2.]
+    context = dp.Context.compositor(records, unit, loss, domain=raw_domain, split_evenly_over=1)
+    query = context.query().sklearn(model)
+    resolved = query.resolve()
+    assert resolved._input_space._carrier == _Code.MOMENT_ROWS
+    for d in range(3):
+        assert direct.map(d).delta(probes) == calibrated.map(d).delta(probes) == resolved.map(d).delta(probes)
+    assert not context.current_privacy_loss() and len(context.remaining_privacy_loss()) == 1
+    fitted = query.release()
+    assert len(fitted.coef_) == 2 and fitted.y_bounds == model.y_bounds
+    assert not model.__sklearn_is_fitted__()
+    assert len(context.current_privacy_loss()) == 1 and not context.remaining_privacy_loss()
+    rejected(query.release, dp.OpenDPException)
 
     # Compare the same intercept workload, changing only the response coordinates.
     unshifted = model.__sklearn_clone__().set_params(fit_intercept=False)
@@ -3292,9 +3428,21 @@ def test_estimator_api():
     query = transform_query.sklearn(prototype)
     assert query.resolve() is query._chain
     assert query.param() == getattr(query._chain, "param", None)
+    allowance = context.remaining_privacy_loss()[0]
+    logical = prototype.make_measurement(pack.output_domain, unit[0], loss[0], pack.map(1), allowance)
+    packed = prototype._make_direct_measurement(pack.output_domain, unit[0], loss[0], pack.map(1), allowance)
+    assert logical._input_space._carrier == _Code.MOMENT_ROWS
+    assert packed._input_space._carrier == _Code.MOMENT_BATCH
+    rejected(lambda: pack >> packed, dp.OpenDPException)
+    assert query.resolve().check(1, allowance)
+    for d in range(3):
+        expected = logical.map(pack.map(d)).delta(probes)
+        assert packed.map(pack.map(d)).delta(probes) == query.resolve().map(d).delta(probes) == expected
+    assert not context.current_privacy_loss() and len(context.remaining_privacy_loss()) == 3
     # Resolution and parameter inspection do not consume a query allocation.
     prototype.set_params(fit_intercept=False, y_bounds=None)
     first, second = query.release(), query.release()
+    assert len(context.current_privacy_loss()) == 2 and len(context.remaining_privacy_loss()) == 1
     assert first is not second and first.state_ is not second.state_
     assert not prototype.__sklearn_is_fitted__() and first.fit_intercept and second.fit_intercept
     assert first.y_bounds == second.y_bounds == (0., 100.)
@@ -3791,6 +3939,117 @@ for bad in ([[(0, Fraction(1, 6)), (1, Fraction(-1, 2))], *rows[1:]],
         assert exc.variant == "FFI"
     else:
         raise AssertionError("invalid sparse moment reconstruction accepted")
+
+# Bind ordinary and vector consumers to a certified workload with
+# half-scaled coordinates for the intercept-only fit and the full Gram.
+def check_bound_fit_overflow():
+    from unittest import TestCase
+    from opendp.fitting import PCA, StandardScaler, bind_fit
+
+    domain = dp.moments_domain([(2, 3.), (1, 5.), (1, 5.)], max_rows=2, fixed=True)
+    columns = {'x': (0, 0), 'y': 1, 'u': 2}
+    x, v, y, u = [[ref] for ref in ((0, 0), (0, 1), (1, 0), (2, 0))]
+    terms = [x, y, u, x+x, x+y, v, v+v, x+v]
+    halved = (2, 7)
+
+    def coordinates(coefficients):
+        return {'coordinates': [[(q, t)] for q, t in zip(coefficients, terms, strict=True)]}
+
+    workload, _ = _compile_sparse_row_moment_views(domain, dp.symmetric_distance(),
+        physical=[coordinates([.5 if i in halved else 1. for i in range(len(terms))])],
+        consumers={'logical': [(coordinates([1.]*len(terms)),
+            [[(i, Fraction(2 if i in halved else 1))] for i in range(len(terms))])]})
+    mean, linear = [dp.LinearModel(formula, columns=columns) for formula in ('u ~ 1', 'y ~ x')]
+    plan = bind_fit(workload, models=[PCA(1), StandardScaler(), mean, linear])
+    data = [[[-1., 0.], [1.], [2.]], [[1., 2.], [5.], [4.]]]
+    draw = workload(data)
+    states, clean = plan.make_measurement(scale=0., retain_moments=True)(data)
+    assert states == plan.fit_from_moments(clean)
+    assert all(s is not None for s in states) and states[-1].coef_ == ((2.,),)
+    for i in halved:
+        draw[i] = float.fromhex('0x1.fffffffffffffp+1023')
+    release = plan.moments_from_release(draw)
+    assert sum(map(math.isnan, release.statistics)) == 2
+    assert plan.fit_from_moments(release) == (None, states[1], None, states[3])
+    # The same failure stays local in a vector-only bound plan.
+    vectors = bind_fit(workload, models=[PCA(1), StandardScaler()])
+    assert vectors.fit_from_moments(vectors.moments_from_release(draw)) == (None, states[1])
+    target = linear.plan(domain)
+    projected = target.project_moments(release)
+    assert projected.statistics == target.project_moments(clean).statistics
+    assert projected.noise.shares_draw(release.noise)
+    assert target.fit_from_moments(projected) == target.fit_from_moments(release) == (states[-1],)
+    with TestCase().assertRaises(dp.OpenDPException):
+        mean.plan(domain).project_moments(release)
+    draw[2] = math.inf
+    with TestCase().assertRaises(dp.OpenDPException):
+        plan.moments_from_release(draw)
+
+
+check_bound_fit_overflow()
+
+
+def check_formula_fit_availability():
+    from unittest import TestCase
+    from opendp.fitting import compile_fit
+
+    domain = dp.moments_domain({'x': 2., 'y': 5., 'w': 1.}, max_rows=3, fixed=True,
+                               nonnegative=('w',))
+    weighted = dp.LinearModel('y ~ x', weight='w')
+    plain = dp.LinearModel('y ~ x')
+    zero_weights = [[[-1.], [1.], [0.]], [[0.], [3.], [0.]], [[1.], [5.], [0.]]]
+    single = weighted.plan(domain)
+    (failed,), retained = single.make_measurement(scale=0., retain_moments=True)(zero_weights)
+    moments = single.make_moment_measurement(scale=0.)(zero_weights)
+    assert failed is None and retained.statistics == moments.statistics and retained.noise.scale_source == 'measurement'
+    assert retained.summary.mass == 0.
+    with TestCase().assertRaises(dp.OpenDPException):
+        single.make_measurement(scale=0.)(zero_weights)
+    estimator = dp.LinearModel('y ~ x', weight='w', retain_moments=True)
+    estimator._ingest_release((failed, retained))
+    assert estimator.state_ is None and estimator.moments_ is retained
+
+    for models in ([weighted, plain], [weighted, weighted]):
+        plan = compile_fit(domain, models=models)
+        fit, retained = plan.make_measurement(scale=0., retain_moments=True)(zero_weights)
+        assert fit == plan.fit_from_moments(retained) and fit[0] is None
+        assert fit == plan.make_measurement(scale=0.)(zero_weights)
+        visible = weighted.plan(domain).project_moments(retained)
+        assert visible.summary.mass == 0. and visible.noise.shares_draw(retained.noise)
+        if models[1] is plain:
+            assert fit[1].coef_ == ((2.,),)
+        else:
+            assert fit[1] is None
+        fitted = plan.make_measurement(scale=100., retain_moments=True)
+        moments = plan.make_moment_measurement(scale=100.)
+        for k in range(3):
+            assert fitted.map(k).delta([0., 1., 2.]) == moments.map(k).delta([0., 1., 2.])
+
+
+check_formula_fit_availability()
+
+
+def check_penalty_path_availability():
+    from unittest import TestCase
+
+    bounds = {'x': 1., 'y': 2.}
+    row = [[1.], [2.]]
+    for grouped in (False, True):
+        domain = (dp.grouped_moments_domain(bounds, max_units=1, max_rows_per_unit=1, shared_inner=True)
+                  if grouped else dp.moments_domain(bounds, max_rows=1))
+        plan = dp.LinearModel('y ~ 0 + x', person='id' if grouped else None).plan(domain)
+        assert plan.transformation([[((), row)]] if grouped else [row]) == [1., 2.]
+        # Positive one-dimensional scatter: the unpenalized coefficient
+        # exceeds binary64, while ridge has a finite independent result.
+        release = plan.moments_from_release([1e-100, 1e250])
+        ridge, failed, repeat = release.fit(1., 0., 1.)
+        assert failed is None and ridge == repeat == release.fit(1.)[0]
+        assert ridge.coef_ == ((1e250,),) and ridge.rank_ == 1
+        with TestCase().assertRaises(dp.OpenDPException):
+            release.fit(0.)
+
+
+check_penalty_path_availability()
 
 # A noncontiguous subset of channels should charge only its incident
 # channels, and retain the original consumer's orientation and order.
@@ -4312,6 +4571,11 @@ def check_mixed_covariance():
             assert raw_at(scale).check(1, budget)
             assert not raw_at(prev).check(1, budget)
             assert not plan.make_measurement(scale=prev).check(1, budget)
+            release_only = plan.make_moment_measurement(scale=scale)
+            assert release_only.check(1, budget)
+            assert not plan.make_moment_measurement(scale=prev).check(1, budget)
+            measured = release_only(ragged)
+            assert measured.noise.scale == scale and len(measured.statistics) == low.output_domain.size
         for units in (ragged, ragged[1:], [[ragged[0][0]],*ragged[1:]], duplicate):
             carrier = units if q == 6 else [[([key[0]], row) for key,row in unit] for unit in units]
             draw = plan.transformation(carrier)
@@ -4337,6 +4601,14 @@ def check_mixed_covariance():
         selected = model.project("y ~ t + (1 | site)")
         assert selected.noise.view.size == release.noise.view.size and model.refit("y ~ t").variance_components is None
         assert len(selected.noise.view.rows) == (3 if q == 6 else 2)*9 + (3 if q == 6 else 2)**2
+        assert selected.statistics is release.statistics
+        assert selected._plan.fit_from_moments(selected) == (sub,)
+        with TestCase().assertRaises(dp.OpenDPException):
+            plan.project_moments(selected)
+        with TestCase().assertRaises(dp.OpenDPException):
+            plan.fit_from_moments(selected)
+        with TestCase().assertRaises(ValueError):
+            selected.panel_moments("within")
         assert sub.rank_ == 1 and state.variance_components.rank == q
         if q == 6:
             v = state.variance_components
@@ -4374,7 +4646,8 @@ def check_mixed_covariance():
         assert [weighted.transformation.map(i) for i in range(3)] == [tx.map(i) for i in range(3)]
         assert tx.map(1) > plan.transformation.map(1)
         budget = dp.PrivacyBudget(zCDP=(1.,0.))
-        measured = calibrate(lambda s: weighted.make_measurement(scale=s,retain_moments=True),1,budget)(data)[1]
+        fresh, measured = calibrate(lambda s: weighted.make_measurement(scale=s,retain_moments=True),1,budget)(data)
+        assert fresh == weighted.fit_from_moments(measured)
         assert (tx >> dp.m.then_gaussian(scale=measured.noise.scale)).check(1,budget)
         assert not (tx >> dp.m.then_gaussian(scale=math.nextafter(measured.noise.scale,0.))).check(1,budget)
         check = weighted.moments_from_release(np.array(release.statistics)*gains,scale=1e-6)
@@ -4383,6 +4656,23 @@ def check_mixed_covariance():
         weighted_state, = weighted.fit_from_moments(check)
         assert weighted_state.coef_ == state.coef_
         assert weighted_state.variance_components.blocks == state.variance_components.blocks
+        if q == 6:
+            # The pooled x² must round 2*MAX, but between reads the person x².
+            half = dp.LinearModel(formula, pooled_gain=.5, **options).plan(domain)
+            physical = half.transformation(data)
+            original = half.moments_from_release(physical)
+            (j, weight), = original.noise.view.rows[g+5]
+            assert weight == 2
+            physical[j] = float.fromhex('0x1.fffffffffffffp+1023')
+            extreme = half.moments_from_release(physical)
+            pooled, between = extreme._panel(('pooled', 'between'), fit=True)
+            assert pooled is None and between is not None
+            assert between == original._panel(('between',), fit=True)[0]
+            with TestCase().assertRaises(dp.OpenDPException):
+                extreme.panel_moments('pooled')
+            stats, noise = extreme.panel_moments('between')
+            expected_stats, expected_noise = original.panel_moments('between')
+            assert stats == expected_stats and noise.view.rows == expected_noise.view.rows
         dense = np.zeros((16*q+q*q,len(draw)))
         for j, row in enumerate(view.rows):
             for i, w in row:
@@ -4411,12 +4701,13 @@ def check_mixed_covariance():
             dp.LinearModel(formula,pooled_gain=gain,**config).plan(untimed)
     nested = dp.LinearModel("y ~ x+t+(1 | site)+(1 | site:team)", **config).plan(untimed)
     import pandas as pd
-    df = pd.DataFrame(dict(id=[0,0,1],site=["a","a","b"],team=["x","y","x"],
+    df = pd.DataFrame(dict(id=[0,0,1],site=[2**53,2**53,2**53+1],team=[-1,2,-1],
                                             x=[0.,1.,1.],t=[1.,2.,3.],y=[1.,2.,3.]))
     model = dp.LinearModel("y ~ x+t+(1 | site)+(1 | site:team)", **config)
     encoded = list(model._records(df,None,untimed))
-    assert encoded[0][0][0][0] == encoded[0][1][0][0] != encoded[1][0][0][0]
-    assert encoded[0][0][0][1] != encoded[1][0][0][1]
+    inserted = pd.concat([df.iloc[[0]].assign(id=2, site=17, team=5), df], ignore_index=True)
+    assert list(model._records(inserted,None,untimed))[1:] == encoded
+    assert [key for unit in encoded for key, _ in unit] == [(2**53,-1),(2**53,2),(2**53+1,-1)]
     nested.transformation(encoded)
     mapped_domain = dp.grouped_moments_domain(dict(x=3.,t=4.,y=4.,g=None),max_units=3,max_rows_per_unit=3,
         shared_inner=True,schema={"g":dict(levels=("A","B"),reference="A",other="B")})
@@ -4451,6 +4742,298 @@ def check_mixed_covariance():
 
 
 check_mixed_covariance()
+
+
+def check_mixed_panel_union():
+    from unittest import TestCase
+    from unittest.mock import patch
+    from opendp._privacy import calibrate
+
+    settings = dict(bounds={"x": 4., "y": 16.}, person="id", max_units=3, max_rows_per_unit=2,
+                    retain_moments=True)
+    formula = "y ~ x + (1 | site)"
+    effects = ("pooled", "within", "between")
+    mixed = dp.LinearModel(formula, **settings).plan()
+    model = dp.LinearModel(formula, **settings, panel=effects[::-1])
+    joint = model.plan()
+    full_formula = "y ~ x + (1 + x | id)"
+    full = dp.LinearModel(full_formula, **settings).plan()
+    full_joint = dp.LinearModel(full_formula, **settings, panel=effects).plan()
+    pooled = dp.LinearModel(formula, **settings, panel="pooled").plan()
+    rows = [([site], [[x], [y]]) for x,y,site in [(0.,0.,0),(1.,1.,1),(2.,4.,1),(4.,16.,0)]]
+    two = ([rows[:2], rows[2:]], [rows[::2], rows[1::2]])
+    site_draw = mixed.transformation(two[0])
+    assert mixed.transformation(two[1]) == site_draw and len(site_draw) == 10
+    with TestCase().assertRaises(dp.OpenDPException):
+        mixed.moments_from_release(site_draw).panel_moments("within")
+    assert pooled.transformation(two[0]) == site_draw
+    assert all(pooled.transformation.map(d) == mixed.transformation.map(d) for d in range(3))
+    site, = mixed.fit_from_moments(mixed.moments_from_release(site_draw, scale=0.))
+    assert set(site.variance_components.blocks) == {"site"}
+    zero = joint.make_measurement(scale=0., retain_moments=True)
+    for data, products, slopes in zip(two, ((18.5,60.5,200.5), (14.5,46.5,152.5)),
+                                       ((5.,19/5), (53/13,13/3)), strict=True):
+        states, root = zero(data)
+        _, independent = zero(data)
+        assert root.statistics == independent.statistics and root.noise == independent.noise
+        assert not root.noise.shares_draw(independent.noise)
+        assert len(root.statistics) == 13
+        with patch.object(type(root), '_panel', side_effect=AssertionError('separate panel refit')):
+            assert states == joint.fit_from_moments(root)
+        assert joint.make_measurement(scale=0.)(data) == states
+        assert states[0] == site and states[1].coef_ == site.coef_
+        assert tuple(s.coef_[0][0] for s in states[2:]) == slopes
+        assert joint.project_moments(root) is root
+        between, view = root.panel_moments("between")
+        assert between[-3:] == products
+        # The only new physical coordinates are the three person products.
+        selected = mixed.project_moments(root)
+        assert root.noise.shares_draw(selected.noise) and view.shares_draw(selected.noise)
+        assert selected.noise.view(root.statistics) == mixed.moments_from_release(site_draw).noise.view(site_draw)
+        used = {i for row in selected.noise.view.rows for i,_ in row}
+        assert set(range(13)) - used == {i for row in view.view.rows[-3:] for i,_ in row}
+        _, pooled_noise = root.panel_moments("pooled")
+        pooled_view = pooled_noise.view
+        pooled_xx = [0,0,0,1,0,0]
+        mixed_xx = [int(i == 13) for i in range(len(selected.noise.view.rows))]
+        assert pooled_view.adjoint(pooled_xx) == selected.noise.view.adjoint(mixed_xx)
+        assert pooled_view.ideal_covariance(pooled_xx, selected.noise.view, mixed_xx, scale=2) == 4
+        with TestCase().assertRaises(ValueError):
+            selected.panel_moments("between")
+        no_keys = [[([], fields) for _, fields in person] for person in data]
+        assert full.transformation(no_keys) == full_joint.transformation(no_keys)
+        assert full.make_moment_measurement(scale=0.)(no_keys).noise == full_joint.make_moment_measurement(scale=0.)(no_keys).noise
+        assert all(full.transformation.map(d) == full_joint.transformation.map(d) for d in range(3))
+
+        # Make the component normal equations rank deficient without
+        # touching any pooled or panel statistic on this same finite draw.
+        draw = list(root.statistics)
+        (i, q), = selected.noise.view.rows[19]  # D_site,residual, originally 2
+        draw[i] = float(4 / q)
+        bad = joint.moments_from_release(draw, scale=.125)
+        failed = joint.fit_from_moments(bad)
+        assert failed[0].variance_components.status == "component_rank"
+        assert failed[0].variance_components.blocks is None and failed[1:] == states[1:]
+        model._ingest_release((dict(zip(("mixed",*effects),failed,strict=True)),bad))
+        assert model.refit() == model.state_ and model.variance_components_.status == "component_rank"
+        diagnostics = model.summary("within")
+        assert diagnostics["residual_crossproducts"] is not None
+        assert math.isclose(diagnostics["gram_noise_ratio"], .125 * math.sqrt(2) / (21 - products[0]))
+
+    budget = dp.PrivacyBudget(zCDP=(1.,0.))
+    measured = calibrate(lambda s: joint.make_measurement(scale=s, retain_moments=True),1,budget)(two[0])[1]
+    scale = measured.noise.scale
+    gaussian = joint.transformation >> dp.m.then_gaussian(scale=scale)
+    assert gaussian.check(1,budget) and not joint.make_moment_measurement(scale=math.nextafter(scale,0.)).check(1,budget)
+    for distance in range(3):
+        epsilons = [0., 1., 2.]
+        assert gaussian.map(distance).delta(epsilons) == joint.make_measurement(scale=scale).map(distance).delta(epsilons)
+    import pandas as pd
+    # Interleave people and use adjacent IDs that a mixed binary64 matrix would merge.
+    lo, hi = 2**53, 2**53 + 1
+    frame = pd.DataFrame(dict(id=[lo,hi,lo,hi],site=[lo,hi,hi,lo],x=[0.,2.,1.,4.],y=[0.,4.,1.,16.]))
+    from opendp._backend import _Code
+    assert joint.transformation._input_space._carrier == _Code.MOMENT_BATCH
+    frame_rows = list(model._records(frame, None, joint.transformation.input_domain))
+    assert frame_rows[0][0][0] == (lo,) and frame_rows[0][1][0] == (hi,)
+    assert joint.transformation(frame_rows) == joint.transformation(two[0])
+    model.fit(frame, privacy_unit=dp.unit_of(contributions=1), privacy_loss=dp.loss_of(rho=1e30))
+    assert tuple(model.state_) == ("mixed", *effects) and model.refit() == model.state_
+
+
+check_mixed_panel_union()
+
+
+def check_packed_moment_batch():
+    from dataclasses import replace
+    from struct import pack
+    from unittest import TestCase
+    from opendp._backend import (
+        Space, Transformation, _Code, _Value, _call, _decode, _encode,
+        _moment_batch_space, _moment_batch_value, _pack_moment_words, _result, _space,
+    )
+    from opendp.fitting import _linear_terms_value, _mixed_fit_plan
+
+    words = _pack_moment_words
+    case = TestCase()
+    metric = dp.symmetric_distance()
+    effects = ("pooled", "within", "between")
+    xys = ((0.,0.), (1.,1.), (2.,4.), (4.,16.))
+    sites = (2**53,2**53+1,2**53+1,2**53)
+    # Interleaved encounter order, then a common stable grouping permutation.
+    order = (0,2,1,3)
+    grouped = {}
+    for i in order:
+        grouped.setdefault((-2**63,2**63-1)[i//2], []).append(i)
+    perm = [i for unit in grouped.values() for i in unit]
+    assert perm == [0,1,2,3]
+    raw = [x for i in perm for x in xys[i]]
+    keys = words([sites[i] for i in perm] + [257,2,257,2])
+    offsets = words([0,2,4])
+
+    def space(domain, roles):
+        source = _space(domain, metric)
+        codes = _encode(_Code.NAT_LIST, roles)
+        new = _call("domain_moment_batch", _call("space_domain", source._h), codes._h)
+        return Space(_call("space_new", new, metric))
+
+    def invoke(comp, batch):
+        return _decode(_Value(_result(comp._prefix + "_invoke", comp._h, batch._h)))
+
+    def member(space, value):
+        return bool(_result("space_member", space._h, value._h))
+
+    def bind_packed(plan, domain, roles):
+        packed_space = space(domain, roles)
+        schema = _Value(_call("value_first", _call("moment_views", plan._bound._h)))
+        extra = _linear_terms_value(())
+        return packed_space, Transformation(_call("make_fit_layout",packed_space._h,schema._h,extra._h))
+
+    ordinary = dp.moments_domain([(1, 4.), (1, 16.)], max_rows=6, fixed=False)
+    ordinary_batch = _moment_batch_space(_space(ordinary, metric))
+    ordinary_rows = [([x], [y]) for x, y in xys]
+    requests = [{"blocks": [(1., [0, 1])]}]
+    direct_rows = dp.t.make_moments(ordinary, metric, requests=requests)
+    direct_batch = dp.t.make_moments(ordinary_batch, requests=requests)
+    assert direct_batch(ordinary_rows) == direct_rows(ordinary_rows)
+    for edge_rows in ([], [([-0.], [1.]), ([2.**-1074], [1.])]):
+        scalar_buffer = [x for row in edge_rows for field in row for x in field]
+        reference = _moment_batch_value(len(edge_rows), [1, 1], [], scalar_buffer, bytearray())
+        assert pack('>d', *direct_batch(edge_rows)) == pack('>d', *direct_batch(reference))
+    with case.assertRaisesRegex(ValueError, 'not exactly representable in binary64'):
+        direct_batch([([2**53 + 1], [1.])])
+    assert [direct_batch.map(d) for d in range(3)] == [direct_rows.map(d) for d in range(3)]
+    planned_rows, row_views = dp.t.compile_moment_views(ordinary, metric, consumers={"xy": requests})
+    planned_batch, batch_views = dp.t.compile_moment_views(ordinary_batch, consumers={"xy": requests})
+    assert planned_batch(ordinary_rows) == planned_rows(ordinary_rows)
+    assert batch_views["xy"](planned_batch(ordinary_rows)) == row_views["xy"](planned_rows(ordinary_rows))
+
+    batch = _moment_batch_value(4,[1,1],[0,1],raw,keys,offsets)
+    model = dp.LinearModel("y ~ x + (1 | site)", person="id", panel=effects, retain_moments=True)
+    domain = dp.grouped_moments_domain({"x":4., "y":16.},max_units=3,max_rows_per_unit=2,shared_inner=True)
+    legacy = model._fit_plan(domain, metric, packed=False)
+    packed = _mixed_fit_plan(model, domain, metric, model._random_blocks(), batch_roles=(0,1))
+    packed_space = packed.transformation._input_space
+    assert member(packed_space,batch)
+    records = [[([0 if sites[i] == sites[0] else 1], [[xys[i][0]],[xys[i][1]]]) for i in unit]
+               for unit in grouped.values()]
+    expected = legacy.transformation(records)
+    assert invoke(packed.transformation,batch) == expected
+    for d in (0,1,2):
+        assert packed.transformation.map(d) == legacy.transformation.map(d)
+    release_measure = packed.make_measurement(scale=0., retain_moments=True)
+    states, retained = release_measure._finish(invoke(release_measure,batch))
+    assert retained.statistics == tuple(expected) and retained.panel_moments("between")[0][-3:] == (18.5,60.5,200.5)
+    assert states == packed.fit_from_moments(retained) == legacy.fit_from_moments(legacy.moments_from_release(expected,scale=0.))
+    assert retained.panel_moments("within")[1].view.size == len(expected)
+    noisy = packed.make_measurement(scale=2**-12,retain_moments=True)
+    assert noisy.check(1,dp.PrivacyBudget(zCDP=(1e14,0.)))
+    noisy_states, noisy_root = noisy._finish(invoke(noisy,batch))
+    assert packed.fit_from_moments(noisy_root) == noisy_states
+    assert noisy_root.panel_moments("between")[1].view.rows == retained.panel_moments("between")[1].view.rows
+    with case.assertRaises(dp.OpenDPException):
+        _mixed_fit_plan(model,domain,metric,model._random_blocks(),batch_roles=())
+    for slots, samples in [(300, [(257,257,2,2), (258,257,2,4)]),
+                           (3, [(1,1,0,0), (2,1,0,2)])]:
+        timed_model = dp.LinearModel("y ~ x + (1 | site)", person="id", time="slot",
+                                     slots=slots, residual_covariance="lag_one", panel=effects,
+                                     pooled_gain=8 if slots == 3 else 1)
+        timed_domain = dp.grouped_moments_domain({"x":4.,"y":16.},max_units=3,max_rows_per_unit=2,
+                                                 shared_inner=True,time_key=0,slots=slots)
+        with case.assertRaises(dp.OpenDPException):
+            _mixed_fit_plan(timed_model,timed_domain,metric,timed_model._random_blocks(),batch_roles=(1,))
+        timed = _mixed_fit_plan(timed_model,timed_domain,metric,timed_model._random_blocks(),batch_roles=(1,0))
+        timed_legacy = timed_model._fit_plan(timed_domain, metric, packed=False)
+        timed_old = timed_legacy.transformation
+        assert all(timed.transformation.map(d) == timed_old.map(d) for d in (0,1,2))
+        draws = []
+        for ts in samples:
+            # Exercise unsorted slots, gaps, duplicate slots, and an empty person.
+            timed_batch = _moment_batch_value(4,[1,1],[1,0],raw,words([*ts,*sites]),words([0,2,2,4]))
+            timed_records = [[([ts[i],int(sites[i] != sites[0])],[[xys[i][0]],[xys[i][1]]]) for i in unit]
+                             for unit in grouped.values()]
+            timed_records.insert(1, [])
+            assert member(timed.transformation._input_space,timed_batch)
+            actual = invoke(timed.transformation,timed_batch)
+            expected_timed = timed_old(timed_records)
+            assert [pack('>d', v) for v in actual] == [pack('>d', v) for v in expected_timed]
+            draws.append(actual)
+        assert draws[0] != draws[1]
+        if slots == 3:  # Whole-calendar lag planner, not the sparse rational lag path.
+            from opendp._privacy import calibrate
+            budget = dp.PrivacyBudget(zCDP=(1.,0.))
+            measured = calibrate(lambda s: timed.make_moment_measurement(scale=s),1,budget)
+            release = measured._finish(invoke(measured,timed_batch))
+            scale = release.noise.scale
+            for plan in (timed,timed_legacy):
+                assert plan.make_moment_measurement(scale=scale).check(1,budget)
+                assert not plan.make_moment_measurement(scale=math.nextafter(scale,0.)).check(1,budget)
+            # Compare retained readers and diagnostics on one finite perturbed draw.
+            perturbed = [v+(i+1)*2**-10 for i,v in enumerate(draws[0])]
+            a = timed.moments_from_release(perturbed,scale=2**-10)
+            b = timed_legacy.moments_from_release(perturbed,scale=2**-10)
+            assert a.noise.view.rows == b.noise.view.rows
+            assert timed.fit_from_moments(a) == timed_legacy.fit_from_moments(b)
+        invalid_time = _moment_batch_value(4,[1,1],[1,0],raw,words([slots,*ts[1:],*sites]),offsets)
+        assert not member(timed.transformation._input_space,invalid_time)
+    wrong = _moment_batch_value(4,[2],[0,1],raw,keys,offsets)
+    assert not member(packed_space,wrong)
+    assert not member(packed_space,_moment_batch_value(4,[1,1],[0,1],raw,keys,words([0,3,4])))
+    assert member(packed_space,_moment_batch_value(4,[1,1],[0,1],raw,keys,words([0,0,2,4])))
+    inserted = _moment_batch_value(5,[1,1],[0,1],[3.,9.,*raw],
+                                   words([-7,*sites,0,257,2,257,2]),words([0,1,3,5]))
+    assert member(packed_space,inserted)
+    assert invoke(packed.transformation,inserted) == legacy.transformation([[([2],[[3.],[9.]])],*records])
+    for os in (b'', offsets[:-1], words([1,2,4]), words([0,3,2,4]), words([0,2,3]), words([0,-1,4])):
+        with case.assertRaises(dp.OpenDPException):
+            _moment_batch_value(4,[1,1],[0,1],raw,keys,os)
+    for ks in (keys[:-1], keys+b'\x00', words([-2**63,2**63-1,0,-1,-1,2,3,4])):
+        with case.assertRaises(dp.OpenDPException):
+            _moment_batch_value(4,[1,1],[0,1],raw,ks,offsets)
+    with case.assertRaises(OverflowError):
+        words([2**63])
+    with case.assertRaises(dp.OpenDPException):
+        _moment_batch_value(2**64-1,[1,1],[0,1],[],b'')
+    # The actual n survives zero-width buffers.
+    empty = dp.moments_domain([], max_rows=4)
+    empty_space = space(empty,[])
+    assert member(empty_space,_moment_batch_value(4,[],[],[],b''))
+    assert not member(empty_space,_moment_batch_value(2**64-1,[],[],[],b''))
+    assert member(packed_space,_moment_batch_value(0,[1,1],[0,1],[],b'',words([0])))
+    for fixed in (False,True):
+        rows = dp.moments_domain({"x":4.,"y":16.},max_rows=4,fixed=fixed)
+        ordinary = dp.LinearModel("y ~ x",response_gram=True).plan(rows)
+        old = ordinary.transformation
+        new_space, new = bind_packed(ordinary,rows,[0,1])
+        rs = _moment_batch_value(4,[1,1],[0,1],raw,keys)
+        expected = old([[[x],[y]] for x,y in xys])
+        assert member(new_space,rs) and invoke(new,rs) == expected
+        assert all(new.map(d) == old.map(d) for d in (0,1,2))
+        assert not member(new_space,batch)
+        _, retained = ordinary.make_measurement(scale=0.,retain_moments=True)([[[x],[y]] for x,y in xys])
+        bound = replace(ordinary,_bound=new)
+        measurement = bound.make_measurement(scale=0.,retain_moments=True)
+        states, packed_retained = measurement._finish(invoke(measurement,rs))
+        assert states == bound.fit_from_moments(packed_retained) == ordinary.fit_from_moments(retained)
+
+    # Multiple lanes per field and cross products, with cancellation
+    # across the pairwise tree. Compare bits, not just Float equality.
+    cols = {**{f"x{i}": (0,i) for i in range(8)}, "y": (1,0), "z": (1,1)}
+    domain = dp.moments_domain([(8,2.**55),(2,2.)],max_rows=9,fixed=False)
+    plan = dp.LinearModel("y + z ~ " + " + ".join(f"x{i}" for i in range(8)),columns=cols).plan(domain)
+    packed_space, transform = bind_packed(plan,domain,[])
+    rows = [[[a,1.,-0.,2.**-1074,1.,-1.,.5,-.5],[.5,-.5]]
+            for a in (2.**53,1.,-2.**53,1.,.25,-.5,0.,1.,-1.)]
+    for records in (rows, rows[::-1], []):
+        payload = [x for row in records for field in row for x in field]
+        batch = _moment_batch_value(len(records),[8,2],[],payload,b'')
+        assert member(packed_space,batch)
+        expected = plan.transformation(records)
+        assert pack(f"{len(expected)}d",*expected) == pack(f"{len(expected)}d",*invoke(transform,batch))
+    assert all(transform.map(k) == plan.transformation.map(k) for k in range(3))
+
+
+check_packed_moment_batch()
 
 # Heterogeneous grouped product: both coordinates reuse one occupied inner
 # bucket, while the other outer groups must contribute no change.
@@ -4826,6 +5409,9 @@ def check_grouped_formula_fits():
     assert yy - 2*a*sy - 2*b*xy + a*a*n + 2*a*b*sx + b*b*xx == 2
     assert moments.residual_crossproducts(state) == ((2.5,),)
     assert state.variance_components.person == 17/80 and state.variance_components.residual == 1/10
+    noisy_states, retained = plan.make_measurement(scale=2.**-12, retain_moments=True)(records)
+    assert noisy_states == plan.fit_from_moments(retained) == retained.fit(0)
+    assert retained.noise.scale_source == 'measurement'
     scaled, = plan.moments_from_release([v/16 for v in expected_physical]).fit(0)
     assert scaled == state  # The released row mass is positive and below one.
     fixed_plan = dp.LinearModel("y ~ x", **settings).plan()
@@ -5272,6 +5858,81 @@ def check_configured_equations():
 check_configured_equations()
 
 
+def check_equation_weight_union():
+    from unittest import TestCase
+    from math import isclose
+
+    rows = [dict(x=x, y=y, w=w, v=v) for x, y, w, v in
+            [(-2., 1., 1., 4.), (-1., -1., 2., 1.), (1., 2., 4., 2.), (2., 5., 1., 3.)]]
+    bounds = dict(x=2., y=5., w=4., v=4.)
+    domain = dp.moments_domain(bounds, max_rows=4, nonnegative=('w', 'v'))
+    equations = dict(w='y ~ x', v=dp.LinearModel('y ~ x', weight='v'),
+                     plain=dp.LinearModel('y ~ x', weight=False, response_gram=True))
+    plan = dp.LinearModel(equations, weight='w').plan(domain)
+    records = [[[r[field]] for field in bounds] for r in rows]
+    raw = plan.transformation(records)
+    assert len(raw) == 15  # Five per weighted fit and five for the fixed-row fit with y².
+    release = plan.make_moment_measurement(scale=0.)(records)
+    states = plan.fit_from_moments(release)
+    assert plan.make_measurement(scale=0.)(records) == states
+    reordered = dp.LinearModel(dict(reversed(tuple(equations.items()))), weight='w').plan(domain)
+    duplicated = dp.LinearModel(dict(equations, again=equations['w']), weight='w').plan(domain)
+    assert reordered.transformation(records) == duplicated.transformation(records) == raw
+    assert reordered.fit_from_moments(release) == states[::-1]
+    assert duplicated.fit_from_moments(release) == (*states, states[0])
+    assert duplicated.make_measurement(scale=0.)(records) == (*states, states[0])
+    for distance in (0, 1, 2):
+        assert reordered.transformation.map(distance) == duplicated.transformation.map(distance) == (
+            plan.transformation.map(distance))
+    budgets = [0., 1., 2.]
+    assert duplicated.make_moment_measurement(scale=100.).map(1).delta(budgets) == (
+        plan.make_measurement(scale=100.).map(1).delta(budgets))
+    perturbed = plan.moments_from_release([x + (i % 3 - 1) / 8 for i, x in enumerate(raw)], scale=.125)
+    noisy = plan.fit_from_moments(perturbed)
+    for state, noisy_state, weight in zip(states, noisy, ('w', 'v', None)):
+        weights = [row[weight] if weight else 1. for row in rows]
+        mass = sum(weights)
+        mx, my = [sum(w * r[key] for w, r in zip(weights, rows)) / mass for key in ('x', 'y')]
+        slope = (sum(w * (r['x'] - mx) * (r['y'] - my) for w, r in zip(weights, rows)) /
+                 sum(w * (r['x'] - mx)**2 for w, r in zip(weights, rows)))
+        assert isclose(state.coef_[0][0], slope) and isclose(state.intercept_[0], my - slope * mx)
+        selected = dp.LinearModel('y ~ x', weight=weight).plan(domain).project_moments(release)
+        assert selected.summary.mass_is_public == (weight is None) and selected.summary.mass == mass
+        s = dp.LinearModel('y ~ x', weight=weight).plan(domain).project_moments(perturbed).summary
+        mx, my = s.feature_sums[0] / s.mass, s.response_sums[0] / s.mass
+        slope = ((s.feature_response[0][0] - s.mass * mx * my) /
+                 (s.feature_gram[0][0] - s.mass * mx**2))
+        assert isclose(noisy_state.coef_[0][0], slope) and isclose(noisy_state.intercept_[0], my - slope * mx)
+    w_plan = dp.LinearModel('y ~ x', weight='w').plan(domain)
+    w_view = w_plan.project_moments(release)
+    (j, q), = w_view.noise.view.rows[0]
+    raw[j] = -1. / float(q)
+    bad_mass = plan.moments_from_release(raw)
+    unavailable, v, plain = plan.fit_from_moments(bad_mass)
+    assert unavailable is None and (v, plain) == states[1:]
+    # Coverage does not depend on whether the selected consumer can solve.
+    assert w_plan.project_moments(bad_mass).summary.mass == -1.
+    reverse = dp.LinearModel('x ~ y').plan(domain)
+    actual, = reverse.fit_from_moments(release)
+    expected, = reverse.make_measurement(scale=0.)(records)
+    assert actual == expected
+    short = dp.LinearModel('y ~ x').plan(domain).make_moment_measurement(scale=0.)(records)
+    with TestCase().assertRaises(dp.OpenDPException):
+        reverse.project_moments(short)
+    with TestCase().assertRaises(dp.OpenDPException):
+        reverse.fit_from_moments(short)
+    # The weighted view covers one equation, but cannot reopen the others.
+    assert w_plan.fit_from_moments(w_view) == (states[0],)
+    with TestCase().assertRaises(dp.OpenDPException):
+        plan.fit_from_moments(w_view)
+    with TestCase().assertRaises(dp.OpenDPException):
+        dp.LinearModel(equations, weight='w').plan(dp.moments_domain(bounds, max_rows=4, nonnegative=('w',)))
+    assert dp.LinearModel(equations, weight='w', bounds=bounds, max_rows=4).plan()
+
+
+check_equation_weight_union()
+
+
 def check_offset_column_layout():
     import pandas as pd
     from unittest import TestCase
@@ -5405,6 +6066,8 @@ check_regression_views()
 
 def check_multiple_factor_interaction():
     from unittest import TestCase
+    from opendp._backend import Transformation, _Value, _call, _encode_moment_batch, _moment_batch_space, _space
+    from opendp.fitting import _compile_fit, _linear_terms_value
 
     bounds = {"g": None, "h": None, "y": 10.}
     schema = {"g": {"levels": ["A", "B"], "other": "B"},
@@ -5414,6 +6077,18 @@ def check_multiple_factor_interaction():
             (("A", "C", 1.), ("B", "C", 2.), ("A", "D", 3.), ("B", "D", 5.))]
     model = dp.LinearModel("y ~ factor(g) * factor(h)", response_gram=True)
     plan = model.plan(domain)
+    legacy = _compile_fit(domain, dp.symmetric_distance(), [model], response_gram=True, packed=False)
+    for records in (rows, rows + [{"g": None, "h": "unknown", "y": 7.}], []):
+        assert plan.transformation(records) == legacy.transformation(records)
+    assert [plan.transformation.map(d) for d in range(3)] == [legacy.transformation.map(d) for d in range(3)]
+    reversed_lanes = _moment_batch_space(_space(domain, dp.symmetric_distance()), factors=(1, 0))
+    other_layout = _encode_moment_batch(reversed_lanes, rows)
+    with TestCase().assertRaises(dp.OpenDPException):
+        plan.transformation(other_layout)
+    tag = _Value(_call("value_first", _call("moment_views", plan._bound._h)))
+    extra = _linear_terms_value(())
+    reordered = Transformation(_call("make_fit_layout", reversed_lanes._h, tag._h, extra._h))
+    assert reordered(other_layout) == plan.transformation(rows)
     release = plan.moments_from_release(plan.transformation(rows), scale=.25)
     state, = plan.fit_from_moments(release)
     np.testing.assert_allclose((state.intercept_[0], *state.coef_[0]), (1., 1., 2., 1.), atol=1e-12)
@@ -5430,7 +6105,11 @@ def check_multiple_factor_interaction():
                                          nonnegative=["w"])
     weighted_rows = [{**row, "w": 1.} for row in rows]
     for options in ({"weight": "w"}, {"design_clip": {"radius": 2.}}):
-        checked = dp.LinearModel(model.formula, response_gram=True, **options).plan(weighted_domain)
+        configured = dp.LinearModel(model.formula, response_gram=True, **options)
+        checked = configured.plan(weighted_domain)
+        reference = _compile_fit(weighted_domain, dp.symmetric_distance(), [configured],
+                                 response_gram=True, packed=False)
+        assert checked.transformation(weighted_rows) == reference.transformation(weighted_rows)
         checked_release = checked.moments_from_release(checked.transformation(weighted_rows))
         checked_state, = checked.fit_from_moments(checked_release)
         np.testing.assert_allclose(checked_state.predict(weighted_rows), [1., 2., 3., 5.], atol=1e-12)
