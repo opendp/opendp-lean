@@ -255,16 +255,7 @@ private theorem drive_eq (x : Input) (s : State) (call : Call) (c : Compact.Curs
 private abbrev Log := History Call Reply
 private abbrev AnalystWithStartup := List Start → Analyst Call Reply
 
--- The output includes the full successor state, including generations and the
--- filter ledger. Startup is outside the step count and is still visible at zero.
-private def runTurns [Monad M] (run : State → Call → M (State × Reply))
-    (analyst : Analyst Call Reply) : Nat → State → Log → M (State × Log)
-  | 0, s, h => pure (s,h)
-  | n+1, s, h => match analyst h with
-    | none => pure (s,h)
-    | some call => do
-      let (t,a) ← run s call
-      runTurns run analyst n t ((call,a)::h)
+open Entropy (runTurns)
 
 private def experiment (x : Input) (analyst : AnalystWithStartup) (n : Nat) :
     Compact.Sampler (List Start × State × Log) :=
@@ -1731,9 +1722,7 @@ private structure TurnBackend (cells : NativeCells) (heap : NativeHeapStepsWithi
     ∀ᵐ ω ∂Entropy.iid, (∃ entry, link w ω entry) ∧ ∀ entry, link w ω entry →
       cells.Live view s entry ∧ cells.Owns x refs s entry ∧ TurnSource cells heap x s call entry ω
 
-private structure TurnReturn where
-  observed : State × Reply
-  world : World
+private abbrev TurnReturn := Entropy.TurnReturn State Reply World
 
 private def turnReturns (cells : NativeCells) (view : NativeHeapView) (x : Input)
     (refs : NativeReferences (Owner × Value)) (link : TurnLink)
@@ -1819,16 +1808,9 @@ private theorem turnReturns_ae_eq (cells : NativeCells) (heap : NativeHeapStepsW
   · rintro ⟨entry,anchor,picked,event,_⟩
     exact ⟨entry,anchor,picked.state_eq,event⟩
 
-private noncomputable def nativeTurns (cells : NativeCells) (view : NativeHeapView) (x : Input)
-    (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink) :
-    Nat → State → Log → World → Law (State × Log)
-  | 0,s,h,_ => Law.dirac (s,h)
-  | n+1,s,h,w => match analyst h with
-    | none => Law.dirac (s,h)
-    | some call => fun out =>
-      Entropy.integrateReturns (R := TurnReturn) (actualTurnReturns cells x refs link s call w)
-        (fun ret => nativeTurns cells view x refs analyst link n ret.observed.1
-          ((call,ret.observed.2)::h) ret.world out)
+private noncomputable abbrev nativeTurns (cells : NativeCells) (x : Input)
+    (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink) :=
+  Entropy.runWorldTurns (actualTurnReturns cells x refs link) analyst
 
 private theorem nativeTurns_eq (cells : NativeCells) (heap : NativeHeapStepsWithin view heapScope) (x : Input)
     (refs : NativeReferences (Owner × Value)) (analyst : Analyst Call Reply) (link : TurnLink)
@@ -1836,38 +1818,20 @@ private theorem nativeTurns_eq (cells : NativeCells) (heap : NativeHeapStepsWith
     (n : Nat) (s : State) (h : Log) (w : World)
     (reached : NativeReached cells x refs analyst link initial start s h w)
     (live : cells.Live view s w) (owns : cells.Owns x refs s w) (idle : s.idle) :
-    nativeTurns cells view x refs analyst link n s h w = (runTurns (step x) analyst n s h).law := by
-  induction n generalizing s h w with
-  | zero => exact (Compact.Sampler.pure_law_dirac _).symm
-  | succ n ih =>
-    cases decision : analyst h with
-    | none =>
-      simp only [nativeTurns,runTurns,decision]
-      exact (Compact.Sampler.pure_law_dirac _).symm
-    | some call =>
-      simp only [nativeTurns,runTurns,decision]
-      change _ = ((step x s call).bind
-        (fun (t,a) => runTurns (step x) analyst n t ((call,a)::h))).law
-      rw [Compact.Sampler.bind_law]
-      funext out
-      let cont := fun ret : TurnReturn => nativeTurns cells view x refs analyst link n ret.observed.1
-        ((call,ret.observed.2)::h) ret.world out
-      rw [Entropy.integrateReturns_congr
-        (turnReturns_ae_eq cells heap x refs analyst link initial start backend s h w call
-          reached decision live owns idle) cont]
-      have equality := (pickDiscrete x (plan s call)).integrateReturns_eq (R := TurnReturn) _
-        (turnReturns cells view x refs link s call w) TurnReturn.observed
-        (turnReturns_total cells heap x refs analyst link initial start backend s h w call
-          reached decision live owns idle)
-        (by rintro _ _ ⟨_,_,picked,_⟩; exact picked)
-        (fun ret => nativeTurns cells view x refs analyst link n ret.observed.1
-          ((call,ret.observed.2)::h) ret.world out)
-        (fun (t,a) => (runTurns (step x) analyst n t ((call,a)::h)).law out) (Filter.Eventually.of_forall (by
-          rintro ω ret ⟨entry,anchor,picked,event,after,owned⟩
-          exact congrFun (ih _ _ _ (.returned reached decision anchor picked event) after owned
-            (Pick.idle _ _ _ _ _ _ picked idle)) out))
-      simp only [pickLaw x s call idle] at equality
-      exact equality
+    nativeTurns cells x refs analyst link n s h w = (runTurns (step x) analyst n s h).law := by
+  refine Entropy.runWorldTurns_eq _ _ _ (fun s h w => NativeReached cells x refs analyst link initial start s h w ∧
+    cells.Live view s w ∧ cells.Owns x refs s w ∧ s.idle) ?_ n s h w ⟨reached,live,owns,idle⟩
+  rintro s h w call ⟨reached,live,owns,idle⟩ decision
+  refine ⟨fun ω (z : State × Reply) => Pick x ω (plan s call) z.1 z.2,
+    turnReturns cells view x refs link s call w, pickDiscrete x (plan s call),
+    turnReturns_ae_eq cells heap x refs analyst link initial start backend s h w call
+      reached decision live owns idle,
+    turnReturns_total cells heap x refs analyst link initial start backend s h w call
+      reached decision live owns idle, ?_, ?_⟩
+  · rintro ⟨t,a⟩
+    exact pickLaw x s call idle t a
+  · rintro ω ret ⟨entry,anchor,picked,event,after,owned⟩
+    exact ⟨picked,.returned reached decision anchor picked event,after,owned,Pick.idle _ _ _ _ _ _ picked idle⟩
 
 private structure StartupSource (view : NativeHeapView) (w : World) (ω : Entropy.Stream) (used : Nat) where
   handle : IO.FS.Handle
@@ -1986,7 +1950,7 @@ private noncomputable def nativeExperiment (r : PackedMeasurement) (view : Nativ
     (analyst : AnalystWithStartup) (link : TurnLink) (n : Nat) : Law (List Start × State × Log) :=
   fun out => Entropy.integrateReturns (R := StartupReturn) (startupReturns r view x v before refs) fun ret =>
     let initial := started ret.ordinary
-    (nativeTurns ret.cells view x refs (analyst initial.1) link n initial.2 [] ret.world).push
+    (nativeTurns ret.cells x refs (analyst initial.1) link n initial.2 [] ret.world).push
       (fun z => (initial.1,z)) out
 
 private theorem nativeExperiment_eq (r : PackedMeasurement) (made : PackedMeasurement.compose roster = .ok r)

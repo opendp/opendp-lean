@@ -392,8 +392,12 @@ entry and couples **every** linked entry to the fresh stream, relative to the
 preceding ABI return. `actualTurnReturns` records completed calls at these
 entries without filtering on ideal replies or return frames.
 `turnReturns_ae_eq` derives the planned reply and frame for every such return
-almost surely, and `nativeTurns_eq` integrates the unfiltered relation. This
-still assumes the deployment's resumption behavior is represented by the link
+almost surely. The roster supplies a one-turn `Entropy.TurnRefines` proof at
+reached entries. `Entropy.runWorldTurns_eq` then integrates the unfiltered
+relation and proves the finite adaptive law, passing the exact return world
+to each continuation. The iteration does not depend on the roster layout,
+charging rule, or command type. This still assumes the deployment's
+resumption behavior is represented by the link
 and satisfies these premises; it is not a joint witness for the native
 contracts. `NativeHeapStepsWithin` supplies the primitive effects of
 `Std.Mutex.new`, lock/unlock and reference get/set. `fixedAliasCalls` checks

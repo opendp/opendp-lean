@@ -92,6 +92,75 @@ theorem DiscreteObservation.integrateReturns_eq {R : Type*} (observes : Stream �
   rw [dite_eq_left returnsHere, same _ (Classical.choose_spec returnsHere),
     obs.unique _ _ _ (observed _ _ (Classical.choose_spec returnsHere)) here]
 
+/-- Run a finite adaptive analyst using the supplied step. The public history
+    and successor state are kept, including when the analyst stops early. -/
+def runTurns [Monad M] (step : S → Q → M (S × B)) (analyst : Analyst Q B) :
+    Nat → S → History Q B → M (S × History Q B)
+  | 0, s, h => pure (s,h)
+  | n+1, s, h => match analyst h with
+    | none => pure (s,h)
+    | some q => do
+      let (t,a) ← step s q
+      runTurns step analyst n t ((q,a)::h)
+
+structure TurnReturn (S B W : Type) where
+  observed : S × B
+  world : W
+
+/-- Run the same analyst on completed returns, starting each continuation
+    at the exact world returned by the preceding call. -/
+noncomputable def runWorldTurns (returns : S → Q → W → Stream → TurnReturn S B W → Prop)
+    (analyst : Analyst Q B) : Nat → S → History Q B → W → Law (S × History Q B)
+  | 0, s, h, _ => Law.dirac (s,h)
+  | n+1, s, h, w => match analyst h with
+    | none => Law.dirac (s,h)
+    | some q => fun out => integrateReturns (returns s q w) fun ret =>
+      runWorldTurns returns analyst n ret.observed.1 ((q,ret.observed.2)::h) ret.world out
+
+/-- One reached call is enough for the finite-turn induction. The actual
+    relation need not contain proof predicates about the reply or frame;
+    those are recovered through the almost-sure correspondence. -/
+def TurnRefines (actual : Stream → TurnReturn S B W → Prop) (step : Compact.Sampler (S × B))
+    (next : TurnReturn S B W → Prop) : Prop :=
+  ∃ observes : Stream → S × B → Prop, ∃ certified : Stream → TurnReturn S B W → Prop,
+    DiscreteObservation observes ∧
+    (∀ᵐ ω ∂iid, ∀ ret, actual ω ret ↔ certified ω ret) ∧
+    (∀ᵐ ω ∂iid, ∃ ret, certified ω ret) ∧
+    (∀ z, iid {ω | observes ω z} = step.law z) ∧
+    ∀ ω ret, certified ω ret → observes ω ret.observed ∧ next ret
+
+/-- Iteration uses only the one-turn correspondence and closure of the reached
+    invariant. It is independent of the routing table, command and reply types,
+    and how the reference transition computes or accounts for each step. -/
+theorem runWorldTurns_eq (returns : S → Q → W → Stream → TurnReturn S B W → Prop)
+    (step : S → Q → Compact.Sampler (S × B)) (analyst : Analyst Q B)
+    (ready : S → History Q B → W → Prop)
+    (refines : ∀ s h w q, ready s h w → analyst h = some q →
+      TurnRefines (returns s q w) (step s q)
+        (fun ret => ready ret.observed.1 ((q,ret.observed.2)::h) ret.world))
+    (n : Nat) (s : S) (h : History Q B) (w : W) (start : ready s h w) :
+    runWorldTurns returns analyst n s h w = (runTurns step analyst n s h).law := by
+  induction n generalizing s h w with
+  | zero => exact (Compact.Sampler.pure_law_dirac _).symm
+  | succ n ih =>
+    cases decision : analyst h with
+    | none =>
+      simp only [runWorldTurns,runTurns,decision]
+      exact (Compact.Sampler.pure_law_dirac _).symm
+    | some q =>
+      obtain ⟨observes,certified,obs,same,total,mass,reaches⟩ := refines s h w q start decision
+      simp only [runWorldTurns,runTurns,decision]
+      change _ = ((step s q).bind (fun (t,a) => runTurns step analyst n t ((q,a)::h))).law
+      rw [Compact.Sampler.bind_law]
+      funext out
+      let cont := fun ret : TurnReturn S B W => runWorldTurns returns analyst n ret.observed.1
+        ((q,ret.observed.2)::h) ret.world out
+      rw [integrateReturns_congr same cont, obs.integrateReturns_eq observes certified TurnReturn.observed total
+        (fun ω ret event => (reaches ω ret event).1) cont
+        (fun (t,a) => (runTurns step analyst n t ((q,a)::h)).law out)
+        (Filter.Eventually.of_forall fun ω ret event => congrFun (ih _ _ _ (reaches ω ret event).2) out)]
+      simp only [mass,Law.bind]
+
 /-- Discard zero-mass fibers simultaneously on almost every stream.
     The observation need not have a countable ambient codomain. -/
 theorem DiscreteObservation.ae_positive (observes : Stream → A → Prop) (obs : DiscreteObservation observes) :
