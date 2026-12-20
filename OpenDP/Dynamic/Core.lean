@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Dynamic.Definitions
+public import OpenDP.ScalarFilterPrivacy
 import all OpenDP.Dynamic.Definitions
 import all OpenDP.Dynamic.Release
 public import OpenDP.Measurements.PoissonFloatArray
@@ -792,7 +793,7 @@ private abbrev PackedMeasurement.withoutSamplerCertificate (k : SpaceKey)
   if interactive then
     .ofProgram k value true False False.elim (fun _ => False) (fun _ => False.elim)
   else
-    ⟨k, Contextual.ofCallback value, false, False, False.elim, fun _ _ => rfl⟩
+    ⟨k, Contextual.ofCallback value, false, False, False.elim, fun _ _ => rfl, True, trivial⟩
 
 /-- Pack the resulting program once. The live proof is independent of any
     finite-tape witness; the replay proof separately transforms a child witness. -/
@@ -885,7 +886,7 @@ theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
         · intro x
           change Release.Refines (q.value.eval ((h ▸ t).eval x)) (u.eval ((h ▸ t).eval x))
           exact hu.eval _),
-        (fun g ⟨_,hq,_⟩ => (q.valid g hq).1)⟩
+        (fun g ⟨_,hq,_⟩ => (q.valid g hq).1), True, trivial⟩
   else .error (p.output.mismatch q.input)
 
 @[no_expose] def PackedMeasurement.pair (p q : PackedMeasurement) : Except Error PackedMeasurement :=
@@ -912,7 +913,7 @@ theorem packMeasurement_eval_followsWithin (k : SpaceKey) (out : Code)
           rw [ht'.map d,hu.map d]; rfl
         · intro x
           exact (ht'.eval x).bind (fun a => (hu.eval x).bind (fun b => Release.Refines.pure (a,b)))),
-        (fun g ⟨hp,hq,_⟩ => by simp [(p.valid g hp).1,(q.valid g hq).1])⟩
+        (fun g ⟨hp,hq,_⟩ => by simp [(p.valid g hp).1,(q.valid g hq).1]), True, trivial⟩
   else .error (p.input.mismatch q.input)
 
 theorem Packed.thenMeasurement_certified (p : Packed) (q r : PackedMeasurement)
@@ -1739,8 +1740,8 @@ theorem packMeasurement_invoke (k : SpaceKey) (out : Code)
     in the same executable wrapper. The initializer only receives valid input. -/
 private def packQueryable (s : PackedSpace)
     (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
-    (spawn : (x : Domain.Carrier s.kind.D) → Domain.member s.domain x → EIO Error PackedQueryable) :
-    PackedMeasurement :=
+    (spawn : (x : Domain.Carrier s.kind.D) → Domain.member s.domain x → EIO Error PackedQueryable)
+    (claim : Prop := True) (checked : claim := by trivial) : PackedMeasurement :=
   .ofProgram s.kind {
     inputDomain := s.domain, inputMetric := s.metric, inputCompatible := s.compatible,
     map := fun d => match privacy d with
@@ -1751,7 +1752,7 @@ private def packQueryable (s : PackedSpace)
         let q ← spawn x (s.kind.accepts_sound s.domain x hx)
         return (.queryable q,cursor)
       else throw .domainMismatch
-    } true False False.elim (fun _ => False) (fun _ => False.elim)
+    } true False False.elim (fun _ => False) (fun _ => False.elim) claim checked
 
 private theorem packQueryable_eval (s : PackedSpace) (privacy)
     (spawn : (x : Domain.Carrier s.kind.D) → Domain.member s.domain x → EIO Error PackedQueryable)
@@ -1792,23 +1793,26 @@ private def spawnBudgetQueryable (s : PackedSpace) (dIn : Metric.Distance s.kind
 @[no_expose] def packBudgetComposition (s : PackedSpace)
     (dIn : Metric.Distance s.kind.M) (initial : R)
     (charge : R → PrivacyGuarantee → Option R)
-    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee) : PackedMeasurement :=
-  packQueryable s privacy (spawnBudgetQueryable s dIn initial charge)
+    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
+    (claim : Prop := True) (checked : claim := by trivial) : PackedMeasurement :=
+  packQueryable s privacy (spawnBudgetQueryable s dIn initial charge) claim checked
 
 /-- A fixed composition allocates exactly one slot and installs its
     reservation closure. This identifies the allocation even for nesting. -/
 theorem packBudgetComposition_inputSpace (s : PackedSpace) (d : Metric.Distance s.kind.M)
     (initial : R) (charge : R → PrivacyGuarantee → Option R)
-    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee) :
-    (packBudgetComposition s d initial charge privacy).inputSpace = s := by
+    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
+    (claim : Prop := True) (checked : claim := by trivial) :
+    (packBudgetComposition s d initial charge privacy claim checked).inputSpace = s := by
   cases s
   rfl
 
 theorem packBudgetComposition_map (s : PackedSpace) (d : Metric.Distance s.kind.M)
     (initial : R) (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
-    (key : (packBudgetComposition s d initial charge privacy).input = s.kind) (e : Metric.Distance s.kind.M) :
-    (key ▸ (packBudgetComposition s d initial charge privacy).value : s.kind.Meas Value).map e =
+    {claim : Prop} {checked : claim}
+    (key : (packBudgetComposition s d initial charge privacy claim checked).input = s.kind) (e : Metric.Distance s.kind.M) :
+    (key ▸ (packBudgetComposition s d initial charge privacy claim checked).value : s.kind.Meas Value).map e =
       match privacy e with | some g => .ok g | none => .error .invalidDistance := by
   unfold packBudgetComposition packQueryable at *
   change (match privacy e with | some g => Except.ok g | none => Except.error Error.invalidDistance) = _
@@ -1818,9 +1822,10 @@ theorem packBudgetComposition_eval_allocated (s : PackedSpace)
     (dIn : Metric.Distance s.kind.M) (initial : R) (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
     (x : Domain.Carrier s.kind.D) (valid : Domain.member s.domain x)
-    (h : IO.FS.Handle) (cursor : Compact.Cursor) (w : Void IO.RealWorld) :
-    ∃ hk : (packBudgetComposition s dIn initial charge privacy).input = s.kind,
-      (show s.kind.Meas Value from hk ▸ (packBudgetComposition s dIn initial charge privacy).value).eval x h cursor w =
+    (h : IO.FS.Handle) (cursor : Compact.Cursor) (w : Void IO.RealWorld)
+    (claim : Prop := True) (checked : claim := by trivial) :
+    ∃ hk : (packBudgetComposition s dIn initial charge privacy claim checked).input = s.kind,
+      (show s.kind.Meas Value from hk ▸ (packBudgetComposition s dIn initial charge privacy claim checked).value).eval x h cursor w =
         (match Std.Mutex.new (BudgetSlot.initial initial) w with
         | .mk state u => .ok (.queryable (bindBudgetState s dIn charge x valid state),cursor) u) := by
   refine ⟨by unfold packBudgetComposition; rfl,?_⟩
@@ -1873,6 +1878,88 @@ theorem packBudgetComposition_eval_stores (s : PackedSpace)
     cases hs
     exact ⟨hc,rfl,rfl⟩
 
+/-- A serial policy bounds the protocol generated by its initial state and
+    admission rule at successful entries of its public map. The catalogue
+    supplies per-request contracts at the preparation radius. -/
+def PackedSpace.SerialPolicySound (s : PackedSpace)
+    (map : Metric.Distance s.kind.M → Except Error PrivacyGuarantee)
+    (radius : Metric.Distance s.kind.M) (initial : R) (charge : R → PrivacyGuarantee → Option R) : Prop :=
+  ∀ (e : Metric.Distance s.kind.M) g (x y : ValidInput s.domain), map e = .ok g →
+    MetricSpace.close s.domain s.metric x.val y.val e →
+    ∀ (Q : Type 1) (reply : ValidInput s.domain → Q → Law Value)
+      (normalized : ∀ z q, (reply z q).IsProbability) (cost : Q → PrivacyGuarantee),
+      (∀ a b : ValidInput s.domain, MetricSpace.close s.domain s.metric a.val b.val radius →
+        ∀ q, (cost q).Holds (reply a q) (reply b q)) →
+      (budgetProtocol reply normalized (fun r q => charge r (cost q)) initial).TranscriptPrivate x y g
+
+/-- The accountant used by a native fixed approximate-DP allocation. -/
+def fixedDPCharge : List (Rat × Rat) → PrivacyGuarantee → Option (List (Rat × Rat)) :=
+  fixedSlotCharge fun b g => fixedScalarSlotAllows b g.approxDPCost
+
+def PackedSpace.FixedDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (slots : List (Rat × Rat)) : Prop :=
+  (∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) → s.kind.Builtin →
+    s.SerialPolicySound (fun e => match fixedApproxDPMap (fun e => s.covers e d) slots e with
+      | some g => .ok g | none => .error .invalidDistance) d slots fixedDPCharge
+
+theorem PackedSpace.fixedDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (slots : List (Rat × Rat)) : s.FixedDPPolicy d slots := by
+  intro valid builtin e g x y mapped close Q reply normalized cost private' analyst n
+  change (match fixedApproxDPMap (fun e => s.covers e d) slots e with
+    | some g => Except.ok g | none => Except.error Error.invalidDistance) = .ok g at mapped
+  by_cases cov : s.covers e d = true
+  · have eq : PrivacyGuarantee.symmetric
+        {approxDP := some ⟨Numerics.roundUp (scalarMixtureTotal slots).1,(scalarMixtureTotal slots).2⟩} = g :=
+      by simpa [fixedApproxDPMap,approxDPBudgetMap,cov] using mapped
+    subst g
+    have close' := s.covers_sound builtin.1 builtin.2 e d cov x.val y.val close
+    exact fixedScalarBudget_approxDP reply normalized cost slots valid x y (private' x y close') analyst n
+  · simp [fixedApproxDPMap,approxDPBudgetMap,cov] at mapped
+
+abbrev packFixedDP (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (slots : List (Rat × Rat)) : PackedMeasurement :=
+  packBudgetComposition s d slots fixedDPCharge (fixedApproxDPMap (fun e => s.covers e d) slots)
+    (s.FixedDPPolicy d slots) (s.fixedDPPolicy d slots)
+
+theorem packFixedDP_claim (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (slots : List (Rat × Rat)) : (packFixedDP s d slots).protocolClaim = s.FixedDPPolicy d slots := by
+  unfold packFixedDP packBudgetComposition packQueryable
+  rfl
+
+/-- The accountant used by a native fixed approximate-zCDP allocation. -/
+def fixedZCDPCharge : List (Rat × Rat) → PrivacyGuarantee → Option (List (Rat × Rat)) :=
+  fixedSlotCharge fun b g => fixedScalarSlotAllows b g.approxZCDPScalarCost
+
+def PackedSpace.FixedZCDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (slots : List (Rat × Rat)) : Prop :=
+  (∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) → s.kind.Builtin →
+    s.SerialPolicySound (fun e => match fixedApproxZCDPMap (fun e => s.covers e d) slots e with
+      | some g => .ok g | none => .error .invalidDistance) d slots fixedZCDPCharge
+
+theorem PackedSpace.fixedZCDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (slots : List (Rat × Rat)) : s.FixedZCDPPolicy d slots := by
+  intro valid builtin e g x y mapped close Q reply normalized cost private' analyst n
+  change (match fixedApproxZCDPMap (fun e => s.covers e d) slots e with
+    | some g => Except.ok g | none => Except.error Error.invalidDistance) = .ok g at mapped
+  by_cases cov : s.covers e d = true
+  · have eq : PrivacyGuarantee.symmetric
+        {zcdp := some ⟨(scalarMixtureTotal slots).1,(scalarMixtureTotal slots).2⟩} = g :=
+      by simpa [fixedApproxZCDPMap,approxZCDPBudgetMap,cov] using mapped
+    subst g
+    have close' := s.covers_sound builtin.1 builtin.2 e d cov x.val y.val close
+    exact fixedScalarBudget_approxZCDP reply normalized cost slots valid x y (private' x y close') analyst n
+  · simp [fixedApproxZCDPMap,approxZCDPBudgetMap,cov] at mapped
+
+abbrev packFixedZCDP (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (slots : List (Rat × Rat)) : PackedMeasurement :=
+  packBudgetComposition s d slots fixedZCDPCharge (fixedApproxZCDPMap (fun e => s.covers e d) slots)
+    (s.FixedZCDPPolicy d slots) (s.fixedZCDPPolicy d slots)
+
+theorem packFixedZCDP_claim (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (slots : List (Rat × Rat)) : (packFixedZCDP s d slots).protocolClaim = s.FixedZCDPPolicy d slots := by
+  unfold packFixedZCDP packBudgetComposition packQueryable
+  rfl
+
 /-- Fixed approximate DP or zCDP allocations. -/
 @[no_expose, export odp_lean_make_adaptive_composition]
 def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets deltas : Value) (concentrated : UInt8) :
@@ -1884,13 +1971,49 @@ def ffiMakeAdaptiveComposition (s : PackedSpace) (d budgets deltas : Value) (con
   let some slacks := ys.data.toList.mapM decodeFloat | throw .invalidDistance
   if costs.length != slacks.length then throw .invalidDistance
   let dIn := cast s.kind.distance_eq.symm raw
-  let covers := fun e => s.covers e dIn
   let slots := List.zip costs slacks
   if ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1 then
-    let cost := if concentrated != 0 then PrivacyGuarantee.approxZCDPScalarCost else PrivacyGuarantee.approxDPCost
-    let report := if concentrated != 0 then fixedApproxZCDPMap covers slots else fixedApproxDPMap covers slots
-    return packBudgetComposition s dIn slots (fixedSlotCharge fun b g => fixedScalarSlotAllows b (cost g)) report
+    if concentrated != 0 then return packFixedZCDP s dIn slots
+    else return packFixedDP s dIn slots
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
+
+def PackedSpace.FixedRenyiPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (order : Numerics.Binary64) (slots : List (Rat × Rat)) : Prop :=
+  ∀ alpha, Model.toRat? order = some alpha → 1 < alpha →
+    (∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) → s.kind.Builtin →
+    s.SerialPolicySound (fun e => match fixedApproxRenyiMap order (fun e => s.covers e d) slots e with
+      | some g => .ok g | none => .error .invalidDistance)
+      d slots (fixedSlotCharge (fixedApproxRenyiAllows order))
+
+theorem PackedSpace.fixedRenyiPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (order : Numerics.Binary64) (slots : List (Rat × Rat)) : s.FixedRenyiPolicy d order slots := by
+  intro alpha ha above valid builtin e g x y mapped close Q reply normalized cost private' analyst n
+  change (match fixedApproxRenyiMap order (fun e => s.covers e d) slots e with
+    | some g => Except.ok g | none => Except.error Error.invalidDistance) = .ok g at mapped
+  let total := scalarMixtureTotal slots
+  let table := { renyiCapTable #[order] ⟨#[total.1],rfl⟩ with delta := total.2 }
+  by_cases cov : s.covers e d = true
+  · have eq : PrivacyGuarantee.symmetric {renyi := some table.representation} = g :=
+      by simpa [fixedApproxRenyiMap,cov,total,table] using mapped
+    subst g
+    have close' := s.covers_sound builtin.1 builtin.2 e d cov x.val y.val close
+    have valid' : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 ≤ 1 :=
+      fun b hb => ⟨(valid b hb).1,(valid b hb).2.1,(valid b hb).2.2.le⟩
+    exact fixedApproxRenyi_view reply normalized cost order alpha ha above slots valid'
+      x y (private' x y close') analyst n
+  · simp [fixedApproxRenyiMap,cov] at mapped
+
+abbrev packFixedRenyi (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (order : Numerics.Binary64) (slots : List (Rat × Rat)) : PackedMeasurement :=
+  packBudgetComposition s d slots (fixedSlotCharge (fixedApproxRenyiAllows order))
+    (fixedApproxRenyiMap order (fun e => s.covers e d) slots)
+    (s.FixedRenyiPolicy d order slots) (s.fixedRenyiPolicy d order slots)
+
+theorem packFixedRenyi_claim (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (order : Numerics.Binary64) (slots : List (Rat × Rat)) :
+    (packFixedRenyi s d order slots).protocolClaim = s.FixedRenyiPolicy d order slots := by
+  unfold packFixedRenyi packBudgetComposition packQueryable
+  rfl
 
 /-- Fixed allocations at one public Rényi order. -/
 @[no_expose, export odp_lean_make_adaptive_renyi]
@@ -1907,9 +2030,7 @@ def ffiMakeAdaptiveRenyi (s : PackedSpace) (d budgets deltas : Value) (orderBits
   let some alpha := Model.toRat? order | throw .invalidDistance
   if 1 < alpha ∧ (∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) then
     let dIn := cast s.kind.distance_eq.symm raw
-    let covers := fun e => s.covers e dIn
-    return packBudgetComposition s dIn slots (fixedSlotCharge (fixedApproxRenyiAllows order))
-      (fixedApproxRenyiMap order covers slots)
+    return packFixedRenyi s dIn order slots
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 @[no_expose] def PackedQueryable.submit (q : PackedQueryable) (p : PackedMeasurement) :
@@ -2420,14 +2541,16 @@ theorem PackedOdometer.ffiFilterReport_snapshot (o : PackedOdometer)
 @[no_expose] def packOdometerFilter (o : PackedOdometer)
     (dIn : Metric.Distance o.input.kind.M) (initial : R)
     (charge : R → PrivacyGuarantee → Option R)
-    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee) : PackedMeasurement :=
+    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
+    (claim : Prop := True) (checked : claim := by trivial) : PackedMeasurement :=
   packQueryable o.input privacy (fun x hx =>
-    (o.restrict dIn).spawn x hx initial (fun m => m dIn) charge)
+    (o.restrict dIn).spawn x hx initial (fun m => m dIn) charge) claim checked
 
 theorem packOdometerFilter_inputSpace (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (initial : R) (charge : R → PrivacyGuarantee → Option R)
-    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee) :
-    (packOdometerFilter o d initial charge privacy).inputSpace = o.input := by
+    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
+    (claim : Prop := True) (checked : claim := by trivial) :
+    (packOdometerFilter o d initial charge privacy claim checked).inputSpace = o.input := by
   cases o
   cases ‹PackedSpace›
   rfl
@@ -2435,9 +2558,10 @@ theorem packOdometerFilter_inputSpace (o : PackedOdometer) (d : Metric.Distance 
 theorem packOdometerFilter_map (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (initial : R) (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
-    (key : (packOdometerFilter o d initial charge privacy).input = o.input.kind)
+    {claim : Prop} {checked : claim}
+    (key : (packOdometerFilter o d initial charge privacy claim checked).input = o.input.kind)
     (e : Metric.Distance o.input.kind.M) :
-    (key ▸ (packOdometerFilter o d initial charge privacy).value : o.input.kind.Meas Value).map e =
+    (key ▸ (packOdometerFilter o d initial charge privacy claim checked).value : o.input.kind.Meas Value).map e =
       match privacy e with | some g => .ok g | none => .error .invalidDistance := by
   unfold packOdometerFilter packQueryable at *
   change (match privacy e with | some g => Except.ok g | none => Except.error Error.invalidDistance) = _
@@ -2450,9 +2574,10 @@ theorem packOdometerFilter_eval_allocated (o : PackedOdometer)
     (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
     (x : Domain.Carrier o.input.kind.D) (valid : Domain.member o.input.domain x)
-    (h : IO.FS.Handle) (c : Compact.Cursor) (v : Void IO.RealWorld) :
-    ∃ hk : (packOdometerFilter o dIn initial charge privacy).input = o.input.kind,
-      (show o.input.kind.Meas Value from hk ▸ (packOdometerFilter o dIn initial charge privacy).value).eval x h c v =
+    (h : IO.FS.Handle) (c : Compact.Cursor) (v : Void IO.RealWorld)
+    (claim : Prop := True) (checked : claim := by trivial) :
+    ∃ hk : (packOdometerFilter o dIn initial charge privacy claim checked).input = o.input.kind,
+      (show o.input.kind.Meas Value from hk ▸ (packOdometerFilter o dIn initial charge privacy claim checked).value).eval x h c v =
         (match Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap))) v with
         | .mk state u => .ok (.queryable (o.bindFilterState dIn x valid charge state),c) u) := by
   refine ⟨by unfold packOdometerFilter; rfl,?_⟩
@@ -2580,23 +2705,132 @@ theorem PackedOdometer.submit_reserved (o : PackedOdometer)
   obtain ⟨_,hs⟩ := PackedQueryable.submit_success _ p hk w u a he
   exact ⟨hk,hs⟩
 
+/-- The accountant used by a native scalar approximate-DP filter. -/
+def scalarDPFilterCharge (delta : Rat) (r : Rat × Rat) (g : PrivacyGuarantee) : Option (Rat × Rat) :=
+  g.approxDPCost.bind (scalarMassCharge (1-delta) r)
+
+def PackedSpace.ScalarDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (budget : Rat × Rat) : Prop :=
+  (0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) → s.kind.Builtin →
+    s.SerialPolicySound (fun e => match approxDPBudgetMap (fun e => s.covers e d) budget e with
+      | some g => .ok g | none => .error .invalidDistance)
+      d (budget.1,1) (scalarDPFilterCharge budget.2)
+
+/-- Foreign distance comparison is not justified by the built-in metric
+    weakening proof. -/
+theorem PackedSpace.scalarDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (budget : Rat × Rat) : s.ScalarDPPolicy d budget := by
+  intro valid builtin e g x y mapped close Q reply normalized cost private' analyst n
+  change (match approxDPBudgetMap (fun e => s.covers e d) budget e with
+    | some g => Except.ok g | none => Except.error Error.invalidDistance) = .ok g at mapped
+  by_cases cov : s.covers e d = true
+  · have eq : PrivacyGuarantee.symmetric {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩} = g :=
+      by simpa [approxDPBudgetMap,cov] using mapped
+    subst g
+    have close' := s.covers_sound builtin.1 builtin.2 e d cov x.val y.val close
+    exact serialScalarFilter_approxDP reply normalized cost budget valid x y
+      (private' x y close') analyst n
+  · simp [approxDPBudgetMap,cov] at mapped
+
+/-- The scalar approximate-DP constructor attaches checked serial accounting
+    to the same initializer and public map. -/
+abbrev packScalarDPFilter (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (budget : Rat × Rat) : PackedMeasurement :=
+  packOdometerFilter o d (budget.1,1) (scalarDPFilterCharge budget.2)
+    (approxDPBudgetMap (fun e => o.input.covers e d) budget)
+    (o.input.ScalarDPPolicy d budget) (o.input.scalarDPPolicy d budget)
+
+theorem packScalarDPFilter_claim (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (budget : Rat × Rat) : (packScalarDPFilter o d budget).protocolClaim = o.input.ScalarDPPolicy d budget := by
+  unfold packScalarDPFilter packOdometerFilter packQueryable
+  rfl
+
+def zCDPFilterCharge (delta : Rat) (r : Rat × Rat) (g : PrivacyGuarantee) : Option (Rat × Rat) :=
+  g.approxZCDPScalarCost.bind (scalarMassCharge (1-delta) r)
+
+def PackedSpace.ScalarZCDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (budget : Rat × Rat) : Prop :=
+  (0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) → s.kind.Builtin →
+    s.SerialPolicySound (fun e => match approxZCDPBudgetMap (fun e => s.covers e d) budget e with
+      | some g => .ok g | none => .error .invalidDistance)
+      d (budget.1,1) (zCDPFilterCharge budget.2)
+
+theorem PackedSpace.scalarZCDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    (budget : Rat × Rat) : s.ScalarZCDPPolicy d budget := by
+  intro valid builtin e g x y mapped close Q reply normalized cost private' analyst n
+  change (match approxZCDPBudgetMap (fun e => s.covers e d) budget e with
+    | some g => Except.ok g | none => Except.error Error.invalidDistance) = .ok g at mapped
+  by_cases cov : s.covers e d = true
+  · have eq : PrivacyGuarantee.symmetric {zcdp := some ⟨budget.1,budget.2⟩} = g :=
+      by simpa [approxZCDPBudgetMap,cov] using mapped
+    subst g
+    have close' := s.covers_sound builtin.1 builtin.2 e d cov x.val y.val close
+    exact serialScalarFilter_approxZCDP reply normalized cost budget valid x y
+      (private' x y close') analyst n
+  · simp [approxZCDPBudgetMap,cov] at mapped
+
+abbrev packScalarZCDPFilter (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (budget : Rat × Rat) : PackedMeasurement :=
+  packOdometerFilter o d (budget.1,1) (zCDPFilterCharge budget.2)
+    (approxZCDPBudgetMap (fun e => o.input.covers e d) budget)
+    (o.input.ScalarZCDPPolicy d budget) (o.input.scalarZCDPPolicy d budget)
+
+theorem packScalarZCDPFilter_claim (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (budget : Rat × Rat) : (packScalarZCDPFilter o d budget).protocolClaim = o.input.ScalarZCDPPolicy d budget := by
+  unfold packScalarZCDPFilter packOdometerFilter packQueryable
+  rfl
+
 /-- Fixed total approximate DP or zCDP cap. Admission spends actual certified cost. -/
 @[no_expose, export odp_lean_make_scalar_privacy_filter]
 def ffiMakeScalarPrivacyFilter (v d : Value) (bits deltaBits : UInt64)
     (concentrated : UInt8) : Except UInt64 PackedMeasurement := (do
   let .odometer o := v | throw .type
   let dIn ← o.filterDistance d
-  let s := o.input
   let some budget := decodeFloat (Float.ofBits bits) | throw .invalidDistance
   let some delta := decodeFloat (Float.ofBits deltaBits) | throw .invalidDistance
   if 0 ≤ budget ∧ 0 ≤ delta ∧ delta < 1 then
-    let covers := fun e => s.covers e dIn
-    let cost := if concentrated != 0 then PrivacyGuarantee.approxZCDPScalarCost else PrivacyGuarantee.approxDPCost
-    let report := if concentrated != 0 then approxZCDPBudgetMap covers (budget,delta)
-      else approxDPBudgetMap covers (budget,delta)
-    return packOdometerFilter o dIn (budget,1)
-      (fun r g => (cost g).bind (scalarMassCharge (1-delta) r)) report
+    if concentrated != 0 then return packScalarZCDPFilter o dIn (budget,delta)
+    else return packScalarDPFilter o dIn (budget,delta)
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
+
+def PackedSpace.ExactRDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    {orders : Array Numerics.Binary64} (caps : Vector Rat orders.size) (delta : Rat)
+    (initial : RDPFilterState orders) : Prop :=
+  exactRDPInitial orders caps delta = some initial → s.kind.Builtin →
+    s.SerialPolicySound (fun e => match exactRDPFilterMap orders caps (fun e => s.covers e d) e delta with
+      | some g => .ok g | none => .error .invalidDistance)
+      d initial (fun state g => state.addRDPWithin g caps delta)
+
+theorem PackedSpace.exactRDPPolicy (s : PackedSpace) (d : Metric.Distance s.kind.M)
+    {orders : Array Numerics.Binary64} (caps : Vector Rat orders.size) (delta : Rat)
+    (initial : RDPFilterState orders) : s.ExactRDPPolicy d caps delta initial := by
+  intro valid builtin e g x y mapped close Q reply normalized cost private' analyst n
+  obtain ⟨_,slack,fits,rfl⟩ := exactRDPInitial_sound valid
+  change (match exactRDPFilterMap orders caps (fun e => s.covers e d) e delta with
+    | some g => Except.ok g | none => Except.error Error.invalidDistance) = .ok g at mapped
+  by_cases cov : s.covers e d = true
+  · have eq : PrivacyGuarantee.symmetric
+        {renyi := some ({renyiCapTable orders caps with delta := delta}).representation} = g :=
+      by simpa [exactRDPFilterMap,cov] using mapped
+    subst g
+    have close' := s.covers_sound builtin.1 builtin.2 e d cov x.val y.val close
+    exact serialRenyiFilter_view reply normalized cost orders caps delta slack fits x y
+      (private' x y close') analyst n
+  · simp [exactRDPFilterMap,cov] at mapped
+
+abbrev packExactRDPFilter (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    {orders : Array Numerics.Binary64} (caps : Vector Rat orders.size) (delta : Rat)
+    (initial : RDPFilterState orders) : PackedMeasurement :=
+  packOdometerFilter o d initial (fun state g => state.addRDPWithin g caps delta)
+    (fun e => exactRDPFilterMap orders caps (fun e => o.input.covers e d) e delta)
+    (o.input.ExactRDPPolicy d caps delta initial) (o.input.exactRDPPolicy d caps delta initial)
+
+theorem packExactRDPFilter_claim (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    {orders : Array Numerics.Binary64} (caps : Vector Rat orders.size) (delta : Rat)
+    (initial : RDPFilterState orders) :
+    (packExactRDPFilter o d caps delta initial).protocolClaim = o.input.ExactRDPPolicy d caps delta initial := by
+  unfold packExactRDPFilter packOdometerFilter packQueryable
+  rfl
 
 /-- Native exact-RDP filter. Keep grid validation, admission and the
     declared-cap privacy map in the same verified accounting module. -/
@@ -2605,7 +2839,6 @@ def ffiMakeExactRDPFilter (v d grid bounds : Value) (deltaBits : UInt64) :
     Except UInt64 PackedMeasurement := (do
   let .odometer o := v | throw .type
   let dIn ← o.filterDistance d
-  let s := o.input
   let xs ← grid.read .f64Array
   let ys ← bounds.read .f64Array
   let orders := xs.data.map Numerics.ofFloat
@@ -2615,9 +2848,7 @@ def ffiMakeExactRDPFilter (v d grid bounds : Value) (deltaBits : UInt64) :
     let caps : Vector Rat orders.size := ⟨values,h⟩
     let some delta := decodeFloat (Float.ofBits deltaBits) | throw .invalidDistance
     let some initial := exactRDPInitial orders caps delta | throw .invalidDistance
-    let covers := fun e => s.covers e dIn
-    return packOdometerFilter o dIn initial (fun state g => state.addRDPWithin g caps delta)
-      (fun e => exactRDPFilterMap orders caps covers e delta)
+    return packExactRDPFilter o dIn caps delta initial
   else throw .invalidDistance : Except Error PackedMeasurement).mapError Error.code
 
 /-- A foreign leaf shares the executable measurement and composition
@@ -2750,7 +2981,7 @@ theorem HostPostprocessContract.pure (g : NativeSession.Guard) (finish : Value �
 private def PackedMeasurement.withHostPostprocess (p : PackedMeasurement) (f : ForeignIOCallback) :
     PackedMeasurement :=
   ⟨p.input, Contextual.postprocessWith p.measurement (hostPostprocessStep f),
-    false, False, False.elim, fun _ _ => rfl⟩
+    false, False, False.elim, fun _ _ => rfl, True, trivial⟩
 
 /-- Materialize deterministic host postprocessing inside the release
     effect. Higher-order mechanisms must see the postprocessed value on
@@ -3164,7 +3395,7 @@ private def PackedMeasurement.poisson (p : PackedMeasurement) (rate : Rat) :
     Except Error {r : PackedMeasurement // (r.certified ↔ p.certified) ∧
       ∀ g, r.assumptions g ↔ p.assumptions g} :=
   match p with
-  | ⟨⟨.natList,.symmetric⟩,m,_,_,sound,_⟩ =>
+  | ⟨⟨.natList,.symmetric⟩,m,_,_,sound,_,_,_⟩ =>
     match he : poissonRuntime m.toProgram m.inputDomain.size id id rate with
     | .error e => throw e
     | .ok r =>
@@ -3173,7 +3404,7 @@ private def PackedMeasurement.poisson (p : PackedMeasurement) (rate : Rat) :
           ⟨_,makePoissonExact_toProgram t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩))
         m.assumptions (fun g h => poissonRuntime_sound PoissonPopulation.vector he (m.checked g h))
       return ⟨out,Iff.rfl,fun _ => Iff.rfl⟩
-  | ⟨⟨.intList,.symmetric⟩,m,_,_,sound,_⟩ =>
+  | ⟨⟨.intList,.symmetric⟩,m,_,_,sound,_,_,_⟩ =>
     match he : poissonRuntime m.toProgram m.inputDomain.size id id rate with
     | .error e => throw e
     | .ok r =>
@@ -3182,7 +3413,7 @@ private def PackedMeasurement.poisson (p : PackedMeasurement) (rate : Rat) :
           ⟨_,makePoissonExact_toProgram t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩))
         m.assumptions (fun g h => poissonRuntime_sound PoissonPopulation.vector he (m.checked g h))
       return ⟨out,Iff.rfl,fun _ => Iff.rfl⟩
-  | ⟨⟨.f32List,.symmetric⟩,m,_,_,sound,_⟩ =>
+  | ⟨⟨.f32List,.symmetric⟩,m,_,_,sound,_,_,_⟩ =>
     match he : poissonRuntime m.toProgram m.inputDomain.size id id rate with
     | .error e => throw e
     | .ok r =>
@@ -3191,7 +3422,7 @@ private def PackedMeasurement.poisson (p : PackedMeasurement) (rate : Rat) :
           ⟨_,makePoissonExact_toProgram t hs _ _ _ (poissonRate_le rate hr.1 hr.2) hz⟩))
         m.assumptions (fun g h => poissonRuntime_sound PoissonPopulation.vector he (m.checked g h))
       return ⟨out,Iff.rfl,fun _ => Iff.rfl⟩
-  | ⟨⟨.f64Array,.symmetric⟩,m,_,_,sound,_⟩ =>
+  | ⟨⟨.f64Array,.symmetric⟩,m,_,_,sound,_,_,_⟩ =>
     match he : poissonRuntime m.toProgram m.inputDomain.size (fun xs => xs.data.toList) packFloatPopulation rate with
     | .error e => throw e
     | .ok r =>
@@ -3567,6 +3798,77 @@ private def countedCandidateRelease (draw : Release Value) (count : Compact.Samp
     (samplerRelease count h)
     (scoredCandidateRelease draw h) scoredCandidateRank (threshold.map scoredCandidatePasses) c
   return (result.join.map Prod.snd,c)
+
+/-- Interpret the payload in a scored release without changing its score or
+    rejected shape. `project` must be a fixed function of the packed payload. -/
+@[no_expose] def projectScoredCandidate {B : Type} (project : Value → B) (a : Value) : Option (Float × B) :=
+  (scoredCandidate a).map (fun (s,v) => (s,project v))
+
+private theorem countedCandidateRelease_project {B : Type} (draw : Release Value)
+    (count : Compact.Sampler Nat) (threshold : Option Float) (project : Value → B) :
+    (fun a => a.map project) <$> countedCandidateRelease draw count threshold =
+      (fun (a : Option (Option (Float × B))) => a.join.map Prod.snd) <$>
+        (fun h => countedSelectionRun (samplerRelease count h)
+          (((projectScoredCandidate project) <$> draw) h)
+          (optionalCandidateRank (fun (a : Float × B) => candidateFloatRank a.1))
+          (threshold.map (fun t a => a.any (fun b => candidatePasses t b.1)))) := by
+  let : LawfulMonad (EIO Error) := .mk'
+    (id_map := fun r => by
+      funext w
+      change EST.bind r (fun a => EST.pure a) w = _
+      unfold EST.bind
+      cases r w <;> rfl)
+    (pure_bind := fun _ _ => rfl)
+    (bind_assoc := fun r f g => by
+      funext w
+      change EST.bind (EST.bind r f) g w = EST.bind r (fun a => EST.bind (f a) g) w
+      unfold EST.bind
+      cases r w <;> rfl)
+    (map_const := fun _ _ => rfl)
+  let q := fun a : Option (Float × Value) => a.map (fun (s,v) => (s,project v))
+  let score := optionalCandidateRank (fun (a : Float × B) => candidateFloatRank a.1)
+  let keep := threshold.map (fun t (a : Option (Float × B)) => a.any (fun b => candidatePasses t b.1))
+  have rank : scoredCandidateRank = score ∘ q := by
+    funext a
+    cases a <;> rfl
+  have pass : threshold.map scoredCandidatePasses = keep.map (· ∘ q) := by
+    cases threshold with
+    | none => rfl
+    | some t =>
+      change some (scoredCandidatePasses t) = some _
+      congr 1
+      funext a
+      cases a <;> rfl
+  funext h c
+  let run := countedSelectionRun (samplerRelease count h) (scoredCandidateRelease draw h)
+    scoredCandidateRank (threshold.map scoredCandidatePasses) c
+  let finish := fun (a : Option (Option (Float × B))) => a.join.map Prod.snd
+  have step := countedSelectionRun_project (samplerRelease count h) (scoredCandidateRelease draw h) q score keep c
+  rw [← rank,← pass] at step
+  have projected : ((projectScoredCandidate project <$> draw) h) =
+      fun c => scoredCandidateRelease draw h c >>= fun (a,d) => pure (q a,d) := by
+    funext c w
+    change EST.bind (draw h c) (fun (a,d) => EST.pure (projectScoredCandidate project a,d)) w =
+      EST.bind (EST.bind (draw h c) (fun (a,d) => EST.pure (scoredCandidate a,d)))
+        (fun (a,d) => EST.pure (q a,d)) w
+    unfold EST.bind
+    cases draw h c w <;> rfl
+  change (countedCandidateRelease draw count threshold h c >>= fun (a,d) => pure (a.map project,d)) =
+    (countedSelectionRun (samplerRelease count h) ((projectScoredCandidate project <$> draw) h)
+      score keep c >>= fun (a,d) => pure (finish a,d))
+  rw [projected]
+  change ((run >>= fun (a,d) => pure (a.join.map Prod.snd,d)) >>= fun (a,d) => pure (a.map project,d)) =
+    (countedSelectionRun (samplerRelease count h)
+      (fun c => scoredCandidateRelease draw h c >>= fun (a,d) => pure (q a,d)) score keep c >>=
+      fun (a,d) => pure (finish a,d))
+  rw [← step]
+  simp only [bind_assoc]
+  congr 1
+  funext ⟨a,d⟩
+  simp only [pure_bind]
+  cases a with
+  | none => rfl
+  | some a => cases a <;> rfl
 
 /-- Scoring and payload decoding are deterministic maps around the live counted kernel. -/
 private theorem countedCandidateRelease_contextual
@@ -4214,6 +4516,180 @@ private def candidateSelectionPlan (mean eta : Float) (threshold : Option Float)
   if p.interactive then .error .type
   else (candidateSelectionPlan mean eta threshold distribution).map (packCandidate p)
 
+/-- Observe the payload of a packed candidate reply without exposing its
+    representation. A rejected release is still observed as `none`. -/
+def projectCandidateOutput {B : Type} (project : Value → B) : Value → Option B
+  | .optional a => a.map project
+  | _ => none
+
+abbrev PackedMeasurement.ProjectedScoredSound {B : Type} (p : PackedMeasurement)
+    (g : NativeSession.Guard) (project : Value → B) : Prop :=
+  Contextual.Sound g ({p.value with eval := fun x => projectScoredCandidate project <$> p.value.eval x} :
+    Contextual.EvalMeasurement p.input.D p.input.M (Option (Float × B)))
+
+abbrev PackedMeasurement.ProjectedCandidateSound {B : Type} (r : PackedMeasurement)
+    (g : NativeSession.Guard) (project : Value → B) : Prop :=
+  Contextual.Sound g ({r.value with eval := fun x => projectCandidateOutput project <$> r.value.eval x} :
+    Contextual.EvalMeasurement r.input.D r.input.M (Option B))
+
+private theorem packedCandidate_projected_eval {B : Type} (p : PackedMeasurement) (plan : CandidateSelectionPlan)
+    (project : Value → B) (x : Domain.Carrier p.input.D) :
+    projectCandidateOutput project <$> (candidateProgram p plan.select plan.privacy).eval x =
+      (fun a => a.map project) <$> plan.select (p.value.eval x) := by
+  rw [candidateProgram_eval p plan.select plan.privacy x]
+  let draw := plan.select (p.value.eval x)
+  change ((draw >>= fun a => pure (Value.optional a)) >>= fun a => pure (projectCandidateOutput project a)) =
+    (draw >>= fun a => pure (a.map project))
+  rw [NativeSession.release_bind_assoc]
+  rfl
+
+private theorem countedCandidate_projected_sound {B : Type} (p : PackedMeasurement)
+    (plan : CandidateCountPlan) (threshold : Option Float) (g : NativeSession.Guard)
+    (project : Value → B) (child : p.ProjectedScoredSound g project) :
+    (packCandidate p (countedSelectionPlan plan threshold)).ProjectedCandidateSound g project := by
+    obtain ⟨law,exec,priv⟩ := child
+    let count := NativeSession.normalized plan.count plan.normalized
+    let score := optionalCandidateRank (fun (a : Float × B) => candidateFloatRank a.1)
+    let keep := threshold.map (fun t (a : Option (Float × B)) => a.any (fun b => candidatePasses t b.1))
+    let finish := fun (a : Option (Option (Float × B))) => a.join.map Prod.snd
+    let select := fun q => countedSelectionKernel count q score keep
+    refine ⟨fun x hx => (select (law x hx)).map finish, ?_, ?_⟩
+    · intro x hx
+      change NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+        (projectCandidateOutput project <$> (candidateProgram p (countedSelectionPlan plan threshold).select
+          (countedSelectionPlan plan threshold).privacy).eval x) _
+      rw [packedCandidate_projected_eval p (countedSelectionPlan plan threshold) project x]
+      change NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+        (_ <$> countedCandidateRelease (p.value.eval x) plan.count threshold) _
+      rw [countedCandidateRelease_project]
+      apply NativeSession.Realizes.map
+      exact countedSelectionRelease_contextual (exec x hx) plan.count plan.normalized score keep
+    · intro x y d b hx hy close mapped
+      change plan.privacy <$> p.value.map d = .ok b at mapped
+      cases h : p.value.map d with
+      | error e => simp [h,Functor.map,Except.map] at mapped
+      | ok base =>
+        have eq := Except.ok.inj (h ▸ mapped)
+        subst b
+        change (plan.privacy base).Holds ((select (law x hx)).map finish) ((select (law y hy)).map finish)
+        rw [Contextual.push_eq,Contextual.push_eq]
+        exact (plan.privacy base).push_sound _ _ finish
+          (plan.kernel_sound rfl base _ _ score keep (priv _ _ _ _ hx hy close h))
+          (select (law x hx)).tsum_coe (select (law y hy)).tsum_coe
+
+/-- The Poisson selector needs a checked scored-payload law, not a law for
+    opaque tokens. The fixed pure projection preserves scores. -/
+theorem PackedMeasurement.selectPoissonCandidate_projected_sound {B : Type} (p r : PackedMeasurement)
+    (mean eta : Float) (threshold : Option Float) (m : Rat)
+    (decoded : Model.toRat? (Numerics.ofFloat mean) = some m) (valid : 1 ≤ m)
+    (finite : threshold.any (fun t => (Model.toRat? (Numerics.ofFloat t)).isNone) = false)
+    (made : p.selectPrivateCandidate mean eta threshold 1 = .ok r)
+    (g : NativeSession.Guard) (project : Value → B) (child : p.ProjectedScoredSound g project) :
+    r.ProjectedCandidateSound g project := by
+  let plan := poissonCandidateCount m.num.toNat m.den m.den_pos
+  have built : p.selectPrivateCandidate mean eta threshold 1 =
+      if p.interactive then .error .type else .ok (packCandidate p (countedSelectionPlan plan threshold)) := by
+    simp [PackedMeasurement.selectPrivateCandidate,candidateSelectionPlan,decoded,not_lt.mpr valid,
+      finite,plan,m.den_pos,Pure.pure,Except.pure,Except.map]
+  rw [built] at made
+  split at made
+  · contradiction
+  · cases made
+    exact countedCandidate_projected_sound p plan threshold g project child
+
+/-- Same counted-driver theorem for the negative-binomial branch. At eta = 1
+    with a threshold, startup uses the separate geometric retry path instead. -/
+theorem PackedMeasurement.selectNegativeBinomialCandidate_projected_sound {B : Type}
+    (p r : PackedMeasurement) (mean eta : Float) (threshold : Option Float) (m e : Rat)
+    (decoded : Model.toRat? (Numerics.ofFloat mean) = some m) (valid : 1 < m)
+    (decodedEta : Model.toRat? (Numerics.ofFloat eta) = some e) (etaRange : -1 < e ∧ e ≤ 1)
+    (finite : threshold.any (fun t => (Model.toRat? (Numerics.ofFloat t)).isNone) = false)
+    (counted : e ≠ 1 ∨ threshold = none)
+    (made : p.selectPrivateCandidate mean eta threshold 0 = .ok r)
+    (g : NativeSession.Guard) (project : Value → B) (child : p.ProjectedScoredSound g project) :
+    r.ProjectedCandidateSound g project := by
+  have built : p.selectPrivateCandidate mean eta threshold 0 =
+      if p.interactive then .error .type else
+        match negativeBinomialCandidateCount m e with
+        | none => .error .numericError
+        | some plan => .ok (packCandidate p (countedSelectionPlan plan threshold)) := by
+    rcases counted with he | rfl
+    · simp [PackedMeasurement.selectPrivateCandidate,candidateSelectionPlan,decoded,not_lt.mpr valid.le,
+        decodedEta,not_le.mpr etaRange.1,not_lt.mpr etaRange.2,ne_of_gt valid,finite,he,
+        Pure.pure,Except.pure,Except.map]
+      cases negativeBinomialCandidateCount m e <;> rfl
+    · simp [PackedMeasurement.selectPrivateCandidate,candidateSelectionPlan,decoded,not_lt.mpr valid.le,
+        decodedEta,not_le.mpr etaRange.1,not_lt.mpr etaRange.2,ne_of_gt valid,
+        Pure.pure,Except.pure,Except.map]
+      cases negativeBinomialCandidateCount m e <;> rfl
+  rw [built] at made
+  split at made
+  · contradiction
+  · cases planned : negativeBinomialCandidateCount m e with
+    | none => rw [planned] at made; contradiction
+    | some plan =>
+      rw [planned] at made
+      cases made
+      exact countedCandidate_projected_sound p plan threshold g project child
+
+private theorem singleCandidate_projected_sound {B : Type} (p : PackedMeasurement)
+    (threshold : Option Float) (g : NativeSession.Guard) (project : Value → B)
+    (child : p.ProjectedScoredSound g project) :
+    (packCandidate p (singleSelectionPlan threshold)).ProjectedCandidateSound g project := by
+  let finish := fun a : Option (Float × B) =>
+    if threshold.any (fun t => !a.any (fun b => candidatePasses t b.1)) then none else a.map Prod.snd
+  have sound := Contextual.postprocessSound child finish
+  change Contextual.Sound g ({(candidateProgram p (singleSelectionPlan threshold).select
+    (singleSelectionPlan threshold).privacy) with eval := fun x => projectCandidateOutput project <$>
+      (candidateProgram p (singleSelectionPlan threshold).select (singleSelectionPlan threshold).privacy).eval x} :
+    Contextual.EvalMeasurement p.input.D p.input.M (Option B))
+  refine Contextual.transferSound sound rfl rfl ?_ ?_
+  · funext x
+    change (projectCandidateOutput project <$> (candidateProgram p (singleSelectionPlan threshold).select
+      (singleSelectionPlan threshold).privacy).eval x) =
+      (finish <$> (projectScoredCandidate project <$> p.value.eval x))
+    rw [packedCandidate_projected_eval p (singleSelectionPlan threshold) project x]
+    let unpack := fun a : Value =>
+      if threshold.any (fun t => !scoredCandidatePasses t (scoredCandidate a)) then none else
+        (scoredCandidate a).map Prod.snd
+    change ((p.value.eval x >>= fun a => pure (unpack a)) >>= fun a => pure (a.map project)) =
+      ((p.value.eval x >>= fun a => pure (projectScoredCandidate project a)) >>= fun a => pure (finish a))
+    let : LawfulMonad Release := NativeSession.releaseLawfulMonad
+    simp only [NativeSession.release_bind_assoc,pure_bind]
+    congr 1
+    funext a
+    cases ha : scoredCandidate a <;> cases threshold <;>
+      simp [unpack,finish,projectScoredCandidate,ha,scoredCandidatePasses]
+    split <;> rfl
+  · intro d b mapped
+    change id <$> p.value.map d = .ok b at mapped
+    cases h : p.value.map d with
+    | error e => simp [h,Functor.map,Except.map] at mapped
+    | ok base =>
+      have eq := Except.ok.inj (h ▸ mapped)
+      subst b
+      exact ⟨base,h,fun _ _ h => h⟩
+
+/-- When startup chooses the single-draw plan, the projected selection is
+    just deterministic thresholding and payload extraction. -/
+theorem PackedMeasurement.selectSingleCandidate_projected_sound {B : Type} (p r : PackedMeasurement)
+    (mean eta : Float) (threshold : Option Float) (e : Rat)
+    (decoded : Model.toRat? (Numerics.ofFloat mean) = some 1)
+    (decodedEta : Model.toRat? (Numerics.ofFloat eta) = some e) (etaRange : -1 < e ∧ e ≤ 1)
+    (finite : threshold.any (fun t => (Model.toRat? (Numerics.ofFloat t)).isNone) = false)
+    (made : p.selectPrivateCandidate mean eta threshold 0 = .ok r)
+    (g : NativeSession.Guard) (project : Value → B) (child : p.ProjectedScoredSound g project) :
+    r.ProjectedCandidateSound g project := by
+  have built : p.selectPrivateCandidate mean eta threshold 0 =
+      if p.interactive then .error .type else .ok (packCandidate p (singleSelectionPlan threshold)) := by
+    simp [PackedMeasurement.selectPrivateCandidate,candidateSelectionPlan,decoded,decodedEta,
+      not_le.mpr etaRange.1,not_lt.mpr etaRange.2,finite,Pure.pure,Except.pure,Except.map]
+  rw [built] at made
+  split at made
+  · contradiction
+  · cases made
+    exact singleCandidate_projected_sound p threshold g project child
+
 theorem PackedMeasurement.selectPrivateCandidate_certified (p r : PackedMeasurement)
     (mean eta : Float) (threshold : Option Float) (distribution : UInt8)
     (hr : p.selectPrivateCandidate mean eta threshold distribution = .ok r) :
@@ -4244,6 +4720,40 @@ def ffiSelectPrivateCandidateAtLeast (p : PackedMeasurement) (mean threshold eta
     (distribution : UInt8) : Except UInt64 PackedMeasurement :=
   (p.selectPrivateCandidate (Float.ofBits mean) (Float.ofBits eta)
     (some (Float.ofBits threshold)) distribution).mapError Error.code
+
+theorem ffiSelectPrivateCandidateBest_ok (p r : PackedMeasurement) (mean eta : UInt64)
+    (distribution : UInt8) (made : ffiSelectPrivateCandidateBest p mean eta distribution = .ok r) :
+    p.selectPrivateCandidate (Float.ofBits mean) (Float.ofBits eta) none distribution = .ok r :=
+  mapError_ok made
+
+theorem ffiSelectPrivateCandidateAtLeast_ok (p r : PackedMeasurement) (mean threshold eta : UInt64)
+    (distribution : UInt8) (made : ffiSelectPrivateCandidateAtLeast p mean threshold eta distribution = .ok r) :
+    p.selectPrivateCandidate (Float.ofBits mean) (Float.ofBits eta) (some (Float.ofBits threshold)) distribution = .ok r :=
+  mapError_ok made
+
+theorem ffiSelectPrivateCandidateBest_poisson_projected_sound {B : Type} (p r : PackedMeasurement)
+    (mean eta : UInt64) (m : Rat)
+    (decoded : Model.toRat? (Numerics.ofFloat (Float.ofBits mean)) = some m) (valid : 1 ≤ m)
+    (made : ffiSelectPrivateCandidateBest p mean eta 1 = .ok r)
+    (g : NativeSession.Guard) (project : Value → B)
+    (child : Contextual.Sound g ({p.value with eval := fun x => projectScoredCandidate project <$> p.value.eval x} :
+      Contextual.EvalMeasurement p.input.D p.input.M (Option (Float × B)))) :
+    Contextual.Sound g ({r.value with eval := fun x => projectCandidateOutput project <$> r.value.eval x} :
+      Contextual.EvalMeasurement r.input.D r.input.M (Option B)) :=
+  p.selectPoissonCandidate_projected_sound r _ _ none m decoded valid rfl (mapError_ok made) g project child
+
+theorem ffiSelectPrivateCandidateAtLeast_poisson_projected_sound {B : Type} (p r : PackedMeasurement)
+    (mean threshold eta : UInt64) (m t : Rat)
+    (decoded : Model.toRat? (Numerics.ofFloat (Float.ofBits mean)) = some m) (valid : 1 ≤ m)
+    (finite : Model.toRat? (Numerics.ofFloat (Float.ofBits threshold)) = some t)
+    (made : ffiSelectPrivateCandidateAtLeast p mean threshold eta 1 = .ok r)
+    (g : NativeSession.Guard) (project : Value → B)
+    (child : Contextual.Sound g ({p.value with eval := fun x => projectScoredCandidate project <$> p.value.eval x} :
+      Contextual.EvalMeasurement p.input.D p.input.M (Option (Float × B)))) :
+    Contextual.Sound g ({r.value with eval := fun x => projectCandidateOutput project <$> r.value.eval x} :
+      Contextual.EvalMeasurement r.input.D r.input.M (Option B)) :=
+  p.selectPoissonCandidate_projected_sound r _ _ (some (Float.ofBits threshold)) m decoded valid
+    (by simp [finite]) (mapError_ok made) g project child
 
 theorem ffiSelectPrivateCandidateBest_certified (p r : PackedMeasurement) (mean eta : UInt64)
     (distribution : UInt8) (h : ffiSelectPrivateCandidateBest p mean eta distribution = .ok r) :

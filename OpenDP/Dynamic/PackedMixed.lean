@@ -411,9 +411,10 @@ theorem PackedMeasurement.mixed_fixed_init {o : PackedOdometer} {d : Metric.Dist
     obtain ⟨a,c'⟩ := ac
     dsimp only
     rw [releaseBind_apply]
-    obtain ⟨_,allocated⟩ := packBudgetComposition_eval_allocated o.input d slots fixedDPCharge
-      (fixedApproxDPMap (fun e => o.input.covers e d) slots) x.val x.property h c' u
-    change (start.key ▸ start.packed.value : o.input.kind.Meas Value).eval x.val h c' u = _ at allocated
+    have allocated := start.eval_allocated x h c' u
+    change _ = (match Std.Mutex.new (BudgetSlot.initial slots) u with
+      | .mk cell t => EST.Out.ok (Value.queryable (bindBudgetState o.input d fixedDPCharge x.val x.property cell),c') t)
+      at allocated
     rw [allocated]
     cases Std.Mutex.new (BudgetSlot.initial slots) u
     exact releasePure_apply _ _ _ _
@@ -632,9 +633,6 @@ theorem MixedFixedRuntime.privacy {o : PackedOdometer} {d : Metric.Distance o.in
   rw [lawX,lawY]
   exact PrivacyGuarantee.bind_product_sound _ _ _ _ _ _
     (release.normalized x) (release.normalized y) (norm x) (norm y) ordinary fixed
-
-def zCDPFilterCharge (delta : Rat) (r : Rat × Rat) (g : PrivacyGuarantee) : Option (Rat × Rat) :=
-  g.approxZCDPScalarCost.bind (scalarMassCharge (1-delta) r)
 
 /-- The already-live roster arises from two allocations in one packed
     call, in output order. Distinctness does not stand in for call frames:

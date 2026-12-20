@@ -199,6 +199,16 @@ private theorem trace_prefix_disjoint {p : Sampling.Tape A} (hp : Sampling.Causa
   · exact hfree _ ⟨a,u.property⟩ _ ⟨b,v.property⟩ (before hu' hv' h)
   · exact (hfree _ ⟨b,v.property⟩ _ ⟨a,u.property⟩ (before hv' hu' h)).symm
 
+/-- A stream realizes at most one successful trace of a causal tape. -/
+theorem trace_unique {p : Sampling.Tape A} (hp : Sampling.Causal p) {ω : Stream}
+    {a b : A} {t : Sampling.Trace p a} {u : Sampling.Trace p b}
+    (ht : ω ∈ cylinder t.val) (hu : ω ∈ cylinder u.val) :
+    (⟨a,t⟩ : Σ a, Sampling.Trace p a) = ⟨b,u⟩ := by
+  by_contra different
+  have disjoint := trace_prefix_disjoint hp [] different
+  simp only [List.append_nil] at disjoint
+  exact Set.disjoint_left.mp disjoint ht hu
+
 /-- The probability of output `a` and a specified finite prefix of the
     *logically unused stream*. Prefetched bytes are part of this stream;
     the statement does not assert independence of the physical cursor. -/

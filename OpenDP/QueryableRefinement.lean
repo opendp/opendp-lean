@@ -328,6 +328,77 @@ theorem budgetDriverSampler_law (reply : X → Q → Compact.Sampler (Except E A
     rw [runReservedQuery_model_ready,h]
     cases result <;> rfl
 
+private abbrev BudgetCursorModel (E R : Type) :=
+  EStateM (Option E) (BudgetSlot R × Compact.Cursor)
+
+private def withBudgetCursor (action : BudgetModel (Option E) R A) :
+    BudgetCursorModel E R A := fun (slot,cursor) =>
+  match action slot with
+  | .ok a next => .ok a (next,cursor)
+  | .error e next => .error e (next,cursor)
+
+/-- Run the reservation driver on a finite byte buffer. The release reads
+    the cursor only after admission. Exhausting the buffer (`none`) differs
+    from a completed release that raises a modeled exception (`some (.error …)`). -/
+@[no_expose] def runBudgetCursor (charge : R → C → Option R) (g : C)
+    (release : Compact.Sampler (Except E A)) (slot : BudgetSlot R) (cursor : Compact.Cursor) :
+    Option ((Except E (Option A) × BudgetSlot R) × Compact.Cursor) :=
+  let run := runReservedQuery
+    (withBudgetCursor ((reserveModel charge g).map (Option.map withBudgetCursor))) id
+    (fun _ (current,c) => match release.run c with
+      | none => .error none (current,c)
+      | some (.ok a,d) => .ok a (current,d)
+      | some (.error e,d) => .error (some e) (current,d))
+  match run (slot,cursor) with
+  | .ok a (next,d) => some ((.ok a,next),d)
+  | .error (some e) (next,d) => some ((.error e,next),d)
+  | .error none _ => none
+
+/-- The direct serial transition preserves the exact cursor and finalized
+    slot of the shared driver, including after a completed exception. -/
+theorem runBudgetCursor_eq (charge : R → C → Option R) (g : C)
+    (release : Compact.Sampler (Except E A)) (slot : BudgetSlot R) (cursor : Compact.Cursor) :
+    runBudgetCursor charge g release slot cursor =
+      let (current,ticket) := reserveBudgetSlot charge slot g
+      match ticket with
+      | none => some ((.ok none,current),cursor)
+      | some t => (release.run cursor).map fun (result,next) =>
+          ((result.map some,finishBudgetSlot current t),next) := by
+  unfold runBudgetCursor runReservedQuery
+  simp only [Bind.bind,EStateM.bind,withBudgetCursor,EStateM.map,reserveModel_apply]
+  obtain ⟨current,_ | ticket⟩ := reserveBudgetSlot charge slot g
+  · rfl
+  · dsimp only [Option.map,Option.elim,Function.comp_apply,MonadFinally.tryFinally',
+      EStateM.bind,Prod.fst,Prod.snd]
+    cases h : release.run cursor with
+    | none => rfl
+    | some pair =>
+      obtain ⟨result,next⟩ := pair
+      cases result <;> rfl
+
+/-- The existing sampler law applies to actual finite executions of the
+    shared driver. The equality retains the exact residual cursor. -/
+theorem budgetDriverSampler_run (reply : X → Q → Compact.Sampler (Except E A))
+    (admit : R → Q → Option R) (x : X) (r : R) (q : Q) (c : Compact.Cursor) :
+    (budgetDriverSampler reply admit x r q).run c =
+      (runBudgetCursor admit q (reply x q) (BudgetSlot.initial r) c).map
+        (fun ((result,slot),d) => ((result,slot.budget),d)) := by
+  rw [runBudgetCursor_eq]
+  cases h : admit r q with
+  | none =>
+    simp [budgetDriverSampler,h,reserveBudgetSlot_reject admit 0 r q h,BudgetSlot.initial]
+  | some next =>
+    simp only [budgetDriverSampler,h,Compact.Sampler.map,Compact.Sampler.run_bind,
+      Compact.Sampler.run_pure,BudgetSlot.initial,reserveBudgetSlot_accept admit 0 r next q h]
+    cases hr : (reply x q).run c with
+    | none => rfl
+    | some pair =>
+      obtain ⟨result,d⟩ := pair
+      simp only [Option.map_some]
+      dsimp only [Bind.bind, Option.bind]
+      rw [runReservedQuery_model_ready,h]
+      cases result <;> rfl
+
 /-- Logical handle operations have the concurrent protocol law whenever
     the private child initializers and transitions have their stated laws. -/
 theorem concurrentSamplerStep_law (child : I → Protocol X Q A)

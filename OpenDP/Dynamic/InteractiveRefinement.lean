@@ -21,6 +21,57 @@ local instance interactiveRefinementSpace (k : SpaceKey) : @MetricSpace k.D k.M 
     adds that map to the live ledger. A finalizer closes over that same cell.
     `frame` only rules out writes to the parent cell during the private action;
     the latter may initialize separate child allocations or consume entropy. -/
+theorem PackedOdometer.serial_admitWithWrites (o : PackedOdometer)
+    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap)))
+    {writes : BudgetSlot (R × List o.ChildMap) → BudgetSlot (R × List o.ChildMap) → Prop}
+    (rt : SerialMutexWithWrites state writes)
+    (p : PackedMeasurement) (hk : p.input = o.input.kind)
+    (compatible : let m : o.input.kind.Meas Value := hk ▸ p.value
+      o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ())
+    (slot : BudgetSlot (R × List o.ChildMap)) (idle : slot.busy = false)
+    (c : C) (next : R)
+    (prepared : prepare (show o.input.kind.Meas Value from hk ▸ p.value).map = .ok c)
+    (admitted : charge slot.budget.1 c = some next)
+    (w : Void IO.RealWorld) (entry : rt.atState slot w)
+    (commitAllowed : writes slot ⟨slot.generation+1,true,(next,(hk ▸ p.value : o.input.kind.Meas Value).map::slot.budget.2)⟩)
+    (finishAllowed : writes
+      ⟨slot.generation+1,true,(next,(hk ▸ p.value : o.input.kind.Meas Value).map::slot.budget.2)⟩
+      ⟨slot.generation+1,false,(next,(hk ▸ p.value : o.input.kind.Meas Value).map::slot.budget.2)⟩) :
+    let m : o.input.kind.Meas Value := hk ▸ p.value
+    let charged : BudgetSlot (R × List o.ChildMap) := ⟨slot.generation+1,true,(next,m.map::slot.budget.2)⟩
+    let call := (o.bindState x hx prepare charge state).submit p
+    ∃ v, o.reserve prepare charge state m.map w = .ok (some (mutexTransition state
+        (fun s => (finishBudgetSlot s charged.generation,())))) v ∧ rt.atState charged v ∧
+      (let result := runRelease (m.eval x) v
+       rt.atState charged (resultWorld result) →
+       ∃ u, call w = submissionResult result u ∧ rt.atState {charged with busy := false} u ∧
+         mutexTransition state (fun s => (finishBudgetSlot s charged.generation,()))
+           (resultWorld result) = .mk () u) := by
+  let m : o.input.kind.Meas Value := hk ▸ p.value
+  obtain ⟨v,hr⟩ := rt.reserve (recordBudgetCharge charge) (c,m.map) slot idle w entry (by
+    intro n h
+    simp only [recordBudgetCharge,admitted,Option.map_some,Option.some.injEq] at h
+    rw [← h]
+    exact commitAllowed)
+  simp only [recordBudgetCharge,admitted,Option.map_some] at hr
+  obtain ⟨hreserve,hv⟩ := hr
+  have reserve : o.reserve prepare charge state m.map w = .ok (some (mutexTransition state
+      (fun s => (finishBudgetSlot s (slot.generation+1),())))) v := by
+    rw [o.reserve_apply,prepared]
+    exact congrArg (fun result => EST.Out.ok result.val result.state) hreserve
+  refine ⟨v,reserve,hv,?_⟩
+  dsimp only
+  intro frame
+  obtain ⟨u,finish,hu⟩ := rt.finish (slot.generation+1) (next,m.map::slot.budget.2) _ frame finishAllowed
+  refine ⟨u,?_,hu,finish⟩
+  rw [o.submit_apply x hx prepare charge state p hk w]
+  dsimp only [m] at reserve
+  rw [compatible,reserve]
+  cases he : runRelease ((hk ▸ p.value : o.input.kind.Meas Value).eval x) v <;>
+    simp_all only [submissionResult,resultWorld]
+
 theorem PackedOdometer.serial_admit (o : PackedOdometer)
     (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
     (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
@@ -42,29 +93,41 @@ theorem PackedOdometer.serial_admit (o : PackedOdometer)
        rt.atState charged (resultWorld result) →
        ∃ u, call w = submissionResult result u ∧ rt.atState {charged with busy := false} u ∧
          mutexTransition state (fun s => (finishBudgetSlot s charged.generation,()))
-           (resultWorld result) = .mk () u) := by
-  let m : o.input.kind.Meas Value := hk ▸ p.value
-  obtain ⟨v,hr⟩ := rt.reserve (recordBudgetCharge charge) (c,m.map) slot idle w entry
-  simp only [recordBudgetCharge,admitted,Option.map_some] at hr
-  obtain ⟨hreserve,hv⟩ := hr
-  have reserve : o.reserve prepare charge state m.map w = .ok (some (mutexTransition state
-      (fun s => (finishBudgetSlot s (slot.generation+1),())))) v := by
-    rw [o.reserve_apply,prepared]
-    exact congrArg (fun result => EST.Out.ok result.val result.state) hreserve
-  refine ⟨v,reserve,hv,?_⟩
-  dsimp only
-  intro frame
-  obtain ⟨u,finish,hu⟩ := rt.finish (slot.generation+1) (next,m.map::slot.budget.2) _ frame
-  refine ⟨u,?_,hu,finish⟩
-  rw [o.submit_apply x hx prepare charge state p hk w]
-  dsimp only [m] at reserve
-  rw [compatible,reserve]
-  cases he : runRelease ((hk ▸ p.value : o.input.kind.Meas Value).eval x) v <;>
-    simp_all only [submissionResult,resultWorld]
+           (resultWorld result) = .mk () u) :=
+  o.serial_admitWithWrites x hx prepare charge state (rt.restrictWrites
+    (BudgetWrite (recordBudgetCharge charge))) p hk compatible slot idle c next prepared admitted w entry
+    (.commit idle (c,(hk ▸ p.value : o.input.kind.Meas Value).map) (by simp [recordBudgetCharge,admitted]))
+    (.finish _ _)
 
 /-- A valid request with an unaffordable public cost has an observable
     denial and no release or charge. Same-handle busy or stale rejection
     is deliberately not identified with this case. -/
+theorem PackedOdometer.serial_denyWithWrites (o : PackedOdometer)
+    (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
+    (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
+    (state : Std.Mutex (BudgetSlot (R × List o.ChildMap)))
+    {writes : BudgetSlot (R × List o.ChildMap) → BudgetSlot (R × List o.ChildMap) → Prop}
+    (rt : SerialMutexWithWrites state writes)
+    (p : PackedMeasurement) (hk : p.input = o.input.kind)
+    (compatible : let m : o.input.kind.Meas Value := hk ▸ p.value
+      o.input.kind.checkDescriptors m.inputDomain o.input.domain m.inputMetric o.input.metric = .ok ())
+    (slot : BudgetSlot (R × List o.ChildMap)) (idle : slot.busy = false)
+    (c : C) (prepared : prepare (show o.input.kind.Meas Value from hk ▸ p.value).map = .ok c)
+    (denied : charge slot.budget.1 c = none)
+    (w : Void IO.RealWorld) (entry : rt.atState slot w) :
+    ∃ u, (o.bindState x hx prepare charge state).submit p w = .error .failedFunction u ∧
+      rt.atState slot u := by
+  let m : o.input.kind.Meas Value := hk ▸ p.value
+  obtain ⟨u,hr⟩ := rt.reserve (recordBudgetCharge charge) (c,m.map) slot idle w entry (by
+    intro n h
+    simp [recordBudgetCharge,denied] at h)
+  simp only [recordBudgetCharge,denied,Option.map_none] at hr
+  obtain ⟨hreserve,hu⟩ := hr
+  refine ⟨u,?_,hu⟩
+  rw [o.submit_apply x hx prepare charge state p hk w]
+  dsimp only [m] at hreserve
+  simp only [compatible,o.reserve_apply,prepared,hreserve]
+
 theorem PackedOdometer.serial_deny (o : PackedOdometer)
     (x : Domain.Carrier o.input.kind.D) (hx : Domain.member o.input.domain x)
     (prepare : o.ChildMap → Except Error C) (charge : R → C → Option R)
@@ -77,15 +140,9 @@ theorem PackedOdometer.serial_deny (o : PackedOdometer)
     (denied : charge slot.budget.1 c = none)
     (w : Void IO.RealWorld) (entry : rt.atState slot w) :
     ∃ u, (o.bindState x hx prepare charge state).submit p w = .error .failedFunction u ∧
-      rt.atState slot u := by
-  let m : o.input.kind.Meas Value := hk ▸ p.value
-  obtain ⟨u,hr⟩ := rt.reserve (recordBudgetCharge charge) (c,m.map) slot idle w entry
-  simp only [recordBudgetCharge,denied,Option.map_none] at hr
-  obtain ⟨hreserve,hu⟩ := hr
-  refine ⟨u,?_,hu⟩
-  rw [o.submit_apply x hx prepare charge state p hk w]
-  dsimp only [m] at hreserve
-  simp only [compatible,o.reserve_apply,prepared,hreserve]
+      rt.atState slot u :=
+  o.serial_denyWithWrites x hx prepare charge state (rt.restrictWrites (fun _ _ => False))
+    p hk compatible slot idle c prepared denied w entry
 
 /-- A supported report observes one ledger snapshot, even during a
     charged action, and preserves the ambient registry observation. -/

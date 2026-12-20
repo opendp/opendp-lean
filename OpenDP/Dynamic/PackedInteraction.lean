@@ -18,6 +18,15 @@ local instance (k : SpaceKey) : Domain k.D := k.domainInst
 local instance (k : SpaceKey) : Metric k.M := k.metricInst
 local instance (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
 
+/-- Mathematical obligation at the packed program's actual partial map.
+    The protocol is fixed before either the analyst or horizon is chosen.
+    No native observer, startup, or source coupling is needed to prove it. -/
+abbrev PackedMeasurement.ProtocolMapSound (p : PackedMeasurement) (s : PackedSpace)
+    (space : p.inputSpace = s) (spec : Protocol (ValidInput s.domain) Q A) : Prop :=
+  ∀ (d : Metric.Distance s.kind.M) g (x y : ValidInput s.domain),
+    (p.onSpace s space).map d = .ok g →
+    MetricSpace.close s.domain s.metric x.val y.val d → spec.TranscriptPrivate x y g
+
 /-- Proof-only bridge for a selected observation of a packed measurement.
     `observe` is constructed from the native entry point and call plans,
     not stored on the packed value. The specification protocol remains an
@@ -27,9 +36,7 @@ structure PackedMeasurement.ViewRefines (p : PackedMeasurement) (s : PackedSpace
     (observe : ValidInput s.domain → Analyst Q A → Nat → Law (History Q A)) : Prop where
   space : p.inputSpace = s
   builtin : s.kind.Builtin
-  private_at : ∀ (d : Metric.Distance s.kind.M) g (x y : ValidInput s.domain),
-    (p.onSpace s space).map d = .ok g →
-    MetricSpace.close s.domain s.metric x.val y.val d → spec.TranscriptPrivate x y g
+  private_at : p.ProtocolMapSound s space spec
   view_eq : ∀ x analyst n, observe x analyst n = spec.view x analyst n
 
 /-- The native map's successful return is exactly the executable map at
@@ -153,6 +160,47 @@ theorem PackedMeasurement.oneShot_view (p : PackedMeasurement) (cert : p.certifi
     exact ((reveal (f x) _ _ (decoded x) (source x)).2 analyst n).symm.trans
       (spec.contramap_view f x analyst n).symm
 
+/-- The checked release yields a one-draw protocol at the packed partial
+    map. The witness is chosen before the input encoding, entropy session,
+    or analyst. The follow-up steps of `revealProtocol` read only the
+    sampled state, never the private input or entropy. -/
+theorem PackedMeasurement.oneShot_protocol (p : PackedMeasurement) (Q : Type)
+    {g : NativeSession.Guard} (hp : p.assumptions g) :
+    ∃ (reply : ValidInput p.inputSpace.domain → Law Value) (normalized : ∀ x, (reply x).IsProbability),
+      p.ProtocolMapSound p.inputSpace rfl (revealProtocol Q reply normalized) ∧
+      ∀ (x : ValidInput p.inputSpace.domain) v env, p.inputSpace.readMember v = .ok x.val →
+        NativeSession.Opened g env → contextualInvokeLaw p v env = reply x := by
+  obtain ⟨law,privateLaw,observed⟩ := ffiMeasureInvoke_contextual_law p hp
+  let reply (x : ValidInput p.inputSpace.domain) : Law Value := law x.val x.property
+  have normalized (x : ValidInput p.inputSpace.domain) : (reply x).IsProbability := PMF.tsum_coe _
+  refine ⟨reply,normalized,?_,fun x v env decoded source => observed env source v x.val decoded⟩
+  intro d b x y claim close analyst n
+  rw [revealProtocol_view,revealProtocol_view]
+  exact b.push_sound _ _ _ (privateLaw x.val y.val d b x.property y.property close claim)
+    (normalized x) (normalized y)
+
+/-- The one initial sample is already public at continuation horizon zero.
+    The prefix read represents publication of the existing sample, not a
+    second invocation or a real native query. -/
+theorem revealProtocol_startup (Q : Type) (reply : X → Law A)
+    (normalized : ∀ x, (reply x).IsProbability) (x : X) (first : Q)
+    (later : Option A → Analyst Q A) (n : Nat) :
+    (revealProtocol Q reply normalized).startupView x [first] (fun log => log.head?.map Prod.snd) later n =
+      (reply x).push (fun a => (some a,revealTrace a (later (some a)) n [])) := by
+  rw [Protocol.startupView_bind]
+  have init : (revealProtocol Q reply normalized).startupStateLaw x [first]
+      (fun log => log.head?.map Prod.snd) = (reply x).push (fun a => (some a,a)) := by
+    simp only [Protocol.startupStateLaw,revealProtocol,Protocol.runStartup,Law.bind_dirac,
+      Law.dirac_push,Law.push_comp]
+    rfl
+  rw [init]
+  erw [Law.push_bind]
+  rw [← Law.bind_dirac]
+  apply congrArg (Law.bind (reply x))
+  funext a
+  change ((revealProtocol Q reply normalized).run x (later (some a)) n a []).push (some a, ·) = _
+  rw [revealProtocol_run,Law.dirac_push]
+
 /-- A live release can initialize the same reveal protocol. Subsequent
     public reads reuse the actual FFI return, including for host-backed
     measurements whose callback premises have been proved. -/
@@ -166,16 +214,32 @@ theorem PackedMeasurement.oneShot_contextual_view (p : PackedMeasurement) (Q : T
       p.ViewRefines p.inputSpace spec
         (fun x analyst n => (contextualInvokeLaw p (value x) (env x)).push
           fun a => revealTrace a analyst n []) := by
-  obtain ⟨law,privateLaw,observed⟩ := ffiMeasureInvoke_contextual_law p hp
-  let reply (x : ValidInput p.inputSpace.domain) : Law Value := law x.val x.property
-  have normalized (x : ValidInput p.inputSpace.domain) : (reply x).IsProbability := PMF.tsum_coe _
-  refine ⟨revealProtocol Q reply normalized,⟨rfl,builtin,?_,?_⟩⟩
-  · intro d b x y claim close analyst n
-    rw [revealProtocol_view,revealProtocol_view]
-    exact b.push_sound _ _ _ (privateLaw x.val y.val d b x.property y.property close claim)
-      (normalized x) (normalized y)
-  · intro x analyst n
-    rw [revealProtocol_view,observed _ (source x) _ _ (decoded x)]
+  obtain ⟨reply,normalized,privateLaw,observed⟩ := p.oneShot_protocol Q hp
+  refine ⟨revealProtocol Q reply normalized,⟨rfl,builtin,privateLaw,?_⟩⟩
+  intro x analyst n
+  rw [revealProtocol_view,observed x _ _ (decoded x) (source x)]
+
+/-- The successful ABI map bounds the joint law of the actual one-shot
+    return and any finite public continuation. The continuation can use
+    the return to select its very first query. This includes the ABI
+    return even when the caller issues no queries. -/
+theorem PackedMeasurement.oneShot_contextual_startup_privacy (p : PackedMeasurement) {Q : Type}
+    {g : NativeSession.Guard} (hp : p.assumptions g)
+    (v w dist : Value) (raw : p.input.distance.denote) (decoded : dist.readDistance p.input = .ok raw)
+    (x y : ValidInput p.inputSpace.domain) (vx : p.inputSpace.readMember v = .ok x.val)
+    (wy : p.inputSpace.readMember w = .ok y.val)
+    (close : @MetricSpace.close p.input.D p.input.M p.input.domainInst p.input.metricInst p.input.spaceInst
+      p.value.inputDomain p.value.inputMetric x.val y.val (cast p.input.distance_eq.symm raw))
+    (b : PrivacyGuarantee) (mapped : ffiMeasureMap p dist = .ok (.mk .guarantee b))
+    (sx sy : Entropy.Stream → Entropy.Session) (hsx : NativeSession.Opened g sx) (hsy : NativeSession.Opened g sy)
+    (first : Q) (later : Option Value → Analyst Q Value) (n : Nat) :
+    let publicView := fun a => (some a,revealTrace a (later (some a)) n [])
+    b.Holds ((contextualInvokeLaw p v sx).push publicView) ((contextualInvokeLaw p w sy).push publicView) := by
+  obtain ⟨reply,normalized,privateLaw,observed⟩ := p.oneShot_protocol Q hp
+  have proof := privateLaw _ b x y ((ffiMeasureMap_ok p dist raw decoded b).mp mapped) close
+  have startup := proof.startupView [first] (fun log => log.head?.map Prod.snd) later n
+  rw [revealProtocol_startup,revealProtocol_startup] at startup
+  simpa only [observed x v sx vx hsx,observed y w sy wy hsy] using startup
 
 /-- A configured registry must launch the very binding that its subsequent
     call plans address. The only extra premises are source opening and
@@ -346,22 +410,22 @@ theorem RecursiveBranch.packed_scalarApproxDP {o : PackedOdometer}
     exact ⟨r,next,by simpa only [charge,scalarDPFilterCharge,hc,Option.bind_some] using started⟩
   · simp [approxDPBudgetMap,covered] at mapped
 
-private theorem viewRefines_atRadius {p : PackedMeasurement} {s : PackedSpace}
-    {spec : Protocol (ValidInput s.domain) Q A} {observe}
-    (space : p.inputSpace = s) (builtin : s.kind.Builtin)
-    (radius : Metric.Distance s.kind.M) (cap : PrivacyGuarantee)
-    (map : ∀ d, (p.onSpace s space).map d =
-      if s.covers d radius then .ok cap else .error .invalidDistance)
-    (private_at : ∀ x y : ValidInput s.domain, MetricSpace.close s.domain s.metric x.val y.val radius →
-      spec.TranscriptPrivate x y cap)
-    (view_eq : ∀ x analyst n, observe x analyst n = spec.view x analyst n) : p.ViewRefines s spec observe := by
-  refine ⟨space,builtin,?_,view_eq⟩
-  intro d g x y claim close
-  rw [map] at claim
-  by_cases covered : s.covers d radius = true
-  · have eq : cap = g := by simpa [covered] using claim
-    exact eq ▸ private_at x y (s.covers_sound builtin.1 builtin.2 d radius covered x.val y.val close)
-  · simp [covered] at claim
+theorem fixedDPStart_protocolMapSound {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    (slots : List (Rat × Rat)) (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
+    (builtin : o.input.kind.Builtin) (checked :
+      o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
+    (fixedDPStart o d slots checked).packed.ProtocolMapSound o.input
+      (fixedDPStart_inputSpace o d slots checked)
+      ((BudgetChildMode.fixed slots fixedDPCharge).protocol (d := d) id) := by
+  have law : o.input.FixedDPPolicy d slots :=
+    packFixedDP_claim o.input d slots ▸ (fixedDPStart o d slots checked).packed.protocolChecked
+  intro e g x y mapped close
+  have map := packBudgetComposition_map o.input d slots fixedDPCharge
+    (fixedApproxDPMap (fun e => o.input.covers e d) slots) (fixedDPStart o d slots checked).key e
+  change (fixedDPStart o d slots checked).publicMap e = .ok g at mapped
+  exact law valid builtin e g x y (map.symm.trans mapped) close (SerialRequest o (· d))
+    (fun z q => (q.sampler z).law) (fun z q => q.normalized z) SerialRequest.cost
+    (fun a b related q => q.map_holds d a b related)
 
 /-- Fixed scalar allocations on a built-in space. Only the checked
     one-shot requests in the serial catalogue are covered by this view. -/
@@ -370,22 +434,27 @@ theorem FixedBudgetRuntime.packed_approxDP {o : PackedOdometer} {d : Metric.Dist
     (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) (builtin : o.input.kind.Builtin)
     (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
     (fixedDPStart o d slots checked).packed.ViewRefines o.input
-      ((BudgetChildMode.fixed slots fixedDPCharge).protocol id) (run.protocol slots |>.view) := by
-  let start := fixedDPStart o d slots checked
-  let cap : PrivacyGuarantee :=
-    .symmetric {approxDP := some ⟨Numerics.roundUp (scalarMixtureTotal slots).1,(scalarMixtureTotal slots).2⟩}
-  have space : start.packed.inputSpace = o.input := packBudgetComposition_inputSpace _ _ _ _ _
-  refine viewRefines_atRadius space builtin d cap ?_ ?_ (run.view_eq slots)
-  · intro e
-    change start.publicMap e = _
-    exact fixedDPStart_map o d slots checked e
-  · intro x y close analyst n
-    have hx : (run.protocol slots).view x analyst n = ((BudgetChildMode.fixed slots fixedDPCharge).protocol id).view x analyst n :=
-      run.view_eq slots x analyst n
-    have hy : (run.protocol slots).view y analyst n = ((BudgetChildMode.fixed slots fixedDPCharge).protocol id).view y analyst n :=
-      run.view_eq slots y analyst n
-    rw [← hx,← hy]
-    exact run.approxDP slots valid x y close analyst n
+      ((BudgetChildMode.fixed slots fixedDPCharge).protocol id) (run.protocol slots |>.view) :=
+  ⟨_,builtin,fixedDPStart_protocolMapSound slots valid builtin checked,run.view_eq slots⟩
+
+/-- The scalar filter's constructor-level mathematical guarantee is
+    independent of how the live cell and its source are implemented. -/
+theorem scalarDPFilterStart_protocolMapSound {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    (budget : Rat × Rat) (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (builtin : o.input.kind.Builtin) (checked :
+      o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
+    (scalarDPFilterStart o d budget checked).packed.ProtocolMapSound o.input
+      (scalarDPFilterStart_inputSpace o d budget checked)
+      ((BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)).protocol (d := d) id) := by
+  have law : o.input.ScalarDPPolicy d budget :=
+    packScalarDPFilter_claim o d budget ▸ (scalarDPFilterStart o d budget checked).packed.protocolChecked
+  intro e g x y mapped close
+  have map := packOdometerFilter_map o d (budget.1,1) (scalarDPFilterCharge budget.2)
+    (approxDPBudgetMap (fun e => o.input.covers e d) budget) (scalarDPFilterStart o d budget checked).key e
+  change (scalarDPFilterStart o d budget checked).publicMap e = .ok g at mapped
+  exact law valid builtin e g x y (map.symm.trans mapped) close (SerialRequest o (· d))
+    (fun z q => (q.sampler z).law) (fun z q => q.normalized z) SerialRequest.cost
+    (fun a b related q => q.map_holds d a b related)
 
 /-- The scalar capped filter, with the native product-of-good-mass state.
     The read-only ledger is not part of this view; report-aware registry
@@ -396,21 +465,8 @@ theorem SerialOdometerRuntime.packed_approxDP {o : PackedOdometer} {d : Metric.D
     (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
     (scalarDPFilterStart o d budget checked).packed.ViewRefines o.input
       ((BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)).protocol id)
-      (run.protocol (budget.1,1) |>.view) := by
-  let start := scalarDPFilterStart o d budget checked
-  let cap : PrivacyGuarantee := .symmetric {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩}
-  have space : start.packed.inputSpace = o.input := packOdometerFilter_inputSpace _ _ _ _ _
-  refine viewRefines_atRadius space builtin d cap ?_ ?_ (run.view_eq (budget.1,1))
-  · intro e
-    change start.publicMap e = _
-    exact scalarDPFilterStart_map o d budget checked e
-  · intro x y close analyst n
-    let spec := (BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)).protocol (d := d) id
-    have hx : (run.protocol (budget.1,1)).view x analyst n = spec.view x analyst n := run.view_eq (budget.1,1) x analyst n
-    have hy : (run.protocol (budget.1,1)).view y analyst n = spec.view y analyst n := run.view_eq (budget.1,1) y analyst n
-    change cap.Holds (spec.view x analyst n) (spec.view y analyst n)
-    rw [← hx,← hy]
-    exact run.approxDP o d budget valid x y close analyst n
+      (run.protocol (budget.1,1) |>.view) :=
+  ⟨_,builtin,scalarDPFilterStart_protocolMapSound budget valid builtin checked,run.view_eq (budget.1,1)⟩
 
 /-- Checked deterministic preprocessing calls the child's executable
     release on the transformed input. It preserves the entire result,

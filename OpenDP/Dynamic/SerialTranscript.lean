@@ -267,18 +267,6 @@ theorem SerialOdometerRuntime.view_eq {o : PackedOdometer}
         (fun r q => charge r q.cost) initial).view x analyst n :=
   (run.refinement initial x).view_eq analyst n
 
-/-- The native retained-mass and mathematical residual-slack policies
-    give the same public transcript. -/
-theorem serialScalarFilter_view_eq (reply : X → Q → Law A) (normalized : ∀ x q, (reply x q).IsProbability)
-    (cost : Q → Option (Rat × Rat)) (budget : Rat × Rat) (hb : 0 ≤ budget.2 ∧ budget.2 < 1)
-    (x : X) (analyst : Analyst Q (Option A)) (n : Nat) :
-    (budgetProtocol reply normalized
-      (fun r q => (cost q).bind (scalarMassCharge (1-budget.2) r)) (budget.1,1)).view x analyst n =
-    (budgetProtocol reply normalized
-      (fun r q => (cost q).bind (scalarBudgetCharge r)) budget).view x analyst n := by
-  simpa only [Protocol.view,budgetProtocol,Law.dirac_bind] using
-    scalarMassFilter_run reply normalized cost budget hb x analyst n
-
 /-- Changing from the native product-of-good-masses representation to
     residual slack changes neither admission nor transcripts. This equality
     is independent of whether the cost records DP or zCDP. -/
@@ -302,30 +290,6 @@ theorem SerialRequest.map_holds {o : PackedOdometer} (d : Metric.Distance o.inpu
   exact q.typed.private' x.val y.val d (q.domain.symm ▸ x.property) (q.domain.symm ▸ y.property)
     (q.domain.symm ▸ q.metric.symm ▸ close)
 
-/-- The approximate DP cap for the actual scalar retained-mass admission rule. -/
-theorem serialScalarFilter_approxDP (reply : X → Q → Law A) (normalized : ∀ x q, (reply x q).IsProbability)
-    (cost : Q → PrivacyGuarantee) (budget : Rat × Rat)
-    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) (x y : X)
-    (private' : ∀ q, (cost q).Holds (reply x q) (reply y q))
-    (analyst : Analyst Q (Option A)) (n : Nat) :
-    let p := budgetProtocol reply normalized
-      (fun r q => (cost q).approxDPCost.bind (scalarMassCharge (1-budget.2) r)) (budget.1,1)
-    (PrivacyGuarantee.symmetric {approxDP := some ⟨Numerics.roundUp budget.1,budget.2⟩}).Holds (p.view x analyst n) (p.view y analyst n) := by
-  dsimp only
-  rw [serialScalarFilter_view_eq reply normalized (fun q => (cost q).approxDPCost) budget hb.2 x analyst n,
-    serialScalarFilter_view_eq reply normalized (fun q => (cost q).approxDPCost) budget hb.2 y analyst n]
-  have costs (q : Q) (c : Rat × Rat) (hc : (cost q).approxDPCost = some c) :=
-    (cost q).approxDPCost_sound _ _ (private' q) c hc
-  have hb' : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 ≤ 1 := ⟨hb.1,hb.2.1,hb.2.2.le⟩
-  have h := approxDPFilter_run reply normalized (fun q => (cost q).approxDPCost) budget x y
-    (fun q c hc => ⟨(costs q c hc).1.2,(costs q c hc).2.1⟩) analyst n budget hb' []
-  have hr := approxDPFilter_run reply normalized (fun q => (cost q).approxDPCost) budget y x
-    (fun q c hc => ⟨(costs q c hc).1.2,(costs q c hc).2.2⟩) analyst n budget hb' []
-  simpa [Protocol.view,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.symmetric,
-    PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,OptionalHolds] using
-      And.intro (ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2.le h)
-        (ApproxDPBound.roundUp _ _ _ _ hb.1 hb.2.1 hb.2.2.le hr)
-
 /-- The actual one-shot serial scalar DP filter has its declared (rounded)
     cap on the whole transcript, not only a bound on a realized ledger. -/
 theorem SerialOdometerRuntime.approxDP (o : PackedOdometer)
@@ -341,28 +305,6 @@ theorem SerialOdometerRuntime.approxDP (o : PackedOdometer)
   exact serialScalarFilter_approxDP _ _ SerialRequest.cost budget hb x y
     (fun q => q.map_holds d x y close) analyst n
 
-/-- The approximate zCDP cap for the actual scalar retained-mass admission rule. -/
-theorem serialScalarFilter_approxZCDP (reply : X → Q → Law A) (normalized : ∀ x q, (reply x q).IsProbability)
-    (cost : Q → PrivacyGuarantee) (budget : Rat × Rat)
-    (hb : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1) (x y : X)
-    (private' : ∀ q, (cost q).Holds (reply x q) (reply y q))
-    (analyst : Analyst Q (Option A)) (n : Nat) :
-    let p := budgetProtocol reply normalized
-      (fun r q => (cost q).approxZCDPScalarCost.bind (scalarMassCharge (1-budget.2) r)) (budget.1,1)
-    (PrivacyGuarantee.symmetric {zcdp := some ⟨budget.1,budget.2⟩}).Holds (p.view x analyst n) (p.view y analyst n) := by
-  dsimp only
-  rw [serialScalarFilter_view_eq reply normalized (fun q => (cost q).approxZCDPScalarCost) budget hb.2 x analyst n,
-    serialScalarFilter_view_eq reply normalized (fun q => (cost q).approxZCDPScalarCost) budget hb.2 y analyst n]
-  have costs (q : Q) (c : Rat × Rat) (hc : (cost q).approxZCDPScalarCost = some c) :=
-    (cost q).approxZCDPScalarCost_sound _ _ (private' q) (normalized x q) (normalized y q) c hc
-  have hb' : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 ≤ 1 := ⟨hb.1,hb.2.1,hb.2.2.le⟩
-  have h := approxZCDPFilter_run reply normalized (fun q => (cost q).approxZCDPScalarCost) budget x y
-    (fun q c hc => (costs q c hc).1) analyst n budget hb' []
-  have hr := approxZCDPFilter_run reply normalized (fun q => (cost q).approxZCDPScalarCost) budget y x
-    (fun q c hc => (costs q c hc).2) analyst n budget hb' []
-  simpa [Protocol.view,budgetProtocol,Law.dirac_bind,PrivacyGuarantee.symmetric,
-    PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,OptionalHolds] using And.intro h hr
-
 /-- The same native call and scalar admission refinement preserves the
     approximate zCDP representation, rather than converting it to DP. -/
 theorem SerialOdometerRuntime.approxZCDP (o : PackedOdometer)
@@ -377,24 +319,6 @@ theorem SerialOdometerRuntime.approxZCDP (o : PackedOdometer)
   rw [run.view_eq,run.view_eq]
   exact serialScalarFilter_approxZCDP _ _ SerialRequest.cost budget hb x y
     (fun q => q.map_holds d x y close) analyst n
-
-/-- The cap on the common finite Rényi grid for the actual admission rule. -/
-theorem serialRenyiFilter_view (reply : X → Q → Law A) (normalized : ∀ x q, (reply x q).IsProbability)
-    (cost : Q → PrivacyGuarantee) (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size)
-    (delta : Rat) (hd : delta < 1) (hinit : (RenyiTable.zero orders).fits caps delta = true)
-    (x y : X) (private' : ∀ q, (cost q).Holds (reply x q) (reply y q))
-    (analyst : Analyst Q (Option A)) (n : Nat) :
-    let p := budgetProtocol reply normalized (fun s q => RDPFilterState.addRDPWithin s (cost q) caps delta)
-      (RDPFilterState.zero orders)
-    (PrivacyGuarantee.symmetric {renyi := some ({renyiCapTable orders caps with delta := delta}).representation}).Holds
-      (p.view x analyst n) (p.view y analyst n) := by
-  dsimp only
-  have h := approxRDPFilter_view caps delta hd reply normalized cost x y false
-    (fun q => (private' q).1) (fun q => (private' q).2) hinit analyst n
-  have hr := approxRDPFilter_view caps delta hd reply normalized cost y x true
-    (fun q => (private' q).2) (fun q => (private' q).1) hinit analyst n
-  simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
-    OptionalHolds,RenyiTable.Holds] using And.intro h hr
 
 /-- Finite-grid filtering preserves the joint Rényi-table certificate of
     the existing accountant; no per-coordinate choice of good law is used. -/

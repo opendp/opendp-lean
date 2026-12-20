@@ -264,6 +264,76 @@ def countedSelectionRun {A C S : Type} {m : Type → Type} [Monad m] [LE S] [Dec
   | none => maximumAtCountRun draw score n d
   | some f => firstPassingAtCountRun draw f n d
 
+section Project
+
+variable {A B C S : Type} {m : Type → Type} [Monad m] [LawfulMonad m]
+
+private theorem maximumFoldRun_project [LE S] [DecidableLE S]
+    (draw : C → m (A × C)) (project : A → B) (score : B → S) (n : Nat) (b : A) (c : C) :
+    (maximumFoldRun draw (score ∘ project) n b c >>= fun (a,d) => pure (project a,d)) =
+    maximumFoldRun (fun c => draw c >>= fun (a,d) => pure (project a,d)) score n (project b) c := by
+  induction n generalizing b c with
+  | zero => simp [maximumFoldRun]
+  | succ n ih =>
+    simp only [maximumFoldRun,bind_assoc]
+    congr 1
+    funext ⟨a,d⟩
+    rw [pure_bind,ih]
+    congr 2
+    unfold latestMaximum Function.comp
+    split <;> rfl
+
+private theorem maximumAtCountRun_project [LE S] [DecidableLE S]
+    (draw : C → m (A × C)) (project : A → B) (score : B → S) (n : Nat) (c : C) :
+    (maximumAtCountRun draw (score ∘ project) n c >>= fun (a,d) => pure (a.map project,d)) =
+    maximumAtCountRun (fun c => draw c >>= fun (a,d) => pure (project a,d)) score n c := by
+  cases n with
+  | zero => simp [maximumAtCountRun]
+  | succ n =>
+    simp only [maximumAtCountRun,bind_assoc]
+    congr 1
+    funext ⟨a,d⟩
+    rw [pure_bind,← maximumFoldRun_project draw project score]
+    simp only [bind_assoc]
+    congr 1
+    funext ⟨b,e⟩
+    simp only [pure_bind]
+    rfl
+
+private theorem firstPassingAtCountRun_project
+    (draw : C → m (A × C)) (project : A → B) (keep : B → Bool) (n : Nat) (c : C) :
+    (firstPassingAtCountRun draw (keep ∘ project) n c >>= fun (a,d) => pure (a.map project,d)) =
+    firstPassingAtCountRun (fun c => draw c >>= fun (a,d) => pure (project a,d)) keep n c := by
+  induction n generalizing c with
+  | zero => simp [firstPassingAtCountRun]
+  | succ n ih =>
+    simp only [firstPassingAtCountRun,bind_assoc]
+    congr 1
+    funext ⟨a,d⟩
+    simp only [pure_bind,Function.comp_apply]
+    split
+    · simp only [pure_bind]
+      rfl
+    · exact ih d
+
+/-- Projecting the selected value is equivalent to projecting every draw,
+    provided scoring and admission use only the projection. This is an
+    equality of computations, including their draw effects and final cursor. -/
+theorem countedSelectionRun_project [LE S] [DecidableLE S]
+    (count : C → m (Nat × C)) (draw : C → m (A × C)) (project : A → B)
+    (score : B → S) (keep : Option (B → Bool)) (c : C) :
+    (countedSelectionRun count draw (score ∘ project) (keep.map (· ∘ project)) c >>=
+      fun (a,d) => pure (a.map project,d)) =
+    countedSelectionRun count (fun c => draw c >>= fun (a,d) => pure (project a,d)) score keep c := by
+  simp only [countedSelectionRun,bind_assoc]
+  congr 1
+  funext ⟨n,d⟩
+  cases keep with
+  | none => exact maximumAtCountRun_project draw project score n d
+  | some f => exact firstPassingAtCountRun_project draw project f n d
+
+end Project
+
 theorem countedSelectionRun_refines [LE S] [DecidableLE S] (count : Sampler Nat)
     (p : Sampler A) (score : A → S) (keep : Option (A → Bool)) (c : Compact.Cursor) :
     countedSelectionRun count.run p.run score keep c =

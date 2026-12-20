@@ -184,6 +184,16 @@ measurement's map, and `ffiMeasureInvoke_outcome` relates its law to the tagged
 returns. An exception from an existing foreign callback still follows the
 ordinary ABI error path.
 
+`PackedMeasurement.oneShot_protocol` derives the same `ProtocolMapSound`
+interface used by serial filters from the packed release's existing
+checked contextual contract. It fixes a single initial draw before the
+analyst or horizon is chosen. The ABI publishes that draw immediately;
+`revealProtocol` models optional subsequent reads as deterministic reuse,
+not execution of another measurement. `oneShot_contextual_startup_privacy`
+bounds the joint law of the actual return and every such public
+continuation, including zero turns, under checked decoding and source
+coupling. This does not make an ordinary return a native queryable.
+
 Single-attempt candidate selection preserves the child's live premise:
 it runs the child once and postprocesses the result. Poisson sampling at every
 supported rate also preserves the child's live premise. At interior rates,
@@ -284,10 +294,41 @@ require the enclosing frame in the child's return world. The mixed-root and
 flat-roster results use their native call premises. Concurrent calls and
 races through aliases remain deployment concerns.
 
+For built-in scalar approximate-DP and approximate-zCDP filters and
+fixed allocations, `ProtocolMapSound` separates the proof about the
+actual partial map and a fixed serial protocol from the proof about a
+runtime view. The ABI builders attach erased `ScalarDPPolicy` or
+`ScalarZCDPPolicy` for filters, and `FixedDPPolicy` or `FixedZCDPPolicy`
+for fixed allocations. The corresponding `*_protocolMapSound` theorems
+read those proofs back and instantiate them with checked one-shot
+requests and the actual map. The `_approxDP_view` and `_approxZCDP_view`
+theorems for `ffiMakeScalarPrivacyFilter` and `ffiMakeAdaptiveComposition`
+connect each ABI startup to the cell used by its serial runtime and
+supply `ViewRefines`. `ffiMakeAdaptiveRenyi_view` does the same for fixed
+single-order Rényi allocations, using their erased `FixedRenyiPolicy`
+evidence at the exact decoded order and advertised table.
+`ffiMakeExactRDPFilter_view` uses the adaptive filter's erased
+`ExactRDPPolicy` at the entire decoded grid and the validated initial
+state. Its output guarantee is a joint table, not separate per-order
+bounds. Allocation and runtime coupling are separate premises; neither
+asserts transcript privacy.
+These endpoints exclude reports and nesting. Other interactive constructors
+still use their separate proofs; a default `True` claim is not a protocol
+certificate.
+
 ### Fixed-roster proof boundary
 
-**Serialized composition: done under the stated contracts. Deployed-runtime
-verification: done: no; out of scope.**
+**Serialized composition has a conditional refinement theorem.** The old
+mixed-roster adapter and its universal heap-write premise were removed,
+along with the adapters that assumed freshness against arbitrary named
+registries or resumption for arbitrary cell observers. The scoped experiment in
+[tests/mixed_roster_execution.lean](tests/mixed_roster_execution.lean) derives
+native startup and successive serialized calls under `NativeHeapStepsWithin`.
+That contract tracks only the budget cell types and permits only the roster's
+initial allocations, checked charges, and matching finalizers. This is a
+conditional execution theorem, not a certificate stored by the measurement
+constructor. The reference interpreter does not construct the opaque IO worlds
+or establish the native heap, source, and ownership premises.
 
 `PackedMeasurement.flatRoster_nativePrivacyWithin` is the endpoint: a
 successful ABI privacy map bounds startup and every finite adaptive sequence
@@ -298,11 +339,10 @@ Calls must not overlap; this is not an API-wide publication guarantee.
 The proof unfolds the Lean code down to its opaque runtime primitives.
 Their effects and the source law are premises, not further verification targets:
 
-- **Allocation, refs, and mutexes.** `NativeHeapSteps` states their effects
-  on a common heap view at the relevant return boundaries. The Lean proof
-  derives startup initialization and freshness, reservation and finalization,
-  and preservation of the other children. It does not assume a whole-roster
-  frame or a separate name-freshness law.
+- **Allocation, refs, and mutexes.** The scoped proof derives initialization
+  and freshness, reservation and finalization, and preservation of other live
+  cells from the primitive operations on one heap view. Reservation and
+  finalization provide evidence that their writes are in scope.
 - **Source open and read.** `NativeEntropyHeap` states how successful open
   and read affect the same heap view. Allocation must preserve the source
   offset. `RefillsWithin` supplies the driver's successful read schedule
@@ -316,12 +356,44 @@ Their effects and the source law are premises, not further verification targets:
   explains why equality is insufficient when successful traces need entropy.
   This is an assumption about the ideal experiment, not a property of the OS.
 
-The mixed Laplace regression in `tests/packed_interaction.lean` checks
-`[fixed, ordinary, fixed, filter]` with one shared heap contract for startup
-and direct calls. It discharges the sampler execution bound in Lean. The
-source contract allows short reads and covers only the successful trace
-rounded up to whole 4096-byte refills; it is not a cap on invocation length.
-The proof adds no native checks or bookkeeping.
+The scoped mixed-roster proof specializes to `[fixed, ordinary, fixed, filter]`.
+Its `nativeExportedMap_privacy` theorem bounds the joint law of the startup
+view, the finite adaptive transcript, and the accounting state. It integrates
+continuations at the actual return from each exported call. Denials, reports,
+and handle operations use the previous return world directly. An admitted
+draw uses a conditionally fresh IID stream and a linked entry world carrying
+the same live slots and ownership. Startup and draw contracts allow short
+reads and cover the successful trace rounded up to whole 4096-byte refills.
+
+**Reference execution on the same observation.** In the mixed-roster test,
+`runExperiment` starts without handles, publishes the ordinary Laplace draw,
+and installs three logical owners. It interprets the existing reservation
+and finalization driver with `runBudgetCursor`, threads one cursor, and uses
+the real child maps and filter ledger. Retain and drop change token bindings,
+not budgets. A completed declared failure exercises the reference driver's
+exceptional finalizer, then the observer encodes it as the same public
+application-level value returned by the native example. It is neither a
+failed entropy read nor a native IO exception. `driverReference` proves that
+the executable observation is normalized, terminates almost surely at each
+finite horizon, and leaves idle
+slots. The joint probability of an observation and a specified unused byte
+prefix is the observation's probability times the IID prefix probability.
+`driverMap_privacy` bounds this law using the successful ABI map, including
+at horizon zero. `nativeExperiment_eq_driver` compares the scoped native run
+to that same joint law, without identifying physical cursors or world tokens.
+
+The difference between the two runs remains explicit: `StartupSource` supplies
+the actual open/read schedule and its frames across allocations;
+`ExperimentBackend.owns` relates the three returned closures to the initial
+native token store; `NativePort` supplies native retain/release and token
+preservation on submissions and reports; and `TurnBackend.source` couples
+only a reached, admitted submission to fresh bytes, with a frame anchored at
+the preceding ABI return. `NativeHeapStepsWithin` supplies the primitive effects
+of `Std.Mutex.new`, lock/unlock and reference get/set. `fixedAliasCalls` checks
+two successive exported submissions through aliases under those premises;
+it does not justify native retention, source coupling, or the heap model.
+Raw addresses, identity beyond modeled aliasing, overlapping calls, and
+source failures are outside this comparison.
 
 `Entropy.DiscreteObservation` records countable, almost-sure measurable
 fibers from finite sampler traces. The startup traversal now proves
@@ -344,14 +416,14 @@ install a queryable. `revealProtocol_rosterStartupLeaf_encoded` identifies
 the startup law when the public read agrees with the model on encoded
 values, without requiring injectivity. The same adapter handles a
 checked in-session callback whose result is an ordinary value.
-For the implementation path, `LiveRegistry.heapAlloc` follows
-`Std.Mutex.new` through `IO.mkRef` and `Std.BaseMutex.new` and derives
-fresh binding names from typed refs. `LiveRegistry.heapExperimentWithin`
-follows reservation for the selected cell and uses the shared open/read
-frame. `LiveRegistry.RosterCallPlan.ofBudgetFrameWithin` then uses the
-constructor's finalizer equation to derive the joint return and slot law.
-At a completed serialized boundary, a lock has been restored, so the
-call frame needs distinct budget refs, not distinct locks.
+On the scoped path, `NativeHeapStepsWithin.allocation` follows
+`Std.Mutex.new` through `IO.mkRef` and `Std.BaseMutex.new` and preserves
+already tracked cells. `NativeHeapStepsWithin.mutex` interprets the actual
+mutex operations with approved writes. `RosterCallPlan.ofBudgetFrameWithin`
+uses the constructor's finalizer equation to derive the joint return and slot
+law for the library roster adapter. At a completed serialized boundary, the
+lock has been restored; preservation of other idle cells is about distinct
+budget references, not distinct client handles.
 
 ### Native integration evidence
 
@@ -428,9 +500,27 @@ raw allocations by decoding the pair value.
   invariant. The parent's privacy map is unchanged. For terminal use,
   `ffiMeasurementPostprocess_native` needs only agreement with that function
   at the parent's actual return world; it does not justify chaining inside
-  the session. `ffiMeasurementPostprocess_refines` separately states the
-  conditions for finite-tape replay. Feature opt-ins establish none of
-  these callback premises.
+  the session. For a renderer that issues fresh host tokens,
+  `ffiMeasurementPostprocess_consume_sound` instead checks one named
+  continuation: the renderer and consumer together must realize one function
+  of the original release and restore the session invariant. The guarantee
+  resumes at the consumer's output, not at the intermediate token. Reading
+  token identity, retaining aliases, or mutating a payload is not covered
+  merely by treating two tokens as the same payload. For the Poisson
+  candidate selectors, `ffiSelectPrivateCandidateBest_poisson_projected_sound`
+  and `ffiSelectPrivateCandidateAtLeast_poisson_projected_sound` use a checked
+  law of projected scored draws and prove privacy of the projected output at
+  the actual map. `selectNegativeBinomialCandidate_projected_sound` reuses
+  the same counted-driver proof; `selectSingleCandidate_projected_sound`
+  reduces to deterministic thresholding of one projected draw.
+  `ffiMeasurementPostprocess_projectedScored` connects a checked renderer
+  and its named observer to the selectors' child premise. The counted loop
+  commutes with a pure payload projection: scores, latest-wins ties, early
+  stopping and cursor threading are unchanged. The projection theorem does
+  not yet cover unbounded geometric retry, commute an effectful lookup
+  through the loop, or establish a fixed projection for Python's registry.
+  `ffiMeasurementPostprocess_refines` separately states the conditions for
+  finite-tape replay. Feature opt-ins establish none of these callback premises.
 
 ## Applying the guarantee
 

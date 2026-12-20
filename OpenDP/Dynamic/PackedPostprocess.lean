@@ -87,6 +87,44 @@ theorem ffiMeasurementPostprocess_native (p r : PackedMeasurement) (f : ForeignI
   exact ⟨g,mapped,g.push_sound _ _ finish holds probX probY,
     Law.push_probability _ probX finish,Law.push_probability _ probY finish⟩
 
+/-- A renderer and a particular consumer, taken together, must act like
+    one deterministic function of the parent's result and restore the session
+    invariant. The intermediate host token need not itself have a fixed law.
+    This premise does not license a different consumer or observing the token. -/
+def HostConsumerContract {B : Type} (g : NativeSession.Guard) (f : ForeignIOCallback)
+    (consume : Value → Release B) (finish : Value → B) : Prop :=
+  ∀ a, NativeSession.Local NativeSession.coins g
+    (hostPostprocessStep f a >>= consume) (PMF.pure (finish a))
+
+/-- Keep the advertised map for the actual packed renderer followed by this
+    consumer. The contextual guarantee starts again at the consumer's output;
+    it does not imply `r.assumptions` for the raw intermediate result. -/
+theorem ffiMeasurementPostprocess_consume_sound {B : Type} (p r : PackedMeasurement)
+    (f : ForeignIOCallback) (made : ffiMeasurementPostprocess p f = .ok r)
+    (g : NativeSession.Guard) (parent : p.assumptions g)
+    (consume : Value → Release B) (finish : Value → B)
+    (callback : HostConsumerContract g f consume finish) :
+    Contextual.Sound g ({r.value with eval := fun x => r.value.eval x >>= consume} :
+      Contextual.EvalMeasurement r.input.D r.input.M B) := by
+  unfold ffiMeasurementPostprocess at made
+  cases hi : p.interactive <;> simp [hi,Bind.bind,Except.bind,throw,Pure.pure,Except.pure,Except.mapError] at made
+  subst r
+  have sound := Contextual.postprocessWithSound (p.measurement.checked g parent) finish
+    (fun a => hostPostprocessStep f a >>= consume) (fun a => NativeSession.of_local (callback a))
+  change Contextual.Sound g ({p.value with eval := fun x => (p.value.eval x >>= hostPostprocessStep f) >>= consume} :
+    Contextual.EvalMeasurement p.input.D p.input.M B)
+  simpa only [NativeSession.release_bind_assoc] using sound
+
+/-- A renderer checked together with a pure scored-payload observer supplies
+    exactly the child contract used by projected candidate selection. -/
+theorem ffiMeasurementPostprocess_projectedScored {B : Type} (p r : PackedMeasurement)
+    (f : ForeignIOCallback) (made : ffiMeasurementPostprocess p f = .ok r)
+    (g : NativeSession.Guard) (parent : p.assumptions g) (project : Value → B)
+    (finish : Value → Option (Float × B))
+    (callback : HostConsumerContract g f (fun a => pure (projectScoredCandidate project a)) finish) :
+    r.ProjectedScoredSound g project :=
+  ffiMeasurementPostprocess_consume_sound p r f made g parent _ finish callback
+
 /-- The checked constructor provides the native contract and discrete
     fibers even for descriptors outside the legacy `Builtin` fast path. -/
 theorem PackedMeasurement.postprocessVerifiedCallback_contract (p : PackedMeasurement)

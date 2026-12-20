@@ -228,142 +228,11 @@ structure NativeHeapView where
   value : (S : Type) → IO.Ref S → Void IO.RealWorld → Option S
   locked : Std.BaseMutex → Void IO.RealWorld → Option Bool
 
-/-- Effect specification of the individual runtime primitives. Each
-    contract talks about the primitive's own location and the locations
-    it does not modify, not serialized mutexes or whole registries. -/
-structure NativeHeapSteps (view : NativeHeapView) : Prop where
-  lock : ∀ l w u, l.lock w = .mk () u →
-    view.locked l u = some true ∧
-    (∀ k, k ≠ l → view.locked k u = view.locked k w) ∧
-    (∀ S (r : IO.Ref S), view.value S r u = view.value S r w)
-  unlock : ∀ l w u, l.unlock w = .mk () u →
-    view.locked l u = some false ∧
-    (∀ k, k ≠ l → view.locked k u = view.locked k w) ∧
-    (∀ S (r : IO.Ref S), view.value S r u = view.value S r w)
-  get : ∀ S (r : IO.Ref S) w s u, (ST.Ref.get (m := BaseIO) r) w = .mk s u →
-    (∀ t, view.value S r w = some t → s = t) ∧
-    (∀ T (q : IO.Ref T), view.value T q u = view.value T q w) ∧
-    (∀ k, view.locked k u = view.locked k w)
-  set : ∀ S (r : IO.Ref S) t w u, (ST.Ref.set (m := BaseIO) r t) w = .mk () u →
-    view.value S r u = some t ∧
-    (∀ T (q : IO.Ref T), (⟨T,q⟩ : (A : Type) × IO.Ref A) ≠ ⟨S,r⟩ → view.value T q u = view.value T q w) ∧
-    (∀ k, view.locked k u = view.locked k w)
-  mkRef : ∀ S (s : S) r w u, IO.mkRef s w = .mk r u →
-    view.value S r w = none ∧ view.value S r u = some s ∧
-    (∀ T (q : IO.Ref T), (⟨T,q⟩ : (A : Type) × IO.Ref A) ≠ ⟨S,r⟩ → view.value T q u = view.value T q w) ∧
-    (∀ k, view.locked k u = view.locked k w)
-  mkLock : ∀ l w u, Std.BaseMutex.new w = .mk l u →
-    view.locked l w = none ∧ view.locked l u = some false ∧
-    (∀ k, k ≠ l → view.locked k u = view.locked k w) ∧
-    (∀ S (r : IO.Ref S), view.value S r u = view.value S r w)
-
 /-- Observe the budget value together with the lock state of that exact
     native wrapper. This predicate does not export its private reference. -/
 @[no_expose] def NativeHeapView.atMutex (view : NativeHeapView) (cell : Std.Mutex S)
     (held : Bool) (s : S) (w : Void IO.RealWorld) : Prop :=
   view.value S (Std.Mutex.ref cell) w = some s ∧ view.locked cell.mutex w = some held
-
-/-- The wrapper's idle/held semantics follow from the individual heap
-    effects; they are not a second, independent runtime contract. -/
-def NativeHeapSteps.mutex {view : NativeHeapView} (steps : NativeHeapSteps view)
-    (cell : Std.Mutex S) : NativeMutexPrimitives cell where
-  idle := view.atMutex cell false
-  held := view.atMutex cell true
-  lock s w prior := by
-    cases h : cell.mutex.lock w with
-    | mk token u =>
-      cases token
-      have f := steps.lock _ _ _ h
-      exact ⟨u,rfl,(f.2.2 _ _).trans prior.1,f.1⟩
-  read s w prior := by
-    cases h : (ST.Ref.get (m := BaseIO) (Std.Mutex.ref cell)) w with
-    | mk t u =>
-      have f := steps.get _ _ _ _ _ h
-      have same := f.1 s prior.1
-      subst t
-      exact ⟨u,h,(f.2.1 _ _).trans prior.1,(f.2.2 _).trans prior.2⟩
-  write s t w prior := by
-    cases h : (ST.Ref.set (m := BaseIO) (Std.Mutex.ref cell) t) w with
-    | mk token u =>
-      cases token
-      have f := steps.set _ _ _ _ _ h
-      exact ⟨u,h,f.1,(f.2.2 _).trans prior.2⟩
-  unlock s w prior := by
-    cases h : cell.mutex.unlock w with
-    | mk token u =>
-      cases token
-      have f := steps.unlock _ _ _ h
-      exact ⟨u,rfl,(f.2.2 _ _).trans prior.1,f.1⟩
-
-/-- Initialization of an actual child allocation needs no extra
-    hypothesis beyond the two heap steps. -/
-theorem NativeHeapSteps.initialized {view : NativeHeapView} (steps : NativeHeapSteps view)
-    {initial : S} {cell : Std.Mutex S} {w v u : Void IO.RealWorld}
-    (path : NativeMutexAllocation initial cell w v u) : view.atMutex cell false initial u := by
-  unfold NativeMutexAllocation at path
-  have r := steps.mkRef _ _ _ _ _ path.1
-  have l := steps.mkLock _ _ _ path.2
-  exact ⟨(l.2.2.2 _ _).trans r.2.1,l.2.1⟩
-
-/-- Allocation starts from an absent reference and lock. If an older
-    wrapper has live observations, neither of its locations can be the
-    one returned by that allocation. This includes locks, which are not
-    identified merely by distinct budget references. -/
-theorem NativeHeapSteps.allocation_disjoint {view : NativeHeapView} (steps : NativeHeapSteps view)
-    {initial : S} {created : Std.Mutex S} {older : Std.Mutex T} {held : Bool} {s : T}
-    {w v u : Void IO.RealWorld} (path : NativeMutexAllocation initial created w v u)
-    (live : view.atMutex older held s w) : ¬ NativeMutexSameRef created older ∧ created.mutex ≠ older.mutex := by
-  unfold NativeMutexAllocation at path
-  have r := steps.mkRef _ _ _ _ _ path.1
-  have l := steps.mkLock _ _ _ path.2
-  constructor
-  · intro shared
-    have eq := congrArg (fun p : (A : Type) × IO.Ref A => (view.value p.1 p.2 w).isSome) shared
-    change (view.value S (Std.Mutex.ref created) w).isSome = (view.value T (Std.Mutex.ref older) w).isSome at eq
-    rw [r.1,live.1] at eq
-    exact Bool.noConfusion eq
-  · intro shared
-    have liveAtLock := (r.2.2.2 older.mutex).trans live.2
-    rw [shared,liveAtLock] at l
-    cases l.1
-
-/-- Derive the frame for one other budget cell directly from the
-    primitive heap effects. Distinct locks are needed for this *stepwise*
-    frame: it observes the other lock even while the active lock is held. -/
-theorem NativeHeapSteps.frame {view : NativeHeapView} (steps : NativeHeapSteps view)
-    {active : Std.Mutex S} {other : Std.Mutex T} (s : T) (held : Bool)
-    (refs : ¬ NativeMutexSameRef active other) (locks : active.mutex ≠ other.mutex) :
-    NativeMutexFrames active (view.atMutex other held s) := by
-  constructor
-  · intro w u call prior
-    have f := steps.lock _ _ _ call
-    exact ⟨(f.2.2 _ _).trans prior.1,(f.2.1 _ (Ne.symm locks)).trans prior.2⟩
-  · intro t w u call prior
-    unfold nativeMutexRead at call
-    have f := steps.get _ _ _ _ _ call
-    exact ⟨(f.2.1 _ _).trans prior.1,(f.2.2 _).trans prior.2⟩
-  · intro t w u call prior
-    unfold nativeMutexWrite at call
-    have f := steps.set _ _ _ _ _ call
-    exact ⟨(f.2.1 _ _ (Ne.symm refs)).trans prior.1,(f.2.2 _).trans prior.2⟩
-  · intro w u call prior
-    have f := steps.unlock _ _ _ call
-    exact ⟨(f.2.2 _ _).trans prior.1,(f.2.1 _ (Ne.symm locks)).trans prior.2⟩
-
-/-- The exact child allocation preserves each earlier wrapper. The
-    non-aliasing obligations for both its locations are derived from the
-    earlier wrapper's observation and the primitive allocation rules. -/
-theorem NativeHeapSteps.allocation_frame {view : NativeHeapView} (steps : NativeHeapSteps view)
-    {initial : S} {created : Std.Mutex S} {older : Std.Mutex T} {held : Bool} {s : T}
-    {w u : Void IO.RealWorld} (call : Std.Mutex.new initial w = .mk created u)
-    (live : view.atMutex older held s w) : view.atMutex older held s u := by
-  obtain ⟨v,path⟩ := nativeMutexNew_path initial call
-  have distinct := steps.allocation_disjoint path live
-  unfold NativeMutexAllocation at path
-  have r := steps.mkRef _ _ _ _ _ path.1
-  have l := steps.mkLock _ _ _ path.2
-  exact ⟨(l.2.2.2 _ _).trans ((r.2.2.1 _ _ (Ne.symm distinct.1)).trans live.1),
-    (l.2.2.1 _ (Ne.symm distinct.2)).trans ((r.2.2.2 _).trans live.2)⟩
 
 /-- Frames at the boundaries of complete serialized mutex calls. Unlike
     primitive-step frames, they do not observe a lock during the call. -/
@@ -374,53 +243,149 @@ structure NativeMutexCallFrames (cell : Std.Mutex S) (ambient : Void IO.RealWorl
 theorem NativeMutexFrames.calls {cell : Std.Mutex S} {ambient} (f : NativeMutexFrames cell ambient) :
     NativeMutexCallFrames cell ambient := ⟨f.snapshot,f.transition⟩
 
-/-- A complete call preserves any other idle budget cell with a distinct
-    reference. Even if the lock is shared, its idle state is restored by
-    the final unlock. This is a serial-call result, not a claim about
-    what an overlapping caller could observe. -/
-theorem NativeHeapSteps.callFrames {view : NativeHeapView} (steps : NativeHeapSteps view)
-    {active : Std.Mutex S} {other : Std.Mutex T} (s : T) (refs : ¬ NativeMutexSameRef active other) :
-    NativeMutexCallFrames active (view.atMutex other false s) := by
-  classical
-  by_cases locks : active.mutex = other.mutex
-  swap
-  · exact (steps.frame s false refs locks).calls
-  constructor
-  · intro A f w final a prior call
-    cases hl : active.mutex.lock w with
+/-- The physical reference types and mutations used by one execution.
+    An ordinary released value needs no entry in this scope. -/
+structure NativeHeapScope where
+  tracks : Type → Prop
+  initial : {S : Type} → S → Prop
+  writes : {S : Type} → S → S → Prop
+
+/-- Primitive observations limited to the selected heap. In particular,
+    a write needs an observed old value and an allowed successor. -/
+structure NativeHeapStepsWithin (view : NativeHeapView) (scope : NativeHeapScope) : Prop where
+  lock : ∀ l w u, view.locked l w = some false → l.lock w = .mk () u →
+    view.locked l u = some true ∧
+    (∀ k, k ≠ l → view.locked k u = view.locked k w) ∧
+    (∀ S, scope.tracks S → ∀ r, view.value S r u = view.value S r w)
+  unlock : ∀ l w u, view.locked l w = some true → l.unlock w = .mk () u →
+    view.locked l u = some false ∧
+    (∀ k, k ≠ l → view.locked k u = view.locked k w) ∧
+    (∀ S, scope.tracks S → ∀ r, view.value S r u = view.value S r w)
+  get : ∀ S, scope.tracks S → ∀ (r : IO.Ref S) w s u, (ST.Ref.get (m := BaseIO) r) w = .mk s u →
+    (∀ t, view.value S r w = some t → s = t) ∧
+    (∀ T, scope.tracks T → ∀ q, view.value T q u = view.value T q w) ∧
+    (∀ k, view.locked k u = view.locked k w)
+  set : ∀ S, scope.tracks S → ∀ (r : IO.Ref S) s t w u,
+    view.value S r w = some s → scope.writes s t → (ST.Ref.set (m := BaseIO) r t) w = .mk () u →
+    view.value S r u = some t ∧
+    (∀ T, scope.tracks T → ∀ (q : IO.Ref T), (⟨T,q⟩ : (A : Type) × IO.Ref A) ≠ ⟨S,r⟩ →
+      view.value T q u = view.value T q w) ∧
+    (∀ k, view.locked k u = view.locked k w)
+  mkRef : ∀ S, scope.tracks S → ∀ (s : S), scope.initial s → ∀ r w u, IO.mkRef s w = .mk r u →
+    view.value S r w = none ∧ view.value S r u = some s ∧
+    (∀ T, scope.tracks T → ∀ (q : IO.Ref T), (⟨T,q⟩ : (A : Type) × IO.Ref A) ≠ ⟨S,r⟩ →
+      view.value T q u = view.value T q w) ∧
+    (∀ k, view.locked k u = view.locked k w)
+  mkLock : ∀ l w u, Std.BaseMutex.new w = .mk l u →
+    view.locked l w = none ∧ view.locked l u = some false ∧
+    (∀ k, k ≠ l → view.locked k u = view.locked k w) ∧
+    (∀ S, scope.tracks S → ∀ r, view.value S r u = view.value S r w)
+
+/-- Allocation initializes its cell and preserves earlier tracked cells.
+    Both native identities are fresh relative to those live cells. -/
+theorem NativeHeapStepsWithin.allocation {view : NativeHeapView} {scope : NativeHeapScope}
+    (heap : NativeHeapStepsWithin view scope) (tracked : scope.tracks S)
+    {initial : S} (permitted : scope.initial initial)
+    {cell : Std.Mutex S} {w u : Void IO.RealWorld}
+    (call : Std.Mutex.new initial w = .mk cell u) :
+    view.atMutex cell false initial u ∧
+      ∀ {T}, scope.tracks T → ∀ {other : Std.Mutex T} {held : Bool} {s : T},
+        view.atMutex other held s w →
+        ¬ NativeMutexSameRef cell other ∧ cell.mutex ≠ other.mutex ∧ view.atMutex other held s u := by
+  obtain ⟨v,path⟩ := nativeMutexNew_path initial call
+  have r := heap.mkRef _ tracked _ permitted _ _ _ path.1
+  have l := heap.mkLock _ _ _ path.2
+  refine ⟨⟨(l.2.2.2 _ tracked _).trans r.2.1,l.2.1⟩,?_⟩
+  intro T observed other held s live
+  have distinctRef : ¬ NativeMutexSameRef cell other := by
+    intro shared
+    have eq := congrArg (fun p : (A : Type) × IO.Ref A => (view.value p.1 p.2 w).isSome) shared
+    change (view.value S (Std.Mutex.ref cell) w).isSome = (view.value T (Std.Mutex.ref other) w).isSome at eq
+    rw [r.1,live.1] at eq
+    exact Bool.noConfusion eq
+  have lockBefore := (r.2.2.2 other.mutex).trans live.2
+  have distinctLock : cell.mutex ≠ other.mutex := by
+    intro shared
+    rw [shared,lockBefore] at l
+    cases l.1
+  exact ⟨distinctRef,distinctLock, (l.2.2.2 _ observed _).trans
+    ((r.2.2.1 _ observed _ (Ne.symm distinctRef)).trans live.1),
+    (l.2.2.1 _ (Ne.symm distinctLock)).trans lockBefore⟩
+
+/-- Interpret approved writes on the actual mutex and carry the observations
+    of the other live cells through its primitive calls. -/
+def NativeHeapStepsWithin.mutex {view : NativeHeapView} {scope : NativeHeapScope}
+    (heap : NativeHeapStepsWithin view scope) {cell : Std.Mutex S}
+    (tracked : scope.tracks S) {writes : S → S → Prop}
+    (permitted : ∀ s t, writes s t → scope.writes s t)
+    {I : Type} (T : I → Type) (other : (i : I) → Std.Mutex (T i)) (value : (i : I) → T i)
+    (live : I → Prop) (trackedOther : ∀ i, live i → scope.tracks (T i))
+    (refApart : ∀ i, live i → ¬ NativeMutexSameRef cell (other i))
+    (lockApart : ∀ i, live i → cell.mutex ≠ (other i).mutex) :
+    SerialMutexWithWrites cell writes where
+  atState s w := view.atMutex cell false s w ∧ ∀ i, live i → view.atMutex (other i) false (value i) w
+  snapshot f s w prior := by
+    let r := Std.Mutex.ref cell
+    let l := cell.mutex
+    obtain ⟨⟨stored,idle⟩,frame⟩ := prior
+    cases lock : l.lock w with
     | mk token v =>
       cases token
-      cases hr : (ST.Ref.get (m := BaseIO) (Std.Mutex.ref active)) v with
-      | mk t u =>
-        cases hu : active.mutex.unlock u with
-        | mk token z =>
+      have locked := heap.lock _ _ _ idle lock
+      cases read : (ST.Ref.get (m := BaseIO) r) v with
+      | mk old u =>
+        have readStep := heap.get _ tracked _ _ _ _ read
+        have same := readStep.1 s ((locked.2.2 _ tracked _).trans stored)
+        subst old
+        cases unlock : l.unlock u with
+        | mk token q =>
           cases token
-          have eq := nativeSnapshot_eq active f hl (show nativeMutexRead active t v u from hr) hu
-          have same : z = final := congrArg ST.Out.state (eq.symm.trans call)
-          have read := (steps.get _ _ _ _ _ hr).2.1 T (Std.Mutex.ref other)
-          have lock := (steps.lock _ _ _ hl).2.2 T (Std.Mutex.ref other)
-          have unlock := steps.unlock _ _ _ hu
-          exact same ▸ ⟨(unlock.2.2 _ _).trans (read.trans (lock.trans prior.1)),locks ▸ unlock.1⟩
-  · intro A f w final a prior call
-    cases hl : active.mutex.lock w with
+          have unlocked := heap.unlock _ _ _ ((readStep.2.2 _).trans locked.1) unlock
+          have run := nativeSnapshot_eq cell f lock (show nativeMutexRead cell s v u from read) unlock
+          refine ⟨q,run,⟨(unlocked.2.2 _ tracked _).trans
+            ((readStep.2.1 _ tracked _).trans ((locked.2.2 _ tracked _).trans stored)),unlocked.1⟩,?_⟩
+          intro i hi
+          have h := frame i hi
+          have ht := trackedOther i hi
+          have apart := Ne.symm (lockApart i hi)
+          exact ⟨(unlocked.2.2 _ ht _).trans ((readStep.2.1 _ ht _).trans
+            ((locked.2.2 _ ht _).trans h.1)), (unlocked.2.1 _ apart).trans
+              ((readStep.2.2 _).trans ((locked.2.1 _ apart).trans h.2))⟩
+  transition f s w prior allowed := by
+    let r := Std.Mutex.ref cell
+    let l := cell.mutex
+    obtain ⟨⟨stored,idle⟩,frame⟩ := prior
+    cases lock : l.lock w with
     | mk token v =>
       cases token
-      cases hr : (ST.Ref.get (m := BaseIO) (Std.Mutex.ref active)) v with
-      | mk t u =>
-        cases hw : (ST.Ref.set (m := BaseIO) (Std.Mutex.ref active) (f t).1) u with
-        | mk token y =>
+      have locked := heap.lock _ _ _ idle lock
+      cases read : (ST.Ref.get (m := BaseIO) r) v with
+      | mk old u =>
+        have readStep := heap.get _ tracked _ _ _ _ read
+        have atLock := (locked.2.2 _ tracked _).trans stored
+        have same := readStep.1 s atLock
+        subst old
+        have atRead := (readStep.2.1 _ tracked _).trans atLock
+        cases write : (ST.Ref.set (m := BaseIO) r (f s).1) u with
+        | mk token v' =>
           cases token
-          cases hu : active.mutex.unlock y with
-          | mk token z =>
+          have writeStep := heap.set _ tracked _ _ _ _ _ atRead (permitted _ _ allowed) write
+          cases unlock : l.unlock v' with
+          | mk token q =>
             cases token
-            have eq := nativeTransition_eq active f hl (show nativeMutexRead active t v u from hr)
-              (show nativeMutexWrite active (f t).1 u y from hw) hu
-            have same : z = final := congrArg ST.Out.state (eq.symm.trans call)
-            have read := (steps.get _ _ _ _ _ hr).2.1 T (Std.Mutex.ref other)
-            have lock := (steps.lock _ _ _ hl).2.2 T (Std.Mutex.ref other)
-            have write := (steps.set _ _ _ _ _ hw).2.1 T (Std.Mutex.ref other) (Ne.symm refs)
-            have unlock := steps.unlock _ _ _ hu
-            exact same ▸ ⟨(unlock.2.2 _ _).trans (write.trans (read.trans (lock.trans prior.1))),locks ▸ unlock.1⟩
+            have unlocked := heap.unlock _ _ _ ((writeStep.2.2 _).trans
+              ((readStep.2.2 _).trans locked.1)) unlock
+            have run := nativeTransition_eq cell f lock (show nativeMutexRead cell s v u from read)
+              (show nativeMutexWrite cell (f s).1 u v' from write) unlock
+            refine ⟨q,run,⟨(unlocked.2.2 _ tracked _).trans writeStep.1,unlocked.1⟩,?_⟩
+            intro i hi
+            have h := frame i hi
+            have ht := trackedOther i hi
+            have apart := Ne.symm (lockApart i hi)
+            exact ⟨(unlocked.2.2 _ ht _).trans ((writeStep.2.1 _ ht _ (Ne.symm (refApart i hi))).trans
+              ((readStep.2.1 _ ht _).trans ((locked.2.2 _ ht _).trans h.1))),
+              (unlocked.2.1 _ apart).trans ((writeStep.2.2 _).trans
+                ((readStep.2.2 _).trans ((locked.2.1 _ apart).trans h.2)))⟩
 
 /-- A proof-side name for any reference in a given family of roster slot
     types. It is a small quotient even though equality is checked against
@@ -458,22 +423,5 @@ theorem NativeRefName.name_inj (Slot : I → Type) {i j : I} {r : IO.Ref (Slot i
     (⟨Slot i,r⟩ : (S : Type) × IO.Ref S) = ⟨Slot j,q⟩ := by
   rw [name_slot,name_slot] at same
   exact Quotient.exact (Option.some.inj same)
-
-/-- The ghost name of a successfully allocated reference is distinct
-    from the name of any observed live reference. This is derived from
-    the primitive allocator's absence observation, not a name-freshness
-    contract about a roster. -/
-theorem NativeHeapSteps.refName_fresh {view : NativeHeapView} (steps : NativeHeapSteps view)
-    {Slot : I → Type} {i j : I} {initial : Slot i} {r : IO.Ref (Slot i)} {older : Std.Mutex (Slot j)}
-    {held : Bool} {s : Slot j} {w u : Void IO.RealWorld} (call : IO.mkRef initial w = .mk r u)
-    (live : view.atMutex older held s w) :
-    NativeRefName.name Slot (Slot i) r ≠ nativeMutexRefName (NativeRefName.name Slot) older := by
-  intro shared
-  unfold nativeMutexRefName at shared
-  have same := NativeRefName.name_inj Slot shared
-  have eq := congrArg (fun p : (A : Type) × IO.Ref A => (view.value p.1 p.2 w).isSome) same
-  change (view.value (Slot i) r w).isSome = (view.value (Slot j) (Std.Mutex.ref older) w).isSome at eq
-  rw [(steps.mkRef _ _ _ _ _ call).1,live.1] at eq
-  exact Bool.noConfusion eq
 
 end OpenDP.Dynamic

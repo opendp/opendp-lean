@@ -1208,4 +1208,22 @@ theorem odometer_report_weighted_le (p q : Law A) (alpha scale : ℝ)
   apply Real.exp_le_exp.mpr
   exact mul_le_mul_of_nonpos_left (hr a) (neg_nonpos.mpr hs)
 
+/-- The cap on the common finite Rényi grid for the actual admission rule. -/
+theorem serialRenyiFilter_view (reply : X → Q → Law A) (normalized : ∀ x q, (reply x q).IsProbability)
+    (cost : Q → PrivacyGuarantee) (orders : Array Numerics.Binary64) (caps : Vector Rat orders.size)
+    (delta : Rat) (hd : delta < 1) (hinit : (RenyiTable.zero orders).fits caps delta = true)
+    (x y : X) (private' : ∀ q, (cost q).Holds (reply x q) (reply y q))
+    (analyst : Analyst Q (Option A)) (n : Nat) :
+    let p := budgetProtocol reply normalized (fun s q => RDPFilterState.addRDPWithin s (cost q) caps delta)
+      (RDPFilterState.zero orders)
+    (PrivacyGuarantee.symmetric {renyi := some ({renyiCapTable orders caps with delta := delta}).representation}).Holds
+      (p.view x analyst n) (p.view y analyst n) := by
+  dsimp only
+  have h := approxRDPFilter_view caps delta hd reply normalized cost x y false
+    (fun q => (private' q).1) (fun q => (private' q).2) hinit analyst n
+  have hr := approxRDPFilter_view caps delta hd reply normalized cost y x true
+    (fun q => (private' q).2) (fun q => (private' q).1) hinit analyst n
+  simpa [PrivacyGuarantee.symmetric,PrivacyGuarantee.Holds,DirectionalGuarantee.Holds,
+    OptionalHolds,RenyiTable.Holds] using And.intro h hr
+
 end OpenDP

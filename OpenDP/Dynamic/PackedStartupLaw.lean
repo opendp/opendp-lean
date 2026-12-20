@@ -58,6 +58,27 @@ theorem DiscreteObservation.lintegral (observes : Stream → A → Prop) (obs : 
   show weight a * iid {ω | observes ω a} = 0
   rw [null,mul_zero]
 
+/-- Integrate a continuation on a witnessed return, including any native world
+    carried by the witness. Missing returns contribute zero. -/
+noncomputable def integrateReturns {R : Type*} (returns : Stream → R → Prop)
+    (continueWith : R → ℝ≥0∞) : ℝ≥0∞ := by
+  classical
+  exact ∫⁻ ω, if h : ∃ r, returns ω r then continueWith (Classical.choose h) else 0 ∂iid
+
+theorem DiscreteObservation.integrateReturns_eq {R : Type*} (observes : Stream → A → Prop)
+    (obs : DiscreteObservation observes) (returns : Stream → R → Prop) (project : R → A)
+    (total : ∀ᵐ ω ∂iid, ∃ r, returns ω r)
+    (observed : ∀ ω r, returns ω r → observes ω (project r))
+    (continueWith : R → ℝ≥0∞) (weight : A → ℝ≥0∞)
+    (agrees : ∀ᵐ ω ∂iid, ∀ r, returns ω r → continueWith r = weight (project r)) :
+    integrateReturns returns continueWith = ∑' a, iid {ω | observes ω a} * weight a := by
+  classical
+  unfold integrateReturns
+  apply obs.lintegral
+  filter_upwards [total,agrees] with ω returnsHere same a here
+  rw [dite_eq_left returnsHere, same _ (Classical.choose_spec returnsHere),
+    obs.unique _ _ _ (observed _ _ (Classical.choose_spec returnsHere)) here]
+
 /-- Discard zero-mass fibers simultaneously on almost every stream.
     The observation need not have a countable ambient codomain. -/
 theorem DiscreteObservation.ae_positive (observes : Stream → A → Prop) (obs : DiscreteObservation observes) :
@@ -1459,41 +1480,6 @@ def LiveRegistry.PrimitiveStartup.ofPrimitiveAllocation {I H : Type} [DecidableE
       exact nativeMutexNew_frame initial (session.atOffset ω n)
         (fun h => frameRef i initial n _ _ _ h) (fun h => frameLock n _ _ _ h) call prior)
 
-/-- A startup backend whose allocator chooses names from the actual
-    reference returned by the native allocator. -/
-abbrev LiveRegistry.ReferenceStartup {I H : Type} [DecidableEq H] {Slot : I → Type}
-    (name : (U : Type) → IO.Ref U → H) :=
-  {startup : LiveRegistry.PrimitiveStartup H Slot // ∀ i initial cs cell,
-    (startup.alloc i initial cs).name cell = nativeMutexRefName name cell}
-
-/-- Construct a named startup backend from primitive allocation. The
-    proof-side naming invariant is a consequence of using the allocated
-    reference, not a further contract of the runtime. -/
-def LiveRegistry.ReferenceStartup.ofPrimitives {I H : Type} [DecidableEq H] {Slot : I → Type}
-    (name : (U : Type) → IO.Ref U → H) (session : Entropy.Session)
-    (heap : ∀ i (cell : Std.Mutex (Slot i)), NativeMutexPrimitives cell)
-    (initialized : ∀ i initial (cs : LiveRegistry H Slot) w v u cell, cs.atWorld w →
-      NativeMutexAllocation initial cell w v u → (heap i cell).idle initial u)
-    (fresh : ∀ i (initial : Slot i) (cs : LiveRegistry H Slot) {w v ref}, cs.atWorld w →
-      IO.mkRef initial w = .mk ref v → ∀ k : Nat, cs.names[k]? ≠ some (some (name (Slot i) ref)))
-    (opens : ∀ᵐ ω ∂Entropy.iid,
-      Entropy.Opens ω (session.before ω) (session.handle ω) (session.after ω) (session.atOffset ω))
-    (readCell : ∀ᵐ ω ∂Entropy.iid, ∀ i (b : LiveBinding H (Slot i)) s req w bytes u,
-      (session.handle ω).read req w = .ok bytes u → b.mutex.atState s w → b.mutex.atState s u)
-    (refCell : ∀ i (initial : Slot i) j (b : LiveBinding H (Slot j)) s r w u,
-      IO.mkRef initial w = .mk r u → b.mutex.atState s w → b.mutex.atState s u)
-    (lockCell : ∀ j (b : LiveBinding H (Slot j)) s l w u,
-      Std.BaseMutex.new w = .mk l u → b.mutex.atState s w → b.mutex.atState s u)
-    (refOffset : ∀ᵐ ω ∂Entropy.iid, ∀ i (initial : Slot i) n r w u,
-      IO.mkRef initial w = .mk r u → session.atOffset ω n w → session.atOffset ω n u)
-    (lockOffset : ∀ᵐ ω ∂Entropy.iid, ∀ n l w u,
-      Std.BaseMutex.new w = .mk l u → session.atOffset ω n w → session.atOffset ω n u) :
-    LiveRegistry.ReferenceStartup (Slot := Slot) name :=
-  ⟨.ofPrimitiveAllocation session
-    (fun i initial cs => .ofReference cs.names initial cs.atWorld name (heap i)
-      (initialized i initial cs) (fun h call => fresh i initial cs h call))
-    opens readCell refCell lockCell refOffset lockOffset, fun _ _ _ _ => rfl⟩
-
 /-- Effects of successful entropy I/O on the budget heap, independent
     of the byte law and of a particular startup or reservation session. -/
 structure NativeEntropyHeap (Slot : I → Type) (view : NativeHeapView) : Prop where
@@ -1940,16 +1926,6 @@ structure LiveRegistry.ReservationEntropy (H : Type) (Slot : I → Type) where
       mutexTransition b.cell commit v = .mk token (before ω)) →
     {session : Entropy.Session // ∀ᵐ ω ∂Entropy.iid, session.before ω = before ω ∧
       Entropy.Opens ω (session.before ω) (session.handle ω) (session.after ω) (session.atOffset ω)}
-/-- Compatibility assumptions for registries with arbitrary observers. -/
-structure LiveRegistry.PrimitiveEffects (H : Type) (Slot : I → Type)
-    extends LiveRegistry.ReservationEntropy H Slot where
-  carryCell : ∀ i (b : LiveBinding H (Slot i)) s w, b.mutex.atState s w →
-    ∀ᵐ ω ∂Entropy.iid, b.mutex.atState s (resume w ω)
-  openCell : ∀ i (b : LiveBinding H (Slot i)) s w h u, Entropy.openSource w = .ok h u →
-    b.mutex.atState s w → b.mutex.atState s u
-  readCell : ∀ i (b : LiveBinding H (Slot i)) s (h : IO.FS.Handle) req w bytes u,
-    h.read req w = .ok bytes u → b.mutex.atState s w → b.mutex.atState s u
-
 /-- A resume need only preserve each individual live cell almost surely.
     Since the roster is finite, the exceptional sets can be combined
     without requiring an all-cells coupling at every world and tape. -/
@@ -1976,18 +1952,8 @@ theorem LiveRegistry.carry_ofMembers {I H : Type} {Slot : I → Type}
     · exact head b hit
     · exact tail a next b hit
 
-/-- Special case of `carry_ofMembers` for arbitrary binding observers. -/
-theorem LiveRegistry.carry_ofCells {I H : Type} {Slot : I → Type}
-    (resume : Void IO.RealWorld → Entropy.Stream → Void IO.RealWorld)
-    (carry : ∀ i (b : LiveBinding H (Slot i)) s w, b.mutex.atState s w →
-      ∀ᵐ ω ∂Entropy.iid, b.mutex.atState s (resume w ω))
-    (cs : LiveRegistry H Slot) (w : Void IO.RealWorld) (prior : cs.atWorld w) :
-    ∀ᵐ ω ∂Entropy.iid, cs.atWorld (resume w ω) :=
-  cs.carry_ofMembers resume w prior (fun e _ b _ => carry e.1 b e.2.slot w)
-
-/-- A call backend can use an invariant established by startup and carried
-    by subsequent calls. The default supports explicit whole-frame models;
-    `ofDistinctRefs` builds the frame instead of assuming it. -/
+/-- A call backend takes explicit resume and frame evidence for the
+    registry invariant established by startup. -/
 structure LiveRegistry.PrimitiveBackend (H : Type) (Slot : I → Type)
     (owns : LiveRegistry H Slot → Prop := fun _ => True) extends LiveRegistry.ReservationEntropy H Slot where
   carry : ∀ cs : LiveRegistry H Slot, owns cs → ∀ w, cs.atWorld w → ∀ᵐ ω ∂Entropy.iid, cs.atWorld (resume w ω)
@@ -2001,56 +1967,10 @@ structure LiveRegistry.PrimitiveBackend (H : Type) (Slot : I → Type)
     owns cs → DistinctLiveHandles cs.names → cs[k]? = some ⟨i,⟨s,some b⟩⟩ →
     NativeMutexCallFrames b.cell (cs.forget k).atWorld
 
-/-- The native roster backend needs only primitive preservation of one
-    other binding. The startup invariant and distinct names establish the
-    non-aliasing premise separately for each other budget reference. -/
-def LiveRegistry.PrimitiveBackend.ofDistinctRefs {I H : Type} {Slot : I → Type}
-    (effects : LiveRegistry.PrimitiveEffects H Slot) (name : (U : Type) → IO.Ref U → H)
-    (frame : ∀ i j (b : LiveBinding H (Slot i)) (c : LiveBinding H (Slot j)) t,
-      ¬ NativeMutexSameRef b.cell c.cell → NativeMutexFrames b.cell (c.mutex.atState t)) :
-    LiveRegistry.PrimitiveBackend H Slot (StartupRoster.LiveRegistrySlots (fun _ => LiveEntry.RefNamed name)) where
-  toReservationEntropy := effects.toReservationEntropy
-  carry cs _ := LiveRegistry.carry_ofCells effects.resume effects.carryCell cs
-  openCell _ _ e _ b _ := effects.openCell e.1 b
-  readCell _ _ e _ b _ := effects.readCell e.1 b
-  callFrames cs _ i _ b named distinct hit :=
-    cs.callFrames_ofDistinctRefs name named distinct hit (fun j c t _ h => (frame i j b c t h).calls)
-
-/-- Bindings allocated using `NativeHeapSteps.mutex` observe precisely
-    the shared heap view; this relates a stored proof to the view, not
-    the values in any particular world. -/
+/-- A binding uses the designated heap observer. This relates its stored
+    observer to the view, not the values in any particular world. -/
 def LiveEntry.HeapObserved {H S : Type} (view : NativeHeapView) (e : LiveEntry H S) : Prop :=
   ∀ b, e.binding = some b → b.mutex.atState = view.atMutex b.cell false
-
-/-- Allocate with the canonical reference names and the common heap
-    model. Freshness is derived from the allocator's primitive absence
-    law and the observations of the earlier live references. -/
-noncomputable def LiveRegistry.heapAlloc {I : Type} {Slot : I → Type} {view : NativeHeapView}
-    (steps : NativeHeapSteps view) (i : I) (initial : Slot i)
-    (cs : LiveRegistry (Option (NativeRefName Slot)) Slot)
-    (good : ∀ i, LiveEntry (Option (NativeRefName Slot)) (Slot i) → Prop)
-    (certified : ∀ j e, good j e → e.RefNamed (NativeRefName.name Slot) ∧ e.HeapObserved view) :
-    FramedChildAllocation (Slot i) (Option (NativeRefName Slot)) cs.names initial
-      (fun w => cs.atWorld w ∧ StartupRoster.LiveRegistrySlots good cs) :=
-  .ofReference cs.names initial _ (NativeRefName.name Slot) steps.mutex
-    (fun _ _ _ _ _ path => steps.initialized path) (by
-      intro w u ref prior call k clash
-      simp only [LiveRegistry.names,List.getElem?_map] at clash
-      cases h : cs[k]? with
-      | none => simp [h] at clash
-      | some e =>
-        obtain ⟨j,t,b⟩ := e
-        cases b with
-        | none => simp [h] at clash
-        | some b =>
-          have mem := List.mem_of_getElem? h
-          have cert := certified j ⟨t,some b⟩ (prior.2 _ mem)
-          have named := cert.1 b rfl
-          have observed := cert.2 b rfl
-          have live : view.atMutex b.cell false t w := observed ▸ prior.1 _ mem b rfl
-          have same : b.name = NativeRefName.name Slot (Slot i) ref := by
-            simpa only [h,Option.map_some,Option.some.injEq] using clash
-          exact steps.refName_fresh call live (same.symm.trans named))
 
 /-- Lift preservation of the heap view to the registry. This only uses
     the observation law of earlier bindings certified by startup. -/
@@ -2064,92 +1984,6 @@ theorem LiveRegistry.atWorld_ofHeapPreserved {I H : Type} {Slot : I → Type} {c
   have eq := coherent e mem b bound
   rw [eq]
   exact preserve e.1 b e.2.slot (eq ▸ prior e mem b bound)
-
-/-- Startup frames the already allocated children from their shared heap
-    invariant and the two actual primitive allocations. No cell frame for
-    allocation is an assumption here. -/
-theorem LiveRegistry.heapAllocation_frame {I H S : Type} {Slot : I → Type} {cs : LiveRegistry H Slot}
-    {view : NativeHeapView} (steps : NativeHeapSteps view)
-    (coherent : StartupRoster.LiveRegistrySlots (fun _ => LiveEntry.HeapObserved view) cs)
-    {initial : S} {cell : Std.Mutex S} {w u : Void IO.RealWorld}
-    (call : Std.Mutex.new initial w = .mk cell u) (prior : cs.atWorld w) : cs.atWorld u :=
-  cs.atWorld_ofHeapPreserved coherent prior (fun _ _ _ => steps.allocation_frame call)
-
-/-- Allocate a child in bounded startup using the common heap. Name
-    freshness and preservation of prior children are not premises. -/
-theorem SerialChildRequest.startupHeapStepWithin {I X Q A : Type} {Slot : I → Type}
-    {child : I → Protocol X Q A} {project : ∀ i, Slot i → (child i).State}
-    {slot : ∀ i, Option A → (child i).State} {visible : Value → Option A}
-    {ids rest : List I} {i : I} {o : PackedOdometer} (q : SerialChildRequest o (Slot i))
-    (x : ValidInput o.input.domain) (h : IO.FS.Handle) (ω : Entropy.Stream)
-    (offset : Nat → Void IO.RealWorld → Prop) (cap limit : Nat)
-    (hide : ∀ v, visible (.queryable v) = none) (state : project i q.initial = slot i none)
-    {view : NativeHeapView} (steps : NativeHeapSteps view)
-    (good : ∀ i, LiveEntry (Option (NativeRefName Slot)) (Slot i) → Prop)
-    (certified : ∀ j e, good j e → e.RefNamed (NativeRefName.name Slot) ∧ e.HeapObserved view)
-    (accept : ∀ cell, good i ⟨q.initial,
-      some ⟨nativeMutexRefName (NativeRefName.name Slot) cell,q.bind x cell,cell,(steps.mutex cell).serial⟩⟩)
-    (refOffset : ∀ n r w u, IO.mkRef q.initial w = .mk r u → offset n w → offset n u)
-    (lockOffset : ∀ n l w u, Std.BaseMutex.new w = .mk l u → offset n w → offset n u) :
-    ((q.key ▸ q.packed.value : o.input.kind.Meas Value).eval x.val).StartupStepWithin visible (.pure none) h ω offset
-      (fun past w => StartupRoster.Frame visible project slot ids (i::rest) past w good)
-      (fun past w => StartupRoster.Frame visible project slot ids rest past w good) cap limit := by
-  classical
-  apply q.startupRosterStepWithin_owned x h ω offset cap limit hide state good
-    (fun cs => cs.heapAlloc steps i q.initial good certified) ?_ (fun _ cell => accept cell)
-  intro cs n w u cell owned prior atN call
-  exact ⟨cs.heapAllocation_frame steps (fun e mem => (certified e.1 e.2 (owned e mem)).2) call prior,
-    nativeMutexNew_frame q.initial (offset n) (fun h => refOffset n _ _ _ h)
-      (fun h => lockOffset n _ _ _ h) call atN⟩
-
-/-- An ordinary leaf in bounded startup preserves the owned children
-    by the same primitive read law used by admitted direct calls. -/
-theorem StartupRoster.ordinaryStepWithin_heap {I H X Q A : Type} {Slot : I → Type} [DecidableEq H]
-    {child : I → Protocol X Q A} {project : ∀ i, Slot i → (child i).State}
-    {slot : ∀ i, Option A → (child i).State} {visible : Value → Option A}
-    {ids rest : List I} {i : I} {r : Release Value} {p : Compact.Sampler Value} {cap limit : Nat}
-    (follows : Entropy.FollowsWithin r p.logical cap) (h : IO.FS.Handle) (ω : Entropy.Stream)
-    (offset : Nat → Void IO.RealWorld → Prop) (reads : Entropy.RefillsWithin h ω offset cap limit)
-    (init : Value → Slot i) (state : ∀ a, project i (init a) = slot i (visible a))
-    (ordinary : ∀ c w a d u, r h c w = .ok (a,d) u → rosterChild [a] 0 = none)
-    {view : NativeHeapView} (io : NativeEntropyHeap Slot view)
-    (good : ∀ i, LiveEntry H (Slot i) → Prop)
-    (certified : ∀ j e, good j e → e.HeapObserved view)
-    (accept : ∀ a, good i ⟨init a,none⟩) :
-    r.StartupStepWithin visible (p.map visible) h ω offset
-      (fun past w => Frame visible project slot ids (i::rest) past w good)
-      (fun past w => Frame visible project slot ids rest past w good) cap limit := by
-  apply ordinaryStepWithin_readFrame follows h ω offset reads init state ordinary good ?_ accept
-  intro cs owned req w bytes u call prior
-  exact cs.atWorld_ofHeapPreserved (fun e mem => certified e.1 e.2 (owned e mem)) prior
-    (fun j b t => io.readMutex j b.cell t h req w bytes u call)
-
-/-- Construct the call backend from primitive heap and entropy effects. The
-    reference naming and common heap observation are invariants of the
-    bindings, and no pair-specific mutex frame is a premise. -/
-def LiveRegistry.PrimitiveBackend.ofHeap {I H : Type} {Slot : I → Type}
-    (entropy : LiveRegistry.ReservationEntropy H Slot) (name : (U : Type) → IO.Ref U → H)
-    {view : NativeHeapView} (steps : NativeHeapSteps view) (io : NativeEntropyHeap Slot view)
-    (resumeMutex : ∀ i (cell : Std.Mutex (Slot i)) s w, view.atMutex cell false s w →
-      ∀ᵐ ω ∂Entropy.iid, view.atMutex cell false s (entropy.resume w ω)) :
-    LiveRegistry.PrimitiveBackend H Slot
-      (StartupRoster.LiveRegistrySlots (fun _ e => e.RefNamed name ∧ e.HeapObserved view)) where
-  toReservationEntropy := entropy
-  carry cs owned w prior := cs.carry_ofMembers entropy.resume w prior (by
-    intro e mem b hit
-    rw [(owned e mem).2 b hit]
-    exact resumeMutex e.1 b.cell e.2.slot w)
-  openCell _ owned e mem b hit := by
-    rw [(owned e mem).2 b hit]
-    exact io.openMutex e.1 b.cell
-  readCell _ owned e mem b hit := by
-    rw [(owned e mem).2 b hit]
-    exact io.readMutex e.1 b.cell
-  callFrames cs _ _ _ _ owned distinct hit :=
-    cs.callFrames_ofDistinctRefs name (fun e mem => (owned e mem).1) distinct hit (by
-      intro j c t mem apart
-      rw [(owned ⟨j,⟨t,some c⟩⟩ mem).2 c rfl]
-      exact steps.callFrames t apart)
 
 /-- A successful public charge reaches the source through the actual
     snapshot and commit, with no intervening entropy read. This also
@@ -2204,28 +2038,6 @@ def LiveRegistry.PrimitiveBackend.entry {I H : Type} {Slot : I → Type} {cs : L
   write := (backend.callFrames cs k i s b owned names hit).transition
   entry := (backend.carry cs owned w world).mono fun ω atWorld =>
     ⟨atWorld _ (List.mem_of_getElem? hit) b rfl,cs.forget_atWorld k (backend.resume w ω) atWorld,rfl⟩
-
-/-- Resume the exact previous return using only the common heap view;
-    no entropy-open assumption is needed to construct an entry. -/
-def LiveRegistry.heapEntry {I H : Type} {Slot : I → Type} {cs : LiveRegistry H Slot}
-    {view : NativeHeapView} (steps : NativeHeapSteps view) (name : (U : Type) → IO.Ref U → H)
-    (owned : StartupRoster.LiveRegistrySlots (fun _ e => e.RefNamed name ∧ e.HeapObserved view) cs)
-    {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
-    (names : DistinctLiveHandles cs.names) (hit : cs[k]? = some ⟨i,⟨s,some b⟩⟩)
-    (w : Void IO.RealWorld) (world : cs.atWorld w) (resume : Entropy.Stream → Void IO.RealWorld)
-    (carry : ∀ i (cell : Std.Mutex (Slot i)) t, view.atMutex cell false t w →
-      ∀ᵐ ω ∂Entropy.iid, view.atMutex cell false t (resume ω)) :
-    FramedCallEntry b.mutex (cs.forget k).atWorld s (fun ω u => u = resume ω) := by
-  let frames := cs.callFrames_ofDistinctRefs name (fun e mem => (owned e mem).1) names hit (by
-    intro j c t mem apart
-    rw [(owned ⟨j,⟨t,some c⟩⟩ mem).2 c rfl]
-    exact steps.callFrames t apart)
-  have kept := cs.carry_ofMembers (fun _ ω => resume ω) w world (by
-    intro e mem c hb
-    rw [(owned e mem).2 c hb]
-    exact carry e.1 c.cell e.2.slot)
-  exact ⟨resume,frames.snapshot,frames.transition,kept.mono fun ω atWorld =>
-    ⟨atWorld _ (List.mem_of_getElem? hit) b rfl,cs.forget_atWorld k (resume ω) atWorld,rfl⟩⟩
 
 /-- A primitive that preserves every heap observation preserves the
     selected pending slot and the other bindings simultaneously. -/
@@ -2486,12 +2298,8 @@ noncomputable def FramedCallEntry.experiment {S R : Type} {cell : Std.Mutex S} {
   · intro n hn
     have hs : session = (source n hn).session := by subst grant; rfl
     rw [hs]
-    filter_upwards [(source n hn).source, Entropy.ae_trace p.logical p.logical_causal norm] with ω h ⟨a,t,ht⟩
-    obtain ⟨d,u,k,call,_,_,atK⟩ := refines.follows _ _ _ h.2.1.2.1 0 0 (Compact.cursor [])
-      ((source n hn).session.after ω) ⟨le_rfl,by simp⟩ h.2.1.2.2 a t ht
-    dsimp only
-    rw [runRelease_open _ _ _ _ h.2.1.1,call]
-    exact h.2.2 k u atK
+    exact runRelease_frame_of_offsets refines norm _ ((source n hn).source.mono fun _ h => h.2.1)
+      (fun _ w => rt.atState (pending n) w ∧ ambient w) ((source n hn).source.mono fun _ h => h.2.2)
 
 /-- Local experiment requested at the actual idle fixed-budget slot. -/
 abbrev FramedCallExperiment.Fixed {H R : Type}

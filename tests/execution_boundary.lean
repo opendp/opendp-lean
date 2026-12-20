@@ -1,9 +1,49 @@
 import OpenDP.ExecutionDefinitions
 import OpenDP.Dynamic.EntropyLaw
+import OpenDP.QueryableRefinement
 
 open OpenDP OpenDP.Dynamic
 open scoped ENNReal
 open MeasureTheory
+
+private def chargeOne (remaining : Nat) (_ : Unit) : Option Nat :=
+  if 0 < remaining then some (remaining - 1) else none
+
+private def throwAfterByte : Compact.Sampler (Except Unit Unit) :=
+  Compact.Sampler.byte.map fun _ => .error ()
+
+private def observeCursorRun
+    (r : Option ((Except Unit (Option Unit) × BudgetSlot Nat) × Compact.Cursor)) :
+    Option (Except Unit (Option Unit) × Nat × Bool × Nat × List Sampling.Byte) :=
+  r.map fun ((outcome,slot),cursor) =>
+    (outcome,slot.generation,slot.busy,slot.budget,cursor.view)
+
+-- Both releases throw the same exception and charge once. Only the release
+-- that actually samples leaves [5] for the next request.
+example :
+    observeCursorRun (runBudgetCursor chargeOne () throwAfterByte
+      (BudgetSlot.initial 1) (Compact.cursor [3,5])) = some (.error (),1,false,0,[5]) := by
+  rw [runBudgetCursor_eq]
+  rfl
+
+example :
+    observeCursorRun (runBudgetCursor chargeOne () (Compact.Sampler.pure (.error ()))
+      (BudgetSlot.initial 1) (Compact.cursor [3,5])) = some (.error (),1,false,0,[3,5]) := by
+  rw [runBudgetCursor_eq]
+  rfl
+
+-- Denial leaves the entire cursor unused. Buffer exhaustion is distinct
+-- from a completed exception and produces no finite-buffer result.
+example :
+    observeCursorRun (runBudgetCursor chargeOne () throwAfterByte
+      (BudgetSlot.initial 0) (Compact.cursor [3,5])) = some (.ok none,0,false,0,[3,5]) := by
+  rw [runBudgetCursor_eq]
+  rfl
+
+example : runBudgetCursor chargeOne () throwAfterByte (BudgetSlot.initial 1)
+    (Compact.cursor []) = none := by
+  rw [runBudgetCursor_eq]
+  rfl
 
 -- The review entry point exposes the same contracts consumed by the proofs.
 -- No output law or mechanism-specific execution assumption is supplied for

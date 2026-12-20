@@ -147,6 +147,7 @@ jobs:
             tests/continuous_rounding.lean tests/moment_pair_compiler.lean tests/retirement.lean \
             tests/report_transcript.lean tests/registry_availability.lean tests/ownership_transcript.lean \
             tests/admission_replay.lean tests/execution_boundary.lean tests/native_session.lean \
+            tests/serial_filter_execution.lean tests/mixed_roster_execution.lean \
             tests/contextual_measurement.lean tests/packed_interaction.lean experiments/NumericsAxioms.lean |
             xargs -n 1 -P 2 lake env lean
 

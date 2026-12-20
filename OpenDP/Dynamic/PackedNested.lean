@@ -35,14 +35,6 @@ theorem SerialChildRequest.invoke_allocated {o : PackedOdometer} (q : SerialChil
   rw [eval_rekey] at hr
   exact hr
 
-/-- The accountant used by a native scalar approximate-DP filter. -/
-def scalarDPFilterCharge (delta : Rat) (r : Rat × Rat) (g : PrivacyGuarantee) : Option (Rat × Rat) :=
-  g.approxDPCost.bind (scalarMassCharge (1-delta) r)
-
-/-- The accountant used by a native fixed approximate-DP allocation. -/
-def fixedDPCharge : List (Rat × Rat) → PrivacyGuarantee → Option (List (Rat × Rat)) :=
-  fixedSlotCharge fun b g => fixedScalarSlotAllows b g.approxDPCost
-
 /-- Native serial schedule: allocate the capped root, start one fixed child,
     then make one ordinary submission on the root. The child stays live
     across that call and can later spend its own budget.
@@ -100,15 +92,25 @@ def scalarDPFilterStart (o : PackedOdometer) (d : Metric.Distance o.input.kind.M
     SerialChildRequest o (BudgetSlot ((Rat × Rat) × List o.ChildMap)) :=
   let cap := approxDPBudgetMap (fun e => o.input.covers e d) budget
   let h := packOdometerFilter_inputSpace o d (budget.1,1) (scalarDPFilterCharge budget.2) cap
+    (o.input.ScalarDPPolicy d budget) (o.input.scalarDPPolicy d budget)
   .filter o d (budget.1,1) (scalarDPFilterCharge budget.2) cap (congrArg PackedSpace.kind h)
     (checked_rekey _ _ h _ checked)
+
+theorem scalarDPFilterStart_inputSpace (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (budget : Rat × Rat) (checked) : (scalarDPFilterStart o d budget checked).packed.inputSpace = o.input :=
+  packOdometerFilter_inputSpace _ _ _ _ _ (o.input.ScalarDPPolicy d budget) (o.input.scalarDPPolicy d budget)
 
 def fixedDPStart (o : PackedOdometer) (d : Metric.Distance o.input.kind.M) (slots : List (Rat × Rat))
     (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
     SerialChildRequest o (BudgetSlot (List (Rat × Rat))) :=
   let cap := fixedApproxDPMap (fun e => o.input.covers e d) slots
   let h := packBudgetComposition_inputSpace o.input d slots fixedDPCharge cap
+    (o.input.FixedDPPolicy d slots) (o.input.fixedDPPolicy d slots)
   .fixed o d slots fixedDPCharge cap (congrArg PackedSpace.kind h) (checked_rekey _ _ h _ checked)
+
+theorem fixedDPStart_inputSpace (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (slots : List (Rat × Rat)) (checked) : (fixedDPStart o d slots checked).packed.inputSpace = o.input :=
+  packBudgetComposition_inputSpace _ _ _ _ _ (o.input.FixedDPPolicy d slots) (o.input.fixedDPPolicy d slots)
 
 theorem scalarDPFilterStart_map (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (budget : Rat × Rat) (checked) (e : Metric.Distance o.input.kind.M) :
@@ -322,7 +324,7 @@ theorem approxDP (checked : o.input.kind.checkDescriptors o.input.domain o.input
       run.view r z analyst n = Law.bind (release.sampler z).law (fun a =>
         ((run.child a).protocol slots |>.view z (analyst a) n).push (a, ·)) := by
     let v := Value.mk o.input.kind.code (cast o.input.kind.carrier_eq z.val)
-    have rootSpace : root.packed.inputSpace = o.input := packOdometerFilter_inputSpace _ _ _ _ _
+    have rootSpace : root.packed.inputSpace = o.input := scalarDPFilterStart_inputSpace _ _ _ _
     have decoded := readMember_rekey _ _ rootSpace root.key v z.val
       (PackedSpace.readMember_encoded o.input z.val z.property)
     obtain ⟨_,_,_,_,_,_,_,_,law⟩ := run.boundaries root rfl (fun _ _ => rfl) rfl (fun _ _ => rfl)

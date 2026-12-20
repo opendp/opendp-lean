@@ -114,9 +114,9 @@ abbrev SpaceKey.MeasurementRefines (k : SpaceKey) (r : k.Meas A) (m : k.SamplerM
 /-- `certified` is the one-shot sampler contract: `sound` recovers the
     typed map, normalization, and pathwise sampler refinement. It is not
     a runtime trust flag or a characterization of private interactions.
-    A bounded native interaction is proved separately at its observation
-    boundary; neither foreign callbacks nor returned handles have a
-    one-shot sampler certificate by assertion. -/
+    Neither foreign callbacks nor returned handles have a one-shot sampler
+    certificate by assertion. A constructor can additionally attach an
+    erased `protocolClaim`; the execution boundary is proved separately. -/
 structure PackedMeasurement where
   private mk ::
   input : SpaceKey
@@ -126,6 +126,9 @@ structure PackedMeasurement where
   sound : certified → input.Builtin ∧ interactive = false ∧
     ∃ m : input.SamplerMeas Value, input.MeasurementRefines measurement.toProgram m
   private noninteractive : ∀ g, measurement.assumptions g → interactive = false
+  /-- Constructor-specific mathematical claim; `True` when none is attached. -/
+  protocolClaim : Prop
+  protocolChecked : protocolClaim
 
 /-- Projection used to state pathwise replay and execution equations. -/
 abbrev PackedMeasurement.value (p : PackedMeasurement) : p.input.Meas Value := p.measurement.toProgram
@@ -141,7 +144,8 @@ private abbrev PackedMeasurement.ofProgram (k : SpaceKey) (r : k.Meas Value) (in
     (cert : Prop) (sound : cert → k.Builtin ∧ interactive = false ∧
       ∃ m : k.SamplerMeas Value, k.MeasurementRefines r m)
     (premise : NativeSession.Guard → Prop)
-    (valid : ∀ g, premise g → interactive = false ∧ Contextual.Sound g r) : PackedMeasurement :=
-  ⟨k, ⟨r, premise, fun g h => (valid g h).2⟩, interactive, cert, sound, fun g h => (valid g h).1⟩
+    (valid : ∀ g, premise g → interactive = false ∧ Contextual.Sound g r)
+    (claim : Prop := True) (checked : claim := by trivial) : PackedMeasurement :=
+  ⟨k, ⟨r, premise, fun g h => (valid g h).2⟩, interactive, cert, sound, fun g h => (valid g h).1, claim, checked⟩
 
 end OpenDP.Dynamic

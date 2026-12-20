@@ -43,7 +43,34 @@ def exactRDPFilterStart (o : PackedOdometer) (d : Metric.Distance o.input.kind.M
   let charge (s : RDPFilterState orders) g := s.addRDPWithin g caps delta
   let privacy e := exactRDPFilterMap orders caps (fun e => o.input.covers e d) e delta
   let space := packOdometerFilter_inputSpace o d initial charge privacy
+    (o.input.ExactRDPPolicy d caps delta initial) (o.input.exactRDPPolicy d caps delta initial)
   .filter o d initial charge privacy (congrArg PackedSpace.kind space) (checked_rekey _ _ space _ checked)
+
+theorem exactRDPFilterStart_inputSpace (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    {orders : Array Numerics.Binary64} (caps : Vector Rat orders.size) (delta : Rat)
+    (initial : RDPFilterState orders) (checked) :
+    (exactRDPFilterStart o d caps delta initial checked).packed.inputSpace = o.input :=
+  packOdometerFilter_inputSpace _ _ _ _ _
+    (o.input.ExactRDPPolicy d caps delta initial) (o.input.exactRDPPolicy d caps delta initial)
+
+theorem exactRDPFilterStart_protocolMapSound {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    {orders : Array Numerics.Binary64} (caps : Vector Rat orders.size) (delta : Rat)
+    (initial : RDPFilterState orders) (valid : exactRDPInitial orders caps delta = some initial)
+    (builtin : o.input.kind.Builtin) (checked :
+      o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
+    (exactRDPFilterStart o d caps delta initial checked).packed.ProtocolMapSound o.input
+      (exactRDPFilterStart_inputSpace o d caps delta initial checked)
+      ((BudgetChildMode.filter o initial (fun state g => state.addRDPWithin g caps delta)).protocol (d := d) id) := by
+  have law : o.input.ExactRDPPolicy d caps delta initial :=
+    packExactRDPFilter_claim o d caps delta initial ▸ (exactRDPFilterStart o d caps delta initial checked).packed.protocolChecked
+  intro e g x y mapped close
+  have map := packOdometerFilter_map o d initial (fun state g => state.addRDPWithin g caps delta)
+    (fun e => exactRDPFilterMap orders caps (fun e => o.input.covers e d) e delta)
+    (exactRDPFilterStart o d caps delta initial checked).key e
+  change (exactRDPFilterStart o d caps delta initial checked).publicMap e = .ok g at mapped
+  exact law valid builtin e g x y (map.symm.trans mapped) close (SerialRequest o (· d))
+    (fun z q => (q.sampler z).law) (fun z q => q.normalized z) SerialRequest.cost
+    (fun a b related q => q.map_holds d a b related)
 
 /-- Checked ABI arguments build exactly the initializer used by the leaf
     theorem, with no replacement of the public map or charge function. -/
@@ -60,6 +87,49 @@ theorem exactRDPFilterStart_builder (o : PackedOdometer) (distance : Value)
   simp [ffiMakeExactRDPFilter,decoded,Value.read,Value.as,bounds,size,slack,validated,
     exactRDPFilterStart,SerialChildRequest.filter,Bind.bind,Except.bind,Except.mapError,Except.pure,Pure.pure]
 
+/-- The checked grid ABI result refines its serial protocol at the
+    declared joint table, on the cell allocated by the ABI invocation. -/
+theorem ffiMakeExactRDPFilter_view (o : PackedOdometer) (distance : Value)
+    (d : Metric.Distance o.input.kind.M) (decoded : o.filterDistance distance = .ok d)
+    (xs ys : Array Float) (rs : List Rat) (bounds : ys.toList.mapM decodeFloat = some rs)
+    (size : rs.toArray.size = (xs.map Numerics.ofFloat).size)
+    (bits : UInt64) (delta : Rat) (slack : decodeFloat (Float.ofBits bits) = some delta)
+    (initial : RDPFilterState (xs.map Numerics.ofFloat))
+    (validated : exactRDPInitial (xs.map Numerics.ofFloat) ⟨rs.toArray,size⟩ delta = some initial)
+    (builtin : o.input.kind.Builtin) (checked :
+      o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
+    (p : PackedMeasurement)
+    (built : ffiMakeExactRDPFilter (.odometer o) distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits = .ok p)
+    (run : SerialOdometerRuntime o (· d) (fun (s : RDPFilterState (xs.map Numerics.ofFloat)) g =>
+      s.addRDPWithin g ⟨rs.toArray,size⟩ delta))
+    (before : ValidInput o.input.domain → Void IO.RealWorld)
+    (allocate : ∀ x, ∃ h s u, Entropy.openSource (before x) = .ok h s ∧
+      Std.Mutex.new (BudgetSlot.initial (initial,([] : List o.ChildMap))) s = .mk (run.cell x) u ∧
+      (run.mutex x).atState (serialSlot (0,initial,[])) u) :
+    let charge (s : RDPFilterState (xs.map Numerics.ofFloat)) g := s.addRDPWithin g ⟨rs.toArray,size⟩ delta
+    p.ViewRefines o.input ((BudgetChildMode.filter o initial charge).protocol (d := d) id)
+      (run.protocol initial |>.view) ∧
+    ∀ (x : ValidInput o.input.domain) (v : Value), o.input.readMember v = .ok x.val →
+      ∃ u, ffiMeasureInvoke p v (before x) =
+        .ok (.queryable (o.bindFilterState d x.val x.property charge (run.cell x))) u ∧
+        (run.mutex x).atState (serialSlot (0,initial,[])) u := by
+  dsimp only
+  let caps : Vector Rat (xs.map Numerics.ofFloat).size := ⟨rs.toArray,size⟩
+  let start := exactRDPFilterStart o d caps delta initial checked
+  have builtStart : ffiMakeExactRDPFilter (.odometer o) distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits =
+      .ok start.packed :=
+    exactRDPFilterStart_builder o distance d decoded xs ys rs bounds size bits delta slack initial validated checked
+  have eq := Except.ok.inj (built.symm.trans builtStart)
+  subst p
+  have space : start.packed.inputSpace = o.input := exactRDPFilterStart_inputSpace o d caps delta initial checked
+  refine ⟨⟨space,builtin,exactRDPFilterStart_protocolMapSound caps delta initial validated builtin checked,
+    run.view_eq initial⟩,?_⟩
+  intro x v read
+  obtain ⟨h,s,u,opened,allocated,idle⟩ := allocate x
+  refine ⟨u,?_,idle⟩
+  exact start.invoke_allocated x v (readMember_rekey _ _ space start.key v x.val read)
+    (before x) s u h opened (run.cell x) allocated
+
 private theorem exactRDPFilterStart_map (o : PackedOdometer) (d e : Metric.Distance o.input.kind.M)
     {orders : Array Numerics.Binary64} (caps : Vector Rat orders.size) (delta : Rat) (initial : RDPFilterState orders)
     (checked) : (exactRDPFilterStart o d caps delta initial checked).publicMap e =
@@ -70,7 +140,7 @@ private theorem exactRDPFilterStart_map (o : PackedOdometer) (d e : Metric.Dista
   calc
     _ = (match privacy e with | some g => .ok g | none => .error .invalidDistance) :=
       packOdometerFilter_map o d initial charge privacy
-        (congrArg PackedSpace.kind (packOdometerFilter_inputSpace o d initial charge privacy)) e
+        (exactRDPFilterStart o d caps delta initial checked).key e
     _ = _ := by cases h : o.input.covers e d <;> simp [privacy,exactRDPFilterMap,RecursiveBranch.rdpCap,h]
 
 /-- A successful native exact-RDP map supplies the full positional leaf
@@ -172,7 +242,32 @@ def fixedRDPStart (o : PackedOdometer) (d : Metric.Distance o.input.kind.M) (ord
   let charge := fixedSlotCharge (fixedApproxRenyiAllows order)
   let cap := fixedApproxRenyiMap order (fun e => o.input.covers e d) slots
   let h := packBudgetComposition_inputSpace o.input d slots charge cap
+    (o.input.FixedRenyiPolicy d order slots) (o.input.fixedRenyiPolicy d order slots)
   .fixed o d slots charge cap (congrArg PackedSpace.kind h) (checked_rekey _ _ h _ checked)
+
+theorem fixedRDPStart_inputSpace (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (order : Numerics.Binary64) (slots : List (Rat × Rat)) (checked) :
+    (fixedRDPStart o d order slots checked).packed.inputSpace = o.input :=
+  packBudgetComposition_inputSpace _ _ _ _ _
+    (o.input.FixedRenyiPolicy d order slots) (o.input.fixedRenyiPolicy d order slots)
+
+theorem fixedRDPStart_protocolMapSound {o : PackedOdometer} {d : Metric.Distance o.input.kind.M}
+    (order : Numerics.Binary64) (alpha : Rat) (ha : Model.toRat? order = some alpha) (above : 1 < alpha)
+    (slots : List (Rat × Rat)) (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
+    (builtin : o.input.kind.Builtin) (checked :
+      o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
+    (fixedRDPStart o d order slots checked).packed.ProtocolMapSound o.input
+      (fixedRDPStart_inputSpace o d order slots checked)
+      ((BudgetChildMode.fixed slots (fixedSlotCharge (fixedApproxRenyiAllows order))).protocol (d := d) id) := by
+  have law : o.input.FixedRenyiPolicy d order slots :=
+    packFixedRenyi_claim o.input d order slots ▸ (fixedRDPStart o d order slots checked).packed.protocolChecked
+  intro e g x y mapped close
+  have map := packBudgetComposition_map o.input d slots (fixedSlotCharge (fixedApproxRenyiAllows order))
+    (fixedApproxRenyiMap order (fun e => o.input.covers e d) slots) (fixedRDPStart o d order slots checked).key e
+  change (fixedRDPStart o d order slots checked).publicMap e = .ok g at mapped
+  exact law alpha ha above valid builtin e g x y (map.symm.trans mapped) close (SerialRequest o (· d))
+    (fun z q => (q.sampler z).law) (fun z q => q.normalized z) SerialRequest.cost
+    (fun a b related q => q.map_holds d a b related)
 
 /-- Identification with the actual single-order ABI constructor, after
     public validation of distance, arrays and Rényi order. -/
@@ -191,6 +286,53 @@ theorem fixedRDPStart_builder (o : PackedOdometer) (distance : Value)
     SerialChildRequest.fixed,Bind.bind,Except.bind,Except.mapError,Except.pure,Pure.pure]
   rw [ite_eq_left (And.intro above valid)]
 
+/-- The fixed single-order ABI result refines the certified serial
+    protocol of its exact order and slots, on the cell it initialized. -/
+theorem ffiMakeAdaptiveRenyi_view (o : PackedOdometer) (distance : Value)
+    (raw : o.input.kind.distance.denote) (decoded : distance.readDistance o.input.kind = .ok raw)
+    (xs ys : Array Float) (costs slacks : List Rat)
+    (cost : xs.toList.mapM decodeFloat = some costs) (slack : ys.toList.mapM decodeFloat = some slacks)
+    (len : costs.length = slacks.length) (orderBits : UInt64) (alpha : Rat)
+    (ha : Model.toRat? (Numerics.ofFloat (Float.ofBits orderBits)) = some alpha) (above : 1 < alpha)
+    (valid : ∀ b ∈ costs.zip slacks, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
+    (builtin : o.input.kind.Builtin) (checked :
+      o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ())
+    (p : PackedMeasurement)
+    (built : ffiMakeAdaptiveRenyi o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) orderBits = .ok p)
+    (run : FixedBudgetRuntime o (cast o.input.kind.distance_eq.symm raw)
+      (fixedSlotCharge (fixedApproxRenyiAllows (Numerics.ofFloat (Float.ofBits orderBits)))))
+    (before : ValidInput o.input.domain → Void IO.RealWorld)
+    (allocate : ∀ x, ∃ h s u, Entropy.openSource (before x) = .ok h s ∧
+      Std.Mutex.new (BudgetSlot.initial (costs.zip slacks)) s = .mk (run.cell x) u ∧
+      (run.mutex x).atState (BudgetSlot.initial (costs.zip slacks)) u) :
+    let d := cast o.input.kind.distance_eq.symm raw
+    let slots := costs.zip slacks
+    let charge := fixedSlotCharge (fixedApproxRenyiAllows (Numerics.ofFloat (Float.ofBits orderBits)))
+    p.ViewRefines o.input ((BudgetChildMode.fixed slots charge).protocol (d := d) id)
+      (run.protocol slots |>.view) ∧
+    ∀ (x : ValidInput o.input.domain) (v : Value), o.input.readMember v = .ok x.val →
+      ∃ u, ffiMeasureInvoke p v (before x) =
+        .ok (.queryable (bindBudgetState o.input d charge x.val x.property (run.cell x))) u ∧
+        (run.mutex x).atState (BudgetSlot.initial slots) u := by
+  dsimp only
+  let d := cast o.input.kind.distance_eq.symm raw
+  let slots := costs.zip slacks
+  let order := Numerics.ofFloat (Float.ofBits orderBits)
+  let start := fixedRDPStart o d order slots checked
+  have builtStart : ffiMakeAdaptiveRenyi o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) orderBits =
+      .ok start.packed :=
+    fixedRDPStart_builder o distance raw decoded xs ys costs slacks cost slack len orderBits alpha ha above valid checked
+  have eq := Except.ok.inj (built.symm.trans builtStart)
+  subst p
+  have space : start.packed.inputSpace = o.input := fixedRDPStart_inputSpace o d order slots checked
+  refine ⟨⟨space,builtin,fixedRDPStart_protocolMapSound order alpha ha above slots valid builtin checked,
+    run.view_eq slots⟩,?_⟩
+  intro x v read
+  obtain ⟨h,s,u,opened,allocated,idle⟩ := allocate x
+  refine ⟨u,?_,idle⟩
+  exact start.invoke_allocated x v (readMember_rekey _ _ space start.key v x.val read)
+    (before x) s u h opened (run.cell x) allocated
+
 private theorem fixedRDPStart_map (o : PackedOdometer) (d e : Metric.Distance o.input.kind.M)
     (order : Numerics.Binary64) (slots : List (Rat × Rat)) (checked) :
     let total := scalarMixtureTotal slots
@@ -203,7 +345,7 @@ private theorem fixedRDPStart_map (o : PackedOdometer) (d e : Metric.Distance o.
   calc
     _ = (match privacy e with | some g => .ok g | none => .error .invalidDistance) :=
       packBudgetComposition_map o.input d slots charge privacy
-        (congrArg PackedSpace.kind (packBudgetComposition_inputSpace o.input d slots charge privacy)) e
+        (fixedRDPStart o d order slots checked).key e
     _ = _ := by cases h : o.input.covers e d <;> simp [privacy,fixedApproxRenyiMap,RecursiveBranch.rdpCap,h]
 
 /-- The emitted single-order table has its full leaf contract. It is

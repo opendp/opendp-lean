@@ -467,45 +467,65 @@ free_v(x)
 free_v(radius)
 lib.odp_space_free(space)
 
-# Mixed flat startup returns direct handles. Two occurrences of the same
-# fixed constructor must allocate separate budgets. Retaining one handle
-# aliases that budget, and retaining the children outlives the output list.
+# Mixed startup keeps the ordinary release in order and allocates separate
+# slots for two occurrences of the same fixed constructor.
 space = make_space("int", 0, 64, 0, 0, 0)
 odo = lib.odp_make_odometer(space)
 radius, v = pack_nat(1), pack_int(0)
-fixed_caps = pack_array((c.c_double * 1)(0.25), 1)
+fixed_caps = pack_array((c.c_double * 1)(1.0), 1)
 deltas = pack_array((c.c_double * 1)(0.0), 1)
 fixed = result(lib.odp_make_adaptive_composition, space, radius, fixed_caps, deltas, 0)
-ordinary = lib.odp_make_laplace(space, bits(4.0))
-filter_m = result(lib.odp_make_scalar_privacy_filter, odo, radius, bits(0.5), bits(0), 0)
+ordinary = lib.odp_make_laplace(space, bits(1.0))
+filter_m = result(lib.odp_make_scalar_privacy_filter, odo, radius, bits(3.0), bits(0.25), 0)
 measurement = type(fixed)
 roster = result(lib.odp_measure_compose, (measurement * 4)(fixed, ordinary, fixed, filter_m), 4)
 g = measure_map(roster, radius)
-assert allows(g, 1.25) and not allows(g, 1.249)
+assert allows(g, 6, 1, 4) and not allows(g, 5.99, 1, 4)
 free_v(g)
 outputs = measure_invoke(roster, v)
 assert lib.odp_value_list_len(outputs, c.byref(out)) == 0 and out.value == 4
 left, sample, right, filt = [lib.odp_value_list_get(outputs, i) for i in range(4)]
-assert left and right and filt
-alias = lib.odp_value_retain(left)
-assert alias
-free_v(outputs)
+assert left and sample and right and filt
 unpack(sample, lib.odp_value_as_int64_bits)
+alias = lib.odp_value_retain(left)
+assert alias.value == left.value
+free_v(outputs)
 free_m(roster)
 free_m(fixed)
 free_m(filter_m)
 
-# Spend through the retained alias. The original is exhausted; the other
-# fixed position and the filter are still usable via their own handles.
-free_v(result(lib.odp_queryable_eval, alias, ordinary))
-free_v(alias)
-expect_error(lib.odp_queryable_eval, 12, left, ordinary)
-free_v(result(lib.odp_queryable_eval, filt, ordinary))
+# A completed private answer is rendered as a declared failure. The callback
+# sees one integer release. Neither denied retry invokes it.
+seen_releases = []
+
+@odp_callback_ref
+def keep_context(_):
+    pass
+
+@odp_callback_invoke
+def declare_failure(_, borrowed):
+    word = u64()
+    seen_releases.append(lib.odp_value_as_int64_bits(borrowed, c.byref(word)))
+    return pack_bool(False).value
+
+failure_renderer = odp_callback(1, declare_failure, keep_context, keep_context)
+failed = result(lib.odp_measure_postprocess, ordinary, c.byref(failure_renderer))
+assert unpack(result(lib.odp_queryable_eval, alias, failed), as_bool) == 0
+expect_error(lib.odp_queryable_eval, 12, left, failed)
+free_v(left)
+expect_error(lib.odp_queryable_eval, 12, alias, failed)
+assert seen_releases == [0]
+free_m(failed)
+
 free_v(result(lib.odp_queryable_eval, right, ordinary))
 expect_error(lib.odp_queryable_eval, 12, right, ordinary)
-free_v(result(lib.odp_queryable_eval, filt, ordinary))
+for _ in range(3):
+    free_v(result(lib.odp_queryable_eval, filt, ordinary))
 expect_error(lib.odp_queryable_eval, 12, filt, ordinary)
-for obj in (left, right, filt, fixed_caps, deltas, radius, v):
+loss = result(lib.odp_odometer_privacy_loss, filt, radius)
+assert result(lib.odp_realized_loss_cost, loss, 0, bits(0)).value == bits(3)
+free_v(loss)
+for obj in (alias, right, filt, fixed_caps, deltas, radius, v):
     free_v(obj)
 free_m(ordinary)
 free_v(odo)

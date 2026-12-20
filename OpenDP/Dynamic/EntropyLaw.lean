@@ -54,6 +54,22 @@ theorem runRelease_law {r : Release A} {p : Compact.Sampler A}
     (Entropy.Follows.law r p.logical hr.follows p.logical_causal hn
       s.handle s.after s.atOffset (source.mono fun _ h => h.2))
 
+/-- Transfer a representation invariant at the entropy read offsets to the
+    actual release return world. The sampler reaches a completed trace
+    almost surely under the same source premise as `runRelease_law`. -/
+theorem runRelease_frame_of_offsets {r : Release A} {p : Compact.Sampler A}
+    (hr : r.Refines p) (hn : p.Normalized) (s : Entropy.Session)
+    (source : ∀ᵐ ω ∂Entropy.iid, Entropy.Opens ω (s.before ω) (s.handle ω) (s.after ω) (s.atOffset ω))
+    (P : Entropy.Stream → Void IO.RealWorld → Prop)
+    (offsets : ∀ᵐ ω ∂Entropy.iid, ∀ k u, s.atOffset ω k u → P ω u) :
+    ∀ᵐ ω ∂Entropy.iid, P ω (resultWorld (runRelease r (s.before ω))) := by
+  filter_upwards [source,offsets,Entropy.ae_trace p.logical p.logical_causal hn] with
+    ω ⟨opened,reads,zero⟩ keep ⟨a,t,ht⟩
+  obtain ⟨d,u,k,call,_,_,atK⟩ := hr.follows _ _ _ reads 0 0 (Compact.cursor [])
+    (s.after ω) ⟨le_rfl,by simp⟩ zero a t ht
+  rw [runRelease_open _ _ _ _ opened,call]
+  exact keep k u atK
+
 /-- A finite-prefix source for a release, including prefetch. -/
 def _root_.OpenDP.Entropy.Session.OpensForAt (s : Entropy.Session) (p : Sampling.Tape A) (cap : Nat)
     (ω : Entropy.Stream) : Prop :=

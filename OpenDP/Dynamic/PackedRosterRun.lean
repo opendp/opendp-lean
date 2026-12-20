@@ -279,12 +279,9 @@ noncomputable def LiveRegistry.RosterCallPlan.integrateReturn {I H X Q A : Type}
     {cs : LiveRegistry H Slot} {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
     {child : I → Protocol X Q A} {project : ∀ j, Slot j → (child j).State} {x : X} {q : Q}
     (plan : cs.RosterCallPlan k i s b child project x q)
-    (continued : (Slot i × Option Value) → Void IO.RealWorld → ℝ≥0∞) : ℝ≥0∞ := by
-  classical
-  exact ∫⁻ ω, (if h : ∃ p : (Slot i × Option Value) × Void IO.RealWorld, plan.Returns ω p.1 p.2 then
-    let r := Classical.choose h
-    continued r.1 r.2
-  else 0) ∂Entropy.iid
+    (continued : (Slot i × Option Value) → Void IO.RealWorld → ℝ≥0∞) : ℝ≥0∞ :=
+  Entropy.integrateReturns (fun ω (ret : (Slot i × Option Value) × Void IO.RealWorld) =>
+    plan.Returns ω ret.1 ret.2) (fun ret => continued ret.1 ret.2)
 
 /-- Countable fibers are inherited from the same primitive experiment
     that proves the finalized-slot law. No ABI measurability premise is
@@ -406,16 +403,11 @@ theorem LiveRegistry.RosterCallPlan.lintegral_return {I H X Q A : Type} {Slot : 
     (weight : (Slot i × Option Value) → ℝ≥0∞)
     (refines : ∀ᵐ ω ∂Entropy.iid, ∀ z u, plan.Returns ω z u → continued z u = weight z) :
     plan.integrateReturn continued = ∑' z, plan.raw z * weight z := by
-  classical
-  apply obs.lintegral
-  filter_upwards [refines] with ω hr
-  rintro z ⟨u,call⟩
-  have returned : ∃ p : (Slot i × Option Value) × Void IO.RealWorld, plan.Returns ω p.1 p.2 := ⟨(z,u),call⟩
-  rw [dite_eq_left returned]
-  let r := Classical.choose returned
-  have actual := Classical.choose_spec returned
-  change continued r.1 r.2 = weight z
-  rw [hr r.1 r.2 actual,obs.unique ω r.1 z ⟨r.2,actual⟩ ⟨u,call⟩]
+  obtain ⟨_,_,total⟩ := obs.countablyTotal
+  refine obs.integrateReturns_eq _ _ Prod.fst ?_ (fun _ ret h => ⟨ret.2,h⟩) _ weight ?_
+  · filter_upwards [total] with ω ⟨z,_,u,call⟩
+    exact ⟨(z,u),call⟩
+  · exact refines.mono fun _ law ret => law ret.1 ret.2
 
 /-- A coupling that fixes the *entire* entry token cannot account for
     two different answers: the ABI call is a function of the complete

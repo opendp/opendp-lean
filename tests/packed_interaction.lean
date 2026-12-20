@@ -17,6 +17,34 @@ open FloatLib.Floats.Formats.BinaryInterchange
 
 set_option warningAsError true
 
+/-- info: 'OpenDP.Dynamic.scalarDPFilterStart_protocolMapSound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms scalarDPFilterStart_protocolMapSound
+
+/-- info: 'OpenDP.Dynamic.ffiMakeScalarPrivacyFilter_approxDP_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMakeScalarPrivacyFilter_approxDP_view
+
+/-- info: 'OpenDP.Dynamic.ffiMakeScalarPrivacyFilter_approxZCDP_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMakeScalarPrivacyFilter_approxZCDP_view
+
+/-- info: 'OpenDP.Dynamic.ffiMakeAdaptiveComposition_approxDP_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMakeAdaptiveComposition_approxDP_view
+
+/-- info: 'OpenDP.Dynamic.ffiMakeAdaptiveComposition_approxZCDP_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMakeAdaptiveComposition_approxZCDP_view
+
+/-- info: 'OpenDP.Dynamic.ffiMakeAdaptiveRenyi_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMakeAdaptiveRenyi_view
+
+/-- info: 'OpenDP.Dynamic.ffiMakeExactRDPFilter_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMakeExactRDPFilter_view
+
 local instance (k : SpaceKey) : Domain k.D := k.domainInst
 local instance (k : SpaceKey) : Metric k.M := k.metricInst
 local instance (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
@@ -98,8 +126,115 @@ example (r : PackedMeasurement) (made : ffiMeasureCompose #[checkedRender,p,chec
 private abbrev o : PackedOdometer := ⟨s,none⟩
 private def d : Metric.Distance o.input.kind.M := by exact (1 : Nat)
 
+-- The ABI result, rather than an independently proved transcript, is
+-- the source of the checked policy for this filter.
+example (bits deltaBits : UInt64) (budget : Rat × Rat)
+    (cost : decodeFloat (Float.ofBits bits) = some budget.1)
+    (slack : decodeFloat (Float.ofBits deltaBits) = some budget.2)
+    (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (r : PackedMeasurement)
+    (made : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits 0 = .ok r) :
+    o.input.ScalarDPPolicy d budget := by
+  have claim := ffiMakeScalarPrivacyFilter_approxDP_claim o (.mk .nat 1) d (by rfl)
+    bits deltaBits budget cost slack valid (by rfl) r made
+  exact claim ▸ r.protocolChecked
+
 -- The proof-requiring packer establishes privacy for the real return,
 -- without a separate assumption that this descriptor is built-in.
+-- The nonzero scalar filter's actual return carries retained-mass zCDP accounting.
+example (bits deltaBits : UInt64) (budget : Rat × Rat)
+    (cost : decodeFloat (Float.ofBits bits) = some budget.1)
+    (slack : decodeFloat (Float.ofBits deltaBits) = some budget.2)
+    (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
+    (mode : UInt8) (nonzero : (mode != 0) = true) (r : PackedMeasurement)
+    (made : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits mode = .ok r) :
+    o.input.ScalarZCDPPolicy d budget := by
+  have built : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits mode =
+      .ok (packScalarZCDPFilter o d budget) := by
+    have start := scalarFilterStart_builder o (.mk .nat 1) d (by rfl)
+      bits deltaBits budget cost slack valid (by rfl) mode
+    simp only [nonzero,ite_true] at start
+    exact start
+  have claim : r.protocolClaim = _ :=
+    (congrArg PackedMeasurement.protocolClaim (Except.ok.inj (made.symm.trans built))).trans
+      (packScalarZCDPFilter_claim _ _ _)
+  exact claim ▸ r.protocolChecked
+
+-- The mode-zero builder's actual return carries checked fixed-slot accounting.
+example (distance : Value) (raw : o.input.kind.distance.denote)
+    (decoded : distance.readDistance o.input.kind = .ok raw)
+    (xs ys : Array Float) (costs slacks : List Rat)
+    (cost : xs.toList.mapM decodeFloat = some costs) (slack : ys.toList.mapM decodeFloat = some slacks)
+    (len : costs.length = slacks.length)
+    (valid : ∀ b ∈ costs.zip slacks, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
+    (r : PackedMeasurement)
+    (made : ffiMakeAdaptiveComposition o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) 0 = .ok r) :
+    o.input.FixedDPPolicy (cast o.input.kind.distance_eq.symm raw) (costs.zip slacks) := by
+  have built : ffiMakeAdaptiveComposition o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) 0 =
+      .ok (packFixedDP o.input (cast o.input.kind.distance_eq.symm raw) (costs.zip slacks)) :=
+    fixedScalarStart_builder o distance raw decoded xs ys costs slacks cost slack len valid (by rfl) 0
+  have claim : r.protocolClaim = _ :=
+    (congrArg PackedMeasurement.protocolClaim (Except.ok.inj (made.symm.trans built))).trans
+      (packFixedDP_claim _ _ _)
+  exact claim ▸ r.protocolChecked
+
+-- Nonzero modes attach the zCDP policy, not the approximate-DP policy.
+example (distance : Value) (raw : o.input.kind.distance.denote)
+    (decoded : distance.readDistance o.input.kind = .ok raw)
+    (xs ys : Array Float) (costs slacks : List Rat)
+    (cost : xs.toList.mapM decodeFloat = some costs) (slack : ys.toList.mapM decodeFloat = some slacks)
+    (len : costs.length = slacks.length)
+    (valid : ∀ b ∈ costs.zip slacks, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1)
+    (mode : UInt8) (nonzero : (mode != 0) = true) (r : PackedMeasurement)
+    (made : ffiMakeAdaptiveComposition o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) mode = .ok r) :
+    o.input.FixedZCDPPolicy (cast o.input.kind.distance_eq.symm raw) (costs.zip slacks) := by
+  have built : ffiMakeAdaptiveComposition o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) mode =
+      .ok (packFixedZCDP o.input (cast o.input.kind.distance_eq.symm raw) (costs.zip slacks)) := by
+    have start := fixedScalarStart_builder o distance raw decoded xs ys costs slacks cost slack len valid (by rfl) mode
+    simp only [nonzero,ite_true] at start
+    exact start
+  have claim : r.protocolClaim = _ :=
+    (congrArg PackedMeasurement.protocolClaim (Except.ok.inj (made.symm.trans built))).trans
+      (packFixedZCDP_claim _ _ _)
+  exact claim ▸ r.protocolChecked
+
+-- The checked fixed Rényi policy is indexed by the order passed to the ABI.
+example (distance : Value) (raw : o.input.kind.distance.denote)
+    (decoded : distance.readDistance o.input.kind = .ok raw)
+    (xs ys : Array Float) (costs slacks : List Rat)
+    (cost : xs.toList.mapM decodeFloat = some costs) (slack : ys.toList.mapM decodeFloat = some slacks)
+    (len : costs.length = slacks.length) (bits : UInt64) (alpha : Rat)
+    (ha : Model.toRat? (Numerics.ofFloat (Float.ofBits bits)) = some alpha) (above : 1 < alpha)
+    (valid : ∀ b ∈ costs.zip slacks, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) (r : PackedMeasurement)
+    (made : ffiMakeAdaptiveRenyi o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits = .ok r) :
+    o.input.FixedRenyiPolicy (cast o.input.kind.distance_eq.symm raw) (Numerics.ofFloat (Float.ofBits bits))
+      (costs.zip slacks) := by
+  have built : ffiMakeAdaptiveRenyi o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits =
+      .ok (packFixedRenyi o.input (cast o.input.kind.distance_eq.symm raw) (Numerics.ofFloat (Float.ofBits bits))
+        (costs.zip slacks)) :=
+    fixedRDPStart_builder o distance raw decoded xs ys costs slacks cost slack len bits alpha ha above valid (by rfl)
+  have claim : r.protocolClaim = _ :=
+    (congrArg PackedMeasurement.protocolClaim (Except.ok.inj (made.symm.trans built))).trans
+      (packFixedRenyi_claim _ _ _ _)
+  exact claim ▸ r.protocolChecked
+
+-- The actual grid-filter return carries the policy for the entire decoded table.
+example (xs ys : Array Float) (rs : List Rat) (bounds : ys.toList.mapM decodeFloat = some rs)
+    (size : rs.toArray.size = (xs.map Numerics.ofFloat).size)
+    (bits : UInt64) (delta : Rat) (slack : decodeFloat (Float.ofBits bits) = some delta)
+    (initial : RDPFilterState (xs.map Numerics.ofFloat))
+    (validated : exactRDPInitial (xs.map Numerics.ofFloat) ⟨rs.toArray,size⟩ delta = some initial)
+    (r : PackedMeasurement)
+    (made : ffiMakeExactRDPFilter (.odometer o) (.mk .nat 1) (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits = .ok r) :
+    o.input.ExactRDPPolicy d ⟨rs.toArray,size⟩ delta initial := by
+  have built : ffiMakeExactRDPFilter (.odometer o) (.mk .nat 1) (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits =
+      .ok (packExactRDPFilter o d ⟨rs.toArray,size⟩ delta initial) :=
+    exactRDPFilterStart_builder o (.mk .nat 1) d (by rfl) xs ys rs bounds size bits delta slack initial validated (by rfl)
+  have claim : r.protocolClaim = _ :=
+    (congrArg PackedMeasurement.protocolClaim (Except.ok.inj (made.symm.trans built))).trans
+      (packExactRDPFilter_claim _ _ _ _ _)
+  exact claim ▸ r.protocolChecked
+
 example : p.NativeReleaseContract := by
   unfold p packMeasurement
   exact PackedMeasurement.ofVerifiedSampler_native_privacy _ _ _
@@ -120,9 +255,7 @@ example (x : ValidInput laplace.inputDomain) (later : Option Int → Analyst Uni
     (laplace.reveal Unit).protocol.startupView x [()] (fun log => log.head?.map Prod.snd) later 0 =
       Law.push (laplace.eval x.val).law (fun a => (some a,[])) := by
   change (revealProtocol Unit _ laplace.reveal_probability).startupView x _ _ _ _ = _
-  rw [Protocol.startupView_zero]
-  rw [revealProtocol_view,Law.push_comp]
-  rfl
+  exact revealProtocol_startup Unit _ laplace.reveal_probability x () later 0
 
 -- After the prefix the analyst chooses a query from the published
 -- sample. Its response is correlated with that sample, not a new draw.
@@ -133,16 +266,7 @@ example (x : ValidInput laplace.inputDomain) :
     (laplace.reveal Bool).protocol.startupView x [false] (fun log => log.head?.map Prod.snd) signQuery 2 =
       Law.push (laplace.eval x.val).law (fun a => (some a,[(decide (a < 0),a)])) := by
   change (revealProtocol Bool _ laplace.reveal_probability).startupView x _ _ _ _ = _
-  rw [Protocol.startupView_bind]
-  unfold Protocol.startupStateLaw
-  rw [Law.push_bind,Law.bind_assoc,← Law.bind_dirac]
-  apply congrArg (Law.bind (laplace.eval x.val).law)
-  funext a
-  simp only [Protocol.runStartup,Function.comp_def]
-  change Int at a
-  have step : (revealProtocol Bool _ laplace.reveal_probability).step x a false = Law.dirac (a,a) := rfl
-  erw [step,Law.dirac_bind,Law.dirac_bind,revealProtocol_run,Law.dirac_push]
-  rfl
+  exact revealProtocol_startup Bool _ laplace.reveal_probability x false signQuery 2
 
 example : ffiMakeOdometer s = .odometer o := rfl
 
@@ -925,88 +1049,6 @@ private noncomputable def mixedBackendFresh {H Q : Type} {owns : LiveRegistry H 
     MixedFresh (H := H) catalogue (backendLink backend) extra :=
   fun w => (mixedBackendExperiments catalogue backend unused (some w) extra extract).weaken (fun _ _ _ h => h w rfl)
 
--- The reference-based backend runs a real fixed-budget submission with
--- no roster-wide mutex frame. The experiment is anchored to the selected
--- predecessor, and every supported outcome is ready for the same backend.
-private noncomputable def fixedCallFromDistinctRefs {H Q : Type}
-    (catalogue : Q → SerialRequest o (· d)) (q : Q)
-    (effects : LiveRegistry.PrimitiveEffects H mixedSlots) (unused : Entropy.Session)
-    (name : (U : Type) → IO.Ref U → H)
-    (localFrames : ∀ i j (b : LiveBinding H (mixedSlots i)) (c : LiveBinding H (mixedSlots j)) t,
-      ¬ NativeMutexSameRef b.cell c.cell → NativeMutexFrames b.cell (c.mutex.atState t))
-    (x : ValidInput s.domain) (xs : List Value) (cs : LiveRegistry H mixedSlots) (ready : cs.RosterReady xs)
-    (owned : StartupRoster.LiveRegistrySlots (fun i e => mixedGood x i e ∧ e.RefNamed name) cs)
-    (k : Nat) (t : Nat × List (Rat × Rat)) (b : LiveBinding H (mixedSlots .fixed))
-    (hit : cs[k]? = some ⟨.fixed,⟨⟨t.1,false,t.2⟩,some b⟩⟩) (w : Void IO.RealWorld) (carried : cs.atWorld w) :
-    {plan : cs.RosterCallPlan k .fixed ⟨t.1,false,t.2⟩ b (mixedProtocol catalogue) (mixedProject catalogue) x q //
-      (∀ᵐ ω ∂Entropy.iid, plan.before ω = effects.resume w ω) ∧
-      (∀ u a, plan.raw (u,a) ≠ 0 →
-        LiveRegistry.RosterReady (cs.set k ⟨.fixed,⟨u,some b⟩⟩) xs ∧
-        StartupRoster.LiveRegistrySlots (fun _ => LiveEntry.RefNamed name) (cs.set k ⟨.fixed,⟨u,some b⟩⟩))} := by
-  let backend := LiveRegistry.PrimitiveBackend.ofDistinctRefs effects name localFrames
-  let entry := backend.entry ready.2.1 hit w carried owned.refNamed
-  let experiment := entry.fixedExperiment fixedDPCharge x t (catalogue q) b unused (fun n grant =>
-    backend.sourceAfter ready.2.1 hit w carried (fun slot => commitBudgetSlot slot t.1 n) _ _
-      (b.mutex.reserve_path fixedDPCharge (catalogue q).cost _ rfl n grant) owned.refNamed)
-  have binding : b.queryable = leftStart.bind x b.cell := by
-    obtain ⟨bound, hb, binding, _⟩ := (owned _ (List.mem_of_getElem? hit)).1
-    cases Option.some.inj hb
-    exact binding
-  have wrap := FramedCallExperiment.fixedWrap (o := o) (d := d) fixedDPCharge x t (catalogue q) b _ binding experiment.val
-  let built := LiveRegistry.RosterCallPlan.ofBudgetFrame (child := mixedProtocol catalogue) (project := mixedProject catalogue)
-    experiment.val (catalogue q).packed ((catalogue q).sampler x) ((catalogue q).normalized x)
-    ((catalogue q).refines.eval x.val) (fun n => ⟨t.1+1,false,n⟩) xs hit ready.1 wrap id (fun _ => rfl)
-    (budgetProtocol_step_finalized (fun z req => ((catalogue req).sampler z).law) (fun z req => (catalogue req).normalized z)
-      (fun r req => fixedDPCharge r (catalogue req).cost) [(1,0)] t.2 x q)
-    (fun u => mixedGood x .fixed ⟨u,some b⟩) ⟨b,rfl,binding,rfl⟩ (fun _ _ => ⟨b,rfl,binding,rfl⟩)
-  refine ⟨built.val, ?_, fun u a support => built.val.refNamed_ready hit ready name owned.refNamed u a support⟩
-  rw [built.property.2.2.2.1]
-  exact experiment.property
-
--- The finite-prefix plan is built at the exact predecessor and keeps
--- the framed native finalizer. No unrestricted entropy session is supplied.
-private noncomputable def fixedCallFromHeapWithin {H Q : Type}
-    (catalogue : Q → SerialRequest o (· d)) (q : Q) (unused : Entropy.Session)
-    (name : (U : Type) → IO.Ref U → H)
-    {heap : NativeHeapView} (steps : NativeHeapSteps heap) (io : NativeEntropyHeap mixedSlots heap)
-    (x : ValidInput s.domain) (xs : List Value) (cs : LiveRegistry H mixedSlots) (ready : cs.RosterReady xs)
-    (owned : StartupRoster.LiveRegistrySlots (fun i e => mixedGood x i e ∧ e.RefNamed name ∧ e.HeapObserved heap) cs)
-    (k : Nat) (t : Nat × List (Rat × Rat)) (b : LiveBinding H (mixedSlots .fixed))
-    (hit : cs[k]? = some ⟨.fixed,⟨⟨t.1,false,t.2⟩,some b⟩⟩) (w : Void IO.RealWorld) (carried : cs.atWorld w)
-    (resume : Entropy.Stream → Void IO.RealWorld)
-    (carry : ∀ i (cell : Std.Mutex (mixedSlots i)) slot, heap.atMutex cell false slot w →
-      ∀ᵐ ω ∂Entropy.iid, heap.atMutex cell false slot (resume ω)) {cap : Nat}
-    (follows : Entropy.FollowsWithin (((catalogue q).key ▸ (catalogue q).packed.value : o.input.kind.Meas Value).eval x.val)
-      ((catalogue q).sampler x).logical cap)
-    (source : ∀ n, fixedDPCharge t.2 (catalogue q).cost = some n →
-      {session : Entropy.Session // ∀ᵐ ω ∂Entropy.iid,
-        session.before ω = (reserveBudgetQuery b.cell fixedDPCharge (catalogue q).cost (resume ω)).state ∧
-        session.OpensForAt ((catalogue q).sampler x).logical cap ω}) :
-    {plan : cs.RosterCallPlan k .fixed ⟨t.1,false,t.2⟩ b (mixedProtocol catalogue) (mixedProject catalogue) x q //
-      (∀ᵐ ω ∂Entropy.iid, plan.before ω = resume ω) ∧
-      Entropy.DiscreteObservation (fun ω z => ∃ u, plan.Returns ω z u)} := by
-  let entry := cs.heapEntry steps name (fun e mem => (owned e mem).2) ready.2.1 hit w carried resume carry
-  let experiment := cs.heapExperimentWithin io (fun e mem => (owned e mem).2.2) hit entry
-    (fixedDPCharge t.2 (catalogue q).cost) (fun n => ⟨t.1+1,true,n⟩)
-    (fun u => (reserveBudgetQuery b.cell fixedDPCharge (catalogue q).cost u).state)
-    (fun n slot => commitBudgetSlot slot t.1 n) follows ((catalogue q).normalized x) unused
-    (fun n grant => b.mutex.reserve_path fixedDPCharge (catalogue q).cost _ rfl n grant)
-    (fun _ _ => by simp [commitBudgetSlot]; rfl) (fun n hn _ => source n hn)
-  have binding : b.queryable = leftStart.bind x b.cell := by
-    obtain ⟨bound,hb,binding,_⟩ := (owned _ (List.mem_of_getElem? hit)).1
-    cases Option.some.inj hb
-    exact binding
-  have wrap := FramedCallExperiment.fixedWrap (o := o) (d := d) fixedDPCharge x t (catalogue q) b _ binding experiment.val
-  let built := LiveRegistry.RosterCallPlan.ofBudgetFrameWithin (child := mixedProtocol catalogue) (project := mixedProject catalogue)
-    ((catalogue q).sampler x) experiment.val (catalogue q).packed ((catalogue q).normalized x) follows
-    (fun n => ⟨t.1+1,false,n⟩) xs hit ready.1 wrap id (fun _ => rfl)
-    (budgetProtocol_step_finalized (fun z req => ((catalogue req).sampler z).law) (fun z req => (catalogue req).normalized z)
-      (fun r req => fixedDPCharge r (catalogue req).cost) [(1,0)] t.2 x q)
-    (fun u => mixedGood x .fixed ⟨u,some b⟩) ⟨b,rfl,binding,rfl⟩ (fun _ _ => ⟨b,rfl,binding,rfl⟩)
-  refine ⟨built.val,?_,built.property.2.2.2.2.2⟩
-  rw [built.property.2.2.2.1]
-  exact experiment.property.2
-
 private theorem mixedStartupStep {H Q : Type} [DecidableEq H] (catalogue : Q → SerialRequest o (· d))
     (x : ValidInput s.domain) (h : IO.FS.Handle) (ω : Entropy.Stream)
     (offset : Nat → Void IO.RealWorld → Prop) (ids rest : List MixedPosition)
@@ -1211,332 +1253,6 @@ private theorem mixedPairNativePrivacy {H Q : Type} [DecidableEq H]
     distance g mapped x y close later n
   exact ⟨bound.1,bound.2 (backendLink backend)
     (mixedWorldCalls catalogue reference (backendLink backend) (mixedBackendFresh catalogue backend referenceSession))⟩
-
-private def mixedHeapOwnership {H : Type} (name : (U : Type) → IO.Ref U → H)
-    (view : NativeHeapView) : MixedOwnership H :=
-  fun _ binding => (∀ b, binding = some b → b.name = nativeMutexRefName name b.cell) ∧
-    (∀ b, binding = some b → b.mutex.atState = view.atMutex b.cell false)
-
--- The source contract sees the requested sampler and the actual
--- snapshot/commit path; it supplies no law for the enclosing call.
-private structure MixedHeapEntropyWithin {Q : Type} (catalogue : Q → SerialRequest o (· d))
-    (heap : NativeHeapView) (cap : Nat)
-    (ready : Entropy.Session → Sampling.Tape Value → Entropy.Stream → Prop :=
-      fun session p ω => session.OpensForAt p cap ω) where
-  unused : Entropy.Session
-  resume : Void IO.RealWorld → Entropy.Stream → Void IO.RealWorld
-  carry : ∀ i (cell : Std.Mutex (mixedSlots i)) slot w, heap.atMutex cell false slot w →
-    ∀ᵐ ω ∂Entropy.iid, heap.atMutex cell false slot (resume w ω)
-  source : ∀ (x : ValidInput s.domain) (q : Q)
-    (cs : LiveRegistry (Option (NativeRefName mixedSlots)) mixedSlots) (k : Nat) (i : MixedPosition)
-    (t : mixedSlots i) (b : LiveBinding _ (mixedSlots i)),
-    DistinctLiveHandles cs.names → cs[k]? = some ⟨i,⟨t,some b⟩⟩ →
-    ∀ (w : Void IO.RealWorld), cs.atWorld w → ∀ {T : Type} (commit : mixedSlots i → mixedSlots i × T)
-      (afterReserve : Entropy.Stream → Void IO.RealWorld),
-    (∀ᵐ ω ∂Entropy.iid, ∃ v token, mutexSnapshot b.cell id (resume w ω) = .mk t v ∧
-      mutexTransition b.cell commit v = .mk token (afterReserve ω)) →
-    {session : Entropy.Session // ∀ᵐ ω ∂Entropy.iid, session.before ω = afterReserve ω ∧
-      ready session ((catalogue q).sampler x).logical ω}
-
-private def MixedHeapEntropyWithin.align4096 {Q : Type} {catalogue : Q → SerialRequest o (· d)}
-    {heap : NativeHeapView}
-    (entropy : MixedHeapEntropyWithin catalogue heap 4096 Entropy.Session.OpensRounded4096At) :
-    MixedHeapEntropyWithin catalogue heap 4096 where
-  unused := entropy.unused
-  resume := entropy.resume
-  carry := entropy.carry
-  source x q cs k i t b distinct hit w atWorld _ commit afterReserve reserved :=
-    let native := entropy.source x q cs k i t b distinct hit w atWorld commit afterReserve reserved
-    ⟨native.val.aligned4096, native.property.mono fun _ ⟨entry,reads⟩ => ⟨entry,reads.aligned⟩⟩
-
-private noncomputable def mixedLiveHeapWithin {Q : Type} (catalogue : Q → SerialRequest o (· d))
-    {heap : NativeHeapView} (steps : NativeHeapSteps heap) (io : NativeEntropyHeap mixedSlots heap) {cap : Nat}
-    (entropy : MixedHeapEntropyWithin catalogue heap cap)
-    (follows : ∀ (x : ValidInput s.domain) q,
-      Entropy.FollowsWithin (((catalogue q).key ▸ (catalogue q).packed.value : o.input.kind.Meas Value).eval x.val)
-        ((catalogue q).sampler x).logical cap)
-    (want : Option (Void IO.RealWorld)) :
-    MixedLive (Option (NativeRefName mixedSlots)) Q catalogue
-      (fun cs ω u => ∀ w, want = some w → cs.atWorld w → u = entropy.resume w ω)
-      (mixedHeapOwnership (NativeRefName.name mixedSlots) heap) := by
-  intro x _ xs cs ready owned k i t b hit q
-  have own := owned ⟨i,⟨t,some b⟩⟩ (List.mem_of_getElem? hit)
-  have named := fun e mem => (owned e mem).2
-  let w := cs.PreferredWorld ready.2.2 want
-  let entry := cs.heapEntry steps (NativeRefName.name mixedSlots) named ready.2.1 hit w.val w.property.1
-    (entropy.resume w.val) (fun i cell v => entropy.carry i cell v w.val)
-  let entry' := entry.mapAnchor (fun ω u eq v hw hv => eq.trans (congrArg (fun z => entropy.resume z ω) (w.property.2 v hw hv)))
-  cases i with
-  | ordinary => cases own.1
-  | fixed =>
-    have ok : b.queryable = leftStart.bind x b.cell ∧ t.busy = false := by
-      obtain ⟨bound,hb,binding,idle⟩ := own.1
-      cases Option.some.inj hb
-      exact ⟨binding,idle⟩
-    obtain ⟨binding,idle⟩ := ok
-    obtain ⟨epoch,busy,budget⟩ := t
-    change busy = false at idle
-    subst busy
-    let experiment := cs.heapExperimentWithin io (fun e mem => (named e mem).2) hit entry'
-      (fixedDPCharge budget (catalogue q).cost) (fun n => ⟨epoch+1,true,n⟩)
-      (fun u => (reserveBudgetQuery b.cell fixedDPCharge (catalogue q).cost u).state)
-      (fun n slot => commitBudgetSlot slot epoch n) (follows x q) ((catalogue q).normalized x) entropy.unused
-      (fun n grant => b.mutex.reserve_path fixedDPCharge (catalogue q).cost _ rfl n grant)
-      (fun _ _ => by simp [commitBudgetSlot]; rfl)
-      (fun _ _ path => entropy.source x q cs k .fixed _ b ready.2.1 hit w.val w.property.1 _ _ path)
-    have wrap := FramedCallExperiment.fixedWrap (o := o) (d := d) fixedDPCharge x (epoch,budget) (catalogue q) b _ binding experiment.val
-    let built := LiveRegistry.RosterCallPlan.ofBudgetFrameWithin (child := mixedProtocol catalogue) (project := mixedProject catalogue)
-      ((catalogue q).sampler x) experiment.val (catalogue q).packed ((catalogue q).normalized x) (follows x q)
-      (fun n => ⟨epoch+1,false,n⟩) xs hit ready.1 wrap id (fun _ => rfl)
-      (budgetProtocol_step_finalized (fun z req => ((catalogue req).sampler z).law) (fun z req => (catalogue req).normalized z)
-        (fun r req => fixedDPCharge r (catalogue req).cost) [(1,0)] budget x q)
-      (fun u => mixedOwned x _ .fixed ⟨u,some b⟩) own (fun _ _ => ⟨⟨b,rfl,binding,rfl⟩,own.2⟩)
-    obtain ⟨owns',request,answer,before,raw,obs⟩ := built.property
-    refine ⟨built.val,owns',request,answer,raw,obs,?_⟩
-    rw [before]
-    exact experiment.property.2
-  | filter =>
-    have ok : b.queryable = rightStart.bind x b.cell ∧ t.busy = false := by
-      obtain ⟨bound,hb,binding,idle⟩ := own.1
-      cases Option.some.inj hb
-      exact ⟨binding,idle⟩
-    obtain ⟨binding,idle⟩ := ok
-    obtain ⟨epoch,busy,budget,ledger⟩ := t
-    change busy = false at idle
-    subst busy
-    let charge := scalarDPFilterCharge (1/4)
-    let experiment := cs.heapExperimentWithin io (fun e mem => (named e mem).2) hit entry'
-      (charge budget (catalogue q).cost) (fun n => ⟨epoch+1,true,(n,(catalogue q).publicMap::ledger)⟩)
-      (fun u => resultWorld (o.reserve (· d) charge b.cell (catalogue q).publicMap u))
-      (fun n slot => commitBudgetSlot slot epoch (n,(catalogue q).publicMap::ledger))
-      (follows x q) ((catalogue q).normalized x) entropy.unused
-      (fun n grant => (catalogue q).filter_reserve_path charge (epoch,budget,ledger) b.mutex n grant)
-      (fun _ _ => by simp [commitBudgetSlot]; rfl)
-      (fun _ _ path => entropy.source x q cs k .filter _ b ready.2.1 hit w.val w.property.1 _ _ path)
-    have wrap := FramedCallExperiment.filterWrap (o := o) (d := d) charge x (epoch,budget,ledger) (catalogue q) b _ binding experiment.val
-    let built := LiveRegistry.RosterCallPlan.ofBudgetFrameWithin (child := mixedProtocol catalogue) (project := mixedProject catalogue)
-      ((catalogue q).sampler x) experiment.val (catalogue q).packed ((catalogue q).normalized x) (follows x q)
-      (fun n => serialSlot (epoch+1,n,(catalogue q).publicMap::ledger)) xs hit ready.1 wrap id (fun _ => rfl)
-      (budgetProtocol_step_finalized (fun z req => ((catalogue req).sampler z).law) (fun z req => (catalogue req).normalized z)
-        (fun r req => charge r (catalogue req).cost) (3,1) budget x q)
-      (fun u => mixedOwned x _ .filter ⟨u,some b⟩) own (fun _ _ => ⟨⟨b,rfl,binding,rfl⟩,own.2⟩)
-    obtain ⟨owns',request,answer,before,raw,obs⟩ := built.property
-    refine ⟨built.val,owns',request,answer,raw,obs,?_⟩
-    rw [before]
-    exact experiment.property.2
-
--- Full checked-map regression: two occurrences of the same fixed leaf,
--- an ordinary release, and a filter. The two fixed occurrences own
--- distinct references, and each direct call uses the local primitive
--- frame and resumes from the previous native return.
-private theorem repeatedRosterPrivacy_primitiveHeap {Q : Type}
-    (catalogue : Q → SerialRequest o (· d)) (q : Q)
-    (r : PackedMeasurement)
-    (made : PackedMeasurement.compose ([.fixed,.ordinary,.fixed,.filter].map fun i => (mixedLeaf i).val) = .ok r)
-    (space : r.inputSpace = s)
-    (entropy : LiveRegistry.ReservationEntropy (Option (NativeRefName mixedSlots)) mixedSlots)
-    (referenceSession : Entropy.Session)
-    {heap : NativeHeapView} (steps : NativeHeapSteps heap) (io : NativeEntropyHeap mixedSlots heap)
-    (resumeMutex : ∀ i (cell : Std.Mutex (mixedSlots i)) s w, heap.atMutex cell false s w →
-      ∀ᵐ ω ∂Entropy.iid, heap.atMutex cell false s (entropy.resume w ω))
-    (startup : ValidInput s.domain → LiveRegistry.HeapStartup mixedSlots)
-    (input : ValidInput s.domain → Value)
-    (decoded : ∀ z (eq : r.input = k), r.inputSpace.readMember (input z) =
-      .ok (show Domain.Carrier r.input.D from eq.symm ▸ z.val))
-    (distance : Nat) (g : PrivacyGuarantee) (mapped : (r.onSpace s space).map distance = .ok g)
-    (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val distance)
-    (later : List (Option (Option Value)) → Analyst (ConcurrentQuery MixedPosition Q) (ConcurrentAnswer (Option Value)))
-    (n : Nat) :
-    let name := NativeRefName.name mixedSlots
-    let backend := LiveRegistry.PrimitiveBackend.ofHeap entropy name steps io resumeMutex
-    let extract := fun _ _ (owned : StartupRoster.LiveRegistrySlots (mixedOwned _ (mixedHeapOwnership name heap)) _) e mem => (owned e mem).2
-    let reference := mixedBackendReference catalogue backend referenceSession (mixedHeapOwnership name heap) extract
-    let calls := mixedWorldCalls catalogue reference (backendLink backend)
-      (mixedBackendFresh catalogue backend referenceSession (mixedHeapOwnership name heap) extract)
-    let view z := (mixedRuntime catalogue reference).worldStartupView calls z [.fixed,.ordinary,.fixed,.filter]
-      mixedVisible r (input z) (startup z).session (fun i b => mixedProject catalogue i (mixedFrameInit i b)) later n
-    g.Holds (view x) (view y) := by
-  let name := NativeRefName.name mixedSlots
-  let backend := LiveRegistry.PrimitiveBackend.ofHeap entropy name steps io resumeMutex
-  let extra := mixedHeapOwnership name heap
-  let extract (z : ValidInput s.domain) (cs : LiveRegistry (Option (NativeRefName mixedSlots)) mixedSlots)
-      (owned : StartupRoster.LiveRegistrySlots (mixedOwned z extra) cs) :=
-    fun e mem => (owned e mem).2
-  let reference := mixedBackendReference catalogue backend referenceSession extra extract
-  have bound := PackedMeasurement.flatRoster_checkedPrivacy s mixedLeaf .fixed .ordinary [.fixed,.filter] r made space
-    (mixedProtocol catalogue) (fun i _ d g x y => mixedLeafPrivacy catalogue i d g x y)
-    (mixedProject catalogue) (mixedRuntime catalogue reference) (mixedRead q) mixedVisible
-    (fun i b => mixedProject catalogue i (mixedFrameInit i b)) mixedFrameSampler
-    (fun z i _ => mixedStartup_localLaw catalogue z q i) (fun z i _ => mixedStartup_normalized z i)
-    input (fun z => (startup z).session) decoded (by
-      intro z
-      filter_upwards [(startup z).source] with ω ⟨opens,refOffset,lockOffset⟩
-      let offset := (startup z).session.atOffset ω
-      have allocFrame (i : MixedPosition) (initial : mixedSlots i)
-          (cs : LiveRegistry (Option (NativeRefName mixedSlots)) mixedSlots) n w u cell
-          (owned : StartupRoster.LiveRegistrySlots (mixedOwned z extra) cs) (prior : cs.atWorld w)
-          (atN : offset n w) (call : Std.Mutex.new initial w = .mk cell u) : cs.atWorld u ∧ offset n u :=
-        ⟨cs.heapAllocation_frame steps (fun e mem => (owned e mem).2.2) call prior,
-         nativeMutexNew_frame initial (offset n) (fun h => refOffset i initial n _ _ _ h)
-           (fun h => lockOffset n _ _ _ h) call atN⟩
-      refine ⟨opens,fun i _ tail => ?_⟩
-      refine mixedStartupStep catalogue z _ ω offset [.fixed,.ordinary,.fixed,.filter] tail opens.2.1 extra
-        (fun cs => cs.heapAlloc steps .fixed leftStart.initial (mixedOwned z extra) (fun _ _ h => h.2))
-        (fun cs => cs.heapAlloc steps .filter rightStart.initial (mixedOwned z extra) (fun _ _ h => h.2))
-        (allocFrame .fixed leftStart.initial) (allocFrame .filter rightStart.initial)
-        (fun cs owned req w bytes u call prior => cs.atWorld_ofHeapPreserved (fun e mem => (owned e mem).2.2)
-          prior (fun j b t => io.readMutex j b.cell t _ req w bytes u call)) i ?_ ?_ ?_
-      · intro cs cell
-        exact ⟨fun _ eq => by cases Option.some.inj eq; rfl,
-          fun _ eq => by cases Option.some.inj eq; rfl⟩
-      · intro cs cell
-        exact ⟨fun _ eq => by cases Option.some.inj eq; rfl,
-          fun _ eq => by cases Option.some.inj eq; rfl⟩
-      · constructor <;> intro b eq <;> cases eq)
-    distance g mapped x y close later n
-  exact bound.2 (backendLink backend)
-    (mixedWorldCalls catalogue reference (backendLink backend) (mixedBackendFresh catalogue backend referenceSession extra extract))
-
--- All startup occurrences use a single finite-prefix session. As in the
--- generic theorem, direct calls are supplied by the serialized contract.
-private theorem repeatedRosterPrivacy_startupWithin {Q : Type}
-    (catalogue : Q → SerialRequest o (· d)) (q : Q)
-    (r : PackedMeasurement)
-    (made : PackedMeasurement.compose ([.fixed,.ordinary,.fixed,.filter].map fun i => (mixedLeaf i).val) = .ok r)
-    (space : r.inputSpace = s) {heap : NativeHeapView}
-    (steps : NativeHeapSteps heap) (io : NativeEntropyHeap mixedSlots heap) (cap : Nat)
-    (ordinary : ∀ x : ValidInput s.domain, Entropy.FollowsWithin (p.value.eval x.val)
-      ((laplace.eval x.val).map (Value.mk .int)).logical cap)
-    (startup : ∀ z : ValidInput s.domain, LiveRegistry.HeapStartupWithin mixedSlots
-      (Compact.Sampler.traverse (mixedFrameSampler z) [.fixed,.ordinary,.fixed,.filter]).logical cap)
-    (input : ValidInput s.domain → Value)
-    (decodedInput : ∀ z (eq : r.input = k), r.inputSpace.readMember (input z) =
-      .ok (show Domain.Carrier r.input.D from eq.symm ▸ z.val))
-    (run : FlatRosterRuntime (H := Option (NativeRefName mixedSlots)) (mixedProtocol catalogue) (mixedProject catalogue))
-    (good : run.good = fun z => mixedOwned z (mixedHeapOwnership (NativeRefName.name mixedSlots) heap))
-    (dVal : Value) (raw : r.input.distance.denote) (decoded : dVal.readDistance r.input = .ok raw)
-    (g : PrivacyGuarantee) (mapped : ffiMeasureMap r dVal = .ok (.mk .guarantee g))
-    (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val
-      (cast (congrArg (fun s : PackedSpace => Metric.Distance s.kind.M) space) (cast r.input.distance_eq.symm raw)))
-    (later : List (Option (Option Value)) → Analyst (ConcurrentQuery MixedPosition Q) (ConcurrentAnswer (Option Value)))
-    (n : Nat) (link) (calls : run.WorldCalls link) :
-    let slot i b := mixedProject catalogue i (mixedFrameInit i b)
-    let view z := run.worldStartupView calls z [.fixed,.ordinary,.fixed,.filter] mixedVisible r (input z) (startup z).session slot later n
-    g.Holds (view x) (view y) := by
-  apply r.flatRoster_nativePrivacyWithin s mixedLeaf .fixed .ordinary [.fixed,.filter] made space
-    (mixedProtocol catalogue) (fun i _ d g x y => mixedLeafPrivacy catalogue i d g x y)
-    (mixedProject catalogue) run (mixedRead q) mixedVisible
-    (fun i b => mixedProject catalogue i (mixedFrameInit i b)) mixedFrameSampler
-    (fun z i _ => mixedStartup_localLaw catalogue z q i) (fun z i _ => mixedStartup_normalized z i)
-    input (fun z => (startup z).session) decodedInput cap ?_ dVal raw decoded g mapped x y close later n link calls
-  intro z
-  filter_upwards [(startup z).source] with ω ⟨⟨opened,zero,reads⟩,refOffset,lockOffset⟩
-  refine ⟨opened,zero,fun bs t ht i _ rest => ?_⟩
-  rw [good]
-  let session := (startup z).session
-  have cert := fun j e (h : mixedOwned z (mixedHeapOwnership (NativeRefName.name mixedSlots) heap) j e) => h.2
-  cases i with
-  | fixed =>
-    apply leftStart.startupHeapStepWithin (i := .fixed) z _ ω (session.atOffset ω) cap _
-      (fun _ => rfl) rfl steps _ cert ?_ (refOffset .fixed leftStart.initial) lockOffset
-    intro cell
-    exact ⟨⟨_,rfl,rfl,rfl⟩,fun _ eq => by cases Option.some.inj eq; rfl,
-      fun _ eq => by cases Option.some.inj eq; rfl⟩
-  | ordinary =>
-    apply StartupRoster.ordinaryStepWithin_heap (i := .ordinary) (ordinary z) _ ω (session.atOffset ω) (reads bs t ht)
-      (fun a => mixedFrameInit .ordinary (mixedVisible a)) (fun _ => rfl) ?_ io _ (fun j e h => (cert j e h).2) ?_
-    · intro c w a u v call
-      obtain ⟨b,rfl⟩ := (packMeasurement_eval_refines k .int laplace z.val).2.map_return _ c w a u v call
-      rfl
-    · intro a
-      exact ⟨rfl, by constructor <;> intro b eq <;> cases eq⟩
-  | filter =>
-    apply rightStart.startupHeapStepWithin (i := .filter) z _ ω (session.atOffset ω) cap _
-      (fun _ => rfl) rfl steps _ cert ?_ (refOffset .filter rightStart.initial) lockOffset
-    intro cell
-    exact ⟨⟨_,rfl,rfl,rfl⟩,fun _ eq => by cases Option.some.inj eq; rfl,
-      fun _ eq => by cases Option.some.inj eq; rfl⟩
-
-private theorem laplaceReleaseWithin (x : ValidInput s.domain) : Entropy.FollowsWithin (p.value.eval x.val)
-    ((laplace.eval x.val).map (Value.mk .int)).logical 4096 := by
-  have bound : (laplace.eval x.val).RefillBound 4096 :=
-    makeDiscreteLaplace_eval_refillBound s.domain s.metric 1 1 (by decide) (by decide) x.val
-  exact (packMeasurement_eval_followsWithin k .int laplace x.val bound).choose_spec
-
-private theorem queryFollowsWithin (x : ValidInput s.domain) :
-    Entropy.FollowsWithin ((query.key ▸ query.packed.value : o.input.kind.Meas Value).eval x.val)
-      (query.sampler x).logical 4096 := laplaceReleaseWithin x
-
--- Entire mixed roster: native startup and both direct-call modes use
--- only reads inside the finite physical prefix of a terminating trace.
-private theorem repeatedRosterPrivacy_primitiveHeapWithin {Q : Type}
-    (catalogue : Q → SerialRequest o (· d)) (q : Q)
-    (r : PackedMeasurement)
-    (made : PackedMeasurement.compose ([.fixed,.ordinary,.fixed,.filter].map fun i => (mixedLeaf i).val) = .ok r)
-    (space : r.inputSpace = s) {heap : NativeHeapView}
-    (steps : NativeHeapSteps heap) (io : NativeEntropyHeap mixedSlots heap) (cap : Nat)
-    (entropy : MixedHeapEntropyWithin catalogue heap cap)
-    (follows : ∀ (x : ValidInput s.domain) q,
-      Entropy.FollowsWithin (((catalogue q).key ▸ (catalogue q).packed.value : o.input.kind.Meas Value).eval x.val)
-        ((catalogue q).sampler x).logical cap)
-    (startup : ∀ z : ValidInput s.domain, LiveRegistry.HeapStartupWithin mixedSlots
-      (Compact.Sampler.traverse (mixedFrameSampler z) [.fixed,.ordinary,.fixed,.filter]).logical 4096)
-    (input : ValidInput s.domain → Value)
-    (decodedInput : ∀ z (eq : r.input = k), r.inputSpace.readMember (input z) =
-      .ok (show Domain.Carrier r.input.D from eq.symm ▸ z.val))
-    (dVal : Value) (raw : r.input.distance.denote) (decoded : dVal.readDistance r.input = .ok raw)
-    (g : PrivacyGuarantee) (mapped : ffiMeasureMap r dVal = .ok (.mk .guarantee g))
-    (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val
-      (cast (congrArg (fun s : PackedSpace => Metric.Distance s.kind.M) space) (cast r.input.distance_eq.symm raw)))
-    (later : List (Option (Option Value)) → Analyst (ConcurrentQuery MixedPosition Q) (ConcurrentAnswer (Option Value)))
-    (n : Nat) :
-    let plans := mixedLiveHeapWithin catalogue steps io entropy follows
-    let reference := (plans none).mapAnchor (fun _ _ _ _ => True.intro)
-    let run := mixedRuntimeOfLive catalogue reference
-    let link : FlatRosterRuntime.WorldLink := fun w ω v => v = entropy.resume w ω
-    let calls := mixedWorldCallsOfLive catalogue reference link
-      (fun w => (plans (some w)).mapAnchor (fun _ _ _ h => h w rfl))
-    let slot i b := mixedProject catalogue i (mixedFrameInit i b)
-    let view z := run.worldStartupView calls z [.fixed,.ordinary,.fixed,.filter] mixedVisible r (input z) (startup z).session slot later n
-    g.Holds (view x) (view y) := by
-  dsimp only
-  exact repeatedRosterPrivacy_startupWithin catalogue q r made space steps io 4096 laplaceReleaseWithin startup input decodedInput
-    _ rfl dVal raw decoded g mapped x y close later n _ _
-
--- Instantiate the entire direct-call catalogue with the same native
--- Laplace constructor. No bounded execution claim remains a premise.
-private theorem repeatedLaplaceRosterPrivacy_primitiveHeapWithin
-    (r : PackedMeasurement)
-    (made : PackedMeasurement.compose ([.fixed,.ordinary,.fixed,.filter].map fun i => (mixedLeaf i).val) = .ok r)
-    (space : r.inputSpace = s) {heap : NativeHeapView}
-    (steps : NativeHeapSteps heap) (io : NativeEntropyHeap mixedSlots heap)
-    (entropy : MixedHeapEntropyWithin (fun _ : Unit => query) heap 4096 Entropy.Session.OpensRounded4096At)
-    (startup : ∀ z : ValidInput s.domain, LiveRegistry.HeapStartupRounded4096 mixedSlots
-      (Compact.Sampler.traverse (mixedFrameSampler z) [.fixed,.ordinary,.fixed,.filter]).logical)
-    (input : ValidInput s.domain → Value)
-    (decodedInput : ∀ z (eq : r.input = k), r.inputSpace.readMember (input z) =
-      .ok (show Domain.Carrier r.input.D from eq.symm ▸ z.val))
-    (dVal : Value) (raw : r.input.distance.denote) (decoded : dVal.readDistance r.input = .ok raw)
-    (g : PrivacyGuarantee) (mapped : ffiMeasureMap r dVal = .ok (.mk .guarantee g))
-    (x y : ValidInput s.domain) (close : MetricSpace.close s.domain s.metric x.val y.val
-      (cast (congrArg (fun s : PackedSpace => Metric.Distance s.kind.M) space) (cast r.input.distance_eq.symm raw)))
-    (later : List (Option (Option Value)) → Analyst (ConcurrentQuery MixedPosition Unit) (ConcurrentAnswer (Option Value)))
-    (n : Nat) :
-    let catalogue := fun _ : Unit => query
-    let aligned := entropy.align4096
-    let plans := mixedLiveHeapWithin catalogue steps io aligned (fun x _ => queryFollowsWithin x)
-    let reference := (plans none).mapAnchor (fun _ _ _ _ => True.intro)
-    let run := mixedRuntimeOfLive catalogue reference
-    let link : FlatRosterRuntime.WorldLink := fun w ω v => v = aligned.resume w ω
-    let calls := mixedWorldCallsOfLive catalogue reference link
-      (fun w => (plans (some w)).mapAnchor (fun _ _ _ h => h w rfl))
-    let slot i b := mixedProject catalogue i (mixedFrameInit i b)
-    let view z := run.worldStartupView calls z [.fixed,.ordinary,.fixed,.filter] mixedVisible r (input z)
-      (startup z).session.aligned4096 slot later n
-    g.Holds (view x) (view y) :=
-  repeatedRosterPrivacy_primitiveHeapWithin (fun _ : Unit => query) () r made space steps io 4096 entropy.align4096
-    (fun x _ => queryFollowsWithin x) (fun z => .ofRounded4096 (startup z)) input decodedInput
-    dVal raw decoded g mapped x y close later n
 
 private def zeroTransform : k.PureTrans k :=
   .ofPure s.domain s.metric s.domain s.metric (fun _ => (0 : Int)) (fun _ => (0 : Nat))
@@ -2499,10 +2215,6 @@ example (r : IO.Ref Unit) :
   ⟨NativeRefName.name_slot (fun _ : Bool => Unit) true r,
     NativeRefName.name_slot (fun _ : Bool => Unit) false r⟩
 
-/-- info: 'OpenDP.Dynamic.LiveRegistry.heapAlloc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in
-#print axioms LiveRegistry.heapAlloc
-
 -- The admitted-call coupling cannot be replaced by the identity on full
 -- world tokens, even for a sampler that does not use the source's bytes.
 example {I H S : Type} {Slot : I → Type} {owns : LiveRegistry H Slot → Prop}
@@ -2517,30 +2229,6 @@ example {I H S : Type} {Slot : I → Type} {owns : LiveRegistry H Slot → Prop}
 /-- info: 'OpenDP.Dynamic.LiveRegistry.PrimitiveBackend.ae_resume_not_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms LiveRegistry.PrimitiveBackend.ae_resume_not_mem
-
-/-- info: 'OpenDP.Dynamic.LiveRegistry.PrimitiveBackend.ofHeap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in
-#print axioms LiveRegistry.PrimitiveBackend.ofHeap
-
-/-- info: 'OpenDP.Dynamic.LiveRegistry.ReferenceStartup.ofPrimitives' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in
-#print axioms LiveRegistry.ReferenceStartup.ofPrimitives
-
-/-- info: '_private.tests.packed_interaction.0.repeatedRosterPrivacy_primitiveHeap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in
-#print axioms repeatedRosterPrivacy_primitiveHeap
-
-/-- info: 'OpenDP.Dynamic.LiveRegistry.PrimitiveBackend.ofDistinctRefs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms LiveRegistry.PrimitiveBackend.ofDistinctRefs
-
-/--
-info: '_private.tests.packed_interaction.0.fixedCallFromDistinctRefs' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in
-#print axioms fixedCallFromDistinctRefs
 
 /-- info: 'OpenDP.Dynamic.LiveRegistry.PrimitiveBackend.sourceAfter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -2688,6 +2376,10 @@ example (p r : PackedMeasurement) (finish : Value → Value)
 #guard_msgs in
 #print axioms PackedMeasurement.oneShot_contextual_view
 
+/-- info: 'OpenDP.Dynamic.PackedMeasurement.oneShot_contextual_startup_privacy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms PackedMeasurement.oneShot_contextual_startup_privacy
+
 /-- info: 'OpenDP.Dynamic.NestedFixedSchedule.exhausted_approxDP' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms NestedFixedSchedule.exhausted_approxDP
@@ -2757,22 +2449,6 @@ info: 'OpenDP.Dynamic.PackedMeasurement.binaryRoster_checkedPrivacy' depends on 
 /-- info: 'OpenDP.Dynamic.PackedMeasurement.flatRoster_nativePrivacyWithin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms PackedMeasurement.flatRoster_nativePrivacyWithin
-
-/-- info: '_private.tests.packed_interaction.0.fixedCallFromHeapWithin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in
-#print axioms fixedCallFromHeapWithin
-
-/-- info: '_private.tests.packed_interaction.0.repeatedRosterPrivacy_startupWithin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in
-#print axioms repeatedRosterPrivacy_startupWithin
-
-/-- info: '_private.tests.packed_interaction.0.repeatedRosterPrivacy_primitiveHeapWithin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in
-#print axioms repeatedRosterPrivacy_primitiveHeapWithin
-
-/-- info: '_private.tests.packed_interaction.0.repeatedLaplaceRosterPrivacy_primitiveHeapWithin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in
-#print axioms repeatedLaplaceRosterPrivacy_primitiveHeapWithin
 
 /-- info: 'OpenDP.Dynamic.RecursiveBranch.packed_scalarApproxDP' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

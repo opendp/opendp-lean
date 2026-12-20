@@ -5,6 +5,7 @@ import OpenDP.Dynamic.ContextualFilter
 import OpenDP.Dynamic.ContextualMeasure
 import OpenDP.Dynamic.ContextualTranscript
 import OpenDP.Dynamic.ContextualRegistry
+import OpenDP.Dynamic.PackedPostprocess
 import OpenDP.Dynamic.TerminalOutcome
 meta import OpenDP.Dynamic.Core
 meta import OpenDP.Dynamic.TerminalOutcome
@@ -329,6 +330,45 @@ private def checkContextual : IO Unit := do
 
 #eval checkContextual
 
+/-- info: 'OpenDP.Dynamic.ffiMeasurementPostprocess_consume_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMeasurementPostprocess_consume_sound
+
+private def mockToken (i : UInt64) : Value := ffiHostObject 1 (fun () => i)
+
+private def readMockPayload (v : Value) : Value :=
+  if ffiHostToken v 1 == some 1 || ffiHostToken v 1 == some 2 then .mk .nat 17 else .mk .nat 0
+
+-- Either representation has the same checked consumer contract even though
+-- the raw renderers are observably different.
+example (i : UInt64) (known : i = 1 ∨ i = 2) :
+    HostConsumerContract g (fun _ => pure (some (mockToken i)))
+      (fun v => pure (readMockPayload v)) (fun _ => .mk .nat 17) := by
+  intro a
+  rw [hostPostprocessStep_eq_pure]
+  change NativeSession.Local NativeSession.coins g (pure (readMockPayload (mockToken i))) _
+  have payload : readMockPayload (mockToken i) = .mk .nat 17 := by
+    rcases known with rfl | rfl <;> rfl
+  rw [payload]
+  exact NativeSession.local_pure _
+
+-- Execute the actual packed renderer twice. It emits a different token on
+-- each call; the named continuation reads only the represented payload.
+-- This fixture does not establish Local for a real host token registry.
+#eval show IO Unit from do
+  let issued ← IO.mkRef ([] : List UInt64)
+  let render : ForeignIOCallback := fun _ => do
+    let i := (← issued.get).length.toUInt64 + 1
+    issued.modify (i :: ·)
+    return some (mockToken i)
+  let rendered ← fromExcept (ffiMeasurementPostprocess native render)
+  let x ← fromExcept ((rendered.inputSpace.readMember (.mk .natList [42])).mapError Error.code)
+  let run := runRelease (rendered.value.eval x >>= fun a => pure (readMockPayload a))
+  let first ← fromExcept ((← run.toBaseIO).mapError Error.code)
+  let second ← fromExcept ((← run.toBaseIO).mapError Error.code)
+  unless (← issued.get) == [2,1] && first.as .nat == some 17 && second.as .nat == some 17 do
+    throw (IO.userError "fresh host tokens did not reach the same payload observation")
+
 private def checkContextualSlot : IO Unit := do
   let calls ← IO.mkRef 0
   let callback := ffiMakeExtrinsicMeasurement (space 1) (fun v => do
@@ -518,7 +558,7 @@ private def checkCountedDriver : IO Unit := do
   let child := ffiMakeExtrinsicMeasurement (space 1) (fun _ => do
     let i ← calls.get
     calls.set (i+1)
-    return some (Value.pair (.mk .nat (if i == 0 then 1 else 2)) (.mk .nat i))) mapHost
+    return some (Value.pair (.mk .nat (if i == 0 then 1 else 2)) (mockToken i.toUInt64))) mapHost
   let input ← fromExcept ((child.inputSpace.readMember (.mk .natList [42])).mapError Error.code)
   let run (count : Nat) (threshold : Option Float) : IO (Option Value) := do
     let out ← (runRelease (countedCandidateRelease (child.value.eval input)
@@ -528,14 +568,61 @@ private def checkCountedDriver : IO Unit := do
   unless empty.isNone && (← calls.get) == 0 do
     throw (IO.userError "counted selection drew a candidate at count zero")
   let first ← run 3 (some 2.0)
-  unless (first.bind (·.second) |>.bind (·.as .nat)) == some 1 && (← calls.get) == 2 do
+  unless (first.bind (·.second) |>.bind (ffiHostToken · 1)) == some 1 && (← calls.get) == 2 do
     throw (IO.userError "counted selection did not stop at the first passing candidate")
   calls.set 0
   let best ← run 3 none
-  unless (best.bind (·.second) |>.bind (·.as .nat)) == some 2 && (← calls.get) == 3 do
+  unless (best.bind (·.second) |>.bind (ffiHostToken · 1)) == some 2 && (← calls.get) == 3 do
     throw (IO.userError "counted maximum did not keep the latest tied candidate")
+  let payload (v : Value) := v.second.map readMockPayload
+  unless (projectCandidateOutput payload (.optional first) |>.join.bind (·.as .nat)) == some 17 &&
+      (projectCandidateOutput payload (.optional best) |>.join.bind (·.as .nat)) == some 17 do
+    throw (IO.userError "counted selection exposed a token distinction in the payload observation")
 
 #eval checkCountedDriver
+
+/-- info: 'OpenDP.Dynamic.ffiSelectPrivateCandidateBest_poisson_projected_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiSelectPrivateCandidateBest_poisson_projected_sound
+
+/-- info: 'OpenDP.Dynamic.ffiSelectPrivateCandidateAtLeast_poisson_projected_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiSelectPrivateCandidateAtLeast_poisson_projected_sound
+
+/-- info: 'OpenDP.Dynamic.PackedMeasurement.selectNegativeBinomialCandidate_projected_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms PackedMeasurement.selectNegativeBinomialCandidate_projected_sound
+
+/-- info: 'OpenDP.Dynamic.PackedMeasurement.selectSingleCandidate_projected_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms PackedMeasurement.selectSingleCandidate_projected_sound
+
+-- Compose the renderer contract with a successful single-draw ABI build.
+-- The renderer need not satisfy the stronger raw-token contract.
+example (p r s : PackedMeasurement) (render : ForeignIOCallback)
+    (rendered : ffiMeasurementPostprocess p render = .ok r) (parent : p.assumptions g)
+    (finish : Value → Option (Float × Value))
+    (callback : HostConsumerContract g render (fun a => pure (projectScoredCandidate readMockPayload a)) finish)
+    (mean eta : UInt64) (decoded : Model.toRat? (Numerics.ofFloat (Float.ofBits mean)) = some 1)
+    (e : Rat) (decodedEta : Model.toRat? (Numerics.ofFloat (Float.ofBits eta)) = some e)
+    (etaRange : -1 < e ∧ e ≤ 1) (made : ffiSelectPrivateCandidateBest r mean eta 0 = .ok s) :
+    s.ProjectedCandidateSound g readMockPayload :=
+  r.selectSingleCandidate_projected_sound s _ _ none e decoded decodedEta etaRange rfl
+    (ffiSelectPrivateCandidateBest_ok r s mean eta 0 made) g readMockPayload
+    (ffiMeasurementPostprocess_projectedScored p r render rendered g parent readMockPayload finish callback)
+
+-- A successful negative-binomial ABI build supplies its actual count plan;
+-- the caller does not choose a different plan to justify the map.
+example (p r : PackedMeasurement) (mean threshold eta : UInt64) (m e t : Rat)
+    (decoded : Model.toRat? (Numerics.ofFloat (Float.ofBits mean)) = some m) (valid : 1 < m)
+    (decodedEta : Model.toRat? (Numerics.ofFloat (Float.ofBits eta)) = some e)
+    (etaRange : -1 < e ∧ e ≤ 1) (counted : e ≠ 1)
+    (finite : Model.toRat? (Numerics.ofFloat (Float.ofBits threshold)) = some t)
+    (made : ffiSelectPrivateCandidateAtLeast p mean threshold eta 0 = .ok r)
+    (child : p.ProjectedScoredSound g readMockPayload) : r.ProjectedCandidateSound g readMockPayload :=
+  p.selectNegativeBinomialCandidate_projected_sound r _ _ _ m e decoded valid decodedEta etaRange
+    (by simp [finite]) (Or.inl counted) (ffiSelectPrivateCandidateAtLeast_ok p r mean threshold eta 0 made)
+    g readMockPayload child
 
 private def checkRetryDriver : IO Unit := do
   let calls ← IO.mkRef 0
