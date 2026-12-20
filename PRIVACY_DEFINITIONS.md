@@ -221,23 +221,14 @@ startup traversal supplies the fibers; admitted and denied call adapters
 reduce theirs to the certified release and the native wrapper equation.
 The finite world-indexed continuation now refines the discrete roster
 kernel by induction, and `flatRoster_nativePrivacy` bounds the resulting
-world-indexed view whenever `WorldCalls` is supplied. For the mixed
-roster the fixed and filter constructors derive these call certificates
-from anchored entry evidence, mutex frames, and primitive open/read
-evidence. One `LiveRegistry.PrimitiveBackend` supplies these assumptions
-for all roster positions. Its contract preserves the registry across
-resume and interprets fresh entropy only after the actual reservation.
-`LiveRegistry.PrimitiveStartup.ofCellFrames` derives the startup registry
-frame from per-cell preservation, with allocation freshness required only
-for the prior registry realized at the native entry world. The live-call
-backend derives reservation frames from the actual lock, reference access,
-and unlock sequence. The common heap backend uses the observers
-certified at startup to derive the open/read frames for the pending
-budget and the other live children. The same primitive read law is used
-in startup and in direct calls. `sessionAfterReserve` remains the ideal
-entropy coupling assumption at the resulting native world. The OS
-entropy and primitive heap contracts are still external; there is no
-API-wide publication claim.
+world-indexed view whenever `WorldCalls` is supplied. The scoped integration
+lemma `flatRoster_nativePrivacyWithin` derives these call certificates from
+anchored entries, `NativeHeapStepsWithin`, and trace-bounded source evidence.
+The mixed-roster experiment proves a correspondence for all completed calls at
+permitted linked entries rather than selecting only suitably framed returns.
+Its startup, native reference operations, and fresh-source coupling remain
+explicit premises. There is no joint deployment witness or API-wide privacy
+claim.
 
 **Fixed-roster proof boundary.** `PackedMeasurement.flatRoster_nativePrivacyWithin`
 is the flat-roster endpoint: a successful native map bounds startup and

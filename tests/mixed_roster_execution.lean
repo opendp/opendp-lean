@@ -1799,13 +1799,12 @@ private theorem turnReturns_ae_eq (cells : NativeCells) (heap : NativeHeapStepsW
     (s : State) (h : Log) (w : World) (call : Call)
     (reached : NativeReached cells x refs analyst link initial start s h w) (decision : analyst h = some call)
     (live : cells.Live view s w) (owns : cells.Owns x refs s w) (idle : s.idle) :
-    ∀ᵐ ω ∂Entropy.iid, actualTurnReturns cells x refs link s call w ω =
-      turnReturns cells view x refs link s call w ω := by
+    ∀ᵐ ω ∂Entropy.iid, ∀ ret, actualTurnReturns cells x refs link s call w ω ret ↔
+      turnReturns cells view x refs link s call w ω ret := by
   obtain ⟨_,_,total⟩ := (pickDiscrete x (plan s call)).countablyTotal
   filter_upwards [turnEntries cells heap x refs analyst link initial start backend s h w call reached decision live owns,
     total] with ω ⟨_,valid⟩ ⟨z,_,picked⟩
-  funext ret
-  apply propext
+  intro ret
   constructor
   · rintro ⟨entry,anchor,next,actual⟩
     obtain ⟨liveEntry,ownEntry,source⟩ := valid entry anchor
@@ -1853,15 +1852,9 @@ private theorem nativeTurns_eq (cells : NativeCells) (heap : NativeHeapStepsWith
       funext out
       let cont := fun ret : TurnReturn => nativeTurns cells view x refs analyst link n ret.observed.1
         ((call,ret.observed.2)::h) ret.world out
-      have raw : Entropy.integrateReturns (actualTurnReturns cells x refs link s call w) cont =
-          Entropy.integrateReturns (turnReturns cells view x refs link s call w) cont := by
-        classical
-        unfold Entropy.integrateReturns
-        apply lintegral_congr_ae
-        filter_upwards [turnReturns_ae_eq cells heap x refs analyst link initial start backend s h w call
-          reached decision live owns idle] with ω eq
-        simp only [eq]
-      rw [raw]
+      rw [Entropy.integrateReturns_congr
+        (turnReturns_ae_eq cells heap x refs analyst link initial start backend s h w call
+          reached decision live owns idle) cont]
       have equality := (pickDiscrete x (plan s call)).integrateReturns_eq (R := TurnReturn) _
         (turnReturns cells view x refs link s call w) TurnReturn.observed
         (turnReturns_total cells heap x refs analyst link initial start backend s h w call

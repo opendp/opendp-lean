@@ -65,6 +65,19 @@ noncomputable def integrateReturns {R : Type*} (returns : Stream → R → Prop)
   classical
   exact ∫⁻ ω, if h : ∃ r, returns ω r then continueWith (Classical.choose h) else 0 ∂iid
 
+/-- Transport the return integral along a correspondence on almost every
+    stream. In particular, refinement may be proved upstairs without using
+    its proof predicates to select which native returns to integrate. -/
+theorem integrateReturns_congr {R : Type*} {actual certified : Stream → R → Prop}
+    (same : ∀ᵐ ω ∂iid, ∀ r, actual ω r ↔ certified ω r) (continueWith : R → ℝ≥0∞) :
+    integrateReturns actual continueWith = integrateReturns certified continueWith := by
+  classical
+  unfold integrateReturns
+  apply lintegral_congr_ae
+  filter_upwards [same] with ω eq
+  have sameRelation : actual ω = certified ω := funext fun r => propext (eq r)
+  simp only [sameRelation]
+
 theorem DiscreteObservation.integrateReturns_eq {R : Type*} (observes : Stream → A → Prop)
     (obs : DiscreteObservation observes) (returns : Stream → R → Prop) (project : R → A)
     (total : ∀ᵐ ω ∂iid, ∃ r, returns ω r)
@@ -1406,80 +1419,6 @@ theorem SerialChildRequest.startupRosterStep {I H X Q A : Type} {Slot : I → Ty
   q.startupRosterStep_owned x h ω offset hide state good (fun cs => (alloc cs).restrict fun _ h => h.1)
     (fun cs n w u cell _ => preserve cs n w u cell) certify
 
-/-- The startup counterpart to the serial-call backend. It opens one
-    stream for the entire invocation. Allocation preserves the same
-    read offset even when earlier sampling prefetched bytes. -/
-structure LiveRegistry.PrimitiveStartup {I : Type} (H : Type) [DecidableEq H] (Slot : I → Type) where
-  session : Entropy.Session
-  alloc : ∀ i (initial : Slot i) (cs : LiveRegistry H Slot),
-    FramedChildAllocation (Slot i) H cs.names initial cs.atWorld
-  source : ∀ᵐ ω ∂Entropy.iid,
-    let offset := session.atOffset ω
-    Entropy.Opens ω (session.before ω) (session.handle ω) (session.after ω) offset ∧
-    (∀ (cs : LiveRegistry H Slot) req w bytes u,
-      (session.handle ω).read req w = .ok bytes u → cs.atWorld w → cs.atWorld u) ∧
-    (∀ i (initial : Slot i) (cs : LiveRegistry H Slot) n w u cell, cs.atWorld w → offset n w →
-      Std.Mutex.new initial w = .mk cell u → cs.atWorld u ∧ offset n u)
-
-/-- Lift native read/allocation frames for individual cells to a startup
-    backend for the whole registry. The entropy offset is preserved by
-    allocation independently of the mutex state of any carried binding. -/
-def LiveRegistry.PrimitiveStartup.ofCellFrames {I H : Type} [DecidableEq H] {Slot : I → Type}
-    (session : Entropy.Session)
-    (alloc : ∀ i (initial : Slot i) (cs : LiveRegistry H Slot),
-      FramedChildAllocation (Slot i) H cs.names initial cs.atWorld)
-    (opens : ∀ᵐ ω ∂Entropy.iid,
-      Entropy.Opens ω (session.before ω) (session.handle ω) (session.after ω) (session.atOffset ω))
-    (readCell : ∀ᵐ ω ∂Entropy.iid,
-      ∀ i (b : LiveBinding H (Slot i)) s req w bytes u,
-        (session.handle ω).read req w = .ok bytes u → b.mutex.atState s w → b.mutex.atState s u)
-    (allocCell : ∀ i (initial : Slot i) j (b : LiveBinding H (Slot j)) s w u cell,
-      Std.Mutex.new initial w = .mk cell u → b.mutex.atState s w → b.mutex.atState s u)
-    (allocOffset : ∀ᵐ ω ∂Entropy.iid, ∀ i (initial : Slot i) n w u cell,
-      Std.Mutex.new initial w = .mk cell u → session.atOffset ω n w → session.atOffset ω n u) :
-    LiveRegistry.PrimitiveStartup H Slot where
-  session := session
-  alloc := alloc
-  source := by
-    filter_upwards [opens,readCell,allocOffset] with ω hOpen hRead hOffset
-    refine ⟨hOpen,?_,?_⟩
-    · intro cs req w bytes u call world e mem b binding
-      exact hRead e.1 b e.2.slot req w bytes u call (world e mem b binding)
-    · intro i initial cs n w u cell world offset call
-      exact ⟨fun e mem b binding => allocCell i initial e.1 b e.2.slot w u cell call (world e mem b binding),
-        hOffset i initial n w u cell call offset⟩
-
-/-- Build the startup frame directly from `IO.mkRef` and `BaseMutex.new`.
-    Neither a whole-mutex allocation frame nor a roster-level frame is a
-    premise. The allocated cell's own initialization and freshness are
-    supplied by `alloc`, which can be built by `FramedChildAllocation.ofNative`. -/
-def LiveRegistry.PrimitiveStartup.ofPrimitiveAllocation {I H : Type} [DecidableEq H] {Slot : I → Type}
-    (session : Entropy.Session)
-    (alloc : ∀ i (initial : Slot i) (cs : LiveRegistry H Slot),
-      FramedChildAllocation (Slot i) H cs.names initial cs.atWorld)
-    (opens : ∀ᵐ ω ∂Entropy.iid,
-      Entropy.Opens ω (session.before ω) (session.handle ω) (session.after ω) (session.atOffset ω))
-    (readCell : ∀ᵐ ω ∂Entropy.iid,
-      ∀ i (b : LiveBinding H (Slot i)) s req w bytes u,
-        (session.handle ω).read req w = .ok bytes u → b.mutex.atState s w → b.mutex.atState s u)
-    (refCell : ∀ i (initial : Slot i) j (b : LiveBinding H (Slot j)) s r w u,
-      IO.mkRef initial w = .mk r u → b.mutex.atState s w → b.mutex.atState s u)
-    (lockCell : ∀ j (b : LiveBinding H (Slot j)) s l w u,
-      Std.BaseMutex.new w = .mk l u → b.mutex.atState s w → b.mutex.atState s u)
-    (refOffset : ∀ᵐ ω ∂Entropy.iid, ∀ i (initial : Slot i) n r w u,
-      IO.mkRef initial w = .mk r u → session.atOffset ω n w → session.atOffset ω n u)
-    (lockOffset : ∀ᵐ ω ∂Entropy.iid, ∀ n l w u,
-      Std.BaseMutex.new w = .mk l u → session.atOffset ω n w → session.atOffset ω n u) :
-    LiveRegistry.PrimitiveStartup H Slot :=
-  ofCellFrames session alloc opens readCell
-    (fun i initial j b s _ _ _ call prior => nativeMutexNew_frame initial (b.mutex.atState s)
-      (fun h => refCell i initial j b s _ _ _ h) (fun h => lockCell j b s _ _ _ h) call prior)
-    (by
-      filter_upwards [refOffset,lockOffset] with ω frameRef frameLock
-      intro i initial n w u cell call prior
-      exact nativeMutexNew_frame initial (session.atOffset ω n)
-        (fun h => frameRef i initial n _ _ _ h) (fun h => frameLock n _ _ _ h) call prior)
-
 /-- Effects of successful entropy I/O on the budget heap, independent
     of the byte law and of a particular startup or reservation session. -/
 structure NativeEntropyHeap (Slot : I → Type) (view : NativeHeapView) : Prop where
@@ -1487,17 +1426,6 @@ structure NativeEntropyHeap (Slot : I → Type) (view : NativeHeapView) : Prop w
     view.atMutex cell false s w → view.atMutex cell false s u
   readMutex : ∀ i (cell : Std.Mutex (Slot i)) s (h : IO.FS.Handle) req w bytes u,
     h.read req w = .ok bytes u → view.atMutex cell false s w → view.atMutex cell false s u
-
-/-- Startup assumptions for a shared heap view. The allocator and its
-    frame are derived from the primitive heap steps. The entropy offset
-    is a different observation, so its allocation frames remain here. -/
-structure LiveRegistry.HeapStartup {I : Type} (Slot : I → Type) where
-  session : Entropy.Session
-  source : ∀ᵐ ω ∂Entropy.iid,
-    let offset := session.atOffset ω
-    Entropy.Opens ω (session.before ω) (session.handle ω) (session.after ω) offset ∧
-    (∀ i (initial : Slot i) n r w u, IO.mkRef initial w = .mk r u → offset n w → offset n u) ∧
-    (∀ n l w u, Std.BaseMutex.new w = .mk l u → offset n w → offset n u)
 
 /-- Heap startup with a trace-dependent source prefix. Allocation must
     preserve the physical offset, even after an earlier leaf prefetched. -/
@@ -1909,64 +1837,6 @@ structure PrimitiveEntropy {S : Type} {cell : Std.Mutex S} (rt : SerialMutex cel
   readFrame : ∀ᵐ ω ∂Entropy.iid, ∀ req w bytes u, (session.handle ω).read req w = .ok bytes u →
     rt.atState pending w → ambient w → rt.atState pending u ∧ ambient u
 
-/-- Serial backend assumptions shared by all slots of a roster. A
-    resume experiment starts from the preceding return, retains its
-    live cells, and uses a fresh ideal stream at the next source open.
-    The ideal `iid` law is on the stream only. `resume` is proof-side;
-    it is not an additional operation in the native ABI. -/
-structure LiveRegistry.ReservationEntropy (H : Type) (Slot : I → Type) where
-  resume : Void IO.RealWorld → Entropy.Stream → Void IO.RealWorld
-  /-- The remaining conditional entropy assumption, at the actual native
-      reservation return. It says nothing about any outcome or heap frame. -/
-  sessionAfterReserve : ∀ (cs : LiveRegistry H Slot) (k : Nat) (i : I) (s : Slot i) (b : LiveBinding H (Slot i)),
-    DistinctLiveHandles cs.names → cs[k]? = some (Sigma.mk i ⟨s,some b⟩) →
-    ∀ (w : Void IO.RealWorld), cs.atWorld w → ∀ {T : Type} (commit : Slot i → Slot i × T)
-      (before : Entropy.Stream → Void IO.RealWorld),
-    (∀ᵐ ω ∂Entropy.iid, ∃ v token, mutexSnapshot b.cell id (resume w ω) = .mk s v ∧
-      mutexTransition b.cell commit v = .mk token (before ω)) →
-    {session : Entropy.Session // ∀ᵐ ω ∂Entropy.iid, session.before ω = before ω ∧
-      Entropy.Opens ω (session.before ω) (session.handle ω) (session.after ω) (session.atOffset ω)}
-/-- A resume need only preserve each individual live cell almost surely.
-    Since the roster is finite, the exceptional sets can be combined
-    without requiring an all-cells coupling at every world and tape. -/
-theorem LiveRegistry.carry_ofMembers {I H : Type} {Slot : I → Type}
-    (resume : Void IO.RealWorld → Entropy.Stream → Void IO.RealWorld)
-    (cs : LiveRegistry H Slot) (w : Void IO.RealWorld) (prior : cs.atWorld w)
-    (carry : ∀ e ∈ cs, ∀ b, e.2.binding = some b → b.mutex.atState e.2.slot w →
-      ∀ᵐ ω ∂Entropy.iid, b.mutex.atState e.2.slot (resume w ω)) :
-    ∀ᵐ ω ∂Entropy.iid, cs.atWorld (resume w ω) := by
-  induction cs with
-  | nil => exact Filter.Eventually.of_forall fun _ _ h => nomatch h
-  | cons e es ih =>
-    have tail := ih (fun a mem b hit => prior a (List.mem_cons_of_mem _ mem) b hit)
-      (fun a mem => carry a (List.mem_cons_of_mem _ mem))
-    have head : ∀ᵐ ω ∂Entropy.iid, ∀ b, e.2.binding = some b → b.mutex.atState e.2.slot (resume w ω) := by
-      cases h : e.2.binding with
-      | none => exact Filter.Eventually.of_forall fun _ _ hit => by cases hit
-      | some b =>
-        exact (carry e (List.mem_cons_self ..) b h (prior _ (List.mem_cons_self ..) b h)).mono
-          (fun _ after _ hit => Option.some.inj hit ▸ after)
-    filter_upwards [head,tail] with ω head tail
-    intro a mem b hit
-    rcases List.mem_cons.mp mem with rfl | next
-    · exact head b hit
-    · exact tail a next b hit
-
-/-- A call backend takes explicit resume and frame evidence for the
-    registry invariant established by startup. -/
-structure LiveRegistry.PrimitiveBackend (H : Type) (Slot : I → Type)
-    (owns : LiveRegistry H Slot → Prop := fun _ => True) extends LiveRegistry.ReservationEntropy H Slot where
-  carry : ∀ cs : LiveRegistry H Slot, owns cs → ∀ w, cs.atWorld w → ∀ᵐ ω ∂Entropy.iid, cs.atWorld (resume w ω)
-  openCell : ∀ (cs : LiveRegistry H Slot), owns cs →
-    ∀ e ∈ cs, ∀ (b : LiveBinding H (Slot e.1)), e.2.binding = some b →
-    ∀ s w h u, Entropy.openSource w = .ok h u → b.mutex.atState s w → b.mutex.atState s u
-  readCell : ∀ (cs : LiveRegistry H Slot), owns cs →
-    ∀ e ∈ cs, ∀ (b : LiveBinding H (Slot e.1)), e.2.binding = some b →
-    ∀ s (h : IO.FS.Handle) req w bytes u, h.read req w = .ok bytes u → b.mutex.atState s w → b.mutex.atState s u
-  callFrames : ∀ (cs : LiveRegistry H Slot) k i s (b : LiveBinding H (Slot i)),
-    owns cs → DistinctLiveHandles cs.names → cs[k]? = some ⟨i,⟨s,some b⟩⟩ →
-    NativeMutexCallFrames b.cell (cs.forget k).atWorld
-
 /-- A binding uses the designated heap observer. This relates its stored
     observer to the view, not the values in any particular world. -/
 def LiveEntry.HeapObserved {H S : Type} (view : NativeHeapView) (e : LiveEntry H S) : Prop :=
@@ -2025,20 +1895,6 @@ theorem SerialRequest.filter_reserve_path {R : Type} {o : PackedOdometer}
   exact rt.reserve_path (recordBudgetCharge charge) (q.cost,q.publicMap) (serialSlot s) rfl
     (n,q.publicMap::s.2.2) (by simp only [recordBudgetCharge,serialSlot,grant,Option.map_some]) w state
 
-/-- Slot and ambient entry facts follow from resuming the actual prior
-    return, rather than reintroducing a different realizable world. -/
-def LiveRegistry.PrimitiveBackend.entry {I H : Type} {Slot : I → Type} {cs : LiveRegistry H Slot}
-    {owns : LiveRegistry H Slot → Prop} (backend : LiveRegistry.PrimitiveBackend H Slot owns)
-    {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
-    (names : DistinctLiveHandles cs.names) (hit : cs[k]? = some ⟨i,⟨s,some b⟩⟩)
-    (w : Void IO.RealWorld) (world : cs.atWorld w) (owned : owns cs := by trivial) :
-    FramedCallEntry b.mutex (cs.forget k).atWorld s (fun ω v => v = backend.resume w ω) where
-  before := backend.resume w
-  read := (backend.callFrames cs k i s b owned names hit).snapshot
-  write := (backend.callFrames cs k i s b owned names hit).transition
-  entry := (backend.carry cs owned w world).mono fun ω atWorld =>
-    ⟨atWorld _ (List.mem_of_getElem? hit) b rfl,cs.forget_atWorld k (backend.resume w ω) atWorld,rfl⟩
-
 /-- A primitive that preserves every heap observation preserves the
     selected pending slot and the other bindings simultaneously. -/
 theorem LiveRegistry.heapFrame_selected {I H : Type} {Slot : I → Type} {cs : LiveRegistry H Slot}
@@ -2063,85 +1919,6 @@ theorem LiveRegistry.heapFrame_selected {I H : Type} {Slot : I → Type} {cs : L
     have eq := owned e old c bound
     rw [eq]
     exact preserved e.1 c.cell e.2.slot (eq ▸ other e mem c bound)
-
-/-- The reference experiment may start at any realizing world. The
-    continuation experiment must use the specified prior return whenever
-    it realizes the registry. Keep this distinction in the anchor. -/
-noncomputable def LiveRegistry.PreferredWorld {I H : Type} {Slot : I → Type}
-    (cs : LiveRegistry H Slot) (realizes : ∃ w, cs.atWorld w) (want : Option (Void IO.RealWorld)) :
-    {w : Void IO.RealWorld // cs.atWorld w ∧ ∀ u, want = some u → cs.atWorld u → w = u} := by
-  classical
-  by_cases h : ∃ u, want = some u ∧ cs.atWorld u
-  · exact ⟨h.choose,h.choose_spec.2,fun _ eq _ => Option.some.inj (h.choose_spec.1.symm.trans eq)⟩
-  · exact ⟨realizes.choose,realizes.choose_spec,fun u eq world => False.elim (h ⟨u,eq,world⟩)⟩
-
-/-- Change only the proof attached to the entry; keep its actual world
-    function and the mutex frames definitionally unchanged. -/
-def FramedCallEntry.mapAnchor {S : Type} {cell : Std.Mutex S} {rt : SerialMutex cell}
-    {ambient s P R} (e : FramedCallEntry rt ambient s P)
-    (imp : ∀ ω v, P ω v → R ω v) : FramedCallEntry rt ambient s R :=
-  ⟨e.before,e.read,e.write,e.entry.mono (fun ω h => ⟨h.1,h.2.1,imp ω _ h.2.2⟩)⟩
-
-/-- Anchor the chosen experiment to a predecessor when one was supplied
-    and it satisfies the registry invariant. -/
-def LiveRegistry.PrimitiveBackend.entryPreferred {I H : Type} {Slot : I → Type} {cs : LiveRegistry H Slot}
-    {owns : LiveRegistry H Slot → Prop} (backend : LiveRegistry.PrimitiveBackend H Slot owns)
-    {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
-    (names : DistinctLiveHandles cs.names) (hit : cs[k]? = some ⟨i,⟨s,some b⟩⟩)
-    {want : Option (Void IO.RealWorld)}
-    (w : {w : Void IO.RealWorld // cs.atWorld w ∧ ∀ u, want = some u → cs.atWorld u → w = u})
-    (owned : owns cs := by trivial) :
-    FramedCallEntry b.mutex (cs.forget k).atWorld s
-      (fun ω v => ∀ u, want = some u → cs.atWorld u → v = backend.resume u ω) :=
-  (backend.entry names hit w.val w.property.1 owned).mapAnchor (fun _ _ h u eq world => by
-    rw [← w.property.2 u eq world]
-    exact h)
-
-/-- Turn a pointwise native reservation path into a primitive source
-    at its actual return world. No reservation path is needed on denial. -/
-def LiveRegistry.PrimitiveBackend.sourceAfter {I H : Type} {Slot : I → Type} {cs : LiveRegistry H Slot}
-    {owns : LiveRegistry H Slot → Prop} (backend : LiveRegistry.PrimitiveBackend H Slot owns)
-    {k : Nat} {i : I} {s : Slot i} {b : LiveBinding H (Slot i)}
-    (names : DistinctLiveHandles cs.names) (hit : cs[k]? = some ⟨i,⟨s,some b⟩⟩)
-    (w : Void IO.RealWorld) (world : cs.atWorld w) {T : Type} (commit : Slot i → Slot i × T)
-    (reserve : Void IO.RealWorld → Void IO.RealWorld) (pending : Slot i)
-    (path : ∀ u, b.mutex.atState s u → ∃ v token, mutexSnapshot b.cell id u = .mk s v ∧
-      mutexTransition b.cell commit v = .mk token (reserve u))
-    (owned : owns cs := by trivial) :
-    PrimitiveEntropy b.mutex (cs.forget k).atWorld (fun ω => reserve (backend.resume w ω)) pending := by
-  let src := backend.sessionAfterReserve cs k i s b names hit w world commit _
-    ((backend.carry cs owned w world).mono (fun _ h => path _ (h _ (List.mem_of_getElem? hit) b rfl)))
-  have selected := List.mem_of_getElem? hit
-  have other : ∀ e ∈ cs.forget k, ∀ b, e.2.binding = some b → e ∈ cs := by
-    unfold LiveRegistry.forget
-    rw [hit]
-    intro e mem b bound
-    rcases List.mem_or_eq_of_mem_set mem with old | replaced
-    · exact old
-    · subst e
-      cases bound
-  refine ⟨src.val,src.property,Filter.Eventually.of_forall ?_,Filter.Eventually.of_forall ?_⟩
-  · intro ω h u call state frame
-    exact ⟨backend.openCell cs owned _ selected b rfl pending _ h u call state,
-      fun e mem binding hb => backend.openCell cs owned e (other e mem binding hb) binding hb e.2.slot _ h u call (frame e mem binding hb)⟩
-  · intro ω req v bytes u call state frame
-    exact ⟨backend.readCell cs owned _ selected b rfl pending _ req v bytes u call state,
-      fun e mem binding hb => backend.readCell cs owned e (other e mem binding hb) binding hb e.2.slot _ req v bytes u call (frame e mem binding hb)⟩
-
-/-- At a fixed predecessor, an admitted call's fresh-stream experiment
-    cannot reuse any countable collection of full resume worlds. The
-    deterministic reservation would send those worlds to another countable
-    collection of source-entry worlds. This does not impose any change to
-    the live budget heap: that is preserved separately by the backend. -/
-theorem LiveRegistry.PrimitiveBackend.ae_resume_not_mem {I H : Type} {Slot : I → Type}
-    {owns : LiveRegistry H Slot → Prop} (backend : LiveRegistry.PrimitiveBackend H Slot owns)
-    (w : Void IO.RealWorld) {worlds : Set (Void IO.RealWorld)} (small : worlds.Countable)
-    {S : Type} {cell : Std.Mutex S} {rt : SerialMutex cell} {ambient pending}
-    (reserve : Void IO.RealWorld → Void IO.RealWorld)
-    (source : PrimitiveEntropy rt ambient (fun ω => reserve (backend.resume w ω)) pending) :
-    ∀ᵐ ω ∂Entropy.iid, backend.resume w ω ∉ worlds := by
-  filter_upwards [source.source,source.session.ae_not_opens_in (small.image reserve)] with ω h outside
-  exact fun inside => outside ⟨⟨_,inside,h.1.symm⟩,h.2⟩
 
 /-- Frame a backend session using just the open/read primitives. The
     original offset predicate need not already imply the slot invariant;
