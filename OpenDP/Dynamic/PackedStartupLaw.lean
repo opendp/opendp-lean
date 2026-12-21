@@ -135,6 +135,21 @@ def runTurns [Monad M] (step : S → Q → M (S × B)) (analyst : Analyst Q B) :
       let (t,a) ← step s q
       runTurns step analyst n t ((q,a)::h)
 
+/-- Resuming a finite run uses the returned state and history. If the
+    analyst stopped before the split, it also stops on resumption. -/
+theorem runTurns_add [Monad M] [LawfulMonad M] (step : S → Q → M (S × B))
+    (analyst : Analyst Q B) (n m : Nat) (s : S) (h : History Q B) :
+    runTurns step analyst (n + m) s h = (do
+      let (t,j) ← runTurns step analyst n s h
+      runTurns step analyst m t j) := by
+  induction n generalizing s h with
+  | zero => simp [runTurns]
+  | succ n ih =>
+    rw [Nat.succ_add]
+    cases decision : analyst h with
+    | none => cases m <;> simp [runTurns,decision]
+    | some q => simp only [runTurns,decision,bind_assoc]; congr 1; funext ⟨t,a⟩; exact ih t _
+
 structure TurnReturn (S B W : Type) where
   observed : S × B
   world : W

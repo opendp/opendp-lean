@@ -385,18 +385,24 @@ the same live slots and ownership. Startup and draw contracts allow short
 reads and cover the successful trace rounded up to whole 4096-byte refills.
 
 **Reference execution on the same observation.** In the mixed-roster test,
-`runExperiment` starts without handles, publishes the ordinary Laplace draw,
-and installs three logical owners. It interprets the existing reservation
-and finalization driver with `runBudgetCursor`, threads one cursor, and uses
+`runExperiment` starts with an empty typed cell store and no tokens. It
+allocates the first fixed owner, draws the ordinary Laplace answer, then
+allocates the second fixed owner and the filter. The allocation proof checks
+freshness, preservation of existing cells and tokens, and absence of dangling
+token targets. The ordinary answer does not allocate a cell. The run interprets
+the existing reservation and finalization driver with `runBudgetCursor`, threads one cursor, and uses
 the real child maps and filter ledger. Retain and drop change token bindings,
 not budgets. A completed declared failure exercises the reference driver's
 exceptional finalizer, then the observer encodes it as the same public
 application-level value returned by the native example. It is neither a
 failed entropy read nor a native IO exception. `driverReference` proves that
 the executable observation is normalized, terminates almost surely at each
-finite horizon, and leaves idle
-slots. The joint probability of an observation and a specified unused byte
-prefix is the observation's probability times the IID prefix probability.
+finite horizon, and leaves idle slots. On one almost-sure set, every finite
+cursor representation of the same consumed prefix and a supplied suffix
+reaches the same state and history with precisely that suffix remaining.
+`Entropy.runTurns_add` lets any further horizon resume from that return without
+repeating startup. The joint probability of an observation and a specified
+unused byte prefix is the observation's probability times the IID prefix probability.
 `driverMap_privacy` bounds this law using the successful ABI map, including
 at horizon zero. `nativeExperiment_eq_driver` compares the scoped native run
 to that same joint law, without identifying physical cursors or world tokens.

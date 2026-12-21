@@ -281,18 +281,123 @@ private theorem continue_eq (x : Input) (analyst : Analyst Call Reply) (n : Nat)
       obtain ⟨⟨t,a⟩,d⟩ := result
       exact ih t _ d
 
+/-- Partial logical heap used only during startup. An owner is distinct
+    from a client token; allocation installs a cell and appends a token. -/
+private structure StartupHeap where
+  cell : (i : Owner) → Option (BudgetSlot (Budget i))
+  tokens : List (Option Owner)
+
+private def StartupHeap.empty : StartupHeap := ⟨fun _ => none,[]⟩
+
+private def StartupHeap.install (h : StartupHeap) (i : Owner) (slot : BudgetSlot (Budget i)) : StartupHeap :=
+  ⟨fun j => if same : i = j then some (same ▸ slot) else h.cell j, h.tokens ++ [some i]⟩
+
+private def StartupHeap.allocate (h : StartupHeap) (i : Owner) (slot : BudgetSlot (Budget i)) :
+    Option (Start × StartupHeap) :=
+  match h.cell i with
+  | none => some (.handle h.tokens.length,h.install i slot)
+  | some _ => none
+
+private theorem StartupHeap.install_self (h : StartupHeap) (i : Owner) (slot : BudgetSlot (Budget i)) :
+    (h.install i slot).cell i = some slot := by simp [install]
+
+private theorem StartupHeap.install_other (h : StartupHeap) (i j : Owner) (slot : BudgetSlot (Budget i))
+    (ne : i ≠ j) : (h.install i slot).cell j = h.cell j := by simp [install,ne]
+
+private theorem StartupHeap.allocation (h h' : StartupHeap) (i : Owner) (slot : BudgetSlot (Budget i))
+    (a : Start) (run : h.allocate i slot = some (a,h')) :
+    h.cell i = none ∧ a = .handle h.tokens.length ∧ h'.cell i = some slot ∧
+    (∀ j, i ≠ j → h'.cell j = h.cell j) ∧
+    h'.tokens[h.tokens.length]?.join = some i ∧
+    ∀ n, n < h.tokens.length → h'.tokens[n]? = h.tokens[n]? := by
+  cases hc : h.cell i with
+  | some old => simp [allocate,hc] at run
+  | none =>
+    simp only [allocate,hc,Option.some.injEq,Prod.mk.injEq] at run
+    rcases run with ⟨rfl,rfl⟩
+    refine ⟨rfl,rfl,h.install_self i slot,fun j ne => h.install_other i j slot ne,?_,?_⟩
+    · simp [install]
+    · intro n hn
+      simp [install,List.getElem?_append_left,hn]
+
+private def StartupHeap.Live (h : StartupHeap) : Prop :=
+  ∀ i, some i ∈ h.tokens → ∃ slot, h.cell i = some slot
+
+private theorem StartupHeap.empty_live : StartupHeap.empty.Live := by simp [Live,empty]
+
+private theorem StartupHeap.allocation_live (h h' : StartupHeap) (i : Owner) (slot : BudgetSlot (Budget i))
+    (a : Start) (live : h.Live) (run : h.allocate i slot = some (a,h')) : h'.Live := by
+  obtain ⟨free,_,_,frame,_,_⟩ := h.allocation h' i slot a run
+  have same : h' = h.install i slot := by
+    simp only [allocate,free,Option.some.injEq,Prod.mk.injEq] at run
+    exact run.2.symm
+  intro j hj
+  by_cases eq : i = j
+  · subst j
+    exact ⟨slot,same ▸ h.install_self i slot⟩
+  · rw [same] at hj
+    simp only [install,List.mem_append,List.mem_singleton,Option.some.injEq] at hj
+    rw [frame j eq]
+    exact live j (hj.resolve_right (Ne.symm eq))
+
+private def StartupHeap.seal (h : StartupHeap) : Option State := do
+  let first ← h.cell .first
+  let second ← h.cell .second
+  let filter ← h.cell .filter
+  pure ⟨⟨first,second,filter⟩,h.tokens⟩
+
+private theorem startupHeap_reachable :
+    ∃ h₁ h₂ h₃,
+      StartupHeap.empty.allocate .first fixedStart.initial = some (.handle 0,h₁) ∧
+      h₁.allocate .second fixedStart.initial = some (.handle 1,h₂) ∧
+      h₂.allocate .filter filterStart.initial = some (.handle 2,h₃) ∧
+      h₁.Live ∧ h₂.Live ∧ h₃.Live ∧ h₃.seal = some (started 0).2 := by
+  let h₁ := StartupHeap.empty.install .first fixedStart.initial
+  let h₂ := h₁.install .second fixedStart.initial
+  let h₃ := h₂.install .filter filterStart.initial
+  have first : StartupHeap.empty.allocate .first fixedStart.initial = some (.handle 0,h₁) := rfl
+  have second : h₁.allocate .second fixedStart.initial = some (.handle 1,h₂) := rfl
+  have filter : h₂.allocate .filter filterStart.initial = some (.handle 2,h₃) := rfl
+  have live₁ := StartupHeap.empty.allocation_live _ _ _ _ StartupHeap.empty_live first
+  have live₂ := h₁.allocation_live _ _ _ _ live₁ second
+  have live₃ := h₂.allocation_live _ _ _ _ live₂ filter
+  exact ⟨_,_,_,first,second,filter,live₁,live₂,live₃,rfl⟩
+
+/-- Run allocation in occurrence order. The ordinary draw runs between
+    the two fixed allocations; it neither allocates nor binds a token. -/
+private def referenceStartup (x : Input) : Buffered (List Start × State) := fun c => do
+  let (a,h) ← StartupHeap.empty.allocate .first fixedStart.initial
+  let (draw,d) ← (laplace.eval x.val).run c
+  let (b,h) ← h.allocate .second fixedStart.initial
+  let (f,h) ← h.allocate .filter filterStart.initial
+  let s ← h.seal
+  pure (([a,.ordinary (.mk .int draw),b,f],s),d)
+
+private theorem referenceStartup_eq (x : Input) (c : Compact.Cursor) :
+    referenceStartup x c = (startup x).run c := by
+  obtain ⟨h₁,h₂,h₃,first,second,filter,_,_,_,sealed⟩ := startupHeap_reachable
+  simp only [referenceStartup,first,startup,Compact.Sampler.map,Compact.Sampler.run_bind,Compact.Sampler.run_pure,
+    Bind.bind,Option.bind]
+  cases (laplace.eval x.val).run c with
+  | none => rfl
+  | some pair =>
+    rcases pair with ⟨a,d⟩
+    simp only [second,filter,sealed]
+    rfl
+
 private def runExperiment (x : Input) (analyst : AnalystWithStartup) (n : Nat) :
     Buffered (List Start × State × Log) := do
-  let (initial,s) ← (startup x).run
+  let (initial,s) ← referenceStartup x
   let (t,h) ← runTurns (drive x) (analyst initial) n s []
   pure (initial,t,h)
 
 private theorem runExperiment_eq (x : Input) (analyst : AnalystWithStartup) (n : Nat) (c : Compact.Cursor) :
     runExperiment x analyst n c = (experiment x analyst n).run c := by
   change (do
-    let ((initial,s),d) ← (startup x).run c
+    let ((initial,s),d) ← referenceStartup x c
     let ((t,h),e) ← runTurns (drive x) (analyst initial) n s [] d
     pure ((initial,t,h),e)) = _
+  rw [referenceStartup_eq]
   unfold experiment
   simp only [Compact.Sampler.map,Bind.bind,Compact.Sampler.run_bind,continue_eq]
   rfl
@@ -385,9 +490,10 @@ private theorem runExperiment_idle (x : Input) (analyst : AnalystWithStartup) (n
     (initial : List Start) (t : State) (h : Log) (c d : Compact.Cursor)
     (run : runExperiment x analyst n c = some ((initial,t,h),d)) : t.idle := by
   change (do
-    let ((initial,s),rest) ← (startup x).run c
+    let ((initial,s),rest) ← referenceStartup x c
     let ((t,h),d) ← runTurns (drive x) (analyst initial) n s [] rest
     pure ((initial,t,h),d)) = _ at run
+  rw [referenceStartup_eq] at run
   simp only [startup,Compact.Sampler.map,Compact.Sampler.run_bind,Compact.Sampler.run_pure] at run
   cases draw : (laplace.eval x.val).run c with
   | none => simp [draw,Bind.bind,Option.bind] at run
@@ -455,6 +561,42 @@ private theorem driverTrace (x : Input) (analyst : AnalystWithStartup) (n : Nat)
   rw [runExperiment_eq,(experiment x analyst n).refines,Compact.view_cursor]
   simpa only [List.nil_append] using (experiment x analyst n).extend t.property tail
 
+/-- Resume from the exact state, history, and cursor returned by a prefix
+    run. In particular the resumed driver does not repeat startup. -/
+private theorem resumeExperiment (x : Input) (analyst : AnalystWithStartup) (n m : Nat)
+    {c d : Compact.Cursor} {initial : List Start} {s : State} {h : Log}
+    (prefixRun : runExperiment x analyst n c = some ((initial,s,h),d)) :
+    runExperiment x analyst (n + m) c =
+      (runTurns (drive x) (analyst initial) m s h d).map (fun ((t,j),e) => ((initial,t,j),e)) := by
+  have split : runExperiment x analyst (n + m) = (do
+    let (initial,s,h) ← runExperiment x analyst n
+    let (t,j) ← runTurns (drive x) (analyst initial) m s h
+    pure (initial,t,j)) := by
+    simp only [runExperiment,Entropy.runTurns_add,bind_assoc,pure_bind]
+  rw [split]
+  change (runExperiment x analyst n c >>= _) = _
+  rw [prefixRun]
+  change (runTurns (drive x) (analyst initial) m s h d >>= _) = _
+  cases runTurns (drive x) (analyst initial) m s h d <;> rfl
+
+/-- Every finite cursor representation of the same logical prefix and
+    suffix produces the same boundary observation, with that suffix still
+    available for the next call. No equality of cursor representations is
+    needed. -/
+private theorem referenceBoundary (x : Input) (analyst : AnalystWithStartup) (n : Nat)
+    (out : List Start × State × Log) (t : Sampling.Trace (experiment x analyst n).logical out)
+    (tail : List Sampling.Byte) (c : Compact.Cursor) (linked : c.view = t.val ++ tail) :
+    ∃ d, runExperiment x analyst n c = some (out,d) ∧ d.view = tail := by
+  have observed : Compact.viewResult (runExperiment x analyst n c) = some (out,tail) := by
+    rw [runExperiment_eq,(experiment x analyst n).refines,linked]
+    simpa only [List.nil_append] using (experiment x analyst n).extend t.property tail
+  cases run : runExperiment x analyst n c with
+  | none => simp [run,Compact.viewResult] at observed
+  | some ret =>
+    obtain ⟨z,d⟩ := ret
+    simp only [run,Compact.viewResult,Option.map_some,Option.some.injEq,Prod.mk.injEq] at observed
+    exact ⟨d,by rw [observed.1],observed.2⟩
+
 /-- Observe the executable driver on an IID stream. `used` is the exact
     consumed prefix: running on just that prefix leaves an empty cursor.
     `tail` constrains the still unused stream, not a second source. -/
@@ -507,7 +649,12 @@ private theorem driverLaw_eq (x : Input) (analyst : AnalystWithStartup) (n : Nat
     not change the unused source's cylinder masses. -/
 private theorem driverReference (x : Input) (analyst : AnalystWithStartup) (n : Nat) :
     (driverLaw x analyst n).IsProbability ∧
-    (∀ᵐ ω ∂Entropy.iid, ∃ out, ω ∈ driverEvent x analyst n out []) ∧
+    (∀ᵐ ω ∂Entropy.iid, ∃ out used, ω ∈ Entropy.cylinder used ∧
+      (∀ tail (c : Compact.Cursor), c.view = used ++ tail → ∃ d,
+        runExperiment x analyst n c = some (out,d) ∧ d.view = tail ∧
+          ∀ m, runExperiment x analyst (n + m) c =
+            (runTurns (drive x) (analyst out.1) m out.2.1 out.2.2 d).map
+              (fun ((t,j),e) => ((out.1,t,j),e)))) ∧
     (∀ ω out, ω ∈ driverEvent x analyst n out [] → out.2.1.idle) ∧
     (∀ out tail, Entropy.iid (driverEvent x analyst n out tail) =
       driverLaw x analyst n out * Sampling.weight tail) := by
@@ -516,10 +663,11 @@ private theorem driverReference (x : Input) (analyst : AnalystWithStartup) (n : 
     exact experiment_normalized x analyst n
   · filter_upwards [Entropy.ae_trace _ (experiment x analyst n).logical_causal
       (experiment_normalized x analyst n)] with ω hω
-    obtain ⟨out,t,ht⟩ := hω
-    refine ⟨out,?_⟩
-    rw [driverEvent_eq]
-    exact Set.mem_iUnion.mpr ⟨t,by simpa only [List.append_nil] using ht⟩
+    obtain ⟨⟨initial,s,h⟩,t,ht⟩ := hω
+    refine ⟨(initial,s,h),t.val,ht,?_⟩
+    intro tail c linked
+    obtain ⟨d,run,rest⟩ := referenceBoundary x analyst n _ t tail c linked
+    exact ⟨d,run,rest,fun m => resumeExperiment x analyst n m run⟩
   · rintro ω ⟨initial,s,h⟩ ⟨used,_,ran⟩
     cases run : runExperiment x analyst n (Compact.cursor used) with
     | none => simp [run,Compact.viewResult] at ran
