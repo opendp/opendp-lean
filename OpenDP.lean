@@ -865,21 +865,44 @@ def fitRequestValue : RowMomentRequest → Value
     .product (.list #[]) (linearTermsValue (ps.map fun p => p.flatMap (·.factors)))
   | _ => .product (.list #[]) (.list #[])
 
+def fitConsumerTags (consumers : FitConsumers) : Value :=
+  .list (consumers.linear.map fun c =>
+    Value.product (fitPlanLayoutValue c.tag) (fitPlanLayoutValue c.outputTag)).toArray
+
+/-- Describe formula consumers for host labels without choosing a covering workload. -/
+@[export odp_lean_fit_consumer_tags]
+def ffiFitConsumerTags (s : PackedSpace) (specifications : Value) : Option Value := do
+  let (d,_) ← momentRowSpace? s
+  return fitConsumerTags (← fitConsumers? d specifications)
+
 @[export odp_lean_fit_plan_info]
 def ffiFitPlanInfo (s : PackedSpace) (specifications : Value) (includeRequests : UInt8) : Option Value := do
   let (d,_) ← momentRowSpace? s
   let consumers ← fitConsumers? d specifications
-  let designs := consumers.linear.map fun c =>
-    Value.product (fitPlanLayoutValue c.tag) (fitPlanLayoutValue c.outputTag)
+  let designs := fitConsumerTags consumers
   if let some layout := consumers.coveringLayout? then
     let requests := if includeRequests == 1 || (includeRequests == 2 && layout.mapped) then
       layout.requests.map fitRequestValue else []
-    return .product (fitPlanLayoutValue layout) (.product (.list designs.toArray) (.list requests.toArray))
+    return .product (fitPlanLayoutValue layout) (.product designs (.list requests.toArray))
   let joint ← consumers.jointLayout?
   if !joint.valid then none else
   let requests := if includeRequests == 1 || (includeRequests == 2 && joint.mapping.isSome) then
     joint.requests.map fitRequestValue else []
-  return .product (jointFitLayoutValue joint) (.product (.list designs.toArray) (.list requests.toArray))
+  return .product (jointFitLayoutValue joint) (.product designs (.list requests.toArray))
+
+/-- Describe a projection target without planning or certifying a physical workload.
+    An IV target defaults to the reduced design; the structural read is explicit. -/
+@[export odp_lean_fit_projection_target]
+def ffiFitProjectionTarget (s : PackedSpace) (specifications : Value) (structural : UInt8) : Option Value := do
+  let (d,_) ← momentRowSpace? s
+  let c ← fitConsumers? d specifications
+  if structural > 1 then none else
+  if let (none,[linear]) := (c.vector,c.linear) then
+    let tag := match linear.estimator with
+      | .iv _ => if structural == 1 then linear.outputTag else linear.tag
+      | _ => linear.tag
+    return fitPlanLayoutValue tag
+  (c.coveringLayout?).map fitPlanLayoutValue
 
 def compileLinearMonomials? (d : MomentFieldDomain) (terms : List LinearTerm) :
     Option (List (CertifiedMomentBlock d)) :=
@@ -1087,7 +1110,7 @@ def groupedFitPlan? (p : Packed) :
   let l ← readGroupedLinearTag? schema
   if rows.length != l.width then none else
   let carrier := if l.carrier == 0 then DomainKey.momentGrouped else .momentShared
-  if !(p.input.domain == carrier || (l.carrier == 1 && p.input.domain == .momentBatch)) ||
+  if !(p.input.domain == carrier || p.input.domain == .momentBatch) ||
       p.input.metric != .symmetric then none else
   return (l,schema,width,rows)
 
@@ -1161,7 +1184,9 @@ def ffiMakeFitMomentRelease (p : Packed) (scale : UInt64) : Option PackedMeasure
   let (schema,width,rows) ← (fitPlan? p).map Prod.snd <|> (groupedFitPlan? p).map Prod.snd <|>
     (jointFitPlan? p).map Prod.snd
   let noisy ← fitGaussian? p scale
-  (noisy.postprocess (Value.optional ∘ fitDecodedRelease? schema width rows)).toOption
+  (noisy.postprocess (fun draw => .optional (do
+    let decoded ← fitDecodedRelease? schema width rows draw
+    return .product decoded draw))).toOption
 
 def fitProjectRelease? (target : FitPlanLayout) (release : Value)
     (decode : FloatArray → Option (Array α)) : Option (List Nat × Array α) := do
@@ -1179,14 +1204,14 @@ def fitProjectRelease? (target : FitPlanLayout) (release : Value)
   return (selection.selection.indices.map Fin.val, ← decode ⟨selected⟩)
 
 @[export odp_lean_project_fit_moments]
-def ffiProjectFitMoments (p : Packed) (release : Value) : Option Value := do
-  if let some (target,schema,_,_) := groupedFitPlan? p then
+def ffiProjectFitMoments (schema release : Value) : Option Value := do
+  if let some target := readGroupedLinearTag? schema then
     let (indices,data) ← groupedFitProject? target release
-    return .product (.product schema (.mk .f64Array ⟨data⟩)) (.mk .natList indices)
-  let (target,schema,_,_) ← fitPlan? p
+    return .product (.product (groupedLinearTag target) (.mk .f64Array ⟨data⟩)) (.mk .natList indices)
+  let target ← readFitPlanLayout? schema
   let (indices,data) ← fitProjectRelease? target release fun data =>
     if data.data.all (fun x => (decodeFloat x).isSome) then some data.data else none
-  return .product (.product schema (.mk .f64Array ⟨data⟩)) (.mk .natList indices)
+  return .product (.product (fitPlanLayoutValue target) (.mk .f64Array ⟨data⟩)) (.mk .natList indices)
 
 def fitCompatibleData? (target : FitPlanLayout) (release : Value) : Option (Array Rat) :=
   (fitProjectRelease? target release (fun data => data.data.mapM decodeFloat)).map Prod.snd
@@ -1242,15 +1267,20 @@ def ffiFitPlanReleasedMoments (p : Packed) (release specifications : Value) : Op
       if c.coveredBy l then some c else none
   fitReleasedConsumerStatesValue? c release
 
-@[export odp_lean_refit_linear]
-def ffiRefitLinear (p : Packed) (release penalties : Value) : Option Value := do
-  if let some (l,_,_,_) := groupedFitPlan? p then
+@[export odp_lean_refit_linear_target]
+def ffiRefitLinearTarget (schema release penalties : Value) : Option Value := do
+  if let some l := readGroupedLinearTag? schema then
     let alphas ← linearPenalties? penalties
     let (_,data) ← groupedFitProject? l release (allowUnavailable := l.panel != 0 || alphas.length > 1)
     return ← groupedLinearStatesValue? l ⟨data⟩ alphas
-  let (tag,_,_,_) ← fitPlan? p
+  let tag ← readFitPlanLayout? schema
   let c ← linearFitConsumers? tag penalties
   (← fitReleasedConsumerStatesValue? c release).second
+
+@[export odp_lean_refit_linear]
+def ffiRefitLinear (p : Packed) (release penalties : Value) : Option Value := do
+  let schema ← ((groupedFitPlan? p).map (·.2.1)) <|> ((fitPlan? p).map (·.2.1))
+  ffiRefitLinearTarget schema release penalties
 
 def fitSummaryVectorValue? (v : Array Rat) : Option Value :=
   (v.mapM fitRound?).map fun xs => .mk .f64Array ⟨xs⟩
@@ -1291,10 +1321,12 @@ def fitAfterNoise (schema : Value) (width : Nat) (rows : List (List (Nat × Rat)
     (solve : FloatArray → Option Value) : FitPostprocess := fun retain v =>
   .optional (do
     let stats ← fitDecodeSlots? width rows v
-    -- A valid decoded draw remains useful even when a strict solver cannot
-    -- return a state. A malformed physical draw still fails before fitting.
+    -- Keep the physical draw even on reconstruction failure. The decoded
+    -- cache preserves consumer rounding and avoids decoding again in hosts.
+    -- A malformed physical draw still fails before fitting.
     if retain then
-      return .product (.optional (solve stats)) (.product schema (.mk .f64Array stats))
+      let decoded := Value.product schema (.mk .f64Array stats)
+      return .product (.optional (solve stats)) (.product decoded v)
     else solve stats)
 
 def makeFitMeasurement? (p : Packed) (scale : UInt64) (retain : UInt8)
@@ -1729,6 +1761,51 @@ def TemporalMomentProgram.append {d : MomentGroupedDomain (List Nat)}
   ⟨p.program.append q.program, fun b => p.run b ++ q.run b, fun b => by
     rw [p.sound,q.sound]; rfl⟩
 
+def temporalWindow? (row : MomentFieldDomain) (lags : List Nat) (pairs : List (Nat × Nat))
+    (fit : Bool) : Option ((w : MomentWindow) × Array (MomentWindowField row w)) := do
+  if lags != lags.mergeSort (· ≤ ·) ||
+      (fit && lags != (((pairs.map Prod.snd).filter (· != 0)).mergeSort (· ≤ ·)).eraseDups) ||
+      pairs != (pairs.mergeSort (fun a b => (@compare _ lexOrd a b).isLE)).eraseDups then none else
+  if hw : lags.Nodup ∧ ∀ h ∈ lags, 0 < h then
+    let w : MomentWindow := ⟨lags,hw.1,hw.2⟩
+    let refs ← pairs.toArray.mapM fun (field,offset) => do
+      if h : field < row.fields.size ∧ (offset = 0 ∨ offset ∈ w.lags) then
+        some (⟨⟨field,h.1⟩,offset,h.2⟩ : MomentWindowField row w)
+      else none
+    return ⟨w,refs⟩
+  else none
+
+def temporalConsumerPart? (flat : MomentDatasetDomain MomentFieldDomain)
+    (lags : List Nat) (pairs : List (Nat × Nat)) (specs : Value) : Option TemporalFitPart := do
+  let consumers ← fitConsumers? flat specs
+  let joint ← consumers.jointLayout?
+  if !joint.valid || joint.mapping.isSome || joint.vector.isSome || consumers.linear.any (fun consumer =>
+    match consumer.outputTag.source with
+    | .linear l => l.design.terms.flatten.any l.design.responses.contains ||
+        (consumer.offset && consumer.layout.design.responses.getLast?.any l.design.responses.contains)
+    | _ => true) then none else
+  let used := (joint.layouts.flatMap fun l =>
+    (l.design.responses ++ l.design.weight.toList ++ l.design.terms.flatten).map Prod.fst).eraseDups
+  if used.length != pairs.length then none else
+  return ⟨lags,pairs,joint,consumers⟩
+
+/-- Bind only public window and equation specifications, without building a reduction. -/
+def logicalTemporalParts? (d : MomentGroupedDomain (List Nat)) (partitions : Value) :
+    Option (List BoundTemporalPart) := do
+  let p ← momentPersonCalendar? d
+  if d.vector.size.isSome || d.vector.elementDomain.vector.size.isSome then none else
+  let items ← fitTuple? partitions
+  if items.isEmpty then none else
+  let parts ← items.mapM fun item => do
+    let header ← item.first
+    let lags ← (← header.first).as .natList
+    let pairs ← rowFieldRefs? (← (← header.second).as .natList)
+    let ⟨w,refs⟩ ← temporalWindow? p.domain.row lags pairs true
+    if w.cap p.slots d.vector.elementDomain.maxRows == 0 then none else
+    temporalConsumerPart? (momentDatasetDomain (w.fields refs) d.maxRows false) lags pairs (← item.second)
+  if !(parts.map (·.lags)).Nodup then none else
+  return (← bindTemporalParts? parts).2
+
 def compileTemporalMoments? (s : PackedSpace) (partitions : Value) (fit : Bool) : Option Packed := do
   let (d,batch) ← momentUnitSpace? s
   let p ← momentPersonCalendar? d
@@ -1739,31 +1816,15 @@ def compileTemporalMoments? (s : PackedSpace) (partitions : Value) (fit : Bool) 
     let header ← Value.first item
     let lags ← (← header.first).as .natList
     let pairs ← rowFieldRefs? (← (← header.second).as .natList)
-    if lags != lags.mergeSort (· ≤ ·) ||
-        (fit && lags != (((pairs.map Prod.snd).filter (· != 0)).mergeSort (· ≤ ·)).eraseDups) ||
-        pairs != (pairs.mergeSort (fun a b => (@compare _ lexOrd a b).isLE)).eraseDups then none else
-    if hw : lags.Nodup ∧ ∀ h ∈ lags, 0 < h then
-      let w : MomentWindow := ⟨lags,hw.1,hw.2⟩
-      let refs ← pairs.toArray.mapM fun (field,offset) => do
-        if h : field < p.domain.row.fields.size ∧ (offset = 0 ∨ offset ∈ w.lags) then
-          some (⟨⟨field,h.1⟩,offset,h.2⟩ : MomentWindowField p.domain.row w)
-        else none
-      if w.cap p.slots d.vector.elementDomain.maxRows == 0 then none else
+    let ⟨w,refs⟩ ← temporalWindow? p.domain.row lags pairs fit
+    if w.cap p.slots d.vector.elementDomain.maxRows == 0 then none else
+    do
       let align := p.windowMap w refs false
       let flat := momentDatasetDomain (w.fields refs) d.maxRows false
       let specs ← item.second
       let (terms,tag) ← if fit then do
-        let c ← fitConsumers? flat specs
-        let joint ← c.jointLayout?
-        if !joint.valid || joint.mapping.isSome || joint.vector.isSome || c.linear.any (fun consumer =>
-          match consumer.outputTag.source with
-          | .linear l => l.design.terms.flatten.any l.design.responses.contains ||
-              (consumer.offset && consumer.layout.design.responses.getLast?.any l.design.responses.contains)
-          | _ => true) then none else
-        let used := (joint.layouts.flatMap fun l =>
-          (l.design.responses ++ l.design.weight.toList ++ l.design.terms.flatten).map Prod.fst).eraseDups
-        if used.length != pairs.length then none else
-        some (joint.monomials,Value.product header (.product (jointFitLayoutValue joint) specs))
+        let part ← temporalConsumerPart? flat lags pairs specs
+        some (part.joint.monomials,Value.product header (.product (jointFitLayoutValue part.joint) specs))
       else some (← linearTerms? specs,.mk .nat 0)
       let coordinate := flat.vector.elementDomain.bindCoordinates
       let (program,rows,_) ← compileEqualityMomentsProfileWithEval? align.outputDomain none (fun _ _ => 0)
@@ -1778,7 +1839,6 @@ def compileTemporalMoments? (s : PackedSpace) (partitions : Value) (fit : Bool) 
           rw [b.windowPairRows_eq]
           exact congrArg FloatArray.data (program.sound (align.eval b.units))⟩
       return (temporal,rows,tag,lags)
-    else none
   let (first,rows,tag,lags) ← compile head
   let (program,rows,tags,_) ← rest.foldlM (fun (program,rows,tags,seen) item => do
     let (next,more,tag,lags) ← compile item
@@ -1840,16 +1900,19 @@ def temporalFitRead? (spans : List BoundTemporalPart) (width : Nat)
 /-- Refit only through the visible temporal view, while reading the original
     physical draw once. Matching a hidden root window is not sufficient. -/
 @[export odp_lean_fit_temporal_release]
-def ffiFitTemporalRelease (source visible target : Packed) (release : Value) (firstStage : UInt8) : Option Value := do
+def ffiFitTemporalRelease (source : Packed) (space : PackedSpace) (visible requested release : Value)
+    (firstStage : UInt8) : Option Value := do
   if firstStage > 1 then none else
-  let view ← bindTemporalFit? visible
-  let target ← bindTemporalFit? target
-  let targetIndices ← view.selection? target
   let root ← bindTemporalFit? source
-  let viewIndices := (← root.selection? view).toArray
+  let (domain,_) ← momentUnitSpace? space
+  if root.domain != domain then none else
+  let view ← logicalTemporalParts? domain visible
+  let target ← logicalTemporalParts? domain requested
+  let targetIndices ← temporalPartSelection? view target
+  let viewIndices := (← temporalPartSelection? root.parts view).toArray
   let rootRows := root.rows.toArray
   let targetRows ← targetIndices.mapM fun i => do rootRows[← viewIndices[i]?]?
-  temporalFitRead? target.parts root.physicalWidth targetRows release (firstStage == 1)
+  temporalFitRead? target root.physicalWidth targetRows release (firstStage == 1)
 
 def temporalFitPostprocess? (p : Packed) : Option FitPostprocess := do
   let bound ← bindTemporalFit? p
@@ -1859,10 +1922,14 @@ def temporalFitPostprocess? (p : Packed) : Option FitPostprocess := do
     return if keep then .product states draw else states)
 
 @[export odp_lean_temporal_fit_selection]
-def ffiTemporalFitSelection (source target : Packed) : Option Value := do
-  let source ← bindTemporalFit? source
-  let target ← bindTemporalFit? target
-  return .mk .natList (← source.selection? target)
+def ffiTemporalFitSelection (source : Packed) (space : PackedSpace) (visible requested : Value) : Option Value := do
+  let root ← bindTemporalFit? source
+  let (domain,_) ← momentUnitSpace? space
+  if root.domain != domain then none else
+  let view ← logicalTemporalParts? domain visible
+  let target ← logicalTemporalParts? domain requested
+  let _ ← temporalPartSelection? root.parts view
+  return .mk .natList (← temporalPartSelection? view target)
 
 def groupedLinearLayout? {K : Type} (d : MomentGroupedDomain K) (carrier : Nat)
     (desc : Value) (person : List Nat) (columns : List (List Nat)) (random : Bool) (panel : Nat) :
@@ -1920,14 +1987,14 @@ def packedGroupedFactorDomain? (raw : MomentGroupedDomain (List Nat)) (s : Momen
     reads each required operand from the packed coordinates. -/
 def compilePackedGroupedFactor? (raw : MomentGroupedDomain (List Nat)) (s : MomentInputSchema)
     (desc : Value) (person : List Nat) (columns : List (List Nat)) (random : Bool) (panel : Nat)
-    (f : FitFactor) : Option Packed := do
+    (f : FitFactor) (carrier : Nat := 1) : Option Packed := do
   let fields := raw.vector.elementDomain.vector.elementDomain.row
   -- Restore the logical marker domain for public binding, but do not build
   -- that intermediate carrier when evaluating the transformation.
   let (logicalInput,lanes) ← packedGroupedFactorDomain? raw s f
   let logical := logicalInput.vector.elementDomain.vector.elementDomain.row
   let factors : FitFactorSet := ⟨[f]⟩
-  let (tag,some checkedFactor) ← groupedLinearLayout? logicalInput 1 desc person columns random panel | none
+  let (tag,some checkedFactor) ← groupedLinearLayout? logicalInput carrier desc person columns random panel | none
   if checkedFactor != f then none else
   let design ← packedFactorDesign? fields logical (factors.fields logical) s factors lanes
   let bridge ← design.unitTransformation? raw
@@ -1949,13 +2016,35 @@ def compilePackedGroupedFactor? (raw : MomentGroupedDomain (List Nat)) (s : Mome
   return packTransformation ⟨.momentBatch,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ tx
     (some (.product (groupedLinearTag tag) (.list (rows.map momentSparseRowValue).toArray)))
 
-@[export odp_lean_make_grouped_linear_layout]
-def ffiMakeGroupedLinearLayout (s : PackedSpace) (desc spec : Value) : Option Packed := do
+def groupedLinearSettings? (spec : Value) : Option (Bool × Nat × List Nat × List (List Nat)) := do
   let mode ← spec.first
   let (random,panel) ← (mode.as .bool).map (·,0) <|> (mode.as .nat).map (false,·)
   let names ← spec.second
   let person ← (← names.first).as .natList
   let columns ← (← fitTuple? (← names.second)).mapM (·.as .natList)
+  return (random,panel,person,columns)
+
+@[export odp_lean_grouped_projection_target]
+def ffiGroupedProjectionTarget (s : PackedSpace) (desc spec : Value) : Option Value := do
+  let (random,panel,person,columns) ← groupedLinearSettings? spec
+  let build {K : Type} (d : MomentGroupedDomain K) (carrier : Nat) :=
+    (groupedLinearLayout? d carrier desc person columns random panel).map (groupedLinearTag ∘ Prod.fst)
+  match s with
+  | ⟨⟨.momentGrouped,.symmetric⟩,d,_,_⟩ => build d 0
+  | ⟨⟨.momentShared,.symmetric⟩,d,_,_⟩ => build d 1
+  | _ => none
+
+@[export odp_lean_make_grouped_linear_layout]
+def ffiMakeGroupedLinearLayout (s : PackedSpace) (desc spec : Value) : Option Packed := do
+  -- The optional marker preserves the logical person-only schema when
+  -- a scalar-key grouped input is transported as key-free packed units.
+  let mode ← spec.first
+  let (spec,scalarKeys) ← (match mode.first, mode.second with
+    | some mode, some marker => do
+      if marker.as .nat != some 0 || s.kind.domain != .momentBatch then none else
+      some (.product mode (← spec.second),true)
+    | _,_ => some (spec,false) : Option (Value × Bool))
+  let (random,panel,person,columns) ← groupedLinearSettings? spec
   match s with
   | ⟨⟨.momentGrouped,.symmetric⟩,d,_,_⟩ =>
     makeGroupedLinearLayout? d 0 ⟨.momentGrouped,.symmetric⟩ desc person columns random panel
@@ -1966,10 +2055,12 @@ def ffiMakeGroupedLinearLayout (s : PackedSpace) (desc spec : Value) : Option Pa
       (fun t => packTransformation ⟨.momentShared,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ t none)
       (fun t => packTransformation ⟨.momentShared,.symmetric⟩ ⟨.momentShared,.symmetric⟩ t none)
   | ⟨⟨.momentBatch,.symmetric⟩,.units d schema,_,_⟩ =>
+    if scalarKeys && !schema.discrete.all (· == .factor) then none else
+    let carrier := if scalarKeys then 0 else 1
     if let some f := (desc.second.bind fitFactor?) then
-      compilePackedGroupedFactor? d schema desc person columns random panel f
+      compilePackedGroupedFactor? d schema desc person columns random panel f carrier
     else
-      let (tag,none) ← groupedLinearLayout? d 1 desc person columns random panel | none
+      let (tag,none) ← groupedLinearLayout? d carrier desc person columns random panel | none
       let (tx,rows) ← compilePackedEqualityViews? d schema [] (← tag.requests?)
       return packTransformation ⟨.momentBatch,.symmetric⟩ ⟨.f64Array,.l2Rat⟩ tx
         (some (.product (groupedLinearTag tag) (.list (rows.map momentSparseRowValue).toArray)))

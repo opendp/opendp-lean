@@ -33,12 +33,26 @@ local({
                     'native operation failed'))
     wplan <- dp_lm_plan(y ~ x,domain,weight='w')
     visible <- dp_lm_project(wplan,retained)
-    stopifnot(equal(coef(dp_lm_refit(wplan,visible)),coef(fits$w)),
+    fresh <- structure(list(model=fits,moments=retained,plan=plan),class='odp_retained_linear_fit')
+    projected <- (function() {
+        ns <- asNamespace('opendplean')
+        suppressMessages(trace('.call', where=ns, print=FALSE, tracer=quote({
+            if (name %in% c('fit_plan_info','make_fit_layout','make_design_rows','make_grouped_linear_layout'))
+                stop('projection attempted to plan a measurement workload')
+        })))
+        on.exit(suppressMessages(untrace('.call',where=ns)))
+        dp_lm_project(fresh,formula=y ~ x)
+    })()
+    stopifnot(identical(projected$statistics,visible$statistics),
+              identical(projected$noise$draw_identity,fresh$moments$noise$draw_identity),
+              identical(projected$noise$draw_identity$physical,draw),
+              bindingIsLocked('physical', projected$noise$draw_identity),
+              equal(coef(dp_lm_refit(wplan,visible)),coef(fits$w)),
               fails(dp_lm_refit(plan,visible),'native operation failed'))
     mass <- visible$noise$rows[[1L]][[1L]]
     draw[mass$index+1L] <- -1
     noisy <- dp_lm_refit(plan,dp_lm_moments(plan,draw))
-    stopifnot(is.null(noisy$w),equal(coef(noisy$v),coef(fits$v)),equal(coef(noisy$plain),coef(fits$plain)))
+    stopifnot(!identical(projected$noise$draw_identity$physical,draw),is.null(noisy$w),equal(coef(noisy$v),coef(fits$v)),equal(coef(noisy$plain),coef(fits$plain)))
     # The decoded-slot marker survives the R numeric FFI round trip.
     slot <- which(vapply(retained$noise$rows, identical, TRUE, visible$noise$rows[[1L]]))
     stopifnot(length(slot) == 1L)
@@ -54,7 +68,9 @@ local({
     zero_weights <- transform(rows, w=0)
     empty <- list(line=NULL,mean=NULL)
     fresh <- invoke(dp_lm_measurement(bare,0,retain_moments=TRUE),unname(zero_weights))
-    stopifnot(identical(fresh$model,empty), identical(dp_lm_refit(bare,fresh$moments),empty),
+    stopifnot(identical(fresh$moments$noise$draw_identity$physical,
+                        invoke(bare$transformation,unname(zero_weights))),
+              identical(fresh$model,empty), identical(dp_lm_refit(bare,fresh$moments),empty),
               identical(invoke(dp_lm_measurement(bare,0),unname(zero_weights)),empty),
               !is.null(dp_lm_project(wplan,fresh$moments)))
 
@@ -510,7 +526,23 @@ local({
     refit <- dp_lm_refit(reordered,moments)
     single <- make(a)
     projected <- dp_lm_project(single,moments)
-    stopifnot(identical(projected$draw,draw),identical(projected$noise$rows,moments$noise$rows[1:6]),
+    hidden <- make(c)
+    logical <- (function() {
+        ns <- asNamespace('opendplean')
+        suppressMessages(trace('.call', where=ns, print=FALSE, tracer=quote({
+            if (name %in% c('make_temporal_fit_layout','fit_plan_info'))
+                stop('temporal reconstruction attempted to plan a measurement workload')
+        })))
+        on.exit(suppressMessages(untrace('.call',where=ns)))
+        selected <- dp_lm_project(retained,formula=a)
+        stopifnot(identical(dp_lm_refit(single,selected),dp_lm_refit(retained,formula=a)),
+                  identical(dp_lm_refit(single,selected,alpha=c(1,2)),dp_lm_refit(retained,formula=a,alpha=c(1,2))),
+                  inherits(try(dp_lm_project(hidden,selected),silent=TRUE),'try-error'))
+        selected
+    })()
+    stopifnot(identical(logical$noise$draw_identity,retained$moments$noise$draw_identity),
+              identical(logical$noise$rows,retained$moments$noise$rows[1:6]),
+              identical(projected$draw,draw),identical(projected$noise$rows,moments$noise$rows[1:6]),
               identical(projected$noise$draw_identity,moments$noise$draw_identity),
               projected$noise$scale_source == 'external', noisy$moments$noise$scale_source == 'measurement',
               projected$noise$size==length(draw),projected$noise$scale==1,

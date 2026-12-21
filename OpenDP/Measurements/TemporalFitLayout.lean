@@ -35,20 +35,23 @@ structure BoundTemporalFit where
   physicalWidth : Nat
   rows : List (List (Nat × Rat))
 
-def BoundTemporalFit.bind? (domain : MomentGroupedDomain (List Nat)) (parts : List TemporalFitPart)
-    (width : Nat) (rows : List (List (Nat × Rat))) : Option BoundTemporalFit := do
+def bindTemporalParts? (parts : List TemporalFitPart) : Option (Nat × List BoundTemporalPart) := do
   let (stop,rev) ← parts.foldlM (fun (start,acc) part => do
     let binding ← part.joint.bindSelection?
     return (start+binding.width,⟨part,binding,start⟩::acc)) (0, ([] : List BoundTemporalPart))
+  return (stop,rev.reverse)
+
+def BoundTemporalFit.bind? (domain : MomentGroupedDomain (List Nat)) (parts : List TemporalFitPart)
+    (width : Nat) (rows : List (List (Nat × Rat))) : Option BoundTemporalFit := do
+  let (stop,parts) ← bindTemporalParts? parts
   if stop != rows.length then none else
-  return ⟨domain,rev.reverse,width,rows⟩
+  return ⟨domain,parts,width,rows⟩
 
 /-- Match window support and consumer coverage, then bind target logical slots
     in target order. Both checks use the same source term and field indices. -/
-def BoundTemporalFit.selection? (source target : BoundTemporalFit) : Option (List Nat) := do
-  if source.domain != target.domain then none else
-  let all ← target.parts.mapM fun t => do
-    let s ← source.parts.find? (fun p => p.part.lags == t.part.lags)
+def temporalPartSelection? (source target : List BoundTemporalPart) : Option (List Nat) := do
+  let all ← target.mapM fun t => do
+    let s ← source.find? (fun p => p.part.lags == t.part.lags)
     let fields := t.part.refs.toArray.map fun ref => s.part.refs.findIdx? (· == ref)
     let translate : LinearFieldRef → Option LinearFieldRef := fun (i,j) => do
       return (← fields[i]?.join,j)
@@ -58,5 +61,9 @@ def BoundTemporalFit.selection? (source target : BoundTemporalFit) : Option (Lis
       let mapped ← term.mapM translate
       return s.start + (← s.binding.index.find? mapped)
   return all.flatten
+
+def BoundTemporalFit.selection? (source target : BoundTemporalFit) : Option (List Nat) := do
+  if source.domain != target.domain then none else
+  temporalPartSelection? source.parts target.parts
 
 end OpenDP

@@ -603,6 +603,15 @@ def ffiDomainMomentBatch (domain : PackedDomain) (roles : Value) : Option Packed
   | ⟨.momentRows,d⟩ =>
     let fields ← raw d.vector.elementDomain
     return ⟨.momentBatch,.rows {d with vector := {d.vector with elementDomain := fields}} (← schema fields)⟩
+  | ⟨.momentGrouped,d⟩ =>
+    let unit := d.vector.elementDomain
+    let row := unit.vector.elementDomain
+    -- Only the protected-unit boundaries are used by person-only reducers.
+    if row.time.isSome || !kinds.all (· == 2) then none else
+    let fields ← raw row.row
+    let packedUnit : MomentDatasetDomain (MomentKeyedRowDomain (List Nat)) :=
+      ⟨⟨{row := fields}, unit.vector.size⟩, unit.maxRows⟩
+    return ⟨.momentBatch,.units ⟨⟨packedUnit,d.vector.size⟩,d.maxRows⟩ (← schema fields)⟩
   | ⟨.momentShared,d⟩ =>
     let unit := d.vector.elementDomain
     let row := unit.vector.elementDomain

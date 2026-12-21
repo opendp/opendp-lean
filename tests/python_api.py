@@ -3044,11 +3044,21 @@ def test_formula_factor_rows():
     assert len(target_view) == 5 and target_view.size == 15
     assert projected.noise == chained.noise and projected.noise.scale == sigma
     assert projected.noise.scale_source == 'measurement' and same_draw.noise.shares_draw(chained.noise)
+    def bits(xs):
+        return tuple(struct.pack('>d', x) for x in xs)
+    physical = same_draw.noise._draw
+    assert chained.noise._draw is physical
+    assert bits(target_view(physical)) == bits(projected.statistics)
+    assert bits(source_view(physical)) == bits(same_draw.statistics)
     imported = x_plan.project_moments(plan.moments_from_release(draw, scale=sigma))
     duplicate = x_plan.project_moments(plan.moments_from_release(draw, scale=sigma))
     assert imported.statistics == duplicate.statistics and imported.noise == duplicate.noise
     assert imported.noise.scale_source == 'external' and not imported.noise.shares_draw(duplicate.noise)
     assert not projected.noise.shares_draw(imported.noise)
+    assert bits(imported.noise._draw) == bits(duplicate.noise._draw) == bits(draw)
+    moment_only = plan.make_moment_measurement(scale=0.)(rows)
+    assert bits(moment_only.noise._draw) == bits((plan.transformation >> dp.m.then_gaussian(scale=0.))(rows))
+    assert bits(moment_only.noise.view(moment_only.noise._draw)) == bits(moment_only.statistics)
     assert target_view.rows == tuple(source_view.rows[i] for i in indices)
     a = [j == 7 for j in range(len(source_view))]
     b = [0, 0, 0, 1, 0]
@@ -5412,6 +5422,8 @@ def check_grouped_formula_fits():
     noisy_states, retained = plan.make_measurement(scale=2.**-12, retain_moments=True)(records)
     assert noisy_states == plan.fit_from_moments(retained) == retained.fit(0)
     assert retained.noise.scale_source == 'measurement'
+    assert tuple(map(float.hex, retained.noise.view(retained.noise._draw))) == tuple(map(float.hex, retained.statistics))
+    assert moments.noise._draw == tuple(expected_physical)
     scaled, = plan.moments_from_release([v/16 for v in expected_physical]).fit(0)
     assert scaled == state  # The released row mass is positive and below one.
     fixed_plan = dp.LinearModel("y ~ x", **settings).plan()
@@ -5429,9 +5441,33 @@ def check_grouped_formula_fits():
     ]:
         fitted, = plan.moments_from_release(plan.transformation(fixture)).fit(0)
         assert fitted.variance_components.status == status and math.isfinite(fitted.intercept_[0])
+    from opendp._backend import _Code
     legacy = dp.grouped_moments_domain(bounds, max_units=12, max_rows_per_unit=4)
-    legacy_plan = model.plan(legacy)
-    assert legacy_plan.transformation([[(0, fields) for _, fields in unit] for unit in records]) == expected_physical
+    packed_person = model.plan(legacy)
+    logical_person = model._fit_plan(legacy, packed_person.transformation.input_metric, packed=False)
+    # Scalar record keys are not equality keys. Keep a wide key and an empty
+    # unit in the fixture while both representations use protected-unit boundaries.
+    scalar_records = [[((1 << 64) - 1 if j % 2 == 0 else j, fields)
+                       for j, (_, fields) in enumerate(unit)] for unit in records] + [[]]
+    assert packed_person.transformation._input_space._carrier == _Code.MOMENT_BATCH
+    assert logical_person.transformation._input_space._carrier != _Code.MOMENT_BATCH
+    pack = lambda xs: tuple(struct.pack('=d', x) for x in xs)
+    physical = packed_person.transformation(scalar_records)
+    assert pack(physical) == pack(logical_person.transformation(scalar_records)) == pack(expected_physical)
+    for d in (0, 1, 2):
+        assert packed_person.transformation.map(d) == logical_person.transformation.map(d)
+    for scale in (0., 64.):
+        measured = packed_person.make_measurement(scale=scale, retain_moments=True)
+        reference = logical_person.make_measurement(scale=scale, retain_moments=True)
+        for d in (0, 1, 2):
+            assert measured.map(d).delta([0., 1., 512.]) == reference.map(d).delta([0., 1., 512.])
+    state, retained = packed_person.make_measurement(scale=0., retain_moments=True)(scalar_records)
+    reference_state, reference_draw = logical_person.make_measurement(scale=0., retain_moments=True)(scalar_records)
+    assert state == reference_state == logical_person.fit_from_moments(retained)
+    assert pack(retained.statistics) == pack(reference_draw.statistics)
+    assert logical_person.project_moments(retained).noise.shares_draw(retained.noise)
+    with raises(OverflowError):
+        packed_person.transformation([[(-1, scalar_records[0][0][1])]])
 
     # Use this same nonzero physical vector in R. Refit overlapping logical
     # consumers by selecting from the source view, including covariance.
@@ -5442,6 +5478,12 @@ def check_grouped_formula_fits():
     assert math.isclose(perturbed.variance_components.residual, .10046844408769004, abs_tol=2e-13)
     intercept = dp.LinearModel("y ~ 1 + (1 | person)", **settings).plan()
     selected = intercept.project_moments(released)
+    from unittest.mock import patch
+    model.moments_ = released
+    with patch("opendp.fitting._grouped_linear_plan", side_effect=AssertionError("projection compiled a workload")):
+        logical = model.project("y ~ 1 + (1 | person)")
+    assert logical.statistics == selected.statistics
+    assert logical.noise.shares_draw(released.noise) and logical.fit(0) == selected.fit(0)
     assert selected.noise.view.size == released.noise.view.size == 10
     assert selected.noise.scale == released.noise.scale == .25
     u, v = [1,0,0,0,0,0,0], [1] + [0]*12
@@ -5535,7 +5577,10 @@ def check_formula_residual_crossproducts():
         b = np.vstack((fit.intercept_, np.array(fit.coef_).T))
         expected = np.array(s.response_gram) - b.T@cross - cross.T@b + b.T@g@b
         np.testing.assert_allclose(retained.residual_crossproducts(fit), expected, atol=1e-12)
-    projected = estimator.project("b ~ x * z", response_gram=True)
+    from unittest.mock import patch
+    with patch("opendp.fitting._compile_fit", side_effect=AssertionError("projection compiled a workload")):
+        projected = estimator.project("b ~ x * z", response_gram=True)
+    assert projected.noise.shares_draw(retained.noise)
     np.testing.assert_allclose(projected.residual_crossproducts(projected.fit(2.)[0]),
                                [[retained.residual_crossproducts(retained.fit(2.)[0])[1][1]]], atol=1e-12)
 
@@ -5557,6 +5602,17 @@ def check_joint_formula_fits():
     physical = plan.transformation(rows)
     assert len(physical) == 15 and reorder.transformation(rows) == physical
     assert plan.transformation.map(1) == reorder.transformation.map(1)
+    # Both reverse regressions cover the same six moments, but in different
+    # formula order. The physical draw and calibration must not follow that order.
+    mutual = [dp.LinearModel("y ~ x"), dp.LinearModel("x ~ y")]
+    forward = compile_fit(domain, models=mutual, response_gram=True)
+    backward = compile_fit(domain, models=mutual[::-1], response_gram=True)
+    forward_draw = forward.transformation(rows)
+    assert len(forward_draw) == 6 and forward_draw == backward.transformation(rows)
+    for d in (0, 1, 2):
+        assert forward.transformation.map(d) == backward.transformation.map(d)
+    shared = forward.moments_from_release(forward_draw, scale=.25)
+    assert forward.fit_from_moments(shared) == backward.fit_from_moments(shared)[::-1]
     dense = compile_fit(domain, models=[dp.LinearModel("y + u ~ x + z + w")])
     assert len(dense.transformation(rows)) == 18
     draw = [v+(i+1)/1024 for i, v in enumerate(physical)]

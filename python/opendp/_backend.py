@@ -683,10 +683,16 @@ def _encode_moment_batch(space, data):
     columns = [bytearray() for _ in roles]
     key_columns = [column for column, role in zip(columns, roles, strict=True) if role != 2]
     offsets = [0] if segmented else None
+    scalar_keys = (segmented and isinstance(space._declared_domain, MomentGroupedDomain)
+                   and not space._declared_domain.shared_inner)
+    if scalar_keys and key_columns:
+        raise ValueError("Scalar-key person fits use protected-unit boundaries, not key columns")
     n = 0
     for unit in data if segmented else (data,):
         for record in unit:
             keys, fields = record if segmented else ((), record)
+            if scalar_keys:
+                _word(keys)  # Validate the legacy host input; the reducer does not use it.
             if key_columns and len(keys) != len(key_columns):
                 raise ValueError("Expected one key per declared discrete column")
             for column, key in zip(key_columns, keys if key_columns else (), strict=True):

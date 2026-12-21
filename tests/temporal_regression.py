@@ -215,10 +215,21 @@ def check_temporal_regression():
     fitted = context.query().sklearn(model).release()
     with patch.object(type(fitted), 'plan', side_effect=AssertionError('replanning unchanged fit')):
         assert fitted.refit() == fitted.state_
-    refitted = fitted.refit(ar1)
+    from opendp import fitting
+    call = fitting._call
+
+    def logical_only(name, *args):
+        assert name not in ('make_temporal_fit_layout', 'fit_plan_info')
+        return call(name, *args)
+
+    with patch.object(fitting, '_call', side_effect=logical_only):
+        visible = fitted.project(ar1)
+        refitted = fitted.refit(ar1)
+        assert visible.noise.shares_draw(fitted.moments_.noise)
+        assert visible._plan.fit_from_moments(visible) == (refitted,)
+        rejects(lambda: fitted.refit('y ~ lag(y,3)'))
     rejects(lambda: fitted.predict_temporal([(1,{'id':'a'})],[(0,{'id':'b','y':1})],equation='ar1'))
     rejects(lambda: refitted.predict_temporal([(1,{'id':'a'})],[(0,{'id':'b','y':1})]))
-    rejects(lambda: fitted.refit('y ~ lag(y,3)'))
     assert len(context.current_privacy_loss()) == 1 and not context.remaining_privacy_loss()
 
     # An independently constructed common-window design, including lagged

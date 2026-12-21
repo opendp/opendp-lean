@@ -390,12 +390,17 @@ private def sparseOverflowIsolation : Bool := Id.run do
 open OpenDP.Dynamic in
 private def retainedStrictFailure : Bool := Id.run do
   let solve := fun _ => none
-  let finish := fitAfterNoise (.mk .nat 7) 1 [[(0,1)]] solve
-  let good := Value.mk .f64Array ⟨#[1.]⟩
-  let bad := Value.mk .f64Array ⟨#[momentUnavailableSlot]⟩
+  let finish := fitAfterNoise (.mk .nat 7) 2 [[(0,1),(1,1)],[(0,1)]] solve
+  let small : Float := 1.0 / 18014398509481984.0
+  let good := Value.mk .f64Array ⟨#[1.,small]⟩
+  let bad := Value.mk .f64Array ⟨#[1.,momentUnavailableSlot]⟩
   match finish true good, finish false good, finish true bad with
-  | .optional (some (.product (.optional none) (.product tag stats))), .optional none, .optional none =>
-    tag.as .nat == some 7 && (stats.as .f64Array).any (fun v => v.data == #[1.])
+  | .optional (some (.product (.optional none) (.product (.product tag stats) draw))),
+      .optional none, .optional none =>
+    tag.as .nat == some 7 && (stats.as .f64Array).any (fun v => v.data == #[1.,1.]) &&
+      (draw.as .f64Array).any (fun v => v.data.map Float.toBits == #[Float.toBits 1.,small.toBits]) &&
+      -- The exact difference of the two decoder rows is lost in the rounded cache.
+      (fitDecodeSlots? 2 [[(1,1)]] draw).any (fun v => v.data.map Float.toBits == #[small.toBits])
   | _,_,_ => false
 
 #guard retainedStrictFailure
@@ -739,9 +744,8 @@ private def packedFactorParity (fixed reverse : Bool) : Option Bool := do
     predictions.mapM (fun v => (v.as .f64Array).map (fun a => a.data.map Float.toBits))
   let smaller ← fs.expand? d ⟨[(2,0)],[[x],[t],[u]],true,none,true⟩
   let smallerTag : FitPlanLayout := ⟨.linear smaller,none,some fs⟩
-  let target ← ffiMakeFitLayout packedSpace (fitPlanLayoutValue smallerTag) extra
-  let changed ← ffiMakeFitLayout packedSpace (fitPlanLayoutValue
-    { smallerTag with factor := some ⟨[{a with other := 0},b]⟩ }) extra
+  let target := fitPlanLayoutValue smallerTag
+  let changed := fitPlanLayoutValue { smallerTag with factor := some ⟨[{a with other := 0},b]⟩ }
   let jointTag := jointFitLayoutValue ⟨[l,smaller],some ⟨.linear l,none,some fs⟩,none⟩
   let joint ← ffiMakeFitLayout packedSpace jointTag extra
   let jointOld ← ffiMakeFitLayout legacySpace jointTag extra
@@ -757,7 +761,7 @@ private def packedFactorParity (fixed reverse : Bool) : Option Bool := do
   return l.design.terms.length == 7 && (← linearState? model).rank == 7 &&
     packed.data.map Float.toBits == ordinary.data.map Float.toBits && w == w' && decoder == decoder' &&
     bits model == bits model' && (predict true).isSome && predict true == predict false &&
-    (ffiProjectFitMoments p released).isSome && (ffiRefitLinear target (← proj.first) penalties).isSome &&
+    (ffiProjectFitMoments tag released).isSome && (ffiRefitLinearTarget target (← proj.first) penalties).isSome &&
     (ffiProjectFitMoments changed jointRelease).isNone &&
     j.data.map Float.toBits == j'.data.map Float.toBits && jw == jw' && jrows == jrows' &&
     [0,1,2].all (fun k => mapAt p k == mapAt old k && mapAt joint k == mapAt jointOld k) &&

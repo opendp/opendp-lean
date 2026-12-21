@@ -199,7 +199,10 @@ stability reference, not a runtime fallback. A custom Lean block without an
 indexed executor can still use the explicit logical calendar program.
 
 Python and R formula plans use packed input for ordinary rows and shared-person
-fits, including mixed and temporal plans. Python direct array fits also use
+fits, including mixed and temporal plans. Python standalone person-only fits
+on scalar-key grouped domains also use packed input. They retain protected-unit
+boundaries and the existing logical fit schema, but do not transmit the
+unused scalar row keys. Python direct array fits also use
 packed input. Their clipping stage caches each guarded row once and emits a
 contiguous batch with unchanged row order and schema. The fold reads that
 batch directly. This removes the intermediate logical row list, not the
@@ -207,9 +210,7 @@ clipping workspace or the second numeric buffer. Python estimator
 `make_measurement` continues to accept the declared logical domain for existing
 `Context` compositions. The accountant and any preceding transformation use
 that native carrier: equal field bounds do not make a packed measurement
-chainable to a logical transformation. Changing the Python default would
-require a checked carrier conversion or an explicitly packed input space, not
-just replacing the host domain metadata. The Python estimator fixture checks
+chainable to a logical transformation. The Python estimator fixture checks
 both a standalone query and one following a calendar pack with a `2*d`
 stability map. They match the packed direct fit's privacy map at the same
 allowance and effective distance, but native chaining rejects substituting
@@ -223,7 +224,6 @@ The remaining logical private-input routes are intentional:
 | Caller | Why the logical carrier remains |
 | --- | --- |
 | Python estimator `make_measurement`, including `Context` | It must compose with the caller's declared native domain and preceding transformations. |
-| Non-shared grouped fits in Python and R | They use the existing grouped carrier, not the packed shared-person slice layout. |
 | Explicit logical workload constructors and custom Lean calendar blocks | Callers select those carriers explicitly; custom calendar blocks may have no certified indexed executor. A packed calendar never falls back to them. |
 
 Python and R construct fitted measurements through `make_checked_fit`. Lean
@@ -242,7 +242,13 @@ or shared draw identity. Retained noise metadata distinguishes measured scales
 from caller-supplied ones. Projections preserve the root's in-memory identity;
 separate imports receive different identities, even for bit-identical draws.
 Python's `FitMomentNoise.shares_draw` checks identity separately from geometry,
-and R carries the opaque identity in `noise$draw_identity`.
+and R carries the opaque identity in `noise$draw_identity`. All retained fit
+kinds keep one immutable physical draw with that identity. Ordinary and
+standalone grouped releases also keep the checked, rounded logical statistics
+already produced by native decoding. This cache preserves the existing fit,
+projection, and diagnostic rounding boundaries without decoding a fresh result
+again in the host. In particular, a panel or offset computed from previously
+rounded statistics is not silently replaced by a one-round physical read.
 
 The fitting boundary now has one fresh-fit constructor (`make_checked_fit`).
 `make_fit_layout`, `make_grouped_linear_layout`, `make_mixed_fit_layout` /
@@ -252,7 +258,17 @@ workload (`bind_fit_layout` or `bind_mapped_fit_layout`). Statistics-only
 execution uses `make_fit_moment_release` or a compiled transformation followed
 by Gaussian noise. Retained-data operations are separate: `project_fit_moments`,
 `mixed_fit_selection`, `mixed_panel_projection`, and `temporal_fit_selection`
-do not solve; `fit_plan_released_moments`, `refit_linear`, `refit_mixed_release`,
+do not solve. Ordinary and grouped formula projection encode only a checked
+logical target (`fit_projection_target` or `grouped_projection_target`);
+`project_fit_moments` binds it directly against the visible release. These
+projection routes do not build a target transformation or calculate sensitivity.
+Temporal formula projection and refit likewise bind public lag windows and
+logical equation requirements without compiling a target reduction. Refits
+select from the visible windows first, then read the corresponding rows of the
+original physical draw; hidden root windows are not eligible.
+Covering formula candidates are compared by design, clip, and factor metadata
+rather than request order; the fitting results still follow request order.
+`fit_plan_released_moments`, `refit_linear`, `refit_linear_target`, `refit_mixed_release`,
 `refit_mixed_panel`, and `fit_temporal_release` solve without reading private
 input or drawing noise. Ordinary covering and joint refits check all consumer
 requirements against the visible tag before solving and read the summaries

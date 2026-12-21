@@ -174,12 +174,26 @@ def FitConsumers.coveredByReader (c : FitConsumers) (source : FitSummaryReader) 
 def FitConsumers.coveredBy (c : FitConsumers) (source : FitPlanLayout) : Bool :=
   c.coveredByReader source.summaryReader
 
-/-- Search the requested layouts, preferring the formula encoding for
-    equivalent mixed layouts. -/
+def compareFormulaLayouts (a b : FitPlanLayout) : Ordering :=
+  letI {α β : Type} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+  let designKey (d : LinearFitDesign) := (d.responses,d.terms,d.weight,d.intercept,d.responseGram)
+  let clipKey (c : DesignClip) := (c.radius,c.center.toList,c.scale.toList)
+  let factorKey (f : FitFactor) := (f.column,f.name,f.levels,f.reference,f.other)
+  match a.source,b.source with
+  | .linear x,.linear y =>
+    (compare (designKey x.design) (designKey y.design)).then
+      ((compare (a.clip.map clipKey) (b.clip.map clipKey)).then
+        (compare (a.factor.map (·.factors.map factorKey)) (b.factor.map (·.factors.map factorKey))))
+  | _,_ => .eq
+
+/-- Select the canonical covering formula layout without reordering consumers.
+    A vector layout is the fallback when no formula layout covers the request. -/
 def FitConsumers.coveringLayout? (c : FitConsumers) : Option FitPlanLayout :=
   let formulas := c.linear.map LinearFitConsumer.tag ++ c.linear.flatMap LinearFitConsumer.auxiliary
-  let vector := c.vector.toList.map (fun (l,_) => ⟨.vector l,none,none⟩)
-  (formulas ++ vector).find? c.coveredBy
+  let best := formulas.foldl (fun best tag =>
+    if c.coveredBy tag && best.all (fun incumbent => compareFormulaLayouts tag incumbent == .lt) then
+      some tag else best) none
+  best <|> (c.vector.map (fun (l,_) => ⟨.vector l,none,none⟩)).filter c.coveredBy
 
 def FitConsumers.fit? (c : FitConsumers) (select : FitPlanLayout → Option FitSummary) :
     Option (List (Option MomentFitState) × List (Option LinearFitState)) := do
