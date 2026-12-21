@@ -4,6 +4,8 @@ public import OpenDP.Dynamic.PackedNested
 public import OpenDP.Dynamic.RecursiveRegistry
 public import OpenDP.InteractiveLeaves
 public import OpenDP.Protocols.Startup
+import all OpenDP.Dynamic.RegistryGrowth
+import all OpenDP.Dynamic.Definitions
 
 @[expose] public section
 
@@ -62,6 +64,16 @@ theorem SerialChildRequest.ObservationSound.ofPolicy {o : PackedOdometer} {m : B
     (policy : o.input.SerialPolicySound map d (m.remaining m.initial) m.charge) :
     start.ObservationSound m d :=
   ⟨initialized,binding,fun e g x y mapped => policy e g x y ((same e).symm.trans mapped)⟩
+
+/-- Attaching the filter evidence changes only the packed observation, not
+    the typed initializer, installed binding or executable map. -/
+theorem SerialChildRequest.ObservationSound.withFilterObservation {o : PackedOdometer}
+    {m : BudgetChildMode} {d : Metric.Distance o.input.kind.M} {start : SerialChildRequest o m.Slot}
+    (sound : start.ObservationSound m d) (attached : FilterSerialObservation start.packed.input start.packed.value) :
+    (start.withFilterObservation attached).ObservationSound m d := by
+  refine ⟨sound.initialized,sound.binding,?_⟩
+  unfold SerialChildRequest.publicMap SerialChildRequest.withFilterObservation PackedMeasurement.withFilterObservation
+  exact sound.policy
 
 theorem SerialChildRequest.ObservationSound.protocolMap {o : PackedOdometer} {m : BudgetChildMode}
     {d : Metric.Distance o.input.kind.M} {start : SerialChildRequest o m.Slot}

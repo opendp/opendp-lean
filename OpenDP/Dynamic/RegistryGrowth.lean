@@ -297,6 +297,16 @@ def SerialChildRequest.fixed (o : PackedOdometer) (d : Metric.Distance o.input.k
     exact hr
 
 /-- The observation changes neither the typed start nor its installed handle. -/
+@[no_expose] def SerialChildRequest.withFilterObservation {o : PackedOdometer} {S : Type}
+    (q : SerialChildRequest o S) (sound : FilterSerialObservation q.packed.input q.packed.value) :
+    SerialChildRequest o S :=
+  { q with
+    packed := q.packed.withFilterObservation sound
+    key := by unfold PackedMeasurement.withFilterObservation; exact q.key
+    compatible := by unfold PackedMeasurement.withFilterObservation; exact q.compatible
+    eval_allocated := by unfold PackedMeasurement.withFilterObservation; exact q.eval_allocated }
+
+/-- The observation changes neither the typed start nor its installed handle. -/
 abbrev SerialChildRequest.withFixedObservation {o : PackedOdometer} {S : Type}
     (q : SerialChildRequest o S) (sound : FixedSerialObservation q.packed.input q.packed.value) :
     SerialChildRequest o S :=

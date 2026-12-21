@@ -4,6 +4,7 @@ public import OpenDP.Dynamic.RecursiveMixedRDP
 public import OpenDP.Dynamic.PackedBudgetLeaves
 import all OpenDP.Dynamic.Core
 import all OpenDP.Dynamic.Definitions
+import all OpenDP.Dynamic.RegistryGrowth
 
 @[expose] public section
 
@@ -64,6 +65,24 @@ theorem exactRDPFilterStart_observationSound {o : PackedOdometer} {d : Metric.Di
     (exactRDPFilterStart o d caps delta initial checked).key)
     (o.input.exactRDPPolicy d caps delta initial valid builtin)
 
+private abbrev checkedExactRDPStart (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    {orders : Array Numerics.Binary64} (caps : Vector Rat orders.size) (delta : Rat)
+    (initial : RDPFilterState orders) (valid : exactRDPInitial orders caps delta = some initial) (checked) :=
+  (exactRDPFilterStart o d caps delta initial checked).withFilterObservation
+    (packOdometerFilter_observation o d initial (fun state g => state.addRDPWithin g caps delta)
+      (fun e => exactRDPFilterMap orders caps (fun e => o.input.covers e d) e delta)
+      (o.input.exactRDPPolicy d caps delta initial valid))
+
+theorem packExactRDPFilter_observationSound (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    {orders : Array Numerics.Binary64} (caps : Vector Rat orders.size) (delta : Rat)
+    (initial : RDPFilterState orders) (valid : exactRDPInitial orders caps delta = some initial)
+    (builtin : o.input.kind.Builtin)
+    (checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
+    (packExactRDPFilter o d caps delta initial valid).SerialObservationSound o
+      (BudgetChildMode.filter o initial (fun state g => state.addRDPWithin g caps delta)) d :=
+  ⟨checkedExactRDPStart o d caps delta initial valid checked,rfl,
+    (exactRDPFilterStart_observationSound caps delta initial valid builtin checked).withFilterObservation _⟩
+
 /-- Checked ABI arguments build exactly the initializer used by the leaf
     theorem, with no replacement of the public map or charge function. -/
 theorem exactRDPFilterStart_builder (o : PackedOdometer) (distance : Value)
@@ -115,19 +134,21 @@ theorem ffiMakeExactRDPFilter_view (o : PackedOdometer) (distance : Value)
         (run.mutex x).atState (serialSlot (0,initial,[])) u := by
   dsimp only
   let caps : Vector Rat (xs.map Numerics.ofFloat).size := ⟨rs.toArray,size⟩
-  let start := exactRDPFilterStart o d caps delta initial checked
+  let start := checkedExactRDPStart o d caps delta initial validated checked
   have builtStart : ffiMakeExactRDPFilter (.odometer o) distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits =
       .ok (packExactRDPFilter o d caps delta initial validated) :=
     exactRDPFilterStart_builder o distance d decoded xs ys rs bounds size bits delta slack initial validated
   have eq := Except.ok.inj (built.symm.trans builtStart)
   subst p
   have space : start.packed.inputSpace = o.input := exactRDPFilterStart_inputSpace o d caps delta initial checked
-  refine ⟨⟨space,builtin,(exactRDPFilterStart_observationSound caps delta initial validated builtin checked).protocolMap space,
+  have sound : start.ObservationSound
+      (BudgetChildMode.filter o initial (fun state g => state.addRDPWithin g caps delta)) d :=
+    (exactRDPFilterStart_observationSound (d := d) caps delta initial validated builtin checked).withFilterObservation _
+  refine ⟨⟨space,builtin,sound.protocolMap space,
     run.view_eq initial⟩,?_⟩
   intro x v read
   obtain ⟨h,s,u,opened,allocated,idle⟩ := allocate x
   refine ⟨u,?_,idle⟩
-  rw [packExactRDPFilter,packCheckedFilter_invoke]
   exact start.invoke_allocated x v (readMember_rekey _ _ space start.key v x.val read)
     (before x) s u h opened (run.cell x) allocated
 
@@ -156,9 +177,13 @@ theorem ffiMakeExactRDPFilter_reportMap (o : PackedOdometer) (distance : Value)
   have eq := Except.ok.inj (built.symm.trans
     (exactRDPFilterStart_builder o distance d decoded xs ys rs bounds size bits delta slack initial validated))
   subst p
-  let space := exactRDPFilterStart_inputSpace o d ⟨rs.toArray,size⟩ delta initial checked
-  refine ⟨space,?_⟩
-  exact (exactRDPFilterStart_observationSound _ delta initial validated builtin checked).protocolMap_reports space catalogue
+  let caps : Vector Rat (xs.map Numerics.ofFloat).size := ⟨rs.toArray,size⟩
+  let start := checkedExactRDPStart o d caps delta initial validated checked
+  have space : start.packed.inputSpace = o.input := exactRDPFilterStart_inputSpace o d caps delta initial checked
+  have sound : start.ObservationSound
+      (BudgetChildMode.filter o initial (fun state g => state.addRDPWithin g caps delta)) d :=
+    (exactRDPFilterStart_observationSound (d := d) caps delta initial validated builtin checked).withFilterObservation _
+  exact ⟨space,sound.protocolMap_reports space catalogue⟩
 
 private theorem exactRDPFilterStart_map (o : PackedOdometer) (d e : Metric.Distance o.input.kind.M)
     {orders : Array Numerics.Binary64} (caps : Vector Rat orders.size) (delta : Rat) (initial : RDPFilterState orders)

@@ -184,11 +184,13 @@ example (bits deltaBits : UInt64) (budget : Rat × Rat)
     (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (r : PackedMeasurement)
     (made : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits 0 = .ok r) :
-    (match r.observation with | .filterSerial _ => true | _ => false) = true := by
+    r.SerialObservationSound o (BudgetChildMode.filter o (budget.1,1) (scalarDPFilterCharge budget.2)) d ∧
+      (match r.observation with | .filterSerial _ => true | _ => false) = true := by
   have built : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits 0 =
       .ok (packScalarDPFilter o d budget valid) :=
     scalarFilterStart_builder o (.mk .nat 1) d (by rfl) bits deltaBits budget cost slack valid 0
   have same := Except.ok.inj (made.symm.trans built)
+  refine ⟨same.symm ▸ packScalarDPFilter_observationSound o d budget valid serialBuiltin (by rfl),?_⟩
   exact (congrArg (fun m : PackedMeasurement => match m.observation with
     | .filterSerial _ => true | _ => false) same).trans rfl
 
@@ -199,11 +201,13 @@ example (bits deltaBits : UInt64) (budget : Rat × Rat)
     (valid : 0 ≤ budget.1 ∧ 0 ≤ budget.2 ∧ budget.2 < 1)
     (mode : UInt8) (nonzero : (mode != 0) = true) (r : PackedMeasurement)
     (made : ffiMakeScalarPrivacyFilter (.odometer o) (.mk .nat 1) bits deltaBits mode = .ok r) :
-    (match r.observation with | .filterSerial _ => true | _ => false) = true := by
+    r.SerialObservationSound o (BudgetChildMode.filter o (budget.1,1) (zCDPFilterCharge budget.2)) d ∧
+      (match r.observation with | .filterSerial _ => true | _ => false) = true := by
   have built := scalarFilterStart_builder o (.mk .nat 1) d (by rfl)
     bits deltaBits budget cost slack valid mode
   simp only [nonzero,ite_true] at built
   have same := Except.ok.inj (made.symm.trans built)
+  refine ⟨same.symm ▸ packScalarZCDPFilter_observationSound o d budget valid serialBuiltin (by rfl),?_⟩
   exact (congrArg (fun m : PackedMeasurement => match m.observation with
     | .filterSerial _ => true | _ => false) same).trans rfl
 
@@ -274,10 +278,14 @@ example (xs ys : Array Float) (rs : List Rat) (bounds : ys.toList.mapM decodeFlo
     (validated : exactRDPInitial (xs.map Numerics.ofFloat) ⟨rs.toArray,size⟩ delta = some initial)
     (r : PackedMeasurement)
     (made : ffiMakeExactRDPFilter (.odometer o) (.mk .nat 1) (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) bits = .ok r) :
-    (match r.observation with | .filterSerial _ => true | _ => false) = true := by
+    r.SerialObservationSound o
+      (BudgetChildMode.filter o initial (fun state g => state.addRDPWithin g ⟨rs.toArray,size⟩ delta)) d ∧
+      (match r.observation with | .filterSerial _ => true | _ => false) = true := by
   have built := exactRDPFilterStart_builder o (.mk .nat 1) d (by rfl)
     xs ys rs bounds size bits delta slack initial validated
   have same := Except.ok.inj (made.symm.trans built)
+  refine ⟨same.symm ▸ packExactRDPFilter_observationSound o d ⟨rs.toArray,size⟩ delta initial validated
+    serialBuiltin (by rfl),?_⟩
   exact (congrArg (fun m : PackedMeasurement => match m.observation with
     | .filterSerial _ => true | _ => false) same).trans rfl
 

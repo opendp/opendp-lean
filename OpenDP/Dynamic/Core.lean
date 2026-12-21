@@ -2484,6 +2484,16 @@ theorem PackedOdometer.ffiFilterReport_error (o : PackedOdometer)
   packQueryable o.input privacy (fun x hx =>
     (o.restrict dIn).spawn x hx initial (fun m => m dIn) charge)
 
+private theorem packOdometerFilter_observation (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
+    (policy : o.input.kind.Builtin → o.input.SerialPolicySound
+      (fun e => match privacy e with | some g => .ok g | none => .error .invalidDistance)
+      d initial charge) :
+    FilterSerialObservation (packOdometerFilter o d initial charge privacy).input
+      (packOdometerFilter o d initial charge privacy).value :=
+  ⟨o,rfl,R,d,initial,charge,privacy,rfl,policy⟩
+
 @[no_expose] private def packCheckedFilter (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (initial : R) (charge : R → PrivacyGuarantee → Option R)
     (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee)
@@ -2491,7 +2501,7 @@ theorem PackedOdometer.ffiFilterReport_error (o : PackedOdometer)
       (fun e => match privacy e with | some g => .ok g | none => .error .invalidDistance)
       d initial charge) : PackedMeasurement :=
   (packOdometerFilter o d initial charge privacy).withFilterObservation
-    ⟨o,rfl,R,d,initial,charge,privacy,rfl,policy⟩
+    (packOdometerFilter_observation o d initial charge privacy policy)
 
 theorem packOdometerFilter_inputSpace (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (initial : R) (charge : R → PrivacyGuarantee → Option R)
@@ -3417,23 +3427,6 @@ theorem ffiMeasureCompose_certified (ps : Array PackedMeasurement) (r : PackedMe
 @[export odp_lean_measure_invoke]
 def ffiMeasureInvoke (p : PackedMeasurement) (v : Value) : EIO UInt64 Value :=
   EIO.adapt Error.code (p.invoke v)
-
-private theorem ffiMeasureInvoke_withFilterObservation (p : PackedMeasurement)
-    (sound : FilterSerialObservation p.input p.value) (v : Value) :
-    ffiMeasureInvoke (p.withFilterObservation sound) v = ffiMeasureInvoke p v := by
-  rcases p with ⟨k,program,observation⟩
-  unfold ffiMeasureInvoke PackedMeasurement.invoke PackedMeasurement.inputSpace
-    PackedMeasurement.withFilterObservation
-  dsimp only
-  cases PackedSpace.readMember ⟨k,program.inputDomain,program.inputMetric,program.inputCompatible⟩ v <;> rfl
-
-private theorem packCheckedFilter_invoke (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
-    (initial : R) (charge : R → PrivacyGuarantee → Option R)
-    (privacy : Metric.Distance o.input.kind.M → Option PrivacyGuarantee) (policy) (v : Value) :
-    ffiMeasureInvoke (packCheckedFilter o d initial charge privacy policy) v =
-      ffiMeasureInvoke (packOdometerFilter o d initial charge privacy) v := by
-  unfold packCheckedFilter
-  exact ffiMeasureInvoke_withFilterObservation _ _ _
 
 theorem ffiMeasureInvoke_ok (p : PackedMeasurement) (v : Value) (x : Domain.Carrier p.input.D)
     (hx : p.inputSpace.readMember v = .ok x) (w u : Void IO.RealWorld) (a : Value) :

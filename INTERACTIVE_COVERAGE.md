@@ -36,6 +36,11 @@ those native premises.
 | `ffiMakeScalarPrivacyFilter`, nonzero | Attached `FilterSerialObservation`; `ffiMakeScalarPrivacyFilter_approxZCDP_view`; same parameter checks, zCDP charge | `ffiMakeScalarPrivacyFilter_approxZCDP_reportMap` | `scalarZCDPFilterStart_contextualAsChild` | `scalarZCDPFilter_strong` |
 | `ffiMakeExactRDPFilter` | Attached `FilterSerialObservation`; `ffiMakeExactRDPFilter_view`; checked radius and `exactRDPInitial` on the decoded grid, caps and slack | `ffiMakeExactRDPFilter_reportMap` | `exactRDPFilterStart_contextualAsChild` | `exactRDPFilter_strong`, a common witness for the selected table |
 
+For each filter, `packScalarDPFilter_observationSound`,
+`packScalarZCDPFilter_observationSound`, or `packExactRDPFilter_observationSound`
+identifies the exact checked packed result with its typed start. The startup
+and report-map proofs use that start without discarding the attached evidence.
+
 Nesting uses the typed start and the parent's successful map/cost selection
 and distance-coverage premises in the named `contextualAsChild` theorem. The
 six `_view` results do **not** certify arbitrary nesting or ownership from an
