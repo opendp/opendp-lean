@@ -574,8 +574,11 @@ great_grandchild = result(lib.odp_queryable_eval, retained_grandchild, filter_m)
 expect_error(lib.odp_queryable_eval, 12, retained_grandchild, cheap)
 free_v(retained_grandchild)
 free_v(result(lib.odp_queryable_eval, great_grandchild, cheap))
-# A malformed report is public rejection, including after ancestor release.
+# Both argument rejections are public, including after ancestor release.
 expect_error(lib.odp_odometer_privacy_loss, 6, great_grandchild, v)
+outside = pack_nat(2)
+expect_error(lib.odp_odometer_privacy_loss, 5, great_grandchild, outside)
+free_v(outside)
 # A valid report on the live descendant still measures its own charge.
 leaf_loss = result(lib.odp_odometer_privacy_loss, great_grandchild, radius)
 assert lib.odp_realized_loss_fits(leaf_loss, 2, bits(4), bits(0.25), bits(0), c.byref(out)) == 0 and out.value == 0

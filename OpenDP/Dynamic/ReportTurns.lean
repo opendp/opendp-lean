@@ -120,4 +120,52 @@ theorem RecursiveRegistryRuntime.reportTurns_strongRenyiTable {o : PackedOdomete
   intro j
   exact_mod_cast j.property.2
 
+/-- A raw argument is replayed only for a path in the report catalogue.
+    `none` means no operation on a handle, not an ABI error. -/
+def RecursiveReports.rawTurnReply {o : PackedOdometer}
+    {node : RecursiveNode (ValidInput o.input.domain) Q A H} (reports : RecursiveReports o node)
+    (h : History Q A) (request : List Nat × Value) : ReportReply :=
+  (reports.replay h request.1).map fun desc => ReportDescriptor.reply (o := o) desc request.2
+
+/-- Raw reports are public turns, including malformed and out-of-radius
+    arguments on represented paths. They can precede any submission. -/
+noncomputable def RecursiveRegistryRuntime.rawReportTurns {o : PackedOdometer}
+    {node : RecursiveNode (ValidInput o.input.domain) Q A H} (run : RecursiveRegistryRuntime node)
+    (reports : RecursiveReports o node) (fallback : A) :=
+  (run.execution.protocol fallback).withPublicTurns reports.rawTurnReply
+
+/-- At a represented boundary a raw report agrees with the actual selected
+    native handle. An argument error leaves even the full world unchanged;
+    a successful argument check preserves the logical tree and frame. -/
+theorem RecursiveRegistryRuntime.rawReportTurn_after_prefix {o : PackedOdometer}
+    {node : RecursiveNode (ValidInput o.input.domain) Q A H} (run : RecursiveRegistryRuntime node)
+    (reports : RecursiveReports o node) (fallback : A) (x : ValidInput o.input.domain)
+    (log : History (Q ⊕ (List Nat × Value)) (A ⊕ ReportReply)) (seen stored : History Q A)
+    (s : node.Slot × node.Below) (nz : (run.rawReportTurns reports fallback).prefixState x log (seen,stored,s) ≠ 0)
+    (path : List Nat) (access : reports.Access x (run.root x) (run.bound x) True s (fun _ => True) path)
+    (distance : Value) (w : Void IO.RealWorld) (entry : (run.root x).mutex.atState s.1 w ∧ node.belowAt s.2 w) :
+    let port := reports.port access
+    let reply := ReportDescriptor.reply (o := o) port.descriptor distance
+    reports.rawTurnReply (publicTurnCalls log) (path,distance) = some reply ∧
+    ∃ u, ffiOdometerPrivacyLoss (.queryable port.handle) distance w =
+      EIO.ofExcept ((reply.map Value.realizedLoss).mapError Error.code) u ∧
+      ((run.root x).mutex.atState s.1 u ∧ node.belowAt s.2 u) ∧
+      ((o.filterReportDistance port.descriptor.1 distance).isOk = false → u = w) := by
+  obtain ⟨eq,base⟩ := (run.execution.protocol fallback).withPublicTurns_prefix reports.rawTurnReply x log seen (stored,s) nz
+  let port := reports.port access
+  have agree := congrFun (run.prefix_reports reports fallback x seen stored s base) path
+  have located := agree.symm.trans port.located
+  obtain ⟨u,call,⟨root,below,_⟩,unchanged⟩ := port.report distance w ⟨fun _ => entry.1,entry.2,trivial⟩
+  refine ⟨?_,u,call,⟨root trivial,below⟩,unchanged⟩
+  simp only [← eq,RecursiveReports.rawTurnReply,located,Option.map_some,port]
+
+/-- Finite adaptive schedules of raw public reports preserve the proven
+    transcript bound; this does not assert arbitrary native scheduling. -/
+theorem RecursiveRegistryRuntime.rawReportTurns_private {o : PackedOdometer}
+    {node : RecursiveNode (ValidInput o.input.domain) Q A H} (run : RecursiveRegistryRuntime node)
+    (reports : RecursiveReports o node) (fallback : A) (x y : ValidInput o.input.domain)
+    (g : PrivacyGuarantee) (h : node.spec.TranscriptPrivate x y g) :
+    (run.rawReportTurns reports fallback).TranscriptPrivate x y g :=
+  (run.execution.protocol fallback).withPublicTurns_private _ x y g (run.transcriptPrivate fallback x y g h)
+
 end OpenDP.Dynamic

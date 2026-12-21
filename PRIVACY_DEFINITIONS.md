@@ -400,12 +400,20 @@ configured filter leaves, using their accepted one-shot query maps.
 common good protocol for the annotated view.
 [`ReportTurns`](OpenDP/Dynamic/ReportTurns.lean) preserves these witnesses
 when the analyst schedules standalone covered reports at serial boundaries,
-including before the first stateful call. For a single allocated filter,
+including before the first stateful call. Its `rawReportTurn_after_prefix`
+links a raw report on a represented path to the selected native handle:
+argument errors preserve the whole entry world, and a checked report
+preserves the tree in its return world. `rawReportTurns_private` extends
+ordinary transcript privacy to finite adaptive schedules of these public
+turns. Missing paths mean no report operation, not a native error. For a
+single allocated filter,
 the [scalar](OpenDP/Dynamic/PackedBudgetLeaves.lean) and
 [exact common-grid Rényi](OpenDP/Dynamic/PackedRDPLeaves.lean) `reportMap`
 theorems cover raw ABI report arguments, including public rejection and
-accepted-map errors, with the unchanged constructor privacy map. They do
-not extend those raw-argument results to arbitrary routed schedules.
+accepted-map errors, with the unchanged constructor privacy map. The
+routed raw-turn theorem requires an access plan and frame at each
+represented boundary; it is not a native scheduler or a combined
+ownership-and-raw-report refinement.
 [`OwnershipTranscript`](OpenDP/Dynamic/OwnershipTranscript.lean) covers
 retain and release of descendant client tokens under the serial ABI
 ownership and frame contracts. [`OwnershipReports`](OpenDP/Dynamic/OwnershipReports.lean)

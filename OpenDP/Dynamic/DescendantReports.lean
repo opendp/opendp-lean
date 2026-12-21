@@ -17,19 +17,35 @@ local instance descendantReportMetric (k : SpaceKey) : Metric k.M := k.metricIns
     not an error from an attempted native call. -/
 abbrev ReportDescriptor (o : PackedOdometer) := Metric.Distance o.input.kind.M × List o.ChildMap
 
-/-- A checked snapshot on the actual selected handle, preserving the
-    whole incoming heap observation. No probability or scheduler law
-    is built into this operation. -/
+/-- Decode the raw ABI argument before replaying the public ledger. -/
+def ReportDescriptor.reply {o : PackedOdometer} (desc : ReportDescriptor o) (distance : Value) :
+    Except Error RealizedPrivacyLoss := do
+  let d ← o.filterReportDistance desc.1 distance
+  reportBudgetLedger desc.2 (· d)
+
+/-- A raw report on the actual selected handle, preserving the whole
+    incoming heap observation. No scheduler law is built into the port. -/
 structure RecursiveReportPort (o : PackedOdometer) (target : Option (ReportDescriptor o))
     (observe : Void IO.RealWorld → Prop) where
   descriptor : ReportDescriptor o
   located : target = some descriptor
   handle : PackedQueryable
-  snapshot : ∀ (distance : Value) (raw : o.input.kind.distance.denote), distance.readDistance o.input.kind = .ok raw →
-    o.input.covers (cast o.input.kind.distance_eq.symm raw) descriptor.1 = true →
-    ∀ w, observe w → ∃ u, ffiOdometerPrivacyLoss (.queryable handle) distance w = EIO.ofExcept
-      (((reportBudgetLedger descriptor.2 (· (cast o.input.kind.distance_eq.symm raw))).map
-        Value.realizedLoss).mapError Error.code) u ∧ observe u
+  report : ∀ distance w, observe w → ∃ u,
+    ffiOdometerPrivacyLoss (.queryable handle) distance w =
+      EIO.ofExcept (((ReportDescriptor.reply (o := o) descriptor distance).map Value.realizedLoss).mapError Error.code) u ∧
+    observe u ∧ ((o.filterReportDistance descriptor.1 distance).isOk = false → u = w)
+
+theorem RecursiveReportPort.snapshot {o : PackedOdometer} {target : Option (ReportDescriptor o)} {observe}
+    (port : RecursiveReportPort o target observe) (distance : Value) (raw : o.input.kind.distance.denote)
+    (hd : distance.readDistance o.input.kind = .ok raw)
+    (covered : o.input.covers (cast o.input.kind.distance_eq.symm raw) port.descriptor.1 = true)
+    (w : Void IO.RealWorld) (entry : observe w) :
+    ∃ u, ffiOdometerPrivacyLoss (.queryable port.handle) distance w = EIO.ofExcept
+      (((reportBudgetLedger port.descriptor.2 (· (cast o.input.kind.distance_eq.symm raw))).map
+        Value.realizedLoss).mapError Error.code) u ∧ observe u := by
+  obtain ⟨u,call,after,_⟩ := port.report distance w entry
+  refine ⟨u,?_,after⟩
+  simpa only [ReportDescriptor.reply,PackedOdometer.filterReportDistance,hd,Bind.bind,Except.bind,covered,ite_true] using call
 
 /-- The report interface is a separate proof-side capability. It neither
     changes the node's sampler nor puts private state into the report
@@ -215,17 +231,30 @@ def RecursiveBranch.Context.ReportPlan.port {o : PackedOdometer} {cfg : Recursiv
     (plan : ctx.ReportPlan below path) : RecursiveReportPort o (cfg.reportStored below ctx.state path) (ctx.atWorld ctx.state) := by
   cases plan with
   | here live frame =>
-    exact ⟨(cfg.radius,ctx.state.1.budget.2),rfl,ctx.owner.queryable,fun distance raw hd cov w entry =>
-      ctx.ffiReport_snapshot live distance raw hd cov w entry frame⟩
+    refine ⟨(cfg.radius,ctx.state.1.budget.2),rfl,ctx.owner.queryable,?_⟩
+    intro distance w entry
+    have call := o.ffiFilterReport_apply cfg.radius ctx.x.val ctx.x.property cfg.charge ctx.owner.cell distance w
+    rw [← ctx.bound] at call
+    cases checked : o.filterReportDistance cfg.radius distance with
+    | error e =>
+      exact ⟨w,by simpa only [ReportDescriptor.reply,checked,Bind.bind,Except.bind,Except.map,Except.mapError] using call,
+        entry,fun _ => rfl⟩
+    | ok d =>
+      obtain ⟨u,read,here⟩ := ctx.owner.mutex.snapshot (fun s => s.budget.2) ctx.state.1 w (entry.1 live)
+      refine ⟨u,?_,⟨fun _ => here,frame _ entry.2 read⟩,?_⟩
+      · rw [call,checked,read]
+        simp only [ReportDescriptor.reply,checked,Bind.bind,Except.bind]
+      · intro impossible
+        cases impossible
   | down k path i child hit bound access =>
     let childPort := (below i).port access
     refine ⟨childPort.descriptor,?_,childPort.handle,?_⟩
     · simpa only [RecursiveBranch.reportStored,hit,Option.bind_some] using childPort.located
-    · intro distance raw hd cov w entry
+    · intro distance w entry
       have split := (ctx.state.2.ownedAt_route (fun j => (cfg.child j).belowAt) k i child hit w).mp entry.2.1
-      obtain ⟨u,read,childAt,childBelow,root,others,ambient⟩ :=
-        childPort.snapshot distance raw hd cov w ⟨split.1,split.2.1,entry.1,split.2.2,entry.2.2⟩
-      refine ⟨u,read,root,?_,ambient⟩
+      obtain ⟨u,read,⟨childAt,childBelow,root,others,ambient⟩,unchanged⟩ :=
+        childPort.report distance w ⟨split.1,split.2.1,entry.1,split.2.2,entry.2.2⟩
+      refine ⟨u,read,⟨root,?_,ambient⟩,unchanged⟩
       exact (ctx.state.2.ownedAt_route (fun j => (cfg.child j).belowAt) k i child hit u).mpr ⟨childAt,childBelow,others⟩
 
 /-- Add covered root and descendant reports to a recursively configured

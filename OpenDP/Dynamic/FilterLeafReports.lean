@@ -175,11 +175,21 @@ def FilterLeafReportsConfig.reports {o : PackedOdometer} (cfg : FilterLeafReport
     intro x b bound live s ambient path access
     obtain ⟨liveProof,rfl,frame⟩ := access
     refine ⟨(cfg.radius,s.1.budget.2),by simp,b.queryable,?_⟩
-    intro distance raw hd covered w entry
-    obtain ⟨u,read,here⟩ := b.mutex.snapshot (fun t => t.budget.2) s.1 w (entry.1 liveProof)
-    refine ⟨u,?_,fun _ => here,trivial,frame _ entry.2.2 read⟩
+    intro distance w entry
     change b.queryable = o.bindFilterState cfg.radius x.val x.property cfg.charge b.cell at bound
-    rw [bound,o.ffiFilterReport_snapshot cfg.radius x.val x.property cfg.charge b.cell distance raw hd covered w]
-    erw [read]
+    have call := o.ffiFilterReport_apply cfg.radius x.val x.property cfg.charge b.cell distance w
+    rw [← bound] at call
+    cases checked : o.filterReportDistance cfg.radius distance with
+    | error e =>
+      exact ⟨w,by simpa only [ReportDescriptor.reply,checked,Bind.bind,Except.bind,Except.map,Except.mapError] using call,
+        entry,fun _ => rfl⟩
+    | ok d =>
+      obtain ⟨u,read,here⟩ := b.mutex.snapshot (fun t => t.budget.2) s.1 w (entry.1 liveProof)
+      refine ⟨u,?_,⟨fun _ => here,trivial,frame _ entry.2.2 read⟩,?_⟩
+      · rw [call,checked]
+        erw [read]
+        simp only [ReportDescriptor.reply,checked,Bind.bind,Except.bind]
+      · intro impossible
+        cases impossible
 
 end OpenDP.Dynamic
