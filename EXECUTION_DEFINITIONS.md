@@ -484,9 +484,13 @@ An additional mixed fixture allocates a third, typed filter cell after the
 ordinary read and second allocation. It uses `scalarDPFilterCharge`,
 `recordBudgetCharge`, `runBudgetCursor`, and `reportBudgetLedger`: a successful
 charge records the request once, a denial keeps the exact entry world, and
-filter and fixed-cell submissions preserve each other's slots. The two fixed
-cells still use the finite-use model, and the addressed ownership proof does
-not yet cover the filter cell. This is not the complete mixed-roster contract.
+filter and fixed-cell submissions preserve each other's slots. All three
+cells share one token book; `mixedReachedMatches` proves it stays in sync
+with ownership counts through mixed startup, retains, releases, and both
+kinds of submission. The filter checks token liveness before submission
+or reporting, independently of the cell's remaining budget. The two fixed
+cells still use the finite-use model. This is not the complete mixed-roster
+contract.
 The native specializations still leave runtime correspondence and ABI handle
 ownership as deployment premises. Separately, the mixed-roster C ABI test
 in `tests/ffi.py` exercises startup, admission, aliasing and release on the

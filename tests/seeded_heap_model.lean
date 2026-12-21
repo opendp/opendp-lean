@@ -552,19 +552,23 @@ private def addressReference (action : ReferenceAction) (b : TokenBook) (w : Wor
     Option (TokenBook × World) :=
   if k ∈ b.live j then (referenceTurn action j w).map fun u => (b.change action j k,u) else none
 
-private theorem addressReference_ok {b : TokenBook} {w : World} (matchBook : b.Matches w)
-    (reached : Reached w) {j k : Nat} (live : k ∈ b.live j) (action : ReferenceAction) :
-    ∃ u, addressReference action b w j k = some (b.change action j k,u) ∧
-      Reached u ∧ (b.change action j k).Matches u := by
+private theorem addressReference_matches {b : TokenBook} {w : World} (matchBook : b.Matches w)
+    {j k : Nat} (live : k ∈ b.live j) (action : ReferenceAction) :
+    ∃ u, referenceTurn action j w = some u ∧
+      addressReference action b w j k = some (b.change action j k,u) ∧
+      (b.change action j k).Matches u := by
   obtain ⟨size,unique,bound⟩ := matchBook j
   have positive : 0 < w.tokens j := size ▸ List.length_pos_of_mem live
   let n := w.tokens j - 1
   have count : refs.references j (n+1) w := by
     change w.tokens j = w.tokens j - 1 + 1
     omega
-  obtain ⟨u,step,atU,after,_,other⟩ := (reachedPort reached).1 action j n count
-  refine ⟨u,by simp [addressReference,live,step],atU,?_⟩
-  change u.tokens j = action.remaining n at after
+  let u := { w with tokens := Function.update w.tokens j (action.remaining n) }
+  have step : referenceTurn action j w = some u := by
+    change w.tokens j = n+1 at count
+    simp [referenceTurn,count,u]
+  refine ⟨u,step,by simp [addressReference,live,step],?_⟩
+  have after : u.tokens j = action.remaining n := Function.update_self ..
   intro i
   by_cases same : i = j
   · subst i
@@ -583,7 +587,14 @@ private theorem addressReference_ok {b : TokenBook} {w : World} (matchBook : b.M
       simp only [TokenBook.change,Function.update_self,List.length_erase_of_mem live,after,
         ReferenceAction.remaining]
       exact ⟨by omega,unique.erase _,fun a h => bound a (List.mem_of_mem_erase h)⟩
-  · cases action <;> simpa [TokenBook.change,Function.update_of_ne same,other i same] using matchBook i
+  · cases action <;> simpa [TokenBook.change,u,Function.update_of_ne same] using matchBook i
+
+private theorem addressReference_ok {b : TokenBook} {w : World} (matchBook : b.Matches w)
+    (reached : Reached w) {j k : Nat} (live : k ∈ b.live j) (action : ReferenceAction) :
+    ∃ u, addressReference action b w j k = some (b.change action j k,u) ∧
+      Reached u ∧ (b.change action j k).Matches u := by
+  obtain ⟨u,step,addressed,matching⟩ := addressReference_matches matchBook live action
+  exact ⟨u,addressed,reached.reference step,matching⟩
 
 private def addressSubmit (b : TokenBook) (w : World) (j k : Nat) (ω : Entropy.Stream) :
     Option ByteArray × World :=
@@ -698,6 +709,17 @@ private def mixedStartup (ω : Entropy.Stream) : ByteArray × World :=
     filter := some filterInitial
     tokens := Function.update w.tokens 2 1 })
 
+private def mixedBook : TokenBook :=
+  ⟨Function.update initialBook.live 2 [0],Function.update initialBook.next 2 1⟩
+
+private theorem mixedStartupMatches (ω : Entropy.Stream) : mixedBook.Matches (mixedStartup ω).2 := by
+  intro j
+  by_cases same : j = 2
+  · subst j
+    simp [mixedBook,mixedStartup]
+  · simp only [mixedBook,mixedStartup,Function.update_of_ne same]
+    exact initialMatches ω j
+
 private def filterCharge : FilterBudget → (PrivacyGuarantee × PrivacyGuarantee) → Option FilterBudget :=
   recordBudgetCharge (scalarDPFilterCharge (1/4))
 
@@ -744,6 +766,42 @@ private theorem filterSubmitFrame {w u : World} {ω : Entropy.Stream}
           simp only [Option.some.injEq,Prod.mk.injEq] at returned
           obtain ⟨_,rfl,_⟩ := returned
           exact ⟨rfl,rfl,rfl⟩
+
+-- Invalid tokens are distinct from budget denial and buffer exhaustion.
+-- In particular the filter ledger is never read through a dead alias.
+private def addressFilterSubmit (b : TokenBook) (w : World) (k : Nat) (ω : Entropy.Stream)
+    (q : PrivacyGuarantee × PrivacyGuarantee) (release : Compact.Sampler (Except E A)) :
+    Except Unit (Option (Except E (Option A) × World × Compact.Cursor)) :=
+  if k ∈ b.live 2 then .ok (filterSubmit w ω q release) else .error ()
+
+private def addressFilterReport (b : TokenBook) (w : World) (k : Nat) :
+    Except Unit (Option (Except Error RealizedPrivacyLoss) × World) :=
+  if k ∈ b.live 2 then .ok (filterReport w,w) else .error ()
+
+private theorem addressFilterSubmit_preserves {b : TokenBook} {w u : World} (matching : b.Matches w)
+    {k : Nat} {ω : Entropy.Stream} {q : PrivacyGuarantee × PrivacyGuarantee}
+    {release : Compact.Sampler (Except E A)} {result : Except E (Option A)} {residual : Compact.Cursor}
+    (returned : addressFilterSubmit b w k ω q release = .ok (some (result,u,residual))) :
+    k ∈ b.live 2 ∧ b.Matches u ∧ u.refs = w.refs ∧ u.locks = w.locks := by
+  unfold addressFilterSubmit at returned
+  split at returned
+  · rename_i live
+    obtain ⟨fixed,locks,counts⟩ := filterSubmitFrame (Except.ok.inj returned)
+    exact ⟨live,fun i => by simpa only [counts] using matching i,fixed,locks⟩
+  · contradiction
+
+private theorem addressFilterReport_live {b : TokenBook} {w : World} (matching : b.Matches w)
+    {k : Nat} (live : k ∈ b.live 2) {entry : FilterSlot} (present : w.filter = some entry)
+    (free : entry.busy = false) (unlocked : w.locks[2]? = some false) :
+    addressFilterReport b w k = .ok (some (reportBudgetLedger entry.budget.2 .ok),w) := by
+  have count : w.tokens 2 ≠ 0 := Nat.ne_of_gt ((matching 2).1 ▸ List.length_pos_of_mem live)
+  simp [addressFilterReport,live,filterReport,count,unlocked,present,BudgetSlot.ready,free]
+
+private theorem addressFilter_stale {b : TokenBook} {w : World} {k : Nat} (stale : k ∉ b.live 2)
+    (ω : Entropy.Stream) (q : PrivacyGuarantee × PrivacyGuarantee)
+    (release : Compact.Sampler (Except E A)) :
+    addressFilterSubmit b w k ω q release = .error () ∧ addressFilterReport b w k = .error () := by
+  simp [addressFilterSubmit,addressFilterReport,stale]
 
 private theorem filterCommitted {w : World} {entry : FilterSlot} {ω : Entropy.Stream}
     (owned : w.tokens 2 ≠ 0) (unlocked : w.locks[2]? = some false) (present : w.filter = some entry)
@@ -810,6 +868,53 @@ private theorem fixedSubmitFramesFilter {w u : World} {cell : Nat} {ω : Entropy
 #guard_msgs (whitespace := lax) in
 #print axioms filterCommitted
 
+-- Reachability in the mixed world uses the same token book for both slot
+-- kinds. Reports do not need a transition because they return no new world.
+private inductive MixedReached : TokenBook → World → Prop where
+  | startup (ω : Entropy.Stream) : MixedReached mixedBook (mixedStartup ω).2
+  | reference {b c w u action j k} : MixedReached b w →
+      addressReference action b w j k = some (c,u) → MixedReached c u
+  | fixed {b w u j k ω bytes} : MixedReached b w →
+      addressSubmit b w j k ω = (some bytes,u) → MixedReached b u
+  | filter {b w u k ω q release result residual} : MixedReached b w →
+      addressFilterSubmit b w k ω q (release : Compact.Sampler (Except Unit Sampling.Byte)) =
+        .ok (some (result,u,residual)) → MixedReached b u
+
+private theorem mixedReachedMatches {b : TokenBook} {w : World} (seen : MixedReached b w) : b.Matches w := by
+  induction seen with
+  | startup ω => exact mixedStartupMatches ω
+  | @reference b c w u action j k seen step ih =>
+    by_cases live : k ∈ b.live j
+    · obtain ⟨v,_,eq,matching⟩ := addressReference_matches ih live action
+      rw [step] at eq
+      cases eq
+      exact matching
+    · simp [addressReference,live] at step
+  | @fixed b w u j k ω bytes seen step ih =>
+    unfold addressSubmit at step
+    split at step
+    · unfold submitTurn at step
+      split at step
+      · cases step
+      · rename_i bytes' u' admitted
+        cases step
+        have counts := (admittedSource _ _ _ _ _ admitted).2.1
+        exact fun i => by simpa only [counts] using ih i
+    · cases step
+  | filter _ step ih => exact (addressFilterSubmit_preserves ih step).2.1
+
+/-- info: '_private.tests.seeded_heap_model.0.mixedReachedMatches' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms mixedReachedMatches
+
+/-- info: '_private.tests.seeded_heap_model.0.addressFilterReport_live' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms addressFilterReport_live
+
+/-- info: '_private.tests.seeded_heap_model.0.addressFilter_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms addressFilter_stale
+
 #eval show IO Unit from do
   let (ordinary,initialWorld) := mixedStartup (fun _ => 7)
   let some (a,w) := admittedTurn initialWorld 0 (fun _ => 11)
@@ -825,12 +930,19 @@ private theorem fixedSubmitFramesFilter {w u : World} {cell : Nat} {ω : Entropy
     pure (.ok b)
   let loss := PrivacyGuarantee.pureDP (Numerics.ofFloat 1)
   let excessive := PrivacyGuarantee.pureDP (Numerics.ofFloat 4)
-  let some (.ok (some sampled),v,residual) := filterSubmit u (fun _ => 88) (loss,loss) draw
-    | throw (IO.userError "filter failed to admit")
-  let some (.ok none,after,_) := filterSubmit v (fun _ => 99) (excessive,excessive) draw
+  let some (book,u) := addressReference .retain mixedBook u 2 0
+    | throw (IO.userError "filter retain failed")
+  let some (book,u) := addressReference .release book u 2 0
+    | throw (IO.userError "filter release failed")
+  unless !(addressFilterSubmit book u 0 (fun _ => 99) (loss,loss) draw).isOk &&
+      !(addressFilterReport book u 0).isOk do
+    throw (IO.userError "dropped filter token remained addressable")
+  let .ok (some (.ok (some sampled),v,residual)) := addressFilterSubmit book u 1 (fun _ => 88) (loss,loss) draw
+    | throw (IO.userError "filter failed to admit through the surviving alias")
+  let .ok (some (.ok none,after,_)) := addressFilterSubmit book v 1 (fun _ => 99) (excessive,excessive) draw
     | throw (IO.userError "filter failed to deny an unaffordable request")
-  let some (.ok report) := filterReport after
-    | throw (IO.userError "filter did not report")
+  let .ok (some (.ok report),_) := addressFilterReport book after 1
+    | throw (IO.userError "filter did not report through the surviving alias")
   unless sampled == 88 && residual.view == List.replicate 4095 88 &&
       report.approxDP == some (1,0) && after.stream 0 == 88 && after.offset == 4096 &&
       (after.filter.map fun slot => slot.budget.2.length) == some 1 && after.tokens 2 == 1 &&
