@@ -471,9 +471,11 @@ reached port preserves live cells during reference operations and preserves
 token counts across admitted calls. Every owned cell is unlocked and ready
 between reached calls. A budget report reads that cell without changing the
 world; denial and vacancy return the entry world without opening a source.
-The fixture retains a token, submits through it after dropping the original,
-and then drops the last token without reclaiming the cell. The stale cell
-cannot be submitted to or reported on, even with unspent budget.
+An explicit token table agrees with the world's ownership counts and
+resolves token IDs before submission or reporting. Dropping an ID leaves
+other aliases live, but later retains cannot reissue the dropped ID. The
+fixture checks both a dropped token with surviving aliases and one whose
+cell has no remaining owners, without relying on reclamation or spent budget.
 This covers a two-cell model, not the complete mixed-roster contract.
 The native specializations still leave runtime correspondence and ABI handle
 ownership as deployment premises. Separately, the mixed-roster C ABI test

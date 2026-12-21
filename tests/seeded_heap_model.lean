@@ -493,6 +493,151 @@ private theorem adjacentReturns {w u v : World} {a b : ByteArray} {i j : Nat}
 #guard_msgs (whitespace := lax) in
 #print axioms startupReturn
 
+-- Token identifiers are local to a slot, and `next` is a high-water mark.
+-- Removing an identifier does not reclaim the slot or allow reuse of that id.
+private structure TokenBook where
+  live : Nat → List Nat
+  next : Nat → Nat
+
+private def TokenBook.Matches (b : TokenBook) (w : World) : Prop :=
+  ∀ j, (b.live j).length = w.tokens j ∧ (b.live j).Nodup ∧ ∀ k ∈ b.live j, k < b.next j
+
+private def initialBook : TokenBook :=
+  ⟨fun j => if j < 2 then [0] else [],fun j => if j < 2 then 1 else 0⟩
+
+private theorem initialMatches (ω : Entropy.Stream) : initialBook.Matches (startOwned ω) := by
+  intro j
+  change (if j < 2 then [0] else []).length = (if j < 2 then 1 else 0) ∧ _
+  by_cases cells : j ≤ 1 <;> simp [initialBook,cells]
+
+private def TokenBook.change (b : TokenBook) (action : ReferenceAction) (j k : Nat) : TokenBook :=
+  match action with
+  | .retain => ⟨Function.update b.live j (b.next j :: b.live j),Function.update b.next j (b.next j + 1)⟩
+  | .release => { b with live := Function.update b.live j ((b.live j).erase k) }
+
+private def addressReference (action : ReferenceAction) (b : TokenBook) (w : World) (j k : Nat) :
+    Option (TokenBook × World) :=
+  if k ∈ b.live j then (referenceTurn action j w).map fun u => (b.change action j k,u) else none
+
+private theorem addressReference_ok {b : TokenBook} {w : World} (matchBook : b.Matches w)
+    (reached : Reached w) {j k : Nat} (live : k ∈ b.live j) (action : ReferenceAction) :
+    ∃ u, addressReference action b w j k = some (b.change action j k,u) ∧
+      Reached u ∧ (b.change action j k).Matches u := by
+  obtain ⟨size,unique,bound⟩ := matchBook j
+  have positive : 0 < w.tokens j := size ▸ List.length_pos_of_mem live
+  let n := w.tokens j - 1
+  have count : refs.references j (n+1) w := by
+    change w.tokens j = w.tokens j - 1 + 1
+    omega
+  obtain ⟨u,step,atU,after,_,other⟩ := (reachedPort reached).1 action j n count
+  refine ⟨u,by simp [addressReference,live,step],atU,?_⟩
+  change u.tokens j = action.remaining n at after
+  intro i
+  by_cases same : i = j
+  · subst i
+    cases action with
+    | retain =>
+      have fresh : b.next j ∉ b.live j := fun old => (Nat.lt_irrefl _) (bound _ old)
+      simp only [TokenBook.change,Function.update_self,List.length_cons,List.nodup_cons,
+        List.mem_cons,after,ReferenceAction.remaining]
+      refine ⟨by omega,⟨fresh,unique⟩,?_⟩
+      intro a h
+      rcases h with rfl | h
+      · omega
+      · have := bound a h
+        omega
+    | release =>
+      simp only [TokenBook.change,Function.update_self,List.length_erase_of_mem live,after,
+        ReferenceAction.remaining]
+      exact ⟨by omega,unique.erase _,fun a h => bound a (List.mem_of_mem_erase h)⟩
+  · cases action <;> simpa [TokenBook.change,Function.update_of_ne same,other i same] using matchBook i
+
+private def addressSubmit (b : TokenBook) (w : World) (j k : Nat) (ω : Entropy.Stream) :
+    Option ByteArray × World :=
+  if k ∈ b.live j then submitTurn w j ω else (none,w)
+
+private def addressReport (b : TokenBook) (w : World) (j k : Nat) : Option Nat × World :=
+  if k ∈ b.live j then reportTurn w j else (none,w)
+
+private theorem addressSubmit_preserves {b : TokenBook} {w : World} (matching : b.Matches w)
+    (reached : Reached w) (j k : Nat) (ω : Entropy.Stream) :
+    Reached (addressSubmit b w j k ω).2 ∧
+      b.Matches (addressSubmit b w j k ω).2 := by
+  by_cases live : k ∈ b.live j
+  · rw [show addressSubmit b w j k ω = submitTurn w j ω by simp [addressSubmit,live]]
+    unfold submitTurn
+    split
+    · exact ⟨reached,matching⟩
+    · rename_i bytes u step
+      obtain ⟨atU,_,counts,_⟩ := (reachedPort reached).2.2 j ω bytes u step
+      exact ⟨atU,fun i => by simpa only [counts] using matching i⟩
+  · simpa [addressSubmit,live] using And.intro reached matching
+
+private theorem addressReport_ok {b : TokenBook} {w : World} (matching : b.Matches w)
+    (reached : Reached w) {j k : Nat} (live : k ∈ b.live j) :
+    ∃ s, idle () j s w ∧ addressReport b w j k = (some s.budget,w) := by
+  have positive : 0 < w.tokens j := (matching j).1 ▸ List.length_pos_of_mem live
+  obtain ⟨s,idleAt,reported⟩ := reportOwned reached j positive
+  exact ⟨s,idleAt,by simp [addressReport,live,reported]⟩
+
+private theorem TokenBook.release_resolves {b : TokenBook} {w : World} (matching : b.Matches w)
+    (j k a : Nat) : a ∈ (b.change .release j k).live j ↔ a ≠ k ∧ a ∈ b.live j := by
+  simp only [TokenBook.change,Function.update_self,List.Nodup.mem_erase_iff (matching j).2.1]
+
+private theorem TokenBook.stale_stays_stale {b : TokenBook} {j k : Nat}
+    (stale : k ∉ b.live j) (issued : k < b.next j) (action : ReferenceAction) (i a : Nat) :
+    k ∉ (b.change action i a).live j ∧ k < (b.change action i a).next j := by
+  by_cases eq : j = i
+  · subst i
+    cases action with
+    | retain =>
+      simpa [TokenBook.change,show k ≠ b.next j by omega,stale] using (show k < b.next j + 1 by omega)
+    | release =>
+      exact ⟨by simpa only [TokenBook.change,Function.update_self] using
+        (fun h => stale (List.mem_of_mem_erase h) : k ∉ (b.live j).erase a),issued⟩
+  · cases action <;> simpa [TokenBook.change,Function.update_of_ne eq] using And.intro stale issued
+
+/-- info: '_private.tests.seeded_heap_model.0.addressReference_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms addressReference_ok
+
+/-- info: '_private.tests.seeded_heap_model.0.addressSubmit_preserves' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms addressSubmit_preserves
+
+/-- info: '_private.tests.seeded_heap_model.0.addressReport_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms addressReport_ok
+
+/-- info: '_private.tests.seeded_heap_model.0.TokenBook.release_resolves' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TokenBook.release_resolves
+
+/-- info: '_private.tests.seeded_heap_model.0.TokenBook.stale_stays_stale' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TokenBook.stale_stays_stale
+
+#eval show IO Unit from do
+  let w := startOwned (fun _ => 7)
+  let some (book,w) := addressReference .retain initialBook w 0 0
+    | throw (IO.userError "retain through the original token failed")
+  let some (book,w) := addressReference .release book w 0 0
+    | throw (IO.userError "release through the original token failed")
+  unless (addressSubmit book w 0 0 (fun _ => 99)).1.isNone &&
+      (addressReport book w 0 0).1.isNone && (addressReport book w 0 1).1 == some 1 do
+    throw (IO.userError "released token must not resolve through its surviving alias")
+  let some (book,w) := addressReference .retain book w 0 1
+    | throw (IO.userError "retain through the surviving alias failed")
+  let (some bytes,w) := addressSubmit book w 0 2 (fun _ => 11)
+    | throw (IO.userError "submission through the newest alias failed")
+  unless byteView bytes == List.replicate 4096 11 && (addressReport book w 0 1).1 == some 0 &&
+      (addressReport book w 0 0).1.isNone && (addressReport book w 1 0).1 == some 1 do
+    throw (IO.userError "alias submission changed the wrong cell")
+
 #eval show IO Unit from do
   let (ordinary,initialWorld) := startupTurn (fun _ => 7)
   let some (a,w) := admittedTurn initialWorld 0 (fun _ => 11)
