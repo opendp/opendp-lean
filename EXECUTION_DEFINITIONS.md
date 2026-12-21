@@ -580,8 +580,16 @@ raw allocations by decoding the pair value.
   of the original release and restore the session invariant. The guarantee
   resumes at the consumer's output, not at the intermediate token. Reading
   token identity, retaining aliases, or mutating a payload is not covered
-  merely by treating two tokens as the same payload. For the Poisson
-  candidate selectors, `ffiSelectPrivateCandidateBest_poisson_projected_sound`
+  merely by treating two tokens as the same payload.
+  `ffiMeasurePair_self_diagonal` shows why: at a valid input and under the
+  stated source coupling, two uses of one raw contextual contract must
+  assign positive mass to any test that accepts equal representations.
+  If the actual ABI pair has zero mass for equal tokens, that raw contract
+  cannot hold, even for a constant decoded payload. The Python regression
+  checks distinct live tokens and identical decoded payloads, including
+  after dropping the pair handle; it is not a proof of the Python registry
+  or a claim of a leak through decoded payloads.
+  For the Poisson candidate selectors, `ffiSelectPrivateCandidateBest_poisson_projected_sound`
   and `ffiSelectPrivateCandidateAtLeast_poisson_projected_sound` use a checked
   law of projected scored draws and prove privacy of the projected output at
   the actual map. `selectNegativeBinomialCandidate_projected_sound` reuses

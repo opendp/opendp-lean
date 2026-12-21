@@ -15,6 +15,48 @@ local instance postDomain (k : SpaceKey) : Domain k.D := k.domainInst
 local instance postMetric (k : SpaceKey) : Metric k.M := k.metricInst
 local instance postSpace (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
 
+/-- Two uses of a raw one-shot contract at the same input must assign
+    positive mass to a diagonal hit. An ABI pair that always returns
+    observably distinct representations cannot satisfy that contract,
+    even if those representations decode to the same public payload. -/
+theorem ffiMeasurePair_self_diagonal (p r : PackedMeasurement)
+    (made : ffiMeasurePair p p = .ok r) {g : NativeSession.Guard} (sound : p.assumptions g)
+    (env : Entropy.Stream → Entropy.Session) (opened : NativeSession.Opened g env)
+    (v : Value) (x : Domain.Carrier p.input.D) (decoded : p.inputSpace.readMember v = .ok x)
+    (test : Value → Bool) (diagonal : ∀ a : Value, test (a.pair a) = true) :
+    NativeSession.coins {z | ∃ a u, ffiMeasureInvoke r v ((env z.2).before z.1) = .ok a u ∧
+      test a = true} ≠ 0 := by
+  have built : p.pair p = .ok r := mapError_ok made
+  obtain ⟨key,out,eval,_⟩ := p.pair_execution p r built
+  have space := p.pair_inputSpace p r built
+  have read := readMember_rekey r p.inputSpace space out v x decoded
+  have member := (PackedSpace.readMember_sound p.inputSpace v x decoded).2
+  obtain ⟨law,realizes,_⟩ := (p.valid g sound).2
+  let q := law x member
+  let joint := q.bind fun a => q.bind fun b => PMF.pure (a.pair b)
+  have run : NativeSession.Realizes (NativeSession.observe NativeSession.coins g)
+      (do let a ← p.value.eval x; let b ← p.value.eval x; pure (a.pair b)) joint :=
+    NativeSession.seq (realizes x member) fun a =>
+      NativeSession.seq (realizes x member) fun b => NativeSession.ret (a.pair b)
+  have actual := eval x
+  rw [eval_rekey] at actual
+  have effect : r.value.eval (out.symm ▸ x) =
+      (do let a ← p.value.eval x; let b ← p.value.eval x; pure (a.pair b)) := by
+    have := NativeSession.releaseLawfulMonad
+    simpa only [Internal.MeasurementProgram.postprocess, Internal.MeasurementProgram.pairUnchecked,
+      map_eq_pure_bind, NativeSession.release_bind_assoc, pure_bind] using actual
+  have event : {z : NativeSession.Sources | ∃ a u,
+      ffiMeasureInvoke r v ((env z.2).before z.1) = .ok a u ∧ test a = true} =
+      NativeSession.event env (r.value.eval (out.symm ▸ x)) test := by
+    ext z
+    exact exists_congr (fun a => exists_congr (fun u =>
+      and_congr_left' (ffiMeasureInvoke_ok r v _ read _ u a)))
+  rw [event,effect,NativeSession.actual_law opened run]
+  obtain ⟨a,ha⟩ := q.support_nonempty
+  exact (PMF.mem_support_map_iff _ _ _).mpr
+    ⟨a.pair a,(PMF.mem_support_bind_iff _ _ _).mpr ⟨a,ha,
+      (PMF.mem_support_bind_iff _ _ _).mpr ⟨a,ha,(PMF.mem_support_pure_iff _ _).mpr rfl⟩⟩,diagonal a⟩
+
 /-- The actual one-shot return admits discrete integration. A privacy
     bound on point masses alone is not an observation certificate. -/
 def PackedMeasurement.NativeReleaseFibers (m : PackedMeasurement) : Prop :=

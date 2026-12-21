@@ -334,10 +334,33 @@ private def checkContextual : IO Unit := do
 #guard_msgs (whitespace := lax) in
 #print axioms ffiMeasurementPostprocess_consume_sound
 
+/-- info: 'OpenDP.Dynamic.ffiMeasurePair_self_diagonal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMeasurePair_self_diagonal
+
 private def mockToken (i : UInt64) : Value := ffiHostObject 1 (fun () => i)
 
 private def readMockPayload (v : Value) : Value :=
   if ffiHostToken v 1 == some 1 || ffiHostToken v 1 == some 2 then .mk .nat 17 else .mk .nat 0
+
+private def sameRawToken (v : Value) : Bool :=
+  decide ((v.first.bind (ffiHostToken · 1)) = (v.second.bind (ffiHostToken · 1)))
+
+-- In the raw observation model, a zero collision mass is incompatible
+-- with contract-valid repeated independent use of the same measurement.
+example (p r : PackedMeasurement) (made : ffiMeasurePair p p = .ok r)
+    (env : Entropy.Stream → Entropy.Session) (opened : NativeSession.Opened g env)
+    (v : Value) (x : Domain.Carrier p.input.D) (decoded : p.inputSpace.readMember v = .ok x)
+    (fresh : NativeSession.coins {z | ∃ a u,
+      ffiMeasureInvoke r v ((env z.2).before z.1) = .ok a u ∧ sameRawToken a = true} = 0) :
+    ¬ p.assumptions g := by
+  intro sound
+  apply ffiMeasurePair_self_diagonal p r made sound env opened v x decoded sameRawToken _ fresh
+  intro a
+  cases a <;> simp [sameRawToken,Value.pair,Value.first,Value.second]
+
+example : sameRawToken ((mockToken 1).pair (mockToken 2)) = false ∧
+    readMockPayload (mockToken 1) = readMockPayload (mockToken 2) := ⟨rfl,rfl⟩
 
 -- Either representation has the same checked consumer contract even though
 -- the raw renderers are observably different.

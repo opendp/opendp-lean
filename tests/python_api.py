@@ -1570,6 +1570,25 @@ none_measurement = dp.m.make_user_measurement(
 assert host_measurement(0) is host_release
 assert none_measurement(0) is None
 assert dp.c.make_composition([host_measurement, none_measurement])(0) == [host_release, None]
+
+# Inspect both live tokens from one actual pair invocation. A constant
+# decoded payload is not a constant raw value (and this is not a DP leak).
+def check_host_pair_tokens():
+    from opendp import _backend as backend
+
+    pair = host_measurement.pair(host_measurement)
+    value = backend._encode(pair._input_space._carrier, 0)
+    raw_pair = backend._Value(backend._result("measure_invoke", pair._h, value._h))
+    parts = [backend._Value(backend._call(project, raw_pair._h))
+             for project in ("value_first", "value_second")]
+    left_token, right_token = (backend._status("host_token", part._h, 1) for part in parts)
+    assert left_token != right_token
+    assert all(backend._decode(part) is host_release for part in parts)
+    # Component handles still own both encodings after dropping the pair.
+    del raw_pair
+    assert all(backend._decode(part) is host_release for part in parts)
+
+check_host_pair_tokens()
 dp.disable_features("honest-but-curious")
 # Both scales and carriers use the same exact partition normalization.
 assert private_threshold.map((0, 100, 100)).allows(0., 0.)
