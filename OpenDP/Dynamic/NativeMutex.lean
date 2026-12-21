@@ -237,6 +237,10 @@ abbrev NativeHeapView := HeapView (Void IO.RealWorld) IO.Ref Std.BaseMutex
     (held : Bool) (s : S) (w : Void IO.RealWorld) : Prop :=
   view.value S (Std.Mutex.ref cell) w = some s ∧ view.locked cell.mutex w = some held
 
+@[no_expose] abbrev HeapView.atMutex (view : NativeHeapView) (cell : Std.Mutex S)
+    (held : Bool) (s : S) (w : Void IO.RealWorld) : Prop :=
+  NativeHeapView.atMutex view cell held s w
+
 /-- Successful source operations preserve observed idle cells on the same
     world in which the source is opened and read. -/
 structure EntropyHeap (steps : Entropy.SourceSteps World Handle) {Slot Cell : I → Type}

@@ -1416,13 +1416,14 @@ private structure SourceAt (w : World) (ω : Entropy.Stream) (used : Nat) (befor
 
 -- Primitive deployment evidence need only give one finite linear path;
 -- the offset relation used by the buffered-driver theorem is derived.
-private abbrev OpenReadChain := Entropy.nativeSourceSteps.OpenReadChain
+private abbrev OpenReadChain (w : World) (ω : Entropy.Stream) (used : Nat)
+    (beforeRead : World → World := id) := Entropy.nativeSourceSteps.OpenReadChain w ω used beforeRead
 
 private theorem OpenReadChain.sourceAt {w : World} {ω : Entropy.Stream} {used : Nat}
     {beforeRead : World → World} (chain : OpenReadChain w ω used beforeRead) :
     Nonempty (SourceAt w ω used beforeRead) := by
   obtain ⟨h,after,opened,reads⟩ := chain
-  obtain ⟨offset,zero,paths⟩ := reads.refillsWithin
+  obtain ⟨offset,zero,paths⟩ := Entropy.RefillChain4096.refillsWithin reads
   exact ⟨⟨h,after,offset,opened,zero,by simpa only [Nat.zero_add,Entropy.roundedRefill4096] using paths⟩⟩
 
 private theorem SourceAt.openReadChain {w : World} {ω : Entropy.Stream} {used : Nat}
