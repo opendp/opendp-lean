@@ -1,4 +1,4 @@
-import OpenDP.Dynamic.OwnershipReports
+import OpenDP.Dynamic.RecursiveMixedOwnership
 
 open OpenDP OpenDP.Dynamic
 
@@ -44,3 +44,30 @@ example : ownershipCalls choose completed = [([1],true),([0,0],true),([2],false)
 /-- info: 'OpenDP.Dynamic.RecursiveOwnershipRuntime.reportTurns_strongRenyiTable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms RecursiveOwnershipRuntime.reportTurns_strongRenyiTable
+
+/-- info: 'OpenDP.Dynamic.RecursiveBranch.mixedOwnership_reportStable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms RecursiveBranch.mixedOwnership_reportStable
+
+/-- info: 'OpenDP.Dynamic.RecursiveBranch.mixedAdmissionReplay' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms RecursiveBranch.mixedAdmissionReplay
+
+private abbrev MixedQ := RecursiveBranch.MixedQuery Unit Unit Bool
+private abbrev MixedA := RecursiveBranch.MixedAnswer Unit
+private def mixedRoute : OwnershipHistory MixedQ MixedA → MixedQ → MixedQ
+  | _, .inr true => .inl (.inl ())
+  | _, _ => .inr false
+
+private def mixedCounts : OwnershipHistory MixedQ MixedA → ClientCounts :=
+  ownershipReplay (fun _ => none) (RecursiveBranch.mixedCountAdvance mixedRoute
+    (fun _ counts _ _ path => if path = [0] then some 1 else counts path))
+
+-- Only the effective routed request can create a token. A request
+-- rewritten to a direct submission cannot resurrect a released path.
+private def mixedStart : OwnershipHistory MixedQ MixedA :=
+  [(.inl (.inr true),.inl (.inl (some (.inl 0))))]
+private def mixedReleased : OwnershipHistory MixedQ MixedA :=
+  [(.inl (.inl (.inl ())),.inl (.inr none)),(.inr ([0],.release),.inr ())] ++ mixedStart
+
+example : mixedCounts mixedStart [0] = some 1 ∧ mixedCounts mixedReleased [0] = some 0 := ⟨rfl,rfl⟩

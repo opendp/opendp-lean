@@ -268,8 +268,15 @@ includes direct charges and admitted starts; each descendant replay sees
 only its routed calls. The checked report uses the same framed native
 handle as in routed-only execution. `rawReportTurns_strongMixture`
 extends the same good protocol by those public turns when the privacy
-bound is closed under their transcript projection. This does not add
-client-token lifecycle turns to the mixed-direct protocol.
+bound is closed under their transcript projection.
+[`RecursiveMixedOwnership`](OpenDP/Dynamic/RecursiveMixedOwnership.lean)
+uses the same scoped token plans in that mixed protocol. Retain/release
+preserve the report replay, so the ownership-and-raw-report transcript
+also applies to mixed execution. `mixedAdmissionReplay` still requires a
+checked count decoder for routed returns; actual direct returns are
+proved not to change any count, using the request after client rewriting.
+This supplies composition under the local ABI premises, not a native
+scheduler or deployment witness.
 For live fixed-slot and filter children, `fixedDPStart_contextualAsChild`
 and `scalarDPFilterStart_contextualAsChild` supply that contract at the
 parent's selected approximate-DP cost. The child's successful startup map
