@@ -679,6 +679,89 @@ private theorem driverReference (x : Input) (analyst : AnalystWithStartup) (n : 
   · rw [driverLaw_eq]
     exact driverEvent_mass x analyst n
 
+/-- The observation of a second segment retains the entire history,
+    including the part visible at the prefix boundary. -/
+private def continuation (x : Input) (analyst : AnalystWithStartup) (m : Nat)
+    (out : List Start × State × Log) : Compact.Sampler (State × Log) :=
+  runTurns (step x) (analyst out.1) m out.2.1 out.2.2
+
+/-- Observe the real reference driver, first on the exact prefix and then
+    on a buffer containing both segments. The continuation receives the
+    cursor returned by the first segment, not a separately sampled one. -/
+private def resumedEvent (x : Input) (analyst : AnalystWithStartup) (n m : Nat)
+    (out : List Start × State × Log) (next : State × Log) (tail : List Sampling.Byte) : Set Entropy.Stream :=
+  {ω | ∃ used more d, ω ∈ Entropy.cylinder (used ++ (more ++ tail)) ∧
+    Compact.viewResult (runExperiment x analyst n (Compact.cursor used)) = some (out,[]) ∧
+    runExperiment x analyst n (Compact.cursor (used ++ more)) = some (out,d) ∧ d.view = more ∧
+    Compact.viewResult (runTurns (drive x) (analyst out.1) m out.2.1 out.2.2 d) = some (next,[])}
+
+private theorem resumedEvent_eq (x : Input) (analyst : AnalystWithStartup) (n m : Nat)
+    (out : List Start × State × Log) (next : State × Log) (tail : List Sampling.Byte) :
+    resumedEvent x analyst n m out next tail =
+      ⋃ t : Sampling.Trace (experiment x analyst n).logical out,
+        ⋃ u : Sampling.Trace (continuation x analyst m out).logical next,
+          Entropy.cylinder (t.val ++ (u.val ++ tail)) := by
+  ext ω
+  constructor
+  · rintro ⟨used,more,d,hω,prefixRun,_,remains,nextRun⟩
+    rw [runExperiment_eq] at prefixRun
+    rw [continue_eq,← continuation,(continuation x analyst m out).refines,remains] at nextRun
+    exact Set.mem_iUnion.mpr ⟨⟨used,prefixRun⟩,Set.mem_iUnion.mpr ⟨⟨more,nextRun⟩,hω⟩⟩
+  · intro hω
+    obtain ⟨t,ht⟩ := Set.mem_iUnion.mp hω
+    obtain ⟨u,hu⟩ := Set.mem_iUnion.mp ht
+    obtain ⟨d,actual,remains⟩ := referenceBoundary x analyst n out t u.val
+      (Compact.cursor (t.val ++ u.val)) (Compact.view_cursor _)
+    have prefixRun := driverTrace x analyst n out t []
+    rw [List.append_nil] at prefixRun
+    refine ⟨t.val,u.val,d,hu,prefixRun,actual,remains,?_⟩
+    rw [continue_eq,← continuation,(continuation x analyst m out).refines,remains]
+    exact u.property
+
+/-- The very same traces also replay the longer executable run on every
+    buffer with the consumed prefix and the specified unused suffix. -/
+private theorem resumedEvent_replay (x : Input) (analyst : AnalystWithStartup) (n m : Nat)
+    (out : List Start × State × Log) (next : State × Log) (tail : List Sampling.Byte)
+    {ω : Entropy.Stream} (event : ω ∈ resumedEvent x analyst n m out next tail) :
+    ∃ used, ω ∈ Entropy.cylinder (used ++ tail) ∧ ∀ c : Compact.Cursor,
+      c.view = used ++ tail →
+        Compact.viewResult (runExperiment x analyst (n + m) c) = some ((out.1,next.1,next.2),tail) := by
+  rw [resumedEvent_eq] at event
+  obtain ⟨t,ht⟩ := Set.mem_iUnion.mp event
+  obtain ⟨u,hu⟩ := Set.mem_iUnion.mp ht
+  refine ⟨t.val ++ u.val,by rwa [List.append_assoc],?_⟩
+  intro c linked
+  obtain ⟨d,first,rest⟩ := referenceBoundary x analyst n out t (u.val ++ tail) c
+    (by simpa only [List.append_assoc] using linked)
+  obtain ⟨initial,s,h⟩ := out
+  have during : Compact.viewResult (runTurns (drive x) (analyst initial) m s h d) = some (next,tail) := by
+    rw [continue_eq]
+    change Compact.viewResult ((continuation x analyst m (initial,s,h)).run d) = _
+    rw [Compact.Sampler.refines,rest]
+    simpa only [List.nil_append] using (continuation x analyst m (initial,s,h)).extend u.property tail
+  rw [resumeExperiment x analyst n m first]
+  cases run : runTurns (drive x) (analyst initial) m s h d with
+  | none => simp [run,Compact.viewResult] at during
+  | some ret =>
+    obtain ⟨⟨t,j⟩,e⟩ := ret
+    simp only [run,Compact.viewResult,Option.map_some,Option.some.injEq,Prod.mk.injEq] at during
+    simp only [Compact.viewResult,Option.map_some,during.1,during.2]
+
+/-- On each positive-mass prefix observation, the conditional law of the
+    resumed observation is the normalized continuation kernel. The last
+    factor also leaves an IID source for a further resumption. -/
+private theorem resumedEvent_mass (x : Input) (analyst : AnalystWithStartup) (n m : Nat)
+    (out : List Start × State × Log) (next : State × Log) (tail : List Sampling.Byte) :
+    Entropy.iid (resumedEvent x analyst n m out next tail) =
+      driverLaw x analyst n out * ((continuation x analyst m out).law next * Sampling.weight tail) := by
+  rw [resumedEvent_eq,driverLaw_eq]
+  exact Entropy.trace_resume _ (experiment x analyst n).logical_causal out _
+    (continuation x analyst m out).logical_causal next tail
+
+private theorem continuation_normalized (x : Input) (analyst : AnalystWithStartup) (m : Nat)
+    (out : List Start × State × Log) : (continuation x analyst m out).Normalized :=
+  runTurns_normalized x (analyst out.1) m out.2.1 out.2.2
+
 -- Match the four occurrences in the checked native map. Each live leaf uses
 -- the repository's budget protocol. The ordinary leaf only reveals its startup draw.
 private inductive Position where
@@ -2254,6 +2337,10 @@ private theorem fixedAliasCalls (x : Input)
 /-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.driverReference' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms driverReference
+
+/-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.resumedEvent_mass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms resumedEvent_mass
 
 /-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.driverMap_privacy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

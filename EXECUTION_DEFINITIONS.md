@@ -403,6 +403,12 @@ reaches the same state and history with precisely that suffix remaining.
 `Entropy.runTurns_add` lets any further horizon resume from that return without
 repeating startup. The joint probability of an observation and a specified
 unused byte prefix is the observation's probability times the IID prefix probability.
+`resumedEvent_mass` extends this to two adaptive horizons: the joint mass
+factors into the first observation's mass, the normalized continuation's mass
+from its returned state and history, and the remaining IID prefix mass. The
+experiment runs the continuation from the actual returned cursor; it does
+not open a second reference source. `resumedEvent_replay` checks the composed
+execution for every buffer representing those bytes.
 `driverMap_privacy` bounds this law using the successful ABI map, including
 at horizon zero. `nativeExperiment_eq_driver` compares the scoped native run
 to that same joint law, without identifying physical cursors or world tokens.

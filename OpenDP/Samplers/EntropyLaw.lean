@@ -222,6 +222,50 @@ theorem trace_suffix (p : Sampling.Tape A) (hp : Sampling.Causal p) (a : A)
     (fun _ => measurableSet_prefix _)]
   simp only [iid_prefix, Sampling.weight_append, Sampling.denote, ENNReal.tsum_mul_right]
 
+private theorem cylinder_append_split (xs ys : List Sampling.Byte) {ω : Stream}
+    (h : ω ∈ cylinder (xs ++ ys)) :
+    ω ∈ cylinder xs ∧ (fun i => ω (xs.length + i)) ∈ cylinder ys := by
+  change slice ω 0 (xs ++ ys).length = xs ++ ys at h
+  rw [List.length_append, ← slice_append, Nat.zero_add] at h
+  obtain ⟨left,right⟩ := List.append_inj h (by simp)
+  refine ⟨left,?_⟩
+  change slice (fun i => ω (xs.length + i)) 0 ys.length = ys
+  simpa only [slice,List.range'_eq_map_range,List.map_map,Function.comp_def,Nat.zero_add] using right
+
+/-- Sequential traces on one stream factor through the logically unused
+    suffix. The second tape can be selected after observing `a`; no fresh
+    buffer or equality of physical cursor representations is required. -/
+theorem trace_resume (p : Sampling.Tape A) (hp : Sampling.Causal p) (a : A)
+    (q : Sampling.Tape B) (hq : Sampling.Causal q) (b : B) (tail : List Sampling.Byte) :
+    iid (⋃ t : Sampling.Trace p a, ⋃ u : Sampling.Trace q b, cylinder (t.val ++ (u.val ++ tail))) =
+      Sampling.denote p a * (Sampling.denote q b * Sampling.weight tail) := by
+  let _ : Countable (Sampling.Trace p a) := Subtype.val_injective.countable
+  let _ : Countable (Sampling.Trace q b) := Subtype.val_injective.countable
+  have outer : Pairwise (fun (t v : Sampling.Trace p a) => Disjoint
+      (⋃ u : Sampling.Trace q b, cylinder (t.val ++ (u.val ++ tail)))
+      (⋃ u : Sampling.Trace q b, cylinder (v.val ++ (u.val ++ tail)))) := by
+    intro t v ne
+    apply Set.disjoint_left.mpr
+    intro ω ht hv
+    obtain ⟨u,hu⟩ := Set.mem_iUnion.mp ht
+    obtain ⟨w,hw⟩ := Set.mem_iUnion.mp hv
+    have same := trace_unique hp (t := t) (u := v) (cylinder_append_split _ _ hu).1
+      (cylinder_append_split _ _ hw).1
+    exact ne (by cases same; rfl)
+  rw [measure_iUnion outer (fun _ => MeasurableSet.iUnion fun _ => measurableSet_prefix _)]
+  have inner (t : Sampling.Trace p a) :
+      iid (⋃ u : Sampling.Trace q b, cylinder (t.val ++ (u.val ++ tail))) =
+        Sampling.weight t.val * (Sampling.denote q b * Sampling.weight tail) := by
+    rw [measure_iUnion ?_ (fun _ => measurableSet_prefix _)]
+    · simp only [iid_prefix,Sampling.weight_append,Sampling.denote,ENNReal.tsum_mul_right,ENNReal.tsum_mul_left]
+    · intro u v ne
+      apply Set.disjoint_left.mpr
+      intro ω hu hv
+      have distinct : (⟨b,u⟩ : Σ x, Sampling.Trace q x) ≠ ⟨b,v⟩ := fun eq => ne (by cases eq; rfl)
+      exact Set.disjoint_left.mp (trace_prefix_disjoint hq tail distinct)
+        (cylinder_append_split _ _ hu).2 (cylinder_append_split _ _ hv).2
+  simp only [inner,Sampling.denote,ENNReal.tsum_mul_right]
+
 /-- On a set of full probability a normalized tape has a successful trace.
     This set is defined without referring to execution or to read outcomes. -/
 theorem ae_trace (p : Sampling.Tape A) (hp : Sampling.Causal p)
