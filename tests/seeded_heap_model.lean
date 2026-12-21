@@ -3,9 +3,11 @@ module
 import OpenDP.Dynamic.Core
 import OpenDP.Dynamic.NativeMutex
 import OpenDP.Dynamic.OwnershipDefinitions
+import OpenDP.Measurements.Laplace
 import OpenDP.QueryableRefinement
 import OpenDP.Samplers
 meta import OpenDP.Dynamic.Core
+meta import OpenDP.Measurements.Laplace
 meta import OpenDP.Queryable
 meta import OpenDP.QueryableRefinement
 meta import OpenDP.Dynamic.OwnershipDefinitions
@@ -715,22 +717,115 @@ private theorem TokenBook.stale_stays_stale {b : TokenBook} {j k : Nat}
 -- of a list of fixed slots. It shares their entropy, locks and ownership.
 private def filterInitial : FilterSlot := BudgetSlot.initial ((3,1),[])
 
+private def afterMixedRead (w : World) : World :=
+  let fixed := allocate w
+  { (allocateLock fixed) with
+    tokens := fun j => if j < 3 then 1 else 0
+    filter := some filterInitial }
+
 private def mixedStartup (ω : Entropy.Stream) : ByteArray × World :=
-  let (ordinary,w) := startupTurn ω
-  (ordinary,{ (allocateLock w) with
-    filter := some filterInitial
-    tokens := Function.update w.tokens 2 1 })
+  let start := allocate (opened (seed root ω))
+  (readBytes start 4096,afterMixedRead (advance start 4096))
+
+private abbrev mixedKey : SpaceKey := ⟨.int,.absolute .nat⟩
+private def mixedLaplace : mixedKey.SamplerMeas Int :=
+  makeDiscreteLaplace ({} : IntDomain Int) (.unit : AbsoluteDistance Nat) 1 1 (by decide) (by decide)
+
+private inductive StartupValue where
+  | handle (token : Nat)
+  | ordinary (answer : Int)
+  deriving BEq
+
+private def startupValues (a : Int) : List StartupValue :=
+  [.handle 0,.ordinary a,.handle 1,.handle 2]
+
+-- Only a completed draw continues into the final two allocations. The
+-- caller gets its residual cursor, not the cursor at the end of the refill.
+private def runMixedStartup (x : Int) (ω : Entropy.Stream) :
+    Option (List StartupValue × World × Compact.Cursor) := do
+  let start := allocate (opened (seed root ω))
+  let bytes := readBytes start 4096
+  let (a,residual) ← (mixedLaplace.eval x).run (inputCursor bytes)
+  return (startupValues a,afterMixedRead (advance start 4096),residual)
+
+private theorem mixedStartupResult (x : Int) (ω : Entropy.Stream) :
+    runMixedStartup x ω = ((mixedLaplace.eval x).run (inputCursor (mixedStartup ω).1)).map
+      (fun (a,residual) => (startupValues a,(mixedStartup ω).2,residual)) := by
+  unfold runMixedStartup mixedStartup
+  dsimp only
+  cases (mixedLaplace.eval x).run _ with
+  | none => rfl
+  | some pair => cases pair; rfl
+
+private theorem mixedStartupLayout (ω : Entropy.Stream) :
+    let w := (mixedStartup ω).2
+    idle () 0 initial w ∧ idle () 1 initial w ∧ w.refs[2]? = none ∧
+      w.filter = some filterInitial ∧ w.locks[2]? = some false := by
+  exact ⟨⟨rfl,rfl⟩,⟨rfl,rfl⟩,rfl,rfl,rfl⟩
+
+private def mixedStartupSampler (x : Int) : Compact.Sampler (List StartupValue) :=
+  (mixedLaplace.eval x).map startupValues
+
+private theorem mixedStartupSampler_normalized (x : Int) (valid : Domain.member mixedLaplace.inputDomain x) :
+    (mixedStartupSampler x).Normalized :=
+  Compact.Sampler.map_normalized _ _ (mixedLaplace.normalized x valid)
+
+private theorem mixedStartupObservation (x : Int) (ω : Entropy.Stream) :
+    (runMixedStartup x ω).map (fun (values,_,residual) => (values,residual)) =
+      (mixedStartupSampler x).run (inputCursor (mixedStartup ω).1) := by
+  rw [mixedStartupResult]
+  simp only [mixedStartupSampler,Compact.Sampler.map,Compact.Sampler.run_bind,Compact.Sampler.run_pure]
+  cases (mixedLaplace.eval x).run _ with
+  | none => rfl
+  | some pair => cases pair; rfl
+
+private theorem mixedStartupSource (ω : Entropy.Stream) :
+    let first := allocate (opened (seed root ω))
+    let bytes := (mixedStartup ω).1
+    idle () 0 initial first ∧ first.refs[1]? = none ∧ first.filter = none ∧
+      source.read () (USize.ofNat (min 4096 1048576)) first bytes (advance first bytes.size) ∧
+      byteView bytes = Entropy.slice ω 0 4096 := by
+  dsimp only
+  refine ⟨⟨rfl,rfl⟩,rfl,rfl,?_,Compact.view_cursor _⟩
+  change source.read () _ _ (readBytes _ 4096) (advance _ (readBytes _ 4096).size)
+  rw [readBytes_size]
+  exact read4096 _ rfl
+
+/-- info: '_private.tests.seeded_heap_model.0.mixedStartupObservation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms mixedStartupObservation
+
+/-- info: '_private.tests.seeded_heap_model.0.mixedStartupSampler_normalized' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms mixedStartupSampler_normalized
+
+/-- info: '_private.tests.seeded_heap_model.0.mixedStartupSource' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms mixedStartupSource
+
+/-- info: '_private.tests.seeded_heap_model.0.mixedStartupResult' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms mixedStartupResult
+
+/-- info: '_private.tests.seeded_heap_model.0.mixedStartupLayout' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms mixedStartupLayout
 
 private def mixedBook : TokenBook :=
   ⟨Function.update initialBook.live 2 [0],Function.update initialBook.next 2 1⟩
 
 private theorem mixedStartupMatches (ω : Entropy.Stream) : mixedBook.Matches (mixedStartup ω).2 := by
   intro j
-  by_cases same : j = 2
-  · subst j
-    simp [mixedBook,mixedStartup]
-  · simp only [mixedBook,mixedStartup,Function.update_of_ne same]
-    exact initialMatches ω j
+  rcases Nat.lt_trichotomy j 2 with prior | rfl | after
+  · have ne : j ≠ 2 := Nat.ne_of_lt prior
+    have bound : j < 3 := by omega
+    have first : j ≤ 1 := by omega
+    simp [mixedBook,initialBook,mixedStartup,afterMixedRead,Function.update_of_ne ne,first,bound]
+  · simp [mixedBook,mixedStartup,afterMixedRead]
+  · have ne : j ≠ 2 := Nat.ne_of_gt after
+    have first : ¬ j ≤ 1 := by omega
+    have bound : ¬ j < 3 := by omega
+    simp [mixedBook,initialBook,mixedStartup,afterMixedRead,Function.update_of_ne ne,first,bound]
 
 private def filterCharge : FilterBudget → (PrivacyGuarantee × PrivacyGuarantee) → Option FilterBudget :=
   recordBudgetCharge (scalarDPFilterCharge (1/4))
@@ -884,7 +979,7 @@ private theorem fixedSubmitFramesFilter {w u : World} {cell : Nat} {ω : Entropy
 -- Reachability in the mixed world uses the same token book for both slot
 -- kinds. Reports do not need a transition because they return no new world.
 private inductive MixedReached : TokenBook → World → Prop where
-  | startup (ω : Entropy.Stream) : MixedReached mixedBook (mixedStartup ω).2
+  | startup {x ω values w residual} : runMixedStartup x ω = some (values,w,residual) → MixedReached mixedBook w
   | reference {b c w u action j k} : MixedReached b w →
       addressReference action b w j k = some (c,u) → MixedReached c u
   | fixed {b w u j k ω bytes cost} : MixedReached b w →
@@ -895,7 +990,15 @@ private inductive MixedReached : TokenBook → World → Prop where
 
 private theorem mixedReachedMatches {b : TokenBook} {w : World} (seen : MixedReached b w) : b.Matches w := by
   induction seen with
-  | startup ω => exact mixedStartupMatches ω
+  | @startup x ω values w residual completed =>
+    rw [mixedStartupResult] at completed
+    cases draw : (mixedLaplace.eval x).run (inputCursor (mixedStartup ω).1) with
+    | none => simp [draw] at completed
+    | some pair =>
+      obtain ⟨a,cursor⟩ := pair
+      simp only [draw,Option.map_some,Option.some.injEq,Prod.mk.injEq] at completed
+      obtain ⟨_,rfl,_⟩ := completed
+      exact mixedStartupMatches ω
   | @reference b c w u action j k seen step ih =>
     by_cases live : k ∈ b.live j
     · obtain ⟨v,_,eq,matching⟩ := addressReference_matches ih live action
@@ -929,10 +1032,16 @@ private theorem mixedReachedMatches {b : TokenBook} {w : World} (seen : MixedRea
 #print axioms addressFilter_stale
 
 #eval show IO Unit from do
-  let (ordinary,initialWorld) := mixedStartup (fun _ => 7)
+  unless (runMixedStartup 17 (fun _ => 0)).isNone do
+    throw (IO.userError "an exhausted startup refill published a roster")
+  let ω : Entropy.Stream := fun i => if i % 2 = 0 then 255 else 128
+  let some (values,initialWorld,tail) := runMixedStartup 17 ω
+    | throw (IO.userError "ordinary Laplace draw did not complete")
+  unless values == startupValues 17 && tail.view.length == 4092 do
+    throw (IO.userError "mixed startup did not publish the one completed draw and three handles")
   let excessive := PrivacyGuarantee.pureDP (Numerics.ofFloat 4)
   let (rejected,initialWorld) := addressSubmit mixedBook initialWorld 0 0 (fun _ => 99) excessive
-  unless rejected.isNone && initialWorld.stream 0 == 7 &&
+  unless rejected.isNone && initialWorld.stream 0 == 255 &&
       (initialWorld.refs[0]?.map BudgetSlot.budget) == some [(1,0)] do
     throw (IO.userError "overpriced fixed request opened a source or changed an unused slot")
   let some (a,w) := admittedTurn initialWorld 0 (fun _ => 11)
@@ -965,7 +1074,7 @@ private theorem mixedReachedMatches {b : TokenBook} {w : World} (seen : MixedRea
       (after.filter.map fun slot => slot.budget.2.length) == some 1 && after.tokens 2 == 1 &&
       (after.refs[0]?.map BudgetSlot.budget) == some [] && (after.refs[1]?.map BudgetSlot.budget) == some [] do
     throw (IO.userError "filter ledger, source, or fixed-cell frame changed")
-  unless byteView ordinary == List.replicate 4096 7 &&
+  unless byteView (mixedStartup ω).1 == Entropy.slice ω 0 4096 &&
       byteView a == List.replicate 4096 11 && byteView b == List.replicate 4096 42 &&
       (u.refs[0]?.map BudgetSlot.budget) == some [] && (u.refs[1]?.map BudgetSlot.budget) == some [] &&
       u.tokens 0 == 1 && u.tokens 1 == 1 do

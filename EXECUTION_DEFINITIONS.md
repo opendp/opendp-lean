@@ -491,9 +491,14 @@ kinds of submission. The filter checks token liveness before submission
 or reporting, independently of the cell's remaining budget. The fixed cells
 store lists of approximate-DP slots and use `fixedDPCharge` on the supplied
 public guarantee. Rejection by that accountant leaves the entry world
-unchanged even if slots remain. This still does not give a full mixed-roster
-contract: the fixture has not linked its requests and startup bytes to the
-mixed roster's exact typed releases and transcript law.
+unchanged even if slots remain. Mixed startup runs the roster's typed
+scale-one discrete Laplace measurement on the first refill, between the two
+fixed allocations. It only publishes the ordinary answer and three logical
+handles when the sampler completes, preserving its residual cursor.
+`mixedStartupObservation` identifies this finite run with a run of the
+normalized startup sampler on the same buffer; this does not assert that
+one refill suffices almost surely. The exact typed submissions and their
+joint transcript law are not yet linked to this fixture.
 The native specializations still leave runtime correspondence and ABI handle
 ownership as deployment premises. Separately, the mixed-roster C ABI test
 in `tests/ffi.py` exercises startup, admission, aliasing and release on the
