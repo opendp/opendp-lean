@@ -463,9 +463,12 @@ A joint native inhabitant therefore needs primitive correspondence for a
 single deployment, including seeded entry worlds and actual reference,
 mutex and file-handle steps. The [seeded heap model](tests/seeded_heap_model.lean)
 inhabits the shared primitive heap, entropy frame, finite open/read and
-`ReferenceSteps` contracts with a single pure world. Its reached port
-preserves live cells during reference operations and preserves token counts
-across admitted calls. The fixture retains a token, drops the original,
+`ReferenceSteps` contracts with a single pure world. Its startup reads the
+ordinary refill between the two allocations and returns those bytes. An
+admitted call returns bytes from the read after reservation and the world
+following finalization; a second call uses exactly that return world. The
+reached port preserves live cells during reference operations and preserves
+token counts across admitted calls. The fixture retains a token, drops the original,
 submits through the survivor using a fresh stream, then drops the last token
 without reclaiming the cell. It leaves the other slot and its token intact.
 This covers a two-cell model, not the complete mixed-roster contract.

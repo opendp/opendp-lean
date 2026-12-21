@@ -3,6 +3,9 @@ module
 import OpenDP.Dynamic.NativeMutex
 import OpenDP.Dynamic.OwnershipDefinitions
 import OpenDP.Samplers
+meta import OpenDP.Queryable
+meta import OpenDP.Dynamic.OwnershipDefinitions
+meta import OpenDP.Samplers
 
 open OpenDP OpenDP.Dynamic
 
@@ -129,20 +132,27 @@ private theorem entropyLaw : EntropyHeap source idle where
   openMutex _ _ _ _ _ _ call live := call.symm ▸ live
   readMutex _ _ _ _ _ _ _ _ call live := call.2.2.symm ▸ live
 
+private theorem readBytes_size (w : World) (n : Nat) : (readBytes w n).size = n := by
+  simp [readBytes,Compact.cursor,ByteArray.size]
+
+private def byteView (bytes : ByteArray) : List Sampling.Byte :=
+  (⟨bytes, 0, Nat.zero_le _⟩ : Compact.Cursor).view
+
+private theorem read4096 (w : World) (isOpen : w.sourceOpen = true) :
+    source.read () (USize.ofNat (min 4096 1048576)) w (readBytes w 4096) (advance w 4096) :=
+  ⟨isOpen,by rw [Entropy.refillRequest_toNat, min_eq_left (by decide : (4096 : Nat) ≤ 1048576)],
+    by rw [readBytes_size]⟩
+
 private theorem refill (w : World) (isOpen : w.sourceOpen = true) :
     source.RefillPath () 4096 w (Entropy.slice w.stream w.offset 4096) (advance w 4096) := by
-  let bytes := readBytes w 4096
-  have size : bytes.size = 4096 := by simp [bytes,readBytes,Compact.cursor,ByteArray.size]
-  have content : (⟨bytes, 0, Nat.zero_le _⟩ : Compact.Cursor).view = Entropy.slice w.stream w.offset 4096 :=
-    Compact.view_cursor _
-  have call : source.read () (USize.ofNat (min 4096 1048576)) w bytes (advance w 4096) :=
-    ⟨isOpen,by rw [Entropy.refillRequest_toNat, min_eq_left (by decide : (4096 : Nat) ≤ 1048576)],
-      by rw [size]⟩
-  have tail : source.RefillPath () (4096 - bytes.size) (advance w 4096) [] (advance w 4096) := by
-    rw [size, Nat.sub_self]
+  have content : (⟨readBytes w 4096, 0, Nat.zero_le _⟩ : Compact.Cursor).view =
+      Entropy.slice w.stream w.offset 4096 := Compact.view_cursor _
+  have tail : source.RefillPath () (4096 - (readBytes w 4096).size) (advance w 4096) [] (advance w 4096) := by
+    rw [readBytes_size, Nat.sub_self]
     exact .done _
   simpa only [content,List.append_nil] using
-    Entropy.SourceSteps.RefillPath.read (n := 4096) call (by omega) (by rw [size]; decide) tail
+    Entropy.SourceSteps.RefillPath.read (n := 4096) (read4096 w isOpen)
+      (by rw [readBytes_size]; decide) (by rw [readBytes_size]; decide) tail
 
 private theorem refills (w : World) (n : Nat) (isOpen : w.sourceOpen = true) :
     source.RefillChain4096 () w.stream n w.offset w := by
@@ -228,21 +238,26 @@ private theorem transitionFrame (w : World) (cell : Nat) (f : Slot → Slot) (j 
   · simp only [setLock,setRef,Array.getElem?_setIfInBounds_ne apart.symm,and_self]
   · exact ⟨rfl,rfl⟩
 
-private def admittedTurn (w : World) (cell : Nat) (ω : Entropy.Stream) : Option World := do
+private def admittedTurn (w : World) (cell : Nat) (ω : Entropy.Stream) : Option (ByteArray × World) := do
   if w.tokens cell = 0 then none else do
     let s ← w.refs[cell]?
     if w.locks[cell]? ≠ some false then none else do
       let ticket ← (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).2
-      let reserved := reserve (seed w ω) cell
-      return finish (advance (opened reserved) 4096) cell ticket
+      let start := opened (reserve (seed w ω) cell)
+      let bytes := readBytes start 4096
+      return (bytes,finish (advance start 4096) cell ticket)
 
-/-- The source is attached to the actual reserved predecessor in this
-    model. The resulting turn cannot consume or create ownership tokens. -/
-private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream)
-    (step : admittedTurn w cell ω = some u) :
-    source.OpenReadChain (reserve (seed w ω) cell) ω 4096 id ∧ u.tokens = w.tokens ∧
-      (∀ j s, j ≠ cell → idle () j s w → idle () j s u) := by
-  refine ⟨seededModel.resume w ω cell 4096,?_⟩
+/-- Read the bytes and return world from the very same admitted call. The
+    open/read path starts after reservation, and finalization preserves the
+    other idle slots as well as every ownership token. -/
+private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream) (bytes : ByteArray)
+    (step : admittedTurn w cell ω = some (bytes,u)) :
+    (let reserved := reserve (seed w ω) cell
+     let start := opened reserved
+     ∃ ticket, source.openSource reserved () start ∧
+       source.read () (USize.ofNat (min 4096 1048576)) start bytes (advance start bytes.size) ∧
+       byteView bytes = Entropy.slice ω 0 4096 ∧ u = finish (advance start bytes.size) cell ticket) ∧
+    u.tokens = w.tokens ∧ (∀ j s, j ≠ cell → idle () j s w → idle () j s u) := by
   have tokens (w : World) (cell : Nat) (f : Slot → Slot) : (transition w cell f).tokens = w.tokens := by
     unfold transition
     split <;> rfl
@@ -258,9 +273,18 @@ private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream)
       · cases grant : (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).2 with
         | none => simp [grant] at step
         | some ticket =>
-          simp only [grant,Option.some.injEq] at step
-          subst u
-          refine ⟨(tokens _ _ _).trans (tokens _ _ _),?_⟩
+          simp only [grant,Option.some.injEq,Prod.mk.injEq] at step
+          obtain ⟨rfl,rfl⟩ := step
+          have stream : (reserve (seed w ω) cell).stream = ω := by
+            unfold reserve transition
+            split <;> rfl
+          refine ⟨⟨ticket,rfl,?_,?_,?_⟩,(tokens _ _ _).trans (tokens _ _ _),?_⟩
+          · rw [readBytes_size]
+            exact read4096 _ rfl
+          · change (Compact.cursor _).view = _
+            rw [Compact.view_cursor]
+            exact congrArg (fun τ => Entropy.slice τ 0 4096) stream
+          · rw [readBytes_size]
           intro j slot apart ⟨oldRef,oldLock⟩
           have finalFrame := transitionFrame (advance (opened (reserve (seed w ω) cell)) 4096)
             cell (fun s => finishBudgetSlot s ticket) j apart
@@ -273,25 +297,47 @@ private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream)
             exact finalFrame.1.trans (reservedFrame.1.trans oldRef)
           · exact finalFrame.2.trans (reservedFrame.2.trans oldLock)
 
-private def startOwned (ω : Entropy.Stream) : World :=
-  { allocate (allocate (seed root ω)) with tokens := fun j => if j < 2 then 1 else 0 }
+-- The first cell exists before the ordinary release; the second is
+-- allocated after it. Both tokens are issued in the returned world.
+private def startupTurn (ω : Entropy.Stream) : ByteArray × World :=
+  let start := allocate (opened (seed root ω))
+  let bytes := readBytes start 4096
+  (bytes,{ allocate (advance start 4096) with tokens := fun j => if j < 2 then 1 else 0 })
+
+private def startOwned (ω : Entropy.Stream) : World := (startupTurn ω).2
+
+private theorem startupReturn (ω : Entropy.Stream) :
+    let start := allocate (opened (seed root ω))
+    let bytes := (startupTurn ω).1
+    source.openSource (seed root ω) () (opened (seed root ω)) ∧
+      source.read () (USize.ofNat (min 4096 1048576)) start bytes (advance start bytes.size) ∧
+      byteView bytes = Entropy.slice ω 0 4096 ∧
+      idle () 0 initial (startOwned ω) ∧ idle () 1 initial (startOwned ω) ∧
+      refs.references 0 1 (startOwned ω) ∧ refs.references 1 1 (startOwned ω) := by
+  dsimp only
+  refine ⟨rfl,?_,Compact.view_cursor _,?_,?_,rfl,rfl⟩
+  · rw [show (startupTurn ω).1 = readBytes (allocate (opened (seed root ω))) 4096 from rfl,
+      readBytes_size]
+    exact read4096 _ rfl
+  · exact ⟨by simp only [view_slot]; rfl,rfl⟩
+  · exact ⟨by simp only [view_slot]; rfl,rfl⟩
 
 -- Reached calls can start only in this allocation and ownership state,
 -- or at the output of an admitted call or a live ownership operation.
 private inductive Reached : World → Prop where
   | startup (ω) : Reached (startOwned ω)
   | reference {w u cell action} : Reached w → referenceTurn action cell w = some u → Reached u
-  | submit {w u cell ω} : Reached w → admittedTurn w cell ω = some u → Reached u
+  | submit {w u cell ω bytes} : Reached w → admittedTurn w cell ω = some (bytes,u) → Reached u
 
 private theorem reachedPort {w : World} (reached : Reached w) :
     (∀ action cell n, refs.references cell (n+1) w → ∃ u,
       referenceTurn action cell w = some u ∧ Reached u ∧ refs.references cell (action.remaining n) u ∧
       (∀ j s, idle () j s w → idle () j s u) ∧ ∀ j, j ≠ cell → u.tokens j = w.tokens j) ∧
     (∀ cell, refs.references cell 0 w → ∀ ω, admittedTurn w cell ω = none) ∧
-    (∀ cell ω u, admittedTurn w cell ω = some u →
-      Reached u ∧ source.OpenReadChain (reserve (seed w ω) cell) ω 4096 id ∧ u.tokens = w.tokens ∧
+    (∀ cell ω bytes u, admittedTurn w cell ω = some (bytes,u) →
+      Reached u ∧ byteView bytes = Entropy.slice ω 0 4096 ∧ u.tokens = w.tokens ∧
         (∀ j s, j ≠ cell → idle () j s w → idle () j s u)) := by
-  refine ⟨?_,?_,fun cell ω u h => ⟨reached.submit h,admittedSource w u cell ω h⟩⟩
+  refine ⟨?_,?_,?_⟩
   · intro action cell n count
     let u := {w with tokens := Function.update w.tokens cell (action.remaining n)}
     have step : referenceTurn action cell w = some u := by
@@ -301,8 +347,11 @@ private theorem reachedPort {w : World} (reached : Reached w) :
   · intro cell empty ω
     change w.tokens cell = 0 at empty
     simp [admittedTurn,empty]
+  · intro cell ω bytes u h
+    obtain ⟨⟨_,_,_,observed,_⟩,counts,frame⟩ := admittedSource w u cell ω bytes h
+    exact ⟨reached.submit h,observed,counts,frame⟩
 
-/-- info: '_private.tests.seeded_heap_model.0.reachedPort' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: '_private.tests.seeded_heap_model.0.reachedPort' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms reachedPort
 
@@ -313,7 +362,7 @@ example (ω τ : Entropy.Stream) :
     (do
       let kept ← referenceTurn .retain 0 (startOwned ω)
       let survivor ← referenceTurn .release 0 kept
-      let used ← admittedTurn survivor 0 τ
+      let (_,used) ← admittedTurn survivor 0 τ
       let dropped ← referenceTurn .release 0 used
       let stale ← referenceTurn .release 1 dropped
       pure (survivor.tokens 0, used.refs[0]?.map BudgetSlot.budget,
@@ -322,20 +371,34 @@ example (ω τ : Entropy.Stream) :
     some (1,some 0,1,some 1,true,true) := by
   rfl
 
--- Two live cells coexist across a charged turn. The new entry stream supplies
--- the returned bytes, and the matching finalizer leaves the other cell intact.
-example (ω τ : Entropy.Stream) :
-    let entry := seed (allocate (allocate (seed root ω))) τ
-    let reserved := reserve entry 0
-    let start := opened reserved
-    let bytes := readBytes start 4096
-    let returned := finish (advance start bytes.size) 0 1
-    idle () 0 ⟨1,true,0⟩ reserved ∧ source.read () 4096 start bytes (advance start bytes.size) ∧
-      (⟨bytes, 0, Nat.zero_le _⟩ : Compact.Cursor).view = Entropy.slice τ 0 4096 ∧
-      idle () 0 ⟨1,false,0⟩ returned ∧ idle () 1 initial returned := by
-  dsimp only
-  refine ⟨?_, ⟨rfl,?_,rfl⟩, Compact.view_cursor _, ?_, ?_⟩
-  · exact ⟨by simp only [view_slot]; rfl,rfl⟩
-  · rw [show (4096 : USize).toNat = 4096 from Entropy.refillRequest_toNat 4096]
-  · exact ⟨by simp only [view_slot]; rfl,rfl⟩
-  · exact ⟨by simp only [view_slot]; rfl,rfl⟩
+-- Two different slots admit in sequence. The second call takes the first
+-- call's exact returned world, not a freshly allocated heap.
+private theorem adjacentReturns {w u v : World} {a b : ByteArray} {i j : Nat}
+    {first second : Entropy.Stream} (reached : Reached w)
+    (one : admittedTurn w i first = some (a,u))
+    (two : admittedTurn u j second = some (b,v)) :
+    Reached v ∧ byteView a = Entropy.slice first 0 4096 ∧ byteView b = Entropy.slice second 0 4096 ∧
+      v.tokens = w.tokens := by
+  obtain ⟨atU,seenA,ownsU,_⟩ := (reachedPort reached).2.2 i first a u one
+  obtain ⟨atV,seenB,ownsV,_⟩ := (reachedPort atU).2.2 j second b v two
+  exact ⟨atV,seenA,seenB,ownsV.trans ownsU⟩
+
+/-- info: '_private.tests.seeded_heap_model.0.adjacentReturns' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms adjacentReturns
+
+/-- info: '_private.tests.seeded_heap_model.0.startupReturn' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms startupReturn
+
+#eval show IO Unit from do
+  let (ordinary,initialWorld) := startupTurn (fun _ => 7)
+  let some (a,w) := admittedTurn initialWorld 0 (fun _ => 11)
+    | throw (IO.userError "first seeded admission failed")
+  let some (b,u) := admittedTurn w 1 (fun _ => 42)
+    | throw (IO.userError "second seeded admission failed")
+  unless byteView ordinary == List.replicate 4096 7 &&
+      byteView a == List.replicate 4096 11 && byteView b == List.replicate 4096 42 &&
+      (u.refs[0]?.map BudgetSlot.budget) == some 0 && (u.refs[1]?.map BudgetSlot.budget) == some 0 &&
+      u.tokens 0 == 1 && u.tokens 1 == 1 do
+    throw (IO.userError "resumption changed the bytes, slots or ownership")
