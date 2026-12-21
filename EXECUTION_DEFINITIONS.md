@@ -462,12 +462,17 @@ Its fields refer to the opaque Lean runtime primitives on `Void IO.RealWorld`.
 A joint native inhabitant therefore needs primitive correspondence for a
 single deployment, including seeded entry worlds and actual reference,
 mutex and file-handle steps. The [seeded heap model](tests/seeded_heap_model.lean)
-inhabits the shared primitive heap, entropy frame and finite open/read contracts
-with a single pure world. It allocates two live cells and checks a reservation,
-refill and finalizer with a fresh stream while preserving the other slot.
-The native specializations use the actual Lean primitives, so the pure witness
-leaves native primitive correspondence and ABI handle ownership as deployment
-premises.
+inhabits the shared primitive heap, entropy frame, finite open/read and
+`ReferenceSteps` contracts with a single pure world. Its reached port
+preserves live cells during reference operations and preserves token counts
+across admitted calls. The fixture retains a token, drops the original,
+submits through the survivor using a fresh stream, then drops the last token
+without reclaiming the cell. It leaves the other slot and its token intact.
+This covers a two-cell model, not the complete mixed-roster contract.
+The native specializations still leave runtime correspondence and ABI handle
+ownership as deployment premises. Separately, the mixed-roster C ABI test
+in `tests/ffi.py` exercises startup, admission, aliasing and release on the
+shipped path; those concrete runs furnish no Lean deployment witness.
 The fixture's four-byte Laplace trace and first-refill injectivity lemmas
 are sanity checks on that premise, not shared driver proofs. The executable
 reference run does not inhabit the native adapter, and neither the adapter

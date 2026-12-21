@@ -1,6 +1,7 @@
 module
 
 import OpenDP.Dynamic.NativeMutex
+import OpenDP.Dynamic.OwnershipDefinitions
 import OpenDP.Samplers
 
 open OpenDP OpenDP.Dynamic
@@ -16,8 +17,9 @@ private structure World where
   stream : Entropy.Stream
   offset : Nat
   sourceOpen : Bool
+  tokens : Nat → Nat
 
-private def root : World := ⟨#[],#[],fun _ => 0,0,false⟩
+private def root : World := ⟨#[],#[],fun _ => 0,0,false,fun _ => 0⟩
 private def initial : Slot := BudgetSlot.initial 1
 private def charge (remaining : Nat) : Option Nat :=
   if remaining = 0 then none else some (remaining - 1)
@@ -190,6 +192,135 @@ private theorem seededModel : SeededModel where
 /-- info: '_private.tests.seeded_heap_model.0.seededModel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms seededModel
+
+private def referenceTurn (action : ReferenceAction) (cell : Nat) (w : World) : Option World :=
+  match w.tokens cell with
+  | 0 => none
+  | n+1 => some {w with tokens := Function.update w.tokens cell (action.remaining n)}
+
+private def refs : ReferenceSteps World Nat where
+  references cell n w := w.tokens cell = n
+  retain cell w u := referenceTurn .retain cell w = some u
+  release cell w u := referenceTurn .release cell w = some u
+  retained cell n w u count step := by
+    simp only [referenceTurn,count,Option.some.injEq] at step
+    subst u
+    simp [ReferenceAction.remaining]
+  released cell n w u count step := by
+    simp only [referenceTurn,count,Option.some.injEq] at step
+    subst u
+    simp [ReferenceAction.remaining]
+
+private theorem referenceFrame (action : ReferenceAction) (cell : Nat) (w u : World)
+    (step : referenceTurn action cell w = some u) :
+    (∀ j s, idle () j s w → idle () j s u) ∧
+      ∀ j, j ≠ cell → u.tokens j = w.tokens j := by
+  unfold referenceTurn at step
+  split at step
+  · cases step
+  · cases step
+    exact ⟨fun _ _ live => live,fun j apart => Function.update_of_ne apart _ _⟩
+
+private theorem transitionFrame (w : World) (cell : Nat) (f : Slot → Slot) (j : Nat) (apart : j ≠ cell) :
+    (transition w cell f).refs[j]? = w.refs[j]? ∧ (transition w cell f).locks[j]? = w.locks[j]? := by
+  unfold transition
+  split
+  · simp only [setLock,setRef,Array.getElem?_setIfInBounds_ne apart.symm,and_self]
+  · exact ⟨rfl,rfl⟩
+
+private def admittedTurn (w : World) (cell : Nat) (ω : Entropy.Stream) : Option World := do
+  if w.tokens cell = 0 then none else do
+    let s ← w.refs[cell]?
+    if w.locks[cell]? ≠ some false then none else do
+      let ticket ← (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).2
+      let reserved := reserve (seed w ω) cell
+      return finish (advance (opened reserved) 4096) cell ticket
+
+/-- The source is attached to the actual reserved predecessor in this
+    model. The resulting turn cannot consume or create ownership tokens. -/
+private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream)
+    (step : admittedTurn w cell ω = some u) :
+    source.OpenReadChain (reserve (seed w ω) cell) ω 4096 id ∧ u.tokens = w.tokens ∧
+      (∀ j s, j ≠ cell → idle () j s w → idle () j s u) := by
+  refine ⟨seededModel.resume w ω cell 4096,?_⟩
+  have tokens (w : World) (cell : Nat) (f : Slot → Slot) : (transition w cell f).tokens = w.tokens := by
+    unfold transition
+    split <;> rfl
+  simp only [admittedTurn,Option.bind_eq_bind,Option.pure_def] at step
+  split at step
+  · cases step
+  · cases h : w.refs[cell]? with
+    | none => simp [h,Option.bind] at step
+    | some s =>
+      simp only [h,Option.bind] at step
+      split at step
+      · cases step
+      · cases grant : (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).2 with
+        | none => simp [grant] at step
+        | some ticket =>
+          simp only [grant,Option.some.injEq] at step
+          subst u
+          refine ⟨(tokens _ _ _).trans (tokens _ _ _),?_⟩
+          intro j slot apart ⟨oldRef,oldLock⟩
+          have finalFrame := transitionFrame (advance (opened (reserve (seed w ω) cell)) 4096)
+            cell (fun s => finishBudgetSlot s ticket) j apart
+          have reservedFrame := transitionFrame (seed w ω) cell
+            (fun s => (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).1) j apart
+          change view.value Slot ⟨j,rfl⟩ w = some slot at oldRef
+          rw [view_slot] at oldRef
+          constructor
+          · rw [view_slot]
+            exact finalFrame.1.trans (reservedFrame.1.trans oldRef)
+          · exact finalFrame.2.trans (reservedFrame.2.trans oldLock)
+
+private def startOwned (ω : Entropy.Stream) : World :=
+  { allocate (allocate (seed root ω)) with tokens := fun j => if j < 2 then 1 else 0 }
+
+-- Reached calls can start only in this allocation and ownership state,
+-- or at the output of an admitted call or a live ownership operation.
+private inductive Reached : World → Prop where
+  | startup (ω) : Reached (startOwned ω)
+  | reference {w u cell action} : Reached w → referenceTurn action cell w = some u → Reached u
+  | submit {w u cell ω} : Reached w → admittedTurn w cell ω = some u → Reached u
+
+private theorem reachedPort {w : World} (reached : Reached w) :
+    (∀ action cell n, refs.references cell (n+1) w → ∃ u,
+      referenceTurn action cell w = some u ∧ Reached u ∧ refs.references cell (action.remaining n) u ∧
+      (∀ j s, idle () j s w → idle () j s u) ∧ ∀ j, j ≠ cell → u.tokens j = w.tokens j) ∧
+    (∀ cell, refs.references cell 0 w → ∀ ω, admittedTurn w cell ω = none) ∧
+    (∀ cell ω u, admittedTurn w cell ω = some u →
+      Reached u ∧ source.OpenReadChain (reserve (seed w ω) cell) ω 4096 id ∧ u.tokens = w.tokens ∧
+        (∀ j s, j ≠ cell → idle () j s w → idle () j s u)) := by
+  refine ⟨?_,?_,fun cell ω u h => ⟨reached.submit h,admittedSource w u cell ω h⟩⟩
+  · intro action cell n count
+    let u := {w with tokens := Function.update w.tokens cell (action.remaining n)}
+    have step : referenceTurn action cell w = some u := by
+      change w.tokens cell = n+1 at count
+      simp [referenceTurn,count,u]
+    exact ⟨u,step,reached.reference step,by simp [refs,u],referenceFrame action cell w u step⟩
+  · intro cell empty ω
+    change w.tokens cell = 0 at empty
+    simp [admittedTurn,empty]
+
+/-- info: '_private.tests.seeded_heap_model.0.reachedPort' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms reachedPort
+
+-- Drop the original token, submit through the survivor, then drop the
+-- last token. Also drop the other cell's token while its budget is
+-- unspent, so the stale-handle rejection cannot be explained by accounting.
+example (ω τ : Entropy.Stream) :
+    (do
+      let kept ← referenceTurn .retain 0 (startOwned ω)
+      let survivor ← referenceTurn .release 0 kept
+      let used ← admittedTurn survivor 0 τ
+      let dropped ← referenceTurn .release 0 used
+      let stale ← referenceTurn .release 1 dropped
+      pure (survivor.tokens 0, used.refs[0]?.map BudgetSlot.budget,
+        dropped.tokens 1, stale.refs[1]?.map BudgetSlot.budget,
+        (admittedTurn dropped 0 τ).isNone, (admittedTurn stale 1 τ).isNone)) =
+    some (1,some 0,1,some 1,true,true) := by
+  rfl
 
 -- Two live cells coexist across a charged turn. The new entry stream supplies
 -- the returned bytes, and the matching finalizer leaves the other cell intact.

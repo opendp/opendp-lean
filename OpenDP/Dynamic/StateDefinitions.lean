@@ -88,17 +88,19 @@ def FramedChildAllocation.restrict {S H : Type} [DecidableEq H] {before : List (
   initialized w u cell prior h := alloc.initialized w u cell (implies w prior) h
   fresh w u cell prior h := alloc.fresh w u cell (implies w prior) h
 
-/-- External contract for the C ABI's `odp_value_retain` and
-    `odp_value_free` at serial call boundaries. `references` counts
-    client-owned live tokens, not Lean's physical reference count. Zero
-    client tokens neither implies reclamation nor permits a stale call.
-    The C generator calls `lean_inc`/`lean_dec`; this relation does not
-    claim to verify their compiled implementation or scheduler. -/
-structure NativeReferences (H : Type) where
-  references : H → Nat → Void IO.RealWorld → Prop
-  retain : H → Void IO.RealWorld → Void IO.RealWorld → Prop
-  release : H → Void IO.RealWorld → Void IO.RealWorld → Prop
+/-- Reference operations at serial call boundaries. Counts describe
+    client-owned tokens, not physical reference counts or reclamation. -/
+structure ReferenceSteps (W H : Type) where
+  references : H → Nat → W → Prop
+  retain : H → W → W → Prop
+  release : H → W → W → Prop
   retained : ∀ name n w u, references name (n+1) w → retain name w u → references name (n+2) u
   released : ∀ name n w u, references name (n+1) w → release name w u → references name n u
+
+/-- External contract for the C ABI's `odp_value_retain` and
+    `odp_value_free`. The C generator calls `lean_inc`/`lean_dec`; this
+    relation does not verify their compiled implementation or scheduler.
+    Zero client tokens does not permit a stale call. -/
+abbrev NativeReferences (H : Type) := ReferenceSteps (Void IO.RealWorld) H
 
 end OpenDP.Dynamic
