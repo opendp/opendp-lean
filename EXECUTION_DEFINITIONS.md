@@ -488,9 +488,12 @@ filter and fixed-cell submissions preserve each other's slots. All three
 cells share one token book; `mixedReachedMatches` proves it stays in sync
 with ownership counts through mixed startup, retains, releases, and both
 kinds of submission. The filter checks token liveness before submission
-or reporting, independently of the cell's remaining budget. The two fixed
-cells still use the finite-use model. This is not the complete mixed-roster
-contract.
+or reporting, independently of the cell's remaining budget. The fixed cells
+store lists of approximate-DP slots and use `fixedDPCharge` on the supplied
+public guarantee. Rejection by that accountant leaves the entry world
+unchanged even if slots remain. This still does not give a full mixed-roster
+contract: the fixture has not linked its requests and startup bytes to the
+mixed roster's exact typed releases and transcript law.
 The native specializations still leave runtime correspondence and ABI handle
 ownership as deployment premises. Separately, the mixed-roster C ABI test
 in `tests/ffi.py` exercises startup, admission, aliasing and release on the

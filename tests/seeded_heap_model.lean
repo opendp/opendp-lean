@@ -15,7 +15,8 @@ open OpenDP OpenDP.Dynamic
 
 set_option warningAsError true
 
-private abbrev Slot := BudgetSlot Nat
+private abbrev FixedBudget := List (Rat × Rat)
+private abbrev Slot := BudgetSlot FixedBudget
 private abbrev FilterBudget := (Rat × Rat) × List PrivacyGuarantee
 private abbrev FilterSlot := BudgetSlot FilterBudget
 private abbrev Ref (S : Type) := {_i : Nat // S = Slot}
@@ -30,11 +31,8 @@ private structure World where
   filter : Option FilterSlot
 
 private def root : World := ⟨#[],#[],fun _ => 0,0,false,fun _ => 0,none⟩
-private def initial : Slot := BudgetSlot.initial 1
-private def charge (remaining : Nat) : Option Nat :=
-  if remaining = 0 then none else some (remaining - 1)
-
-private def chargeUnit (n : Nat) (_ : Unit) : Option Nat := charge n
+private def initial : Slot := BudgetSlot.initial [(1,0)]
+private def fixedCost : PrivacyGuarantee := PrivacyGuarantee.pureDP (Numerics.ofFloat 1)
 
 private def seed (w : World) (ω : Entropy.Stream) : World :=
   { w with stream := ω, sourceOpen := false }
@@ -67,7 +65,7 @@ private def scope : NativeHeapScope where
   tracks S := S = Slot
   initial s := HEq s initial
   writes s t := ∃ a b : Slot, HEq s a ∧ HEq t b ∧
-    ((reserveBudgetSlot (fun n (_ : Unit) => charge n) a ()).1 = b ∨
+    ((∃ cost, (reserveBudgetSlot fixedDPCharge a cost).1 = b) ∨
       finishBudgetSlot a a.generation = b)
 
 private theorem frameLock (w : World) (l : Nat) (held next : Bool) (old : w.locks[l]? = some held) :
@@ -182,8 +180,8 @@ private def transition (w : World) (cell : Nat) (f : Slot → Slot) : World :=
   | some false, some s => setLock (setRef (setLock w cell true) cell (f s)) cell false
   | _, _ => w
 
-private def reserve (w : World) (cell : Nat) : World :=
-  transition w cell fun s => (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).1
+private def reserve (w : World) (cell : Nat) (cost : PrivacyGuarantee := fixedCost) : World :=
+  transition w cell fun s => (reserveBudgetSlot fixedDPCharge s cost).1
 
 private def finish (w : World) (cell : Nat) (ticket : Nat) : World :=
   transition w cell fun s => finishBudgetSlot s ticket
@@ -257,12 +255,13 @@ private theorem transitionTarget (w : World) (cell : Nat) (f : Slot → Slot) (s
   exact ⟨Array.getElem?_setIfInBounds_self_of_lt refBound,
     Array.getElem?_setIfInBounds_self_of_lt (by simpa using lockBound)⟩
 
-private def admittedTurn (w : World) (cell : Nat) (ω : Entropy.Stream) : Option (ByteArray × World) := do
+private def admittedTurn (w : World) (cell : Nat) (ω : Entropy.Stream)
+    (cost : PrivacyGuarantee := fixedCost) : Option (ByteArray × World) := do
   if w.tokens cell = 0 then none else do
     let s ← w.refs[cell]?
     if w.locks[cell]? ≠ some false then none else do
-      let ticket ← (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).2
-      let start := opened (reserve (seed w ω) cell)
+      let ticket ← (reserveBudgetSlot fixedDPCharge s cost).2
+      let start := opened (reserve (seed w ω) cell cost)
       let bytes := readBytes start 4096
       return (bytes,finish (advance start 4096) cell ticket)
 
@@ -270,8 +269,8 @@ private def admittedTurn (w : World) (cell : Nat) (ω : Entropy.Stream) : Option
     open/read path starts after reservation, and finalization preserves the
     other idle slots as well as every ownership token. -/
 private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream) (bytes : ByteArray)
-    (step : admittedTurn w cell ω = some (bytes,u)) :
-    (let reserved := reserve (seed w ω) cell
+    {cost : PrivacyGuarantee} (step : admittedTurn w cell ω cost = some (bytes,u)) :
+    (let reserved := reserve (seed w ω) cell cost
      let start := opened reserved
      ∃ ticket, source.openSource reserved () start ∧
        source.read () (USize.ofNat (min 4096 1048576)) start bytes (advance start bytes.size) ∧
@@ -279,7 +278,7 @@ private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream) 
     u.tokens = w.tokens ∧ (∀ j s, j ≠ cell → idle () j s w → idle () j s u) ∧
       (∃ s, idle () cell s u ∧ s.busy = false) ∧
       ∃ before current ticket, w.refs[cell]? = some before ∧
-        reserveBudgetSlot chargeUnit before () = (current,some ticket) ∧
+        reserveBudgetSlot fixedDPCharge before cost = (current,some ticket) ∧
         idle () cell (finishBudgetSlot current ticket) u := by
   have tokens (w : World) (cell : Nat) (f : Slot → Slot) : (transition w cell f).tokens = w.tokens := by
     unfold transition
@@ -293,19 +292,19 @@ private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream) 
       simp only [h,Option.bind] at step
       split at step
       · cases step
-      · cases grant : (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).2 with
+      · cases grant : (reserveBudgetSlot fixedDPCharge s cost).2 with
         | none => simp [grant] at step
         | some ticket =>
           simp only [grant,Option.some.injEq,Prod.mk.injEq] at step
           obtain ⟨rfl,rfl⟩ := step
-          have stream : (reserve (seed w ω) cell).stream = ω := by
+          have stream : (reserve (seed w ω) cell cost).stream = ω := by
             unfold reserve transition
             split <;> rfl
           rename_i unlocked
           have unlocked' : w.locks[cell]? = some false := Decidable.not_not.mp unlocked
           have reserved := transitionTarget (seed w ω) cell
-            (fun s => (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).1) s h unlocked'
-          have final := transitionTarget (advance (opened (reserve (seed w ω) cell)) 4096) cell
+            (fun s => (reserveBudgetSlot fixedDPCharge s cost).1) s h unlocked'
+          have final := transitionTarget (advance (opened (reserve (seed w ω) cell cost)) 4096) cell
             (fun s => finishBudgetSlot s ticket) _ reserved.1 reserved.2
           refine ⟨⟨ticket,rfl,?_,?_,?_⟩,(tokens _ _ _).trans (tokens _ _ _),?_,?_,?_⟩
           · rw [readBytes_size]
@@ -315,10 +314,10 @@ private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream) 
             exact congrArg (fun τ => Entropy.slice τ 0 4096) stream
           · rw [readBytes_size]
           · intro j slot apart ⟨oldRef,oldLock⟩
-            have finalFrame := transitionFrame (advance (opened (reserve (seed w ω) cell)) 4096)
+            have finalFrame := transitionFrame (advance (opened (reserve (seed w ω) cell cost)) 4096)
               cell (fun s => finishBudgetSlot s ticket) j apart
             have reservedFrame := transitionFrame (seed w ω) cell
-              (fun s => (reserveBudgetSlot (fun n (_ : Unit) => charge n) s ()).1) j apart
+              (fun s => (reserveBudgetSlot fixedDPCharge s cost).1) j apart
             change view.value Slot ⟨j,rfl⟩ w = some slot at oldRef
             rw [view_slot] at oldRef
             constructor
@@ -335,7 +334,7 @@ private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream) 
                 subst ticket
                 simp [enabled,finishBudgetSlot]
               · cases grant
-          · refine ⟨s,(reserveBudgetSlot chargeUnit s ()).1,ticket,rfl,?_,?_⟩
+          · refine ⟨s,(reserveBudgetSlot fixedDPCharge s cost).1,ticket,rfl,?_,?_⟩
             · exact Prod.ext rfl grant
             · exact ⟨by rw [view_slot]; exact final.1,final.2⟩
 
@@ -344,16 +343,16 @@ private theorem admittedSource (w u : World) (cell : Nat) (ω : Entropy.Stream) 
 private def inputCursor (bytes : ByteArray) : Compact.Cursor := ⟨bytes,0,Nat.zero_le _⟩
 
 private theorem driverFromRead {w u : World} {cell : Nat} {ω : Entropy.Stream} {bytes : ByteArray}
-    (admitted : admittedTurn w cell ω = some (bytes,u))
+    {cost : PrivacyGuarantee} (admitted : admittedTurn w cell ω cost = some (bytes,u))
     (release : Compact.Sampler (Except E A)) :
     ∃ before after, w.refs[cell]? = some before ∧ idle () cell after u ∧
-      runBudgetCursor chargeUnit () release before (inputCursor bytes) =
+      runBudgetCursor fixedDPCharge cost release before (inputCursor bytes) =
         (release.run (inputCursor bytes)).map (fun (result,residual) => ((result.map some,after),residual)) := by
   obtain ⟨_,_,_,_,before,current,ticket,entry,reserved,finalized⟩ := admittedSource w u cell ω bytes admitted
   refine ⟨before,finishBudgetSlot current ticket,entry,finalized,?_⟩
   rw [runBudgetCursor_eq,reserved]
 
-/-- info: '_private.tests.seeded_heap_model.0.driverFromRead' depends on axioms: [propext, Quot.sound] -/
+/-- info: '_private.tests.seeded_heap_model.0.driverFromRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms driverFromRead
 
@@ -444,7 +443,7 @@ private theorem ownedIdle {w : World} (reached : Reached w) (j : Nat) (owned : 0
 
 -- A public read returns with the original world. Vacancy is checked before
 -- the heap can be read, even though the model never reclaims the cell.
-private def reportTurn (w : World) (cell : Nat) : Option Nat × World :=
+private def reportTurn (w : World) (cell : Nat) : Option FixedBudget × World :=
   (if w.tokens cell = 0 then none else w.refs[cell]?.bind BudgetSlot.ready,w)
 
 private theorem reportOwned {w : World} (reached : Reached w) (j : Nat) (owned : 0 < w.tokens j) :
@@ -457,13 +456,25 @@ private theorem reportOwned {w : World} (reached : Reached w) (j : Nat) (owned :
 
 /-- `none` is a refusal to execute a draw: it keeps the original world,
     including its unopened source or unused suffix. -/
-private def submitTurn (w : World) (cell : Nat) (ω : Entropy.Stream) : Option ByteArray × World :=
-  match admittedTurn w cell ω with
+private def submitTurn (w : World) (cell : Nat) (ω : Entropy.Stream)
+    (cost : PrivacyGuarantee := fixedCost) : Option ByteArray × World :=
+  match admittedTurn w cell ω cost with
   | none => (none,w)
   | some (bytes,u) => (some bytes,u)
 
+private theorem fixedCostDenied {w : World} {j : Nat} {entry : Slot}
+    (present : w.refs[j]? = some entry) (cost : PrivacyGuarantee)
+    (denied : fixedDPCharge entry.budget cost = none) (ω : Entropy.Stream) :
+    submitTurn w j ω cost = (none,w) := by
+  cases busy : entry.busy <;>
+    simp [submitTurn,admittedTurn,present,reserveBudgetSlot,BudgetSlot.ready,busy,denied]
+
+/-- info: '_private.tests.seeded_heap_model.0.fixedCostDenied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms fixedCostDenied
+
 private theorem deniedOrVacant {w : World} (j : Nat)
-    (denied : w.tokens j = 0 ∨ (w.refs[j]?.map BudgetSlot.budget) = some 0) :
+    (denied : w.tokens j = 0 ∨ (w.refs[j]?.map BudgetSlot.budget) = some []) :
     ∀ ω, submitTurn w j ω = (none,w) := by
   intro ω
   have refuse : admittedTurn w j ω = none := by
@@ -472,12 +483,12 @@ private theorem deniedOrVacant {w : World} (j : Nat)
     · cases found : w.refs[j]? with
       | none => simp [found] at spent
       | some s =>
-        have budget : s.budget = 0 := by simpa [found] using spent
+        have budget : s.budget = [] := by simpa [found] using spent
         cases busy : s.busy <;>
-          simp [admittedTurn,found,reserveBudgetSlot,BudgetSlot.ready,busy,charge,budget]
+          simp [admittedTurn,found,reserveBudgetSlot,BudgetSlot.ready,busy,budget,fixedDPCharge,fixedSlotCharge]
   simp [submitTurn,refuse]
 
-/-- info: '_private.tests.seeded_heap_model.0.reachedPort' depends on axioms: [propext, Quot.sound] -/
+/-- info: '_private.tests.seeded_heap_model.0.reachedPort' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms reachedPort
 
@@ -485,15 +496,17 @@ private theorem deniedOrVacant {w : World} (j : Nat)
 #guard_msgs (whitespace := lax) in
 #print axioms reportOwned
 
-/-- info: '_private.tests.seeded_heap_model.0.deniedOrVacant' depends on axioms: [propext, Quot.sound] -/
+/-- info: '_private.tests.seeded_heap_model.0.deniedOrVacant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms deniedOrVacant
 
 -- Drop the original token, submit through the survivor, then drop the
 -- last token. Also drop the other cell's token while its budget is
 -- unspent, so the stale-handle rejection cannot be explained by accounting.
-example (ω τ : Entropy.Stream) :
-    (do
+#guard
+  let ω : Entropy.Stream := fun _ => 7
+  let τ : Entropy.Stream := fun _ => 11
+  (do
       let kept ← referenceTurn .retain 0 (startOwned ω)
       let survivor ← referenceTurn .release 0 kept
       let (_,used) ← admittedTurn survivor 0 τ
@@ -502,9 +515,8 @@ example (ω τ : Entropy.Stream) :
       pure (survivor.tokens 0, used.refs[0]?.map BudgetSlot.budget,
         dropped.tokens 1, stale.refs[1]?.map BudgetSlot.budget,
         (admittedTurn dropped 0 τ).isNone, (admittedTurn stale 1 τ).isNone,
-        (reportTurn stale 1).1.isNone)) =
-    some (1,some 0,1,some 1,true,true,true) := by
-  rfl
+        (reportTurn stale 1).1.isNone)) ==
+    some (1,some [],1,some [(1,0)],true,true,true)
 
 -- Two different slots admit in sequence. The second call takes the first
 -- call's exact returned world, not a freshly allocated heap.
@@ -518,7 +530,7 @@ private theorem adjacentReturns {w u v : World} {a b : ByteArray} {i j : Nat}
   obtain ⟨atV,seenB,ownsV,_⟩ := (reachedPort atU).2.2 j second b v two
   exact ⟨atV,seenA,seenB,ownsV.trans ownsU⟩
 
-/-- info: '_private.tests.seeded_heap_model.0.adjacentReturns' depends on axioms: [propext, Quot.sound] -/
+/-- info: '_private.tests.seeded_heap_model.0.adjacentReturns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms adjacentReturns
 
@@ -596,11 +608,11 @@ private theorem addressReference_ok {b : TokenBook} {w : World} (matchBook : b.M
   obtain ⟨u,step,addressed,matching⟩ := addressReference_matches matchBook live action
   exact ⟨u,addressed,reached.reference step,matching⟩
 
-private def addressSubmit (b : TokenBook) (w : World) (j k : Nat) (ω : Entropy.Stream) :
-    Option ByteArray × World :=
-  if k ∈ b.live j then submitTurn w j ω else (none,w)
+private def addressSubmit (b : TokenBook) (w : World) (j k : Nat) (ω : Entropy.Stream)
+    (cost : PrivacyGuarantee := fixedCost) : Option ByteArray × World :=
+  if k ∈ b.live j then submitTurn w j ω cost else (none,w)
 
-private def addressReport (b : TokenBook) (w : World) (j k : Nat) : Option Nat × World :=
+private def addressReport (b : TokenBook) (w : World) (j k : Nat) : Option FixedBudget × World :=
   if k ∈ b.live j then reportTurn w j else (none,w)
 
 private theorem addressSubmit_preserves {b : TokenBook} {w : World} (matching : b.Matches w)
@@ -645,7 +657,7 @@ private theorem TokenBook.stale_stays_stale {b : TokenBook} {j k : Nat}
 #guard_msgs (whitespace := lax) in
 #print axioms addressReference_ok
 
-/-- info: '_private.tests.seeded_heap_model.0.addressSubmit_preserves' depends on axioms: [propext, Quot.sound] -/
+/-- info: '_private.tests.seeded_heap_model.0.addressSubmit_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms addressSubmit_preserves
 
@@ -672,7 +684,7 @@ private theorem TokenBook.stale_stays_stale {b : TokenBook} {j k : Nat}
   let some (book,w) := addressReference .release book w 0 0
     | throw (IO.userError "release through the original token failed")
   unless (addressSubmit book w 0 0 (fun _ => 99)).1.isNone &&
-      (addressReport book w 0 0).1.isNone && (addressReport book w 0 1).1 == some 1 do
+      (addressReport book w 0 0).1.isNone && (addressReport book w 0 1).1 == some [(1,0)] do
     throw (IO.userError "released token must not resolve through its surviving alias")
   let some (book,w) := addressReference .retain book w 0 1
     | throw (IO.userError "retain through the surviving alias failed")
@@ -683,24 +695,24 @@ private theorem TokenBook.stale_stays_stale {b : TokenBook} {j k : Nat}
     let b ← Compact.Sampler.byte
     pure (.ok b)
   let some ((.ok (some drawn),finalized),residual) :=
-      runBudgetCursor chargeUnit () draw entry (inputCursor bytes)
+      runBudgetCursor fixedDPCharge fixedCost draw entry (inputCursor bytes)
     | throw (IO.userError "the shared driver did not complete the draw")
   let some returned := w.refs[0]? | throw (IO.userError "admitted call lost its slot")
   unless drawn == 11 && residual.view == List.replicate 4095 11 &&
       finalized.generation == returned.generation && finalized.busy == returned.busy &&
-      finalized.budget == returned.budget && (addressReport book w 0 1).1 == some 0 &&
-      (addressReport book w 0 0).1.isNone && (addressReport book w 1 0).1 == some 1 do
+      finalized.budget == returned.budget && (addressReport book w 0 1).1 == some [] &&
+      (addressReport book w 0 0).1.isNone && (addressReport book w 1 0).1 == some [(1,0)] do
     throw (IO.userError "alias submission changed the wrong slot or cursor")
   let failing : Compact.Sampler (Except Unit Sampling.Byte) := do
     let _ ← Compact.Sampler.byte
     pure (.error ())
-  let some ((.error (),finalized),residual) := runBudgetCursor chargeUnit () failing entry (inputCursor bytes)
+  let some ((.error (),finalized),residual) := runBudgetCursor fixedDPCharge fixedCost failing entry (inputCursor bytes)
     | throw (IO.userError "driver did not distinguish the completed failure from exhaustion")
   unless !finalized.busy && finalized.budget == returned.budget && residual.view == List.replicate 4095 11 do
     throw (IO.userError "completed failure lost its charge or residual cursor")
 
--- The third cell has the real filter accounting payload, unlike the two
--- finite-use cells. It shares their entropy, lock array and ownership world.
+-- The third cell has an approximate-DP filter budget and ledger instead
+-- of a list of fixed slots. It shares their entropy, locks and ownership.
 private def filterInitial : FilterSlot := BudgetSlot.initial ((3,1),[])
 
 private def mixedStartup (ω : Entropy.Stream) : ByteArray × World :=
@@ -841,7 +853,8 @@ private theorem filterDenied {w : World} {entry : FilterSlot} (existsEntry : w.f
   simp [filterSubmit,existsEntry,denied]
 
 private theorem fixedSubmitFramesFilter {w u : World} {cell : Nat} {ω : Entropy.Stream}
-    {bytes : ByteArray} (returned : admittedTurn w cell ω = some (bytes,u)) : u.filter = w.filter := by
+    {bytes : ByteArray} {cost : PrivacyGuarantee}
+    (returned : admittedTurn w cell ω cost = some (bytes,u)) : u.filter = w.filter := by
   obtain ⟨⟨ticket,_,_,_,rfl⟩,_,_,_,_⟩ := admittedSource w u cell ω bytes returned
   have same (w : World) (f : Slot → Slot) : (transition w cell f).filter = w.filter := by
     unfold transition
@@ -852,7 +865,7 @@ private theorem fixedSubmitFramesFilter {w u : World} {cell : Nat} {ω : Entropy
 #guard_msgs (whitespace := lax) in
 #print axioms filterSubmitFrame
 
-/-- info: '_private.tests.seeded_heap_model.0.fixedSubmitFramesFilter' depends on axioms: [propext, Quot.sound] -/
+/-- info: '_private.tests.seeded_heap_model.0.fixedSubmitFramesFilter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms fixedSubmitFramesFilter
 
@@ -874,8 +887,8 @@ private inductive MixedReached : TokenBook → World → Prop where
   | startup (ω : Entropy.Stream) : MixedReached mixedBook (mixedStartup ω).2
   | reference {b c w u action j k} : MixedReached b w →
       addressReference action b w j k = some (c,u) → MixedReached c u
-  | fixed {b w u j k ω bytes} : MixedReached b w →
-      addressSubmit b w j k ω = (some bytes,u) → MixedReached b u
+  | fixed {b w u j k ω bytes cost} : MixedReached b w →
+      addressSubmit b w j k ω cost = (some bytes,u) → MixedReached b u
   | filter {b w u k ω q release result residual} : MixedReached b w →
       addressFilterSubmit b w k ω q (release : Compact.Sampler (Except Unit Sampling.Byte)) =
         .ok (some (result,u,residual)) → MixedReached b u
@@ -890,7 +903,7 @@ private theorem mixedReachedMatches {b : TokenBook} {w : World} (seen : MixedRea
       cases eq
       exact matching
     · simp [addressReference,live] at step
-  | @fixed b w u j k ω bytes seen step ih =>
+  | @fixed b w u j k ω bytes cost seen step ih =>
     unfold addressSubmit at step
     split at step
     · unfold submitTurn at step
@@ -917,19 +930,23 @@ private theorem mixedReachedMatches {b : TokenBook} {w : World} (seen : MixedRea
 
 #eval show IO Unit from do
   let (ordinary,initialWorld) := mixedStartup (fun _ => 7)
+  let excessive := PrivacyGuarantee.pureDP (Numerics.ofFloat 4)
+  let (rejected,initialWorld) := addressSubmit mixedBook initialWorld 0 0 (fun _ => 99) excessive
+  unless rejected.isNone && initialWorld.stream 0 == 7 &&
+      (initialWorld.refs[0]?.map BudgetSlot.budget) == some [(1,0)] do
+    throw (IO.userError "overpriced fixed request opened a source or changed an unused slot")
   let some (a,w) := admittedTurn initialWorld 0 (fun _ => 11)
     | throw (IO.userError "first seeded admission failed")
   let (denied,afterDenial) := submitTurn w 0 (fun _ => 99)
-  unless denied.isNone && (reportTurn afterDenial 0).1 == some 0 &&
-      (reportTurn afterDenial 1).1 == some 1 do
+  unless denied.isNone && (reportTurn afterDenial 0).1 == some [] &&
+      (reportTurn afterDenial 1).1 == some [(1,0)] do
     throw (IO.userError "denial or between-call budget reports changed")
   let some (b,u) := admittedTurn afterDenial 1 (fun _ => 42)
     | throw (IO.userError "second seeded admission failed")
   let draw : Compact.Sampler (Except Unit Sampling.Byte) := do
     let b ← Compact.Sampler.byte
     pure (.ok b)
-  let loss := PrivacyGuarantee.pureDP (Numerics.ofFloat 1)
-  let excessive := PrivacyGuarantee.pureDP (Numerics.ofFloat 4)
+  let loss := fixedCost
   let some (book,u) := addressReference .retain mixedBook u 2 0
     | throw (IO.userError "filter retain failed")
   let some (book,u) := addressReference .release book u 2 0
@@ -946,10 +963,10 @@ private theorem mixedReachedMatches {b : TokenBook} {w : World} (seen : MixedRea
   unless sampled == 88 && residual.view == List.replicate 4095 88 &&
       report.approxDP == some (1,0) && after.stream 0 == 88 && after.offset == 4096 &&
       (after.filter.map fun slot => slot.budget.2.length) == some 1 && after.tokens 2 == 1 &&
-      (after.refs[0]?.map BudgetSlot.budget) == some 0 && (after.refs[1]?.map BudgetSlot.budget) == some 0 do
+      (after.refs[0]?.map BudgetSlot.budget) == some [] && (after.refs[1]?.map BudgetSlot.budget) == some [] do
     throw (IO.userError "filter ledger, source, or fixed-cell frame changed")
   unless byteView ordinary == List.replicate 4096 7 &&
       byteView a == List.replicate 4096 11 && byteView b == List.replicate 4096 42 &&
-      (u.refs[0]?.map BudgetSlot.budget) == some 0 && (u.refs[1]?.map BudgetSlot.budget) == some 0 &&
+      (u.refs[0]?.map BudgetSlot.budget) == some [] && (u.refs[1]?.map BudgetSlot.budget) == some [] &&
       u.tokens 0 == 1 && u.tokens 1 == 1 do
     throw (IO.userError "resumption changed the bytes, slots or ownership")
