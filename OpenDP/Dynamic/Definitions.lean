@@ -371,6 +371,11 @@ private abbrev PackedMeasurement.ofProgram (k : SpaceKey) (r : k.Meas Value) (in
   ⟨k,r,if interactive then .uncheckedInteractive else
     .oneShot premise (fun g h => (valid g h).2) cert (fun h => ⟨(sound h).1,(sound h).2.2⟩)⟩
 
+private theorem PackedMeasurement.ofProgram_unchecked (k : SpaceKey) (r : k.Meas Value)
+    (i cert sound premise valid) :
+    (ofProgram k r i cert sound premise valid).observation = .uncheckedInteractive ↔ i = true := by
+  cases i <;> simp [ofProgram]
+
 @[simp] private theorem PackedMeasurement.ofProgram_certified (k : SpaceKey) (r : k.Meas Value) (i cert sound premise valid) :
     (ofProgram k r i cert sound premise valid).certified ↔ cert := by
   cases i

@@ -121,8 +121,13 @@ example : (match emptyFixed.observation with | .fixedSerial _ => true | _ => fal
 #check_failure (packFixedRenyi s (1 : Nat) (Numerics.ofFloat 2) [] : PackedMeasurement)
 
 -- Pairing retains the interaction but does not transport the fixed-slot witness.
-example : ((p.pair emptyFixed).toOption.map fun m => match m.observation with
+example : ((ffiMeasurePair p emptyFixed).toOption.map fun m => match m.observation with
     | .uncheckedInteractive => true | _ => false) = some true := rfl
+
+-- A foreign initializer and its claimed map never acquire a serial policy.
+example (eval : ForeignIOCallback) (map : ForeignCallback) :
+    (ffiMakeExtrinsicQueryableMeasurement s eval map).observation = .uncheckedInteractive :=
+  ffiMakeExtrinsicQueryableMeasurement_unchecked s eval map
 
 -- A noninjective terminal render uses the actual ABI callback and map.
 -- It yields another certified observation, without asserting that an
@@ -841,10 +846,10 @@ example : packedZero.map (.mk .nat 7) = .ok (.mk .nat 0) := rfl
 -- Generic preprocessing and flat composition do not inherit the leaf policy.
 private def checkedFilter := packScalarDPFilter o d (1,0) (by decide)
 
-example : ((packedZero.thenMeasurement checkedFilter).toOption.map fun m => match m.observation with
+example : ((ffiThenMeasurement packedZero checkedFilter).toOption.map fun m => match m.observation with
     | .uncheckedInteractive => true | _ => false) = some true := rfl
 
-example : ((PackedMeasurement.compose [p,checkedFilter,emptyFixed]).toOption.map fun m => match m.observation with
+example : ((ffiMeasureCompose #[p,checkedFilter,emptyFixed]).toOption.map fun m => match m.observation with
     | .uncheckedInteractive => true | _ => false) = some true := rfl
 
 -- The actual heterogeneous invocation has the traversal's startup law,

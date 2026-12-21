@@ -745,15 +745,6 @@ private abbrev PackedMeasurement.rekeyLive (p : PackedMeasurement) {k : SpaceKey
     k.LiveMeasurement Value :=
   ⟨h ▸ p.value, p.assumptions, fun g hp => contextual_rekey h (p.valid g hp).2⟩
 
-/-- Direct packing is reserved for external contracts and protocol execution
-    (which must not be certified by a one-shot sampler witness). -/
-private abbrev PackedMeasurement.withoutSamplerCertificate (k : SpaceKey)
-    (value : k.Meas Value) (interactive : Bool) : PackedMeasurement :=
-  if interactive then
-    .ofInteractive k value
-  else
-    .ofLive k (Contextual.ofCallback value) False False.elim
-
 /-- Pack the resulting program once. The live proof is independent of any
     finite-tape witness; the replay proof separately transforms a child witness. -/
 private def packDerivedMeasurement (k : SpaceKey) {old : k.Meas Value} {cert : Prop}
@@ -2789,9 +2780,9 @@ def ffiMakeExactRDPFilter (v d grid bounds : Value) (deltaBits : UInt64) :
 
 /-- A foreign leaf shares the executable measurement and composition
     of a native leaf, without consuming the native entropy cursor. -/
-private def makeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
-    (map : ForeignCallback) (interactive : Bool) : PackedMeasurement :=
-  PackedMeasurement.withoutSamplerCertificate input.kind {
+@[no_expose] private def extrinsicMeasurementProgram (input : PackedSpace) (eval : ForeignIOCallback)
+    (map : ForeignCallback) (interactive : Bool) : input.kind.Meas Value :=
+  {
     inputDomain := input.domain, inputMetric := input.metric,
     inputCompatible := input.compatible,
     eval := fun x _ c => do
@@ -2805,21 +2796,26 @@ private def makeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCall
       let some v := map x | throw .callback
       let g : PrivacyGuarantee ← v.read .guarantee
       return if interactive then g.exactAccounting else g
-    } interactive
+    }
 
 @[no_expose, export odp_lean_make_extrinsic_measurement]
 def ffiMakeExtrinsicMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
     (map : ForeignCallback) : PackedMeasurement :=
-  makeExtrinsicMeasurement input eval map false
+  .ofLive input.kind (Contextual.ofCallback (extrinsicMeasurementProgram input eval map false)) False False.elim
 
 /-- The supplied map must cover the whole adaptive transcript. Native
-    accounting retains only zero-slack certificates from a foreign
-    interactive map, since positive slack needs a stronger protocol
-    witness. No claim about the foreign transition is proved here. -/
+    accounting retains only zero-slack claims from a foreign interactive
+    map. A supplied claim is not evidence about the foreign transition. -/
 @[no_expose, export odp_lean_make_extrinsic_queryable_measurement]
 def ffiMakeExtrinsicQueryableMeasurement (input : PackedSpace) (eval : ForeignIOCallback)
     (map : ForeignCallback) : PackedMeasurement :=
-  makeExtrinsicMeasurement input eval map true
+  .ofInteractive input.kind (extrinsicMeasurementProgram input eval map true)
+
+theorem ffiMakeExtrinsicQueryableMeasurement_unchecked (input : PackedSpace) (eval : ForeignIOCallback)
+    (map : ForeignCallback) :
+    (ffiMakeExtrinsicQueryableMeasurement input eval map).observation = .uncheckedInteractive := by
+  unfold ffiMakeExtrinsicQueryableMeasurement
+  rfl
 
 /-- The host continuation consumes no bytes through the release cursor.
     Its external effects are not assumed to preserve an entropy session. -/
@@ -3412,6 +3408,43 @@ def ffiMeasureCompose (ps : Array PackedMeasurement) : Except UInt64 PackedMeasu
 @[export odp_lean_measure_pair]
 def ffiMeasurePair (p q : PackedMeasurement) : Except UInt64 PackedMeasurement :=
   (p.pair q).mapError Error.code
+
+/-- Generic preprocessing does not transport an interactive policy. -/
+theorem ffiThenMeasurement_unchecked (p : Packed) (q r : PackedMeasurement)
+    (h : ffiThenMeasurement p q = .ok r) :
+    r.observation = .uncheckedInteractive ↔ q.interactive = true := by
+  have hr := mapError_ok h
+  unfold Packed.thenMeasurement at hr
+  split at hr <;> try contradiction
+  dsimp only at hr
+  split at hr <;> cases hr
+  exact PackedMeasurement.ofProgram_unchecked ..
+
+/-- A successful generic pair does not inherit either child's interactive policy. -/
+theorem ffiMeasurePair_unchecked (p q r : PackedMeasurement) (h : ffiMeasurePair p q = .ok r) :
+    r.observation = .uncheckedInteractive ↔ (p.interactive || q.interactive) = true := by
+  have hr := mapError_ok h
+  unfold PackedMeasurement.pair at hr
+  split at hr <;> try contradiction
+  dsimp only at hr
+  split at hr <;> cases hr
+  exact PackedMeasurement.ofProgram_unchecked ..
+
+/-- No interactive occurrence in a generic flat roster confers a policy on the roster. -/
+theorem ffiMeasureCompose_unchecked (ps : Array PackedMeasurement) (r : PackedMeasurement)
+    (h : ffiMeasureCompose ps = .ok r) :
+    r.observation = .uncheckedInteractive ↔ ∃ p ∈ ps.toList, p.interactive = true := by
+  have hr := mapError_ok h
+  generalize eq : ps.toList = qs at hr ⊢
+  cases qs with
+  | nil => contradiction
+  | cons first rest =>
+    unfold PackedMeasurement.compose at hr
+    dsimp only at hr
+    split at hr <;> try contradiction
+    split at hr <;> try contradiction
+    split at hr <;> cases hr
+    exact (PackedMeasurement.ofProgram_unchecked ..).trans List.any_eq_true
 
 theorem ffiThenMeasurement_certified (p : Packed) (q r : PackedMeasurement)
     (h : ffiThenMeasurement p q = .ok r) : r.certified ↔ p.certified ∧ q.certified :=

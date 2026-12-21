@@ -100,9 +100,11 @@ submission catalogue. Report replay and native framing remain separate
 proofs, with the premises above. These ABI paths have no unchecked fallback.
 Foreign queryables remain explicitly unchecked.
 
-Preprocessing, pair, and flat composition currently classify an interactive
-result as `uncheckedInteractive`. A checked interface must account for those
-paths too: either transport a typed observation with the existing executor
-or expose that the result is outside the checked interface. A startup-only certificate for the
-six leaf builders would not make these combinators checked. Native entry,
-source, and frame premises remain separate from the packed policy witness.
+`ffiThenMeasurement_unchecked`, `ffiMeasurePair_unchecked`, and
+`ffiMeasureCompose_unchecked` characterize the exact observation tag on
+successful ABI results: any interactive operand makes the result
+`uncheckedInteractive`, even if the operand has an attached policy. These
+combinators still execute; they do not transport a checked interactive
+contract. `ffiMakeExtrinsicQueryableMeasurement_unchecked` likewise holds
+for every foreign initializer and claimed map. Native entry, source, and
+frame premises remain separate from the packed policy witness.
