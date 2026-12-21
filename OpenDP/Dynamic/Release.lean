@@ -323,6 +323,50 @@ theorem runRelease_success (r : Release A) (w : Void IO.RealWorld) (a : A)
       cases he
       exact ⟨h,v,d,rfl,ht⟩
 
+/-- The terminal conversion to an exception in the executable release. -/
+def Release.raiseOutcome (body : Release (Except Error A)) : Release A :=
+  fun h c => body h c >>= fun (a,d) => EIO.ofExcept (a.map (·, d))
+
+theorem Release.raiseOutcome_bind (r : Release A) (f : A → Release (Except Error B)) :
+    (r >>= f : Release (Except Error B)).raiseOutcome = (r >>= fun a => (f a).raiseOutcome : Release B) := by
+  funext h c w
+  simp only [Release.raiseOutcome,releaseBind_apply,eioBind_apply]
+  cases r h c w with
+  | error e u => rfl
+  | ok z u => cases z; rfl
+
+/-- Materialize a declared outcome only at the invocation boundary. The
+    body still returns its actual residual cursor on either declared outcome;
+    failures of the body itself are not interpreted as declared outcomes. -/
+def runReleaseOutcome (body : Release (Except Error A)) : EIO Error A := do
+  EIO.ofExcept (← runRelease body)
+
+theorem runReleaseOutcome_apply (body : Release (Except Error A))
+    (w : Void IO.RealWorld) :
+    runReleaseOutcome body w = (match runRelease body w with
+      | .ok (.ok a) u => .ok a u
+      | .ok (.error e) u => .error e u
+      | .error e u => .error e u) := by
+  unfold runReleaseOutcome
+  rw [eioBind_apply]
+  cases runRelease body w with
+  | error e u => rfl
+  | ok a u => cases a <;> rfl
+
+theorem runRelease_raiseOutcome (body : Release (Except Error A)) :
+    runRelease body.raiseOutcome = runReleaseOutcome body := by
+  funext w
+  rw [runReleaseOutcome_apply]
+  unfold runRelease
+  simp only [eioBind_apply]
+  cases hs : IO.toEIO Error.ofEntropyError Entropy.openSource w with
+  | error e v => rfl
+  | ok h v =>
+    simp only [Release.raiseOutcome,eioBind_apply]
+    cases body h (Compact.cursor []) v with
+    | error e u => rfl
+    | ok z u => obtain ⟨a,d⟩ := z; cases a <;> rfl
+
 /-- Successful invocation starts with an empty cursor. Its result is a
     successful observation of the same finite-tape sampler. This is a
     support statement, not an equality of probability laws. -/
@@ -334,5 +378,9 @@ theorem runRelease_refines {r : Release A} {p : Compact.Sampler A}
   let c := Compact.cursor []
   obtain ⟨more,hm⟩ := hr.support h c v a d u ht
   exact ⟨c.view ++ more,d.view,hm⟩
+
+#print axioms Release.raiseOutcome_bind
+#print axioms runReleaseOutcome_apply
+#print axioms runRelease_raiseOutcome
 
 end OpenDP.Dynamic

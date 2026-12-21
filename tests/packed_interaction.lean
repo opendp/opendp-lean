@@ -7,6 +7,9 @@ import OpenDP.Dynamic.PackedPostprocess
 import OpenDP.Dynamic.PackedRDPLeaves
 import OpenDP.Dynamic.RecursiveMixedReports
 import OpenDP.ConcurrentProduct
+meta import OpenDP.Accounting.Budget
+meta import OpenDP.Core.Composition
+meta import OpenDP.Measures.Definitions
 import OpenDP.InteractiveLeaves
 import OpenDP.Measurements.Laplace
 import all OpenDP.Dynamic.Core
@@ -65,6 +68,31 @@ set_option warningAsError true
 /-- info: 'OpenDP.Dynamic.ffiMakeExactRDPFilter_reportMap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms ffiMakeExactRDPFilter_reportMap
+
+-- A positive-slack product can be passed straight back as a child.
+-- Both levels use repeated occurrences and the exact emitted map.
+private def quarterSlack : PrivacyGuarantee :=
+  .symmetric {approxDP := some ⟨Model.posZero FloatFormat.binary64, 1/4⟩}
+
+private def twice (g : PrivacyGuarantee) : PrivacyGuarantee :=
+  compositionGuarantee (fun (_ : Unit) => g) [(),()]
+
+#guard (twice (twice quarterSlack)).approxDPCost == some (0,175/256)
+#guard (PrivacyGuarantee.symmetric {}).approxDPCost.isNone
+
+private theorem twice_twice_privacy (p : Protocol X Q A) (x y : X)
+    (leaf : RosterLeafPrivacy p x y quarterSlack) :
+    let inner := concurrentProtocol (fun (_ : Unit × Nat) => p) fixedRosterCharge [((),0),((),1)]
+    let outer := concurrentProtocol (fun (_ : Unit × Nat) => inner) fixedRosterCharge [((),0),((),1)]
+    RosterLeafPrivacy outer x y (twice (twice quarterSlack)) := by
+  have first := concurrent_composition_occurrences_privacy (fun (_ : Unit) => p) x y
+    (fun _ => quarterSlack) () () [] (fun _ _ => leaf)
+  exact concurrent_composition_occurrences_privacy (fun (_ : Unit) => _) x y
+    (fun _ => twice quarterSlack) () () [] (fun _ _ => first)
+
+/-- info: '_private.tests.packed_interaction.0.twice_twice_privacy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms twice_twice_privacy
 
 local instance (k : SpaceKey) : Domain k.D := k.domainInst
 local instance (k : SpaceKey) : Metric k.M := k.metricInst

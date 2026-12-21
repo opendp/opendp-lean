@@ -2012,6 +2012,33 @@ private theorem PackedQueryable.submit_apply (q : PackedQueryable) (p : PackedMe
         | error e t => cases f t; simp [he,baseIOLift_apply]
         | ok a t => cases f t; simp [he,baseIOLift_apply,eioPure_apply]
 
+/-- Transfer either declared outcome of the exact executable to the
+    submitted result, after finalizing the actual reservation. The
+    finalizer runs at the body trace's returned world, not its input world. -/
+private theorem PackedQueryable.submit_declared (q : PackedQueryable) (p : PackedMeasurement)
+    (hk : p.input = q.input.kind) (w : NativeSession.World)
+    (body : Release (Except Error Value)) (finish : BaseIO Unit)
+    (s t : NativeSession.Frame) (u : NativeSession.World) (a : Except Error Value)
+    (invoke : NativeSession.World)
+    (opened : Entropy.openSource invoke = .ok s.handle s.world)
+    (fresh : s.cursor = Compact.cursor []) (step : NativeSession.goes body s a t)
+    (finished : finish t.world = .mk () u)
+    (checked : let m : q.input.kind.Meas Value := hk ▸ p.value
+      q.input.kind.checkDescriptors m.inputDomain q.input.domain m.inputMetric q.input.metric = .ok () ∧
+      m.eval q.data = body.raiseOutcome ∧ q.reserve m.map w = .ok (some finish) invoke) :
+    q.submit p w = (match a with | .ok v => .ok v u | .error e => .error e u) := by
+  obtain ⟨desc,eval,reserved⟩ := checked
+  have released := NativeSession.outcome_of_goes opened fresh step
+  rw [q.submit_apply p hk w]
+  dsimp only
+  rw [desc,reserved,eval,runRelease_raiseOutcome]
+  change (match runReleaseOutcome body invoke with
+    | .ok v z => EST.Out.ok v (finish z).state
+    | .error e z => EST.Out.error e (finish z).state) = _
+  cases a <;> rw [released] <;> simp only [finished]
+
+#print axioms PackedQueryable.submit_declared
+
 /-- The fixed-budget closure checks the public map and uses the shared
     reservation driver, but stores no report ledger. -/
 private theorem bindBudgetState_reserve_apply (s : PackedSpace) (d : Metric.Distance s.kind.M)
@@ -2822,22 +2849,35 @@ theorem ffiMakeExtrinsicQueryableMeasurement_unchecked (input : PackedSpace) (ev
   unfold ffiMakeExtrinsicQueryableMeasurement
   rfl
 
-/-- The host continuation consumes no bytes through the release cursor.
-    Its external effects are not assumed to preserve an entropy session. -/
-def hostPostprocessStep (f : ForeignIOCallback) (a : Value) : Release Value := fun _ c => do
-  let b ← IO.toEIO (fun _ => Error.callback) (f a)
-  let some b := b | throw .callback
-  return (b,c)
+/-- Keep the declared host outcome and the cursor together until the
+    terminal exception conversion. The callback's external effects are
+    not assumed to preserve an entropy session. -/
+def hostPostprocessOutcome (f : ForeignIOCallback) (a : Value) : Release (Except Error Value) := fun _ c => do
+  let out ← (f a).toBaseIO
+  return ((match out with | .ok (some b) => .ok b | _ => .error .callback),c)
+
+/-- The host continuation consumes no bytes through the release cursor. -/
+def hostPostprocessStep (f : ForeignIOCallback) (a : Value) : Release Value :=
+  (hostPostprocessOutcome f a).raiseOutcome
 
 theorem hostPostprocessStep_apply (f : ForeignIOCallback) (a : Value) (h : IO.FS.Handle)
     (c : Compact.Cursor) (w : Void IO.RealWorld) :
     hostPostprocessStep f a h c w = (match f a w with
       | .ok (some b) u => .ok (b,c) u
       | .ok none u | .error _ u => .error .callback u) := by
-  simp only [hostPostprocessStep,eioBind_apply,ioAdapt_apply]
+  simp only [hostPostprocessStep,Release.raiseOutcome,hostPostprocessOutcome,
+    eioBind_apply,baseIOLift_apply,eioPure_apply,EIO.toBaseIO]
   cases hf : f a w with
   | error e u => rfl
   | ok b u => cases b <;> rfl
+
+theorem hostPostprocess_outcome (r : Release Value) (f : ForeignIOCallback) :
+    runRelease (r >>= hostPostprocessStep f) = runReleaseOutcome (r >>= hostPostprocessOutcome f) := by
+  rw [← runRelease_raiseOutcome,Release.raiseOutcome_bind]
+  rfl
+
+#print axioms hostPostprocessStep_apply
+#print axioms hostPostprocess_outcome
 
 theorem hostPostprocessStep_eq_pure (finish : Value → Value) (a : Value) :
     hostPostprocessStep (fun v => pure (some (finish v))) a = pure (finish a) := by

@@ -1,10 +1,224 @@
 import OpenDP.ExecutionDefinitions
 import OpenDP.Dynamic.EntropyLaw
+import OpenDP.Dynamic.PackedStartupLaw
 import OpenDP.QueryableRefinement
+import OpenDP.Measurements.Laplace
+import Mathlib.Data.Set.Finite.List
 
 open OpenDP OpenDP.Dynamic
 open scoped ENNReal
 open MeasureTheory
+
+-- One exhausting prefix rules out the a.s.-complete return relation
+-- needed to instantiate `runWorldTurns_eq`. A normalized reference
+-- sampler does not make a backend with a bounded buffer total.
+private theorem turnRefines_not_of_exhausted_prefix {S B W : Type}
+    (actual : Entropy.Stream → Entropy.TurnReturn S B W → Prop)
+    (step : Compact.Sampler (S × B)) (next : Entropy.TurnReturn S B W → Prop)
+    (xs : List Sampling.Byte) (exhausted : ∀ ω ∈ Entropy.cylinder xs, ∀ ret, ¬ actual ω ret) :
+    ¬ Entropy.TurnRefines actual step next := by
+  rintro ⟨_,_,_,same,total,_,_⟩
+  have completed : ∀ᵐ ω ∂Entropy.iid, ∃ ret, actual ω ret := by
+    filter_upwards [same,total] with ω eq ⟨ret,h⟩
+    exact ⟨ret,(eq ret).mpr h⟩
+  have null : Entropy.iid {ω | ¬ ∃ ret, actual ω ret} = 0 := ae_iff.mp completed
+  have subset : Entropy.cylinder xs ⊆ {ω | ¬ ∃ ret, actual ω ret} := by
+    intro ω h
+    change ¬ ∃ ret, actual ω ret
+    rintro ⟨ret,run⟩
+    exact exhausted ω h ret run
+  have zeroMass : Entropy.iid (Entropy.cylinder xs) = 0 := measure_mono_null subset null
+  rw [Entropy.iid_prefix] at zeroMass
+  have nonzero : Sampling.weight xs ≠ 0 := by
+    unfold Sampling.weight
+    exact pow_ne_zero _ (by norm_num)
+  exact nonzero zeroMass
+
+/-- info: '_private.tests.execution_boundary.0.turnRefines_not_of_exhausted_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms turnRefines_not_of_exhausted_prefix
+
+-- A fixed-size buffer has finitely many possible outputs. A successful
+-- trace for a missing output cannot finish on that buffer: extension
+-- would preserve whatever output the buffer produced.
+private theorem finiteTapeExhaustion {A : Type} [Infinite A] (p : Compact.Sampler A)
+    (positive : ∀ a, p.law a ≠ 0) (n : Nat) :
+    ∃ xs : List Sampling.Byte, xs.length = n ∧ p.logical xs = none := by
+  let outputs := (fun xs => (p.logical xs).map Prod.fst) '' {xs : List Sampling.Byte | xs.length = n}
+  have finite := (List.finite_length_eq Sampling.Byte n).image
+    (fun xs => (p.logical xs).map Prod.fst)
+  have missing : ∃ a : A, some a ∉ outputs := by
+    by_contra! all
+    have incl : Set.range (some : A → Option A) ⊆ outputs := by
+      rintro _ ⟨a,rfl⟩
+      exact all a
+    exact (Set.infinite_range_of_injective (Option.some_injective A)) (finite.subset incl)
+  obtain ⟨a,missing⟩ := missing
+  have trace : Nonempty (Sampling.Trace p.logical a) := by
+    by_contra no
+    let : IsEmpty (Sampling.Trace p.logical a) := not_nonempty_iff.mp no
+    apply positive a
+    change Sampling.denote p.logical a = 0
+    simp [Sampling.denote]
+  obtain ⟨⟨xs,hrun⟩⟩ := trace
+  have long : n < xs.length := by
+    by_contra! short
+    let tail := List.replicate (n-xs.length) (0 : Sampling.Byte)
+    apply missing
+    refine ⟨xs ++ tail, ?_, ?_⟩
+    · change (xs ++ tail).length = n
+      simp [tail,Nat.add_sub_of_le short]
+    · change (p.logical (xs ++ tail)).map Prod.fst = some a
+      simpa only [List.nil_append,Option.map_some] using
+        congrArg (Option.map Prod.fst) (p.extend hrun tail)
+  have size : (xs.take n).length = n := by simp [Nat.min_eq_left long.le]
+  refine ⟨xs.take n,size,?_⟩
+  cases ran : p.logical (xs.take n) with
+  | none => rfl
+  | some out =>
+    obtain ⟨b,rest⟩ := out
+    have ext := p.extend ran (xs.drop n)
+    rw [List.take_append_drop,hrun] at ext
+    obtain ⟨rfl,_⟩ := Prod.mk.inj (Option.some.inj ext)
+    apply (missing ⟨xs.take n,size,?_⟩).elim
+    change (p.logical (xs.take n)).map Prod.fst = some a
+    rw [ran]
+    rfl
+
+private theorem laplaceAt_exhaustion (x : Int) (n : Nat) :
+    ∃ xs : List Sampling.Byte, xs.length = n ∧ (laplaceAt 1 1 (by decide) (by decide) x).logical xs = none := by
+  apply finiteTapeExhaustion
+  intro a
+  rw [laplaceAt_law,Compact.Sampler.discreteLaplace_law_pow]
+  apply mul_ne_zero
+  · intro zero
+    have h := Compact.Sampler.discreteLaplace_zero_mul 1 1 (by decide) (by decide)
+    dsimp only at h
+    rw [zero,zero_mul] at h
+    have lt : Real.exp (-(1 : ℝ) / 1) < 1 := by
+      rw [← Real.exp_zero]
+      apply Real.exp_lt_exp.mpr
+      norm_num
+    have elt : ENNReal.ofReal (Real.exp (-(1 : ℝ) / 1)) < 1 := by
+      rw [← ENNReal.ofReal_one]
+      exact (ENNReal.ofReal_lt_ofReal_iff (by norm_num : (0 : ℝ) < 1)).mpr lt
+    exact (tsub_pos_of_lt elt).ne' (by simpa using h.symm)
+  · exact pow_ne_zero _ (ne_of_gt (ENNReal.ofReal_pos.mpr (Real.exp_pos _)))
+
+private theorem boundedLaplace_not_turnRefines {S B W : Type}
+    (actual : Entropy.Stream → Entropy.TurnReturn S B W → Prop)
+    (step : Compact.Sampler (S × B)) (next : Entropy.TurnReturn S B W → Prop)
+    (x : Int) (n : Nat) (completes : ∀ ω ret, actual ω ret →
+      ((laplaceAt 1 1 (by decide) (by decide) x).run (Compact.cursor (Entropy.slice ω 0 n))).isSome) :
+    ¬ Entropy.TurnRefines actual step next := by
+  obtain ⟨xs,size,exhausted⟩ := laplaceAt_exhaustion x n
+  apply turnRefines_not_of_exhausted_prefix actual step next xs
+  intro ω h ret returned
+  change Entropy.slice ω 0 xs.length = xs at h
+  rw [size] at h
+  have run := completes ω ret returned
+  rw [h] at run
+  have view := (laplaceAt 1 1 (by decide) (by decide) x).refines (Compact.cursor xs)
+  rw [Compact.view_cursor,exhausted] at view
+  cases (laplaceAt 1 1 (by decide) (by decide) x).run (Compact.cursor xs) <;>
+    simp_all [Compact.viewResult]
+
+#print axioms finiteTapeExhaustion
+#print axioms laplaceAt_exhaustion
+
+/-- info: '_private.tests.execution_boundary.0.boundedLaplace_not_turnRefines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms boundedLaplace_not_turnRefines
+
+namespace ReplayWorld
+
+-- This is an operational replay relation, not a roster. It admits any
+-- number of bounded chunks from the turn's stream. Its only world state
+-- is the cumulative consumed length, excluding prefetched unused bytes.
+private def returns (step : S → Q → Compact.Sampler (S × B))
+    (s : S) (q : Q) (w : Nat) (ω : Entropy.Stream) (ret : Entropy.TurnReturn S B Nat) : Prop :=
+  ∃ chunks : List (List Sampling.Byte), ∃ rest,
+    (∀ chunk ∈ chunks, chunk.length ≤ 4096) ∧
+    chunks.flatten = Entropy.slice ω 0 chunks.flatten.length ∧
+    (step s q).replay [] chunks = some (ret.observed,rest) ∧
+    ret.world = w + (chunks.flatten.length - rest.length)
+
+private theorem returns_onTrace {step : S → Q → Compact.Sampler (S × B)}
+    {s : S} {q : Q} {w : Nat} {ω : Entropy.Stream} {z : S × B}
+    (t : Sampling.Trace (step s q).logical z) (mem : ω ∈ Entropy.cylinder t.val) :
+    returns step s q w ω ⟨z,w+t.val.length⟩ := by
+  let chunks := t.val.map fun b => [b]
+  have flat : chunks.flatten = t.val := List.flatMap_singleton' _
+  refine ⟨chunks,[],?_,?_,?_,?_⟩
+  · intro chunk hc
+    obtain ⟨b,_,rfl⟩ := List.mem_map.mp hc
+    simp
+  · rw [flat]
+    exact mem.symm
+  · rw [Compact.Sampler.replay_eq,List.nil_append,flat]
+    exact t.property
+  · simp [flat]
+
+private theorem returns_trace {step : S → Q → Compact.Sampler (S × B)}
+    {s : S} {q : Q} {w : Nat} {ω : Entropy.Stream} {ret : Entropy.TurnReturn S B Nat}
+    (h : returns step s q w ω ret) :
+    ∃ t : Sampling.Trace (step s q).logical ret.observed,
+      ω ∈ Entropy.cylinder t.val ∧ ret.world = w + t.val.length := by
+  obtain ⟨chunks,rest,_,flat,run,world⟩ := h
+  rw [Compact.Sampler.replay_eq,List.nil_append] at run
+  obtain ⟨used,joined,extend⟩ := (step s q).logical_causal _ _ _ run
+  have tape : used ++ rest = Entropy.slice ω 0 (used.length + rest.length) := by
+    rw [← List.length_append, ← joined]
+    exact flat
+  rw [← Entropy.slice_append ω 0 used.length rest.length] at tape
+  have bytes : used = Entropy.slice ω 0 used.length := List.append_inj_left tape (by simp)
+  refine ⟨⟨used,by simpa using extend []⟩,bytes.symm,?_⟩
+  rw [world,joined,List.length_append,Nat.add_sub_cancel]
+
+private theorem replayTurn_refines (step : S → Q → Compact.Sampler (S × B))
+    (normalized : ∀ s q, (step s q).Normalized) (s : S) (q : Q) (w : Nat) :
+    Entropy.TurnRefines (returns step s q w) (step s q) (fun ret => w ≤ ret.world) := by
+  let p := step s q
+  let obs := fun ω z => ∃ t : Sampling.Trace p.logical z, ω ∈ Entropy.cylinder t.val
+  have total := Entropy.ae_trace p.logical p.logical_causal (normalized s q)
+  refine ⟨obs,returns step s q w,?_,Filter.Eventually.of_forall fun _ _ => Iff.rfl,?_,?_,?_⟩
+  · apply Entropy.discreteObservation_of_realizes p.logical p.logical_causal (normalized s q)
+    · rintro ω a b ⟨t,ht⟩ ⟨u,hu⟩
+      exact congrArg Sigma.fst (Entropy.trace_unique p.logical_causal ht hu)
+    · exact Filter.Eventually.of_forall fun _ _ t ht => ⟨t,ht⟩
+  · filter_upwards [total] with ω ⟨z,t,h⟩
+    exact ⟨_,returns_onTrace t h⟩
+  · intro z
+    convert Entropy.trace_suffix p.logical p.logical_causal z [] using 2
+    · ext ω
+      simp [obs,Set.mem_iUnion]
+    · simp [Compact.Sampler.law,p,Sampling.weight]
+  · intro ω ret h
+    obtain ⟨t,mem,world⟩ := returns_trace h
+    refine ⟨⟨t,mem⟩,?_⟩
+    change w ≤ ret.world
+    rw [world]
+    exact Nat.le_add_right _ _
+
+private theorem replayWorld_eq (step : S → Q → Compact.Sampler (S × B))
+    (normalized : ∀ s q, (step s q).Normalized) (analyst : Analyst Q B)
+    (n : Nat) (s : S) (h : History Q B) (w : Nat) :
+    Entropy.runWorldTurns (returns step) analyst n s h w = (Entropy.runTurns step analyst n s h).law := by
+  refine Entropy.runWorldTurns_eq _ _ _ (fun _ _ v => w ≤ v) ?_ n s h w (Nat.le_refl _)
+  intro s h v q hv _
+  obtain ⟨obs,cert,discrete,same,total,mass,next⟩ := replayTurn_refines step normalized s q v
+  exact ⟨obs,cert,discrete,same,total,mass,fun ω ret hr =>
+    ⟨(next ω ret hr).1,hv.trans (next ω ret hr).2⟩⟩
+
+#print axioms returns_onTrace
+#print axioms returns_trace
+#print axioms replayTurn_refines
+
+/-- info: '_private.tests.execution_boundary.0.ReplayWorld.replayWorld_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms replayWorld_eq
+
+end ReplayWorld
 
 private def chargeOne (remaining : Nat) (_ : Unit) : Option Nat :=
   if 0 < remaining then some (remaining - 1) else none

@@ -143,6 +143,58 @@ noncomputable def Protocol.startupStateLaw (p : Protocol X Q A) (x : X)
     (requests : List Q) (initial : History Q A → B) : Law (B × p.State) :=
   ((p.init x).bind fun s => p.runStartup x requests s []).push fun (s,h) => (initial h.reverse,s)
 
+/-- An untouched history suffix can be attached after a fixed startup script. -/
+theorem Protocol.runStartup_frame (p : Protocol X Q A) (x : X)
+    (qs : List Q) (s : p.State) (log frame : History Q A) :
+    p.runStartup x qs s (log ++ frame) =
+      (p.runStartup x qs s log).push fun (t,h) => (t,h ++ frame) := by
+  induction qs generalizing s log with
+  | nil => rw [Protocol.runStartup,Protocol.runStartup,Law.dirac_push]
+  | cons q qs ih =>
+    simp only [Protocol.runStartup, push_after_bind]
+    apply congrArg (Law.bind (p.step x s q))
+    funext a
+    exact ih a.1 ((q,a.2)::log)
+
+private theorem Protocol.runStartup_append (p : Protocol X Q A) (x : X)
+    (first second : List Q) (s : p.State) (log : History Q A) :
+    p.runStartup x (first ++ second) s log =
+      (p.runStartup x first s log).bind fun (t,h) => p.runStartup x second t h := by
+  induction first generalizing s log with
+  | nil => simp only [List.nil_append,Protocol.runStartup,Law.dirac_bind]
+  | cons q qs ih =>
+    simp only [List.cons_append,Protocol.runStartup,Law.bind_assoc]
+    apply congrArg (Law.bind (p.step x s q))
+    funext a
+    exact ih a.1 ((q,a.2)::log)
+
+/-- Startup phases compose on the same state, without conditioning on an
+    individual public result or exposing the raw intermediate logs. The
+    phase decoders can themselves encode ordered lists or nested pairs. -/
+theorem Protocol.startupStateLaw_append (p : Protocol X Q A) (x : X)
+    (first second : List Q) (visible₁ : History Q A → B) (visible₂ : History Q A → C) :
+    p.startupStateLaw x (first ++ second) (fun full =>
+      let obs := startupObservation first.length visible₁ full.reverse
+      (obs.1,visible₂ obs.2.reverse)) =
+      (p.startupStateLaw x first visible₁).bind fun (b,s) =>
+        (p.runStartup x second s []).push fun (t,h) => ((b,visible₂ h.reverse),t) := by
+  unfold Protocol.startupStateLaw
+  simp only [List.reverse_reverse,push_after_bind,Law.push_bind,Law.bind_assoc,Protocol.runStartup_append]
+  apply congrArg (Law.bind (p.init x))
+  funext s
+  apply Law.bind_congr_support
+  rintro ⟨t,pre⟩ live
+  have len : pre.length = first.length := by simpa using p.runStartup_support x first s [] (t,pre) live
+  rw [show pre = [] ++ pre by rfl, p.runStartup_frame x second t [],Law.push_comp]
+  apply congrArg (Law.push (p.runStartup x second t []))
+  funext a
+  obtain ⟨u,h⟩ := a
+  simp [← len,startupObservation_after]
+
+#print axioms Protocol.runStartup_frame
+#print axioms Protocol.runStartup_append
+#print axioms Protocol.startupStateLaw_append
+
 /-- The fixed prefix and a native one-shot startup can be compared at
     the joint state law. The continuation uses the resulting state and
     may choose its very first query based on the visible startup. -/
@@ -163,6 +215,27 @@ theorem Protocol.startupView_bind (p : Protocol X Q A) (x : X)
   congr 1
   funext log
   simpa only [Function.comp_def,List.nil_append,← len] using startupObservation_after initial pre log
+
+/-- After both phases, the analyst receives the two encoded observations
+    together and continues from the state that produced them. At horizon
+    zero this still includes both observations. -/
+theorem Protocol.startupView_append (p : Protocol X Q A) (x : X)
+    (first second : List Q) (visible₁ : History Q A → B) (visible₂ : History Q A → C)
+    (later : B × C → Analyst Q A) (n : Nat) :
+    p.startupView x (first ++ second) (fun full =>
+      let obs := startupObservation first.length visible₁ full.reverse
+      (obs.1,visible₂ obs.2.reverse)) later n =
+      (p.startupStateLaw x first visible₁).bind fun (b,s) =>
+        (p.runStartup x second s []).bind fun (t,h) =>
+          let seen := (b,visible₂ h.reverse)
+          (p.run x (later seen) n t []).push (seen, ·) := by
+  rw [p.startupView_bind,p.startupStateLaw_append,Law.bind_assoc]
+  apply congrArg (Law.bind (p.startupStateLaw x first visible₁))
+  funext a
+  rw [Law.push_bind]
+  rfl
+
+#print axioms Protocol.startupView_append
 
 /-- Assemble a startup experiment and its conditional native call
     kernels. The startup premise is a joint law after state projection,

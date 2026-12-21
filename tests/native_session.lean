@@ -38,6 +38,62 @@ example {g : Guard} {env : Entropy.Stream → Entropy.Session} (h : Opened g env
     ∀ᵐ z ∂coins, ∃ a u, runRelease (mixed f) ((env z.2).before z.1) = .ok a u :=
   successful h (sandwich_realizes first byte_norm (hostStep f) law hf last last_normalized)
 
+-- A host error is part of the normalized observation, not missing mass.
+-- The terminal encoding is proved equal to the actual postprocess release.
+private theorem postprocess_error_law {g : Guard} {env : Entropy.Stream → Entropy.Session}
+    (opened : Opened g env) (f : ForeignIOCallback) (law : Sampling.Byte → PMF (Except Error Value))
+    (localLaw : ∀ a, Local coins g (hostPostprocessOutcome f (.mk .nat a.val)) (law a)) :
+    coins {z | match runRelease
+        (samplerRelease first >>= fun a => hostPostprocessStep f (.mk .nat a.val))
+        ((env z.2).before z.1) with
+      | .ok _ _ => False
+      | .error _ _ => True} =
+      ((uniform.bind law).map fun a => match a with | .ok _ => false | .error _ => true) true := by
+  rw [show (samplerRelease first >>= fun a => hostPostprocessStep f (.mk .nat a.val)) =
+      (samplerRelease first >>= fun a => hostPostprocessOutcome f (.mk .nat a.val)).raiseOutcome by
+    rw [Release.raiseOutcome_bind]; rfl, runRelease_raiseOutcome]
+  have h := actual_outcome_law opened
+    (seq (sampler_realizes first byte_norm) (fun a => of_local (localLaw a)))
+    (fun a => match a with | .ok _ => false | .error _ => true)
+  refine (measure_congr ?_).trans h
+  filter_upwards [] with z
+  simp only [Set.mem_ofPred_eq, outcomeEvent]
+  cases runReleaseOutcome
+      (samplerRelease first >>= fun a => hostPostprocessOutcome f (.mk .nat a.val))
+      ((env z.2).before z.1) <;> simp
+
+#print axioms postprocess_error_law
+
+private def drawOutcome : Compact.Sampler (Except Error Nat) :=
+  Compact.Sampler.map (fun b : Sampling.Byte =>
+    if b.val = 0 then .error .failedFunction else .ok b.val) first
+
+private theorem drawOutcome_norm : drawOutcome.Normalized :=
+  Compact.Sampler.map_normalized _ _ byte_norm
+
+private def isFailure {A : Type} : Except Error A → Bool
+  | .error _ => true
+  | .ok _ => false
+
+-- The mass is restricted to the entry history, not renormalized on
+-- success. A genuine error is read from the same executable as the sampler.
+private theorem drawOutcome_history {D : Set Sources} {s : Sources → Frame} {g : Guard}
+    (good : Good coins g D s) (before : Sources → World)
+    (opened : ∀ᵐ z ∂coins, z ∈ D →
+      Entropy.openSource (before z) = .ok (s z).handle (s z).world ∧ (s z).cursor = Compact.cursor []) :
+    coins (D ∩ {z | match runReleaseOutcome (samplerRelease drawOutcome) (before z) with
+        | .error _ _ => True
+        | .ok _ _ => False}) =
+      coins D * ∑' a, if isFailure a then drawOutcome.law a else 0 := by
+  apply trace_event drawOutcome_norm good _ (fun a => isFailure a = true)
+  intro a tr
+  obtain ⟨_,_,run⟩ := outcome_trace (samplerRelease_refines drawOutcome).2 good before opened a tr
+  filter_upwards [run] with z hr hz
+  simp only [hr hz]
+  cases a <;> simp [isFailure]
+
+#print axioms drawOutcome_history
+
 -- Even correct point probabilities don't make a callback compositional.
 example {g : Guard} {env : Entropy.Stream → Entropy.Session} (h : Opened g env)
     (r : Release Sampling.Byte)

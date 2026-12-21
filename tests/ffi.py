@@ -538,6 +538,59 @@ free_m(ordinary)
 free_v(odo)
 lib.odp_space_free(space)
 
+# One root submission returns a binary product containing a nested roster.
+# Its startup exposes both values and the child handle before any routing.
+space = make_space("int", 0, 64, 0, 0, 0)
+odo = lib.odp_make_odometer(space)
+radius, report_at, v = pack_nat(2), pack_nat(1), pack_int(0)
+root_m = result(lib.odp_make_scalar_privacy_filter, odo, radius, bits(10.0), bits(0.5), 0)
+child_m = result(lib.odp_make_scalar_privacy_filter, odo, radius, bits(2.0), bits(0.25), 0)
+ordinary = lib.odp_make_laplace(space, bits(1.0))
+roster = result(lib.odp_measure_compose, (type(ordinary) * 2)(child_m, ordinary), 2)
+mixed = result(lib.odp_measure_pair, ordinary, roster)
+g = measure_map(mixed, radius)
+assert allows(g, 6, 1, 4) and not allows(g, 5.99, 1, 4)
+free_v(g)
+root = measure_invoke(root_m, v)
+alias = lib.odp_value_retain(root)
+startup = result(lib.odp_queryable_eval, root, mixed)
+unpack(first(startup), lib.odp_value_as_int64_bits)
+nested = second(startup)
+assert lib.odp_value_list_len(nested, c.byref(out)) == 0 and out.value == 2
+child = lib.odp_value_list_get(nested, 0)
+assert child
+unpack(lib.odp_value_list_get(nested, 1), lib.odp_value_as_int64_bits)
+free_v(nested)
+free_v(startup)
+
+# Returning no callback value raises the real ABI error after the private
+# draw. The charge remains; reporting reprices the retained maps at 1.
+failed_draws = []
+
+@odp_callback_invoke
+def no_answer(_, borrowed):
+    word = u64()
+    failed_draws.append(lib.odp_value_as_int64_bits(borrowed, c.byref(word)))
+    return None
+
+failure_renderer = odp_callback(1, no_answer, keep_context, keep_context)
+failed = result(lib.odp_measure_postprocess, ordinary, c.byref(failure_renderer))
+expect_error(lib.odp_queryable_eval, 9, root, failed)
+free_v(root)
+loss = result(lib.odp_odometer_privacy_loss, alias, report_at)
+assert result(lib.odp_realized_loss_cost, loss, 3, bits(0)).value == bits(5)
+assert result(lib.odp_realized_loss_cost, loss, 4, bits(0)).value == bits(0.25)
+free_v(loss)
+unpack(result(lib.odp_queryable_eval, child, ordinary), lib.odp_value_as_int64_bits)
+unpack(result(lib.odp_queryable_eval, alias, ordinary), lib.odp_value_as_int64_bits)
+expect_error(lib.odp_queryable_eval, 12, alias, failed)
+assert failed_draws == [0]
+for obj in (child, alias, report_at, radius, v, odo):
+    free_v(obj)
+for m in (failed, mixed, roster, child_m, ordinary, root_m):
+    free_m(m)
+lib.odp_space_free(space)
+
 # Exact RDP children retain both coordinates. Retaining a child aliases
 # that state; submitting the same constructor again allocates fresh state.
 space = make_space("int", 0, 64, 0, 0, 0)

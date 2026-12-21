@@ -100,6 +100,73 @@ private theorem fixedRosterCharge_head [DecidableEq I] (i : I) (ids : List I) :
     fixedRosterCharge (i::ids) i = some ids := by
   simp [fixedRosterCharge,fixedSlotCharge]
 
+/-- A child startup script runs at its existing handle. The resulting
+    law keeps that child's observation and new state together, with the
+    parent's budget and every other registry entry unchanged. -/
+theorem concurrent_runStartup_route (child : I → Protocol X Q A) (admit : R → I → Option R)
+    (initial r : R) (x : X) (cs : List ((i : I) × (child i).State)) (k : Nat)
+    (i : I) (t : (child i).State) (hit : cs[k]? = some ⟨i,t⟩)
+    (qs : List Q) (log : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) :
+    (concurrentProtocol child admit initial).runStartup x (qs.map fun q => .inr (k,q)) (r,cs) log =
+      ((child i).runStartup x qs t []).push fun (u,h) =>
+        ((r,cs.set k ⟨i,u⟩),h.map (fun (q,a) => (.inr (k,q),some (.inr a))) ++ log) := by
+  induction qs generalizing cs t log with
+  | nil =>
+    have valid : k < cs.length := (List.getElem?_eq_some_iff.mp hit).1
+    have old : cs.set k ⟨i,t⟩ = cs := by
+      rw [List.getElem?_eq_getElem valid] at hit
+      rw [← Option.some.inj hit,List.set_getElem_self]
+    simp [Protocol.runStartup,Law.dirac_push,old]
+  | cons q qs ih =>
+    simp only [List.map_cons,Protocol.runStartup,concurrentProtocol,concurrentStep,hit,Law.push_bind]
+    rw [Law.push_bind_right]
+    apply congrArg (Law.bind ((child i).step x t q))
+    funext a
+    obtain ⟨u,b⟩ := a
+    have valid : k < cs.length := (List.getElem?_eq_some_iff.mp hit).1
+    have next : (cs.set k ⟨i,u⟩)[k]? = some ⟨i,u⟩ := by simp [valid]
+    change (concurrentProtocol child admit initial).runStartup x _ (r,cs.set k ⟨i,u⟩)
+      ((.inr (k,q),some (.inr b))::log) = _
+    rw [ih _ _ next]
+    let encode : Q × A → ConcurrentQuery I Q × ConcurrentAnswer A :=
+      fun (q,a) => (.inr (k,q),some (.inr a))
+    change (((child i).runStartup x qs u []).push fun (v,h) =>
+        ((r,(cs.set k ⟨i,u⟩).set k ⟨i,v⟩),h.map encode ++ encode (q,b)::log)) =
+      (((child i).runStartup x qs u ([] ++ [(q,b)])).push fun (v,h) =>
+        ((r,cs.set k ⟨i,v⟩),h.map encode ++ log))
+    rw [Protocol.runStartup_frame,Law.push_comp]
+    apply congrArg (Law.push ((child i).runStartup x qs u []))
+    funext z
+    obtain ⟨v,h⟩ := z
+    simp [List.set_set,List.map_append,List.append_assoc]
+
+/-- Admission followed by a child's whole startup script is one joint
+    kernel on the existing router state. The child may itself be a router;
+    its nested state remains at the newly allocated position. -/
+theorem concurrent_runStartup_start (child : I → Protocol X Q A) (admit : R → I → Option R)
+    (initial r next : R) (x : X) (cs : List ((i : I) × (child i).State))
+    (i : I) (accepted : admit r i = some next)
+    (qs : List Q) (log : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) :
+    (concurrentProtocol child admit initial).runStartup x
+      (.inl i :: qs.map (fun q => .inr (cs.length,q))) (r,cs) log =
+      ((child i).init x).bind fun t => ((child i).runStartup x qs t []).push fun (u,h) =>
+        ((next,cs ++ [⟨i,u⟩]),h.map (fun (q,a) => (.inr (cs.length,q),some (.inr a))) ++
+          (.inl i,some (.inl cs.length)) :: log) := by
+  simp only [Protocol.runStartup,concurrentProtocol,concurrentStep,accepted,Law.push_bind]
+  apply congrArg (Law.bind ((child i).init x))
+  funext t
+  have hit : (cs ++ [⟨i,t⟩])[cs.length]? = some ⟨i,t⟩ := by simp
+  change (concurrentProtocol child admit initial).runStartup x _ (next,cs ++ [⟨i,t⟩]) _ = _
+  rw [concurrent_runStartup_route child admit initial next x _ _ i t hit]
+  apply congrArg (Law.push ((child i).runStartup x qs t []))
+  funext z
+  obtain ⟨u,h⟩ := z
+  simp
+  rfl
+
+#print axioms concurrent_runStartup_route
+#print axioms concurrent_runStartup_start
+
 private theorem rosterStartup_run [DecidableEq I] (child : I → Protocol X Q A) (x : X)
     (read : I → Option Q) (initial ids : List I) (cs : List ((i : I) × (child i).State))
     (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A)) :
@@ -2172,17 +2239,18 @@ private theorem fixedRoster_zCDP [DecidableEq I] (child : I → Protocol X Q A) 
   intro a ha
   simpa only [order,IndexedRenyiBound,Bool.false_eq_true,ite_false,prod] using hgood (⟨a,ha⟩ : J)
 
-private theorem foldApproxHolds [DecidableEq I] (child : I → Protocol X Q A) (x y : X)
+private theorem foldApproxPrivacy [DecidableEq I] (child : I → Protocol X Q A) (x y : X)
     (g : I → PrivacyGuarantee) (rev : Bool) (i j : I) (ids : List I) (b : ApproxDP)
     (hb : (if rev then (compositionGuarantee g (i::j::ids)).reverse else
       (compositionGuarantee g (i::j::ids)).forward).approxDP = some b)
     (views : ∀ k ∈ i::j::ids, ∀ h n, (renyiOperand (g k) rev).Holds ((child k).view x h n) ((child k).view y h n))
     (good : ∀ k ∈ i::j::ids, ∀ a e, (renyiOperand (g k) rev).approxDP = some a → Model.toRat? a.epsilon = some e →
       0 < a.delta → a.delta < 1 → (child k).StrongMixture x y a.delta
-        (PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ)))))
-    (h : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
-    b.Holds ((concurrentProtocol child fixedRosterCharge (i::j::ids)).view x h n)
-      ((concurrentProtocol child fixedRosterCharge (i::j::ids)).view y h n) := by
+        (PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ))))) :
+    let p := concurrentProtocol child fixedRosterCharge (i::j::ids)
+    (∀ h n, b.Holds (p.view x h n) (p.view y h n)) ∧
+    (∀ e, Model.toRat? b.epsilon = some e → b.delta < 1 →
+      p.StrongMixture x y b.delta (PureRatioBound (ENNReal.ofReal (Real.exp (e : ℝ))))) := by
   let field k := (if rev then (g k).reverse else (g k).forward).approxDP
   let eps k := ((field k).bind fun a => Model.toRat? a.epsilon).getD 0
   let delta k := ((field k).map ApproxDP.delta).getD 0
@@ -2214,30 +2282,41 @@ private theorem foldApproxHolds [DecidableEq I] (child : I → Protocol X Q A) (
   let d := rosterSlack delta (i::j::ids)
   have dValid := rosterSlack_boundsOn delta _ (fun k hk => (args k hk).2)
   have nn : 0 ≤ total := List.sum_nonneg (by simpa [total] using fun k hk => (args k hk).1)
-  refine ⟨nan,(show (0 : EReal) ≤ ((total : ℝ) : EReal) by exact_mod_cast nn).trans upper,
-    dEq ▸ dValid.1,dEq ▸ dValid.2,?_⟩
-  intro e he event
-  by_cases lt : d < 1
-  · have strong := fixedRoster_DP child x y (i::j::ids) eps delta (fun k hk => (args k hk).1)
-      (fun k hk => (args k hk).2) lt localDP
-    have base := WithMixture.approxDP_of_pureRatio total d _ _
-      (Protocol.StrongMixture.view _ _ _ _ _ strong h n) lt event
-    have le : (total : ℝ) ≤ e := EReal.coe_le_coe_iff.mp (upper.trans he)
-    exact base.trans (add_le_add (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr le)) le_rfl) (by rw [dEq]))
-  · have one : b.delta = 1 := dEq.trans (le_antisymm dValid.2 (le_of_not_gt lt))
-    rw [one,show slack 1 = 1 by simp [slack]]
-    exact (Law.mass_le_one_of_probability _ ((concurrentProtocol child fixedRosterCharge (i::j::ids)).view_probability x h n) event).trans
-      (le_add_left le_rfl)
+  have strong (lt : d < 1) := fixedRoster_DP child x y (i::j::ids) eps delta (fun k hk => (args k hk).1)
+    (fun k hk => (args k hk).2) lt localDP
+  constructor
+  · intro h n
+    refine ⟨nan,(show (0 : EReal) ≤ ((total : ℝ) : EReal) by exact_mod_cast nn).trans upper,
+      dEq ▸ dValid.1,dEq ▸ dValid.2,?_⟩
+    intro e he event
+    by_cases lt : d < 1
+    · have base := WithMixture.approxDP_of_pureRatio total d _ _
+        (Protocol.StrongMixture.view _ _ _ _ _ (strong lt) h n) lt event
+      have le : (total : ℝ) ≤ e := EReal.coe_le_coe_iff.mp (upper.trans he)
+      exact base.trans (add_le_add (mul_le_mul' (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr le)) le_rfl) (by rw [dEq]))
+    · have one : b.delta = 1 := dEq.trans (le_antisymm dValid.2 (le_of_not_gt lt))
+      rw [one,show slack 1 = 1 by simp [slack]]
+      exact (Law.mass_le_one_of_probability _ ((concurrentProtocol child fixedRosterCharge (i::j::ids)).view_probability x h n) event).trans
+        (le_add_left le_rfl)
+  · intro e he lt
+    rw [decode_epsilon _ _ he] at upper
+    rw [dEq] at lt ⊢
+    refine Protocol.StrongMixture.imp _ _ _ _ _ _ (strong lt) ?_
+    intro p q _ _ bound a
+    exact (bound a).trans (mul_le_mul' (ENNReal.ofReal_le_ofReal
+      (Real.exp_le_exp.mpr (EReal.coe_le_coe_iff.mp upper))) le_rfl)
 
-private theorem foldZHolds [DecidableEq I] (child : I → Protocol X Q A) (x y : X) (g : I → PrivacyGuarantee)
+private theorem foldZPrivacy [DecidableEq I] (child : I → Protocol X Q A) (x y : X) (g : I → PrivacyGuarantee)
     (rev : Bool) (i : I) (ids : List I) (z : ZCDPRepresentation)
     (hz : (renyiOperand (compositionGuarantee g (i::ids)) rev).zcdp = some z)
     (both : ∀ k ∈ i::ids, ∀ h n, (g k).withPureZCDP.Holds ((child k).view x h n) ((child k).view y h n))
     (localZ : ∀ k ∈ i::ids, ∀ a, (renyiOperand (g k) rev).zcdp = some a → 0 < a.delta → a.delta < 1 →
-      (child k).StrongMixture (if rev then y else x) (if rev then x else y) a.delta (ZCDP.Holds a.rho))
-    (h : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
-    z.Holds ((concurrentProtocol child fixedRosterCharge (i::ids)).view (if rev then y else x) h n)
-      ((concurrentProtocol child fixedRosterCharge (i::ids)).view (if rev then x else y) h n) := by
+      (child k).StrongMixture (if rev then y else x) (if rev then x else y) a.delta (ZCDP.Holds a.rho)) :
+    let p := concurrentProtocol child fixedRosterCharge (i::ids)
+    let l := if rev then y else x
+    let r := if rev then x else y
+    (∀ h n, z.Holds (p.view l h n) (p.view r h n)) ∧
+      (z.delta < 1 → p.StrongMixture l r z.delta (ZCDP.Holds z.rho)) := by
   obtain ⟨rho,delta,rel,chosen⟩ := foldZData child x y g rev i ids z hz both
   subst z
   let l := if rev then y else x
@@ -2251,9 +2330,7 @@ private theorem foldZHolds [DecidableEq I] (child : I → Protocol X Q A) (x y :
     · exact h.2.2.2.2.1 _ c
   have nonneg k (hk : k ∈ i::ids) := (hview k hk (fun _ => none) 0).1
   have valid k (hk : k ∈ i::ids) : 0 ≤ delta k ∧ delta k ≤ 1 := ⟨(hview k hk (fun _ => none) 0).2.1,(hview k hk (fun _ => none) 0).2.2.1⟩
-  refine ⟨List.sum_nonneg (by simpa using nonneg),?_⟩
-  by_cases lt : rosterSlack delta (i::ids) < 1
-  · apply Protocol.StrongMixture.view _ _ _ _ _ _ h n
+  have strong (lt : rosterSlack delta (i::ids) < 1) := by
     apply fixedRoster_zCDP child l r (i::ids) rho delta nonneg valid lt
     intro k hk strict
     by_cases zero : delta k = 0
@@ -2263,6 +2340,11 @@ private theorem foldZHolds [DecidableEq I] (child : I → Protocol X Q A) (x y :
       have hor := (hview k hk h n).2
       simpa [WithMixture,zero] using hor
     · exact localZ k hk _ (chosen k hk) (lt_of_le_of_ne (valid k hk).1 (Ne.symm zero)) strict
+  refine ⟨?_,strong⟩
+  intro h n
+  refine ⟨List.sum_nonneg (by simpa using nonneg),?_⟩
+  by_cases lt : rosterSlack delta (i::ids) < 1
+  · exact Protocol.StrongMixture.view _ _ _ _ _ (strong lt) h n
   · have one := le_antisymm (rosterSlack_boundsOn delta _ valid).2 (le_of_not_gt lt)
     simp [WithMixture,one]
 
@@ -2281,43 +2363,56 @@ structure RosterLeafPrivacy (p : Protocol X Q A) (x y : X) (g : PrivacyGuarantee
   zcdp : ∀ (rev : Bool) b, (renyiOperand g rev).zcdp = some b → 0 < b.delta → b.delta < 1 →
     p.StrongMixture (if rev then y else x) (if rev then x else y) b.delta (ZCDP.Holds b.rho)
 
-/-- Full privacy of the map emitted by the executable product of two or
-    more live leaves, for the mathematical serial router. Missing fields
-    require no leaf witness, and no approximate certificate is substituted
-    for a different emitted one. This theorem neither assumes nor supplies
-    correspondence with native startup or native query execution. -/
+/-- Accounting for the exact emitted map is closed under the serial product
+    of two or more distinct positions. Children need not be leaves. Any
+    positive-slack certificate retains one good protocol per applicable field
+    and direction, not merely a witness for each individual view. This is a
+    mathematical result; it does not assume native correspondence. -/
+theorem concurrent_composition_privacy [DecidableEq I] (child : I → Protocol X Q A) (x y : X)
+    (g : I → PrivacyGuarantee) (i j : I) (ids : List I) (distinct : (i::j::ids).Nodup)
+    (leaves : ∀ k ∈ i::j::ids, RosterLeafPrivacy (child k) x y (g k)) :
+    RosterLeafPrivacy (concurrentProtocol child fixedRosterCharge (i::j::ids)) x y
+      (compositionGuarantee g (i::j::ids)) := by
+  let out := compositionGuarantee g (i::j::ids)
+  let cfg := concurrentProtocol child fixedRosterCharge (i::j::ids)
+  have views k (hk : k ∈ i::j::ids) h n : (g k).withPureZCDP.Holds ((child k).view x h n) ((child k).view y h n) :=
+    (g k).withPureZCDP_sound _ _ ((leaves k hk).views h n) ((child k).view_probability x h n) ((child k).view_probability y h n)
+  have approx (rev : Bool) b (hb : (if rev then out.reverse else out.forward).approxDP = some b) :=
+    foldApproxPrivacy child (if rev then y else x) (if rev then x else y) g rev i j ids b hb
+      (fun k hk h n => by cases rev; exact (views k hk h n).1; exact (views k hk h n).2)
+      (fun k hk => (leaves k hk).approxDP rev)
+  have renyi (rev : Bool) := concurrent_composition_renyi_plan child x y g rev i (j::ids) distinct views
+    (fun k hk => (leaves k hk).renyi rev) (fun k hk => (leaves k hk).zcdp rev)
+  have zcdp (rev : Bool) b (hb : (renyiOperand out rev).zcdp = some b) :=
+    foldZPrivacy child x y g rev i (j::ids) b hb views (fun k hk => (leaves k hk).zcdp rev)
+  refine ⟨?_, ?_, ?_, fun rev b hb _ lt => (zcdp rev b hb).2 lt⟩
+  · intro h n
+    have direction (rev : Bool) : (if rev then out.reverse else out.forward).Holds
+        (cfg.view (if rev then y else x) h n) (cfg.view (if rev then x else y) h n) := by
+      refine ⟨fun b hb => (approx rev b hb).1 h n, ?_, fun b hb => (renyi rev b hb).holds h n,
+        fun b hb => (zcdp rev b (zcdp_kept out rev b hb)).1 h n, ?_⟩
+      · intro b hb
+        cases rev <;> contradiction
+      · intro b hb
+        cases rev <;> contradiction
+    exact ⟨direction false,direction true⟩
+  · intro rev b e hb he _ lt
+    exact (approx rev b (by simpa only [renyiOperand,approxDP_kept] using hb)).2 e he lt
+  · intro rev b hb _ lt
+    exact (renyi rev b (by simpa only [renyiOperand,PrivacyGuarantee.withPureZCDP_renyi] using hb)).strong lt
+
+#print axioms foldApproxPrivacy
+#print axioms foldZPrivacy
+#print axioms concurrent_composition_privacy
+
+/-- Per-view privacy is a projection of the reusable product contract. -/
 theorem concurrent_composition_holds [DecidableEq I] (child : I → Protocol X Q A) (x y : X)
     (g : I → PrivacyGuarantee) (i j : I) (ids : List I) (distinct : (i::j::ids).Nodup)
     (leaves : ∀ k ∈ i::j::ids, RosterLeafPrivacy (child k) x y (g k))
     (h : Analyst (ConcurrentQuery I Q) (ConcurrentAnswer A)) (n : Nat) :
     let cfg := concurrentProtocol child fixedRosterCharge (i::j::ids)
-    (compositionGuarantee g (i::j::ids)).Holds (cfg.view x h n) (cfg.view y h n) := by
-  let out := compositionGuarantee g (i::j::ids)
-  let cfg := concurrentProtocol child fixedRosterCharge (i::j::ids)
-  have views k (hk : k ∈ i::j::ids) h n : (g k).withPureZCDP.Holds ((child k).view x h n) ((child k).view y h n) :=
-    (g k).withPureZCDP_sound _ _ ((leaves k hk).views h n) ((child k).view_probability x h n) ((child k).view_probability y h n)
-  have direction (rev : Bool) : (if rev then out.reverse else out.forward).Holds
-      (cfg.view (if rev then y else x) h n) (cfg.view (if rev then x else y) h n) := by
-    let l := if rev then y else x
-    let r := if rev then x else y
-    have v k (hk : k ∈ i::j::ids) h n : (renyiOperand (g k) rev).Holds ((child k).view l h n) ((child k).view r h n) := by
-      have w := views k hk h n
-      cases rev
-      · exact w.1
-      · exact w.2
-    refine ⟨?_,?_,?_,?_,?_⟩
-    · intro b hb
-      exact foldApproxHolds child l r g rev i j ids b hb v (fun k hk => (leaves k hk).approxDP rev) h n
-    · intro b hb
-      cases rev <;> contradiction
-    · intro b hb
-      exact (concurrent_composition_renyi_plan child x y g rev i (j::ids) distinct views
-        (fun k hk => (leaves k hk).renyi rev) (fun k hk => (leaves k hk).zcdp rev) b hb).holds h n
-    · intro b hb
-      exact foldZHolds child x y g rev i (j::ids) b (zcdp_kept out rev b hb) views (fun k hk => (leaves k hk).zcdp rev) h n
-    · intro b hb
-      cases rev <;> contradiction
-  exact ⟨direction false,direction true⟩
+    (compositionGuarantee g (i::j::ids)).Holds (cfg.view x h n) (cfg.view y h n) :=
+  (concurrent_composition_privacy child x y g i j ids distinct leaves).views h n
 
 /-- Full map privacy for a fixed startup roster followed by any finite
     adaptive continuation. The continuation receives the startup values
@@ -2429,6 +2524,28 @@ theorem rosterStartup_erase [DecidableEq I] [DecidableEq J]
   rw [Law.push_comp] at eq
   exact eq
 
+/-- Take one independently initialized router position per occurrence.
+    Tagging does not change the actual right fold, including intermediate
+    rounding and any fields omitted by that fold. -/
+theorem concurrent_composition_occurrences_privacy [DecidableEq I]
+    (child : I → Protocol X Q A) (x y : X) (g : I → PrivacyGuarantee) (i j : I) (ids : List I)
+    (leaves : ∀ k ∈ i::j::ids, RosterLeafPrivacy (child k) x y (g k)) :
+    RosterLeafPrivacy
+      (concurrentProtocol (child ∘ Prod.fst) fixedRosterCharge (i::j::ids).zipIdx)
+      x y (compositionGuarantee g (i::j::ids)) := by
+  let f := (Prod.fst : I × Nat → I)
+  let cs := (i::j::ids).zipIdx
+  have erase : cs.map f = i::j::ids := List.zipIdx_map_fst 0 _
+  have distinct : cs.Nodup := (List.nodup_zipIdx_map_snd (i::j::ids)).of_map Prod.snd
+  have leaf k (hk : k ∈ cs) : RosterLeafPrivacy ((child ∘ f) k) x y ((g ∘ f) k) :=
+    leaves (f k) (erase ▸ List.mem_map_of_mem hk)
+  have mapEq : compositionGuarantee (g ∘ f) cs = compositionGuarantee g (i::j::ids) :=
+    (compositionGuaranteeM_map (F := Id) f g cs).symm.trans (congrArg (compositionGuarantee g) erase)
+  rw [← mapEq]
+  exact concurrent_composition_privacy (child ∘ f) x y (g ∘ f) (i,0) (j,1) (ids.zipIdx 2) distinct leaf
+
+#print axioms concurrent_composition_occurrences_privacy
+
 /-- Account for every occurrence in an arbitrary (possibly repeating)
     roster. The native fold still sees exactly the original list; unique
     tags exist only during the proof and are erased before observation. -/
@@ -2449,22 +2566,16 @@ theorem concurrent_composition_occurrences_startup_holds [DecidableEq I]
   let req := rosterStartupRequests (read ∘ f) 0 cs
   let vis := rosterStartupVisible (A := A) (read ∘ f) cs
   have erase : cs.map f = i::j::ids := List.zipIdx_map_fst 0 _
-  have distinct : cs.Nodup := (List.nodup_zipIdx_map_snd (i::j::ids)).of_map Prod.snd
-  have leaf k (hk : k ∈ cs) : RosterLeafPrivacy ((child ∘ f) k) x y ((g ∘ f) k) :=
-    leaves (f k) (erase ▸ List.mem_map_of_mem hk)
-  have privateView : tagged.TranscriptPrivate x y (compositionGuarantee (g ∘ f) cs) :=
-    concurrent_composition_holds (child ∘ f) x y (g ∘ f) (i,0) (j,1) (ids.zipIdx 2) distinct leaf
+  have privateView : tagged.TranscriptPrivate x y (compositionGuarantee g (i::j::ids)) :=
+    (concurrent_composition_occurrences_privacy child x y g i j ids leaves).views
   have bound := privateView.startupView req vis h n
   have prob z : (tagged.startupView z req vis h n).IsProbability :=
     Law.push_probability _ (tagged.view_probability z _ _) _
-  have out := (compositionGuarantee (g ∘ f) cs).push_sound _ _
+  have out := (compositionGuarantee g (i::j::ids)).push_sound _ _
     (fun (b,log) => (b,eraseRosterLog f log)) bound (prob x) (prob y)
   have view z := rosterStartup_erase f tag (fun _ => rfl) child z read cs later n
-  change (compositionGuarantee (g ∘ f) cs).Holds
+  change (compositionGuarantee g (i::j::ids)).Holds
     ((tagged.startupView x req vis h n).push _) ((tagged.startupView y req vis h n).push _) at out
-  have mapEq : compositionGuarantee (g ∘ f) cs = compositionGuarantee g (i::j::ids) := by
-    exact (compositionGuaranteeM_map (F := Id) f g cs).symm.trans (congrArg (compositionGuarantee g) erase)
-  rw [mapEq] at out
   erw [view x,view y] at out
   rw [erase] at out
   exact out

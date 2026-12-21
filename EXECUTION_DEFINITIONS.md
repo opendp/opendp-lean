@@ -503,7 +503,28 @@ accountants, using the typed measurement's radius-one map. The filter ledger
 stores the maps evaluated at that radius, not general distance lookups.
 `typedRelease_observation` recovers the typed sampler's public value and
 exact cursor from a completed call; denial and exhaustion are separate.
-The finite joint transcript law is not yet linked to this fixture.
+The fixture is a consistency check, not a second transcript model.
+`runWorldTurns_eq` requires a completed return almost surely at every
+reached turn. `boundedLaplace_not_turnRefines` in
+`tests/execution_boundary.lean` shows that a return relation requiring the
+scale-one Laplace draw to finish within a fixed byte cap cannot satisfy
+`TurnRefines`. The sampler has infinitely many positive-mass outputs, and
+only finitely many buffers fit a fixed cap. A successful trace for an output
+missing from those buffers supplies an exhausting prefix of positive IID
+mass. Thus enlarging the fixed cap (including 4096 bytes) is not enough.
+In the same boundary test, `ReplayWorld.replayWorld_eq` instantiates
+`runWorldTurns_eq` with the existing `Sampler.replay` over arbitrarily many
+bounded chunks. Successful replay returns advance a logical byte counter
+by the consumed trace length, excluding any prefetched suffix. Each turn
+uses a fresh IID stream. Separately, `chunkedDriverMap_privacy` in
+`tests/mixed_roster_execution.lean` uses one shared stream for the existing
+pure mixed-roster experiment: bounded-chunk replay has exactly the original
+`driverEvent` fibers (including the unused suffix), so `driverMap_privacy`
+applies unchanged. `chunkedDriver_resume` also gives the exact split
+identity for a completed prefix: replay continues from its roster state,
+analyst history and unused bytes followed by the additional chunks, without
+repeating startup. Neither replay result establishes correspondence to the
+seeded fixture's heap or native handles.
 The native specializations still leave runtime correspondence and ABI handle
 ownership as deployment premises. Separately, the mixed-roster C ABI test
 in `tests/ffi.py` exercises startup, admission, aliasing and release on the

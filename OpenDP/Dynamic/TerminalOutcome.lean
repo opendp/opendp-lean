@@ -1,10 +1,8 @@
 module
 
 public import OpenDP.Dynamic.ContextualLaw
-public import OpenDP.Dynamic.Core
+public import OpenDP.Dynamic.ObservationDefinitions
 import all OpenDP.Dynamic.Definitions
-import all Init.System.IO
-import all Init.System.ST
 
 @[expose] public section
 
@@ -20,47 +18,19 @@ local instance terminalOutcomeMetric (k : SpaceKey) : Metric k.M := k.metricInst
 local instance terminalOutcomeSpace (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst :=
   k.spaceInst
 
-/-- A declared public error is a value inside the release session. Translate
-    it to an IO error only at the terminal boundary, after committing the
-    release's entropy use. -/
-def runTerminalOutcome (r : Release (Except Error A)) : EIO Error A :=
-  runRelease r >>= EIO.ofExcept
+/-- The terminal adapter and its law share the same boundary as submission. -/
+abbrev runTerminalOutcome (r : Release (Except Error A)) := runReleaseOutcome r
+abbrev terminalResult (r : EST.Out Error IO.RealWorld A) := resultTag r
+abbrev terminalOutcomeEvent := @NativeSession.outcomeEvent
 
-/-- Read the visible tag and payload of a terminal call. -/
-def terminalResult : EST.Out Error IO.RealWorld A → Except Error A
-  | .ok a _ => .ok a
-  | .error e _ => .error e
-
-private theorem runTerminalOutcome_success {r : Release (Except Error A)} {w u : NativeSession.World}
-    {a : Except Error A} (h : runRelease r w = .ok a u) :
-    terminalResult (runTerminalOutcome r w) = a := by
-  unfold runTerminalOutcome
-  change terminalResult (EST.bind (runRelease r) EIO.ofExcept w) = a
-  unfold EST.bind
-  rw [h]
-  cases a <;> rfl
-
-/-- The actual terminal observation includes both successful values and
-    errors. It ignores the opaque final IO world. -/
-def terminalOutcomeEvent (env : Entropy.Stream → Entropy.Session)
-    (r : Release (Except Error A)) (test : Except Error A → Bool) : Set NativeSession.Sources :=
-  {z | test (terminalResult (runTerminalOutcome r ((env z.2).before z.1))) = true}
-
-/-- Declared errors contribute their actual mass. The live premise gives
-    almost-sure completion of the underlying release of an explicit outcome,
-    which accounts for source and evaluator failures outside that law. -/
 theorem terminalOutcome_law {g : NativeSession.Guard} {env : Entropy.Stream → Entropy.Session}
     (opened : NativeSession.Opened g env) {r : Release (Except Error A)} {p : PMF (Except Error A)}
     (realizes : NativeSession.Realizes (NativeSession.observe NativeSession.coins g) r p)
     (test : Except Error A → Bool) :
-    NativeSession.coins (terminalOutcomeEvent env r test) = (p.map test) true := by
-  rw [← NativeSession.actual_law opened realizes test]
-  apply measure_congr
-  filter_upwards [NativeSession.successful opened realizes] with z hz
-  obtain ⟨a,u,he⟩ := hz
-  simp only [terminalOutcomeEvent, NativeSession.event, Set.mem_ofPred_eq,
-    runTerminalOutcome_success he, he, EST.Out.ok.injEq]
-  exact ⟨fun h => ⟨a,u,⟨rfl,rfl⟩,h⟩, fun ⟨b,_,⟨hab,_⟩,hb⟩ => hab.symm ▸ hb⟩
+    NativeSession.coins (terminalOutcomeEvent env r test) = (p.map test) true :=
+  NativeSession.actual_outcome_law opened realizes test
+
+#print axioms terminalOutcome_law
 
 /-- The public map of a live measurement of outcomes applies to the same
     joint success/error laws that describe its terminal invocation. -/
@@ -69,9 +39,11 @@ theorem Contextual.observedTerminalOutcome
     {m : Contextual.EvalMeasurement D M (Except Error A)} (h : Contextual.Sound g m) :
     ∃ p : Contextual.InputLaw m, Contextual.Private m p ∧
       ∀ env, NativeSession.Opened g env → ∀ x hx test,
-        NativeSession.coins (terminalOutcomeEvent env (m.eval x) test) = ((p x hx).map test) true := by
+        NativeSession.coins (NativeSession.outcomeEvent env (m.eval x) test) = ((p x hx).map test) true := by
   obtain ⟨p,realizes,privateLaw⟩ := h
-  exact ⟨p,privateLaw, fun _ opened x hx test => terminalOutcome_law opened (realizes x hx) test⟩
+  exact ⟨p,privateLaw, fun _ opened x hx test => NativeSession.actual_outcome_law opened (realizes x hx) test⟩
+
+#print axioms Contextual.observedTerminalOutcome
 
 /-- Encode the declared outcome for the existing Value ABI. A true tag
     carries the released value and a false tag carries an ABI error code. -/

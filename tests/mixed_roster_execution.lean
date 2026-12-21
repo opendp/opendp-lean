@@ -1132,6 +1132,99 @@ private theorem driverMap_privacy (r : PackedMeasurement) (same : r.inputSpace =
   rw [driverLaw_eq,driverLaw_eq]
   exact exportedMap_privacy r same made dist raw decoded g mapped x y close analyst n
 
+/-- The existing pure experiment, fed by bounded replay chunks rather
+    than one contiguous buffer. The number of chunks is not capped. -/
+private def chunkedDriverEvent (x : Input) (analyst : AnalystWithStartup) (n : Nat)
+    (out : List Start × State × Log) (tail : List Sampling.Byte) : Set Entropy.Stream :=
+  {ω | ∃ chunks : List (List Sampling.Byte),
+    (∀ chunk ∈ chunks, chunk.length ≤ 4096) ∧
+    ω ∈ Entropy.cylinder (chunks.flatten ++ tail) ∧
+    (experiment x analyst n).replay [] chunks = some (out,[])}
+
+/-- Replaying across another chunk segment resumes from the returned
+    roster state, history and unused bytes, without drawing startup again. -/
+private theorem chunkedDriver_resume (x : Input) (analyst : AnalystWithStartup) (n m : Nat)
+    (chunks more : List (List Sampling.Byte)) (out : List Start × State × Log)
+    (rest : List Sampling.Byte) (replayed : (experiment x analyst n).replay [] chunks = some (out,rest)) :
+    (experiment x analyst (n+m)).replay [] (chunks ++ more) =
+      ((continuation x analyst m out).replay rest more).map
+        (fun ((s,h),tail) => ((out.1,s,h),tail)) := by
+  rw [Compact.Sampler.replay_eq,List.nil_append] at replayed
+  have extended := (experiment x analyst n).extend replayed more.flatten
+  obtain ⟨initial,s,h⟩ := out
+  let c := Compact.cursor (chunks.flatten ++ more.flatten)
+  have observed : Compact.viewResult (runExperiment x analyst n c) = some ((initial,s,h),rest ++ more.flatten) := by
+    rw [runExperiment_eq,(experiment x analyst n).refines,Compact.view_cursor]
+    exact extended
+  rw [Compact.Sampler.replay_eq,List.nil_append,List.flatten_append,
+    Compact.Sampler.replay_eq,← Compact.view_cursor (chunks.flatten ++ more.flatten),
+    ← (experiment x analyst (n+m)).refines,← runExperiment_eq]
+  change Compact.viewResult (runExperiment x analyst (n+m) c) = _
+  cases ran : runExperiment x analyst n c with
+  | none => simp [ran,Compact.viewResult] at observed
+  | some result =>
+    obtain ⟨⟨b,t,j⟩,d⟩ := result
+    simp only [ran,Compact.viewResult,Option.map_some,Option.some.injEq,Prod.mk.injEq] at observed
+    rcases observed with ⟨⟨rfl,rfl,rfl⟩,tail⟩
+    rw [resumeExperiment x analyst n m ran,continue_eq,← tail,← Compact.Sampler.refines]
+    change Compact.viewResult (((continuation x analyst m (b,t,j)).run d).map _) = _
+    cases (continuation x analyst m (b,t,j)).run d with
+    | none => rfl
+    | some result => obtain ⟨⟨v,l⟩,e⟩ := result; rfl
+
+/-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.chunkedDriver_resume' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms chunkedDriver_resume
+
+private theorem chunkedDriverEvent_eq (x : Input) (analyst : AnalystWithStartup) (n : Nat)
+    (out : List Start × State × Log) (tail : List Sampling.Byte) :
+    chunkedDriverEvent x analyst n out tail = driverEvent x analyst n out tail := by
+  ext ω
+  constructor
+  · rintro ⟨chunks,_,mem,ran⟩
+    rw [Compact.Sampler.replay_eq,List.nil_append] at ran
+    refine ⟨chunks.flatten,mem,?_⟩
+    rw [runExperiment_eq]
+    exact ran
+  · rintro ⟨used,mem,ran⟩
+    let chunks := used.map fun b => [b]
+    have flat : chunks.flatten = used := List.flatMap_singleton' used
+    refine ⟨chunks,?_,by rwa [flat],?_⟩
+    · intro chunk member
+      obtain ⟨b,_,rfl⟩ := List.mem_map.mp member
+      simp
+    · rw [runExperiment_eq] at ran
+      rw [Compact.Sampler.replay_eq,List.nil_append,flat]
+      exact ran
+
+#print axioms chunkedDriverEvent_eq
+
+/-- Reuse the existing ABI-map bound for the joint observation of the
+    chunked pure driver. This is not an adapter for opaque runtime worlds. -/
+private theorem chunkedDriverMap_privacy (r : PackedMeasurement) (same : r.inputSpace = space)
+    (made : PackedMeasurement.compose roster = .ok r) (dist : Value) (raw : r.input.distance.denote)
+    (decoded : dist.readDistance r.input = .ok raw) (g : PrivacyGuarantee)
+    (mapped : ffiMeasureMap r dist = .ok (.mk .guarantee g))
+    (x y : Input)
+    (close : @MetricSpace.close key.D key.M key.domainInst key.metricInst key.spaceInst
+      space.domain space.metric x.val y.val
+      (cast (congrArg (fun p : PackedSpace => Metric.Distance p.kind.M) same)
+        (cast r.input.distance_eq.symm raw)))
+    (analyst : AnalystWithStartup) (n : Nat) :
+    g.Holds (fun out => Entropy.iid (chunkedDriverEvent x analyst n out []))
+      (fun out => Entropy.iid (chunkedDriverEvent y analyst n out [])) := by
+  have eq (z : Input) : (fun out => Entropy.iid (chunkedDriverEvent z analyst n out [])) =
+      driverLaw z analyst n := by
+    funext out
+    unfold driverLaw
+    rw [chunkedDriverEvent_eq]
+  rw [eq x,eq y]
+  exact driverMap_privacy r same made dist raw decoded g mapped x y close analyst n
+
+/-- info: '_private.tests.mixed_roster_execution.0.MixedRosterExecution.chunkedDriverMap_privacy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms chunkedDriverMap_privacy
+
 private def witnessCalls : List Call :=
   [.retain 0,.submit 3 .declaredError,.submit 0 .answer,.drop 0,.submit 3 .answer,
     .submit 1 .answer,.submit 2 .answer,.submit 2 .answer,.submit 2 .answer,
@@ -1272,20 +1365,39 @@ private def expectedStartup : List (Option Nat × Option Int) :=
 
 #guard startupWitness == some (expectedStartup,3,0,4)
 
-private def witness := do
-  let ((initial,s,h),c) ← runExperiment input witnessAnalyst witnessCalls.length witnessTape
-  return (initial.map showStartup,h.reverse.map (showReply ∘ Prod.snd),
+private def witnessSummary (out : List Start × State × Log) (used : Nat) (rest : List Sampling.Byte) :=
+  let (initial,s,h) := out
+  (initial.map showStartup,h.reverse.map (showReply ∘ Prod.snd),
     (s.resolve 0).isNone,decide (s.resolve 3 = some Owner.first),
     s.owners.first.generation,s.owners.first.busy,s.owners.first.budget.length,
     s.owners.second.generation,s.owners.second.busy,s.owners.second.budget.length,
     s.owners.filter.generation,s.owners.filter.busy,s.owners.filter.budget.1,
-    s.owners.filter.budget.2.length,c.pos,c.view)
+    s.owners.filter.budget.2.length,used,rest)
+
+private def witness := do
+  let (out,c) ← runExperiment input witnessAnalyst witnessCalls.length witnessTape
+  return witnessSummary out c.pos c.view
 
 -- The failed result uses one draw and the first fixed slot. Its original
 -- token and its retained token see the same exhausted slot. The other
 -- fixed slot is independent. Exactly three filter calls are admitted.
 #guard witness == some (expectedStartup,[0,1,2,3,2,4,4,4,4,2,5],
   true,true,1,false,0,1,false,0,3,false,(0,1),3,24,[3,5])
+
+-- Split every draw across one-byte chunks. After two turns the retained
+-- alias's declared error has completed, with one byte already prefetched
+-- for the next admitted draw. The continuation must reuse that byte.
+private def chunkedResumeWitness := do
+  let bytes := witnessTape.view
+  let p := experiment input witnessAnalyst 2
+  let (out,rest) ← p.replay [] ((bytes.take 9).map fun b => [b])
+  if rest != [255] then none else do
+    let ((s,h),tail) ← (continuation input witnessAnalyst (witnessCalls.length - 2) out).replay
+      rest ((bytes.drop 9).map fun b => [b])
+    return witnessSummary (out.1,s,h) (bytes.length - tail.length) tail
+
+#guard ((experiment input witnessAnalyst 0).replay [] [[255]]).isNone
+#guard chunkedResumeWitness == witness
 
 private abbrev FixedSlot := BudgetSlot (List (Rat × Rat))
 private def spent : FixedSlot := ⟨1,false,[]⟩

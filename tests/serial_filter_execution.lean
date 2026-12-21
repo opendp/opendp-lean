@@ -1,4 +1,5 @@
 import OpenDP.Dynamic.PackedInteraction
+import OpenDP.Dynamic.InteractiveRefinement
 import OpenDP.Measurements.Laplace
 import OpenDP.Protocols.PublicTurns
 
@@ -11,6 +12,29 @@ set_option warningAsError true
 local instance (k : SpaceKey) : Domain k.D := k.domainInst
 local instance (k : SpaceKey) : Metric k.M := k.metricInst
 local instance (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
+
+-- A completed declared failure can share the public denial code. The
+-- exact tagged law still records the charged state in the admitted case.
+private theorem equal_code_distinct_state {Slot : Type} {cell : Std.Mutex Slot}
+    (rt : SerialMutex cell) (handle : PackedQueryable) (p : PackedMeasurement)
+    (before : NativeSession.Sources → NativeSession.World) (old charged : Slot)
+    (env : Entropy.Stream → Entropy.Session) (g : NativeSession.Guard) (opened : NativeSession.Opened g env)
+    (denied : SubmissionFrameOn NativeSession.coins rt (handle.submit p) before old (none : Option Unit)
+      (fun _ => charged) ((pure (.error .failedFunction) : Release (Except Error Value)).raiseOutcome)
+      (fun z => (env z.2).before z.1))
+    (admitted : SubmissionFrameOn NativeSession.coins rt (handle.submit p) before old (some ())
+      (fun _ => charged) ((pure (.error .failedFunction) : Release (Except Error Value)).raiseOutcome)
+      (fun z => (env z.2).before z.1)) (different : old ≠ charged) : False := by
+  have deniedLaw := SubmissionFrameOn.ffiOutcomeLaw rt handle p before old (none : Option Unit)
+    (fun _ => charged) (pure (.error .failedFunction)) (PMF.pure (.error .failedFunction)) env g
+    (fun _ _ => opened) (fun _ _ => NativeSession.ret _) denied
+  have admittedLaw := SubmissionFrameOn.ffiOutcomeLaw rt handle p before old (some ())
+    (fun _ => charged) (pure (.error .failedFunction)) (PMF.pure (.error .failedFunction)) env g
+    (fun _ _ => opened) (fun _ _ => NativeSession.ret _) admitted
+  have same := congrFun (deniedLaw.symm.trans admittedLaw) (old,Except.error Error.failedFunction.code)
+  simp [PMF.pure_map,PMF.pure_apply,Law.dirac,different] at same
+
+#print axioms equal_code_distinct_state
 
 private abbrev key : SpaceKey := ⟨.int,.absolute .nat⟩
 private abbrev space : PackedSpace := ⟨key,{},.unit,trivial⟩
