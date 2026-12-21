@@ -57,6 +57,38 @@ theorem ffiMeasurePair_self_diagonal (p r : PackedMeasurement)
     ⟨a.pair a,(PMF.mem_support_bind_iff _ _ _).mpr ⟨a,ha,
       (PMF.mem_support_bind_iff _ _ _).mpr ⟨a,ha,(PMF.mem_support_pure_iff _ _).mpr rfl⟩⟩,diagonal a⟩
 
+/-- Pure payload observations can be deferred until after the actual ABI
+    pair. Each child must realize its own projected law contextually; a
+    terminal-only payload agreement does not justify running the next child.
+    The combined observation sees neither token identity nor the return world. -/
+theorem ffiMeasurePair_projected_sound {A B : Type} (p q r : PackedMeasurement)
+    (made : ffiMeasurePair p q = .ok r) (builtin : q.input.Builtin) {g : NativeSession.Guard}
+    (left : Value → A) (right : Value → B) (observePair : Value → A × B)
+    (observes : ∀ a b : Value, observePair (a.pair b) = (left a,right b))
+    (hp : Contextual.Sound g (p.value.postprocess left))
+    (hq : Contextual.Sound g (q.value.postprocess right)) :
+    Contextual.Sound g (r.value.postprocess observePair) := by
+  have built : p.pair q = .ok r := mapError_ok made
+  unfold PackedMeasurement.pair at built
+  split at built <;> try contradiction
+  rename_i key
+  dsimp only at built
+  split at built <;> cases built
+  rename_i checked
+  obtain ⟨hd,hm⟩ := q.input.checkDescriptors_sound builtin.1 builtin.2 _ _ _ _ checked
+  have leftSound {k : SpaceKey} (h : p.input = k) :
+      Contextual.Sound g ((p.rekeyLive h).toProgram.postprocess left) := by
+    cases h
+    exact hp
+  refine Contextual.transferSound (Contextual.pairSound (leftSound key) hq hd hm) rfl rfl ?_ ?_
+  · funext x
+    have := NativeSession.releaseLawfulMonad
+    simp only [Contextual.postprocess,Contextual.pair,Internal.MeasurementProgram.postprocess,
+      Internal.MeasurementProgram.pairUnchecked,NativeSession.release_bind_assoc,
+      pure_bind,observes]
+  · intro d b h
+    exact ⟨b,h,fun _ _ => id⟩
+
 /-- The actual one-shot return admits discrete integration. A privacy
     bound on point masses alone is not an observation certificate. -/
 def PackedMeasurement.NativeReleaseFibers (m : PackedMeasurement) : Prop :=

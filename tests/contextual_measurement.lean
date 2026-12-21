@@ -375,8 +375,30 @@ example (i : UInt64) (known : i = 1 ∨ i = 2) :
   rw [payload]
   exact NativeSession.local_pure _
 
--- Execute the actual packed renderer twice. It emits a different token on
--- each call; the named continuation reads only the represented payload.
+private def observeMockPair (v : Value) : Value × Value :=
+  (readMockPayload (v.first.getD v), readMockPayload (v.second.getD v))
+
+/-- info: 'OpenDP.Dynamic.ffiMeasurePair_projected_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ffiMeasurePair_projected_sound
+
+-- The named pure consumer contract for a renderer is sufficient for both
+-- children, even though no raw-token contract is assumed for the renderer.
+example (p rendered paired : PackedMeasurement) (f : ForeignIOCallback)
+    (made : ffiMeasurementPostprocess p f = .ok rendered)
+    (pair : ffiMeasurePair rendered rendered = .ok paired) (builtin : rendered.input.Builtin)
+    (parent : p.assumptions g) (finish : Value → Value)
+    (callback : HostConsumerContract g f (pure ∘ readMockPayload) finish) :
+    Contextual.Sound g (paired.value.postprocess observeMockPair) := by
+  have projected : Contextual.Sound g (rendered.value.postprocess readMockPayload) :=
+    ffiMeasurementPostprocess_consume_sound p rendered f made g parent _ finish callback
+  refine ffiMeasurePair_projected_sound rendered rendered paired pair builtin
+    readMockPayload readMockPayload observeMockPair ?_ projected projected
+  intro a b
+  cases a <;> cases b <;> rfl
+
+-- Execute the actual packed pair. Its two renderers emit different tokens;
+-- the pure observation after both draws reads only the represented payload.
 -- This fixture does not establish Local for a real host token registry.
 #eval show IO Unit from do
   let issued ← IO.mkRef ([] : List UInt64)
@@ -385,12 +407,12 @@ example (i : UInt64) (known : i = 1 ∨ i = 2) :
     issued.modify (i :: ·)
     return some (mockToken i)
   let rendered ← fromExcept (ffiMeasurementPostprocess native render)
-  let x ← fromExcept ((rendered.inputSpace.readMember (.mk .natList [42])).mapError Error.code)
-  let run := runRelease (rendered.value.eval x >>= fun a => pure (readMockPayload a))
-  let first ← fromExcept ((← run.toBaseIO).mapError Error.code)
-  let second ← fromExcept ((← run.toBaseIO).mapError Error.code)
-  unless (← issued.get) == [2,1] && first.as .nat == some 17 && second.as .nat == some 17 do
-    throw (IO.userError "fresh host tokens did not reach the same payload observation")
+  let paired ← fromExcept (ffiMeasurePair rendered rendered)
+  let raw ← fromExcept (← (ffiMeasureInvoke paired (.mk .natList [42])).toBaseIO)
+  let (first,second) := observeMockPair raw
+  unless (← issued.get) == [2,1] && !sameRawToken raw &&
+      first.as .nat == some 17 && second.as .nat == some 17 do
+    throw (IO.userError "paired fresh host tokens did not reach the same payload observation")
 
 private def checkContextualSlot : IO Unit := do
   let calls ← IO.mkRef 0
