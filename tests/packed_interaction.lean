@@ -111,12 +111,13 @@ private def laplace : k.SamplerMeas Int :=
   makeDiscreteLaplace s.domain s.metric 1 1 (by decide) (by decide)
 private def p : PackedMeasurement := packMeasurement k .int laplace
 
--- A handle-producing packed value has no stored one-shot contract.
-example : (packFixedDP s (1 : Nat) []).observation = .uncheckedInteractive := rfl
+private def emptyFixed := packFixedDP s (1 : Nat) [] (by simp)
 
--- Carrying the handle through a pair neither rejects it nor manufactures
--- a one-shot certificate for the result.
-example : ((p.pair (packFixedDP s (1 : Nat) [])).toOption.map (·.interactive)) = some true := rfl
+-- The fixed DP builder attaches the policy to the exact executable.
+example : (match emptyFixed.observation with | .fixedSerial _ => true | _ => false) = true := rfl
+
+-- Pairing retains the interactive execution classification.
+example : ((p.pair emptyFixed).toOption.map (·.interactive)) = some true := rfl
 
 -- A noninjective terminal render uses the actual ABI callback and map.
 -- It yields another certified observation, without asserting that an
@@ -210,11 +211,16 @@ example (distance : Value) (raw : o.input.kind.distance.denote)
     (r : PackedMeasurement)
     (made : ffiMakeAdaptiveComposition o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) 0 = .ok r) :
     r.SerialObservationSound o (BudgetChildMode.fixed (costs.zip slacks) fixedDPCharge)
-      (cast o.input.kind.distance_eq.symm raw) := by
+      (cast o.input.kind.distance_eq.symm raw) ∧
+      (match r.observation with | .fixedSerial _ => true | _ => false) = true := by
+  have checked : o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok () := by rfl
   have built : ffiMakeAdaptiveComposition o.input distance (.mk .f64Array ⟨xs⟩) (.mk .f64Array ⟨ys⟩) 0 =
-      .ok (packFixedDP o.input (cast o.input.kind.distance_eq.symm raw) (costs.zip slacks)) :=
-    fixedScalarStart_builder o distance raw decoded xs ys costs slacks cost slack len valid (by rfl) 0
-  exact ⟨_,Except.ok.inj (built.symm.trans made),fixedDPStart_observationSound _ valid serialBuiltin (by rfl)⟩
+      .ok (fixedDPStart o (cast o.input.kind.distance_eq.symm raw) (costs.zip slacks) checked).packed :=
+    fixedScalarStart_builder o distance raw decoded xs ys costs slacks cost slack len valid checked 0
+  have same := Except.ok.inj (built.symm.trans made)
+  refine ⟨⟨_,same,fixedDPStart_observationSound _ valid serialBuiltin checked⟩,?_⟩
+  exact (congrArg (fun m : PackedMeasurement => match m.observation with
+    | .fixedSerial _ => true | _ => false) (same.symm.trans (fixedDPStart_packed _ _ _ checked valid))).trans rfl
 
 -- Nonzero modes use the zCDP accountant, not the approximate-DP accountant.
 example (distance : Value) (raw : o.input.kind.distance.denote)

@@ -543,8 +543,7 @@ theorem fixedDPStart_observationSound {o : PackedOdometer} {d : Metric.Distance 
     (builtin : o.input.kind.Builtin) (checked :
       o.input.kind.checkDescriptors o.input.domain o.input.domain o.input.metric o.input.metric = .ok ()) :
     (fixedDPStart o d slots checked).ObservationSound (BudgetChildMode.fixed slots fixedDPCharge) d :=
-  .ofPolicy rfl (.fixed _ _) (packBudgetComposition_map o.input d slots fixedDPCharge
-    (fixedApproxDPMap (fun e => o.input.covers e d) slots) (fixedDPStart o d slots checked).key)
+  .ofPolicy rfl (.fixed _ _) (fixedDPStart_map_eq o d slots checked)
     (o.input.fixedDPPolicy d slots valid builtin)
 
 /-- Fixed scalar allocations on a built-in space. Only the checked

@@ -2,8 +2,10 @@
 
 This is a proof inventory, not a certification flag. A theorem about a
 successful constructor or map is not an unconditional theorem about every
-ABI execution. In particular, `PackedMeasurement` does not yet enforce any
-of the interactive evidence in this table at construction time.
+ABI execution. `PackedMeasurement` now requires a checked fixed-budget
+observation in the mode-0 `ffiMakeAdaptiveComposition` path. The other
+interactive constructors and generic interactive combinators do not yet
+carry their corresponding evidence.
 
 ## Budgeted measurement constructors
 
@@ -28,7 +30,7 @@ those native premises.
 
 | Export / mode | Startup and submit | Raw reports | Nesting (typed child contract) | StrongMixture on checked protocol |
 |---|---|---|---|---|
-| `ffiMakeAdaptiveComposition`, mode 0 | `ffiMakeAdaptiveComposition_approxDP_view`; fixed nonnegative slot costs and `0 ≤ δ < 1` per slot | No filter report operation on this handle | `fixedDPStart_contextualAsChild` | `fixedDP_strongDP` |
+| `ffiMakeAdaptiveComposition`, mode 0 | Attached `FixedSerialObservation`; `ffiMakeAdaptiveComposition_approxDP_view` links the native run. Fixed nonnegative slot costs and `0 ≤ δ < 1` per slot | No filter report operation on this handle | `fixedDPStart_contextualAsChild` | `fixedDP_strongDP` |
 | `ffiMakeAdaptiveComposition`, nonzero | `ffiMakeAdaptiveComposition_approxZCDP_view`; same slot checks, zCDP charge | No filter report operation | `fixedZCDPStart_contextualAsChild` | `fixedZCDP_strong` |
 | `ffiMakeAdaptiveRenyi` | `ffiMakeAdaptiveRenyi_view`; fixed slots, finite decoded order `> 1` | No filter report operation | `fixedRDPStart_contextualAsChild` | `fixedRDP_strong`, one public order |
 | `ffiMakeScalarPrivacyFilter`, mode 0 | `ffiMakeScalarPrivacyFilter_approxDP_view`; checked odometer radius, nonnegative cost, `0 ≤ δ < 1` | `ffiMakeScalarPrivacyFilter_approxDP_reportMap` | `scalarDPFilterStart_contextualAsChild` | `scalarDPFilter_strongDP` |
@@ -77,11 +79,17 @@ interactive case no longer stores an impossible one-shot obligation.
 The one-shot `assumptions` and `certified` queries are inapplicable to that
 case, not statements about the privacy of the interaction.
 
-The missing barrier is at construction, not at theorem lookup. A checked
-native interactive case should carry erased evidence indexed by the *same*
-initializer, map, and installed transition used to run it. Its constructor
-must require that evidence; adding an optional certificate or a generic
-`Prop` does not close the gap. The one-shot case should keep the
+The barrier belongs at construction, not at theorem lookup. The fixed
+approximate-DP ABI builder passes the checked slot bounds to `packFixedDP`.
+That builder attaches an erased `FixedSerialObservation` indexed by the
+same program: the membership check, successful map, exact allocation and
+installed reservation closure. Its policy is for built-in descriptors; an
+arbitrary host comparator does not obtain a privacy guarantee. The ABI path
+does not fall back to `uncheckedInteractive` after validating the slots.
+
+The remaining native interactive builders should likewise require evidence
+indexed by their actual initializer, map and installed transition; adding
+an optional certificate or a generic `Prop` does not close that gap. The one-shot case should keep the
 `LiveMeasurement` contract. A foreign queryable must remain explicitly
 unchecked, with no fallback that a native budget builder can silently use.
 

@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Queryable
+public import OpenDP.Adaptive
 public import OpenDP.Dynamic.ContextualLaw
 public import Std.Data.HashMap
 
@@ -111,11 +112,84 @@ structure MeasurementRefines [Domain D] [Metric M] [MetricSpace D M]
 abbrev SpaceKey.MeasurementRefines (k : SpaceKey) (r : k.Meas A) (m : k.SamplerMeas A) :=
   OpenDP.Dynamic.MeasurementRefines r m
 
+def DomainKey.accepts (k : DomainKey) (d : k.spec.D)
+    (x : @Domain.Carrier k.spec.D k.spec.inst) : Bool :=
+  @decide (@Domain.member k.spec.D k.spec.inst d x) (k.spec.memberDecidable d x)
+
+def SpaceKey.accepts (k : SpaceKey) (d : k.D) (x : @Domain.Carrier k.D k.domainInst) : Bool :=
+  k.domain.accepts d x
+
+/-- The executable test checks membership in the actual descriptor. -/
+theorem SpaceKey.accepts_sound (k : SpaceKey) (d : k.D)
+    (x : @Domain.Carrier k.D k.domainInst) (h : k.accepts d x = true) :
+    @Domain.member k.D k.domainInst d x :=
+  @of_decide_eq_true _ (k.domain.spec.memberDecidable d x) h
+
+local instance (k : SpaceKey) : Domain k.D := k.domainInst
+local instance (k : SpaceKey) : Metric k.M := k.metricInst
+local instance (k : SpaceKey) : @MetricSpace k.D k.M k.domainInst k.metricInst := k.spaceInst
+
+/-- Shared native initializer: check membership, spawn once, preserve the cursor. -/
+@[no_expose] def PackedSpace.queryableProgram (s : PackedSpace)
+    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee)
+    (spawn : (x : Domain.Carrier s.kind.D) → Domain.member s.domain x → EIO Error PackedQueryable) : s.kind.Meas Value where
+  inputDomain := s.domain
+  inputMetric := s.metric
+  inputCompatible := s.compatible
+  map d := match privacy d with
+    | some g => .ok g
+    | none => .error .invalidDistance
+  eval x _ cursor := do
+    if hx : s.kind.accepts s.domain x = true then
+      let q ← spawn x (s.kind.accepts_sound s.domain x hx)
+      return (.queryable q,cursor)
+    else throw .domainMismatch
+
+/-- The fixed handle reserves on its captured slot and exposes no report. -/
+@[no_expose] def bindBudgetState (s : PackedSpace) (dIn : Metric.Distance s.kind.M)
+    (charge : R → PrivacyGuarantee → Option R)
+    (x : Domain.Carrier s.kind.D) (hx : Domain.member s.domain x)
+    (state : Std.Mutex (BudgetSlot R)) : PackedQueryable :=
+  ⟨s,x,hx,(fun map => do
+    let g ← EIO.ofExcept (map dIn)
+    reserveBudgetQuery state charge g),none⟩
+
+@[no_expose] def spawnBudgetQueryable (s : PackedSpace) (dIn : Metric.Distance s.kind.M)
+    (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (x : Domain.Carrier s.kind.D) (hx : Domain.member s.domain x) : EIO Error PackedQueryable := do
+  let state ← Std.Mutex.new (BudgetSlot.initial initial)
+  return bindBudgetState s dIn charge x hx state
+
+/-- The successful map bounds the checked catalogue at the preparation
+    radius, under the same initial state and charge as execution. -/
+def PackedSpace.SerialPolicySound (s : PackedSpace)
+    (map : Metric.Distance s.kind.M → Except Error PrivacyGuarantee)
+    (radius : Metric.Distance s.kind.M) (initial : R) (charge : R → PrivacyGuarantee → Option R) : Prop :=
+  ∀ (e : Metric.Distance s.kind.M) g (x y : ValidInput s.domain), map e = .ok g →
+    MetricSpace.close s.domain s.metric x.val y.val e →
+    ∀ (Q : Type 1) (reply : ValidInput s.domain → Q → Law Value)
+      (normalized : ∀ z q, (reply z q).IsProbability) (cost : Q → PrivacyGuarantee),
+      (∀ a b : ValidInput s.domain, MetricSpace.close s.domain s.metric a.val b.val radius →
+        ∀ q, (cost q).Holds (reply a q) (reply b q)) →
+      (budgetProtocol reply normalized (fun r q => charge r (cost q)) initial).TranscriptPrivate x y g
+
+/-- The witness fixes the actual membership test, map, allocation and
+    installed reservation closure. The policy applies to built-in
+    descriptors, not a foreign distance comparator. -/
+@[no_expose] def FixedSerialObservation (k : SpaceKey) (r : k.Meas Value) : Prop :=
+  ∃ (s : PackedSpace) (key : s.kind = k) (R : Type)
+    (d : Metric.Distance s.kind.M) (initial : R) (charge : R → PrivacyGuarantee → Option R)
+    (privacy : Metric.Distance s.kind.M → Option PrivacyGuarantee),
+    r = (key ▸ s.queryableProgram privacy (spawnBudgetQueryable s d initial charge)) ∧
+    (s.kind.Builtin → s.SerialPolicySound
+      (s.queryableProgram privacy (spawnBudgetQueryable s d initial charge)).map d initial charge)
+
 /-- A packed one-shot contract is about the exact executable program.
     A handle-producing program does not carry a one-shot obligation. -/
 inductive PackedObservation (k : SpaceKey) (r : k.Meas Value) where
   | oneShot (premise : NativeSession.Guard → Prop) (valid : ∀ g, premise g → Contextual.Sound g r)
       (cert : Prop) (sound : cert → k.Builtin ∧ ∃ m : k.SamplerMeas Value, k.MeasurementRefines r m)
+  | fixedSerial (sound : FixedSerialObservation k r)
   | uncheckedInteractive
 
 structure PackedMeasurement where
@@ -127,17 +201,17 @@ structure PackedMeasurement where
 abbrev PackedMeasurement.interactive (p : PackedMeasurement) : Bool :=
   match p.observation with
   | .oneShot .. => false
-  | .uncheckedInteractive => true
+  | .fixedSerial _ | .uncheckedInteractive => true
 
 abbrev PackedMeasurement.certified (p : PackedMeasurement) : Prop :=
   match p.observation with
   | .oneShot _ _ cert _ => cert
-  | .uncheckedInteractive => False
+  | .fixedSerial _ | .uncheckedInteractive => False
 
 abbrev PackedMeasurement.assumptions (p : PackedMeasurement) (g : NativeSession.Guard) : Prop :=
   match p.observation with
   | .oneShot premise .. => premise g
-  | .uncheckedInteractive => False
+  | .fixedSerial _ | .uncheckedInteractive => False
 
 theorem PackedMeasurement.sound (p : PackedMeasurement) (h : p.certified) :
     p.input.Builtin ∧ p.interactive = false ∧ ∃ m : p.input.SamplerMeas Value,
@@ -145,14 +219,14 @@ theorem PackedMeasurement.sound (p : PackedMeasurement) (h : p.certified) :
   rcases p with ⟨k,r,obs⟩
   cases obs with
   | oneShot premise valid cert sound => exact ⟨(sound h).1,rfl,(sound h).2⟩
-  | uncheckedInteractive => exact h.elim
+  | fixedSerial | uncheckedInteractive => exact h.elim
 
 theorem PackedMeasurement.valid (p : PackedMeasurement) (g : NativeSession.Guard)
     (h : p.assumptions g) : p.interactive = false ∧ Contextual.Sound g p.value := by
   rcases p with ⟨k,r,obs⟩
   cases obs with
   | oneShot premise valid cert sound => exact ⟨rfl,valid g h⟩
-  | uncheckedInteractive => exact h.elim
+  | fixedSerial | uncheckedInteractive => exact h.elim
 
 private abbrev PackedMeasurement.ofLive (k : SpaceKey) (m : k.LiveMeasurement Value) (cert : Prop)
     (sound : cert → k.Builtin ∧ ∃ s : k.SamplerMeas Value, k.MeasurementRefines m.toProgram s) : PackedMeasurement :=

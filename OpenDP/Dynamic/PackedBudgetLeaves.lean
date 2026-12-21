@@ -534,7 +534,7 @@ theorem fixedScalarStart_builder (o : PackedOdometer) (distance : Value)
   cases mode : concentrated != 0 <;>
     simp [ffiMakeAdaptiveComposition,decoded,Value.read,Value.as,cost,slack,len,mode,fixedDPStart,fixedZCDPStart,
       SerialChildRequest.fixed,Bind.bind,Except.bind,Except.mapError,Except.pure,Pure.pure] <;>
-      rw [ite_eq_left valid]
+      (first | (rw [dite_eq_left valid]; rw [packFixedDPStart_eq _ _ _ valid]) | rw [ite_eq_left valid])
 
 /-- Mode zero returns the certified fixed approximate-DP allocation. Its
     serial observer uses the cell allocated by the actual ABI invocation. -/

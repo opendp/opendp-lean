@@ -1,6 +1,7 @@
 module
 
 public import OpenDP.Dynamic.RegistryModes
+import all OpenDP.Dynamic.Core
 import all OpenDP.Dynamic.FixedTranscript
 import all Init.System.IO
 
@@ -104,11 +105,24 @@ def fixedDPStart (o : PackedOdometer) (d : Metric.Distance o.input.kind.M) (slot
     SerialChildRequest o (BudgetSlot (List (Rat × Rat))) :=
   let cap := fixedApproxDPMap (fun e => o.input.covers e d) slots
   let h := packBudgetComposition_inputSpace o.input d slots fixedDPCharge cap
-  .fixed o d slots fixedDPCharge cap (congrArg PackedSpace.kind h) (checked_rekey _ _ h _ checked)
+  let start := SerialChildRequest.fixed o d slots fixedDPCharge cap (congrArg PackedSpace.kind h)
+    (checked_rekey _ _ h _ checked)
+  { start with
+    packed := packFixedDPStart o.input d slots
+    key := by unfold packFixedDPStart; exact start.key
+    compatible := by unfold packFixedDPStart; exact start.compatible
+    eval_allocated := by unfold packFixedDPStart; exact start.eval_allocated }
+
+theorem fixedDPStart_packed (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (slots : List (Rat × Rat)) (checked)
+    (valid : ∀ b ∈ slots, 0 ≤ b.1 ∧ 0 ≤ b.2 ∧ b.2 < 1) :
+    (fixedDPStart o d slots checked).packed = packFixedDP o.input d slots valid :=
+  packFixedDPStart_eq o.input d slots valid
 
 theorem fixedDPStart_inputSpace (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
-    (slots : List (Rat × Rat)) (checked) : (fixedDPStart o d slots checked).packed.inputSpace = o.input :=
-  packBudgetComposition_inputSpace _ _ _ _ _
+    (slots : List (Rat × Rat)) (checked) : (fixedDPStart o d slots checked).packed.inputSpace = o.input := by
+  unfold fixedDPStart packFixedDPStart
+  exact packBudgetComposition_inputSpace _ _ _ _ _
 
 theorem scalarDPFilterStart_map (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (budget : Rat × Rat) (checked) (e : Metric.Distance o.input.kind.M) :
@@ -118,8 +132,20 @@ theorem scalarDPFilterStart_map (o : PackedOdometer) (d : Metric.Distance o.inpu
   calc
     _ = (match approxDPBudgetMap (fun e => o.input.covers e d) budget e with
       | some g => Except.ok g | none => Except.error Error.invalidDistance) :=
-      packOdometerFilter_map o d (budget.1,1) (scalarDPFilterCharge budget.2) _ _ e
+      packOdometerFilter_map o d (budget.1,1) (scalarDPFilterCharge budget.2) _
+        (congrArg PackedSpace.kind (scalarDPFilterStart_inputSpace o d budget checked)) e
     _ = _ := by by_cases he : o.input.covers e d = true <;> simp [approxDPBudgetMap,he]
+
+theorem fixedDPStart_map_eq (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
+    (slots : List (Rat × Rat)) (checked) (e : Metric.Distance o.input.kind.M) :
+    (fixedDPStart o d slots checked).publicMap e =
+      match fixedApproxDPMap (fun e => o.input.covers e d) slots e with
+      | some g => .ok g
+      | none => .error .invalidDistance := by
+  let cap := fixedApproxDPMap (fun e => o.input.covers e d) slots
+  unfold SerialChildRequest.publicMap fixedDPStart packFixedDPStart
+  exact packBudgetComposition_map o.input d slots fixedDPCharge cap
+    (congrArg PackedSpace.kind (packBudgetComposition_inputSpace o.input d slots fixedDPCharge cap)) e
 
 theorem fixedDPStart_map (o : PackedOdometer) (d : Metric.Distance o.input.kind.M)
     (slots : List (Rat × Rat)) (checked) (e : Metric.Distance o.input.kind.M) :
@@ -127,11 +153,8 @@ theorem fixedDPStart_map (o : PackedOdometer) (d : Metric.Distance o.input.kind.
       if o.input.covers e d then
         .ok (.symmetric {approxDP := some ⟨Numerics.roundUp (scalarMixtureTotal slots).1,(scalarMixtureTotal slots).2⟩})
       else .error .invalidDistance := by
-  calc
-    _ = (match fixedApproxDPMap (fun e => o.input.covers e d) slots e with
-      | some g => Except.ok g | none => Except.error Error.invalidDistance) :=
-      packBudgetComposition_map o.input d slots fixedDPCharge _ _ e
-    _ = _ := by by_cases he : o.input.covers e d = true <;> simp [fixedApproxDPMap,approxDPBudgetMap,he]
+  rw [fixedDPStart_map_eq]
+  by_cases he : o.input.covers e d = true <;> simp [fixedApproxDPMap,approxDPBudgetMap,he]
 
 namespace NestedFixedSchedule
 
