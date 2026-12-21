@@ -262,6 +262,14 @@ position or exposes an intermediate turn to the analyst. Both start
 kinds use the same exact root charge; routing never charges it again.
 `mixed_strongDP` gives one good protocol per direction for all analysts
 and horizons, so another accountant can use it as a child contract.
+[`RecursiveMixedReports`](OpenDP/Dynamic/RecursiveMixedReports.lean) lets
+that mixed transcript also include raw report turns. The root replay
+includes direct charges and admitted starts; each descendant replay sees
+only its routed calls. The checked report uses the same framed native
+handle as in routed-only execution. `rawReportTurns_strongMixture`
+extends the same good protocol by those public turns when the privacy
+bound is closed under their transcript projection. This does not add
+client-token lifecycle turns to the mixed-direct protocol.
 For live fixed-slot and filter children, `fixedDPStart_contextualAsChild`
 and `scalarDPFilterStart_contextualAsChild` supply that contract at the
 parent's selected approximate-DP cost. The child's successful startup map

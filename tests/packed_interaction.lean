@@ -5,6 +5,7 @@ import OpenDP.Dynamic.PackedRosterRun
 import OpenDP.Dynamic.PackedBudgetLeaves
 import OpenDP.Dynamic.PackedPostprocess
 import OpenDP.Dynamic.PackedRDPLeaves
+import OpenDP.Dynamic.RecursiveMixedReports
 import OpenDP.ConcurrentProduct
 import OpenDP.InteractiveLeaves
 import OpenDP.Measurements.Laplace
@@ -80,7 +81,23 @@ example {P I Q A H R : Type} (cfg : RecursiveBranch o I Q A H R)
       [(.inl (.inr (0,r)),.inl (some (.inr a))),(.inr q,.inr none),
         (.inr q,.inr (some v₂)),(.inl (.inl i),.inl (some (.inl 0))),(.inr q,.inr (some v₁))]
     cfg.mixedRootLedger (fun p => (requests p).toMixed) h = [(requests q).publicMap,(cfg.start i).publicMap,(requests q).publicMap] ∧
-      RecursiveBranch.mixedStarts h = 1 := ⟨rfl,rfl⟩
+      RecursiveBranch.mixedStarts h = 1 ∧
+      RecursiveBranch.mixedChildHistories h = [(i,[(r,a)])] := ⟨rfl,rfl,rfl⟩
+
+-- Direct replies change the root report but cannot change the replayed
+-- reports of a descendant. The latter sees only its local routed reply.
+example {Ω P I Q A H R : Type} [MeasurableSpace Ω] (μ : Measure Ω) [DecidableEq H]
+    (cfg : RecursiveBranch o I Q A H R) (below : ∀ i, RecursiveReports o (cfg.child i))
+    (requests : P → SerialRequest o (· cfg.radius)) (q : P) (i : I) (r : Q) (a : A) (v : Value) :
+    let h : History (RecursiveBranch.MixedQuery I Q P) (RecursiveBranch.MixedAnswer A) :=
+      [(.inl (.inr (0,r)),.inl (some (.inr a))),(.inr q,.inr (some v)),(.inl (.inl i),.inl (some (.inl 0)))]
+    let reports := cfg.mixedReports (μ := μ) (fun p => (requests p).toMixed) below
+    reports.replay h [] = some (cfg.radius,[(requests q).publicMap,(cfg.start i).publicMap]) ∧
+      reports.replay h [0] = (below i).replay [(r,a)] [] ∧ reports.replay h [1] = none := ⟨rfl,rfl,rfl⟩
+
+/-- info: 'OpenDP.Dynamic.RecursiveBranch.mixedReports' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms RecursiveBranch.mixedReports
 
 /-- info: 'OpenDP.Dynamic.RecursiveBranch.mixed_view_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

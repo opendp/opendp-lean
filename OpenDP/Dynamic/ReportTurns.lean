@@ -168,4 +168,17 @@ theorem RecursiveRegistryRuntime.rawReportTurns_private {o : PackedOdometer}
     (run.rawReportTurns reports fallback).TranscriptPrivate x y g :=
   (run.execution.protocol fallback).withPublicTurns_private _ x y g (run.transcriptPrivate fallback x y g h)
 
+/-- Adding raw reports does not choose a new good protocol for each
+    schedule or report argument. The same witness is publicly extended. -/
+theorem RecursiveRegistryRuntime.rawReportTurns_strongMixture {o : PackedOdometer}
+    {node : RecursiveNode (ValidInput o.input.domain) Q A H} (run : RecursiveRegistryRuntime node)
+    (reports : RecursiveReports o node) (fallback : A) (x y : ValidInput o.input.domain)
+    (h : node.spec.StrongMixture x y delta core)
+    {mixedCore : Law (History (Q ⊕ (List Nat × Value)) (A ⊕ ReportReply)) →
+      Law (History (Q ⊕ (List Nat × Value)) (A ⊕ ReportReply)) → Prop}
+    (closed : ∀ a b (f : History Q A → History (Q ⊕ (List Nat × Value)) (A ⊕ ReportReply)),
+      a.IsProbability → b.IsProbability → core a b → mixedCore (a.push f) (b.push f)) :
+    (run.rawReportTurns reports fallback).StrongMixture x y delta mixedCore :=
+  (run.execution.protocol fallback).withPublicTurns_strongMixture _ x y (run.strongMixture fallback x y h) closed
+
 end OpenDP.Dynamic

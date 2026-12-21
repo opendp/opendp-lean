@@ -111,6 +111,19 @@ theorem RecursiveBranch.ReportAligned.lookup {o : PackedOdometer} {cfg : Recursi
   subst j
   exact ⟨h,found,localAgree⟩
 
+theorem RecursiveBranch.ReportAligned.append_start {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R}
+    {below : ∀ i, RecursiveReports o (cfg.child i)} {s : cfg.Level} {hs : List (I × History Q A)}
+    (aligned : cfg.ReportAligned below s hs) {i : I} {e : RegistryNode H (cfg.child i).Slot (cfg.child i).Below}
+    (initial : (below i).consistent [] e.state) : cfg.ReportAligned below (s ++ [⟨i,e⟩]) (hs ++ [(i,[])]) :=
+  List.rel_append aligned (.cons ⟨rfl,initial⟩ .nil)
+
+theorem RecursiveBranch.ReportAligned.set {o : PackedOdometer} {cfg : RecursiveBranch o I Q A H R}
+    {below : ∀ i, RecursiveReports o (cfg.child i)} {s : cfg.Level} {hs : List (I × History Q A)}
+    (aligned : cfg.ReportAligned below s hs) (k : Nat) {i : I} {e : RegistryNode H (cfg.child i).Slot (cfg.child i).Below}
+    {h : History Q A} (ok : (below i).consistent h e.state) :
+    cfg.ReportAligned below (s.set k ⟨i,e⟩) (hs.set k (i,h)) :=
+  related_set aligned k ⟨rfl,ok⟩
+
 def RecursiveBranch.ReportConsistent {o : PackedOdometer} (cfg : RecursiveBranch o I Q A H R)
     (below : ∀ i, RecursiveReports o (cfg.child i)) (h : History (ConcurrentQuery I Q) (ConcurrentAnswer A))
     (s : cfg.Snapshot) : Prop :=

@@ -66,6 +66,10 @@ example : (echo.withPublicTurns counts).view () mixed 9 = Law.dirac
 #guard_msgs (whitespace := lax) in
 #print axioms Dynamic.RecursiveRegistryRuntime.rawReportTurns_private
 
+/-- info: 'OpenDP.Dynamic.RecursiveRegistryRuntime.rawReportTurns_strongMixture' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Dynamic.RecursiveRegistryRuntime.rawReportTurns_strongMixture
+
 -- A report-only horizon stops without using or consuming a call.
 example : (echo.withPublicTurns counts).view () mixed 2 = Law.dirac [(.inr (),.inr 0),(.inr (),.inr 0)] := by
   rw [Protocol.withPublicTurns_view,echo_view,Law.dirac_push]
